@@ -554,9 +554,11 @@ fn main() {
                     z.spojenia.posun_vsetky(teraz);
                     continue;
                 }
-                // H301: denný súhrn robota používateľa za dni pred dneškom (raz – existujúci sa neprepíše)
+                // H301, H308: denný súhrn robota a Hýfy za dni pred dneškom (raz – existujúci sa neprepíše)
                 for den in robot::dokonci_suhrny(&z.sklad.koren, &robot::den((z.cas)())) {
-                    hlas(&format!("robot používateľ (H301): denný súhrn ROBOT_SUHRN_{den}.txt zapísaný"));
+                    hlas(&format!(
+                        "Hýfa/robot (H301, H308): denný súhrn {den} zapísaný (HYFA_SUHRN_/ROBOT_SUHRN_)"
+                    ));
                 }
                 for t in z.spojenia.chybajuce(teraz, spojenia::TICHO) {
                     let _ = z.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z.cas)())));

@@ -13,6 +13,13 @@
 //! (`/dev/pmsg0`, teplý reštart – záznamník prežije). Najviac jeden reštart strážcom za 6 h (`MERANIA/RESTARTY.TXT`),
 //! nikdy počas filmu, nikdy bez spojenia (vytiahnutý kábel rieši R170) a len keď sieť v tomto štarte už fungovala
 //! (zberač aspoň raz odpovedal) – vypnutý router alebo počítač tak reštarty dookola nespôsobí.
+//!
+//! **H308 (Hýfa – strážca siete krabičky):** strážca najprv určí **príčinu** ([`Pricina`]: kábel/linka, adresa
+//! z DHCP, nedostupný zberač, zaseknutý príjem) a opravuje **postupne** ([`Stupen`]): rozhranie dole a hore (adaptér
+//! znova zapne) → obnova DHCP (overenie prenájmu) → reštart siete (rozhranie dole, 5 s, hore a DHCP odznova) → až
+//! keď nič iné nepomohlo, riadený reštart krabičky – nikdy počas filmu, nikdy pri príčine „kábel“ alebo „adresa
+//! z DHCP“ (router – reštart krabičky nepomôže) a najviac raz za [`ODSTUP_RESTARTOV_HYFA_S`] (30 min) pri zapnutej
+//! Hýfe, inak raz za 6 h. Každý krok je riadok `STAV_SIETE`/`STRAZCA_SIETE … pricina=… stupen=…`.
 
 /// Ako často sa sieť vzorkuje (s).
 pub const KROK_S: u64 = 15;
@@ -35,6 +42,10 @@ pub const OPRAVA_ZNOVA_PO_S: f64 = 1800.0;
 pub const SUHRN_KAZDYCH_S: f64 = 600.0;
 /// Reštart strážcom siete najviac raz za 6 h (podľa riadkov so [`ZNACKA_RESTARTU`] v `MERANIA/RESTARTY.TXT`).
 pub const ODSTUP_RESTARTOV_S: u64 = 6 * 3600;
+/// **H308:** pri zapnutej Hýfe (`hyfa=ano`) reštart strážcom siete najviac raz za 30 min (dohoda s vlastníkom).
+pub const ODSTUP_RESTARTOV_HYFA_S: u64 = 30 * 60;
+/// **H308:** sieť fungovala (adresa z DHCP bola), kábel je, ale adresa nie je aspoň toľko (s) → oprava.
+pub const BEZ_ADRESY_S: f64 = 300.0;
 /// Odmietnutý alebo nevykonaný reštart – strážca sa znova pozrie až po tomto čase (s).
 pub const ZNOVA_PO_ODMIETNUTI_S: f64 = 1800.0;
 /// Hodiny pred týmto časom (sekundy od 1. 1. 1970 – 1. 12. 2025) nie sú nastavené zo siete (ako H198).
@@ -68,6 +79,8 @@ pub struct Vzorka {
     pub zberac_chyba_od_s: Option<f64>,
     /// Beží film alebo hybrid – reštart počká.
     pub aktivita: bool,
+    /// **H308:** krabička má adresu z DHCP (platný prenájom).
+    pub adresa: bool,
 }
 
 /// Čo má urobiť vykonávateľ (vlákno strážcu).
@@ -82,10 +95,46 @@ pub enum Cin {
     Sonda,
     /// Dôkaz do záznamníka pádov a oprava (rozhranie dole a hore); text = dôvod.
     Oprav(String),
+    /// **H308:** 2. stupeň – obnova DHCP (overenie prenájmu); text = dôvod.
+    ObnovDhcp(String),
+    /// **H308:** 3. stupeň – reštart siete (rozhranie dole, 5 s, hore, DHCP odznova); text = dôvod.
+    RestartSiete(String),
     /// Sieť po oprave znova funguje; text = riadok pre denník aj zberač.
     Obnovena(String),
     /// Dôkaz do záznamníka pádov a riadený reštart (ak ho dovolí [`smie_restart`]); text = dôvod.
     Restart(String),
+}
+
+/// **H308:** príčina výpadku siete krabičky.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pricina {
+    /// kábel alebo linka bez spojenia (`carrier` = 0) – rieši R170, oprava ani reštart nie
+    Kabel,
+    /// spojenie je, adresa z DHCP nie (router, server DHCP)
+    Adresa,
+    /// brána odpovedá, len zberač nie (počítač vypnutý) – bez zásahu
+    Zberac,
+    /// príjem alebo odosielanie stojí a brána neodpovedá (zaseknutý ovládač – H275)
+    Linka,
+}
+
+impl Pricina {
+    pub fn kod(self) -> &'static str {
+        match self {
+            Pricina::Kabel => "kabel",
+            Pricina::Adresa => "adresa_dhcp",
+            Pricina::Zberac => "zberac",
+            Pricina::Linka => "linka_prijem",
+        }
+    }
+}
+
+/// **H308:** stupeň opravy (rebríček – ďalší až keď predošlý do [`PO_OPRAVE_S`] nepomohol).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stupen {
+    Rozhranie = 1,
+    Dhcp = 2,
+    Siet = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,6 +148,7 @@ enum Faza {
     PoOprave {
         od_s: f64,
         prvy_rx: Option<u64>,
+        stupen: Stupen,
     },
     Restart {
         od_s: f64,
@@ -123,6 +173,13 @@ pub struct Strazca {
     posledny_suhrn_s: Option<f64>,
     blokovane_do_s: f64,
     oprav: u32,
+    /// H308: príčina posledného zásahu
+    pricina: Pricina,
+    /// H308: od kedy je spojenie bez adresy z DHCP (po tom, čo adresa už bola)
+    bez_adresy_od_s: Option<f64>,
+    mala_adresu: bool,
+    /// H308: kábel bez spojenia ohlásený (raz za výpadok)
+    kabel_hlaseny: bool,
 }
 
 impl Default for Strazca {
@@ -159,6 +216,10 @@ impl Strazca {
             posledny_suhrn_s: None,
             blokovane_do_s: 0.0,
             oprav: 0,
+            pricina: Pricina::Linka,
+            bez_adresy_od_s: None,
+            mala_adresu: false,
+            kabel_hlaseny: false,
         }
     }
 
@@ -170,11 +231,14 @@ impl Strazca {
     pub fn popis(&self, v: &Vzorka) -> String {
         let (rx, tx) = self.stoji(v.cas_s);
         format!(
-            "fáza {} · príjem stojí {rx:.0} s · odosielanie stojí {tx:.0} s · zberač {} · opráv {}",
+            "fáza {} · príjem stojí {rx:.0} s · odosielanie stojí {tx:.0} s · zberač {} · opráv {} · adresa {} · \
+             príčina {}",
             match self.faza {
                 Faza::Dobre => "dobre",
                 Faza::Sonda { .. } => "sonda",
-                Faza::PoOprave { .. } => "po oprave",
+                Faza::PoOprave { stupen: Stupen::Rozhranie, .. } => "po oprave (rozhranie)",
+                Faza::PoOprave { stupen: Stupen::Dhcp, .. } => "po oprave (DHCP)",
+                Faza::PoOprave { stupen: Stupen::Siet, .. } => "po oprave (reštart siete)",
                 Faza::Restart { .. } => "reštart",
                 Faza::Vykonany { .. } => "reštart odovzdaný",
             },
@@ -183,7 +247,9 @@ impl Strazca {
                 (None, Some(t)) => format!("odpovedal pred {:.0} s", v.cas_s - t),
                 (None, None) => "v tomto štarte ešte neodpovedal".into(),
             },
-            self.oprav
+            self.oprav,
+            if v.adresa { "áno" } else { "nie" },
+            self.pricina.kod()
         )
     }
 
@@ -203,16 +269,24 @@ impl Strazca {
         let linka = v.siet_bdie && v.spojenie;
         sleduj(&mut self.rx, linka, v.rx, v.cas_s);
         sleduj(&mut self.tx, linka, v.tx, v.cas_s);
+        if v.adresa {
+            self.mala_adresu = true;
+            self.bez_adresy_od_s = None;
+        } else if linka && self.mala_adresu {
+            self.bez_adresy_od_s.get_or_insert(v.cas_s);
+        } else {
+            self.bez_adresy_od_s = None;
+        }
         match self.faza {
             Faza::Dobre => self.dobre(v, linka),
             Faza::Sonda { od_s } if v.cas_s - od_s >= SONDA_NAJVIAC_S => self.sonda(false, v.cas_s),
             Faza::Sonda { .. } => Cin::Nic,
-            Faza::PoOprave { od_s, prvy_rx } => {
+            Faza::PoOprave { od_s, prvy_rx, stupen } => {
                 if let Some(c) = self.obnova(v, linka, od_s, prvy_rx) {
                     return c;
                 }
                 let prvy_rx = if linka && prvy_rx.is_none() { Some(v.rx) } else { prvy_rx };
-                self.faza = Faza::PoOprave { od_s, prvy_rx };
+                self.faza = Faza::PoOprave { od_s, prvy_rx, stupen };
                 if v.cas_s - od_s < PO_OPRAVE_S {
                     return Cin::Nic;
                 }
@@ -220,12 +294,42 @@ impl Strazca {
                     // oprava vrátila rozhranie bez spojenia – kábel alebo čip siete; R170 ho skúša znova, reštart nie
                     self.faza = Faza::Dobre;
                     self.blokovane_do_s = v.cas_s + ZNOVA_PO_ODMIETNUTI_S;
+                    self.pricina = Pricina::Kabel;
                     return Cin::Hlasenie(format!(
-                        "STRAZCA_SIETE po oprave bez spojenia ({:.0} s) – kábel alebo čip siete, skúša R170; reštart nie",
+                        "STRAZCA_SIETE po oprave bez spojenia ({:.0} s) pricina=kabel – kábel alebo čip siete, skúša \
+                         R170; reštart nie",
                         v.cas_s - od_s
                     ));
                 }
-                self.dovod = format!("{} · oprava nepomohla za {:.0} s", self.dovod, v.cas_s - od_s);
+                // H308: rebríček – ďalší stupeň, až potom reštart krabičky
+                let dalsi = match stupen {
+                    Stupen::Rozhranie => Some(Stupen::Dhcp),
+                    Stupen::Dhcp => Some(Stupen::Siet),
+                    Stupen::Siet => None,
+                };
+                self.dovod =
+                    format!("{} · stupeň {} nepomohol za {:.0} s", self.dovod, stupen as u8, v.cas_s - od_s);
+                if let Some(d) = dalsi {
+                    self.faza = Faza::PoOprave { od_s: v.cas_s, prvy_rx: None, stupen: d };
+                    self.oprav += 1;
+                    let t = format!("{} · pricina={} stupen={}", self.dovod, self.pricina.kod(), d as u8);
+                    return match d {
+                        Stupen::Dhcp => Cin::ObnovDhcp(t),
+                        _ => Cin::RestartSiete(t),
+                    };
+                }
+                if self.pricina == Pricina::Adresa {
+                    // router alebo server DHCP – reštart krabičky by nepomohol (a pri vypnutom routri by sa opakoval)
+                    self.faza = Faza::Dobre;
+                    self.blokovane_do_s = v.cas_s + ZNOVA_PO_ODMIETNUTI_S;
+                    return Cin::Hlasenie(format!(
+                        "STRAZCA_SIETE pricina=adresa_dhcp – rozhranie, DHCP ani reštart siete nepomohli ({}); reštart \
+                         krabičky nie (router alebo server DHCP), znova o {}",
+                        self.dovod,
+                        minut(ZNOVA_PO_ODMIETNUTI_S)
+                    ));
+                }
+                self.dovod = format!("{} · nič iné nepomohlo", self.dovod);
                 self.faza = Faza::Restart { od_s: v.cas_s, prvy_rx };
                 self.restart_alebo_cakaj(v)
             }
@@ -257,8 +361,32 @@ impl Strazca {
     }
 
     fn dobre(&mut self, v: &Vzorka, linka: bool) -> Cin {
+        // H308: kábel alebo linka bez spojenia – príčina do denníka (raz za výpadok); zásah nie (R170)
+        if v.siet_bdie && !v.spojenie && (self.fungovala || self.mala_adresu) {
+            if !self.kabel_hlaseny {
+                self.kabel_hlaseny = true;
+                self.pricina = Pricina::Kabel;
+                return Cin::Hlasenie(
+                    "STRAZCA_SIETE pricina=kabel – kábel alebo linka bez spojenia; oprava ani reštart nie (R170)".into(),
+                );
+            }
+            return Cin::Nic;
+        }
+        if linka && self.kabel_hlaseny {
+            self.kabel_hlaseny = false;
+            return Cin::Hlasenie("STAV_SIETE pricina=kabel udalost=spojenie_znova (H308)".into());
+        }
         if !self.fungovala || !linka || v.cas_s < NAJSKOR_PO_STARTE_S || v.cas_s < self.blokovane_do_s {
             return Cin::Nic;
+        }
+        // H308: spojenie je, adresa z DHCP nie (a predtým bola) – rebríček od rozhrania, reštart krabičky nie
+        if let Some(od) = self.bez_adresy_od_s.filter(|od| v.cas_s - od >= BEZ_ADRESY_S) {
+            self.pricina = Pricina::Adresa;
+            self.dovod = format!("bez adresy z DHCP {} pri spojení", minut(v.cas_s - od));
+            self.faza = Faza::PoOprave { od_s: v.cas_s, prvy_rx: None, stupen: Stupen::Rozhranie };
+            self.posledna_oprava_s = Some(v.cas_s);
+            self.oprav += 1;
+            return Cin::Oprav(format!("{} · pricina=adresa_dhcp stupen=1", self.dovod));
         }
         let (rx_stoji, tx_stoji) = self.stoji(v.cas_s);
         let ticho = v.zberac_chyba_od_s.map_or(0.0, |t| (v.cas_s - t).max(0.0));
@@ -270,6 +398,7 @@ impl Strazca {
             minut(ticho)
         );
         if zberac && (prijem || odosielanie) {
+            self.pricina = Pricina::Linka;
             if let Some(t) = self.posledna_oprava_s.filter(|t| v.cas_s - t < OPRAVA_ZNOVA_PO_S) {
                 self.dovod = format!("sieť znova stojí {} po oprave – {opis}", minut(v.cas_s - t));
                 self.faza = Faza::Restart { od_s: v.cas_s, prvy_rx: Some(v.rx) };
@@ -294,16 +423,18 @@ impl Strazca {
         if odpovedala {
             self.faza = Faza::Dobre;
             self.blokovane_do_s = cas_s + RX_STOJI_S;
+            self.pricina = Pricina::Zberac;
             let t = format!(
-                "STRAZCA_SIETE sonda: brána odpovedala – príjem funguje, zberač je len nedostupný ({}); bez zásahu",
+                "STRAZCA_SIETE sonda: brána odpovedala pricina=zberac – príjem funguje, zberač je len nedostupný ({}); \
+                 bez zásahu",
                 self.dovod
             );
             return self.suhrn(cas_s, t);
         }
-        self.faza = Faza::PoOprave { od_s: cas_s, prvy_rx: None };
+        self.faza = Faza::PoOprave { od_s: cas_s, prvy_rx: None, stupen: Stupen::Rozhranie };
         self.posledna_oprava_s = Some(cas_s);
         self.oprav += 1;
-        Cin::Oprav(format!("{} · brána neodpovedala", self.dovod))
+        Cin::Oprav(format!("{} · brána neodpovedala · pricina=linka_prijem stupen=1", self.dovod))
     }
 
     /// Reštart vykonávateľ neurobil (strop 6 h, strop H198) – strážca sa pozrie znova o [`ZNOVA_PO_ODMIETNUTI_S`].
@@ -313,18 +444,31 @@ impl Strazca {
     }
 
     fn obnova(&mut self, v: &Vzorka, linka: bool, od_s: f64, prvy_rx: Option<u64>) -> Option<Cin> {
-        let zberac = v.zberac_ok_s.is_some_and(|t| t > od_s);
-        let prijem = linka && prvy_rx.is_some_and(|r| r != v.rx);
+        // H308: pri príčine „adresa z DHCP“ príjem beží stále (vysielania) a zberač odpovedá cez IPv6 miestnej
+        // linky – obnova = adresa je späť
+        let zberac = self.pricina != Pricina::Adresa && v.zberac_ok_s.is_some_and(|t| t > od_s);
+        let prijem = if self.pricina == Pricina::Adresa {
+            v.adresa
+        } else {
+            linka && prvy_rx.is_some_and(|r| r != v.rx)
+        };
         if !(zberac || prijem) {
             return None;
         }
         self.faza = Faza::Dobre;
         self.posledny_suhrn_s = None;
         Some(Cin::Obnovena(format!(
-            "STRAZCA_SIETE sieť znova funguje {:.0} s po oprave č. {} ({}) – dôvod bol: {}",
+            "STRAZCA_SIETE sieť znova funguje {:.0} s po oprave č. {} ({}) pricina={} – dôvod bol: {}",
             v.cas_s - od_s,
             self.oprav,
-            if zberac { "zberač odpovedá" } else { "príjem znova beží" },
+            if zberac {
+                "zberač odpovedá"
+            } else if self.pricina == Pricina::Adresa {
+                "adresa z DHCP je späť"
+            } else {
+                "príjem znova beží"
+            },
+            self.pricina.kod(),
             self.dovod
         )))
     }
@@ -349,14 +493,15 @@ pub fn posledny_restart_strazcu(restarty: &str) -> Option<u64> {
         .next_back()
 }
 
-/// Smie strážca reštartovať? Najviac raz za [`ODSTUP_RESTARTOV_S`]: s nastavenými hodinami podľa času posledného
-/// reštartu, bez nich (alebo pri čase z nenastavených hodín) až po 6 h behu tohto štartu.
-pub fn smie_restart(posledny_s: Option<u64>, teraz_s: u64, uptime_s: f64) -> bool {
+/// Smie strážca reštartovať? Najviac raz za `odstup_s` ([`ODSTUP_RESTARTOV_S`], s Hýfou
+/// [`ODSTUP_RESTARTOV_HYFA_S`]): s nastavenými hodinami podľa času posledného reštartu, bez nich (alebo pri čase
+/// z nenastavených hodín) až po `odstup_s` behu tohto štartu.
+pub fn smie_restart(posledny_s: Option<u64>, teraz_s: u64, uptime_s: f64, odstup_s: u64) -> bool {
     let Some(p) = posledny_s else { return true };
     if teraz_s >= PLATNE_HODINY_OD && p >= PLATNE_HODINY_OD && p <= teraz_s {
-        return teraz_s - p >= ODSTUP_RESTARTOV_S;
+        return teraz_s - p >= odstup_s;
     }
-    uptime_s >= ODSTUP_RESTARTOV_S as f64
+    uptime_s >= odstup_s as f64
 }
 
 /// Čas pre riadky záznamníka pádov (ako `linux::hlas`): `h:mm:ss` od štartu.
@@ -496,6 +641,8 @@ mod beh {
     static AKTIVITA: AtomicBool = AtomicBool::new(false);
     static SPI: AtomicBool = AtomicBool::new(false);
     static SPUSTENY: AtomicBool = AtomicBool::new(false);
+    /// H308: Hýfa zapnutá – reštart strážcom najviac raz za 30 min (inak 6 h)
+    static HYFA: AtomicBool = AtomicBool::new(false);
     /// Riadky bloku dôkazu z predošlého štartu (záznamník pádov) – zberaču, keď sa zapne.
     static PREDOSLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// Dôkaz pred poslednou opravou – zberaču, keď sa sieť obnoví.
@@ -506,9 +653,14 @@ mod beh {
     const RIADKOV_JADRA: usize = 60;
 
     /// Stav z hlavnej slučky KLÍČA (každý krok strážcu): film alebo hybrid beží, čip siete uspal správca (R170/R191).
-    pub fn nastav_stav(aktivita: bool, spi: bool) {
+    pub fn nastav_stav(aktivita: bool, spi: bool, hyfa: bool) {
         AKTIVITA.store(aktivita, Ordering::Relaxed);
         SPI.store(spi, Ordering::Relaxed);
+        HYFA.store(hyfa, Ordering::Relaxed);
+    }
+
+    fn odstup_restartov() -> u64 {
+        if HYFA.load(Ordering::Relaxed) { ODSTUP_RESTARTOV_HYFA_S } else { ODSTUP_RESTARTOV_S }
     }
 
     /// Spustí vlákno strážcu (raz za štart; proces 1, nie v skúške ani na serveri zberača).
@@ -518,11 +670,14 @@ mod beh {
         }
         match std::thread::Builder::new().name("strazca-siete".into()).spawn(vlakno) {
             Ok(_) => hlas(&format!(
-                "strážca siete (H275): zapnutý – zberač bez odozvy {} min a príjem stojí {} min → sonda brány, \
-                 oprava rozhrania, až potom riadený reštart (najviac raz za {} h, nie počas filmu)",
+                "strážca siete (H275, H308): zapnutý – zberač bez odozvy {} min a príjem stojí {} min (alebo {} min \
+                 bez adresy z DHCP) → sonda brány, oprava rozhrania, obnova DHCP, reštart siete, až potom riadený \
+                 reštart (najviac raz za {} h, s Hýfou raz za {} min; nie počas filmu)",
                 ZBERAC_BEZ_ODOZVY_S as u64 / 60,
                 RX_STOJI_S as u64 / 60,
-                ODSTUP_RESTARTOV_S / 3600
+                BEZ_ADRESY_S as u64 / 60,
+                ODSTUP_RESTARTOV_S / 3600,
+                ODSTUP_RESTARTOV_HYFA_S / 60
             )),
             Err(e) => hlas(&format!("strážca siete (H275): vlákno sa nespustilo ({e})")),
         }
@@ -598,6 +753,7 @@ mod beh {
             zberac_ok_s: ok.map(na_cas),
             zberac_chyba_od_s: chyba.map(na_cas),
             aktivita: AKTIVITA.load(Ordering::Relaxed),
+            adresa: crate::internet::ma_adresu(),
         }
     }
 
@@ -644,6 +800,33 @@ mod beh {
                 // zberač nečaká na koniec svojej pauzy (až 10 min) – skúsi poslať hneď
                 crate::zber::skus_hned();
             }
+            Cin::ObnovDhcp(dovod) => {
+                hlas_aj_zberacu(&format!(
+                    "STRAZCA_SIETE oprava stupen=2: obnova DHCP (overenie prenájmu) – {dovod}"
+                ));
+                crate::internet::obnov_dhcp(false);
+                crate::zber::skus_hned();
+            }
+            Cin::RestartSiete(dovod) => {
+                hlas_aj_zberacu(&format!(
+                    "STRAZCA_SIETE oprava stupen=3: reštart siete – rozhranie {meno} dole, 5 s, hore a DHCP odznova – \
+                     {dovod}"
+                ));
+                let dole = sys::nastav_rozhranie(meno, false);
+                std::thread::sleep(Duration::from_secs(5));
+                let mut hore = sys::nastav_rozhranie(meno, true);
+                if hore.is_err() {
+                    std::thread::sleep(Duration::from_secs(3));
+                    hore = sys::nastav_rozhranie(meno, true);
+                }
+                crate::internet::obnov_dhcp(true);
+                hlas(&format!(
+                    "STRAZCA_SIETE reštart siete hotový: dole {} · hore {}",
+                    dole.map_or_else(|e| format!("chyba {e}"), |_| "ok".into()),
+                    hore.map_or_else(|e| format!("chyba {e}"), |_| "ok".into())
+                ));
+                crate::zber::skus_hned();
+            }
             Cin::Obnovena(t) => {
                 hlas_aj_zberacu(&t);
                 let riadky = std::mem::take(&mut *crate::posledna_sanca::zamkni(&DUKAZ_OPRAVY));
@@ -656,13 +839,19 @@ mod beh {
                 zapis_blok(&format!("faza=restart rozhranie={meno} dovod={dovod}"), &riadky);
                 let restarty = crate::aktualizacia::restarty_na_karte().unwrap_or_default();
                 let posledny = posledny_restart_strazcu(&restarty);
-                if !smie_restart(posledny, teraz_s(), uptime_s()) {
+                let odstup = odstup_restartov();
+                if !smie_restart(posledny, teraz_s(), uptime_s(), odstup) {
                     hlas_aj_zberacu(&format!(
-                        "STRAZCA_SIETE reštart NEVYKONANÝ – strážca siete reštartoval pred menej ako {} h ({dovod})",
-                        ODSTUP_RESTARTOV_S / 3600
+                        "STRAZCA_SIETE reštart NEVYKONANÝ – strážca siete reštartoval pred menej ako {} min ({dovod})",
+                        odstup / 60
                     ));
                     s.restart_odmietnuty(uptime_s());
                     return;
+                }
+                // H308: odložené riadky Hýfy (výpadok zberača) na kartu – po štarte odídu zberaču
+                #[cfg(target_pointer_width = "64")]
+                if HYFA.load(Ordering::Relaxed) {
+                    hlas(&crate::hyfa::odklad_na_kartu());
                 }
                 hlas(&format!("{ZNACKA_PRED_RESTARTOM}: {dovod}"));
                 crate::aktualizacia::riadeny_restart(&format!("{ZNACKA_RESTARTU}: {dovod}"));
@@ -951,6 +1140,7 @@ mod skusky {
             zberac_ok_s: ok,
             zberac_chyba_od_s: chyba,
             aktivita: false,
+            adresa: true,
         }
     }
 
@@ -1001,10 +1191,19 @@ mod skusky {
         );
         // po oprave: príjem stojí aj naďalej (ovládač vynuloval počítadlo – stále 0)
         let po =
-            bez(&mut s, t_sondy + 15.0, t_sondy + 400.0, |t| vz(t, 0, t as u64, Some(1200.0), Some(1215.0)));
+            bez(&mut s, t_sondy + 15.0, t_sondy + 800.0, |t| vz(t, 0, t as u64, Some(1200.0), Some(1215.0)));
+        // H308: rebríček – obnova DHCP, reštart siete, až potom reštart krabičky
+        let (t_dhcp, c) = po.iter().find(|(_, c)| matches!(c, Cin::ObnovDhcp(_))).expect("DHCP").clone();
+        assert!(t_dhcp - t_sondy >= PO_OPRAVE_S);
+        assert!(matches!(&c, Cin::ObnovDhcp(d) if d.contains("pricina=linka_prijem stupen=2")), "{c:?}");
+        let (t_siet, _) =
+            po.iter().find(|(_, c)| matches!(c, Cin::RestartSiete(_))).expect("reštart siete").clone();
+        assert!(t_siet - t_dhcp >= PO_OPRAVE_S);
         let (t_restartu, c) = po.iter().find(|(_, c)| matches!(c, Cin::Restart(_))).expect("reštart").clone();
-        assert!(t_restartu - t_sondy >= PO_OPRAVE_S, "reštart najskôr 3 min po oprave ({t_restartu})");
-        assert!(matches!(c, Cin::Restart(d) if d.contains("oprava nepomohla")));
+        assert!(t_restartu - t_siet >= PO_OPRAVE_S, "reštart najskôr 3 min po reštarte siete ({t_restartu})");
+        assert!(
+            matches!(c, Cin::Restart(d) if d.contains("stupeň 3 nepomohol") && d.contains("nič iné nepomohlo"))
+        );
         // po odovzdaní reštartu ticho
         assert!(
             bez(&mut s, t_restartu + 15.0, t_restartu + 600.0, |t| vz(t, 0, t as u64, None, Some(1215.0)))
@@ -1109,8 +1308,46 @@ mod skusky {
                 spojenie,
                 ..vz(t, 700, 700, Some(700.0), Some(715.0))
             });
-            assert!(cin.is_empty(), "bdie {bdie} spojenie {spojenie}: {cin:?}");
+            if bdie && !spojenie {
+                // H308: príčina „kábel“ do denníka raz za výpadok – oprava ani reštart nie
+                assert!(
+                    matches!(&cin[..], [(_, Cin::Hlasenie(x))] if x.contains("pricina=kabel")),
+                    "bdie {bdie} spojenie {spojenie}: {cin:?}"
+                );
+            } else {
+                assert!(cin.is_empty(), "bdie {bdie} spojenie {spojenie}: {cin:?}");
+            }
         }
+    }
+
+    /// H308: spojenie je, adresa z DHCP zmizla – po 5 min rebríček (rozhranie, DHCP, sieť), reštart krabičky nie;
+    /// keď sa adresa vráti, „obnovená“ s príčinou.
+    #[test]
+    fn h308_bez_adresy_rebricek_bez_restartu() {
+        let mut s = Strazca::novy();
+        let _ = bez(&mut s, 0.0, 700.0, |t| vz(t, t as u64, t as u64, Some(t), None));
+        // príjem beží (vysielania), zberač odpovedá (IPv6 miestnej linky), len adresa IPv4 nie je
+        let bez_adresy = |t: f64| Vzorka { adresa: false, ..vz(t, t as u64, t as u64, Some(t), None) };
+        let cin = bez(&mut s, 715.0, 2400.0, bez_adresy);
+        let kroky: Vec<&Cin> = cin.iter().map(|(_, c)| c).collect();
+        assert!(matches!(kroky[0], Cin::Oprav(d) if d.contains("pricina=adresa_dhcp stupen=1")), "{cin:?}");
+        assert!(cin[0].0 - 715.0 >= BEZ_ADRESY_S);
+        assert!(matches!(kroky[1], Cin::ObnovDhcp(_)) && matches!(kroky[2], Cin::RestartSiete(_)), "{cin:?}");
+        assert!(
+            matches!(kroky[3], Cin::Hlasenie(x) if x.contains("reštart") && x.contains("krabičky nie")),
+            "{cin:?}"
+        );
+        assert!(!cin.iter().any(|(_, c)| matches!(c, Cin::Restart(_))));
+        // znova: po oprave sa adresa vráti
+        let mut s = Strazca::novy();
+        let _ = bez(&mut s, 0.0, 700.0, |t| vz(t, t as u64, t as u64, Some(t), None));
+        let cin = bez(&mut s, 715.0, 1100.0, bez_adresy);
+        assert!(matches!(cin.last(), Some((_, Cin::Oprav(_)))), "{cin:?}");
+        let c = s.krok(&vz(1200.0, 1200, 1200, Some(1100.0), None));
+        assert!(
+            matches!(c, Cin::Obnovena(ref x) if x.contains("pricina=adresa_dhcp") && x.contains("adresa z DHCP je späť")),
+            "{c:?}"
+        );
     }
 
     /// Film beží – reštart počká (súhrn najviac raz za 10 min), po filme sa vykoná.
@@ -1141,7 +1378,7 @@ mod skusky {
         let cin = bez(&mut s, 715.0, 1400.0, |t| vz(t, 700, t as u64, Some(700.0), Some(715.0)));
         let t = cin.iter().find(|(_, c)| *c == Cin::Sonda).expect("sonda").0;
         assert!(matches!(s.sonda(false, t), Cin::Oprav(_)));
-        let po = bez(&mut s, t + 15.0, t + 300.0, |x| vz(x, 0, x as u64, Some(700.0), Some(715.0)));
+        let po = bez(&mut s, t + 15.0, t + 800.0, |x| vz(x, 0, x as u64, Some(700.0), Some(715.0)));
         let tr = po.iter().find(|(_, c)| matches!(c, Cin::Restart(_))).expect("reštart").0;
         s.restart_odmietnuty(tr);
         let ticho = bez(&mut s, tr + 15.0, tr + ZNOVA_PO_ODMIETNUTI_S - 15.0, |x| {
@@ -1162,14 +1399,17 @@ mod skusky {
         );
         assert_eq!(posledny_restart_strazcu(&subor), Some(t - 7200));
         assert_eq!(posledny_restart_strazcu("1 iný\r\n"), None);
-        assert!(smie_restart(None, t, 0.0));
-        assert!(!smie_restart(Some(t - 7200), t, 99_999.0), "pred 2 h – nie");
-        assert!(smie_restart(Some(t - 6 * 3600), t, 0.0), "pred 6 h – áno");
+        assert!(smie_restart(None, t, 0.0, ODSTUP_RESTARTOV_S));
+        assert!(!smie_restart(Some(t - 7200), t, 99_999.0, ODSTUP_RESTARTOV_S), "pred 2 h – nie");
+        assert!(smie_restart(Some(t - 6 * 3600), t, 0.0, ODSTUP_RESTARTOV_S), "pred 6 h – áno");
         // hodiny nenastavené (pri zápise alebo teraz) – rozhodne čas behu tohto štartu
-        assert!(!smie_restart(Some(500), t, 3600.0));
-        assert!(smie_restart(Some(500), t, 6.0 * 3600.0));
-        assert!(!smie_restart(Some(t - 100), 900, 100.0));
-        assert!(!smie_restart(Some(t + 500), t, 10.0), "čas z budúcnosti – podľa behu");
+        assert!(!smie_restart(Some(500), t, 3600.0, ODSTUP_RESTARTOV_S));
+        assert!(smie_restart(Some(500), t, 6.0 * 3600.0, ODSTUP_RESTARTOV_S));
+        assert!(!smie_restart(Some(t - 100), 900, 100.0, ODSTUP_RESTARTOV_S));
+        assert!(!smie_restart(Some(t + 500), t, 10.0, ODSTUP_RESTARTOV_S), "čas z budúcnosti – podľa behu");
+        // H308: s Hýfou najviac raz za 30 min
+        assert!(!smie_restart(Some(t - 29 * 60), t, 0.0, ODSTUP_RESTARTOV_HYFA_S));
+        assert!(smie_restart(Some(t - 30 * 60), t, 0.0, ODSTUP_RESTARTOV_HYFA_S));
     }
 
     /// Blok dôkazu: značky, predpona, dĺžka riadkov (≤ 200 aj s časom – R216 oreže na 200), viac riadkov z jedného

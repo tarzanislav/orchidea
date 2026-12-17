@@ -525,8 +525,9 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         z.sklad.zapis_do_prehladu(&format!("{} · {t}", crate::sklad::cas_text((z.cas)())));
                     (z.hlas)(&t);
                 }
-                // H301: riadky robota používateľa do denníka dňa (súhrn po polnoci – `robot::dokonci_suhrny`)
-                if text.starts_with(crate::robot::PREDPONA) {
+                // H301, H308: riadky robota a Hýfy do denníka dňa – `ROBOT_DENNIK_*`, `HYFA_DENNIK_*` (súhrn po
+                // polnoci – `robot::dokonci_suhrny`)
+                if crate::robot::je_riadok(&text) {
                     let _ = crate::robot::zapis(&z.sklad.koren, (z.cas)(), &kto, &text);
                 }
                 // H217: krabička prehráva (riadky FILM_…) – hľadanie krajín počká na pokoj

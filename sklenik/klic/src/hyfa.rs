@@ -1,35 +1,45 @@
-//! **H301 – robot používateľ (syntetický používateľ)** – nápad vlastníka 16. 12. 2026 23:27: malý samostatný proces
-//! `klic --robot` v krabičke používa Domov celý deň ako človek – hlavne server médií S3: Domov → S3 →
-//! plagát → detail → film 20–60 min (pauza, posun, prepnutie zvukovej stopy, zastavenie), chvíľa v Domove, ďalší
-//! film. Účel: presné údaje o teple a stabilite bez človeka pri TV (pre malé modely AI), bez kreditov.
+//! **H308 – Hýfa, AI agent v krabičke** (vznikla z robota používateľa H301). Samostatný proces s menom `hyfa`
+//! (ten istý binárny súbor ako KLÍČ, `argv[0]` = `hyfa`, argument `--hyfa`; starý `--robot` platí ďalej) používa
+//! Domov celý deň ako človek – hlavne server médií S3: Domov → S3 → plagát → detail → film 20–60 min (pauza, posun,
+//! prepnutie zvukovej stopy, zastavenie), chvíľa v Domove, ďalší film. Účel: presné údaje o teple a stabilite bez
+//! človeka pri TV (pre malé modely AI), bez kreditov. Riadky denníka začínajú `HYFA …`, zberač ich ukladá do súborov
+//! `HYFA_*` (`sklenik/zberac/src/robot.rs`).
 //!
 //! **Dohody s vlastníkom (16.–17. 12. 2026):**
-//! - zapína sa **len** riadkom `robot=ano` v SKLENIK.TXT (v obraze predvolene vypnutý); robot **nič nikam neposiela**
-//!   – len riadky `ROBOT …` do denníka krabičky (a zberaču, ako každý riadok denníka);
-//! - beží ako samostatný proces, spúšťa a stráži ho KLÍČ ([`RiadenieRobota`]); pád robota nič iné nepokazí – KLÍČ ho
-//!   po chvíli spustí znova (1, 2, 4 … najviac 15 min);
-//! - klávesy idú **tou istou cestou ako ovládač televízora**: robot napíše `KLUC <meno>`, KLÍČ ich pošle Domovu ako
+//! - zapína sa **len** riadkom `hyfa=ano` (alebo starým `robot=ano`) v SKLENIK.TXT; v obraze je **predvolene
+//!   vypnutá** a do šablóny sa nepíše – verejné obrazy nič neposielajú. Hýfa **nič nikam neposiela** – len riadky
+//!   `HYFA …` do denníka krabičky (a zberaču v domácej sieti, ako každý riadok denníka);
+//! - **správca systému (KLÍČ) ostáva prvým procesom** – Hýfu spúšťa a stráži ([`RiadenieHyfy`]) a dáva jej gombíky
+//!   s hranicami (brána klávesov [`brana`], okno domácnosti [`NastavenieHyfy`]); pád Hýfy nič iné nepokazí – KLÍČ ju
+//!   po chvíli spustí znova (1, 2, 4 … najviac 15 min) a zapíše to (`HYFA stav_hyfy udalost=…`);
+//! - klávesy idú **tou istou cestou ako ovládač televízora**: Hýfa napíše `KLUC <meno>`, KLÍČ ich pošle Domovu ako
 //!   riadok `CEC <kód>` (`RiadenieTv::tlacidlo_cec` – presne ako tlačidlo ovládača TV cez HDMI CEC); Domov ani
 //!   prehrávač nepoznajú rozdiel. Žiadne uinput;
-//! - **ustúpi človeku**: po každom skutočnom stlačení (ovládač, klávesnica, CEC) KLÍČ 30 min nepustí ani jeden kláves
-//!   robota ([`PAUZA_PO_CLOVEKU`]); film, ktorý človek nechal bežať, robot nezastaví;
-//! - **strážca tepla má prednosť**: v núdzi pod stropom robot film zastaví a čaká (potom ešte 10 min chladnutia);
-//! - **nočný pokus 01:30–05:30** (H284): robot medzi **01:00 a 05:30** nič nestláča – pokus potrebuje 30 min
-//!   nečinnosti pred začiatkom; film naplánuje tak, aby skončil do 00:55;
-//! - na reálnom TV len po dohode s vlastníkom – to rieši koordinátor (vypnutím riadku), robot sám nič nezisťuje;
-//! - **výpadok S3** (aktualizácia, reštart servera): robot ho pozná z riadkov S3 (`zlyhala`, `chyba` so sieťou),
+//! - **človek má prednosť**: po každom skutočnom stlačení (ovládač, klávesnica, CEC) KLÍČ 30 min nepustí ani jeden
+//!   kláves Hýfy ([`PAUZA_PO_CLOVEKU`]); film, ktorý človek nechal bežať, Hýfa nezastaví;
+//! - **teplo má prednosť**: v núdzi pod stropom Hýfa film zastaví a čaká (potom ešte 10 min chladnutia);
+//! - **H308: beží 24 h** (na dummy adaptéri) – nočné ticho 01:00–05:30 z H301 je zrušené;
+//! - **H308: okno prednosti domácnosti 17:00–23:00** (predvolené): v ňom hrá film **najviac jedna krabička** – tá,
+//!   ktorá to má v nastavení ([`NastavenieHyfy::vecer_smie_film`], predvolene žiadna), a to bez 4K a bez gigabitu
+//!   (film, ktorý by gigabit potreboval, Hýfa zastaví). Časy sa budú čítať z `HYFA.TXT` (H306) – miesto je
+//!   [`nastavenie`];
+//! - **nič bez informácie**: každé rozhodnutie Hýfy je riadok `HYFA rozhodnutie co=… preco=… udaje=… vysledok=…`,
+//!   stav samotnej Hýfy `HYFA stav_hyfy …` a neobvyklé správanie, ktoré ešte nevieme zaradiť,
+//!   `HYFA anomalia nezaradene co=… udaje=…`. Keď zberač neodpovedá, KLÍČ riadky odloží ([`Odklad`]) a po návrate
+//!   ich pošle (s časom vzniku `cas_vzniku=`); pred reštartom strážcom siete ich zapíše na kartu (`MERANIA/HYFA_ODKLAD.TXT`);
+//! - **výpadok S3** (aktualizácia, reštart servera): Hýfa ho pozná z riadkov S3 (`zlyhala`, `chyba` so sieťou),
 //!   S3 zatvorí, čaká v Domove a skúša znova po 1, 2, 5, 15 min a potom každých 15 min; po návrate riadok
-//!   `ROBOT s3_nedostupne od=HH:MM do=HH:MM pokusov=N`. Plagáty berie z domova S3 (prvé rady – pamäť plagátov
+//!   `HYFA s3_nedostupne od=HH:MM do=HH:MM pokusov=N`. Plagáty berie z domova S3 (prvé rady – pamäť plagátov
 //!   na karte), do knižnice ani hľadania nechodí.
 //!
-//! **Ako robot vie, kde je** (cesty v ponuke z nášho kódu – `tv/src/domov.rs`, `tv/src/s3/domov.rs`, `detail.rs`,
-//! `osd.rs`, `tv_obrazovka.rs`): KLÍČ mu posiela riadky Domova, ktoré už dnes idú do denníka ([`riadok_pre_robota`]):
+//! **Ako Hýfa vie, kde je** (cesty v ponuke z nášho kódu – `tv/src/domov.rs`, `tv/src/s3/domov.rs`, `detail.rs`,
+//! `osd.rs`, `tv_obrazovka.rs`): KLÍČ jej posiela riadky Domova, ktoré už dnes idú do denníka ([`riadok_pre_hyfu`]):
 //! `TV S3: otvorenie …` (S3 otvorené), `S3: detail z pamäte …` (detail), `S3: prehrať – žiadam plán`,
 //! `PREHRAVANIE 1/0` (film), `FILM_OSD … po=…` (zameranie OSD prehrávača – H194), `TV S3: zatvorené` (H301) a riadok
 //! H70 `TV Domov: kláves … na <prvok> – bez pohybu` (zameranie Domova – sonda: kláves Späť, ktorý na Domove nič
 //! nerobí a inde vráti o úroveň). Pevné body ponuky: po štarte Domova, po
 //! zatvorení S3 a po prebudení zo šetriča je zameraná dlaždica S3 (H236); v detaile je prvé tlačidlo Prehrať.
-//! Id ani názvy filmov sa do riadkov nedostanú (S3 ich do denníka nepíše) – robot hlási len polohu plagátu (`volba=r1s3`).
+//! Id ani názvy filmov sa do riadkov nedostanú (S3 ich do denníka nepíše) – Hýfa hlási len polohu plagátu (`volba=r1s3`).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
@@ -38,11 +48,11 @@ use std::time::{Duration, Instant};
 
 /// Po poslednom skutočnom stlačení človeka robot toľko nestláča nič.
 pub const PAUZA_PO_CLOVEKU: Duration = Duration::from_secs(30 * 60);
-/// Tiché okno robota (minúty miestneho dňa): 01:00–05:30 – nočný pokus H284 (01:30–05:30) chce 30 min nečinnosti.
-pub const NOC_OD_MIN: u32 = 60;
-pub const NOC_DO_MIN: u32 = 5 * 60 + 30;
-/// Film musí skončiť aspoň toľko minút pred tichým oknom.
-const REZERVA_PRED_NOCOU_MIN: u32 = 5;
+/// **H308:** okno prednosti domácnosti (minúty miestneho dňa) – predvolené 17:00–23:00.
+pub const DOMACNOST_OD_MIN: u32 = 17 * 60;
+pub const DOMACNOST_DO_MIN: u32 = 23 * 60;
+/// Film musí skončiť aspoň toľko minút pred oknom, v ktorom Hýfa nesmie hrať.
+const REZERVA_PRED_OKNOM_MIN: u32 = 5;
 /// Najkratší a najdlhší film (min).
 const FILM_OD_MIN: u32 = 20;
 const FILM_DO_MIN: u32 = 60;
@@ -60,7 +70,7 @@ const OPAKOVANIE_VYPADKU_MIN: [u64; 4] = [1, 2, 5, 15];
 const NAJVIAC_ZLYHANI: u32 = 5;
 /// Po núdzi strážcu tepla ešte toľko chladnutia.
 const CHLADNUTIE_PO_NUDZI_MIN: u64 = 10;
-/// Riadok `ROBOT stav` raz za toľko minút.
+/// Riadok `HYFA stav` raz za toľko minút.
 const STAV_KAZDYCH_MIN: u64 = 30;
 
 /// Kláves robota (podmnožina tlačidiel ovládača TV – kódy CEC podľa HDMI 1.4b, tabuľka 27).
@@ -120,7 +130,7 @@ impl Kluc {
 // ------------------------------------------------------------------ riadky Domova → signály
 
 /// Riadok Domova, ktorý KLÍČ pošle robotovi (to isté, čo ide do denníka; nič navyše).
-pub fn riadok_pre_robota(r: &str) -> bool {
+pub fn riadok_pre_hyfu(r: &str) -> bool {
     let t = r.trim();
     t == "PREHRAVANIE 1"
         || t == "PREHRAVANIE 0"
@@ -224,7 +234,8 @@ pub fn signal(r: &str) -> Option<Signal> {
 
 // ------------------------------------------------------------------ stav od KLÍČA
 
-/// Riadok `STAV` od KLÍČA: smie stláčať, prečo nie, teplota, film, obraz zapnutý, miestny čas (minúta dňa).
+/// Riadok `STAV` od KLÍČA: smie stláčať, prečo nie, teplota, film, obraz zapnutý, miestny čas (minúta dňa) a okno
+/// (minúty dňa od–do), v ktorom Hýfa nesmie hrať film (H308: prednosť domácnosti).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stav {
     pub smie: bool,
@@ -233,24 +244,34 @@ pub struct Stav {
     pub film: bool,
     pub obraz: bool,
     pub minuta_dna: Option<u32>,
+    pub okno: Option<(u32, u32)>,
 }
 
 impl Default for Stav {
     fn default() -> Stav {
-        Stav { smie: false, dovod: "start".into(), teplota: None, film: false, obraz: true, minuta_dna: None }
+        Stav {
+            smie: false,
+            dovod: "start".into(),
+            teplota: None,
+            film: false,
+            obraz: true,
+            minuta_dna: None,
+            okno: None,
+        }
     }
 }
 
 impl Stav {
     pub fn riadok(&self) -> String {
         format!(
-            "STAV smie={} dovod={} t={} film={} obraz={} cas={}",
+            "STAV smie={} dovod={} t={} film={} obraz={} cas={} okno={}",
             u8::from(self.smie),
             self.dovod,
             self.teplota.map_or("-".into(), |t| format!("{t:.1}")),
             u8::from(self.film),
             u8::from(self.obraz),
-            self.minuta_dna.map_or("-".into(), |m| m.to_string())
+            self.minuta_dna.map_or("-".into(), |m| m.to_string()),
+            self.okno.map_or("-".into(), |(od, d)| format!("{od}-{d}"))
         )
     }
 
@@ -269,6 +290,12 @@ impl Stav {
                 "film" => s.film = v == "1",
                 "obraz" => s.obraz = v == "1",
                 "cas" => s.minuta_dna = v.parse().ok().filter(|m| *m < 1440),
+                "okno" => {
+                    s.okno = v
+                        .split_once('-')
+                        .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
+                        .filter(|(a, b)| *a < 1440 && *b <= 1440 && a != b)
+                }
                 _ => {}
             }
         }
@@ -276,21 +303,50 @@ impl Stav {
     }
 }
 
-/// Minúta dňa je v tichom okne robota (01:00–05:30).
-pub fn je_noc(minuta_dna: u32) -> bool {
-    (NOC_OD_MIN..NOC_DO_MIN).contains(&minuta_dna)
+/// Minúta dňa je v okne od–do (aj cez polnoc, napr. 22:00–02:00).
+pub fn v_okne(minuta_dna: u32, (od, do_): (u32, u32)) -> bool {
+    if od <= do_ { (od..do_).contains(&minuta_dna) } else { minuta_dna >= od || minuta_dna < do_ }
 }
 
-/// Minút do tichého okna (01:00).
-fn do_noci(minuta_dna: u32) -> u32 {
-    (NOC_OD_MIN + 1440 - minuta_dna) % 1440
+/// Minút do začiatku okna (v okne 0).
+fn do_okna(minuta_dna: u32, okno: (u32, u32)) -> u32 {
+    if v_okne(minuta_dna, okno) { 0 } else { (okno.0 + 1440 - minuta_dna) % 1440 }
+}
+
+/// **H308:** gombíky Hýfy, ktoré jej dáva KLÍČ (hranice). Zatiaľ predvolené hodnoty; v piatok (H306) ich KLÍČ
+/// prečíta z `HYFA.TXT` na karte – miesto zapojenia je [`nastavenie`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NastavenieHyfy {
+    /// okno prednosti domácnosti (minúty dňa od–do) – predvolené 17:00–23:00
+    pub domacnost: (u32, u32),
+    /// táto krabička smie v okne domácnosti hrať film (v domácnosti najviac jedna, bez 4K a bez gigabitu);
+    /// predvolene nie – večer nehrá žiadna krabička
+    pub vecer_smie_film: bool,
+}
+
+impl Default for NastavenieHyfy {
+    fn default() -> NastavenieHyfy {
+        NastavenieHyfy { domacnost: (DOMACNOST_OD_MIN, DOMACNOST_DO_MIN), vecer_smie_film: false }
+    }
+}
+
+impl NastavenieHyfy {
+    /// Okno, v ktorom Hýfa na tejto krabičke nesmie hrať film (`None` – smie celý deň).
+    pub fn okno_bez_filmu(&self) -> Option<(u32, u32)> {
+        (!self.vecer_smie_film).then_some(self.domacnost)
+    }
+}
+
+/// **H308:** nastavenie Hýfy – sem sa v H306 zapojí `HYFA.TXT` (časy okna, ktorá krabička smie večer hrať).
+pub fn nastavenie() -> NastavenieHyfy {
+    NastavenieHyfy::default()
 }
 
 fn hhmm(m: Option<u32>) -> String {
     m.map_or("-".into(), |m| format!("{:02}:{:02}", m / 60, m % 60))
 }
 
-// ------------------------------------------------------------------ robot (čistá logika, čas v ms)
+// ------------------------------------------------------------------ Hýfa (čistá logika, čas v ms)
 
 /// Náhodné čísla xorshift64* (Vigna 2016) – len na výber plagátu a časov, nič tajné.
 #[derive(Debug, Clone)]
@@ -377,7 +433,7 @@ impl Film {
         });
         let avg = (n > 0).then(|| self.teploty.iter().sum::<f64>() / n as f64);
         format!(
-            "ROBOT film vysledok={vysledok} volba={} plan_min={} min={min:.1} t_min={} t_avg={} t_max={}",
+            "HYFA film vysledok={vysledok} volba={} plan_min={} min={min:.1} t_min={} t_avg={} t_max={}",
             self.volba,
             self.plan_min,
             t(lo),
@@ -482,9 +538,15 @@ pub enum Vystup {
     Riadok(String),
 }
 
-/// Robot používateľ – čistá logika (čas v ms od štartu procesu).
+/// Krátke meno fázy pre riadky denníka.
+fn meno_fazy(f: &Faza) -> String {
+    let t = format!("{f:?}");
+    t.split([' ', '(', '{']).next().unwrap_or("?").to_string()
+}
+
+/// Hýfa – čistá logika (čas v ms od štartu procesu).
 #[derive(Debug)]
-pub struct Robot {
+pub struct Hyfa {
     faza: Faza,
     stav: Stav,
     nahoda: Nahoda,
@@ -494,22 +556,24 @@ pub struct Robot {
     /// výpadok S3: (od – miestny čas, pokusov)
     vypadok: Option<(Option<u32>, u32)>,
     posledny_stav: u64,
-    /// hlásené tiché okno pred nocou (raz)
-    noc_hlasena: bool,
+    /// hlásené okno bez filmu (raz za okno)
+    okno_hlasene: bool,
 }
 
-impl Robot {
-    pub fn novy(semienko: u64) -> Robot {
-        Robot {
+impl Hyfa {
+    pub fn novy(semienko: u64) -> Hyfa {
+        Hyfa {
             faza: Faza::Ustupil { dovod: "start".into(), od: 0 },
             stav: Stav::default(),
             nahoda: Nahoda::nova(semienko),
-            vystup: vec![Vystup::Riadok("ROBOT start (H301) – čakám na stav od KLÍČA".into())],
+            vystup: vec![Vystup::Riadok(
+                "HYFA stav_hyfy udalost=start_procesu (H308) – čakám na stav od KLÍČA".into(),
+            )],
             zlyhani: 0,
             filmov: 0,
             vypadok: None,
             posledny_stav: 0,
-            noc_hlasena: false,
+            okno_hlasene: false,
         }
     }
 
@@ -521,20 +585,52 @@ impl Robot {
         self.vystup.push(Vystup::Riadok(r));
     }
 
+    /// Údaje, z ktorých Hýfa rozhoduje (bez medzier – jedno pole riadku).
+    fn udaje(&self) -> String {
+        format!(
+            "t:{},cas:{},film:{},obraz:{},brana:{},faza:{}",
+            self.stav.teplota.map_or("-".into(), |t| format!("{t:.1}")),
+            hhmm(self.stav.minuta_dna),
+            u8::from(self.stav.film),
+            u8::from(self.stav.obraz),
+            if self.stav.smie { "-" } else { self.stav.dovod.as_str() },
+            meno_fazy(&self.faza)
+        )
+    }
+
+    /// **H308 – nič bez informácie:** rozhodnutie Hýfy (čo, prečo, z akých údajov, výsledok).
+    fn rozhodnutie(&mut self, co: &str, preco: &str, vysledok: &str) {
+        let u = self.udaje();
+        self.riadok(format!("HYFA rozhodnutie co={co} preco={preco} udaje={u} vysledok={vysledok}"));
+    }
+
+    /// **H308:** neobvyklé správanie, ktoré ešte nevieme zaradiť (chyba, alebo niečo, čo nepoznáme).
+    fn anomalia(&mut self, co: &str, navyse: &str) {
+        let u = self.udaje();
+        let n = if navyse.is_empty() { String::new() } else { format!(" {navyse}") };
+        self.riadok(format!("HYFA anomalia nezaradene co={co} udaje={u}{n}"));
+    }
+
     fn krok_riadok(&mut self, krok: &str, vysledok: &str, navyse: &str) {
         let t = self.stav.teplota.map_or("-".into(), |t| format!("{t:.1}"));
         let n = if navyse.is_empty() { String::new() } else { format!(" {navyse}") };
-        self.riadok(format!("ROBOT scenar=s3_film krok={krok} vysledok={vysledok}{n} t={t}"));
+        self.riadok(format!("HYFA scenar=s3_film krok={krok} vysledok={vysledok}{n} t={t}"));
     }
 
     fn chyba(&mut self, krok: &str, dovod: &str, teraz: u64) {
         self.zlyhani += 1;
-        self.riadok(format!("ROBOT chyba krok={krok} dovod={dovod} za_sebou={}", self.zlyhani));
+        self.riadok(format!("HYFA chyba krok={krok} dovod={dovod} za_sebou={}", self.zlyhani));
         if self.zlyhani >= NAJVIAC_ZLYHANI {
             self.zlyhani = 0;
-            self.riadok("ROBOT chyba krok=- dovod=opakovane_zlyhania – pauza 30 min".into());
+            self.riadok("HYFA chyba krok=- dovod=opakovane_zlyhania – pauza 30 min".into());
+            self.rozhodnutie(
+                "pauza_30_min",
+                &format!("{NAJVIAC_ZLYHANI}_zlyhani_za_sebou_posledne_{krok}"),
+                "pauza",
+            );
             self.faza = Faza::Pauza { do_ms: teraz + 30 * 60_000, potom: Potom::Hladat };
         } else {
+            self.rozhodnutie("hladat_polohu", &format!("chyba_{krok}_{dovod}"), "kluc_domov");
             self.faza = Faza::Hlada { krok: Hladanie::Domov, od: teraz, pokus: 0 };
             self.kluc(Kluc::Domov);
         }
@@ -580,19 +676,24 @@ impl Robot {
             if let Faza::Ustupil { dovod, od } = &self.faza {
                 let (dovod, od) = (dovod.clone(), *od);
                 let min = teraz.saturating_sub(od) / 60_000;
-                self.riadok(format!("ROBOT pokracuje po={dovod} min={min}"));
+                self.riadok(format!("HYFA pokracuje po={dovod} min={min}"));
                 self.faza = if dovod == "nudza" {
                     Faza::Pauza { do_ms: teraz + CHLADNUTIE_PO_NUDZI_MIN * 60_000, potom: Potom::Hladat }
                 } else {
                     Faza::Hlada { krok: Hladanie::Sonda, od: teraz, pokus: 0 }
                 };
-                if let Faza::Hlada { .. } = self.faza {
+                let vysledok = if let Faza::Hlada { .. } = self.faza {
                     if self.stav.film {
                         self.faza = Faza::CudziFilm;
+                        "caka_na_koniec_cudzieho_filmu"
                     } else {
                         self.kluc(Kluc::Spat);
+                        "sonda_polohy"
                     }
-                }
+                } else {
+                    "chladnutie_10_min"
+                };
+                self.rozhodnutie("pokracovat", &format!("brana_otvorena_po_{dovod}_{min}_min"), vysledok);
             }
             return;
         }
@@ -608,18 +709,24 @@ impl Robot {
             _ => None,
         };
         let zastavi = dovod != "clovek" && dovod != "domov";
+        let mut vysledok = "caka";
         if let Some(f) = film {
             let r = f.riadok_vysledku(&format!("prerusene_{dovod}"), teraz);
             self.riadok(r);
             if zastavi && self.stav.film {
                 self.kluc(Kluc::Stop);
+                vysledok = "stop_filmu_a_caka";
+            } else {
+                vysledok = "film_necha_a_caka";
             }
-        } else if zastavi && self.stav.film && bol.smie && dovod != "noc" {
-            // film robota v štarte (ešte bez PREHRAVANIE 1) – zastaviť
+        } else if zastavi && self.stav.film && bol.smie {
+            // film Hýfy v štarte (ešte bez PREHRAVANIE 1) – zastaviť
             self.kluc(Kluc::Stop);
+            vysledok = "stop_filmu_a_caka";
         }
         if dovod != "start" {
-            self.riadok(format!("ROBOT ustupil dovod={dovod}"));
+            self.riadok(format!("HYFA ustupil dovod={dovod}"));
+            self.rozhodnutie("ustupit", &format!("brana_zatvorena_{dovod}"), vysledok);
         }
     }
 
@@ -637,9 +744,10 @@ impl Robot {
             if let Some(f) = f {
                 let r = f.riadok_vysledku("domov_restart", teraz);
                 self.riadok(r);
+                self.anomalia("domov_novy_proces_pocas_filmu_hyfy", "");
             }
             if matches!(self.faza, Faza::Pripraveny) {
-                self.riadok("ROBOT udalost=domov_start".into());
+                self.riadok("HYFA udalost=domov_start".into());
                 self.faza = Faza::Pauza { do_ms: teraz + 10_000, potom: Potom::Film };
             }
             return;
@@ -662,7 +770,7 @@ impl Robot {
         self.faza = match (faza, s) {
             (Faza::Hlada { krok: Hladanie::Sonda, od, pokus }, Signal::Zameranie(z)) => {
                 if z.contains("MedialnyServer") {
-                    self.riadok("ROBOT poloha=domov_s3".into());
+                    self.riadok("HYFA poloha=domov_s3".into());
                     Faza::Pripraveny
                 } else if z.contains("Lyra") && pokus < 8 {
                     // poradie Domova LÝRA → server médií (H242): S3 je vpravo (len raz)
@@ -671,7 +779,7 @@ impl Robot {
                 } else {
                     let _ = od;
                     self.riadok(format!(
-                        "ROBOT poloha=domov zameranie={} – čakám na zhasnutie obrazu (prebudenie = S3, H236)",
+                        "HYFA poloha=domov zameranie={} – čakám na zhasnutie obrazu (prebudenie = S3, H236)",
                         z.split('(').next().unwrap_or("?")
                     ));
                     Faza::Hlada { krok: Hladanie::Zhasnutie, od: teraz, pokus }
@@ -682,7 +790,7 @@ impl Robot {
                 self.navrhni_vyber(teraz)
             }
             (Faza::OtvaraS3 { .. } | Faza::Vybera { .. }, Signal::S3Nenastavene) => {
-                self.riadok("ROBOT chyba krok=otvor_s3 dovod=s3_nenastavene – pauza 60 min".into());
+                self.riadok("HYFA chyba krok=otvor_s3 dovod=s3_nenastavene – pauza 60 min".into());
                 self.kluc(Kluc::Domov);
                 Faza::Pauza { do_ms: teraz + 60 * 60_000, potom: Potom::Hladat }
             }
@@ -714,7 +822,7 @@ impl Robot {
                 self.zlyhani = 0;
                 if let Some((od_cas, pokusov)) = self.vypadok.take() {
                     self.riadok(format!(
-                        "ROBOT s3_nedostupne od={} do={} pokusov={pokusov}",
+                        "HYFA s3_nedostupne od={} do={} pokusov={pokusov}",
                         hhmm(od_cas),
                         hhmm(self.stav.minuta_dna)
                     ));
@@ -738,8 +846,18 @@ impl Robot {
                 Faza::ZatvaraS3 { od: teraz, potom: Potom::Film }
             }
             (Faza::ZatvaraS3 { potom, .. }, Signal::S3Zatvorene) => self.po_zatvoreni(potom, teraz),
+            // film začal bez klávesu Hýfy (človek bez stlačenia, ďalší diel, Domov sám) – Hýfa ho nechá a čaká
+            (
+                f @ (Faza::Pripraveny | Faza::Pauza { .. } | Faza::Hlada { .. } | Faza::OtvaraS3 { .. }),
+                Signal::Prehrava(true),
+            ) => {
+                let co = format!("film_zacal_bez_hyfy_vo_faze_{}", meno_fazy(&f));
+                self.anomalia(&co, "");
+                self.rozhodnutie("necha_film", "film_nezacala_hyfa", "caka_na_koniec");
+                Faza::CudziFilm
+            }
             (Faza::CudziFilm, Signal::Prehrava(false)) => {
-                self.riadok("ROBOT cudzi_film=skoncil".into());
+                self.riadok("HYFA cudzi_film=skoncil".into());
                 self.sonda(teraz, 0)
             }
             (f, _) => f,
@@ -767,9 +885,14 @@ impl Robot {
         self.vypadok = Some((od, n));
         let dalsi = opakovanie_vypadku_min(n);
         if n == 1 {
-            self.riadok(format!("ROBOT s3_nedostupne od={} do=- – čakám v Domove", hhmm(od)));
+            self.riadok(format!("HYFA s3_nedostupne od={} do=- – čakám v Domove", hhmm(od)));
         }
-        self.riadok(format!("ROBOT s3_pokus={n} vysledok=nedostupne dalsi_o_min={dalsi}"));
+        self.riadok(format!("HYFA s3_pokus={n} vysledok=nedostupne dalsi_o_min={dalsi}"));
+        self.rozhodnutie(
+            "cakat_v_domove",
+            "s3_nedostupne_siet_alebo_server",
+            &format!("dalsi_pokus_o_{dalsi}_min"),
+        );
         self.kluc(Kluc::Domov);
         self.faza = Faza::ZatvaraS3 { od: teraz, potom: Potom::Film };
     }
@@ -789,8 +912,9 @@ impl Robot {
 
     fn naplanuj_film(&mut self, teraz: u64, volba: String) -> Film {
         let mut dlzka = self.nahoda.medzi(u64::from(FILM_OD_MIN), u64::from(FILM_DO_MIN)) as u32;
-        if let Some(m) = self.stav.minuta_dna {
-            dlzka = dlzka.min(do_noci(m).saturating_sub(REZERVA_PRED_NOCOU_MIN));
+        let pred = dlzka;
+        if let (Some(m), Some(o)) = (self.stav.minuta_dna, self.stav.okno) {
+            dlzka = dlzka.min(do_okna(m, o).saturating_sub(REZERVA_PRED_OKNOM_MIN));
         }
         let dlzka = dlzka.max(1);
         let min = |m: u64| teraz + m * 60_000;
@@ -810,7 +934,9 @@ impl Robot {
         }
         u.push((min(d), Ukon::Stop));
         u.sort_by_key(|(t, _)| *t);
-        self.riadok(format!("ROBOT film zaciatok volba={volba} plan_min={dlzka} ukonov={}", u.len() - 1));
+        self.riadok(format!("HYFA film zaciatok volba={volba} plan_min={dlzka} ukonov={}", u.len() - 1));
+        let preco = if dlzka < pred { "nahodna_dlzka_skratena_pred_oknom" } else { "nahodna_dlzka" };
+        self.rozhodnutie("film", preco, &format!("plan_min={dlzka}"));
         Film {
             volba,
             zaciatok: teraz,
@@ -828,7 +954,7 @@ impl Robot {
             f.osd = Some(p.clone());
         }
         let Some((krok, od)) = f.zvuk.clone() else { return };
-        let vypis = |r: &mut Robot, v: &str| r.krok_riadok("zvuk", v, "");
+        let vypis = |r: &mut Hyfa, v: &str| r.krok_riadok("zvuk", v, "");
         match (krok, po.as_deref()) {
             (_, None) if teraz.saturating_sub(od) >= LEHOTA_ODOZVY_MS => {
                 vypis(self, "bez_odozvy");
@@ -875,8 +1001,10 @@ impl Robot {
             (k, Some(p)) => {
                 // nečakané zameranie (napr. pás bez tlačidla Zvuk) – skryť OSD
                 let v = if matches!(k, KrokZvuku::KZvuku(_)) { "bez_tlacidla" } else { "necakane" };
-                let _ = p;
                 vypis(self, v);
+                if v == "necakane" {
+                    self.anomalia("osd_necakane_zameranie", &format!("krok={k:?} po={p}").replace(' ', ""));
+                }
                 self.kluc(Kluc::Spat);
                 self.kluc(Kluc::Spat);
                 f.zvuk = None;
@@ -889,9 +1017,8 @@ impl Robot {
         if teraz >= self.posledny_stav + STAV_KAZDYCH_MIN * 60_000 || self.posledny_stav == 0 {
             self.posledny_stav = teraz.max(1);
             let t = self.stav.teplota.map_or("-".into(), |t| format!("{t:.1}"));
-            let faza = format!("{:?}", self.faza);
-            let faza = faza.split([' ', '(', '{']).next().unwrap_or("?").to_string();
-            self.riadok(format!("ROBOT stav faza={faza} filmov={} t={t}", self.filmov));
+            let faza = meno_fazy(&self.faza);
+            self.riadok(format!("HYFA stav faza={faza} filmov={} t={t}", self.filmov));
         }
         let faza = std::mem::replace(&mut self.faza, Faza::Pripraveny);
         self.faza = match faza {
@@ -919,7 +1046,7 @@ impl Robot {
                     self.kluc(Kluc::Domov);
                     Faza::Hlada { krok: Hladanie::Domov, od: teraz, pokus: pokus + 1 }
                 } else {
-                    self.riadok("ROBOT poloha=neznama – čakám na zhasnutie obrazu".into());
+                    self.riadok("HYFA poloha=neznama – čakám na zhasnutie obrazu".into());
                     Faza::Hlada { krok: Hladanie::Zhasnutie, od: teraz, pokus }
                 }
             }
@@ -928,9 +1055,8 @@ impl Robot {
                     self.kluc(Kluc::Spat);
                     Faza::Hlada { krok: Hladanie::Prebudenie, od: teraz, pokus }
                 } else if teraz >= od + 60 * 60_000 {
-                    self.riadok(
-                        "ROBOT chyba krok=hladanie dovod=obraz_nezhasol_60_min – pauza 30 min".into(),
-                    );
+                    self.riadok("HYFA chyba krok=hladanie dovod=obraz_nezhasol_60_min – pauza 30 min".into());
+                    self.anomalia("obraz_nezhasol_60_min", "");
                     Faza::Pauza { do_ms: teraz + 30 * 60_000, potom: Potom::Hladat }
                 } else {
                     Faza::Hlada { krok: Hladanie::Zhasnutie, od, pokus }
@@ -1005,6 +1131,7 @@ impl Robot {
             Faza::Konci { od, film, .. } if teraz >= od + 20_000 => {
                 let r = film.riadok_vysledku("chyba_stop", teraz);
                 self.riadok(r);
+                self.anomalia("film_sa_nezastavil_20_s_po_stop", "");
                 self.chyba("stop", "bez_odozvy", teraz);
                 return;
             }
@@ -1052,19 +1179,22 @@ impl Robot {
 
     /// Z Domova (zameranie na S3) ďalší film – ak to čas dovolí.
     fn zacni_film(&mut self, teraz: u64) -> Faza {
-        if let Some(m) = self.stav.minuta_dna
-            && do_noci(m) < FILM_OD_MIN.min(15) + REZERVA_PRED_NOCOU_MIN
+        if let (Some(m), Some(o)) = (self.stav.minuta_dna, self.stav.okno)
+            && do_okna(m, o) < FILM_OD_MIN.min(15) + REZERVA_PRED_OKNOM_MIN
         {
-            if !self.noc_hlasena {
-                self.noc_hlasena = true;
-                self.riadok(format!(
-                    "ROBOT noc – nový film už nie (o {} min tiché okno 01:00–05:30)",
-                    do_noci(m)
-                ));
+            if !self.okno_hlasene {
+                self.okno_hlasene = true;
+                let preco = format!(
+                    "o_{}_min_okno_domacnosti_{}-{}",
+                    do_okna(m, o),
+                    hhmm(Some(o.0)),
+                    hhmm(Some(o.1 % 1440))
+                );
+                self.rozhodnutie("novy_film_nie", &preco, "caka_v_domove_kontrola_o_5_min");
             }
             return Faza::Pauza { do_ms: teraz + 5 * 60_000, potom: Potom::Film };
         }
-        self.noc_hlasena = false;
+        self.okno_hlasene = false;
         if !self.stav.obraz {
             // obraz spí – prvé tlačidlo ho len prebudí (zameranie na S3, H236)
             self.kluc(Kluc::Spat);
@@ -1072,7 +1202,7 @@ impl Robot {
         }
         if self.vypadok.is_some() {
             let n = self.vypadok.map_or(0, |v| v.1);
-            self.riadok(format!("ROBOT s3_skusam pokus={}", n + 1));
+            self.riadok(format!("HYFA s3_skusam pokus={}", n + 1));
         }
         self.kluc(Kluc::Ok);
         Faza::OtvaraS3 { od: teraz }
@@ -1083,13 +1213,14 @@ fn opakovanie_vypadku_min(pokus: u32) -> u64 {
     OPAKOVANIE_VYPADKU_MIN.get(pokus.saturating_sub(1) as usize).copied().unwrap_or(15)
 }
 
-// ------------------------------------------------------------------ proces `klic --robot`
+// ------------------------------------------------------------------ proces `hyfa`
 
-/// `klic --robot` – riadky od KLÍČA na štandardnom vstupe, klávesy a riadky `ROBOT` na výstupe. Koniec vstupu =
-/// koniec robota.
+/// Proces `hyfa` (`argv[0]` = `hyfa`, `klic --hyfa`, starý `klic --robot`) – riadky od KLÍČA na štandardnom vstupe,
+/// klávesy a riadky `HYFA` na výstupe. Koniec vstupu = koniec Hýfy.
 pub fn prikaz() -> i32 {
+    crate::sys::nastav_meno_procesu("hyfa");
     let (tx, rx) = mpsc::channel::<String>();
-    let _ = std::thread::Builder::new().name("robot-vstup".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("hyfa-vstup".into()).spawn(move || {
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
             if tx.send(r).is_err() {
                 return;
@@ -1100,12 +1231,12 @@ pub fn prikaz() -> i32 {
     let semienko =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
             ^ u64::from(std::process::id());
-    let mut robot = Robot::novy(semienko);
+    let mut hyfa = Hyfa::novy(semienko);
     let mut out = std::io::stdout().lock();
     loop {
         let teraz = start.elapsed().as_millis() as u64;
-        robot.tik(teraz);
-        for v in robot.vezmi() {
+        hyfa.tik(teraz);
+        for v in hyfa.vezmi() {
             let r = match v {
                 Vystup::Kluc(k) => format!("KLUC {}", k.meno()),
                 Vystup::Riadok(r) => r,
@@ -1115,13 +1246,13 @@ pub fn prikaz() -> i32 {
             }
         }
         let teraz = start.elapsed().as_millis() as u64;
-        let cakat = robot.termin(teraz).saturating_sub(teraz).clamp(50, 30_000);
+        let cakat = hyfa.termin(teraz).saturating_sub(teraz).clamp(50, 30_000);
         match rx.recv_timeout(Duration::from_millis(cakat)) {
             Ok(r) => {
-                robot.vstup(&r, start.elapsed().as_millis() as u64);
+                hyfa.vstup(&r, start.elapsed().as_millis() as u64);
                 // ďalšie čakajúce riadky naraz
                 while let Ok(r) = rx.try_recv() {
-                    robot.vstup(&r, start.elapsed().as_millis() as u64);
+                    hyfa.vstup(&r, start.elapsed().as_millis() as u64);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1132,7 +1263,7 @@ pub fn prikaz() -> i32 {
 
 // ------------------------------------------------------------------ strana KLÍČA
 
-/// Stav KLÍČA pre bránu robota.
+/// Stav KLÍČA pre bránu Hýfy.
 #[derive(Debug, Clone, Copy)]
 pub struct StavKlica {
     /// Domov beží a má obrazovku (nie hybrid, meranie, obnova)
@@ -1146,10 +1277,12 @@ pub struct StavKlica {
     pub miestne_s: Option<i64>,
     /// pripravená nová verzia čaká na nečinnosť (reštart)
     pub aktualizacia: bool,
+    /// **H308:** film má gigabit (H303 – film 4K s vysokým tokom alebo poistka zásobníka)
+    pub gigabit: bool,
 }
 
-/// Brána klávesov robota: (smie, dôvod, smie aspoň zastaviť film).
-pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>) -> (bool, &'static str, bool) {
+/// Brána klávesov Hýfy: (smie, dôvod, smie aspoň zastaviť film). Poradie = prednosť: človek, teplo, domácnosť.
+pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) -> (bool, &'static str, bool) {
     if !s.domov_bezi {
         return (false, "domov", false);
     }
@@ -1159,8 +1292,16 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>) -> (bool, &'static str
     if s.nudza {
         return (false, "nudza", true);
     }
-    if s.miestne_s.is_some_and(|m| je_noc((m.rem_euclid(86_400) / 60) as u32)) {
-        return (false, "noc", true);
+    // H308: okno prednosti domácnosti – film len na krabičke, ktorá smie, a bez gigabitu
+    if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32)
+        && v_okne(m, n.domacnost)
+    {
+        if !n.vecer_smie_film {
+            return (false, "domacnost", true);
+        }
+        if s.gigabit {
+            return (false, "domacnost_gigabit", true);
+        }
     }
     if s.aktualizacia {
         return (false, "aktualizacia", true);
@@ -1168,39 +1309,55 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>) -> (bool, &'static str
     (true, "-", true)
 }
 
-/// Bežiaci proces robota.
+/// Bežiaci proces Hýfy.
 #[derive(Debug)]
 struct Proces {
     dieta: std::process::Child,
     vstup: std::process::ChildStdin,
     riadky: mpsc::Receiver<String>,
+    od: Instant,
 }
 
 /// Výsledok kroku pre hlavnú slučku KLÍČA.
 #[derive(Debug, Default)]
-pub struct KrokRobota {
+pub struct KrokHyfy {
     /// kódy CEC pre Domov (pustené bránou)
     pub cec: Vec<u8>,
-    /// riadky do denníka (a zberaču)
+    /// riadky do denníka (a zberaču – cez [`Odklad`], keď zberač neodpovedá)
     pub riadky: Vec<String>,
 }
 
-/// KLÍČ: spúšťa a stráži proces robota, posiela mu stav a riadky Domova, púšťa jeho klávesy cez bránu.
+/// KLÍČ: spúšťa a stráži proces Hýfy, posiela jej stav a riadky Domova, púšťa jej klávesy cez bránu.
 #[derive(Debug, Default)]
-pub struct RiadenieRobota {
+pub struct RiadenieHyfy {
     proces: Option<Proces>,
     dalsi_start: Option<Instant>,
     padov: u32,
+    startov: u32,
     clovek: Option<Instant>,
     posledny_stav: Option<(String, Instant)>,
+    /// hardvérový strážny časovač KLÍČA (R99) – do riadku štartu Hýfy
+    strazny_casovac: Option<bool>,
+    /// zahodené riadky Hýfy (zaplavenie) od posledného hlásenia
+    zahodenych: u32,
 }
 
-/// Najviac riadkov robota za jeden krok KLÍČA (obrana proti zaplaveniu denníka).
+/// Najviac riadkov Hýfy za jeden krok KLÍČA (obrana proti zaplaveniu denníka).
 const NAJVIAC_RIADKOV_ZA_KROK: usize = 20;
 
-impl RiadenieRobota {
-    pub fn nove() -> RiadenieRobota {
-        RiadenieRobota::default()
+/// Popis konca procesu (kód alebo signál).
+fn popis_konca(s: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (s.code(), s.signal()) {
+        (Some(k), _) => format!("kod={k}"),
+        (None, Some(sig)) => format!("signal={sig}"),
+        _ => "neznamy".into(),
+    }
+}
+
+impl RiadenieHyfy {
+    pub fn nove() -> RiadenieHyfy {
+        RiadenieHyfy::default()
     }
 
     /// Človek stlačil skutočný ovládač, klávesnicu alebo tlačidlo TV (CEC).
@@ -1208,11 +1365,17 @@ impl RiadenieRobota {
         self.clovek = Some(t);
     }
 
-    fn spusti(&mut self) -> std::io::Result<()> {
+    /// Má KLÍČ hardvérový strážny časovač (R99)? Ak KLÍČ zamrzne, krabička sa sama reštartuje.
+    pub fn strazny_casovac(&mut self, je: bool) {
+        self.strazny_casovac = Some(je);
+    }
+
+    fn spusti(&mut self, teraz: Instant) -> std::io::Result<u32> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let mut dieta = Command::new("/proc/self/exe")
-            .arg("--robot")
+            .arg0("hyfa")
+            .arg("--hyfa")
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1220,32 +1383,42 @@ impl RiadenieRobota {
             .spawn()?;
         let vystup = dieta.stdout.take().ok_or_else(|| std::io::Error::other("bez výstupu"))?;
         let vstup = dieta.stdin.take().ok_or_else(|| std::io::Error::other("bez vstupu"))?;
+        {
+            use std::os::fd::AsRawFd;
+            // H205 D2: rúra bez čakania – zaseknutá Hýfa nikdy nezastaví KLÍČ
+            let _ = crate::sys::bez_cakania(vstup.as_raw_fd());
+        }
         let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new().name("robot-vystup".into()).spawn(move || {
+        std::thread::Builder::new().name("hyfa-vystup".into()).spawn(move || {
             for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
                 if tx.send(r).is_err() {
                     break;
                 }
             }
         })?;
-        self.proces = Some(Proces { dieta, vstup, riadky: rx });
-        Ok(())
+        let pid = dieta.id();
+        self.proces = Some(Proces { dieta, vstup, riadky: rx, od: teraz });
+        Ok(pid)
     }
 
-    /// Jeden krok (hlavná slučka KLÍČA): `zapnuty` = `robot=ano`, `domov_riadky` = nové riadky Domova pre robota.
+    /// Jeden krok (hlavná slučka KLÍČA): `zapnuty` = `hyfa=ano` (`robot=ano`), `domov_riadky` = nové riadky Domova.
     pub fn krok(
         &mut self,
         teraz: Instant,
         zapnuty: bool,
         s: &StavKlica,
+        n: &NastavenieHyfy,
         domov_riadky: Vec<String>,
-    ) -> KrokRobota {
-        let mut k = KrokRobota::default();
+    ) -> KrokHyfy {
+        let mut k = KrokHyfy::default();
         if !zapnuty {
             if let Some(mut p) = self.proces.take() {
                 let _ = p.dieta.kill();
                 let _ = p.dieta.wait();
-                k.riadky.push("ROBOT vypnutý (robot= v SKLENIK.TXT)".into());
+                k.riadky.push(
+                    "HYFA stav_hyfy udalost=vypnuta dovod=nastavenie (hyfa=/robot= v SKLENIK.TXT) – proces ukončený"
+                        .into(),
+                );
             }
             return k;
         }
@@ -1253,17 +1426,34 @@ impl RiadenieRobota {
             if self.dalsi_start.is_some_and(|t| teraz < t) {
                 return k;
             }
-            match self.spusti() {
-                Ok(()) => k.riadky.push(format!("ROBOT proces spustený (H301, štart č. {})", self.padov + 1)),
+            match self.spusti(teraz) {
+                Ok(pid) => {
+                    self.startov += 1;
+                    let udalost = if self.startov == 1 { "start" } else { "restart_klicom" };
+                    k.riadky.push(format!(
+                        "HYFA stav_hyfy udalost={udalost} pid={pid} start_c={} padov={} strazny_casovac={} \
+                         okno_domacnosti={}-{} vecer_film={} (H308)",
+                        self.startov,
+                        self.padov,
+                        match self.strazny_casovac {
+                            Some(true) => "ano",
+                            Some(false) => "nie",
+                            None => "?",
+                        },
+                        hhmm(Some(n.domacnost.0)),
+                        hhmm(Some(n.domacnost.1 % 1440)),
+                        if n.vecer_smie_film { "ano" } else { "nie" }
+                    ));
+                }
                 Err(e) => {
-                    k.riadky.push(format!("ROBOT proces sa nespustil – {e}"));
-                    self.po_pade(teraz, &mut k);
+                    k.riadky.push(format!("HYFA stav_hyfy udalost=nespustila_sa chyba={e}"));
+                    self.po_pade(teraz, &mut k, "nespustila_sa".into());
                     return k;
                 }
             }
         }
         let od_cloveka = self.clovek.map(|t| teraz.saturating_duration_since(t));
-        let (smie, dovod, smie_stop) = brana(s, od_cloveka);
+        let (smie, dovod, smie_stop) = brana(s, od_cloveka, n);
         let stav = Stav {
             smie,
             dovod: dovod.into(),
@@ -1271,6 +1461,7 @@ impl RiadenieRobota {
             film: s.film,
             obraz: s.obraz_zapnuty,
             minuta_dna: s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32),
+            okno: n.okno_bez_filmu(),
         };
         let mut riadok = stav.riadok();
         let poslat = match &self.posledny_stav {
@@ -1284,7 +1475,7 @@ impl RiadenieRobota {
             None => true,
         };
         let Some(p) = self.proces.as_mut() else { return k };
-        // rúra robota je bez čakania (O_NONBLOCK) – zaseknutý robot nikdy nezastaví KLÍČ; plná rúra = riadok preč
+        // rúra Hýfy je bez čakania (O_NONBLOCK) – zaseknutá Hýfa nikdy nezastaví KLÍČ; plná rúra = riadok preč
         let zapis = |p: &mut Proces, r: &str| match p.vstup.write_all(format!("{r}\n").as_bytes()) {
             Ok(()) => true,
             Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
@@ -1297,16 +1488,23 @@ impl RiadenieRobota {
             zije &= zapis(p, &riadok);
             self.posledny_stav = Some((std::mem::take(&mut riadok), teraz));
         }
+        let mut nezname = 0u32;
         loop {
             match p.riadky.try_recv() {
                 Ok(r) => {
                     if let Some(kl) = r.strip_prefix("KLUC ").and_then(Kluc::z_mena) {
-                        // kláves mimo brány sa zahodí (robot to vie zo stavu – ustúpil)
+                        // kláves mimo brány sa zahodí (Hýfa to vie zo stavu – ustúpila)
                         if smie || (smie_stop && kl.zastavuje()) {
                             k.cec.push(kl.kod_cec());
                         }
-                    } else if r.starts_with("ROBOT ") && k.riadky.len() < NAJVIAC_RIADKOV_ZA_KROK {
-                        k.riadky.push(r.chars().take(300).collect());
+                    } else if r.starts_with("HYFA ") {
+                        if k.riadky.len() < NAJVIAC_RIADKOV_ZA_KROK {
+                            k.riadky.push(r.chars().take(300).collect());
+                        } else {
+                            self.zahodenych += 1;
+                        }
+                    } else {
+                        nezname += 1;
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -1316,12 +1514,36 @@ impl RiadenieRobota {
                 }
             }
         }
+        if nezname > 0 {
+            k.riadky
+                .push(format!("HYFA anomalia nezaradene co=nezname_riadky_procesu pocet={nezname} (KLÍČ)"));
+        }
+        if self.zahodenych > 0 && k.riadky.len() < NAJVIAC_RIADKOV_ZA_KROK {
+            k.riadky.push(format!(
+                "HYFA anomalia nezaradene co=zaplavenie_dennika zahodenych={} najviac_za_krok={NAJVIAC_RIADKOV_ZA_KROK} \
+                 (KLÍČ)",
+                self.zahodenych
+            ));
+            self.zahodenych = 0;
+        }
         if !zije {
+            let mut koniec = "nezname".to_string();
             if let Some(mut p) = self.proces.take() {
-                let _ = p.dieta.kill();
-                let _ = p.dieta.wait();
+                koniec = match p.dieta.try_wait() {
+                    Ok(Some(st)) => popis_konca(st),
+                    _ => {
+                        // rúra je preč, proces ešte žije – zaseknutá Hýfa; KLÍČ ju ukončí
+                        let _ = p.dieta.kill();
+                        match p.dieta.wait() {
+                            Ok(st) => format!("zaseknuta_ukoncena_klicom {}", popis_konca(st)),
+                            Err(_) => "zaseknuta_ukoncena_klicom".into(),
+                        }
+                    }
+                };
+                koniec =
+                    format!("{koniec} bezala_min={}", teraz.saturating_duration_since(p.od).as_secs() / 60);
             }
-            self.po_pade(teraz, &mut k);
+            self.po_pade(teraz, &mut k, koniec);
         } else if self.padov > 0
             && let Some(p) = self.proces.as_mut()
             && p.dieta.try_wait().ok().flatten().is_none()
@@ -1331,17 +1553,139 @@ impl RiadenieRobota {
         {
             // hodinu bez pádu – počítadlo odznova
             self.padov = 0;
+            k.riadky.push("HYFA stav_hyfy udalost=stabilna_1_h pocitadlo_padov=0".into());
         }
         k
     }
 
-    fn po_pade(&mut self, teraz: Instant, k: &mut KrokRobota) {
+    fn po_pade(&mut self, teraz: Instant, k: &mut KrokHyfy, koniec: String) {
         self.padov += 1;
         let s = (60u64 << self.padov.min(4).saturating_sub(1)).min(15 * 60);
         self.dalsi_start = Some(teraz + Duration::from_secs(s));
         self.posledny_stav = None;
-        k.riadky.push(format!("ROBOT proces skončil – znova o {} min (pádov {})", s / 60, self.padov));
+        k.riadky.push(format!(
+            "HYFA stav_hyfy udalost=pad {koniec} restart_klicom_o_min={} padov={}",
+            s / 60,
+            self.padov
+        ));
     }
+}
+
+// ------------------------------------------------------------------ odklad riadkov počas výpadku zberača
+
+/// Najviac odložených riadkov v pamäti (~300 B → ~1,5 MB); pri dlhšom výpadku sa najstaršie zahodia a počet sa ohlási.
+pub const NAJVIAC_ODLOZENYCH: usize = 5000;
+/// Najviac odložených riadkov poslaných zberaču za jeden krok KLÍČA (rad zberača má 64 miest).
+pub const ODOSLAT_ZA_KROK: usize = 16;
+/// Súbor odkladu na karte (`MERANIA/`) – zapíše sa pred reštartom strážcom siete; nič sa z neho nemaže.
+pub const SUBOR_ODKLADU: &str = "HYFA_ODKLAD.TXT";
+/// Značka: koľko riadkov [`SUBOR_ODKLADU`] už odišlo zberaču.
+pub const ZNACKA_ODKLADU: &str = "HYFA_ODKLAD_ODOSLANE.TXT";
+
+/// **H308:** riadky Hýfy, ktoré nemohli odísť zberaču (výpadok siete alebo zberača) – po návrate odídu s časom vzniku.
+#[derive(Debug, Default)]
+pub struct Odklad {
+    rad: VecDeque<String>,
+    zahodenych: u64,
+    odlozenych: u64,
+}
+
+impl Odklad {
+    pub const fn novy() -> Odklad {
+        Odklad { rad: VecDeque::new(), zahodenych: 0, odlozenych: 0 }
+    }
+
+    /// Odloží riadok (`cas` = miestny čas vzniku HH:MM:SS).
+    pub fn pridaj(&mut self, r: &str, cas: &str) {
+        if self.rad.len() >= NAJVIAC_ODLOZENYCH {
+            self.rad.pop_front();
+            self.zahodenych += 1;
+        }
+        self.odlozenych += 1;
+        self.rad.push_back(format!("{r} cas_vzniku={cas}"));
+    }
+
+    pub fn je_prazdny(&self) -> bool {
+        self.rad.is_empty()
+    }
+
+    /// Najviac `n` najstarších riadkov na odoslanie; keď sa rad vyprázdni, pridá riadok súhrnu odkladu.
+    pub fn vyber(&mut self, n: usize) -> Vec<String> {
+        let mut v: Vec<String> = (0..n).map_while(|_| self.rad.pop_front()).collect();
+        if self.rad.is_empty() && self.odlozenych > 0 {
+            v.push(format!(
+                "HYFA odklad odoslany riadkov={} zahodenych={} (výpadok zberača – H308)",
+                self.odlozenych, self.zahodenych
+            ));
+            self.odlozenych = 0;
+            self.zahodenych = 0;
+        }
+        v
+    }
+
+    /// Všetko na kartu (pred reštartom) – rad sa vyprázdni.
+    pub fn vsetko(&mut self) -> Vec<String> {
+        self.odlozenych = 0;
+        self.rad.drain(..).collect()
+    }
+}
+
+/// Odklad Hýfy v procese 1 (hlavná slučka pridáva a posiela, strážca siete ho pred reštartom zapíše na kartu).
+pub static ODKLAD: std::sync::Mutex<Odklad> = std::sync::Mutex::new(Odklad::novy());
+
+/// **H308:** pred reštartom (strážca siete) – odložené riadky Hýfy na kartu `MERANIA/HYFA_ODKLAD.TXT`; po štarte
+/// ich pošle [`odklad_z_karty`]. Proces 1, jedno pripojenie karty.
+pub fn odklad_na_kartu() -> String {
+    let v = crate::posledna_sanca::zamkni(&ODKLAD).vsetko();
+    if v.is_empty() {
+        return "HYFA odklad na_kartu riadkov=0".into();
+    }
+    match crate::aktualizacia::subor_merani_na_karte(SUBOR_ODKLADU, Some(&v.join("\r\n"))) {
+        Ok(_) => format!("HYFA odklad na_kartu riadkov={} subor=MERANIA/{SUBOR_ODKLADU}", v.len()),
+        Err(e) => format!("HYFA anomalia nezaradene co=odklad_na_kartu_zlyhal riadkov={} chyba={e}", v.len()),
+    }
+}
+
+static ODKLAD_Z_KARTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **H308:** raz za štart, keď zberač odpovedá: riadky z `MERANIA/HYFA_ODKLAD.TXT`, ktoré ešte neodišli (podľa
+/// značky `HYFA_ODKLAD_ODOSLANE.TXT`), pošle zberaču po dávkach (rad zberača má 64 miest). Vlastné vlákno.
+pub fn odklad_z_karty(hlas: fn(&str)) {
+    use std::sync::atomic::Ordering;
+    if ODKLAD_Z_KARTY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("hyfa-odklad".into()).spawn(move || {
+        let _ = crate::sys::nizka_priorita();
+        let Ok(Some(obsah)) = crate::aktualizacia::subor_merani_na_karte(SUBOR_ODKLADU, None) else { return };
+        let znacka = crate::aktualizacia::znacka_na_karte(ZNACKA_ODKLADU, None).ok().flatten();
+        let (riadky, vsetkych) = neodoslane_z_karty(&obsah, znacka.as_deref());
+        if riadky.is_empty() {
+            return;
+        }
+        for d in riadky.chunks(ODOSLAT_ZA_KROK) {
+            for r in d {
+                crate::zber::hlasenie(r);
+            }
+            let od = Instant::now();
+            while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(120) {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+        let t = format!("HYFA odklad z_karty odoslany riadkov={} (MERANIA/{SUBOR_ODKLADU})", riadky.len());
+        hlas(&t);
+        crate::zber::hlasenie(&t);
+        if let Err(e) = crate::aktualizacia::znacka_na_karte(ZNACKA_ODKLADU, Some(&vsetkych.to_string())) {
+            hlas(&format!("HYFA anomalia nezaradene co=znacka_odkladu_sa_nezapisala chyba={e}"));
+        }
+    });
+}
+
+/// Riadky z odkladu na karte, ktoré ešte neodišli: (riadky, nová hodnota značky).
+pub fn neodoslane_z_karty(obsah: &str, znacka: Option<&str>) -> (Vec<String>, usize) {
+    let riadky: Vec<&str> = obsah.lines().map(str::trim_end).filter(|r| r.starts_with("HYFA ")).collect();
+    let odoslane = znacka.and_then(|z| z.trim().parse::<usize>().ok()).unwrap_or(0).min(riadky.len());
+    (riadky[odoslane..].iter().map(|r| r.to_string()).collect(), riadky.len())
 }
 
 #[cfg(test)]
@@ -1356,11 +1700,12 @@ mod skusky {
             film: false,
             obraz: true,
             minuta_dna: Some(14 * 60),
+            okno: Some((DOMACNOST_OD_MIN, DOMACNOST_DO_MIN)),
         }
         .riadok()
     }
 
-    fn klavesy(r: &mut Robot) -> Vec<Kluc> {
+    fn klavesy(r: &mut Hyfa) -> Vec<Kluc> {
         r.vezmi()
             .into_iter()
             .filter_map(|v| match v {
@@ -1379,9 +1724,9 @@ mod skusky {
             .collect()
     }
 
-    /// Robot na Domove so zameraním na S3 (sonda potvrdila).
-    fn pripraveny() -> (Robot, u64) {
-        let mut r = Robot::novy(7);
+    /// Hyfa na Domove so zameraním na S3 (sonda potvrdila).
+    fn pripraveny() -> (Hyfa, u64) {
+        let mut r = Hyfa::novy(7);
         r.vstup(&stav(true, "-"), 1000);
         assert_eq!(klavesy(&mut r), vec![Kluc::Spat], "po štarte sonda polohy (Späť)");
         r.vstup("DOMOV TV Domov: kláves Spat na Aplikacia(MedialnyServer) – bez pohybu (H70)", 5000);
@@ -1426,8 +1771,8 @@ mod skusky {
         );
         assert_eq!(signal("TV S3: detail vopred – chyba (sieť)"), None, "na pozadí – nie krok robota");
         assert_eq!(signal("TV plagáty: dávka 12"), None);
-        assert!(riadok_pre_robota("TV S3: zatvorené") && riadok_pre_robota("PREHRAVANIE 0"));
-        assert!(!riadok_pre_robota("TV (A8): šetrič po 5 min"));
+        assert!(riadok_pre_hyfu("TV S3: zatvorené") && riadok_pre_hyfu("PREHRAVANIE 0"));
+        assert!(!riadok_pre_hyfu("TV (A8): šetrič po 5 min"));
     }
 
     #[test]
@@ -1439,13 +1784,25 @@ mod skusky {
             film: true,
             obraz: false,
             minuta_dna: Some(61),
+            okno: Some((1020, 1380)),
         };
         let z = Stav::z_riadku(&s.riadok()).unwrap();
         assert_eq!((z.smie, z.film, z.obraz, z.minuta_dna), (true, true, false, Some(61)));
+        assert_eq!(z.okno, Some((1020, 1380)));
         assert!((z.teplota.unwrap() - 51.2).abs() < 0.11);
-        assert!(je_noc(60) && je_noc(329) && !je_noc(330) && !je_noc(59));
-        assert_eq!(do_noci(23 * 60), 120);
-        assert_eq!(do_noci(6 * 60), 19 * 60);
+        assert_eq!(Stav::z_riadku("STAV smie=1 okno=-").unwrap().okno, None, "večer smie hrať");
+        // H308: okno domácnosti 17:00–23:00, aj cez polnoc
+        let o = (1020, 1380);
+        assert!(v_okne(1020, o) && v_okne(1379, o) && !v_okne(1380, o) && !v_okne(1019, o));
+        assert!(!v_okne(60, o), "nočné ticho 01:00–05:30 (H301) je zrušené");
+        assert!(
+            v_okne(23 * 60, (22 * 60, 120)) && v_okne(60, (22 * 60, 120)) && !v_okne(180, (22 * 60, 120))
+        );
+        assert_eq!(do_okna(15 * 60, o), 120);
+        assert_eq!(do_okna(23 * 60 + 30, o), 17 * 60 + 30);
+        assert_eq!(do_okna(18 * 60, o), 0);
+        assert_eq!(nastavenie().okno_bez_filmu(), Some(o), "predvolene večer nehrá žiadna krabička");
+        assert_eq!(NastavenieHyfy { vecer_smie_film: true, ..nastavenie() }.okno_bez_filmu(), None);
     }
 
     #[test]
@@ -1526,7 +1883,7 @@ mod skusky {
         let v = r.vezmi();
         let rr = riadky(&v);
         assert!(
-            rr.iter().any(|x| x.starts_with("ROBOT film vysledok=ok ") && x.contains("t_max=50.0")),
+            rr.iter().any(|x| x.starts_with("HYFA film vysledok=ok ") && x.contains("t_max=50.0")),
             "{rr:?}"
         );
         assert!(v.contains(&Vystup::Kluc(Kluc::Domov)), "S3 zavrieť");
@@ -1548,7 +1905,7 @@ mod skusky {
         let _ = r.vezmi();
         r.vstup(&stav(false, "clovek"), t + 2000);
         let v = r.vezmi();
-        assert!(riadky(&v).iter().any(|x| x == "ROBOT ustupil dovod=clovek"));
+        assert!(riadky(&v).iter().any(|x| x == "HYFA ustupil dovod=clovek"));
         assert!(!v.iter().any(|x| matches!(x, Vystup::Kluc(_))), "pri človeku ani kláves");
         for i in 0..100 {
             r.tik(t + 3000 + i * 30_000);
@@ -1556,7 +1913,7 @@ mod skusky {
         assert!(klavesy(&mut r).is_empty(), "kým KLÍČ nepustí, ticho");
         r.vstup(&stav(true, "-"), t + 31 * 60_000);
         let v = r.vezmi();
-        assert!(riadky(&v).iter().any(|x| x.starts_with("ROBOT pokracuje po=clovek")));
+        assert!(riadky(&v).iter().any(|x| x.starts_with("HYFA pokracuje po=clovek")));
         assert!(v.contains(&Vystup::Kluc(Kluc::Spat)), "poloha neistá – sonda Späť");
     }
 
@@ -1582,7 +1939,7 @@ mod skusky {
         r.vstup(&s.riadok(), t + 60_000);
         let v = r.vezmi();
         assert!(v.contains(&Vystup::Kluc(Kluc::Stop)), "{v:?}");
-        assert!(riadky(&v).iter().any(|x| x.starts_with("ROBOT film vysledok=prerusene_nudza")));
+        assert!(riadky(&v).iter().any(|x| x.starts_with("HYFA film vysledok=prerusene_nudza")));
         r.vstup(&stav(true, "-"), t + 5 * 60_000);
         let Faza::Pauza { do_ms, potom: Potom::Hladat } = r.faza else { panic!("{:?}", r.faza) };
         assert_eq!(do_ms, t + 5 * 60_000 + CHLADNUTIE_PO_NUDZI_MIN * 60_000);
@@ -1625,37 +1982,117 @@ mod skusky {
         let _ = r.vezmi();
         r.vstup("DOMOV PREHRAVANIE 1", t + 1000);
         let rr = riadky(&r.vezmi());
-        assert!(
-            rr.iter().any(|x| x.starts_with("ROBOT s3_nedostupne od=14:00 do=14:00 pokusov=5")),
-            "{rr:?}"
-        );
+        assert!(rr.iter().any(|x| x.starts_with("HYFA s3_nedostupne od=14:00 do=14:00 pokusov=5")), "{rr:?}");
     }
 
-    /// Pred nocou robot nový film nezačne; film skončí 5 min pred 01:00.
+    /// H308: pred oknom domácnosti (17:00) Hýfa nový film nezačne a film skončí 5 min pred ním; v noci hrá (ticho
+    /// 01:00–05:30 je zrušené). Každé rozhodnutie má riadok s údajmi.
     #[test]
-    fn noc() {
+    fn okno_domacnosti() {
         let (mut r, t) = pripraveny();
         let mut s = Stav::z_riadku(&stav(true, "-")).unwrap();
-        s.minuta_dna = Some(50);
+        s.minuta_dna = Some(16 * 60 + 50);
         r.vstup(&s.riadok(), t);
         r.tik(t);
         let v = r.vezmi();
-        assert!(!v.contains(&Vystup::Kluc(Kluc::Ok)), "o 00:50 už nie");
-        s.minuta_dna = Some(0);
+        assert!(!v.contains(&Vystup::Kluc(Kluc::Ok)), "o 16:50 už nie");
+        let rr = riadky(&v);
+        assert!(
+            rr.iter().any(|x| x.starts_with("HYFA rozhodnutie co=novy_film_nie preco=o_10_min_okno_domacnosti_17:00-23:00 udaje=t:50.0,cas:16:50,")),
+            "{rr:?}"
+        );
+        s.minuta_dna = Some(16 * 60);
         r.vstup(&s.riadok(), t + 3);
         for _ in 0..50 {
             let f = r.naplanuj_film(t, "r1s1".into());
-            assert!(f.plan_min <= 55, "o 00:00 najviac 55 min (koniec 00:55)");
+            assert!(f.plan_min <= 55, "o 16:00 najviac 55 min (koniec 16:55)");
         }
-        s.minuta_dna = Some(30);
+        let rr = riadky(&r.vezmi());
+        assert!(rr.iter().any(|x| x.contains("co=film preco=nahodna_dlzka_skratena_pred_oknom")), "{rr:?}");
+        // v noci (01:30) normálne – celý film
+        s.minuta_dna = Some(90);
         r.vstup(&s.riadok(), t + 4);
-        assert!(r.naplanuj_film(t, "r1s1".into()).plan_min <= 25);
+        let (mut a, mut b) = (u32::MAX, 0);
+        for _ in 0..50 {
+            let f = r.naplanuj_film(t, "r1s1".into());
+            a = a.min(f.plan_min);
+            b = b.max(f.plan_min);
+        }
+        assert!(a >= FILM_OD_MIN && b > 55, "noc bez ticha: {a}–{b}");
+        // krabička, ktorá smie večer hrať (okno=-), film neskracuje
+        s.okno = None;
+        s.minuta_dna = Some(18 * 60);
+        r.vstup(&s.riadok(), t + 5);
+        assert!((0..50).any(|_| r.naplanuj_film(t, "r1s1".into()).plan_min > 55));
+    }
+
+    /// H308: film, ktorý začal bez Hýfy, je anomália – Hýfa ho nechá a nič nestlačí.
+    #[test]
+    fn cudzi_film_je_anomalia() {
+        let (mut r, t) = pripraveny();
+        r.vstup("DOMOV PREHRAVANIE 1", t + 100);
+        let v = r.vezmi();
+        let rr = riadky(&v);
+        assert!(
+            rr.iter()
+                .any(|x| x.starts_with("HYFA anomalia nezaradene co=film_zacal_bez_hyfy_vo_faze_Pripraveny")),
+            "{rr:?}"
+        );
+        assert!(rr.iter().any(|x| x.starts_with("HYFA rozhodnutie co=necha_film")));
+        assert!(!v.iter().any(|x| matches!(x, Vystup::Kluc(_))));
+        assert_eq!(r.faza, Faza::CudziFilm);
+    }
+
+    /// H308: odklad riadkov počas výpadku zberača – čas vzniku, strop, súhrn po odoslaní; odklad z karty od značky.
+    #[test]
+    fn odklad_pocas_vypadku() {
+        let mut o = Odklad::novy();
+        o.pridaj("HYFA ustupil dovod=clovek", "18:01:02");
+        o.pridaj("HYFA stav faza=Pauza filmov=1 t=50.0", "18:31:02");
+        assert_eq!(o.rad.len(), 2);
+        assert_eq!(o.vyber(1), vec!["HYFA ustupil dovod=clovek cas_vzniku=18:01:02".to_string()]);
+        let z = o.vyber(16);
+        assert_eq!(z.len(), 2);
+        assert!(z[1].starts_with("HYFA odklad odoslany riadkov=2 zahodenych=0"), "{z:?}");
+        assert!(o.je_prazdny() && o.vyber(16).is_empty());
+        for i in 0..NAJVIAC_ODLOZENYCH + 3 {
+            o.pridaj(&format!("HYFA x={i}"), "00:00:00");
+        }
+        assert_eq!(o.rad.len(), NAJVIAC_ODLOZENYCH);
+        let v = o.vsetko();
+        assert!(v[0].starts_with("HYFA x=3 "));
+        let karta = "HYFA a cas_vzniku=1
+HYFA b cas_vzniku=2
+HYFA c cas_vzniku=3
+";
+        assert_eq!(
+            neodoslane_z_karty(karta, None),
+            (
+                vec![
+                    "HYFA a cas_vzniku=1".into(),
+                    "HYFA b cas_vzniku=2".into(),
+                    "HYFA c cas_vzniku=3".into()
+                ],
+                3
+            )
+        );
+        assert_eq!(
+            neodoslane_z_karty(
+                karta,
+                Some(
+                    "2
+"
+                )
+            ),
+            (vec!["HYFA c cas_vzniku=3".into()], 3)
+        );
+        assert_eq!(neodoslane_z_karty(karta, Some("9")).0.len(), 0);
     }
 
     /// Sonda: zameranie na LÝRE → vpravo; iné zameranie → čaká na zhasnutie, prebudenie = S3.
     #[test]
     fn hladanie_polohy() {
-        let mut r = Robot::novy(3);
+        let mut r = Hyfa::novy(3);
         r.vstup(&stav(true, "-"), 0);
         assert_eq!(klavesy(&mut r), vec![Kluc::Spat]);
         // bez odpovede (podokno) – Späť ešte 3×, potom Domov
@@ -1712,18 +2149,36 @@ mod skusky {
             teplota: Some(50.0),
             miestne_s: Some(14 * 3600),
             aktualizacia: false,
+            gigabit: false,
         };
-        assert_eq!(brana(&s, None), (true, "-", true));
-        assert_eq!(brana(&s, Some(Duration::from_secs(29 * 60))), (false, "clovek", false));
-        assert_eq!(brana(&s, Some(Duration::from_secs(31 * 60))), (true, "-", true));
-        assert_eq!(brana(&StavKlica { nudza: true, ..s }, None), (false, "nudza", true));
-        assert_eq!(brana(&StavKlica { miestne_s: Some(3600 + 120), ..s }, None), (false, "noc", true));
-        assert_eq!(brana(&StavKlica { aktualizacia: true, ..s }, None), (false, "aktualizacia", true));
-        assert_eq!(brana(&StavKlica { domov_bezi: false, ..s }, None), (false, "domov", false));
-        // človek má prednosť aj pred núdzou (jeho film robot nezastaví)
+        let n = nastavenie();
+        assert_eq!(brana(&s, None, &n), (true, "-", true));
+        assert_eq!(brana(&s, Some(Duration::from_secs(29 * 60)), &n), (false, "clovek", false));
+        assert_eq!(brana(&s, Some(Duration::from_secs(31 * 60)), &n), (true, "-", true));
+        assert_eq!(brana(&StavKlica { nudza: true, ..s }, None, &n), (false, "nudza", true));
+        // H308: noc bez ticha (24 h), okno domácnosti 17:00–23:00
+        assert_eq!(brana(&StavKlica { miestne_s: Some(3600 + 120), ..s }, None, &n), (true, "-", true));
+        let vecer = StavKlica { miestne_s: Some(18 * 3600), ..s };
+        assert_eq!(brana(&vecer, None, &n), (false, "domacnost", true));
+        let smie = NastavenieHyfy { vecer_smie_film: true, ..n };
+        assert_eq!(brana(&vecer, None, &smie), (true, "-", true));
         assert_eq!(
-            brana(&StavKlica { nudza: true, ..s }, Some(Duration::from_secs(60))),
+            brana(&StavKlica { gigabit: true, ..vecer }, None, &smie),
+            (false, "domacnost_gigabit", true)
+        );
+        assert_eq!(
+            brana(&StavKlica { gigabit: true, ..s }, None, &smie),
+            (true, "-", true),
+            "mimo okna gigabit smie"
+        );
+        assert_eq!(brana(&StavKlica { miestne_s: Some(23 * 3600), ..s }, None, &n), (true, "-", true));
+        assert_eq!(brana(&StavKlica { aktualizacia: true, ..s }, None, &n), (false, "aktualizacia", true));
+        assert_eq!(brana(&StavKlica { domov_bezi: false, ..s }, None, &n), (false, "domov", false));
+        // človek má prednosť aj pred núdzou a domácnosťou (jeho film Hýfa nezastaví)
+        assert_eq!(
+            brana(&StavKlica { nudza: true, ..s }, Some(Duration::from_secs(60)), &n),
             (false, "clovek", false)
         );
+        assert_eq!(brana(&vecer, Some(Duration::from_secs(60)), &n), (false, "clovek", false));
     }
 }

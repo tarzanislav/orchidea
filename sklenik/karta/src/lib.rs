@@ -636,8 +636,10 @@ pub struct NastavenieZariadenia {
     /// `pamat_vpu`); chýba alebo prázdne = predvolené podľa zariadenia (rozhodne KLÍČ – `nocny_pokus.rs`). Karta
     /// overí len tvar (malé písmená, číslice, `_`), význam kódu určí KLÍČ. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
     pub nocny_pokus: Option<String>,
-    /// **H301** – robot používateľ (`robot=ano`): proces v krabičke používa Domov a S3 celý deň ako človek (presné
-    /// údaje o teple a stabilite); predvolené (chýba) aj `nie` = vypnutý. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    /// **H301/H308** – AI agent v krabičke Hýfa (`hyfa=ano`, stará voľba `robot=ano` platí ďalej – platí posledný
+    /// z oboch riadkov): proces `hyfa` v krabičke používa Domov a S3 celý deň ako človek (presné údaje o teple
+    /// a stabilite); predvolené (chýba) aj `nie` = vypnutá. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – verejné obrazy ju
+    /// nikdy nezapnú.
     pub robot: Option<bool>,
     /// **H302** – kontrola novej verzie (`aktualizacie=`): `vyvoj` (predvolené, aj keď riadok chýba – krabičky
     /// vlastníka) = raz za 10 min; `bezne` (pre ostatných) = pri štarte a raz za 12 h. `Some(true)` = bežný režim.
@@ -919,9 +921,10 @@ impl NastavenieZariadenia {
                     Some(m) => n.vystup_4k = Some(m),
                     None => upozornenia.push(format!("riadok {}: vystup_4k má byť ano alebo nie", i + 1)),
                 },
-                "robot" => match ano_nie(v) {
+                // H308: `hyfa=` (nové meno) aj `robot=` (H301) – to isté nastavenie
+                "robot" | "hyfa" => match ano_nie(v) {
                     Some(m) => n.robot = Some(m),
-                    None => upozornenia.push(format!("riadok {}: robot má byť ano alebo nie", i + 1)),
+                    None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
                 },
                 "usb_kluc_spi" => match ano_nie(v) {
                     Some(m) => n.usb_kluc_spi = Some(m),
@@ -1623,6 +1626,14 @@ mod skusky {
         assert_eq!((z.robot, u.len()), (None, 1));
         assert_eq!(NastavenieZariadenia::z_textu("").0.robot, None);
         assert!(!blok_prepinacov().contains("robot"));
+        // H308: Hýfa – `hyfa=ano` (nové meno), stará voľba `robot=` platí ďalej; do šablóny nie (predvolene vypnutá)
+        let (z, u) = NastavenieZariadenia::z_textu("hyfa=ano\n");
+        assert_eq!((z.robot, u.len()), (Some(true), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("robot=ano\nhyfa=nie\n");
+        assert_eq!((z.robot, u.len()), (Some(false), 0));
+        let (_, u) = NastavenieZariadenia::z_textu("hyfa=mozno\n");
+        assert!(u[0].contains("hyfa má byť"), "{u:?}");
+        assert!(!blok_prepinacov().contains("hyfa"));
         // H305: výstup 2160p pre film 4K – len `vystup_4k=ano`, predvolene nie, do šablóny nie
         let (z, u) = NastavenieZariadenia::z_textu("vystup_4k=ano\n");
         assert_eq!((z.vystup_4k, u.len()), (Some(true), 0));

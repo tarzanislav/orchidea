@@ -273,10 +273,10 @@ mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
-// H301 (A, 17. 12. 2026): robot používateľ – samostatný proces `klic --robot` (len `robot=ano`), klávesy cez Domov
-// ako ovládač TV (CEC), riadky `ROBOT …`
+// H301 (A, 17. 12. 2026), H308: AI agent v krabičke Hýfa (z robota používateľa H301) – samostatný proces `hyfa`
+// (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod robot;
+mod hyfa;
 // H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cesta_zvuku;
@@ -365,10 +365,17 @@ fn main() {
         Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),
         #[cfg(target_pointer_width = "64")]
         Some("--tv") if std::process::id() != 1 => std::process::exit(tv_obrazovka::prikaz()),
-        // H301: robot používateľ (spúšťa ho KLÍČ pri `robot=ano`)
+        // H301, H308: Hýfa (spúšťa ju KLÍČ pri `hyfa=ano` / `robot=ano`; starý argument `--robot` platí ďalej)
         #[cfg(target_pointer_width = "64")]
-        Some("--robot") if std::process::id() != 1 => std::process::exit(robot::prikaz()),
+        Some("--hyfa" | "--robot") if std::process::id() != 1 => std::process::exit(hyfa::prikaz()),
         _ => {}
+    }
+    // H308: ten istý binárny súbor spustený pod menom `hyfa` (`argv[0]`) je Hýfa
+    #[cfg(target_pointer_width = "64")]
+    if std::process::id() != 1
+        && argumenty.first().is_some_and(|a| std::path::Path::new(a).file_name().is_some_and(|m| m == "hyfa"))
+    {
+        std::process::exit(hyfa::prikaz());
     }
     linux::spusti();
 }

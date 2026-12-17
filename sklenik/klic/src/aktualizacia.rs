@@ -1229,6 +1229,27 @@ pub fn restarty_na_karte() -> Option<String> {
     zaznam::subor_merani(&n, SUBOR_RESTARTOV, None).ok().flatten()
 }
 
+/// **H308:** súbor v `MERANIA` spúšťacieho disku so zámkami karty (ako [`restarty_na_karte`]): prečíta ho
+/// (`pripis` = None) alebo k nemu pripíše text (odklad Hýfy pred reštartom). Nič sa nemaže.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn subor_merani_na_karte(meno: &str, pripis: Option<&str>) -> Result<Option<String>, String> {
+    let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
+    let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next().ok_or("karta nenájdená")?;
+    zaznam::subor_merani(&n, meno, pripis)
+}
+
+/// **H308:** krátka značka v `MERANIA` spúšťacieho disku so zámkami karty – prečíta ju alebo prepíše celú.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn znacka_na_karte(meno: &str, novy: Option<&str>) -> Result<Option<String>, String> {
+    let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
+    let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next().ok_or("karta nenájdená")?;
+    zaznam::znacka_merani(&n, meno, novy)
+}
+
 /// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
 const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 

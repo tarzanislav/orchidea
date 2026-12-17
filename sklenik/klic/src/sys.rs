@@ -1274,6 +1274,17 @@ pub fn tolerancia_casovacov(ns: u64) {
     unsafe { prctl(29, ns as c_ulong) };
 }
 
+/// **H308:** meno procesu v jadre (`comm`, najviac 15 bajtov) – `ps`, `top` a záznamník pádov ukážu napr. `hyfa`
+/// namiesto `exe` (proces spustený cez `/proc/self/exe`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn nastav_meno_procesu(meno: &str) {
+    let mut b = [0u8; 16];
+    let n = meno.len().min(15);
+    b[..n].copy_from_slice(&meno.as_bytes()[..n]);
+    // SAFETY: PR_SET_NAME (15) s ukazovateľom na pole 16 bajtov ukončené nulou; pole žije počas volania.
+    unsafe { prctl(15, b.as_ptr() as c_ulong) };
+}
+
 /// Ako [`ioctl_struct`], ale „skús znova“ (EAGAIN) vráti volajúcemu – pre neblokujúce zariadenia (V4L2: ešte
 /// nie je hotový buffer). Opakuje sa len prerušenie signálom.
 pub fn ioctl_raz<T: Copy>(fd: c_int, poziadavka: c_ulong, s: &mut T) -> io::Result<()> {

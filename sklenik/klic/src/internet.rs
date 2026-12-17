@@ -45,6 +45,31 @@ struct Stav {
 
 static STAV: LazyLock<Mutex<Stav>> = LazyLock::new(|| Mutex::new(Stav::default()));
 
+/// **H308:** žiadosť strážcu siete o obnovu DHCP: 0 – nič, 1 – overiť prenájom (INIT-REBOOT, RFC 2131 3.2),
+/// 2 – adresu odobrať a hľadať server odznova (DHCPDISCOVER).
+static OBNOVA_DHCP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// **H308:** budík vlákna internetu (spí v `poll`) – dvojica soketov, žiadna nová knižnica.
+static BUDIK: LazyLock<Option<(std::os::unix::net::UnixDatagram, std::os::unix::net::UnixDatagram)>> =
+    LazyLock::new(|| {
+        let (a, b) = std::os::unix::net::UnixDatagram::pair().ok()?;
+        b.set_nonblocking(true).ok()?;
+        a.set_nonblocking(true).ok()?;
+        Some((a, b))
+    });
+
+/// **H308:** strážca siete žiada obnovu DHCP (`odznova` – bez starého prenájmu). Vlákno internetu sa hneď zobudí.
+pub fn obnov_dhcp(odznova: bool) {
+    OBNOVA_DHCP.fetch_max(if odznova { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+    if let Some((a, _)) = BUDIK.as_ref() {
+        let _ = a.send(&[1]);
+    }
+}
+
+/// **H308:** má krabička adresu z DHCP (platný prenájom)? Strážca siete podľa toho určí príčinu výpadku.
+pub fn ma_adresu() -> bool {
+    crate::posledna_sanca::zamkni(&STAV).prenajom.is_some()
+}
+
 /// Potrebuje internet práve teraz sieť (čip siete nesmie spať)? Pri hľadaní adresy a jej obnove áno.
 pub fn treba_siet() -> bool {
     crate::posledna_sanca::zamkni(&STAV).ziada_siet
@@ -603,8 +628,47 @@ fn vlakno(hlas: fn(&str)) {
         let mut novy = r.vykonaj(akcie, hlas);
         // spánok do času z automatu, paketu alebo udalosti kábla
         let caka = klient.kedy().map(|k| k.saturating_sub(r.teraz()).as_millis() as u64 + 1);
-        let pripravene = crate::sys::cakaj_na_citanie(&[r.udp.as_raw_fd(), udalosti.as_raw_fd()], caka)
-            .unwrap_or_else(|_| vec![false, false]);
+        let budik = BUDIK.as_ref().map(|(_, b)| b);
+        let mut fds = vec![r.udp.as_raw_fd(), udalosti.as_raw_fd()];
+        if let Some(b) = budik {
+            fds.push(b.as_raw_fd());
+        }
+        let pripravene = crate::sys::cakaj_na_citanie(&fds, caka).unwrap_or_else(|_| vec![false; fds.len()]);
+        if pripravene.get(2) == Some(&true)
+            && let Some(b) = budik
+        {
+            let mut x = [0u8; 16];
+            while b.recv(&mut x).is_ok() {}
+        }
+        // H308: obnova DHCP na žiadosť strážcu siete (rebríček opráv: rozhranie → DHCP → sieť → reštart)
+        match OBNOVA_DHCP.swap(0, std::sync::atomic::Ordering::SeqCst) {
+            0 => {}
+            o => {
+                let t = r.teraz();
+                let mut akcie = Vec::new();
+                if o >= 2 {
+                    if let Some(p) = klient.prenajom().cloned() {
+                        akcie.push(dhcp::Akcia::Odober(p));
+                    }
+                    klient = dhcp::Klient::novy(mac);
+                    if !pripojene {
+                        klient.linka(false, t, 0);
+                    }
+                    akcie.extend(klient.tik(t, nahoda32()));
+                } else if pripojene {
+                    klient.linka(false, t, 0);
+                    akcie.extend(klient.linka(true, t, nahoda32()));
+                }
+                hlas(&format!(
+                    "internet (R268, H308): obnova DHCP na žiadosť strážcu siete – {} (kábel {})",
+                    if o >= 2 { "odznova bez starého prenájmu" } else { "overenie prenájmu" },
+                    if pripojene { "✓" } else { "odpojený – počká na kábel" }
+                ));
+                if let Some(p) = r.vykonaj(akcie, hlas) {
+                    novy = Some(p);
+                }
+            }
+        }
         if pripravene.first() == Some(&true)
             && let Some(p) = r.prijmi(&mut klient, hlas)
         {

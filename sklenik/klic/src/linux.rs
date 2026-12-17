@@ -2955,9 +2955,11 @@ pub fn spusti() {
     let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut tv_domov = BezFilmu;
-    // H301: robot používateľ (`robot=ano`) – samostatný proces `klic --robot`, klávesy cez Domov ako ovládač TV
+    // H301, H308: Hýfa (`hyfa=ano`, `robot=ano`) – samostatný proces `hyfa`, klávesy cez Domov ako ovládač TV
     #[cfg(target_pointer_width = "64")]
-    let mut robot = crate::robot::RiadenieRobota::nove();
+    let mut hyfa = crate::hyfa::RiadenieHyfy::nove();
+    #[cfg(target_pointer_width = "64")]
+    hyfa.strazny_casovac(strazny.is_some());
     // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
     let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
     // H70: stlačenia z prijímača IR zlúčené jadrom (počet od štartu a posledný riadok záznamu)
@@ -3441,6 +3443,7 @@ pub fn spusti() {
                 crate::strazca_siete::nastav_stav(
                     film.bezi() || tv_domov.prehrava() || hybrid.bezi(),
                     kable.values().any(|k| k.riadeny()),
+                    nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true),
                 );
                 if let Some(t) = teplota {
                     // R129: v horúcom okolí sa ventilátor zapína o 5 °C skôr
@@ -5243,8 +5246,9 @@ pub fn spusti() {
                     // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
                     chladne_riadok(&mut chladne, &t, teplota, profil);
                 }
-                // H301: robot používateľ – stav a riadky Domova jemu, jeho klávesy Domovu cez bránu (človek, núdza tepla,
-                // noc 01:00–05:30, čakajúca aktualizácia) presne ako tlačidlo ovládača TV (CEC)
+                // H301, H308: Hýfa – stav a riadky Domova jej, jej klávesy Domovu cez bránu (človek, núdza tepla, okno
+                // domácnosti 17:00–23:00, čakajúca aktualizácia) presne ako tlačidlo ovládača TV (CEC); jej riadky
+                // zberaču, pri výpadku zberača do odkladu (po návrate odídu s časom vzniku)
                 {
                     let zapnuty = tv && domov && nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true);
                     tv_domov.pre_robota(zapnuty);
@@ -5254,7 +5258,7 @@ pub fn spusti() {
                     let miestne = (unix
                         >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
                     .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
-                    let s = crate::robot::StavKlica {
+                    let s = crate::hyfa::StavKlica {
                         domov_bezi: tv_domov.domov_pre_robota(),
                         film: tv_domov.prehrava(),
                         obraz_zapnuty: tv_domov.obraz_zapnuty() && !tv_spi,
@@ -5262,8 +5266,15 @@ pub fn spusti() {
                         teplota,
                         miestne_s: miestne,
                         aktualizacia: crate::aktualizacia::pripravena_caka(),
+                        gigabit: gigabit_filmu,
                     };
-                    let k = robot.krok(Instant::now(), zapnuty, &s, tv_domov.vezmi_pre_robota());
+                    let k = hyfa.krok(
+                        Instant::now(),
+                        zapnuty,
+                        &s,
+                        &crate::hyfa::nastavenie(),
+                        tv_domov.vezmi_pre_robota(),
+                    );
                     for kod in k.cec {
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
@@ -5272,8 +5283,28 @@ pub fn spusti() {
                         posledna_aktivita = Instant::now();
                         tv_spi = false;
                     }
+                    let (ok, chyba) = crate::zber::spojenie();
+                    let zberac = ok.is_some() && chyba.is_none();
+                    let mut odklad = crate::posledna_sanca::zamkni(&crate::hyfa::ODKLAD);
                     for r in k.riadky {
-                        hlas_aj_zberacu(&r);
+                        if zberac && odklad.je_prazdny() {
+                            hlas_aj_zberacu(&r);
+                        } else {
+                            hlas(&r);
+                            let cas = miestne.map_or("-".into(), |m| {
+                                let d = m.rem_euclid(86_400);
+                                format!("{:02}:{:02}:{:02}", d / 3600, d / 60 % 60, d % 60)
+                            });
+                            odklad.pridaj(&r, &cas);
+                        }
+                    }
+                    if zberac && zapnuty {
+                        crate::hyfa::odklad_z_karty(hlas);
+                    }
+                    if zberac && !odklad.je_prazdny() {
+                        for r in odklad.vyber(crate::hyfa::ODOSLAT_ZA_KROK) {
+                            crate::zber::hlasenie(&r);
+                        }
                     }
                 }
                 // A8 (4. 12. 2026): film v Domove je činnosť – obraz ani televízor nezhasnú uprostred filmu
@@ -6209,9 +6240,9 @@ pub fn spusti() {
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
-                    // H301: človek – robot používateľ ustúpi (30 min nič nestlačí)
+                    // H301: človek – Hýfa ustúpi (30 min nič nestlačí)
                     #[cfg(target_pointer_width = "64")]
-                    robot.clovek(Instant::now());
+                    hyfa.clovek(Instant::now());
                     posledna_aktivita = Instant::now();
                     tv_spi = false;
                     clovek_bol = true;
@@ -6267,9 +6298,9 @@ pub fn spusti() {
                             cec::Udalost::Tlacidlo(_)
                             | cec::Udalost::Opakovanie(_)
                             | cec::Udalost::ChceMa => {
-                                // H301: človek (ovládač TV) – robot používateľ ustúpi
+                                // H301: človek (ovládač TV) – Hýfa ustúpi
                                 #[cfg(target_pointer_width = "64")]
-                                robot.clovek(Instant::now());
+                                hyfa.clovek(Instant::now());
                                 posledna_aktivita = Instant::now();
                                 tv_spi = false;
                                 clovek_bol = true;

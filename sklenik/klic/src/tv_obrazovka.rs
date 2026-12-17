@@ -8915,7 +8915,7 @@ impl RiadenieTv {
                 match spusti_tv(std::mem::take(&mut self.po_hybride), std::mem::take(&mut self.po_merani)) {
                     Ok((riadky, vstup, pid)) => {
                         // H301: nový Domov má zameranie na S3 (H236) – pevný bod pre robota
-                        self.pre_robota_riadok(crate::robot::DOMOV_START);
+                        self.pre_robota_riadok(crate::hyfa::DOMOV_START);
                         // nový proces Domova – stav obrazu dostane znova
                         self.obraz = None;
                         self.bezal = true;
@@ -8936,7 +8936,7 @@ impl RiadenieTv {
                     match riadky.try_recv() {
                         Ok(r) => {
                             opytat |= poistka.riadok(&r, teraz);
-                            if crate::robot::riadok_pre_robota(&r) {
+                            if crate::hyfa::riadok_pre_hyfu(&r) {
                                 self.pre_robota_riadok(&r);
                             }
                             match riadok_domova(&r) {
