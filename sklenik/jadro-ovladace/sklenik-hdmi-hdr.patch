@@ -1,0 +1,126 @@
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -1453,6 +1453,31 @@
+ module_param(sklenik_bez_kodovania, bool, 0644);
+ MODULE_PARM_DESC(sklenik_bez_kodovania, "Full HD bez kódovania signálu (R187)");
+ 
++/*
++ * SKLENÍK (H309b): pri obraze HDR (DRM InfoFrame s EOTF SMPTE ST 2084 = PQ alebo HLG – CTA-861-H, tab. 47)
++ * nesie video farby ITU-R BT.2020. AVI InfoFrame (CTA-861-H §6.4, tab. 13 a 14) má vtedy hlásiť C = 3 (rozšírená)
++ * a EC = 6 (BT.2020 Y'CbCr), inak televízor prevedie farby maticou BT.709 a obraz je bledý s posunutými odtieňmi.
++ * Bez HDR ostáva BT.709/601 ako v hlavnom jadre. 0 = správanie hlavného jadra; platí od ďalšieho nastavenia obrazu.
++ */
++static bool sklenik_hdr_bt2020 = true;
++module_param(sklenik_hdr_bt2020, bool, 0644);
++MODULE_PARM_DESC(sklenik_hdr_bt2020, "AVI BT.2020 pri HDR (H309b)");
++
++/* EOTF z vlastnosti HDR_OUTPUT_METADATA konektora; -1 = metadáta nie sú (obraz SDR). */
++static int sklenik_hdr_eotf(const struct drm_connector *connector)
++{
++	const struct drm_connector_state *st = connector->state;
++	const struct hdr_output_metadata *m;
++
++	if (!st || !st->hdr_output_metadata ||
++	    st->hdr_output_metadata->length < sizeof(*m))
++		return -1;
++	m = st->hdr_output_metadata->data;
++	if (m->metadata_type != HDMI_STATIC_METADATA_TYPE1)
++		return -1;
++	return m->hdmi_metadata_type1.eotf;
++}
++
+ /* Filter out invalid setups to avoid configuring SCDC and scrambling */
+ static bool dw_hdmi_support_scdc(struct dw_hdmi *hdmi,
+ 				 const struct drm_display_info *display)
+@@ -1912,6 +1937,16 @@
+ 			HDMI_EXTENDED_COLORIMETRY_XV_YCC_601;
+ 	}
+ 
++	/* SKLENÍK (H309b): HDR10 a HLG nesú farby BT.2020 – YCbCr aj RGB (EC = 6 platí pre oba, CTA-861-H tab. 14) */
++	if (READ_ONCE(sklenik_hdr_bt2020)) {
++		int eotf = sklenik_hdr_eotf(connector);
++
++		if (eotf == HDMI_EOTF_SMPTE_ST2084 || eotf == HDMI_EOTF_BT_2100_HLG) {
++			frame.colorimetry = HDMI_COLORIMETRY_EXTENDED;
++			frame.extended_colorimetry = HDMI_EXTENDED_COLORIMETRY_BT2020;
++		}
++	}
++
+ 	/*
+ 	 * The Designware IP uses a different byte format from standard
+ 	 * AVI info frames, though generally the bits are in the correct
+--- a/drivers/gpu/drm/meson/meson_encoder_hdmi.c
++++ b/drivers/gpu/drm/meson/meson_encoder_hdmi.c
+@@ -66,6 +66,62 @@
+ 	encoder_hdmi->cec_notifier = NULL;
+ }
+ 
++/*
++ * SKLENÍK (H309b): výstup HDMI je 8-bitový (max bpc 8 – hlavné jadro nemá takty TMDS × 1,25 pre hlbšie farby a
++ * 2160p s 10 bitmi by potreboval 371,25 MHz > 340 MHz, teda kódovanie signálu). Pri obraze HDR (PQ, HLG) sa
++ * preto zapne rozptyl (dithering) 10 → 8 bitov pred vysielačom HDMI, aby jemné prechody nemali pásy.
++ * Register VPU_HDMI_DITH_CNTL (G12A/SM1, 0x27fc; verejný opis registrov S905D2 §7.2.3.1, S905D3 §9.2.3.1):
++ * bit 4 = zapnutie rozptylu, bit 0 = tabuľka 10 → 8 bitov. Ostatné bity (polarita synchronizácie) sa nemenia.
++ * Bez HDR sa vráti hodnota, ktorú register mal pred prvým zásahom – obraz SDR ostáva ako v hlavnom jadre.
++ * 0 = bez zásahu; platí od ďalšieho nastavenia obrazu.
++ */
++#define SKLENIK_VPU_HDMI_DITH_CNTL	0x27fc
++#define SKLENIK_DITH_EN			BIT(4)
++#define SKLENIK_DITH_LUT_10_NA_8	BIT(0)
++
++static bool sklenik_hdr_dither = true;
++module_param(sklenik_hdr_dither, bool, 0644);
++MODULE_PARM_DESC(sklenik_hdr_dither, "Rozptyl 10 -> 8 bitov pri HDR (H309b)");
++
++static u32 sklenik_dith_povodne;
++static bool sklenik_dith_ulozene;
++
++static bool sklenik_hdr_aktivne(const struct drm_connector_state *st)
++{
++	const struct hdr_output_metadata *m;
++
++	if (!st || !st->hdr_output_metadata ||
++	    st->hdr_output_metadata->length < sizeof(*m))
++		return false;
++	m = st->hdr_output_metadata->data;
++	return m->metadata_type == HDMI_STATIC_METADATA_TYPE1 &&
++	       (m->hdmi_metadata_type1.eotf == HDMI_EOTF_SMPTE_ST2084 ||
++		m->hdmi_metadata_type1.eotf == HDMI_EOTF_BT_2100_HLG);
++}
++
++static void sklenik_nastav_rozptyl(struct meson_drm *priv,
++				   const struct drm_connector_state *st)
++{
++	bool hdr = READ_ONCE(sklenik_hdr_dither) && sklenik_hdr_aktivne(st);
++	u32 v;
++
++	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
++		return;
++	if (!sklenik_dith_ulozene) {
++		if (!hdr)
++			return;
++		sklenik_dith_povodne = readl_relaxed(priv->io_base +
++						     _REG(SKLENIK_VPU_HDMI_DITH_CNTL));
++		sklenik_dith_ulozene = true;
++	}
++	v = sklenik_dith_povodne;
++	if (hdr)
++		v |= SKLENIK_DITH_EN | SKLENIK_DITH_LUT_10_NA_8;
++	writel_relaxed(v, priv->io_base + _REG(SKLENIK_VPU_HDMI_DITH_CNTL));
++	dev_info(priv->dev, "SKLENIK H309b: rozptyl HDMI %s (0x%08x)\n",
++		 hdr ? "zapnuty (HDR)" : "povodny", v);
++}
++
+ static void meson_encoder_hdmi_set_vclk(struct meson_encoder_hdmi *encoder_hdmi,
+ 					const struct drm_display_mode *mode)
+ {
+@@ -244,6 +300,9 @@
+ 		/* Setup YUV444 to HDMI-TX, no 10bit diphering */
+ 		writel_relaxed(0, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+ 
++	/* SKLENÍK (H309b): rozptyl 10 → 8 bitov len pri HDR */
++	sklenik_nastav_rozptyl(priv, conn_state);
++
+ 	dev_dbg(priv->dev, "%s\n", priv->venc.hdmi_use_enci ? "VENCI" : "VENCP");
+ 
+ 	if (priv->venc.hdmi_use_enci)
