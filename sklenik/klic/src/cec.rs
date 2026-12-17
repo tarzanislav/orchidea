@@ -964,6 +964,89 @@ fn prazdna() -> Sprava {
     }
 }
 
+/// **H300 (A, 17. 12. 2026) – čierny obraz Domova, kým televízor ukazuje iný vstup.** Televízor cez CEC oznámi, že
+/// aktívny je iný zdroj ([`Udalost::InyZdroj`] – `<Active Source>`, `<Routing Change>` alebo `<Set Stream Path>`
+/// s cudzou fyzickou adresou): Domov dostane `OBRAZ cierny` – rovina bez buffra alebo malý čierny buffer zväčšený
+/// 5× (`Kms::stav_obrazu`, čítanie roviny ~0 namiesto 1920 × 1080 × 4 B 60× za sekundu), buffer Domova ostáva
+/// nedotknutý. **Okamžitý návrat** (`OBRAZ zapnuty`, Domov presne ako bol): televízor zvolí krabičku
+/// ([`Udalost::ChceMa`]), ktorýkoľvek kláves (ovládač TV, IR, klávesnica) alebo televízor zaspí. Keď televízor nič
+/// nehlási, nič sa nemení. Stav obrazu KLÍČA (CEC, zhasínanie, šetrič) sa nemení – návrat televízor neprepína.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InyVstup {
+    aktivny: bool,
+}
+
+impl InyVstup {
+    /// Udalosť CEC; `Some(true)` = začal čierny obraz, `Some(false)` = skončil (len pri zmene).
+    pub fn udalost(&mut self, u: &Udalost) -> Option<bool> {
+        let novy = match u {
+            Udalost::InyZdroj => true,
+            Udalost::ChceMa | Udalost::Tlacidlo(_) | Udalost::Opakovanie(_) | Udalost::TvSpi => false,
+        };
+        (std::mem::replace(&mut self.aktivny, novy) != novy).then_some(novy)
+    }
+
+    /// Kláves (IR, klávesnica, myš) – `true`, ak sa tým čierny obraz skončil.
+    pub fn klaves(&mut self) -> bool {
+        std::mem::take(&mut self.aktivny)
+    }
+
+    /// Stav obrazu pre Domov a či je šetrič: pri inom vstupe a zapnutom obraze čierny (bez šetriča); film,
+    /// čierny a vypnutý obraz ako doteraz.
+    pub fn pre_domov(
+        &self,
+        stav: crate::chlad::StavObrazu,
+        setric: bool,
+        film: bool,
+    ) -> (crate::chlad::StavObrazu, bool) {
+        use crate::chlad::StavObrazu;
+        if self.aktivny && !film && stav == StavObrazu::Zapnuty {
+            (StavObrazu::Cierny, false)
+        } else {
+            (stav, setric)
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky_h300 {
+    use super::*;
+    use crate::chlad::StavObrazu::{Cierny, Vypnuty, Zapnuty};
+
+    #[test]
+    fn h300_cierny_pri_inom_vstupe_a_navrat() {
+        let mut v = InyVstup::default();
+        // TV nič nehlási – nič sa nemení
+        assert_eq!(v.pre_domov(Zapnuty, false, false), (Zapnuty, false));
+        assert!(!v.klaves());
+        // iný vstup → čierny (aj namiesto šetriča); opakovaná správa nič nové
+        assert_eq!(v.udalost(&Udalost::InyZdroj), Some(true));
+        assert_eq!(v.udalost(&Udalost::InyZdroj), None);
+        assert_eq!(v.pre_domov(Zapnuty, true, false), (Cierny, false));
+        // film, čierny a vypnutý obraz ako doteraz
+        assert_eq!(v.pre_domov(Zapnuty, false, true), (Zapnuty, false));
+        assert_eq!(v.pre_domov(Vypnuty, false, false), (Vypnuty, false));
+        assert_eq!(v.pre_domov(Cierny, true, false), (Cierny, true));
+        // TV zvolí krabičku → hneď späť
+        assert_eq!(v.udalost(&Udalost::ChceMa), Some(false));
+        assert_eq!(v.pre_domov(Zapnuty, false, false), (Zapnuty, false));
+        assert_eq!(v.udalost(&Udalost::ChceMa), None);
+        // kláves ovládača TV, IR/klávesnica aj zaspatý TV
+        for u in [Udalost::Tlacidlo(0x01), Udalost::Opakovanie(0x01), Udalost::TvSpi] {
+            v.udalost(&Udalost::InyZdroj);
+            assert_eq!(v.udalost(&u), Some(false), "{u:?}");
+        }
+        v.udalost(&Udalost::InyZdroj);
+        assert!(v.klaves() && !v.klaves());
+        // celý reťazec zo správ CEC: Active Source cudzej adresy a Set Stream Path našej
+        let mut v = InyVstup::default();
+        let (u, _) = spracuj(&[0x4F, 0x82, 0x20, 0x00], 3, 0x1000, true, true);
+        assert_eq!(v.udalost(&u.unwrap()), Some(true));
+        let (u, _) = spracuj(&[0x0F, 0x86, 0x10, 0x00], 3, 0x1000, true, false);
+        assert_eq!(v.udalost(&u.unwrap()), Some(false));
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

@@ -2678,6 +2678,8 @@ pub fn spusti() {
     let mut siet_strop: std::collections::HashMap<String, Option<&'static str>> =
         std::collections::HashMap::new();
     let mut siet_bez_gigabitu = false;
+    // H300: televízor ukazuje iný vstup (CEC) – Domov čierny, kým sa televízor nevráti alebo nepríde kláves
+    let mut iny_vstup = cec::InyVstup::default();
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
     let mut alr_prepnuti = 0u32;
     // R170: čip siete bez kábla spí (podľa mena rozhrania)
@@ -4371,7 +4373,14 @@ pub fn spusti() {
             // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`);
             // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164), skúške zvuku (H67) a spiacom
             // televízore (R181) zhasne rovina
-            tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi));
+            // H300: kým televízor ukazuje iný vstup (CEC), Domov čierny – stav KLÍČA (CEC, zhasínanie) sa nemení
+            let setric_teraz = chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi);
+            let (stav_domova, setric_domova) = if novinka(&nastavenie, "cierny_iny_vstup") {
+                iny_vstup.pre_domov(r.stav, setric_teraz, tv_domov.prehrava() || film.bezi() || hybrid.bezi())
+            } else {
+                (r.stav, setric_teraz)
+            };
+            tv_domov.obraz(stav_domova, setric_domova);
             // H173 (Q2, odporúčanie A): pri `vypni=0` po 2 h šetriča len čierny obraz – riadok raz pri prechode; D1
             // kontroly H180: aj pri „Čiernej obrazovke“ (obraz ostáva čierny, meranie pri nečinnosti potom smie)
             let po_strope =
@@ -5989,6 +5998,13 @@ pub fn spusti() {
                     posledna_aktivita = Instant::now();
                     tv_spi = false;
                     clovek_bol = true;
+                    // H300: kláves pri čiernom obraze iného vstupu – Domov hneď späť (presne ako bol)
+                    if iny_vstup.klaves() {
+                        hlas("TV (H300): kláves – Domov späť z čierneho obrazu iného vstupu");
+                        if stav_obrazu_tv == Some(StavObrazu::Zapnuty) {
+                            tv_domov.obraz(StavObrazu::Zapnuty, false);
+                        }
+                    }
                     // R185: 5× tlačidlo do 4 s = ručný reštart linky HDMI (keď televízor ukazuje „Nie je signál“);
                     // počítajú sa len stlačenia (nie pohyb myši ani držanie tlačidla)
                     let t = Instant::now();
@@ -6043,6 +6059,22 @@ pub fn spusti() {
                                 tv_spi = true;
                             }
                             cec::Udalost::InyZdroj => {}
+                        }
+                        // H300: televízor prepol na iný vstup alebo sa vrátil na krabičku – Domov čierny / hneď späť
+                        if tv
+                            && novinka(&nastavenie, "cierny_iny_vstup")
+                            && let Some(zacal) = iny_vstup.udalost(&ud)
+                        {
+                            hlas(if zacal {
+                                "TV (H300): televízor ukazuje iný vstup (CEC) – Domov čierny, buffer Domova ostáva"
+                            } else {
+                                "TV (H300): televízor späť na krabičke alebo kláves (CEC) – Domov späť, ako bol"
+                            });
+                            if stav_obrazu_tv == Some(StavObrazu::Zapnuty) {
+                                let film_teraz = tv_domov.prehrava() || film.bezi() || hybrid.bezi();
+                                let (s, st) = iny_vstup.pre_domov(StavObrazu::Zapnuty, false, film_teraz);
+                                tv_domov.obraz(s, st);
+                            }
                         }
                     }
                     // H73: potvrdenie hlasitosti (ACK) do denníka; NACK alebo odmietnutie – posledný krok ešte raz
