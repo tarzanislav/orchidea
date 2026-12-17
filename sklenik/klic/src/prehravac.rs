@@ -391,8 +391,35 @@ fn hdr_rozhodnutie(
     hlas(&edid.as_ref().map_or("EDID_HDR edid=nie (H309)".to_string(), |e| h::riadok_edid(e, &r2160)));
     let zapnute = crate::tv_obrazovka::novinka_karty("hdr");
     let (v, dovod) = h::rozhodni(prenos, edid.as_ref(), obrazovka.hdr_mozne(), zapnute);
-    let meta = v.eotf().map(|e| h::blob_metadat(e, &h::StatickeMetadata::BT2020));
-    Some((meta, h::riadok_filmu(prenos, zakladne, edid.as_ref(), v, dovod)))
+    // H309b: statické metadáta zo SEI 137/144 v konfigurácii kontajnera (hvcC, Annex B) – inak všeobecné BT.2020
+    let hevc = stopa.kodek == orchidea_media::stopa::Kodek::Hevc;
+    let sei = if hevc {
+        orchidea_hevc::hdr::MetadataSei::z_konfiguracie(&stopa.konfiguracia)
+    } else {
+        orchidea_hevc::hdr::MetadataSei::default()
+    };
+    if hevc && (prenos == h::PRENOS_PQ || prenos == h::PRENOS_HLG) {
+        hlas(&orchidea_hevc::hdr::riadok_sei(&sei));
+    }
+    let meta = v.eotf().map(|e| {
+        if sei.ma_staticke() {
+            sei.deskriptor().blob(e)
+        } else {
+            h::blob_metadat(e, &h::StatickeMetadata::BT2020)
+        }
+    });
+    // H309b: jadro s AVI BT.2020 pri HDR (`sklenik-hdmi-hdr.patch`) – „-“ = staré jadro
+    let jadro = std::fs::read_to_string("/sys/module/dw_hdmi/parameters/sklenik_hdr_bt2020")
+        .map(|t| t.trim().to_string())
+        .unwrap_or_else(|_| "-".into());
+    let riadok = h::riadok_filmu(prenos, zakladne, edid.as_ref(), v, dovod).replace(
+        " (H309)",
+        &format!(
+            " metadata={} jadro_bt2020={jadro} (H309)",
+            if sei.ma_staticke() { "sei" } else { "vseobecne" }
+        ),
+    );
+    Some((meta, riadok))
 }
 
 /// **H309:** metadáta HDR konektora podľa rozhodnutia (už nastavené so zmenou režimu = bez ďalšieho modesetu), film

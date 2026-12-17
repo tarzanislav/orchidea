@@ -304,6 +304,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Film sa nepodarilo spustiť.",
         "The film couldn't be started.",
     ),
+    (
+        "s3.nehratelne.teplo",
+        "Krabička je teplá – 4K teď nepustíme, aby se nepřehřála.",
+        "Krabička je teplá – 4K teraz nepustíme, aby sa neprehriala.",
+        "The box is warm – 4K is paused to keep it from overheating.",
+    ),
     ("s3.nehratelne.fhd", "Pustit verzi FHD", "Pustiť verziu FHD", "Play the FHD version"),
     ("s3.nehratelne.inu", "Pustit jinou verzi", "Pustiť inú verziu", "Play another version"),
     ("s3.nehratelne.zavriet", "Zavřít", "Zavrieť", "Close"),
