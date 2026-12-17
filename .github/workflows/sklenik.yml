@@ -372,6 +372,10 @@ jobs:
           if [ -n "${{ matrix.linker }}" ]; then export "CARGO_TARGET_${T}_LINKER=${{ matrix.linker }}"; fi
           # spoločné schopnosti ORCHIDEE (R204) sa skúšajú aj na procesoroch karty
           cargo test --locked --release -p sklenik-klic -p orchidea-zariadenie -p orchidea-teplo --target ${{ matrix.ciel }}
+          # H302 (H294 #5): QEMU cortex-a53 má AES, RPi 3 a 400 nie – vlastná kryptografia aj cestou bez AES
+          if [ "${{ matrix.id }}" = v8 ]; then
+            ORCHIDEA_VYZADUJ_AES=soft cargo test --locked --release -p orchidea-kryptografia --target ${{ matrix.ciel }}
+          fi
           cargo build --locked --release -p sklenik-klic --target ${{ matrix.ciel }}
           b="target/${{ matrix.ciel }}/release/klic"
           file "$b"

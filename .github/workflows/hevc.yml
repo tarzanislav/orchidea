@@ -223,8 +223,9 @@ jobs:
           for d in toky/norma/AMP_D* toky/norma/TILES_A* toky/norma/WPP_D_ericsson_MAIN_*; do
             if [ -d "$d" ]; then cp -r "$d" "$b/toky/"; fi
           done
-          # balík pre dosky: plánovanie inštrukcií pre Cortex-A53 (RPi 3, Zero 2 W; RPi 4 a 5 – ARMv8.0 stačí)
-          RUSTFLAGS="-D warnings -C target-cpu=cortex-a53" cargo build --locked --release -p orchidea-hevc-dekoder \
+          # balík pre dosky: plánovanie inštrukcií pre Cortex-A53 (RPi 3, Zero 2 W; RPi 4 a 5 – ARMv8.0 stačí);
+          # H302 (H294 #5): target-cpu=cortex-a53 zapína aj AES a SHA2, ktoré RPi 3 a 400 nemajú – vypnúť
+          RUSTFLAGS="-D warnings -C target-cpu=cortex-a53 -C target-feature=-aes,-sha2" cargo build --locked --release -p orchidea-hevc-dekoder \
             --example hevc_dekoduj --example hevc_meranie --target-dir target-a53
           r=target-a53/release/examples
           cp "$r/hevc_dekoduj" "$r/hevc_meranie" hevc-dekoder/rpi/meraj_hevc.sh "$b/"
@@ -258,7 +259,7 @@ jobs:
             c=$(git rev-parse --verify "$ZAKLAD^{commit}")
           fi
           git worktree add -q /tmp/zaklad "$c"
-          (cd /tmp/zaklad && RUSTFLAGS="-D warnings -C target-cpu=cortex-a53" cargo build -q --release \
+          (cd /tmp/zaklad && RUSTFLAGS="-D warnings -C target-cpu=cortex-a53 -C target-feature=-aes,-sha2" cargo build -q --release \
             -p orchidea-hevc-dekoder --example hevc_meranie --target-dir "$GITHUB_WORKSPACE/target-zaklad")
           a=target-zaklad/release/examples/hevc_meranie
           n="$b/hevc_meranie"
