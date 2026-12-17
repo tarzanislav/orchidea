@@ -546,7 +546,7 @@ mod beh {
 
     /// Keď je zberač zapnutý: blok dôkazu z predošlého štartu zberaču (raz).
     pub fn posli_predosly_zberacu() {
-        let riadky = PREDOSLY.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+        let riadky = std::mem::take(&mut *crate::posledna_sanca::zamkni(&PREDOSLY));
         for s in skupiny_pre_zberac("STRAZCA_SIETE dôkaz z predošlého štartu", &riadky, SKUPINA_ZNAKOV) {
             crate::zber::hlasenie(&s);
         }
@@ -622,7 +622,8 @@ mod beh {
             Cin::Oprav(dovod) => {
                 let riadky = dukaz(meno, s, v);
                 zapis_blok(&format!("faza=oprava rozhranie={meno} dovod={dovod}"), &riadky);
-                if let Ok(mut d) = DUKAZ_OPRAVY.lock() {
+                {
+                    let mut d = crate::posledna_sanca::zamkni(&DUKAZ_OPRAVY);
                     *d = riadky;
                 }
                 hlas_aj_zberacu(&format!(
@@ -645,7 +646,7 @@ mod beh {
             }
             Cin::Obnovena(t) => {
                 hlas_aj_zberacu(&t);
-                let riadky = DUKAZ_OPRAVY.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
+                let riadky = std::mem::take(&mut *crate::posledna_sanca::zamkni(&DUKAZ_OPRAVY));
                 for g in skupiny_pre_zberac("STRAZCA_SIETE dôkaz pred opravou", &riadky, SKUPINA_ZNAKOV) {
                     crate::zber::hlasenie(&g);
                 }

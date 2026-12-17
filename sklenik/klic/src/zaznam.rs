@@ -105,7 +105,8 @@ pub fn oznac_ak_chybny(disk: &str, e: &std::io::Error) -> bool {
 
 /// Úspešné čítanie – disk je v poriadku, chyby sa zabúdajú.
 pub fn disk_v_poriadku(disk: &str) {
-    if let Ok(mut c) = CHYBNE.lock() {
+    {
+        let mut c = crate::posledna_sanca::zamkni(&CHYBNE);
         c.remove(disk);
     }
 }

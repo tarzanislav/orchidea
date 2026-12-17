@@ -505,7 +505,8 @@ fn drz_strazcu(k: &kms::Kms) {
 /// H38: strážcu pustí – pred obyčajnou obrazovkou `/dev/fb0` (záloha, keď KMS nejde): jadro po zatvorení karty
 /// obnoví svoju konzolu ako doteraz, takže stavová obrazovka správcu systému je vidieť.
 fn pust_strazcu() {
-    if let Ok(mut s) = STRAZCA_KARTY.lock() {
+    {
+        let mut s = crate::posledna_sanca::zamkni(&STRAZCA_KARTY);
         s.take();
     }
 }
@@ -1038,7 +1039,8 @@ fn spusti_skusku_videa(
     std::thread::spawn(move || {
         let pridaj = |r: String| {
             hlas(&format!("video: {r}"));
-            if let Ok(mut v) = riadky.lock() {
+            {
+                let mut v = crate::posledna_sanca::zamkni(&riadky);
                 v.push(r);
             }
         };
@@ -1407,7 +1409,7 @@ static POKOJNE_KONTROLKY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// R239: meranie hotové → kontrolka krátko blikne každé 2 s (spúšťač timer, 1 budenie za sekundu). Aj pri zhasnutom
 /// obraze (Odroid 27. 11.: vlastník nevedel, či je HOTOVÉ) je vidieť, že meranie skončilo a krabička žije.
 fn blikaj_po_merani() -> Vec<String> {
-    let cesty = POKOJNE_KONTROLKY.lock().map(|v| v.clone()).unwrap_or_default();
+    let cesty = crate::posledna_sanca::zamkni(&POKOJNE_KONTROLKY).clone();
     cesty
         .iter()
         .map(|p| {
@@ -1927,9 +1929,8 @@ fn vyber_kartu(supis: &Supis, nastavenie: &Option<(String, NastavenieZariadenia)
 /// Spustí meranie karty vo vlastnom vlákne; priebeh a výsledok zapisuje do `meranie`.
 fn spusti_meranie(u: Ulozisko, meranie: Arc<Mutex<MeranieKarty>>) {
     let nastav = move |v: MeranieKarty| {
-        if let Ok(mut g) = meranie.lock() {
-            *g = v;
-        }
+        let mut g = crate::posledna_sanca::zamkni(&meranie);
+        *g = v;
     };
     std::thread::spawn(move || {
         // pár sekúnd po štarte, aby meranie nebrzdilo štart
@@ -2279,7 +2280,8 @@ pub fn spusti() {
                     Err(c.bajt >> 20)
                 }
             };
-            if let Ok(mut g) = vysledok.lock() {
+            {
+                let mut g = crate::posledna_sanca::zamkni(&vysledok);
                 *g = Some(r);
             }
         });
@@ -3444,7 +3446,8 @@ pub fn spusti() {
                 }
                 uloziska::Stav::Bezi => true,
             });
-            if let Ok(mut k) = kontrolky.lock() {
+            {
+                let mut k = crate::posledna_sanca::zamkni(&kontrolky);
                 k.teplota = teplota;
                 k.porucha = !poda.chybne_jadra.is_empty()
                     || matches!(*crate::posledna_sanca::zamkni(&test_pamate), Some(Err(_)));
@@ -3932,7 +3935,8 @@ pub fn spusti() {
             && (nastavenie.is_some() || hore >= 60.0)
         {
             // H67: opakovanie po prerušení klávesom – výsledok len z celej skúšky
-            if let Ok(mut v) = video_riadky.lock() {
+            {
+                let mut v = crate::posledna_sanca::zamkni(&video_riadky);
                 v.clear();
             }
             let skusat = nastavenie.as_ref().and_then(|(_, n)| n.video) == Some(true)
@@ -4017,7 +4021,8 @@ pub fn spusti() {
                     hlas(&format!("zvuk (R226): {t}"));
                     v.push(t);
                 }
-                if let Ok(mut r) = riadky.lock() {
+                {
+                    let mut r = crate::posledna_sanca::zamkni(&riadky);
                     *r = v;
                 }
             });
@@ -4038,7 +4043,8 @@ pub fn spusti() {
                 || n.and_then(|n| n.pokus) == Some(true);
             if merat {
                 for r in [&hevc_riadky, &meranie_zvuku_riadky] {
-                    if let Ok(mut v) = r.lock() {
+                    {
+                        let mut v = crate::posledna_sanca::zamkni(r);
                         v.clear();
                     }
                 }
@@ -4780,7 +4786,7 @@ pub fn spusti() {
             }
         });
         let stav = (teplota.map_or(-1000, |t| (t * 2.0).round() as i64), regulator.index());
-        let mut meranie_karty = meranie.lock().map(|g| g.clone()).unwrap_or(MeranieKarty::Caka);
+        let mut meranie_karty = crate::posledna_sanca::zamkni(&meranie).clone();
         if let MeranieKarty::Bezi(mb) = meranie_karty {
             // ak karta 20 s neposunie meranie ďalej, povieme to otvorene
             if posledne_mb != Some(mb) {

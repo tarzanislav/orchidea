@@ -5142,7 +5142,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H224: zapamätané označenia (id → TMDB, IMDb) aj krajinám pôvodu – súhrny zo zoznamu knižnice ich nemajú
         let dnes = sklenik_korene::krajiny::dnes();
         let teraz = Instant::now();
-        if let Ok(mut g) = self.krajiny.lock() {
+        {
+            let mut g = crate::posledna_sanca::zamkni(&self.krajiny);
             for (id, o) in self.parovanie.zapamatane() {
                 g.pridaj_oznacenia(id, None, o.clone(), dnes, teraz);
             }
@@ -5486,7 +5487,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 .ok()
                 .flatten()
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
-            if let Ok(mut s) = self.krajiny.lock() {
+            {
+                let mut s = crate::posledna_sanca::zamkni(&self.krajiny);
                 s.nacitaj(t.as_deref());
                 sk::nastav_zname_kody(s.pamat.vsetky_kody());
             }

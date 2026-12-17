@@ -2638,7 +2638,8 @@ impl Riadenie {
         {
             h.push((t, false));
         }
-        if let Ok(mut p) = self.priebeh.lock() {
+        {
+            let mut p = crate::posledna_sanca::zamkni(&self.priebeh);
             // priebeh prípravy (dátový obraz) na obrazovku – pred ostatnými hláseniami tohto kroku
             let mut pred: Vec<(String, bool)> = p.drain(..).map(|t| (t, true)).collect();
             pred.append(&mut h);
@@ -3660,7 +3661,7 @@ impl Preposielanie {
     }
 
     fn hlasenia(&self) -> Vec<String> {
-        self.hlasenia.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
+        std::mem::take(&mut *crate::posledna_sanca::zamkni(&self.hlasenia))
     }
 }
 
@@ -3693,9 +3694,8 @@ fn preposielaj(
     nudza: &AtomicBool,
 ) {
     let hlas = |t: String| {
-        if let Ok(mut h) = hlasenia.lock() {
-            h.push(t);
-        }
+        let mut h = crate::posledna_sanca::zamkni(hlasenia);
+        h.push(t);
     };
     let mut zariadenia: Vec<Fyzicke> = Vec::new();
     let mut odmietnute: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -4177,7 +4177,8 @@ fn datum_z_dni(dni: i64) -> (i64, u32, u32) {
 type Priebeh = Arc<std::sync::Mutex<Vec<String>>>;
 
 fn hlas_priebeh(p: &Priebeh, t: String) {
-    if let Ok(mut v) = p.lock() {
+    {
+        let mut v = crate::posledna_sanca::zamkni(p);
         v.push(t);
     }
 }

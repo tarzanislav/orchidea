@@ -906,7 +906,8 @@ mod beh {
             else {
                 return;
             };
-            if let Ok(mut x) = NOSIC.lock() {
+            {
+                let mut x = crate::posledna_sanca::zamkni(&NOSIC);
                 *x = Some(n.oddiel.clone());
             }
             let cmd = cmdline();
@@ -1050,12 +1051,12 @@ mod beh {
             match r {
                 // zberač balík tejto verzie (ešte) nemá – ticho, znova o 30 min (server ho sťahuje po balíku KLÍČA)
                 Ok(Some(t)) if t.is_empty() => {
-                    if let Ok(mut c) = CHYBA_OD.lock() {
-                        *c = Some(Instant::now());
-                    }
+                    let mut c = crate::posledna_sanca::zamkni(&CHYBA_OD);
+                    *c = Some(Instant::now());
                 }
                 Ok(Some(t)) => {
-                    if let Ok(mut h) = HOTOVA.lock() {
+                    {
+                        let mut h = crate::posledna_sanca::zamkni(&HOTOVA);
                         *h = Some(v);
                     }
                     ohlas(&t);
@@ -1065,7 +1066,8 @@ mod beh {
                     restartuj_do_sady();
                 }
                 Err(e) => {
-                    if let Ok(mut c) = CHYBA_OD.lock() {
+                    {
+                        let mut c = crate::posledna_sanca::zamkni(&CHYBA_OD);
                         *c = Some(Instant::now());
                     }
                     ohlas(&format!("{e} (znova o 30 min)"));

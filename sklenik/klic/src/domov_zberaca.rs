@@ -246,7 +246,8 @@ pub fn po_odpovedi_zberaca() {
     let vlakno = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();
         let vybav = |o: Otazka, dalsia: &Mutex<Option<Instant>>, posledny: &Mutex<String>| {
-            if let Ok(mut d) = dalsia.lock() {
+            {
+                let mut d = crate::posledna_sanca::zamkni(dalsia);
                 *d = Some(Instant::now() + o.dalej);
             }
             if o.novy {

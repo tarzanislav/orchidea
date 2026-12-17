@@ -198,7 +198,8 @@ pub fn cesta(rel: &str) -> Option<PathBuf> {
 pub fn uvolni(rel: &str) {
     uvolni_v(Path::new(KOPIE), rel);
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    if let Ok(mut p) = PRIPRAVY.lock() {
+    {
+        let mut p = crate::posledna_sanca::zamkni(&PRIPRAVY);
         p.retain(|(r, _)| r != rel && !r.starts_with(&format!("{rel}/")));
     }
 }
@@ -342,7 +343,8 @@ mod na_linuxe {
 
     /// Meranie dobehlo (HOTOVÉ) – o [`ODKLAD`] smie krabička sťahovať médiá.
     pub fn meranie_hotove() {
-        if let Ok(mut s) = STAV.lock() {
+        {
+            let mut s = crate::posledna_sanca::zamkni(&STAV);
             s.hotove_od.get_or_insert_with(Instant::now);
         }
     }
@@ -387,7 +389,8 @@ mod na_linuxe {
         });
         if vlakno.is_err() {
             crate::zber::prenos_medii(false);
-            if let Ok(mut s) = STAV.lock() {
+            {
+                let mut s = crate::posledna_sanca::zamkni(&STAV);
                 s.bezi = false;
             }
         }

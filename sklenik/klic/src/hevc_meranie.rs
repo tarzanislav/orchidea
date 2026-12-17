@@ -397,7 +397,8 @@ fn meraj_hevc(
     {
         let pridaj = |r: String| {
             hlas(&format!("HEVC (R223): {r}"));
-            if let Ok(mut v) = riadky.lock() {
+            {
+                let mut v = crate::posledna_sanca::zamkni(riadky);
                 v.push(r);
             }
         };
