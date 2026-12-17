@@ -4406,6 +4406,8 @@ fn vykonaj_s3(
                 ODLOZENY_S3.with(|x| *x.borrow_mut() = Some(odlozeny));
             }
             *relacia = None;
+            // H301: pevný bod pre robota používateľa (a denník) – Domov so zameraním na S3 (H236)
+            println!("TV S3: zatvorené");
             // H72: riadok dávky plagátov hneď (aj plagáty len z RAM)
             crate::plagaty::zatvorena("s3");
             o.kresli(d, vz);
@@ -8633,7 +8635,12 @@ pub struct RiadenieTv {
     /// **H287:** udalosti predchladenia z Domova (detail filmu, odložená práca) – vyberie ich hlavná slučka
     /// ([`RiadenieTv::vezmi_predchladenie`]); bez obmedzenia rastu nie – najviac [`NAJVIAC_UDALOSTI_PREDCHLADENIA`]
     predchladenie: Vec<crate::predchladenie::Udalost>,
+    /// **H301:** riadky Domova pre robota používateľa (len pri `robot=ano`; najviac [`NAJVIAC_RIADKOV_ROBOTA`])
+    pre_robota: Option<Vec<String>>,
 }
+
+/// **H301:** najviac toľko nevybratých riadkov pre robota (vyberá ich každý krok hlavnej slučky).
+const NAJVIAC_RIADKOV_ROBOTA: usize = 256;
 
 /// **H287:** najviac toľko nevybratých udalostí predchladenia (Domov ich posiela raz za epizódu a druh).
 const NAJVIAC_UDALOSTI_PREDCHLADENIA: usize = 64;
@@ -8739,6 +8746,36 @@ impl RiadenieTv {
         RiadenieTv::default()
     }
 
+    /// **H301:** riadky Domova zbierať pre robota používateľa (`true`) alebo nie.
+    pub fn pre_robota(&mut self, zapnuty: bool) {
+        if zapnuty != self.pre_robota.is_some() {
+            self.pre_robota = zapnuty.then(Vec::new);
+        }
+    }
+
+    fn pre_robota_riadok(&mut self, r: &str) {
+        if let Some(v) = self.pre_robota.as_mut()
+            && v.len() < NAJVIAC_RIADKOV_ROBOTA
+        {
+            v.push(r.to_string());
+        }
+    }
+
+    /// **H301:** nové riadky Domova pre robota.
+    pub fn vezmi_pre_robota(&mut self) -> Vec<String> {
+        self.pre_robota.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// **H301:** Domov beží a ovládač patrí jemu (nie hybrid, meranie, obnova) – robot smie stláčať.
+    pub fn domov_pre_robota(&self) -> bool {
+        matches!(self.faza, FazaTv::Bezi { .. }) && self.hybrid.is_none() && self.meranie.is_none()
+    }
+
+    /// **H301:** obraz Domova svieti (nie čierny, šetrič ani vypnutý) – inak prvé tlačidlo len prebudí.
+    pub fn obraz_zapnuty(&self) -> bool {
+        self.obraz.is_none_or(|s| s == slovo_obrazu(StavObrazu::Zapnuty))
+    }
+
     /// Obrazovka patrí Domovu.
     pub fn bezi(&self) -> bool {
         matches!(
@@ -8802,6 +8839,8 @@ impl RiadenieTv {
             FazaTv::Uvolnena => {
                 match spusti_tv(std::mem::take(&mut self.po_hybride), std::mem::take(&mut self.po_merani)) {
                     Ok((riadky, vstup, pid)) => {
+                        // H301: nový Domov má zameranie na S3 (H236) – pevný bod pre robota
+                        self.pre_robota_riadok(crate::robot::DOMOV_START);
                         // nový proces Domova – stav obrazu dostane znova
                         self.obraz = None;
                         self.bezal = true;
@@ -8822,6 +8861,9 @@ impl RiadenieTv {
                     match riadky.try_recv() {
                         Ok(r) => {
                             opytat |= poistka.riadok(&r, teraz);
+                            if crate::robot::riadok_pre_robota(&r) {
+                                self.pre_robota_riadok(&r);
+                            }
                             match riadok_domova(&r) {
                                 RiadokDomova::Vypnut => self.vypnut = true,
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,

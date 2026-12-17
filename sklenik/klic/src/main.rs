@@ -267,6 +267,10 @@ mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
+// H301 (A, 17. 12. 2026): robot používateľ – samostatný proces `klic --robot` (len `robot=ano`), klávesy cez Domov
+// ako ovládač TV (CEC), riadky `ROBOT …`
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod robot;
 // H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cesta_zvuku;
@@ -355,6 +359,9 @@ fn main() {
         Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),
         #[cfg(target_pointer_width = "64")]
         Some("--tv") if std::process::id() != 1 => std::process::exit(tv_obrazovka::prikaz()),
+        // H301: robot používateľ (spúšťa ho KLÍČ pri `robot=ano`)
+        #[cfg(target_pointer_width = "64")]
+        Some("--robot") if std::process::id() != 1 => std::process::exit(robot::prikaz()),
         _ => {}
     }
     linux::spusti();

@@ -972,6 +972,12 @@ pub fn meranie_hotove() {
     restartuj_ak_mozno();
 }
 
+/// **H301:** nová verzia je pripravená a čaká na nečinnosť – robot používateľ vtedy nič nezačne (reštart smie prísť).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
+pub fn pripravena_caka() -> bool {
+    PRIPRAVENA.lock().is_ok_and(|p| p.is_some())
+}
+
 /// Reštart do pripravenej verzie, keď meranie dobehlo a zberač má všetky záznamy (rad je prázdny).
 pub fn restartuj_ak_mozno() {
     let Some(v) = PRIPRAVENA.lock().ok().and_then(|p| p.clone()) else { return };

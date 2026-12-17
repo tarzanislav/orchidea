@@ -69,6 +69,8 @@ mod obrazy;
 mod verejne;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
 mod setrice;
+// H301: robot používateľ – riadky ROBOT do denníka dňa a denný súhrn v MERANIA (nič sa nemaže ani neprepisuje)
+mod robot;
 mod zoznam;
 
 use std::io::{BufRead, Write};
@@ -551,6 +553,10 @@ fn main() {
                 if !z.server && z.server_nazive.load(std::sync::atomic::Ordering::Relaxed) {
                     z.spojenia.posun_vsetky(teraz);
                     continue;
+                }
+                // H301: denný súhrn robota používateľa za dni pred dneškom (raz – existujúci sa neprepíše)
+                for den in robot::dokonci_suhrny(&z.sklad.koren, &robot::den((z.cas)())) {
+                    hlas(&format!("robot používateľ (H301): denný súhrn ROBOT_SUHRN_{den}.txt zapísaný"));
                 }
                 for t in z.spojenia.chybajuce(teraz, spojenia::TICHO) {
                     let _ = z.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z.cas)())));

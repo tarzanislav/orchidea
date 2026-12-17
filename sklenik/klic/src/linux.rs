@@ -2861,6 +2861,9 @@ pub fn spusti() {
     let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut tv_domov = BezFilmu;
+    // H301: robot používateľ (`robot=ano`) – samostatný proces `klic --robot`, klávesy cez Domov ako ovládač TV
+    #[cfg(target_pointer_width = "64")]
+    let mut robot = crate::robot::RiadenieRobota::nove();
     // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
     let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
     // H70: stlačenia z prijímača IR zlúčené jadrom (počet od štartu a posledný riadok záznamu)
@@ -5003,6 +5006,39 @@ pub fn spusti() {
                     // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
                     chladne_riadok(&mut chladne, &t, teplota, profil);
                 }
+                // H301: robot používateľ – stav a riadky Domova jemu, jeho klávesy Domovu cez bránu (človek, núdza tepla,
+                // noc 01:00–05:30, čakajúca aktualizácia) presne ako tlačidlo ovládača TV (CEC)
+                {
+                    let zapnuty = tv && domov && nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true);
+                    tv_domov.pre_robota(zapnuty);
+                    let unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    let miestne = (unix
+                        >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
+                    .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
+                    let s = crate::robot::StavKlica {
+                        domov_bezi: tv_domov.domov_pre_robota(),
+                        film: tv_domov.prehrava(),
+                        obraz_zapnuty: tv_domov.obraz_zapnuty() && !tv_spi,
+                        nudza: regulator.nudza(),
+                        teplota,
+                        miestne_s: miestne,
+                        aktualizacia: crate::aktualizacia::pripravena_caka(),
+                    };
+                    let k = robot.krok(Instant::now(), zapnuty, &s, tv_domov.vezmi_pre_robota());
+                    for kod in k.cec {
+                        tv_domov.tlacidlo_cec(kod);
+                        // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
+                        tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(kod), false);
+                        // kláves robota je činnosť pre obraz (nezhasne pod ním) – nie pre bránu človeka
+                        posledna_aktivita = Instant::now();
+                        tv_spi = false;
+                    }
+                    for r in k.riadky {
+                        hlas_aj_zberacu(&r);
+                    }
+                }
                 // A8 (4. 12. 2026): film v Domove je činnosť – obraz ani televízor nezhasnú uprostred filmu
                 if tv_domov.prehrava() {
                     posledna_aktivita = Instant::now();
@@ -5927,6 +5963,9 @@ pub fn spusti() {
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
+                    // H301: človek – robot používateľ ustúpi (30 min nič nestlačí)
+                    #[cfg(target_pointer_width = "64")]
+                    robot.clovek(Instant::now());
                     posledna_aktivita = Instant::now();
                     tv_spi = false;
                     clovek_bol = true;
@@ -5975,6 +6014,9 @@ pub fn spusti() {
                             cec::Udalost::Tlacidlo(_)
                             | cec::Udalost::Opakovanie(_)
                             | cec::Udalost::ChceMa => {
+                                // H301: človek (ovládač TV) – robot používateľ ustúpi
+                                #[cfg(target_pointer_width = "64")]
+                                robot.clovek(Instant::now());
                                 posledna_aktivita = Instant::now();
                                 tv_spi = false;
                                 clovek_bol = true;
