@@ -643,6 +643,9 @@ pub struct NastavenieZariadenia {
     /// vlastníka) = raz za 10 min; `bezne` (pre ostatných) = pri štarte a raz za 12 h. `Some(true)` = bežný režim.
     /// Do šablóny SKLENIK.TXT sa nepíše (4 KB).
     pub aktualizacie_bezne: Option<bool>,
+    /// **H305** – film 4K v režime 2160p (`vystup_4k=ano`, len 24/25/30 Hz a len keď ho televízor ponúka); predvolené
+    /// (chýba) aj `nie` = výstup 1080p a 4K obraz zmenší škálovač VPU. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    pub vystup_4k: Option<bool>,
 }
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
@@ -907,6 +910,10 @@ impl NastavenieZariadenia {
                 "novinky" => match ano_nie(v) {
                     Some(m) => n.novinky = Some(m),
                     None => upozornenia.push(format!("riadok {}: novinky má byť ano alebo nie", i + 1)),
+                },
+                "vystup_4k" => match ano_nie(v) {
+                    Some(m) => n.vystup_4k = Some(m),
+                    None => upozornenia.push(format!("riadok {}: vystup_4k má byť ano alebo nie", i + 1)),
                 },
                 "robot" => match ano_nie(v) {
                     Some(m) => n.robot = Some(m),
@@ -1612,6 +1619,12 @@ mod skusky {
         assert_eq!((z.robot, u.len()), (None, 1));
         assert_eq!(NastavenieZariadenia::z_textu("").0.robot, None);
         assert!(!blok_prepinacov().contains("robot"));
+        // H305: výstup 2160p pre film 4K – len `vystup_4k=ano`, predvolene nie, do šablóny nie
+        let (z, u) = NastavenieZariadenia::z_textu("vystup_4k=ano\n");
+        assert_eq!((z.vystup_4k, u.len()), (Some(true), 0));
+        assert_eq!(NastavenieZariadenia::z_textu("vystup_4k=nie\n").0.vystup_4k, Some(false));
+        assert_eq!(NastavenieZariadenia::z_textu("").0.vystup_4k, None);
+        assert!(!blok_prepinacov().contains("vystup_4k"));
         let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=Takt_CPU\n");
         assert_eq!((z.nocny_pokus.as_deref(), u.len()), (Some("takt_cpu"), 0));
         let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=siet\nnocny_pokus=\n");

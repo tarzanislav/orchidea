@@ -641,6 +641,11 @@ fn zvuk_softverom(film: &str) -> bool {
     matches!(pole_riadku(film, "dekoder_zvuku"), Some("vlastny" | "vonkajsi"))
 }
 
+/// **H305:** pole `video=3840x2160` riadku `FILM` – video nad 1080 riadkov (4K)?
+fn video_nad_1080(video: &str) -> bool {
+    video.split_once('x').and_then(|(_, h)| h.parse::<u32>().ok()).is_some_and(|h| h > 1080)
+}
+
 /// **H276:** režim obrazovky z poľa `rezim=1920x1080@23.976` riadku `FILM` – (šírka, výška, obnova Hz).
 fn rezim_z_riadku(film: &str) -> Option<(u32, u32, f64)> {
     let (wh, hz) = pole_riadku(film, "rezim")?.split_once('@')?;
@@ -924,8 +929,15 @@ impl ChladnePrehravanie {
 
     /// **H276:** režim obrazovky bežiaceho filmu (šírka, výška, obnova Hz) z riadku `FILM` – pre takt VPU pri filme
     /// (`takt_obrazu::takt_vpu`); `None` bez filmu alebo bez poľa `rezim`.
+    ///
+    /// **H305:** video nad 1080 riadkov (4K) → `None` (takt VPU 666 MHz): rovina videa číta 3840 bodov na riadok
+    /// a škálovač VPU zmenšuje 2 : 1 – rezerva 500 MHz overená len pri zdroji do Full HD.
     pub fn rezim_filmu(&self) -> Option<(u32, u32, f64)> {
-        self.film.as_ref()?.druh.rezim
+        let f = self.film.as_ref()?;
+        if video_nad_1080(&f.druh.video) {
+            return None;
+        }
+        f.druh.rezim
     }
 
     /// Úroveň regulátora počas filmu: **strop** chladného prehrávania a pod ním **dno** – na chladnom stupni presne
@@ -3603,6 +3615,8 @@ mod skusky_h276 {
         assert_eq!(rezim_z_riadku("FILM rezim=-"), None);
         assert_eq!(rezim_z_riadku("FILM rezim=1920x1080@x"), None);
         assert_eq!(rezim_z_riadku("FILM dekoder=meson-vdec"), None);
+        // H305: video 4K – takt VPU ostáva plný (rezim_filmu None)
+        assert!(video_nad_1080("3840x2160") && !video_nad_1080("1920x1080") && !video_nad_1080("-"));
         // režim bežiaceho filmu pre takt VPU; po konci filmu nie
         let mut c = ChladnePrehravanie::nove(&TAKTY_02, 4, true).unwrap();
         let t0 = Instant::now();

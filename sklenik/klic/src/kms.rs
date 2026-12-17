@@ -1789,6 +1789,52 @@ pub fn rezim_pre_video(rezimy: &[Rezim], fps: Option<f64>) -> Option<usize> {
                 .max_by_key(|r| r.sirka as u32 * r.vyska as u32)
                 .map(|r| (r.sirka, r.vyska))
         })?;
+    rezim_s_rozmerom(rezimy, fps, rozmer, &bezne)
+}
+
+/// **H305:** najvyšší takt bodov režimu 2160p pre film (kHz) – 3840 × 2160 pri 24, 25 a 30 Hz má 297 MHz (CTA-861,
+/// HDMI 1.4 bez kódovania signálu). 50 a 60 Hz (594 MHz) potrebuje HDMI 2.0 s kódovaním signálu (scrambling), ktoré
+/// SKLENÍK pri Full HD vypína (R187) – a vysielač by hrial viac. Preto 2160p len do 30 Hz.
+pub const TAKT_2160P_KHZ: u32 = 297_000;
+
+/// **H305 (vlastník 17. 12.: `vystup_4k=ano|nie`, predvolene `nie`):** režim pre film s rozmermi videa `video`.
+/// Bez prepínača alebo pri videe do 1080 riadkov ako [`rezim_pre_video`] (4K obraz zmenší škálovač VPU). S prepínačom
+/// a videom nad 1080 riadkov (snímková frekvencia do 30 alebo neznáma): 3840 × 2160, ak ho televízor ponúka a takt bodov je najviac [`TAKT_2160P_KHZ`]
+/// (2160p24/25/30), s tým istým výberom obnovy podľa snímkovej frekvencie; inak 1080p ako doteraz.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rezim_pre_film(
+    rezimy: &[Rezim],
+    fps: Option<f64>,
+    video: (u32, u32),
+    vystup_4k: bool,
+) -> Option<usize> {
+    // 2160p len do 30 Hz – film 50p/60p by v ňom trhal, ostáva 1080p
+    if vystup_4k && video.1 > 1080 && fps.is_none_or(|f| f <= 31.0) {
+        let bezpecny_4k = |r: &Rezim| {
+            !r.prekladany
+                && r.obnova >= 23.0
+                && r.obnova <= 31.0
+                && (r.sirka, r.vyska) == (3840, 2160)
+                && r.takt_khz <= TAKT_2160P_KHZ + TAKT_2160P_KHZ / 1000
+        };
+        if rezimy.iter().any(bezpecny_4k) {
+            let i = rezim_s_rozmerom(rezimy, fps, (3840, 2160), &bezpecny_4k);
+            if i.is_some_and(|i| bezpecny_4k(&rezimy[i])) {
+                return i;
+            }
+        }
+    }
+    rezim_pre_video(rezimy, fps)
+}
+
+/// Výber obnovy medzi režimami rozmeru `rozmer`, ktoré spĺňajú `bezne` (spoločné pre [`rezim_pre_video`]
+/// a [`rezim_pre_film`]).
+fn rezim_s_rozmerom(
+    rezimy: &[Rezim],
+    fps: Option<f64>,
+    rozmer: (u16, u16),
+    bezne: &dyn Fn(&Rezim) -> bool,
+) -> Option<usize> {
     let kandidati: Vec<(usize, &Rezim)> =
         rezimy.iter().enumerate().filter(|(_, r)| bezne(r) && (r.sirka, r.vyska) == rozmer).collect();
     // relatívna odchýlka obnovy od najbližšieho násobku fps (1000 ppm = 0,1 % – 24 vs 23,976 už nesedí)
@@ -1813,6 +1859,12 @@ pub fn rezim_pre_video(rezimy: &[Rezim], fps: Option<f64>) -> Option<usize> {
         .filter(|(_, r)| r.obnova >= 49.0)
         .min_by(|a, b| a.1.obnova.total_cmp(&b.1.obnova))
         .map(|&(i, _)| i)
+        // H305: 2160p len do 30 Hz – bez zhody s fps najnižšia obnova toho rozmeru
+        .or_else(|| {
+            (rozmer.1 > 1080)
+                .then(|| kandidati.iter().min_by(|a, b| a.1.obnova.total_cmp(&b.1.obnova)).map(|&(i, _)| i))
+                .flatten()
+        })
         .or_else(|| vyber_rezim(rezimy, Ciel::Chladny))
 }
 
@@ -3182,6 +3234,21 @@ mod skusky {
         let rezimy =
             [r(3840, 2160, 60.0, 594_000), r(3840, 2160, 23.976, 296_703), r(1920, 1080, 23.976, 74_176)];
         assert_eq!(rezim_pre_video(&rezimy, Some(23.976)), Some(2), "film ide v 1080p, nie v 4K");
+        // H305: `vystup_4k=ano` a video 4K → 2160p23.976 (297 MHz); 2160p60 (594 MHz) nikdy; video 1080p ostáva 1080p
+        assert_eq!(rezim_pre_film(&rezimy, Some(23.976), (3840, 2160), true), Some(1));
+        assert_eq!(rezim_pre_film(&rezimy, Some(23.976), (3840, 2160), false), Some(2), "predvolene 1080p");
+        assert_eq!(rezim_pre_film(&rezimy, Some(23.976), (1920, 1080), true), Some(2));
+        assert_eq!(
+            rezim_pre_film(&rezimy, Some(50.0), (3840, 2160), true),
+            Some(2),
+            "50p nie v 2160p30 – ostáva 1080p"
+        );
+        let len60 = [r(3840, 2160, 60.0, 594_000), r(1920, 1080, 23.976, 74_176)];
+        assert_eq!(
+            rezim_pre_film(&len60, Some(23.976), (3840, 2160), true),
+            Some(1),
+            "TV bez 2160p30 → 1080p"
+        );
         // keby bol režim 4K: video Full HD na celú plochu, širokouhlé 2,39 : 1 s pruhmi, párne čísla
         assert_eq!(umiestnenie((1920, 1080), None, (3840, 2160)), (0, 0, 3840, 2160));
         assert_eq!(umiestnenie((1920, 804), None, (3840, 2160)), (0, 276, 3840, 1608));

@@ -4762,6 +4762,12 @@ pub(crate) fn vytah_verejnych_zapnuty() -> bool {
 /// **H229:** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT (predvolené `automaticky`; H239: riadok Nastavení TV
 /// „Priestorový zvuk do TV“). Číta ju aj proces prehrávača (`cesta_zvuku::volba`); voľba zmenená v tomto procese
 /// platí hneď ([`ZVUK_VYSTUP_ZMENENY`]).
+/// **H305:** `vystup_4k=ano` v SKLENIK.TXT – film 4K v režime 2160p (do 30 Hz), ak ho televízor ponúka; predvolene
+/// (chýba alebo `nie`) 1080p a 4K obraz zmenší škálovač VPU.
+pub(crate) fn vystup_4k_karty() -> bool {
+    nastavenie_karty().vystup_4k == Some(true)
+}
+
 pub(crate) fn volba_zvuku_karty() -> sklenik_karta::ZvukVystup {
     if let Some(v) = *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) {
         return v;

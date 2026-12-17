@@ -353,6 +353,20 @@ fn bez_zvuku() -> SchopnostiHdmi {
     }
 }
 
+/// **H305:** pri štarte filmu 4K nad toľkými °C sa odporučí ďalší film v 1080p (02 X96 bez chladiča: film 1080p
+/// 58–61 °C, núdzový prah strážcu okolo 75 °C; 4K pridá teplo dekodéra a pamäte DDR – nezmerané [H]).
+pub const PRAH_4K_C: f32 = 68.0;
+
+/// **H305:** riadok denníka s odporúčaním nižšej kvality, keď film 4K štartuje nad [`PRAH_4K_C`]. Bežná núdzová
+/// ochrana strážcu platí ďalej (film sa nepreruší).
+pub fn odporucanie_4k(teplota: Option<f32>) -> Option<String> {
+    let t = teplota.filter(|t| *t >= PRAH_4K_C)?;
+    Some(format!(
+        "FILM_4K_TEPLO teplota={t:.1} prah={PRAH_4K_C:.0} odporucanie=dalsi_film_1080p – krabička je teplá, ďalší \
+         film radšej vo verzii 1080p (H305)"
+    ))
+}
+
 /// A7: zvuk televízora (EDID) ∩ výstup ALSA. **H229:** cesta podľa EDID a voľby `zvuk_vystup`
 /// ([`crate::cesta_zvuku`] – priechod, LPCM s viac kanálmi, stereo) a podklad pre dôvod v denníku.
 fn schopnosti_zvuku(
@@ -1417,7 +1431,25 @@ fn prehraj_vnutro(
         return Err("karta nemá rovinu videa NV12".into());
     }
     let rezimy = obrazovka.rezimy();
-    let ri = kms::rezim_pre_video(&rezimy, fps).ok_or("televízor neponúka vhodný režim")?;
+    // H305: film 4K ide v 1080p a obraz zmenší škálovač VPU; `vystup_4k=ano` → 2160p do 30 Hz, ak ho TV ponúka
+    let vystup_4k = vh > 1080 && crate::tv_obrazovka::vystup_4k_karty();
+    let ri =
+        kms::rezim_pre_film(&rezimy, fps, (vw, vh), vystup_4k).ok_or("televízor neponúka vhodný režim")?;
+    if vh > 1080 {
+        // H305: teplota pri štarte filmu 4K (dekodér a pamäť DDR hrejú viac ako pri 1080p); nad prahom odporúčanie
+        let teplota = crate::nastavenia_tv::teplota(std::path::Path::new("/"));
+        hlas(&format!(
+            "FILM_4K video={vw}x{vh} vystup={}x{}@{:.3} vystup_4k={} teplota={} (H305)",
+            rezimy[ri].sirka,
+            rezimy[ri].vyska,
+            rezimy[ri].obnova,
+            if vystup_4k { "ano" } else { "nie" },
+            teplota.map_or("?".into(), |t| format!("{t:.1}"))
+        ));
+        if let Some(r) = odporucanie_4k(teplota) {
+            hlas(&r);
+        }
+    }
     // H168 (vlastník 9. 12., bod 27: zmena zvuku epizódy S3 = najprv čierna): film S3 so snímkovou frekvenciou, ktorú
     // prúd nehlási (fMP4 z HLS – „fps=?“), a predošlý prehrávač toho istého filmu nechal snímku v režime rovnakých
     // rozmerov (nový prehrávač po zmene stopy, H122; hostiteľ to potvrdí riadkom `PONECHAJ_REZIM` – nie pri ďalšom
@@ -3313,6 +3345,15 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H305:** odporúčanie 1080p len nad prahom; bez teploty nič.
+    #[test]
+    fn h305_odporucanie_4k() {
+        assert_eq!(odporucanie_4k(None), None);
+        assert_eq!(odporucanie_4k(Some(61.0)), None);
+        let r = odporucanie_4k(Some(69.4)).unwrap();
+        assert!(r.starts_with("FILM_4K_TEPLO teplota=69.4 prah=68 odporucanie=dalsi_film_1080p"), "{r}");
+    }
 
     /// **H168 (bod 27 – zmena zvuku epizódy S3 = čierna):** režim predošlého prehrávača ostáva pre video s neznámou
     /// frekvenciou len pri rovnakých rozmeroch a bežnom (neprekladanom) video režime.
