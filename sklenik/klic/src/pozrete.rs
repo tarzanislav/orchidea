@@ -170,7 +170,8 @@ pub fn po_odpovedi_zberaca() {
         let _ = crate::sys::nizka_priorita();
         let (dalej, riadok) =
             opytaj_sa_zberaca(&mut crate::zber::poziadaj, crate::zber::identita_spravy(), Path::new(PRIJATE));
-        if let Ok(mut d) = DALSIA_OTAZKA.lock() {
+        {
+            let mut d = crate::posledna_sanca::zamkni(&DALSIA_OTAZKA);
             *d = Some(Instant::now() + dalej);
         }
         if let Some(t) = riadok {

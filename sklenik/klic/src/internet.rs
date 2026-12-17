@@ -89,7 +89,8 @@ pub fn popis() -> String {
 }
 
 fn zmen(f: impl FnOnce(&mut Stav)) {
-    if let Ok(mut s) = STAV.lock() {
+    {
+        let mut s = crate::posledna_sanca::zamkni(&STAV);
         f(&mut s);
     }
 }

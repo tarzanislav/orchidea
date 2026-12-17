@@ -288,14 +288,15 @@ static ZNAME_KODY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Vlákno S3: kódy z pamäte (po načítaní z karty a po odpovedi zberača).
 pub fn nastav_zname_kody(k: Vec<String>) {
-    if let Ok(mut g) = ZNAME_KODY.lock() {
+    {
+        let mut g = crate::posledna_sanca::zamkni(&ZNAME_KODY);
         *g = k;
     }
 }
 
 /// Relácia S3: kódy, ktoré pamäť krabičky pozná.
 pub fn zname_kody() -> Vec<String> {
-    ZNAME_KODY.lock().map(|g| g.clone()).unwrap_or_default()
+    crate::posledna_sanca::zamkni(&ZNAME_KODY).clone()
 }
 
 /// Spoločný stav vlákna S3 a doplnku klienta.
@@ -304,9 +305,8 @@ pub type Zdielane = Arc<Mutex<Stav>>;
 /// **Doplnok klienta S3** – krajiny súhrnov z pamäte krabičky ([`Stav::dopln`]).
 pub fn doplnok(s: Zdielane) -> lyra_s3::Doplnok {
     Arc::new(move |p: &mut lyra_s3::SuhrnPolozky| {
-        if let Ok(mut g) = s.lock() {
-            g.dopln(p, kk::dnes(), Instant::now());
-        }
+        let mut g = crate::posledna_sanca::zamkni(&s);
+        g.dopln(p, kk::dnes(), Instant::now());
     })
 }
 

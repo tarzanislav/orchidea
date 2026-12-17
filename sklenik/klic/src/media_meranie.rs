@@ -125,7 +125,8 @@ pub fn popis(meno: &str, b: &Beh, ci: Option<&str>) -> String {
 pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) {
     let pridaj = |r: String| {
         hlas(&format!("ZVUK (R6): {r}"));
-        if let Ok(mut v) = riadky.lock() {
+        {
+            let mut v = crate::posledna_sanca::zamkni(riadky);
             v.push(r);
         }
     };

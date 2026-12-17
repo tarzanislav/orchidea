@@ -731,7 +731,8 @@ mod beh {
             else {
                 return;
             };
-            if let Ok(mut x) = NOSIC.lock() {
+            {
+                let mut x = crate::posledna_sanca::zamkni(&NOSIC);
                 *x = Some((doska, n.oddiel.clone(), disk.clone()));
             }
             // zavádzač s háčikom H262? (1. oddiel len na čítanie; pri chybe ešte 4 pokusy po 10 s)
@@ -869,12 +870,12 @@ mod beh {
             PRACUJE.store(false, Ordering::SeqCst);
             match r {
                 Ok(Some(t)) if t.is_empty() => {
-                    if let Ok(mut c) = CHYBA_OD.lock() {
-                        *c = Some(Instant::now());
-                    }
+                    let mut c = crate::posledna_sanca::zamkni(&CHYBA_OD);
+                    *c = Some(Instant::now());
                 }
                 Ok(Some(t)) => {
-                    if let Ok(mut h) = HOTOVA.lock() {
+                    {
+                        let mut h = crate::posledna_sanca::zamkni(&HOTOVA);
                         *h = Some(v);
                     }
                     ohlas(&t);
@@ -884,7 +885,8 @@ mod beh {
                     restartuj_do_skusky();
                 }
                 Err(e) => {
-                    if let Ok(mut c) = CHYBA_OD.lock() {
+                    {
+                        let mut c = crate::posledna_sanca::zamkni(&CHYBA_OD);
                         *c = Some(Instant::now());
                     }
                     ohlas(&format!("{e} (znova o 30 min)"));

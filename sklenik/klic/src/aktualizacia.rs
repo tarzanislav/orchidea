@@ -276,7 +276,8 @@ static KARTA_ZAMOK: Mutex<()> = Mutex::new(());
 static SPUSTACI: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn nastav_spustaci(disk: Option<String>) {
-    if let Ok(mut s) = SPUSTACI.lock() {
+    {
+        let mut s = crate::posledna_sanca::zamkni(&SPUSTACI);
         *s = disk;
     }
 }
@@ -535,7 +536,8 @@ fn prevezmi_fd(fd: i32) {
     let Some(f) = sys::zdedeny_subor(fd) else { return };
     // programy, ktoré KLÍČ spúšťa (meranie HEVC), ho nezdedia
     let _ = sys::dedi_pri_exec(fd, false);
-    if let Ok(mut g) = PREVZATY.lock() {
+    {
+        let mut g = crate::posledna_sanca::zamkni(&PREVZATY);
         *g = Some(f);
     }
     let _ = std::thread::Builder::new().name("strazca-start".into()).spawn(|| {
@@ -837,7 +839,8 @@ pub fn ponuka(v: &str) {
         STAHUJE.store(false, Ordering::Relaxed);
         match r {
             Ok(true) => {
-                if let Ok(mut p) = PRIPRAVENA.lock() {
+                {
+                    let mut p = crate::posledna_sanca::zamkni(&PRIPRAVENA);
                     *p = Some(v.clone());
                 }
                 let kedy = if NECINNA.load(Ordering::Relaxed) { "hneď" } else { "po skončení merania" };
@@ -849,7 +852,8 @@ pub fn ponuka(v: &str) {
                 restartuj_ak_mozno();
             }
             Ok(false) => {
-                if let Ok(mut o) = ODMIETNUTE.lock() {
+                {
+                    let mut o = crate::posledna_sanca::zamkni(&ODMIETNUTE);
                     o.push(v.clone());
                 }
                 hlas(&format!("aktualizácia (R264): verzia {v} predtým zlyhala – nenainštaluje sa"));
@@ -858,7 +862,8 @@ pub fn ponuka(v: &str) {
                 ));
             }
             Err(e @ Chyba::Miesto { .. }) => {
-                if let Ok(mut n) = NEZMESTI_SA.lock() {
+                {
+                    let mut n = crate::posledna_sanca::zamkni(&NEZMESTI_SA);
                     n.push(v.clone());
                 }
                 hlas(&format!("aktualizácia (R264): verzia {v} sa nezmestí na kartu ({e}) – znova až po reštarte"));
@@ -870,7 +875,8 @@ pub fn ponuka(v: &str) {
                 let e = e.to_string();
                 let (po, kedy) =
                     if prechodna_chyba(&e) { (ZNOVA_PO_SIETI, "o 1 min") } else { (ZNOVA_PO_CHYBE, "o 5 min") };
-                if let Ok(mut z) = ZLYHANIE.lock() {
+                {
+                    let mut z = crate::posledna_sanca::zamkni(&ZLYHANIE);
                     *z = Some((v.clone(), Instant::now(), po));
                 }
                 hlas(&format!("aktualizácia (R264): verzia {v} – {e} (skúsi sa znova {kedy})"));

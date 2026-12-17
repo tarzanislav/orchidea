@@ -73,7 +73,7 @@ static HNED: AtomicBool = AtomicBool::new(false);
 /// **H275:** (posledná odpoveď zberača, od kedy zberač neodpovedá) – `None`, ak v tomto štarte ešte neodpovedal,
 /// resp. ak práve nezlyháva.
 pub fn spojenie() -> (Option<Instant>, Option<Instant>) {
-    SPOJENIE.lock().map(|s| *s).unwrap_or((None, None))
+    *crate::posledna_sanca::zamkni(&SPOJENIE)
 }
 
 /// **H275:** po oprave siete poslať rad hneď (zobudí vlákno zberača aj počas pauzy po neúspechu).
@@ -83,7 +83,8 @@ pub fn skus_hned() {
 }
 
 fn odpovedal() {
-    if let Ok(mut s) = SPOJENIE.lock() {
+    {
+        let mut s = crate::posledna_sanca::zamkni(&SPOJENIE);
         *s = (Some(Instant::now()), None);
     }
 }
@@ -115,12 +116,12 @@ pub fn prenos_aktualizacie(bezi: bool) {
 
 /// R264: rad správ je prázdny (zberač má všetko, aj HOTOVÉ) – krabička smie reštartovať do novej verzie.
 pub fn rad_prazdny() -> bool {
-    STAV.lock().map(|s| s.rad.is_empty()).unwrap_or(true)
+    crate::posledna_sanca::zamkni(&STAV).rad.is_empty()
 }
 
 /// R264: identita krabičky pre žiadosti o aktualizáciu.
 pub fn identita_spravy() -> Sprava {
-    let i = STAV.lock().map(|s| s.identita.clone()).unwrap_or_default();
+    let i = crate::posledna_sanca::zamkni(&STAV).identita.clone();
     s_identitou(&i)
 }
 
@@ -344,7 +345,7 @@ fn vlakno() {
         }
         TREBA_SIET.store(true, Ordering::Relaxed);
         let vysledok = posli_rad();
-        let prazdny = STAV.lock().map(|s| s.rad.is_empty()).unwrap_or(true);
+        let prazdny = crate::posledna_sanca::zamkni(&STAV).rad.is_empty();
         match vysledok {
             Ok(()) if prazdny => {
                 pauza = Duration::ZERO;
@@ -357,7 +358,8 @@ fn vlakno() {
                 if !e.starts_with("zberač: ") {
                     neodpovedal();
                 }
-                if let Ok(mut s) = STAV.lock() {
+                {
+                    let mut s = crate::posledna_sanca::zamkni(&STAV);
                     s.posledna_chyba = Some(e);
                 }
                 // zberač nie je (počítač vypnutý, krabička mimo siete) – sieť nech zatiaľ spí
@@ -399,7 +401,8 @@ fn posli_rad() -> Result<(), String> {
         }
         let a = adresa.ok_or_else(|| format!("zberač sa v sieti ({meno}) neozval"))?;
         odpovedal();
-        if let Ok(mut s) = STAV.lock() {
+        {
+            let mut s = crate::posledna_sanca::zamkni(&STAV);
             s.zberac = Some(a);
         }
         crate::linux::hlas(&format!("zberač meraní (R247): nájdený {a} cez {meno}"));
@@ -429,7 +432,8 @@ fn posli_rad() -> Result<(), String> {
             // R264: novší zberač môže za „ok“ pridať ponuku aktualizácie („ok nova=<verzia>“)
             Ok(o) if o == "ok" || o.starts_with("ok ") => {
                 odpovedal();
-                if let Ok(mut s) = STAV.lock() {
+                {
+                    let mut s = crate::posledna_sanca::zamkni(&STAV);
                     s.rad.pop_front();
                     s.odoslanych += 1;
                     s.posledna_chyba = None;
@@ -449,7 +453,8 @@ fn posli_rad() -> Result<(), String> {
             }
             Err(e) => {
                 // nabudúce znova hľadať (počítač mohol dostať inú adresu)
-                if let Ok(mut s) = STAV.lock() {
+                {
+                    let mut s = crate::posledna_sanca::zamkni(&STAV);
                     s.zberac = None;
                 }
                 return Err(e);
