@@ -798,6 +798,12 @@ jobs:
           # H261: priamy prúd zvuku (AC-3, E-AC-3 – IEC 61937) cez I2S – pri ne-PCM bit NLPCM a celý stav kanála;
           # prepínač /sys/module/dw_hdmi/parameters/sklenik_nlpcm (KLÍČ povolí priechod cez I2S len keď je Y)
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hdmi-zvuk.patch
+          # H309b: obraz HDR – AVI InfoFrame BT.2020 pri DRM InfoFrame s PQ/HLG (CTA-861-H) a rozptyl 10 → 8 bitov
+          # pred vysielačom HDMI; prepínače /sys/module/dw_hdmi/parameters/sklenik_hdr_bt2020 a
+          # /sys/module/meson_drm/parameters/sklenik_hdr_dither (N = správanie hlavného jadra)
+          patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hdmi-hdr.patch
+          grep -q "module_param(sklenik_hdr_bt2020" drivers/gpu/drm/bridge/synopsys/dw-hdmi.c || { echo "úprava H309b (AVI) sa neuplatnila"; exit 1; }
+          grep -q "module_param(sklenik_hdr_dither" drivers/gpu/drm/meson/meson_encoder_hdmi.c || { echo "úprava H309b (rozptyl) sa neuplatnila"; exit 1; }
           # R189: karta SD, ktorá neprečíta voliteľné rozširujúce registre, sa už nezahodí; strop taktu SD
           # (/sys/module/mmc_core/parameters/sklenik_sd_max_khz) – KLÍČ ho zníži, keď karta opakovane zlyháva
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-sd.patch

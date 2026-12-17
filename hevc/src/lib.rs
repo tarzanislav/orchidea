@@ -16,6 +16,7 @@
 //! alebo hardvér).
 
 pub mod bity;
+pub mod hdr;
 pub mod nal;
 pub mod obrazy;
 pub mod odtlacok;
