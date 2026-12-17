@@ -71,6 +71,9 @@ mod hlasitost;
 mod kms;
 #[cfg(target_os = "linux")]
 mod linux;
+// H302 (A, 17. 12. 2026): posledná šanca – panika vlákna procesu 1 do denníka jadra a záznamníka pádov
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod posledna_sanca;
 // vlastný klient dekodéra videa V4L2 (R165) – rozloženie štruktúr pre 64-bitové jadro
 #[cfg(target_os = "linux")]
 mod sys;

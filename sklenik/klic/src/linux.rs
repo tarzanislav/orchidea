@@ -2171,6 +2171,8 @@ fn rezim_merania(
 pub fn spusti() {
     let start = Instant::now();
     let pid1 = std::process::id() == 1;
+    // H302 (N0): panika ktoréhokoľvek vlákna procesu 1 do denníka jadra a záznamníka pádov (predtým len sériová linka)
+    crate::posledna_sanca::zapni();
     if pid1 {
         let nova_verzia = crate::aktualizacia::spusteny_starterom();
         if !nova_verzia {
@@ -5861,6 +5863,10 @@ pub fn spusti() {
                 obrazovka::Samomeranie::Hotove { .. } => "hotové".into(),
                 obrazovka::Samomeranie::Nezapisane(d) => format!("nezapísané ({d})"),
             });
+            // H302: panika vlákna (zapísaná hookom do denníka a záznamníka pádov) aj zberaču – až tu, nie z hooku
+            if let Some(r) = crate::posledna_sanca::vyber_pre_zberaca() {
+                crate::zber::hlasenie(&r);
+            }
             let ulohy: Vec<&str> = pozadie.iter().map(|c| c.meno()).collect();
             tep(&format!(
                 "teplota {} · pokus fáza {} · obraz {} · meranie {zaznam_stav} · úlohy na pozadí {}",
