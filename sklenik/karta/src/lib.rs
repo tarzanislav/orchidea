@@ -636,6 +636,9 @@ pub struct NastavenieZariadenia {
     /// `pamat_vpu`); chýba alebo prázdne = predvolené podľa zariadenia (rozhodne KLÍČ – `nocny_pokus.rs`). Karta
     /// overí len tvar (malé písmená, číslice, `_`), význam kódu určí KLÍČ. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
     pub nocny_pokus: Option<String>,
+    /// **H301** – robot používateľ (`robot=ano`): proces v krabičke používa Domov a S3 celý deň ako človek (presné
+    /// údaje o teple a stabilite); predvolené (chýba) aj `nie` = vypnutý. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    pub robot: Option<bool>,
 }
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
@@ -891,6 +894,10 @@ impl NastavenieZariadenia {
                 "novinky" => match ano_nie(v) {
                     Some(m) => n.novinky = Some(m),
                     None => upozornenia.push(format!("riadok {}: novinky má byť ano alebo nie", i + 1)),
+                },
+                "robot" => match ano_nie(v) {
+                    Some(m) => n.robot = Some(m),
+                    None => upozornenia.push(format!("riadok {}: robot má byť ano alebo nie", i + 1)),
                 },
                 "usb_kluc_spi" => match ano_nie(v) {
                     Some(m) => n.usb_kluc_spi = Some(m),
@@ -1572,6 +1579,13 @@ mod skusky {
     #[test]
     fn h284_nocny_pokus() {
         assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.nocny_pokus, None);
+        // H301: robot používateľ – len `robot=ano`, do šablóny nie
+        let (z, u) = NastavenieZariadenia::z_textu("robot=ano\n");
+        assert_eq!((z.robot, u.len()), (Some(true), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("robot=mozno\n");
+        assert_eq!((z.robot, u.len()), (None, 1));
+        assert_eq!(NastavenieZariadenia::z_textu("").0.robot, None);
+        assert!(!blok_prepinacov().contains("robot"));
         let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=Takt_CPU\n");
         assert_eq!((z.nocny_pokus.as_deref(), u.len()), (Some("takt_cpu"), 0));
         let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=siet\nnocny_pokus=\n");
