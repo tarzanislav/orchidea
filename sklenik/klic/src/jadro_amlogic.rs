@@ -695,7 +695,7 @@ mod beh {
     fn s_kartami<T>(druhy: bool, f: impl FnOnce(&KartaNaDisku, &mut KartaNaDisku) -> T) -> Result<T, String> {
         let _z = ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
         let (_, p1, disk) =
-            NOSIC.lock().ok().and_then(|n| n.clone()).ok_or("zavádzací oddiel nie je známy")?;
+            crate::posledna_sanca::zamkni(&NOSIC).clone().ok_or("zavádzací oddiel nie je známy")?;
         pripoj(&p1, BOD1, sys::MS_RDONLY).or_else(|_| pripoj(&p1, BOD1, 0))?;
         let prvy = KartaNaDisku { koren: PathBuf::from(BOD1) };
         let r = if druhy {
@@ -857,8 +857,8 @@ mod beh {
             return;
         }
         let v = crate::aktualizacia::verzia().to_string();
-        if HOTOVA.lock().is_ok_and(|h| h.as_deref() == Some(v.as_str()))
-            || CHYBA_OD.lock().is_ok_and(|c| c.is_some_and(|t| t.elapsed() < ZNOVA_PO_CHYBE))
+        if crate::posledna_sanca::zamkni(&HOTOVA).as_deref() == Some(v.as_str())
+            || crate::posledna_sanca::zamkni(&CHYBA_OD).is_some_and(|t| t.elapsed() < ZNOVA_PO_CHYBE)
             || PRACUJE.swap(true, Ordering::SeqCst)
         {
             return;
@@ -899,7 +899,8 @@ mod beh {
 
     /// Kontrola verzie `v`: `Ok(Some(hlásenie))` – nič netreba (prázdne = nehlásiť), `Ok(None)` – sada pripravená.
     fn skontroluj(v: &str) -> Result<Option<String>, String> {
-        let doska = NOSIC.lock().ok().and_then(|n| n.as_ref().map(|x| x.0)).ok_or("doska nie je známa")?;
+        let doska =
+            crate::posledna_sanca::zamkni(&NOSIC).as_ref().map(|x| x.0).ok_or("doska nie je známa")?;
         let mut ziadaj = |s: sklenik_korene::zber::Sprava| crate::zber::poziadaj(s);
         let zaklad = crate::zber::identita_spravy();
         let (b, _) = match balik::stiahni_popis(&mut ziadaj, &zaklad, DRUH, crate::aktualizacia::arch(), v) {

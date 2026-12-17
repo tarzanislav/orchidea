@@ -47,17 +47,17 @@ static STAV: LazyLock<Mutex<Stav>> = LazyLock::new(|| Mutex::new(Stav::default()
 
 /// Potrebuje internet práve teraz sieť (čip siete nesmie spať)? Pri hľadaní adresy a jej obnove áno.
 pub fn treba_siet() -> bool {
-    STAV.lock().is_ok_and(|s| s.ziada_siet)
+    crate::posledna_sanca::zamkni(&STAV).ziada_siet
 }
 
 /// **H275:** brána z platného prenájmu DHCP (sonda strážcu siete); `None` – adresa ani brána nie je.
 pub fn brana() -> Option<Ipv4Addr> {
-    STAV.lock().ok()?.prenajom.as_ref()?.brany.first().copied()
+    crate::posledna_sanca::zamkni(&STAV).prenajom.as_ref()?.brany.first().copied()
 }
 
 /// Jeden riadok pre záznam merania.
 pub fn popis() -> String {
-    let Ok(s) = STAV.lock() else { return "?".into() };
+    let s = crate::posledna_sanca::zamkni(&STAV);
     let Some(r) = &s.rozhranie else { return "čaká na káblové rozhranie".into() };
     let mut t = format!("{r}: ");
     t += match s.kabel {

@@ -164,12 +164,12 @@ pub fn poziadaj(sprava: Sprava) -> Result<Vec<u8>, String> {
 /// **H254:** kľúč domácnosti (proces 1 – soľ odtlačku servera S3 v spoločnej pamäti označení); `None` = ešte nie je.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn kluc_domacnosti() -> Option<[u8; 32]> {
-    STAV.lock().ok()?.kluc
+    crate::posledna_sanca::zamkni(&STAV).kluc
 }
 
 /// Zapne odosielanie (raz, keď je známe nastavenie s kľúčom domácnosti).
 pub fn zapni(kluc: [u8; 32], identita: Identita) {
-    let Ok(mut s) = STAV.lock() else { return };
+    let mut s = crate::posledna_sanca::zamkni(&STAV);
     s.kluc = Some(kluc);
     s.identita = identita;
     if !s.spusteny {
@@ -179,7 +179,7 @@ pub fn zapni(kluc: [u8; 32], identita: Identita) {
 }
 
 fn do_radu(sprava: Sprava) {
-    let Ok(mut s) = STAV.lock() else { return };
+    let mut s = crate::posledna_sanca::zamkni(&STAV);
     if s.kluc.is_none() {
         return;
     }
@@ -245,7 +245,7 @@ pub fn hotove() {
 
 /// Stav pre záznam merania.
 pub fn popis() -> String {
-    let Ok(s) = STAV.lock() else { return "?".into() };
+    let s = crate::posledna_sanca::zamkni(&STAV);
     if s.kluc.is_none() {
         return "vypnutý – karta nemá kľúč domácnosti (zapíšte ju novým ORCHIDEA Zapisovačom)".into();
     }
@@ -311,7 +311,7 @@ fn vlakno() {
     loop {
         // čaká na správu (alebo na koniec pauzy po neúspechu)
         {
-            let Ok(mut s) = STAV.lock() else { return };
+            let mut s = crate::posledna_sanca::zamkni(&STAV);
             let od = Instant::now();
             while s.rad.is_empty() || od.elapsed() < pauza {
                 // H275: strážca siete práve opravil rozhranie – pauza po neúspechu sa skráti
@@ -415,7 +415,9 @@ fn posli_rad() -> Result<(), String> {
         s.identita.mac = m.clone();
     }
     loop {
-        let Some(mut sprava) = STAV.lock().ok().and_then(|s| s.rad.front().cloned()) else { return Ok(()) };
+        let Some(mut sprava) = crate::posledna_sanca::zamkni(&STAV).rad.front().cloned() else {
+            return Ok(());
+        };
         if let Some(m) = &mac_rozhrania {
             doplni_mac(&mut sprava, m);
         }

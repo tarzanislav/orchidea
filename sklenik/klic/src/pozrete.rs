@@ -161,7 +161,7 @@ static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 /// Proces 1: zberač odpovedal „ok“ (volá vlákno zberača) – ak je čas, spýta sa na nastavenie vo vlastnom vlákne
 /// s najnižšou prioritou (sieť je práve zobudená, nič navyše sa nebudí).
 pub fn po_odpovedi_zberaca() {
-    if DALSIA_OTAZKA.lock().is_ok_and(|d| d.is_some_and(|t| Instant::now() < t))
+    if crate::posledna_sanca::zamkni(&DALSIA_OTAZKA).is_some_and(|t| Instant::now() < t)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;

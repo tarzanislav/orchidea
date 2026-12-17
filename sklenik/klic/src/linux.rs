@@ -491,7 +491,7 @@ static FB_VYMAZANE: AtomicBool = AtomicBool::new(false);
 
 /// H38: strážcu otvorí raz (pri obraze cez KMS – karta patrí správcovi systému, strážca vlastníkom nie je).
 fn drz_strazcu(k: &kms::Kms) {
-    let Ok(mut s) = STRAZCA_KARTY.lock() else { return };
+    let mut s = crate::posledna_sanca::zamkni(&STRAZCA_KARTY);
     if s.is_none() {
         match k.otvor_strazcu() {
             Ok(f) => *s = Some(f),
@@ -1716,7 +1716,7 @@ fn teplota_pamate() -> Option<f64> {
     // H137: cesta k snímaču pamäte sa hľadá len raz (predtým pri každom prebudení slučky celý /sys/class/thermal);
     // kým sa nenájde (ovládač ešte nenabehol), hľadá sa ďalej
     static CESTA: Mutex<Option<PathBuf>> = Mutex::new(None);
-    let mut c = CESTA.lock().ok()?;
+    let mut c = crate::posledna_sanca::zamkni(&CESTA);
     if c.is_none() {
         *c = fs::read_dir("/sys/class/thermal")
             .ok()?
@@ -1737,7 +1737,7 @@ static BEZ_MONITORA_OHLASENE: AtomicBool = AtomicBool::new(false);
 /// („flip_done timed out“) – hlavná slučka stála a strážny časovač dosku reštartoval. Kým nie je monitor
 /// zapojený, KLÍČ kartu drží (jadro na ňu nesiahne) a nekreslí nič; obraz otvorí, keď sa monitor ozve.
 fn drz_kartu(drzat: bool) {
-    let Ok(mut d) = DRZANA_KARTA.lock() else { return };
+    let mut d = crate::posledna_sanca::zamkni(&DRZANA_KARTA);
     if !drzat {
         d.take();
         return;
@@ -3418,7 +3418,7 @@ pub fn spusti() {
             if let Ok(mut k) = kontrolky.lock() {
                 k.teplota = teplota;
                 k.porucha = !poda.chybne_jadra.is_empty()
-                    || matches!(test_pamate.lock().ok().and_then(|g| *g), Some(Err(_)));
+                    || matches!(*crate::posledna_sanca::zamkni(&test_pamate), Some(Err(_)));
                 // H137: obrazovku má Domov, film alebo hybrid (KLÍČ ju pustil) – doska nie je slepá; predtým kontrolky
                 // počas Domova blikali (Num Lock každé 2 s, teplota každú minútu) a vlákno sa budilo každú sekundu
                 let obrazovka_inde = tv_domov.bezi() || tv_domov.bezal() || film.bezi() || hybrid.bezi();
@@ -4768,7 +4768,7 @@ pub fn spusti() {
             );
         }
         let nove_meranie = meranie_karty != zobrazene_meranie;
-        let pamat_vysledok = test_pamate.lock().ok().and_then(|g| *g);
+        let pamat_vysledok = *crate::posledna_sanca::zamkni(&test_pamate);
         // aj na skúšku pamäte (R120)
         let pamat_bezi = pamat_vysledok.is_none();
         // R122: samomeranie začne, keď je systém pripravený – skúška pamäte a meranie karty (ktoré procesor
@@ -5405,36 +5405,40 @@ pub fn spusti() {
                         vytazenie_teraz.map_or("–".into(), |v| format!("{:.0} %", v * 100.0)),
                     );
                     text += &format!("  {}{NL}", rozpoznanie(&model, &poda, profil));
-                    if let Ok(v) = video_riadky.lock()
-                        && !v.is_empty()
                     {
-                        text += &nadpis("VIDEO – HARDVÉROVÝ DEKODÉR (R165)");
-                        for r in v.iter() {
-                            text += &format!("  {r}{NL}");
+                        let v = crate::posledna_sanca::zamkni(&video_riadky);
+                        if !v.is_empty() {
+                            text += &nadpis("VIDEO – HARDVÉROVÝ DEKODÉR (R165)");
+                            for r in v.iter() {
+                                text += &format!("  {r}{NL}");
+                            }
                         }
                     }
-                    if let Ok(v) = hevc_riadky.lock()
-                        && !v.is_empty()
                     {
-                        text += &nadpis("HEVC – VLASTNÝ DEKODÉR (R223)");
-                        for r in v.iter() {
-                            text += &format!("  {r}{NL}");
+                        let v = crate::posledna_sanca::zamkni(&hevc_riadky);
+                        if !v.is_empty() {
+                            text += &nadpis("HEVC – VLASTNÝ DEKODÉR (R223)");
+                            for r in v.iter() {
+                                text += &format!("  {r}{NL}");
+                            }
                         }
                     }
-                    if let Ok(v) = meranie_zvuku_riadky.lock()
-                        && !v.is_empty()
                     {
-                        text += &nadpis("ZVUK – SAMOMERANIE DEKÓDOVANIA (R6, prúd D)");
-                        for r in v.iter() {
-                            text += &format!("  {r}{NL}");
+                        let v = crate::posledna_sanca::zamkni(&meranie_zvuku_riadky);
+                        if !v.is_empty() {
+                            text += &nadpis("ZVUK – SAMOMERANIE DEKÓDOVANIA (R6, prúd D)");
+                            for r in v.iter() {
+                                text += &format!("  {r}{NL}");
+                            }
                         }
                     }
-                    if let Ok(v) = zvuk_riadky.lock()
-                        && !v.is_empty()
                     {
-                        text += &nadpis("ZVUK – HDMI (R226)");
-                        for r in v.iter() {
-                            text += &format!("  {r}{NL}");
+                        let v = crate::posledna_sanca::zamkni(&zvuk_riadky);
+                        if !v.is_empty() {
+                            text += &nadpis("ZVUK – HDMI (R226)");
+                            for r in v.iter() {
+                                text += &format!("  {r}{NL}");
+                            }
                         }
                     }
                     if tv {

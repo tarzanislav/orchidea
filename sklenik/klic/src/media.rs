@@ -228,7 +228,7 @@ pub fn priprav(rel: &str) -> Priprava {
     if bezpecna_cesta(rel) && v_pamati.is_file() {
         return Priprava::Hotove(v_pamati);
     }
-    let Ok(mut p) = PRIPRAVY.lock() else { return Priprava::Nie("zámok".into()) };
+    let mut p = crate::posledna_sanca::zamkni(&PRIPRAVY);
     match p.iter().find(|(r, _)| r == rel) {
         Some((_, Some(Some(c)))) => Priprava::Hotove(c.clone()),
         Some((_, Some(None))) => Priprava::Nie(dovod(rel)),
@@ -366,7 +366,7 @@ mod na_linuxe {
             return;
         }
         {
-            let Ok(mut s) = STAV.lock() else { return };
+            let mut s = crate::posledna_sanca::zamkni(&STAV);
             let teraz = Instant::now();
             if s.hotovo
                 || s.bezi
@@ -422,7 +422,7 @@ mod na_linuxe {
             ),
             Err(e) => (Some(format!("médiá (A18): {e} – skúsi sa znova o 10 min")), Some(ZNOVA_PO_CHYBE)),
         };
-        let Ok(mut s) = STAV.lock() else { return };
+        let mut s = crate::posledna_sanca::zamkni(&STAV);
         s.bezi = false;
         s.hotovo = znova.is_none();
         s.dalsi_pokus = znova.map(|d| Instant::now() + d);

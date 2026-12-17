@@ -4589,7 +4589,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if z.filtre.krajiny.is_empty() {
             return z.zber.kandidati().iter().collect();
         }
-        let g = kr.lock().ok();
+        let g = Some(crate::posledna_sanca::zamkni(kr));
         let dnes = sklenik_korene::krajiny::dnes();
         z.zber
             .kandidati()
@@ -4614,7 +4614,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// **H224:** krajiny pôvodu sa ešte dopĺňajú – označenia celej knižnice (párovanie) alebo žiadosti zberaču.
     fn krajiny_sa_doplnaju(&self) -> bool {
-        self.parovanie.doplna() || self.krajiny.lock().is_ok_and(|g| g.doplna(Instant::now()))
+        self.parovanie.doplna() || crate::posledna_sanca::zamkni(&self.krajiny).doplna(Instant::now())
     }
 
     /// **H172 (body 3e, 3g):** návrhy náhodného výberu – zásobník z RAM (hneď), inak zber po prvú stranu s kandidátmi;
@@ -4676,7 +4676,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // najprv výber (zamyká pamäť krajín sám), potom krajiny do kópií
             let vybrane: Vec<lyra_s3::SuhrnPolozky> =
                 Self::kandidati_nahodneho(&z, &self.krajiny).into_iter().cloned().collect();
-            let g = self.krajiny.lock().ok();
+            let g = Some(crate::posledna_sanca::zamkni(&self.krajiny));
             vybrane
                 .into_iter()
                 .map(|mut p| {
@@ -5402,7 +5402,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         let hra = self.film.is_some() || (self.hra_film)();
         let teraz = Instant::now();
-        let k = self.krajiny.lock().ok()?.budenie(teraz, hra);
+        let k = crate::posledna_sanca::zamkni(&self.krajiny).budenie(teraz, hra);
         // H252: výmena spoločnej pamäte označení (najviac raz za 5 s – súbor pre proces 1 čaká aj 30 s)
         let z = self.adresa_klienta.as_ref().and_then(|_| self.parovanie.budenie_zdielania(teraz)).map(|d| {
             // H254: žiadosť ešte čaká na proces 1 (zberač neodpovedá, starší zberač, krabička mimo domu – súbor
@@ -5477,7 +5477,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         let teraz = Instant::now();
         let dnes = sklenik_korene::krajiny::dnes();
-        let nacitane = self.krajiny.lock().is_ok_and(|s| s.nacitane);
+        let nacitane = crate::posledna_sanca::zamkni(&self.krajiny).nacitane;
         if !nacitane {
             let t = self
                 .m
@@ -5528,7 +5528,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if self.film.is_some() || (self.hra_film)() {
             return false;
         }
-        let ziadost = self.krajiny.lock().ok().and_then(|mut s| {
+        let ziadost = {
+            let mut s = crate::posledna_sanca::zamkni(&self.krajiny);
             // bez odpovede po čase čakania – zberač nebeží alebo je starý; žiadosť ostáva procesu 1
             if s.cakam_od.is_some_and(|o| teraz.saturating_duration_since(o) >= sk::CAKAT_NA_ODPOVED)
                 && !self.krajiny_priecinok.join(sk::SUBOR_ZIADOSTI).exists()
@@ -5536,7 +5537,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 s.cakam_od = None;
             }
             s.ziadost(teraz)
-        });
+        };
         if let Some(z) = ziadost {
             let titulov = z.iter().filter(|&&b| b == b'\n').count();
             let r = sk::zapis_run(&self.krajiny_priecinok, sk::SUBOR_ZIADOSTI, &z);

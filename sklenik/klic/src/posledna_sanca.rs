@@ -141,6 +141,37 @@ pub fn zapni() {
     }));
 }
 
+/// **H302 (K5 H292b):** zámok po panike („otrávený“) – jedna obnova a jeden riadok denníka
+/// `ZAMOK_OTRAVENY miesto=súbor:riadok` (denník jadra, úroveň varovanie, a záznamník pádov). Predtým sa na 26
+/// miestach funkcia ticho a natrvalo vypla (napr. zberač po panike pri držaní stavu už nič neposlal).
+/// Po obnove sa príznak otrávenia zmaže – ďalšie zamknutia sú bežné, riadok ide len raz za jednu paniku.
+#[track_caller]
+pub(crate) fn zamkni<T: ?Sized>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(e) => {
+            let miesto = std::panic::Location::caller();
+            let mut k = PevnyRiadok::novy();
+            let _ = k.write_str("<4>KLÍČ: ");
+            zloz_zamok(&mut k, miesto.file(), miesto.line());
+            k.koniec();
+            zapis(KMSG, k.bajty());
+            let mut p = PevnyRiadok::novy();
+            let s = uptime_s();
+            let _ = write!(p, "[{}:{:02}:{:02}] ", s / 3600, s / 60 % 60, s % 60);
+            zloz_zamok(&mut p, miesto.file(), miesto.line());
+            p.koniec();
+            zapis(PMSG, p.bajty());
+            m.clear_poison();
+            e.into_inner()
+        }
+    }
+}
+
+fn zloz_zamok(r: &mut PevnyRiadok, subor: &str, riadok: u32) {
+    let _ = write!(r, "ZAMOK_OTRAVENY miesto={subor}:{riadok} – obnovený (H302)");
+}
+
 /// Posledný riadok paniky, ktorý ešte nešiel zberaču (hlavná slučka, raz za minútu).
 pub fn vyber_pre_zberaca() -> Option<String> {
     let (buf, dlzka) = PRE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).take()?;
@@ -169,6 +200,28 @@ mod skusky {
         let r = riadok_kmsg(1, &dlhe, &dlhe, 1);
         assert_eq!(r.bajty().len(), DLZKA, "255 B + koniec riadku");
         assert!(r.text().ends_with("č\n"), "celé znaky a koniec riadku");
+    }
+
+    /// Otrávený zámok: obnova raz (príznak zmazaný), stav ostane, ďalšie zamknutie bežné.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn h302_otraveny_zamok_sa_obnovi() {
+        let m = std::sync::Arc::new(Mutex::new(5u32));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let mut g = m2.lock().unwrap_or_else(|e| e.into_inner());
+            *g = 6;
+            panic!("skúška zámku H302");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*zamkni(&m), 6, "stav pred panikou ostáva");
+        assert!(!m.is_poisoned(), "jedna obnova – príznak zmazaný");
+        *zamkni(&m) += 1;
+        assert_eq!(*zamkni(&m), 7);
+        let mut r = PevnyRiadok::novy();
+        zloz_zamok(&mut r, "sklenik/klic/src/zber.rs", 172);
+        assert_eq!(r.text(), "ZAMOK_OTRAVENY miesto=sklenik/klic/src/zber.rs:172 – obnovený (H302)");
     }
 
     #[test]
