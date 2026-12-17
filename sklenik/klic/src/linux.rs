@@ -2674,6 +2674,10 @@ pub fn spusti() {
     // H187 (O3): od kedy je šetrič na TV – meranie pri nečinnosti začne až minútu po ňom
     let mut setric_od: Option<Instant> = None;
     let mut alr = SietPodlaPotreby::nova();
+    // H300: čip siete bez úsporného režimu EEE – rozhodnutie raz za štart na rozhranie (dôvod alebo nič)
+    let mut siet_strop: std::collections::HashMap<String, Option<&'static str>> =
+        std::collections::HashMap::new();
+    let mut siet_bez_gigabitu = false;
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
     let mut alr_prepnuti = 0u32;
     // R170: čip siete bez kábla spí (podľa mena rozhrania)
@@ -3100,6 +3104,52 @@ pub fn spusti() {
                 let nocny_drzi_siet = nocny_zasah.as_ref().is_some_and(|z| z.drzi_siet());
                 if nocny_drzi_siet {
                     alr_vzorka = None;
+                }
+                // H300: čip siete bez EEE (IP1001 na 02 X96) natrvalo 100 Mb/s – gigabit hreje plným príkonom aj
+                // v tichu (17. 12. nočný pokus: +9 °C za 17 min a stúpala); film potrebuje < 50 Mb/s. EEE sa číta len
+                // pri spojení (pri vypnutom rozhraní ovládač PHY nemusí byť pripojený a EEE by vyzeralo nepodporované).
+                if tv && novinka(&nastavenie, "siet_bez_gigabitu") {
+                    for r in supis.siet.iter().filter(|r| !r.bezdrotove) {
+                        if siet_strop.contains_key(&r.meno) {
+                            continue;
+                        }
+                        let eee =
+                            if r.spojenie == Some(true) { sys::eee_podrobne(&r.meno).ok() } else { None };
+                        let dovod = crate::siet_teplo::dovod_bez_gigabitu(
+                            r.cip.as_deref(),
+                            eee.as_ref().map(|e| e.as_ref()),
+                        );
+                        if dovod.is_none() && eee.is_none() {
+                            continue; // ešte nevedno – znova pri spojení
+                        }
+                        if let Some(d) = dovod {
+                            hlas_aj_zberacu(&crate::siet_teplo::riadok_bez_gigabitu(
+                                &r.meno,
+                                r.cip.as_deref(),
+                                d,
+                            ));
+                            if r.rychlost_mbs.is_some_and(|v| v >= 1000)
+                                && let Err(e) = sys::ethernet_rychlost(&r.meno, 100)
+                            {
+                                hlas(&format!(
+                                    "sieť {}: obmedzenie na 100 Mb/s sa nepodarilo: {e} (H300)",
+                                    r.meno
+                                ));
+                            }
+                        }
+                        siet_strop.insert(r.meno.clone(), dovod);
+                    }
+                }
+                siet_bez_gigabitu = tv
+                    && novinka(&nastavenie, "siet_bez_gigabitu")
+                    && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
+                    && supis
+                        .siet
+                        .iter()
+                        .any(|r| !r.bezdrotove && siet_strop.get(&r.meno).is_some_and(|d| d.is_some()));
+                let strop = if siet_bez_gigabitu { 100 } else { 1000 };
+                if alr.strop() != strop {
+                    alr = alr.so_stropom(strop);
                 }
                 // R159: sieť podľa potreby – prenos za posledný krok rozhodne o gigabite
                 // A11: server zberača nie – plná rýchlosť stále (RPi č. 7 28. 11. 2026: 10 Mb/s po 5 min pokoja;
@@ -4009,6 +4059,7 @@ pub fn spusti() {
                     rozhranie: eth.map(|r| (r.meno.as_str(), spojenie)),
                     kabel_znamy: spojenie || eth.is_some_and(|r| kabel_zapojeny.get(&r.meno) == Some(&true)),
                     alr_mbs: alr.mbs,
+                    bez_gigabitu: siet_bez_gigabitu,
                 };
                 let nova = std::mem::take(&mut nocny_nova_teplota);
                 let vstup = crate::nocny_pokus::Vstup {
@@ -4508,7 +4559,8 @@ pub fn spusti() {
                 }
                 let mut siete = Vec::new();
                 for rz in supis.siet.iter().filter(|x| !x.bezdrotove) {
-                    if let Ok(true) = sys::ethernet_gigabit(&rz.meno, !p) {
+                    // H300: čip siete bez EEE ani pri pôvodných perifériách gigabit nedostane
+                    if let Ok(true) = sys::ethernet_gigabit(&rz.meno, !p && !siet_bez_gigabitu) {
                         siete.push(rz.meno.clone());
                     }
                 }
@@ -4526,7 +4578,13 @@ pub fn spusti() {
                         usb_kluc_bdie.as_deref()
                     ),
                     if p { "zaparkované" } else { "pracujú" },
-                    if p { "100 Mb/s, gigabit podľa potreby" } else { "s gigabitom" },
+                    if siet_bez_gigabitu {
+                        "100 Mb/s bez gigabitu (H300)"
+                    } else if p {
+                        "100 Mb/s, gigabit podľa potreby"
+                    } else {
+                        "s gigabitom"
+                    },
                     if siete.is_empty() {
                         String::new()
                     } else {
@@ -5092,7 +5150,8 @@ pub fn spusti() {
                     hlas("hybrid: zariadenia USB (klávesnica, myš) bdia do konca hybridu (R191)");
                     // sieť naplno – zmena rýchlosti počas prehrávania by prerušila linku na 1–3 s
                     for r in supis.siet.iter().filter(|r| tv && !r.bezdrotove && r.spojenie == Some(true)) {
-                        let _ = sys::ethernet_rychlost(&r.meno, 1000);
+                        // H300: čip siete bez EEE ostáva na 100 Mb/s
+                        let _ = sys::ethernet_rychlost(&r.meno, if siet_bez_gigabitu { 100 } else { 1000 });
                     }
                 }
                 crate::hybrid::Krok::ObnovObrazovku => {

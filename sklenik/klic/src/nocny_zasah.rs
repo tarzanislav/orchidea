@@ -43,6 +43,9 @@ pub struct Kontext<'a> {
     pub kabel_znamy: bool,
     /// Rýchlosť siete podľa potreby (ALR) pred pokusom – vráti sa po ňom.
     pub alr_mbs: u32,
+    /// H300: čip siete bez EEE má natrvalo 100 Mb/s – pokus 100 vs. 1000 Mb/s sa nerobí (17. 12. na 02 zrušený pre
+    /// teplotu: 57,7 °C za 17 min a stúpala).
+    pub bez_gigabitu: bool,
 }
 
 /// Čo zásah v kroku urobil.
@@ -119,6 +122,7 @@ impl Zasah {
             Opatrenie::Siet => match k.rozhranie {
                 None => Err("bez_siete"),
                 Some(_) if !k.kabel_znamy => Err("bez_kabla"),
+                Some(_) if k.bez_gigabitu => Err("bez_gigabitu_teplo"),
                 Some(_) => Ok(()),
             },
             Opatrenie::TaktCpu if self.takty.contains(&TAKT_A_KHZ) && self.takty.contains(&TAKT_B_KHZ) => {
@@ -571,16 +575,27 @@ mod skusky {
         // sieť: bez rozhrania, bez kábla, s káblom
         let z = Zasah::novy(Opatrenie::Siet, Path::new("/"), Vec::new());
         assert_eq!(z.pred_zaciatkom(&Kontext::default()), Err("bez_siete"));
-        let k = Kontext { rozhranie: Some(("eth0", false)), kabel_znamy: false, alr_mbs: 10 };
+        let k = Kontext {
+            rozhranie: Some(("eth0", false)),
+            kabel_znamy: false,
+            alr_mbs: 10,
+            bez_gigabitu: false,
+        };
         assert_eq!(z.pred_zaciatkom(&k), Err("bez_kabla"));
         assert_eq!(z.pred_zaciatkom(&Kontext { kabel_znamy: true, ..k }), Ok(()));
+        // H300: čip siete bez EEE – pokus o gigabit sa nezačne
+        assert_eq!(
+            z.pred_zaciatkom(&Kontext { kabel_znamy: true, bez_gigabitu: true, ..k }),
+            Err("bez_gigabitu_teplo")
+        );
     }
 
     /// Sieť bez spojenia: zásah na rozhranie nesiahne (čaká na zobudenie čipu siete), pri návrate nemení nič.
     #[test]
     fn h284_siet_bez_spojenia_nemeni_nic() {
         let mut z = Zasah::novy(Opatrenie::Siet, Path::new("/neexistuje"), Vec::new());
-        let k = Kontext { rozhranie: Some(("eth9", false)), kabel_znamy: true, alr_mbs: 10 };
+        let k =
+            Kontext { rozhranie: Some(("eth9", false)), kabel_znamy: true, alr_mbs: 10, bez_gigabitu: false };
         let r = z.uplatni(Some(Stav::A), &k);
         assert!(!r.zmena_siete && z.porucha().is_none() && z.drzi_siet());
         let r = z.uplatni(None, &k);

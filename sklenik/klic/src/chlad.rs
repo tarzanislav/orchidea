@@ -133,6 +133,8 @@ pub struct SietPodlaPotreby {
     pub mbs: u32,
     nad_s: f64,
     pod_s: f64,
+    /// H300: najvyššia povolená rýchlosť (1000, na čipe siete bez EEE 100).
+    strop: u32,
 }
 
 /// Prenos (Mb/s), pri ktorom 100 Mb/s začína brzdiť – prejde sa na gigabit (po 3 s).
@@ -146,7 +148,19 @@ pub const ALR_POKOJ_MBS: f64 = 0.2;
 
 impl SietPodlaPotreby {
     pub fn nova() -> SietPodlaPotreby {
-        SietPodlaPotreby { mbs: 100, nad_s: 0.0, pod_s: 0.0 }
+        SietPodlaPotreby { mbs: 100, nad_s: 0.0, pod_s: 0.0, strop: 1000 }
+    }
+
+    /// **H300:** strop rýchlosti – čip siete bez úsporného režimu EEE ostáva natrvalo na 100 Mb/s, prechod hore
+    /// na gigabit sa nestane ani pri filme ([`crate::siet_teplo::dovod_bez_gigabitu`]).
+    pub fn so_stropom(mut self, strop: u32) -> SietPodlaPotreby {
+        self.strop = strop.max(10);
+        self.mbs = self.mbs.min(self.strop);
+        self
+    }
+
+    pub fn strop(&self) -> u32 {
+        self.strop
     }
 
     /// Krok: čas od posledného kroku (s) a prenos (Mb/s – väčší z príjmu a odosielania). Vráti novú najvyššiu
@@ -159,14 +173,17 @@ impl SietPodlaPotreby {
         };
         self.nad_s = if mbit_s >= hore_prah { self.nad_s + dt_s } else { 0.0 };
         self.pod_s = if mbit_s < dole_prah { self.pod_s + dt_s } else { 0.0 };
-        let novy = if self.nad_s >= hore_s {
+        let novy = if self.nad_s >= hore_s && vyssia <= self.strop {
             vyssia
+        } else if self.nad_s >= hore_s {
+            self.nad_s = 0.0;
+            return None;
         } else if self.pod_s >= dole_s {
             nizsia
         } else {
             return None;
         };
-        *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0 };
+        *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0, strop: self.strop };
         Some(novy)
     }
 
@@ -184,6 +201,10 @@ impl SietPodlaPotreby {
         if !film || self.mbs != 100 {
             return self.krok(dt_s, mbit_s);
         }
+        if self.strop <= 100 {
+            // H300: na gigabit sa nejde – zostáva len prechod do pokoja (10 Mb/s po 5 min ticha)
+            return self.krok(dt_s, mbit_s);
+        }
         self.nad_s = if mbit_s >= ALR_FILM_HORE_MBS { self.nad_s + dt_s } else { 0.0 };
         self.pod_s = if mbit_s < ALR_POKOJ_MBS { self.pod_s + dt_s } else { 0.0 };
         let novy = if self.nad_s >= ALR_FILM_HORE_S {
@@ -193,7 +214,7 @@ impl SietPodlaPotreby {
         } else {
             return None;
         };
-        *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0 };
+        *self = SietPodlaPotreby { mbs: novy, nad_s: 0.0, pod_s: 0.0, strop: self.strop };
         Some(novy)
     }
 }
@@ -1240,6 +1261,25 @@ mod skusky {
         // prenos 2 s nad 2 Mb/s → hneď 100
         assert_eq!(s.krok(1.0, 5.0), None);
         assert_eq!(s.krok(1.0, 5.0), Some(100));
+    }
+
+    #[test]
+    fn h300_strop_100_nikdy_gigabit() {
+        let mut a = SietPodlaPotreby::nova().so_stropom(100);
+        assert_eq!(a.strop(), 100);
+        // trvalý veľký prenos mimo filmu aj pri filme (4K remux) – na gigabit nie
+        for _ in 0..600 {
+            assert_eq!(a.krok(1.0, 94.0), None);
+            assert_eq!(a.krok_pri_filme(1.0, 94.0, true), None);
+        }
+        assert_eq!(a.mbs, 100);
+        // pokoj (10 Mb/s) a späť na 100 ostáva ako doteraz
+        assert_eq!((0..301).find_map(|_| a.krok(1.0, 0.0)), Some(10));
+        assert_eq!((0..3).find_map(|_| a.krok(1.0, 50.0)), Some(100));
+        assert_eq!(a.strop(), 100, "strop prežije prechody");
+        // bez stropu pôvodné správanie
+        let mut b = SietPodlaPotreby::nova();
+        assert_eq!((0..4).find_map(|_| b.krok(1.0, 94.0)), Some(1000));
     }
 
     #[test]

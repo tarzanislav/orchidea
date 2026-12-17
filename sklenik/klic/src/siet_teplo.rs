@@ -425,9 +425,60 @@ pub fn vzorka(rozhranie: &str) -> Option<Vzorka> {
     })
 }
 
+/// **H300 (A, 17. 12. 2026) – sieť bez gigabitu na čipe siete bez EEE.** Nočný pokus na 02 X96 Max Plus 17. 12.
+/// 1:50–2:17 [F]: pri 100 Mb/s ustálene 48,4–48,6 °C, po prepnutí na 1000 Mb/s za 17 min 57,7 °C a stále rástla
+/// (pokus zrušený pre teplotu). Čip siete IC Plus IP1001 nevie úsporný režim EEE (`SIET_USPORA eee=nepodporuje`),
+/// takže 1000BASE-T beží plným príkonom aj v tichu. Film potrebuje < 50 Mb/s, 100 Mb/s linka prenesie ~94 Mb/s.
+///
+/// Dôvod, prečo linka nesmie ísť na gigabit, alebo `None`: `cip` je text čipu siete z `periferie` (ovládač PHY
+/// a `phy_id`), `eee` je výsledok [`crate::sys::eee_podrobne`] (`Some(None)` = ovládač EEE nepozná, `None` = nevedno
+/// – chyba čítania; vtedy rozhoduje len meno čipu).
+pub fn dovod_bez_gigabitu(cip: Option<&str>, eee: Option<Option<&StavEee>>) -> Option<&'static str> {
+    let cip = cip.unwrap_or("").to_ascii_uppercase();
+    // IC Plus IP1001: ovládač „ICPlus IP1001“, phy_id 0x02430d90 (dolné 4 bity sú revízia)
+    if cip.contains("IP1001") || cip.contains("0X02430D9") {
+        return Some("cip_ip1001");
+    }
+    match eee {
+        Some(None) => Some("cip_bez_eee"),
+        Some(Some(e)) if e.podporovane & (1 << 5) == 0 => Some("cip_bez_eee_1000"),
+        _ => None,
+    }
+}
+
+/// H300: riadok denníka (aj zberaču) raz za štart na rozhranie, keď sa gigabit zakáže.
+pub fn riadok_bez_gigabitu(rozhranie: &str, cip: Option<&str>, dovod: &str) -> String {
+    format!(
+        "SIET_BEZ_GIGABITU rozhranie={rozhranie} cip={} dovod={dovod} strop_mbs=100 – čip siete bez úsporného režimu EEE: \
+         gigabit hreje aj v tichu (02 X96 17. 12.: 100 Mb/s 48,5 °C, 1000 Mb/s za 17 min 57,7 °C a rástla), film \
+         potrebuje < 50 Mb/s; návrat: siet_bez_gigabitu=nie (H300)",
+        cip.unwrap_or("-").replace(' ', "_")
+    )
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn h300_bez_gigabitu_na_cipe_bez_eee() {
+        let s_eee = StavEee { podporovane: 1 << 3 | 1 << 5, ..Default::default() };
+        let len_100 = StavEee { podporovane: 1 << 3, ..Default::default() };
+        // 02 X96: IP1001 – podľa mena aj podľa phy_id, aj keby EEE nevedno
+        assert_eq!(dovod_bez_gigabitu(Some("ICPlus IP1001 (0x02430d90)"), None), Some("cip_ip1001"));
+        assert_eq!(dovod_bez_gigabitu(Some("čip 0x02430d91"), Some(Some(&s_eee))), Some("cip_ip1001"));
+        // ovládač EEE nepozná
+        assert_eq!(dovod_bez_gigabitu(Some("RTL8211F Gigabit Ethernet"), Some(None)), Some("cip_bez_eee"));
+        assert_eq!(dovod_bez_gigabitu(None, Some(Some(&len_100))), Some("cip_bez_eee_1000"));
+        // čip s EEE na gigabite (RTL8211F, LAN7515) a neznámy stav – nič sa nemení
+        assert_eq!(dovod_bez_gigabitu(Some("RTL8211F Gigabit Ethernet"), Some(Some(&s_eee))), None);
+        assert_eq!(dovod_bez_gigabitu(Some("RTL8211F Gigabit Ethernet"), None), None);
+        let r = riadok_bez_gigabitu("eth0", Some("ICPlus IP1001 (0x02430d90)"), "cip_ip1001");
+        assert!(
+            r.starts_with("SIET_BEZ_GIGABITU rozhranie=eth0 cip=ICPlus_IP1001_(0x02430d90) dovod=cip_ip1001")
+        );
+        assert!(r.contains("siet_bez_gigabitu=nie"));
+    }
 
     const DMA_CAP: &str = "==============================\n\tDMA HW features\n==============================\n\
         \t10/100 Mbps: Y\n\t1000 Mbps: Y\n\tHalf duplex: Y\n\

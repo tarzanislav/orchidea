@@ -772,7 +772,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 6] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 7] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
@@ -791,6 +791,11 @@ pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 6] = [
         "predchladenie",
         "plánovanie práce podľa tepla (predchladenie) – po filme a pri detaile filmu čaká práca Domova na pozadí, \
          potom ide v dávkach; riadky PREDCHLADENIE (H287)",
+    ),
+    (
+        "siet_bez_gigabitu",
+        "sieť: čip siete bez úsporného režimu EEE (napr. IP1001 na 02 X96) natrvalo 100 Mb/s, ani pri filme nie gigabit; \
+         riadok SIET_BEZ_GIGABITU (H300)",
     ),
 ];
 
