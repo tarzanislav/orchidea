@@ -56,6 +56,16 @@ static bool sklenik_hevc_main10 = true;
 module_param(sklenik_hevc_main10, bool, 0444);
 MODULE_PARM_DESC(sklenik_hevc_main10, "vlastný kodek HEVC vie Main 10 (len čítanie, H304)");
 
+/*
+ * H305: 4K (najviac 3840 × 2160, 8 aj 10 bitov) – pracovná pamäť mikrokódu a pohybové vektory sú pre 4K (MV_4K),
+ * CTB 16/32/64. KLÍČ podľa parametra (/sys/module/meson_vdec/parameters/sklenik_hevc_4k) hlási serveru S3 HEVC do
+ * 3840 × 2160 – staršie jadro ho nemá a profil ostane 1080p. Pri 4K treba viac súvislej pamäte (snímka NV12 4K
+ * 12,4 MB, pri 10 bitoch aj komprimovaná kópia ~16,8 MB): riadok jadra cma=512M (zavádzanie Amlogic, H305).
+ */
+static bool sklenik_hevc_4k = true;
+module_param(sklenik_hevc_4k, bool, 0444);
+MODULE_PARM_DESC(sklenik_hevc_4k, "vlastný kodek HEVC vie 4K do 3840x2160 (len čítanie, H305)");
+
 /* poštové registre mikrokódu (HEVC_ASSIST_SCRATCH_x) */
 #define SKL_STAV		HEVC_ASSIST_SCRATCH_0
 #define SKL_RPM			HEVC_ASSIST_SCRATCH_1
@@ -1312,6 +1322,10 @@ static bool skontroluj_format(struct skl_hevc *h)
 
 	if (sirka == h->sirka && vyska == h->vyska && desat == h->desat_bitov && h->zoznam_nastaveny)
 		return false;
+	/* H305: riadok denníka pri videe nad Full HD – na TV tak vidno, že hrá 4K a s koľkými bitmi */
+	if (sirka * vyska > 1920 * 1088)
+		dev_info(jadro(h)->dev, "sklenik-hevc: 4K %ux%u %u bitov (CTB %u, snímok %u)\n",
+			 sirka, vyska, desat ? 10 : 8, lcu, dpb);
 	h->sirka = sirka;
 	h->vyska = vyska;
 	h->desat_bitov = desat;

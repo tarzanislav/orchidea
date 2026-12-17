@@ -782,7 +782,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 11] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 12] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
@@ -824,6 +824,10 @@ pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 11] = [
     (
         "hevc_10bit",
         "S905X3: serveru S3 hlásiť HEVC Main 10 do 1080p, keď jadro vie Main 10 (parameter sklenik_hevc_main10, H304)",
+    ),
+    (
+        "hevc_4k",
+        "S905X3: serveru S3 hlásiť HEVC do 3840×2160, keď jadro vie 4K (parameter sklenik_hevc_4k, H305)",
     ),
 ];
 

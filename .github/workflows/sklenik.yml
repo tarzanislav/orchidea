@@ -786,6 +786,8 @@ jobs:
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hevc.patch
           # H304: HEVC Main 10 (B, 524a5c4e) – KLÍČ ho rozozná podľa /sys/module/meson_vdec/parameters/sklenik_hevc_main10
           grep -q "module_param(sklenik_hevc_main10" drivers/staging/media/meson/vdec/sklenik_hevc.c || { echo "H304: Main 10 chýba"; exit 1; }
+          # H305: 4K do 3840×2160 – KLÍČ ho rozozná podľa /sys/module/meson_vdec/parameters/sklenik_hevc_4k
+          grep -q "module_param(sklenik_hevc_4k" drivers/staging/media/meson/vdec/sklenik_hevc.c || { echo "H305: 4K chýba"; exit 1; }
           # R187: Full HD bez kódovania signálu (scrambling) aj pri televízore, ktorý ho podporuje – ako RPi; prepínač
           # /sys/module/dw_hdmi/parameters/sklenik_bez_kodovania (KLÍČ: hdmi_bez_kodovania=nie vráti kódovanie)
           patch -p1 --forward < ../sklenik/jadro-ovladace/sklenik-hdmi.patch
@@ -851,6 +853,7 @@ jobs:
           grep -q " vdec_probe$" System.map || { echo "dekodér videa meson-vdec chýba v jadre"; exit 1; }
           grep -q " sklenik_hevc_ops$" System.map || { echo "vlastný kodek HEVC chýba v jadre"; exit 1; }
           grep -q "__param_sklenik_hevc_main10" System.map || { echo "H304: parameter sklenik_hevc_main10 chýba v jadre"; exit 1; }
+          grep -q "__param_sklenik_hevc_4k" System.map || { echo "H305: parameter sklenik_hevc_4k chýba v jadre"; exit 1; }
           grep -q " skl_nastav$" System.map || { echo "vlastný ovládač spánku jadier chýba v jadre"; exit 1; }
           grep -q " skl_prerusenie$" System.map || { echo "vlastný spoločný časovač budenia chýba v jadre"; exit 1; }
           grep -q "__param_sklenik_nlpcm" System.map || { echo "prepínač H261 sklenik_nlpcm chýba v jadre"; exit 1; }

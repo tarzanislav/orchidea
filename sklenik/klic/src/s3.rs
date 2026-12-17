@@ -1572,8 +1572,22 @@ fn meno_kodeku_v4l2(fourcc: u32) -> &'static str {
 /// R430 (6. 12. 2026): čo prehrávač zvládne **hardvérom** podľa ovládača V4L2 a kodeku – najviac 1080p 8 b
 /// (H.264 High, HEVC Main; prehrávač A6 nemá tone mapping ani 10-bitovú rovinu). Rozmery ešte obmedzí maximum,
 /// ktoré dekodér ohlási.
-fn hardver(ovladac: &str, fourcc: u32, hevc_main10: bool) -> OverenyKodek {
+fn hardver(ovladac: &str, fourcc: u32, hevc_main10: bool, hevc_4k: bool) -> OverenyKodek {
     let kodek = meno_kodeku_v4l2(fourcc);
+    // H305: vlastný kodek HEVC do 3840 × 2160 (jadro s parametrom sklenik_hevc_4k) – 8 b, s Main 10 aj 10 b; obraz
+    // na výstup 1080p zmenší škálovač VPU. H.264 ostáva do 1080p.
+    if hevc_4k && ovladac == "meson-vdec" && kodek == "hevc" {
+        let zdroj = Zdroj::Hypoteza(
+            "vlastný kodek HEVC v jadre (R174) do 4K (H305) – syntetický tok 4K overený rozhodcom FFmpeg v CI; film 4K na 02 nezmeraný",
+        );
+        return OverenyKodek {
+            kodek,
+            sirka: 3840,
+            vyska: 2160,
+            bitov: if hevc_main10 { 10 } else { 8 },
+            zdroj,
+        };
+    }
     // H304: vlastný kodek HEVC s Main 10 (vlákno B 524a5c4e) – dekodér zapíše NV12 8 b, prehrávač nič nové nepotrebuje
     if hevc_main10 && ovladac == "meson-vdec" && kodek == "hevc" {
         let zdroj = Zdroj::Hypoteza(
@@ -1670,9 +1684,10 @@ pub fn profil(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     hevc_main10: bool,
+    hevc_4k: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_v(t, dekoder, Softver::PREHRAVAC, hevc_main10, max_bitrate)
+    profil_v(t, dekoder, Softver::PREHRAVAC, hevc_main10, hevc_4k, max_bitrate)
 }
 
 #[cfg(test)]
@@ -1682,7 +1697,7 @@ fn profil_s(
     sw: Softver,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_v(t, dekoder, sw, false, max_bitrate)
+    profil_v(t, dekoder, sw, false, false, max_bitrate)
 }
 
 /// **H304:** parameter jadra, ktorý má len jadro s HEVC Main 10 (`sklenik_hevc.c`, vlákno B) – `Y`.
@@ -1694,11 +1709,21 @@ pub fn jadro_vie_hevc_main10(koren: &Path) -> bool {
     std::fs::read_to_string(koren.join(PARAMETER_MAIN10)).is_ok_and(|t| t.trim() == "Y")
 }
 
+/// **H305:** parameter jadra, ktorý má len jadro s HEVC do 4K (`sklenik_hevc.c`) – `Y`.
+pub const PARAMETER_4K: &str = "sys/module/meson_vdec/parameters/sklenik_hevc_4k";
+
+/// **H305:** vie bežiace jadro HEVC do 3840 × 2160? Zistené za behu z parametra [`PARAMETER_4K`] pod koreňom `koren`
+/// (jadro z 1. oddielu alebo staršia sada ho nemá → `false`, profil ostane 1080p).
+pub fn jadro_vie_hevc_4k(koren: &Path) -> bool {
+    std::fs::read_to_string(koren.join(PARAMETER_4K)).is_ok_and(|t| t.trim() == "Y")
+}
+
 fn profil_v(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     sw: Softver,
     hevc_main10: bool,
+    hevc_4k: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
     let mut s =
@@ -1706,7 +1731,7 @@ fn profil_v(
     let mut riadky: Vec<(OverenyKodek, String)> = Vec::new();
     if let Some(d) = dekoder {
         for f in crate::prehravac::hardverove_kodeky(Some(d)) {
-            let mut k = hardver(&d.ovladac, f, hevc_main10);
+            let mut k = hardver(&d.ovladac, f, hevc_main10, hevc_4k);
             if let Some((s_max, v_max)) = d.formaty.iter().find(|x| x.fourcc == f).and_then(|x| x.max) {
                 k.sirka = k.sirka.min(s_max);
                 k.vyska = k.vyska.min(v_max);
@@ -1762,12 +1787,15 @@ pub fn strop_toku(t: TriedaDosky) -> Option<u64> {
 /// R430 + R431 + R432: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`,
 /// `max_bitrate` z meraní na karte a stropu dosky. **H304:** `hevc_10bit` = prepínač `hevc_10bit` v SKLENIK.TXT
 /// (predvolene áno); 10 bitov sa hlási, len keď ho vie aj bežiace jadro.
-pub fn profil_krabicky(m: &impl MiestoS3, hevc_10bit: bool) -> (lyra_s3::Schopnosti, String) {
+/// **H305:** `hevc_4k` = prepínač `hevc_4k` v SKLENIK.TXT (predvolene áno); 4K sa hlási len na S905X3 s jadrom, ktoré
+/// ho vie ([`jadro_vie_hevc_4k`]).
+pub fn profil_krabicky(m: &impl MiestoS3, hevc_10bit: bool, hevc_4k: bool) -> (lyra_s3::Schopnosti, String) {
     let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
     let t = trieda_dosky(hw.cip.as_deref());
     let dekoder = sklenik_v4l2::najdi();
     let main10 = hevc_10bit && jadro_vie_hevc_main10(Path::new("/"));
-    profil(t, dekoder.as_ref(), main10, max_bitrate(m, strop_toku(t)))
+    let uhd = hevc_4k && t == TriedaDosky::S905x3 && jadro_vie_hevc_4k(Path::new("/"));
+    profil(t, dekoder.as_ref(), main10, uhd, max_bitrate(m, strop_toku(t)))
 }
 
 /// Odtlačok profilu: CRC-32 z `zariadenie` + JSON profilu – rovnaký odtlačok = profil sa znova neposiela.
@@ -14151,22 +14179,63 @@ mod skusky {
         let meson =
             dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
         for sw in [Softver::ZIADNY, Softver::OBA] {
-            let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), sw, true, None);
+            let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), sw, true, false, None);
             assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 1920, 1080, 10)]);
             assert!(t.contains("hevc 1920×1080 10 b (hardvér meson-vdec; hypotéza"), "{t}");
             assert!(t.contains("Main 10 (B, H304)"), "{t}");
         }
         // bez jadra s Main 10 (alebo hevc_10bit=nie) ostáva 8 bitov
-        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, None);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, false, None);
         assert_eq!(v(&s)[1], ("hevc".into(), 1920, 1080, 8));
         // RPi (bcm2835-codec): HEVC softvérom podľa dosky, nezmenené
         let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
         for tr in [TriedaDosky::Rpi3, TriedaDosky::Rpi4] {
             assert_eq!(
-                v(&profil_v(tr, Some(&rpi), Softver::OBA, true, None).0),
-                v(&profil_v(tr, Some(&rpi), Softver::OBA, false, None).0)
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, true, true, None).0),
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, false, false, None).0)
             );
         }
+    }
+
+    /// **H305:** HEVC do 3840 × 2160 len pri meson-vdec s jadrom, ktoré 4K vie (8 b, s Main 10 10 b); H.264 1080p.
+    #[test]
+    fn h305_profil_4k() {
+        let v = |s: &lyra_s3::Schopnosti| {
+            s.video
+                .iter()
+                .map(|x| (x.kodek.clone(), x.max_sirka, x.max_vyska, x.max_bitova_hlbka))
+                .collect::<Vec<_>>()
+        };
+        let meson = dekoder(
+            "meson-vdec",
+            &[(sklenik_v4l2::H264, Some((3840, 2160))), (sklenik_v4l2::HEVC, Some((3840, 2160)))],
+        );
+        let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, true, None);
+        assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 3840, 2160, 10)]);
+        assert!(t.contains("hevc 3840×2160 10 b (hardvér meson-vdec; hypotéza"), "{t}");
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, true, None);
+        assert_eq!(v(&s)[1], ("hevc".into(), 3840, 2160, 8));
+        // bez jadra s 4K (alebo hevc_4k=nie) 1080p; dekodér hlási menej → menej
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, true, false, None);
+        assert_eq!(v(&s)[1], ("hevc".into(), 1920, 1080, 10));
+        let maly = dekoder("meson-vdec", &[(sklenik_v4l2::HEVC, Some((1920, 1080)))]);
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&maly), Softver::ZIADNY, false, true, None);
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8)]);
+    }
+
+    /// H305: parameter jadra `sklenik_hevc_4k` – `Y` áno; `N` alebo chýba nie.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h305_jadro_4k() {
+        let d = docasny("h305-4k");
+        assert!(!jadro_vie_hevc_4k(&d));
+        let p = d.join(PARAMETER_4K);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "Y\n").unwrap();
+        assert!(jadro_vie_hevc_4k(&d));
+        std::fs::write(&p, "N\n").unwrap();
+        assert!(!jadro_vie_hevc_4k(&d));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// H304: parameter jadra `sklenik_hevc_main10` – `Y` áno; `N`, chýba alebo iný text nie.
@@ -14814,7 +14883,8 @@ mod skusky {
     fn profil_len_pri_zmene() {
         let d = docasny("profil");
         let m = Priecinok(d.clone());
-        let (s, _) = profil(TriedaDosky::Rpi3, None, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s, _) =
+            profil(TriedaDosky::Rpi3, None, false, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
         assert_eq!(s.max_bitrate, Some(20_000_000), "bez merania strop dosky");
         let (mut k, z) = klient_s3("zar-1", Vec::new());
         assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
@@ -14827,7 +14897,8 @@ mod skusky {
         }
         // nové meranie siete → iný max_bitrate → odoslať
         uloz_meranie(&m, &MeranieSiete { bajtov: 2_000_000, trvanie: Duration::from_secs(1) }).unwrap();
-        let (s2, _) = profil(TriedaDosky::Rpi3, None, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s2, _) =
+            profil(TriedaDosky::Rpi3, None, false, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
         assert_eq!(s2.max_bitrate, Some(11_200_000));
         assert_eq!(posli_profil(&mut k, &m, &s2), Ok(true));
         // nové párovanie (iné zariadenie) → odoslať aj ten istý profil

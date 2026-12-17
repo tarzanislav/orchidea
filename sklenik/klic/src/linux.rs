@@ -1274,6 +1274,32 @@ fn spusti_skusku_videa(
                     pridaj("HEVC Main 10: jadro ho nevie (parameter sklenik_hevc_main10 chýba) – skúška vynechaná".into());
                 }
             }
+            // H305: 4K 3840×2160 ako skutočný film – CTB 64 delený na PCM 16×16 (2 bity), P preskočené celé CTB;
+            // 8 bitov a s Main 10 aj 10 bitov (čakaný obraz ten istý). Len jadro s parametrom sklenik_hevc_4k.
+            if d.vie(v4l2::HEVC) && !prerusena() && crate::s3::jadro_vie_hevc_4k(Path::new("/")) {
+                let obrazy: Vec<video::Obraz> = (0..6).map(|n| video::vzor(3840, 2160, n)).collect();
+                let hlbky: &[bool] =
+                    if crate::s3::jadro_vie_hevc_main10(Path::new("/")) { &[false, true] } else { &[false] };
+                for &desat in hlbky {
+                    if prerusena() {
+                        break;
+                    }
+                    let meno = if desat { "HEVC 4K Main 10" } else { "HEVC 4K" };
+                    let (toky, cakane) = video::hevc_tok(&obrazy, &video::NastavenieHevc::film_4k(desat));
+                    pridaj(format!(
+                        "{meno} 3840×2160: skúška – {} snímok (CTB 64, PCM 2 b, každá 3. IDR, P cez referenciu)",
+                        cakane.len()
+                    ));
+                    let mut jadro = kmsg_od_konca();
+                    match v4l2::skus(&d.cesta, v4l2::HEVC, &toky, &cakane, Duration::from_secs(30), false) {
+                        Ok(v) => pridaj(format!("{meno} 3840×2160: {}", v.popis(cakane.len()))),
+                        Err(e) => pridaj(format!("{meno} 3840×2160: chyba – {e}")),
+                    }
+                    for r in jadro.as_mut().map(kmsg_nove).unwrap_or_default() {
+                        pridaj(format!("  jadro: {r}"));
+                    }
+                }
+            }
             if prerusena() {
                 pridaj("skúška prerušená klávesom – zopakuje sa pri nečinnosti (H67)".into());
             }
