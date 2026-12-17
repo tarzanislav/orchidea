@@ -48,9 +48,46 @@ pub const NAJVIAC_POKUSOV: u32 = 2;
 const LEHOTA_POTVRDENIA: Duration = Duration::from_secs(15 * 60);
 /// Do kedy musí hlavná slučka novej verzie prevziať strážny časovač (dovtedy ho kŕmi pomocné vlákno).
 const PREVZATIE_STRAZCU: Duration = Duration::from_secs(180);
-/// Ako často sa nečinná krabička opýta zberača na novú verziu (vlastník 28. 11. 2026: čo najrýchlejšie; otázka je
-/// jedna malá správa v miestnej sieti, zberač odpovedá z pamäte – bez vplyvu na teplotu).
-pub const KONTROLA_PONUKY: Duration = Duration::from_secs(60);
+/// **H302:** ako často sa nečinná krabička opýta zberača na novú verziu – vývojový režim (predvolený, krabičky
+/// vlastníka): raz za 10 min (predtým každú minútu, R264); bežný režim (`aktualizacie=bezne`): pri štarte a raz
+/// za 12 h.
+pub const KONTROLA_VYVOJ: Duration = Duration::from_secs(10 * 60);
+pub const KONTROLA_BEZNE: Duration = Duration::from_secs(12 * 3600);
+/// **H302:** bežný režim berie ponuku zberača len do 5 min po vlastnej otázke (zberač ponúka pri každom spojení).
+const PONUKA_PO_OTAZKE: Duration = Duration::from_secs(5 * 60);
+/// H302: bežný režim kontroly (nastavenie `aktualizacie=bezne`).
+static BEZNE: AtomicBool = AtomicBool::new(false);
+/// H302: kedy sa krabička naposledy sama opýtala na novú verziu.
+static POSLEDNA_OTAZKA: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// H302: režim kontroly z nastavenia (raz pri štarte, keď je známe SKLENIK.TXT).
+pub fn nastav_kontrolu(bezne: bool) {
+    BEZNE.store(bezne, Ordering::Relaxed);
+}
+
+/// H302: perióda otázky na novú verziu podľa režimu.
+pub fn kontrola_ponuky() -> Duration {
+    if BEZNE.load(Ordering::Relaxed) { KONTROLA_BEZNE } else { KONTROLA_VYVOJ }
+}
+
+/// H302: popis režimu kontroly do denníka.
+pub fn popis_kontroly() -> &'static str {
+    if BEZNE.load(Ordering::Relaxed) {
+        "aktualizácie (H302): bežný režim – kontrola pri štarte a raz za 12 h"
+    } else {
+        "aktualizácie (H302): vývojový režim – kontrola raz za 10 min"
+    }
+}
+
+/// H302: krabička sa práve sama opýtala zberača na novú verziu (vlákno zberača).
+pub fn otazka_odoslana() {
+    *crate::posledna_sanca::zamkni(&POSLEDNA_OTAZKA) = Some(Instant::now());
+}
+
+/// H302: smie sa prijať ponuka zberača? Vývojový režim vždy; bežný len krátko po vlastnej otázke.
+fn ponuka_vitana(bezne: bool, od_otazky: Option<Duration>) -> bool {
+    !bezne || od_otazky.is_some_and(|d| d < PONUKA_PO_OTAZKE)
+}
 /// Koľko zlyhaných verzií si stav pamätá.
 const PAMATAJ_ZLYHANE: usize = 16;
 
@@ -769,6 +806,11 @@ pub fn ponuka(v: &str) {
     if !balik::platna_verzia(v) || v == verzia() || v == bezi || !NECINNA.load(Ordering::Relaxed) {
         return;
     }
+    // H302: bežný režim – len odpoveď na vlastnú otázku (pri štarte a raz za 12 h), nie ponuka pri každom spojení
+    let od_otazky = crate::posledna_sanca::zamkni(&POSLEDNA_OTAZKA).map(|t| t.elapsed());
+    if !ponuka_vitana(BEZNE.load(Ordering::Relaxed), od_otazky) {
+        return;
+    }
     // po chybe tú istú verziu skúsi znova až o 5 min (zberač ju ponúka pri každom spojení – X96 29. 11. 20:34:
     // hlásenie „skúsi sa znova o 5 min“ chodilo každú minútu)
     if crate::posledna_sanca::zamkni(&ZLYHANIE)
@@ -1448,6 +1490,17 @@ mod skusky {
         let e = Chyba::Miesto { treba: 40 << 20, volne: Some(37 << 20) };
         assert_eq!(e.to_string(), "treba 40.0 MB, voľných 37.0 MB");
         let _ = fs::remove_dir_all(&karta);
+    }
+
+    /// H302: kontrola novej verzie – vývoj 10 min, bežný 12 h; bežný berie ponuku len do 5 min po vlastnej otázke.
+    #[test]
+    fn h302_rezim_kontroly() {
+        let m = |s| Duration::from_secs(s);
+        assert_eq!((KONTROLA_VYVOJ, KONTROLA_BEZNE), (m(600), m(43_200)));
+        assert!(ponuka_vitana(false, None), "vývoj – ponuka pri každom spojení");
+        assert!(ponuka_vitana(true, Some(m(10))), "bežný – odpoveď na vlastnú otázku");
+        assert!(!ponuka_vitana(true, Some(m(301))), "bežný – ponuka mimo otázky nie");
+        assert!(!ponuka_vitana(true, None));
     }
 
     #[test]

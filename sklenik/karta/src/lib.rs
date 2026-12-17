@@ -639,6 +639,10 @@ pub struct NastavenieZariadenia {
     /// **H301** – robot používateľ (`robot=ano`): proces v krabičke používa Domov a S3 celý deň ako človek (presné
     /// údaje o teple a stabilite); predvolené (chýba) aj `nie` = vypnutý. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
     pub robot: Option<bool>,
+    /// **H302** – kontrola novej verzie (`aktualizacie=`): `vyvoj` (predvolené, aj keď riadok chýba – krabičky
+    /// vlastníka) = raz za 10 min; `bezne` (pre ostatných) = pri štarte a raz za 12 h. `Some(true)` = bežný režim.
+    /// Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    pub aktualizacie_bezne: Option<bool>,
 }
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
@@ -937,6 +941,11 @@ impl NastavenieZariadenia {
                 "izba" => match v.replace(',', ".").parse::<f64>() {
                     Ok(t) if (-10.0..=60.0).contains(&t) => n.izba = Some((t * 10.0).round() as i32),
                     _ => upozornenia.push(format!("riadok {}: izba má byť teplota v °C, napr. 24,5", i + 1)),
+                },
+                "aktualizacie" => match v.to_ascii_lowercase().as_str() {
+                    "vyvoj" | "vývoj" | "" => n.aktualizacie_bezne = None,
+                    "bezne" | "bežne" | "bezny" | "bežný" => n.aktualizacie_bezne = Some(true),
+                    _ => upozornenia.push(format!("riadok {}: aktualizacie má byť vyvoj alebo bezne", i + 1)),
                 },
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
@@ -1503,6 +1512,14 @@ mod skusky {
         assert_eq!((z.vytah_verejnych, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("vytah_verejnych_zoznamov=x\n");
         assert_eq!((z.vytah_verejnych, u.len()), (None, 1));
+        // H302: kontrola novej verzie – vývoj predvolený, bežný prepínačom
+        assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.aktualizacie_bezne, None);
+        let (z, u) = NastavenieZariadenia::z_textu("aktualizacie=bezne\n");
+        assert_eq!((z.aktualizacie_bezne, u.len()), (Some(true), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("aktualizacie=Vyvoj\n");
+        assert_eq!((z.aktualizacie_bezne, u.len()), (None, 0));
+        let (z, u) = NastavenieZariadenia::z_textu("aktualizacie=hned\n");
+        assert_eq!((z.aktualizacie_bezne, u.len()), (None, 1));
         // H229, H269: cesta zvuku predvolene stereo (priechod podľa EDID televízora len pri `automaticky`)
         let z = NastavenieZariadenia::z_textu(&blok_prepinacov()).0;
         assert_eq!(z.zvuk_vystup, Some(ZvukVystup::Stereo), "H269: vzor nových kariet – stereo");

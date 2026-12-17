@@ -306,7 +306,8 @@ fn nonce() -> Option<[u8; 12]> {
 fn vlakno() {
     let _ = crate::sys::nizka_priorita();
     let mut pauza = Duration::ZERO;
-    // R264: nová verzia na skúške sa ozve hneď; po meraní sa krabička pýta na novú verziu každú minútu
+    // R264: nová verzia na skúške sa ozve hneď; po meraní sa krabička pýta na novú verziu (H302: raz za 10 min,
+    // v bežnom režime raz za 12 h)
     let mut dalsia_otazka = Instant::now();
     loop {
         // čaká na správu (alebo na koniec pauzy po neúspechu)
@@ -322,7 +323,9 @@ fn vlakno() {
                 if s.rad.is_empty() && pytat && Instant::now() >= dalsia_otazka {
                     let i = s.identita.clone();
                     s.rad.push_back(s_identitou(&i).s("ziadost", "ponuka"));
-                    dalsia_otazka = Instant::now() + crate::aktualizacia::KONTROLA_PONUKY;
+                    // H302: vývoj raz za 10 min, bežný režim raz za 12 h (prvá otázka hneď)
+                    dalsia_otazka = Instant::now() + crate::aktualizacia::kontrola_ponuky();
+                    crate::aktualizacia::otazka_odoslana();
                     continue;
                 }
                 let zvysok = if !s.rad.is_empty() {
