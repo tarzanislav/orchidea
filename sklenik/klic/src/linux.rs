@@ -1123,6 +1123,22 @@ fn spusti_skusku_videa(
                         &snimky,
                         "bloky PCM, odblokovanie zapnuté, NAL koniec toku",
                     ),
+                    // H310 (pruhy a kocky filmu H.264 1080p 16. a 17. 12.): 4 rezy po radoch makroblokov – filter aj cez
+                    // hranu rezu (idc 0) a bez nej (idc 2); pri PCM filter nič nezmení, výstup musí byť presne vzor
+                    (
+                        v4l2::H264,
+                        "H.264 4 rezy",
+                        video::h264_pcm_rezy(&snimky, 0, 4),
+                        &snimky,
+                        "bloky PCM, 4 rezy, odblokovanie aj cez hrany rezov (idc 0)",
+                    ),
+                    (
+                        v4l2::H264,
+                        "H.264 4 rezy idc 2",
+                        video::h264_pcm_rezy(&snimky, 2, 4),
+                        &snimky,
+                        "bloky PCM, 4 rezy, odblokovanie bez hrán rezov (idc 2)",
+                    ),
                     (v4l2::H264, "H.264 bez PCM", dc_toky, &dc_cakane, "Intra 16×16 s DC, filter bez účinku"),
                     (
                         v4l2::H264,
@@ -1228,6 +1244,52 @@ fn spusti_skusku_videa(
                     }
                     if vynechane > 0 {
                         pridaj(format!("  jadro: … a ďalších {vynechane} hlásení"));
+                    }
+                    // H310: čakané snímky bod po bode z vlastného dekodéra B (v CI bitovo zhodný s FFmpeg – B sa tu
+                    // overí aj proti odtlačkom FFmpeg) – ktoré riadky makroblokov hardvér mení, o koľko a či chyba
+                    // rastie zo snímky na snímku cez referencie (pruhy a kocky filmu H.264 1080p 16. a 17. 12.)
+                    if !prerusena() {
+                        match video::h264_sw_obrazy(&data) {
+                            Ok(sw) => {
+                                let zhoda = sw
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(i, o)| cakane.porovnaj_snimku(*i, &o.y, &o.cb, &o.cr, false).0)
+                                    .count();
+                                pridaj(format!(
+                                    "H.264 x264 {meno} bod po bode: vlastný dekodér B = FFmpeg {zhoda}/{} snímok \
+                                     (čakaný obraz pre hardvér)",
+                                    cakane.snimky.len()
+                                ));
+                                if zhoda == cakane.snimky.len() && zhoda == sw.len() {
+                                    match v4l2::skus(
+                                        &d.cesta,
+                                        v4l2::H264,
+                                        &jednotky,
+                                        &sw,
+                                        Duration::from_secs(30),
+                                        true,
+                                    ) {
+                                        Ok(v) => pridaj(format!(
+                                            "H.264 x264 {meno} bod po bode: {}",
+                                            v.popis(sw.len())
+                                        )),
+                                        Err(e) => {
+                                            pridaj(format!("H.264 x264 {meno} bod po bode: chyba – {e}"))
+                                        }
+                                    }
+                                    // hlásenia jadra bez ladenia (napr. „decoder error(s) happened“)
+                                    for r in
+                                        jadro.as_mut().map(kmsg_nove).unwrap_or_default().into_iter().take(10)
+                                    {
+                                        pridaj(format!("  jadro: {r}"));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                pridaj(format!("H.264 x264 {meno} bod po bode: B tok nedekódoval – {e}"))
+                            }
+                        }
                     }
                 }
                 crate::media::uvolni(TOKY_H264);

@@ -74,6 +74,38 @@ pub fn porovnaj(cakany: &Obraz, y: &[u8], cb: &[u8], cr: &[u8]) -> (usize, Optio
 
 /// R237: riadky v rámci bloku (0..vyska_bloku), ktoré sú chybné aspoň v polovici radov blokov – napr. „12–15“
 /// ukáže, že dekodér zle zapisuje spodok každého radu makroblokov; „žiadne“ = chyby nie sú viazané na riadok bloku.
+/// **H310:** odlišné body po riadkoch v rámci bloku (riadok obrazu mod `vyska_bloku`) a najväčší a priemerný rozdiel
+/// odlišných bodov – „body po riadkoch MB Y 0/0/…/812/790“. Na skutočnom obraze (nie PCM) chyba nemusí zasiahnuť
+/// polovicu radov blokov ([`chybne_riadky_bloku`] by dal „žiadne“); počty po riadkoch ukážu aj slabý vzor, napr.
+/// spodné 3–4 riadky radu makroblokov, ktoré mení odblokovanie vodorovnej hrany pod nimi (norma 8.7.2: p0–p2).
+pub fn rozdiely_po_riadkoch_bloku(
+    ziadane: &[u8],
+    skutocne: &[u8],
+    sirka: usize,
+    vyska_bloku: usize,
+) -> String {
+    if sirka == 0 || vyska_bloku == 0 {
+        return "-".into();
+    }
+    let mut pocty = vec![0usize; vyska_bloku];
+    let (mut najviac, mut sucet, mut n) = (0u8, 0u64, 0u64);
+    for (i, (&a, &b)) in ziadane.iter().zip(skutocne).enumerate() {
+        if a != b {
+            pocty[(i / sirka) % vyska_bloku] += 1;
+            let d = a.abs_diff(b);
+            najviac = najviac.max(d);
+            sucet += u64::from(d);
+            n += 1;
+        }
+    }
+    let po: Vec<String> = pocty.iter().map(|x| x.to_string()).collect();
+    format!(
+        "body po riadkoch bloku {}; rozdiel najviac {najviac}, priemer {:.1}",
+        po.join("/"),
+        if n > 0 { sucet as f64 / n as f64 } else { 0.0 }
+    )
+}
+
 pub fn chybne_riadky_bloku(ziadane: &[u8], skutocne: &[u8], sirka: usize, vyska_bloku: usize) -> String {
     if sirka == 0 || vyska_bloku == 0 {
         return "žiadne".into();
@@ -287,9 +319,23 @@ pub fn h264_pcm(snimky: &[Obraz]) -> Vec<Vec<u8>> {
 /// (26. 11.: aj pri vypnutom filtri, žiadny z registrových pokusov R237 nepomohol) spôsobuje práve vypnutý filter:
 /// skutočné videá ho majú takmer vždy zapnutý.
 pub fn h264_pcm_odblokovanie(snimky: &[Obraz], odblokovanie: bool) -> Vec<Vec<u8>> {
+    h264_pcm_rezy(snimky, if odblokovanie { 0 } else { 1 }, 1)
+}
+
+/// **H310 (pruhy a kocky filmu H.264 1080p na 02, 16. a 17. 12.):** tie isté bloky PCM, obraz rozdelený na `rezov`
+/// rezov po celých radoch makroblokov, každý rez s `disable_deblocking_filter_idc` = `idc` (posuny 0): 0 = filter aj
+/// cez hranu rezu, 1 = vypnutý, 2 = zapnutý, ale nie cez hranu rezu (norma 7.4.3, 8.7). Pri I_PCM je QP 0 → α = 0
+/// (8.7.2.2), filter nezmení ani bod – výstup musí byť presne vstup pri každom `idc`. Overí na SM1, či chyba spodných
+/// 4 riadkov radu makroblokov (R242, len pri vypnutom filtri) nastane aj na hrane rezu (idc 2 – filter nad hranou rezu
+/// nebeží) alebo pri viacerých rezoch vôbec (vysielanie, Blu-ray a niektoré kodéry delia obraz na rezy).
+/// `rezov` = 1 a `idc` 0 alebo 1 dáva bajt po bajte to isté ako [`h264_pcm_odblokovanie`] pred H310 (jeden rez).
+pub fn h264_pcm_rezy(snimky: &[Obraz], idc: u32, rezov: usize) -> Vec<Vec<u8>> {
     let (sirka, vyska) = (snimky[0].sirka, snimky[0].vyska);
-    assert!(sirka % 16 == 0 && vyska % 16 == 0);
+    assert!(sirka % 16 == 0 && vyska % 16 == 0 && idc <= 2 && rezov >= 1);
     let (sps, pps) = h264_sps_pps(sirka, vyska);
+    let (sirka_mb, vyska_mb) = (sirka / 16, vyska / 16);
+    // radov makroblokov na rez (posledný rez môže byť kratší)
+    let radov = vyska_mb.div_ceil(rezov.min(vyska_mb));
 
     snimky
         .iter()
@@ -300,38 +346,68 @@ pub fn h264_pcm_odblokovanie(snimky: &[Obraz], odblokovanie: bool) -> Vec<Vec<u8
                 au.extend(nal(&[0x67], &sps.data));
                 au.extend(nal(&[0x68], &pps.data));
             }
-            let mut rez = Bity::default();
-            rez.ue(0); // first_mb_in_slice
-            rez.ue(7); // slice_type I (všetky rezy snímky)
-            rez.ue(0); // pic_parameter_set_id
-            rez.u(4, 0); // frame_num
-            rez.ue((n % 2) as u64); // idr_pic_id – susedné IDR sa líšia
-            rez.u(1, 0); // no_output_of_prior_pics_flag
-            rez.u(1, 0); // long_term_reference_flag
-            rez.se(0); // slice_qp_delta
-            if odblokovanie {
-                rez.ue(0); // disable_deblocking_filter_idc – filter zapnutý (pri PCM nič nezmení)
-                rez.se(0); // slice_alpha_c0_offset_div2
-                rez.se(0); // slice_beta_offset_div2
-            } else {
-                rez.ue(1); // disable_deblocking_filter_idc – filter vypnutý
-            }
             let mut vzorky = Vec::with_capacity(384);
-            for my in (0..vyska).step_by(16) {
-                for mx in (0..sirka).step_by(16) {
-                    rez.ue(25); // mb_type I_PCM
-                    rez.nuly_do_zarovnania(); // pcm_alignment_zero_bit
-                    vzorky.clear();
-                    bloky(o, mx, my, 16, &mut vzorky);
-                    rez.bajty(&vzorky);
+            for prvy_rad in (0..vyska_mb).step_by(radov) {
+                let mut rez = Bity::default();
+                rez.ue((prvy_rad * sirka_mb) as u64); // first_mb_in_slice
+                rez.ue(7); // slice_type I (všetky rezy snímky)
+                rez.ue(0); // pic_parameter_set_id
+                rez.u(4, 0); // frame_num
+                rez.ue((n % 2) as u64); // idr_pic_id – susedné IDR sa líšia, rezy jednej snímky rovnaké (7.4.3)
+                rez.u(1, 0); // no_output_of_prior_pics_flag
+                rez.u(1, 0); // long_term_reference_flag
+                rez.se(0); // slice_qp_delta
+                rez.ue(u64::from(idc)); // disable_deblocking_filter_idc
+                if idc != 1 {
+                    rez.se(0); // slice_alpha_c0_offset_div2
+                    rez.se(0); // slice_beta_offset_div2
                 }
+                for my in (prvy_rad * 16..((prvy_rad + radov) * 16).min(vyska)).step_by(16) {
+                    for mx in (0..sirka).step_by(16) {
+                        rez.ue(25); // mb_type I_PCM
+                        rez.nuly_do_zarovnania(); // pcm_alignment_zero_bit
+                        vzorky.clear();
+                        bloky(o, mx, my, 16, &mut vzorky);
+                        rez.bajty(&vzorky);
+                    }
+                }
+                rez.koniec();
+                au.extend(nal(&[0x65], &rez.data));
             }
-            rez.koniec();
-            au.extend(nal(&[0x65], &rez.data));
             au
         })
         .collect::<Vec<_>>()
         .s_koncom_h264()
+}
+
+/// **H310:** čakané snímky skutočného toku H.264 (Annex B) z vlastného dekodéra B – prísne rozhranie, jedno vlákno,
+/// poradie zobrazenia, orezaný obraz. B je v CI bitovo zhodný s FFmpeg (h264.yml, H61), takže na krabičke dá čakaný
+/// obraz **bod po bode** (doteraz len odtlačky radov makroblokov od FFmpeg): skúška hardvéru potom ukáže, ktoré riadky
+/// v makrobloku sú zlé, o koľko a či chyba rastie cez referencie zo snímky na snímku.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn h264_sw_obrazy(tok: &[u8]) -> Result<Vec<Obraz>, String> {
+    fn vydaj(d: &mut orchidea_h264_dekoder::Dekoder, v: &mut Vec<Obraz>) {
+        while let Some(o) = d.obraz() {
+            let (w, h) = (o.sirka_okna(), o.vyska_okna());
+            let mut b = Vec::with_capacity(w * h * 3 / 2);
+            o.zapis_yuv(&mut b);
+            let (ny, nc) = (w * h, (w / 2) * (h / 2));
+            if b.len() >= ny + 2 * nc {
+                let cr = b.split_off(ny + nc);
+                let cb = b.split_off(ny);
+                v.push(Obraz { sirka: w, vyska: h, y: b, cb, cr: cr[..nc].to_vec() });
+            }
+        }
+    }
+    let mut d = orchidea_h264_dekoder::Dekoder::novy();
+    let mut v = Vec::new();
+    for (i, j) in orchidea_hevc::jednotky_annex_b(tok).into_iter().enumerate() {
+        d.spracuj(j).map_err(|e| format!("B: jednotka NAL {i}: {e}"))?;
+        vydaj(&mut d, &mut v);
+    }
+    d.dokonci_tok().map_err(|e| format!("B: koniec toku: {e}"))?;
+    vydaj(&mut d, &mut v);
+    Ok(v)
 }
 
 /// R202: koniec toku H.264 – end_of_seq a end_of_stream: dekodér dostane štartovací kód za posledným rezom a
@@ -1420,6 +1496,43 @@ impl OdtlackyToku {
 
 #[cfg(test)]
 mod testy {
+    /// H310: rezy po radoch makroblokov a odblokovanie idc 0, 1, 2 – vlastný dekodér B (bitovo zhodný s FFmpeg v CI)
+    /// vráti presne vzor; hlavičky rezov (first_mb_in_slice, idc, posuny) sú teda podľa normy.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[test]
+    fn h310_rezy_pcm_vlastny_dekoder() {
+        let snimky: Vec<Obraz> = (0..3).map(|n| vzor(64, 80, n)).collect();
+        for idc in 0..=2 {
+            for rezov in [1, 2, 4, 9] {
+                let tok = h264_pcm_rezy(&snimky, idc, rezov).concat();
+                let obrazy = h264_sw_obrazy(&tok).unwrap_or_else(|e| panic!("idc {idc}, rezov {rezov}: {e}"));
+                assert_eq!(obrazy, snimky, "idc {idc}, rezov {rezov}");
+            }
+        }
+        // 5 radov makroblokov, 4 rezy → rezy po 2 radoch: 3 jednotky NAL rezu v každej snímke
+        let rezy = |au: &[u8]| au.windows(4).filter(|w| *w == [0, 0, 1, 0x65]).count();
+        let toky = h264_pcm_rezy(&snimky, 2, 4);
+        assert_eq!(rezy(&toky[1]), 3);
+        assert_eq!(h264_pcm_rezy(&snimky, 0, 1), h264_pcm_odblokovanie(&snimky, true));
+        assert_eq!(h264_pcm_rezy(&snimky, 1, 1), h264_pcm(&snimky));
+    }
+
+    #[test]
+    fn h310_rozdiely_po_riadkoch_bloku() {
+        let dobry = vzor(32, 48, 0);
+        let mut zly = dobry.y.clone();
+        // riadky 13–15 každého radu MB o 3 (odblokovanie vodorovnej hrany), jeden bod v riadku 2 o 40
+        for r in (0..48).filter(|r| r % 16 >= 13) {
+            zly[r * 32 + 7] = zly[r * 32 + 7].wrapping_add(3);
+        }
+        zly[2 * 32] = zly[2 * 32].wrapping_add(40);
+        assert_eq!(
+            rozdiely_po_riadkoch_bloku(&dobry.y, &zly, 32, 16),
+            "body po riadkoch bloku 0/0/1/0/0/0/0/0/0/0/0/0/0/3/3/3; rozdiel najviac 40, priemer 6.7"
+        );
+        assert_eq!(chybne_riadky_bloku(&dobry.y, &zly, 32, 16), "13–15");
+    }
+
     #[test]
     fn r237_povod_chybneho_riadku() {
         let snimky: Vec<Obraz> = (0..3).map(|n| vzor(64, 48, n)).collect();
@@ -1605,6 +1718,11 @@ mod testy {
         std::fs::write(format!("{dir}/pcm_filter.h264"), h264_pcm_odblokovanie(&snimky, true).concat())
             .unwrap();
         std::fs::write(format!("{dir}/pcm.hevc"), hevc_pcm(&snimky).concat()).unwrap();
+        // H310: 4 rezy po radoch makroblokov, odblokovanie cez hranu rezu (idc 0) a bez nej (idc 2) – čakané pcm.yuv
+        for idc in [0, 2] {
+            std::fs::write(format!("{dir}/pcm_rezy{idc}.h264"), h264_pcm_rezy(&snimky, idc, 4).concat())
+                .unwrap();
+        }
         let mut yuv = Vec::new();
         for o in &snimky {
             yuv.extend_from_slice(&o.y);

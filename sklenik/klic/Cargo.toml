@@ -57,6 +57,8 @@ orchidea-hevc-dekoder.workspace = true
 # H61 (A, 7. 12. 2026): vlastný softvérový dekodér H.264 (vlákno B) v prehrávači filmu – dosky bez hardvérového
 # H.264 (06 RPi 5); rovnaká slučka ako HEVC (`prehravac_sw`), len 64-bitový Linux
 orchidea-h264-dekoder.workspace = true
+# H310 (A, 17. 12. 2026): rozbor hlavičiek toku H.264 v prehrávači (profil, rezy, odblokovanie) – `rozbor_toku.rs`
+orchidea-h264.workspace = true
 
 [lints]
 workspace = true

@@ -1657,6 +1657,9 @@ fn prehraj_vnutro(
     // H260: takt VDEC_1 podľa filmu pred otvorením dekodéra (jadro ho uplatní pri každom spustení VDEC_1); po filme
     // `_po_filme` vráti 666 MHz
     let (mut takt_filmu, _po_filme) = takt_vdec1_pred_dekoderom(&dekoder.ovladac, tok, (vw, vh), fps, hlas);
+    // H310: rozbor toku (hlavičky H.264, fps z časov paketov, hlásenia meson-vdec z jadra) – pred otvorením dekodéra,
+    // aby hlásenia jadra od jeho spustenia boli v počtoch
+    let mut rozbor = crate::rozbor_toku::RozborToku::novy(fourcc == v4l2::H264, fps, rezim.obnova);
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
@@ -1700,6 +1703,7 @@ fn prehraj_vnutro(
             &mut zaciatok,
             &mut cisty,
             &mut takt_filmu,
+            &mut rozbor,
         ),
         &mut meranie,
         // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
@@ -1720,6 +1724,10 @@ fn prehraj_vnutro(
         hlas(&v.riadok_startu(cisty.skrytych()));
     }
     hlas(&straz.suhrn(&brana));
+    // H310: čo v toku bolo (profil, rezy, odblokovanie), fps z časov paketov a hlásenia dekodéra z jadra
+    for r in rozbor.riadky() {
+        hlas(&r);
+    }
     koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
     // posunov – meno volania jadra a buffer dá chyba sama (`sklenik_v4l2`), číslo paketu `paketov` vo FILM_VYSLEDOK
@@ -2123,13 +2131,14 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie, zaciatok, cisty, takt_filmu): (
+    (brana, straz, poradie, zaciatok, cisty, takt_filmu, rozbor): (
         &mut Brana,
         &mut StrazObrazu,
         bool,
         &mut ZaciatokObrazu,
         &mut zaciatok_obrazu::CistyZaciatok,
         &mut Option<TaktFilmu>,
+        &mut crate::rozbor_toku::RozborToku,
     ),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
     siet: bool,
@@ -2447,6 +2456,10 @@ fn slucka(
                     d.posli(i, pv.data.len(), pv.id)
                         .map_err(|e| format!("dekodér (paket {}): {e}", pv.id))?;
                     v.paketov += 1;
+                    // H310: hlavičky toku a čas paketu (FILM_FPS hneď, keď je dosť časov)
+                    if let Some(r) = rozbor.pridaj(&pv.data, pv.pts_ns) {
+                        println!("{r}");
+                    }
                     let pts = pv.pts_ns.unwrap_or(i64::MAX);
                     v_dekoderi.insert((pts, pv.id));
                     cas_paketu.insert(pv.id, pts);

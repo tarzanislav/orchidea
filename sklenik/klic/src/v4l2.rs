@@ -70,6 +70,8 @@ impl Cakane for Vzory<'_> {
         // R237: ktoré riadky v rámci makrobloku sú chybné (Y 0–15, Cb 0–7)
         let zle_y = crate::video::chybne_riadky_bloku(&c.y, y, c.sirka, 16);
         let zle_cb = crate::video::chybne_riadky_bloku(&c.cb, cb, c.sirka / 2, 8);
+        // H310: odlišné body po riadkoch makrobloku a veľkosť rozdielu (aj slabý vzor skutočného obrazu)
+        let po_riadkoch = crate::video::rozdiely_po_riadkoch_bloku(&c.y, y, c.sirka, 16);
         // R237: pôvod prvých chybných riadkov jasu (stará snímka? posunutý riadok? stála hodnota?)
         let povod: Vec<String> = (0..c.vyska.min(y.len() / c.sirka.max(1)))
             .filter(|&r| y[r * c.sirka..(r + 1) * c.sirka] != c.y[r * c.sirka..(r + 1) * c.sirka])
@@ -93,7 +95,7 @@ impl Cakane for Vzory<'_> {
             format!(
                 "snímka {} {rov} riadok {r} stĺpec {s}: {a} → {b} ({chyb} bodov; Y priemer {priemer:.0}, \
                  nuly {nuly:.0} %, 255 {plne:.0} %, presných riadkov zhora {riadkov_ok}; chybné riadky \
-                 makroblokov Y {zle_y}, Cb {zle_cb}; pôvod riadkov (táto = s{}) {}; ukážka {ukazka}",
+                 makroblokov Y {zle_y}, Cb {zle_cb}; Y {po_riadkoch}; pôvod riadkov (táto = s{}) {}; ukážka {ukazka}",
                 i + 1,
                 i + 1,
                 povod.join(" "),
