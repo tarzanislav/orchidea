@@ -4796,6 +4796,11 @@ pub(crate) fn riadok_zvuku_edid(edid: &[u8], volba: sklenik_karta::ZvukVystup) -
     format!("TV zvuk EDID: {popis} · {}", crate::cesta_zvuku::plan_tv(tv.as_ref(), volba))
 }
 
+/// **H300:** novinka zo SKLENIK.TXT pre procesy Domova a prehrávača (karta nedostupná = zapnutá).
+pub(crate) fn novinka_karty(kluc: &str) -> bool {
+    nastavenie_karty().novinka(kluc)
+}
+
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())

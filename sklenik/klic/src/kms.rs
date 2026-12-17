@@ -2128,20 +2128,84 @@ impl Kms {
                 return Err(io::Error::other("OSD: karta nemá rovinu ARGB nad videom"));
             };
             self.uplatni_s(std::slice::from_ref(&rovina), 0)?;
-            self.osd = Some(Osd { buffer, rovina, zapnute: true });
+            let mut riadky = vec![false; vyska as usize];
+            obsad_riadky(&mut riadky, argb, sirka, 0, vyska);
+            self.osd = Some(Osd {
+                buffer,
+                rovina,
+                zapnute: true,
+                riadky,
+                pas: None,
+                pas_nejde: !pas_osd_povoleny(),
+            });
+            self.uprav_pas_osd();
             return Ok(());
         }
         let o = self.osd.as_mut().expect("OSD buffer");
         kopiruj_obdlznik(argb, sirka, &mut o.buffer, zmena);
+        obsad_riadky(&mut o.riadky, argb, sirka, zmena.1, zmena.1.saturating_add(zmena.3));
         if !o.zapnute {
+            // H300: pri zapnutí celá rovina (ako pri prvom zobrazení); pás hneď potom
             let r = o.rovina.clone();
             o.zapnute = true;
+            o.pas = None;
             self.uplatni_s(&[r], 0)?;
         } else {
             let snimka = o.buffer.snimka;
             self.oznam_zmenu(snimka, zmena);
         }
+        self.uprav_pas_osd();
         Ok(())
+    }
+
+    /// **H300:** rovina OSD len ako pás okolo viditeľného obsahu (titulky, panel) – obvod roviny číta len okno
+    /// roviny (napr. 2 riadky titulkov ~150 riadkov namiesto 1080). Pás sa vyskúša nanečisto; keď ho ovládač
+    /// neprijme (meson-drm: hlavná rovina musí pokryť celú obrazovku – `can_position = false`), ostáva celá rovina
+    /// ako doteraz a pás sa do konca procesu neskúša. Chyba nastavenia film nezastaví.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    fn uprav_pas_osd(&mut self) {
+        let Some(m) = self.rezim.map(|r| self.rezimy[r]) else { return };
+        let Some(o) = self.osd.as_ref().filter(|o| o.zapnute && !o.pas_nejde) else { return };
+        let novy = pas_osd(&o.riadky, m.vdisplay as u32);
+        if !zmenit_pas(o.pas, novy) {
+            return;
+        }
+        let nastavenie = rovina_s_pasom(&o.rovina, novy, o.buffer.vyska, m.vdisplay as u32);
+        let prvy = o.pas.is_none() && novy.is_some();
+        if novy.is_some() && !self.vyskusaj(std::slice::from_ref(&nastavenie)) {
+            println!(
+                "FILM_OSD pas=odmietnuty ovladac={} – rovina OSD celá ako doteraz (H300)",
+                self.ovladac().unwrap_or_else(|| "?".into())
+            );
+            if let Some(o) = self.osd.as_mut() {
+                o.pas_nejde = true;
+            }
+            return;
+        }
+        match self.uplatni_s(&[nastavenie], 0) {
+            Ok(()) => {
+                if let Some(o) = self.osd.as_mut() {
+                    o.pas = novy.map(|p| p.src);
+                }
+                if prvy && let Some(p) = novy {
+                    println!(
+                        "FILM_OSD pas=ano riadky={}+{} z {} rezim_riadky={}+{} z {} (H300)",
+                        p.src.0,
+                        p.src.1,
+                        o_vyska(&self.osd),
+                        p.crtc.0,
+                        p.crtc.1,
+                        m.vdisplay
+                    );
+                }
+            }
+            Err(e) => {
+                println!("FILM_OSD pas=chyba {e} – rovina OSD celá ako doteraz (H300)");
+                if let Some(o) = self.osd.as_mut() {
+                    o.pas_nejde = true;
+                }
+            }
+        }
     }
 
     /// A20: schová OSD – prekryvnú rovinu vypne, hlavnú vráti pod video (vypnutá alebo priehľadná).
@@ -2584,6 +2648,104 @@ struct Osd {
     buffer: Buffer,
     rovina: NastavenieRoviny,
     zapnute: bool,
+    /// H300: ktoré riadky obrazu OSD majú niečo viditeľné (alfa > 0)
+    riadky: Vec<bool>,
+    /// H300: rovina práve ako pás (riadky buffra od, počet), `None` = celá
+    pas: Option<(u32, u32)>,
+    /// H300: ovládač pás neprijal (meson-drm: hlavná rovina musí pokryť celú obrazovku) alebo `osd_pas=nie`
+    pas_nejde: bool,
+}
+
+/// **H300 – rovina OSD a titulkov len ako pás.** Okraj (riadky) nad a pod viditeľným obsahom a zarovnanie pásu.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const PAS_OKRAJ: u32 = 8;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const PAS_ZAROVNANIE: u32 = 8;
+
+/// Pás roviny OSD: riadky buffra `(src_y, src_h)` a riadky režimu TV `(crtc_y, crtc_h)`.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasOsd {
+    pub src: (u32, u32),
+    pub crtc: (u32, u32),
+}
+
+/// **H300:** pás roviny OSD z obsadených riadkov buffra (`riadky[r]` = riadok má viditeľný bod) a výšky režimu TV
+/// `rezim_v` (pás sa zobrazí v rovnakom pomere ako celá rovina – buffer výšky `riadky.len()` na celú výšku režimu;
+/// nič napevno, platí pre každý režim). `None` = celá rovina: nič viditeľné alebo pás by bol aspoň 3/4 výšky.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn pas_osd(riadky: &[bool], rezim_v: u32) -> Option<PasOsd> {
+    let vyska = riadky.len() as u32;
+    let prvy = riadky.iter().position(|&r| r)? as u32;
+    let posledny = riadky.iter().rposition(|&r| r)? as u32;
+    let od = prvy.saturating_sub(PAS_OKRAJ) / PAS_ZAROVNANIE * PAS_ZAROVNANIE;
+    let po = (posledny + 1 + PAS_OKRAJ).div_ceil(PAS_ZAROVNANIE).saturating_mul(PAS_ZAROVNANIE).min(vyska);
+    if vyska == 0 || rezim_v == 0 || (po - od) * 4 >= vyska * 3 {
+        return None;
+    }
+    let mapuj = |r: u32| (r as u64 * rezim_v as u64 / vyska as u64) as u32;
+    let crtc_od = mapuj(od);
+    let crtc_po = ((po as u64 * rezim_v as u64).div_ceil(vyska as u64) as u32).min(rezim_v);
+    Some(PasOsd { src: (od, po - od), crtc: (crtc_od, crtc_po - crtc_od) })
+}
+
+/// **H300:** zmeniť pás? Rastie (nový obsah mimo pásu) vždy; zmenšuje sa až pri polovičnej výške (menej
+/// nastavení roviny pri striedaní jedného a dvoch riadkov titulkov).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zmenit_pas(teraz: Option<(u32, u32)>, novy: Option<PasOsd>) -> bool {
+    match (teraz, novy.map(|p| p.src)) {
+        (None, None) => false,
+        (None, Some(_)) | (Some(_), None) => true,
+        (Some((y, h)), Some((ny, nh))) => ny < y || ny + nh > y + h || nh * 2 <= h,
+    }
+}
+
+/// H300: obsadené riadky (alfa > 0, bajt 3 bodu ARGB8888 little-endian) v riadkoch `od..po` obrazu `argb`.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn obsad_riadky(riadky: &mut [bool], argb: &[u8], sirka: u32, od: u32, po: u32) {
+    let w = sirka as usize * 4;
+    for r in od as usize..(po as usize).min(riadky.len()) {
+        riadky[r] = argb.get(r * w..(r + 1) * w).is_some_and(|z| z.chunks_exact(4).any(|b| b[3] != 0));
+    }
+}
+
+/// H300: nastavenie roviny OSD s pásom – vlastnosti v poradí z `vyber_rovinu_osd` (FB_ID, CRTC_ID, SRC_X, SRC_Y,
+/// SRC_W, SRC_H, CRTC_X, CRTC_Y, CRTC_W, CRTC_H, zpos).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn rovina_s_pasom(
+    r: &NastavenieRoviny,
+    pas: Option<PasOsd>,
+    buffer_v: u32,
+    rezim_v: u32,
+) -> NastavenieRoviny {
+    let (src, crtc) = pas.map_or(((0, buffer_v), (0, rezim_v)), |p| (p.src, p.crtc));
+    let mut v = r.1.clone();
+    for (i, h) in
+        [(3, (src.0 as u64) << 16), (5, (src.1 as u64) << 16), (7, crtc.0 as u64), (9, crtc.1 as u64)]
+    {
+        if let Some(x) = v.get_mut(i) {
+            x.1 = h;
+        }
+    }
+    (r.0, v)
+}
+
+/// H300: `osd_pas=nie` v SKLENIK.TXT vráti celú rovinu (raz za proces).
+#[cfg(target_pointer_width = "64")]
+fn pas_osd_povoleny() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| crate::tv_obrazovka::novinka_karty("osd_pas"))
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+#[allow(dead_code)]
+fn pas_osd_povoleny() -> bool {
+    false
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn o_vyska(o: &Option<Osd>) -> u32 {
+    o.as_ref().map_or(0, |o| o.buffer.vyska)
 }
 
 /// Rovina a jej vlastnosti (id, hodnota) pre atómové nastavenie.
@@ -2918,6 +3080,68 @@ impl Kms {
 
 #[cfg(test)]
 mod skusky {
+    #[test]
+    fn h300_pas_osd_z_riadkov_a_rezimu() {
+        // dva riadky titulkov dole (riadky 930–1009 z 1080)
+        let mut r = vec![false; 1080];
+        r[930..1010].iter_mut().for_each(|x| *x = true);
+        let p = pas_osd(&r, 1080).unwrap();
+        assert_eq!(p, PasOsd { src: (920, 104), crtc: (920, 104) });
+        // ten istý obraz na 4K TV a 720p – pomer ako celá rovina, nič napevno
+        assert_eq!(pas_osd(&r, 2160).unwrap().crtc, (1840, 208));
+        assert_eq!(pas_osd(&r, 720).unwrap().crtc, (613, 70));
+        // pás pri hornom a dolnom okraji sa oreže na buffer
+        let mut h = vec![false; 1080];
+        h[0] = true;
+        h[1079] = false;
+        assert_eq!(pas_osd(&h, 1080).unwrap().src, (0, 16));
+        let mut d = vec![false; 1080];
+        d[1079] = true;
+        assert_eq!(pas_osd(&d, 1080).unwrap().src, (1064, 16));
+        // nič viditeľné alebo skoro celé OSD = celá rovina
+        assert_eq!(pas_osd(&[false; 1080], 1080), None);
+        let mut c = vec![false; 1080];
+        c[100..950].iter_mut().for_each(|x| *x = true);
+        assert_eq!(pas_osd(&c, 1080), None);
+        assert_eq!(pas_osd(&[], 1080), None);
+    }
+
+    #[test]
+    fn h300_zmena_pasu_s_odstupom() {
+        let p = |y, h| Some(PasOsd { src: (y, h), crtc: (y, h) });
+        assert!(!zmenit_pas(None, None));
+        assert!(zmenit_pas(None, p(920, 104)));
+        assert!(zmenit_pas(Some((920, 104)), None));
+        // jeden riadok titulkov v pásme dvoch – bez nového nastavenia
+        assert!(!zmenit_pas(Some((920, 104)), p(960, 64)));
+        // rastie hore alebo dole – hneď
+        assert!(zmenit_pas(Some((920, 104)), p(880, 144)));
+        assert!(zmenit_pas(Some((920, 104)), p(920, 120)));
+        // zmenší sa na polovicu – nové nastavenie
+        assert!(zmenit_pas(Some((920, 104)), p(960, 48)));
+    }
+
+    #[test]
+    fn h300_obsadene_riadky_a_nastavenie_roviny() {
+        // 4 × 3 body, viditeľný len bod (2, 1) – alfa je bajt 3 (ARGB8888 little-endian)
+        let mut argb = vec![0u8; 4 * 3 * 4];
+        argb[(4 + 2) * 4..(4 + 2) * 4 + 4].copy_from_slice(&0x80FF_FFFFu32.to_le_bytes());
+        let mut r = vec![true; 3];
+        obsad_riadky(&mut r, &argb, 4, 0, 3);
+        assert_eq!(r, [false, true, false]);
+        // farba bez alfy (predvynásobená 0) nie je viditeľná
+        argb[(4 + 2) * 4 + 3] = 0;
+        obsad_riadky(&mut r, &argb, 4, 1, 2);
+        assert_eq!(r, [false, false, false]);
+        let rovina = (7, (1..=11).map(|i| (i, 0u64)).collect::<Vec<_>>());
+        let p = PasOsd { src: (920, 104), crtc: (1840, 208) };
+        let v = rovina_s_pasom(&rovina, Some(p), 1080, 2160).1;
+        assert_eq!((v[3].1, v[5].1, v[7].1, v[9].1), (920 << 16, 104 << 16, 1840, 208));
+        let v = rovina_s_pasom(&rovina, None, 1080, 2160).1;
+        assert_eq!((v[3].1, v[5].1, v[7].1, v[9].1), (0, 1080 << 16, 0, 2160));
+        assert_eq!(v[10], (11, 0), "zpos ostáva");
+    }
+
     use super::*;
 
     #[test]
