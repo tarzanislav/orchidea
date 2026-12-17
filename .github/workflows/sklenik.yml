@@ -399,6 +399,20 @@ jobs:
             cargo test --locked --release -p sklenik-zberac --target ${{ matrix.ciel }} -- --ignored --nocapture skutocne_vydanie_z_githubu \
               | grep -E "stiahnuté|zatiaľ|test result" | sed 's/^/- A11 (aarch64): /' | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+          # H302: binárky pre krabičky bez symbolov (KLÍČ 19,2 MB, z toho 3,5 MB symboly) – menší balík aktualizácie
+          # a menej pamäte v systéme v RAM. Kópia so symbolmi ostáva artefaktom CI symboly-klic-<id> (rozbor pádov;
+          # miesto paniky v denníku je v binárke aj bez symbolov)
+          s=${{ matrix.linker && 'arm-linux-gnueabihf-strip' || 'strip' }}
+          mkdir -p klic-symboly
+          for f in klic hevc_meranie media_meranie orchidea-zberac; do
+            [ -f "klic-vystup/$f" ] || continue
+            cp "klic-vystup/$f" "klic-symboly/$f"
+            "$s" --strip-all "klic-vystup/$f"
+            echo "- H302: $f bez symbolov $(stat -c %s "klic-vystup/$f") B (so symbolmi $(stat -c %s "klic-symboly/$f") B)" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          # štart karty v QEMU (úloha karty nižšie) už beží s binárkou bez symbolov
+          file klic-vystup/klic
       - name: R165 – skúšobné video KLÍČA overené nezávislým dekodérom (FFmpeg) bit po bite
         if: matrix.id == 'v8'
         run: |
@@ -711,6 +725,10 @@ jobs:
         with:
           name: klic-${{ matrix.id }}
           path: klic-vystup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symboly-klic-${{ matrix.id }}
+          path: klic-symboly
 
   # A H286: 32-bitový KLÍČ (systém v pamäti pre RPi 1, Zero, Zero W a RPi 2) – len pri „zapnute“ alebo ako kanárik;
   # natrvalo nezastaví 64-bitovú kartu ani aktualizáciu (continue-on-error, obraz na tento výsledok nečaká)
