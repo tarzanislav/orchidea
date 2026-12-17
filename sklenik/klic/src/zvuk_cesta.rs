@@ -457,36 +457,34 @@ fn nastav(fd: i32, id: &ElemId, chcem: &Hodnota) -> Result<String, String> {
 
 /// **H271 – registre vysielača HDMI pre zvuk (dw-hdmi, Amlogic):** meno a adresa v mape registrov jadra
 /// (`drivers/gpu/drm/bridge/synopsys/dw-hdmi.h`, Linux 6.18.64; Amlogic `meson_dw_hdmi` – posun 0).
+///
+/// **H310b:** poradie podľa dôležitosti – správa zo skúšky 17. 12. mala riadky skrátené na 260 znakov a N/CTS,
+/// InfoFrame aj stav kanála ostali za hranicou (videli sa len ID a prvé 3 registre zvuku). Teraz najprv takt zvuku
+/// (N, CTS), vzorkovač I2S a NLPCM, hlavička paketov a InfoFrame, stav kanála; verzia vysielača (nemení sa) na konci.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
 pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 36] = [
-    // H274: verzia a výbava vysielača (DESIGN_ID 0x21 = 2.10a – od nej vkladanie PCUV; CONFIG0 bit 4 = I2S)
-    ("DESIGN_ID", 0x0000),
-    ("REVISION_ID", 0x0001),
-    ("PRODUCT_ID0", 0x0002),
-    ("PRODUCT_ID1", 0x0003),
-    ("CONFIG0_ID", 0x0004),
-    ("CONFIG1_ID", 0x0005),
-    ("CONFIG2_ID", 0x0006),
-    ("CONFIG3_ID", 0x0007),
-    // H274: stav vzorkovača zvuku (prerušenia FIFO – čítanie ich nemaže) a takt zvuku vo vysielači
-    ("IH_AS_STAT0", 0x0103),
-    ("AUD_INT", 0x3102),
-    ("MC_CLKDIS", 0x4001),
-    ("AUD_CONF0", 0x3100),
-    ("AUD_CONF1", 0x3101),
-    ("AUD_CONF2", 0x3103),
-    ("AUD_INPUTCLKFS", 0x3206),
+    // takt zvuku (ACR): N a CTS – pri automatickom CTS (CTS3 bit 4 = 0) vysielač CTS meria (H271: 140626)
     ("AUD_N1", 0x3200),
     ("AUD_N2", 0x3201),
     ("AUD_N3", 0x3202),
     ("AUD_CTS1", 0x3203),
     ("AUD_CTS2", 0x3204),
     ("AUD_CTS3", 0x3205),
+    // vzorkovač I2S (šírka, NLPCM) a takt vstupu
+    ("AUD_CONF0", 0x3100),
+    ("AUD_CONF1", 0x3101),
+    ("AUD_CONF2", 0x3103),
+    ("AUD_INPUTCLKFS", 0x3206),
+    // H274: stav vzorkovača zvuku (prerušenia FIFO – čítanie ich nemaže) a takt zvuku vo vysielači
+    ("IH_AS_STAT0", 0x0103),
+    ("AUD_INT", 0x3102),
+    ("MC_CLKDIS", 0x4001),
+    // hlavička paketov zvuku a InfoFrame zvuku (CTA-861: CC, CT, SF, CA)
+    ("FC_AUDSCONF", 0x1063),
     ("FC_AUDICONF0", 0x1025),
     ("FC_AUDICONF1", 0x1026),
     ("FC_AUDICONF2", 0x1027),
     ("FC_AUDICONF3", 0x1028),
-    ("FC_AUDSCONF", 0x1063),
     ("FC_AUDSV", 0x1065),
     ("FC_AUDSU", 0x1066),
     ("FC_AUDSCHNLS0", 0x1067),
@@ -497,7 +495,26 @@ pub const REGISTRE_ZVUKU_HDMI: [(&str, u32); 36] = [
     ("FC_AUDSCHNLS7", 0x106E),
     ("FC_AUDSCHNLS8", 0x106F),
     ("FC_DATAUTO3", 0x10B7),
+    // H274: verzia a výbava vysielača (DESIGN_ID 0x21 = 2.10a – od nej vkladanie PCUV; CONFIG0 bit 4 = I2S)
+    ("DESIGN_ID", 0x0000),
+    ("REVISION_ID", 0x0001),
+    ("PRODUCT_ID0", 0x0002),
+    ("PRODUCT_ID1", 0x0003),
+    ("CONFIG0_ID", 0x0004),
+    ("CONFIG1_ID", 0x0005),
+    ("CONFIG2_ID", 0x0006),
+    ("CONFIG3_ID", 0x0007),
 ];
+
+/// **H310b:** N a CTS z bajtov registrov AUD_N1–3 a AUD_CTS1–3 (dw-hdmi: N 20 bitov, CTS 20 bitov, CTS3 bit 4 =
+/// ručné CTS) – text `N=24576 CTS=74250 cts=auto|rucne` na začiatok riadku. HDMI 1.4b tab. 7-1 až 7-3: pri 74,25 MHz
+/// 48 kHz N 6144 / CTS 74250, 192 kHz N 24576 / CTS 74250; pri 74,25/1,001 MHz 48 kHz N 11648 / CTS 140625.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
+pub fn n_a_cts(n: [u8; 3], cts: [u8; 3]) -> String {
+    let nn = u32::from(n[2] & 0x0F) << 16 | u32::from(n[1]) << 8 | u32::from(n[0]);
+    let cc = u32::from(cts[2] & 0x0F) << 16 | u32::from(cts[1]) << 8 | u32::from(cts[0]);
+    format!("N={nn} CTS={cc} cts={}", if cts[2] & 0x10 != 0 { "rucne" } else { "auto" })
+}
 
 /// **H271:** priečinok mapy registrov vysielača HDMI v debugfs (`…/regmap/<zariadenie>hdmi-tx…`); `None` – jadro
 /// ho nemá (iná doska, debugfs nie je pripojený).
@@ -537,7 +554,11 @@ pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
         }
         casti.push(format!("{meno}={v}"));
     }
-    Some(casti.join(" "))
+    // H310b: N a CTS dekódované na začiatok (prvých 6 registrov poľa je AUD_N1–3 a AUD_CTS1–3)
+    let b = |i: usize| casti[i].rsplit('=').next().and_then(|h| u8::from_str_radix(h, 16).ok());
+    let n = [b(0)?, b(1)?, b(2)?];
+    let cts = [b(3)?, b(4)?, b(5)?];
+    Some(format!("{} {}", n_a_cts(n, cts), casti.join(" ")))
 }
 
 /// **H272 – výstup HDMI cez I2S len v 32 bitoch** (Amlogic S905X3 – 02 X96 Max Plus, 01 ODROID C4; vysielač
@@ -639,13 +660,21 @@ mod testy {
         std::fs::write(d.join("registers"), &t).unwrap();
         assert_eq!(priecinok_registrov_hdmi(&k), Some(d.clone()));
         let r = registre_zvuku_hdmi(&d).unwrap();
-        // H274: najprv verzia a výbava vysielača, stav vzorkovača a takt zvuku
+        // H310b: najprv N a CTS (dekódované aj surové), vzorkovač, InfoFrame; verzia vysielača na konci
+        // (AUD_N1–3 = 00 01 02 → N 0x020100; AUD_CTS1–3 = 03 04 05 → CTS 0x050403, bit 4 CTS3 = 0 → auto)
         assert!(
-            r.starts_with("DESIGN_ID=00 REVISION_ID=01 PRODUCT_ID0=02 PRODUCT_ID1=03 CONFIG0_ID=04 "),
+            r.starts_with(
+                "N=131328 CTS=328707 cts=auto AUD_N1=00 AUD_N2=01 AUD_N3=02 AUD_CTS1=03 AUD_CTS2=04 \
+                 AUD_CTS3=05 AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 AUD_INPUTCLKFS=06 IH_AS_STAT0=03 AUD_INT=02 \
+                 MC_CLKDIS=01 FC_AUDSCONF=63 FC_AUDICONF0=10 "
+            ),
             "{r}"
         );
         assert!(
-            r.contains(" IH_AS_STAT0=03 AUD_INT=02 MC_CLKDIS=01 AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 "),
+            r.ends_with(
+                " DESIGN_ID=00 REVISION_ID=01 PRODUCT_ID0=02 PRODUCT_ID1=03 CONFIG0_ID=04 CONFIG1_ID=05 \
+             CONFIG2_ID=06 CONFIG3_ID=07"
+            ),
             "{r}"
         );
         assert!(
@@ -657,6 +686,15 @@ mod testy {
         assert_eq!(registre_zvuku_hdmi(&d), None);
         assert_eq!(priecinok_registrov_hdmi(&k.join("nie")), None);
         let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// H310b: N a CTS podľa tabuliek HDMI 1.4b (74,25 MHz: 48 kHz 6144/74250, 192 kHz 24576/74250; 74,176 MHz
+    /// 48 kHz 11648/140625), ručné CTS (CTS3 bit 4), horné bity N3 a CTS3 mimo čísla.
+    #[test]
+    fn h310b_n_a_cts() {
+        assert_eq!(n_a_cts([0x00, 0x18, 0x00], [0x0A, 0x22, 0x01]), "N=6144 CTS=74250 cts=auto");
+        assert_eq!(n_a_cts([0x00, 0x60, 0x00], [0x0A, 0x22, 0x01]), "N=24576 CTS=74250 cts=auto");
+        assert_eq!(n_a_cts([0x80, 0x2D, 0xF0], [0x51, 0x25, 0x12]), "N=11648 CTS=140625 cts=rucne");
     }
 
     /// H272: I2S (S16Le + S32Le) → len S32Le; Raspberry Pi (podrámce IEC 60958) a ovládač len s S16Le bez zmeny.
