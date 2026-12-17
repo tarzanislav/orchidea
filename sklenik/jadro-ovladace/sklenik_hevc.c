@@ -34,6 +34,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/ktime.h>
+#include <linux/moduleparam.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
@@ -46,6 +47,14 @@
 #include "dos_regs.h"
 #include "codec_hevc_common.h"
 #include "sklenik_hevc.h"
+
+/*
+ * H304: KLÍČ podľa tohto parametra (/sys/module/meson_vdec/parameters/sklenik_hevc_main10, len čítanie) hlási
+ * serveru S3 HEVC Main 10 – staršie jadro parameter nemá, a profil potom ostane 8-bitový.
+ */
+static bool sklenik_hevc_main10 = true;
+module_param(sklenik_hevc_main10, bool, 0444);
+MODULE_PARM_DESC(sklenik_hevc_main10, "vlastný kodek HEVC vie Main 10 (len čítanie, H304)");
 
 /* poštové registre mikrokódu (HEVC_ASSIST_SCRATCH_x) */
 #define SKL_STAV		HEVC_ASSIST_SCRATCH_0

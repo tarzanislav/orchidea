@@ -1252,6 +1252,28 @@ fn spusti_skusku_videa(
                     pridaj(format!("  jadro: {r}"));
                 }
             }
+            // H304: ten istý tok v Main 10 (komprimované referencie s MMU, NV12 8 b druhým zápisom) – len keď jadro
+            // Main 10 vie (parameter sklenik_hevc_main10); čakaný obraz je ten istý (PCM 8 b v 10-bitovom toku)
+            if d.vie(v4l2::HEVC) && !prerusena() {
+                if crate::s3::jadro_vie_hevc_main10(Path::new("/")) {
+                    let obrazy: Vec<video::Obraz> = (0..96).map(|n| video::vzor(320, 240, n)).collect();
+                    let (toky, cakane) = video::hevc_gop_10(&obrazy, 8, Some(25));
+                    pridaj(format!(
+                        "HEVC Main 10 skupiny 320×240: skúška – {} snímok (10 bitov, každá 8. IDR s PCM, P cez referenciu)",
+                        cakane.len()
+                    ));
+                    let mut jadro = kmsg_od_konca();
+                    match v4l2::skus(&d.cesta, v4l2::HEVC, &toky, &cakane, Duration::from_secs(20), false) {
+                        Ok(v) => pridaj(format!("HEVC Main 10 skupiny 320×240: {}", v.popis(cakane.len()))),
+                        Err(e) => pridaj(format!("HEVC Main 10 skupiny 320×240: chyba – {e}")),
+                    }
+                    for r in jadro.as_mut().map(kmsg_nove).unwrap_or_default() {
+                        pridaj(format!("  jadro: {r}"));
+                    }
+                } else {
+                    pridaj("HEVC Main 10: jadro ho nevie (parameter sklenik_hevc_main10 chýba) – skúška vynechaná".into());
+                }
+            }
             if prerusena() {
                 pridaj("skúška prerušená klávesom – zopakuje sa pri nečinnosti (H67)".into());
             }

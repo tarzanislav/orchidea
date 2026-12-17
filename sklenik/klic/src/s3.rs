@@ -1572,8 +1572,15 @@ fn meno_kodeku_v4l2(fourcc: u32) -> &'static str {
 /// R430 (6. 12. 2026): čo prehrávač zvládne **hardvérom** podľa ovládača V4L2 a kodeku – najviac 1080p 8 b
 /// (H.264 High, HEVC Main; prehrávač A6 nemá tone mapping ani 10-bitovú rovinu). Rozmery ešte obmedzí maximum,
 /// ktoré dekodér ohlási.
-fn hardver(ovladac: &str, fourcc: u32) -> OverenyKodek {
+fn hardver(ovladac: &str, fourcc: u32, hevc_main10: bool) -> OverenyKodek {
     let kodek = meno_kodeku_v4l2(fourcc);
+    // H304: vlastný kodek HEVC s Main 10 (vlákno B 524a5c4e) – dekodér zapíše NV12 8 b, prehrávač nič nové nepotrebuje
+    if hevc_main10 && ovladac == "meson-vdec" && kodek == "hevc" {
+        let zdroj = Zdroj::Hypoteza(
+            "vlastný kodek HEVC v jadre (R174) s Main 10 (B, H304) – NV12 8 b; 10-bitový film na 02 nezmeraný",
+        );
+        return OverenyKodek { kodek, sirka: 1920, vyska: 1080, bitov: 10, zdroj };
+    }
     let zdroj = match (ovladac, kodek) {
         ("bcm2835-codec", "h264") => Zdroj::Zmerane("film A6 na 03 (bcm2835-codec) 689 zo 694 snímok"),
         ("meson-vdec", "h264") => Zdroj::Zmerane("film A6 na 02 (meson-vdec) 696 zo 703 snímok"),
@@ -1657,18 +1664,41 @@ pub const BEZ_VIDEA: &str =
 /// dekodérov zistených za behu** – to isté zistenie ako prehrávač filmu (`prehravac::hardverove_kodeky`), nie
 /// podľa tabuľky dosky; doska rozhoduje len o softvérovom HEVC a H.264 (H61) tam, kde hardvér kodek nedáva.
 /// `dekoder` = hardvérový dekodér V4L2 (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
+/// **H304:** `hevc_main10` = jadro má kodek HEVC s Main 10 ([`jadro_vie_hevc_main10`]) a prepínač `hevc_10bit` nie je
+/// vypnutý – hardvér meson-vdec potom hlási HEVC do 1080p **10 bitov**.
 pub fn profil(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
+    hevc_main10: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_s(t, dekoder, Softver::PREHRAVAC, max_bitrate)
+    profil_v(t, dekoder, Softver::PREHRAVAC, hevc_main10, max_bitrate)
 }
 
+#[cfg(test)]
 fn profil_s(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     sw: Softver,
+    max_bitrate: Option<u64>,
+) -> (lyra_s3::Schopnosti, String) {
+    profil_v(t, dekoder, sw, false, max_bitrate)
+}
+
+/// **H304:** parameter jadra, ktorý má len jadro s HEVC Main 10 (`sklenik_hevc.c`, vlákno B) – `Y`.
+pub const PARAMETER_MAIN10: &str = "sys/module/meson_vdec/parameters/sklenik_hevc_main10";
+
+/// **H304:** vie bežiace jadro HEVC Main 10? Zistené za behu z parametra [`PARAMETER_MAIN10`] pod koreňom `koren`
+/// (staršie jadro na karte ho nemá → `false`, profil ostane 8-bitový).
+pub fn jadro_vie_hevc_main10(koren: &Path) -> bool {
+    std::fs::read_to_string(koren.join(PARAMETER_MAIN10)).is_ok_and(|t| t.trim() == "Y")
+}
+
+fn profil_v(
+    t: TriedaDosky,
+    dekoder: Option<&sklenik_v4l2::Dekoder>,
+    sw: Softver,
+    hevc_main10: bool,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
     let mut s =
@@ -1676,7 +1706,7 @@ fn profil_s(
     let mut riadky: Vec<(OverenyKodek, String)> = Vec::new();
     if let Some(d) = dekoder {
         for f in crate::prehravac::hardverove_kodeky(Some(d)) {
-            let mut k = hardver(&d.ovladac, f);
+            let mut k = hardver(&d.ovladac, f, hevc_main10);
             if let Some((s_max, v_max)) = d.formaty.iter().find(|x| x.fourcc == f).and_then(|x| x.max) {
                 k.sirka = k.sirka.min(s_max);
                 k.vyska = k.vyska.min(v_max);
@@ -1730,12 +1760,14 @@ pub fn strop_toku(t: TriedaDosky) -> Option<u64> {
 }
 
 /// R430 + R431 + R432: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`,
-/// `max_bitrate` z meraní na karte a stropu dosky.
-pub fn profil_krabicky(m: &impl MiestoS3) -> (lyra_s3::Schopnosti, String) {
+/// `max_bitrate` z meraní na karte a stropu dosky. **H304:** `hevc_10bit` = prepínač `hevc_10bit` v SKLENIK.TXT
+/// (predvolene áno); 10 bitov sa hlási, len keď ho vie aj bežiace jadro.
+pub fn profil_krabicky(m: &impl MiestoS3, hevc_10bit: bool) -> (lyra_s3::Schopnosti, String) {
     let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
     let t = trieda_dosky(hw.cip.as_deref());
     let dekoder = sklenik_v4l2::najdi();
-    profil(t, dekoder.as_ref(), max_bitrate(m, strop_toku(t)))
+    let main10 = hevc_10bit && jadro_vie_hevc_main10(Path::new("/"));
+    profil(t, dekoder.as_ref(), main10, max_bitrate(m, strop_toku(t)))
 }
 
 /// Odtlačok profilu: CRC-32 z `zariadenie` + JSON profilu – rovnaký odtlačok = profil sa znova neposiela.
@@ -14107,6 +14139,51 @@ mod skusky {
         }
     }
 
+    /// H304: HEVC Main 10 v profile len pri meson-vdec s jadrom, ktoré Main 10 vie; RPi a H.264 bez zmeny.
+    #[test]
+    fn h304_profil_main10() {
+        let v = |s: &lyra_s3::Schopnosti| {
+            s.video
+                .iter()
+                .map(|x| (x.kodek.clone(), x.max_sirka, x.max_vyska, x.max_bitova_hlbka))
+                .collect::<Vec<_>>()
+        };
+        let meson =
+            dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
+        for sw in [Softver::ZIADNY, Softver::OBA] {
+            let (s, t) = profil_v(TriedaDosky::S905x3, Some(&meson), sw, true, None);
+            assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 1920, 1080, 10)]);
+            assert!(t.contains("hevc 1920×1080 10 b (hardvér meson-vdec; hypotéza"), "{t}");
+            assert!(t.contains("Main 10 (B, H304)"), "{t}");
+        }
+        // bez jadra s Main 10 (alebo hevc_10bit=nie) ostáva 8 bitov
+        let (s, _) = profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, false, None);
+        assert_eq!(v(&s)[1], ("hevc".into(), 1920, 1080, 8));
+        // RPi (bcm2835-codec): HEVC softvérom podľa dosky, nezmenené
+        let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
+        for tr in [TriedaDosky::Rpi3, TriedaDosky::Rpi4] {
+            assert_eq!(
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, true, None).0),
+                v(&profil_v(tr, Some(&rpi), Softver::OBA, false, None).0)
+            );
+        }
+    }
+
+    /// H304: parameter jadra `sklenik_hevc_main10` – `Y` áno; `N`, chýba alebo iný text nie.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h304_jadro_main10() {
+        let d = docasny("h304-main10");
+        assert!(!jadro_vie_hevc_main10(&d));
+        let p = d.join(PARAMETER_MAIN10);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "Y\n").unwrap();
+        assert!(jadro_vie_hevc_main10(&d));
+        std::fs::write(&p, "N\n").unwrap();
+        assert!(!jadro_vie_hevc_main10(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn profil_podla_dosky() {
         assert_eq!(trieda_dosky(Some("BCM2837B0")), TriedaDosky::Rpi3);
@@ -14737,7 +14814,7 @@ mod skusky {
     fn profil_len_pri_zmene() {
         let d = docasny("profil");
         let m = Priecinok(d.clone());
-        let (s, _) = profil(TriedaDosky::Rpi3, None, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s, _) = profil(TriedaDosky::Rpi3, None, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
         assert_eq!(s.max_bitrate, Some(20_000_000), "bez merania strop dosky");
         let (mut k, z) = klient_s3("zar-1", Vec::new());
         assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
@@ -14750,7 +14827,7 @@ mod skusky {
         }
         // nové meranie siete → iný max_bitrate → odoslať
         uloz_meranie(&m, &MeranieSiete { bajtov: 2_000_000, trvanie: Duration::from_secs(1) }).unwrap();
-        let (s2, _) = profil(TriedaDosky::Rpi3, None, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        let (s2, _) = profil(TriedaDosky::Rpi3, None, false, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
         assert_eq!(s2.max_bitrate, Some(11_200_000));
         assert_eq!(posli_profil(&mut k, &m, &s2), Ok(true));
         // nové párovanie (iné zariadenie) → odoslať aj ten istý profil

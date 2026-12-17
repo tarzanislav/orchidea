@@ -2966,7 +2966,8 @@ fn vlakno_s3_na(
     crate::s3::spusti_vlakno_s_pamatou(
         miesto,
         Box::new(|m| {
-            let (s, suhrn) = crate::s3::profil_krabicky(m);
+            // H304: prepínač `hevc_10bit=nie` v SKLENIK.TXT vráti profil HEVC na 8 bitov
+            let (s, suhrn) = crate::s3::profil_krabicky(m, novinka_karty("hevc_10bit"));
             println!("TV {suhrn}");
             s
         }),

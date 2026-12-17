@@ -694,12 +694,17 @@ impl Cabac {
     }
 }
 
-/// profile_tier_level pre profil Main, úroveň 3.1, jedna časová vrstva.
-fn hevc_profil(b: &mut Bity) {
+/// profile_tier_level pre profil Main (alebo **Main 10**, H304), úroveň 3.1, jedna časová vrstva.
+fn hevc_profil(b: &mut Bity, desat_bitov: bool) {
     b.u(2, 0); // general_profile_space
     b.u(1, 0); // general_tier_flag
-    b.u(5, 1); // general_profile_idc – Main
-    b.u(32, 0x6000_0000); // kompatibilita s Main a Main 10
+    if desat_bitov {
+        b.u(5, 2); // general_profile_idc – Main 10
+        b.u(32, 0x2000_0000); // kompatibilita len s Main 10
+    } else {
+        b.u(5, 1); // general_profile_idc – Main
+        b.u(32, 0x6000_0000); // kompatibilita s Main a Main 10
+    }
     b.u(1, 1); // general_progressive_source_flag
     b.u(1, 0); // general_interlaced_source_flag
     b.u(1, 0); // general_non_packed_constraint_flag
@@ -720,6 +725,23 @@ pub fn hevc_pcm(snimky: &[Obraz]) -> Vec<Vec<u8>> {
 /// sadu RPS, zoznam L0, kompenzáciu pohybu, predikciu vektorov a správu snímok. Vráti toky a čakané obrazy.
 /// `snimok_za_s` pridá do SPS časovanie (VUI) – dekodér podľa neho riadi takt.
 pub fn hevc_gop(snimky: &[Obraz], gop: usize, snimok_za_s: Option<u32>) -> (Vec<Vec<u8>>, Vec<Obraz>) {
+    hevc_gop_hlbka(snimky, gop, snimok_za_s, false)
+}
+
+/// **H304:** ten istý tok ako [`hevc_gop`], ale **Main 10** (general_profile_idc 2, bit_depth_luma/chroma_minus8 = 2).
+/// Vzorky PCM ostávajú 8-bitové (pcm_sample_bit_depth 8): dekodér ich podľa H.265 (8.4.4.2.7) posunie o 2 bity
+/// doľava (10-bitová hodnota = v · 4), takže zmenšenie 10 → 8 bitov (NV12 z dvojitého zápisu dekodéra 02/01) vráti
+/// presne pôvodný bod – či obvod zaokrúhľuje alebo odrezáva. Čakané obrazy sú preto tie isté 8-bitové.
+pub fn hevc_gop_10(snimky: &[Obraz], gop: usize, snimok_za_s: Option<u32>) -> (Vec<Vec<u8>>, Vec<Obraz>) {
+    hevc_gop_hlbka(snimky, gop, snimok_za_s, true)
+}
+
+fn hevc_gop_hlbka(
+    snimky: &[Obraz],
+    gop: usize,
+    snimok_za_s: Option<u32>,
+    desat_bitov: bool,
+) -> (Vec<Vec<u8>>, Vec<Obraz>) {
     let (sirka, vyska) = (snimky[0].sirka, snimky[0].vyska);
     assert!(sirka % 16 == 0 && vyska % 16 == 0);
     let mut vps = Bity::default();
@@ -730,7 +752,7 @@ pub fn hevc_gop(snimky: &[Obraz], gop: usize, snimok_za_s: Option<u32>) -> (Vec<
     vps.u(3, 0); // vps_max_sub_layers_minus1
     vps.u(1, 1); // vps_temporal_id_nesting_flag
     vps.u(16, 0xFFFF);
-    hevc_profil(&mut vps);
+    hevc_profil(&mut vps, desat_bitov);
     vps.u(1, 1); // vps_sub_layer_ordering_info_present_flag
     vps.ue(1); // vps_max_dec_pic_buffering_minus1
     vps.ue(0); // vps_max_num_reorder_pics
@@ -745,14 +767,15 @@ pub fn hevc_gop(snimky: &[Obraz], gop: usize, snimok_za_s: Option<u32>) -> (Vec<
     sps.u(4, 0); // sps_video_parameter_set_id
     sps.u(3, 0); // sps_max_sub_layers_minus1
     sps.u(1, 1); // sps_temporal_id_nesting_flag
-    hevc_profil(&mut sps);
+    hevc_profil(&mut sps, desat_bitov);
     sps.ue(0); // sps_seq_parameter_set_id
     sps.ue(1); // chroma_format_idc – 4:2:0
     sps.ue(sirka as u64);
     sps.ue(vyska as u64);
     sps.u(1, 0); // conformance_window_flag
-    sps.ue(0); // bit_depth_luma_minus8
-    sps.ue(0); // bit_depth_chroma_minus8
+    let hlbka_minus8 = if desat_bitov { 2 } else { 0 };
+    sps.ue(hlbka_minus8); // bit_depth_luma_minus8
+    sps.ue(hlbka_minus8); // bit_depth_chroma_minus8
     sps.ue(4); // log2_max_pic_order_cnt_lsb_minus4
     sps.u(1, 1); // sps_sub_layer_ordering_info_present_flag
     sps.ue(1); // sps_max_dec_pic_buffering_minus1
@@ -1320,5 +1343,42 @@ mod testy {
             yuv.extend_from_slice(&o.cr);
         }
         std::fs::write(format!("{dir}/gop.yuv"), yuv).unwrap();
+        // H304: ten istý tok v Main 10 – čakaný obraz 10-bitový (yuv420p10le, bod · 4: PCM 8 b v 10-bitovom toku)
+        let (toky, cakane) = hevc_gop_10(&obrazy, 4, Some(25));
+        std::fs::write(format!("{dir}/gop10.hevc"), toky.concat()).unwrap();
+        let mut yuv = Vec::new();
+        for o in &cakane {
+            for &v in o.y.iter().chain(&o.cb).chain(&o.cr) {
+                yuv.extend_from_slice(&(u16::from(v) << 2).to_le_bytes());
+            }
+        }
+        std::fs::write(format!("{dir}/gop10.yuv"), yuv).unwrap();
+    }
+
+    /// H304: tok Main 10 – profil 2 vo VPS aj SPS, bit_depth_minus8 = 2, inak rovnaká stavba a rovnaké čakané obrazy.
+    #[test]
+    fn h304_tok_main10() {
+        let obrazy: Vec<Obraz> = (0..6).map(|n| vzor(64, 48, n)).collect();
+        let (t8, c8) = hevc_gop(&obrazy, 4, Some(25));
+        let (t10, c10) = hevc_gop_10(&obrazy, 4, Some(25));
+        assert_eq!(c8, c10);
+        assert_eq!(t8.len(), t10.len());
+        // VPS: 00 00 00 01 40 01, 2 B polí, 2 B 0xFFFF, potom profile_tier_level – 1. bajt = space|tier|profile_idc
+        assert_eq!(&t10[0][..6], &[0, 0, 0, 1, 0x40, 0x01]);
+        assert_eq!((t8[0][10], t10[0][10]), (0x01, 0x02));
+        assert_eq!((t8[0][11], t10[0][11]), (0x60, 0x20));
+        // P-snímky (len preskočené jednotky) sú v oboch tokoch rovnaké
+        assert_eq!(t8[1], t10[1]);
+        // SPS: za profile_tier_level (12 B) a sps_seq_parameter_set_id ue(0)=1, chroma ue(1)=010, šírka a výška,
+        // conformance 0 a bit_depth_luma_minus8 – rozdiel je len v SPS, VPS a rez IDR sú inak rovnaké dĺžky
+        let sps = |t: &[u8]| -> Vec<u8> {
+            let z = t.windows(5).position(|w| w == [0, 0, 1, 0x42, 0x01]).unwrap();
+            let k = t[z + 5..].windows(3).position(|w| w == [0, 0, 1]).unwrap();
+            t[z + 5..z + 5 + k].to_vec()
+        };
+        let (s8, s10) = (sps(&t8[0]), sps(&t10[0]));
+        assert_ne!(s8, s10);
+        // 10 bitov: ue(2) = 011 namiesto ue(0) = 1 dvakrát – SPS o 4 bity dlhší (najviac o 1 B)
+        assert!(s10.len() >= s8.len() && s10.len() <= s8.len() + 1, "{} {}", s8.len(), s10.len());
     }
 }
