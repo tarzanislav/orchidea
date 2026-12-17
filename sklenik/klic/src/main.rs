@@ -263,6 +263,10 @@ mod spanok_dekodera;
 // VPU na plný takt pred filmom
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod takt_dekodera;
+// H310 (A, 17. 12. 2026): rozbor toku v prehrávači – hlavičky H.264 (rezy, odblokovanie), snímková frekvencia z časov
+// paketov a hlásenia meson-vdec z jadra (pruhy a kocky filmu H.264 na 02)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod rozbor_toku;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;

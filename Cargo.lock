@@ -256,6 +256,7 @@ dependencies = [
  "lyra-prud",
  "lyra-s3",
  "orchidea-formaty",
+ "orchidea-h264",
  "orchidea-h264-dekoder",
  "orchidea-hevc",
  "orchidea-hevc-dekoder",

@@ -427,6 +427,12 @@ jobs:
             ffmpeg -v error -i /tmp/vid/pcm.$f -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.$f.yuv
             cmp /tmp/vid/dek.$f.yuv /tmp/vid/pcm.yuv && echo "- ✅ skúšobný tok $f: FFmpeg dekóduje presne vzor (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+          # H310: 4 rezy po radoch makroblokov, odblokovanie cez hranu rezu (idc 0) a bez nej (idc 2) – čakané pcm.yuv
+          for idc in 0 2; do
+            ffmpeg -v error -i /tmp/vid/pcm_rezy$idc.h264 -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.rezy$idc.yuv
+            cmp /tmp/vid/dek.rezy$idc.yuv /tmp/vid/pcm.yuv || { echo "H310: tok s rezmi idc $idc sa nezhoduje"; exit 1; }
+            echo "- ✅ H310: skúšobný tok H.264 so 4 rezmi (odblokovanie idc $idc): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
           # R202: H.264 bez PCM (Intra 16×16, predikcia DC, koeficienty DC); R249 a R255: varianty prvej snímky
           for m in dc dc_sps_zvlast dc_prva_dvakrat dc_prvy_pcm dc_rad_pcm; do
             ffmpeg -v error -i /tmp/vid/$m.h264 -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.$m.yuv
