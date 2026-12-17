@@ -413,8 +413,10 @@ pub fn ethernet_rychlost(meno: &str, max_mbs: u32) -> io::Result<bool> {
 
 /// **H307:** schopnosti linky len čítaním (`ETHTOOL_GSET`, nič nemení): (režimy, ktoré čip siete vie – `supported`,
 /// režimy, ktoré ponúka druhá strana kábla – `lp_advertising`; 0 = ovládač ich nehlási alebo linka nemá spojenie).
-/// Bity ako `SUPPORTED_*` (1000BASE-T = bity 4 a 5). Ponuku krabičky (H300 – len 100 Mb/s) to nečíta.
-pub fn ethernet_schopnosti(meno: &str) -> io::Result<(u32, u32)> {
+/// Bity ako `SUPPORTED_*` (1000BASE-T = bity 4 a 5). **H309:** tretia hodnota = ponuka krabičky (`advertising`) –
+/// keď v nej 1000BASE-T chýba (H300 – len 100 Mb/s, sieť podľa potreby 10 Mb/s), PHY si s druhou stranou nevymení
+/// stránky 1000BASE-T a `lp_advertising` gigabit neukáže, aj keď ho router vie.
+pub fn ethernet_schopnosti(meno: &str) -> io::Result<(u32, u32, u32)> {
     if meno.is_empty() || meno.len() >= 16 || meno.contains('\0') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "neplatné meno rozhrania"));
     }
@@ -434,7 +436,7 @@ pub fn ethernet_schopnosti(meno: &str) -> io::Result<(u32, u32)> {
     let vysledok = if unsafe { ioctl(fd, SIOCETHTOOL, ifr.as_mut_ptr()) } < 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok((cmd[1], cmd[8]))
+        Ok((cmd[1], cmd[8], cmd[2]))
     };
     // SAFETY: fd je náš otvorený deskriptor, zatvára sa raz.
     unsafe { close(fd) };

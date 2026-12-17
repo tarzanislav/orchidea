@@ -357,6 +357,56 @@ fn bez_zvuku() -> SchopnostiHdmi {
 /// 58–61 °C, núdzový prah strážcu okolo 75 °C; 4K pridá teplo dekodéra a pamäte DDR – nezmerané [H]).
 pub const PRAH_4K_C: f32 = 68.0;
 
+/// **H309:** farby videa – z kontajnera (Matroska `Colour`, MP4 `colr`), a keď ich nehlási (2 = nevedno), zo SPS
+/// v konfigurácii kodeku (VUI – `orchidea_media::sps`): (prenos, základné farby) podľa ITU-T H.273.
+fn farby_videa(stopa: &orchidea_media::stopa::Stopa) -> (u8, u8) {
+    let z_kontajnera = stopa.video.map(|p| p.farba).filter(|f| f.prenos != 2);
+    let f = z_kontajnera
+        .or_else(|| orchidea_media::sps::z_konfiguracie(&stopa.kodek, &stopa.konfiguracia).map(|p| p.farba));
+    f.map_or((2, 2), |f| (f.prenos, f.zakladne))
+}
+
+/// **H309:** rozhodnutie o HDR na výstupe podľa EDID televízora ([`crate::hdr_vystup`]): (metadáta pre konektor,
+/// riadok `FILM_HDR`); `None` = video SDR a nie 4K (bez riadkov). Riadok `EDID_HDR` hneď.
+type HdrFilmu = Option<(Option<[u8; 32]>, String)>;
+
+fn hdr_rozhodnutie(
+    obrazovka: &Kms,
+    stopa: &orchidea_media::stopa::Stopa,
+    rezimy: &[kms::Rezim],
+    uhd: bool,
+    hlas: &dyn Fn(&str),
+) -> HdrFilmu {
+    use crate::hdr_vystup as h;
+    let (prenos, zakladne) = farby_videa(stopa);
+    if prenos != h::PRENOS_PQ && prenos != h::PRENOS_HLG && !uhd {
+        return None;
+    }
+    let edid = obrazovka.edid().map(|e| h::edid_hdr(&e));
+    let r2160: Vec<f64> = rezimy
+        .iter()
+        .filter(|r| (r.sirka, r.vyska) == (3840, 2160) && !r.prekladany)
+        .map(|r| r.obnova)
+        .collect();
+    hlas(&edid.as_ref().map_or("EDID_HDR edid=nie (H309)".to_string(), |e| h::riadok_edid(e, &r2160)));
+    let zapnute = crate::tv_obrazovka::novinka_karty("hdr");
+    let (v, dovod) = h::rozhodni(prenos, edid.as_ref(), obrazovka.hdr_mozne(), zapnute);
+    let meta = v.eotf().map(|e| h::blob_metadat(e, &h::StatickeMetadata::BT2020));
+    Some((meta, h::riadok_filmu(prenos, zakladne, edid.as_ref(), v, dovod)))
+}
+
+/// **H309:** metadáta HDR konektora podľa rozhodnutia (už nastavené so zmenou režimu = bez ďalšieho modesetu), film
+/// SDR = metadáta preč; chyba jadra = obraz ako SDR, film beží ďalej.
+fn hdr_vystupu(obrazovka: &mut Kms, hdr: HdrFilmu, hlas: &dyn Fn(&str)) {
+    let (meta, riadok) = hdr.unwrap_or((None, String::new()));
+    match obrazovka.nastav_hdr(meta.as_ref()) {
+        Ok(_) if riadok.is_empty() => {}
+        Ok(_) => hlas(&riadok),
+        Err(e) if meta.is_some() => hlas(&format!("{riadok} udalost=chyba_jadra vystup_skutocny=sdr: {e}")),
+        Err(e) => hlas(&format!("FILM_HDR vystup=sdr udalost=chyba_zrusenia: {e} (H309)")),
+    }
+}
+
 /// **H305:** riadok denníka s odporúčaním nižšej kvality, keď film 4K štartuje nad [`PRAH_4K_C`]. Bežná núdzová
 /// ochrana strážcu platí ďalej (film sa nepreruší).
 pub fn odporucanie_4k(teplota: Option<f32>) -> Option<String> {
@@ -1520,9 +1570,15 @@ fn prehraj_vnutro(
             // H122: stanica – doterajší režim s násobkom snímkovej frekvencie ostáva (25p na 50 Hz, bez čiernej)
             || (nazov == "prud" && kms::rezim_ostava(&r, &rezimy[ri], fps))
     });
+    // H309: HDR10 / HLG do televízora len podľa EDID (blok HDR Static Metadata), inak obraz ako SDR; metadáta idú
+    // s novým režimom (jeden modeset), bez zmeny režimu samostatne; riadky EDID_HDR (pri filme HDR a pri 4K)
+    // a FILM_HDR (pri filme HDR)
+    let hdr = hdr_rozhodnutie(obrazovka, &stopa_videa, &rezimy, vh > 1080, hlas);
+    obrazovka.priprav_hdr(hdr.as_ref().and_then(|x| x.0));
     if !rovnaky {
         obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
     }
+    hdr_vystupu(obrazovka, hdr, hlas);
     hlas(&riadok_obrazovky(karta, (!rovnaky).then(|| obrazovka.posledne_nastavenie()).flatten()));
     let (rezim, perioda) = obrazovka.nastaveny_rezim().ok_or("režim sa nenastavil")?;
     let ciel = kms::umiestnenie((vw, vh), zobrazene, (rezim.sirka as u32, rezim.vyska as u32));
