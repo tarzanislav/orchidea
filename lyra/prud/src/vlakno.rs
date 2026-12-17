@@ -599,15 +599,27 @@ impl KontajnerVoVlakne {
 
     /// Naplnenie fronty.
     pub fn stav_fronty(&self) -> StavFronty {
-        let st = self.sp.zamkni();
-        let dopredu_ns = st
-            .vlozeny_ns
-            .iter()
-            .zip(&st.vybraty_ns)
-            .filter_map(|(a, b)| Some((*a)? - (*b)?))
-            .min()
-            .map(|d| d.max(0));
-        StavFronty { bajtov: st.bajtov, paketov: st.fronta.len(), dopredu_ns, koniec: st.koniec }
+        stav_fronty(&self.sp)
+    }
+}
+
+fn stav_fronty(sp: &Spolocne) -> StavFronty {
+    let st = sp.zamkni();
+    let dopredu_ns = st
+        .vlozeny_ns
+        .iter()
+        .zip(&st.vybraty_ns)
+        .filter_map(|(a, b)| Some((*a)? - (*b)?))
+        .min()
+        .map(|d| d.max(0));
+    StavFronty { bajtov: st.bajtov, paketov: st.fronta.len(), dopredu_ns, koniec: st.koniec }
+}
+
+impl ZasahFronty {
+    /// **H303:** naplnenie fronty aj po odovzdaní kontajnera prehrávaču (poistka siete pri 4K – zásobník sa
+    /// vyprázdňuje, kým linka 100 Mb/s nestíha).
+    pub fn stav(&self) -> StavFronty {
+        stav_fronty(&self.0)
     }
 }
 

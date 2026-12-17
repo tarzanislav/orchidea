@@ -615,6 +615,10 @@ pub struct FilmS3 {
     /// **H222:** na konci dielu otázka „Pozeráš ešte?“ namiesto odpočtu (úloha `S3_OTAZKA 1`, 5. diel bez klávesu) –
     /// kým platí, ďalší diel sám nepôjde; ktorýkoľvek kláves počas dielu ju zruší
     otazka: Cell<bool>,
+    /// **H303:** žiadosť Domova o gigabit pre tento film a stav zásobníka pre poistku KLÍČA ([`crate::siet_4k`]) a
+    /// kedy sa naposledy zapísal
+    siet: RefCell<crate::siet_4k::SietFilmu>,
+    siet_zapis: Cell<Option<Instant>>,
 }
 
 impl FilmS3 {
@@ -665,6 +669,8 @@ impl FilmS3 {
             volba_zvuku: (!uloha_hls).then(|| VolbaZvuku::nova(None)),
             zastavene: Cell::new(false),
             otazka: Cell::new(uloha.pozeras_este),
+            siet: RefCell::new(siet_filmu()),
+            siet_zapis: Cell::new(None),
             uloha,
         })
     }
@@ -676,6 +682,11 @@ impl FilmS3 {
 
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na hlavičku) a posunie ho na pokračovanie (`resume_ms`).
     pub fn otvor(&self) -> Result<Box<dyn Kontajner>, String> {
+        // H303: film s tokom nad 60 Mb/s – KLÍČ práve zapína gigabit; prúd sa otvorí až po dohodnutí linky (výpadok
+        // linky pri prepnutí nie uprostred filmu)
+        if self.siet.borrow().gigabit {
+            pockaj_na_gigabit();
+        }
         let volby = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };
         // H168: priamy prúd – zvuková stopa podľa úlohy (plán servera alebo voľba v OSD) a prepínanie za behu
         let mut o = otvor_ulohu_so_zvukom(
@@ -775,6 +786,7 @@ impl FilmS3 {
             None => self.prikazy_bez_osd(p, self.tlacidla.try_iter().collect()),
         }
         self.kolo_hlasenia(p, posunov);
+        self.kolo_siete();
         // H168: prepnutie zvukovej stopy kontajnerom vo vlákne (hotové, iný kodek) do denníka
         if let Some(v) = &self.volba_zvuku {
             for r in v.hlasenia() {
@@ -1841,7 +1853,28 @@ impl FilmS3 {
     }
 
     /// Koniec prehrávania (aj zastavenie) – hlásenie `stop` s poslednou polohou.
+    /// **H303:** stav zásobníka (ms filmu vo fronte vlákna prúdu) pre poistku KLÍČA – raz za
+    /// [`crate::siet_4k::OBNOVA`], kým súbor patrí tomuto filmu.
+    fn kolo_siete(&self) {
+        if self.siet_zapis.get().is_some_and(|t| t.elapsed() < crate::siet_4k::OBNOVA) {
+            return;
+        }
+        self.siet_zapis.set(Some(Instant::now()));
+        let dopredu = self.zasah.borrow().as_ref().and_then(|(z, _)| z.stav().dopredu_ns);
+        let mut s = self.siet.borrow_mut();
+        s.dopredu_ms = dopredu.map(|ns| (ns.max(0) / 1_000_000) as u64);
+        if s.film != 0 && !crate::siet_4k::obnov_v(std::path::Path::new(crate::siet_4k::SUBOR), &s) {
+            // súbor má už ďalší film – tento prehrávač doň viac nepíše
+            s.film = 0;
+        }
+    }
+
     pub fn koniec(&self) {
+        // H303: po filme žiadosť preč – KLÍČ hneď vráti linku na 100 Mb/s
+        let film = self.siet.borrow().film;
+        if film != 0 {
+            crate::siet_4k::zmaz_v(std::path::Path::new(crate::siet_4k::SUBOR), film);
+        }
         let c = self.cas.get().unwrap_or(0);
         if let Some(pr) = self.hlasenie.borrow_mut().koniec(c, Instant::now()) {
             println!("{}", riadok_priebehu(&pr));
@@ -1856,6 +1889,49 @@ impl FilmS3 {
 mod mkv_skusobny;
 #[cfg(test)]
 use mkv_skusobny::ts as ts_skusobny;
+
+/// **H303:** žiadosť Domova pre tento film (čerstvá – zapísaná pri pláne); bez nej vlastná značka bez gigabitu (stav
+/// zásobníka pre poistku KLÍČA). V skúškach nič (`film` 0 – súbor sa nepíše).
+fn siet_filmu() -> crate::siet_4k::SietFilmu {
+    if cfg!(test) {
+        return crate::siet_4k::SietFilmu::default();
+    }
+    match crate::siet_4k::citaj_v(std::path::Path::new(crate::siet_4k::SUBOR)) {
+        Some((z, vek)) if vek < crate::siet_4k::ZIADOST_PRED_FILMOM => z,
+        _ => crate::siet_4k::SietFilmu {
+            film: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_nanos() as u64),
+            ..crate::siet_4k::SietFilmu::default()
+        },
+    }
+}
+
+/// **H303:** pred otvorením prúdu počká, kým KLÍČ prepne linku na gigabit (najviac
+/// [`crate::siet_4k::CAKANIE_NAJDLHSIE`]; keď sa linka za [`crate::siet_4k::CAKANIE_BEZ_ZMENY`] nepohne, hneď ďalej).
+/// Riadok `SIET_FILM_4K udalost=cakanie …` s časom a výsledkom.
+fn pockaj_na_gigabit() {
+    let zaciatok = Instant::now();
+    let mut c = crate::siet_4k::Cakanie::default();
+    let koren = std::path::Path::new("/sys/class/net");
+    if !crate::siet_4k::drotove_zapnute(koren) {
+        println!("SIET_FILM_4K udalost=cakanie vysledok=bez_kabla po_ms=0 (H303)");
+        return;
+    }
+    let koniec = loop {
+        let r = crate::chlad::rychlost_linky(koren);
+        if let Some(k) = c.krok(zaciatok.elapsed(), r) {
+            break (k, r);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    println!(
+        "SIET_FILM_4K udalost=cakanie vysledok={} linka_mbs={} po_ms={} (H303)",
+        koniec.0.text(),
+        koniec.1.map_or("-".to_string(), |r| r.to_string()),
+        zaciatok.elapsed().as_millis()
+    );
+}
 
 /// Údaje OSD (C, `UdajeOsd`) z úlohy – samostatný proces prehrávača plán servera nemá, len úlohu na vstupe.
 pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {

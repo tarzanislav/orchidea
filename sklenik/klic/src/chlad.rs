@@ -163,6 +163,12 @@ impl SietPodlaPotreby {
         self.strop
     }
 
+    /// **H303:** rýchlosť nastavená mimo automatu – gigabit pre film 4K (aj nad stropom H300, len na čas filmu) a po
+    /// filme späť. Počítadlá prechodov odznova.
+    pub fn vynut(&mut self, mbs: u32) {
+        *self = SietPodlaPotreby { mbs, nad_s: 0.0, pod_s: 0.0, strop: self.strop };
+    }
+
     /// Krok: čas od posledného kroku (s) a prenos (Mb/s – väčší z príjmu a odosielania). Vráti novú najvyššiu
     /// rýchlosť, keď sa má ponuka zmeniť.
     pub fn krok(&mut self, dt_s: f64, mbit_s: f64) -> Option<u32> {
@@ -1322,6 +1328,20 @@ mod skusky {
         assert_eq!(s.krok_pri_filme(1.0, 0.0, true), Some(10));
         assert_eq!(s.krok_pri_filme(1.0, 5.0, true), None);
         assert_eq!(s.krok_pri_filme(1.0, 5.0, true), Some(100));
+    }
+
+    /// **H303:** gigabit pre film 4K aj nad stropom H300 (len na čas filmu); strop ostáva pre automat.
+    #[test]
+    fn h303_vynut_gigabit_nad_stropom() {
+        let mut s = SietPodlaPotreby::nova().so_stropom(100);
+        s.vynut(1000);
+        assert_eq!((s.mbs, s.strop()), (1000, 100));
+        s.vynut(100);
+        assert_eq!(s.mbs, 100);
+        // automat ďalej na gigabit nejde
+        for _ in 0..60 {
+            assert_eq!(s.krok_pri_filme(1.0, 94.0, true), None);
+        }
     }
 
     #[test]
