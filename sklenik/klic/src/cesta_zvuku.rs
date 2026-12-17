@@ -443,18 +443,19 @@ pub fn dovod_poistky(cesta: &str, druh: &str, chyba: &str) -> String {
 }
 
 /// **H239:** riadok denníka na konci filmu s priechodom – podtečenia zariadenia a chyby (zaseknutie zariadenia,
-/// zlyhaná pauza): `FILM_ZVUK_PRIECHOD format=eac3 rychlost_hz=192000 podteceni=0 chyb=0 pauz=2 posunov=1`.
+/// zlyhaná pauza): `FILM_ZVUK_PRIECHOD format=eac3 rychlost_hz=192000 podteceni=0 chyb=0 pauz=2 posunov=1
+/// zastaveni=3`. **H310b:** `zastaveni` = koľkokrát sa bežiaci prúd zastavil a znova spustil (pauza, posun, strážca,
+/// poistka, podtečenie) – na Amlogic vtedy stoja takty I2S do vysielača HDMI.
 pub fn riadok_konca(
     kodek: &Kodek,
     rychlost_hz: u32,
     podteceni: u32,
     chyb: u32,
-    pauz: u32,
-    posunov: u32,
+    (pauz, posunov, zastaveni): (u32, u32, u32),
 ) -> String {
     format!(
         "FILM_ZVUK_PRIECHOD format={} rychlost_hz={rychlost_hz} podteceni={podteceni} chyb={chyb} pauz={pauz} \
-         posunov={posunov}",
+         posunov={posunov} zastaveni={zastaveni}",
         kod_formatu(kodek).unwrap_or("-")
     )
 }
@@ -860,8 +861,8 @@ mod skusky {
         let st = Podklad { volba: ZvukVystup::Stereo, ..pod.clone() };
         assert_eq!(dovod(&st, Some(&v), &Kodek::Eac3, 6, "stereo"), "edid:lpcm2+ac3+eac3,volba_stereo");
         assert_eq!(
-            riadok_konca(&Kodek::Eac3, 192_000, 1, 0, 2, 3),
-            "FILM_ZVUK_PRIECHOD format=eac3 rychlost_hz=192000 podteceni=1 chyb=0 pauz=2 posunov=3"
+            riadok_konca(&Kodek::Eac3, 192_000, 1, 0, (2, 3, 4)),
+            "FILM_ZVUK_PRIECHOD format=eac3 rychlost_hz=192000 podteceni=1 chyb=0 pauz=2 posunov=3 zastaveni=4"
         );
     }
 

@@ -723,6 +723,17 @@ pub mod film {
     /// H118: zariadenie, ktoré má čo hrať (aspoň periódu) a mimo pauzy toľko času nezahralo ani rámec, sa vyprázdni
     /// a pripraví znova – zvuk nesmie mlčať až do ďalšej pauzy.
     pub const ZASEKNUTIE_NS: i64 = 2_000_000_000;
+    /// **H310b:** koľko zastavení prúdu počas priechodu ide do denníka jednotlivo (ďalšie len v súčte na konci).
+    const HLASENYCH_ZASTAVENI: u32 = 8;
+    /// **H310b:** po koľkých sekundách zahraného priechodu sa raz zapíšu registre vysielača HDMI.
+    const SNIMOK_PO_S: u64 = 3;
+
+    /// **H310b:** riadok denníka pri zastavení bežiaceho priechodu: `ZVUK_PRIECHOD_ZASTAVENIE n=1 dovod=pauza
+    /// zapisanych=…` – na Amlogic (I2S) vtedy stoja takty do vysielača HDMI; po ďalšom štarte môže televízor mlčať.
+    fn riadok_zastavenia(n: u32, dovod: &str, zapisanych: u64) -> String {
+        format!("ZVUK_PRIECHOD_ZASTAVENIE n={n} dovod={dovod} zapisanych={zapisanych}")
+    }
+
     /// **H239 – poistka b:** koľkokrát poistka priechodu počká (na krabičke 60 ms) – zvukové hodiny sa musia pohnúť
     /// do 1 s od štartu, inak prehrávač prejde na náš dekodér a stereo.
     pub const KROKOV_OVERENIA: u32 = 16;
@@ -916,6 +927,12 @@ pub mod film {
         /// **H274:** variant pokusu priechodu cez I2S – vzorky S32 (slovo IEC 61937 v bitoch 31–16) sa pri zápise
         /// prevedú na tvar variantu (B a bit C podľa poradia rámca v zariadení, ako podrámce IEC 60958)
         pub pokus: Option<crate::pokus_priechodu::Variant>,
+        /// **H310b:** koľkokrát sa počas priechodu zastavil bežiaci prúd (DROP pri pauze, posune, strážcovi, poistke;
+        /// podtečenie) – na Amlogic vtedy stoja takty I2S do vysielača HDMI a jeho FIFO sa pri ďalšom štarte
+        /// nenuluje (`FILM_ZVUK_PRIECHOD zastaveni=`)
+        pub zastaveni: u32,
+        /// H310b: snímok registrov HDMI počas behu priechodu už bol (raz za film – [`PrudZvuku::cas_na_snimok`])
+        snimok: bool,
     }
 
     impl PrudZvuku {
@@ -1035,6 +1052,8 @@ pub mod film {
                 pokusov_hlasitosti: 0,
                 obnov_stav_karty: None,
                 pokus: None,
+                zastaveni: 0,
+                snimok: false,
             }
         }
 
@@ -1139,6 +1158,17 @@ pub mod film {
             }
             // H73: softvérová hlasitosť – vzorky sa zoslabia pred zápisom (0 dB: bez zmeny a bez kópie)
             let zisk = self.zisk_hlasitosti();
+            // H310b: prevod (podrámce IEC 60958, slová B/P/C/U/V, zoslabenie) len pre rámce, ktoré sa do zariadenia
+            // zmestia – slučka obrazu volá zápis pri každom kole a plné zariadenie (EAGAIN) prevod zahodilo
+            let ramcov = if self.prevadza(zisk) {
+                match self.volnych_ramcov() {
+                    Some(0) => return Ok(0),
+                    Some(v) => ramcov.min(v),
+                    None => ramcov,
+                }
+            } else {
+                ramcov
+            };
             // IEC 60958: vzorky (24 bitov hore v 32-bitovom slove) → podrámce so stavom kanála; preambula bloku
             // podľa poradia rámca v zariadení – prevádza sa až pri zápise, od prvého nezapísaného rámca
             let prevod = if self.format == Format::Iec958 {
@@ -1191,6 +1221,45 @@ pub mod film {
             Ok(n)
         }
 
+        /// **H310b:** zápis prevádza vzorky (podrámce IEC 60958, tvar pokusu H274, softvérová hlasitosť `zisk`).
+        fn prevadza(&self, zisk: Option<u32>) -> bool {
+            self.format == Format::Iec958
+                || self.pokus.is_some_and(|v| v.tvar.ma_riadenie() && self.format == Format::S32Le)
+                || zisk.is_some()
+        }
+
+        /// **H310b:** voľné miesto v zariadení (rámce) podľa `SNDRV_PCM_IOCTL_DELAY` – buffer mínus rámce, ktoré
+        /// ešte nezazneli (oneskorenie zahŕňa aj FIFO za bufferom, odhad je teda skôr menší); `None` = zariadenie
+        /// stav nehlási (podtečenie, zastavené) – zápis to zistí sám.
+        fn volnych_ramcov(&self) -> Option<usize> {
+            let d = self.zariadenie.oneskorenie().ok()?;
+            Some((self.buffer as i64 - d.max(0)).max(0) as usize)
+        }
+
+        /// **H310b:** zastaví bežiaci prúd (`SNDRV_PCM_IOCTL_DROP`); pri priechode sa zastavenie započíta a prvých
+        /// [`HLASENYCH_ZASTAVENI`] ide do denníka (`ZVUK_PRIECHOD_ZASTAVENIE n=1 dovod=pauza|posun|strazca|poistka`).
+        fn zastav_prud(&mut self, dovod: &str, bezal: bool) {
+            if self.priechod && bezal {
+                self.zastaveni += 1;
+                if self.zastaveni <= HLASENYCH_ZASTAVENI {
+                    println!("{}", riadok_zastavenia(self.zastaveni, dovod, self.zapisanych));
+                }
+            }
+            self.zariadenie.zastav();
+        }
+
+        /// **H310b:** raz za film počas priechodu, keď zariadenie zahralo aspoň [`SNIMOK_PO_S`] s – volajúci vtedy
+        /// zapíše registre vysielača HDMI (`ZVUK_HDMI_REGISTRE cesta=priechod_beh`: zmerané CTS pri bežiacom I2S).
+        pub fn cas_na_snimok(&mut self) -> bool {
+            if self.snimok || !self.priechod {
+                return false;
+            }
+            let d = self.zariadenie.oneskorenie().unwrap_or(i64::MAX).max(0) as u64;
+            let hrane = self.zapisanych.saturating_sub(d);
+            self.snimok = hrane >= u64::from(self.takt) * SNIMOK_PO_S;
+            self.snimok
+        }
+
         /// Zapíše bajty (celé rámce, už v tvare pre zariadenie); podtečenie sa započíta a zariadenie pripraví.
         fn zapis_zariadeniu(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             let na_ramec = self.bajtov_na_ramec();
@@ -1215,6 +1284,16 @@ pub mod film {
                     Err(e) if je_skus_znova(&e) => return Ok(0),
                     Err(e) if e.raw_os_error() == Some(EPIPE) => {
                         self.podteceni += 1;
+                        // H310b: podtečenie zastavilo bežiaci prúd (jadro – stop_threshold)
+                        if self.priechod {
+                            self.zastaveni += 1;
+                            if self.zastaveni <= HLASENYCH_ZASTAVENI {
+                                println!(
+                                    "{}",
+                                    riadok_zastavenia(self.zastaveni, "podtecenie", self.zapisanych)
+                                );
+                            }
+                        }
                         self.zariadenie.priprav()?;
                     }
                     Err(e) => return Err(e),
@@ -1246,11 +1325,11 @@ pub mod film {
                         Err(e) if e.raw_os_error() == Some(EBADFD) => {}
                         Err(_) => {
                             self.chyb_pauzy += 1;
-                            self.odloz_nezahrate();
+                            self.odloz_nezahrate("pauza");
                         }
                     }
                 } else {
-                    self.odloz_nezahrate();
+                    self.odloz_nezahrate("pauza");
                 }
                 self.pauza = PauzaZvuku::Program;
                 self.pauz_programom += 1;
@@ -1258,7 +1337,7 @@ pub mod film {
                 if self.pauza == PauzaZvuku::Zariadenie && self.zariadenie.pauza(false).is_err() {
                     // zariadenie by ostalo stáť (zvuk by mlčal do ďalšej pauzy) – vyprázdniť a pripraviť znova
                     self.chyb_pauzy += 1;
-                    self.odloz_nezahrate();
+                    self.odloz_nezahrate("pokracovanie");
                 }
                 self.pauza = PauzaZvuku::Nie;
                 // strážca zaseknutia počíta od pokračovania
@@ -1270,8 +1349,10 @@ pub mod film {
         /// H118: nezahraté rámce (posledné zapísané) sa odložia na zápis po pokračovaní, zariadenie sa vyprázdni
         /// a pripraví. Rámce, ktoré história nemá (zariadenie, ktoré pauzu hlási), sa stratia – ostávajú
         /// započítané, hodiny po pokračovaní poskočia o ne (obraz ich dobehne).
-        fn odloz_nezahrate(&mut self) {
+        fn odloz_nezahrate(&mut self, dovod: &str) {
             let na_ramec = self.bajtov_na_ramec();
+            // H310b: DROP nižšie – `zapisanych` sa tu ešte zníži, zastavenie sa počíta, ak niečo hralo
+            let hralo = self.zapisanych > 0;
             let d = self.zariadenie.oneskorenie().unwrap_or(0).clamp(0, self.zapisanych as i64) as usize;
             if let Some(h) = self.historia.as_mut() {
                 let k = (d * na_ramec).min(h.len()) / na_ramec * na_ramec;
@@ -1307,7 +1388,7 @@ pub mod film {
                 self.odlozene_od = 0;
                 self.zapisanych -= (k / na_ramec) as u64;
             }
-            self.zariadenie.zastav();
+            self.zastav_prud(dovod, hralo);
             let _ = self.zariadenie.priprav();
         }
 
@@ -1316,12 +1397,13 @@ pub mod film {
         /// zariadenia a zvuk spred cieľa hral počas pauzy).
         pub fn zahod(&mut self) {
             self.posunov += 1;
-            self.vyprazdni();
+            self.vyprazdni("posun");
         }
 
         /// Zahodí nezahraté rámce (posun, koniec poistky) – bez počítania posunu.
-        fn vyprazdni(&mut self) {
-            self.zariadenie.zastav();
+        fn vyprazdni(&mut self, dovod: &str) {
+            let bezal = self.zapisanych > 0;
+            self.zastav_prud(dovod, bezal);
             let _ = self.zariadenie.priprav();
             self.zapisanych = 0;
             self.odlozene.clear();
@@ -1369,7 +1451,7 @@ pub mod film {
                     break;
                 }
             }
-            self.vyprazdni();
+            self.vyprazdni("poistka");
             match (zapisane, pred, po) {
                 (0, _, _) => Err("zariadenie neprijalo ani rámec".into()),
                 (_, Some(a), Some(b)) if b >= a && a > 0 => {
@@ -1416,7 +1498,7 @@ pub mod film {
                         lehota_zaseknutia(self.zaseknuti_za_sebou) / 1_000_000_000
                     );
                 }
-                self.odloz_nezahrate();
+                self.odloz_nezahrate("strazca");
                 self.hrane = (self.zapisanych, t);
                 return None;
             }
@@ -2088,6 +2170,57 @@ pub mod film {
             let d: Vec<u8> = [0u32, 0, 0xF872, 0x4E1F].iter().flat_map(|&w| (w << 8).to_le_bytes()).collect();
             assert_eq!(zaciatok_davky_tvaru(&d, Format::S32Le, 8, Some(TvarI2s::BpcuvDole)), Some(8));
             assert_eq!(zaciatok_davky_tvaru(&d, Format::S32Le, 8, None), None);
+        }
+
+        /// **H310b:** prevod do tvaru pokusu len pre rámce, ktoré sa zmestia (plné zariadenie = 0 bez prevodu);
+        /// zastavenia bežiaceho priechodu (pauza, posun) sa počítajú, prázdne zariadenie nie; snímok registrov raz
+        /// po 3 s zahraného zvuku.
+        #[test]
+        fn h310b_prevod_do_volneho_miesta_a_zastavenia() {
+            use crate::pokus_priechodu::{TvarI2s, Variant};
+            use orchidea_media::r5::DruhPriechodu;
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: [0; 24],
+                priechod: Some(DruhPriechodu::Ac3),
+            };
+            let f = Falosne::nove(true);
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false });
+            let data = |n: i32| -> Vec<u8> {
+                (0..n).flat_map(|i| [(i << 16).to_le_bytes(), [0; 4]]).flatten().collect()
+            };
+            assert_eq!(z.zapis(&data(40_000)).unwrap(), 40_000);
+            // voľných 8000 rámcov – prevedie sa len toľko (predtým celý zvyšok bloku)
+            assert_eq!(z.zapis(&data(20_000)).unwrap(), 8_000);
+            assert_eq!(z.prevod.len(), 8_000 * 8);
+            // plné zariadenie: 0 a prevod sa nerobí
+            assert_eq!(z.zapis(&data(12_000)).unwrap(), 0);
+            assert_eq!(z.prevod.len(), 8_000 * 8, "plné zariadenie – bez prevodu");
+            assert_eq!(f.0.borrow().fronta.len(), 48_000);
+            assert!(!z.cas_na_snimok(), "ešte nič nezahralo");
+            // 3 s zahrané (dopĺňanie po 1 s) → snímok registrov raz
+            for _ in 0..3 {
+                f.uplynie(1000);
+                z.zapis(&data(48_000)).unwrap();
+            }
+            assert!(z.cas_na_snimok());
+            assert!(!z.cas_na_snimok(), "len raz za film");
+            // pauza a posun bežiaceho priechodu = 2 zastavenia; posun prázdneho zariadenia sa nepočíta
+            f.uplynie(10);
+            z.pauza(true);
+            z.pauza(false);
+            z.zapis(&[]).unwrap();
+            z.zahod();
+            z.zahod();
+            assert_eq!((z.zastaveni, z.posunov), (2, 2));
+            assert_eq!(
+                riadok_zastavenia(1, "pauza", 144_480),
+                "ZVUK_PRIECHOD_ZASTAVENIE n=1 dovod=pauza zapisanych=144480"
+            );
         }
 
         /// **H244 – pauza pri priechode na RPi (podrámce IEC 60958):** úlomok dávky pred prvou celou dávkou je ticho,

@@ -685,9 +685,32 @@ fn otvor_zvuk(
         println!("ZVUK_HDMI_REGISTRE cesta={} {r}", if i2s_priechod { "priechod" } else { "pcm" });
     }
     if crate::cesta_zvuku::s_poistkou(z) {
-        pz.over_pohyb(|| std::thread::sleep(Duration::from_millis(60))).map_err(|e| ("hodiny", e))?;
+        if pz.pokus.is_some_and(|v| v.tvar.ma_riadenie()) {
+            // H310b: priechod cez I2S (Amlogic) bez poistky b – jej START → DROP → START zastaví takty I2S do
+            // vysielača HDMI uprostred rámca a jeho FIFO sa pri druhom štarte nenuluje (len pri hw_params); prvý
+            // START až s dávkami filmu, hneď po vynulovaní FIFO. Zaseknuté zariadenie stráži `PrudZvuku::meranie`.
+            println!("{}", riadok_startu_priechodu());
+        } else {
+            pz.over_pohyb(|| std::thread::sleep(Duration::from_millis(60))).map_err(|e| ("hodiny", e))?;
+        }
     }
     Ok(pz)
+}
+
+/// **H310b:** riadok denníka pri štarte priechodu cez I2S bez poistky b (prvý START až s dávkami filmu).
+fn riadok_startu_priechodu() -> &'static str {
+    "ZVUK_PRIECHOD_START poistka=bez_zastavenia dovod=i2s_fifo_hdmi (H310b)"
+}
+
+/// **H310b:** raz za film počas priechodu (po 3 s zahraného zvuku) registre vysielača HDMI – zmerané CTS pri
+/// bežiacom I2S, InfoFrame a stav kanála (`ZVUK_HDMI_REGISTRE cesta=priechod_beh …`).
+fn snimok_registrov_priechodu(z: &mut PrudZvuku) {
+    if z.cas_na_snimok()
+        && let Some(r) = crate::zvuk_cesta::priecinok_registrov_hdmi(Path::new("/"))
+            .and_then(|d| crate::zvuk_cesta::registre_zvuku_hdmi(&d))
+    {
+        println!("ZVUK_HDMI_REGISTRE cesta=priechod_beh {r}");
+    }
 }
 
 /// **H229:** meno kodeku zvuku ako v profile S3 a ffprobe (`aac`, `ac3`, `eac3`, `mp3` …) – pole `zvuk_kodek=`.
@@ -1816,8 +1839,7 @@ fn riadok_konca_priechodu(p: &Prehravanie, z: &PrudZvuku, hlas: &dyn Fn(&str)) {
             z.takt(),
             z.podteceni,
             z.chyb(),
-            z.pauz_zariadenim + z.pauz_programom,
-            z.posunov,
+            (z.pauz_zariadenim + z.pauz_programom, z.posunov, z.zastaveni),
         ));
     }
 }
@@ -2031,6 +2053,7 @@ fn slucka_zvuku(
             stat.oneskorenie_max = stat.oneskorenie_max.max(m.oneskorenie_ramcov as i64);
             p.meranie_zvuku(m);
             posledne_meranie = Instant::now();
+            snimok_registrov_priechodu(z);
         }
         if cakajuci.is_none() && p.stav(sys::monotonny_ns()).koniec_zvuku {
             let t = Instant::now();
@@ -2771,6 +2794,7 @@ fn slucka(
                 stat.oneskorenie_max = stat.oneskorenie_max.max(m.oneskorenie_ramcov as i64);
                 p.meranie_zvuku(m);
                 posledne_meranie = Instant::now();
+                snimok_registrov_priechodu(z);
             }
             // H111: zvuk hladuje / znova ide – riadok denníka pri prechode (obraz ide ďalej, hodiny v jadre)
             hlas_hladu(p, v);
