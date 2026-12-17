@@ -99,6 +99,42 @@ impl MetadataSei {
         true
     }
 
+    /// Metadáta z konfigurácie kodeku v kontajneri – už pri rozhodovaní o režime, pred prvým paketom:
+    /// - **hvcC** (ISO/IEC 14496-15 §8.3.3.1; Matroska `CodecPrivate`, MP4): 22 B hlavičky, `numOfArrays`, potom
+    ///   pre každé pole bajt s typom NAL, `numNalus` (u16) a jednotky NAL s dĺžkou u16 – programy na remux tam
+    ///   bežne dávajú aj SEI predpony s 137/144;
+    /// - **Annex B** (MPEG-TS, surový tok): jednotky za štartovacími kódmi.
+    ///
+    /// Poškodená konfigurácia = to, čo sa stihlo prečítať, nikdy pád.
+    pub fn z_konfiguracie(konf: &[u8]) -> MetadataSei {
+        let mut m = MetadataSei::default();
+        if konf.starts_with(&[0, 0, 1]) || konf.starts_with(&[0, 0, 0, 1]) {
+            for nal in crate::nal::jednotky_annex_b(konf) {
+                m.pridaj_nal(nal);
+            }
+            return m;
+        }
+        if konf.first() != Some(&1) || konf.len() < 23 {
+            return m;
+        }
+        let mut i = 23;
+        for _ in 0..konf[22] {
+            let Some(&[_, a, b]) = konf.get(i..i + 3).and_then(|x| <&[u8; 3]>::try_from(x).ok()) else {
+                return m;
+            };
+            i += 3;
+            for _ in 0..u16::from_be_bytes([a, b]) {
+                let Some(n) = konf.get(i..i + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize) else {
+                    return m;
+                };
+                let Some(nal) = konf.get(i + 2..i + 2 + n) else { return m };
+                m.pridaj_nal(nal);
+                i += 2 + n;
+            }
+        }
+        m
+    }
+
     /// Má tok aspoň jednu statickú správu (137 alebo 144)?
     pub fn ma_staticke(&self) -> bool {
         self.mastering || self.svetlo
@@ -317,6 +353,32 @@ mod testy {
         assert_eq!(p[3], 0u8.wrapping_sub(0x87 + 0x01 + 0x1A));
         let hlg = MetadataSei::default().deskriptor().infoframe(EOTF_HLG);
         assert_eq!(hlg[4], 3);
+    }
+
+    /// hvcC s poľami VPS (32) a SEI predpony (39) a Annex B – metadáta sa nájdu pred prvým paketom.
+    #[test]
+    fn h309b_sei_z_konfiguracie_kontajnera() {
+        let sei = nal_hdr10();
+        let vps = [0x40u8, 0x01, 0x0C, 0x01];
+        let mut k = vec![1u8];
+        k.extend([0u8; 21]); // zvyšok hlavičky hvcC (profil, úroveň, …) – rozbor ho nepotrebuje
+        k.push(2); // numOfArrays
+        k.extend([0x80 | 32, 0, 1]);
+        k.extend((vps.len() as u16).to_be_bytes());
+        k.extend(vps);
+        k.extend([0x80 | 39, 0, 1]);
+        k.extend((sei.len() as u16).to_be_bytes());
+        k.extend(&sei);
+        let m = MetadataSei::z_konfiguracie(&k);
+        assert!(m.mastering && m.svetlo && m.max_cll == 1000);
+        // useknutá konfigurácia – bez pádu, SEI chýba
+        assert!(!MetadataSei::z_konfiguracie(&k[..k.len() - 5]).ma_staticke());
+        assert!(!MetadataSei::z_konfiguracie(&[1, 2, 3]).ma_staticke());
+        let mut ab = vec![0u8, 0, 0, 1];
+        ab.extend(vps);
+        ab.extend([0, 0, 1]);
+        ab.extend(&sei);
+        assert_eq!(MetadataSei::z_konfiguracie(&ab), m);
     }
 
     #[test]
