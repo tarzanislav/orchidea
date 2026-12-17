@@ -1,7 +1,7 @@
 //! A3: správy o spojení – zberač meraní ohlási krabičku, ktorá sa dlho neozvala, a jej návrat.
 //!
-//! Nečinná krabička sa pýta zberača na novú verziu každých 5 min (R264, `KONTROLA_PONUKY`) a počas merania posiela
-//! záznamy – ticho dlhšie ako [`TICHO`] preto znamená vypnutú krabičku, výpadok siete alebo zamrznutie. Sleduje sa
+//! Nečinná krabička sa pýta zberača na novú verziu raz za 10 min (R264; H302 vývojový režim – `kontrola_ponuky`,
+//! v bežnom režime `aktualizacie=bezne` len raz za 12 h) a počas merania posiela záznamy – ticho dlhšie ako [`TICHO`] preto znamená vypnutú krabičku, výpadok siete alebo zamrznutie. Sleduje sa
 //! len krabička, ktorá sa od štartu zberača aspoň raz ozvala (vypnutá pred štartom nevyvolá poplach). Hlásenie ide
 //! do okna (denníka) a do `_prehlad.txt`, každé raz; návrat sa ohlási tiež raz.
 
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Ticho, po ktorom zberač krabičku ohlási (6 vynechaných otázok na novú verziu).
+/// Ticho, po ktorom zberač krabičku ohlási (3 vynechané otázky na novú verziu vo vývojovom režime, H302).
 pub const TICHO: Duration = Duration::from_secs(30 * 60);
 
 /// Stav spojení pre okno na PC (karta Prehľad, 1. 12. 2026): server pri každej zmene a aspoň každých

@@ -3779,6 +3779,9 @@ pub fn spusti() {
                     crate::aktualizacia::nastav_spustaci(
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
                     );
+                    // H302: režim kontroly novej verzie (vývoj 10 min, bežný pri štarte a raz za 12 h)
+                    crate::aktualizacia::nastav_kontrolu(n.aktualizacie_bezne == Some(true));
+                    hlas(crate::aktualizacia::popis_kontroly());
                     crate::zber::zapni(k, identita_zberaca(&model, n));
                     // H198: dôvod riadeného reštartu z karty zberaču (raz)
                     crate::aktualizacia::dovod_restartu_po_starte();
