@@ -3257,6 +3257,36 @@ fn kod_io(e: &io::Error) -> String {
     e.raw_os_error().map_or_else(|| format!("{:?}", e.kind()), |n| format!("errno {n}"))
 }
 
+/// **H303:** tok filmu (verzia `subor`, inak preferovaná, inak prvá – ako server) a rozhodnutie o gigabite pred
+/// štartom; žiadosť zapíše do [`crate::siet_4k::SUBOR`] (aj „100“ – prepíše žiadosť predošlého filmu). Vráti riadok
+/// `SIET_FILM_4K …` do záznamu.
+fn siet_filmu(
+    detail: Option<&lyra_s3::DetailPolozky>,
+    subor: Option<&str>,
+    dlzka_planu: Option<u64>,
+) -> String {
+    let verzia = detail.and_then(|d| {
+        let id = subor.or(d.preferovana_verzia.as_deref());
+        id.and_then(|id| d.verzie.iter().find(|v| v.id == id)).or_else(|| d.verzie.first())
+    });
+    let tok =
+        verzia.and_then(|v| crate::siet_4k::tok_filmu(v.bitrate, v.velkost, v.dlzka_ms.or(dlzka_planu)));
+    let r = crate::siet_4k::rozhodni(tok.map(|t| t.0));
+    if !cfg!(test) {
+        let film = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        let z = crate::siet_4k::SietFilmu {
+            film,
+            gigabit: r.gigabit,
+            tok_mbs: tok.map(|t| t.0),
+            dopredu_ms: None,
+        };
+        let _ = crate::siet_4k::zapis_v(Path::new(crate::siet_4k::SUBOR), &z);
+    }
+    crate::siet_4k::riadok(tok, r)
+}
+
 pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
     use lyra_s3::Chyba::*;
     match e {
@@ -9383,6 +9413,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     if u.hls { " (HLS)" } else { " (priamo)" },
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
+                // H303: gigabit len keď ho film potrebuje – priemerný tok verzie (server video neprekóduje, tok prúdu
+                // = tok súboru) pred štartom; žiadosť pre KLÍČA v RAM, prehrávač počká na linku pred otvorením prúdu
+                // (riadok rovno do denníka procesu Domova ako `TV …` – poradie správ vlákna sa nemení)
+                let r = siet_filmu(detail.as_ref(), volby.subor.as_deref(), plan.dlzka_ms);
+                if !cfg!(test) {
+                    println!("TV {r}");
+                }
                 self.film = Some(FilmVlakna { polozka, plan, volby, nazov, zvuk_prehravaca, serial });
                 self.meranie_filmu = MeranieFilmu::default();
                 (self.posli)(SpravaS3::Film(u));
@@ -25475,5 +25512,31 @@ mod skusky {
         crate::s3_tematicke::zapis_volby(&d, &v).unwrap();
         assert_eq!(crate::s3_tematicke::citaj_volby(&d).unwrap(), v);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H303:** tok filmu z verzie detailu (zvolená, preferovaná, prvá) a rozhodnutie o gigabite pred štartom.
+    #[test]
+    fn h303_siet_filmu_z_verzie() {
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"f1","kind":"movie","title":"A","preferred_version_id":"v2","versions":[
+                {"id":"v1","label":"1080p","duration_ms":7200000,"size":9000000000},
+                {"id":"v2","label":"4K","duration_ms":7200000,"bitrate":82000000},
+                {"id":"v3","label":"4K remux","duration_ms":7200000,"size":60000000000}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            siet_filmu(Some(&d), Some("v1"), None),
+            "SIET_FILM_4K tok_mbs=10.0 rozhodnutie=100 dovod=tok_do_60 zdroj=velkost_dlzka (H303)"
+        );
+        assert_eq!(
+            siet_filmu(Some(&d), Some("v3"), None),
+            "SIET_FILM_4K tok_mbs=66.7 rozhodnutie=gigabit dovod=tok_nad_60 zdroj=velkost_dlzka (H303)"
+        );
+        let r = siet_filmu(Some(&d), None, None);
+        assert!(r.starts_with("SIET_FILM_4K tok_mbs=82.0 rozhodnutie=gigabit"), "{r}");
+        assert_eq!(
+            siet_filmu(None, None, Some(1)),
+            "SIET_FILM_4K tok_mbs=- rozhodnutie=100 dovod=tok_neznamy zdroj=- (H303)"
+        );
     }
 }

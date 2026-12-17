@@ -2718,6 +2718,10 @@ pub fn spusti() {
     let mut iny_vstup = cec::InyVstup::default();
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
     let mut alr_prepnuti = 0u32;
+    // H303: poistka siete počas filmu (zásobník sa vyprázdňuje pri strope 100 Mb/s) a či gigabit zapol film
+    let mut poistka_4k = crate::siet_4k::Poistka::default();
+    let mut gigabit_filmu = false;
+    let mut chyba_4k_ohlasena = false;
     // R170: čip siete bez kábla spí (podľa mena rozhrania)
     let mut kable: std::collections::HashMap<String, chlad::Kabel> = std::collections::HashMap::new();
     let mut kabel_hladani = 0u32;
@@ -3212,9 +3216,84 @@ pub fn spusti() {
                             // H285: zhluky prenosu počas filmu (aktívne sekundy, najvyššia rýchlosť)
                             siet_teplo.prenos(dt, mbit);
                             // H281: počas filmu gigabit len pri trvalej potrebe (nie pri plnení zásobníka)
-                            let film_siet =
-                                novinka(&nastavenie, "siet_film") && (tv_domov.prehrava() || film.bezi());
-                            if let Some(g) = alr.krok_pri_filme(dt, mbit, film_siet) {
+                            let film_bezi = tv_domov.prehrava() || film.bezi();
+                            let film_siet = novinka(&nastavenie, "siet_film") && film_bezi;
+                            // H303: gigabit len keď ho film potrebuje – žiadosť Domova pred štartom (tok nad 60 Mb/s)
+                            // alebo poistka (zásobník sa vyprázdňuje pri strope 100 Mb/s); aj nad stropom H300, len
+                            // na čas filmu, po filme hneď späť na 100 Mb/s. Prepínač `siet_4k=nie`.
+                            let siet_4k = novinka(&nastavenie, "siet_4k");
+                            let ziadost = if siet_4k {
+                                crate::siet_4k::citaj_v(Path::new(crate::siet_4k::SUBOR))
+                            } else {
+                                None
+                            };
+                            if !film_bezi {
+                                poistka_4k.zrus();
+                            } else if siet_4k {
+                                let prijem = rx.saturating_sub(*rx0) as f64 * 8.0 / dt / 1e6;
+                                let dopredu = ziadost
+                                    .as_ref()
+                                    .filter(|(_, vek)| *vek < crate::siet_4k::STAV_PLATI)
+                                    .and_then(|(z, _)| z.dopredu_ms);
+                                if let Some(riadok) = poistka_4k.krok(dt, prijem, alr.mbs, dopredu) {
+                                    hlas_aj_zberacu(&riadok);
+                                }
+                            }
+                            let gigabit_4k = crate::siet_4k::gigabit_pre_film(
+                                ziadost.as_ref(),
+                                film_bezi,
+                                poistka_4k.drzi,
+                            );
+                            if let Some(dovod) = gigabit_4k {
+                                if alr.mbs < 1000 {
+                                    match sys::ethernet_rychlost(&r.meno, 1000) {
+                                        Ok(_) => {
+                                            alr.vynut(1000);
+                                            gigabit_filmu = true;
+                                            alr_prepnuti += 1;
+                                            zmena_siete = Some(Instant::now());
+                                            hlas_aj_zberacu(&format!(
+                                                "SIET_FILM_4K tok_mbs={} rozhodnutie=gigabit dovod={dovod} \
+                                                 udalost=linka_1000 rozhranie={} (H303)",
+                                                ziadost
+                                                    .as_ref()
+                                                    .and_then(|(z, _)| z.tok_mbs)
+                                                    .map_or("-".to_string(), |t| format!("{t:.1}")),
+                                                r.meno
+                                            ));
+                                        }
+                                        Err(e) if !chyba_4k_ohlasena => {
+                                            chyba_4k_ohlasena = true;
+                                            hlas(&format!(
+                                                "SIET_FILM_4K rozhodnutie=gigabit dovod={dovod} udalost=chyba \
+                                                 rozhranie={}: {e} (H303)",
+                                                r.meno
+                                            ))
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                            } else if gigabit_filmu {
+                                // film skončil (alebo žiadosť zmizla) – hneď späť na 100 Mb/s
+                                gigabit_filmu = false;
+                                match sys::ethernet_rychlost(&r.meno, 100) {
+                                    Ok(_) => {
+                                        alr.vynut(100);
+                                        alr_prepnuti += 1;
+                                        zmena_siete = Some(Instant::now());
+                                        hlas_aj_zberacu(&format!(
+                                            "SIET_FILM_4K tok_mbs=- rozhodnutie=100 dovod={} udalost=linka_100 \
+                                             rozhranie={} (H303)",
+                                            if film_bezi { "bez_ziadosti" } else { "koniec_filmu" },
+                                            r.meno
+                                        ));
+                                    }
+                                    Err(e) => hlas(&format!(
+                                        "SIET_FILM_4K rozhodnutie=100 udalost=chyba rozhranie={}: {e} (H303)",
+                                        r.meno
+                                    )),
+                                }
+                            } else if let Some(g) = alr.krok_pri_filme(dt, mbit, film_siet) {
                                 match sys::ethernet_rychlost(&r.meno, g) {
                                     Ok(_) => {
                                         alr_prepnuti += 1;

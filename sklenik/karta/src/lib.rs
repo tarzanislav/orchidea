@@ -779,7 +779,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 9] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 10] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
@@ -812,6 +812,11 @@ pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 9] = [
     (
         "osd_pas",
         "film: rovina OSD a titulkov len ako pás okolo viditeľného obsahu, ak ho ovládač obrazu prijme (H300)",
+    ),
+    (
+        "siet_4k",
+        "sieť: gigabit len na čas filmu s tokom nad 60 Mb/s (4K remux) a poistka pri vyprázdňovaní zásobníka, aj nad \
+         stropom H300; po filme hneď 100 Mb/s – riadky SIET_FILM_4K a SIET_POISTKA (H303)",
     ),
 ];
 
