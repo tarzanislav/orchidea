@@ -448,6 +448,7 @@ pub fn hevc(nal: &[u8]) -> Option<ParametreVidea> {
     let (sirka, vyska) = rozmery(sirka - sw * (vl + vp), vyska - sh * (vh + vd))?;
     let bitov = 8 + r.ue()?.min(8);
     let mut v = ParametreVidea { sirka, vyska, bitov: Some(bitov as u8), ..ParametreVidea::default() };
+    let mut farba = None;
     let vui = (|| -> Option<Vui> {
         r.ue()?; // bit_depth_chroma_minus8
         let log2_poc = r.ue()? + 4;
@@ -497,11 +498,18 @@ pub fn hevc(nal: &[u8]) -> Option<ParametreVidea> {
         if r.bit()? {
             r.bit()?;
         }
+        // **H309:** video_signal_type – rozsah a farby (E.2.1): prenos 16 = PQ (HDR10), 18 = HLG, základné farby
+        // 9 = BT.2020 – prehrávač podľa nich rozhodne o HDR na výstupe
         if r.bit()? {
-            r.preskoc(4)?;
+            r.preskoc(3)?; // video_format
+            let plny = r.bit()?;
+            let mut f = crate::stopa::FarbaVidea { plny_rozsah: Some(plny), ..Default::default() };
             if r.bit()? {
-                r.preskoc(24)?;
+                f.zakladne = r.u(8)? as u8;
+                f.prenos = r.u(8)? as u8;
+                f.matica = r.u(8)? as u8;
             }
+            farba = Some(f);
         }
         if r.bit()? {
             r.ue()?;
@@ -523,6 +531,9 @@ pub fn hevc(nal: &[u8]) -> Option<ParametreVidea> {
     if let Some((pomer, f)) = vui {
         zobrazena(&mut v, pomer);
         v.snimkova_frekvencia = f;
+    }
+    if let Some(f) = farba {
+        v.farba = f;
     }
     Some(v)
 }
@@ -673,6 +684,31 @@ mod skusky {
         let v = hevc(&sps).unwrap();
         assert_eq!((v.sirka, v.vyska, v.bitov), (3840, 2160, Some(10)));
         assert_eq!(v.snimkova_frekvencia, Zlomok::novy(60000, 1001).ok());
+        assert_eq!(v.farba, crate::stopa::FarbaVidea::default(), "bez video_signal_type – nevedno");
+        // H309: to isté s video_signal_type – BT.2020, PQ (HDR10), obmedzený rozsah
+        let mut z = Zapis::default();
+        z.u(0, 4)
+            .u(0, 3)
+            .u(1, 1)
+            .u(0, 48)
+            .u(0, 48)
+            .ue(0)
+            .ue(1)
+            .ue(3840)
+            .ue(2160)
+            .u(0, 1)
+            .ue(2)
+            .ue(2)
+            .ue(4)
+            .u(1, 1);
+        z.ue(4).ue(0).ue(0).ue(0).ue(3).ue(0).ue(0).ue(0).ue(0).u(0, 1).u(0, 2).u(0, 1);
+        z.ue(1).ue(1).ue(0).ue(0).u(1, 1).u(0, 1).u(0, 2);
+        z.u(1, 1).u(0, 1).u(0, 1).u(1, 1).u(5, 3).u(0, 1).u(1, 1).u(9, 8).u(16, 8).u(9, 8);
+        z.u(0, 1).u(0, 3).u(0, 1).u(1, 1).u(1001, 32).u(24000, 32);
+        let hdr = hevc(&z.bajty(&[0x42, 0x01])).unwrap();
+        assert_eq!((hdr.farba.zakladne, hdr.farba.prenos, hdr.farba.matica), (9, 16, 9));
+        assert_eq!(hdr.farba.plny_rozsah, Some(false));
+        assert_eq!(hdr.snimkova_frekvencia, Zlomok::novy(24000, 1001).ok(), "časovanie za farbami ostáva");
         let mut au = vec![0, 0, 0, 1, 0x40, 0x01, 0x0C, 0, 0, 1];
         au.extend(&sps);
         au.extend([0, 0, 0, 1, 0x26, 0x01, 0xAF]);

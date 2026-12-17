@@ -652,6 +652,82 @@ fn h168_poradie_verzii_podla_schopnosti() {
     assert!(!orchidea_tv::s3::verzia_hratelna(&d.verzie[1], &hevc8));
 }
 
+/// **H309 (vlastník 17. 12.: 4K HDR10, 4K Dolby Vision – tlačidlo „nerobí nič“):** hrateľnosť 4K HDR podľa
+/// profilu – HDR10, HDR10+, HLG a Dolby Vision 7/8 (základná vrstva) áno, keď krabička hlási HDR; DV profil 5 nikdy
+/// (bez základnej vrstvy); dôvod je kľúč textu okna. Okno detailu: Prehrať 4K → hostiteľ pošle `Nehratelne` →
+/// okno s dôvodom a „Pustiť verziu FHD“ → OK prehrá FHD; Späť okno zavrie.
+#[test]
+fn h309_4k_hdr_dv_a_okno_nehratelne() {
+    let d = lyra_s3::typy::rozober_detail(
+        br#"{"id":"uhd1","kind":"movie","title":"4K","versions":[
+          {"id":"vhdr10","resolution_class":"4k","hdr_formats":["hdr10"],"streams":[{"index":0,"kind":"video",
+            "codec":"hevc","width":3840,"height":1600,"bit_depth":10,"hdr_formats":["hdr10"]}]},
+          {"id":"vdv8","resolution_class":"4k","hdr_formats":["dv","hdr10"],"streams":[{"index":0,"kind":"video",
+            "codec":"hevc","width":3840,"height":2160,"bit_depth":10,"hdr_formats":["dv","hdr10"],"dv_profile":8}]},
+          {"id":"vdv5","resolution_class":"4k","hdr_formats":["dv"],"streams":[{"index":0,"kind":"video",
+            "codec":"hevc","width":3840,"height":2160,"bit_depth":10,"hdr_formats":["dv"],"dv_profile":5}]},
+          {"id":"vhdr8","resolution_class":"4k","hdr_formats":["hdr10plus"],"streams":[{"index":0,"kind":"video",
+            "codec":"hevc","width":3840,"height":1444,"bit_depth":8,"hdr_formats":["hdr10plus"]}]},
+          {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+            "width":1920,"height":1080,"bit_depth":8}]}]}"#,
+    )
+    .unwrap();
+    use orchidea_tv::s3::dovod_nehratelnej as dovod;
+    let bez_hdr = lyra_s3::Schopnosti::nove().video("hevc", 3840, 2160, 10);
+    let s_hdr =
+        lyra_s3::Schopnosti::nove().video("hevc", 3840, 2160, 10).hdr("hevc", &["hdr10", "hdr10plus", "hlg"]);
+    let v = &d.verzie;
+    // 17. 12. večer (profil bez HDR): všetky tri 4K filmy neprehrateľné – dôvod HDR / DV
+    assert_eq!(dovod(&v[0], &bez_hdr), Some("s3.nehratelne.hdr"));
+    assert_eq!(dovod(&v[1], &bez_hdr), Some("s3.nehratelne.dv"));
+    assert_eq!(dovod(&v[3], &bez_hdr), Some("s3.nehratelne.hdr"), "8 b HDR10+ tiež");
+    assert_eq!(dovod(&v[4], &bez_hdr), None, "FHD SDR áno");
+    // H309: profil s HDR – HDR10, HDR10+ (8 b), DV 8 áno; DV 5 nie
+    assert_eq!(dovod(&v[0], &s_hdr), None);
+    assert_eq!(dovod(&v[1], &s_hdr), None, "DV 8 = základná vrstva HDR10");
+    assert_eq!(dovod(&v[2], &s_hdr), Some("s3.nehratelne.dv5"));
+    assert_eq!(dovod(&v[3], &s_hdr), None);
+    let mut dv5 = lyra_s3::Schopnosti::nove().video("hevc", 3840, 2160, 10);
+    dv5.video[0].dv_profily = vec![5];
+    assert_eq!(dovod(&v[2], &dv5), None, "natívny DV 5 (iná krabička) áno");
+    let hd = lyra_s3::Schopnosti::nove().video("hevc", 1920, 1080, 10).hdr("hevc", &["hdr10"]);
+    assert_eq!(dovod(&v[0], &hd), Some("s3.nehratelne.rozlisenie"));
+    assert_eq!(
+        dovod(&v[0], &lyra_s3::Schopnosti::nove().video("h264", 3840, 2160, 10)),
+        Some("s3.nehratelne.kodek")
+    );
+    // okno detailu
+    let mut o = DetailS3::novy(d.clone(), StupnicaTv::REFERENCNA);
+    let a = o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "iny".into(),
+        dovod: "s3.nehratelne.dv5",
+        nahrada: Some("vfhd".into()),
+    });
+    assert!(matches!(a, AkciaS3::Nic) && o.okno() == OknoDetailu::Ziadne, "iný titul – nič");
+    o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "uhd1".into(),
+        dovod: "s3.nehratelne.dv5",
+        nahrada: Some("vfhd".into()),
+    });
+    assert_eq!(o.okno(), OknoDetailu::Nehratelne(0));
+    assert_eq!(o.nehratelne(), Some("s3.nehratelne.dv5"));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let _ = o.kresli(&v, 1.0);
+    assert!(matches!(kluc(&mut o, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(x), .. } if x == "vfhd"));
+    assert_eq!(o.okno(), OknoDetailu::Ziadne);
+    // bez náhrady len Zavrieť; Späť zavrie
+    o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "uhd1".into(),
+        dovod: "s3.nehratelne.siet",
+        nahrada: None,
+    });
+    assert_eq!(o.nehratelne(), Some("s3.nehratelne.siet"));
+    let _ = o.kresli(&v, 1.0);
+    assert!(matches!(kluc(&mut o, Kluc::Dole), AkciaS3::Nic), "jediná voľba");
+    kluc(&mut o, Kluc::Spat);
+    assert_eq!((o.okno(), o.nehratelne()), (OknoDetailu::Ziadne, None));
+}
+
 /// **H194 (rozhodnutie vlastníka 10. 12. 17:35 na 02):** „Verzia: automaticky“ najprv hľadá dabing **CZ, potom
 /// SK** (poradie jazykov zvuku), až medzi nimi FHD → HD → nižšia → 4K; hrateľnosť na krabičke rozhoduje pred
 /// jazykom (nehrateľná CZ verzia až za hrateľnými); komentár nie je dabing; jazyk aj z mena stopy; poradie jazykov

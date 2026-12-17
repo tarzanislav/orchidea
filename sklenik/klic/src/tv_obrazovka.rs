@@ -2975,6 +2975,8 @@ fn vlakno_s3_na(
                 n.novinka("hevc_10bit"),
                 n.novinka("hevc_4k"),
                 n.novinka("siet_4k"),
+                // H309: prepínač `hdr=nie` vráti profil bez HDR (filmy HDR potom server odmietne ako doteraz)
+                n.novinka("hdr"),
             );
             println!("TV {suhrn}");
             println!("TV {strop}");

@@ -176,8 +176,68 @@ pub fn annex_b_z_dlzok(data: &[u8], dlzka_pola: u8, ciel: &mut Vec<u8>) -> Vysle
     })
 }
 
+/// **H309 – Dolby Vision 7 a 8 ako HDR10:** jednotka NAL HEVC, ktorú hardvérový dekodér nedostane – RPU Dolby
+/// Vision (`UNSPEC62`), rozširujúca vrstva profilu 7 v jednej stope (`UNSPEC63`) a každá jednotka
+/// s `nuh_layer_id` nad 0 (ITU-T H.265 §7.3.1.2: dekodér profilu Main/Main 10 ich má aj tak zahodiť – F.7.4.2.2; vlastný kodek v jadre
+/// ich nemusí poznať). Základná vrstva (HDR10) ostáva celá.
+pub fn hevc_nal_navyse(nal: &[u8]) -> bool {
+    let [a, b, ..] = nal else { return false };
+    let typ = (a >> 1) & 0x3F;
+    let vrstva = ((a & 1) << 5) | (b >> 3);
+    typ == 62 || typ == 63 || vrstva > 0
+}
+
+/// H309: tok Annex B (štartovacie kódy) bez jednotiek NAL [`hevc_nal_navyse`] do `von`; keď v ňom žiadna nie je,
+/// ide celý bez zmeny (bez kopírovania po jednotkách).
+fn annex_b_hevc_do(data: &[u8], von: &mut dyn FnMut(&[u8]) -> Vysledok<()>) -> Vysledok<()> {
+    // začiatky jednotiek (za 00 00 01) a začiatok štartovacieho kódu
+    let mut jednotky: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            let kod = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
+            jednotky.push((kod, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let rozsah = |j: usize| {
+        let (_, od) = jednotky[j];
+        let po = jednotky.get(j + 1).map_or(data.len(), |x| x.0);
+        od..po.max(od)
+    };
+    if !(0..jednotky.len()).any(|j| hevc_nal_navyse(&data[rozsah(j)])) {
+        return von(data);
+    }
+    // bajty pred prvým štartovacím kódom (nemali by byť) ostávajú
+    if let Some(&(kod, _)) = jednotky.first()
+        && kod > 0
+    {
+        von(&data[..kod])?;
+    }
+    for j in 0..jednotky.len() {
+        let nal = &data[rozsah(j)];
+        if !nal.is_empty() && !hevc_nal_navyse(nal) {
+            von(&STARTOVACI_KOD)?;
+            von(nal)?;
+        }
+    }
+    Ok(())
+}
+
 /// Ako [`annex_b_z_dlzok`], ale bajty odovzdá funkcii `von` (vektor, počítadlo alebo buffer V4L2).
 fn annex_b_do(data: &[u8], dlzka_pola: u8, von: &mut dyn FnMut(&[u8]) -> Vysledok<()>) -> Vysledok<usize> {
+    annex_b_vyber_do(data, dlzka_pola, false, von)
+}
+
+/// Ako [`annex_b_do`]; `hevc` = jednotky [`hevc_nal_navyse`] sa vynechajú (H309).
+fn annex_b_vyber_do(
+    data: &[u8],
+    dlzka_pola: u8,
+    hevc: bool,
+    von: &mut dyn FnMut(&[u8]) -> Vysledok<()>,
+) -> Vysledok<usize> {
     let k = dlzka_pola as usize;
     if !(1..=4).contains(&k) {
         return Err(Chyba::MimoRozsahu(format!("dĺžka poľa NAL {k} B")));
@@ -192,7 +252,7 @@ fn annex_b_do(data: &[u8], dlzka_pola: u8, von: &mut dyn FnMut(&[u8]) -> Vysledo
         let nal = data
             .get(p..p.saturating_add(n))
             .ok_or_else(|| Chyba::PoskodeneData(format!("jednotka NAL dĺžky {n} B presahuje paket")))?;
-        if !nal.is_empty() {
+        if !nal.is_empty() && !(hevc && hevc_nal_navyse(nal)) {
             von(&STARTOVACI_KOD)?;
             von(nal)?;
             pocet += 1;
@@ -265,8 +325,11 @@ impl PrevodnikVidea {
         if vloz {
             von(&self.hlavicka)?;
         }
+        let hevc = self.tok == TokVidea::Hevc;
         match &self.nal {
-            Some(n) if n.dlzka_pola > 0 => annex_b_do(&paket.data, n.dlzka_pola, von).map(|_| ()),
+            // H309: Dolby Vision 7/8 – RPU a rozširujúca vrstva preč, dekodér dostane základnú vrstvu HDR10
+            Some(n) if n.dlzka_pola > 0 => annex_b_vyber_do(&paket.data, n.dlzka_pola, hevc, von).map(|_| ()),
+            _ if hevc => annex_b_hevc_do(&paket.data, von),
             _ if self.tok == TokVidea::Av1 && paket.data.starts_with(&AV1_ODDELOVAC) => {
                 von(&paket.data[AV1_ODDELOVAC.len()..])
             }
@@ -615,6 +678,47 @@ mod skusky {
         // poškodený paket je chyba, nie pád
         paket.data = vec![0, 0, 1, 0];
         assert!(pv.prevod(&paket).is_err());
+    }
+
+    /// **H309:** Dolby Vision 8.1 a 7 (jedna stopa) – RPU (typ 62), rozširujúca vrstva (typ 63) a jednotky
+    /// s `nuh_layer_id` > 0 dekodér nedostane; základná vrstva HDR10 ostáva. Aj tok Annex B (MPEG-TS).
+    #[test]
+    fn h309_hevc_bez_rpu_a_rozsirujucej_vrstvy() {
+        let rez = [0x26u8, 0x01, 0xAF, 0x09];
+        let rpu = [0x7Cu8, 0x01, 0x19, 0x08];
+        let el = [0x7Eu8, 0x01, 0x50, 0x01];
+        let vrstva1 = [0x26u8, 0x09, 0xAF];
+        assert!(!hevc_nal_navyse(&rez) && hevc_nal_navyse(&rpu) && hevc_nal_navyse(&el));
+        assert!(hevc_nal_navyse(&vrstva1), "nuh_layer_id = 1");
+        assert!(!hevc_nal_navyse(&[0x26]), "skrátená jednotka – nechať dekodéru");
+        let mut hvcc = vec![1u8];
+        hvcc.extend([0u8; 21]);
+        hvcc.push(0);
+        let mut s = Stopa::nova(1, Kodek::Hevc, zakladna_z_ns(1_000_000).unwrap());
+        s.konfiguracia = hvcc;
+        let mut pv = PrevodnikVidea::novy(&s).unwrap();
+        let s_dlzkou = |n: &[u8]| [(n.len() as u32).to_be_bytes().to_vec(), n.to_vec()].concat();
+        let data = [s_dlzkou(&rez), s_dlzkou(&rpu), s_dlzkou(&el), s_dlzkou(&vrstva1)].concat();
+        let paket = Paket { data, klucovy: false, ..Paket::default() };
+        assert_eq!(pv.velkost(&paket).unwrap(), 8);
+        assert_eq!(pv.prevod(&paket).unwrap().data, s_kodom(&rez));
+        // Annex B (bez hvcC): bez DV ide paket celý, s DV len základná vrstva
+        let mut s = Stopa::nova(1, Kodek::Hevc, zakladna_z_ns(1_000_000).unwrap());
+        s.konfiguracia = Vec::new();
+        let mut pv = PrevodnikVidea::novy(&s).unwrap();
+        let cisty = [s_kodom(&rez), vec![0, 0, 1], rez.to_vec()].concat();
+        let p = Paket { data: cisty.clone(), ..Paket::default() };
+        assert_eq!(pv.prevod(&p).unwrap().data, cisty);
+        let s_dv = [s_kodom(&rez), vec![0, 0, 1], rpu.to_vec(), s_kodom(&el)].concat();
+        let p = Paket { data: s_dv, ..Paket::default() };
+        assert_eq!(pv.velkost(&p).unwrap(), 8);
+        assert_eq!(pv.prevod(&p).unwrap().data, s_kodom(&rez));
+        // H.264 sa nefiltruje (typ 62 tam neexistuje – iná hlavička)
+        let mut s = Stopa::nova(1, Kodek::H264, zakladna_z_ns(1_000_000).unwrap());
+        s.konfiguracia = avcc_zaznam(4);
+        let mut pv = PrevodnikVidea::novy(&s).unwrap();
+        let p = Paket { data: s_dlzkou(&[0x7C, 0x01]), ..Paket::default() };
+        assert!(pv.prevod(&p).unwrap().data.ends_with(&s_kodom(&[0x7C, 0x01])));
     }
 
     #[test]
