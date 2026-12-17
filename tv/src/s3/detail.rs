@@ -721,6 +721,13 @@ fn hdr(v: &Verzia) -> Vec<String> {
             out.push(h);
         }
     }
+    // H309 (rozhodnutie vlastníka 17. 12. 21:57 – cesta bez rizika): Dolby Vision krabička nehrá ani nehlási; zo
+    // zdroja DV hrá základnú vrstvu ako HDR10 (profil 7, 8.1) – neutrálne „HDR10 (DV)“, profil 5 len „DV 5“
+    if let Some(i) = out.iter().position(|h| h == "DV") {
+        let p5 = v.prudy.iter().any(|p| p.druh == DruhPrudu::Video && p.dv_profil == Some(5));
+        out[i] = if p5 { "DV 5".into() } else { "HDR10 (DV)".into() };
+        out.retain(|h| h != "HDR10");
+    }
     out
 }
 

@@ -3489,6 +3489,11 @@ fn chyba_planu(z: &str) -> &'static str {
     if z.contains("bit_depth") { "10-bitový obraz – krabička ho zatiaľ neprehrá" } else { "plán" }
 }
 
+/// **H309:** teplota čipu pred filmom 4K (`nastavenia_tv::teplota`); v skúškach nič.
+fn teplota_pre_4k() -> Option<f32> {
+    if cfg!(test) { None } else { crate::nastavenia_tv::teplota(Path::new("/")) }
+}
+
 /// **H309:** riadok `S3_ZVUK_PLAN zdroj=truehd ciel=eac3 kanaly=6 rezim=transcode metoda=audio_transcode (H309)`
 /// – keď zvuk nejde bez zmeny (prekódovaný alebo vygenerovaný serverom); `None` = zvuk sa kopíruje.
 fn riadok_zvuku_planu(plan: &lyra_s3::Plan) -> Option<String> {
@@ -3507,6 +3512,10 @@ fn riadok_zvuku_planu(plan: &lyra_s3::Plan) -> Option<String> {
         plan.metoda.text()
     ))
 }
+
+/// **H309:** najdlhšie čakanie na plán, počas ktorého sa ďalšie Prehrať ignoruje (server 17. 12. odpovedal až po 31 s;
+/// potom by vlastník nemohol skúsiť znova, keby odpoveď vlákna nikdy neprišla).
+const PLAN_CAKA: Duration = Duration::from_secs(45);
 
 /// **H309:** detail, ktorý zlyhal na chybe siete, sa vypýta ešte raz po tomto čase (prepnutie rýchlosti linky trvá
 /// 2–3 s – `siet_4k::VYPADOK_LINKY_MS`).
@@ -8721,10 +8730,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         }
                         (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))))
                     }
-                    // H309 (17. 12. 19:45 na 02: prvé otvorenie detailu 4K filmu ostalo len so súhrnom): chyba siete –
-                    // [H] linka práve mení rýchlosť (sieť podľa potreby 10 → 100 Mb/s pri prvom prenose po tichu,
-                    // dohodnutie 2–3 s); po [`OPAKOVANIE_DETAILU`] ešte raz
-                    Err(lyra_s3::Chyba::Siet { .. }) if !cfg!(test) => {
+                    // H309: chyba spojenia (napr. linka práve mení rýchlosť – dohodnutie 2–3 s) – po
+                    // [`OPAKOVANIE_DETAILU`] ešte raz; vypršaný čas nie (denník 02 17. 12.: detail čakal 31 s na
+                    // server zaťažený opakovanými plánmi – druhá žiadosť by ho len zaťažila)
+                    Err(e @ lyra_s3::Chyba::Siet { .. })
+                        if !cfg!(test) && !druh_chyby(&e).starts_with("čas vypršal") =>
+                    {
                         (self.posli)(SpravaS3::Zaznam(format!(
                             "S3: detail – chyba siete, znova o {} s (H309)",
                             OPAKOVANIE_DETAILU.as_secs()
@@ -9479,6 +9490,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }));
             volby.subor = Some(d.verzie[i].id.clone());
             dalsie_verzie = zvysok.iter().copied().take(NAJVIAC_DALSICH_VERZII).collect();
+        }
+        // H309 (vlastník 17. 12. 21:57: „krabička sa neprehrieva – 4K len s tepelnou rezervou, inak FHD s hlásením“):
+        // verzia 4K pri teplote nad prahom H305 (68 °C) – okno s dôvodom a ponukou FHD, 4K sa nespustí
+        if let Some(d) = &detail
+            && let Some(id) = volby.subor.as_deref()
+            && let Some(ver) = d.verzie.iter().find(|v| v.id == id)
+            && ver
+                .prudy
+                .iter()
+                .any(|p| p.druh == lyra_s3::DruhPrudu::Video && p.sirka.is_some_and(|w| w >= 3000))
+            && let Some(t) = teplota_pre_4k().filter(|t| *t >= crate::prehravac::PRAH_4K_C)
+        {
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3_4K_TEPLO teplota={t:.1} prah={:.0} rozhodnutie=nie_4k (H309)",
+                crate::prehravac::PRAH_4K_C
+            )));
+            let zla = volby.subor.clone();
+            return self.nehratelne(&polozka, d, &schopnosti, &dabing, ("s3.nehratelne.teplo", "teplo"), zla);
         }
         // H309: ručne zvolená verzia Dolby Vision profil 5 (bez základnej vrstvy) – server ju odmietne vždy; hneď
         // okno s dôvodom a ponukou FHD (bez žiadosti o plán)
@@ -10429,6 +10458,8 @@ pub struct RelaciaS3 {
     spat: Vec<ObrazovkaS3>,
     /// R437: položka, ktorej plán sa čaká alebo ktorá hrá (po filme sa jej detail obnoví)
     film: Option<String>,
+    /// **H309:** kedy odišla žiadosť o plán, na ktorú sa ešte čaká (opakované Prehrať sa ignoruje – [`PLAN_CAKA`])
+    plan_od: Option<Instant>,
     /// R440: otvoriť nový detail (Otvor), nie obnoviť zobrazený (po filme)
     novy_detail: bool,
     /// Filmy: žánre knižnice zo servera (raz za reláciu) – pre panel filtrov C
@@ -10627,6 +10658,7 @@ impl RelaciaS3 {
         orchidea_tv::s3::nastav_volbu_verzie(volby_s3.verzia());
         (
             RelaciaS3 {
+                plan_od: None,
                 obrazovka: ObrazovkaS3::Ziadna,
                 spat: Vec::new(),
                 film: None,
@@ -11521,6 +11553,16 @@ impl RelaciaS3 {
             // posielalo id seriálu (bez `next_item_id` v detaile) → plán servera zlyhal; diel teraz vyberie vlákno
             // (rozpozeraný, inak prvý nepozretý, inak prvý). **H175 D2:** keď detail `next_item_id` má, tlačidlo pošle
             // ten diel (jeho text „Pokračovať S · D“ = čo sa prehrá) – ide ako doteraz `Plan`; diel z radu dielov tiež.
+            // H309 (denník 02 17. 12. 19:44:23–19:44:38: 7× „žiadam plán“ za 15 s, server odpovedal až po 31 s
+            // a detail čakal): kým beží žiadosť o plán, ďalšie Prehrať sa ignoruje (len riadok)
+            A::Prehraj { .. } | A::PrehrajVolbu { .. }
+                if self.plan_od.is_some_and(|t| t.elapsed() < PLAN_CAKA) =>
+            {
+                v.zaznam.push(format!(
+                    "S3: prehrať – plán sa ešte pripravuje ({} s), stlačenie ignorované (H309)",
+                    self.plan_od.map_or(0, |t| t.elapsed().as_secs())
+                ));
+            }
             A::Prehraj { id, .. }
                 if matches!(&self.obrazovka, ObrazovkaS3::Detail(d) if d.je_serial() && d.id() == id
                     && matches!(d.zameranie(), Some((orchidea_tv::s3::ZonaDetailu::Tlacidla, _)))) =>
@@ -11528,6 +11570,7 @@ impl RelaciaS3 {
                 v.zaznam.push("S3: prehrať seriál – vyberám diel".into());
                 // po filme sa obnoví detail seriálu (tlačidlo „Pokračovať S · D“)
                 self.film = Some(id.clone());
+                self.plan_od = Some(Instant::now());
                 v.prikazy.push(PrikazS3::PlanSerialu { serial: id });
             }
             A::Prehraj { id, od_zaciatku } => {
@@ -11536,6 +11579,7 @@ impl RelaciaS3 {
                     if od_zaciatku { " od začiatku" } else { "" }
                 ));
                 self.film = Some(id.clone());
+                self.plan_od = Some(Instant::now());
                 v.prikazy.push(PrikazS3::Plan { polozka: id, od_zaciatku });
             }
             // R436: adresa ide len vláknu – do záznamu nikdy
@@ -11585,6 +11629,7 @@ impl RelaciaS3 {
                     }
                 ));
                 self.film = Some(id.clone());
+                self.plan_od = Some(Instant::now());
                 v.prikazy.push(PrikazS3::PlanVolby {
                     polozka: id,
                     od_zaciatku,
@@ -12735,6 +12780,7 @@ impl RelaciaS3 {
     /// R437: po filme – nakresliť detail znova a obnoviť jeho údaje (nová pozícia „pokračovať“).
     pub fn po_filme(&mut self) -> VysledokS3 {
         let mut v = VysledokS3::nic();
+        self.plan_od = None;
         if let Some(id) = self.film.take()
             && matches!(self.obrazovka, ObrazovkaS3::Detail(_))
         {
@@ -12981,6 +13027,7 @@ impl RelaciaS3 {
                     u => {
                         // H309: verzia sa nedá prehrať – film sa nespustí (okno ukáže detail, ak je otvorený)
                         if let orchidea_tv::s3::UdalostDetailuS3::Nehratelne { titul, .. } = &u {
+                            self.plan_od = None;
                             if self.film.as_deref() == Some(titul.as_str()) {
                                 self.film = None;
                             }
@@ -13373,6 +13420,7 @@ impl RelaciaS3 {
             SpravaS3::Dlazdica(_) => {}
             // R437: film len vtedy, keď je detail stále na TV (inak ho vlastník medzitým zavrel)
             SpravaS3::Film(u) => {
+                self.plan_od = None;
                 if matches!(self.obrazovka, ObrazovkaS3::Detail(_)) && self.film.is_some() {
                     v.krok = KrokS3::Prehraj(u);
                 } else {
@@ -13433,6 +13481,7 @@ impl RelaciaS3 {
                 }
                 if operacia == "prehrať" {
                     self.film = None;
+                    self.plan_od = None;
                     // H309: na detaile okno s dôvodom – tlačidlo Prehrať nikdy nezlyhá potichu
                     if let ObrazovkaS3::Detail(d) = &mut self.obrazovka {
                         let titul = d.id().to_string();
@@ -15827,6 +15876,8 @@ mod skusky {
         let v = r.kluc(orchidea_tv::Kluc::Ok);
         assert_eq!(v.prikazy, vec![PrikazS3::PlanSerialu { serial: "s1".into() }], "{:?}", v.zaznam);
         assert!(v.zaznam.iter().any(|z| z == "S3: prehrať seriál – vyberám diel"));
+        // H309: kým sa na plán čaká, ďalšie Prehrať sa ignoruje – tu film „prebehol“
+        let _ = r.po_filme();
         // H175 D2: s `next_item_id` v detaile – ten diel (text tlačidla „Pokračovať S · D“ = čo sa prehrá)
         let detail =
             lyra_s3::typy::rozober_detail(br#"{"id":"s1","kind":"series","title":"A","next_item_id":"e7"}"#)
@@ -15848,6 +15899,7 @@ mod skusky {
         .unwrap()
         .suhrn;
         r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Deti("z1".into(), vec![diel])));
+        let _ = r.po_filme();
         r.kluc(orchidea_tv::Kluc::Dole);
         r.kluc(orchidea_tv::Kluc::Dole);
         let v = r.kluc(orchidea_tv::Kluc::Ok);
@@ -16265,6 +16317,42 @@ mod skusky {
         assert!(plany[0].contains("\"vfhd8\"") && plany[1].contains("\"vhd\""), "{plany:?}");
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **H309 (denník 02 17. 12. 19:44:23–19:44:38: 7× „žiadam plán“, server odpovedal po 31 s):** kým beží žiadosť
+    /// o plán, ďalšie Prehrať (aj iná verzia) žiadosť nepošle – len riadok; po chybe plánu (alebo okne Nehrateľné,
+    /// štarte filmu) znova áno.
+    #[test]
+    fn h309_plan_len_raz() {
+        use orchidea_tv::s3::AkciaS3 as A;
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let prehraj = |r: &mut RelaciaS3| {
+            let mut v = VysledokS3::nic();
+            r.akcia(
+                A::PrehrajVolbu {
+                    id: "uhd1".into(),
+                    od_zaciatku: false,
+                    verzia: Some("vhdr10".into()),
+                    zvuk: None,
+                    titulky: None,
+                },
+                &mut v,
+            );
+            v
+        };
+        let plany =
+            |v: &VysledokS3| v.prikazy.iter().filter(|p| matches!(p, PrikazS3::PlanVolby { .. })).count();
+        assert_eq!(plany(&prehraj(&mut r)), 1);
+        for _ in 0..6 {
+            let v = prehraj(&mut r);
+            assert_eq!(plany(&v), 0);
+            assert!(v.zaznam.iter().any(|z| z.contains("stlačenie ignorované (H309)")), "{:?}", v.zaznam);
+        }
+        let mut v = VysledokS3::nic();
+        r.akcia(A::Prehraj { id: "uhd1".into(), od_zaciatku: true }, &mut v);
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Plan { .. })), "ani Prehrať od začiatku");
+        r.sprava(SpravaS3::Chyba { operacia: "prehrať", druh: "plán" });
+        assert_eq!(plany(&prehraj(&mut r)), 1, "po chybe plánu znova");
     }
 
     /// **H309 (vlastník 17. 12. 19:45–20:05 na 02 – Prehrať pri 4K „nerobí nič“):** zvolená verzia 4K HDR10, ktorú
