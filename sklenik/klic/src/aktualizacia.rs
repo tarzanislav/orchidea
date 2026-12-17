@@ -246,7 +246,7 @@ pub fn nastav_spustaci(disk: Option<String>) {
 
 /// A18: disk, z ktorého krabička štartovala – skúšobné médiá sú na jeho 2. oddiele.
 pub fn spustaci_disk() -> Option<String> {
-    SPUSTACI.lock().ok().and_then(|s| s.clone())
+    crate::posledna_sanca::zamkni(&SPUSTACI).clone()
 }
 
 fn pripoj_s(n: &zaznam::Nosic, priznaky: std::ffi::c_ulong) -> Result<(), String> {
@@ -303,7 +303,7 @@ fn zapis_stav(koren: &Path, s: &Stav) -> std::io::Result<()> {
 /// Nosič s aktualizáciou (má `aktualizacia/stav.txt`), inak nosič spúšťacieho disku. Pripojený na [`BOD`];
 /// vráti cestu priečinka aktualizácie. Volajúci drží [`KARTA_ZAMOK`] a nakoniec zavolá [`odpoj`].
 fn pripoj_nosic() -> Result<PathBuf, String> {
-    let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+    let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
     let nosice = zaznam::najdi_nosice(spustaci.as_deref());
     let n = nosice
         .iter()
@@ -505,7 +505,7 @@ fn prevezmi_fd(fd: i32) {
         let od = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(4));
-            let Ok(mut g) = PREVZATY.lock() else { return };
+            let mut g = crate::posledna_sanca::zamkni(&PREVZATY);
             let Some(f) = g.as_mut() else { return };
             if od.elapsed() >= PREVZATIE_STRAZCU {
                 hlas("aktualizácia (R264): hlavná slučka KLÍČA nezačala do 3 minút – strážny časovač dosku reštartuje");
@@ -518,7 +518,7 @@ fn prevezmi_fd(fd: i32) {
 
 /// Strážny časovač pre hlavnú slučku: prevzatý od štartéra, inak nový (R99).
 pub fn strazny_casovac(sekund: i32) -> std::io::Result<fs::File> {
-    if let Some(f) = PREVZATY.lock().ok().and_then(|mut g| g.take()) {
+    if let Some(f) = crate::posledna_sanca::zamkni(&PREVZATY).take() {
         let _ = sys::nastav_strazny_casovac(&f, sekund);
         return Ok(f);
     }
@@ -585,7 +585,7 @@ pub fn smu_media() -> bool {
         && !HYBRID.load(Ordering::SeqCst)
         && !STAHUJE.load(Ordering::Relaxed)
         && !RESTART.load(Ordering::SeqCst)
-        && PRIPRAVENA.lock().is_ok_and(|p| p.is_none())
+        && crate::posledna_sanca::zamkni(&PRIPRAVENA).is_none()
         && match rezim() {
             Rezim::NaSkuske { .. } => POTVRDENE_NA_KARTE.load(Ordering::Relaxed),
             Rezim::Potvrdena(_) | Rezim::ZKarty => true,
@@ -771,12 +771,15 @@ pub fn ponuka(v: &str) {
     }
     // po chybe tú istú verziu skúsi znova až o 5 min (zberač ju ponúka pri každom spojení – X96 29. 11. 20:34:
     // hlásenie „skúsi sa znova o 5 min“ chodilo každú minútu)
-    if ZLYHANIE.lock().is_ok_and(|z| z.as_ref().is_some_and(|(x, kedy, po)| x == v && kedy.elapsed() < *po)) {
+    if crate::posledna_sanca::zamkni(&ZLYHANIE)
+        .as_ref()
+        .is_some_and(|(x, kedy, po)| x == v && kedy.elapsed() < *po)
+    {
         return;
     }
-    if PRIPRAVENA.lock().is_ok_and(|p| p.as_deref() == Some(v))
-        || ODMIETNUTE.lock().is_ok_and(|o| o.iter().any(|x| x == v))
-        || NEZMESTI_SA.lock().is_ok_and(|n| n.iter().any(|x| x == v))
+    if crate::posledna_sanca::zamkni(&PRIPRAVENA).as_deref() == Some(v)
+        || crate::posledna_sanca::zamkni(&ODMIETNUTE).iter().any(|x| x == v)
+        || crate::posledna_sanca::zamkni(&NEZMESTI_SA).iter().any(|x| x == v)
         || STAHUJE.swap(true, Ordering::Relaxed)
     {
         return;
@@ -974,7 +977,7 @@ pub fn meranie_hotove() {
 
 /// Reštart do pripravenej verzie, keď meranie dobehlo a zberač má všetky záznamy (rad je prázdny).
 pub fn restartuj_ak_mozno() {
-    let Some(v) = PRIPRAVENA.lock().ok().and_then(|p| p.clone()) else { return };
+    let Some(v) = crate::posledna_sanca::zamkni(&PRIPRAVENA).clone() else { return };
     if !NECINNA.load(Ordering::Relaxed)
         || HYBRID.load(Ordering::SeqCst)
         || POUZIVATEL.load(Ordering::SeqCst)
@@ -1093,7 +1096,7 @@ pub fn riadeny_restart(dovod: &str) {
         let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
         let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         let t = format!("riadený reštart krabičky (H196): {dovod}");
-        let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+        let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
         let nosic = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next();
         let teraz = teraz_s();
         let doteraz = nosic.as_ref().and_then(|n| zaznam::subor_merani(n, SUBOR_RESTARTOV, None).ok().flatten());
@@ -1149,7 +1152,7 @@ pub fn dovod_restartu_po_starte() {
     let _ = std::thread::Builder::new().name("dovod-restartu".into()).spawn(|| {
         let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
         let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
-        let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+        let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
         let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() else { return };
         let Ok(Some(restarty)) = zaznam::subor_merani(&n, SUBOR_RESTARTOV, None) else { return };
         let odoslane = zaznam::subor_merani(&n, SUBOR_ODOSLANYCH, None).ok().flatten().unwrap_or_default();
@@ -1167,7 +1170,7 @@ pub fn dovod_restartu_po_starte() {
 pub fn restarty_na_karte() -> Option<String> {
     let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
     let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
-    let spustaci = SPUSTACI.lock().ok().and_then(|s| s.clone());
+    let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
     let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()?;
     zaznam::subor_merani(&n, SUBOR_RESTARTOV, None).ok().flatten()
 }

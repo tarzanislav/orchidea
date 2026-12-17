@@ -870,7 +870,7 @@ mod beh {
         f: impl FnOnce(&mut KartaNaDisku) -> T,
     ) -> Result<T, String> {
         let _z = ZAMOK.lock();
-        let oddiel = NOSIC.lock().ok().and_then(|n| n.clone()).ok_or("zavádzací oddiel nie je známy")?;
+        let oddiel = crate::posledna_sanca::zamkni(&NOSIC).clone().ok_or("zavádzací oddiel nie je známy")?;
         let _ = std::fs::create_dir_all(BOD);
         crate::kontrola_karty::pripoj_fat(
             &format!("/dev/{oddiel}"),
@@ -1037,8 +1037,8 @@ mod beh {
             return;
         }
         let v = crate::aktualizacia::verzia().to_string();
-        if HOTOVA.lock().is_ok_and(|h| h.as_deref() == Some(v.as_str()))
-            || CHYBA_OD.lock().is_ok_and(|c| c.is_some_and(|t| t.elapsed() < ZNOVA_PO_CHYBE))
+        if crate::posledna_sanca::zamkni(&HOTOVA).as_deref() == Some(v.as_str())
+            || crate::posledna_sanca::zamkni(&CHYBA_OD).is_some_and(|t| t.elapsed() < ZNOVA_PO_CHYBE)
             || PRACUJE.swap(true, Ordering::SeqCst)
         {
             return;

@@ -221,7 +221,7 @@ static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
 /// s najnižšou prioritou (sieť je práve zobudená, nič navyše sa nebudí).
 pub fn po_odpovedi_zberaca() {
     let teraz = Instant::now();
-    let je_cas = |m: &Mutex<Option<Instant>>| !m.lock().is_ok_and(|d| d.is_some_and(|t| teraz < t));
+    let je_cas = |m: &Mutex<Option<Instant>>| !crate::posledna_sanca::zamkni(m).is_some_and(|t| teraz < t);
     // H206: pravidlá tematických zoznamov vlastným rytmom (starý zberač – o 10 min), ten istý vlákno a spojenie
     let (domov, tematicke) = (je_cas(&DALSIA_OTAZKA), je_cas(&DALSIA_TEMATICKYCH));
     // H212: balík verejných zoznamov od Domova (len krabička vlastníka) – jeden `stat` v pamäti
@@ -253,7 +253,8 @@ pub fn po_odpovedi_zberaca() {
                 NOVY_BALIK.store(true, Ordering::SeqCst);
             }
             if let Some(t) = o.riadok {
-                let opakuje = posledny.lock().is_ok_and(|mut p| std::mem::replace(&mut *p, t.clone()) == t);
+                let opakuje =
+                    std::mem::replace(&mut *crate::posledna_sanca::zamkni(posledny), t.clone()) == t;
                 if o.novy || !opakuje {
                     crate::linux::hlas(&t);
                     crate::zber::hlasenie(&t);
@@ -699,7 +700,8 @@ pub fn posli_oznacenia(
             }
             let prijate = ko::odpoved_z_bajtov(&b).map_or(0, |(_, v)| v.len());
             // H254: do denníka (aj zberaču – budí sieť) len keď prišli výsledky iných krabičiek, inak súhrn raz za hodinu
-            let riadok = SUHRN_OZNACENI.lock().ok().and_then(|mut g| {
+            let riadok = {
+                let mut g = crate::posledna_sanca::zamkni(&SUHRN_OZNACENI);
                 g.1 += z.nove.len();
                 g.2 += prijate;
                 let hodina = g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
@@ -708,7 +710,7 @@ pub fn posli_oznacenia(
                     *g = (Some(Instant::now()), 0, 0);
                     r
                 })
-            });
+            };
             otazka(KRAJINY_KAZDYCH, riadok)
         }
         Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) || e.contains("neznáma žiadosť") => otazka(

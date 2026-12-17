@@ -90,7 +90,8 @@ pub fn oznac_ak_chybny(disk: &str, e: &std::io::Error) -> bool {
     if e.raw_os_error() != Some(5) {
         return false;
     }
-    CHYBNE.lock().is_ok_and(|mut c| {
+    {
+        let mut c = crate::posledna_sanca::zamkni(&CHYBNE);
         let z = c.entry(disk.to_string()).or_insert((0, Instant::now()));
         // po uplynutí vyradenia sa počíta odznova
         if z.0 >= CHYB_NA_VYRADENIE && z.1.elapsed() >= VYRADENIE {
@@ -99,7 +100,7 @@ pub fn oznac_ak_chybny(disk: &str, e: &std::io::Error) -> bool {
         z.0 += 1;
         z.1 = Instant::now();
         z.0 == CHYB_NA_VYRADENIE
-    })
+    }
 }
 
 /// Úspešné čítanie – disk je v poriadku, chyby sa zabúdajú.
