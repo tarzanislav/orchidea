@@ -295,6 +295,9 @@ pub fn drotove_zapnute(koren_net: &Path) -> bool {
     })
 }
 
+/// **H309:** (`supported`, `lp_advertising`, `advertising`) z `ETHTOOL_GSET` – `sys::ethernet_schopnosti`.
+pub type SchopnostiLinky = (u32, u32, u32);
+
 /// **H307:** bity 1000BASE-T v `supported` / `lp_advertising` (`SUPPORTED_1000baseT_Half` | `_Full`).
 pub const BITY_1000: u32 = 0x30;
 
@@ -302,13 +305,18 @@ pub const BITY_1000: u32 = 0x30;
 /// nie toto) a druhá strana kábla ho nesmie odmietať: `partner` s bitmi 1000 → `partner_1000`; `partner` = 0 (ovládač
 /// ho nehlási) → `partner_nevedno` (02 X96 mala pred H300 linku 1000 Mb/s – R120, nočný pokus 17. 12.); `partner`
 /// bez 1000 (prepínač len 100 Mb/s) → `None`.
-pub fn linka_vie_gigabit(podporovane: u32, partner: u32) -> Option<&'static str> {
+///
+/// **H309 (02, 17. 12. 19:45: `linka_1000=nie`):** `ponuka` = čo linke ponúka krabička. Bez 1000BASE-T v ponuke (H300
+/// natrvalo 100 Mb/s, sieť podľa potreby 10 Mb/s) PHY nevymení stránky 1000BASE-T (IEEE 802.3 §40.5.1.2) a partner
+/// gigabit neukáže, hoci ho vie – vtedy `partner_nevedno`, nie „nie“.
+pub fn linka_vie_gigabit(podporovane: u32, partner: u32, ponuka: u32) -> Option<&'static str> {
     if podporovane & BITY_1000 == 0 {
         return None;
     }
     match partner {
         0 => Some("partner_nevedno"),
         p if p & BITY_1000 != 0 => Some("partner_1000"),
+        _ if ponuka & BITY_1000 == 0 => Some("partner_nevedno"),
         _ => None,
     }
 }
@@ -316,22 +324,35 @@ pub fn linka_vie_gigabit(podporovane: u32, partner: u32) -> Option<&'static str>
 /// **H307:** prvé drôtové rozhranie so spojením (`<koren>/<meno>/carrier` = 1, bez `wireless/` a `lo`) a či jeho linka
 /// vie 1000 Mb/s ([`linka_vie_gigabit`]); `schopnosti` = `sys::ethernet_schopnosti` (v skúške umelé). Bez spojenia
 /// alebo pri chybe čítania `None`.
+///
+/// **H309:** čip siete uspaný (sieť podľa potreby R170/R191 – rozhranie vypnuté, `carrier` sa nedá prečítať) a žiadne
+/// bezdrôtové spojenie: čip, ktorý vie 1000BASE-T, sa pri filme zobudí – `cip_spi`. Kábel odpojený (`carrier` = 0)
+/// ostáva `None`.
 pub fn drotova_linka_gigabit(
     koren_net: &Path,
-    schopnosti: &dyn Fn(&str) -> std::io::Result<(u32, u32)>,
+    schopnosti: &dyn Fn(&str) -> std::io::Result<SchopnostiLinky>,
 ) -> Option<&'static str> {
-    let mut rozhrania: Vec<_> = std::fs::read_dir(koren_net)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|z| z.file_name() != "lo" && !z.path().join("wireless").exists())
-        .filter(|z| std::fs::read_to_string(z.path().join("carrier")).is_ok_and(|t| t.trim() == "1"))
-        .map(|z| z.file_name().to_string_lossy().into_owned())
-        .collect();
-    rozhrania.sort();
-    let meno = rozhrania.first()?;
-    let (podporovane, partner) = schopnosti(meno).ok()?;
-    linka_vie_gigabit(podporovane, partner)
+    let carrier = |p: &Path| std::fs::read_to_string(p.join("carrier")).ok().map(|t| t.trim() == "1");
+    let mut drotove: Vec<(String, Option<bool>)> = Vec::new();
+    let mut bezdrotove_spojenie = false;
+    for z in std::fs::read_dir(koren_net).into_iter().flatten().flatten() {
+        if z.file_name() == "lo" {
+            continue;
+        }
+        if z.path().join("wireless").exists() {
+            bezdrotove_spojenie |= carrier(&z.path()) == Some(true);
+            continue;
+        }
+        drotove.push((z.file_name().to_string_lossy().into_owned(), carrier(&z.path())));
+    }
+    drotove.sort();
+    if let Some((meno, _)) = drotove.iter().find(|(_, c)| *c == Some(true)) {
+        let (podporovane, partner, ponuka) = schopnosti(meno).ok()?;
+        return linka_vie_gigabit(podporovane, partner, ponuka);
+    }
+    let (meno, _) = drotove.iter().find(|(_, c)| c.is_none()).filter(|_| !bezdrotove_spojenie)?;
+    let (podporovane, _, _) = schopnosti(meno).ok()?;
+    (podporovane & BITY_1000 != 0).then_some("cip_spi")
 }
 
 #[cfg(test)]
@@ -341,13 +362,16 @@ mod skusky {
     #[test]
     fn h307_linka_vie_gigabit() {
         // IP1001 / RTL8211F: supported 10/100/1000 (0x2ef), partner router gigabit
-        assert_eq!(linka_vie_gigabit(0x02ef, 0x02ef), Some("partner_1000"));
-        assert_eq!(linka_vie_gigabit(0x02ef, 0x0020), Some("partner_1000"));
-        assert_eq!(linka_vie_gigabit(0x02ef, 0), Some("partner_nevedno"));
-        // prepínač len 100 Mb/s
-        assert_eq!(linka_vie_gigabit(0x02ef, 0x000f), None);
+        assert_eq!(linka_vie_gigabit(0x02ef, 0x02ef, 0x02ef), Some("partner_1000"));
+        assert_eq!(linka_vie_gigabit(0x02ef, 0x0020, 0x02ef), Some("partner_1000"));
+        assert_eq!(linka_vie_gigabit(0x02ef, 0, 0x02ef), Some("partner_nevedno"));
+        // prepínač len 100 Mb/s (krabička gigabit ponúka)
+        assert_eq!(linka_vie_gigabit(0x02ef, 0x000f, 0x02ef), None);
+        // H309: krabička ponúka len 100 Mb/s (H300) – partner gigabit neukáže, nevedno
+        assert_eq!(linka_vie_gigabit(0x02ef, 0x000f, 0x000f), Some("partner_nevedno"));
+        assert_eq!(linka_vie_gigabit(0x02ef, 0x000f, 0x0003), Some("partner_nevedno"), "10 Mb/s");
         // čip len 10/100 (napr. interná PHY 100 Mb/s)
-        assert_eq!(linka_vie_gigabit(0x00cf, 0x02ef), None);
+        assert_eq!(linka_vie_gigabit(0x00cf, 0x02ef, 0x00cf), None);
     }
 
     #[test]
@@ -361,17 +385,23 @@ mod skusky {
         }
         std::fs::create_dir_all(d.join("wlan0/wireless")).unwrap();
         let videne = std::cell::RefCell::new(Vec::new());
-        let gigabit = |m: &str| -> std::io::Result<(u32, u32)> {
+        let gigabit = |m: &str| -> std::io::Result<(u32, u32, u32)> {
             videne.borrow_mut().push(m.to_string());
-            Ok((0x02ef, 0x02ef))
+            Ok((0x02ef, 0x02ef, 0x02ef))
         };
         assert_eq!(drotova_linka_gigabit(&d, &gigabit), Some("partner_1000"));
         assert_eq!(*videne.borrow(), ["eth0"], "len drôtové rozhranie, nie lo ani Wi-Fi");
-        assert_eq!(drotova_linka_gigabit(&d, &|_| Ok((0x02ef, 0x000f))), None, "prepínač 100 Mb/s");
+        assert_eq!(drotova_linka_gigabit(&d, &|_| Ok((0x02ef, 0x000f, 0x02ef))), None, "prepínač 100 Mb/s");
         assert_eq!(drotova_linka_gigabit(&d, &|_| Err(std::io::Error::other("x"))), None);
         // kábel odpojený → nevedno → nie
         std::fs::write(d.join("eth0/carrier"), "0\n").unwrap();
         assert_eq!(drotova_linka_gigabit(&d, &gigabit), None);
+        // H309: čip uspaný (carrier sa nedá prečítať) – pri Wi-Fi so spojením nie, inak `cip_spi`
+        std::fs::remove_file(d.join("eth0/carrier")).unwrap();
+        assert_eq!(drotova_linka_gigabit(&d, &gigabit), None, "Wi-Fi má spojenie");
+        std::fs::write(d.join("wlan0/carrier"), "0\n").unwrap();
+        assert_eq!(drotova_linka_gigabit(&d, &gigabit), Some("cip_spi"));
+        assert_eq!(drotova_linka_gigabit(&d, &|_| Ok((0x00cf, 0, 0x00cf))), None, "čip 10/100");
         let _ = std::fs::remove_dir_all(&d);
     }
 

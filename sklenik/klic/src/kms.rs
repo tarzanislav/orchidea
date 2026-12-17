@@ -837,6 +837,14 @@ pub struct Kms {
     setric: Option<Buffer>,
     /// **H145:** hlavná rovina teraz ukazuje buffer šetriča (nie buffer Domova)
     setric_na_rovine: bool,
+    /// **H309:** vlastnosť konektora `HDR_OUTPUT_METADATA` (meson-drm G12A/SM1 v jadre 6.18); `None` = jadro ju nemá
+    hdr_id: Option<u32>,
+    /// **H309:** blob metadát HDR, ktorý nastavil tento proces (film HDR10/HLG); 0 = žiadny
+    hdr_blob: u32,
+    /// **H309:** obsah `hdr_blob`
+    hdr_data: Option<[u8; 32]>,
+    /// **H309:** metadáta HDR pre najbližšiu zmenu režimu ([`Kms::priprav_hdr`]) – jeden modeset namiesto dvoch
+    hdr_cakajuce: Option<[u8; 32]>,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -1015,6 +1023,10 @@ impl Kms {
                 hlavna_pri_videu: "-",
                 setric: None,
                 setric_na_rovine: false,
+                hdr_id: None,
+                hdr_blob: 0,
+                hdr_data: None,
+                hdr_cakajuce: None,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -1087,6 +1099,8 @@ impl Kms {
             src: [id(&r, "SRC_X")?, id(&r, "SRC_Y")?, id(&r, "SRC_W")?, id(&r, "SRC_H")?],
             dst: [id(&r, "CRTC_X")?, id(&r, "CRTC_Y")?, id(&r, "CRTC_W")?, id(&r, "CRTC_H")?],
         };
+        // H309: metadáta HDR konektora – voliteľné (bez nich obraz HDR ako SDR)
+        self.hdr_id = k.get("HDR_OUTPUT_METADATA").map(|v| v.0);
         // A6: rovina videa – keď jej chýba niektorá vlastnosť, video ide bez nej (nie chyba obrazovky)
         if let Some(v) = self.video {
             let m = self.vlastnosti(v, OBJ_PLANE)?;
@@ -1163,6 +1177,62 @@ impl Kms {
             NovyBlob { data: sys::adresa(&mut kopia), length: size_of::<ModeInfo>() as u32, blob_id: 0 };
         sys::ioctl_struct(self.fd(), CREATEPROPBLOB, &mut b)?;
         Ok(b.blob_id)
+    }
+
+    /// **H309:** má jadro vlastnosť `HDR_OUTPUT_METADATA` (DRM InfoFrame HDR10 / HLG)?
+    pub fn hdr_mozne(&self) -> bool {
+        self.hdr_id.is_some()
+    }
+
+    /// **H309:** metadáta HDR konektora: `Some(blob)` = HDR10 / HLG (`hdr_vystup::blob_metadat`), `None` = SDR.
+    /// Nastaví sa len pri zmene oproti jadru – jedno atómové nastavenie s ALLOW_MODESET (meson-drm pri zmene metadát
+    /// vynúti modeset: `meson_encoder_hdmi_atomic_check`; dw-hdmi pošle DRM InfoFrame pri zapnutí výstupu – TV sa
+    /// synchronizuje znova). `Ok(false)` = bez zmeny alebo jadro vlastnosť nemá.
+    pub fn nastav_hdr(&mut self, metadata: Option<&[u8; 32]>) -> io::Result<bool> {
+        self.hdr_cakajuce = None;
+        let Some(id) = self.hdr_id else { return Ok(false) };
+        let teraz = hodnoty_fd(self.fd(), self.konektor, OBJ_CONNECTOR)?
+            .into_iter()
+            .find(|&(v, _)| v == id)
+            .map_or(0, |(_, h)| h);
+        if metadata.is_none() && teraz == 0 {
+            return Ok(false);
+        }
+        // už nastavené pri zmene režimu (priprav_hdr) – druhý modeset netreba
+        if metadata.is_some()
+            && self.hdr_blob != 0
+            && teraz == self.hdr_blob as u64
+            && self.hdr_data.as_ref() == metadata
+        {
+            return Ok(false);
+        }
+        let blob = match metadata {
+            Some(m) => {
+                let mut kopia = *m;
+                let mut b = NovyBlob { data: sys::adresa(&mut kopia), length: 32, blob_id: 0 };
+                sys::ioctl_struct(self.fd(), CREATEPROPBLOB, &mut b)?;
+                b.blob_id
+            }
+            None => 0,
+        };
+        if let Err(e) = self.uplatni(&[(self.konektor, vec![(id, blob as u64)])], true) {
+            if blob != 0 {
+                let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: blob });
+            }
+            return Err(e);
+        }
+        if self.hdr_blob != 0 {
+            let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: self.hdr_blob });
+        }
+        self.hdr_blob = blob;
+        self.hdr_data = metadata.copied();
+        Ok(true)
+    }
+
+    /// **H309:** metadáta HDR pre najbližšiu zmenu režimu (film) – pošlú sa v tom istom atómovom nastavení ako nový
+    /// režim; keď sa režim nemení, nastaví ich až [`Kms::nastav_hdr`] (vlastný modeset).
+    pub fn priprav_hdr(&mut self, metadata: Option<[u8; 32]>) {
+        self.hdr_cakajuce = metadata.filter(|_| self.hdr_id.is_some());
     }
 
     /// H66: stav CRTC a výstupu v jadre – režim (GETCRTC), ACTIVE a CRTC_ID konektora (vlastnosti podľa čísel z
@@ -1263,6 +1333,10 @@ impl Kms {
     /// (aj keď jadro rovinu bez zmeny režimu odmietne) pôvodná cesta. Výsledok: [`Kms::posledne_nastavenie`].
     pub fn nastav(&mut self, rezim: usize, k: Kreslenie) -> io::Result<()> {
         let m = *self.rezimy.get(rezim).ok_or_else(|| io::Error::other("neznámy režim"))?;
+        // H309: HDR, ktoré nechal iný proces (prehrávač filmu HDR10 skončil) – Domov a ďalší film bez HDR ho zrušia
+        if self.hdr_blob == 0 && self.hdr_cakajuce.is_none() {
+            let _ = self.nastav_hdr(None);
+        }
         if !self.formaty.contains(&k.format()) {
             return Err(io::Error::other("rovina nemá tento formát"));
         }
@@ -1284,6 +1358,8 @@ impl Kms {
         }
         // blob režimu len pre cestu so zmenou režimu (bez nej sa MODE_ID neposiela – režim jadra ostáva)
         let novy_blob = std::cell::Cell::new(0u32);
+        // H309: metadáta HDR pripravené pre film – v tom istom nastavení so zmenou režimu (jeden modeset)
+        let hdr_blob = std::cell::Cell::new(0u32);
         let i = self.ids;
         let vysledok = postup_nastavenia(
             rovnaky,
@@ -1291,9 +1367,20 @@ impl Kms {
             || {
                 let blob = self.novy_blob(&m)?;
                 novy_blob.set(blob);
+                let mut konektor = vec![(i.kon_crtc, self.crtc as u64)];
+                if let (Some(id), Some(d)) = (self.hdr_id, self.hdr_cakajuce)
+                    && hdr_blob.get() == 0
+                {
+                    let mut kopia = d;
+                    let mut b = NovyBlob { data: sys::adresa(&mut kopia), length: 32, blob_id: 0 };
+                    if sys::ioctl_struct(self.fd(), CREATEPROPBLOB, &mut b).is_ok() {
+                        hdr_blob.set(b.blob_id);
+                        konektor.push((id, b.blob_id as u64));
+                    }
+                }
                 let mut z = vec![
                     (self.crtc, vec![(i.mode_id, blob as u64), (i.active, 1)]),
-                    (self.konektor, vec![(i.kon_crtc, self.crtc as u64)]),
+                    (self.konektor, konektor),
                 ];
                 z.extend(rovina.iter().cloned());
                 Ok(z)
@@ -1306,12 +1393,29 @@ impl Kms {
             Ok(d) => d,
             Err(e) => {
                 self.zrus_buffer(b);
-                if blob != 0 {
-                    let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: blob });
+                for x in [blob, hdr_blob.get()] {
+                    if x != 0 {
+                        let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: x });
+                    }
+                }
+                // H309: jadro odmietlo režim s metadátami HDR – ešte raz bez nich (film ide ako SDR, nie chyba)
+                if hdr_blob.get() != 0 {
+                    self.hdr_cakajuce = None;
+                    return self.nastav(rezim, k);
                 }
                 return Err(e);
             }
         };
+        if hdr_blob.get() != 0 && modeset.is_some() {
+            if self.hdr_blob != 0 {
+                let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: self.hdr_blob });
+            }
+            self.hdr_blob = hdr_blob.get();
+            self.hdr_data = self.hdr_cakajuce;
+        } else if hdr_blob.get() != 0 {
+            let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: hdr_blob.get() });
+        }
+        self.hdr_cakajuce = None;
         if let Some(stary) = self.buffer.replace(b) {
             self.zrus_buffer(stary);
         }
@@ -2664,6 +2768,11 @@ impl Drop for Kms {
         // karty správcu systému (`otvor_strazcu`)
         // H122: držaná snímka – po PONECHAJ_OBRAZ ostane na obrazovke pre ďalší prehrávač; inak najprv rovina videa
         // preč (čaká na jadro), potom snímka a čierna ako doteraz
+        // H309: film HDR10 / HLG skončil – metadáta HDR preč (Domov v režime HDR by mal zlé farby a jas); pri
+        // odovzdaní snímky ďalšiemu prehrávaču toho istého filmu (H122) ostávajú
+        if self.hdr_blob != 0 && !ponechat_obraz() {
+            let _ = self.nastav_hdr(None);
+        }
         let odovzdana = self.drzana.is_some() && ponechat_obraz() && self.odovzdaj_snimku();
         if self.drzana.is_some() {
             let _ = self.vypni_video();

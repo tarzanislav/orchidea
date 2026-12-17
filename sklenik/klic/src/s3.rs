@@ -3489,6 +3489,25 @@ fn chyba_planu(z: &str) -> &'static str {
     if z.contains("bit_depth") { "10-bitový obraz – krabička ho zatiaľ neprehrá" } else { "plán" }
 }
 
+/// **H309:** riadok `S3_ZVUK_PLAN zdroj=truehd ciel=eac3 kanaly=6 rezim=transcode metoda=audio_transcode (H309)`
+/// – keď zvuk nejde bez zmeny (prekódovaný alebo vygenerovaný serverom); `None` = zvuk sa kopíruje.
+fn riadok_zvuku_planu(plan: &lyra_s3::Plan) -> Option<String> {
+    let z = plan.zvuk.as_ref().filter(|z| z.rezim != lyra_s3::RezimZvuku::Kopia)?;
+    let zdroj = plan
+        .moznosti_zvuku
+        .iter()
+        .find(|m| m.prud.is_some() && m.prud == z.zdrojovy_prud)
+        .and_then(|m| m.kodek.clone())
+        .unwrap_or_else(|| "?".into());
+    Some(format!(
+        "S3_ZVUK_PLAN zdroj={zdroj} ciel={} kanaly={} rezim={} metoda={} (H309)",
+        z.kodek.as_deref().unwrap_or("?"),
+        z.kanaly.map_or("?".into(), |k| k.to_string()),
+        z.rezim.text(),
+        plan.metoda.text()
+    ))
+}
+
 /// **H309:** detail, ktorý zlyhal na chybe siete, sa vypýta ešte raz po tomto čase (prepnutie rýchlosti linky trvá
 /// 2–3 s – `siet_4k::VYPADOK_LINKY_MS`).
 const OPAKOVANIE_DETAILU: Duration = Duration::from_secs(4);
@@ -9692,6 +9711,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     if u.hls { " (HLS)" } else { " (priamo)" },
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
+                // H309: zvuk, ktorý krabička nevie (TrueHD, DTS-HD MA, DTS:X – profil ich nehlási ani ako priechod),
+                // server prekóduje sám (E-AC-3/AC-3 5.1, HLS, video sa kopíruje) alebo vezme inú stopu toho istého
+                // jazyka – do denníka, akou cestou zvuk ide
+                if let Some(r) = riadok_zvuku_planu(&plan) {
+                    (self.posli)(SpravaS3::Zaznam(r));
+                }
                 // H303: gigabit len keď ho film potrebuje – priemerný tok verzie (server video neprekóduje, tok prúdu
                 // = tok súboru) pred štartom; žiadosť pre KLÍČA v RAM, prehrávač počká na linku pred otvorením prúdu
                 // (riadok rovno do denníka procesu Domova ako `TV …` – poradie správ vlákna sa nemení)
