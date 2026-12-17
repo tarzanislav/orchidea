@@ -1179,6 +1179,7 @@ impl Kms {
         Ok(b.blob_id)
     }
 
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     /// **H309:** má jadro vlastnosť `HDR_OUTPUT_METADATA` (DRM InfoFrame HDR10 / HLG)?
     pub fn hdr_mozne(&self) -> bool {
         self.hdr_id.is_some()
@@ -1229,6 +1230,7 @@ impl Kms {
         Ok(true)
     }
 
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     /// **H309:** metadáta HDR pre najbližšiu zmenu režimu (film) – pošlú sa v tom istom atómovom nastavení ako nový
     /// režim; keď sa režim nemení, nastaví ich až [`Kms::nastav_hdr`] (vlastný modeset).
     pub fn priprav_hdr(&mut self, metadata: Option<[u8; 32]>) {

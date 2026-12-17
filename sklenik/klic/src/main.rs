@@ -111,13 +111,15 @@ mod usb_kluc;
 mod zber;
 // H275 (A, 15. 12. 2026): strážca siete – zaseknutá sieť (zberač aj Domov bez siete, KLÍČ žije) sa pozná, opraví
 // rozhraním dole a hore a až potom riadený reštart s dôkazom v záznamníku pádov; čistý automat sa skúša všade
-/// H303: gigabit len keď ho film potrebuje (4K) – rozhodnutie pred štartom, poistka počas filmu, súbor v RAM.
+/// H309: HDR10 / HLG do televízora podľa EDID (DRM InfoFrame), inak obraz ako SDR – len prehrávač (64-bitový Linux).
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod hdr_vystup;
 /// H287: plánovanie práce podľa tepla (predchladenie) – po filme a pri detaile filmu čaká práca Domova na pozadí.
 /// Automat a denník v správcovi systému (všade), brány práce v Domove (len 64-bitový Linux).
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod predchladenie;
+/// H303: gigabit len keď ho film potrebuje (4K) – rozhodnutie pred štartom, poistka počas filmu, súbor v RAM.
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod siet_4k;
 /// H285: úsporný režim Ethernetu (EEE) – zistenie, skrátenie časovača LPI, meranie siete počas filmu.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
