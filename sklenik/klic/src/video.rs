@@ -919,6 +919,324 @@ fn hevc_gop_hlbka(
     (toky.s_koncom_hevc(), cakane)
 }
 
+/// **H305:** nastavenie skúšobného toku HEVC pre [`hevc_tok`] – veľkosť CTB, hĺbka vzoriek PCM a bitová hĺbka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NastavenieHevc {
+    /// každá `gop`-tá snímka je IDR s PCM, ostatné P s preskočenými jednotkami
+    pub gop: usize,
+    /// časovanie VUI (snímok za sekundu)
+    pub snimok_za_s: Option<u32>,
+    /// Main 10 (bit_depth_luma/chroma_minus8 = 2) namiesto Main
+    pub desat_bitov: bool,
+    /// veľkosť CTB (16, 32 alebo 64); jednotky PCM sú vždy 16 × 16
+    pub ctb: usize,
+    /// bitov na vzorku PCM (1–8): menej bitov = menší tok (4K IDR s 2 bitmi ≈ 3,1 MB namiesto 12,4 MB)
+    pub pcm_bitov: u32,
+}
+
+impl NastavenieHevc {
+    /// **H305:** 4K ako skutočný film – CTB 64 (jednotky PCM 16 × 16 cez delenie stromu), PCM 2 bity, 24 snímok/s.
+    pub fn film_4k(desat_bitov: bool) -> NastavenieHevc {
+        NastavenieHevc { gop: 3, snimok_za_s: Some(24), desat_bitov, ctb: 64, pcm_bitov: 2 }
+    }
+}
+
+/// **H305:** obraz s vzorkami zaokrúhlenými nadol na `bitov` horných bitov – to, čo dekodér vráti z PCM s `bitov`
+/// bitmi (H.265 8.4.4.2.7: vzorka PCM · 2^(BitDepth − PcmBitDepth)). Pri 10-bitovom toku a zmenšení na 8 bitov
+/// (NV12 dekodéra 02/01, odrezanie aj zaokrúhlenie) vychádza ten istý 8-bitový obraz.
+pub fn kvantuj(o: &Obraz, bitov: u32) -> Obraz {
+    let maska = !((1u16 << (8 - bitov.clamp(1, 8))) - 1) as u8;
+    let m = |v: &Vec<u8>| v.iter().map(|x| x & maska).collect::<Vec<u8>>();
+    Obraz { sirka: o.sirka, vyska: o.vyska, y: m(&o.y), cb: m(&o.cb), cr: m(&o.cr) }
+}
+
+/// **H305:** level_idc podľa počtu bodov (H.265 tab. A.8: MaxLumaPs) – 3.1, 4.1, inak 5.1 (4K).
+fn hevc_uroven(sirka: usize, vyska: usize) -> u64 {
+    match sirka * vyska {
+        0..=983_040 => 93,
+        983_041..=2_228_224 => 123,
+        _ => 153,
+    }
+}
+
+/// **H305:** skúšobný tok HEVC ľubovoľného rozmeru (aj **4K 3840 × 2160**, 8 aj 10 bitov) so stromom kódovania ako
+/// skutočný film: CTB 64 (alebo 32, 16) sa delí (split_cu_flag, H.265 7.3.8.4) až na jednotky 16 × 16 s PCM v IDR;
+/// v P-snímkach je celá CTB jedna preskočená jednotka (cu_skip_flag, zlúčenie s nulovým pohybom) – na okraji obrazu
+/// (2160 nie je násobok 64) sa delí odvodene. Vráti toky a čakané 8-bitové obrazy (vzorky podľa [`kvantuj`]).
+/// Rozmery musia byť násobkom 16.
+pub fn hevc_tok(snimky: &[Obraz], n: &NastavenieHevc) -> (Vec<Vec<u8>>, Vec<Obraz>) {
+    let (sirka, vyska) = (snimky[0].sirka, snimky[0].vyska);
+    assert!(sirka % 16 == 0 && vyska % 16 == 0);
+    assert!(matches!(n.ctb, 16 | 32 | 64) && (1..=8).contains(&n.pcm_bitov));
+    let log2_ctb = n.ctb.trailing_zeros() as u64;
+    let uroven = hevc_uroven(sirka, vyska);
+    let profil = |b: &mut Bity| {
+        b.u(2, 0); // general_profile_space
+        b.u(1, 0); // general_tier_flag – Main tier
+        if n.desat_bitov {
+            b.u(5, 2); // general_profile_idc – Main 10
+            b.u(32, 0x2000_0000);
+        } else {
+            b.u(5, 1); // general_profile_idc – Main
+            b.u(32, 0x6000_0000);
+        }
+        b.u(1, 1); // general_progressive_source_flag
+        b.u(1, 0); // general_interlaced_source_flag
+        b.u(1, 0); // general_non_packed_constraint_flag
+        b.u(1, 1); // general_frame_only_constraint_flag
+        b.u(44, 0); // rezervované
+        b.u(8, uroven); // general_level_idc
+    };
+    let mut vps = Bity::default();
+    vps.u(4, 0); // vps_video_parameter_set_id
+    vps.u(1, 1); // vps_base_layer_internal_flag
+    vps.u(1, 1); // vps_base_layer_available_flag
+    vps.u(6, 0); // vps_max_layers_minus1
+    vps.u(3, 0); // vps_max_sub_layers_minus1
+    vps.u(1, 1); // vps_temporal_id_nesting_flag
+    vps.u(16, 0xFFFF);
+    profil(&mut vps);
+    vps.u(1, 1); // vps_sub_layer_ordering_info_present_flag
+    vps.ue(1); // vps_max_dec_pic_buffering_minus1
+    vps.ue(0); // vps_max_num_reorder_pics
+    vps.ue(0); // vps_max_latency_increase_plus1
+    vps.u(6, 0); // vps_max_layer_id
+    vps.ue(0); // vps_num_layer_sets_minus1
+    vps.u(1, 0); // vps_timing_info_present_flag
+    vps.u(1, 0); // vps_extension_flag
+    vps.koniec();
+
+    let hlbka = if n.desat_bitov { 2 } else { 0 };
+    let mut sps = Bity::default();
+    sps.u(4, 0); // sps_video_parameter_set_id
+    sps.u(3, 0); // sps_max_sub_layers_minus1
+    sps.u(1, 1); // sps_temporal_id_nesting_flag
+    profil(&mut sps);
+    sps.ue(0); // sps_seq_parameter_set_id
+    sps.ue(1); // chroma_format_idc – 4:2:0
+    sps.ue(sirka as u64);
+    sps.ue(vyska as u64);
+    sps.u(1, 0); // conformance_window_flag
+    sps.ue(hlbka); // bit_depth_luma_minus8
+    sps.ue(hlbka); // bit_depth_chroma_minus8
+    sps.ue(4); // log2_max_pic_order_cnt_lsb_minus4
+    sps.u(1, 1); // sps_sub_layer_ordering_info_present_flag
+    sps.ue(1); // sps_max_dec_pic_buffering_minus1
+    sps.ue(0); // sps_max_num_reorder_pics
+    sps.ue(0); // sps_max_latency_increase_plus1
+    sps.ue(1); // log2_min_luma_coding_block_size_minus3 – 16
+    sps.ue(log2_ctb - 4); // log2_diff_max_min_luma_coding_block_size – CTB
+    sps.ue(0); // log2_min_luma_transform_block_size_minus2
+    sps.ue(2); // log2_diff_max_min_luma_transform_block_size
+    sps.ue(0); // max_transform_hierarchy_depth_inter
+    sps.ue(0); // max_transform_hierarchy_depth_intra
+    sps.u(1, 0); // scaling_list_enabled_flag
+    sps.u(1, 0); // amp_enabled_flag
+    sps.u(1, 0); // sample_adaptive_offset_enabled_flag
+    sps.u(1, 1); // pcm_enabled_flag
+    sps.u(4, u64::from(n.pcm_bitov - 1)); // pcm_sample_bit_depth_luma_minus1
+    sps.u(4, u64::from(n.pcm_bitov - 1)); // pcm_sample_bit_depth_chroma_minus1
+    sps.ue(1); // log2_min_pcm_luma_coding_block_size_minus3 – 16
+    sps.ue(0); // log2_diff_max_min_pcm_luma_coding_block_size
+    sps.u(1, 1); // pcm_loop_filter_disabled_flag
+    sps.ue(0); // num_short_term_ref_pic_sets
+    sps.u(1, 0); // long_term_ref_pics_present_flag
+    sps.u(1, 0); // sps_temporal_mvp_enabled_flag
+    sps.u(1, 0); // strong_intra_smoothing_enabled_flag
+    match n.snimok_za_s {
+        Some(f) => {
+            sps.u(1, 1); // vui_parameters_present_flag
+            sps.u(4, 0); // aspect_ratio, overscan, video_signal_type, chroma_loc – nie
+            sps.u(3, 0); // neutral_chroma_indication, field_seq, frame_field_info
+            sps.u(1, 0); // default_display_window_flag
+            sps.u(1, 1); // vui_timing_info_present_flag
+            sps.u(32, 1); // vui_num_units_in_tick
+            sps.u(32, f as u64); // vui_time_scale
+            sps.u(1, 0); // vui_poc_proportional_to_timing_flag
+            sps.u(1, 0); // vui_hrd_parameters_present_flag
+            sps.u(1, 0); // bitstream_restriction_flag
+        }
+        None => sps.u(1, 0),
+    }
+    sps.u(1, 0); // sps_extension_present_flag
+    sps.koniec();
+
+    let mut pps = Bity::default();
+    pps.ue(0); // pps_pic_parameter_set_id
+    pps.ue(0); // pps_seq_parameter_set_id
+    pps.u(1, 0); // dependent_slice_segments_enabled_flag
+    pps.u(1, 0); // output_flag_present_flag
+    pps.u(3, 0); // num_extra_slice_header_bits
+    pps.u(1, 0); // sign_data_hiding_enabled_flag
+    pps.u(1, 0); // cabac_init_present_flag
+    pps.ue(0); // num_ref_idx_l0_default_active_minus1
+    pps.ue(0); // num_ref_idx_l1_default_active_minus1
+    pps.se(0); // init_qp_minus26
+    pps.u(1, 0); // constrained_intra_pred_flag
+    pps.u(1, 0); // transform_skip_enabled_flag
+    pps.u(1, 0); // cu_qp_delta_enabled_flag
+    pps.se(0); // pps_cb_qp_offset
+    pps.se(0); // pps_cr_qp_offset
+    pps.u(1, 0); // pps_slice_chroma_qp_offsets_present_flag
+    pps.u(1, 0); // weighted_pred_flag
+    pps.u(1, 0); // weighted_bipred_flag
+    pps.u(1, 0); // transquant_bypass_enabled_flag
+    pps.u(1, 0); // tiles_enabled_flag
+    pps.u(1, 0); // entropy_coding_sync_enabled_flag
+    pps.u(1, 0); // pps_loop_filter_across_slices_enabled_flag
+    pps.u(1, 1); // deblocking_filter_control_present_flag
+    pps.u(1, 0); // deblocking_filter_override_enabled_flag
+    pps.u(1, 1); // pps_deblocking_filter_disabled_flag
+    pps.u(1, 0); // pps_scaling_list_data_present_flag
+    pps.u(1, 0); // lists_modification_present_flag
+    pps.ue(0); // log2_parallel_merge_level_minus2
+    pps.u(1, 0); // slice_segment_header_extension_present_flag
+    pps.u(1, 0); // pps_extension_present_flag
+    pps.koniec();
+
+    // kontexty (QP rezu 26): split_cu_flag – rez I (initType 0) 139, 141, 157; rez P (initType 1) 107, 139, 126;
+    // part_mode (I) 184; cu_skip_flag (P) 197, 185, 201 (H.265 tab. 9-11, 9-13, 9-15)
+    let qp = 26;
+    let (sx, sy) = (sirka / 16, vyska / 16);
+    let (cx, cy) = (sirka.div_ceil(n.ctb), vyska.div_ceil(n.ctb));
+    let mut toky = Vec::with_capacity(snimky.len());
+    let mut cakane: Vec<Obraz> = Vec::with_capacity(snimky.len());
+    for (i, o) in snimky.iter().enumerate() {
+        let mut au = Vec::new();
+        if i == 0 {
+            au.extend(nal(&[0x40, 0x01], &vps.data));
+            au.extend(nal(&[0x42, 0x01], &sps.data));
+            au.extend(nal(&[0x44, 0x01], &pps.data));
+        }
+        let poc = i % n.gop.max(1);
+        let mut rez = Bity::default();
+        rez.u(1, 1); // first_slice_segment_in_pic_flag
+        if poc == 0 {
+            rez.u(1, 0); // no_output_of_prior_pics_flag
+            rez.ue(0); // slice_pic_parameter_set_id
+            rez.ue(2); // slice_type I
+        } else {
+            rez.ue(0); // slice_pic_parameter_set_id
+            rez.ue(1); // slice_type P
+            rez.u(8, poc as u64); // slice_pic_order_cnt_lsb
+            rez.u(1, 0); // short_term_ref_pic_set_sps_flag
+            rez.ue(1); // num_negative_pics
+            rez.ue(0); // num_positive_pics
+            rez.ue(0); // delta_poc_s0_minus1
+            rez.u(1, 1); // used_by_curr_pic_s0_flag
+            rez.u(1, 0); // num_ref_idx_active_override_flag
+            rez.ue(4); // five_minus_max_num_merge_cand
+        }
+        rez.se(0); // slice_qp_delta
+        rez.koniec();
+        let mut c = Cabac::novy(rez);
+        let intra = poc == 0;
+        let kv = kvantuj(o, n.pcm_bitov);
+        let mut k = KodovanieCtb {
+            split: if intra {
+                [Kontext::novy(139, qp), Kontext::novy(141, qp), Kontext::novy(157, qp)]
+            } else {
+                [Kontext::novy(107, qp), Kontext::novy(139, qp), Kontext::novy(126, qp)]
+            },
+            part_mode: Kontext::novy(184, qp),
+            skip: [Kontext::novy(197, qp), Kontext::novy(185, qp), Kontext::novy(201, qp)],
+            hlbka: vec![0; sx * sy],
+            sx,
+            sirka,
+            vyska,
+            intra,
+            obraz: &kv,
+            pcm_bitov: n.pcm_bitov,
+            vzorky: Vec::with_capacity(384),
+        };
+        for j in 0..cx * cy {
+            let (x, y) = (j % cx * n.ctb, j / cx * n.ctb);
+            k.jednotka(&mut c, x, y, log2_ctb as u32, 0);
+            c.ukoncovaci(j + 1 == cx * cy); // end_of_slice_segment_flag
+        }
+        cakane.push(if intra { kv } else { cakane[i - 1].clone() });
+        c.bity.nuly_do_zarovnania();
+        let hlavicka = if intra { [0x28, 0x01] } else { [0x02, 0x01] }; // IDR_N_LP / TRAIL_R
+        au.extend(nal(&hlavicka, &c.bity.data));
+        toky.push(au);
+    }
+    (toky.s_koncom_hevc(), cakane)
+}
+
+/// **H305:** strom kódovania jednej snímky [`hevc_tok`] – kontexty a hĺbka už kódovaných jednotiek (po 16 × 16).
+struct KodovanieCtb<'a> {
+    split: [Kontext; 3],
+    part_mode: Kontext,
+    skip: [Kontext; 3],
+    /// hĺbka stromu (CtDepth) jednotky na mieste 16 × 16
+    hlbka: Vec<u8>,
+    sx: usize,
+    sirka: usize,
+    vyska: usize,
+    intra: bool,
+    obraz: &'a Obraz,
+    pcm_bitov: u32,
+    vzorky: Vec<u8>,
+}
+
+impl KodovanieCtb<'_> {
+    /// coding_quadtree (H.265 7.3.8.4): jednotka `x`, `y` veľkosti 2^`log2`.
+    fn jednotka(&mut self, c: &mut Cabac, x: usize, y: usize, log2: u32, hlbka: u8) {
+        let velkost = 1usize << log2;
+        if log2 > 4 {
+            let cela = x + velkost <= self.sirka && y + velkost <= self.vyska;
+            // I: delí sa až na PCM 16 × 16; P: celá jednotka preskočená; na okraji obrazu delenie odvodené (bez bitu)
+            let delit = !cela || self.intra;
+            if cela {
+                // ctxInc (9.3.4.2.2): sused vľavo / hore dostupný a hlbší
+                let (gx, gy) = (x / 16, y / 16);
+                let vlavo = gx > 0 && self.hlbka[gy * self.sx + gx - 1] > hlbka;
+                let hore = gy > 0 && self.hlbka[(gy - 1) * self.sx + gx] > hlbka;
+                c.symbol(&mut self.split[usize::from(vlavo) + usize::from(hore)], u8::from(delit));
+            }
+            if delit {
+                let pol = velkost / 2;
+                for (dx, dy) in [(0, 0), (pol, 0), (0, pol), (pol, pol)] {
+                    if x + dx < self.sirka && y + dy < self.vyska {
+                        self.jednotka(c, x + dx, y + dy, log2 - 1, hlbka + 1);
+                    }
+                }
+                return;
+            }
+        }
+        // coding_unit (7.3.8.5)
+        if self.intra {
+            c.symbol(&mut self.part_mode, 1); // PART_2Nx2N
+            c.ukoncovaci(true); // pcm_flag
+            c.bity.nuly_do_zarovnania(); // pcm_alignment_zero_bit
+            self.vzorky.clear();
+            bloky(self.obraz, x, y, 16, &mut self.vzorky);
+            if self.pcm_bitov == 8 {
+                c.bity.bajty(&self.vzorky);
+            } else {
+                let posun = 8 - self.pcm_bitov;
+                for &v in &self.vzorky {
+                    c.bity.u(self.pcm_bitov, u64::from(v >> posun));
+                }
+            }
+            c.znova();
+        } else {
+            // cu_skip_flag – susedia vľavo a hore sú preskočení, ak existujú
+            let ctx = usize::from(x > 0) + usize::from(y > 0);
+            c.symbol(&mut self.skip[ctx], 1);
+        }
+        let n = velkost / 16;
+        for r in 0..n {
+            for s in 0..n {
+                let (gx, gy) = (x / 16 + s, y / 16 + r);
+                if gx < self.sx && gy * 16 < self.vyska {
+                    self.hlbka[gy * self.sx + gx] = hlbka;
+                }
+            }
+        }
+    }
+}
+
 /// A13 (žiadosť B, #20): prístupové jednotky skutočného toku H.264 v tvare Annex B – jedna jednotka = jeden
 /// buffer dekodéra (meson-vdec priraďuje časové značky podľa posunu v toku). Nová jednotka začína oddeľovačom (AUD),
 /// SPS, PPS alebo SEI za obrazom, alebo rezom s `first_mb_in_slice` = 0 (H.264 7.4.1.2.3). Štartovacie kódy ostávajú.
@@ -1380,5 +1698,56 @@ mod testy {
         assert_ne!(s8, s10);
         // 10 bitov: ue(2) = 011 namiesto ue(0) = 1 dvakrát – SPS o 4 bity dlhší (najviac o 1 B)
         assert!(s10.len() >= s8.len() && s10.len() <= s8.len() + 1, "{} {}", s8.len(), s10.len());
+    }
+
+    /// **H305:** 4K skúšobné toky pre rozhodcu FFmpeg (CI): `SKLENIK_VIDEO=… cargo test -p sklenik-klic --release --
+    /// --ignored zapis_toky_4k` zapíše `gop4k.hevc` (Main, CTB 64, 3840 × 2160) a `gop4k10.hevc` (Main 10) s čakanými
+    /// obrazmi `gop4k.yuv` (yuv420p) a `gop4k10.yuv` (yuv420p10le, bod · 4).
+    #[test]
+    #[ignore]
+    fn zapis_toky_4k() {
+        let dir =
+            std::env::var("SKLENIK_VIDEO").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+        let obrazy: Vec<Obraz> = (0..3).map(|n| vzor(3840, 2160, n)).collect();
+        for (meno, desat) in [("gop4k", false), ("gop4k10", true)] {
+            let (toky, cakane) = hevc_tok(&obrazy, &NastavenieHevc::film_4k(desat));
+            std::fs::write(format!("{dir}/{meno}.hevc"), toky.concat()).unwrap();
+            let mut yuv = Vec::new();
+            for o in &cakane {
+                for &v in o.y.iter().chain(&o.cb).chain(&o.cr) {
+                    if desat {
+                        yuv.extend_from_slice(&(u16::from(v) << 2).to_le_bytes());
+                    } else {
+                        yuv.push(v);
+                    }
+                }
+            }
+            std::fs::write(format!("{dir}/{meno}.yuv"), yuv).unwrap();
+        }
+    }
+
+    /// **H305:** strom kódovania – CTB 64 na obraze, ktorý nie je násobkom 64 (okraj delený odvodene), PCM 2 bity
+    /// (menší tok), Main 10 a úroveň podľa rozmeru; CTB 16 s PCM 8 b dáva ten istý obraz ako [`hevc_gop`].
+    #[test]
+    fn h305_tok_hevc_ctb64_a_4k() {
+        let obrazy: Vec<Obraz> = (0..4).map(|n| vzor(176, 80, n)).collect();
+        let (t16, c16) = hevc_tok(
+            &obrazy,
+            &NastavenieHevc { gop: 2, snimok_za_s: Some(25), desat_bitov: false, ctb: 16, pcm_bitov: 8 },
+        );
+        let (tg, cg) = hevc_gop(&obrazy, 2, Some(25));
+        assert_eq!(c16, cg);
+        assert_eq!(t16, tg, "CTB 16 a PCM 8 b – bajt po bajte ako hevc_gop");
+        let n = NastavenieHevc { gop: 2, snimok_za_s: Some(25), desat_bitov: true, ctb: 64, pcm_bitov: 2 };
+        let (t, c) = hevc_tok(&obrazy, &n);
+        assert_eq!(c[0], kvantuj(&obrazy[0], 2));
+        assert_eq!(c[1], c[0], "P-snímka kopíruje referenciu");
+        assert!(c[0].y.iter().all(|v| v & 0x3f == 0));
+        // PCM 2 b: IDR asi štvrtina toku s 8 b
+        assert!(t[2].len() < tg[2].len() / 3, "{} {}", t[2].len(), tg[2].len());
+        // VPS: Main 10, úroveň 3.1 pri malom obraze; 4K → 5.1
+        assert_eq!(t[0][10], 0x02);
+        assert_eq!((hevc_uroven(176, 80), hevc_uroven(1920, 1080), hevc_uroven(3840, 2160)), (93, 123, 153));
+        assert_eq!(NastavenieHevc::film_4k(false).ctb, 64);
     }
 }

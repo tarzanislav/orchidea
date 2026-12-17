@@ -435,6 +435,15 @@ jobs:
           ffmpeg -v error -i /tmp/vid/gop10.hevc -f rawvideo -pix_fmt yuv420p10le -y /tmp/vid/dek.gop10.yuv
           cmp /tmp/vid/dek.gop10.yuv /tmp/vid/gop10.yuv || { echo "H304: tok Main 10 sa nezhoduje"; exit 1; }
           echo "- ✅ H304: skúšobný tok HEVC Main 10 (10 bitov, P cez referenciu): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          # H305: 4K 3840×2160 ako skutočný film (CTB 64 delený na PCM 16×16, okraj 2160 odvodene, P preskočené) – Main aj Main 10
+          SKLENIK_VIDEO=/tmp/vid cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored zapis_toky_4k
+          ffmpeg -v error -i /tmp/vid/gop4k.hevc -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.gop4k.yuv
+          cmp /tmp/vid/dek.gop4k.yuv /tmp/vid/gop4k.yuv
+          echo "- ✅ H305: skúšobný tok HEVC 4K 3840×2160 Main (CTB 64): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          ffmpeg -v error -i /tmp/vid/gop4k10.hevc -f rawvideo -pix_fmt yuv420p10le -y /tmp/vid/dek.gop4k10.yuv
+          cmp /tmp/vid/dek.gop4k10.yuv /tmp/vid/gop4k10.yuv
+          echo "- ✅ H305: skúšobný tok HEVC 4K 3840×2160 Main 10 (CTB 64): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f /tmp/vid/*4k*
       # H28 (6. 12. 2026, žiadosť D): snímka NV12 v pamäti obrazu (hlúpy buffer KMS) pre softvérový dekodér HEVC –
       # virtuálna obrazovka vkms behúňa (jadro Azure ju má, F7 b); prvé behy len hlásia (continue-on-error)
       # H66 (7. 12. 2026): na tej istej obrazovke aj otvorenie bez zmeny režimu (rovnaký režim bez ALLOW_MODESET, aj
