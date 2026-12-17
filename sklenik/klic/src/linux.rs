@@ -2044,6 +2044,36 @@ fn nastav_rezervu_pamate(pamat_kb: u64) {
     }
 }
 
+/// **H302 (H291 #7):** nastavenia jadra pri štarte – (súbor, hodnota, meno do denníka).
+/// - `kernel.io_uring_disabled=2` (Linux 6.6+): io_uring nepoužívame, menšia plocha útoku (ChromeOS, kCTF);
+/// - THP `madvise`: veľké stránky len pre program, ktorý o ne požiada (jadro Amlogic má predvolené „always“);
+/// - MGLRU zapnuté (aj keď ho nové jadro zapína samo – `CONFIG_LRU_GEN_ENABLED`).
+pub(crate) const NASTAVENIA_JADRA: [(&str, &str, &str); 3] = [
+    ("/proc/sys/kernel/io_uring_disabled", "2", "io_uring_disabled=2"),
+    ("/sys/kernel/mm/transparent_hugepage/enabled", "madvise", "THP=madvise"),
+    ("/sys/kernel/mm/lru_gen/enabled", "y", "MGLRU=zapnuté"),
+];
+
+/// H302: riadok denníka – čo sa nastavilo a čo jadro nemá (`súbor nie je` = staré jadro bez voľby).
+pub(crate) fn riadok_nastaveni_jadra(vysledky: &[(&str, bool)]) -> String {
+    let (ok, nie): (Vec<_>, Vec<_>) = vysledky.iter().partition(|(_, v)| *v);
+    let ok: Vec<&str> = ok.iter().map(|(m, _)| *m).collect();
+    let nie: Vec<&str> = nie.iter().map(|(m, _)| *m).collect();
+    format!(
+        "jadro (H302): nastavené {}; jadro nemá {}",
+        if ok.is_empty() { "nič".to_string() } else { ok.join(", ") },
+        if nie.is_empty() { "nič".to_string() } else { nie.join(", ") }
+    )
+}
+
+fn nastav_jadro_pri_starte() -> String {
+    let v: Vec<(&str, bool)> = NASTAVENIA_JADRA
+        .iter()
+        .map(|(cesta, hodnota, meno)| (*meno, fs::write(cesta, hodnota).is_ok()))
+        .collect();
+    riadok_nastaveni_jadra(&v)
+}
+
 fn zapni_zram(poda: &ProfilHardveru) -> Option<u64> {
     if !poda.mala_pamat() {
         return None;
@@ -2558,6 +2588,8 @@ pub fn spusti() {
     let zram_mb = if pid1 { zapni_zram(&poda) } else { None };
     if pid1 {
         nastav_rezervu_pamate(poda.pamat_kb);
+        // H302 (H291 #7): io_uring vypnuté, THP len na požiadanie – aj na starom jadre, kde voľby existujú
+        hlas(&nastav_jadro_pri_starte());
     }
     // meranie rýchlosti karty na pozadí (pár sekúnd po štarte, aby nebrzdilo štart)
     // meranie rýchlosti karty na pozadí – spustí sa, keď je karta v systéme (na RPi 3 sa karta objaví
@@ -7115,6 +7147,20 @@ mod skusky_strazcu_hybridu {
         assert_eq!(rezerva_pamate_kb(8_000_000, 11_000), 32 * 1024); // RPi 5 8 GB – strop
         assert_eq!(rezerva_pamate_kb(948_000, 3_800), 8 * 1024); // RPi 3 B+ 1 GB – spodok
         assert_eq!(rezerva_pamate_kb(948_000, 45_056), 45_056); // jadro má viac – bez zmeny
+    }
+
+    /// H302: nastavenia jadra pri štarte – riadok denníka (staré jadro bez io_uring_disabled a MGLRU).
+    #[test]
+    fn h302_riadok_nastaveni_jadra() {
+        assert_eq!(NASTAVENIA_JADRA[0], ("/proc/sys/kernel/io_uring_disabled", "2", "io_uring_disabled=2"));
+        let r = riadok_nastaveni_jadra(&[
+            ("io_uring_disabled=2", false),
+            ("THP=madvise", true),
+            ("MGLRU=zapnuté", false),
+        ]);
+        assert_eq!(r, "jadro (H302): nastavené THP=madvise; jadro nemá io_uring_disabled=2, MGLRU=zapnuté");
+        let r = riadok_nastaveni_jadra(&[("a", true)]);
+        assert_eq!(r, "jadro (H302): nastavené a; jadro nemá nič");
     }
 
     #[test]
