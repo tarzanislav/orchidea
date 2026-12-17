@@ -1487,6 +1487,64 @@ pub fn max_bitrate(m: &impl MiestoS3, strop: Option<u64>) -> Option<u64> {
     max_bitrate_z(&merania(m).unwrap_or_default(), strop)
 }
 
+/// **H307:** strop toku profilu pri 4K s gigabitom (b/s). Meranie pri linke 100 Mb/s (H300) dá najviac ~94 Mb/s →
+/// `max_bitrate` ~65 Mb/s a server by 4K remux (50–100 Mb/s, H303) odmietol alebo prekódoval, hoci KLÍČ preň linku na
+/// čas filmu prepne na 1000 Mb/s (H303). 120 Mb/s: najvyšší celkový tok disku Ultra HD Blu-ray je 128 Mb/s (bežný 4K
+/// remux 50–100 Mb/s); 4K HEVC úroveň 5.1 Main tier dovoľuje 40 Mb/s, High tier 160 Mb/s – strop je pod High tier.
+/// Gigabit (~940 Mb/s užitočných) má pri 120 Mb/s rezervu 7×. **[H]** dekodér 02 pri toku nad 100 Mb/s nezmeraný;
+/// poistka H303 (zásobník) ostáva.
+pub const STROP_GIGABIT_4K: u64 = 120_000_000;
+/// **H307:** meranie nad touto hodnotou nemohlo prejsť linkou 100 Mb/s (užitočných ~94 Mb/s) – nie je ňou obmedzené.
+pub const MERANIE_NAD_LINKOU_100: u64 = 100_000_000;
+
+/// **H307:** strop toku do profilu a dôvod pre denník.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StropProfilu {
+    pub bps: Option<u64>,
+    /// `meranie` / `bez_merania` (ako pred H307), `gigabit_meranie` (meranie nad 100 Mb/s), `gigabit_odhad`
+    pub dovod: &'static str,
+}
+
+/// **H307:** strop toku do profilu. `gigabit_4k` = platí všetko: S905X3, jadro so `sklenik_hevc_4k`, `hevc_4k` a
+/// `siet_4k` nie sú `nie`, linka vie 1000 Mb/s. Inak (aj bez merania) presne ako [`max_bitrate_z`].
+/// S gigabitom: meranie, ktoré nie je obmedzené linkou 100 Mb/s (najmenšie z posledných nad
+/// [`MERANIE_NAD_LINKOU_100`]) → 70 % z neho, najviac [`STROP_GIGABIT_4K`]; inak [`STROP_GIGABIT_4K`].
+pub fn strop_profilu(merania: &[u64], strop_dosky: Option<u64>, gigabit_4k: bool) -> StropProfilu {
+    let najmensie = merania.iter().copied().min();
+    let Some(najmensie) = najmensie.filter(|_| gigabit_4k) else {
+        return StropProfilu {
+            bps: max_bitrate_z(merania, strop_dosky),
+            dovod: if merania.is_empty() { "bez_merania" } else { "meranie" },
+        };
+    };
+    let strop = strop_dosky.map_or(STROP_GIGABIT_4K, |s| s.min(STROP_GIGABIT_4K));
+    if najmensie > MERANIE_NAD_LINKOU_100 {
+        StropProfilu { bps: max_bitrate_z(merania, Some(strop)), dovod: "gigabit_meranie" }
+    } else {
+        StropProfilu { bps: Some(strop), dovod: "gigabit_odhad" }
+    }
+}
+
+/// **H307:** riadok denníka – použitý strop toku profilu S3 a dôvod.
+pub fn riadok_stropu(
+    s: StropProfilu,
+    merania: &[u64],
+    linka: Option<&str>,
+    hevc_4k: bool,
+    siet_4k: bool,
+) -> String {
+    let mbs = |b: u64| format!("{:.1}", b as f64 / 1e6);
+    format!(
+        "S3_STROP_TOKU strop_mbs={} dovod={} meranie_mbs={} linka_1000={} hevc_4k={} siet_4k={} (H307)",
+        s.bps.map_or("bez_obmedzenia".into(), mbs),
+        s.dovod,
+        merania.iter().copied().min().map_or("-".into(), mbs),
+        linka.unwrap_or("nie"),
+        u8::from(hevc_4k),
+        u8::from(siet_4k),
+    )
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // R430: profil schopností podľa dosky
 // ---------------------------------------------------------------------------------------------------------------
@@ -1789,13 +1847,33 @@ pub fn strop_toku(t: TriedaDosky) -> Option<u64> {
 /// (predvolene áno); 10 bitov sa hlási, len keď ho vie aj bežiace jadro.
 /// **H305:** `hevc_4k` = prepínač `hevc_4k` v SKLENIK.TXT (predvolene áno); 4K sa hlási len na S905X3 s jadrom, ktoré
 /// ho vie ([`jadro_vie_hevc_4k`]).
-pub fn profil_krabicky(m: &impl MiestoS3, hevc_10bit: bool, hevc_4k: bool) -> (lyra_s3::Schopnosti, String) {
+/// **H307:** `siet_4k` = prepínač `siet_4k` (H303); pri 4K s linkou, ktorá vie 1000 Mb/s, strop toku podľa
+/// [`strop_profilu`], nie z merania pri linke 100 Mb/s. Tretia hodnota = riadok denníka `S3_STROP_TOKU`.
+pub fn profil_krabicky(
+    m: &impl MiestoS3,
+    hevc_10bit: bool,
+    hevc_4k: bool,
+    siet_4k: bool,
+) -> (lyra_s3::Schopnosti, String, String) {
     let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
     let t = trieda_dosky(hw.cip.as_deref());
     let dekoder = sklenik_v4l2::najdi();
     let main10 = hevc_10bit && jadro_vie_hevc_main10(Path::new("/"));
     let uhd = hevc_4k && t == TriedaDosky::S905x3 && jadro_vie_hevc_4k(Path::new("/"));
-    profil(t, dekoder.as_ref(), main10, uhd, max_bitrate(m, strop_toku(t)))
+    // linka sa číta len pri 4K so sieťou H303 (jedno čítanie ioctl, nič sa nemení)
+    let linka = (uhd && siet_4k)
+        .then(|| {
+            crate::siet_4k::drotova_linka_gigabit(
+                Path::new("/sys/class/net"),
+                &crate::sys::ethernet_schopnosti,
+            )
+        })
+        .flatten();
+    let merania = merania(m).unwrap_or_default();
+    let strop = strop_profilu(&merania, strop_toku(t), linka.is_some());
+    let riadok = riadok_stropu(strop, &merania, linka, uhd, siet_4k);
+    let (s, text) = profil(t, dekoder.as_ref(), main10, uhd, strop.bps);
+    (s, text, riadok)
 }
 
 /// Odtlačok profilu: CRC-32 z `zariadenie` + JSON profilu – rovnaký odtlačok = profil sa znova neposiela.
@@ -14484,6 +14562,61 @@ mod skusky {
         assert_eq!(max_bitrate_z(&[47_890_000, 33_333_333], None), Some(23_300_000));
         assert_eq!(max_bitrate_z(&[47_890_000, 33_333_333], Some(20_000_000)), Some(20_000_000));
         assert_eq!(mb_s(23_350_000), "23,3 Mb/s");
+    }
+
+    /// H307: strop toku profilu pri 4K s gigabitom – nie z merania pri linke 100 Mb/s; inak bez zmeny.
+    #[test]
+    fn h307_strop_profilu() {
+        let pri_100 = [94_100_000, 93_000_000, 95_000_000];
+        // bez 4K / gigabitu presne ako doteraz (70 % z najmenšieho → 65,1 Mb/s)
+        assert_eq!(
+            strop_profilu(&pri_100, None, false),
+            StropProfilu { bps: Some(65_100_000), dovod: "meranie" }
+        );
+        assert_eq!(strop_profilu(&pri_100, None, false).bps, max_bitrate_z(&pri_100, None));
+        assert_eq!(strop_profilu(&[], None, false), StropProfilu { bps: None, dovod: "bez_merania" });
+        assert_eq!(
+            strop_profilu(&[], Some(20_000_000), false),
+            StropProfilu { bps: Some(20_000_000), dovod: "bez_merania" }
+        );
+        // bez merania ani s gigabitom nič nové (bez obmedzenia ako doteraz)
+        assert_eq!(strop_profilu(&[], None, true), StropProfilu { bps: None, dovod: "bez_merania" });
+        // 4K + gigabit, meranie pri 100 Mb/s → 120 Mb/s
+        assert_eq!(
+            strop_profilu(&pri_100, None, true),
+            StropProfilu { bps: Some(STROP_GIGABIT_4K), dovod: "gigabit_odhad" }
+        );
+        // aj pomalšie meranie (≤ 100 Mb/s) mohla obmedziť linka → odhad
+        assert_eq!(strop_profilu(&[40_000_000], None, true).dovod, "gigabit_odhad");
+        // meranie nad 100 Mb/s (gigabit) – 70 % z neho, najviac 120
+        assert_eq!(
+            strop_profilu(&[150_000_000, 400_000_000], None, true),
+            StropProfilu { bps: Some(105_000_000), dovod: "gigabit_meranie" }
+        );
+        assert_eq!(
+            strop_profilu(&[600_000_000], None, true),
+            StropProfilu { bps: Some(STROP_GIGABIT_4K), dovod: "gigabit_meranie" }
+        );
+        // jedno z posledných meraní pri 100 Mb/s → najmenšie rozhoduje → odhad
+        assert_eq!(strop_profilu(&[600_000_000, 94_000_000], None, true).dovod, "gigabit_odhad");
+        // strop dosky má prednosť
+        assert_eq!(strop_profilu(&pri_100, Some(20_000_000), true).bps, Some(20_000_000));
+        // riadok denníka
+        let s = strop_profilu(&pri_100, None, true);
+        assert_eq!(
+            riadok_stropu(s, &pri_100, Some("partner_1000"), true, true),
+            "S3_STROP_TOKU strop_mbs=120.0 dovod=gigabit_odhad meranie_mbs=93.0 linka_1000=partner_1000 \
+             hevc_4k=1 siet_4k=1 (H307)"
+        );
+        assert_eq!(
+            riadok_stropu(strop_profilu(&[], None, false), &[], None, false, true),
+            "S3_STROP_TOKU strop_mbs=bez_obmedzenia dovod=bez_merania meranie_mbs=- linka_1000=nie hevc_4k=0 \
+             siet_4k=1 (H307)"
+        );
+        // profil nesie strop do JSON pre server
+        let (p, text) = profil(TriedaDosky::S905x3, None, false, true, s.bps);
+        assert_eq!(p.max_bitrate, Some(STROP_GIGABIT_4K));
+        assert!(text.contains("tok 120.0 Mb/s"), "{text}");
     }
 
     #[test]

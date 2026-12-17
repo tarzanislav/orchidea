@@ -411,6 +411,36 @@ pub fn ethernet_rychlost(meno: &str, max_mbs: u32) -> io::Result<bool> {
     vysledok
 }
 
+/// **H307:** schopnosti linky len čítaním (`ETHTOOL_GSET`, nič nemení): (režimy, ktoré čip siete vie – `supported`,
+/// režimy, ktoré ponúka druhá strana kábla – `lp_advertising`; 0 = ovládač ich nehlási alebo linka nemá spojenie).
+/// Bity ako `SUPPORTED_*` (1000BASE-T = bity 4 a 5). Ponuku krabičky (H300 – len 100 Mb/s) to nečíta.
+pub fn ethernet_schopnosti(meno: &str) -> io::Result<(u32, u32)> {
+    if meno.is_empty() || meno.len() >= 16 || meno.contains('\0') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "neplatné meno rozhrania"));
+    }
+    // struct ethtool_cmd: 44 bajtov – supported (posun 4), lp_advertising (posun 32)
+    let mut cmd = [0u32; 11];
+    cmd[0] = ETHTOOL_GSET;
+    // SAFETY: obyčajné volanie jadra s konštantami; výsledok sa kontroluje.
+    let fd = unsafe { socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut ifr = [0u8; IFREQ];
+    ifr[..meno.len()].copy_from_slice(meno.as_bytes());
+    let ukazovatel = cmd.as_mut_ptr() as usize;
+    ifr[16..16 + size_of::<usize>()].copy_from_slice(&ukazovatel.to_ne_bytes());
+    // SAFETY: ifr obsahuje meno a ukazovateľ na cmd (44 B); obe žijú počas volania.
+    let vysledok = if unsafe { ioctl(fd, SIOCETHTOOL, ifr.as_mut_ptr()) } < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok((cmd[1], cmd[8]))
+    };
+    // SAFETY: fd je náš otvorený deskriptor, zatvára sa raz.
+    unsafe { close(fd) };
+    vysledok
+}
+
 /// Vypne úsporný režim Ethernetu (EEE) na rozhraní – na RPi 3 B+, 4 a 400 známa príčina výpadkov spojenia.
 /// Vráti `Ok(false)`, ak EEE nebolo zapnuté.
 pub fn vypni_eee(meno: &str) -> io::Result<bool> {

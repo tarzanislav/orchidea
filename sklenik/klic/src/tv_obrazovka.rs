@@ -2968,9 +2968,16 @@ fn vlakno_s3_na(
         Box::new(|m| {
             // H304: prepínač `hevc_10bit=nie` v SKLENIK.TXT vráti profil HEVC na 8 bitov
             // H305: prepínač `hevc_4k=nie` vráti profil HEVC na 1080p
-            let (s, suhrn) =
-                crate::s3::profil_krabicky(m, novinka_karty("hevc_10bit"), novinka_karty("hevc_4k"));
+            // H307: 4K s linkou 1000 Mb/s (`siet_4k`, H303) – strop toku nie z merania pri 100 Mb/s
+            let n = nastavenie_karty();
+            let (s, suhrn, strop) = crate::s3::profil_krabicky(
+                m,
+                n.novinka("hevc_10bit"),
+                n.novinka("hevc_4k"),
+                n.novinka("siet_4k"),
+            );
             println!("TV {suhrn}");
+            println!("TV {strop}");
             s
         }),
         Box::new(crate::s3::klient_siete),
