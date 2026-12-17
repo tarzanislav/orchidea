@@ -9,6 +9,8 @@
 //! - **aarch64 inde** (macOS v CI): `is_aarch64_feature_detected!("aes")`.
 //! - **x86-64:** `is_x86_feature_detected!("aes")` a `("pclmulqdq")` (štandardná knižnica, CPUID).
 //! - inde (32-bitové ARM, WASM): softvér.
+//! - **H302:** `ORCHIDEA_VYZADUJ_AES=soft` softvérovú cestu aj **vynúti** (CI v QEMU `-cpu cortex-a53`, ktorý AES má,
+//!   kým RPi 3 a 400 ho nemajú – cesta bez AES sa tak skúša aj na emulovanej doske). Ostatné hodnoty len overujú.
 
 use super::Cesta;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -46,7 +48,15 @@ pub(super) fn arm_aes_pmull(hwcap: u64) -> bool {
     hwcap & (HWCAP_AES | HWCAP_PMULL) == HWCAP_AES | HWCAP_PMULL
 }
 
+/// H302: hodnota premennej `ORCHIDEA_VYZADUJ_AES` vynúti softvérovú cestu?
+fn vynutena_softver(v: Option<&str>) -> bool {
+    v.is_some_and(|v| v.trim().eq_ignore_ascii_case("soft"))
+}
+
 fn zisti() -> Cesta {
+    if vynutena_softver(std::env::var("ORCHIDEA_VYZADUJ_AES").ok().as_deref()) {
+        return Cesta::Softver;
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq") {
@@ -93,6 +103,13 @@ pub(super) fn zistena() -> Cesta {
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// H302: len `soft` (bez ohľadu na veľkosť písmen a medzery) vynúti softvér; `arm`, `x86` a prázdna nie.
+    #[test]
+    fn vynutena_softverova_cesta() {
+        assert!(vynutena_softver(Some("soft")) && vynutena_softver(Some(" SOFT ")));
+        assert!(!vynutena_softver(Some("arm")) && !vynutena_softver(Some("")) && !vynutena_softver(None));
+    }
 
     #[test]
     fn hwcap_z_pomocneho_vektora() {
