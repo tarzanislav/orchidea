@@ -31,15 +31,35 @@
  *   snímka        AV_SCRATCH_1 + 4·i: index buffra (bity 0–4), štruktúra (5–7), chyba (bit 9), posun v toku
  *                 (16–31, horná polovica v AV_SCRATCH_A + 4·(i/2)); vrátenie buffra AV_SCRATCH_7 alebo 8 = index + 1
  *
+ * H323 (18. 12. 2026, posudok H320 časť 3) – päť poistiek, aby vlastný kodek neopakoval nálezy posudku HEVC (H314):
+ *   1. súbeh pri zastavení: príznak zastavuje pod zámkom (vlákno prerušenia, pokračovanie aj strážca potom nič
+ *      nerobia) a synchronize_irq pred uvoľnením pamätí – vlákno prerušenia už nesiahne na uvoľnený stav,
+ *   2. stropy čísel z mikrokódu: najviac 16 snímok na prerušenie, index buffra pod počtom buffrov, najviac 16
+ *      referencií (ITU-T H.264 A.3.1), rozmery v MB do najväčšieho obrazu formátu, orezanie menšie ako obraz,
+ *   3. veľkosť buffra: obvod zapisuje celé rady makroblokov s krokom plátna – buffer, do ktorého sa nezmestia
+ *      (orezanie 16 a viac riadkov), sa odmietne (amvdec_abort), aj neúspešné nastavenie plátien,
+ *   4. 4 GiB toku: poloha v toku je 32-bitová; porovnanie so znamienkom je v spoločnej funkcii
+ *      amvdec_dst_buf_done_offset (úprava H319 v sklenik-hevc.patch – tu sa NEOPAKUJE). Vlastný kodek k tomu maže
+ *      značky staršie o viac ako 1 GiB toku (snímku už nedostanú; po 2 GiB by vyzerali ako značky z budúcnosti),
+ *   5. chyby: snímka s príznakom chyby sa ohlási (poradie, buffer, poloha v toku – sklenik_h264_chybna
+ *      a hlásenie jadra), neznámy príkaz mikrokódu sa spočíta a ohlási, strážca zaseknutia (vstup čaká, voľné
+ *      buffre sú, prerušenie neprišlo 5 s) – sklenik_h264_zaseknuti; sklenik_h264_strazca = 2 reláciu aj preruší.
+ * Chladnejšie: pamäť pohybových vektorov sa pri ďalšej zmene zdroja s rovnakou veľkosťou nealokuje znova.
+ *
  * Ďalšie kroky (návrh, H310): vlastný rozbor toku pred mikrokódom (disable_deblocking_filter_idc, rezy) a pri
  * idc ≠ 0 na SM1 obchádzka; takt VDEC_1 podľa náročnosti filmu (tok, rozlíšenie, fps) s meraním tepla ako pri
  * HEVC; vlastná postupnosť konca toku (zatiaľ z kodeku hlavného jadra).
  */
 
+#include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
 
@@ -67,11 +87,38 @@ static unsigned int sklenik_h264_chyb_dekodera;
 module_param(sklenik_h264_chyb_dekodera, uint, 0444);
 MODULE_PARM_DESC(sklenik_h264_chyb_dekodera, "H310: súčet chýb dekodéra (AV_SCRATCH_D) v poslednej relácii");
 
+/* H323: poistky – počty poslednej relácie (len čítanie) a strážca */
+static unsigned int sklenik_h264_chybna;
+module_param(sklenik_h264_chybna, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_chybna, "H323: poradie poslednej snímky s príznakom chyby mikrokódu (od 1; 0 = žiadna)");
+static unsigned int sklenik_h264_odmietnutych;
+module_param(sklenik_h264_odmietnutych, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_odmietnutych, "H323: čísel mikrokódu mimo stropu (počet snímok, index buffra, neznámy príkaz)");
+static unsigned int sklenik_h264_zaseknuti;
+module_param(sklenik_h264_zaseknuti, uint, 0444);
+MODULE_PARM_DESC(sklenik_h264_zaseknuti, "H323: koľkokrát strážca ohlásil zaseknutý dekodér v poslednej relácii");
+static int sklenik_h264_strazca = 1;
+module_param(sklenik_h264_strazca, int, 0644);
+MODULE_PARM_DESC(sklenik_h264_strazca, "H323: strážca zaseknutia (0 = vypnutý, 1 = len hlási, 2 = hlási a preruší reláciu)");
+
 #define SKL_EXT_MIKROKOD	(20 * SZ_1K)
 #define SKL_PRACOVNA		0x1ee000
 #define SKL_SEI			(8 * SZ_1K)
 #define SKL_POSUN_PRACOVNEJ	0x1000000
 #define SKL_MV_NA_MB		96
+
+/* H323: stropy čísel z mikrokódu */
+#define SKL_NAJVIAC_SNIMOK	16	/* snímok ohlásených jedným prerušením */
+#define SKL_NAJVIAC_REFERENCII	16	/* ITU-T H.264 A.3.1: MaxDpbFrames najviac 16 */
+#define SKL_NAJVIAC_BUFFROV	32	/* index buffra má 5 bitov, sess->fw_idx_to_vb2_idx 32 miest */
+#define SKL_KROK_PLATNA		32	/* amvdec_set_canvases: šírka plátna zarovnaná na 32 */
+/* H323: strážca zaseknutia */
+#define SKL_STRAZCA_KROK_MS	2000
+#define SKL_STRAZCA_TICHO_MS	5000
+#define SKL_STRAZCA_VSTUP	4	/* toľko paketov musí čakať za poslednou vydanou snímkou */
+/* H323: značka staršia o toľko bajtov toku svoju snímku už nedostane; krok polohy, ktorému sa ešte verí */
+#define SKL_STARA_ZNACKA	SZ_1G
+#define SKL_KROK_POLOHY		SZ_64M
 
 /* príkazy mikrokódu (AV_SCRATCH_0 bity 0–7) */
 #define PR_MASKA		GENMASK(7, 0)
@@ -112,6 +159,25 @@ struct skl_h264 {
 	u32 chybnych;
 	u32 chyb;
 	ktime_t start;
+	/*
+	 * H323: zámok stavu – vlákno prerušenia, pokračovanie (resume) a strážca. Nedrží sa cez amvdec_src_change
+	 * (tá volá resume toho istého kodeku).
+	 */
+	struct mutex zamok;
+	/* H323: dekodér sa zastavuje – nastaví sa pod zámkom ako prvý krok skl_stop; odvtedy nikto nič nerobí */
+	bool zastavuje;
+	/* zmena zdroja ohlásená, mikrokód čaká na pokračovanie (strážca vtedy mlčí) */
+	bool caka_pokracovanie;
+	int irq;
+	u32 buffrov;
+	u32 odmietnutych;
+	/* poloha v toku poslednej vydanej snímky (strážca, staré značky) */
+	u32 posledny_posun;
+	bool posun_plati;
+	struct amvdec_session *sess;
+	struct delayed_work strazca;
+	bool zaseknute;
+	u32 zaseknuti;
 };
 
 /*
@@ -133,6 +199,97 @@ static void skl_uvolni(struct amvdec_core *core, void **vaddr, dma_addr_t paddr,
 	*vaddr = NULL;
 }
 
+static void skl_odmietni(struct skl_h264 *h)
+{
+	h->odmietnutych++;
+	WRITE_ONCE(sklenik_h264_odmietnutych, h->odmietnutych);
+}
+
+/*
+ * H323 (poistka 4): značky staršie o viac ako 1 GiB toku svoju snímku už nedostanú (paket bez snímky, snímka
+ * zahodená mikrokódom, druhé pole v samostatnom pakete). Spoločné hľadanie ich nikdy nemaže a po 2 GiB by
+ * pri porovnaní so znamienkom vyzerali ako značky z budúcnosti – 32 snímok bez času za každú. Maže sa len vtedy,
+ * keď poloha nadväzuje na predošlú (pokazenej polohe z mikrokódu sa neverí).
+ */
+static void skl_stare_znacky(struct amvdec_session *sess, struct skl_h264 *h, u32 posun)
+{
+	struct amvdec_timestamp *z, *n;
+	unsigned long flags;
+	int zmazanych = 0;
+
+	if (!h->posun_plati || posun - h->posledny_posun > SKL_KROK_POLOHY)
+		return;
+	spin_lock_irqsave(&sess->ts_spinlock, flags);
+	list_for_each_entry_safe(z, n, &sess->timestamps, list) {
+		if ((s32)(z->offset - posun) >= -(s32)SKL_STARA_ZNACKA)
+			continue;
+		list_del(&z->list);
+		kfree(z);
+		zmazanych++;
+	}
+	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
+	if (zmazanych)
+		atomic_sub(zmazanych, &sess->esparser_queued_bufs);
+}
+
+/* Počet paketov vstupu, ktoré čakajú za poslednou vydanou snímkou (bez nej všetky). */
+static u32 skl_caka_vstup(struct amvdec_session *sess, struct skl_h264 *h)
+{
+	struct amvdec_timestamp *z;
+	unsigned long flags;
+	u32 pocet = 0;
+
+	spin_lock_irqsave(&sess->ts_spinlock, flags);
+	list_for_each_entry(z, &sess->timestamps, list)
+		if (!h->posun_plati || (s32)(z->offset - h->posledny_posun) > 0)
+			pocet++;
+	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
+	return pocet;
+}
+
+/*
+ * H323 (poistka 5): strážca zaseknutia. Dekodér stojí, keď 5 s neprišlo prerušenie, hoci vstup čaká (za poslednou
+ * vydanou snímkou je o SKL_STRAZCA_VSTUP paketov viac, ako môže dekodér držať dekódovaných a nevydaných –
+ * referencie + 1) a ovládač má viac buffrov, ako môže dekodér držať nevydaných (pri pauze program buffre nevracia,
+ * pri konci toku sa nehodnotí). Nesiaha na registre (po vypnutí napájania by nemal na čo) – len na stav relácie.
+ * Je to odhad, nie dôkaz (tok s dvoma paketmi na snímku nechá značky navyše) – predvolene preto iba hlási.
+ */
+static void skl_strazca(struct work_struct *praca)
+{
+	struct skl_h264 *h = container_of(to_delayed_work(praca), struct skl_h264, strazca);
+	struct amvdec_session *sess = h->sess;
+	int rezim = READ_ONCE(sklenik_h264_strazca);
+	bool prerusit = false;
+
+	mutex_lock(&h->zamok);
+	if (h->zastavuje) {
+		mutex_unlock(&h->zamok);
+		return;
+	}
+	if (rezim > 0 && !h->zaseknute && !h->caka_pokracovanie && h->buffrov && !sess->should_stop &&
+	    !sess->sklenik_stop &&
+	    time_is_before_jiffies64(sess->last_irq_jiffies + msecs_to_jiffies(SKL_STRAZCA_TICHO_MS))) {
+		u32 vstup = skl_caka_vstup(sess, h);
+		u32 volne = v4l2_m2m_num_dst_bufs_ready(sess->m2m_ctx);
+
+		if (vstup >= h->referencii + 1 + SKL_STRAZCA_VSTUP && volne >= h->referencii + 2) {
+			h->zaseknute = true;
+			h->zaseknuti++;
+			WRITE_ONCE(sklenik_h264_zaseknuti, h->zaseknuti);
+			dev_err(sess->core->dev,
+				"sklenik-h264: dekodér stojí – %u ms bez prerušenia, vstup čaká (%u paketov), buffrov v ovládači %u z %u, vydaných snímok %u\n",
+				jiffies_to_msecs(get_jiffies_64() - sess->last_irq_jiffies), vstup, volne,
+				h->buffrov, h->snimok);
+			prerusit = rezim >= 2;
+		}
+	}
+	if (prerusit)
+		amvdec_abort(sess);
+	else
+		schedule_delayed_work(&h->strazca, msecs_to_jiffies(SKL_STRAZCA_KROK_MS));
+	mutex_unlock(&h->zamok);
+}
+
 static int skl_nahraj_mikrokod(struct amvdec_session *sess, const u8 *data, u32 len)
 {
 	struct amvdec_core *core = sess->core;
@@ -149,6 +306,11 @@ static int skl_nahraj_mikrokod(struct amvdec_session *sess, const u8 *data, u32 
 		return -ENOMEM;
 	}
 	memcpy(h->ext_vaddr, data, SKL_EXT_MIKROKOD);
+	mutex_init(&h->zamok);
+	INIT_DELAYED_WORK(&h->strazca, skl_strazca);
+	h->sess = sess;
+	/* H323: číslo prerušenia dekodéra – skl_stop naň pred uvoľnením pamätí počká */
+	h->irq = platform_get_irq_byname_optional(to_platform_device(core->dev), "vdec");
 	sess->priv = h;
 	return 0;
 }
@@ -179,7 +341,12 @@ static int skl_start(struct amvdec_session *sess)
 	WRITE_ONCE(sklenik_h264_snimok, 0);
 	WRITE_ONCE(sklenik_h264_chybnych, 0);
 	WRITE_ONCE(sklenik_h264_chyb_dekodera, 0);
-	dev_info(core->dev, "sklenik-h264: vlastný kodek H.264 (H310), oprava chýb %s\n", oprava ? "áno" : "nie");
+	WRITE_ONCE(sklenik_h264_chybna, 0);
+	WRITE_ONCE(sklenik_h264_odmietnutych, 0);
+	WRITE_ONCE(sklenik_h264_zaseknuti, 0);
+	dev_info(core->dev, "sklenik-h264: vlastný kodek H.264 (H310, poistky H323), oprava chýb %s\n",
+		 oprava ? "áno" : "nie");
+	schedule_delayed_work(&h->strazca, msecs_to_jiffies(SKL_STRAZCA_KROK_MS));
 	return 0;
 }
 
@@ -190,14 +357,28 @@ static int skl_stop(struct amvdec_session *sess)
 
 	if (!h)
 		return 0;
+	/*
+	 * H323 (poistka 1, ako H314 K4 pri HEVC): pamäte sa uvoľnia až vtedy, keď na ne nikto nesiaha.
+	 *   1. príznak zastavuje pod zámkom – vlákno prerušenia, pokračovanie ani strážca odteraz nič nezačnú,
+	 *   2. počkať na vlákno prerušenia (vdec_1 už prerušenie zamaskoval a procesor mikrokódu zastavil, ale
+	 *      vlákno mohlo ešte bežať alebo čakať na zámok),
+	 *   3. zrušiť strážcu (sám sa po príznaku neplánuje).
+	 */
+	mutex_lock(&h->zamok);
+	h->zastavuje = true;
+	mutex_unlock(&h->zamok);
+	if (h->irq > 0)
+		synchronize_irq(h->irq);
+	cancel_delayed_work_sync(&h->strazca);
 	dev_info(core->dev,
-		 "sklenik-h264: %u snímok, s chybou %u, chýb dekodéra %u, %lld ms, %ux%u MB, referencií %u\n",
+		 "sklenik-h264: %u snímok, s chybou %u, chýb dekodéra %u, %lld ms, %ux%u MB, referencií %u, odmietnutých čísel %u, zaseknutí %u\n",
 		 h->snimok, h->chybnych, h->chyb, ktime_ms_delta(ktime_get(), h->start), h->mb_sirka, h->mb_vyska,
-		 h->referencii);
+		 h->referencii, h->odmietnutych, h->zaseknuti);
 	skl_uvolni(core, &h->ext_vaddr, h->ext_paddr, SKL_EXT_MIKROKOD);
 	skl_uvolni(core, &h->prac_vaddr, h->prac_paddr, SKL_PRACOVNA);
 	skl_uvolni(core, &h->mv_vaddr, h->mv_paddr, h->mv_velkost);
 	skl_uvolni(core, &h->sei_vaddr, h->sei_paddr, SKL_SEI);
+	mutex_destroy(&h->zamok);
 	return 0;
 }
 
@@ -221,48 +402,132 @@ static void skl_pomer_stran(struct amvdec_session *sess)
 		sess->pixelaspect = skl_pomery[idc];
 }
 
-static void skl_zmena_zdroja(struct amvdec_session *sess)
+/*
+ * Zmena zdroja (pod zámkom): rozmery a počet referencií z mikrokódu s kontrolou stropov (H323, poistka 2).
+ * Vráti true a rozmery obrazu, keď sa má ohlásiť; false = relácia prerušená.
+ */
+static bool skl_zmena_zdroja(struct amvdec_session *sess, u32 *sirka, u32 *vyska)
 {
 	struct amvdec_core *core = sess->core;
 	struct skl_h264 *h = sess->priv;
 	u32 info = amvdec_read_dos(core, AV_SCRATCH_1);
 	u32 orezanie = amvdec_read_dos(core, AV_SCRATCH_6);
 	u32 mb_spolu = (info >> 8) & 0xffff;
+	u32 mb_sirka = info & 0xff;
+	u32 referencii = ((info >> 24) & 0x7f) + 1;
+	u32 vpravo = (orezanie >> 16) & 0xff;
+	u32 dole = orezanie & 0xff;
+	u32 mb_vyska;
 
-	h->mb_sirka = info & 0xff;
-	if (!h->mb_sirka || !mb_spolu) {
+	if (!mb_sirka || !mb_spolu) {
 		dev_err(core->dev, "sklenik-h264: mikrokód hlási nulové rozmery (%08x)\n", info);
-		amvdec_abort(sess);
-		return;
+		goto zle;
 	}
-	h->mb_vyska = mb_spolu / h->mb_sirka;
-	h->referencii = ((info >> 24) & 0x7f) + 1;
+	mb_vyska = mb_spolu / mb_sirka;
+	/* stropy: obraz najviac ako formát (3840 × 2160), referencií najviac 16, orezanie menšie ako obraz */
+	if (!mb_vyska || mb_sirka * 16 > ALIGN(sess->fmt_out->max_width, 16) ||
+	    mb_vyska * 16 > ALIGN(sess->fmt_out->max_height, 16) || referencii > SKL_NAJVIAC_REFERENCII ||
+	    vpravo >= mb_sirka * 16 || dole >= mb_vyska * 16) {
+		dev_err(core->dev,
+			"sklenik-h264: čísla mikrokódu mimo stropu – %ux%u MB, referencií %u, orezanie %u/%u (%08x %08x)\n",
+			mb_sirka, mb_vyska, referencii, vpravo, dole, info, orezanie);
+		goto zle;
+	}
+	h->mb_sirka = mb_sirka;
+	h->mb_vyska = mb_vyska;
+	h->referencii = referencii;
+	h->caka_pokracovanie = true;
 	sess->keyframe_found = 1;
 	skl_pomer_stran(sess);
-	/* dekodér drží referencie a ešte 5 snímok (poradie zobrazenia, výstup) */
-	amvdec_src_change(sess, h->mb_sirka * 16 - ((orezanie >> 16) & 0xff), h->mb_vyska * 16 - (orezanie & 0xff),
-			  h->referencii + 5);
+	*sirka = mb_sirka * 16 - vpravo;
+	*vyska = mb_vyska * 16 - dole;
+	return true;
+zle:
+	skl_odmietni(h);
+	amvdec_abort(sess);
+	return false;
+}
+
+/*
+ * H323 (poistka 3): obvod zapisuje snímku po celých radoch makroblokov s krokom plátna (šírka zarovnaná na 32).
+ * Pri 1080p (1088 riadkov) sa to do buffra zmestí; pri orezaní o 16 a viac riadkov alebo stĺpcov nie.
+ */
+static bool skl_buffre_stacia(struct amvdec_session *sess, struct skl_h264 *h)
+{
+	struct v4l2_m2m_buffer *buf;
+	u32 krok = ALIGN(sess->width, SKL_KROK_PLATNA);
+	u32 jas = krok * h->mb_vyska * 16;
+
+	if (krok < h->mb_sirka * 16) {
+		dev_err(sess->core->dev, "sklenik-h264: plátno %u bodov je užšie ako %u makroblokov\n", krok,
+			h->mb_sirka);
+		return false;
+	}
+	v4l2_m2m_for_each_dst_buf(sess->m2m_ctx, buf) {
+		struct vb2_buffer *vb = &buf->vb.vb2_buf;
+
+		if (vb->num_planes < 2 || vb2_plane_size(vb, 0) < jas || vb2_plane_size(vb, 1) < jas / 2) {
+			dev_err(sess->core->dev,
+				"sklenik-h264: buffer %u je menší (%lu + %lu B) ako celé rady makroblokov (%u + %u B)\n",
+				vb->index, vb2_plane_size(vb, 0), vb->num_planes < 2 ? 0 : vb2_plane_size(vb, 1),
+				jas, jas / 2);
+			return false;
+		}
+	}
+	return true;
 }
 
 static void skl_pokracuj(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
 	struct skl_h264 *h = sess->priv;
-	u32 mb = ALIGN(h->mb_sirka, 4) * ALIGN(h->mb_vyska, 4);
+	u32 mb, velkost;
 
-	amvdec_set_canvases(sess, (u32[]){ ANC0_CANVAS_ADDR, 0 }, (u32[]){ 24, 0 });
-	/* ďalšia zmena zdroja v tej istej relácii: stará pamäť vektorov preč */
-	skl_uvolni(core, &h->mv_vaddr, h->mv_paddr, h->mv_velkost);
-	h->mv_velkost = mb * SKL_MV_NA_MB * h->referencii;
-	h->mv_vaddr = dma_alloc_coherent(core->dev, h->mv_velkost, &h->mv_paddr, GFP_KERNEL);
-	if (!h->mv_vaddr) {
-		amvdec_abort(sess);
+	if (!h)
 		return;
+	mutex_lock(&h->zamok);
+	if (h->zastavuje)
+		goto von;
+	if (!h->mb_sirka || !h->mb_vyska || !h->referencii || !sess->num_dst_bufs ||
+	    sess->num_dst_bufs > SKL_NAJVIAC_BUFFROV) {
+		dev_err(core->dev, "sklenik-h264: pokračovanie bez rozmerov alebo s %u bufframi\n",
+			sess->num_dst_bufs);
+		goto zle;
 	}
+	if (amvdec_set_canvases(sess, (u32[]){ ANC0_CANVAS_ADDR, 0 }, (u32[]){ 24, 0 })) {
+		dev_err(core->dev, "sklenik-h264: plátna snímok sa nenastavili\n");
+		goto zle;
+	}
+	if (!skl_buffre_stacia(sess, h))
+		goto zle;
+	mb = ALIGN(h->mb_sirka, 4) * ALIGN(h->mb_vyska, 4);
+	velkost = mb * SKL_MV_NA_MB * h->referencii;
+	if (h->mv_vaddr && h->mv_velkost == velkost) {
+		/* H323: ďalšia zmena zdroja s rovnakou veľkosťou – tá istá pamäť vektorov, len vynulovaná */
+		memset(h->mv_vaddr, 0, velkost);
+	} else {
+		skl_uvolni(core, &h->mv_vaddr, h->mv_paddr, h->mv_velkost);
+		h->mv_velkost = velkost;
+		h->mv_vaddr = dma_alloc_coherent(core->dev, h->mv_velkost, &h->mv_paddr, GFP_KERNEL);
+		if (!h->mv_vaddr) {
+			dev_err(core->dev, "sklenik-h264: pamäť vektorov %u B sa nedala alokovať\n", velkost);
+			goto zle;
+		}
+	}
+	h->buffrov = sess->num_dst_bufs;
+	h->caka_pokracovanie = false;
+	h->zaseknute = false;
 	amvdec_write_dos(core, AV_SCRATCH_1, h->mv_paddr);
 	amvdec_write_dos(core, AV_SCRATCH_4, h->mv_paddr + h->mv_velkost);
 	amvdec_write_dos(core, AV_SCRATCH_0,
-			 (h->referencii << 24) | (sess->num_dst_bufs << 16) | ((h->referencii - 1) << 8));
+			 (h->referencii << 24) | (h->buffrov << 16) | ((h->referencii - 1) << 8));
+von:
+	mutex_unlock(&h->zamok);
+	return;
+zle:
+	skl_odmietni(h);
+	mutex_unlock(&h->zamok);
+	amvdec_abort(sess);
 }
 
 static void skl_snimky(struct amvdec_session *sess, u32 stav)
@@ -272,6 +537,14 @@ static void skl_snimky(struct amvdec_session *sess, u32 stav)
 	u32 chyb = amvdec_read_dos(core, AV_SCRATCH_D);
 	u32 pocet = (stav >> 8) & 0xff;
 	u32 i;
+
+	/* H323 (poistka 2): viac snímok, ako je poštových registrov – zvyšok sa nečíta */
+	if (pocet > SKL_NAJVIAC_SNIMOK) {
+		skl_odmietni(h);
+		dev_warn_ratelimited(core->dev, "sklenik-h264: mikrokód hlási %u snímok naraz, strop %u\n", pocet,
+				     SKL_NAJVIAC_SNIMOK);
+		pocet = SKL_NAJVIAC_SNIMOK;
+	}
 
 	if (chyb) {
 		h->chyb += chyb;
@@ -289,9 +562,21 @@ static void skl_snimky(struct amvdec_session *sess, u32 stav)
 
 		/* horná polovica posunu v toku: nepárna snímka v horných, párna v dolných 16 bitoch */
 		posun |= (i & 1) ? (vyssi & 0xffff0000) : ((vyssi & 0xffff) << 16);
+		/* H323 (poistka 2): index mimo buffrov relácie – snímka sa nevydá (inak by sa vydal cudzí buffer) */
+		if ((s & SN_INDEX) >= h->buffrov) {
+			skl_odmietni(h);
+			dev_warn_ratelimited(core->dev, "sklenik-h264: index buffra %u mimo %u buffrov (%08x)\n",
+					     (u32)(s & SN_INDEX), h->buffrov, s);
+			continue;
+		}
 		if (s & SN_CHYBA) {
 			h->chybnych++;
 			WRITE_ONCE(sklenik_h264_chybnych, h->chybnych);
+			/* H323 (poistka 5): chybná snímka sa ohlási – poradie od 1, buffer, poloha v toku */
+			WRITE_ONCE(sklenik_h264_chybna, h->snimok + 1);
+			dev_warn_ratelimited(core->dev,
+					     "sklenik-h264: frame error, snímka %u, buffer %u, poloha v toku %08x\n",
+					     h->snimok + 1, (u32)(s & SN_INDEX), posun);
 		}
 		if (struktura == STRUKTURA_HORNE_DOLNE)
 			pole = V4L2_FIELD_INTERLACED_TB;
@@ -299,6 +584,9 @@ static void skl_snimky(struct amvdec_session *sess, u32 stav)
 			pole = V4L2_FIELD_INTERLACED_BT;
 		h->snimok++;
 		WRITE_ONCE(sklenik_h264_snimok, h->snimok);
+		skl_stare_znacky(sess, h, posun);
+		h->posledny_posun = posun;
+		h->posun_plati = true;
 		amvdec_dst_buf_done_idx(sess, s & SN_INDEX, posun, pole);
 	}
 }
@@ -306,12 +594,27 @@ static void skl_snimky(struct amvdec_session *sess, u32 stav)
 static irqreturn_t skl_isr_vlakno(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
-	u32 stav = amvdec_read_dos(core, AV_SCRATCH_0);
-	u32 prikaz = stav & PR_MASKA;
+	struct skl_h264 *h = sess->priv;
+	u32 stav, prikaz, sirka = 0, vyska = 0;
+	bool zmena = false;
+
+	if (!h)
+		return IRQ_HANDLED;
+	mutex_lock(&h->zamok);
+	/* H323 (poistka 1): dekodér sa zastavuje – na registre ani na stav sa už nesiaha */
+	if (h->zastavuje)
+		goto von;
+	h->zaseknute = false;
+	stav = amvdec_read_dos(core, AV_SCRATCH_0);
+	prikaz = stav & PR_MASKA;
 
 	switch (prikaz) {
+	case 0:
+		break;
 	case PR_ZMENA_ZDROJA:
-		skl_zmena_zdroja(sess);
+		zmena = skl_zmena_zdroja(sess, &sirka, &vyska);
+		if (!zmena)
+			goto von;
 		break;
 	case PR_SNIMKY:
 		skl_snimky(sess, stav);
@@ -319,14 +622,17 @@ static irqreturn_t skl_isr_vlakno(struct amvdec_session *sess)
 	case PR_VAZNA_CHYBA:
 		dev_err(core->dev, "sklenik-h264: vážna chyba mikrokódu\n");
 		amvdec_abort(sess);
-		return IRQ_HANDLED;
+		goto von;
 	case PR_SIRKA:
 	case PR_VYSKA:
 		dev_err(core->dev, "sklenik-h264: nepodporovaná %s %u\n", prikaz == PR_SIRKA ? "šírka" : "výška",
 			(amvdec_read_dos(core, AV_SCRATCH_1) + 1) * 16);
 		amvdec_abort(sess);
-		return IRQ_HANDLED;
+		goto von;
 	default:
+		/* H323 (poistka 5): neznámy príkaz sa neignoruje potichu */
+		skl_odmietni(h);
+		dev_warn_ratelimited(core->dev, "sklenik-h264: neznámy príkaz mikrokódu %u (%08x)\n", prikaz, stav);
 		break;
 	}
 	/* príkaz vybavený (zmena zdroja sa potvrdí až zápisom v skl_pokracuj) */
@@ -335,6 +641,15 @@ static irqreturn_t skl_isr_vlakno(struct amvdec_session *sess)
 	/* údaje SEI sa nepoužívajú – mikrokód môže pokračovať */
 	if (amvdec_read_dos(core, AV_SCRATCH_J) & SEI_PRIPRAVENE)
 		amvdec_write_dos(core, AV_SCRATCH_J, 0);
+von:
+	mutex_unlock(&h->zamok);
+	/*
+	 * Ohlásenie zmeny zdroja mimo zámku: amvdec_src_change môže hneď zavolať pokračovanie (skl_pokracuj), ktoré
+	 * si zámok berie samo. Dekodér sa medzitým nemôže uvoľniť – skl_stop čaká na toto vlákno (synchronize_irq).
+	 * Dekodér drží referencie a ešte 5 snímok (poradie zobrazenia, výstup).
+	 */
+	if (zmena)
+		amvdec_src_change(sess, sirka, vyska, h->referencii + 5);
 	return IRQ_HANDLED;
 }
 
