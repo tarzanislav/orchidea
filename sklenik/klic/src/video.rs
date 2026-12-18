@@ -610,6 +610,86 @@ pub fn h264_dc_pcm(
     (toky.s_koncom_h264(), cakane)
 }
 
+/// **H323 (posudok H320, časť 4 – „rebrík“):** odblokovací filter vlastného stupňa rebríka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterRebrika {
+    /// `disable_deblocking_filter_idc` = 1
+    Vypnuty,
+    /// zapnutý s posunmi −12 – α = β = 0, nezmení ani bod (norma 8.7.2.2, tabuľka 8-16)
+    BezUcinku,
+    /// zapnutý s posunmi 0 – hrany makroblokov Intra 16×16 naozaj mení (bS 3 a 4, QP 26)
+    Ucinny,
+}
+
+/// **H323 – vlastné stupne rebríka H.264** (jeden nástroj dekodéra navyše na každom stupni; stupeň 1 je
+/// [`h264_pcm`]): ľavý stĺpec a horný rad makroblokov sú I_PCM s obsahom vzoru `snimky` (zdroj pre predikciu, QP 0),
+/// ostatné makrobloky Intra 16×16 s **vnútornou predikciou** jasu (zvislá, vodorovná, DC, rovinná – striedajú sa) aj
+/// farby (DC, vodorovná, zvislá, rovinná), bez AC a bez zvyšku farby.
+/// * `zvysky = false` – **bez zvyškov** (Intra16x16DCLevel s TotalCoeff 0): obraz je čistá predikcia;
+/// * `zvysky = true` – koeficient DC jasu −8 až 8 (CAVLC, Hadamard, inverzná transformácia; ITU-T H.264 8.5.10);
+/// * `filter` – odblokovanie vypnuté, zapnuté bez účinku, alebo účinné (hrany PCM–Intra ostávajú bez zmeny:
+///   qPav = 13 → α = 0).
+///
+/// Čakaný obraz dáva vlastný dekodér B ([`h264_sw_obrazy`]); v CI ho potvrdzuje FFmpeg bit po bite.
+/// Rozmery musia byť násobkom 16 a aspoň 32 × 32.
+pub fn h264_rebrik(snimky: &[Obraz], zvysky: bool, filter: FilterRebrika) -> Vec<Vec<u8>> {
+    let (sirka, vyska) = (snimky[0].sirka, snimky[0].vyska);
+    assert!(sirka.is_multiple_of(16) && vyska.is_multiple_of(16) && sirka >= 32 && vyska >= 32);
+    let (sps, pps) = h264_sps_pps(sirka, vyska);
+    let (sx, sy) = (sirka / 16, vyska / 16);
+    let mut toky = Vec::new();
+    for (poradie, o) in snimky.iter().enumerate() {
+        let mut au = Vec::new();
+        if poradie == 0 {
+            au.extend(nal(&[0x67], &sps.data));
+            au.extend(nal(&[0x68], &pps.data));
+        }
+        let mut rez = Bity::default();
+        rez.ue(0); // first_mb_in_slice
+        rez.ue(7); // slice_type I
+        rez.ue(0); // pic_parameter_set_id
+        rez.u(4, 0); // frame_num
+        rez.ue((poradie % 2) as u64); // idr_pic_id
+        rez.u(1, 0); // no_output_of_prior_pics_flag
+        rez.u(1, 0); // long_term_reference_flag
+        rez.se(0); // slice_qp_delta – QP 26
+        match filter {
+            FilterRebrika::Vypnuty => rez.ue(1),
+            FilterRebrika::BezUcinku | FilterRebrika::Ucinny => {
+                let posun = if filter == FilterRebrika::Ucinny { 0 } else { -6 };
+                rez.ue(0); // disable_deblocking_filter_idc
+                rez.se(posun); // slice_alpha_c0_offset_div2
+                rez.se(posun); // slice_beta_offset_div2
+            }
+        }
+        for my in 0..sy {
+            for mx in 0..sx {
+                if mx == 0 || my == 0 {
+                    rez.ue(25); // mb_type I_PCM
+                    rez.nuly_do_zarovnania(); // pcm_alignment_zero_bit
+                    let mut vzorky = Vec::with_capacity(384);
+                    bloky(o, mx * 16, my * 16, 16, &mut vzorky);
+                    rez.bajty(&vzorky);
+                    continue;
+                }
+                // nC bloku DC (9.2.1): sused I_PCM má nN 16, Intra 16×16 bez AC 0; (nA + nB + 1) >> 1
+                let n = |pcm: bool| if pcm { 16u32 } else { 0 };
+                let nc = (n(mx == 1) + n(my == 1) + 1) >> 1;
+                // mb_type I_16x16_<predikcia>_0_0: 1 + režim predikcie (0 zvislá, 1 vodorovná, 2 DC, 3 rovinná)
+                rez.ue(1 + ((mx + 2 * my + poradie) % 4) as u64);
+                rez.ue(((mx + my + poradie) % 4) as u64); // intra_chroma_pred_mode
+                rez.se(0); // mb_qp_delta
+                let c = if zvysky { ((mx * 3 + my * 5 + poradie * 7) % 17) as i32 - 8 } else { 0 };
+                dc_koeficient_nc(&mut rez, c, nc);
+            }
+        }
+        rez.koniec();
+        au.extend(nal(&[0x65], &rez.data));
+        toky.push(au);
+    }
+    toky.s_koncom_h264()
+}
+
 /// Pravdepodobnostné kódovanie CABAC (ITU-T H.265, kap. 9.3.4.3 a 9.3.5) – len kóder, len to, čo tok PCM
 /// potrebuje: binárne symboly s kontextom a ukončovací symbol s vyprázdnením.
 struct Cabac {
