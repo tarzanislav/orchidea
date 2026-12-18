@@ -18,8 +18,14 @@
 //! ```text
 //! FILM_CHLAD vdec1_mhz=<250|333|400|500|666> druh=<h264_720x576@25> dovod=vypocet|vela_vykonu|pamat|vypnute|bez_parametra|chyba_zapisu
 //! FILM_CHLAD vdec1_mhz=666 dovod=nestiha druh=<…> vynechanych=<n> zobrazenych=<n> okno_s=<s> pamat=karta|proces
+//! FILM_CHLAD vdec1_mhz=666 dovod=nestiha druh=<…> … pamat=nie dovod_pamate=fps_nezhoda   (H323)
 //! FILM_CHLAD vpu_mhz=666 pred=<333|500> dovod=film
 //! ```
+//!
+//! **H323 (posudok H320, opatrenie 1):** 14. a 17. 12. ochrana na 02 zasiahla pri filme 25 snímok/s, ktorý kontajner
+//! hlási ako 24 – vynechávanie bolo od obnovy 24 Hz, nie od taktu. Teraz (a) prehrávač volí režim a druh podľa časov
+//! prvých paketov (`crate::fps_paketov`), (b) pri `FILM_FPS zhoda=nie` ochrana do pamäte nezapisuje a (c) KLÍČ pri
+//! štarte raz zmaže staré záznamy [`FALOSNY_DRUH`] bez značky [`ZNACKA_H323`] ([`zmaz_falosne`]).
 
 use std::time::{Duration, Instant};
 
@@ -114,13 +120,21 @@ pub fn zlyhalo_pri_takte(t: &str, druh: &str, mhz: u32) -> bool {
     })
 }
 
+/// **H323:** značka (tretie pole riadku) záznamu, ktorý zapísala ochrana s kontrolou snímkovej frekvencie
+/// (`FILM_FPS zhoda` nebola `nie`). Starší záznam bez značky mohol byť falošný poplach (film 25 snímok/s na 24 Hz).
+pub const ZNACKA_H323: &str = "h323";
+
+/// **H323:** druh obsahu falošných poplachov 14. 12. (250 MHz) a 17. 12. (400 MHz) na 02 – film B (25 snímok/s,
+/// kontajner 24): `vynechanych=10 zobrazenych=240` za 10 s je presne 25 snímok/s na obnove 24 Hz, nie pomalý dekodér.
+pub const FALOSNY_DRUH: &str = "h264_1920x1080@24";
+
 /// Text pamäte s novým zlyhaním druhu pri takte `mhz` (`None` = už tam je); najviac [`NAJVIAC_DRUHOV`] riadkov –
-/// najstaršie vypadnú.
+/// najstaršie vypadnú. H323: riadok má značku [`ZNACKA_H323`] (čítanie berie len prvé dve polia).
 pub fn text_so_zlyhanim(t: &str, druh: &str, mhz: u32) -> Option<String> {
     if zlyhalo_z_textu(t, druh) {
         return None;
     }
-    let novy = format!("{druh} {mhz}");
+    let novy = format!("{druh} {mhz} {ZNACKA_H323}");
     let mut riadky: Vec<&str> = t.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
     riadky.push(&novy);
     let od = riadky.len().saturating_sub(NAJVIAC_DRUHOV);
@@ -145,6 +159,39 @@ pub fn zapamataj<M: crate::s3::MiestoS3>(m: &M, druh: &str, mhz: u32) -> std::io
         Some(n) => crate::s3::zapis_slot(o.priecinok(), SLOT, n.as_bytes()).map(|_| true),
         None => Ok(false),
     }
+}
+
+/// **H323 (opatrenie 1c):** text pamäte bez falošných záznamov – riadky druhu [`FALOSNY_DRUH`] **bez** značky
+/// [`ZNACKA_H323`] (zapísané pred opravou frekvencie). Vráti (nový text, zmazané riadky); `None` = nie je čo mazať.
+/// Záznam s novou značkou ostáva – mazanie je teda jednorazové aj bez ďalšej značky na karte.
+pub fn text_bez_falosnych(t: &str) -> Option<(String, Vec<String>)> {
+    let falosny = |r: &str| {
+        let mut c = r.split_whitespace();
+        c.next() == Some(FALOSNY_DRUH) && c.nth(1).is_none()
+    };
+    let zmazane: Vec<String> = t.lines().map(str::trim).filter(|r| falosny(r)).map(String::from).collect();
+    if zmazane.is_empty() {
+        return None;
+    }
+    let novy =
+        t.lines().map(str::trim).filter(|r| !r.is_empty() && !falosny(r)).map(|r| format!("{r}\n")).collect();
+    Some((novy, zmazane))
+}
+
+/// **H323:** jednorazovo zmaže falošné záznamy z pamäte zlyhaní na karte (`DOMOV/takt-dekodera`); vráti zmazané
+/// riadky (prázdne = nebolo čo mazať, karta sa nezapisuje).
+pub fn zmaz_falosne<M: crate::s3::MiestoS3>(m: &M) -> std::io::Result<Vec<String>> {
+    let o = m.otvor()?;
+    let t = crate::s3::citaj_slot(o.priecinok(), SLOT)?
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let Some((novy, zmazane)) = text_bez_falosnych(&t) else { return Ok(Vec::new()) };
+    if novy.is_empty() {
+        crate::s3::zmaz_slot(o.priecinok(), SLOT)?;
+    } else {
+        crate::s3::zapis_slot(o.priecinok(), SLOT, novy.as_bytes())?;
+    }
+    Ok(zmazane)
 }
 
 /// Ochrana zasiahla – čísla posledného okna.
@@ -335,7 +382,7 @@ mod skusky {
     #[test]
     fn h260_pamat_zlyhani() {
         let t = text_so_zlyhanim("", "h264_720x576@25", 250).unwrap();
-        assert_eq!(t, "h264_720x576@25 250\n");
+        assert_eq!(t, "h264_720x576@25 250 h323\n");
         assert!(zlyhalo_z_textu(&t, "h264_720x576@25"));
         assert!(!zlyhalo_z_textu(&t, "h264_720x576@50"), "iný druh");
         assert_eq!(text_so_zlyhanim(&t, "h264_720x576@25", 333), None, "už zapamätané");
@@ -359,6 +406,47 @@ mod skusky {
         assert!(!zlyhalo_pri_takte(&t, "h264_1920x1080@25", 400));
         assert!(!zlyhalo_pri_takte(&t, "h264_1920x1080@24", 250), "iný druh");
         assert!(zlyhalo_pri_takte("h264_1920x1080@24\n", "h264_1920x1080@24", 400));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H323: falošné záznamy `h264_1920x1080@24` bez značky (14. 12. pri 250, 17. 12. pri 400 MHz) sa zmažú raz;
+    /// iné druhy a záznam so značkou H323 ostávajú; karta sa zapisuje len vtedy, keď je čo mazať.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h323_zmazanie_falosneho_zaznamu() {
+        let t = "h264_720x576@25 250\nh264_1920x1080@24 250\n\nh264_1920x1080@24 400\n";
+        let (novy, zmazane) = text_bez_falosnych(t).unwrap();
+        assert_eq!(novy, "h264_720x576@25 250\n");
+        assert_eq!(zmazane, ["h264_1920x1080@24 250", "h264_1920x1080@24 400"]);
+        assert_eq!(text_bez_falosnych(&novy), None, "druhýkrát nič");
+        assert_eq!(text_bez_falosnych("h264_1920x1080@24 400 h323\n"), None, "nový záznam ostáva");
+        assert!(text_bez_falosnych("h264_1920x1080@24\n").is_some(), "riadok bez čísla");
+        // nový záznam má značku a čítanie ju ignoruje
+        let t = text_so_zlyhanim("", FALOSNY_DRUH, 400).unwrap();
+        assert!(zlyhalo_pri_takte(&t, FALOSNY_DRUH, 400));
+        assert!(!zlyhalo_pri_takte(&t, FALOSNY_DRUH, 500));
+
+        use crate::s3::MiestoS3;
+        let d = std::env::temp_dir().join(format!("orchidea-h323-takt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = crate::s3::Priecinok(d.clone());
+        assert_eq!(zmaz_falosne(&m).unwrap(), Vec::<String>::new(), "prázdna pamäť");
+        {
+            let o = m.otvor().unwrap();
+            crate::s3::zapis_slot(o.priecinok(), SLOT, b"h264_1920x1080@24 250\nh264_720x576@25 250\n")
+                .unwrap();
+        }
+        assert_eq!(zmaz_falosne(&m).unwrap(), ["h264_1920x1080@24 250"]);
+        assert_eq!(citaj_pamat(&m).unwrap(), "h264_720x576@25 250\n");
+        assert_eq!(zmaz_falosne(&m).unwrap(), Vec::<String>::new(), "jednorazovo");
+        {
+            let o = m.otvor().unwrap();
+            crate::s3::zapis_slot(o.priecinok(), SLOT, b"h264_1920x1080@24 400\n").unwrap();
+        }
+        assert_eq!(zmaz_falosne(&m).unwrap(), ["h264_1920x1080@24 400"]);
+        assert_eq!(citaj_pamat(&m).unwrap(), "", "jediný záznam – slot prázdny");
+        assert!(zapamataj(&m, FALOSNY_DRUH, 400).unwrap(), "po zmazaní sa dá zapísať skutočné zlyhanie");
+        assert_eq!(zmaz_falosne(&m).unwrap(), Vec::<String>::new(), "záznam H323 ostáva");
         let _ = std::fs::remove_dir_all(&d);
     }
 
