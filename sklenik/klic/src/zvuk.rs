@@ -2299,7 +2299,7 @@ pub mod film {
             };
             let f = Falosne::nove(true);
             let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
-            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false });
+            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: false });
             let mut data = Vec::new();
             for i in 0..4800i32 {
                 let (l, r) =
@@ -2354,7 +2354,7 @@ pub mod film {
             };
             let f = Falosne::nove(true);
             let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
-            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false });
+            z.pokus = Some(Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: false });
             let data = |n: i32| -> Vec<u8> {
                 (0..n).flat_map(|i| [(i << 16).to_le_bytes(), [0; 4]]).flatten().collect()
             };
@@ -2407,7 +2407,7 @@ pub mod film {
                 stav_kanala: stav,
                 priechod: Some(DruhPriechodu::Eac3),
             };
-            let var = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false };
+            let var = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: false };
             let data = |n: i32| -> Vec<u8> {
                 (0..n).flat_map(|i| [(i << 16).to_le_bytes(), [0; 4]]).flatten().collect()
             };

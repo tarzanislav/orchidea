@@ -84,16 +84,19 @@ pub struct Variant {
     pub tvar: TvarI2s,
     /// Bit platnosti V = 1 („nie je na prevod do analógu“ – IEC 60958; LibreELEC ho pri ne-PCM na S/PDIF nastaví).
     pub v: bool,
+    /// **H324:** bit B (začiatok bloku 192 rámcov) v **oboch** slovách rámca 0, nie len v ľavom – pozri
+    /// [`VARIANT_B_OBA`].
+    pub b_oba: bool,
 }
 
 /// Poradie variantov (vlastník 16. 12.): najprv tvary podľa zdrojov s V = 0, potom s V = 1, posledný bez NLPCM
 /// (možný hlasný šum – nízka hlasitosť televízora).
 pub const VARIANTY: [Variant; 5] = [
-    Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false },
-    Variant { nlpcm: true, tvar: TvarI2s::BpcuvDole, v: false },
-    Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: true },
-    Variant { nlpcm: true, tvar: TvarI2s::BpcuvDole, v: true },
-    Variant { nlpcm: false, tvar: TvarI2s::Surove, v: false },
+    Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: false },
+    Variant { nlpcm: true, tvar: TvarI2s::BpcuvDole, v: false, b_oba: false },
+    Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: true, b_oba: false },
+    Variant { nlpcm: true, tvar: TvarI2s::BpcuvDole, v: true, b_oba: false },
+    Variant { nlpcm: false, tvar: TvarI2s::Surove, v: false, b_oba: false },
 ];
 
 /// Počítadlo štartov priechodu cez I2S (tmpfs – po reštarte krabičky od začiatku).
@@ -113,8 +116,35 @@ pub fn dalsi_variant(koren: &Path) -> (u64, Variant) {
         let _ = std::fs::create_dir_all(d);
     }
     let _ = std::fs::write(&cesta, format!("{}\n", n + 1));
-    (n, PEVNY_VARIANT.unwrap_or_else(|| variant_pre(n)))
+    (n, variant_startu(n))
 }
+
+/// Variant `n`-tého štartu (od 0): pevný ([`PEVNY_VARIANT`]) alebo ďalší z [`VARIANTY`]; **H324:** so zapnutým
+/// [`STRIEDANIE_B_OBA`] každý druhý štart (2., 4., …) [`VARIANT_B_OBA`].
+pub fn variant_startu(n: u64) -> Variant {
+    variant_startu_s(n, STRIEDANIE_B_OBA)
+}
+
+fn variant_startu_s(n: u64, striedanie: bool) -> Variant {
+    if striedanie && n % 2 == 1 {
+        return VARIANT_B_OBA;
+    }
+    PEVNY_VARIANT.unwrap_or_else(|| variant_pre(n))
+}
+
+/// **H324 – pripravený ďalší pokus (vypnutý): bit B v oboch slovách rámca 0.** Dnes ide B len v ľavom slove (ako
+/// oprava LibreELEC pre Allwinner, ktorá prekladá podrámce IEC 60958 – tam je preambula Z len v ľavom). Ovládač NXP
+/// pre ten istý vysielač Synopsys (i.MX 6, rozhranie AHB – `sound/soc/fsl/imx-hdmi-dma.c`, čítané na pochopenie)
+/// dáva B do slova **každého kanála** rámca 0 [F]. [H] Ak vysielač niekedy spáruje slová I2S posunuto o jedno (ľavé
+/// slovo sa dostane na miesto pravého) a B berie len z jedného miesta, televízor začiatok bloku stavu kanála nikdy
+/// nedostane; s B v oboch slovách ho dostane pri oboch spárovaniach. Pri správnom spárovaní sa nemení nič (paket
+/// vzoriek HDMI má jeden bit B na rámec). Tvar a V ako variant 1.
+pub const VARIANT_B_OBA: Variant = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: true };
+
+/// **H324:** striedanie pokusu – nepárne štarty priechodu cez I2S (1., 3., …) variant 1, párne [`VARIANT_B_OBA`];
+/// riadok `ZVUK_PRIECHOD_VARIANT … b=oba` povie, ktorý štart ktorý variant mal. **Vypnuté** – prvá skúška po H310b
+/// a H324 (19. 12.) má byť čistá; zapnúť až keď AC-3 ostane náhodné (zvuk / ticho pri rovnakom denníku).
+pub const STRIEDANIE_B_OBA: bool = false;
 
 /// **A H295 (16. 12. 2026, skúška vlastníka 19:11):** DD 5.1 (AC-3) hral na TV správne pri variante 1
 /// (NLPCM, `bpcuv_hore`, V = 0) – prvý štart po zapnutí; varianty 2 a 4 dali šum s tónom, 3 ticho, 5 šum. Pri 6. a 11.
@@ -150,7 +180,7 @@ pub fn preved(data: &[u8], kanalov: usize, prvy: u64, stav: &[u8; 24], var: Vari
         let c = bit_stavu(stav, r);
         for (k, s) in ramec.chunks_exact(4).enumerate() {
             let slovo = (u32::from_le_bytes([s[0], s[1], s[2], s[3]]) >> 16) as u16;
-            let w = slovo_i2s(var.tvar, slovo, r == 0 && k == 0, c, var.v);
+            let w = slovo_i2s(var.tvar, slovo, r == 0 && (k == 0 || var.b_oba), c, var.v);
             vystup.extend_from_slice(&w.to_le_bytes());
         }
     }
@@ -183,8 +213,10 @@ pub fn obnov_nlpcm(koren: &Path) -> Option<String> {
 /// v=1 kodek=ac3 rychlost=48000 stav=06.00.00.02.00 zapis_nlpcm=ok`.
 pub fn riadok(start: u64, var: Variant, kodek: &str, rychlost: u32, stav: &[u8; 24], zapis: &str) -> String {
     let cislo = VARIANTY.iter().position(|v| *v == var).map_or(0, |i| i + 1);
+    // H324: `b=oba` len pri variante s B v oboch slovách (riadok variantu 1 ostáva ako doteraz)
+    let b = if var.b_oba { " b=oba" } else { "" };
     format!(
-        "ZVUK_PRIECHOD_VARIANT start={} cislo={cislo}/{} nlpcm={} tvar={} bity={} v={} kodek={kodek} \
+        "ZVUK_PRIECHOD_VARIANT start={} cislo={cislo}/{} nlpcm={} tvar={} bity={} v={}{b} kodek={kodek} \
          rychlost={rychlost} stav={:02x}.{:02x}.{:02x}.{:02x}.{:02x} zapis_nlpcm={zapis}",
         start + 1,
         VARIANTY.len(),
@@ -261,7 +293,7 @@ mod skusky {
                 data.extend_from_slice(&(((i * 2 + k) & 0xFFFF) << 16).to_le_bytes());
             }
         }
-        let var = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false };
+        let var = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false, b_oba: false };
         let mut von = Vec::new();
         preved(&data, 2, 190, &stav, var, &mut von);
         let w = |i: usize, k: usize| {
@@ -286,6 +318,43 @@ mod skusky {
             slovo_i2s(TvarI2s::BpcuvDole, 0, false, true, true)
         });
         assert_eq!(ticho_slova(TvarI2s::Surove, 0xF872_0000), 0);
+    }
+
+    /// **H324 – variant s B v oboch slovách rámca 0:** B v ľavom aj pravom slove rámca 0 bloku, inde nie; údaje, bit C
+    /// a parita ako pri variante 1; ticho pauzy B zachová; striedanie – párne štarty, vypnuté = vždy variant 1;
+    /// riadok denníka s `b=oba`.
+    #[test]
+    fn h324_b_v_oboch_slovach() {
+        let mut stav = [0u8; 24];
+        (stav[0], stav[3]) = (0x06, 0x0E);
+        let data: Vec<u8> = (0..400u32).flat_map(|i| ((0x1000 + i) << 16).to_le_bytes()).collect();
+        let (mut jeden, mut oba) = (Vec::new(), Vec::new());
+        preved(&data, 2, 0, &stav, VARIANTY[0], &mut jeden);
+        preved(&data, 2, 0, &stav, VARIANT_B_OBA, &mut oba);
+        let w = |v: &[u8], i: usize| u32::from_le_bytes([v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]]);
+        // slová 0 a 1 = rámec 0, slová 384 a 385 = rámec 192 (ďalší blok)
+        assert_eq!((w(&jeden, 0) >> 31, w(&jeden, 1) >> 31, w(&jeden, 385) >> 31), (1, 0, 0));
+        assert_eq!(
+            (w(&oba, 0) >> 31, w(&oba, 1) >> 31, w(&oba, 384) >> 31, w(&oba, 385) >> 31),
+            (1, 1, 1, 1)
+        );
+        for i in 0..400 {
+            let (a, b) = (w(&jeden, i), w(&oba, i));
+            assert_eq!(a & 0x7FFF_FFFF, b & 0x7FFF_FFFF, "slovo {i}: P, C, U, V a údaje bez zmeny");
+            assert_eq!(b >> 31, (i / 2 % 192 == 0) as u32, "slovo {i}: B len v rámci 0 bloku");
+            assert_eq!((b & 0x7FFF_FFFF).count_ones() % 2, 0, "slovo {i}: parita");
+        }
+        assert_eq!(ticho_slova(TvarI2s::BpcuvHore, w(&oba, 1)) >> 31, 1, "ticho pauzy B zachová");
+        assert_eq!((variant_startu_s(0, true), variant_startu_s(1, true)), (VARIANTY[0], VARIANT_B_OBA));
+        assert_eq!((variant_startu_s(2, true), variant_startu_s(3, true)), (VARIANTY[0], VARIANT_B_OBA));
+        assert_eq!((variant_startu_s(1, false), variant_startu_s(3, false)), (VARIANTY[0], VARIANTY[0]));
+        assert_eq!(variant_startu(1), if STRIEDANIE_B_OBA { VARIANT_B_OBA } else { VARIANTY[0] });
+        let r = riadok(1, VARIANT_B_OBA, "eac3", 192_000, &stav, "ok");
+        assert!(
+            r.contains("cislo=0/5 nlpcm=1 tvar=bpcuv_hore") && r.contains(" v=0 b=oba kodek=eac3"),
+            "{r}"
+        );
+        assert!(!riadok(0, VARIANTY[0], "ac3", 48_000, &stav, "ok").contains(" b="));
     }
 
     /// Počítadlo: chýbajúce = 0, dookola cez všetky varianty, poškodené od začiatku; riadok denníka.
