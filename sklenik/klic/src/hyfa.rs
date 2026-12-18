@@ -20,9 +20,13 @@
 //! - **teplo má prednosť**: v núdzi pod stropom Hýfa film zastaví a čaká (potom ešte 10 min chladnutia);
 //! - **H308: beží 24 h** (na dummy adaptéri) – nočné ticho 01:00–05:30 z H301 je zrušené;
 //! - **H308: okno prednosti domácnosti 17:00–23:00** (predvolené): v ňom hrá film **najviac jedna krabička** – tá,
-//!   ktorá to má v nastavení ([`NastavenieHyfy::vecer_smie_film`], predvolene žiadna), a to bez 4K a bez gigabitu
-//!   (film, ktorý by gigabit potreboval, Hýfa zastaví). Časy sa budú čítať z `HYFA.TXT` (H306) – miesto je
-//!   [`nastavenie`];
+//!   ktorej to dovolí zberač ([`NastavenieHyfy::vecer_smie_film`], bez zberača žiadna), a to bez 4K a bez gigabitu
+//!   (film, ktorý by gigabit potreboval, Hýfa zastaví);
+//! - **H306: pokyn zberača** ([`nastavenie`], raz za 2 min cez proces 1): `HYFA.TXT` vlastníka (okno prednosti,
+//!   `filmy_naraz_najviac`, `bez_4k_v_case_prednosti`, príkazy vyššej sily), **koordinácia filmov** (koľko krabičiek
+//!   smie hrať naraz podľa kapacity internetu, rezervy domácnosti a filmov iných krabičiek – dôvod brány
+//!   `koordinacia`) a **okná meraní internetu** (krabičky nesťahujú – dôvod `meranie_internetu`; Hýfa film skončí
+//!   5 min pred meraním). Pokyn starší ako 10 min neplatí – predvolené hodnoty;
 //! - **nič bez informácie**: každé rozhodnutie Hýfy je riadok `HYFA rozhodnutie co=… preco=… udaje=… vysledok=…`,
 //!   stav samotnej Hýfy `HYFA stav_hyfy …` a neobvyklé správanie, ktoré ešte nevieme zaradiť,
 //!   `HYFA anomalia nezaradene co=… udaje=…`. Keď zberač neodpovedá, KLÍČ riadky odloží ([`Odklad`]) a po návrate
@@ -245,6 +249,8 @@ pub struct Stav {
     pub obraz: bool,
     pub minuta_dna: Option<u32>,
     pub okno: Option<(u32, u32)>,
+    /// **H306:** druh okna (`domacnosti`, `merania_internetu`)
+    pub okno_druh: String,
 }
 
 impl Default for Stav {
@@ -257,6 +263,7 @@ impl Default for Stav {
             obraz: true,
             minuta_dna: None,
             okno: None,
+            okno_druh: "domacnosti".into(),
         }
     }
 }
@@ -264,14 +271,15 @@ impl Default for Stav {
 impl Stav {
     pub fn riadok(&self) -> String {
         format!(
-            "STAV smie={} dovod={} t={} film={} obraz={} cas={} okno={}",
+            "STAV smie={} dovod={} t={} film={} obraz={} cas={} okno={} okno_druh={}",
             u8::from(self.smie),
             self.dovod,
             self.teplota.map_or("-".into(), |t| format!("{t:.1}")),
             u8::from(self.film),
             u8::from(self.obraz),
             self.minuta_dna.map_or("-".into(), |m| m.to_string()),
-            self.okno.map_or("-".into(), |(od, d)| format!("{od}-{d}"))
+            self.okno.map_or("-".into(), |(od, d)| format!("{od}-{d}")),
+            self.okno_druh
         )
     }
 
@@ -290,6 +298,7 @@ impl Stav {
                 "film" => s.film = v == "1",
                 "obraz" => s.obraz = v == "1",
                 "cas" => s.minuta_dna = v.parse().ok().filter(|m| *m < 1440),
+                "okno_druh" => s.okno_druh = v.chars().take(24).collect(),
                 "okno" => {
                     s.okno = v
                         .split_once('-')
@@ -313,33 +322,123 @@ fn do_okna(minuta_dna: u32, okno: (u32, u32)) -> u32 {
     if v_okne(minuta_dna, okno) { 0 } else { (okno.0 + 1440 - minuta_dna) % 1440 }
 }
 
-/// **H308:** gombíky Hýfy, ktoré jej dáva KLÍČ (hranice). Zatiaľ predvolené hodnoty; v piatok (H306) ich KLÍČ
-/// prečíta z `HYFA.TXT` na karte – miesto zapojenia je [`nastavenie`].
+/// **H308:** gombíky Hýfy, ktoré jej dáva KLÍČ (hranice). **H306:** z pokynu zberača ([`nastavenie`]) – `HYFA.TXT`
+/// vlastníka, koordinácia filmov a okná meraní internetu; bez zberača predvolené hodnoty (večer nehrá žiadna).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NastavenieHyfy {
     /// okno prednosti domácnosti (minúty dňa od–do) – predvolené 17:00–23:00
     pub domacnost: (u32, u32),
     /// táto krabička smie v okne domácnosti hrať film (v domácnosti najviac jedna, bez 4K a bez gigabitu);
-    /// predvolene nie – večer nehrá žiadna krabička
+    /// predvolene nie – večer nehrá žiadna krabička. H306: rozhoduje zberač (koordinácia)
     pub vecer_smie_film: bool,
+    /// **H306:** koordinácia zberača – táto krabička smie hrať film práve teraz (kapacita linky, príkaz vlastníka,
+    /// filmy iných krabičiek); predvolene áno (bez zberača platí len okno domácnosti)
+    pub smie_film: bool,
+    /// **H306:** v okne domácnosti bez gigabitu (film 4K s vysokým tokom) – `bez_4k_v_case_prednosti`
+    pub bez_4k: bool,
+    /// **H306:** okná meraní internetu (minúty dňa od–do) – krabička vtedy nesťahuje (Hýfa nehrá)
+    pub merania: [Option<(u32, u32)>; 12],
+    /// **H306:** pokyn prišiel od zberača (nie predvolené)
+    pub zo_zberaca: bool,
 }
 
 impl Default for NastavenieHyfy {
     fn default() -> NastavenieHyfy {
-        NastavenieHyfy { domacnost: (DOMACNOST_OD_MIN, DOMACNOST_DO_MIN), vecer_smie_film: false }
+        let mut merania = [None; 12];
+        for (i, o) in sklenik_korene::hyfa::Pokyn::default().okna_merani().into_iter().take(12).enumerate() {
+            merania[i] = Some(o);
+        }
+        NastavenieHyfy {
+            domacnost: (DOMACNOST_OD_MIN, DOMACNOST_DO_MIN),
+            vecer_smie_film: false,
+            smie_film: true,
+            bez_4k: true,
+            merania,
+            zo_zberaca: false,
+        }
     }
 }
 
 impl NastavenieHyfy {
-    /// Okno, v ktorom Hýfa na tejto krabičke nesmie hrať film (`None` – smie celý deň).
+    /// Okno domácnosti, v ktorom Hýfa na tejto krabičke nesmie hrať film (`None` – smie celý deň).
     pub fn okno_bez_filmu(&self) -> Option<(u32, u32)> {
         (!self.vecer_smie_film).then_some(self.domacnost)
     }
+
+    /// **H306:** je práve okno merania internetu?
+    pub fn meranie(&self, minuta_dna: u32) -> bool {
+        self.merania.iter().flatten().any(|o| v_okne(minuta_dna, *o))
+    }
+
+    /// **H306:** najbližšie okno bez filmu pre Hýfu (aktuálne alebo nasledujúce) a jeho druh – okno domácnosti
+    /// (ak krabička večer nesmie) alebo meranie internetu. Hýfa podľa neho skráti film a nový nezačne.
+    pub fn okno_pre_hyfu(&self, minuta_dna: Option<u32>) -> Option<((u32, u32), &'static str)> {
+        let kandidati = self
+            .okno_bez_filmu()
+            .map(|o| (o, "domacnosti"))
+            .into_iter()
+            .chain(self.merania.iter().flatten().map(|o| (*o, "merania_internetu")));
+        match minuta_dna {
+            Some(m) => kandidati.min_by_key(|(o, _)| do_okna(m, *o)),
+            None => self.okno_bez_filmu().map(|o| (o, "domacnosti")),
+        }
+    }
+
+    /// **H306:** nastavenie z pokynu zberača.
+    pub fn z_pokynu(p: &sklenik_korene::hyfa::Pokyn) -> NastavenieHyfy {
+        let mut merania = [None; 12];
+        for (i, o) in p.okna_merani().into_iter().take(12).enumerate() {
+            merania[i] = Some(o);
+        }
+        NastavenieHyfy {
+            domacnost: p.prednost,
+            vecer_smie_film: p.vecer_smie_film,
+            smie_film: p.smie_film,
+            bez_4k: p.bez_4k,
+            merania,
+            zo_zberaca: true,
+        }
+    }
 }
 
-/// **H308:** nastavenie Hýfy – sem sa v H306 zapojí `HYFA.TXT` (časy okna, ktorá krabička smie večer hrať).
+/// **H306:** pokyn zberača pre Hýfu (proces 1 ho dostáva raz za 2 min – `domov_zberaca`).
+pub const POKYN_PRIECINOK: &str = "/run/sklenik/hyfa";
+pub const POKYN_SUBOR: &str = "pokyn.txt";
+/// Pokyn starší ako toto (zberač neodpovedá) neplatí – predvolené hodnoty (večer nehrá žiadna krabička).
+pub const POKYN_PLATI: Duration = Duration::from_secs(10 * 60);
+/// **H306:** Hýfa je zapnutá a krabička hrá film – pre otázku zberača (proces 1, vlákno `domov-zberac`).
+pub static HYFA_ZAPNUTA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static FILM_BEZI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pokyn zo súboru a jeho vek.
+pub fn pokyn_zo_suboru(p: &std::path::Path) -> Option<(sklenik_korene::hyfa::Pokyn, Duration)> {
+    let m = std::fs::metadata(p).ok()?.modified().ok()?;
+    let vek = std::time::SystemTime::now().duration_since(m).unwrap_or_default();
+    let t = std::fs::read_to_string(p).ok()?;
+    Some((sklenik_korene::hyfa::Pokyn::z_textu(&t)?, vek))
+}
+
+/// Nastavenie z pokynu (čistá logika): platný pokyn → z neho, inak predvolené.
+pub fn nastavenie_z(pokyn: Option<(sklenik_korene::hyfa::Pokyn, Duration)>) -> NastavenieHyfy {
+    match pokyn {
+        Some((p, vek)) if vek < POKYN_PLATI => NastavenieHyfy::z_pokynu(&p),
+        _ => NastavenieHyfy::default(),
+    }
+}
+
+/// **H308/H306:** nastavenie Hýfy – pokyn zberača z `/run` (HYFA.TXT vlastníka + koordinácia); súbor sa číta
+/// najviac raz za 20 s (hlavná slučka KLÍČA volá každé 4 s).
 pub fn nastavenie() -> NastavenieHyfy {
-    NastavenieHyfy::default()
+    static PAMAT: std::sync::Mutex<Option<(Instant, NastavenieHyfy)>> = std::sync::Mutex::new(None);
+    let mut p = crate::posledna_sanca::zamkni(&PAMAT);
+    if let Some((kedy, n)) = *p
+        && kedy.elapsed() < Duration::from_secs(20)
+    {
+        return n;
+    }
+    let n = nastavenie_z(pokyn_zo_suboru(&std::path::Path::new(POKYN_PRIECINOK).join(POKYN_SUBOR)));
+    *p = Some((Instant::now(), n));
+    n
 }
 
 fn hhmm(m: Option<u32>) -> String {
@@ -1185,8 +1284,9 @@ impl Hyfa {
             if !self.okno_hlasene {
                 self.okno_hlasene = true;
                 let preco = format!(
-                    "o_{}_min_okno_domacnosti_{}-{}",
+                    "o_{}_min_okno_{}_{}-{}",
                     do_okna(m, o),
+                    self.stav.okno_druh,
                     hhmm(Some(o.0)),
                     hhmm(Some(o.1 % 1440))
                 );
@@ -1299,8 +1399,17 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
         if !n.vecer_smie_film {
             return (false, "domacnost", true);
         }
-        if s.gigabit {
+        if s.gigabit && n.bez_4k {
             return (false, "domacnost_gigabit", true);
+        }
+    }
+    // H306: meranie internetu (krabičky nesťahujú) a koordinácia zberača (kapacita, filmy iných krabičiek, príkaz)
+    if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32) {
+        if n.meranie(m) {
+            return (false, "meranie_internetu", true);
+        }
+        if !n.smie_film {
+            return (false, "koordinacia", true);
         }
     }
     if s.aktualizacia {
@@ -1412,6 +1521,7 @@ impl RiadenieHyfy {
     ) -> KrokHyfy {
         let mut k = KrokHyfy::default();
         if !zapnuty {
+            HYFA_ZAPNUTA.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(mut p) = self.proces.take() {
                 let _ = p.dieta.kill();
                 let _ = p.dieta.wait();
@@ -1461,8 +1571,16 @@ impl RiadenieHyfy {
             film: s.film,
             obraz: s.obraz_zapnuty,
             minuta_dna: s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32),
-            okno: n.okno_bez_filmu(),
+            okno: None,
+            okno_druh: "domacnosti".into(),
         };
+        // H306: najbližšie okno bez filmu – domácnosť (krabička večer nesmie) alebo meranie internetu
+        let stav = match n.okno_pre_hyfu(stav.minuta_dna) {
+            Some((o, druh)) => Stav { okno: Some(o), okno_druh: druh.into(), ..stav },
+            None => stav,
+        };
+        HYFA_ZAPNUTA.store(true, std::sync::atomic::Ordering::Relaxed);
+        FILM_BEZI.store(s.film, std::sync::atomic::Ordering::Relaxed);
         let mut riadok = stav.riadok();
         let poslat = match &self.posledny_stav {
             // teplota sa mení stále – stav znova najviac raz za 30 s, inak len pri zmene brány, filmu, obrazu, minúty
@@ -1701,6 +1819,7 @@ mod skusky {
             obraz: true,
             minuta_dna: Some(14 * 60),
             okno: Some((DOMACNOST_OD_MIN, DOMACNOST_DO_MIN)),
+            okno_druh: "domacnosti".into(),
         }
         .riadok()
     }
@@ -1785,6 +1904,7 @@ mod skusky {
             obraz: false,
             minuta_dna: Some(61),
             okno: Some((1020, 1380)),
+            okno_druh: "domacnosti".into(),
         };
         let z = Stav::z_riadku(&s.riadok()).unwrap();
         assert_eq!((z.smie, z.film, z.obraz, z.minuta_dna), (true, true, false, Some(61)));
@@ -1803,6 +1923,43 @@ mod skusky {
         assert_eq!(do_okna(18 * 60, o), 0);
         assert_eq!(nastavenie().okno_bez_filmu(), Some(o), "predvolene večer nehrá žiadna krabička");
         assert_eq!(NastavenieHyfy { vecer_smie_film: true, ..nastavenie() }.okno_bez_filmu(), None);
+    }
+
+    /// **H306:** pokyn zberača – okná meraní internetu, koordinácia, bez 4K v okne; starý pokyn neplatí; najbližšie
+    /// okno pre Hýfu (domácnosť alebo meranie) s druhom.
+    #[test]
+    fn h306_pokyn_meranie_koordinacia() {
+        use sklenik_korene::hyfa::Pokyn;
+        let d = NastavenieHyfy::default();
+        assert!(d.meranie(90) && d.meranie(89) && d.meranie(92) && !d.meranie(93) && !d.meranie(600));
+        assert_eq!(d.okno_pre_hyfu(Some(16 * 60)), Some(((1020, 1380), "domacnosti")));
+        assert_eq!(d.okno_pre_hyfu(Some(10 * 60)), Some(((629, 633), "merania_internetu")));
+        let p = Pokyn { smie_film: false, vecer_smie_film: true, bez_4k: false, ..Pokyn::default() };
+        let n = nastavenie_z(Some((p.clone(), Duration::from_secs(60))));
+        assert!(n.zo_zberaca && !n.smie_film && n.vecer_smie_film && !n.bez_4k);
+        assert_eq!(n.okno_pre_hyfu(Some(16 * 60)), Some(((1289, 1293), "merania_internetu")), "večer smie");
+        assert_eq!(nastavenie_z(Some((p, POKYN_PLATI))), NastavenieHyfy::default(), "starý pokyn neplatí");
+        let s = StavKlica {
+            domov_bezi: true,
+            film: false,
+            obraz_zapnuty: true,
+            nudza: false,
+            teplota: Some(50.0),
+            miestne_s: Some(14 * 3600),
+            aktualizacia: false,
+            gigabit: false,
+        };
+        assert_eq!(brana(&s, None, &n), (false, "koordinacia", true));
+        assert_eq!(
+            brana(&StavKlica { miestne_s: Some(10 * 3600 + 31 * 60), ..s }, None, &n),
+            (false, "meranie_internetu", true)
+        );
+        let smie = NastavenieHyfy { smie_film: true, ..n };
+        let vecer = StavKlica { miestne_s: Some(18 * 3600), gigabit: true, ..s };
+        assert_eq!(brana(&vecer, None, &smie), (true, "-", true), "bez_4k=nie – gigabit v okne smie");
+        let z = Stav::z_riadku(&Stav { okno_druh: "merania_internetu".into(), ..Stav::default() }.riadok())
+            .unwrap();
+        assert_eq!(z.okno_druh, "merania_internetu");
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub struct Zberac {
     pub domov: crate::domov::Domov,
     /// H206: pravidlá tematických zoznamov S3 – PC zo súboru v `_domov`, server posledné od PC (samostatne od balíka)
     pub tematicke: crate::tematicke::Tematicke,
+    /// H306: merač internetu, `HYFA.TXT` (PC z priečinka vedľa meraní, server posledný od PC) a koordinácia Hýfy
+    pub internet: crate::internet::Internet,
 }
 
 impl std::fmt::Debug for Zberac {
@@ -232,6 +234,9 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | sklenik_korene::tematicke::ZIADOST_NASTAV
                     | crate::krajiny::ZIADOST_ODTLACOK
                     | crate::krajiny::ZIADOST_NASTAV
+                    | sklenik_korene::hyfa::ZIADOST_ODTLACOK
+                    | sklenik_korene::hyfa::ZIADOST_NASTAV
+                    | sklenik_korene::hyfa::ZIADOST_MERANIE
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -373,6 +378,41 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
                     }
                 }
+            }
+            // H306: krabička sa pýta na pokyn pre Hýfu (okno prednosti, merania internetu, koordinácia filmov) – raz
+            // za 2 min; do denníka merača len pri zmene výpočtu
+            Some(sklenik_korene::hyfa::ZIADOST) => {
+                let kto = z.sklad.kto(&sprava);
+                let c = (z.cas)();
+                let (t, vypocet) = z.internet.pokyn_krabicke(&z.sklad.koren, z.server, c, &kto, &sprava);
+                if let Some(r) = vypocet {
+                    let _ = crate::internet::zapis(&z.sklad.koren, c, crate::internet::zdroj(z.server), &r);
+                }
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(t.as_bytes())), None)
+            }
+            // H306: PC sa pýta na odtlačok HYFA.TXT servera a posiela iný (len server ho prijme)
+            Some(sklenik_korene::hyfa::ZIADOST_ODTLACOK) if z.server => (
+                zber::odpoved(
+                    &kluc,
+                    &nonce,
+                    &format!("ok odtlacok={}", z.internet.hyfa.odtlacok_servera(&z.sklad.koren)),
+                ),
+                None,
+            ),
+            Some(sklenik_korene::hyfa::ZIADOST_NASTAV) if z.server => {
+                match z.internet.hyfa.prijmi_od_pc(&z.sklad.koren, &sprava.obsah) {
+                    Ok((o, ulozene)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={o}")),
+                        ulozene.map(|p| format!("HYFA.TXT od PC prijatý ({p}) – H306")),
+                    ),
+                    Err(e) => {
+                        (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
+                    }
+                }
+            }
+            // H306: PC ohlasuje meranie internetu – server mu odpovie „obsadene“, keď práve meria sám
+            Some(sklenik_korene::hyfa::ZIADOST_MERANIE) if z.server => {
+                (zber::odpoved(&kluc, &nonce, &z.internet.ohlasenie_pc(&sprava)), None)
             }
             // H212: krabička vlastníka posiela výťah verejných zoznamov – zberač, ktorý krabičkám odpovedá (server, PC
             // bez servera), zapíše súbory do `_verejne-zoznamy`; do okna len počty (nikdy mená zoznamov ani titulov)
@@ -523,6 +563,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 {
                     let _ =
                         z.sklad.zapis_do_prehladu(&format!("{} · {t}", crate::sklad::cas_text((z.cas)())));
+                    // H306: štart bez ohláseného reštartu → súhrn chýb
+                    let _ = crate::chyby::spojenie(&z.sklad.koren, (z.cas)(), &t, true);
                     (z.hlas)(&t);
                 }
                 // H301, H308: riadky robota a Hýfy do denníka dňa – `ROBOT_DENNIK_*`, `HYFA_DENNIK_*` (súhrn po
@@ -530,6 +572,9 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 if crate::robot::je_riadok(&text) {
                     let _ = crate::robot::zapis(&z.sklad.koren, (z.cas)(), &kto, &text);
                 }
+                // H306: pasívne meranie internetu (FILM_SIET_TEPLO) a súhrn chýb a anomálií (CHYBY_*)
+                z.internet.hlasenie(&kto, &text);
+                let _ = crate::chyby::zapis(&z.sklad.koren, (z.cas)(), &kto, &text);
                 // H217: krabička prehráva (riadky FILM_…) – hľadanie krajín počká na pokoj
                 if text.contains("FILM_") {
                     crate::krajiny::cinnost_krabicky();

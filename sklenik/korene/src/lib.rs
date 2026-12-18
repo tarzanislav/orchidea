@@ -16,6 +16,8 @@ pub mod aktualizacia;
 pub mod cas;
 /// H162: meno a ikona dlaždíc S2 a S3 na Domove zo zdieľaného priečinka `_domov` – balík PC → server → krabičky.
 pub mod domov;
+/// H306: `HYFA.TXT` vlastníka (okno prednosti, merania internetu, príkazy), kalendár SR a pokyn zberača pre Hýfu.
+pub mod hyfa;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
 /// H217: krajina pôvodu titulov – krabička → zberač (čísla IMDb a TMDB), pamäť `_krajiny` len pridávaním riadkov

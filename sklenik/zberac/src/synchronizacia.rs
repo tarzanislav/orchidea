@@ -66,8 +66,28 @@ pub(crate) fn vynechat(cesta: &str) -> bool {
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
         // v koreni MERANIA sa prenášajú len súbory zberača (`_…`) a priečinky krabičiek („NN názov (adresa)“);
         // iné (stiahnuté a rozbalené balíky a pod. – 29. 11. 2026 sa po zmazaní na PC vrátili zo servera) nie
-        || (!cesta.contains('/') && !meno.starts_with('_'))
+        // H306: denníky a súhrny dní v koreni (Hýfa, robot, merač internetu, chyby) sa prenášajú – do H306 ostávali
+        // len na karte servera 07 (meno bez `_`)
+        || (!cesta.contains('/') && !meno.starts_with('_') && !denny_subor(meno))
         || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
+}
+
+/// **H306:** denník alebo súhrn dňa v koreni priečinka meraní (`HYFA_DENNIK_…txt`, `SIET_INTERNET_SUHRN_…txt` …) –
+/// synchronizuje sa ako súbory zberača.
+pub fn denny_subor(meno: &str) -> bool {
+    [
+        "ROBOT_DENNIK_",
+        "ROBOT_SUHRN_",
+        "HYFA_DENNIK_",
+        "HYFA_SUHRN_",
+        "SIET_INTERNET_",
+        "CHYBY_DENNIK_",
+        "CHYBY_SUHRN_",
+    ]
+    .iter()
+    .any(|p| meno.starts_with(p))
+        && meno.ends_with(".txt")
+        && !meno.contains(['/', '\\'])
 }
 
 /// **H212 – prepisované súbory** (`_verejne-zoznamy/…` – výťah verejných zoznamov z krabičky vlastníka,

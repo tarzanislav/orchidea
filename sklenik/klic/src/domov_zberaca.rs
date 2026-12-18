@@ -213,6 +213,9 @@ static DALSI_OBRAZOK: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_OBRAZKA: Mutex<String> = Mutex::new(String::new());
 /// **H254:** súhrn výmen označení od posledného riadku (čas riadku, poslané, prijaté).
 static SUHRN_OZNACENI: Mutex<(Option<Instant>, usize, usize)> = Mutex::new((None, 0, 0));
+/// **H306:** čas ďalšej otázky na pokyn pre Hýfu (HYFA.TXT, koordinácia filmov, merania internetu) a posledný riadok.
+static DALSIA_HYFA: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_HYFY: Mutex<String> = Mutex::new(String::new());
 static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
@@ -238,7 +241,9 @@ pub fn po_odpovedi_zberaca() {
         && Path::new(crate::setric_fotky_commons::PRIECINOK_RUN)
             .join(crate::setric_fotky_commons::SUBOR_ZIADOSTI)
             .exists();
-    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok)
+    // H306: pokyn pre Hýfu (len keď je Hýfa zapnutá) – rovnaký rytmus 2 min (vlastník: „do 10 min“)
+    let hyfa = je_cas(&DALSIA_HYFA) && crate::hyfa::HYFA_ZAPNUTA.load(Ordering::Relaxed);
+    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;
@@ -303,6 +308,15 @@ pub fn po_odpovedi_zberaca() {
             );
             vybav(o, &DALSIE_OZNACENIA, &POSLEDNY_RIADOK_OZNACENI);
         }
+        if hyfa {
+            let o = opytaj_sa_na_hyfu(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::hyfa::POKYN_PRIECINOK),
+                crate::hyfa::FILM_BEZI.load(Ordering::Relaxed),
+            );
+            vybav(o, &DALSIA_HYFA, &POSLEDNY_RIADOK_HYFY);
+        }
         if obrazok {
             let o = posli_setric(
                 &mut crate::zber::poziadaj,
@@ -316,6 +330,63 @@ pub fn po_odpovedi_zberaca() {
     if vlakno.is_err() {
         OTAZKA_BEZI.store(false, Ordering::SeqCst);
     }
+}
+
+/// **H306:** otázka zberača na pokyn pre Hýfu (`ziadost=hyfa`, `hyfa=1`, `film=0|1`): pokyn (text) do
+/// `prijate/pokyn.txt` (pamäť, 0600) – Hýfa ho číta cez [`crate::hyfa::nastavenie`]. Riadok záznamu len pri zmene
+/// (okno, koordinácia, kvalita – bez výpočtu, ten sa mení stále). Starý zberač žiadosť nepozná → o 10 min.
+pub fn opytaj_sa_na_hyfu(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    prijate: &Path,
+    film: bool,
+) -> Otazka {
+    use sklenik_korene::hyfa as kh;
+    let r =
+        poziadaj(identita.s("ziadost", kh::ZIADOST).s("hyfa", "1").s("film", if film { "1" } else { "0" }));
+    let (dalej, riadok) = match r {
+        Ok(b) => match std::str::from_utf8(&b).ok().and_then(kh::Pokyn::z_textu) {
+            Some(p) => {
+                let zapis = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(prijate)
+                    .and_then(|_| zapis_atomicky(&prijate.join(crate::hyfa::POKYN_SUBOR), &b));
+                match zapis {
+                    Ok(()) => {
+                        let an = |x: bool| if x { "ano" } else { "nie" };
+                        (
+                            OTAZKA_KAZDYCH,
+                            Some(format!(
+                                "HYFA pokyn_zberaca zdroj={} okno_domacnosti={}-{} smie_film={} vecer_smie_film={} \
+                                 filmy_naraz={} kvalita_najviac={} bez_4k={} merani={} obdobie={} chyby_hyfa_txt={} (H306)",
+                                p.zdroj,
+                                kh::do_hhmm(p.prednost.0),
+                                kh::do_hhmm(p.prednost.1),
+                                an(p.smie_film),
+                                an(p.vecer_smie_film),
+                                p.filmy_naraz.map_or("-".into(), |n| n.to_string()),
+                                p.kvalita_najviac,
+                                an(p.bez_4k),
+                                p.merania.len(),
+                                p.obdobie.meno(),
+                                p.chyby
+                            )),
+                        )
+                    }
+                    Err(e) => {
+                        (OTAZKA_PO_CHYBE, Some(format!("HYFA pokyn_zberaca sa nedá uložiť ({:?})", e.kind())))
+                    }
+                }
+            }
+            None => {
+                (OTAZKA_PO_CHYBE, Some("HYFA pokyn_zberaca odmietnutý – odpoveď nie je pokyn (H306)".into()))
+            }
+        },
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) => (OTAZKA_STARY_ZBERAC, None),
+        Err(_) => (OTAZKA_PO_CHYBE, None),
+    };
+    Otazka { dalej, riadok, novy: false }
 }
 
 /// Hlavná slučka procesu 1: prišiel nový balík (raz) – pošle Domovu [`RIADOK_DOMOVU`]; Domov, ktorý nebeží, si ho
@@ -833,6 +904,49 @@ mod skusky {
         b.s3.text = Some(format!("\u{feff}# poznámka\r\nmeno={meno}\r\n"));
         b.s3.ikona = Some((kd::DruhIkony::Png, png(96, 64)));
         b
+    }
+
+    /// **H306:** pokyn pre Hýfu – zberač odpovie textom pokynu, proces 1 ho zapíše do `/run` (tu dočasný priečinok);
+    /// riadok `HYFA pokyn_zberaca …`; starý zberač → o 10 min, nič sa nezapíše; Hýfa z pokynu vyčíta koordináciu.
+    #[test]
+    fn h306_pokyn_pre_hyfu() {
+        use sklenik_korene::hyfa as kh;
+        let d = docasny("hyfa");
+        let mut poslane = Vec::new();
+        let p = kh::Pokyn {
+            zdroj: "HYFA.TXT".into(),
+            smie_film: false,
+            vecer_smie_film: true,
+            filmy_naraz: Some(1),
+            kvalita_najviac: "1080p".into(),
+            ..kh::Pokyn::default()
+        };
+        let o = opytaj_sa_na_hyfu(
+            &mut |s: Sprava| {
+                poslane.push((s.pole("ziadost").map(str::to_string), s.pole("film").map(str::to_string)));
+                Ok(p.do_textu().into_bytes())
+            },
+            Sprava::nova(),
+            &d,
+            true,
+        );
+        assert_eq!(poslane, vec![(Some("hyfa".into()), Some("1".into()))]);
+        assert_eq!(o.dalej, OTAZKA_KAZDYCH);
+        let r = o.riadok.unwrap();
+        assert!(r.starts_with("HYFA pokyn_zberaca zdroj=HYFA.TXT okno_domacnosti=17:00-23:00 smie_film=nie vecer_smie_film=ano filmy_naraz=1 kvalita_najviac=1080p"), "{r}");
+        let n = crate::hyfa::nastavenie_z(crate::hyfa::pokyn_zo_suboru(&d.join(crate::hyfa::POKYN_SUBOR)));
+        assert!(n.zo_zberaca && !n.smie_film && n.vecer_smie_film);
+        let o = opytaj_sa_na_hyfu(
+            &mut |_| Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY)),
+            Sprava::nova(),
+            &docasny("hyfa-stary"),
+            false,
+        );
+        assert_eq!((o.dalej, o.riadok), (OTAZKA_STARY_ZBERAC, None));
+        let o =
+            opytaj_sa_na_hyfu(&mut |_| Ok(b"nieco".to_vec()), Sprava::nova(), &docasny("hyfa-zle"), false);
+        assert_eq!(o.dalej, OTAZKA_PO_CHYBE);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

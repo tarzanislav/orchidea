@@ -34,6 +34,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+// H306: súhrn chýb a anomálií krabičiek (CHYBY_DENNIK_*, CHYBY_SUHRN_*)
+mod chyby;
 // H162: meno a ikona dlaždíc S2 a S3 na Domove z priečinka `_domov` – balík PC → server → krabičky
 mod domov;
 // H91: karta Prehľad – ako krabička naozaj beží (súhrn denníka servera po krabičkách)
@@ -44,6 +46,8 @@ mod export;
 mod farby;
 #[cfg(any(windows, test))]
 mod grafy;
+// H306: merač internetu domácnosti, HYFA.TXT a koordinácia Hýfy (SIET_INTERNET_*)
+mod internet;
 #[cfg(any(windows, test))]
 mod namaha;
 #[cfg(windows)]
@@ -491,6 +495,7 @@ fn main() {
         sledovanie: sledovanie::subor(),
         domov: Default::default(),
         tematicke: Default::default(),
+        internet: Default::default(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
     if z.server {
@@ -560,8 +565,11 @@ fn main() {
                         "Hýfa/robot (H301, H308): denný súhrn {den} zapísaný (HYFA_SUHRN_/ROBOT_SUHRN_)"
                     ));
                 }
+                // H306: krabička, ktorá mlčí, kým ostatné sú v sieti → súhrn chýb (CHYBY_*)
+                let (ticho_teraz, sledovane) = z.spojenia.ticho(teraz, spojenia::TICHO);
                 for t in z.spojenia.chybajuce(teraz, spojenia::TICHO) {
                     let _ = z.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z.cas)())));
+                    let _ = chyby::spojenie(&z.sklad.koren, (z.cas)(), &t, ticho_teraz.len() < sledovane);
                     hlas(&t);
                 }
                 if z.server {
@@ -600,6 +608,7 @@ fn main() {
             let mut chyba_domova = String::new();
             let mut chyba_tematickych = String::new();
             let mut chyba_krajin = String::new();
+            let mut chyba_hyfy = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -607,6 +616,8 @@ fn main() {
                     Some(adresa) => {
                         neuspechy = 0;
                         z.server_nazive.store(true, std::sync::atomic::Ordering::Relaxed);
+                        // H306: PC ohlasuje serveru svoje meranie internetu (merania sa neprekrývajú)
+                        z.internet.server_najdeny(Some(adresa));
                         if ohlasene != Some(true) {
                             ohlasene = Some(true);
                             hlas(&format!("server zberača beží ({adresa}) – PC je záložný zberač (zrkadlo), krabičkám odpovedá server"));
@@ -683,6 +694,19 @@ fn main() {
                                 }
                                 Err(_) => {}
                             }
+                            // H306: HYFA.TXT vedľa priečinka meraní – serveru len pri inom odtlačku (rovnaká chyba raz)
+                            match z.internet.hyfa.posli_serveru(&mut sv, &z.sklad.koren) {
+                                Ok(Some(popis)) => {
+                                    chyba_hyfy.clear();
+                                    hlas(&format!("HYFA.TXT odovzdaný serveru ({popis}) – krabičky ho dostanú do 2 min (H306)"))
+                                }
+                                Ok(None) => {}
+                                Err(e) if e != chyba_hyfy => {
+                                    hlas(&format!("HYFA.TXT: {e}"));
+                                    chyba_hyfy = e;
+                                }
+                                Err(_) => {}
+                            }
                             // H217: nastavenie krajín pôvodu (%APPDATA%\ORCHIDEA\KLUCE-ZBERACA.TXT, mimo priečinka meraní – token TMDB,
                             // krajiny_wikidata) – serveru len pri inom odtlačku; do denníka nikdy token
                             if let Some(p) = krajiny::subor_pc() {
@@ -732,6 +756,7 @@ fn main() {
                     }
                     None => {
                         neuspechy += 1;
+                        z.internet.server_najdeny(None);
                         if neuspechy >= 3 && ohlasene != Some(false) {
                             z.server_nazive.store(false, std::sync::atomic::Ordering::Relaxed);
                             hlas(if ohlasene.is_none() {
@@ -748,6 +773,8 @@ fn main() {
         });
     }
     let hlas_sieti = hlas.clone();
+    // H306: merač internetu (server v čase merania, PC o minútu neskôr, ak je zapnuté) a súhrny chýb
+    internet::spusti(z.clone(), hlas.clone());
     // R264 (F3): zberač sa sám vymení za novší z _aktualizacia (kontrola pri štarte a každú minútu)
     {
         let z = z.clone();
@@ -955,6 +982,7 @@ mod skusky {
                 sledovanie: None,
                 domov: Default::default(),
                 tematicke: Default::default(),
+                internet: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(novy_zberac(&ds, true)) else {
@@ -1040,6 +1068,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1107,6 +1136,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1182,6 +1212,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1238,6 +1269,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z.clone()) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1312,6 +1344,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1418,6 +1451,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1532,6 +1566,7 @@ mod skusky {
             sledovanie: None,
             domov: Default::default(),
             tematicke: Default::default(),
+            internet: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1594,6 +1629,7 @@ mod skusky {
                 sledovanie: Some(subor.to_path_buf()),
                 domov: Default::default(),
                 tematicke: Default::default(),
+                internet: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(zberac(&ds, true, &subor_servera)) else {
