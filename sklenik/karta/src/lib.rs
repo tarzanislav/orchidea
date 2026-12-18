@@ -641,6 +641,13 @@ pub struct NastavenieZariadenia {
     /// a stabilite); predvolené (chýba) aj `nie` = vypnutá. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – verejné obrazy ju
     /// nikdy nezapnú.
     pub robot: Option<bool>,
+    /// **H317** – Hýfa smie odomykať zdroje pri zmerane lepšom chladení (`hyfa_odomykanie=ano`: gigabit, strop
+    /// 1908 MHz, 4 jadrá pri filme, rýchlejšie plagáty – vždy o jeden stupeň so štítom). Predvolené (chýba) aj `nie`
+    /// = len v tieni (zapisuje, čo by urobila). Do šablóny SKLENIK.TXT sa nepíše (4 KB).
+    pub hyfa_odomykanie: Option<bool>,
+    /// **H317** – oprava súborového systému dátovej časti Hýfou (`hyfa_oprava=ano`): pri chybách FAT sa opýta človeka
+    /// na obrazovke a opraví len po potvrdení; predvolené (chýba) aj `nie` = len správa. Do šablóny sa nepíše.
+    pub hyfa_oprava: Option<bool>,
     /// **H302** – kontrola novej verzie (`aktualizacie=`): `vyvoj` (predvolené, aj keď riadok chýba – krabičky
     /// vlastníka) = raz za 10 min; `bezne` (pre ostatných) = pri štarte a raz za 12 h. `Some(true)` = bežný režim.
     /// Do šablóny SKLENIK.TXT sa nepíše (4 KB).
@@ -924,6 +931,12 @@ impl NastavenieZariadenia {
                 // H308: `hyfa=` (nové meno) aj `robot=` (H301) – to isté nastavenie
                 "robot" | "hyfa" => match ano_nie(v) {
                     Some(m) => n.robot = Some(m),
+                    None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
+                },
+                // H317: servis Hýfy – odomykanie zdrojov a oprava dátovej časti (predvolene len tieň a správa)
+                "hyfa_odomykanie" | "hyfa_oprava" => match ano_nie(v) {
+                    Some(m) if k == "hyfa_odomykanie" => n.hyfa_odomykanie = Some(m),
+                    Some(m) => n.hyfa_oprava = Some(m),
                     None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
                 },
                 "usb_kluc_spi" => match ano_nie(v) {
@@ -1631,6 +1644,12 @@ mod skusky {
         assert_eq!((z.robot, u.len()), (Some(true), 0));
         let (z, u) = NastavenieZariadenia::z_textu("robot=ano\nhyfa=nie\n");
         assert_eq!((z.robot, u.len()), (Some(false), 0));
+        // H317: servis Hýfy – predvolene tieň a správa, do šablóny nie
+        let (z, u) = NastavenieZariadenia::z_textu("hyfa_odomykanie=ano\nhyfa_oprava=nie\n");
+        assert_eq!((z.hyfa_odomykanie, z.hyfa_oprava, u.len()), (Some(true), Some(false), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("hyfa_odomykanie=mozno\n");
+        assert_eq!((z.hyfa_odomykanie, u.len()), (None, 1));
+        assert!(!blok_prepinacov().contains("hyfa_"));
         let (_, u) = NastavenieZariadenia::z_textu("hyfa=mozno\n");
         assert!(u[0].contains("hyfa má byť"), "{u:?}");
         assert!(!blok_prepinacov().contains("hyfa"));

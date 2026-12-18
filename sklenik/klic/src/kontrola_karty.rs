@@ -78,7 +78,7 @@ fn necisty_pri_pripojeni(kmsg: &str, oddiel: &str) -> bool {
 }
 
 /// Všetky záznamy `/dev/kmsg` od štartu (neblokujúce čítanie).
-fn kmsg_od_startu() -> String {
+pub fn kmsg_od_startu() -> String {
     use std::os::unix::fs::OpenOptionsExt;
     let mut text = String::new();
     let Ok(mut f) = fs::OpenOptions::new().read(true).custom_flags(0o4000).open("/dev/kmsg") else {
