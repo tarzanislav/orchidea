@@ -289,6 +289,9 @@ mod fps_paketov;
 // makrobloku vzniká chyba hardvéru (pruhy na 02)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod rebrik_h264;
+// H323: kalibrácia taktu dekodéra VDEC_1 samomeraním (snímky/s pri 250 až 666 MHz) – zatiaľ len meranie
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod kalibracia_vdec1;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
