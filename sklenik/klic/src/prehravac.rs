@@ -409,13 +409,18 @@ fn hdr_rozhodnutie(
         }
     });
     // H309b: jadro s AVI BT.2020 pri HDR (`sklenik-hdmi-hdr.patch`) – „-“ = staré jadro
-    let jadro = std::fs::read_to_string("/sys/module/dw_hdmi/parameters/sklenik_hdr_bt2020")
-        .map(|t| t.trim().to_string())
-        .unwrap_or_else(|_| "-".into());
+    // H325: jadro s maticou BT.2020 v prevode Y'CbCr → R'G'B' vysielača HDMI (bez nej majú farby HDR posunuté
+    // odtiene – prevod maticou BT.709) – „-“ = jadro bez opravy
+    let parameter = |meno: &str| {
+        std::fs::read_to_string(format!("/sys/module/dw_hdmi/parameters/{meno}"))
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|_| "-".into())
+    };
+    let (jadro, matica) = (parameter("sklenik_hdr_bt2020"), parameter("sklenik_hdr_matica"));
     let riadok = h::riadok_filmu(prenos, zakladne, edid.as_ref(), v, dovod).replace(
         " (H309)",
         &format!(
-            " metadata={} jadro_bt2020={jadro} (H309)",
+            " metadata={} jadro_bt2020={jadro} jadro_matica={matica} (H309)",
             if sei.ma_staticke() { "sei" } else { "vseobecne" }
         ),
     );

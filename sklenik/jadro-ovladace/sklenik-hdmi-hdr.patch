@@ -1,6 +1,37 @@
 --- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
 +++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
-@@ -1453,6 +1453,31 @@
+@@ -69,6 +69,19 @@ static const u16 csc_coeff_rgb_out_eitu709[3][4] = {
+ 	{ 0x2000, 0x0000, 0x3b61, 0x7e25 }
+ };
+ 
++/*
++ * SKLENÍK (H325): Y'CbCr → R'G'B' podľa ITU-R BT.2020 (nekonštantný jas; Kr = 0,2627, Kb = 0,0593 – BT.2020
++ * tab. 4, tie isté rovnice má BT.2100 pre PQ aj HLG). Formát ako tabuľky vyššie: riadky G, R, B; stĺpce Y, Cr, Cb
++ * (0x2000 = 1,0; 15-bitový dvojkový doplnok) a posun = −256 · (súčet koeficientov chrominancie):
++ *   R = Y + 1,4746 · Cr                G = Y − 0,5714 · Cr − 0,1646 · Cb                B = Y + 1,8814 · Cb
++ * Hlavné jadro pozná len BT.601 a BT.709 – obraz HDR (BT.2020) by cez maticu BT.709 mal posunuté odtiene.
++ */
++static const u16 csc_coeff_rgb_out_bt2020[3][4] = {
++	{ 0x2000, 0x6db7, 0x7abc, 0x00bc },
++	{ 0x2000, 0x2f30, 0x0000, 0x7e87 },
++	{ 0x2000, 0x0000, 0x3c34, 0x7e1e }
++};
++
+ static const u16 csc_coeff_rgb_in_eitu601[3][4] = {
+ 	{ 0x2591, 0x1322, 0x074b, 0x0000 },
+ 	{ 0x6535, 0x2000, 0x7acc, 0x0200 },
+@@ -1202,7 +1215,9 @@ static void dw_hdmi_update_csc_coeffs(struct dw_hdmi *hdmi)
+ 	is_output_rgb = hdmi_bus_fmt_is_rgb(hdmi->hdmi_data.enc_out_bus_format);
+ 
+ 	if (!is_input_rgb && is_output_rgb) {
+-		if (hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_601)
++		if (hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_BT2020)
++			csc_coeff = &csc_coeff_rgb_out_bt2020;	/* SKLENÍK (H325) */
++		else if (hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_601)
+ 			csc_coeff = &csc_coeff_rgb_out_eitu601;
+ 		else
+ 			csc_coeff = &csc_coeff_rgb_out_eitu709;
+@@ -1453,6 +1468,48 @@ static bool sklenik_bez_kodovania = true;
  module_param(sklenik_bez_kodovania, bool, 0644);
  MODULE_PARM_DESC(sklenik_bez_kodovania, "Full HD bez kódovania signálu (R187)");
  
@@ -29,10 +60,27 @@
 +	return m->hdmi_metadata_type1.eotf;
 +}
 +
++/* SKLENÍK (H325): ide na výstup obraz HDR (PQ alebo HLG)? */
++static bool sklenik_hdr_pq_hlg(const struct drm_connector *connector)
++{
++	int eotf = connector ? sklenik_hdr_eotf(connector) : -1;
++
++	return eotf == HDMI_EOTF_SMPTE_ST2084 || eotf == HDMI_EOTF_BT_2100_HLG;
++}
++
++/*
++ * SKLENÍK (H325): pri HDR matica BT.2020 v prevode Y'CbCr → R'G'B' vysielača (tabuľka csc_coeff_rgb_out_bt2020).
++ * 0 = matica hlavného jadra (BT.709 / BT.601 podľa režimu); platí od ďalšieho nastavenia obrazu. KLÍČ podľa
++ * prepínača spozná jadro s opravou (riadok FILM_HDR … jadro_matica=Y).
++ */
++static bool sklenik_hdr_matica = true;
++module_param(sklenik_hdr_matica, bool, 0644);
++MODULE_PARM_DESC(sklenik_hdr_matica, "Matica BT.2020 pri HDR a vystupe RGB (H325)");
++
  /* Filter out invalid setups to avoid configuring SCDC and scrambling */
  static bool dw_hdmi_support_scdc(struct dw_hdmi *hdmi,
  				 const struct drm_display_info *display)
-@@ -1912,6 +1937,16 @@
+@@ -1912,6 +1969,16 @@ static void hdmi_config_AVI(struct dw_hdmi *hdmi,
  			HDMI_EXTENDED_COLORIMETRY_XV_YCC_601;
  	}
  
@@ -49,9 +97,41 @@
  	/*
  	 * The Designware IP uses a different byte format from standard
  	 * AVI info frames, though generally the bits are in the correct
+@@ -2352,6 +2419,14 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
+ 	else
+ 		hdmi->hdmi_data.enc_out_encoding = V4L2_YCBCR_ENC_709;
+ 
++	/*
++	 * SKLENÍK (H325): obraz HDR (PQ, HLG) prichádza z obvodu obrazu ako Y'CbCr s maticou BT.2020 – prevod na
++	 * R'G'B' (výstup RGB je v hlavnom jadre prvá voľba) musí použiť tú istú maticu, nie BT.709 podľa režimu.
++	 */
++	if (READ_ONCE(sklenik_hdr_matica) && sklenik_hdr_pq_hlg(connector) &&
++	    hdmi_bus_fmt_is_rgb(hdmi->hdmi_data.enc_out_bus_format))
++		hdmi->hdmi_data.enc_out_encoding = V4L2_YCBCR_ENC_BT2020;
++
+ 	hdmi->hdmi_data.video_mode.mpixelrepetitionoutput = 0;
+ 	hdmi->hdmi_data.video_mode.mpixelrepetitioninput = 0;
+ 
+@@ -2379,6 +2454,16 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
+ 	/* HDMI Initialization Step B.1 */
+ 	hdmi_av_composer(hdmi, &connector->display_info, mode);
+ 
++	/* SKLENÍK (H325): čo naozaj ide do televízora pri HDR – formát zbernice, matica, takt TMDS */
++	if (sklenik_hdr_pq_hlg(connector))
++		dev_info(hdmi->dev,
++			 "SKLENIK H325: HDR eotf=%d vstup=0x%04x vystup=0x%04x matica=%s tmds_khz=%u\n",
++			 sklenik_hdr_eotf(connector),
++			 hdmi->hdmi_data.enc_in_bus_format,
++			 hdmi->hdmi_data.enc_out_bus_format,
++			 hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_BT2020 ? "bt2020" : "rezim",
++			 hdmi->hdmi_data.video_mode.mtmdsclock / 1000);
++
+ 	/* HDMI Initializateion Step B.2 */
+ 	ret = hdmi->phy.ops->init(hdmi, hdmi->phy.data,
+ 				  &connector->display_info,
 --- a/drivers/gpu/drm/meson/meson_encoder_hdmi.c
 +++ b/drivers/gpu/drm/meson/meson_encoder_hdmi.c
-@@ -66,6 +66,62 @@
+@@ -66,6 +66,62 @@ static void meson_encoder_hdmi_detach(struct drm_bridge *bridge)
  	encoder_hdmi->cec_notifier = NULL;
  }
  
@@ -114,7 +194,7 @@
  static void meson_encoder_hdmi_set_vclk(struct meson_encoder_hdmi *encoder_hdmi,
  					const struct drm_display_mode *mode)
  {
-@@ -244,6 +300,9 @@
+@@ -244,6 +300,9 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
  		/* Setup YUV444 to HDMI-TX, no 10bit diphering */
  		writel_relaxed(0, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
  
