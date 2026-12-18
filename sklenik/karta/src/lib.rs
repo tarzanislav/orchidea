@@ -791,7 +791,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 13] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 15] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
@@ -841,6 +841,16 @@ pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 13] = [
     (
         "hdr",
         "S905X3: serveru S3 hlásiť HDR10, HDR10+ a HLG (Dolby Vision 7/8 ako HDR10); do TV HDR10 podľa EDID, inak obraz          ako SDR – riadky EDID_HDR a FILM_HDR (H309)",
+    ),
+    (
+        "teplo_4k_brzda",
+        "film 4K: nad 75 °C trvalo (2 úseky po 30 s) sa film zastaví a detail ponúkne verziu FHD – riadok \
+         S3_4K_TEPLO_FILM (H325)",
+    ),
+    (
+        "hdr_osd",
+        "film HDR: jas ponuky a titulkov podľa krivky výstupu (biela 203 cd/m² – ITU-R BT.2408), nie najvyšší jas TV \
+         (H325)",
     ),
 ];
 

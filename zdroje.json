@@ -606,6 +606,14 @@
       "kde": "rozhodnutie, ktoré diela šetriče berú: len diela, ktoré zdroj sám označí ako voľné; fotky sôch a stavieb z Wikimedia Commons (šablóna FoP-Slovakia) s voľnou licenciou fotografie – popis „Foto: autor · licencia · Wikimedia Commons“, nie „voľné dielo“",
       "ucel": "H241: posúdenie autorských práv šetričov umenia",
       "posudenie_charty": "zákon, žiadny kód"
+    },
+    {
+      "meno": "ITU-R BT.2020 a BT.2100 (matica Y'CbCr s nekonštantným jasom – Kr = 0,2627, Kb = 0,0593; krivka PQ = SMPTE ST 2084 a krivka HLG – konštanty m1, m2, c1–c3 a a, b, c) a správa ITU-R BT.2408 (referenčná biela HDR 203 cd/m² = 58 % signálu PQ a 75 % signálu HLG – jas grafiky a titulkov v obraze HDR)",
+      "trieda": "B",
+      "licencia": "odporúčania a správa ITU-R – voľne dostupné; v repozitári len konštanty a rovnice, žiadny text normy",
+      "kde": "sklenik/jadro-ovladace/sklenik-hdmi-hdr.patch (tabuľka csc_coeff_rgb_out_bt2020 – H325), sklenik/klic/src/hdr_vystup.rs (tabulka_osd – H325)",
+      "ucel": "H325: správne farby obrazu HDR na výstupe HDMI (prevod Y'CbCr → R'G'B' maticou BT.2020) a jas ponuky a titulkov pri výstupe HDR",
+      "posudenie_charty": "verejné normy televízneho obrazu bez vojenského účelu; len konštanty a rovnice, žiadny cudzí kód"
     }
   ],
   "triedy": {

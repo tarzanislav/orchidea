@@ -245,15 +245,73 @@ pub fn riadok_filmu(prenos: u8, zakladne: u8, edid: Option<&EdidHdr>, v: VystupH
 /// **H309 (rozhodnutie vlákna A 18. 12. 3:20, vlastník súhlasí):** zobrazí TV verziu s formátmi HDR `formaty`
 /// (`hdr_formats` servera, malé písmená; `dv` = Dolby Vision so základnou vrstvou HDR10) ako HDR? `None` = EDID
 /// nevedno (nerozhoduje sa nič); `Some(false)` = TV HDR tejto verzie nevie – ponúknuť FHD, inak upozorniť.
+///
+/// **H325:** Dolby Vision 8.4 hlási server ako `dv` + `hlg` – základná vrstva je HLG, nie PQ. Predtým sa `dv`
+/// rátalo vždy ako PQ: TV s PQ bez HLG by verziu dostala a obraz HLG by išiel ako SDR (bledé farby) bez hlásenia.
 pub fn tv_zobrazi_hdr(formaty: &[String], edid: Option<&EdidHdr>) -> Option<bool> {
     let e = edid?;
     let f = |x: &str| formaty.iter().any(|h| h.eq_ignore_ascii_case(x));
-    let pq = f("hdr10") || f("hdr10plus") || f("dv") || f("dovi");
     let hlg = f("hlg");
+    let pq = f("hdr10") || f("hdr10plus") || ((f("dv") || f("dovi")) && !hlg);
     if !pq && !hlg {
         return Some(true);
     }
     Some((pq && e.pq) || (!pq && hlg && e.hlg))
+}
+
+/// **H325 – jas rozhrania (OSD, titulky) pri výstupe HDR.** Rovina OSD je kreslená pre SDR (0–255, krivka
+/// ITU-R BT.1886, gama 2,4). V režime HDR televízor číta ten istý signál krivkou PQ: biela 255 = 10 000 cd/m², teda
+/// najvyšší jas televízora – titulky a panel svietia viac než čokoľvek vo filme. ITU-R BT.2408 (§2.2 a tab. 1:
+/// referenčná biela HDR pre grafiku) určuje bielu SDR grafiky na **203 cd/m²** = 58 % signálu PQ a 75 % signálu
+/// HLG. Tabuľka prevedie hodnotu kanála SDR na signál výstupu (plný rozsah 0–255, na rozsah videa ho prevedie
+/// obvod obrazu ako doteraz):
+/// - **PQ** (EOTF 2, SMPTE ST 2084 / BT.2100 tab. 4): L = 203 · (v/255)^2,4; N = ((c1 + c2·Y^m1)/(1 + c3·Y^m1))^m2,
+///   Y = L/10 000;
+/// - **HLG** (EOTF 3, BT.2100 tab. 5, menovitý jas 1000 cd/m², gama sústavy 1,2 – pre sivú je OOTF skalár):
+///   E = (L/1000)^(1/1,2); signál = √(3E) pre E ≤ 1/12, inak a·ln(12E − b) + c.
+///
+/// Iný EOTF = `None` (rozhranie bez zmeny). Základné farby sa neprevádzajú (BT.709 čítané ako BT.2020 – farby
+/// rozhrania sú o niečo sýtejšie, biela a sivá ostávajú neutrálne).
+pub fn tabulka_osd(eotf: u8) -> Option<[u8; 256]> {
+    const BIELA_CD: f64 = 203.0;
+    let signal: fn(f64) -> f64 = match eotf {
+        2 => |l| {
+            let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+            let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+            let y = (l / 10_000.0).powf(m1);
+            ((c1 + c2 * y) / (1.0 + c3 * y)).powf(m2)
+        },
+        3 => |l| {
+            let (a, b, c) = (0.178_832_77, 0.284_668_92, 0.559_910_73);
+            let e = (l / 1000.0).powf(1.0 / 1.2);
+            if e <= 1.0 / 12.0 { (3.0 * e).sqrt() } else { a * (12.0 * e - b).ln() + c }
+        },
+        _ => return None,
+    };
+    let mut t = [0u8; 256];
+    for (v, x) in t.iter_mut().enumerate().skip(1) {
+        let l = BIELA_CD * (v as f64 / 255.0).powf(2.4);
+        *x = (signal(l) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    Some(t)
+}
+
+/// **H325:** bod ARGB8888 s predvynásobenou priehľadnosťou (bajty B, G, R, A) cez tabuľku [`tabulka_osd`]:
+/// kanál sa najprv vydelí priehľadnosťou (tabuľka platí pre farbu, nie pre farbu × priehľadnosť), prevedie
+/// a znova vynásobí. Úplne priehľadný bod a priehľadnosť ostávajú bez zmeny.
+pub fn bod_osd(bod: [u8; 4], t: &[u8; 256]) -> [u8; 4] {
+    let a = bod[3] as u32;
+    if a == 0 {
+        return bod;
+    }
+    let kanal = |c: u8| -> u8 {
+        if a == 255 {
+            return t[c as usize];
+        }
+        let farba = ((c as u32 * 255 + a / 2) / a).min(255);
+        ((t[farba as usize] as u32 * a + 127) / 255) as u8
+    };
+    [kanal(bod[0]), kanal(bod[1]), kanal(bod[2]), bod[3]]
 }
 
 #[cfg(test)]
@@ -344,6 +402,44 @@ mod skusky {
         assert_eq!(tv_zobrazi_hdr(&f(&["hlg"]), Some(&hdr_tv)), Some(false), "TV len PQ");
         assert_eq!(tv_zobrazi_hdr(&f(&[]), Some(&sdr_tv)), Some(true), "SDR verzia");
         assert_eq!(tv_zobrazi_hdr(&f(&["hdr10"]), None), None, "EDID nevedno – nič");
+    }
+
+    /// H325: Dolby Vision 8.4 (`dv` + `hlg`) rozhoduje HLG televízora, nie PQ.
+    #[test]
+    fn h325_dv84_je_hlg() {
+        let f = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let len_pq = EdidHdr { blok: true, sdr: true, pq: true, ..EdidHdr::default() };
+        let aj_hlg = EdidHdr { hlg: true, ..len_pq };
+        assert_eq!(tv_zobrazi_hdr(&f(&["dv", "hlg"]), Some(&len_pq)), Some(false), "8.4 na TV bez HLG");
+        assert_eq!(tv_zobrazi_hdr(&f(&["dv", "hlg"]), Some(&aj_hlg)), Some(true));
+        assert_eq!(tv_zobrazi_hdr(&f(&["dv"]), Some(&len_pq)), Some(true), "7 a 8.1 = HDR10");
+        assert_eq!(tv_zobrazi_hdr(&f(&["dv", "hdr10"]), Some(&len_pq)), Some(true));
+    }
+
+    /// H325: biela rozhrania 203 cd/m² = 58 % PQ a 75 % HLG (ITU-R BT.2408), čierna ostáva čierna, tabuľka rastie.
+    #[test]
+    fn h325_tabulka_osd() {
+        let pq = tabulka_osd(2).expect("PQ");
+        assert_eq!((pq[0], pq[255]), (0, 148), "0,5807 · 255");
+        let hlg = tabulka_osd(3).expect("HLG");
+        assert_eq!((hlg[0], hlg[255]), (0, 191), "0,75 · 255");
+        for t in [&pq, &hlg] {
+            assert!(t.windows(2).all(|w| w[0] <= w[1]), "monotónna");
+            assert!(t[128] > 60 && t[128] < t[255], "stredná sivá čitateľná: {}", t[128]);
+        }
+        // PQ pre 100 cd/m² je 0,5081 (BT.2100) – vstup, ktorý dá 100 cd/m²: 255 · (100/203)^(1/2,4) ≈ 190
+        assert!((pq[190] as i32 - 130).abs() <= 1, "{}", pq[190]);
+        assert_eq!((tabulka_osd(0), tabulka_osd(1)), (None, None), "SDR a tradičné HDR bez zmeny");
+        // body: nepriehľadný cez tabuľku, priehľadný bez zmeny, polopriehľadná biela = polovica prevedenej bielej
+        assert_eq!(bod_osd([255, 255, 255, 255], &pq), [148, 148, 148, 255]);
+        assert_eq!(bod_osd([0, 0, 0, 0], &pq), [0, 0, 0, 0]);
+        assert_eq!(bod_osd([128, 128, 128, 128], &pq), [74, 74, 74, 128]);
+        assert_eq!(bod_osd([0, 0, 0, 200], &pq), [0, 0, 0, 200], "tieň");
+        // predvynásobený kanál nikdy nepresiahne priehľadnosť
+        for a in 1..=255u8 {
+            let b = bod_osd([a, a / 2, 0, a], &pq);
+            assert!(b[0] <= a && b[1] <= a && b[3] == a, "{b:?}");
+        }
     }
 
     #[test]

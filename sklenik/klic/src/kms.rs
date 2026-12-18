@@ -845,6 +845,9 @@ pub struct Kms {
     hdr_data: Option<[u8; 32]>,
     /// **H309:** metadáta HDR pre najbližšiu zmenu režimu ([`Kms::priprav_hdr`]) – jeden modeset namiesto dvoch
     hdr_cakajuce: Option<[u8; 32]>,
+    /// **H325:** tabuľka jasu OSD pre EOTF výstupu (`None` = SDR) – [`crate::hdr_vystup::tabulka_osd`]; počíta sa
+    /// raz pri prvom OSD po zmene výstupu
+    osd_tabulka: Option<(Option<u8>, Option<[u8; 256]>)>,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -1027,6 +1030,7 @@ impl Kms {
                 hdr_blob: 0,
                 hdr_data: None,
                 hdr_cakajuce: None,
+                osd_tabulka: None,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -1235,6 +1239,18 @@ impl Kms {
     /// režim; keď sa režim nemení, nastaví ich až [`Kms::nastav_hdr`] (vlastný modeset).
     pub fn priprav_hdr(&mut self, metadata: Option<[u8; 32]>) {
         self.hdr_cakajuce = metadata.filter(|_| self.hdr_id.is_some());
+    }
+
+    /// **H325:** tabuľka jasu OSD a titulkov, keď výstup beží v HDR (PQ alebo HLG) – biela rozhrania 203 cd/m²
+    /// (ITU-R BT.2408) namiesto najvyššieho jasu televízora. `None` = výstup SDR alebo prepínač `hdr_osd=nie`.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    fn tabulka_osd(&mut self) -> Option<[u8; 256]> {
+        let eotf = if self.hdr_blob != 0 { self.hdr_data.map(|d| d[4]) } else { None };
+        if self.osd_tabulka.as_ref().map(|x| x.0) != Some(eotf) {
+            let t = eotf.filter(|_| jas_osd_povoleny()).and_then(crate::hdr_vystup::tabulka_osd);
+            self.osd_tabulka = Some((eotf, t));
+        }
+        self.osd_tabulka.as_ref().and_then(|x| x.1)
     }
 
     /// H66: stav CRTC a výstupu v jadre – režim (GETCRTC), ACTIVE a CRTC_ID konektora (vlastnosti podľa čísel z
@@ -2273,6 +2289,8 @@ impl Kms {
             return Err(io::Error::other("OSD: obraz je kratší ako šírka × výška × 4"));
         }
         let treba_novy = self.osd.as_ref().is_none_or(|o| o.buffer.sirka != sirka || o.buffer.vyska != vyska);
+        // H325: v režime HDR jas rozhrania podľa krivky výstupu (inak by biela titulkov bola najvyšší jas TV)
+        let tabulka = self.tabulka_osd();
         if treba_novy {
             self.skry_osd()?;
             if let Some(o) = self.osd.take() {
@@ -2280,7 +2298,7 @@ impl Kms {
             }
             let k = Kreslenie { sirka, vyska, bitov: 32 };
             let mut buffer = self.novy_buffer_f(k, ARGB8888)?;
-            kopiruj_obdlznik(argb, sirka, &mut buffer, (0, 0, sirka, vyska));
+            kopiruj_obdlznik(argb, sirka, &mut buffer, (0, 0, sirka, vyska), tabulka.as_ref());
             let Some(rovina) = self.vyber_rovinu_osd(&buffer)? else {
                 self.zrus_buffer(buffer);
                 return Err(io::Error::other("OSD: karta nemá rovinu ARGB nad videom"));
@@ -2300,7 +2318,7 @@ impl Kms {
             return Ok(());
         }
         let o = self.osd.as_mut().expect("OSD buffer");
-        kopiruj_obdlznik(argb, sirka, &mut o.buffer, zmena);
+        kopiruj_obdlznik(argb, sirka, &mut o.buffer, zmena, tabulka.as_ref());
         obsad_riadky(&mut o.riadky, argb, sirka, zmena.1, zmena.1.saturating_add(zmena.3));
         if !o.zapnute {
             // H300: pri zapnutí celá rovina (ako pri prvom zobrazení); pás hneď potom
@@ -2906,6 +2924,19 @@ fn pas_osd_povoleny() -> bool {
     false
 }
 
+/// H325: `hdr_osd=nie` v SKLENIK.TXT vráti rozhranie bez prevodu jasu pri výstupe HDR (raz za proces).
+#[cfg(target_pointer_width = "64")]
+fn jas_osd_povoleny() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| crate::tv_obrazovka::novinka_karty("hdr_osd"))
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+#[allow(dead_code)]
+fn jas_osd_povoleny() -> bool {
+    false
+}
+
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 fn o_vyska(o: &Option<Osd>) -> u32 {
     o.as_ref().map_or(0, |o| o.buffer.vyska)
@@ -2956,9 +2987,15 @@ fn poradie_osd(video_z: Option<u64>, kandidati: &[(u32, Option<u64>, bool)]) -> 
 
 /// A20: skopíruje obdĺžnik (x, y, šírka, výška) z obrazu ARGB so šírkou `sirka` do buffera (riadok `b.riadok`);
 /// obdĺžnik sa oreže na obraz aj buffer.
-fn kopiruj_obdlznik(argb: &[u8], sirka: u32, b: &mut Buffer, zmena: (u32, u32, u32, u32)) {
+fn kopiruj_obdlznik(
+    argb: &[u8],
+    sirka: u32,
+    b: &mut Buffer,
+    zmena: (u32, u32, u32, u32),
+    tabulka: Option<&[u8; 256]>,
+) {
     let (riadok, bs, bv) = (b.riadok as usize, b.sirka, b.vyska);
-    kopiruj_do(argb, sirka, b.mapa.bajty(), riadok, (bs, bv), zmena);
+    kopiruj_do(argb, sirka, b.mapa.bajty(), riadok, (bs, bv), zmena, tabulka);
 }
 
 fn kopiruj_do(
@@ -2968,6 +3005,7 @@ fn kopiruj_do(
     riadok: usize,
     (bs, bv): (u32, u32),
     (x, y, w, h): (u32, u32, u32, u32),
+    tabulka: Option<&[u8; 256]>,
 ) {
     let vyska = (argb.len() / (sirka as usize * 4).max(1)) as u32;
     let x2 = (x.saturating_add(w)).min(sirka).min(bs);
@@ -2982,7 +3020,17 @@ fn kopiruj_do(
         if c + po > ciel.len() {
             break;
         }
-        ciel[c + od..c + po].copy_from_slice(&argb[z + od..z + po]);
+        match tabulka {
+            None => ciel[c + od..c + po].copy_from_slice(&argb[z + od..z + po]),
+            // H325: výstup HDR – každý viditeľný bod cez tabuľku jasu (priehľadné body sa len skopírujú)
+            Some(t) => {
+                for (von, bod) in
+                    ciel[c + od..c + po].chunks_exact_mut(4).zip(argb[z + od..z + po].chunks_exact(4))
+                {
+                    von.copy_from_slice(&crate::hdr_vystup::bod_osd([bod[0], bod[1], bod[2], bod[3]], t));
+                }
+            }
+        }
     }
 }
 
@@ -3387,13 +3435,20 @@ mod skusky {
         // obraz 4 × 3 (bajt = číslo bodu), cieľ s riadkom 20 B (zarovnanie ovládača) a veľkosťou 4 × 3
         let obraz: Vec<u8> = (0..12u8).flat_map(|i| [i; 4]).collect();
         let mut ciel = vec![0xffu8; 20 * 3];
-        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (1, 1, 2, 5));
+        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (1, 1, 2, 5), None);
         assert_eq!(&ciel[20..40], &[[0xff; 4], [5; 4], [6; 4], [0xff; 4], [0xff; 4]].concat()[..]);
         assert_eq!(&ciel[40..60], &[[0xff; 4], [9; 4], [10; 4], [0xff; 4], [0xff; 4]].concat()[..]);
         assert!(ciel[..20].iter().all(|&x| x == 0xff), "riadok 0 nedotknutý");
         // obdĺžnik mimo obrazu – nič
-        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (4, 0, 3, 3));
+        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (4, 0, 3, 3), None);
         assert_eq!(&ciel[20..24], &[0xff; 4]);
+        // H325: výstup HDR (PQ) – biela rozhrania 148 namiesto 255, priehľadnosť a priehľadné body bez zmeny
+        let t = crate::hdr_vystup::tabulka_osd(2).expect("PQ");
+        let obraz: Vec<u8> =
+            [[255u8, 255, 255, 255], [0, 0, 0, 0], [128, 128, 128, 128], [0, 0, 0, 255]].concat();
+        let mut ciel = vec![7u8; 16];
+        kopiruj_do(&obraz, 4, &mut ciel, 16, (4, 1), (0, 0, 4, 1), Some(&t));
+        assert_eq!(ciel, [[148u8, 148, 148, 255], [0, 0, 0, 0], [74, 74, 74, 128], [0, 0, 0, 255]].concat());
     }
 
     #[test]

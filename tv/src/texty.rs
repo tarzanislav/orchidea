@@ -310,11 +310,26 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Krabička je teplá – 4K teraz nepustíme, aby sa neprehriala.",
         "The box is warm – 4K is paused to keep it from overheating.",
     ),
+    // H325: tepelná brzda počas filmu 4K – film zastavený, ponuka verzie FHD od tej istej polohy
+    (
+        "s3.nehratelne.teplo_film",
+        "Krabička se při 4K příliš zahřála – film jsme zastavili, aby se nepřehřála.",
+        "Krabička sa pri 4K príliš zohriala – film sme zastavili, aby sa neprehriala.",
+        "The box got too warm playing 4K – the film was stopped to keep it from overheating.",
+    ),
     (
         "s3.nehratelne.tv_sdr",
         "TV nehlásí HDR a FHD verze není – obraz 4K HDR bude tmavší a bledší.",
         "TV nehlási HDR a verzia FHD nie je – obraz 4K HDR bude tmavší a bledší.",
         "The TV reports no HDR and there is no FHD version – the 4K HDR picture will look darker and duller.",
+    ),
+    // H325: okno detailu po stlačení Prehrať, kým server pripravuje film (tlačidlo zareaguje hneď)
+    ("s3.priprava.nadpis", "Připravuji film…", "Pripravujem film…", "Preparing the film…"),
+    (
+        "s3.priprava.text",
+        "Server připravuje přehrávání. U 4K a při převodu zvuku to může chvíli trvat.",
+        "Server pripravuje prehrávanie. Pri 4K a pri prevode zvuku to môže chvíľu trvať.",
+        "The server is preparing playback. With 4K or audio conversion this can take a moment.",
     ),
     ("s3.nehratelne.aj_tak", "Přesto přehrát", "Pustiť aj tak", "Play anyway"),
     ("s3.nehratelne.fhd", "Pustit verzi FHD", "Pustiť verziu FHD", "Play the FHD version"),

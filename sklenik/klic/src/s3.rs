@@ -2596,6 +2596,9 @@ pub enum PrikazS3 {
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
     KoniecFilmu,
+    /// **H325:** film 4K sa počas prehrávania zohrial nad prah ([`crate::teplo_4k`]) a Domov ho zastavil – okno
+    /// detailu s dôvodom a ponukou verzie FHD (príde po filme ako odložená správa)
+    Teplo4kFilmu,
     /// **H71:** predohrev – domov S3 do pamäte pred kliknutím (Domov zameraný na dlaždicu Server médií, nečinnosť
     /// po štarte Domova): karta → RAM, zo servera najviac raz za [`PREDOHREV_PO`], len spárované a v chlade;
     /// relácii nič (len riadok do záznamu)
@@ -9082,6 +9085,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             PrikazS3::Prehravac(r) => self.riadok_prehravaca(&r),
+            PrikazS3::Teplo4kFilmu => self.teplo_pocas_filmu(),
             PrikazS3::KoniecFilmu => {
                 self.dokonci_meranie_filmu();
                 // H154: titulky skončeného filmu sa už nečakajú ani neopakujú
@@ -9819,6 +9823,47 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: prehrať – {e}"), &url)));
                 self.chyba("prehrať", "nepodporované");
+            }
+        }
+    }
+
+    /// **H325:** film 4K zastavený tepelnou brzdou počas prehrávania – okno detailu „Krabička sa pri 4K zohriala“
+    /// s ponukou verzie FHD (pokračuje od uloženej polohy). Verzia a titul sú z bežiaceho filmu vlákna; detail
+    /// z pamäte detailov, inak zo servera; bez detailu okno bez ponuky.
+    fn teplo_pocas_filmu(&mut self) {
+        let Some((polozka, subor)) = self.film.as_ref().map(|f| (f.polozka.clone(), f.volby.subor.clone()))
+        else {
+            return;
+        };
+        const DOVOD: &str = "s3.nehratelne.teplo_film";
+        let z_pamate = if cfg!(test) {
+            None
+        } else {
+            crate::s3_detail::zamkni(&crate::s3_detail::spolocna())
+                .detaily
+                .najdi(&polozka)
+                .filter(|(_, d)| !d.verzie.is_empty())
+                .map(|x| x.1)
+        };
+        let detail = z_pamate.or_else(|| self.klient().and_then(|k| k.polozka(&polozka).ok()));
+        match detail {
+            Some(d) => {
+                let schopnosti = (self.profil)(&self.m);
+                let dabing = jazyky_dabingu((self.poradie)().as_ref());
+                let dabing: Vec<&str> = dabing.iter().map(String::as_str).collect();
+                // bez zvolenej verzie (jediná verzia titulu) je „zlá“ tá 4K – náhrada ju aj tak vynechá (nie 4K)
+                self.nehratelne(&polozka, &d, &schopnosti, &dabing, (DOVOD, "teplo"), subor);
+            }
+            None => {
+                (self.posli)(SpravaS3::Zaznam(
+                    "S3_PREHRAT_NEHRATELNE dovod=teplo_film zdroj=teplo verzia=- nahrada=ziadna (H325)"
+                        .into(),
+                ));
+                (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Nehratelne {
+                    titul: polozka,
+                    dovod: DOVOD,
+                    nahrada: None,
+                }));
             }
         }
     }
@@ -11542,6 +11587,17 @@ impl RelaciaS3 {
     }
 
     /// Akcia obrazovky C → krok a príkazy.
+    /// **H325 (vlastník 17. 12.: Prehrať pri 4K – „TV nič neukázala“; server vtedy odpovedal až po 31 s):** kým beží
+    /// žiadosť o plán, detail ukazuje okno „Pripravujem film…“ – tlačidlo zareaguje hneď, nie až odpoveďou servera.
+    /// `ano = false` okno zavrie (film prišiel, po filme); okno Nehrateľné ho nahradí samo.
+    fn okno_pripravy(&mut self, ano: bool, v: &mut VysledokS3) {
+        if let ObrazovkaS3::Detail(d) = &mut self.obrazovka {
+            let titul = d.id().to_string();
+            let a = d.udalost(orchidea_tv::s3::UdalostDetailuS3::Pripravuje { titul, ano });
+            self.akcia(a, v);
+        }
+    }
+
     fn akcia(&mut self, a: orchidea_tv::s3::AkciaS3, v: &mut VysledokS3) {
         use orchidea_tv::s3::AkciaS3 as A;
         match a {
@@ -11629,6 +11685,7 @@ impl RelaciaS3 {
                 // po filme sa obnoví detail seriálu (tlačidlo „Pokračovať S · D“)
                 self.film = Some(id.clone());
                 self.plan_od = Some(Instant::now());
+                self.okno_pripravy(true, v);
                 v.prikazy.push(PrikazS3::PlanSerialu { serial: id });
             }
             A::Prehraj { id, od_zaciatku } => {
@@ -11638,6 +11695,7 @@ impl RelaciaS3 {
                 ));
                 self.film = Some(id.clone());
                 self.plan_od = Some(Instant::now());
+                self.okno_pripravy(true, v);
                 v.prikazy.push(PrikazS3::Plan { polozka: id, od_zaciatku });
             }
             // R436: adresa ide len vláknu – do záznamu nikdy
@@ -11688,6 +11746,7 @@ impl RelaciaS3 {
                 ));
                 self.film = Some(id.clone());
                 self.plan_od = Some(Instant::now());
+                self.okno_pripravy(true, v);
                 v.prikazy.push(PrikazS3::PlanVolby {
                     polozka: id,
                     od_zaciatku,
@@ -12839,6 +12898,8 @@ impl RelaciaS3 {
     pub fn po_filme(&mut self) -> VysledokS3 {
         let mut v = VysledokS3::nic();
         self.plan_od = None;
+        // H325: okno „Pripravujem film…“ po filme na detaile neostane
+        self.okno_pripravy(false, &mut v);
         if let Some(id) = self.film.take()
             && matches!(self.obrazovka, ObrazovkaS3::Detail(_))
         {
@@ -13082,7 +13143,18 @@ impl RelaciaS3 {
                         let detail = Box::new(orchidea_tv::s3::DetailS3::novy(*d, self.stupnica));
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
                     }
-                    u => {
+                    mut u => {
+                        // H325: tepelná brzda zastavila diel pustený z detailu seriálu – okno na otvorenom detaile
+                        // (bez ponuky verzie – verzie dielu detail seriálu nemá)
+                        if let orchidea_tv::s3::UdalostDetailuS3::Nehratelne { titul, dovod, nahrada } =
+                            &mut u
+                            && *dovod == "s3.nehratelne.teplo_film"
+                            && let ObrazovkaS3::Detail(d) = &self.obrazovka
+                            && d.id() != titul.as_str()
+                        {
+                            *titul = d.id().to_string();
+                            *nahrada = None;
+                        }
                         // H309: verzia sa nedá prehrať – film sa nespustí (okno ukáže detail, ak je otvorený)
                         if let orchidea_tv::s3::UdalostDetailuS3::Nehratelne { titul, .. } = &u {
                             self.plan_od = None;
@@ -13479,6 +13551,8 @@ impl RelaciaS3 {
             // R437: film len vtedy, keď je detail stále na TV (inak ho vlastník medzitým zavrel)
             SpravaS3::Film(u) => {
                 self.plan_od = None;
+                // H325: film prišiel – okno „Pripravujem film…“ preč (obrazovku preberá prehrávač)
+                self.okno_pripravy(false, &mut v);
                 if matches!(self.obrazovka, ObrazovkaS3::Detail(_)) && self.film.is_some() {
                     v.krok = KrokS3::Prehraj(u);
                 } else {
@@ -15585,6 +15659,22 @@ mod skusky {
                         "width":1920,"height":1080,"bit_depth":10}]}]}"#
                         .to_vec(),
                 ),
+                // H325: 4K HDR10, ktorý server pošle (plán direct), a FHD – tepelná brzda počas filmu
+                "/api/v1/items/uhd2" => (
+                    "application/json",
+                    br#"{"id":"uhd2","kind":"movie","title":"4K hra","versions":[
+                      {"id":"v4k","resolution_class":"4k","hdr_formats":["hdr10"],"streams":[{"index":0,
+                        "kind":"video","codec":"hevc","width":3840,"height":2160,"bit_depth":10,
+                        "hdr_formats":["hdr10"]}]},
+                      {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+                        "width":1920,"height":1080,"bit_depth":10}]}]}"#
+                        .to_vec(),
+                ),
+                "/api/v1/playback/plan" if t.contains("\"uhd2\"") => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/u?sig=a","container":"mkv","duration_ms":9000000}"#
+                        .to_vec(),
+                ),
                 "/api/v1/items/e2" => (
                     "application/json",
                     r#"{"id":"e2","kind":"episode","title":"Druhý","series_title":"Seriál","season_number":1,
@@ -16413,6 +16503,59 @@ mod skusky {
         assert_eq!(plany(&prehraj(&mut r)), 1, "po chybe plánu znova");
     }
 
+    /// **H325 (vlastník 17. 12.: Prehrať pri 4K – „TV nič neukázala“):** Prehrať na detaile hneď ukáže okno
+    /// „Pripravujem film…“ a prekreslí; okno Nehrateľné ho nahradí; tepelná brzda dielu puštěného z iného detailu
+    /// ukáže okno na otvorenom detaile bez ponuky verzie.
+    #[test]
+    fn h325_okno_pripravy_a_tepla_v_relacii() {
+        use orchidea_tv::s3::{AkciaS3 as A, OknoDetailu, UdalostDetailuS3 as U};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let d = lyra_s3::typy::rozober_detail(
+            br#"{"id":"uhd1","kind":"movie","title":"4K","versions":[
+              {"id":"vhdr10","resolution_class":"4k","hdr_formats":["hdr10"],"streams":[{"index":0,"kind":"video",
+                "codec":"hevc","width":3840,"height":1600,"bit_depth":10,"hdr_formats":["hdr10"]}]},
+              {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+                "width":1920,"height":1080,"bit_depth":8}]}]}"#,
+        )
+        .unwrap();
+        r.obrazovka = ObrazovkaS3::Detail(Box::new(orchidea_tv::s3::DetailS3::novy(d, stupnica())));
+        let okno = |r: &RelaciaS3| match &r.obrazovka {
+            ObrazovkaS3::Detail(d) => (d.okno(), d.nehratelne()),
+            _ => panic!("detail"),
+        };
+        let mut v = VysledokS3::nic();
+        r.akcia(A::Prehraj { id: "uhd1".into(), od_zaciatku: false }, &mut v);
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::Plan { .. })));
+        assert!(matches!(v.krok, KrokS3::Kresli), "okno sa má hneď nakresliť");
+        assert_eq!(okno(&r).0, OknoDetailu::Pripravuje);
+        // server verziu odmietol – okno s dôvodom namiesto čakania
+        r.sprava(SpravaS3::Detail(U::Nehratelne {
+            titul: "uhd1".into(),
+            dovod: "s3.nehratelne.hdr",
+            nahrada: Some("vfhd".into()),
+        }));
+        assert_eq!(okno(&r), (OknoDetailu::Nehratelne(0), Some("s3.nehratelne.hdr")));
+        // tepelná brzda zastavila diel („e7“), otvorený je detail iného titulu – okno aj tak, bez ponuky
+        if let ObrazovkaS3::Detail(d) = &mut r.obrazovka {
+            d.udalost(U::Kluc(orchidea_tv::Kluc::Spat));
+        }
+        r.sprava(SpravaS3::Detail(U::Nehratelne {
+            titul: "e7".into(),
+            dovod: "s3.nehratelne.teplo_film",
+            nahrada: Some("vfhd".into()),
+        }));
+        assert_eq!(okno(&r), (OknoDetailu::Nehratelne(0), Some("s3.nehratelne.teplo_film")));
+        // po filme okno „Pripravujem film…“ neostane
+        if let ObrazovkaS3::Detail(d) = &mut r.obrazovka {
+            d.udalost(U::Kluc(orchidea_tv::Kluc::Spat));
+        }
+        let mut v = VysledokS3::nic();
+        r.akcia(A::Prehraj { id: "uhd1".into(), od_zaciatku: false }, &mut v);
+        assert_eq!(okno(&r).0, OknoDetailu::Pripravuje);
+        r.po_filme();
+        assert_eq!(okno(&r).0, OknoDetailu::Ziadne);
+    }
+
     /// **H309 (vlastník 17. 12. 19:45–20:05 na 02 – Prehrať pri 4K „nerobí nič“):** zvolená verzia 4K HDR10, ktorú
     /// server odmietne (`unsupported`, `hdr_format:hdr10`) → riadok `S3_PREHRAT_NEHRATELNE` a okno detailu s dôvodom
     /// „hdr“ a náhradou FHD (predtým len `SpravaS3::Chyba`, ktorú obrazovka detailu nezobrazila); Dolby Vision 5 →
@@ -16501,6 +16644,50 @@ mod skusky {
             "s3.nehratelne.server"
         );
         assert_eq!(dovod_chyby_prehratia("bez dekodéra videa"), "s3.nehratelne.kodek");
+        // H325: film 4K beží a Domov ohlási tepelnú brzdu – okno s dôvodom „teplo_film“ a náhradou FHD; bez
+        // bežiaceho filmu (po konci) príkaz nič neurobí
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "uhd2".into(),
+            od_zaciatku: false,
+            subor: Some("v4k".into()),
+            zvuk: None,
+            titulky: None,
+        })
+        .unwrap();
+        let mut film = false;
+        for _ in 0..20 {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Film(_) => {
+                    film = true;
+                    break;
+                }
+                SpravaS3::Zaznam(_) => {}
+                x => panic!("{x:?}"),
+            }
+        }
+        assert!(film, "film 4K sa mal spustiť");
+        tx.send(PrikazS3::Teplo4kFilmu).unwrap();
+        let (titul, dovod, nahrada, z) = okno();
+        assert_eq!(
+            (titul.as_str(), dovod, nahrada.as_deref()),
+            ("uhd2", "s3.nehratelne.teplo_film", Some("vfhd"))
+        );
+        assert!(
+            z.iter().any(|z| z.starts_with("S3_PREHRAT_NEHRATELNE dovod=teplo_film zdroj=teplo")),
+            "{z:?}"
+        );
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        tx.send(PrikazS3::Teplo4kFilmu).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        for _ in 0..20 {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Nehratelne { .. }) => {
+                    panic!("po konci filmu okno tepla neprichádza")
+                }
+                SpravaS3::Stav { .. } => break,
+                _ => {}
+            }
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

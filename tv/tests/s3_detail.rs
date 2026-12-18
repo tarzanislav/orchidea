@@ -736,6 +736,67 @@ fn h309_4k_hdr_dv_a_okno_nehratelne() {
     assert_eq!((o.okno(), o.nehratelne()), (OknoDetailu::Ziadne, None));
 }
 
+/// **H325 (vlastník 17. 12.: Prehrať pri 4K – „TV nič neukázala“, server odpovedal až po 31 s):** hostiteľ po
+/// Prehrať pošle `Pripravuje` → okno „Pripravujem film…“ hneď; klávesy v ňom nič (ďalšie Prehrať sa nepošle), Späť
+/// ho skryje; `Nehratelne` ho nahradí oknom s dôvodom; `Pripravuje { ano: false }` (film prišiel) ho zavrie.
+/// Okno tepelnej brzdy (`teplo_film`) ponúkne verziu FHD.
+#[test]
+fn h325_okno_pripravujem_film() {
+    let d = lyra_s3::typy::rozober_detail(
+        br#"{"id":"uhd1","kind":"movie","title":"4K","versions":[
+          {"id":"vhdr10","resolution_class":"4k","hdr_formats":["hdr10"],"streams":[{"index":0,"kind":"video",
+            "codec":"hevc","width":3840,"height":1600,"bit_depth":10,"hdr_formats":["hdr10"]}]},
+          {"id":"vfhd","resolution_class":"1080p","streams":[{"index":0,"kind":"video","codec":"hevc",
+            "width":1920,"height":1080,"bit_depth":8}]}]}"#,
+    )
+    .unwrap();
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = DetailS3::novy(d, StupnicaTv::REFERENCNA);
+    let pripravuje = |ano: bool, titul: &str| UdalostDetailuS3::Pripravuje { titul: titul.into(), ano };
+    assert!(matches!(o.udalost(pripravuje(true, "iny")), AkciaS3::Nic), "iný titul – nič");
+    assert!(matches!(o.udalost(pripravuje(false, "uhd1")), AkciaS3::Nic), "okno nie je – nič");
+    assert!(!matches!(o.udalost(pripravuje(true, "uhd1")), AkciaS3::Nic), "prekresliť");
+    assert_eq!(o.okno(), OknoDetailu::Pripravuje);
+    let _ = o.kresli(&v, 1.0);
+    // klávesy v okne nič – ďalšie Prehrať sa neposiela (17. 12.: 7 žiadostí za 15 s)
+    for k in [Kluc::Ok, Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+        assert!(matches!(kluc(&mut o, k), AkciaS3::Nic), "{k:?}");
+        assert_eq!(o.okno(), OknoDetailu::Pripravuje);
+    }
+    // server verziu odmietol – okno s dôvodom nahradí čakanie
+    o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "uhd1".into(),
+        dovod: "s3.nehratelne.server",
+        nahrada: Some("vfhd".into()),
+    });
+    assert_eq!((o.okno(), o.nehratelne()), (OknoDetailu::Nehratelne(0), Some("s3.nehratelne.server")));
+    assert!(matches!(o.udalost(pripravuje(false, "uhd1")), AkciaS3::Nic), "okno s dôvodom ostáva");
+    assert!(matches!(o.udalost(pripravuje(true, "uhd1")), AkciaS3::Nic), "cez iné okno sa čakanie neukáže");
+    kluc(&mut o, Kluc::Spat);
+    // film prišiel – okno preč; Späť ho skryje tiež
+    o.udalost(pripravuje(true, "uhd1"));
+    assert!(!matches!(o.udalost(pripravuje(false, "uhd1")), AkciaS3::Nic));
+    assert_eq!(o.okno(), OknoDetailu::Ziadne);
+    o.udalost(pripravuje(true, "uhd1"));
+    assert!(!matches!(kluc(&mut o, Kluc::Spat), AkciaS3::Nic));
+    assert_eq!(o.okno(), OknoDetailu::Ziadne);
+    // tepelná brzda počas filmu 4K: okno s dôvodom a „Pustiť verziu FHD“
+    o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "uhd1".into(),
+        dovod: "s3.nehratelne.teplo_film",
+        nahrada: Some("vfhd".into()),
+    });
+    let _ = o.kresli(&v, 1.0);
+    assert_eq!(o.nehratelne(), Some("s3.nehratelne.teplo_film"));
+    assert!(matches!(kluc(&mut o, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(x), .. } if x == "vfhd"));
+    // texty okien sú vo všetkých jazykoch
+    for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+        for k in ["s3.priprava.nadpis", "s3.priprava.text", "s3.nehratelne.teplo_film"] {
+            assert!(orchidea_tv::texty::text(j, k).len() > 10, "{k}");
+        }
+    }
+}
+
 /// **H194 (rozhodnutie vlastníka 10. 12. 17:35 na 02):** „Verzia: automaticky“ najprv hľadá dabing **CZ, potom
 /// SK** (poradie jazykov zvuku), až medzi nimi FHD → HD → nižšia → 4K; hrateľnosť na krabičke rozhoduje pred
 /// jazykom (nehrateľná CZ verzia až za hrateľnými); komentár nie je dabing; jazyk aj z mena stopy; poradie jazykov

@@ -137,6 +137,10 @@ mod siet_4k;
 mod siet_teplo;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod strazca_siete;
+/// H325: tepelná brzda filmu 4K počas prehrávania – číta riadky prehrávača (`FILM_4K`, `FILM_TEPLO`), nad prahom film
+/// zastaví a detail ponúkne verziu FHD. Čistá logika (skúša sa všade), používa ju Domov na 64-bitovom Linuxe.
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod teplo_4k;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)
 #[cfg(target_os = "linux")]
 mod aktualizacia;

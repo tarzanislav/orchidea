@@ -4600,6 +4600,8 @@ fn prehraj_s3(
     // poistka: od Stop, Domov alebo chyby prehrávača; H195: po SIGKILL ešte 3 s, potom opustiť (stav D)
     let mut poistka = PoistkaPrehravaca::default();
     let mut opusteny = false;
+    // H325: tepelná brzda filmu 4K – z riadkov prehrávača (`FILM_4K`, `FILM_TEPLO`); `teplo_4k_brzda=nie` ju vypne
+    let mut brzda = novinka_karty("teplo_4k_brzda").then(crate::teplo_4k::Brzda4k::default);
     loop {
         let prijate = match prijmi_s_poistkou(vstup, poistka.od()) {
             Err(true) => match poistka.krok(std::time::Instant::now()) {
@@ -4631,6 +4633,18 @@ fn prehraj_s3(
                 if chyba_prehravaca(&r) {
                     posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
                     poistka.zastav(std::time::Instant::now());
+                }
+                // H325: film 4K trvalo nad prahom – zastaviť ako tlačidlom Stop (poloha sa uloží), ďalší diel sám
+                // nepôjde; vlákno S3 pripraví okno detailu s ponukou FHD (príde po filme ako odložená správa)
+                if let Some(z) = brzda.as_mut().and_then(|b| b.riadok(&r)) {
+                    println!("TV {z}");
+                    do_dennika_karty(format!("TV S3 {z}"));
+                    if let Some(t) = vlakno {
+                        let _ = t.send(crate::s3::PrikazS3::Teplo4kFilmu);
+                    }
+                    posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                    poistka.zastav(std::time::Instant::now());
+                    zastavil = true;
                 }
                 if riadok_prehravaca_pre_vlakno(&r)
                     && let Some(t) = vlakno

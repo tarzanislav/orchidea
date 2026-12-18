@@ -130,6 +130,12 @@ pub enum UdalostDetailuS3 {
         dovod: &'static str,
         nahrada: Option<String>,
     },
+    /// **H325 (vlastník 17. 12.: „TV nič neukázala“):** Prehrať titulu `titul` čaká na server (`ano`) – okno
+    /// „Pripravujem film…“, kým nepríde film alebo [`UdalostDetailuS3::Nehratelne`]; `ano = false` okno zavrie.
+    Pripravuje {
+        titul: String,
+        ano: bool,
+    },
     /// **H207:** výsledok pridania (`pridane`) či odobratia titulu `titul` v zozname `zoznam` – `ok = false` =
     /// server odmietol: ✓ späť a hlásenie v okne; `ok = true` aj pre titul pridaný do práve vytvoreného zoznamu
     VZozname {
@@ -228,6 +234,8 @@ pub enum OknoDetailu {
     Zoznamy(usize),
     /// **H309:** verzia sa nedá prehrať – kurzor na voľbe (Pustiť verziu FHD, Zavrieť)
     Nehratelne(usize),
+    /// **H325:** Prehrať čaká na server – okno „Pripravujem film…“ bez volieb (Späť ho skryje)
+    Pripravuje,
 }
 
 /// Stĺpec tvorcov: meno úlohy (kľúč textu alebo text zo servera) a mená.
@@ -1871,6 +1879,18 @@ impl DetailS3 {
                 self.okno = OknoDetailu::Nehratelne(0);
                 Self::cela()
             }
+            // H325: po stlačení Prehrať hneď okno „Pripravujem film…“ – server môže odpovedať aj desiatky sekúnd
+            UdalostDetailuS3::Pripravuje { titul, ano } => {
+                if titul != self.detail.suhrn.id {
+                    return AkciaS3::Nic;
+                }
+                match (ano, self.okno) {
+                    (true, OknoDetailu::Ziadne) => self.okno = OknoDetailu::Pripravuje,
+                    (false, OknoDetailu::Pripravuje) => self.okno = OknoDetailu::Ziadne,
+                    _ => return AkciaS3::Nic,
+                }
+                Self::cela()
+            }
             UdalostDetailuS3::Zoznamy { titul, zoznamy } => {
                 if titul != self.detail.suhrn.id {
                     return AkciaS3::Nic;
@@ -2484,6 +2504,14 @@ impl DetailS3 {
     fn kluc_okna(&mut self, k: Kluc) -> AkciaS3 {
         match self.okno {
             OknoDetailu::Ziadne => AkciaS3::Nic,
+            // H325: čakanie na server – Späť okno skryje (žiadosť beží ďalej), iné klávesy nič
+            OknoDetailu::Pripravuje => match k {
+                Kluc::Spat => {
+                    self.okno = OknoDetailu::Ziadne;
+                    Self::cela()
+                }
+                _ => AkciaS3::Nic,
+            },
             OknoDetailu::Nehratelne(c) => {
                 let volby = self.volby_nehratelne(Jazyk::Sk);
                 match k {
@@ -3010,22 +3038,39 @@ impl DetailS3 {
             }
             OknoDetailu::Zoznamy(c) => self.okno_zoznamov(&mut k, v, c),
             OknoDetailu::Nehratelne(c) => self.okno_nehratelne(&mut k, v, c),
+            OknoDetailu::Pripravuje => {
+                self.okno_textu(&mut k, v, "s3.priprava.nadpis", "s3.priprava.text", &[], 0)
+            }
         }
         k
     }
 
     /// **H309:** okno „Túto verziu zatiaľ neprehráme“ – nadpis, dôvod (najviac dva riadky) a voľby.
     fn okno_nehratelne(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
-        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
-        let r = |b: f32| st.rozmer(b);
         let Some((dovod, _)) = self.nehratelne else { return };
         let volby: Vec<(String, Option<String>)> =
-            self.volby_nehratelne(j).into_iter().map(|(t, _)| (t, None)).collect();
-        let nadpis = texty::text(j, "s3.nehratelne.nadpis");
-        let text = texty::text(j, dovod);
+            self.volby_nehratelne(v.jazyk).into_iter().map(|(t, _)| (t, None)).collect();
+        self.okno_textu(k, v, "s3.nehratelne.nadpis", dovod, &volby, c);
+    }
+
+    /// Okno s nadpisom, textom (po slovách do šírky okna, najviac dva riadky) a voľbami (H309); **H325:** bez
+    /// volieb len nadpis a text („Pripravujem film…“).
+    fn okno_textu(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        nadpis: &'static str,
+        text: &'static str,
+        volby: &[(String, Option<String>)],
+        c: usize,
+    ) {
+        let (t, st, j) = (v.tema, &self.plna, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let nadpis = texty::text(j, nadpis);
+        let text = texty::text(j, text);
         let p = r(32.0);
         let w = (W * 0.5).max(k.sirka(nadpis, st.nadpis) + 2.0 * p).min(W - 2.0 * st.okraj_x());
-        // dôvod po slovách do riadkov šírky okna (najviac dva)
+        // text po slovách do riadkov šírky okna (najviac dva)
         let mut riadky: Vec<String> = Vec::new();
         for slovo in text.split(' ') {
             match riadky.last_mut() {
@@ -3038,8 +3083,12 @@ impl DetailS3 {
         }
         riadky.truncate(2);
         let vyska_textu = riadky.len() as f32 * (st.text.velkost * 1.3);
-        let h_volieb = volby.len() as f32 * (self.vyska_volby(false) + r(6.0));
-        let h = 2.0 * p + st.nadpis.velkost * 1.4 + r(16.0) + vyska_textu + r(24.0) + h_volieb;
+        let h_volieb = if volby.is_empty() {
+            0.0
+        } else {
+            r(24.0) + volby.len() as f32 * (self.vyska_volby(false) + r(6.0))
+        };
+        let h = 2.0 * p + st.nadpis.velkost * 1.4 + r(16.0) + vyska_textu + h_volieb;
         let x = (W - w) / 2.0;
         let y = ((H - h) / 2.0).max(st.okraj_y());
         k.clona(0.0, 0.0, W, H, 0x000000, 150);
@@ -3053,8 +3102,11 @@ impl DetailS3 {
             k.text(&skrat(k, riadok, w - 2.0 * p, st.text), x + p, zr, st.text, t.text_druhy);
             zr += st.text.velkost * 1.3;
         }
+        if volby.is_empty() {
+            return;
+        }
         let yy = spodok(zr - st.text.velkost * 1.3, st.text) + r(24.0);
-        self.zoznam_volieb(k, v, x + p, yy, w - 2.0 * p, &volby, None, Some(c));
+        self.zoznam_volieb(k, v, x + p, yy, w - 2.0 * p, volby, None, Some(c));
     }
 
     /// **H207:** okno Pridať do zoznamu – nadpis, návod (alebo hlásenie), riadky s ✓ pri zoznamoch, v ktorých titul
