@@ -242,6 +242,20 @@ pub fn riadok_filmu(prenos: u8, zakladne: u8, edid: Option<&EdidHdr>, v: VystupH
     )
 }
 
+/// **H309 (rozhodnutie vlákna A 18. 12. 3:20, vlastník súhlasí):** zobrazí TV verziu s formátmi HDR `formaty`
+/// (`hdr_formats` servera, malé písmená; `dv` = Dolby Vision so základnou vrstvou HDR10) ako HDR? `None` = EDID
+/// nevedno (nerozhoduje sa nič); `Some(false)` = TV HDR tejto verzie nevie – ponúknuť FHD, inak upozorniť.
+pub fn tv_zobrazi_hdr(formaty: &[String], edid: Option<&EdidHdr>) -> Option<bool> {
+    let e = edid?;
+    let f = |x: &str| formaty.iter().any(|h| h.eq_ignore_ascii_case(x));
+    let pq = f("hdr10") || f("hdr10plus") || f("dv") || f("dovi");
+    let hlg = f("hlg");
+    if !pq && !hlg {
+        return Some(true);
+    }
+    Some((pq && e.pq) || (!pq && hlg && e.hlg))
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -317,6 +331,19 @@ mod skusky {
             riadok_filmu(16, 9, Some(&tv), VystupHdr::Hdr10, "edid"),
             "FILM_HDR video=pq prenos=16 zakladne=9 edid_eotf=sdr,pq vystup=hdr10 dovod=edid (H309)"
         );
+    }
+
+    #[test]
+    fn h309_tv_bez_hdr() {
+        let f = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let sdr_tv = EdidHdr { blok: false, sdr: true, ..EdidHdr::default() };
+        let hdr_tv = EdidHdr { blok: true, sdr: true, pq: true, ..EdidHdr::default() };
+        assert_eq!(tv_zobrazi_hdr(&f(&["hdr10"]), Some(&sdr_tv)), Some(false));
+        assert_eq!(tv_zobrazi_hdr(&f(&["dv", "hdr10"]), Some(&sdr_tv)), Some(false));
+        assert_eq!(tv_zobrazi_hdr(&f(&["hdr10plus"]), Some(&hdr_tv)), Some(true));
+        assert_eq!(tv_zobrazi_hdr(&f(&["hlg"]), Some(&hdr_tv)), Some(false), "TV len PQ");
+        assert_eq!(tv_zobrazi_hdr(&f(&[]), Some(&sdr_tv)), Some(true), "SDR verzia");
+        assert_eq!(tv_zobrazi_hdr(&f(&["hdr10"]), None), None, "EDID nevedno – nič");
     }
 
     #[test]

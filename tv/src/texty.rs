@@ -310,6 +310,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Krabička je teplá – 4K teraz nepustíme, aby sa neprehriala.",
         "The box is warm – 4K is paused to keep it from overheating.",
     ),
+    (
+        "s3.nehratelne.tv_sdr",
+        "TV nehlásí HDR a FHD verze není – obraz 4K HDR bude tmavší a bledší.",
+        "TV nehlási HDR a verzia FHD nie je – obraz 4K HDR bude tmavší a bledší.",
+        "The TV reports no HDR and there is no FHD version – the 4K HDR picture will look darker and duller.",
+    ),
+    ("s3.nehratelne.aj_tak", "Přesto přehrát", "Pustiť aj tak", "Play anyway"),
     ("s3.nehratelne.fhd", "Pustit verzi FHD", "Pustiť verziu FHD", "Play the FHD version"),
     ("s3.nehratelne.inu", "Pustit jinou verzi", "Pustiť inú verziu", "Play another version"),
     ("s3.nehratelne.zavriet", "Zavřít", "Zavrieť", "Close"),

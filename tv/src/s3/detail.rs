@@ -2464,7 +2464,11 @@ impl DetailS3 {
         if let Some((_, Some(i))) = self.nehratelne
             && let Some(v) = self.detail.verzie.get(i)
         {
-            let kluc = if rad_rozlisenia(v) == Some(2) { "s3.nehratelne.fhd" } else { "s3.nehratelne.inu" };
+            let kluc = match self.nehratelne {
+                Some(("s3.nehratelne.tv_sdr", _)) => "s3.nehratelne.aj_tak",
+                _ if rad_rozlisenia(v) == Some(2) => "s3.nehratelne.fhd",
+                _ => "s3.nehratelne.inu",
+            };
             z.push((format!("{} – {}", texty::text(j, kluc), self.meno_verzie(j, i, v)), Some(i)));
         }
         z.push((texty::text(j, "s3.nehratelne.zavriet").to_string(), None));

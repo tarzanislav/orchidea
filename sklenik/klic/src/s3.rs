@@ -6452,6 +6452,8 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
+    /// **H309:** (položka, verzia) 4K HDR, ktorú vlastník pustil „aj tak“ na TV bez HDR – kontrola EDID sa nezopakuje
+    sdr_potvrdene: Option<(String, String)>,
     /// H121: riadok „súhrn – krajina pôvodu“ už bol (raz za beh)
     krajiny_opisane: bool,
     /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
@@ -6682,6 +6684,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             detail_opisany: false,
+            sdr_potvrdene: None,
             krajiny_opisane: false,
             index_kniznice: None,
             nahodne: NahodneVlakna::default(),
@@ -9509,6 +9512,56 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let zla = volby.subor.clone();
             return self.nehratelne(&polozka, d, &schopnosti, &dabing, ("s3.nehratelne.teplo", "teplo"), zla);
         }
+        // H309 (rozhodnutie vlákna A 18. 12. 3:20, vlastník súhlasí): TV bez HDR (EDID nehlási PQ/HLG) a verzia 4K HDR
+        // – sama verzia FHD, ak je (OSD: „TV bez HDR – verzia FHD“); inak okno „obraz bude tmavší“ a „Pustiť aj tak“
+        let mut poznamka_osd: Option<&'static str> = None;
+        if let Some(d) = &detail
+            && let Some(id) = volby.subor.clone()
+            && let Some(ver) = d.verzie.iter().find(|v| v.id == id)
+            && ver
+                .prudy
+                .iter()
+                .any(|p| p.druh == lyra_s3::DruhPrudu::Video && p.sirka.is_some_and(|w| w >= 3000))
+        {
+            let formaty: Vec<String> = ver
+                .hdr
+                .iter()
+                .chain(
+                    ver.prudy
+                        .iter()
+                        .filter(|p| p.druh == lyra_s3::DruhPrudu::Video)
+                        .flat_map(|p| p.hdr.iter()),
+                )
+                .map(|h| h.trim().to_ascii_lowercase())
+                .collect();
+            let edid = if cfg!(test) { None } else { crate::prehravac::edid_zo_sysfs() };
+            let edid = edid.map(|e| crate::hdr_vystup::edid_hdr(&e));
+            let potvrdene = self.sdr_potvrdene.take() == Some((polozka.clone(), id.clone()));
+            if crate::hdr_vystup::tv_zobrazi_hdr(&formaty, edid.as_ref()) == Some(false) && !potvrdene {
+                let n = nahradna_verzia(d, &schopnosti, &dabing, Some(&id));
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3_HDR_TV_SDR verzia={} rozhodnutie={} nahrada={} (H309)",
+                    d.verzie.iter().position(|v| v.id == id).map_or("-".into(), |i| popis_verzie(d, i)),
+                    if n.is_some() { "fhd" } else { "okno_4k_ako_sdr" },
+                    n.map_or("ziadna".into(), |i| popis_verzie(d, i))
+                )));
+                match n {
+                    Some(i) => {
+                        volby.subor = Some(d.verzie[i].id.clone());
+                        poznamka_osd = Some("TV bez HDR – verzia FHD");
+                    }
+                    None => {
+                        self.sdr_potvrdene = Some((polozka.clone(), id.clone()));
+                        (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Nehratelne {
+                            titul: polozka.clone(),
+                            dovod: "s3.nehratelne.tv_sdr",
+                            nahrada: Some(id),
+                        }));
+                        return;
+                    }
+                }
+            }
+        }
         // H309: ručne zvolená verzia Dolby Vision profil 5 (bez základnej vrstvy) – server ju odmietne vždy; hneď
         // okno s dôvodom a ponukou FHD (bez žiadosti o plán)
         if let Some(d) = &detail
@@ -9728,6 +9781,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 // R442: názov a podnázov pre OSD – z plánu nie sú
                 if let Some(d) = &detail {
                     (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
+                }
+                // H309: TV bez HDR – prečo hrá FHD (podnázov OSD)
+                if let Some(p) = poznamka_osd {
+                    u.popis.podnazov =
+                        Some(u.popis.podnazov.take().map_or(p.to_string(), |x| format!("{x} · {p}")));
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
                 u.inteligentne_titulky = self.inteligentny_vyber().1;
