@@ -1035,6 +1035,59 @@ const TOKY_H264: &str = "h264";
 /// na 2 h 20 min. Zapína ho relácia A pre kartu, ktorá meria teplo; vlastník kedykoľvek riadkom `pokus=ano`.
 const TEPELNY_POKUS_KARTY: bool = false;
 
+/// **H323:** kalibrácia taktu VDEC_1 – tok x264 1920 × 1080 naplno pri každom takte ([`crate::kalibracia_vdec1`]).
+#[cfg(target_pointer_width = "64")]
+fn kalibracia_vdec1(
+    dekoder: &str,
+    priecinok: Option<&Path>,
+    pridaj: &dyn Fn(String),
+    prerusena: &dyn Fn() -> bool,
+) {
+    use crate::kalibracia_vdec1 as kal;
+    let Some(data) = priecinok.and_then(|p| fs::read(p.join("x264_1920x1080.h264")).ok()) else {
+        pridaj(format!(
+            "KALIBRACIA_VDEC1 stav=vynechane dovod={} (H323)",
+            crate::media::NESTIAHNUTE.replace(' ', "_")
+        ));
+        return;
+    };
+    let jednotky = crate::video::jednotky_h264(&data);
+    // rozmer a počet snímok z vlastného dekodéra B (tok je malý – 24 snímok)
+    let Ok(obrazy) = crate::video::h264_sw_obrazy(&data) else {
+        pridaj("KALIBRACIA_VDEC1 stav=vynechane dovod=tok_sa_nedá_dekódovať (H323)".into());
+        return;
+    };
+    let Some(rozmer) = obrazy.first().map(|o| (o.sirka, o.vyska)) else { return };
+    let snimok = obrazy.len();
+    drop(obrazy);
+    for mhz in kal::TAKTY_MHZ {
+        if prerusena() {
+            break;
+        }
+        let parameter = if mhz == crate::takt_dekodera::PLNY_MHZ { 0 } else { mhz };
+        if crate::takt_dekodera::zapis_parameter(parameter).is_err() {
+            pridaj(kal::riadok(
+                mhz,
+                None,
+                0,
+                snimok * kal::KOL,
+                None,
+                (None, None),
+                Some("parameter sa nedal zapísať"),
+            ));
+            continue;
+        }
+        let mut jadro = kmsg_od_konca();
+        let pred = crate::hevc_meranie::teplota();
+        let (vydanych, poslanych, vykon, chyba) = kal::zmeraj(dekoder, mhz, &jednotky, rozmer, snimok);
+        let po = crate::hevc_meranie::teplota();
+        let takt = kal::takt_z_jadra(&jadro.as_mut().map(kmsg_nove).unwrap_or_default());
+        pridaj(kal::riadok(mhz, takt, vydanych, poslanych, vykon, (pred, po), chyba.as_deref()));
+    }
+    // vždy späť na 666 MHz (aj po prerušení) – film si takt pred spustením dekodéra nastaví sám
+    let _ = crate::takt_dekodera::zapis_parameter(0);
+}
+
 fn spusti_skusku_videa(
     skusat: bool,
     spustaci: Option<String>,
@@ -1305,6 +1358,11 @@ fn spusti_skusku_videa(
                             }
                         }
                     }
+                }
+                // H323 (posudok H320, opatrenie 3): výkon VDEC_1 pri 250 až 666 MHz na tom istom toku – len meranie,
+                // takt filmu sa nemení; parameter jadra sa vždy vráti na 0 (666 MHz)
+                if d.ovladac == "meson-vdec" && crate::takt_dekodera::parameter_je() && !prerusena() {
+                    kalibracia_vdec1(&d.cesta, h264.cesta.as_deref(), &pridaj, &prerusena);
                 }
                 crate::media::uvolni(TOKY_H264);
             }
