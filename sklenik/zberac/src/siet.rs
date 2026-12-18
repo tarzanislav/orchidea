@@ -196,6 +196,20 @@ fn ponuka(z: &Zberac, s: &Sprava) -> String {
         }
         return String::new();
     }
+    // H328: postupné nasadenie – najprv jedna skúšobná krabička, ostatné po jej samomeraní a čase bez chyby
+    let (smie, riadky) = z.ponuky.nasadenie_dovoli(&kto, &b, crate::nasadenie::teraz_s());
+    for r in riadky {
+        let _ = z.sklad.zapis_do_prehladu(&format!("{} · {r}", crate::sklad::cas_text((z.cas)())));
+        (z.hlas)(&r);
+    }
+    if let Err(dovod) = smie {
+        // dôvod bez čísel minút sa do denníka píše raz (inak by riadok pribúdal pri každej otázke)
+        let druh: String = dovod.chars().filter(|c| !c.is_ascii_digit()).collect();
+        if z.ponuky.prvy_raz(&kto, &format!("nasadenie {} {druh}", b.verzia)) {
+            (z.hlas)(&format!("{kto}: aktualizáciu {} zatiaľ neponúkam – {dovod} (H328)", b.verzia));
+        }
+        return String::new();
+    }
     if z.ponuky.prvy_raz(&kto, &b.verzia) {
         (z.hlas)(&format!(
             "{kto}: ponúkam aktualizáciu {verzia} → {} ({:.1} MB, R264)",
@@ -219,6 +233,9 @@ fn ziadost_bajty(z: &Zberac, s: &Sprava) -> Result<Vec<u8>, String> {
             let d = z.ponuky.kus(druh, arch, verzia, cesta, od, kolko)?;
             if od == 0 && cesta == "init" {
                 (z.hlas)(&format!("{}: sťahuje aktualizáciu {verzia}", z.sklad.kto(s)));
+                if druh == "klic" {
+                    z.ponuky.nasadenie.stahuje(&z.sklad.kto(s), verzia, crate::nasadenie::teraz_s());
+                }
             }
             Ok(d)
         }
@@ -314,6 +331,16 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             if let Some(t) = z.spojenia.ozvala_sa(&kto, std::time::Instant::now(), &cas) {
                 let _ = z.sklad.zapis_do_prehladu(&format!("{cas} · {t}"));
                 (z.hlas)(&t);
+            }
+            // H328: nasadenie – skúšobná krabička žije a na ktorej verzii; HOTOVÉ = jej samomeranie dobehlo
+            let teraz = crate::nasadenie::teraz_s();
+            let mut riadky = z.ponuky.nasadenie.sprava(&kto, verzia_krabicky(&sprava), teraz);
+            if sprava.pole("stav") == Some("hotove") {
+                riadky.extend(z.ponuky.nasadenie.hotove(&kto, verzia_krabicky(&sprava), teraz));
+            }
+            for r in riadky {
+                let _ = z.sklad.zapis_do_prehladu(&format!("{cas} · {r}"));
+                (z.hlas)(&r);
             }
         }
         // R264: žiadosti o aktualizáciu sa neukladajú ako záznamy
@@ -622,6 +649,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                         },
                     );
                 }
+                // H328: nasadenie – potvrdenie, návrat verzie a chyby skúšobnej krabičky
+                let mut nasadenie = z.ponuky.nasadenie.hlasenie(&kto, &text, crate::nasadenie::teraz_s());
                 // A3b: štart krabičky bez ohláseného reštartu (vypnutie, výpadok napájania, pád)
                 let teraz = std::time::Instant::now();
                 if crate::spojenia::ZNAKY_RESTARTU.iter().any(|z| text.contains(z)) {
@@ -634,6 +663,13 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     // H306: štart bez ohláseného reštartu → súhrn chýb
                     let _ = crate::chyby::spojenie(&z.sklad.koren, (z.cas)(), &t, true);
                     (z.hlas)(&t);
+                    // H328: na skúšobnej krabičke je to chyba (čas bez chyby odznova)
+                    nasadenie.extend(z.ponuky.nasadenie.hlasenie(&kto, &t, crate::nasadenie::teraz_s()));
+                }
+                for r in nasadenie {
+                    let _ =
+                        z.sklad.zapis_do_prehladu(&format!("{} · {r}", crate::sklad::cas_text((z.cas)())));
+                    (z.hlas)(&r);
                 }
                 // H301, H308: riadky robota a Hýfy do denníka dňa – `ROBOT_DENNIK_*`, `HYFA_DENNIK_*` (súhrn po
                 // polnoci – `robot::dokonci_suhrny`)

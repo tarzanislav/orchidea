@@ -47,6 +47,8 @@ pub struct Ponuky {
     /// A 3. 12. 2026: krabičky, ktorým sa verzia nezmestila na kartu (starý KLÍČ po chybe nechal napoly zapísanú
     /// verziu a skúšal každých 5 min) – kto → [`BezMiesta`].
     bez_miesta: Mutex<HashMap<String, BezMiesta>>,
+    /// **H328:** postupné nasadenie balíka krabičiek – najprv jedna skúšobná krabička ([`crate::nasadenie`]).
+    pub nasadenie: crate::nasadenie::Nasadenie,
 }
 
 /// Krabička hlásila plnú kartu pri verzii `zlyhana`. Väčší alebo rovnako veľký balík sa jej neponúka, kým nebeží iná
@@ -123,6 +125,22 @@ impl Ponuky {
             overene: Mutex::new(HashMap::new()),
             ponuknute: Mutex::new(HashSet::new()),
             bez_miesta: Mutex::new(HashMap::new()),
+            nasadenie: crate::nasadenie::Nasadenie::novy(
+                &merania.join(PRIECINOK),
+                crate::nasadenie::teraz_s(),
+            ),
+        }
+    }
+
+    /// **H328:** smie krabička `kto` dostať balík krabičiek `b` už teraz? `Err(dôvod)` – počká na skúšobnú
+    /// krabičku. Druhá hodnota sú riadky do denníka (zmeny stavu nasadenia).
+    pub fn nasadenie_dovoli(&self, kto: &str, b: &Balik, teraz: u64) -> (Result<(), String>, Vec<String>) {
+        let Some(d) = self.priecinok(&b.druh, &b.arch) else { return (Ok(()), Vec::new()) };
+        let n = self.nasadenie.nastavenie(&d);
+        let (r, riadky) = self.nasadenie.otazka(&n, kto, &b.verzia, teraz);
+        match r {
+            crate::nasadenie::Rozhodnutie::Ponuknut => (Ok(()), riadky),
+            crate::nasadenie::Rozhodnutie::Cakat(dovod) => (Err(dovod), riadky),
         }
     }
 

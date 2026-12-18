@@ -752,6 +752,8 @@ jobs:
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
+          # H328: nastavenie postupného nasadenia ide s verziou (server zberača sa ním riadi pri ponúkaní tejto verzie)
+          cp sklenik/nasadenie.txt "$b/usr/share/orchidea/nasadenie.txt"
           # A18 (4. 12. 2026): skúšobné médiá (toky HEVC a H.264, zvuk, film A6 – ~22 MB z 37 MB) už nie sú v balíku –
           # štartér ich kopíroval do pamäte a na 1. oddiele karty (256 MiB) boli dvakrát (07: 32 MB voľných, 03: 56 MB).
           # V balíku je len zoznam usr/share/orchidea/media.txt (cesta, veľkosť, BLAKE3); médiá sú druhý súbor vydania

@@ -1,0 +1,27 @@
+# ORCHIDEA OS – postupné nasadenie aktualizácie krabičiek (H328).
+#
+# Tento súbor ide s každou verziou v balíku (usr/share/orchidea/nasadenie.txt) a zberač meraní (server) sa ním
+# riadi pri ponúkaní TEJTO verzie krabičkám. Mení sa commitom ako kód. Pravidlá: sklenik/zberac/src/nasadenie.rs.
+#
+# postupne=ano    nová verzia ide najprv na jednu skúšobnú krabičku; ostatné ju dostanú až po jej potvrdení,
+#                 dokončenom samomeraní a čase bez chyby. Keď skúšobná krabička verziu vráti, nedostane ju nikto.
+# postupne=nie    všetky krabičky naraz (ako pred H328).
+#
+# Zatiaľ VYPNUTÉ: prvé zapnutie rozhodne vlákno A po skúške pri televízore 19. 12. 2026 (krabička 02 musí
+# dovtedy dostávať opravy bez čakania).
+postupne=nie
+
+# Krabičky, ktoré smú byť skúšobné, v poradí (čísla zo zoznamu zariadení). Krabička 02 pri televízore a server 07
+# tu nie sú – skúšobnou nebudú nikdy. Ďalšia v poradí nastúpi, len keď sa predošlé nahrada_min minút neozvali.
+poradie=01 06 05 03
+
+# Koľko minút musí skúšobná krabička bežať bez chyby (pád Domova, panika vlákna, neohlásený alebo riadený
+# reštart), kým verziu dostanú ostatné. Najmenej 10.
+cakanie_min=60
+
+# Po koľkých minútach ticha krabičky v poradí smie byť skúšobnou ďalšia (10 až 1440).
+nahrada_min=30
+
+# Poistka: keď verziu toľko hodín nikto nezačal skúšať (krabičky z poradia sú vypnuté), dostanú ju všetky bez
+# skúšky – oprava neostane ležať. 0 = nikdy (čakať na skúšobnú krabičku).
+najneskor_h=12

@@ -224,8 +224,11 @@ fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != "..")
 }
 
+/// **H328:** výsledok overenia podpisu naposledy zapísaného balíka (do riadku „nové vydanie“; `None` = neoveruje sa).
+static POSLEDNY_PODPIS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Zapíše súbory rozbaleného archívu vydania ([`rozbal_tar`]) do `ciel` (priečinok balíka) a overí každý súbor proti
-/// `popis.txt`. Vráti popis.
+/// `popis.txt` (H328: a podpis vydavateľa nad popisom, ak je zapnutý). Vráti popis.
 fn zapis_a_over(
     subory: &[(String, Vec<u8>)],
     v: &Vydanie,
@@ -247,6 +250,17 @@ fn zapis_a_over(
         std::fs::write(&p, obsah).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let popis = std::fs::read_to_string(ciel.join(aktualizacia::POPIS)).map_err(|_| "archív bez popisu")?;
+    // H328: podpis vydavateľa nad popisom (vypnuté, kým zberač nemá zostavený verejný kľúč – `podpis::REZIM`)
+    let podpis = std::fs::read_to_string(ciel.join(crate::podpis::SUBOR)).ok();
+    let o_podpise = crate::podpis::posud(
+        crate::podpis::REZIM,
+        crate::podpis::VEREJNE_KLUCE,
+        popis.as_bytes(),
+        podpis.as_deref(),
+    )?;
+    if let Ok(mut p) = POSLEDNY_PODPIS.lock() {
+        *p = o_podpise;
+    }
     let b = aktualizacia::Balik::z_textu(&popis).map_err(|e| format!("popis: {e}"))?;
     for s in &b.subory {
         let d = std::fs::read(ciel.join(&s.cesta)).map_err(|_| format!("chýba {}", s.cesta))?;
@@ -643,6 +657,10 @@ pub fn kolo(
                         "ponúkam krabičkám"
                     }
                 ));
+                // H328: výsledok overenia podpisu vydavateľa (len keď je podpis zapnutý)
+                if let Some(p) = POSLEDNY_PODPIS.lock().ok().and_then(|mut p| p.take()) {
+                    riadky.push(format!("GitHub: vydanie {} → {verzia}: {p}", v.meno()));
+                }
             }
             Ok(None) => stav.uspech(&kluc, false),
             Err(e) => {

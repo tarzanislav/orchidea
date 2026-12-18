@@ -17,7 +17,8 @@
 //! prihlásení) · `--skryte` (Windows: len ikona v oblasti oznámení – spustenie po prihlásení) · `--adresa <ipv6>
 //! --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor> <verzia> <čas>` (R264: zapíše
 //! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
-//! `media.txt` – nástroj CI).
+//! `media.txt` – nástroj CI) · `--podpis-sprava <priečinok balíka>` a `--podpis-zapis <priečinok balíka> <podpis>`
+//! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -50,9 +51,11 @@ mod grafy;
 mod internet;
 #[cfg(any(windows, test))]
 mod namaha;
+mod nasadenie;
 #[cfg(windows)]
 mod okno;
 mod pocasie;
+mod podpis;
 mod prehlad;
 mod siet;
 mod sklad;
@@ -346,10 +349,43 @@ fn opytaj_priecinok(s_oknom: bool) -> Option<PathBuf> {
     Some(if r.is_empty() { d } else { PathBuf::from(r) })
 }
 
+/// **H328:** príkazy podpisu balíka pre nástroj vydania. Podpisovať vie ktorýkoľvek nástroj ECDSA P-256 so
+/// SHA-256 – súkromný kľúč tento program nikdy nevidí:
+/// - `--podpis-sprava <priečinok balíka>` vypíše presné bajty, ktoré sa podpisujú (predpona oblasti + `popis.txt`);
+/// - `--podpis-zapis <priečinok balíka> <súbor s podpisom>` (DER alebo r ‖ s) zapíše `popis.podpis` a, ak má
+///   zberač zostavený verejný kľúč, podpis hneď overí (zlý podpis = chyba, súbor sa nezapíše).
+fn prikaz_podpisu(prikaz: &str, arg: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    let priecinok = std::path::Path::new(arg.first().ok_or(
+        "použitie: orchidea-zberac --podpis-sprava <priečinok balíka> | --podpis-zapis <priečinok balíka> <podpis>",
+    )?);
+    let popis = std::fs::read(priecinok.join(sklenik_korene::aktualizacia::POPIS))
+        .map_err(|e| format!("{}: {e}", sklenik_korene::aktualizacia::POPIS))?;
+    if prikaz == "--podpis-sprava" {
+        let mut v = std::io::stdout().lock();
+        return v
+            .write_all(podpis::OBLAST)
+            .and_then(|()| v.write_all(&popis))
+            .and_then(|()| v.flush())
+            .map_err(|e| e.to_string());
+    }
+    let subor = arg.get(1).ok_or("použitie: orchidea-zberac --podpis-zapis <priečinok balíka> <podpis>")?;
+    let bajty = std::fs::read(subor).map_err(|e| format!("{subor}: {e}"))?;
+    let text = podpis::do_textu(&bajty);
+    podpis::z_textu(&text)?;
+    if !podpis::VEREJNE_KLUCE.is_empty() {
+        podpis::over(&popis, &text, podpis::VEREJNE_KLUCE)?;
+    }
+    std::fs::write(priecinok.join(podpis::SUBOR), text).map_err(|e| format!("{}: {e}", podpis::SUBOR))
+}
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
-    let s_oknom = cfg!(windows) && !arg.iter().any(|a| a == "--balik" || a == "--server" || a == "--media");
+    let s_oknom = cfg!(windows)
+        && !arg.iter().any(|a| {
+            ["--balik", "--server", "--media", "--podpis-sprava", "--podpis-zapis"].contains(&a.as_str())
+        });
     #[cfg(windows)]
     if !s_oknom {
         okno::pripoj_konzolu();
@@ -376,6 +412,16 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    // H328: podpis balíka (nástroj vydania) – správa na podpis a zápis `popis.podpis`
+    if let Some(prikaz @ ("--podpis-sprava" | "--podpis-zapis")) = arg.first().map(String::as_str) {
+        std::process::exit(match prikaz_podpisu(prikaz, &arg[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     // A18 (4. 12. 2026): zoznam skúšobných médií pre balík aktualizácie (CI) – médiá sú mimo balíka
     if arg.first().map(String::as_str) == Some("--media") {
@@ -1418,6 +1464,116 @@ mod skusky {
         z.server_nazive.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(zber::najdi(ciel, "rpi5", t).is_ok());
         assert_eq!(zber::posli(adresa, &kluc, &[9; 12], &sprava("1"), t).unwrap(), "ok");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H328:** postupné nasadenie cez skutočné spojenie – balík s `nasadenie.txt` dostane najprv krabička 01;
+    /// krabička 02 nedostane ponuku, kým 01 verziu neoverí; keď sa 01 vráti na starú verziu, nasadenie sa zastaví
+    /// pre všetkých; miestny súbor servera `NASADENIE.TXT` (`uvolnit=`) verziu pustí.
+    #[test]
+    fn h328_postupne_nasadenie_cez_slucku() {
+        use sklenik_korene::aktualizacia as balik;
+        let d = docasny("zberac-nasadenie");
+        let kluc = [9u8; 32];
+        let riadky = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let r2 = riadky.clone();
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&d).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&d),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 18, 16, 0, 0),
+            hlas: Box::new(move |t| r2.lock().unwrap().push(t.to_string())),
+            server: false,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+            sledovanie: None,
+            domov: Default::default(),
+            tematicke: Default::default(),
+            internet: Default::default(),
+        });
+        let krabicka = |mac: &str, verzia: &str| {
+            Sprava::nova()
+                .s("zariadenie", "Raspberry Pi 5 Model B Rev 1.0")
+                .s("mac", mac)
+                .s("verzia", verzia)
+                .s("beh", "beh-h328")
+                .s("aktualizacia", "1")
+                .s("arch", "aarch64")
+                .s("cas", "1000")
+        };
+        let (k1, k2) = ("2c:cf:67:00:00:01", "2c:cf:67:00:00:02");
+        // čísla krabičiek prideľuje zoznam zariadení – skúšobná je tá prvá
+        let c1 = nasadenie::cislo(&z.sklad.kto(&krabicka(k1, "abc1234"))).to_string();
+        let c2 = nasadenie::cislo(&z.sklad.kto(&krabicka(k2, "abc1234"))).to_string();
+        assert!(!c1.is_empty() && !c2.is_empty() && c1 != c2, "{c1} {c2}");
+        let b = z.ponuky.priecinok("klic", "aarch64").unwrap();
+        let nastavenie = nasadenie::SUBOR_V_BALIKU.split('/').fold(b.clone(), |p, k| p.join(k));
+        std::fs::create_dir_all(nastavenie.parent().unwrap()).unwrap();
+        std::fs::write(&nastavenie, format!("postupne=ano\nporadie={c1}\ncakanie_min=10\n")).unwrap();
+        std::fs::write(b.join("init"), b"KLIC").unwrap();
+        balik::zbal_priecinok(&b, "klic", "aarch64", "f00d123", 2_000).unwrap();
+        let Some((a, _, p)) = na_slucke(z.clone()) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        let t = Duration::from_secs(5);
+        // každý rámec má nové nonce
+        let n = std::cell::Cell::new(0u8);
+        let nonce = || {
+            n.set(n.get() + 1);
+            [n.get(); 12]
+        };
+        let posli = |s: Sprava| zber::posli(adresa, &kluc, &nonce(), &s, t).unwrap();
+        let otazka = |mac: &str, verzia: &str| krabicka(mac, verzia).s("ziadost", "ponuka");
+        // prvá krabička je skúšobná a dostane ponuku; druhá čaká
+        assert_eq!(posli(otazka(k1, "abc1234")), "ok nova=f00d123", "{:?}", riadky.lock().unwrap());
+        assert_eq!(posli(otazka(k2, "abc1234")), "ok", "druhá čaká na skúšobnú krabičku");
+        assert_eq!(z.ponuky.nasadenie.stav().unwrap().skusobna, Some(c1.clone()));
+        // 01 sťahuje, beží na novej verzii, potvrdí ju a domeria – 02 stále čaká (10 min bez chyby)
+        let kus = krabicka(k1, "abc1234")
+            .s("ziadost", "kus")
+            .s("druh", "klic")
+            .s("nova", "f00d123")
+            .s("subor", "init")
+            .s("od", "0")
+            .s("kolko", "4");
+        assert_eq!(zber::poziadaj(adresa, &kluc, &nonce(), &kus, t).unwrap(), b"KLIC");
+        let potvrdena = krabicka(k1, "f00d123")
+            .s("ziadost", "hlasenie")
+            .s("text", "aktualizácia f00d123 potvrdená (beží)");
+        assert_eq!(posli(potvrdena), "ok");
+        let hotove = krabicka(k1, "f00d123")
+            .s("subor", "01-RPi5.txt")
+            .s("zaznam", "1")
+            .s("stav", "hotove")
+            .s_obsahom(b"z\n".to_vec());
+        assert_eq!(posli(hotove), "ok");
+        let s = z.ponuky.nasadenie.stav().unwrap();
+        assert!(
+            s.stiahla_od.is_some() && s.bezi_od.is_some() && s.potvrdena && s.hotove && !s.uvolnena,
+            "{s:?}"
+        );
+        assert_eq!(posli(otazka(k2, "abc1234")), "ok", "čas bez chyby ešte neprešiel");
+        // 01 sa vrátila na starú verziu → zastavené pre všetkých, aj pre ňu samu
+        assert_eq!(posli(otazka(k1, "abc1234")), "ok");
+        assert_eq!(posli(otazka(k2, "abc1234")), "ok");
+        assert!(z.ponuky.nasadenie.stav().unwrap().zastavena.is_some());
+        // rozhodnutie človeka na serveri: uvolnit=<verzia>
+        std::fs::write(d.join(aktualizacia::PRIECINOK).join(nasadenie::SUBOR_MIESTNY), "uvolnit=f00d123\n")
+            .unwrap();
+        assert_eq!(posli(otazka(k2, "abc1234")), "ok nova=f00d123");
+        let riadky = riadky.lock().unwrap().join("\n");
+        for cast in [
+            format!("skúšobná krabička je {c1}"),
+            "zatiaľ neponúkam".to_string(),
+            format!("samomeranie skúšobnej krabičky {c1} dobehlo"),
+            "ZASTAVENÉ".to_string(),
+            "uvoľnené pre všetky krabičky".to_string(),
+        ] {
+            assert!(riadky.contains(&cast), "chýba „{cast}“ v:\n{riadky}");
+        }
+        assert!(std::fs::read_to_string(d.join("_prehlad.txt")).unwrap().contains("ZASTAVENÉ"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
