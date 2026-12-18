@@ -9,9 +9,11 @@
 //! nepríde ďalší obraz IDR.
 //!
 //! Bod náhodného prístupu (normy):
-//! - **H.264** (ITU-T H.264, 7.4.1.2.4 a tabuľka 7-1): obraz IDR (`nal_unit_type` 5); obraz s SEI „recovery point“
-//!   (príloha D.2.8, `payloadType` 6); obraz I (`slice_type` 2, 4, 7, 9 – I a SI), ktorý kontajner označil ako
-//!   kľúčový (Matroska `SimpleBlock` kľúčový bit, ISO BMFF `stss`/`sample_is_non_sync_sample` 0). Obraz I bez IDR je
+//! - **H.264** (ITU-T H.264, 7.4.1.2.4 a tabuľka 7-1): obraz IDR (`nal_unit_type` 5); obraz I (`slice_type` 2, 4,
+//!   7, 9 – I a SI), ktorý kontajner označil ako kľúčový (Matroska `SimpleBlock` kľúčový bit, ISO BMFF
+//!   `stss`/`sample_is_non_sync_sample` 0, MPEG-TS `random_access_indicator`). **H322:** SEI (príloha D) sa nečítajú
+//!   ani tu – bod obnovy SEI („recovery point“) brána nepozná; jednotky SEI prehrávač do dekodéra neposiela
+//!   (`rozsah_h264`). Obraz I bez IDR je
 //!   **otvorený** prístup: obrazy za ním v poradí dekódovania s **menším časom zobrazenia** (vedúce obrazy otvorenej
 //!   skupiny) sa smú odkazovať na obrazy pred ním. Vedúce obrazy bez odkazov (`nal_ref_idc` 0) sa zahodia, s odkazmi
 //!   idú do dekodéra (inak medzera vo `frame_num`), ich snímky sa nezobrazia ([`Brana::skryt_pred`]).
@@ -21,7 +23,7 @@
 //! - Ostatné toky (AV1, VP9, VP8, MPEG-2): kľúčový paket podľa kontajnera.
 //!
 //! Sady parametrov: prevodník R5a ich vkladá pred prvý paket po prerušení a pred kľúčové pakety. Keď brána zahodí
-//! paket so sadami a prvý pustený paket ich nemá (bod obnovy SEI bez kľúčového bitu), vloží pred neho posledné
+//! paket so sadami a prvý pustený paket ich nemá (obraz I po lehote bez kľúčového bitu), vloží pred neho posledné
 //! zahodené sady – dekodér po novom štarte (meson-vdec po posune) by bez nich nevedel nič.
 //!
 //! Po **novom štarte dekodéra** (otvorenie, posun pri meson-vdec, reštart strážcom) H.264 a HEVC navyše čakajú na
@@ -29,7 +31,7 @@
 //! nerozoberie (IPTV 7. 12. 21:36: čierna obrazovka so zvukom, `dekodovanych=8 zobrazenych=0`). Po nespojitosti
 //! bez reštartu dekodér sady pozná.
 //!
-//! Poistka: tok bez bodu prístupu (napr. H.264 s postupnou obnovou bez obrazov I a bez SEI) by inak nezačal nikdy –
+//! Poistka: tok bez bodu prístupu (napr. H.264 s postupnou obnovou bez obrazov I) by inak nezačal nikdy –
 //! po [`POISTKA_PAKETOV`] zahodených paketoch s obrazom sa brána otvorí na najbližšom obraze.
 //!
 //! [`StrazObrazu`]: keď po (re)štarte dekodéra a otvorení brány nie je obraz a dekodér [`BEZ_OBRAZU`] nevráti
@@ -43,9 +45,9 @@
 //! odteraz rozlíši: `cakanie_na_udaje_ms` (po prvý paket obrazu), `kluc_po_ms` (mediálny čas od prvého paketu po
 //! bod prístupu), `druh` presne podľa normy a `zdroj` bodu prístupu. Navyše:
 //! - **druh bodu prístupu** ([`DruhPristupu`]): `idr` (H.264 `nal_unit_type` 5, HEVC IDR_W_RADL/IDR_N_LP),
-//!   `cra`, `bla` (HEVC 21, 16–18), `irap` (HEVC rezervované IRAP 22, 23), `recovery` (H.264 SEI recovery point,
-//!   D.2.8), `i` (H.264 obraz I – kľúčový podľa kontajnera, alebo po lehote), `kluc` (iné toky), `poistka`;
-//! - **obraz I po lehote** ([`LEHOTA_I_NS`]): živý prúd H.264 bez IDR, bez SEI bodu obnovy a bez kľúčového bitu
+//!   `cra`, `bla` (HEVC 21, 16–18), `irap` (HEVC rezervované IRAP 22, 23), `i` (H.264 obraz I – kľúčový podľa
+//!   kontajnera, alebo po lehote), `kluc` (iné toky), `poistka`; (`recovery` – H.264 SEI bod obnovy – od H322 nie);
+//! - **obraz I po lehote** ([`LEHOTA_I_NS`]): živý prúd H.264 bez IDR a bez kľúčového bitu
 //!   (MPEG-TS `random_access_indicator`) nečaká na poistku ([`POISTKA_PAKETOV`] ≈ 6–12 s) – po 2 s mediálneho času
 //!   sa brána otvorí na prvom obraze I (všetky rezy I/SI, `slice_type` 7 alebo 9; pri `slice_type` 2/4 prvý rez)
 //!   ako otvorený prístup (vedúce obrazy skryté ako pri obraze I s kľúčovým bitom). Norma takému obrazu nezaručuje
@@ -56,8 +58,8 @@
 //! - po lehote sa berie len obraz, ktorého **všetky rezy** sú I/SI (ITU-T H.264, 7.4.3: `slice_type` 2, 4, 7, 9;
 //!   pri 7 a 9 norma zaručuje rovnaký typ všetkých rezov obrazu, pri 2 a 4 sa prejdú všetky rezy paketu) – obraz
 //!   s rezmi P by mal chýbajúce odkazy hneď v sebe;
-//! - keď po otvorení na obraze I po lehote (a pred ďalším skutočným bodom prístupu – IDR, SEI bod obnovy, kľúčový
-//!   bit) nasledoval **reštart dekodéra strážcom** alebo **chyba dekodéra** ([`Brana::zlyhanie_dekodera`]), lehota
+//! - keď po otvorení na obraze I po lehote (a pred ďalším skutočným bodom prístupu – IDR, kľúčový bit)
+//!   nasledoval **reštart dekodéra strážcom** alebo **chyba dekodéra** ([`Brana::zlyhanie_dekodera`]), lehota
 //!   I sa **vypne do konca prúdu** (stanice, filmu): brána čaká na skutočný bod prístupu (alebo poistku) – inak by
 //!   sa otvárala na obraze I a strážca reštartoval dookola, každý raz s novým nahraním firmvéru. Riadok
 //!   `FILM_BRANA_LEHOTA_I vypnuta dovod=restart|chyba` a v súhrne `restartov_po_i`, `chyb_po_i`, `i_ciastocnych`,
@@ -97,7 +99,7 @@ const NAJVIAC_SAD: usize = 64 << 10;
 pub enum Pristup {
     /// H.264 IDR, HEVC IDR – po ňom sa nič neodkazuje dozadu.
     Uzavrety,
-    /// H.264 obraz I bez IDR (bod obnovy, kľúčový podľa kontajnera), HEVC CRA a BLA – vedúce obrazy sa môžu
+    /// H.264 obraz I bez IDR (kľúčový podľa kontajnera alebo po lehote), HEVC CRA a BLA – vedúce obrazy sa môžu
     /// odkazovať na obrazy pred ním.
     Otvoreny,
 }
@@ -113,8 +115,6 @@ pub enum DruhPristupu {
     Bla,
     /// HEVC rezervované IRAP (RSV_IRAP_VCL22, 23)
     Irap,
-    /// H.264 obraz za SEI „recovery point“ (D.2.8)
-    Obnova,
     /// H.264 obraz I bez IDR – kľúčový podľa kontajnera alebo po [`LEHOTA_I_NS`]
     ObrazI,
     /// iné toky – kľúčový paket podľa kontajnera
@@ -128,7 +128,6 @@ impl DruhPristupu {
             DruhPristupu::Cra => "cra",
             DruhPristupu::Bla => "bla",
             DruhPristupu::Irap => "irap",
-            DruhPristupu::Obnova => "recovery",
             DruhPristupu::ObrazI => "i",
             DruhPristupu::Kluc => "kluc",
         }
@@ -143,7 +142,7 @@ pub struct RozborPaketu {
     pub pristup: Option<Pristup>,
     /// H148: druh bodu prístupu (spolu s `pristup`)
     pub druh: Option<DruhPristupu>,
-    /// H148: H.264 obraz I (`slice_type` 2, 4, 7, 9 prvého rezu) – aj bez kľúčového bitu a bez SEI
+    /// H148: H.264 obraz I (`slice_type` 2, 4, 7, 9 prvého rezu) – aj bez kľúčového bitu
     pub i_obraz: bool,
     /// H.264: obraz bez odkazov (`nal_ref_idc` 0)
     pub bez_odkazov: bool,
@@ -251,57 +250,12 @@ impl<'a> Bity<'a> {
     }
 }
 
-/// RBSP z EBSP (bez vložených bajtov 0x03) – len pre krátke jednotky (SEI).
-fn rbsp(d: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(d.len());
-    let mut nul = 0;
-    for &b in d {
-        if nul >= 2 && b == 3 {
-            nul = 0;
-            continue;
-        }
-        nul = if b == 0 { nul + 1 } else { 0 };
-        v.push(b);
-    }
-    v
-}
-
-/// SEI H.264 (7.3.2.3) obsahuje správu „recovery point“ (`payloadType` 6, D.2.8)?
-fn sei_bod_obnovy(nal: &[u8]) -> bool {
-    let r = rbsp(nal.get(1..).unwrap_or_default());
-    let mut i = 0;
-    // more_rbsp_data: posledný bajt nesie rbsp_stop_one_bit
-    while i + 1 < r.len() {
-        let mut typ = 0usize;
-        while let Some(&b) = r.get(i) {
-            typ += b as usize;
-            i += 1;
-            if b != 0xFF {
-                break;
-            }
-        }
-        let mut velkost = 0usize;
-        while let Some(&b) = r.get(i) {
-            velkost += b as usize;
-            i += 1;
-            if b != 0xFF {
-                break;
-            }
-        }
-        if typ == 6 {
-            return true;
-        }
-        i = i.saturating_add(velkost);
-    }
-    false
-}
-
 /// Rozbor paketu toku `tok` (Annex B) – po prvý obraz (rez); `klucovy` = kľúčový podľa kontajnera.
 pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
     let mut r = RozborPaketu::default();
     match tok {
+        // H322: SEI (typ 6) sa nečíta – obsah prílohy D brána nepozná (bod obnovy nie)
         TokVidea::H264 => {
-            let mut obnova = false;
             for (od, po) in JednotkyNal::nove(d) {
                 let n = &d[od..po];
                 let Some(&h) = n.first() else { continue };
@@ -309,7 +263,6 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
                 match typ {
                     // SPS, PPS, rozšírenie SPS, podmnožina SPS
                     7 | 8 | 13 | 15 => r.sady = true,
-                    6 => obnova |= sei_bod_obnovy(n),
                     5 => {
                         r.obraz = true;
                         r.i_obraz = true;
@@ -324,10 +277,7 @@ pub fn rozober(tok: TokVidea, d: &[u8], klucovy: bool) -> RozborPaketu {
                         // first_mb_in_slice, slice_type (7.3.3); 2, 4 = I, SI (7–9 = všetky rezy obrazu rovnaké)
                         let typ_rezu = b.ue().and_then(|_| b.ue());
                         r.i_obraz = typ_rezu.is_some_and(|t| t % 5 == 2 || t % 5 == 4);
-                        if obnova {
-                            r.pristup = Some(Pristup::Otvoreny);
-                            r.druh = Some(DruhPristupu::Obnova);
-                        } else if klucovy && r.i_obraz {
+                        if klucovy && r.i_obraz {
                             r.pristup = Some(Pristup::Otvoreny);
                             r.druh = Some(DruhPristupu::ObrazI);
                         }
@@ -445,7 +395,7 @@ pub struct StatBrany {
     pub bez_sad: u64,
     /// snímky vedúcich obrazov s odkazmi, ktoré sa nezobrazili ([`Brana::skryt_pred`])
     pub skrytych: u64,
-    /// H148: otvorenia na obraze I po [`LEHOTA_I_NS`] (bez IDR, SEI aj kľúčového bitu)
+    /// H148: otvorenia na obraze I po [`LEHOTA_I_NS`] (bez IDR a kľúčového bitu)
     pub i_po_lehote: u64,
     /// H152: reštarty dekodéra strážcom po otvorení na obraze I po lehote (pred ďalším skutočným bodom prístupu)
     pub restartov_po_i: u64,
@@ -483,7 +433,7 @@ pub struct Brana {
     /// okno skončilo (alebo brána sa na obraze I neotvorila)
     okno_i: Option<(Option<i64>, u32)>,
     /// H152: po otvorení na obraze I po lehote nasledoval reštart alebo chyba dekodéra – lehota I vypnutá do konca
-    /// prúdu (brána čaká na IDR, SEI bod obnovy, kľúčový bit alebo poistku)
+    /// prúdu (brána čaká na IDR, kľúčový bit alebo poistku)
     bez_lehoty_i: bool,
     pub stat: StatBrany,
 }
@@ -954,7 +904,7 @@ mod skusky {
     fn i_otv(n: u32) -> Vec<u8> {
         [SPS, PPS, &rez(0x61, 7, n)].concat()
     }
-    /// SEI s bodom obnovy (payloadType 6, veľkosť 1) pred rezom P.
+    /// SEI s bodom obnovy (payloadType 6, veľkosť 1) pred rezom P – od H322 sa obsah SEI nečíta (nie je bod prístupu).
     fn p_s_obnovou(n: u32) -> Vec<u8> {
         [&[0, 0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80][..], &p(n)].concat()
     }
@@ -970,10 +920,11 @@ mod skusky {
         assert_eq!(rozober(TokVidea::H264, &p(1), true).pristup, None);
         assert!(rozober(TokVidea::H264, &b_bez(2), false).bez_odkazov);
         assert!(!rozober(TokVidea::H264, &b_ref(2), false).bez_odkazov);
-        // obraz I bez IDR: len s kľúčovým bitom alebo s bodom obnovy
+        // obraz I bez IDR: len s kľúčovým bitom; H322: SEI s bodom obnovy sa nečíta – obraz P za ňou nie je bod
         assert_eq!(rozober(TokVidea::H264, &i_otv(3), true).pristup, Some(Pristup::Otvoreny));
         assert_eq!(rozober(TokVidea::H264, &i_otv(3), false).pristup, None);
-        assert_eq!(rozober(TokVidea::H264, &p_s_obnovou(4), false).pristup, Some(Pristup::Otvoreny));
+        assert_eq!(rozober(TokVidea::H264, &p_s_obnovou(4), false).pristup, None);
+        assert_eq!(rozober(TokVidea::H264, &p_s_obnovou(4), false).druh, None);
         // slice_type 2 (I po rezoch) aj 4 (SI)
         assert_eq!(rozober(TokVidea::H264, &rez(0x41, 2, 5), true).pristup, Some(Pristup::Otvoreny));
         assert_eq!(rozober(TokVidea::H264, &rez(0x41, 4, 5), true).pristup, Some(Pristup::Otvoreny));
@@ -991,7 +942,6 @@ mod skusky {
             assert_eq!(b.bit(), Some(0));
         }
         assert_eq!(b.ue(), Some((1 << 7) - 1 + 64)); // 7 núl, potom 1, potom 1000000
-        assert_eq!(rbsp(&[0, 0, 3, 1, 0, 0, 3, 0]), vec![0, 0, 1, 0, 0, 0]);
     }
 
     /// Falošný prúd: IDR každých `n` obrazov, medzi nimi P (čas = poradie × 40 ms).
@@ -1054,12 +1004,13 @@ mod skusky {
         assert!(b.posud(&mut i_otv(6), Some(520), true, false));
         assert!(b.posud(&mut b_bez(7), Some(400), false, false));
         assert_eq!(b.skryt_pred(), Some(120), "skrývajú sa len vedúce obrazy prvého prístupu");
-        // bod obnovy SEI bez kľúčového bitu otvorí bránu tiež
+        // H322: bod obnovy SEI bez kľúčového bitu bránu neotvorí (obsah SEI sa nečíta), obraz I s kľúčovým bitom áno
         b.zavri();
         assert_eq!(b.skryt_pred(), None);
         assert!(!b.posud(&mut p(8), Some(600), false, false));
-        assert!(b.posud(&mut p_s_obnovou(9), Some(640), false, false));
-        assert_eq!(b.posledne(), Some("recovery"));
+        assert!(!b.posud(&mut p_s_obnovou(9), Some(640), false, false));
+        assert!(b.posud(&mut i_otv(10), Some(680), true, false));
+        assert_eq!(b.posledne(), Some("i"));
     }
 
     #[test]
@@ -1101,10 +1052,10 @@ mod skusky {
         // prvý paket po prerušení nesie sady (R5a), ale je to obraz P – zahodí sa
         let mut prvy = [SPS, PPS, &p(0)].concat();
         assert!(!b.posud(&mut prvy, Some(0), false, true));
-        // bod obnovy bez kľúčového bitu sady nemá – brána ich vloží
-        let mut d = p_s_obnovou(1);
+        // obraz I s kľúčovým bitom bez sád – brána ich vloží
+        let mut d = rez(0x61, 7, 1);
         let povodny = d.clone();
-        assert!(b.posud(&mut d, Some(40), false, false));
+        assert!(b.posud(&mut d, Some(40), true, false));
         assert_eq!(d, [SPS, PPS, &povodny[..]].concat());
         assert_eq!(b.stat.vlozenych_sad, 1);
         // paket, ktorý sady má, sa nemení
@@ -1218,7 +1169,8 @@ mod skusky {
     fn h148_druh_pristupu_podla_normy() {
         let druh = |tok, d: &[u8], k| rozober(tok, d, k).druh.map(DruhPristupu::slovo);
         assert_eq!(druh(TokVidea::H264, &idr(0), true), Some("idr"));
-        assert_eq!(druh(TokVidea::H264, &p_s_obnovou(1), false), Some("recovery"));
+        // H322: SEI bod obnovy sa nečíta
+        assert_eq!(druh(TokVidea::H264, &p_s_obnovou(1), false), None);
         assert_eq!(druh(TokVidea::H264, &i_otv(2), true), Some("i"));
         assert_eq!(
             druh(TokVidea::H264, &i_otv(2), false),
@@ -1244,8 +1196,9 @@ mod skusky {
     }
 
     /// Prúd ako vysielanie MPEG-TS: IDR len každých 10 s, medzi nimi obraz I so sadami parametrov a so SEI bodom
-    /// obnovy (`s_obnovou`) alebo bez neho každú 1 s, ostatné P; kľúčový bit kontajnera len pri IDR (a pri SEI –
-    /// čítačka MPEG-TS ho tak nastaví, `klucova_jednotka`).
+    /// obnovy (`s_obnovou`) alebo bez neho každú 1 s, ostatné P; kľúčový bit kontajnera len pri IDR a pri obraze I so
+    /// SEI (vysielanie označí bod prístupu `random_access_indicator` – H322: čítačka MPEG-TS obsah SEI nečíta, pri SEI
+    /// pred rezom rozhodne `random_access_indicator`).
     fn vysielanie(s_obnovou: bool, dlzka: u32) -> Vec<(Vec<u8>, i64, bool)> {
         (0..dlzka)
             .map(|i| {
@@ -1276,7 +1229,8 @@ mod skusky {
     }
 
     /// **H148 (bod 4 zadania):** stanica s IDR len každých 10 s a obrazmi I s SEI bodom obnovy každú 1 s – štart
-    /// kdekoľvek dá prvý obraz do 1 s mediálneho času (bod obnovy, nie IDR o 10 s).
+    /// kdekoľvek dá prvý obraz do 1 s mediálneho času (obraz I s kľúčovým bitom, nie IDR o 10 s; H322: druh `i` –
+    /// obsah SEI sa nečíta).
     #[test]
     fn h148_vysielanie_s_bodmi_obnovy_prvy_obraz_do_1_s() {
         let s = vysielanie(true, 600);
@@ -1284,7 +1238,7 @@ mod skusky {
             let (i, druh) = prvy_pusteny(&s, od).expect("brána sa otvorí");
             let cakanie_ns = s[i].1 - s[od].1;
             assert!(cakanie_ns < 1_000_000_000, "štart v snímke {od}: prvý obraz {i} po {cakanie_ns} ns");
-            assert!(matches!(druh, "idr" | "recovery"), "{od}: {druh}");
+            assert!(matches!(druh, "idr" | "i"), "{od}: {druh}");
         }
     }
 

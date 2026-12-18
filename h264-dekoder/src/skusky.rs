@@ -397,3 +397,90 @@ fn subezne_ako_jedno_vlakno() {
         }
     }
 }
+
+/// **H322 (plot – SEI sa nečítajú):** tok so SEI a ten istý tok bez SEI (`rozsah::bez_sei`) dávajú bitovo rovnaký
+/// výstup (MINI_M a MINI_MB majú SEI z x264). Navyše SEI s nezmyselným obsahom (typ a dĺžka správy za koncom
+/// jednotky, typy z neskorších vydaní normy) pred každým obrazom ostatných tokov výstup nezmení – obsah sa nečíta.
+#[test]
+fn h322_sei_bitovo_bez_vplyvu() {
+    for tok in [MINI_M, MINI_MB] {
+        let mut bez = tok.to_vec();
+        assert!(orchidea_h264::rozsah::bez_sei(&mut bez) > 0, "tok má SEI");
+        assert!(jednotky_annex_b(&bez).iter().all(|j| j[0] & 0x1F != 6));
+        let (a, na, ca) = dekoduj(tok);
+        let (b, nb, cb) = dekoduj(&bez);
+        assert!(!ca && !cb);
+        assert_eq!((na, odtlacok(&a)), (nb, odtlacok(&b)));
+    }
+    let zle_sei: [&[u8]; 3] = [
+        &[0x06, 0xFF, 0xFF, 0x89, 0x7F, 0x01, 0x80],
+        &[0x06, 137, 24, 0x01, 0x80],
+        &[0x06, 0x05, 0xFF, 0xFF, 0xFF],
+    ];
+    for tok in [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_C, MINI_O] {
+        let mut so = Vec::new();
+        for (i, j) in jednotky_annex_b(tok).into_iter().enumerate() {
+            // pred sadou sekvencie a pred každým rezom (toky majú jeden rez na obraz) – začiatok prístupovej jednotky
+            if matches!(j[0] & 0x1F, 1 | 5 | 7) {
+                so.extend_from_slice(&[0, 0, 0, 1]);
+                so.extend_from_slice(zle_sei[i % 3]);
+            }
+            so.extend_from_slice(&[0, 0, 0, 1]);
+            so.extend_from_slice(j);
+        }
+        let (a, na, ca) = dekoduj(tok);
+        let (b, nb, cb) = dekoduj(&so);
+        assert!(!ca && !cb);
+        assert_eq!((na, odtlacok(&a)), (nb, odtlacok(&b)));
+    }
+}
+
+/// **H322 (plot):** tok mimo rozsahu ITU-T H.264 (03/2005) – SPS s VUI PQ (prenos 16) alebo HLG (18) a BT.2020,
+/// profil 110 (High 10), jednotky NAL SVC/MVC (14, 15, 20) – dekodér vráti `Chyba::MimoRozsahu` a nevydá žiadny
+/// obraz (ani čierny); SPS s BT.709 prejde. Prehrávacie rozhranie nespadne, chyby len počíta.
+#[test]
+fn h322_mimo_rozsahu() {
+    use orchidea_jadro::Chyba;
+    // SPS High 48 × 32 s VUI opisom farieb (1, 16, 1), (9, 18, 9) a (1, 1, 1) – vlastný zapisovač bitov
+    const SPS_PQ: [u8; 13] = [0x67, 0x64, 0x00, 0x0A, 0xAC, 0xB4, 0x6B, 0x4D, 0x40, 0x44, 0x00, 0x40, 0x80];
+    const SPS_HLG: [u8; 13] = [0x67, 0x64, 0x00, 0x0A, 0xAC, 0xB4, 0x6B, 0x4D, 0x42, 0x44, 0x82, 0x40, 0x80];
+    const SPS_709: [u8; 13] = [0x67, 0x64, 0x00, 0x0A, 0xAC, 0xB4, 0x6B, 0x4D, 0x40, 0x40, 0x40, 0x40, 0x80];
+    let mimo = |r: orchidea_jadro::Vysledok<()>, t: &str| match r {
+        Err(Chyba::MimoRozsahu(s)) => assert!(s.contains(t), "{s}"),
+        x => panic!("čakal som MimoRozsahu ({t}), je {x:?}"),
+    };
+    let mut d = Dekoder::novy();
+    mimo(d.spracuj(&SPS_PQ), "prenosová krivka VUI 16");
+    mimo(d.spracuj(&SPS_HLG), "základné farby VUI 9");
+    assert!(d.spracuj(&SPS_709).is_ok());
+    for (nal, t) in
+        [(&[0x74u8, 0x80, 0x00][..], "typu 20"), (&[0x6E, 0x80, 0x00], "typu 14"), (&[0x6F, 0x64], "typu 15")]
+    {
+        mimo(d.spracuj(nal), t);
+    }
+    // profil 110 v toku MINI_H (syntax SPS je rovnaká ako pri 100)
+    let mut tok = MINI_H.to_vec();
+    let i = tok.windows(4).position(|w| w == [0, 0, 1, 0x67]).unwrap();
+    tok[i + 4] = 110;
+    let sps = jednotky_annex_b(&tok)[0].to_vec();
+    mimo(Dekoder::novy().spracuj(&sps), "profil 110");
+    let (out, n, chyba) = dekoduj(&tok);
+    assert!(chyba && n == 0 && out.is_empty());
+    let mut d = Dekoder::novy();
+    let mut obrazov = 0;
+    for j in jednotky_annex_b(&tok) {
+        obrazov += d.nal(j).len();
+    }
+    obrazov += d.koniec().len();
+    assert_eq!(obrazov, 0);
+    assert!(d.chyb() > 0);
+    // MINI_H s VUI PQ namiesto vlastnej SPS: rezy sa nedekódujú
+    let mut tok = SPS_PQ.to_vec();
+    tok.splice(0..0, [0, 0, 0, 1]);
+    for j in jednotky_annex_b(MINI_H).into_iter().filter(|j| j[0] & 0x1F != 7) {
+        tok.extend_from_slice(&[0, 0, 0, 1]);
+        tok.extend_from_slice(j);
+    }
+    let (_, n, chyba) = dekoduj(&tok);
+    assert!(chyba && n == 0);
+}

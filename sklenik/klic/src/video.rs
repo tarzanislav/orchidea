@@ -1416,6 +1416,7 @@ impl KodovanieCtb<'_> {
 /// A13 (žiadosť B, #20): prístupové jednotky skutočného toku H.264 v tvare Annex B – jedna jednotka = jeden
 /// buffer dekodéra (meson-vdec priraďuje časové značky podľa posunu v toku). Nová jednotka začína oddeľovačom (AUD),
 /// SPS, PPS alebo SEI za obrazom, alebo rezom s `first_mb_in_slice` = 0 (H.264 7.4.1.2.3). Štartovacie kódy ostávajú.
+/// **H322:** jednotky SEI sa do výstupu nedávajú (dekodér ich nedostane).
 pub fn jednotky_h264(tok: &[u8]) -> Vec<Vec<u8>> {
     // začiatky jednotiek NAL (pozícia štartovacieho kódu vrátane prípadnej nuly navyše, pozícia hlavičky NAL)
     let mut nal: Vec<(usize, usize)> = Vec::new();
@@ -1443,6 +1444,15 @@ pub fn jednotky_h264(tok: &[u8]) -> Vec<Vec<u8>> {
         if novy {
             jednotky.push(std::mem::take(&mut teraz));
             ma_obraz = false;
+        }
+        // H322 („H.264 vydanie 2005“): jednotka SEI (typ 6) do dekodéra nejde ani v samomeraní – číta sa z nej len
+        // typ (hranica prístupovej jednotky), obsah nie
+        if typ == 6 {
+            continue;
+        }
+        // prvá jednotka NAL prístupovej jednotky má štvorbajtový kód (zero_byte, B.1.2) – aj keď pred ňou bola SEI
+        if teraz.is_empty() && hlavicka - zac == 3 {
+            teraz.push(0);
         }
         teraz.extend_from_slice(&tok[zac..koniec]);
         ma_obraz |= rez;
@@ -1688,10 +1698,8 @@ mod testy {
         assert_eq!(j.len(), 3, "{j:02x?}");
         assert_eq!(
             j[0],
-            [
-                0, 0, 0, 1, 0x67, 0x64, 0x00, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 1, 0x06, 0x05, 0, 0, 1, 0x65,
-                0x88, 0x84
-            ]
+            [0, 0, 0, 1, 0x67, 0x64, 0x00, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 1, 0x65, 0x88, 0x84],
+            "H322: SEI (typ 6) v jednotke nie je"
         );
         assert_eq!(
             j[1],
@@ -1699,7 +1707,14 @@ mod testy {
             "2. rez toho istého obrazu"
         );
         assert_eq!(j[2], [0, 0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x01, 0x9E, 0x02]);
-        assert_eq!(j.concat(), t, "nič sa nestratí");
+        // okrem SEI sa nič nestratí
+        let sei = [0, 0, 1, 0x06, 0x05];
+        let i = t.windows(sei.len()).position(|w| w == sei).unwrap();
+        t.drain(i..i + sei.len());
+        assert_eq!(j.concat(), t, "nič okrem SEI sa nestratí");
+        // SEI na začiatku prístupovej jednotky: rez za ňou dostane štvorbajtový kód
+        let j = jednotky_h264(&[0, 0, 0, 1, 0x06, 0x01, 0x80, 0, 0, 1, 0x65, 0x88]);
+        assert_eq!(j, [vec![0, 0, 0, 1, 0x65, 0x88]]);
     }
 
     /// A13: odtlačky od CI – presná snímka, chybné rady makroblokov, prehodené poradie.

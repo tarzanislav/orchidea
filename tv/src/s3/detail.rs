@@ -611,6 +611,12 @@ pub fn dovod_nehratelnej(v: &Verzia, s: &lyra_s3::Schopnosti) -> Option<&'static
         return Some("s3.nehratelne.rozlisenie");
     }
     let formaty = || v.hdr.iter().chain(p.hdr.iter()).map(|h| h.trim().to_ascii_lowercase());
+    // H322: H.264 len v rozsahu dekodéra ITU-T H.264 (03/2005) – profil Baseline, Main, High a obraz SDR (HDR, 3D
+    // a 10 bitov sú neskoršie doplnky normy); bitovú hĺbku rozhodla kontrola vyššie
+    if kodek == "h264" && (p.profil.as_deref().is_some_and(h264_profil_mimo) || formaty().any(|h| h != "sdr"))
+    {
+        return Some("s3.nehratelne.h264");
+    }
     let dv = p.dv_profil.is_some() || formaty().any(|h| matches!(h.as_str(), "dv" | "dovi" | "dolby vision"));
     if p.dv_profil.is_some_and(|d| x.dv_profily.contains(&d)) {
         return None;
@@ -620,6 +626,20 @@ pub fn dovod_nehratelnej(v: &Verzia, s: &lyra_s3::Schopnosti) -> Option<&'static
     }
     let hdr = dv || formaty().any(|h| h != "sdr");
     (hdr && x.hdr.is_empty()).then_some(if dv { "s3.nehratelne.dv" } else { "s3.nehratelne.hdr" })
+}
+
+/// **H322:** meno profilu H.264 zo servera (ako ffprobe: „High 10“, „High 4:2:2“, „Stereo High“ …; aj „High@L4.1“)
+/// je mimo rozsahu dekodéra ITU-T H.264 (03/2005) – Baseline, Main, High (a Extended – rozhodne prehrávač podľa
+/// príznakov SPS). Neznáme meno = nie (rozhodne prehrávač podľa SPS).
+fn h264_profil_mimo(meno: &str) -> bool {
+    let m = meno.split('@').next().unwrap_or("").trim().to_ascii_lowercase();
+    let m = m.strip_prefix("avc").map_or(m.as_str(), str::trim);
+    if let Ok(idc) = m.parse::<u8>() {
+        return !matches!(idc, 66 | 77 | 88 | 100);
+    }
+    ["10", "4:2:2", "422", "4:4:4", "444", "multiview", "stereo", "scalable", "mvc", "svc"]
+        .iter()
+        .any(|x| m.contains(x))
 }
 
 /// **H194:** predvolené jazyky dabingu pre „Verzia: automaticky“ – čeština, potom slovenčina (poradie jazykov

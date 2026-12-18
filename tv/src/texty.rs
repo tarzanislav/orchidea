@@ -280,6 +280,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Kodek videa tejto verzie krabička zatiaľ nevie.",
         "The box doesn't support the video codec of this version yet.",
     ),
+    // H322: H.264 mimo rozsahu dekodéra (ITU-T H.264 (03/2005): Baseline, Main, High, 8 bitov, 4:2:0, SDR)
+    (
+        "s3.nehratelne.h264",
+        "Tato verze H.264 používá pozdější rozšíření normy (např. HDR, 3D, 10 bitů), která krabička nepřehrává.",
+        "Táto verzia H.264 používa neskoršie rozšírenia normy (napr. HDR, 3D, 10 bitov), ktoré krabička neprehráva.",
+        "This H.264 version uses later extensions of the standard (e.g. HDR, 3D, 10-bit) that the box doesn't play.",
+    ),
     (
         "s3.nehratelne.zvuk",
         "Zvuk této verze se nedá přehrát ani převést.",

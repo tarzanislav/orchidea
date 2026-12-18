@@ -17,6 +17,7 @@ use crate::odblokovanie::{self, ParametreRezu};
 use crate::transformacia::Kvantovanie;
 use orchidea_h264::nal::typ;
 use orchidea_h264::parametre::TypPoc;
+use orchidea_h264::rozsah;
 use orchidea_h264::{HlavickaNal, HlavickaRezu, Pps, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
 use orchidea_hevc::PopisObrazu;
 use orchidea_hevc::rbsp;
@@ -650,20 +651,32 @@ impl Dekoder {
     // ---------- prísne rozhranie ----------
 
     /// Jedna jednotka NAL (bez úvodného kódu); obrazy na výstup vyberá [`Dekoder::obraz`].
+    ///
+    /// **H322 – rozsah ITU-T H.264 (03/2005)** (`orchidea_h264::rozsah`, `ROZSAH.md`): jednotky NAL 14–18 a 20–23
+    /// (SVC, MVC, 3D) a sekvenčná sada mimo rozsahu (profil, 8 bitov, 4:2:0, hodnoty VUI) vrátia
+    /// [`Chyba::MimoRozsahu`]; taká SPS sa neuloží (rezy, ktoré na ňu ukazujú, sa nedekódujú). Zo SEI (typ 6) sa číta
+    /// len hlavička NAL – obsah nie.
     pub fn spracuj(&mut self, nal: &[u8]) -> Vysledok<()> {
         let h = HlavickaNal::citaj(nal)?;
-        let r = rbsp(&nal[1..]);
+        rozsah::nal_v_rozsahu(h.typ)?;
         match h.typ {
-            typ::SPS | typ::PPS => {
-                self.dokonci();
-                self.sady.pridaj(&h, &r)
-            }
-            // oddeľovač, SEI a koniec sekvencie či toku začínajú novú prístupovú jednotku (7.4.1.2.3)
+            // oddeľovač, SEI a koniec sekvencie či toku začínajú novú prístupovú jednotku (7.4.1.2.3); obsah SEI
+            // (príloha D) sa nečíta – nie je potrebný na výpočet vzoriek (D.1)
             typ::AUD | typ::SEI | typ::EOS | typ::EOB => {
                 self.dokonci();
                 Ok(())
             }
-            _ if h.je_rez() => self.rez(h, r),
+            typ::SPS => {
+                self.dokonci();
+                let r = rbsp(&nal[1..]);
+                rozsah::over_sps(&Sps::citaj(&r)?)?;
+                self.sady.pridaj(&h, &r)
+            }
+            typ::PPS => {
+                self.dokonci();
+                self.sady.pridaj(&h, &rbsp(&nal[1..]))
+            }
+            _ if h.je_rez() => self.rez(h, rbsp(&nal[1..])),
             _ => Ok(()),
         }
     }

@@ -5,7 +5,12 @@
 //! snímkami: rezy I, P, B ([`makroblok`], [`pohyb`]), vnútrosnímková predikcia 4 × 4, 8 × 8, 16 × 16 ([`intra`]),
 //! interpolácia ([`inter`]), priama, dvojsmerná a vážená predikcia, transformácie 4 × 4 a 8 × 8 s maticami
 //! kvantovania ([`transformacia`]), odblokovanie ([`odblokovanie`]). Entropické dekódovanie CAVLC aj CABAC
-//! ([`entropia`], [`cabac`], tabuľky [`cabac_init`]). Chýbajú polia/MBAFF a viac ako 8 bitov.
+//! ([`entropia`], [`cabac`], tabuľky [`cabac_init`]). Neskôr (H6) obrazy polí a MBAFF.
+//!
+//! **Rozsah (H322, „plot“ – rozhodnutie vlastníka 18. 12. 2026):** dekodér zámerne robí len jadro normy
+//! ITU-T H.264 (03/2005) – profily Baseline, Main a High, 8 bitov, 4:2:0. SEI sa nečítajú, VUI len s hodnotami
+//! vydania 2005, SVC, MVC a 3D nie; tok mimo rozsahu vráti `Chyba::MimoRozsahu`. Zoznam a technické dôvody:
+//! `h264-dekoder/ROZSAH.md`, overenie: `orchidea_h264::rozsah`.
 
 pub mod cabac;
 pub mod cabac_init;

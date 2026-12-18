@@ -1360,6 +1360,20 @@ fn rezim_pre_neznamu_frekvenciu(r: &kms::Rezim, ciel: &kms::Rezim) -> bool {
     (r.sirka, r.vyska) == (ciel.sirka, ciel.vyska) && !r.prekladany && (23.0..=61.0).contains(&r.obnova)
 }
 
+/// **H322:** tok H.264 mimo rozsahu dekodéra (ITU-T H.264 (03/2005)) – riadky `FILM_H264_ROZSAH … vysledok=mimo`
+/// (a pri filme S3 `S3_NEPODPOROVANE` pre vlákno S3 – okno s ponukou inej verzie); vráti text chyby filmu.
+fn odmietni_rozsah(
+    r: &mut crate::rozsah_h264::RozsahFilmu,
+    m: &orchidea_h264::rozsah::Mimo,
+    hlas: &dyn Fn(&str),
+) -> String {
+    let (riadky, chyba) = r.odmietnutie(m);
+    for x in riadky {
+        hlas(&x);
+    }
+    chyba
+}
+
 /// Prehrá súbor na obrazovke (najviac `najviac` času). `hlas` dostane riadok `FILM` hneď po otvorení. Výsledok
 /// (čo sa stihlo) aj pri chybe.
 pub fn prehraj(
@@ -1538,6 +1552,16 @@ fn prehraj_vnutro(
         }
         None => fps_kontajnera,
     };
+    // H322: „H.264 vydanie 2005“ – tok mimo rozsahu dekodéra (profil, 10 bitov, VUI PQ/HLG, SVC/MVC) sa rozhodne
+    // z konfigurácie kodeku ešte pred obrazovkou a dekodérom; film S3 → vlákno S3 ponúkne inú verziu
+    let mut rozsah = (tok == TokVidea::H264).then(|| crate::rozsah_h264::RozsahFilmu::novy(nazov == "s3"));
+    if let Some(r) = rozsah.as_mut() {
+        match r.konfiguracia(&stopa_videa.konfiguracia) {
+            Ok(Some(riadok)) => hlas(&riadok),
+            Ok(None) => {}
+            Err(m) => return Err(odmietni_rozsah(r, &m, hlas)),
+        }
+    }
     // H50, H61: hardvér V4L2, ak tok vie; HEVC a H.264 bez hardvéru softvérom (vlastné dekodéry B)
     let cesta = vyber_dekodera(tok, v4l2::najdi())
         .ok_or_else(|| format!("hardvérový dekodér {} nie je", v4l2::nazov(fourcc)))?;
@@ -1765,11 +1789,28 @@ fn prehraj_vnutro(
             // H87: softvérová slučka meria ako hardvérová (kolo, kolo hostiteľa – OSD, `FILM_TEPLO` každých 30 s)
             let m = &mut meranie;
             let (r, sw) = crate::prehravac_sw::prehraj(
-                &mut p, obrazovka, &mut zvuk, &mut stat, prikazy, kolo, par_sw, kodek, vlakien, najviac,
-                start, v, hlas, m,
+                &mut p,
+                obrazovka,
+                &mut zvuk,
+                &mut stat,
+                prikazy,
+                kolo,
+                par_sw,
+                kodek,
+                vlakien,
+                najviac,
+                start,
+                v,
+                hlas,
+                m,
+                &mut rozsah,
             );
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
             hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
+            // H322: rozsah H.264 za film (koľko SEI sa do dekodéra neposlalo)
+            if let Some(r) = &rozsah {
+                hlas(&r.riadok_konca());
+            }
             koniec_merania(&mut meranie, &p, v, hlas);
             stat.obmedzenych = p.obmedzenych_ramcov_zvuku();
             stat.zmiesanie = zmiesanie_zvuku(&p);
@@ -1830,6 +1871,7 @@ fn prehraj_vnutro(
             &mut cisty,
             &mut takt_filmu,
             &mut rozbor,
+            &mut rozsah,
         ),
         &mut meranie,
         // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
@@ -1853,6 +1895,10 @@ fn prehraj_vnutro(
     // H310: čo v toku bolo (profil, rezy, odblokovanie), fps z časov paketov a hlásenia dekodéra z jadra
     for r in rozbor.riadky() {
         hlas(&r);
+    }
+    // H322: rozsah H.264 za film (koľko SEI sa do dekodéra neposlalo)
+    if let Some(r) = &rozsah {
+        hlas(&r.riadok_konca());
     }
     koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
@@ -2257,7 +2303,7 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie, zaciatok, cisty, takt_filmu, rozbor): (
+    (brana, straz, poradie, zaciatok, cisty, takt_filmu, rozbor, rozsah): (
         &mut Brana,
         &mut StrazObrazu,
         bool,
@@ -2265,6 +2311,7 @@ fn slucka(
         &mut zaciatok_obrazu::CistyZaciatok,
         &mut Option<TaktFilmu>,
         &mut crate::rozbor_toku::RozborToku,
+        &mut Option<crate::rozsah_h264::RozsahFilmu>,
     ),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
     siet: bool,
@@ -2560,6 +2607,15 @@ fn slucka(
             match p.dalsi_paket_videa() {
                 Ok(Some(mut pv)) => {
                     chyb_po_sebe = 0;
+                    // H322: H.264 – SEI do dekodéra nejde (obsah sa nečíta), tok mimo rozsahu ITU-T H.264 (03/2005)
+                    // film ukončí (S3: ponuka inej verzie) – ešte pred bránou
+                    if let Some(r) = rozsah.as_mut() {
+                        match r.paket(&mut pv.data) {
+                            Ok(Some(riadok)) => println!("{riadok}"),
+                            Ok(None) => {}
+                            Err(m) => return Err(odmietni_rozsah(r, &m, &|x| println!("{x}"))),
+                        }
+                    }
                     // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
                     let otvorena = brana.otvorena();
                     if otvorena && pv.prerusenie {

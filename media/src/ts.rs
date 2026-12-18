@@ -92,7 +92,7 @@ fn hlavicka_pes(d: &[u8]) -> Option<HlavickaPes> {
 }
 
 /// Hľadá počiatočné kódy 00 00 01 a volá `f` s bajtmi za nimi; `f` vráti `Some`, keď je rozhodnuté.
-fn za_pociatocnymi_kodmi(d: &[u8], mut f: impl FnMut(&[u8]) -> Option<bool>) -> Option<bool> {
+fn za_pociatocnymi_kodmi<T>(d: &[u8], mut f: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
     let mut i = 0;
     while i + 3 < d.len() {
         if d[i + 2] > 1 {
@@ -109,32 +109,60 @@ fn za_pociatocnymi_kodmi(d: &[u8], mut f: impl FnMut(&[u8]) -> Option<bool>) -> 
     None
 }
 
+/// slice_type z hlavičky rezu H.264 (7.3.3: first_mb_in_slice, slice_type – ue(v)); bajty ochrany proti emulácii
+/// (00 00 03) sa vynechajú. `None` = hlavička je kratšia.
+fn typ_rezu_h264(d: &[u8]) -> Option<u32> {
+    let (mut p, mut bit, mut nul) = (0usize, 0u32, 0u8);
+    let mut citaj = || -> Option<u32> {
+        if bit == 0 {
+            if nul >= 2 && d.get(p) == Some(&3) {
+                p += 1;
+                nul = 0;
+            }
+            nul = if *d.get(p)? == 0 { nul + 1 } else { 0 };
+        }
+        let v = (d[p] >> (7 - bit)) & 1;
+        bit += 1;
+        if bit == 8 {
+            bit = 0;
+            p += 1;
+        }
+        Some(u32::from(v))
+    };
+    let mut ue = || -> Option<u32> {
+        let mut nuly = 0;
+        while citaj()? == 0 {
+            nuly += 1;
+            if nuly > 31 {
+                return None;
+            }
+        }
+        let mut v = 0u32;
+        for _ in 0..nuly {
+            v = (v << 1) | citaj()?;
+        }
+        Some(((1u64 << nuly) - 1 + u64::from(v)) as u32)
+    };
+    ue()?;
+    ue()
+}
+
 /// Kľúčovosť prístupovej jednotky videa podľa obsahu (`None` = nedá sa určiť).
 fn klucova_jednotka(kodek: &Kodek, d: &[u8]) -> Option<bool> {
     match kodek {
-        // H.264: IDR (typ 5) alebo SEI s bodom obnovy (typ správy 6) pred prvým rezom
+        // H.264: IDR (typ 5) pred prvým rezom = kľúč. **H322 („H.264 vydanie 2005“):** obsah SEI (príloha D) sa
+        // nečíta – bod obnovy (H148: obraz I so SEI „recovery point“ medzi IDR) nahrádza obraz I (slice_type 2, 4,
+        // 7, 9 prvého rezu – hlavička rezu 7.3.3), pred ktorým je jednotka SEI (len typ NAL, nie jej obsah)
         Kodek::H264 => {
-            let mut obnova = false;
-            za_pociatocnymi_kodmi(d, |n| {
-                let typ = n.first()? & 0x1F;
-                match typ {
-                    5 => Some(true),
-                    1..=4 => Some(obnova),
-                    6 => {
-                        let mut i = 1;
-                        let mut typ_spravy = 0usize;
-                        while let Some(&b) = n.get(i) {
-                            typ_spravy += b as usize;
-                            i += 1;
-                            if b != 0xFF {
-                                break;
-                            }
-                        }
-                        obnova |= typ_spravy == 6;
-                        None
-                    }
-                    _ => None,
+            let mut sei = false;
+            za_pociatocnymi_kodmi(d, |n| match n.first()? & 0x1F {
+                5 => Some(true),
+                1..=4 => Some(sei && typ_rezu_h264(&n[1..]).is_some_and(|t| t % 5 == 2 || t % 5 == 4)),
+                6 => {
+                    sei = true;
+                    None
                 }
+                _ => None,
             })
         }
         // HEVC: obrázky IRAP (BLA, IDR, CRA – typy 16 až 23) pred prvým iným rezom
@@ -1412,11 +1440,22 @@ mod skusky {
             Some(true)
         );
         assert_eq!(klucova_jednotka(&Kodek::H264, &[0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x41, 0x9A]), Some(false));
-        // SEI s bodom obnovy pred rezom
+        // H322: obsah SEI sa nečíta – obraz P za SEI s bodom obnovy nie je kľúč, obraz I (slice_type 7) za SEI áno
+        // (aj za SEI, ktorá bod obnovy nenesie); obraz I bez SEI nie (ako doteraz)
         assert_eq!(
             klucova_jednotka(&Kodek::H264, &[0, 0, 1, 0x06, 0x06, 0x01, 0x84, 0x80, 0, 0, 1, 0x41, 0x9A]),
+            Some(false)
+        );
+        assert_eq!(
+            klucova_jednotka(&Kodek::H264, &[0, 0, 1, 0x06, 0x05, 0x01, 0x00, 0x80, 0, 0, 1, 0x61, 0x88]),
             Some(true)
         );
+        assert_eq!(klucova_jednotka(&Kodek::H264, &[0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x61, 0x88]), Some(false));
+        // slice_type 2 (I); s bajtmi ochrany proti emulácii v hlavičke (first_mb_in_slice 2^23 − 1, RBSP
+        // 00 00 01 00 00 00 E0 – 00 00 03 sa vynechá)
+        assert_eq!(typ_rezu_h264(&[0xB0]), Some(2));
+        assert_eq!(typ_rezu_h264(&[0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03, 0x00, 0xE0]), Some(2));
+        assert_eq!(typ_rezu_h264(&[]), None);
         assert_eq!(
             klucova_jednotka(&Kodek::Hevc, &[0, 0, 1, 0x46, 0x01, 0x10, 0, 0, 1, 0x26, 0x01]),
             Some(true)

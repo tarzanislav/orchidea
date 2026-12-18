@@ -286,7 +286,8 @@ fn trvanie_okolo_info(t: Option<i64>, sekund: i64) {
 }
 
 /// **H148 (bod 9 skúšky 8. 12.):** vysielanie H.264 s IDR len každých 10 s a medzi nimi obrazmi I so SEI „recovery
-/// point“ (ITU-T H.264 D.2.8) každú 1 s. Čítačka ich označí ako kľúčové (bod obnovy) – posun v súbore začne pri bode
+/// point“ (ITU-T H.264 D.2.8) každú 1 s. Čítačka ich označí ako kľúčové (H322: obsah SEI sa nečíta – obraz I za
+/// jednotkou SEI) – posun v súbore začne pri bode
 /// obnovy pred cieľom (najviac 1 s pred ním), nie pri IDR o až 10 s skôr, a prúd od ľubovoľného miesta (štart stanice
 /// v strede skupiny) má prvý kľúčový paket do 1 s mediálneho času.
 #[test]

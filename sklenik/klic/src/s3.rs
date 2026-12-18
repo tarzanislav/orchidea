@@ -3569,9 +3569,19 @@ fn nahradna_verzia(
     dabing: &[&str],
     zla: Option<&str>,
 ) -> Option<usize> {
+    nahradna_verzia_okrem(d, s, dabing, zla.as_slice())
+}
+
+/// **H322:** ako [`nahradna_verzia`], ale bez všetkých verzií `okrem` (zlá a tie, ktoré prehrávač odmietol).
+fn nahradna_verzia_okrem(
+    d: &lyra_s3::DetailPolozky,
+    s: &lyra_s3::Schopnosti,
+    dabing: &[&str],
+    okrem: &[&str],
+) -> Option<usize> {
     orchidea_tv::s3::poradie_verzii_volby(d, Some(s), dabing, orchidea_tv::s3::VolbaVerzie::Fhd)
         .into_iter()
-        .filter(|&i| Some(d.verzie[i].id.as_str()) != zla)
+        .filter(|&i| !okrem.contains(&d.verzie[i].id.as_str()))
         .find(|&i| {
             orchidea_tv::s3::verzia_hratelna(&d.verzie[i], s)
                 && !d.verzie[i].prudy.iter().any(|p| p.sirka.is_some_and(|w| w >= 3000))
@@ -6457,6 +6467,9 @@ struct VlaknoS3<M> {
     detail_opisany: bool,
     /// **H309:** (položka, verzia) 4K HDR, ktorú vlastník pustil „aj tak“ na TV bez HDR – kontrola EDID sa nezopakuje
     sdr_potvrdene: Option<(String, String)>,
+    /// **H322:** verzie (id súboru), ktoré prehrávač odmietol – H.264 mimo rozsahu dekodéra ITU-T H.264 (03/2005);
+    /// v tomto behu sa automaticky nevyberú ani neponúknu ako náhrada
+    mimo_rozsahu: Vec<String>,
     /// H121: riadok „súhrn – krajina pôvodu“ už bol (raz za beh)
     krajiny_opisane: bool,
     /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
@@ -6688,6 +6701,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             domov_opisany: false,
             detail_opisany: false,
             sdr_potvrdene: None,
+            mimo_rozsahu: Vec::new(),
             krajiny_opisane: false,
             index_kniznice: None,
             nahodne: NahodneVlakna::default(),
@@ -9482,11 +9496,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let dabing: Vec<&str> = dabing.iter().map(String::as_str).collect();
         // H215 (bod 2): verzia filmu z Nastavení S3 – Inteligentná (doterajšie poradie) alebo FHD, HD, 4K
         let volby_s3 = volby_s3_procesu();
+        // H322: verzie, ktoré prehrávač v tomto behu odmietol (H.264 mimo rozsahu), automaticky nie
         if volby.subor.is_none()
             && let Some(d) = &detail
             && d.verzie.len() >= 2
             && let Some((&i, zvysok)) =
                 orchidea_tv::s3::poradie_verzii_volby(d, Some(&schopnosti), &dabing, volby_s3.verzia())
+                    .into_iter()
+                    .filter(|&i| !self.mimo_rozsahu.contains(&d.verzie[i].id))
+                    .collect::<Vec<_>>()
                     .split_first()
         {
             (self.posli)(SpravaS3::Zaznam(match volby_s3.verzia() {
@@ -9879,7 +9897,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         (dovod, zdroj): (&'static str, &str),
         zla: Option<String>,
     ) {
-        let n = nahradna_verzia(d, s, dabing, zla.as_deref());
+        // H322: náhrada nie je verzia, ktorú prehrávač už odmietol (H.264 mimo rozsahu)
+        let n = nahradna_verzia(d, s, dabing, zla.as_deref())
+            .filter(|&i| !self.mimo_rozsahu.contains(&d.verzie[i].id))
+            .or_else(|| {
+                let vylucene: Vec<&str> = zla.iter().chain(&self.mimo_rozsahu).map(String::as_str).collect();
+                nahradna_verzia_okrem(d, s, dabing, &vylucene)
+            });
         let zla_i = zla.as_deref().and_then(|id| d.verzie.iter().position(|v| v.id == id));
         (self.posli)(SpravaS3::Zaznam(format!(
             "S3_PREHRAT_NEHRATELNE dovod={} zdroj={zdroj} verzia={} nahrada={} (H309)",
@@ -9892,6 +9916,42 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             dovod,
             nahrada: n.map(|i| d.verzie[i].id.clone()),
         }));
+    }
+
+    /// **H322 („H.264 vydanie 2005“):** prehrávač verziu odmietol – tok H.264 mimo rozsahu dekodéra ITU-T H.264
+    /// (03/2005) (riadok `S3_NEPODPOROVANE kodek=h264 dovod=…`). Verzia sa zapamätá (v tomto behu sa automaticky
+    /// nevyberie ani neponúkne) a okno detailu ukáže dôvod s ponukou inej verzie (H309), nikdy potichu. Verzia bez
+    /// voľby (vybral ju server) je známa len pri položke s jedinou verziou.
+    fn mimo_rozsahu_h264(&mut self, polozka: &str, subor: Option<String>, dovod: &str) {
+        let schopnosti = (self.profil)(&self.m);
+        let dabing = jazyky_dabingu((self.poradie)().as_ref());
+        let dabing: Vec<&str> = dabing.iter().map(String::as_str).collect();
+        let z_pamate = if cfg!(test) {
+            None
+        } else {
+            crate::s3_detail::zamkni(&crate::s3_detail::spolocna())
+                .detaily
+                .najdi(polozka)
+                .filter(|(_, d)| !d.verzie.is_empty())
+                .map(|x| x.1)
+        };
+        let detail = z_pamate.or_else(|| self.klient().and_then(|k| k.polozka(polozka).ok()));
+        let zla =
+            subor.or_else(|| detail.as_ref().filter(|d| d.verzie.len() == 1).map(|d| d.verzie[0].id.clone()));
+        if let Some(id) = &zla
+            && !self.mimo_rozsahu.contains(id)
+        {
+            self.mimo_rozsahu.push(id.clone());
+        }
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: prehrať – prehrávač verziu odmietol: H.264 mimo rozsahu dekodéra ({dovod}) (H322)"
+        )));
+        match &detail {
+            Some(d) => {
+                self.nehratelne(polozka, d, &schopnosti, &dabing, ("s3.nehratelne.h264", "prehravac"), zla)
+            }
+            None => self.chyba("prehrať", "nepodporované"),
+        }
     }
 
     /// **H169 (bod 24 vlastníka 9. 12.):** „Prehrať“ seriálu – diel podľa [`vyber_dielu`], potom plán dielu. Celé
@@ -10073,6 +10133,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             )));
             film.zvuk_prehravaca = None;
             self.nova_adresa_so_zvukom(film, poloha, volby, "zmena stopy", true);
+        } else if let Some(dovod) = crate::rozsah_h264::dovod_z_riadku_s3(r) {
+            // H322: prehrávač verziu odmietol – H.264 mimo rozsahu dekodéra; film ostáva (KoniecFilmu ukončí HLS)
+            let dovod = dovod.to_string();
+            let polozka = film.polozka.clone();
+            let subor = film.volby.subor.clone();
+            self.film = Some(film);
+            self.mimo_rozsahu_h264(&polozka, subor, &dovod);
         } else if r.trim() == "S3_DALSI" {
             // R439: ďalší diel – stará relácia HLS preč, plán ďalšej položky od začiatku → nová úloha
             let Some(dalsia) = film.plan.dalsia_polozka.clone() else {

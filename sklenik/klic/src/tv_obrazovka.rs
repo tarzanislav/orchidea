@@ -4454,6 +4454,8 @@ fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
         || r.starts_with("S3_NOVA_ADRESA ")
         || r.starts_with("S3_ZMENA ")
         || r.trim() == "S3_DALSI"
+        // H322: verzia H.264 mimo rozsahu dekodéra – vlákno ukáže okno s ponukou inej verzie
+        || r.starts_with(crate::rozsah_h264::RIADOK_S3)
 }
 
 /// **H168 (kontrola H178 d4):** nová úloha je ten istý film (zmena stopy, nová relácia HLS od polohy), nie ďalší

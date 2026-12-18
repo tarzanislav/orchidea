@@ -159,6 +159,8 @@ mod internet;
 mod server_zberaca;
 // R271: druhý oddiel karty servera zberača pre merania
 #[cfg(target_os = "linux")]
+// H322: otázka opravy na TV len pri Domove (64 bitov)
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 mod kontrola_karty;
 #[cfg(target_os = "linux")]
 mod oddiel_merani;
@@ -296,6 +298,9 @@ mod rebrik_h264;
 // H323: kalibrácia taktu dekodéra VDEC_1 samomeraním (snímky/s pri 250 až 666 MHz) – zatiaľ len meranie
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod kalibracia_vdec1;
+// H322 (A, 18. 12. 2026): „H.264 vydanie 2005“ – rozsah dekodéra v prehrávači (SEI preč, tok mimo rozsahu → iná verzia)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod rozsah_h264;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;

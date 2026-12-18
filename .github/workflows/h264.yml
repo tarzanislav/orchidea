@@ -243,7 +243,7 @@ jobs:
           shopt -s nullglob
           touch jvt.md
           echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
-          zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0; kok=0; kzle=0
+          zhoda=0; opak=0; nezhoda=0; nepodp=0; mimo=0; chyba=0; ine=0; kok=0; kzle=0
           touch kluce.md
           # režim len kľúčových obrazov (najvyšší stupeň chladu prehrávača): každý vydaný obraz sa musí v poradí
           # bitovo zhodovať s obrazom referencie celý, alebo aspoň jedným poľom (druhé pole P sa doplní z poľa I);
@@ -385,6 +385,9 @@ jobs:
                 find "$adr" -type f -iname '*readme*' -exec head -c 1500 {} \; || true
                 echo "::endgroup::"
               fi
+            elif echo "$vystup" | grep -q "rozsah dekodéra"; then
+              # H322: tok mimo rozsahu dekodéra (ITU-T H.264 (03/2005) – h264-dekoder/ROZSAH.md) – vedome nie
+              mimo=$((mimo + 1)); echo "| $m | – | mimo rozsahu (H322): $(echo "$vystup" | grep -o 'rozsah dekodéra.*' | head -1 | cut -c1-120) |" >> jvt.md
             elif echo "$vystup" | grep -q "zatiaľ"; then
               nepodp=$((nepodp + 1)); echo "| $m | – | nepodporované: $(echo "$vystup" | grep -o 'zatiaľ.*' | head -1) |" >> jvt.md
             else
@@ -395,7 +398,7 @@ jobs:
               echo "::endgroup::"
             fi
           done
-          echo "**zhoda $zhoda · zhoda po opakovaní (pic_struct) $opak · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "**zhoda $zhoda · zhoda po opakovaní (pic_struct) $opak · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · mimo rozsahu (H322) $mimo · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           # aj do výpisu behu (súhrn kroku sa cez API nedá prečítať): okrem zhodných tokov

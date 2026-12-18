@@ -1329,3 +1329,45 @@ fn uvolni_obrazky_a_po_navrate_rovnaky_obraz() {
         assert_eq!(d.bajty_obrazkov(), bajty, "{druh}");
     }
 }
+
+/// **H322 („H.264 vydanie 2005“):** verzia H.264 s profilom mimo Baseline, Main a High (High 10, High 4:2:2, Stereo
+/// High …, aj číslom 110) alebo s HDR je na krabičke neprehrateľná s dôvodom `s3.nehratelne.h264` (okno ponúkne inú
+/// verziu); High (aj „High@L4.1“), Main, Constrained Baseline a neznáme meno áno (rozhodne prehrávač podľa SPS).
+/// Automatický výber dá hrateľnú verziu FHD pred verziou mimo rozsahu.
+#[test]
+fn h322_h264_mimo_rozsahu_dovod() {
+    let verzia = |id: &str, profil: &str, hdr: &str| {
+        format!(
+            r#"{{"id":"{id}","resolution_class":"1080p","streams":[{{"index":0,"kind":"video","codec":"h264",
+              "profile":"{profil}","width":1920,"height":1080,"bit_depth":8,"hdr_formats":[{hdr}]}}]}}"#
+        )
+    };
+    let verzie = [
+        verzia("v10", "High 10", ""),
+        verzia("v3d", "Stereo High", ""),
+        verzia("v422", "High 4:2:2", ""),
+        verzia("vcislo", "110", ""),
+        verzia("vpq", "High", r#""hdr10""#),
+        verzia("vhigh", "High@L4.1", ""),
+        verzia("vmain", "Main", r#""sdr""#),
+        verzia("vcb", "Constrained Baseline", ""),
+        verzia("vnezname", "AVC Profil X", ""),
+    ];
+    let d = lyra_s3::typy::rozober_detail(
+        format!(r#"{{"id":"f1","kind":"movie","title":"F","versions":[{}]}}"#, verzie.join(",")).as_bytes(),
+    )
+    .unwrap();
+    let s = lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8);
+    let dovod = |i: usize| orchidea_tv::s3::dovod_nehratelnej(&d.verzie[i], &s);
+    for i in 0..5 {
+        assert_eq!(dovod(i), Some("s3.nehratelne.h264"), "{}", d.verzie[i].id);
+    }
+    for i in 5..9 {
+        assert_eq!(dovod(i), None, "{}", d.verzie[i].id);
+    }
+    let a = orchidea_tv::s3::verzia_automaticky(&d);
+    assert!(a.is_some());
+    let poradie = orchidea_tv::s3::poradie_verzii(&d, Some(&s));
+    assert!(poradie[0] >= 5, "najprv hrateľná verzia: {:?}", d.verzie[poradie[0]].id);
+    assert!(!orchidea_tv::texty::text(Jazyk::Sk, "s3.nehratelne.h264").is_empty());
+}

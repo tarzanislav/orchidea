@@ -836,6 +836,7 @@ pub fn prehraj<O: ObrazovkaSw>(
     v: &mut Vysledok,
     hlas: &dyn Fn(&str),
     meranie: &mut MeranieFilmu,
+    rozsah: &mut Option<crate::rozsah_h264::RozsahFilmu>,
 ) -> (Result<(), String>, StatSw) {
     let mut sw = StatSw::default();
     let snimky: io::Result<Vec<O::Snimka>> =
@@ -865,6 +866,7 @@ pub fn prehraj<O: ObrazovkaSw>(
         &mut sw,
         hlas,
         meranie,
+        rozsah,
     );
     // upratanie: rovina videa preč, až potom snímky; vlákno dekodéra skončí (jeho snímky nie sú na obrazovke)
     let _ = obrazovka.vypni_video();
@@ -900,6 +902,7 @@ fn slucka<O: ObrazovkaSw>(
     sw: &mut StatSw,
     hlas: &dyn Fn(&str),
     meranie: &mut MeranieFilmu,
+    rozsah: &mut Option<crate::rozsah_h264::RozsahFilmu>,
 ) -> Result<(), String> {
     let mut velkost = par.video;
     let mut ciel = kms::umiestnenie(par.video, par.zobrazene, par.rezim);
@@ -1033,7 +1036,21 @@ fn slucka<O: ObrazovkaSw>(
         // 1. pakety do vlákna dekodéra (najviac PAKETOV_V_RADE nespracovaných)
         while !koniec_toku && d.miesto() {
             match p.dalsi_paket_videa() {
-                Ok(Some(pv)) => {
+                Ok(Some(mut pv)) => {
+                    // H322: H.264 – SEI do dekodéra nejde, tok mimo rozsahu ITU-T H.264 (03/2005) film ukončí
+                    if let Some(r) = rozsah.as_mut() {
+                        match r.paket(&mut pv.data) {
+                            Ok(Some(riadok)) => hlas(&riadok),
+                            Ok(None) => {}
+                            Err(m) => {
+                                let (riadky, chyba) = r.odmietnutie(&m);
+                                for x in riadky {
+                                    hlas(&x);
+                                }
+                                return Err(chyba);
+                            }
+                        }
+                    }
                     v.paketov += 1;
                     // H50b: aj pri najvyššom stupni chladu všetky pakety – iné ako kľúčové zahodí dekodér po hlavičke
                     d.posli(pv.data, pv.id, pv.prerusenie)?;
@@ -1937,6 +1954,9 @@ mod skusky {
             &mut v,
             &hlas,
             &mut meranie,
+            // H322: H.264 cez plot – SEI z x264 sa do dekodéra neposielajú, snímky musia byť aj tak bitovo presné
+            // voči referencii B z toku so SEI
+            &mut (kodek == Kodek::H264).then(|| crate::rozsah_h264::RozsahFilmu::novy(false)),
         );
         let (celok, _) = meranie.koniec(Instant::now(), p.praca(), Default::default());
         println!("{celok}");
@@ -1982,6 +2002,15 @@ mod skusky {
             "{riadky:?}"
         );
         assert!(riadky.iter().all(|l| !l.starts_with("FILM_UPOZORNENIE") && !l.starts_with("FILM_CHYBA")));
+        // H322: riadok rozsahu pri prvej sade v toku (x264 píše SEI s nastavením kódovania v prvom obraze)
+        if kodek == Kodek::H264 {
+            assert!(
+                riadky.iter().any(|l| l.starts_with("FILM_H264_ROZSAH cast=start ")
+                    && l.contains(" vysledok=ok ")
+                    && !l.contains(" sei_preskocene=0 ")),
+                "{riadky:?}"
+            );
+        }
         assert!(start.elapsed() < Duration::from_secs(55), "film skončil sám (koniec), nie po limite");
         assert_eq!(v.posunov, 1);
         assert_eq!(v.chybnych, 0);
