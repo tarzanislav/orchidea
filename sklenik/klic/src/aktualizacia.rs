@@ -621,7 +621,7 @@ pub fn po_odpovedi(odpoved: &str) {
 /// Sťahovanie médií sa pýta pred každým kusom – médiá nikdy nezdržia aktualizáciu, potvrdenie ani meranie.
 pub fn smu_media() -> bool {
     NECINNA.load(Ordering::Relaxed)
-        && !HYBRID.load(Ordering::SeqCst)
+        && !zaneprazdnena()
         && !STAHUJE.load(Ordering::Relaxed)
         && !RESTART.load(Ordering::SeqCst)
         && crate::posledna_sanca::zamkni(&PRIPRAVENA).is_none()
@@ -645,7 +645,7 @@ pub fn vyhrad_restart() -> bool {
 /// H44: používa sa krabička práve teraz – hybrid alebo film (R410, A18) alebo človek pri Domove? Vtedy sa
 /// nereštartuje: ani do skúšobného štartu (tryboot), ani návratom zo skúšanej sady (H33).
 pub fn pouziva_sa() -> bool {
-    HYBRID.load(Ordering::SeqCst) || POUZIVATEL.load(Ordering::SeqCst)
+    zaneprazdnena() || POUZIVATEL.load(Ordering::SeqCst)
 }
 
 /// H33: vyhradený reštart sa nekoná (skúšobný štart sa nedal pripraviť).
@@ -684,6 +684,28 @@ static NECINNA: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicBool = AtomicBool::new(false);
 /// Vlákno F (R410): beží hybridný obraz – krabička sa na ponuky nepýta, nesťahuje ani nereštartuje.
 static HYBRID: AtomicBool = AtomicBool::new(false);
+/// **H318:** beží klon karty (otázka na TV, overenie alebo kopírovanie disku) – krabička sa na ponuky nepýta,
+/// nesťahuje ani nereštartuje (ako pri hybride, R410), aby sa počas kopírovania nemenil 1. oddiel.
+static KLON: AtomicBool = AtomicBool::new(false);
+
+/// Hybrid (R410) alebo klon karty (H318) – aktualizácia čaká.
+fn zaneprazdnena() -> bool {
+    HYBRID.load(Ordering::SeqCst) || KLON.load(Ordering::SeqCst)
+}
+
+/// **H318:** začiatok (`true`) a koniec klonu karty. Po konci sa odložený reštart dokončí.
+pub fn klon_bezi(bezi: bool) {
+    let predtym = KLON.swap(bezi, Ordering::SeqCst);
+    if predtym && !bezi {
+        restartuj_ak_mozno();
+    }
+}
+
+/// **H318:** sťahuje sa alebo je vyhradený reštart – klon sa teraz neponúkne (zapisuje sa 1. oddiel karty).
+pub fn zapisuje_alebo_restartuje() -> bool {
+    STAHUJE.load(Ordering::Relaxed) || RESTART.load(Ordering::SeqCst)
+}
+
 /// A (6. 12. 2026, skúška na 02 X96): človek práve používa Domov (film v Domove alebo kláves za posledných 10 min) –
 /// reštart do pripravenej verzie počká, kým krabička nebude nečinná (aktualizácia sa stiahne a pripraví ako doteraz).
 static POUZIVATEL: AtomicBool = AtomicBool::new(false);
@@ -781,7 +803,7 @@ fn prechodna_chyba(e: &str) -> bool {
 /// Má sa krabička sama pýtať zberača na novú verziu? (po meraní, a nová verzia hneď po štarte)
 pub fn pytat_sa() -> bool {
     pytat_sa_z(
-        HYBRID.load(Ordering::SeqCst),
+        zaneprazdnena(),
         NECINNA.load(Ordering::Relaxed),
         matches!(rezim(), Rezim::NaSkuske { .. }),
         POTVRDENE.load(Ordering::Relaxed),
@@ -798,7 +820,7 @@ fn pytat_sa_z(hybrid: bool, meranie_hotove: bool, na_skuske: bool, potvrdena: bo
 /// a zápis na kartu nesmú ovplyvniť meranie; po HOTOVÉ sa krabička na ponuku opýta sama).
 pub fn ponuka(v: &str) {
     // R410: počas hybridného obrazu nič – zberač ponúkne znova po jeho konci
-    if HYBRID.load(Ordering::SeqCst) {
+    if zaneprazdnena() {
         return;
     }
     let bezi = match rezim() {
@@ -1033,7 +1055,7 @@ pub fn pripravena_caka() -> bool {
 pub fn restartuj_ak_mozno() {
     let Some(v) = crate::posledna_sanca::zamkni(&PRIPRAVENA).clone() else { return };
     if !NECINNA.load(Ordering::Relaxed)
-        || HYBRID.load(Ordering::SeqCst)
+        || zaneprazdnena()
         || POUZIVATEL.load(Ordering::SeqCst)
         || !crate::zber::rad_prazdny()
         || RESTART.swap(true, Ordering::SeqCst)
@@ -1044,7 +1066,7 @@ pub fn restartuj_ak_mozno() {
         std::thread::sleep(Duration::from_secs(3));
         // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false)); rovnako
         // keď medzitým človek začal používať Domov (pouzivatel_aktivny(false))
-        if HYBRID.load(Ordering::SeqCst) || POUZIVATEL.load(Ordering::SeqCst) {
+        if zaneprazdnena() || POUZIVATEL.load(Ordering::SeqCst) {
             RESTART.store(false, Ordering::SeqCst);
             return;
         }

@@ -131,6 +131,8 @@ use std::time::Duration;
 
 // H242 (vlastník 12. 12. 11:07): dlaždica S2 podľa `_domov/S2` a oznam bez aplikácie na karte; obrazovka Stav krabičky
 mod dlazdica_s2;
+// H318: otázka správcu systému (klon karty) – panel s tlačidlami, odpoveď KLÍČU
+mod otazka;
 mod stav_krabicky;
 
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
@@ -170,6 +172,8 @@ enum Vstup {
     DomovZberaca(crate::domov_zberaca::Nacitane),
     /// **H225:** zmena výstupu obrazu (riadok `HDMI hotplug` od správcu systému – udalosť jadra DRM)
     Hdmi,
+    /// **H318:** otázka správcu systému (`OTAZKA …`, `OTAZKA_ZAVRI …` – celý riadok; klon karty)
+    Otazka(String),
 }
 
 /// H68: správa pre obrazovky API tokenov.
@@ -422,6 +426,9 @@ pub const RIADOK_HDMI: &str = "HDMI hotplug";
 fn vstup_z_riadku(r: &str) -> Option<Vstup> {
     match r.trim().split_once(' ')? {
         ("HDMI", "hotplug") => Some(Vstup::Hdmi),
+        (crate::otazka::RIADOK_OTAZKY | crate::otazka::RIADOK_ZAVRI, _) => {
+            Some(Vstup::Otazka(r.trim().to_string()))
+        }
         ("KLAVES", kod) => Some(Vstup::Klaves(kod.parse().ok()?)),
         ("OBRAZ", s) if s.trim() == SLOVO_SETRIC => Some(Vstup::Setric),
         ("OBRAZ", s) => Some(Vstup::Obraz(obraz_zo_slova(s)?)),
@@ -4691,7 +4698,8 @@ fn prehraj_s3(
                 | Vstup::Api(_)
                 | Vstup::Album(_)
                 | Vstup::DomovZberaca(_)
-                | Vstup::Hdmi),
+                | Vstup::Hdmi
+                | Vstup::Otazka(_)),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -7699,6 +7707,20 @@ fn beh(
                     println!("TV obrazovka: HDMI – ten istý televízor (EDID bez zmeny)");
                 }
             }
+            // H318: otázka správcu systému (klon karty) – panel nad Domovom, kým ho KLÍČ nezavrie; zavretie
+            // otázky, ktorá sa neukazuje, nič
+            Ok(Vstup::Otazka(r)) => {
+                if let Some(crate::otazka::RiadokOtazky::Otazka(q)) = crate::otazka::z_riadku(&r) {
+                    let mut ine = Vec::new();
+                    if otazka::relacia_otazky(&mut o, st, vstup, &v, q, &mut ine) {
+                        return Ok(());
+                    }
+                    kresli_domov_s_temou(&mut o, &d, &mut v);
+                    for x in ine {
+                        let _ = odosli.send(x);
+                    }
+                }
+            }
             // H162: meno a ikona dlaždíc S2 a S3 zo zberača – pri zmene počas behu sa dlaždice prekreslia bez reštartu
             // (ikona sa dekóduje raz v `nastav_dlazdicu`); S2 len keď je jej dlaždica (hybrid a balík na karte, H242 aj
             // S2 nastavené v `_domov/S2`)
@@ -8317,7 +8339,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::Api(_)
                 | Vstup::Album(_)
                 | Vstup::DomovZberaca(_)
-                | Vstup::Hdmi),
+                | Vstup::Hdmi
+                | Vstup::Otazka(_)),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
@@ -8712,7 +8735,13 @@ pub struct RiadenieTv {
     predchladenie: Vec<crate::predchladenie::Udalost>,
     /// **H301:** riadky Domova pre robota používateľa (len pri `robot=ano`; najviac [`NAJVIAC_RIADKOV_ROBOTA`])
     pre_robota: Option<Vec<String>>,
+    /// **H318:** odpovede Domova na otázky správcu systému (`ODPOVED …`) – vyberie ich hlavná slučka
+    /// ([`RiadenieTv::vezmi_odpovede`]); najviac [`NAJVIAC_ODPOVEDI`]
+    odpovede: Vec<String>,
 }
+
+/// **H318:** najviac toľko nevybratých odpovedí na otázky (vyberá ich každý krok hlavnej slučky).
+const NAJVIAC_ODPOVEDI: usize = 64;
 
 /// **H301:** najviac toľko nevybratých riadkov pre robota (vyberá ich každý krok hlavnej slučky).
 const NAJVIAC_RIADKOV_ROBOTA: usize = 256;
@@ -8754,6 +8783,8 @@ enum RiadokDomova<'a> {
     /// **H287:** predchladenie – otvorený detail filmu alebo odložená práca (nejde priamo do záznamu, súhrn píše
     /// správca v riadkoch `PREDCHLADENIE`)
     Predchladenie(crate::predchladenie::Udalost),
+    /// **H318:** odpoveď na otázku správcu systému (`ODPOVED id=… volba=…`)
+    Odpoved(&'a str),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -8789,6 +8820,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
         t if let Some(u) = crate::predchladenie::udalost_z_riadku(t) => RiadokDomova::Predchladenie(u),
+        t if crate::otazka::odpoved_z_riadku(t).is_some() => RiadokDomova::Odpoved(t),
         t if let Some((n, cierna)) = setric_z_riadku(t) => RiadokDomova::Setric(n, cierna),
         t if let Some(pid) = t
             .strip_prefix(RIADOK_OPUSTENY)
@@ -8960,6 +8992,12 @@ impl RiadenieTv {
                                 RiadokDomova::Predchladenie(u) => {
                                     if self.predchladenie.len() < NAJVIAC_UDALOSTI_PREDCHLADENIA {
                                         self.predchladenie.push(u);
+                                    }
+                                }
+                                RiadokDomova::Odpoved(r) => {
+                                    h.push(format!("TV (H318): {r}"));
+                                    if self.odpovede.len() < NAJVIAC_ODPOVEDI {
+                                        self.odpovede.push(r.to_string());
                                     }
                                 }
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
@@ -9252,6 +9290,18 @@ impl RiadenieTv {
     /// (existujúca rúra); Domov znova zistí televízor (EDID), režim a stupnicu.
     pub fn hdmi_hotplug(&mut self) {
         self.posli(RIADOK_HDMI);
+    }
+
+    /// **H318:** otázka správcu systému pre bežiaci Domov (`OTAZKA …`, `OTAZKA_ZAVRI …`); `false` = Domov nebeží.
+    pub fn otazka(&mut self, riadok: &str) -> bool {
+        let bezi = matches!(self.faza, FazaTv::Bezi { .. });
+        self.posli(riadok);
+        bezi
+    }
+
+    /// **H318:** odpovede Domova na otázky od posledného volania.
+    pub fn vezmi_odpovede(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.odpovede)
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -10349,6 +10399,17 @@ mod skusky {
         }
         assert!(vstup_z_riadku("OBRAZ zhasnuty").is_none());
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
+        // H318: odpoveď na otázku správcu systému; otázka od KLÍČA je vstup Domova
+        assert_eq!(
+            riadok_domova("ODPOVED id=3 volba=overit"),
+            RiadokDomova::Odpoved("ODPOVED id=3 volba=overit")
+        );
+        assert_eq!(
+            riadok_domova("ODPOVED id=x volba=overit"),
+            RiadokDomova::Zaznam("ODPOVED id=x volba=overit")
+        );
+        assert!(matches!(vstup_z_riadku("OTAZKA id=1 druh=klon_najdeny"), Some(Vstup::Otazka(_))));
+        assert!(matches!(vstup_z_riadku("OTAZKA_ZAVRI id=1"), Some(Vstup::Otazka(_))));
         assert_eq!(riadok_domova("PREHRAVANIE 1\r"), RiadokDomova::Prehravanie(true));
         assert_eq!(riadok_domova("PREHRAVANIE 0"), RiadokDomova::Prehravanie(false));
         // H287: predchladenie – udalosť pre správcu, nie riadok záznamu

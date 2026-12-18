@@ -105,6 +105,13 @@ mod odklad_merania;
 // jeho rýchlosti raz za verziu (O3); čisté funkcie so skúškami na vzorových riadkoch jadra
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod usb_kluc;
+// H318 (A, 18. 12. 2026): klon karty priamo v krabičke – výber cieľa (len nový disk USB, nikdy eMMC ani spúšťací),
+// šetrné overenie, kópia oddielov s kontrolným súčtom, automat otázok pre Domov; čistá logika sa skúša všade
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod klon;
+// H318: otázka na obrazovke TV a odpoveď ovládačom (KLÍČ ↔ Domov) s bránou človeka (Hýfa nič nepotvrdí)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod otazka;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]
