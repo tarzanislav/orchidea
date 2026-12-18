@@ -37,6 +37,7 @@ mod pole;
 pub mod setrice;
 /// H241: zdroj „umenie“ šetričov Svetové maliarstvo a Slovenské umenie – The Met, AIC, CMA, Web umenia, Commons.
 pub mod setrice_umenie;
+pub mod skuska_uloziska;
 /// Služba sledovania pozretého – prenos nastavenia PC → server zberača → krabičky (H17, 5. 12. 2026).
 pub mod sledovanie;
 /// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
