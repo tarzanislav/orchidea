@@ -656,8 +656,10 @@ fn takt_vdec1_pred_dekoderom(
             || (vypocet != 0
                 && td::zlyhalo_pri_takte(
                     PAMAT_TAKTU_KARTA.get_or_init(|| {
+                        // H323: falošné záznamy sa neuplatnia, ani keby ich štart KLÍČA z karty nezmazal
                         crate::pocasie_domova::karta()
                             .and_then(|k| td::citaj_pamat(&k).ok())
+                            .map(|t| td::text_bez_falosnych(&t).map_or(t, |(cisty, _)| cisty))
                             .unwrap_or_default()
                     }),
                     &druh,
