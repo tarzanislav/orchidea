@@ -344,46 +344,24 @@ fn zapis_stav(koren: &Path, s: &Stav) -> std::io::Result<()> {
 /// Súbor nastavenia v koreni 1. oddielu – má ho len disk zapísaný Zapisovačom (FAT nerozlišuje veľkosť písmen).
 const NASTAVENIE_NA_KARTE: &str = "sklenik.txt";
 
-/// **H328 (mapa rizík H326, body 1 a 4):** jediný nosič, na ktorý tento modul smie zapisovať – 1. oddiel **disku,
-/// z ktorého krabička štartovala**. Predtým sa pri chýbajúcom spúšťacom disku (USB kľúč 02 sa na chvíľu odmlčal –
-/// R221) vzal „prvý nosič“ alebo ktorýkoľvek disk s priečinkom `aktualizacia`: aktualizácia, značky reštartu aj
-/// súbory Hýfy tak mohli skončiť na USB kľúči s filmami alebo na inom oddiele FAT.
+/// **H328 (mapa rizík H326, body 1 a 4), H330:** jediný nosič, na ktorý tento modul smie zapisovať – 1. oddiel
+/// **disku, z ktorého krabička štartovala**. Predtým sa pri chýbajúcom spúšťacom disku (USB kľúč 02 sa na chvíľu
+/// odmlčal – R221) vzal „prvý nosič“ alebo ktorýkoľvek disk s priečinkom `aktualizacia`: aktualizácia, značky
+/// reštartu aj súbory Hýfy tak mohli skončiť na USB kľúči s filmami alebo na inom oddiele FAT.
 ///
-/// - Disk s menom z nastavenia (`spustaci`) – ten a žiadny iný.
-/// - Spúšťací **USB** kľúč sa po resete zbernice môže ohlásiť pod iným menom (`sda` → `sdb`, H189): keď disk
-///   s pôvodným menom v systéme nie je, platí **jediný** USB disk, ktorý má v koreni `sklenik.txt` (`ma_nastavenie`
-///   – pozerá sa len na čítanie). Dva také disky (napr. kópia systému H318) = žiadny.
-/// - Inak chyba – nič sa nezapíše a volajúci to skúsi neskôr.
-fn vyber_spustaci(
-    nosice: &[zaznam::Nosic],
-    spustaci: Option<&str>,
-    ma_nastavenie: &mut dyn FnMut(&zaznam::Nosic) -> bool,
-) -> Result<zaznam::Nosic, String> {
-    let Some(disk) = spustaci.filter(|d| !d.is_empty()) else {
-        return Err("spúšťací disk nie je známy – na iný disk sa nezapisuje (H328)".into());
-    };
-    // meno z nastavenia je meno disku (`sda`, `mmcblk0`); pre istotu platí aj meno samotného oddielu
-    if let Some(n) = nosice.iter().find(|n| zaznam::disk_oddielu(&n.oddiel) == disk || n.oddiel == disk) {
-        return Ok(n.clone());
-    }
-    if disk.starts_with("sd") {
-        let mut kandidati = nosice
-            .iter()
-            .filter(|n| zaznam::disk_oddielu(&n.oddiel).starts_with("sd"))
-            .filter(|n| ma_nastavenie(n));
-        if let (Some(n), None) = (kandidati.next(), kandidati.next()) {
-            return Ok(n.clone());
-        }
-    }
-    Err(format!("spúšťací disk {disk} práve nie je v systéme – na iný disk sa nezapisuje (H328)"))
-}
-
-/// **H328:** nosič spúšťacieho disku ([`vyber_spustaci`]) – volajúci drží [`KARTA_ZAMOK`] (hľadanie premenovaného
-/// USB kľúča pripája oddiel na [`BOD`] len na čítanie).
+/// **Jedna pravda o spúšťacom disku (H330):** rozhoduje spoločná funkcia [`zaznam::nosic_spustaciho`] (H327) –
+/// tá istá ako pre záznamy meraní a značky. Navyše oproti pôvodnej vlastnej kontrole H328 stráži **totožnosť
+/// zväzku**: keď meno spúšťacieho disku po resete zbernice dostane cudzí USB kľúč, aktualizácia sa naň nezapíše;
+/// spúšťací kľúč pod iným menom (`sda` → `sdb`, H189) sa nájde podľa tej istej totožnosti, len keď je jediný.
+/// Inak chyba – nič sa nezapíše a volajúci to skúsi neskôr (aktualizácia o 5 min).
 fn nosic_spustacieho() -> Result<zaznam::Nosic, String> {
     let spustaci = crate::posledna_sanca::zamkni(&SPUSTACI).clone();
-    let nosice = zaznam::najdi_nosice(spustaci.as_deref());
-    vyber_spustaci(&nosice, spustaci.as_deref(), &mut |n| ma_subor(n, Path::new(NASTAVENIE_NA_KARTE)))
+    let Some(disk) = spustaci.as_deref().filter(|d| !d.is_empty()) else {
+        return Err("spúšťací disk nie je známy – na iný disk sa nezapisuje (H328)".into());
+    };
+    zaznam::nosic_spustaciho(Some(disk)).ok_or_else(|| {
+        format!("spúšťací disk {disk} práve nie je v systéme – na iný disk sa nezapisuje (H328)")
+    })
 }
 
 /// Nosič spúšťacieho disku (**H328:** len ten – nikdy „prvý nosič“ ani iný disk s priečinkom aktualizácie),
@@ -1846,45 +1824,17 @@ mod skusky {
         assert!(!ponuka_vitana(true, None));
     }
 
-    /// **H328:** zapisuje sa len na spúšťací disk – nikdy na „prvý nosič“ (USB kľúč s filmami, vnútorná pamäť), ani
-    /// keď spúšťací disk práve chýba; premenovaný spúšťací USB kľúč sa pozná podľa nastavenia, len keď je jediný.
+    /// **H328, H330:** bez známeho spúšťacieho disku sa nezapisuje nikam (výber nosiča skúša `zaznam::testy_h327`
+    /// nad vymysleným stromom `/sys` – jedna spoločná funkcia pre záznamy aj aktualizáciu).
     #[test]
-    fn h328_len_spustaci_disk() {
-        let n =
-            |oddiel: &str| zaznam::Nosic { oddiel: oddiel.into(), popis: "x".into(), skratka: "X".into() };
-        let nikdy = &mut |_: &zaznam::Nosic| -> bool {
-            panic!("na obsah sa pozerá len pri premenovanom USB kľúči")
-        };
-        // karta SD a cudzí USB kľúč: vždy karta, v akomkoľvek poradí
-        let nosice = [n("sda1"), n("mmcblk1p1"), n("mmcblk0p1")];
-        assert_eq!(vyber_spustaci(&nosice, Some("mmcblk0"), nikdy).unwrap().oddiel, "mmcblk0p1");
-        // spúšťacia karta chýba (chyba čítania, vyradená na 10 min): nič – ani USB kľúč, ani vnútorná pamäť
-        let bez = [n("sda1"), n("mmcblk1p1")];
-        let e = vyber_spustaci(&bez, Some("mmcblk0"), nikdy).unwrap_err();
-        assert!(e.contains("mmcblk0") && e.contains("nezapisuje"), "{e}");
-        // neznámy spúšťací disk: nič
-        assert!(vyber_spustaci(&nosice, None, nikdy).is_err());
-        assert!(vyber_spustaci(&nosice, Some(""), nikdy).is_err());
-        assert!(vyber_spustaci(&[], Some("sda"), nikdy).is_err());
-        // 02: spúšťací USB kľúč sda je na mieste – cudzí kľúč sdb sa neskúma vôbec
-        let dva = [n("sda1"), n("sdb1")];
-        assert_eq!(vyber_spustaci(&dva, Some("sda"), nikdy).unwrap().oddiel, "sda1");
-        // kľúč sa po resete zbernice ohlásil ako sdb (H189): jediný USB disk s nastavením
-        let po_resete = [n("sdb1"), n("sdc1"), n("mmcblk0p1")];
-        let mut pytane = Vec::new();
-        let r = vyber_spustaci(&po_resete, Some("sda"), &mut |x| {
-            pytane.push(x.oddiel.clone());
-            x.oddiel == "sdb1"
-        });
-        assert_eq!(r.unwrap().oddiel, "sdb1");
-        assert_eq!(pytane, ["sdb1", "sdc1"], "vnútorná pamäť (mmcblk) sa nepripája ani na čítanie");
-        // dva USB disky s nastavením (kópia systému H318) alebo žiadny: nič
-        assert!(vyber_spustaci(&po_resete, Some("sda"), &mut |x| x.oddiel.starts_with("sd")).is_err());
-        assert!(vyber_spustaci(&po_resete, Some("sda"), &mut |_| false).is_err());
-        // meno oddielu namiesto disku platí tiež (ten istý oddiel)
-        assert_eq!(vyber_spustaci(&nosice, Some("mmcblk0p1"), nikdy).unwrap().oddiel, "mmcblk0p1");
-        // disk_oddielu: sda1 nie je disk „sda1“ a mmcblk10p1 nie je mmcblk1
-        assert!(vyber_spustaci(&[n("mmcblk10p1")], Some("mmcblk1"), nikdy).is_err());
+    fn h328_bez_spustacieho_disku_nic() {
+        // v skúškach nastavenie nie je – SPUSTACI je prázdne
+        let e = nosic_spustacieho().unwrap_err();
+        assert!(e.contains("nie je známy") && e.contains("nezapisuje"), "{e}");
+        assert!(pripoj_nosic().is_err());
+        assert!(subor_merani_na_karte("X.TXT", Some("x")).is_err(), "nič sa nezapíše");
+        assert!(znacka_na_karte("X.TXT", Some("x")).is_err());
+        assert_eq!(restarty_na_karte(), None);
     }
 
     /// **H328:** verzia sa nepotvrdí, kým ju posudok zdravia alebo Hýfa posudzujú, ani keď ju odmietli.

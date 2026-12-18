@@ -1490,6 +1490,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let krabicka = |mac: &str, verzia: &str| {
             Sprava::nova()
