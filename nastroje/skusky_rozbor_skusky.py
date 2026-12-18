@@ -33,8 +33,8 @@ _spec.loader.exec_module(rs)
 
 VZOR = Path(os.environ.get("DENNIK_SERVERA", "/mnt/user-data/uploads/ZBER_MERANI/_dennik-servera.txt"))
 
-MAC = "46-27-29-f7-03-ef"
-MAC_INA = "b8-27-eb-a6-04-16"
+MAC = "46-00-00-00-00-02"
+MAC_INA = "02-00-00-00-00-03"
 TV = "TV (A8): TV "
 DOMOV = "TV (A8): "  # riadky, ktoré Domov píše bez „TV “ (println IPTV_UPOZORNENIE)
 MAC_VZOR = re.compile(r"[0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5}")

@@ -1144,7 +1144,7 @@ mod plna_karta_skusky {
         assert_eq!(plna_karta(t), Some("8568c8c"));
         assert_eq!(plna_karta("aktualizácia 8568c8c zlyhala: sieť (os error 113)"), None);
         let p = Ponuky::novy(Path::new("/neexistuje"));
-        let kto = "03 RPi 3 B+ kovový chladič (b8-27-eb-a6-04-16)";
+        let kto = "03 RPi 3 B+ kovový chladič (02-00-00-00-00-03)";
         p.plna_karta(kto, BezMiesta { zlyhana: "8568c8c".into(), velkost: None, verzia_krabicky: None });
         assert!(p.nezmesti_sa(kto, &balik("8568c8c", 37), "df634d8").is_some(), "tá istá verzia");
         assert!(p.nezmesti_sa(kto, &balik("aaaa111", 36), "df634d8").is_some(), "skoro rovnako veľká");
@@ -1159,7 +1159,7 @@ mod plna_karta_skusky {
 
     #[test]
     fn plna_karta_z_dennika() {
-        let kto = "03 RPi 3 B+ kovový chladič (b8-27-eb-a6-04-16)";
+        let kto = "03 RPi 3 B+ kovový chladič (02-00-00-00-00-03)";
         let d = format!(
             "2026-12-03 20:31:00  {kto}: ponúkam aktualizáciu df634d8 → 8568c8c (36.8 MB, R264)\n\
              2026-12-03 21:02:07  {kto}: aktualizácia 8568c8c zlyhala: zápis na kartu (x): No space left on device (os error 28) (skúsi sa znova o 5 min)\n\
