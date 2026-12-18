@@ -255,6 +255,39 @@ impl TepelnaRezerva {
         self.lepsie
     }
 
+    /// Základ chladenia do súboru na karte (prežije reštart – aktualizácie R264 reštartujú často):
+    /// `vypnuty=28.0:3 pokoj=31.2:2` (nárast nad okolie : počet meraní).
+    pub fn zaklad_do_textu(&self) -> String {
+        self.zaklad
+            .iter()
+            .map(|(z, x)| format!("{}={:.2}:{}", z.slovo(), x.narast, x.vzoriek))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Základ chladenia zo súboru na karte (neplatné časti sa vynechajú; existujúci základ sa neprepíše).
+    pub fn nacitaj_zaklad(&mut self, t: &str) -> usize {
+        let mut n = 0;
+        for p in t.split_whitespace() {
+            let Some((z, h)) = p.split_once('=') else { continue };
+            let zataz = match z {
+                "vypnuty" => Zataz::Vypnuty,
+                "pokoj" => Zataz::Pokoj,
+                "film" => Zataz::Film,
+                _ => continue,
+            };
+            let Some((a, b)) = h.split_once(':') else { continue };
+            if let (Ok(narast), Ok(vzoriek)) = (a.parse::<f64>(), b.parse::<u32>())
+                && (0.5..80.0).contains(&narast)
+                && !self.zaklad.contains_key(&zataz)
+            {
+                self.zaklad.insert(zataz, Zaklad { narast, vzoriek: vzoriek.clamp(1, 10) });
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Tepelná rezerva (°C): cieľ − max(ustálená, predpoveď o 10 min).
     pub fn rezerva(&self, ciel: f64) -> Option<f64> {
         self.kalman.as_ref().map(|k| ciel - k.t_inf.max(k.predpoved(600.0)))
@@ -608,6 +641,20 @@ mod skusky {
         let out = s.bez(1800.0, 60.0, Zataz::Vypnuty, &RIADI, false);
         assert_eq!(s.r.stupen(), 0, "{out:?}");
         assert!(out.iter().any(|l| l.contains("co=zamknut_vsetko")), "{out:?}");
+    }
+
+    #[test]
+    fn zaklad_prezije_restart() {
+        let mut s = Sim::nova(30.0);
+        let _ = s.bez(7200.0, 50.0, Zataz::Vypnuty, &TIEN, false);
+        let t = s.r.zaklad_do_textu();
+        assert!(t.starts_with("vypnuty=28."), "{t}");
+        // po reštarte: základ z karty, podložka – lepšie chladenie bez nového základu
+        let mut p = Sim::nova(40.0);
+        assert_eq!(p.r.nacitaj_zaklad(&format!("{t} zle=1 film=x:1")), 1);
+        let out = p.bez(3.0 * 3600.0, 40.0, Zataz::Vypnuty, &TIEN, false);
+        assert!(!out.iter().any(|l| l.contains("udalost=zaklad")), "{out:?}");
+        assert!(p.r.chladenie_lepsie(), "{out:?}");
     }
 
     #[test]
