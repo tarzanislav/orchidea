@@ -576,6 +576,17 @@ impl Sps {
             return Err(chyba("nulové rozmery obrazu"));
         }
         let okno = if c.bit()? { [c.ue()?, c.ue()?, c.ue()?, c.ue()?] } else { [0; 4] };
+        // 7.4.3.2.1: SubWidthC · (ľavý + pravý posun) < šírka, SubHeightC · (horný + dolný) < výška
+        let (sx, sy) = match chroma_format_idc {
+            1 => (2u64, 2u64),
+            2 => (2, 1),
+            _ => (1, 1),
+        };
+        if sx * (okno[0] as u64 + okno[1] as u64) >= sirka as u64
+            || sy * (okno[2] as u64 + okno[3] as u64) >= vyska as u64
+        {
+            return Err(chyba("okno orezania (conformance window) je väčšie ako obraz"));
+        }
         let bity_jasu = c.ue_najviac(8, "bit_depth_luma_minus8")? + 8;
         let bity_farby = c.ue_najviac(8, "bit_depth_chroma_minus8")? + 8;
         let log2_max_poc_lsb = c.ue_najviac(12, "log2_max_pic_order_cnt_lsb_minus4")? + 4;

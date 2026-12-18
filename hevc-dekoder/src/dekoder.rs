@@ -157,6 +157,11 @@ fn nepodporovane(t: impl Into<String>) -> Chyba {
     Chyba::MimoRozsahu(format!("HEVC dekodér: mimo profilu Main / Main 10: {}", t.into()))
 }
 
+/// Najviac bodov jasu v obraze (H.265 tab. A.8, MaxLumaPs úrovní 5, 5.1 a 5.2 – napr. 4096 × 2176). Väčší obraz
+/// (aj z poškodeného SPS) dekodér odmietne chybou; predtým si vyžiadal pamäť pre 16384 × 16384 a proces skončil
+/// (H314 D3).
+const NAJVIAC_BODOV: u64 = 8_912_896;
+
 /// Overí, že tok používa len nástroje profilu Main 8-bit 4:2:0.
 fn over_profil(sps: &Sps, pps: &Pps) -> Vysledok<()> {
     if sps.chroma_format_idc != 1 {
@@ -428,6 +433,15 @@ impl Dekoder {
         if prvy {
             let (sps, pps) = self.sady.pre_rez(rez.pps_id)?;
             let (sps, pps) = (sps.clone(), pps.clone());
+            // najväčší obraz, na ktorý dekodér vyhradí pamäť: MaxLumaPs úrovní 5 až 5.2 (tab. A.8) – 4096 × 2176;
+            // väčší (aj z poškodeného SPS) sa odmietne chybou, nie pádom pri nedostatku pamäte
+            if sps.sirka as u64 * sps.vyska as u64 > NAJVIAC_BODOV {
+                self.preskakuje = true;
+                return Err(nepodporovane(format!(
+                    "obraz {} × {} je väčší ako úroveň 5.2",
+                    sps.sirka, sps.vyska
+                )));
+            }
             // SLNR (typ *_N, 7.4.2.2) v najvyššej podvrstve: nikto naň neodkazuje a nemení ani prevTid0Pic (8.3.1)
             if self.preskakovat_nereferencne
                 && h.typ <= 14

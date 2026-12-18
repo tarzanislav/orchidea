@@ -143,6 +143,20 @@ jobs:
           cargo run --locked --release -p orchidea-hevc --example hevc_rozbor -- toky | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúšky dekodéra (na ARM64 aj NEON proti skalárnemu rozhodcovi)
         run: cargo test --locked --release -p orchidea-hevc-dekoder
+      # A H319 (posudok H314 D3, D8): poškodené toky x265 – zlé SPS (okno orezania väčšie ako obraz, obraz
+      # 16384 × 16384) a náhodné zmeny (bity, bajty, skrátenie, vložené kusy, sady parametrov); žiadny pád
+      - name: Poškodené toky – dekodér nesmie spadnúť (H319)
+        shell: bash
+        env:
+          ORCHIDEA_HEVC_TOKY: ${{ github.workspace }}/toky/x265
+          ORCHIDEA_HEVC_POSKODENYCH: "400"
+        run: |
+          set -o pipefail
+          echo "### HEVC – poškodené toky (H319) – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          cargo test --locked --release -p orchidea-hevc-dekoder --test poskodene -- --nocapture --test-threads 1 \
+            | tee poskodene.txt
+          grep '^HEVC_POSKODENE' poskodene.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^HEVC_POSKODENE x265 tokov=' poskodene.txt
       - name: Vlastný dekodér – bitová zhoda (H2–H5)
         shell: bash
         env:

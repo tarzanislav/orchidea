@@ -89,6 +89,11 @@ fn vps() -> Vec<u8> {
 }
 
 fn sps() -> Vec<u8> {
+    sps_s_oknom([0, 0, 0, 4])
+}
+
+/// SPS 1920 × 1088 s daným oknom orezania (ľavý, pravý, horný, dolný posun v jednotkách farby).
+fn sps_s_oknom(okno: [u64; 4]) -> Vec<u8> {
     let mut z = Zapis::default();
     z.u(4, 1); // vps
     z.u(3, 1); // dve podvrstvy
@@ -99,7 +104,7 @@ fn sps() -> Vec<u8> {
     z.ue(1920);
     z.ue(1088);
     z.u(1, 1); // conformance window: 8 riadkov jasu dole
-    for v in [0, 0, 0, 4] {
+    for v in okno {
         z.ue(v);
     }
     z.ue(2);
@@ -330,6 +335,28 @@ fn sps_presne() {
     assert!(s.rozsirenie.transform_skip_rotation && s.rozsirenie.implicit_rdpcm);
     assert!(s.rozsirenie.cabac_bypass_alignment && !s.rozsirenie.explicit_rdpcm);
     assert!(!s.necitane_rozsirenia);
+}
+
+/// H314 D3 (H319): okno orezania väčšie ako obraz je chyba SPS (7.4.3.2.1: SubWidthC · (ľavý + pravý) < šírka,
+/// SubHeightC · (horný + dolný) < výška) – softvérový dekodér pri ňom padal v zápise orezaného obrazu. Posuny sú
+/// v jednotkách farby (4:2:0 = 2 body jasu); súčet v 32 bitoch nesmie pretiecť.
+#[test]
+fn sps_okno_vacsie_ako_obraz_je_chyba() {
+    // najväčšie platné okná: ostane 1 stĺpec, resp. 1 riadok jednotiek farby
+    assert_eq!(Sps::citaj(&sps_s_oknom([0, 959, 0, 4])).unwrap().zobrazene_rozmery(), (2, 1080));
+    assert_eq!(Sps::citaj(&sps_s_oknom([0, 0, 500, 43])).unwrap().zobrazene_rozmery(), (1920, 2));
+    for okno in [
+        [0, 960, 0, 4],
+        [480, 480, 0, 0],
+        [0, 0, 0, 544],
+        [0, 0, 272, 272],
+        [0, 100_000, 0, 100_000],
+        [1 << 31, 1 << 31, 0, 0],
+        [0, 0, u64::from(u32::MAX) - 1, 2],
+    ] {
+        let chyba = Sps::citaj(&sps_s_oknom(okno)).unwrap_err();
+        assert!(chyba.to_string().contains("okno orezania"), "{okno:?}: {chyba}");
+    }
 }
 
 #[test]
