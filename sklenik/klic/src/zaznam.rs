@@ -241,7 +241,8 @@ fn najdi_nosice_v(sys: &Path, dev: &Path, spustaci_disk: Option<&str>) -> Vec<No
 ///
 /// **Ten istý disk počas celého behu:** prvý úspešný výber si zapamätá číslo zväzku a menovku 1. oddielu. Keď sa
 /// neskôr pod menom spúšťacieho disku ohlási iný zväzok (USB kľúč sa po resete zbernice prečísloval – H189 – a jeho
-/// meno dostal cudzí kľúč), výber vráti `None` a raz to ohlási.
+/// meno dostal cudzí kľúč), na ten sa nezapíše. Spúšťací USB kľúč pod novým menom sa nájde podľa tej istej
+/// totožnosti, len keď je jediný ([`premenovany_kluc`]); inak `None`.
 pub fn nosic_spustaciho(spustaci: Option<&str>) -> Option<Nosic> {
     nosic_spustaciho_v(Path::new("/sys"), Path::new("/dev"), spustaci, &SPUSTACI_ZVAZOK)
 }
@@ -260,6 +261,16 @@ fn nosic_spustaciho_v(
     if ["zram", "loop", "ram", "mtd"].iter().any(|p| disk.starts_with(p)) {
         return None;
     }
+    nosic_podla_mena(sys, dev, disk, pamat).or_else(|| premenovany_kluc(sys, dev, disk, pamat))
+}
+
+/// Prvý oddiel FAT disku `disk`, ak je to (stále) spúšťací zväzok – pozri [`nosic_spustaciho`].
+fn nosic_podla_mena(
+    sys: &Path,
+    dev: &Path,
+    disk: &str,
+    pamat: &std::sync::Mutex<Option<TotoznostZvazku>>,
+) -> Option<Nosic> {
     let oddiel = sklenik_korene::oddiel::meno_oddielu(disk, 1);
     let zaznam = sys.join("class/block").join(&oddiel);
     // oddiel musí byť prvý a musí ležať pod spúšťacím diskom (nie rovnako pomenovaný oddiel iného disku)
@@ -298,6 +309,48 @@ fn nosic_spustaciho_v(
         }
     }
     Some(Nosic { oddiel, popis: popis.into(), skratka: skratka.into() })
+}
+
+/// **Spúšťací USB kľúč pod iným menom** (H189: po resete zbernice sa `sda` ohlási ako `sdb`): keď pod menom `disk`
+/// spúšťací zväzok nie je, hľadá sa medzi USB diskmi (`sd…`) prvý oddiel FAT s totožnosťou zapamätanou pri štarte.
+/// Vráti ho, len keď je **práve jeden** – pri dvoch (kľúč a jeho kópia H318) sa nevyberá. Karty a vnútorná pamäť
+/// (`mmcblk…`) sa nepremenúvajú, preto sa tu nehľadajú; bez zapamätanej totožnosti sa nehľadá nič.
+fn premenovany_kluc(
+    sys: &Path,
+    dev: &Path,
+    disk: &str,
+    pamat: &std::sync::Mutex<Option<TotoznostZvazku>>,
+) -> Option<Nosic> {
+    if !disk.starts_with("sd") {
+        return None;
+    }
+    let hladana = (*crate::posledna_sanca::zamkni(pamat))?;
+    let mut najdene: Vec<String> = Vec::new();
+    for z in fs::read_dir(sys.join("class/block")).into_iter().flatten().flatten() {
+        let oddiel = z.file_name().to_string_lossy().to_string();
+        if citaj(z.path().join("partition")).as_deref() != Some("1") {
+            continue;
+        }
+        let Some(iny) = disk_v_strome(&z.path()) else { continue };
+        if !iny.starts_with("sd") || iny == disk {
+            continue;
+        }
+        if sektor_fat_v(dev, &oddiel).is_some_and(|s| totoznost_zvazku(&s) == hladana) {
+            najdene.push(oddiel);
+        }
+    }
+    if najdene.len() != 1 {
+        return None;
+    }
+    let oddiel = najdene.pop()?;
+    static OHLASENE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !OHLASENE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::linux::hlas(&format!(
+            "úložisko: spúšťací USB kľúč {disk} sa ohlásil pod iným menom ({oddiel}, rovnaký zväzok) – zapisuje sa \
+             naň ďalej (H327)"
+        ));
+    }
+    Some(Nosic { oddiel, popis: "USB kľúč".into(), skratka: "USB".into() })
 }
 
 /// Súbor na zápis: meno je `NN-<predpona><pripona>`; textové súbory sa pripájajú na koniec.
@@ -1602,22 +1655,39 @@ mod testy_h327 {
         assert_eq!(s.nosic(Some("/dev/sda")).as_deref(), Some("sda1"));
         let n = nosic_spustaciho_v(&s.sys(), &s.dev(), Some("sda"), &s.pamat).unwrap();
         assert_eq!((n.popis.as_str(), n.skratka.as_str()), ("USB kľúč", "USB"));
-        // kľúč sa po resete zbernice prečísloval a meno sda dostal cudzí kľúč (iné číslo zväzku): nič
-        let mut cudzi = fs::read(s.dev().join("sda1")).unwrap();
+        // cudzí kľúč sdb má iné číslo zväzku než náš (v prevádzke vždy – rovnaké majú len kópie tej istej karty)
+        let nas = fs::read(s.dev().join("sda1")).unwrap();
+        let mut cudzi = nas.clone();
         cudzi[67..71].copy_from_slice(&0xC0DE_0001u32.to_le_bytes());
-        let povodny = fs::read(s.dev().join("sda1")).unwrap();
+        fs::write(s.dev().join("sdb1"), &cudzi).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
+        // meno sda dostal cudzí kľúč a náš nikde nie je: nič
         fs::write(s.dev().join("sda1"), &cudzi).unwrap();
         assert_eq!(s.nosic(Some("sda")), None, "iný zväzok pod menom spúšťacieho disku");
-        // náš kľúč je späť (alebo sa ohlásil pod iným menom s tým istým zväzkom): zapisuje sa znova
-        fs::write(s.dev().join("sda1"), &povodny).unwrap();
-        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
-        fs::write(s.dev().join("sdb1"), &povodny).unwrap();
-        assert_eq!(s.nosic(Some("sdb")).as_deref(), Some("sdb1"));
+        // kľúč sa po resete zbernice ohlásil ako sdb (H189) – jediný USB disk s naším zväzkom: zapisuje sa naň
+        fs::write(s.dev().join("sdb1"), &nas).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sdb1"));
         // bajt stavu „nečisto odpojené“ (FAT32: 65) totožnosť nemení
-        let mut spinavy = povodny.clone();
+        let mut spinavy = nas.clone();
         spinavy[65] |= 1;
-        fs::write(s.dev().join("sda1"), &spinavy).unwrap();
+        fs::write(s.dev().join("sdb1"), &spinavy).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sdb1"));
+        // dva USB disky s naším zväzkom (kľúč a jeho kópia H318): nevyberá sa
+        s.disk("sdc", None, true);
+        assert_eq!(s.nosic(Some("sda")), None, "dva rovnaké zväzky – nevie sa, ktorý je spúšťací");
+        fs::write(s.dev().join("sdc1"), &cudzi).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sdb1"));
+        // vnútorná pamäť s rovnakým zväzkom sa nehľadá nikdy; karta sa nepremenúva
+        fs::write(s.dev().join("sdb1"), &cudzi).unwrap();
+        fs::write(s.dev().join("mmcblk2p1"), &nas).unwrap();
+        assert_eq!(s.nosic(Some("sda")), None);
+        // náš kľúč je späť pod pôvodným menom
+        fs::write(s.dev().join("sda1"), &nas).unwrap();
         assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
+        // bez zapamätanej totožnosti (prvý výber ešte nebol) sa pod iným menom nehľadá nič
+        let s = Strom::novy("usb3");
+        s.disk("sdb", None, true);
+        assert_eq!(s.nosic(Some("sda")), None);
         // oddiel s rovnakým menom, ktorý nie je pod spúšťacím diskom (odkaz vedie inam), sa odmietne
         let s = Strom::novy("usb2");
         s.disk("sdb", None, true);
