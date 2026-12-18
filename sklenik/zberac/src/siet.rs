@@ -51,6 +51,63 @@ pub struct Zberac {
     pub tematicke: crate::tematicke::Tematicke,
     /// H306: merač internetu, `HYFA.TXT` (PC z priečinka vedľa meraní, server posledný od PC) a koordinácia Hýfy
     pub internet: crate::internet::Internet,
+    /// **H327:** čísla (nonce) posledných prijatých rámcov – opakovaný rámec sa odmietne bez odpovede
+    pub nonce: PamatNonce,
+}
+
+/// **H327 (mapa rizík H326, bod 6) – pamäť čísel (nonce) posledných prijatých rámcov.**
+///
+/// Odpoveď zberača sa šifruje kľúčom odpovedí s **číslom požiadavky** ([`zber::odpoved`]). Kto v domácej sieti
+/// zachytí rámec krabičky a pošle ho znova, dostal by druhú odpoveď pod tou istou dvojicou (kľúč, číslo) – a pri
+/// inom obsahu odpovede (iný čas, iná ponuka) sa dvojité použitie čísla dá zneužiť (RFC 8439, kap. 4: číslo sa
+/// pri jednom kľúči nesmie opakovať). Zberač si preto pamätá posledných [`PamatNonce::NAJVIAC`] čísel overených
+/// rámcov a rámec s už videným číslom **zahodí bez odpovede**. Poctivé strany číslo nikdy neopakujú: krabička ho
+/// berie z `/dev/urandom` pri každom odoslaní, záložný zberač má náhodný základ a počítadlo.
+///
+/// Hranice (ostávajú): pamäť je len v pamäti procesu – po reštarte zberača alebo po viac než
+/// [`PamatNonce::NAJVIAC`] ďalších rámcoch sa starý rámec dá zopakovať znova. Úplná oprava je odvodiť kľúč odpovede
+/// aj z čísla požiadavky a dať odpovedi vlastné číslo (zmena protokolu na oboch stranách).
+#[derive(Debug, Default)]
+pub struct PamatNonce {
+    vnutri: std::sync::Mutex<PamatNonceVnutri>,
+}
+
+#[derive(Debug, Default)]
+struct PamatNonceVnutri {
+    videne: std::collections::BTreeSet<[u8; 12]>,
+    poradie: std::collections::VecDeque<[u8; 12]>,
+    odmietnute: u64,
+}
+
+impl PamatNonce {
+    /// Koľko posledných čísel sa pamätá (12 B každé – spolu pod 3 MB aj s réžiou).
+    pub const NAJVIAC: usize = 65_536;
+
+    /// Zapamätá číslo overeného rámca. `true` = nové (rámec sa spracuje), `false` = už videné (opakovaný rámec).
+    pub fn nove(&self, nonce: &[u8; 12]) -> bool {
+        self.nove_s(nonce, Self::NAJVIAC)
+    }
+
+    fn nove_s(&self, nonce: &[u8; 12], najviac: usize) -> bool {
+        // otrávený zámok (panika iného vlákna): pamäť ostáva platná – množina a rad sa menia spolu
+        let mut p = self.vnutri.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.videne.insert(*nonce) {
+            p.odmietnute += 1;
+            return false;
+        }
+        p.poradie.push_back(*nonce);
+        while p.poradie.len() > najviac {
+            if let Some(stare) = p.poradie.pop_front() {
+                p.videne.remove(&stare);
+            }
+        }
+        true
+    }
+
+    /// Koľko opakovaných rámcov sa doteraz odmietlo.
+    pub fn odmietnute(&self) -> u64 {
+        self.vnutri.lock().unwrap_or_else(|e| e.into_inner()).odmietnute
+    }
 }
 
 impl std::fmt::Debug for Zberac {
@@ -194,6 +251,17 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 return;
             }
         };
+        // H327: rámec s už videným číslom (nonce) je opakovaný – žiadna odpoveď (druhá odpoveď by použila ten istý
+        // kľúč a číslo), nič sa neukladá; do okna prvý a potom každý stý, aby sa denník nedal zahltiť
+        if !z.nonce.nove(&nonce) {
+            let n = z.nonce.odmietnute();
+            if n == 1 || n.is_multiple_of(100) {
+                (z.hlas)(&format!(
+                    "{od}: opakovaný rámec (rovnaké číslo správy) – odmietnutý bez odpovede (H327, spolu {n})"
+                ));
+            }
+            return;
+        }
         let sprava = match Sprava::z_bajtov(&data) {
             Ok(s) => s,
             Err(e) => {
@@ -604,5 +672,40 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
         if poslane.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod testy_h327 {
+    use super::PamatNonce;
+
+    fn cislo(n: u32) -> [u8; 12] {
+        let mut c = [0u8; 12];
+        c[..4].copy_from_slice(&n.to_le_bytes());
+        c
+    }
+
+    /// Opakované číslo sa odmietne; pamäť má strop a najstaršie čísla z nej vypadnú (potom by prešli znova –
+    /// známa hranica, pozri opis [`PamatNonce`]).
+    #[test]
+    fn h327_pamat_cisel_sprav() {
+        let p = PamatNonce::default();
+        assert!(p.nove(&cislo(1)));
+        assert!(p.nove(&cislo(2)));
+        assert!(!p.nove(&cislo(1)), "opakované číslo");
+        assert!(!p.nove(&cislo(2)));
+        assert_eq!(p.odmietnute(), 2);
+        // strop: s pamäťou na 3 čísla štvrté vytlačí prvé
+        let p = PamatNonce::default();
+        for n in 1..=3 {
+            assert!(p.nove_s(&cislo(n), 3));
+        }
+        assert!(!p.nove_s(&cislo(1), 3), "ešte v pamäti");
+        assert!(p.nove_s(&cislo(4), 3));
+        assert!(p.nove_s(&cislo(1), 3), "najstaršie vypadlo");
+        assert!(!p.nove_s(&cislo(3), 3) && !p.nove_s(&cislo(4), 3));
+        // odmietnuté číslo pamäť nezväčšuje
+        let v = p.vnutri.lock().unwrap();
+        assert_eq!((v.videne.len(), v.poradie.len()), (3, 3));
     }
 }

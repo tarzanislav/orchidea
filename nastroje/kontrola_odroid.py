@@ -354,7 +354,9 @@ def main() -> int:
 
     # X96 Max Plus – reťaz štartu: pôvodný zavádzač → aml_autoscript (raz) → s905_autoscript → u-boot.ext
     for meno, musi, nesmie in (
-        ("aml_autoscript", ["saveenv", "storeboot", "s905_autoscript", "fatload mmc 0", "fatload usb", "upgrade_step 2"], []),
+        ("aml_autoscript", ["saveenv", "storeboot", "s905_autoscript", "fatload mmc 0", "fatload usb", "upgrade_step 2",
+                            # H327: pôvodný bootcmd sa odkladá a bez storeboot sa nič nemení
+                            "if printenv storeboot; then setenv bootcmd", "sklenik_povodny_bootcmd", "exit; fi"], []),
         ("s905_autoscript", ["u-boot.ext", "go 0x01000000", "fatload mmc 0", "fatload usb"], ["saveenv", "store ", "mmc write"]),
     ):
         cesta = boot / meno

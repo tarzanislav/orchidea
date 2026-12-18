@@ -900,10 +900,7 @@ mod beh {
             }
             // len zavádzací oddiel disku, z ktorého krabička štartovala (nie USB kľúč ani iný disk)
             let Some(disk) = spustaci else { return };
-            let Some(n) = crate::zaznam::najdi_nosice(Some(&disk))
-                .into_iter()
-                .find(|n| crate::zaznam::disk_oddielu(&n.oddiel) == disk)
-            else {
+            let Some(n) = crate::zaznam::nosic_spustaciho(Some(&disk)) else {
                 return;
             };
             {

@@ -776,8 +776,7 @@ const BOD_DOMOVA: &str = "/run/tv-hybrid";
 /// Dlaždica pre Domov z karty `disk` (`mmcblk0`, `sda` …): `HYBRID/` na 2.–4. oddiele FAT32, potom na prvom (R420);
 /// oddiel je pripojený len počas zisťovania (na X96 USB kľúč – vnútorná pamäť nikdy). `jazyk` = kód Domova.
 pub fn pre_domov(disk: &str, jazyk: &str, z_balika: bool, zrusit: &AtomicBool) -> PreDomov {
-    let Some(prvy) = crate::zaznam::najdi_nosice(Some(disk)).into_iter().find(|x| x.oddiel.starts_with(disk))
-    else {
+    let Some(prvy) = crate::zaznam::nosic_spustaciho(Some(disk)) else {
         return PreDomov {
             zaznam: "dlaždica aplikácie: nie (karta bez oddielu FAT)".into(),
             ..Default::default()

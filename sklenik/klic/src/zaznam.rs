@@ -1,8 +1,12 @@
 //! Zápis samomerania na kartu a podrobná identifikácia hardvéru pre správu (R122). Len Linux.
 //!
 //! Karta je pripojená len na pár sekúnd: pripojí sa oddiel FAT, zapíšu sa súbory, každý sa hneď zapíše
-//! na kartu (`fsync`), oddiel sa odpojí a jadro zapíše zvyšok. Ak systém kartu, z ktorej štartoval, nevidí
-//! (Odroid C4 so SD kartou), zapíše sa na USB kľúč s FAT32.
+//! na kartu (`fsync`), oddiel sa odpojí a jadro zapíše zvyšok.
+//!
+//! **H327: zapisuje sa len na spúšťací disk** ([`nosic_spustaciho`]) – disk s nastavením SKLENIK.TXT. Keď ho
+//! systém nevidí (Odroid C4 so SD kartou, USB kľúč X96 sa odmlčal), nezapíše sa nič: záznamy idú zberaču po
+//! sieti a čakajú vo fronte. Predtým sa zapisovalo na prvý disk s FAT, teda aj na cudzí USB kľúč s filmami
+//! alebo do vnútornej pamäte krabičky.
 
 use crate::samomeranie::{self, PRIECINOK, SPOLU, ZNACKA_NOSICA, ZNACKA_PORADIA};
 use crate::sys;
@@ -44,11 +48,22 @@ pub struct Nosic {
 }
 
 /// Druh disku (popis, skratka).
+///
+/// **H327 – zatvorené pri neistote:** disk `mmcblk`, ktorého typ sa nedá prečítať alebo nie je `SD`, sa považuje
+/// za vnútornú pamäť (skratka `eMMC`, popis obsahuje „eMMC“ – podľa oboch sa rozhodujú poistky zápisu). Predtým
+/// bol každý neznámy typ „SD karta“ a zápis sa povolil; zásada znie: do vnútornej pamäte X96 sa nezapisuje.
 pub fn druh_disku(disk: &str) -> (&'static str, &'static str) {
+    druh_disku_v(Path::new("/sys"), disk)
+}
+
+/// [`druh_disku`] nad stromom `sys` (skúšky s vymysleným `/sys`).
+fn druh_disku_v(sys: &Path, disk: &str) -> (&'static str, &'static str) {
     if disk.starts_with("mmcblk") {
-        match citaj(format!("/sys/class/block/{disk}/device/type")).as_deref() {
+        // jadro: MMC = vstavaná pamäť alebo modul eMMC, SD = karta SD; SDIO a SDcombo nie sú úložiská
+        match citaj(sys.join("class/block").join(disk).join("device/type")).as_deref() {
+            Some("SD") => ("SD karta", "SD"),
             Some("MMC") => ("vstavaná eMMC", "eMMC"),
-            _ => ("SD karta", "SD"),
+            _ => ("pamäť neznámeho typu (berie sa ako vstavaná eMMC)", "eMMC"),
         }
     } else if disk.starts_with("sd") {
         ("USB kľúč", "USB")
@@ -140,34 +155,66 @@ pub fn je_fat_oddiel(oddiel: &str) -> bool {
 }
 
 fn je_fat(oddiel: &str) -> bool {
-    let disk = disk_oddielu(oddiel);
-    if je_chybny(&disk) {
-        return false;
-    }
-    let Ok(f) = fs::File::open(format!("/dev/{oddiel}")) else { return false };
-    citaj_prvy_sektor(&f, &disk).is_ok_and(|s| samomeranie::je_fat(&s))
+    je_fat_v(Path::new("/dev"), oddiel)
 }
 
-/// Prvé oddiely diskov so súborovým systémom FAT: najprv disk, z ktorého SKLENÍK štartoval, potom USB
-/// kľúče, nakoniec ostatné.
+fn je_fat_v(dev: &Path, oddiel: &str) -> bool {
+    sektor_fat_v(dev, oddiel).is_some()
+}
+
+/// Zavádzací sektor oddielu, ak je to FAT (a disk nie je dočasne vyradený).
+fn sektor_fat_v(dev: &Path, oddiel: &str) -> Option<[u8; 512]> {
+    let disk = disk_oddielu(oddiel);
+    if je_chybny(&disk) {
+        return None;
+    }
+    let f = fs::File::open(dev.join(oddiel)).ok()?;
+    citaj_prvy_sektor(&f, &disk).ok().filter(|s| samomeranie::je_fat(s))
+}
+
+/// **H327 – totožnosť zväzku FAT:** číslo zväzku a menovka zo zavádzacieho sektora (fatgen103: FAT32 bajty 67–81,
+/// FAT12/16 bajty 39–53). Počas behu sa nemenia (jadro si v sektore mení len bajt stavu „nečisto odpojené“).
+type TotoznostZvazku = [u8; 15];
+
+fn totoznost_zvazku(s: &[u8; 512]) -> TotoznostZvazku {
+    let od = if &s[82..87] == b"FAT32" { 67 } else { 39 };
+    let mut t = [0u8; 15];
+    t.copy_from_slice(&s[od..od + 15]);
+    t
+}
+
+/// Totožnosť spúšťacieho zväzku, ako ju videl prvý úspešný výber nosiča v tomto behu ([`nosic_spustaciho`]).
+static SPUSTACI_ZVAZOK: std::sync::Mutex<Option<TotoznostZvazku>> = std::sync::Mutex::new(None);
+
+/// Disk, pod ktorým je oddiel v strome zariadení (…/mmcblk0/mmcblk0p1 → `mmcblk0`).
+fn disk_v_strome(zaznam_oddielu: &Path) -> Option<String> {
+    fs::canonicalize(zaznam_oddielu)
+        .ok()
+        .and_then(|c| c.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()))
+}
+
+/// Prvé oddiely **všetkých** diskov so súborovým systémom FAT: najprv disk, z ktorého SKLENÍK štartoval, potom
+/// USB kľúče, nakoniec ostatné.
+///
+/// **H327: zoznam je len na čítanie a hľadanie** (štartér hľadá kartu s `sklenik.txt`). Na zápis sa nepoužíva –
+/// zapisuje sa len na [`nosic_spustaciho`]. Kto vezme „prvý nosič“ z tohto zoznamu a spúšťací disk práve
+/// chýba, dostane cudzí USB kľúč alebo vnútornú pamäť (H326, riziko č. 1).
 pub fn najdi_nosice(spustaci_disk: Option<&str>) -> Vec<Nosic> {
+    najdi_nosice_v(Path::new("/sys"), Path::new("/dev"), spustaci_disk)
+}
+
+fn najdi_nosice_v(sys: &Path, dev: &Path, spustaci_disk: Option<&str>) -> Vec<Nosic> {
     let mut v: Vec<(u8, Nosic)> = Vec::new();
-    for z in fs::read_dir("/sys/class/block").into_iter().flatten().flatten() {
+    for z in fs::read_dir(sys.join("class/block")).into_iter().flatten().flatten() {
         let oddiel = z.file_name().to_string_lossy().to_string();
         if citaj(z.path().join("partition")).as_deref() != Some("1") {
             continue;
         }
-        // disk je priečinok nad oddielom v strome zariadení (…/mmcblk0/mmcblk0p1)
-        let Some(disk) = fs::canonicalize(z.path())
-            .ok()
-            .and_then(|c| c.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()))
-        else {
-            continue;
-        };
-        if ["zram", "loop", "ram", "mtd"].iter().any(|p| disk.starts_with(p)) || !je_fat(&oddiel) {
+        let Some(disk) = disk_v_strome(&z.path()) else { continue };
+        if ["zram", "loop", "ram", "mtd"].iter().any(|p| disk.starts_with(p)) || !je_fat_v(dev, &oddiel) {
             continue;
         }
-        let (popis, skratka) = druh_disku(&disk);
+        let (popis, skratka) = druh_disku_v(sys, &disk);
         let prednost = if Some(disk.as_str()) == spustaci_disk {
             0
         } else if disk.starts_with("sd") {
@@ -179,6 +226,78 @@ pub fn najdi_nosice(spustaci_disk: Option<&str>) -> Vec<Nosic> {
     }
     v.sort_by(|a, b| (a.0, &a.1.oddiel).cmp(&(b.0, &b.1.oddiel)));
     v.into_iter().map(|x| x.1).collect()
+}
+
+/// **H327: jediný nosič, na ktorý správca systému zapisuje** – prvý oddiel FAT disku, z ktorého krabička
+/// štartovala (`spustaci` = disk s nastavením SKLENIK.TXT, s `/dev/` alebo bez). **Inak nič:** keď spúšťací disk
+/// nie je známy, práve chýba (USB kľúč sa odmlčal – R221), je dočasne vyradený alebo jeho prvý oddiel nie je
+/// FAT, vráti `None` a zápis sa odloží alebo vynechá. Nikdy nevráti iný disk – cudzí USB kľúč ani vnútornú
+/// pamäť TV krabičky.
+///
+/// Zatvorené pri neistote: disk `mmcblk`, ktorého typ sa nedá prečítať, sa odmietne, aj keby bol spúšťací.
+/// Vstavaná pamäť známeho typu (`MMC`) prejde len ako spúšťací disk – Odroid štartuje z vymeniteľného modulu
+/// eMMC a má na ňom nastavenie aj záznamy (R188); vnútorná pamäť X96 nastavenie SKLENIK.TXT nemá, takže
+/// spúšťacím diskom nie je nikdy.
+///
+/// **Ten istý disk počas celého behu:** prvý úspešný výber si zapamätá číslo zväzku a menovku 1. oddielu. Keď sa
+/// neskôr pod menom spúšťacieho disku ohlási iný zväzok (USB kľúč sa po resete zbernice prečísloval – H189 – a jeho
+/// meno dostal cudzí kľúč), výber vráti `None` a raz to ohlási.
+pub fn nosic_spustaciho(spustaci: Option<&str>) -> Option<Nosic> {
+    nosic_spustaciho_v(Path::new("/sys"), Path::new("/dev"), spustaci, &SPUSTACI_ZVAZOK)
+}
+
+fn nosic_spustaciho_v(
+    sys: &Path,
+    dev: &Path,
+    spustaci: Option<&str>,
+    pamat: &std::sync::Mutex<Option<TotoznostZvazku>>,
+) -> Option<Nosic> {
+    let disk = spustaci?.trim_start_matches("/dev/");
+    // meno disku je jedno slovo z `/sys/class/block` – nič s lomkou ani bodkami
+    if disk.is_empty() || !disk.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if ["zram", "loop", "ram", "mtd"].iter().any(|p| disk.starts_with(p)) {
+        return None;
+    }
+    let oddiel = sklenik_korene::oddiel::meno_oddielu(disk, 1);
+    let zaznam = sys.join("class/block").join(&oddiel);
+    // oddiel musí byť prvý a musí ležať pod spúšťacím diskom (nie rovnako pomenovaný oddiel iného disku)
+    if citaj(zaznam.join("partition")).as_deref() != Some("1")
+        || disk_v_strome(&zaznam).as_deref() != Some(disk)
+    {
+        return None;
+    }
+    let (popis, skratka) = druh_disku_v(sys, disk);
+    if disk.starts_with("mmcblk")
+        && !matches!(
+            citaj(sys.join("class/block").join(disk).join("device/type")).as_deref(),
+            Some("SD" | "MMC")
+        )
+    {
+        return None;
+    }
+    let sektor = sektor_fat_v(dev, &oddiel)?;
+    let teraz = totoznost_zvazku(&sektor);
+    {
+        let mut p = crate::posledna_sanca::zamkni(pamat);
+        match *p {
+            None => *p = Some(teraz),
+            Some(prva) if prva == teraz => {}
+            Some(_) => {
+                drop(p);
+                static OHLASENE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !OHLASENE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::linux::hlas(&format!(
+                        "úložisko {disk}: pod menom spúšťacieho disku je iný zväzok než pri štarte – nezapisuje sa \
+                         naň (H327)"
+                    ));
+                }
+                return None;
+            }
+        }
+    }
+    Some(Nosic { oddiel, popis: popis.into(), skratka: skratka.into() })
 }
 
 /// Súbor na zápis: meno je `NN-<predpona><pripona>`; textové súbory sa pripájajú na koniec.
@@ -226,10 +345,11 @@ pub fn zapis(
             .map(|c| c.iter().filter(|(_, (n, _))| *n >= CHYB_NA_VYRADENIE).map(|(d, _)| d.clone()).collect())
             .unwrap_or_default();
         if vyradene.is_empty() {
-            "karta ani USB kľúč s FAT nie sú v systéme".into()
+            "spúšťací disk (karta alebo USB kľúč s nastavením) nie je v systéme – na iný disk sa nezapisuje"
+                .into()
         } else {
             format!(
-                "karta ani USB kľúč s FAT nie sú dostupné – po chybách čítania dočasne vyradené: {}",
+                "spúšťací disk nie je dostupný – po chybách čítania dočasne vyradené: {}",
                 vyradene.join(", ")
             )
         }
@@ -837,7 +957,7 @@ pub struct Priprava {
     pub platno: Option<orchidea_pismo::Platno>,
     /// Pridať identifikáciu hardvéru (na začiatku a na konci merania).
     pub identifikovat: bool,
-    /// Disk, z ktorého SKLENÍK štartoval (napr. `mmcblk0`) – zapisuje sa naň prednostne.
+    /// Disk, z ktorého SKLENÍK štartoval (napr. `mmcblk0`) – zapisuje sa len naň (H327).
     pub spustaci_disk: Option<String>,
     /// Meno súborov bez poradového čísla a nosiča.
     pub predpona: String,
@@ -1032,7 +1152,8 @@ impl Riadenie {
             let priprava = t.elapsed();
             // najprv to, čo sa predtým nepodarilo zapísať – správy zostanú v správnom poradí
             fronta.extend(subory);
-            let nosice = najdi_nosice(p.spustaci_disk.as_deref());
+            // H327: len spúšťací disk – keď chýba, správy ostanú vo fronte a zapíšu sa pri ďalšom zázname
+            let nosice: Vec<Nosic> = nosic_spustaciho(p.spustaci_disk.as_deref()).into_iter().collect();
             let zaver = |zapis: Duration| {
                 format!(
                     "  záznam trval: príprava a snímka {} ms · zápis na kartu {} ms · vlákno s najnižšou prioritou{nl}{nl}",
@@ -1347,5 +1468,165 @@ mod testy_r244 {
         r.skusky_bezia(false);
         r.skusky_spustene(t2);
         assert!(matches!(r.na_rade(), Some(Uloha::Zaznam(3))), "skúšky dobehli – záverečný záznam");
+    }
+}
+
+/// H327: výber nosiča nad vymysleným stromom `/sys` a `/dev` – zapisuje sa len na spúšťací disk, inak nič.
+#[cfg(test)]
+mod testy_h327 {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Vymyslený strom: `sys/devices/<disk>/<oddiel>`, odkazy v `sys/class/block` a „zariadenia“ v `dev`.
+    struct Strom {
+        koren: PathBuf,
+        /// totožnosť spúšťacieho zväzku tohto stromu (v prevádzke jedna na beh)
+        pamat: std::sync::Mutex<Option<TotoznostZvazku>>,
+    }
+
+    impl Strom {
+        fn novy(meno: &str) -> Strom {
+            static CISLO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = CISLO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let koren = std::env::temp_dir().join(format!("klic-h327-{meno}-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&koren);
+            fs::create_dir_all(koren.join("sys/class/block")).unwrap();
+            fs::create_dir_all(koren.join("dev")).unwrap();
+            Strom { koren, pamat: std::sync::Mutex::new(None) }
+        }
+
+        fn sys(&self) -> PathBuf {
+            self.koren.join("sys")
+        }
+
+        fn dev(&self) -> PathBuf {
+            self.koren.join("dev")
+        }
+
+        /// Disk s prvým oddielom; `typ` = obsah `device/type` (karty), `fat` = zavádzací sektor FAT32 alebo nuly.
+        fn disk(&self, disk: &str, typ: Option<&str>, fat: bool) -> String {
+            let oddiel = sklenik_korene::oddiel::meno_oddielu(disk, 1);
+            let d = self.sys().join("devices").join(disk);
+            fs::create_dir_all(d.join(&oddiel)).unwrap();
+            fs::create_dir_all(d.join("device")).unwrap();
+            if let Some(t) = typ {
+                fs::write(d.join("device/type"), format!("{t}\n")).unwrap();
+            }
+            fs::write(d.join(&oddiel).join("partition"), "1\n").unwrap();
+            let trieda = self.sys().join("class/block");
+            std::os::unix::fs::symlink(&d, trieda.join(disk)).unwrap();
+            std::os::unix::fs::symlink(d.join(&oddiel), trieda.join(&oddiel)).unwrap();
+            let mut sektor = [0u8; 512];
+            if fat {
+                sektor[82..87].copy_from_slice(b"FAT32");
+                sektor[510] = 0x55;
+                sektor[511] = 0xAA;
+            }
+            fs::write(self.dev().join(&oddiel), sektor).unwrap();
+            oddiel
+        }
+
+        fn nosic(&self, spustaci: Option<&str>) -> Option<String> {
+            nosic_spustaciho_v(&self.sys(), &self.dev(), spustaci, &self.pamat).map(|n| n.oddiel)
+        }
+
+        fn vsetky(&self, spustaci: Option<&str>) -> Vec<String> {
+            najdi_nosice_v(&self.sys(), &self.dev(), spustaci).into_iter().map(|n| n.oddiel).collect()
+        }
+    }
+
+    impl Drop for Strom {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.koren);
+        }
+    }
+
+    /// Spúšťací disk chýba (USB kľúč 02 sa odmlčal – R221): v systéme ostal cudzí USB kľúč s filmami a vnútorná
+    /// pamäť s oddielom FAT. Starý výber („prvý nosič“) by vrátil cudzí kľúč; nový nevráti nič.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h327_bez_spustacieho_disku_nic() {
+        let s = Strom::novy("bez");
+        s.disk("sdb", None, true);
+        s.disk("mmcblk2", Some("MMC"), true);
+        // starý zoznam: cudzí kľúč prvý, vnútorná pamäť druhá – presne riziko č. 1 z mapy H326
+        assert_eq!(s.vsetky(Some("sda")), ["sdb1", "mmcblk2p1"]);
+        assert_eq!(s.nosic(Some("sda")), None, "spúšťací sda chýba – na iný disk sa nezapisuje");
+        assert_eq!(s.nosic(Some("/dev/sda")), None);
+        assert_eq!(s.nosic(None), None, "neznámy spúšťací disk – nič");
+        assert_eq!(s.nosic(Some("")), None);
+        assert_eq!(s.nosic(Some("../dev/sdb")), None);
+        assert_eq!(s.nosic(Some("loop0")), None);
+    }
+
+    /// Vnútorná pamäť (eMMC) s oddielom FAT vedľa spúšťacej karty alebo kľúča: nikdy sa nevyberie namiesto nich.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h327_emmc_s_fat_sa_nevyberie() {
+        let s = Strom::novy("emmc");
+        s.disk("mmcblk2", Some("MMC"), true);
+        s.disk("mmcblk1", Some("SD"), true);
+        assert_eq!(s.nosic(Some("mmcblk1")).as_deref(), Some("mmcblk1p1"));
+        assert_eq!(s.nosic(Some("/dev/mmcblk1")).as_deref(), Some("mmcblk1p1"));
+        // karta bez FAT na prvom oddiele: nič – nie eMMC
+        let s = Strom::novy("emmc2");
+        s.disk("mmcblk2", Some("MMC"), true);
+        s.disk("mmcblk1", Some("SD"), false);
+        assert_eq!(s.nosic(Some("mmcblk1")), None);
+        // typ pamäte sa nedá prečítať: berie sa ako vnútorná pamäť a nezapisuje sa na ňu, ani keby bola spúšťacia
+        let s = Strom::novy("emmc3");
+        s.disk("mmcblk0", None, true);
+        s.disk("mmcblk3", Some("SDIO"), true);
+        assert_eq!(s.nosic(Some("mmcblk0")), None);
+        assert_eq!(s.nosic(Some("mmcblk3")), None);
+        assert_eq!(druh_disku_v(&s.sys(), "mmcblk0").1, "eMMC");
+        assert_eq!(druh_disku_v(&s.sys(), "mmcblk3").1, "eMMC");
+        assert_eq!(druh_disku_v(&s.sys(), "mmcblk9").1, "eMMC", "disk, ktorý v /sys nie je");
+        assert!(druh_disku_v(&s.sys(), "mmcblk0").0.contains("eMMC"), "kontrola karty rozhoduje podľa textu");
+        // Odroid štartuje z modulu eMMC (R188): spúšťací disk známeho typu MMC je náš
+        let s = Strom::novy("emmc4");
+        s.disk("mmcblk0", Some("MMC"), true);
+        assert_eq!(s.nosic(Some("mmcblk0")).as_deref(), Some("mmcblk0p1"));
+        assert_eq!(druh_disku_v(&s.sys(), "mmcblk0"), ("vstavaná eMMC", "eMMC"));
+    }
+
+    /// Krabička 02 štartuje z USB kľúča `sda`; vedľa je cudzí kľúč `sdb` a vnútorná pamäť.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h327_usb_kluc_len_spustaci() {
+        let s = Strom::novy("usb");
+        s.disk("sda", None, true);
+        s.disk("sdb", None, true);
+        s.disk("mmcblk2", Some("MMC"), true);
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
+        assert_eq!(s.nosic(Some("/dev/sda")).as_deref(), Some("sda1"));
+        let n = nosic_spustaciho_v(&s.sys(), &s.dev(), Some("sda"), &s.pamat).unwrap();
+        assert_eq!((n.popis.as_str(), n.skratka.as_str()), ("USB kľúč", "USB"));
+        // kľúč sa po resete zbernice prečísloval a meno sda dostal cudzí kľúč (iné číslo zväzku): nič
+        let mut cudzi = fs::read(s.dev().join("sda1")).unwrap();
+        cudzi[67..71].copy_from_slice(&0xC0DE_0001u32.to_le_bytes());
+        let povodny = fs::read(s.dev().join("sda1")).unwrap();
+        fs::write(s.dev().join("sda1"), &cudzi).unwrap();
+        assert_eq!(s.nosic(Some("sda")), None, "iný zväzok pod menom spúšťacieho disku");
+        // náš kľúč je späť (alebo sa ohlásil pod iným menom s tým istým zväzkom): zapisuje sa znova
+        fs::write(s.dev().join("sda1"), &povodny).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
+        fs::write(s.dev().join("sdb1"), &povodny).unwrap();
+        assert_eq!(s.nosic(Some("sdb")).as_deref(), Some("sdb1"));
+        // bajt stavu „nečisto odpojené“ (FAT32: 65) totožnosť nemení
+        let mut spinavy = povodny.clone();
+        spinavy[65] |= 1;
+        fs::write(s.dev().join("sda1"), &spinavy).unwrap();
+        assert_eq!(s.nosic(Some("sda")).as_deref(), Some("sda1"));
+        // oddiel s rovnakým menom, ktorý nie je pod spúšťacím diskom (odkaz vedie inam), sa odmietne
+        let s = Strom::novy("usb2");
+        s.disk("sdb", None, true);
+        let cudzi = s.sys().join("devices/sdb/sdb1");
+        std::os::unix::fs::symlink(&cudzi, s.sys().join("class/block/sda1")).unwrap();
+        fs::write(s.dev().join("sda1"), fs::read(s.dev().join("sdb1")).unwrap()).unwrap();
+        assert_eq!(s.nosic(Some("sda")), None);
+        // karta SD ako spúšťací disk a neznámy druh mena
+        assert_eq!(druh_disku_v(&s.sys(), "sda"), ("USB kľúč", "USB"));
+        assert_eq!(druh_disku_v(&s.sys(), "nvme0n1").1, "NVMe");
     }
 }

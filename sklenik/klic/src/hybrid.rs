@@ -4002,9 +4002,7 @@ fn nastavenie_pre_domov(text: Option<&str>, jazyk: &str) -> Result<Nastavenie, S
 fn priprav_na_nosici(spustaci: &str, mut n: Nastavenie, priebeh: &Priebeh) -> Result<Nastavenie, String> {
     let disk = spustaci.trim_start_matches("/dev/");
     // len spúšťací nosič (na X96 USB kľúč) – nikdy iný disk, napr. vnútorná pamäť TV krabičky
-    let nosic = crate::zaznam::najdi_nosice(Some(disk))
-        .into_iter()
-        .find(|x| x.oddiel.starts_with(disk))
+    let nosic = crate::zaznam::nosic_spustaciho(Some(disk))
         .ok_or(format!("prvý oddiel FAT spúšťacieho disku {disk} sa nenašiel"))?;
     fs::create_dir_all(NOSIC).map_err(|e| format!("{NOSIC}: {e}"))?;
     // R420: `HYBRID/` najprv na veľkom oddiele FAT32 za prvým (2.–4. oddiel toho istého disku – prvý oddiel má

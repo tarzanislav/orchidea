@@ -98,7 +98,7 @@ pub fn spusti(disk: Option<String>) {
 /// Jeden presun; vráti riadok do záznamu (nič – nebolo čo presúvať alebo chýba 2. oddiel FAT).
 fn presun(disk: Option<&str>) -> Option<String> {
     use crate::sys;
-    let nosic = crate::zaznam::najdi_nosice(disk).into_iter().next()?;
+    let nosic = crate::zaznam::nosic_spustaciho(disk)?;
     let druhy = druhy_oddiel(&nosic.oddiel)?;
     if !crate::zaznam::je_fat_oddiel(&druhy) {
         return None;

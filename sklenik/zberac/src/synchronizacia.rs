@@ -221,6 +221,20 @@ pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
     }
 }
 
+/// **H327:** doterajšiu kópiu denníka alebo prehľadu servera odloží ako `<meno>.stary-<dĺžka>` – a keď také meno už
+/// je (rovnako dlhá staršia kópia), ako `.stary-<dĺžka>-2`, `-3`… Samotné `rename` by existujúci súbor ticho
+/// prepísalo, teda zmazalo; v priečinku meraní sa nič nemaže. Keď sa voľné meno nenájde, kópia ostane na mieste.
+fn odloz_staru_kopiu(koren: &Path, miestna: &str, dlzka: u64) {
+    for poradie in 1..=1000u32 {
+        let pripona = if poradie > 1 { format!("-{poradie}") } else { String::new() };
+        let ciel = cesta_v(koren, &format!("{miestna}.stary-{dlzka}{pripona}"));
+        if ciel.symlink_metadata().is_err() {
+            let _ = fs::rename(cesta_v(koren, miestna), ciel);
+            return;
+        }
+    }
+}
+
 /// Nahratie od záložného zberača (len na serveri): koniec súboru, alebo zoznam zariadení na zlúčenie.
 pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava) -> Result<String, String> {
     let c = s.pole("cesta").unwrap_or("");
@@ -228,7 +242,8 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
         // A11: čísla a názvy z PC platia; priečinky, ktoré server očísloval inak, sa premenujú (obsah sa zlúči)
         let n = zoznam_zariadeni.prevezmi(&String::from_utf8_lossy(&s.obsah)).map_err(|e| e.to_string())?;
         // vždy – priečinky so starým číslom mohli prísť aj zo staršieho zberača na PC
-        crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky());
+        // H327: `nahraj` beží len na serveri – jemu vlastník zlúčenie s odstránením rovnakých kópií povolil
+        crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky(), true);
         return Ok(format!("ok zlucenych={n}"));
     }
     // H212: prepisované súbory idú len zo servera na PC
@@ -444,10 +459,11 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
         let z = crate::zoznam::Zoznam::otvor(koren).map_err(|e| e.to_string())?;
         z.zluc(&t).map_err(|e| e.to_string())?;
         // priečinky so starým číslom alebo názvom (aj stiahnuté zo servera, ktorý očísloval inak) → podľa zoznamu PC
-        crate::sklad::premenuj(koren, &z.polozky());
+        // H327: toto je strana PC – presúva a zlučuje, ale nič nemaže (výnimku má len server)
+        crate::sklad::premenuj(koren, &z.polozky(), false);
     }
     // zdvojené priečinky krabičiek (iné číslo alebo názov než v zozname) sa neprenášajú ani jedným smerom; rovnaké
-    // kópie z nich odstráni zlúčenie (`sklad::premenuj` – rozhodnutie vlastníka 29. 11. 10:23), samotná
+    // kópie z nich odstráni zlúčenie na serveri (`sklad::premenuj` – rozhodnutie vlastníka 29. 11. 10:23), samotná
     // synchronizácia nič nemaže
     let polozky = crate::zoznam::Zoznam::otvor(koren).map(|z| z.polozky()).unwrap_or_default();
     let zdvojeny = |c: &str| crate::sklad::zdvojeny(c, &polozky);
@@ -479,15 +495,14 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
         // denník alebo prehľad servera kratší ako kópia na PC = server začal odznova (nová karta, 29. 11. 2026) –
         // doterajšia kópia ostane ako .stary-<dĺžka>, stiahne sa nová
         if miestna != c && dv < dm {
-            let _ = fs::rename(cesta_v(koren, miestna), cesta_v(koren, &format!("{miestna}.stary-{dm}")));
+            odloz_staru_kopiu(koren, miestna, dm);
             dm = 0;
         }
         if dv > dm {
             if miestna != c || rovnaky_zaciatok(sv, koren, c, dm)? {
                 if miestna != c && !rovnaky_zaciatok_server_miestny(sv, koren, c, miestna, dm)? {
                     // denník servera sa po 4 MiB začína odznova – vtedy začneme aj my novú kópiu
-                    let _ =
-                        fs::rename(cesta_v(koren, miestna), cesta_v(koren, &format!("{miestna}.stary-{dm}")));
+                    odloz_staru_kopiu(koren, miestna, dm);
                     v.stiahnute_b += stiahni(sv, koren, c, miestna, 0, dv)?;
                 } else {
                     v.stiahnute_b += stiahni(sv, koren, c, miestna, dm, dv)?;
@@ -1103,5 +1118,23 @@ mod skusky {
         let nahraj_ju = ziadost("nahraj").s("cesta", s).s("od", "0").s_obsahom(b"x".to_vec());
         assert!(nahraj(&srv, &sv.zoznam, &nahraj_ju).is_err(), "server ju neprijme");
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
+    /// H327: odloženie staršej kópie denníka servera nikdy neprepíše (nezmaže) skôr odloženú kópiu rovnakej dĺžky.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h327_odlozena_kopia_sa_neprepise() {
+        let d = docasny("h327-stary");
+        fs::create_dir_all(&d).unwrap();
+        for (i, obsah) in ["prva", "druh", "tret"].iter().enumerate() {
+            fs::write(d.join(DENNIK_SERVERA), obsah).unwrap();
+            odloz_staru_kopiu(&d, DENNIK_SERVERA, 4);
+            assert!(!d.join(DENNIK_SERVERA).exists(), "kolo {i}");
+        }
+        let citaj = |m: &str| fs::read_to_string(d.join(m)).unwrap();
+        assert_eq!(citaj("_dennik-servera.txt.stary-4"), "prva");
+        assert_eq!(citaj("_dennik-servera.txt.stary-4-2"), "druh");
+        assert_eq!(citaj("_dennik-servera.txt.stary-4-3"), "tret");
+        let _ = fs::remove_dir_all(&d);
     }
 }

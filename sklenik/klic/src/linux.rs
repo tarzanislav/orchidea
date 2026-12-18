@@ -1113,7 +1113,7 @@ fn spusti_skusku_videa(
                 pridaj("skúška vlastnými tokmi vypnutá (zapne ju riadok video=ano v SKLENIK.TXT)".into());
                 return;
             }
-            let nosic = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next();
+            let nosic = zaznam::nosic_spustaciho(spustaci.as_deref());
             match nosic.as_ref().map(|n| {
                 zaznam::poistka(
                     n,
@@ -1959,7 +1959,7 @@ impl SpanokJadier {
         // R215: poistka na pozadí s limitom – zaseknutý nosič nezastaví hlavnú slučku
         let spustaci = spustaci.map(str::to_string);
         let poistka = uloziska::na_pozadi("poistka-spanku", move || {
-            let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()?;
+            let n = zaznam::nosic_spustaciho(spustaci.as_deref())?;
             let r = zaznam::poistka(&n, POISTKA_JADIER, zaznam::Poistka::Vytvor(TEXT));
             Some((n, r))
         })
@@ -2755,7 +2755,7 @@ pub fn spusti() {
         if model.contains("Raspberry Pi") && nastavenie.is_some() {
             let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
             let obsah = if novinka(&nastavenie, "obraz_kms") { OBRAZ_KMS } else { OBRAZ_FIRMVER };
-            if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() {
+            if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref()) {
                 // R218: vlastný ovládač obrazu na tomto zariadení s touto verziou karty zlyhal – ostáva obraz od
                 // firmvéru (nová verzia karty skúsi KMS znova)
                 let zlyhal = obraz_kms_zlyhal_text();
@@ -2787,7 +2787,7 @@ pub fn spusti() {
         // R199: urobila už táto verzia karty tepelný pokus na tomto zariadení?
         if tv && nastavenie.is_some() {
             let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
-            if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()
+            if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref())
                 && let Ok(Some(t)) = zaznam::subor_merani(&n, POKUSY, None)
             {
                 pokus_hotovy_tu = t.lines().any(|r| r.starts_with(&format!("{pokus_kluc} ")));
@@ -2812,7 +2812,7 @@ pub fn spusti() {
         // R198: chladný pokoj – nižšie napätie v pokoji (RPi 2, 3, Zero 2 W) s poistkou v súbore na karte
         if pokoj_model && nastavenie.is_some() {
             let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
-            if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() {
+            if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref()) {
                 let zapnute = novinka(&nastavenie, "pokoj_napatie");
                 let mut bezi = false;
                 match zaznam::uprav_v_koreni(&n, pokoj::SUBOR, |t| {
@@ -2841,7 +2841,7 @@ pub fn spusti() {
         }
         // R184: predošlý beh sa po dlhom teste vypol? (značku zapísal pred vypnutím)
         let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
-        if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()
+        if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref())
             && zaznam::poistka(&n, VYPNUTE_PO_TESTE, zaznam::Poistka::Zmaz) == Ok(true)
         {
             hlas("predošlý beh: po dlhom teste hardvéru sa krabička sama vypla (R184) ✓");
@@ -3917,7 +3917,8 @@ pub fn spusti() {
             if nosice.is_none() && hladanie_nosicov.is_none() {
                 let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
                 hladanie_nosicov = Some(uloziska::na_pozadi("nosice", move || {
-                    zaznam::najdi_nosice(spustaci.as_deref()).into_iter().map(|n| n.oddiel).collect()
+                    // H327: chráni sa len radič spúšťacieho disku – iné disky s FAT nie sú „naše“
+                    zaznam::nosic_spustaciho(spustaci.as_deref()).into_iter().map(|n| n.oddiel).collect()
                 }));
             }
             if let Some(c) = hladanie_nosicov.as_mut() {
@@ -4261,7 +4262,7 @@ pub fn spusti() {
             && crate::server_zberaca::je_server(n)
         {
             server_spusteny = true;
-            match crate::zaznam::najdi_nosice(Some(disk.trim_start_matches("/dev/"))).into_iter().next() {
+            match crate::zaznam::nosic_spustaciho(Some(disk)) {
                 Some(nosic) => crate::server_zberaca::spusti(&nosic.oddiel, n.zberac, hlas),
                 None => hlas("server zberača: karta na zápis sa nenašla"),
             }
@@ -4412,7 +4413,7 @@ pub fn spusti() {
                 );
                 let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
                 let zapisane = uloziska::na_pozadi("obraz-zlyhal", move || {
-                    let n = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()?;
+                    let n = zaznam::nosic_spustaciho(spustaci.as_deref())?;
                     zaznam::subor_v_koreni(&n, "sklenik-obraz.txt", &obraz_po_zlyhani()).ok()
                 })
                 .pockaj(Duration::from_secs(10));
@@ -4671,7 +4672,7 @@ pub fn spusti() {
                     let (d, h, m) = orchidea_lokalizacia::kalendar::miestny_cas(unix);
                     let riadok = format!("{}-{:02}-{:02} {h:02}:{m:02} {r}", d.rok, d.mesiac, d.den);
                     pozadie.push(uloziska::na_pozadi("nocny_pokus", move || {
-                        if let Some(n) = zaznam::najdi_nosice(Some(&spustaci)).into_iter().next()
+                        if let Some(n) = zaznam::nosic_spustaciho(Some(&spustaci))
                             && let Err(e) = zaznam::subor_merani(&n, NOCNE_POKUSY, Some(&riadok))
                         {
                             hlas(&format!(
@@ -4842,7 +4843,7 @@ pub fn spusti() {
                             // R215: zápis značky na pozadí – zaseknutý nosič nezastaví hlavnú slučku
                             let riadok = format!("{pokus_kluc} {model}");
                             pozadie.push(uloziska::na_pozadi("pokus", move || {
-                                if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next()
+                                if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref())
                                     && let Err(e) = zaznam::subor_merani(&n, POKUSY, Some(&riadok))
                                 {
                                     hlas(&format!("tepelný pokus (R199): značku sa nepodarilo zapísať ({e})"))
@@ -5570,9 +5571,7 @@ pub fn spusti() {
                 // H317: diagnostika karty a kľúča Hýfou (len pri `hyfa=ano`)
                 let hyfa_ulozisko = tv && n_karty.robot == Some(true);
                 let disk = disk.trim_start_matches("/dev/").to_string();
-                if let Some(nosic) =
-                    crate::zaznam::najdi_nosice(Some(&disk)).into_iter().find(|x| x.oddiel.starts_with(&disk))
-                {
+                if let Some(nosic) = crate::zaznam::nosic_spustaciho(Some(&disk)) {
                     let _ = std::thread::Builder::new().name("druhy-oddiel".into()).spawn(move || {
                         // kontrola karty (1. 12. 2026), oprava nepripojených oddielov (2. 12.) – pred prípadným
                         // zakladaním druhého oddielu
@@ -6661,7 +6660,7 @@ pub fn spusti() {
             let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
             // R215: zápis značky na pozadí s limitom (kratším ako strážny časovač)
             let _ = uloziska::na_pozadi("vypnutie-po-teste", move || {
-                if let Some(n) = zaznam::najdi_nosice(spustaci.as_deref()).into_iter().next() {
+                if let Some(n) = zaznam::nosic_spustaciho(spustaci.as_deref()) {
                     let _ = zaznam::poistka(
                         &n,
                         VYPNUTE_PO_TESTE,

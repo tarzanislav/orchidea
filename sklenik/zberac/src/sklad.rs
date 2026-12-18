@@ -32,6 +32,9 @@ pub struct Sklad {
     pub koren: PathBuf,
     /// R254: zoznam zariadení (HERBÁR) – stále čísla a názvy podľa MAC adresy.
     pub zoznam: crate::zoznam::Zoznam,
+    /// **H327:** sklad servera zberača (`--server`) – len on smie pri zlučovaní zdvojených priečinkov odstrániť
+    /// rovnaké kópie (rozhodnutie vlastníka 29. 11. 2026); na PC sa v priečinku meraní nemaže nič.
+    server: bool,
 }
 
 /// Malé písmená, číslice a pomlčky (model „Hardkernel ODROID-C4“ → `hardkernel-odroid-c4`).
@@ -73,11 +76,19 @@ pub fn cas_text(c: Cas) -> String {
 }
 
 impl Sklad {
+    /// Sklad zberača na PC – v priečinku meraní sa nič nemaže (skúšky; zberač volá [`Sklad::pre`]).
+    #[cfg(test)]
     pub fn novy(koren: impl Into<PathBuf>) -> io::Result<Sklad> {
+        Sklad::pre(koren, false)
+    }
+
+    /// Sklad pre PC (`server` = `false`) alebo pre server zberača (`true` – smie zlúčiť zdvojené priečinky aj
+    /// s odstránením rovnakých kópií).
+    pub fn pre(koren: impl Into<PathBuf>, server: bool) -> io::Result<Sklad> {
         let koren = koren.into();
         fs::create_dir_all(&koren)?;
         let zoznam = crate::zoznam::Zoznam::otvor(&koren)?;
-        let sklad = Sklad { koren, zoznam };
+        let sklad = Sklad { koren, zoznam, server };
         sklad.premenuj_podla_zoznamu();
         Ok(sklad)
     }
@@ -85,7 +96,7 @@ impl Sklad {
     /// R254: staré priečinky zariadení `model (aa_bb_cc_dd_ee_ff)` (R247) premenuje na `01 názov (aa-bb-…)`.
     /// Vráti počet premenovaných.
     pub fn premenuj_podla_zoznamu(&self) -> usize {
-        premenuj(&self.koren, &self.zoznam.polozky())
+        premenuj(&self.koren, &self.zoznam.polozky(), self.server)
     }
 
     /// MAC adresa krabičky zo správy: pole `mac` (R254), staršie karty ju posielali ako `id` (bez sériového čísla).
@@ -246,23 +257,30 @@ impl Sklad {
 }
 
 /// Presunie obsah zdvojeného priečinka `z` do správneho `ciel` bez prepisovania: čo v cieli chýba, presunie; zhodné
-/// priečinky zlúči. **Rozhodnutie vlastníka 29. 11. 2026, 10:23 („nech zdvojené adresáre zmaže server“) – jediná
-/// výnimka z pravidla „v ZBER_MERANI sa nič nemaže“:** súbor, ktorý je v cieli bajt po bajte rovnaký, sa zo
-/// zdvojeného priečinka odstráni (dáta ostávajú v správnom priečinku); prázdny zdvojený priečinok zmizne. Súbor
-/// s iným obsahom ostane na mieste. Platí len pre zdvojené priečinky známych krabičiek ([`premenuj`]), nič iné.
-fn zluc_priecinok(z: &Path, ciel: &Path) -> bool {
+/// priečinky zlúči. Súbor s iným obsahom ostane na mieste.
+///
+/// **Rozhodnutie vlastníka 29. 11. 2026, 10:23 („nech zdvojené adresáre zmaže server“) – jediná výnimka z pravidla
+/// „v ZBER_MERANI sa nič nemaže“, a platí len pre server (`smie_mazat`):** súbor, ktorý je v cieli bajt po bajte
+/// rovnaký, sa zo zdvojeného priečinka odstráni (dáta ostávajú v správnom priečinku) a prázdny zdvojený priečinok
+/// zmizne. **H327:** na PC (`smie_mazat` = `false`) sa nič neodstráni – rovnaká kópia aj prázdny priečinok ostanú
+/// (predtým mazal aj zberač na PC, hoci výnimku dostal len server). Platí len pre zdvojené priečinky známych
+/// krabičiek ([`premenuj`]), nič iné.
+fn zluc_priecinok(z: &Path, ciel: &Path, smie_mazat: bool) -> bool {
     let mut presunute = false;
     for e in fs::read_dir(z).into_iter().flatten().flatten() {
         let (zdroj, kam) = (e.path(), ciel.join(e.file_name()));
         if !kam.exists() {
             presunute |= fs::rename(&zdroj, &kam).is_ok();
         } else if zdroj.is_dir() && kam.is_dir() {
-            presunute |= zluc_priecinok(&zdroj, &kam);
-        } else if zdroj.is_file() && kam.is_file() && rovnaky_obsah(&zdroj, &kam) {
+            presunute |= zluc_priecinok(&zdroj, &kam, smie_mazat);
+        } else if smie_mazat && zdroj.is_file() && kam.is_file() && rovnaky_obsah(&zdroj, &kam) {
             presunute |= fs::remove_file(&zdroj).is_ok();
         }
     }
-    let _ = fs::remove_dir(z);
+    if smie_mazat {
+        // len prázdny priečinok (remove_dir neprázdny neodstráni)
+        let _ = fs::remove_dir(z);
+    }
     presunute
 }
 
@@ -295,7 +313,8 @@ pub fn zdvojeny(cesta: &str, polozky: &[crate::zoznam::Zariadenie]) -> bool {
 
 /// R254: priečinky zariadení podľa zoznamu – starý tvar (R247), iné číslo alebo názov (A11: server očísloval krabičky
 /// skôr, než dostal zoznam z PC) sa premenuje na `01 názov (aa-bb-…)`; ak cieľ už je, obsah sa zlúči.
-pub fn premenuj(koren: &Path, polozky: &[crate::zoznam::Zariadenie]) -> usize {
+/// `smie_mazat` = beží server zberača ([`zluc_priecinok`], H327); premenovanie a presun nič nemažú.
+pub fn premenuj(koren: &Path, polozky: &[crate::zoznam::Zariadenie], smie_mazat: bool) -> usize {
     let mut n = 0;
     for z in fs::read_dir(koren).into_iter().flatten().flatten() {
         let meno = z.file_name().to_string_lossy().to_string();
@@ -306,7 +325,7 @@ pub fn premenuj(koren: &Path, polozky: &[crate::zoznam::Zariadenie]) -> usize {
         }
         if !nove.exists() {
             n += usize::from(fs::rename(z.path(), &nove).is_ok());
-        } else if zluc_priecinok(&z.path(), &nove) {
+        } else if zluc_priecinok(&z.path(), &nove, smie_mazat) {
             n += 1;
         }
     }
@@ -355,7 +374,7 @@ mod skusky {
         fs::write(zle.join("2026-11-28 12-00 a5036cc/b.txt"), "len server").unwrap();
         fs::write(dobre.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
         let zoznam = crate::zoznam::citaj("2 | 46:00:00:00:00:02 | X96 Max Plus\n");
-        assert_eq!(premenuj(&d, &zoznam), 1);
+        assert_eq!(premenuj(&d, &zoznam, true), 1);
         assert_eq!(fs::read_to_string(dobre.join("2026-11-29 00-05 63feb51/12.txt")).unwrap(), "nove");
         assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/b.txt")).unwrap(), "len server");
         assert_eq!(
@@ -376,7 +395,15 @@ mod skusky {
         // rozhodnutie vlastníka 29. 11. 10:23: rovnaká kópia zo zdvojeného priečinka zmizne, potom aj priečinok;
         // dáta ostanú v správnom priečinku
         fs::write(zle.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
-        premenuj(&d, &zoznam);
+        // H327: zberač na PC nič nemaže – rovnaká kópia aj zdvojený priečinok ostanú
+        premenuj(&d, &zoznam, false);
+        assert_eq!(
+            fs::read_to_string(zle.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(),
+            "pc",
+            "PC rovnakú kópiu nezmazalo"
+        );
+        // server (výnimka vlastníka) áno
+        premenuj(&d, &zoznam, true);
         assert!(!zle.exists(), "zdvojený priečinok s rovnakými kópiami zmizol");
         assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(), "pc");
         assert!(!zdvojeny("02 X96 Max Plus (46-00-00-00-00-02)/2026-11-28 12-00 a5036cc/a.txt", &zoznam));

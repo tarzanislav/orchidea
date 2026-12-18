@@ -183,18 +183,38 @@ mod windows {
 
 /// R266: denník zberača v priečinku MERANIA – každý riadok okna aj s dátumom, priebežne (relácia A ho číta).
 const DENNIK: &str = "_dennik-zberaca.txt";
-/// Pri tejto veľkosti sa denník presunie do `_dennik-zberaca-stary.txt` (ostane jeden starší).
+/// Pri tejto veľkosti sa denník premenuje na `_dennik-zberaca-RRRR-MM-DD_HH-MM-SS.txt` a začne sa nový.
+/// **H327:** starší denník sa **nikdy nemaže** (v priečinku meraní sa nič nemaže) – predtým ostával len jeden
+/// `_dennik-zberaca-stary.txt` a každý ďalší presun zmazal ten predošlý.
 const DENNIK_NAJVIAC_B: u64 = 4 << 20;
+
+/// Meno odloženého denníka s časom presunu; `poradie` > 1 pridá `-N` (v tej istej sekunde už taký je).
+fn meno_stareho_dennika(c: sklad::Cas, poradie: u32) -> String {
+    let zaklad = format!("_dennik-zberaca-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", c.0, c.1, c.2, c.3, c.4, c.5);
+    if poradie > 1 { format!("{zaklad}-{poradie}.txt") } else { format!("{zaklad}.txt") }
+}
+
+/// H327: presunie príliš veľký denník pod meno s časom `c`. Nič nemaže ani neprepíše: obsadené meno sa preskočí
+/// (ďalšie poradie) a keď sa presun nepodarí, denník ostane a píše sa doň ďalej. Vráti nové meno.
+fn odloz_dennik(cesta: &std::path::Path, c: sklad::Cas) -> Option<PathBuf> {
+    for poradie in 1..=1000 {
+        let stary = cesta.with_file_name(meno_stareho_dennika(c, poradie));
+        // `rename` by existujúci súbor prepísal (zmazal) – preto najprv kontrola
+        if stary.symlink_metadata().is_ok() {
+            continue;
+        }
+        return std::fs::rename(cesta, &stary).is_ok().then_some(stary);
+    }
+    None
+}
 /// Posledné riadky denníka v pamäti (najviac 1000) – okno ich ukáže, aj keď sa denník nedá zapísať.
 static POSLEDNE_RIADKY: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-/// Otvorí denník na pripisovanie; príliš veľký najprv presunie.
+/// Otvorí denník na pripisovanie; príliš veľký najprv odloží pod meno s dátumom ([`odloz_dennik`]).
 fn otvor_dennik(cesta: &std::path::Path) -> Option<std::fs::File> {
     if std::fs::metadata(cesta).is_ok_and(|m| m.len() >= DENNIK_NAJVIAC_B) {
-        let stary = cesta.with_file_name("_dennik-zberaca-stary.txt");
-        let _ = std::fs::remove_file(&stary);
-        let _ = std::fs::rename(cesta, stary);
+        let _ = odloz_dennik(cesta, cas());
     }
     std::fs::OpenOptions::new().create(true).append(true).open(cesta).ok()
 }
@@ -435,7 +455,8 @@ fn main() {
         eprintln!("nastavenie sa nepodarilo uložiť: {e}");
     }
     let ponuky = aktualizacia::Ponuky::novy(&priecinok);
-    let sklad = match sklad::Sklad::novy(&priecinok) {
+    // H327: len server smie pri zlučovaní zdvojených priečinkov odstrániť rovnaké kópie
+    let sklad = match sklad::Sklad::pre(&priecinok, server) {
         Ok(s) => s,
         Err(e) => koniec_s_chybou(s_oknom, &format!("priečinok {} sa nedá použiť: {e}", priecinok.display())),
     };
@@ -496,6 +517,7 @@ fn main() {
         domov: Default::default(),
         tematicke: Default::default(),
         internet: Default::default(),
+        nonce: Default::default(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
     if z.server {
@@ -948,6 +970,14 @@ mod skusky {
         None
     }
 
+    /// H327: ďalšie číslo správy (nonce) skúšobnej krabičky – ako v prevádzke sa žiadne neopakuje.
+    fn dalsie_cislo(pocitadlo: &std::cell::Cell<u32>) -> [u8; 12] {
+        pocitadlo.set(pocitadlo.get() + 1);
+        let mut n = [3u8; 12];
+        n[..4].copy_from_slice(&pocitadlo.get().to_le_bytes());
+        n
+    }
+
     /// Dočasný priečinok skúšky – vo WebAssembly (WASI) v pracovnom priečinku (temp_dir a process::id tam nie sú).
     fn docasny(meno: &str) -> std::path::PathBuf {
         let zaklad =
@@ -983,6 +1013,7 @@ mod skusky {
                 domov: Default::default(),
                 tematicke: Default::default(),
                 internet: Default::default(),
+                nonce: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(novy_zberac(&ds, true)) else {
@@ -1017,6 +1048,7 @@ mod skusky {
         synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
         assert_eq!(na_pc(&dp), pred);
         // krabička bez balíka dostane celý (overený kľúčom domácnosti)
+        let cislo = std::cell::Cell::new(0u32);
         let krabicka = |odtlacok: &str, kluc: [u8; 32], adresa: SocketAddr| {
             let s = Sprava::nova()
                 .s("zariadenie", "Amlogic X96")
@@ -1024,7 +1056,8 @@ mod skusky {
                 .s("mac", "02:00:00:00:00:02")
                 .s("ziadost", kd::ZIADOST)
                 .s(kd::POLE_ODTLACKU, odtlacok);
-            zber::poziadaj(adresa, &kluc, &[3; 12], &s, Duration::from_secs(3))
+            // H327: každá správa má nové číslo (nonce) – opakované zberač odmietne
+            zber::poziadaj(adresa, &kluc, &dalsie_cislo(&cislo), &s, Duration::from_secs(3))
         };
         let d = krabicka("", kluc, adresa).unwrap();
         let kd::Odpoved::Novy(b, zapis) = kd::rozober_odpoved(&d).unwrap() else { panic!("bez balíka") };
@@ -1069,6 +1102,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1086,9 +1120,11 @@ mod skusky {
         assert!(t.posli_serveru(&mut sv, &dp).unwrap().is_none(), "bez zmeny nič");
         // balík _domov sa súborom pravidiel nezmenil – server ho od PC nedostane znova
         assert!(domov::Domov::default().posli_serveru(&mut sv, &dp).unwrap().is_none());
+        let cislo = std::cell::Cell::new(0u32);
         let krabicka = |s: Sprava| {
             let s = s.s("zariadenie", "Amlogic X96").s("meno", "x96").s("mac", "02:00:00:00:00:02");
-            zber::poziadaj(adresa, &kluc, &[3; 12], &s, Duration::from_secs(3)).unwrap()
+            // H327: každá správa má nové číslo (nonce) – opakované zberač odmietne
+            zber::poziadaj(adresa, &kluc, &dalsie_cislo(&cislo), &s, Duration::from_secs(3)).unwrap()
         };
         let d = krabicka(Sprava::nova().s("ziadost", kt::ZIADOST).s(kt::POLE_ODTLACKU, ""));
         let kt::Odpoved::Nove(pr, zapis) = kt::rozober_odpoved(&d).unwrap() else { panic!("bez pravidiel") };
@@ -1137,6 +1173,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1171,6 +1208,71 @@ mod skusky {
         let mut cudzi =
             synchronizacia::SietovyServer { adresa, kluc: [1; 32], nonce: synchronizacia::Nonce::default() };
         assert!(synchronizacia::synchronizuj(&mut cudzi, &dp).is_err());
+    }
+
+    /// H327 (mapa H326, bod 6): ten istý rámec poslaný druhý raz zberač odmietne **bez odpovede** – druhá odpoveď by
+    /// bola zašifrovaná tým istým kľúčom a číslom ako prvá. Záznam sa uloží len raz.
+    #[test]
+    fn h327_opakovany_ramec_bez_odpovede() {
+        let d = docasny("h327-nonce");
+        let kluc = [7u8; 32];
+        let hlasenia = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let h2 = hlasenia.clone();
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&d).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&d),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 18, 16, 0, 0),
+            hlas: Box::new(move |t| h2.lock().unwrap().push(t.to_string())),
+            server: true,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+            sledovanie: None,
+            domov: Default::default(),
+            tematicke: Default::default(),
+            internet: Default::default(),
+            nonce: Default::default(),
+        });
+        let Some((a, _, p)) = na_slucke(z.clone()) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        let s = Sprava::nova()
+            .s("zariadenie", "X96 Max Plus")
+            .s("mac", "02:00:00:00:00:27")
+            .s("verzia", "h327")
+            .s("beh", "beh-h327")
+            .s("zaznam", "0")
+            .s_obsahom(b"meranie\n".to_vec());
+        let nonce = [0x27u8; 12];
+        let ramec = zber::zabal(&kluc, &nonce, &s.do_bajtov());
+        let posli_ramec = |ramec: &[u8]| -> std::io::Result<Vec<u8>> {
+            use std::io::Write;
+            let mut t = std::net::TcpStream::connect_timeout(&adresa, Duration::from_secs(3))?;
+            t.set_read_timeout(Some(Duration::from_secs(3)))?;
+            t.write_all(ramec)?;
+            zber::citaj_ramec(&mut t)
+        };
+        // prvý raz: overená odpoveď
+        let prva = posli_ramec(&ramec).unwrap();
+        assert!(zber::over_odpoved(&kluc, &nonce, &prva).unwrap().starts_with("ok"));
+        // ten istý rámec znova (zachytený v sieti): spojenie sa zavrie bez odpovede
+        assert!(posli_ramec(&ramec).is_err(), "na opakovaný rámec zberač nesmie odpovedať");
+        assert!(posli_ramec(&ramec).is_err());
+        assert_eq!(z.nonce.odmietnute(), 2);
+        // nová správa s novým číslom prejde ďalej
+        let ok = zber::posli(adresa, &kluc, &[0x28; 12], &s, Duration::from_secs(3)).unwrap();
+        assert!(ok.starts_with("ok"), "{ok}");
+        // záznam je uložený raz a okno dostalo jedno hlásenie o opakovaní
+        let zaznamy: Vec<_> =
+            synchronizacia::zoznam(&d).into_keys().filter(|c| c.ends_with("zaznamy.txt")).collect();
+        assert_eq!(zaznamy.len(), 1, "{zaznamy:?}");
+        assert_eq!(std::fs::read_to_string(d.join(&zaznamy[0])).unwrap(), "meranie\n");
+        let h = hlasenia.lock().unwrap();
+        assert_eq!(h.iter().filter(|t| t.contains("opakovaný rámec")).count(), 1, "{h:?}");
+        drop(h);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1213,6 +1315,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1270,6 +1373,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z.clone()) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1345,6 +1449,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1452,6 +1557,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1567,6 +1673,7 @@ mod skusky {
             domov: Default::default(),
             tematicke: Default::default(),
             internet: Default::default(),
+            nonce: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1630,6 +1737,7 @@ mod skusky {
                 domov: Default::default(),
                 tematicke: Default::default(),
                 internet: Default::default(),
+                nonce: Default::default(),
             })
         };
         let Some((a, _, p)) = na_slucke(zberac(&ds, true, &subor_servera)) else {
@@ -1726,10 +1834,35 @@ mod skusky {
         let r: Vec<&str> = text.lines().collect();
         assert_eq!(r.len(), 2);
         assert!(r[0].ends_with("  prvý riadok") && r[0].as_bytes()[4] == b'-' && r[0].as_bytes()[13] == b':');
-        std::fs::write(&cesta, vec![b'x'; DENNIK_NAJVIAC_B as usize]).unwrap();
-        drop(otvor_dennik(&cesta));
-        assert_eq!(std::fs::metadata(d.join("_dennik-zberaca-stary.txt")).unwrap().len(), DENNIK_NAJVIAC_B);
-        assert_eq!(std::fs::metadata(&cesta).unwrap().len(), 0);
+        // H327: príliš veľký denník sa premenuje dátumom; starší odložený (aj starý `-stary.txt`) sa nikdy nezmaže
+        std::fs::write(d.join("_dennik-zberaca-stary.txt"), "z minulosti").unwrap();
+        let odlozene = |d: &std::path::Path| {
+            let mut v: Vec<(String, u64)> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| (e.file_name().to_string_lossy().to_string(), e.metadata().unwrap().len()))
+                .filter(|(m, _)| m.starts_with("_dennik-zberaca-2") || m.starts_with("_dennik-zberaca-1"))
+                .collect();
+            v.sort();
+            v
+        };
+        for kolo in 1..=3usize {
+            std::fs::write(&cesta, vec![b'a' + kolo as u8; DENNIK_NAJVIAC_B as usize + kolo]).unwrap();
+            drop(otvor_dennik(&cesta));
+            assert_eq!(std::fs::metadata(&cesta).unwrap().len(), 0, "nový denník začína prázdny");
+            let o = odlozene(&d);
+            assert_eq!(o.len(), kolo, "každý presun pridá súbor a žiadny nezmizne: {o:?}");
+            assert!(o.iter().any(|(_, b)| *b == DENNIK_NAJVIAC_B + kolo as u64), "{o:?}");
+        }
+        assert_eq!(std::fs::read_to_string(d.join("_dennik-zberaca-stary.txt")).unwrap(), "z minulosti");
+        // obsadené meno sa neprepíše – ďalší presun v tej istej sekunde dostane poradie
+        let c = (2026, 12, 18, 20, 0, 0);
+        assert_eq!(meno_stareho_dennika(c, 1), "_dennik-zberaca-2026-12-18_20-00-00.txt");
+        std::fs::write(d.join(meno_stareho_dennika(c, 1)), "prvý").unwrap();
+        std::fs::write(&cesta, "druhý").unwrap();
+        assert_eq!(odloz_dennik(&cesta, c), Some(d.join("_dennik-zberaca-2026-12-18_20-00-00-2.txt")));
+        assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 1))).unwrap(), "prvý");
+        assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 2))).unwrap(), "druhý");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

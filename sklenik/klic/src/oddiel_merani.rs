@@ -20,15 +20,31 @@ pub fn disk_oddielu(oddiel: &str) -> Option<String> {
         .map(|m| m.to_string_lossy().to_string())
 }
 
+/// H327: smie sa na disku `disk` druhu `skratka` ([`crate::zaznam::druh_disku`]) meniť tabuľka oddielov? Len karta
+/// SD a USB disk – eMMC, neznámy typ `mmcblk` (má skratku eMMC) ani iné zariadenia (NVMe, zram, loop…) nie.
+pub fn smie_dostat_oddiel(disk: &str, skratka: &str) -> bool {
+    (disk.starts_with("mmcblk") && skratka == "SD") || (disk.starts_with("sd") && skratka == "USB")
+}
+
 /// Zaistí druhý oddiel FAT32 na disku prvého oddielu `oddiel`: ak už je (v jadre), vráti jeho meno; ak nie je
 /// a za prvým oddielom je aspoň 2 GiB voľného miesta, vytvorí ho s menovkou `menovka` (KORENE – MBR len jeden
 /// záznam, FAT32 do nepridelenej oblasti, overenie čítaním) a ohlási jadru (BLKPG). `None` – oddiel nie je
 /// a nevznikol (dôvod ohlási `hlas`).
+///
+/// **H327:** vnútorná pamäť (eMMC) a `mmcblk` neznámeho typu sa odmietnu tu, nie až u volajúceho – tabuľka oddielov
+/// vnútornej pamäte TV krabičky sa nesmie zmeniť za žiadnych okolností (Android ostáva nedotknutý).
 pub fn zaisti_druhy(oddiel: &str, menovka: &[u8; 11], hlas: fn(&str)) -> Option<String> {
     let disk = disk_oddielu(oddiel)?;
     let druhy = meno_oddielu(&disk, 2);
     if Path::new("/sys/class/block").join(&druhy).exists() {
         return Some(druhy);
+    }
+    // H327: až tu – existujúci oddiel sa len vráti (nič sa nezapisuje), nový sa na vnútornej pamäti nezakladá
+    if !smie_dostat_oddiel(&disk, crate::zaznam::druh_disku(&disk).1) {
+        hlas(&format!(
+            "druhý oddiel karty: disk {disk} je vnútorná pamäť alebo neznámy typ – nič sa nemení (H327)"
+        ));
+        return None;
     }
     let sektorov: u64 = fs::read_to_string(format!("/sys/block/{disk}/size")).ok()?.trim().parse().ok()?;
     let mut d = match fs::OpenOptions::new().read(true).write(true).open(format!("/dev/{disk}")) {
@@ -63,4 +79,22 @@ pub fn zaisti_druhy(oddiel: &str, menovka: &[u8; 11], hlas: fn(&str)) -> Option<
         std::thread::sleep(Duration::from_millis(100));
     }
     Some(druhy)
+}
+
+#[cfg(test)]
+mod testy {
+    use super::smie_dostat_oddiel;
+
+    /// H327: tabuľka oddielov sa mení len na karte SD a USB disku – nikdy na vnútornej pamäti ani pri neistote.
+    #[test]
+    fn h327_druhy_oddiel_len_na_karte_a_usb() {
+        assert!(smie_dostat_oddiel("mmcblk0", "SD"));
+        assert!(smie_dostat_oddiel("sda", "USB"));
+        // eMMC aj neznámy typ (druh_disku ho hlási ako eMMC)
+        assert!(!smie_dostat_oddiel("mmcblk2", "eMMC"));
+        assert!(!smie_dostat_oddiel("nvme0n1", "NVMe"));
+        assert!(!smie_dostat_oddiel("loop0", "disk"));
+        assert!(!smie_dostat_oddiel("sda", "SD"));
+        assert!(!smie_dostat_oddiel("mmcblk0", "USB"));
+    }
 }

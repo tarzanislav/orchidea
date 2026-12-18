@@ -497,10 +497,7 @@ impl OddielKarty {
     /// Oddiely spúšťacieho disku (`mmcblk0`, `sda` …) v poradí R420.
     #[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
     pub fn spustacieho_disku(disk: &str) -> io::Result<OddielKarty> {
-        let prvy = crate::zaznam::najdi_nosice(Some(disk))
-            .into_iter()
-            .find(|x| x.oddiel.starts_with(disk))
-            .ok_or_else(|| {
+        let prvy = crate::zaznam::nosic_spustaciho(Some(disk)).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "prvý oddiel FAT spúšťacieho disku nie je")
         })?;
         Ok(OddielKarty {
