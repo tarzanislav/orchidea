@@ -281,6 +281,10 @@ mod takt_dekodera;
 // paketov a hlásenia meson-vdec z jadra (pruhy a kocky filmu H.264 na 02)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod rozbor_toku;
+// H323 (A, 18. 12. 2026): snímková frekvencia z časov prvých paketov ešte pred voľbou režimu TV (film 25 snímok/s,
+// ktorý kontajner hlási ako 24 – trhanie a falošný poplach ochrany taktu VDEC_1)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod fps_paketov;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;

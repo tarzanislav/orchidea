@@ -595,16 +595,23 @@ pub(crate) struct TaktFilmu {
 impl TaktFilmu {
     /// Ochrana zasiahla: parameter jadra späť na 666 MHz, druh do pamäte (proces hneď, karta vo vlákne), riadok
     /// denníka. H270: dekodér sa kvôli tomu počas filmu nereštartuje – takt platí od ďalšieho spustenia VDEC_1.
-    fn vrat_plny(&mut self, n: &crate::takt_dekodera::Nestiha) {
+    /// **H323 (opatrenie 1b):** `nezhoda_fps` – vynechané snímky vysvetľuje frekvencia (časy paketov nesúhlasia
+    /// s režimom, `FILM_FPS zhoda=nie`), nie dekodér: 666 MHz pre zvyšok filmu ostáva (poistka), ale do pamäte procesu
+    /// ani karty sa nič nezapíše (17. 12. a 14. 12. tak vznikli falošné záznamy `h264_1920x1080@24`).
+    fn vrat_plny(&mut self, n: &crate::takt_dekodera::Nestiha, nezhoda_fps: bool) {
         use crate::takt_dekodera as td;
         let zapis = td::zapis_parameter(0);
         let mhz = self.strazca.mhz();
+        let chyba_zapisu = if zapis.is_err() { " chyba=zapis" } else { "" };
+        if nezhoda_fps {
+            println!("{} dovod_pamate=fps_nezhoda{chyba_zapisu}", td::riadok_nestiha(&self.druh, n, "nie"));
+            return;
+        }
         PAMAT_TAKTU.lock().unwrap_or_else(|e| e.into_inner()).push(self.druh.clone());
         let karta = crate::pocasie_domova::karta();
         println!(
-            "{}{}",
+            "{}{chyba_zapisu}",
             td::riadok_nestiha(&self.druh, n, if karta.is_some() { "karta" } else { "proces" }),
-            if zapis.is_err() { " chyba=zapis" } else { "" }
         );
         if let Some(k) = karta {
             let druh = self.druh.clone();
@@ -1462,6 +1469,20 @@ fn prehraj_vnutro(
     };
     // H171: rozpis štartu – kontajner otvorený
     v.start_otvorene_ms = Some(start.elapsed().as_millis() as u64);
+    // **H323 (posudok H320, opatrenie 1):** stopa videa pre hardvérový dekodér a časy jej prvých paketov ešte pred
+    // voľbou režimu TV (súbežne s otváraním karty) – film 25 snímok/s, ktorý kontajner hlási ako 24, inak hrá na 24 Hz
+    // a vynechá snímku každú sekundu; živá stanica nie (čakala by na vysielanie). Pakety ostávajú v `Predcitany`.
+    let index_videa = k
+        .stopy()
+        .iter()
+        .position(|s| s.druh == DruhStopy::Video && TokVidea::z_kodeku(&s.kodek).and_then(fourcc).is_some());
+    let (k, predcitanie) = match index_videa {
+        Some(i) if nazov != "prud" => {
+            let (k, p) = crate::fps_paketov::predcitaj(k, i);
+            (k, Some(p))
+        }
+        _ => (k, None),
+    };
     // H253: karta otvorená súbežne – (výsledok, čas otvárania); vlákno, ktoré spadlo, = otvoriť ako doteraz
     let mut karta_vopred = karta_vopred.and_then(|h| h.join().ok());
     // prúd len so zvukom (rádio, I2): obrazovku drží hostiteľ – KMS sa neotvorí (otvorenú z predošlej stanice
@@ -1484,10 +1505,8 @@ fn prehraj_vnutro(
     }
     // video z kontajnera (rozmery a frekvencia pre režim obrazovky) ešte pred jadrom prehrávania: zvuk na RPi sa dá
     // otvoriť až keď beží obraz (R229) a jadro prehrávania potrebuje schopnosti zvuku
-    let stopa_videa = k
-        .stopy()
-        .iter()
-        .find(|s| s.druh == DruhStopy::Video && TokVidea::z_kodeku(&s.kodek).and_then(fourcc).is_some())
+    let stopa_videa = index_videa
+        .and_then(|i| k.stopy().get(i))
         .cloned()
         .ok_or("súbor nemá video H.264 ani HEVC pre hardvérový dekodér")?;
     let tok = TokVidea::z_kodeku(&stopa_videa.kodek).ok_or("kodek videa")?;
@@ -1495,7 +1514,18 @@ fn prehraj_vnutro(
     let par = stopa_videa.video.ok_or("video bez rozmerov")?;
     let (vw, vh) = (par.sirka, par.vyska);
     let zobrazene = par.zobrazena_sirka.zip(par.zobrazena_vyska);
-    let fps = par.snimkova_frekvencia.map(|z| z.ako_f64());
+    let fps_kontajnera = par.snimkova_frekvencia.map(|z| z.ako_f64());
+    // H323: frekvencia pre režim TV a takt VDEC_1 – kontajner, ak s ním časy prvých paketov súhlasia do 1 %, inak
+    // z časov (riadok `FILM_FPS_START`)
+    let fps = match &predcitanie {
+        Some(p) => {
+            let casy = crate::fps_paketov::fps_z_casov(&p.pts_ns);
+            let (fps, zdroj) = crate::fps_paketov::rozhodni(fps_kontajnera, casy);
+            hlas(&crate::fps_paketov::riadok(fps_kontajnera, casy, fps, zdroj, p));
+            fps
+        }
+        None => fps_kontajnera,
+    };
     // H50, H61: hardvér V4L2, ak tok vie; HEVC a H.264 bez hardvéru softvérom (vlastné dekodéry B)
     let cesta = vyber_dekodera(tok, v4l2::najdi())
         .ok_or_else(|| format!("hardvérový dekodér {} nie je", v4l2::nazov(fourcc)))?;
@@ -1742,7 +1772,8 @@ fn prehraj_vnutro(
     let (mut takt_filmu, _po_filme) = takt_vdec1_pred_dekoderom(&dekoder.ovladac, tok, (vw, vh), fps, hlas);
     // H310: rozbor toku (hlavičky H.264, fps z časov paketov, hlásenia meson-vdec z jadra) – pred otvorením dekodéra,
     // aby hlásenia jadra od jeho spustenia boli v počtoch
-    let mut rozbor = crate::rozbor_toku::RozborToku::novy(fourcc == v4l2::H264, fps, rezim.obnova);
+    let mut rozbor =
+        crate::rozbor_toku::RozborToku::novy(fourcc == v4l2::H264, fps_kontajnera, fps, rezim.obnova);
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
@@ -2465,7 +2496,8 @@ fn slucka(
                 u64::from(v.posunov),
                 s.pauza || spanok.is_some(),
             ) {
-                t.vrat_plny(&n);
+                // H323: frekvencia z časov paketov nesúhlasí s režimom → vynechávanie nie je od taktu
+                t.vrat_plny(&n, rozbor.nezhoda_fps());
             }
         }
         if straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza) {

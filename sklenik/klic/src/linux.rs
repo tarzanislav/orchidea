@@ -2813,6 +2813,21 @@ pub fn spusti() {
                 "vypnuté – 666 MHz"
             }
         ));
+        // H323 (posudok H320, opatrenie 1c): falošné zlyhania 14. a 17. 12. (film 25 snímok/s s kontajnerom 24) preč
+        // z pamäte na karte – raz; nový záznam so značkou H323 ostáva
+        if let Some(karta) = crate::pocasie_domova::karta() {
+            match crate::takt_dekodera::zmaz_falosne(&karta) {
+                Ok(z) if z.is_empty() => {}
+                Ok(z) => hlas(&format!(
+                    "takt dekodéra VDEC_1: z pamäte zlyhaní zmazané falošné záznamy {} (H323 – film 25 snímok/s \
+                     s kontajnerom 24 nebol pomalý dekodér)",
+                    z.join(", ")
+                )),
+                Err(e) => {
+                    hlas(&format!("takt dekodéra VDEC_1: pamäť zlyhaní sa nedala vyčistiť ({e}) (H323)"))
+                }
+            }
+        }
     }
     let mut chladne = if chladne_zapnute {
         ChladnePrehravanie::nove(&hw.takty(), hw.jadier(), parkovat_mozno)

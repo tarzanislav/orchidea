@@ -12,7 +12,9 @@
 //!   4 riadky každého radu makroblokov – riadok ukáže, či to film má (a či idc 2 alebo viac rezov).
 //! * **`FILM_FPS`** – snímková frekvencia z časov paketov (medián rozdielu) proti frekvencii z kontajnera, ktorou sa
 //!   volí obnova TV. 17. 12. film B: kontajner `fps=24.000`, ale 9358 dekódovaných snímok za 374 s média (25,0/s)
-//!   a `vynechanych=378` (≈ 1/s) – obnova 24 Hz nestačí na 25 snímok/s.
+//!   a `vynechanych=378` (≈ 1/s) – obnova 24 Hz nestačí na 25 snímok/s. **H323:** režim a takt sa už volia podľa
+//!   časov prvých paketov (`crate::fps_paketov`, riadok `FILM_FPS_START`); `zhoda=` teraz porovnáva časy
+//!   s frekvenciou, podľa ktorej sa režim volil (`pouzite=`), a `zhoda=nie` zakáže ochrane taktu zápis do pamäte.
 //! * **`FILM_JADRO_VDEC`** – hlásenia ovládača meson-vdec v `/dev/kmsg` počas filmu: „decoder error(s) happened,
 //!   count N“ (firmvér našiel chybu v toku a ukryl ju), „unable to pad start code“ (paket bez výplne parsera) a iné.
 //!
@@ -31,10 +33,15 @@ const VZORIEK_FPS: usize = 240;
 /// Hlásenia jadra sa čítajú po toľkých paketoch (≈ 10 s) – kruh jadra sa medzitým nezaplní.
 const KMSG_PO_PAKETOCH: u64 = 256;
 
+/// **H323:** časy a použitá frekvencia sa zhodujú, keď sa líšia menej ako o 0,5 % (24 a 25 o 4 %).
+const ZHODA_FPS: f64 = 0.005;
+
 /// Rozbor toku jedného filmu (dekodér meson-vdec, V4L2).
 pub struct RozborToku {
     h264: bool,
     fps_kontajnera: Option<f64>,
+    /// H323: frekvencia, podľa ktorej sa volil režim TV a takt (kontajner alebo časy prvých paketov)
+    fps_pouzite: Option<f64>,
     obnova_hz: f64,
     sady: Sady,
     /// popis SPS a PPS prvého rezu (aktuálny) a počet zmien
@@ -64,12 +71,19 @@ pub struct RozborToku {
 }
 
 impl RozborToku {
-    /// `h264` – tok je H.264 (inak len `FILM_FPS` a `FILM_JADRO_VDEC`); `fps_kontajnera` – frekvencia, podľa ktorej sa
-    /// volila obnova; `obnova_hz` – nastavená obnova TV.
-    pub fn novy(h264: bool, fps_kontajnera: Option<f64>, obnova_hz: f64) -> RozborToku {
+    /// `h264` – tok je H.264 (inak len `FILM_FPS` a `FILM_JADRO_VDEC`); `fps_kontajnera` – frekvencia z kontajnera;
+    /// `fps_pouzite` – frekvencia, podľa ktorej sa volila obnova a takt (H323: kontajner alebo časy prvých paketov);
+    /// `obnova_hz` – nastavená obnova TV.
+    pub fn novy(
+        h264: bool,
+        fps_kontajnera: Option<f64>,
+        fps_pouzite: Option<f64>,
+        obnova_hz: f64,
+    ) -> RozborToku {
         RozborToku {
             h264,
             fps_kontajnera,
+            fps_pouzite,
             obnova_hz,
             sady: Sady::nove(),
             popis_sad: None,
@@ -212,30 +226,46 @@ impl RozborToku {
         }
     }
 
-    /// Snímková frekvencia z časov paketov: medián kladných rozdielov zoradených časov (poradie dekódovania pri
-    /// obrazoch B nevadí; posun alebo nespojitosť pokazí len jeden rozdiel).
+    /// Snímková frekvencia z časov paketov (zoradené časy, priemer rozdielov blízko mediánu – H323,
+    /// [`crate::fps_paketov::fps_z_casov`]; poradie dekódovania pri obrazoch B nevadí, posun alebo nespojitosť sa
+    /// nepočíta).
     pub fn fps_z_casov(&self) -> Option<f64> {
         fps_z_casov(&self.pts)
     }
 
+    /// **H323:** zhoda frekvencie z časov paketov s frekvenciou, podľa ktorej sa volil režim TV a takt: `Some(true)`
+    /// áno, `Some(false)` nie, `None` neznáme (málo časov alebo frekvencia neznáma).
+    pub fn zhoda_fps(&self) -> Option<bool> {
+        let c = self.fps_z_casov()?;
+        let k = self.fps_pouzite.filter(|k| *k > 0.0)?;
+        Some(((c - k) / k).abs() < ZHODA_FPS)
+    }
+
+    /// **H323 (opatrenie 1b):** vynechané snímky vysvetľuje frekvencia, nie dekodér – časy paketov nesúhlasia
+    /// s frekvenciou režimu (`FILM_FPS zhoda=nie`) alebo obnova TV je nižšia ako snímky za sekundu z časov (film 25
+    /// snímok/s na 24 Hz vynechá snímku každú sekundu pri akomkoľvek takte). Ochrana taktu potom nezapisuje do pamäte.
+    pub fn nezhoda_fps(&self) -> bool {
+        let pomala_obnova = self
+            .fps_z_casov()
+            .is_some_and(|c| self.obnova_hz > 0.0 && self.obnova_hz < c * (1.0 - ZHODA_FPS));
+        self.zhoda_fps() == Some(false) || pomala_obnova
+    }
+
     fn riadok_fps(&self) -> String {
         let casy = self.fps_z_casov();
-        let zhoda = match (casy, self.fps_kontajnera) {
-            (Some(c), Some(k)) if k > 0.0 => {
-                if ((c - k) / k).abs() < 0.005 {
-                    "ano"
-                } else {
-                    "nie"
-                }
-            }
-            _ => "?",
+        let zhoda = match self.zhoda_fps() {
+            Some(true) => "ano",
+            Some(false) => "nie",
+            None => "?",
         };
+        let f = |x: Option<f64>| x.map_or("?".into(), |f| format!("{f:.3}"));
         format!(
-            "FILM_FPS kontajner={} casy={} zhoda={zhoda} vzoriek={} obnova_hz={:.3} (H310)",
-            self.fps_kontajnera.map_or("?".into(), |f| format!("{f:.3}")),
-            casy.map_or("?".into(), |f| format!("{f:.3}")),
+            "FILM_FPS kontajner={} casy={} zhoda={zhoda} vzoriek={} obnova_hz={:.3} pouzite={} (H310, H323)",
+            f(self.fps_kontajnera),
+            f(casy),
             self.pts.len(),
-            self.obnova_hz
+            self.obnova_hz,
+            f(self.fps_pouzite),
         )
     }
 
@@ -328,18 +358,10 @@ fn popis_sad(s: &Sps, p: &Pps) -> String {
     )
 }
 
-/// Medián kladných rozdielov zoradených časov (ns) → snímky za sekundu.
+/// Zoradené časy (ns) → snímky za sekundu. **H323:** priemer rozdielov blízko mediánu, nie medián – časy Matroska
+/// sú v ms a medián 23,976 snímok/s (rozdiely 41 a 42 ms) by bol 23,81 (`zhoda=nie` pri každom bežnom filme MKV).
 fn fps_z_casov(pts: &[i64]) -> Option<f64> {
-    let mut t = pts.to_vec();
-    t.sort_unstable();
-    t.dedup();
-    let mut d: Vec<i64> = t.windows(2).map(|w| w[1] - w[0]).filter(|&x| x > 0).collect();
-    if d.len() < 8 {
-        return None;
-    }
-    d.sort_unstable();
-    let m = d[d.len() / 2];
-    (m > 0).then(|| 1e9 / m as f64)
+    crate::fps_paketov::fps_z_casov(pts)
 }
 
 /// Hlásenia ovládača meson-vdec v kruhu jadra (`/dev/kmsg`) od otvorenia – len počty a prvý príklad.
@@ -470,22 +492,64 @@ mod testy {
         let pts: Vec<i64> = (0..100).map(|i| i * 41_708_333).collect();
         assert!((fps_z_casov(&pts).unwrap() - 23.976).abs() < 0.001);
         assert_eq!(fps_z_casov(&[0, 1, 2]), None);
-        let mut r = RozborToku::novy(false, Some(24.0), 24.0);
+        // H323: 23,976 v časoch Matroska (ms) – medián by dal 23,81
+        let pts: Vec<i64> =
+            (0..240).map(|i| ((i as f64 * 1001.0 / 24.0).round() as i64) * 1_000_000).collect();
+        assert!((fps_z_casov(&pts).unwrap() - 23.976).abs() < 0.002);
+        let mut r = RozborToku::novy(false, Some(24.0), Some(24.0), 24.0);
+        assert_eq!(r.zhoda_fps(), None);
+        assert!(!r.nezhoda_fps(), "bez časov nič");
         let mut riadok = None;
         for i in 0..VZORIEK_FPS as i64 {
             riadok = riadok.or(r.pridaj(&[], Some(i * 40_000_000)));
         }
         assert_eq!(
             riadok.as_deref(),
-            Some("FILM_FPS kontajner=24.000 casy=25.000 zhoda=nie vzoriek=240 obnova_hz=24.000 (H310)")
+            Some(
+                "FILM_FPS kontajner=24.000 casy=25.000 zhoda=nie vzoriek=240 obnova_hz=24.000 pouzite=24.000 \
+                 (H310, H323)"
+            )
         );
+        assert_eq!(r.zhoda_fps(), Some(false));
+        assert!(r.nezhoda_fps());
+    }
+
+    /// H323: film B po oprave – kontajner 24, režim a takt podľa časov (25) → `zhoda=ano`; obnova 50 Hz pri 25
+    /// snímkach/s nevynecháva; obnova nižšia ako snímky za sekundu je nezhoda aj pri neznámej použitej frekvencii.
+    #[test]
+    fn h323_zhoda_s_pouzitou_frekvenciou() {
+        let mut r = RozborToku::novy(false, Some(24.0), Some(25.0), 25.0);
+        let mut riadok = None;
+        for i in 0..VZORIEK_FPS as i64 {
+            riadok = riadok.or(r.pridaj(&[], Some(i * 40_000_000)));
+        }
+        assert_eq!(
+            riadok.as_deref(),
+            Some(
+                "FILM_FPS kontajner=24.000 casy=25.000 zhoda=ano vzoriek=240 obnova_hz=25.000 pouzite=25.000 \
+                 (H310, H323)"
+            )
+        );
+        assert!(!r.nezhoda_fps());
+        let mut r = RozborToku::novy(false, Some(25.0), Some(25.0), 50.0);
+        for i in 0..20 {
+            r.pridaj(&[], Some(i * 40_000_000));
+        }
+        assert_eq!(r.zhoda_fps(), Some(true));
+        assert!(!r.nezhoda_fps(), "25 snímok/s na 50 Hz");
+        let mut r = RozborToku::novy(false, None, None, 24.0);
+        for i in 0..20 {
+            r.pridaj(&[], Some(i * 40_000_000));
+        }
+        assert_eq!(r.zhoda_fps(), None);
+        assert!(r.nezhoda_fps(), "25 snímok/s na 24 Hz");
     }
 
     #[test]
     fn h310_rozbor_pcm_rezy() {
         // vlastný tok KLÍČA: 3 snímky IDR, 4 rezy (5 radov MB → 3 rezy po 2 radoch), odblokovanie idc 2
         let snimky: Vec<crate::video::Obraz> = (0..3).map(|n| crate::video::vzor(64, 80, n)).collect();
-        let mut r = RozborToku::novy(true, Some(25.0), 50.0);
+        let mut r = RozborToku::novy(true, Some(25.0), Some(25.0), 50.0);
         for (i, au) in crate::video::h264_pcm_rezy(&snimky, 2, 4).iter().enumerate() {
             r.pridaj(au, Some(i as i64 * 40_000_000));
         }
@@ -510,7 +574,7 @@ mod testy {
     #[test]
     fn h310_rozbor_chybny_rez_bez_sad() {
         // rez bez SPS a PPS – chyba hlavičky sa započíta, nič nepadne
-        let mut r = RozborToku::novy(true, None, 50.0);
+        let mut r = RozborToku::novy(true, None, None, 50.0);
         r.pridaj(&nal(0x65, &[0x88, 0x84, 0x00]), None);
         r.pridaj(&[0, 0, 1], None);
         let riadky = r.riadky();
