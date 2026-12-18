@@ -715,6 +715,14 @@ fn h309_4k_hdr_dv_a_okno_nehratelne() {
     let _ = o.kresli(&v, 1.0);
     assert!(matches!(kluc(&mut o, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(x), .. } if x == "vfhd"));
     assert_eq!(o.okno(), OknoDetailu::Ziadne);
+    // H309 (rozhodnutie 18. 12.): TV bez HDR a FHD nie je – „Pustiť aj tak“ pustí tú istú verziu 4K
+    o.udalost(UdalostDetailuS3::Nehratelne {
+        titul: "uhd1".into(),
+        dovod: "s3.nehratelne.tv_sdr",
+        nahrada: Some("vhdr10".into()),
+    });
+    let _ = o.kresli(&v, 1.0);
+    assert!(matches!(kluc(&mut o, Kluc::Ok), AkciaS3::PrehrajVolbu { verzia: Some(x), .. } if x == "vhdr10"));
     // bez náhrady len Zavrieť; Späť zavrie
     o.udalost(UdalostDetailuS3::Nehratelne {
         titul: "uhd1".into(),

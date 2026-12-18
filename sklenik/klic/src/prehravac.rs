@@ -453,7 +453,7 @@ fn schopnosti_zvuku(
 }
 
 /// EDID zapojeného výstupu HDMI zo sysfs (`/sys/class/drm/card*-HDMI-A-*/edid`) – bez obrazovky (len zvuk).
-fn edid_zo_sysfs() -> Option<Vec<u8>> {
+pub(crate) fn edid_zo_sysfs() -> Option<Vec<u8>> {
     let mut vystupy: Vec<_> = std::fs::read_dir("/sys/class/drm")
         .ok()?
         .flatten()
