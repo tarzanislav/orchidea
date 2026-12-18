@@ -8923,6 +8923,11 @@ impl RiadenieTv {
         matches!(self.faza, FazaTv::Bezi { .. }) && self.hybrid.is_none() && self.meranie.is_none()
     }
 
+    /// **H328:** pády Domova od štartu KLÍČA (posudok zdravia skúšanej verzie).
+    pub fn pady_domova(&self) -> u32 {
+        self.pady.spolu
+    }
+
     /// **H301:** obraz Domova svieti (nie čierny, šetrič ani vypnutý) – inak prvé tlačidlo len prebudí.
     pub fn obraz_zapnuty(&self) -> bool {
         self.obraz.is_none_or(|s| s == slovo_obrazu(StavObrazu::Zapnuty))

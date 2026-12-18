@@ -26,6 +26,12 @@ const PMSG: &str = if cfg!(test) { "/neexistuje/pmsg0" } else { "/dev/pmsg0" };
 /// Paník od štartu procesu (číslo `n=` v riadku).
 static POCET: AtomicU32 = AtomicU32::new(0);
 
+/// **H328:** paník vlákien od štartu procesu (údaj posudku zdravia skúšanej verzie).
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+pub fn pocet() -> u32 {
+    POCET.load(Ordering::Relaxed)
+}
+
 /// Posledný riadok paniky pre zberača – vyberie ho hlavná slučka ([`vyber_pre_zberaca`]).
 static PRE_ZBERACA: Mutex<Option<([u8; DLZKA], usize)>> = Mutex::new(None);
 

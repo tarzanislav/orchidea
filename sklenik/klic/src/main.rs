@@ -332,6 +332,8 @@ mod hyfa_oprava;
 mod hyfa_zaloha;
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod hyfa_zdravie;
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod zdravie_verzie;
 // H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cesta_zvuku;

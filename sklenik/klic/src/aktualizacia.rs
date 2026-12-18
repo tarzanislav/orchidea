@@ -12,7 +12,8 @@
 //!    prečíta `aktualizacia/stav.txt`, overí odtlačky súborov verzie, skopíruje ich do pamäte a spustí nový
 //!    KLÍČ (exec, ostáva procesom 1). Strážny časovač mu odovzdá otvorený.
 //! 4. Nová verzia je **na skúške**: potvrdí ju až overená odpoveď zberača (nová verzia vie prijať ďalšie
-//!    opravy). Bez potvrdenia do 15 minút sa reštartuje; pád, zamrznutie (strážny časovač) aj vypnutie počas
+//!    opravy) **a od H328 posudok zdravia** ([`crate::zdravie_verzie`] – hlavná slučka beží, Domov beží a má
+//!    obraz; nezdravá verzia sa hneď vráti). Bez potvrdenia do 15 minút sa reštartuje; pád, zamrznutie (strážny časovač) aj vypnutie počas
 //!    skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú verziu, alebo KLÍČ z karty.
 //!    Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
@@ -280,6 +281,8 @@ pub fn nastav_spustaci(disk: Option<String>) {
         let mut s = crate::posledna_sanca::zamkni(&SPUSTACI);
         *s = disk;
     }
+    // H328: skúšaná verzia si z karty prečíta, či Domov bežal pred aktualizáciou (základ posudku zdravia)
+    nacitaj_stav_pred();
 }
 
 /// A18: disk, z ktorého krabička štartovala – skúšobné médiá sú na jeho 2. oddiele.
@@ -616,16 +619,20 @@ static POTVRDENE_NA_KARTE: AtomicBool = AtomicBool::new(false);
 /// Nová verzia na skúške: lehota na potvrdenie (overená odpoveď zberača).
 pub fn zacni_skusku() {
     let Rezim::NaSkuske { verzia, pokus } = rezim() else { return };
+    // H328: potvrdenie počká na posudok zdravia (hlavná slučka ho dá do 10 min; len 64-bitový Linux má Domov)
+    if cfg!(target_pointer_width = "64") && crate::zdravie_verzie::ZAPNUTY {
+        ZDRAVIE.store(ZDRAVIE_POSUDZUJE, Ordering::SeqCst);
+    }
     hlas(&format!(
         "aktualizácia (R264): verzia {verzia} na skúške (pokus {pokus} z {NAJVIAC_POKUSOV}) – potvrdí ju odpoveď \
-         zberača do 15 min"
+         zberača a posudok zdravia (H328) do 15 min"
     ));
     let _ = std::thread::Builder::new().name("skuska-verzie".into()).spawn(move || {
         std::thread::sleep(LEHOTA_POTVRDENIA);
         if !POTVRDENE.load(Ordering::Relaxed) {
             hlas(&format!(
-                "aktualizácia (R264): verzia {verzia} sa do 15 min nespojila so zberačom – reštart (štartér ju \
-                 skúsi znova alebo vráti predošlú)"
+                "aktualizácia (R264): verzia {verzia} sa do 15 min nepotvrdila (zberač neodpovedal alebo chýba \
+                 posudok zdravia) – reštart (štartér ju skúsi znova alebo vráti predošlú)"
             ));
             std::thread::sleep(Duration::from_secs(2));
             let _ = sys::vypni(true);
@@ -659,20 +666,31 @@ pub fn hyfa_odklad(odlozit: bool) {
 pub fn hyfa_posudok(stav: u8, dovod: &str) {
     let predtym = HYFA_SKUSKA.swap(stav, Ordering::SeqCst);
     let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
-    if stav != HYFA_NEZDRAVA || predtym == HYFA_NEZDRAVA || POTVRDENE.load(Ordering::Relaxed) {
+    if stav != HYFA_NEZDRAVA {
+        // H328: Hýfa uznala verziu zdravou (alebo prestala posudzovať) – potvrdenie nečaká na ďalšiu odpoveď zberača
+        skus_potvrdit();
         return;
     }
-    hlas(&format!(
-        "aktualizácia (R264, H317): verzia {verzia} nie je zdravá ({dovod}) – návrat k predošlej verzii"
-    ));
+    if predtym == HYFA_NEZDRAVA || POTVRDENE.load(Ordering::Relaxed) {
+        return;
+    }
     crate::zber::hlasenie(&format!(
         "HYFA rozhodnutie co=navrat_verzie preco={dovod} udaje=verzia:{verzia} vysledok=vykonane"
     ));
-    let dovod = dovod.to_string();
+    vrat_verziu(verzia, dovod.to_string(), "H317");
+}
+
+/// Skúšaná verzia `verzia` nie je zdravá: označí sa ako zlyhaná (už sa nespustí ani nenainštaluje) a krabička sa
+/// reštartuje – štartér spustí poslednú potvrdenú verziu, inak KLÍČ z karty. `kto` = kto rozhodol (H317 Hýfa,
+/// H328 posudok zdravia). Riadok zberaču obsahuje „nie je zdravá“ – postupné nasadenie podľa neho verziu zastaví.
+fn vrat_verziu(verzia: String, dovod: String, kto: &'static str) {
+    let t = format!("aktualizácia {verzia} nie je zdravá: {dovod} – návrat k predošlej verzii ({kto})");
+    hlas(&format!("aktualizácia (R264, {kto}): {t}"));
+    crate::zber::hlasenie(&t);
     let _ = std::thread::Builder::new().name("navrat-verzie".into()).spawn(move || {
         if let Err(e) = oznac_zlyhanu(&verzia) {
             hlas(&format!(
-                "aktualizácia (H317): verzia {verzia} sa nedá označiť ako zlyhaná – {e} ({dovod})"
+                "aktualizácia ({kto}): verzia {verzia} sa nedá označiť ako zlyhaná – {e} ({dovod})"
             ));
         }
         // hlásenie odíde pred reštartom (najviac 3 s)
@@ -682,6 +700,156 @@ pub fn hyfa_posudok(stav: u8, dovod: &str) {
         }
         let _ = sys::vypni(true);
     });
+}
+
+// ---------------------------------------------------------------- H328: posudok zdravia skúšanej verzie
+
+/// **H328:** posudok zdravia skúšanej verzie ([`crate::zdravie_verzie`]): 0 = neposudzuje sa (potvrdí odpoveď
+/// zberača ako pred H328 – 32-bitový systém, vypnutý posudok), 1 = posudzuje sa (potvrdenie počká), 2 = zdravá,
+/// 3 = nezdravá.
+static ZDRAVIE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const ZDRAVIE_POSUDZUJE: u8 = 1;
+const ZDRAVIE_ZDRAVA: u8 = 2;
+const ZDRAVIE_NEZDRAVA: u8 = 3;
+/// **H328:** dôkazy zdravia do riadku potvrdenia.
+static ZDRAVIE_UDAJE: Mutex<String> = Mutex::new(String::new());
+/// **H328:** zberač tejto skúšanej verzii už overene odpovedal (potvrdenie smie prísť aj mimo jeho odpovede).
+static ODPOVED_ZBERACA: AtomicBool = AtomicBool::new(false);
+
+/// **H328:** súbor v priečinku aktualizácie so stavom krabičky tesne pred reštartom do novej verzie – posudok
+/// zdravia porovnáva „po“ s „pred“ (Domov, ktorý nebežal už pred aktualizáciou, nie je chybou novej verzie:
+/// televízor odpojený, krabička bez obrazovky). Štartér aj staršie verzie súbor ignorujú.
+const SUBOR_PRED: &str = "pred.txt";
+/// **H328:** Domov práve beží súvisle aspoň [`crate::zdravie_verzie::DOMOV_STABILNE_S`] (hlási hlavná slučka).
+static DOMOV_STABILNY: AtomicBool = AtomicBool::new(false);
+/// **H328:** bežal Domov pred aktualizáciou na túto verziu? 0 = nevie sa (súbor chýba, patrí inej verzii, karta sa
+/// nedala prečítať), 1 = bežal, 2 = nebežal.
+static DOMOV_PRED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// **H328:** hlavná slučka hlási, či Domov práve beží súvisle (stav „pred“ pre najbližšiu aktualizáciu).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn domov_stabilny(bezi: bool) {
+    DOMOV_STABILNY.store(bezi, Ordering::Relaxed);
+}
+
+/// **H328:** Domov pred aktualizáciou na skúšanú verziu preukázateľne bežal – len vtedy ho posudok zdravia vyžaduje.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn domov_bezal_pred() -> bool {
+    DOMOV_PRED.load(Ordering::Relaxed) == 1
+}
+
+fn text_pred(verzia: &str, domov: bool) -> String {
+    format!(
+        "# ORCHIDEA OS – stav pred reštartom do novej verzie (H328, posudok zdravia).\nverzia={verzia}\ndomov={}\n",
+        u8::from(domov)
+    )
+}
+
+/// Stav „pred“ zo súboru, ak patrí verzii `verzia`: `Some(true)` – Domov bežal.
+fn z_textu_pred(t: &str, verzia: &str) -> Option<bool> {
+    let pole = |k: &str| t.lines().find_map(|r| r.trim().strip_prefix(k)?.strip_prefix('='));
+    (pole("verzia") == Some(verzia)).then_some(())?;
+    match pole("domov") {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// **H328:** pred reštartom do verzie `v` zapíše stav „pred“ na spúšťací disk (keď sa nepodarí, posudok Domov
+/// nevyžaduje – nič sa nevracia naslepo).
+fn zapis_stav_pred(v: &str) {
+    let _z = KARTA_ZAMOK.lock();
+    let Ok(koren) = pripoj_nosic() else { return };
+    let _ = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
+        f.write_all(text_pred(v, DOMOV_STABILNY.load(Ordering::Relaxed)).as_bytes())?;
+        f.sync_all()
+    });
+    odpoj();
+}
+
+/// **H328:** skúšaná verzia prečíta stav „pred“ zo spúšťacieho disku (vo vlastnom vlákne – karta nezdrží štart).
+fn nacitaj_stav_pred() {
+    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    let _ = std::thread::Builder::new().name("zdravie-pred".into()).spawn(move || {
+        let _z = KARTA_ZAMOK.lock();
+        let Ok(koren) = pripoj_nosic() else { return };
+        let t = fs::read_to_string(koren.join(SUBOR_PRED)).ok();
+        odpoj();
+        let stav = t.and_then(|t| z_textu_pred(&t, &verzia));
+        DOMOV_PRED.store(stav.map_or(0, |d| if d { 1 } else { 2 }), Ordering::Relaxed);
+        hlas(&format!(
+            "aktualizácia (H328): pred aktualizáciou na {verzia} Domov {} – posudok zdravia ho {}",
+            match stav {
+                Some(true) => "bežal",
+                Some(false) => "nebežal",
+                None => "(nevie sa)",
+            },
+            if stav == Some(true) { "vyžaduje" } else { "nevyžaduje" }
+        ));
+    });
+}
+
+/// **H328:** hlavná slučka má posudzovať zdravie skúšanej verzie (na skúške, ešte nerozhodnuté).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zdravie_sa_posudzuje() -> bool {
+    ZDRAVIE.load(Ordering::SeqCst) == ZDRAVIE_POSUDZUJE && na_skuske_nepotvrdena()
+}
+
+/// **H328:** výsledok posudku zdravia skúšanej verzie z hlavnej slučky. Zdravá: potvrdí sa hneď, ak zberač už
+/// odpovedal (inak pri jeho najbližšej odpovedi). Nezdravá: návrat k predošlej verzii ([`vrat_verziu`]).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zdravie_posudok(p: crate::zdravie_verzie::Posudok) {
+    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    if ZDRAVIE.load(Ordering::SeqCst) != ZDRAVIE_POSUDZUJE || POTVRDENE.load(Ordering::Relaxed) {
+        return;
+    }
+    match p {
+        crate::zdravie_verzie::Posudok::Zdrava(udaje) => {
+            hlas(&format!("aktualizácia (R264, H328): verzia {verzia} je zdravá ({udaje})"));
+            *crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE) = udaje;
+            ZDRAVIE.store(ZDRAVIE_ZDRAVA, Ordering::SeqCst);
+            skus_potvrdit();
+        }
+        crate::zdravie_verzie::Posudok::Nezdrava(dovod) => {
+            ZDRAVIE.store(ZDRAVIE_NEZDRAVA, Ordering::SeqCst);
+            vrat_verziu(verzia, dovod, "H328");
+        }
+    }
+}
+
+/// **H328:** potvrdí skúšanú verziu, keď sú splnené všetky podmienky: zberač overene odpovedal, posudok zdravia
+/// (H328) aj Hýfa (H317) verziu neposudzujú ani neodmietli. Volá sa po odpovedi zberača a po každom posudku.
+fn skus_potvrdit() {
+    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    let (hyfa, zdravie) = (HYFA_SKUSKA.load(Ordering::SeqCst), ZDRAVIE.load(Ordering::SeqCst));
+    if !ODPOVED_ZBERACA.load(Ordering::SeqCst)
+        || !smie_sa_potvrdit(hyfa, zdravie)
+        || POTVRDENE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
+        Ok(()) => {
+            POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
+            let udaje = crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE).clone();
+            let zdravie = if udaje.is_empty() { String::new() } else { format!("; zdravá: {udaje}") };
+            hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – zberač odpovedá{zdravie}"));
+            crate::zber::hlasenie(&format!(
+                "aktualizácia {verzia} potvrdená (beží, zberač odpovedá{zdravie})"
+            ));
+        }
+        Err(e) => hlas(&format!("aktualizácia (R264): potvrdenie verzie {verzia} sa nedá zapísať – {e}")),
+    });
+}
+
+/// **H328:** smie sa verzia potvrdiť pri posudku Hýfy `hyfa` a posudku zdravia `zdravie`? Kým niektorý posudzuje
+/// alebo verziu odmietol, nie.
+fn smie_sa_potvrdit(hyfa: u8, zdravie: u8) -> bool {
+    hyfa != HYFA_POSUDZUJE
+        && hyfa != HYFA_NEZDRAVA
+        && zdravie != ZDRAVIE_POSUDZUJE
+        && zdravie != ZDRAVIE_NEZDRAVA
 }
 
 /// **H317:** pri štarte (nastavenie známe, pred prvou odpoveďou zberača): Hýfa je zapnutá a verzia je na skúške –
@@ -696,6 +864,7 @@ pub fn hyfa_zacni_posudok() {
         std::thread::sleep(Duration::from_secs(12 * 60));
         if HYFA_SKUSKA.compare_exchange(HYFA_POSUDZUJE, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
             hlas("aktualizácia (H317): Hýfa verziu do 12 min neposúdila – potvrdí ju zberač ako doteraz (R264)");
+            skus_potvrdit();
         }
     });
 }
@@ -722,23 +891,13 @@ fn oznac_zlyhanu(v: &str) -> Result<(), String> {
     r
 }
 
-/// Overená odpoveď zberača: potvrdí skúšanú verziu a spracuje ponuku `nova=<verzia>`.
+/// Overená odpoveď zberača: potvrdí skúšanú verziu (H328: ak je už posúdená ako zdravá – [`skus_potvrdit`])
+/// a spracuje ponuku `nova=<verzia>`.
 pub fn po_odpovedi(odpoved: &str) {
-    // H317: kým Hýfa posudzuje zdravie (alebo verziu uznala nezdravou), potvrdenie počká
-    let hyfa = HYFA_SKUSKA.load(Ordering::SeqCst);
-    if let Rezim::NaSkuske { verzia, .. } = rezim()
-        && hyfa != HYFA_POSUDZUJE
-        && hyfa != HYFA_NEZDRAVA
-        && !POTVRDENE.swap(true, Ordering::Relaxed)
-    {
-        let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
-            Ok(()) => {
-                POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
-                hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – zberač odpovedá"));
-                crate::zber::hlasenie(&format!("aktualizácia {verzia} potvrdená (beží, zberač odpovedá)"));
-            }
-            Err(e) => hlas(&format!("aktualizácia (R264): potvrdenie verzie {verzia} sa nedá zapísať – {e}")),
-        });
+    // H317, H328: kým Hýfa alebo posudok zdravia verziu posudzujú (alebo ju uznali nezdravou), potvrdenie počká
+    if matches!(rezim(), Rezim::NaSkuske { .. }) {
+        ODPOVED_ZBERACA.store(true, Ordering::SeqCst);
+        skus_potvrdit();
     }
     if let Some(v) = odpoved.split_whitespace().find_map(|w| w.strip_prefix("nova=")) {
         ponuka(v);
@@ -1214,6 +1373,8 @@ pub fn restartuj_ak_mozno() {
         crate::zber::hlasenie(&format!("reštart do verzie {v} – {DOVOD_RESTARTU}"));
         // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
         crate::media::pred_restartom();
+        // H328: stav „pred“ (bežal Domov?) na kartu – nová verzia podľa neho posúdi svoje zdravie
+        zapis_stav_pred(&v);
         // H51: hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)
         let od = Instant::now();
         while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
@@ -1724,6 +1885,36 @@ mod skusky {
         assert_eq!(vyber_spustaci(&nosice, Some("mmcblk0p1"), nikdy).unwrap().oddiel, "mmcblk0p1");
         // disk_oddielu: sda1 nie je disk „sda1“ a mmcblk10p1 nie je mmcblk1
         assert!(vyber_spustaci(&[n("mmcblk10p1")], Some("mmcblk1"), nikdy).is_err());
+    }
+
+    /// **H328:** verzia sa nepotvrdí, kým ju posudok zdravia alebo Hýfa posudzujú, ani keď ju odmietli.
+    #[test]
+    fn h328_potvrdenie_caka_na_posudky() {
+        assert!(smie_sa_potvrdit(0, 0), "bez posudkov (32-bit, vypnuté) – ako pred H328");
+        assert!(smie_sa_potvrdit(0, ZDRAVIE_ZDRAVA));
+        assert!(smie_sa_potvrdit(2, ZDRAVIE_ZDRAVA), "Hýfa zdravá, posudok zdravá");
+        assert!(!smie_sa_potvrdit(0, ZDRAVIE_POSUDZUJE), "zberač odpovedá, zdravie ešte nie je známe");
+        assert!(!smie_sa_potvrdit(0, ZDRAVIE_NEZDRAVA));
+        assert!(!smie_sa_potvrdit(HYFA_POSUDZUJE, ZDRAVIE_ZDRAVA));
+        assert!(!smie_sa_potvrdit(HYFA_NEZDRAVA, ZDRAVIE_ZDRAVA));
+        // mimo skúšky (v skúškach beží „KLÍČ z karty“) sa nič neposudzuje ani nepotvrdzuje
+        assert!(!zdravie_sa_posudzuje());
+        zdravie_posudok(crate::zdravie_verzie::Posudok::Nezdrava("skúška".into()));
+        assert_eq!(ZDRAVIE.load(Ordering::SeqCst), 0);
+    }
+
+    /// **H328:** stav „pred“ platí len pre verziu, pre ktorú bol zapísaný; čokoľvek iné = nevie sa.
+    #[test]
+    fn h328_stav_pred_aktualizaciou() {
+        assert_eq!(z_textu_pred(&text_pred("abc1234", true), "abc1234"), Some(true));
+        assert_eq!(z_textu_pred(&text_pred("abc1234", false), "abc1234"), Some(false));
+        assert_eq!(z_textu_pred(&text_pred("abc1234", true), "def5678"), None, "súbor inej verzie");
+        assert_eq!(z_textu_pred("", "abc1234"), None);
+        assert_eq!(z_textu_pred("verzia=abc1234\ndomov=ano\n", "abc1234"), None);
+        assert_eq!(z_textu_pred("verzia=abc12345\ndomov=1\n", "abc1234"), None);
+        // v skúškach (KLÍČ z karty) sa nič nečíta a Domov sa nevyžaduje
+        nacitaj_stav_pred();
+        assert!(!domov_bezal_pred());
     }
 
     #[test]

@@ -3309,6 +3309,14 @@ pub fn spusti() {
     // H317: servis aktualizácií Hýfou (chladný čas, zdravie pred a po, návrat k predošlej verzii)
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_servis = crate::hyfa_aktualizacia::ServisAktualizacii::novy();
+    // H328: posudok zdravia skúšanej verzie (Domov beží, obraz, bez pádu) – potvrdenie R264 naň čaká
+    #[cfg(target_pointer_width = "64")]
+    let mut zdravie_verzie = crate::zdravie_verzie::Posudzovatel::novy();
+    #[cfg(target_pointer_width = "64")]
+    let mut zdravie_verzie_krok = Instant::now();
+    // H328: odkedy Domov beží súvisle (stav „pred“ pre najbližšiu aktualizáciu)
+    #[cfg(target_pointer_width = "64")]
+    let mut domov_bezi_od: Option<Instant> = None;
     #[cfg(target_pointer_width = "64")]
     let mut s_servis_krok = Instant::now();
     #[cfg(target_pointer_width = "64")]
@@ -5880,6 +5888,37 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H328: posudok zdravia skúšanej verzie – potvrdí sa, len keď krabička naozaj funguje (hlavná slučka
+                // beží, Domov beží a má obraz); nezdravá sa vráti na predošlú potvrdenú verziu
+                // Domov sa vyžaduje, len keď pred aktualizáciou preukázateľne bežal a televízor je pripojený – inak by
+                // krabička bez obrazovky alebo s vypnutým televízorom vracala každú verziu
+                if tv_domov.domov_pre_robota() {
+                    domov_bezi_od.get_or_insert_with(Instant::now);
+                } else {
+                    domov_bezi_od = None;
+                }
+                crate::aktualizacia::domov_stabilny(
+                    domov_bezi_od.is_some_and(|t| {
+                        t.elapsed().as_secs_f64() >= crate::zdravie_verzie::DOMOV_STABILNE_S
+                    }),
+                );
+                if crate::aktualizacia::zdravie_sa_posudzuje() {
+                    let v = crate::zdravie_verzie::Vstup {
+                        dt_s: zdravie_verzie_krok.elapsed().as_secs_f64(),
+                        domov_ocakavany: tv
+                            && domov
+                            && crate::aktualizacia::domov_bezal_pred()
+                            && hdmi_zapojene(),
+                        domov_smie: smie_tv,
+                        domov_bezi: tv_domov.domov_pre_robota(),
+                        pady_domova: tv_domov.pady_domova(),
+                        paniky: crate::posledna_sanca::pocet(),
+                    };
+                    if let Some(p) = zdravie_verzie.krok(&v) {
+                        crate::aktualizacia::zdravie_posudok(p);
+                    }
+                }
+                zdravie_verzie_krok = Instant::now();
                 // A8 (4. 12. 2026): film v Domove je činnosť – obraz ani televízor nezhasnú uprostred filmu
                 if tv_domov.prehrava() {
                     posledna_aktivita = Instant::now();
