@@ -63,10 +63,36 @@ index 4632346f0..730330213 100644
  }
  
 diff --git a/drivers/staging/media/meson/vdec/vdec.c b/drivers/staging/media/meson/vdec/vdec.c
-index 49df5c639..aa5df2abb 100644
+index 49df5c639..e5dc29b10 100644
 --- a/drivers/staging/media/meson/vdec/vdec.c
 +++ b/drivers/staging/media/meson/vdec/vdec.c
-@@ -323,6 +323,7 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
+@@ -32,14 +32,22 @@ struct dummy_buf {
+ /* 16 MiB for parsed bitstream swap exchange */
+ #define SIZE_VIFIFO SZ_16M
+ 
+-static u32 get_output_size(u32 width, u32 height)
++/*
++ * SKLENÍK (H319, posudok H314 K3): jadro HEVC zapisuje snímku po celých radoch CTB (až 64 riadkov). Výška
++ * zarovnaná na 32 nestačí pri výškach so zvyškom 1 až 32 po delení 64 (1920x800: treba 832 riadkov, buffer
++ * mal 819; 1280x544, 3840x2080) – obvod by písal za koniec buffra. Pre vlastný kodek HEVC sa preto výška
++ * zarovná na 64; ostatné kodeky ostávajú ako v hlavnom jadre.
++ */
++static u32 get_output_size(u32 pixfmt, u32 width, u32 height)
+ {
+-	return ALIGN(ALIGN(width, 32) * ALIGN(height, 32), SZ_64K);
++	u32 zarovnanie = pixfmt == V4L2_PIX_FMT_HEVC ? 64 : 32;
++
++	return ALIGN(ALIGN(width, 32) * ALIGN(height, zarovnanie), SZ_64K);
+ }
+ 
+ u32 amvdec_get_output_size(struct amvdec_session *sess)
+ {
+-	return get_output_size(sess->width, sess->height);
++	return get_output_size(sess->fmt_out->pixfmt, sess->width, sess->height);
+ }
+ EXPORT_SYMBOL_GPL(amvdec_get_output_size);
+ 
+@@ -323,6 +331,7 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
  	}
  
  	sess->should_stop = 0;
@@ -74,7 +100,16 @@ index 49df5c639..aa5df2abb 100644
  	sess->keyframe_found = 0;
  	sess->last_offset = 0;
  	sess->wrap_count = 0;
-@@ -723,6 +724,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+@@ -517,7 +526,7 @@ vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
+ 
+ 	pixmp->width  = clamp(pixmp->width,  (u32)256, fmt_out->max_width);
+ 	pixmp->height = clamp(pixmp->height, (u32)144, fmt_out->max_height);
+-	output_size = get_output_size(pixmp->width, pixmp->height);
++	output_size = get_output_size(fmt_out->pixfmt, pixmp->width, pixmp->height);
+ 
+ 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		if (!pfmt[0].sizeimage)
+@@ -723,6 +732,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
  	if (cmd->cmd == V4L2_DEC_CMD_START) {
  		v4l2_m2m_clear_state(sess->m2m_ctx);
  		sess->should_stop = 0;
@@ -82,7 +117,7 @@ index 49df5c639..aa5df2abb 100644
  		return 0;
  	}
  
-@@ -732,6 +734,18 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+@@ -732,6 +742,18 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
  
  	dev_dbg(dev, "Received V4L2_DEC_CMD_STOP\n");
  
@@ -101,11 +136,36 @@ index 49df5c639..aa5df2abb 100644
  	sess->should_stop = 1;
  
  	v4l2_m2m_mark_stopped(sess->m2m_ctx);
+@@ -1054,6 +1076,8 @@ static int vdec_probe(struct platform_device *pdev)
+ 					"vdec", core);
+ 	if (ret)
+ 		return ret;
++	/* SKLENÍK (H319, H314 K4): číslo prerušenia – pred zastavením kodeku sa naň počká (vdec_hevc.c) */
++	core->sklenik_irq = irq;
+ 
+ 	ret = esparser_init(pdev, core);
+ 	if (ret)
 diff --git a/drivers/staging/media/meson/vdec/vdec.h b/drivers/staging/media/meson/vdec/vdec.h
-index 7a5d8e871..bf453d231 100644
+index 7a5d8e871..d786b9e7e 100644
 --- a/drivers/staging/media/meson/vdec/vdec.h
 +++ b/drivers/staging/media/meson/vdec/vdec.h
-@@ -138,6 +138,8 @@ struct amvdec_codec_ops {
+@@ -66,6 +66,7 @@ struct amvdec_session;
+  * @v4l2_dev: v4l2 device
+  * @cur_sess: current decoding session
+  * @lock: video device lock
++ * @sklenik_irq: SKLENÍK (H319): číslo prerušenia dekodéra pre synchronize_irq pred zastavením kodeku
+  */
+ struct amvdec_core {
+ 	void __iomem *dos_base;
+@@ -91,6 +92,7 @@ struct amvdec_core {
+ 
+ 	struct amvdec_session *cur_sess;
+ 	struct mutex lock;
++	int sklenik_irq;
+ };
+ 
+ /**
+@@ -138,6 +140,8 @@ struct amvdec_codec_ops {
  	void (*drain)(struct amvdec_session *sess);
  	void (*resume)(struct amvdec_session *sess);
  	const u8 * (*eos_sequence)(u32 *len);
@@ -114,7 +174,7 @@ index 7a5d8e871..bf453d231 100644
  	irqreturn_t (*isr)(struct amvdec_session *sess);
  	irqreturn_t (*threaded_isr)(struct amvdec_session *sess);
  };
-@@ -255,6 +257,8 @@ struct amvdec_session {
+@@ -255,6 +259,8 @@ struct amvdec_session {
  	unsigned int streamon_cap, streamon_out;
  	unsigned int sequence_cap, sequence_out;
  	unsigned int should_stop;
@@ -123,6 +183,89 @@ index 7a5d8e871..bf453d231 100644
  	unsigned int keyframe_found;
  	unsigned int num_dst_bufs;
  	unsigned int changed_format;
+diff --git a/drivers/staging/media/meson/vdec/vdec_helpers.c b/drivers/staging/media/meson/vdec/vdec_helpers.c
+index 7d2a75653..5c8774465 100644
+--- a/drivers/staging/media/meson/vdec/vdec_helpers.c
++++ b/drivers/staging/media/meson/vdec/vdec_helpers.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/gcd.h>
++#include <linux/sizes.h>
+ #include <media/v4l2-mem2mem.h>
+ #include <media/v4l2-event.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -365,12 +366,33 @@ void amvdec_dst_buf_done_offset(struct amvdec_session *sess,
+ 	u64 timestamp = 0;
+ 	u32 vbuf_flags = 0;
+ 	unsigned long flags;
++	int sklenik_stare = 0;
+ 
+ 	spin_lock_irqsave(&sess->ts_spinlock, flags);
+ 
+ 	/* Look for our vififo offset to get the corresponding timestamp. */
+ 	list_for_each_entry_safe(tmp, n, &sess->timestamps, list) {
+-		if (tmp->offset > offset) {
++		/*
++		 * SKLENÍK (H319, posudok H314 K2): poloha v toku je 32-bitová na oboch stranách (počítadlo
++		 * dekodéra aj wrap_count * vififo_size v esparseri) a po 4 GiB toku pretečie. Obyčajné
++		 * porovnanie "tmp->offset > offset" potom jednej snímke dalo značku z budúcnosti a ďalším
++		 * žiadnu. Rozdiel so znamienkom (modulo 2^32) platí aj cez pretečenie.
++		 */
++		s32 sklenik_rozdiel = (s32)(tmp->offset - offset);
++
++		/*
++		 * SKLENÍK (H319, H314 D4): značka staršia o viac ako 1 GiB toku už svoju snímku nedostane
++		 * (buffer bez snímky, snímka zahodená kodekom). Preč s ňou aj s jej miestom v počítadle
++		 * prívodu – inak by po 2 GiB vyzerala ako značka z budúcnosti a brzdila prívod natrvalo.
++		 * Len vlastný kodek HEVC (len jemu počítadlo brzdí prívod); ostatné kodeky ako doteraz.
++		 */
++		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC && sklenik_rozdiel < -(s32)SZ_1G) {
++			list_del(&tmp->list);
++			kfree(tmp);
++			sklenik_stare++;
++			continue;
++		}
++		if (sklenik_rozdiel > 0) {
+ 			/*
+ 			 * Delete any record that remained unused for 32 match
+ 			 * checks
+@@ -400,6 +422,8 @@ void amvdec_dst_buf_done_offset(struct amvdec_session *sess,
+ 	dst_buf_done(sess, vbuf, field, timestamp, timecode, vbuf_flags);
+ 	if (match)
+ 		atomic_dec(&sess->esparser_queued_bufs);
++	if (sklenik_stare)
++		atomic_sub(sklenik_stare, &sess->esparser_queued_bufs);
+ }
+ EXPORT_SYMBOL_GPL(amvdec_dst_buf_done_offset);
+ 
+diff --git a/drivers/staging/media/meson/vdec/vdec_hevc.c b/drivers/staging/media/meson/vdec/vdec_hevc.c
+index 1939c47de..8a4b970c0 100644
+--- a/drivers/staging/media/meson/vdec/vdec_hevc.c
++++ b/drivers/staging/media/meson/vdec/vdec_hevc.c
+@@ -8,6 +8,7 @@
+ 
+ #include <linux/firmware.h>
+ #include <linux/clk.h>
++#include <linux/interrupt.h>
+ 
+ #include "vdec_1.h"
+ #include "vdec_helpers.h"
+@@ -120,6 +121,14 @@ static void __vdec_hevc_stop(struct amvdec_session *sess)
+ 	/* Disable firmware processor */
+ 	amvdec_write_dos(core, HEVC_MPSR, 0);
+ 
++	/*
++	 * SKLENÍK (H319, posudok H314 K4): prerušenie je zamaskované a procesor mikrokódu stojí, ale vlákno
++	 * prerušenia môže ešte bežať a siahať na stav kodeku, ktorý sa hneď po stop() uvoľní (kfree(sess->priv)).
++	 * Najprv naň počkať.
++	 */
++	if (core->sklenik_irq > 0)
++		synchronize_irq(core->sklenik_irq);
++
+ 	if (sess->priv)
+ 		codec_ops->stop(sess);
+ 
 diff --git a/drivers/staging/media/meson/vdec/vdec_platform.c b/drivers/staging/media/meson/vdec/vdec_platform.c
 index 66bb307db..7352e9f2a 100644
 --- a/drivers/staging/media/meson/vdec/vdec_platform.c

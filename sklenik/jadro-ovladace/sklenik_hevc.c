@@ -33,6 +33,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/ktime.h>
 #include <linux/moduleparam.h>
 #include <linux/sizes.h>
@@ -65,6 +66,16 @@ MODULE_PARM_DESC(sklenik_hevc_main10, "vlastný kodek HEVC vie Main 10 (len čí
 static bool sklenik_hevc_4k = true;
 module_param(sklenik_hevc_4k, bool, 0444);
 MODULE_PARM_DESC(sklenik_hevc_4k, "vlastný kodek HEVC vie 4K do 3840x2160 (len čítanie, H305)");
+
+/*
+ * H319 (18. 12. 2026): opravy podľa posudku H314 – poloha v toku cez 4 GiB a zahodenie značky preskočenej snímky
+ * (K2, D4), kontrola veľkosti buffra na celé rady CTB (K3), poradie zastavenia (K4), kontrola nastavenia taktu
+ * (D7). KLÍČ podľa parametra (/sys/module/meson_vdec/parameters/sklenik_hevc_opravy, len čítanie) napíše do
+ * samomerania, či jadro opravy má, a skúšku výšky 1920x800 pustí len na opravenom jadre.
+ */
+static int sklenik_hevc_opravy = 319;
+module_param(sklenik_hevc_opravy, int, 0444);
+MODULE_PARM_DESC(sklenik_hevc_opravy, "opravy vlastného kodeku HEVC podľa posudku H314 (len čítanie, H319)");
 
 /* poštové registre mikrokódu (HEVC_ASSIST_SCRATCH_x) */
 #define SKL_STAV		HEVC_ASSIST_SCRATCH_0
@@ -287,6 +298,11 @@ struct skl_hevc {
 	struct mutex zamok;	/* stav dekodéra – vlákno prerušenia, resume a opakovanie */
 	struct delayed_work opakuj;
 	struct delayed_work dovrs;	/* koniec toku: poistka, ak mikrokód EOS neohlási */
+	/*
+	 * H319 (posudok H314 K4): dekodér sa zastavuje. Nastaví sa pod zámkom ako prvý krok skl_stop; vlákno
+	 * prerušenia, resume a odložené práce potom už nič nerobia a žiadnu novú prácu nenaplánujú.
+	 */
+	bool zastavuje;
 	bool koniec_zapisany;	/* po STOP zapísané všetky buffre aj EOS s výplňou */
 	bool koniec_hotovy;	/* posledné snímky vydané (EOS alebo poistka) */
 	ktime_t koniec_od;
@@ -329,9 +345,17 @@ struct skl_hevc {
 	u8 typ_rezu;
 	u8 ref_l0, ref_l1;
 
+	/*
+	 * H319 (H314 D4): poloha v toku, kde sa začala posledná začatá alebo preskočená snímka. Časová značka
+	 * preskočenej snímky sa zahodí len vtedy, keď je novšia – staršia patrí snímke, ktorá ešte čaká na výstup.
+	 */
+	u32 znacka_hranica;
+	bool znacka_plati;
+
 	/* takt podľa potreby */
 	int takt_index;
 	int takt_ziadany;
+	int takt_najnizsi;	/* H319 (D7): najnižší takt, ktorý čip naozaj dal (index v skl_takty) */
 	bool hodiny_vypnute;	/* H302: zapnutie hodín zlyhalo – nedržíme ich, nevypínať znova */
 	ktime_t dekod_od;
 	bool meranie_platne;	/* ďalšia snímka už bola v toku – čas je čisté dekódovanie bez čakania */
@@ -342,6 +366,7 @@ struct skl_hevc {
 
 	/* štatistika (vypíše sa pri zastavení) */
 	u32 vydanych, dekodovanych, chyb_ref;
+	u32 preskocenych, znaciek_zahodenych;	/* H319 (D4) */
 	u64 dekod_ns_spolu;
 	/* len snímky, pri ktorých už bol v toku ďalší kus (čisté dekódovanie bez čakania na program) */
 	u32 dekodovanych_platne;
@@ -417,6 +442,7 @@ static int skl_start(struct amvdec_session *sess)
 	h->poc_nahodny_pristup = INT_MAX;
 	h->takt_index = 0;
 	h->takt_ziadany = 0;
+	h->takt_najnizsi = ARRAY_SIZE(skl_takty) - 1;
 	for (i = 0; i < SKL_SNIMOK; i++)
 		h->snimky[i].poc = SKL_POC_ZIADNY;
 
@@ -493,6 +519,47 @@ static struct skl_snimka *snimka_podla_poc(struct skl_hevc *h, int poc)
 			s = x;
 	}
 	return s;
+}
+
+/*
+ * H319 (posudok H314 D4): snímka, ktorá sa preskočí (RASL po náhodnom prístupe, pokračovanie snímky, ktorá sa
+ * nezačala), nikdy nevyjde. Jej časovú značku by nikto nespotreboval a jej miesto v počítadle prívodu
+ * (esparser_queued_bufs, podľa neho esparser brzdí zápis toku) by ostalo obsadené navždy – po dosť veľa
+ * preskočených snímkach by sa prívod zastavil. Tu sa značka zahodí a počítadlo zníži.
+ *
+ * Značka snímky je posledná značka s polohou najviac na polohe hlavičky rezu (rovnako hľadá
+ * amvdec_dst_buf_done_offset; porovnanie so znamienkom platí aj po pretečení 32 bitov po 4 GiB toku).
+ * Zahodí sa len vtedy, keď je novšia ako začiatok poslednej začatej alebo preskočenej snímky: staršia značka
+ * patrí snímke, ktorá ešte čaká na výstup (alebo ďalšiemu rezu tej istej preskočenej snímky).
+ */
+static void zahod_znacku(struct skl_hevc *h)
+{
+	struct amvdec_session *sess = h->sess;
+	struct amvdec_timestamp *tmp, *najdena = NULL;
+	u32 posun = citaj(h, HEVC_SHIFT_BYTE_COUNT);
+	unsigned long flags;
+
+	h->preskocenych++;
+	spin_lock_irqsave(&sess->ts_spinlock, flags);
+	list_for_each_entry(tmp, &sess->timestamps, list) {
+		if ((s32)(tmp->offset - posun) > 0)
+			break;
+		najdena = tmp;
+	}
+	if (najdena && h->znacka_plati && (s32)(najdena->offset - h->znacka_hranica) <= 0)
+		najdena = NULL;
+	if (najdena)
+		list_del(&najdena->list);
+	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
+	h->znacka_hranica = posun;
+	h->znacka_plati = true;
+	if (!najdena)
+		return;
+	kfree(najdena);
+	h->znaciek_zahodenych++;
+	atomic_dec(&sess->esparser_queued_bufs);
+	/* v počítadle sa uvoľnilo miesto – prívod toku môže pokračovať */
+	schedule_work(&sess->esparser_queue_work);
 }
 
 /* snímka je voľná, keď ju už nikto nepotrebuje: nie je referencia ani nečaká na výstup */
@@ -649,7 +716,8 @@ static void vypocitaj_poc(struct skl_hevc *h, bool bez_rasl)
 {
 	const struct skl_rpm *p = &h->rpm;
 	int typ = p->typ_nal;
-	int max_lsb = 1 << (p->log2_max_poc_lsb_minus4 + 4);
+	/* H319 (H314 drobné 1): hodnota je z mikrokódu – norma dovoľuje najviac 16 bitov (7.4.3.2.1) */
+	int max_lsb = 1 << min_t(u32, p->log2_max_poc_lsb_minus4 + 4, 16);
 	int lsb = p->poc_lsb;
 	int pred_lsb, pred_msb, msb;
 
@@ -727,15 +795,37 @@ static int priprav_kompr(struct skl_hevc *h, u32 n)
 /*
  * Tabuľka adries snímok pre kompenzáciu pohybu. 8 bitov: snímka i → Y na kanvase 2i, Cb/Cr na 2i + 1 (referencie
  * sa čítajú priamo z NV12). 10 bitov: snímka i → kanvas i s hlavičkami stránok komprimovanej kópie (MMU).
- * Vráti false, ak na komprimované kópie nie je pamäť (dekódovanie sa ukončí s chybou).
+ * Vráti false, ak na komprimované kópie nie je pamäť alebo je buffer programu menší ako celé rady CTB (H319) –
+ * dekódovanie sa ukončí s chybou.
  */
 static bool nastav_tabulku_snimok(struct skl_hevc *h)
 {
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(h->sess->m2m_ctx);
 	u32 n = min_t(u32, vb2_get_num_buffers(q), SKL_SNIMOK);
 	dma_addr_t y = 0, uv = 0;
+	/*
+	 * H319 (posudok H314 K3): obvod zapisuje snímku po celých radoch CTB – NV12 potrebuje riadok (šírka
+	 * zarovnaná na 32) × výšku zarovnanú na CTB. Veľkosť buffra doteraz nikto nekontroloval, len sa zapísala
+	 * do registra; pri výške, ktorá nie je násobkom CTB (1920x800, 3840x2160), by menší buffer znamenal zápis
+	 * za jeho koniec. Menší buffer sa preto odmietne (dekódovanie skončí chybou, nie prepísanou pamäťou).
+	 */
+	u32 treba_y = ALIGN(h->sirka, 32) * h->lcu_y * h->lcu;
 	u32 i;
 	int ret;
+
+	for (i = 0; i < n; i++) {
+		struct vb2_buffer *vb = vb2_get_buffer(q, i);
+
+		if (!vb)
+			continue;
+		if (vb->num_planes < 2 || vb2_plane_size(vb, 0) < treba_y || vb2_plane_size(vb, 1) < treba_y / 2) {
+			dev_err(jadro(h)->dev,
+				"sklenik-hevc: buffer %u je malý pre %ux%u (CTB %u): jas %lu B, farba %lu B, treba %u a %u B\n",
+				i, h->sirka, h->vyska, h->lcu, vb2_plane_size(vb, 0),
+				vb->num_planes < 2 ? 0UL : vb2_plane_size(vb, 1), treba_y, treba_y / 2);
+			return false;
+		}
+	}
 
 	if (h->desat_bitov) {
 		ret = priprav_kompr(h, n);
@@ -847,6 +937,8 @@ static struct skl_snimka *nova_snimka(struct skl_hevc *h)
 	s->sirka = h->sirka;
 	s->vyska = h->vyska;
 	s->posun = citaj(h, HEVC_SHIFT_BYTE_COUNT);
+	h->znacka_hranica = s->posun;
+	h->znacka_plati = true;
 	return s;
 }
 
@@ -1100,8 +1192,17 @@ static int zapni_hodiny(struct amvdec_core *core, int index)
 	unsigned long hz = skl_takty[index] * 1000000UL + 666666;
 	int chyba;
 
-	clk_set_rate(core->vdec_hevcf_clk, hz);
-	clk_set_rate(core->vdec_hevc_clk, hz);
+	/*
+	 * H319 (H314 D7): výsledok nastavenia taktu sa doteraz nekontroloval. Keď čip takt nenastaví, hodiny sa
+	 * zapnú aj tak (bežia na predošlom takte – dekódovanie pokračuje) a nastav_takt si podľa clk_get_rate
+	 * zapíše takt, ktorý čip naozaj dal.
+	 */
+	chyba = clk_set_rate(core->vdec_hevcf_clk, hz);
+	if (!chyba)
+		chyba = clk_set_rate(core->vdec_hevc_clk, hz);
+	if (chyba)
+		dev_warn_ratelimited(core->dev, "sklenik-hevc: takt %u MHz sa nenastavil (%d)\n",
+				     skl_takty[index], chyba);
 	chyba = clk_prepare_enable(core->vdec_hevcf_clk);
 	if (chyba)
 		return chyba;
@@ -1109,6 +1210,29 @@ static int zapni_hodiny(struct amvdec_core *core, int index)
 	if (chyba)
 		clk_disable_unprepare(core->vdec_hevcf_clk);
 	return chyba;
+}
+
+/*
+ * H319 (H314 D7): index taktu, ktorý čip naozaj dal (najbližší v skl_takty k clk_get_rate). Keď hodiny takt
+ * nehlásia (0), platí žiadaný.
+ */
+static int skutocny_takt(struct amvdec_core *core, int ziadany)
+{
+	unsigned long mhz = clk_get_rate(core->vdec_hevc_clk) / 1000000;
+	unsigned long najmenej = ULONG_MAX;
+	int i, najblizsi = ziadany;
+
+	if (!mhz)
+		return ziadany;
+	for (i = 0; i < ARRAY_SIZE(skl_takty); i++) {
+		unsigned long d = abs_diff(mhz, (unsigned long)skl_takty[i]);
+
+		if (d < najmenej) {
+			najmenej = d;
+			najblizsi = i;
+		}
+	}
+	return najblizsi;
 }
 
 /*
@@ -1128,7 +1252,17 @@ static void nastav_takt(struct skl_hevc *h, int index)
 	}
 	if (!zapni_hodiny(core, index)) {
 		h->hodiny_vypnute = false;
-		h->takt_index = index;
+		h->takt_index = skutocny_takt(core, index);
+		if (h->takt_index != index) {
+			dev_warn_ratelimited(core->dev,
+					     "sklenik-hevc: žiadaný takt %u MHz, čip dal %lu MHz – počíta sa s %u MHz\n",
+					     skl_takty[index], clk_get_rate(core->vdec_hevc_clk) / 1000000,
+					     skl_takty[h->takt_index]);
+			/* nižší takt čip nedal – neskúšať ho znova pri každom okne snímok */
+			if (h->takt_index < index)
+				h->takt_najnizsi = h->takt_index;
+			h->takt_ziadany = h->takt_index;
+		}
 		return;
 	}
 	dev_err(core->dev, "sklenik-hevc: hodiny sa nezapli (%u MHz)\n", skl_takty[index]);
@@ -1159,7 +1293,7 @@ static void zhodnot_takt(struct skl_hevc *h)
 		h->takt_ziadany = 0;	/* náročná scéna – hneď naplno */
 	else if (vytazenie > 75 && i > 0)
 		h->takt_ziadany = i - 1;
-	else if (i + 1 < ARRAY_SIZE(skl_takty) &&
+	else if (i + 1 < ARRAY_SIZE(skl_takty) && i + 1 <= h->takt_najnizsi &&
 		 div_u64(vytazenie * skl_takty[i], skl_takty[i + 1]) < 70)
 		h->takt_ziadany = i + 1;
 }
@@ -1197,6 +1331,7 @@ static bool spracuj_rez(struct skl_hevc *h)
 			h->poc_nahodny_pristup = (typ == NAL_CRA || typ < NAL_IDR_W_RADL) ? h->poc : INT_MIN;
 		} else if ((typ == 8 || typ == 9) && h->poc < h->poc_nahodny_pristup) {
 			/* RASL k nedostupnej referencii – preskočiť */
+			zahod_znacku(h);
 			zapis(h, SKL_CAKANIE, citaj(h, SKL_CAKANIE) & ~0x2);
 			odpovedz(h, ST_HOTOVO);
 			return false;
@@ -1205,6 +1340,7 @@ static bool spracuj_rez(struct skl_hevc *h)
 		vydavaj(h, false);
 	} else if (!h->nova_snimka && !h->aktualna) {
 		/* pokračovanie snímky, ktorá sa nezačala – preskočiť */
+		zahod_znacku(h);
 		zapis(h, SKL_CAKANIE, citaj(h, SKL_CAKANIE) & ~0x2);
 		odpovedz(h, ST_HOTOVO);
 		return false;
@@ -1280,7 +1416,8 @@ static bool skontroluj_format(struct skl_hevc *h)
 {
 	const struct skl_rpm *p = &h->rpm;
 	u32 sirka = p->sirka, vyska = p->vyska;
-	u32 lcu = 1 << (p->log2_min_cb_minus3 + 3 + p->log2_rozdiel_cb);
+	/* H319 (H314 drobné 1): hodnoty sú z mikrokódu – posun najviac o 7, väčšie CTB ako 64 odmietne kontrola nižšie */
+	u32 lcu = 1 << min_t(u32, p->log2_min_cb_minus3 + 3 + p->log2_rozdiel_cb, 7);
 	u32 hlbka = (p->bitova_hlbka & 0xf) + 8;
 	u32 hlbka_farby = ((p->bitova_hlbka >> 4) & 0xf) + 8;
 	u32 dpb = clamp_t(u32, p->max_dpb_minus1 + 1 + 3, 4, SKL_SNIMOK);
@@ -1405,6 +1542,11 @@ static irqreturn_t skl_threaded_isr(struct amvdec_session *sess)
 	if (!h)
 		return IRQ_HANDLED;
 	mutex_lock(&h->zamok);
+	if (h->zastavuje) {
+		/* H319 (K4): dekodér sa zastavuje – nič nezačínať ani neplánovať */
+		mutex_unlock(&h->zamok);
+		return IRQ_HANDLED;
+	}
 	stav = citaj(h, SKL_STAV);
 	switch (stav) {
 	case ST_NAL_NAJDENY:
@@ -1444,7 +1586,7 @@ static void skl_resume(struct amvdec_session *sess)
 	struct skl_hevc *h = sess->priv;
 
 	mutex_lock(&h->zamok);
-	if (h->cakame_format && h->rpm_cakajuci) {
+	if (!h->zastavuje && h->cakame_format && h->rpm_cakajuci) {
 		h->cakame_format = false;
 		skl_nastav_pracovnu_pamat(h);
 		if (!nastav_tabulku_snimok(h))
@@ -1460,7 +1602,7 @@ static void skl_opakuj(struct work_struct *w)
 	struct skl_hevc *h = container_of(to_delayed_work(w), struct skl_hevc, opakuj);
 
 	mutex_lock(&h->zamok);
-	if (h->cakame_snimku && h->rpm_cakajuci && !h->cakame_format) {
+	if (!h->zastavuje && h->cakame_snimku && h->rpm_cakajuci && !h->cakame_format) {
 		if (!spracuj_rez(h))
 			h->rpm_cakajuci = false;
 	}
@@ -1487,9 +1629,30 @@ static int skl_stop(struct amvdec_session *sess)
 	struct amvdec_core *core = sess->core;
 	int i;
 
+	/*
+	 * H319 (posudok H314 K4): poradie zastavenia. Predtým sa najprv rušili odložené práce a až potom sa bral
+	 * zámok – vlákno prerušenia medzitým mohlo naplánovať novú prácu, ktorá bežala nad uvoľnenou pamäťou
+	 * (jadro hneď po stop volá kfree(sess->priv)). Teraz:
+	 *   1. príznak `zastavuje` pod zámkom – vlákno prerušenia, resume ani práce odteraz nič nerobia,
+	 *   2. schránka 0 zamaskovaná (odmaskoval ju skl_start; jadro maskuje len schránku 1),
+	 *   3. počkať na vlákno prerušenia, ktoré ešte beží (jadro počká aj pred volaním stop – sklenik-hevc.patch),
+	 *   4. až potom zrušiť práce – nikto ich už nenaplánuje.
+	 */
+	mutex_lock(&h->zamok);
+	h->zastavuje = true;
+	zapis(h, SKL_MBOX0_MASK, 0);
+	zapis(h, SKL_MBOX0_CLR, 1);
+	mutex_unlock(&h->zamok);
+	if (core->sklenik_irq > 0)
+		synchronize_irq(core->sklenik_irq);
 	cancel_delayed_work_sync(&h->opakuj);
 	cancel_delayed_work_sync(&h->dovrs);
 	mutex_lock(&h->zamok);
+	if (h->vydanych || h->preskocenych)
+		dev_info(core->dev,
+			 "sklenik-hevc: hodiny %lu MHz, preskočených snímok %u (zahodených značiek %u), v počítadle prívodu %d\n",
+			 clk_get_rate(core->vdec_hevc_clk) / 1000000, h->preskocenych, h->znaciek_zahodenych,
+			 atomic_read(&sess->esparser_queued_bufs));
 	if (h->vydanych)
 		dev_info(core->dev,
 			 "sklenik-hevc: %u snímok %ux%u, dekódovanie %llu µs (%u snímok bez čakania na tok), so všetkým %llu µs, takt %u MHz, chýbajúcich referencií %u\n",
@@ -1624,6 +1787,10 @@ static void skl_koniec_toku(struct amvdec_session *sess)
 	ret = esparser_queue_eos(sess->core, koniec, SKL_KONIEC_BAJTOV);
 	kfree(koniec);
 	mutex_lock(&h->zamok);
+	if (h->zastavuje) {
+		mutex_unlock(&h->zamok);
+		return;
+	}
 	h->koniec_zapisany = true;
 	h->koniec_hotovy = false;
 	h->koniec_od = ktime_get();
@@ -1640,7 +1807,7 @@ static void skl_dovrs(struct work_struct *w)
 	struct skl_hevc *h = container_of(to_delayed_work(w), struct skl_hevc, dovrs);
 
 	mutex_lock(&h->zamok);
-	if (h->koniec_zapisany && !h->koniec_hotovy) {
+	if (!h->zastavuje && h->koniec_zapisany && !h->koniec_hotovy) {
 		dev_info(jadro(h)->dev,
 			 "sklenik-hevc: koniec toku – EOS neohlásený %lld ms po zápise, snímka %s\n",
 			 ktime_ms_delta(ktime_get(), h->koniec_od), h->aktualna ? "rozpracovaná" : "žiadna");
