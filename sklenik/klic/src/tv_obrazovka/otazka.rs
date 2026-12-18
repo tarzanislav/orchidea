@@ -150,6 +150,55 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
         "klon_kopiruje" => kopiruje(o, j),
         "klon_hotovo" => hotovo(o, j, kluc),
         "klon_chyba" => chyba(o, j),
+        // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
+        // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
+        "oprava_karty" => {
+            let oddiel = o.cislo("oddiel").unwrap_or(2);
+            let zasahov = o.cislo("zasahov").unwrap_or(1).max(1);
+            Obsah {
+                nadpis: t(
+                    j,
+                    "Opraviť chyby na karte?",
+                    "Opravit chyby na kartě?",
+                    "Repair errors on the card?",
+                ),
+                odseky: vec![
+                    t(
+                        j,
+                        "Kontrola pri štarte našla chyby v zozname súborov dátovej časti karty (",
+                        "Kontrola při startu našla chyby v seznamu souborů datové části karty (",
+                        "The start-up check found errors in the file list of the card's data part (",
+                    ) + &t(
+                        j,
+                        &format!("{oddiel}. oddiel, počet opráv: {zasahov})."),
+                        &format!("{oddiel}. oddíl, počet oprav: {zasahov})."),
+                        &format!("partition {oddiel}, repairs: {zasahov})."),
+                    ),
+                    t(
+                        j,
+                        "Krabička ich vie opatrne opraviť. Obsah súborov nemení a systémovú časť karty neopravuje.",
+                        "Krabička je umí opatrně opravit. Obsah souborů nemění a systémovou část karty neopravuje.",
+                        "The box can repair them carefully. File contents stay and the system part is not touched.",
+                    ),
+                    t(
+                        j,
+                        "Bez opravy bude krabička fungovať ďalej. Chyby na zdravej karte nevznikajú samy – \
+                         zvážte novú kartu.",
+                        "Bez opravy bude krabička fungovat dál. Chyby na zdravé kartě nevznikají samy – \
+                         zvažte novou kartu.",
+                        "Without the repair the box keeps working. A healthy card does not get such errors by \
+                         itself – consider a new card.",
+                    ),
+                ],
+                tlacidla: vec![
+                    tlacidlo("nie", "Neopravovať", "Neopravovat", "Don't repair"),
+                    tlacidlo("opravit", "Opraviť", "Opravit", "Repair"),
+                ],
+                // zápis na kartu nie je predvolená voľba
+                zamerane: 0,
+                priebeh: None,
+            }
+        }
         _ => return None,
     };
     x.odseky.retain(|o| !o.is_empty());
@@ -546,6 +595,26 @@ mod skusky {
             Some(RiadokOtazky::Otazka(p)) => p,
             x => panic!("{x:?}"),
         }
+    }
+
+    /// **H322:** otázka opravy karty má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré pozná
+    /// `kontrola_karty::OtazkaOpravy`, a predvolené je „Neopravovať“ (zápis na kartu nie je predvolená voľba).
+    #[test]
+    fn h322_otazka_opravy_karty() {
+        let q = OtazkaKlica::nova(1_000_000_000, "oprava_karty").s("oddiel", 2).s("zasahov", 7);
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let x = obsah(&prijata(q.clone()), j).unwrap();
+            assert!(!x.nadpis.is_empty() && x.odseky.len() == 3 && x.odseky.iter().all(|o| !o.is_empty()));
+            assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["nie", "opravit"]);
+            assert_eq!(x.zamerane, 0);
+            assert_eq!(x.priebeh, None);
+            assert!(x.odseky[0].contains('2') && x.odseky[0].contains('7'), "{:?}", x.odseky);
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            (crate::kontrola_karty::DRUH_OTAZKY, crate::kontrola_karty::VOLBA_OPRAVIT),
+            ("oprava_karty", "opravit")
+        );
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.

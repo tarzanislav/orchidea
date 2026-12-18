@@ -640,8 +640,10 @@ jobs:
             n=$((n + 1))
           done
           echo "- Kontrola karty, krok 2: $n poškodených obrazov FAT12/16/32 opravených – fsck.fat -n: pôvodné aj opravené bez chýb, poškodené s chybami" | tee -a "$GITHUB_STEP_SUMMARY"
-          # KLÍČ na skutočnom blokovom zariadení (slučka s oddielmi, ako karta): 1. a 2. oddiel sa opravia, 3. (stratený
-          # neprázdny priečinok – poistka) sa nesmie zmeniť, 4. je pripojený len na čítanie – výlučné otvorenie zlyhá
+          # KLÍČ na skutočnom blokovom zariadení (slučka s oddielmi, ako karta) – pravidlo H322 (18. 12. 2026):
+          # kontrola pri štarte sama nezapíše nič okrem značky nečistého odpojenia; 1. (systémový) oddiel sa nikdy
+          # neopravuje, len hlási; 2. oddiel čaká na otázku na TV a opraví sa až po potvrdení; 3. (stratený neprázdny
+          # priečinok – poistka) sa nesmie zmeniť; 4. je pripojený len na čítanie – výlučné otvorenie zlyhá
           obrazy=("$d/fat16-00-poskodeny.img" "$d/fat32z-00-poskodeny.img" "$d/odmietnuty-poskodeny.img" "$d/fat12-01-poskodeny.img")
           k="$PWD/karta-oprava.img" && zac=2048 && tab="" && starty=()
           for i in "${!obrazy[@]}"; do
@@ -659,18 +661,42 @@ jobs:
           for i in 1 2 3 4; do test -b "${l}p$i" || { echo "::error::oddiel ${l}p$i chýba"; exit 1; }; done
           sudo chmod a+rw "${l}p1" "${l}p2" "${l}p3" "${l}p4"
           sudo mkdir -p /mnt/karta-ro && sudo mount -t vfat -o ro "${l}p4" /mnt/karta-ro
-          r=$(SKLENIK_KARTA_DISK="$(basename "$l")" cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
-            -- --ignored --nocapture riadok_na_skutocnom_disku | grep "^KARTA")
+          skuska() { cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture riadok_na_skutocnom_disku | grep "^KARTA"; }
+          # 1. beh – kontrola pri štarte bez potvrdenia: žiadny oddiel sa nesmie zmeniť
+          r=$(SKLENIK_KARTA_DISK="$(basename "$l")" skuska)
+          echo "$r"
+          echo "$r" | grep -q "1. oddiel FAT16 .*(systémový oddiel – neopravuje sa, len hlásenie)" || { echo "::error::1. oddiel – systémový sa len hlási"; exit 1; }
+          echo "$r" | grep -q "2. oddiel FAT32 · POZOR: .*(neopravuje sa sám – oprava len po potvrdení na TV)" || { echo "::error::2. oddiel – čaká na otázku"; exit 1; }
+          echo "$r" | grep -q "3. oddiel FAT16 · POZOR: .*(oprava sa nerobí: stratený neprázdny priečinok" || { echo "::error::3. oddiel – poistka"; exit 1; }
+          echo "$r" | grep -q "^KARTA_CAKA cislo=2 " || { echo "::error::2. oddiel nie je v zozname pre otázku"; exit 1; }
+          if echo "$r" | grep -qE "^KARTA_CAKA cislo=(1|3) |opravené: |zmazaná značka"; then echo "::error::kontrola pri štarte zapisovala alebo sa pýta na systémový oddiel"; exit 1; fi
+          for i in 0 1 2 3; do sudo cmp "${l}p$((i + 1))" "${obrazy[$i]}" || { echo "::error::kontrola pri štarte zmenila $((i + 1)). oddiel"; exit 1; }; done
+          # 2. beh – ako po potvrdení človekom na TV: opraví sa len 2. oddiel; 1. ani priamym volaním
+          r=$(SKLENIK_KARTA_DISK="$(basename "$l")" SKLENIK_KARTA_POTVRD=1 skuska)
           echo "$r"
           sudo umount /mnt/karta-ro
-          echo "$r" | grep -q "1. oddiel FAT16 ✓ · voľných [0-9]* MB (opravené: " || { echo "::error::1. oddiel sa neopravil"; exit 1; }
-          echo "$r" | grep -q "2. oddiel FAT32 ✓ · voľných [0-9]* MB (opravené: " || { echo "::error::2. oddiel sa neopravil"; exit 1; }
-          echo "$r" | grep -q "3. oddiel FAT16 · POZOR: .*(oprava sa nerobí: stratený neprázdny priečinok" || { echo "::error::3. oddiel – poistka"; exit 1; }
-          echo "$r" | grep -q "4. oddiel FAT12 · POZOR: .*(oprava nešla: výlučné otvorenie" || { echo "::error::4. oddiel – pripojený"; exit 1; }
-          sudo fsck.fat -n "${l}p1" && sudo fsck.fat -n "${l}p2"
+          echo "$r" | grep -q "^KARTA_OPRAVA kontrola karty – oprava potvrdená na TV: 2. oddiel FAT32 ✓ · voľných [0-9]* MB (opravené: " || { echo "::error::2. oddiel sa po potvrdení neopravil"; exit 1; }
+          echo "$r" | grep -q "^KARTA_OPRAVA kontrola karty – oprava potvrdená na TV: 4. oddiel .*(oprava nešla: výlučné otvorenie" || { echo "::error::4. oddiel – pripojený"; exit 1; }
+          echo "$r" | grep -q "^KARTA_OPRAVA kontrola karty – oprava potvrdená na TV: 1. oddiel .*(oprava nešla: systémový oddiel sa neopravuje)" || { echo "::error::1. oddiel – priame volanie opravy"; exit 1; }
+          sudo fsck.fat -n "${l}p2"
+          sudo cmp "${l}p1" "${obrazy[0]}" && sudo cmp "${l}p3" "${obrazy[2]}" && sudo cmp "${l}p4" "${obrazy[3]}"
+          # 3. beh – značka nečistého odpojenia (bajt stavu zavádzacieho sektora FAT32, posun 0x41) na opravenom
+          # 2. oddiele a na systémovom 1. oddiele (FAT16, posun 0x25): na 2. ju krabička zmaže sama, 1. sa nezmení
+          printf '\001' | sudo dd of="${l}p2" bs=1 seek=65 conv=notrunc status=none
+          b=$(sudo od -An -tu1 -j37 -N1 "${l}p1" | tr -d ' ')
+          printf "\\$(printf '%03o' $((b | 1)))" | sudo dd of="${l}p1" bs=1 seek=37 conv=notrunc status=none
+          sudo cp "${l}p1" /tmp/p1-znacka.img && sync
+          r=$(SKLENIK_KARTA_DISK="$(basename "$l")" skuska)
+          echo "$r"
+          echo "$r" | grep -q "2. oddiel FAT32 ✓ · voľných [0-9]* MB (zmazaná značka nečistého odpojenia)" || { echo "::error::2. oddiel – značka sa nezmazala"; exit 1; }
+          if echo "$r" | grep -q "^KARTA_CAKA cislo=2 "; then echo "::error::2. oddiel sa po oprave znova pýta"; exit 1; fi
+          sudo fsck.fat -n "${l}p2"
+          test "$(sudo od -An -tu1 -j65 -N1 "${l}p2" | tr -d ' ')" = 0
+          sudo cmp "${l}p1" /tmp/p1-znacka.img || { echo "::error::značka na systémovom oddiele sa zmenila"; exit 1; }
           sudo cmp "${l}p3" "${obrazy[2]}" && sudo cmp "${l}p4" "${obrazy[3]}"
+          sudo rm -f /tmp/p1-znacka.img
           sudo losetup -d "$l"
-          echo "- Kontrola karty, krok 2 na slučke s oddielmi: 2 oddiely opravené (fsck.fat bez chýb), poistka a pripojený oddiel bez zmeny" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- Kontrola karty na slučke s oddielmi (H322): kontrola pri štarte nič nezmenila, systémový oddiel sa len hlási, 2. oddiel opravený až po potvrdení (fsck.fat bez chýb), sama len značka nečistého odpojenia, poistka a pripojený oddiel bez zmeny" | tee -a "$GITHUB_STEP_SUMMARY"
           rm -rf "$d" "$k"
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'

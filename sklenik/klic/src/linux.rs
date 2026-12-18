@@ -3283,6 +3283,9 @@ pub fn spusti() {
     // H318: klon karty priamo v krabičke – nový disk USB, otázka v Domove, kópia s kontrolným súčtom (len pri Domove)
     #[cfg(target_pointer_width = "64")]
     let mut klon = crate::klon::linux::KlonVKlici::novy(nastavenie.as_ref().map(|(c, _)| c.as_str()));
+    // H322: otázka na TV pred skutočnou opravou FAT, ktorú našla kontrola karty pri štarte
+    #[cfg(target_pointer_width = "64")]
+    let mut otazka_karty = crate::kontrola_karty::OtazkaOpravy::nova();
     // H301, H308: Hýfa (`hyfa=ano`, `robot=ano`) – samostatný proces `hyfa`, klávesy cez Domov ako ovládač TV
     #[cfg(target_pointer_width = "64")]
     let mut hyfa = crate::hyfa::RiadenieHyfy::nove();
@@ -5641,7 +5644,32 @@ pub fn spusti() {
                     && !film.bezi()
                     && !hybrid.bezi()
                     && !crate::aktualizacia::zapisuje_alebo_restartuje();
-                for x in klon.krok(domov_moze, tv_domov.vezmi_odpovede()) {
+                let odpovede_domova = tv_domov.vezmi_odpovede();
+                // H322: kontrola karty pri štarte – skutočná oprava FAT (2.–4. oddiel) len po otázke na TV a odpovedi
+                // človeka (tá istá brána človeka ako klon – Hýfa nič nepotvrdí); nie počas otázok klonu karty
+                for c in crate::kontrola_karty::vezmi_cakajuce() {
+                    otazka_karty.pridaj(c);
+                }
+                for x in otazka_karty.krok(
+                    Instant::now(),
+                    domov_moze && !klon.automat.aktivny(),
+                    &odpovede_domova,
+                    klon.brana.od_cloveka(Instant::now()),
+                ) {
+                    match x {
+                        crate::kontrola_karty::Vystup::Domovu(r) => {
+                            tv_domov.otazka(&r);
+                        }
+                        crate::kontrola_karty::Vystup::Dennik(r) => hlas_aj_zberacu(&r),
+                        crate::kontrola_karty::Vystup::Oprav(oddiel) => {
+                            let _ =
+                                std::thread::Builder::new().name("oprava-karty".into()).spawn(move || {
+                                    hlas_aj_zberacu(&crate::kontrola_karty::oprav_potvrdeny(&oddiel));
+                                });
+                        }
+                    }
+                }
+                for x in klon.krok(domov_moze, odpovede_domova) {
                     match x {
                         crate::klon::Vystup::Domovu(r) => {
                             tv_domov.otazka(&r);
@@ -6692,6 +6720,10 @@ pub fn spusti() {
             .automat
             .termin(Instant::now())
             .map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H322: otázka opravy karty – opakovanie a lehota načas
+        #[cfg(target_pointer_width = "64")]
+        let cakat =
+            otazka_karty.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         // H137: činnosť človeka počas čakania (ovládač, klávesnica, CEC) – ďalší krok strážcu najneskôr o 1 s (po kroku
         // 4 s v Domove na dne sa práca po stlačení zistí rovnako rýchlo ako doteraz)
         let aktivita_pred = posledna_aktivita;
