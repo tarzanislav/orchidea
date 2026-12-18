@@ -264,6 +264,10 @@ fn predosly_start() -> Vec<String> {
 }
 
 /// R183: je novinka zapnutá podľa SKLENIK.TXT? (bez nastavenia áno)
+/// **H317:** základ chladenia Hýfy na karte (MERANIA – prežije reštart do novej verzie).
+#[cfg(target_pointer_width = "64")]
+const SUBOR_CHLADENIA_HYFY: &str = "HYFA_CHLADENIE.TXT";
+
 fn novinka(n: &Option<(String, NastavenieZariadenia)>, kluc: &str) -> bool {
     n.as_ref().is_none_or(|(_, n)| n.novinka(kluc))
 }
@@ -3027,6 +3031,9 @@ pub fn spusti() {
     let mut hyfa_teplo = crate::hyfa_teplo::TepelnaRezerva::nova();
     #[cfg(target_pointer_width = "64")]
     let start_hyfa_teplo = Instant::now();
+    // H317: základ chladenia na karte (MERANIA/HYFA_CHLADENIE.TXT) – načíta sa raz, zapíše pri zmene
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_zaklad_nacitany = false;
     // H317: denný súhrn zdravia Hýfou (`HYFA zdravie …`)
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_zdravie = crate::hyfa_zdravie::ZdravieDna::novy();
@@ -5387,6 +5394,14 @@ pub fn spusti() {
                         riadi: nastavenie.as_ref().and_then(|(_, n)| n.hyfa_odomykanie) == Some(true),
                         ciel: regulator.profil().ciel,
                     };
+                    if zapnuty && !hyfa_zaklad_nacitany {
+                        hyfa_zaklad_nacitany = true;
+                        if let Ok(Some(t)) = crate::aktualizacia::znacka_na_karte(SUBOR_CHLADENIA_HYFY, None)
+                        {
+                            let n = hyfa_teplo.nacitaj_zaklad(&t);
+                            k.riadky.push(format!("HYFA chladenie udalost=zaklad_z_karty zataze={n} (H317)"));
+                        }
+                    }
                     if zapnuty {
                         let zataz = if s.film {
                             crate::hyfa_teplo::Zataz::Film
@@ -5401,11 +5416,18 @@ pub fn spusti() {
                             okolie: okolie.stav().okolie,
                             nudza: s.nudza,
                         };
-                        k.riadky.extend(hyfa_teplo.krok(
-                            start_hyfa_teplo.elapsed().as_secs_f64(),
-                            &v,
-                            &odomykanie,
-                        ));
+                        let riadky_tepla =
+                            hyfa_teplo.krok(start_hyfa_teplo.elapsed().as_secs_f64(), &v, &odomykanie);
+                        // nový alebo upravený základ chladenia na kartu (najviac raz za τ na záťaž), vo vlákne
+                        if riadky_tepla.iter().any(|r| r.starts_with("HYFA chladenie udalost=")) {
+                            let t = hyfa_teplo.zaklad_do_textu();
+                            let _ =
+                                std::thread::Builder::new().name("hyfa-chladenie".into()).spawn(move || {
+                                    let _ =
+                                        crate::aktualizacia::znacka_na_karte(SUBOR_CHLADENIA_HYFY, Some(&t));
+                                });
+                        }
+                        k.riadky.extend(riadky_tepla);
                         hyfa_odomknute = hyfa_teplo.povolene(&odomykanie);
                         // H317: denný súhrn zdravia (teplota, pády, sieť, úložisko, verzie)
                         hyfa_zdravie.riadky(&k.riadky);
