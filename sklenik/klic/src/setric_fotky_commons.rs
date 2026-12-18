@@ -523,7 +523,9 @@ pub(crate) fn pripoj_usb(zapis: bool, vyhovuje: &dyn Fn(&Path) -> bool) -> Optio
     let priznaky = sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | if zapis { 0 } else { sys::MS_RDONLY };
     for o in oddiely_usb() {
         for typ in ["vfat", "exfat", "ntfs3", "ext4"] {
-            if sys::pripoj(&o, USB_SETRICE, typ, priznaky).is_ok() {
+            // H327: cudzí ext4 len na čítanie s `noload` – bez nej by jadro prehralo denník a na disk zapísalo
+            let volby = if typ == "ext4" && !zapis { crate::tv_obrazovka::VOLBY_EXT4_CITANIE } else { "" };
+            if sys::pripoj_s_volbami(&o, USB_SETRICE, typ, priznaky, volby).is_ok() {
                 if vyhovuje(Path::new(USB_SETRICE)) {
                     return Some(UsbKluc);
                 }

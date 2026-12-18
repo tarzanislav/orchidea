@@ -489,6 +489,10 @@ fn oddiely_usb() -> Vec<String> {
     v
 }
 
+/// **H327:** voľby pripojenia cudzieho ext4 len na čítanie – `noload` (denník sa nenačíta ani neprehrá, takže sa na
+/// disk nič nezapíše; ext4 bez nej pri nečisto odpojenom disku zapisuje aj pri `MS_RDONLY`).
+pub(crate) const VOLBY_EXT4_CITANIE: &str = "noload";
+
 /// Pripojí USB kľúč len na čítanie (súborové systémy kľúčov: FAT, exFAT, NTFS, ext4) a vráti filmy na ňom
 /// (koreň kľúča a priečinok `Filmy`). Pri ďalšom volaní pripojí znova (kľúč mohol byť vymenený).
 fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
@@ -499,7 +503,14 @@ fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
         // H250: mená súborov v UTF-8 (č, š, ž …) – bez voľby by ntfs3 (CONFIG_NLS_DEFAULT) a vfat
         // (CONFIG_FAT_DEFAULT_IOCHARSET), predvolene iso8859-1, znaky mimo neho nahradili („_“, „?“) → súbor sa nedá
         // otvoriť; ext4 voľbu nemá
-        let utf8 = [("vfat", "utf8"), ("exfat", "iocharset=utf8"), ("ntfs3", "iocharset=utf8"), ("ext4", "")];
+        // H327: ext4 s `noload` – bez nej jadro aj pri pripojení „len na čítanie“ prehrá denník (žurnál) a na cudzí
+        // disk tým zapíše; s `noload` sa denník nenačíta a na disk sa nezapíše nič
+        let utf8 = [
+            ("vfat", "utf8"),
+            ("exfat", "iocharset=utf8"),
+            ("ntfs3", "iocharset=utf8"),
+            ("ext4", VOLBY_EXT4_CITANIE),
+        ];
         for (typ, volby) in utf8 {
             let priznaky = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC;
             match sys::pripoj_s_volbami(&o, USB, typ, priznaky, volby) {
@@ -5078,6 +5089,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         vzhlad_obdobia: volby.vzhlad(),
         okraje_tv: o.okraje(),
         okraje_vlastne: nt::okraje_ulozene().is_some(),
+        // H327: kópia systému len pod správcom systému (proces 1) – on drží automat klonu a pýta sa otázkami
+        kopia_systemu: std::os::unix::process::parent_id() == 1,
         // H239: riadok „Priestorový zvuk do TV“ len keď televízor priechod AC-3 alebo E-AC-3 podľa EDID vie
         priestorovy_zvuk: crate::cesta_zvuku::tv_vie_priechod(
             crate::zvuk::film::zvuk_z_edid(&o.edid).as_ref(),
@@ -5483,6 +5496,11 @@ fn relacia_nastaveni(
                 );
                 // nová stupnica (aj pre Nastavenia – hustá) a nové údaje
                 obnov_udaje!();
+            }
+            // H327: žiadosť správcovi systému a späť na Domov – jeho otázka (panel H318) sa ukáže nad Domovom
+            PrikazSystemu::KopiaSystemu => {
+                println!("{RIADOK_KLON_ZIADOST}");
+                return KoniecNastaveni::Domov;
             }
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
@@ -8756,7 +8774,13 @@ pub struct RiadenieTv {
     /// **H318:** odpovede Domova na otázky správcu systému (`ODPOVED …`) – vyberie ich hlavná slučka
     /// ([`RiadenieTv::vezmi_odpovede`]); najviac [`NAJVIAC_ODPOVEDI`]
     odpovede: Vec<String>,
+    /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
+    klon_ziadost: bool,
 }
+
+/// **H327:** riadok Domova „človek v Nastaveniach zvolil Kópiu systému“ – správca systému urobí prehľad diskov
+/// a ponúkne kópiu (alebo povie, prečo nie). Sám nič nezapisuje.
+const RIADOK_KLON_ZIADOST: &str = "KLON_ZIADOST";
 
 /// **H318:** najviac toľko nevybratých odpovedí na otázky (vyberá ich každý krok hlavnej slučky).
 const NAJVIAC_ODPOVEDI: usize = 64;
@@ -8803,6 +8827,8 @@ enum RiadokDomova<'a> {
     Predchladenie(crate::predchladenie::Udalost),
     /// **H318:** odpoveď na otázku správcu systému (`ODPOVED id=… volba=…`)
     Odpoved(&'a str),
+    /// **H327:** žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
+    KlonZiadost,
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -8833,6 +8859,7 @@ fn setric_z_riadku(t: &str) -> Option<(u16, bool)> {
 fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
+        RIADOK_KLON_ZIADOST => RiadokDomova::KlonZiadost,
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
@@ -9011,6 +9038,10 @@ impl RiadenieTv {
                                     if self.predchladenie.len() < NAJVIAC_UDALOSTI_PREDCHLADENIA {
                                         self.predchladenie.push(u);
                                     }
+                                }
+                                RiadokDomova::KlonZiadost => {
+                                    h.push("TV (H327): žiadosť o kópiu systému z Nastavení".into());
+                                    self.klon_ziadost = true;
                                 }
                                 RiadokDomova::Odpoved(r) => {
                                     h.push(format!("TV (H318): {r}"));
@@ -9320,6 +9351,11 @@ impl RiadenieTv {
     /// **H318:** odpovede Domova na otázky od posledného volania.
     pub fn vezmi_odpovede(&mut self) -> Vec<String> {
         std::mem::take(&mut self.odpovede)
+    }
+
+    /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení od posledného volania.
+    pub fn vezmi_klon_ziadost(&mut self) -> bool {
+        std::mem::take(&mut self.klon_ziadost)
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -10417,6 +10453,8 @@ mod skusky {
         }
         assert!(vstup_z_riadku("OBRAZ zhasnuty").is_none());
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
+        assert_eq!(riadok_domova("KLON_ZIADOST"), RiadokDomova::KlonZiadost);
+        assert!(matches!(riadok_domova("KLON_ZIADOST x"), RiadokDomova::Zaznam(_)));
         // H318: odpoveď na otázku správcu systému; otázka od KLÍČA je vstup Domova
         assert_eq!(
             riadok_domova("ODPOVED id=3 volba=overit"),

@@ -562,6 +562,7 @@ fn usb(meno: &str, gb: u64) -> Disk {
         usb: true,
         len_citanie: false,
         druh: String::new(),
+        prazdny: true,
     }
 }
 
@@ -740,4 +741,79 @@ fn automat_odmietnutie_odpojenie_lehota_nevhodny() {
     // nevhodný disk pri pripojení sa len zapíše do denníka
     let v = a.disky(vec![(usb("sdc", 4), Err(Vylucenie::Maly))], s(902));
     assert!(matches!(&v[..], [Vystup::Dennik(r)] if r.contains("maly")), "{v:?}");
+}
+
+/// **H327:** disk s údajmi používateľa sa po zasunutí neponúkne nikdy; kópia naň ide len na žiadosť z Nastavení,
+/// len pri jedinom vhodnom disku, len od človeka – a otázka hneď povie, že sa disk zmaže.
+#[test]
+fn h327_disk_s_udajmi_len_z_nastaveni() {
+    let t0 = Instant::now();
+    let s = |n: u64| t0 + Duration::from_secs(n);
+    let s_udajmi = |meno: &str| Disk { prazdny: false, ..usb(meno, 64) };
+    let mut a = Automat::novy(Some("/dev/sda"), t0);
+    assert!(a.disky(vec![], t0).is_empty());
+    // zasunutý disk s filmami: len riadok denníka, žiadna otázka ani po čakaní
+    let v = a.disky(vec![(s_udajmi("sdb"), Ok(()))], s(1));
+    assert!(matches!(&v[..], [Vystup::Dennik(r)] if r.contains("nie je prázdny")), "{v:?}");
+    for n in 2..700 {
+        assert!(a.krok(s(n), true).is_empty(), "po {n} s");
+    }
+    assert!(!a.aktivny());
+    // úplne prázdny disk sa ponúkne sám (ako doteraz)
+    let v = a.disky(vec![(s_udajmi("sdb"), Ok(())), (usb("sdc", 32), Ok(()))], s(700));
+    assert!(matches!(&v[..], [Vystup::Dennik(r)] if r.contains("sdc") && r.contains("prázdny")), "{v:?}");
+    let o = otazka(&a.krok(s(701), true));
+    assert_eq!((o.druh.as_str(), o.pole("zdroj"), o.pole("udaje")), ("klon_najdeny", None, None));
+    a.odpoved(o.id, "nie", true, s(702));
+    assert!(!a.aktivny());
+    // žiadosť z Nastavení: robot (Hýfa) nič
+    let oba = || vec![(s_udajmi("sdb"), Ok(())), (usb("sdc", 32), Ok(()))];
+    let v = a.z_nastaveni(oba(), false, s(710));
+    assert!(riadky(&v).is_empty() && !a.aktivny(), "{v:?}");
+    // dva vhodné disky: nevyberá sa
+    let o = otazka(&a.z_nastaveni(oba(), true, s(711)));
+    assert_eq!((o.druh.as_str(), o.pole("dovod")), ("klon_ziadny", Some("viac")));
+    a.odpoved(o.id, "ok", true, s(712));
+    assert!(!a.aktivny());
+    // žiadny vhodný (spúšťací, malý)
+    let v = a.z_nastaveni(
+        vec![(usb("sda", 32), Err(Vylucenie::Spustaci)), (usb("sdd", 4), Err(Vylucenie::Maly))],
+        true,
+        s(713),
+    );
+    let o = otazka(&v);
+    assert_eq!((o.druh.as_str(), o.pole("dovod")), ("klon_ziadny", Some("ziadny")));
+    assert!(prikazy(&v).is_empty());
+    a.odpoved(o.id, "ok", true, s(714));
+    // jediný vhodný disk s údajmi: ponuka s upozornením; predtým odmietnutý disk sa na žiadosť ponúkne znova
+    let v = a.z_nastaveni(
+        vec![(usb("sda", 32), Err(Vylucenie::Spustaci)), (s_udajmi("sdb"), Ok(()))],
+        true,
+        s(720),
+    );
+    assert!(prikazy(&v).is_empty(), "žiadosť sama nič nezapisuje ani neoveruje");
+    let o = otazka(&v);
+    assert_eq!(
+        (o.druh.as_str(), o.pole("zdroj"), o.pole("udaje"), o.pole("nosic")),
+        ("klon_najdeny", Some("nastavenia"), Some("1"), Some("kluc"))
+    );
+    // druhá žiadosť počas otázky nič nemení
+    let v = a.z_nastaveni(vec![(s_udajmi("sdb"), Ok(()))], true, s(721));
+    assert!(riadky(&v).is_empty(), "{v:?}");
+    // ďalej rovnaká cesta ako pri ponuke: overenie → výsledok → 2. potvrdenie
+    let v = a.odpoved(o.id, "overit", true, s(722));
+    assert_eq!(prikazy(&v), [Prikaz::Overit(s_udajmi("sdb"))]);
+    let o = otazka(&a.sprava(Sprava::Overene(Ok((dobre(), 1_000_000_000))), s(730)));
+    let o = otazka(&a.odpoved(o.id, "pokracovat", true, s(731)));
+    assert_eq!(o.druh, "klon_potvrd");
+    let v = a.odpoved(o.id, "zrusit", true, s(732));
+    assert!(prikazy(&v).is_empty() && !a.aktivny());
+    // prázdny disk z Nastavení: bez upozornenia na údaje
+    let o = otazka(&a.z_nastaveni(vec![(usb("sdc", 32), Ok(()))], true, s(740)));
+    assert_eq!((o.pole("zdroj"), o.pole("udaje")), (Some("nastavenia"), Some("0")));
+    a.odpoved(o.id, "nie", true, s(741));
+    // neznámy spúšťací disk: nič sa neponúka
+    let mut b = Automat::novy(None, t0);
+    let o = otazka(&b.z_nastaveni(vec![(usb("sdc", 32), Ok(()))], true, s(1)));
+    assert_eq!((o.druh.as_str(), o.pole("dovod")), ("klon_ziadny", Some("spustaci")));
 }

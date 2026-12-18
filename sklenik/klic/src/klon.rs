@@ -91,6 +91,10 @@ pub struct Disk {
     pub len_citanie: bool,
     /// druh pamäťovej karty podľa jadra (`MMC` = eMMC, `SD`), pri USB prázdny
     pub druh: String,
+    /// **H327:** disk je úplne prázdny (bez oddielov, alebo len FAT32 bez súborov –
+    /// [`oddiel::obsah_disku`]). Len taký disk sa po zasunutí ponúkne sám; disk s údajmi používateľa len na
+    /// žiadosť z Nastavení. Kým sa obsah neprečítal, `false` (zatvorené pri neistote).
+    pub prazdny: bool,
 }
 
 /// Prečo disk nemôže byť cieľom.
@@ -167,6 +171,7 @@ pub fn disky(koren: &Path) -> Vec<Disk> {
                 usb: cesta.split('/').any(|c| c.starts_with("usb")),
                 len_citanie: citaj(&b.join("ro")).as_deref() == Some("1"),
                 druh: citaj(&b.join("device/type")).unwrap_or_default(),
+                prazdny: false,
                 meno,
             }
         })
@@ -238,6 +243,11 @@ pub fn totoznost<D: Read + Seek>(d: &mut D) -> Option<Totoznost> {
         zvazok: u32::from_le_bytes([bs[67], bs[68], bs[69], bs[70]]),
     };
     (t.podpis != 0 || t.zvazok != 0).then_some(t)
+}
+
+/// H327: má cieľ rovnakú totožnosť ako spúšťací disk? Disk bez totožnosti (nie je karta s FAT) spúšťacím nie je.
+pub fn je_ten_isty(ciel: Option<Totoznost>, spustaci: Option<Totoznost>) -> bool {
+    matches!((ciel, spustaci), (Some(a), Some(b)) if a == b)
 }
 
 // ---------------------------------------------------------------- zdroj a plán
@@ -1041,9 +1051,15 @@ impl Automat {
                     "KLON nový disk {} – nevie sa, z ktorého disku krabička beží (SKLENIK.TXT) – klon sa neponúka",
                     disk.meno
                 ))),
+                // H327: na disku sú (alebo môžu byť) údaje človeka – nič sa neponúka samo
+                Ok(()) if !disk.prazdny => v.push(Vystup::Dennik(format!(
+                    "KLON nový disk {} {} – nie je prázdny, kópia systému sa neponúka (len z Nastavení)",
+                    disk.meno,
+                    gb(disk.bajtov)
+                ))),
                 Ok(()) => {
                     v.push(Vystup::Dennik(format!(
-                        "KLON nový disk {} {} ({}) – vhodný cieľ, ponuka na TV",
+                        "KLON nový disk {} {} ({}) – prázdny, vhodný cieľ, ponuka na TV",
                         disk.meno,
                         gb(disk.bajtov),
                         if disk.popis.is_empty() { "bez mena" } else { &disk.popis }
@@ -1058,6 +1074,67 @@ impl Automat {
                 ))),
             }
         }
+        v
+    }
+
+    /// **H327 – žiadosť z Nastavení („Kópia systému“).** `d` = čerstvý prehľad diskov s posudkom ([`posud`],
+    /// totožnosť). Ponuka vznikne, len keď je vhodný **práve jeden** disk – pri viacerých sa nevyberá (človek
+    /// nevie, ktorý by sa zmazal). `od_cloveka` = žiadosť prešla bránou človeka (Hýfa kópiu nezačne). Disk s údajmi
+    /// dostane v otázke `udaje=1` – Domov povie hneď v prvom kroku, že sa celý zmaže.
+    pub fn z_nastaveni(
+        &mut self,
+        d: Vec<(Disk, Result<(), Vylucenie>)>,
+        od_cloveka: bool,
+        teraz: Instant,
+    ) -> Vec<Vystup> {
+        let mut v = Vec::new();
+        if !od_cloveka {
+            v.push(Vystup::Dennik("KLON žiadosť z Nastavení bez klávesu človeka (robot?) – zahodená".into()));
+            return v;
+        }
+        if !matches!(self.stav, Stav::Nic) {
+            v.push(Vystup::Dennik(
+                "KLON žiadosť z Nastavení – kópia systému už beží alebo čaká na odpoveď".into(),
+            ));
+            return v;
+        }
+        self.zname = Some(d.iter().map(|(x, _)| x.meno.clone()).collect());
+        self.caka = None;
+        let mut vhodne: Vec<Disk> = d.into_iter().filter(|(_, p)| p.is_ok()).map(|(x, _)| x).collect();
+        let dovod = match (self.spustaci.is_some(), vhodne.len()) {
+            (false, _) => Some("spustaci"),
+            (true, 0) => Some("ziadny"),
+            (true, 1) => None,
+            (true, _) => Some("viac"),
+        };
+        if let Some(dovod) = dovod {
+            v.push(Vystup::Dennik(format!(
+                "KLON žiadosť z Nastavení – nič sa neponúka ({dovod}, vhodných diskov {})",
+                vhodne.len()
+            )));
+            let o = self.nova_otazka("klon_ziadny").s("dovod", dovod);
+            self.koniec(o, teraz, &mut v);
+            return v;
+        }
+        let Some(disk) = vhodne.pop() else { return v };
+        v.push(Vystup::Dennik(format!(
+            "KLON žiadosť z Nastavení – disk {} {} ({}), {}",
+            disk.meno,
+            gb(disk.bajtov),
+            if disk.popis.is_empty() { "bez mena" } else { &disk.popis },
+            if disk.prazdny { "prázdny" } else { "sú na ňom údaje – otázka na to upozorní" }
+        )));
+        self.odmietnute.retain(|m| *m != disk.meno);
+        let o = self
+            .nova_otazka("klon_najdeny")
+            .s("model", &disk.popis)
+            .s("bajtov", disk.bajtov)
+            .s("nosic", nosic(self.spustaci.as_deref()))
+            .s("zdroj", "nastavenia")
+            .s("udaje", u8::from(!disk.prazdny));
+        self.stav = Stav::Ponuka { disk };
+        self.od = teraz;
+        self.otazka(o, teraz, &mut v);
         v
     }
 
@@ -1403,6 +1480,21 @@ pub mod linux {
             .custom_flags(O_EXCL)
             .open(format!("/dev/{}", d.meno))
             .map_err(|e| format!("disk sa nedá otvoriť výlučne: {e}"))?;
+        // H327: totožnosť ešte raz tesne pred zápisom – medzi ponukou a potvrdením ubehnú minúty a spúšťací kľúč sa
+        // po resete USB môže ohlásiť pod iným menom (H189). Bez známeho spúšťacieho disku sa nezapisuje vôbec.
+        let spustaci = spustaci.ok_or("nevie sa, z ktorého disku krabička beží – nič sa nezapísalo")?;
+        let mut f = f;
+        let nas = File::open(format!("/dev/{}", spustaci.trim_start_matches("/dev/")))
+            .ok()
+            .and_then(|mut z| totoznost(&mut z));
+        if nas.is_none() {
+            return Err("totožnosť spúšťacieho disku sa nedá prečítať – nič sa nezapísalo".into());
+        }
+        if je_ten_isty(totoznost(&mut f), nas) {
+            return Err(
+                "disk má totožnosť spúšťacieho disku (je to on alebo jeho kópia) – nič sa nezapísalo".into(),
+            );
+        }
         Ok(Zariadenie(f))
     }
 
@@ -1465,6 +1557,21 @@ pub mod linux {
 
         fn prehlad(&mut self) -> Vec<Vystup> {
             self.prehlad = false;
+            let d = self.posudene();
+            self.automat.disky(d, Instant::now())
+        }
+
+        /// **H327:** žiadosť z Nastavení („Kópia systému“) – čerstvý prehľad diskov a ponuka pre jediný vhodný.
+        pub fn z_nastaveni(&mut self) -> Vec<Vystup> {
+            self.prehlad = false;
+            let teraz = Instant::now();
+            let od_cloveka = self.brana.od_cloveka(teraz);
+            let d = self.posudene();
+            self.automat.z_nastaveni(d, od_cloveka, teraz)
+        }
+
+        /// Disky s posudkom ([`posud`]), totožnosťou a – pri vhodných – obsahom (H327, len čítanie).
+        fn posudene(&mut self) -> Vec<(Disk, Result<(), Vylucenie>)> {
             let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
             let spustaci = self.automat.spustaci().map(str::to_string);
             let mut d: Vec<(Disk, Result<(), Vylucenie>)> = disky(Path::new("/"))
@@ -1486,7 +1593,12 @@ pub mod linux {
                     }
                 }
             }
-            self.automat.disky(d, Instant::now())
+            // H327: obsah vhodných diskov – sama sa ponúkne len kópia na úplne prázdny disk (najviac pár MiB čítania)
+            for (x, _) in d.iter_mut().filter(|(_, p)| p.is_ok()) {
+                x.prazdny = File::open(format!("/dev/{}", x.meno))
+                    .is_ok_and(|mut f| oddiel::obsah_disku(&mut f, x.bajtov / SEKTOR).je_prazdny());
+            }
+            d
         }
 
         /// Krok hlavnej slučky: prehľad diskov po udalosti, správy vlákna, odpovede Domova, automat, príkazy.

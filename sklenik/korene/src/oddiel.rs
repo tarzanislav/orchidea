@@ -1059,6 +1059,121 @@ fn f_menovka<D: Read + Seek>(disk: &mut D, zaklad: u64) -> Result<[u8; 11], Stri
     Ok(m)
 }
 
+// ---------------------------------------------------------------- H327: je disk úplne prázdny?
+
+/// **H327 – obsah cudzieho disku pred ponukou kópie systému (klon H318).** Len čítanie, najviac pár MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObsahDisku {
+    /// Žiadna tabuľka oddielov ani súborový systém: prvý aj posledný MiB disku sú samé nuly (sektor 0 smie mať
+    /// len prázdnu tabuľku MBR).
+    BezOddielov,
+    /// Tabuľka MBR len s oddielmi FAT32 a v koreni každého nie je nič okrem menovky zväzku a priečinka Windows
+    /// `System Volume Information`.
+    PrazdnyFat,
+    /// Čokoľvek iné – berie sa ako údaje používateľa. Text = dôvod do denníka.
+    Udaje(&'static str),
+}
+
+impl ObsahDisku {
+    /// Smie sa kópia systému ponúknuť sama pri zasunutí disku? Len pri úplne prázdnom disku.
+    pub fn je_prazdny(self) -> bool {
+        matches!(self, ObsahDisku::BezOddielov | ObsahDisku::PrazdnyFat)
+    }
+
+    /// Krátky popis do denníka.
+    pub fn popis(self) -> &'static str {
+        match self {
+            ObsahDisku::BezOddielov => "prázdny – bez oddielov",
+            ObsahDisku::PrazdnyFat => "prázdny – FAT32 bez súborov",
+            ObsahDisku::Udaje(d) => d,
+        }
+    }
+}
+
+/// Koľko sa na začiatku a na konci disku bez oddielov kontroluje na nuly (súborové systémy na celom disku,
+/// GPT, LVM, polia RAID a šifrované zväzky majú hlavičku v prvom MiB alebo v poslednom MiB disku).
+const PRAZDNY_OKRAJ_B: u64 = 1 << 20;
+
+fn same_nuly<D: Read + Seek>(disk: &mut D, od: u64, bajtov: u64) -> io::Result<bool> {
+    let mut kus = vec![0u8; 64 << 10];
+    let mut zostava = bajtov;
+    disk.seek(SeekFrom::Start(od))?;
+    while zostava > 0 {
+        let n = zostava.min(kus.len() as u64) as usize;
+        disk.read_exact(&mut kus[..n])?;
+        if kus[..n].iter().any(|b| *b != 0) {
+            return Ok(false);
+        }
+        zostava -= n as u64;
+    }
+    Ok(true)
+}
+
+/// Je koreň zväzku FAT32 od sektora `zaciatok` bez súborov a priečinkov používateľa? Číta zavádzací sektor a prvý
+/// klaster koreňa; koreň, ktorý v prvom klastri nekončí (fatgen103: záznam s prvým bajtom 0), nie je prázdny.
+fn koren_fat32_prazdny<D: Read + Seek>(disk: &mut D, zaciatok: u64) -> io::Result<bool> {
+    let bs = citaj_sektor(disk, zaciatok)?;
+    let Ok(g) = crate::kontrola_fat::Geometria::zo_sektora(&bs) else { return Ok(false) };
+    if g.typ != "FAT32" || g.bajtov != SEKTOR || !g.platny(g.koren_klaster) || g.klaster_b() > 1 << 20 {
+        return Ok(false);
+    }
+    let mut koren = vec![0u8; g.klaster_b() as usize];
+    disk.seek(SeekFrom::Start(zaciatok * SEKTOR + g.klaster_od(g.koren_klaster)))?;
+    disk.read_exact(&mut koren)?;
+    for e in koren.chunks_exact(32) {
+        match (e[0], e[11]) {
+            // koniec priečinka – nič ďalšie v ňom nie je
+            (0, _) => return Ok(true),
+            // zmazaný záznam, časť dlhého mena, menovka zväzku
+            (0xE5, _) => {}
+            (_, a) if a & 0x3F == 0x0F || a & 0x08 != 0 => {}
+            // priečinok, ktorý si na každý disk zakladá Windows (nie sú to údaje človeka)
+            (_, a) if a & 0x10 != 0 && &e[..11] == b"SYSTEM~1   " => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// **H327:** posúdi obsah disku so `sektorov` sektormi – pozri [`ObsahDisku`]. **Zatvorené pri neistote:** chyba
+/// čítania, neznáma tabuľka (GPT, rozšírený oddiel), iný súborový systém než FAT32 alebo jediný súbor = údaje.
+pub fn obsah_disku<D: Read + Seek>(disk: &mut D, sektorov: u64) -> ObsahDisku {
+    let bajtov = sektorov.saturating_mul(SEKTOR);
+    if bajtov < 2 * PRAZDNY_OKRAJ_B {
+        return ObsahDisku::Udaje("disk je primalý na posúdenie");
+    }
+    let Ok(mbr) = citaj_sektor(disk, 0) else { return ObsahDisku::Udaje("sektor 0 sa nedá čítať") };
+    let tabulka = zaznamy(&mbr);
+    let oddiely: Vec<Zaznam> =
+        tabulka.map(|t| t.into_iter().filter(|z| *z != Zaznam::default()).collect()).unwrap_or_default();
+    if oddiely.is_empty() {
+        // sektor 0: samé nuly, alebo prázdna tabuľka MBR – ale nie zavádzací sektor súborového systému na celom disku
+        let nulovy = mbr.iter().all(|b| *b == 0);
+        if !nulovy && (tabulka.is_none() || crate::kontrola_fat::Geometria::zo_sektora(&mbr).is_ok()) {
+            return ObsahDisku::Udaje("sektor 0 nie je prázdny a nie je to tabuľka oddielov");
+        }
+        let zaciatok = same_nuly(disk, SEKTOR, PRAZDNY_OKRAJ_B - SEKTOR);
+        let koniec = same_nuly(disk, bajtov - PRAZDNY_OKRAJ_B, PRAZDNY_OKRAJ_B);
+        return match (zaciatok, koniec) {
+            (Ok(true), Ok(true)) => ObsahDisku::BezOddielov,
+            (Ok(_), Ok(_)) => ObsahDisku::Udaje("disk bez tabuľky oddielov nie je prázdny"),
+            _ => ObsahDisku::Udaje("disk sa nedá čítať"),
+        };
+    }
+    for z in &oddiely {
+        let koniec = u64::from(z.zaciatok) + u64::from(z.dlzka);
+        if !matches!(z.typ, 0x0B | 0x0C) || z.zaciatok == 0 || z.dlzka == 0 || koniec > sektorov {
+            return ObsahDisku::Udaje("oddiel, ktorý nie je FAT32");
+        }
+        match koren_fat32_prazdny(disk, u64::from(z.zaciatok)) {
+            Ok(true) => {}
+            Ok(false) => return ObsahDisku::Udaje("na disku sú súbory"),
+            Err(_) => return ObsahDisku::Udaje("oddiel sa nedá čítať"),
+        }
+    }
+    ObsahDisku::PrazdnyFat
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1603,5 +1718,100 @@ mod tests {
     fn mena_oddielov() {
         assert_eq!(meno_oddielu("mmcblk0", 2), "mmcblk0p2");
         assert_eq!(meno_oddielu("sda", 2), "sda2");
+    }
+
+    /// H327: MBR s jedným oddielom FAT32 (od sektora 8192) na riedkom disku.
+    fn disk_s_fat32(sektorov: u32) -> (Riedky, u64) {
+        let mut disk = Riedky::default();
+        let mut mbr = [0u8; 512];
+        mbr[446 + 4] = 0x0C;
+        mbr[446 + 8..446 + 12].copy_from_slice(&8192u32.to_le_bytes());
+        mbr[446 + 12..446 + 16].copy_from_slice(&sektorov.to_le_bytes());
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        disk.zapis(0, &mbr);
+        let f = rozvrh(u64::from(sektorov), 8192).unwrap();
+        naformatuj(&mut disk, 8192 * 512, &f, 11, b"NOVY DISK  ").unwrap();
+        (disk, 8192 + u64::from(sektorov))
+    }
+
+    #[test]
+    fn h327_prazdny_disk_bez_oddielov() {
+        let sektorov = 16_000_000u64;
+        let mut disk = Riedky::default();
+        assert_eq!(obsah_disku(&mut disk, sektorov), ObsahDisku::BezOddielov);
+        // prázdna tabuľka MBR (len podpis) je stále prázdny disk
+        let mut mbr = [0u8; 512];
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        disk.zapis(0, &mbr);
+        assert_eq!(obsah_disku(&mut disk, sektorov), ObsahDisku::BezOddielov);
+        assert!(obsah_disku(&mut disk, sektorov).je_prazdny());
+    }
+
+    #[test]
+    fn h327_disk_bez_tabulky_s_udajmi_nie_je_prazdny() {
+        let sektorov = 16_000_000u64;
+        // ext4 na celom disku: sektor 0 nulový, hlavný blok od bajtu 1024
+        let mut disk = Riedky::default();
+        disk.zapis(1024 + 56, &[0x53, 0xEF]);
+        assert!(!obsah_disku(&mut disk, sektorov).je_prazdny());
+        // záložná hlavička GPT alebo pole RAID na konci disku
+        let mut disk = Riedky::default();
+        disk.zapis((sektorov - 1) * 512, b"EFI PART");
+        assert!(!obsah_disku(&mut disk, sektorov).je_prazdny());
+        // FAT32 na celom disku bez tabuľky oddielov (bežné na USB kľúčoch)
+        let mut disk = Riedky::default();
+        let f = rozvrh(sektorov, 0).unwrap();
+        naformatuj(&mut disk, 0, &f, 5, b"FILMY      ").unwrap();
+        assert!(!obsah_disku(&mut disk, sektorov).je_prazdny());
+        // ochranná tabuľka GPT (typ 0xEE) a NTFS (typ 0x07)
+        for typ in [0xEEu8, 0x07, 0x83, 0x05] {
+            let (mut disk, sektorov) = disk_s_fat32(600_000);
+            let mut mbr = citaj_sektor(&mut disk, 0).unwrap();
+            mbr[446 + 4] = typ;
+            disk.zapis(0, &mbr);
+            assert!(!obsah_disku(&mut disk, sektorov).je_prazdny(), "typ {typ:#x}");
+        }
+        // primalý disk a oddiel za koncom disku
+        assert!(!obsah_disku(&mut Riedky::default(), 100).je_prazdny());
+        let (mut disk, sektorov) = disk_s_fat32(600_000);
+        assert!(!obsah_disku(&mut disk, sektorov - 1).je_prazdny());
+    }
+
+    #[test]
+    fn h327_prazdny_fat_a_fat_so_subormi() {
+        let (mut disk, sektorov) = disk_s_fat32(600_000);
+        assert_eq!(obsah_disku(&mut disk, sektorov), ObsahDisku::PrazdnyFat);
+        // priečinok Windows „System Volume Information“ nie sú údaje človeka
+        let f = rozvrh(600_000, 8192).unwrap();
+        let koren = (8192 + u64::from(f.data())) * 512;
+        let mut svi = [0u8; 32];
+        svi[..11].copy_from_slice(b"SYSTEM~1   ");
+        svi[11] = 0x16;
+        disk.zapis(koren + 32, &svi);
+        assert_eq!(obsah_disku(&mut disk, sektorov), ObsahDisku::PrazdnyFat);
+        // jediný súbor = údaje používateľa
+        assert_eq!(zapis_do_korena(&mut disk, 8192 * 512, "FILM.MKV", Some(b"x"), 1_796_000_000), Ok(1));
+        assert_eq!(obsah_disku(&mut disk, sektorov), ObsahDisku::Udaje("na disku sú súbory"));
+        // aj prázdny priečinok s iným menom
+        let (mut disk, sektorov) = disk_s_fat32(600_000);
+        let mut p = [0u8; 32];
+        p[..11].copy_from_slice(b"FOTKY      ");
+        p[11] = 0x10;
+        disk.zapis(koren + 32, &p);
+        assert!(!obsah_disku(&mut disk, sektorov).je_prazdny());
+        // druhý oddiel so súbormi pri prázdnom prvom
+        let (mut disk, _) = disk_s_fat32(600_000);
+        let mut mbr = citaj_sektor(&mut disk, 0).unwrap();
+        mbr[462 + 4] = 0x0C;
+        mbr[462 + 8..462 + 12].copy_from_slice(&700_000u32.to_le_bytes());
+        mbr[462 + 12..462 + 16].copy_from_slice(&600_000u32.to_le_bytes());
+        disk.zapis(0, &mbr);
+        let f2 = rozvrh(600_000, 700_000).unwrap();
+        naformatuj(&mut disk, 700_000 * 512, &f2, 12, b"DRUHY      ").unwrap();
+        assert_eq!(obsah_disku(&mut disk, 1_300_000), ObsahDisku::PrazdnyFat);
+        assert_eq!(zapis_do_korena(&mut disk, 700_000 * 512, "A.TXT", Some(b"a"), 1_796_000_000), Ok(1));
+        assert!(!obsah_disku(&mut disk, 1_300_000).je_prazdny());
     }
 }

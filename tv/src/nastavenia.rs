@@ -448,6 +448,9 @@ pub struct UdajeSystemu {
     pub okraje_tv: OkrajeTv,
     /// H208: `true` = okraje nastavil vlastník (kalibrácia, telefón alebo PC), `false` = automaticky podľa EDID
     pub okraje_vlastne: bool,
+    /// **H327:** hostiteľ vie urobiť kópiu systému na disk USB (klon karty H318) – riadok „Kópia systému“ v skupine
+    /// O systéme; `false` = riadok sa neukáže
+    pub kopia_systemu: bool,
 }
 
 impl Default for UdajeSystemu {
@@ -477,6 +480,7 @@ impl Default for UdajeSystemu {
             vzhlad_obdobia: VolbaVzhladu::default(),
             okraje_tv: OkrajeTv::ZIADNE,
             okraje_vlastne: false,
+            kopia_systemu: false,
         }
     }
 }
@@ -528,6 +532,9 @@ pub enum PrikazSystemu {
     /// **H208:** okraje TV z kalibrácie (`Some`) alebo automaticky podľa EDID (`None`) – hostiteľ uloží voľbu
     /// (`okraje_tv=`), pošle novú stupnicu ([`UdalostSystemu::Stupnica`]) a nové údaje
     OkrajeTv(Option<OkrajeTv>),
+    /// **H327:** „Kópia systému“ – hostiteľ zavrie Nastavenia a požiada správcu systému o ponuku kópie na disk USB
+    /// (otázky, overenie disku a dve potvrdenia sú jeho – H318); nič sa tým ešte nezapisuje
+    KopiaSystemu,
     Zavriet,
 }
 
@@ -595,6 +602,8 @@ pub enum RiadokSystemu {
     SetricBaliky,
     /// **H241:** „Súkromné fotky“ – import súkromného balíka zip do Albumu (úkon vo výbere); len pri Albume
     AlbumSukromne,
+    /// **H327:** „Kópia systému“ – úkon (kópia karty na disk USB, len keď to hostiteľ vie)
+    KopiaSystemu,
 }
 
 impl RiadokSystemu {
@@ -629,6 +638,7 @@ impl RiadokSystemu {
             RiadokSystemu::SetricStriedat => "nastavenia.setric.striedaju_sa",
             RiadokSystemu::SetricBaliky => "nastavenia.setric.baliky",
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
+            RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
         }
     }
 }
@@ -896,6 +906,10 @@ impl NastaveniaSystemu {
         ]);
         if u.teplota_c.is_some() {
             p.push(Prvok::Riadok(R::Teplota));
+        }
+        // H327: kópia systému na disk USB len na žiadosť odtiaľto (sama sa ponúkne iba pri úplne prázdnom disku)
+        if u.kopia_systemu {
+            p.push(Prvok::Riadok(R::KopiaSystemu));
         }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
@@ -1640,6 +1654,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::SetricUkazka => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::SetricUkazka), prekresli: None }
                     }
+                    RiadokSystemu::KopiaSystemu => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::KopiaSystemu), prekresli: None }
+                    }
                     // H208: kalibrácia okrajov – od orezania, ktoré platí
                     RiadokSystemu::OkrajeTv => {
                         self.okno = OknoSystemu::OkrajeTv(self.udaje.okraje_tv);
@@ -1802,6 +1819,7 @@ impl NastaveniaSystemu {
                         RiadokSystemu::Doplnky
                         | RiadokSystemu::ZdrojeIptv
                         | RiadokSystemu::ServerMedii
+                        | RiadokSystemu::KopiaSystemu
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())

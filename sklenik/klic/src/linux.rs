@@ -5668,7 +5668,20 @@ pub fn spusti() {
                         }
                     }
                 }
-                for x in klon.krok(domov_moze, odpovede_domova) {
+                // H327: žiadosť z Nastavení – jediná cesta ku kópii na disk, na ktorom sú údaje (sama sa ponúkne len
+                // pri úplne prázdnom disku); počas filmu, hybridu, sťahovania a reštartu sa zahodí
+                let mut vystupy_klonu = Vec::new();
+                if tv_domov.vezmi_klon_ziadost() {
+                    if domov_moze {
+                        vystupy_klonu = klon.z_nastaveni();
+                    } else {
+                        hlas_aj_zberacu(
+                            "KLON žiadosť z Nastavení zahodená – Domov teraz nemôže ukázať otázku",
+                        );
+                    }
+                }
+                vystupy_klonu.extend(klon.krok(domov_moze, odpovede_domova));
+                for x in vystupy_klonu {
                     match x {
                         crate::klon::Vystup::Domovu(r) => {
                             tv_domov.otazka(&r);

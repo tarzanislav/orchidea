@@ -795,6 +795,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.otvorit", "Otevřít", "Otvoriť", "Open"),
     ("nastavenia.verzia", "Verze systému", "Verzia systému", "System version"),
     ("nastavenia.krabicka", "Krabička", "Krabička", "Box"),
+    (
+        "nastavenia.kopia_systemu",
+        "Kopie systému na disk USB",
+        "Kópia systému na disk USB",
+        "Copy system to USB drive",
+    ),
     ("nastavenia.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     (
         "nastavenia.tmdb",

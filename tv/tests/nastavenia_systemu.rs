@@ -86,6 +86,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vzhlad_obdobia: Default::default(),
         okraje_tv: Default::default(),
         okraje_vlastne: false,
+        // H327: riadok „Kópia systému“ – v skúške H327
+        kopia_systemu: false,
     }
 }
 
@@ -1292,4 +1294,51 @@ fn h241_umenie_a_sukromny_album() {
         let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };
         assert!(!NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u).riadky().contains(&R::AlbumSukromne));
     }
+}
+
+/// **H327 – „Kópia systému na disk USB“** (skupina O systéme): riadok len keď to hostiteľ vie (správca systému
+/// s klonom karty H318); OK → príkaz pre hostiteľa, ktorý sa spýta otázkami – obrazovka sama nič nespúšťa. Na disk,
+/// na ktorom sú údaje, vedie ku kópii len táto cesta (sama sa ponúkne iba pri úplne prázdnom disku). **Na 02 sa
+/// Nastavenia s týmto riadkom neposúvajú** pri menšom ani bežnom písme (každý jazyk, druh šetriča, okraje TV,
+/// s ostrosťou 4K aj riadkom H239).
+#[test]
+fn h327_kopia_systemu_len_na_ziadost() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::DruhSetrica;
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    // hostiteľ kópiu nevie: riadok nie je
+    let n = NastaveniaSystemu::nove(st, udaje(true));
+    assert!(!n.riadky().contains(&R::KopiaSystemu));
+    // vie: riadok je za Krabičkou a OK vráti príkaz (nie výber, nie zmenu nastavení)
+    let u = UdajeSystemu { kopia_systemu: true, ..udaje(true) };
+    let mut n = NastaveniaSystemu::nove(st, u.clone());
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == R::KopiaSystemu).expect("riadok Kópia systému");
+    assert!(r[..i].contains(&R::Krabicka), "v skupine O systéme za Krabičkou: {r:?}");
+    na(&mut n, R::KopiaSystemu);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::KopiaSystemu));
+    assert_eq!(n.zameranie(), Some(R::KopiaSystemu), "Nastavenia ostali, ako boli");
+    // na 02 sa nič neposúva
+    let mut zle = Vec::new();
+    for vp in [VelkostPisma::Mensie, VelkostPisma::Bezne] {
+        for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+            for druh in DruhSetrica::VSETKY {
+                for jazyk in Jazyk::VSETKY {
+                    for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                        let mut u = UdajeSystemu { jazyk, kopia_systemu: true, ..udaje(true) };
+                        u.setric.druh = druh;
+                        u.ostrost_4k = ostrost;
+                        u.priestorovy_zvuk = Some(true);
+                        for z in pod_spodkom_na_02(&u, vp, okraje) {
+                            zle.push(format!(
+                                "{vp:?} okraje {} {druh:?} {jazyk:?} {ostrost:?}: {z}",
+                                okraje.kod()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "riadok Kópia systému posunul Nastavenia na 02:\n{}", zle.join("\n"));
 }

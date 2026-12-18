@@ -71,12 +71,28 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
                 "Copy the system to a new drive",
             ),
             odseky: vec![
-                t(
-                    j,
-                    "Našiel som nový disk na USB: ",
-                    "Našel jsem nový disk na USB: ",
-                    "New USB drive found: ",
-                ) + &format!("{model}, {velkost}."),
+                // H327: z Nastavení (človek o kópiu požiadal) alebo sama pri zasunutí úplne prázdneho disku
+                if o.pole("zdroj") == Some("nastavenia") {
+                    t(j, "Disk na USB: ", "Disk na USB: ", "USB drive: ")
+                } else {
+                    t(
+                        j,
+                        "Našiel som nový prázdny disk na USB: ",
+                        "Našel jsem nový prázdný disk na USB: ",
+                        "New empty USB drive found: ",
+                    )
+                } + &format!("{model}, {velkost}."),
+                // H327: na disku sú údaje – povedať to hneď, nie až pred zápisom
+                if o.cislo("udaje") == Some(1) {
+                    t(
+                        j,
+                        "Pozor: na disku sú údaje. Kópia systému ich všetky zmaže.",
+                        "Pozor: na disku jsou data. Kopie systému je všechna smaže.",
+                        "Note: the drive holds data. Copying the system will erase all of it.",
+                    )
+                } else {
+                    String::new()
+                },
                 if kluc {
                     t(
                         j,
@@ -150,6 +166,7 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
         "klon_kopiruje" => kopiruje(o, j),
         "klon_hotovo" => hotovo(o, j, kluc),
         "klon_chyba" => chyba(o, j),
+        "klon_ziadny" => ziadny(o, j),
         // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
         // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
         "oprava_karty" => {
@@ -464,6 +481,37 @@ fn chyba(o: &PrijataOtazka, j: Jazyk) -> Obsah {
     }
 }
 
+/// H327: žiadosť z Nastavení, ale kópia sa nedá ponúknuť (žiadny vhodný disk, viac diskov, neznámy spúšťací disk).
+fn ziadny(o: &PrijataOtazka, j: Jazyk) -> Obsah {
+    let preco = match o.pole("dovod").unwrap_or("") {
+        "viac" => t(
+            j,
+            "Na USB je pripojených viac diskov, na ktoré by sa dalo kopírovať. Nechajte pripojený len ten, ktorý sa má prepísať, a skúste to znova.",
+            "Na USB je připojeno více disků, na které by šlo kopírovat. Nechte připojený jen ten, který se má přepsat, a zkuste to znovu.",
+            "More than one suitable USB drive is connected. Leave only the one to be overwritten and try again.",
+        ),
+        "spustaci" => t(
+            j,
+            "Nedá sa zistiť, z ktorého disku krabička beží, preto sa nič nekopíruje.",
+            "Nedá se zjistit, ze kterého disku krabička běží, proto se nic nekopíruje.",
+            "The box cannot tell which drive it runs from, so nothing is copied.",
+        ),
+        _ => t(
+            j,
+            "Nenašiel som vhodný disk. Pripojte na USB disk aspoň 8 GB (nie ten, z ktorého krabička beží) a skúste to znova.",
+            "Nenašel jsem vhodný disk. Připojte na USB disk alespoň 8 GB (ne ten, ze kterého krabička běží) a zkuste to znovu.",
+            "No suitable drive found. Connect a USB drive of at least 8 GB (not the one the box runs from) and try again.",
+        ),
+    };
+    Obsah {
+        nadpis: t(j, "Kópia systému", "Kopie systému", "System copy"),
+        odseky: vec![preco, t(j, "Nič sa nezmenilo.", "Nic se nezměnilo.", "Nothing was changed.")],
+        tlacidla: vec![("ok", "OK".to_string())],
+        zamerane: 0,
+        priebeh: None,
+    }
+}
+
 /// Panel z obsahu.
 fn panel(st: StupnicaTv, x: &Obsah) -> Otazka {
     let mut o = Otazka::nova(
@@ -650,6 +698,16 @@ mod skusky {
                 .s("vynechane", 0)
                 .s("nosic", "karta"),
             OtazkaKlica::nova(8, "klon_chyba").s("dovod", "odpojeny"),
+            // H327: žiadosť z Nastavení
+            OtazkaKlica::nova(11, "klon_ziadny").s("dovod", "ziadny"),
+            OtazkaKlica::nova(12, "klon_ziadny").s("dovod", "viac"),
+            OtazkaKlica::nova(13, "klon_ziadny").s("dovod", "spustaci"),
+            OtazkaKlica::nova(14, "klon_najdeny")
+                .s("model", "Kingston")
+                .s("bajtov", 64_000_000_000u64)
+                .s("nosic", "karta")
+                .s("zdroj", "nastavenia")
+                .s("udaje", 1),
         ];
         let slova = ["overit", "nie", "zrusit", "pokracovat", "zavri", "potvrdzujem", "zastavit", "ok"];
         for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
@@ -678,5 +736,11 @@ mod skusky {
         let h = obsah(&prijata(OtazkaKlica::nova(9, "klon_hotovo").s("nosic", "kluc")), Jazyk::Sk).unwrap();
         assert_eq!(h.nadpis, "Hotovo – vymeňte USB kľúč");
         assert!(obsah(&prijata(OtazkaKlica::nova(10, "neznamy")), Jazyk::Sk).is_none());
+        // H327: sama sa ponúka len kópia na prázdny disk; z Nastavení otázka povie, že údaje sa zmažú
+        assert!(sk(&otazky[0]).odseky[0].contains("prázdny"));
+        let z = sk(&otazky[11]);
+        assert!(z.odseky[0].starts_with("Disk na USB: Kingston"), "{:?}", z.odseky);
+        assert!(z.odseky[1].contains("zmaže"), "{:?}", z.odseky);
+        assert!(sk(&otazky[9]).odseky[0].contains("viac diskov"));
     }
 }
