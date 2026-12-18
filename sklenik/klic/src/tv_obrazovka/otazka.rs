@@ -1,0 +1,613 @@
+//! **H318 (A, 18. 12. 2026) – otázka správcu systému na Domove** (klon karty; neskôr aj iné zásahy, ktoré prepisujú
+//! karty a kľúče len po potvrdení človekom – H317). KLÍČ pošle `OTAZKA id=… druh=… polia…` ([`crate::otazka`]),
+//! Domov ukáže panel `orchidea_tv::otazka::Otazka` s textami v svojom jazyku ([`obsah`]) a tlačidlo pošle späť
+//! `ODPOVED id=… volba=<slovo>`. Panel nič sám nerozhoduje: ostane otvorený, kým KLÍČ nepošle ďalší stav alebo
+//! `OTAZKA_ZAVRI` (bez riadku od KLÍČA 15 min sa zavrie sám). Ostatné vstupy odloží pre Domov.
+//!
+//! Nový druh otázky = nová vetva v [`obsah`] (nadpis, odseky, tlačidlá so slovami odpovede, zameranie, priebeh).
+
+use super::{
+    KoniecSetrica, KrokObrazu, Obrazovka, StavObrazu, Vstup, kluce_vstupu, prijmi_do, setric_nad_relaciou,
+    zhasni_relaciu,
+};
+use crate::otazka::{PrijataOtazka, RiadokOtazky};
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::otazka::{Otazka, Volba};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::miery::StupnicaTv;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Bez riadku od správcu systému tak dlho sa panel zavrie sám (KLÍČ otázku opakuje každých 15 s).
+const BEZ_SPRAVY: Duration = Duration::from_secs(15 * 60);
+
+/// Obsah panelu: nadpis, odseky, tlačidlá (slovo odpovede, text), zameranie, priebeh (‰).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Obsah {
+    pub nadpis: String,
+    pub odseky: Vec<String>,
+    pub tlacidla: Vec<(&'static str, String)>,
+    pub zamerane: usize,
+    pub priebeh: Option<u16>,
+}
+
+/// Text v jazyku Domova: (slovensky, česky, anglicky).
+fn t(j: Jazyk, sk: &str, cs: &str, en: &str) -> String {
+    match j {
+        Jazyk::Sk => sk,
+        Jazyk::Cs => cs,
+        Jazyk::En => en,
+    }
+    .to_string()
+}
+
+/// Veľkosť v GB (10⁹ – ako na obale) s jednou desatinou, v češtine a slovenčine s desatinnou čiarkou.
+fn gb(j: Jazyk, b: u64) -> String {
+    let s = format!("{:.1} GB", b as f64 / 1e9);
+    if j == Jazyk::En { s } else { s.replace('.', ",") }
+}
+
+/// Desatiny (×10) ako číslo s jednou desatinou.
+fn desatiny(j: Jazyk, x: u64) -> String {
+    let s = format!("{}.{}", x / 10, x % 10);
+    if j == Jazyk::En { s } else { s.replace('.', ",") }
+}
+
+/// Obsah panelu pre otázku; neznámy druh `None` (panel sa neukáže, Domov odpovie `spat`).
+pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
+    let model = o
+        .pole("model")
+        .filter(|m| !m.is_empty())
+        .map_or_else(|| t(j, "disk", "disk", "drive"), str::to_string);
+    let velkost = gb(j, o.cislo("bajtov").unwrap_or(0));
+    let kluc = o.pole("nosic") == Some("kluc");
+    let tlacidlo = |slovo: &'static str, sk: &str, cs: &str, en: &str| (slovo, t(j, sk, cs, en));
+    let mut x = match o.druh.as_str() {
+        "klon_najdeny" => Obsah {
+            nadpis: t(
+                j,
+                "Kópia systému na nový disk",
+                "Kopie systému na nový disk",
+                "Copy the system to a new drive",
+            ),
+            odseky: vec![
+                t(
+                    j,
+                    "Našiel som nový disk na USB: ",
+                    "Našel jsem nový disk na USB: ",
+                    "New USB drive found: ",
+                ) + &format!("{model}, {velkost}."),
+                if kluc {
+                    t(
+                        j,
+                        "Krabička naň môže skopírovať celý systém z tohto USB kľúča – aj nastavenia a údaje.",
+                        "Krabička na něj může zkopírovat celý systém z tohoto USB klíče – i nastavení a data.",
+                        "The box can copy the whole system from this USB stick to it – settings and data too.",
+                    )
+                } else {
+                    t(
+                        j,
+                        "Krabička naň môže skopírovať celý systém z tejto karty – aj nastavenia a údaje.",
+                        "Krabička na něj může zkopírovat celý systém z této karty – i nastavení a data.",
+                        "The box can copy the whole system from this card to it – settings and data too.",
+                    )
+                },
+                t(
+                    j,
+                    "Najprv disk overí: skutočnú kapacitu, rýchlosť a zápis. Overenie obsah disku nemení.",
+                    "Nejdřív disk ověří: skutečnou kapacitu, rychlost a zápis. Ověření obsah disku nemění.",
+                    "First the drive is checked: real capacity, speed and writing. The check does not change it.",
+                ),
+            ],
+            tlacidla: vec![
+                tlacidlo("overit", "Overiť disk", "Ověřit disk", "Check drive"),
+                tlacidlo("nie", "Nie, ďakujem", "Ne, děkuji", "No, thanks"),
+            ],
+            zamerane: 0,
+            priebeh: None,
+        },
+        "klon_overuje" => Obsah {
+            nadpis: t(j, "Overujem disk…", "Ověřuji disk…", "Checking the drive…"),
+            odseky: vec![
+                format!("{model}, {velkost}."),
+                t(
+                    j,
+                    "Skúšam skutočnú kapacitu, rýchlosť a zápis. Obsah disku ostane.",
+                    "Zkouším skutečnou kapacitu, rychlost a zápis. Obsah disku zůstane.",
+                    "Testing real capacity, speed and writing. The drive's contents stay.",
+                ),
+            ],
+            tlacidla: vec![tlacidlo("zrusit", "Zrušiť", "Zrušit", "Cancel")],
+            zamerane: 0,
+            priebeh: Some(o.cislo("priebeh").unwrap_or(0).min(1000) as u16),
+        },
+        "klon_vysledok" => vysledok(o, j, &model),
+        "klon_potvrd" => Obsah {
+            nadpis: t(j, "Naozaj zmazať disk?", "Opravdu smazat disk?", "Really erase the drive?"),
+            odseky: vec![
+                t(j, "Disk: ", "Disk: ", "Drive: ") + &format!("{model}, {velkost}."),
+                t(
+                    j,
+                    "Všetko, čo je teraz na ňom, sa zmaže a nahradí kópiou systému tejto krabičky.",
+                    "Vše, co je teď na něm, se smaže a nahradí kopií systému této krabičky.",
+                    "Everything on it will be erased and replaced with a copy of this box's system.",
+                ),
+                t(
+                    j,
+                    "Ak je to správny disk, vyberte „Zmazať a kopírovať“.",
+                    "Pokud je to správný disk, vyberte „Smazat a kopírovat“.",
+                    "If this is the right drive, choose “Erase and copy”.",
+                ),
+            ],
+            tlacidla: vec![
+                tlacidlo("zrusit", "Zrušiť", "Zrušit", "Cancel"),
+                tlacidlo("potvrdzujem", "Zmazať a kopírovať", "Smazat a kopírovat", "Erase and copy"),
+            ],
+            // nebezpečná voľba nie je predvolená
+            zamerane: 0,
+            priebeh: None,
+        },
+        "klon_kopiruje" => kopiruje(o, j),
+        "klon_hotovo" => hotovo(o, j, kluc),
+        "klon_chyba" => chyba(o, j),
+        _ => return None,
+    };
+    x.odseky.retain(|o| !o.is_empty());
+    Some(x)
+}
+
+fn vysledok(o: &PrijataOtazka, j: Jazyk, model: &str) -> Obsah {
+    let hlasena = o.cislo("bajtov").unwrap_or(0);
+    let skutocne = o.cislo("skutocne").unwrap_or(hlasena);
+    let potrebne = gb(j, o.cislo("potrebne").unwrap_or(0));
+    let rychlost = format!(
+        "{} {} MB/s, {} {} MB/s.",
+        t(j, "Zápis", "Zápis", "Write"),
+        desatiny(j, o.cislo("zapis").unwrap_or(0)),
+        t(j, "čítanie", "čtení", "read"),
+        desatiny(j, o.cislo("citanie").unwrap_or(0))
+    );
+    let dovod = o.pole("dovod").unwrap_or("-");
+    if dovod == "-" {
+        let min = o.cislo("odhad_s").unwrap_or(0).div_ceil(60).max(1);
+        return Obsah {
+            nadpis: t(j, "Disk je v poriadku", "Disk je v pořádku", "The drive is fine"),
+            odseky: vec![
+                format!("{model}: ")
+                    + &t(j, "skutočná kapacita ", "skutečná kapacita ", "real capacity ")
+                    + &gb(j, skutocne)
+                    + ".",
+                rychlost,
+                t(j, "Kópia: ", "Kopie: ", "Copy: ")
+                    + &potrebne
+                    + &t(j, " údajov, potrvá asi ", " dat, potrvá asi ", " of data, takes about ")
+                    + &format!("{min} min."),
+                t(
+                    j,
+                    "Pozor: všetko, čo je teraz na disku, sa zmaže.",
+                    "Pozor: vše, co je teď na disku, se smaže.",
+                    "Note: everything now on the drive will be erased.",
+                ),
+            ],
+            tlacidla: vec![
+                ("pokracovat", t(j, "Pokračovať", "Pokračovat", "Continue")),
+                ("zrusit", t(j, "Zrušiť", "Zrušit", "Cancel")),
+            ],
+            zamerane: 0,
+            priebeh: None,
+        };
+    }
+    let preco = match dovod {
+        "falosna" => {
+            t(
+                j,
+                "Falošná kapacita: disk hlási ",
+                "Falešná kapacita: disk hlásí ",
+                "Fake capacity: the drive reports ",
+            ) + &gb(j, hlasena)
+                + &t(
+                    j,
+                    ", ale spoľahlivo uloží len ",
+                    ", ale spolehlivě uloží jen ",
+                    " but reliably stores only ",
+                )
+                + &gb(j, skutocne)
+                + &t(j, ". Údaje by sa stratili.", ". Data by se ztratila.", ". Data would be lost.")
+        }
+        "len_citanie" => t(
+            j,
+            "Na disk sa nedá zapisovať (je len na čítanie – skontrolujte prepínač na karte).",
+            "Na disk nelze zapisovat (je jen pro čtení – zkontrolujte přepínač na kartě).",
+            "The drive cannot be written (read-only – check the lock switch on the card).",
+        ),
+        "chybne_miesta" => t(j, "Disk má chybné miesta.", "Disk má vadná místa.", "The drive has bad spots."),
+        "maly" => t(
+            j,
+            "Disk je príliš malý – treba aspoň 8 GB.",
+            "Disk je příliš malý – je třeba aspoň 8 GB.",
+            "The drive is too small – at least 8 GB is needed.",
+        ),
+        "nezmesti" => {
+            t(j, "Údaje (", "Data (", "The data (")
+                + &potrebne
+                + &t(j, ") sa na disk nezmestia.", ") se na disk nevejdou.", ") do not fit on the drive.")
+        }
+        _ => t(
+            j,
+            "Zápis na disk zlyhal – disk je pravdepodobne pokazený.",
+            "Zápis na disk selhal – disk je pravděpodobně vadný.",
+            "Writing to the drive failed – it is probably faulty.",
+        ),
+    };
+    Obsah {
+        nadpis: t(
+            j,
+            "Tento disk sa na kópiu nehodí",
+            "Tento disk se na kopii nehodí",
+            "This drive is not suitable",
+        ),
+        odseky: vec![
+            format!("{model}."),
+            preco,
+            t(
+                j,
+                "Disk sa nezmenil. Vytiahnite ho a pripojte iný (aspoň 8 GB, najlepšie značkový).",
+                "Disk se nezměnil. Vytáhněte ho a připojte jiný (aspoň 8 GB, nejlépe značkový).",
+                "The drive was not changed. Unplug it and connect another one (8 GB or more, a known brand).",
+            ),
+        ],
+        tlacidla: vec![("zavri", t(j, "Zavrieť", "Zavřít", "Close"))],
+        zamerane: 0,
+        priebeh: None,
+    }
+}
+
+fn kopiruje(o: &PrijataOtazka, j: Jazyk) -> Obsah {
+    let faza = match o.pole("faza").unwrap_or("") {
+        "prvy" => t(j, "1. oddiel – systém", "1. oddíl – systém", "Partition 1 – system"),
+        "druhy" => t(
+            j,
+            "2. oddiel – nastavenia a údaje",
+            "2. oddíl – nastavení a data",
+            "Partition 2 – settings and data",
+        ),
+        "kontrola" => t(
+            j,
+            "Kontrolujem kópiu (kontrolný súčet)",
+            "Kontroluji kopii (kontrolní součet)",
+            "Verifying the copy (checksum)",
+        ),
+        "zavadzac" => t(j, "Zavádzač", "Zavaděč", "Boot loader"),
+        "tabulka" => t(j, "Dokončujem", "Dokončuji", "Finishing"),
+        _ => t(j, "Pripravujem disk", "Připravuji disk", "Preparing the drive"),
+    };
+    let promile = o.cislo("priebeh").unwrap_or(0).min(1000);
+    let zostava = o.cislo("zostava_s").unwrap_or(0);
+    let mut stav = format!("{} %", promile / 10);
+    if zostava > 0 {
+        stav += &t(j, " – zostáva asi ", " – zbývá asi ", " – about ");
+        stav += &format!("{} min", zostava.div_ceil(60));
+        stav += &t(j, "", "", " left");
+    }
+    let nadpis = match o.pole("pauza") {
+        Some("teplo") => t(
+            j,
+            "Pauza – krabička sa ochladzuje",
+            "Pauza – krabička se ochlazuje",
+            "Paused – the box is cooling down",
+        ),
+        Some("kluc") => t(
+            j,
+            "Pauza – disk sa ochladzuje",
+            "Pauza – disk se ochlazuje",
+            "Paused – the drive is cooling down",
+        ),
+        _ => t(j, "Kopírujem systém…", "Kopíruji systém…", "Copying the system…"),
+    };
+    let teplota = o.pole("teplota").filter(|x| *x != "-").map_or(String::new(), |x| {
+        t(j, "Teplota krabičky ", "Teplota krabičky ", "Box temperature ") + x + " °C."
+    });
+    Obsah {
+        nadpis,
+        odseky: vec![
+            format!("{faza}: {stav}"),
+            teplota,
+            t(
+                j,
+                "Disk nevyťahujte a krabičku nevypínajte. Film ani aktualizácia teraz nepôjdu.",
+                "Disk nevytahujte a krabičku nevypínejte. Film ani aktualizace teď nepůjdou.",
+                "Do not unplug the drive or switch the box off. Films and updates wait.",
+            ),
+        ],
+        tlacidla: vec![("zastavit", t(j, "Zastaviť", "Zastavit", "Stop"))],
+        zamerane: 0,
+        priebeh: Some(promile as u16),
+    }
+}
+
+fn hotovo(o: &PrijataOtazka, j: Jazyk, kluc: bool) -> Obsah {
+    let vynechane = o.cislo("vynechane").unwrap_or(0);
+    let co =
+        if kluc { t(j, "USB kľúč", "USB klíč", "USB stick") } else { t(j, "kartu", "kartu", "card") };
+    Obsah {
+        nadpis: t(j, "Hotovo – vymeňte ", "Hotovo – vyměňte ", "Done – replace the ") + &co,
+        odseky: vec![
+            t(
+                j,
+                "Kópia je hotová a overená kontrolným súčtom (",
+                "Kopie je hotová a ověřená kontrolním součtem (",
+                "The copy is done and verified by checksum (",
+            ) + &format!("{} ", o.cislo("suborov").unwrap_or(0))
+                + &t(j, "súborov, ", "souborů, ", "files, ")
+                + &gb(j, o.cislo("bajtov").unwrap_or(0))
+                + ").",
+            if vynechane > 0 {
+                format!("{vynechane} ")
+                    + &t(
+                        j,
+                        "poškodených súborov sa preskočilo.",
+                        "poškozených souborů bylo přeskočeno.",
+                        "damaged files were skipped.",
+                    )
+            } else {
+                String::new()
+            },
+            t(
+                j,
+                "1. Vypnite krabičku (vytiahnite napájanie).",
+                "1. Vypněte krabičku (vytáhněte napájení).",
+                "1. Switch the box off (unplug the power).",
+            ),
+            t(j, "2. Vytiahnite starý ", "2. Vytáhněte starý ", "2. Remove the old ")
+                + &if kluc {
+                    t(j, "USB kľúč", "USB klíč", "USB stick")
+                } else {
+                    t(j, "nosič (kartu)", "nosič (kartu)", "card")
+                }
+                + &t(
+                    j,
+                    " a dajte na jeho miesto novú kópiu.",
+                    " a dejte na jeho místo novou kopii.",
+                    " and put the new copy in its place.",
+                ),
+            t(
+                j,
+                "3. Zapnite krabičku. Starý si odložte ako zálohu.",
+                "3. Zapněte krabičku. Starý si uschovejte jako zálohu.",
+                "3. Switch the box on. Keep the old one as a backup.",
+            ),
+        ],
+        tlacidla: vec![("ok", "OK".to_string())],
+        zamerane: 0,
+        priebeh: None,
+    }
+}
+
+fn chyba(o: &PrijataOtazka, j: Jazyk) -> Obsah {
+    let dovod = o.pole("dovod").unwrap_or("");
+    let sprava = o.pole("sprava").unwrap_or("");
+    let preco = match dovod {
+        "odpojeny" => t(j, "Disk bol odpojený.", "Disk byl odpojen.", "The drive was unplugged."),
+        "zastaveny" => {
+            t(j, "Kopírovanie bolo zastavené.", "Kopírování bylo zastaveno.", "Copying was stopped.")
+        }
+        "overenie" => {
+            t(j, "Overenie disku zlyhalo: ", "Ověření disku selhalo: ", "The drive check failed: ") + sprava
+        }
+        _ => sprava.to_string(),
+    };
+    let zaver = if dovod == "overenie" {
+        t(j, "Disk sa nezmenil.", "Disk se nezměnil.", "The drive was not changed.")
+    } else {
+        t(
+            j,
+            "Nový disk je označený ako neplatný – nepoužívajte ho. Skúsiť znova: vytiahnite ho a znova pripojte.",
+            "Nový disk je označen jako neplatný – nepoužívejte ho. Zkusit znovu: vytáhněte ho a znovu připojte.",
+            "The new drive is marked invalid – do not use it. To try again, unplug it and plug it in again.",
+        )
+    };
+    Obsah {
+        nadpis: t(j, "Kópia sa nepodarila", "Kopie se nepodařila", "The copy failed"),
+        odseky: vec![preco, zaver],
+        tlacidla: vec![("ok", "OK".to_string())],
+        zamerane: 0,
+        priebeh: None,
+    }
+}
+
+/// Panel z obsahu.
+fn panel(st: StupnicaTv, x: &Obsah) -> Otazka {
+    let mut o = Otazka::nova(
+        st,
+        x.nadpis.clone(),
+        x.odseky.clone(),
+        x.tlacidla.iter().map(|(_, t)| t.clone()).collect(),
+        x.zamerane,
+    );
+    o.priebeh = x.priebeh;
+    o
+}
+
+/// **Relácia otázky** nad Domovom. Vráti `true`, ak správca systému zavrel vstup.
+pub(super) fn relacia_otazky(
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    v: &Vzhlad,
+    prva: PrijataOtazka,
+    ine: &mut Vec<Vstup>,
+) -> bool {
+    let Some(x) = obsah(&prva, v.jazyk) else {
+        println!("TV otázka {} (id {}): neznámy druh – odpoveď späť", prva.druh, prva.id);
+        println!("{}", crate::otazka::riadok_odpovede(prva.id, crate::otazka::SPAT));
+        return false;
+    };
+    o.meno = "Otázka";
+    let mut aktualna = prva;
+    let mut obsah_teraz = x;
+    let mut p = panel(st, &obsah_teraz);
+    o.prenes(&p.kresli(v, o.mierka));
+    println!("TV otázka {} (id {}): otvorená", aktualna.druh, aktualna.id);
+    let meno = o.meno;
+    let mut posledna_sprava = Instant::now();
+    loop {
+        let cakaj = (posledna_sprava + BEZ_SPRAVY).saturating_duration_since(Instant::now());
+        if cakaj.is_zero() {
+            println!("TV otázka (id {}): 15 min bez správy – zavretá", aktualna.id);
+            return false;
+        }
+        let prijate = prijmi_do(vstup, cakaj.max(Duration::from_millis(20)));
+        if matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout)) {
+            continue;
+        }
+        match o.krok_obrazu(&prijate) {
+            KrokObrazu::Spracuj => {}
+            KrokObrazu::Nic => continue,
+            KrokObrazu::Prebud => {
+                o.prenes(&p.kresli(v, o.mierka));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                continue;
+            }
+            KrokObrazu::Setric => {
+                match setric_nad_relaciou(o, st, v, vstup, "otázka", false) {
+                    KoniecSetrica::Prebud { klaves } => {
+                        o.meno = meno;
+                        o.prenes(&p.kresli(v, o.mierka));
+                        o.zapni(klaves);
+                    }
+                    KoniecSetrica::Zhasnuty => {}
+                    KoniecSetrica::KoniecVstupu => return true,
+                }
+                continue;
+            }
+            KrokObrazu::Zhasni(s) => {
+                zhasni_relaciu(o, s, "otázka");
+                continue;
+            }
+        }
+        match prijate {
+            Err(_) | Ok(Vstup::Koniec) => return true,
+            Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
+            Ok(Vstup::Otazka(r)) => match crate::otazka::z_riadku(&r) {
+                Some(RiadokOtazky::Zavri(id)) if id == aktualna.id => {
+                    println!("TV otázka {} (id {id}): zavretá", aktualna.druh);
+                    return false;
+                }
+                Some(RiadokOtazky::Otazka(n)) => {
+                    posledna_sprava = Instant::now();
+                    let Some(x) = obsah(&n, v.jazyk) else { continue };
+                    if n.id != aktualna.id {
+                        println!("TV otázka {} (id {})", n.druh, n.id);
+                        p = panel(st, &x);
+                    } else if x != obsah_teraz {
+                        // ten istý stav (priebeh, opakovanie): zameranie ostáva
+                        p.nadpis = x.nadpis.clone();
+                        p.text = x.odseky.clone();
+                        p.priebeh = x.priebeh;
+                        p.nastav_tlacidla(x.tlacidla.iter().map(|(_, t)| t.clone()).collect(), x.zamerane);
+                    } else {
+                        continue;
+                    }
+                    aktualna = n;
+                    obsah_teraz = x;
+                    if o.obraz() == StavObrazu::Zapnuty {
+                        o.prenes(&p.kresli(v, o.mierka));
+                    }
+                }
+                _ => {}
+            },
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+                let Some(&k) = kluce_vstupu(&x, false, None).first() else { continue };
+                match p.kluc(k) {
+                    Volba::Pohyb => o.prenes(&p.kresli(v, o.mierka)),
+                    Volba::Tlacidlo(i) => {
+                        if let Some((slovo, _)) = obsah_teraz.tlacidla.get(i) {
+                            println!("{}", crate::otazka::riadok_odpovede(aktualna.id, slovo));
+                        }
+                    }
+                    Volba::Spat => {
+                        println!("{}", crate::otazka::riadok_odpovede(aktualna.id, crate::otazka::SPAT))
+                    }
+                    Volba::Nic => {}
+                }
+            }
+            Ok(x) => ine.push(x),
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::otazka::Otazka as OtazkaKlica;
+
+    fn prijata(o: OtazkaKlica) -> PrijataOtazka {
+        match crate::otazka::z_riadku(&o.riadok()) {
+            Some(RiadokOtazky::Otazka(p)) => p,
+            x => panic!("{x:?}"),
+        }
+    }
+
+    /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.
+    #[test]
+    fn texty_klonu_vo_vsetkych_jazykoch() {
+        let otazky = [
+            OtazkaKlica::nova(1, "klon_najdeny")
+                .s("model", "SanDisk Ultra")
+                .s("bajtov", 32_000_000_000u64)
+                .s("nosic", "kluc"),
+            OtazkaKlica::nova(2, "klon_overuje").s("model", "x").s("bajtov", 1).s("priebeh", 420),
+            OtazkaKlica::nova(3, "klon_vysledok")
+                .s("bajtov", 32_000_000_000u64)
+                .s("zapis", 153)
+                .s("citanie", 401)
+                .s("potrebne", 2_500_000_000u64)
+                .s("odhad_s", 400)
+                .s("dovod", "-"),
+            OtazkaKlica::nova(4, "klon_vysledok")
+                .s("bajtov", 64_000_000_000u64)
+                .s("skutocne", 7_900_000_000u64)
+                .s("dovod", "falosna"),
+            OtazkaKlica::nova(5, "klon_potvrd").s("model", "Kingston").s("bajtov", 16_000_000_000u64),
+            OtazkaKlica::nova(6, "klon_kopiruje")
+                .s("faza", "druhy")
+                .s("priebeh", 515)
+                .s("zostava_s", 125)
+                .s("teplota", "63")
+                .s("pauza", "teplo"),
+            OtazkaKlica::nova(7, "klon_hotovo")
+                .s("suborov", 1234)
+                .s("bajtov", 2_500_000_000u64)
+                .s("vynechane", 0)
+                .s("nosic", "karta"),
+            OtazkaKlica::nova(8, "klon_chyba").s("dovod", "odpojeny"),
+        ];
+        let slova = ["overit", "nie", "zrusit", "pokracovat", "zavri", "potvrdzujem", "zastavit", "ok"];
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            for q in &otazky {
+                let x = obsah(&prijata(q.clone()), j).unwrap();
+                assert!(!x.nadpis.is_empty() && !x.odseky.is_empty() && !x.tlacidla.is_empty(), "{q:?}");
+                assert!(x.odseky.iter().all(|o| !o.is_empty()));
+                assert!(x.tlacidla.iter().all(|(s, _)| slova.contains(s)), "{:?}", x.tlacidla);
+                assert!(x.zamerane < x.tlacidla.len());
+            }
+        }
+        let sk = |q: &OtazkaKlica| obsah(&prijata(q.clone()), Jazyk::Sk).unwrap();
+        assert!(sk(&otazky[0]).odseky[0].contains("32,0 GB"));
+        assert!(sk(&otazky[0]).odseky[1].contains("USB kľúča"));
+        assert_eq!(sk(&otazky[1]).priebeh, Some(420));
+        assert!(sk(&otazky[2]).odseky[1].contains("15,3 MB/s"));
+        assert!(sk(&otazky[2]).odseky[2].contains("7 min"));
+        assert!(sk(&otazky[3]).odseky[1].contains("7,9 GB"));
+        // 2. potvrdenie: predvolené „Zrušiť“
+        let p = sk(&otazky[4]);
+        assert_eq!(p.tlacidla[p.zamerane].0, "zrusit");
+        let k = sk(&otazky[5]);
+        assert!(k.nadpis.contains("ochladzuje"));
+        assert!(k.odseky[0].contains("51 %") && k.odseky[0].contains("3 min"));
+        assert_eq!(sk(&otazky[6]).nadpis, "Hotovo – vymeňte kartu");
+        let h = obsah(&prijata(OtazkaKlica::nova(9, "klon_hotovo").s("nosic", "kluc")), Jazyk::Sk).unwrap();
+        assert_eq!(h.nadpis, "Hotovo – vymeňte USB kľúč");
+        assert!(obsah(&prijata(OtazkaKlica::nova(10, "neznamy")), Jazyk::Sk).is_none());
+    }
+}

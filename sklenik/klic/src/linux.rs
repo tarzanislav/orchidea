@@ -3021,6 +3021,9 @@ pub fn spusti() {
     let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut tv_domov = BezFilmu;
+    // H318: klon karty priamo v krabičke – nový disk USB, otázka v Domove, kópia s kontrolným súčtom (len pri Domove)
+    #[cfg(target_pointer_width = "64")]
+    let mut klon = crate::klon::linux::KlonVKlici::novy(nastavenie.as_ref().map(|(c, _)| c.as_str()));
     // H301, H308: Hýfa (`hyfa=ano`, `robot=ano`) – samostatný proces `hyfa`, klávesy cez Domov ako ovládač TV
     #[cfg(target_pointer_width = "64")]
     let mut hyfa = crate::hyfa::RiadenieHyfy::nove();
@@ -5360,6 +5363,33 @@ pub fn spusti() {
                     // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
                     chladne_riadok(&mut chladne, &t, teplota, profil);
                 }
+                // H318: klon karty – prehľad diskov po udalosti jadra, odpovede Domova (brána človeka), vlákno a otázky
+                // pre Domov. Ponuka len pri Domove bez filmu, hybridu, sťahovania a reštartu; počas klonu je to činnosť
+                // (obraz nezhasne, meranie pri nečinnosti a Hýfa počkajú) a aktualizácia čaká
+                if udalost {
+                    klon.udalost_jadra();
+                }
+                let domov_moze = tv
+                    && domov
+                    && tv_domov.bezi()
+                    && !tv_domov.prehrava()
+                    && !film.bezi()
+                    && !hybrid.bezi()
+                    && !crate::aktualizacia::zapisuje_alebo_restartuje();
+                for x in klon.krok(domov_moze, tv_domov.vezmi_odpovede()) {
+                    match x {
+                        crate::klon::Vystup::Domovu(r) => {
+                            tv_domov.otazka(&r);
+                        }
+                        crate::klon::Vystup::Dennik(r) => hlas_aj_zberacu(&r),
+                        crate::klon::Vystup::Prikaz(_) => {}
+                    }
+                }
+                crate::aktualizacia::klon_bezi(klon.automat.aktivny());
+                if klon.automat.aktivny() {
+                    posledna_aktivita = Instant::now();
+                    hyfa.clovek(Instant::now());
+                }
                 // H301, H308: Hýfa – stav a riadky Domova jej, jej klávesy Domovu cez bránu (človek, núdza tepla, okno
                 // domácnosti 17:00–23:00, čakajúca aktualizácia) presne ako tlačidlo ovládača TV (CEC); jej riadky
                 // zberaču, pri výpadku zberača do odkladu (po návrate odídu s časom vzniku)
@@ -5512,6 +5542,8 @@ pub fn spusti() {
                         }
                     }
                     for kod in k.cec {
+                        // H318: kláves robota – brána potvrdení klonu ho nepustí
+                        klon.brana.robot(Instant::now());
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
                         tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(kod), false);
@@ -6389,6 +6421,12 @@ pub fn spusti() {
         // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
         let cakat =
             tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H318: klon karty – priebeh a opakovanie otázky pre Domov načas
+        #[cfg(target_pointer_width = "64")]
+        let cakat = klon
+            .automat
+            .termin(Instant::now())
+            .map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         // H137: činnosť človeka počas čakania (ovládač, klávesnica, CEC) – ďalší krok strážcu najneskôr o 1 s (po kroku
         // 4 s v Domove na dne sa práca po stlačení zistí rovnako rýchlo ako doteraz)
         let aktivita_pred = posledna_aktivita;
@@ -6479,6 +6517,9 @@ pub fn spusti() {
                     // H301: človek – Hýfa ustúpi (30 min nič nestlačí)
                     #[cfg(target_pointer_width = "64")]
                     hyfa.clovek(Instant::now());
+                    // H318: kláves človeka – brána potvrdení klonu (Hýfa nič nepotvrdí)
+                    #[cfg(target_pointer_width = "64")]
+                    klon.brana.clovek(Instant::now());
                     posledna_aktivita = Instant::now();
                     tv_spi = false;
                     clovek_bol = true;
@@ -6537,6 +6578,9 @@ pub fn spusti() {
                                 // H301: človek (ovládač TV) – Hýfa ustúpi
                                 #[cfg(target_pointer_width = "64")]
                                 hyfa.clovek(Instant::now());
+                                // H318: ovládač TV (CEC) – kláves človeka pre bránu potvrdení klonu
+                                #[cfg(target_pointer_width = "64")]
+                                klon.brana.clovek(Instant::now());
                                 posledna_aktivita = Instant::now();
                                 tv_spi = false;
                                 clovek_bol = true;

@@ -23,6 +23,8 @@ pub mod kreslenie;
 pub mod lave_menu;
 pub mod nastavenia;
 pub mod navigacia;
+/// H318: otázka s tlačidlami a pruhom priebehu (klon karty, potvrdenia KLÍČA na obrazovke).
+pub mod otazka;
 /// H242: krátky oznam s tlačidlom OK (dlaždica S2 bez aplikácie na karte).
 pub mod oznam;
 pub mod pocasie;
