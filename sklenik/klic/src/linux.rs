@@ -3022,6 +3022,32 @@ pub fn spusti() {
     let mut hyfa = crate::hyfa::RiadenieHyfy::nove();
     #[cfg(target_pointer_width = "64")]
     hyfa.strazny_casovac(strazny.is_some());
+    // H317: tepelná rezerva Hýfy a odomykanie zdrojov so štítom (v tieni, riadi len `hyfa_odomykanie=ano`)
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_teplo = crate::hyfa_teplo::TepelnaRezerva::nova();
+    #[cfg(target_pointer_width = "64")]
+    let start_hyfa_teplo = Instant::now();
+    // H317: denný súhrn zdravia Hýfou (`HYFA zdravie …`)
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_zdravie = crate::hyfa_zdravie::ZdravieDna::novy();
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_zdravie_krok = Instant::now();
+    #[cfg(target_pointer_width = "64")]
+    let verzia_jadra = crate::hyfa_zdravie::verzia_jadra();
+    // H317: servis aktualizácií Hýfou (chladný čas, zdravie pred a po, návrat k predošlej verzii)
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_servis = crate::hyfa_aktualizacia::ServisAktualizacii::novy();
+    #[cfg(target_pointer_width = "64")]
+    let mut s_servis_krok = Instant::now();
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_pady = 0u32;
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_chyby_io = crate::diagnostika_uloziska::ChybyIo::default();
+    // H317: denná záloha nastavení a kontrola dátovej časti (oprava len po potvrdení človekom)
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_udrzba = crate::hyfa_oprava::UdrzbaUloziska::nova();
+    #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
+    let mut hyfa_odomknute = crate::hyfa_teplo::Povolene::default();
     // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
     let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
     // H70: stlačenia z prijímača IR zlúčené jadrom (počet od štartu a posledný riadok záznamu)
@@ -3140,11 +3166,17 @@ pub fn spusti() {
                 hlas_aj_zberacu(&t);
                 zapis_chladne(c);
             }
+            // H317: 4 jadrá pri filme – len odomknuté Hýfou (inak `JADIER_PRI_FILME`)
+            if let Some(c) = chladne.as_mut() {
+                c.nastav_vsetky_jadra(hyfa_odomknute.jadra4);
+            }
             let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
             // H281 (návrh H283 #1): strop na energeticky najúčinnejšom takte 1608 MHz – TV krabička, mimo odozvy klávesu (2 s), nie
             // počas skúšok (R248 naplno) ani záťaže dlhého testu (porovnateľnosť meraní)
+            // H317: Hýfa smie strop odomknúť len pri zmerane lepšom chladení a `hyfa_odomykanie=ano`
             let uroven = if ucinny_tv
                 && novinka(&nastavenie, "najucinnejsi_takt")
+                && !hyfa_odomknute.takt1908
                 && zataznik.is_none()
                 && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi())
             {
@@ -3299,6 +3331,7 @@ pub fn spusti() {
                 }
                 siet_bez_gigabitu = tv
                     && novinka(&nastavenie, "siet_bez_gigabitu")
+                    && !hyfa_odomknute.gigabit
                     && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
                     && supis
                         .siet
@@ -3979,6 +4012,10 @@ pub fn spusti() {
                     );
                     // H302: režim kontroly novej verzie (vývoj 10 min, bežný pri štarte a raz za 12 h)
                     crate::aktualizacia::nastav_kontrolu(n.aktualizacie_bezne == Some(true));
+                    // H317: skúšanú verziu potvrdí zberač až po posudku zdravia Hýfou (len `hyfa=ano` na TV)
+                    if tv && n.robot == Some(true) {
+                        crate::aktualizacia::hyfa_zacni_posudok();
+                    }
                     hlas(crate::aktualizacia::popis_kontroly());
                     crate::zber::zapni(k, identita_zberaca(&model, n));
                     // H198: dôvod riadeného reštartu z karty zberaču (raz)
@@ -5249,9 +5286,11 @@ pub fn spusti() {
             // spúšťacom disku (na X96 USB kľúč – nikdy vnútorná pamäť). Server ho robí sám pri štarte (R271).
             if smie_zaklad
                 && !druhy_oddiel_skuseny
-                && let Some((disk, _)) = nastavenie.as_ref()
+                && let Some((disk, n_karty)) = nastavenie.as_ref()
             {
                 druhy_oddiel_skuseny = true;
+                // H317: diagnostika karty a kľúča Hýfou (len pri `hyfa=ano`)
+                let hyfa_ulozisko = tv && n_karty.robot == Some(true);
                 let disk = disk.trim_start_matches("/dev/").to_string();
                 if let Some(nosic) =
                     crate::zaznam::najdi_nosice(Some(&disk)).into_iter().find(|x| x.oddiel.starts_with(&disk))
@@ -5265,6 +5304,12 @@ pub fn spusti() {
                             crate::oddiel_merani::MENOVKA_KARTY,
                             hlas_aj_zberacu,
                         );
+                        // H317: CID/CSD, chyby V/V, rýchlosť, falošná kapacita len na voľnom mieste dátovej časti
+                        if hyfa_ulozisko {
+                            let r = crate::diagnostika_uloziska::riadok(&disk, &nosic.popis);
+                            crate::hyfa_zdravie::zapamataj_ulozisko(&r);
+                            hlas_aj_zberacu(&r);
+                        }
                     });
                 }
             }
@@ -5330,13 +5375,120 @@ pub fn spusti() {
                         aktualizacia: crate::aktualizacia::pripravena_caka(),
                         gigabit: gigabit_filmu,
                     };
-                    let k = hyfa.krok(
+                    let mut k = hyfa.krok(
                         Instant::now(),
                         zapnuty,
                         &s,
                         &crate::hyfa::nastavenie(),
                         tv_domov.vezmi_pre_robota(),
                     );
+                    // H317: tepelná rezerva a odomykanie zdrojov (štít; v tieni, kým nie je `hyfa_odomykanie=ano`)
+                    let odomykanie = crate::hyfa_teplo::NastavenieOdomykania {
+                        riadi: nastavenie.as_ref().and_then(|(_, n)| n.hyfa_odomykanie) == Some(true),
+                        ciel: regulator.profil().ciel,
+                    };
+                    if zapnuty {
+                        let zataz = if s.film {
+                            crate::hyfa_teplo::Zataz::Film
+                        } else if s.obraz_zapnuty {
+                            crate::hyfa_teplo::Zataz::Pokoj
+                        } else {
+                            crate::hyfa_teplo::Zataz::Vypnuty
+                        };
+                        let v = crate::hyfa_teplo::VstupTepla {
+                            teplota,
+                            zataz,
+                            okolie: okolie.stav().okolie,
+                            nudza: s.nudza,
+                        };
+                        k.riadky.extend(hyfa_teplo.krok(
+                            start_hyfa_teplo.elapsed().as_secs_f64(),
+                            &v,
+                            &odomykanie,
+                        ));
+                        hyfa_odomknute = hyfa_teplo.povolene(&odomykanie);
+                        // H317: denný súhrn zdravia (teplota, pády, sieť, úložisko, verzie)
+                        hyfa_zdravie.riadky(&k.riadky);
+                        let (ok_z, chyba_z) = crate::zber::spojenie();
+                        let v = crate::hyfa_zdravie::Vzorka {
+                            dt_s: hyfa_zdravie_krok.elapsed().as_secs_f64(),
+                            teplota,
+                            ciel: odomykanie.ciel,
+                            zberac: ok_z.is_some() && chyba_z.is_none(),
+                            miestne_s: miestne,
+                            rezerva: hyfa_teplo.rezerva(odomykanie.ciel),
+                            stupen: hyfa_teplo.stupen(),
+                        };
+                        hyfa_zdravie_krok = Instant::now();
+                        if let Some(r) = hyfa_zdravie.krok(
+                            &v,
+                            crate::aktualizacia::verzia(),
+                            &verzia_jadra,
+                            crate::hyfa_zdravie::ulozisko().as_deref(),
+                        ) {
+                            k.riadky.push(r);
+                        }
+                    } else {
+                        hyfa_odomknute = crate::hyfa_teplo::Povolene::default();
+                    }
+                    // H317: servis aktualizácií – aj keď Domov ešte nebeží (posudok skúšanej verzie)
+                    {
+                        hyfa_pady +=
+                            k.riadky.iter().filter(|r| r.starts_with("HYFA stav_hyfy udalost=pad")).count()
+                                as u32;
+                        let zapnuta = tv && nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true);
+                        let disk_io = crate::aktualizacia::spustaci_disk().unwrap_or_default();
+                        let vs = crate::hyfa_aktualizacia::VstupServisu {
+                            dt_s: s_servis_krok.elapsed().as_secs_f64(),
+                            zapnuta,
+                            na_skuske: crate::aktualizacia::na_skuske_nepotvrdena(),
+                            pripravena: crate::aktualizacia::pripravena_caka(),
+                            teplota,
+                            ciel: odomykanie.ciel,
+                            nudza: s.nudza,
+                            film: s.film,
+                            v_okne_domacnosti: s.miestne_s.is_some_and(|m| {
+                                crate::hyfa::v_okne(
+                                    (m.rem_euclid(86_400) / 60) as u32,
+                                    crate::hyfa::nastavenie().domacnost,
+                                )
+                            }),
+                            domov_ocakavany: domov,
+                            domov_bezi: s.domov_bezi,
+                            pady_hyfy: hyfa_pady,
+                            chyby_io: if zapnuta && !disk_io.is_empty() {
+                                hyfa_chyby_io.pocet(&disk_io)
+                            } else {
+                                0
+                            },
+                        };
+                        let dt_servis = vs.dt_s;
+                        s_servis_krok = Instant::now();
+                        // H317: záloha nastavení a kontrola dátovej časti v chladnom čase (len `hyfa=ano`)
+                        if zapnuta {
+                            let chladne =
+                                crate::hyfa_aktualizacia::ServisAktualizacii::prekazka(&vs).is_none();
+                            k.riadky.extend(hyfa_udrzba.krok(
+                                dt_servis,
+                                start_hyfa_teplo.elapsed().as_secs_f64(),
+                                chladne,
+                                nastavenie.as_ref().and_then(|(_, n)| n.hyfa_oprava) == Some(true),
+                                crate::aktualizacia::spustaci_disk(),
+                                hlas_aj_zberacu,
+                            ));
+                        }
+                        for o in hyfa_servis.krok(&vs) {
+                            match o {
+                                crate::hyfa_aktualizacia::Vystup::Odklad(b) => {
+                                    crate::aktualizacia::hyfa_odklad(b)
+                                }
+                                crate::hyfa_aktualizacia::Vystup::Posudok(p, d) => {
+                                    crate::aktualizacia::hyfa_posudok(p, &d)
+                                }
+                                crate::hyfa_aktualizacia::Vystup::Riadok(r) => k.riadky.push(r),
+                            }
+                        }
+                    }
                     for kod in k.cec {
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)

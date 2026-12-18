@@ -12,6 +12,11 @@
 //! Súhrn Hýfy navyše počíta rozhodnutia, anomálie (`HYFA anomalia nezaradene …` – neobvyklé správanie, ktoré ešte
 //! nevieme zaradiť), pády a reštarty Hýfy KLÍČOM a odložené riadky (výpadok zberača).
 //!
+//! **H317 – servis Hýfy:** riadky `HYFA zdravie …` (denný súhrn zdravia krabičky) a `HYFA ulozisko …` (diagnostika
+//! karty a USB kľúča) idú navyše do `HYFA_ZDRAVIE_RRRR-MM-DD.txt` a `HYFA_ULOZISKO_RRRR-MM-DD.txt`; po polnoci vznikne
+//! aj **dohľad** `HYFA_HODNOTENIE_RRRR-MM-DD.txt` ([`hodnotenie`]) – návrhy Hýfy (v tieni aj vykonané), výsledok
+//! odomknutí (pomohlo / nepomohlo / uškodilo), posudky verzií a presnosť predpovedí tepla.
+//!
 //! Súhrn: počet filmov, minúty, teploty počas filmov (najnižšia, priemer vážený minútami, najvyššia), chyby, výpadky
 //! servera S3 a ustúpenia (človek, núdza tepla). **Nič sa nemaže ani neprepisuje** – súhrn vznikne len vtedy, keď
 //! ešte nie je (`create_new`). Súhrn píše zberač, ktorý krabičkám práve odpovedá (server, bez servera PC); na druhý
@@ -31,6 +36,11 @@ const DENNIK: &str = "ROBOT_DENNIK_";
 const SUHRN: &str = "ROBOT_SUHRN_";
 const DENNIK_HYFA: &str = "HYFA_DENNIK_";
 const SUHRN_HYFA: &str = "HYFA_SUHRN_";
+/// **H317:** vlastné denné súbory riadkov servisu Hýfy (predpona riadku, predpona súboru).
+const VLASTNE_HYFA: [(&str, &str); 2] =
+    [("HYFA zdravie ", "HYFA_ZDRAVIE_"), ("HYFA ulozisko ", "HYFA_ULOZISKO_")];
+/// **H317:** dohľad nad Hýfou – denné hodnotenie.
+const HODNOTENIE_HYFA: &str = "HYFA_HODNOTENIE_";
 
 /// Je to riadok robota alebo Hýfy (patrí do denníka `ROBOT_*` / `HYFA_*`)?
 pub fn je_riadok(text: &str) -> bool {
@@ -52,7 +62,17 @@ pub fn zapis(koren: &Path, c: Cas, kto: &str, text: &str) -> io::Result<()> {
         .append(true)
         .open(koren.join(format!("{dennik}{}.txt", datum(c))))?;
     let text: String = text.chars().filter(|z| !z.is_control()).take(400).collect();
-    f.write_all(format!("{:02}:{:02}:{:02}  {kto}: {text}\r\n", c.3, c.4, c.5).as_bytes())
+    let riadok = format!("{:02}:{:02}:{:02}  {kto}: {text}\r\n", c.3, c.4, c.5);
+    f.write_all(riadok.as_bytes())?;
+    // H317: zdravie a úložisko aj do vlastných súborov
+    if let Some((_, subor)) = VLASTNE_HYFA.iter().find(|(p, _)| text.starts_with(p)) {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(koren.join(format!("{subor}{}.txt", datum(c))))?
+            .write_all(riadok.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn pole<'a>(t: &'a str, kluc: &str) -> Option<&'a str> {
@@ -254,6 +274,123 @@ pub fn text_suhrnu(den: &str, m: &BTreeMap<String, SuhrnKrabicky>, hyfa: bool) -
     t
 }
 
+/// **H317 – dohľad nad Hýfou** (jedna krabička, jeden deň).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Hodnotenie {
+    /// návrhy v tieni (`vysledok=tien`) podľa `co=`
+    pub v_tieni: BTreeMap<String, u32>,
+    /// vykonané rozhodnutia podľa `co=`
+    pub vykonane: BTreeMap<String, u32>,
+    /// odomknutia: pomohlo (bez vynúteného zamknutia), nepomohlo (chladenie / rezerva), uškodilo (teplo)
+    pub pomohlo: u32,
+    pub nepomohlo: u32,
+    pub uskodilo: u32,
+    /// posudky verzií: zdravé, nezdravé
+    pub verzie_zdrave: u32,
+    pub verzie_nezdrave: u32,
+    /// presnosť predpovede o 10 min: (súčet chyby · n, n, najhoršia chyba v 9 z 10)
+    chyba_sucet: f64,
+    chyba_n: u64,
+    chyba_9z10: Option<f64>,
+    /// otvorené odomknutie (čaká na výsledok)
+    odomknute: bool,
+}
+
+impl Hodnotenie {
+    fn riadok(&mut self, t: &str) {
+        if t.starts_with("HYFA rozhodnutie ") {
+            let co = pole(t, "co").unwrap_or("?").to_string();
+            let vysledok = pole(t, "vysledok").unwrap_or("");
+            if vysledok == "tien" {
+                *self.v_tieni.entry(co.clone()).or_default() += 1;
+            } else {
+                *self.vykonane.entry(co.clone()).or_default() += 1;
+            }
+            if vysledok == "vykonane" && co == "odomknut" {
+                self.odomknute = true;
+            } else if vysledok == "vykonane" && co == "zamknut_vsetko" && std::mem::take(&mut self.odomknute)
+            {
+                match pole(t, "preco").unwrap_or("") {
+                    "nudza_strazcu" | "teplota_na_cieli" | "ohrev_vacsi_ako_model" => self.uskodilo += 1,
+                    _ => self.nepomohlo += 1,
+                }
+            } else if co == "posudok_verzie" {
+                if vysledok.starts_with("zdrava") {
+                    self.verzie_zdrave += 1;
+                } else {
+                    self.verzie_nezdrave += 1;
+                }
+            }
+        } else if t.starts_with("HYFA hodnotenie co=predpoved_o10min") {
+            let n = pole(t, "n").and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+            if let Some(p) = cislo(t, "priemer_chyby") {
+                self.chyba_sucet += p * n as f64;
+                self.chyba_n += n;
+            }
+            if let Some(p) = cislo(t, "chyba_9z10") {
+                self.chyba_9z10 = Some(self.chyba_9z10.map_or(p, |a| a.max(p)));
+            }
+        }
+    }
+
+    /// Priemerná chyba predpovede tepla o 10 min (°C).
+    pub fn priemer_chyby(&self) -> Option<f64> {
+        (self.chyba_n > 0).then(|| self.chyba_sucet / self.chyba_n as f64)
+    }
+}
+
+/// **H317:** dohľad nad Hýfou z denníka dňa po krabičkách.
+pub fn hodnotenie(dennik: &str) -> BTreeMap<String, Hodnotenie> {
+    let mut m: BTreeMap<String, Hodnotenie> = BTreeMap::new();
+    for r in dennik.lines() {
+        let Some(t) = r.get(8..).map(str::trim_start) else { continue };
+        let Some(i) = t.find(": HYFA ") else { continue };
+        m.entry(t[..i].to_string()).or_default().riadok(&t[i + 2..]);
+    }
+    // odomknutie, ktoré do konca dňa nebolo vynútene zamknuté, pomohlo (zdroj bol k dispozícii bez prehriatia)
+    for h in m.values_mut() {
+        if std::mem::take(&mut h.odomknute) {
+            h.pomohlo += 1;
+        }
+    }
+    m
+}
+
+/// **H317:** text dohľadu `HYFA_HODNOTENIE_*`.
+pub fn text_hodnotenia(den: &str, m: &BTreeMap<String, Hodnotenie>) -> String {
+    let r = |m: &BTreeMap<String, u32>| if m.is_empty() { "žiadne".to_string() } else { rozpis(m) };
+    let mut t = format!("HYFA – dohľad {den} (H317: návrhy, výsledky, presnosť predpovedí)\r\n");
+    for (kto, h) in m {
+        t += &format!("\r\n{kto}\r\n");
+        t += &format!("  návrhy v tieni: {} ({})\r\n", h.v_tieni.values().sum::<u32>(), r(&h.v_tieni));
+        t += &format!("  vykonané: {} ({})\r\n", h.vykonane.values().sum::<u32>(), r(&h.vykonane));
+        t += &format!(
+            "  odomknutia: pomohlo {} · nepomohlo {} · uškodilo {}\r\n",
+            h.pomohlo, h.nepomohlo, h.uskodilo
+        );
+        t += &format!("  verzie: zdravé {} · nezdravé (návrat) {}\r\n", h.verzie_zdrave, h.verzie_nezdrave);
+        t += &format!(
+            "  predpoveď tepla o 10 min: priemerná chyba {} °C · v 9 z 10 najviac {} °C\r\n",
+            c1(h.priemer_chyby()),
+            c1(h.chyba_9z10)
+        );
+        t += &format!(
+            "  HYFA_HODNOTENIE den={den} navrhov={} vykonanych={} pomohlo={} nepomohlo={} uskodilo={} \
+             verzie_zdrave={} verzie_nezdrave={} chyba_o10={} chyba_o10_9z10={}\r\n",
+            h.v_tieni.values().sum::<u32>(),
+            h.vykonane.values().sum::<u32>(),
+            h.pomohlo,
+            h.nepomohlo,
+            h.uskodilo,
+            h.verzie_zdrave,
+            h.verzie_nezdrave,
+            c1(h.priemer_chyby()),
+            c1(h.chyba_9z10)
+        );
+    }
+    t
+}
+
 /// Súhrny dní pred dneškom (`dnes` = RRRR-MM-DD), ktoré ešte nie sú. Vráti dni, ktorých súhrn sa zapísal.
 pub fn dokonci_suhrny(koren: &Path, dnes: &str) -> Vec<String> {
     let mut hotove = Vec::new();
@@ -276,6 +413,17 @@ pub fn dokonci_suhrny(koren: &Path, dnes: &str) -> Vec<String> {
         }
         let Ok(b) = fs::read(e.path()) else { continue };
         let text = text_suhrnu(den, &suhrn(&String::from_utf8_lossy(&b)), hyfa);
+        // H317: dohľad nad Hýfou (raz, create_new – nikdy sa neprepíše)
+        if hyfa {
+            let t = text_hodnotenia(den, &hodnotenie(&String::from_utf8_lossy(&b)));
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(koren.join(format!("{HODNOTENIE_HYFA}{den}.txt")))
+            {
+                let _ = f.write_all(t.as_bytes());
+            }
+        }
         // create_new – existujúci súhrn (aj zo synchronizácie) sa nikdy neprepíše
         if let Ok(mut f) = fs::OpenOptions::new().write(true).create_new(true).open(&ciel)
             && f.write_all(text.as_bytes()).is_ok()
@@ -404,6 +552,45 @@ mod skusky {
         assert!(dokonci_suhrny(&k, "2026-12-17").is_empty());
         assert_eq!(fs::read_to_string(k.join("ROBOT_SUHRN_2026-12-16.txt")).unwrap(), s);
         assert_eq!(fs::read_to_string(k.join("ROBOT_DENNIK_2026-12-16.txt")).unwrap().lines().count(), 2);
+        let _ = fs::remove_dir_all(&k);
+    }
+
+    /// H317: zdravie a úložisko do vlastných súborov, dohľad `HYFA_HODNOTENIE_*` po polnoci (raz).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h317_zdravie_ulozisko_a_dohlad() {
+        let k = docasny("h317");
+        let vcera = (2026, 12, 17, 9, 0, 0);
+        for r in [
+            "HYFA zdravie den=2026-12-16 t_min=48.0 t_avg=50.1 t_max=56.0 pady_hyfy=0 (H317)",
+            "HYFA ulozisko disk=sda druh=USB hlasena_mib=30000 falosna=nie odporucanie=ziadne (H317)",
+            "HYFA rozhodnutie co=odomknut zdroj=plagaty_rychlejsie preco=x udaje=y vysledok=tien",
+            "HYFA rozhodnutie co=odomknut zdroj=plagaty_rychlejsie preco=x udaje=y vysledok=vykonane",
+            "HYFA rozhodnutie co=zamknut_vsetko preco=ohrev_vacsi_ako_model udaje=y vysledok=vykonane",
+            "HYFA rozhodnutie co=odomknut zdroj=plagaty_rychlejsie preco=x udaje=y vysledok=vykonane",
+            "HYFA rozhodnutie co=posudok_verzie preco=ok udaje=x vysledok=zdrava_potvrdi_zberac",
+            "HYFA hodnotenie co=predpoved_o10min model=kalman n=10 priemer_chyby=1.0 chyba_9z10=2.0 posun=0.1 (H317)",
+            "HYFA hodnotenie co=predpoved_o10min model=kalman n=30 priemer_chyby=2.0 chyba_9z10=3.5 posun=0.1 (H317)",
+        ] {
+            zapis(&k, vcera, X96, r).unwrap();
+        }
+        let z = fs::read_to_string(k.join("HYFA_ZDRAVIE_2026-12-17.txt")).unwrap();
+        assert_eq!(z.lines().count(), 1);
+        assert!(z.contains("HYFA zdravie den=2026-12-16"));
+        let u = fs::read_to_string(k.join("HYFA_ULOZISKO_2026-12-17.txt")).unwrap();
+        assert!(u.contains("HYFA ulozisko disk=sda") && u.lines().count() == 1);
+        dokonci_suhrny(&k, "2026-12-18");
+        let h = fs::read_to_string(k.join("HYFA_HODNOTENIE_2026-12-17.txt")).unwrap();
+        assert!(h.starts_with("HYFA – dohľad 2026-12-17"), "{h}");
+        assert!(h.contains("odomknutia: pomohlo 1 · nepomohlo 0 · uškodilo 1"), "{h}");
+        assert!(
+            h.contains("HYFA_HODNOTENIE den=2026-12-17 navrhov=1 vykonanych=4 pomohlo=1 nepomohlo=0 uskodilo=1 verzie_zdrave=1 verzie_nezdrave=0 chyba_o10=1.8 chyba_o10_9z10=3.5"),
+            "{h}"
+        );
+        // raz – druhý beh neprepíše
+        fs::write(k.join("HYFA_DENNIK_2026-12-17.txt"), "").unwrap();
+        dokonci_suhrny(&k, "2026-12-18");
+        assert_eq!(fs::read_to_string(k.join("HYFA_HODNOTENIE_2026-12-17.txt")).unwrap(), h);
         let _ = fs::remove_dir_all(&k);
     }
 }

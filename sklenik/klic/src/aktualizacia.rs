@@ -590,9 +590,102 @@ pub fn zacni_skusku() {
     });
 }
 
+// ---------------------------------------------------------------- H317: servis aktualizácií Hýfou
+
+/// **H317:** Hýfa odkladá reštart do pripravenej verzie (nie je chladný čas – `crate::hyfa_aktualizacia`).
+static HYFA_ODKLAD: AtomicBool = AtomicBool::new(false);
+/// **H317:** posudok zdravia skúšanej verzie Hýfou: 0 = neposudzuje (Hýfa vypnutá – správanie R264 bez zmeny),
+/// 1 = posudzuje, 2 = zdravá (potvrdí ju odpoveď zberača ako doteraz), 3 = nezdravá.
+static HYFA_SKUSKA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Posudok Hýfy: posudzuje (potvrdenie počká).
+pub const HYFA_POSUDZUJE: u8 = 1;
+/// Posudok Hýfy: nezdravá (návrat k predošlej verzii).
+pub const HYFA_NEZDRAVA: u8 = 3;
+
+/// **H317:** Hýfa odkladá (`true`) alebo už neodkladá reštart do novej verzie; pri uvoľnení sa reštart skúsi hneď.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn hyfa_odklad(odlozit: bool) {
+    if HYFA_ODKLAD.swap(odlozit, Ordering::SeqCst) && !odlozit {
+        restartuj_ak_mozno();
+    }
+}
+
+/// **H317:** posudok zdravia skúšanej verzie od Hýfy. Nezdravá a ešte nepotvrdená verzia sa hneď označí ako
+/// zlyhaná (už sa nespustí) a krabička sa reštartuje – štartér spustí poslednú potvrdenú verziu, inak KLÍČ z karty.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn hyfa_posudok(stav: u8, dovod: &str) {
+    let predtym = HYFA_SKUSKA.swap(stav, Ordering::SeqCst);
+    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    if stav != HYFA_NEZDRAVA || predtym == HYFA_NEZDRAVA || POTVRDENE.load(Ordering::Relaxed) {
+        return;
+    }
+    hlas(&format!(
+        "aktualizácia (R264, H317): verzia {verzia} nie je zdravá ({dovod}) – návrat k predošlej verzii"
+    ));
+    crate::zber::hlasenie(&format!(
+        "HYFA rozhodnutie co=navrat_verzie preco={dovod} udaje=verzia:{verzia} vysledok=vykonane"
+    ));
+    let dovod = dovod.to_string();
+    let _ = std::thread::Builder::new().name("navrat-verzie".into()).spawn(move || {
+        if let Err(e) = oznac_zlyhanu(&verzia) {
+            hlas(&format!(
+                "aktualizácia (H317): verzia {verzia} sa nedá označiť ako zlyhaná – {e} ({dovod})"
+            ));
+        }
+        // hlásenie odíde pred reštartom (najviac 3 s)
+        let od = Instant::now();
+        while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = sys::vypni(true);
+    });
+}
+
+/// **H317:** pri štarte (nastavenie známe, pred prvou odpoveďou zberača): Hýfa je zapnutá a verzia je na skúške –
+/// potvrdenie počká na jej posudok. **Poistka:** keď Hýfa do 12 min neposúdi, rozhoduje zberač ako doteraz.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn hyfa_zacni_posudok() {
+    if !matches!(rezim(), Rezim::NaSkuske { .. }) {
+        return;
+    }
+    HYFA_SKUSKA.store(HYFA_POSUDZUJE, Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("posudok-hyfy".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(12 * 60));
+        if HYFA_SKUSKA.compare_exchange(HYFA_POSUDZUJE, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            hlas("aktualizácia (H317): Hýfa verziu do 12 min neposúdila – potvrdí ju zberač ako doteraz (R264)");
+        }
+    });
+}
+
+/// **H317:** skúšaná verzia (R264) ešte nie je potvrdená.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn na_skuske_nepotvrdena() -> bool {
+    matches!(rezim(), Rezim::NaSkuske { .. }) && !POTVRDENE.load(Ordering::Relaxed)
+}
+
+/// **H317:** skúšaná verzia zlyhala – zapíše sa do stavu (štartér ju už nespustí).
+fn oznac_zlyhanu(v: &str) -> Result<(), String> {
+    let _z = KARTA_ZAMOK.lock();
+    let koren = pripoj_nosic()?;
+    let r = (|| {
+        let mut s = citaj_stav(&koren).ok_or("stav aktualizácie chýba")?;
+        if s.skusana.as_deref() != Some(v) {
+            return Ok(());
+        }
+        s.zlyhala(v);
+        zapis_stav(&koren, &s).map_err(|e| e.to_string())
+    })();
+    odpoj();
+    r
+}
+
 /// Overená odpoveď zberača: potvrdí skúšanú verziu a spracuje ponuku `nova=<verzia>`.
 pub fn po_odpovedi(odpoved: &str) {
+    // H317: kým Hýfa posudzuje zdravie (alebo verziu uznala nezdravou), potvrdenie počká
+    let hyfa = HYFA_SKUSKA.load(Ordering::SeqCst);
     if let Rezim::NaSkuske { verzia, .. } = rezim()
+        && hyfa != HYFA_POSUDZUJE
+        && hyfa != HYFA_NEZDRAVA
         && !POTVRDENE.swap(true, Ordering::Relaxed)
     {
         let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
@@ -1035,6 +1128,7 @@ pub fn restartuj_ak_mozno() {
     if !NECINNA.load(Ordering::Relaxed)
         || HYBRID.load(Ordering::SeqCst)
         || POUZIVATEL.load(Ordering::SeqCst)
+        || HYFA_ODKLAD.load(Ordering::SeqCst)
         || !crate::zber::rad_prazdny()
         || RESTART.swap(true, Ordering::SeqCst)
     {

@@ -284,6 +284,23 @@ mod tv_obrazovka;
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod hyfa;
+// H317 (A, 18. 12. 2026): servis Hýfy – tepelná rezerva a odomykanie zdrojov so štítom (najprv v tieni)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod hyfa_teplo;
+// H317: denný súhrn zdravia (`HYFA zdravie`), servis aktualizácií, diagnostika karty a USB kľúča (`HYFA ulozisko`)
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod diagnostika_uloziska;
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod hyfa_aktualizacia;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod hyfa_oprava;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod hyfa_zaloha;
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod hyfa_zdravie;
 // H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cesta_zvuku;

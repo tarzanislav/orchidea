@@ -834,6 +834,14 @@ pub struct ChladnePrehravanie {
 }
 
 impl ChladnePrehravanie {
+    /// **H317:** Hýfa odomkla 4 jadrá pri filme (lepšie chladenie, `hyfa_odomykanie=ano`) – `false` vráti
+    /// [`JADIER_PRI_FILME`]. Len kde sa jadrá dajú vypnúť; dno ([`JADIER_NA_DNE`]) ostáva.
+    pub fn nastav_vsetky_jadra(&mut self, vsetky: bool) {
+        if self.vypinatelne {
+            self.jadier_chlad = if vsetky { self.jadier } else { self.jadier.min(JADIER_PRI_FILME) };
+        }
+    }
+
     /// Z dostupných taktov a počtu jadier; `vypinatelne` = platforma vie vypnúť jadrá (R194). `None`, keď sa takt
     /// nedá znížiť.
     pub fn nove(takty_khz: &[u32], jadier: u32, vypinatelne: bool) -> Option<ChladnePrehravanie> {

@@ -545,6 +545,81 @@ pub fn riadok_kapacity(k: &Kapacita) -> String {
     )
 }
 
+// ------------------------------------------------------------------ voľné miesto oddielu FAT
+
+/// Najväčšia tabuľka FAT, ktorú čítame (bajtov jednej kópie).
+const NAJVIAC_FAT_B: u64 = 64 * MIB;
+
+/// Voľné úseky oddielu FAT (bajty od začiatku oddielu, `[od, do)`, vzostupne): klaster je voľný, len keď je voľný
+/// **vo všetkých kópiách** tabuľky FAT. Len čítanie. Chyba pri neplatnom bloku parametrov alebo tabuľke nad 64 MiB.
+/// Hýfa skúša falošnú kapacitu a rýchlosť zápisu len tu (a aj tu vráti pôvodný obsah).
+pub fn volne_useky_fat<D: Read + Seek>(d: &mut D) -> io::Result<Vec<(u64, u64)>> {
+    let mut bs = [0u8; 512];
+    citaj_na(d, 0, &mut bs)?;
+    let g = crate::kontrola_fat::Geometria::zo_sektora(&bs)?;
+    if g.fat_b() > NAJVIAC_FAT_B {
+        return Err(io::Error::other("tabuľka FAT nad 64 MiB"));
+    }
+    let mut kopie = Vec::new();
+    for k in 0..g.kopii.min(2) {
+        let mut t = vec![0u8; g.fat_b() as usize];
+        citaj_na(d, g.fat_od(k), &mut t)?;
+        kopie.push(t);
+    }
+    let mut useky: Vec<(u64, u64)> = Vec::new();
+    // záznamy, ktoré sa do tabuľky naozaj zmestia (poškodený blok parametrov nesmie čítať mimo)
+    let v_tabulke = g.fat_b() * 8 / u64::from(g.sirka.max(12)) - 1;
+    for k in 2..(g.klastrov + 2).min(v_tabulke) {
+        if !kopie.iter().all(|t| crate::kontrola_fat::zaznam_fat(g.sirka, t, k) == 0) {
+            continue;
+        }
+        let (od, do_) = (g.klaster_od(k), g.klaster_od(k) + g.klaster_b());
+        match useky.last_mut() {
+            Some(u) if u.1 == od => u.1 = do_,
+            _ => useky.push((od, do_)),
+        }
+    }
+    Ok(useky)
+}
+
+/// Miesta skúšky len vo voľných úsekoch: [`body_skusky`] nad absolútnou oblasťou oddielu (`zaciatok` = bajt
+/// začiatku oddielu na disku – mocniny dvoch platia pre celý disk), ponechajú sa tie, ktorých celý blok leží vo
+/// voľnom úseku; vrátené polohy sú **od začiatku oddielu**.
+pub fn body_vo_volnom(
+    useky: &[(u64, u64)],
+    zaciatok: u64,
+    velkost: u64,
+    blok: u64,
+    rovnomerne: u64,
+) -> Vec<u64> {
+    let blok = blok.max(512);
+    let mut body = body_skusky(zaciatok, zaciatok + velkost, blok, rovnomerne);
+    // rovnomerne len vo voľnom mieste, ak ich v oddiele vyšlo málo (plný oddiel)
+    for &(od, do_) in useky {
+        if do_ - od >= blok {
+            body.push(zaciatok + od.div_ceil(blok) * blok);
+        }
+    }
+    let mut v: Vec<u64> = body
+        .into_iter()
+        .filter(|&a| a >= zaciatok)
+        .map(|a| a - zaciatok)
+        .filter(|&r| {
+            let i = useky.partition_point(|u| u.1 <= r);
+            useky.get(i).is_some_and(|&(od, do_)| od <= r && r + blok <= do_)
+        })
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    // najviac 2 · rovnomerne vzoriek (rovnomerne vybrané)
+    let najviac = (2 * rovnomerne).max(1) as usize;
+    if v.len() > najviac {
+        let krok = v.len() as f64 / najviac as f64;
+        v = (0..najviac).map(|i| v[(i as f64 * krok) as usize]).collect();
+    }
+    v
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -705,5 +780,76 @@ mod skusky {
         let mut l = LenCitanie(Cursor::new(vec![1u8; 1 << 16]));
         assert_eq!(zapisovatelnost(&mut l, 0, 4096, 5, true), Zapis::LenCitanie);
         assert_eq!(Zapis::LenCitanie.slovo(), "len_citanie");
+    }
+
+    /// Riedky disk (sektory v mape) – FAT32 bez stoviek MB v pamäti.
+    #[derive(Default)]
+    struct Riedky {
+        s: BTreeMap<u64, Vec<u8>>,
+        p: u64,
+    }
+    impl Read for Riedky {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            for (i, b) in buf.iter_mut().enumerate() {
+                let a = self.p + i as u64;
+                *b = self.s.get(&(a / 512)).map_or(0, |x| x[(a % 512) as usize]);
+            }
+            self.p += buf.len() as u64;
+            Ok(buf.len())
+        }
+    }
+    impl Write for Riedky {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            for (i, b) in buf.iter().enumerate() {
+                let a = self.p + i as u64;
+                self.s.entry(a / 512).or_insert_with(|| vec![0; 512])[(a % 512) as usize] = *b;
+            }
+            self.p += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Seek for Riedky {
+        fn seek(&mut self, s: SeekFrom) -> io::Result<u64> {
+            if let SeekFrom::Start(p) = s {
+                self.p = p;
+            }
+            Ok(self.p)
+        }
+    }
+
+    #[test]
+    fn volne_miesto_fat32_a_body_len_v_nom() {
+        let sektorov = 1u64 << 20; // 512 MiB
+        let f = crate::oddiel::rozvrh(sektorov, 0).expect("rozvrh");
+        let mut d = Riedky::default();
+        crate::oddiel::naformatuj(&mut d, 0, &f, 7, b"ORCHIDEA   ").expect("formát");
+        let useky = volne_useky_fat(&mut d).expect("voľné");
+        // prázdny FAT32: voľné všetko okrem koreňového priečinka (klaster 2)
+        assert_eq!(useky.len(), 1, "{useky:?}");
+        let (od, do_) = useky[0];
+        // obsadiť klaster 1000 v prvej kópii FAT – už nie je voľný (stačí jedna kópia)
+        let mut bs = [0u8; 512];
+        citaj_na(&mut d, 0, &mut bs).unwrap();
+        let g = crate::kontrola_fat::Geometria::zo_sektora(&bs).unwrap();
+        zapis_na(&mut d, g.fat_od(0) + 1000 * 4, &0x0FFF_FFFFu32.to_le_bytes()).unwrap();
+        let useky = volne_useky_fat(&mut d).expect("voľné");
+        assert_eq!(useky.len(), 2, "{useky:?}");
+        assert_eq!(useky[0].1, g.klaster_od(1000));
+        assert_eq!(useky[1], (g.klaster_od(1001), do_));
+        assert_eq!(useky[0].0, od);
+        // body: len vo voľnom, od začiatku oddielu; oddiel začína na 64 MiB disku
+        let body = body_vo_volnom(&useky, 64 * MIB, sektorov * 512, 4096, 64);
+        assert!(!body.is_empty() && body.len() <= 128);
+        assert!(body.iter().all(|&b| useky.iter().any(|&(o, k)| o <= b && b + 4096 <= k)), "{body:?}");
+        assert!(!body.iter().any(|&b| b < g.klaster_od(1001) && b + 4096 > g.klaster_od(1000)));
+        // skúška na oddiele s vrátením obsahu: metadáta FAT ostanú
+        let pred = volne_useky_fat(&mut d).unwrap();
+        let k = falosna_kapacita_v_bodoch(&mut d, &body, sektorov * 512, 4096, 11, true, &mut |_, _| true)
+            .unwrap();
+        assert!(k.v_poriadku() && !k.falosna(sektorov * 512), "{k:?}");
+        assert_eq!(volne_useky_fat(&mut d).unwrap(), pred);
     }
 }
