@@ -438,6 +438,19 @@ jobs:
             ffmpeg -v error -i /tmp/vid/$m.h264 -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.$m.yuv
             cmp /tmp/vid/dek.$m.yuv /tmp/vid/$m.yuv && echo "- ✅ skúšobný tok H.264 $m (Intra 16×16 s DC): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+          # H323 (posudok H320, časť 4): vlastné stupne „rebríka“ H.264 (PCM bez filtra, vnútorná predikcia bez zvyškov,
+          # zvyšky CAVLC bez filtra, filter bez účinku, účinný filter) – čakaný obraz dáva vlastný dekodér B, FFmpeg
+          # ako rozhodca ho musí potvrdiť bit po bite (plný rozmer ako na krabičke)
+          SKLENIK_VIDEO=/tmp/vid cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h323_zapis_rebrik \
+            | grep -E "^H323_REBRIK|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          for n in 1 2 3 4a 4; do
+            ffmpeg -v error -i /tmp/vid/rebrik_$n.h264 -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.rebrik_$n.yuv
+            cmp /tmp/vid/dek.rebrik_$n.yuv /tmp/vid/rebrik_$n.yuv || { echo "H323: stupeň $n rebríka – FFmpeg sa nezhoduje s dekodérom B"; exit 1; }
+            echo "- ✅ H323: rebrík H.264, vlastný stupeň $n: FFmpeg dekóduje presne ako dekodér B (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          cmp -s /tmp/vid/rebrik_3.yuv /tmp/vid/rebrik_4a.yuv || { echo "H323: filter bez účinku zmenil obraz"; exit 1; }
+          ! cmp -s /tmp/vid/rebrik_3.yuv /tmp/vid/rebrik_4.yuv || { echo "H323: účinný filter obraz nezmenil"; exit 1; }
+          rm -f /tmp/vid/rebrik_* /tmp/vid/dek.rebrik_*
           # R177: HEVC so skupinami snímok – P-snímky s preskočenými jednotkami cez referenciu, časovanie VUI
           ffmpeg -v error -i /tmp/vid/gop.hevc -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.gop.yuv
           cmp /tmp/vid/dek.gop.yuv /tmp/vid/gop.yuv && echo "- ✅ skúšobný tok HEVC so skupinami (P cez referenciu): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -524,6 +537,20 @@ jobs:
             echo "- $(basename "$t"): $(stat -c %s "$t") B, $(($(wc -l < "${t%.h264}.odtlacky") - 1)) snímok, $(head -1 "${t%.h264}.odtlacky")" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      # H323 (18. 12. 2026; posudok H320, časť 4): „rebrík“ jednosnímkových tokov H.264 pre samomeranie hardvérového
+      # dekodéra – stupne 3 až 7 z x264 (každý pridá jeden nástroj: CAVLC bez filtra → filter → CABAC → 8 × 8 → P a B).
+      # Toky sú malé (spolu asi 0,4 MB) a zapisujú sa pri každom behu mimo pamäte CI (jedno vlákno x264, bez SEI –
+      # rovnaké bajty); do skúšobných médií idú s ostatnými tokmi h264. FFmpeg a x264 len zapisujú, FFmpeg je rozhodca.
+      - name: H323 – rebrík jednosnímkových tokov H.264 (x264 zapisuje, FFmpeg rozhodca, vlastný dekodér B presne)
+        if: matrix.id == 'v8'
+        run: |
+          sh nastroje/rebrik_h264.sh klic-vystup/h264
+          ls -l klic-vystup/h264/rebrik_*
+          set -o pipefail
+          SKLENIK_H264_TOKY="$PWD/klic-vystup/h264" \
+            cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h323_rebrik_x264 \
+            | tee h323.txt | grep -oE "H323_REBRIK.*|test result.*" | cut -c1-600 | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$(grep -c 'H323_REBRIK stupen=' h323.txt)" -eq 5 ] || { echo "H323: čakaných 5 tokov x264 rebríka"; exit 1; }
       - name: A6 – skúšobný film pre prehrávač na krabičke (H.264 High 1080p 23,976 snímok/s + FLAC, Matroska)
         if: matrix.id == 'v8'
         run: |

@@ -1195,6 +1195,12 @@ fn spusti_skusku_videa(
                     }
                 }
             }
+            // H323 (posudok H320, časť 4): „rebrík“ jednosnímkových tokov H.264 – každý stupeň pridá jeden nástroj
+            // dekodéra (PCM → predikcia → CAVLC → filter → CABAC → 8 × 8 → P a B), hardvér bod po bode proti B
+            if d.vie(v4l2::H264) && !prerusena() {
+                let h264 = crate::media::priecinok(TOKY_H264);
+                crate::rebrik_h264::spusti(&d.cesta, h264.cesta.as_deref(), &pridaj, &prerusena);
+            }
             // A13 (žiadosť B, #20): skutočné toky x264 (High, B-snímky, CABAC, odblokovanie) – každá snímka proti
             // odtlačku z dekódovania nezávislým dekodérom v CI; ukáže prvú chybnú snímku a rady makroblokov s rozdielom
             if d.vie(v4l2::H264) && !prerusena() {
@@ -1208,6 +1214,10 @@ fn spusti_skusku_videa(
                         break;
                     }
                     let meno = tok.file_stem().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
+                    // H323: toky rebríka majú vlastnú skúšku vyššie
+                    if crate::rebrik_h264::je_tok_rebrika(&meno) {
+                        continue;
+                    }
                     let (Ok(data), Some(cakane)) = (
                         fs::read(&tok),
                         fs::read_to_string(&odt).ok().and_then(|t| video::OdtlackyToku::z_textu(&t)),

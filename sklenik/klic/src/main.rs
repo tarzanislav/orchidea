@@ -285,6 +285,10 @@ mod rozbor_toku;
 // ktorý kontajner hlási ako 24 – trhanie a falošný poplach ochrany taktu VDEC_1)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod fps_paketov;
+// H323: „rebrík“ jednosnímkových tokov H.264 v samomeraní – pri ktorom nástroji dekodéra a v ktorých riadkoch
+// makrobloku vzniká chyba hardvéru (pruhy na 02)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod rebrik_h264;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
