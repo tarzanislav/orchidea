@@ -550,8 +550,8 @@ jobs:
           # jednotka na obraz, MD5 zo SEI overené, pri Main 10 sa odrezanie od zaokrúhlenia 10 → 8 bitov naozaj líši
           SKLENIK_HEVC_TOKY="$PWD/klic-vystup/hevc" \
             cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h319_toky \
-            | tee h319.txt | grep -E "^H319|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$(grep -c '^H319_X265 ' h319.txt)" -ge 4 ] || { echo "H319: čakané 4 toky x265"; exit 1; }
+            | tee h319.txt | grep -oE "H319_X265.*|test result.*" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$(grep -c 'H319_X265 ' h319.txt)" -ge 4 ] || { echo "H319: čakané 4 toky x265"; exit 1; }
       - name: H61 – softvérový H.264 v prehrávači (MD5 snímok proti B, SHA-256 proti FFmpeg, slučka s falošnou obrazovkou)
         if: matrix.id == 'v8'
         run: |
