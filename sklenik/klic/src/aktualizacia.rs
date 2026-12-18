@@ -13,9 +13,9 @@
 //!    KLÍČ (exec, ostáva procesom 1). Strážny časovač mu odovzdá otvorený.
 //! 4. Nová verzia je **na skúške**: potvrdí ju až overená odpoveď zberača (nová verzia vie prijať ďalšie
 //!    opravy) **a od H328 posudok zdravia** ([`crate::zdravie_verzie`] – hlavná slučka beží, Domov beží a má
-//!    obraz; nezdravá verzia sa hneď vráti). Bez potvrdenia do 15 minút sa reštartuje; pád, zamrznutie (strážny časovač) aj vypnutie počas
-//!    skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú verziu, alebo KLÍČ z karty.
-//!    Zlyhaná verzia sa už nikdy znova nenainštaluje.
+//!    obraz; nezdravá verzia sa hneď vráti). Bez potvrdenia do 15 minút sa reštartuje; pád, zamrznutie (strážny
+//!    časovač) aj vypnutie počas skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú
+//!    verziu, alebo KLÍČ z karty. Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
