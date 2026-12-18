@@ -1526,6 +1526,10 @@ pub mod linux {
         t ^ 0x9E37_79B9_7F4A_7C15
     }
 
+    /// H327: najdlhšie čakanie hlavnej slučky na prečítanie obsahu jedného nového disku (zdravý disk odpovie do
+    /// desatín sekundy; kratšie ako strážny časovač).
+    const LEHOTA_OBSAHU: Duration = Duration::from_secs(3);
+
     /// Klon v procese 1: automat, vlákno a brána človeka.
     #[derive(Debug)]
     pub struct KlonVKlici {
@@ -1571,6 +1575,7 @@ pub mod linux {
         }
 
         /// Disky s posudkom ([`posud`]), totožnosťou a – pri vhodných – obsahom (H327, len čítanie).
+        /// Obsah jedného disku sa číta najviac [`LEHOTA_OBSAHU`].
         fn posudene(&mut self) -> Vec<(Disk, Result<(), Vylucenie>)> {
             let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
             let spustaci = self.automat.spustaci().map(str::to_string);
@@ -1593,10 +1598,16 @@ pub mod linux {
                     }
                 }
             }
-            // H327: obsah vhodných diskov – sama sa ponúkne len kópia na úplne prázdny disk (najviac pár MiB čítania)
+            // H327: obsah vhodných diskov – sama sa ponúkne len kópia na úplne prázdny disk. Číta sa najviac pár MiB,
+            // vo vlastnom vlákne s lehotou (R215): chorý disk, ktorý neodpovedá, nezastaví hlavnú slučku (strážny
+            // časovač 15 s) – bez odpovede v lehote sa berie ako disk s údajmi
             for (x, _) in d.iter_mut().filter(|(_, p)| p.is_ok()) {
-                x.prazdny = File::open(format!("/dev/{}", x.meno))
-                    .is_ok_and(|mut f| oddiel::obsah_disku(&mut f, x.bajtov / SEKTOR).je_prazdny());
+                let (cesta, sektorov) = (format!("/dev/{}", x.meno), x.bajtov / SEKTOR);
+                x.prazdny = crate::uloziska::na_pozadi("klon-obsah", move || {
+                    File::open(cesta).is_ok_and(|mut f| oddiel::obsah_disku(&mut f, sektorov).je_prazdny())
+                })
+                .pockaj(LEHOTA_OBSAHU)
+                .unwrap_or(false);
             }
             d
         }
