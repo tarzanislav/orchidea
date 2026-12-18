@@ -428,10 +428,30 @@ impl KoniecToku for Vec<Vec<u8>> {
     fn s_koncom_hevc(mut self) -> Self {
         // EOS_NUT (36) a EOB_NUT (37): ovládač pri EOS vydá všetky snímky (sklenik_hevc.c), EOB ukončí EOS
         if let Some(posledna) = self.last_mut() {
-            posledna.extend_from_slice(&[0, 0, 0, 1, 0x48, 0x01, 0, 0, 0, 1, 0x4A, 0x01]);
+            posledna.extend_from_slice(&KONIEC_HEVC);
         }
         self
     }
+}
+
+/// EOS_NUT a EOB_NUT so štartovacími kódmi – koniec toku HEVC, ktorý dáva [`KoniecToku::s_koncom_hevc`].
+const KONIEC_HEVC: [u8; 12] = [0, 0, 0, 1, 0x48, 0x01, 0, 0, 0, 1, 0x4A, 0x01];
+
+/// **H319:** prístupové jednotky skutočného toku HEVC (x265) s koncom toku (EOS, EOB) za poslednou – ako vlastné toky.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn hevc_s_koncom(toky: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    toky.s_koncom_hevc()
+}
+
+/// **H319:** jednotky vlastného toku HEVC bez konca toku (EOS, EOB) – na posielanie dookola (dlhý tok nad 4 GiB):
+/// každé kolo začína IDR so sadami parametrov, koniec toku dá až ovládač po príkaze STOP.
+pub fn hevc_bez_konca(mut toky: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if let Some(posledna) = toky.last_mut()
+        && posledna.ends_with(&KONIEC_HEVC)
+    {
+        posledna.truncate(posledna.len() - KONIEC_HEVC.len());
+    }
+    toky
 }
 
 /// R202: koeficient DC jasu bloku Intra 16×16 (CAVLC, jediný koeficient na pozícii 0), −8 až 8.
@@ -1842,6 +1862,19 @@ mod testy {
             }
             std::fs::write(format!("{dir}/{meno}.yuv"), yuv).unwrap();
         }
+    }
+
+    /// **H319:** tok na posielanie dookola je bez konca toku (EOS, EOB) – inak rovnaký; tok bez konca ostáva.
+    #[test]
+    fn h319_tok_bez_konca_toku() {
+        let obrazy: Vec<Obraz> = (0..3).map(|n| vzor(64, 64, n)).collect();
+        let (toky, _) = hevc_gop(&obrazy, 3, None);
+        assert!(toky[2].ends_with(&KONIEC_HEVC));
+        let bez = hevc_bez_konca(toky.clone());
+        assert_eq!(bez[..2], toky[..2]);
+        assert_eq!(bez[2], toky[2][..toky[2].len() - KONIEC_HEVC.len()]);
+        assert_eq!(hevc_bez_konca(bez.clone()), bez);
+        assert!(hevc_bez_konca(Vec::new()).is_empty());
     }
 
     /// **H305:** strom kódovania – CTB 64 na obraze, ktorý nie je násobkom 64 (okraj delený odvodene), PCM 2 bity

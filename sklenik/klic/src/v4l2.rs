@@ -28,6 +28,21 @@ impl Cakane for OdtlackyToku {
     }
 }
 
+/// H319 (posudok H314 K1): čakaný obraz skutočného toku HEVC z vlastného softvérového dekodéra – dekóduje priebežne.
+impl Cakane for crate::hevc_skutocne::CakaneSw {
+    fn rozmer(&self) -> (usize, usize) {
+        (self.popis().sirka, self.popis().vyska)
+    }
+    fn pocet(&self) -> usize {
+        self.popis().obrazov
+    }
+    fn porovnaj(&self, i: usize, y: &[u8], cb: &[u8], cr: &[u8], podrobne: bool) -> Porovnanie {
+        let z = self.porovnaj_snimku(i, y, cb, cr, podrobne);
+        // „najbližší vzor“ sa tu nehľadá (softvér dekóduje len dopredu) – počet odlišných bodov tej istej snímky
+        Porovnanie { presna: z.presna, najblizsi: (i, z.bodov), chyba: z.chyba }
+    }
+}
+
 /// Presne známe obrazy vlastných tokov ako čakaný výsledok skúšky (obal – `Cakane` je z iného balíka).
 struct Vzory<'a>(&'a [Obraz]);
 
@@ -103,6 +118,29 @@ impl Cakane for Vzory<'_> {
         });
         Porovnanie { presna: false, najblizsi, chyba }
     }
+}
+
+/// H319 (posudok H314 K2, D4): dlhý tok – vlastné jednotky `jednotky` dookola až po `ciel_bajtov`, každá vydaná
+/// snímka so značkou svojej jednotky, každá `porovnat_kazdu`-tá bod po bode ([`sklenik_v4l2::skus_dlhy`]).
+pub fn skus_dlhy(
+    cesta: &str,
+    jednotky: &[Vec<u8>],
+    cakane: &[Obraz],
+    ciel_bajtov: u64,
+    porovnat_kazdu: u64,
+    limit: Duration,
+    pokracovat: &dyn Fn() -> bool,
+) -> io::Result<sklenik_v4l2::VysledokDlhy> {
+    sklenik_v4l2::skus_dlhy(
+        cesta,
+        HEVC,
+        jednotky,
+        &Vzory(cakane),
+        ciel_bajtov,
+        porovnat_kazdu,
+        limit,
+        pokracovat,
+    )
 }
 
 /// Skúška dekodéra: pošle prístupové jednotky `jednotky` (formát `fourcc`) a porovná vrátené snímky so

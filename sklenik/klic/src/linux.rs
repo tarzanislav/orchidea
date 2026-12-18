@@ -1358,13 +1358,26 @@ fn spusti_skusku_videa(
                     ));
                     let mut jadro = kmsg_od_konca();
                     match v4l2::skus(&d.cesta, v4l2::HEVC, &toky, &cakane, Duration::from_secs(30), false) {
-                        Ok(v) => pridaj(format!("{meno} 3840×2160: {}", v.popis(cakane.len()))),
+                        Ok(v) => {
+                            pridaj(format!("{meno} 3840×2160: {}", v.popis(cakane.len())));
+                            // H319 (posudok H314 K3): 2160 nie je násobok CTB 64 – píše obvod celé rady CTB (po riadok
+                            // 2176)? Pamäť buffrov za obrazom bola pred skúškou vyplnená vzorom.
+                            if let Some(z) = &v.za_koncom {
+                                pridaj(format!(
+                                    "{meno} 3840×2160 za koncom obrazu (H319 K3): {}",
+                                    z.popis(64)
+                                ));
+                            }
+                        }
                         Err(e) => pridaj(format!("{meno} 3840×2160: chyba – {e}")),
                     }
                     for r in jadro.as_mut().map(kmsg_nove).unwrap_or_default() {
                         pridaj(format!("  jadro: {r}"));
                     }
                 }
+            }
+            if d.vie(v4l2::HEVC) && !prerusena() {
+                skuska_hevc_h319(&d.cesta, &pridaj, &prerusena);
             }
             if prerusena() {
                 pridaj("skúška prerušená klávesom – zopakuje sa pri nečinnosti (H67)".into());
@@ -1382,6 +1395,169 @@ fn spusti_skusku_videa(
             pridaj("dekodér videa: len s 64-bitovým jadrom".into());
         }
     })
+}
+
+/// **H319 (A, 18. 12. 2026): skúšky hardvérového HEVC podľa posudku H314** – jedna spoločná skúška pre nálezy
+/// K1 až K4 a D4, bez zásahu vlastníka (asi 10 minút):
+///
+/// * **K3** – výška so zvyškom 32 po delení 64 (1920 × 800, CTB 64 → rady CTB po riadok 832): čo obvod zapíše za
+///   koniec obrazu (vzor v pamäti buffrov) – s opravou jadra je buffer dosť veľký, bez nej (staré jadro) nie;
+/// * **K1** – skutočné toky x265 (`film720`, `film1080`, `film1080_tazky`, `film1080_10b`) proti vlastnému
+///   softvérovému dekodéru bod po bode (MD5 zo SEI overuje softvér); pri nezhode riadky v rámci CTB; pri 10 bitoch,
+///   či obvod odrezáva alebo zaokrúhľuje ([`crate::hevc_skutocne`]);
+/// * **K2 + D4** – tok 4K z blokov PCM dookola až po 4,3 GiB (pretečenie 32-bitovej polohy v toku po 4 GiB): každá
+///   snímka musí mať značku svojej jednotky a prívod sa nesmie zaseknúť;
+/// * **K4** (súbeh pri zastavení) – každá skúška dekodér otvára a zastavuje; dlhý tok ho zastaví v plnej práci.
+///   Chyba by sa ukázala pádom jadra (poistka na karte skúšku nabudúce vynechá) – samostatný riadok nemá.
+#[cfg(target_pointer_width = "64")]
+fn skuska_hevc_h319(cesta: &str, pridaj: &dyn Fn(String), prerusena: &dyn Fn() -> bool) {
+    use crate::hevc_skutocne::{CakaneSw, jednotky_hevc};
+    use crate::{v4l2, video};
+    /// dlhý tok: 4,3 GiB (nad 2^32 bajtov)
+    const DLHY_TOK: u64 = 4_617_089_843;
+    /// dlhý tok sa preruší nad touto teplotou čipu (chladný systém – nie výsledok za každú cenu)
+    const NAJVIAC_TEPLOTA: f64 = 80.0;
+    let jadro_riadky = |jadro: &mut Option<fs::File>, najviac: usize| {
+        let nove = jadro.as_mut().map(kmsg_nove).unwrap_or_default();
+        let vynechane = nove.len().saturating_sub(najviac);
+        for r in nove.into_iter().take(najviac) {
+            pridaj(format!("  jadro: {r}"));
+        }
+        if vynechane > 0 {
+            pridaj(format!("  jadro: … a ďalších {vynechane} hlásení"));
+        }
+    };
+    let opravy = fs::read_to_string("/sys/module/meson_vdec/parameters/sklenik_hevc_opravy")
+        .ok()
+        .map(|t| t.trim().to_string());
+    pridaj(match &opravy {
+        Some(v) => format!("HEVC H319: jadro má opravy posudku H314 (sklenik_hevc_opravy = {v})"),
+        None => {
+            "HEVC H319: jadro je BEZ opráv posudku H314 (parameter sklenik_hevc_opravy chýba) – skúšky ukážu \
+                 stav pred opravou"
+                .into()
+        }
+    });
+    let jadro_4k = crate::s3::jadro_vie_hevc_4k(Path::new("/"));
+    let main10 = crate::s3::jadro_vie_hevc_main10(Path::new("/"));
+
+    // K3: 1920 × 800 – výška, pri ktorej zarovnanie na 32 nestačí na celé rady CTB 64 (800 = 12 radov + 32 riadkov,
+    // celé rady CTB končia na riadku 832). Len s opraveným jadrom: tam je buffer dosť veľký a vzor za obrazom ukáže,
+    // či obvod naozaj píše celé rady CTB. Na jadre bez opravy by skúška sama mohla vyvolať zápis mimo buffra.
+    if opravy.is_none() {
+        pridaj("HEVC 1920×800 (H319 K3): vynechané – jadro bez opravy má pri tejto výške malý buffer".into());
+    } else if !prerusena() {
+        let obrazy: Vec<video::Obraz> = (0..6).map(|n| video::vzor(1920, 800, n)).collect();
+        let (toky, cakane) = video::hevc_tok(&obrazy, &video::NastavenieHevc::film_4k(false));
+        pridaj(format!(
+            "HEVC 1920×800 (H319 K3): skúška – {} snímok (CTB 64; 800 riadkov = 12 radov CTB + 32, rady CTB končia \
+             na riadku 832)",
+            cakane.len()
+        ));
+        let mut jadro = kmsg_od_konca();
+        match v4l2::skus(cesta, v4l2::HEVC, &toky, &cakane, Duration::from_secs(30), false) {
+            Ok(v) => {
+                pridaj(format!("HEVC 1920×800: {}", v.popis(cakane.len())));
+                if let Some(z) = &v.za_koncom {
+                    pridaj(format!("HEVC 1920×800 za koncom obrazu (H319 K3): {}", z.popis(64)));
+                }
+            }
+            Err(e) => pridaj(format!("HEVC 1920×800: chyba – {e}")),
+        }
+        jadro_riadky(&mut jadro, 20);
+    }
+
+    // K1: skutočné toky x265 proti vlastnému softvérovému dekodéru
+    let toky = crate::media::priecinok(crate::hevc_meranie::TOKY);
+    if let Some(t) = toky.popis_vynechanych() {
+        pridaj(format!("HEVC x265: {t}"));
+    }
+    if toky.cesta.is_none() {
+        pridaj("HEVC x265: skúšobné toky chýbajú – skúška skutočného obsahu vynechaná".into());
+    }
+    for meno in ["film720", "film1080", "film1080_tazky", "film1080_10b"] {
+        let Some(priecinok) = toky.cesta.as_deref() else { break };
+        if prerusena() {
+            break;
+        }
+        let Ok(data) = fs::read(priecinok.join(format!("{meno}.hevc"))) else {
+            pridaj(format!("HEVC x265 {meno}: tok nie je na karte – vynechaný"));
+            continue;
+        };
+        // softvér popri hardvéri len v 2 vláknach (chladný systém)
+        let Some(sw) = CakaneSw::novy(&data, 2) else {
+            pridaj(format!("HEVC x265 {meno}: tok sa nedá rozobrať (bez SPS alebo obrazu)"));
+            continue;
+        };
+        let p = sw.popis();
+        if p.bitov > 8 && !main10 {
+            pridaj(format!("HEVC x265 {meno}: {} bitov – jadro Main 10 nevie, vynechaný", p.bitov));
+            continue;
+        }
+        // pred každým tokom doska vychladne pod 60 °C (najviac 5 min) – ako meranie R223
+        let teplota = crate::hevc_meranie::ochlad();
+        let jednotky = video::hevc_s_koncom(jednotky_hevc(&data));
+        pridaj(format!(
+            "HEVC x265 {meno} {}×{} {} b: skúška – {} snímok v {} jednotkách ({} B, CTB {}), čakaný obraz z vlastného \
+             softvérového dekodéra bod po bode{}",
+            p.sirka,
+            p.vyska,
+            p.bitov,
+            p.obrazov,
+            jednotky.len(),
+            data.len(),
+            p.ctb,
+            teplota.map_or(String::new(), |t| format!(", čip {t:.0} °C"))
+        ));
+        let mut jadro = kmsg_od_konca();
+        match v4l2::skus_s(cesta, v4l2::HEVC, &jednotky, &sw, Duration::from_secs(180), false) {
+            Ok(v) => pridaj(format!("HEVC x265 {meno}: {}", v.popis(p.obrazov))),
+            Err(e) => pridaj(format!("HEVC x265 {meno}: chyba – {e}")),
+        }
+        for r in sw.zaver() {
+            pridaj(format!("HEVC x265 {meno}: {r}"));
+        }
+        jadro_riadky(&mut jadro, 20);
+    }
+    // toky ostávajú pre meranie R223, ktoré ide po skúške videa a po sebe ich uvoľní
+
+    // K2 + D4: tok 4K dookola nad 4 GiB
+    if jadro_4k && !prerusena() {
+        let obrazy: Vec<video::Obraz> = (0..6).map(|n| video::vzor(3840, 2160, n)).collect();
+        let (toky, cakane) = video::hevc_tok(&obrazy, &video::NastavenieHevc::film_4k(false));
+        let toky = video::hevc_bez_konca(toky);
+        let kolo: usize = toky.iter().map(Vec::len).sum();
+        let teplota = crate::hevc_meranie::ochlad();
+        pridaj(format!(
+            "HEVC 4K dlhý tok (H319 K2, D4): skúška – {} jednotiek ({:.1} MB) dookola až po {:.1} GiB, 32-bitová \
+             poloha v toku pretečie po 4 GiB{}",
+            toky.len(),
+            kolo as f64 / 1e6,
+            DLHY_TOK as f64 / (1u64 << 30) as f64,
+            teplota.map_or(String::new(), |t| format!(", čip {t:.0} °C"))
+        ));
+        let mut jadro = kmsg_od_konca();
+        let najviac = std::cell::Cell::new(teplota.unwrap_or(0.0));
+        // teplota sa číta raz za 2 s (pýta sa pri každej snímke)
+        let citane = std::cell::Cell::new(std::time::Instant::now());
+        let pokracovat = || {
+            if citane.get().elapsed() >= Duration::from_secs(2) {
+                citane.set(std::time::Instant::now());
+                najviac.set(najviac.get().max(crate::hevc_meranie::teplota().unwrap_or(0.0)));
+            }
+            !prerusena() && najviac.get() < NAJVIAC_TEPLOTA
+        };
+        match v4l2::skus_dlhy(cesta, &toky, &cakane, DLHY_TOK, 8, Duration::from_secs(600), &pokracovat) {
+            Ok(v) => pridaj(format!(
+                "HEVC 4K dlhý tok: {} – {}; najvyššia teplota čipu {:.0} °C",
+                if v.v_poriadku() { "V PORIADKU" } else { "CHYBA" },
+                v.popis(),
+                najviac.get()
+            )),
+            Err(e) => pridaj(format!("HEVC 4K dlhý tok: chyba – {e}")),
+        }
+        jadro_riadky(&mut jadro, 30);
+    }
 }
 
 /// Popis odpojených radičov kariet (R178).
@@ -4277,7 +4453,13 @@ pub fn spusti() {
             && nastavenie.is_some()
             && (Path::new(crate::hevc_meranie::PROGRAM).exists()
                 || Path::new(crate::media_meranie::PROGRAM).exists());
-        if hevc_treba && !skuska_hevc.spustena() && cas_skusok.is_some_and(|t| t >= 90.0) {
+        // H319: skúška videa je dlhšia (skutočné toky x265, dlhý tok 4K) – meranie HEVC až po nej, nie súčasne
+        // (teplo a súbeh by obe skreslili; meranie po sebe uvoľňuje toky, ktoré skúška videa číta)
+        if hevc_treba
+            && !skuska_hevc.spustena()
+            && cas_skusok.is_some_and(|t| t >= 90.0)
+            && !skuska_videa.bezi()
+        {
             let n = nastavenie.as_ref().map(|(_, n)| n);
             let merat = n.and_then(|n| n.dlhy_test) == Some(true)
                 || n.and_then(|n| n.video) == Some(true)

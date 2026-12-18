@@ -89,6 +89,10 @@ mod uloziska;
 // R223: meranie vlastného dekodéra HEVC na zariadení (rozhranie R4)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod hevc_meranie;
+// H319 (posudok H314 K1): hardvérový HEVC na skutočných tokoch x265 – čakaný obraz z vlastného softvérového dekodéra
+// (len kde je softvérový dekodér HEVC – 64-bitový Linux, ako prehravac_sw)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod hevc_skutocne;
 // A18: skúšobné médiá na 2. oddiele karty (mimo balíka aktualizácie) – hľadanie pre merania a sťahovanie od zberača
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod media;

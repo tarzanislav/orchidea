@@ -46,7 +46,7 @@ pub use dekoder::{
     rozlozenie_nv12,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use skuska::{Cakane, Porovnanie, Vysledok, skus_s};
+pub use skuska::{Cakane, Porovnanie, Vysledok, VysledokDlhy, ZaKoncom, skus_dlhy, skus_s};
 
 /// Kód formátu (fourcc) zo štyroch znakov.
 pub const fn fourcc(k: &[u8; 4]) -> u32 {
