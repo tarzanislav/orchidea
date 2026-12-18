@@ -734,6 +734,16 @@ pub mod film {
         format!("ZVUK_PRIECHOD_ZASTAVENIE n={n} dovod={dovod} zapisanych={zapisanych}")
     }
 
+    /// **H324:** koľko otvorení zariadenia znova ide do denníka jednotlivo (ďalšie len v súčte na konci filmu).
+    const HLASENYCH_OBNOV: u32 = 12;
+
+    /// **H324:** riadok denníka po zastavení bežiaceho priechodu cez I2S: `ZVUK_PRIECHOD_OBNOVA n=1 dovod=pauza
+    /// vysledok=ok ms=12` – zariadenie sa zavrelo a otvorilo znova (vysielač HDMI vynuloval FIFO zvuku), ďalší štart
+    /// je ako prvý štart filmu; `vysledok=chyba(…)` = ostalo len PREPARE (ako pred H324).
+    fn riadok_obnovy(n: u32, dovod: &str, vysledok: &str, ms: i64) -> String {
+        format!("ZVUK_PRIECHOD_OBNOVA n={n} dovod={dovod} vysledok={vysledok} ms={ms}")
+    }
+
     /// **H239 – poistka b:** koľkokrát poistka priechodu počká (na krabičke 60 ms) – zvukové hodiny sa musia pohnúť
     /// do 1 s od štartu, inak prehrávač prejde na náš dekodér a stereo.
     pub const KROKOV_OVERENIA: u32 = 16;
@@ -815,14 +825,96 @@ pub mod film {
         fn zapis(&mut self, data: &[u8], ramcov: usize) -> std::io::Result<usize>;
         /// Monotónny čas merania (ns).
         fn cas_ns(&self) -> i64;
+        /// **H324:** zavrie zariadenie a otvorí ho znova s tým istým nastavením (HW_PARAMS, SW_PARAMS, PREPARE) –
+        /// pripravené na zápis ako po prvom otvorení. `Ok(false)` = zariadenie to nevie (nepamätá si nastavenie) –
+        /// volajúci urobí len PREPARE.
+        fn otvor_znova(&mut self) -> std::io::Result<bool> {
+            Ok(false)
+        }
     }
 
-    /// Skutočné zariadenie ALSA (súbor `/dev/snd/pcmC*D*p`).
-    pub struct AlsaSubor(std::fs::File);
+    /// **H324:** nastavenie, s ktorým sa zariadenie otvorilo – na otvorenie znova ([`Alsa::otvor_znova`]).
+    #[derive(Clone)]
+    struct Znova {
+        cesta: String,
+        format: Format,
+        kanalov: u32,
+        takt: u32,
+        buffer: u32,
+        perioda: u32,
+    }
+
+    /// H324: koľkokrát sa otvorenie znova skúsi (zariadenie sme práve sami zavreli – obsadené nemá byť).
+    const POKUSOV_OTVORENIA: u32 = 3;
+
+    /// Skutočné zariadenie ALSA (súbor `/dev/snd/pcmC*D*p`). H324: `subor` je `None` len medzi zavretím a otvorením
+    /// znova (alebo keď otvorenie znova zlyhalo – volania potom vracajú chybu EBADF).
+    pub struct AlsaSubor {
+        subor: Option<std::fs::File>,
+        znova: Option<Znova>,
+    }
+
+    /// H324: softvérové parametre prúdu filmu – dopĺňanie pri polovici buffra, štart po prvej perióde (R5d: zvuk sa
+    /// spúšťa prvým blokom), zastavenie pri prázdnom zariadení.
+    fn sw_params_filmu(buffer: u32, perioda: u32) -> SwParams {
+        SwParams {
+            tstamp_mode: 0,
+            period_step: 1,
+            sleep_min: 0,
+            avail_min: (buffer / 2).max(perioda) as c_ulong,
+            xfer_align: 1,
+            start_threshold: perioda as c_ulong,
+            stop_threshold: buffer as c_ulong,
+            silence_threshold: 0,
+            silence_size: 0,
+            boundary: 0,
+            proto: 0,
+            tstamp_type: 0,
+            _vyhradene: [0; 56],
+        }
+    }
+
+    /// H324: otvorí zariadenie a nastaví ho presne ako pri prvom otvorení (ten istý buffer a perióda v rámcoch).
+    fn otvor_s_nastavenim(z: &Znova) -> std::io::Result<std::fs::File> {
+        let subor = OpenOptions::new().write(true).custom_flags(0o2000000 | 0o4000).open(&z.cesta)?;
+        let fd = subor.as_raw_fd();
+        let mut p = hw_params_s(z.format, z.kanalov, z.takt, None);
+        p.intervaly[P_PERIODA - P_PRVY_INTERVAL] =
+            Interval { min: z.perioda, max: z.perioda, priznaky: 0b100 };
+        p.intervaly[P_BUFFER - P_PRVY_INTERVAL] = Interval { min: z.buffer, max: z.buffer, priznaky: 0b100 };
+        sys::ioctl_raz(fd, HW_PARAMS, &mut p)?;
+        let mut sw = sw_params_filmu(z.buffer, z.perioda);
+        let _ = sys::ioctl_raz(fd, SW_PARAMS, &mut sw);
+        let mut nic = 0u32;
+        sys::ioctl_raz(fd, PREPARE, &mut nic)?;
+        Ok(subor)
+    }
 
     impl Alsa for AlsaSubor {
         fn fd(&self) -> i32 {
-            self.0.as_raw_fd()
+            self.subor.as_ref().map_or(-1, |s| s.as_raw_fd())
+        }
+
+        /// **H324:** najprv zavrieť (cesta DAPM sa vypne – kodek HDMI dostane `hw_free` a `shutdown`), potom otvoriť
+        /// a pripraviť: pri PREPARE sa cesta zapne znova a ovládač vysielača HDMI (`dw_hdmi_i2s_hw_params`) vynuluje
+        /// FIFO zvuku a vzorkovač I2S – to isté ako pri štarte filmu.
+        fn otvor_znova(&mut self) -> std::io::Result<bool> {
+            let Some(z) = self.znova.clone() else { return Ok(false) };
+            self.subor = None;
+            let mut chyba = None;
+            for pokus in 0..POKUSOV_OTVORENIA {
+                if pokus > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                match otvor_s_nastavenim(&z) {
+                    Ok(s) => {
+                        self.subor = Some(s);
+                        return Ok(true);
+                    }
+                    Err(e) => chyba = Some(e),
+                }
+            }
+            Err(chyba.unwrap_or_else(|| std::io::Error::from_raw_os_error(9)))
         }
 
         /// H118: **argument hodnotou** – jadro berie `arg` ioctl priamo ako `push` (`snd_pcm_common_ioctl`:
@@ -931,8 +1023,18 @@ pub mod film {
         /// podtečenie) – na Amlogic vtedy stoja takty I2S do vysielača HDMI a jeho FIFO sa pri ďalšom štarte
         /// nenuluje (`FILM_ZVUK_PRIECHOD zastaveni=`)
         pub zastaveni: u32,
-        /// H310b: snímok registrov HDMI počas behu priechodu už bol (raz za film – [`PrudZvuku::cas_na_snimok`])
+        /// H310b: snímok registrov HDMI počas behu priechodu už bol (raz po každom otvorení zariadenia –
+        /// [`PrudZvuku::cas_na_snimok`]; H324: po otvorení znova ešte raz)
         snimok: bool,
+        /// H324: zahrané rámce, od ktorých sa ráta čas do snímku (`None` = prvé meranie po otvorení znova)
+        snimok_od: Option<u64>,
+        /// **H324:** koľkokrát sa zariadenie po zastavení priechodu cez I2S zavrelo a otvorilo znova
+        /// ([`PrudZvuku::priprav_po_zastaveni`]) a koľkokrát sa to nepodarilo
+        pub obnov: u32,
+        pub chyb_obnovy: u32,
+        /// H324: od otvorenia (alebo otvorenia znova) sa do zariadenia nezapísal ani rámec – takty I2S ešte nebežali,
+        /// vzorkovač vysielača HDMI je vynulovaný
+        cerstve: bool,
     }
 
     impl PrudZvuku {
@@ -968,29 +1070,16 @@ pub mod film {
                     buffer as u64 * 1000 / takt.max(1) as u64
                 );
             }
-            let mut sw = SwParams {
-                tstamp_mode: 0,
-                period_step: 1,
-                sleep_min: 0,
-                // dopĺňanie pri polovici buffra; štart po prvej perióde (R5d: zvuk sa spúšťa prvým blokom)
-                avail_min: (buffer / 2).max(perioda) as c_ulong,
-                xfer_align: 1,
-                start_threshold: perioda as c_ulong,
-                stop_threshold: buffer as c_ulong,
-                silence_threshold: 0,
-                silence_size: 0,
-                boundary: 0,
-                proto: 0,
-                tstamp_type: 0,
-                _vyhradene: [0; 56],
-            };
+            let mut sw = sw_params_filmu(buffer, perioda);
             let _ = sys::ioctl_raz(fd, SW_PARAMS, &mut sw);
             let mut nic = 0u32;
             sys::ioctl_raz(fd, PREPARE, &mut nic).map_err(|e| format!("príprava zvuku zlyhala ({e})"))?;
             // H118: `info` (0 na vstupe) vyplní jadro schopnosťami ovládača (`fixup_unreferenced_params`)
             let vie_pauzu = p.info & INFO_PAUZA != 0;
+            let znova =
+                Znova { cesta: format!("/dev/snd/{zariadenie}"), format, kanalov, takt, buffer, perioda };
             let mut z = PrudZvuku::nad(
-                AlsaSubor(subor),
+                AlsaSubor { subor: Some(subor), znova: Some(znova) },
                 format,
                 kanalov as usize,
                 takt,
@@ -1054,6 +1143,10 @@ pub mod film {
                 pokus: None,
                 zastaveni: 0,
                 snimok: false,
+                snimok_od: Some(0),
+                obnov: 0,
+                chyb_obnovy: 0,
+                cerstve: true,
             }
         }
 
@@ -1239,7 +1332,8 @@ pub mod film {
         /// **H310b:** zastaví bežiaci prúd (`SNDRV_PCM_IOCTL_DROP`); pri priechode sa zastavenie započíta a prvých
         /// [`HLASENYCH_ZASTAVENI`] ide do denníka (`ZVUK_PRIECHOD_ZASTAVENIE n=1 dovod=pauza|posun|strazca|poistka`).
         fn zastav_prud(&mut self, dovod: &str, bezal: bool) {
-            if self.priechod && bezal {
+            // H324: čerstvo otvorené zariadenie (od otvorenia bez zápisu) nebežalo – nie je čo zastaviť
+            if self.priechod && bezal && !self.cerstve {
                 self.zastaveni += 1;
                 if self.zastaveni <= HLASENYCH_ZASTAVENI {
                     println!("{}", riadok_zastavenia(self.zastaveni, dovod, self.zapisanych));
@@ -1248,15 +1342,58 @@ pub mod film {
             self.zariadenie.zastav();
         }
 
-        /// **H310b:** raz za film počas priechodu, keď zariadenie zahralo aspoň [`SNIMOK_PO_S`] s – volajúci vtedy
+        /// **H324:** priechod cez I2S v tvare B/P/C/U/V (Amlogic – vysielač HDMI dw-hdmi so vstupom I2S).
+        fn i2s_priechod(&self) -> bool {
+            self.priechod && self.format == Format::S32Le && self.pokus.is_some_and(|v| v.tvar.ma_riadenie())
+        }
+
+        /// **H324 – po zastavení prúdu (DROP pri pauze, posune, strážcovi; podtečenie) pripraví zariadenie na ďalší
+        /// štart.** Priechod cez I2S: zastavenie vypne takty I2S do vysielača HDMI uprostred rámca a jeho FIFO sa
+        /// nuluje len pri `hw_params` kodeku (zapnutie cesty DAPM – [F] zdroje jadra, H310b); samotné PREPARE cestu
+        /// nevypne. Preto sa zariadenie **zavrie a otvorí znova** – ďalší štart je potom ten istý ako prvý štart
+        /// filmu (H310b: bez START → DROP → START). Zariadenie, do ktorého sa od otvorenia nič nezapísalo, a iné
+        /// cesty (PCM, podrámce IEC 60958) dostanú len PREPARE ako doteraz.
+        fn priprav_po_zastaveni(&mut self, dovod: &str) -> std::io::Result<()> {
+            if self.i2s_priechod() && !self.cerstve {
+                let t = self.zariadenie.cas_ns();
+                let vysledok = self.zariadenie.otvor_znova();
+                let ms = self.zariadenie.cas_ns().saturating_sub(t) / 1_000_000;
+                match vysledok {
+                    Ok(true) => {
+                        self.obnov += 1;
+                        self.cerstve = true;
+                        self.snimok = false;
+                        self.snimok_od = None;
+                        if self.obnov <= HLASENYCH_OBNOV {
+                            println!("{}", riadok_obnovy(self.obnov, dovod, "ok", ms));
+                        }
+                        return Ok(());
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        self.chyb_obnovy += 1;
+                        let v = format!("chyba({e})").replace(' ', "_");
+                        println!("{}", riadok_obnovy(self.obnov + self.chyb_obnovy, dovod, &v, ms));
+                    }
+                }
+            }
+            self.zariadenie.priprav()
+        }
+
+        /// **H310b:** raz po otvorení zariadenia počas priechodu, keď zahralo aspoň [`SNIMOK_PO_S`] s – volajúci vtedy
         /// zapíše registre vysielača HDMI (`ZVUK_HDMI_REGISTRE cesta=priechod_beh`: zmerané CTS pri bežiacom I2S).
+        /// **H324:** po každom otvorení znova (pauza, posun) ešte raz – registre po novom štarte.
         pub fn cas_na_snimok(&mut self) -> bool {
             if self.snimok || !self.priechod {
                 return false;
             }
-            let d = self.zariadenie.oneskorenie().unwrap_or(i64::MAX).max(0) as u64;
-            let hrane = self.zapisanych.saturating_sub(d);
-            self.snimok = hrane >= u64::from(self.takt) * SNIMOK_PO_S;
+            // zariadenie, ktoré nehrá (pripravené, zastavené), oneskorenie nehlási – snímok až za behu
+            let Ok(d) = self.zariadenie.oneskorenie() else { return false };
+            let hrane = self.zapisanych.saturating_sub(d.max(0) as u64);
+            // H324: po otvorení znova (pauza, posun) sa 3 s rátajú od prvého merania za behu; posun počet rámcov nuluje
+            let od = self.snimok_od.filter(|&od| od <= hrane).unwrap_or(hrane);
+            self.snimok_od = Some(od);
+            self.snimok = hrane - od >= u64::from(self.takt) * SNIMOK_PO_S;
             self.snimok
         }
 
@@ -1272,6 +1409,7 @@ pub mod film {
                     Ok(n) => {
                         let n = n.min(ramcov);
                         self.zapisanych += n as u64;
+                        self.cerstve &= n == 0;
                         if let Some(h) = self.historia.as_mut() {
                             h.extend(&buf[..n * na_ramec]);
                             let najviac = self.buffer as usize * na_ramec;
@@ -1294,7 +1432,7 @@ pub mod film {
                                 );
                             }
                         }
-                        self.zariadenie.priprav()?;
+                        self.priprav_po_zastaveni("podtecenie")?;
                     }
                     Err(e) => return Err(e),
                 }
@@ -1389,7 +1527,7 @@ pub mod film {
                 self.zapisanych -= (k / na_ramec) as u64;
             }
             self.zastav_prud(dovod, hralo);
-            let _ = self.zariadenie.priprav();
+            let _ = self.priprav_po_zastaveni(dovod);
         }
 
         /// Posun (A8): zahodí nezahraté rámce a pripraví zariadenie znova; ďalšie merania rátajú rámce od nuly (R5d).
@@ -1404,7 +1542,7 @@ pub mod film {
         fn vyprazdni(&mut self, dovod: &str) {
             let bezal = self.zapisanych > 0;
             self.zastav_prud(dovod, bezal);
-            let _ = self.zariadenie.priprav();
+            let _ = self.priprav_po_zastaveni(dovod);
             self.zapisanych = 0;
             self.odlozene.clear();
             self.odlozene_od = 0;
@@ -1522,6 +1660,10 @@ pub mod film {
     impl<Z: Alsa> Drop for PrudZvuku<Z> {
         fn drop(&mut self) {
             self.zariadenie.zastav();
+            // H324: súčet otvorení znova (jednotlivo ide do denníka len prvých HLASENYCH_OBNOV)
+            if self.obnov + self.chyb_obnovy > 0 {
+                println!("ZVUK_PRIECHOD_OBNOVA spolu={} chyb={}", self.obnov, self.chyb_obnovy);
+            }
             // H239: priechod skončil – Domov znova mení softvérovú hlasitosť; stav kanála HDMI späť na PCM
             if self.znacka {
                 let _ = std::fs::remove_file(crate::hlasitost::SUBOR_PRIECHODU);
@@ -1628,6 +1770,10 @@ pub mod film {
             zahrate: Vec<i32>,
             cas: i64,
             argumenty_pauzy: Vec<bool>,
+            /// H324: zariadenie sa vie zavrieť a otvoriť znova (`None` = nevie, `Some(Err)` = otvorenie zlyhá)
+            znova: Option<Result<(), i32>>,
+            otvoreni_znova: u32,
+            pripraveni: u32,
         }
 
         #[derive(Clone)]
@@ -1664,8 +1810,24 @@ pub mod film {
                 v.stav = StavF::Stoji;
             }
             fn priprav(&mut self) -> std::io::Result<()> {
-                self.0.borrow_mut().stav = StavF::Pripravene;
+                let mut v = self.0.borrow_mut();
+                v.stav = StavF::Pripravene;
+                v.pripraveni += 1;
                 Ok(())
+            }
+            fn otvor_znova(&mut self) -> std::io::Result<bool> {
+                let mut v = self.0.borrow_mut();
+                match v.znova {
+                    None => Ok(false),
+                    Some(Err(kod)) => Err(chyba(kod)),
+                    Some(Ok(())) => {
+                        v.fronta.clear();
+                        v.stav = StavF::Pripravene;
+                        v.otvoreni_znova += 1;
+                        v.cas += 12_000_000;
+                        Ok(true)
+                    }
+                }
             }
             fn zapis(&mut self, data: &[u8], ramcov: usize) -> std::io::Result<usize> {
                 let mut v = self.0.borrow_mut();
@@ -1703,6 +1865,9 @@ pub mod film {
                     zahrate: Vec::new(),
                     cas: 1_000_000_000,
                     argumenty_pauzy: Vec::new(),
+                    znova: None,
+                    otvoreni_znova: 0,
+                    pripraveni: 0,
                 })))
             }
             /// Uplynie `ms` – bežiace zariadenie zahrá 48 rámcov za ms.
@@ -2221,6 +2386,107 @@ pub mod film {
                 riadok_zastavenia(1, "pauza", 144_480),
                 "ZVUK_PRIECHOD_ZASTAVENIE n=1 dovod=pauza zapisanych=144480"
             );
+        }
+
+        /// **H324 – priechod cez I2S: po každom zastavení bežiaceho prúdu sa zariadenie zavrie a otvorí znova**
+        /// (pauza, posun, strážca, podtečenie) – ďalší štart je ako prvý štart filmu (vysielač HDMI vynuluje FIFO
+        /// zvuku pri `hw_params`); zariadenie, do ktorého sa od otvorenia nič nezapísalo, len PREPARE; nezahraté
+        /// rámce po pauze ostávajú (blok stavu kanála pokračuje); zlyhané otvorenie → PREPARE a riadok denníka;
+        /// PCM a zariadenie bez otvorenia znova ako doteraz; snímok registrov po otvorení znova ešte raz.
+        #[test]
+        fn h324_priechod_i2s_otvorenie_znova() {
+            use crate::pokus_priechodu::{TvarI2s, Variant};
+            use orchidea_media::r5::DruhPriechodu;
+            let mut stav = [0u8; 24];
+            (stav[0], stav[3]) = (0x06, 0x0E);
+            let n = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S32Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: stav,
+                priechod: Some(DruhPriechodu::Eac3),
+            };
+            let var = Variant { nlpcm: true, tvar: TvarI2s::BpcuvHore, v: false };
+            let data = |n: i32| -> Vec<u8> {
+                (0..n).flat_map(|i| [(i << 16).to_le_bytes(), [0; 4]]).flatten().collect()
+            };
+            let f = Falosne::nove(true);
+            f.0.borrow_mut().znova = Some(Ok(()));
+            let mut z = PrudZvuku::nad(f.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            z.pokus = Some(var);
+            assert!(z.i2s_priechod());
+            // posun pred prvým zápisom: takty I2S ešte nebežali – bez otvorenia znova
+            z.zahod();
+            assert_eq!((f.0.borrow().otvoreni_znova, f.0.borrow().pripraveni, z.obnov), (0, 1, 0));
+            // pauza bežiaceho priechodu: DROP a otvorenie znova, nezahraté rámce po pokračovaní
+            assert_eq!(z.zapis(&data(4800)).unwrap(), 4800);
+            f.uplynie(10);
+            z.pauza(true);
+            assert_eq!((f.0.borrow().otvoreni_znova, z.obnov, z.zastaveni), (1, 1, 1));
+            assert_eq!(f.0.borrow().pripraveni, 1, "otvorenie znova pripraví zariadenie samo");
+            // druhá pauza a posun počas pauzy: zariadenie je čerstvo otvorené – nič sa nezatvára
+            z.zahod();
+            assert_eq!((f.0.borrow().otvoreni_znova, z.obnov), (1, 1));
+            assert_eq!(z.zastaveni, 1, "čerstvo otvorené zariadenie nebežalo – zastavenie sa nepočíta");
+            z.pauza(false);
+            assert_eq!(z.zapis(&data(48_000)).unwrap(), 48_000);
+            {
+                let fr: Vec<u32> = f.0.borrow().fronta.iter().map(|&x| x as u32).collect();
+                // po posune blok stavu kanála od začiatku: B v ľavom slove rámca 0, bit „nie PCM“ v rámci 1
+                assert_eq!((fr[0] >> 31, fr[1] >> 31, (fr[1] >> 29) & 1, fr[192] >> 31), (1, 0, 1, 1));
+            }
+            // snímok registrov: po otvorení znova 3 s od prvého merania za behu
+            assert!(!z.cas_na_snimok());
+            for _ in 0..3 {
+                f.uplynie(1000);
+                z.zapis(&data(48_000)).unwrap();
+            }
+            assert!(z.cas_na_snimok() && !z.cas_na_snimok());
+            // posun bežiaceho priechodu → otvorenie znova a snímok ešte raz
+            z.zahod();
+            assert_eq!((f.0.borrow().otvoreni_znova, z.obnov, z.posunov), (2, 2, 3));
+            z.zapis(&data(48_000)).unwrap();
+            assert!(!z.cas_na_snimok());
+            for _ in 0..3 {
+                f.uplynie(1000);
+                z.zapis(&data(48_000)).unwrap();
+            }
+            assert!(z.cas_na_snimok());
+            // strážca zaseknutého zariadenia (DMA stojí 2 s) → otvorenie znova, rámce sa zapíšu znova
+            f.0.borrow_mut().dma = false;
+            assert!(z.meranie().is_some());
+            f.uplynie(2100);
+            assert!(z.meranie().is_none());
+            assert_eq!((z.zaseknuti, f.0.borrow().otvoreni_znova, z.obnov), (1, 3, 3));
+            // otvorenie znova zlyhá → PREPARE ako pred H324, počíta sa chyba
+            f.0.borrow_mut().dma = true;
+            z.zapis(&[]).unwrap();
+            f.uplynie(10);
+            f.0.borrow_mut().znova = Some(Err(16));
+            let pripraveni = f.0.borrow().pripraveni;
+            z.zahod();
+            assert_eq!((z.obnov, z.chyb_obnovy, f.0.borrow().pripraveni), (3, 1, pripraveni + 1));
+            assert_eq!(
+                riadok_obnovy(1, "pauza", "ok", 12),
+                "ZVUK_PRIECHOD_OBNOVA n=1 dovod=pauza vysledok=ok ms=12"
+            );
+            // PCM (bez tvaru B/P/C/U/V) a zariadenie, ktoré otvorenie znova nevie: len PREPARE
+            let pcm = NastavenieHdmi { priechod: None, ..n };
+            let f2 = Falosne::nove(false);
+            f2.0.borrow_mut().znova = Some(Ok(()));
+            let mut z2 = PrudZvuku::nad(f2.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &pcm, false);
+            z2.zapis(&data(4800)).unwrap();
+            f2.uplynie(10);
+            z2.zahod();
+            assert_eq!((f2.0.borrow().otvoreni_znova, z2.obnov), (0, 0));
+            let f3 = Falosne::nove(true);
+            let mut z3 = PrudZvuku::nad(f3.clone(), Format::S32Le, 2, 48_000, (48_000, 960), &n, true);
+            z3.pokus = Some(var);
+            z3.zapis(&data(4800)).unwrap();
+            f3.uplynie(10);
+            z3.zahod();
+            assert_eq!((z3.obnov, z3.chyb_obnovy, f3.0.borrow().pripraveni), (0, 0, 1));
         }
 
         /// **H244 – pauza pri priechode na RPi (podrámce IEC 60958):** úlomok dávky pred prvou celou dávkou je ticho,

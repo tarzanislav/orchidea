@@ -756,10 +756,15 @@ fn otvor_zvuk(
     }
     // H271: registre zvuku vysielača HDMI (Amlogic dw-hdmi, debugfs) po nastavení PCM – stav kanála, NLPCM,
     // hlavička zvuku, N/CTS; porovnanie priechodu s PCM
-    if let Some(r) = crate::zvuk_cesta::priecinok_registrov_hdmi(Path::new("/"))
-        .and_then(|d| crate::zvuk_cesta::registre_zvuku_hdmi(&d))
-    {
+    let registre = crate::zvuk_cesta::priecinok_registrov_hdmi(Path::new("/"))
+        .and_then(|d| crate::zvuk_cesta::registre_zvuku_hdmi(&d));
+    if let Some(r) = registre.as_deref() {
         println!("ZVUK_HDMI_REGISTRE cesta={} {r}", if i2s_priechod { "priechod" } else { "pcm" });
+    }
+    // H324: priechod cez I2S len so zapnutým bitom NLPCM vo vysielači – inak by televízor hral dávky IEC 61937 ako
+    // PCM (hlasný šum); poistka a) → náš dekodér a stereo
+    if i2s_priechod && pz.pokus.is_some_and(|v| v.nlpcm) {
+        crate::zvuk_cesta::over_nlpcm(registre.as_deref()).map_err(|e| ("alsa", e))?;
     }
     if crate::cesta_zvuku::s_poistkou(z) {
         if pz.pokus.is_some_and(|v| v.tvar.ma_riadenie()) {
@@ -3679,6 +3684,7 @@ mod skusky {
             viac_kanalov: true,
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
             jadro_nlpcm: None,
+            eac3_i2s: true,
         }
     }
 
@@ -3688,6 +3694,7 @@ mod skusky {
             viac_kanalov: false,
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
             jadro_nlpcm: None,
+            eac3_i2s: true,
         }
     }
 

@@ -516,6 +516,66 @@ pub fn n_a_cts(n: [u8; 3], cts: [u8; 3]) -> String {
     format!("N={nn} CTS={cc} cts={}", if cts[2] & 0x10 != 0 { "rucne" } else { "auto" })
 }
 
+/// **H324:** frekvencia vzoriek z kódu v bajte 3 stavu kanála IEC 60958-3 (bity 24–27; register FC_AUDSCHNLS7 –
+/// jadro doň zapisuje frekvenciu prúdu pri `hw_params`); `None` = neuvedená alebo neznáma.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
+pub fn frekvencia_z_kodu(kod: u8) -> Option<u32> {
+    Some(match kod & 0x0F {
+        0x0 => 44_100,
+        0x2 => 48_000,
+        0x3 => 32_000,
+        0x8 => 88_200,
+        0xA => 96_000,
+        0xC => 176_400,
+        0xE => 192_000,
+        _ => return None,
+    })
+}
+
+/// **H324 – kontrola taktu zvuku vysielača HDMI jedným pohľadom:** `fs=192000 tmds_khz=74251 nlpcm=1 sirka=24`.
+/// Takt linky TMDS vypočítaný späť z N a zmeraného CTS (HDMI 1.4b, 7.2: `128 · fs = f_TMDS · N / CTS`, teda
+/// `f_TMDS = CTS · 128 · fs / N`) – má sedieť s režimom obrazovky (1080p24: 74250, 1080p23,976: 74176, 1080p50/60:
+/// 148500, 4K30: 297000 kHz; pri 4K60 4:2:0 297000). `tmds_khz=-` = CTS ešte nezmerané (prúd nebeží) alebo
+/// frekvencia neuvedená. `nlpcm` = AUD_CONF2 bit 1 (priechod IEC 61937), `sirka` = šírka slova I2S (AUD_CONF1).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
+pub fn kontrola_taktu(n: [u8; 3], cts: [u8; 3], kod_fs: u8, conf1: u8, conf2: u8) -> String {
+    let nn = u64::from(n[2] & 0x0F) << 16 | u64::from(n[1]) << 8 | u64::from(n[0]);
+    let cc = u64::from(cts[2] & 0x0F) << 16 | u64::from(cts[1]) << 8 | u64::from(cts[0]);
+    let fs = frekvencia_z_kodu(kod_fs);
+    let tmds = match fs {
+        Some(f) if nn > 0 && cc > 0 => ((cc * 128 * u64::from(f) + nn * 500) / (nn * 1000)).to_string(),
+        _ => "-".into(),
+    };
+    format!(
+        "fs={} tmds_khz={tmds} nlpcm={} sirka={}",
+        fs.map_or("-".into(), |f| f.to_string()),
+        (conf2 >> 1) & 1,
+        conf1 & 0x1F
+    )
+}
+
+/// **H324:** hodnota registra `meno` z textu [`registre_zvuku_hdmi`] (`… AUD_CONF2=02 …`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
+pub fn register_z_textu(text: &str, meno: &str) -> Option<u8> {
+    text.split_whitespace()
+        .find_map(|c| c.strip_prefix(meno).and_then(|z| z.strip_prefix('=')))
+        .and_then(|h| u8::from_str_radix(h, 16).ok())
+}
+
+/// **H324 – poistka proti šumu:** priechod cez I2S sa smie spustiť len vtedy, keď vysielač HDMI má po `hw_params`
+/// zapnutý bit NLPCM (AUD_CONF2 bit 1). Bez neho by televízor dostal dávky IEC 61937 so stavom kanála „PCM“ a hral
+/// ich ako **hlasný šum** ([F] 16. 12.: varianty bez NLPCM – „šum“). `registre` = text [`registre_zvuku_hdmi`]
+/// prečítaný po otvorení a príprave zariadenia; `None` (debugfs nie je) alebo register chýba = nedá sa overiť → `Ok`.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
+pub fn over_nlpcm(registre: Option<&str>) -> Result<(), String> {
+    match registre.and_then(|r| register_z_textu(r, "AUD_CONF2")) {
+        Some(c) if c & 0x02 == 0 => Err(format!(
+            "vysielač HDMI nemá zapnutý NLPCM (AUD_CONF2={c:02x}) – televízor by hral šum; priechod cez I2S nie (H324)"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// **H271:** priečinok mapy registrov vysielača HDMI v debugfs (`…/regmap/<zariadenie>hdmi-tx…`); `None` – jadro
 /// ho nemá (iná doska, debugfs nie je pripojený).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // H271: len prehrávač (64-bit)
@@ -558,7 +618,10 @@ pub fn registre_zvuku_hdmi(priecinok: &std::path::Path) -> Option<String> {
     let b = |i: usize| casti[i].rsplit('=').next().and_then(|h| u8::from_str_radix(h, 16).ok());
     let n = [b(0)?, b(1)?, b(2)?];
     let cts = [b(3)?, b(4)?, b(5)?];
-    Some(format!("{} {}", n_a_cts(n, cts), casti.join(" ")))
+    // H324: frekvencia, takt TMDS spätne z N/CTS, NLPCM a šírka I2S hneď za N a CTS
+    let reg = |meno: &str| REGISTRE_ZVUKU_HDMI.iter().position(|(m, _)| *m == meno).and_then(b).unwrap_or(0);
+    let kontrola = kontrola_taktu(n, cts, reg("FC_AUDSCHNLS7"), reg("AUD_CONF1"), reg("AUD_CONF2"));
+    Some(format!("{} {kontrola} {}", n_a_cts(n, cts), casti.join(" ")))
 }
 
 /// **H272 – výstup HDMI cez I2S len v 32 bitoch** (Amlogic S905X3 – 02 X96 Max Plus, 01 ODROID C4; vysielač
@@ -664,7 +727,7 @@ mod testy {
         // (AUD_N1–3 = 00 01 02 → N 0x020100; AUD_CTS1–3 = 03 04 05 → CTS 0x050403, bit 4 CTS3 = 0 → auto)
         assert!(
             r.starts_with(
-                "N=131328 CTS=328707 cts=auto AUD_N1=00 AUD_N2=01 AUD_N3=02 AUD_CTS1=03 AUD_CTS2=04 \
+                "N=131328 CTS=328707 cts=auto fs=192000 tmds_khz=61512 nlpcm=1 sirka=1 AUD_N1=00 AUD_N2=01 AUD_N3=02 AUD_CTS1=03 AUD_CTS2=04 \
                  AUD_CTS3=05 AUD_CONF0=00 AUD_CONF1=01 AUD_CONF2=02 AUD_INPUTCLKFS=06 IH_AS_STAT0=03 AUD_INT=02 \
                  MC_CLKDIS=01 FC_AUDSCONF=63 FC_AUDICONF0=10 "
             ),
@@ -695,6 +758,42 @@ mod testy {
         assert_eq!(n_a_cts([0x00, 0x18, 0x00], [0x0A, 0x22, 0x01]), "N=6144 CTS=74250 cts=auto");
         assert_eq!(n_a_cts([0x00, 0x60, 0x00], [0x0A, 0x22, 0x01]), "N=24576 CTS=74250 cts=auto");
         assert_eq!(n_a_cts([0x80, 0x2D, 0xF0], [0x51, 0x25, 0x12]), "N=11648 CTS=140625 cts=rucne");
+    }
+
+    /// H324: takt TMDS spätne z N a CTS (skutočné hodnoty z 02, 17. 12.: AC-3 1080p23,976 N 11648 / CTS 140626,
+    /// E-AC-3 1080p24 N 24576 / CTS 74251, E-AC-3 1080p50 CTS 148501), nezmerané CTS, neznáma frekvencia; hodnota
+    /// registra z textu a poistka NLPCM.
+    #[test]
+    fn h324_kontrola_taktu_a_nlpcm() {
+        assert_eq!(
+            kontrola_taktu([0x80, 0x2D, 0x00], [0x52, 0x25, 0x02], 0x02, 0x18, 0x02),
+            "fs=48000 tmds_khz=74176 nlpcm=1 sirka=24"
+        );
+        assert_eq!(
+            kontrola_taktu([0x00, 0x60, 0x00], [0x0B, 0x22, 0x01], 0x0E, 0x18, 0x02),
+            "fs=192000 tmds_khz=74251 nlpcm=1 sirka=24"
+        );
+        assert_eq!(
+            kontrola_taktu([0x00, 0x60, 0x00], [0x15, 0x44, 0x02], 0x0E, 0x15, 0x02),
+            "fs=192000 tmds_khz=148501 nlpcm=1 sirka=21"
+        );
+        assert_eq!(
+            kontrola_taktu([0x00, 0x60, 0x00], [0, 0, 0], 0x0E, 0x18, 0x00),
+            "fs=192000 tmds_khz=- nlpcm=0 sirka=24"
+        );
+        assert_eq!(
+            kontrola_taktu([0, 0x18, 0], [0x0A, 0x22, 0x01], 0x01, 0x18, 0),
+            "fs=- tmds_khz=- nlpcm=0 sirka=24"
+        );
+        assert_eq!(frekvencia_z_kodu(0x0C), Some(176_400));
+        let r = "N=1 CTS=2 cts=auto AUD_CONF1=18 AUD_CONF2=02 FC_AUDSCHNLS7=0e";
+        assert_eq!(register_z_textu(r, "AUD_CONF2"), Some(0x02));
+        assert_eq!(register_z_textu(r, "AUD_CONF"), None);
+        assert_eq!(register_z_textu(r, "FC_AUDSCHNLS7"), Some(0x0E));
+        assert!(over_nlpcm(Some(r)).is_ok());
+        assert!(over_nlpcm(None).is_ok() && over_nlpcm(Some("N=1")).is_ok());
+        let e = over_nlpcm(Some("AUD_CONF1=18 AUD_CONF2=00")).unwrap_err();
+        assert!(e.contains("AUD_CONF2=00") && e.contains("šum"), "{e}");
     }
 
     /// H272: I2S (S16Le + S32Le) → len S32Le; Raspberry Pi (podrámce IEC 60958) a ovládač len s S16Le bez zmeny.
