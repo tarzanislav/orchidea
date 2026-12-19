@@ -426,6 +426,30 @@ impl UrovneMiesania {
         UrovneMiesania { stred: UROVEN_4_5, zadne: UROVEN_6, dialnorm: 0, compr: None };
 }
 
+/// **H332:** cieľová hlasitosť reči pre televízor – −23 dB pod plným rozsahom (EBU R 128: hlasitosť programu
+/// −23 LUFS; ATSC A/85: −24 LKFS) – úroveň televízneho vysielania.
+pub const CIEL_HLASITOSTI_TV_DB: i32 = -23;
+
+/// **H332:** zosilnenie (dB) podľa `dialnorm` na [`CIEL_HLASITOSTI_TV_DB`]: reč na −31 dB dostane +8 dB, na −27 dB
+/// +4 dB, na −23 dB a hlasnejšia 0 (nestlmuje sa – údaj býva aj nesprávny). Vyhradený kód 0 znamená −31 dB
+/// (A/52 §5.4.2.8).
+pub fn zisk_hlasitosti_tv_db(dialnorm: u8) -> f32 {
+    let rec = -i32::from(if dialnorm == 0 { 31 } else { dialnorm.min(31) });
+    (CIEL_HLASITOSTI_TV_DB - rec).max(0) as f32
+}
+
+/// **H332:** zosilní koeficienty zmiešania podľa `dialnorm` ([`zisk_hlasitosti_tv_db`]) a vráti uplatnený zisk (dB).
+/// Súčet koeficientov strany ostane najviac 4 – toľko rezervy má prevodník pred obmedzovačom špičiek.
+fn zosilni_zmiesanie(k: &mut [[f32; 2]; 6], dialnorm: u8) -> f32 {
+    let sucet = (0..2).map(|s| k.iter().map(|x| x[s].abs()).sum::<f32>()).fold(0f32, f32::max);
+    let zisk = 10f32.powf(zisk_hlasitosti_tv_db(dialnorm) / 20.0).min(4.0 / sucet.max(1e-6));
+    if zisk <= 1.0 {
+        return 0.0;
+    }
+    k.iter_mut().for_each(|x| *x = [x[0] * zisk, x[1] * zisk]);
+    20.0 * zisk.log10()
+}
+
 /// **H332:** koeficienty zmiešania na stereo **LoRo podľa úrovní toku** (A/52 §7.8.2) pre kanály rámca **v poradí
 /// toku** (kanály plnej šírky podľa acmod, potom LFE): `Lo = L + clev·C + slev·Ls`, `Ro = R + clev·C + slev·Rs`,
 /// jediný zadný kanál `0,7·slev·S` do oboch strán. **LFE sa nemieša** (§7.8: zmiešanie LFE je voliteľné – do
@@ -477,6 +501,12 @@ pub struct DekoderAc3 {
     pub miesanie_podla_toku: bool,
     /// H332: koeficienty zmiešania posledného rámca v poradí toku.
     posledne_zmiesanie: [[f32; 2]; 6],
+    /// **H332:** hlasitosť pre televízor – zmiešanie na stereo sa zosilní podľa `dialnorm` rámca
+    /// ([`zisk_hlasitosti_tv_db`]); súčet koeficientov strany ostane najviac 4 (rezerva prevodníka pred
+    /// obmedzovačom). Predvolene vypnuté.
+    pub hlasitost_tv: bool,
+    /// H332: zosilnenie posledného rámca (dB) – 0 bez hlasitosti pre televízor.
+    posledny_zisk_db: f32,
     nahoda: u32,
     hlavicka: Option<Hlavicka>,
     statistika: StatistikaAc3,
@@ -538,6 +568,8 @@ impl DekoderAc3 {
             urovne: UrovneMiesania::AC3,
             miesanie_podla_toku: false,
             posledne_zmiesanie: [[0.0; 2]; 6],
+            hlasitost_tv: false,
+            posledny_zisk_db: 0.0,
             nahoda: 0x2545_F491,
             hlavicka: None,
             statistika: StatistikaAc3::default(),
@@ -583,6 +615,11 @@ impl DekoderAc3 {
     /// H332: úrovne miešania a hlasitosti posledného rámca (BSI).
     pub fn urovne_miesania(&self) -> UrovneMiesania {
         self.urovne
+    }
+
+    /// H332: zosilnenie posledného rámca zmiešaného na stereo (dB).
+    pub fn posledny_zisk_db(&self) -> f32 {
+        self.posledny_zisk_db
     }
 
     /// H332: koeficienty (ľavý, pravý), ktorými sa zmiešal posledný rámec na stereo – kanály v spoločnom poradí
@@ -731,6 +768,8 @@ impl DekoderAc3 {
         {
             k = podla_toku;
         }
+        self.posledny_zisk_db =
+            if self.hlasitost_tv { zosilni_zmiesanie(&mut k, self.urovne.dialnorm) } else { 0.0 };
         self.posledne_zmiesanie = k;
         for (blk, (koef, blksw)) in bloky.iter().enumerate() {
             let mut kratke = [false; 6];

@@ -1637,6 +1637,93 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
     assert!(matches!(p.cesta(), CestaZvuku::Priechod(_)) && d.is_none());
 }
 
+/// **H332 – hlasitosť pre televízor** (skúška 19. 12. 2026: filmy pri hlasitosti TV 60 %, vysielanie 15–25 %): s voľbou
+/// `hlasitost_tv` je výstup dekodéra AC-3 presne `zisk`-krát silnejší (zisk podľa `dialnorm` rámca na −23 dB, najviac
+/// +8 dB, nikdy stlmenie), aj **stopa 2.0** ide cestou zmiešania (obmedzovač špičiek) a výstup prevodníka **nikdy
+/// neprekročí plný rozsah**. Bez voľby sa nemení nič (stopa 2.0 ide cestou PCM ako doteraz).
+#[test]
+fn h332_hlasitost_tv_podla_dialnorm() {
+    use orchidea_media::ac3::zisk_hlasitosti_tv_db;
+    use orchidea_media::prehravanie::vystup_zvuku;
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::{CestaZvuku, VolbyZvuku};
+    assert_eq!([0u8, 1, 20, 23, 24, 27, 31].map(zisk_hlasitosti_tv_db), [8.0, 0.0, 0.0, 0.0, 1.0, 4.0, 8.0]);
+    let sch = SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S32Le],
+        max_kanalov: 2,
+        frekvencie: vec![],
+        max_bitov: 24,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    };
+    let mut n = nahoda(332);
+    let (mut zosilnenych, mut obmedzenych) = (0, 0);
+    for acmod in [7u8, 2] {
+        let mut d = Vec::new();
+        for mut r in platne_ramce_ac3(&mut n, 30, |h| h.fscod == 0 && h.acmod == acmod) {
+            // dialnorm všetkých rámcov −27 dB (film ho nemení; pri zmene sa zisk prelína oknom): 5 bitov za lfeon –
+            // 3/2: bit 56 (bajt 7 hore), 2/0: bit 54 (bajt 6 dole a bajt 7 hore)
+            if acmod == 7 {
+                r[7] = (r[7] & 0x07) | (27 << 3);
+            } else {
+                r[6] |= 0x03;
+                r[7] = (r[7] & 0x1F) | (0b011 << 5);
+            }
+            nastav_crc_ac3(&mut r);
+            d.extend(r);
+        }
+        let mut k =
+            orchidea_media::kontajner::otvor(PametovyZdroj::novy(d), Limity::default()).expect(".ac3");
+        let stopa = k.stopy()[0].clone();
+        let mut pakety = Vec::new();
+        while let Some(p) = k.dalsi_paket().expect("paket") {
+            pakety.push(p);
+        }
+        let bez = VolbyZvuku::default();
+        let s = VolbyZvuku { hlasitost_tv: true, ..bez };
+        let (mut p1, d1) = vystup_zvuku(&stopa, &sch, bez, None).expect("výstup");
+        let (mut p2, d2) = vystup_zvuku(&stopa, &sch, s, None).expect("výstup");
+        let (mut d1, mut d2) = (d1.expect("dekodér"), d2.expect("dekodér"));
+        let cesta_bez = if acmod == 2 { CestaZvuku::Pcm } else { CestaZvuku::ZmiesanieNaStereo };
+        assert_eq!((p1.cesta(), p2.cesta()), (cesta_bez, CestaZvuku::ZmiesanieNaStereo), "acmod {acmod}");
+        assert!(p2.zmiesava_dekoder());
+        assert_eq!(d1.hlasitost_toku(), None, "pred prvým rámcom");
+        let (mut b1, mut b2) = (
+            BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO),
+            BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO),
+        );
+        for paket in &pakety {
+            d1.dekoduj(paket, &mut b1).expect("dekódovanie");
+            d2.dekoduj(paket, &mut b2).expect("dekódovanie");
+            let (h1, h2) = (d1.hlasitost_toku().expect("tok"), d2.hlasitost_toku().expect("tok"));
+            assert_eq!((h1.zisk_db, h1.dialnorm), (0.0, h2.dialnorm));
+            assert_eq!(h2.dialnorm, 27);
+            assert!((h2.zisk_db - 4.0).abs() < 1e-4, "{h2:?}");
+            zosilnenych += (h2.zisk_db > 0.0) as usize;
+            let zisk = 10f64.powf(f64::from(h2.zisk_db) / 20.0);
+            let (VzorkyZvuku::F32(x), VzorkyZvuku::F32(y)) = (&b1.vzorky, &b2.vzorky) else {
+                panic!("f32");
+            };
+            assert_eq!((b1.kanalov(), b2.kanalov(), x.len()), (2, 2, y.len()));
+            for (a, b) in x.iter().zip(y) {
+                let (a, b) = (f64::from(*a) * zisk, f64::from(*b));
+                assert!((a - b).abs() <= 1e-5 * a.abs().max(1.0), "{a} ≠ {b} (zisk {zisk})");
+            }
+            // prevodník: nič mimo plného rozsahu (S32Le, 24 bitov hore)
+            for v in p2.pcm(&b2).expect("prevod").data.chunks_exact(4) {
+                let v = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) >> 8;
+                assert!((-(1 << 23)..(1 << 23)).contains(&v));
+            }
+            p1.pcm(&b1).expect("prevod");
+        }
+        obmedzenych += p2.obmedzenych_ramcov();
+        assert!(p2.obmedzenych_ramcov() >= p1.obmedzenych_ramcov());
+    }
+    assert!(zosilnenych > 10, "generátor: zosilnených rámcov len {zosilnenych}");
+    assert!(obmedzenych > 0, "hlasný šum generátora má rozhýbať obmedzovač");
+}
+
 /// **H154 (nález H151 d1):** AC-3 4.0 (3/1), 4.0 bočné (2/2), 2/1, 2/0 + LFE, 3/0 + LFE a 2/2 + LFE v Matroske
 /// (kontajner dá len počet kanálov → predvolené rozloženie, napr. 4 = FL FR BL BR) a v MP4 (`dac3`, ETSI TS 102 366
 /// F.4) pri výstupe stereo: rozloženie určí rámec (BSI acmod + lfeon, ATSC A/52 §5.4.2.3), kontajner je len

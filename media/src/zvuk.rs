@@ -184,6 +184,26 @@ pub trait DekoderZvuku: std::fmt::Debug + Send {
     /// (tiché zosilní, hlasné stlmí – ako určil kodér), `false` = plná dynamika nahrávky. Dekodéry bez takých údajov
     /// volanie ignorujú. Volá sa pred prvým paketom.
     fn kompresia_dynamiky(&mut self, _zapnuta: bool) {}
+
+    /// **H332 – hlasitosť pre televízor:** `true` = dekodér, ktorý mieša na stereo sám
+    /// ([`Self::zmiesavaj_na_stereo`]), zosilní výstup podľa hlasitosti reči zapísanej v toku (AC-3 a E-AC-3
+    /// `dialnorm`) na úroveň televízneho vysielania; špičky nad plný rozsah stlmí obmedzovač prevodníka. Dekodéry
+    /// bez takého údaja volanie ignorujú.
+    fn hlasitost_tv(&mut self, _zapnuta: bool) {}
+
+    /// H332: hlasitosť posledného dekódovaného rámca podľa toku (`None` = tok ju neudáva alebo ešte nebol rámec).
+    fn hlasitost_toku(&self) -> Option<HlasitostToku> {
+        None
+    }
+}
+
+/// **H332:** hlasitosť podľa údajov toku (AC-3, E-AC-3) – do denníka (`FILM_ZVUK dialnorm= zisk_db=`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HlasitostToku {
+    /// Hlasitosť reči podľa toku v dB pod plným rozsahom (`dialnorm` 1–31 = −1 až −31 dB).
+    pub dialnorm: u8,
+    /// Zosilnenie, ktoré dekodér uplatnil na posledný rámec (dB; 0 = žiadne).
+    pub zisk_db: f32,
 }
 
 /// Oreže `zaciatok` rámcov zo začiatku a `koniec` rámcov z konca bloku (bezmedzerové prehrávanie).

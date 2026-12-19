@@ -157,6 +157,8 @@ pub fn vystup_zvuku(
     if p.cesta() == CestaZvuku::ZmiesanieNaStereo && smie && d.zmiesavaj_na_stereo(p.koeficienty_zmiesania())
     {
         p.zmiesane_v_dekoderi();
+        // H332: zosilnenie podľa hlasitosti reči v toku (len pri stereo výstupe – špičky stráži obmedzovač)
+        d.hlasitost_tv(volby.hlasitost_tv);
     }
     Ok((p, Some(d)))
 }
@@ -645,6 +647,11 @@ impl Prehravanie {
     /// zmiešania.
     pub fn obmedzenych_ramcov_zvuku(&self) -> u64 {
         self.zvuk.as_ref().map_or(0, |z| z.prevodnik.obmedzenych_ramcov())
+    }
+
+    /// H332: hlasitosť posledného rámca zvuku podľa toku a uplatnené zosilnenie (AC-3, E-AC-3; inak `None`).
+    pub fn hlasitost_toku_zvuku(&self) -> Option<crate::zvuk::HlasitostToku> {
+        self.zvuk.as_ref().and_then(|z| z.dekoder.as_ref()).and_then(|d| d.hlasitost_toku())
     }
 
     pub fn info(&self) -> &InfoPrehravania {

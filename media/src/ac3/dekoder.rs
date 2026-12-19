@@ -377,6 +377,18 @@ impl DekoderZvuku for Ac3Dekoder {
         true
     }
 
+    /// H332: zosilnenie podľa `dialnorm` – len keď dekodér mieša na stereo (špičky stlmí obmedzovač prevodníka).
+    fn hlasitost_tv(&mut self, zapnuta: bool) {
+        self.dekoder.hlasitost_tv = zapnuta && self.stereo.is_some();
+    }
+
+    fn hlasitost_toku(&self) -> Option<crate::zvuk::HlasitostToku> {
+        self.dekoder.hlavicka().map(|_| crate::zvuk::HlasitostToku {
+            dialnorm: self.dekoder.urovne_miesania().dialnorm,
+            zisk_db: self.dekoder.posledny_zisk_db(),
+        })
+    }
+
     /// H332: kompresia dynamiky `dynrng` všetkých podtokov (A/52 §7.7.1).
     fn kompresia_dynamiky(&mut self, zapnuta: bool) {
         self.volby(self.dekoder.bez_ditheru, zapnuta);

@@ -375,3 +375,37 @@ fn h332_koeficienty_stereo_podla_toku() {
         assert!(koeficienty_stereo_toku(acmod, UrovneMiesania::AC3).is_none());
     }
 }
+
+/// **H332:** hlasitosť pre televízor – zisk zmiešania podľa `dialnorm` a strop: súčet koeficientov strany najviac 4
+/// (rezerva prevodníka pred obmedzovačom). Bežné úrovne 3/2 (súčet 1,65) dostanú pri reči −31 dB +7,7 dB namiesto
+/// +8 dB, stereo celý zisk; reč −23 dB a hlasnejšia nič.
+#[test]
+fn h332_hlasitost_tv_strop_suctu() {
+    let u = |stred, zadne| UrovneMiesania { stred, zadne, ..UrovneMiesania::AC3 };
+    let sucet = |k: &[[f32; 2]; 6]| k.iter().map(|x| x[0]).sum::<f32>();
+    // všetky úrovne toku: po zosilnení súčet najviac 4, zisk najviac +8 dB a aspoň +6 dB (súčet pred ním ≤ 2)
+    for stred in STRED_3_BITY {
+        for zadne in ZADNE_3_BITY {
+            let mut k = koeficienty_stereo_toku(7, u(stred, zadne)).unwrap();
+            let zisk = zosilni_zmiesanie(&mut k, 31);
+            assert!(
+                (6.02..=8.0001).contains(&zisk) && sucet(&k) <= 4.0001,
+                "{stred} {zadne}: {zisk} {}",
+                sucet(&k)
+            );
+        }
+    }
+    let mut k = koeficienty_stereo_toku(7, UrovneMiesania::EAC3).unwrap();
+    let povodne = k;
+    let zisk = zosilni_zmiesanie(&mut k, 31);
+    assert!(zisk > 7.6 && zisk <= 8.0001 && sucet(&k) <= 4.0001, "{zisk} {}", sucet(&k));
+    assert_eq!(k[5], [0.0, 0.0]);
+    let mut k = [[0f32; 2]; 6];
+    (k[0], k[1]) = ([1.0, 0.0], [0.0, 1.0]);
+    assert!((zosilni_zmiesanie(&mut k, 27) - 4.0).abs() < 1e-4 && (k[0][0] - 1.584_893_2).abs() < 1e-5);
+    for dialnorm in 1..=23 {
+        let mut k2 = povodne;
+        assert_eq!((zosilni_zmiesanie(&mut k2, dialnorm), k2), (0.0, povodne));
+    }
+    assert_eq!([0u8, 24, 31, 40].map(zisk_hlasitosti_tv_db), [8.0, 1.0, 8.0, 8.0]);
+}

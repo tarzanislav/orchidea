@@ -23,7 +23,7 @@
 //! ```text
 //! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis> zmiesanie=pred_bankou|po_banke|- zvuk_kodek=<eac3|ac3|aac …|-> kanaly=<n|-> dekoder_zvuku=vlastny|priechod|vonkajsi|-   (H146, H229)
-//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s> odmietnutych=<paketov zvuku>   (H118, H146, H229, H233)
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s> odmietnutych=<paketov zvuku> dialnorm=<1–31|-> zisk_db=<zosilnenie podľa dialnorm|->   (H118, H146, H229, H233, H332)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
@@ -1990,9 +1990,24 @@ fn volby_prehravania() -> VolbyPrehravania {
     VolbyPrehravania {
         zvuk: orchidea_media::hdmi::VolbyZvuku {
             aac_pred_bankou: zmiesat_aac_pred_bankou(model.trim_end_matches('\0')),
+            // H332: AC-3 a E-AC-3 ako stereo PCM – hlasitosť reči na úroveň televízneho vysielania
+            hlasitost_tv: true,
             ..Default::default()
         },
         ..VolbyPrehravania::default()
+    }
+}
+
+/// **H332:** polia `dialnorm=<1–31|-> zisk_db=<x.x|->` riadka `FILM_ZVUK` – hlasitosť reči podľa toku AC-3/E-AC-3
+/// (posledný rámec) a zosilnenie, ktoré dekodér uplatnil (hlasitosť pre televízor).
+fn hlasitost_zvuku(p: &Prehravanie) -> String {
+    riadok_hlasitosti(p.hlasitost_toku_zvuku().map(|h| (h.dialnorm, h.zisk_db)))
+}
+
+fn riadok_hlasitosti(h: Option<(u8, f32)>) -> String {
+    match h {
+        Some((dialnorm, zisk)) => format!("dialnorm={dialnorm} zisk_db={zisk:.1}"),
+        None => "dialnorm=- zisk_db=-".into(),
     }
 }
 
@@ -2014,7 +2029,7 @@ fn riadok_zvuku(
     if let (Some(z), Some(vy)) = (zvuk, vystup) {
         hlas(&format!(
             "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={} \
-             zmiesanie={} {}",
+             zmiesanie={} {} {}",
             vy.zariadenie,
             z.popis().replace(' ', "_"),
             z.zapisanych,
@@ -2023,7 +2038,8 @@ fn riadok_zvuku(
             z.riadok_pauzy(),
             stat.obmedzenych,
             if stat.zmiesanie.is_empty() { "-" } else { stat.zmiesanie },
-            cena_zvuku(p, z.ramcov_spolu, z.takt(), stat.budeni)
+            cena_zvuku(p, z.ramcov_spolu, z.takt(), stat.budeni),
+            hlasitost_zvuku(p)
         ));
         riadok_konca_priechodu(p, z, hlas);
     }
@@ -2142,7 +2158,7 @@ fn prehraj_len_zvuk(
     let r = slucka_zvuku(&mut p, &mut zvuk, &mut stat, prikazy, kolo, najviac, start, v);
     hlas(&format!(
         "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0} {} obmedzenych={} \
-         zmiesanie={} {}",
+         zmiesanie={} {} {}",
         vystup.zariadenie,
         zvuk.popis().replace(' ', "_"),
         zvuk.zapisanych,
@@ -2151,7 +2167,8 @@ fn prehraj_len_zvuk(
         zvuk.riadok_pauzy(),
         p.obmedzenych_ramcov_zvuku(),
         zmiesanie_zvuku(&p),
-        cena_zvuku(&p, zvuk.ramcov_spolu, zvuk.takt(), stat.budeni)
+        cena_zvuku(&p, zvuk.ramcov_spolu, zvuk.takt(), stat.budeni),
+        hlasitost_zvuku(&p)
     ));
     riadok_konca_priechodu(&p, &zvuk, hlas);
     r
@@ -3930,6 +3947,10 @@ mod skusky {
             "dekoder=priechod ms_na_s=0.00 budeni_s=2.00"
         );
         assert_eq!(riadok_ceny_zvuku("-", 0, 0, 48_000, 0), "dekoder=- ms_na_s=- budeni_s=-");
+        // H332: hlasitosť podľa toku a zosilnenie
+        assert_eq!(riadok_hlasitosti(Some((27, 4.0))), "dialnorm=27 zisk_db=4.0");
+        assert_eq!(riadok_hlasitosti(None), "dialnorm=- zisk_db=-");
+        assert!(volby_prehravania().zvuk.hlasitost_tv && !volby_prehravania().zvuk.kompresia_dynamiky);
     }
 
     /// **H229:** polia `zvuk_kodek=… kanaly=… dekoder_zvuku=…` riadku FILM – mená ako v profile S3.

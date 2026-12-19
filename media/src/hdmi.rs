@@ -47,11 +47,23 @@ pub struct VolbyZvuku {
     /// raz). Norma ju žiada ako predvolenú, poslucháč ju však smie vypnúť; preťaženie zmiešania stráži normovanie
     /// koeficientov a obmedzovač špičiek (H118), nie `dynrng`.
     pub kompresia_dynamiky: bool,
+    /// **H332 – hlasitosť pre televízor s 2 reproduktormi:** AC-3 a E-AC-3 hrané ako stereo PCM sa zosilnia podľa
+    /// `dialnorm` toku tak, aby reč bola na úrovni televízneho vysielania ([`crate::ac3::CIEL_HLASITOSTI_TV_DB`]) –
+    /// skúška 19. 12. 2026: filmy potrebovali hlasitosť TV 60 %, vysielanie 15–25 %. Špičky stlmí obmedzovač
+    /// (H118), preto aj stopa 2.0 ide cestou zmiešania (jednotková matica a obmedzovač). Výstup 5.1 a priechod sa
+    /// nemenia. Predvolene vypnuté (knižnica a rozhodca) – zapína KLÍČ.
+    pub hlasitost_tv: bool,
 }
 
 impl Default for VolbyZvuku {
     fn default() -> Self {
-        VolbyZvuku { priechod: true, stereo: false, aac_pred_bankou: false, kompresia_dynamiky: false }
+        VolbyZvuku {
+            priechod: true,
+            stereo: false,
+            aac_pred_bankou: false,
+            kompresia_dynamiky: false,
+            hlasitost_tv: false,
+        }
     }
 }
 
@@ -553,8 +565,16 @@ impl PrevodnikZvuku {
         }
         let max_kanalov =
             if schopnosti.max_kanalov == 0 { 2 } else { schopnosti.max_kanalov.max(2) } as usize;
-        let sloty =
-            if volby.stereo { None } else { sloty_cta(z.rozlozenie).filter(|s| s.1.len() <= max_kanalov) };
+        // H332: stopa AC-3/E-AC-3 2.0 (aj mono) pri hlasitosti pre TV ide cestou zmiešania – zosilnenie potrebuje
+        // obmedzovač špičiek
+        let zosilnena = volby.hlasitost_tv
+            && matches!(stopa.kodek, Kodek::Ac3 | Kodek::Eac3)
+            && (z.rozlozenie == R::STEREO || z.rozlozenie.0 == R::PREDNY_STRED);
+        let sloty = if volby.stereo || zosilnena {
+            None
+        } else {
+            sloty_cta(z.rozlozenie).filter(|s| s.1.len() <= max_kanalov)
+        };
         let max_bitov = if schopnosti.max_bitov == 0 { 24 } else { schopnosti.max_bitov } as u32;
         let cele = match stopa.kodek {
             Kodek::Pcm(p) => p.cislo != CisloPcm::Plavajuce,
