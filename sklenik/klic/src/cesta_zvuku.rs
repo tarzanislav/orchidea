@@ -108,6 +108,17 @@ pub fn riadok_priechodu(i2s: bool, jadro_nlpcm: Option<bool>, kodek: &Kodek, ryc
 /// IEC 60958) sa to netýka.
 pub const PRIECHOD_EAC3_I2S: bool = true;
 
+/// **H331 – zostava s viac ako 2 reproduktormi** (soundbar, prijímač): blok Speaker Allocation v EDID hlási aj iné
+/// reproduktory ako predné FL/FR. Televízor s 2 reproduktormi (len FL/FR alebo blok chýba) Dolby aj tak zmieša na
+/// stereo – a [F] 19. 12. na 02 s televízorom vlastníka (EDID `reproduktory FL/FR`) bol priechod náhodný: AC-3 hral
+/// v 1 z 10 štartov, E-AC-3 v 0 z 3, hoci registre (N/CTS, stav kanála, NLPCM) boli pri tichu aj pri zvuku zhodné;
+/// „Len stereo“ (náš dekodér, PCM) hralo vždy. Preto automatika do takého televízora priechod **neposiela** –
+/// dekóduje krabička (`dovod=…,tv_2_reproduktory` alebo `tv_bez_reproduktorov_v_edid`); priechod ostáva pre zostavy
+/// s viac reproduktormi a pre výslovnú voľbu `zvuk_vystup=priechod` („Vždy Dolby do TV“).
+pub fn viac_reproduktorov(tv: Option<&ZvukEdid>) -> bool {
+    tv.and_then(|t| t.reproduktory).is_some_and(|r| r & 0x7E != 0)
+}
+
 /// LPCM s viac ako 2 kanálmi (5.1, 7.1) overené na skutočnom zariadení (A) – dovtedy automatika zvolí stereo.
 pub const LPCM_VIAC_KANALOV_OVERENE: bool = false;
 
@@ -129,6 +140,9 @@ pub struct Povolenia {
     pub jadro_nlpcm: Option<bool>,
     /// H324: priechod E-AC-3 aj cez I2S ([`PRIECHOD_EAC3_I2S`])
     pub eac3_i2s: bool,
+    /// H331: priechod zvolený výslovne (`zvuk_vystup=priechod`) – aj do televízora s 2 reproduktormi
+    /// ([`viac_reproduktorov`])
+    pub vyslovny_priechod: bool,
 }
 
 impl Povolenia {
@@ -145,6 +159,8 @@ impl Povolenia {
     fn s(volba: ZvukVystup, priechod_overeny: bool, lpcm_overene: bool) -> Povolenia {
         let (priechod, viac_kanalov) = match volba {
             ZvukVystup::Automaticky => (priechod_overeny, lpcm_overene),
+            // H331: výslovná voľba používateľa – priechod bez ohľadu na overenie automatiky
+            ZvukVystup::Priechod => (true, lpcm_overene),
             ZvukVystup::PriechodVypnuty => (false, lpcm_overene),
             ZvukVystup::Stereo => (false, false),
         };
@@ -154,7 +170,13 @@ impl Povolenia {
             zlyhania: Zlyhania::default(),
             jadro_nlpcm: None,
             eac3_i2s: PRIECHOD_EAC3_I2S,
+            vyslovny_priechod: volba == ZvukVystup::Priechod,
         }
+    }
+
+    /// **H331:** priechod do tohto televízora: výslovná voľba, alebo zostava s viac ako 2 reproduktormi.
+    fn priechod_do(&self, tv: &ZvukEdid) -> bool {
+        self.vyslovny_priechod || viac_reproduktorov(Some(tv))
     }
 
     /// Priechod formátu `kodek` povolený (voľba, overenie, nezlyhal na tomto televízore).
@@ -175,9 +197,15 @@ pub fn tv_vie_priechod(tv: Option<&ZvukEdid>) -> bool {
 }
 
 /// **H239:** voľba riadka Nastavení „Priestorový zvuk do TV“: `true` = Automaticky, `false` = Len stereo
-/// (`priechod_vypnuty` – LPCM nad 2 kanály aj tak nie je overené – je tiež Len stereo).
+/// (`priechod_vypnuty` – LPCM nad 2 kanály aj tak nie je overené – je tiež Len stereo). H331: výslovný priechod
+/// („Vždy Dolby do TV“) je tretia voľba – [`vzdy_priechod`].
 pub fn priestorovy_zvuk(volba: ZvukVystup) -> bool {
     volba == ZvukVystup::Automaticky
+}
+
+/// **H331:** voľba riadka Nastavení je „Vždy Dolby do TV“ (`zvuk_vystup=priechod`).
+pub fn vzdy_priechod(volba: ZvukVystup) -> bool {
+    volba == ZvukVystup::Priechod
 }
 
 /// **H239:** hodnota `zvuk_vystup=` pre voľbu riadka Nastavení (Automaticky / Len stereo).
@@ -317,9 +345,11 @@ pub fn schopnosti_hdmi(tv: &ZvukEdid, vy: &VystupZvuku, p: Povolenia) -> Schopno
         max_kanalov: if p.viac_kanalov { kanalov } else { kanalov.min(2) },
         frekvencie: tv.frekvencie.iter().copied().filter(|f| vy.frekvencie.contains(f)).collect(),
         max_bitov: tv.max_bitov,
-        priechod_ac3: p.priechod_pre(&Kodek::Ac3) && tv.ac3 && linka(48_000),
+        // H331: do televízora s 2 reproduktormi priechod len na výslovnú voľbu ([`viac_reproduktorov`])
+        priechod_ac3: p.priechod_pre(&Kodek::Ac3) && p.priechod_do(tv) && tv.ac3 && linka(48_000),
         // H324: E-AC-3 cez I2S len s povolením ([`PRIECHOD_EAC3_I2S`]); podrámce IEC 60958 vždy
         priechod_eac3: p.priechod_pre(&Kodek::Eac3)
+            && p.priechod_do(tv)
             && tv.eac3
             && linka(192_000)
             && (p.eac3_i2s || vystup_s_podramcami(vy)),
@@ -385,7 +415,9 @@ pub struct Podklad {
 /// Dôvod zvolenej cesty `cesta` pre stopu `kodek` s `kanaly` kanálmi: `edid:<čo TV hlási>` a ak sa nezvolilo, čo by
 /// televízor vedel, prečo: `volba_stereo`, `priechod_vypnuty`, `priechod_neovereny`, H239 `priechod_zlyhal_predtym`
 /// (zapamätané zlyhanie na tomto televízore), H261 `jadro_bez_nlpcm` / `nlpcm_vypnute` (I2S bez úpravy jadra),
-/// H324 `eac3_i2s_neovereny` (E-AC-3 cez I2S vypnuté – [`PRIECHOD_EAC3_I2S`]),
+/// H324 `eac3_i2s_neovereny` (E-AC-3 cez I2S vypnuté – [`PRIECHOD_EAC3_I2S`]), H331 `tv_2_reproduktory` (EDID hlási
+/// len FL/FR) / `tv_bez_reproduktorov_v_edid` (blok Speaker Allocation chýba) – automatika do takého televízora
+/// Dolby neposiela, dekóduje krabička ([`viac_reproduktorov`]),
 /// `ovladac_bez_192khz`, `ovladac_bez_48khz`, `lpcm_neoverene`, `ovladac_2k`. Analógová karta: `vystup:analog`.
 pub fn dovod(pod: &Podklad, vy: Option<&VystupZvuku>, kodek: &Kodek, kanaly: u8, cesta: &str) -> String {
     dovod_s(pod, vy, kodek, kanaly, cesta, Povolenia::pre(pod.volba, pod.zlyhania, pod.jadro_nlpcm))
@@ -415,19 +447,37 @@ fn dovod_s(
         pricina.push(match pod.volba {
             ZvukVystup::Stereo => "volba_stereo",
             ZvukVystup::PriechodVypnuty => "priechod_vypnuty",
-            ZvukVystup::Automaticky if !p.priechod => "priechod_neovereny",
-            ZvukVystup::Automaticky if vy.is_some_and(|v| !vystup_vie_priechod(v, p.jadro_nlpcm)) => {
-                if p.jadro_nlpcm.is_none() { "jadro_bez_nlpcm" } else { "nlpcm_vypnute" }
+            ZvukVystup::Automaticky | ZvukVystup::Priechod if !p.priechod => "priechod_neovereny",
+            // H331: televízor s 2 reproduktormi – automatika Dolby neposiela (výslovná voľba áno)
+            ZvukVystup::Automaticky if !p.priechod_do(tv) => {
+                if tv.reproduktory.is_some() {
+                    "tv_2_reproduktory"
+                } else {
+                    "tv_bez_reproduktorov_v_edid"
+                }
             }
-            ZvukVystup::Automaticky if !p.priechod_pre(kodek) => "priechod_zlyhal_predtym",
-            ZvukVystup::Automaticky
+            ZvukVystup::Automaticky | ZvukVystup::Priechod
+                if vy.is_some_and(|v| !vystup_vie_priechod(v, p.jadro_nlpcm)) =>
+            {
+                if p.jadro_nlpcm.is_none() {
+                    "jadro_bez_nlpcm"
+                } else {
+                    "nlpcm_vypnute"
+                }
+            }
+            ZvukVystup::Automaticky | ZvukVystup::Priechod if !p.priechod_pre(kodek) => {
+                "priechod_zlyhal_predtym"
+            }
+            ZvukVystup::Automaticky | ZvukVystup::Priechod
                 if *kodek == Kodek::Eac3 && !p.eac3_i2s && vy.is_some_and(|v| !vystup_s_podramcami(v)) =>
             {
                 "eac3_i2s_neovereny"
             }
-            ZvukVystup::Automaticky if *kodek == Kodek::Eac3 && !linka(192_000) => "ovladac_bez_192khz",
-            ZvukVystup::Automaticky if !linka(48_000) => "ovladac_bez_48khz",
-            ZvukVystup::Automaticky => "priechod_neprijaty",
+            ZvukVystup::Automaticky | ZvukVystup::Priechod if *kodek == Kodek::Eac3 && !linka(192_000) => {
+                "ovladac_bez_192khz"
+            }
+            ZvukVystup::Automaticky | ZvukVystup::Priechod if !linka(48_000) => "ovladac_bez_48khz",
+            ZvukVystup::Automaticky | ZvukVystup::Priechod => "priechod_neprijaty",
         });
     }
     if cesta == "stereo" && kanaly > 2 && tv.lpcm_kanalov > 2 && pod.volba != ZvukVystup::Stereo {
@@ -494,12 +544,15 @@ pub fn plan_tv(tv: Option<&ZvukEdid>, volba: ZvukVystup) -> String {
 
 fn plan_tv_s(tv: Option<&ZvukEdid>, volba: ZvukVystup, p: Povolenia) -> String {
     let (mut lepsie, mut neoverene, mut vypnute) = (Vec::new(), Vec::new(), Vec::new());
+    let mut dve = false;
     if let Some(tv) = tv {
         let formaty: Vec<&str> =
             [(tv.ac3, "AC-3"), (tv.eac3, "E-AC-3")].into_iter().filter(|x| x.0).map(|x| x.1).collect();
         if !formaty.is_empty() {
             let t = format!("priechod {}", formaty.join(", "));
             match (p.priechod, volba) {
+                // H331: televízor s 2 reproduktormi – Dolby dekóduje krabička, priechod len na výslovnú voľbu
+                (true, _) if !p.priechod_do(tv) => dve = true,
                 (true, _) => lepsie.push(t),
                 (false, ZvukVystup::Automaticky) => neoverene.push(t),
                 (false, _) => vypnute.push(t),
@@ -526,6 +579,10 @@ fn plan_tv_s(tv: Option<&ZvukEdid>, volba: ZvukVystup, p: Povolenia) -> String {
     if !vypnute.is_empty() {
         s += &format!(" ({} vypnuté voľbou)", vypnute.join(" a "));
     }
+    if dve {
+        s += " (H331: televízor hlási najviac 2 reproduktory – Dolby dekóduje krabička; priechod len voľbou \
+              zvuk_vystup=priechod)";
+    }
     s
 }
 
@@ -542,6 +599,8 @@ mod skusky {
             ac3,
             eac3,
             oneskorenie_ms: None,
+            // zostava 5.1 (FL/FR, LFE, FC, RL/RR) – staršie skúšky priechodu; 2 reproduktory skúša H331 nižšie
+            reproduktory: Some(0x0F),
         }
     }
 
@@ -870,6 +929,120 @@ mod skusky {
             (volba_z_riadku(true), volba_z_riadku(false)),
             (ZvukVystup::Automaticky, ZvukVystup::Stereo)
         );
+    }
+
+    /// **H331 – televízor s 2 reproduktormi** (EDID vlastníka 19. 12.: LPCM 2 k., AC-3, E-AC-3, `reproduktory FL/FR`):
+    /// automatika Dolby neposiela – dekóduje krabička do sterea PCM, s dôvodom v denníku; zostava s viac
+    /// reproduktormi (soundbar, prijímač) priechod dostane; výslovná voľba `zvuk_vystup=priechod` ho pošle aj do
+    /// televízora s 2 reproduktormi; blok Speaker Allocation chýba → ako 2 reproduktory.
+    #[test]
+    fn h331_tv_s_dvoma_reproduktormi_dekoduje_krabicka() {
+        let v = vy(&VSETKY, 2);
+        let nic = Zlyhania::default();
+        let dva = ZvukEdid { reproduktory: Some(0x01), ..tv(2, true, true) };
+        let bez = ZvukEdid { reproduktory: None, ..tv(2, true, true) };
+        let soundbar = ZvukEdid { reproduktory: Some(0x07), ..tv(2, true, true) };
+        assert!(
+            !viac_reproduktorov(Some(&dva)) && !viac_reproduktorov(Some(&bez)) && !viac_reproduktorov(None)
+        );
+        assert!(viac_reproduktorov(Some(&soundbar)));
+        assert!(
+            viac_reproduktorov(Some(&ZvukEdid { reproduktory: Some(0x02), ..dva.clone() })),
+            "aj len LFE navyše"
+        );
+        let auto = Povolenia::pre(ZvukVystup::Automaticky, nic, Some(true));
+        for (meno, t, caka) in
+            [("FL/FR", &dva, false), ("bez bloku", &bez, false), ("soundbar", &soundbar, true)]
+        {
+            let s = schopnosti_hdmi(t, &v, auto);
+            assert_eq!((s.priechod_ac3, s.priechod_eac3), (caka, caka), "automatika, {meno}");
+            assert_eq!(s.max_kanalov, 2, "{meno}");
+        }
+        // výslovná voľba: priechod aj do televízora s 2 reproduktormi; Len stereo ostáva stereo
+        let vyslovne = Povolenia::pre(ZvukVystup::Priechod, nic, Some(true));
+        assert!(vyslovne.vyslovny_priechod && !auto.vyslovny_priechod);
+        let s = schopnosti_hdmi(&dva, &v, vyslovne);
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (true, true), "výslovná voľba");
+        let s = schopnosti_hdmi(&dva, &v, Povolenia::pre(ZvukVystup::Stereo, nic, Some(true)));
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (false, false));
+        // bez úpravy jadra NLPCM ani výslovná voľba cez I2S nepošle (šum) – poistka H261 platí ďalej
+        let i2s = VystupZvuku { formaty: vec![FormatVzoriekHdmi::S32Le], ..v.clone() };
+        let s = schopnosti_hdmi(&dva, &i2s, Povolenia::pre(ZvukVystup::Priechod, nic, None));
+        assert_eq!((s.priechod_ac3, s.priechod_eac3), (false, false), "I2S bez NLPCM");
+        // denník: dôvod pri štarte filmu
+        let pod = |tv: &ZvukEdid, volba| Podklad {
+            tv: Some(tv.clone()),
+            analog: false,
+            volba,
+            odtlacok: None,
+            zlyhania: nic,
+            jadro_nlpcm: Some(true),
+        };
+        let d = dovod(&pod(&dva, ZvukVystup::Automaticky), Some(&v), &Kodek::Ac3, 6, "stereo");
+        assert_eq!(d, "edid:lpcm2+ac3+eac3,tv_2_reproduktory");
+        assert_eq!(
+            riadok("stereo", None, &d, ZvukVystup::Automaticky),
+            "FILM_ZVUK cesta=stereo dovod=edid:lpcm2+ac3+eac3,tv_2_reproduktory volba=automaticky"
+        );
+        assert_eq!(
+            dovod(&pod(&bez, ZvukVystup::Automaticky), Some(&v), &Kodek::Eac3, 6, "stereo"),
+            "edid:lpcm2+ac3+eac3,tv_bez_reproduktorov_v_edid"
+        );
+        assert_eq!(
+            dovod(&pod(&dva, ZvukVystup::Priechod), Some(&v), &Kodek::Eac3, 6, "priechod"),
+            "edid:lpcm2+ac3+eac3"
+        );
+        assert_eq!(
+            dovod(&pod(&soundbar, ZvukVystup::Automaticky), Some(&v), &Kodek::Ac3, 6, "priechod"),
+            "edid:lpcm2+ac3+eac3"
+        );
+        // riadok „TV zvuk EDID“ (Domov): čo automatika urobí
+        let plan = plan_tv(Some(&dva), ZvukVystup::Automaticky);
+        assert!(
+            plan.starts_with("zvuk_vystup=automaticky → stereo") && plan.contains("2 reproduktory"),
+            "{plan}"
+        );
+        assert_eq!(
+            plan_tv(Some(&dva), ZvukVystup::Priechod),
+            "zvuk_vystup=priechod → priechod AC-3, E-AC-3, inak stereo (LPCM 2 k. …)"
+                .split(" (LPCM")
+                .next()
+                .unwrap()
+        );
+        assert!(
+            plan_tv(Some(&soundbar), ZvukVystup::Automaticky).contains("priechod AC-3, E-AC-3, inak stereo")
+        );
+        // voľby riadka Nastavení
+        assert!(vzdy_priechod(ZvukVystup::Priechod) && !vzdy_priechod(ZvukVystup::Automaticky));
+        assert!(!priestorovy_zvuk(ZvukVystup::Priechod));
+    }
+
+    /// **H331:** blok Speaker Allocation (značka 4) z EDID – televízor s FL/FR, zostava 5.1, EDID bez bloku.
+    #[test]
+    fn h331_reproduktory_z_edid() {
+        let edid = |bloky: &[u8]| {
+            let mut e = vec![0u8; 256];
+            e[128] = 0x02;
+            e[129] = 0x03;
+            e[130] = (4 + bloky.len()) as u8;
+            e[131] = 0x40;
+            e[132..132 + bloky.len()].copy_from_slice(bloky);
+            e
+        };
+        // popis zvuku: LPCM 2 k. 48 kHz 16 b + AC-3 6 k.; reproduktory FL/FR
+        let sad = [0x26, 0x09, 0x04, 0x01, 0x15, 0x04, 0x50];
+        let mut dva = sad.to_vec();
+        dva.extend([0x83, 0x01, 0x00, 0x00]);
+        let z = crate::zvuk::film::zvuk_z_edid(&edid(&dva)).unwrap();
+        assert_eq!((z.reproduktory, z.ac3, z.lpcm_kanalov), (Some(0x01), true, 2));
+        assert!(!viac_reproduktorov(Some(&z)));
+        let mut viac = sad.to_vec();
+        viac.extend([0x83, 0x0F, 0x00, 0x00]);
+        let z = crate::zvuk::film::zvuk_z_edid(&edid(&viac)).unwrap();
+        assert_eq!(z.reproduktory, Some(0x0F));
+        assert!(viac_reproduktorov(Some(&z)));
+        let z = crate::zvuk::film::zvuk_z_edid(&edid(&sad)).unwrap();
+        assert_eq!(z.reproduktory, None, "blok chýba");
     }
 
     /// **H239 – denník:** štart priechodu s formátom a rýchlosťou linky, odmietnutie (`priechod_odmietnuty:…`),

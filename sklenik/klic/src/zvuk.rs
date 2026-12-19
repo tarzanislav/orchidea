@@ -542,6 +542,9 @@ pub mod film {
         pub eac3: bool,
         /// Oneskorenie zvuku televízora (ms) z HDMI VSDB, ak ho udáva.
         pub oneskorenie_ms: Option<u32>,
+        /// **H331:** rozmiestnenie reproduktorov (CTA-861 Speaker Allocation Data Block, 1. bajt: bit 0 FL/FR, 1 LFE,
+        /// 2 FC, 3 RL/RR, 4 RC, 5 FLC/FRC, 6 RLC/RRC); `None` = blok v EDID chýba
+        pub reproduktory: Option<u8>,
     }
 
     /// Rozoberie EDID (základný blok + rozšírenia CTA-861). `None` = televízor zvuk nemá (DVI, žiadny blok CTA).
@@ -586,6 +589,10 @@ pub mod film {
                             _ => {}
                         }
                     }
+                }
+                // H331: Speaker Allocation Data Block (značka 4) – ktoré reproduktory zostava má
+                if tag == 4 && !data.is_empty() {
+                    z.reproduktory = Some(z.reproduktory.unwrap_or(0) | (data[0] & 0x7F));
                 }
                 // HDMI VSDB (OUI 00-0C-03): bajt 8 bit 7 = polia oneskorenia; zvuk = (hodnota − 1) × 2 ms
                 if tag == 3 && data.len() >= 10 && data[..3] == [0x03, 0x0C, 0x00] && data[7] & 0x80 != 0 {

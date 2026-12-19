@@ -669,15 +669,19 @@ pub enum ZvukVystup {
     Stereo,
     /// podľa EDID, ale nikdy priechod
     PriechodVypnuty,
+    /// **H331:** priechod AC-3 a E-AC-3 **výslovne zvolený** – aj do televízora, ktorý v EDID hlási len 2 reproduktory
+    /// (automatika doň od H331 Dolby neposiela, dekóduje krabička); ostatné ako `Automaticky`
+    Priechod,
 }
 
 impl ZvukVystup {
-    /// Hodnota z SKLENIK.TXT (`automaticky`, `stereo`, `priechod_vypnuty`; veľké písmená nevadia).
+    /// Hodnota z SKLENIK.TXT (`automaticky`, `stereo`, `priechod_vypnuty`, H331 `priechod`; veľké písmená nevadia).
     pub fn z_textu(t: &str) -> Option<ZvukVystup> {
         match t.trim().to_ascii_lowercase().as_str() {
             "automaticky" => Some(ZvukVystup::Automaticky),
             "stereo" => Some(ZvukVystup::Stereo),
             "priechod_vypnuty" => Some(ZvukVystup::PriechodVypnuty),
+            "priechod" => Some(ZvukVystup::Priechod),
             _ => None,
         }
     }
@@ -688,6 +692,7 @@ impl ZvukVystup {
             ZvukVystup::Automaticky => "automaticky",
             ZvukVystup::Stereo => "stereo",
             ZvukVystup::PriechodVypnuty => "priechod_vypnuty",
+            ZvukVystup::Priechod => "priechod",
         }
     }
 }
@@ -1578,7 +1583,9 @@ mod skusky {
             NastavenieZariadenia::z_textu("meno=x\n").0.zvuk_vystup.unwrap_or_default(),
             ZvukVystup::Stereo
         );
-        for v in [ZvukVystup::Automaticky, ZvukVystup::Stereo, ZvukVystup::PriechodVypnuty] {
+        for v in
+            [ZvukVystup::Automaticky, ZvukVystup::Stereo, ZvukVystup::PriechodVypnuty, ZvukVystup::Priechod]
+        {
             let (z, u) = NastavenieZariadenia::z_textu(&format!("zvuk_vystup={}\n", v.kod()));
             assert_eq!((z.zvuk_vystup, u.len()), (Some(v), 0));
         }

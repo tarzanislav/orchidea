@@ -53,6 +53,7 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vystup_zvuku: 0,
         // H239: riadok „Priestorový zvuk do TV“ – v skúške H239 a rozloženia na 02
         priestorovy_zvuk: None,
+        priechod_vzdy: false,
         pripojenie: if plne {
             Pripojenie::Wifi { siet: "Domáca sieť na poschodí".into(), signal: Some(72) }
         } else {
@@ -1109,7 +1110,7 @@ fn h239_priestorovy_zvuk_do_tv() {
     merat_kontrast(false);
     let m = kr.merania.take().unwrap_or_default();
     let vsetko = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
-    for t in ["Priestorový zvuk do TV", "Automaticky pošle AC-3 a E-AC-3 do TV."] {
+    for t in ["Priestorový zvuk do TV", "Automaticky: 2 reproduktory = stereo."] {
         assert!(vsetko.contains(t), "{t}: {vsetko}");
     }
     // na 02 (43″, bežné písmo) je poznámka jeden riadok v každom jazyku
@@ -1140,6 +1141,17 @@ fn h239_priestorovy_zvuk_do_tv() {
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 1), "výber začína na Len stereo");
     k(&mut n, Kluc::Hore);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(true)));
+    // H331: tretia voľba „Vždy AC-3 do TV“ – výslovný priechod; výber sa potom otvorí na nej
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvukVzdy));
+    assert_eq!((n.udaje().priestorovy_zvuk, n.udaje().priechod_vzdy), (Some(false), true));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 2), "výber začína na Vždy AC-3 do TV");
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(false)));
+    assert!(!n.udaje().priechod_vzdy);
     // Len stereo v riadku – každý jazyk
     for (j, t) in [(Jazyk::Sk, "Len stereo"), (Jazyk::Cs, "Jen stereo"), (Jazyk::En, "Stereo only")] {
         let n = NastaveniaSystemu::nove(

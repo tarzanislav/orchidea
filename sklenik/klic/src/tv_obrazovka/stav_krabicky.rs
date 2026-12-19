@@ -176,7 +176,10 @@ impl Pevne {
             ObrazStavu { sirka: r.sirka, vyska: r.vyska, mhz: nt::obnovovanie_mhz(r), palcov }
         });
         let zvuk = Some(match super::volba_zvuku_karty() {
-            sklenik_karta::ZvukVystup::Automaticky => CestaZvuku::Automaticky,
+            // H331: výslovný priechod sa v stave krabičky ukáže ako Automaticky (priechod podľa EDID zapnutý)
+            sklenik_karta::ZvukVystup::Automaticky | sklenik_karta::ZvukVystup::Priechod => {
+                CestaZvuku::Automaticky
+            }
             sklenik_karta::ZvukVystup::Stereo => CestaZvuku::Stereo,
             sklenik_karta::ZvukVystup::PriechodVypnuty => CestaZvuku::BezPriechodu,
         });

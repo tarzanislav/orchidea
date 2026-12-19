@@ -5096,6 +5096,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
             crate::zvuk::film::zvuk_z_edid(&o.edid).as_ref(),
         )
         .then(|| crate::cesta_zvuku::priestorovy_zvuk(volba_zvuku_karty())),
+        // H331: tretia voľba riadka – výslovný priechod (`zvuk_vystup=priechod`)
+        priechod_vzdy: crate::cesta_zvuku::vzdy_priechod(volba_zvuku_karty()),
         // H240: stav balíkov šetriča s fotkami (len pri fotkách – karta sa inak nepripája)
         stav_balikov: nt::setric()
             .druh
@@ -5377,8 +5379,12 @@ fn relacia_nastaveni(
             }
             // H239: priestorový zvuk do TV – `zvuk_vystup=` v SKLENIK.TXT, zapamätané zlyhania priechodu preč (platí
             // od ďalšieho filmu)
-            PrikazSystemu::PriestorovyZvuk(auto) => {
-                let volba = crate::cesta_zvuku::volba_z_riadku(auto);
+            // H331: tretia voľba „Vždy AC-3 do TV“ – `zvuk_vystup=priechod` (aj do televízora s 2 reproduktormi)
+            p @ (PrikazSystemu::PriestorovyZvuk(_) | PrikazSystemu::PriestorovyZvukVzdy) => {
+                let volba = match p {
+                    PrikazSystemu::PriestorovyZvuk(auto) => crate::cesta_zvuku::volba_z_riadku(auto),
+                    _ => sklenik_karta::ZvukVystup::Priechod,
+                };
                 match crate::nastavenia_krabicky::MiestaNastaveni::karty()
                     .ok_or_else(|| std::io::Error::other("karta nie je"))
                     .and_then(|m| crate::nastavenia_krabicky::uloz_zvuk_vystup(&m, volba))
@@ -12029,7 +12035,19 @@ mod skusky {
         use sklenik_karta::ZvukVystup;
         let a = riadok_zvuku_edid(&d, ZvukVystup::Automaticky);
         assert!(a.starts_with(&format!("{zaklad} · zvuk_vystup=automaticky → ")), "{a}");
-        assert!(a.contains("AC-3, E-AC-3"), "{a}");
+        // H331: EDID bez bloku reproduktorov = najviac 2 reproduktory – automatika Dolby neposiela
+        assert!(a.ends_with("→ stereo (H331: televízor hlási najviac 2 reproduktory – Dolby dekóduje krabička; priechod len voľbou zvuk_vystup=priechod)"), "{a}");
+        assert!(riadok_zvuku_edid(&d, ZvukVystup::Priechod).contains("→ priechod AC-3, E-AC-3, inak stereo"));
+        // zostava s viac reproduktormi (blok Speaker Allocation: FL/FR, LFE, FC, RL/RR) – priechod
+        let mut zostava = d.clone();
+        let koniec = zostava[130] as usize;
+        zostava.splice(128 + koniec..128 + koniec + 4, [(4 << 5) | 3, 0x0F, 0, 0]);
+        zostava[130] += 4;
+        let sucet = zostava[128..255].iter().fold(0u8, |a, &x| a.wrapping_add(x));
+        zostava[255] = 0u8.wrapping_sub(sucet);
+        let a = riadok_zvuku_edid(&zostava, ZvukVystup::Automaticky);
+        assert!(a.contains("reproduktory FL/FR LFE FC RL/RR"), "{a}");
+        assert!(a.contains("zvuk_vystup=automaticky → priechod AC-3, E-AC-3, inak stereo"), "{a}");
         assert_eq!(
             riadok_zvuku_edid(&d, ZvukVystup::Stereo),
             format!("{zaklad} · zvuk_vystup=stereo → stereo (priechod AC-3, E-AC-3 vypnuté voľbou)")

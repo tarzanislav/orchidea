@@ -1707,6 +1707,10 @@ pub fn zvuk_vystup_z_textu(t: &str) -> Option<sklenik_karta::ZvukVystup> {
     ZvukVystup::z_textu(t).or_else(|| match t.trim().to_lowercase().replace(['_', '-'], " ").as_str() {
         "len stereo" | "jen stereo" | "stereo only" => Some(ZvukVystup::Stereo),
         "auto" | "automatic" | "automatický" | "automaticky priestorovy" => Some(ZvukVystup::Automaticky),
+        // H331: výslovný priechod aj do televízora s 2 reproduktormi
+        "vždy ac 3 do tv" | "vzdy ac 3 do tv" | "always ac 3 to tv" | "vzdy priechod" | "vždy priechod" => {
+            Some(ZvukVystup::Priechod)
+        }
         _ => None,
     })
 }
@@ -1730,9 +1734,9 @@ fn sekcia_zvuku(j: Jazyk, ulozene: Option<sklenik_karta::ZvukVystup>) -> SekciaA
             nazov: t3(j, "Prostorový zvuk do TV", "Priestorový zvuk do TV", "Surround sound to TV"),
             popis: t3(
                 j,
-                "automaticky nebo stereo (jen stereo)",
-                "automaticky alebo stereo (len stereo)",
-                "automaticky (automatic) or stereo (stereo only)",
+                "automaticky (AC-3 jen při více než 2 reproduktorech), stereo (jen stereo) nebo priechod (vždy AC-3)",
+                "automaticky (AC-3 len pri viac ako 2 reproduktoroch), stereo (len stereo) alebo priechod (vždy AC-3)",
+                "automaticky (AC-3 only with more than 2 speakers), stereo (stereo only) or priechod (always AC-3)",
             ),
             druh: DruhPola::Text,
             zadane: ulozene.is_some(),

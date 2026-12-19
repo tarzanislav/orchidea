@@ -487,7 +487,7 @@ fn schopnosti_zvuku_z_edid(
     // a televízore s AC-3 alebo E-AC-3
     let odtlacok = edid.as_deref().map(crate::cesta_zvuku::odtlacok_edid);
     let zlyhania = match (&odtlacok, volba) {
-        (Some(o), sklenik_karta::ZvukVystup::Automaticky)
+        (Some(o), sklenik_karta::ZvukVystup::Automaticky | sklenik_karta::ZvukVystup::Priechod)
             if crate::cesta_zvuku::tv_vie_priechod(tv.as_ref()) =>
         {
             zlyhania_priechodu(o)
@@ -3780,6 +3780,7 @@ mod skusky {
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
             jadro_nlpcm: None,
             eac3_i2s: true,
+            vyslovny_priechod: false,
         }
     }
 
@@ -3790,6 +3791,7 @@ mod skusky {
             zlyhania: crate::cesta_zvuku::Zlyhania::default(),
             jadro_nlpcm: None,
             eac3_i2s: true,
+            vyslovny_priechod: false,
         }
     }
 
@@ -3813,6 +3815,7 @@ mod skusky {
             ac3,
             eac3,
             oneskorenie_ms: None,
+            reproduktory: Some(0x0F),
         };
         let p = |t: &crate::zvuk::film::ZvukEdid, v: &VystupZvuku, zap: bool| {
             let s = schopnosti_vystupu(Some(t), v, None, if zap { vsetko() } else { nic() }).unwrap();

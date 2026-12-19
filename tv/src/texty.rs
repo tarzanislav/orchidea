@@ -772,11 +772,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("nastavenia.priestorovy_zvuk.automaticky", "Automaticky", "Automaticky", "Automatic"),
     ("nastavenia.priestorovy_zvuk.stereo", "Jen stereo", "Len stereo", "Stereo only"),
+    // H331: výslovný priechod – aj do televízora s 2 reproduktormi (automatika doň posiela stereo)
+    ("nastavenia.priestorovy_zvuk.vzdy", "Vždy AC-3 do TV", "Vždy AC-3 do TV", "Always AC-3 to TV"),
     (
         "nastavenia.priestorovy_zvuk.poznamka",
-        "Automaticky pošle AC-3 a E-AC-3 do TV.",
-        "Automaticky pošle AC-3 a E-AC-3 do TV.",
-        "Automatic: AC-3 and E-AC-3 go to TV.",
+        "Automaticky: 2 reproduktory = stereo.",
+        "Automaticky: 2 reproduktory = stereo.",
+        "Automatic: 2 speakers = stereo.",
     ),
     (
         "s3.osd.hlasitost_tv",

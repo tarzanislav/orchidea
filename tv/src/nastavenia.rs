@@ -420,6 +420,9 @@ pub struct UdajeSystemu {
     /// **H239:** priestorový zvuk do TV – `Some(true)` Automaticky, `Some(false)` Len stereo; `None` = riadok sa
     /// neukáže (televízor priechod AC-3 ani E-AC-3 podľa EDID nevie)
     pub priestorovy_zvuk: Option<bool>,
+    /// **H331:** tretia voľba riadka „Priestorový zvuk do TV“ – „Vždy AC-3 do TV“ (`zvuk_vystup=priechod`: priechod
+    /// aj do televízora s 2 reproduktormi); platí len s `priestorovy_zvuk: Some(false)`
+    pub priechod_vzdy: bool,
     pub pripojenie: Pripojenie,
     /// adresa krabičky v domácej sieti (len na obrazovke, nezapisuje sa)
     pub adresa_ip: Option<String>,
@@ -466,6 +469,7 @@ impl Default for UdajeSystemu {
             vystupy_zvuku: Vec::new(),
             vystup_zvuku: 0,
             priestorovy_zvuk: None,
+            priechod_vzdy: false,
             pripojenie: Pripojenie::Ziadne,
             adresa_ip: None,
             verzia: String::new(),
@@ -500,6 +504,9 @@ pub enum PrikazSystemu {
     /// **H239:** priestorový zvuk do TV – `true` Automaticky (`zvuk_vystup=automaticky`), `false` Len stereo
     /// (`zvuk_vystup=stereo`); hostiteľ voľbu uloží a zabudne zapamätané zlyhania priechodu
     PriestorovyZvuk(bool),
+    /// **H331:** priestorový zvuk do TV – „Vždy AC-3 do TV“ (`zvuk_vystup=priechod`): priechod AC-3 a E-AC-3 aj do
+    /// televízora, ktorý hlási len 2 reproduktory (automatika doň posiela stereo)
+    PriestorovyZvukVzdy,
     /// otvoriť správu doplnkov LÝRY
     Doplnky,
     /// otvoriť zdroje IPTV
@@ -1198,11 +1205,15 @@ impl NastaveniaSystemu {
             },
             RiadokSystemu::PriestorovyZvuk => match u.priestorovy_zvuk {
                 Some(a) => (
-                    ["nastavenia.priestorovy_zvuk.automaticky", "nastavenia.priestorovy_zvuk.stereo"]
-                        .iter()
-                        .map(|k| texty::text(j, k).to_string())
-                        .collect(),
-                    usize::from(!a),
+                    [
+                        "nastavenia.priestorovy_zvuk.automaticky",
+                        "nastavenia.priestorovy_zvuk.stereo",
+                        "nastavenia.priestorovy_zvuk.vzdy",
+                    ]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                    if !a && u.priechod_vzdy { 2 } else { usize::from(!a) },
                 ),
                 None => (Vec::new(), 0),
             },
@@ -1539,10 +1550,15 @@ impl NastaveniaSystemu {
                 }
                 PrikazSystemu::Setric(nove)
             }
-            // H239: Automaticky (0) / Len stereo (1)
+            // H239: Automaticky (0) / Len stereo (1); H331: Vždy AC-3 do TV (2)
             RiadokSystemu::PriestorovyZvuk => {
                 u.priestorovy_zvuk = Some(i == 0);
-                PrikazSystemu::PriestorovyZvuk(i == 0)
+                u.priechod_vzdy = i == 2;
+                if i == 2 {
+                    PrikazSystemu::PriestorovyZvukVzdy
+                } else {
+                    PrikazSystemu::PriestorovyZvuk(i == 0)
+                }
             }
             // H241: import súkromného balíka do Albumu
             RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
