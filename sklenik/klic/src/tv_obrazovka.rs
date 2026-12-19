@@ -6375,22 +6375,39 @@ fn pokoj_na_stahovanie(pokoj: Option<Duration>, film: bool, teplota: Option<f64>
         && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
 }
 
-/// **H240:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jeden krok sťahovania fotiek zvoleného šetriča.
-fn fotky_v_pokoji(sluzba: &mut Option<crate::setric_fotky_commons::SluzbaFotiek>) {
+/// **H335:** najmenší odstup pokynov službe fotiek.
+const POKYN_FOTKAM_PO: Duration = Duration::from_secs(50);
+
+/// **H240, H335:** pokyn službe fotiek (najviac raz za [`POKYN_FOTKAM_PO`]) – balíky
+/// zvoleného šetriča a súhlas so sťahovaním **zo zdroja** (`domov` = obraz svieti a šetrič nebeží). Hotové obrázky
+/// zo servera zberača si služba kopíruje sama aj počas šetriča a pri zhasnutom obraze – predtým dostala krok len
+/// v Domove po 2 min bez klávesu a bez šetriča, čo pri šetriči po 1 min takmer nikdy nenastalo (19. 12.: na karte
+/// 5 obrázkov). Pokoj, film a teplotu si služba overí pred každým krokom sama ([`pokoj_na_stahovanie`]).
+fn fotky_pokyn(
+    sluzba: &mut Option<crate::setric_fotky_commons::SluzbaFotiek>,
+    posledny: &mut Option<(std::time::Instant, Vec<String>)>,
+    domov: bool,
+) {
+    // slučka sa počas šetriča točí často (snímky prelínania) – nastavenia sa čítajú len raz za odstup
+    let teraz = std::time::Instant::now();
+    if posledny.as_ref().is_some_and(|(t, _)| teraz < *t + POKYN_FOTKAM_PO) {
+        return;
+    }
     let baliky = baliky_setrica(&nt::setric());
-    if baliky.is_empty() {
-        return;
-    }
-    let t = crate::plagaty::Teplo::krabicky();
-    if !pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
-        return;
-    }
     if sluzba.is_none() {
-        *sluzba = crate::setric_fotky_commons::SluzbaFotiek::spusti();
+        if baliky.is_empty() {
+            *posledny = Some((teraz, baliky));
+            return;
+        }
+        *sluzba = crate::setric_fotky_commons::SluzbaFotiek::spusti(Box::new(|| {
+            let t = crate::plagaty::Teplo::krabicky();
+            pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel)
+        }));
     }
     if let Some(s) = sluzba {
-        s.dopln(baliky);
+        s.dopln(baliky.clone(), domov);
     }
+    *posledny = Some((teraz, baliky));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -7388,6 +7405,8 @@ fn beh(
     let mut kluc_po_hdmi = false;
     // H240: sťahovanie fotiek šetriča (vlákno sa spustí pri prvej žiadosti v pokoji)
     let mut fotky: Option<crate::setric_fotky_commons::SluzbaFotiek> = None;
+    // H335: posledný pokyn službe fotiek (čas a balíky)
+    let mut fotky_pokyn_cas: Option<(std::time::Instant, Vec<String>)> = None;
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -7404,6 +7423,12 @@ fn beh(
         if let Some(n) = nocna.as_mut() {
             krok_nocnej(n, &mut o, &mut d, &v, &pocasie);
         }
+        // H335: pokyn službe fotiek šetriča – kopírovanie zo zberača aj počas šetriča, zo zdroja len v Domove
+        fotky_pokyn(
+            &mut fotky,
+            &mut fotky_pokyn_cas,
+            o.obraz() == StavObrazu::Zapnuty && album.is_none() && nocna.is_none(),
+        );
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
         if o.obraz() == StavObrazu::Zapnuty {
@@ -7434,8 +7459,6 @@ fn beh(
                 };
                 // H225: v pokoji jeden originál pozadia pre šetrič Filmy (najviac raz za minútu)
                 originaly_v_pokoji(&mut originaly);
-                // H240: v pokoji jeden krok sťahovania fotiek šetriča (otázka alebo obrázok, najviac raz za minútu)
-                fotky_v_pokoji(&mut fotky);
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {

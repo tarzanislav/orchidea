@@ -7,13 +7,18 @@
 //!   balíka na karte `ORCHIDEA/PAMAT/SETRICE/<balík>/` (len tie zo `ZOZNAM.TXT`, ktoré sú na karte celé podľa
 //!   veľkosti), na celú obrazovku (balík `vyplnit`) alebo celé dielo na tmavom pozadí (`cele` – H241), popis
 //!   „Názov (rok)“ a „Foto: autor · licencia · Wikimedia Commons“ ([`popis`]). Počas šetriča žiadna sieť.
-//! - **Sťahovanie v pokoji** ([`SluzbaFotiek`]) – ako originály pozadí H225: Domov na obrazovke, bez šetriča a filmu,
+//! - **Kopírovanie zo servera zberača (H252, H335)** ([`SluzbaFotiek`]) – hotové obrázky po jednom každých 20 s,
+//!   **aj počas šetriča a pri zhasnutom obraze** (film nehrá, 2 min bez klávesu, pod stropom strážcu); strop balíka
+//!   a mesačnú výmenu (starší von, iný dnu) určuje zberač podľa `ROZVRH.TXT`.
+//! - **Sťahovanie zo zdroja v pokoji** – len keď zberač nepomôže (mimo domu), ako originály pozadí H225: Domov na
+//!   obrazovke, bez šetriča a filmu,
 //!   2 min bez klávesu, pod stropom strážcu (cieľ + 10 °C, X96 pod 65 °C), **najviac jeden krok za minútu** (jedna
 //!   otázka alebo jeden obrázok), jedno vlákno s nízkou prioritou. Spoločný kód krabičky a servera:
 //!   [`sklenik_korene::setrice::Stahovanie::krok_s`] (karta je otvorená len na čítanie zoznamu a zápis, nikdy počas
 //!   siete), úprava obrázka vlastným dekodérom a kodérom JPEG ([`uprav`]). Vlastné HTTPS (overenie autorít Mozilla),
 //!   `User-Agent` podľa pravidiel Wikimedia s odkazom na repozitár, pri 429 a 5xx `Retry-After`.
-//! - **Limity:** najviac `najviac` obrázkov balíka (BALIKY.TXT) a 150 MiB všetkých balíkov na karte; nič sa nemaže.
+//! - **Limity:** najviac `najviac` obrázkov balíka (BALIKY.TXT; zo zberača strop z rozvrhu, predvolene 80) a 150 MiB
+//!   všetkých balíkov na karte; z karty sa vyradí len obrázok, ktorý zberač označil pri výmene (H335).
 //! - **Import a export** ([`importuj_z_usb`], [`exportuj_na_usb`]) – Nastavenia → Šetrič → Balíky šetriča: `.zip`
 //!   na USB kľúči (koreň alebo `SETRICE/`) alebo na 2. oddiele karty; ten istý `ZOZNAM.TXT` ako sťahovanie – rovnaké
 //!   obrázky sa preskočia, nič sa neprepíše. Spúšťací disk sa na zápis nikdy nepripojí (X96: vnútorná pamäť ani
@@ -266,6 +271,7 @@ fn zo_zberaca(
         return None;
     }
     let mut riadok = None;
+    let mut plny = false;
     // 1. odpoveď na čakajúcu žiadosť
     if let Some((b, od)) = cakajuci.clone() {
         // žiadosť iného balíka ešte čaká – tento počká (jedna žiadosť naraz)
@@ -287,23 +293,31 @@ fn zo_zberaca(
                         Some(o) => {
                             s.zo_zberaca = Some((teraz, o.na_serveri, o.zostava));
                             if let Some((z, data)) = o.obrazok {
+                                // H335: strop balíka a výmena podľa zberača (jeden starší von, nový dnu)
                                 let r = match otvor() {
-                                    Some(k) => st::pridaj_zo_zberaca(
+                                    Some(k) => st::pridaj_zo_zberaca_s(
                                         (*k).as_ref(),
                                         meno,
                                         z,
                                         &data,
                                         st::Limity::KRABICKA.bajtov,
+                                        o.strop,
+                                        &o.vyrad,
                                     ),
                                     None => Err("karta nejde".into()),
                                 };
                                 riadok = Some(match r {
-                                    Ok(true) => format!(
-                                        "TV šetrič: {meno} – obrázok zo servera zberača (na serveri {}, ostáva {})",
+                                    Ok((true, vymena)) => format!(
+                                        "TV šetrič: {meno} – obrázok zo servera zberača{} (výber {}, ostáva {})",
+                                        if vymena { " výmenou za starší" } else { "" },
                                         o.na_serveri,
                                         o.zostava.saturating_sub(1)
                                     ),
-                                    Ok(false) => {
+                                    Ok((false, _)) => {
+                                        // H335: balík je plný (strop, karta) a nie je čo vymeniť – zberač sa
+                                        // znova pýta až po čase (predtým ten istý obrázok dokola každú minútu)
+                                        plny = true;
+                                        s.zo_zberaca = Some((teraz, o.na_serveri, 0));
                                         format!("TV šetrič: {meno} – obrázok zo zberača už je alebo limit")
                                     }
                                     Err(e) => {
@@ -334,16 +348,16 @@ fn zo_zberaca(
     // 3. nová žiadosť – odtlačky obrázkov, ktoré krabička má
     if cakajuci.is_none() {
         let k = otvor()?;
-        let mam: Vec<String> =
-            st::Zoznam::citaj(&(*k).as_ref().join(meno)).zaznamy.into_iter().map(|z| z.odtlacok).collect();
+        // H335: len obrázky, ktoré na karte naozaj sú (záznam bez súboru zberač pošle znova)
+        let mam = st::odtlacky_na_karte(&(*k).as_ref().join(meno));
         drop(k);
         // všetko zo zberača už je a server nemá nové – nič (server sťahuje sám)
-        if riadok.is_none()
+        if (riadok.is_none() || plny)
             && s.zo_zberaca.is_some_and(|(t, n, zost)| {
                 zost == 0 && n > 0 && teraz.saturating_duration_since(t) < BEZ_ZBERACA
             })
         {
-            return Some(None);
+            return Some(riadok);
         }
         if crate::s3_krajiny::zapis_run(run, SUBOR_ZIADOSTI, &st::ziadost_obrazka(meno, &mam)).is_ok() {
             *cakajuci = Some((meno.to_string(), teraz));
@@ -398,15 +412,86 @@ fn vyhodnot(
     (riadok, odklad_vsetkych)
 }
 
-/// **Služba sťahovania fotiek** – jedno vlákno s nízkou prioritou, spí na kanáli; Domov jej v pokoji (najviac raz za
-/// minútu) pošle balíky zvoleného šetriča a ona urobí **jeden krok** jedného balíka (po kruhu).
+/// **H335:** rytmus kopírovania hotových obrázkov zo servera zberača (malé dávky – jeden obrázok na krok).
+pub const KROK_KOPIE: Duration = Duration::from_secs(20);
+/// **H335:** keď nie je čo kopírovať (všetko je, zberač nie je doma), vlákno sa zobudí až o toľko.
+pub const BEZ_PRACE: Duration = Duration::from_secs(300);
+/// **H246:** najmenší odstup krokov sťahovania zo zdroja (jeden krok za minútu).
+const ODSTUP_ZDROJA: Duration = Duration::from_secs(50);
+
+/// **H335:** pokyn slučky Domova službe fotiek – balíky zvoleného šetriča a či smie aj **zo zdroja** (sťahovanie
+/// a úprava obrázka – len Domov na obrazovke bez šetriča; kopírovanie hotových súborov zo zberača smie vždy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pokyn {
+    pub baliky: Vec<String>,
+    pub zdroj: bool,
+}
+
+/// **H335:** čo ďalej s balíkom v kroku služby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Praca {
+    /// hotové obrázky zo zberača (žiadosť alebo odpoveď)
+    Kopia,
+    /// zberač nepomôže – krok zo zdroja (len so súhlasom slučky Domova)
+    Zdroj,
+    /// nič (všetko je, alebo zdroj teraz nesmie)
+    Nic,
+}
+
+impl StavBalika {
+    /// **H335:** práca balíka v čase `teraz`; `zdroj` = krok zo zdroja je dovolený.
+    fn praca(&self, teraz: Instant, zdroj: bool) -> Praca {
+        let cerstve = |t: Instant| teraz.saturating_duration_since(t) < BEZ_ZBERACA;
+        let zo_zdroja =
+            if zdroj && self.pokoj_do.is_none_or(|t| teraz >= t) { Praca::Zdroj } else { Praca::Nic };
+        if self.bez_zberaca_do.is_some_and(|t| teraz < t) {
+            return zo_zdroja;
+        }
+        match self.zo_zberaca {
+            // zberač nemá žiadny obrázok balíka – len zdroj
+            Some((t, 0, _)) if cerstve(t) => zo_zdroja,
+            // všetko z výberu zberača už na karte je
+            Some((t, _, 0)) if cerstve(t) => Praca::Nic,
+            _ => Praca::Kopia,
+        }
+    }
+}
+
+/// **H335:** balík ďalšieho kroku – najprv ten, ktorého žiadosť u zberača čaká (odpoveď sa hneď spracuje a pýta sa
+/// ďalší obrázok toho istého balíka), inak po kruhu prvý, ktorý má prácu.
+fn dalsi_balik(
+    baliky: &[String],
+    stavy: &std::collections::HashMap<String, StavBalika>,
+    cakajuci: Option<&str>,
+    kolo: usize,
+    teraz: Instant,
+    zdroj: bool,
+) -> Option<(usize, Praca)> {
+    if let Some(i) = cakajuci.and_then(|b| baliky.iter().position(|m| m == b)) {
+        return Some((i, Praca::Kopia));
+    }
+    (0..baliky.len()).map(|j| (kolo + j) % baliky.len()).find_map(|i| {
+        let p = stavy.get(&baliky[i]).map_or(Praca::Kopia, |s| s.praca(teraz, zdroj));
+        (p != Praca::Nic).then_some((i, p))
+    })
+}
+
+/// **Služba fotiek šetriča** – jedno vlákno s nízkou prioritou.
+///
+/// **H335 (vlastník 19. 12.: na karte 02 len 5 obrázkov; šetrič sa zapína po 1 min, sťahovanie chcelo 2 min Domova
+/// bez šetriča – podmienka takmer nikdy nenastala):** vlákno pracuje **samo** – hotové obrázky zo servera zberača
+/// kopíruje po jednom každých [`KROK_KOPIE`] **aj počas šetriča a pri zhasnutom obraze**, keď to dovolí `smie`
+/// (film nehrá, 2 min bez klávesu, krabička pod stropom strážcu). Kopírovanie je len zápis hotového súboru na
+/// kartu (overenie odtlačku) – žiadne dekódovanie ani sieť mimo domu. **Zo zdroja** (sťahovanie a úprava obrázka)
+/// ide ako doteraz len krok za minútu a len so súhlasom slučky Domova ([`Pokyn::zdroj`] – Domov na obrazovke bez
+/// šetriča), keď zberač neodpovedá alebo balík nemá. Keď nie je čo robiť, vlákno spí [`BEZ_PRACE`].
 pub struct SluzbaFotiek {
-    tx: mpsc::Sender<Vec<String>>,
+    tx: mpsc::Sender<Pokyn>,
 }
 
 impl SluzbaFotiek {
-    pub fn spusti() -> Option<SluzbaFotiek> {
-        let (tx, rx) = mpsc::channel::<Vec<String>>();
+    pub fn spusti(smie: Box<dyn Fn() -> bool + Send>) -> Option<SluzbaFotiek> {
+        let (tx, rx) = mpsc::channel::<Pokyn>();
         std::thread::Builder::new()
             .name("setrice".into())
             .spawn(move || {
@@ -415,44 +500,81 @@ impl SluzbaFotiek {
                 let mut stavy: std::collections::HashMap<String, StavBalika> = Default::default();
                 let mut kolo = 0usize;
                 let mut vsetky_do: Option<Instant> = None;
-                // H246: začiatok posledného kroku – najviac jeden krok za minútu aj pri nahromadených žiadostiach
+                // H246: začiatok posledného kroku zo zdroja – najviac jeden za minútu
+                let mut posledny_zdroj: Option<Instant> = None;
                 let mut posledny: Option<Instant> = None;
                 let otvor = na_karte(true);
                 // H252: balík, pre ktorý čaká žiadosť o obrázok zo zberača (proces 1), a odkedy
                 let mut cakajuci: Option<(String, Instant)> = None;
-                while let Ok(mena) = rx.recv() {
-                    let teraz = Instant::now();
-                    if vsetky_do.is_some_and(|t| teraz < t)
-                        || posledny.is_some_and(|t| teraz < t + Duration::from_secs(50))
-                    {
+                let mut baliky: Vec<String> = Vec::new();
+                let mut cakaj = BEZ_PRACE;
+                loop {
+                    let mut zdroj = false;
+                    match rx.recv_timeout(cakaj) {
+                        Ok(p) => {
+                            zdroj = p.zdroj;
+                            baliky = p.baliky;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // nahromadené pokyny – platí posledný
+                    while let Ok(p) = rx.try_recv() {
+                        zdroj = p.zdroj;
+                        baliky = p.baliky;
+                    }
+                    cakaj = BEZ_PRACE;
+                    if baliky.is_empty() {
                         continue;
                     }
-                    let Some(meno) = (0..mena.len())
-                        .map(|i| &mena[(kolo + i) % mena.len()])
-                        .find(|m| stavy.get(*m).and_then(|s| s.pokoj_do).is_none_or(|t| teraz >= t))
-                    else {
+                    let teraz = Instant::now();
+                    // krok najviac raz za KROK_KOPIE (pokyn slučky môže prísť hocikedy)
+                    if let Some(t) = posledny
+                        && teraz < t + KROK_KOPIE
+                    {
+                        cakaj = (t + KROK_KOPIE).saturating_duration_since(teraz).max(Duration::from_secs(1));
+                        continue;
+                    }
+                    // človek, film alebo teplo – neskôr (bez práce s kartou)
+                    if !smie() {
+                        cakaj = 3 * KROK_KOPIE;
+                        continue;
+                    }
+                    let zdroj = zdroj
+                        && vsetky_do.is_none_or(|t| teraz >= t)
+                        && posledny_zdroj.is_none_or(|t| teraz >= t + ODSTUP_ZDROJA);
+                    let cak = cakajuci.as_ref().map(|c| c.0.as_str());
+                    let Some((i, mut praca)) = dalsi_balik(&baliky, &stavy, cak, kolo, teraz, zdroj) else {
                         continue;
                     };
-                    kolo += 1;
-                    let Some(b) = st::balik(meno) else { continue };
+                    let meno = baliky[i].clone();
+                    if cakajuci.is_none() {
+                        kolo = i + 1;
+                    }
+                    let Some(b) = st::balik(&meno) else { continue };
                     let s = stavy.entry(meno.clone()).or_default();
-                    s.pokoj_do = None;
                     let mut o = || otvor();
                     posledny = Some(teraz);
-                    // H252: najprv hotové obrázky zo servera zberača (LAN); zo zdroja len keď ich zberač nemá
-                    if let Some(r) =
-                        zo_zberaca(meno, &mut o, s, &mut cakajuci, Path::new(PRIECINOK_RUN), teraz)
-                    {
-                        if let Some(r) = r {
-                            println!("{r}");
+                    cakaj = KROK_KOPIE;
+                    if praca == Praca::Kopia {
+                        // H252: hotové obrázky zo servera zberača (LAN); zo zdroja len keď ich zberač nemá
+                        match zo_zberaca(&meno, &mut o, s, &mut cakajuci, Path::new(PRIECINOK_RUN), teraz) {
+                            Some(r) => {
+                                if let Some(r) = r {
+                                    println!("{r}");
+                                }
+                                continue;
+                            }
+                            None => praca = s.praca(teraz, zdroj),
                         }
-                        while rx.try_recv().is_ok() {}
+                    }
+                    if praca != Praca::Zdroj {
                         continue;
                     }
+                    s.pokoj_do = None;
+                    posledny_zdroj = Some(teraz);
                     let k = s.stahovanie.krok_s(&mut o, &b, &mut siet, &uprav, st::Limity::KRABICKA);
-                    // žiadosti z času kroku sa zahodia – ďalší krok až po novej (pokoj a teplota overené znova)
-                    while rx.try_recv().is_ok() {}
-                    let (riadok, odklad) = vyhodnot(meno, &k, s, Instant::now());
+                    let (riadok, odklad) = vyhodnot(&meno, &k, s, Instant::now());
                     vsetky_do = odklad.map(|d| Instant::now() + d);
                     if let Some(r) = riadok {
                         println!("{r}");
@@ -463,11 +585,9 @@ impl SluzbaFotiek {
         Some(SluzbaFotiek { tx })
     }
 
-    /// Žiadosť o jeden krok (vlákno ho vybaví, keď môže).
-    pub fn dopln(&self, baliky: Vec<String>) {
-        if !baliky.is_empty() {
-            let _ = self.tx.send(baliky);
-        }
+    /// Pokyn slučky Domova: balíky zvoleného šetriča a súhlas so sťahovaním zo zdroja.
+    pub fn dopln(&self, baliky: Vec<String>, zdroj: bool) {
+        let _ = self.tx.send(Pokyn { baliky, zdroj });
     }
 }
 
@@ -687,6 +807,132 @@ mod skusky {
     use super::*;
     use crate::setric_album::{PrikazAlbumu, SluzbaAlbumu, SpravaAlbumu};
     use std::sync::Arc;
+
+    /// Zbierka skúšky na „serveri“: `n` obrázkov balíka `meno`, ktorých obsah začína `znak`.
+    fn zbierka(koren: &Path, meno: &str, n: u8, znak: u8) {
+        let b = st::balik(meno).unwrap();
+        let mut z = st::Zoznam::citaj(&koren.join(meno));
+        std::fs::create_dir_all(koren.join(meno)).unwrap();
+        for i in 0..n {
+            let d = vec![0xFF, 0xD8, 0xFF, znak, i, 9];
+            let subor = format!("{znak:02x}{i:014x}.jpg");
+            std::fs::write(koren.join(meno).join(&subor), &d).unwrap();
+            let p = st::Polozka {
+                id: format!("commons:File:{znak}-{i}.jpg"),
+                licencia: Some(st::Licencia::Cc0),
+                ..Default::default()
+            };
+            z.zaznamy.push(st::Zaznam {
+                subor,
+                bajtov: d.len() as u64,
+                odtlacok: st::odtlacok(&d),
+                polozka: p,
+            });
+        }
+        z.zapis(&koren.join(meno), b.nadpis("sk")).unwrap();
+    }
+
+    /// **H335 – krabička len kopíruje, strop a výmenu určuje zberač:** naplnenie po strop výberu, v novom mesiaci
+    /// výmena (starší von, iný dnu – balík sa nezmenší), a plný balík bez označenia na výmenu: nič sa nezmaže
+    /// a zberač sa nepýta dokola (ďalšia žiadosť až po čase).
+    #[test]
+    fn h335_kopirovanie_zo_zberaca_strop_a_vymena() {
+        let t = priecinok("h335-kopia");
+        let (server, karta, run) = (t.join("server"), t.join("karta"), t.join("run"));
+        zbierka(&server, "slovensko", 9, 1);
+        std::fs::create_dir_all(&karta).unwrap();
+        let k2 = karta.clone();
+        let mut otvor = move || Some(Box::new(k2.clone()) as Box<dyn AsRef<Path>>);
+        let mut s = StavBalika::default();
+        let mut cak = None;
+        let t0 = Instant::now();
+        // kroky po 20 s; proces 1 a zberač odpovedia medzi krokmi výberom mesiaca `m`
+        let mut kroky = |s: &mut StavBalika, od: u64, m: u32| -> (usize, usize) {
+            let v = st::Vyber { strop: 4, vymena: 2, mesiac: m, bajtov: u64::MAX };
+            let (mut novych, mut vymen) = (0, 0);
+            for k in 0..12u64 {
+                let teraz = t0 + Duration::from_secs(od + 20 * k);
+                let r = zo_zberaca("slovensko", &mut otvor, s, &mut cak, &run, teraz);
+                assert!(r.is_some(), "zberač pomáha – zo zdroja nie");
+                if let Some(x) = r.flatten() {
+                    assert!(x.contains("obrázok zo servera zberača"), "{x}");
+                    assert!(!x.contains("File:") && !x.contains(".jpg"), "do denníka len počty: {x}");
+                    novych += 1;
+                    vymen += usize::from(x.contains("výmenou za starší"));
+                }
+                if let Ok(d) = std::fs::read(run.join(SUBOR_ZIADOSTI)) {
+                    let _ = std::fs::remove_file(run.join(SUBOR_ZIADOSTI));
+                    std::fs::write(run.join(SUBOR_ODPOVEDE), st::odpoved_obrazka_s(&server, &d, &v).unwrap())
+                        .unwrap();
+                }
+            }
+            (novych, vymen)
+        };
+        assert_eq!(kroky(&mut s, 0, 0), (4, 0), "naplnenie po strop výberu");
+        assert_eq!(st::odtlacky_na_karte(&karta.join("slovensko")).len(), 4);
+        assert_eq!(s.praca(t0 + Duration::from_secs(240), false), Praca::Nic, "všetko z výberu je");
+        // o mesiac (zberač sa znova pýta po BEZ_ZBERACA): dva staršie von, dva iné dnu
+        let neskor = BEZ_ZBERACA.as_secs() + 600;
+        assert_eq!(s.praca(t0 + Duration::from_secs(neskor), false), Praca::Kopia);
+        assert_eq!(kroky(&mut s, neskor, 1), (2, 2));
+        assert_eq!(
+            st::odtlacky_na_karte(&karta.join("slovensko")).len(),
+            4,
+            "balík sa nezmenšil ani neprerástol"
+        );
+        assert_eq!(st::pocet_obrazkov(&server.join("slovensko")), 9, "v zbierke zberača sa nič nemaže");
+        // plný balík bez výmeny: karta má 4 vlastné obrázky (import), zberač ponúka iné a nič na vyradenie
+        let karta2 = t.join("karta2");
+        zbierka(&karta2, "slovensko", 4, 2);
+        let k3 = karta2.clone();
+        let mut otvor2 = move || Some(Box::new(k3.clone()) as Box<dyn AsRef<Path>>);
+        let (mut s2, mut cak2) = (StavBalika::default(), None);
+        let _ = std::fs::remove_file(run.join(SUBOR_ODPOVEDE));
+        let v = st::Vyber { strop: 4, vymena: 2, mesiac: 0, bajtov: u64::MAX };
+        assert_eq!(zo_zberaca("slovensko", &mut otvor2, &mut s2, &mut cak2, &run, t0), Some(None));
+        let d = std::fs::read(run.join(SUBOR_ZIADOSTI)).unwrap();
+        let _ = std::fs::remove_file(run.join(SUBOR_ZIADOSTI));
+        std::fs::write(run.join(SUBOR_ODPOVEDE), st::odpoved_obrazka_s(&server, &d, &v).unwrap()).unwrap();
+        let r = zo_zberaca("slovensko", &mut otvor2, &mut s2, &mut cak2, &run, t0 + KROK_KOPIE);
+        assert!(r.flatten().is_some_and(|x| x.contains("už je alebo limit")));
+        assert!(!run.join(SUBOR_ZIADOSTI).exists(), "plný balík – zberač sa nepýta dokola");
+        assert_eq!(s2.praca(t0 + 2 * KROK_KOPIE, true), Praca::Nic);
+        assert_eq!(st::odtlacky_na_karte(&karta2.join("slovensko")).len(), 4, "nič sa nezmazalo");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// **H335:** výber balíka a práce v kroku služby – čakajúca žiadosť má prednosť, hotový balík sa preskočí,
+    /// zo zdroja len so súhlasom slučky Domova (počas šetriča nikdy) a len keď zberač nepomôže.
+    #[test]
+    fn h335_praca_sluzby_fotiek() {
+        let t0 = Instant::now();
+        let neskor = t0 + Duration::from_secs(60);
+        let baliky = vec!["slovensko".to_string(), "zem-z-vesmiru".to_string()];
+        let mut stavy: std::collections::HashMap<String, StavBalika> = Default::default();
+        // nič známe – kopírovanie, po kruhu
+        assert_eq!(dalsi_balik(&baliky, &stavy, None, 0, neskor, false), Some((0, Praca::Kopia)));
+        assert_eq!(dalsi_balik(&baliky, &stavy, None, 1, neskor, false), Some((1, Praca::Kopia)));
+        // čakajúca žiadosť má prednosť pred kruhom
+        assert_eq!(
+            dalsi_balik(&baliky, &stavy, Some("zem-z-vesmiru"), 0, neskor, true),
+            Some((1, Praca::Kopia))
+        );
+        // slovensko hotové (výber 80, ostáva 0) → ďalší balík; oba hotové → nič (vlákno spí BEZ_PRACE)
+        stavy.entry("slovensko".into()).or_default().zo_zberaca = Some((t0, 80, 0));
+        assert_eq!(dalsi_balik(&baliky, &stavy, None, 0, neskor, true), Some((1, Praca::Kopia)));
+        stavy.entry("zem-z-vesmiru".into()).or_default().zo_zberaca = Some((t0, 80, 0));
+        assert_eq!(dalsi_balik(&baliky, &stavy, None, 0, neskor, true), None);
+        assert_eq!(dalsi_balik(&baliky, &stavy, None, 0, t0 + BEZ_ZBERACA, false), Some((0, Praca::Kopia)));
+        // zberač balík nemá alebo neodpovedá: zo zdroja len so súhlasom (Domov bez šetriča) a mimo odkladu balíka
+        let mut s = StavBalika { zo_zberaca: Some((t0, 0, 0)), ..Default::default() };
+        assert_eq!((s.praca(neskor, true), s.praca(neskor, false)), (Praca::Zdroj, Praca::Nic));
+        s = StavBalika { bez_zberaca_do: Some(t0 + BEZ_ZBERACA), ..Default::default() };
+        assert_eq!((s.praca(neskor, true), s.praca(neskor, false)), (Praca::Zdroj, Praca::Nic));
+        s.pokoj_do = Some(t0 + Duration::from_secs(3600));
+        assert_eq!(s.praca(neskor, true), Praca::Nic, "balík zo zdroja odložený (plný, chyby)");
+        assert_eq!(s.praca(t0 + BEZ_ZBERACA, true), Praca::Kopia, "po čase znova zberač");
+        assert!(KROK_KOPIE < ODSTUP_ZDROJA && KROK_KOPIE < BEZ_PRACE);
+    }
 
     /// **H252:** služba fotiek berie obrázky zo servera zberača: žiadosť pre proces 1 (odtlačky, ktoré má), odpoveď
     /// zberača do balíka na karte; bez odpovede po čase zo zdroja; server bez obrázkov balíka – zo zdroja.

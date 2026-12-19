@@ -322,6 +322,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | sklenik_korene::hyfa::ZIADOST_ODTLACOK
                     | sklenik_korene::hyfa::ZIADOST_NASTAV
                     | sklenik_korene::hyfa::ZIADOST_MERANIE
+                    | sklenik_korene::rozvrh::ZIADOST_ODTLACOK
+                    | sklenik_korene::rozvrh::ZIADOST_NASTAV
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -506,6 +508,26 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     }
                 }
             }
+            // H335: PC sa pýta na odtlačok ROZVRH.TXT servera a posiela iný (len server ho prijme)
+            Some(sklenik_korene::rozvrh::ZIADOST_ODTLACOK) if z.server => (
+                zber::odpoved(
+                    &kluc,
+                    &nonce,
+                    &format!("ok odtlacok={}", crate::rozvrh::ROZVRH.odtlacok_servera(&z.sklad.koren)),
+                ),
+                None,
+            ),
+            Some(sklenik_korene::rozvrh::ZIADOST_NASTAV) if z.server => {
+                match crate::rozvrh::ROZVRH.prijmi_od_pc(&z.sklad.koren, &sprava.obsah) {
+                    Ok((o, ulozene)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok odtlacok={o}")),
+                        ulozene.map(|p| format!("ROZVRH.TXT od PC prijatý ({p}) – H335")),
+                    ),
+                    Err(e) => {
+                        (zber::odpoved(&kluc, &nonce, &format!("chyba {e}")), Some(format!("{od}: {e}")))
+                    }
+                }
+            }
             // H306: PC ohlasuje meranie internetu – server mu odpovie „obsadene“, keď práve meria sám
             Some(sklenik_korene::hyfa::ZIADOST_MERANIE) if z.server => {
                 (zber::odpoved(&kluc, &nonce, &z.internet.ohlasenie_pc(&sprava)), None)
@@ -549,9 +571,14 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             // H252: krabička v LAN berie hotové obrázky šetriča zo `_setrice\<balík>\` (jeden na žiadosť); do okna nič
             // (každú minútu – len chyby)
             Some(sklenik_korene::setrice::ZIADOST_OBRAZOK) => {
-                match sklenik_korene::setrice::odpoved_obrazka(
+                // H335: výber pre krabičky podľa stratégie rozvrhu – strop balíka a mesačná výmena (krabička len
+                // kopíruje hotové súbory; čo vyradí zo svojej karty, povie zberač)
+                let st = crate::rozvrh::ROZVRH.rozvrh(&z.sklad.koren, z.server).strategia;
+                let c = (z.cas)();
+                match sklenik_korene::setrice::odpoved_obrazka_s(
                     &crate::setrice::priecinok(&z.sklad.koren),
                     &sprava.obsah,
+                    &sklenik_korene::setrice::Vyber::podla(st.na_krabicke, st.vymena_mesacne, c.0, c.1),
                 ) {
                     Ok(d) => (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), None),
                     Err(e) => {

@@ -76,6 +76,8 @@ mod obrazy;
 mod verejne;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
 mod setrice;
+// H335: ROZVRH.TXT – rozvrh práce krabičiek a stratégia obrázkov šetriča (PC → server)
+mod rozvrh;
 // H301: robot používateľ – riadky ROBOT do denníka dňa a denný súhrn v MERANIA (nič sa nemaže ani neprepisuje)
 mod robot;
 mod zoznam;
@@ -677,6 +679,7 @@ fn main() {
             let mut chyba_tematickych = String::new();
             let mut chyba_krajin = String::new();
             let mut chyba_hyfy = String::new();
+            let mut chyba_rozvrhu = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -772,6 +775,22 @@ fn main() {
                                 Err(e) if e != chyba_hyfy => {
                                     hlas(&format!("HYFA.TXT: {e}"));
                                     chyba_hyfy = e;
+                                }
+                                Err(_) => {}
+                            }
+                            // H335: ROZVRH.TXT vedľa HYFA.TXT – serveru len pri inom odtlačku (rovnaká chyba raz)
+                            if let Some(t) = rozvrh::ROZVRH.nove_hlasenie(&z.sklad.koren, false) {
+                                hlas(&t);
+                            }
+                            match rozvrh::ROZVRH.posli_serveru(&mut sv, &z.sklad.koren) {
+                                Ok(Some(popis)) => {
+                                    chyba_rozvrhu.clear();
+                                    hlas(&format!("ROZVRH.TXT odovzdaný serveru ({popis}) – H335"))
+                                }
+                                Ok(None) => {}
+                                Err(e) if e != chyba_rozvrhu => {
+                                    hlas(&format!("ROZVRH.TXT: {e}"));
+                                    chyba_rozvrhu = e;
                                 }
                                 Err(_) => {}
                             }
@@ -934,7 +953,31 @@ fn main() {
             krajiny::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone());
             // H240: fotky šetričov z Wikimedia Commons – sťahuje len server (zdieľaný priečinok vlastníka ich
             // dostane synchronizáciou; nič sa nemaže)
-            setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone());
+            // H335: čas (mimo okna domácnosti a meraní internetu), zdroje a mesačný strop zbierky podľa ROZVRH.TXT
+            let brana = {
+                let z = z.clone();
+                std::sync::Arc::new(move || {
+                    let (n, _) = z.internet.hyfa.nastavenie(&z.sklad.koren, z.server);
+                    let c = (z.cas)();
+                    setrice::Brana {
+                        rok: c.0,
+                        mesiac: c.1,
+                        minuta_dna: c.3 * 60 + c.4,
+                        prednost: n.internet_prednost,
+                        okna_merani: n
+                            .merania
+                            .iter()
+                            .map(|m| {
+                                (
+                                    (m + 1440 - sklenik_korene::hyfa::PAUZA_PRED_MIN) % 1440,
+                                    (m + sklenik_korene::hyfa::PAUZA_PO_MIN) % 1440,
+                                )
+                            })
+                            .collect(),
+                    }
+                })
+            };
+            setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone(), brana);
         }
     }
     // H240: balíky zip šetričov – každý zberač zo svojich obrázkov (na PC v zdieľanom priečinku `_setrice\balicky\`)

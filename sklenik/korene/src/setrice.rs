@@ -43,6 +43,9 @@ pub const SIRKA: usize = 1920;
 pub const VYSKA: usize = 1080;
 /// Krabička: najviac bajtov všetkých balíkov na karte (H240: 150 MiB).
 pub const NAJVIAC_BAJTOV_KARTY: u64 = 150 << 20;
+/// **H335:** strop obrázkov jedného balíka na karte krabičky, keď ho zberač nepovie (`na_krabicke=` v `ROZVRH.TXT`,
+/// zdôvodnenie pri `rozvrh::Strategia`); [`Balik::najviac`] ostáva hornou hranicou.
+pub const STROP_KRABICKY: usize = 80;
 /// Server zberača: najviac obrázkov balíka (ukladá „všetky“ – toto je len poistka).
 pub const NAJVIAC_POLOZIEK_SERVERA: usize = 5000;
 /// Najväčší stiahnutý obrázok (zmenšenina zo zdroja).
@@ -203,6 +206,28 @@ impl Balik {
             "en" => &self.nadpisy[2],
             _ => &self.nadpisy[1],
         }
+    }
+}
+
+/// **H335:** zdroj, z ktorého sa pýta parameter `par` balíka `b` – jednotka rozvrhu práce („jeden zdroj – jeden
+/// pracovník“, `rozvrh::ZDROJE`): balík zdroja `commons` má všetky parametre z Commons, balík `umenie` má zdroj
+/// v predpone parametra (`met:`, `aic:`, `cma:`, `webumenia:`, `commons:`).
+pub fn zdroj_parametra<'a>(b: &'a Balik, par: &'a str) -> &'a str {
+    if b.zdroj == "commons" {
+        return "commons";
+    }
+    match par.split_once(':') {
+        Some((z, _)) if crate::rozvrh::ZDROJE.contains(&z) => z,
+        _ => &b.zdroj,
+    }
+}
+
+impl Balik {
+    /// **H335:** ten istý balík len s parametrami zdrojov `zdroje` (pracovník sťahuje len svoje zdroje).
+    pub fn len_zdroje(&self, zdroje: &[String]) -> Balik {
+        let mut b = self.clone();
+        b.parametre.retain(|p| zdroje.iter().any(|z| z == zdroj_parametra(self, p)));
+        b
     }
 }
 
@@ -1336,22 +1361,135 @@ pub fn ziadost_obrazka_z_bajtov(
     Ok((balik.to_string(), mam))
 }
 
-/// Odpoveď zberača: koľko celých obrázkov balíka má, koľko z nich krabička ešte nemá a jeden z nich.
+/// Odpoveď zberača: koľko obrázkov výberu balíka má, koľko z nich krabička ešte nemá a jeden z nich.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OdpovedObrazka {
     pub na_serveri: usize,
     pub zostava: usize,
     pub obrazok: Option<(Zaznam, Vec<u8>)>,
+    /// **H335:** strop obrázkov balíka na krabičke (starý zberač ho nepovie)
+    pub strop: Option<usize>,
+    /// **H335:** odtlačky obrázkov, ktoré krabička má a do výberu už nepatria – pri plnom balíku ich smie vymeniť
+    pub vyrad: Vec<String>,
 }
 
-/// **Server:** odpoveď z priečinka balíkov `koren` (`_setrice`) – prvý celý obrázok, ktorý krabička nemá.
+/// **H335 – výber obrázkov balíka pre krabičky** (rozhoduje zberač, krabička len kopíruje): zo zbierky sa vyberie
+/// najviac `strop` obrázkov a `bajtov`; každý mesiac sa okno výberu posunie o `vymena` obrázkov.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vyber {
+    pub strop: usize,
+    pub vymena: usize,
+    /// poradie mesiaca ([`mesiac_vyberu`])
+    pub mesiac: u32,
+    pub bajtov: u64,
+}
+
+impl Vyber {
+    /// Celá zbierka (starý spôsob H252 – skúšky).
+    pub const VSETKO: Vyber = Vyber { strop: usize::MAX, vymena: 0, mesiac: 0, bajtov: u64::MAX };
+
+    /// Výber podľa stratégie: strop a výmena z rozvrhu, karta rozdelená medzi balíky rovnakým dielom.
+    pub fn podla(strop: usize, vymena: usize, rok: i32, mesiac: u32) -> Vyber {
+        let balikov = baliky().len().max(1) as u64;
+        Vyber { strop, vymena, mesiac: mesiac_vyberu(rok, mesiac), bajtov: NAJVIAC_BAJTOV_KARTY / balikov }
+    }
+}
+
+/// Poradie mesiaca od decembra 2026 (0) – posun okna výberu.
+pub fn mesiac_vyberu(rok: i32, mesiac: u32) -> u32 {
+    ((i64::from(rok) - 2026) * 12 + i64::from(mesiac) - 12).clamp(0, 100_000) as u32
+}
+
+/// **H335:** výber zo zoznamu zbierky – bez stavu a rovnaký pre všetky krabičky: záznamy zoradené podľa odtlačku
+/// (rovnomerne premiešané – vo výbere sú všetky kategórie zdroja, nie prvých 80 z jednej), okno `strop` záznamov
+/// od miesta `mesiac × vymena` dokola. Mesačne teda `vymena` starších vypadne a `vymena` iných príde; po obehu
+/// zbierky sa obrázky vracajú. Nový obrázok zbierky sa zaradí podľa svojho odtlačku.
+pub fn vyber<'a>(zaznamy: &'a [Zaznam], v: &Vyber) -> Vec<&'a Zaznam> {
+    let mut z: Vec<&Zaznam> = zaznamy.iter().collect();
+    z.sort_by(|a, b| a.odtlacok.cmp(&b.odtlacok).then_with(|| a.subor.cmp(&b.subor)));
+    let n = z.len();
+    if n == 0 {
+        return z;
+    }
+    let od = if n <= v.strop { 0 } else { (v.mesiac as usize).wrapping_mul(v.vymena) % n };
+    let mut bajtov = 0u64;
+    let mut von = Vec::new();
+    for i in 0..n.min(v.strop) {
+        let x = z[(od + i) % n];
+        if bajtov.saturating_add(x.bajtov) > v.bajtov {
+            break;
+        }
+        bajtov += x.bajtov;
+        von.push(x);
+    }
+    von
+}
+
+/// **H335:** [`je_cely`] s pamäťou procesu – súbor s tou istou cestou, veľkosťou a časom zmeny sa číta celý len raz
+/// (server zberača odpovedá krabičkám každú minútu; predtým pri každej žiadosti čítal celú zbierku balíka).
+pub fn je_cely_raz(dir: &Path, z: &Zaznam) -> bool {
+    /// cesta, veľkosť, čas zmeny a odtlačok overeného súboru
+    type Overeny = (PathBuf, u64, u128, String);
+    static OVERENE: std::sync::Mutex<Option<HashSet<Overeny>>> = std::sync::Mutex::new(None);
+    let p = dir.join(&z.subor);
+    let Ok(m) = std::fs::metadata(&p) else { return false };
+    if !m.is_file() || m.len() != z.bajtov {
+        return false;
+    }
+    let cas = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_nanos());
+    let kluc = (p, z.bajtov, cas, z.odtlacok.clone());
+    if OVERENE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&kluc)) {
+        return true;
+    }
+    let cely = std::fs::read(&kluc.0).is_ok_and(|d| odtlacok(&d) == z.odtlacok);
+    if cely {
+        let mut s = OVERENE.lock().unwrap_or_else(|e| e.into_inner());
+        let s = s.get_or_insert_with(HashSet::new);
+        if s.len() >= 4 * NAJVIAC_POLOZIEK_SERVERA {
+            s.clear();
+        }
+        s.insert(kluc);
+    }
+    cely
+}
+
+/// **Server:** odpoveď z priečinka balíkov `koren` (`_setrice`) – prvý celý obrázok, ktorý krabička nemá (celá
+/// zbierka – [`Vyber::VSETKO`]).
 pub fn odpoved_obrazka(koren: &Path, d: &[u8]) -> Result<Vec<u8>, String> {
+    odpoved_obrazka_s(koren, d, &Vyber::VSETKO)
+}
+
+/// **Server (H335):** odpoveď z výberu `v` – prvý celý obrázok výberu, ktorý krabička nemá; hlavička navyše povie
+/// strop balíka na krabičke a odtlačky, ktoré krabička má a do výberu už nepatria (`vyrad=` – najviac 8, len
+/// obrázky zbierky zberača; cudzie obrázky krabičky zberač nepozná a nevyraďuje). Staršia krabička polia navyše
+/// nečíta. V priečinku zberača sa nič nemení.
+pub fn odpoved_obrazka_s(koren: &Path, d: &[u8], v: &Vyber) -> Result<Vec<u8>, String> {
     let (balik, mam) = ziadost_obrazka_z_bajtov(d).map_err(str::to_string)?;
     let dir = koren.join(&balik);
     let zoznam = Zoznam::citaj(&dir);
-    let cele: Vec<&Zaznam> = zoznam.zaznamy.iter().filter(|z| je_cely(&dir, z)).collect();
+    let cele: Vec<&Zaznam> = vyber(&zoznam.zaznamy, v).into_iter().filter(|z| je_cely_raz(&dir, z)).collect();
     let nove: Vec<&&Zaznam> = cele.iter().filter(|z| !mam.contains(&z.odtlacok)).collect();
-    let mut t = format!("na_serveri={} zostava={}\n", cele.len(), nove.len()).into_bytes();
+    let mut t = format!("na_serveri={} zostava={}", cele.len(), nove.len());
+    if v.strop != usize::MAX {
+        t += &format!(" strop={}", v.strop);
+        let vo_vybere: HashSet<&str> = cele.iter().map(|z| z.odtlacok.as_str()).collect();
+        let vyrad: Vec<&str> = zoznam
+            .zaznamy
+            .iter()
+            .map(|z| z.odtlacok.as_str())
+            .filter(|o| mam.contains(*o) && !vo_vybere.contains(o))
+            .take(8)
+            .collect();
+        if !vyrad.is_empty() {
+            t += &format!(" vyrad={}", vyrad.join(","));
+        }
+    }
+    t.push('\n');
+    let mut t = t.into_bytes();
     if let Some(z) = nove.first() {
         let data = std::fs::read(dir.join(&z.subor))
             .map_err(|e| format!("obrázok sa nedá čítať ({:?})", e.kind()))?;
@@ -1368,11 +1506,22 @@ pub fn odpoved_obrazka_z_bajtov(d: &[u8]) -> Option<OdpovedObrazka> {
     let hlavicka = std::str::from_utf8(&d[..k1]).ok()?;
     let mut na_serveri = None;
     let mut zostava = None;
+    let mut strop = None;
+    let mut vyrad = Vec::new();
     for c in hlavicka.split_whitespace() {
         if let Some(n) = c.strip_prefix("na_serveri=") {
             na_serveri = n.parse().ok();
         } else if let Some(n) = c.strip_prefix("zostava=") {
             zostava = n.parse().ok();
+        } else if let Some(n) = c.strip_prefix("strop=") {
+            strop = n.parse::<usize>().ok().filter(|n| *n > 0);
+        } else if let Some(n) = c.strip_prefix("vyrad=") {
+            vyrad = n
+                .split(',')
+                .filter(|o| o.starts_with("b3:") && o.len() <= 40)
+                .take(8)
+                .map(str::to_string)
+                .collect();
         }
     }
     let zvysok = &d[k1 + 1..];
@@ -1383,11 +1532,11 @@ pub fn odpoved_obrazka_z_bajtov(d: &[u8]) -> Option<OdpovedObrazka> {
         }
         None => None,
     };
-    Some(OdpovedObrazka { na_serveri: na_serveri?, zostava: zostava?, obrazok })
+    Some(OdpovedObrazka { na_serveri: na_serveri?, zostava: zostava?, obrazok, strop, vyrad })
 }
 
 /// **Krabička:** obrázok zo zberača do balíka na karte (`koren` = `ORCHIDEA/PAMAT/SETRICE`) – ako import: overí
-/// veľkosť, odtlačok a JPEG, rovnaké id ani súbor neprepíše, dodrží najviac obrázkov balíka a `limit_bajtov`.
+/// veľkosť, odtlačok a JPEG, rovnaké id ani súbor neprepíše, dodrží [`STROP_KRABICKY`] a `limit_bajtov`.
 /// `Ok(true)` = pribudol.
 pub fn pridaj_zo_zberaca(
     koren: &Path,
@@ -1396,6 +1545,23 @@ pub fn pridaj_zo_zberaca(
     d: &[u8],
     limit_bajtov: u64,
 ) -> Result<bool, String> {
+    pridaj_zo_zberaca_s(koren, balik_meno, z, d, limit_bajtov, None, &[]).map(|(pribudol, _)| pribudol)
+}
+
+/// **Krabička (H335):** ako [`pridaj_zo_zberaca`] so stropom balíka od zberača (`strop`, inak [`STROP_KRABICKY`];
+/// nikdy nad [`Balik::najviac`]) a **výmenou**: keď je balík plný (počet alebo bajty karty), za nový obrázok sa
+/// z karty krabičky vyradí **jeden** obrázok z `vyrad` (tie zberač označil ako staršie mimo výberu); bez takého
+/// sa nič nepridá ani nezmaže. Balík na karte sa teda výmenou nikdy nezmenší. Karta krabičky nie je priečinok
+/// meraní – tam sa nemaže nič. Vráti (pribudol, vyradený).
+pub fn pridaj_zo_zberaca_s(
+    koren: &Path,
+    balik_meno: &str,
+    z: Zaznam,
+    d: &[u8],
+    limit_bajtov: u64,
+    strop: Option<usize>,
+    vyrad: &[String],
+) -> Result<(bool, bool), String> {
     let Some(b) = balik(balik_meno) else { return Err("neznámy balík šetriča".into()) };
     // H254: aj strop jedného obrázka ako import zo zipu ([`NAJVIAC_OBRAZOK`])
     if d.len() as u64 != z.bajtov
@@ -1411,15 +1577,45 @@ pub fn pridaj_zo_zberaca(
         || zoznam.podla_suboru(&z.subor).is_some()
         || dir.join(&z.subor).exists()
     {
-        return Ok(false);
+        return Ok((false, false));
     }
-    if zoznam.zaznamy.len() >= b.najviac || bajtov_spolu(koren).saturating_add(z.bajtov) > limit_bajtov {
-        return Ok(false);
+    let strop = strop.unwrap_or(STROP_KRABICKY).min(b.najviac);
+    let mut vyradeny = false;
+    if zoznam.zaznamy.len() >= strop || bajtov_spolu(koren).saturating_add(z.bajtov) > limit_bajtov {
+        let Some(i) = zoznam.zaznamy.iter().position(|x| vyrad.contains(&x.odtlacok)) else {
+            return Ok((false, false));
+        };
+        let stary = zoznam.zaznamy.remove(i);
+        // po výmene jedného za jeden musí balík stále sedieť do stropu aj na kartu
+        if zoznam.zaznamy.len() >= strop
+            || bajtov_spolu(koren).saturating_sub(stary.bajtov).saturating_add(z.bajtov) > limit_bajtov
+        {
+            return Ok((false, false));
+        }
+        if je_meno_obrazka(&stary.subor) {
+            match std::fs::remove_file(dir.join(&stary.subor)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("starší obrázok sa nedá vyradiť ({:?})", e.kind())),
+            }
+        }
+        vyradeny = true;
     }
     zapis_obrazok(&dir, &z.subor, d).map_err(|e| format!("obrázok sa nezapísal ({:?})", e.kind()))?;
     zoznam.zaznamy.push(z);
     zoznam.zapis(&dir, b.nadpis("sk")).map_err(|e| format!("zoznam sa nezapísal ({:?})", e.kind()))?;
-    Ok(true)
+    Ok((true, vyradeny))
+}
+
+/// **Krabička (H335):** odtlačky obrázkov balíka, ktoré na karte naozaj sú (súbor s veľkosťou zo zoznamu) – do
+/// žiadosti zberaču; záznam bez súboru sa nepočíta (zberač ho môže poslať znova).
+pub fn odtlacky_na_karte(dir: &Path) -> Vec<String> {
+    Zoznam::citaj(dir)
+        .zaznamy
+        .into_iter()
+        .filter(|z| std::fs::metadata(dir.join(&z.subor)).is_ok_and(|m| m.len() == z.bajtov))
+        .map(|z| z.odtlacok)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1944,5 +2140,152 @@ mod skusky {
         assert_eq!(pribudlo, 3);
         assert!(ziadost_obrazka_z_bajtov(b"balik=../x\n").is_err());
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Zbierka skúšky: `n` obrázkov balíka slovensko na „serveri“ (rôzne odtlačky).
+    fn zbierka(server: &Path, n: usize) -> Zoznam {
+        let b = balik("slovensko").unwrap();
+        let mut zoznam = Zoznam::default();
+        for i in 0..n {
+            let d = vec![0xFF, 0xD8, 0xFF, (i >> 8) as u8, i as u8, 7, 7, 7];
+            let subor = format!("{i:016x}.jpg");
+            zapis_obrazok(&server.join("slovensko"), &subor, &d).unwrap();
+            let p = Polozka {
+                id: format!("commons:File:{i}.jpg"),
+                licencia: Some(Licencia::Cc0),
+                ..Default::default()
+            };
+            zoznam.zaznamy.push(Zaznam { subor, bajtov: d.len() as u64, odtlacok: odtlacok(&d), polozka: p });
+        }
+        zoznam.zapis(&server.join("slovensko"), b.nadpis("sk")).unwrap();
+        zoznam
+    }
+
+    /// **H335 – výber:** strop, mesačný posun o `vymena`, rozpočet bajtov, stálosť (rovnaký výber pri rovnakom
+    /// mesiaci) a malá zmena výberu, keď do zbierky pribudne obrázok.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h335_vyber_strop_a_mesacna_vymena() {
+        let t = priecinok("h335-vyber");
+        let z = zbierka(&t, 40);
+        let o = |v: &[&Zaznam]| v.iter().map(|x| x.odtlacok.clone()).collect::<HashSet<String>>();
+        let m = |mesiac| Vyber { strop: 12, vymena: 3, mesiac, bajtov: u64::MAX };
+        let (a, a2, b) = (vyber(&z.zaznamy, &m(0)), vyber(&z.zaznamy, &m(0)), vyber(&z.zaznamy, &m(1)));
+        assert_eq!(a.len(), 12);
+        assert_eq!(o(&a), o(&a2), "bez stavu – rovnaký výber");
+        assert_eq!(o(&a).intersection(&o(&b)).count(), 9, "mesačne sa vymenia 3 z 12");
+        // po obehu zbierky (40 obrázkov, posun 3) sa vystriedali všetky
+        let vsetky: HashSet<String> = (0..14).flat_map(|i| o(&vyber(&z.zaznamy, &m(i)))).collect();
+        assert_eq!(vsetky.len(), 40);
+        // zbierka menšia ako strop – všetko, bez posunu
+        assert_eq!(vyber(&z.zaznamy[..5], &m(7)).len(), 5);
+        // rozpočet bajtov (obrázok skúšky má 8 B)
+        assert_eq!(vyber(&z.zaznamy, &Vyber { bajtov: 40, ..m(0) }).len(), 5);
+        assert!(vyber(&[], &m(0)).is_empty());
+        // nový obrázok v zbierke zmení výber najviac o jeden obrázok
+        let mut vacsia = z.clone();
+        let d = b"\xFF\xD8\xFFnovy".to_vec();
+        vacsia.zaznamy.push(Zaznam {
+            subor: "ffff.jpg".into(),
+            bajtov: d.len() as u64,
+            odtlacok: odtlacok(&d),
+            polozka: Polozka { id: "commons:File:novy.jpg".into(), ..Default::default() },
+        });
+        assert!(o(&a).difference(&o(&vyber(&vacsia.zaznamy, &m(0)))).count() <= 1);
+        assert_eq!((mesiac_vyberu(2026, 12), mesiac_vyberu(2027, 1), mesiac_vyberu(2028, 3)), (0, 1, 15));
+        assert_eq!(mesiac_vyberu(2020, 1), 0);
+        let v = Vyber::podla(80, 10, 2027, 2);
+        assert_eq!((v.strop, v.vymena, v.mesiac), (80, 10, 2));
+        assert_eq!(v.bajtov * baliky().len() as u64, NAJVIAC_BAJTOV_KARTY);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// **H335 – krabička len kopíruje a strieda:** zberač dáva obrázky výberu po jednom; pri plnom balíku krabička
+    /// za nový obrázok vyradí jeden, ktorý zberač označil (`vyrad=`) – balík sa nezmenší ani neprerastie strop,
+    /// na serveri sa nič nezmení; bez označenia sa nič nemaže. Stará krabička (bez výmeny) polia navyše nečíta.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h335_kopirovanie_strop_a_vymena_na_krabicke() {
+        let t = priecinok("h335-vymena");
+        let (server, karta) = (t.join("server"), t.join("karta"));
+        let z = zbierka(&server, 20);
+        let kolo = |mesiac: u32, karta: &Path| -> (usize, usize) {
+            let v = Vyber { strop: 6, vymena: 2, mesiac, bajtov: u64::MAX };
+            let (mut pribudlo, mut vyradene) = (0, 0);
+            for _ in 0..30 {
+                let mam = odtlacky_na_karte(&karta.join("slovensko"));
+                let odp = odpoved_obrazka_s(&server, &ziadost_obrazka("slovensko", &mam), &v).unwrap();
+                let o = odpoved_obrazka_z_bajtov(&odp).unwrap();
+                assert_eq!((o.na_serveri, o.strop), (6, Some(6)));
+                let Some((zz, d)) = o.obrazok else {
+                    assert_eq!(o.zostava, 0);
+                    break;
+                };
+                let (p, w) =
+                    pridaj_zo_zberaca_s(karta, "slovensko", zz, &d, u64::MAX, o.strop, &o.vyrad).unwrap();
+                assert!(p, "obrázok výberu sa na kartu zmestí (strop alebo výmena)");
+                pribudlo += 1;
+                vyradene += usize::from(w);
+                assert!(odtlacky_na_karte(&karta.join("slovensko")).len() <= 6, "nikdy nad strop");
+            }
+            (pribudlo, vyradene)
+        };
+        assert_eq!(kolo(0, &karta), (6, 0), "prvé naplnenie po strop – nič sa nevyradí");
+        assert_eq!(kolo(0, &karta), (0, 0), "ten istý mesiac – nič na práci");
+        assert_eq!(kolo(1, &karta), (2, 2), "nový mesiac – dva staršie von, dva iné dnu");
+        let na_karte = odtlacky_na_karte(&karta.join("slovensko"));
+        assert_eq!(na_karte.len(), 6);
+        let v1 = Vyber { strop: 6, vymena: 2, mesiac: 1, bajtov: u64::MAX };
+        let vyber1: HashSet<String> = vyber(&z.zaznamy, &v1).iter().map(|x| x.odtlacok.clone()).collect();
+        assert_eq!(
+            na_karte.iter().cloned().collect::<HashSet<_>>(),
+            vyber1,
+            "na karte je práve výber mesiaca"
+        );
+        // na karte ostali len súbory zo zoznamu (vyradené sú preč), server má stále všetko
+        let suborov = std::fs::read_dir(karta.join("slovensko")).unwrap().count();
+        assert_eq!(suborov, 6 + 1, "6 obrázkov a ZOZNAM.TXT");
+        assert_eq!(pocet_obrazkov(&server.join("slovensko")), 20, "v zbierke zberača sa nič nemaže");
+        // plný balík bez označenia od zberača: nič sa nepridá ani nezmaže
+        let cudzi = z.zaznamy.iter().find(|x| !vyber1.contains(&x.odtlacok)).unwrap().clone();
+        let d = std::fs::read(server.join("slovensko").join(&cudzi.subor)).unwrap();
+        assert_eq!(
+            pridaj_zo_zberaca_s(&karta, "slovensko", cudzi.clone(), &d, u64::MAX, Some(6), &[]).unwrap(),
+            (false, false)
+        );
+        assert_eq!(odtlacky_na_karte(&karta.join("slovensko")).len(), 6);
+        // strop od zberača nikdy nad najviac balíka; bez stropu (starý zberač) platí STROP_KRABICKY
+        assert!(STROP_KRABICKY <= balik("slovensko").unwrap().najviac);
+        // záznam bez súboru sa do žiadosti nepočíta
+        let prvy = Zoznam::citaj(&karta.join("slovensko")).zaznamy[0].clone();
+        std::fs::remove_file(karta.join("slovensko").join(&prvy.subor)).unwrap();
+        assert_eq!(odtlacky_na_karte(&karta.join("slovensko")).len(), 5);
+        // stará krabička: hlavička s poľami navyše sa prečíta, celá zbierka bez stropu ako doteraz
+        let stara =
+            odpoved_obrazka_z_bajtov(&odpoved_obrazka(&server, &ziadost_obrazka("slovensko", &[])).unwrap());
+        let stara = stara.unwrap();
+        assert_eq!((stara.na_serveri, stara.strop, stara.vyrad.len()), (20, None, 0));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// **H335:** zdroj parametra a balík len so zdrojmi pracovníka.
+    #[test]
+    fn h335_zdroje_balika() {
+        let s = balik("slovensko").unwrap();
+        assert!(s.parametre.iter().all(|p| zdroj_parametra(&s, p) == "commons"));
+        let u = balik("slovenske-umenie").unwrap();
+        let zdroje: HashSet<&str> = u.parametre.iter().map(|p| zdroj_parametra(&u, p)).collect();
+        assert_eq!(zdroje, HashSet::from(["webumenia", "commons"]));
+        let len_web = u.len_zdroje(&["webumenia".to_string()]);
+        assert!(
+            !len_web.parametre.is_empty() && len_web.parametre.iter().all(|p| p.starts_with("webumenia:"))
+        );
+        assert!(s.len_zdroje(&["met".to_string()]).parametre.is_empty());
+        // každý parameter zabudovaných balíkov patrí známemu zdroju rozvrhu
+        for b in baliky() {
+            for p in &b.parametre {
+                assert!(crate::rozvrh::ZDROJE.contains(&zdroj_parametra(&b, p)), "{} {p}", b.meno);
+            }
+        }
     }
 }
