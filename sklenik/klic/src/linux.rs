@@ -2237,6 +2237,15 @@ fn nahraj_firmver_videa(zariadenie: &str) {
     }
 }
 
+/// **H334b:** Domov je predvolený – TV krabička bez riadku `domov=` (staršie karty „len na meranie“) sa správa ako
+/// s `domov=ano` (šablóna SADIČA ho má); výslovné `domov=nie` platí. Server zberača Domov nemá. Riadok sa dopíše
+/// aj na kartu ([`crate::jednotne_nastavenie`]).
+fn predvol_domov(n: &mut NastavenieZariadenia) {
+    if n.domov.is_none() && !crate::server_zberaca::je_server(n) {
+        n.domov = Some(true);
+    }
+}
+
 fn nacitaj_nastavenie(supis: &Supis) -> Option<(String, NastavenieZariadenia)> {
     let mena: Vec<String> = supis.ulozisko.iter().map(|u| u.meno.clone()).collect();
     nacitaj_nastavenie_z(&mena)
@@ -2255,10 +2264,11 @@ fn nacitaj_nastavenie_z(mena: &[String]) -> Option<(String, NastavenieZariadenia
             continue;
         }
         if let Ok(text) = sklenik_karta::citaj_nastavenie(&mut f) {
-            let (n, upozornenia) = NastavenieZariadenia::z_textu(&text);
+            let (mut n, upozornenia) = NastavenieZariadenia::z_textu(&text);
             for up in upozornenia {
                 hlas(&format!("nastavenie ({cesta}): {up}"));
             }
+            predvol_domov(&mut n);
             return Some((cesta, n));
         }
     }
@@ -3333,6 +3343,9 @@ pub fn spusti() {
     // H317: základ chladenia na karte (MERANIA/HYFA_CHLADENIE.TXT) – načíta sa raz, zapíše pri zmene
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_zaklad_nacitany = false;
+    // H334b: jednotné nastavenie karty – chýbajúce `domov=ano` a `hyfa=ano` (zapnutá zberačom) do SKLENIK.TXT
+    #[cfg(target_pointer_width = "64")]
+    let mut jednotne = crate::jednotne_nastavenie::Jednotne::nove(start);
     // H317: denný súhrn zdravia Hýfou (`HYFA zdravie …`)
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_zdravie = crate::hyfa_zdravie::ZdravieDna::novy();
@@ -5753,6 +5766,21 @@ pub fn spusti() {
                         crate::domov_zberaca::pytaj_sa_hned_na_hyfu();
                     }
                     let rezim_hyfy = rezim_hyfy.0;
+                    // H334b: na kartu sa dopíše `domov=ano` (TV krabička mimo servera zberača) a `hyfa=ano`, keď ju
+                    // zberač domácnosti zapol na diaľku – riadok `NASTAVENIE_KARTY` pri každom pokuse
+                    {
+                        use sklenik_korene::hyfa::RezimHyfy as R;
+                        let server =
+                            nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+                        let chce_domov = tv && !server && nastavenie.is_some();
+                        let chce_hyfu = chce_domov
+                            && karta_hyfa.is_none()
+                            && matches!(n_hyfy.dialka, Some(R::Plna | R::Sledovanie));
+                        let film_teraz = tv_domov.prehrava() || film.bezi();
+                        if let Some(r) = jednotne.krok(Instant::now(), film_teraz, chce_domov, chce_hyfu) {
+                            hlas_aj_zberacu(&r);
+                        }
+                    }
                     crate::hyfa::REZIM
                         .store(crate::hyfa::rezim_do_cisla(rezim_hyfy), std::sync::atomic::Ordering::Relaxed);
                     let plna_hyfa = rezim_hyfy == sklenik_korene::hyfa::RezimHyfy::Plna;
