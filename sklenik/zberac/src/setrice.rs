@@ -87,8 +87,77 @@ pub fn priecinok(koren: &Path) -> PathBuf {
     koren.join(st::PRIECINOK_ZBERACA)
 }
 
+/// **H335:** čo vlákno sťahovania potrebuje vedieť o čase a domácnosti (dá hlavný program zberača).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brana {
+    pub rok: i32,
+    pub mesiac: u32,
+    pub minuta_dna: u32,
+    /// okno prednosti domácnosti z `HYFA.TXT` (keď ho `ROZVRH.TXT` neurčí)
+    pub prednost: (u32, u32),
+    /// okná meraní internetu (minúty dňa)
+    pub okna_merani: Vec<(u32, u32)>,
+}
+
+/// **H335:** obrázkov balíka, ktoré do priečinka `dir` pribudli od začiatku mesiaca `rok`-`mesiac` (čas zmeny súboru
+/// – obrázok zbierky sa zapíše raz a nikdy neprepíše, čas zmeny je teda čas stiahnutia; bez stavu navyše).
+pub fn pribudlo_v_mesiaci(dir: &Path, rok: i32, mesiac: u32) -> usize {
+    let od = sklenik_korene::cas::dni_z_datumu(rok, mesiac, 1).saturating_mul(86_400).max(0) as u64;
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| st::je_meno_obrazka(&e.file_name().to_string_lossy()))
+        .filter_map(|e| e.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok())
+        .filter(|t| t.as_secs() >= od)
+        .count()
+}
+
+/// **H335 – smie server teraz sťahovať balík `b`?** Podľa rozvrhu: zdroje, ktoré má server zberača (ostatné má
+/// krabička z rozvrhu – jeden zdroj, jeden pracovník), a stratégia zbierky (základ, mesačný strop, konečný strop).
+/// `Ok(balík len s parametrami zdrojov servera)`, inak dôvod do denníka (len počty) – zdroj sa vtedy **vôbec
+/// nepýta** (ani na zoznam).
+pub fn smie_balik(
+    rozvrh: &sklenik_korene::rozvrh::Rozvrh,
+    brana: &Brana,
+    b: &st::Balik,
+    dir: &Path,
+) -> Result<st::Balik, String> {
+    use sklenik_korene::rozvrh as kr;
+    // stav krabičiek server zatiaľ neposudzuje (žiadna krabička zber neohlásila) – všetky zdroje má server
+    let moje = rozvrh.zdroje_pre(kr::ZBERAC, &[]);
+    let len_moje = b.len_zdroje(&moje);
+    if len_moje.parametre.is_empty() {
+        return Err(format!("{} – zdroje balíka má podľa rozvrhu krabička", b.meno));
+    }
+    let dir = dir.join(&b.meno);
+    let (pocet, tento_mesiac) = (st::pocet_obrazkov(&dir), pribudlo_v_mesiaci(&dir, brana.rok, brana.mesiac));
+    let s = &rozvrh.strategia;
+    if !s.smie_pribudnut(pocet, tento_mesiac) {
+        return Err(if pocet >= s.zbierka_strop {
+            format!("{} – zbierka {pocet} obrázkov, strop {} – nesťahuje sa", b.meno, s.zbierka_strop)
+        } else {
+            format!(
+                "{} – zbierka {pocet} obrázkov, tento mesiac pribudlo {tento_mesiac} z {} – ďalšie budúci mesiac",
+                b.meno, s.zbierka_mesacne
+            )
+        });
+    }
+    Ok(len_moje)
+}
+
+/// H335: balík, ktorý práve nesmie pribúdať (mesačný strop, zdroje má krabička), sa posúdi znova o toľko.
+const POSUDIT_PO: Duration = Duration::from_secs(6 * 3600);
+
 /// **Sťahovanie na serveri zberača** – vlákno: v pokoji a chlade jeden krok za minútu po kruhu cez balíky.
-pub fn spusti_stahovanie(koren: PathBuf, hlas: Arc<dyn Fn(&str) + Send + Sync>) {
+/// **H335:** len v čase podľa rozvrhu (mimo okna domácnosti a meraní internetu), len zdroje servera a len kým to
+/// stratégia zbierky dovolí ([`smie_balik`]) – po naplnení základu najviac `zbierka_mesacne` obrázkov balíka
+/// mesačne.
+pub fn spusti_stahovanie(
+    koren: PathBuf,
+    hlas: Arc<dyn Fn(&str) + Send + Sync>,
+    brana: Arc<dyn Fn() -> Brana + Send + Sync>,
+) {
     let _ = std::thread::Builder::new().name("setrice".into()).spawn(move || {
         let dir = priecinok(&koren);
         let baliky = st::baliky();
@@ -103,6 +172,10 @@ pub fn spusti_stahovanie(koren: PathBuf, hlas: Arc<dyn Fn(&str) + Send + Sync>) 
             baliky.iter().map(|_| (st::Stahovanie::default(), None, 0)).collect();
         let mut kolo = 0usize;
         let mut v_teple = false;
+        // H335: posledný ohlásený dôvod (čas, balíky) – do denníka len pri zmene
+        let mut mimo_casu: Option<&'static str> = None;
+        let mut ohlasene: Vec<String> = baliky.iter().map(|_| String::new()).collect();
+        let mut zdroje_balika: Vec<String> = baliky.iter().map(|_| String::new()).collect();
         loop {
             let pokoj = crate::krajiny::do_pokoja();
             if !pokoj.is_zero() {
@@ -118,6 +191,23 @@ pub fn spusti_stahovanie(koren: PathBuf, hlas: Arc<dyn Fn(&str) + Send + Sync>) 
                 continue;
             }
             v_teple = false;
+            // H335: rozvrh – čas práce
+            if let Some(t) = crate::rozvrh::ROZVRH.nove_hlasenie(&koren, true) {
+                hlas(&t);
+            }
+            let rozvrh = crate::rozvrh::ROZVRH.rozvrh(&koren, true);
+            let br = brana();
+            match rozvrh.smie_teraz(br.minuta_dna, br.prednost, &br.okna_merani) {
+                Err(dovod) => {
+                    if mimo_casu != Some(dovod) {
+                        mimo_casu = Some(dovod);
+                        hlas(&format!("šetriče s fotkami: sťahovanie čaká – {dovod} (rozvrh H335)"));
+                    }
+                    std::thread::sleep(Duration::from_secs(120));
+                    continue;
+                }
+                Ok(()) => mimo_casu = None,
+            }
             let teraz = Instant::now();
             let Some(i) = (0..baliky.len())
                 .map(|j| (kolo + j) % baliky.len())
@@ -127,9 +217,31 @@ pub fn spusti_stahovanie(koren: PathBuf, hlas: Arc<dyn Fn(&str) + Send + Sync>) 
                 continue;
             };
             kolo = i + 1;
-            let b = &baliky[i];
             let (s, pokoj_do, chyb) = &mut stavy[i];
             *pokoj_do = None;
+            // H335: zdroje servera a stratégia zbierky – keď balík nesmie pribúdať, zdroj sa nepýta vôbec
+            let b = match smie_balik(&rozvrh, &br, &baliky[i], &dir) {
+                Ok(b) => b,
+                Err(dovod) => {
+                    *pokoj_do = Some(teraz + POSUDIT_PO);
+                    if ohlasene[i] != dovod {
+                        hlas(&format!("šetriče s fotkami: {dovod} (stratégia H335)"));
+                        ohlasene[i] = dovod;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            };
+            // iné zdroje balíka ako pri poslednom kroku (zmena rozvrhu) – prechod parametrov od začiatku
+            let kluc = b.parametre.join(";");
+            if zdroje_balika[i] != kluc {
+                if !zdroje_balika[i].is_empty() {
+                    s.znova();
+                }
+                zdroje_balika[i] = kluc;
+            }
+            ohlasene[i].clear();
+            let b = &b;
             let k = s.krok(&dir, b, &mut siet, &uprav, st::Limity::SERVER);
             let mut cakaj = ODSTUP;
             let riadok = match &k {
@@ -344,5 +456,63 @@ mod skusky {
         assert!(!treba_zip(&zip, std::slice::from_ref(&zoz), teraz), "zip mladší ako 24 h");
         assert!(treba_zip(&zip, std::slice::from_ref(&zoz), teraz + Duration::from_secs(90_000)));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H335 – stratégia zbierky na serveri:** základ sa plní bez mesačného stropu, potom najviac `zbierka_mesacne`
+    /// obrázkov balíka za mesiac a konečný strop; balík, ktorého zdroje má podľa rozvrhu krabička, server nesťahuje
+    /// (dnes zber žiadna krabička nevie – všetko server). V zbierke sa pritom nič nemaže.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h335_server_stahuje_podla_strategie() {
+        use sklenik_korene::rozvrh::Rozvrh;
+        let dir = priecinok("h335-strategia");
+        let b = st::balik("slovensko").unwrap();
+        let c = sklenik_korene::cas::miestny(
+            SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64,
+        );
+        let brana =
+            |rok, mesiac| Brana { rok, mesiac, minuta_dna: 600, prednost: (1020, 1380), okna_merani: vec![] };
+        let teraz = brana(c.0, c.1);
+        let buduci = brana(c.0 + 1, c.1);
+        let r = Rozvrh::z_textu("zbierka_zaklad=3\nzbierka_mesacne=2\nzbierka_strop=6\n");
+        // prázdna zbierka – smie, celý balík (všetky zdroje má server)
+        assert_eq!(smie_balik(&r, &teraz, &b, &dir).unwrap().parametre, b.parametre);
+        // zbierka: n obrázkov so zoznamom (stiahnuté „teraz“)
+        let napln = |n: usize| {
+            let d = dir.join("slovensko");
+            std::fs::create_dir_all(&d).unwrap();
+            let mut z = st::Zoznam::default();
+            for i in 0..n {
+                let subor = format!("{i:016x}.jpg");
+                std::fs::write(d.join(&subor), [0xFF, 0xD8, 0xFF, i as u8]).unwrap();
+                z.zaznamy.push(st::Zaznam {
+                    subor,
+                    bajtov: 4,
+                    odtlacok: format!("b3:{i:032x}"),
+                    polozka: st::Polozka {
+                        id: format!("commons:File:{i}.jpg"),
+                        licencia: Some(st::Licencia::Cc0),
+                        ..Default::default()
+                    },
+                });
+            }
+            z.zapis(&d, "Slovensko").unwrap();
+        };
+        napln(2);
+        assert_eq!(pribudlo_v_mesiaci(&dir.join("slovensko"), c.0, c.1), 2);
+        assert_eq!(pribudlo_v_mesiaci(&dir.join("slovensko"), c.0 + 1, c.1), 0);
+        assert!(smie_balik(&r, &teraz, &b, &dir).is_ok(), "pod základom aj nad mesačným stropom");
+        napln(4);
+        let e = smie_balik(&r, &teraz, &b, &dir).unwrap_err();
+        assert!(e.contains("zbierka 4 obrázkov, tento mesiac pribudlo 4 z 2"), "{e}");
+        assert!(smie_balik(&r, &buduci, &b, &dir).is_ok(), "nový mesiac – znova smie");
+        napln(6);
+        let e = smie_balik(&r, &buduci, &b, &dir).unwrap_err();
+        assert!(e.contains("strop 6"), "{e}");
+        assert_eq!(st::pocet_obrazkov(&dir.join("slovensko")), 6, "nič sa nemaže");
+        // zdroj commons má podľa rozvrhu krabička 03, ale zber ešte neohlásila – sťahuje server
+        let v1 = Rozvrh::default();
+        assert!(smie_balik(&v1, &buduci, &b, &dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

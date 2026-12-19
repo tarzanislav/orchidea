@@ -33,6 +33,8 @@ pub mod oznacenia_s3;
 /// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
 pub mod pocasie;
 mod pole;
+/// H335: `ROZVRH.TXT` – rozvrh práce krabičiek (jeden zdroj – jeden pracovník) a stratégia obrázkov šetriča.
+pub mod rozvrh;
 /// H240: šetriče s obrázkami z voľných zdrojov – balíky, zdroje (Commons), sťahovanie, ZOZNAM.TXT, zip a import.
 pub mod setrice;
 /// H241: zdroj „umenie“ šetričov Svetové maliarstvo a Slovenské umenie – The Met, AIC, CMA, Web umenia, Commons.

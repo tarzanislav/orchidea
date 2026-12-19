@@ -1,0 +1,28 @@
+# ROZVRH.TXT – rozvrh práce krabičiek a stratégia obrázkov šetriča (H335, 19. 12. 2026)
+#
+# Tento súbor je zabudovaný v systéme (sklenik/korene/src/rozvrh.rs) a platí, kým vlastný ROZVRH.TXT nie je.
+# Vlastný súbor sa ukladá vedľa HYFA.TXT (vedľa priečinka meraní na PC) v kódovaní UTF-8; zberač na PC ho pri zmene
+# odovzdá serveru zberača. Chybný riadok sa preskočí (zberač ho ohlási v denníku), ostatné platia.
+#
+# Čas: zo zdrojov sa nesťahuje v okne domácnosti (bez riadku okno_domacnosti= platí prednosť z HYFA.TXT,
+# predvolene 17:00-23:00) ani počas meraní internetu.
+# okno_domacnosti=17:00-23:00
+#
+# Stratégia obrázkov (počty na jeden balík šetriča):
+na_krabicke=80          # strop na karte krabičky (striedanie po 30 s – 40 min bez opakovania; 4 balíky asi 134 MB)
+vymena_mesacne=10       # toľko obrázkov sa na krabičke mesačne vymení (staršie von, iné dnu)
+zbierka_zaklad=240      # do tohto počtu sa zbierka v priečinku meraní naplní bez mesačného stropu
+zbierka_mesacne=8       # potom najviac toľko nových obrázkov za kalendárny mesiac
+zbierka_strop=600       # konečný strop zbierky (v priečinku meraní sa nič nemaže – len sa prestane sťahovať)
+#
+# Krabičky (len čísla). Úlohy: zber (sťahuje svoje zdroje), nahradnik (prevezme zdroj krabičky, ktorá nemôže),
+# kopia (len kopíruje hotové súbory zo zberača), sledovanie, nic. Jeden zdroj smie mať len jedna krabička
+# (limit zdroja platí na domáce pripojenie); zdroje: commons, met, aic, cma, webumenia.
+# teplo_najviac = teplotný strop práce v °C (odhad – upraviť podľa merania); plagaty_pre = pre ktoré krabičky
+# pripravuje plagáty v cieľovej veľkosti. Zdroj, ktorého krabička nemôže a náhradník tiež nie, sťahuje server zberača.
+krabicka=06 uloha=zber zdroje=met,aic,cma,webumenia teplo_najviac=60 plagaty_pre=02
+krabicka=03 uloha=zber zdroje=commons teplo_najviac=60
+krabicka=05 uloha=nahradnik teplo_najviac=55
+krabicka=04 uloha=sledovanie
+krabicka=02 uloha=kopia
+krabicka=01 uloha=nic
