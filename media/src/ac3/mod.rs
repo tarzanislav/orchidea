@@ -390,6 +390,74 @@ impl StavRamca {
     }
 }
 
+/// **H332:** úrovne miešania a hlasitosti z BSI rámca (A/52 §5.4.2.4–5.4.2.8, príloha D §2.3.1, príloha E §2.3.1) –
+/// podľa nich sa mieša na stereo LoRo ([`koeficienty_stereo_toku`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UrovneMiesania {
+    /// Úroveň predného stredného kanála `clev` (lineárne): `cmixlev`, pri alternatívnej syntaxi (bsid 6) a E-AC-3
+    /// `lorocmixlev`.
+    pub stred: f32,
+    /// Úroveň zadných (bočných) kanálov `slev`: `surmixlev`, resp. `lorosurmixlev`.
+    pub zadne: f32,
+    /// `dialnorm` (1–31 = −1 až −31 dB; 0 je vyhradená) – len údaj, hlasitosť sa podľa neho nemení.
+    pub dialnorm: u8,
+    /// `compr` (silná kompresia režimu RF, §7.7.2), ak ho rámec má – len údaj, nepoužíva sa.
+    pub compr: Option<u8>,
+}
+
+/// H332: úroveň −3 dB (2^−1/2), −4,5 dB (2^−3/4) a −6 dB.
+const UROVEN_3: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const UROVEN_4_5: f32 = 0.594_603_56;
+const UROVEN_6: f32 = 0.5;
+/// H332: 3-bitové kódy úrovne stredu (tabuľky D2.3 a D2.5): +3; +1,5; 0; −1,5; −3; −4,5; −6 dB; −∞.
+const STRED_3_BITY: [f32; 8] =
+    [std::f32::consts::SQRT_2, 1.189_207_1, 1.0, 0.840_896_4, UROVEN_3, UROVEN_4_5, UROVEN_6, 0.0];
+/// H332: 3-bitové kódy úrovne zadných (tabuľky D2.4 a D2.6): kódy 0–2 sú vyhradené – dekodér má použiť −1,5 dB.
+const ZADNE_3_BITY: [f32; 8] =
+    [0.840_896_4, 0.840_896_4, 0.840_896_4, 0.840_896_4, UROVEN_3, UROVEN_4_5, UROVEN_6, 0.0];
+
+impl UrovneMiesania {
+    /// AC-3 pred čítaním BSI: stred −3 dB, zadné −3 dB (kódy „00“ tabuliek 5.9 a 5.10).
+    pub const AC3: UrovneMiesania =
+        UrovneMiesania { stred: UROVEN_3, zadne: UROVEN_3, dialnorm: 0, compr: None };
+    /// E-AC-3 bez údajov o miešaní (`mixmdate = 0`): norma predvolené úrovne neurčuje – stredné hodnoty −4,5 dB
+    /// a −6 dB, ktoré A/52 odporúča pri vyhradených kódoch AC-3 (§5.4.2.4, §5.4.2.5); rovnako mieša rozhodca.
+    pub const EAC3: UrovneMiesania =
+        UrovneMiesania { stred: UROVEN_4_5, zadne: UROVEN_6, dialnorm: 0, compr: None };
+}
+
+/// **H332:** koeficienty zmiešania na stereo **LoRo podľa úrovní toku** (A/52 §7.8.2) pre kanály rámca **v poradí
+/// toku** (kanály plnej šírky podľa acmod, potom LFE): `Lo = L + clev·C + slev·Ls`, `Ro = R + clev·C + slev·Rs`,
+/// jediný zadný kanál `0,7·slev·S` do oboch strán. **LFE sa nemieša** (§7.8: zmiešanie LFE je voliteľné – do
+/// reproduktorov televízora basy pod 120 Hz nepatria, len by brali rozsah). Každá strana je normovaná ako
+/// [`crate::hdmi::zmiesanie_stereo`]: súčet štvorcov ≤ 1 a súčet koeficientov ≤ 2 – špičky nad plný rozsah rieši
+/// obmedzovač výstupu (delenie súčtom podľa §7.8.1 by zvuk stíšilo o ďalších 4,6 dB). `None` pre mono, stereo a 1+1
+/// (nič sa nemieša – platia koeficienty prevodníka).
+pub fn koeficienty_stereo_toku(acmod: u8, u: UrovneMiesania) -> Option<[[f32; 2]; 6]> {
+    let (c, s) = (f64::from(u.stred), f64::from(u.zadne));
+    let jeden = s * std::f64::consts::FRAC_1_SQRT_2;
+    let (l, r) = ([1.0, 0.0], [0.0, 1.0]);
+    let mut k = [[0f64; 2]; 6];
+    let kanaly: &[[f64; 2]] = match acmod {
+        3 => &[l, [c, c], r],
+        4 => &[l, r, [jeden, jeden]],
+        5 => &[l, [c, c], r, [jeden, jeden]],
+        6 => &[l, r, [s, 0.0], [0.0, s]],
+        7 => &[l, [c, c], r, [s, 0.0], [0.0, s]],
+        _ => return None,
+    };
+    k[..kanaly.len()].copy_from_slice(kanaly);
+    for strana in 0..2 {
+        let sucet: f64 = k.iter().map(|x| x[strana]).sum();
+        let vykon: f64 = k.iter().map(|x| x[strana] * x[strana]).sum::<f64>().sqrt();
+        let delitel = vykon.max(sucet / 2.0);
+        if delitel > 1.0 {
+            k.iter_mut().for_each(|x| x[strana] /= delitel);
+        }
+    }
+    Some(k.map(|x| [x[0] as f32, x[1] as f32]))
+}
+
 /// Dekodér AC-3: jeden rámec → 1536 vzoriek každého kanála.
 #[derive(Clone, Debug)]
 pub struct DekoderAc3 {
@@ -401,6 +469,14 @@ pub struct DekoderAc3 {
     oneskorenie_stereo: [[f32; 256]; 2],
     /// H124: posledný rámec bol dekódovaný so zmiešaním na stereo (pri zmene režimu sa oneskorenie vynuluje).
     rezim_stereo: bool,
+    /// H332: úrovne miešania posledného rámca (BSI).
+    pub(super) urovne: UrovneMiesania,
+    /// **H332:** zmiešanie na stereo ([`DekoderAc3::dekoduj_ramec_stereo`]) úrovňami toku
+    /// ([`koeficienty_stereo_toku`]) namiesto odovzdaných koeficientov – pri 3 a viac kanáloch plnej šírky.
+    /// Predvolene vypnuté; prehrávač ([`dekoder::Ac3Dekoder`]) ho zapína.
+    pub miesanie_podla_toku: bool,
+    /// H332: koeficienty zmiešania posledného rámca v poradí toku.
+    posledne_zmiesanie: [[f32; 2]; 6],
     nahoda: u32,
     hlavicka: Option<Hlavicka>,
     statistika: StatistikaAc3,
@@ -459,6 +535,9 @@ impl DekoderAc3 {
             oneskorenie: [[0.0; 256]; 6],
             oneskorenie_stereo: [[0.0; 256]; 2],
             rezim_stereo: false,
+            urovne: UrovneMiesania::AC3,
+            miesanie_podla_toku: false,
+            posledne_zmiesanie: [[0.0; 2]; 6],
             nahoda: 0x2545_F491,
             hlavicka: None,
             statistika: StatistikaAc3::default(),
@@ -499,6 +578,19 @@ impl DekoderAc3 {
         let v = self.koeficienty_eac3(ramec, false);
         let p = self.polohy_eac3.take().unwrap_or_default();
         v.map(|_| p)
+    }
+
+    /// H332: úrovne miešania a hlasitosti posledného rámca (BSI).
+    pub fn urovne_miesania(&self) -> UrovneMiesania {
+        self.urovne
+    }
+
+    /// H332: koeficienty (ľavý, pravý), ktorými sa zmiešal posledný rámec na stereo – kanály v spoločnom poradí
+    /// (ako výstup [`DekoderAc3::dekoduj_ramec`]).
+    pub fn posledne_zmiesanie(&self) -> Vec<[f32; 2]> {
+        self.hlavicka.map_or_else(Vec::new, |h| {
+            h.poradie_vystupu().iter().map(|&ch| self.posledne_zmiesanie[ch]).collect()
+        })
     }
 
     pub fn reset(&mut self) {
@@ -633,6 +725,13 @@ impl DekoderAc3 {
                 k[ch] = kc;
             }
         }
+        // H332: úrovne miešania z BSI tohto rámca (zmena medzi rámcami sa prelína oknom – prekrytie je lineárne)
+        if self.miesanie_podla_toku
+            && let Some(podla_toku) = koeficienty_stereo_toku(h.acmod, self.urovne)
+        {
+            k = podla_toku;
+        }
+        self.posledne_zmiesanie = k;
         for (blk, (koef, blksw)) in bloky.iter().enumerate() {
             let mut kratke = [false; 6];
             kratke[..nfchans].copy_from_slice(&blksw[..nfchans]);
@@ -676,21 +775,24 @@ impl DekoderAc3 {
         let mut b = Bity { data: ramec, poloha: 40 };
         // BSI (tabuľka 5.2)
         b.preskoc(5 + 3 + 3); // bsid, bsmod, acmod (už v hlavičke)
-        if h.acmod & 1 != 0 && h.acmod != 1 {
-            b.preskoc(2); // cmixlev
+        // H332: úrovne miešania (tabuľky 5.9 a 5.10; vyhradený kód „11“ = stredná hodnota −4,5 dB, resp. −6 dB)
+        let mut u = UrovneMiesania::AC3;
+        let (ma_stred, ma_zadne) = (h.acmod & 1 != 0 && h.acmod != 1, h.acmod & 4 != 0);
+        if ma_stred {
+            u.stred = [UROVEN_3, UROVEN_4_5, UROVEN_6, UROVEN_4_5][b.citaj(2) as usize]; // cmixlev
         }
-        if h.acmod & 4 != 0 {
-            b.preskoc(2); // surmixlev
+        if ma_zadne {
+            u.zadne = [UROVEN_3, UROVEN_6, 0.0, UROVEN_6][b.citaj(2) as usize]; // surmixlev
         }
         if h.acmod == 2 {
             b.preskoc(2); // dsurmod
         }
         b.preskoc(1); // lfeon
         for druhy in 0..if h.acmod == 0 { 2 } else { 1 } {
-            let _ = druhy;
-            b.preskoc(5); // dialnorm
-            if b.priznak() {
-                b.preskoc(8); // compr
+            let dialnorm = b.citaj(5) as u8;
+            let compr = if b.priznak() { Some(b.citaj(8) as u8) } else { None };
+            if druhy == 0 {
+                (u.dialnorm, u.compr) = (dialnorm, compr);
             }
             if b.priznak() {
                 b.preskoc(8); // langcod
@@ -701,8 +803,22 @@ impl DekoderAc3 {
         }
         b.preskoc(2); // copyrightb, origbs
         if b.priznak() {
-            b.preskoc(14); // timecod1 (príloha D: xbsi1 rovnakej dĺžky)
+            if h.bsid == 6 {
+                // príloha D (alternatívna syntax, bsid 6) – xbsi1: dmixmod, ltrtcmixlev, ltrtsurmixlev, lorocmixlev,
+                // lorosurmixlev; miešame LoRo, platia úrovne LoRo (len pre kanály, ktoré rámec má – §2.3.1.5–6)
+                b.preskoc(2 + 3 + 3);
+                let (stred, zadne) = (b.citaj(3) as usize, b.citaj(3) as usize);
+                if ma_stred {
+                    u.stred = STRED_3_BITY[stred];
+                }
+                if ma_zadne {
+                    u.zadne = ZADNE_3_BITY[zadne];
+                }
+            } else {
+                b.preskoc(14); // timecod1
+            }
         }
+        self.urovne = u;
         if b.priznak() {
             b.preskoc(14); // timecod2 (príloha D: xbsi2)
         }

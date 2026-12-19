@@ -137,6 +137,8 @@ pub fn vystup_zvuku(
         return Ok((p, None));
     }
     let mut d = dekoder_stopy(s, vonkajsi)?;
+    // H332: kompresia dynamiky z toku (AC-3, E-AC-3 dynrng) podľa voľby – predvolene plná dynamika
+    d.kompresia_dynamiky(volby.kompresia_dynamiky);
     // H229: výstup prijme menej kanálov ako stopa (E-AC-3 7.1 a televízor 5.1) – dekodér smie dekódovať menej
     // (len podtok programu 0); stereo rieši zmiešanie pred IMDCT nižšie (H124)
     let max = schopnosti.max_kanalov;

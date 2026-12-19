@@ -21,6 +21,12 @@
 //! Dynamický rozsah úplného zmiešania (§3.8.5): dynrng podtoku 0 sa ignoruje, všetky podtoky použijú kódy
 //! posledného závislého podtoku (ten sa preto dekóduje prvý).
 //! Zmiešanie na stereo pred IMDCT a do rozloženia výstupu je to isté ako pri AC-3.
+//!
+//! **H332 – zmiešanie úrovňami toku:** pri výstupe stereo sa rámec s 3 a viac kanálmi plnej šírky mieša **LoRo
+//! úrovňami zo svojho BSI** ([`super::koeficienty_stereo_toku`]: `cmixlev`/`surmixlev`, pri alternatívnej syntaxi
+//! a E-AC-3 `lorocmixlev`/`lorosurmixlev`) – predtým vždy stred aj zadné −3 dB (ITU-R BS.775), hoci tok často žiada
+//! zadné −6 dB a stred −4,5 dB (zadné boli o 3 dB silnejšie, než určil autor zvuku). **Kompresia dynamiky**
+//! (`dynrng`) sa riadi voľbou prehrávača ([`DekoderZvuku::kompresia_dynamiky`]).
 
 use super::eac3::umiestnenia_kanalov;
 use super::{DekoderAc3, Hlavicka};
@@ -366,7 +372,14 @@ impl DekoderZvuku for Ac3Dekoder {
         });
         self.parametre.kanalov = 2;
         self.parametre.rozlozenie = RozlozenieKanalov::STEREO;
+        // H332: rámec s 3 a viac kanálmi plnej šírky sa mieša úrovňami svojho BSI (LoRo, A/52 §7.8.2)
+        self.dekoder.miesanie_podla_toku = true;
         true
+    }
+
+    /// H332: kompresia dynamiky `dynrng` všetkých podtokov (A/52 §7.7.1).
+    fn kompresia_dynamiky(&mut self, zapnuta: bool) {
+        self.volby(self.dekoder.bez_ditheru, zapnuta);
     }
 }
 
@@ -435,6 +448,29 @@ fn zmiesanie_na(zdroj: RozlozenieKanalov, ciel: RozlozenieKanalov) -> Vec<ClenZm
 mod skusky {
     use super::*;
     type R = RozlozenieKanalov;
+
+    /// **H332 (skúška 19. 12. 2026 – „akoby všetky úrovne zvuku boli na rovnakej výške“):** prehrávač predvolene
+    /// nechce kompresiu dynamiky z toku (`VolbyZvuku::default`), dekodér ju podľa voľby vypne vo všetkých podtokoch
+    /// (aj v tých, ktoré vzniknú neskôr – berú nastavenie podtoku 0) a zmiešanie na stereo zapne úrovne toku.
+    #[test]
+    fn h332_kompresia_dynamiky_a_urovne_toku_podla_volby() {
+        assert!(!crate::hdmi::VolbyZvuku::default().kompresia_dynamiky, "predvolene plná dynamika");
+        let parametre = ParametreZvuku { frekvencia: 48_000, kanalov: 6, rozlozenie: R::S5_1, bitov: None };
+        let mut d = Ac3Dekoder::novy(parametre).unwrap();
+        assert!(
+            d.dekoder.dynrng && !d.dekoder.miesanie_podla_toku,
+            "knižnica: podľa normy, kým prehrávač nezvolí"
+        );
+        d.zavisle.push(DekoderAc3::novy());
+        d.kompresia_dynamiky(false);
+        assert!(!d.dekoder.dynrng && !d.zavisle[0].dynrng);
+        d.kompresia_dynamiky(true);
+        assert!(d.dekoder.dynrng && d.zavisle[0].dynrng);
+        let k = crate::hdmi::zmiesanie_stereo(R::S5_1);
+        assert!(d.zmiesavaj_na_stereo(&k));
+        assert!(d.dekoder.miesanie_podla_toku);
+        assert_eq!(d.parametre().kanalov, 2);
+    }
 
     fn koef(cleny: &[(usize, usize, f32)], z: usize, c: usize) -> f32 {
         cleny.iter().filter(|x| x.0 == z && x.1 == c).map(|x| x.2).sum()

@@ -179,6 +179,11 @@ pub trait DekoderZvuku: std::fmt::Debug + Send {
     fn vystupnych_kanalov(&mut self, _kanalov: u8) -> bool {
         false
     }
+
+    /// **H332 – kompresia dynamiky z toku** (AC-3 a E-AC-3 `dynrng`, A/52 §7.7.1): `true` = dekodér ju uplatní
+    /// (tiché zosilní, hlasné stlmí – ako určil kodér), `false` = plná dynamika nahrávky. Dekodéry bez takých údajov
+    /// volanie ignorujú. Volá sa pred prvým paketom.
+    fn kompresia_dynamiky(&mut self, _zapnuta: bool) {}
 }
 
 /// Oreže `zaciatok` rámcov zo začiatku a `koniec` rámcov z konca bloku (bezmedzerové prehrávanie).

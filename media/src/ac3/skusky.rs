@@ -206,3 +206,172 @@ fn imdct_tichy_blok_bit_po_bite() {
         }
     }
 }
+
+/// Zapisovač bitov BSI pre skúšky H332 (MSB prvý).
+#[cfg(test)]
+struct ZapisBitov {
+    d: Vec<u8>,
+    p: usize,
+}
+
+#[cfg(test)]
+impl ZapisBitov {
+    fn w(&mut self, v: u32, n: u32) {
+        for i in (0..n).rev() {
+            if (v >> i) & 1 == 1 {
+                self.d[self.p / 8] |= 1 << (7 - self.p % 8);
+            }
+            self.p += 1;
+        }
+    }
+}
+
+/// H332: hlavička a BSI rámca AC-3 (48 kHz, 448 kb/s) – `xbsi1` = (lorocmixlev, lorosurmixlev) pri bsid 6.
+#[cfg(test)]
+fn bsi_ac3(
+    bsid: u32,
+    acmod: u32,
+    cmixlev: u32,
+    surmixlev: u32,
+    compr: Option<u32>,
+    xbsi1: Option<(u32, u32)>,
+) -> Vec<u8> {
+    let mut w = ZapisBitov { d: vec![0u8; 1792], p: 0 };
+    w.w(0x0B77, 16);
+    w.w(0, 16); // crc1
+    w.w(0, 2); // fscod 48 kHz
+    w.w(30, 6); // 448 kb/s
+    w.w(bsid, 5);
+    w.w(0, 3); // bsmod
+    w.w(acmod, 3);
+    if acmod & 1 != 0 && acmod != 1 {
+        w.w(cmixlev, 2);
+    }
+    if acmod & 4 != 0 {
+        w.w(surmixlev, 2);
+    }
+    if acmod == 2 {
+        w.w(0, 2);
+    }
+    w.w(1, 1); // lfeon
+    w.w(27, 5); // dialnorm −27 dB
+    w.w(compr.is_some() as u32, 1);
+    if let Some(c) = compr {
+        w.w(c, 8);
+    }
+    w.w(0, 2); // langcode, audprodie
+    w.w(0, 2); // copyrightb, origbs
+    w.w(xbsi1.is_some() as u32, 1);
+    if let Some((stred, zadne)) = xbsi1 {
+        w.w(1, 2); // dmixmod Lt/Rt – miešame aj tak LoRo
+        w.w(0, 3); // ltrtcmixlev +3 dB (nesmie sa použiť)
+        w.w(7, 3); // ltrtsurmixlev −∞ (nesmie sa použiť)
+        w.w(stred, 3);
+        w.w(zadne, 3);
+    }
+    w.d
+}
+
+/// **H332:** úrovne miešania z BSI AC-3 – tabuľky 5.9 a 5.10 (vyhradený kód = stredná hodnota), `dialnorm`,
+/// `compr`; alternatívna syntax (bsid 6) dá `lorocmixlev` a `lorosurmixlev` (tabuľky D2.5 a D2.6, vyhradené kódy
+/// zadných = −1,5 dB), ale len kanálom, ktoré rámec má, a len pri bsid 6 (inak je to isté miesto časový kód).
+#[test]
+fn h332_urovne_miesania_z_bsi() {
+    let urovne = |ramec: &[u8]| {
+        let mut d = DekoderAc3::novy();
+        d.kontrola_crc = false;
+        d.zaciatok_ramca(ramec, true).expect("BSI");
+        d.urovne_miesania()
+    };
+    let (m3, m45, m6) = (UROVEN_3, UROVEN_4_5, UROVEN_6);
+    for (kod, stred) in [(0, m3), (1, m45), (2, m6), (3, m45)] {
+        for (kod_z, zadne) in [(0, m3), (1, m6), (2, 0.0), (3, m6)] {
+            let u = urovne(&bsi_ac3(8, 7, kod, kod_z, None, None));
+            assert_eq!((u.stred, u.zadne, u.dialnorm, u.compr), (stred, zadne, 27, None), "{kod} {kod_z}");
+        }
+    }
+    let u = urovne(&bsi_ac3(8, 7, 0, 1, Some(0xE4), None));
+    assert_eq!((u.dialnorm, u.compr), (27, Some(0xE4)));
+    // 2/0: nič sa nečíta; 2/2: len zadné; 3/0: len stred
+    assert_eq!(
+        urovne(&bsi_ac3(8, 2, 0, 0, None, None)),
+        UrovneMiesania { dialnorm: 27, ..UrovneMiesania::AC3 }
+    );
+    let u = urovne(&bsi_ac3(8, 6, 2, 2, None, None));
+    assert_eq!((u.stred, u.zadne), (m3, 0.0));
+    let u = urovne(&bsi_ac3(8, 3, 2, 2, None, None));
+    assert_eq!((u.stred, u.zadne), (m6, m3));
+    // príloha D: bsid 6 – úrovne LoRo prepíšu cmixlev a surmixlev
+    for (kod, stred) in STRED_3_BITY.iter().enumerate() {
+        let u = urovne(&bsi_ac3(6, 7, 0, 0, None, Some((kod as u32, 7 - kod as u32))));
+        assert_eq!((u.stred, u.zadne), (*stred, ZADNE_3_BITY[7 - kod]), "kód {kod}");
+    }
+    assert_eq!(STRED_3_BITY[2], 1.0);
+    assert_eq!(ZADNE_3_BITY[..4], [0.840_896_4; 4]);
+    assert!((STRED_3_BITY[1] - 2f32.powf(0.25)).abs() < 1e-6 && (UROVEN_4_5 - 2f32.powf(-0.75)).abs() < 1e-6);
+    // 2/2 pri bsid 6: stred rámec nemá – lorocmixlev sa nepoužije
+    let u = urovne(&bsi_ac3(6, 6, 0, 0, None, Some((0, 6))));
+    assert_eq!((u.stred, u.zadne), (m3, m6));
+    // bsid 8: to isté miesto je časový kód – úrovne ostávajú z cmixlev a surmixlev
+    let u = urovne(&bsi_ac3(8, 7, 1, 1, None, Some((0, 3))));
+    assert_eq!((u.stred, u.zadne), (m45, m6));
+}
+
+/// **H332:** koeficienty LoRo podľa úrovní toku (A/52 §7.8.2) v poradí toku. Stred aj zadné −3 dB dajú presne to,
+/// čo doteraz `hdmi::zmiesanie_stereo` (ITU-R BS.775); −4,5 dB a −6 dB (bežné nastavenie kodérov) dá slabšie zadné;
+/// „zadné vypnuté“ ich vynechá; jediný zadný kanál ide 0,7·slev do oboch strán; LFE vždy 0. Výkon strany ≤ 1,
+/// súčet ≤ 2. Mono, stereo a 1+1 sa nemiešajú.
+#[test]
+fn h332_koeficienty_stereo_podla_toku() {
+    let u = |stred, zadne| UrovneMiesania { stred, zadne, ..UrovneMiesania::AC3 };
+    let blizko = |a: f32, b: f64| (f64::from(a) - b).abs() < 1e-6;
+    // 3/2 −3/−3 dB = doterajšie koeficienty 5.1 (tok L C R SL SR LFE ← spoločné FL FR FC LFE SL SR)
+    let k = koeficienty_stereo_toku(7, UrovneMiesania::AC3).unwrap();
+    let stare = crate::hdmi::zmiesanie_stereo(RozlozenieKanalov::S5_1);
+    for (tok, spolocne) in [0usize, 2, 1, 4, 5, 3].into_iter().enumerate() {
+        assert!(
+            blizko(k[tok][0], stare[spolocne][0]) && blizko(k[tok][1], stare[spolocne][1]),
+            "kanál {tok}"
+        );
+    }
+    // 3/2 −4,5/−6 dB: L = 1/√(1 + 0,595² + 0,5²)
+    let k = koeficienty_stereo_toku(7, u(UROVEN_4_5, UROVEN_6)).unwrap();
+    let n = (1.0 + 0.594_603_56f64.powi(2) + 0.25).sqrt();
+    assert!(blizko(k[0][0], 1.0 / n) && blizko(k[1][0], 0.594_603_56 / n) && blizko(k[3][0], 0.5 / n));
+    assert_eq!((k[0][1], k[2][0], k[3][1], k[4][0], k[5]), (0.0, 0.0, 0.0, 0.0, [0.0, 0.0]));
+    assert_eq!((k[2][1], k[1][1], k[4][1]), (k[0][0], k[1][0], k[3][0]), "strany sú zrkadlové");
+    // pomery sú presne úrovne toku
+    assert!(blizko(k[1][0] / k[0][0], 0.594_603_56) && blizko(k[3][0] / k[0][0], 0.5));
+    // zadné vypnuté (surmixlev „10“)
+    let k = koeficienty_stereo_toku(7, u(UROVEN_3, 0.0)).unwrap();
+    assert_eq!((k[3], k[4]), ([0.0, 0.0], [0.0, 0.0]));
+    assert!(blizko(k[0][0], 1.0 / 1.5f64.sqrt()));
+    // 3/1: jediný zadný 0,7·slev do oboch strán; 2/1 a 2/2 bez stredu; 3/0
+    let k = koeficienty_stereo_toku(5, u(UROVEN_3, UROVEN_3)).unwrap();
+    assert!(blizko(k[3][0] / k[0][0], 0.5) && k[3][0] == k[3][1] && k[4] == [0.0, 0.0]);
+    let k = koeficienty_stereo_toku(4, u(UROVEN_3, UROVEN_6)).unwrap();
+    assert!(blizko(k[2][0] / k[0][0], 0.5 * std::f64::consts::FRAC_1_SQRT_2) && k[1] == [0.0, k[0][0]]);
+    let k = koeficienty_stereo_toku(6, u(0.0, UROVEN_6)).unwrap();
+    assert!(blizko(k[2][0] / k[0][0], 0.5) && k[3] == [0.0, k[2][0]] && k[1] == [0.0, k[0][0]]);
+    let k = koeficienty_stereo_toku(3, u(1.0, 0.0)).unwrap();
+    assert!(blizko(k[0][0], std::f64::consts::FRAC_1_SQRT_2) && k[1] == [k[0][0], k[0][0]]);
+    // +3 dB stred a −1,5 dB zadné (príloha D): súčet koeficientov strany najviac 2, výkon najviac 1
+    for acmod in 3..8 {
+        for stred in STRED_3_BITY {
+            for zadne in ZADNE_3_BITY {
+                let k = koeficienty_stereo_toku(acmod, u(stred, zadne)).unwrap();
+                for strana in 0..2 {
+                    let sucet: f32 = k.iter().map(|x| x[strana]).sum();
+                    let vykon: f32 = k.iter().map(|x| x[strana] * x[strana]).sum();
+                    assert!(
+                        sucet <= 2.0 + 1e-5 && vykon <= 1.0 + 1e-5,
+                        "{acmod} {stred} {zadne}: {sucet} {vykon}"
+                    );
+                }
+            }
+        }
+    }
+    for acmod in 0..3 {
+        assert!(koeficienty_stereo_toku(acmod, UrovneMiesania::AC3).is_none());
+    }
+}

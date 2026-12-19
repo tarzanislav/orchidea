@@ -41,11 +41,17 @@ pub struct VolbyZvuku {
     /// zmiešať v dekodéri **pred bankou filtrov** (IMDCT) – menej práce procesora, výstup sa od zmiešania po banke
     /// líši len zaokrúhlením (nie bitovo rovnaký). Predvolene vypnuté – zapína ho KLÍČ len na X96.
     pub aac_pred_bankou: bool,
+    /// **H332:** kompresia dynamiky z toku AC-3/E-AC-3 (`dynrng`, A/52 §7.7.1). Predvolene **vypnutá – plná dynamika
+    /// nahrávky**: skúška 19. 12. 2026 (vlastník, všetky stopy AC-3 vrátane 2.0): „akoby všetky úrovne zvuku boli na
+    /// rovnakej výške“ – jediné spracovanie dynamiky v našej ceste je `dynrng` (obmedzovač zmiešania nezasiahol ani
+    /// raz). Norma ju žiada ako predvolenú, poslucháč ju však smie vypnúť; preťaženie zmiešania stráži normovanie
+    /// koeficientov a obmedzovač špičiek (H118), nie `dynrng`.
+    pub kompresia_dynamiky: bool,
 }
 
 impl Default for VolbyZvuku {
     fn default() -> Self {
-        VolbyZvuku { priechod: true, stereo: false, aac_pred_bankou: false }
+        VolbyZvuku { priechod: true, stereo: false, aac_pred_bankou: false, kompresia_dynamiky: false }
     }
 }
 

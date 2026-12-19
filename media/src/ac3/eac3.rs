@@ -247,13 +247,15 @@ pub struct PolohyEac3 {
 }
 
 /// bsi (tabuľka E1.2) od strmtyp po addbsi; vráti `chanmap`.
-fn bsi(b: &mut Bity, e: &HlavickaEac3) -> Vysledok<Option<u16>> {
+/// H332: do `u` úrovne miešania LoRo (`lorocmixlev`, `lorosurmixlev`), `dialnorm` a `compr`.
+fn bsi(b: &mut Bity, e: &HlavickaEac3, u: &mut UrovneMiesania) -> Vysledok<Option<u16>> {
     b.poloha = 16;
     b.preskoc(2 + 3 + 11 + 2 + 2 + 3 + 1 + 5); // strmtyp … bsid (už v hlavičke)
     let acmod = e.acmod;
-    b.preskoc(5); // dialnorm
+    *u = UrovneMiesania::EAC3;
+    u.dialnorm = b.citaj(5) as u8;
     if b.priznak() {
-        b.preskoc(8); // compr
+        u.compr = Some(b.citaj(8) as u8);
     }
     if acmod == 0 {
         b.preskoc(5); // dialnorm2
@@ -271,10 +273,12 @@ fn bsi(b: &mut Bity, e: &HlavickaEac3) -> Vysledok<Option<u16>> {
             b.preskoc(2); // dmixmod
         }
         if acmod & 1 != 0 && acmod > 2 {
-            b.preskoc(6); // ltrtcmixlev, lorocmixlev
+            b.preskoc(3); // ltrtcmixlev
+            u.stred = STRED_3_BITY[b.citaj(3) as usize]; // lorocmixlev
         }
         if acmod & 4 != 0 {
-            b.preskoc(6); // ltrtsurmixlev, lorosurmixlev
+            b.preskoc(3); // ltrtsurmixlev
+            u.zadne = ZADNE_3_BITY[b.citaj(3) as usize]; // lorosurmixlev
         }
         if e.lfeon && b.priznak() {
             b.preskoc(5); // lfemixlevcod
@@ -690,7 +694,9 @@ impl DekoderAc3 {
         self.statistika.eac3 += 1;
         self.statistika.zavisle += e.zavisly() as u64;
         let mut b = Bity { data: ramec, poloha: 16 };
-        let chanmap = bsi(&mut b, &e)?;
+        let mut urovne = UrovneMiesania::EAC3;
+        let chanmap = bsi(&mut b, &e, &mut urovne)?;
+        self.urovne = urovne;
         let mut polohy = self.polohy_eac3.take();
         let mut f = audfrm(&mut b, &e, polohy.as_mut())?;
         self.chanmap = chanmap;
@@ -1270,6 +1276,74 @@ impl DekoderAc3 {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H332:** úrovne miešania z BSI E-AC-3 (tabuľka E1.2): bez `mixmdate` stredné hodnoty −4,5 dB a −6 dB,
+    /// s ním `lorocmixlev` a `lorosurmixlev` (nie Lt/Rt), `dialnorm` a `compr`; čítanie pokračuje na správnom mieste
+    /// (za `lfemixlevcod`).
+    #[test]
+    fn h332_urovne_miesania_z_bsi_eac3() {
+        // (mixmdate, lorocmixlev, lorosurmixlev, compr)
+        let bsi_ramca = |miesanie: Option<(u32, u32)>, compr: Option<u32>| {
+            let mut d = vec![0u8; 64];
+            let mut p = 0usize;
+            let mut w = |v: u32, n: u32| {
+                for i in (0..n).rev() {
+                    if (v >> i) & 1 == 1 {
+                        d[p / 8] |= 1 << (7 - p % 8);
+                    }
+                    p += 1;
+                }
+            };
+            w(0x0B77, 16);
+            w(0, 2); // strmtyp nezávislý
+            w(0, 3); // substreamid
+            w(31, 11); // frmsiz – 64 bajtov
+            w(0, 2); // fscod 48 kHz
+            w(3, 2); // numblkscod 6 blokov
+            w(7, 3); // acmod 3/2
+            w(1, 1); // lfeon
+            w(16, 5); // bsid
+            w(24, 5); // dialnorm
+            w(compr.is_some() as u32, 1);
+            if let Some(c) = compr {
+                w(c, 8);
+            }
+            w(miesanie.is_some() as u32, 1);
+            if let Some((stred, zadne)) = miesanie {
+                w(1, 2); // dmixmod
+                w(0, 3); // ltrtcmixlev (nesmie sa použiť)
+                w(stred, 3);
+                w(7, 3); // ltrtsurmixlev (nesmie sa použiť)
+                w(zadne, 3);
+                w(1, 1); // lfemixlevcode
+                w(10, 5); // lfemixlevcod
+                w(0, 1 + 1 + 2 + 1); // pgmscle, extpgmscle, mixdef, frmmixcfginfoe
+            }
+            w(1, 1); // infomdate
+            w(0, 3 + 1 + 1 + 2 + 1); // bsmod, copyrightb, origbs, dsurexmod, audprodie
+            w(0, 1); // sourcefscod (fscod < 3)
+            w(1, 1); // addbsie – značka konca: addbsil = 2
+            w(2, 6);
+            let koniec = p + 24;
+            (d, koniec)
+        };
+        for (miesanie, compr, stred, zadne) in [
+            (None, None, UROVEN_4_5, UROVEN_6),
+            (None, Some(0x9C), UROVEN_4_5, UROVEN_6),
+            (Some((4, 4)), None, UROVEN_3, UROVEN_3),
+            (Some((2, 6)), Some(1), 1.0, UROVEN_6),
+            (Some((6, 7)), None, UROVEN_6, 0.0),
+            (Some((0, 1)), None, std::f32::consts::SQRT_2, 0.840_896_4),
+        ] {
+            let (d, koniec) = bsi_ramca(miesanie, compr);
+            let e = HlavickaEac3::z_bajtov(&d).expect("hlavička");
+            let mut b = Bity { data: &d, poloha: 16 };
+            let mut u = UrovneMiesania::AC3;
+            assert_eq!(bsi(&mut b, &e, &mut u).expect("bsi"), None);
+            assert_eq!((u.stred, u.zadne, u.dialnorm, u.compr), (stred, zadne, 24, compr.map(|c| c as u8)));
+            assert_eq!(b.poloha, koniec, "{miesanie:?}: BSI sa prečítalo celé");
+        }
+    }
 
     /// Tabuľky E4.1–E4.7: počty vektorov 2^bity a kontrolné súčty z generátora (poradie aj hodnoty).
     #[test]

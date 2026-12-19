@@ -1542,7 +1542,10 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
     let mut n = nahoda(1241);
     // súbor .ac3: 5.1 (3/2 + LFE), 48 kHz, so správnym CRC
     let mut d = Vec::new();
-    for mut r in platne_ramce_ac3(&mut n, 40, |h| h.fscod == 0 && h.acmod == 7 && h.lfeon) {
+    // H332: dekodér mieša úrovňami toku – cmixlev a surmixlev „00“ (−3 dB, bity za acmod) a bez alternatívnej
+    // syntaxe (bsid 6) dajú tie isté koeficienty ako prevodník (ITU-R BS.775), inak by sa cesty líšili právom
+    for mut r in platne_ramce_ac3(&mut n, 40, |h| h.fscod == 0 && h.acmod == 7 && h.lfeon && h.bsid != 6) {
+        r[6] &= !0x1E;
         nastav_crc_ac3(&mut r);
         d.extend(r);
     }
@@ -1578,6 +1581,7 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
         let sch = tv(formaty, 2, false);
         // dnešná cesta: dekodér všetkých kanálov, zmiešanie v prevodníku
         let mut d1 = dekoder_zvuku(&stopa).expect("dekodér");
+        d1.kompresia_dynamiky(volby.kompresia_dynamiky); // H332: ako `vystup_zvuku`
         let mut p1 = PrevodnikZvuku::novy(&stopa, &sch, volby).expect("prevodník");
         let a = beh(&mut p1, d1.as_mut(), RozlozenieKanalov::S5_1);
         // H124: zmiešanie v dekodéri pred IMDCT
@@ -1617,6 +1621,7 @@ fn ac3_zvuk_stereo_vystup_zvuku() {
     // výstup 5.1 (televízor s 8 kanálmi): dekodér všetkých kanálov – bit po bite ako dnes
     let sch = tv(vec![FormatVzoriekHdmi::S32Le], 8, false);
     let mut d1 = dekoder_zvuku(&stopa).expect("dekodér");
+    d1.kompresia_dynamiky(volby.kompresia_dynamiky); // H332: ako `vystup_zvuku`
     let mut p1 = PrevodnikZvuku::novy(&stopa, &sch, volby).expect("prevodník");
     let (mut p2, d2) = vystup_zvuku(&stopa, &sch, volby, None).expect("výstup");
     let mut d2 = d2.expect("dekodér");

@@ -30,6 +30,11 @@ sequence“) – dva správne dekodéry sa líšia v šume ditheru. Preto:
    zaokrúhlenie f32 (najviac 2^-17) – a s rozhodcom (všetky kanály FFmpeg zmiešané rovnako): presnosť ako pri
    kanáloch, hranice násobené súčtom (max), resp. výkonom (RMS) koeficientov strany. Toky bez ditheru, krátke bloky
    všetkých kanálov naraz a **rôzne blksw kanálov v bloku** (`--blksw-kazdy 3` bez `--blksw-spolu`).
+8. **Zmiešanie úrovňami miešania z toku (H332, `media_ac3 --stereo-tok` – ako prehrávač):** toky s rôznym `cmixlev`
+   a `surmixlev`, s alternatívnou syntaxou (príloha D, `lorocmixlev`, `lorosurmixlev`), 3/2, 3/1, 2/2 a 3/0. Výstup
+   proti nášmu dekódovaniu všetkých kanálov a proti rozhodcovi zmiešaným koeficientmi riadku `ZMIESANIE` (ako bod 7)
+   a navyše proti **vlastnému zmiešaniu rozhodcu** (`ffmpeg -downmix stereo` – úrovne číta z toku sám; normuje
+   inak, preto jeden spoločný zisk): zhoda dokazuje, že pomery stred/zadné k ľavému sú z toku prečítané správne.
 
 Použitie: `over_ac3.py <media_ac3> <media_mpa> <adresár> [adresár FATE]`
 """
@@ -342,12 +347,67 @@ def stereo():
                   f"{'✅' if ok else '❌'} |")
 
 
+# H332: toky s rôznymi úrovňami miešania v BSI – (meno, rozloženie, tok, voľby kodéra)
+TOK = [
+    ("tok_predvolene", "5.1(side)", "448k", []),
+    ("tok_3_3", "5.1(side)", "448k", ["-center_mixlev", "0.707", "-surround_mixlev", "0.707"]),
+    ("tok_6_bez_zadnych", "5.1(side)", "448k", ["-center_mixlev", "0.5", "-surround_mixlev", "0"]),
+    ("tok_priloha_d", "5.1(side)", "448k", ["-dmix_mode", "loro", "-loro_cmixlev", "1.0", "-loro_surmixlev", "0.841",
+                                             "-ltrt_cmixlev", "0.5", "-ltrt_surmixlev", "0.5"]),
+    ("tok_3_1", "4.0", "320k", ["-center_mixlev", "0.595", "-surround_mixlev", "0.5"]),
+    ("tok_2_2", "quad(side)", "320k", ["-surround_mixlev", "0.707"]),
+    ("tok_3_0", "3.0", "256k", ["-center_mixlev", "0.5"]),
+]
+
+
+def stereo_tok():
+    """H332: zmiešanie na stereo **úrovňami miešania z toku** (`--stereo-tok`, A/52 §7.8.2 LoRo – ako prehrávač)."""
+    print("\n| zmiešanie úrovňami toku (`--stereo-tok`) | stred / zadné (pomer k ľavému) | proti nášmu všetkých "
+          "kanálov (RMS / max) | proti rozhodcovi (RMS / max) | proti zmiešaniu rozhodcu (RMS / max) | výsledok |")
+    print("|---|---|---|---|---|---|")
+    for meno, rozlozenie, tok, arg in TOK:
+        povodny, n = zakoduj(meno, 48000, rozlozenie, tok, arg)
+        cesta = povodny[:-len(".ac3")] + ".bez.ac3"
+        uprav(povodny, cesta, "--dither", "0")
+        rc, out, err = spusti(PROGRAM, "--stereo-tok", cesta, cesta + ".st.f32")
+        riadok = next((r for r in out.splitlines() if r.startswith("ZMIESANIE ")), "")
+        urovne = next((r for r in out.splitlines() if r.startswith("UROVNE ")), "")
+        k = np.array([[float(x) for x in p.split(",")] for p in riadok.split()[1:]]) if riadok else np.zeros((0, 2))
+        st = np.fromfile(cesta + ".st.f32", dtype="<f4").astype(np.float64) if rc == 0 else np.zeros(0)
+        st = st.reshape(-1, 2) if st.size % 2 == 0 else st.reshape(-1, 1)
+        _, nas, _, _ = nas_dekoduj(cesta, cesta + ".nas.f32", n)
+        ref = ffmpeg_dekoduj(cesta, cesta + ".ff.f32")
+        ok = rc == 0 and "chyb=0" in out and k.shape == (n, 2) and st.shape[1] == 2
+        rms_n, mx_n = presnost(st, nas @ k) if ok and nas.shape[1] == n else (math.inf, math.inf)
+        rms_r, mx_r = presnost(st, ref @ k) if ok else (math.inf, math.inf)
+        sucet = float(np.abs(k).sum(axis=0).max()) if ok else 1.0
+        vykon = max(1.0, float(np.sqrt((k * k).sum(axis=0)).max())) if ok else 1.0
+        # nezávislá kontrola úrovní: vlastné zmiešanie rozhodcu (úrovne číta z toku sám; normuje inak – jeden zisk)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-downmix", "stereo", "-i", cesta, "-f", "f32le",
+                        cesta + ".ffst.f32"], check=True)
+        zm = np.fromfile(cesta + ".ffst.f32", dtype="<f4").astype(np.float64).reshape(-1, 2)
+        if ok and zm.shape == st.shape and float((zm * zm).sum()) > 0:
+            zisk = float((zm * st).sum() / (zm * zm).sum())
+            rms_z, mx_z = presnost(st, zisk * zm)
+        else:
+            zisk, rms_z, mx_z = 0.0, math.inf, math.inf
+        ok = (ok and mx_n <= 2 ** -17 and rms_r < HRANICA_RMS * vykon and mx_r <= HRANICA_MAX * sucet
+              and rms_z < HRANICA_RMS * vykon * max(1.0, zisk) and mx_z <= HRANICA_MAX * sucet * max(1.0, zisk))
+        if not ok:
+            CHYBY.append(f"stereo úrovňami toku {meno}: náš {stlpec(rms_n, mx_n)}, rozhodca {stlpec(rms_r, mx_r)}, "
+                         f"zmiešanie rozhodcu {stlpec(rms_z, mx_z)} (zisk {zisk:.4f}) {urovne} {err.strip()[:200]}")
+        u = dict(re.findall(r"(\w+)=(\S+)", urovne))
+        print(f"| {meno} | {u.get('stred', '?')} / {u.get('zadne', '?')} | {stlpec(rms_n, mx_n)} | "
+              f"{stlpec(rms_r, mx_r)} | {stlpec(rms_z, mx_z)} | {'✅' if ok else '❌'} |")
+
+
 def main():
     spolu = varianty()
     print("\nPokrytie spolu: " + ", ".join(f"{k} {v}" for k, v in spolu.items() if k not in ("ramcov",)))
     nezavislost()
     kontajnery()
     stereo()
+    stereo_tok()
     fate()
     if CHYBY:
         print("\n**Nezhody:**\n")

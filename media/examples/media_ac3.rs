@@ -8,6 +8,8 @@
 //!   `--stereo` (H124): zmiešanie na stereo pred IMDCT (`DekoderAc3::dekoduj_ramec_stereo`) koeficientmi
 //!   `hdmi::zmiesanie_stereo` podľa rozloženia rámca – výstup 2 kanály; na stdout aj `ZMIESANIE l,p l,p …`
 //!   (koeficienty kanálov prvého rámca v spoločnom poradí – rozhodca nimi zmieša dekódovanie všetkých kanálov).
+//!   `--stereo-tok` (H332): to isté úrovňami miešania z BSI rámca (`ac3::koeficienty_stereo_toku` – ako prehrávač);
+//!   pri oboch aj riadok `UROVNE stred= zadne= dialnorm= compr=` (BSI prvého rámca).
 //! - `media_ac3 --uprav <vstup.ac3> <výstup.ac3> [--dither 0|1] [--blksw-kazdy N [--blksw-spolu] |
 //!   --blksw-zoznam blok:kanál,… | --blksw-pridaj blok:kanál,…]` – prepíše bity
 //!   dithflag a blksw v rámcoch a prepočíta crc1 a crc2 (A/52 §7.10.1); na stdout `BLKSW <blok> <kanál>` pre každý
@@ -58,6 +60,7 @@ fn main() {
     let mut bez_ditheru = false;
     let mut bez_dynrng = false;
     let mut bloky = false;
+    let mut podla_toku = false;
     let mut stereo = false;
     let mut kanalov_vystupu = 0usize;
     let mut rozbor = Rozbor::default();
@@ -68,6 +71,7 @@ fn main() {
                 a.remove(0);
             }
             "--stereo" => stereo = true,
+            "--stereo-tok" => (stereo, podla_toku) = (true, true),
             "--bez-ditheru" => bez_ditheru = true,
             "--bez-dynrng" => bez_dynrng = true,
             "--bloky" => bloky = true,
@@ -80,12 +84,20 @@ fn main() {
     let d = std::fs::read(&a[0]).expect("súbor");
     let mut von = a.get(1).map(|c| std::io::BufWriter::new(std::fs::File::create(c).expect("výstup")));
     if ramce(&d).first().is_some_and(|(_, h)| h.eac3.is_some()) {
+        let stereo = if podla_toku {
+            Stereo::PodlaToku
+        } else if stereo {
+            Stereo::Pevne
+        } else {
+            Stereo::Nie
+        };
         eac3(&d, von.as_mut(), bez_ditheru, bez_dynrng, bloky, stereo, kanalov_vystupu, rozbor);
         return;
     }
     let mut dek = DekoderAc3::novy();
     dek.bez_ditheru = bez_ditheru;
     dek.dynrng = !bez_dynrng;
+    dek.miesanie_podla_toku = podla_toku;
     if bloky {
         dek.zaznam = Some(Vec::new());
     }
@@ -96,14 +108,15 @@ fn main() {
         ramcov += 1;
         let vysledok = if stereo {
             let k = orchidea_media::hdmi::zmiesanie_stereo(h.rozlozenie());
-            if !koeficienty_vypisane {
-                let t: Vec<String> = k.iter().map(|x| format!("{},{}", x[0], x[1])).collect();
-                println!("ZMIESANIE {}", t.join(" "));
+            let k32: Vec<[f32; 2]> = k.iter().map(|x| [x[0] as f32, x[1] as f32]).collect();
+            let v = dek
+                .dekoduj_ramec_stereo(&d[i..i + h.dlzka], &k32, &mut zmiesane)
+                .map(|_| vec![zmiesane[..1536].to_vec(), zmiesane[1536..].to_vec()]);
+            if !koeficienty_vypisane && v.is_ok() {
+                vypis_zmiesania(&dek);
                 koeficienty_vypisane = true;
             }
-            let k32: Vec<[f32; 2]> = k.iter().map(|x| [x[0] as f32, x[1] as f32]).collect();
-            dek.dekoduj_ramec_stereo(&d[i..i + h.dlzka], &k32, &mut zmiesane)
-                .map(|_| vec![zmiesane[..1536].to_vec(), zmiesane[1536..].to_vec()])
+            v
         } else {
             dek.dekoduj_ramec(&d[i..i + h.dlzka])
         };
@@ -131,6 +144,30 @@ fn main() {
     vypis(&mut dek, None);
     println!("ZVUK kanalov={kanalov} frekvencia={frekvencia} vzoriek={vzoriek}");
     println!("VYSLEDOK ramcov={ramcov} chyb={chyb}");
+}
+
+/// H332: riadky `ZMIESANIE l,p l,p …` (koeficienty, ktorými sa zmiešal posledný rámec – kanály v spoločnom poradí)
+/// a `UROVNE stred= zadne= dialnorm= compr=` (BSI posledného rámca).
+fn vypis_zmiesania(dek: &DekoderAc3) {
+    let t: Vec<String> = dek.posledne_zmiesanie().iter().map(|x| format!("{},{}", x[0], x[1])).collect();
+    println!("ZMIESANIE {}", t.join(" "));
+    let u = dek.urovne_miesania();
+    println!(
+        "UROVNE stred={} zadne={} dialnorm={} compr={}",
+        u.stred,
+        u.zadne,
+        u.dialnorm,
+        u.compr.map_or("-".into(), |c| c.to_string())
+    );
+}
+
+/// H332: zmiešanie na stereo v nástroji – `--stereo` pevnými koeficientmi `hdmi::zmiesanie_stereo`, `--stereo-tok`
+/// úrovňami z BSI rámca (ako prehrávač).
+#[derive(Clone, Copy, PartialEq)]
+enum Stereo {
+    Nie,
+    Pevne,
+    PodlaToku,
 }
 
 /// Záznam blokov a riadok `AC3 …` (pokrytie nástrojov).
@@ -203,7 +240,7 @@ fn eac3(
     bez_ditheru: bool,
     bez_dynrng: bool,
     bloky: bool,
-    stereo: bool,
+    stereo: Stereo,
     kanalov_vystupu: usize,
     rozbor: Rozbor,
 ) {
@@ -230,12 +267,14 @@ fn eac3(
     if bloky {
         dek.dekoder_ac3().zaznam = Some(Vec::new());
     }
+    let podla_toku = stereo == Stereo::PodlaToku;
+    let stereo = stereo != Stereo::Nie;
     if stereo {
         let k = orchidea_media::hdmi::zmiesanie_stereo(rozlozenie);
-        let t: Vec<String> = k.iter().map(|x| format!("{},{}", x[0], x[1])).collect();
-        println!("ZMIESANIE {}", t.join(" "));
         assert!(dek.zmiesavaj_na_stereo(&k), "zmiešanie na stereo");
+        dek.dekoder_ac3().miesanie_podla_toku = podla_toku;
     }
+    let mut koeficienty_vypisane = !stereo;
     let (mut ramcov, mut chyb, mut vzoriek, mut kanalov) = (0, 0, 0usize, 0);
     let mut von = von;
     let mut blok = BlokZvuku::f32(h0.frekvencia, rozlozenie);
@@ -244,6 +283,10 @@ fn eac3(
         let paket = Paket { data: d[z..z + n].to_vec(), ..Default::default() };
         match dek.dekoduj(&paket, &mut blok) {
             Ok(()) => {
+                if !koeficienty_vypisane {
+                    vypis_zmiesania(dek.dekoder_ac3());
+                    koeficienty_vypisane = true;
+                }
                 let k = blok.kanalov();
                 kanalov = k;
                 vzoriek += blok.ramcov;
