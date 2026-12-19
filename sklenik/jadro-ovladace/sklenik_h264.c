@@ -46,8 +46,13 @@
  *      buffre sú, prerušenie neprišlo 5 s) – sklenik_h264_zaseknuti; sklenik_h264_strazca = 2 reláciu aj preruší.
  * Chladnejšie: pamäť pohybových vektorov sa pri ďalšej zmene zdroja s rovnakou veľkosťou nealokuje znova.
  *
- * Ďalšie kroky (návrh, H310): vlastný rozbor toku pred mikrokódom (disable_deblocking_filter_idc, rezy) a pri
- * idc ≠ 0 na SM1 obchádzka; takt VDEC_1 podľa náročnosti filmu (tok, rozlíšenie, fps) s meraním tepla ako pri
+ * H331 (19. 12. 2026): odblokovanie v obvode nastavuje mikrokód sám podľa hlavičky rezu – tento kodek (ani kodek
+ * hlavného jadra) nezapisuje ani jeden register odblokovania, preto sa chyba pri disable_deblocking_filter_idc 1
+ * a 2 (zlé spodné 4 riadky radu makroblokov nad nefiltrovanou hranou) aj zlý prvý obraz po spustení dekodéra
+ * obchádzajú v toku pred dekodérom (KLÍČ, sklenik/klic/src/obchadzka_h264.rs: prepis idc na 0 a rozbehová snímka)
+ * – platí pre oba kodeky rovnako.
+ *
+ * Ďalšie kroky (návrh, H310): takt VDEC_1 podľa náročnosti filmu (tok, rozlíšenie, fps) s meraním tepla ako pri
  * HEVC; vlastná postupnosť konca toku (zatiaľ z kodeku hlavného jadra).
  */
 

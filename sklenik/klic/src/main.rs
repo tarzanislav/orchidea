@@ -301,6 +301,10 @@ mod kalibracia_vdec1;
 // H322 (A, 18. 12. 2026): „H.264 vydanie 2005“ – rozsah dekodéra v prehrávači (SEI preč, tok mimo rozsahu → iná verzia)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod rozsah_h264;
+// H331 (A, 19. 12. 2026): obchádzky chýb hardvérového dekodéra H.264 na SM1 v toku – rozbehová snímka pred prvým IDR
+// (zlý prvý obraz po spustení dekodéra) a prepis disable_deblocking_filter_idc 1/2 → 0 (pruhy)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod obchadzka_h264;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;

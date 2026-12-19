@@ -443,7 +443,9 @@ jobs:
           # ako rozhodca ho musí potvrdiť bit po bite (plný rozmer ako na krabičke)
           SKLENIK_VIDEO=/tmp/vid cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h323_zapis_rebrik \
             | grep -E "^H323_REBRIK|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
-          for n in 1 2 3 4a 4; do
+          # H331: stupne 8a (8 rezov, idc 0), 8 (8 rezov, idc 2 – ako film s pruhmi na 02) a 8p (ten istý tok po
+          # prepise idc 2 → 0 s kópiou PPS – FFmpeg potvrdí aj prepísaný tok)
+          for n in 1 2 3 4a 4 8a 8 8p; do
             ffmpeg -v error -i /tmp/vid/rebrik_$n.h264 -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.rebrik_$n.yuv
             cmp /tmp/vid/dek.rebrik_$n.yuv /tmp/vid/rebrik_$n.yuv || { echo "H323: stupeň $n rebríka – FFmpeg sa nezhoduje s dekodérom B"; exit 1; }
             echo "- ✅ H323: rebrík H.264, vlastný stupeň $n: FFmpeg dekóduje presne ako dekodér B (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -547,10 +549,20 @@ jobs:
           sh nastroje/rebrik_h264.sh klic-vystup/h264
           ls -l klic-vystup/h264/rebrik_*
           set -o pipefail
-          SKLENIK_H264_TOKY="$PWD/klic-vystup/h264" \
+          # H331: stupeň 8 (8 rezov, idc 2) a stupne s obchádzkami SM1 – rozbehová snímka pred prvým IDR a prepis
+          # idc 1/2 → 0; upravené toky a čakaný obraz z B idú do /tmp/vid-x264 a FFmpeg ich musí dekódovať bit po bite
+          # rovnako (rozbehová snímka je prvá, čierna)
+          mkdir -p /tmp/vid-x264
+          SKLENIK_H264_TOKY="$PWD/klic-vystup/h264" SKLENIK_VIDEO=/tmp/vid-x264 \
             cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h323_rebrik_x264 \
             | tee h323.txt | grep -oE "H323_REBRIK.*|test result.*" | cut -c1-600 | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$(grep -c 'H323_REBRIK stupen=' h323.txt)" -eq 5 ] || { echo "H323: čakaných 5 tokov x264 rebríka"; exit 1; }
+          [ "$(grep -c 'H323_REBRIK stupen=' h323.txt)" -eq 13 ] || { echo "H323/H331: čakaných 13 stupňov x264 rebríka (6 tokov, 7 s obchádzkou)"; exit 1; }
+          [ "$(ls /tmp/vid-x264/x264_*.h264 | wc -l)" -eq 7 ] || { echo "H331: čakaných 7 upravených tokov"; exit 1; }
+          for t in /tmp/vid-x264/x264_*.h264; do
+            ffmpeg -v error -i "$t" -f rawvideo -pix_fmt yuv420p -y "${t%.h264}.dek.yuv"
+            cmp "${t%.h264}.dek.yuv" "${t%.h264}.yuv" || { echo "H331: $(basename "$t") – FFmpeg sa nezhoduje s dekodérom B"; exit 1; }
+            echo "- ✅ H331: $(basename "$t" .h264) – FFmpeg dekóduje upravený tok presne ako dekodér B (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: A6 – skúšobný film pre prehrávač na krabičke (H.264 High 1080p 23,976 snímok/s + FLAC, Matroska)
         if: matrix.id == 'v8'
         run: |

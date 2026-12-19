@@ -1035,6 +1035,28 @@ const TOKY_H264: &str = "h264";
 /// na 2 h 20 min. Zapína ho relácia A pre kartu, ktorá meria teplo; vlastník kedykoľvek riadkom `pokus=ano`.
 const TEPELNY_POKUS_KARTY: bool = false;
 
+/// **H331:** tok x264 s rozbehovou snímkou pred prvým IDR na hardvérovom dekodéri – bod po bode proti vlastnému
+/// dekodéru B na tom istom (upravenom) toku. Riadok `H.264 x264 <meno> s rozbehovou snímkou (H331): …`.
+#[cfg(target_pointer_width = "64")]
+fn x264_s_rozbehom(dekoder: &str, meno: &str, jednotky: &[Vec<u8>], snimok: usize, pridaj: &dyn Fn(String)) {
+    use crate::rebrik_h264::{Stupen, Zdroj, uprav};
+    use crate::{v4l2, video};
+    let stupen = Stupen { cislo: "-", nastroj: "x264+rozbeh", zdroj: Zdroj::X264 };
+    let vysledok = uprav(&stupen, jednotky.to_vec()).and_then(|j| {
+        let sw = video::h264_sw_obrazy(&j.concat())?;
+        if sw.len() != snimok + 1 {
+            return Err(format!("B dekódoval {} snímok, čakaných {}", sw.len(), snimok + 1));
+        }
+        v4l2::skus(dekoder, v4l2::H264, &j, &sw, Duration::from_secs(30), true)
+            .map(|v| v.popis(sw.len()))
+            .map_err(|e| e.to_string())
+    });
+    match vysledok {
+        Ok(popis) => pridaj(format!("H.264 x264 {meno} s rozbehovou snímkou (H331): {popis}")),
+        Err(e) => pridaj(format!("H.264 x264 {meno} s rozbehovou snímkou (H331): chyba – {e}")),
+    }
+}
+
 /// **H323:** kalibrácia taktu VDEC_1 – tok x264 1920 × 1080 naplno pri každom takte ([`crate::kalibracia_vdec1`]).
 #[cfg(target_pointer_width = "64")]
 fn kalibracia_vdec1(
@@ -1350,6 +1372,12 @@ fn spusti_skusku_videa(
                                         jadro.as_mut().map(kmsg_nove).unwrap_or_default().into_iter().take(10)
                                     {
                                         pridaj(format!("  jadro: {r}"));
+                                    }
+                                    // H331: ten istý tok s rozbehovou snímkou pred prvým IDR (SM1: prvý obraz po spustení
+                                    // dekodéra má zlý jas – R249, R255 – a tok s jediným IDR je potom zlý celý); čakané:
+                                    // rozbehová snímka (čierna) a za ňou všetky snímky bod po bode presne
+                                    if !prerusena() {
+                                        x264_s_rozbehom(&d.cesta, &meno, &jednotky, sw.len(), &pridaj);
                                     }
                                 }
                             }

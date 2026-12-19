@@ -13,6 +13,8 @@
 #   5       rebrik_5_cabac                   + CABAC
 #   6       rebrik_6_transformacia_8x8       + transformácia 8 × 8 (Intra 8×8, profil High)
 #   7       rebrik_7_snimky_p_b              + snímky P a B (3 snímky: I, B, P)
+#   8       rebrik_8_8rezov_idc2             H331: 8 rezov na snímku, všetky s disable_deblocking_filter_idc = 2
+#                                            (3 snímky I, P, P; CABAC, 8 × 8) – ako film s pruhmi na 02 (19. 12.)
 #
 # Obraz 1920 × 1080 ako film, na ktorom sú pruhy (68 radov makroblokov, orezanie 8 riadkov). Jedno vlákno x264 –
 # pri rovnakej verzii x264 sú bajty pri každom behu rovnaké (odtlačky BLAKE3 médií sa nemenia, A18).
@@ -38,3 +40,6 @@ tok rebrik_4_i_cavlc_s_filtrom main 1 "keyint=1:bframes=0:cabac=0:8x8dct=0:deblo
 tok rebrik_5_cabac main 1 "keyint=1:bframes=0:cabac=1:8x8dct=0:deblock=0,0"
 tok rebrik_6_transformacia_8x8 high 1 "keyint=1:bframes=0:cabac=1:8x8dct=1:deblock=0,0"
 tok rebrik_7_snimky_p_b high 3 "keyint=250:min-keyint=250:bframes=1:b-adapt=0:b-pyramid=none:cabac=1:8x8dct=1:deblock=0,0"
+# H331: x264 píše idc 2 len pri rezoch vo vláknach (sliced-threads) – 8 vlákien = 8 rezov; pri stálej kvantizácii
+# sú bajty pri každom behu rovnaké (overené: dva behy, cmp)
+tok rebrik_8_8rezov_idc2 high 3 "keyint=250:min-keyint=250:bframes=0:cabac=1:8x8dct=1:deblock=0,0:threads=8:sliced-threads=1:slices=8"

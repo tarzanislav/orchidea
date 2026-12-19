@@ -633,10 +633,28 @@ pub enum FilterRebrika {
 /// Čakaný obraz dáva vlastný dekodér B ([`h264_sw_obrazy`]); v CI ho potvrdzuje FFmpeg bit po bite.
 /// Rozmery musia byť násobkom 16 a aspoň 32 × 32.
 pub fn h264_rebrik(snimky: &[Obraz], zvysky: bool, filter: FilterRebrika) -> Vec<Vec<u8>> {
+    h264_rebrik_rezy(snimky, zvysky, filter, 1, false)
+}
+
+/// **H331 – stupeň rebríka „8 rezov, idc 2“** (film B z 19. 12.: 8 rezov na snímku, všetky s
+/// `disable_deblocking_filter_idc` = 2, pruhy a kocky na 02): ten istý tok ako [`h264_rebrik`], obraz rozdelený na
+/// `rezov` rezov po celých radoch makroblokov (ako [`h264_pcm_rezy`]); `bez_hran_rezov` = zapnutý filter má idc 2
+/// (hrany rezov sa nefiltrujú) namiesto idc 0. Prvý rad makroblokov rezu nemá suseda hore (7.4.3: iný rez) –
+/// predikcia jasu len vodorovná alebo DC, farby DC alebo vodorovná, nC len z ľavého suseda (9.2.1).
+/// `rezov` = 1 a `bez_hran_rezov` = false dáva bajt po bajte [`h264_rebrik`] pred H331.
+pub fn h264_rebrik_rezy(
+    snimky: &[Obraz],
+    zvysky: bool,
+    filter: FilterRebrika,
+    rezov: usize,
+    bez_hran_rezov: bool,
+) -> Vec<Vec<u8>> {
     let (sirka, vyska) = (snimky[0].sirka, snimky[0].vyska);
-    assert!(sirka.is_multiple_of(16) && vyska.is_multiple_of(16) && sirka >= 32 && vyska >= 32);
+    assert!(sirka.is_multiple_of(16) && vyska.is_multiple_of(16) && sirka >= 32 && vyska >= 32 && rezov >= 1);
     let (sps, pps) = h264_sps_pps(sirka, vyska);
     let (sx, sy) = (sirka / 16, vyska / 16);
+    // radov makroblokov na rez (posledný rez môže byť kratší)
+    let radov = sy.div_ceil(rezov.min(sy));
     let mut toky = Vec::new();
     for (poradie, o) in snimky.iter().enumerate() {
         let mut au = Vec::new();
@@ -644,47 +662,54 @@ pub fn h264_rebrik(snimky: &[Obraz], zvysky: bool, filter: FilterRebrika) -> Vec
             au.extend(nal(&[0x67], &sps.data));
             au.extend(nal(&[0x68], &pps.data));
         }
-        let mut rez = Bity::default();
-        rez.ue(0); // first_mb_in_slice
-        rez.ue(7); // slice_type I
-        rez.ue(0); // pic_parameter_set_id
-        rez.u(4, 0); // frame_num
-        rez.ue((poradie % 2) as u64); // idr_pic_id
-        rez.u(1, 0); // no_output_of_prior_pics_flag
-        rez.u(1, 0); // long_term_reference_flag
-        rez.se(0); // slice_qp_delta – QP 26
-        match filter {
-            FilterRebrika::Vypnuty => rez.ue(1),
-            FilterRebrika::BezUcinku | FilterRebrika::Ucinny => {
-                let posun = if filter == FilterRebrika::Ucinny { 0 } else { -6 };
-                rez.ue(0); // disable_deblocking_filter_idc
-                rez.se(posun); // slice_alpha_c0_offset_div2
-                rez.se(posun); // slice_beta_offset_div2
-            }
-        }
-        for my in 0..sy {
-            for mx in 0..sx {
-                if mx == 0 || my == 0 {
-                    rez.ue(25); // mb_type I_PCM
-                    rez.nuly_do_zarovnania(); // pcm_alignment_zero_bit
-                    let mut vzorky = Vec::with_capacity(384);
-                    bloky(o, mx * 16, my * 16, 16, &mut vzorky);
-                    rez.bajty(&vzorky);
-                    continue;
+        for prvy_rad in (0..sy).step_by(radov) {
+            let mut rez = Bity::default();
+            rez.ue((prvy_rad * sx) as u64); // first_mb_in_slice
+            rez.ue(7); // slice_type I
+            rez.ue(0); // pic_parameter_set_id
+            rez.u(4, 0); // frame_num
+            rez.ue((poradie % 2) as u64); // idr_pic_id
+            rez.u(1, 0); // no_output_of_prior_pics_flag
+            rez.u(1, 0); // long_term_reference_flag
+            rez.se(0); // slice_qp_delta – QP 26
+            match filter {
+                FilterRebrika::Vypnuty => rez.ue(1),
+                FilterRebrika::BezUcinku | FilterRebrika::Ucinny => {
+                    let posun = if filter == FilterRebrika::Ucinny { 0 } else { -6 };
+                    rez.ue(if bez_hran_rezov { 2 } else { 0 }); // disable_deblocking_filter_idc
+                    rez.se(posun); // slice_alpha_c0_offset_div2
+                    rez.se(posun); // slice_beta_offset_div2
                 }
-                // nC bloku DC (9.2.1): sused I_PCM má nN 16, Intra 16×16 bez AC 0; (nA + nB + 1) >> 1
-                let n = |pcm: bool| if pcm { 16u32 } else { 0 };
-                let nc = (n(mx == 1) + n(my == 1) + 1) >> 1;
-                // mb_type I_16x16_<predikcia>_0_0: 1 + režim predikcie (0 zvislá, 1 vodorovná, 2 DC, 3 rovinná)
-                rez.ue(1 + ((mx + 2 * my + poradie) % 4) as u64);
-                rez.ue(((mx + my + poradie) % 4) as u64); // intra_chroma_pred_mode
-                rez.se(0); // mb_qp_delta
-                let c = if zvysky { ((mx * 3 + my * 5 + poradie * 7) % 17) as i32 - 8 } else { 0 };
-                dc_koeficient_nc(&mut rez, c, nc);
             }
+            for my in prvy_rad..(prvy_rad + radov).min(sy) {
+                // sused hore je v inom reze – nie je dostupný (prvý rad rezu; rad 0 je celý I_PCM)
+                let bez_hora = my == prvy_rad;
+                for mx in 0..sx {
+                    if mx == 0 || my == 0 {
+                        rez.ue(25); // mb_type I_PCM
+                        rez.nuly_do_zarovnania(); // pcm_alignment_zero_bit
+                        let mut vzorky = Vec::with_capacity(384);
+                        bloky(o, mx * 16, my * 16, 16, &mut vzorky);
+                        rez.bajty(&vzorky);
+                        continue;
+                    }
+                    // nC bloku DC (9.2.1): sused I_PCM má nN 16, Intra 16×16 bez AC 0; oba dostupní →
+                    // (nA + nB + 1) >> 1, len ľavý → nA
+                    let n = |pcm: bool| if pcm { 16u32 } else { 0 };
+                    let nc = if bez_hora { n(mx == 1) } else { (n(mx == 1) + n(my == 1) + 1) >> 1 };
+                    // mb_type I_16x16_<predikcia>_0_0: 1 + režim predikcie (0 zvislá, 1 vodorovná, 2 DC, 3 rovinná);
+                    // bez suseda hore len vodorovná a DC, farba (0 DC, 1 vodorovná, 2 zvislá, 3 rovinná) DC a vodorovná
+                    let (jas, farba) = ((mx + 2 * my + poradie) % 4, (mx + my + poradie) % 4);
+                    rez.ue(1 + if bez_hora { 1 + jas % 2 } else { jas } as u64);
+                    rez.ue(if bez_hora { farba % 2 } else { farba } as u64); // intra_chroma_pred_mode
+                    rez.se(0); // mb_qp_delta
+                    let c = if zvysky { ((mx * 3 + my * 5 + poradie * 7) % 17) as i32 - 8 } else { 0 };
+                    dc_koeficient_nc(&mut rez, c, nc);
+                }
+            }
+            rez.koniec();
+            au.extend(nal(&[0x65], &rez.data));
         }
-        rez.koniec();
-        au.extend(nal(&[0x65], &rez.data));
         toky.push(au);
     }
     toky.s_koncom_h264()

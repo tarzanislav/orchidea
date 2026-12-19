@@ -1360,6 +1360,13 @@ fn rezim_pre_neznamu_frekvenciu(r: &kms::Rezim, ciel: &kms::Rezim) -> bool {
     (r.sirka, r.vyska) == (ciel.sirka, ciel.vyska) && !r.prekladany && (23.0..=61.0).contains(&r.obnova)
 }
 
+/// **H322, H331:** úpravy toku H.264 pred hardvérovým dekodérom – rozsah (SEI preč, tok mimo rozsahu ukončí film)
+/// a obchádzky chýb dekodéra SM1 (rozbehová snímka, prepis `disable_deblocking_filter_idc`).
+struct PredDekoderom<'a> {
+    rozsah: &'a mut Option<crate::rozsah_h264::RozsahFilmu>,
+    obchadzka: &'a mut Option<crate::obchadzka_h264::Obchadzka>,
+}
+
 /// **H322:** tok H.264 mimo rozsahu dekodéra (ITU-T H.264 (03/2005)) – riadky `FILM_H264_ROZSAH … vysledok=mimo`
 /// (a pri filme S3 `S3_NEPODPOROVANE` pre vlákno S3 – okno s ponukou inej verzie); vráti text chyby filmu.
 fn odmietni_rozsah(
@@ -1555,6 +1562,8 @@ fn prehraj_vnutro(
     // H322: „H.264 vydanie 2005“ – tok mimo rozsahu dekodéra (profil, 10 bitov, VUI PQ/HLG, SVC/MVC) sa rozhodne
     // z konfigurácie kodeku ešte pred obrazovkou a dekodérom; film S3 → vlákno S3 ponúkne inú verziu
     let mut rozsah = (tok == TokVidea::H264).then(|| crate::rozsah_h264::RozsahFilmu::novy(nazov == "s3"));
+    // H331: obchádzky chýb hardvérového dekodéra H.264 na SM1 (meson-vdec) – vytvorí sa až pri známom dekodéri
+    let mut obchadzka: Option<crate::obchadzka_h264::Obchadzka> = None;
     if let Some(r) = rozsah.as_mut() {
         match r.konfiguracia(&stopa_videa.konfiguracia) {
             Ok(Some(riadok)) => hlas(&riadok),
@@ -1829,6 +1838,19 @@ fn prehraj_vnutro(
         crate::rozbor_toku::RozborToku::novy(fourcc == v4l2::H264, fps_kontajnera, fps, rezim.obnova);
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
+    // H331: meson-vdec H.264 (SM1) – rozbehová snímka pred prvým IDR (zlý prvý obraz po spustení dekodéra) a prepis
+    // disable_deblocking_filter_idc 1/2 → 0 (pruhy); rozbehovú snímku vie vypnúť samomeranie tejto krabičky
+    if dekoder.ovladac == "meson-vdec" && tok == TokVidea::H264 {
+        use crate::obchadzka_h264 as o;
+        let nova = o::Obchadzka::nova(o::ROZBEH, o::PREPIS_IDC);
+        obchadzka = Some(
+            if o::ROZBEH && crate::pocasie_domova::karta().is_some_and(|k| o::vypnuta_samomeranim(&k)) {
+                nova.bez_rozbehu_podla_samomerania()
+            } else {
+                nova
+            },
+        );
+    }
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
     // pred prvou neznámou značkou aj značku o ~157 paketov dopredu (preskocenych=157, dekodovanych 546 zo ~700)
     if dekoder.ovladac == "meson-vdec" {
@@ -1871,7 +1893,7 @@ fn prehraj_vnutro(
             &mut cisty,
             &mut takt_filmu,
             &mut rozbor,
-            &mut rozsah,
+            PredDekoderom { rozsah: &mut rozsah, obchadzka: &mut obchadzka },
         ),
         &mut meranie,
         // H141 (nález H140 D3): film zo siete (S3, stanica) – dekodér spí až po dlhšej pauze
@@ -1899,6 +1921,10 @@ fn prehraj_vnutro(
     // H322: rozsah H.264 za film (koľko SEI sa do dekodéra neposlalo)
     if let Some(r) = &rozsah {
         hlas(&r.riadok_konca());
+    }
+    // H331: obchádzky SM1 za film (rozbehové snímky, prepísané rezy)
+    if let Some(r) = obchadzka.as_ref().and_then(|o| o.riadok()) {
+        hlas(&r);
     }
     koniec_merania(&mut meranie, &p, v, hlas);
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
@@ -2303,7 +2329,7 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
-    (brana, straz, poradie, zaciatok, cisty, takt_filmu, rozbor, rozsah): (
+    (brana, straz, poradie, zaciatok, cisty, takt_filmu, rozbor, PredDekoderom { rozsah, obchadzka }): (
         &mut Brana,
         &mut StrazObrazu,
         bool,
@@ -2311,7 +2337,7 @@ fn slucka(
         &mut zaciatok_obrazu::CistyZaciatok,
         &mut Option<TaktFilmu>,
         &mut crate::rozbor_toku::RozborToku,
-        &mut Option<crate::rozsah_h264::RozsahFilmu>,
+        PredDekoderom<'_>,
     ),
     meranie: &mut crate::meranie_filmu::MeranieFilmu,
     siet: bool,
@@ -2324,6 +2350,8 @@ fn slucka(
     // pakety v dekodéri: (čas zobrazenia, id) a id → čas – na priradenie snímok s neznámou značkou (A6, X96)
     let mut v_dekoderi: std::collections::BTreeSet<(i64, u64)> = std::collections::BTreeSet::new();
     let mut cas_paketu: HashMap<u64, i64> = HashMap::new();
+    // H331: paket filmu, pred ktorý išla rozbehová snímka (tá zabrala jeho buffer toku) – ide v ďalšom kroku
+    let mut odlozeny: Option<orchidea_media::r5::PaketVidea> = None;
     let mut najviac_v_dekoderi = 64usize;
     let mut posledna_snimka = Instant::now();
     // prepínaná snímka (id) a snímka, ktorú nahradí – uvoľní sa až po dokončení prepnutia
@@ -2523,6 +2551,11 @@ fn slucka(
                 dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie, na_rovine)?;
             straz.zatvorena("posun", zdroj_posunu, true, brana, Instant::now());
             brana.novy_dekoder();
+            // H331: po novom spustení dekodéra znova rozbehová snímka; odložený paket spred posunu neplatí
+            odlozeny = None;
+            if let Some(o) = obchadzka.as_mut() {
+                o.novy_dekoder();
+            }
             println!(
                 "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={} {}",
                 ciel_ns / 1_000_000,
@@ -2578,6 +2611,10 @@ fn slucka(
             }
             straz.zatvorena("bez_obrazu", ZDROJ_PRUD, true, brana, Instant::now());
             brana.novy_dekoder();
+            odlozeny = None;
+            if let Some(o) = obchadzka.as_mut() {
+                o.novy_dekoder();
+            }
             v_dekoderi.clear();
             cas_paketu.clear();
             koniec_dekodera = false;
@@ -2604,32 +2641,61 @@ fn slucka(
             && v_dekoderi.len() < najviac_v_dekoderi
             && let Some((i, pamat)) = d.volny_vstup()
         {
-            match p.dalsi_paket_videa() {
+            // H331: odložený paket (už posúdený rozsahom, obchádzkou aj bránou) ide pred ďalší zo zdroja
+            let (dalsi, posudeny) = match odlozeny.take() {
+                Some(pv) => (Ok(Some(pv)), true),
+                None => (p.dalsi_paket_videa(), false),
+            };
+            match dalsi {
                 Ok(Some(mut pv)) => {
                     chyb_po_sebe = 0;
-                    // H322: H.264 – SEI do dekodéra nejde (obsah sa nečíta), tok mimo rozsahu ITU-T H.264 (03/2005)
-                    // film ukončí (S3: ponuka inej verzie) – ešte pred bránou
-                    if let Some(r) = rozsah.as_mut() {
-                        match r.paket(&mut pv.data) {
-                            Ok(Some(riadok)) => println!("{riadok}"),
-                            Ok(None) => {}
-                            Err(m) => return Err(odmietni_rozsah(r, &m, &|x| println!("{x}"))),
+                    if !posudeny {
+                        // H322: H.264 – SEI do dekodéra nejde (obsah sa nečíta), tok mimo rozsahu ITU-T H.264
+                        // (03/2005) film ukončí (S3: ponuka inej verzie) – ešte pred bránou
+                        if let Some(r) = rozsah.as_mut() {
+                            match r.paket(&mut pv.data) {
+                                Ok(Some(riadok)) => println!("{riadok}"),
+                                Ok(None) => {}
+                                Err(m) => return Err(odmietni_rozsah(r, &m, &|x| println!("{x}"))),
+                            }
                         }
-                    }
-                    // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
-                    let otvorena = brana.otvorena();
-                    if otvorena && pv.prerusenie {
-                        straz.zatvorena("nespojitost", ZDROJ_PRUD, false, brana, Instant::now());
-                    }
-                    // H148: prvý paket obrazu po zatvorení – čakanie na údaje oddelene od čakania na kľúč
-                    if !otvorena || pv.prerusenie {
-                        straz.paket(Instant::now(), pv.pts_ns);
-                    }
-                    if !brana.posud(&mut pv.data, pv.pts_ns, pv.klucovy, pv.prerusenie) {
-                        continue;
-                    }
-                    if !otvorena || pv.prerusenie {
-                        println!("{}", straz.otvorena(brana, Instant::now(), pv.pts_ns));
+                        // H331: SM1 – rezy s disable_deblocking_filter_idc 1 a 2 sa prepíšu na 0 (pruhy)
+                        if let Some(r) = obchadzka.as_mut().and_then(|o| o.paket(&mut pv.data)) {
+                            println!("{r}");
+                        }
+                        // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
+                        let otvorena = brana.otvorena();
+                        if otvorena && pv.prerusenie {
+                            straz.zatvorena("nespojitost", ZDROJ_PRUD, false, brana, Instant::now());
+                        }
+                        // H148: prvý paket obrazu po zatvorení – čakanie na údaje oddelene od čakania na kľúč
+                        if !otvorena || pv.prerusenie {
+                            straz.paket(Instant::now(), pv.pts_ns);
+                        }
+                        if !brana.posud(&mut pv.data, pv.pts_ns, pv.klucovy, pv.prerusenie) {
+                            continue;
+                        }
+                        if !otvorena || pv.prerusenie {
+                            println!("{}", straz.otvorena(brana, Instant::now(), pv.pts_ns));
+                        }
+                        // H331: SM1 – pred prvý IDR po spustení dekodéra rozbehová snímka vo vlastnom buffri toku
+                        // (značka ROZBEH_ID, čas pred všetkými paketmi – jej snímka príde prvá a zahodí sa); paket
+                        // filmu ide v ďalšom kroku
+                        if let Some((rozbeh, riadok)) = obchadzka.as_mut().and_then(|o| o.rozbeh(&pv.data))
+                            && rozbeh.len() <= pamat.len()
+                        {
+                            if let Some(r) = riadok {
+                                println!("{r}");
+                            }
+                            let id = crate::obchadzka_h264::ROZBEH_ID;
+                            pamat[..rozbeh.len()].copy_from_slice(&rozbeh);
+                            d.posli(i, rozbeh.len(), id)
+                                .map_err(|e| format!("dekodér (rozbehová snímka): {e}"))?;
+                            v_dekoderi.insert((i64::MIN, id));
+                            cas_paketu.insert(id, i64::MIN);
+                            odlozeny = Some(pv);
+                            continue;
+                        }
                     }
                     if pv.data.len() > pamat.len() {
                         v.chybnych += 1;
@@ -2751,6 +2817,12 @@ fn slucka(
                             None => (id, None),
                         },
                     };
+                    // H331: snímka rozbehovej jednotky (SM1) sa nezobrazí ani neráta
+                    if id == crate::obchadzka_h264::ROZBEH_ID && obchadzka.is_some() {
+                        v.dekodovanych -= 1;
+                        d.vrat(index).map_err(|e| format!("dekodér: {e}"))?;
+                        continue;
+                    }
                     // H74: vedúce obrazy otvoreného prístupu (H.264 obraz I bez IDR) sa dekódujú, ale nezobrazia
                     if pts.is_some_and(|t| brana.skryt(t)) {
                         v.zahodenych += 1;
