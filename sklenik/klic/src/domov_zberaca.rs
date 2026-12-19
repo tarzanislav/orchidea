@@ -220,6 +220,12 @@ static OTAZKA_BEZI: AtomicBool = AtomicBool::new(false);
 static NOVY_BALIK: AtomicBool = AtomicBool::new(false);
 static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
 
+/// **H334:** zmena režimu Hýfy – pokyn zberača pri najbližšej odpovedi (nie až o 2 min): plná Hýfa sa tak hneď
+/// zaradí do koordinácie filmov (dovtedy má od zberača `smie_film=nie`).
+pub fn pytaj_sa_hned_na_hyfu() {
+    *crate::posledna_sanca::zamkni(&DALSIA_HYFA) = None;
+}
+
 /// Proces 1: zberač odpovedal „ok“ (volá vlákno zberača) – ak je čas, spýta sa na balík vo vlastnom vlákne
 /// s najnižšou prioritou (sieť je práve zobudená, nič navyše sa nebudí).
 pub fn po_odpovedi_zberaca() {
@@ -241,8 +247,9 @@ pub fn po_odpovedi_zberaca() {
         && Path::new(crate::setric_fotky_commons::PRIECINOK_RUN)
             .join(crate::setric_fotky_commons::SUBOR_ZIADOSTI)
             .exists();
-    // H306: pokyn pre Hýfu (len keď je Hýfa zapnutá) – rovnaký rytmus 2 min (vlastník: „do 10 min“)
-    let hyfa = je_cas(&DALSIA_HYFA) && crate::hyfa::HYFA_ZAPNUTA.load(Ordering::Relaxed);
+    // H306: pokyn pre Hýfu – rovnaký rytmus 2 min (vlastník: „do 10 min“). H334: pýta sa každá TV krabička, aj bez
+    // Hýfy – pokyn nesie režim Hýfy na diaľku (`hyfa_krabicky=`) a zberač tak pozná aj filmy človeka na nej
+    let hyfa = je_cas(&DALSIA_HYFA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
     if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
@@ -313,7 +320,11 @@ pub fn po_odpovedi_zberaca() {
                 &mut crate::zber::poziadaj,
                 crate::zber::identita_spravy(),
                 Path::new(crate::hyfa::POKYN_PRIECINOK),
-                crate::hyfa::FILM_BEZI.load(Ordering::Relaxed),
+                HlasenieHyfy {
+                    rezim: crate::hyfa::rezim_z_cisla(crate::hyfa::REZIM.load(Ordering::Relaxed)),
+                    film: crate::hyfa::FILM_BEZI.load(Ordering::Relaxed),
+                    film_clovek: crate::hyfa::FILM_CLOVEK.load(Ordering::Relaxed),
+                },
             );
             vybav(o, &DALSIA_HYFA, &POSLEDNY_RIADOK_HYFY);
         }
@@ -332,18 +343,36 @@ pub fn po_odpovedi_zberaca() {
     }
 }
 
-/// **H306:** otázka zberača na pokyn pre Hýfu (`ziadost=hyfa`, `hyfa=1`, `film=0|1`): pokyn (text) do
-/// `prijate/pokyn.txt` (pamäť, 0600) – Hýfa ho číta cez [`crate::hyfa::nastavenie`]. Riadok záznamu len pri zmene
-/// (okno, koordinácia, kvalita – bez výpočtu, ten sa mení stále). Starý zberač žiadosť nepozná → o 10 min.
+/// **H334:** čo krabička hlási zberaču v otázke na pokyn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlasenieHyfy {
+    /// účinný režim Hýfy (`hyfa=1` len pri plnom – len taká krabička je v poradí koordinácie filmov)
+    pub rezim: sklenik_korene::hyfa::RezimHyfy,
+    pub film: bool,
+    /// film pustil človek (nie Hýfa) – zaberá miesto v koordinácii
+    pub film_clovek: bool,
+}
+
+/// **H306:** otázka zberača na pokyn pre Hýfu (`ziadost=hyfa`, `hyfa=0|1`, `film=0|1`, H334: `film_clovek=0|1`,
+/// `rezim=`): pokyn (text) do `prijate/pokyn.txt` (pamäť, 0600) – Hýfa ho číta cez [`crate::hyfa::nastavenie`],
+/// KLÍČ z neho berie režim Hýfy na diaľku. Riadok záznamu len pri zmene (okno, koordinácia, kvalita, režim – bez
+/// výpočtu, ten sa mení stále). Starý zberač žiadosť nepozná → o 10 min.
 pub fn opytaj_sa_na_hyfu(
     poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
     identita: Sprava,
     prijate: &Path,
-    film: bool,
+    h: HlasenieHyfy,
 ) -> Otazka {
     use sklenik_korene::hyfa as kh;
-    let r =
-        poziadaj(identita.s("ziadost", kh::ZIADOST).s("hyfa", "1").s("film", if film { "1" } else { "0" }));
+    let jedna = |b: bool| if b { "1" } else { "0" };
+    let r = poziadaj(
+        identita
+            .s("ziadost", kh::ZIADOST)
+            .s("hyfa", jedna(h.rezim == kh::RezimHyfy::Plna))
+            .s("film", jedna(h.film))
+            .s("film_clovek", jedna(h.film && h.film_clovek))
+            .s("rezim", h.rezim.meno()),
+    );
     let (dalej, riadok) = match r {
         Ok(b) => match std::str::from_utf8(&b).ok().and_then(kh::Pokyn::z_textu) {
             Some(p) => {
@@ -359,7 +388,8 @@ pub fn opytaj_sa_na_hyfu(
                             OTAZKA_KAZDYCH,
                             Some(format!(
                                 "HYFA pokyn_zberaca zdroj={} okno_domacnosti={}-{} smie_film={} vecer_smie_film={} \
-                                 filmy_naraz={} kvalita_najviac={} bez_4k={} merani={} obdobie={} chyby_hyfa_txt={} (H306)",
+                                 filmy_naraz={} kvalita_najviac={} bez_4k={} merani={} obdobie={} chyby_hyfa_txt={} \
+                                 rezim_dialka={} rezim={} (H306, H334)",
                                 p.zdroj,
                                 kh::do_hhmm(p.prednost.0),
                                 kh::do_hhmm(p.prednost.1),
@@ -370,7 +400,9 @@ pub fn opytaj_sa_na_hyfu(
                                 an(p.bez_4k),
                                 p.merania.len(),
                                 p.obdobie.meno(),
-                                p.chyby
+                                p.chyby,
+                                p.hyfa_rezim.map_or("-", kh::RezimHyfy::meno),
+                                h.rezim.meno()
                             )),
                         )
                     }
@@ -921,30 +953,54 @@ mod skusky {
             kvalita_najviac: "1080p".into(),
             ..kh::Pokyn::default()
         };
+        let h = |rezim, film, film_clovek| HlasenieHyfy { rezim, film, film_clovek };
+        let pole = |s: &Sprava, k: &str| s.pole(k).unwrap_or("?").to_string();
         let o = opytaj_sa_na_hyfu(
             &mut |s: Sprava| {
-                poslane.push((s.pole("ziadost").map(str::to_string), s.pole("film").map(str::to_string)));
+                poslane
+                    .push(["ziadost", "hyfa", "film", "film_clovek", "rezim"].map(|k| pole(&s, k)).join(" "));
                 Ok(p.do_textu().into_bytes())
             },
             Sprava::nova(),
             &d,
-            true,
+            h(kh::RezimHyfy::Plna, true, false),
         );
-        assert_eq!(poslane, vec![(Some("hyfa".into()), Some("1".into()))]);
+        assert_eq!(poslane, vec!["hyfa 1 1 0 plna".to_string()]);
         assert_eq!(o.dalej, OTAZKA_KAZDYCH);
         let r = o.riadok.unwrap();
         assert!(r.starts_with("HYFA pokyn_zberaca zdroj=HYFA.TXT okno_domacnosti=17:00-23:00 smie_film=nie vecer_smie_film=ano filmy_naraz=1 kvalita_najviac=1080p"), "{r}");
+        assert!(r.contains(" rezim_dialka=- rezim=plna "), "{r}");
         let n = crate::hyfa::nastavenie_z(crate::hyfa::pokyn_zo_suboru(&d.join(crate::hyfa::POKYN_SUBOR)));
-        assert!(n.zo_zberaca && !n.smie_film && n.vecer_smie_film);
+        assert!(n.zo_zberaca && !n.smie_film && n.vecer_smie_film && n.dialka.is_none());
+        // H334: krabička bez Hýfy sa pýta tiež (hyfa=0, film človeka), pokyn nesie režim na diaľku
+        let q = kh::Pokyn { hyfa_rezim: Some(kh::RezimHyfy::Sledovanie), ..p.clone() };
+        let mut poslane = Vec::new();
+        let o = opytaj_sa_na_hyfu(
+            &mut |s: Sprava| {
+                poslane.push(["hyfa", "film", "film_clovek", "rezim"].map(|k| pole(&s, k)).join(" "));
+                Ok(q.do_textu().into_bytes())
+            },
+            Sprava::nova(),
+            &d,
+            h(kh::RezimHyfy::Vypnuta, true, true),
+        );
+        assert_eq!(poslane, vec!["0 1 1 vypnuta".to_string()]);
+        assert!(o.riadok.unwrap().contains(" rezim_dialka=sledovanie rezim=vypnuta "));
+        let n = crate::hyfa::nastavenie_z(crate::hyfa::pokyn_zo_suboru(&d.join(crate::hyfa::POKYN_SUBOR)));
+        assert_eq!(n.dialka, Some(kh::RezimHyfy::Sledovanie));
         let o = opytaj_sa_na_hyfu(
             &mut |_| Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY)),
             Sprava::nova(),
             &docasny("hyfa-stary"),
-            false,
+            h(kh::RezimHyfy::Vypnuta, false, false),
         );
         assert_eq!((o.dalej, o.riadok), (OTAZKA_STARY_ZBERAC, None));
-        let o =
-            opytaj_sa_na_hyfu(&mut |_| Ok(b"nieco".to_vec()), Sprava::nova(), &docasny("hyfa-zle"), false);
+        let o = opytaj_sa_na_hyfu(
+            &mut |_| Ok(b"nieco".to_vec()),
+            Sprava::nova(),
+            &docasny("hyfa-zle"),
+            h(kh::RezimHyfy::Plna, false, false),
+        );
         assert_eq!(o.dalej, OTAZKA_PO_CHYBE);
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -127,12 +127,14 @@ impl HyfaTxt {
                 "HYFA.TXT nie je – Hýfa a merač internetu používajú predvolené hodnoty (H306)".into()
             }
             (true, None) if n.chyby.is_empty() => format!(
-                "HYFA.TXT platí – prednosť {}-{}, filmov v okne najviac {}, meraní {}, príkazov {} (H306)",
+                "HYFA.TXT platí – prednosť {}-{}, filmov v okne najviac {}, meraní {}, príkazov {}, Hýfa na diaľku {} \
+                 (H306, H334)",
                 kh::do_hhmm(n.internet_prednost.0),
                 kh::do_hhmm(n.internet_prednost.1),
                 n.filmy_naraz_najviac,
                 n.merania.len(),
-                n.prikazy.len()
+                n.prikazy.len(),
+                n.popis_krabiciek()
             ),
             (true, None) => format!("HYFA.TXT platí s chybami – preskočené: {} (H306)", n.chyby.join("; ")),
         };
@@ -202,53 +204,113 @@ impl HyfaTxt {
 // Koordinácia krabičiek
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Koordinácia filmov Hýfy: krabičky s Hýfou v poradí prihlásenia; prvých N smie hrať (N = výpočet mínus filmy
-/// krabičiek bez Hýfy – tie púšťa človek a majú prednosť).
+/// **H334:** hlásenie krabičky v otázke na pokyn (`ziadost=hyfa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hlasenie {
+    /// Hýfa v plnom režime – smie púšťať skúšobné filmy, krabička je v poradí koordinácie (`hyfa=1`)
+    pub hyfa: bool,
+    /// na krabičke beží film (`film=1`)
+    pub film: bool,
+    /// film pustil človek, nie Hýfa (`film_clovek=1`; starý KLÍČ pole nemá – film krabičky bez Hýfy je vždy človeka)
+    pub film_clovek: bool,
+    /// režim Hýfy, ktorý krabička hlási (`rezim=`; starý KLÍČ – `None`)
+    pub rezim: Option<kh::RezimHyfy>,
+}
+
+impl Hlasenie {
+    pub fn zo_spravy(s: &Sprava) -> Hlasenie {
+        let hyfa = s.pole("hyfa") == Some("1");
+        let film = s.pole("film") == Some("1");
+        Hlasenie {
+            hyfa,
+            film,
+            film_clovek: film && (!hyfa || s.pole("film_clovek") == Some("1")),
+            rezim: s.pole("rezim").and_then(kh::RezimHyfy::z_mena),
+        }
+    }
+}
+
+/// Koordinácia filmov Hýfy: krabičky s Hýfou v plnom režime v poradí prihlásenia. **Filmy človeka** (na krabičke
+/// bez Hýfy aj na krabičke s Hýfou, H334) zaberajú miesto prvé; zvyšné miesta dostanú krabičky s Hýfou v poradí
+/// (krabička s filmom človeka miesto Hýfy nedrží – jej Hýfa vtedy aj tak nič nerobí). Krabička bez plnej Hýfy
+/// (vypnutá, sledovanie, starý alebo neznámy stav) nesmie podľa pokynu púšťať skúšobný film nikdy (bezpečná strana).
 #[derive(Debug, Default)]
 pub struct Koordinacia {
     poradie: Vec<String>,
-    /// kto → (posledná otázka, Hýfa zapnutá, film beží)
-    posledne: HashMap<String, (Instant, bool, bool)>,
+    /// kto → (posledná otázka, hlásenie)
+    posledne: HashMap<String, (Instant, Hlasenie)>,
 }
 
 impl Koordinacia {
     fn zabudni(&mut self, teraz: Instant) {
-        self.posledne.retain(|_, (t, ..)| teraz.saturating_duration_since(*t) < KOORDINACIA_PLATI);
+        self.posledne.retain(|_, (t, _)| teraz.saturating_duration_since(*t) < KOORDINACIA_PLATI);
         let p = &self.posledne;
-        self.poradie.retain(|k| p.get(k).is_some_and(|x| x.1));
+        self.poradie.retain(|k| p.get(k).is_some_and(|x| x.1.hyfa));
     }
 
-    /// Otázka krabičky `kto`: (smie hrať teraz, smie hrať v okne prednosti). `n_teraz` = koľko krabičiek smie hrať
-    /// teraz (`None` = bez obmedzenia), `n_vecer` = v okne prednosti, `filmy_inde` = krabičky, ktoré práve hrajú
-    /// (aj z riadkov FILM_SIET_TEPLO).
+    /// Krabičky (okrem `kto`), na ktorých beží film človeka: z otázok (`film_clovek`, film krabičky bez plnej Hýfy)
+    /// a z riadkov FILM_SIET_TEPLO (`filmy_inde`) krabičiek, ktoré nie sú v poradí, alebo hlásia film človeka.
+    fn filmy_cloveka(&self, kto: &str, filmy_inde: &[String]) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        let v_poradi = |k: &str| self.poradie.iter().any(|p| p == k);
+        for (k, (_, h)) in &self.posledne {
+            if k != kto && h.film && (h.film_clovek || !v_poradi(k)) {
+                v.push(k.clone());
+            }
+        }
+        for k in filmy_inde {
+            let clovek = !v_poradi(k) || self.posledne.get(k).is_some_and(|(_, h)| h.film_clovek);
+            if k != kto && clovek && !v.contains(k) {
+                v.push(k.clone());
+            }
+        }
+        v.sort();
+        v
+    }
+
+    /// Otázka krabičky `kto`: (smie hrať teraz, smie hrať v okne prednosti). `n_teraz` = koľko filmov smie bežať
+    /// teraz (`None` = bez obmedzenia), `n_vecer` = v okne prednosti, `filmy_inde` = krabičky s filmom podľa riadkov
+    /// FILM_SIET_TEPLO.
     pub fn ziadost(
         &mut self,
         kto: &str,
-        (hyfa, film): (bool, bool),
+        h: Hlasenie,
         teraz: Instant,
         (n_teraz, n_vecer): (Option<u32>, u32),
         filmy_inde: &[String],
     ) -> (bool, bool) {
-        self.posledne.insert(kto.to_string(), (teraz, hyfa, film));
+        self.posledne.insert(kto.to_string(), (teraz, h));
         self.zabudni(teraz);
-        if hyfa && !self.poradie.iter().any(|k| k == kto) {
+        if h.hyfa && !self.poradie.iter().any(|k| k == kto) {
             self.poradie.push(kto.to_string());
         }
-        if !hyfa {
-            return (true, false);
+        // H334: bez plnej Hýfy žiadny skúšobný film (Hýfa, ktorá sa práve zapína, počká na ďalšiu otázku)
+        if !h.hyfa {
+            return (false, false);
         }
-        // filmy krabičiek bez Hýfy (človek) – zaberajú miesto
-        let cudzie =
-            filmy_inde.iter().filter(|k| k.as_str() != kto && !self.poradie.iter().any(|p| p == *k)).count()
-                as u32;
-        let i = self.poradie.iter().position(|k| k == kto).unwrap_or(usize::MAX) as u32;
-        let teraz_smie = n_teraz.is_none_or(|n| i < n.saturating_sub(cudzie));
-        (teraz_smie, i < n_vecer)
+        let clovek = self.filmy_cloveka(kto, filmy_inde);
+        let kandidati: Vec<&String> =
+            self.poradie.iter().filter(|k| k.as_str() == kto || !clovek.contains(*k)).collect();
+        let i = kandidati.iter().position(|k| k.as_str() == kto).unwrap_or(usize::MAX) as u32;
+        let volne = |n: u32| n.saturating_sub(clovek.len() as u32);
+        (n_teraz.is_none_or(|n| i < volne(n)), i < volne(n_vecer))
     }
 
-    /// Popis do denníka (poradie krabičiek s Hýfou).
+    /// Popis do denníka: poradie krabičiek s plnou Hýfou a krabičky, ktoré Hýfu len sledujú.
     pub fn popis(&self) -> String {
-        if self.poradie.is_empty() { "-".into() } else { self.poradie.join(" > ") }
+        let mut t = if self.poradie.is_empty() { "-".into() } else { self.poradie.join(" > ") };
+        let mut sled: Vec<&str> = self
+            .posledne
+            .iter()
+            .filter(|(_, (_, h))| h.rezim == Some(kh::RezimHyfy::Sledovanie))
+            .map(|(k, _)| crate::nasadenie::cislo(k))
+            .map(|c| if c.is_empty() { "?" } else { c })
+            .collect();
+        if !sled.is_empty() {
+            sled.sort_unstable();
+            t.push_str(&format!(" sledovanie={}", sled.join(",")));
+        }
+        t
     }
 }
 
@@ -690,6 +752,8 @@ struct Stav {
     nocne: Option<(kh::Datum, u32)>,
     /// posledný riadok výpočtu (do denníka len pri zmene)
     posledny_vypocet: String,
+    /// H334: kto → posledný zapísaný stav krabičky (režim na diaľku, hlásený režim, film) – do denníka len pri zmene
+    krabicky: HashMap<String, String>,
 }
 
 /// Merač internetu a koordinácia Hýfy (spoločné pre vlákna zberača).
@@ -753,8 +817,8 @@ impl Internet {
             .filter(|(_, (t, ..))| teraz.saturating_duration_since(*t) < FILM_PLATI)
             .map(|(k, _)| k.clone())
             .collect();
-        for (k, (t, _, film)) in &s.koordinacia.posledne {
-            if *film && teraz.saturating_duration_since(*t) < KOORDINACIA_PLATI && !v.contains(k) {
+        for (k, (t, h)) in &s.koordinacia.posledne {
+            if h.film && teraz.saturating_duration_since(*t) < KOORDINACIA_PLATI && !v.contains(k) {
                 v.push(k.clone());
             }
         }
@@ -794,8 +858,9 @@ impl Internet {
         (vypocitaj(kapacita, domacnost, &u, v_okne), u, v_okne)
     }
 
-    /// **Pokyn krabičke** na [`kh::ZIADOST`]: koordinácia a výpočet. Vráti (text pokynu, riadok do denníka merača
-    /// pri zmene výpočtu).
+    /// **Pokyn krabičke** na [`kh::ZIADOST`]: koordinácia, výpočet a (H334) režim Hýfy na diaľku podľa čísla
+    /// krabičky zo zoznamu zariadení (`kto` = priečinok „02 X96 Max Plus (…)“). Vráti (text pokynu, riadky do
+    /// denníka merača – pri zmene výpočtu a pri zmene režimu alebo hlásenia krabičky).
     pub fn pokyn_krabicke(
         &self,
         koren: &Path,
@@ -803,16 +868,41 @@ impl Internet {
         c: Cas,
         kto: &str,
         s: &Sprava,
-    ) -> (String, Option<String>) {
+    ) -> (String, Vec<String>) {
         let (n, je) = self.hyfa.nastavenie(koren, server);
         let (v, u, _) = self.vypocet(&n, c);
-        let hyfa = s.pole("hyfa") == Some("1");
-        let film = s.pole("film") == Some("1");
+        let h = Hlasenie::zo_spravy(s);
+        let cislo = crate::nasadenie::cislo(kto).parse::<u32>().ok();
+        let dialka = n.rezim_krabicky(cislo);
         let teraz = Instant::now();
         let mut st = self.zamkni();
-        let (inde, _) = self.filmy_teraz(&st, teraz);
-        let (smie, vecer) =
-            st.koordinacia.ziadost(kto, (hyfa, film), teraz, (v.filmy_teraz, v.filmy_vecer), &inde);
+        // filmy podľa riadkov FILM_SIET_TEPLO (filmy z otázok pozná koordinácia sama)
+        let inde: Vec<String> = st
+            .filmy
+            .iter()
+            .filter(|(_, (t, ..))| teraz.saturating_duration_since(*t) < FILM_PLATI)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let (smie, vecer) = st.koordinacia.ziadost(kto, h, teraz, (v.filmy_teraz, v.filmy_vecer), &inde);
+        let mut riadky = Vec::new();
+        // H334: režim krabičky (na diaľku, hlásený) do denníka len pri zmene
+        let an = |b: bool| if b { "1" } else { "0" };
+        let stav_krabicky = format!(
+            "dialka={} hlasi={} hyfa={} film={} film_clovek={}",
+            dialka.map_or("-", kh::RezimHyfy::meno),
+            h.rezim.map_or("-", kh::RezimHyfy::meno),
+            an(h.hyfa),
+            an(h.film),
+            an(h.film_clovek)
+        );
+        if st.krabicky.get(kto) != Some(&stav_krabicky) {
+            riadky.push(format!(
+                "HYFA_KRABICKA cislo={} {stav_krabicky} hyfa_krabicky={} (H334)",
+                cislo.map_or("-".into(), |c| format!("{c:02}")),
+                n.popis_krabiciek()
+            ));
+            st.krabicky.insert(kto.to_string(), stav_krabicky);
+        }
         // do denníka len pri zmene rozhodnutia (vyťaženie domácnosti sa mení každú minútu)
         let kluc = format!(
             "{:?} {} {} {:?} {} {}",
@@ -823,15 +913,15 @@ impl Internet {
             u.prikazy.len(),
             st.koordinacia.popis()
         );
-        let zmena = (st.posledny_vypocet != kluc).then(|| {
+        if st.posledny_vypocet != kluc {
             st.posledny_vypocet = kluc;
-            format!(
+            riadky.push(format!(
                 "VYPOCET {} prikazov={} poradie_hyfy={}",
                 v.popis(),
                 u.prikazy.len(),
                 st.koordinacia.popis()
-            )
-        });
+            ));
+        }
         drop(st);
         let p = Pokyn {
             zdroj: if je { kh::SUBOR.into() } else { "predvolene".into() },
@@ -845,8 +935,9 @@ impl Internet {
             obdobie: kh::obdobie((c.0, c.1, c.2), &n),
             chyby: n.chyby.len(),
             vypocet: v.popis(),
+            hyfa_rezim: dialka,
         };
-        (p.do_textu(), zmena)
+        (p.do_textu(), riadky)
     }
 
     /// Server: PC ohlasuje meranie (`meria=pc`, `trvanie_s`). Odpoveď `ok` alebo `ok obsadene` (server práve meria).
@@ -1400,21 +1491,152 @@ mod skusky {
         let v = vypocitaj(Some(300.0), None, &u, false);
         assert_eq!((v.rezerva_mbs, v.filmy_teraz), (Some(60.0), Some(2)));
         // koordinácia: poradie prihlásenia, človek na krabičke bez Hýfy zaberá miesto
+        let hyfa =
+            |film: bool| Hlasenie { hyfa: true, film, film_clovek: false, rezim: Some(kh::RezimHyfy::Plna) };
+        let clovek =
+            Hlasenie { hyfa: false, film: true, film_clovek: true, rezim: Some(kh::RezimHyfy::Vypnuta) };
         let mut k = Koordinacia::default();
         let t = Instant::now();
-        assert_eq!(k.ziadost("02", (true, false), t, (Some(1), 1), &[]), (true, true));
-        assert_eq!(k.ziadost("05", (true, false), t, (Some(1), 1), &[]), (false, false));
-        assert_eq!(k.ziadost("05", (true, false), t, (Some(2), 1), &[]), (true, false));
+        assert_eq!(k.ziadost("02", hyfa(false), t, (Some(1), 1), &[]), (true, true));
+        assert_eq!(k.ziadost("05", hyfa(false), t, (Some(1), 1), &[]), (false, false));
+        assert_eq!(k.ziadost("05", hyfa(false), t, (Some(2), 1), &[]), (true, false));
         assert_eq!(
-            k.ziadost("02", (true, true), t, (Some(1), 1), &["06".into()]),
-            (false, true),
+            k.ziadost("02", hyfa(true), t, (Some(1), 1), &["06".into()]),
+            (false, false),
             "06 hrá (človek)"
         );
-        assert_eq!(k.ziadost("06", (false, true), t, (Some(1), 1), &[]), (true, false));
+        // H334: krabička bez plnej Hýfy nesmie skúšobný film nikdy (Hýfa, ktorá sa práve zapína, počká)
+        assert_eq!(k.ziadost("06", clovek, t, (Some(1), 1), &[]), (false, false));
         // 02 prestane pýtať (vypnutá) → 05 na rade
         let neskor = t + Duration::from_secs(7 * 60);
-        assert_eq!(k.ziadost("05", (true, false), neskor, (Some(1), 1), &[]), (true, true));
+        assert_eq!(k.ziadost("05", hyfa(false), neskor, (Some(1), 1), &[]), (true, true));
         assert_eq!(k.popis(), "05");
+    }
+
+    /// **H334:** viac krabičiek s Hýfou naraz – filmy človeka (aj na krabičke s Hýfou) zaberajú miesto prvé, v okne
+    /// domácnosti najviac jeden film za celú domácnosť, sledovanie nie je v poradí, súčet nikdy nad N.
+    #[test]
+    fn h334_koordinacia_viac_krabiciek() {
+        use kh::RezimHyfy as R;
+        let h = |hyfa: bool, film: bool, film_clovek: bool, rezim: R| Hlasenie {
+            hyfa,
+            film,
+            film_clovek,
+            rezim: Some(rezim),
+        };
+        let t = Instant::now();
+        let mut k = Koordinacia::default();
+        // ráno: 02, 05, 06 s plnou Hýfou, 03 a 04 len sledujú; deň bez obmedzenia
+        for kto in ["02 X96", "05 RPi 400", "06 RPi 5"] {
+            assert!(k.ziadost(kto, h(true, false, false, R::Plna), t, (None, 1), &[]).0, "{kto}");
+        }
+        for kto in ["03 RPi 3 B+", "04 RPi 3 B+"] {
+            assert_eq!(
+                k.ziadost(kto, h(false, false, false, R::Sledovanie), t, (None, 1), &[]),
+                (false, false)
+            );
+        }
+        assert_eq!(k.popis(), "02 X96 > 05 RPi 400 > 06 RPi 5 sledovanie=03,04");
+        // deň, N = 2: prvé dve v poradí
+        let n2 = (Some(2), 1);
+        let smie: Vec<bool> = ["02 X96", "05 RPi 400", "06 RPi 5"]
+            .iter()
+            .map(|kto| k.ziadost(kto, h(true, false, false, R::Plna), t, n2, &[]).0)
+            .collect();
+        assert_eq!(smie, vec![true, true, false]);
+        // večer (N = 1): človek pozerá na 02 (krabička s Hýfou) → nikto ďalší, ani 05
+        let vecer = (Some(1), 1);
+        assert_eq!(
+            k.ziadost("02 X96", h(true, true, true, R::Plna), t, vecer, &[]),
+            (true, true),
+            "02 sama sebe miesto neberie"
+        );
+        assert_eq!(k.ziadost("05 RPi 400", h(true, false, false, R::Plna), t, vecer, &[]), (false, false));
+        assert_eq!(k.ziadost("06 RPi 5", h(true, false, false, R::Plna), t, vecer, &[]), (false, false));
+        // človek pozerá na krabičke, ktorá Hýfu len sleduje (film len z FILM_SIET_TEPLO aj z otázky)
+        assert_eq!(k.ziadost("02 X96", h(true, false, false, R::Plna), t, vecer, &[]), (true, true));
+        assert_eq!(
+            k.ziadost("04 RPi 3 B+", h(false, true, true, R::Sledovanie), t, vecer, &[]),
+            (false, false)
+        );
+        assert_eq!(
+            k.ziadost("02 X96", h(true, false, false, R::Plna), t, vecer, &[]),
+            (false, false),
+            "04 hrá"
+        );
+        assert_eq!(
+            k.ziadost("04 RPi 3 B+", h(false, false, false, R::Sledovanie), t, vecer, &[]),
+            (false, false)
+        );
+        assert_eq!(
+            k.ziadost("02 X96", h(true, false, false, R::Plna), t, vecer, &["01 ODROID".into()]),
+            (false, false)
+        );
+        // film Hýfy na 05 (nie človek) miesto nezaberá navyše – 05 je v poradí
+        assert_eq!(
+            k.ziadost("05 RPi 400", h(true, true, false, R::Plna), t, n2, &["05 RPi 400".into()]),
+            (true, false)
+        );
+        assert_eq!(
+            k.ziadost("02 X96", h(true, false, false, R::Plna), t, n2, &["05 RPi 400".into()]),
+            (true, true)
+        );
+        // starý KLÍČ bez poľa film_clovek: film krabičky bez Hýfy je človeka
+        let stary = Hlasenie::zo_spravy(&Sprava::nova().s("hyfa", "0").s("film", "1"));
+        assert_eq!((stary.film_clovek, stary.rezim), (true, None));
+        let stary = Hlasenie::zo_spravy(&Sprava::nova().s("hyfa", "1").s("film", "1"));
+        assert!(!stary.film_clovek, "starý KLÍČ s Hýfou – film Hýfy");
+        let novy = Hlasenie::zo_spravy(
+            &Sprava::nova().s("hyfa", "1").s("film", "1").s("film_clovek", "1").s("rezim", "plna"),
+        );
+        assert_eq!((novy.film_clovek, novy.rezim), (true, Some(R::Plna)));
+    }
+
+    /// **H334:** súčet filmov nikdy neprekročí N – náhodné hlásenia piatich krabičiek (každá sa pýta v inom poradí),
+    /// rozhodnutia v jednom kole, kontrola ako by krabičky naozaj hrali.
+    #[test]
+    fn h334_koordinacia_nikdy_nad_n() {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut dalsie = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mena = ["02 X96", "03 RPi 3", "04 RPi 3", "05 RPi 400", "06 RPi 5"];
+        let t = Instant::now();
+        for kolo in 0..2000 {
+            let mut k = Koordinacia::default();
+            let n = (dalsie() % 4) as u32;
+            // hlásenia: plná Hýfa (smie hrať) alebo nie; film človeka náhodne
+            let hl: Vec<Hlasenie> = (0..5)
+                .map(|_| {
+                    let hyfa = dalsie() % 3 != 0;
+                    let clovek = dalsie() % 4 == 0;
+                    Hlasenie { hyfa, film: clovek, film_clovek: clovek, rezim: None }
+                })
+                .collect();
+            // prihlásenie v náhodnom poradí, potom ešte raz každá – rozhodnutie
+            let mut por: Vec<usize> = (0..5).collect();
+            for i in (1..5).rev() {
+                por.swap(i, (dalsie() % (i as u64 + 1)) as usize);
+            }
+            for &i in &por {
+                k.ziadost(mena[i], hl[i], t, (Some(n), n), &[]);
+            }
+            let mut hyfa_hra = 0;
+            for &i in &por {
+                let (smie, _) = k.ziadost(mena[i], hl[i], t, (Some(n), n), &[]);
+                if smie && hl[i].hyfa && !hl[i].film_clovek {
+                    hyfa_hra += 1;
+                }
+            }
+            let ludske = hl.iter().filter(|h| h.film_clovek).count();
+            assert!(
+                hyfa_hra + ludske <= (n as usize).max(ludske),
+                "kolo {kolo}: N={n} hyfa={hyfa_hra} clovek={ludske} {hl:?}"
+            );
+        }
     }
 
     #[test]
@@ -1509,15 +1731,40 @@ mod skusky {
         // pokyn krabičke: prvá s Hýfou smie večer, druhá nie
         let c = (2026, 12, 18, 18, 30, 0);
         let s = |hyfa| Sprava::nova().s("ziadost", kh::ZIADOST).s("hyfa", hyfa).s("film", "0");
-        let (t, riadok) = isv.pokyn_krabicke(&sv, true, c, "02 X96", &s("1"));
+        let (t, riadky) = isv.pokyn_krabicke(&sv, true, c, "02 X96", &s("1"));
         let p = Pokyn::z_textu(&t).unwrap();
         assert_eq!(
-            (p.zdroj.as_str(), p.prednost, p.smie_film, p.vecer_smie_film),
-            ("HYFA.TXT", (1080, 1320), true, true)
+            (p.zdroj.as_str(), p.prednost, p.smie_film, p.vecer_smie_film, p.hyfa_rezim),
+            ("HYFA.TXT", (1080, 1320), true, true, None)
         );
-        assert!(riadok.unwrap().starts_with("VYPOCET kapacita_mbs=- "));
+        assert!(riadky[0].starts_with("HYFA_KRABICKA cislo=02 dialka=- hlasi=- hyfa=1 film=0"), "{riadky:?}");
+        assert!(riadky[1].starts_with("VYPOCET kapacita_mbs=- "), "{riadky:?}");
         let p = Pokyn::z_textu(&isv.pokyn_krabicke(&sv, true, c, "05 RPi 400", &s("1")).0).unwrap();
         assert_eq!((p.smie_film, p.vecer_smie_film, p.filmy_naraz), (false, false, Some(1)));
+        // H334: Hýfa na diaľku – nový HYFA.TXT od PC, režim podľa čísla krabičky; krabička bez čísla vypnutá
+        std::fs::write(
+            rpi.join("Hyfa.txt"),
+            "internet_prednost=18:00-22:00\nhyfa_krabicky=02,03:sledovanie,04:sledovanie,05,06\n",
+        )
+        .unwrap();
+        assert!(
+            ipc.hyfa
+                .nove_hlasenie(&pc, false)
+                .unwrap()
+                .contains("Hýfa na diaľku 02,03:sledovanie,04:sledovanie,05,06")
+        );
+        assert!(ipc.hyfa.posli_serveru(&mut server, &pc).unwrap().is_some());
+        let rezim =
+            |kto: &str| Pokyn::z_textu(&isv.pokyn_krabicke(&sv, true, c, kto, &s("0")).0).unwrap().hyfa_rezim;
+        use kh::RezimHyfy as R;
+        assert_eq!(rezim("02 X96 Max Plus (46-00-00-00-00-02)"), Some(R::Plna));
+        assert_eq!(rezim("03 RPi 3 B+ kovový chladič (b8-27-eb-00-00-03)"), Some(R::Sledovanie));
+        assert_eq!(rezim("06 RPi 5 (2c-cf-67-00-00-06)"), Some(R::Plna));
+        assert_eq!(rezim("01 ODROID C4 (00-1e-06-00-00-01)"), Some(R::Vypnuta));
+        assert_eq!(rezim("rpi-5 (bez mena)"), Some(R::Vypnuta), "krabička bez čísla");
+        let (t, riadky) = isv.pokyn_krabicke(&sv, true, c, "06 RPi 5 (2c-cf-67-00-00-06)", &s("0"));
+        assert!(!Pokyn::z_textu(&t).unwrap().smie_film, "Hýfa sa ešte len zapína – film až po ďalšej otázke");
+        assert!(riadky.is_empty(), "rovnaký stav – nič nové do denníka: {riadky:?}");
         // PC bez súboru po zmazaní – predvolené
         std::fs::remove_file(rpi.join("Hyfa.txt")).unwrap();
         let (n, je) = ipc.hyfa.nastavenie(&pc, false);

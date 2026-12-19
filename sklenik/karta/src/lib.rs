@@ -639,7 +639,8 @@ pub struct NastavenieZariadenia {
     /// **H301/H308** – AI agent v krabičke Hýfa (`hyfa=ano`, stará voľba `robot=ano` platí ďalej – platí posledný
     /// z oboch riadkov): proces `hyfa` v krabičke používa Domov a S3 celý deň ako človek (presné údaje o teple
     /// a stabilite); predvolené (chýba) aj `nie` = vypnutá. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – verejné obrazy ju
-    /// nikdy nezapnú.
+    /// nikdy nezapnú. **H334:** chýba = rozhoduje `hyfa_krabicky=` v HYFA.TXT vlastníka (zberač v domácej sieti);
+    /// `nie` = miestne veto (má prednosť aj pred diaľkou); `ano` platí vždy.
     pub robot: Option<bool>,
     /// **H317** – Hýfa smie odomykať zdroje pri zmerane lepšom chladení (`hyfa_odomykanie=ano`: gigabit, strop
     /// 1908 MHz, 4 jadrá pri filme, rýchlejšie plagáty – vždy o jeden stupeň so štítom). Predvolené (chýba) aj `nie`

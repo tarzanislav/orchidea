@@ -6,7 +6,8 @@
 //! `HYFA_*` (`sklenik/zberac/src/robot.rs`).
 //!
 //! **Dohody s vlastníkom (16.–17. 12. 2026):**
-//! - zapína sa **len** riadkom `hyfa=ano` (alebo starým `robot=ano`) v SKLENIK.TXT; v obraze je **predvolene
+//! - zapína sa riadkom `hyfa=ano` (alebo starým `robot=ano`) v SKLENIK.TXT, **H334:** alebo na diaľku riadkom
+//!   `hyfa_krabicky=` v `HYFA.TXT` vlastníka (len cez zberač v domácej sieti); v obraze je **predvolene
 //!   vypnutá** a do šablóny sa nepíše – verejné obrazy nič neposielajú. Hýfa **nič nikam neposiela** – len riadky
 //!   `HYFA …` do denníka krabičky (a zberaču v domácej sieti, ako každý riadok denníka);
 //! - **správca systému (KLÍČ) ostáva prvým procesom** – Hýfu spúšťa a stráži ([`RiadenieHyfy`]) a dáva jej gombíky
@@ -27,6 +28,16 @@
 //!   smie hrať naraz podľa kapacity internetu, rezervy domácnosti a filmov iných krabičiek – dôvod brány
 //!   `koordinacia`) a **okná meraní internetu** (krabičky nesťahujú – dôvod `meranie_internetu`; Hýfa film skončí
 //!   5 min pred meraním). Pokyn starší ako 10 min neplatí – predvolené hodnoty;
+//! - **H334: Hýfa na diaľku** (vlastník 19. 12. 2026: „automatizovane – jednoducho rozpošleš“): riadok
+//!   `hyfa_krabicky=02,03:sledovanie,…` v `HYFA.TXT` – zberač z čísla krabičky (zoznam zariadení) pošle v pokyne
+//!   režim `plna|sledovanie|vypnuta`; KLÍČ do ~10 min Hýfu spustí alebo zastaví bez reštartu krabičky
+//!   ([`ucinny_rezim`], riadok `HYFA rezim zmena=… dovod=…`). `hyfa=ano` na karte platí ďalej, **`hyfa=nie` na karte
+//!   má vždy prednosť**. **Sledovanie** = Hýfa beží a hlási, ale brána nepustí ani jeden kláves (dôvod
+//!   `sledovanie`) – žiadny skúšobný film ani scenár; servis aktualizácií, záloha a odomykanie zdrojov len pri plnej
+//!   Hýfe. **Krabička bez obrazu** (bez televízora aj umelého monitora – výstup bez EDID – 5 min za sebou, alebo bez
+//!   Domova) Hýfu automaticky len sleduje ([`StrazObrazu`]). **Bez platného pokynu zberača žiadny film** (dôvod
+//!   `bez_zberaca` – pri viacerých krabičkách s Hýfou radšej film nepustiť). Každá TV krabička sa zberača pýta na
+//!   pokyn (aj bez Hýfy) a hlási `film_clovek` – film človeka zaberá miesto v koordinácii prvý;
 //! - **nič bez informácie**: každé rozhodnutie Hýfy je riadok `HYFA rozhodnutie co=… preco=… udaje=… vysledok=…`,
 //!   stav samotnej Hýfy `HYFA stav_hyfy …` a neobvyklé správanie, ktoré ešte nevieme zaradiť,
 //!   `HYFA anomalia nezaradene co=… udaje=…`. Keď zberač neodpovedá, KLÍČ riadky odloží ([`Odklad`]) a po návrate
@@ -340,6 +351,10 @@ pub struct NastavenieHyfy {
     pub merania: [Option<(u32, u32)>; 12],
     /// **H306:** pokyn prišiel od zberača (nie predvolené)
     pub zo_zberaca: bool,
+    /// **H334:** režim Hýfy na diaľku z posledného pokynu (aj staršieho ako [`POKYN_PLATI`] – pokyn je v `/run` do
+    /// reštartu; výpadok zberača Hýfu nevypne, len zastaví filmy cez [`brana`]); `None` = bez pokynu alebo bez
+    /// riadku `hyfa_krabicky=` v HYFA.TXT
+    pub dialka: Option<sklenik_korene::hyfa::RezimHyfy>,
 }
 
 impl Default for NastavenieHyfy {
@@ -355,6 +370,7 @@ impl Default for NastavenieHyfy {
             bez_4k: true,
             merania,
             zo_zberaca: false,
+            dialka: None,
         }
     }
 }
@@ -397,6 +413,7 @@ impl NastavenieHyfy {
             bez_4k: p.bez_4k,
             merania,
             zo_zberaca: true,
+            dialka: p.hyfa_rezim,
         }
     }
 }
@@ -404,11 +421,175 @@ impl NastavenieHyfy {
 /// **H306:** pokyn zberača pre Hýfu (proces 1 ho dostáva raz za 2 min – `domov_zberaca`).
 pub const POKYN_PRIECINOK: &str = "/run/sklenik/hyfa";
 pub const POKYN_SUBOR: &str = "pokyn.txt";
-/// Pokyn starší ako toto (zberač neodpovedá) neplatí – predvolené hodnoty (večer nehrá žiadna krabička).
+/// Pokyn starší ako toto (zberač neodpovedá) neplatí – predvolené hodnoty: večer nehrá žiadna krabička a H334 ani
+/// cez deň (brána `bez_zberaca` – pri výpadku zberača radšej film nepustiť).
 pub const POKYN_PLATI: Duration = Duration::from_secs(10 * 60);
-/// **H306:** Hýfa je zapnutá a krabička hrá film – pre otázku zberača (proces 1, vlákno `domov-zberac`).
-pub static HYFA_ZAPNUTA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// **H306:** stav pre otázku zberača (proces 1, vlákno `domov-zberac`): film beží, **H334:** film pustil človek
+/// (nie Hýfa), účinný režim Hýfy ([`REZIM_PLNA`] …) a TV krabička (pýta sa každá, aj bez Hýfy).
 pub static FILM_BEZI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static FILM_CLOVEK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static REZIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(REZIM_VYPNUTA);
+pub static KRABICKA_TV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Hodnoty [`REZIM`].
+pub const REZIM_VYPNUTA: u8 = 0;
+pub const REZIM_SLEDOVANIE: u8 = 1;
+pub const REZIM_PLNA: u8 = 2;
+
+/// **H334:** režim ↔ číslo pre [`REZIM`].
+pub fn rezim_do_cisla(r: sklenik_korene::hyfa::RezimHyfy) -> u8 {
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    match r {
+        R::Vypnuta => REZIM_VYPNUTA,
+        R::Sledovanie => REZIM_SLEDOVANIE,
+        R::Plna => REZIM_PLNA,
+    }
+}
+
+pub fn rezim_z_cisla(c: u8) -> sklenik_korene::hyfa::RezimHyfy {
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    match c {
+        REZIM_PLNA => R::Plna,
+        REZIM_SLEDOVANIE => R::Sledovanie,
+        _ => R::Vypnuta,
+    }
+}
+
+/// **H334 – účinný režim Hýfy** na krabičke (čistá logika): `karta` = `hyfa=` (`robot=`) v SKLENIK.TXT, `dialka` =
+/// režim z pokynu zberača (`hyfa_krabicky=` v HYFA.TXT), `tv` = TV krabička (KLÍČ ako proces 1), `obraz` = má
+/// televízor alebo umelý monitor a Domov ([`StrazObrazu`]). Pravidlá: `hyfa=nie` na karte má vždy prednosť (miestne
+/// veto); `hyfa=ano` platí ďalej (diaľka ju môže len stíšiť na sledovanie); bez karty rozhoduje diaľka; krabička bez
+/// obrazu Hýfu len sleduje. Vráti (režim, dôvod do denníka).
+pub fn ucinny_rezim(
+    karta: Option<bool>,
+    dialka: Option<sklenik_korene::hyfa::RezimHyfy>,
+    tv: bool,
+    obraz: bool,
+) -> (sklenik_korene::hyfa::RezimHyfy, &'static str) {
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    let (r, dovod) = match (karta, dialka) {
+        (Some(false), _) => return (R::Vypnuta, "karta_hyfa_nie"),
+        _ if !tv => return (R::Vypnuta, "nie_je_tv_krabicka"),
+        (Some(true), Some(R::Sledovanie)) => (R::Sledovanie, "karta_ano_dialka_sledovanie"),
+        (Some(true), _) => (R::Plna, "karta_hyfa_ano"),
+        (None, Some(R::Plna)) => (R::Plna, "dialka_hyfa_krabicky"),
+        (None, Some(R::Sledovanie)) => (R::Sledovanie, "dialka_hyfa_krabicky"),
+        (None, Some(R::Vypnuta)) => return (R::Vypnuta, "dialka_nie_je_v_zozname"),
+        (None, None) => return (R::Vypnuta, "bez_karty_aj_dialky"),
+    };
+    if r == R::Plna && !obraz { (R::Sledovanie, "bez_obrazu_len_sleduje") } else { (r, dovod) }
+}
+
+/// **H334:** zmena účinného režimu do denníka – riadok `HYFA rezim …` len pri zmene režimu alebo dôvodu.
+#[derive(Debug, Default)]
+pub struct ZmenaRezimu {
+    posledny: Option<(sklenik_korene::hyfa::RezimHyfy, &'static str)>,
+}
+
+impl ZmenaRezimu {
+    pub fn krok(
+        &mut self,
+        (r, dovod): (sklenik_korene::hyfa::RezimHyfy, &'static str),
+        karta: Option<bool>,
+        dialka: Option<sklenik_korene::hyfa::RezimHyfy>,
+        obraz: bool,
+    ) -> Option<String> {
+        if self.posledny == Some((r, dovod)) {
+            return None;
+        }
+        let pred = self.posledny.map_or("-", |(p, _)| p.meno());
+        self.posledny = Some((r, dovod));
+        Some(format!(
+            "HYFA rezim zmena={} z={pred} na={} dovod={dovod} karta={} dialka={} obraz={} (H334)",
+            if pred == r.meno() { "dovod" } else { "rezim" },
+            r.meno(),
+            match karta {
+                Some(true) => "ano",
+                Some(false) => "nie",
+                None => "-",
+            },
+            dialka.map_or("-", sklenik_korene::hyfa::RezimHyfy::meno),
+            if obraz { "ano" } else { "nie" }
+        ))
+    }
+}
+
+/// **H334:** je pripojený televízor alebo umelý monitor (výstup DRM `connected` a s popisom monitora EDID)?
+/// `None` = nedá sa zistiť (žiadny výstup DRM) – KLÍČ vtedy nič nemení. Firmvér RPi s `hdmi_force_hotplug` hlási
+/// výstup ako pripojený aj bez monitora – preto EDID. Len čítanie súborov jadra (stav je v pamäti jadra, nič sa
+/// nebudí).
+pub fn obraz_pripojeny(koren: &std::path::Path) -> Option<bool> {
+    let drm = koren.join("sys/class/drm");
+    let mut vystupov = 0;
+    for z in std::fs::read_dir(&drm).ok()?.flatten() {
+        let meno = z.file_name().to_string_lossy().to_string();
+        if !meno.starts_with("card") || !meno.contains('-') {
+            continue;
+        }
+        let Ok(stav) = std::fs::read_to_string(z.path().join("status")) else { continue };
+        vystupov += 1;
+        if stav.trim() == "connected" && std::fs::metadata(z.path().join("edid")).is_ok() {
+            // sysfs hlási veľkosť 0 – treba prečítať (najviac 32 KiB blob v pamäti jadra)
+            let mut b = Vec::new();
+            use std::io::Read;
+            if std::fs::File::open(z.path().join("edid"))
+                .and_then(|f| f.take(32 << 10).read_to_end(&mut b))
+                .is_ok_and(|n| n >= 128)
+            {
+                return Some(true);
+            }
+        }
+    }
+    (vystupov > 0).then_some(false)
+}
+
+/// **H334:** strážca obrazu pre režim Hýfy – bez obrazu až po [`BEZ_OBRAZU_KONTROL`] kontrolách za sebou (raz za
+/// minútu; televízor v pohotovosti, prepínanie vstupov), obraz späť hneď.
+#[derive(Debug)]
+pub struct StrazObrazu {
+    obraz: bool,
+    bez_za_sebou: u32,
+    dalsia: Option<Instant>,
+}
+
+/// Toľko kontrol bez obrazu za sebou (po 1 min) = krabička bez obrazu.
+pub const BEZ_OBRAZU_KONTROL: u32 = 5;
+const KONTROLA_OBRAZU: Duration = Duration::from_secs(60);
+
+impl Default for StrazObrazu {
+    fn default() -> StrazObrazu {
+        StrazObrazu { obraz: true, bez_za_sebou: 0, dalsia: None }
+    }
+}
+
+impl StrazObrazu {
+    /// Výsledok jednej kontroly (`None` = nedá sa zistiť – bez zmeny).
+    pub fn kontrola(&mut self, pripojeny: Option<bool>) -> bool {
+        match pripojeny {
+            Some(true) => {
+                self.bez_za_sebou = 0;
+                self.obraz = true;
+            }
+            Some(false) => {
+                self.bez_za_sebou = self.bez_za_sebou.saturating_add(1);
+                if self.bez_za_sebou >= BEZ_OBRAZU_KONTROL {
+                    self.obraz = false;
+                }
+            }
+            None => {}
+        }
+        self.obraz
+    }
+
+    /// Hlavná slučka KLÍČA: kontrola najviac raz za minútu; `domov` = Domov zapnutý na karte (bez neho obraz nie).
+    pub fn krok(&mut self, teraz: Instant, domov: bool) -> bool {
+        if self.dalsia.is_none_or(|t| teraz >= t) {
+            self.dalsia = Some(teraz + KONTROLA_OBRAZU);
+            let p = obraz_pripojeny(std::path::Path::new("/"));
+            self.kontrola(p);
+        }
+        domov && self.obraz
+    }
+}
 
 /// Pokyn zo súboru a jeho vek.
 pub fn pokyn_zo_suboru(p: &std::path::Path) -> Option<(sklenik_korene::hyfa::Pokyn, Duration)> {
@@ -422,7 +603,9 @@ pub fn pokyn_zo_suboru(p: &std::path::Path) -> Option<(sklenik_korene::hyfa::Pok
 pub fn nastavenie_z(pokyn: Option<(sklenik_korene::hyfa::Pokyn, Duration)>) -> NastavenieHyfy {
     match pokyn {
         Some((p, vek)) if vek < POKYN_PLATI => NastavenieHyfy::z_pokynu(&p),
-        _ => NastavenieHyfy::default(),
+        // H334: starý pokyn neplatí, režim na diaľku ostáva (výpadok zberača Hýfu nevypína – len filmy)
+        Some((p, _)) => NastavenieHyfy { dialka: p.hyfa_rezim, ..NastavenieHyfy::default() },
+        None => NastavenieHyfy::default(),
     }
 }
 
@@ -802,8 +985,10 @@ impl Hyfa {
         if !zmena {
             return;
         }
-        let film = match std::mem::replace(&mut self.faza, Faza::Ustupil { dovod: dovod.clone(), od: teraz })
-        {
+        let stara = std::mem::replace(&mut self.faza, Faza::Ustupil { dovod: dovod.clone(), od: teraz });
+        // H334: zastaviť smie len film, ktorý pustila Hýfa (OK na Prehrať) – nikdy film človeka (`CudziFilm`)
+        let spustala = matches!(stara, Faza::Spusta { .. });
+        let film = match stara {
             Faza::Film(f) | Faza::PoFilme { film: f, .. } | Faza::Konci { film: f, .. } => Some(f),
             _ => None,
         };
@@ -818,7 +1003,7 @@ impl Hyfa {
             } else {
                 vysledok = "film_necha_a_caka";
             }
-        } else if zastavi && self.stav.film && bol.smie {
+        } else if zastavi && self.stav.film && bol.smie && spustala {
             // film Hýfy v štarte (ešte bez PREHRAVANIE 1) – zastaviť
             self.kluc(Kluc::Stop);
             vysledok = "stop_filmu_a_caka";
@@ -1379,6 +1564,8 @@ pub struct StavKlica {
     pub aktualizacia: bool,
     /// **H308:** film má gigabit (H303 – film 4K s vysokým tokom alebo poistka zásobníka)
     pub gigabit: bool,
+    /// **H334:** Hýfa len sleduje ([`ucinny_rezim`] – sledovanie na diaľku alebo krabička bez obrazu): žiadny kláves
+    pub sledovanie: bool,
 }
 
 /// Brána klávesov Hýfy: (smie, dôvod, smie aspoň zastaviť film). Poradie = prednosť: človek, teplo, domácnosť.
@@ -1388,6 +1575,10 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
     }
     if od_cloveka.is_some_and(|d| d < PAUZA_PO_CLOVEKU) {
         return (false, "clovek", false);
+    }
+    // H334: Hýfa len sleduje – žiadny skúšobný film ani scenár (svoj film, ak bežal, zastaví)
+    if s.sledovanie {
+        return (false, "sledovanie", true);
     }
     if s.nudza {
         return (false, "nudza", true);
@@ -1404,13 +1595,17 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
         }
     }
     // H306: meranie internetu (krabičky nesťahujú) a koordinácia zberača (kapacita, filmy iných krabičiek, príkaz)
-    if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32) {
-        if n.meranie(m) {
-            return (false, "meranie_internetu", true);
-        }
-        if !n.smie_film {
-            return (false, "koordinacia", true);
-        }
+    if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32)
+        && n.meranie(m)
+    {
+        return (false, "meranie_internetu", true);
+    }
+    // H334: bez platného pokynu zberača (výpadok, viac krabičiek s Hýfou) radšej film nepustiť
+    if !n.zo_zberaca {
+        return (false, "bez_zberaca", true);
+    }
+    if !n.smie_film {
+        return (false, "koordinacia", true);
     }
     if s.aktualizacia {
         return (false, "aktualizacia", true);
@@ -1449,6 +1644,8 @@ pub struct RiadenieHyfy {
     strazny_casovac: Option<bool>,
     /// zahodené riadky Hýfy (zaplavenie) od posledného hlásenia
     zahodenych: u32,
+    /// **H334:** beží film Hýfy (`HYFA film zaciatok` … `HYFA film vysledok=`) – iný film je film človeka
+    film_hyfy: bool,
 }
 
 /// Najviac riadkov Hýfy za jeden krok KLÍČA (obrana proti zaplaveniu denníka).
@@ -1520,13 +1717,20 @@ impl RiadenieHyfy {
         domov_riadky: Vec<String>,
     ) -> KrokHyfy {
         let mut k = KrokHyfy::default();
+        // H334: film a či ho pustil človek – pre koordináciu zberača aj bez Hýfy (pýta sa každá TV krabička)
+        if self.proces.is_none() || !s.film {
+            self.film_hyfy = false;
+        }
+        FILM_BEZI.store(s.film, std::sync::atomic::Ordering::Relaxed);
+        FILM_CLOVEK.store(s.film && !self.film_hyfy, std::sync::atomic::Ordering::Relaxed);
         if !zapnuty {
-            HYFA_ZAPNUTA.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(mut p) = self.proces.take() {
                 let _ = p.dieta.kill();
                 let _ = p.dieta.wait();
+                self.film_hyfy = false;
                 k.riadky.push(
-                    "HYFA stav_hyfy udalost=vypnuta dovod=nastavenie (hyfa=/robot= v SKLENIK.TXT) – proces ukončený"
+                    "HYFA stav_hyfy udalost=vypnuta dovod=rezim_vypnuta (karta hyfa=/robot= alebo hyfa_krabicky= \
+                     v HYFA.TXT – riadok HYFA rezim) – proces ukončený"
                         .into(),
                 );
             }
@@ -1579,8 +1783,6 @@ impl RiadenieHyfy {
             Some((o, druh)) => Stav { okno: Some(o), okno_druh: druh.into(), ..stav },
             None => stav,
         };
-        HYFA_ZAPNUTA.store(true, std::sync::atomic::Ordering::Relaxed);
-        FILM_BEZI.store(s.film, std::sync::atomic::Ordering::Relaxed);
         let mut riadok = stav.riadok();
         let poslat = match &self.posledny_stav {
             // teplota sa mení stále – stav znova najviac raz za 30 s, inak len pri zmene brány, filmu, obrazu, minúty
@@ -1616,6 +1818,12 @@ impl RiadenieHyfy {
                             k.cec.push(kl.kod_cec());
                         }
                     } else if r.starts_with("HYFA ") {
+                        // H334: film Hýfy (začiatok a výsledok píše Hýfa pri každom svojom filme)
+                        if r.starts_with("HYFA film zaciatok") {
+                            self.film_hyfy = true;
+                        } else if r.starts_with("HYFA film vysledok=") {
+                            self.film_hyfy = false;
+                        }
                         if k.riadky.len() < NAJVIAC_RIADKOV_ZA_KROK {
                             k.riadky.push(r.chars().take(300).collect());
                         } else {
@@ -1948,6 +2156,7 @@ mod skusky {
             miestne_s: Some(14 * 3600),
             aktualizacia: false,
             gigabit: false,
+            sledovanie: false,
         };
         assert_eq!(brana(&s, None, &n), (false, "koordinacia", true));
         assert_eq!(
@@ -2183,6 +2392,112 @@ mod skusky {
         assert!((0..50).any(|_| r.naplanuj_film(t, "r1s1".into()).plan_min > 55));
     }
 
+    /// **H334:** film človeka, ktorý Hýfa nechala bežať (brána sa medzitým otvorila), nezastaví ani pri zatvorení
+    /// brány (okno domácnosti, koordinácia, sledovanie) – zastaví len svoj film v štarte (OK na Prehrať).
+    #[test]
+    fn h334_film_cloveka_nikdy_nezastavi() {
+        let film = |smie: bool, dovod: &str| {
+            Stav {
+                smie,
+                dovod: dovod.into(),
+                teplota: Some(50.0),
+                film: true,
+                obraz: true,
+                minuta_dna: Some(16 * 60),
+                okno: None,
+                okno_druh: "domacnosti".into(),
+            }
+            .riadok()
+        };
+        for dovod in ["domacnost", "koordinacia", "sledovanie", "bez_zberaca", "nudza"] {
+            let (mut r, t) = pripraveny();
+            r.vstup("DOMOV PREHRAVANIE 1", t + 100);
+            r.vstup(&film(true, "-"), t + 200);
+            let _ = r.vezmi();
+            assert_eq!(r.faza, Faza::CudziFilm, "{dovod}");
+            r.vstup(&film(false, dovod), t + 300);
+            let v = r.vezmi();
+            assert!(!v.iter().any(|x| matches!(x, Vystup::Kluc(Kluc::Stop))), "{dovod}: {v:?}");
+            assert!(riadky(&v).iter().any(|x| x.contains(&format!("HYFA ustupil dovod={dovod}"))), "{dovod}");
+        }
+        // vlastný film v štarte (Spusta – OK na Prehrať, film už beží) Hýfa zastaví
+        let (mut r, t) = pripraveny();
+        r.faza = Faza::Spusta { od: t, volba: "r1s1".into(), plan: true };
+        r.vstup(&film(true, "-"), t + 100);
+        let _ = r.vezmi();
+        r.vstup(&film(false, "sledovanie"), t + 200);
+        assert_eq!(klavesy(&mut r), vec![Kluc::Stop]);
+    }
+
+    /// **H334:** účinný režim Hýfy – karta, diaľka (`hyfa_krabicky=`), TV krabička a obraz; riadok pri zmene.
+    #[test]
+    fn h334_ucinny_rezim_a_obraz() {
+        use sklenik_korene::hyfa::RezimHyfy as R;
+        let u = |k, d, o| ucinny_rezim(k, d, true, o).0;
+        // miestne veto
+        assert_eq!(u(Some(false), Some(R::Plna), true), R::Vypnuta);
+        assert_eq!(ucinny_rezim(Some(false), Some(R::Plna), true, true).1, "karta_hyfa_nie");
+        // karta áno platí ďalej (diaľka ju môže len stíšiť na sledovanie)
+        assert_eq!(u(Some(true), None, true), R::Plna);
+        assert_eq!(u(Some(true), Some(R::Vypnuta), true), R::Plna);
+        assert_eq!(u(Some(true), Some(R::Sledovanie), true), R::Sledovanie);
+        // bez karty rozhoduje diaľka
+        assert_eq!(u(None, None, true), R::Vypnuta);
+        assert_eq!(u(None, Some(R::Vypnuta), true), R::Vypnuta);
+        assert_eq!(u(None, Some(R::Sledovanie), true), R::Sledovanie);
+        assert_eq!(u(None, Some(R::Plna), true), R::Plna);
+        // bez obrazu len sledovanie; bez TV krabičky nič
+        assert_eq!(ucinny_rezim(None, Some(R::Plna), true, false), (R::Sledovanie, "bez_obrazu_len_sleduje"));
+        assert_eq!(u(Some(true), None, false), R::Sledovanie);
+        assert_eq!(u(None, Some(R::Sledovanie), false), R::Sledovanie);
+        assert_eq!(ucinny_rezim(Some(true), Some(R::Plna), false, true).0, R::Vypnuta);
+        for r in [R::Vypnuta, R::Sledovanie, R::Plna] {
+            assert_eq!(rezim_z_cisla(rezim_do_cisla(r)), r);
+        }
+        // riadok len pri zmene
+        let mut z = ZmenaRezimu::default();
+        let r = z.krok(ucinny_rezim(None, Some(R::Plna), true, true), None, Some(R::Plna), true).unwrap();
+        assert_eq!(
+            r,
+            "HYFA rezim zmena=rezim z=- na=plna dovod=dialka_hyfa_krabicky karta=- dialka=plna obraz=ano (H334)"
+        );
+        assert_eq!(z.krok(ucinny_rezim(None, Some(R::Plna), true, true), None, Some(R::Plna), true), None);
+        let r = z.krok(ucinny_rezim(None, Some(R::Plna), true, false), None, Some(R::Plna), false).unwrap();
+        assert!(r.contains("zmena=rezim z=plna na=sledovanie dovod=bez_obrazu_len_sleduje"), "{r}");
+        // strážca obrazu: bez obrazu až po 5 kontrolách za sebou, späť hneď; nezistiteľné nič nemení
+        let mut o = StrazObrazu::default();
+        for _ in 0..BEZ_OBRAZU_KONTROL - 1 {
+            assert!(o.kontrola(Some(false)));
+        }
+        assert!(o.kontrola(None));
+        assert!(!o.kontrola(Some(false)));
+        assert!(!o.kontrola(None));
+        assert!(o.kontrola(Some(true)));
+        // výstupy DRM: pripojený s EDID = obraz; pripojený bez EDID (hdmi_force_hotplug) = nie; bez DRM = nevieme
+        let d = std::env::temp_dir().join(format!("h334-drm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let drm = d.join("sys/class/drm");
+        assert_eq!(obraz_pripojeny(&d), None);
+        for (meno, stav, edid) in
+            [("card0", "", 0), ("card0-HDMI-A-1", "connected", 0), ("card0-HDMI-A-2", "disconnected", 0)]
+        {
+            std::fs::create_dir_all(drm.join(meno)).unwrap();
+            if !stav.is_empty() {
+                std::fs::write(drm.join(meno).join("status"), format!("{stav}\n")).unwrap();
+                std::fs::write(drm.join(meno).join("edid"), vec![0u8; edid]).unwrap();
+            }
+        }
+        assert_eq!(obraz_pripojeny(&d), Some(false), "pripojený bez EDID = bez monitora");
+        std::fs::write(drm.join("card0-HDMI-A-2/status"), "connected\n").unwrap();
+        std::fs::write(drm.join("card0-HDMI-A-2/edid"), vec![0u8; 256]).unwrap();
+        assert_eq!(obraz_pripojeny(&d), Some(true), "umelý monitor na HDMI-A-2");
+        let _ = std::fs::remove_dir_all(&d);
+        // starý pokyn: filmy nie, režim na diaľku ostáva
+        let p = sklenik_korene::hyfa::Pokyn { hyfa_rezim: Some(R::Plna), ..Default::default() };
+        let n = nastavenie_z(Some((p, POKYN_PLATI)));
+        assert!(!n.zo_zberaca && n.dialka == Some(R::Plna));
+    }
+
     /// H308: film, ktorý začal bez Hýfy, je anomália – Hýfa ho nechá a nič nestlačí.
     #[test]
     fn cudzi_film_je_anomalia() {
@@ -2307,9 +2622,26 @@ HYFA c cas_vzniku=3
             miestne_s: Some(14 * 3600),
             aktualizacia: false,
             gigabit: false,
+            sledovanie: false,
         };
-        let n = nastavenie();
+        // H334: bez platného pokynu zberača žiadny film (bezpečná strana pri viacerých krabičkách s Hýfou)
+        assert_eq!(brana(&s, None, &NastavenieHyfy::default()), (false, "bez_zberaca", true));
+        assert_eq!(
+            brana(&StavKlica { miestne_s: None, ..s }, None, &NastavenieHyfy::default()).1,
+            "bez_zberaca"
+        );
+        let n = NastavenieHyfy { zo_zberaca: true, ..NastavenieHyfy::default() };
         assert_eq!(brana(&s, None, &n), (true, "-", true));
+        // H334: sledovanie – žiadny kláves okrem zastavenia vlastného filmu; človek má prednosť aj tu
+        assert_eq!(brana(&StavKlica { sledovanie: true, ..s }, None, &n), (false, "sledovanie", true));
+        assert_eq!(
+            brana(&StavKlica { sledovanie: true, ..s }, Some(Duration::from_secs(60)), &n),
+            (false, "clovek", false)
+        );
+        assert_eq!(
+            brana(&StavKlica { sledovanie: true, domov_bezi: false, ..s }, None, &n),
+            (false, "domov", false)
+        );
         assert_eq!(brana(&s, Some(Duration::from_secs(29 * 60)), &n), (false, "clovek", false));
         assert_eq!(brana(&s, Some(Duration::from_secs(31 * 60)), &n), (true, "-", true));
         assert_eq!(brana(&StavKlica { nudza: true, ..s }, None, &n), (false, "nudza", true));

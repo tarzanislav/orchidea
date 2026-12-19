@@ -475,12 +475,13 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 }
             }
             // H306: krabička sa pýta na pokyn pre Hýfu (okno prednosti, merania internetu, koordinácia filmov) – raz
-            // za 2 min; do denníka merača len pri zmene výpočtu
+            // za 2 min; do denníka merača len pri zmene výpočtu. H334: pýta sa každá TV krabička (aj bez Hýfy) –
+            // pokyn nesie režim Hýfy na diaľku podľa čísla krabičky (`hyfa_krabicky=` v HYFA.TXT)
             Some(sklenik_korene::hyfa::ZIADOST) => {
                 let kto = z.sklad.kto(&sprava);
                 let c = (z.cas)();
-                let (t, vypocet) = z.internet.pokyn_krabicke(&z.sklad.koren, z.server, c, &kto, &sprava);
-                if let Some(r) = vypocet {
+                let (t, riadky) = z.internet.pokyn_krabicke(&z.sklad.koren, z.server, c, &kto, &sprava);
+                for r in riadky {
                     let _ = crate::internet::zapis(&z.sklad.koren, c, crate::internet::zdroj(z.server), &r);
                 }
                 (zber::odpoved_bajty(&kluc, &nonce, Ok(t.as_bytes())), None)

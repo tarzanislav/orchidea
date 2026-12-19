@@ -7,8 +7,10 @@
 //!      │ zberač na PC: hyfa-odtlacok, pri inom odtlačku hyfa-nastav (len server prijme)
 //!      ▼
 //! server zberača: posledný súbor v slotoch `hyfa-1|2` (mimo zrkadleného stromu)
-//!      │ krabička (proces 1, raz za 2 min): ziadost=hyfa, hyfa=0|1, film=0|1
-//!      ▼ odpoveď = POKYN (text kľúč=hodnota): okno prednosti, merania, smie_film (koordinácia), kvalita …
+//!      │ krabička (proces 1, raz za 2 min; H334: každá TV krabička, aj bez Hýfy): ziadost=hyfa, hyfa=0|1
+//!      │ (1 = Hýfa v plnom režime), film=0|1, film_clovek=0|1, rezim=vypnuta|sledovanie|plna
+//!      ▼ odpoveď = POKYN (text kľúč=hodnota): okno prednosti, merania, smie_film (koordinácia), kvalita,
+//!        hyfa_rezim (H334 – Hýfa na diaľku podľa čísla krabičky) …
 //! krabička: /run/sklenik/hyfa/pokyn.txt → `hyfa::nastavenie()` (brána klávesov Hýfy)
 //! ```
 //!
@@ -24,11 +26,22 @@
 //! internet_zmluva_mbs=
 //! prikaz=filmy_naraz_najviac=1; plati_do=2026-12-20 23:00
 //! prikaz=rezerva_domacnost=60Mb/s; plati_kym=nocne_meranie_hotove
+//! prikaz=rezerva_domacnost=30Mb/s; plati_od=2026-12-21 08:00; plati_do=2026-12-21 15:30
+//! hyfa_krabicky=02,03:sledovanie,04:sledovanie,05,06
 //! ```
 //!
 //! Chýbajúci súbor = predvolené hodnoty; chybný riadok sa preskočí a jeho popis ide do [`Nastavenie::chyby`]
-//! (zberač ho zapíše do denníka). **Príkaz vyššej sily** (`prikaz=`) má prednosť pred ostatnými riadkami a skončí
-//! časom `plati_do` alebo udalosťou `plati_kym`.
+//! (zberač ho zapíše do denníka). **Príkaz vyššej sily** (`prikaz=`) má prednosť pred ostatnými riadkami, začne
+//! platiť časom `plati_od` (H334 – príkaz sa dá zapísať vopred, chýba = hneď) a skončí časom `plati_do` alebo
+//! udalosťou `plati_kym`.
+//!
+//! **H334 – Hýfa na diaľku** (`hyfa_krabicky=`): čísla krabičiek zo zoznamu zariadení zberača (`_zariadenia.txt`,
+//! MAC → číslo), pri čísle voliteľne `:sledovanie` (Hýfa len sleduje a hlási – žiadne skúšobné filmy ani scenáre)
+//! alebo `:plna` (predvolené). Zberač z čísla krabičky, ktorá sa pýta, vypočíta [`RezimHyfy`] a pošle ho v pokyne
+//! ([`Pokyn::hyfa_rezim`]); KLÍČ krabičky Hýfu spustí alebo zastaví. Krabička, ktorá v zozname nie je, má Hýfu
+//! vypnutú na diaľku – `hyfa=ano` na karte platí ďalej a **`hyfa=nie` na karte má vždy prednosť** (miestne veto).
+//! Chýba riadok = na diaľku sa nič nezapína (len karta). Chybný riadok sa celý preskočí (bezpečná strana: Hýfa
+//! na diaľku vypnutá).
 //!
 //! **Kalendár** ([`druh_dna`], [`obdobie`], [`cast_dna`]): víkend = sobota, nedeľa a dni pracovného pokoja SR
 //! podľa zákona č. 241/1993 Z. z. (znenie od 29. 10. 2026; Vianoce 24.–26. 12. sem nepatria – to je obdobie
@@ -231,6 +244,56 @@ pub fn cast_dna(minuta_dna: u32) -> CastDna {
     }
 }
 
+/// **H334:** režim Hýfy na krabičke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RezimHyfy {
+    /// Hýfa nebeží
+    Vypnuta,
+    /// Hýfa beží, len sleduje a hlási – žiadne skúšobné filmy ani scenáre (žiadny kláves)
+    Sledovanie,
+    /// Hýfa beží a smie púšťať skúšobné filmy (v rámci koordinácie zberača)
+    Plna,
+}
+
+impl RezimHyfy {
+    pub fn meno(self) -> &'static str {
+        match self {
+            RezimHyfy::Vypnuta => "vypnuta",
+            RezimHyfy::Sledovanie => "sledovanie",
+            RezimHyfy::Plna => "plna",
+        }
+    }
+
+    pub fn z_mena(t: &str) -> Option<RezimHyfy> {
+        match t.trim() {
+            "vypnuta" | "vypnutá" => Some(RezimHyfy::Vypnuta),
+            "sledovanie" => Some(RezimHyfy::Sledovanie),
+            "plna" | "plná" => Some(RezimHyfy::Plna),
+            _ => None,
+        }
+    }
+}
+
+/// **H334:** `02,03:sledovanie,04:sledovanie,05,06` → čísla a režimy (prázdna hodnota = nikto). Chybná položka,
+/// neznámy režim alebo opakované číslo = chyba celého riadku.
+pub fn hyfa_krabicky(t: &str) -> Option<Vec<(u32, RezimHyfy)>> {
+    let mut v: Vec<(u32, RezimHyfy)> = Vec::new();
+    for p in t.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (c, r) = p.split_once(':').unwrap_or((p, "plna"));
+        let c = c.trim();
+        if c.is_empty() || c.len() > 3 || !c.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let c: u32 = c.parse().ok().filter(|c| *c > 0)?;
+        let r = RezimHyfy::z_mena(r).filter(|r| *r != RezimHyfy::Vypnuta)?;
+        if v.iter().any(|(x, _)| *x == c) || v.len() >= 64 {
+            return None;
+        }
+        v.push((c, r));
+    }
+    Some(v)
+}
+
 /// Zmena, ktorú prikazuje príkaz vyššej sily.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Zmena {
@@ -246,6 +309,8 @@ pub enum Zmena {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prikaz {
     pub zmena: Zmena,
+    /// **H334:** platí od (miestny dátum a minúta dňa; chýba = hneď) – príkaz zapísaný vopred
+    pub plati_od: Option<(Datum, u32)>,
     /// platí do (miestny dátum a minúta dňa)
     pub plati_do: Option<(Datum, u32)>,
     /// platí, kým nenastane udalosť (dnes len [`UDALOST_NOCNE_MERANIE`])
@@ -274,6 +339,8 @@ pub struct Nastavenie {
     pub rezerva_domacnost_mbs: Option<f64>,
     pub meranie_najviac_mb: u32,
     pub prikazy: Vec<Prikaz>,
+    /// **H334:** Hýfa na diaľku – čísla krabičiek a režim (`None` = riadok `hyfa_krabicky=` chýba – len karta)
+    pub hyfa_krabicky: Option<Vec<(u32, RezimHyfy)>>,
     /// chybné riadky (popis bez obsahu súkromných údajov – len číslo riadku a kľúč)
     pub chyby: Vec<String>,
 }
@@ -291,6 +358,7 @@ impl Default for Nastavenie {
             rezerva_domacnost_mbs: None,
             meranie_najviac_mb: PREDVOLENE_NAJVIAC_MB,
             prikazy: Vec::new(),
+            hyfa_krabicky: None,
             chyby: Vec::new(),
         }
     }
@@ -358,7 +426,7 @@ fn prikaz(t: &str) -> Result<Prikaz, &'static str> {
     let mut casti = t.split(';');
     let (k, v) = casti.next().and_then(|p| p.split_once('=')).ok_or("príkaz bez kľúč=hodnota")?;
     let zmena = zmena(k, v).ok_or("neznámy alebo chybný príkaz")?;
-    let mut p = Prikaz { zmena, plati_do: None, plati_kym: None, text: t.trim().to_string() };
+    let mut p = Prikaz { zmena, plati_od: None, plati_do: None, plati_kym: None, text: t.trim().to_string() };
     for c in casti {
         let Some((k, v)) = c.split_once('=') else {
             if c.trim().is_empty() {
@@ -373,6 +441,13 @@ fn prikaz(t: &str) -> Result<Prikaz, &'static str> {
                 p.plati_do =
                     Some((datum(d).ok_or("chybný dátum plati_do")?, hhmm(h).ok_or("chybný čas plati_do")?));
             }
+            // H334: začiatok platnosti (len dátum = od polnoci)
+            "plati_od" => {
+                let v = v.trim();
+                let (d, h) = v.split_once(' ').unwrap_or((v, "00:00"));
+                p.plati_od =
+                    Some((datum(d).ok_or("chybný dátum plati_od")?, hhmm(h).ok_or("chybný čas plati_od")?));
+            }
             "plati_kym" => {
                 if v.trim() != UDALOST_NOCNE_MERANIE {
                     return Err("neznáma udalosť plati_kym");
@@ -381,6 +456,11 @@ fn prikaz(t: &str) -> Result<Prikaz, &'static str> {
             }
             _ => return Err("neznáma platnosť príkazu"),
         }
+    }
+    if let (Some(od), Some(do_)) = (p.plati_od, p.plati_do)
+        && od >= do_
+    {
+        return Err("plati_od nie je pred plati_do");
     }
     Ok(p)
 }
@@ -446,6 +526,17 @@ impl Nastavenie {
                         continue;
                     }
                 },
+                // H334: chybný riadok sa celý preskočí – Hýfa na diaľku ostane vypnutá (bezpečná strana)
+                "hyfa_krabicky" => match hyfa_krabicky(v) {
+                    Some(z) => {
+                        n.hyfa_krabicky = Some(z);
+                        true
+                    }
+                    None => {
+                        n.hyfa_krabicky = Some(Vec::new());
+                        false
+                    }
+                },
                 _ => {
                     n.chyby.push(format!(
                         "riadok {c}: neznámy kľúč „{}“",
@@ -468,7 +559,40 @@ impl Nastavenie {
         {
             return false;
         }
+        // H334: príkaz zapísaný vopred ešte neplatí
+        if let Some((d, m)) = p.plati_od
+            && (dnes, minuta) < (d, m)
+        {
+            return false;
+        }
         !(p.plati_kym.is_some() && udalost_nastala)
+    }
+
+    /// **H334:** režim Hýfy na diaľku pre krabičku s číslom `cislo` (zo zoznamu zariadení zberača). `None` = riadok
+    /// `hyfa_krabicky=` chýba (len karta); krabička bez čísla alebo mimo zoznamu = vypnutá na diaľku.
+    pub fn rezim_krabicky(&self, cislo: Option<u32>) -> Option<RezimHyfy> {
+        let z = self.hyfa_krabicky.as_ref()?;
+        Some(
+            cislo
+                .and_then(|c| z.iter().find(|(x, _)| *x == c).map(|(_, r)| *r))
+                .unwrap_or(RezimHyfy::Vypnuta),
+        )
+    }
+
+    /// **H334:** popis `hyfa_krabicky` pre denník zberača (`-` = riadok chýba, `nikto` = prázdny zoznam).
+    pub fn popis_krabiciek(&self) -> String {
+        match &self.hyfa_krabicky {
+            None => "-".into(),
+            Some(z) if z.is_empty() => "nikto".into(),
+            Some(z) => z
+                .iter()
+                .map(|(c, r)| match r {
+                    RezimHyfy::Plna => format!("{c:02}"),
+                    r => format!("{c:02}:{}", r.meno()),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        }
     }
 
     /// Účinné hodnoty v danej chvíli (príkazy majú prednosť; neskorší príkaz pred skorším).
@@ -608,6 +732,9 @@ pub struct Pokyn {
     pub chyby: usize,
     /// popis výpočtu (len čísla – do denníka krabičky)
     pub vypocet: String,
+    /// **H334:** režim Hýfy na diaľku pre túto krabičku (`hyfa_krabicky=` v HYFA.TXT); `None` = riadok chýba
+    /// alebo starší zberač – platí len karta
+    pub hyfa_rezim: Option<RezimHyfy>,
 }
 
 impl Default for Pokyn {
@@ -624,6 +751,7 @@ impl Default for Pokyn {
             obdobie: Obdobie::Bezne,
             chyby: 0,
             vypocet: String::new(),
+            hyfa_rezim: None,
         }
     }
 }
@@ -634,7 +762,7 @@ impl Pokyn {
         format!(
             "# ORCHIDEA – pokyn zberača pre Hýfu (H306)\nzdroj={}\ninternet_prednost={}-{}\nbez_4k_v_case_prednosti={}\n\
              merania={}\nmeranie_pauza={}-{}\nsmie_film={}\nvecer_smie_film={}\nfilmy_naraz={}\nkvalita_najviac={}\n\
-             obdobie={}\nchyby={}\nvypocet={}\n",
+             obdobie={}\nchyby={}\nvypocet={}\nhyfa_rezim={}\n",
             self.zdroj,
             do_hhmm(self.prednost.0),
             do_hhmm(self.prednost.1),
@@ -648,7 +776,8 @@ impl Pokyn {
             self.kvalita_najviac,
             self.obdobie.meno(),
             self.chyby,
-            self.vypocet
+            self.vypocet,
+            self.hyfa_rezim.map_or("-", RezimHyfy::meno)
         )
     }
 
@@ -674,6 +803,8 @@ impl Pokyn {
                 "obdobie" => p.obdobie = Obdobie::z_mena(v).unwrap_or(Obdobie::Bezne),
                 "chyby" => p.chyby = v.parse().unwrap_or(0),
                 "vypocet" => p.vypocet = v.chars().take(300).collect(),
+                // H334: `-` alebo neznáme slovo = bez režimu na diaľku (len karta)
+                "hyfa_rezim" => p.hyfa_rezim = RezimHyfy::z_mena(v),
                 _ => {}
             }
         }
@@ -722,6 +853,57 @@ mod skusky {
             (z.internet_zmluva_mbs, z.merania, z.navrat_do_prace),
             (Some(500.0), vec![90, 1290], Some((2027, 1, 8)))
         );
+    }
+
+    /// **H334:** `plati_od` (príkaz vopred na pondelok a utorok), `hyfa_krabicky` (Hýfa na diaľku podľa čísla),
+    /// chybné riadky na bezpečnej strane.
+    #[test]
+    fn h334_plati_od_a_hyfa_krabicky() {
+        let t = "prikaz=rezerva_domacnost=30Mb/s; plati_od=2026-12-21 08:00; plati_do=2026-12-21 15:30\n\
+                 prikaz=filmy_naraz_najviac=5; plati_od=2026-12-22 08:00; plati_do=2026-12-22 15:30\n\
+                 prikaz=bez_4k_v_case_prednosti=nie; plati_od=2026-12-23\n\
+                 prikaz=rezerva_domacnost=10; plati_od=2026-12-22 10:00; plati_do=2026-12-22 09:00\n\
+                 prikaz=rezerva_domacnost=10; plati_od=2026-13-01\n\
+                 hyfa_krabicky=02,03:sledovanie, 04:sledovanie ,05,6\n";
+        let n = Nastavenie::z_textu(t);
+        assert_eq!(n.prikazy.len(), 3, "{:?}", n.chyby);
+        assert_eq!(n.chyby.len(), 2, "{:?}", n.chyby);
+        assert!(n.chyby[0].contains("plati_od nie je pred plati_do"), "{:?}", n.chyby);
+        assert!(n.chyby[1].contains("chybný dátum plati_od"), "{:?}", n.chyby);
+        assert_eq!(n.prikazy[0].plati_od, Some(((2026, 12, 21), 480)));
+        assert_eq!(n.prikazy[2].plati_od, Some(((2026, 12, 23), 0)), "len dátum = od polnoci");
+        // pred začiatkom nič, počas pondelka rezerva 30, po 15:30 nič; utorok najviac 5 filmov
+        let u = n.ucinne((2026, 12, 21), 479, &|_| false);
+        assert_eq!((u.rezerva_mbs, u.filmy_vzdy, u.prikazy.len()), (None, None, 0));
+        let u = n.ucinne((2026, 12, 21), 480, &|_| false);
+        assert_eq!((u.rezerva_mbs, u.filmy_vzdy, u.prikazy.len()), (Some(30.0), None, 1));
+        let u = n.ucinne((2026, 12, 21), 930, &|_| false);
+        assert_eq!(u.prikazy.len(), 0);
+        let u = n.ucinne((2026, 12, 22), 600, &|_| false);
+        assert_eq!((u.rezerva_mbs, u.filmy_vzdy), (None, Some(5)));
+        let u = n.ucinne((2026, 12, 23), 0, &|_| false);
+        assert!(!u.bez_4k);
+        // Hýfa na diaľku podľa čísla krabičky
+        assert_eq!(n.popis_krabiciek(), "02,03:sledovanie,04:sledovanie,05,06");
+        assert_eq!(n.rezim_krabicky(Some(2)), Some(RezimHyfy::Plna));
+        assert_eq!(n.rezim_krabicky(Some(4)), Some(RezimHyfy::Sledovanie));
+        assert_eq!(n.rezim_krabicky(Some(6)), Some(RezimHyfy::Plna));
+        assert_eq!(n.rezim_krabicky(Some(1)), Some(RezimHyfy::Vypnuta), "01 zatiaľ nie");
+        assert_eq!(n.rezim_krabicky(None), Some(RezimHyfy::Vypnuta), "krabička bez čísla");
+        // riadok chýba = len karta; prázdny = nikto; chybný = nikto a chyba do denníka
+        let bez = Nastavenie::default();
+        assert_eq!((bez.rezim_krabicky(Some(2)), bez.popis_krabiciek()), (None, "-".into()));
+        let prazdny = Nastavenie::z_textu("hyfa_krabicky=\n");
+        assert_eq!((prazdny.rezim_krabicky(Some(2)), prazdny.chyby.len()), (Some(RezimHyfy::Vypnuta), 0));
+        assert_eq!(prazdny.popis_krabiciek(), "nikto");
+        for zle in ["02,x", "02:lietaj", "02,02", "02:vypnuta", "1234", "0", "02;03"] {
+            let z = Nastavenie::z_textu(&format!("hyfa_krabicky={zle}\n"));
+            assert_eq!(z.rezim_krabicky(Some(2)), Some(RezimHyfy::Vypnuta), "{zle}");
+            assert_eq!(z.chyby.len(), 1, "{zle}");
+        }
+        for r in [RezimHyfy::Vypnuta, RezimHyfy::Sledovanie, RezimHyfy::Plna] {
+            assert_eq!(RezimHyfy::z_mena(r.meno()), Some(r));
+        }
     }
 
     #[test]
@@ -774,6 +956,14 @@ mod skusky {
             ..Pokyn::default()
         };
         assert_eq!(Pokyn::z_textu(&p.do_textu()), Some(p.clone()));
+        assert!(p.do_textu().contains("\nhyfa_rezim=-\n"));
+        // H334: režim na diaľku tam a späť; starý pokyn bez riadku = bez režimu
+        for r in [RezimHyfy::Vypnuta, RezimHyfy::Sledovanie, RezimHyfy::Plna] {
+            let q = Pokyn { hyfa_rezim: Some(r), ..p.clone() };
+            assert_eq!(Pokyn::z_textu(&q.do_textu()), Some(q));
+        }
+        let stary = p.do_textu().replace("hyfa_rezim=-\n", "");
+        assert_eq!(Pokyn::z_textu(&stary).unwrap().hyfa_rezim, None);
         assert_eq!(Pokyn::z_textu("nieco"), None);
         assert_eq!(p.okna_merani()[0], (89, 93));
         assert!(v_okne(1439, (1380, 60)) && !v_okne(60, (1380, 60)));

@@ -3319,6 +3319,12 @@ pub fn spusti() {
     let mut hyfa = crate::hyfa::RiadenieHyfy::nove();
     #[cfg(target_pointer_width = "64")]
     hyfa.strazny_casovac(strazny.is_some());
+    // H334: Hýfa na diaľku (`hyfa_krabicky=` v HYFA.TXT) – účinný režim, strážca obrazu (bez TV a umelého monitora
+    // len sledovanie), riadok `HYFA rezim` pri zmene
+    #[cfg(target_pointer_width = "64")]
+    let mut straz_obrazu = crate::hyfa::StrazObrazu::default();
+    #[cfg(target_pointer_width = "64")]
+    let mut zmena_rezimu = crate::hyfa::ZmenaRezimu::default();
     // H317: tepelná rezerva Hýfy a odomykanie zdrojov so štítom (v tieni, riadi len `hyfa_odomykanie=ano`)
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_teplo = crate::hyfa_teplo::TepelnaRezerva::nova();
@@ -5735,7 +5741,22 @@ pub fn spusti() {
                 // domácnosti 17:00–23:00, čakajúca aktualizácia) presne ako tlačidlo ovládača TV (CEC); jej riadky
                 // zberaču, pri výpadku zberača do odkladu (po návrate odídu s časom vzniku)
                 {
-                    let zapnuty = tv && domov && nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true);
+                    // H334: účinný režim – karta (`hyfa=nie` má prednosť), diaľka (pokyn zberača), obraz
+                    let karta_hyfa = nastavenie.as_ref().and_then(|(_, n)| n.robot);
+                    let n_hyfy = crate::hyfa::nastavenie();
+                    crate::hyfa::KRABICKA_TV.store(tv, std::sync::atomic::Ordering::Relaxed);
+                    let obraz = straz_obrazu.krok(Instant::now(), domov);
+                    let rezim_hyfy = crate::hyfa::ucinny_rezim(karta_hyfa, n_hyfy.dialka, tv, obraz);
+                    let riadok_rezimu = zmena_rezimu.krok(rezim_hyfy, karta_hyfa, n_hyfy.dialka, obraz);
+                    if riadok_rezimu.is_some() {
+                        // nový režim – zberač sa dozvie hneď (plná Hýfa do poradia koordinácie)
+                        crate::domov_zberaca::pytaj_sa_hned_na_hyfu();
+                    }
+                    let rezim_hyfy = rezim_hyfy.0;
+                    crate::hyfa::REZIM
+                        .store(crate::hyfa::rezim_do_cisla(rezim_hyfy), std::sync::atomic::Ordering::Relaxed);
+                    let plna_hyfa = rezim_hyfy == sklenik_korene::hyfa::RezimHyfy::Plna;
+                    let zapnuty = rezim_hyfy != sklenik_korene::hyfa::RezimHyfy::Vypnuta;
                     tv_domov.pre_robota(zapnuty);
                     let unix = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -5752,17 +5773,17 @@ pub fn spusti() {
                         miestne_s: miestne,
                         aktualizacia: crate::aktualizacia::pripravena_caka(),
                         gigabit: gigabit_filmu,
+                        sledovanie: rezim_hyfy == sklenik_korene::hyfa::RezimHyfy::Sledovanie,
                     };
-                    let mut k = hyfa.krok(
-                        Instant::now(),
-                        zapnuty,
-                        &s,
-                        &crate::hyfa::nastavenie(),
-                        tv_domov.vezmi_pre_robota(),
-                    );
-                    // H317: tepelná rezerva a odomykanie zdrojov (štít; v tieni, kým nie je `hyfa_odomykanie=ano`)
+                    let mut k = hyfa.krok(Instant::now(), zapnuty, &s, &n_hyfy, tv_domov.vezmi_pre_robota());
+                    if let Some(r) = riadok_rezimu {
+                        k.riadky.insert(0, r);
+                    }
+                    // H317: tepelná rezerva a odomykanie zdrojov (štít; v tieni, kým nie je `hyfa_odomykanie=ano`);
+                    // H334: odomyká len plná Hýfa – sledovanie len zapisuje (tieň)
                     let odomykanie = crate::hyfa_teplo::NastavenieOdomykania {
-                        riadi: nastavenie.as_ref().and_then(|(_, n)| n.hyfa_odomykanie) == Some(true),
+                        riadi: plna_hyfa
+                            && nastavenie.as_ref().and_then(|(_, n)| n.hyfa_odomykanie) == Some(true),
                         ciel: regulator.profil().ciel,
                     };
                     if zapnuty && !hyfa_zaklad_nacitany {
@@ -5829,7 +5850,9 @@ pub fn spusti() {
                         hyfa_pady +=
                             k.riadky.iter().filter(|r| r.starts_with("HYFA stav_hyfy udalost=pad")).count()
                                 as u32;
-                        let zapnuta = tv && nastavenie.as_ref().and_then(|(_, n)| n.robot) == Some(true);
+                        // H334: servis aktualizácií, záloha a oprava dátovej časti len pri plnej Hýfe (sledovanie
+                        // nič nemení)
+                        let zapnuta = plna_hyfa;
                         let disk_io = crate::aktualizacia::spustaci_disk().unwrap_or_default();
                         let vs = crate::hyfa_aktualizacia::VstupServisu {
                             dt_s: s_servis_krok.elapsed().as_secs_f64(),
