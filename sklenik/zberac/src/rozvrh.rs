@@ -149,6 +149,7 @@ mod skusky {
 
     /// ROZVRH.TXT PC → server → slot servera; bez zmeny nič; chýbajúci súbor = zabudovaný rozvrh a riadok raz;
     /// starý server sa skúsi až o hodinu.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
     #[test]
     fn h335_rozvrh_txt_pc_server() {
         let t = std::env::temp_dir().join(format!("h335-rozvrh-{}", std::process::id()));
