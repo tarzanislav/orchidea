@@ -2819,7 +2819,8 @@ fn slucka(
                     };
                     // H331: snímka rozbehovej jednotky (SM1) sa nezobrazí ani neráta – len tá, ktorá patrí čakajúcej
                     // rozbehovej jednotke (značka 0 bez nej je snímka s neznámou značkou, tá ide ďalej ako doteraz)
-                    if id == crate::obchadzka_h264::ROZBEH_ID && pts == Some(i64::MIN) && obchadzka.is_some() {
+                    if id == crate::obchadzka_h264::ROZBEH_ID && pts == Some(i64::MIN) && obchadzka.is_some()
+                    {
                         v.dekodovanych -= 1;
                         d.vrat(index).map_err(|e| format!("dekodér: {e}"))?;
                         continue;
