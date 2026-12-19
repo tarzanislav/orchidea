@@ -1100,12 +1100,17 @@ pub fn ponuka(v: &str) {
         Rezim::NaSkuske { verzia, .. } | Rezim::Potvrdena(verzia) => verzia,
         Rezim::ZKarty => String::new(),
     };
-    if !balik::platna_verzia(v) || v == verzia() || v == bezi || !NECINNA.load(Ordering::Relaxed) {
+    if !balik::platna_verzia(v) || v == verzia() || v == bezi {
         return;
     }
     // H302: bežný režim – len odpoveď na vlastnú otázku (pri štarte a raz za 12 h), nie ponuka pri každom spojení
     let od_otazky = crate::posledna_sanca::zamkni(&POSLEDNA_OTAZKA).map(|t| t.elapsed());
     if !ponuka_vitana(BEZNE.load(Ordering::Relaxed), od_otazky) {
+        return;
+    }
+    // H334: ponuku si zapamätať ešte pred meraním – Hýfa podľa nej uvoľní krabičku (nečinnosť pre meranie aj reštart)
+    *crate::posledna_sanca::zamkni(&PONUKNUTA) = Some((v.to_string(), Instant::now()));
+    if !NECINNA.load(Ordering::Relaxed) {
         return;
     }
     // po chybe tú istú verziu skúsi znova až o 5 min (zberač ju ponúka pri každom spojení – X96 29. 11. 20:34:
@@ -1322,6 +1327,49 @@ pub fn meranie_hotove() {
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
 pub fn pripravena_caka() -> bool {
     PRIPRAVENA.lock().is_ok_and(|p| p.is_some())
+}
+
+/// **H334:** posledná verzia, ktorú zberač tejto krabičke ponúkol a ktorú krabička chce (nie je to bežiaca verzia,
+/// nezlyhala tu, zmestí sa) – a kedy naposledy.
+static PONUKNUTA: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// **H334:** ponuka platí toľko od poslednej odpovede zberača s ňou (zberač ponúka pri každej odpovedi „ok“ – keď
+/// prestane, napr. postupné nasadenie H328 alebo výpadok servera, Hýfa po tomto čase pokračuje).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const PONUKA_PLATI: Duration = Duration::from_secs(15 * 60);
+
+/// **H334 (19. 12. 2026: 02 X96 sa neaktualizovala – Hýfa púšťala skúšobné filmy jeden za druhým, krabička nebola
+/// nikdy nečinná, takže nedobehlo meranie ani neprišiel reštart):** čaká na krabičku nová verzia – pripravená na
+/// karte, alebo ju zberač práve ponúka. Hýfa vtedy nezačne nový film a svoj film ukončí (brána `aktualizacia`),
+/// krabička tak bude nečinná: dobehne meranie, verzia sa stiahne a reštart príde ako pri človeku (človek má
+/// prednosť ďalej – jeho film ani kláves sa nemenia).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Hýfa je len na 64-bitovom Linuxe
+pub fn nova_verzia_caka() -> bool {
+    let ponuknuta = crate::posledna_sanca::zamkni(&PONUKNUTA).clone();
+    let zahodene: Vec<String> = crate::posledna_sanca::zamkni(&ODMIETNUTE)
+        .iter()
+        .chain(crate::posledna_sanca::zamkni(&NEZMESTI_SA).iter())
+        .cloned()
+        .collect();
+    nova_verzia_caka_z(
+        pripravena_caka(),
+        ponuknuta.as_ref().map(|(v, t)| (v.as_str(), t.elapsed())),
+        verzia(),
+        &zahodene,
+    )
+}
+
+/// [`nova_verzia_caka`] zo stavu (čistá logika): `ponuknuta` = (verzia, čas od poslednej ponuky), `bezi` = verzia
+/// tohto KLÍČA, `zahodene` = verzie, ktoré sa tu nenainštalujú (predtým zlyhali, nezmestia sa).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn nova_verzia_caka_z(
+    pripravena: bool,
+    ponuknuta: Option<(&str, Duration)>,
+    bezi: &str,
+    zahodene: &[String],
+) -> bool {
+    pripravena
+        || ponuknuta
+            .is_some_and(|(v, vek)| vek < PONUKA_PLATI && v != bezi && !zahodene.iter().any(|z| z == v))
 }
 
 /// Reštart do pripravenej verzie, keď meranie dobehlo a zberač má všetky záznamy (rad je prázdny).
@@ -1549,6 +1597,23 @@ const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hyb
 
 #[cfg(test)]
 mod skusky {
+    /// **H334:** nová verzia čaká – pripravená, alebo práve ponúknutá (nie bežiaca, nie zahodená, nie stará ponuka).
+    #[test]
+    fn h334_nova_verzia_caka() {
+        use std::time::Duration;
+        let min = |m: u64| Duration::from_secs(m * 60);
+        let z = vec!["bad0001".to_string()];
+        assert!(super::nova_verzia_caka_z(true, None, "abc1234", &z), "pripravená na karte");
+        assert!(super::nova_verzia_caka_z(false, Some(("def5678", min(1))), "abc1234", &z), "zberač ponúka");
+        assert!(
+            !super::nova_verzia_caka_z(false, Some(("def5678", min(15))), "abc1234", &z),
+            "ponuka prestala"
+        );
+        assert!(!super::nova_verzia_caka_z(false, Some(("abc1234", min(1))), "abc1234", &z), "už beží");
+        assert!(!super::nova_verzia_caka_z(false, Some(("bad0001", min(1))), "abc1234", &z), "tu zlyhala");
+        assert!(!super::nova_verzia_caka_z(false, None, "abc1234", &z));
+    }
+
     /// **H198 (rozhodnutie A):** najviac 3 riadené reštarty za hodinu (bez platných hodín sa neráta); po štarte ide
     /// zberaču dôvod raz – len novšie ako posledný odoslaný, najviac 3.
     #[test]

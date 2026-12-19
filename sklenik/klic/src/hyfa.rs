@@ -1560,7 +1560,8 @@ pub struct StavKlica {
     pub teplota: Option<f64>,
     /// miestny čas (s od 1970, SEČ/SELČ) – len s hodinami zo siete
     pub miestne_s: Option<i64>,
-    /// pripravená nová verzia čaká na nečinnosť (reštart)
+    /// pripravená nová verzia čaká na nečinnosť (reštart); **H334:** aj verzia, ktorú zberač práve ponúka
+    /// ([`crate::aktualizacia::nova_verzia_caka`]) – inak by skúšobné filmy aktualizáciu odkladali donekonečna
     pub aktualizacia: bool,
     /// **H308:** film má gigabit (H303 – film 4K s vysokým tokom alebo poistka zásobníka)
     pub gigabit: bool,
@@ -1582,6 +1583,11 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
     }
     if s.nudza {
         return (false, "nudza", true);
+    }
+    // H301, H334: nová verzia čaká (pripravená alebo ponúknutá zberačom) – Hýfa nezačne film a svoj ukončí, aby
+    // krabička bola nečinná (meranie, reštart); pred oknom domácnosti a koordináciou, nech je v denníku pravý dôvod
+    if s.aktualizacia {
+        return (false, "aktualizacia", true);
     }
     // H308: okno prednosti domácnosti – film len na krabičke, ktorá smie, a bez gigabitu
     if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32)
@@ -1606,9 +1612,6 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
     }
     if !n.smie_film {
         return (false, "koordinacia", true);
-    }
-    if s.aktualizacia {
-        return (false, "aktualizacia", true);
     }
     (true, "-", true)
 }
@@ -2309,6 +2312,59 @@ mod skusky {
         r.vstup(&stav(true, "-"), t + 5 * 60_000);
         let Faza::Pauza { do_ms, potom: Potom::Hladat } = r.faza else { panic!("{:?}", r.faza) };
         assert_eq!(do_ms, t + 5 * 60_000 + CHLADNUTIE_PO_NUDZI_MIN * 60_000);
+    }
+
+    /// **H334:** nová verzia čaká – Hýfa svoj film ukončí („ustúpila aktualizácii“) a nový nezačne; aktualizácia má
+    /// prednosť aj pred oknom domácnosti a koordináciou (pravý dôvod v denníku), človek pred ňou.
+    #[test]
+    fn h334_aktualizacia_ma_prednost_pred_filmom_hyfy() {
+        let (mut r, mut t) = pripraveny();
+        r.tik(t);
+        r.vstup("DOMOV TV S3: otvorenie z pamäte 300 ms", t);
+        while !matches!(r.faza, Faza::Cita { .. }) {
+            t += 1600;
+            r.tik(t);
+            if matches!(r.faza, Faza::OtvaraDetail { .. }) {
+                r.vstup("DOMOV TV S3: detail z pamäte 90 ms · bez otázky na server (vopred)", t);
+            }
+        }
+        t += 10_000;
+        r.tik(t);
+        r.vstup("DOMOV PREHRAVANIE 1", t + 1000);
+        assert!(matches!(r.faza, Faza::Film(_)));
+        let _ = r.vezmi();
+        let mut s = Stav::z_riadku(&stav(false, "aktualizacia")).unwrap();
+        s.film = true;
+        r.vstup(&s.riadok(), t + 60_000);
+        let v = r.vezmi();
+        assert!(v.contains(&Vystup::Kluc(Kluc::Stop)), "{v:?}");
+        let rr = riadky(&v);
+        assert!(rr.iter().any(|x| x.starts_with("HYFA film vysledok=prerusene_aktualizacia")), "{rr:?}");
+        assert!(rr.iter().any(|x| x == "HYFA ustupil dovod=aktualizacia"), "{rr:?}");
+        // film skončil, nová verzia stále čaká – žiadny ďalší kláves ani film
+        r.vstup("DOMOV PREHRAVANIE 0", t + 61_000);
+        for k in 0..30 {
+            r.tik(t + 62_000 + k * 60_000);
+        }
+        assert!(klavesy(&mut r).is_empty());
+        assert!(matches!(r.faza, Faza::Ustupil { .. }), "{:?}", r.faza);
+        // brána KLÍČA: aktualizácia pred oknom domácnosti, koordináciou aj bez pokynu; človek a sledovanie pred ňou
+        let k = StavKlica {
+            domov_bezi: true,
+            film: true,
+            obraz_zapnuty: true,
+            nudza: false,
+            teplota: Some(50.0),
+            miestne_s: Some(18 * 3600),
+            aktualizacia: true,
+            gigabit: false,
+            sledovanie: false,
+        };
+        let n = NastavenieHyfy { zo_zberaca: true, smie_film: false, ..NastavenieHyfy::default() };
+        assert_eq!(brana(&k, None, &n), (false, "aktualizacia", true));
+        assert_eq!(brana(&k, None, &NastavenieHyfy::default()), (false, "aktualizacia", true));
+        assert_eq!(brana(&k, Some(Duration::from_secs(60)), &n), (false, "clovek", false));
+        assert_eq!(brana(&StavKlica { nudza: true, ..k }, None, &n), (false, "nudza", true));
     }
 
     /// Výpadok S3: S3 zavrieť, opakovanie po 1, 2, 5, 15, 15 min; po návrate riadok od–do.

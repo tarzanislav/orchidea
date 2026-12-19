@@ -5771,7 +5771,8 @@ pub fn spusti() {
                         nudza: regulator.nudza(),
                         teplota,
                         miestne_s: miestne,
-                        aktualizacia: crate::aktualizacia::pripravena_caka(),
+                        // H334: aj ponúknutá verzia – skúšobné filmy Hýfy nesmú aktualizáciu odkladať donekonečna
+                        aktualizacia: crate::aktualizacia::nova_verzia_caka(),
                         gigabit: gigabit_filmu,
                         sledovanie: rezim_hyfy == sklenik_korene::hyfa::RezimHyfy::Sledovanie,
                     };
