@@ -450,6 +450,21 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     });
                 (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
             }
+            // H337: TV krabička sa pýta na miesto domácnosti pre počasie Domova so svojím odtlačkom – rovnaký =
+            // prázdna odpoveď, inak miesto z `_poloha.txt` tohto zberača (aj „nič“); do okna raz na krabičku
+            // a odtlačok – nikdy obec ani súradnice
+            Some(sklenik_korene::poloha::ZIADOST) => {
+                let (d, poslane) = crate::pocasie::odpoved_krabicke(&z.sklad.koren, &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis =
+                    poslane.filter(|(o, _)| z.ponuky.prvy_raz(&kto, &format!("poloha {o}"))).map(|(o, p)| {
+                        format!(
+                            "{kto}: počasie Domova – odovzdané ({p}, odtlačok {})",
+                            sklenik_korene::domov::kratky(&o)
+                        )
+                    });
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+            }
             // H206: PC sa pýta na odtlačok pravidiel servera a posiela iné (len server ich prijme)
             Some(sklenik_korene::tematicke::ZIADOST_ODTLACOK) if z.server => (
                 zber::odpoved(

@@ -38,6 +38,12 @@
 //!   odtlačok), prijaté dá do [`PRIJATE_TEMATICKE`]; Domov ich uloží na kartu do vlastných slotov `DOMOV/tematicke-1|2`
 //!   ([`tematicke_pri_starte`], [`prevezmi_tematicke`]) a odovzdá relácii S3. Starý zberač žiadosť nepozná → ďalšia
 //!   otázka o 10 min, zabudované pravidlá. Do záznamu len veľkosť a odtlačok.
+//! - **H337 – miesto domácnosti pre počasie Domova** (`MERANIA\_poloha.txt`, [`sklenik_korene::poloha`]) tiež
+//!   samostatnou cestou: proces 1 TV krabičky sa v tom istom vlákne a rytme pýta ([`opytaj_sa_na_polohu`],
+//!   `ziadost=poloha`, vlastný odtlačok), prijaté dá do [`PRIJATE_POLOHA`] a Domovu pošle ten istý riadok
+//!   [`RIADOK_DOMOVU`]. Domov ho uloží ako voľbu počasia podľa pravidla [`crate::pocasie_domova::pouzit_domacnost`]
+//!   (na kartu zapisuje len proces TV). Obec ani súradnice nikdy do záznamu – len „miesto domácnosti áno/bez“
+//!   a odtlačok.
 
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -47,6 +53,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sklenik_korene::domov as kd;
+use sklenik_korene::poloha as kp;
 use sklenik_korene::tematicke as kt;
 use sklenik_korene::zber::Sprava;
 
@@ -199,6 +206,9 @@ static DALSIA_OTAZKA: Mutex<Option<Instant>> = Mutex::new(None);
 /// H206: čas ďalšej otázky na pravidlá tematických zoznamov a posledný riadok záznamu.
 static DALSIA_TEMATICKYCH: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
+/// **H337:** čas ďalšej otázky na miesto domácnosti (počasie Domova) a posledný riadok záznamu.
+static DALSIA_POLOHA: Mutex<Option<Instant>> = Mutex::new(None);
+static POSLEDNY_RIADOK_POLOHY: Mutex<String> = Mutex::new(String::new());
 /// H212: čas ďalšieho odoslania balíka verejných zoznamov a posledný riadok záznamu.
 static DALSIE_VEREJNE: Mutex<Option<Instant>> = Mutex::new(None);
 static POSLEDNY_RIADOK_VEREJNYCH: Mutex<String> = Mutex::new(String::new());
@@ -250,7 +260,9 @@ pub fn po_odpovedi_zberaca() {
     // H306: pokyn pre Hýfu – rovnaký rytmus 2 min (vlastník: „do 10 min“). H334: pýta sa každá TV krabička, aj bez
     // Hýfy – pokyn nesie režim Hýfy na diaľku (`hyfa_krabicky=`) a zberač tak pozná aj filmy človeka na nej
     let hyfa = je_cas(&DALSIA_HYFA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
-    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa)
+    // H337: miesto domácnosti pre počasie Domova – rytmus tematických zoznamov, len TV krabička (Domov)
+    let poloha = je_cas(&DALSIA_POLOHA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
+    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa || poloha)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;
@@ -289,6 +301,14 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(PRIJATE_TEMATICKE),
             );
             vybav(o, &DALSIA_TEMATICKYCH, &POSLEDNY_RIADOK_TEMATICKYCH);
+        }
+        if poloha {
+            let o = opytaj_sa_na_polohu(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(PRIJATE_POLOHA),
+            );
+            vybav(o, &DALSIA_POLOHA, &POSLEDNY_RIADOK_POLOHY);
         }
         if verejne {
             let o = posli_verejne(
@@ -576,6 +596,70 @@ pub fn opytaj_sa_na_tematicke(
         Err(_) => (OTAZKA_PO_CHYBE, None, false),
     };
     Otazka { dalej, riadok, novy }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H337: miesto domácnosti pre počasie Domova – samostatne od balíka `_domov`
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Miesto domácnosti prijaté od zberača – proces 1 ho zapíše (`balik`, `odtlacok`; priečinok 0700, súbory 0600),
+/// Domov prečíta ([`poloha_z_pamate`]). Podpriečinok `/run/sklenik/domov` – súbory balíka `_domov` sa nemenia.
+pub const PRIJATE_POLOHA: &str = "/run/sklenik/domov/poloha";
+
+/// **Proces 1 (H337):** jedna otázka zberača na miesto domácnosti (`ziadost=poloha`, vlastný odtlačok); nové miesto
+/// (aj „nič“) do `prijate`. Starý zberač (odpoveď bez značky) → ďalšia otázka o [`OTAZKA_STARY_ZBERAC`], bez riadku.
+/// Riadok záznamu (ide aj zberaču) len „miesto domácnosti áno / bez miesta domácnosti“ a odtlačok 8 znakov.
+pub fn opytaj_sa_na_polohu(
+    poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
+    identita: Sprava,
+    prijate: &Path,
+) -> Otazka {
+    let ma = mam(prijate);
+    let r = poziadaj(identita.s("ziadost", kp::ZIADOST).s(kp::POLE_ODTLACKU, &ma));
+    let (dalej, riadok, novy) = match r {
+        Ok(b) => match kp::rozober_odpoved(&b) {
+            Ok(kp::Odpoved::BezZmeny) => (OTAZKA_KAZDYCH, None, false),
+            Ok(kp::Odpoved::Nove(m, zapis)) => {
+                let o = kd::odtlacok(&zapis);
+                if o == ma {
+                    (OTAZKA_KAZDYCH, None, false)
+                } else {
+                    match zapis_prijate(prijate, &zapis) {
+                        Ok(()) => (
+                            OTAZKA_KAZDYCH,
+                            Some(format!("počasie zo zberača: {} · odtlačok {}", m.popis(), kd::kratky(&o))),
+                            true,
+                        ),
+                        Err(e) => (
+                            OTAZKA_PO_CHYBE,
+                            Some(format!(
+                                "počasie zo zberača: miesto domácnosti sa nedá odovzdať Domovu ({:?})",
+                                e.kind()
+                            )),
+                            false,
+                        ),
+                    }
+                }
+            }
+            Err(e) => (OTAZKA_PO_CHYBE, Some(format!("počasie zo zberača: odmietnuté – {e}")), false),
+        },
+        Err(e) if e.contains(sklenik_korene::zber::BEZ_ZNACKY) => (OTAZKA_STARY_ZBERAC, None, false),
+        Err(_) => (OTAZKA_PO_CHYBE, None, false),
+    };
+    Otazka { dalej, riadok, novy }
+}
+
+/// **Domov (H337):** miesto domácnosti z `/run` (overené) a odtlačok zápisu; nič alebo neplatné → `None`.
+pub fn poloha_z_pamate(prijate: &Path) -> Option<(kp::MiestoDomacnosti, String)> {
+    let mut d = Vec::new();
+    use std::io::Read;
+    std::fs::File::open(prijate.join(SUBOR_BALIKA))
+        .ok()?
+        .take(kp::NAJVIAC_ZAPIS as u64 + 1)
+        .read_to_end(&mut d)
+        .ok()?;
+    let m = kp::MiestoDomacnosti::z_bajtov(&d).ok()?;
+    Some((m, kd::odtlacok(&d)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1125,6 +1209,59 @@ mod skusky {
         // balík _domov v /run sa nedotkol (iný priečinok)
         assert!(!run.join("..").join("domov-nic").exists());
         let _ = std::fs::remove_dir_all(&run);
+    }
+
+    /// **H337:** otázka procesu 1 na miesto domácnosti: nové do `/run` (Domov ho prečíta), rovnaké bez zmeny, zmena
+    /// na PC → nové, starý zberač o 10 min bez riadku, poškodené odmietnuté (`/run` ostáva); žiadosť `poloha`;
+    /// riadky (idú aj zberaču) bez obce a súradníc; balík `_domov` v nadradenom priečinku sa nedotkne.
+    #[test]
+    fn h337_otazka_na_polohu() {
+        let domov = docasny("run-domov-h337");
+        zapis_prijate(&domov, &balik("Kino").do_bajtov()).unwrap();
+        let balik_pred = std::fs::read(domov.join(SUBOR_BALIKA)).unwrap();
+        let run = domov.join("poloha");
+        let miesto = |obec: &str, s, d| kp::MiestoDomacnosti { poloha: kp::Poloha::nova(obec, s, d) };
+        let m1 = miesto("Trnava", 48.37, 17.58);
+        let na_pc = std::cell::RefCell::new(m1.clone());
+        let mut posledna = Sprava::nova();
+        let mut zberac = |s: Sprava| {
+            let ma = s.pole(kp::POLE_ODTLACKU).unwrap_or("").to_string();
+            posledna = s;
+            Ok(kp::odpoved_krabicke(&na_pc.borrow(), &ma).0)
+        };
+        assert_eq!(poloha_z_pamate(&run), None, "nič v /run");
+        let o = opytaj_sa_na_polohu(&mut zberac, Sprava::nova().s("meno", "x96"), &run);
+        assert!(o.novy && o.dalej == OTAZKA_KAZDYCH);
+        let r = o.riadok.unwrap();
+        assert_eq!(
+            r,
+            format!("počasie zo zberača: miesto domácnosti áno · odtlačok {}", &m1.odtlacok()[..8])
+        );
+        assert!(!r.contains("Trnava") && !r.contains("48.4") && !r.contains("17.6"));
+        assert_eq!(poloha_z_pamate(&run), Some((m1.clone(), m1.odtlacok())));
+        let o = opytaj_sa_na_polohu(&mut zberac, Sprava::nova(), &run);
+        assert_eq!(o, Otazka { dalej: OTAZKA_KAZDYCH, riadok: None, novy: false });
+        // vlastník zmaže `_poloha.txt` na PC → „nič“ tiež príde (Domov nechá voľbu tak)
+        *na_pc.borrow_mut() = kp::MiestoDomacnosti::default();
+        let o = opytaj_sa_na_polohu(&mut zberac, Sprava::nova(), &run);
+        assert!(
+            o.novy && o.riadok.unwrap().starts_with("počasie zo zberača: bez miesta domácnosti · odtlačok ")
+        );
+        assert_eq!(posledna.pole("ziadost"), Some(kp::ZIADOST));
+        assert_eq!(posledna.pole(kp::POLE_ODTLACKU), Some(m1.odtlacok().as_str()));
+        assert_eq!(poloha_z_pamate(&run).unwrap().0, kp::MiestoDomacnosti::default());
+        let mut stary = |_: Sprava| -> Result<Vec<u8>, String> {
+            Err(format!("zberač: {}", sklenik_korene::zber::BEZ_ZNACKY))
+        };
+        let o = opytaj_sa_na_polohu(&mut stary, Sprava::nova(), &run);
+        assert_eq!(o, Otazka { dalej: OTAZKA_STARY_ZBERAC, riadok: None, novy: false });
+        let o = opytaj_sa_na_polohu(&mut |_| Ok(b"OPL1\x0191\n17.6\nX".to_vec()), Sprava::nova(), &run);
+        assert!(o.riadok.unwrap().contains("odmietnuté") && !o.novy);
+        assert_eq!(poloha_z_pamate(&run).unwrap().0, kp::MiestoDomacnosti::default(), "/run ostáva");
+        // balík `_domov` v /run sa nezmenil (vlastné súbory v podpriečinku)
+        assert_eq!(std::fs::read(domov.join(SUBOR_BALIKA)).unwrap(), balik_pred);
+        assert_eq!(mam(&domov), kd::odtlacok(&balik_pred));
+        let _ = std::fs::remove_dir_all(&domov);
     }
 
     /// **H212:** proces 1 pošle balík verejných zoznamov z `/run` zberaču: prijatý → súbor preč a riadok s počtami;
