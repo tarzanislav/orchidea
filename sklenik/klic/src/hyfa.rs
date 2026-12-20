@@ -863,6 +863,15 @@ impl Hyfa {
         self.vystup.push(Vystup::Kluc(k));
     }
 
+    /// **H338 (denník 01, 06 20. 12.: Hýfa zastavila film pre koordináciu a nechala otvorený detail S3 – párovanie
+    /// verejných zoznamov, ktoré pri otvorenom detaile čaká, stálo do zásahu človeka):** po Stop aj Domov, nech
+    /// krabička ostane na domovskej obrazovke. Obidva klávesy KLÍČ púšťa aj pri zatvorenej bráne
+    /// ([`Kluc::zastavuje`]).
+    fn zastav_a_domov(&mut self) {
+        self.kluc(Kluc::Stop);
+        self.kluc(Kluc::Domov);
+    }
+
     fn riadok(&mut self, r: String) {
         self.vystup.push(Vystup::Riadok(r));
     }
@@ -998,14 +1007,14 @@ impl Hyfa {
             let r = f.riadok_vysledku(&format!("prerusene_{dovod}"), teraz);
             self.riadok(r);
             if zastavi && self.stav.film {
-                self.kluc(Kluc::Stop);
+                self.zastav_a_domov();
                 vysledok = "stop_filmu_a_caka";
             } else {
                 vysledok = "film_necha_a_caka";
             }
         } else if zastavi && self.stav.film && bol.smie && spustala {
             // film Hýfy v štarte (ešte bez PREHRAVANIE 1) – zastaviť
-            self.kluc(Kluc::Stop);
+            self.zastav_a_domov();
             vysledok = "stop_filmu_a_caka";
         }
         if dovod != "start" {
@@ -2347,6 +2356,8 @@ mod skusky {
         r.vstup(&s.riadok(), t + 60_000);
         let v = r.vezmi();
         assert!(v.contains(&Vystup::Kluc(Kluc::Stop)), "{v:?}");
+        let k: Vec<&Vystup> = v.iter().filter(|x| matches!(x, Vystup::Kluc(_))).collect();
+        assert_eq!(k, [&Vystup::Kluc(Kluc::Stop), &Vystup::Kluc(Kluc::Domov)], "H338: po Stop aj Domov");
         let rr = riadky(&v);
         assert!(rr.iter().any(|x| x.starts_with("HYFA film vysledok=prerusene_aktualizacia")), "{rr:?}");
         assert!(rr.iter().any(|x| x == "HYFA ustupil dovod=aktualizacia"), "{rr:?}");
@@ -2492,7 +2503,11 @@ mod skusky {
         r.vstup(&film(true, "-"), t + 100);
         let _ = r.vezmi();
         r.vstup(&film(false, "sledovanie"), t + 200);
-        assert_eq!(klavesy(&mut r), vec![Kluc::Stop]);
+        assert_eq!(
+            klavesy(&mut r),
+            vec![Kluc::Stop, Kluc::Domov],
+            "H338: po Stop aj Domov (detail S3 zavretý)"
+        );
     }
 
     /// **H334:** účinný režim Hýfy – karta, diaľka (`hyfa_krabicky=`), TV krabička a obraz; riadok pri zmene.
