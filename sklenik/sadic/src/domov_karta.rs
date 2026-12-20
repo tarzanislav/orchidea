@@ -45,10 +45,11 @@ impl std::fmt::Debug for DomovZPc {
 }
 
 impl DomovZPc {
-    /// Balík z priečinka `_domov` v `adresar` (len čítanie); priečinok nie je → `None` (nič sa nezapisuje).
+    /// Balík z priečinka `_domov` v `adresar` (len čítanie); priečinok nie je → `None` (nič sa nezapisuje). **H339:**
+    /// bez `_domov` aj priečinok [`PRIECINOK_BEZ_PODCIARKNIKA`] – Zapisovač s ním v ZIP mimo priečinka meraní.
     pub fn z_adresara(adresar: &Path) -> Option<DomovZPc> {
-        kd::priecinok_domova(adresar)?;
-        let z = kd::zo_priecinka(adresar);
+        let domov = kd::priecinok_domova(adresar).or_else(|| priecinok_bez_podciarknika(adresar))?;
+        let z = kd::zo_priecinka_domova(&domov);
         Some(DomovZPc { odtlacok: z.balik.odtlacok(), popis_balika: z.popis(), balik: z.balik })
     }
 
@@ -74,6 +75,25 @@ impl DomovZPc {
         v.sort();
         Ok(v)
     }
+}
+
+/// **H339:** druhé meno priečinka vedľa Zapisovača (bez podčiarknika – vlastník ho pribalí kamarátovi do ZIP so
+/// Zapisovačom; `_domov` má prednosť).
+pub const PRIECINOK_BEZ_PODCIARKNIKA: &str = "domov";
+
+/// Priečinok [`PRIECINOK_BEZ_PODCIARKNIKA`] v `adresar` (bez ohľadu na veľkosť písmen, nie skrytý).
+fn priecinok_bez_podciarknika(adresar: &Path) -> Option<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(adresar)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_string_lossy().eq_ignore_ascii_case(PRIECINOK_BEZ_PODCIARKNIKA)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v.into_iter().next()
 }
 
 /// Riadok, keď vedľa Zapisovača nie je priečinok `_domov`.
@@ -268,6 +288,31 @@ pub(crate) mod skusky {
         assert!(nic.balik.prazdny());
         assert_eq!(nic.odtlacok, kd::Balik::default().odtlacok());
         assert_eq!(obsah(&m), pred, "v priečinku meraní sa nič nezmenilo");
+        let _ = fs::remove_dir_all(&k);
+    }
+
+    /// **H339:** Zapisovač mimo priečinka meraní (ZIP pre kamaráta) – priečinok `domov` bez podčiarknika vedľa
+    /// programu dá ten istý balík ako `_domov`; `_domov` má prednosť; súbor s tým menom nie je priečinok.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h339_priecinok_domov_vedla_zapisovaca() {
+        let k = docasny("h339-domov");
+        let m = merania(&k);
+        let s_podciarknikom = DomovZPc::z_adresara(&m).unwrap();
+        // ZIP pre kamaráta: sadic.exe a priečinok „Domov“ (veľkosť písmen nehrá rolu)
+        let zip = k.join("Zapisovac");
+        fs::create_dir_all(&zip).unwrap();
+        fs::write(zip.join("domov"), b"subor, nie priecinok").unwrap();
+        assert!(DomovZPc::z_adresara(&zip).is_none(), "súbor „domov“ nie je priečinok");
+        fs::remove_file(zip.join("domov")).unwrap();
+        fs::rename(m.join("_domov"), zip.join("Domov")).unwrap();
+        let d = DomovZPc::z_adresara(&zip).unwrap();
+        assert_eq!(d.odtlacok, s_podciarknikom.odtlacok, "rovnaký balík ako z `_domov`");
+        assert_eq!(d.balik.s3.meno().as_deref(), Some("Skúška Kino"));
+        assert!(d.balik.s3.ikona().is_some());
+        // `_domov` má prednosť pred `domov`
+        fs::create_dir_all(zip.join("_domov")).unwrap();
+        assert!(DomovZPc::z_adresara(&zip).unwrap().balik.prazdny());
         let _ = fs::remove_dir_all(&k);
     }
 

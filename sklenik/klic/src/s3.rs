@@ -17027,6 +17027,62 @@ mod skusky {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// **H339 – kľúč u používateľa:** adresa servera zo Zapisovača (`API-TOKENY.TXT` → slot `server`, bez tokenov) →
+    /// vlákno hlási „server áno, nespárované“ a Domov → S3 ukáže rovno párovaciu obrazovku (nie zadávanie adresy).
+    #[test]
+    fn h339_adresa_zo_zapisovaca_rovno_parovanie() {
+        let d = docasny("h339-parovanie");
+        let m = Priecinok(d.clone());
+        // tak, ako ju uloží prevzatie súboru (`nastavenia_krabicky::zapis` – zo súboru bez otázky do siete)
+        uloz_adresu_servera(&m, "https://server.example:8096").unwrap();
+        let log: Ziadosti = Default::default();
+        let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (l, o) = (log.clone(), otazok.clone());
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _overenie, ulozenie| {
+            lyra_s3::Klient::novy(
+                adresa,
+                Box::new(ServerVlakna { otazok: o.clone(), log: l.clone() }),
+                ulozenie,
+            )
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m.clone(),
+            Box::new(|m: &Priecinok| {
+                let d = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
+                profil_s(
+                    TriedaDosky::Rpi3,
+                    Some(&d),
+                    Softver::ZIADNY,
+                    max_bitrate(m, strop_toku(TriedaDosky::Rpi3)),
+                )
+                .0
+            }),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        let stav = loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3") {
+                SpravaS3::Zaznam(_) => continue,
+                x => break x,
+            }
+        };
+        assert_eq!(stav, SpravaS3::Stav { server: true, sparovane: false });
+        // obrazovka S3: párovanie a žiadosť o kód – nie zadanie adresy
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let v = r.sprava(stav);
+        assert_eq!(v.prikazy, vec![PrikazS3::Parovanie { meno: MENO_ZARIADENIA.into() }]);
+        assert!(!r.pise_text(), "nie zadávanie adresy");
+        assert!(v.zaznam.iter().all(|z| !z.contains("server.example")), "{:?}", v.zaznam);
+        assert_eq!(adresa_servera(&m).unwrap().as_deref(), Some("https://server.example:8096"));
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn vlakno_s3() {
         use orchidea_tv::s3::{UdalostDomovaS3 as D, UdalostParovania as U};

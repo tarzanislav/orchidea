@@ -30,6 +30,14 @@
 //! na PC → nahradí sa; voľba používateľa → nikdy. Rozlíši to značka `DOMOV/pocasie-domacnost-1|2` (odtlačok miesta
 //! domácnosti a odtlačok voľby, ktorá sa vtedy uložila – [`ZnackaDomacnosti`]). Na kartu zapisuje len proces TV.
 //! Do záznamu len „miesto domácnosti zo zberača použité“, „bez miesta domácnosti“ a odtlačok 8 znakov.
+//!
+//! **H339 (20. 12. 2026) – miesto domácnosti z kľúča** (kľúč pre rodinu kamaráta bez zberača): Zapisovač zapíše na
+//! prvý oddiel súbor [`SUBOR_POLOHY_KLUCA`] (`POLOHA.TXT`, riadok v tvare `_poloha.txt`). Pri štarte Domova, keď
+//! zberač nedal miesto (nič v `/run` alebo „nič“), sa prečíta ([`poloha_z_kluca`]) a použije **tým istým pravidlom**
+//! [`pouzit_domacnost`] – okno výberu sa neotvorí; voľba používateľa platí. Zberač s miestom má prednosť
+//! ([`domacnost_pri_starte`]); jeho neskoršie miesto nahradí miesto z kľúča (značka má odtlačok miesta z kľúča).
+//! Súbor sa nemení ani nemaže (len čítanie; najviac [`sklenik_korene::poloha::NAJVIAC_CITANIE`] bajtov). Do záznamu
+//! len „miesto domácnosti z kľúča použité · odtlačok 1a2b3c4d“.
 
 use crate::s3::{MiestoS3, OddielKarty, Otvorene};
 use orchidea_tv::udalosti::{DenPredpovede, Pocasie, StavPocasia};
@@ -300,6 +308,70 @@ pub fn uloz_domacnost<M: MiestoS3>(m: &M, miesto: &MiestoPocasia, odtlacok: &str
     crate::s3::zapis_slot(o.priecinok(), SLOT_DOMACNOSTI, z.text().as_bytes()).map(|_| ())
 }
 
+/// **H339:** odkiaľ je miesto domácnosti pri štarte Domova (len do riadka záznamu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZdrojDomacnosti {
+    /// zberač (`/run/sklenik/domov/poloha`, H337)
+    Zberac,
+    /// `POLOHA.TXT` na 1. oddiele kľúča (Zapisovač, H339)
+    Kluc,
+}
+
+impl ZdrojDomacnosti {
+    fn text(self) -> &'static str {
+        match self {
+            ZdrojDomacnosti::Zberac => "zo zberača",
+            ZdrojDomacnosti::Kluc => "z kľúča",
+        }
+    }
+}
+
+/// **H339:** súbor s miestom domácnosti na 1. oddiele kľúča (zapísal Zapisovač; tvar `_poloha.txt`).
+pub const SUBOR_POLOHY_KLUCA: &str = "POLOHA.TXT";
+/// Windows pri skrytých príponách pridá ešte „.txt“.
+const SUBOR_POLOHY_KLUCA_WINDOWS: &str = "POLOHA.TXT.txt";
+
+/// **H339:** miesto domácnosti z [`SUBOR_POLOHY_KLUCA`] v koreni 1. oddielu `koren` a odtlačok jeho kanonického
+/// zápisu (ten istý ako zo zberača pre to isté miesto). Súbor nie je, nie je obyčajný súbor (odkaz, priečinok) alebo
+/// nemá platný riadok → `None` (nič – nie „nič“ zberača). Len čítanie.
+pub fn poloha_z_kluca<M: MiestoS3>(koren: &M) -> Option<(sklenik_korene::poloha::MiestoDomacnosti, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let o = koren.otvor().ok()?;
+    let p = [SUBOR_POLOHY_KLUCA, SUBOR_POLOHY_KLUCA_WINDOWS]
+        .iter()
+        .map(|n| o.priecinok().join(n))
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()))?;
+    let mut f = std::fs::File::open(p).ok()?;
+    let najviac = sklenik_korene::poloha::NAJVIAC_CITANIE;
+    let od = f.metadata().ok()?.len().saturating_sub(najviac);
+    f.seek(SeekFrom::Start(od)).ok()?;
+    let mut d = Vec::new();
+    f.take(najviac).read_to_end(&mut d).ok()?;
+    if od > 0 {
+        let zaciatok = d.iter().position(|&b| b == b'\n').map_or(d.len(), |i| i + 1);
+        d.drain(..zaciatok);
+    }
+    let poloha = sklenik_korene::poloha::z_textu(&String::from_utf8_lossy(&d))?;
+    let m = sklenik_korene::poloha::MiestoDomacnosti { poloha: Some(poloha) };
+    let odtlacok = m.odtlacok();
+    Some((m, odtlacok))
+}
+
+/// **H339 – štart Domova:** miesto domácnosti zo zberača, keď má miesto (zberač má prednosť); inak z kľúča
+/// (`z_kluca` sa zavolá len vtedy – 1. oddiel sa pripojí len bez miesta zo zberača); inak to, čo dal zberač.
+pub fn domacnost_pri_starte(
+    zo_zberaca: Option<(sklenik_korene::poloha::MiestoDomacnosti, String)>,
+    z_kluca: impl FnOnce() -> Option<(sklenik_korene::poloha::MiestoDomacnosti, String)>,
+) -> (Option<(sklenik_korene::poloha::MiestoDomacnosti, String)>, ZdrojDomacnosti) {
+    match zo_zberaca {
+        Some(z) if z.0.poloha.is_some() => (Some(z), ZdrojDomacnosti::Zberac),
+        z => match z_kluca() {
+            Some(k) => (Some(k), ZdrojDomacnosti::Kluc),
+            None => (z, ZdrojDomacnosti::Zberac),
+        },
+    }
+}
+
 /// **H337:** riadok záznamu – nikdy obec ani súradnice, odtlačok 8 znakov.
 fn riadok_domacnosti(co: &str, odtlacok: &str) -> String {
     format!("počasie: {co} · odtlačok {}", sklenik_korene::domov::kratky(odtlacok))
@@ -307,10 +379,12 @@ fn riadok_domacnosti(co: &str, odtlacok: &str) -> String {
 
 /// **H337 – štart Domova:** voľba z karty (`Ok(None)` = nič uložené); keď proces 1 dal do `/run` miesto domácnosti
 /// (`domacnost` – miesto a odtlačok zápisu) a [`pouzit_domacnost`] dovolí, uloží sa na kartu ešte pred prečítaním
-/// voľby Domovom – okno výberu sa neotvorí a vlákno počasia sa hneď pýta. Druhá hodnota: riadok záznamu.
+/// voľby Domovom – okno výberu sa neotvorí a vlákno počasia sa hneď pýta. Druhá hodnota: riadok záznamu. **H339:**
+/// `zdroj` – zberač alebo kľúč (`POLOHA.TXT`); pravidlo rovnaké, líši sa len riadok.
 pub fn citaj_pri_starte<M: MiestoS3>(
     m: &M,
     domacnost: Option<&(sklenik_korene::poloha::MiestoDomacnosti, String)>,
+    zdroj: ZdrojDomacnosti,
     obce: &str,
 ) -> io::Result<(Option<VolbaPocasia>, Option<String>)> {
     let (volba, znacka) = citaj_so_znackou(m)?;
@@ -321,10 +395,11 @@ pub fn citaj_pri_starte<M: MiestoS3>(
     if !pouzit_domacnost(volba.as_ref(), znacka.as_ref(), odtlacok) {
         return Ok((volba, None));
     }
+    let z = zdroj.text();
     let r = match uloz_domacnost(m, &miesto, odtlacok) {
-        Ok(()) => riadok_domacnosti("miesto domácnosti zo zberača použité", odtlacok),
+        Ok(()) => riadok_domacnosti(&format!("miesto domácnosti {z} použité"), odtlacok),
         Err(e) => riadok_domacnosti(
-            &format!("miesto domácnosti zo zberača použité len do vypnutia (karta: {:?})", e.kind()),
+            &format!("miesto domácnosti {z} použité len do vypnutia (karta: {:?})", e.kind()),
             odtlacok,
         ),
     };
@@ -966,10 +1041,13 @@ mod skusky {
         let nic = domacnost("", 0.0, 0.0);
         assert_eq!(nic.0.poloha, None);
         // bez miesta v `/run` a bez voľby: ako doteraz (okno výberu)
-        assert_eq!(citaj_pri_starte(&k, None, OBCE_SKUSKA).unwrap(), (None, None));
-        assert_eq!(citaj_pri_starte(&k, Some(&nic), OBCE_SKUSKA).unwrap(), (None, None));
+        assert_eq!(citaj_pri_starte(&k, None, ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap(), (None, None));
+        assert_eq!(
+            citaj_pri_starte(&k, Some(&nic), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap(),
+            (None, None)
+        );
         // nič uložené → miesto domácnosti, značka; riadok bez obce a súradníc
-        let (v, r) = citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap();
+        let (v, r) = citaj_pri_starte(&k, Some(&d1), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap();
         let Some(VolbaPocasia::Miesto(m)) = &v else { panic!("bez miesta") };
         assert_eq!(
             (m.kraj.as_str(), m.obec.as_str(), m.sirka, m.dlzka),
@@ -980,37 +1058,130 @@ mod skusky {
         assert!(!r.contains("Trnava") && !r.contains("48.4") && !r.contains("17.6"), "{r}");
         assert_eq!(citaj(&k).unwrap(), v, "na karte");
         // druhý štart (Domov po hybride): nič nové
-        assert_eq!(citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap(), (v.clone(), None));
+        assert_eq!(
+            citaj_pri_starte(&k, Some(&d1), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap(),
+            (v.clone(), None)
+        );
         // počas behu: to isté → nie; iné miesto domácnosti pri predošlom → nahradí (zapíše vlákno počasia)
         assert_eq!(domacnost_pocas_behu(&k, &d1.0, &d1.1, OBCE_SKUSKA).0, None);
         let (nove, r) = domacnost_pocas_behu(&k, &d2.0, &d2.1, OBCE_SKUSKA);
         assert_eq!((nove.as_ref().map(|m| m.obec.as_str()), r), (Some("Nitra"), None));
         uloz_domacnost(&k, &nove.unwrap(), &d2.1).unwrap();
-        assert_eq!(citaj_pri_starte(&k, Some(&d2), OBCE_SKUSKA).unwrap().1, None);
+        assert_eq!(citaj_pri_starte(&k, Some(&d2), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap().1, None);
         // „nič“ zo zberača (súbor na PC zmazaný) – miesto ostáva
         let (nove, r) = domacnost_pocas_behu(&k, &nic.0, &nic.1, OBCE_SKUSKA);
         assert_eq!(nove, None);
         assert!(r.unwrap().starts_with("počasie: bez miesta domácnosti (zberač) · odtlačok "));
         // používateľ zvolí Bez → platí aj pri novom mieste domácnosti
         uloz(&k, &VolbaPocasia::Bez).unwrap();
-        assert_eq!(citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap(), (Some(VolbaPocasia::Bez), None));
+        assert_eq!(
+            citaj_pri_starte(&k, Some(&d1), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap(),
+            (Some(VolbaPocasia::Bez), None)
+        );
         let (nove, r) = domacnost_pocas_behu(&k, &d1.0, &d1.1, OBCE_SKUSKA);
         assert_eq!(nove, None);
         assert!(r.unwrap().contains("platí voľba na karte"));
         // používateľ zvolí iné miesto → platí
         uloz(&k, &VolbaPocasia::Miesto(miesto())).unwrap();
         assert_eq!(
-            citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap().0,
+            citaj_pri_starte(&k, Some(&d1), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap().0,
             Some(VolbaPocasia::Miesto(miesto()))
         );
         // krabička, kde vlastník zvolil „Bez“ pred H337 (bez značky) → miesto domácnosti raz
         let k2 = docasna_karta("bez");
         uloz(&k2, &VolbaPocasia::Bez).unwrap();
-        let (v, r) = citaj_pri_starte(&k2, Some(&d1), OBCE_SKUSKA).unwrap();
+        let (v, r) = citaj_pri_starte(&k2, Some(&d1), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap();
         assert!(matches!(v, Some(VolbaPocasia::Miesto(_))) && r.is_some());
         uloz(&k2, &VolbaPocasia::Bez).unwrap();
-        assert_eq!(citaj_pri_starte(&k2, Some(&d2), OBCE_SKUSKA).unwrap(), (Some(VolbaPocasia::Bez), None));
+        assert_eq!(
+            citaj_pri_starte(&k2, Some(&d2), ZdrojDomacnosti::Zberac, OBCE_SKUSKA).unwrap(),
+            (Some(VolbaPocasia::Bez), None)
+        );
         let _ = std::fs::remove_dir_all(&k.0);
         let _ = std::fs::remove_dir_all(&k2.0);
+    }
+
+    // -------------------------------------------------------------------------------------------------- H339
+
+    /// `POLOHA.TXT` zo Zapisovača na „kľúči“ (priečinok 1. oddielu): prečíta sa ako miesto domácnosti s tým istým
+    /// odtlačkom ako zo zberača; chýba, je chybný alebo nie je obyčajný súbor → nič; aj „POLOHA.TXT.txt“.
+    #[test]
+    fn h339_poloha_z_kluca() {
+        let k = docasna_karta("kluc");
+        assert_eq!(poloha_z_kluca(&k), None, "bez súboru nič");
+        std::fs::create_dir_all(&k.0).unwrap();
+        let p = k.0.join(SUBOR_POLOHY_KLUCA);
+        std::fs::write(&p, "# zlý\r\nobec= sirka=x dlzka=1\r\n").unwrap();
+        assert_eq!(poloha_z_kluca(&k), None, "bez platného riadka nič");
+        // presne to, čo zapíše Zapisovač (`kluc_pouzivatela::text_polohy`)
+        std::fs::write(
+            &p,
+            "# ORCHIDEA – obec pre počasie na Domove (zapísal ORCHIDEA Zapisovač)\r\n\
+             # Krabička ju pri štarte použije, kým v Domove nevyberiete iné miesto.\r\n\
+             obec=Trnava sirka=48.4 dlzka=17.6\r\n",
+        )
+        .unwrap();
+        let d1 = domacnost("Trnava", 48.4, 17.6);
+        let pred = std::fs::read(&p).unwrap();
+        assert_eq!(poloha_z_kluca(&k), Some(d1.clone()), "ten istý odtlačok ako zo zberača");
+        assert_eq!(std::fs::read(&p).unwrap(), pred, "súbor sa nemení");
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(k.0.join(SUBOR_POLOHY_KLUCA_WINDOWS), "obec=Trnava sirka=48.4 dlzka=17.6\n").unwrap();
+        assert_eq!(poloha_z_kluca(&k), Some(d1), "Windows so skrytou príponou");
+        std::fs::remove_file(k.0.join(SUBOR_POLOHY_KLUCA_WINDOWS)).unwrap();
+        std::fs::create_dir_all(&p).unwrap();
+        assert_eq!(poloha_z_kluca(&k), None, "priečinok s tým menom sa nečíta");
+        // Debug bez obsahu
+        let d = domacnost("Trnava", 48.4, 17.6);
+        assert!(!format!("{:?}", d.0).contains("Trnava"));
+        let _ = std::fs::remove_dir_all(&k.0);
+    }
+
+    /// Pravidlo zdroja: zberač s miestom má prednosť (kľúč sa ani nečíta); bez miesta zo zberača (nič v `/run` alebo
+    /// „nič“) platí kľúč; bez kľúča to, čo dal zberač.
+    #[test]
+    fn h339_zberac_ma_prednost_pred_klucom() {
+        let zberac = domacnost("Nitra", 48.3, 18.1);
+        let kluc = domacnost("Trnava", 48.4, 17.6);
+        let nic = domacnost("", 0.0, 0.0);
+        let (d, z) = domacnost_pri_starte(Some(zberac.clone()), || panic!("kľúč sa nečíta"));
+        assert_eq!((d, z), (Some(zberac), ZdrojDomacnosti::Zberac));
+        assert_eq!(
+            domacnost_pri_starte(None, || Some(kluc.clone())),
+            (Some(kluc.clone()), ZdrojDomacnosti::Kluc)
+        );
+        assert_eq!(
+            domacnost_pri_starte(Some(nic.clone()), || Some(kluc.clone())),
+            (Some(kluc), ZdrojDomacnosti::Kluc)
+        );
+        assert_eq!(domacnost_pri_starte(Some(nic.clone()), || None), (Some(nic), ZdrojDomacnosti::Zberac));
+        assert_eq!(domacnost_pri_starte(None, || None), (None, ZdrojDomacnosti::Zberac));
+    }
+
+    /// Štart Domova s miestom z kľúča: nezadané → miesto a značka (okno výberu sa neotvorí), riadok „z kľúča“ bez
+    /// obce; voľba používateľa platí; neskoršie iné miesto zo zberača nahradí miesto z kľúča.
+    #[test]
+    fn h339_pri_starte_z_kluca() {
+        let k = docasna_karta("start-kluc");
+        let kluc = domacnost("Trnava", 48.4, 17.6);
+        let (v, r) = citaj_pri_starte(&k, Some(&kluc), ZdrojDomacnosti::Kluc, OBCE_SKUSKA).unwrap();
+        assert!(matches!(&v, Some(VolbaPocasia::Miesto(m)) if m.kraj == "Trnavský kraj"), "{v:?}");
+        assert_eq!(
+            r.as_deref(),
+            Some(format!("počasie: miesto domácnosti z kľúča použité · odtlačok {}", &kluc.1[..8]).as_str())
+        );
+        assert!(!r.unwrap().contains("Trnava"));
+        assert_eq!(popis_volby(Some(v.as_ref())), "miesto uložené", "okno výberu sa neotvorí");
+        // ďalší štart s tým istým kľúčom – nič nové
+        let (v2, r) = citaj_pri_starte(&k, Some(&kluc), ZdrojDomacnosti::Kluc, OBCE_SKUSKA).unwrap();
+        assert_eq!((v2, r), (v, None));
+        // zberač neskôr s iným miestom (počas behu) – nahradí miesto z kľúča
+        let zberac = domacnost("Nitra", 48.3, 18.1);
+        assert!(domacnost_pocas_behu(&k, &zberac.0, &zberac.1, OBCE_SKUSKA).0.is_some());
+        // voľba používateľa platí aj pri kľúči
+        uloz(&k, &VolbaPocasia::Miesto(miesto())).unwrap();
+        let (v, r) = citaj_pri_starte(&k, Some(&kluc), ZdrojDomacnosti::Kluc, OBCE_SKUSKA).unwrap();
+        assert_eq!((v, r), (Some(VolbaPocasia::Miesto(miesto())), None));
+        let _ = std::fs::remove_dir_all(&k.0);
     }
 }

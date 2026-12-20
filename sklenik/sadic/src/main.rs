@@ -36,6 +36,9 @@ mod hfsplus;
 mod hybrid_karta;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod iso;
+/// H339: kľúč u používateľa – adresa servera S3 a obec pre počasie (`POLOHA.TXT`) z okna „Zápis karty“.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod kluc_pouzivatela;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod kontrola;
 /// H182: nastavenia krabičky z PC na jednom mieste (`%LOCALAPPDATA%\ORCHIDEA\Zapisovac`, šifrované DPAPI).

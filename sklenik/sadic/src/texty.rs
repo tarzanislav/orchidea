@@ -188,6 +188,35 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.wifi", "Síť Wi-Fi", "Wi-Fi sieť", "Wi-Fi network"),
     ("okno.heslo_wifi", "Heslo Wi-Fi", "Heslo Wi-Fi", "Wi-Fi password"),
     ("okno.jazyk", "Jazyk", "Jazyk", "Language"),
+    // H339: kľúč u používateľa – adresa servera S3 a obec pre počasie (nepovinné)
+    ("okno.s3", "Server S3", "Server S3", "S3 server"),
+    ("okno.obec", "Obec – počasí", "Obec – počasie", "Town – weather"),
+    (
+        "okno.napoveda.s3",
+        "adresa serveru S3, např. https://server:8096 (nepovinné)",
+        "adresa servera S3, napr. https://server:8096 (nepovinné)",
+        "S3 server address, e.g. https://server:8096 (optional)",
+    ),
+    (
+        "okno.napoveda.obec",
+        "napište obec a vyberte vpravo (nepovinné)",
+        "napíšte obec a vyberte vpravo (nepovinné)",
+        "type the town and pick it on the right (optional)",
+    ),
+    ("okno.kluc.s3", "adresa serveru S3", "adresa servera S3", "S3 server address"),
+    ("okno.kluc.obec", "obec pro počasí", "obec pre počasie", "town for the weather"),
+    (
+        "okno.potvrd.obec",
+        "Obec pro počasí: {obec} – po zápisu do souboru POLOHA.TXT",
+        "Obec pre počasie: {obec} – po zápise do súboru POLOHA.TXT",
+        "Town for the weather: {obec} – after writing, into the file POLOHA.TXT",
+    ),
+    (
+        "okno.chyba.obec",
+        "Obec pro počasí: {chyba}.",
+        "Obec pre počasie: {chyba}.",
+        "Town for the weather: {chyba}.",
+    ),
     ("okno.vybrat", "Vybrat…", "Vybrať…", "Choose…"),
     ("okno.obnovit", "Obnovit", "Obnoviť", "Refresh"),
     (
@@ -976,6 +1005,73 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
                  Save to the inserted card.",
     ),
     // --- texty jadra, ktoré okno zobrazí (presná zhoda so slovenským textom – [`preloz`]) ---
+    // H339: adresa servera S3 a obec pre počasie (kluc_pouzivatela.rs)
+    (
+        "jadro.s3.prazdna",
+        "adresa serveru S3 je prázdná",
+        "adresa servera S3 je prázdna",
+        "the S3 server address is empty",
+    ),
+    (
+        "jadro.s3.znaky",
+        "adresa serveru S3 smí mít jen písmena, číslice a znaky bez mezer",
+        "adresa servera S3 smie mať len písmená, číslice a znaky bez medzier",
+        "the S3 server address may only contain letters, digits and characters without spaces",
+    ),
+    (
+        "jadro.s3.schema",
+        "adresa serveru S3 musí začínat http:// nebo https://",
+        "adresa servera S3 musí začínať http:// alebo https://",
+        "the S3 server address must start with http:// or https://",
+    ),
+    (
+        "jadro.s3.dlha",
+        "adresa serveru S3 je příliš dlouhá",
+        "adresa servera S3 je pridlhá",
+        "the S3 server address is too long",
+    ),
+    (
+        "jadro.s3.otazka",
+        "adresa serveru S3 nesmí mít dotaz ani kotvu (? #)",
+        "adresa servera S3 nesmie mať otázku ani kotvu (? #)",
+        "the S3 server address must not have a query or fragment (? #)",
+    ),
+    (
+        "jadro.s3.heslo",
+        "adresa serveru S3 nesmí obsahovat jméno ani heslo",
+        "adresa servera S3 nesmie obsahovať meno ani heslo",
+        "the S3 server address must not contain a user name or password",
+    ),
+    (
+        "jadro.s3.hostitel",
+        "adresa serveru S3 nemá jméno ani adresu počítače",
+        "adresa servera S3 nemá meno ani adresu počítača",
+        "the S3 server address has no computer name or address",
+    ),
+    (
+        "jadro.s3.meno",
+        "jméno počítače v adrese serveru S3 není správné",
+        "meno počítača v adrese servera S3 nie je správne",
+        "the computer name in the S3 server address is not valid",
+    ),
+    (
+        "jadro.s3.port",
+        "port v adrese serveru S3 není správný (1–65535)",
+        "port v adrese servera S3 nie je správny (1–65535)",
+        "the port in the S3 server address is not valid (1–65535)",
+    ),
+    (
+        "jadro.obec.nenajdena",
+        "obec není v seznamu obcí",
+        "obec nie je v zozname obcí",
+        "the town is not in the list of towns",
+    ),
+    (
+        "jadro.obec.viac",
+        "obec je ve více krajích – vyberte ji v nabídce",
+        "obec je vo viacerých krajoch – vyberte ju v ponuke",
+        "the town is in several regions – pick it in the list",
+    ),
     (
         "jadro.tokeny.sledovanie",
         "pro službu sledování je potřeba adresa i token",
@@ -1443,6 +1539,7 @@ mod skusky {
         let zdroje = [
             include_str!("main.rs"),
             include_str!("nastavenie_krabicky.rs"),
+            include_str!("kluc_pouzivatela.rs"),
             include_str!("../../karta/src/lib.rs"),
             include_str!("rozbal.rs"),
             include_str!("kontrola.rs"),

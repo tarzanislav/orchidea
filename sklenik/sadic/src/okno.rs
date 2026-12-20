@@ -13,6 +13,7 @@
 
 use crate::disk::{self, InfoDisku};
 use crate::formatuj::{Formatovanie, System};
+use crate::kluc_pouzivatela as kl;
 use crate::nastavenie_krabicky as nk;
 use crate::oddiely::Schema;
 use crate::platforma;
@@ -329,6 +330,8 @@ const BM_GETCHECK: u32 = 0xF0;
 const BM_SETCHECK: u32 = 0xF1;
 const BS_AUTOCHECKBOX: u32 = 0x3;
 const CBN_SELCHANGE: usize = 1;
+/// H339: text poľa EDIT sa zmenil (WM_COMMAND).
+const EN_CHANGE: usize = 0x300;
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const WM_APP: u32 = 0x8000;
@@ -406,6 +409,10 @@ const ID_OBRAZY: i32 = 131;
 const ID_ZACHOVAT: i32 = 132;
 /// H263: záložné rozloženie – prvý oddiel 1 GiB (A19) namiesto 4 GiB z toho istého obrazu.
 const ID_PRVY_1GIB: i32 = 133;
+/// H339: kľúč u používateľa – adresa servera S3 (nápis 215), obec pre počasie (nápis 216) a ponuka obcí.
+const ID_S3: i32 = 134;
+const ID_OBEC: i32 = 135;
+const ID_OBEC_VYBER: i32 = 136;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -432,11 +439,12 @@ const ID_S_POLE: i32 = 700;
 const SIRKA: i32 = 600;
 /// Posun obsahu záložky „Zápis karty“ pod pás záložiek (H69).
 const POSUN: i32 = 36;
-const VYSKA: i32 = 600 + POSUN;
+/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie).
+const VYSKA: i32 = 668 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
 /// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
-const VYSKA_SETUP: i32 = VYSKA;
+const VYSKA_SETUP: i32 = 600 + POSUN;
 const HLAVICKA: i32 = 92;
 
 /// Úlohy rozšíreného režimu (kľúče textov).
@@ -454,6 +462,8 @@ const VSETKY: &[i32] = &[
     212,
     213,
     214,
+    215,
+    216,
     ID_OBRAZ,
     ID_VYBER,
     ID_KARTA,
@@ -461,6 +471,9 @@ const VSETKY: &[i32] = &[
     ID_MENO,
     ID_WIFI,
     ID_HESLO,
+    ID_S3,
+    ID_OBEC,
+    ID_OBEC_VYBER,
     ID_JAZYK,
     ID_ZBERAC,
     ID_ZACHOVAT,
@@ -505,18 +518,24 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_WIFI, 150, 322, 426, 28),
     (213, 24, 360, 120, 24),
     (ID_HESLO, 150, 356, 426, 28),
-    (214, 24, 394, 120, 24),
-    (ID_JAZYK, 150, 390, 220, 200),
-    (ID_ZBERAC, 386, 392, 190, 24),
-    (ID_ZACHOVAT, 150, 420, 230, 22),
-    (ID_PRVY_1GIB, 386, 420, 190, 22),
-    (ID_ZAPIS, 24, 448, 300, 40),
-    (ID_HYBRID, 332, 448, 120, 40),
-    (ID_OBRAZY, 460, 448, 116, 40),
-    (ID_PRIEBEH, 24, 496, 552, 12),
-    (ID_STAV, 24, 516, 552, 44),
-    (ID_PATA, 24, 568, 430, 22),
-    (ID_ROZSIRENE, 464, 564, 112, 28),
+    // H339: adresa servera S3; obec pre počasie – písať vľavo, vybrať v ponuke vpravo
+    (215, 24, 394, 120, 24),
+    (ID_S3, 150, 390, 426, 28),
+    (216, 24, 428, 120, 24),
+    (ID_OBEC, 150, 424, 170, 28),
+    (ID_OBEC_VYBER, 328, 424, 248, 300),
+    (214, 24, 462, 120, 24),
+    (ID_JAZYK, 150, 458, 220, 200),
+    (ID_ZBERAC, 386, 460, 190, 24),
+    (ID_ZACHOVAT, 150, 488, 230, 22),
+    (ID_PRVY_1GIB, 386, 488, 190, 22),
+    (ID_ZAPIS, 24, 516, 300, 40),
+    (ID_HYBRID, 332, 516, 120, 40),
+    (ID_OBRAZY, 460, 516, 116, 40),
+    (ID_PRIEBEH, 24, 564, 552, 12),
+    (ID_STAV, 24, 584, 552, 44),
+    (ID_PATA, 24, 636, 430, 22),
+    (ID_ROZSIRENE, 464, 632, 112, 28),
 ];
 
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
@@ -703,6 +722,8 @@ struct Stav {
     tokeny_po_zapise: u8,
     /// H97: jazyk ORCHIDEA OS na karte vybral používateľ – zmena jazyka okna ho neprepíše
     jazyk_karty_zmeneny: bool,
+    /// H339: ponuka obcí pre počasie (položky zoznamu `ID_OBEC_VYBER` v tom istom poradí)
+    obce_ponuka: Vec<kl::ObecZoznamu>,
 }
 
 /// H69: výsledok práce siete karty Setup (z vlákna do okna).
@@ -1035,6 +1056,9 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_MENO,
         ID_WIFI,
         ID_HESLO,
+        ID_S3,
+        ID_OBEC,
+        ID_OBEC_VYBER,
         ID_JAZYK,
         ID_ZBERAC,
         ID_ZACHOVAT,
@@ -1196,6 +1220,8 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (212, "okno.wifi"),
         (213, "okno.heslo_wifi"),
         (214, "okno.jazyk"),
+        (215, "okno.s3"),
+        (216, "okno.obec"),
         (ID_VYBER, "okno.vybrat"),
         (ID_OBNOV, "okno.obnovit"),
         (ID_ZBERAC, "okno.zberac"),
@@ -1219,6 +1245,8 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_MENO, "okno.napoveda.meno"),
         (ID_WIFI, "okno.napoveda.wifi"),
         (ID_HESLO, "okno.napoveda.heslo"),
+        (ID_S3, "okno.napoveda.s3"),
+        (ID_OBEC, "okno.napoveda.obec"),
         (ID_MENOVKA, "okno.napoveda.menovka"),
         (ID_SUCET, "okno.napoveda.sucet"),
     ] {
@@ -1377,6 +1405,10 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
         wifi = w.to_string();
         heslo = setup.hodnota("wifi_heslo").unwrap_or("").to_string();
     }
+    // H339: adresa servera S3 a obec pre počasie z tejto záložky (adresa z okna má prednosť pred kartou Setup)
+    let obec = obec_okna(s).map_err(|e| txs(j, "okno.chyba.obec", &[("chyba", &texty::preloz(j, e))]))?;
+    let setup = kl::hodnoty_kluca(&setup, &text(prvok(s.hwnd, ID_S3)), obec.as_ref())
+        .map_err(|e| txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]))?;
     // H69: API tokeny z karty Setup – tvar sa overí pred zápisom (zapíšu sa po ňom do API-TOKENY.TXT)
     nk::text_tokenov(&setup).map_err(|e| txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]))?;
     // H79: Wi-Fi ide do SKLENIK.TXT (vyššie), do API-TOKENY.TXT ostatné polia
@@ -1421,6 +1453,9 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     }
     if !tokeny.is_empty() {
         zhrnutie += &format!("\n{}", txs(j, "okno.potvrd.setup", &[("polia", &tokeny.join(", "))]));
+    }
+    if let Some(o) = &obec {
+        zhrnutie += &format!("\n{}", txs(j, "okno.potvrd.obec", &[("obec", &o.popis())]));
     }
     // H263: zachovanie údajov karty a záložné rozloženie
     let (zachovat, prvy_1gib) = (zaskrtnute(s, ID_ZACHOVAT), zaskrtnute(s, ID_PRVY_1GIB));
@@ -2021,6 +2056,44 @@ fn hodnoty_setup(s: &Stav) -> nk::Hodnoty {
     h
 }
 
+/// **H339:** obec pre počasie z tejto záložky – položka vybraná v ponuke, inak napísaný text; prázdne = bez obce.
+fn obec_okna(s: &Stav) -> Result<Option<kl::ObecZoznamu>, &'static str> {
+    // SAFETY: náš prvok.
+    let i = unsafe { SendMessageW(prvok(s.hwnd, ID_OBEC_VYBER), CB_GETCURSEL, 0, 0) };
+    kl::obec_z_okna(&s.obce_ponuka, usize::try_from(i).ok(), &text(prvok(s.hwnd, ID_OBEC)))
+}
+
+/// **H339:** nastavenia na kľúč po zápise obrazu – karta Setup a nad ňou adresa servera S3 a obec z tejto záložky
+/// (overené už pred zápisom v `priprav`; chyba tu = len karta Setup, bez obce).
+fn kluc_okna(s: &Stav) -> (nk::Hodnoty, Option<kl::ObecZoznamu>) {
+    let setup = hodnoty_setup(s);
+    let obec = obec_okna(s).ok().flatten();
+    match kl::hodnoty_kluca(&setup, &text(prvok(s.hwnd, ID_S3)), obec.as_ref()) {
+        Ok(h) => (h, obec),
+        Err(_) => (setup, None),
+    }
+}
+
+/// **H339:** ponuka obcí podľa textu poľa „Obec – počasie“; jednoznačná obec sa vyberie sama, pri rovnakom mene vo
+/// viacerých krajoch vyberie používateľ (krajina podľa jazyka okna je v ponuke prvá).
+fn obnov_ponuku_obci(s: &mut Stav) {
+    let t = text(prvok(s.hwnd, ID_OBEC));
+    let prednost = if s.jazyk == nk::Jazyk::Cs { "CZ" } else { "SK" };
+    s.obce_ponuka = kl::hladaj_obce(kl::OBCE, &t, prednost, kl::NAJVIAC_PONUKA);
+    let vyber = kl::jednoznacna_v_ponuke(&s.obce_ponuka, &t);
+    let z = prvok(s.hwnd, ID_OBEC_VYBER);
+    // SAFETY: náš prvok; reťazce žijú počas volania.
+    unsafe {
+        SendMessageW(z, CB_RESETCONTENT, 0, 0);
+        for o in &s.obce_ponuka {
+            let p = w(&o.popis());
+            SendMessageW(z, CB_ADDSTRING, 0, p.as_ptr() as isize);
+        }
+        // -1 = bez výberu
+        SendMessageW(z, CB_SETCURSEL, vyber.unwrap_or(usize::MAX), 0);
+    }
+}
+
 /// Mená polí (pre správu „vynechané“).
 fn mena_poli(j: nk::Jazyk, id: &[&str]) -> String {
     nk::POLIA.iter().filter(|p| id.contains(&p.id)).map(|p| j.t(p.nazov)).collect::<Vec<_>>().join(", ")
@@ -2377,16 +2450,17 @@ fn siet_hotovo(hwnd: Hwnd) {
 
 /// Po zápise karty: API-TOKENY.TXT na kartu, keď ju Windows pripojí (časovač, najviac 8 pokusov po 2,5 s).
 fn tokeny_po_zapise(hwnd: Hwnd) {
-    let Some((j, h, zostava)) = s_stavom(|s| {
+    let Some((j, h, obec, zostava)) = s_stavom(|s| {
         s.tokeny_po_zapise = s.tokeny_po_zapise.saturating_sub(1);
-        // H79: Wi-Fi je už v SKLENIK.TXT – heslo nejde ešte aj do API-TOKENY.TXT
-        (s.jazyk, nk::bez_wifi(&hodnoty_setup(s)), s.tokeny_po_zapise)
+        // H79: Wi-Fi je už v SKLENIK.TXT – heslo nejde ešte aj do API-TOKENY.TXT; H339: adresa S3 a obec z okna
+        let (h, obec) = kluc_okna(s);
+        (s.jazyk, nk::bez_wifi(&h), obec, s.tokeny_po_zapise)
     }) else {
         return;
     };
     let karty = nk::karty_orchidea(&korene_diskov());
     let vysledok = match karty.as_slice() {
-        [k] => Some(nk::zapis_na_kartu(k, j, &h)),
+        [k] => Some(kl::zapis_na_kluc(k, j, &h, obec.as_ref())),
         [] if zostava > 0 => return,
         _ => None,
     };
@@ -2560,7 +2634,8 @@ fn hotovo(hwnd: Hwnd) {
     if druh == 0
         && matches!(r, Some(Ok(_)))
         && s_stavom(|s| {
-            let tokeny = !nk::popis_karty(s.jazyk, &nk::bez_wifi(&hodnoty_setup(s))).is_empty();
+            let (h, obec) = kluc_okna(s);
+            let tokeny = !nk::popis_karty(s.jazyk, &nk::bez_wifi(&h)).is_empty() || obec.is_some();
             s.tokeny_po_zapise = if tokeny { 8 } else { 0 };
             tokeny
         })
@@ -2759,6 +2834,10 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                             nk::Jazyk::VSETKY.get(vyber_combo(s, ID_JAZYK_OKNA)).copied().unwrap_or(s.jazyk);
                         zmen_jazyk(s, j);
                     });
+                }
+                // H339: obec pre počasie – ponuka podľa napísaného mena
+                (ID_OBEC, EN_CHANGE) => {
+                    s_stavom(obnov_ponuku_obci);
                 }
                 // jazyk ORCHIDEA OS na karte si používateľ vybral sám – zmena jazyka okna ho už neprepíše
                 (ID_JAZYK, CBN_SELCHANGE) => {
@@ -3096,7 +3175,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let dpi = GetDpiForWindow(hwnd).max(96);
         // H97: jazyk okna – uložená voľba, inak jazyk Windows; texty prvkov nastaví `nastav_texty_jazyka`
         let j = texty::jazyk_okna();
-        for id in [201, 202, 203, 211, 212, 213, 214] {
+        for id in [201, 202, 203, 211, 212, 213, 214, 215, 216] {
             prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
         }
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_PATHELLIPSIS, 0, ID_OBRAZ);
@@ -3114,6 +3193,12 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             );
             SendMessageW(e, EM_LIMITTEXT, if id == ID_HESLO { 63 } else { 32 }, 0);
         }
+        // H339: adresa servera S3 (najviac ako krabička), obec pre počasie a ponuka obcí (poradie tabulátora)
+        let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_S3);
+        SendMessageW(e, EM_LIMITTEXT, kl::NAJDLHSIA_ADRESA_S3, 0);
+        let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_OBEC);
+        SendMessageW(e, EM_LIMITTEXT, 100, 0);
+        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_OBEC_VYBER);
         let jazyk = prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_JAZYK);
         for (nazov, _) in JAZYKY {
             let t = w(nazov);
@@ -3249,6 +3334,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 meno_sluzby: None,
                 tokeny_po_zapise: 0,
                 jazyk_karty_zmeneny: false,
+                obce_ponuka: Vec::new(),
             })
         });
         nastav_jazyk_priebehu(j);

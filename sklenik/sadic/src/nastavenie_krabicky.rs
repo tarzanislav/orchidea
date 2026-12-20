@@ -575,6 +575,10 @@ pub fn text_tokenov(h: &Hodnoty) -> Result<Option<String>, &'static str> {
     if h.hodnota("sledovanie_adresa").is_some() != h.hodnota("sledovanie_token").is_some() {
         return Err("pre službu sledovania treba adresu aj token");
     }
+    // H339: adresa servera S3 sa overí už v okne (krabička by zlý tvar odmietla a s ním celý súbor)
+    if let Some(a) = h.hodnota("s3_adresa") {
+        crate::kluc_pouzivatela::over_adresu_s3(a)?;
+    }
     let mut t = String::from(
         "# ORCHIDEA – nastavenia pre krabičku (zapísal ORCHIDEA Zapisovač)\r\n\
          # Krabička si ich pri štarte prenesie a tento súbor hneď prepíše – token ani heslo na karte neostane.\r\n",

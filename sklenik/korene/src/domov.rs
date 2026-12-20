@@ -493,10 +493,18 @@ pub fn priecinok_domova(koren: &Path) -> Option<PathBuf> {
 /// text, ktorý nie je UTF-8, alebo ikona bez podpisu PNG/JPEG sa vynechá a ide do [`ZPriecinka::odmietnute`].
 /// Priečinok chýba = prázdny balík („nič“).
 pub fn zo_priecinka(koren: &Path) -> ZPriecinka {
+    match priecinok_domova(koren) {
+        Some(domov) => zo_priecinka_domova(&domov),
+        None => ZPriecinka::default(),
+    }
+}
+
+/// **H339:** balík priamo z priečinka `domov` (rovnaké pravidlá ako [`zo_priecinka`]) – Zapisovač mimo priečinka
+/// meraní (priečinok vedľa programu môže mať meno aj bez podčiarknika).
+pub fn zo_priecinka_domova(domov: &Path) -> ZPriecinka {
     let mut z = ZPriecinka::default();
-    let Some(domov) = priecinok_domova(koren) else { return z };
     for a in Aplikacia::VSETKY {
-        let Some(d) = najdi(&domov, a.meno(), true) else { continue };
+        let Some(d) = najdi(domov, a.meno(), true) else { continue };
         let mut p = Polozka::default();
         if let Some(c) = najdi(&d, SUBOR_TEXTU, false) {
             match citaj_najviac(&c, NAJVIAC_TEXT)

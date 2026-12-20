@@ -7266,8 +7266,13 @@ fn beh(
     // predošlom mieste domácnosti po zmene na PC) sa uloží na kartu ešte pred prečítaním voľby: okno výberu sa
     // neotvorí a vlákno počasia sa hneď pýta
     let domacnost = crate::domov_zberaca::poloha_z_pamate(Path::new(crate::domov_zberaca::PRIJATE_POLOHA));
+    // H339: bez miesta zo zberača – `POLOHA.TXT` zo Zapisovača na 1. oddiele kľúča (zberač s miestom má prednosť)
+    let (domacnost, zdroj) = pd::domacnost_pri_starte(domacnost, || {
+        let prvy = karta_domova.as_ref()?.0.oddiely.last()?.clone();
+        pd::poloha_z_kluca(&crate::api_tokeny::KorenOddielu(crate::s3::OddielKarty { oddiely: vec![prvy] }))
+    });
     let volba = karta_domova.as_ref().and_then(|k| {
-        let (v, riadok) = pd::citaj_pri_starte(k, domacnost.as_ref(), OBCE).ok()?;
+        let (v, riadok) = pd::citaj_pri_starte(k, domacnost.as_ref(), zdroj, OBCE).ok()?;
         if let Some(r) = riadok {
             println!("TV {r}");
         }
