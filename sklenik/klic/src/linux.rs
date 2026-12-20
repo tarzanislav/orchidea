@@ -6052,8 +6052,17 @@ pub fn spusti() {
                     crate::prehravac::Krok::Nic => {}
                 }
             }
-            // H67: na krabičke s Domovom hybrid nečaká na meranie (HYBRID.TXT pri štarte pred Domovom ako doteraz,
-            // dlaždica na Domove hneď) – len nie počas merania pri nečinnosti
+            // H336: na krabičke s Domovom sa HYBRID.TXT pri štarte nespúšťa sám (predbehol Domov a posudok zdravia
+            // vrátil dobrú verziu – 05, 20. 12.); hybrid ide len z dlaždice na Domove
+            if nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true)
+                && hybrid.bez_automatickeho_startu()
+            {
+                hlas(
+                    "hybrid: krabička má Domov – HYBRID.TXT sa sám nespúšťa, aplikácia ide z dlaždice na Domove (H336)",
+                );
+            }
+            // H67: na krabičke s Domovom hybrid nečaká na meranie (dlaždica na Domove hneď) – len nie počas merania
+            // pri nečinnosti
             let smie = if odlozene { smie_bez_merania && !odklad.bezi() && !drzi_pokus } else { smie_zaklad }
                 && !film.bezi()
                 && !tv_domov.bezi();

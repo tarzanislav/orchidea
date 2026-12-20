@@ -2457,6 +2457,19 @@ impl Riadenie {
     /// smie); po jeho konci je fáza znova „hotovo“ a hlavná slučka spustí Domov. `jazyk` = kód jazyka Domova (`cs`,
     /// `sk`, `en`) – jazyk aplikácie, ak HYBRID.TXT nemá `jazyk=`.
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    /// **H336** (A, 20. 12. 2026): na krabičke s Domovom sa `HYBRID.TXT` pri štarte nespúšťa sám.
+    /// Hybrid predbehol Domov ešte pred jeho spustením (05 RPi 400, 20. 12. 08:11), posudok zdravia (H328) potom
+    /// Domov nenašiel a vrátil dobrú verziu. S Domovom ide hybrid len z dlaždice ([`Riadenie::spusti_z_domova`]),
+    /// a teda vždy na žiadosť človeka. `true` = prechod nastal teraz (raz za štart).
+    pub fn bez_automatickeho_startu(&mut self) -> bool {
+        if matches!(self.faza, Faza::Caka) {
+            self.faza = Faza::Hotovo;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn spusti_z_domova(&mut self, jazyk: &str) {
         if matches!(self.faza, Faza::Hotovo) {
             self.z_domova = Some(jazyk.to_string());
@@ -4741,6 +4754,25 @@ mod skusky {
         let (tx, spravy) = mpsc::channel();
         let pomocnik = Command::new("true").stdin(Stdio::null()).spawn().unwrap();
         (Beh { pomocnik, riadenie: None, spravy }, tx)
+    }
+
+    /// H336: s Domovom sa HYBRID.TXT pri štarte nespustí sám (ani keď smie a nosič je), dlaždica ide ďalej.
+    #[test]
+    fn h336_s_domovom_bez_automatickeho_startu() {
+        let mut r = Riadenie::nove();
+        assert!(r.bez_automatickeho_startu(), "prvý krok po štarte – prechod nastal");
+        assert!(!r.bez_automatickeho_startu(), "raz za štart");
+        assert!(r.hotovo());
+        let (k, h) = r.krok(true, Some("/dev/neexistuje-h336"));
+        assert_eq!(k, Krok::Nic);
+        assert!(r.hotovo() && !r.bezi(), "HYBRID.TXT sa nečítal – žiadna príprava: {h:?}");
+        assert!(!h.iter().any(|(t, _)| t.contains("spúšťam aplikáciu")), "{h:?}");
+        r.spusti_z_domova("sk");
+        assert!(!r.hotovo(), "dlaždica na Domove funguje ďalej");
+        // bežiaci hybrid sa neprepína (prechod len z čakania)
+        let (b, _tx) = falosny_beh();
+        r.faza = Faza::Bezi(b);
+        assert!(!r.bez_automatickeho_startu() && r.bezi());
     }
 
     /// H37: Domov → hybrid → Domov – dlaždica aplikácie spúšťa hybrid len keď smie (R410), po konci (aj po chybe
