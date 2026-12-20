@@ -12271,7 +12271,8 @@ mod skusky {
             let k = kod[z + 1..].find("\nfn ").map_or(kod.len(), |k| z + 1 + k);
             &kod[z..k]
         };
-        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 10, "štart a návraty v slučke Domova");
+        // H337: +1 – okno Počasia zatvorené samo po mieste domácnosti zo zberača
+        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 11, "štart a návraty v slučke Domova");
         assert!(
             telo("prebud").contains("Kluc::Domov));\n        // H236"),
             "po Vypnúť S3 po predvolenom prvku"
