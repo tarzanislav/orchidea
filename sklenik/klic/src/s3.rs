@@ -5549,9 +5549,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 if let Some(s) = self.parovanie.vysledok().cloned() {
                     (self.posli)(SpravaS3::VerejneSparovane(s));
                 }
+                self.znacka_pripravy(false);
                 return false;
             }
         }
+        // H338: zoznamy v období a ešte nijaký výsledok (ani z karty) – prvé párovanie, Hýfa s filmom počká
+        self.znacka_pripravy(!ciele.is_empty() && self.parovanie.vysledok().is_none());
         // H224: bez zoznamov v období len kvôli označeniam celej knižnice – dnes už boli → nič
         if ciele.is_empty() && !self.parovanie.bezi() && !self.parovanie.treba_doplnit(dnes) {
             return false;
@@ -5584,6 +5587,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if let Some(v) = po.vysledok {
             (self.posli)(SpravaS3::VerejneSparovane(v));
             self.uloz_suhrny_verejnych();
+            // H338: zoznamy sú v ľavom menu – Hýfa smie znova púšťať filmy
+            self.znacka_pripravy(false);
         }
         if let Some(t) = po.pamat {
             let r = self.m.otvor_pamat().and_then(|o| {
@@ -5597,6 +5602,49 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         }
         true
+    }
+
+    /// **H338 – prednosť prvého párovania verejných zoznamov pred skúšobnými filmami Hýfy** (vlastník 20. 12.: „na
+    /// žiadnej z krabičiek nie sú všeobecné zoznamy v S3“; denník 01, 06: párovanie začalo, Hýfa o 30 min pustila film
+    /// a párovanie, ktoré beží len bez filmu, stálo). `pripravuje` → značka v priečinku procesu 1 (RAM), obnovená
+    /// najviac raz za [`crate::s3_krajiny::PRIPRAVA_OBNOVA`]; proces 1 zatvorí bránu Hýfy, kým je čerstvá. Inak sa
+    /// značka zmaže. Keď vlákno zastane (teplo, sieť), značka sama vyprší a Hýfa pokračuje.
+    fn znacka_pripravy(&mut self, pripravuje: bool) {
+        use crate::s3_krajiny as sk;
+        // výmena s procesom 1 ako krajiny pôvodu (v skúškach len výslovne – priečinok `/run` tam nie je)
+        if !self.krajiny_zapnute {
+            return;
+        }
+        let subor = self.krajiny_priecinok.join(sk::SUBOR_PRIPRAVY);
+        if !pripravuje {
+            // aj značka po predošlom behu procesu TV (vlákno ju ešte nemalo vo svojom stave)
+            if self.priprava_znacka.take().is_some() || subor.exists() {
+                let _ = std::fs::remove_file(&subor);
+            }
+            return;
+        }
+        let teraz = Instant::now();
+        if self.priprava_znacka.is_some_and(|t| teraz.saturating_duration_since(t) < sk::PRIPRAVA_OBNOVA) {
+            return;
+        }
+        match sk::zapis_run(&self.krajiny_priecinok, sk::SUBOR_PRIPRAVY, b"1\n") {
+            Ok(()) => {
+                if self.priprava_znacka.is_none() {
+                    (self.posli)(SpravaS3::Zaznam(
+                        "S3: verejné zoznamy – prvé párovanie s knižnicou, skúšobné filmy Hýfy počkajú (H338)".into(),
+                    ));
+                }
+                self.priprava_znacka = Some(teraz);
+            }
+            Err(e) => {
+                // riadok raz za obnovu, nie pri každom kroku párovania
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: verejné zoznamy – značka prvého párovania sa nedá odovzdať procesu 1 ({:?})",
+                    e.kind()
+                )));
+                self.priprava_znacka = Some(teraz);
+            }
+        }
     }
 
     /// **H214:** tituly verejného zoznamu `meno` z knižnice tejto krabičky (výsledok párovania, v poradí zoznamu):
@@ -6572,6 +6620,8 @@ struct VlaknoS3<M> {
         &orchidea_tv::s3::tematicke::VolbyTematickych,
     ) -> Vec<orchidea_tv::s3::tematicke::VerejnyZoznam>,
     parovanie_v_teple: bool,
+    /// **H338:** kedy vlákno naposledy obnovilo značku prvého párovania pre bránu Hýfy (`None` = značka nie je)
+    priprava_znacka: Option<Instant>,
     /// **H217:** krajiny pôvodu zo zberača ([`crate::s3_krajiny`]) – stav zdieľaný s doplnkom klienta, priečinok
     /// žiadosti a odpovede pre proces 1 (v skúškach dočasný), zapnuté (v skúškach len výslovne)
     krajiny: crate::s3_krajiny::Zdielane,
@@ -6765,6 +6815,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             parovanie_volby: None,
             parovanie_ciele: crate::s3_tematicke::ciele,
             parovanie_v_teple: false,
+            priprava_znacka: None,
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
             serialy_domova: std::collections::HashMap::new(),

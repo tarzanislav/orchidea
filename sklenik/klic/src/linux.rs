@@ -5803,6 +5803,8 @@ pub fn spusti() {
                         aktualizacia: crate::aktualizacia::nova_verzia_caka(),
                         gigabit: gigabit_filmu,
                         sledovanie: rezim_hyfy == sklenik_korene::hyfa::RezimHyfy::Sledovanie,
+                        // H338: prvé párovanie verejných zoznamov S3 (značka vlákna S3 v RAM) má prednosť
+                        s3_priprava: crate::s3_krajiny::priprava_s3(),
                     };
                     let mut k = hyfa.krok(Instant::now(), zapnuty, &s, &n_hyfy, tv_domov.vezmi_pre_robota());
                     if let Some(r) = riadok_rezimu {

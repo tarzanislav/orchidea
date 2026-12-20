@@ -1567,6 +1567,10 @@ pub struct StavKlica {
     pub gigabit: bool,
     /// **H334:** Hýfa len sleduje ([`ucinny_rezim`] – sledovanie na diaľku alebo krabička bez obrazu): žiadny kláves
     pub sledovanie: bool,
+    /// **H338 (vlastník 20. 12.: „na žiadnej krabičke nie sú všeobecné zoznamy v S3“):** vlákno S3 práve prvý raz
+    /// páruje verejné zoznamy s knižnicou ([`crate::s3_krajiny::priprava_s3`]) – párovanie beží len bez filmu
+    /// a v pokoji, skúšobné filmy Hýfy ho na novej krabičke odkladali celé hodiny
+    pub s3_priprava: bool,
 }
 
 /// Brána klávesov Hýfy: (smie, dôvod, smie aspoň zastaviť film). Poradie = prednosť: človek, teplo, domácnosť.
@@ -1588,6 +1592,10 @@ pub fn brana(s: &StavKlica, od_cloveka: Option<Duration>, n: &NastavenieHyfy) ->
     // krabička bola nečinná (meranie, reštart); pred oknom domácnosti a koordináciou, nech je v denníku pravý dôvod
     if s.aktualizacia {
         return (false, "aktualizacia", true);
+    }
+    // H338: prvé párovanie verejných zoznamov S3 má prednosť pred skúšobným filmom (človek uvidí zoznamy skôr)
+    if s.s3_priprava {
+        return (false, "s3_priprava", true);
     }
     // H308: okno prednosti domácnosti – film len na krabičke, ktorá smie, a bez gigabitu
     if let Some(m) = s.miestne_s.map(|m| (m.rem_euclid(86_400) / 60) as u32)
@@ -2160,6 +2168,7 @@ mod skusky {
             aktualizacia: false,
             gigabit: false,
             sledovanie: false,
+            s3_priprava: false,
         };
         assert_eq!(brana(&s, None, &n), (false, "koordinacia", true));
         assert_eq!(
@@ -2359,6 +2368,7 @@ mod skusky {
             aktualizacia: true,
             gigabit: false,
             sledovanie: false,
+            s3_priprava: false,
         };
         let n = NastavenieHyfy { zo_zberaca: true, smie_film: false, ..NastavenieHyfy::default() };
         assert_eq!(brana(&k, None, &n), (false, "aktualizacia", true));
@@ -2679,6 +2689,7 @@ HYFA c cas_vzniku=3
             aktualizacia: false,
             gigabit: false,
             sledovanie: false,
+            s3_priprava: false,
         };
         // H334: bez platného pokynu zberača žiadny film (bezpečná strana pri viacerých krabičkách s Hýfou)
         assert_eq!(brana(&s, None, &NastavenieHyfy::default()), (false, "bez_zberaca", true));
@@ -2718,6 +2729,12 @@ HYFA c cas_vzniku=3
         );
         assert_eq!(brana(&StavKlica { miestne_s: Some(23 * 3600), ..s }, None, &n), (true, "-", true));
         assert_eq!(brana(&StavKlica { aktualizacia: true, ..s }, None, &n), (false, "aktualizacia", true));
+        // H338: prvé párovanie zoznamov S3 – film nie (svoj Hýfa ukončí); človek a teplo majú prednosť
+        assert_eq!(brana(&StavKlica { s3_priprava: true, ..s }, None, &n), (false, "s3_priprava", true));
+        assert_eq!(
+            brana(&StavKlica { s3_priprava: true, nudza: true, ..s }, None, &n),
+            (false, "nudza", true)
+        );
         assert_eq!(brana(&StavKlica { domov_bezi: false, ..s }, None, &n), (false, "domov", false));
         // človek má prednosť aj pred núdzou a domácnosťou (jeho film Hýfa nezastaví)
         assert_eq!(

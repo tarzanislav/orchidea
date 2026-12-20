@@ -517,6 +517,18 @@ fn rozhodni(
 
 #[cfg(test)]
 mod skusky {
+
+    /// **H338:** nastavenie v repozitári (ide s každou verziou) sa dá prečítať – 02 pri televízore a server 07
+    /// skúšobnými nebudú nikdy.
+    #[test]
+    fn h338_nastavenie_v_repozitari() {
+        let n = Nastavenie::z_textov(Some(include_str!("../../nasadenie.txt")), None);
+        assert!(n.postupne, "postupné nasadenie zapnuté 20. 12.");
+        assert_eq!(n.poradie.first().map(String::as_str), Some("05"));
+        assert!(!n.poradie.iter().any(|p| p == "02" || p == "07"));
+        assert!(n.cakanie_min >= 10 && n.najneskor_h > 0 && n.uvolnit.is_none());
+    }
+
     use super::*;
 
     fn docasny(meno: &str) -> PathBuf {

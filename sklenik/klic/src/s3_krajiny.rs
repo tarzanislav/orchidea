@@ -33,6 +33,14 @@ pub const SUBOR_ODPOVEDE: &str = "odpoved";
 /// **H252:** výmena spoločnej pamäte označení S3 – žiadosť vlákna S3 a odpoveď zberača od procesu 1.
 pub const SUBOR_OZNACENI: &str = "oznacenia";
 pub const SUBOR_ODPOVEDE_OZNACENI: &str = "oznacenia-odpoved";
+/// **H338 (vlastník 20. 12.: zoznamy S3 chýbali na všetkých nových krabičkách – párovanie stálo počas skúšobných
+/// filmov Hýfy):** značka vlákna S3 „prvé párovanie verejných zoznamov beží“ – proces 1 podľa nej zatvorí bránu
+/// Hýfy ([`priprava_s3`], `crate::hyfa::StavKlica::s3_priprava`).
+pub const SUBOR_PRIPRAVY: &str = "priprava-s3";
+/// Značka platí, kým je mladšia – keď vlákno S3 zastane (teplo, sieť, pád procesu TV), Hýfa po tomto čase pokračuje.
+pub const PRIPRAVA_PLATI: Duration = Duration::from_secs(10 * 60);
+/// Vlákno S3 obnovuje značku najviac raz za tento čas (zápis do RAM, nie na kartu).
+pub const PRIPRAVA_OBNOVA: Duration = Duration::from_secs(60);
 /// Slot v pamäti S3 na karte.
 pub const SLOT: &str = "krajiny";
 /// **H251:** 1 MiB → 3 MiB – riadok pamäte ~50 B, pri 40 000 tituloch (H248) ~2 MB; nad 1 MiB by zápis zlyhal vždy
@@ -358,9 +366,47 @@ pub fn priecinok_run() -> PathBuf {
     PathBuf::from(PRIECINOK_RUN)
 }
 
+/// **H338:** platí značka prvého párovania s vekom `vek`? Bez značky, priveľa rokov alebo čas zo zlej budúcnosti
+/// (hodiny posunuté späť) = nie – Hýfa radšej pokračuje, než by čakala na zabudnutú značku.
+pub fn priprava_plati(vek: Option<Duration>) -> bool {
+    vek.is_some_and(|v| v < PRIPRAVA_PLATI)
+}
+
+/// **H338:** proces 1 – beží vo vlákne S3 prvé párovanie verejných zoznamov (čerstvá značka v `priecinok`)?
+pub fn priprava_v(priecinok: &Path) -> bool {
+    let vek = std::fs::metadata(priecinok.join(SUBOR_PRIPRAVY))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok());
+    priprava_plati(vek)
+}
+
+/// **H338:** [`priprava_v`] v prevádzkovom priečinku (brána Hýfy v hlavnej slučke KLÍČA).
+pub fn priprava_s3() -> bool {
+    priprava_v(&priecinok_run())
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H338:** značka prvého párovania platí len čerstvá; bez značky nie.
+    #[test]
+    fn h338_znacka_pripravy_platnost() {
+        assert!(!priprava_plati(None));
+        assert!(priprava_plati(Some(Duration::ZERO)));
+        assert!(priprava_plati(Some(PRIPRAVA_PLATI - Duration::from_secs(1))));
+        assert!(!priprava_plati(Some(PRIPRAVA_PLATI)));
+        assert!(PRIPRAVA_OBNOVA * 3 < PRIPRAVA_PLATI, "obnova musí stihnúť skôr, než značka vyprší");
+        let d = std::env::temp_dir().join(format!("h338-priprava-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!priprava_v(&d), "bez priečinka nie");
+        zapis_run(&d, SUBOR_PRIPRAVY, b"1\n").unwrap();
+        assert!(priprava_v(&d), "čerstvá značka platí");
+        std::fs::remove_file(d.join(SUBOR_PRIPRAVY)).unwrap();
+        assert!(!priprava_v(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn suhrn(id: &str, kind: &str, ozn: &str) -> lyra_s3::SuhrnPolozky {
         let t = format!(r#"{{"id":"{id}","kind":"{kind}","title":"T"{ozn}}}"#);

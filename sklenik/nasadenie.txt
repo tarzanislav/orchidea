@@ -7,17 +7,18 @@
 #                 dokončenom samomeraní a čase bez chyby. Keď skúšobná krabička verziu vráti, nedostane ju nikto.
 # postupne=nie    všetky krabičky naraz (ako pred H328).
 #
-# Zatiaľ VYPNUTÉ: prvé zapnutie rozhodne vlákno A po skúške pri televízore 19. 12. 2026 (krabička 02 musí
-# dovtedy dostávať opravy bez čakania).
-postupne=nie
+# ZAPNUTÉ 20. 12. 2026 (vlákno A po skúške pri televízore 19. 12.; vlastník 20. 12. 09:48: „najprv otestuj, potom
+# aktualizuj“). Núdzovo: miestny `_aktualizacia/NASADENIE.TXT` na serveri s `uvolnit=<verzia>` alebo `postupne=nie`.
+postupne=ano
 
 # Krabičky, ktoré smú byť skúšobné, v poradí (čísla zo zoznamu zariadení). Krabička 02 pri televízore a server 07
 # tu nie sú – skúšobnou nebudú nikdy. Ďalšia v poradí nastúpi, len keď sa predošlé nahrada_min minút neozvali.
-poradie=01 06 05 03
+# 20. 12.: prvá 05 RPi 400 – verzia s H336 opravuje práve jej návrat (hybrid pred Domovom)
+poradie=05 01 06 03
 
 # Koľko minút musí skúšobná krabička bežať bez chyby (pád Domova, panika vlákna, neohlásený alebo riadený
 # reštart), kým verziu dostanú ostatné. Najmenej 10.
-cakanie_min=60
+cakanie_min=45
 
 # Po koľkých minútach ticha krabičky v poradí smie byť skúšobnou ďalšia (10 až 1440).
 nahrada_min=30
