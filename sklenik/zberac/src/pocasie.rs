@@ -16,43 +16,46 @@
 //! ```
 //! Adresa otázky, rozbor odpovede (vlastný malý rozbor JSON, RFC 8259) a časy otázok sú spoločné s domovskou
 //! obrazovkou TV (A14, 4. 12. 2026) v [`sklenik_korene::pocasie`]; tu ostáva miesto, riadok `_pocasie` a sieť.
+//!
+//! **H337 (20. 12. 2026):** to isté miesto dostanú TV krabičky pre počasie Domova ([`odpoved_krabicke`], žiadosť
+//! `poloha` s odtlačkom – vzor H206); rozbor `_poloha.txt` je spoločný v [`sklenik_korene::poloha`].
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Miesto pre počasie (v koreni MERANIA, synchronizuje sa).
-pub const POLOHA: &str = "_poloha.txt";
+pub const POLOHA: &str = sklenik_korene::poloha::SUBOR;
 /// Priečinok s riadkami počasia (deň = súbor).
 pub const PRIECINOK: &str = "_pocasie";
 pub use sklenik_korene::pocasie::{Den, Teraz, ZDROJ, posledny_cas};
 /// Po chybe ďalší pokus o 30 min (kým nepríde ďalší čas z [`sklenik_korene::pocasie::CASY`]).
 const PO_CHYBE: Duration = Duration::from_secs(sklenik_korene::pocasie::PO_CHYBE_S as u64);
 
-/// Obec a súradnice zaokrúhlené na 0,1°.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Poloha {
-    pub obec: String,
-    pub sirka: f64,
-    pub dlzka: f64,
+/// Obec a súradnice zaokrúhlené na 0,1° – **H337:** typ a rozbor sú v KORENIACH ([`sklenik_korene::poloha`]),
+/// jedno pravidlo so zberačom aj s krabičkou (počasie Domova); `Debug` obsah skryje.
+pub use sklenik_korene::poloha::Poloha;
+
+/// Posledný úplný riadok `obec=… sirka=… dlzka=…` (meno obce môže mať medzery – končí pred ` sirka=`) –
+/// [`sklenik_korene::poloha::z_textu`].
+pub fn poloha(text: &str) -> Option<Poloha> {
+    sklenik_korene::poloha::z_textu(text)
 }
 
-/// Posledný úplný riadok `obec=… sirka=… dlzka=…` (meno obce môže mať medzery – končí pred ` sirka=`).
-pub fn poloha(text: &str) -> Option<Poloha> {
-    text.lines().rev().filter(|r| !r.trim_start().starts_with('#')).find_map(|r| {
-        let r = r.trim();
-        let obec = r.strip_prefix("obec=")?;
-        let (obec, zvysok) = obec.split_once(" sirka=")?;
-        let (sirka, dlzka) = zvysok.split_once(" dlzka=")?;
-        let zaokruhli = sklenik_korene::pocasie::zaokruhli;
-        let (sirka, dlzka) = (sirka.trim().parse::<f64>().ok()?, dlzka.trim().parse::<f64>().ok()?);
-        ((-90.0..=90.0).contains(&sirka) && (-180.0..=180.0).contains(&dlzka) && !obec.trim().is_empty())
-            .then(|| Poloha {
-                obec: obec.trim().to_string(),
-                sirka: zaokruhli(sirka),
-                dlzka: zaokruhli(dlzka),
-            })
-    })
+/// **H337:** odpoveď na žiadosť TV krabičky [`sklenik_korene::poloha::ZIADOST`] – miesto domácnosti z `_poloha.txt`
+/// v koreni priečinka meraní tohto zberača (server aj PC – súbor sa synchronizuje ako ostatné súbory zberača):
+/// prázdna pri rovnakom odtlačku, inak celý zápis (aj „nič“ – súbor nie je alebo je chybný). Druhá hodnota: odtlačok
+/// a popis bez obsahu poslaného zápisu (do okna raz, odtlačok skrátený) – nikdy obec ani súradnice.
+pub fn odpoved_krabicke(
+    koren: &Path,
+    s: &sklenik_korene::zber::Sprava,
+) -> (Vec<u8>, Option<(String, &'static str)>) {
+    let m = sklenik_korene::poloha::zo_priecinka(koren);
+    let (d, o) = sklenik_korene::poloha::odpoved_krabicke(
+        &m,
+        s.pole(sklenik_korene::poloha::POLE_ODTLACKU).unwrap_or(""),
+    );
+    (d, o.map(|o| (o, m.popis())))
 }
 
 /// Adresa otázky na Open-Meteo: teraz, hodiny a 7 dní (dnes + 6 – H238), časové pásmo Bratislavy.
@@ -236,8 +239,8 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
             let c = crate::cas();
             let teraz = posledny_cas(crate::dni_od_1970(c.0, c.1, c.2), c.3, c.4);
             let na_rade = hotovy != Some(teraz) && pokus.is_none_or(|t| t.elapsed() >= PO_CHYBE);
-            let text = std::fs::read_to_string(koren.join(POLOHA)).unwrap_or_default();
-            if let (true, Some(p)) = (na_rade, poloha(&text)) {
+            // H337: rozbor a limit čítania spoločné s odpoveďou krabičkám (sklenik_korene::poloha)
+            if let (true, Some(p)) = (na_rade, sklenik_korene::poloha::zo_priecinka(&koren).poloha) {
                 pokus = Some(std::time::Instant::now());
                 match stiahni(&p) {
                     Ok(r) => {
@@ -334,6 +337,40 @@ mod skusky {
         assert!(poloha("obec= sirka=1 dlzka=2").is_none());
         assert!(poloha("obec=X sirka=91 dlzka=2").is_none());
         assert!(adresa(&p).contains("latitude=48.8&longitude=17.8"));
+    }
+
+    /// H337: odpoveď TV krabičke z `_poloha.txt` tohto zberača – bez súboru „nič“, pri rovnakom odtlačku prázdna,
+    /// po pripísaní nového riadku iný odtlačok a nové miesto; popis bez obce.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h337_odpoved_krabicke() {
+        use sklenik_korene::poloha as kp;
+        use sklenik_korene::zber::Sprava;
+        let d = std::env::temp_dir().join(format!("orchidea-pocasie-h337-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ziadost = |o: &str| Sprava::nova().s("ziadost", kp::ZIADOST).s(kp::POLE_ODTLACKU, o);
+        // bez súboru: „nič“ – krabička sa dozvie, že miesto domácnosti nie je
+        let (b, o) = odpoved_krabicke(&d, &ziadost(""));
+        assert_eq!(b, kp::MiestoDomacnosti::default().do_bajtov());
+        let (o_nic, popis) = o.unwrap();
+        assert_eq!(popis, "bez miesta domácnosti");
+        assert!(odpoved_krabicke(&d, &ziadost(&o_nic)).0.is_empty(), "rovnaký odtlačok – prázdna odpoveď");
+        std::fs::write(d.join(POLOHA), "obec=Trnava sirka=48.37 dlzka=17.58\n").unwrap();
+        let (b, o) = odpoved_krabicke(&d, &ziadost(&o_nic));
+        let kp::Odpoved::Nove(m, _) = kp::rozober_odpoved(&b).unwrap() else { panic!("bez miesta") };
+        let p = m.poloha.unwrap();
+        assert_eq!((p.obec.as_str(), p.sirka, p.dlzka), ("Trnava", 48.4, 17.6));
+        let (o1, popis) = o.unwrap();
+        assert_eq!(popis, "miesto domácnosti áno");
+        assert!(odpoved_krabicke(&d, &ziadost(&o1)).0.is_empty());
+        // vlastník pripíše nový riadok – iný odtlačok, celé nové miesto
+        let mut f = std::fs::OpenOptions::new().append(true).open(d.join(POLOHA)).unwrap();
+        std::io::Write::write_all(&mut f, b"obec=Nitra sirka=48.31 dlzka=18.09\n").unwrap();
+        let (b, o) = odpoved_krabicke(&d, &ziadost(&o1));
+        assert_ne!(o.unwrap().0, o1);
+        assert_eq!(kp::MiestoDomacnosti::z_bajtov(&b).unwrap().poloha.unwrap().obec, "Nitra");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

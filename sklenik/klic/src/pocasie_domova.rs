@@ -21,6 +21,15 @@
 //!
 //! H162: v tom istom priečinku `DOMOV/` sú aj sloty `zberac-1`, `zberac-2` – meno a ikona dlaždíc S2 a S3 zo zberača
 //! ([`crate::domov_zberaca`]).
+//!
+//! **H337 (vlastník 20. 12. 09:25 – „netreba na každej krabičke preklikávať kraj → obec“): miesto domácnosti zo
+//! zberača** (`_poloha.txt` na PC – [`sklenik_korene::poloha`], proces 1 ho dá do `/run/sklenik/domov/poloha`) sa
+//! uloží ako voľba samo: pri štarte Domova ešte pred prečítaním voľby ([`citaj_pri_starte`] – okno výberu sa
+//! neotvorí), počas behu cez vlákno počasia ([`PrikazPocasia::Domacnost`]). Pravidlo [`pouzit_domacnost`]: voľba
+//! nezadaná → áno; „Bez počasia“ → len raz (kým miesto domácnosti nebolo použité); predošlé miesto domácnosti a iné
+//! na PC → nahradí sa; voľba používateľa → nikdy. Rozlíši to značka `DOMOV/pocasie-domacnost-1|2` (odtlačok miesta
+//! domácnosti a odtlačok voľby, ktorá sa vtedy uložila – [`ZnackaDomacnosti`]). Na kartu zapisuje len proces TV.
+//! Do záznamu len „miesto domácnosti zo zberača použité“, „bez miesta domácnosti“ a odtlačok 8 znakov.
 
 use crate::s3::{MiestoS3, OddielKarty, Otvorene};
 use orchidea_tv::udalosti::{DenPredpovede, Pocasie, StavPocasia};
@@ -172,6 +181,178 @@ pub fn popis_volby(v: Option<Option<&VolbaPocasia>>) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H337: miesto domácnosti zo zberača
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H337:** slot značky miesta domácnosti (`DOMOV/pocasie-domacnost-1`, `-2`) – vedľa voľby, rovnaký zápis.
+const SLOT_DOMACNOSTI: &str = "pocasie-domacnost";
+/// **H337:** kraj miesta domácnosti, keď obec v miestnom zozname nie je (kraj sa na Domove neukazuje – okno výberu
+/// začína vždy prvým krajom).
+pub const KRAJ_DOMACNOSTI: &str = "Domácnosť";
+
+const HLAVICKA_DOMACNOSTI: &str =
+    "# ORCHIDEA OS – počasie na Domove (H337): miesto domácnosti zo zberača použité (odtlačky, nie miesto)";
+
+/// **H337 – značka na karte:** miesto domácnosti s odtlačkom `domacnost` ([`sklenik_korene::poloha`]) bolo použité
+/// a voľba, ktorá sa vtedy uložila, má odtlačok textu `volba` ([`odtlacok_volby`]). Voľba na karte s iným odtlačkom
+/// je voľba používateľa – tú miesto domácnosti nikdy neprepíše. Na kartu len odtlačky (miesto je vo voľbe).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZnackaDomacnosti {
+    pub domacnost: String,
+    pub volba: String,
+}
+
+fn je_odtlacok(t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl ZnackaDomacnosti {
+    /// Text na kartu: hlavička, `domacnost=<odtlačok>`, `volba=<odtlačok>`.
+    pub fn text(&self) -> String {
+        format!("{HLAVICKA_DOMACNOSTI}\ndomacnost={}\nvolba={}\n", self.domacnost, self.volba)
+    }
+
+    /// Text z karty → značka; chýbajúci alebo neplatný odtlačok → `None` (ako bez značky).
+    pub fn z_textu(t: &str) -> Option<ZnackaDomacnosti> {
+        let (mut domacnost, mut volba) = (None, None);
+        for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            match r.split_once('=') {
+                Some(("domacnost", x)) => domacnost = Some(x.trim()),
+                Some(("volba", x)) => volba = Some(x.trim()),
+                _ => {}
+            }
+        }
+        let (d, v) = (domacnost.filter(|x| je_odtlacok(x))?, volba.filter(|x| je_odtlacok(x))?);
+        Some(ZnackaDomacnosti { domacnost: d.into(), volba: v.into() })
+    }
+}
+
+/// **H337:** odtlačok BLAKE3 kanonického textu voľby ([`VolbaPocasia::text`]).
+pub fn odtlacok_volby(v: &VolbaPocasia) -> String {
+    sklenik_korene::domov::odtlacok(v.text().as_bytes())
+}
+
+/// **H337 – pravidlo:** použiť miesto domácnosti s odtlačkom `odtlacok`? Áno, keď voľba na karte nie je (nezadané),
+/// keď je „Bez počasia“ a miesto domácnosti ešte nikdy nebolo použité (bez značky – vlastník 20. 12.: aj tam, kde
+/// zvolil „Bez“, ale len raz), a keď je na karte stále predošlé miesto domácnosti (voľba so značkou) a miesto na PC
+/// sa zmenilo (iný odtlačok). Voľba používateľa (iné miesto alebo „Bez“ po použití) platí.
+pub fn pouzit_domacnost(
+    volba: Option<&VolbaPocasia>,
+    znacka: Option<&ZnackaDomacnosti>,
+    odtlacok: &str,
+) -> bool {
+    match volba {
+        None => true,
+        Some(VolbaPocasia::Bez) => znacka.is_none(),
+        Some(v @ VolbaPocasia::Miesto(_)) => {
+            znacka.is_some_and(|z| z.domacnost != odtlacok && z.volba == odtlacok_volby(v))
+        }
+    }
+}
+
+/// **H337:** kraj obce z miestneho zoznamu (`data/obce-sk-cz.tsv`: krajina, kraj, obec, šírka, dĺžka) – obec podľa
+/// mena (presne, inak bez ohľadu na veľkosť písmen), pri viacerých krajoch najbližšia k súradniciam domácnosti.
+pub fn kraj_obce(obce: &str, obec: &str, sirka: f64, dlzka: f64) -> Option<String> {
+    let mut najblizsi: Option<(bool, f64, &str)> = None;
+    let mala = obec.to_lowercase();
+    for r in obce.lines().filter(|r| !r.starts_with('#')) {
+        let c: Vec<&str> = r.split('\t').collect();
+        let &[_, kraj, o, s, d] = c.as_slice() else { continue };
+        let presne = o == obec;
+        if !presne && o.to_lowercase() != mala {
+            continue;
+        }
+        let (Ok(s), Ok(d)) = (s.parse::<f64>(), d.parse::<f64>()) else { continue };
+        let vzdialenost = (s - sirka).powi(2) + (d - dlzka).powi(2);
+        // presná zhoda mena má prednosť pred zhodou bez veľkosti písmen, potom najbližšia
+        if najblizsi.is_none_or(|(p, v, _)| (presne, -vzdialenost) > (p, -v)) {
+            najblizsi = Some((presne, vzdialenost, kraj));
+        }
+    }
+    najblizsi.map(|(_, _, k)| k.to_string())
+}
+
+/// **H337:** miesto domácnosti → miesto počasia: obec a súradnice domácnosti (už zaokrúhlené na 0,1°), kraj
+/// z miestneho zoznamu ([`kraj_obce`]), inak [`KRAJ_DOMACNOSTI`].
+pub fn miesto_domacnosti(p: &sklenik_korene::poloha::Poloha, obce: &str) -> Option<MiestoPocasia> {
+    let kraj = kraj_obce(obce, &p.obec, p.sirka, p.dlzka).unwrap_or_else(|| KRAJ_DOMACNOSTI.into());
+    MiestoPocasia::nove(&kraj, &p.obec, p.sirka, p.dlzka)
+}
+
+/// **H337:** voľba a značka miesta domácnosti jedným otvorením karty (nečitateľný obsah = nič).
+pub fn citaj_so_znackou<M: MiestoS3>(m: &M) -> io::Result<(Option<VolbaPocasia>, Option<ZnackaDomacnosti>)> {
+    let o = m.otvor()?;
+    let text = |slot: &str| -> io::Result<Option<String>> {
+        Ok(crate::s3::citaj_slot(o.priecinok(), slot)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    };
+    let volba = text(SLOT)?.and_then(|t| VolbaPocasia::z_textu(&t));
+    let znacka = text(SLOT_DOMACNOSTI)?.and_then(|t| ZnackaDomacnosti::z_textu(&t));
+    Ok((volba, znacka))
+}
+
+/// **H337:** uloží miesto domácnosti ako voľbu a značku (jedno otvorenie karty; najprv voľba – výpadok medzi
+/// zápismi nechá miesto bez značky, počasie funguje).
+pub fn uloz_domacnost<M: MiestoS3>(m: &M, miesto: &MiestoPocasia, odtlacok: &str) -> io::Result<()> {
+    let v = VolbaPocasia::Miesto(miesto.clone());
+    let z = ZnackaDomacnosti { domacnost: odtlacok.into(), volba: odtlacok_volby(&v) };
+    let o = m.otvor()?;
+    crate::s3::zapis_slot(o.priecinok(), SLOT, v.text().as_bytes())?;
+    crate::s3::zapis_slot(o.priecinok(), SLOT_DOMACNOSTI, z.text().as_bytes()).map(|_| ())
+}
+
+/// **H337:** riadok záznamu – nikdy obec ani súradnice, odtlačok 8 znakov.
+fn riadok_domacnosti(co: &str, odtlacok: &str) -> String {
+    format!("počasie: {co} · odtlačok {}", sklenik_korene::domov::kratky(odtlacok))
+}
+
+/// **H337 – štart Domova:** voľba z karty (`Ok(None)` = nič uložené); keď proces 1 dal do `/run` miesto domácnosti
+/// (`domacnost` – miesto a odtlačok zápisu) a [`pouzit_domacnost`] dovolí, uloží sa na kartu ešte pred prečítaním
+/// voľby Domovom – okno výberu sa neotvorí a vlákno počasia sa hneď pýta. Druhá hodnota: riadok záznamu.
+pub fn citaj_pri_starte<M: MiestoS3>(
+    m: &M,
+    domacnost: Option<&(sklenik_korene::poloha::MiestoDomacnosti, String)>,
+    obce: &str,
+) -> io::Result<(Option<VolbaPocasia>, Option<String>)> {
+    let (volba, znacka) = citaj_so_znackou(m)?;
+    let Some((md, odtlacok)) = domacnost else { return Ok((volba, None)) };
+    let Some(miesto) = md.poloha.as_ref().and_then(|p| miesto_domacnosti(p, obce)) else {
+        return Ok((volba, None));
+    };
+    if !pouzit_domacnost(volba.as_ref(), znacka.as_ref(), odtlacok) {
+        return Ok((volba, None));
+    }
+    let r = match uloz_domacnost(m, &miesto, odtlacok) {
+        Ok(()) => riadok_domacnosti("miesto domácnosti zo zberača použité", odtlacok),
+        Err(e) => riadok_domacnosti(
+            &format!("miesto domácnosti zo zberača použité len do vypnutia (karta: {:?})", e.kind()),
+            odtlacok,
+        ),
+    };
+    Ok((Some(VolbaPocasia::Miesto(miesto)), Some(r)))
+}
+
+/// **H337 – počas behu Domova** (nové miesto domácnosti v `/run`): rozhodne podľa voľby a značky na karte, nič
+/// nezapisuje – miesto (ak sa má použiť) ide cez Domov vláknu počasia ([`PrikazPocasia::Domacnost`]), ktoré je počas
+/// behu jediným zapisovačom voľby. Druhá hodnota: riadok záznamu, keď sa miesto nepoužije.
+pub fn domacnost_pocas_behu<M: MiestoS3>(
+    m: &M,
+    md: &sklenik_korene::poloha::MiestoDomacnosti,
+    odtlacok: &str,
+    obce: &str,
+) -> (Option<MiestoPocasia>, Option<String>) {
+    let Some(miesto) = md.poloha.as_ref().and_then(|p| miesto_domacnosti(p, obce)) else {
+        return (None, Some(riadok_domacnosti("bez miesta domácnosti (zberač)", odtlacok)));
+    };
+    match citaj_so_znackou(m) {
+        Ok((v, z)) if pouzit_domacnost(v.as_ref(), z.as_ref(), odtlacok) => (Some(miesto), None),
+        Ok(_) => {
+            (None, Some(riadok_domacnosti("miesto domácnosti zo zberača – platí voľba na karte", odtlacok)))
+        }
+        Err(e) => (None, Some(format!("počasie: karta sa nedá prečítať ({:?})", e.kind()))),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // odpoveď služby → údaje Domova
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -297,6 +478,9 @@ fn dni(n: usize) -> String {
 pub enum PrikazPocasia {
     /// nová voľba z okna – uloží sa na kartu; miesto → hneď otázka, bez → koniec otázok a Domov bez počasia
     Volba(VolbaPocasia),
+    /// **H337:** miesto domácnosti zo zberača a odtlačok jeho zápisu – vlákno pravidlo [`pouzit_domacnost`] overí
+    /// znova na karte (medzitým mohol používateľ zvoliť sám), uloží voľbu so značkou a hneď sa pýta služby
+    Domacnost(MiestoPocasia, String),
 }
 
 /// Druh chyby – jediné, čo o neúspechu ide do záznamu.
@@ -429,6 +613,43 @@ pub fn spusti_vlakno<M: MiestoS3 + Send + 'static>(
                             None
                         }
                     };
+                }
+                Ok(PrikazPocasia::Domacnost(m, odtlacok)) => {
+                    // H337: pravidlo znova na karte – voľba používateľa, ktorá prišla skôr, platí
+                    let co = match karta.as_ref().map(|k| {
+                        citaj_so_znackou(k).map(|(v, z)| pouzit_domacnost(v.as_ref(), z.as_ref(), &odtlacok))
+                    }) {
+                        Some(Ok(false)) => {
+                            println!(
+                                "TV {}",
+                                riadok_domacnosti(
+                                    "miesto domácnosti zo zberača – platí voľba na karte",
+                                    &odtlacok
+                                )
+                            );
+                            continue;
+                        }
+                        Some(Ok(true)) => match karta.as_ref().map(|k| uloz_domacnost(k, &m, &odtlacok)) {
+                            Some(Err(e)) => format!(
+                                "miesto domácnosti zo zberača použité len do vypnutia (karta: {:?})",
+                                e.kind()
+                            ),
+                            _ => "miesto domácnosti zo zberača použité".into(),
+                        },
+                        Some(Err(e)) => format!(
+                            "miesto domácnosti zo zberača použité len do vypnutia (karta: {:?})",
+                            e.kind()
+                        ),
+                        None => {
+                            "miesto domácnosti zo zberača použité len do vypnutia (karta nedostupná)".into()
+                        }
+                    };
+                    println!("TV {}", riadok_domacnosti(&co, &odtlacok));
+                    hotovy = None;
+                    chyba = None;
+                    posledne = None;
+                    cakanie_na_cas = CAKANIE_NA_CAS;
+                    miesto = Some(m);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let Some(m) = miesto.as_ref() else { continue };
@@ -654,5 +875,142 @@ mod skusky {
         assert_eq!((dni(1), dni(3), dni(0)), ("1 deň".to_string(), "3 dni".to_string(), "0 dní".to_string()));
         assert_eq!(popis_volby(Some(None)), "miesto nezadané – okno výberu");
         assert_eq!(popis_volby(Some(Some(&VolbaPocasia::Miesto(miesto())))), "miesto uložené");
+    }
+
+    // -------------------------------------------------------------------------------------------------- H337
+
+    /// Miestny zoznam na skúšky (tvar `data/obce-sk-cz.tsv`, obce vymyslené okrem trojice „Trnava“).
+    const OBCE_SKUSKA: &str = "# krajina\tkraj\tobec\tsirka\tdlzka\n\
+        CZ\tKraj Vysočina\tTrnava\t49.3\t15.9\n\
+        CZ\tZlínský kraj\tTrnava\t49.3\t17.8\n\
+        SK\tTrnavský kraj\tTrnava\t48.4\t17.6\n\
+        SK\tKraj Skúšobný\tobec malá\t48.0\t18.0\n";
+
+    fn domacnost(obec: &str, sirka: f64, dlzka: f64) -> (sklenik_korene::poloha::MiestoDomacnosti, String) {
+        let m = sklenik_korene::poloha::MiestoDomacnosti {
+            poloha: sklenik_korene::poloha::Poloha::nova(obec, sirka, dlzka),
+        };
+        let o = m.odtlacok();
+        (m, o)
+    }
+
+    fn docasna_karta(meno: &str) -> crate::s3::Priecinok {
+        let n =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("orchidea-h337-{meno}-{n}"));
+        let _ = std::fs::remove_dir_all(&d);
+        crate::s3::Priecinok(d)
+    }
+
+    /// Kraj z miestneho zoznamu podľa mena a najbližších súradníc; neznáma obec → „Domácnosť“; súradnice
+    /// domácnosti ostávajú (nie zo zoznamu).
+    #[test]
+    fn h337_kraj_z_miestneho_zoznamu() {
+        assert_eq!(kraj_obce(OBCE_SKUSKA, "Trnava", 48.4, 17.6).as_deref(), Some("Trnavský kraj"));
+        assert_eq!(kraj_obce(OBCE_SKUSKA, "Trnava", 49.2, 17.7).as_deref(), Some("Zlínský kraj"));
+        assert_eq!(kraj_obce(OBCE_SKUSKA, "Trnava", 49.4, 16.0).as_deref(), Some("Kraj Vysočina"));
+        assert_eq!(kraj_obce(OBCE_SKUSKA, "Obec Malá", 40.0, 10.0).as_deref(), Some("Kraj Skúšobný"));
+        assert_eq!(kraj_obce(OBCE_SKUSKA, "Vymyslená", 48.4, 17.6), None);
+        let p = sklenik_korene::poloha::Poloha::nova("Vymyslená", 48.44, 17.56).unwrap();
+        let m = miesto_domacnosti(&p, OBCE_SKUSKA).unwrap();
+        assert_eq!(
+            (m.kraj.as_str(), m.obec.as_str(), m.sirka, m.dlzka),
+            (KRAJ_DOMACNOSTI, "Vymyslená", 48.4, 17.6)
+        );
+        // skutočný zoznam Domova: slovenská Trnava podľa súradníc
+        let p = sklenik_korene::poloha::Poloha::nova("Trnava", 48.37, 17.58).unwrap();
+        assert_eq!(miesto_domacnosti(&p, crate::tv_obrazovka::OBCE).unwrap().kraj, "Trnavský kraj");
+    }
+
+    /// Pravidlo: nič → použije; Bez bez značky → použije; Bez so značkou → nie; voľba používateľa → nie; predošlé
+    /// miesto domácnosti a iné na PC → nahradí; to isté miesto domácnosti → nie.
+    #[test]
+    fn h337_rozhodnutie() {
+        let (_, o1) = domacnost("Trnava", 48.4, 17.6);
+        let (_, o2) = domacnost("Nitra", 48.3, 18.1);
+        let m1 = VolbaPocasia::Miesto(
+            miesto_domacnosti(&domacnost("Trnava", 48.4, 17.6).0.poloha.unwrap(), "").unwrap(),
+        );
+        let znacka1 = ZnackaDomacnosti { domacnost: o1.clone(), volba: odtlacok_volby(&m1) };
+        let pouzivatel = VolbaPocasia::Miesto(miesto());
+        assert!(pouzit_domacnost(None, None, &o1), "nič → použije");
+        assert!(pouzit_domacnost(None, Some(&znacka1), &o1), "nič (napr. poškodený slot) → použije");
+        assert!(pouzit_domacnost(Some(&VolbaPocasia::Bez), None, &o1), "Bez bez značky → raz použije");
+        assert!(!pouzit_domacnost(Some(&VolbaPocasia::Bez), Some(&znacka1), &o1), "Bez so značkou → nie");
+        assert!(
+            !pouzit_domacnost(Some(&VolbaPocasia::Bez), Some(&znacka1), &o2),
+            "Bez po použití – aj nové nie"
+        );
+        assert!(!pouzit_domacnost(Some(&pouzivatel), None, &o1), "voľba používateľa → nie");
+        assert!(
+            !pouzit_domacnost(Some(&pouzivatel), Some(&znacka1), &o2),
+            "voľba používateľa po použití → nie"
+        );
+        assert!(!pouzit_domacnost(Some(&m1), Some(&znacka1), &o1), "to isté miesto domácnosti → nie");
+        assert!(pouzit_domacnost(Some(&m1), Some(&znacka1), &o2), "zmena miesta domácnosti → nahradí");
+        // značka tam a späť, neplatná = bez značky; v texte len odtlačky
+        assert_eq!(ZnackaDomacnosti::z_textu(&znacka1.text()), Some(znacka1.clone()));
+        assert!(!znacka1.text().contains("Trnava"));
+        assert_eq!(ZnackaDomacnosti::z_textu("domacnost=abc\nvolba=def\n"), None);
+        assert_eq!(ZnackaDomacnosti::z_textu(&format!("domacnost={o1}\n")), None);
+    }
+
+    /// Štart Domova a beh na karte (priečinok): nič → miesto domácnosti so značkou, riadok bez obce; druhý štart
+    /// nič nemení; používateľ zvolí Bez → ostáva aj pri novom mieste domácnosti; Bez bez značky → raz; predošlé
+    /// miesto domácnosti a iné na PC → nahradí; voľba používateľa → nie; „nič“ zo zberača → nič.
+    #[test]
+    fn h337_pri_starte_a_pocas_behu_na_karte() {
+        let k = docasna_karta("start");
+        let d1 = domacnost("Trnava", 48.37, 17.58);
+        let d2 = domacnost("Nitra", 48.31, 18.09);
+        let nic = domacnost("", 0.0, 0.0);
+        assert_eq!(nic.0.poloha, None);
+        // bez miesta v `/run` a bez voľby: ako doteraz (okno výberu)
+        assert_eq!(citaj_pri_starte(&k, None, OBCE_SKUSKA).unwrap(), (None, None));
+        assert_eq!(citaj_pri_starte(&k, Some(&nic), OBCE_SKUSKA).unwrap(), (None, None));
+        // nič uložené → miesto domácnosti, značka; riadok bez obce a súradníc
+        let (v, r) = citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap();
+        let Some(VolbaPocasia::Miesto(m)) = &v else { panic!("bez miesta") };
+        assert_eq!(
+            (m.kraj.as_str(), m.obec.as_str(), m.sirka, m.dlzka),
+            ("Trnavský kraj", "Trnava", 48.4, 17.6)
+        );
+        let r = r.unwrap();
+        assert_eq!(r, format!("počasie: miesto domácnosti zo zberača použité · odtlačok {}", &d1.1[..8]));
+        assert!(!r.contains("Trnava") && !r.contains("48.4") && !r.contains("17.6"), "{r}");
+        assert_eq!(citaj(&k).unwrap(), v, "na karte");
+        // druhý štart (Domov po hybride): nič nové
+        assert_eq!(citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap(), (v.clone(), None));
+        // počas behu: to isté → nie; iné miesto domácnosti pri predošlom → nahradí (zapíše vlákno počasia)
+        assert_eq!(domacnost_pocas_behu(&k, &d1.0, &d1.1, OBCE_SKUSKA).0, None);
+        let (nove, r) = domacnost_pocas_behu(&k, &d2.0, &d2.1, OBCE_SKUSKA);
+        assert_eq!((nove.as_ref().map(|m| m.obec.as_str()), r), (Some("Nitra"), None));
+        uloz_domacnost(&k, &nove.unwrap(), &d2.1).unwrap();
+        assert_eq!(citaj_pri_starte(&k, Some(&d2), OBCE_SKUSKA).unwrap().1, None);
+        // „nič“ zo zberača (súbor na PC zmazaný) – miesto ostáva
+        let (nove, r) = domacnost_pocas_behu(&k, &nic.0, &nic.1, OBCE_SKUSKA);
+        assert_eq!(nove, None);
+        assert!(r.unwrap().starts_with("počasie: bez miesta domácnosti (zberač) · odtlačok "));
+        // používateľ zvolí Bez → platí aj pri novom mieste domácnosti
+        uloz(&k, &VolbaPocasia::Bez).unwrap();
+        assert_eq!(citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap(), (Some(VolbaPocasia::Bez), None));
+        let (nove, r) = domacnost_pocas_behu(&k, &d1.0, &d1.1, OBCE_SKUSKA);
+        assert_eq!(nove, None);
+        assert!(r.unwrap().contains("platí voľba na karte"));
+        // používateľ zvolí iné miesto → platí
+        uloz(&k, &VolbaPocasia::Miesto(miesto())).unwrap();
+        assert_eq!(
+            citaj_pri_starte(&k, Some(&d1), OBCE_SKUSKA).unwrap().0,
+            Some(VolbaPocasia::Miesto(miesto()))
+        );
+        // krabička, kde vlastník zvolil „Bez“ pred H337 (bez značky) → miesto domácnosti raz
+        let k2 = docasna_karta("bez");
+        uloz(&k2, &VolbaPocasia::Bez).unwrap();
+        let (v, r) = citaj_pri_starte(&k2, Some(&d1), OBCE_SKUSKA).unwrap();
+        assert!(matches!(v, Some(VolbaPocasia::Miesto(_))) && r.is_some());
+        uloz(&k2, &VolbaPocasia::Bez).unwrap();
+        assert_eq!(citaj_pri_starte(&k2, Some(&d2), OBCE_SKUSKA).unwrap(), (Some(VolbaPocasia::Bez), None));
+        let _ = std::fs::remove_dir_all(&k.0);
+        let _ = std::fs::remove_dir_all(&k2.0);
     }
 }

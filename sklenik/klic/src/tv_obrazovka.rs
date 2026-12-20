@@ -155,6 +155,9 @@ enum Vstup {
     PrehravacKoniec,
     /// A14 (4. 12. 2026): nové počasie z vlákna `pocasie` (`None` = bez počasia)
     Pocasie(Option<Pocasie>),
+    /// **H337:** miesto domácnosti zo zberača sa má použiť ako voľba počasia (miesto a odtlačok zápisu) – rozhodlo
+    /// vlákno `domov-zberac` podľa karty; Domov ho pošle vláknu počasia (to ho uloží) a samé otvorené okno zavrie
+    PocasieDomacnosti(pd::MiestoPocasia, String),
     /// A8 (4. 12. 2026): stav obrazu od správcu systému (`OBRAZ …`) – zhasínanie ako pri stavovej obrazovke;
     /// H101: `OBRAZ cierny` vždy zhasne rovinu (aj počas šetriča)
     Obraz(StavObrazu),
@@ -697,6 +700,8 @@ static DLAZDICE_ZBERACA: Mutex<Option<crate::domov_zberaca::DlazdiceZberaca>> = 
 static ODTLACOK_ZBERACA: Mutex<String> = Mutex::new(String::new());
 /// **H206:** odtlačok pravidiel tematických zoznamov S3, ktoré relácia S3 má (samostatne od balíka `_domov`).
 static ODTLACOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
+/// **H337:** odtlačok miesta domácnosti z `/run`, o ktorom už Domov rozhodol (štart alebo riadok `DOMOV_ZBERAC`).
+static ODTLACOK_POLOHY: Mutex<String> = Mutex::new(String::new());
 static PREVZATIE_ZBERACA: Mutex<()> = Mutex::new(());
 /// **H162:** vlastné meno a ikona servera médií z karty (`S3/APLIKACIA.TXT`, `S3/IKONA.*`) – nižšia prednosť než
 /// zberač.
@@ -727,6 +732,22 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
             *ODTLACOK_TEMATICKYCH.lock().unwrap_or_else(|e| e.into_inner()) = t.odtlacok;
             if let Some(r) = crate::s3_tematicke::nastav_zo_zberaca(t.text) {
                 println!("TV {r}");
+            }
+        }
+        // H337: nové miesto domácnosti v `/run` (pri štarte rozhodol už štart Domova) – pravidlo podľa voľby a značky
+        // na karte; použiť → Domov a vlákno počasia (to ho uloží – počas behu jediný zapisovač voľby)
+        if !pri_starte && let Some((md, o)) = dz::poloha_z_pamate(Path::new(dz::PRIJATE_POLOHA)) {
+            let nove =
+                std::mem::replace(&mut *ODTLACOK_POLOHY.lock().unwrap_or_else(|e| e.into_inner()), o.clone())
+                    != o;
+            if let (true, Some(k)) = (nove, karta.as_ref()) {
+                let (miesto, riadok) = pd::domacnost_pocas_behu(k, &md, &o, OBCE);
+                if let Some(r) = riadok {
+                    println!("TV {r}");
+                }
+                if let Some(m) = miesto {
+                    let _ = odosli.send(Vstup::PocasieDomacnosti(m, o));
+                }
             }
         }
         let prijate = Path::new(dz::PRIJATE);
@@ -4719,6 +4740,7 @@ fn prehraj_s3(
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
             Ok(
                 x @ (Vstup::Pocasie(_)
+                | Vstup::PocasieDomacnosti(..)
                 | Vstup::Obraz(_)
                 | Vstup::Setric
                 | Vstup::Iptv(_)
@@ -7240,7 +7262,20 @@ fn beh(
         None
     };
     // `None` = karta nedostupná, `Some(None)` = nič uložené (prvé spustenie)
-    let volba = karta_domova.as_ref().and_then(|k| pd::citaj(k).ok());
+    // H337: miesto domácnosti zo zberača (proces 1 ho dal do `/run`) – pri nezadanej voľbe (pri „Bez“ len raz, pri
+    // predošlom mieste domácnosti po zmene na PC) sa uloží na kartu ešte pred prečítaním voľby: okno výberu sa
+    // neotvorí a vlákno počasia sa hneď pýta
+    let domacnost = crate::domov_zberaca::poloha_z_pamate(Path::new(crate::domov_zberaca::PRIJATE_POLOHA));
+    let volba = karta_domova.as_ref().and_then(|k| {
+        let (v, riadok) = pd::citaj_pri_starte(k, domacnost.as_ref(), OBCE).ok()?;
+        if let Some(r) = riadok {
+            println!("TV {r}");
+        }
+        Some(v)
+    });
+    if let (Some(_), Some((_, o))) = (karta_domova.as_ref(), domacnost) {
+        *ODTLACOK_POLOHY.lock().unwrap_or_else(|e| e.into_inner()) = o;
+    }
     println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
     let prve_spustenie = matches!(volba, Some(None));
     let miesto = match volba {
@@ -7369,6 +7404,8 @@ fn beh(
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
     // (súkromie); služba počasia až po zadaní miesta v okne. Pri prvom spustení (nič uložené) sa otvorí samo.
     let mut okno: Option<orchidea_tv::pocasie::OknoPocasia> = None;
+    // H337: okno sa otvorilo samo (nič uložené) – miesto domácnosti zo zberača ho zavrie; otvorené používateľom nie
+    let mut okno_samo = prve_spustenie;
     if prve_spustenie {
         let dva_kroky = d.usporiadanie() == orchidea_tv::domov::Usporiadanie::Riadky;
         let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
@@ -7681,6 +7718,26 @@ fn beh(
                     if zmena && o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
+                }
+            }
+            // H337: miesto domácnosti zo zberača – vlákno počasia ho uloží na kartu (so značkou) a hneď sa pýta; Domov
+            // ukáže obec ako „čaká“; okno výberu, ktoré sa otvorilo samo, sa zavrie (miesto je zadané)
+            Ok(Vstup::PocasieDomacnosti(m, odtlacok)) => {
+                let Some(t) = pocasie_vlakno.as_ref() else { continue };
+                pocasie = PocasieDomova::Caka(m.obec.clone());
+                let _ = t.send(PrikazPocasia::Domacnost(m, odtlacok));
+                let zmena = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone())))) != Akcia::Nic;
+                o.podklad_pocasia = None;
+                let zavri = okno.is_some() && std::mem::take(&mut okno_samo);
+                if zavri {
+                    println!("TV počasie: okno výberu zatvorené – miesto domácnosti zo zberača");
+                    okno = None;
+                    o.zavri_pocasie();
+                    // H236: návrat z okna Počasia – zameranie na dlaždicu S3
+                    zamer_s3(&mut d);
+                }
+                if (zmena || zavri) && o.obraz() == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                    kresli_domov_s_temou(&mut o, &d, &mut v);
                 }
             }
             // H37: meno a ikona aplikácie hybridu z balíka – Domov sa prekreslí, keď je navrchu (dlaždica sa môže
@@ -8295,6 +8352,7 @@ fn beh(
                         let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
                         o.kresli_pocasie(&d, &v, &w);
                         okno = Some(w);
+                        okno_samo = false;
                     }
                     // H37: dlaždica aplikácie hybridu – správca systému spustí hybrid (Domov skončí a uvoľní obrazovku,
                     // po konci aplikácie ho správca systému spustí znova)
@@ -8396,6 +8454,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
             Ok(
                 x @ (Vstup::Pocasie(_)
+                | Vstup::PocasieDomacnosti(..)
                 | Vstup::Obraz(_)
                 | Vstup::Setric
                 | Vstup::Iptv(_)

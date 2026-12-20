@@ -1226,6 +1226,77 @@ mod skusky {
         assert!(d.is_empty(), "stará krabička nič nové nedostane");
     }
 
+    /// **H337:** miesto domácnosti PC → server → TV krabička na slučke (kľúč domácnosti): server bez `_poloha.txt`
+    /// dáva „nič“; súbor vlastníka na PC prenesie synchronizácia, krabička dostane miesto, pri rovnakom odtlačku
+    /// prázdnu odpoveď a po pripísaní riadku na PC (a synchronizácii) nové miesto.
+    #[test]
+    fn h337_poloha_pc_server_krabicka_cez_slucku() {
+        use sklenik_korene::domov as kd;
+        use sklenik_korene::poloha as kp;
+        let (ds, dp) = (docasny("h337-server"), docasny("h337-pc"));
+        let kluc = [6u8; 32];
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&ds).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&ds),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 20, 10, 0, 0),
+            hlas: Box::new(|_| {}),
+            server: true,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+            sledovanie: None,
+            domov: Default::default(),
+            tematicke: Default::default(),
+            internet: Default::default(),
+            nonce: Default::default(),
+        });
+        let Some((a, _, p)) = na_slucke(z) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        let cislo = std::cell::Cell::new(0u32);
+        let krabicka = |ma: &str| {
+            let s = Sprava::nova()
+                .s("ziadost", kp::ZIADOST)
+                .s(kp::POLE_ODTLACKU, ma)
+                .s("zariadenie", "Amlogic X96")
+                .s("meno", "x96")
+                .s("mac", "02:00:00:00:00:03");
+            // H327: každá správa má nové číslo (nonce) – opakované zberač odmietne
+            zber::poziadaj(adresa, &kluc, &dalsie_cislo(&cislo), &s, Duration::from_secs(3)).unwrap()
+        };
+        // server bez `_poloha.txt`: „nič“ (krabička vie, že miesto domácnosti nie je)
+        let kp::Odpoved::Nove(nic, zapis_nic) = kp::rozober_odpoved(&krabicka("")).unwrap() else {
+            panic!("bez odpovede")
+        };
+        assert_eq!(nic.poloha, None);
+        assert!(krabicka(&kd::odtlacok(&zapis_nic)).is_empty(), "„nič“ s rovnakým odtlačkom – bez zmeny");
+        // vlastník zapíše miesto na PC, synchronizácia ho prenesie na server
+        std::fs::create_dir_all(&dp).unwrap();
+        std::fs::write(dp.join(kp::SUBOR), "# miesto domácnosti\nobec=Trnava sirka=48.37 dlzka=17.58\n")
+            .unwrap();
+        let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce: synchronizacia::Nonce::default() };
+        synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
+        assert!(ds.join(kp::SUBOR).exists(), "_poloha.txt na serveri");
+        let kp::Odpoved::Nove(m, zapis) = kp::rozober_odpoved(&krabicka(&kd::odtlacok(&zapis_nic))).unwrap()
+        else {
+            panic!("bez miesta")
+        };
+        let p = m.poloha.unwrap();
+        assert_eq!((p.obec.as_str(), p.sirka, p.dlzka), ("Trnava", 48.4, 17.6));
+        assert!(krabicka(&kd::odtlacok(&zapis)).is_empty(), "rovnaký odtlačok – bez zmeny");
+        // vlastník pripíše nový riadok – synchronizácia prenesie koniec súboru, krabička dostane nové miesto
+        let mut f = std::fs::OpenOptions::new().append(true).open(dp.join(kp::SUBOR)).unwrap();
+        f.write_all(b"obec=Nitra sirka=48.31 dlzka=18.09\n").unwrap();
+        drop(f);
+        synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
+        let kp::Odpoved::Nove(m2, _) = kp::rozober_odpoved(&krabicka(&kd::odtlacok(&zapis))).unwrap() else {
+            panic!("bez zmeny")
+        };
+        assert_eq!(m2.poloha.unwrap().obec, "Nitra");
+    }
+
     /// Všetky súbory pod `d` (relatívne cesty).
     fn walk(d: &std::path::Path) -> Vec<String> {
         fn prejdi(d: &std::path::Path, k: &std::path::Path, v: &mut Vec<String>) {
