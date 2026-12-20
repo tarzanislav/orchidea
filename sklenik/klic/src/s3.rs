@@ -5553,8 +5553,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 return false;
             }
         }
-        // H338: zoznamy v období a ešte nijaký výsledok (ani z karty) – prvé párovanie, Hýfa s filmom počká
-        self.znacka_pripravy(!ciele.is_empty() && self.parovanie.vysledok().is_none());
+        // H338: zoznamy v období a ešte nijaký výsledok (ani z karty) – prvé párovanie, Hýfa s filmom počká; po chybe
+        // servera (odklad) nie – výpadok S3 by Hýfu zdržal na celý čas výpadku
+        self.znacka_pripravy(
+            !ciele.is_empty() && self.parovanie.vysledok().is_none() && self.parovanie.odklad.is_none(),
+        );
         // H224: bez zoznamov v období len kvôli označeniam celej knižnice – dnes už boli → nič
         if ciele.is_empty() && !self.parovanie.bezi() && !self.parovanie.treba_doplnit(dnes) {
             return false;
