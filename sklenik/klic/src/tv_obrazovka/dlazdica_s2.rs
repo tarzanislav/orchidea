@@ -46,9 +46,10 @@ pub(super) fn nastav(je: bool) -> bool {
     zmena
 }
 
-/// Je na Domove dlaždica S2 – aplikácia na karte (hybrid a balík) alebo S2 nastavené v `_domov/S2`?
+/// Je na Domove dlaždica S2 – aplikácia na karte (hybrid a balík) alebo S2 nastavené v `_domov/S2`? **H340:** v obraze
+/// u používateľa (`rezim=pouzivatel`) nikdy – iba S3, nič, čo by mýlilo.
 pub(super) fn je_dlazdica() -> bool {
-    super::je_aplikacia_hybridu() || zo_zberaca()
+    !super::obraz_u_pouzivatela() && (super::je_aplikacia_hybridu() || zo_zberaca())
 }
 
 /// **Oznam „aplikácia nie je na karte“** nad Domovom – vlastná krátka slučka bez časovača (šetrič a zhasnutie

@@ -496,10 +496,38 @@ pub fn popis_setrica(s: &NastaveniaSetrica) -> String {
 /// `API-TOKENY.TXT`) – Domov sa podľa nich rozhodne pri nečinnosti; `None` = nič uložené (predvolené).
 static SETRIC: std::sync::Mutex<Option<NastaveniaSetrica>> = std::sync::Mutex::new(None);
 
-/// H89: nastavenia šetriča (uložené, inak predvolené – Nočná orchidea).
+/// H89: nastavenia šetriča (uložené, inak predvolené – [`predvoleny_setric`]).
 pub fn setric() -> NastaveniaSetrica {
-    setric_ulozeny().unwrap_or_default()
+    setric_ulozeny().unwrap_or_else(predvoleny_setric)
 }
+
+/// **H340:** obraz u používateľa v tomto procese (`rezim=pouzivatel` – Domov pri štarte).
+static REZIM_POUZIVATELA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **H340:** obraz u používateľa – iné predvolené časy šetriča ([`predvoleny_setric`]).
+pub fn nastav_rezim_pouzivatela(je: bool) {
+    REZIM_POUZIVATELA.store(je, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// **H340 (vlastník 20. 12.):** predvolený šetrič, keď nič nie je uložené – v obraze u používateľa po
+/// [`sklenik_karta::POUZIVATEL_ZHASNI_MIN`] min a obrázok každých 5 min ([`setric_pouzivatela`]), inak predvolený
+/// balíka `tv` (H238). Uložená voľba v Nastaveniach má vždy prednosť.
+pub fn predvoleny_setric() -> NastaveniaSetrica {
+    setric_pouzivatela(REZIM_POUZIVATELA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// **H340:** predvolený šetrič pre obraz u používateľa (`true`) alebo krabičku vlastníka (`false`).
+pub fn setric_pouzivatela(pouzivatel: bool) -> NastaveniaSetrica {
+    let mut s = NastaveniaSetrica::default();
+    if pouzivatel {
+        s.po_min = sklenik_karta::POUZIVATEL_ZHASNI_MIN as u16;
+        s.interval_s = SETRIC_INTERVAL_POUZIVATELA_S;
+    }
+    s
+}
+
+/// **H340:** obrázok šetriča v obraze u používateľa každých 5 min (voľba z `SETRIC_INTERVAL_S`).
+pub const SETRIC_INTERVAL_POUZIVATELA_S: u32 = 300;
 
 /// H89: uložené nastavenia šetriča (`None` = nič uložené).
 pub fn setric_ulozeny() -> Option<NastaveniaSetrica> {
@@ -1724,5 +1752,19 @@ mod skusky {
         );
         assert_eq!(druh_vystupu("axgsoundcard"), DruhVystupu::Hdmi);
         assert_eq!(druh_vystupu("SPDIF"), DruhVystupu::Opticky);
+    }
+
+    /// **H340:** predvolený šetrič obrazu u používateľa – po 5 min, obrázok každých 5 min (obe sú voľby obrazovky,
+    /// teda meniteľné v Nastaveniach); krabička vlastníka ako doteraz.
+    #[test]
+    fn h340_setric_pouzivatela() {
+        let p = setric_pouzivatela(true);
+        assert_eq!((p.po_min, p.interval_s), (5, 300));
+        assert!(SETRIC_PO_MIN.contains(&p.po_min) && SETRIC_INTERVAL_S.contains(&p.interval_s));
+        assert_eq!(setric_pouzivatela(false), NastaveniaSetrica::default());
+        assert_eq!(
+            (p.druh, p.hodiny),
+            (NastaveniaSetrica::default().druh, NastaveniaSetrica::default().hodiny)
+        );
     }
 }

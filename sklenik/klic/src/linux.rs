@@ -2269,6 +2269,12 @@ fn nacitaj_nastavenie_z(mena: &[String]) -> Option<(String, NastavenieZariadenia
                 hlas(&format!("nastavenie ({cesta}): {up}"));
             }
             predvol_domov(&mut n);
+            if n.pouzivatel {
+                hlas(
+                    "obraz u používateľa (H340, rezim=pouzivatel): bez zberača, meraní a aktualizácií, Hýfa len \
+                     sleduje, bez S2",
+                );
+            }
             return Some((cesta, n));
         }
     }
@@ -5759,7 +5765,12 @@ pub fn spusti() {
                     let n_hyfy = crate::hyfa::nastavenie();
                     crate::hyfa::KRABICKA_TV.store(tv, std::sync::atomic::Ordering::Relaxed);
                     let obraz = straz_obrazu.krok(Instant::now(), domov);
-                    let rezim_hyfy = crate::hyfa::ucinny_rezim(karta_hyfa, n_hyfy.dialka, tv, obraz);
+                    // H340: obraz u používateľa – Hýfa len sleduje (bez zberača, bez pokynu)
+                    let rezim_hyfy = if nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel) {
+                        crate::hyfa::ucinny_rezim_pouzivatela(karta_hyfa, tv)
+                    } else {
+                        crate::hyfa::ucinny_rezim(karta_hyfa, n_hyfy.dialka, tv, obraz)
+                    };
                     let riadok_rezimu = zmena_rezimu.krok(rezim_hyfy, karta_hyfa, n_hyfy.dialka, obraz);
                     if riadok_rezimu.is_some() {
                         // nový režim – zberač sa dozvie hneď (plná Hýfa do poradia koordinácie)

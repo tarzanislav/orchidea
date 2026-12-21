@@ -479,6 +479,22 @@ pub fn ucinny_rezim(
     if r == R::Plna && !obraz { (R::Sledovanie, "bez_obrazu_len_sleduje") } else { (r, dovod) }
 }
 
+/// **H340 – účinný režim Hýfy v obraze u používateľa** (`rezim=pouzivatel` v SKLENIK.TXT – kľúč rodiny kamaráta, bez
+/// zberača): Hýfa **len sleduje** (stav, koordinácia, žiadny skúšobný film ani kláves – brána `sledovanie`), aj bez
+/// pokynu zberača a bez obrazu; `hyfa=nie` na karte ju vypne (miestne veto ako [`ucinny_rezim`]), `hyfa=ano` plnú
+/// Hýfu nezapne. Vráti (režim, dôvod do denníka).
+pub fn ucinny_rezim_pouzivatela(
+    karta: Option<bool>,
+    tv: bool,
+) -> (sklenik_korene::hyfa::RezimHyfy, &'static str) {
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    match karta {
+        Some(false) => (R::Vypnuta, "karta_hyfa_nie"),
+        _ if !tv => (R::Vypnuta, "nie_je_tv_krabicka"),
+        _ => (R::Sledovanie, "obraz_u_pouzivatela"),
+    }
+}
+
 /// **H334:** zmena účinného režimu do denníka – riadok `HYFA rezim …` len pri zmene režimu alebo dôvodu.
 #[derive(Debug, Default)]
 pub struct ZmenaRezimu {
@@ -2532,6 +2548,11 @@ mod skusky {
         assert_eq!(u(Some(true), None, false), R::Sledovanie);
         assert_eq!(u(None, Some(R::Sledovanie), false), R::Sledovanie);
         assert_eq!(ucinny_rezim(Some(true), Some(R::Plna), false, true).0, R::Vypnuta);
+        // H340: obraz u používateľa – vždy len sledovanie (aj `hyfa=ano`), `hyfa=nie` vypne, nie TV krabička nie
+        assert_eq!(ucinny_rezim_pouzivatela(None, true), (R::Sledovanie, "obraz_u_pouzivatela"));
+        assert_eq!(ucinny_rezim_pouzivatela(Some(true), true).0, R::Sledovanie);
+        assert_eq!(ucinny_rezim_pouzivatela(Some(false), true), (R::Vypnuta, "karta_hyfa_nie"));
+        assert_eq!(ucinny_rezim_pouzivatela(None, false).0, R::Vypnuta);
         for r in [R::Vypnuta, R::Sledovanie, R::Plna] {
             assert_eq!(rezim_z_cisla(rezim_do_cisla(r)), r);
         }

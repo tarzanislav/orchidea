@@ -4878,6 +4878,13 @@ pub(crate) fn novinka_karty(kluc: &str) -> bool {
     nastavenie_karty().novinka(kluc)
 }
 
+/// **H340:** obraz u používateľa (`rezim=pouzivatel` v SKLENIK.TXT) – prečíta sa raz za proces (mení sa len novým
+/// obrazom).
+pub(crate) fn obraz_u_pouzivatela() -> bool {
+    static POUZIVATEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *POUZIVATEL.get_or_init(|| nastavenie_karty().pouzivatel)
+}
+
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
@@ -4991,7 +4998,9 @@ impl VolbyTv {
                 nt::UlozeneNastavenia::default()
             }
         };
-        // H89: šetrič obrazovky platí v celom procese (Domov pri nečinnosti, `/api/nastavenia`)
+        // H89: šetrič obrazovky platí v celom procese (Domov pri nečinnosti, `/api/nastavenia`); H340: v obraze
+        // u používateľa iné predvolené časy (nič uložené)
+        nt::nastav_rezim_pouzivatela(nastavenie.pouzivatel);
         nt::nastav_setric(ulozene.setric);
         // H174, H201: vzhľad podľa obdobia tiež (Domov pri minúte, `/api/nastavenia`)
         nt::nastav_vzhlad(ulozene.vzhlad);
@@ -7282,7 +7291,9 @@ fn beh(
         *ODTLACOK_POLOHY.lock().unwrap_or_else(|e| e.into_inner()) = o;
     }
     println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
-    let prve_spustenie = matches!(volba, Some(None));
+    // H340: obraz u používateľa – pri štarte žiadne okno (počasie z POLOHA.TXT zo Zapisovača; bez nej sa miesto
+    // vyberie až na dlaždici Počasia)
+    let prve_spustenie = matches!(volba, Some(None)) && !nastavenie.pouzivatel;
     let miesto = match volba {
         Some(Some(VolbaPocasia::Miesto(m))) => Some(m),
         _ => None,

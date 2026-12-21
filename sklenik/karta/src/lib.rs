@@ -462,6 +462,25 @@ pub struct Nastavenie {
     pub zberac: Option<[u8; 32]>,
     /// A11: rola zariadenia – `zberac` = server zberača meraní (RPi č. 7): nemeria, prijíma merania krabičiek.
     pub rola: Option<String>,
+    /// **H340:** obraz u používateľa (`rezim=pouzivatel` – [`NastavenieZariadenia::pouzivatel`]); kľúč domácnosti
+    /// pre zberač sa vtedy nezapíše.
+    pub pouzivatel: bool,
+}
+
+/// **H340 – obraz u používateľa** (kľúč rodiny kamaráta vlastníka): riadok `rezim=pouzivatel` v `SKLENIK.TXT`. Zapíše
+/// ho Zapisovač („Pripraviť obraz pre používateľa“) a pri ďalšom zápise takého obrazu ho prenesie
+/// ([`rezim_pouzivatela_v_texte`]). Krabičky vlastníka ho nemajú – pre ne sa nič nemení.
+pub const REZIM_POUZIVATEL: &str = "pouzivatel";
+/// **H340:** predvolené časy obrazu u používateľa (vlastník 20. 12.): šetrič po 5 min, vypnutie obrazu po 2 h
+/// nečinnosti (riadky `zhasni=`/`vypni=` v SKLENIK.TXT majú prednosť; šetrič sa mení v Nastaveniach na TV).
+pub const POUZIVATEL_ZHASNI_MIN: u32 = 5;
+pub const POUZIVATEL_VYPNI_MIN: u32 = 120;
+/// **H340:** predvolený jazyk obrazu u používateľa (riadok `jazyk=` má prednosť).
+pub const POUZIVATEL_JAZYK: &str = "sk";
+
+/// **H340:** má text `SKLENIK.TXT` riadok `rezim=pouzivatel`? (Zapisovač – prenesie ho pri zápise obrazu.)
+pub fn rezim_pouzivatela_v_texte(text: &str) -> bool {
+    NastavenieZariadenia::z_textu(text).0.pouzivatel
 }
 
 /// Hodnota áno/nie (`ano`, `áno`, `1`, `zapnute` / `nie`, `0`, `vypnute`).
@@ -493,9 +512,12 @@ impl Nastavenie {
                     )
                 }
                 "rola" => n.rola = v,
+                // H340: obraz u používateľa
+                "rezim" if v.as_deref() == Some(REZIM_POUZIVATEL) => n.pouzivatel = true,
+                "rezim" => return Err(format!("rezim: len {REZIM_POUZIVATEL}")),
                 _ => {
                     return Err(format!(
-                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola)"
+                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola, rezim)"
                     ));
                 }
             }
@@ -562,7 +584,12 @@ impl Nastavenie {
         if let Some(m) = self.meranie {
             t += &format!("meranie={}\n", if m { "ano" } else { "nie" });
         }
-        if let Some(k) = &self.zberac {
+        if self.pouzivatel {
+            // krátko – miesto pre SKLENIK.TXT v obraze je 4 KB (význam v `uplatni_rezim_pouzivatela`)
+            t += &format!("# obraz u používateľa (H340)\nrezim={REZIM_POUZIVATEL}\n");
+        }
+        // H340: obraz u používateľa nemá kľúč domácnosti – krabička nič neposiela zberaču
+        if let Some(k) = self.zberac.as_ref().filter(|_| !self.pouzivatel) {
             t += "zberac=";
             t.extend(k.iter().map(|b| format!("{b:02x}")));
             t += "\n";
@@ -656,6 +683,10 @@ pub struct NastavenieZariadenia {
     /// **H305** – film 4K v režime 2160p (`vystup_4k=ano`, len 24/25/30 Hz a len keď ho televízor ponúka); predvolené
     /// (chýba) aj `nie` = výstup 1080p a 4K obraz zmenší škálovač VPU. Do šablóny SKLENIK.TXT sa nepíše (4 KB).
     pub vystup_4k: Option<bool>,
+    /// **H340 – obraz u používateľa** (`rezim=pouzivatel`): [`NastavenieZariadenia::z_textu`] po rozbore uplatní
+    /// [`NastavenieZariadenia::uplatni_rezim_pouzivatela`] – každý, kto SKLENIK.TXT číta (KLÍČ, Domov, prehrávač),
+    /// dostane to isté. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – píše ho len Zapisovač pri obraze u používateľa.
+    pub pouzivatel: bool,
 }
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
@@ -1023,13 +1054,52 @@ impl NastavenieZariadenia {
                     }
                     _ => upozornenia.push(format!("riadok {}: {k} má byť počet minút (0 = nikdy)", i + 1)),
                 },
+                // H340: obraz u používateľa; prázdne alebo `vlastnik` = krabička vlastníka (ako bez riadku)
+                "rezim" => match v.to_ascii_lowercase().as_str() {
+                    REZIM_POUZIVATEL | "používateľ" => n.pouzivatel = true,
+                    "" | "vlastnik" | "vlastník" => n.pouzivatel = false,
+                    _ => {
+                        upozornenia.push(format!("riadok {}: rezim má byť pouzivatel alebo vlastnik", i + 1))
+                    }
+                },
                 "meno" | "wifi" | "jazyk" => {
                     upozornenia.push(format!("riadok {}: neplatná hodnota „{k}“", i + 1))
                 }
                 _ => upozornenia.push(format!("riadok {}: neznáme nastavenie „{k}“", i + 1)),
             }
         }
+        n.uplatni_rezim_pouzivatela();
         (n, upozornenia)
+    }
+
+    /// **H340 – obraz u používateľa** (len pri `rezim=pouzivatel`, inak nič): krabička bez zberača a bez skúšok.
+    ///
+    /// - **zberač vypnutý** (kľúč domácnosti a rola zabudnuté) – bez neho nebeží ani aktualizácia (prichádza len od
+    ///   zberača), strážca siete, nočné ani diaľkové veci; krabička nič neposiela von;
+    /// - **bez meraní:** samomeranie, tepelný pokus (ani raz), skúška videa, dlhý test, nočný pokus, výťah verejných
+    ///   zoznamov – všetko `nie` (aj keby to v súbore bolo inak);
+    /// - Hýfa: `hyfa=nie` platí, inak ju KLÍČ pustí **len na sledovanie** (`hyfa::ucinny_rezim_pouzivatela`); bez
+    ///   odomykania zdrojov a opráv;
+    /// - **predvolené** (riadok v súbore má prednosť): Domov, jazyk [`POUZIVATEL_JAZYK`], šetrič po
+    ///   [`POUZIVATEL_ZHASNI_MIN`] min, vypnutie obrazu po [`POUZIVATEL_VYPNI_MIN`] min.
+    pub fn uplatni_rezim_pouzivatela(&mut self) {
+        if !self.pouzivatel {
+            return;
+        }
+        self.zberac = None;
+        self.rola = None;
+        self.meranie = Some(false);
+        self.pokus = Some(false);
+        self.video = Some(false);
+        self.dlhy_test = Some(false);
+        self.nocny_pokus = Some("nie".into());
+        self.vytah_verejnych = Some(false);
+        self.hyfa_odomykanie = Some(false);
+        self.hyfa_oprava = Some(false);
+        self.domov.get_or_insert(true);
+        self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
+        self.zhasni_min.get_or_insert(POUZIVATEL_ZHASNI_MIN);
+        self.vypni_min.get_or_insert(POUZIVATEL_VYPNI_MIN);
     }
 }
 
@@ -1499,6 +1569,7 @@ mod skusky {
             meranie: Some(false),
             zberac: None,
             rola: None,
+            pouzivatel: false,
         };
         let mut text = n.text();
         assert!(text.contains("meranie=nie\n"));
@@ -1549,6 +1620,7 @@ mod skusky {
             meranie: Some(true),
             zberac: Some([0xab; 32]),
             rola: Some(ROLY.iter().max_by_key(|r| r.len()).unwrap().to_string()),
+            pouzivatel: false,
         }
         .text();
         assert!(najdlhsie.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", najdlhsie.len());
@@ -1688,5 +1760,69 @@ mod skusky {
         let (z, u) = NastavenieZariadenia::z_textu("nocny_pokus=/sys/x\n");
         assert_eq!((z.nocny_pokus, u.len()), (None, 1));
         assert!(!blok_prepinacov().contains("nocny_pokus"));
+    }
+
+    /// **H340:** `rezim=pouzivatel` – zberač, merania a skúšky vypnuté (aj keď sú v súbore), predvolené časy a jazyk
+    /// len keď riadok chýba; krabička vlastníka (bez riadku) sa nemení.
+    #[test]
+    fn h340_rezim_pouzivatela() {
+        let kluc = "ab".repeat(32);
+        let t = format!(
+            "rezim=pouzivatel\nzberac={kluc}\npokus=ano\nvideo=ano\nhyfa_odomykanie=ano\nzhasni=10\n{}",
+            blok_prepinacov()
+        );
+        let (z, u) = NastavenieZariadenia::z_textu(&t);
+        assert!(u.is_empty(), "{u:?}");
+        assert!(z.pouzivatel);
+        assert_eq!((z.zberac, z.rola.as_deref()), (None, None));
+        assert_eq!(
+            (z.meranie, z.pokus, z.video, z.dlhy_test),
+            (Some(false), Some(false), Some(false), Some(false))
+        );
+        assert_eq!((z.nocny_pokus.as_deref(), z.vytah_verejnych), (Some("nie"), Some(false)));
+        assert_eq!((z.hyfa_odomykanie, z.hyfa_oprava, z.domov), (Some(false), Some(false), Some(true)));
+        assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk.as_deref()), (Some(10), Some(120), Some("sk")));
+        let z = NastavenieZariadenia::z_textu("rezim=pouzivatel\njazyk=cs\n").0;
+        assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk.as_deref()), (Some(5), Some(120), Some("cs")));
+        // krabička vlastníka – bez riadku, prázdny alebo `vlastnik`: nič sa nemení
+        for t in [String::new(), "rezim=\n".into(), "rezim=vlastnik\n".into()] {
+            let z = NastavenieZariadenia::z_textu(&format!("{t}zberac={kluc}\n")).0;
+            assert!(!z.pouzivatel);
+            assert!(z.zberac.is_some());
+            assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk, z.pokus), (None, None, None, None));
+        }
+        let (z, u) = NastavenieZariadenia::z_textu("rezim=hocico\n");
+        assert_eq!((z.pouzivatel, u.len()), (false, 1));
+        assert!(!blok_prepinacov().contains("rezim"));
+        assert!(
+            rezim_pouzivatela_v_texte("# x\nrezim=pouzivatel\n") && !rezim_pouzivatela_v_texte("meno=a\n")
+        );
+    }
+
+    /// **H340:** Zapisovač – `rezim=pouzivatel` v texte SKLENIK.TXT, bez kľúča zberača; všetko sa zmestí do miesta
+    /// v obraze aj s najdlhším menom a Wi-Fi.
+    #[test]
+    fn h340_text_pouzivatela_bez_zberaca() {
+        let n = Nastavenie {
+            meno: Some("a".repeat(32)),
+            wifi: Some("w".repeat(32)),
+            wifi_heslo: Some("h".repeat(63)),
+            jazyk: Some("sk-sk".into()),
+            meranie: Some(true),
+            zberac: Some([7; 32]),
+            rola: None,
+            pouzivatel: true,
+        };
+        let t = n.text();
+        let miesto = include_bytes!("../../boot/sklenik.txt").len();
+        assert!(t.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", t.len());
+        let z = NastavenieZariadenia::z_textu(&t).0;
+        assert!(z.pouzivatel && z.zberac.is_none() && !t.contains("zberac="));
+        let n = Nastavenie::z_argumentov(["rezim=pouzivatel", "meno=x"].into_iter()).unwrap();
+        assert!(n.pouzivatel);
+        assert!(Nastavenie::z_argumentov(["rezim=vlastnik"].into_iter()).is_err());
+        // bez režimu kľúč zberača ostáva
+        let t = Nastavenie { zberac: Some([7; 32]), ..Nastavenie::default() }.text();
+        assert!(t.contains("zberac=") && !t.contains("rezim="));
     }
 }
