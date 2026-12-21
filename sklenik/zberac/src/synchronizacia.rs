@@ -68,8 +68,26 @@ pub(crate) fn vynechat(cesta: &str) -> bool {
         // iné (stiahnuté a rozbalené balíky a pod. – 29. 11. 2026 sa po zmazaní na PC vrátili zo servera) nie
         // H306: denníky a súhrny dní v koreni (Hýfa, robot, merač internetu, chyby) sa prenášajú – do H306 ostávali
         // len na karte servera 07 (meno bez `_`)
-        || (!cesta.contains('/') && !meno.starts_with('_') && !denny_subor(meno))
+        // H342: aj ich kópie pri konflikte (`.zo-servera`, `.zo-servera-2` …, `.z-pc`) – inak ich zoznam PC nevidel
+        // a synchronizácia ich každú minútu sťahovala znova od nuly („má N B, nie 0 B“ – 20. 12. 2026)
+        || (!cesta.contains('/') && !meno.starts_with('_') && !denny_subor(povodne_meno_kopie(meno).unwrap_or(meno)))
         || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
+}
+
+/// **H342:** kópia súboru uložená pri konflikte (`<meno>.zo-servera`, `<meno>.zo-servera-<n>`, `<meno>.z-pc`) →
+/// pôvodné meno; iné meno → `None`.
+pub fn povodne_meno_kopie(meno: &str) -> Option<&str> {
+    if let Some(z) = meno.strip_suffix(".z-pc") {
+        return Some(z);
+    }
+    let (z, za) = meno.rsplit_once(".zo-servera")?;
+    let poradie = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (za.is_empty() || za.strip_prefix('-').is_some_and(poradie)).then_some(z)
+}
+
+/// **H342:** kópia verzie servera pri konflikte (`.zo-servera`, `.zo-servera-<n>`) – PC ju nikdy nenahráva.
+fn kopia_zo_servera(c: &str) -> bool {
+    !c.ends_with(".z-pc") && povodne_meno_kopie(c).is_some()
 }
 
 /// **H306:** denník alebo súhrn dňa v koreni priečinka meraní (`HYFA_DENNIK_…txt`, `SIET_INTERNET_SUHRN_…txt` …) –
@@ -509,12 +527,10 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
                 }
                 v.suborov += 1;
             } else {
-                let vedla = format!("{c}.zo-servera");
-                let _ = fs::remove_file(cesta_v(koren, &vedla).with_extension("cast"));
-                if !miestne.contains_key(&vedla) {
-                    v.stiahnute_b += stiahni(sv, koren, c, &vedla, 0, dv)?;
+                // H342: o existencii kópie rozhoduje disk, nie zoznam `miestne`; riadok len pri novej kópii
+                if let Some(vedla) = uloz_zo_servera(sv, koren, c, dv, &mut v)? {
+                    v.konflikty.push(format!("{c}: iný začiatok – verzia servera uložená ako {vedla}"));
                 }
-                v.konflikty.push(format!("{c}: iný začiatok – verzia servera uložená ako {vedla}"));
                 konflikt.insert(c.clone());
             }
         }
@@ -559,7 +575,7 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
         .filter(|(c, _)| {
             ![DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA, crate::zoznam::SUBOR].contains(&c.as_str())
                 && !c.contains(".stary-")
-                && !c.ends_with(".zo-servera")
+                && !kopia_zo_servera(c)
                 && !zdvojeny(c)
         })
         .map(|(c, &d)| (c, d))
@@ -584,17 +600,27 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
             }
         } else {
             let vedla = format!("{c}.z-pc");
-            if !vzdialene.contains_key(&vedla) {
-                match nahraj_na(sv, koren, c, &vedla, 0, dm) {
-                    Ok(b) => v.nahrate_b += b,
-                    Err(e) if odmietnuty(&e, &vedla) => {
-                        v.konflikty.push(format!("{e} – preskočené"));
-                        continue;
-                    }
-                    Err(e) => return Err(e),
+            // H342: kópia na serveri s rovnakým začiatkom sa len doplní o koniec; s iným obsahom ostane, ako je
+            let (od, nova) = match vzdialene.get(&vedla) {
+                None => (0, true),
+                Some(&dz) if dz < dm && rovnaky_zaciatok_miestny_server(sv, koren, c, &vedla, dz) => {
+                    (dz, false)
                 }
+                Some(_) => continue,
+            };
+            match nahraj_na(sv, koren, c, &vedla, od, dm) {
+                Ok(b) => v.nahrate_b += b,
+                Err(e) if odmietnuty(&e, &vedla) => {
+                    // riadok len raz – pri prvom pokuse
+                    if nova {
+                        v.konflikty.push(format!("{e} – preskočené"));
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
-            if !konflikt.contains(c) {
+            // H342: riadok o konflikte len pri novej kópii (nie každú minútu)
+            if nova && !konflikt.contains(c) {
                 v.konflikty.push(format!("{c}: iný začiatok – verzia PC nahratá ako {vedla}"));
             }
         }
@@ -614,6 +640,67 @@ fn stiahni_cele<S: Server>(sv: &mut S, c: &str, d: u64) -> Result<Vec<u8>, Strin
         v.extend(k);
     }
     Ok(v)
+}
+
+/// **H342:** verzia servera pri konflikte vedľa miestneho súboru `c`. O existencii kópie rozhoduje disk (20. 12. 2026
+/// kópiu denníka Hýfy v koreni zoznam PC nevidel, synchronizácia ju sťahovala znova od nuly a každú minútu skončila
+/// chybou). Existujúca kópia `.zo-servera` (aj `-2`, `-3` …) s rovnakým začiatkom ako súbor na serveri sa len doplní
+/// o chýbajúci koniec (rovnaká = nič); kópia s iným obsahom ostane a verzia servera sa uloží pod ďalším voľným menom.
+/// Nič sa neprepíše ani nezmaže. Vráti meno novej kópie; `None` = doplnená či rovnaká existujúca (bez riadku).
+fn uloz_zo_servera<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    c: &str,
+    dv: u64,
+    v: &mut Vysledok,
+) -> Result<Option<String>, String> {
+    for poradie in 1..=1000u32 {
+        let vedla = if poradie > 1 { format!("{c}.zo-servera-{poradie}") } else { format!("{c}.zo-servera") };
+        let p = cesta_v(koren, &vedla);
+        match p.symlink_metadata() {
+            Err(_) => {
+                // rozpísaný kus (`.cast`) – len dočasný súbor, nie meranie
+                let _ = fs::remove_file(p.with_extension("cast"));
+                v.stiahnute_b += stiahni(sv, koren, c, &vedla, 0, dv)?;
+                return Ok(Some(vedla));
+            }
+            Ok(m)
+                if m.is_file()
+                    && m.len() <= dv
+                    && rovnaky_zaciatok_server_kopia(sv, koren, c, &vedla, m.len()) =>
+            {
+                if m.len() < dv {
+                    v.stiahnute_b += stiahni(sv, koren, c, &vedla, m.len(), dv)?;
+                }
+                return Ok(None);
+            }
+            Ok(_) => {}
+        }
+    }
+    // 1000 rôznych kópií – nič nové sa neuloží, synchronizácia pokračuje
+    Ok(None)
+}
+
+/// H342: súbor `c` na serveri a miestna kópia `kopia` majú rovnakých prvých `po` bajtov? Chyba = nie.
+fn rovnaky_zaciatok_server_kopia<S: Server>(sv: &mut S, koren: &Path, c: &str, kopia: &str, po: u64) -> bool {
+    po == 0 || rovnaky_zaciatok_server_miestny(sv, koren, c, kopia, po).unwrap_or(false)
+}
+
+/// H342: miestny súbor `c` a kópia `kopia` na serveri majú rovnakých prvých `po` bajtov? Chyba = nie.
+fn rovnaky_zaciatok_miestny_server<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    c: &str,
+    kopia: &str,
+    po: u64,
+) -> bool {
+    if po == 0 {
+        return true;
+    }
+    let Ok(vzdialeny) = sv.bajty(&ziadost("odtlacok").s("cesta", kopia).s("po", &po.to_string())) else {
+        return false;
+    };
+    odtlacok_zaciatku(koren, c, po).is_ok_and(|m| vzdialeny == m.as_bytes())
 }
 
 /// Denník a prehľad servera majú na PC iné meno – začiatok sa porovná so začiatkom miestnej kópie.
@@ -1117,6 +1204,95 @@ mod skusky {
         assert!(odpoved_bajty(&srv, &vydaj).is_err(), "server ju nevydá");
         let nahraj_ju = ziadost("nahraj").s("cesta", s).s("od", "0").s_obsahom(b"x".to_vec());
         assert!(nahraj(&srv, &sv.zoznam, &nahraj_ju).is_err(), "server ju neprijme");
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+
+    /// Server ako v `siet::obsluz`: odmietnuté nahratie vráti ako odpoveď „chyba …“ (nie chybu spojenia).
+    struct OdpovedServera(Miestny);
+    impl Server for OdpovedServera {
+        fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String> {
+            self.0.bajty(s)
+        }
+        fn text(&mut self, s: &Sprava) -> Result<String, String> {
+            Ok(self.0.text(s).unwrap_or_else(|e| format!("chyba {e}")))
+        }
+    }
+
+    #[test]
+    fn h342_mena_kopii() {
+        assert_eq!(
+            povodne_meno_kopie("HYFA_DENNIK_2026-12-20.txt.zo-servera"),
+            Some("HYFA_DENNIK_2026-12-20.txt")
+        );
+        assert_eq!(povodne_meno_kopie("a/b.txt.zo-servera-12"), Some("a/b.txt"));
+        assert_eq!(povodne_meno_kopie("b.txt.z-pc"), Some("b.txt"));
+        for ine in ["b.txt", "b.txt.zo-servera-", "b.txt.zo-servera-x", "b.txt.zo-serverax"] {
+            assert_eq!(povodne_meno_kopie(ine), None, "{ine}");
+        }
+        assert!(kopia_zo_servera("b.txt.zo-servera-2") && !kopia_zo_servera("b.txt.z-pc"));
+        // denníky dňa v koreni aj s kópiami sa synchronizujú, iné súbory v koreni nie
+        assert!(
+            !vynechat("HYFA_DENNIK_2026-12-20.txt.zo-servera")
+                && !vynechat("HYFA_DENNIK_2026-12-20.txt.z-pc")
+        );
+        assert!(vynechat("stiahnuty.zip.zo-servera") && vynechat("HYFA_DENNIK_2026-12-20.txt.zo-servera-x"));
+    }
+
+    /// **H342 – situácia z 20. 12. 2026:** denník Hýfy dňa má na PC a na serveri iný začiatok. Prvá synchronizácia
+    /// uloží verziu servera vedľa (`.zo-servera`, jeden riadok); ďalšie ju len doplnia o koniec (bez riadku) a nikdy
+    /// neskončia chybou – predtým ju zoznam PC nevidel, sťahovala sa znova od nuly a „má N B, nie 0 B“ zastavilo
+    /// celú synchronizáciu každú minútu. Staršia kópia s iným obsahom ostane, nová ide pod `.zo-servera-2`; rovnaká
+    /// sa preskočí. Nič sa nemaže ani neprepíše.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h342_kopia_zo_servera_nezastavi_synchronizaciu() {
+        let (pc, srv) = (docasny("pc-h342"), docasny("srv-h342"));
+        let h = "HYFA_DENNIK_2026-12-20.txt";
+        let (kopia, kopia2) = (format!("{h}.zo-servera"), format!("{h}.zo-servera-2"));
+        let pripis = |k: &Path, c: &str, t: &str| {
+            fs::OpenOptions::new().append(true).open(cesta_v(k, c)).unwrap().write_all(t.as_bytes()).unwrap()
+        };
+        zapis(&pc, h, "PC 08:00 rozhodnutie\n");
+        zapis(&srv, h, "SERVER 08:00 rozhodnutie\nSERVER 08:01\n");
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = OdpovedServera(Miestny { koren: srv.clone(), zoznam: zoznam_srv });
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!(v.konflikty.len(), 1, "jeden riadok o konflikte: {v:?}");
+        assert!(v.konflikty[0].contains(&kopia), "{v:?}");
+        assert_eq!(fs::read_to_string(pc.join(&kopia)).unwrap(), "SERVER 08:00 rozhodnutie\nSERVER 08:01\n");
+        assert_eq!(fs::read_to_string(pc.join(h)).unwrap(), "PC 08:00 rozhodnutie\n");
+        assert_eq!(fs::read_to_string(srv.join(format!("{h}.z-pc"))).unwrap(), "PC 08:00 rozhodnutie\n");
+        // každú minútu: server pripíše riadok, príde aj nové meranie – synchronizácia pokračuje, kópia rastie
+        for minuta in 2..5 {
+            pripis(&srv, h, &format!("SERVER 08:0{minuta}\n"));
+            zapis(&srv, &format!("02 X96 (a)/m{minuta}.txt"), "meranie\n");
+            let v = synchronizuj(&mut sv, &pc).unwrap_or_else(|e| panic!("minúta {minuta}: {e}"));
+            assert!(v.konflikty.is_empty(), "minúta {minuta}: žiadny ďalší riadok o konflikte: {v:?}");
+            assert_eq!(fs::read(pc.join(&kopia)).unwrap(), fs::read(srv.join(h)).unwrap());
+            assert!(pc.join(format!("02 X96 (a)/m{minuta}.txt")).exists(), "minúta {minuta}");
+        }
+        // PC pripíše svoj riadok – kópia PC na serveri sa doplní, bez riadku
+        pripis(&pc, h, "PC 08:05\n");
+        assert!(synchronizuj(&mut sv, &pc).unwrap().konflikty.is_empty());
+        assert_eq!(fs::read(srv.join(format!("{h}.z-pc"))).unwrap(), fs::read(pc.join(h)).unwrap());
+        assert_eq!(synchronizuj(&mut sv, &pc).unwrap(), Vysledok::default(), "bez zmeny nič");
+        // kópia s iným obsahom (napr. zo staršej karty servera) ostane – verzia servera ide vedľa ako `-2`
+        let iny = "STARSIA KARTA\n";
+        fs::rename(pc.join(&kopia), pc.join("odlozena")).unwrap();
+        zapis(&pc, &kopia, iny);
+        pripis(&srv, h, "SERVER 08:06\n");
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!(v.konflikty.len(), 1, "{v:?}");
+        assert!(v.konflikty[0].contains(&kopia2), "{v:?}");
+        assert_eq!(fs::read_to_string(pc.join(&kopia)).unwrap(), iny, "nič sa neprepísalo");
+        assert_eq!(fs::read(pc.join(&kopia2)).unwrap(), fs::read(srv.join(h)).unwrap());
+        // rovnaká kópia sa preskočí: nič nové, žiadny riadok, žiadne `-3`
+        let pred = obsah_stromu(&pc);
+        assert_eq!(synchronizuj(&mut sv, &pc).unwrap(), Vysledok::default());
+        assert_eq!(obsah_stromu(&pc), pred);
+        assert!(!pc.join(format!("{h}.zo-servera-3")).exists());
+        // kópie zo servera sa na server nikdy nenahrávajú
+        assert!(obsah_stromu(&srv).iter().all(|(c, _)| !c.contains(".zo-servera")));
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
     }
 
