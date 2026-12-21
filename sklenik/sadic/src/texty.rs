@@ -755,6 +755,61 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Loaded the settings remembered on this PC: {polia}. They go to the card when it is written.",
     ),
     ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
+    // H340: obraz pre používateľa
+    ("okno.pouzivatel", "Pro uživatele", "Pre používateľa", "For a user"),
+    (
+        "okno.pouzivatel.potvrd",
+        "Zapisovač z vybraného obrazu připraví nový soubor:\n{obraz}\n\nObraz u uživatele: bez sběrače, měření a \
+         aktualizací, bez S2, Hýfa jen sleduje; spořič po 5 min, vypnutí obrazu po 2 h. Do obrazu: {polia} (záložka \
+         Nastavení krabičky a adresa serveru S3), jméno a ikona S3: {domov}. Obec si uživatel zadá při zápisu klíče.\n\n\
+         ⚠ V obrazu bude heslo IPTV – je to soukromý soubor: nesdílejte ho veřejně, dejte ho jen tomu, pro koho je. \
+         Pokračovat?",
+        "Zapisovač z vybraného obrazu pripraví nový súbor:\n{obraz}\n\nObraz u používateľa: bez zberača, meraní a \
+         aktualizácií, bez S2, Hýfa len sleduje; šetrič po 5 min, vypnutie obrazu po 2 h. Do obrazu: {polia} (záložka \
+         Nastavenie krabičky a adresa servera S3), meno a ikona S3: {domov}. Obec si používateľ zadá pri zápise kľúča.\n\n\
+         ⚠ V obraze bude heslo IPTV – je to súkromný súbor: nezdieľajte ho verejne, dajte ho len tomu, pre koho je. \
+         Pokračovať?",
+        "The Writer prepares a new file from the selected image:\n{obraz}\n\nImage for a user: no collector, \
+         measurements or updates, no S2, Hýfa only watches; screen saver after 5 min, picture off after 2 h. Into the \
+         image: {polia} (Box settings tab and the S3 server address), S3 name and icon: {domov}. The user enters the \
+         town when writing the key.\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
+         share it publicly, give it only to the person it is for. Continue?",
+    ),
+    ("okno.pouzivatel.nic", "nic", "nič", "nothing"),
+    ("okno.pouzivatel.domov_ano", "ano (_domov)", "áno (_domov)", "yes (_domov)"),
+    (
+        "okno.pouzivatel.domov_nie",
+        "ne – vedle Zapisovače není _domov",
+        "nie – vedľa Zapisovača nie je _domov",
+        "no – there is no _domov next to the Writer",
+    ),
+    (
+        "okno.pouzivatel.pripravujem",
+        "Připravuji obraz pro uživatele…",
+        "Pripravujem obraz pre používateľa…",
+        "Preparing the image for a user…",
+    ),
+    (
+        "okno.pouzivatel.hotovo",
+        "✓ Obraz pro uživatele je připravený a zkontrolovaný:",
+        "✓ Obraz pre používateľa je pripravený a skontrolovaný:",
+        "✓ The image for a user is prepared and checked:",
+    ),
+    (
+        "okno.pouzivatel.chyba",
+        "⚠ Obraz pro uživatele se nepřipravil:",
+        "⚠ Obraz pre používateľa sa nepripravil:",
+        "⚠ The image for a user was not prepared:",
+    ),
+    (
+        "okno.pouzivatel.ako_zapisat",
+        "Uživatel klíč zapíše Zapisovačem: Vybrat → tento obraz → (obec pro počasí, nepovinně) → Zapsat. Režim \
+         u uživatele a IPTV na klíči zůstanou. Soubor je soukromý (heslo IPTV).",
+        "Používateľ kľúč zapíše Zapisovačom: Vybrať → tento obraz → (obec pre počasie, nepovinne) → Zapísať. Režim \
+         u používateľa a IPTV na kľúči ostanú. Súbor je súkromný (heslo IPTV).",
+        "The user writes the key with the Writer: Choose → this image → (town for the weather, optional) → Write. \
+         The user mode and IPTV stay on the key. The file is private (IPTV password).",
+    ),
     (
         "okno.obrazy.stare",
         "Ve složce OBRAZY je {pocet} starších obrazů ({gb} GB). Zapisovač je nemaže – pokud je nepotřebujete, smažte \

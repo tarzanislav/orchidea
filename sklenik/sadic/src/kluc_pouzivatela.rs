@@ -301,6 +301,15 @@ pub fn zapis_na_kluc(
     h: &Hodnoty,
     obec: Option<&ObecZoznamu>,
 ) -> Result<Vec<String>, String> {
+    // H340: obraz u používateľa už má API-TOKENY.TXT (IPTV, S3) – hodnoty z okna ho doplnia, neprepíšu
+    let zlucene;
+    let h = match zlucene_s_obrazom(koren, h) {
+        Some(z) => {
+            zlucene = z;
+            &zlucene
+        }
+        None => h,
+    };
     let mut popis = crate::nastavenie_krabicky::zapis_na_kartu(koren, j, h)?;
     if let Some(o) = obec {
         let p = o.poloha().ok_or_else(|| "obec nie je v zozname obcí".to_string())?;
@@ -308,6 +317,17 @@ pub fn zapis_na_kluc(
         popis.push(crate::texty::text(j, "okno.kluc.obec").to_string());
     }
     Ok(popis)
+}
+
+/// **H340:** kľúč s obrazom u používateľa (`rezim=pouzivatel` v SKLENIK.TXT) a s `API-TOKENY.TXT` z obrazu → hodnoty
+/// zlúčené ([`crate::obraz_pouzivatela::zluc_tokeny`]); inak `None` (ako doteraz – súbor sa prepíše).
+fn zlucene_s_obrazom(koren: &Path, h: &Hodnoty) -> Option<Hodnoty> {
+    let sklenik = std::fs::read_to_string(koren.join(crate::nastavenie_krabicky::SUBOR_NASTAVENIA)).ok()?;
+    if !sklenik_karta::rezim_pouzivatela_v_texte(&sklenik) || h.vyplnene().is_empty() {
+        return None;
+    }
+    let t = std::fs::read(koren.join(crate::nastavenie_krabicky::SUBOR_TOKENOV)).ok()?;
+    Some(crate::obraz_pouzivatela::zluc_tokeny(&String::from_utf8_lossy(&t), h))
 }
 
 #[cfg(test)]
@@ -513,6 +533,27 @@ mod skusky {
         assert!(!d.join(crate::nastavenie_krabicky::SUBOR_TOKENOV).exists());
         // popis nemá adresu ani obec
         assert!(popis.iter().all(|r| !r.contains("Trnava") && !r.contains("server.example")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H340:** zápis kľúča z obrazu u používateľa – adresa S3 z okna doplní IPTV z obrazu; kľúč vlastníka (bez
+    /// režimu) ako doteraz – súbor sa prepíše.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h340_kluc_z_obrazu_pouzivatela_dopln_tokeny() {
+        let d = std::env::temp_dir().join(format!("sadic-h340-kluc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let tokeny_obrazu = "iptv_adresa=http://iptv.example:8080\r\niptv_meno=m\r\niptv_heslo=h\r\n";
+        let mut h = Hodnoty::default();
+        h.nastav("s3_adresa", "http://server.example:8096");
+        for (sklenik, zluc) in [("meno=a\nrezim=pouzivatel\n", true), ("meno=a\n", false)] {
+            std::fs::write(d.join("SKLENIK.TXT"), sklenik).unwrap();
+            std::fs::write(d.join("API-TOKENY.TXT"), tokeny_obrazu).unwrap();
+            zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &h, None).unwrap();
+            let t = std::fs::read_to_string(d.join("API-TOKENY.TXT")).unwrap();
+            assert!(t.contains("s3_adresa=http://server.example:8096"));
+            assert_eq!(t.contains("iptv_adresa=http://iptv.example:8080"), zluc, "{sklenik}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

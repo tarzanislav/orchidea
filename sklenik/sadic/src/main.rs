@@ -49,6 +49,9 @@ mod nastavenia_pc;
 mod nastavenie_krabicky;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ntfs;
+/// H340: „Pripraviť obraz pre používateľa“ – `rezim=pouzivatel`, IPTV a S3 do 1. oddielu súboru obrazu.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod obraz_pouzivatela;
 /// H182: obrazy „so S2“ a „bez S2“ s druhým oddielom (`zostav-obraz`, tlačidlo Zostaviť obrazy) a ich zápis na kartu.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod obraz_s2;
@@ -879,7 +882,11 @@ mod platforma {
         // R247: kľúč domácnosti pre zberač meraní (LOVEC ZBERAČ) – na každú kartu ORCHIDEA OS (obraz so
         // SKLENIK.TXT); pri prvom zápise vznikne. Overenie bez zápisu ho použije, len ak už je.
         let mut nastavenie = u.nastavenie.clone();
-        let orchidea = obraz::citaj_nastavenie(&mut f).is_ok();
+        let text_obrazu = obraz::citaj_nastavenie(&mut f).ok();
+        let orchidea = text_obrazu.is_some();
+        // H340: obraz u používateľa („Pripraviť obraz pre používateľa“) – `rezim=pouzivatel` ostane aj po zápise
+        // (SKLENIK.TXT sa prepíše z nastavenia okna) a kľúč domácnosti pre zberač sa nepridá
+        crate::obraz_pouzivatela::prenes_rezim(&mut nastavenie, text_obrazu.as_deref());
         // H182: obraz so zoznamom 2. oddielu (`zostav-obraz`) – zapíše sa a overí len prvý oddiel so zmazaným záznamom
         // druhého; druhý vytvorí Zapisovač cez celú kartu a súbory doň skopíruje zo súboru obrazu (CRC-32)
         let s_druhym = if orchidea {
@@ -895,9 +902,14 @@ mod platforma {
             if s_druhym.is_some() { cesta.clone() } else { std::path::PathBuf::from(u.obraz) };
         // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača, len čítanie) – na čerstvý
         // 2. oddiel tým istým zápisom ako hybridný obraz
-        let domov =
-            if u.zapisovat && orchidea { crate::domov_karta::DomovZPc::vedla_programu() } else { None };
-        if orchidea && nastavenie.zberac.is_none() {
+        // H340: bez `_domov` vedľa Zapisovača balík z obrazu u používateľa (len S3)
+        let domov = if u.zapisovat && orchidea {
+            crate::domov_karta::DomovZPc::vedla_programu()
+                .or_else(|| crate::obraz_pouzivatela::domov_z_obrazu(&mut f))
+        } else {
+            None
+        };
+        if orchidea && nastavenie.zberac.is_none() && !nastavenie.pouzivatel {
             nastavenie.zberac = kluc_domacnosti(u.zapisovat);
         }
         let mut zaplaty = if nastavenie.je_prazdne() {
