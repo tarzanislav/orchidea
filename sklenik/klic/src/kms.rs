@@ -21,6 +21,7 @@
 
 use crate::chlad::{Ciel, StavObrazu};
 use crate::sys;
+use sklenik_karta::ObnovaFilmu;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -1901,16 +1902,7 @@ pub fn perioda_ns(m: &ModeInfo) -> i64 {
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn rezim_pre_video(rezimy: &[Rezim], fps: Option<f64>) -> Option<usize> {
     let bezne = |r: &Rezim| !r.prekladany && r.obnova >= 23.0 && r.obnova <= 61.0 && r.vyska <= 1080;
-    let rozmer = [(1920u16, 1080u16), (1280, 720)]
-        .into_iter()
-        .find(|&(w, h)| rezimy.iter().any(|r| bezne(r) && r.sirka == w && r.vyska == h))
-        .or_else(|| {
-            rezimy
-                .iter()
-                .filter(|r| bezne(r))
-                .max_by_key(|r| r.sirka as u32 * r.vyska as u32)
-                .map(|r| (r.sirka, r.vyska))
-        })?;
+    let rozmer = rozmer_pre_video(rezimy, &bezne)?;
     rezim_s_rozmerom(rezimy, fps, rozmer, &bezne)
 }
 
@@ -1947,6 +1939,101 @@ pub fn rezim_pre_film(
         }
     }
     rezim_pre_video(rezimy, fps)
+}
+
+/// **H351:** účinná voľba obnovy pri filme a jej zdroj (do denníka): riadok `obnova_filmu=` v SKLENIK.TXT má
+/// prednosť (`nastavenie`); bez neho obraz u používateľa (`rezim=pouzivatel`) na Amlogic (X96, Odroid C4) `60`
+/// (`pouzivatel_amlogic`); inak – krabičky vlastníka a RPi – podľa filmu ako doteraz (`predvolene`).
+pub fn volba_obnovy(
+    nastavenie: Option<ObnovaFilmu>,
+    pouzivatel: bool,
+    amlogic: bool,
+) -> (ObnovaFilmu, &'static str) {
+    match nastavenie {
+        Some(o) => (o, "nastavenie"),
+        None if pouzivatel && amlogic => (ObnovaFilmu::Hz60, "pouzivatel_amlogic"),
+        None => (ObnovaFilmu::PodlaFilmu, "predvolene"),
+    }
+}
+
+/// **H351 – obnova pri filme podľa voľby `obnova_filmu=`** (SKLENIK.TXT). Vráti (index režimu, dôvod do denníka).
+///
+/// Zmerané 21. 12. [F]: na X96 (S905X3) film 23,976 sn./s v režime 23,976 Hz vynecháva 1,2–3,6 % snímok
+/// (H.264 a HEVC 1920 × 1080), Android na tej istej krabičke posiela 60 Hz a netrhá. Pri 23,976 Hz má každá snímka
+/// jediné obnovenie a o nej sa rozhoduje celú periódu (41,7 ms) vopred – snímka, ktorá príde čo i len trochu neskoro,
+/// sa vynechá. Pri 60 Hz sa rozhoduje 16,7 ms vopred a neskorá snímka má ešte 1–2 ďalšie obnovenia (rozvrh 3:2).
+///
+/// - [`ObnovaFilmu::PodlaFilmu`]: ako [`rezim_pre_film`] (dôvod `podla_filmu`);
+/// - [`ObnovaFilmu::Hz60`]: film 23,976/24 sn./s na režime ~60 Hz najbližšom 2,5 × fps (23,976 → 59,94 Hz presne
+///   3:2, ak ho TV ponúka; dôvod `60_3_2`), 29,97/30 na 2 × fps, 59,94/60 na 1 × fps (dôvod `60`); 25/50 sn./s
+///   na 50 Hz (dôvod `50_2_2`; nie 25 Hz – 1:1 má rovnaký problém ako 23,976 Hz); neznáma a iná frekvencia ako
+///   [`rezim_pre_film`] (dôvod `fps_neznama`, `film_ine`);
+/// - [`ObnovaFilmu::Hz50`]: všetko okrem 29,97/30/59,94/60 sn./s na ~50 Hz (dôvod `50`);
+///
+/// vždy Full HD (nikdy 4K – chladný systém); keď TV potrebný režim nemá, ako [`rezim_pre_film`] (dôvod `bez_60hz`,
+/// `bez_50hz`). Video nad 1088 riadkov ostáva podľa filmu (dôvod `video_4k`, s `vystup_4k=ano` dôvod `vystup_4k`) –
+/// obvod obrazu by snímku 4K čítal z pamäte pri každom obnovení.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rezim_filmu(
+    rezimy: &[Rezim],
+    fps: Option<f64>,
+    video: (u32, u32),
+    vystup_4k: bool,
+    volba: ObnovaFilmu,
+) -> Option<(usize, &'static str)> {
+    let podla = |d: &'static str| rezim_pre_film(rezimy, fps, video, vystup_4k).map(|i| (i, d));
+    if volba == ObnovaFilmu::PodlaFilmu {
+        return podla("podla_filmu");
+    }
+    if vystup_4k && video.1 > 1080 {
+        return podla("vystup_4k");
+    }
+    // video nad Full HD: obvod obrazu číta celú snímku 4K pri každom obnovení (12,4 MB × 60 Hz ≈ 750 MB/s namiesto
+    // ≈ 300 MB/s pri 23,976 Hz) – chladný systém, ostáva podľa filmu [H: teplo nezmerané]
+    if video.1 > 1088 {
+        return podla("video_4k");
+    }
+    let Some(f) = fps.filter(|f| f.is_finite() && *f > 1.0) else { return podla("fps_neznama") };
+    let rodina_24 = (22.5..24.5).contains(&f);
+    let rodina_30 = (29.0..31.0).contains(&f) || (58.0..62.0).contains(&f);
+    let rodina_25 = (24.5..26.0).contains(&f) || (49.0..51.0).contains(&f);
+    // cieľová obnova a pásmo režimov
+    let (ciel, pasmo, dovod, chyba) = match volba {
+        ObnovaFilmu::Hz60 if rodina_24 => (2.5 * f, 59.0..61.0, "60_3_2", "bez_60hz"),
+        ObnovaFilmu::Hz60 if rodina_30 => (if f < 31.0 { 2.0 * f } else { f }, 59.0..61.0, "60", "bez_60hz"),
+        // 25/50 sn./s na 50 Hz (2:2 / 1:1) – ako Domov krabičky; TV bez 50 Hz → podľa filmu
+        ObnovaFilmu::Hz60 if rodina_25 => {
+            (if f < 26.0 { 2.0 * f } else { f }, 49.0..51.0, "50_2_2", "bez_50hz")
+        }
+        ObnovaFilmu::Hz60 => return podla("film_ine"),
+        ObnovaFilmu::Hz50 if rodina_30 => return podla("film_30_60"),
+        ObnovaFilmu::Hz50 => (50.0, 49.0..51.0, "50", "bez_50hz"),
+        ObnovaFilmu::PodlaFilmu => return podla("podla_filmu"),
+    };
+    let bezne = |r: &Rezim| !r.prekladany && r.obnova >= 23.0 && r.obnova <= 61.0 && r.vyska <= 1080;
+    let Some(rozmer) = rozmer_pre_video(rezimy, &bezne) else { return podla(chyba) };
+    rezimy
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| bezne(r) && (r.sirka, r.vyska) == rozmer && pasmo.contains(&r.obnova))
+        .min_by(|a, b| (a.1.obnova - ciel).abs().total_cmp(&(b.1.obnova - ciel).abs()))
+        .map(|(i, _)| (i, dovod))
+        .or_else(|| podla(chyba))
+}
+
+/// Rozmer režimu pre video (A6): 1920 × 1080, potom 1280 × 720, potom najväčší do Full HD (spoločné pre
+/// [`rezim_pre_video`] a [`rezim_filmu`]).
+fn rozmer_pre_video(rezimy: &[Rezim], bezne: &dyn Fn(&Rezim) -> bool) -> Option<(u16, u16)> {
+    [(1920u16, 1080u16), (1280, 720)]
+        .into_iter()
+        .find(|&(w, h)| rezimy.iter().any(|r| bezne(r) && r.sirka == w && r.vyska == h))
+        .or_else(|| {
+            rezimy
+                .iter()
+                .filter(|r| bezne(r))
+                .max_by_key(|r| r.sirka as u32 * r.vyska as u32)
+                .map(|r| (r.sirka, r.vyska))
+        })
 }
 
 /// Výber obnovy medzi režimami rozmeru `rozmer`, ktoré spĺňajú `bezne` (spoločné pre [`rezim_pre_video`]
@@ -3376,6 +3463,72 @@ mod skusky {
         assert_eq!(zvacsenie_roviny("sun4i-drm", (1920, 1080), (3840, 2160)), None);
         assert_eq!(zvacsenie_roviny("sun4i-drm", (3840, 2160), (3840, 2160)), Some(true));
         assert_eq!(zvacsenie_roviny("vc4-drm", (0, 1080), (3840, 2160)), Some(false));
+    }
+
+    /// H351: voľba režimu pri filme podľa `obnova_filmu=` – 60 Hz v Full HD (nikdy 2160p60), 25/50 ostáva na 50 Hz.
+    #[test]
+    fn h351_rezim_filmu_podla_volby() {
+        let r = |sirka, vyska, obnova: f64, takt_khz| Rezim {
+            sirka,
+            vyska,
+            obnova,
+            takt_khz,
+            prekladany: false,
+            preferovany: false,
+        };
+        let tv = [
+            r(3840, 2160, 60.0, 594_000),   // 0
+            r(1920, 1080, 60.0, 148_500),   // 1
+            r(1920, 1080, 59.94, 148_352),  // 2
+            r(1920, 1080, 50.0, 148_500),   // 3
+            r(1920, 1080, 23.976, 74_176),  // 4
+            r(1920, 1080, 24.0, 74_250),    // 5
+            r(1920, 1080, 25.0, 74_250),    // 6
+            r(3840, 2160, 23.976, 296_703), // 7
+        ];
+        let fhd = (1920, 1080);
+        use ObnovaFilmu::*;
+        // podľa filmu ako doteraz
+        assert_eq!(rezim_filmu(&tv, Some(23.976), fhd, false, PodlaFilmu), Some((4, "podla_filmu")));
+        // 60: 23,976 → 59,94 (presne 3:2), 24 → 60,000; 30 → 60; 25 a 50 na 50 Hz (aj keď TV ponúka 1080p25)
+        assert_eq!(rezim_filmu(&tv, Some(24000.0 / 1001.0), fhd, false, Hz60), Some((2, "60_3_2")));
+        assert_eq!(rezim_filmu(&tv, Some(24.0), fhd, false, Hz60), Some((1, "60_3_2")));
+        assert_eq!(rezim_filmu(&tv, Some(30.0), fhd, false, Hz60), Some((1, "60")));
+        assert_eq!(rezim_filmu(&tv, Some(25.0), fhd, false, Hz60), Some((3, "50_2_2")));
+        assert_eq!(rezim_filmu(&tv, Some(50.0), fhd, false, Hz60), Some((3, "50_2_2")));
+        assert_eq!(rezim_filmu(&tv, Some(15.0), fhd, false, Hz60).map(|x| x.1), Some("film_ine"));
+        assert_eq!(rezim_filmu(&tv, None, fhd, false, Hz60).map(|x| x.1), Some("fps_neznama"));
+        // film 4K: podľa filmu (1080p23,976 – obvod obrazu by čítal 4K snímku 60× za s), nikdy 2160p60;
+        // s `vystup_4k=ano` voľba vlastníka (2160p23,976)
+        assert_eq!(rezim_filmu(&tv, Some(23.976), (3840, 2160), false, Hz60), Some((4, "video_4k")));
+        assert_eq!(rezim_filmu(&tv, Some(23.976), (3840, 2160), true, Hz60), Some((7, "vystup_4k")));
+        // 50: 23,976 aj 25 na 50 Hz, 30 podľa filmu
+        assert_eq!(rezim_filmu(&tv, Some(23.976), fhd, false, Hz50), Some((3, "50")));
+        assert_eq!(rezim_filmu(&tv, Some(25.0), fhd, false, Hz50), Some((3, "50")));
+        assert_eq!(rezim_filmu(&tv, Some(30.0), fhd, false, Hz50).map(|x| x.1), Some("film_30_60"));
+        // TV bez 60 Hz v Full HD → podľa filmu
+        let bez60 = [r(1920, 1080, 23.976, 74_176), r(1920, 1080, 50.0, 148_500)];
+        assert_eq!(rezim_filmu(&bez60, Some(23.976), fhd, false, Hz60), Some((0, "bez_60hz")));
+    }
+
+    /// H351: predvolenie – obraz u používateľa na Amlogic 60, inak podľa filmu; riadok v SKLENIK.TXT má prednosť.
+    #[test]
+    fn h351_volba_obnovy_podla_rezimu() {
+        use ObnovaFilmu::*;
+        assert_eq!(volba_obnovy(None, true, true), (Hz60, "pouzivatel_amlogic"));
+        assert_eq!(
+            volba_obnovy(None, true, false),
+            (PodlaFilmu, "predvolene"),
+            "RPi u používateľa bez zmeny"
+        );
+        assert_eq!(
+            volba_obnovy(None, false, true),
+            (PodlaFilmu, "predvolene"),
+            "krabičky vlastníka bez zmeny"
+        );
+        assert_eq!(volba_obnovy(Some(PodlaFilmu), true, true), (PodlaFilmu, "nastavenie"));
+        assert_eq!(volba_obnovy(Some(Hz60), false, true), (Hz60, "nastavenie"));
+        assert_eq!(volba_obnovy(Some(Hz50), false, false), (Hz50, "nastavenie"));
     }
 
     /// H49: video pri 4K režime Domova – prehrávač si režim vyberie sám (`rezim_pre_video`, nikdy 4K) a cieľ

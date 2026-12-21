@@ -377,6 +377,9 @@ pub struct StatistikaSynchronizacie {
     pub skratenych: u64,
     /// Snímky zobrazené dlhšie ako ich trvanie + P/2 (opakovanie navyše).
     pub opakovanych: u64,
+    /// **H351:** neskoré snímky, ktoré sa namiesto vynechania ukázali o jedno obnovenie (ďalšia snímka prišla
+    /// o jedno obnovenie neskôr) – len s [`Synchronizacia::nastav_odklad`].
+    pub odlozenych: u64,
     /// Odchýlka nástupu snímky voči hodinám (pts − c): súčet, najväčšia absolútna.
     pub sucet_odchylok_ns: i128,
     pub najvacsia_odchylka_ns: i64,
@@ -406,6 +409,8 @@ pub struct Synchronizacia {
     zobrazena: Option<i64>,
     zobrazeni: u32,
     statistika: StatistikaSynchronizacie,
+    /// H351: neskorú snímku radšej o obnovenie oneskoriť ako vynechať (len pri obnove ≥ 2× snímkovej frekvencie).
+    odklad: bool,
 }
 
 impl Synchronizacia {
@@ -416,7 +421,17 @@ impl Synchronizacia {
             zobrazena: None,
             zobrazeni: 0,
             statistika: StatistikaSynchronizacie::default(),
+            odklad: false,
         }
+    }
+
+    /// **H351 (film 23,976 sn./s na 60 Hz, rozvrh 3:2):** neskorá snímka – prišla až v obnovení, keď je na rade už
+    /// ďalšia – sa neuvoľní bez zobrazenia, ale ukáže sa jedno obnovenie a ďalšia snímka príde o jedno obnovenie
+    /// neskôr (odchýlka voči zvuku najviac 1 obnovenie, pri 60 Hz 16,7 ms). Len keď (a) by sa vynechala jediná
+    /// snímka, (b) ďalšia snímka trvá aspoň 2 obnovenia (pri 23,976 na 23,976 Hz nikdy – tam by sa posunul celý
+    /// rozvrh) a (c) ďalšia snímka je na rade až v tomto obnovení (nie už dávnejšie – inak by odklad rástol).
+    pub fn nastav_odklad(&mut self, zapnuty: bool) {
+        self.odklad = zapnuty;
     }
 
     /// Po posune: zabudne zobrazenú snímku a stranu hysterézie.
@@ -461,8 +476,19 @@ impl Synchronizacia {
             }
             _ => {}
         }
+        // H351: odklad neskorej snímky o jedno obnovenie namiesto vynechania (podmienky pri `nastav_odklad`)
+        let mut odlozena = false;
+        if self.odklad
+            && vybrana == Some(1)
+            && fronta.len() >= 2
+            && (fronta[1] as i128 - fronta[0] as i128) >= 2 * q
+            && rezerva(fronta[1]) < p
+        {
+            vybrana = Some(0);
+            odlozena = true;
+        }
         match vybrana {
-            Some(i) if skratenie(i) => self.strana = Strana::Skoro,
+            Some(i) if skratenie(i) || odlozena => self.strana = Strana::Skoro,
             None if opakovanie(self.zobrazeni + 1) => self.strana = Strana::Neskoro,
             _ => {}
         }
@@ -477,6 +503,7 @@ impl Synchronizacia {
                     s.skratenych += (zobrazena < 4 * f - 3 * q) as u64;
                 }
                 s.vynechanych += i as u64;
+                s.odlozenych += odlozena as u64;
                 // vynechaná snímka je skrátená, ak mala dostať aspoň jedno obnovenie (F > 3/4 P)
                 if 4 * (fronta[i] as i128 - fronta[0] as i128) > 3 * q * i as i128 {
                     s.skratenych += i as u64;
@@ -618,5 +645,107 @@ mod skusky {
         }
         let st = s.statistika();
         assert!(st.opakovanych + st.skratenych <= 1, "{st:?}");
+    }
+
+    /// H351: simulácia prehrávania – snímky s trvaním `f` ns, obnova `p` ns, snímka `j` je k dispozícii od času
+    /// `prichod(j)` (udalosť obnovenia pred jej zobrazením). Vráti (štatistika, počty obnovení zobrazených snímok,
+    /// najväčšia |pts − c| v ns okrem snímok, pre ktoré `neskora(j)`).
+    fn simuluj(
+        f: i64,
+        p: i64,
+        obnoveni: i64,
+        odklad: bool,
+        prichod: &dyn Fn(i64) -> i64,
+        neskora: &dyn Fn(i64) -> bool,
+    ) -> (StatistikaSynchronizacie, Vec<u32>, i64) {
+        let mut s = Synchronizacia::nova(0);
+        s.nastav_odklad(odklad);
+        let h = HodinyPrehravania::monotonne(0, 0);
+        let mut dalsia = 0i64; // prvá ešte nezobrazená snímka
+        let mut pocty: Vec<u32> = Vec::new();
+        let mut najviac = 0i64;
+        for k in 0..obnoveni {
+            let udalost = k * p;
+            let o = Obnova { monotonny_ns: udalost + p, perioda_ns: p };
+            let fronta: Vec<i64> =
+                (dalsia..dalsia + 4).filter(|&j| prichod(j) <= udalost).map(|j| j * f).collect();
+            let r = s.obnova(&h, o, &fronta);
+            match r.zobraz {
+                Some(i) => {
+                    let pts = fronta[i];
+                    if dalsia > 0 && !neskora(pts / f) {
+                        najviac = najviac.max((pts - (udalost + p)).abs());
+                    }
+                    dalsia = pts / f + 1;
+                    pocty.push(1);
+                }
+                None => {
+                    if let Some(x) = pocty.last_mut() {
+                        *x += 1;
+                    }
+                }
+            }
+        }
+        (*s.statistika(), pocty, najviac)
+    }
+
+    const F_23976: i64 = 41_708_333; // 1001/24000 s
+
+    /// H351: 23,976 sn./s na 60 Hz (aj 59,94 Hz) pri ideálnom prívode – rozvrh 3:2, žiadna snímka sa nevynechá,
+    /// odchýlka nástupu najviac 1 obnovenie.
+    #[test]
+    fn h351_rozvrh_3_2_bez_vynechania() {
+        for p in [16_666_667i64, 16_683_333] {
+            for odklad in [false, true] {
+                let (st, pocty, najviac) =
+                    simuluj(F_23976, p, 6000, odklad, &|j| j * F_23976 - 3 * F_23976, &|_| false);
+                assert_eq!(st.vynechanych, 0, "p={p} {st:?}");
+                assert_eq!(st.odlozenych, 0, "ideálny prívod – bez odkladu");
+                assert!(najviac <= p, "odchýlka {najviac} > obnova {p}");
+                // každá snímka 2 alebo 3 obnovenia (posledná môže byť neúplná)
+                let telo = &pocty[1..pocty.len() - 1];
+                assert!(telo.iter().all(|&n| n == 2 || n == 3), "p={p} {telo:?}");
+                let dvojok = telo.iter().filter(|&&n| n == 2).count();
+                let trojok = telo.len() - dvojok;
+                assert!(
+                    (dvojok as i64 - trojok as i64).abs() <= 2 + telo.len() as i64 / 200,
+                    "{dvojok}/{trojok}"
+                );
+            }
+        }
+    }
+
+    /// H351: neskorá snímka (každá 20. príde až v obnovení, keď je na rade ďalšia) – s odkladom sa nevynechá
+    /// (ukáže sa o obnovenie neskôr, odchýlka ≤ 1 obnovenie + chvenie 3:2), bez odkladu sa vynechá.
+    #[test]
+    fn h351_neskora_snimka_odklad_namiesto_vynechania() {
+        let p = 16_666_667i64;
+        // snímka j % 20 == 10 príde až tesne pred udalosťou, keď je na rade snímka j + 1
+        let neskora = |j: i64| j % 20 == 10;
+        let prichod =
+            |j: i64| if j % 20 == 10 { (j + 1) * F_23976 - p - p / 4 } else { j * F_23976 - 3 * F_23976 };
+        let (bez, _, _) = simuluj(F_23976, p, 6000, false, &prichod, &neskora);
+        assert!(bez.vynechanych >= 90, "bez odkladu sa neskoré vynechajú: {bez:?}");
+        let (s, _, najviac) = simuluj(F_23976, p, 6000, true, &prichod, &neskora);
+        assert_eq!(s.vynechanych, 0, "{s:?}");
+        assert!(s.odlozenych >= 90, "{s:?}");
+        // ostatné snímky (aj tá za neskorou) najviac 1 obnovenie za ideálnym rozvrhom 3:2 (ten má ≤ 1 obnovenie)
+        assert!(najviac <= 2 * p, "odchýlka {najviac}");
+        // obnova = snímková frekvencia (23,976 Hz): odklad sa neuplatní (posunul by celý rozvrh)
+        let prichod24 =
+            |j: i64| if j % 20 == 10 { (j + 1) * F_23976 - F_23976 - 1 } else { (j - 3) * F_23976 };
+        let (a, _, _) = simuluj(F_23976, F_23976, 2400, false, &prichod24, &neskora);
+        let (b, _, _) = simuluj(F_23976, F_23976, 2400, true, &prichod24, &neskora);
+        assert_eq!(a, b, "pri 23,976 Hz bez zmeny");
+        assert_eq!(b.odlozenych, 0);
+    }
+
+    /// H351: 25 sn./s na 50 Hz bez odkladu ako doteraz – každá snímka 2 obnovenia, nič sa nevynechá.
+    #[test]
+    fn h351_25_na_50_bez_zmeny() {
+        let (st, pocty, _) =
+            simuluj(40_000_000, 20_000_000, 3000, false, &|j| (j - 3) * 40_000_000, &|_| false);
+        assert_eq!(st.vynechanych, 0);
+        assert!(pocty[1..pocty.len() - 1].iter().all(|&n| n == 2), "{pocty:?}");
     }
 }

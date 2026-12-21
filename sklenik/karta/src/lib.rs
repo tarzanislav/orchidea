@@ -701,6 +701,50 @@ pub struct NastavenieZariadenia {
     /// na gigabite stabilný; nastaví sa raz pri pripojení a ďalej sa nemení. Chýba, `auto` alebo `1000` = plná
     /// ponuka čipu (bežná autonegociácia). Do šablóny sa nepíše (4 KB).
     pub siet_rychlost: Option<u32>,
+    /// **H351** – obnova televízora pri filme (`obnova_filmu=podla_filmu|60|50`): `podla_filmu` = režim podľa
+    /// snímkovej frekvencie ako doteraz (23,976 sn./s → 23,976 Hz); `60` = film 23,976/24/30 sn./s na 60 Hz (rozvrh
+    /// 3:2 podľa hodín zvuku, ako Android na X96), 25/50 sn./s ostáva podľa filmu (ako doteraz); `50` = všetko, čo
+    /// nie je 30/60 sn./s, na 50 Hz. Chýba = rozhodne KLÍČ (obraz u používateľa na Amlogic `60`, inak `podla_filmu`). Do šablóny sa
+    /// nepíše (4 KB).
+    pub obnova_filmu: Option<ObnovaFilmu>,
+    /// **H351 – skúška plynulosti** (`film_bez_zvuku=ano`): film z hardvérového dekodéra bez zvukovej stopy
+    /// (monotónne hodiny namiesto hodín zvuku) – porovnanie, či vynechávanie súvisí s hodinami zvuku. Chýba aj `nie`
+    /// = so zvukom; pri obraze u používateľa vždy `nie`. Do šablóny sa nepíše (4 KB).
+    pub film_bez_zvuku: Option<bool>,
+}
+
+/// **H351:** voľba `obnova_filmu=` v SKLENIK.TXT – podľa čoho sa volí obnova televízora pri filme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObnovaFilmu {
+    /// Obnova = snímková frekvencia filmu (alebo jej násobok) – ako pred H351.
+    PodlaFilmu,
+    /// 60 Hz pre film 23,976/24/30/60 sn./s (3:2), 25/50 sn./s podľa filmu (ako doteraz).
+    Hz60,
+    /// 50 Hz pre všetko okrem 30/60 sn./s.
+    Hz50,
+}
+
+impl ObnovaFilmu {
+    /// Rozbor hodnoty zo SKLENIK.TXT (`podla_filmu`, `film`, `auto`, `60`, `50`; aj s „Hz“).
+    pub fn z_textu(v: &str) -> Option<ObnovaFilmu> {
+        let v = v.trim().to_ascii_lowercase();
+        let v = v.strip_suffix("hz").unwrap_or(&v).trim_end();
+        match v {
+            "podla_filmu" | "podľa_filmu" | "film" | "auto" => Some(ObnovaFilmu::PodlaFilmu),
+            "60" => Some(ObnovaFilmu::Hz60),
+            "50" => Some(ObnovaFilmu::Hz50),
+            _ => None,
+        }
+    }
+
+    /// Slovo do denníka a do SKLENIK.TXT.
+    pub fn slovo(self) -> &'static str {
+        match self {
+            ObnovaFilmu::PodlaFilmu => "podla_filmu",
+            ObnovaFilmu::Hz60 => "60",
+            ObnovaFilmu::Hz50 => "50",
+        }
+    }
 }
 
 /// **H347:** predvolené úspory siete, ktoré siahajú na linku – vypnuté (jediné miesto, kde sa dajú vrátiť všetkým
@@ -1010,6 +1054,18 @@ impl NastavenieZariadenia {
                     Some(m) => n.novinky = Some(m),
                     None => upozornenia.push(format!("riadok {}: novinky má byť ano alebo nie", i + 1)),
                 },
+                "obnova_filmu" => match ObnovaFilmu::z_textu(v) {
+                    Some(o) => n.obnova_filmu = Some(o),
+                    None if v.is_empty() => n.obnova_filmu = None,
+                    None => upozornenia
+                        .push(format!("riadok {}: obnova_filmu má byť podla_filmu, 60 alebo 50", i + 1)),
+                },
+                "film_bez_zvuku" => match ano_nie(v) {
+                    Some(m) => n.film_bez_zvuku = Some(m),
+                    None => {
+                        upozornenia.push(format!("riadok {}: film_bez_zvuku má byť ano alebo nie", i + 1))
+                    }
+                },
                 "vystup_4k" => match ano_nie(v) {
                     Some(m) => n.vystup_4k = Some(m),
                     None => upozornenia.push(format!("riadok {}: vystup_4k má byť ano alebo nie", i + 1)),
@@ -1151,6 +1207,7 @@ impl NastavenieZariadenia {
         self.vytah_verejnych = Some(false);
         self.hyfa_odomykanie = Some(false);
         self.hyfa_oprava = Some(false);
+        self.film_bez_zvuku = Some(false);
         self.domov.get_or_insert(true);
         self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
         self.zhasni_min.get_or_insert(POUZIVATEL_ZHASNI_MIN);
@@ -1778,6 +1835,35 @@ mod skusky {
     }
 
     /// **H284:** `nocny_pokus=` – karta overí len tvar, význam kódu určí KLÍČ; do šablóny sa nepíše.
+    /// H351: rozbor `obnova_filmu=`.
+    #[test]
+    fn h351_obnova_filmu_rozbor() {
+        // H351: obnova pri filme
+        assert_eq!(NastavenieZariadenia::z_textu("").0.obnova_filmu, None);
+        for (t, o) in [
+            ("obnova_filmu=60\n", ObnovaFilmu::Hz60),
+            ("obnova_filmu=60Hz\n", ObnovaFilmu::Hz60),
+            ("obnova_filmu=50\n", ObnovaFilmu::Hz50),
+            ("obnova_filmu=podla_filmu\n", ObnovaFilmu::PodlaFilmu),
+            ("obnova_filmu=Podľa_filmu\n", ObnovaFilmu::PodlaFilmu),
+        ] {
+            let (z, u) = NastavenieZariadenia::z_textu(t);
+            assert_eq!((z.obnova_filmu, u.len()), (Some(o), 0), "{t}");
+            assert_eq!(ObnovaFilmu::z_textu(o.slovo()), Some(o));
+        }
+        let (z, u) = NastavenieZariadenia::z_textu("obnova_filmu=24\n");
+        assert_eq!((z.obnova_filmu, u.len()), (None, 1));
+        assert!(u[0].contains("obnova_filmu"));
+        assert!(!blok_prepinacov().contains("obnova_filmu"));
+        // skúška C: film bez zvuku – len výslovne, u používateľa nikdy
+        assert_eq!(NastavenieZariadenia::z_textu("").0.film_bez_zvuku, None);
+        assert_eq!(NastavenieZariadenia::z_textu("film_bez_zvuku=ano\n").0.film_bez_zvuku, Some(true));
+        let (z, u) = NastavenieZariadenia::z_textu("film_bez_zvuku=ano\nrezim=pouzivatel\n");
+        assert_eq!((z.film_bez_zvuku, u.len()), (Some(false), 0));
+        assert_eq!(NastavenieZariadenia::z_textu("film_bez_zvuku=mozno\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("film_bez_zvuku"));
+    }
+
     #[test]
     fn h284_nocny_pokus() {
         assert_eq!(NastavenieZariadenia::z_textu("meno=x\n").0.nocny_pokus, None);
