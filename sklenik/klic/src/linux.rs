@@ -4615,7 +4615,8 @@ pub fn spusti() {
                             "aktualizácie (H350): obraz u používateľa – kanál vypnutý (aktualizacie_pouzivatel=nie)",
                         );
                     } else {
-                        crate::aktualizacia_pouzivatel::spusti();
+                        // H356: `kanal_pouzivatel=skuska` – skúšobné vydanie (vlastníkova 02 pred vydaním rodine)
+                        crate::aktualizacia_pouzivatel::spusti(n.kanal_pouzivatel_skuska == Some(true));
                     }
                 }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),

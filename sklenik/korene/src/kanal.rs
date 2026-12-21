@@ -28,6 +28,12 @@ use orchidea_kryptografia::Odtlacok;
 pub const ZNACKA: &str = "pouzivatel-stabilne";
 /// Hodnota riadku `kanal=` v podpísanom stave (podpis iného kanála tu neplatí).
 pub const KANAL: &str = "pouzivatel-stabilne";
+/// **H356 – skúšobný kanál:** značka vydania pre krabičky s `kanal_pouzivatel=skuska` v SKLENIK.TXT (vlastníkova 02
+/// pred vydaním do `pouzivatel-stabilne`). Súbory, podpis aj riadok `kanal=` ([`KANAL`]) sú **presne tie isté** –
+/// overená verzia sa zo skúšky do stabilného kanála len prenesie, nepodpisuje sa znova.
+pub const ZNACKA_SKUSKA: &str = "pouzivatel-skuska";
+/// Vydania repozitára (verejné – bez prihlásenia, bez API).
+pub const VYDANIA: &str = "https://github.com/tarzanislav/orchidea/releases/download";
 /// Adresa súborov vydania (verejné vydanie – bez prihlásenia, bez API).
 pub const ADRESA: &str = "https://github.com/tarzanislav/orchidea/releases/download/pouzivatel-stabilne";
 /// Stav kanála.
@@ -50,9 +56,29 @@ pub fn subor_vydania(druh: &str, arch: &str, cesta: &str) -> String {
     format!("{druh}-{arch}--{}", cesta.replace('/', "--"))
 }
 
-/// Úplná adresa súboru vydania.
+/// Úplná adresa súboru vydania (stabilný kanál [`ZNACKA`]).
 pub fn adresa(subor: &str) -> String {
     format!("{ADRESA}/{subor}")
+}
+
+/// **H356:** značka vydania podľa nastavenia `kanal_pouzivatel` – `skuska` = [`ZNACKA_SKUSKA`], inak [`ZNACKA`].
+pub fn znacka(skuska: bool) -> &'static str {
+    if skuska { ZNACKA_SKUSKA } else { ZNACKA }
+}
+
+/// **H356:** úplná adresa súboru vydania so značkou `znacka`.
+pub fn adresa_v(znacka: &str, subor: &str) -> String {
+    format!("{VYDANIA}/{znacka}/{subor}")
+}
+
+/// **H356:** voľba kanála z textu (`stabilny` / `skuska`, aj s diakritikou; prázdne = stabilný) – `Some(true)` =
+/// skúšobný. Rovnaké slová berie SKLENIK.TXT (`kanal_pouzivatel=`) aj nástroj `--kanal-vydanie`.
+pub fn volba_kanala(t: &str) -> Option<bool> {
+    match t.trim().to_lowercase().as_str() {
+        "" | "stabilny" | "stabilný" | "stabilne" | "stabilné" => Some(false),
+        "skuska" | "skúška" => Some(true),
+        _ => None,
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -368,5 +394,26 @@ mod skusky {
         assert!(over(stav.as_bytes(), &podpis(&t, stav.as_bytes()).unwrap(), VEREJNY_KLUC).is_err());
         assert_eq!(subor_vydania("klic", "aarch64", "usr/share/a.b"), "klic-aarch64--usr--share--a.b");
         assert!(adresa(STAV).ends_with("/releases/download/pouzivatel-stabilne/stav-pouzivatel.txt"));
+    }
+
+    /// **H356:** skúšobný kanál – značka podľa nastavenia, adresa; stabilný kanál ostáva presne ako H350.
+    #[test]
+    fn h356_znacka_kanala() {
+        assert_eq!(znacka(false), "pouzivatel-stabilne");
+        assert_eq!(znacka(true), "pouzivatel-skuska");
+        assert_eq!(adresa_v(znacka(false), STAV), adresa(STAV));
+        assert_eq!(
+            adresa_v(znacka(true), PODPIS),
+            "https://github.com/tarzanislav/orchidea/releases/download/pouzivatel-skuska/stav-pouzivatel.podpis"
+        );
+        for (t, v) in
+            [("", Some(false)), ("stabilny", Some(false)), (" Skúška ", Some(true)), ("skuska", Some(true))]
+        {
+            assert_eq!(volba_kanala(t), v, "{t}");
+        }
+        assert_eq!(volba_kanala("beta"), None);
+        // podpísaný stav je v oboch kanáloch ten istý (riadok kanal= sa nemení)
+        let stav = stav_z_popisu(&balik("bbb2222", 2000, b"KLIC"));
+        assert!(stav.contains("kanal=pouzivatel-stabilne") && !stav.contains(ZNACKA_SKUSKA));
     }
 }

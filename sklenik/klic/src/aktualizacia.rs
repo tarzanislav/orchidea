@@ -22,6 +22,9 @@
 //! tie isté. Potvrdenie namiesto odpovede zberača: posudok zdravia + 15 min behu ([`potvrdenie_smie`]); reštart do
 //! pripravenej verzie len keď sa nepozerá ([`smie_restart_bez_zberaca`]).
 //!
+//! **H356:** verzia z kanála používateľa má [`NAJVIAC_POKUSOV_BEZ_ZBERACA`] (4) pokusy (`najviac=` v `stav.txt`)
+//! a štart po vypnutí prúdu sa jej neráta ([`odpust_studeny`] – záznamník pádov); krabičky so zberačom bez zmeny.
+//!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
 //! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
@@ -48,8 +51,16 @@ const KARTA: &str = "ORCHIDEA_KARTA";
 const BOD: &str = "/run/karta-aktualizacia";
 /// Kam štartér skopíruje nový KLÍČ (`/run` je tmpfs v pamäti).
 const KLIC_V_PAMATI: &str = "/run/orchidea-klic";
-/// Najviac nepotvrdených štartov jednej verzie.
+/// Najviac nepotvrdených štartov jednej verzie (krabičky vlastníka so zberačom).
 pub const NAJVIAC_POKUSOV: u32 = 2;
+/// **H356 – obraz u používateľa (bez zberača):** najviac nepotvrdených štartov verzie z kanála. U rodiny nikto nič
+/// neopraví a prúd sa vypína aj uprostred skúšky – 4 pokusy namiesto 2 (zapíše sa do `stav.txt` pri príprave
+/// verzie, takže štartér ho pozná ešte pred prečítaním SKLENIK.TXT).
+pub const NAJVIAC_POKUSOV_BEZ_ZBERACA: u32 = 4;
+/// **H356:** najviac štartov skúšanej verzie po vypnutí prúdu, ktoré sa nerátajú ako pokus ([`odpust_studeny`]) –
+/// poistka, keby záznamník pádov po resete strážnym časovačom vyzeral ako po vypnutí prúdu (aj tak sa verzia
+/// spustí najviac `NAJVIAC_POKUSOV_BEZ_ZBERACA + NAJVIAC_STUDENYCH` ráz).
+pub const NAJVIAC_STUDENYCH: u32 = 6;
 /// Do kedy musí nová verzia dostať overenú odpoveď zberača.
 const LEHOTA_POTVRDENIA: Duration = Duration::from_secs(15 * 60);
 /// **H350:** obraz u používateľa – krabička bez zberača (aktualizácie z podpísaného kanála GitHubu). Krabičky
@@ -189,9 +200,7 @@ pub fn popis_rezimu() -> String {
         Rezim::Potvrdena(v) => format!("aktualizácia {v} (potvrdená) · karta {karta}"),
         Rezim::NaSkuske { verzia, pokus } => {
             let potvrdena = if POTVRDENE.load(Ordering::Relaxed) { ", potvrdená" } else { "" };
-            format!(
-                "aktualizácia {verzia} na skúške (pokus {pokus} z {NAJVIAC_POKUSOV}{potvrdena}) · karta {karta}"
-            )
+            format!("aktualizácia {verzia} na skúške (pokus {pokus}{potvrdena}) · karta {karta}")
         }
     }
 }
@@ -207,6 +216,11 @@ pub struct Stav {
     pub pokusov: u32,
     /// Verzie, ktoré zlyhali (nikdy znova).
     pub zlyhane: Vec<String>,
+    /// **H356:** najviac pokusov skúšanej verzie (0 = [`NAJVIAC_POKUSOV`]; verzia z kanála používateľa
+    /// [`NAJVIAC_POKUSOV_BEZ_ZBERACA`]). V súbore len keď nie je 0 – stav krabičiek vlastníka sa nemení.
+    pub najviac: u32,
+    /// **H356:** koľko štartov skúšanej verzie po vypnutí prúdu sa neratalo ako pokus ([`odpust_studeny`]).
+    pub studenych: u32,
 }
 
 impl Stav {
@@ -218,6 +232,9 @@ impl Stav {
                 Some(("dobra", h)) => s.dobra = verzia(h),
                 Some(("skusana", h)) => s.skusana = verzia(h),
                 Some(("pokusov", h)) => s.pokusov = h.trim().parse().unwrap_or(NAJVIAC_POKUSOV),
+                // H356: poškodená hodnota = predvolené 2 pokusy, odpustené štarty vyčerpané
+                Some(("najviac", h)) => s.najviac = h.trim().parse().unwrap_or(0),
+                Some(("studenych", h)) => s.studenych = h.trim().parse().unwrap_or(NAJVIAC_STUDENYCH),
                 Some(("zlyhane", h)) => {
                     s.zlyhane =
                         h.split_whitespace().filter(|v| balik::platna_verzia(v)).map(String::from).collect()
@@ -236,14 +253,33 @@ impl Stav {
             self.skusana.as_deref().unwrap_or(""),
             self.pokusov,
             self.zlyhane.join(" ")
-        )
+        ) + &if self.najviac != 0 || self.studenych != 0 {
+            format!("najviac={}\nstudenych={}\n", self.najviac, self.studenych)
+        } else {
+            String::new()
+        }
+    }
+
+    /// **H356:** najviac pokusov skúšanej verzie (0 alebo nezmysel → [`NAJVIAC_POKUSOV`]).
+    pub fn limit_pokusov(&self) -> u32 {
+        match self.najviac {
+            0 => NAJVIAC_POKUSOV,
+            n => n.min(NAJVIAC_POKUSOV_BEZ_ZBERACA),
+        }
+    }
+
+    /// **H356:** skúška skončila (potvrdená alebo zlyhala) – počty skúšky na nulu.
+    fn koniec_skusky(&mut self) {
+        self.skusana = None;
+        self.pokusov = 0;
+        self.najviac = 0;
+        self.studenych = 0;
     }
 
     /// Verzia zlyhala: už sa nespustí ani nenainštaluje.
     pub fn zlyhala(&mut self, v: &str) {
         if self.skusana.as_deref() == Some(v) {
-            self.skusana = None;
-            self.pokusov = 0;
+            self.koniec_skusky();
         }
         if self.dobra.as_deref() == Some(v) {
             self.dobra = None;
@@ -269,7 +305,7 @@ pub enum Volba {
 /// Rozhodnutie štartéra (zmení stav: pokus sa zapíše pred spustením, vyčerpaná verzia zlyhala).
 pub fn rozhodni(s: &mut Stav) -> Volba {
     if let Some(v) = s.skusana.clone() {
-        if s.pokusov < NAJVIAC_POKUSOV {
+        if s.pokusov < s.limit_pokusov() {
             s.pokusov += 1;
             return Volba::NaSkuske(v, s.pokusov);
         }
@@ -279,6 +315,57 @@ pub fn rozhodni(s: &mut Stav) -> Volba {
         Some(v) => Volba::Potvrdena(v.clone()),
         None => Volba::ZKarty,
     }
+}
+
+/// **H356:** ako skončil predošlý štart – podľa záznamníka pádov (pstore/ramoops, R216). Pamäť záznamníka prežije
+/// teplý reštart (strážny časovač, pád jadra, `reboot` – aj reštart skúšky bez potvrdenia), ale nie vypnutie prúdu.
+/// X96 a C4 ho majú v popise hardvéru (CI, `ramoops@20000000`); konzola jadra sa doň píše stále, takže po každom
+/// teplom reštarte je v ňom aspoň jeden záznam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredoslyKoniec {
+    /// v záznamníku je niečo z predošlého štartu – teplý reštart (pád, strážny časovač, reštart)
+    Teply,
+    /// záznamník je zapnutý a prázdny – vypnutie prúdu (alebo prvý štart)
+    Studeny,
+    /// doska záznamník nemá – nedá sa rozlíšiť (každý štart je pokus)
+    Nezname,
+}
+
+/// **H356:** záznamník pádov pri štarte (štartér – pred KLÍČOM z karty aj pred novou verziou; nič nemaže).
+fn predosly_koniec() -> PredoslyKoniec {
+    const KOREN: &str = "/sys/fs/pstore";
+    let _ = fs::create_dir_all(KOREN);
+    let _ = sys::pripoj("pstore", KOREN, "pstore", sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC);
+    let zaznamov = fs::read_dir(KOREN).map(|d| d.flatten().count()).unwrap_or(0);
+    predosly_koniec_z(zaznamov, Path::new("/dev/pmsg0").exists())
+}
+
+/// [`predosly_koniec`] z počtu záznamov v pstore a z toho, či doska má záznamník (`/dev/pmsg0`).
+fn predosly_koniec_z(zaznamov: usize, ma_zaznamnik: bool) -> PredoslyKoniec {
+    match (zaznamov, ma_zaznamnik) {
+        (1.., _) => PredoslyKoniec::Teply,
+        (0, true) => PredoslyKoniec::Studeny,
+        (0, false) => PredoslyKoniec::Nezname,
+    }
+}
+
+/// **H356 – vypnutie prúdu nie je zlyhanie:** v obraze u používateľa (verzia z kanála, [`Stav::najviac`] >
+/// [`NAJVIAC_POKUSOV`]) sa pokus skúšanej verzie ráta len pri páde, strážnom časovači, reštarte bez potvrdenia
+/// (všetko teplý reštart) alebo zlom posudku zdravia (ten verziu označí za zlyhanú hneď). Keď predošlý štart
+/// skúšanej verzie skončil **vypnutím prúdu** (záznamník prázdny), pokus sa vráti – najviac
+/// [`NAJVIAC_STUDENYCH`] ráz. Krabičky vlastníka (so zberačom) bez zmeny. Vráti `true`, keď sa pokus vrátil.
+pub fn odpust_studeny(s: &mut Stav, koniec: PredoslyKoniec) -> bool {
+    if koniec == PredoslyKoniec::Studeny
+        && s.skusana.is_some()
+        && s.pokusov > 0
+        && s.najviac > NAJVIAC_POKUSOV
+        && s.studenych < NAJVIAC_STUDENYCH
+    {
+        s.pokusov -= 1;
+        s.studenych += 1;
+        return true;
+    }
+    false
 }
 
 /// Kam sa súbor balíka dostane v systéme v pamäti (`None` – nepovolené).
@@ -514,6 +601,8 @@ fn startuj_vnutri() {
         }
         std::thread::sleep(Duration::from_millis(250));
     };
+    // H356: ako skončil predošlý štart (vypnutie prúdu sa v obraze u používateľa nepočíta ako pokus)
+    let koniec = predosly_koniec();
     for n in &nosice {
         // H328: aktualizácia sa spúšťa len z disku zapísaného Zapisovačom (má nastavenie) – priečinok
         // `aktualizacia` na cudzom disku (USB kľúč s filmami) štartér nespustí
@@ -521,7 +610,8 @@ fn startuj_vnutri() {
             continue;
         }
         let koren = Path::new(BOD).join(PRIECINOK);
-        let Some((volba, zapis, zlyhanie)) = vyber_verziu(&koren, Path::new("/"), &mut |t| hlas(&t)) else {
+        let Some((volba, zapis, zlyhanie)) = vyber_verziu(&koren, Path::new("/"), koniec, &mut |t| hlas(&t))
+        else {
             odpoj();
             continue;
         };
@@ -554,10 +644,21 @@ fn startuj_vnutri() {
 fn vyber_verziu(
     koren: &Path,
     pamat: &Path,
+    koniec: PredoslyKoniec,
     hlas: &mut dyn FnMut(String),
 ) -> Option<(Option<(String, String)>, std::io::Result<()>, bool)> {
     let mut stav = citaj_stav(koren)?;
     let povodny = stav.clone();
+    if odpust_studeny(&mut stav, koniec) {
+        hlas(format!(
+            "aktualizácia (H356): predošlý štart verzie {} skončil vypnutím prúdu – pokus sa neráta ({} z {}, \
+             odpustené {} z {NAJVIAC_STUDENYCH})",
+            stav.skusana.as_deref().unwrap_or("?"),
+            stav.pokusov,
+            stav.limit_pokusov(),
+            stav.studenych
+        ));
+    }
     let mut zlyhanie = false;
     let volba = loop {
         match rozhodni(&mut stav) {
@@ -566,7 +667,8 @@ fn vyber_verziu(
                 Ok(()) => {
                     break Some((
                         format!("skuska {v} {p}"),
-                        format!("aktualizácia {v} na skúške, pokus {p}"),
+                        // H356: počet pokusov pozná len štartér (stav.txt) – 2 so zberačom, 4 bez neho
+                        format!("aktualizácia {v} na skúške, pokus {p} z {}", stav.limit_pokusov()),
                     ));
                 }
                 Err(e) => {
@@ -652,7 +754,7 @@ pub fn zacni_skusku() {
         ZDRAVIE.store(ZDRAVIE_POSUDZUJE, Ordering::SeqCst);
     }
     hlas(&format!(
-        "aktualizácia (R264): verzia {verzia} na skúške (pokus {pokus} z {NAJVIAC_POKUSOV}) – potvrdí ju odpoveď \
+        "aktualizácia (R264): verzia {verzia} na skúške (pokus {pokus}) – potvrdí ju odpoveď \
          zberača a posudok zdravia (H328) do 15 min"
     ));
     let _ = std::thread::Builder::new().name("skuska-verzie".into()).spawn(move || {
@@ -996,8 +1098,7 @@ fn potvrd(v: &str) -> Result<(), String> {
         {
             let _ = fs::remove_dir_all(koren.join(&stara));
         }
-        s.skusana = None;
-        s.pokusov = 0;
+        s.koniec_skusky();
         zapis_stav(&koren, &s).map_err(|e| e.to_string())
     })();
     odpoj();
@@ -1342,6 +1443,34 @@ pub fn priprav_z_kanala(
     }
 }
 
+/// **H356:** malý súbor klienta kanála používateľa (počítadlá dní – odklad teplom, čakanie na okno zápisu, zlyhané
+/// overenie certifikátu) v priečinku aktualizácie na spúšťacom disku: prežije reštart aj vypnutie prúdu. Zapisuje sa
+/// len keď sa počet zmení (najviac raz za deň za každé počítadlo), niekoľko desiatok bajtov.
+const SUBOR_KANALA: &str = "kanal.txt";
+
+/// **H356:** prečíta [`SUBOR_KANALA`] (`None` – nie je alebo disk nie je).
+pub fn citaj_subor_kanala() -> Option<String> {
+    let _z = KARTA_ZAMOK.lock();
+    let koren = pripoj_nosic().ok()?;
+    let t = fs::read_to_string(koren.join(SUBOR_KANALA)).ok();
+    odpoj();
+    t
+}
+
+/// **H356:** zapíše [`SUBOR_KANALA`] (len spúšťací disk – [`pripoj_nosic`]).
+pub fn zapis_subor_kanala(text: &str) -> Result<(), String> {
+    let _z = KARTA_ZAMOK.lock();
+    let koren = pripoj_nosic()?;
+    let r = (|| {
+        fs::create_dir_all(&koren)?;
+        let mut f = fs::File::create(koren.join(SUBOR_KANALA))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    odpoj();
+    r.map_err(|e| format!("{SUBOR_KANALA}: {e}"))
+}
+
 /// Uloží stiahnutú verziu na kartu ako skúšanú. Pred zápisom zmaže nepoužívané verzie (aj napoly zapísané po
 /// starších chybách) a overí, že sa verzia zmestí aj s rezervou pre záznamy merania; pri akejkoľvek chybe zápisu
 /// napoly zapísanú verziu zmaže (A 3. 12. 2026: plná karta na 03 – meranie sa nedalo zapísať).
@@ -1419,6 +1548,9 @@ fn zapis_verziu(koren: &Path, d: &Path, st: &balik::Stiahnuty, treba: u64) -> Re
     let mut stav = citaj_stav(koren).unwrap_or_default();
     stav.skusana = Some(v.clone());
     stav.pokusov = 0;
+    // H356: verzia z kanála používateľa (bez zberača) má 4 pokusy a vypnutie prúdu sa jej neráta
+    stav.najviac = if BEZ_ZBERACA.load(Ordering::SeqCst) { NAJVIAC_POKUSOV_BEZ_ZBERACA } else { 0 };
+    stav.studenych = 0;
     stav.zlyhane.retain(|z| z != v);
     zapis_stav(koren, &stav).map_err(|e| chyba(&STAV, e))?;
     // staré verzie preč (ostane potvrdená a táto)
@@ -1804,8 +1936,13 @@ mod skusky {
             skusana: Some("def5678".into()),
             pokusov: 1,
             zlyhane: vec!["0000001".into()],
+            ..Default::default()
         };
         assert_eq!(Stav::z_textu(&s.do_textu()), s);
+        // H356: krabička vlastníka – súbor bez nových riadkov (ako pred H356)
+        assert!(!s.do_textu().contains("najviac") && !s.do_textu().contains("studenych"));
+        let u = Stav { najviac: NAJVIAC_POKUSOV_BEZ_ZBERACA, studenych: 2, ..s.clone() };
+        assert_eq!(Stav::z_textu(&u.do_textu()), u);
         assert_eq!(Stav::z_textu(""), Stav::default());
         // poškodené hodnoty: neplatná verzia sa zahodí, neplatný počet = vyčerpané pokusy
         let z = Stav::z_textu("skusana=../x\npokusov=?\ndobra=abc1234\n");
@@ -1835,6 +1972,91 @@ mod skusky {
         }
         assert_eq!(s.zlyhane.len(), PAMATAJ_ZLYHANE);
         assert_eq!(s.zlyhane.last().map(String::as_str), Some("v000039"));
+    }
+
+    /// **H356:** obraz u používateľa – 4 pokusy; štart po vypnutí prúdu (záznamník prázdny) sa neráta, teplý reštart
+    /// (pád, strážny časovač, reštart bez potvrdenia) áno; poistka najviac [`NAJVIAC_STUDENYCH`]; so zberačom bez zmeny.
+    #[test]
+    fn h356_styri_pokusy_a_vypnutie_pruadu() {
+        assert_eq!(predosly_koniec_z(2, true), PredoslyKoniec::Teply);
+        assert_eq!(predosly_koniec_z(1, false), PredoslyKoniec::Teply);
+        assert_eq!(predosly_koniec_z(0, true), PredoslyKoniec::Studeny);
+        assert_eq!(predosly_koniec_z(0, false), PredoslyKoniec::Nezname);
+        let skusana = || Stav {
+            dobra: Some("dobra01".into()),
+            skusana: Some("nova002".into()),
+            najviac: NAJVIAC_POKUSOV_BEZ_ZBERACA,
+            ..Default::default()
+        };
+        // 4 teplé (alebo nerozlíšiteľné) štarty → zlyhala
+        let mut s = skusana();
+        for p in 1..=4 {
+            assert!(!odpust_studeny(&mut s, PredoslyKoniec::Teply));
+            assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), p));
+        }
+        assert!(!odpust_studeny(&mut s, PredoslyKoniec::Nezname));
+        assert_eq!(rozhodni(&mut s), Volba::Potvrdena("dobra01".into()), "po 4 pokusoch predošlá");
+        assert_eq!(s.zlyhane, ["nova002"]);
+        assert_eq!((s.najviac, s.studenych), (0, 0), "skúška skončila – počty na nulu");
+        // vypnutie prúdu počas skúšky sa neráta – ani 10-krát po sebe nespôsobí návrat … do poistky
+        let mut s = skusana();
+        assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), 1));
+        for _ in 0..NAJVIAC_STUDENYCH {
+            assert!(odpust_studeny(&mut s, PredoslyKoniec::Studeny));
+            assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), 1));
+        }
+        assert_eq!(s.studenych, NAJVIAC_STUDENYCH);
+        // … potom sa už ráta (poistka proti nekonečnému skúšaniu)
+        assert!(!odpust_studeny(&mut s, PredoslyKoniec::Studeny));
+        for p in 2..=4 {
+            assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), p));
+        }
+        assert_eq!(rozhodni(&mut s), Volba::Potvrdena("dobra01".into()));
+        // bez spusteného pokusu (pokusov 0) nie je čo odpustiť
+        let mut s = skusana();
+        assert!(!odpust_studeny(&mut s, PredoslyKoniec::Studeny));
+        // so zberačom (najviac 0) bez zmeny: 2 pokusy a vypnutie prúdu je pokus
+        let mut s = Stav { najviac: 0, ..skusana() };
+        assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), 1));
+        assert!(!odpust_studeny(&mut s, PredoslyKoniec::Studeny));
+        assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), 2));
+        assert_eq!(rozhodni(&mut s), Volba::Potvrdena("dobra01".into()));
+        // poškodený počet pokusov v súbore nikdy nedá viac ako 4
+        assert_eq!(Stav { najviac: 99, ..skusana() }.limit_pokusov(), NAJVIAC_POKUSOV_BEZ_ZBERACA);
+        assert_eq!(Stav::z_textu("skusana=nova002\nnajviac=x\n").limit_pokusov(), NAJVIAC_POKUSOV);
+        assert_eq!(Stav::z_textu("skusana=nova002\nstudenych=?\n").studenych, NAJVIAC_STUDENYCH);
+    }
+
+    /// **H356:** štartér na dočasnej karte – po vypnutí prúdu sa pokus vráti a zapíše; uloženie verzie bez zberača
+    /// zapíše 4 pokusy, so zberačom nič navyše.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h356_starter_po_vypnuti_pruadu() {
+        let karta = docasny("karta-h356");
+        let pamat = docasny("pamat-h356");
+        verzia_na_karte(&karta, "dobra01", b"KLIC-DOBRY");
+        verzia_na_karte(&karta, "nova002", b"KLIC-NOVY");
+        let stav = Stav {
+            dobra: Some("dobra01".into()),
+            skusana: Some("nova002".into()),
+            pokusov: 1,
+            najviac: NAJVIAC_POKUSOV_BEZ_ZBERACA,
+            ..Default::default()
+        };
+        zapis_stav(&karta, &stav).unwrap();
+        let mut hlasenia = Vec::new();
+        let (volba, zapis, _) =
+            vyber_verziu(&karta, &pamat, PredoslyKoniec::Studeny, &mut |t| hlasenia.push(t)).unwrap();
+        assert_eq!(volba.unwrap().0, "skuska nova002 1", "pokus po vypnutí prúdu sa neráta");
+        assert!(zapis.is_ok());
+        let s = citaj_stav(&karta).unwrap();
+        assert_eq!((s.pokusov, s.studenych, s.najviac), (1, 1, NAJVIAC_POKUSOV_BEZ_ZBERACA));
+        assert!(hlasenia.iter().any(|h| h.contains("vypnutím prúdu")), "{hlasenia:?}");
+        // teplý reštart (pád, strážny časovač) – pokus sa ráta
+        let (volba, _, _) = vyber_verziu(&karta, &pamat, PredoslyKoniec::Teply, &mut |_| {}).unwrap();
+        assert_eq!(volba.unwrap().0, "skuska nova002 2");
+        let _ = fs::remove_dir_all(&karta);
+        let _ = fs::remove_dir_all(&pamat);
     }
 
     #[test]
@@ -1892,7 +2114,8 @@ mod skusky {
             Stav { dobra: Some("dobra01".into()), skusana: Some("nova002".into()), ..Default::default() };
         zapis_stav(&karta, &stav).unwrap();
         let mut hlasenia = Vec::new();
-        let (volba, zapis, zlyhanie) = vyber_verziu(&karta, &pamat, &mut |t| hlasenia.push(t)).unwrap();
+        let (volba, zapis, zlyhanie) =
+            vyber_verziu(&karta, &pamat, PredoslyKoniec::Nezname, &mut |t| hlasenia.push(t)).unwrap();
         assert_eq!(volba.unwrap().0, "skuska nova002 1");
         assert!(zapis.is_ok() && !zlyhanie);
         assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-NOVY");
@@ -1900,7 +2123,8 @@ mod skusky {
         assert_eq!(citaj_stav(&karta).unwrap().pokusov, 1, "pokus zapísaný na kartu pred spustením");
         // karta pokazila súbor novej verzie → zlyhala, spustí sa potvrdená
         fs::write(karta.join("nova002").join("init"), b"KLIC-NOVX").unwrap();
-        let (volba, _, zlyhanie) = vyber_verziu(&karta, &pamat, &mut |t| hlasenia.push(t)).unwrap();
+        let (volba, _, zlyhanie) =
+            vyber_verziu(&karta, &pamat, PredoslyKoniec::Nezname, &mut |t| hlasenia.push(t)).unwrap();
         assert_eq!(volba.unwrap().0, "dobra dobra01");
         assert!(zlyhanie);
         assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-DOBRY");
@@ -1909,11 +2133,12 @@ mod skusky {
         assert!(hlasenia.iter().any(|h| h.contains("nova002") && h.contains("nesedí")), "{hlasenia:?}");
         // aj potvrdená poškodená → KLÍČ z karty, nič sa nespustí
         fs::write(karta.join("dobra01").join(POPIS), b"druh=klic\n").unwrap();
-        let (volba, _, zlyhanie) = vyber_verziu(&karta, &pamat, &mut |_| {}).unwrap();
+        let (volba, _, zlyhanie) =
+            vyber_verziu(&karta, &pamat, PredoslyKoniec::Nezname, &mut |_| {}).unwrap();
         assert!(volba.is_none() && zlyhanie);
         assert_eq!(citaj_stav(&karta).unwrap().dobra, None);
         // bez stavu štartér nerobí nič
-        assert!(vyber_verziu(&pamat, &pamat, &mut |_| {}).is_none());
+        assert!(vyber_verziu(&pamat, &pamat, PredoslyKoniec::Nezname, &mut |_| {}).is_none());
         let _ = fs::remove_dir_all(&karta);
         let _ = fs::remove_dir_all(&pamat);
     }
@@ -1950,7 +2175,7 @@ mod skusky {
         );
         assert!(!karta.join("stara00").exists(), "stará verzia zmazaná");
         assert!(karta.join("dobra01").exists(), "potvrdená ostáva ako poistka");
-        let (volba, _, _) = vyber_verziu(&karta, &pamat, &mut |_| {}).unwrap();
+        let (volba, _, _) = vyber_verziu(&karta, &pamat, PredoslyKoniec::Nezname, &mut |_| {}).unwrap();
         assert_eq!(volba.unwrap().0, "skuska nova003 1");
         assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-STIAHNUTY");
         let _ = fs::remove_dir_all(&karta);
