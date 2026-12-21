@@ -1466,6 +1466,15 @@ fn teraz_s() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// **H343:** kedy bol riadený reštart prijatý (prešiel stropom H198 a čakaním na aktualizáciu).
+static RESTART_PRIJATY: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// **H343:** pred akým časom bol prijatý riadený reštart (`None` – žiadny); hlavná slučka podľa toho kŕmi strážny
+/// časovač (`strazca_zivota::smie_krmit`).
+pub fn restart_prijaty_pred() -> Option<Duration> {
+    crate::posledna_sanca::zamkni(&RESTART_PRIJATY).map(|t| t.elapsed())
+}
+
 /// **H196 D3 (rozhodnutie A 10. 12. 2026):** riadený reštart krabičky – opustený prehrávač ostal po SIGKILL v stave D
 /// (zaseknuté volanie jadra) a drží kartu obrazu, dekodér aj zvuk, takže Domov obrazovku nedostane (10. 12. 17:39 na
 /// 02: vlastník musel vytiahnuť napájanie). Rozhoduje správca (H198 N1).
@@ -1512,6 +1521,9 @@ pub fn riadeny_restart(dovod: &str) {
             RESTART.store(false, Ordering::SeqCst);
             return;
         }
+        // H343: reštart je prijatý – keby uviazol (vypínanie zariadení aj núdzový sysrq), hlavná slučka po
+        // `strazca_zivota::KRMENIE_PO_RESTARTE` prestane kŕmiť strážny časovač a dosku reštartuje hardvér
+        *crate::posledna_sanca::zamkni(&RESTART_PRIJATY) = Some(Instant::now());
         hlas(&t);
         crate::zber::hlasenie(&t);
         if let Some(n) = &nosic

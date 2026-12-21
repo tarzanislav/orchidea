@@ -42,6 +42,9 @@ pub const OPRAVA_ZNOVA_PO_S: f64 = 1800.0;
 pub const SUHRN_KAZDYCH_S: f64 = 600.0;
 /// Reštart strážcom siete najviac raz za 6 h (podľa riadkov so [`ZNACKA_RESTARTU`] v `MERANIA/RESTARTY.TXT`).
 pub const ODSTUP_RESTARTOV_S: u64 = 6 * 3600;
+/// **H343 (vlastník 21. 12. 13:26):** sieť mŕtva aj po rebríčku opráv a beží film – reštart počká najviac takto dlho
+/// (06 RPi 5 20.→21. 12.: 30 min ticha, kým sa film nezastavil). Film zo siete aj tak stojí; z USB sa preruší.
+pub const NAJDLHSIE_CAKANIE_NA_FILM_S: f64 = 600.0;
 /// **H308:** pri zapnutej Hýfe (`hyfa=ano`) reštart strážcom siete najviac raz za 30 min (dohoda s vlastníkom).
 pub const ODSTUP_RESTARTOV_HYFA_S: u64 = 30 * 60;
 /// **H308:** sieť fungovala (adresa z DHCP bola), kábel je, ale adresa nie je aspoň toľko (s) → oprava.
@@ -172,6 +175,8 @@ pub struct Strazca {
     posledna_oprava_s: Option<f64>,
     posledny_suhrn_s: Option<f64>,
     blokovane_do_s: f64,
+    /// H343: od kedy reštart čaká na koniec filmu ([`NAJDLHSIE_CAKANIE_NA_FILM_S`])
+    caka_na_film_od_s: Option<f64>,
     oprav: u32,
     /// H308: príčina posledného zásahu
     pricina: Pricina,
@@ -215,6 +220,7 @@ impl Strazca {
             posledna_oprava_s: None,
             posledny_suhrn_s: None,
             blokovane_do_s: 0.0,
+            caka_na_film_od_s: None,
             oprav: 0,
             pricina: Pricina::Linka,
             bez_adresy_od_s: None,
@@ -457,6 +463,7 @@ impl Strazca {
         }
         self.faza = Faza::Dobre;
         self.posledny_suhrn_s = None;
+        self.caka_na_film_od_s = None;
         Some(Cin::Obnovena(format!(
             "STRAZCA_SIETE sieť znova funguje {:.0} s po oprave č. {} ({}) pricina={} – dôvod bol: {}",
             v.cas_s - od_s,
@@ -475,9 +482,15 @@ impl Strazca {
 
     fn restart_alebo_cakaj(&mut self, v: &Vzorka) -> Cin {
         if v.aktivita {
-            let t = format!("STRAZCA_SIETE reštart čaká na koniec filmu – {}", self.dovod);
-            return self.suhrn(v.cas_s, t);
+            let od = *self.caka_na_film_od_s.get_or_insert(v.cas_s);
+            if v.cas_s - od < NAJDLHSIE_CAKANIE_NA_FILM_S {
+                let t = format!("STRAZCA_SIETE reštart čaká na koniec filmu – {}", self.dovod);
+                return self.suhrn(v.cas_s, t);
+            }
+            // H343: film bez siete dlhšie ako 10 min – reštart aj počas filmu
+            self.dovod = format!("{} · film bez siete {:.0} min (H343)", self.dovod, (v.cas_s - od) / 60.0);
         }
+        self.caka_na_film_od_s = None;
         self.faza = Faza::Vykonany { od_s: v.cas_s };
         Cin::Restart(self.dovod.clone())
     }
@@ -1360,14 +1373,34 @@ mod skusky {
         assert!(matches!(s.sonda(false, t), Cin::Oprav(_)));
         let film = |x: f64| Vzorka { aktivita: true, ..vz(x, 0, x as u64, Some(700.0), Some(715.0)) };
         let cin = bez(&mut s, t + 15.0, t + 3600.0, film);
-        assert!(!cin.iter().any(|(_, c)| matches!(c, Cin::Restart(_))), "počas filmu nie");
-        let suhrny = cin
-            .iter()
-            .filter(|(_, c)| matches!(c, Cin::Suhrn(x) if x.contains("čaká na koniec filmu")))
-            .count();
-        assert!((1..=7).contains(&suhrny), "súhrn najviac raz za 10 min ({suhrny})");
-        let c = s.krok(&vz(t + 3615.0, 0, 5000, Some(700.0), Some(715.0)));
-        assert!(matches!(c, Cin::Restart(_)), "po filme: {c:?}");
+        let restarty: Vec<f64> =
+            cin.iter().filter(|(_, c)| matches!(c, Cin::Restart(_))).map(|(x, _)| *x).collect();
+        // H343: počas filmu najviac 10 min čakania, potom reštart aj s filmom
+        assert_eq!(restarty.len(), 1, "{restarty:?}");
+        // najprv celý rebríček opráv (adaptér, linka, adresa), až potom 10 min čakania na film
+        let cakal = restarty[0] - (t + 15.0);
+        assert!(
+            (NAJDLHSIE_CAKANIE_NA_FILM_S..=NAJDLHSIE_CAKANIE_NA_FILM_S + 900.0).contains(&cakal),
+            "čakanie {cakal} s"
+        );
+        assert!(cin.iter().any(|(_, c)| matches!(c, Cin::Restart(d) if d.contains("film bez siete"))));
+        assert!(cin.iter().any(|(_, c)| matches!(c, Cin::Suhrn(x) if x.contains("čaká na koniec filmu"))));
+    }
+
+    /// H343: krátky výpadok počas filmu – po obnove sa čakanie na film počíta znova od nuly.
+    #[test]
+    fn h343_film_bez_siete_reset_po_obnove() {
+        let mut s = Strazca::novy();
+        assert!(s.caka_na_film_od_s.is_none());
+        s.caka_na_film_od_s = Some(10.0);
+        s.faza = Faza::Dobre;
+        s.restart_odmietnuty(20.0);
+        let mut s2 = Strazca::novy();
+        s2.caka_na_film_od_s = Some(5.0);
+        s2.dovod = "skúška".into();
+        let v = Vzorka { aktivita: false, ..vz(100.0, 0, 100, Some(1.0), Some(2.0)) };
+        assert!(matches!(s2.restart_alebo_cakaj(&v), Cin::Restart(d) if !d.contains("film bez siete")));
+        assert!(s2.caka_na_film_od_s.is_none());
     }
 
     /// Reštart odmietnutý (strop 6 h) – strážca sa pozrie znova až o 30 min.
