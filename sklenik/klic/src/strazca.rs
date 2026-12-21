@@ -66,6 +66,87 @@ pub const CIEL_S905X3: f64 = 60.0;
 /// **H347:** strop profilu S905X3 – predtým X96 65 °C, Odroid 70 °C; núdza = strop − 3 = 69 °C.
 pub const STROP_S905X3: f64 = 72.0;
 
+/// **H353 – teplotné hranice S905X3 v režime používateľa** (`rezim=pouzivatel`, H340 – krabička u človeka bez
+/// chladiacej podložky). ADB meranie vlastníka 21. 12. na 02 [F]: Android výrobcu pri filme ustáli čip ~90 °C, pamäť
+/// DDR 92–96 °C, brzdí až na 2 jadrá a 1000 MHz a film ide plynulo; prahy výrobcu 60/75 °C passive, 85 °C hot,
+/// 110 °C critical. Cieľ 65 °C, strop 82 °C – dnešnými vzťahmi brzdenie filmu od 78 °C (strop −
+/// [`BRZDENIE_POD_STROPOM`]), núdza od 79 °C (strop − 3 °C) a návrat dna 1608 MHz pod 76 °C (− [`NAVRAT_DNA_C`]).
+/// Vývojové krabičky (bez `rezim=pouzivatel`) ostávajú na [`CIEL_S905X3`] a [`STROP_S905X3`].
+pub const CIEL_S905X3_POUZIVATEL: f64 = 65.0;
+/// **H353:** strop profilu S905X3 v režime používateľa.
+pub const STROP_S905X3_POUZIVATEL: f64 = 82.0;
+
+impl Profil {
+    /// **H353:** profil podľa modelu a režimu – S905X3 v režime používateľa [`CIEL_S905X3_POUZIVATEL`] /
+    /// [`STROP_S905X3_POUZIVATEL`], inak presne [`Profil::pre_model`].
+    pub fn pre_model_v_rezime(model: &str, pouzivatel: bool) -> Profil {
+        if pouzivatel && je_s905x3(model) {
+            Profil { ciel: CIEL_S905X3_POUZIVATEL, strop: STROP_S905X3_POUZIVATEL }
+        } else {
+            Profil::pre_model(model)
+        }
+    }
+}
+
+/// **H353:** riadiaca teplota v režime používateľa – vyššia z čipu a pamäte DDR (pamäť býva pri filme teplejšia,
+/// 02: DDR 92–96 °C pri čipe ~90 °C); bez snímača pamäte len čip, bez čipu nič (bezpečný režim strážcu).
+pub fn riadiaca_teplota(cip: Option<f64>, ddr: Option<f64>) -> Option<f64> {
+    let c = cip?;
+    Some(ddr.map_or(c, |d| c.max(d)))
+}
+
+/// **H353:** odkiaľ je riadiaca teplota – `"ddr"`, keď je pamäť teplejšia ako čip, inak `"cip"`.
+pub fn zdroj_riadenia(cip: Option<f64>, ddr: Option<f64>) -> &'static str {
+    match (cip, ddr) {
+        (Some(c), Some(d)) if d > c => "ddr",
+        _ => "cip",
+    }
+}
+
+/// **H353:** poistka horúčavy v režime používateľa – riadiaca teplota aspoň toľko °C …
+pub const POISTKA_HORUCAVY_C: f64 = 90.0;
+/// **H353:** … dlhšie ako toľko sekúnd počas filmu človeka → film na pauzu a oznam na TV.
+pub const POISTKA_HORUCAVY_S: f64 = 60.0;
+/// **H353:** odpočet poistky sa zruší až pod týmto prahom (°C) – jeden pokles snímača o pol stupňa ho nezruší.
+pub const POISTKA_HORUCAVY_ZRUS_C: f64 = 88.0;
+
+/// **H353:** druh oznamu poistky horúčavy pre Domov (`OTAZKA id=… druh=teplo_horuce`, panel s tlačidlom OK).
+pub const DRUH_OZNAMU_HORUCAVY: &str = "teplo_horuce";
+
+/// **H353:** poistka horúčavy (len režim používateľa na S905X3). Kritický bod jadra (110 °C) ostáva nad ňou.
+/// Po zásahu sa odpočet začne znova – keď človek film pustí a krabička je stále nad [`POISTKA_HORUCAVY_C`],
+/// po ďalších [`POISTKA_HORUCAVY_S`] sa film pozastaví znova.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PoistkaHorucavy {
+    /// od kedy (s, čas volajúceho) je teplota nad prahom
+    od_s: Option<f64>,
+}
+
+impl PoistkaHorucavy {
+    /// Krok: `teraz_s` – monotónny čas v sekundách. Vráti `true`, keď treba film pozastaviť (raz za odpočet).
+    pub fn krok(&mut self, teplota: Option<f64>, film_cloveka: bool, teraz_s: f64) -> bool {
+        let Some(t) = teplota.filter(|_| film_cloveka) else {
+            self.od_s = None;
+            return false;
+        };
+        if t < POISTKA_HORUCAVY_ZRUS_C || (t < POISTKA_HORUCAVY_C && self.od_s.is_none()) {
+            self.od_s = None;
+            return false;
+        }
+        let od = *self.od_s.get_or_insert(teraz_s);
+        if teraz_s - od > POISTKA_HORUCAVY_S {
+            self.od_s = None;
+            return true;
+        }
+        false
+    }
+
+    /// Sekundy nad prahom (pre denník), ak odpočet beží.
+    pub fn nad_prahom_s(&self, teraz_s: f64) -> Option<f64> {
+        self.od_s.map(|od| teraz_s - od)
+    }
+}
+
 /// **H347:** doska s Amlogic S905X3 – X96 Max Plus (TV krabička) alebo Odroid C4 (podľa mena modelu).
 pub fn je_s905x3(model: &str) -> bool {
     model.contains("X96") || model.contains("ODROID-C4")
@@ -1631,9 +1712,20 @@ pub const NAVRAT_DNA_C: f64 = 2.0;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DnoFilmuCloveka {
     brzdi: bool,
+    /// **H353:** dno taktu aj počas brzdenia (kHz, 0 = žiadne) – režim používateľa [`DNO_BRZDENIA_POUZIVATEL_KHZ`].
+    dno_brzdenia_khz: u32,
 }
 
+/// **H353:** v režime používateľa ani pri brzdení (nad 78 °C, aj v núdzi) film človeka nejde pod 1000 MHz – Android
+/// výrobcu brzdí na 2 jadrá a 1000 MHz a film ide plynulo [F]; bezpečnosť drží [`PoistkaHorucavy`] a jadro (110 °C).
+pub const DNO_BRZDENIA_POUZIVATEL_KHZ: u32 = 1_000_000;
+
 impl DnoFilmuCloveka {
+    /// **H353:** dno pre režim používateľa – navyše pri brzdení najmenej [`DNO_BRZDENIA_POUZIVATEL_KHZ`].
+    pub fn pre_pouzivatela() -> DnoFilmuCloveka {
+        DnoFilmuCloveka { brzdi: false, dno_brzdenia_khz: DNO_BRZDENIA_POUZIVATEL_KHZ }
+    }
+
     /// Brzdí sa (dno taktu neplatí)?
     pub fn brzdi(&self) -> bool {
         self.brzdi
@@ -1663,8 +1755,15 @@ impl DnoFilmuCloveka {
         };
         let jadra = u.jadra.max(JADIER_FILMU_CLOVEKA.min(jadier));
         let dno = takty_khz.iter().copied().filter(|&t| t > 0 && t <= DNO_FILMU_KHZ).max();
-        let takt_khz = match dno {
-            Some(d) if !self.brzdi && u.takt_khz > 0 => u.takt_khz.max(d),
+        // H353: dno pri brzdení (režim používateľa) – len pri známej teplote (neznáma = bezpečný režim)
+        let dno_brzdenia = takty_khz
+            .iter()
+            .copied()
+            .filter(|&t| t > 0 && t <= self.dno_brzdenia_khz && teplota.is_some())
+            .max();
+        let takt_khz = match (dno, dno_brzdenia) {
+            (Some(d), _) if !self.brzdi && u.takt_khz > 0 => u.takt_khz.max(d),
+            (_, Some(d)) if self.brzdi && u.takt_khz > 0 => u.takt_khz.max(d),
             _ => u.takt_khz,
         };
         if (jadra, takt_khz) == (u.jadra, u.takt_khz) {
@@ -1710,6 +1809,126 @@ mod skusky {
         assert_eq!((k.jadra, k.takt_khz), (2, 1_000_000));
         // doska s jedným jadrom a bez DVFS
         assert_eq!(d.obmedz(u(1, 0), &[], 1, Some(40.0), p, true), u(1, 0));
+    }
+
+    const TAKTY_S905X3: [u32; 12] = [
+        100_000, 250_000, 500_000, 667_000, 1_000_000, 1_200_000, 1_398_000, 1_512_000, 1_608_000, 1_704_000,
+        1_800_000, 1_908_000,
+    ];
+
+    /// **H353:** hranice S905X3 v režime používateľa (65/82 → brzdenie 78, núdza 79, návrat dna pod 76) a vo
+    /// vývojovom režime presne ako H347 (60/72); iné dosky režim nemení.
+    #[test]
+    fn h353_hranice_pouzivatel_vs_vyvoj() {
+        for model in ["Amediatech X96 Max Plus", "Hardkernel ODROID-C4"] {
+            let p = Profil::pre_model_v_rezime(model, true);
+            assert_eq!(p, Profil { ciel: 65.0, strop: 82.0 }, "{model}");
+            assert_eq!(p.strop - BRZDENIE_POD_STROPOM, 78.0, "začiatok brzdenia");
+            assert_eq!(p.strop - NUDZA_POD_STROPOM, 79.0, "núdza");
+            assert_eq!(p.strop - BRZDENIE_POD_STROPOM - NAVRAT_DNA_C, 76.0, "návrat dna");
+            // vývojový režim nezmenený
+            let v = Profil::pre_model_v_rezime(model, false);
+            assert_eq!(v, Profil::pre_model(model));
+            assert_eq!(v, Profil { ciel: 60.0, strop: 72.0 });
+        }
+        for model in ["Tanix TX68", "Raspberry Pi 4 Model B", "Raspberry Pi 3 Model B Plus"] {
+            assert_eq!(Profil::pre_model_v_rezime(model, true), Profil::pre_model(model), "{model}");
+        }
+        // regulátor: núdza pri 79 °C, nie pri 78,9 °C
+        let mut r =
+            Regulator::novy(urovne(&TAKTY_S905X3, 4), Profil::pre_model_v_rezime("X96 Max Plus", true));
+        r.krok(78.9, 1.0);
+        assert!(!r.nudza());
+        r.krok(79.0, 1.0);
+        assert!(r.nudza());
+        assert_eq!(r.index(), 0, "pri núdzi najnižšia úroveň regulátora");
+        // vývoj: núdza už pri 69 °C
+        let mut r =
+            Regulator::novy(urovne(&TAKTY_S905X3, 4), Profil::pre_model_v_rezime("X96 Max Plus", false));
+        r.krok(69.0, 1.0);
+        assert!(r.nudza());
+    }
+
+    /// **H353:** riadiaca teplota = max(čip, DDR); bez DDR len čip; bez čipu nič.
+    #[test]
+    fn h353_max_cip_ddr() {
+        assert_eq!(riadiaca_teplota(Some(88.0), Some(93.5)), Some(93.5));
+        assert_eq!(zdroj_riadenia(Some(88.0), Some(93.5)), "ddr");
+        assert_eq!(riadiaca_teplota(Some(70.0), Some(65.0)), Some(70.0));
+        assert_eq!(zdroj_riadenia(Some(70.0), Some(65.0)), "cip");
+        assert_eq!(zdroj_riadenia(Some(70.0), Some(70.0)), "cip");
+        assert_eq!(riadiaca_teplota(Some(70.0), None), Some(70.0));
+        assert_eq!(zdroj_riadenia(Some(70.0), None), "cip");
+        assert_eq!(riadiaca_teplota(None, Some(70.0)), None);
+    }
+
+    /// **H353:** dno filmu človeka v režime používateľa – 2 jadrá vždy, 1608 MHz pod 78 °C, nad tým (aj v núdzi)
+    /// nikdy pod 1000 MHz; návrat 1608 MHz pod 76 °C. Vývojové dno pri brzdení takt nedrží.
+    #[test]
+    fn h353_dno_1000_mhz_a_2_jadra() {
+        let p = Profil::pre_model_v_rezime("Amediatech X96 Max Plus", true);
+        let u = |j: u32, t: u32| Uroven { jadra: j, takt_khz: t, prikon: 0.1, vykon: 0.1 };
+        let mut d = DnoFilmuCloveka::pre_pouzivatela();
+        let k = d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(70.0), p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_608_000));
+        let k = d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(77.9), p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_608_000), "pod 78 °C ešte dno 1608");
+        // 78 °C – brzdí, ale nie pod 1000 MHz a 2 jadrá
+        let k = d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(78.0), p, true);
+        assert!(d.brzdi());
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_000_000));
+        // núdza (79 °C a viac, regulátor na najnižšej úrovni) – stále 2 jadrá a 1000 MHz
+        for t in [79.0, 85.0, 95.0] {
+            let k = d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(t), p, true);
+            assert_eq!((k.jadra, k.takt_khz), (2, 1_000_000), "{t} °C");
+        }
+        // vyššia úroveň regulátora sa pri brzdení nemení
+        assert_eq!(d.obmedz(u(2, 1_200_000), &TAKTY_S905X3, 4, Some(80.0), p, true), u(2, 1_200_000));
+        // hysterézia: 76,5 °C ešte brzdí (1000), pod 76 °C späť 1608
+        assert_eq!(d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(76.5), p, true).takt_khz, 1_000_000);
+        assert_eq!(d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(75.9), p, true).takt_khz, 1_608_000);
+        // neznáma teplota – bezpečný režim: takt regulátora, len 2 jadrá
+        let k = d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, None, p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 100_000));
+        // bez filmu nič
+        assert_eq!(d.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(80.0), p, false), u(1, 100_000));
+        // vývojový režim: pri brzdení takt regulátora (H347 bez zmeny)
+        let pv = Profil::pre_model("Amediatech X96 Max Plus");
+        let mut v = DnoFilmuCloveka::default();
+        let k = v.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(70.0), pv, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 100_000));
+        let k = v.obmedz(u(1, 100_000), &TAKTY_S905X3, 4, Some(60.0), pv, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_608_000));
+    }
+
+    /// **H353:** poistka 90 °C dlhšie ako 60 s počas filmu človeka → pauza (raz za odpočet); pokles pod 88 °C
+    /// alebo koniec filmu odpočet zruší.
+    #[test]
+    fn h353_poistka_90_c_60_s() {
+        let mut p = PoistkaHorucavy::default();
+        // 89,9 °C nezačne
+        assert!(!p.krok(Some(89.9), true, 0.0));
+        assert_eq!(p.nad_prahom_s(0.0), None);
+        // 90 °C od t = 10 s; 60 s ešte nie, po 60 s áno
+        assert!(!p.krok(Some(90.0), true, 10.0));
+        assert!(!p.krok(Some(89.0), true, 40.0), "pokles na 89 °C odpočet nezruší");
+        assert!(!p.krok(Some(91.0), true, 70.0));
+        assert_eq!(p.nad_prahom_s(70.0), Some(60.0));
+        assert!(p.krok(Some(91.0), true, 70.5), "dlhšie ako 60 s → pauza");
+        // po zásahu nový odpočet – ďalšia pauza až po ďalších 60 s
+        assert!(!p.krok(Some(91.0), true, 71.0));
+        assert!(!p.krok(Some(91.0), true, 131.0));
+        assert!(p.krok(Some(91.0), true, 132.0));
+        // pod 88 °C zrušené
+        assert!(!p.krok(Some(92.0), true, 200.0));
+        assert!(!p.krok(Some(87.9), true, 230.0));
+        assert!(!p.krok(Some(92.0), true, 240.0));
+        assert!(!p.krok(Some(92.0), true, 290.0), "odpočet od 240 s");
+        // koniec filmu zruší
+        assert!(!p.krok(Some(92.0), false, 320.0));
+        assert_eq!(p.nad_prahom_s(320.0), None);
+        // neznáma teplota – poistka nerozhoduje (bezpečný režim strážcu)
+        assert!(!p.krok(None, true, 400.0));
     }
 
     /// Fyzikálny model dosky: doska (veľká tepelná kapacita) a čip nad ňou (snímač je v čipe).
