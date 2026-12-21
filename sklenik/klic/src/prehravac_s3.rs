@@ -70,6 +70,13 @@
 //!   ktorú úloha označila. Zmena zvuku v OSD: stopa s rovnakým kodekom a parametrami → prepne prehrávač sám
 //!   (voľba v kontajneri + posun na tú istú polohu, `S3_ZMENA … prehravac=1`, riadok `FILM_ZVUK_VOLBA`), inak
 //!   hostiteľ (nový prehrávač so stopou z toho istého súboru, alebo nový plán servera, keď ju prehrávač nedekóduje).
+//! - **H349 – iná zvuková stopa bez nového prehrávača** (vlastník 21. 12.: Android na X96 pri CZ AC-3 5.1 → SK 2.0
+//!   stojí ¼ s, u nás nový prehrávač 2–4 s): stopa s iným kodekom, počtom kanálov či konfiguráciou – jadro vymení
+//!   dekodér zvuku (`Prehravanie::vymen_zvuk`), len keď výstup zvuku ostáva rovnaký (napr. stereo 48 kHz pri zmiešaní
+//!   do stereo), potom voľba v kontajneri a posun ako pri rovnakom kodeku; riadok `FILM_ZVUK_VOLBA
+//!   udalost=prepnute_bez_restartu`, kontrola súladu `udalost=odchylka_pred|odchylka` (10 s po prepnutí; nad
+//!   200 ms `S3_ZMENA … restart=1` – nový prehrávač). Inak (iný výstup – napr. priechod ↔ PCM, iná frekvencia; DTS) ako doteraz
+//!   hostiteľ. Novinka `zvuk_bez_restartu` v SKLENIK.TXT (predvolene zapnutá, `zvuk_bez_restartu=nie` = ako pred H349).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -538,6 +545,85 @@ fn prikaz_posunu_osd(h: &HlasenieS3, ms: u64) -> Prikaz {
     Prikaz::PosunNa(h.cas_ns(ms))
 }
 
+/// **H349:** ako prepnúť zvukovú stopu priameho prúdu v tom istom prehrávači.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VymenaZvuku {
+    /// rovnaký kodek, parametre aj konfigurácia – dekodér ostáva (H168)
+    Netreba,
+    /// iný kodek, kanály či konfigurácia – nový dekodér zvuku v jadre (`Prehravanie::vymen_zvuk`)
+    Dekoder,
+    /// v tomto prehrávači nie (dôvod do denníka) – hostiteľ spustí nový prehrávač
+    Nejde(&'static str),
+}
+
+/// **H349:** rozhodnutie pre prepnutie zo stopy `a` na `b`: zhoda (H168, kontrola H178 D1) → [`VymenaZvuku::Netreba`];
+/// inak s povolenou výmenou (`zvuk_bez_restartu`) a kodekom, ktorý dekóduje náš dekodér, [`VymenaZvuku::Dekoder`];
+/// stopa, ktorú náš dekodér nevie (DTS, TrueHD), alebo vypnutá novinka → [`VymenaZvuku::Nejde`] ako doteraz.
+fn rozhodni_vymenu(a: &orchidea_media::Stopa, b: &orchidea_media::Stopa, povolena: bool) -> VymenaZvuku {
+    if lyra_prud::volba_zvuku::zhodny_zvuk_suboru(a, b) {
+        VymenaZvuku::Netreba
+    } else if !povolena {
+        VymenaZvuku::Nejde("iny_kodek_alebo_konfiguracia")
+    } else if !lyra_prud::volba_zvuku::dekodovatelny_zvuk(&b.kodek) {
+        VymenaZvuku::Nejde("kodek_bez_dekodera")
+    } else if a.zakladna != b.zakladna {
+        VymenaZvuku::Nejde("ina_casova_zakladna")
+    } else {
+        VymenaZvuku::Dekoder
+    }
+}
+
+/// **H349:** od výmeny dekodéra zvuku sa odchýlka obrazu od hodín zvuku meria od tohto času …
+const ODCHYLKA_OD: Duration = Duration::from_secs(1);
+/// … do tohto času (riadok `FILM_ZVUK_VOLBA udalost=odchylka … odchylka_ms=`; posudok Fable: 10 s po prepnutí).
+const ODCHYLKA_DO: Duration = Duration::from_secs(10);
+/// **H349:** väčšia priemerná odchýlka → nový prehrávač ako pred H349 (`S3_ZMENA … restart=1`).
+const ODCHYLKA_NAJVIAC_NS: i64 = 200_000_000;
+
+/// **H349 (doplnok vlákna A – Android na X96 po prepnutí na E-AC-3 5.1 zvuk ~4 s za obrazom a oneskorenie sa
+/// hromadilo):** kontrola súladu po výmene dekodéra zvuku. Hodiny sa po výmene ukotvia odznova (posun na tú istú
+/// polohu: fronta zvuku, zariadenie ALSA aj hodiny od prvého bloku nového zvuku) – tu sa overí, že obraz ide
+/// s hodinami zvuku: priemer odchýlky nástupu snímok od hodín (pts − hodiny, `StatistikaSynchronizacie`) v okne
+/// 1–10 s po výmene. Pauza okno začne odznova. Hodiny zo zvuku (poloha zariadenia − jeho oneskorenie) ďalej strážia
+/// skoky nad `SKOK_NS` (100 ms) ako doteraz – počet skokov v okne ide do denníka (`skokov=`).
+#[derive(Debug, Clone, Copy)]
+struct KontrolaVymeny {
+    od: Instant,
+    /// súčet odchýlok a počet zobrazených snímok na začiatku okna
+    zaklad: Option<(i128, u64)>,
+}
+
+impl KontrolaVymeny {
+    fn nova(teraz: Instant) -> KontrolaVymeny {
+        KontrolaVymeny { od: teraz, zaklad: None }
+    }
+
+    /// `Some(odchýlka v ns)` po konci okna 1–10 s (`Some(None)` = žiadna snímka – nedá sa povedať), inak `None`.
+    fn kolo(
+        &mut self,
+        teraz: Instant,
+        s: &orchidea_media::hodiny::StatistikaSynchronizacie,
+        pauza: bool,
+    ) -> Option<Option<i64>> {
+        if pauza {
+            *self = KontrolaVymeny::nova(teraz);
+            return None;
+        }
+        let uplynulo = teraz.saturating_duration_since(self.od);
+        let Some((sucet, snimok)) = self.zaklad else {
+            if uplynulo >= ODCHYLKA_OD {
+                self.zaklad = Some((s.sucet_odchylok_ns, s.zobrazenych));
+            }
+            return None;
+        };
+        if uplynulo < ODCHYLKA_DO {
+            return None;
+        }
+        let n = s.zobrazenych.saturating_sub(snimok);
+        Some((n > 0).then(|| ((s.sucet_odchylok_ns - sucet) / n as i128) as i64))
+    }
+}
+
 /// **H168:** riadok denníka voľby zvukovej stopy priameho prúdu: `FILM_ZVUK_VOLBA udalost=<start|prepni|nejde>
 /// stopa=2/3 jazyk=fr kodek=AC-3 kanaly=6` (len čísla, jazyk a kodek – bez mien stôp).
 fn riadok_volby_zvuku(stopy: &[(usize, orchidea_media::Stopa)], i: usize, udalost: &str) -> String {
@@ -619,6 +705,8 @@ pub struct FilmS3 {
     /// kedy sa naposledy zapísal
     siet: RefCell<crate::siet_4k::SietFilmu>,
     siet_zapis: Cell<Option<Instant>>,
+    /// **H349:** kontrola súladu obrazu a zvuku po prepnutí stopy výmenou dekodéra (a stopa do denníka)
+    kontrola_vymeny: RefCell<Option<(KontrolaVymeny, String, Option<u64>)>>,
 }
 
 impl FilmS3 {
@@ -666,11 +754,19 @@ impl FilmS3 {
             cas: Cell::new(None),
             kolo: Cell::new(None),
             ohlasena_adresa: Cell::new(false),
-            volba_zvuku: (!uloha_hls).then(|| VolbaZvuku::nova(None)),
+            volba_zvuku: (!uloha_hls).then(|| {
+                let v = VolbaZvuku::nova(None);
+                // H349: iná zvuková stopa (kodek, kanály) výmenou dekodéra v tom istom prehrávači – `zvuk_bez_restartu`
+                if crate::tv_obrazovka::novinka_karty("zvuk_bez_restartu") {
+                    v.povol_vymenu_dekodera();
+                }
+                v
+            }),
             zastavene: Cell::new(false),
             otazka: Cell::new(uloha.pozeras_este),
             siet: RefCell::new(siet_filmu()),
             siet_zapis: Cell::new(None),
+            kontrola_vymeny: RefCell::new(None),
             uloha,
         })
     }
@@ -786,6 +882,7 @@ impl FilmS3 {
             None => self.prikazy_bez_osd(p, self.tlacidla.try_iter().collect()),
         }
         self.kolo_hlasenia(p, posunov);
+        self.kolo_vymeny(p);
         self.kolo_siete();
         // H168: prepnutie zvukovej stopy kontajnerom vo vlákne (hotové, iný kodek) do denníka
         if let Some(v) = &self.volba_zvuku {
@@ -802,9 +899,23 @@ impl FilmS3 {
     /// jadro aj fronta vlákna majú zvuk starej stopy dopredu (pri filme stovky MiB, rezerva `JedenZvuk` 2 MiB) –
     /// po posune ide od polohy už len nová stopa; obraz stojí ako pri pretáčaní (kópia snímky H148, bez čiernej),
     /// bez nového procesu a bez nového plánu (server by mohol prejsť na prekladanie HLS s iným režimom obrazovky).
-    /// `false` = prehrávač stopu neprepol (HLS, stopa nie je v kontajneri, iný kodek či parametre – jadro má jeden
-    /// dekodér zvuku) – rozhodne hostiteľ (nový prehrávač so stopou, alebo nový plán).
-    fn prepni_zvuk(&self, prud: u32, h: &HlasenieS3, poloha_ms: u64) -> bool {
+    /// `false` = prehrávač stopu neprepol (HLS, stopa nie je v kontajneri, iný kodek či parametre, ktoré jadro
+    /// nevie vymeniť) – rozhodne hostiteľ (nový prehrávač so stopou, alebo nový plán).
+    ///
+    /// **H349 (vlastník 21. 12.: Android na X96 pri CZ AC-3 5.1 → SK 2.0 → CZ 5.1 stojí ¼ s, u nás nový prehrávač
+    /// 2–4 s):** iný kodek, počet kanálov či konfigurácia – s novinkou `zvuk_bez_restartu`
+    /// ([`VolbaZvuku::vymena_dekodera`]) najprv `vymena` (jadro: `Prehravanie::vymen_zvuk` – nový dekodér zvuku, len
+    /// keď výstup zvuku ostáva rovnaký), potom žiadosť kontajneru a posun ako pri rovnakom kodeku; riadok
+    /// `FILM_ZVUK_VOLBA udalost=prepnute_bez_restartu`.
+    /// Zlyhanie výmeny → `udalost=nejde dovod=…` a `false` (hostiteľ: nový prehrávač ako doteraz) – jadro ostáva
+    /// nezmenené (výmena sa robí celá alebo vôbec).
+    fn prepni_zvuk(
+        &self,
+        prud: u32,
+        h: &HlasenieS3,
+        poloha_ms: u64,
+        vymena: &mut dyn FnMut(&orchidea_media::Stopa) -> Result<(), String>,
+    ) -> bool {
         let Some(v) = &self.volba_zvuku else { return false };
         let stopy = v.stopy_kontajnera();
         let jazyk =
@@ -817,21 +928,101 @@ impl FilmS3 {
         if aktualne == Some(i) {
             return true;
         }
-        // kontrola H178 D1: aj tá istá konfigurácia kodeku (AAC LC ↔ HE-AAC, OpusHead) – inak nový prehrávač
-        if let Some(a) = aktualne.and_then(|a| stopy.get(a))
-            && !lyra_prud::volba_zvuku::zhodny_zvuk_suboru(&a.1, &stopy[i].1)
-        {
-            println!("{} dovod=iny_kodek_alebo_konfiguracia", riadok_volby_zvuku(&stopy, i, "nejde"));
+        // kontrola H178 D1: aj tá istá konfigurácia kodeku (AAC LC ↔ HE-AAC, OpusHead) – inak nový dekodér (H349)
+        // alebo nový prehrávač
+        let rozhodnutie = match aktualne.and_then(|a| stopy.get(a)) {
+            Some(a) => rozhodni_vymenu(&a.1, &stopy[i].1, v.vymena_dekodera()),
+            None => VymenaZvuku::Netreba,
+        };
+        if i >= v.vydania().len() {
             return false;
         }
+        let udalost = match rozhodnutie {
+            VymenaZvuku::Netreba => "prepni",
+            VymenaZvuku::Nejde(dovod) => {
+                println!("{} dovod={dovod}", riadok_volby_zvuku(&stopy, i, "nejde"));
+                return false;
+            }
+            VymenaZvuku::Dekoder => {
+                if let Err(e) = vymena(&stopy[i].1) {
+                    println!(
+                        "{} dovod=vymena_{}",
+                        riadok_volby_zvuku(&stopy, i, "nejde"),
+                        e.replace(' ', "_")
+                    );
+                    return false;
+                }
+                "prepnute_bez_restartu"
+            }
+        };
         if !v.prepni(i) {
+            // (nenastane – index je overený vyššie) jadro späť na hrajúcu stopu a posun, aby zvuk nemlčal
+            if rozhodnutie == VymenaZvuku::Dekoder {
+                if let Some(a) = aktualne.and_then(|a| stopy.get(a)) {
+                    let _ = vymena(&a.1);
+                }
+                if let Prikaz::PosunNa(c) = prikaz_posunu_osd(h, poloha_ms) {
+                    self.posun_na(c);
+                }
+            }
             return false;
         }
-        println!("{} posun_ms={poloha_ms}", riadok_volby_zvuku(&stopy, i, "prepni"));
+        println!("{} posun_ms={poloha_ms}", riadok_volby_zvuku(&stopy, i, udalost));
+        // H349: po výmene dekodéra kontrola súladu (iné prepnutie kontrolu nahradí, rovnaký kodek ju zruší)
+        *self.kontrola_vymeny.borrow_mut() = (rozhodnutie == VymenaZvuku::Dekoder).then(|| {
+            let r = riadok_volby_zvuku(&stopy, i, "odchylka");
+            (KontrolaVymeny::nova(Instant::now()), r, None)
+        });
         if let Prikaz::PosunNa(c) = prikaz_posunu_osd(h, poloha_ms) {
             self.posun_na(c);
         }
         true
+    }
+
+    /// **H349:** pri prepnutí riadok `FILM_ZVUK_VOLBA udalost=odchylka_pred … odchylka_ms=` (priemer pts − hodiny od
+    /// posledného posunu, skoky hodín), 10 s po prepnutí stopy výmenou dekodéra `udalost=odchylka … odchylka_ms=
+    /// skokov=` (priemer v okne 1–10 s, skoky hodín od prepnutia); nad [`ODCHYLKA_NAJVIAC_NS`] doterajší postup – hostiteľovi
+    /// `S3_ZMENA … restart=1` (nový prehrávač s tou istou stopou) a `udalost=odchylka_restart`.
+    fn kolo_vymeny(&self, p: &Prehravanie) {
+        let mut k = self.kontrola_vymeny.borrow_mut();
+        let Some((kontrola, riadok, skokov)) = k.as_mut() else { return };
+        let st = p.stav(crate::sys::monotonny_ns());
+        // prvé kolo po prepnutí (posun ešte nebol) – stav pred prepnutím
+        let skokov = *skokov.get_or_insert_with(|| {
+            println!(
+                "{} odchylka_ms={} skokov={}",
+                riadok.replace("udalost=odchylka", "udalost=odchylka_pred"),
+                st.synchronizacia.priemerna_odchylka_ns() / 1_000_000,
+                st.skokov_hodin
+            );
+            st.skokov_hodin
+        });
+        let Some(odchylka) = kontrola.kolo(Instant::now(), &st.synchronizacia, st.pauza) else { return };
+        let riadok = std::mem::take(riadok);
+        *k = None;
+        drop(k);
+        let Some(o) = odchylka else {
+            println!("{riadok} odchylka_ms=- skokov={} snimok=0", st.skokov_hodin.saturating_sub(skokov));
+            return;
+        };
+        println!("{riadok} odchylka_ms={} skokov={}", o / 1_000_000, st.skokov_hodin.saturating_sub(skokov));
+        if o.abs() <= ODCHYLKA_NAJVIAC_NS {
+            return;
+        }
+        println!(
+            "{} dovod=nad_{}_ms",
+            riadok.replace("udalost=odchylka", "udalost=odchylka_restart"),
+            ODCHYLKA_NAJVIAC_NS / 1_000_000
+        );
+        let poloha = self.hlasenie.borrow().poloha_ms(self.cas.get().unwrap_or(0));
+        let osd = self.osd.borrow();
+        let (zvuk, titulky, zdroj) = match osd.as_ref() {
+            Some(s) => (s.zvuk, s.titulky.clone(), self.zdroj_titulkov(s)),
+            None => (None, None, None),
+        };
+        if zvuk.is_some() {
+            println!("{} restart=1", riadok_zmeny_titulkov(poloha, zvuk, titulky.as_deref(), false, zdroj));
+        }
     }
 
     /// **H119:** zberač pretáčania (posun po pokoji) a strážca posunu – v každom kole slučky.
@@ -1207,7 +1398,7 @@ impl FilmS3 {
         if z == s.zvuk {
             return None;
         }
-        let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms));
+        let v_prehravaci = z.is_some_and(|z| self.prepni_zvuk(z, h, poloha_ms, &mut |s| p.vymen_zvuk(s)));
         s.zvuk = z;
         if self.uloha.inteligentne_titulky {
             self.titulky_po_zmene_zvuku(p, s);
@@ -2995,18 +3186,26 @@ mod skusky {
         assert_eq!(zvukovych, 20);
         // OSD: česky (AAC ako francúzština) – prepne prehrávač a posunie sa na polohu
         let h = film.hlasenie.borrow();
-        assert!(film.prepni_zvuk(1, &h, 3000));
+        let mut bez_vymeny = |_: &orchidea_media::Stopa| -> Result<(), String> { panic!("rovnaký kodek") };
+        assert!(film.prepni_zvuk(1, &h, 3000, &mut bez_vymeny));
         assert_eq!(v.ciel(), Some(0), "žiadosť pre kontajner");
         let Some(Prikaz::PosunNa(ciel)) = film.prikaz() else { panic!("posun na tú istú polohu") };
         assert_eq!(h.poloha_ms(ciel), 3000);
         // tá istá stopa znova – nič
-        assert!(film.prepni_zvuk(1, &h, 3000));
+        assert!(film.prepni_zvuk(1, &h, 3000, &mut bez_vymeny));
         assert!(film.prikaz().is_none());
-        // anglicky AC-3: iný kodek → hostiteľ (nový prehrávač so stopou)
-        assert!(!film.prepni_zvuk(3, &h, 3000));
+        // anglicky AC-3: iný kodek – H349: jadro dekodér vymeniť nevedelo (iný výstup) → hostiteľ (nový prehrávač)
+        let mut vymeny = Vec::new();
+        let mut nejde = |s: &orchidea_media::Stopa| -> Result<(), String> {
+            vymeny.push(s.kodek.clone());
+            Err("iny_vystup".into())
+        };
+        assert!(!film.prepni_zvuk(3, &h, 3000, &mut nejde));
+        assert_eq!(vymeny, [orchidea_media::Kodek::Ac3]);
         assert!(film.prikaz().is_none());
+        assert_eq!(v.ciel(), Some(0), "kontajner žiadosť o AC-3 nedostal");
         // stopa, ktorá v súbore nie je
-        assert!(!film.prepni_zvuk(9, &h, 3000));
+        assert!(!film.prepni_zvuk(9, &h, 3000, &mut bez_vymeny));
         drop(h);
         // slučka prehrávača posunie (ako po OSD) – kontajner zoberie žiadosť, od polohy len český zvuk
         k.posun(ciel, Posun::KlucovyPred).unwrap();
@@ -3024,6 +3223,94 @@ mod skusky {
         assert_eq!(ceskych, 20, "po prepnutí český zvuk");
         assert_eq!(v.aktualne(), Some(0));
         assert!(v.hlasenia().iter().any(|r| r.contains("zvuk prepnutý na cs")), "riadok do denníka");
+        // H349: anglicky AC-3 – jadro dekodér vymenilo → prepne prehrávač sám (kontajner + posun), od polohy AC-3
+        assert!(v.vymena_dekodera(), "novinka zvuk_bez_restartu predvolene zapnutá");
+        let h = film.hlasenie.borrow();
+        let mut vymeny = Vec::new();
+        let mut ide = |s: &orchidea_media::Stopa| -> Result<(), String> {
+            vymeny.push(s.kodek.clone());
+            Ok(())
+        };
+        assert!(film.prepni_zvuk(3, &h, 3000, &mut ide));
+        assert_eq!(vymeny, [orchidea_media::Kodek::Ac3]);
+        assert_eq!(v.ciel(), Some(2));
+        let Some(Prikaz::PosunNa(ciel)) = film.prikaz() else { panic!("posun na tú istú polohu") };
+        drop(h);
+        k.posun(ciel, Posun::KlucovyPred).unwrap();
+        let (mut ac3, mut ine) = (0, 0);
+        let od = Instant::now();
+        while ac3 < 10 && od.elapsed() < Duration::from_secs(20) {
+            let Some(pk) = k.dalsi_paket().unwrap() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            if pk.stopa == zvuk {
+                if pk.data[..2] == [0x0B, 0x77] { ac3 += 1 } else { ine += 1 }
+            }
+        }
+        assert_eq!((ac3, ine), (10, 0), "po posune len AC-3");
+        assert_eq!(v.aktualne(), Some(2));
+    }
+
+    /// **H349:** kontrola súladu po výmene dekodéra – okno 1–5 s, priemer pts − hodiny len zo snímok v okne;
+    /// pauza okno začne odznova; bez snímok v okne `Some(None)`.
+    #[test]
+    fn h349_kontrola_suladu_po_vymene() {
+        use orchidea_media::hodiny::StatistikaSynchronizacie as S;
+        let t0 = Instant::now();
+        let s = |sucet: i128, zobrazenych: u64| S { sucet_odchylok_ns: sucet, zobrazenych, ..S::default() };
+        let mut k = KontrolaVymeny::nova(t0);
+        // pred oknom: veľká odchýlka (pred posunom) sa nepočíta
+        assert_eq!(k.kolo(t0 + Duration::from_millis(500), &s(-4_000_000_000, 10), false), None);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(1), &s(-4_000_000_000, 10), false), None);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(3), &s(-3_000_000_000, 60), false), None);
+        // 100 snímok po 3 ms
+        let o = k.kolo(t0 + Duration::from_secs(10), &s(-4_000_000_000 + 300_000_000, 110), false);
+        assert_eq!(o, Some(Some(3_000_000)));
+        // oneskorenie 4 s (ako Android) – nad prahom
+        let mut k = KontrolaVymeny::nova(t0);
+        k.kolo(t0 + Duration::from_secs(1), &s(0, 0), false);
+        let o = k.kolo(t0 + Duration::from_secs(10), &s(-400_000_000_000, 100), false).unwrap().unwrap();
+        assert!(o.abs() > ODCHYLKA_NAJVIAC_NS);
+        // pauza: okno odznova; bez snímok `Some(None)`
+        let mut k = KontrolaVymeny::nova(t0);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(4), &s(0, 0), true), None);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(5), &s(0, 0), false), None);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(13), &s(0, 0), false), None);
+        assert_eq!(k.kolo(t0 + Duration::from_secs(14), &s(0, 0), false), Some(None));
+    }
+
+    /// **H349:** rozhodnutie o prepnutí zvukovej stopy – rovnaký kodek bez výmeny (H168), iný kodek či počet
+    /// kanálov výmenou dekodéra (len s novinkou), DTS (náš dekodér nevie) a iná časová základňa → nový prehrávač.
+    #[test]
+    fn h349_rozhodnutie_vymeny_zvuku() {
+        use orchidea_media::Kodek;
+        use orchidea_media::stopa::ParametreZvuku;
+        use orchidea_media::zvuk::RozlozenieKanalov;
+        let ms = orchidea_jadro::Zlomok::novy(1, 1000).unwrap();
+        let stopa = |kodek, kanalov, rozlozenie| {
+            let mut s = orchidea_media::Stopa::nova(2, kodek, ms);
+            s.zvuk = Some(ParametreZvuku { frekvencia: 48_000, kanalov, rozlozenie, bitov: None });
+            s
+        };
+        let cz = stopa(Kodek::Ac3, 6, RozlozenieKanalov::S5_1);
+        let sk = stopa(Kodek::Ac3, 2, RozlozenieKanalov::STEREO);
+        let en = stopa(Kodek::Aac, 2, RozlozenieKanalov::STEREO);
+        let dts = stopa(Kodek::Dts, 6, RozlozenieKanalov::S5_1);
+        assert_eq!(rozhodni_vymenu(&cz, &cz.clone(), true), VymenaZvuku::Netreba);
+        assert_eq!(rozhodni_vymenu(&cz, &cz.clone(), false), VymenaZvuku::Netreba);
+        assert_eq!(rozhodni_vymenu(&cz, &sk, true), VymenaZvuku::Dekoder, "AC-3 5.1 → 2.0");
+        assert_eq!(rozhodni_vymenu(&sk, &cz, true), VymenaZvuku::Dekoder, "späť 5.1");
+        assert_eq!(rozhodni_vymenu(&cz, &en, true), VymenaZvuku::Dekoder, "AC-3 → AAC");
+        assert_eq!(rozhodni_vymenu(&cz, &sk, false), VymenaZvuku::Nejde("iny_kodek_alebo_konfiguracia"));
+        assert_eq!(rozhodni_vymenu(&cz, &dts, true), VymenaZvuku::Nejde("kodek_bez_dekodera"));
+        let mut ina = en.clone();
+        ina.zakladna = orchidea_jadro::Zlomok::novy(1, 48_000).unwrap();
+        assert_eq!(rozhodni_vymenu(&cz, &ina, true), VymenaZvuku::Nejde("ina_casova_zakladna"));
+        // HE-AAC v tej istej stope inou konfiguráciou (kontrola H178 D1) – nový dekodér, nie ten istý
+        let mut he = en.clone();
+        he.konfiguracia = vec![0x2B, 0x92, 0x08, 0x00];
+        assert_eq!(rozhodni_vymenu(&en, &he, true), VymenaZvuku::Dekoder);
     }
 
     /// **H119 – žiadny starý zvuk po posune** (falošný priamy prúd S3 MPEG-TS s obrazom a zvukom AAC): po posune
