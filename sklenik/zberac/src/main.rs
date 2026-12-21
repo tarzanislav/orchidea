@@ -19,7 +19,8 @@
 //! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
 //! `media.txt` – nástroj CI) · `--podpis-sprava <priečinok balíka>` a `--podpis-zapis <priečinok balíka> <podpis>`
 //! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]) · `--kanal-kluce <priečinok>` a `--kanal-vydanie
-//! <tajný súbor> <priečinok balíka> <výstup>` (H350: kanál obrazu u používateľa – `sklenik_korene::kanal`).
+//! <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska]` (H350: kanál obrazu u používateľa –
+//! `sklenik_korene::kanal`; H356: voľba kanála).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -389,6 +390,8 @@ fn prikaz_podpisu(prikaz: &str, arg: &[String]) -> Result<(), String> {
 ///   každého súboru), zapíše `stav-pouzivatel.txt`, podpis `stav-pouzivatel.podpis` (overí ho verejným kľúčom
 ///   zostaveným v programe – iným kľúčom podpísané vydanie krabičky odmietnu) a súbory balíka pod menami súborov
 ///   vydania. Výstupný priečinok sa celý nahrá do vydania `pouzivatel-stabilne` (`docs/kanal-pouzivatel.md`).
+///   **H356:** voliteľný 4. argument `stabilny` (predvolené) alebo `skuska` – vydanie `pouzivatel-skuska` pre
+///   krabičky s `kanal_pouzivatel=skuska`; obsah aj podpis sú rovnaké, mení sa len značka, kam sa nahrá.
 fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
     use sklenik_korene::{aktualizacia as balik, kanal};
     use std::path::Path;
@@ -419,10 +422,19 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         println!("verejný kľúč (do sklenik/korene/src/kanal.rs, VEREJNY_KLUC): {verejny}");
         return Ok(());
     }
-    let [tajny, priecinok, von] = arg else {
-        return Err(
-            "použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup>".into()
-        );
+    let (tajny, priecinok, von, znacka) = match arg {
+        [t, p, v] => (t, p, v, kanal::ZNACKA),
+        [t, p, v, k] => match kanal::volba_kanala(k) {
+            Some(skuska) => (t, p, v, kanal::znacka(skuska)),
+            None => return Err(format!("kanál „{k}“: má byť stabilny alebo skuska")),
+        },
+        _ => {
+            return Err(
+                "použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup> \
+                        [stabilny|skuska]"
+                    .into(),
+            );
+        }
     };
     let tajny = kanal::tajny_z_textu(&std::fs::read_to_string(tajny).map_err(|e| format!("{tajny}: {e}"))?)?;
     let d = Path::new(priecinok);
@@ -457,8 +469,8 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
     std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
     std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
     println!(
-        "vydanie kanála {} pripravené v {}: verzia {} ({} súborov + {} + {})",
-        kanal::ZNACKA,
+        "vydanie kanála {znacka} pripravené v {}: verzia {} ({} súborov + {} + {}) – nahraj ho do vydania so \
+         značkou {znacka}",
         von.display(),
         b.verzia,
         b.subory.len(),

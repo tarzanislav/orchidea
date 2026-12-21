@@ -691,6 +691,10 @@ pub struct NastavenieZariadenia {
     /// chýba aj `ano` = zapnuté (podpísaný kanál, skúška a návrat R264), `nie` = vypnuté. Platí len pri
     /// `rezim=pouzivatel`; Zapisovač ho nepíše ani nemení. Do šablóny sa nepíše (4 KB).
     pub aktualizacie_pouzivatel: Option<bool>,
+    /// **H356** – kanál aktualizácií obrazu u používateľa (`kanal_pouzivatel=stabilny|skuska`): chýba aj `stabilny` =
+    /// vydanie `pouzivatel-stabilne`; `skuska` (`Some(true)`) = vydanie `pouzivatel-skuska` (skúška vlastníka na 02
+    /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
+    pub kanal_pouzivatel_skuska: Option<bool>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
     /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
@@ -1143,6 +1147,16 @@ impl NastavenieZariadenia {
                     None if v.is_empty() => n.aktualizacie_pouzivatel = None,
                     None => upozornenia
                         .push(format!("riadok {}: aktualizacie_pouzivatel má byť ano alebo nie", i + 1)),
+                },
+                // H356: skúšobný kanál aktualizácií obrazu u používateľa
+                "kanal_pouzivatel" => match v.to_lowercase().as_str() {
+                    "" => n.kanal_pouzivatel_skuska = None,
+                    "stabilny" | "stabilný" | "stabilne" | "stabilné" => {
+                        n.kanal_pouzivatel_skuska = Some(false)
+                    }
+                    "skuska" | "skúška" => n.kanal_pouzivatel_skuska = Some(true),
+                    _ => upozornenia
+                        .push(format!("riadok {}: kanal_pouzivatel má byť stabilny alebo skuska", i + 1)),
                 },
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
@@ -1933,6 +1947,15 @@ mod skusky {
         );
         assert_eq!(NastavenieZariadenia::z_textu("aktualizacie_pouzivatel=hej\n").1.len(), 1);
         assert!(!blok_prepinacov().contains("aktualizacie_pouzivatel"));
+        // H356: kanál – predvolený stabilný (riadok chýba), `skuska` = skúšobné vydanie; do šablóny sa nepíše
+        assert_eq!(z.kanal_pouzivatel_skuska, None);
+        for (t, v) in [("stabilny", Some(false)), ("skuska", Some(true)), ("Skúška", Some(true)), ("", None)]
+        {
+            let (z, u) = NastavenieZariadenia::z_textu(&format!("rezim=pouzivatel\nkanal_pouzivatel={t}\n"));
+            assert!(u.is_empty() && z.kanal_pouzivatel_skuska == v, "{t}");
+        }
+        assert_eq!(NastavenieZariadenia::z_textu("kanal_pouzivatel=beta\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("kanal_pouzivatel"));
         let z = NastavenieZariadenia::z_textu("rezim=pouzivatel\njazyk=cs\n").0;
         assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk.as_deref()), (Some(5), Some(120), Some("cs")));
         // krabička vlastníka – bez riadku, prázdny alebo `vlastnik`: nič sa nemení
