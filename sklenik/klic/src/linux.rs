@@ -280,8 +280,12 @@ fn siet_uspora(n: &Option<(String, NastavenieZariadenia)>) -> bool {
 }
 
 /// **H347:** strop linky pri pripojení (Mb/s) – plná ponuka čipu (1000), `siet_rychlost=100` = 100.
-fn strop_linky(n: &Option<(String, NastavenieZariadenia)>) -> u32 {
-    n.as_ref().map_or(1000, |(_, n)| n.strop_linky_mbs())
+fn strop_linky(n: &Option<(String, NastavenieZariadenia)>, cip: Option<&str>) -> u32 {
+    // H348 (Fable + H300 meranie 17. 12.): IC Plus IP1001 (X96) natrvalo 100 Mb/s – nastaví sa raz, nemení sa; na
+    // gigabite podľa CoreELEC/ophub nestabilný a +9 °C za 17 min. Výslovné `siet_rychlost=1000` má prednosť.
+    n.as_ref().and_then(|(_, n)| n.siet_rychlost).unwrap_or_else(|| {
+        if crate::siet_teplo::dovod_bez_gigabitu(cip, None) == Some("cip_ip1001") { 100 } else { 1000 }
+    })
 }
 
 /// R183: vypnuté novinky pre záznam.
@@ -3146,6 +3150,7 @@ pub fn spusti() {
     let mut eee = SledovanieEee::nove(&supis);
     // H347: pevná linka – rýchlosť dohodnutá raz pri pripojení, EEE vypnuté (overenie pri každom novom spojení)
     let mut pevna_linka = crate::siet_pevna::PevnaLinka::default();
+    let mut pevna_linka_strop_ohlaseny: Vec<String> = Vec::new();
     // H285: úsporný režim Ethernetu (stav zberaču, kratší časovač LPI) a meranie siete počas filmu
     let mut siet_teplo = crate::siet_teplo::SietTeplo::nove();
     let mut vstupy = Vstupy::otvor();
@@ -4011,8 +4016,8 @@ pub fn spusti() {
                 // každom novom spojení; ioctl len keď treba (inak by linku zbytočne znova dohodol)
                 if !siet_uspora(&nastavenie) {
                     eee.vypnute_natrvalo();
-                    let strop = strop_linky(&nastavenie);
                     for r in supis.siet.iter().filter(|r| !r.bezdrotove) {
+                        let strop = strop_linky(&nastavenie, r.cip.as_deref());
                         let z = format!("/sys/class/net/{}", r.meno);
                         let spojenie = citaj(format!("{z}/carrier")).as_deref() == Some("1");
                         let zmien = citaj(format!("{z}/carrier_changes")).and_then(|c| c.parse::<u64>().ok());
@@ -4031,6 +4036,15 @@ pub fn spusti() {
                                 strop,
                                 &ponuka,
                                 &vysledok_eee,
+                            ));
+                        }
+                        if pevna_linka.strop_dosiahnuty(&r.meno)
+                            && !pevna_linka_strop_ohlaseny.contains(&r.meno)
+                        {
+                            pevna_linka_strop_ohlaseny.push(r.meno.clone());
+                            hlas_aj_zberacu(&format!(
+                                "SIET_LINKA rozhranie={} zasahy=strop – ovládač zmenu neudrží, linka sa ďalej necháva tak (H348)",
+                                r.meno
                             ));
                         }
                     }
@@ -5327,7 +5341,7 @@ pub fn spusti() {
                     let mbs = if siet_uspora(&nastavenie) {
                         if !p && !siet_bez_gigabitu { 1000 } else { 100 }
                     } else {
-                        strop_linky(&nastavenie)
+                        strop_linky(&nastavenie, rz.cip.as_deref())
                     };
                     if let Ok(true) = sys::ethernet_rychlost(&rz.meno, mbs) {
                         siete.push(rz.meno.clone());
@@ -6261,7 +6275,7 @@ pub fn spusti() {
                     for r in supis.siet.iter().filter(|r| tv && !r.bezdrotove && r.spojenie == Some(true)) {
                         // H300: čip siete bez EEE ostáva na 100 Mb/s
                         let mbs = if !siet_uspora(&nastavenie) {
-                            strop_linky(&nastavenie)
+                            strop_linky(&nastavenie, r.cip.as_deref())
                         } else if siet_bez_gigabitu {
                             100
                         } else {

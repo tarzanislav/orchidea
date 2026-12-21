@@ -1030,9 +1030,12 @@ impl NastavenieZariadenia {
                     None => upozornenia.push(format!("riadok {}: siet_uspora má byť ano alebo nie", i + 1)),
                 },
                 "siet_rychlost" => match v.to_ascii_lowercase().as_str() {
-                    "" | "auto" | "1000" => n.siet_rychlost = None,
+                    "" | "auto" => n.siet_rychlost = None,
+                    // H348: výslovný gigabit má prednosť aj pred pevnými 100 Mb/s pre IC Plus IP1001
+                    "1000" => n.siet_rychlost = Some(1000),
                     "100" => n.siet_rychlost = Some(100),
-                    _ => upozornenia.push(format!("riadok {}: siet_rychlost má byť auto alebo 100", i + 1)),
+                    _ => upozornenia
+                        .push(format!("riadok {}: siet_rychlost má byť auto, 100 alebo 1000", i + 1)),
                 },
                 "zvuk_vystup" => match ZvukVystup::z_textu(v) {
                     Some(m) => n.zvuk_vystup = Some(m),

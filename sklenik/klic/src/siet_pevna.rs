@@ -22,7 +22,13 @@ use std::collections::HashMap;
 #[derive(Debug, Default)]
 pub struct PevnaLinka {
     overene: HashMap<String, u64>,
+    /// H348: koľkokrát za tento štart sme linku na rozhraní menili (ponuka alebo EEE)
+    zasahov: HashMap<String, u32>,
 }
+
+/// **H348 (Fable, 21. 12.):** najviac toľko zásahov do linky na rozhranie za štart. Ak ovládač (napr. generický pri
+/// neznámom čipe) vypnutie EEE alebo ponuku neudrží, inak by vznikla slučka „zmeň → nové dohodnutie → over → zmeň“.
+pub const NAJVIAC_ZASAHOV: u32 = 2;
 
 /// Výsledok nastavenia ponuky alebo EEE: `Ok(true)` zmenené, `Ok(false)` už bolo, `Err(text)` chyba.
 pub type Vysledok = Result<bool, String>;
@@ -31,12 +37,22 @@ impl PevnaLinka {
     /// Treba linku overiť? Len so spojením a keď sa počet zmien spojenia (`carrier_changes`) od posledného overenia
     /// zmenil (nové spojenie – kábel, router, oprava strážcom siete) alebo rozhranie ešte overené nebolo.
     pub fn treba_overit(&self, meno: &str, spojenie: bool, zmien: Option<u64>) -> bool {
-        spojenie && zmien.is_some_and(|z| self.overene.get(meno) != Some(&z))
+        spojenie
+            && zmien.is_some_and(|z| self.overene.get(meno) != Some(&z))
+            && self.zasahov.get(meno).copied().unwrap_or(0) < NAJVIAC_ZASAHOV
+    }
+
+    /// H348: práve sa vyčerpal strop zásahov na rozhraní (riadok do denníka raz).
+    pub fn strop_dosiahnuty(&self, meno: &str) -> bool {
+        self.zasahov.get(meno).copied() == Some(NAJVIAC_ZASAHOV)
     }
 
     /// Zapíše overenie; vráti `true`, keď sa má riadok ohlásiť (prvé overenie rozhrania, zmena alebo chyba).
     pub fn overene(&mut self, meno: &str, zmien: u64, ponuka: &Vysledok, eee: &Vysledok) -> bool {
         let prve = self.overene.insert(meno.to_string(), zmien).is_none();
+        if matches!(ponuka, Ok(true)) || matches!(eee, Ok(true)) {
+            *self.zasahov.entry(meno.to_string()).or_insert(0) += 1;
+        }
         prve || !matches!(ponuka, Ok(false)) || !matches!(eee, Ok(false))
     }
 }
@@ -97,5 +113,26 @@ mod skusky {
         );
         let r = riadok("eth0", 1000, &Err("No such device (os error 19)".into()), &Ok(false));
         assert!(r.contains("ponuka=chyba:No_such_device") && r.contains("eee=uz_vypnute"), "{r}");
+    }
+
+    /// H348: ovládač zmenu neudrží – najviac 2 zásahy za štart, potom sa linka nechá tak.
+    #[test]
+    fn h348_strop_zasahov() {
+        let mut p = PevnaLinka::default();
+        let zmenene: Vysledok = Ok(true);
+        let bez: Vysledok = Ok(false);
+        for z in 1..=NAJVIAC_ZASAHOV as u64 {
+            assert!(p.treba_overit("eth0", true, Some(z)));
+            p.overene("eth0", z, &bez, &zmenene);
+        }
+        assert!(p.strop_dosiahnuty("eth0"));
+        assert!(!p.treba_overit("eth0", true, Some(99)), "po strope už nie");
+        // bez zásahu (už vypnuté) sa nepočíta
+        let mut q = PevnaLinka::default();
+        for z in 1..=5 {
+            assert!(q.treba_overit("eth0", true, Some(z)));
+            q.overene("eth0", z, &bez, &bez);
+        }
+        assert!(!q.strop_dosiahnuty("eth0"));
     }
 }
