@@ -18,6 +18,8 @@ pub mod cas;
 pub mod domov;
 /// H306: `HYFA.TXT` vlastníka (okno prednosti, merania internetu, príkazy), kalendár SR a pokyn zberača pre Hýfu.
 pub mod hyfa;
+/// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).
+pub mod kanal;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
 /// H217: krajina pôvodu titulov – krabička → zberač (čísla IMDb a TMDB), pamäť `_krajiny` len pridávaním riadkov

@@ -13,6 +13,8 @@ vrstva = 2
 
 [dependencies]
 orchidea-jadro.workspace = true
+# H350: podpis kanála používateľa (ECDSA P-256, SHA-256) – vlastná kryptografia ORCHIDEE
+orchidea-kryptografia.workspace = true
 
 [dev-dependencies]
 # len čítač JSON pre skúšobné vektory Wycheproof (tests/wycheproof.rs, A12-W) – knižnica od neho nezávisí

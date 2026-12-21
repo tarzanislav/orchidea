@@ -17,6 +17,11 @@
 //!    časovač) aj vypnutie počas skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú
 //!    verziu, alebo KLÍČ z karty. Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
+//! **H350 – obraz u používateľa** (`rezim=pouzivatel`, bez zberača): verziu neponúka zberač, ale podpísaný kanál
+//! GitHubu ([`crate::aktualizacia_pouzivatel`], [`priprav_z_kanala`]); zápis na kartu, štartér, skúška a návrat sú
+//! tie isté. Potvrdenie namiesto odpovede zberača: posudok zdravia + 15 min behu ([`potvrdenie_smie`]); reštart do
+//! pripravenej verzie len keď sa nepozerá ([`smie_restart_bez_zberaca`]).
+//!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
 //! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
@@ -47,6 +52,14 @@ const KLIC_V_PAMATI: &str = "/run/orchidea-klic";
 pub const NAJVIAC_POKUSOV: u32 = 2;
 /// Do kedy musí nová verzia dostať overenú odpoveď zberača.
 const LEHOTA_POTVRDENIA: Duration = Duration::from_secs(15 * 60);
+/// **H350:** obraz u používateľa – krabička bez zberača (aktualizácie z podpísaného kanála GitHubu). Krabičky
+/// vlastníka ho nikdy nemajú: všetko, čo od neho závisí, sa pre ne nemení.
+static BEZ_ZBERACA: AtomicBool = AtomicBool::new(false);
+/// **H350:** obraz u používateľa – práve sa nepozerá (TV v pohotovosti alebo noc 3–5 h, bez filmu a klávesu);
+/// len vtedy smie prísť reštart do pripravenej verzie.
+static SMIE_RESTART_BEZ_ZBERACA: AtomicBool = AtomicBool::new(false);
+/// **H350:** kedy začala skúška tejto verzie (potvrdenie bez zberača až po [`LEHOTA_POTVRDENIA`] behu).
+static SKUSKA_OD: Mutex<Option<Instant>> = Mutex::new(None);
 /// Do kedy musí hlavná slučka novej verzie prevziať strážny časovač (dovtedy ho kŕmi pomocné vlákno).
 const PREVZATIE_STRAZCU: Duration = Duration::from_secs(180);
 /// **H302:** ako často sa nečinná krabička opýta zberača na novú verziu – vývojový režim (predvolený, krabičky
@@ -89,6 +102,41 @@ pub fn otazka_odoslana() {
 fn ponuka_vitana(bezne: bool, od_otazky: Option<Duration>) -> bool {
     !bezne || od_otazky.is_some_and(|d| d < PONUKA_PO_OTAZKE)
 }
+/// **H350:** obraz u používateľa (`rezim=pouzivatel`) – krabička bez zberača. Aktualizácia sa ukladá na spúšťací
+/// disk `disk`, meranie sa nerobí (krabička je hneď „nečinná“ pre reštart – ten však stráži
+/// [`smie_restart_bez_zberaca`]) a skúšaná verzia sa potvrdí bez odpovede zberača ([`potvrdenie_smie`]).
+pub fn rezim_bez_zberaca(disk: Option<String>) {
+    BEZ_ZBERACA.store(true, Ordering::SeqCst);
+    NECINNA.store(true, Ordering::Relaxed);
+    nastav_spustaci(disk);
+}
+
+/// **H350:** krabička je v obraze u používateľa (bez zberača).
+pub fn bez_zberaca() -> bool {
+    BEZ_ZBERACA.load(Ordering::SeqCst)
+}
+
+/// **H350:** hlavná slučka hlási, či sa práve nepozerá (obraz u používateľa). Pri prechode na „smie“ sa odložený
+/// reštart do pripravenej verzie dokončí.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn smie_restart_bez_zberaca(smie: bool) {
+    if !SMIE_RESTART_BEZ_ZBERACA.swap(smie, Ordering::SeqCst) && smie {
+        restartuj_ak_mozno();
+    }
+}
+
+/// **H350:** brána reštartu do pripravenej verzie podľa režimu: so zberačom vždy (rozhodujú ostatné podmienky R264),
+/// bez zberača len keď sa nepozerá.
+fn restart_brana(bez_zberaca: bool, smie_bez_zberaca: bool) -> bool {
+    !bez_zberaca || smie_bez_zberaca
+}
+
+/// **H350:** smie sa skúšaná verzia potvrdiť (okrem posudkov zdravia a Hýfy)? So zberačom až po jeho overenej
+/// odpovedi (R264); bez zberača po [`LEHOTA_POTVRDENIA`] behu skúšky (`beh`).
+fn potvrdenie_smie(odpoved_zberaca: bool, bez_zberaca: bool, beh: Option<Duration>) -> bool {
+    odpoved_zberaca || (bez_zberaca && beh.is_some_and(|b| b >= LEHOTA_POTVRDENIA))
+}
+
 /// Koľko zlyhaných verzií si stav pamätá.
 const PAMATAJ_ZLYHANE: usize = 16;
 
@@ -597,6 +645,8 @@ static POTVRDENE_NA_KARTE: AtomicBool = AtomicBool::new(false);
 /// Nová verzia na skúške: lehota na potvrdenie (overená odpoveď zberača).
 pub fn zacni_skusku() {
     let Rezim::NaSkuske { verzia, pokus } = rezim() else { return };
+    // H350: začiatok skúšky (obraz u používateľa ju potvrdí po 15 min behu a posudku zdravia)
+    *crate::posledna_sanca::zamkni(&SKUSKA_OD) = Some(Instant::now());
     // H328: potvrdenie počká na posudok zdravia (hlavná slučka ho dá do 10 min; len 64-bitový Linux má Domov)
     if cfg!(target_pointer_width = "64") && crate::zdravie_verzie::ZAPNUTY {
         ZDRAVIE.store(ZDRAVIE_POSUDZUJE, Ordering::SeqCst);
@@ -607,6 +657,10 @@ pub fn zacni_skusku() {
     ));
     let _ = std::thread::Builder::new().name("skuska-verzie".into()).spawn(move || {
         std::thread::sleep(LEHOTA_POTVRDENIA);
+        // H350: bez zberača potvrdí verziu 15 min behu a posudok zdravia – teraz (posudok je hotový do 10 min)
+        if BEZ_ZBERACA.load(Ordering::SeqCst) {
+            skus_potvrdit();
+        }
         if !POTVRDENE.load(Ordering::Relaxed) {
             hlas(&format!(
                 "aktualizácia (R264): verzia {verzia} sa do 15 min nepotvrdila (zberač neodpovedal alebo chýba \
@@ -801,7 +855,9 @@ pub fn zdravie_posudok(p: crate::zdravie_verzie::Posudok) {
 fn skus_potvrdit() {
     let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
     let (hyfa, zdravie) = (HYFA_SKUSKA.load(Ordering::SeqCst), ZDRAVIE.load(Ordering::SeqCst));
-    if !ODPOVED_ZBERACA.load(Ordering::SeqCst)
+    let bez_zberaca = BEZ_ZBERACA.load(Ordering::SeqCst);
+    let beh = crate::posledna_sanca::zamkni(&SKUSKA_OD).map(|t| t.elapsed());
+    if !potvrdenie_smie(ODPOVED_ZBERACA.load(Ordering::SeqCst), bez_zberaca, beh)
         || !smie_sa_potvrdit(hyfa, zdravie)
         || POTVRDENE.swap(true, Ordering::Relaxed)
     {
@@ -812,7 +868,8 @@ fn skus_potvrdit() {
             POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
             let udaje = crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE).clone();
             let zdravie = if udaje.is_empty() { String::new() } else { format!("; zdravá: {udaje}") };
-            hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – zberač odpovedá{zdravie}"));
+            let preco = if bez_zberaca { "beží 15 min (H350, bez zberača)" } else { "zberač odpovedá" };
+            hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – {preco}{zdravie}"));
             crate::zber::hlasenie(&format!(
                 "aktualizácia {verzia} potvrdená (beží, zberač odpovedá{zdravie})"
             ));
@@ -1190,8 +1247,34 @@ pub fn ponuka(v: &str) {
     }
 }
 
-/// Stiahne verziu `v` a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia predtým zlyhala.
+/// Stiahne verziu `v` od zberača a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia predtým zlyhala.
 fn stiahni_a_uloz(v: &str) -> Result<bool, Chyba> {
+    stiahni_a_uloz_z(v, &mut || {
+        let mut posledne = 0;
+        balik::stiahni(
+            &mut |s| crate::zber::poziadaj(s),
+            &crate::zber::identita_spravy(),
+            "klic",
+            arch(),
+            v,
+            &mut |h, s| {
+                let p = (h * 100).checked_div(s).unwrap_or(100);
+                if p >= posledne + 25 {
+                    posledne = p - p % 25;
+                    hlas(&format!("aktualizácia (R264): {v} – stiahnuté {p} % ({} kB)", h / 1024));
+                }
+            },
+        )
+        .map_err(Chyba::Ina)
+    })
+}
+
+/// Verziu `v` stiahne `stiahni` (zberač R264 alebo kanál H350) a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia
+/// predtým zlyhala (nič sa nesťahuje).
+fn stiahni_a_uloz_z(
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, Chyba>,
+) -> Result<bool, Chyba> {
     {
         let _z = KARTA_ZAMOK.lock();
         let koren = pripoj_nosic()?;
@@ -1204,28 +1287,59 @@ fn stiahni_a_uloz(v: &str) -> Result<bool, Chyba> {
             return Ok(true);
         }
     }
-    let mut posledne = 0;
-    let r = balik::stiahni(
-        &mut |s| crate::zber::poziadaj(s),
-        &crate::zber::identita_spravy(),
-        "klic",
-        arch(),
-        v,
-        &mut |h, s| {
-            let p = (h * 100).checked_div(s).unwrap_or(100);
-            if p >= posledne + 25 {
-                posledne = p - p % 25;
-                hlas(&format!("aktualizácia (R264): {v} – stiahnuté {p} % ({} kB)", h / 1024));
-            }
-        },
-    );
-    let st = r?;
+    let st = stiahni()?;
     over_balik(&st.balik, v)?;
     let _z = KARTA_ZAMOK.lock();
     let koren = pripoj_nosic()?;
     let r = uloz(&koren, &st);
     odpoj();
     r.map(|()| true)
+}
+
+/// **H350:** verzia `v` z podpísaného kanála obrazu u používateľa ([`crate::aktualizacia_pouzivatel`]): `stiahni`
+/// ju stiahne a overí (podpis stavu a BLAKE3 súborov) – volá sa len vtedy, keď verzia na tejto krabičke predtým
+/// nezlyhala. Zápis na kartu ako skúšaná verzia je ten istý ako pri zberači (R264, H328: len spúšťací disk);
+/// reštart príde, keď sa nepozerá. `Ok(true)` – pripravená, `Ok(false)` – predtým zlyhala (nikdy znova). Volá sa
+/// vo vlákne kanála (synchrónne).
+pub fn priprav_z_kanala(
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, String>,
+) -> Result<bool, String> {
+    if !BEZ_ZBERACA.load(Ordering::SeqCst) {
+        return Err("kanál používateľa len v obraze u používateľa (bez zberača)".into());
+    }
+    if zaneprazdnena() {
+        return Err("beží hybrid alebo klon karty – skúsi sa neskôr".into());
+    }
+    if crate::posledna_sanca::zamkni(&PRIPRAVENA).as_deref() == Some(v) {
+        return Ok(true);
+    }
+    if STAHUJE.swap(true, Ordering::Relaxed) {
+        return Err("práve sa sťahuje iná verzia".into());
+    }
+    let t = Instant::now();
+    let r = stiahni_a_uloz_z(v, &mut || stiahni().map_err(Chyba::Ina));
+    STAHUJE.store(false, Ordering::Relaxed);
+    match r {
+        Ok(true) => {
+            *crate::posledna_sanca::zamkni(&PRIPRAVENA) = Some(v.to_string());
+            hlas(&format!(
+                "aktualizácia (H350): verzia {v} z kanála overená a na karte ({:.0} s) – reštart, keď sa nepozerá",
+                t.elapsed().as_secs_f64()
+            ));
+            restartuj_ak_mozno();
+            Ok(true)
+        }
+        Ok(false) => {
+            crate::posledna_sanca::zamkni(&ODMIETNUTE).push(v.to_string());
+            Ok(false)
+        }
+        Err(e @ Chyba::Miesto { .. }) => {
+            crate::posledna_sanca::zamkni(&NEZMESTI_SA).push(v.to_string());
+            Err(format!("verzia {v} sa nezmestí na kartu ({e})"))
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Uloží stiahnutú verziu na kartu ako skúšanú. Pred zápisom zmaže nepoužívané verzie (aj napoly zapísané po
@@ -1379,6 +1493,7 @@ pub fn restartuj_ak_mozno() {
         || zaneprazdnena()
         || POUZIVATEL.load(Ordering::SeqCst)
         || HYFA_ODKLAD.load(Ordering::SeqCst)
+        || !restart_brana(BEZ_ZBERACA.load(Ordering::SeqCst), SMIE_RESTART_BEZ_ZBERACA.load(Ordering::SeqCst))
         || !crate::zber::rad_prazdny()
         || RESTART.swap(true, Ordering::SeqCst)
     {
@@ -1388,7 +1503,13 @@ pub fn restartuj_ak_mozno() {
         std::thread::sleep(Duration::from_secs(3));
         // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false)); rovnako
         // keď medzitým človek začal používať Domov (pouzivatel_aktivny(false))
-        if zaneprazdnena() || POUZIVATEL.load(Ordering::SeqCst) {
+        if zaneprazdnena()
+            || POUZIVATEL.load(Ordering::SeqCst)
+            || !restart_brana(
+                BEZ_ZBERACA.load(Ordering::SeqCst),
+                SMIE_RESTART_BEZ_ZBERACA.load(Ordering::SeqCst),
+            )
+        {
             RESTART.store(false, Ordering::SeqCst);
             return;
         }
@@ -1942,6 +2063,62 @@ mod skusky {
         // v skúškach (KLÍČ z karty) sa nič nečíta a Domov sa nevyžaduje
         nacitaj_stav_pred();
         assert!(!domov_bezal_pred());
+    }
+
+    /// **H350:** potvrdenie bez zberača – stačí 15 min behu skúšky (a posudky zdravia/Hýfy ako pri zberači); so
+    /// zberačom (krabičky vlastníka) sa nič nemení: bez jeho odpovede sa nepotvrdí nikdy.
+    #[test]
+    fn h350_potvrdenie_bez_zberaca() {
+        let min = |m: u64| Some(Duration::from_secs(m * 60));
+        assert!(potvrdenie_smie(false, true, min(15)));
+        assert!(potvrdenie_smie(false, true, min(40)));
+        assert!(!potvrdenie_smie(false, true, min(14)), "pred 15 min behu nie");
+        assert!(!potvrdenie_smie(false, true, None), "skúška nezačala");
+        // krabička vlastníka (so zberačom): len odpoveď zberača, beh nestačí
+        assert!(!potvrdenie_smie(false, false, min(60)));
+        assert!(potvrdenie_smie(true, false, min(0)));
+        // posudok zdravia platí aj bez zberača: nezdravá alebo neposúdená verzia sa nepotvrdí
+        assert!(!smie_sa_potvrdit(0, ZDRAVIE_POSUDZUJE) && !smie_sa_potvrdit(0, ZDRAVIE_NEZDRAVA));
+        // brána reštartu: so zberačom vždy (rozhodujú podmienky R264), bez zberača len keď sa nepozerá
+        assert!(restart_brana(false, false) && restart_brana(true, true));
+        assert!(!restart_brana(true, false));
+        // v skúškach (krabička vlastníka) režim bez zberača nie je a kanál nič nepripraví
+        assert!(!bez_zberaca());
+        assert!(priprav_z_kanala("abc1234", &mut || panic!("nesťahuje sa")).is_err());
+    }
+
+    /// **H350:** zápis verzie z kanála je ten istý ako od zberača – verzia, ktorá tu zlyhala, sa nestiahne.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h350_zlyhana_verzia_z_kanala_nikdy() {
+        let koren = docasny("h350-zlyhana");
+        let mut s = Stav::default();
+        s.zlyhala("bbb2222");
+        zapis_stav(&koren, &s).unwrap();
+        let stav = citaj_stav(&koren).unwrap();
+        assert!(stav.zlyhane.iter().any(|z| z == "bbb2222"));
+        // posudok kanála s verziami zo stavu karty: zlyhaná sa ani nesťahuje
+        let (t, v) = sklenik_korene::kanal::par_klucov(&[9; 40]);
+        let b = Balik {
+            druh: "klic".into(),
+            arch: arch().into(),
+            verzia: "bbb2222".into(),
+            cas: 2000,
+            subory: vec![balik::Subor { cesta: "init".into(), velkost: 1, odtlacok: balik::odtlacok(b"K") }],
+        };
+        let text = sklenik_korene::kanal::stav_z_popisu(&b);
+        let p = sklenik_korene::kanal::podpis(&t, text.as_bytes()).unwrap();
+        let r = sklenik_korene::kanal::posud(
+            text.as_bytes(),
+            Some(&p),
+            &v,
+            arch(),
+            "aaa1111",
+            1000,
+            &stav.zlyhane,
+        );
+        assert!(matches!(r, sklenik_korene::kanal::Posudok::Nic(_)), "{r:?}");
+        let _ = fs::remove_dir_all(&koren);
     }
 
     #[test]

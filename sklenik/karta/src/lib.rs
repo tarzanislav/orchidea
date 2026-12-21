@@ -687,6 +687,10 @@ pub struct NastavenieZariadenia {
     /// [`NastavenieZariadenia::uplatni_rezim_pouzivatela`] – každý, kto SKLENIK.TXT číta (KLÍČ, Domov, prehrávač),
     /// dostane to isté. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – píše ho len Zapisovač pri obraze u používateľa.
     pub pouzivatel: bool,
+    /// **H350** – aktualizácie obrazu u používateľa z vydania GitHubu `pouzivatel-stabilne` (`aktualizacie_pouzivatel=`):
+    /// chýba aj `ano` = zapnuté (podpísaný kanál, skúška a návrat R264), `nie` = vypnuté. Platí len pri
+    /// `rezim=pouzivatel`; Zapisovač ho nepíše ani nemení. Do šablóny sa nepíše (4 KB).
+    pub aktualizacie_pouzivatel: Option<bool>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
     /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
@@ -1072,6 +1076,13 @@ impl NastavenieZariadenia {
                     "bezne" | "bežne" | "bezny" | "bežný" => n.aktualizacie_bezne = Some(true),
                     _ => upozornenia.push(format!("riadok {}: aktualizacie má byť vyvoj alebo bezne", i + 1)),
                 },
+                // H350: kanál aktualizácií obrazu u používateľa
+                "aktualizacie_pouzivatel" => match ano_nie(v) {
+                    Some(a) => n.aktualizacie_pouzivatel = Some(a),
+                    None if v.is_empty() => n.aktualizacie_pouzivatel = None,
+                    None => upozornenia
+                        .push(format!("riadok {}: aktualizacie_pouzivatel má byť ano alebo nie", i + 1)),
+                },
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
                     if v.len() <= 16 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') =>
@@ -1112,8 +1123,9 @@ impl NastavenieZariadenia {
 
     /// **H340 – obraz u používateľa** (len pri `rezim=pouzivatel`, inak nič): krabička bez zberača a bez skúšok.
     ///
-    /// - **zberač vypnutý** (kľúč domácnosti a rola zabudnuté) – bez neho nebeží ani aktualizácia (prichádza len od
-    ///   zberača), strážca siete, nočné ani diaľkové veci; krabička nič neposiela von;
+    /// - **zberač vypnutý** (kľúč domácnosti a rola zabudnuté) – bez neho nebeží strážca siete, nočné ani diaľkové
+    ///   veci; krabička nič neposiela von. **H350:** aktualizácie len z podpísaného kanála GitHubu (len GET –
+    ///   [`NastavenieZariadenia::aktualizacie_pouzivatel`]);
     /// - **bez meraní:** samomeranie, tepelný pokus (ani raz), skúška videa, dlhý test, nočný pokus, výťah verejných
     ///   zoznamov – všetko `nie` (aj keby to v súbore bolo inak);
     /// - Hýfa: `hyfa=nie` platí, inak ju KLÍČ pustí **len na sledovanie** (`hyfa::ucinny_rezim_pouzivatela`); bez
@@ -1820,6 +1832,16 @@ mod skusky {
         assert_eq!((z.nocny_pokus.as_deref(), z.vytah_verejnych), (Some("nie"), Some(false)));
         assert_eq!((z.hyfa_odomykanie, z.hyfa_oprava, z.domov), (Some(false), Some(false), Some(true)));
         assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk.as_deref()), (Some(10), Some(120), Some("sk")));
+        // H350: aktualizácie z kanála – predvolené zapnuté (riadok chýba), `nie` vypne; rezim=pouzivatel ich nemení
+        assert_eq!(z.aktualizacie_pouzivatel, None);
+        let (z, u) = NastavenieZariadenia::z_textu("rezim=pouzivatel\naktualizacie_pouzivatel=nie\n");
+        assert!(u.is_empty() && z.aktualizacie_pouzivatel == Some(false));
+        assert_eq!(
+            NastavenieZariadenia::z_textu("aktualizacie_pouzivatel=ano\n").0.aktualizacie_pouzivatel,
+            Some(true)
+        );
+        assert_eq!(NastavenieZariadenia::z_textu("aktualizacie_pouzivatel=hej\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("aktualizacie_pouzivatel"));
         let z = NastavenieZariadenia::z_textu("rezim=pouzivatel\njazyk=cs\n").0;
         assert_eq!((z.zhasni_min, z.vypni_min, z.jazyk.as_deref()), (Some(5), Some(120), Some("cs")));
         // krabička vlastníka – bez riadku, prázdny alebo `vlastnik`: nič sa nemení

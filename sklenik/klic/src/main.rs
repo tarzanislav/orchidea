@@ -151,6 +151,9 @@ mod teplo_4k;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)
 #[cfg(target_os = "linux")]
 mod aktualizacia;
+// H350: obraz u používateľa – aktualizácie z podpísaného kanála GitHubu (bez zberača), reštart len keď sa nepozerá
+#[cfg(target_os = "linux")]
+mod aktualizacia_pouzivatel;
 // H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
 // čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

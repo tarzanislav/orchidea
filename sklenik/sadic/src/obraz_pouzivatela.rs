@@ -178,7 +178,7 @@ pub fn uprav<F: Read + Write + Seek>(
     for z in zaplaty? {
         f.seek(SeekFrom::Start(z.posun)).and_then(|_| f.write_all(&z.data)).map_err(|e| e.to_string())?;
     }
-    riadky.push("SKLENIK.TXT: rezim=pouzivatel (bez zberača, meraní a aktualizácií, bez S2)".into());
+    riadky.push("SKLENIK.TXT: rezim=pouzivatel (bez zberača a meraní, aktualizácie z podpísaného kanála H350, bez S2)".into());
     let zaklad = zaciatok_prveho(f)?;
     if let Some(t) = tokeny {
         oddiel::zapis_do_korena(f, zaklad, nk::SUBOR_TOKENOV, Some(t.as_bytes()), unix_s)?;
