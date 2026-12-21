@@ -167,6 +167,27 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
         "klon_hotovo" => hotovo(o, j, kluc),
         "klon_chyba" => chyba(o, j),
         "klon_ziadny" => ziadny(o, j),
+        // H353: poistka horúčavy (režim používateľa) – film pozastavený, krabička musí vychladnúť
+        crate::strazca::DRUH_OZNAMU_HORUCAVY => Obsah {
+            nadpis: t(j, "Krabička je príliš horúca", "Krabička je příliš horká", "The box is too hot"),
+            odseky: vec![
+                t(
+                    j,
+                    "Film je pozastavený. Nechajte krabičku chvíľu vychladnúť a potom film pustite znova.",
+                    "Film je pozastavený. Nechte krabičku chvíli vychladnout a pak film pusťte znovu.",
+                    "The film is paused. Let the box cool down for a while, then play the film again.",
+                ),
+                t(
+                    j,
+                    "Pomôže, keď krabička nestojí na teplom mieste a má okolo seba voľný vzduch.",
+                    "Pomůže, když krabička nestojí na teplém místě a má kolem sebe volný vzduch.",
+                    "It helps if the box is not in a warm place and has free air around it.",
+                ),
+            ],
+            tlacidla: vec![("ok", "OK".to_string())],
+            zamerane: 0,
+            priebeh: None,
+        },
         // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
         // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
         "oprava_karty" => {
@@ -663,6 +684,20 @@ mod skusky {
             (crate::kontrola_karty::DRUH_OTAZKY, crate::kontrola_karty::VOLBA_OPRAVIT),
             ("oprava_karty", "opravit")
         );
+    }
+
+    /// **H353:** oznam poistky horúčavy – texty vo všetkých jazykoch a jediné tlačidlo OK.
+    #[test]
+    fn h353_oznam_horucavy() {
+        let q = OtazkaKlica::nova(2_000_000_001, crate::strazca::DRUH_OZNAMU_HORUCAVY);
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let x = obsah(&prijata(q.clone()), j).unwrap();
+            assert!(!x.nadpis.is_empty() && x.odseky.len() == 2 && x.odseky.iter().all(|o| !o.is_empty()));
+            assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["ok"]);
+        }
+        let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
+        assert_eq!(sk.nadpis, "Krabička je príliš horúca");
+        assert!(sk.odseky[0].starts_with("Film je pozastavený") && sk.odseky[0].contains("vychladnúť"));
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.

@@ -2919,7 +2919,11 @@ pub fn spusti() {
         otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie))
     };
     let mut obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
-    let profil = Profil::pre_model(&model);
+    // H353: S905X3 v režime používateľa (`rezim=pouzivatel`, H340) – cieľ 65 °C, strop 82 °C, riadi max(čip, DDR),
+    // dno filmu 1000 MHz aj pri brzdení a poistka 90 °C/60 s; vývojové krabičky presne ako H347 (60/72)
+    let teplo_pouzivatela =
+        crate::strazca::je_s905x3(&model) && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
+    let profil = Profil::pre_model_v_rezime(&model, teplo_pouzivatela);
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
     let mut regulator = Regulator::novy(urovne(&hw.takty(), hw.jadier()), profil);
     // R194: parkovať jadrá sa dá len tam, kde ich platforma vie vypnúť (RPi 1–3 nie, RPi 5 zle)
@@ -3344,7 +3348,29 @@ pub fn spusti() {
     let takty_ucinne = hw.takty();
     // H347: S905X3 (X96 Max Plus, Odroid C4) – dno filmu človeka (2 jadrá, pod 68 °C aspoň 1608 MHz)
     let s905x3 = crate::strazca::je_s905x3(&model);
-    let mut dno_filmu = crate::strazca::DnoFilmuCloveka::default();
+    let mut dno_filmu = if teplo_pouzivatela {
+        crate::strazca::DnoFilmuCloveka::pre_pouzivatela()
+    } else {
+        crate::strazca::DnoFilmuCloveka::default()
+    };
+    // H353: poistka horúčavy (len režim používateľa) a riadok zdroja regulácie `TEPLO_RIADI`
+    let mut poistka_horucavy = crate::strazca::PoistkaHorucavy::default();
+    let mut teplo_riadi_posledny: Option<(Instant, &'static str)> = None;
+    let mut poistka_zasahov: u64 = 0;
+    let mut otazka_horucavy: Option<u64> = None;
+    if teplo_pouzivatela {
+        hlas_aj_zberacu(&format!(
+            "TEPLO_RIADI riadi=max(cip,ddr) ciel={:.0} strop={:.0} brzdenie_od={:.0} nudza_od={:.0} \
+             dno_mhz=1608/{} poistka={:.0}C/{:.0}s (H353 – režim používateľa)",
+            profil.ciel,
+            profil.strop,
+            profil.strop - crate::strazca::BRZDENIE_POD_STROPOM,
+            profil.strop - 3.0,
+            crate::strazca::DNO_BRZDENIA_POUZIVATEL_KHZ / 1000,
+            crate::strazca::POISTKA_HORUCAVY_C,
+            crate::strazca::POISTKA_HORUCAVY_S
+        ));
+    }
     let mut ucinny_hlaseny = false;
     let mut skuska_videa = crate::odklad_merania::Skuska::default();
     let mut skuska_zvuku = crate::odklad_merania::Skuska::default();
@@ -3468,6 +3494,34 @@ pub fn spusti() {
             let dt = posledny_krok.elapsed().as_secs_f64().max(0.001);
             posledny_krok = Instant::now();
             teplota = hw.teplota();
+            // H353: režim používateľa – riadiaca teplota max(čip, DDR); `hw.teplota()` je už najvyššia zo všetkých
+            // zón (aj ddr-thermal), čip zvlášť (thermal_zone0) len pre riadok `TEPLO_RIADI`
+            if teplo_pouzivatela {
+                let ddr = teplota_pamate();
+                teplota = crate::strazca::riadiaca_teplota(teplota, ddr);
+                let cip = citaj("/sys/class/thermal/thermal_zone0/temp")
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .map(|m| m / 1000.0);
+                let zdroj = crate::strazca::zdroj_riadenia(cip, ddr);
+                let perioda = if tv_domov.prehrava() { 60 } else { 600 };
+                let treba = teplo_riadi_posledny.is_none_or(|(kedy, z)| {
+                    kedy.elapsed() >= Duration::from_secs(perioda)
+                        || (z != zdroj && kedy.elapsed().as_secs() >= 60)
+                });
+                if treba {
+                    teplo_riadi_posledny = Some((Instant::now(), zdroj));
+                    let c = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.1}"));
+                    hlas_aj_zberacu(&format!(
+                        "TEPLO_RIADI riadi=max(cip,ddr) cip={} ddr={} riadiaca={} zdroj={zdroj} film={} \
+                         nad90_s={} (H353)",
+                        c(cip),
+                        c(ddr),
+                        c(teplota),
+                        if tv_domov.prehrava() { "ano" } else { "nie" },
+                        c(poistka_horucavy.nad_prahom_s(start.elapsed().as_secs_f64()))
+                    ));
+                }
+            }
             // H287: predchladenie – krok automatu (film z Domova, z USB kľúča aj hybrid; teplota strážcu)
             if tv {
                 let k = predchladenie.krok(
@@ -3606,6 +3660,27 @@ pub fn spusti() {
                         k.takt_khz / 1000,
                         profil.strop - crate::strazca::BRZDENIE_POD_STROPOM
                     ));
+                }
+                // H353: poistka horúčavy – 90 °C dlhšie ako 60 s → film na pauzu (kláves Pauza – len pozastaví,
+                // nikdy nepustí) a oznam na TV (panel Domova); kritický bod jadra (110 °C) ostáva
+                if teplo_pouzivatela {
+                    let teraz_s = start.elapsed().as_secs_f64();
+                    if poistka_horucavy.krok(teplota, film_cloveka, teraz_s) {
+                        poistka_zasahov += 1;
+                        tv_domov.klaves(KLAVES_PAUZA);
+                        // otvorený (alebo ešte neukázaný) oznam sa len obnoví – to isté id
+                        let id = *otazka_horucavy.get_or_insert(ID_OZNAMU_HORUCAVY + poistka_zasahov);
+                        tv_domov.otazka(
+                            &crate::otazka::Otazka::nova(id, crate::strazca::DRUH_OZNAMU_HORUCAVY).riadok(),
+                        );
+                        hlas_aj_zberacu(&format!(
+                            "TEPLO_POISTKA teplota={} nad={:.0}C dlhsie_ako={:.0}s film=pauza oznam=TV zasah={} (H353)",
+                            teplota.map_or("-".to_string(), |t| format!("{t:.1}")),
+                            crate::strazca::POISTKA_HORUCAVY_C,
+                            crate::strazca::POISTKA_HORUCAVY_S,
+                            poistka_zasahov
+                        ));
+                    }
                 }
                 k
             } else {
@@ -5868,6 +5943,17 @@ pub fn spusti() {
                     && !hybrid.bezi()
                     && !crate::aktualizacia::zapisuje_alebo_restartuje();
                 let odpovede_domova = tv_domov.vezmi_odpovede();
+                // H353: oznam poistky horúčavy – človek ho potvrdil (OK, Späť) → zavrieť panel
+                if let Some(id) = otazka_horucavy
+                    && odpovede_domova
+                        .iter()
+                        .filter_map(|r| crate::otazka::odpoved_z_riadku(r))
+                        .any(|(i, _)| i == id)
+                {
+                    tv_domov.otazka(&crate::otazka::riadok_zavri(id));
+                    otazka_horucavy = None;
+                    hlas_aj_zberacu(&format!("TEPLO_POISTKA oznam id={id} potvrdený – zavretý (H353)"));
+                }
                 // H322: kontrola karty pri štarte – skutočná oprava FAT (2.–4. oddiel) len po otázke na TV a odpovedi
                 // človeka (tá istá brána človeka ako klon – Hýfa nič nepotvrdí); nie počas otázok klonu karty
                 for c in crate::kontrola_karty::vezmi_cakajuce() {
@@ -7277,6 +7363,11 @@ pub fn spusti() {
 #[cfg(not(target_pointer_width = "64"))]
 struct BezFilmu;
 
+/// **H353:** kláves Pauza (`KEY_PAUSE`) – poistka horúčavy ním film len pozastaví (nikdy nepustí).
+const KLAVES_PAUZA: u16 = 119;
+/// **H353:** id oznamov poistky horúčavy (kontrola karty má 1 000 000 000+, klon malé čísla).
+const ID_OZNAMU_HORUCAVY: u64 = 2_000_000_000;
+
 #[cfg(not(target_pointer_width = "64"))]
 impl BezFilmu {
     fn bezi(&self) -> bool {
@@ -7285,6 +7376,10 @@ impl BezFilmu {
     fn klaves(&mut self, _kod: u16) {}
     fn tlacidlo_cec(&mut self, _kod: u8) {}
     fn prehrava(&self) -> bool {
+        false
+    }
+    // H353: oznam poistky horúčavy – Domov je len na 64-bitových doskách
+    fn otazka(&mut self, _riadok: &str) -> bool {
         false
     }
     // A8: Domov (stav obrazu) je len na 64-bitových doskách (H101: aj šetrič)
