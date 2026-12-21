@@ -188,6 +188,24 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
             zamerane: 0,
             priebeh: None,
         },
+        // H355: krabička u používateľa 60 s po štarte (alebo po strate siete) bez spojenia – zmizne sám, keď sa sieť objaví
+        crate::siet_bez_spojenia::DRUH_OZNAMU => Obsah {
+            nadpis: t(
+                j,
+                "Krabička nemá pripojenie k sieti",
+                "Krabička nemá připojení k síti",
+                "The box is not connected to the network",
+            ),
+            odseky: vec![t(
+                j,
+                "Skontrolujte, či je zapojený sieťový kábel a zapnutý router.",
+                "Zkontrolujte, zda je zapojený síťový kabel a zapnutý router.",
+                "Check that the network cable is plugged in and the router is switched on.",
+            )],
+            tlacidla: vec![("ok", "OK".to_string())],
+            zamerane: 0,
+            priebeh: None,
+        },
         // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
         // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
         "oprava_karty" => {
@@ -698,6 +716,22 @@ mod skusky {
         let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
         assert_eq!(sk.nadpis, "Krabička je príliš horúca");
         assert!(sk.odseky[0].starts_with("Film je pozastavený") && sk.odseky[0].contains("vychladnúť"));
+    }
+
+    /// **H355:** oznam „krabička nemá pripojenie k sieti“ – texty vo všetkých jazykoch, jediné tlačidlo OK.
+    #[test]
+    fn h355_oznam_bez_siete() {
+        let q = OtazkaKlica::nova(2_100_000_001, crate::siet_bez_spojenia::DRUH_OZNAMU);
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let x = obsah(&prijata(q.clone()), j).unwrap();
+            assert!(!x.nadpis.is_empty() && x.odseky.len() == 1 && !x.odseky[0].is_empty());
+            assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["ok"]);
+        }
+        let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
+        assert_eq!(
+            format!("{}. {}", sk.nadpis, sk.odseky[0]),
+            "Krabička nemá pripojenie k sieti. Skontrolujte, či je zapojený sieťový kábel a zapnutý router."
+        );
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.

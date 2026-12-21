@@ -3358,6 +3358,10 @@ pub fn spusti() {
     let mut teplo_riadi_posledny: Option<(Instant, &'static str)> = None;
     let mut poistka_zasahov: u64 = 0;
     let mut otazka_horucavy: Option<u64> = None;
+    // H355: oznam „krabička nemá pripojenie k sieti“ (len režim používateľa, Domov len na 64-bitových doskách)
+    #[cfg(target_pointer_width = "64")]
+    let (mut oznam_bez_siete, mut otazka_bez_siete, mut oznamov_bez_siete, mut bez_siete_na_kluci) =
+        (crate::siet_bez_spojenia::OznamBezSiete::default(), None::<u64>, 0u64, false);
     if teplo_pouzivatela {
         hlas_aj_zberacu(&format!(
             "TEPLO_RIADI riadi=max(cip,ddr) ciel={:.0} strop={:.0} brzdenie_od={:.0} nudza_od={:.0} \
@@ -5968,6 +5972,80 @@ pub fn spusti() {
                     otazka_horucavy = None;
                     hlas_aj_zberacu(&format!("TEPLO_POISTKA oznam id={id} potvrdený – zavretý (H353)"));
                 }
+                // H355: režim používateľa (H340) – 60 s po štarte (alebo po strate siete) bez spojenia (linka a adresa
+                // IP z routera) → oznam na TV mimo filmu a jeden riadok do denníka aj na kľúč; krabičky vlastníka nič
+                if crate::siet_bez_spojenia::sledovat(
+                    nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+                    tv,
+                    internet_spusteny,
+                ) {
+                    use crate::siet_bez_spojenia as sbs;
+                    let eth = supis.siet.iter().find(|r| !r.bezdrotove);
+                    let linka = supis.siet.iter().any(|r| !r.bezdrotove && r.spojenie == Some(true));
+                    let ip = crate::internet::ma_adresu();
+                    if let Some(id) = otazka_bez_siete
+                        && odpovede_domova
+                            .iter()
+                            .filter_map(|r| crate::otazka::odpoved_z_riadku(r))
+                            .any(|(i, _)| i == id)
+                    {
+                        tv_domov.otazka(&crate::otazka::riadok_zavri(id));
+                        otazka_bez_siete = None;
+                        oznam_bez_siete.potvrdeny();
+                        hlas_aj_zberacu(&format!(
+                            "SIET_BEZ_SPOJENIA oznam id={id} potvrdený (OK) – zavretý (H355)"
+                        ));
+                    }
+                    let a = oznam_bez_siete.krok(sbs::Pozorovanie {
+                        teraz_s: start.elapsed().as_secs_f64(),
+                        linka,
+                        ip,
+                        domov_moze,
+                    });
+                    if let Some(po_s) = a.riadok_po_s {
+                        let r = sbs::riadok(
+                            po_s,
+                            eth.map(|r| r.meno.as_str()),
+                            eth.and_then(|r| r.cip.as_deref()),
+                            linka,
+                            ip,
+                        );
+                        hlas_aj_zberacu(&r);
+                        // na kľúč (MERANIA spúšťacieho disku) najviac raz za štart – mimo hlavnej slučky
+                        if !bez_siete_na_kluci {
+                            bez_siete_na_kluci = true;
+                            std::thread::spawn(move || {
+                                if let Err(e) =
+                                    crate::aktualizacia::subor_merani_na_karte(sbs::SUBOR_NA_KLUCI, Some(&r))
+                                {
+                                    hlas(&format!(
+                                        "SIET_BEZ_SPOJENIA: zápis na kľúč sa nepodaril: {e} (H355)"
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                    if a.zavri
+                        && let Some(id) = otazka_bez_siete.take()
+                    {
+                        tv_domov.otazka(&crate::otazka::riadok_zavri(id));
+                        hlas_aj_zberacu(&format!(
+                            "SIET_BEZ_SPOJENIA oznam id={id} zavretý – spojenie je (linka a adresa IP) (H355)"
+                        ));
+                    }
+                    if a.ukaz {
+                        oznamov_bez_siete += 1;
+                        let id = ID_OZNAMU_BEZ_SIETE + oznamov_bez_siete;
+                        if tv_domov.otazka(&crate::otazka::Otazka::nova(id, sbs::DRUH_OZNAMU).riadok()) {
+                            otazka_bez_siete = Some(id);
+                            hlas_aj_zberacu(&format!(
+                                "SIET_BEZ_SPOJENIA oznam id={id} na TV: krabička nemá pripojenie k sieti (H355)"
+                            ));
+                        } else {
+                            oznam_bez_siete.neukazany();
+                        }
+                    }
+                }
                 // H322: kontrola karty pri štarte – skutočná oprava FAT (2.–4. oddiel) len po otázke na TV a odpovedi
                 // človeka (tá istá brána človeka ako klon – Hýfa nič nepotvrdí); nie počas otázok klonu karty
                 for c in crate::kontrola_karty::vezmi_cakajuce() {
@@ -7398,6 +7476,9 @@ struct BezFilmu;
 const KLAVES_PAUZA: u16 = 119;
 /// **H353:** id oznamov poistky horúčavy (kontrola karty má 1 000 000 000+, klon malé čísla).
 const ID_OZNAMU_HORUCAVY: u64 = 2_000_000_000;
+/// **H355:** id oznamov „krabička nemá pripojenie k sieti“ (poistka horúčavy má 2 000 000 000+).
+#[cfg(target_pointer_width = "64")]
+const ID_OZNAMU_BEZ_SIETE: u64 = 2_100_000_000;
 
 #[cfg(not(target_pointer_width = "64"))]
 impl BezFilmu {
@@ -8114,6 +8195,7 @@ mod skusky {
             ("cmdline.txt", include_str!("../../boot/cmdline.txt")),
             ("extlinux.conf", include_str!("../../boot/extlinux/extlinux.conf")),
             ("x96.conf", include_str!("../../boot/extlinux/x96.conf")),
+            ("x96-100m.conf", include_str!("../../boot/extlinux/x96-100m.conf")),
             ("allwinner/extlinux.conf", include_str!("../../boot/allwinner/extlinux.conf")),
         ] {
             let riadok = subor
@@ -8139,6 +8221,33 @@ mod skusky {
         assert!(konzola_len_seriova("console=serial0,115200 quiet"));
         assert!(konzola_obrazovky("(M) frame buffer device"));
         assert!(!konzola_obrazovky("(S) dummy device"));
+    }
+
+    /// **H355:** náhradná voľba `extlinux/x96-100m.conf` pre X96 so sieťou 100 Mb/s – kópia `x96.conf` (jadro,
+    /// systém v pamäti, riadok jadra), len pevný popis `meson-sm1-x96-air.dtb` namiesto `FDTDIR`; na začiatku návod
+    /// (premenovať na `x96.conf` po záloha pôvodného), len ASCII ako ostatné nastavenia zavádzača.
+    #[test]
+    fn h355_x96_100m_conf() {
+        let gbit = include_str!("../../boot/extlinux/x96.conf");
+        let m100 = include_str!("../../boot/extlinux/x96-100m.conf");
+        let pole = |t: &str, k: &str| -> Vec<String> {
+            t.lines()
+                .map(str::trim)
+                .filter(|r| !r.starts_with('#'))
+                .filter_map(|r| r.split_once(' ').filter(|(a, _)| *a == k).map(|(_, b)| b.trim().to_string()))
+                .collect()
+        };
+        for k in ["TIMEOUT", "DEFAULT", "LABEL", "LINUX", "INITRD", "APPEND"] {
+            assert_eq!(pole(m100, k), pole(gbit, k), "{k}");
+        }
+        assert_eq!(pole(gbit, "FDTDIR"), ["/dtb"]);
+        assert!(pole(m100, "FDTDIR").is_empty());
+        assert_eq!(pole(m100, "FDT"), ["/dtb/amlogic/meson-sm1-x96-air.dtb"]);
+        assert!(m100.is_ascii());
+        let uvod: String = m100.lines().take_while(|r| r.starts_with('#')).collect::<Vec<_>>().join(" ");
+        for x in ["100 Mb/s", "x96.conf", "premenujte", "Nic sa nevybera automaticky", "x96-gbit.conf"] {
+            assert!(uvod.contains(x), "úvod: chýba {x}");
+        }
     }
 
     #[test]
