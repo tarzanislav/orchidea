@@ -26,6 +26,7 @@
 //! a dôvod. **Chladný systém:** čistý výpočet bez stavu a časovača – hostiteľ sa pýta pri otvorení servera médií,
 //! ľavého menu a pri zmene párovania či volieb.
 
+use orchidea_lokalizacia::Jazyk;
 use orchidea_lokalizacia::kalendar::{Den, Rozsah};
 
 /// Súbor pravidiel vlastníka v priečinku `_domov` na PC (meno bez ohľadu na veľkosť písmen) – len pre výťah H212.
@@ -38,7 +39,7 @@ pub const PREDPONA_ID: &str = "verejny:";
 pub const NAJVIAC_V_MENU: usize = 5;
 /// Najdlhšie obdobie pravidla v dňoch – dlhšie je takmer isto obrátené (H203 d6).
 pub const NAJDLHSIE_OBDOBIE_DNI: i64 = 200;
-/// Najdlhší nadpis v znakoch.
+/// Najdlhší nadpis v znakoch (**H352:** platí pre základný nadpis aj pre každý preklad zvlášť).
 pub const NAJDLHSI_NADPIS: usize = 40;
 /// Najviac pravidiel zo súboru.
 pub const NAJVIAC_PRAVIDIEL: usize = 40;
@@ -49,6 +50,8 @@ pub const NAJVIAC_TITULOV: usize = 2000;
 pub const NAJDLHSIE_MENO: usize = 60;
 /// Kľúčové slovo obdobia jarných prázdnin.
 pub const JARNE_PRAZDNINY: &str = "jarne_prazdniny";
+/// **H352 (vlastník 21. 12. 2026 – ZLATÝ FOND CZ/SK):** kľúčové slovo obdobia „stále“ – zoznam platí celý rok.
+pub const STALE: &str = "stale";
 
 /// Obdobie, v ktorom sa tematický zoznam ukáže.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,8 @@ pub enum ObdobieZoznamu {
     Rozsah(Rozsah),
     /// jarné prázdniny – spoločný rozsah SK a CZ ([`JARNE_PRAZDNINY_TERMINY`])
     JarnePrazdniny,
+    /// **H352:** stále – celý rok (`stale`/`stále`)
+    Stale,
 }
 
 impl ObdobieZoznamu {
@@ -67,6 +72,7 @@ impl ObdobieZoznamu {
             ObdobieZoznamu::JarnePrazdniny => {
                 JARNE_PRAZDNINY_TERMINY.iter().any(|&(od, po)| od <= d && d <= po)
             }
+            ObdobieZoznamu::Stale => true,
         }
     }
 
@@ -82,6 +88,7 @@ impl ObdobieZoznamu {
         match self {
             ObdobieZoznamu::Rozsah(r) => r.text(),
             ObdobieZoznamu::JarnePrazdniny => JARNE_PRAZDNINY.into(),
+            ObdobieZoznamu::Stale => STALE.into(),
         }
     }
 
@@ -90,6 +97,9 @@ impl ObdobieZoznamu {
         let t = t.trim();
         if kluc_mena(t).replace(' ', "_") == JARNE_PRAZDNINY {
             return Ok(ObdobieZoznamu::JarnePrazdniny);
+        }
+        if kluc_mena(t) == STALE {
+            return Ok(ObdobieZoznamu::Stale);
         }
         let r = rozsah_z_textu(t).ok_or("neplatné obdobie")?;
         // H203 d6: obrátené pravidlo by platilo takmer celý rok – odmietnuť
@@ -124,8 +134,10 @@ fn rozsah_z_textu(t: &str) -> Option<Rozsah> {
 pub struct PravidloZoznamu {
     /// kľúče mien zoznamu v Moje zoznamy (prvé = kľúč voľby zapnutia)
     pub mena: Vec<String>,
-    /// nadpis v ľavom menu a v Nastaveniach (tučne)
+    /// nadpis v ľavom menu a v Nastaveniach (tučne) – základný (bez prekladu do jazyka rozhrania)
     pub nadpis: String,
+    /// **H352:** preklady nadpisu do jazykov rozhrania (`[cs: POHÁDKY]`)
+    pub preklady: Vec<(Jazyk, String)>,
     pub obdobie: ObdobieZoznamu,
 }
 
@@ -136,6 +148,11 @@ impl std::fmt::Debug for PravidloZoznamu {
 }
 
 impl PravidloZoznamu {
+    /// **H352:** nadpis v jazyku rozhrania `j` (bez prekladu základný).
+    pub fn nadpis_v(&self, j: Jazyk) -> &str {
+        nadpis_v(&self.nadpis, &self.preklady, j)
+    }
+
     /// Kľúč voľby (zapnutie či vypnutie v Nastaveniach) – prvé meno.
     pub fn kluc(&self) -> &str {
         self.mena.first().map_or("", String::as_str)
@@ -162,6 +179,47 @@ impl PravidloZoznamu {
         }
         da_sa[0]
     }
+}
+
+/// **H352:** nadpis v jazyku `j` – preklad, inak základný.
+fn nadpis_v<'a>(nadpis: &'a str, preklady: &'a [(Jazyk, String)], j: Jazyk) -> &'a str {
+    preklady.iter().find(|(k, _)| *k == j).map_or(nadpis, |(_, t)| t.as_str())
+}
+
+/// Základný nadpis a preklady (`(nadpis, preklady)`).
+pub type NadpisSPrekladmi = (String, Vec<(Jazyk, String)>);
+
+/// **H352 – nadpis s prekladmi** (vlastník 21. 12. 2026: „ROZPRÁVKY, v češtine POHÁDKY“): `ROZPRÁVKY [cs: POHÁDKY]`,
+/// viac prekladov za sebou `ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES]`. Preklad = hranatá zátvorka na konci s kódom
+/// jazyka rozhrania (`cs`, `sk`, `en`) a dvojbodkou; iná zátvorka na konci patrí k nadpisu. Základný nadpis aj každý
+/// preklad najviac [`NAJDLHSI_NADPIS`] znakov, jazyk najviac raz.
+pub fn nadpis_z_textu(t: &str) -> Result<NadpisSPrekladmi, &'static str> {
+    let mut zaklad = t.trim();
+    let mut preklady: Vec<(Jazyk, String)> = Vec::new();
+    while let Some(bez) = zaklad.strip_suffix(']') {
+        let Some(i) = bez.rfind('[') else { break };
+        let Some((kod, text)) = bez[i + 1..].split_once(':') else { break };
+        let Some(j) = Jazyk::z_kodu(kod).filter(|_| kod.trim().len() == 2) else { break };
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("prázdny preklad nadpisu");
+        }
+        if text.chars().count() > NAJDLHSI_NADPIS {
+            return Err("preklad nadpisu je dlhší ako 40 znakov");
+        }
+        if preklady.iter().any(|(k, _)| *k == j) {
+            return Err("preklad nadpisu do jazyka dvakrát");
+        }
+        preklady.insert(0, (j, text.to_string()));
+        zaklad = bez[..i].trim_end();
+    }
+    if zaklad.is_empty() {
+        return Err("chýba nadpis");
+    }
+    if zaklad.chars().count() > NAJDLHSI_NADPIS {
+        return Err("nadpis je dlhší ako 40 znakov");
+    }
+    Ok((zaklad.to_string(), preklady))
 }
 
 /// **Kľúč mena** na porovnanie: malé písmená bez diakritiky (slovenčina, čeština, nemčina, maďarčina), oddeľovače
@@ -198,7 +256,7 @@ pub fn kluc_mena(t: &str) -> String {
 
 /// **Zabudované pravidlá vlastníka** (10. 12. 19:34–19:44) – platia, keď súbor [`SUBOR`] nie je. Poradie = poradie
 /// v menu: sviatky pred ročnými obdobiami (v decembri Vianoce CZ/SK, Vianoce, Zima).
-pub const PREDVOLENE: [(&str, &str, &str); 11] = [
+pub const PREDVOLENE: [(&str, &str, &str); 13] = [
     ("VIANOCE CZ-SK", "Vianoce CZ/SK", "advent–8.1."),
     ("VIANOCE, VANOCE, CHRISTMAS", "Vianoce", "advent–8.1."),
     ("VALENTINE, VALENTIN", "Valentín", "11.2.–16.2."),
@@ -210,6 +268,10 @@ pub const PREDVOLENE: [(&str, &str, &str); 11] = [
     ("JAR, SPRING, JARO", "Jar", "jar–leto-1"),
     ("LETO, SUMMER", "Leto", "leto–jesen-1"),
     ("JESEN, AUTUMN, PODZIM", "Jeseň", "jesen–30.11."),
+    // H352: zoznamy vlastníka „ZLATÝ FOND CZ-SK“ a „ROZPRAVKY“ – stále (vlastník 21. 12. 2026); stále zoznamy za
+    // sezónnymi
+    ("ZLATY FOND CZ-SK, ZLATY FOND CZ SK", "ZLATÝ FOND CZ/SK", "stale"),
+    ("ROZPRAVKY, POHADKY", "ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES]", "stale"),
 ];
 
 /// Zabudované pravidlá ([`PREDVOLENE`]).
@@ -244,15 +306,9 @@ fn riadok(t: &str) -> Result<Option<PravidloZoznamu>, &'static str> {
     if kluce.is_empty() {
         return Err("chýba meno zoznamu");
     }
-    let nadpis = nadpis.trim();
-    if nadpis.is_empty() {
-        return Err("chýba nadpis");
-    }
-    if nadpis.chars().count() > NAJDLHSI_NADPIS {
-        return Err("nadpis je dlhší ako 40 znakov");
-    }
+    let (nadpis, preklady) = nadpis_z_textu(nadpis)?;
     let obdobie = ObdobieZoznamu::z_textu(obdobie)?;
-    Ok(Some(PravidloZoznamu { mena: kluce, nadpis: nadpis.to_string(), obdobie }))
+    Ok(Some(PravidloZoznamu { mena: kluce, nadpis, preklady, obdobie }))
 }
 
 /// Pravidlá zo súboru: platné pravidlá a chyby riadkov (číslo riadka od 1). Najviac [`NAJVIAC_PRAVIDIEL`].
@@ -499,8 +555,10 @@ pub fn platne_meno(m: &str) -> bool {
 pub struct VerejnyZoznam {
     /// meno súboru bez prípony (`VIANOCE-CZ-SK`)
     pub meno: String,
-    /// nadpis v ľavom menu a v Nastaveniach (tučne)
+    /// nadpis v ľavom menu a v Nastaveniach (tučne) – základný (bez prekladu do jazyka rozhrania)
     pub nadpis: String,
+    /// **H352:** preklady nadpisu do jazykov rozhrania (`[cs: POHÁDKY]`)
+    pub preklady: Vec<(Jazyk, String)>,
     pub obdobie: ObdobieZoznamu,
     /// skrytý zoznam sa nikde neukáže
     pub skryty: bool,
@@ -521,6 +579,11 @@ impl std::fmt::Debug for VerejnyZoznam {
 }
 
 impl VerejnyZoznam {
+    /// **H352:** nadpis v jazyku rozhrania `j` (bez prekladu základný).
+    pub fn nadpis_v(&self, j: Jazyk) -> &str {
+        nadpis_v(&self.nadpis, &self.preklady, j)
+    }
+
     /// Kľúč volieb (zapnutie v Nastaveniach) – [`kluc_mena`] mena (`VIANOCE-CZ-SK` → „vianoce cz sk“).
     pub fn kluc(&self) -> String {
         kluc_mena(&self.meno)
@@ -567,7 +630,7 @@ impl VerejneZoznamy {
 }
 
 /// Riadok súboru [`SUBOR_ZOZNAMOV`]: `meno | nadpis | obdobie | skryty` (bez štvrtej časti = nie skrytý).
-fn riadok_zoznamu(t: &str) -> Result<Option<(String, String, ObdobieZoznamu, bool)>, &'static str> {
+fn riadok_zoznamu(t: &str) -> Result<Option<(String, NadpisSPrekladmi, ObdobieZoznamu, bool)>, &'static str> {
     let t = t.trim().trim_start_matches('\u{feff}').trim();
     if t.is_empty() || t.starts_with('#') {
         return Ok(None);
@@ -581,19 +644,14 @@ fn riadok_zoznamu(t: &str) -> Result<Option<(String, String, ObdobieZoznamu, boo
     if !platne_meno(meno) {
         return Err("neplatné meno súboru (A–Z, 0–9, „-“)");
     }
-    if nadpis.is_empty() {
-        return Err("chýba nadpis");
-    }
-    if nadpis.chars().count() > NAJDLHSI_NADPIS {
-        return Err("nadpis je dlhší ako 40 znakov");
-    }
+    let nadpis = nadpis_z_textu(nadpis)?;
     let obdobie = ObdobieZoznamu::z_textu(obdobie)?;
     let skryty = match kluc_mena(skryty).as_str() {
         "ano" | "a" | "1" => true,
         "nie" | "ne" | "n" | "0" | "" => false,
         _ => return Err("skryty nie je ano ani nie"),
     };
-    Ok(Some((meno.to_string(), nadpis.to_string(), obdobie, skryty)))
+    Ok(Some((meno.to_string(), nadpis, obdobie, skryty)))
 }
 
 /// **Verejné zoznamy z textov:** súbor [`SUBOR_ZOZNAMOV`] a texty súborov zoznamov (`subor(meno)` – `None` = súbor
@@ -603,7 +661,7 @@ pub fn verejne_z_textov<'a>(zoznamy: &str, subor: impl Fn(&str) -> Option<&'a st
     let mut v = VerejneZoznamy::default();
     for (i, r) in zoznamy.lines().enumerate() {
         let chyba = |dovod| (SUBOR_ZOZNAMOV.to_string(), ChybaRiadku { riadok: i + 1, dovod });
-        let (meno, nadpis, obdobie, skryty) = match riadok_zoznamu(r) {
+        let (meno, (nadpis, preklady), obdobie, skryty) = match riadok_zoznamu(r) {
             Ok(Some(z)) => z,
             Ok(None) => continue,
             Err(d) => {
@@ -630,7 +688,7 @@ pub fn verejne_z_textov<'a>(zoznamy: &str, subor: impl Fn(&str) -> Option<&'a st
                 Vec::new()
             }
         };
-        v.zoznamy.push(VerejnyZoznam { meno, nadpis, obdobie, skryty, tituly });
+        v.zoznamy.push(VerejnyZoznam { meno, nadpis, preklady, obdobie, skryty, tituly });
     }
     v
 }
@@ -692,12 +750,13 @@ pub fn stav_zoznamu(z: &VerejnyZoznam, v_kniznici: Option<usize>, den: Option<De
 
 /// **Tematické zoznamy v menu** v deň `den`: zapnuté zoznamy (v poradí súboru), ktoré nie sú skryté, ich obdobie
 /// platí a v knižnici je aspoň jeden ich titul (`v_kniznici(i)` – počet pre zoznam s indexom `i`); najviac
-/// [`NAJVIAC_V_MENU`]. Vypnutý blok alebo neznámy čas = nič.
+/// [`NAJVIAC_V_MENU`]. Vypnutý blok alebo neznámy čas = nič. **H352:** nadpis v jazyku rozhrania `j`.
 pub fn aktivne(
     zoznamy: &[VerejnyZoznam],
     v_kniznici: impl Fn(usize) -> Option<usize>,
     den: Option<Den>,
     volby: &VolbyTematickych,
+    j: Jazyk,
 ) -> Vec<AktivnyZoznam> {
     let mut v: Vec<AktivnyZoznam> = Vec::new();
     for (i, z) in zoznamy.iter().enumerate() {
@@ -705,7 +764,7 @@ pub fn aktivne(
             break;
         }
         if v_obdobi(z, den, volby) && v_kniznici(i).is_some_and(|n| n > 0) {
-            v.push(AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis.clone() });
+            v.push(AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis_v(j).to_string() });
         }
     }
     v
@@ -768,7 +827,9 @@ mod skusky {
                 "Zima",
                 "Jar",
                 "Leto",
-                "Jeseň"
+                "Jeseň",
+                "ZLATÝ FOND CZ/SK",
+                "ROZPRÁVKY"
             ]
         );
     }
@@ -841,7 +902,7 @@ mod skusky {
         let zle = Pravidla::z_suboru(Some("# nič\nZLE\n"));
         assert_eq!(
             (zle.zdroj, zle.pravidla.len(), zle.chyby.len()),
-            (ZdrojPravidiel::SuborBezPravidiel, 11, 1)
+            (ZdrojPravidiel::SuborBezPravidiel, 13, 1)
         );
         assert_eq!(Pravidla::z_suboru(None).zdroj, ZdrojPravidiel::Zabudovane);
         // Debug bez mien a nadpisov
@@ -978,22 +1039,27 @@ mod skusky {
         let v = VolbyTematickych::default();
         let vsetky = |_: usize| Some(3);
         // 11. 12. 2026: Vianoce, Zima (BEZ-SUBORU nemá tituly)
-        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &v)), ["Vianoce", "Zima"]);
-        let a = aktivne(&z, vsetky, den(2026, 12, 11), &v);
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &v, Jazyk::Sk)), ["Vianoce", "Zima"]);
+        let a = aktivne(&z, vsetky, den(2026, 12, 11), &v, Jazyk::Sk);
         assert_eq!((a[1].zoznam, a[1].id.as_str()), (1, "verejny:ZIMA"));
         // Vianoce v knižnici nič, Zima ešte nevedno → nič; potom len Zima
-        assert!(aktivne(&z, |i| if i == 0 { Some(0) } else { None }, den(2026, 12, 11), &v).is_empty());
-        assert_eq!(nadpisy(&aktivne(&z, Some, den(2026, 12, 11), &v)), ["Zima"]);
+        assert!(
+            aktivne(&z, |i| if i == 0 { Some(0) } else { None }, den(2026, 12, 11), &v, Jazyk::Sk).is_empty()
+        );
+        assert_eq!(nadpisy(&aktivne(&z, Some, den(2026, 12, 11), &v, Jazyk::Sk)), ["Zima"]);
         // jarné prázdniny 16. 2. 2027 (aj zima); leto bez titulov nikdy
-        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2027, 2, 16), &v)), ["Zima", "Jarné prázdniny"]);
-        assert!(aktivne(&z, vsetky, den(2027, 7, 1), &v).is_empty());
+        assert_eq!(
+            nadpisy(&aktivne(&z, vsetky, den(2027, 2, 16), &v, Jazyk::Sk)),
+            ["Zima", "Jarné prázdniny"]
+        );
+        assert!(aktivne(&z, vsetky, den(2027, 7, 1), &v, Jazyk::Sk).is_empty());
         // neznámy čas, vypnutý blok, vypnutý zoznam
-        assert!(aktivne(&z, vsetky, None, &v).is_empty());
+        assert!(aktivne(&z, vsetky, None, &v, Jazyk::Sk).is_empty());
         let vyp = VolbyTematickych { blok: false, ..Default::default() };
-        assert!(aktivne(&z, vsetky, den(2026, 12, 11), &vyp).is_empty());
+        assert!(aktivne(&z, vsetky, den(2026, 12, 11), &vyp, Jazyk::Sk).is_empty());
         let mut jeden = VolbyTematickych::default();
         jeden.nastav(&z[0].kluc(), false);
-        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &jeden)), ["Zima"]);
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, den(2026, 12, 11), &jeden, Jazyk::Sk)), ["Zima"]);
         assert!(!v_obdobi(&z[0], den(2026, 12, 11), &jeden) && v_obdobi(&z[1], den(2026, 12, 11), &jeden));
         // stav
         let d = den(2026, 12, 11);
@@ -1012,7 +1078,7 @@ mod skusky {
         let mnoho: Vec<VerejnyZoznam> = (0..8)
             .map(|i| VerejnyZoznam { meno: format!("Z{i}"), nadpis: format!("N{i}"), ..z[1].clone() })
             .collect();
-        assert_eq!(aktivne(&mnoho, vsetky, den(2026, 12, 11), &v).len(), NAJVIAC_V_MENU);
+        assert_eq!(aktivne(&mnoho, vsetky, den(2026, 12, 11), &v, Jazyk::Sk).len(), NAJVIAC_V_MENU);
     }
 
     /// Súbory v repozitári (`lyra/s3/verejne/`): ZOZNAMY.TXT bez chyby, každý zoznam má súbor, zabudované nadpisy
@@ -1026,7 +1092,86 @@ mod skusky {
         assert_eq!(v.zoznamy.len(), p.len());
         for (z, p) in v.zoznamy.iter().zip(&p) {
             assert_eq!((z.nadpis.as_str(), z.obdobie, z.skryty), (p.nadpis.as_str(), p.obdobie, false));
+            assert_eq!(z.preklady, p.preklady, "H352: preklady nadpisu {}", z.meno);
             assert_eq!(z.kluc(), p.kluc(), "kľúč volieb {}", z.meno);
         }
+    }
+
+    /// **H352:** obdobie „stále“ platí každý deň a ZLATÝ FOND CZ/SK sa spáruje s menom zoznamu vlastníka.
+    #[test]
+    fn h352_stale_a_zlaty_fond() {
+        for t in ["stale", "stále", "STÁLE"] {
+            assert_eq!(ObdobieZoznamu::z_textu(t), Ok(ObdobieZoznamu::Stale));
+        }
+        assert_eq!(ObdobieZoznamu::Stale.text(), "stale");
+        for (r, m, d) in [(2026, 1, 1), (2026, 7, 15), (2026, 12, 24), (2028, 2, 29)] {
+            assert!(ObdobieZoznamu::Stale.plati(den(r, m, d).unwrap()));
+        }
+        let p = predvolene();
+        let z = p.iter().find(|p| p.nadpis == "ZLATÝ FOND CZ/SK").expect("pravidlo ZLATÝ FOND");
+        assert_eq!(z.obdobie, ObdobieZoznamu::Stale);
+        assert!(z.zodpoveda("ZLATÝ FOND CZ-SK"));
+        assert!(z.zodpoveda("Zlatý fond CZ/SK"));
+        assert!(!z.zodpoveda("Zlatý fond"));
+        for j in Jazyk::VSETKY {
+            assert_eq!(z.nadpis_v(j), "ZLATÝ FOND CZ/SK", "ZLATÝ FOND rovnako vo všetkých jazykoch");
+        }
+        // ROZPRÁVKY – stále, za ZLATÝM FONDOM, posledné pravidlo (stále zoznamy za sezónnymi)
+        let r = p.last().unwrap();
+        assert_eq!((r.nadpis.as_str(), r.obdobie), ("ROZPRÁVKY", ObdobieZoznamu::Stale));
+        assert_eq!(p[p.len() - 2].nadpis, "ZLATÝ FOND CZ/SK");
+        assert!(r.zodpoveda("ROZPRAVKY") && r.zodpoveda("Rozprávky") && r.zodpoveda("Pohádky"));
+        assert!(!r.zodpoveda("Rozprávky CZ"));
+        let po_rade: Vec<&str> = Jazyk::VSETKY.iter().map(|&j| r.nadpis_v(j)).collect();
+        assert_eq!(po_rade, ["POHÁDKY", "ROZPRÁVKY", "FAIRY TALES"], "cs, sk, en");
+    }
+
+    /// **H352:** nadpis s prekladmi `ROZPRÁVKY [cs: POHÁDKY]` – zátvorka bez kódu jazyka patrí k nadpisu, limit 40
+    /// znakov pre každý preklad zvlášť, chyby; verejný zoznam aj menu v jazyku rozhrania.
+    #[test]
+    fn h352_preklad_nadpisu() {
+        let n = |t: &str| nadpis_z_textu(t);
+        assert_eq!(n(" Leto "), Ok(("Leto".into(), vec![])));
+        assert_eq!(
+            n("ROZPRÁVKY [cs: POHÁDKY]"),
+            Ok(("ROZPRÁVKY".into(), vec![(Jazyk::Cs, "POHÁDKY".into())]))
+        );
+        assert_eq!(
+            n("ROZPRÁVKY [CS:POHÁDKY]  [en: FAIRY TALES]"),
+            Ok(("ROZPRÁVKY".into(), vec![(Jazyk::Cs, "POHÁDKY".into()), (Jazyk::En, "FAIRY TALES".into())]))
+        );
+        // zátvorka bez kódu jazyka rozhrania je súčasť nadpisu
+        assert_eq!(n("Filmy [1990]"), Ok(("Filmy [1990]".into(), vec![])));
+        assert_eq!(n("Filmy [de: Märchen]"), Ok(("Filmy [de: Märchen]".into(), vec![])));
+        assert_eq!(n("Filmy [cz-sk: x]"), Ok(("Filmy [cz-sk: x]".into(), vec![])));
+        // limit 40 znakov každý zvlášť: 40 + 40 je v poriadku, 41 nie
+        let a40 = "a".repeat(40);
+        assert!(n(&format!("{a40} [cs: {a40}] [en: {a40}]")).is_ok());
+        assert_eq!(n(&format!("{a40}a [cs: x]")), Err("nadpis je dlhší ako 40 znakov"));
+        assert_eq!(n(&format!("x [cs: {a40}a]")), Err("preklad nadpisu je dlhší ako 40 znakov"));
+        assert_eq!(n("x [cs: ]"), Err("prázdny preklad nadpisu"));
+        assert_eq!(n("x [cs: a] [cs: b]"), Err("preklad nadpisu do jazyka dvakrát"));
+        assert_eq!(n("[cs: POHÁDKY]"), Err("chýba nadpis"));
+        // verejný zoznam a menu v jazyku rozhrania
+        let v = verejne_z_textov("ROZPRAVKY | ROZPRÁVKY [cs: POHÁDKY] | stále | nie\n", |_| {
+            Some("film | tmdb:1 | imdb:- | A | 2000\n")
+        });
+        assert!(v.chyby.is_empty(), "{:?}", v.chyby);
+        let z = &v.zoznamy;
+        assert_eq!(
+            (z[0].nadpis_v(Jazyk::Cs), z[0].nadpis_v(Jazyk::Sk), z[0].nadpis_v(Jazyk::En)),
+            ("POHÁDKY", "ROZPRÁVKY", "ROZPRÁVKY")
+        );
+        assert!(!format!("{z:?}").contains("POH"), "Debug bez nadpisu");
+        let v0 = VolbyTematickych::default();
+        for (j, ocak) in [(Jazyk::Cs, "POHÁDKY"), (Jazyk::Sk, "ROZPRÁVKY")] {
+            let a = aktivne(z, |_| Some(1), den(2026, 7, 1), &v0, j);
+            assert_eq!(a.iter().map(|a| a.nadpis.as_str()).collect::<Vec<_>>(), [ocak]);
+        }
+        // bez titulu v knižnici nič (prázdny súbor = nič v menu)
+        assert!(aktivne(z, |_| Some(0), den(2026, 7, 1), &v0, Jazyk::Sk).is_empty());
+        // chybný preklad v ZOZNAMY.TXT = chybný riadok
+        let zle = verejne_z_textov("X | X [cs: ] | stále\n", |_| Some(""));
+        assert_eq!((zle.zoznamy.len(), zle.chyby.len()), (0, 1));
     }
 }

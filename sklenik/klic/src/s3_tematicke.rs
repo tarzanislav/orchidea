@@ -36,7 +36,7 @@ const NAJVIAC_VOLIEB: usize = 4096;
 /// **H214:** verejné tematické zoznamy ORCHIDEA (`lyra/s3/verejne/ZOZNAMY.TXT`).
 pub const VEREJNE_ZOZNAMY: &str = include_str!("../../../lyra/s3/verejne/ZOZNAMY.TXT");
 /// **H214:** súbory verejných zoznamov (meno, text) – každé meno z [`VEREJNE_ZOZNAMY`] tu musí byť.
-pub const VEREJNE_SUBORY: [(&str, &str); 11] = [
+pub const VEREJNE_SUBORY: [(&str, &str); 13] = [
     ("VIANOCE-CZ-SK", include_str!("../../../lyra/s3/verejne/VIANOCE-CZ-SK.TXT")),
     ("VIANOCE", include_str!("../../../lyra/s3/verejne/VIANOCE.TXT")),
     ("VALENTINE", include_str!("../../../lyra/s3/verejne/VALENTINE.TXT")),
@@ -48,6 +48,8 @@ pub const VEREJNE_SUBORY: [(&str, &str); 11] = [
     ("JAR", include_str!("../../../lyra/s3/verejne/JAR.TXT")),
     ("LETO", include_str!("../../../lyra/s3/verejne/LETO.TXT")),
     ("JESEN", include_str!("../../../lyra/s3/verejne/JESEN.TXT")),
+    ("ZLATY-FOND-CZ-SK", include_str!("../../../lyra/s3/verejne/ZLATY-FOND-CZ-SK.TXT")),
+    ("ROZPRAVKY", include_str!("../../../lyra/s3/verejne/ROZPRAVKY.TXT")),
 ];
 
 /// Text súboru pravidiel zo zberača a jeho generácia (`None` = súbor nie je; generácia 0 = ešte neprišiel).
@@ -148,6 +150,9 @@ pub struct TematickeS3 {
     pub(crate) pevny_den: Option<Option<Den>>,
     /// skupina Tematické zoznamy v Nastaveniach S3 (v skúškach relácie len keď ju skúška chce)
     v_nastaveniach: bool,
+    /// **H352:** jazyk rozhrania – nadpisy v menu a v Nastaveniach (`ROZPRÁVKY`, česky `POHÁDKY`); ten istý, ktorým
+    /// S3 kreslí texty ([`crate::tv_obrazovka::jazyk_karty`] pri otvorení S3)
+    jazyk: orchidea_tv::texty::Jazyk,
 }
 
 impl std::fmt::Debug for TematickeS3 {
@@ -178,6 +183,7 @@ impl TematickeS3 {
             pamat_procesu: true,
             pevny_den: None,
             v_nastaveniach: true,
+            jazyk: crate::tv_obrazovka::jazyk_karty(),
         };
         t.aktivne = t.vypocitaj();
         t
@@ -198,6 +204,7 @@ impl TematickeS3 {
             pamat_procesu: false,
             pevny_den: Some(den),
             v_nastaveniach: true,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
         };
         t.aktivne = t.vypocitaj();
         t
@@ -213,7 +220,7 @@ impl TematickeS3 {
 
     fn vypocitaj(&self) -> Vec<tz::AktivnyZoznam> {
         match &self.volby {
-            Some(v) => tz::aktivne(&self.zoznamy, |i| self.pocet(i), self.den(), v),
+            Some(v) => tz::aktivne(&self.zoznamy, |i| self.pocet(i), self.den(), v, self.jazyk),
             None => Vec::new(),
         }
     }
@@ -223,7 +230,14 @@ impl TematickeS3 {
         &self.aktivne
     }
 
-    /// Nadpisy pre ľavé menu.
+    /// **H352:** jazyk rozhrania (skúšky) – nadpisy v menu sa prepočítajú; `true` = blok v menu sa zmenil.
+    #[cfg(test)]
+    pub(crate) fn nastav_jazyk(&mut self, j: orchidea_tv::texty::Jazyk) -> bool {
+        self.jazyk = j;
+        self.prepocitaj()
+    }
+
+    /// Nadpisy pre ľavé menu (v jazyku rozhrania – H352).
     pub fn nadpisy(&self) -> Vec<String> {
         self.aktivne.iter().map(|a| a.nadpis.clone()).collect()
     }
@@ -311,7 +325,7 @@ impl TematickeS3 {
                 .iter()
                 .enumerate()
                 .map(|(i, z)| orchidea_tv::s3::nastavenia::TematickyRiadok {
-                    nadpis: z.nadpis.clone(),
+                    nadpis: z.nadpis_v(self.jazyk).to_string(),
                     zapnuty: v.zapnuty(&z.kluc()),
                     stav: tz::stav_zoznamu(z, self.pocet(i), d),
                 })
@@ -375,13 +389,13 @@ pub(crate) mod skusky {
         let mena: Vec<&str> = v.zoznamy.iter().map(|z| z.meno.as_str()).collect();
         let subory: Vec<&str> = VEREJNE_SUBORY.iter().map(|(m, _)| *m).collect();
         assert_eq!(mena, subory, "ZOZNAMY.TXT a VEREJNE_SUBORY v tom istom poradí");
-        assert_eq!(v.zoznamy.len(), 11);
+        assert_eq!(v.zoznamy.len(), 13);
         assert!(v.zoznamy.iter().all(|z| !z.skryty));
         // v decembri 2026 v období Vianoce CZ/SK, Vianoce a Zima – bez titulov nič na spárovanie
         let d = Den::novy(2026, 12, 11);
         let c: Vec<String> =
             verejne().zoznamy.iter().filter(|z| z.obdobie.plati(d)).map(|z| z.meno.clone()).collect();
-        assert_eq!(c, ["VIANOCE-CZ-SK", "VIANOCE", "ZIMA"]);
+        assert_eq!(c, ["VIANOCE-CZ-SK", "VIANOCE", "ZIMA", "ZLATY-FOND-CZ-SK", "ROZPRAVKY"]);
         assert_eq!(
             ciele(Some(d), &Default::default()).len(),
             v.zoznamy.iter().filter(|z| !z.tituly.is_empty() && z.obdobie.plati(d)).count()
@@ -431,5 +445,46 @@ pub(crate) mod skusky {
         assert!(t.nadpisy().is_empty());
         assert!(t.nastav_volby(Default::default()));
         assert_eq!(t.nadpisy(), ["Zima"]);
+    }
+
+    /// **H352:** stále zoznamy ZLATÝ FOND CZ/SK a ROZPRÁVKY (česky POHÁDKY) – v menu za sezónnymi, len s titulom
+    /// v knižnici; nadpis v menu aj v Nastaveniach podľa jazyka rozhrania, ZLATÝ FOND rovnako vo všetkých jazykoch.
+    #[test]
+    fn h352_stale_zoznamy_a_jazyk() {
+        use orchidea_tv::texty::Jazyk;
+        let v = verejne();
+        let mena: Vec<&str> = v.zoznamy.iter().map(|z| z.meno.as_str()).collect();
+        assert_eq!(&mena[mena.len() - 2..], ["ZLATY-FOND-CZ-SK", "ROZPRAVKY"], "stále zoznamy za sezónnymi");
+        let r = v.zoznamy.iter().find(|z| z.meno == "ROZPRAVKY").unwrap();
+        assert_eq!(r.obdobie, tz::ObdobieZoznamu::Stale);
+        // zabudované súbory zatiaľ bez titulov (doplní A z výťahu) – nič na spárovanie, nič v menu
+        for den in [Den::novy(2026, 12, 21), Den::novy(2027, 7, 1)] {
+            assert!(
+                ciele(Some(den), &Default::default()).iter().all(|z| z.obdobie != tz::ObdobieZoznamu::Stale)
+            );
+        }
+        let zoznamy = tz::verejne_z_textov(
+            "ZIMA | Zima | 1.12.–jar-1\nZLATY-FOND-CZ-SK | ZLATÝ FOND CZ/SK | stále\n\
+             ROZPRAVKY | ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES] | stále\n",
+            |_| Some("film | tmdb:1 | imdb:- | A | 2000\n"),
+        )
+        .viditelne();
+        let den = Den::novy(2026, 12, 21);
+        let s = sparovane(den, &[("ZIMA", 1), ("ZLATY-FOND-CZ-SK", 0), ("ROZPRAVKY", 2)]);
+        let mut t = TematickeS3::na_skusku(Some(Default::default()), zoznamy, Some(s), Some(den));
+        assert_eq!(t.nadpisy(), ["Zima", "ROZPRÁVKY"], "ZLATÝ FOND bez titulu v knižnici – nie je v menu");
+        assert!(t.nastav_jazyk(Jazyk::Cs));
+        assert_eq!(t.nadpisy(), ["Zima", "POHÁDKY"]);
+        assert_eq!(t.index("verejny:ROZPRAVKY"), Some(1));
+        let n: Vec<String> = t.nastavenia().zoznamy.iter().map(|r| r.nadpis.clone()).collect();
+        assert_eq!(n, ["Zima", "ZLATÝ FOND CZ/SK", "POHÁDKY"]);
+        assert!(t.nastav_jazyk(Jazyk::En));
+        assert_eq!(t.nadpisy(), ["Zima", "FAIRY TALES"]);
+        assert!(!t.nastav_jazyk(Jazyk::En), "rovnaký jazyk – blok sa nemení");
+        assert!(!format!("{t:?}").contains("FAIRY") && !t.popis().contains("FAIRY"));
+        // v lete len stále zoznamy
+        t.pevny_den = Some(Some(Den::novy(2027, 7, 1)));
+        t.nastav_sparovane(sparovane(Den::novy(2027, 7, 1), &[("ZLATY-FOND-CZ-SK", 3), ("ROZPRAVKY", 1)]));
+        assert_eq!(t.nadpisy(), ["ZLATÝ FOND CZ/SK", "FAIRY TALES"]);
     }
 }

@@ -6,8 +6,10 @@
 # Riadok: meno | nadpis | obdobie | skryty
 #   meno    = meno súboru <MENO>.TXT v tomto priečinku (A–Z, 0–9, „-“); súbor treba zabudovať aj do KLÍČa
 #             (sklenik/klic/src/s3_tematicke.rs – VEREJNE_SUBORY)
-#   nadpis  = nadpis v ľavom menu S3 (tučne), najviac 40 znakov
-#   obdobie = ako v kalendári: 11.2.–16.2., advent–8.1., 1.12.–jar-1, velka_noc-7–velka_noc+1, jesen–30.11.,
+#   nadpis  = nadpis v ľavom menu S3 (tučne), najviac 40 znakov; H352: preklad do jazyka rozhrania v hranatej
+#             zátvorke na konci – „ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES]“ (cs, sk, en; každý preklad najviac 40
+#             znakov; bez prekladu = základný nadpis)
+#   obdobie = stále (celý rok, H352) alebo ako v kalendári: 11.2.–16.2., advent–8.1., 1.12.–jar-1, velka_noc-7–velka_noc+1, jesen–30.11.,
 #             jarne_prazdniny (spoločný rozsah SK a CZ – tv/src/s3/tematicke.rs JARNE_PRAZDNINY)
 #   skryty  = ano (zoznam zmizne zo všetkých krabičiek) alebo nie
 VIANOCE-CZ-SK | Vianoce CZ/SK | advent–8.1. | nie
@@ -21,3 +23,5 @@ ZIMA | Zima | 1.12.–jar-1 | nie
 JAR | Jar | jar–leto-1 | nie
 LETO | Leto | leto–jesen-1 | nie
 JESEN | Jeseň | jesen–30.11. | nie
+ZLATY-FOND-CZ-SK | ZLATÝ FOND CZ/SK | stále | nie
+ROZPRAVKY | ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES] | stále | nie
