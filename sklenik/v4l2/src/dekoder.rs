@@ -480,6 +480,37 @@ pub struct PrudDekodera {
     pub zmien: u32,
     /// H47: koľkokrát volajúci vrátil snímku, ktorá už v dekodéri bola (`vrat` ju preskočí, jadro by vrátilo EINVAL).
     pub dvojitych_vrateni: u32,
+    /// **H351:** snímok navyše k doterajšiemu počtu (zásoba pred zobrazením) – [`pocet_snimok`]; `0` = ako doteraz.
+    pub zasoba_navyse: u32,
+    /// **H351:** čo `priprav_snimky` naposledy žiadalo a dostalo (riadok `FILM_ZASOBA`).
+    pub zasoba: Option<Zasoba>,
+}
+
+/// **H351:** počet buffrov snímok (CAPTURE) – žiadané, pridelené, najmenej podľa dekodéra, či sa zásoba vrátila
+/// na doterajší počet (jadro väčší počet odmietlo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zasoba {
+    pub ziadane: u32,
+    pub pridelene: u32,
+    pub min: u32,
+    pub navyse: u32,
+    pub naspat: bool,
+}
+
+/// Strop buffrov snímok doteraz (1080p NV12 = 3 MB na snímku z pamäte CMA).
+pub const STROP_SNIMOK: u32 = 12;
+/// **H351:** strop so zásobou pri snímke do Full HD (16 × 3,1 MB = 50 MB z CMA 512 MB; meson-vdec má 24 plátien).
+pub const STROP_SNIMOK_ZASOBA: u32 = 16;
+
+/// Počet buffrov snímok: najmenej, koľko dekodér žiada, + 3 (zobrazená, prepínaná a jedna čakajúca), najviac
+/// [`STROP_SNIMOK`]. **H351:** s `navyse` > 0 a snímkou do 1920 × 1088 ešte `navyse` snímok (zásoba pred zobrazením),
+/// najviac [`STROP_SNIMOK_ZASOBA`]; 4K ako doteraz.
+pub fn pocet_snimok(min: u32, navyse: u32, sirka: u32, vyska: u32) -> u32 {
+    let do_full_hd = sirka as u64 * vyska as u64 <= 1920 * 1088;
+    if navyse == 0 || !do_full_hd {
+        return (min + 3).clamp(4, STROP_SNIMOK);
+    }
+    (min + 3 + navyse).clamp(4, STROP_SNIMOK_ZASOBA)
 }
 
 impl PrudDekodera {
@@ -517,6 +548,8 @@ impl PrudDekodera {
             bez_udalosti: false,
             zmien: 0,
             dvojitych_vrateni: 0,
+            zasoba_navyse: 0,
+            zasoba: None,
         })
     }
 
@@ -673,8 +706,20 @@ impl PrudDekodera {
         let mut min = Ovladanie { id: MIN_BUFFROV_VYSTUPU, hodnota: 0 };
         let min = if sys::ioctl_struct(fd, G_CTRL, &mut min).is_ok() { min.hodnota.max(1) as u32 } else { 2 };
         let min_buffrov = min;
-        let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))
-            .map_err(|e| s_volanim(format_args!("VIDIOC_REQBUFS CAPTURE"), e))?;
+        // H351: zásoba pred zobrazením; keď jadro väčší počet odmietne (pamäť CMA), doterajší počet
+        let ziadane = pocet_snimok(min, self.zasoba_navyse, f.mp.sirka, f.mp.vyska);
+        let doterajsi = pocet_snimok(min, 0, f.mp.sirka, f.mp.vyska);
+        let (pocet, naspat) = match ziadaj(fd, VYSTUP, ziadane) {
+            Ok(p) => (p, false),
+            Err(_) if ziadane != doterajsi => {
+                let _ = ziadaj(fd, VYSTUP, 0);
+                let p = ziadaj(fd, VYSTUP, doterajsi)
+                    .map_err(|e| s_volanim(format_args!("VIDIOC_REQBUFS CAPTURE"), e))?;
+                (p, true)
+            }
+            Err(e) => return Err(s_volanim(format_args!("VIDIOC_REQBUFS CAPTURE"), e)),
+        };
+        self.zasoba = Some(Zasoba { ziadane, pridelene: pocet, min, navyse: self.zasoba_navyse, naspat });
         let rovin = (f.mp.pocet_rovin as usize).clamp(1, 2);
         // H252: riadky, posun farby a veľkosti podľa formátu (všeobecne, nie len 1920 × 1080); nesúlad veľkostí film
         // nezastaví (stráži ho dĺžka dmabuf), len sa zapíše do `FILM_DEKODER … rozlozenie=`
@@ -957,5 +1002,19 @@ mod skusky {
     fn bez_dekodera_ziadna_chyba() {
         // cesta, ktorá nie je zariadením – chyba otvorenia, nie pád
         assert!(PrudDekodera::otvor("/neexistuje/video99", crate::H264, 320, 240).is_err());
+    }
+
+    /// H351: zásoba pred zobrazením – bez nej ako doteraz (min + 3, 4–12), s ňou pri Full HD +navyse do 16, 4K nie.
+    #[test]
+    fn h351_pocet_snimok_so_zasobou() {
+        // meson-vdec H.264 1080p: 4 referencie → min 10 (referencie + 1 + 5) → doteraz 12 (strop)
+        assert_eq!(pocet_snimok(10, 0, 1920, 1088), 12);
+        assert_eq!(pocet_snimok(10, 4, 1920, 1088), 16);
+        assert_eq!(pocet_snimok(6, 4, 1920, 1080), 13);
+        assert_eq!(pocet_snimok(1, 0, 720, 576), 4);
+        assert_eq!(pocet_snimok(1, 4, 720, 576), 8);
+        // 4K ostáva (12,4 MB na snímku)
+        assert_eq!(pocet_snimok(9, 4, 3840, 2160), 12);
+        assert_eq!(pocet_snimok(20, 4, 1920, 1080), STROP_SNIMOK_ZASOBA);
     }
 }

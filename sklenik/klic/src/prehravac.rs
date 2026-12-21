@@ -9,7 +9,8 @@
 //!
 //! - **Obnova podľa videa** (`kms::rezim_pre_video`): film 23,976 snímok/s ide v režime 1080p 23,976 Hz – každá
 //!   snímka trvá presne jedno obnovenie (bez trhania 3:2) a vysielač HDMI beží na polovičnom takte oproti 60 Hz
-//!   (chladnejšie, R158).
+//!   (chladnejšie, R158). **H351:** `obnova_filmu=60` (predvolene pri obraze u používateľa na Amlogic) – film
+//!   23,976/24 snímok/s v 1080p 60 Hz (59,94 Hz) s rozvrhom 3:2 podľa hodín zvuku (`kms::rezim_filmu`).
 //! - **Žiadna kópia obrazu:** procesor snímku nečíta ani nekopíruje – dekodér zapisuje do pamäte, ktorú číta obvod
 //!   obrazu. Procesor len rozoberá kontajner a odovzdáva pakety (~1 MB/s pri bežnom filme).
 //! - **Zvuk (A7):** schopnosti televízora z EDID (CTA-861) a výstupu ALSA → jadro prehrávania vyberie cestu (PCM,
@@ -25,6 +26,9 @@
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis> zmiesanie=pred_bankou|po_banke|- zvuk_kodek=<eac3|ac3|aac …|-> kanaly=<n|-> dekoder_zvuku=vlastny|priechod|vonkajsi|-   (H146, H229)
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s> odmietnutych=<paketov zvuku> dialnorm=<1–31|-> zisk_db=<zosilnenie podľa dialnorm|->   (H118, H146, H229, H233, H332)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
+//! FILM_REZIM obnova=<hz> rezim=<š>x<v> fps=<x.xxx|?> volba=podla_filmu|60|50 zdroj=nastavenie|pouzivatel_amlogic|predvolene dovod=<podla_filmu|60_3_2|60|50|film_25_50|…>   (H351)
+//! FILM_ZASOBA buffrov=<n> ziadane=<n> min=<n> navyse=<n> rozmer=<š>x<v> naspat=ano|nie   (H351: buffre snímok meson-vdec pri zmene zdroja)
+//! FILM_PLYNULOST obnova=<hz> dovod=<…> zobrazenych=<n> vynechanych=<n> odlozenych=<n> vynechanych_promile=<‰>   (H351: pred FILM_VYSLEDOK)
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
 //! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
@@ -333,6 +337,60 @@ pub fn hardverove_kodeky(dekoder: Option<&sklenik_v4l2::Dekoder>) -> Vec<u32> {
 /// H66: riadok `FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->` – otvorenie karty
 /// (`-` = otvorená z predošlej stanice) a nastavenie režimu pre video (`modeset=nie` = len rovina, televízor sa
 /// nesynchronizuje znova; `commit_ms=-` = ten istý režim v tom istom procese – nič sa nenastavovalo).
+/// **H351:** snímok navyše pre zásobu pred zobrazením – meson-vdec drží referencie + 5 snímok (sklenik_h264.c,
+/// `amvdec_src_change(…, referencie + 5)`), takže pri 1080p a strope 12 ostávali prehrávaču len 2 (zobrazená
+/// a prepínaná) – žiadna čakajúca snímka vopred. Iné dekodéry (RPi) bez zmeny.
+pub(crate) fn zasoba_snimok(ovladac: &str) -> u32 {
+    if ovladac == "meson-vdec" { 4 } else { 0 }
+}
+
+/// **H351:** riadok `FILM_ZASOBA buffrov=<pridelené> ziadane=<n> min=<podľa dekodéra> navyse=<n> rozmer=<š>x<v>
+/// naspat=ano|nie` – `naspat=ano`: jadro väčší počet odmietlo, ide doterajší.
+pub(crate) fn riadok_zasoby(z: &sklenik_v4l2::Zasoba, sirka: u32, vyska: u32) -> String {
+    format!(
+        "FILM_ZASOBA buffrov={} ziadane={} min={} navyse={} rozmer={sirka}x{vyska} naspat={} (H351)",
+        z.pridelene,
+        z.ziadane,
+        z.min,
+        z.navyse,
+        if z.naspat { "ano" } else { "nie" }
+    )
+}
+
+/// **H351:** riadok `FILM_REZIM obnova=<Hz> fps=<x|?> volba=<podla_filmu|60|50> zdroj=<…> dovod=<…>`.
+pub(crate) fn riadok_rezimu_filmu(
+    r: &kms::Rezim,
+    fps: Option<f64>,
+    volba: sklenik_karta::ObnovaFilmu,
+    zdroj: &str,
+    dovod: &str,
+) -> String {
+    format!(
+        "FILM_REZIM obnova={:.3} rezim={}x{} fps={} volba={} zdroj={zdroj} dovod={dovod} (H351)",
+        r.obnova,
+        r.sirka,
+        r.vyska,
+        fps.map_or("?".into(), |f| format!("{f:.3}")),
+        volba.slovo()
+    )
+}
+
+/// **H351:** riadok na konci filmu `FILM_PLYNULOST obnova=<Hz> dovod=<…> zobrazenych=<n> vynechanych=<n>
+/// odlozenych=<n> vynechanych_promile=<‰>` – to isté `vynechanych=` ako FILM_VYSLEDOK, s obnovou vedľa.
+pub(crate) fn riadok_plynulosti(
+    r: &kms::Rezim,
+    dovod: &str,
+    s: &orchidea_media::hodiny::StatistikaSynchronizacie,
+) -> String {
+    let spolu = s.zobrazenych + s.vynechanych;
+    let promile = if spolu == 0 { 0.0 } else { s.vynechanych as f64 * 1000.0 / spolu as f64 };
+    format!(
+        "FILM_PLYNULOST obnova={:.3} dovod={dovod} zobrazenych={} vynechanych={} odlozenych={} \
+         vynechanych_promile={promile:.1} (H351)",
+        r.obnova, s.zobrazenych, s.vynechanych, s.odlozenych
+    )
+}
+
 fn riadok_obrazovky(karta: Option<Duration>, nastavenie: Option<kms::NastavenieObrazu>) -> String {
     let karta = karta.map_or_else(|| "-".to_string(), |k| k.as_millis().to_string());
     let nastavenie = nastavenie.map_or_else(|| "modeset=nie commit_ms=-".to_string(), |n| n.kluce());
@@ -1608,8 +1666,14 @@ fn prehraj_vnutro(
     let rezimy = obrazovka.rezimy();
     // H305: film 4K ide v 1080p a obraz zmenší škálovač VPU; `vystup_4k=ano` → 2160p do 30 Hz, ak ho TV ponúka
     let vystup_4k = vh > 1080 && crate::tv_obrazovka::vystup_4k_karty();
-    let ri =
-        kms::rezim_pre_film(&rezimy, fps, (vw, vh), vystup_4k).ok_or("televízor neponúka vhodný režim")?;
+    // H351: obnova pri filme podľa `obnova_filmu=` (obraz u používateľa na Amlogic predvolene 60 Hz s rozvrhom 3:2)
+    let amlogic = obrazovka.ovladac().is_some_and(|o| o.starts_with("meson"));
+    let (volba_obnovy, zdroj_volby) = crate::tv_obrazovka::obnova_filmu_karty(amlogic);
+    let (ri, dovod_rezimu) = kms::rezim_filmu(&rezimy, fps, (vw, vh), vystup_4k, volba_obnovy)
+        .ok_or("televízor neponúka vhodný režim")?;
+    // pevná obnova (60/50 Hz namiesto snímkovej frekvencie) – režim predošlej stanice či Domova s „násobkom fps“
+    // (H122, H168, H253) ju nesmie prebiť (23,976 Hz po predošlom filme je pre fps 23,976 „násobok“)
+    let pevna_obnova = matches!(dovod_rezimu, "60_3_2" | "60" | "50");
     if vh > 1080 {
         // H305: teplota pri štarte filmu 4K (dekodér a pamäť DDR hrejú viac ako pri 1080p); nad prahom odporúčanie
         let teplota = crate::nastavenia_tv::teplota(std::path::Path::new("/"));
@@ -1632,6 +1696,7 @@ fn prehraj_vnutro(
     let ri = match obrazovka.rezim_predosleho_prehravaca() {
         Some(j)
             if nazov == "s3"
+                && !pevna_obnova
                 && crate::kms::ponechat_rezim()
                 && fps.is_none()
                 && j != ri
@@ -1654,6 +1719,7 @@ fn prehraj_vnutro(
     let ri = match obrazovka.nastaveny_rezim().is_none().then(|| obrazovka.rezim_crtc()).flatten() {
         Some(j)
             if (nazov == "s3" || nazov == "prud")
+                && !pevna_obnova
                 && j != ri
                 && kms::rezim_ostava(&rezimy[j], &rezimy[ri], fps) =>
         {
@@ -1670,8 +1736,10 @@ fn prehraj_vnutro(
     let rovnaky = obrazovka.nastaveny_rezim().is_some_and(|(r, _)| {
         (r.sirka, r.vyska, r.obnova) == (rezimy[ri].sirka, rezimy[ri].vyska, rezimy[ri].obnova)
             // H122: stanica – doterajší režim s násobkom snímkovej frekvencie ostáva (25p na 50 Hz, bez čiernej)
-            || (nazov == "prud" && kms::rezim_ostava(&r, &rezimy[ri], fps))
+            || (nazov == "prud" && !pevna_obnova && kms::rezim_ostava(&r, &rezimy[ri], fps))
     });
+    // H351: riadok denníka – režim filmu, voľba a dôvod (zajtrajšie porovnanie s `vynechanych=` vo FILM_VYSLEDOK)
+    hlas(&riadok_rezimu_filmu(&rezimy[ri], fps, volba_obnovy, zdroj_volby, dovod_rezimu));
     // H309: HDR10 / HLG do televízora len podľa EDID (blok HDR Static Metadata), inak obraz ako SDR; metadáta idú
     // s novým režimom (jeden modeset), bez zmeny režimu samostatne; riadky EDID_HDR (pri filme HDR a pri 4K)
     // a FILM_HDR (pri filme HDR)
@@ -1838,6 +1906,10 @@ fn prehraj_vnutro(
         crate::rozbor_toku::RozborToku::novy(fourcc == v4l2::H264, fps_kontajnera, fps, rezim.obnova);
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     v.start_dekoder_ms = Some(start.elapsed().as_millis() as u64);
+    // H351: meson-vdec (X96, Odroid C4) – zásoba snímok pred zobrazením (riadok FILM_ZASOBA pri príprave snímok)
+    d.zasoba_navyse = zasoba_snimok(&dekoder.ovladac);
+    // H351: pri pevnej obnove (60 Hz pre 23,976) neskorú snímku radšej o jedno obnovenie oneskoriť ako vynechať
+    p.nastav_odklad(pevna_obnova);
     // H331: meson-vdec H.264 (SM1) – rozbehová snímka pred prvým IDR (zlý prvý obraz po spustení dekodéra) a prepis
     // disable_deblocking_filter_idc 1/2 → 0 (pruhy); rozbehovú snímku vie vypnúť samomeranie tejto krabičky
     if dekoder.ovladac == "meson-vdec" && tok == TokVidea::H264 {
@@ -1927,6 +1999,8 @@ fn prehraj_vnutro(
         hlas(&r);
     }
     koniec_merania(&mut meranie, &p, v, hlas);
+    // H351: plynulosť filmu – režim a vynechané/odložené snímky (porovnanie 23,976 Hz a 60 Hz)
+    hlas(&riadok_plynulosti(&rezim, dovod_rezimu, &p.stav(sys::monotonny_ns()).synchronizacia));
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
     // posunov – meno volania jadra a buffer dá chyba sama (`sklenik_v4l2`), číslo paketu `paketov` vo FILM_VYSLEDOK
     let r = r.map_err(|e| format!("{e} H47: {} posunov={} pauz={}", d.stav(), v.posunov, v.pauz));
@@ -2773,6 +2847,9 @@ fn slucka(
                     d.priprav_snimky().map_err(|e| format!("snímky dekodéra: {e}"))?;
                     let s = d.snimky().ok_or("dekodér bez snímok")?;
                     println!("FILM_DEKODER zmena_zdroja={} {}", v.zmien_zdroja + 1, s.popis());
+                    if let Some(z) = d.zasoba {
+                        println!("{}", riadok_zasoby(&z, s.sirka, s.vyska));
+                    }
                     if s.fourcc != v4l2::NV12M && s.fourcc != NV12_V4L2 {
                         return Err(format!("dekodér dáva {} – obrazovka chce NV12", v4l2::nazov(s.fourcc)));
                     }
@@ -3656,6 +3733,47 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H351:** riadky FILM_REZIM, FILM_ZASOBA a FILM_PLYNULOST; zásoba len pre meson-vdec.
+    #[test]
+    fn h351_riadky_a_zasoba() {
+        let r = kms::Rezim {
+            sirka: 1920,
+            vyska: 1080,
+            obnova: 59.94,
+            takt_khz: 148_352,
+            prekladany: false,
+            preferovany: false,
+        };
+        assert_eq!(
+            riadok_rezimu_filmu(
+                &r,
+                Some(23.976),
+                sklenik_karta::ObnovaFilmu::Hz60,
+                "pouzivatel_amlogic",
+                "60_3_2"
+            ),
+            "FILM_REZIM obnova=59.940 rezim=1920x1080 fps=23.976 volba=60 zdroj=pouzivatel_amlogic dovod=60_3_2 (H351)"
+        );
+        let s = orchidea_media::hodiny::StatistikaSynchronizacie {
+            zobrazenych: 998,
+            vynechanych: 2,
+            odlozenych: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            riadok_plynulosti(&r, "60_3_2", &s),
+            "FILM_PLYNULOST obnova=59.940 dovod=60_3_2 zobrazenych=998 vynechanych=2 odlozenych=5 \
+             vynechanych_promile=2.0 (H351)"
+        );
+        let z = sklenik_v4l2::Zasoba { ziadane: 16, pridelene: 16, min: 10, navyse: 4, naspat: false };
+        assert_eq!(
+            riadok_zasoby(&z, 1920, 1088),
+            "FILM_ZASOBA buffrov=16 ziadane=16 min=10 navyse=4 rozmer=1920x1088 naspat=nie (H351)"
+        );
+        assert_eq!(zasoba_snimok("meson-vdec"), 4);
+        assert_eq!(zasoba_snimok("bcm2835-codec"), 0, "RPi bez zmeny");
+    }
 
     /// **H305:** odporúčanie 1080p len nad prahom; bez teploty nič.
     #[test]

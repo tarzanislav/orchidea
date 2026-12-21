@@ -821,6 +821,12 @@ impl Prehravanie {
         PrijatieSnimky::Caka
     }
 
+    /// **H351:** neskorú snímku pri obnove ≥ 2× snímkovej frekvencie (23,976 na 60 Hz) radšej o jedno obnovenie
+    /// oneskoriť ako vynechať ([`crate::hodiny::Synchronizacia::nastav_odklad`]).
+    pub fn nastav_odklad(&mut self, zapnuty: bool) {
+        self.sync.nastav_odklad(zapnuty);
+    }
+
     /// Obnovenie displeja: ktorú snímku zobraziť (L6 – `Synchronizacia`).
     pub fn obnova(&mut self, o: Obnova) -> VyberSnimky {
         if self.video.is_none() {

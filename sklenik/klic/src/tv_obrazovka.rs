@@ -4891,6 +4891,12 @@ pub(crate) fn vystup_4k_karty() -> bool {
     nastavenie_karty().vystup_4k == Some(true)
 }
 
+/// **H351:** voľba obnovy pri filme z SKLENIK.TXT (`obnova_filmu=`, `rezim=pouzivatel`) – [`crate::kms::volba_obnovy`].
+pub(crate) fn obnova_filmu_karty(amlogic: bool) -> (sklenik_karta::ObnovaFilmu, &'static str) {
+    let n = nastavenie_karty();
+    crate::kms::volba_obnovy(n.obnova_filmu, n.pouzivatel, amlogic)
+}
+
 pub(crate) fn volba_zvuku_karty() -> sklenik_karta::ZvukVystup {
     if let Some(v) = *ZVUK_VYSTUP_ZMENENY.lock().unwrap_or_else(|e| e.into_inner()) {
         return v;
