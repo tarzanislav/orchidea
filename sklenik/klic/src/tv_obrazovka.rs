@@ -780,6 +780,27 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
 }
 
+/// **H340:** meno dlaždice S3 (zberač > karta `S3/…`) pre riadok Nastavení „Spustiť … hneď po štarte“; `None` = bez
+/// vlastného mena (riadok povie „server médií“).
+fn meno_dlazdice_s3() -> Option<String> {
+    let z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref()).0
+}
+
+/// **H340 (vlastník 20. 12.):** „Spustiť server médií hneď po štarte“ – len raz za beh krabičky (značka v `/run`), nie
+/// po hybride ani po meraní (Domov vtedy štartuje znova) a nie pri otvorenom okne Počasia. Vráti, či S3 otvoriť.
+fn s3_po_starte_raz(zapnute: bool, po_navrate: bool, okno: bool, znacka: &Path) -> bool {
+    if !zapnute || po_navrate || okno || znacka.exists() {
+        return false;
+    }
+    let _ = std::fs::create_dir_all(znacka.parent().unwrap_or(Path::new("/run")));
+    std::fs::write(znacka, b"1").is_ok()
+}
+
+/// **H340:** značka „S3 po štarte už bolo“ (tmpfs – po reštarte krabičky znova).
+const ZNACKA_S3_PO_STARTE: &str = "/run/sklenik/s3-po-starte";
+
 /// **H236** (vlastník 12. 12.: „pri návrate z akéhokoľvek podokna kurzor na S3“): zameranie na dlaždicu servera médií
 /// S3 – pri štarte Domova a pred návratom z podokna (Nastavenia, S3, Živá TV, Filmy a seriály, šetrič a prebudenie,
 /// film z USB, okno Počasia), teda pred kreslením Domova. Bez dlaždice S3 ostáva doterajšie zameranie
@@ -5136,6 +5157,9 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
             .and_then(|_| crate::setric_fotky_commons::stav_alebo_vysledok(volby.jazyk().kod())),
         // H241: výsledok importu súkromného balíka do Albumu (len počty; karta sa nepripája)
         stav_albumu: crate::album_sukromne::posledny_vysledok(),
+        // H340: server médií hneď po štarte – s menom dlaždice S3
+        s3_po_starte: volby.ulozene.s3_po_starte == Some(true),
+        meno_s3: meno_dlazdice_s3(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5469,6 +5493,12 @@ fn relacia_nastaveni(
                     Err(e) => println!("TV nastavenia: {popis} – nepodarilo sa ({e})"),
                 }
                 obnov_udaje!();
+            }
+            // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky
+            PrikazSystemu::S3PoStarte(b) => {
+                volby.ulozene.s3_po_starte = Some(b);
+                println!("TV nastavenia: S3 po štarte {}", nt::kod_ano_nie(b));
+                volby.uloz();
             }
             // H89: šetrič obrazovky (druh, po, interval, prelínanie, hodiny) – uloží sa a platí od ďalšej nečinnosti
             PrikazSystemu::Setric(nove) => {
@@ -7460,6 +7490,17 @@ fn beh(
     let mut fotky: Option<crate::setric_fotky_commons::SluzbaFotiek> = None;
     // H335: posledný pokyn službe fotiek (čas a balíky)
     let mut fotky_pokyn_cas: Option<(std::time::Instant, Vec<String>)> = None;
+    // H340: „Spustiť server médií hneď po štarte“ (Nastavenia, predvolene vypnuté) – S3 ako po OK na jeho dlaždici
+    // (zameraná je od štartu Domova), raz za beh krabičky
+    if s3_po_starte_raz(
+        volby.ulozene.s3_po_starte == Some(true),
+        po_hybride || po_merani,
+        okno.is_some(),
+        Path::new(ZNACKA_S3_PO_STARTE),
+    ) {
+        println!("TV S3: otvorené hneď po štarte (voľba Nastavení – H340)");
+        otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
+    }
     loop {
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
@@ -12956,5 +12997,22 @@ mod skusky_h205 {
         assert!(matches!(pred_prijatim(&rx, &odlozene, true), PredPrijatim::Cakat));
         assert!(matches!(pred_prijatim(&rx, &odlozene, false), PredPrijatim::Kreslit));
         assert!(matches!(pred_prijatim(&rx, &OdlozeneKreslenie::default(), false), PredPrijatim::Cakat));
+    }
+
+    /// **H340:** server médií hneď po štarte – len zapnuté, raz za beh (značka), nie po hybride či meraní a nie nad
+    /// oknom Počasia.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h340_s3_po_starte_raz_za_beh() {
+        let d = std::env::temp_dir().join(format!("klic-h340-{}", std::process::id()));
+        let z = d.join("s3-po-starte");
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!s3_po_starte_raz(false, false, false, &z), "vypnuté");
+        assert!(!s3_po_starte_raz(true, true, false, &z), "po hybride alebo meraní");
+        assert!(!s3_po_starte_raz(true, false, true, &z), "nad oknom Počasia");
+        assert!(!z.exists());
+        assert!(s3_po_starte_raz(true, false, false, &z), "prvý štart Domova");
+        assert!(!s3_po_starte_raz(true, false, false, &z), "druhý štart Domova v tom istom behu");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

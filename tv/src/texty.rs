@@ -803,6 +803,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Kópia systému na disk USB",
         "Copy system to USB drive",
     ),
+    // H340: server médií (S3) hneď po štarte – meno dlaždice S3, bez neho „server médií“
+    (
+        "nastavenia.s3_po_starte",
+        "Spustit {meno} hned po startu",
+        "Spustiť {meno} hneď po štarte",
+        "Start {meno} right after start-up",
+    ),
+    ("nastavenia.s3_po_starte.server", "server médií", "server médií", "media server"),
+    ("nastavenia.s3_po_starte.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    ("nastavenia.s3_po_starte.zapnute", "Zapnuto", "Zapnuté", "On"),
     ("nastavenia.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     (
         "nastavenia.tmdb",

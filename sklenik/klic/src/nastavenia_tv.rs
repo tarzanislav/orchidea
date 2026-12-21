@@ -120,6 +120,8 @@ pub struct UlozeneNastavenia {
     /// **H208:** okraje TV z kalibrácie (`okraje_tv=x,y` – orezanie obrazu televízorom v bodoch); `None` =
     /// automaticky podľa EDID (`okraje_tv=auto` alebo nič)
     pub okraje_tv: Option<OkrajeTv>,
+    /// **H340:** server médií (S3) hneď po štarte (`s3_po_starte=ano|nie`); `None` = nie (predvolené)
+    pub s3_po_starte: Option<bool>,
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -192,6 +194,9 @@ impl UlozeneNastavenia {
         if let Some(o) = self.okraje_tv {
             t += &format!("okraje_tv={}\n", o.kod());
         }
+        if let Some(b) = self.s3_po_starte {
+            t += &format!("s3_po_starte={}\n", kod_ano_nie(b));
+        }
         t
     }
 
@@ -214,6 +219,7 @@ impl UlozeneNastavenia {
                 "vzhlad_obdobia" => n.vzhlad = VolbaVzhladu::z_kodu(h),
                 "vianocny_vzhlad" => stara_vianoc = VolbaVzhladu::zo_starej_volby(h),
                 "okraje_tv" => n.okraje_tv = OkrajeTv::z_kodu(h),
+                "s3_po_starte" => n.s3_po_starte = sklenik_karta::ano_nie(h),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -257,6 +263,9 @@ impl UlozeneNastavenia {
         }
         if let Some(o) = self.okraje_tv {
             v.push(format!("okraje TV {}", o.kod()));
+        }
+        if let Some(b) = self.s3_po_starte {
+            v.push(format!("S3 po štarte {}", kod_ano_nie(b)));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -1043,6 +1052,7 @@ mod skusky {
             }),
             vzhlad: Some(VolbaVzhladu::VelkaNoc),
             okraje_tv: Some(OkrajeTv { x: 36, y: 16 }),
+            s3_po_starte: Some(false),
         };
         let t = n.text();
         // H208: okraje TV
@@ -1766,5 +1776,18 @@ mod skusky {
             (p.druh, p.hodiny),
             (NastaveniaSetrica::default().druh, NastaveniaSetrica::default().hodiny)
         );
+    }
+
+    /// **H340:** „Spustiť server médií hneď po štarte“ – na karte `s3_po_starte=ano|nie`, nič = vypnuté.
+    #[test]
+    fn h340_s3_po_starte_na_karte() {
+        let n = UlozeneNastavenia { s3_po_starte: Some(true), ..UlozeneNastavenia::default() };
+        let t = n.text();
+        assert!(t.contains("s3_po_starte=ano\n"), "{t}");
+        assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+        assert!(n.popis().contains("S3 po štarte ano"));
+        assert_eq!(UlozeneNastavenia::z_textu("s3_po_starte=nie\n").s3_po_starte, Some(false));
+        assert_eq!(UlozeneNastavenia::z_textu("s3_po_starte=hocico\njazyk=sk\n").s3_po_starte, None);
+        assert_eq!(UlozeneNastavenia::default().s3_po_starte, None);
     }
 }

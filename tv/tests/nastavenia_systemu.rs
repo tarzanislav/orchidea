@@ -9,7 +9,7 @@ use orchidea_tv::api_tokeny::DruhApi;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::nastavenia::{
     DruhVystupu, NastaveniaSystemu, OknoSystemu, OstrostRozhrania, PrikazSystemu, Pripojenie, RezimObrazu,
-    RiadokSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku,
+    RiadokSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku, nazov_s3_po_starte,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -89,6 +89,9 @@ fn udaje(plne: bool) -> UdajeSystemu {
         okraje_vlastne: false,
         // H327: riadok „Kópia systému“ – v skúške H327
         kopia_systemu: false,
+        // H340: server médií hneď po štarte – pri plných údajoch zapnuté a s menom S3
+        s3_po_starte: plne,
+        meno_s3: plne.then(|| "Kino".to_string()),
     }
 }
 
@@ -196,6 +199,8 @@ fn pohyb_vyber_a_prikazy() {
             R::SetricUkazka,
             R::Pripojenie,
             R::ServerMedii,
+            // H340: server médií hneď po štarte
+            R::S3PoStarte,
             R::Doplnky,
             R::ZdrojeIptv,
             R::ApiTelefon,
@@ -285,6 +290,9 @@ fn pohyb_vyber_a_prikazy() {
     // odkazy na zdroje (server médií – F 7456956623)
     na(&mut n, R::ServerMedii);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));
+    // H340: pod Serverom médií „Spustiť … hneď po štarte“
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::S3PoStarte));
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::Doplnky));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
@@ -1353,4 +1361,28 @@ fn h327_kopia_systemu_len_na_ziadost() {
         }
     }
     assert!(zle.is_empty(), "riadok Kópia systému posunul Nastavenia na 02:\n{}", zle.join("\n"));
+}
+
+/// **H340:** riadok „Spustiť … hneď po štarte“ v skupine Zdroje pod Serverom médií – s menom dlaždice S3, bez neho
+/// „server médií“; Vypnuté / Zapnuté a príkaz pre hostiteľa.
+#[test]
+fn h340_s3_po_starte() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut n =
+        NastaveniaSystemu::nove(st, UdajeSystemu { s3_po_starte: false, meno_s3: None, ..udaje(false) });
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::S3PoStarte).expect("riadok");
+    assert_eq!(r[i - 1], RiadokSystemu::ServerMedii);
+    assert_eq!(nazov_s3_po_starte(Jazyk::Sk, None), "Spustiť server médií hneď po štarte");
+    assert_eq!(nazov_s3_po_starte(Jazyk::Sk, Some("Kino")), "Spustiť Kino hneď po štarte");
+    assert_eq!(nazov_s3_po_starte(Jazyk::En, Some(" ")), "Start media server right after start-up");
+    // OK na riadku → výber, Dole a OK → Zapnuté
+    while n.zameranie() != Some(RiadokSystemu::S3PoStarte) {
+        n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    }
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::S3PoStarte(true)));
+    assert!(n.udaje().s3_po_starte);
 }

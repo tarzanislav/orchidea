@@ -454,6 +454,11 @@ pub struct UdajeSystemu {
     /// **H327:** hostiteľ vie urobiť kópiu systému na disk USB (klon karty H318) – riadok „Kópia systému“ v skupine
     /// O systéme; `false` = riadok sa neukáže
     pub kopia_systemu: bool,
+    /// **H340 (vlastník 20. 12.):** „Spustiť *server médií* hneď po štarte“ – S3 sa otvorí samo po štarte krabičky
+    /// (predvolene vypnuté)
+    pub s3_po_starte: bool,
+    /// **H340:** meno dlaždice S3 z Domova (balík `_domov`); `None` = „server médií“ z katalógu
+    pub meno_s3: Option<String>,
 }
 
 impl Default for UdajeSystemu {
@@ -485,6 +490,8 @@ impl Default for UdajeSystemu {
             okraje_tv: OkrajeTv::ZIADNE,
             okraje_vlastne: false,
             kopia_systemu: false,
+            s3_po_starte: false,
+            meno_s3: None,
         }
     }
 }
@@ -515,6 +522,8 @@ pub enum PrikazSystemu {
     ServerMedii,
     /// H68: zadať z telefónu alebo PC (obrazovka spárovania)
     ApiSparovanie,
+    /// **H340:** spustiť server médií (S3) hneď po štarte – `true` zapnuté; hostiteľ voľbu uloží
+    S3PoStarte(bool),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -611,6 +620,8 @@ pub enum RiadokSystemu {
     AlbumSukromne,
     /// **H327:** „Kópia systému“ – úkon (kópia karty na disk USB, len keď to hostiteľ vie)
     KopiaSystemu,
+    /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – v skupine Zdroje pod Serverom médií
+    S3PoStarte,
 }
 
 impl RiadokSystemu {
@@ -646,6 +657,7 @@ impl RiadokSystemu {
             RiadokSystemu::SetricBaliky => "nastavenia.setric.baliky",
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
+            RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
         }
     }
 }
@@ -707,6 +719,17 @@ pub struct NastaveniaSystemu {
     rozdel: Vec<usize>,
     /// H174: počet stĺpcov, pre ktorý sa rozkladá (šírka stĺpca a zalomenie poznámok)
     stlpcov_n: usize,
+    /// **H340:** meno riadka „Spustiť … hneď po štarte“ v jazykoch [`Jazyk::VSETKY`] (s menom S3 z Domova)
+    nazov_s3_po_starte: [String; 3],
+}
+
+/// **H340:** „Spustiť *meno* hneď po štarte“ – meno dlaždice S3, bez neho „server médií“ z katalógu.
+pub fn nazov_s3_po_starte(j: Jazyk, meno_s3: Option<&str>) -> String {
+    let meno = meno_s3
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| texty::text(j, "nastavenia.s3_po_starte.server"));
+    texty::text_s(j, "nastavenia.s3_po_starte", &[("meno", meno)])
 }
 
 /// Text voľby veľkosti písma (vzdialenosť diváka v zátvorke).
@@ -765,6 +788,7 @@ impl NastaveniaSystemu {
             poloha: Vec::new(),
             rozdel: Vec::new(),
             stlpcov_n: 1,
+            nazov_s3_po_starte: Default::default(),
         };
         n.zostav(None);
         n
@@ -818,6 +842,7 @@ impl NastaveniaSystemu {
 
     fn zostav(&mut self, predtym: Option<RiadokSystemu>) {
         use RiadokSystemu as R;
+        self.nazov_s3_po_starte = Jazyk::VSETKY.map(|j| nazov_s3_po_starte(j, self.udaje.meno_s3.as_deref()));
         let u = &self.udaje;
         let mut p = vec![
             Prvok::Nadpis("nastavenia.skupina.jazyk"),
@@ -899,6 +924,8 @@ impl NastaveniaSystemu {
         p.extend([
             Prvok::Nadpis("nastavenia.skupina.zdroje"),
             Prvok::Riadok(R::ServerMedii),
+            // H340: server médií hneď po štarte (predvolene vypnuté)
+            Prvok::Riadok(R::S3PoStarte),
             Prvok::Riadok(R::Doplnky),
             Prvok::Riadok(R::ZdrojeIptv),
             // H68: API tokeny – zadanie z telefónu alebo PC, TMDB, služba sledovania; poznámka o troch spôsoboch
@@ -1203,6 +1230,14 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H340: Vypnuté / Zapnuté
+            RiadokSystemu::S3PoStarte => (
+                ["nastavenia.s3_po_starte.vypnute", "nastavenia.s3_po_starte.zapnute"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                usize::from(u.s3_po_starte),
+            ),
             RiadokSystemu::PriestorovyZvuk => match u.priestorovy_zvuk {
                 Some(a) => (
                     [
@@ -1369,6 +1404,10 @@ impl NastaveniaSystemu {
     fn nazov(&self, j: Jazyk, r: RiadokSystemu) -> &str {
         match (r, &self.udaje.meno_sledovania) {
             (RiadokSystemu::ApiSledovanie, Some(m)) if !m.trim().is_empty() => m.as_str(),
+            (RiadokSystemu::S3PoStarte, _) => {
+                let i = Jazyk::VSETKY.iter().position(|x| *x == j).unwrap_or(0);
+                self.nazov_s3_po_starte[i].as_str()
+            }
             _ => texty::text(j, r.kluc()),
         }
     }
@@ -1562,6 +1601,11 @@ impl NastaveniaSystemu {
             }
             // H241: import súkromného balíka do Albumu
             RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
+            // H340: Vypnuté (0) / Zapnuté (1)
+            RiadokSystemu::S3PoStarte => {
+                u.s3_po_starte = i == 1;
+                PrikazSystemu::S3PoStarte(u.s3_po_starte)
+            }
             // H240: import / export balíkov šetriča
             RiadokSystemu::SetricBaliky => {
                 if i == 0 {
