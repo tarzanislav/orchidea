@@ -1,0 +1,2 @@
+# ZLATÝ FOND CZ/SK – odporúčania ORCHIDEA (H352, vlastník 21. 12. 2026; tituly doplní výťah z krabičky 02)
+# druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok
