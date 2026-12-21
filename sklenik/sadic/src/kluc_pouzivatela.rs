@@ -466,6 +466,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h339_poloha_na_kluc_a_spat() {
         let d = std::env::temp_dir().join(format!("h339-kluc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -489,6 +490,7 @@ mod skusky {
     /// Celý zápis na „kľúč“ (priečinok): `API-TOKENY.TXT` s adresou a `POLOHA.TXT`; popis bez hodnôt; prázdne polia
     /// = nič nové na kľúči.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h339_zapis_na_kluc() {
         use crate::texty::Jazyk;
         let d = std::env::temp_dir().join(format!("h339-zapis-{}", std::process::id()));
