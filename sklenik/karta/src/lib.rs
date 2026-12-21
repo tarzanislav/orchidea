@@ -842,7 +842,7 @@ pub const NOVINKY: [(&str, &str); 25] = [
 
 /// **H281:** novinky, ktoré sa do šablóny SKLENIK.TXT **nepíšu** (miesto pre SKLENIK.TXT v obraze je 4 KB a blok
 /// prepínačov ho už takmer zaplnil), ale riadok `kluc=nie` ich vypne rovnako ako [`NOVINKY`]. Predvolene zapnuté.
-pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 15] = [
+pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 16] = [
     ("siet_film", "sieť pri filme na gigabit len pri trvalej potrebe (H281)"),
     (
         "najucinnejsi_takt",
@@ -902,6 +902,11 @@ pub const NOVINKY_BEZ_SABLONY: [(&str, &str); 15] = [
         "hdr_osd",
         "film HDR: jas ponuky a titulkov podľa krivky výstupu (biela 203 cd/m² – ITU-R BT.2408), nie najvyšší jas TV \
          (H325)",
+    ),
+    (
+        "zvuk_bez_restartu",
+        "film S3: iná zvuková stopa (iný kodek či počet kanálov) bez nového prehrávača – nový dekodér zvuku, výstup \
+         zvuku ostáva; inak ako doteraz nový prehrávač – riadok FILM_ZVUK_VOLBA udalost=prepnute_bez_restartu (H349)",
     ),
 ];
 

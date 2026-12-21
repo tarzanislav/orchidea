@@ -189,6 +189,9 @@ struct StavVolby {
     neuspech: Option<usize>,
     /// riadky do záznamu prehrávača (len jazyky a počty)
     hlasenia: Vec<String>,
+    /// **H349:** prehrávač vie vymeniť dekodér zvuku za behu (`Prehravanie::vymen_zvuk`) – [`JedenZvuk`] prepne aj na
+    /// stopu s iným kodekom či parametrami (prehrávač ju pred žiadosťou overil a dekodér už vymenil)
+    vymena_dekodera: bool,
 }
 
 /// H80: voľba zvuku zdieľaná medzi prehrávačom (slučka KLÍČA) a kontajnerom (vlákno sťahovania).
@@ -291,6 +294,19 @@ impl VolbaZvuku {
         self.ziadost.store(true, Ordering::Release);
         zobud(s);
         true
+    }
+
+    /// **H349:** prehrávač vymieňa dekodér zvuku sám (film S3, novinka `zvuk_bez_restartu`) – [`JedenZvuk`] prepne
+    /// aj na stopu s iným kodekom či parametrami a jadru ju odovzdá ako novú zvukovú stopu. Prehrávač smie žiadať
+    /// takú stopu ([`VolbaZvuku::prepni`]) **až po** úspešnej výmene dekodéra a vždy s posunom na tú istú polohu.
+    /// Stanice IPTV ju nezapínajú (bez zmeny: iný kodek → stanica sa otvorí znova).
+    pub fn povol_vymenu_dekodera(&self) {
+        self.zamkni().vymena_dekodera = true;
+    }
+
+    /// **H349:** zapnutá výmena dekodéra ([`VolbaZvuku::povol_vymenu_dekodera`]).
+    pub fn vymena_dekodera(&self) -> bool {
+        self.zamkni().vymena_dekodera
     }
 
     /// Prepnutie bez prerušenia nešlo (iný kodek) – vydanie, s ktorým treba stanicu otvoriť znova (raz).
@@ -578,7 +594,8 @@ impl JedenZvuk {
             self.volba.nepodarilo(i, format!("TS: zvuk {} nie je – hrá doterajší", popis(&vydania, i)));
             return;
         };
-        if !zhodny_zvuk(&self.stopy[self.zvuk], &self.k.stopy()[nova]) {
+        let vymena = self.volba.vymena_dekodera();
+        if !vymena && !zhodny_zvuk(&self.stopy[self.zvuk], &self.k.stopy()[nova]) {
             self.volba.nejde(
                 i,
                 format!(
@@ -618,6 +635,10 @@ impl JedenZvuk {
             })
             .collect();
         self.vybrata = i;
+        if vymena {
+            // H349: jadro dekóduje novú stopu novým dekodérom – aj čas jej paketov podľa nej
+            self.stopy[self.zvuk] = self.k.stopy()[nova].clone();
+        }
         self.volba.hotovo(
             i,
             format!(
@@ -706,6 +727,104 @@ mod skusky {
         let vyd = |j: &str| ZvukoveVydanie { jazyk: Some(j.into()), ..ZvukoveVydanie::default() };
         v.nastav_vydania(vec![vyd("cs"), vyd("de"), vyd("en")], Some(0));
         v
+    }
+
+    /// **H349:** súbor s obrazom a dvoma zvukovými stopami – CZ AC-3 5.1 a SK AAC 2.0 (MKV: spoločná časová
+    /// základňa 1 ms); pakety po rade obraz, CZ, SK, každý 10 ms.
+    #[derive(Debug)]
+    struct DvaZvuky {
+        stopy: Vec<Stopa>,
+        n: i64,
+    }
+
+    impl DvaZvuky {
+        fn novy() -> DvaZvuky {
+            use orchidea_media::Kodek;
+            use orchidea_media::stopa::ParametreZvuku;
+            use orchidea_media::zvuk::RozlozenieKanalov;
+            let ms = orchidea_jadro::Zlomok::novy(1, 1000).unwrap();
+            let zvuk = |cislo, kodek, jazyk: &str, kanalov, rozlozenie| {
+                let mut s = Stopa::nova(cislo, kodek, ms);
+                s.jazyk = Some(jazyk.into());
+                s.zvuk = Some(ParametreZvuku { frekvencia: 48_000, kanalov, rozlozenie, bitov: None });
+                s
+            };
+            DvaZvuky {
+                stopy: vec![
+                    Stopa::nova(1, Kodek::H264, ms),
+                    zvuk(2, Kodek::Ac3, "ces", 6, RozlozenieKanalov::S5_1),
+                    zvuk(3, Kodek::Aac, "slk", 2, RozlozenieKanalov::STEREO),
+                ],
+                n: 0,
+            }
+        }
+    }
+
+    impl Kontajner for DvaZvuky {
+        fn format(&self) -> FormatKontajnera {
+            FormatKontajnera::Matroska
+        }
+        fn stopy(&self) -> &[Stopa] {
+            &self.stopy
+        }
+        fn trvanie_ns(&self) -> Option<i64> {
+            None
+        }
+        fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+            let stopa = (self.n % 3) as usize;
+            let pts = self.n / 3 * 10;
+            self.n += 1;
+            Ok(Some(Paket { stopa, data: vec![stopa as u8; 4], pts: Some(pts), ..Paket::default() }))
+        }
+        fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
+            self.n = ciel_ns / 10_000_000 * 3;
+            Ok(ciel_ns)
+        }
+    }
+
+    /// Z ktorých stôp súboru prišli zvukové pakety (dáta = index stopy, bez opakovania) a kodek zvukovej stopy pre
+    /// jadro po `n` paketoch.
+    fn zvuk_po(k: &mut dyn Kontajner, n: usize) -> (Vec<u8>, orchidea_media::Kodek) {
+        let z = k.stopy().iter().position(|s| s.druh == DruhStopy::Zvuk).unwrap();
+        let mut data: Vec<u8> = (0..n)
+            .filter_map(|_| k.dalsi_paket().unwrap())
+            .filter(|p| p.stopa == z)
+            .map(|p| p.data[0])
+            .collect();
+        data.dedup();
+        (data, k.stopy()[z].kodek.clone())
+    }
+
+    /// **H349 – iná zvuková stopa bez nového prehrávača:** CZ AC-3 5.1 → SK AAC 2.0 → späť. Bez výmeny dekodéra
+    /// (stanice IPTV) ako doteraz – iný kodek = `nejde`, hrá CZ; s výmenou ([`VolbaZvuku::povol_vymenu_dekodera`])
+    /// prepne a jadro dostane stopu SK (kodek AAC, 2 kanály) – čas aj dekodér podľa novej stopy.
+    #[test]
+    fn h349_iny_kodek_s_vymenou_dekodera() {
+        use orchidea_media::Kodek;
+        let v = VolbaZvuku::nova(None);
+        let mut k = obal_so_stopou(Box::new(DvaZvuky::novy()), &v, Some(1));
+        assert_eq!(zvuk_po(&mut *k, 9), (vec![1], Kodek::Ac3));
+        // bez výmeny: iný kodek nejde, stanica by sa otvorila znova
+        assert!(v.prepni(1));
+        assert_eq!(zvuk_po(&mut *k, 9), (vec![1], Kodek::Ac3));
+        assert_eq!((v.znova(), v.aktualne()), (Some(1), Some(0)));
+        // s výmenou: SK AAC 2.0 – prehrávač po žiadosti posunie
+        v.povol_vymenu_dekodera();
+        assert!(v.vymena_dekodera());
+        assert!(v.prepni(1));
+        k.posun(1_000_000_000, Posun::KlucovyPred).unwrap();
+        let (data, kodek) = zvuk_po(&mut *k, 9);
+        assert_eq!((data, kodek), (vec![2], Kodek::Aac));
+        let z = k.stopy().iter().position(|s| s.druh == DruhStopy::Zvuk).unwrap();
+        assert_eq!(k.stopy()[z].zvuk.map(|p| p.kanalov), Some(2));
+        assert_eq!(v.aktualne(), Some(1));
+        assert!(v.hlasenia().iter().any(|r| r.contains("zvuk prepnutý na sk")));
+        // späť CZ AC-3 5.1
+        assert!(v.prepni(0));
+        k.posun(2_000_000_000, Posun::KlucovyPred).unwrap();
+        assert_eq!(zvuk_po(&mut *k, 9), (vec![1], Kodek::Ac3));
+        assert_eq!(k.stopy()[z].zvuk.map(|p| p.kanalov), Some(6));
+        assert_eq!(v.aktualne(), Some(0));
     }
 
     /// H112 nález 1: cs hrá, ▶ (kontajner žiadosť zobral, de sa otvára), hneď ◀ → späť na cs, nie znova de;

@@ -3243,6 +3243,13 @@ fn zvuk_v_prehravaci(r: &str) -> bool {
     r.starts_with("S3_ZMENA ") && r.split_whitespace().any(|c| c == "prehravac=1")
 }
 
+/// **H349:** riadok `S3_ZMENA … restart=1` – prehrávač stopu prepol bez reštartu, ale obraz a zvuk sa po 10 s
+/// rozchádzajú viac ako 200 ms: hostiteľ spustí nový prehrávač s tou istou stopou (doterajší postup), hoci ju už
+/// pozná ako hrajúcu.
+fn restart_prehravaca(r: &str) -> bool {
+    r.starts_with("S3_ZMENA ") && r.split_whitespace().any(|c| c == "restart=1")
+}
+
 /// **H193:** riadok `S3_ZMENA … titulky_zdroj=<subor|server>` – `Some(true)`: vloženú stopu prehrávač z kontajnera
 /// nečíta (bez dekodéra) a žiada súbor servera; `Some(false)`: číta ju z prehrávaného súboru (nič nesťahovať);
 /// `None`: bez údaja (ako doteraz).
@@ -3289,6 +3296,8 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
             }
             // H168: zvuk prepol prehrávač ([`zvuk_v_prehravaci`])
             ("prehravac", "1") => {}
+            // H349: prehrávač po výmene dekodéra zvuku žiada nový prehrávač ([`restart_prehravaca`])
+            ("restart", "1") => {}
             // H193: odkiaľ prehrávač titulky berie ([`titulky_od_servera`])
             ("titulky_zdroj", "subor" | "server") => {}
             _ => return None,
@@ -10121,7 +10130,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let v_prehravaci = zvuk_v_prehravaci(r);
             // H168: prehrávač posiela vždy zvuk, ktorý má v OSD – zmena zvuku je len iný ako hrajúci (predtým
             // `volby.zvuk` (None) ≠ zvuk OSD → nový plán aj pri zmene len titulkov)
-            let zmena_zvuku = volby.zvuk.is_some() && volby.zvuk != film.hrajuci_zvuk();
+            // H349: `restart=1` – zvuk prepnutý v prehrávači nie je v súlade s obrazom, nový prehrávač
+            let zmena_zvuku =
+                volby.zvuk.is_some() && (volby.zvuk != film.hrajuci_zvuk() || restart_prehravaca(r));
             // H215 (bod 5): ručná zmena v diele seriálu – jazyky do pamäte seriálu (Seriály: Inteligentne)
             self.zapamataj_serial(&film, &volby, zmena_zvuku);
             // R439: iná zvuková stopa alebo titulky – nový plán od polohy, výber ostáva
@@ -16516,6 +16527,27 @@ mod skusky {
             x => panic!("{x:?}"),
         }
         assert!(plany()[3].contains("\"audio_stream\":3") && !plany()[3].contains("ext_7"), "{:?}", plany());
+        // H349: fr prepnutá v prehrávači výmenou dekodéra, po 10 s obraz a zvuk nesedia (`restart=1`) – nový
+        // prehrávač s fr ako pred H349, hoci ju hostiteľ už pozná ako hrajúcu
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=70000 zvuk=2 titulky=- prehravac=1".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("zvuk 2 (prepnutý v prehrávači)")));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: zmena titulkov – bez nového plánu"));
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=75000 zvuk=2 titulky=- restart=1".into())).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("zmena stopy – zvuk 2, titulky vypnuté"))
+        );
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("stopa 2 v súbore, nový prehrávač od 75 s"))
+        );
+        match dalsia() {
+            SpravaS3::Film(u) => {
+                assert_eq!(u.pokracovat_ms, Some(75_000));
+                assert_eq!(vybrany_zvuk(&u).as_deref(), Some("2"));
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(restart_prehravaca("S3_ZMENA poloha_ms=1 zvuk=2 titulky=- restart=1"));
+        assert!(!restart_prehravaca("S3_ZMENA poloha_ms=1 zvuk=2 titulky=- prehravac=1"));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         let _ = fs::remove_dir_all(&d);
     }

@@ -466,6 +466,14 @@ pub struct Prehravanie {
     udalosti_zvuku: Vec<UdalostZvuku>,
     /// H111: čas zobrazenej snímky (hodiny pri hladovaní čakajú, keď ju prejdú a ďalšia nie je)
     zobrazena_pts: Option<i64>,
+    /// **H349:** schopnosti výstupu a voľby zvuku z otvorenia – pre výmenu dekodéra zvuku za behu
+    /// ([`Prehravanie::vymen_zvuk`]) tým istým postupom ako pri otvorení
+    schopnosti: SchopnostiHdmi,
+    volby_zvuku: VolbyZvuku,
+    vonkajsi_dekoder_zvuku: Option<VonkajsiDekoderZvuku>,
+    /// **H349:** dekodér zvuku sa vymenil, posun ešte nebol – pakety zvuku z kontajnera sa zahadzujú (môžu byť ešte
+    /// zo starej stopy, nový dekodér by ich nepoznal); najbližší [`Prehravanie::posun`] príznak zruší
+    zvuk_do_posunu: bool,
 }
 
 /// H81: nanosekundy od `od` (pre súčty v [`PracaJadra`]).
@@ -640,7 +648,64 @@ impl Prehravanie {
             hlad: None,
             udalosti_zvuku: Vec::new(),
             zobrazena_pts: None,
+            schopnosti: schopnosti.clone(),
+            volby_zvuku: volby.zvuk,
+            vonkajsi_dekoder_zvuku: volby.vonkajsi_dekoder_zvuku.clone(),
+            zvuk_do_posunu: false,
         })
+    }
+
+    /// **H349 – iná zvuková stopa bez nového prehrávača** (vlastník 21. 12.: Android na X96 pri prepnutí CZ AC-3 5.1
+    /// → SK 2.0 stojí ¼ s, u nás nový prehrávač 2–4 s): nový dekodér zvuku a prevodník HDMI pre stopu `s` (iný
+    /// kodek, počet kanálov, konfigurácia) tým istým postupom ako pri otvorení ([`vystup_zvuku`] so schopnosťami
+    /// a voľbami z otvorenia). **Zariadenie zvuku sa neprenastavuje:** výmena sa urobí, len keď nová stopa potrebuje
+    /// **to isté nastavenie výstupu** (formát, frekvencia, kanály, CA, stav kanála, priechod) – napr. AC-3 5.1 →
+    /// AC-3 2.0 alebo AAC 2.0 pri výstupe stereo 48 kHz (zmiešanie do stereo). Inak `Err` a **nič sa nezmení**
+    /// (prehrávač vráti `false`, hostiteľ spustí nový prehrávač ako doteraz).
+    ///
+    /// Po výmene sa pakety zvuku zahadzujú až do najbližšieho [`Prehravanie::posun`] – volajúci musí posun urobiť
+    /// (prepnutie stopy v kontajneri ide vždy s posunom na tú istú polohu, H168).
+    pub fn vymen_zvuk(&mut self, s: &Stopa) -> Result<(), String> {
+        let Some(z) = self.zvuk.as_ref() else { return Err("bez_zvuku".into()) };
+        if s.druh != DruhStopy::Zvuk {
+            return Err("nie_zvuk".into());
+        }
+        if s.zakladna != z.stopa.zakladna {
+            // fronta vlákna a jadro rátajú čas paketov zvukovej stopy podľa časovej základne z otvorenia
+            return Err("ina_casova_zakladna".into());
+        }
+        let (prevodnik, dekoder) =
+            vystup_zvuku(s, &self.schopnosti, self.volby_zvuku, self.vonkajsi_dekoder_zvuku.as_ref())
+                .map_err(|e| format!("dekoder({e})"))?;
+        if prevodnik.nastavenie() != z.prevodnik.nastavenie() {
+            return Err("iny_vystup".into());
+        }
+        let p = dekoder.as_ref().map(|d| *d.parametre()).or(s.zvuk);
+        let (f, r) =
+            p.map_or((48_000, crate::zvuk::RozlozenieKanalov::STEREO), |p| (p.frekvencia, p.rozlozenie));
+        let vlastny = dekoder.is_some() && crate::zvuk::dekoduje_vlastny(&s.kodek);
+        if let Some(i) = self.info.zvuk.as_mut() {
+            i.kodek = s.kodek.clone();
+            i.cesta = prevodnik.cesta();
+            i.zmiesane_v_dekoderi = prevodnik.zmiesava_dekoder();
+            i.vlastny_dekoder = vlastny;
+        }
+        let Some(z) = self.zvuk.as_mut() else { return Err("bez_zvuku".into()) };
+        z.stopa = s.clone();
+        z.dekoder = dekoder;
+        z.prevodnik = prevodnik;
+        z.fronta.clear();
+        z.bajtov = 0;
+        z.blok = BlokZvuku::f32(f, r);
+        z.dekodoval = false;
+        z.odlozeny = None;
+        self.zvuk_do_posunu = true;
+        Ok(())
+    }
+
+    /// **H349:** čaká sa na posun po výmene dekodéra zvuku ([`Prehravanie::vymen_zvuk`]).
+    pub fn zvuk_caka_na_posun(&self) -> bool {
+        self.zvuk_do_posunu
     }
 
     /// H118: rámce, pri ktorých obmedzovač zmiešania na stereo stlmil zvuk (špička by inak bola orezaná); 0 bez
@@ -693,6 +758,8 @@ impl Prehravanie {
             if let Some(v) = self.video.as_mut().filter(|v| v.index == p.stopa) {
                 v.bajtov += p.data.len();
                 v.fronta.push_back(p);
+            } else if self.zvuk_do_posunu && self.zvuk.as_ref().is_some_and(|z| z.index == p.stopa) {
+                // H349: po výmene dekodéra zvuku do posunu nič (paket môže byť ešte zo starej stopy)
             } else if let Some(z) = self.zvuk.as_mut().filter(|z| z.index == p.stopa) {
                 z.bajtov += p.data.len();
                 z.fronta.push_back(p);
@@ -1224,7 +1291,10 @@ impl Prehravanie {
     /// Posun na `ciel_ns` (časová os média). Systém potom vyprázdni dekodér videa (prvý ďalší paket má
     /// `prerusenie`) a zariadenie zvuku (zahodí nezahraté rámce; ďalšie merania rátajú rámce od nuly).
     pub fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<Posunute> {
-        let cas = self.k.posun(ciel_ns, sposob)?;
+        let r = self.k.posun(ciel_ns, sposob);
+        // H349: aj pri chybe posunu – radšej zvuk novým dekodérom ako ticho do konca filmu
+        self.zvuk_do_posunu = false;
+        let cas = r?;
         self.koniec_suboru = false;
         self.stav.koniec_videa = self.video.is_none();
         self.stav.koniec_zvuku = self.zvuk.is_none();
@@ -2389,6 +2459,102 @@ mod skusky {
         assert_eq!(jazyk_kod("sk-SK"), "slk");
         assert_eq!(jazyk_kod("CZE"), "ces");
         assert_eq!(jazyk_kod("tlh"), "tlh");
+    }
+
+    /// **H349 – výmena dekodéra zvuku za behu** (CZ AC-3 5.1 → SK 2.0 → späť, televízor stereo): E-AC-3 5.1
+    /// (falošný dekodér, zmiešanie na stereo) → PCM stereo → AC-3 2.0 (náš dekodér) → späť E-AC-3 5.1 – výstup
+    /// ostáva 2 kanály 48 kHz, jadro sa neotvára znova; do posunu sa pakety zvuku zahadzujú, po posune ide zvuk
+    /// novým dekodérom. Iný výstup (44,1 kHz), iná časová základňa a stopa videa → `Err` a nič sa nezmení.
+    #[test]
+    fn h349_vymena_dekodera_zvuku() {
+        let vyroba = |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
+            (s.kodek == Kodek::Eac3)
+                .then(|| Ok(Box::new(Falosny71 { parametre: s.zvuk.unwrap() }) as Box<dyn DekoderZvuku>))
+        };
+        let volby = VolbyPrehravania {
+            vonkajsi_dekoder_zvuku: Some(VonkajsiDekoderZvuku(std::sync::Arc::new(vyroba))),
+            ..VolbyPrehravania::default()
+        };
+        let u = Umely::novy(true, true);
+        let pcm = u.stopy[1].clone();
+        let mut eac3 = pcm.clone();
+        eac3.kodek = Kodek::Eac3;
+        eac3.zvuk = Some(ParametreZvuku {
+            frekvencia: 48_000,
+            kanalov: 6,
+            rozlozenie: RozlozenieKanalov::S5_1,
+            bitov: None,
+        });
+        let mut ac3 = pcm.clone();
+        ac3.kodek = Kodek::Ac3;
+        ac3.zvuk = Some(ParametreZvuku { bitov: None, ..pcm.zvuk.unwrap() });
+        let mut u = u;
+        u.stopy[1] = eac3.clone();
+        crate::zvuk::nastav_eac3_v_skuske(Some(false));
+        let mut p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
+        let z0 = p.info().zvuk.clone().unwrap();
+        assert_eq!((z0.kodek.clone(), z0.cesta), (Kodek::Eac3, CestaZvuku::ZmiesanieNaStereo));
+        assert_eq!((z0.nastavenie.kanalov, z0.nastavenie.frekvencia), (2, 48_000));
+        // 5.1 → stereo PCM: to isté nastavenie výstupu
+        p.vymen_zvuk(&pcm).expect("PCM stereo");
+        assert!(p.zvuk_caka_na_posun());
+        let z1 = p.info().zvuk.clone().unwrap();
+        assert_eq!((z1.kodek.clone(), &z1.nastavenie), (pcm.kodek.clone(), &z0.nastavenie));
+        // do posunu sa zvuk nečíta (pakety môžu byť ešte zo starej stopy)
+        while p.dalsi_paket_videa().unwrap().is_some() {
+            assert!(p.zvuk.as_ref().unwrap().fronta.is_empty(), "paket zvuku pred posunom");
+        }
+        p.posun(0, Posun::KlucovyPred).unwrap();
+        assert!(!p.zvuk_caka_na_posun());
+        // po posune ide zvuk novým dekodérom (PCM: rampa rámcov)
+        p.caka_na_obraz = false;
+        let b = p.dalsi_zvuk().unwrap().expect("zvuk po posune");
+        assert_eq!((b.ramcov, b.pts_ns), (RAMCOV_ZVUKU as usize, Some(0)));
+        // stereo → AC-3 2.0 (náš dekodér) → späť E-AC-3 5.1
+        p.vymen_zvuk(&ac3).expect("AC-3 2.0");
+        let z2 = p.info().zvuk.clone().unwrap();
+        assert_eq!(
+            (z2.kodek.clone(), z2.vlastny_dekoder, &z2.nastavenie),
+            (Kodek::Ac3, true, &z0.nastavenie)
+        );
+        p.vymen_zvuk(&eac3).expect("späť E-AC-3 5.1");
+        assert_eq!(p.info().zvuk.as_ref().unwrap(), &z0);
+        // iný výstup (44,1 kHz), iná časová základňa, stopa videa – nič sa nezmení
+        let mut ina = ac3.clone();
+        ina.zvuk = Some(ParametreZvuku { frekvencia: 44_100, ..ac3.zvuk.unwrap() });
+        ina.zakladna = zakladna_z_frekvencie(44_100).unwrap();
+        assert_eq!(p.vymen_zvuk(&ina), Err("ina_casova_zakladna".into()));
+        ina.zakladna = ac3.zakladna;
+        assert_eq!(p.vymen_zvuk(&ina), Err("iny_vystup".into()));
+        let video = p.stopy()[0].clone();
+        assert_eq!(p.vymen_zvuk(&video), Err("nie_zvuk".into()));
+        assert_eq!(p.info().zvuk.as_ref().unwrap(), &z0);
+        // opakované prepínanie E-AC-3 5.1 ↔ stereo ↔ AC-3 (vlastník: oneskorenie sa v Androide hromadilo) – po
+        // každom posune hodiny odznova z prvého bloku nového zvuku: čas zvuku = cieľ posunu, nič sa nepripočíta
+        for (n, s) in [&pcm, &eac3, &pcm, &eac3, &pcm].into_iter().enumerate() {
+            p.vymen_zvuk(s).expect("výmena");
+            let ciel = (n as i64 + 1) * 1_000_000_000;
+            p.posun(ciel, Posun::Presny).unwrap();
+            assert!(p.hodiny.is_none(), "hodiny ukotvené odznova");
+            p.caka_na_obraz = false;
+            let b = p.dalsi_zvuk().unwrap().unwrap_or_else(|| panic!("zvuk po posune ({n}. výmena)"));
+            // (presný posun oreže blok na celú vzorku – najviac 1/48 000 s za cieľom)
+            let o = b.pts_ns.unwrap() - ciel;
+            assert!((0..=20_834).contains(&o), "prvý blok od cieľa ({n}. výmena): {o} ns");
+            // zariadenie: všetko odovzdané ešte nezaznelo – hodiny stoja na začiatku nového zvuku
+            p.meranie_zvuku(MeranieZvuku {
+                odovzdanych_ramcov: b.ramcov as u64,
+                oneskorenie_ramcov: b.ramcov as u64,
+                monotonny_ns: 7_000_000_000,
+            });
+            let h = p.stav(7_000_000_000).cas_ns.unwrap() - ciel;
+            assert!((0..=20_834).contains(&h), "hodiny od cieľa, bez oneskorenia ({n}. výmena): {h} ns");
+        }
+        crate::zvuk::nastav_eac3_v_skuske(None);
+        // bez zvuku (výstup sa neotvoril) – výmena nejde
+        let mut b = Prehravanie::otvor(Box::new(Umely::novy(true, true)), &SchopnostiHdmi::default(), &volby)
+            .unwrap();
+        assert_eq!(b.vymen_zvuk(&ac3), Err("bez_zvuku".into()));
     }
 
     /// **H233:** falošný dekodér E-AC-3, ktorý odmietne každý `n`-tý paket (0 = všetky – napr. film so samými
