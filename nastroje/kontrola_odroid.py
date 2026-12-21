@@ -305,6 +305,31 @@ def main() -> int:
             f"x96.conf {kluc} {subor or '(chýba)'} – súbor na karte nie je",
         )
 
+    # H355: náhradná voľba pre X96 so sieťou 100 Mb/s – na karte vedľa x96.conf, nič ju nevyberá automaticky
+    # (človek ju premenuje na x96.conf); tie isté súbory a riadok jadra, len pevný popis meson-sm1-x96-air.dtb
+    x100 = boot / "extlinux" / "x96-100m.conf"
+    if x100.is_file():
+        x100m = nacitaj_extlinux(x100)
+        for kluc in ("LINUX", "INITRD", "FDT"):
+            subor = x100m.get(kluc, "")
+            over(
+                bool(subor) and (boot / subor.lstrip("/")).is_file(),
+                f"x96-100m.conf {kluc} {subor} – súbor na karte je",
+                f"x96-100m.conf {kluc} {subor or '(chýba)'} – súbor na karte nie je",
+            )
+        over(
+            x100m.get("FDT") == "/dtb/amlogic/meson-sm1-x96-air.dtb" and "FDTDIR" not in x100m,
+            "x96-100m.conf: pevný popis meson-sm1-x96-air.dtb (sieť 100 Mb/s), bez FDTDIR",
+            f"x96-100m.conf: popis {x100m.get('FDT', '(chýba)')}, FDTDIR {x100m.get('FDTDIR', '-')}",
+        )
+        over(
+            all(x100m.get(k) == x96.get(k) for k in ("LINUX", "INITRD", "APPEND")),
+            "x96-100m.conf: jadro, systém v pamäti a riadok jadra ako x96.conf",
+            "x96-100m.conf sa líši od x96.conf (LINUX, INITRD alebo APPEND)",
+        )
+    else:
+        over(False, "", "extlinux/x96-100m.conf na karte nie je (H355 – náhradná voľba X96 100 Mb/s)")
+
     # H266: vyhradené oblasti pamäte (záznamník pádov R216 a iné) sa nesmú prekryť s jadrom ani so systémom
     # v pamäti – ani tam, kam ho zavádzač načíta (0x13000000), ani tam, kam ho pred štartom jadra presunie (tesne
     # pod 1 GiB). 14. 12. 2026 sa X96 s kartou s väčším systémom v pamäti preto dookola reštartovala.
