@@ -1731,10 +1731,16 @@ mod skusky {
         assert_eq!(c.krok(Some(59.0), 14.0), Uroven::BezNereferencnych, "na stupni aspoň 10 s");
         assert_eq!(c.krok(Some(60.5), 24.0), Uroven::BezNereferencnych, "hysteréza: pod 60 °C");
         assert_eq!(c.krok(Some(59.9), 25.0), Uroven::Plna);
-        // TV krabička: prísnejší profil (cieľ 55, strop 65)
-        let mut x = Chlad::novy(crate::strazca::Profil::pre_model("X96 Max Plus"));
+        // TV krabička Tanix: prísnejší profil (cieľ 55, strop 65)
+        let mut x = Chlad::novy(crate::strazca::Profil::pre_model("Tanix TX68"));
         assert_eq!(x.krok(Some(58.0), 0.0), Uroven::BezNereferencnych);
         assert_eq!(x.krok(Some(63.0), 1.0), Uroven::LenKlucove);
+        // H347: X96 Max Plus (S905X3) – cieľ 60, strop 72: pri 58 °C plný dekodér, od 63 °C bez nereferenčných,
+        // od 70 °C len kľúčové
+        let mut x = Chlad::novy(crate::strazca::Profil::pre_model("X96 Max Plus"));
+        assert_eq!(x.krok(Some(58.0), 0.0), Uroven::Plna);
+        assert_eq!(x.krok(Some(63.0), 1.0), Uroven::BezNereferencnych);
+        assert_eq!(x.krok(Some(70.0), 2.0), Uroven::LenKlucove);
     }
 
     // -----------------------------------------------------------------------------------------------------------

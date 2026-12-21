@@ -132,6 +132,9 @@ mod predchladenie;
 /// H303: gigabit len keď ho film potrebuje (4K) – rozhodnutie pred štartom, poistka počas filmu, súbor v RAM.
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod siet_4k;
+/// H347: pevná linka – rýchlosť dohodnutá raz pri pripojení (plná ponuka čipu alebo `siet_rychlost=100`), EEE vypnuté.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod siet_pevna;
 /// H285: úsporný režim Ethernetu (EEE) – zistenie, skrátenie časovača LPI, meranie siete počas filmu.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod siet_teplo;

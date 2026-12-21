@@ -272,6 +272,18 @@ fn novinka(n: &Option<(String, NastavenieZariadenia)>, kluc: &str) -> bool {
     n.as_ref().is_none_or(|(_, n)| n.novinka(kluc))
 }
 
+/// **H347:** smú úspory siete meniť linku (uspanie čipu siete R170/R191, 10 Mb/s v pokoji, prepínanie rýchlosti
+/// R159/H281/H300/H303, kratší časovač EEE H285)? Predvolene nie – `siet_uspora=ano` v SKLENIK.TXT ich vráti
+/// (jediné miesto pre všetky: [`sklenik_karta::SIET_USPORA_PREDVOLENA`]).
+fn siet_uspora(n: &Option<(String, NastavenieZariadenia)>) -> bool {
+    n.as_ref().map_or(sklenik_karta::SIET_USPORA_PREDVOLENA, |(_, n)| n.siet_uspora())
+}
+
+/// **H347:** strop linky pri pripojení (Mb/s) – plná ponuka čipu (1000), `siet_rychlost=100` = 100.
+fn strop_linky(n: &Option<(String, NastavenieZariadenia)>) -> u32 {
+    n.as_ref().map_or(1000, |(_, n)| n.strop_linky_mbs())
+}
+
 /// R183: vypnuté novinky pre záznam.
 fn vypnute_novinky(n: &Option<(String, NastavenieZariadenia)>) -> String {
     let v: Vec<&str> = sklenik_karta::NOVINKY
@@ -2916,7 +2928,10 @@ pub fn spusti() {
     #[cfg(target_pointer_width = "64")]
     if crate::takt_dekodera::parameter_je() {
         let _ = crate::takt_dekodera::zapis_parameter(0);
-        let zapnute = novinka(&nastavenie, "takt_dekodera");
+        // H347: vypnuté v kóde (`takt_dekodera::PODLA_FILMU`) a vždy v obraze u používateľa – plný takt 666 MHz
+        let pouzivatel = nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
+        let zapnute =
+            crate::takt_dekodera::PODLA_FILMU && novinka(&nastavenie, "takt_dekodera") && !pouzivatel;
         if zapnute {
             let _ = fs::remove_file(crate::takt_dekodera::VYPNUTE);
         } else {
@@ -2928,7 +2943,7 @@ pub fn spusti() {
             if zapnute {
                 "podľa filmu – IPTV SD 250 MHz, 1080p25/30 333 MHz"
             } else {
-                "vypnuté – 666 MHz"
+                "vypnuté – vždy 666 MHz (H347)"
             }
         ));
         // H323 (posudok H320, opatrenie 1c): falošné zlyhania 14. a 17. 12. (film 25 snímok/s s kontajnerom 24) preč
@@ -3129,6 +3144,8 @@ pub fn spusti() {
     }
     let mut slepy_hlaseny = false;
     let mut eee = SledovanieEee::nove(&supis);
+    // H347: pevná linka – rýchlosť dohodnutá raz pri pripojení, EEE vypnuté (overenie pri každom novom spojení)
+    let mut pevna_linka = crate::siet_pevna::PevnaLinka::default();
     // H285: úsporný režim Ethernetu (stav zberaču, kratší časovač LPI) a meranie siete počas filmu
     let mut siet_teplo = crate::siet_teplo::SietTeplo::nove();
     let mut vstupy = Vstupy::otvor();
@@ -3320,6 +3337,9 @@ pub fn spusti() {
     // H281: strop na energeticky najúčinnejšom takte (TV krabičky; prepínač najucinnejsi_takt)
     let ucinny_tv = je_tv_krabicka(&model);
     let takty_ucinne = hw.takty();
+    // H347: S905X3 (X96 Max Plus, Odroid C4) – dno filmu človeka (2 jadrá, pod 68 °C aspoň 1608 MHz)
+    let s905x3 = crate::strazca::je_s905x3(&model);
+    let mut dno_filmu = crate::strazca::DnoFilmuCloveka::default();
     let mut ucinny_hlaseny = false;
     let mut skuska_videa = crate::odklad_merania::Skuska::default();
     let mut skuska_zvuku = crate::odklad_merania::Skuska::default();
@@ -3482,16 +3502,23 @@ pub fn spusti() {
                 uspora = true;
                 regulator.nastav_usporu(true);
                 hlas(&format!(
-                    "okolie {}: {} – úsporný režim (nečinnosť na úspornej úrovni, Ethernet bez gigabitu)",
+                    "okolie {}: {} – úsporný režim (nečinnosť na úspornej úrovni{})",
                     stav_okolia.okolie.map_or("?".into(), |o| format!("≈ {o:.0} °C")),
-                    stav_okolia.prostredie.slovo()
+                    stav_okolia.prostredie.slovo(),
+                    if siet_uspora(&nastavenie) {
+                        ", Ethernet bez gigabitu"
+                    } else {
+                        "; linka bez zmeny – H347"
+                    }
                 ));
                 // TV krabička má sieť podľa potreby (R159) – rýchlosť riadi tá
-                for r in supis
-                    .siet
-                    .iter()
-                    .filter(|r| !tv && !r.bezdrotove && r.rychlost_mbs.is_some_and(|v| v >= 1000))
-                {
+                for r in supis.siet.iter().filter(|r| {
+                    siet_uspora(&nastavenie)
+                        && !tv
+                        && !r.bezdrotove
+                        && r.rychlost_mbs.is_some_and(|v| v >= 1000)
+                }) {
+                    // H347: bez `siet_uspora=ano` sa linka za behu nemení
                     match sys::ethernet_bez_gigabitu(&r.meno) {
                         Ok(true) => {
                             hlas(&format!("sieť {}: ponúka už len 10/100 Mb/s (menej tepla)", r.meno))
@@ -3551,6 +3578,28 @@ pub fn spusti() {
                         "strážca: energeticky najúčinnejší takt – mimo odozvy klávesu najviac {} MHz namiesto {} MHz (H281)",
                         k.takt_khz / 1000,
                         uroven.takt_khz / 1000
+                    ));
+                }
+                k
+            } else {
+                uroven
+            };
+            // H347: S905X3 – film človeka (Domov prehráva) nikdy pod 2 jadrá a pod začiatkom brzdenia (strop − 4 °C =
+            // 68 °C) aspoň 1608 MHz; nie počas skúšok ani záťaže dlhého testu
+            let uroven = if s905x3 {
+                let film_cloveka = tv_domov.prehrava()
+                    && zataznik.is_none()
+                    && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi());
+                let brzdi_pred = dno_filmu.brzdi();
+                let k = dno_filmu.obmedz(uroven, &takty_ucinne, hw.jadier(), teplota, profil, film_cloveka);
+                if film_cloveka && dno_filmu.brzdi() != brzdi_pred {
+                    hlas_aj_zberacu(&format!(
+                        "FILM_DNO brzdi={} teplota={} jadra={} takt_mhz={} (H347 – dno 1608 MHz pod {:.0} °C)",
+                        if dno_filmu.brzdi() { "ano" } else { "nie" },
+                        teplota.map_or("-".to_string(), |t| format!("{t:.1}")),
+                        k.jadra,
+                        k.takt_khz / 1000,
+                        profil.strop - crate::strazca::BRZDENIE_POD_STROPOM
                     ));
                 }
                 k
@@ -3667,7 +3716,8 @@ pub fn spusti() {
                 // H300: čip siete bez EEE (IP1001 na 02 X96) natrvalo 100 Mb/s – gigabit hreje plným príkonom aj
                 // v tichu (17. 12. nočný pokus: +9 °C za 17 min a stúpala); film potrebuje < 50 Mb/s. EEE sa číta len
                 // pri spojení (pri vypnutom rozhraní ovládač PHY nemusí byť pripojený a EEE by vyzeralo nepodporované).
-                if tv && novinka(&nastavenie, "siet_bez_gigabitu") {
+                // H347: len pri `siet_uspora=ano` – inak plná autonegociácia (alebo pevný strop `siet_rychlost=100`)
+                if tv && siet_uspora(&nastavenie) && novinka(&nastavenie, "siet_bez_gigabitu") {
                     for r in supis.siet.iter().filter(|r| !r.bezdrotove) {
                         if siet_strop.contains_key(&r.meno) {
                             continue;
@@ -3700,6 +3750,7 @@ pub fn spusti() {
                     }
                 }
                 siet_bez_gigabitu = tv
+                    && siet_uspora(&nastavenie)
                     && novinka(&nastavenie, "siet_bez_gigabitu")
                     && !hyfa_odomknute.gigabit
                     && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
@@ -3736,7 +3787,9 @@ pub fn spusti() {
                             // H303: gigabit len keď ho film potrebuje – žiadosť Domova pred štartom (tok nad 60 Mb/s)
                             // alebo poistka (zásobník sa vyprázdňuje pri strope 100 Mb/s); aj nad stropom H300, len
                             // na čas filmu, po filme hneď späť na 100 Mb/s. Prepínač `siet_4k=nie`.
-                            let siet_4k = novinka(&nastavenie, "siet_4k");
+                            // H347: prepínanie rýchlosti za behu len pri `siet_uspora=ano` (meranie prenosu ostáva)
+                            let uspora_linky = siet_uspora(&nastavenie);
+                            let siet_4k = uspora_linky && novinka(&nastavenie, "siet_4k");
                             let ziadost = if siet_4k {
                                 crate::siet_4k::citaj_v(Path::new(crate::siet_4k::SUBOR))
                             } else {
@@ -3808,7 +3861,7 @@ pub fn spusti() {
                                         r.meno
                                     )),
                                 }
-                            } else if let Some(g) = alr.krok_pri_filme(dt, mbit, film_siet) {
+                            } else if uspora_linky && let Some(g) = alr.krok_pri_filme(dt, mbit, film_siet) {
                                 match sys::ethernet_rychlost(&r.meno, g) {
                                     Ok(_) => {
                                         alr_prepnuti += 1;
@@ -3852,7 +3905,20 @@ pub fn spusti() {
                     || domov_treba
                     || nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
                 let siet_potrebna = !(novinka(&nastavenie, "siet_spi") && siet_spi_faza) || zber_treba;
-                if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "siet") {
+                // H347: čip siete sa uspáva len pri `siet_uspora=ano`; inak bdie stále (aj čip uspaný pred zmenou
+                // nastavenia sa hneď zobudí)
+                if !siet_uspora(&nastavenie) {
+                    for (meno, k) in kable.drain() {
+                        if k.riadeny() {
+                            let _ = sys::zapni_rozhranie(&meno);
+                        }
+                    }
+                }
+                if tv
+                    && periferie_teraz == Some(true)
+                    && novinka(&nastavenie, "siet")
+                    && siet_uspora(&nastavenie)
+                {
                     for r in supis.siet.iter().filter(|r| !r.bezdrotove && !siet_chyby.contains(&r.meno)) {
                         let k = kable.entry(r.meno.clone()).or_insert_with(chlad::Kabel::novy);
                         if zber_treba {
@@ -3941,7 +4007,37 @@ pub fn spusti() {
                     periferie_pre_eee = periferie_teraz;
                     zmena_siete = Some(Instant::now());
                 }
+                // H347: bez `siet_uspora=ano` – plná ponuka čipu (alebo `siet_rychlost=100`) a EEE vypnuté, overené pri
+                // každom novom spojení; ioctl len keď treba (inak by linku zbytočne znova dohodol)
+                if !siet_uspora(&nastavenie) {
+                    eee.vypnute_natrvalo();
+                    let strop = strop_linky(&nastavenie);
+                    for r in supis.siet.iter().filter(|r| !r.bezdrotove) {
+                        let z = format!("/sys/class/net/{}", r.meno);
+                        let spojenie = citaj(format!("{z}/carrier")).as_deref() == Some("1");
+                        let zmien = citaj(format!("{z}/carrier_changes")).and_then(|c| c.parse::<u64>().ok());
+                        if !pevna_linka.treba_overit(&r.meno, spojenie, zmien) {
+                            continue;
+                        }
+                        let ponuka = sys::ethernet_rychlost(&r.meno, strop).map_err(|e| e.to_string());
+                        let vysledok_eee = sys::vypni_eee(&r.meno).map_err(|e| e.to_string());
+                        if matches!(ponuka, Ok(true)) || matches!(vysledok_eee, Ok(true)) {
+                            // linka sa znova dohodne (2–3 s) – minútu to nie sú výpadky (R224, strážca siete)
+                            zmena_siete = Some(Instant::now());
+                        }
+                        if pevna_linka.overene(&r.meno, zmien.unwrap_or(0), &ponuka, &vysledok_eee) {
+                            hlas_aj_zberacu(&crate::siet_pevna::riadok(
+                                &r.meno,
+                                strop,
+                                &ponuka,
+                                &vysledok_eee,
+                            ));
+                        }
+                    }
+                }
                 let vlastna_zmena = zmena_siete.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+                // H347: strážca siete – vlastná zmena linky (minútu) nie je „kábel“
+                crate::strazca_siete::nastav_vlastnu_zmenu(vlastna_zmena);
                 // R191: zmeny spojenia, ktoré spôsobuje uspávanie čipu siete, nie sú výpadky
                 eee.krok(
                     vlastna_zmena
@@ -3959,7 +4055,8 @@ pub fn spusti() {
                     && siet_teplo.cas_kontroly(Instant::now())
                 {
                     let stav = crate::siet_teplo::zisti(&r.meno, r.cip.clone());
-                    let smie = novinka(&nastavenie, "siet_lpi")
+                    let smie = siet_uspora(&nastavenie)
+                        && novinka(&nastavenie, "siet_lpi")
                         && !(tv_domov.prehrava() || film.bezi())
                         && !hybrid.bezi()
                         && eee.stav() != Some(Eee::VypnutyPreVypadky)
@@ -4718,6 +4815,7 @@ pub fn spusti() {
                     kabel_znamy: spojenie || eth.is_some_and(|r| kabel_zapojeny.get(&r.meno) == Some(&true)),
                     alr_mbs: alr.mbs,
                     bez_gigabitu: siet_bez_gigabitu,
+                    linka_smie_menit: siet_uspora(&nastavenie),
                 };
                 let nova = std::mem::take(&mut nocny_nova_teplota);
                 let vstup = crate::nocny_pokus::Vstup {
@@ -5225,7 +5323,13 @@ pub fn spusti() {
                 let mut siete = Vec::new();
                 for rz in supis.siet.iter().filter(|x| !x.bezdrotove) {
                     // H300: čip siete bez EEE ani pri pôvodných perifériách gigabit nedostane
-                    if let Ok(true) = sys::ethernet_gigabit(&rz.meno, !p && !siet_bez_gigabitu) {
+                    // H347: bez `siet_uspora=ano` plná ponuka čipu (alebo `siet_rychlost=100`) – ako pri pripojení
+                    let mbs = if siet_uspora(&nastavenie) {
+                        if !p && !siet_bez_gigabitu { 1000 } else { 100 }
+                    } else {
+                        strop_linky(&nastavenie)
+                    };
+                    if let Ok(true) = sys::ethernet_rychlost(&rz.meno, mbs) {
                         siete.push(rz.meno.clone());
                     }
                 }
@@ -5243,7 +5347,9 @@ pub fn spusti() {
                         usb_kluc_bdie.as_deref()
                     ),
                     if p { "zaparkované" } else { "pracujú" },
-                    if siet_bez_gigabitu {
+                    if !siet_uspora(&nastavenie) {
+                        "pevná linka – dohodnutá raz pri pripojení, EEE vypnuté (H347)"
+                    } else if siet_bez_gigabitu {
                         "100 Mb/s bez gigabitu (H300)"
                     } else if p {
                         "100 Mb/s, gigabit podľa potreby"
@@ -5348,6 +5454,8 @@ pub fn spusti() {
                     } else {
                         "čip siete spí – bez kábla".to_string()
                     });
+                } else if !siet_uspora(&nastavenie) {
+                    casti.push("sieť pevná (H347)".to_string());
                 } else {
                     casti.push(format!("sieť {} podľa potreby", rychlost_siete(alr.mbs)));
                 }
@@ -6152,7 +6260,14 @@ pub fn spusti() {
                     // sieť naplno – zmena rýchlosti počas prehrávania by prerušila linku na 1–3 s
                     for r in supis.siet.iter().filter(|r| tv && !r.bezdrotove && r.spojenie == Some(true)) {
                         // H300: čip siete bez EEE ostáva na 100 Mb/s
-                        let _ = sys::ethernet_rychlost(&r.meno, if siet_bez_gigabitu { 100 } else { 1000 });
+                        let mbs = if !siet_uspora(&nastavenie) {
+                            strop_linky(&nastavenie)
+                        } else if siet_bez_gigabitu {
+                            100
+                        } else {
+                            1000
+                        };
+                        let _ = sys::ethernet_rychlost(&r.meno, mbs);
                     }
                 }
                 crate::hybrid::Krok::ObnovObrazovku => {
@@ -6539,7 +6654,9 @@ pub fn spusti() {
                         }
                         text += &format!(
                             "  sieť: {} · prepnutí {alr_prepnuti} · bez kábla: {} · jadrá: {}{NL}",
-                            if periferie_teraz == Some(true) {
+                            if !siet_uspora(&nastavenie) {
+                                "pevná – dohodnutá raz pri pripojení, EEE vypnuté (H347)".to_string()
+                            } else if periferie_teraz == Some(true) {
                                 format!("podľa potreby – teraz {}", rychlost_siete(alr.mbs))
                             } else {
                                 "s gigabitom (pôvodne)".into()
@@ -7384,6 +7501,8 @@ struct SledovanieEee {
     vypadky: Vec<Instant>,
     vypnute: bool,
     aktivne: bool,
+    /// H347: EEE vypnuté natrvalo (bez `siet_uspora=ano`) – výpadky sa nepočítajú, stav [`Eee::Vypnuty`]
+    natrvalo: bool,
 }
 
 /// Koľko zmien spojenia (odpojenie + pripojenie = 2) za 10 minút znamená nestabilné spojenie.
@@ -7397,6 +7516,7 @@ impl SledovanieEee {
             vypadky: Vec::new(),
             vypnute: false,
             aktivne: false,
+            natrvalo: false,
         };
         s.obnov(supis);
         s
@@ -7421,10 +7541,16 @@ impl SledovanieEee {
         }
     }
 
+    /// **H347:** EEE vypína pevná linka pri každom spojení – sledovanie výpadkov pre EEE netreba.
+    fn vypnute_natrvalo(&mut self) {
+        self.natrvalo = true;
+        self.aktivne = false;
+    }
+
     /// `uspavane`: sieť uspáva sám správca systému (R191) – zmeny spojenia sú vtedy zámerné, nie výpadky (R215).
     fn krok(&mut self, uspavane: bool) {
         let Some(meno) = self.rozhranie.clone() else { return };
-        if self.vypnute {
+        if self.vypnute || self.natrvalo {
             return;
         }
         if uspavane {
@@ -7461,7 +7587,9 @@ impl SledovanieEee {
     }
 
     fn stav(&self) -> Option<Eee> {
-        if self.vypnute {
+        if self.natrvalo {
+            Some(Eee::Vypnuty)
+        } else if self.vypnute {
             Some(Eee::VypnutyPreVypadky)
         } else if self.aktivne {
             Some(Eee::Aktivny)

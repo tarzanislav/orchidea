@@ -350,11 +350,6 @@ pub fn ethernet_bez_gigabitu(meno: &str) -> io::Result<bool> {
     ethernet_rychlost(meno, 100)
 }
 
-/// Sieť podľa potreby (R159): ponuka gigabitu zapnutá alebo vypnutá.
-pub fn ethernet_gigabit(meno: &str, gigabit: bool) -> io::Result<bool> {
-    ethernet_rychlost(meno, if gigabit { 1000 } else { 100 })
-}
-
 /// Ponúkané režimy najviac do `max_mbs` (10, 100, 1000) z podporovaných; ostatné bity (autoneg, pauza)
 /// ostávajú. `None`, ak sa nič nemení alebo by nezostal žiadny režim.
 pub fn ponuka_do(podporovane: u32, ponuka: u32, max_mbs: u32) -> Option<u32> {

@@ -687,7 +687,21 @@ pub struct NastavenieZariadenia {
     /// [`NastavenieZariadenia::uplatni_rezim_pouzivatela`] – každý, kto SKLENIK.TXT číta (KLÍČ, Domov, prehrávač),
     /// dostane to isté. Do šablóny SKLENIK.TXT sa nepíše (4 KB) – píše ho len Zapisovač pri obraze u používateľa.
     pub pouzivatel: bool,
+    /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
+    /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
+    /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
+    /// (H285). Chýba aj `nie` = **vypnuté** ([`SIET_USPORA_PREDVOLENA`]) – linka sa dohodne raz pri pripojení
+    /// a EEE je vypnuté; `ano` = ako pred H347 (po Vianociach skúška po jednej krabičke). Do šablóny sa nepíše (4 KB).
+    pub siet_uspora: Option<bool>,
+    /// **H347** – pevný strop rýchlosti linky (`siet_rychlost=100`), napr. ak by čip siete IC Plus IP1001 (X96) nebol
+    /// na gigabite stabilný; nastaví sa raz pri pripojení a ďalej sa nemení. Chýba, `auto` alebo `1000` = plná
+    /// ponuka čipu (bežná autonegociácia). Do šablóny sa nepíše (4 KB).
+    pub siet_rychlost: Option<u32>,
 }
+
+/// **H347:** predvolené úspory siete, ktoré siahajú na linku – vypnuté (jediné miesto, kde sa dajú vrátiť všetkým
+/// krabičkám naraz; jednotlivo riadok `siet_uspora=ano` v SKLENIK.TXT).
+pub const SIET_USPORA_PREDVOLENA: bool = false;
 
 /// **H229 (vlastník 12. 12. 00:22: „ide o všetky TV – zistí sa, či TV podporuje priechod, a použije sa; ak
 /// nepodporuje, treba niečo dobré“):** voľba cesty zvuku `zvuk_vystup=` v SKLENIK.TXT.
@@ -896,6 +910,18 @@ impl NastavenieZariadenia {
     pub fn novinka(&self, kluc: &str) -> bool {
         self.novinky != Some(false) && !self.vypnute.iter().any(|v| v == kluc)
     }
+
+    /// **H347:** smú úspory siete meniť linku (uspanie čipu, 10 Mb/s, prepínanie rýchlosti, kratší časovač EEE)?
+    /// Predvolene nie ([`SIET_USPORA_PREDVOLENA`]).
+    pub fn siet_uspora(&self) -> bool {
+        self.siet_uspora.unwrap_or(SIET_USPORA_PREDVOLENA)
+    }
+
+    /// **H347:** najvyššia rýchlosť linky (Mb/s), ktorú krabička ponúkne pri pripojení – 1000 (plná ponuka čipu)
+    /// alebo 100 (`siet_rychlost=100`).
+    pub fn strop_linky_mbs(&self) -> u32 {
+        self.siet_rychlost.unwrap_or(1000)
+    }
 }
 
 impl NastavenieZariadenia {
@@ -998,6 +1024,15 @@ impl NastavenieZariadenia {
                     Some(m) => n.vytah_verejnych = Some(m),
                     None => upozornenia
                         .push(format!("riadok {}: vytah_verejnych_zoznamov má byť ano alebo nie", i + 1)),
+                },
+                "siet_uspora" => match ano_nie(v) {
+                    Some(m) => n.siet_uspora = Some(m),
+                    None => upozornenia.push(format!("riadok {}: siet_uspora má byť ano alebo nie", i + 1)),
+                },
+                "siet_rychlost" => match v.to_ascii_lowercase().as_str() {
+                    "" | "auto" | "1000" => n.siet_rychlost = None,
+                    "100" => n.siet_rychlost = Some(100),
+                    _ => upozornenia.push(format!("riadok {}: siet_rychlost má byť auto alebo 100", i + 1)),
                 },
                 "zvuk_vystup" => match ZvukVystup::z_textu(v) {
                     Some(m) => n.zvuk_vystup = Some(m),
@@ -1824,5 +1859,28 @@ mod skusky {
         // bez režimu kľúč zberača ostáva
         let t = Nastavenie { zberac: Some([7; 32]), ..Nastavenie::default() }.text();
         assert!(t.contains("zberac=") && !t.contains("rezim="));
+    }
+
+    /// **H347:** úspory siete na linke predvolene vypnuté, `siet_uspora=ano` ich vráti; `siet_rychlost=100` pevný
+    /// strop linky, inak plná ponuka čipu.
+    #[test]
+    fn h347_siet_uspora_a_rychlost() {
+        let (n, u) = NastavenieZariadenia::z_textu("meno=x\n");
+        assert!(u.is_empty());
+        assert!(!n.siet_uspora() && !SIET_USPORA_PREDVOLENA);
+        assert_eq!(n.strop_linky_mbs(), 1000);
+        let (n, u) = NastavenieZariadenia::z_textu("siet_uspora=ano\nsiet_rychlost=100\n");
+        assert!(u.is_empty(), "{u:?}");
+        assert!(n.siet_uspora());
+        assert_eq!(n.strop_linky_mbs(), 100);
+        let (n, u) = NastavenieZariadenia::z_textu("siet_uspora=nie\nsiet_rychlost=auto\n");
+        assert!(u.is_empty(), "{u:?}");
+        assert!(!n.siet_uspora());
+        assert_eq!(n.strop_linky_mbs(), 1000);
+        let (_, u) = NastavenieZariadenia::z_textu("siet_uspora=možno\nsiet_rychlost=10\n");
+        assert_eq!(u.len(), 2, "{u:?}");
+        // obraz u používateľa úspory nezapína
+        let (n, _) = NastavenieZariadenia::z_textu("rezim=pouzivatel\n");
+        assert!(!n.siet_uspora());
     }
 }

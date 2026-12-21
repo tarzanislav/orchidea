@@ -150,6 +150,8 @@ pub enum Eee {
     Aktivny,
     /// Vypnutý, lebo spojenie vypadávalo (R111).
     VypnutyPreVypadky,
+    /// **H347:** vypnutý natrvalo – pevná linka (bez `siet_uspora=ano`).
+    Vypnuty,
 }
 
 /// Rozmery rozloženia odvodené z rozlíšenia (spoločné pre celú obrazovku aj pre samotné hodiny).
@@ -636,6 +638,11 @@ pub fn nakresli_s_opisom(
             (0, Some(Eee::Aktivny), Some(true)) => {
                 j.t("· úsporný režim", "· úsporný režim", "· energy saving")
             }
+            (0, Some(Eee::Vypnuty), _) => j.t(
+                "· úsporný režim vypnutý (stabilná linka)",
+                "· úsporný režim vypnut (stabilní linka)",
+                "· energy saving off (stable link)",
+            ),
             (0, Some(Eee::VypnutyPreVypadky), _) => j.t(
                 "· úsporný režim vypnutý (výpadky)",
                 "· úsporný režim vypnut (výpadky)",

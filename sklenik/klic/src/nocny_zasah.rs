@@ -46,6 +46,9 @@ pub struct Kontext<'a> {
     /// H300: čip siete bez EEE má natrvalo 100 Mb/s – pokus 100 vs. 1000 Mb/s sa nerobí (17. 12. na 02 zrušený pre
     /// teplotu: 57,7 °C za 17 min a stúpala).
     pub bez_gigabitu: bool,
+    /// **H347:** smie pokus meniť rýchlosť linky (`siet_uspora=ano`)? Inak sa pokus siete nerobí – linka sa za behu
+    /// nemení.
+    pub linka_smie_menit: bool,
 }
 
 /// Čo zásah v kroku urobil.
@@ -121,6 +124,7 @@ impl Zasah {
         match self.opatrenie {
             Opatrenie::Siet => match k.rozhranie {
                 None => Err("bez_siete"),
+                Some(_) if !k.linka_smie_menit => Err("linka_pevna_h347"),
                 Some(_) if !k.kabel_znamy => Err("bez_kabla"),
                 Some(_) if k.bez_gigabitu => Err("bez_gigabitu_teplo"),
                 Some(_) => Ok(()),
@@ -580,8 +584,14 @@ mod skusky {
             kabel_znamy: false,
             alr_mbs: 10,
             bez_gigabitu: false,
+            linka_smie_menit: true,
         };
         assert_eq!(z.pred_zaciatkom(&k), Err("bez_kabla"));
+        // H347: bez `siet_uspora=ano` sa linka za behu nemení – pokus siete sa nezačne
+        assert_eq!(
+            z.pred_zaciatkom(&Kontext { kabel_znamy: true, linka_smie_menit: false, ..k }),
+            Err("linka_pevna_h347")
+        );
         assert_eq!(z.pred_zaciatkom(&Kontext { kabel_znamy: true, ..k }), Ok(()));
         // H300: čip siete bez EEE – pokus o gigabit sa nezačne
         assert_eq!(
@@ -594,8 +604,13 @@ mod skusky {
     #[test]
     fn h284_siet_bez_spojenia_nemeni_nic() {
         let mut z = Zasah::novy(Opatrenie::Siet, Path::new("/neexistuje"), Vec::new());
-        let k =
-            Kontext { rozhranie: Some(("eth9", false)), kabel_znamy: true, alr_mbs: 10, bez_gigabitu: false };
+        let k = Kontext {
+            rozhranie: Some(("eth9", false)),
+            kabel_znamy: true,
+            alr_mbs: 10,
+            bez_gigabitu: false,
+            linka_smie_menit: true,
+        };
         let r = z.uplatni(Some(Stav::A), &k);
         assert!(!r.zmena_siete && z.porucha().is_none() && z.drzi_siet());
         let r = z.uplatni(None, &k);

@@ -29,6 +29,12 @@
 
 use std::time::{Duration, Instant};
 
+/// **H347 (vlastník 21. 12.: „brzdiť s tým brzdením“; H345 [F]: ochrana hlási 666 MHz, dekodér však ostane na
+/// 401 MHz):** takt VDEC_1 podľa filmu je **vypnutý** na všetkých krabičkách – dekodér vždy na plnom takte 666 MHz
+/// ako hlavné jadro (parameter `0`). Jediné miesto na návrat (`true`); potom ešte platí novinka `takt_dekodera`
+/// a obraz u používateľa (`rezim=pouzivatel`) ostáva vždy na plnom takte.
+pub const PODLA_FILMU: bool = false;
+
 /// Parameter jadra (úprava `sklenik-vdec1.patch`, H136): želaný takt VDEC_1 v MHz, `0` = 666 MHz.
 pub const PARAMETER: &str = "/sys/module/meson_vdec/parameters/sklenik_takt_vdec1_mhz";
 /// Súbor v pamäti RAM: KLÍČ ho vytvorí, keď je novinka `takt_dekodera` v SKLENIK.TXT vypnutá.

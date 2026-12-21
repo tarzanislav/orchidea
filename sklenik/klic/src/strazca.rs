@@ -40,8 +40,15 @@ impl Profil {
     /// RPi 3 – na doske bez chladiča je to bezpečná voľba, kým sa nezmeria na skutočnom zariadení.
     /// TV krabičky (X96 Max Plus, Tanix TX68 – R117, R118) sú v uzavretej plastovej krabičke bez vetrania
     /// a známe prehrievaním (vlastník: „zvlášť X96“) – o 5 °C prísnejší profil.
+    ///
+    /// **H347 (vlastník 21. 12.: „mám príliš prísne pravidlá, treba ubrať – brzdiť s tým brzdením“; „reálny pohľad
+    /// na teplotné prirodzené vlastnosti X96“):** S905X3 (X96 Max Plus, Odroid C4) – cieľ 60 °C, strop
+    /// [`STROP_S905X3`] (72 °C, núdza 69 °C). Výskum H346 [F]: Android výrobcu X96 brzdí až od ~75 °C; X96 pri
+    /// filme brzdila 62 % času (1000 MHz, 2 jadrá). Tanix TX68 a RPi bez zmeny.
     pub fn pre_model(model: &str) -> Profil {
-        if je_tv_krabicka(model) {
+        if je_s905x3(model) {
+            Profil { ciel: CIEL_S905X3, strop: STROP_S905X3 }
+        } else if je_tv_krabicka(model) {
             Profil { ciel: 55.0, strop: 65.0 }
         } else if model.contains("Raspberry Pi 4")
             || model.contains("Raspberry Pi 5")
@@ -52,6 +59,16 @@ impl Profil {
             Profil { ciel: 60.0, strop: 70.0 }
         }
     }
+}
+
+/// **H347:** cieľ profilu S905X3 (X96 Max Plus, Odroid C4) – predtým X96 55 °C, Odroid 60 °C.
+pub const CIEL_S905X3: f64 = 60.0;
+/// **H347:** strop profilu S905X3 – predtým X96 65 °C, Odroid 70 °C; núdza = strop − 3 = 69 °C.
+pub const STROP_S905X3: f64 = 72.0;
+
+/// **H347:** doska s Amlogic S905X3 – X96 Max Plus (TV krabička) alebo Odroid C4 (podľa mena modelu).
+pub fn je_s905x3(model: &str) -> bool {
+    model.contains("X96") || model.contains("ODROID-C4")
 }
 
 /// TV krabička (podľa mena modelu v popise hardvéru, ktoré dáva SKLENÍK na karte).
@@ -1596,9 +1613,104 @@ pub fn strop_najucinnejsieho_taktu(u: Uroven, takty_khz: &[u32], jadier: u32, od
     Uroven { jadra: u.jadra, takt_khz: strop, prikon: podiel * f_ * v * v, vykon: podiel * f_ }
 }
 
+/// **H347 – dno taktu pri filme človeka (S905X3).** Výskum H346 [F]: X96 pri filme brzdila 62 % času (1000 MHz,
+/// 2 jadrá), napätie pri 1000 MHz 0,77 V a pri 1608 MHz 0,81 V – 1608 MHz stojí v napätí len o 5 % viac. Kým je
+/// teplota pod začiatkom brzdenia (strop − [`BRZDENIE_POD_STROPOM`] = 68 °C), film človeka (Domov prehráva) beží
+/// aspoň na [`DNO_FILMU_KHZ`]; nad ním rozhoduje regulátor a chladné prehrávanie (návrat dna až pod 68 − 2 °C –
+/// bez kmitania). **Nikdy menej ako [`JADIER_FILMU_CLOVEKA`] jadrá** – ani v núdzi, ani na dne chladného prehrávania
+/// (H276 [F]: 1 jadro = 66 vynechaných snímok). Strop H281 (1608 MHz mimo odozvy klávesu) ostáva.
+pub const DNO_FILMU_KHZ: u32 = 1_608_000;
+/// **H347:** jadrá pri filme človeka najmenej.
+pub const JADIER_FILMU_CLOVEKA: u32 = 2;
+/// **H347:** začiatok brzdenia pod stropom (°C) – pod ním platí dno taktu [`DNO_FILMU_KHZ`].
+pub const BRZDENIE_POD_STROPOM: f64 = 4.0;
+/// **H347:** dno taktu sa vráti až toľko (°C) pod začiatkom brzdenia.
+pub const NAVRAT_DNA_C: f64 = 2.0;
+
+/// **H347:** stav dna filmu človeka (či teplota dosiahla začiatok brzdenia).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DnoFilmuCloveka {
+    brzdi: bool,
+}
+
+impl DnoFilmuCloveka {
+    /// Brzdí sa (dno taktu neplatí)?
+    pub fn brzdi(&self) -> bool {
+        self.brzdi
+    }
+
+    /// Úroveň po dne filmu človeka: jadrá aspoň [`JADIER_FILMU_CLOVEKA`] vždy, takt aspoň [`DNO_FILMU_KHZ`] (najvyšší
+    /// dostupný ≤ ňom) pod začiatkom brzdenia. Neznáma teplota = brzdí (bezpečnosť). Bez filmu nezmenená.
+    pub fn obmedz(
+        &mut self,
+        u: Uroven,
+        takty_khz: &[u32],
+        jadier: u32,
+        teplota: Option<f64>,
+        profil: Profil,
+        film_cloveka: bool,
+    ) -> Uroven {
+        if !film_cloveka || jadier == 0 {
+            self.brzdi = false;
+            return u;
+        }
+        let zaciatok = profil.strop - BRZDENIE_POD_STROPOM;
+        self.brzdi = match teplota {
+            None => true,
+            Some(t) if t >= zaciatok => true,
+            Some(t) if t < zaciatok - NAVRAT_DNA_C => false,
+            Some(_) => self.brzdi,
+        };
+        let jadra = u.jadra.max(JADIER_FILMU_CLOVEKA.min(jadier));
+        let dno = takty_khz.iter().copied().filter(|&t| t > 0 && t <= DNO_FILMU_KHZ).max();
+        let takt_khz = match dno {
+            Some(d) if !self.brzdi && u.takt_khz > 0 => u.takt_khz.max(d),
+            _ => u.takt_khz,
+        };
+        if (jadra, takt_khz) == (u.jadra, u.takt_khz) {
+            return u;
+        }
+        let fmax = takty_khz.iter().copied().max().unwrap_or(takt_khz).max(1);
+        let f_ = if takt_khz > 0 { takt_khz as f64 / fmax as f64 } else { 1.0 };
+        let v = 0.8 + 0.2 * f_;
+        let podiel = jadra as f64 / jadier as f64;
+        Uroven { jadra, takt_khz, prikon: podiel * f_ * v * v, vykon: podiel * f_ }
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H347:** dno filmu človeka – 2 jadrá vždy, 1608 MHz pod 68 °C (X96 strop 72), návrat dna pod 66 °C.
+    #[test]
+    fn h347_dno_filmu_cloveka() {
+        const T: [u32; 8] =
+            [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+        let p = Profil::pre_model("Amediatech X96 Max Plus");
+        let u = |j: u32, t: u32| Uroven { jadra: j, takt_khz: t, prikon: 0.1, vykon: 0.1 };
+        let mut d = DnoFilmuCloveka::default();
+        // bez filmu nič
+        assert_eq!(d.obmedz(u(1, 1_000_000), &T, 4, Some(50.0), p, false), u(1, 1_000_000));
+        // film, chladno: 1 jadro 1000 MHz → 2 jadrá 1608 MHz
+        let k = d.obmedz(u(1, 1_000_000), &T, 4, Some(60.0), p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_608_000));
+        assert!((k.vykon - 2.0 / 4.0 * 1_608_000.0 / 1_908_000.0).abs() < 1e-9);
+        // vyššia úroveň sa nemení (dno len zdvíha)
+        assert_eq!(d.obmedz(u(4, 1_908_000), &T, 4, Some(60.0), p, true), u(4, 1_908_000));
+        // 68 °C = začiatok brzdenia: takt regulátora, jadrá aspoň 2 (aj v núdzi)
+        let k = d.obmedz(u(1, 1_000_000), &T, 4, Some(68.0), p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_000_000));
+        assert!(d.brzdi());
+        // hysterézia: 67 °C ešte brzdí, pod 66 °C dno späť
+        assert_eq!(d.obmedz(u(1, 1_000_000), &T, 4, Some(67.0), p, true).takt_khz, 1_000_000);
+        assert_eq!(d.obmedz(u(1, 1_000_000), &T, 4, Some(65.9), p, true).takt_khz, 1_608_000);
+        // neznáma teplota – brzdí, jadrá 2
+        let k = d.obmedz(u(1, 1_000_000), &T, 4, None, p, true);
+        assert_eq!((k.jadra, k.takt_khz), (2, 1_000_000));
+        // doska s jedným jadrom a bez DVFS
+        assert_eq!(d.obmedz(u(1, 0), &[], 1, Some(40.0), p, true), u(1, 0));
+    }
 
     /// Fyzikálny model dosky: doska (veľká tepelná kapacita) a čip nad ňou (snímač je v čipe).
     /// Doska: dT/dt = (P − (T − T_okolia)/R) / C. Čip je o príkon procesora × R_čipu teplejší než doska
@@ -1963,10 +2075,14 @@ mod skusky {
         assert_eq!(Profil::pre_model("Raspberry Pi 3 Model B Plus Rev 1.3").strop, 70.0);
         assert_eq!(Profil::pre_model("Raspberry Pi 5 Model B Rev 1.0").strop, 75.0);
         assert_eq!(Profil::pre_model("niečo iné").strop, 70.0);
-        assert_eq!(Profil::pre_model("Hardkernel ODROID-C4").strop, 70.0);
+        // H347: S905X3 (X96 Max Plus, Odroid C4) – cieľ 60 °C, strop 72 °C (núdza 69 °C)
+        let c4 = Profil::pre_model("Hardkernel ODROID-C4");
+        assert_eq!((c4.ciel, c4.strop), (60.0, 72.0));
         let x96 = Profil::pre_model("Amediatech X96 Max Plus");
-        assert_eq!((x96.ciel, x96.strop), (55.0, 65.0));
-        assert_eq!(Profil::pre_model("Tanix TX68").strop, 65.0);
+        assert_eq!((x96.ciel, x96.strop), (60.0, 72.0));
+        assert_eq!(x96.strop - NUDZA_POD_STROPOM, 69.0);
+        let tanix = Profil::pre_model("Tanix TX68");
+        assert_eq!((tanix.ciel, tanix.strop), (55.0, 65.0));
     }
 
     #[test]
@@ -2025,6 +2141,8 @@ mod skusky_prehravania {
         100_000, 250_000, 500_000, 667_000, 1_000_000, 1_200_000, 1_398_000, 1_512_000, 1_608_000, 1_704_000,
         1_800_000, 1_908_000,
     ];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
 
     fn x96() -> ChladnePrehravanie {
@@ -2758,6 +2876,8 @@ mod simulacia_02 {
     /// Takty 02 X96 (najnižší 1000 MHz – denník 8. 12.: takt nikdy pod 1000 MHz, dno chladného prehrávania 1000 MHz).
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     const IZBA: f64 = 22.0;
     /// R dosky (K/W): Domov ~2,6 W [H] a 35,5 °C nad izbou [F] → 13,65 K/W; τ = R·C = 840 s.
@@ -2978,6 +3098,8 @@ mod skusky_h138 {
     use super::*;
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     const FILM: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=HEVC video=3840x2160 fps=23.976 \
         dekoder=meson-vdec rezim=1920x1080@50.000";
@@ -3057,6 +3179,8 @@ mod skusky_h139 {
     ];
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     /// Odroid C4 – [`Profil::pre_model`] (ostatné dosky): cieľ 60, strop 70 °C.
     const ODROID: Profil = Profil { ciel: 60.0, strop: 70.0 };
@@ -3244,6 +3368,8 @@ mod skusky_h140 {
     use super::*;
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     const FILM: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=H264 video=1920x800 fps=23.976 \
         dekoder=meson-vdec rezim=1920x1080@50.000";
@@ -3313,6 +3439,8 @@ mod skusky_h141 {
     use super::*;
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     const FILM: &str = "TV FILM verzia=1 subor=prud kontajner=TS tok=H264 video=1920x1080 fps=25.000 \
         dekoder=meson-vdec rezim=1920x1080@50.000 ciel=0,0,1920x1080 monotonne=ano zvuk=aac";
@@ -3502,6 +3630,8 @@ mod skusky_h276 {
     use super::*;
     const TAKTY_02: [u32; 8] =
         [1_000_000, 1_200_000, 1_404_000, 1_500_000, 1_608_000, 1_704_000, 1_800_000, 1_908_000];
+    /// Profil 02 X96 v čase meraní (8.–17. 12., pred H347 – teraz `Profil::pre_model` 60/72 °C); skúška overuje
+    /// logiku pri týchto číslach.
     const X96: Profil = Profil { ciel: 55.0, strop: 65.0 };
     /// Riadok `FILM` 02 X96 14. 12. 20:13:07 (skrátený o pole `zvuk=`).
     const FILM_EAC3_VLASTNY: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=Matroska tok=H264 video=1920x1080 \
