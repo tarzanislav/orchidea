@@ -465,6 +465,8 @@ pub struct Nastavenie {
     /// **H340:** obraz u používateľa (`rezim=pouzivatel` – [`NastavenieZariadenia::pouzivatel`]); kľúč domácnosti
     /// pre zberač sa vtedy nezapíše.
     pub pouzivatel: bool,
+    /// **H357:** súhlas s anonymnými hláseniami chýb (`hlasenia_von=ano|nie`) – píše sa len pri obraze u používateľa.
+    pub hlasenia_von: Option<bool>,
 }
 
 /// **H340 – obraz u používateľa** (kľúč rodiny kamaráta vlastníka): riadok `rezim=pouzivatel` v `SKLENIK.TXT`. Zapíše
@@ -514,10 +516,17 @@ impl Nastavenie {
                 "rola" => n.rola = v,
                 // H340: obraz u používateľa
                 "rezim" if v.as_deref() == Some(REZIM_POUZIVATEL) => n.pouzivatel = true,
+                // H357: súhlas s anonymnými hláseniami chýb
+                "hlasenia_von" => {
+                    n.hlasenia_von = Some(
+                        ano_nie(v.as_deref().unwrap_or(""))
+                            .ok_or_else(|| "hlasenia_von: ano alebo nie".to_string())?,
+                    )
+                }
                 "rezim" => return Err(format!("rezim: len {REZIM_POUZIVATEL}")),
                 _ => {
                     return Err(format!(
-                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola, rezim)"
+                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola, rezim, hlasenia_von)"
                     ));
                 }
             }
@@ -587,6 +596,8 @@ impl Nastavenie {
         if self.pouzivatel {
             // krátko – miesto pre SKLENIK.TXT v obraze je 4 KB (význam v `uplatni_rezim_pouzivatela`)
             t += &format!("# obraz u používateľa (H340)\nrezim={REZIM_POUZIVATEL}\n");
+            // H357: súhlas s anonymnými hláseniami chýb – predvolene nie
+            t += &format!("hlasenia_von={}\n", if self.hlasenia_von == Some(true) { "ano" } else { "nie" });
         }
         // H340: obraz u používateľa nemá kľúč domácnosti – krabička nič neposiela zberaču
         if let Some(k) = self.zberac.as_ref().filter(|_| !self.pouzivatel) {
@@ -691,6 +702,11 @@ pub struct NastavenieZariadenia {
     /// chýba aj `ano` = zapnuté (podpísaný kanál, skúška a návrat R264), `nie` = vypnuté. Platí len pri
     /// `rezim=pouzivatel`; Zapisovač ho nepíše ani nemení. Do šablóny sa nepíše (4 KB).
     pub aktualizacie_pouzivatel: Option<bool>,
+    /// **H357** – súhlas s anonymnými hláseniami chýb (`hlasenia_von=ano|nie`, pole Zapisovača „Posielať anonymné
+    /// hlásenia chýb“, predvolene nie). Chýba = nie. Odosielanie doplní aktualizácia po Vianociach – teraz sa len
+    /// ukladá a ukazuje v Nastaveniach krabičky. Do šablóny sa nepíše (4 KB) – píše ho Zapisovač pri obraze
+    /// u používateľa.
+    pub hlasenia_von: Option<bool>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
     /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
@@ -1143,6 +1159,12 @@ impl NastavenieZariadenia {
                     None if v.is_empty() => n.aktualizacie_pouzivatel = None,
                     None => upozornenia
                         .push(format!("riadok {}: aktualizacie_pouzivatel má byť ano alebo nie", i + 1)),
+                },
+                // H357: súhlas s anonymnými hláseniami chýb
+                "hlasenia_von" => match ano_nie(v) {
+                    Some(a) => n.hlasenia_von = Some(a),
+                    None if v.is_empty() => n.hlasenia_von = None,
+                    None => upozornenia.push(format!("riadok {}: hlasenia_von má byť ano alebo nie", i + 1)),
                 },
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
@@ -1682,6 +1704,7 @@ mod skusky {
             zberac: None,
             rola: None,
             pouzivatel: false,
+            hlasenia_von: None,
         };
         let mut text = n.text();
         assert!(text.contains("meranie=nie\n"));
@@ -1733,6 +1756,7 @@ mod skusky {
             zberac: Some([0xab; 32]),
             rola: Some(ROLY.iter().max_by_key(|r| r.len()).unwrap().to_string()),
             pouzivatel: false,
+            hlasenia_von: None,
         }
         .text();
         assert!(najdlhsie.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", najdlhsie.len());
@@ -1963,6 +1987,7 @@ mod skusky {
             zberac: Some([7; 32]),
             rola: None,
             pouzivatel: true,
+            hlasenia_von: Some(true),
         };
         let t = n.text();
         let miesto = include_bytes!("../../boot/sklenik.txt").len();
@@ -1974,7 +1999,26 @@ mod skusky {
         assert!(Nastavenie::z_argumentov(["rezim=vlastnik"].into_iter()).is_err());
         // bez režimu kľúč zberača ostáva
         let t = Nastavenie { zberac: Some([7; 32]), ..Nastavenie::default() }.text();
-        assert!(t.contains("zberac=") && !t.contains("rezim="));
+        assert!(t.contains("zberac=") && !t.contains("rezim=") && !t.contains("hlasenia_von="));
+    }
+
+    /// **H357:** súhlas s anonymnými hláseniami chýb – Zapisovač ho píše len pri obraze u používateľa (predvolene
+    /// `nie`), krabička ho prečíta; chýba = nie.
+    #[test]
+    fn h357_hlasenia_von() {
+        let t = Nastavenie { pouzivatel: true, ..Nastavenie::default() }.text();
+        assert!(t.contains("hlasenia_von=nie\n"), "{t}");
+        assert_eq!(NastavenieZariadenia::z_textu(&t).0.hlasenia_von, Some(false));
+        let t = Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Nastavenie::default() }.text();
+        assert!(t.contains("hlasenia_von=ano\n"));
+        let (z, u) = NastavenieZariadenia::z_textu(&t);
+        assert!(u.is_empty(), "{u:?}");
+        assert_eq!(z.hlasenia_von, Some(true));
+        assert_eq!(NastavenieZariadenia::z_textu("rezim=pouzivatel\n").0.hlasenia_von, None);
+        let (_, u) = NastavenieZariadenia::z_textu("hlasenia_von=mozno\n");
+        assert_eq!(u.len(), 1);
+        let n = Nastavenie::z_argumentov(["rezim=pouzivatel", "hlasenia_von=ano"].into_iter()).unwrap();
+        assert_eq!(n.hlasenia_von, Some(true));
     }
 
     /// **H347:** úspory siete na linke predvolene vypnuté, `siet_uspora=ano` ich vráti; `siet_rychlost=100` pevný

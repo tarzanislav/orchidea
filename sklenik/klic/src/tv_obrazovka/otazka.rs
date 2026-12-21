@@ -188,6 +188,36 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
             zamerane: 0,
             priebeh: None,
         },
+        // H357: tvrdá brzda (režim používateľa) – film zastavený, krabička chladne; nový film až po chladení
+        crate::strazca::DRUH_OZNAMU_CHLADENIA => {
+            let m = o.cislo("minut").unwrap_or(10).max(1);
+            Obsah {
+                nadpis: t(j, "Krabička je príliš horúca", "Krabička je příliš horká", "The box is too hot"),
+                odseky: vec![
+                    t(
+                        j,
+                        &format!(
+                            "Film je zastavený, aby sa krabička neprehriala. Nový film pôjde pustiť približne o {m} min."
+                        ),
+                        &format!(
+                            "Film je zastavený, aby se krabička nepřehřála. Nový film půjde pustit přibližně za {m} min."
+                        ),
+                        &format!(
+                            "The film was stopped so the box does not overheat. You can play a film again in about {m} min."
+                        ),
+                    ),
+                    t(
+                        j,
+                        "Pomôže, keď krabička nestojí na teplom mieste a má okolo seba voľný vzduch.",
+                        "Pomůže, když krabička nestojí na teplém místě a má kolem sebe volný vzduch.",
+                        "It helps if the box is not in a warm place and has free air around it.",
+                    ),
+                ],
+                tlacidla: vec![("ok", "OK".to_string())],
+                zamerane: 0,
+                priebeh: None,
+            }
+        }
         // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
         // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
         "oprava_karty" => {
@@ -698,6 +728,19 @@ mod skusky {
         let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
         assert_eq!(sk.nadpis, "Krabička je príliš horúca");
         assert!(sk.odseky[0].starts_with("Film je pozastavený") && sk.odseky[0].contains("vychladnúť"));
+    }
+
+    /// **H357:** oznam chladenia po tvrdej brzde – minúty z poľa `minut`, texty vo všetkých jazykoch, tlačidlo OK.
+    #[test]
+    fn h357_oznam_chladenia() {
+        let q = OtazkaKlica::nova(2_000_000_003, crate::strazca::DRUH_OZNAMU_CHLADENIA).s("minut", 7);
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let x = obsah(&prijata(q.clone()), j).unwrap();
+            assert!(x.odseky.len() == 2 && x.odseky[0].contains("7 min"), "{:?}", x.odseky);
+            assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["ok"]);
+        }
+        let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
+        assert!(sk.odseky[0].starts_with("Film je zastavený"));
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.

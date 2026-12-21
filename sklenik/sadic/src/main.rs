@@ -947,6 +947,13 @@ mod platforma {
         if u.zapisovat && orchidea && zip::zdroj_druheho(&zdroj_druheho).0 > 0 {
             crate::obraz_s2::over_miesto_karty(koniec_prveho, d.velkost).map_err(|e| Chyba(2, e))?;
         }
+        // H357: obraz u používateľa – na 2. oddiele kľúča musí ostať miesto na 2 sady jadra (aktualizácie H262)
+        // a rezervu; inak sa nič nezapíše
+        if u.zapisovat && orchidea && nastavenie.pouzivatel {
+            let obsah: u64 = zip::subory_zdroja_druheho(&zdroj_druheho).iter().map(|(_, n)| n).sum();
+            crate::obraz_pouzivatela::over_miesto_kluca(koniec_prveho, d.velkost, obsah)
+                .map_err(|e| Chyba(2, e))?;
+        }
         if u.zapisovat && !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
         }

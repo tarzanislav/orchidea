@@ -122,6 +122,14 @@ pub struct UlozeneNastavenia {
     pub okraje_tv: Option<OkrajeTv>,
     /// **H340:** server médií (S3) hneď po štarte (`s3_po_starte=ano|nie`); `None` = nie (predvolené)
     pub s3_po_starte: Option<bool>,
+    /// **H357:** anonymné hlásenia chýb – voľba na TV (`hlasenia_von=ano|nie`) má prednosť pred súhlasom zo
+    /// Zapisovača (`SKLENIK.TXT`); `None` = platí SKLENIK.TXT (chýba = nie)
+    pub hlasenia_von: Option<bool>,
+}
+
+/// **H357:** platná voľba anonymných hlásení chýb – voľba na TV, inak súhlas zo Zapisovača (SKLENIK.TXT), inak nie.
+pub fn hlasenia_von(ulozene: Option<bool>, sklenik: Option<bool>) -> bool {
+    ulozene.or(sklenik).unwrap_or(false)
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -197,6 +205,9 @@ impl UlozeneNastavenia {
         if let Some(b) = self.s3_po_starte {
             t += &format!("s3_po_starte={}\n", kod_ano_nie(b));
         }
+        if let Some(b) = self.hlasenia_von {
+            t += &format!("hlasenia_von={}\n", kod_ano_nie(b));
+        }
         t
     }
 
@@ -220,6 +231,7 @@ impl UlozeneNastavenia {
                 "vianocny_vzhlad" => stara_vianoc = VolbaVzhladu::zo_starej_volby(h),
                 "okraje_tv" => n.okraje_tv = OkrajeTv::z_kodu(h),
                 "s3_po_starte" => n.s3_po_starte = sklenik_karta::ano_nie(h),
+                "hlasenia_von" => n.hlasenia_von = sklenik_karta::ano_nie(h),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -266,6 +278,9 @@ impl UlozeneNastavenia {
         }
         if let Some(b) = self.s3_po_starte {
             v.push(format!("S3 po štarte {}", kod_ano_nie(b)));
+        }
+        if let Some(b) = self.hlasenia_von {
+            v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -1053,6 +1068,7 @@ mod skusky {
             vzhlad: Some(VolbaVzhladu::VelkaNoc),
             okraje_tv: Some(OkrajeTv { x: 36, y: 16 }),
             s3_po_starte: Some(false),
+            hlasenia_von: Some(false),
         };
         let t = n.text();
         // H208: okraje TV
@@ -1789,5 +1805,20 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("s3_po_starte=nie\n").s3_po_starte, Some(false));
         assert_eq!(UlozeneNastavenia::z_textu("s3_po_starte=hocico\njazyk=sk\n").s3_po_starte, None);
         assert_eq!(UlozeneNastavenia::default().s3_po_starte, None);
+    }
+
+    /// **H357:** anonymné hlásenia chýb – voľba na TV na karte (`hlasenia_von=ano|nie`) má prednosť pred súhlasom
+    /// zo Zapisovača; bez oboch vypnuté.
+    #[test]
+    fn h357_hlasenia_von() {
+        let n = UlozeneNastavenia { hlasenia_von: Some(false), ..UlozeneNastavenia::default() };
+        let t = n.text();
+        assert!(t.contains("hlasenia_von=nie\n"), "{t}");
+        assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+        assert!(n.popis().contains("hlásenia chýb nie"));
+        assert!(!hlasenia_von(None, None), "predvolene vypnuté");
+        assert!(hlasenia_von(None, Some(true)), "súhlas zo Zapisovača");
+        assert!(!hlasenia_von(Some(false), Some(true)), "vypnuté na TV");
+        assert!(hlasenia_von(Some(true), Some(false)));
     }
 }

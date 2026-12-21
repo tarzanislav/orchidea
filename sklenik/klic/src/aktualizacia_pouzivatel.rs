@@ -249,6 +249,16 @@ pub fn spusti() {
                 Vysledok::Prerusene => ("prerušené (film alebo teplo) – znova o 10 min".into(), PO_PRERUSENI),
             };
             hlas(&format!("aktualizácie (H350): {riadok}"));
+            // H357: výsledok do počítadiel čiernej skrinky (len slovo – nič o obsahu)
+            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::Aktualizacia(match &v {
+                Vysledok::NieJe => "nie_je",
+                Vysledok::Nic(_) => "nic",
+                Vysledok::Odmietnute(_) => "odmietnuta",
+                Vysledok::Pripravena(_) => "pripravena",
+                Vysledok::Zlyhala(_) => "zlyhala",
+                Vysledok::Chyba(_) => "chyba_siete",
+                Vysledok::Prerusene => "prerusena",
+            }));
             dalsia = Instant::now() + po;
         }
     });

@@ -417,6 +417,8 @@ const ID_OBEC: i32 = 135;
 const ID_OBEC_VYBER: i32 = 136;
 /// H340: „Pripraviť obraz pre používateľa“ – IPTV (karta Setup) a adresa S3 do nového súboru `…-pouzivatel.img`.
 const ID_POUZIVATEL: i32 = 137;
+/// **H357:** „Posielať anonymné hlásenia chýb“ – súhlas do obrazu pre používateľa (`hlasenia_von=`), predvolene nie.
+const ID_HLASENIA: i32 = 138;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -443,8 +445,8 @@ const ID_S_POLE: i32 = 700;
 const SIRKA: i32 = 600;
 /// Posun obsahu záložky „Zápis karty“ pod pás záložiek (H69).
 const POSUN: i32 = 36;
-/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie).
-const VYSKA: i32 = 668 + POSUN;
+/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Posielať anonymné hlásenia chýb“.
+const VYSKA: i32 = 694 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
 /// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
@@ -482,6 +484,7 @@ const VSETKY: &[i32] = &[
     ID_ZBERAC,
     ID_ZACHOVAT,
     ID_PRVY_1GIB,
+    ID_HLASENIA,
     ID_ZAPIS,
     ID_HYBRID,
     ID_OBRAZY,
@@ -534,15 +537,17 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_ZBERAC, 386, 460, 190, 24),
     (ID_ZACHOVAT, 150, 488, 230, 22),
     (ID_PRVY_1GIB, 386, 488, 190, 22),
+    // H357: súhlas s anonymnými hláseniami chýb pre „Pre používateľa“ (predvolene nezaškrtnutý)
+    (ID_HLASENIA, 150, 514, 426, 22),
     // H340: Zapísať užšie – vedľa neho „Pre používateľa“
-    (ID_ZAPIS, 24, 516, 180, 40),
-    (ID_POUZIVATEL, 212, 516, 112, 40),
-    (ID_HYBRID, 332, 516, 120, 40),
-    (ID_OBRAZY, 460, 516, 116, 40),
-    (ID_PRIEBEH, 24, 564, 552, 12),
-    (ID_STAV, 24, 584, 552, 44),
-    (ID_PATA, 24, 636, 430, 22),
-    (ID_ROZSIRENE, 464, 632, 112, 28),
+    (ID_ZAPIS, 24, 542, 180, 40),
+    (ID_POUZIVATEL, 212, 542, 112, 40),
+    (ID_HYBRID, 332, 542, 120, 40),
+    (ID_OBRAZY, 460, 542, 116, 40),
+    (ID_PRIEBEH, 24, 590, 552, 12),
+    (ID_STAV, 24, 610, 552, 44),
+    (ID_PATA, 24, 662, 430, 22),
+    (ID_ROZSIRENE, 464, 658, 112, 28),
 ];
 
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
@@ -1070,6 +1075,7 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_ZBERAC,
         ID_ZACHOVAT,
         ID_PRVY_1GIB,
+        ID_HLASENIA,
         ID_ROZSIRENE,
         ID_ULOHA,
         ID_ISO_VYBER,
@@ -1235,6 +1241,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_ZBERAC, "okno.zberac"),
         (ID_ZACHOVAT, "okno.zachovat"),
         (ID_PRVY_1GIB, "okno.prvy_1gib"),
+        (ID_HLASENIA, "okno.hlasenia_von"),
         (ID_HYBRID, "okno.hybrid"),
         (ID_OBRAZY, "okno.obrazy"),
         (ID_POUZIVATEL, "okno.pouzivatel"),
@@ -1872,9 +1879,16 @@ static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String)>> = Mutex::new(None);
 /// S3 z `_domov`. Pred prípravou upozornenie, že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako
 /// WM_POUZIVATEL.
 fn klik_pouzivatel(hwnd: Hwnd) {
-    let Some((obraz, j, pracuje, setup, s3)) =
-        s_stavom(|s| (s.obraz.clone(), s.jazyk, s.pracuje, hodnoty_setup(s), text(prvok(s.hwnd, ID_S3))))
-    else {
+    let Some((obraz, j, pracuje, setup, s3, hlasenia)) = s_stavom(|s| {
+        (
+            s.obraz.clone(),
+            s.jazyk,
+            s.pracuje,
+            hodnoty_setup(s),
+            text(prvok(s.hwnd, ID_S3)),
+            zaskrtnute(s, ID_HLASENIA),
+        )
+    }) else {
         return;
     };
     if pracuje {
@@ -1911,6 +1925,10 @@ fn klik_pouzivatel(hwnd: Hwnd) {
                     if domov.is_some() { "okno.pouzivatel.domov_ano" } else { "okno.pouzivatel.domov_nie" },
                 ),
             ),
+            (
+                "hlasenia",
+                tx(j, if hlasenia { "okno.pouzivatel.hlasenia_ano" } else { "okno.pouzivatel.hlasenia_nie" }),
+            ),
         ],
     );
     if sprava(hwnd, &otazka, MB_OKCANCEL | MB_ICONWARNING) != 1 {
@@ -1931,7 +1949,7 @@ fn klik_pouzivatel(hwnd: Hwnd) {
     });
     std::thread::spawn(move || {
         let teraz = crate::oddiely::teraz() as i64;
-        let v = crate::obraz_pouzivatela::priprav(&obraz, &ciel, &h, "", domov.as_ref(), teraz);
+        let v = crate::obraz_pouzivatela::priprav(&obraz, &ciel, &h, "", domov.as_ref(), hlasenia, teraz);
         let vysledok = match v {
             Ok(p) => (
                 true,
@@ -2110,6 +2128,7 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             ID_ZBERAC,
             ID_ZACHOVAT,
             ID_PRVY_1GIB,
+            ID_HLASENIA,
             ID_UPLNE,
             ID_S_KARTA,
             ID_S_SIET,
@@ -3354,6 +3373,8 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let zachovat = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZACHOVAT);
         SendMessageW(zachovat, BM_SETCHECK, 1, 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
+        // H357: anonymné hlásenia chýb – predvolene nezaškrtnuté (súhlas len výslovne)
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_HLASENIA);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBRAZY);

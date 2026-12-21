@@ -4948,6 +4948,12 @@ pub(crate) fn obraz_u_pouzivatela() -> bool {
     *POUZIVATEL.get_or_init(|| nastavenie_karty().pouzivatel)
 }
 
+/// **H357:** súhlas s anonymnými hláseniami chýb zo Zapisovača (`hlasenia_von=` v SKLENIK.TXT) – raz za proces.
+fn hlasenia_von_karty() -> Option<bool> {
+    static HLASENIA: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *HLASENIA.get_or_init(|| nastavenie_karty().hlasenia_von)
+}
+
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
@@ -5202,6 +5208,9 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         // H340: server médií hneď po štarte – s menom dlaždice S3
         s3_po_starte: volby.ulozene.s3_po_starte == Some(true),
         meno_s3: meno_dlazdice_s3(),
+        // H357: anonymné hlásenia chýb – riadok len v obraze u používateľa
+        hlasenia_von: obraz_u_pouzivatela()
+            .then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von, hlasenia_von_karty())),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5535,6 +5544,12 @@ fn relacia_nastaveni(
                     Err(e) => println!("TV nastavenia: {popis} – nepodarilo sa ({e})"),
                 }
                 obnov_udaje!();
+            }
+            // H357: anonymné hlásenia chýb – voľba na TV (odosielanie doplní aktualizácia; teraz len súhlas)
+            PrikazSystemu::HlaseniaVon(b) => {
+                volby.ulozene.hlasenia_von = Some(b);
+                println!("TV nastavenia: hlásenia chýb {}", nt::kod_ano_nie(b));
+                volby.uloz();
             }
             // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky
             PrikazSystemu::S3PoStarte(b) => {

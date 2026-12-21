@@ -1,0 +1,1023 @@
+//! **H357 (A, 21. 12. 2026) – čierna skrinka: trvalý zber chýb na kľúči v režime používateľa.**
+//!
+//! [F] V režime používateľa (`rezim=pouzivatel`, H340) ide denník KLÍČA len do kmsg a pstore a `zber::hlasenie`
+//! bez kľúča domácnosti riadok zahodí – na kľúči neostane nič trvalé. Čierna skrinka drží v pamäti krátky súhrn
+//! a raz za čas ho zapíše na **2. oddiel** (`ORCHIDEA/CIERNA_SKRINKA/SKRINKA.TXT`, nie zavádzací):
+//!
+//! - **stavové počítadlá za posledných 7 dní** ([`DNI`]): teploty min/max, čas nad 78 °C, zásahy poistky a brzdy,
+//!   pády Domova a KLÍČA (výklad pstore), dôvody reštartov, výsledky aktualizácií, chyby prehrávača (kodek,
+//!   rozlíšenie), výpadky linky;
+//! - hlavička: verzia, model, čip PHY a rýchlosť linky, kritický bod jadra, pseudonym (8 náhodných bajtov z prvého
+//!   štartu – nie MAC, nie sériové číslo);
+//! - **posledných [`RIADKOV`] dôležitých riadkov** denníka (chyby, poistka, pády, reštarty), každý prečistený
+//!   ([`cisti`]).
+//!
+//! **Súkromie:** nikdy tituly, adresy URL, IP, MAC, mená, obec, SSID, adresa servera S3 ani údaje IPTV – ukladajú sa
+//! len riadky s technickými značkami a aj tie prejdú filtrom (adresy, cesty, úvodzovky, citlivé kľúče `k=v` preč).
+//! **Nič neodosiela.** Formát je textový – vlastník súbor otvorí v Poznámkovom bloku.
+//!
+//! **Chladne a šetrne ku karte:** zápis najviac raz za [`ZAPIS_NAJSKOR_PO`] a len mimo filmu (po páde raz hneď po
+//! štarte); bez nových udalostí len raz za [`ZAPIS_LEN_TEPLOT`]. Súbor sa prepíše celý atomicky
+//! (`nastavenia_oddiel::zapis_atomicky`) a nikdy nepresiahne [`NAJVIAC_BAJTOV`].
+//!
+//! Vývojový režim sa nemení: pred rozhodnutím o režime sa udalosti len držia v pamäti ([`Rezim::Nezname`]); bez
+//! `rezim=pouzivatel` sa zahodia a skrinka sa vypne.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Priečinok na 2. oddiele.
+pub const PRIECINOK: &str = "ORCHIDEA/CIERNA_SKRINKA";
+/// Súbor čiernej skrinky.
+pub const SUBOR: &str = "SKRINKA.TXT";
+/// Súbor nikdy nepresiahne toľko bajtov (kruh – najstaršie riadky odpadnú).
+pub const NAJVIAC_BAJTOV: usize = 256 * 1024;
+/// Toľko dní počítadiel.
+pub const DNI: usize = 7;
+/// Toľko posledných dôležitých riadkov.
+pub const RIADKOV: usize = 200;
+/// Najdlhší uložený riadok (znakov).
+pub const NAJDLHSI_RIADOK: usize = 240;
+/// Medzi dvoma zápismi aspoň toľko.
+pub const ZAPIS_NAJSKOR_PO: Duration = Duration::from_secs(10 * 60);
+/// Bez nových udalostí (len teploty) sa zapíše najviac raz za toľko.
+pub const ZAPIS_LEN_TEPLOT: Duration = Duration::from_secs(60 * 60);
+/// Teplota, nad ktorou sa počíta čas (°C) – začiatok brzdenia filmu v režime používateľa (strop 82 − 4).
+pub const TEPLOTA_POCITANA_C: f64 = 78.0;
+
+/// Udalosti, ktoré správca hlási priamo (ostatné rozpozná [`riadok`] podľa značiek denníka).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Udalost {
+    /// poistka horúčavy pozastavila film (H353)
+    ZasahPoistky,
+    /// tvrdá brzda zastavila film (H357)
+    StopBrzdy,
+    /// riadené vypnutie horúčavou (H357)
+    VypnutieHorucavou,
+    /// predošlý štart skončil nečakane – výklad záznamníka pádov (pstore)
+    PadPredosleho(String),
+    /// výsledok kontroly aktualizácie (slovo: `nic`, `pripravena`, `odmietnuta`, `zlyhala`, `chyba_siete` …)
+    Aktualizacia(&'static str),
+}
+
+/// Stav zapnutia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Rezim {
+    /// pred načítaním nastavenia – udalosti sa držia v pamäti
+    Nezname = 0,
+    /// `rezim=pouzivatel` – zbiera a zapisuje
+    Aktivna = 1,
+    /// vývojový režim – nič
+    Vypnuta = 2,
+}
+
+static REZIM: AtomicU8 = AtomicU8::new(Rezim::Nezname as u8);
+static STAV: Mutex<Option<Skrinka>> = Mutex::new(None);
+
+fn rezim() -> Rezim {
+    match REZIM.load(Ordering::Relaxed) {
+        1 => Rezim::Aktivna,
+        2 => Rezim::Vypnuta,
+        _ => Rezim::Nezname,
+    }
+}
+
+/// Počítadlá jedného dňa (UTC).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Den {
+    /// `RRRR-MM-DD`
+    pub datum: String,
+    pub teplota_min: Option<f64>,
+    pub teplota_max: Option<f64>,
+    /// sekundy nad [`TEPLOTA_POCITANA_C`]
+    pub nad78_s: f64,
+    /// ďalšie počítadlá (`pady_domova`, `aktualizacia.nic`, `chyba_prehravaca.hevc.2160p` …)
+    pub pocty: BTreeMap<String, u64>,
+}
+
+impl Den {
+    fn novy(datum: &str) -> Den {
+        Den { datum: datum.to_string(), ..Den::default() }
+    }
+
+    fn pridaj(&mut self, kluc: &str, n: u64) {
+        *self.pocty.entry(kluc.to_string()).or_insert(0) += n;
+    }
+
+    fn riadok(&self) -> String {
+        let c = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.1}"));
+        let mut r = format!(
+            "den={} teplota_min={} teplota_max={} nad78_s={:.0}",
+            self.datum,
+            c(self.teplota_min),
+            c(self.teplota_max),
+            self.nad78_s
+        );
+        for (k, v) in &self.pocty {
+            r.push_str(&format!(" {k}={v}"));
+        }
+        r
+    }
+
+    fn z_riadku(r: &str) -> Option<Den> {
+        let mut d = Den::default();
+        for (k, v) in r.split_whitespace().filter_map(|p| p.split_once('=')) {
+            match k {
+                "den" => d.datum = v.to_string(),
+                "teplota_min" => d.teplota_min = v.parse().ok(),
+                "teplota_max" => d.teplota_max = v.parse().ok(),
+                "nad78_s" => d.nad78_s = v.parse().unwrap_or(0.0),
+                _ => {
+                    if let Ok(n) = v.parse() {
+                        d.pocty.insert(k.to_string(), n);
+                    }
+                }
+            }
+        }
+        (d.datum.len() == 10).then_some(d)
+    }
+
+    /// Zlúči počítadlá druhého záznamu toho istého dňa.
+    fn zluc(&mut self, o: &Den) {
+        self.teplota_min = match (self.teplota_min, o.teplota_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.teplota_max = match (self.teplota_max, o.teplota_max) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        self.nad78_s += o.nad78_s;
+        for (k, v) in &o.pocty {
+            self.pridaj(k, *v);
+        }
+    }
+}
+
+/// Celý obsah čiernej skrinky (čisté údaje – skúšky bez karty).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Skrinka {
+    pub pseudonym: String,
+    pub verzia: String,
+    pub model: String,
+    pub phy: String,
+    pub linka_mbs: String,
+    pub kriticky_bod: String,
+    pub dni: VecDeque<Den>,
+    pub riadky: VecDeque<String>,
+    /// od posledného zápisu prišla udalosť alebo riadok (nie len teplota)
+    pub zmena: bool,
+    /// od posledného zápisu sa zmenila teplota
+    pub zmena_teploty: bool,
+}
+
+impl Skrinka {
+    /// Počítadlá dňa `datum` (nový deň vytlačí najstarší – najviac [`DNI`]).
+    pub fn den(&mut self, datum: &str) -> &mut Den {
+        if self.dni.back().is_none_or(|d| d.datum != datum) {
+            if let Some(i) = self.dni.iter().position(|d| d.datum == datum) {
+                // hodiny išli späť (nastavenie času) – ten istý deň ostane, kde je
+                return &mut self.dni[i];
+            }
+            self.dni.push_back(Den::novy(datum));
+            while self.dni.len() > DNI {
+                self.dni.pop_front();
+            }
+        }
+        self.dni.back_mut().expect("práve pridaný deň")
+    }
+
+    /// Dôležitý riadok do kruhu (už prečistený) – najviac [`RIADKOV`].
+    pub fn pridaj_riadok(&mut self, r: String) {
+        self.riadky.push_back(r);
+        while self.riadky.len() > RIADKOV {
+            self.riadky.pop_front();
+        }
+        self.zmena = true;
+    }
+
+    /// Udalosť do počítadiel dňa `datum`.
+    pub fn udalost(&mut self, u: &Udalost, datum: &str, cas: &str) {
+        match u {
+            Udalost::ZasahPoistky => self.den(datum).pridaj("zasahy_poistky", 1),
+            Udalost::StopBrzdy => self.den(datum).pridaj("stopy_brzdy", 1),
+            Udalost::VypnutieHorucavou => self.den(datum).pridaj("vypnutia_horucavou", 1),
+            Udalost::PadPredosleho(v) => {
+                // po riadenom reštarte (dôvod už je v počítadlách) nejde o pád
+                let riadeny = v.contains("riadený reštart") || v.contains("riadené vypnutie");
+                self.den(datum).pridaj(if riadeny { "starty_po_riadenom" } else { "pady_klica" }, 1);
+                self.pridaj_riadok(format!("{cas} PAD_PREDOSLEHO_STARTU {}", cisti(v)));
+            }
+            Udalost::Aktualizacia(s) => self.den(datum).pridaj(&format!("aktualizacia.{}", slovo(s)), 1),
+        }
+        self.zmena = true;
+    }
+
+    /// Teplota z kroku strážcu (`dt_s` od predošlého kroku).
+    pub fn teplota(&mut self, t: f64, dt_s: f64, datum: &str) {
+        let d = self.den(datum);
+        let pred = (d.teplota_min, d.teplota_max);
+        d.teplota_min = Some(d.teplota_min.map_or(t, |m| m.min(t)));
+        d.teplota_max = Some(d.teplota_max.map_or(t, |m| m.max(t)));
+        if t > TEPLOTA_POCITANA_C {
+            d.nad78_s += dt_s.clamp(0.0, 60.0);
+        }
+        if pred != (d.teplota_min, d.teplota_max) || t > TEPLOTA_POCITANA_C {
+            self.zmena_teploty = true;
+        }
+    }
+
+    /// Text súboru – nikdy viac ako [`NAJVIAC_BAJTOV`] (najstaršie riadky odpadnú).
+    pub fn text(&self, zapisane: &str) -> String {
+        let mut hlava = String::new();
+        hlava.push_str("ORCHIDEA – čierna skrinka (H357)\n");
+        hlava.push_str(
+            "Len technické údaje krabičky: žiadne tituly, adresy, IP, mená, miesto ani sledovanie. Nič sa neodosiela.\n",
+        );
+        hlava.push_str("format=1\n");
+        for (k, v) in [
+            ("pseudonym", &self.pseudonym),
+            ("verzia", &self.verzia),
+            ("model", &self.model),
+            ("phy", &self.phy),
+            ("linka_mbs", &self.linka_mbs),
+            ("kriticky_bod", &self.kriticky_bod),
+        ] {
+            hlava.push_str(&format!("{k}={}\n", jednoriadkovy(v)));
+        }
+        hlava.push_str(&format!("zapisane={zapisane}\n\n[dni] posledných {DNI} dní (UTC)\n"));
+        for d in &self.dni {
+            hlava.push_str(&d.riadok());
+            hlava.push('\n');
+        }
+        hlava.push_str(&format!("\n[riadky] posledných {RIADKOV} dôležitých riadkov\n"));
+        let mut riadky: Vec<&str> = self.riadky.iter().map(String::as_str).collect();
+        let mut dlzka = hlava.len() + riadky.iter().map(|r| r.len() + 1).sum::<usize>();
+        let mut zahodene = 0;
+        while dlzka > NAJVIAC_BAJTOV && !riadky.is_empty() {
+            dlzka -= riadky.remove(0).len() + 1;
+            zahodene += 1;
+        }
+        let mut t = hlava;
+        for r in riadky {
+            t.push_str(r);
+            t.push('\n');
+        }
+        if zahodene > 0 && t.len() + 40 <= NAJVIAC_BAJTOV {
+            t.push_str(&format!("(kruh: {zahodene} najstarších riadkov vynechaných)\n"));
+        }
+        if t.len() > NAJVIAC_BAJTOV {
+            // len patologická hlavička – orezať na hranici znaku
+            let mut k = NAJVIAC_BAJTOV;
+            while !t.is_char_boundary(k) {
+                k -= 1;
+            }
+            t.truncate(k);
+        }
+        t
+    }
+
+    /// Prečíta skôr zapísaný súbor (počítadlá, pseudonym a riadky pokračujú po reštarte).
+    pub fn z_textu(t: &str) -> Skrinka {
+        let mut s = Skrinka::default();
+        let mut cast = "";
+        for r in t.lines() {
+            if r.starts_with("[dni]") {
+                cast = "dni";
+                continue;
+            }
+            if r.starts_with("[riadky]") {
+                cast = "riadky";
+                continue;
+            }
+            match cast {
+                "" => {
+                    if let Some((k, v)) = r.split_once('=') {
+                        let v = v.to_string();
+                        match k {
+                            "pseudonym" if je_pseudonym(&v) => s.pseudonym = v,
+                            "verzia" => s.verzia = v,
+                            "model" => s.model = v,
+                            "phy" => s.phy = v,
+                            "linka_mbs" => s.linka_mbs = v,
+                            "kriticky_bod" => s.kriticky_bod = v,
+                            _ => {}
+                        }
+                    }
+                }
+                "dni" => {
+                    if let Some(d) = Den::z_riadku(r) {
+                        s.dni.push_back(d);
+                    }
+                }
+                _ => {
+                    if !r.is_empty() && !r.starts_with("(kruh:") {
+                        s.riadky.push_back(r.to_string());
+                    }
+                }
+            }
+        }
+        while s.dni.len() > DNI {
+            s.dni.pop_front();
+        }
+        while s.riadky.len() > RIADKOV {
+            s.riadky.pop_front();
+        }
+        s
+    }
+
+    /// Zlúči skôr zapísané (`stare`) s tým, čo sa nazbieralo od štartu (`self` má prednosť v hlavičke).
+    pub fn zluc_so_starym(&mut self, stare: Skrinka) {
+        if !je_pseudonym(&self.pseudonym) {
+            self.pseudonym = stare.pseudonym;
+        }
+        let mut dni = stare.dni;
+        for d in self.dni.drain(..) {
+            match dni.iter_mut().find(|x| x.datum == d.datum) {
+                Some(x) => x.zluc(&d),
+                None => dni.push_back(d),
+            }
+        }
+        while dni.len() > DNI {
+            dni.pop_front();
+        }
+        self.dni = dni;
+        let mut riadky = stare.riadky;
+        riadky.extend(self.riadky.drain(..));
+        while riadky.len() > RIADKOV {
+            riadky.pop_front();
+        }
+        self.riadky = riadky;
+    }
+}
+
+/// Pseudonym je 16 malých šestnástkových číslic (8 bajtov).
+fn je_pseudonym(p: &str) -> bool {
+    p.len() == 16 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Nový pseudonym z `/dev/urandom` (8 bajtov).
+fn novy_pseudonym() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+        // bez náhody (nemalo by nastať) – čas so zlomkami; stále nič o človeku
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        b = n.to_le_bytes();
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Hodnota do jedného riadku (bez riadkov a riadiacich znakov, najviac 120 znakov).
+fn jednoriadkovy(v: &str) -> String {
+    v.chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
+/// Slovo do kľúča počítadla: len `a-z 0-9 _`, najviac 16 znakov; prázdne = `ine`.
+fn slovo(s: &str) -> String {
+    let w: String = s
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(16)
+        .collect();
+    if w.is_empty() { "ine".into() } else { w }
+}
+
+/// Kľúče `k=v`, ktorých hodnota sa nikdy neuloží.
+const CITLIVE_KLUCE: [&str; 24] = [
+    "titul", "nazov", "názov", "meno", "url", "adresa", "server", "ssid", "obec", "mesto", "stanica",
+    "kanal", "kanál", "subor", "súbor", "cesta", "host", "ip", "heslo", "token", "kluc", "kľúč", "mac",
+    "playlist",
+];
+
+/// Prípony súborov médií – slovo s nimi je meno súboru (titul).
+const PRIPONY_MEDII: [&str; 14] = [
+    ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".m3u", ".m3u8", ".mp3", ".flac", ".jpg",
+    ".png", ".srt",
+];
+
+/// **Filter súkromia:** z riadku denníka odstráni všetko, čo by mohlo prezradiť človeka – adresy URL, IP (v4, v6),
+/// MAC, e-maily, cesty, mená súborov médií, text v úvodzovkách (tituly, názvy staníc) a hodnoty citlivých kľúčov
+/// (`titul=`, `ssid=`, `server=` …). Výsledok najviac [`NAJDLHSI_RIADOK`] znakov.
+pub fn cisti(r: &str) -> String {
+    // 1. text v úvodzovkách preč (všetky bežné druhy)
+    let mut bez = String::with_capacity(r.len());
+    let mut v_uvodzovkach: Option<char> = None;
+    for c in r.chars() {
+        match v_uvodzovkach {
+            Some(z) => {
+                if c == z {
+                    v_uvodzovkach = None;
+                    bez.push('…');
+                }
+            }
+            None => match c {
+                '"' => v_uvodzovkach = Some('"'),
+                '„' => v_uvodzovkach = Some('“'),
+                '“' => v_uvodzovkach = Some('”'),
+                '«' => v_uvodzovkach = Some('»'),
+                '\'' => v_uvodzovkach = Some('\''),
+                c if c.is_control() => bez.push(' '),
+                c => bez.push(c),
+            },
+        }
+    }
+    if v_uvodzovkach.is_some() {
+        bez.push('…');
+    }
+    // 2. slovo po slove
+    let slova: Vec<String> = bez.split_whitespace().map(cisti_slovo).collect();
+    let mut v = slova.join(" ");
+    if v.chars().count() > NAJDLHSI_RIADOK {
+        v = v.chars().take(NAJDLHSI_RIADOK - 1).collect::<String>() + "…";
+    }
+    v
+}
+
+fn cisti_slovo(w: &str) -> String {
+    // k=v s citlivým kľúčom
+    if let Some((k, _)) = w.split_once('=') {
+        let kl = k.to_lowercase();
+        if CITLIVE_KLUCE.iter().any(|c| kl == *c || kl.ends_with(&format!("_{c}"))) {
+            return format!("{k}=‹skryté›");
+        }
+    }
+    let holy =
+        w.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '.' | ':' | '<' | '>'));
+    let male = holy.to_lowercase();
+    if male.contains("://") || male.starts_with("www.") {
+        return "‹url›".into();
+    }
+    if holy.contains('@') && holy.contains('.') {
+        return "‹adresa›".into();
+    }
+    if holy.starts_with('/') || holy.starts_with("~/") || holy.contains('\\') {
+        return "‹cesta›".into();
+    }
+    if PRIPONY_MEDII.iter().any(|p| male.ends_with(p) || male.contains(&format!("{p}?"))) {
+        return "‹súbor›".into();
+    }
+    if je_ipv4(holy) || je_ipv6_alebo_mac(holy) {
+        return "‹ip›".into();
+    }
+    // hodnota k=v môže byť adresa (napr. `brana=192.168.1.1`)
+    if let Some((k, v)) = w.split_once('=') {
+        let hv = v.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '.' | '<' | '>'));
+        if hv.contains("://") || je_ipv4(hv) || je_ipv6_alebo_mac(hv) || hv.starts_with('/') {
+            return format!("{k}=‹skryté›");
+        }
+    }
+    w.to_string()
+}
+
+/// IPv4 (aj s portom alebo maskou).
+fn je_ipv4(w: &str) -> bool {
+    let w = w.split(['/', ':']).next().unwrap_or("");
+    let casti: Vec<&str> = w.split('.').collect();
+    casti.len() == 4
+        && casti.iter().all(|c| !c.is_empty() && c.len() <= 3 && c.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// IPv6 alebo MAC: len šestnástkové číslice, `:` a `.` (zóna `%eth0` a predpona `/64` sa odrežú) a buď `::`, alebo
+/// aspoň 6 častí (MAC, plná IPv6); čas `12:34:56` (3 časti) nie je adresa.
+fn je_ipv6_alebo_mac(w: &str) -> bool {
+    let w = w.trim_start_matches('[').split([']', '%', '/']).next().unwrap_or("");
+    if !w.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        || !w.bytes().any(|b| b.is_ascii_hexdigit())
+    {
+        return false;
+    }
+    w.contains("::") || w.split(':').count() >= 6
+}
+
+/// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
+const DOLEZITE: [&str; 18] = [
+    "CHYBA",
+    "chyba",
+    "zlyhal",
+    "NEVYKONAN",
+    "ODMIETNUT",
+    "TEPLO_POISTKA",
+    "TEPLO_BRZDA",
+    "Domov skončil",
+    "riadený reštart",
+    "riadené vypnutie",
+    "STRAZCA_SIETE",
+    "SIET_LINKA",
+    "aktualizácie (H350)",
+    "panic",
+    "Oops",
+    "nepodaril",
+    "neodpovedá",
+    "NÁVRAT",
+];
+
+/// Je riadok denníka dôležitý (pôjde do kruhu riadkov)?
+pub fn je_dolezity(r: &str) -> bool {
+    DOLEZITE.iter().any(|z| r.contains(z)) && !r.contains("čierna skrinka")
+}
+
+/// Počítadlá, ktoré sa dajú vyčítať z riadku denníka (pády Domova, reštarty, chyby prehrávača, sieť).
+pub fn pocitadla_riadku(r: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    if r.contains("Domov skončil n=") {
+        v.push("pady_domova".into());
+    }
+    if let Some(i) = r.find("riadený reštart krabičky (H196): ") {
+        // dôvod – prvé slovo (napr. `aktualizácia`, `opustený`) – nie celý text
+        let dovod =
+            r[i + "riadený reštart krabičky (H196): ".len()..].split_whitespace().next().unwrap_or("");
+        v.push(format!("restart.{}", slovo(&bez_diakritiky(dovod))));
+    }
+    if r.contains("FILM_CHYBA") {
+        let pole = |k: &str| r.split_whitespace().find_map(|p| p.strip_prefix(k)).unwrap_or("");
+        let rozlisenie = pole("rozlisenie=").replace(['x', 'X'], "_");
+        v.push(format!("chyba_prehravaca.{}.{}", slovo(pole("kodek=")), slovo(&rozlisenie)));
+    }
+    if r.contains("STRAZCA_SIETE") && (r.contains("reštart") || r.contains("výpadok")) {
+        v.push("strazca_siete_zasahy".into());
+    }
+    v
+}
+
+fn bez_diakritiky(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'á' | 'ä' => 'a',
+            'č' => 'c',
+            'ď' => 'd',
+            'é' | 'ě' => 'e',
+            'í' => 'i',
+            'ĺ' | 'ľ' => 'l',
+            'ň' => 'n',
+            'ó' | 'ô' => 'o',
+            'ŕ' | 'ř' => 'r',
+            'š' => 's',
+            'ť' => 't',
+            'ú' | 'ů' => 'u',
+            'ý' => 'y',
+            'ž' => 'z',
+            c => c,
+        })
+        .collect()
+}
+
+/// Smie sa teraz zapisovať? Nie počas filmu; najskôr [`ZAPIS_NAJSKOR_PO`] po predošlom; bez udalostí (len teploty)
+/// najskôr po [`ZAPIS_LEN_TEPLOT`]; bez zmeny vôbec.
+pub fn smie_zapisat(zmena: bool, zmena_teploty: bool, film: bool, od_posledneho: Option<Duration>) -> bool {
+    if film || !(zmena || zmena_teploty) {
+        return false;
+    }
+    match od_posledneho {
+        None => true,
+        Some(d) if zmena => d >= ZAPIS_NAJSKOR_PO,
+        Some(d) => d >= ZAPIS_LEN_TEPLOT,
+    }
+}
+
+/// Dátum `RRRR-MM-DD` a čas `RRRR-MM-DD hh:mm:ss` (UTC) zo sekúnd od 1970.
+pub fn datum_a_cas(s: u64) -> (String, String) {
+    let dni = (s / 86_400) as i64;
+    let (r, m, d) = z_dni(dni);
+    let sek = s % 86_400;
+    let datum = format!("{r:04}-{m:02}-{d:02}");
+    let cas = format!("{datum} {:02}:{:02}:{:02}", sek / 3600, sek / 60 % 60, sek % 60);
+    (datum, cas)
+}
+
+/// Občiansky dátum z počtu dní od 1970-01-01 (algoritmus H. Hinnanta „civil_from_days“).
+fn z_dni(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn teraz() -> (String, String) {
+    datum_a_cas(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Zapojenie do správcu (globálny stav)
+// ---------------------------------------------------------------------------------------------------------------
+
+struct Zapis {
+    posledny: Option<Instant>,
+    disk: Option<String>,
+    carrier: Option<(String, u64)>,
+    carrier_kontrola: Option<Instant>,
+}
+
+static ZAPIS: Mutex<Zapis> =
+    Mutex::new(Zapis { posledny: None, disk: None, carrier: None, carrier_kontrola: None });
+
+fn s_stavom<R>(f: impl FnOnce(&mut Skrinka) -> R) -> Option<R> {
+    if rezim() == Rezim::Vypnuta {
+        return None;
+    }
+    let mut g = STAV.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(g.get_or_insert_with(Skrinka::default)))
+}
+
+/// Riadok denníka (volá `hlas`): dôležitý sa prečistí a uloží, počítadlá z neho sa pripočítajú. V iných režimoch nič.
+pub fn riadok(r: &str) {
+    if rezim() == Rezim::Vypnuta || !je_dolezity(r) {
+        return;
+    }
+    let (datum, cas) = teraz();
+    let pocty = pocitadla_riadku(r);
+    s_stavom(|s| {
+        for k in &pocty {
+            s.den(&datum).pridaj(k, 1);
+        }
+        s.pridaj_riadok(format!("{cas} {}", cisti(r)));
+    });
+}
+
+/// Udalosť od správcu.
+pub fn udalost(u: Udalost) {
+    let (datum, cas) = teraz();
+    s_stavom(|s| s.udalost(&u, &datum, &cas));
+}
+
+/// Teplota z kroku strážcu.
+pub fn teplota(t: Option<f64>, dt_s: f64) {
+    let Some(t) = t else { return };
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    let (datum, _) = teraz();
+    s_stavom(|s| s.teplota(t, dt_s, &datum));
+}
+
+/// Rozhodnutie o režime po načítaní nastavenia: `pouzivatel` = zapnúť (vo vlastnom vlákne načíta skôr zapísaný
+/// súbor a zlúči ho; po páde predošlého štartu zapíše hneď), inak vypnúť a zabudnúť nazbierané.
+pub fn zapni(pouzivatel: bool, verzia: &str, model: &str, disk: Option<String>, pad_predosleho: bool) {
+    if !pouzivatel {
+        REZIM.store(Rezim::Vypnuta as u8, Ordering::Relaxed);
+        *STAV.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    REZIM.store(Rezim::Aktivna as u8, Ordering::Relaxed);
+    let body = crate::strazca::kriticke_body(Path::new("/sys/class/thermal"));
+    let kriticky = if body.is_empty() {
+        "ziadny".to_string()
+    } else {
+        body.iter().map(|(z, t)| format!("{}:{t:.0}", slovo(z))).collect::<Vec<_>>().join(",")
+    };
+    s_stavom(|s| {
+        s.verzia = verzia.to_string();
+        s.model = model.to_string();
+        s.kriticky_bod = kriticky;
+        let (datum, _) = teraz();
+        s.den(&datum).pridaj("starty", 1);
+        s.zmena = true;
+    });
+    ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).disk = disk.clone();
+    let _ = std::thread::Builder::new().name("cierna-skrinka".into()).spawn(move || {
+        let stare = disk.as_deref().and_then(|d| citaj(d).ok().flatten()).map(|t| Skrinka::z_textu(&t));
+        s_stavom(|s| {
+            if let Some(st) = stare {
+                s.zluc_so_starym(st);
+            }
+            if !je_pseudonym(&s.pseudonym) {
+                s.pseudonym = novy_pseudonym();
+            }
+        });
+        if pad_predosleho {
+            zapis_hned();
+        }
+    });
+}
+
+/// Krok hlavnej slučky: zapíše, keď smie ([`smie_zapisat`]); raz za minútu pozrie výpadky linky.
+pub fn krok(film: bool) {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    let (od, carrier_teraz) = {
+        let mut z = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let carrier_teraz = z.carrier_kontrola.is_none_or(|k| k.elapsed() >= Duration::from_secs(60));
+        if carrier_teraz {
+            z.carrier_kontrola = Some(Instant::now());
+        }
+        (z.posledny.map(|p| p.elapsed()), carrier_teraz)
+    };
+    if carrier_teraz {
+        vypadky_linky();
+    }
+    let smie = s_stavom(|s| smie_zapisat(s.zmena, s.zmena_teploty, film, od)).unwrap_or(false);
+    if smie {
+        let _ = std::thread::Builder::new().name("cierna-skrinka".into()).spawn(zapis_hned);
+    }
+}
+
+/// Výpadky linky: rozdiel počítadla `carrier_changes` (pád + návrat = 2) pevného rozhrania.
+fn vypadky_linky() {
+    let Some((meno, n)) = pevne_rozhranie().and_then(|m| {
+        let n = std::fs::read_to_string(format!("/sys/class/net/{m}/carrier_changes"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        Some((m, n))
+    }) else {
+        return;
+    };
+    let pred = {
+        let mut z = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let p = z.carrier.clone();
+        z.carrier = Some((meno.clone(), n));
+        p
+    };
+    if let Some((m, p)) = pred
+        && m == meno
+        && n > p + 1
+    {
+        let (datum, _) = teraz();
+        s_stavom(|s| {
+            s.den(&datum).pridaj("vypadky_linky", (n - p) / 2);
+            s.zmena = true;
+        });
+    }
+}
+
+/// Prvé pevné rozhranie s čipom PHY (nie `lo`, nie bezdrôtové).
+fn pevne_rozhranie() -> Option<String> {
+    let mut mena: Vec<String> = std::fs::read_dir("/sys/class/net")
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|m| m != "lo")
+        .collect();
+    mena.sort();
+    mena.into_iter().find(|m| {
+        let d = Path::new("/sys/class/net").join(m);
+        !d.join("wireless").exists() && (d.join("phydev").exists() || d.join("device").exists())
+    })
+}
+
+/// Čip PHY (meno ovládača a `phy_id`) a rýchlosť linky (Mb/s) pevného rozhrania.
+fn phy_a_linka() -> (String, String) {
+    let Some(m) = pevne_rozhranie() else { return ("-".into(), "-".into()) };
+    let d = Path::new("/sys/class/net").join(&m);
+    let ovladac = std::fs::read_link(d.join("phydev/driver"))
+        .ok()
+        .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "-".into());
+    let id =
+        std::fs::read_to_string(d.join("phydev/phy_id")).map(|s| s.trim().to_string()).unwrap_or_default();
+    let rychlost = match std::fs::read_to_string(d.join("speed")).map(|s| s.trim().to_string()) {
+        Ok(s) if !s.starts_with('-') => s,
+        _ => "bez_linky".into(),
+    };
+    (jednoriadkovy(&format!("{ovladac} {id}").replace(' ', "_")), rychlost)
+}
+
+/// Zapíše hneď (synchrónne; volá sa aj pred riadeným reštartom a vypnutím – pred zámkami karty).
+pub fn zapis_hned() {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    let disk = ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).disk.clone();
+    let Some(disk) = disk else { return };
+    let (phy, linka) = phy_a_linka();
+    let (_, cas) = teraz();
+    let Some(text) = s_stavom(|s| {
+        s.phy = phy;
+        s.linka_mbs = linka;
+        if !je_pseudonym(&s.pseudonym) {
+            s.pseudonym = novy_pseudonym();
+        }
+        s.zmena = false;
+        s.zmena_teploty = false;
+        s.text(&format!("{cas} UTC"))
+    }) else {
+        return;
+    };
+    ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).posledny = Some(Instant::now());
+    if let Err(e) = zapis(&disk, &text) {
+        // len na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
+        println!("KLÍČ: čierna skrinka (H357): zápis zlyhal ({e})");
+    }
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn zapis(_disk: &str, _text: &str) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "len 64-bitové dosky"))
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn citaj(_disk: &str) -> std::io::Result<Option<String>> {
+    Ok(None)
+}
+
+#[cfg(target_pointer_width = "64")]
+fn zapis(disk: &str, text: &str) -> std::io::Result<()> {
+    let k = crate::s3::OddielKarty::spustacieho_disku(disk)?;
+    if !k.ma_datovy() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "karta nemá 2. oddiel"));
+    }
+    let o = k.otvor_na_datovom(PRIECINOK)?;
+    crate::nastavenia_oddiel::zapis_atomicky(o.priecinok(), SUBOR, text.as_bytes())
+}
+
+#[cfg(target_pointer_width = "64")]
+fn citaj(disk: &str) -> std::io::Result<Option<String>> {
+    let k = crate::s3::OddielKarty::spustacieho_disku(disk)?;
+    if !k.ma_datovy() {
+        return Ok(None);
+    }
+    let o = k.otvor_na_datovom_citanie(PRIECINOK)?;
+    match std::fs::read(o.priecinok().join(SUBOR)) {
+        Ok(b) => Ok(Some(String::from_utf8_lossy(&b[..b.len().min(NAJVIAC_BAJTOV)]).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// Kruh riadkov ani súbor nepretečú – ani pri tisícoch dlhých riadkov; dní najviac 7.
+    #[test]
+    fn h357_kruh_nepretecie() {
+        let mut s = Skrinka { pseudonym: "0123456789abcdef".into(), ..Skrinka::default() };
+        for i in 0..5000 {
+            s.pridaj_riadok(format!("2026-12-21 10:00:00 CHYBA {i} {}", "x".repeat(NAJDLHSI_RIADOK)));
+        }
+        assert_eq!(s.riadky.len(), RIADKOV);
+        assert!(s.riadky.back().unwrap().contains("CHYBA 4999"));
+        for d in 1..=20 {
+            s.den(&format!("2026-12-{d:02}")).pridaj("starty", 1);
+        }
+        assert_eq!(s.dni.len(), DNI);
+        assert_eq!(s.dni.front().unwrap().datum, "2026-12-14");
+        // hodiny späť – existujúci deň, nie nový záznam
+        s.den("2026-12-16").pridaj("starty", 1);
+        assert_eq!(s.dni.len(), DNI);
+        let t = s.text("2026-12-21 10:00:00 UTC");
+        assert!(t.len() <= NAJVIAC_BAJTOV, "{}", t.len());
+        // obrovská hlavička (patologická verzia) – aj tak ≤ 256 KiB
+        s.model = "m".repeat(10_000);
+        for _ in 0..3 {
+            s.riadky.push_back("y".repeat(200_000));
+        }
+        let t = s.text("x");
+        assert!(t.len() <= NAJVIAC_BAJTOV, "{}", t.len());
+        // späť z textu – kruh aj dni ostanú v medziach
+        let z = Skrinka::z_textu(&t);
+        assert!(z.riadky.len() <= RIADKOV && z.dni.len() <= DNI);
+        assert_eq!(z.pseudonym, "0123456789abcdef");
+    }
+
+    /// Text → späť: počítadlá, teploty a riadky prežijú reštart; zlúčenie toho istého dňa sčíta.
+    #[test]
+    fn h357_text_a_zlucenie() {
+        let mut s = Skrinka {
+            pseudonym: "a1b2c3d4e5f60718".into(),
+            verzia: "2026-12-22 03:00".into(),
+            ..Skrinka::default()
+        };
+        s.teplota(60.0, 1.0, "2026-12-21");
+        s.teplota(85.0, 4.0, "2026-12-21");
+        s.teplota(79.0, 100.0, "2026-12-21");
+        s.udalost(&Udalost::ZasahPoistky, "2026-12-21", "2026-12-21 20:00:00");
+        s.udalost(&Udalost::Aktualizacia("pripravena"), "2026-12-21", "c");
+        s.udalost(&Udalost::PadPredosleho("panika jadra po 5 h".into()), "2026-12-21", "2026-12-21 20:01:00");
+        let d = &s.dni[0];
+        assert_eq!((d.teplota_min, d.teplota_max), (Some(60.0), Some(85.0)));
+        assert_eq!(d.nad78_s, 64.0, "4 s + 60 s (krok najviac 60 s)");
+        let t = s.text("2026-12-21 20:02:00 UTC");
+        assert!(t.contains("den=2026-12-21 teplota_min=60.0 teplota_max=85.0 nad78_s=64"), "{t}");
+        assert!(
+            t.contains("aktualizacia.pripravena=1")
+                && t.contains("zasahy_poistky=1")
+                && t.contains("pady_klica=1")
+        );
+        let mut nove = Skrinka { verzia: "nová".into(), ..Skrinka::default() };
+        nove.den("2026-12-21").pridaj("zasahy_poistky", 2);
+        nove.teplota(50.0, 1.0, "2026-12-21");
+        nove.den("2026-12-22").pridaj("starty", 1);
+        nove.pridaj_riadok("r2".into());
+        nove.zluc_so_starym(Skrinka::z_textu(&t));
+        assert_eq!(nove.pseudonym, "a1b2c3d4e5f60718", "pseudonym ostáva z prvého štartu");
+        assert_eq!(nove.verzia, "nová");
+        assert_eq!(nove.dni.len(), 2);
+        assert_eq!(nove.dni[0].pocty["zasahy_poistky"], 3);
+        assert_eq!(nove.dni[0].teplota_min, Some(50.0));
+        assert_eq!(nove.riadky.back().unwrap(), "r2");
+        assert!(nove.riadky.iter().any(|r| r.contains("PAD_PREDOSLEHO_STARTU panika jadra po 5 h")));
+    }
+
+    /// Filter súkromia: URL, IP (v4, v6), MAC, e-mail, cesty, súbory médií, tituly v úvodzovkách a citlivé kľúče
+    /// preč; technické údaje (čas, teplota, kodek, verzia) ostanú.
+    #[test]
+    fn h357_sukromie() {
+        let r = cisti(
+            "FILM_CHYBA S3: https://s3.example.org/kosik/Film.2160p.mkv?sig=abc titul=Tajny_film „Môj film (2019)“ \
+             \"Iný názov\" server=10.0.0.5 z 192.168.1.20:8080 brana=192.168.1.1 fe80::1c2b:3cff:fe4d:5e6f%eth0 \
+             2a01:c844:1234::1 mac 00:1a:2b:3c:4d:5e /media/usb/Rodina/Leto.mp4 Leto.MKV ssid=MojaWifi \
+             obec=Dolná_Lehota iptv_heslo=tajne jan@example.sk kodek=hevc rozlisenie=3840x2160 t=91.5 \
+             čas 12:34:56 verzia=2026-12-21",
+        );
+        for zakazane in [
+            "http",
+            "example",
+            "Film",
+            "Tajny",
+            "Môj film",
+            "Iný",
+            "10.0.0.5",
+            "192.168",
+            "fe80",
+            "2a01",
+            "00:1a",
+            "/media",
+            "Rodina",
+            "Leto",
+            "MojaWifi",
+            "Lehota",
+            "tajne",
+            "jan@",
+        ] {
+            assert!(!r.contains(zakazane), "„{zakazane}“ ostalo v: {r}");
+        }
+        for ostava in
+            ["FILM_CHYBA", "kodek=hevc", "rozlisenie=3840x2160", "t=91.5", "12:34:56", "verzia=2026-12-21"]
+        {
+            assert!(r.contains(ostava), "„{ostava}“ chýba v: {r}");
+        }
+        assert!(r.chars().count() <= NAJDLHSI_RIADOK);
+        // neukončené úvodzovky – zvyšok preč
+        assert_eq!(cisti("CHYBA titul „Tajné"), "CHYBA titul …");
+        // riadiace znaky (nový riadok) – nikdy viac riadkov v súbore
+        assert!(!cisti("CHYBA a\nb\rc").contains(['\n', '\r']));
+        // dlhý riadok orezaný
+        assert_eq!(cisti(&"CHYBA ".repeat(200)).chars().count(), NAJDLHSI_RIADOK);
+    }
+
+    /// Dôležité riadky a počítadlá z nich.
+    #[test]
+    fn h357_dolezite_a_pocitadla() {
+        assert!(je_dolezity("TEPLO_POISTKA teplota=91.0 (H353)"));
+        assert!(je_dolezity("TV (A8): Domov skončil n=1 v_okne=1 pauza_s=10 – znova po pauze (H302)"));
+        assert!(!je_dolezity("TEPLO_RIADI riadi=max(cip,ddr) cip=60.0"));
+        assert!(!je_dolezity("čierna skrinka (H357): zápis zlyhal (chyba)"), "vlastné riadky nie (slučka)");
+        assert_eq!(
+            pocitadla_riadku("TV (A8): Domov skončil n=3 v_okne=2 pauza_s=40 – znova po pauze (H302)"),
+            ["pady_domova"]
+        );
+        assert_eq!(
+            pocitadla_riadku("riadený reštart krabičky (H196): opustený prehrávač neodpovedá"),
+            ["restart.opusteny"]
+        );
+        assert_eq!(
+            pocitadla_riadku("FILM_CHYBA kodek=HEVC rozlisenie=3840x2160 dekodér neodpovedá"),
+            ["chyba_prehravaca.hevc.3840_2160"]
+        );
+        assert_eq!(pocitadla_riadku("FILM_CHYBA S3: https://x/y"), ["chyba_prehravaca.ine.ine"]);
+    }
+
+    /// Zápis len mimo filmu, najviac raz za 10 min; len teploty najviac raz za hodinu; bez zmeny nikdy.
+    #[test]
+    fn h357_zapis_mimo_filmu() {
+        let m = |x: u64| Some(Duration::from_secs(x * 60));
+        assert!(smie_zapisat(true, false, false, None), "prvý zápis po štarte hneď");
+        assert!(!smie_zapisat(true, true, true, None), "nie počas filmu");
+        assert!(!smie_zapisat(true, false, true, m(120)), "nie počas filmu ani po dlhom čase");
+        assert!(!smie_zapisat(true, false, false, m(9)));
+        assert!(smie_zapisat(true, false, false, m(10)));
+        assert!(!smie_zapisat(false, true, false, m(59)), "len teploty – hodina");
+        assert!(smie_zapisat(false, true, false, m(60)));
+        assert!(!smie_zapisat(false, false, false, m(600)), "bez zmeny nič");
+    }
+
+    /// Dátum z času (UTC) vrátane priestupného roka.
+    #[test]
+    fn h357_datum() {
+        assert_eq!(datum_a_cas(0).1, "1970-01-01 00:00:00");
+        assert_eq!(datum_a_cas(1_797_901_323).1, "2026-12-22 01:02:03");
+        assert_eq!(datum_a_cas(951_782_400).0, "2000-02-29");
+    }
+
+    /// Pseudonym – 16 šestnástkových číslic, nový je náhodný (dva sa nerovnajú).
+    #[test]
+    fn h357_pseudonym() {
+        assert!(je_pseudonym("0123456789abcdef") && !je_pseudonym("0123456789ABCDEF") && !je_pseudonym("12"));
+        let (a, b) = (novy_pseudonym(), novy_pseudonym());
+        assert!(je_pseudonym(&a) && je_pseudonym(&b) && a != b);
+    }
+}

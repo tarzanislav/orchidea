@@ -147,6 +147,176 @@ impl PoistkaHorucavy {
     }
 }
 
+/// **H357:** toľký zásah poistky [`PoistkaHorucavy`] v okne [`BRZDA_OKNO_S`] film **zastaví** (nie pauza) – inak by
+/// sa film pozastavoval a púšťal donekonečna.
+pub const BRZDA_ZASAHOV: usize = 3;
+/// **H357:** okno počítania zásahov poistky (s) – 30 min.
+pub const BRZDA_OKNO_S: f64 = 30.0 * 60.0;
+/// **H357:** riadiaca teplota aspoň toľko °C počas filmu človeka ([`BRZDA_CITANI`] krokov po sebe) → film hneď stop.
+pub const BRZDA_HNED_C: f64 = 100.0;
+/// **H357:** po zastavení filmu toľko sekúnd chladenia – dno filmu neplatí, nový film sa nespustí, Domov ukáže oznam.
+pub const BRZDA_CHLADENIE_S: f64 = 10.0 * 60.0;
+/// **H357:** riadiaca teplota aspoň toľko °C ([`BRZDA_CITANI`] krokov po sebe, aj bez filmu) → riadené vypnutie
+/// krabičky KLÍČOM; kritický bod jadra (110 °C, `cpu-critical` a `ddr-critical` v dtb) je posledná záchrana.
+pub const VYPNUTIE_HORUCAVOU_C: f64 = 105.0;
+/// **H357:** toľko čítaní snímača po sebe nad prahom – jeden zlý údaj snímača nezastaví film ani nevypne krabičku.
+pub const BRZDA_CITANI: u32 = 2;
+/// **H357:** film spustený počas chladenia sa znova zastaví najskôr po toľkých sekundách (Domov film končí chvíľu).
+pub const BRZDA_OPAKOVANIE_STOPU_S: f64 = 10.0;
+/// **H357:** druh oznamu chladenia pre Domov (`OTAZKA id=… druh=teplo_chladi minut=<n>`, panel s tlačidlom OK).
+pub const DRUH_OZNAMU_CHLADENIA: &str = "teplo_chladi";
+
+/// **H357:** prečo tvrdá brzda film zastavila.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DovodStopu {
+    /// [`BRZDA_ZASAHOV`]. zásah poistky za [`BRZDA_OKNO_S`]
+    TretiZasah,
+    /// riadiaca teplota aspoň [`BRZDA_HNED_C`]
+    Nad100,
+    /// človek pustil film počas chladenia
+    PocasChladenia,
+}
+
+impl DovodStopu {
+    /// Slovo do denníka (`TEPLO_BRZDA dovod=…`).
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DovodStopu::TretiZasah => "treti_zasah_za_30_min",
+            DovodStopu::Nad100 => "nad_100C",
+            DovodStopu::PocasChladenia => "film_pocas_chladenia",
+        }
+    }
+}
+
+/// **H357:** čo má správca urobiť po kroku tvrdej brzdy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZasahHorucavy {
+    /// nič
+    Nic,
+    /// film na pauzu (poistka H353 – 1. a 2. zásah za 30 min)
+    Pauza,
+    /// film zastaviť (Stop) a začať (alebo držať) chladenie
+    Stop(DovodStopu),
+    /// chladenie skončilo – normál
+    KoniecChladenia,
+    /// riadené vypnutie krabičky
+    Vypnut,
+}
+
+/// **H357 – tvrdá brzda tepelnej poistky** (režim používateľa na S905X3). Nad poistkou H353 (90 °C / 60 s → pauza):
+/// - **3. zásah za 30 min** alebo **≥ 100 °C** počas filmu → film **stop** a [`BRZDA_CHLADENIE_S`] chladenia (dno filmu
+///   neplatí, strážca smie na minimum; film pustený v tom čase sa znova zastaví, Domov ukáže oznam), potom normál;
+/// - **≥ 105 °C** (aj bez filmu) → riadené vypnutie s riadkom do denníka.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BrzdaHorucavy {
+    poistka: PoistkaHorucavy,
+    /// časy zásahov poistky (s) v okne [`BRZDA_OKNO_S`]
+    zasahy_s: Vec<f64>,
+    /// chladenie do (s)
+    chladi_do_s: Option<f64>,
+    /// posledný stop (s) – opakovanie stopu počas chladenia najskôr po [`BRZDA_OPAKOVANIE_STOPU_S`]
+    posledny_stop_s: Option<f64>,
+    nad_100: u32,
+    nad_105: u32,
+    vypnut_hlasene: bool,
+}
+
+impl BrzdaHorucavy {
+    /// Krok strážcu: `teplota` riadiaca (max čip, DDR), `film_cloveka` = Domov prehráva, `teraz_s` monotónne.
+    pub fn krok(&mut self, teplota: Option<f64>, film_cloveka: bool, teraz_s: f64) -> ZasahHorucavy {
+        // riadené vypnutie – aj bez filmu, len raz
+        self.nad_105 = if teplota.is_some_and(|t| t >= VYPNUTIE_HORUCAVOU_C) { self.nad_105 + 1 } else { 0 };
+        if self.nad_105 >= BRZDA_CITANI && !self.vypnut_hlasene {
+            self.vypnut_hlasene = true;
+            return ZasahHorucavy::Vypnut;
+        }
+        self.nad_100 =
+            if film_cloveka && teplota.is_some_and(|t| t >= BRZDA_HNED_C) { self.nad_100 + 1 } else { 0 };
+        if let Some(do_s) = self.chladi_do_s {
+            if teraz_s >= do_s {
+                self.chladi_do_s = None;
+                self.posledny_stop_s = None;
+                self.poistka = PoistkaHorucavy::default();
+                return ZasahHorucavy::KoniecChladenia;
+            }
+            self.poistka = PoistkaHorucavy::default();
+            if film_cloveka && self.posledny_stop_s.is_none_or(|p| teraz_s - p >= BRZDA_OPAKOVANIE_STOPU_S) {
+                self.posledny_stop_s = Some(teraz_s);
+                return ZasahHorucavy::Stop(DovodStopu::PocasChladenia);
+            }
+            return ZasahHorucavy::Nic;
+        }
+        if self.nad_100 >= BRZDA_CITANI {
+            return self.zastav(DovodStopu::Nad100, teraz_s);
+        }
+        if self.poistka.krok(teplota, film_cloveka, teraz_s) {
+            self.zasahy_s.retain(|&z| teraz_s - z < BRZDA_OKNO_S);
+            self.zasahy_s.push(teraz_s);
+            if self.zasahy_s.len() >= BRZDA_ZASAHOV {
+                return self.zastav(DovodStopu::TretiZasah, teraz_s);
+            }
+            return ZasahHorucavy::Pauza;
+        }
+        ZasahHorucavy::Nic
+    }
+
+    fn zastav(&mut self, d: DovodStopu, teraz_s: f64) -> ZasahHorucavy {
+        self.zasahy_s.clear();
+        self.nad_100 = 0;
+        self.poistka = PoistkaHorucavy::default();
+        self.chladi_do_s = Some(teraz_s + BRZDA_CHLADENIE_S);
+        self.posledny_stop_s = Some(teraz_s);
+        ZasahHorucavy::Stop(d)
+    }
+
+    /// Beží chladenie (dno filmu neplatí, nový film sa nespustí)?
+    pub fn chladi(&self, teraz_s: f64) -> bool {
+        self.chladi_do_s.is_some_and(|d| teraz_s < d)
+    }
+
+    /// Zostávajúce celé minúty chladenia (zaokrúhlené nahor), ak chladenie beží.
+    pub fn zostava_min(&self, teraz_s: f64) -> Option<u64> {
+        self.chladi_do_s.filter(|&d| teraz_s < d).map(|d| ((d - teraz_s) / 60.0).ceil().max(1.0) as u64)
+    }
+
+    /// Zásahy poistky v okne [`BRZDA_OKNO_S`].
+    pub fn zasahov_v_okne(&self, teraz_s: f64) -> usize {
+        self.zasahy_s.iter().filter(|&&z| teraz_s - z < BRZDA_OKNO_S).count()
+    }
+
+    /// Sekundy nad prahom poistky (pre denník), ak odpočet beží.
+    pub fn nad_prahom_s(&self, teraz_s: f64) -> Option<f64> {
+        self.poistka.nad_prahom_s(teraz_s)
+    }
+}
+
+/// **H357:** kritické body teplotných zón jadra (`/sys/class/thermal/thermal_zone*/trip_point_*`, typ `critical`) –
+/// `(zóna, °C)`. Prázdne = jadro kritický bod nemá (krabičku pri prehriatí nevypne).
+pub fn kriticke_body(koren: &std::path::Path) -> Vec<(String, f64)> {
+    let mut v = Vec::new();
+    let Ok(zony) = std::fs::read_dir(koren) else { return v };
+    let mut zony: Vec<_> = zony.flatten().map(|z| z.path()).collect();
+    zony.sort();
+    for z in zony {
+        let meno = z.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+        if !meno.starts_with("thermal_zone") {
+            continue;
+        }
+        let typ_zony = std::fs::read_to_string(z.join("type")).map(|t| t.trim().to_string()).unwrap_or(meno);
+        for i in 0..16 {
+            let Ok(typ) = std::fs::read_to_string(z.join(format!("trip_point_{i}_type"))) else { break };
+            if typ.trim() == "critical"
+                && let Some(t) = std::fs::read_to_string(z.join(format!("trip_point_{i}_temp")))
+                    .ok()
+                    .and_then(|t| t.trim().parse::<f64>().ok())
+            {
+                v.push((typ_zony.clone(), t / 1000.0));
+            }
+        }
+    }
+    v
+}
+
 /// **H347:** doska s Amlogic S905X3 – X96 Max Plus (TV krabička) alebo Odroid C4 (podľa mena modelu).
 pub fn je_s905x3(model: &str) -> bool {
     model.contains("X96") || model.contains("ODROID-C4")
@@ -1929,6 +2099,121 @@ mod skusky {
         assert_eq!(p.nad_prahom_s(320.0), None);
         // neznáma teplota – poistka nerozhoduje (bezpečný režim strážcu)
         assert!(!p.krok(None, true, 400.0));
+    }
+
+    /// Prejde `od..=po` s krokom 1 s pri teplote `t` a vráti zásahy (okrem `Nic`) s časom.
+    fn brzda_beh(b: &mut BrzdaHorucavy, t: f64, film: bool, od: u32, po: u32) -> Vec<(u32, ZasahHorucavy)> {
+        (od..=po)
+            .map(|s| (s, b.krok(Some(t), film, s as f64)))
+            .filter(|(_, z)| *z != ZasahHorucavy::Nic)
+            .collect()
+    }
+
+    /// **H357:** 1. a 2. zásah za 30 min = pauza, 3. = stop a 10 min chladenia; film pustený v chladení sa znova
+    /// zastaví (najviac raz za 10 s); po chladení normál (nové okno zásahov).
+    #[test]
+    fn h357_treti_zasah_stop_a_chladenie() {
+        let mut b = BrzdaHorucavy::default();
+        let z = brzda_beh(&mut b, 92.0, true, 0, 185);
+        assert_eq!(
+            z,
+            vec![
+                (61, ZasahHorucavy::Pauza),
+                (123, ZasahHorucavy::Pauza),
+                (185, ZasahHorucavy::Stop(DovodStopu::TretiZasah))
+            ]
+        );
+        assert!(b.chladi(186.0));
+        assert_eq!(b.zostava_min(186.0), Some(10));
+        assert_eq!(b.zostava_min(185.0 + 541.0), Some(1));
+        // Domov film ešte končí – ďalší stop až po 10 s
+        let z = brzda_beh(&mut b, 92.0, true, 186, 196);
+        assert_eq!(z, vec![(195, ZasahHorucavy::Stop(DovodStopu::PocasChladenia))]);
+        // bez filmu nič, ani poistka
+        assert!(brzda_beh(&mut b, 95.0, false, 197, 784).is_empty());
+        assert!(b.chladi(784.0));
+        // koniec chladenia raz
+        assert_eq!(b.krok(Some(70.0), false, 785.0), ZasahHorucavy::KoniecChladenia);
+        assert!(!b.chladi(785.0) && b.zostava_min(785.0).is_none());
+        assert_eq!(b.zasahov_v_okne(785.0), 0, "po chladení nové okno");
+        assert_eq!(brzda_beh(&mut b, 92.0, true, 786, 900), vec![(847, ZasahHorucavy::Pauza)]);
+    }
+
+    /// **H357:** zásahy staršie ako 30 min sa nepočítajú – 3 pauzy rozložené v čase film nezastavia.
+    #[test]
+    fn h357_okno_30_min() {
+        let mut b = BrzdaHorucavy::default();
+        assert_eq!(brzda_beh(&mut b, 92.0, true, 0, 61), vec![(61, ZasahHorucavy::Pauza)]);
+        assert!(brzda_beh(&mut b, 80.0, true, 62, 1000).is_empty());
+        assert_eq!(brzda_beh(&mut b, 92.0, true, 1001, 1062), vec![(1062, ZasahHorucavy::Pauza)]);
+        assert!(brzda_beh(&mut b, 80.0, true, 1063, 1900).is_empty());
+        // 1. zásah (61 s) je už mimo okna (1901 − 61 > 1800)
+        assert_eq!(brzda_beh(&mut b, 92.0, true, 1901, 1962), vec![(1962, ZasahHorucavy::Pauza)]);
+        assert_eq!(b.zasahov_v_okne(1962.0), 2);
+    }
+
+    /// **H357:** ≥ 100 °C počas filmu dve čítania po sebe → stop hneď; jedno čítanie (chyba snímača) nie; bez filmu nie.
+    #[test]
+    fn h357_nad_100_stop_hned() {
+        let mut b = BrzdaHorucavy::default();
+        assert_eq!(b.krok(Some(100.5), true, 0.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(85.0), true, 1.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(100.0), false, 2.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(100.0), false, 3.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(100.0), true, 4.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(101.0), true, 5.0), ZasahHorucavy::Stop(DovodStopu::Nad100));
+        assert!(b.chladi(5.0 + BRZDA_CHLADENIE_S - 0.5));
+        assert_eq!(b.krok(None, false, 5.0 + BRZDA_CHLADENIE_S), ZasahHorucavy::KoniecChladenia);
+    }
+
+    /// **H357:** ≥ 105 °C dve čítania po sebe (aj bez filmu, aj počas chladenia) → riadené vypnutie raz.
+    #[test]
+    fn h357_vypnutie_105() {
+        let mut b = BrzdaHorucavy::default();
+        assert_eq!(b.krok(Some(105.0), false, 0.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(104.9), false, 1.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(105.0), false, 2.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(106.0), false, 3.0), ZasahHorucavy::Vypnut);
+        assert_ne!(b.krok(Some(106.0), false, 4.0), ZasahHorucavy::Vypnut, "len raz");
+        let mut c = BrzdaHorucavy::default();
+        assert_eq!(c.krok(Some(101.0), true, 0.0), ZasahHorucavy::Nic);
+        assert_eq!(c.krok(Some(101.0), true, 1.0), ZasahHorucavy::Stop(DovodStopu::Nad100));
+        assert_eq!(c.krok(Some(105.0), false, 2.0), ZasahHorucavy::Nic);
+        assert_eq!(c.krok(Some(105.0), false, 3.0), ZasahHorucavy::Vypnut, "aj počas chladenia");
+    }
+
+    /// **H357:** kritické body zón jadra zo sysfs (typ `critical`).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h357_kriticke_body() {
+        let k = std::env::temp_dir().join(format!("h357-zony-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&k);
+        for (z, typ, body) in [
+            (
+                "thermal_zone0",
+                "cpu-thermal",
+                [("passive", "85000"), ("hot", "95000"), ("critical", "110000")],
+            ),
+            (
+                "thermal_zone1",
+                "ddr-thermal",
+                [("passive", "85000"), ("critical", "110000"), ("hot", "100000")],
+            ),
+        ] {
+            let d = k.join(z);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("type"), format!("{typ}\n")).unwrap();
+            for (i, (t, c)) in body.iter().enumerate() {
+                std::fs::write(d.join(format!("trip_point_{i}_type")), format!("{t}\n")).unwrap();
+                std::fs::write(d.join(format!("trip_point_{i}_temp")), format!("{c}\n")).unwrap();
+            }
+        }
+        assert_eq!(
+            kriticke_body(&k),
+            vec![("cpu-thermal".to_string(), 110.0), ("ddr-thermal".to_string(), 110.0)]
+        );
+        assert!(kriticke_body(&k.join("nie")).is_empty());
+        let _ = std::fs::remove_dir_all(&k);
     }
 
     /// Fyzikálny model dosky: doska (veľká tepelná kapacita) a čip nad ňou (snímač je v čipe).
