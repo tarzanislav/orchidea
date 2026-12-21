@@ -1966,7 +1966,8 @@ pub fn volba_obnovy(
 /// - [`ObnovaFilmu::PodlaFilmu`]: ako [`rezim_pre_film`] (dôvod `podla_filmu`);
 /// - [`ObnovaFilmu::Hz60`]: film 23,976/24 sn./s na režime ~60 Hz najbližšom 2,5 × fps (23,976 → 59,94 Hz presne
 ///   3:2, ak ho TV ponúka; dôvod `60_3_2`), 29,97/30 na 2 × fps, 59,94/60 na 1 × fps (dôvod `60`); 25/50 sn./s
-///   a neznáma frekvencia ako [`rezim_pre_film`] (50 Hz – dôvod `film_25_50`, `fps_neznama`);
+///   na 50 Hz (dôvod `50_2_2`; nie 25 Hz – 1:1 má rovnaký problém ako 23,976 Hz); neznáma a iná frekvencia ako
+///   [`rezim_pre_film`] (dôvod `fps_neznama`, `film_ine`);
 /// - [`ObnovaFilmu::Hz50`]: všetko okrem 29,97/30/59,94/60 sn./s na ~50 Hz (dôvod `50`);
 ///
 /// vždy Full HD (nikdy 4K – chladný systém); keď TV potrebný režim nemá, ako [`rezim_pre_film`] (dôvod `bez_60hz`,
@@ -1995,11 +1996,16 @@ pub fn rezim_filmu(
     let Some(f) = fps.filter(|f| f.is_finite() && *f > 1.0) else { return podla("fps_neznama") };
     let rodina_24 = (22.5..24.5).contains(&f);
     let rodina_30 = (29.0..31.0).contains(&f) || (58.0..62.0).contains(&f);
+    let rodina_25 = (24.5..26.0).contains(&f) || (49.0..51.0).contains(&f);
     // cieľová obnova a pásmo režimov
     let (ciel, pasmo, dovod, chyba) = match volba {
         ObnovaFilmu::Hz60 if rodina_24 => (2.5 * f, 59.0..61.0, "60_3_2", "bez_60hz"),
         ObnovaFilmu::Hz60 if rodina_30 => (if f < 31.0 { 2.0 * f } else { f }, 59.0..61.0, "60", "bez_60hz"),
-        ObnovaFilmu::Hz60 => return podla("film_25_50"),
+        // 25/50 sn./s na 50 Hz (2:2 / 1:1) – ako Domov krabičky; TV bez 50 Hz → podľa filmu
+        ObnovaFilmu::Hz60 if rodina_25 => {
+            (if f < 26.0 { 2.0 * f } else { f }, 49.0..51.0, "50_2_2", "bez_50hz")
+        }
+        ObnovaFilmu::Hz60 => return podla("film_ine"),
         ObnovaFilmu::Hz50 if rodina_30 => return podla("film_30_60"),
         ObnovaFilmu::Hz50 => (50.0, 49.0..51.0, "50", "bez_50hz"),
         ObnovaFilmu::PodlaFilmu => return podla("podla_filmu"),
@@ -3484,16 +3490,13 @@ mod skusky {
         use ObnovaFilmu::*;
         // podľa filmu ako doteraz
         assert_eq!(rezim_filmu(&tv, Some(23.976), fhd, false, PodlaFilmu), Some((4, "podla_filmu")));
-        // 60: 23,976 → 59,94 (presne 3:2), 24 → 60,000; 30 → 60; 25 a 50 ostávajú podľa filmu (ako doteraz)
+        // 60: 23,976 → 59,94 (presne 3:2), 24 → 60,000; 30 → 60; 25 a 50 na 50 Hz (aj keď TV ponúka 1080p25)
         assert_eq!(rezim_filmu(&tv, Some(24000.0 / 1001.0), fhd, false, Hz60), Some((2, "60_3_2")));
         assert_eq!(rezim_filmu(&tv, Some(24.0), fhd, false, Hz60), Some((1, "60_3_2")));
         assert_eq!(rezim_filmu(&tv, Some(30.0), fhd, false, Hz60), Some((1, "60")));
-        assert_eq!(rezim_filmu(&tv, Some(25.0), fhd, false, Hz60), Some((6, "film_25_50")));
-        assert_eq!(
-            rezim_filmu(&tv, Some(25.0), fhd, false, Hz60),
-            rezim_pre_film(&tv, Some(25.0), fhd, false).map(|i| (i, "film_25_50"))
-        );
-        assert_eq!(rezim_filmu(&tv, Some(50.0), fhd, false, Hz60), Some((3, "film_25_50")));
+        assert_eq!(rezim_filmu(&tv, Some(25.0), fhd, false, Hz60), Some((3, "50_2_2")));
+        assert_eq!(rezim_filmu(&tv, Some(50.0), fhd, false, Hz60), Some((3, "50_2_2")));
+        assert_eq!(rezim_filmu(&tv, Some(15.0), fhd, false, Hz60).map(|x| x.1), Some("film_ine"));
         assert_eq!(rezim_filmu(&tv, None, fhd, false, Hz60).map(|x| x.1), Some("fps_neznama"));
         // film 4K: podľa filmu (1080p23,976 – obvod obrazu by čítal 4K snímku 60× za s), nikdy 2160p60;
         // s `vystup_4k=ano` voľba vlastníka (2160p23,976)

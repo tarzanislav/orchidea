@@ -827,6 +827,11 @@ impl Prehravanie {
         self.sync.nastav_odklad(zapnuty);
     }
 
+    /// **H351:** počet dekódovaných snímok čakajúcich na zobrazenie (bez zobrazenej) – zásoba pred obnovením.
+    pub fn cakajucich_snimok(&self) -> usize {
+        self.video.as_ref().map_or(0, |v| v.cakajuce.len())
+    }
+
     /// Obnovenie displeja: ktorú snímku zobraziť (L6 – `Synchronizacia`).
     pub fn obnova(&mut self, o: Obnova) -> VyberSnimky {
         if self.video.is_none() {

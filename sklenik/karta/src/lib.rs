@@ -703,6 +703,10 @@ pub struct NastavenieZariadenia {
     /// nie je 30/60 sn./s, na 50 Hz. Chýba = rozhodne KLÍČ (obraz u používateľa na Amlogic `60`, inak `podla_filmu`). Do šablóny sa
     /// nepíše (4 KB).
     pub obnova_filmu: Option<ObnovaFilmu>,
+    /// **H351 – skúška plynulosti** (`film_bez_zvuku=ano`): film z hardvérového dekodéra bez zvukovej stopy
+    /// (monotónne hodiny namiesto hodín zvuku) – porovnanie, či vynechávanie súvisí s hodinami zvuku. Chýba aj `nie`
+    /// = so zvukom; pri obraze u používateľa vždy `nie`. Do šablóny sa nepíše (4 KB).
+    pub film_bez_zvuku: Option<bool>,
 }
 
 /// **H351:** voľba `obnova_filmu=` v SKLENIK.TXT – podľa čoho sa volí obnova televízora pri filme.
@@ -1047,6 +1051,12 @@ impl NastavenieZariadenia {
                     None => upozornenia
                         .push(format!("riadok {}: obnova_filmu má byť podla_filmu, 60 alebo 50", i + 1)),
                 },
+                "film_bez_zvuku" => match ano_nie(v) {
+                    Some(m) => n.film_bez_zvuku = Some(m),
+                    None => {
+                        upozornenia.push(format!("riadok {}: film_bez_zvuku má byť ano alebo nie", i + 1))
+                    }
+                },
                 "vystup_4k" => match ano_nie(v) {
                     Some(m) => n.vystup_4k = Some(m),
                     None => upozornenia.push(format!("riadok {}: vystup_4k má byť ano alebo nie", i + 1)),
@@ -1180,6 +1190,7 @@ impl NastavenieZariadenia {
         self.vytah_verejnych = Some(false);
         self.hyfa_odomykanie = Some(false);
         self.hyfa_oprava = Some(false);
+        self.film_bez_zvuku = Some(false);
         self.domov.get_or_insert(true);
         self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
         self.zhasni_min.get_or_insert(POUZIVATEL_ZHASNI_MIN);
@@ -1827,6 +1838,13 @@ mod skusky {
         assert_eq!((z.obnova_filmu, u.len()), (None, 1));
         assert!(u[0].contains("obnova_filmu"));
         assert!(!blok_prepinacov().contains("obnova_filmu"));
+        // skúška C: film bez zvuku – len výslovne, u používateľa nikdy
+        assert_eq!(NastavenieZariadenia::z_textu("").0.film_bez_zvuku, None);
+        assert_eq!(NastavenieZariadenia::z_textu("film_bez_zvuku=ano\n").0.film_bez_zvuku, Some(true));
+        let (z, u) = NastavenieZariadenia::z_textu("film_bez_zvuku=ano\nrezim=pouzivatel\n");
+        assert_eq!((z.film_bez_zvuku, u.len()), (Some(false), 0));
+        assert_eq!(NastavenieZariadenia::z_textu("film_bez_zvuku=mozno\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("film_bez_zvuku"));
     }
 
     #[test]

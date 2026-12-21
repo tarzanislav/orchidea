@@ -26,7 +26,8 @@
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis> zmiesanie=pred_bankou|po_banke|- zvuk_kodek=<eac3|ac3|aac …|-> kanaly=<n|-> dekoder_zvuku=vlastny|priechod|vonkajsi|-   (H146, H229)
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n od posledného posunu> podteceni=<n> oneskorenie_ms=<najviac> ramcov_spolu=<n> pauza_zariadenia=ano|nie pauz_zariadenim=<n> pauz_programom=<n> chyb_pauzy=<n> zaseknuti=<n> obmedzenych=<n> zmiesanie=pred_bankou|po_banke|- dekoder=<kodek|priechod|vonkajsi> ms_na_s=<ms na 1 s zvuku> budeni_s=<dávok za 1 s> odmietnutych=<paketov zvuku> dialnorm=<1–31|-> zisk_db=<zosilnenie podľa dialnorm|->   (H118, H146, H229, H233, H332)
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
-//! FILM_REZIM obnova=<hz> rezim=<š>x<v> fps=<x.xxx|?> volba=podla_filmu|60|50 zdroj=nastavenie|pouzivatel_amlogic|predvolene dovod=<podla_filmu|60_3_2|60|50|film_25_50|…>   (H351)
+//! FILM_REZIM obnova=<hz> rezim=<š>x<v> fps=<x.xxx|?> volba=podla_filmu|60|50 zdroj=nastavenie|pouzivatel_amlogic|predvolene dovod=<podla_filmu|60_3_2|60|50_2_2|50|film_ine|fps_neznama|video_4k|vystup_4k|bez_60hz|bez_50hz>   (H351)
+//! FILM_PLYNULOST_USEK cas_s=<s> obnova=<Hz> vynechanych=<n> … cakajucich_min=<n|-> obnov_viac_udalosti=<n> skokov_hodin=<n> kolo_najviac_ms=<n>   (H351: každých 10 s – `plynulost`)
 //! FILM_ZASOBA buffrov=<n> ziadane=<n> min=<n> navyse=<n> rozmer=<š>x<v> naspat=ano|nie   (H351: buffre snímok meson-vdec pri zmene zdroja)
 //! FILM_PLYNULOST obnova=<hz> dovod=<…> zobrazenych=<n> vynechanych=<n> odlozenych=<n> vynechanych_promile=<‰>   (H351: pred FILM_VYSLEDOK)
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
@@ -1668,12 +1669,14 @@ fn prehraj_vnutro(
     let vystup_4k = vh > 1080 && crate::tv_obrazovka::vystup_4k_karty();
     // H351: obnova pri filme podľa `obnova_filmu=` (obraz u používateľa na Amlogic predvolene 60 Hz s rozvrhom 3:2)
     let amlogic = obrazovka.ovladac().is_some_and(|o| o.starts_with("meson"));
-    let (volba_obnovy, zdroj_volby) = crate::tv_obrazovka::obnova_filmu_karty(amlogic);
+    let (volba_obnovy, zdroj_volby, bez_zvuku_skuska) = crate::tv_obrazovka::obnova_filmu_karty(amlogic);
     let (ri, dovod_rezimu) = kms::rezim_filmu(&rezimy, fps, (vw, vh), vystup_4k, volba_obnovy)
         .ok_or("televízor neponúka vhodný režim")?;
     // pevná obnova (60/50 Hz namiesto snímkovej frekvencie) – režim predošlej stanice či Domova s „násobkom fps“
     // (H122, H168, H253) ju nesmie prebiť (23,976 Hz po predošlom filme je pre fps 23,976 „násobok“)
-    let pevna_obnova = matches!(dovod_rezimu, "60_3_2" | "60" | "50");
+    let pevna_obnova = matches!(dovod_rezimu, "60_3_2" | "60" | "50" | "50_2_2");
+    // odklad neskorej snímky len pri 60 Hz (25/50 sn./s na 50 Hz ostáva presne ako doteraz)
+    let odklad_snimky = matches!(dovod_rezimu, "60_3_2" | "60");
     if vh > 1080 {
         // H305: teplota pri štarte filmu 4K (dekodér a pamäť DDR hrejú viac ako pri 1080p); nad prahom odporúčanie
         let teplota = crate::nastavenia_tv::teplota(std::path::Path::new("/"));
@@ -1755,6 +1758,13 @@ fn prehraj_vnutro(
 
     // A7: zvuk – schopnosti televízora a výstupu, potom jadro prehrávania vyberie cestu
     let (schopnosti, vystup, mut popis_zvuku, podklad) = schopnosti_zvuku(obrazovka);
+    // H351 (skúška C): `film_bez_zvuku=ano` – bez zvukovej stopy, monotónne hodiny (ako výstup, ktorý sa nedal otvoriť)
+    let (schopnosti, vystup) = if bez_zvuku_skuska {
+        popis_zvuku = "nie(film_bez_zvuku_H351)".into();
+        (bez_zvuku(), None)
+    } else {
+        (schopnosti, vystup)
+    };
     let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
     let mut zvuk = None;
@@ -1909,7 +1919,7 @@ fn prehraj_vnutro(
     // H351: meson-vdec (X96, Odroid C4) – zásoba snímok pred zobrazením (riadok FILM_ZASOBA pri príprave snímok)
     d.zasoba_navyse = zasoba_snimok(&dekoder.ovladac);
     // H351: pri pevnej obnove (60 Hz pre 23,976) neskorú snímku radšej o jedno obnovenie oneskoriť ako vynechať
-    p.nastav_odklad(pevna_obnova);
+    p.nastav_odklad(odklad_snimky);
     // H331: meson-vdec H.264 (SM1) – rozbehová snímka pred prvým IDR (zlý prvý obraz po spustení dekodéra) a prepis
     // disable_deblocking_filter_idc 1/2 → 0 (pruhy); rozbehovú snímku vie vypnúť samomeranie tejto krabičky
     if dekoder.ovladac == "meson-vdec" && tok == TokVidea::H264 {
@@ -2476,6 +2486,23 @@ fn slucka(
     let straz_slucky = StrazcaSlucky::spusti(!siet);
     // H195: chybné pakety obrazu po sebe – kolo ich prečíta najviac `CHYB_V_KOLE` (inak nekonečné kolo bez výstupu)
     let mut chyb_po_sebe: u32 = 0;
+    // H351: úseky plynulosti (riadok FILM_PLYNULOST_USEK každých 10 s)
+    let pocty_plynulosti = |p: &Prehravanie, v: &Vysledok| {
+        let st = p.stav(sys::monotonny_ns());
+        (
+            st.synchronizacia,
+            crate::plynulost::Pocty {
+                bez_snimky: v.bez_snimky,
+                neprijatych: v.neprijatych,
+                skokov_hodin: st.skokov_hodin,
+            },
+        )
+    };
+    let obnova_hz = if perioda > 0 { 1e9 / perioda as f64 } else { 0.0 };
+    let mut plynulost = {
+        let (s, c) = pocty_plynulosti(p, v);
+        crate::plynulost::UsekPlynulosti::novy(Instant::now(), s, c)
+    };
     loop {
         if let Some(r) = straz_slucky.pokrok() {
             println!("{r}");
@@ -2484,6 +2511,12 @@ fn slucka(
         let kolo_od = Instant::now();
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
             println!("{r}");
+        }
+        {
+            let (s, c) = pocty_plynulosti(p, v);
+            if let Some(r) = plynulost.riadok(kolo_od, obnova_hz, &s, c) {
+                println!("{r}");
+            }
         }
         // H131 (nález H129 D3): cudzia snímka (predošlá stanica, predošlý prehrávač) bez vlastnej do lehoty → čierna
         // H135 (nález H134 d5): počas pauzy lehota cudzej snímky stojí
@@ -2996,6 +3029,7 @@ fn slucka(
                 }
             }
             let o = Obnova { monotonny_ns: u.cas_ns + perioda, perioda_ns: perioda };
+            plynulost.obnova(p.cakajucich_snimok(), udalosti.len());
             let vyber = p.obnova(o);
             for id in &vyber.vynechane {
                 if let Some(i) = drzane.remove(id) {
@@ -3249,6 +3283,7 @@ fn slucka(
             fds.push((b, POLLIN));
         }
         meranie.kolo_slucky(kolo_od.elapsed());
+        plynulost.kolo(kolo_od.elapsed());
         straz_slucky.etapa(Etapa::Cakanie);
         let cakanie_ms = if ticho { spanok_dekodera::BUDENIE_V_TICHU_MS } else { 100 };
         let r = sys::cakaj_na_viac(&fds, cakanie_ms).map_err(|e| format!("čakanie: {e}"))?;
