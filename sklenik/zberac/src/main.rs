@@ -18,7 +18,8 @@
 //! --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor> <verzia> <čas>` (R264: zapíše
 //! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
 //! `media.txt` – nástroj CI) · `--podpis-sprava <priečinok balíka>` a `--podpis-zapis <priečinok balíka> <podpis>`
-//! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]).
+//! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]) · `--kanal-kluce <priečinok>` a `--kanal-vydanie
+//! <tajný súbor> <priečinok balíka> <výstup>` (H350: kanál obrazu u používateľa – `sklenik_korene::kanal`).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -381,12 +382,107 @@ fn prikaz_podpisu(prikaz: &str, arg: &[String]) -> Result<(), String> {
     std::fs::write(priecinok.join(podpis::SUBOR), text).map_err(|e| format!("{}: {e}", podpis::SUBOR))
 }
 
+/// **H350:** nástroj vydania kanála obrazu u používateľa (`sklenik_korene::kanal`) – len na počítači vlastníka:
+/// - `--kanal-kluce <priečinok mimo repozitára>` vytvorí pár kľúčov P-256: tajný do
+///   `kanal-pouzivatel-tajny.txt` (existujúci súbor neprepíše; priečinok v repozitári git odmietne), verejný vypíše;
+/// - `--kanal-vydanie <tajný súbor> <priečinok balíka klic-aarch64> <výstupný priečinok>` overí balík (popis a BLAKE3
+///   každého súboru), zapíše `stav-pouzivatel.txt`, podpis `stav-pouzivatel.podpis` (overí ho verejným kľúčom
+///   zostaveným v programe – iným kľúčom podpísané vydanie krabičky odmietnu) a súbory balíka pod menami súborov
+///   vydania. Výstupný priečinok sa celý nahrá do vydania `pouzivatel-stabilne` (`docs/kanal-pouzivatel.md`).
+fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
+    use sklenik_korene::{aktualizacia as balik, kanal};
+    use std::path::Path;
+    let v_repozitari = |p: &Path| {
+        std::fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
+    };
+    if prikaz == "--kanal-kluce" {
+        let [priecinok] = arg else {
+            return Err("použitie: orchidea-zberac --kanal-kluce <priečinok mimo repozitára>".into());
+        };
+        let d = Path::new(priecinok);
+        std::fs::create_dir_all(d).map_err(|e| format!("{priecinok}: {e}"))?;
+        if v_repozitari(d) {
+            return Err(format!("{priecinok} je v repozitári git – tajný kľúč tam nesmie byť"));
+        }
+        let cesta = d.join("kanal-pouzivatel-tajny.txt");
+        if cesta.exists() {
+            return Err(format!("{} už existuje – neprepisujem", cesta.display()));
+        }
+        let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40)
+            .map_err(|e| format!("náhoda systému: {e}"))?
+            .try_into()
+            .map_err(|_| "náhoda systému: krátka")?;
+        let (tajny, verejny) = kanal::par_klucov(&nahoda);
+        std::fs::write(&cesta, kanal::tajny_do_textu(&tajny, &verejny))
+            .map_err(|e| format!("{}: {e}", cesta.display()))?;
+        println!("tajný kľúč: {}", cesta.display());
+        println!("verejný kľúč (do sklenik/korene/src/kanal.rs, VEREJNY_KLUC): {verejny}");
+        return Ok(());
+    }
+    let [tajny, priecinok, von] = arg else {
+        return Err(
+            "použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup>".into()
+        );
+    };
+    let tajny = kanal::tajny_z_textu(&std::fs::read_to_string(tajny).map_err(|e| format!("{tajny}: {e}"))?)?;
+    let d = Path::new(priecinok);
+    let popis =
+        std::fs::read_to_string(d.join(balik::POPIS)).map_err(|e| format!("{}: {e}", balik::POPIS))?;
+    let b = balik::Balik::z_textu(&popis)?;
+    if b.druh != "klic" || b.cas == 0 {
+        return Err(format!(
+            "balík {}-{} {} (čas {}): kanál berie len druh klic so známym časom",
+            b.druh, b.arch, b.verzia, b.cas
+        ));
+    }
+    let von = Path::new(von);
+    if v_repozitari(von) {
+        return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
+    }
+    std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
+    for s in &b.subory {
+        let data = std::fs::read(s.cesta.split('/').fold(d.to_path_buf(), |p, k| p.join(k)))
+            .map_err(|e| format!("{}: {e}", s.cesta))?;
+        if data.len() as u64 != s.velkost || balik::odtlacok(&data) != s.odtlacok {
+            return Err(format!("{} nesedí s popisom balíka", s.cesta));
+        }
+        let meno = kanal::subor_vydania(&b.druh, &b.arch, &s.cesta);
+        std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
+    }
+    let stav = kanal::stav_z_popisu(&b);
+    let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
+    kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
+        format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
+    })?;
+    std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
+    std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    println!(
+        "vydanie kanála {} pripravené v {}: verzia {} ({} súborov + {} + {})",
+        kanal::ZNACKA,
+        von.display(),
+        b.verzia,
+        b.subory.len(),
+        kanal::STAV,
+        kanal::PODPIS
+    );
+    Ok(())
+}
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
     let s_oknom = cfg!(windows)
         && !arg.iter().any(|a| {
-            ["--balik", "--server", "--media", "--podpis-sprava", "--podpis-zapis"].contains(&a.as_str())
+            [
+                "--balik",
+                "--server",
+                "--media",
+                "--podpis-sprava",
+                "--podpis-zapis",
+                "--kanal-kluce",
+                "--kanal-vydanie",
+            ]
+            .contains(&a.as_str())
         });
     #[cfg(windows)]
     if !s_oknom {
@@ -418,6 +514,16 @@ fn main() {
     // H328: podpis balíka (nástroj vydania) – správa na podpis a zápis `popis.podpis`
     if let Some(prikaz @ ("--podpis-sprava" | "--podpis-zapis")) = arg.first().map(String::as_str) {
         std::process::exit(match prikaz_podpisu(prikaz, &arg[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    // H350: kanál obrazu u používateľa – pár kľúčov a príprava podpísaného vydania (len počítač vlastníka)
+    if let Some(prikaz @ ("--kanal-kluce" | "--kanal-vydanie")) = arg.first().map(String::as_str) {
+        std::process::exit(match prikaz_kanala(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");

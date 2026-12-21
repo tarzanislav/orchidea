@@ -2287,8 +2287,8 @@ fn nacitaj_nastavenie_z(mena: &[String]) -> Option<(String, NastavenieZariadenia
             predvol_domov(&mut n);
             if n.pouzivatel {
                 hlas(
-                    "obraz u používateľa (H340, rezim=pouzivatel): bez zberača, meraní a aktualizácií, Hýfa len \
-                     sleduje, bez S2",
+                    "obraz u používateľa (H340, rezim=pouzivatel): bez zberača a meraní, aktualizácie len z \
+                     podpísaného kanála (H350), Hýfa len sleduje, bez S2",
                 );
             }
             return Some((cesta, n));
@@ -4525,6 +4525,20 @@ pub fn spusti() {
                     );
                     hlas("zberač meraní (R247): zapnutý – záznamy pôjdu aj do počítača v miestnej sieti");
                 }
+                // H350: obraz u používateľa – bez zberača; aktualizácie z podpísaného kanála GitHubu (predvolené
+                // zapnuté, `aktualizacie_pouzivatel=nie` vypne), skúška a návrat R264, reštart len keď sa nepozerá
+                None if n.pouzivatel => {
+                    crate::aktualizacia::rezim_bez_zberaca(
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                    );
+                    if n.aktualizacie_pouzivatel == Some(false) {
+                        hlas(
+                            "aktualizácie (H350): obraz u používateľa – kanál vypnutý (aktualizacie_pouzivatel=nie)",
+                        );
+                    } else {
+                        crate::aktualizacia_pouzivatel::spusti();
+                    }
+                }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),
             }
         }
@@ -6188,6 +6202,23 @@ pub fn spusti() {
                     tv_domov.prehrava(),
                     posledna_aktivita.elapsed(),
                 ));
+                // H350: obraz u používateľa – kanál sťahuje mimo filmu a tepla, reštart do novej verzie len keď sa
+                // nepozerá (TV v pohotovosti alebo vypnutý obraz, noc 3–5 h); krabičiek vlastníka sa to netýka
+                {
+                    let unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    let miestne = (unix
+                        >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
+                    .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
+                    crate::aktualizacia_pouzivatel::stav(crate::aktualizacia_pouzivatel::Stav {
+                        film: tv_domov.prehrava() || film.bezi() || hybrid.bezi(),
+                        obraz_vypnuty: tv_spi || stav_obrazu_tv == Some(StavObrazu::Vypnuty),
+                        necinnost: posledna_aktivita.elapsed(),
+                        miestne_s: miestne,
+                        teplota,
+                    });
+                }
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
                 // H196 D3, H198 N1: opustený prehrávač v stave D drží obrazovku a dekodér – rozhoduje správca (aj keď
                 // Domov medzitým skončil)

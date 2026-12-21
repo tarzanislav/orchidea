@@ -280,6 +280,7 @@ name = "sklenik-korene"
 version = "0.1.0"
 dependencies = [
  "orchidea-jadro",
+ "orchidea-kryptografia",
  "orchidea-media",
 ]
 

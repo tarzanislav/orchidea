@@ -402,6 +402,68 @@ pub fn spolocne_tajomstvo(tajny: &[u8; 32], verejny: &[u8]) -> Option<[u8; 32]> 
     Some(bajty_zo_slov(&z_tvaru(&nasob(&v.x, &zi))))
 }
 
+/// **H350 – podpis ECDSA na P-256 so SHA-256** (FIPS 186-5, 6.4.1) s **deterministickým k podľa RFC 6979** (3.2,
+/// HMAC-SHA-256) – nástroj vydania nepotrebuje pri podpise náhodu a rovnaká správa má vždy rovnaký podpis.
+/// `odtlacok` = SHA-256 správy (32 bajtov). Vráti r ‖ s (po 32 bajtoch, veľký endian); `None` pre neplatný tajný
+/// kľúč (0 alebo ≥ n).
+///
+/// Bod k·G sa počíta v konštantnom čase ([`nasobok`]); aritmetika modulo n (r, s, inverzia k) ide cez modul
+/// [`crate::velke`] v **premenlivom čase** – podpis sa robí len v nástroji vydania na počítači vlastníka (offline,
+/// nikto nemeria čas), nie na krabičke ani v spojení.
+pub fn podpis_ecdsa(tajny: &[u8; 32], odtlacok: &[u8; 32]) -> Option<[u8; 64]> {
+    use crate::hmac::Hmac;
+    use crate::sha2::Sha256;
+    use crate::velke::{self, Modul};
+    let nm = Modul::novy(&velke::z_bajtov(&bajty_zo_slov(&N)))?;
+    let d = velke::z_bajtov(tajny);
+    if velke::je_nula(&d) || velke::porovnaj(&d, nm.n()).is_ge() {
+        return None;
+    }
+    // bits2octets(h1) = int(h1) mod n (qlen = hlen = 256 – RFC 6979 2.3.4); e = to isté číslo
+    let e = nm.redukuj(&velke::z_bajtov(odtlacok))?;
+    let h1 = velke::na_bajty(&e, 32)?;
+    let hmac = |k: &[u8], casti: &[&[u8]]| {
+        let mut h = Hmac::<Sha256>::novy(k);
+        for c in casti {
+            h.pridaj(c);
+        }
+        h.hotovo()
+    };
+    // RFC 6979 3.2 b–g
+    let mut v = vec![1u8; 32];
+    let mut k = vec![0u8; 32];
+    k = hmac(&k, &[&v, &[0], tajny, &h1]);
+    v = hmac(&k, &[&v]);
+    k = hmac(&k, &[&v, &[1], tajny, &h1]);
+    v = hmac(&k, &[&v]);
+    loop {
+        // h: tlen = qlen = 256 → jedno V; bits2int bez posunu
+        v = hmac(&k, &[&v]);
+        let kk = velke::z_bajtov(&v);
+        if !velke::je_nula(&kk) && velke::porovnaj(&kk, nm.n()).is_lt() {
+            let kb: [u8; 32] = v.clone().try_into().ok()?;
+            let bod = verejny_kluc(&kb);
+            // r = x(k·G) mod n
+            let r = nm.redukuj(&velke::z_bajtov(&bod[1..33]))?;
+            if !velke::je_nula(&r) {
+                // s = k⁻¹ (e + r·d) mod n
+                let km = nm.do_tvaru(&kk);
+                let rd = nm.nasob(&nm.do_tvaru(&r), &nm.do_tvaru(&d));
+                let suma = nm.pricitaj(&nm.do_tvaru(&e), &rd);
+                let s = nm.z_tvaru(&nm.nasob(&nm.inverzia_prvocislo(&km), &suma));
+                if !velke::je_nula(&s) {
+                    let mut von = [0u8; 64];
+                    von[..32].copy_from_slice(&velke::na_bajty(&r, 32)?);
+                    von[32..].copy_from_slice(&velke::na_bajty(&s, 32)?);
+                    return Some(von);
+                }
+            }
+        }
+        k = hmac(&k, &[&v, &[0]]);
+        v = hmac(&k, &[&v]);
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -781,5 +843,48 @@ mod skusky {
         let us = start.elapsed().as_micros() / kol as u128;
         assert_ne!(s, [0; 32]);
         println!("P-256: tajny_kluc + verejny_kluc + spolocne_tajomstvo = {us} µs (priemer {kol} kôl)");
+    }
+    /// **H350:** podpis ECDSA P-256/SHA-256 s deterministickým k – vektor RFC 6979 A.2.5 (správy „sample“ a „test“)
+    /// a overenie nezávislou cestou [`crate::ec::over`] (premenlivý čas, Jakobiho súradnice).
+    #[test]
+    fn h350_podpis_rfc6979() {
+        let x: [u8; 32] =
+            hx("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").try_into().unwrap();
+        let q = verejny_kluc(&x);
+        assert_eq!(
+            q[1..33].to_vec(),
+            hx("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"),
+            "Ux z RFC 6979 A.2.5"
+        );
+        for (sprava, r, s) in [
+            (
+                "sample",
+                "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+                "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+            ),
+            (
+                "test",
+                "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367",
+                "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+            ),
+        ] {
+            let h: [u8; 32] = Sha256::z(sprava.as_bytes()).try_into().unwrap();
+            let p = podpis_ecdsa(&x, &h).unwrap();
+            assert_eq!(p[..32].to_vec(), hx(r), "r ({sprava})");
+            assert_eq!(p[32..].to_vec(), hx(s), "s ({sprava})");
+            assert!(ec::over(ec::Krivka::P256, &q, &h, &p[..32], &p[32..]).is_ok());
+            let mut zly = h;
+            zly[0] ^= 1;
+            assert!(ec::over(ec::Krivka::P256, &q, &zly, &p[..32], &p[32..]).is_err());
+        }
+        assert!(podpis_ecdsa(&[0; 32], &[1; 32]).is_none(), "nulový kľúč");
+        assert!(podpis_ecdsa(&[0xff; 32], &[1; 32]).is_none(), "kľúč ≥ n");
+        // náhodné kľúče z FIPS 186-5 A.2.1 – podpis vždy prejde overením
+        for i in 0..4 {
+            let t = tajny_kluc(&bajty::<40>("podpis", i));
+            let h = bajty::<32>("sprava", i);
+            let p = podpis_ecdsa(&t, &h).unwrap();
+            assert!(ec::over(ec::Krivka::P256, &verejny_kluc(&t), &h, &p[..32], &p[32..]).is_ok(), "{i}");
+        }
     }
 }
