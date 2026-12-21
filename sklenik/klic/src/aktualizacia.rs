@@ -1754,6 +1754,9 @@ pub fn riadeny_restart(dovod: &str) {
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
+        // H357: čierna skrinka pred zámkami karty (sama si ich vezme) – dôvod reštartu ostane na kľúči
+        crate::cierna_skrinka::riadok(&format!("riadený reštart krabičky (H196): {dovod}"));
+        crate::cierna_skrinka::zapis_hned();
         // H198 N2: od teraz po reštart žiadny zápis aktualizácie ani práca s kartou v správcovi
         let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
         let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1803,6 +1806,52 @@ pub fn riadeny_restart(dovod: &str) {
         let e = sys::vypni(true);
         hlas(&format!("riadený reštart (H196): reštart sa nepodaril ({e}) – núdzový o {} s", NUDZOVY_RESTART_PO.as_secs()));
         // zámky ostanú do núdzového reštartu; keď ani ten nepríde, pustia sa
+        std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
+        drop(zamok_karty);
+        drop(zamok_aktualizacie);
+        RESTART.store(false, Ordering::SeqCst);
+    });
+}
+
+/// **H357:** riadené **vypnutie** krabičky (tvrdá brzda ≥ 105 °C – `strazca::VYPNUTIE_HORUCAVOU_C`). Ako
+/// [`riadeny_restart`]: dôvod do denníka a na kartu (`MERANIA/RESTARTY.TXT`), médiá sa dopíšu, zápis pamätí – ale
+/// bez limitu reštartov za hodinu (bezpečnosť) a bez čakania na aktualizáciu dlhšie ako 30 s. Keď vypnutie zlyhá,
+/// núdzové cez `/proc/sysrq-trigger` (s, o).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn riadene_vypnutie(dovod: &str) {
+    if RESTART.swap(true, Ordering::SeqCst) {
+        hlas(&format!("riadené vypnutie (H357): už prebieha reštart – žiadosť ({dovod}) sa nevykoná teraz"));
+        return;
+    }
+    let dovod = dovod.to_string();
+    let _ = std::thread::Builder::new().name("riadene-vypnutie".into()).spawn(move || {
+        // H357: čierna skrinka pred zámkami karty (sama si ich vezme)
+        crate::cierna_skrinka::zapis_hned();
+        let od = Instant::now();
+        while zapis_aktualizacie_bezi() && od.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let t = format!("riadené vypnutie krabičky (H357): {dovod}");
+        hlas(&t);
+        crate::zber::hlasenie(&t);
+        if let Ok(n) = nosic_spustacieho()
+            && let Err(e) = zaznam::subor_merani(&n, SUBOR_RESTARTOV, Some(&format!("{} {t}", teraz_s())))
+        {
+            hlas(&format!("riadené vypnutie (H357): dôvod sa na kartu nezapísal ({e})"));
+        }
+        crate::media::pred_restartom();
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = std::thread::Builder::new().name("nudzove-vypnutie".into()).spawn(|| {
+            std::thread::sleep(NUDZOVY_RESTART_PO);
+            hlas("riadené vypnutie (H357): bežné vypnutie sa nevykonalo – núdzové cez sysrq (s, o)");
+            let _ = fs::write("/proc/sysrq-trigger", b"s");
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = fs::write("/proc/sysrq-trigger", b"o");
+        });
+        let e = sys::vypni(false);
+        hlas(&format!("riadené vypnutie (H357): vypnutie sa nepodarilo ({e})"));
         std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
         drop(zamok_karty);
         drop(zamok_aktualizacie);

@@ -51,19 +51,120 @@ pub fn len_s3(b: &kd::Balik) -> kd::Balik {
     kd::Balik { s2: kd::Polozka::default(), s3: b.s3.clone() }
 }
 
-/// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=` a `rezim=`, na konci poznámka
-/// a `rezim=pouzivatel`.
-pub fn text_nastavenia(povodny: &str) -> String {
+/// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=`, `rezim=` a `hlasenia_von=`, na konci
+/// poznámka, `rezim=pouzivatel` a **H357** `hlasenia_von=ano|nie` (pole okna „Posielať anonymné hlásenia chýb“).
+pub fn text_nastavenia(povodny: &str, hlasenia_von: bool) -> String {
     let mut t: String = povodny
         .lines()
         .filter(|r| {
             let k = r.trim().split('=').next().unwrap_or("").trim();
-            k != "zberac" && k != "rezim"
+            k != "zberac" && k != "rezim" && k != "hlasenia_von"
         })
         .map(|r| format!("{r}\n"))
         .collect();
-    t += &format!("# obraz u používateľa (H340)\nrezim={}\n", sklenik_karta::REZIM_POUZIVATEL);
+    t += &format!(
+        "# obraz u používateľa (H340)\nrezim={}\nhlasenia_von={}\n",
+        sklenik_karta::REZIM_POUZIVATEL,
+        if hlasenia_von { "ano" } else { "nie" }
+    );
     t
+}
+
+/// **H357:** háčik zavádzača pre aktualizácie jadra po sieti (H262) – na 1. oddiele obrazu musí byť.
+pub const HACIK_JADRA: &str = "amlogic/jadro.scr";
+/// **H357:** na 2. oddiele kľúča musí byť voľných aspoň toľko bajtov: dve sady jadra A/B (2 × 37 MiB, H262) a rezerva
+/// 64 MiB (`jadro_amlogic::REZERVA`).
+pub const MIESTO_DRUHEHO_B: u64 = 2 * (37 << 20) + (64 << 20);
+
+/// Čo sa dá o 2. oddiele obrazu zistiť: voľné bajty, ak obraz 2. oddiel FAT32 už má (inak ho vytvorí Zapisovač
+/// alebo KLÍČ cez celý kľúč – miesto sa overí pri zápise, [`over_miesto_kluca`]).
+pub fn volne_na_druhom<R: Read + Seek>(f: &mut R) -> Result<Option<u64>, String> {
+    let mbr = oddiel::citaj_sektor(f, 0).map_err(|e| format!("obraz sa nedá prečítať ({:?})", e.kind()))?;
+    let z = oddiel::zaznamy(&mbr).ok_or("obraz nemá tabuľku oddielov (MBR)")?;
+    let d = z[1];
+    if d.zaciatok == 0 || d.dlzka == 0 || !matches!(d.typ, 0x0B | 0x0C) {
+        return Ok(None);
+    }
+    let zaklad = u64::from(d.zaciatok) * oddiel::SEKTOR;
+    let bpb = oddiel::citaj_sektor(f, u64::from(d.zaciatok))
+        .map_err(|e| format!("2. oddiel obrazu sa nedá prečítať ({:?})", e.kind()))?;
+    let u16_ = |i: usize| u64::from(u16::from_le_bytes([bpb[i], bpb[i + 1]]));
+    let u32_ = |i: usize| u64::from(u32::from_le_bytes([bpb[i], bpb[i + 1], bpb[i + 2], bpb[i + 3]]));
+    let (bps, spc, rez, fatov, sektorov, fat_s) =
+        (u16_(11), u64::from(bpb[13]), u16_(14), u64::from(bpb[16]), u32_(32), u32_(36));
+    if bps != oddiel::SEKTOR || spc == 0 || fatov == 0 || fat_s == 0 || sektorov <= rez + fatov * fat_s {
+        return Err("2. oddiel obrazu nie je platný FAT32".into());
+    }
+    let klastrov = (sektorov - rez - fatov * fat_s) / spc;
+    // tabuľka FAT po kusoch – voľný klaster má záznam 0 (dolných 28 bitov)
+    let mut volnych = 0u64;
+    let mut kus = vec![0u8; 1 << 20];
+    let mut cislo = 0u64;
+    let koniec = klastrov + 2;
+    let mut posun = zaklad + rez * bps;
+    while cislo < koniec {
+        let n = ((koniec - cislo) * 4).min(kus.len() as u64) as usize;
+        f.seek(SeekFrom::Start(posun))
+            .and_then(|_| f.read_exact(&mut kus[..n]))
+            .map_err(|e| format!("FAT 2. oddielu obrazu ({:?})", e.kind()))?;
+        for (i, z) in kus[..n].chunks_exact(4).enumerate() {
+            let c = cislo + i as u64;
+            if c >= 2 && u32::from_le_bytes([z[0], z[1], z[2], z[3]]) & 0x0FFF_FFFF == 0 {
+                volnych += 1;
+            }
+        }
+        cislo += n as u64 / 4;
+        posun += n as u64;
+    }
+    Ok(Some(volnych * spc * bps))
+}
+
+/// **H357 – kontroly obrazu pre používateľa** (pred prípravou aj pred zápisom kľúča): na 1. oddiele je háčik
+/// [`HACIK_JADRA`] (bez neho kľúč u kamaráta nikdy nedostane nové jadro – H262) a 2. oddiel, ak ho obraz už má, má
+/// voľných aspoň [`MIESTO_DRUHEHO_B`]. Chyba = text pre okno; nič sa nezačne.
+pub fn over_obraz<R: Read + Seek>(f: &mut R) -> Result<Vec<String>, String> {
+    let mut riadky = Vec::new();
+    if sklenik_karta::citaj_subor(f, HACIK_JADRA).is_err() {
+        return Err(format!(
+            "obraz nemá na 1. oddiele {HACIK_JADRA} (háčik zavádzača H262) – kľúč by u používateľa nedostal nové \
+             jadro; použite novší obraz ORCHIDEA OS (nič sa nepripravilo)"
+        ));
+    }
+    riadky.push(format!("{HACIK_JADRA}: je (aktualizácie jadra po sieti H262)"));
+    match volne_na_druhom(f)? {
+        Some(v) if v < MIESTO_DRUHEHO_B => {
+            return Err(format!(
+                "na 2. oddiele obrazu je voľných len {} MB, treba aspoň {} MB (2 sady jadra a rezerva) – nič sa \
+                 nepripravilo",
+                v / 1_000_000,
+                MIESTO_DRUHEHO_B.div_ceil(1_000_000)
+            ));
+        }
+        Some(v) => riadky.push(format!(
+            "2. oddiel: voľných {} MB (treba {} MB)",
+            v / 1_000_000,
+            MIESTO_DRUHEHO_B.div_ceil(1_000_000)
+        )),
+        None => riadky.push("2. oddiel vznikne pri zápise kľúča – miesto overí Zapisovač pri zápise".into()),
+    }
+    Ok(riadky)
+}
+
+/// **H357:** pri zápise obrazu u používateľa – 2. oddiel (od konca 1. oddielu, zarovnaný na 4 MiB, po koniec kľúča)
+/// musí po súboroch zdroja (`obsah_druheho_b`) mať voľných aspoň [`MIESTO_DRUHEHO_B`].
+pub fn over_miesto_kluca(koniec_prveho: u64, velkost_kluca: u64, obsah_druheho_b: u64) -> Result<(), String> {
+    let zarovnanie = 4u64 << 20;
+    let zaciatok = koniec_prveho.div_ceil(zarovnanie) * zarovnanie;
+    let volne = velkost_kluca.saturating_sub(zaciatok).saturating_sub(obsah_druheho_b);
+    if volne < MIESTO_DRUHEHO_B {
+        return Err(format!(
+            "na 2. oddiele kľúča by ostalo voľných len {} MB, obraz u používateľa potrebuje aspoň {} MB (2 sady jadra \
+             pre aktualizácie a rezerva) – použite väčší kľúč (nič sa nezapísalo)",
+            volne / 1_000_000,
+            MIESTO_DRUHEHO_B.div_ceil(1_000_000)
+        ));
+    }
+    Ok(())
 }
 
 /// **API-TOKENY.TXT z obrazu + nové hodnoty z okna:** riadky `id=hodnota` z obrazu (len známe polia karty Setup),
@@ -105,8 +206,11 @@ pub fn domov_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<crate::domov_karta::D
 /// **Zápis obrazu (`vykonaj_s`):** obraz u používateľa (`rezim=pouzivatel` v jeho SKLENIK.TXT) ostane obrazom
 /// u používateľa aj po prepísaní SKLENIK.TXT z okna – a bez kľúča domácnosti pre zberač ([`sklenik_karta::Nastavenie::text`]).
 pub fn prenes_rezim(n: &mut sklenik_karta::Nastavenie, text_obrazu: Option<&str>) {
-    if text_obrazu.is_some_and(sklenik_karta::rezim_pouzivatela_v_texte) {
+    let Some(z) = text_obrazu.map(|t| sklenik_karta::NastavenieZariadenia::z_textu(t).0) else { return };
+    if z.pouzivatel {
         n.pouzivatel = true;
+        // H357: súhlas s hláseniami chýb z obrazu (okno ho pri zápise nemení)
+        n.hlasenia_von = n.hlasenia_von.or(z.hlasenia_von);
     }
 }
 
@@ -129,6 +233,7 @@ pub fn priprav(
     setup: &Hodnoty,
     adresa_s3: &str,
     domov: Option<&crate::domov_karta::DomovZPc>,
+    hlasenia_von: bool,
     unix_s: i64,
 ) -> Result<Pripravene, String> {
     // 1. hodnoty – tvar sa overí skôr, než sa čokoľvek kopíruje
@@ -137,6 +242,18 @@ pub fn priprav(
     if ciel == zdroj {
         return Err("nový obraz musí mať iné meno ako pôvodný".into());
     }
+    // H357: háčik jadra H262 a miesto na 2. oddiele – skôr, než sa čokoľvek kopíruje
+    let mut kontroly = {
+        let (cesta, docasny) = crate::zip::priprav_obraz(zdroj)
+            .map_err(|e| format!("obraz sa nedá otvoriť ({:?})", e.kind()))?;
+        let r = std::fs::File::open(&cesta)
+            .map_err(|e| format!("obraz sa nedá otvoriť ({:?})", e.kind()))
+            .and_then(|mut f| over_obraz(&mut f));
+        if docasny {
+            let _ = std::fs::remove_file(&cesta);
+        }
+        r?
+    };
     // 2. kópia (ZIP sa rozbalí do dočasného súboru)
     let (cesta, docasny) =
         crate::zip::priprav_obraz(zdroj).map_err(|e| format!("obraz sa nedá otvoriť ({:?})", e.kind()))?;
@@ -151,7 +268,8 @@ pub fn priprav(
         .write(true)
         .open(&cast)
         .map_err(|e| format!("nový obraz sa nedá otvoriť ({:?})", e.kind()))?;
-    let riadky = uprav(&mut f, tokeny.as_deref(), domov, unix_s)?;
+    let mut riadky = uprav(&mut f, tokeny.as_deref(), domov, hlasenia_von, unix_s)?;
+    riadky.append(&mut kontroly);
     f.sync_all().map_err(|e| format!("zápis obrazu ({:?})", e.kind()))?;
     drop(f);
     std::fs::rename(&cast, ciel).map_err(|e| format!("premenovanie obrazu ({:?})", e.kind()))?;
@@ -164,21 +282,30 @@ pub fn uprav<F: Read + Write + Seek>(
     f: &mut F,
     tokeny: Option<&str>,
     domov: Option<&crate::domov_karta::DomovZPc>,
+    hlasenia_von: bool,
     unix_s: i64,
 ) -> Result<Vec<String>, String> {
     let mut riadky = Vec::new();
     let povodny =
         sklenik_karta::citaj_nastavenie(f).map_err(|e| format!("nie je to obraz ORCHIDEA OS: {e}"))?;
     // SKLENIK.TXT má v obraze pevnú veľkosť (4 KB) – keď sa doň pôvodný text s riadkom nezmestí, šablóna Zapisovača
-    let mut zaplaty = sklenik_karta::zaplaty_nastavenia(f, &text_nastavenia(&povodny));
+    let mut zaplaty = sklenik_karta::zaplaty_nastavenia(f, &text_nastavenia(&povodny, hlasenia_von));
     if zaplaty.is_err() {
-        let n = sklenik_karta::Nastavenie { pouzivatel: true, ..Default::default() };
+        let n = sklenik_karta::Nastavenie {
+            pouzivatel: true,
+            hlasenia_von: Some(hlasenia_von),
+            ..Default::default()
+        };
         zaplaty = sklenik_karta::zaplaty_nastavenia(f, &n.text());
     }
     for z in zaplaty? {
         f.seek(SeekFrom::Start(z.posun)).and_then(|_| f.write_all(&z.data)).map_err(|e| e.to_string())?;
     }
     riadky.push("SKLENIK.TXT: rezim=pouzivatel (bez zberača a meraní, aktualizácie z podpísaného kanála H350, bez S2)".into());
+    riadky.push(format!(
+        "SKLENIK.TXT: hlasenia_von={} (anonymné hlásenia chýb – odosielanie doplní aktualizácia)",
+        if hlasenia_von { "ano" } else { "nie" }
+    ));
     let zaklad = zaciatok_prveho(f)?;
     if let Some(t) = tokeny {
         oddiel::zapis_do_korena(f, zaklad, nk::SUBOR_TOKENOV, Some(t.as_bytes()), unix_s)?;
@@ -243,9 +370,12 @@ mod skusky {
 
     #[test]
     fn h340_text_nastavenia_bez_zberaca() {
-        let t = text_nastavenia("# x\nmeno=a\nzberac=00ff\nrezim=vlastnik\n");
+        let t = text_nastavenia("# x\nmeno=a\nzberac=00ff\nrezim=vlastnik\nhlasenia_von=ano\n", false);
         assert!(!t.contains("zberac=") && !t.contains("rezim=vlastnik") && t.contains("meno=a"));
         assert!(sklenik_karta::rezim_pouzivatela_v_texte(&t));
+        // H357: súhlas len z poľa okna, riadok raz
+        assert!(t.contains("hlasenia_von=nie\n") && t.matches("hlasenia_von=").count() == 1);
+        assert!(text_nastavenia("", true).contains("hlasenia_von=ano\n"));
     }
 
     /// IPTV z obrazu ostane, keď kamarát pri zápise zadá len adresu S3; neznáme riadky sa zahodia.
@@ -279,8 +409,8 @@ mod skusky {
         )
         .unwrap();
         let t = nk::text_tokenov(&h).unwrap().unwrap();
-        let r = uprav(&mut f, Some(&t), Some(&d), 1_797_000_000).unwrap();
-        assert_eq!(r.len(), 3, "{r:?}");
+        let r = uprav(&mut f, Some(&t), Some(&d), false, 1_797_000_000).unwrap();
+        assert_eq!(r.len(), 4, "{r:?}");
         assert!(r.iter().all(|r| !r.contains("iptv.example") && !r.contains("Server domácnosti")));
         let nove = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
         assert!(sklenik_karta::rezim_pouzivatela_v_texte(&nove));
@@ -299,13 +429,15 @@ mod skusky {
                 && tok.contains("s3_adresa=http://server.example:8096")
         );
         // druhá úprava toho istého obrazu – nič sa nezdvojí
-        uprav(&mut f, Some(&t), Some(&d), 1_797_000_000).unwrap();
+        uprav(&mut f, Some(&t), Some(&d), true, 1_797_000_000).unwrap();
         let nove2 = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
         assert_eq!(nove2.matches("rezim=").count(), 1);
+        assert_eq!(nove2.matches("hlasenia_von=").count(), 1);
+        assert_eq!(sklenik_karta::NastavenieZariadenia::z_textu(&nove2).0.hlasenia_von, Some(true));
         // bez hodnôt a bez _domov – len režim
         let mut g = Cursor::new(sklenik_karta::skusobny_obraz(80));
-        let r = uprav(&mut g, None, None, 0).unwrap();
-        assert!(r[1].contains("nezapísané"), "{r:?}");
+        let r = uprav(&mut g, None, None, false, 0).unwrap();
+        assert!(r[2].contains("nezapísané"), "{r:?}");
         assert!(domov_z_obrazu(&mut g).is_none());
     }
 
@@ -313,7 +445,7 @@ mod skusky {
     #[test]
     fn h340_zapis_prenesie_rezim() {
         let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
-        uprav(&mut f, None, None, 0).unwrap();
+        uprav(&mut f, None, None, true, 0).unwrap();
         let t = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
         let mut n =
             sklenik_karta::Nastavenie::z_argumentov(["meno=obyvacka", "jazyk=sk"].into_iter()).unwrap();
@@ -321,10 +453,114 @@ mod skusky {
         prenes_rezim(&mut n, Some(&t));
         let z = sklenik_karta::NastavenieZariadenia::z_textu(&n.text()).0;
         assert!(z.pouzivatel && z.zberac.is_none() && z.meno.as_deref() == Some("obyvacka"));
+        // H357: súhlas s hláseniami z obrazu ostane
+        assert_eq!(z.hlasenia_von, Some(true));
         // obraz vlastníka – nič sa nemení
         let mut n = sklenik_karta::Nastavenie::default();
         prenes_rezim(&mut n, Some("meno=a\n"));
         assert!(!n.pouzivatel);
+    }
+
+    /// Do skúšobného obrazu (FAT32, 1. oddiel) pridá `amlogic/jadro.scr` – priečinok a súbor v dvoch voľných
+    /// klastroch (obe FAT).
+    fn pridaj_hacik_jadra(o: &mut [u8]) {
+        let r16 = |o: &[u8], i: usize| u16::from_le_bytes([o[i], o[i + 1]]) as usize;
+        let r32 = |o: &[u8], i: usize| u32::from_le_bytes([o[i], o[i + 1], o[i + 2], o[i + 3]]) as usize;
+        let p = r32(o, 0x1C6) * 512;
+        let (bps, spc, rez, fatov, fat_s, koren) = (
+            r16(o, p + 11),
+            o[p + 13] as usize,
+            r16(o, p + 14),
+            o[p + 16] as usize,
+            r32(o, p + 36),
+            r32(o, p + 44),
+        );
+        let fat = p + rez * bps;
+        let data = fat + fatov * fat_s * bps;
+        let klaster = |c: usize| data + (c - 2) * spc * bps;
+        let volne: Vec<usize> = (3..).filter(|&c| r32(o, fat + c * 4) == 0).take(2).collect();
+        for k in 0..fatov {
+            for &c in &volne {
+                o[fat + k * fat_s * bps + c * 4..][..4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+            }
+        }
+        let zaznam = |meno: &[u8; 11], atr: u8, c: usize, dlzka: u32| {
+            let mut z = [0u8; 32];
+            z[..11].copy_from_slice(meno);
+            z[11] = atr;
+            z[20..22].copy_from_slice(&((c >> 16) as u16).to_le_bytes());
+            z[26..28].copy_from_slice(&(c as u16).to_le_bytes());
+            z[28..32].copy_from_slice(&dlzka.to_le_bytes());
+            z
+        };
+        let k0 = klaster(koren);
+        let volny = (0..spc * bps / 32).map(|i| k0 + i * 32).find(|&i| o[i] == 0 || o[i] == 0xE5).unwrap();
+        o[volny..volny + 32].copy_from_slice(&zaznam(b"AMLOGIC    ", 0x10, volne[0], 0));
+        let d = klaster(volne[0]);
+        o[d..d + spc * bps].fill(0);
+        let obsah = b"skript H262";
+        o[d..d + 32].copy_from_slice(&zaznam(b"JADRO   SCR", 0x20, volne[1], obsah.len() as u32));
+        let s = klaster(volne[1]);
+        o[s..s + obsah.len()].copy_from_slice(obsah);
+    }
+
+    /// **H357:** kontroly obrazu pre používateľa – háčik jadra H262 na 1. oddiele; 2. oddiel v obraze (ak je) s
+    /// miestom na 2 sady jadra a rezervu; miesto na kľúči pri zápise.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h357_kontroly_obrazu() {
+        let mut o = sklenik_karta::skusobny_obraz(80);
+        assert!(over_obraz(&mut Cursor::new(&o)).unwrap_err().contains(HACIK_JADRA));
+        pridaj_hacik_jadra(&mut o);
+        assert_eq!(sklenik_karta::citaj_subor(&mut Cursor::new(&o), HACIK_JADRA).unwrap(), b"skript H262");
+        let r = over_obraz(&mut Cursor::new(&o)).unwrap();
+        assert!(r[1].contains("vznikne pri zápise"), "{r:?}");
+        // obraz s 2. oddielom (najmenej 2 GiB – KORENE): voľný áno; takmer plný (FAT obsadená) nie
+        let d = std::env::temp_dir().join(format!("sadic-h357-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let cesta = d.join("obraz.img");
+        let zaciatok = o.len() as u64 / 512;
+        let celkom = zaciatok.div_ceil(8192) * 8192 + oddiel::NAJMENEJ_SEKTOROV + 8192;
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&cesta)
+            .unwrap();
+        f.write_all(&o).unwrap();
+        f.set_len(celkom * 512).unwrap();
+        let z = oddiel::vytvor(&mut f, celkom, 0x357, oddiel::MENOVKA_KARTY, &mut |f| f.sync_all()).unwrap();
+        let volne = volne_na_druhom(&mut f).unwrap().expect("2. oddiel");
+        assert!(volne > 2_000_000_000 && volne < celkom * 512, "{volne}");
+        assert!(over_obraz(&mut f).unwrap()[1].contains("voľných"));
+        // obsadiť FAT (prvú kópiu) okrem 100 MiB voľných klastrov
+        let bpb = oddiel::citaj_sektor(&mut f, u64::from(z.zaciatok)).unwrap();
+        let rez = u64::from(u16::from_le_bytes([bpb[14], bpb[15]]));
+        let spc = u64::from(bpb[13]);
+        let fat_s = u64::from(u32::from_le_bytes([bpb[36], bpb[37], bpb[38], bpb[39]]));
+        let nechat = (100u64 << 20) / (spc * 512);
+        let zapisat = fat_s * 128 - 3 - nechat;
+        f.seek(SeekFrom::Start((u64::from(z.zaciatok) + rez) * 512 + 12)).unwrap();
+        f.write_all(&0x0FFF_FFFFu32.to_le_bytes().repeat(zapisat as usize)).unwrap();
+        let volne = volne_na_druhom(&mut f).unwrap().unwrap();
+        assert!(volne <= 100 << 20, "{volne}");
+        let e = over_obraz(&mut f).unwrap_err();
+        assert!(e.contains("2. oddiele") && e.contains("nič sa nepripravilo"), "{e}");
+        drop(f);
+        let _ = std::fs::remove_dir_all(&d);
+        // miesto pri zápise kľúča
+        assert!(over_miesto_kluca(1 << 30, (1 << 30) + MIESTO_DRUHEHO_B, 0).is_ok());
+        assert!(
+            over_miesto_kluca(1 << 30, (1 << 30) + MIESTO_DRUHEHO_B, 1)
+                .unwrap_err()
+                .contains("nič sa nezapísalo")
+        );
+        assert!(
+            over_miesto_kluca((1 << 30) + 1, (1 << 30) + MIESTO_DRUHEHO_B + (4 << 20), 0).is_ok(),
+            "zarovnanie 4 MiB"
+        );
+        assert!(over_miesto_kluca(4 << 30, 2 << 30, 0).is_err());
     }
 
     /// Súbor: nový obraz vedľa pôvodného, pôvodný sa nemení; chybná adresa S3 → nič nevznikne.
@@ -334,17 +570,24 @@ mod skusky {
         let d = std::env::temp_dir().join(format!("sadic-h340-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let zdroj = d.join("orchidea.img");
-        let obsah = sklenik_karta::skusobny_obraz(80);
-        std::fs::write(&zdroj, &obsah).unwrap();
-        let ciel = ciel_pre(&zdroj);
         let iptv = hodnoty(&[("iptv_adresa", "http://iptv.example/zoznam.m3u")]);
-        assert!(priprav(&zdroj, &ciel, &iptv, "ftp://zle", None, 0).is_err());
+        let ciel = ciel_pre(&zdroj);
+        // H357: obraz bez háčika jadra H262 – nič sa nepripraví
+        std::fs::write(&zdroj, sklenik_karta::skusobny_obraz(80)).unwrap();
+        let e = priprav(&zdroj, &ciel, &iptv, "", None, false, 0).unwrap_err();
+        assert!(e.contains(HACIK_JADRA), "{e}");
         assert!(!ciel.exists());
-        let p = priprav(&zdroj, &ciel, &iptv, "", None, 0).unwrap();
+        let mut obsah = sklenik_karta::skusobny_obraz(80);
+        pridaj_hacik_jadra(&mut obsah);
+        std::fs::write(&zdroj, &obsah).unwrap();
+        assert!(priprav(&zdroj, &ciel, &iptv, "ftp://zle", None, false, 0).is_err());
+        assert!(!ciel.exists());
+        let p = priprav(&zdroj, &ciel, &iptv, "", None, false, 0).unwrap();
         assert_eq!(p.obraz, ciel);
+        assert!(p.riadky.iter().any(|r| r.contains(HACIK_JADRA)), "{:?}", p.riadky);
         assert!(je_obraz_pouzivatela(&ciel) && !je_obraz_pouzivatela(&zdroj));
         assert_eq!(std::fs::read(&zdroj).unwrap(), obsah, "pôvodný obraz sa nemení");
-        assert!(priprav(&ciel, &ciel, &iptv, "", None, 0).is_err());
+        assert!(priprav(&ciel, &ciel, &iptv, "", None, false, 0).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -157,6 +157,9 @@ mod aktualizacia;
 // H350: obraz u používateľa – aktualizácie z podpísaného kanála GitHubu (bez zberača), reštart len keď sa nepozerá
 #[cfg(target_os = "linux")]
 mod aktualizacia_pouzivatel;
+// H357: čierna skrinka – trvalý zber chýb na kľúči v režime používateľa (2. oddiel, nič neodosiela)
+#[cfg(target_os = "linux")]
+mod cierna_skrinka;
 // H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
 // čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

@@ -92,6 +92,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         // H340: server médií hneď po štarte – pri plných údajoch zapnuté a s menom S3
         s3_po_starte: plne,
         meno_s3: plne.then(|| "Kino".to_string()),
+        // H357: riadok „Hlásenia chýb“ len v obraze u používateľa – v skúške H357
+        hlasenia_von: None,
     }
 }
 
@@ -1385,4 +1387,36 @@ fn h340_s3_po_starte() {
     let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
     assert_eq!(o.prikaz, Some(PrikazSystemu::S3PoStarte(true)));
     assert!(n.udaje().s3_po_starte);
+}
+
+/// **H357:** riadok „Hlásenia chýb“ len v obraze u používateľa (v skupine O systéme za Krabičkou); hodnota zapnuté
+/// s vysvetlením (len anonymné technické údaje) alebo vypnuté; vypnúť jedným výberom – príkaz pre hostiteľa.
+#[test]
+fn h357_hlasenia_chyb() {
+    let st = StupnicaTv::REFERENCNA;
+    assert!(!NastaveniaSystemu::nove(st, udaje(true)).riadky().contains(&RiadokSystemu::HlaseniaVon));
+    let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { hlasenia_von: Some(true), ..udaje(true) });
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::HlaseniaVon).expect("riadok");
+    assert_eq!(r[i - 1], RiadokSystemu::Krabicka);
+    // nakreslí sa vo všetkých jazykoch (dlhá hodnota sa skráti, nič nepretečie)
+    for j in Jazyk::VSETKY {
+        let mut m =
+            NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, hlasenia_von: Some(true), ..udaje(true) });
+        na(&mut m, RiadokSystemu::HlaseniaVon);
+        let _ = m.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+    }
+    na(&mut n, RiadokSystemu::HlaseniaVon);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(
+        n.okno(),
+        OknoSystemu::Vyber(RiadokSystemu::HlaseniaVon, 1),
+        "zameraná platná voľba – zapnuté"
+    );
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::HlaseniaVon(false)));
+    assert_eq!(n.udaje().hlasenia_von, Some(false));
+    let sk = orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von.zapnute");
+    assert_eq!(sk, "zapnuté – krabička posiela len anonymné technické údaje (žiadne údaje o sledovaní)");
+    assert_eq!(orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von"), "Hlásenia chýb");
 }

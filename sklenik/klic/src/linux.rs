@@ -61,6 +61,8 @@ fn slovo_stavu(s: StavObrazu) -> &'static str {
 /// jadra (`/dev/kmsg` – samomeranie, hlásenia) a do záznamníka pádov. Zberaču idú riadky zvlášť (`zber::hlasenie`).
 pub(crate) fn hlas(sprava: &str) {
     println!("KLÍČ: {sprava}");
+    // H357: čierna skrinka (len režim používateľa) – dôležité riadky prečistené do kruhu na 2. oddiele
+    crate::cierna_skrinka::riadok(sprava);
     // jeden zápis = jeden záznam denníka jadra
     if let Ok(mut k) = fs::OpenOptions::new().write(true).open("/dev/kmsg") {
         let _ = k.write_all(format!("<6>KLÍČ: {sprava}\n").as_bytes());
@@ -2665,6 +2667,7 @@ pub fn spusti() {
                 hlas(&format!("  predošlý štart: {r}"));
             }
             if let Some(v) = vyklad {
+                crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::PadPredosleho(v.clone()));
                 hlas(&format!("záznamník pádov (R238): {v}"));
             }
         }
@@ -2924,6 +2927,17 @@ pub fn spusti() {
     let teplo_pouzivatela =
         crate::strazca::je_s905x3(&model) && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
     let profil = Profil::pre_model_v_rezime(&model, teplo_pouzivatela);
+    // H357: čierna skrinka – len správca (PID 1) v `rezim=pouzivatel` (vývojový režim bez zmeny); po páde predošlého
+    // štartu zápis hneď
+    {
+        crate::cierna_skrinka::zapni(
+            pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+            crate::VERZIA,
+            &model,
+            nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+            zaznamnik_startu.1.is_some(),
+        );
+    }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
     let mut regulator = Regulator::novy(urovne(&hw.takty(), hw.jadier()), profil);
     // R194: parkovať jadrá sa dá len tam, kde ich platforma vie vypnúť (RPi 1–3 nie, RPi 5 zle)
@@ -3354,7 +3368,8 @@ pub fn spusti() {
         crate::strazca::DnoFilmuCloveka::default()
     };
     // H353: poistka horúčavy (len režim používateľa) a riadok zdroja regulácie `TEPLO_RIADI`
-    let mut poistka_horucavy = crate::strazca::PoistkaHorucavy::default();
+    // H357: tvrdá brzda nad poistkou (3. zásah za 30 min alebo ≥ 100 °C → stop a 10 min chladenia, ≥ 105 °C vypnutie)
+    let mut poistka_horucavy = crate::strazca::BrzdaHorucavy::default();
     let mut teplo_riadi_posledny: Option<(Instant, &'static str)> = None;
     let mut poistka_zasahov: u64 = 0;
     let mut otazka_horucavy: Option<u64> = None;
@@ -3373,6 +3388,21 @@ pub fn spusti() {
             crate::strazca::DNO_BRZDENIA_POUZIVATEL_KHZ / 1000,
             crate::strazca::POISTKA_HORUCAVY_C,
             crate::strazca::POISTKA_HORUCAVY_S
+        ));
+        // H357: kritický bod jadra (dtb `cpu-critical`, `ddr-critical`) – do denníka, čo krabička naozaj má
+        let body = crate::strazca::kriticke_body(Path::new("/sys/class/thermal"));
+        let body = if body.is_empty() {
+            "ziadny".to_string()
+        } else {
+            body.iter().map(|(z, t)| format!("{z}:{t:.0}")).collect::<Vec<_>>().join(",")
+        };
+        hlas_aj_zberacu(&format!(
+            "TEPLO_BRZDA kriticky_bod_jadra={body} stop={:.0}C|{}x/{:.0}min chladenie={:.0}min vypnutie={:.0}C (H357)",
+            crate::strazca::BRZDA_HNED_C,
+            crate::strazca::BRZDA_ZASAHOV,
+            crate::strazca::BRZDA_OKNO_S / 60.0,
+            crate::strazca::BRZDA_CHLADENIE_S / 60.0,
+            crate::strazca::VYPNUTIE_HORUCAVOU_C
         ));
     }
     let mut ucinny_hlaseny = false;
@@ -3503,6 +3533,7 @@ pub fn spusti() {
             if teplo_pouzivatela {
                 let ddr = teplota_pamate();
                 teplota = crate::strazca::riadiaca_teplota(teplota, ddr);
+                crate::cierna_skrinka::teplota(teplota, dt);
                 let cip = citaj("/sys/class/thermal/thermal_zone0/temp")
                     .and_then(|t| t.parse::<f64>().ok())
                     .map(|m| m / 1000.0);
@@ -3526,6 +3557,8 @@ pub fn spusti() {
                     ));
                 }
             }
+            // H357: čierna skrinka – zápis najviac raz za 10 min a len mimo filmu
+            crate::cierna_skrinka::krok(film.bezi() || hybrid.bezi() || tv_domov.prehrava());
             // H287: predchladenie – krok automatu (film z Domova, z USB kľúča aj hybrid; teplota strážcu)
             if tv {
                 let k = predchladenie.krok(
@@ -3654,7 +3687,16 @@ pub fn spusti() {
                     && zataznik.is_none()
                     && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi());
                 let brzdi_pred = dno_filmu.brzdi();
-                let k = dno_filmu.obmedz(uroven, &takty_ucinne, hw.jadier(), teplota, profil, film_cloveka);
+                // H357: počas chladenia po tvrdej brzde dno filmu neplatí – strážca smie ísť na minimum
+                let chladi = teplo_pouzivatela && poistka_horucavy.chladi(start.elapsed().as_secs_f64());
+                let k = dno_filmu.obmedz(
+                    uroven,
+                    &takty_ucinne,
+                    hw.jadier(),
+                    teplota,
+                    profil,
+                    film_cloveka && !chladi,
+                );
                 if film_cloveka && dno_filmu.brzdi() != brzdi_pred {
                     hlas_aj_zberacu(&format!(
                         "FILM_DNO brzdi={} teplota={} jadra={} takt_mhz={} (H347 – dno 1608 MHz pod {:.0} °C)",
@@ -3666,24 +3708,72 @@ pub fn spusti() {
                     ));
                 }
                 // H353: poistka horúčavy – 90 °C dlhšie ako 60 s → film na pauzu (kláves Pauza – len pozastaví,
-                // nikdy nepustí) a oznam na TV (panel Domova); kritický bod jadra (110 °C) ostáva
+                // nikdy nepustí) a oznam na TV (panel Domova). H357: tvrdá brzda – 3. zásah za 30 min alebo ≥ 100 °C →
+                // film stop (kláves Domov – Domov film vždy zastaví, aj živú stanicu) a 10 min chladenia; ≥ 105 °C
+                // riadené vypnutie; kritický bod jadra (110 °C) ostáva
                 if teplo_pouzivatela {
                     let teraz_s = start.elapsed().as_secs_f64();
-                    if poistka_horucavy.krok(teplota, film_cloveka, teraz_s) {
-                        poistka_zasahov += 1;
-                        tv_domov.klaves(KLAVES_PAUZA);
-                        // otvorený (alebo ešte neukázaný) oznam sa len obnoví – to isté id
-                        let id = *otazka_horucavy.get_or_insert(ID_OZNAMU_HORUCAVY + poistka_zasahov);
-                        tv_domov.otazka(
-                            &crate::otazka::Otazka::nova(id, crate::strazca::DRUH_OZNAMU_HORUCAVY).riadok(),
-                        );
-                        hlas_aj_zberacu(&format!(
-                            "TEPLO_POISTKA teplota={} nad={:.0}C dlhsie_ako={:.0}s film=pauza oznam=TV zasah={} (H353)",
-                            teplota.map_or("-".to_string(), |t| format!("{t:.1}")),
-                            crate::strazca::POISTKA_HORUCAVY_C,
-                            crate::strazca::POISTKA_HORUCAVY_S,
-                            poistka_zasahov
-                        ));
+                    let t_txt = teplota.map_or("-".to_string(), |t| format!("{t:.1}"));
+                    match poistka_horucavy.krok(teplota, film_cloveka, teraz_s) {
+                        crate::strazca::ZasahHorucavy::Nic => {}
+                        crate::strazca::ZasahHorucavy::Pauza => {
+                            poistka_zasahov += 1;
+                            tv_domov.klaves(KLAVES_PAUZA);
+                            // otvorený (alebo ešte neukázaný) oznam sa len obnoví – to isté id
+                            let id = *otazka_horucavy.get_or_insert(ID_OZNAMU_HORUCAVY + poistka_zasahov);
+                            tv_domov.otazka(
+                                &crate::otazka::Otazka::nova(id, crate::strazca::DRUH_OZNAMU_HORUCAVY)
+                                    .riadok(),
+                            );
+                            hlas_aj_zberacu(&format!(
+                                "TEPLO_POISTKA teplota={t_txt} nad={:.0}C dlhsie_ako={:.0}s film=pauza oznam=TV \
+                                 zasah={} za_30_min={} (H353)",
+                                crate::strazca::POISTKA_HORUCAVY_C,
+                                crate::strazca::POISTKA_HORUCAVY_S,
+                                poistka_zasahov,
+                                poistka_horucavy.zasahov_v_okne(teraz_s)
+                            ));
+                            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::ZasahPoistky);
+                        }
+                        crate::strazca::ZasahHorucavy::Stop(dovod) => {
+                            poistka_zasahov += 1;
+                            tv_domov.klaves(KLAVES_DOMOV);
+                            // starý oznam (pauza) zavrieť, nový oznam chladenia so zostávajúcimi minútami
+                            if let Some(id) = otazka_horucavy.take() {
+                                tv_domov.otazka(&crate::otazka::riadok_zavri(id));
+                            }
+                            let minut = poistka_horucavy.zostava_min(teraz_s).unwrap_or(1);
+                            let id = ID_OZNAMU_HORUCAVY + poistka_zasahov;
+                            otazka_horucavy = Some(id);
+                            tv_domov.otazka(
+                                &crate::otazka::Otazka::nova(id, crate::strazca::DRUH_OZNAMU_CHLADENIA)
+                                    .s("minut", minut)
+                                    .riadok(),
+                            );
+                            hlas_aj_zberacu(&format!(
+                                "TEPLO_BRZDA teplota={t_txt} dovod={} film=stop chladenie_min={minut} oznam=TV \
+                                 zasah={poistka_zasahov} (H357)",
+                                dovod.slovo()
+                            ));
+                            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::StopBrzdy);
+                        }
+                        crate::strazca::ZasahHorucavy::KoniecChladenia => {
+                            if let Some(id) = otazka_horucavy.take() {
+                                tv_domov.otazka(&crate::otazka::riadok_zavri(id));
+                            }
+                            hlas_aj_zberacu(&format!(
+                                "TEPLO_BRZDA teplota={t_txt} chladenie skončilo – normál (H357)"
+                            ));
+                        }
+                        crate::strazca::ZasahHorucavy::Vypnut => {
+                            let d = format!(
+                                "TEPLO_BRZDA teplota={t_txt} nad={:.0}C – riadené vypnutie krabičky (H357)",
+                                crate::strazca::VYPNUTIE_HORUCAVOU_C
+                            );
+                            hlas_aj_zberacu(&d);
+                            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::VypnutieHorucavou);
+                            crate::aktualizacia::riadene_vypnutie(&d);
+                        }
                     }
                 }
                 k
@@ -7475,6 +7565,8 @@ struct BezFilmu;
 
 /// **H353:** kláves Pauza (`KEY_PAUSE`) – poistka horúčavy ním film len pozastaví (nikdy nepustí).
 const KLAVES_PAUZA: u16 = 119;
+/// **H357:** kláves Domov (`KEY_HOMEPAGE`) – tvrdá brzda ním film zastaví (Domov film vždy zastaví, aj živú stanicu).
+const KLAVES_DOMOV: u16 = 172;
 /// **H353:** id oznamov poistky horúčavy (kontrola karty má 1 000 000 000+, klon malé čísla).
 const ID_OZNAMU_HORUCAVY: u64 = 2_000_000_000;
 /// **H355:** id oznamov „krabička nemá pripojenie k sieti“ (poistka horúčavy má 2 000 000 000+).

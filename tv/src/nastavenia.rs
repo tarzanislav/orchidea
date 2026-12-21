@@ -459,6 +459,9 @@ pub struct UdajeSystemu {
     pub s3_po_starte: bool,
     /// **H340:** meno dlaždice S3 z Domova (balík `_domov`); `None` = „server médií“ z katalógu
     pub meno_s3: Option<String>,
+    /// **H357:** anonymné hlásenia chýb (len obraz u používateľa): `Some(true)` zapnuté, `Some(false)` vypnuté;
+    /// `None` = riadok sa neukáže
+    pub hlasenia_von: Option<bool>,
 }
 
 impl Default for UdajeSystemu {
@@ -492,6 +495,7 @@ impl Default for UdajeSystemu {
             kopia_systemu: false,
             s3_po_starte: false,
             meno_s3: None,
+            hlasenia_von: None,
         }
     }
 }
@@ -524,6 +528,8 @@ pub enum PrikazSystemu {
     ApiSparovanie,
     /// **H340:** spustiť server médií (S3) hneď po štarte – `true` zapnuté; hostiteľ voľbu uloží
     S3PoStarte(bool),
+    /// **H357:** anonymné hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
+    HlaseniaVon(bool),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -622,6 +628,9 @@ pub enum RiadokSystemu {
     KopiaSystemu,
     /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – v skupine Zdroje pod Serverom médií
     S3PoStarte,
+    /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – len anonymné technické údaje) – v skupine O systéme, len
+    /// v obraze u používateľa
+    HlaseniaVon,
 }
 
 impl RiadokSystemu {
@@ -658,6 +667,7 @@ impl RiadokSystemu {
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
             RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
+            RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
         }
     }
 }
@@ -938,6 +948,10 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::Verzia),
             Prvok::Riadok(R::Krabicka),
         ]);
+        // H357: anonymné hlásenia chýb – len v obraze u používateľa
+        if self.udaje.hlasenia_von.is_some() {
+            p.push(Prvok::Riadok(R::HlaseniaVon));
+        }
         if u.teplota_c.is_some() {
             p.push(Prvok::Riadok(R::Teplota));
         }
@@ -1238,6 +1252,17 @@ impl NastaveniaSystemu {
                     .collect(),
                 usize::from(u.s3_po_starte),
             ),
+            // H357: vypnuté / zapnuté – len anonymné technické údaje
+            RiadokSystemu::HlaseniaVon => match u.hlasenia_von {
+                Some(b) => (
+                    ["nastavenia.hlasenia_von.vypnute", "nastavenia.hlasenia_von.zapnute"]
+                        .iter()
+                        .map(|k| texty::text(j, k).to_string())
+                        .collect(),
+                    usize::from(b),
+                ),
+                None => (Vec::new(), 0),
+            },
             RiadokSystemu::PriestorovyZvuk => match u.priestorovy_zvuk {
                 Some(a) => (
                     [
@@ -1601,6 +1626,11 @@ impl NastaveniaSystemu {
             }
             // H241: import súkromného balíka do Albumu
             RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
+            // H357: vypnuté (0) / zapnuté (1)
+            RiadokSystemu::HlaseniaVon => {
+                u.hlasenia_von = Some(i == 1);
+                PrikazSystemu::HlaseniaVon(i == 1)
+            }
             // H340: Vypnuté (0) / Zapnuté (1)
             RiadokSystemu::S3PoStarte => {
                 u.s3_po_starte = i == 1;

@@ -33,10 +33,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::kontrola_fat::{Geometria, NAJVIAC_FAT_B};
 use crate::oddiel::{self, SEKTOR, Zaznam};
 
-/// Súbory v koreni 1. oddielu, ktoré Zapisovač zálohuje na PC: nastavenie krabičky (meno, Wi-Fi, kľúč zberača),
-/// API tokeny a nastavenie hybridu. Druhá hodnota: vráti sa po zápise na novú kartu.
-pub const SUBORY_PRVEHO: [(&str, bool); 3] =
-    [("SKLENIK.TXT", true), ("API-TOKENY.TXT", true), ("HYBRID.TXT", false)];
+/// Súbory v koreni 1. oddielu, ktoré Zapisovač zálohuje na PC: nastavenie krabičky (meno, Wi-Fi, kľúč zberača;
+/// H357: aj `rezim=pouzivatel` a `hlasenia_von=`), API tokeny, nastavenie hybridu a **H357:** obec pre počasie kľúča
+/// u používateľa (`POLOHA.TXT`, H339). Druhá hodnota: vráti sa po zápise na novú kartu.
+pub const SUBORY_PRVEHO: [(&str, bool); 4] =
+    [("SKLENIK.TXT", true), ("API-TOKENY.TXT", true), ("HYBRID.TXT", false), ("POLOHA.TXT", true)];
 
 /// Najväčšia hĺbka priečinkov (ochrana pred zacyklenými priečinkami poškodenej karty).
 const NAJVIAC_HLBKA: usize = 32;

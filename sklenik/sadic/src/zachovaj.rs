@@ -492,8 +492,8 @@ pub fn na_vratenie(z: &Zaloha, nove: &[&str]) -> Vec<NaVratenie> {
         .collect()
 }
 
-/// **Krok 4:** `SKLENIK.TXT` (ak `aj_sklenik` – v okne nie je nové meno ani Wi-Fi) a `API-TOKENY.TXT` (ak
-/// `aj_tokeny` – nezapisujú sa nové z PC) zo zálohy do koreňa 1. oddielu karty (KORENE `zapis_do_korena` – disk po
+/// **Krok 4:** `SKLENIK.TXT` (ak `aj_sklenik` – v okne nie je nové meno ani Wi-Fi), `API-TOKENY.TXT` (ak
+/// `aj_tokeny` – nezapisujú sa nové z PC) a **H357** `POLOHA.TXT` (obec kľúča u používateľa – vždy) zo zálohy do koreňa 1. oddielu karty (KORENE `zapis_do_korena` – disk po
 /// sektoroch, kontrola čítaním). Vráti mená vrátených súborov.
 pub fn vrat_prvy<D: Read + Write + Seek>(
     disk: &mut D,
@@ -509,7 +509,13 @@ pub fn vrat_prvy<D: Read + Write + Seek>(
         .ok_or("karta nemá tabuľku oddielov")?;
     let mut v = Vec::new();
     for (meno, vratit) in zk::SUBORY_PRVEHO {
-        let chce = vratit && if meno == "SKLENIK.TXT" { aj_sklenik } else { aj_tokeny };
+        // H357: obec (POLOHA.TXT) vždy – nová obec z okna sa zapíše až po zápise obrazu a starú prepíše
+        let chce = vratit
+            && match meno {
+                "SKLENIK.TXT" => aj_sklenik,
+                "API-TOKENY.TXT" => aj_tokeny,
+                _ => true,
+            };
         if let (true, Some(b)) = (chce, z.prvy(meno)) {
             oddiel::zapis_do_korena(disk, zaklad, meno, Some(b), unix_s)
                 .map_err(|e| format!("{meno}: {e}"))?;
@@ -807,6 +813,117 @@ mod skusky {
             drop(f);
             let _ = std::fs::remove_dir_all(&k);
         }
+    }
+
+    /// **H357:** „Zachovať nastavenia“ s kľúčom u používateľa (`rezim=pouzivatel`): po prepísaní novým obrazom
+    /// u používateľa ostane IPTV a adresa S3 (`API-TOKENY.TXT`), obec (`POLOHA.TXT` – vráti sa vždy, aj keď sa
+    /// zapisujú nové tokeny), `rezim=pouzivatel` a `hlasenia_von=ano` (`SKLENIK.TXT`) aj spárovanie S3 a nastavenia
+    /// IPTV a Domova na 2. oddiele.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h357_zachovanie_kluca_pouzivatela() {
+        let k = docasny("pouzivatel");
+        let cesta = k.join("kluc.img");
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&cesta)
+            .unwrap();
+        let s_nastavenim = |prvy: u64, n: &sklenik_karta::Nastavenie| {
+            let mut o = sklenik_karta::skusobny_obraz_skrateny(8192, prvy, 8);
+            let mut c = std::io::Cursor::new(&mut o);
+            for z in sklenik_karta::zaplaty_nastavenia(&mut c, &n.text()).unwrap() {
+                let d = z.data.len();
+                o[z.posun as usize..z.posun as usize + d].copy_from_slice(&z.data);
+            }
+            o
+        };
+        // starý kľúč u používateľa: súhlas s hláseniami áno, IPTV a S3, obec, 2. oddiel so spárovaním S3
+        let stary =
+            sklenik_karta::Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Default::default() };
+        f.write_all(&s_nastavenim(2_097_152, &stary)).unwrap();
+        f.set_len(KARTA * 512).unwrap();
+        let tokeny = b"iptv_server=http://iptv.example:8080\niptv_meno=rodina\niptv_heslo=tajne\ns3_adresa=http://s3.example\n";
+        let poloha = b"obec=Trnava sirka=48.4 dlzka=17.6\n";
+        oddiel::zapis_do_korena(&mut f, 8192 * 512, "API-TOKENY.TXT", Some(tokeny), 1_797_000_000).unwrap();
+        oddiel::zapis_do_korena(&mut f, 8192 * 512, "POLOHA.TXT", Some(poloha), 1_797_000_000).unwrap();
+        let z =
+            oddiel::vytvor(&mut f, KARTA, 0x0357_0001, oddiel::MENOVKA_KARTY, &mut |f| f.sync_all()).unwrap();
+        const DRUHE: [(&str, u64); 4] = [
+            ("ORCHIDEA/NASTAVENIA/S3/prihlasenie-1", 700),
+            ("ORCHIDEA/NASTAVENIA/S3/server-1", 60),
+            ("ORCHIDEA/NASTAVENIA/IPTV/zdroj-1", 400),
+            ("ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1", 120),
+        ];
+        let subory: Vec<oddiel::SuborNaOddiel> = DRUHE
+            .iter()
+            .map(|(c, n)| oddiel::SuborNaOddiel {
+                cesta: (*c).into(),
+                dlzka: *n,
+                cas: Some((0x5B8E, 0x9C20)),
+            })
+            .collect();
+        oddiel::zapis_subory(&mut f, &z, 1_797_000_000, &subory, &mut |i, w| {
+            w.write_all(&obsah(DRUHE[i].0, DRUHE[i].1))
+        })
+        .unwrap();
+        // 1. zistenie a záloha
+        let plan = zisti(&mut f).unwrap().expect("kľúč má 2. oddiel");
+        assert_eq!(
+            plan.prvy.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+            ["SKLENIK.TXT", "API-TOKENY.TXT", "POLOHA.TXT"]
+        );
+        assert_eq!(plan.zachovat.len(), DRUHE.len());
+        let koren = k.join(PRIECINOK);
+        let zal = zalohuj(&mut f, &plan, &koren, UNIX, &mut |_, _| {}).unwrap();
+        // 2. nový obraz u používateľa (súhlas nie – predvolené) cez celý kľúč
+        let novy =
+            s_nastavenim(8_388_608, &sklenik_karta::Nastavenie { pouzivatel: true, ..Default::default() });
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&novy).unwrap();
+        std::fs::write(k.join("obraz.img"), &novy).unwrap();
+        let v = crate::zip::druhy_oddiel_s_hybridom(
+            &mut f,
+            KARTA,
+            0x0357_0002,
+            &k.join("obraz.img"),
+            &[],
+            Some(&zal),
+            UNIX as i64,
+            &mut |_, _| {},
+            &mut |f| f.sync_all(),
+        );
+        assert_eq!(v.chyba(), None);
+        assert_eq!(v.zachovane, Some(Ok(DRUHE.len())));
+        // 3. 1. oddiel: nové tokeny z okna → API-TOKENY.TXT sa nevráti, obec áno
+        assert_eq!(vrat_prvy(&mut f, &zal, true, false, UNIX as i64).unwrap(), ["SKLENIK.TXT", "POLOHA.TXT"]);
+        // bez nových tokenov všetko
+        assert_eq!(
+            vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap(),
+            ["SKLENIK.TXT", "API-TOKENY.TXT", "POLOHA.TXT"]
+        );
+        let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
+        let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
+        assert!(n.pouzivatel, "rezim=pouzivatel ostal");
+        assert_eq!(n.hlasenia_von, Some(true), "súhlas s hláseniami ostal");
+        assert_eq!(zk::subor_prveho(&mut f, "API-TOKENY.TXT").unwrap(), tokeny);
+        assert_eq!(zk::subor_prveho(&mut f, "POLOHA.TXT").unwrap(), poloha);
+        // 2. oddiel: spárovanie S3, IPTV a Domov bajt po bajte
+        let z2 = v.oddiel.unwrap();
+        let zv = zk::Zvazok::otvor(&mut f, &z2).unwrap();
+        let na_karte = zv.subory(&mut f).unwrap();
+        for (c, d) in DRUHE {
+            let p = na_karte.iter().find(|p| p.cesta == c).unwrap_or_else(|| panic!("{c} chýba"));
+            let mut w = Vec::new();
+            zv.citaj_subor(&mut f, p, &mut w).unwrap();
+            assert_eq!(w, obsah(c, d), "{c}");
+        }
+        crate::obraz_s2::skusky::bez_chyb(&mut f, 0);
+        crate::obraz_s2::skusky::bez_chyb(&mut f, 1);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&k);
     }
 
     /// Záloha bez súborov na 2. oddiel (napr. len merania): 0 vrátených, nie `None` – inak sa SKLENIK.TXT nevráti.
