@@ -2600,6 +2600,9 @@ pub fn spusti() {
     let pid1 = std::process::id() == 1;
     // H302 (N0): panika ktoréhokoľvek vlákna procesu 1 do denníka jadra a záznamníka pádov (predtým len sériová linka)
     crate::posledna_sanca::zapni();
+    // H343: stav záznamníka pádov a výklad predošlého štartu pre riadok `STRAZCA_ZIVOTA start` (zberaču)
+    let mut zaznamnik_startu: (crate::strazca_zivota::Zaznamnik, Option<String>) =
+        (crate::strazca_zivota::Zaznamnik::Prazdny, None);
     if pid1 {
         let nova_verzia = crate::aktualizacia::spusteny_starterom();
         if !nova_verzia {
@@ -2624,6 +2627,7 @@ pub fn spusti() {
         let predosly = predosly_start();
         if !Path::new("/dev/pmsg0").exists() {
             hlas("záznamník pádov (R216): doska ho nemá – po reštarte nebude vidno, čo mu predchádzalo");
+            zaznamnik_startu = (crate::strazca_zivota::Zaznamnik::Nema, None);
         } else if predosly.is_empty() {
             hlas(
                 "záznamník pádov (R216): zapnutý, z predošlého štartu nič (prvý štart alebo vypnutie napájania)",
@@ -2631,6 +2635,8 @@ pub fn spusti() {
         } else {
             hlas(&format!("záznamník pádov (R216): PREDOŠLÝ ŠTART – posledných {} riadkov:", predosly.len()));
             let vyklad = vyklad_predosleho(&predosly);
+            // H343: výklad aj zberaču (doteraz len v miestnom denníku – po nečakanom štarte zberač dôvod nevidel)
+            zaznamnik_startu = (crate::strazca_zivota::Zaznamnik::Riadky(predosly.len()), vyklad.clone());
             // H275: blok dôkazu strážcu siete pôjde aj zberaču, keď sa zapne
             crate::strazca_siete::zapamataj_predosly(&predosly);
             for r in predosly {
@@ -3059,20 +3065,40 @@ pub fn spusti() {
         // R264: po aktualizácii prevzatý od štartéra (zariadenie sa nedá otvoriť dvakrát)
         match crate::aktualizacia::strazny_casovac(15) {
             Ok(f) => {
-                hlas(&format!(
-                    "strážny časovač: 15 s ({})",
-                    citaj("/sys/class/watchdog/watchdog0/identity").unwrap_or_else(|| "?".into())
-                ));
+                // H343: čas, ktorý ovládač skutočne nastavil (smie žiadaný zmeniť), a či posledný reštart urobil
+                // časovač – do denníka aj zberaču (overenie na každej doske bez sériovej linky)
+                let (nastaveny_s, bootstatus) = sys::stav_strazneho_casovaca(&f);
+                let c = crate::strazca_zivota::Casovac {
+                    ziadany_s: 15,
+                    nastaveny_s,
+                    identita: citaj("/sys/class/watchdog/watchdog0/identity").unwrap_or_default(),
+                    bootstatus,
+                };
+                let r = crate::strazca_zivota::riadok_startu(
+                    Some(&c),
+                    zaznamnik_startu.0,
+                    zaznamnik_startu.1.as_deref(),
+                );
+                hlas(&r);
+                crate::strazca_zivota::zapamataj(r);
                 Some(f)
             }
             Err(e) => {
                 hlas(&format!("strážny časovač nie je k dispozícii: {e}"));
+                let r = crate::strazca_zivota::riadok_startu(
+                    None,
+                    zaznamnik_startu.0,
+                    zaznamnik_startu.1.as_deref(),
+                );
+                crate::strazca_zivota::zapamataj(format!("{r} chyba_casovaca: {e}"));
                 None
             }
         }
     } else {
         None
     };
+    // H343: kŕmenie strážneho časovača zastavené (zaseknutý riadený reštart) – riadok raz
+    let mut krmenie_zastavene = false;
     // R113: udalosti jadra – KLÍČ spí, kým sa niečo nepripojí, alebo kým nie je čas na krok strážcu
     let udalosti = match sys::Udalosti::otvor() {
         Ok(u) => {
@@ -3571,9 +3597,20 @@ pub fn spusti() {
             // najnižšom takte); teplotu stráži pokus sám (cieľ + 3 °C → koniec), núdza strážcu ho tiež ukončí
             let uroven = nocny_zasah.as_ref().map_or(uroven, |z| z.uroven(uroven, hw.jadier()));
             nocny_nova_teplota = true;
-            // KLÍČ žije – nakŕmiť strážny časovač
+            // KLÍČ žije – nakŕmiť strážny časovač. H343: nie, keď prijatý riadený reštart dosku do minúty
+            // nereštartoval (zaseknuté vypínanie zariadení aj núdzový sysrq) – dokončí ho hardvér do 15 s
             if let Some(f) = strazny.as_mut() {
-                let _ = f.write_all(b"\0");
+                let prijaty = crate::aktualizacia::restart_prijaty_pred();
+                if crate::strazca_zivota::smie_krmit(prijaty) {
+                    let _ = f.write_all(b"\0");
+                } else if !krmenie_zastavene {
+                    krmenie_zastavene = true;
+                    hlas_aj_zberacu(&format!(
+                        "STRAZCA_ZIVOTA krmenie=zastavene dovod=riadeny_restart_uviazol po_s={} – dosku reštartuje \
+                         strážny časovač (H343)",
+                        prijaty.map_or(0, |d| d.as_secs())
+                    ));
+                }
             }
             if !len_sledovanie {
                 hw.uplatni(&uroven);
@@ -4351,6 +4388,10 @@ pub fn spusti() {
                     // H275: dôkaz strážcu siete z predošlého štartu zberaču a strážca siete (nie na serveri zberača –
                     // ten je zberačom sám)
                     crate::strazca_siete::posli_predosly_zberacu();
+                    // H343: strážny časovač (skutočný čas) a výklad predošlého štartu zberaču (raz)
+                    for r in crate::strazca_zivota::vezmi() {
+                        crate::zber::hlasenie(&r);
+                    }
                     if !crate::server_zberaca::je_server(n) {
                         crate::strazca_siete::spusti();
                     }

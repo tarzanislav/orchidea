@@ -42,6 +42,9 @@
 //!   tlačidle Domov (aj podržanom Späť) a po `FILM_VYSLEDOK` sa KLÍČ opýta `ZIJES`; Domov odpovie `ZIJEM`, až keď má
 //!   obrazovku a jeho slučka čaká na vstup ([`Potvrdenie`]). Bez odpovede v lehote KLÍČ skupinu ukončí (SIGTERM,
 //!   po 2 s SIGKILL, proces v stave D opustí) a Domov spustí znova ([`PoistkaDomova`], [`Ukoncenie`]).
+//!   **H343 (21. 12. 2026):** navyše tep – KLÍČ sa raz za 10 s opýta `TEP`, vlákno vstupu odpovie `TEP_ZIJEM caka=…
+//!   vek_ms=…`; proces bez odpovede (2 otázky) alebo slučka mimo čakania 90 s sa obnoví tou istou cestou aj bez
+//!   tlačidla, tretia obnova za 10 min = riadený reštart krabičky (`strazca_zivota.rs`).
 //!
 //! - **Aplikácia hybridu** (H37, 6. 12. 2026 – `aplikacia_hybridu.rs`; zlúčenie H48): dlaždica súkromného doplnku
 //!   (S2) v poradí LÝRA → Server médií → S2 s menom a ikonou z jeho balíka na karte (vyrovnávacia pamäť
@@ -125,7 +128,7 @@ use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, OkrajeTv, StupnicaTv, VelkostPisma, sirka_plochy};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -1085,6 +1088,9 @@ struct Potvrdenie {
     obrazoviek: AtomicUsize,
     /// hlavná slučka práve čaká na vstup (`prijmi*`)
     caka_na_vstup: AtomicBool,
+    /// **H343:** kedy hlavná slučka naposledy začala alebo skončila čakanie (ms od [`zaciatok_procesu`]) – tep
+    /// procesu TV podľa toho pozná slučku, ktorá stojí mimo čakania
+    bod_cakania_ms: AtomicU64,
 }
 
 impl Potvrdenie {
@@ -1093,7 +1099,22 @@ impl Potvrdenie {
             otazka: AtomicBool::new(false),
             obrazoviek: AtomicUsize::new(0),
             caka_na_vstup: AtomicBool::new(false),
+            bod_cakania_ms: AtomicU64::new(0),
         }
+    }
+
+    /// **H343:** odpoveď na tep správcu systému (`teraz_ms` od štartu procesu): slučka čaká na vstup? a vek posledného
+    /// bodu čakania. Odpovedá vlákno vstupu – aj keď hlavná slučka stojí.
+    fn tep(&self, teraz_ms: u64) -> String {
+        crate::strazca_zivota::odpoved_tepu(
+            self.caka_na_vstup.load(Ordering::SeqCst),
+            teraz_ms.saturating_sub(self.bod_cakania_ms.load(Ordering::SeqCst)),
+        )
+    }
+
+    /// **H343:** hlavná slučka prešla bodom čakania (začiatok alebo koniec `prijmi*`).
+    fn bod_cakania(&self, teraz_ms: u64) {
+        self.bod_cakania_ms.store(teraz_ms, Ordering::SeqCst);
     }
 
     /// Vlákno vstupu dostalo `ZIJES` – `true` = odpovedať hneď (slučka čaká na vstup a obrazovka je otvorená).
@@ -1104,11 +1125,13 @@ impl Potvrdenie {
 
     /// Hlavná slučka začína čakať na vstup – `true` = odpovedať (čakajúca otázka a otvorená obrazovka).
     fn zacni_cakanie(&self) -> bool {
+        self.bod_cakania(ms_od_zaciatku());
         self.caka_na_vstup.store(true, Ordering::SeqCst);
         self.skus()
     }
 
     fn skonci_cakanie(&self) {
+        self.bod_cakania(ms_od_zaciatku());
         self.caka_na_vstup.store(false, Ordering::SeqCst);
     }
 
@@ -1119,6 +1142,12 @@ impl Potvrdenie {
 }
 
 static POTVRDENIE: Potvrdenie = Potvrdenie::nove();
+
+/// **H343:** milisekundy od prvého volania v tomto procese (monotónne hodiny) – čas bodov čakania pre tep.
+fn ms_od_zaciatku() -> u64 {
+    static ZACIATOK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ZACIATOK.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 
 /// H43: riadok odpovede pre správcu systému.
 const ODPOVED_ZIJEM: &str = "ZIJEM";
@@ -2922,6 +2951,11 @@ pub fn prikaz() -> i32 {
                 if POTVRDENIE.otazka() {
                     println!("{ODPOVED_ZIJEM}");
                 }
+                continue;
+            }
+            // H343: tep správcu systému – odpovie toto vlákno vždy (aj počas filmu a keď hlavná slučka pracuje)
+            if r.trim() == crate::strazca_zivota::OTAZKA_TEPU {
+                println!("{}", POTVRDENIE.tep(ms_od_zaciatku()));
                 continue;
             }
             // H73: softvérová hlasitosť (KLÍČ: hlasitosť nejde cez CEC) – úroveň pre prehrávač hneď, aj počas filmu
@@ -8671,6 +8705,8 @@ struct PoistkaDomova {
     spusteny: Instant,
     tlacidlo: Option<Otazka>,
     film: Option<Otazka>,
+    /// **H343:** tep procesu TV – pravidelná otázka aj bez tlačidla (zamrznutý Domov sa obnoví sám)
+    tep: crate::strazca_zivota::TepTv,
 }
 
 /// H43: Domov neodpovedal – koľko sekúnd a na čo.
@@ -8682,7 +8718,12 @@ struct Zlyhanie {
 
 impl PoistkaDomova {
     fn nova(spusteny: Instant) -> PoistkaDomova {
-        PoistkaDomova { spusteny, tlacidlo: None, film: None }
+        PoistkaDomova {
+            spusteny,
+            tlacidlo: None,
+            film: None,
+            tep: crate::strazca_zivota::TepTv::novy(spusteny),
+        }
     }
 
     /// Tlačidlo Domov alebo podržané Späť: `true` = poslať Domovu `ZIJES` (nová otázka; čakajúca sa nepredlžuje).
@@ -8699,6 +8740,10 @@ impl PoistkaDomova {
     /// Riadok Domova (aj preposlaný riadok prehrávača `TV …`): `true` = poslať Domovu `ZIJES`.
     fn riadok(&mut self, r: &str, teraz: Instant) -> bool {
         let r = r.trim();
+        // H343: odpoveď na tep – znak života procesu TV (otázku poistky H43 nemení)
+        if self.tep.odpoved(r, teraz) {
+            return false;
+        }
         let r = r.strip_prefix("TV ").unwrap_or(r);
         if r == ODPOVED_ZIJEM {
             self.tlacidlo = None;
@@ -8743,6 +8788,12 @@ impl PoistkaDomova {
     /// Najbližší termín (hlavná slučka KLÍČA sa vtedy prebudí) – len keď sa čaká na odpoveď.
     fn termin(&self) -> Option<Instant> {
         [self.tlacidlo, self.film].into_iter().flatten().map(|o| o.do_).min()
+    }
+
+    /// **H343:** termín poistky alebo tepu (ďalšia otázka raz za 10 s, lehota odpovede) – čo je skôr.
+    fn termin_s_tepom(&self) -> Instant {
+        let tep = self.tep.termin();
+        self.termin().map_or(tep, |t| t.min(tep))
     }
 }
 
@@ -8864,6 +8915,11 @@ pub struct RiadenieTv {
     odpovede: Vec<String>,
     /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     klon_ziadost: bool,
+    /// **H343:** obnovy Domova tepom v okne 10 min (stupňovanie na riadený reštart krabičky)
+    eskalacia: crate::strazca_zivota::Eskalacia,
+    /// **H343:** dôvod riadeného reštartu po opakovaných obnovách – vyberie ho hlavná slučka cez
+    /// [`RiadenieTv::restart_po_opusteni`] (tá istá cesta ako opustený prehrávač H198)
+    restart_tepom: Option<String>,
 }
 
 /// **H327:** riadok Domova „človek v Nastaveniach zvolil Kópiu systému“ – správca systému urobí prehľad diskov
@@ -8952,6 +9008,8 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
+        // H343: odpoveď na tep – nejde do záznamu
+        t if crate::strazca_zivota::je_odpoved_tepu(t) => RiadokDomova::LenPoistke,
         t if let Some(u) = crate::predchladenie::udalost_z_riadku(t) => RiadokDomova::Predchladenie(u),
         t if crate::otazka::odpoved_z_riadku(t).is_some() => RiadokDomova::Odpoved(t),
         t if let Some((n, cierna)) = setric_z_riadku(t) => RiadokDomova::Setric(n, cierna),
@@ -9102,6 +9160,7 @@ impl RiadenieTv {
                 let teraz = Instant::now();
                 let mut koniec = false;
                 let mut opytat = false;
+                let mut tep_otazka = false;
                 loop {
                     match riadky.try_recv() {
                         Ok(r) => {
@@ -9176,7 +9235,24 @@ impl RiadenieTv {
                     (FazaTv::Ukoncuje { skupina: pid, ukoncenie }, Krok::Nic)
                 } else if hybrid_neskoncil.is_some() {
                     (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
-                } else if let Some(z) = poistka.krok(teraz) {
+                } else if let Some(z) = poistka.krok(teraz).or_else(|| {
+                    // H343: tep – až po vybratí riadkov (odpoveď, ktorá čakala v rúre, sa neráta ako chýbajúca)
+                    match poistka.tep.krok(teraz) {
+                        crate::strazca_zivota::KrokTepu::Zlyhanie(z) => {
+                            let d = format!("{} {} s", z.dovod, z.sekund);
+                            // tretia obnova tepom za 10 min – obnova Domova nepomáha, riadený reštart krabičky
+                            if let Some(dovod) = self.eskalacia.obnova(teraz, &d) {
+                                self.restart_tepom = Some(dovod);
+                            }
+                            Some(Zlyhanie { sekund: z.sekund, dovod: z.dovod })
+                        }
+                        crate::strazca_zivota::KrokTepu::Opytaj => {
+                            tep_otazka = true;
+                            None
+                        }
+                        crate::strazca_zivota::KrokTepu::Nic => None,
+                    }
+                }) {
                     // H43: Domov neodpovedal – celá skupina (Domov aj prehrávač) sa ukončí, Domov sa spustí znova
                     h.push(format!("TV (A8): Domov neodpovedal {} s – obnovujem ({})", z.sekund, z.dovod));
                     self.prehrava = false;
@@ -9188,9 +9264,12 @@ impl RiadenieTv {
                     }
                     (FazaTv::Ukoncuje { skupina: pid, ukoncenie }, Krok::Nic)
                 } else {
+                    use std::io::Write;
                     if opytat {
-                        use std::io::Write;
                         let _ = writeln!(vstup, "{OTAZKA_ZIJES}");
+                    }
+                    if tep_otazka {
+                        let _ = writeln!(vstup, "{}", crate::strazca_zivota::OTAZKA_TEPU);
                     }
                     (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
                 }
@@ -9213,6 +9292,13 @@ impl RiadenieTv {
                             h.push(format!(
                                 "TV (A8): procesy Domova neskončili ani po SIGKILL (stav {stavy}) – opúšťam ich"
                             ));
+                            // H343: opustené procesy Domova sa rátajú ako neúspešná obnova
+                            if let Some(dovod) = self.eskalacia.obnova(
+                                Instant::now(),
+                                &format!("procesy Domova neskončili ani po SIGKILL, stav {stavy}"),
+                            ) {
+                                self.restart_tepom = Some(dovod);
+                            }
                         }
                         // H48: Domov končil kvôli aplikácii hybridu – hybrid sa spustí (Domov až po ňom)
                         if self.odovzdaj_hybridu(&mut h) {
@@ -9355,7 +9441,7 @@ impl RiadenieTv {
         match &self.faza {
             // H48: Domov končí kvôli hybridu – prebudiť sa po lehote konca
             FazaTv::Bezi { .. } if let Some((_, od)) = &self.hybrid => Some(*od + LEHOTA_KONCA_PRED_HYBRIDOM),
-            FazaTv::Bezi { poistka, .. } => poistka.termin(),
+            FazaTv::Bezi { poistka, .. } => Some(poistka.termin_s_tepom()),
             FazaTv::Ukoncuje { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
             // H67: Domov odovzdáva obrazovku meraniu – koniec procesu a uvoľnenie obrazovky načas
             FazaTv::Odovzdava { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
@@ -9464,6 +9550,10 @@ impl RiadenieTv {
     /// **H198 N1:** treba riadený reštart pre opustený prehrávač? Hlavná slučka volá každé kolo (`zije` – stav
     /// procesu v `/proc`); dôvod raz.
     pub fn restart_po_opusteni(&mut self, teraz: Instant, zije: impl Fn(i32) -> bool) -> Option<String> {
+        // H343: obnova Domova tepom opakovane nepomohla – dôvod raz
+        if let Some(d) = self.restart_tepom.take() {
+            return Some(d);
+        }
         if self.opustene.is_empty() {
             return None;
         }
@@ -10856,6 +10946,113 @@ mod skusky {
         // obrazovka uvoľnená – Domov sa spúšťa v najbližšom kroku
         r.faza = FazaTv::Uvolnena;
         assert!(r.termin().is_some_and(|t| t <= Instant::now()));
+    }
+
+    /// **H343:** tep procesu TV v riadení Domova – zdravý Domov dostane otázku `TEP` a jeho odpoveď nejde do záznamu;
+    /// Domov, ktorý neodpovie na dve otázky po sebe, KLÍČ ukončí (SIGTERM skupine) a spustí znova o 2 s; tretia
+    /// obnova tepom za 10 min dá dôvod riadeného reštartu krabičky (cesta opusteného prehrávača H198).
+    #[test]
+    fn h343_tep_obnovi_zamrznuty_domov() {
+        use crate::strazca_zivota::{KrokTepu, LEHOTA_TEPU, OTAZKA_TEPU, TepTv, odpoved_tepu};
+        assert_eq!(
+            riadok_domova(&odpoved_tepu(true, 12)),
+            RiadokDomova::LenPoistke,
+            "odpoveď nejde do záznamu"
+        );
+        assert_eq!(riadok_domova(OTAZKA_TEPU), RiadokDomova::Zaznam(OTAZKA_TEPU));
+        // zdravý Domov: po rozbehu otázka, odpoveď zo vstupného vlákna, nič do záznamu, Domov beží ďalej
+        let (mut dieta, mut r, tx) = falosny_domov();
+        let stary = Instant::now() - Duration::from_secs(300);
+        if let FazaTv::Bezi { poistka, .. } = &mut r.faza {
+            *poistka = PoistkaDomova::nova(stary);
+        }
+        assert_eq!(r.krok(true), (Krok::Nic, Vec::new()), "otázka tepu nie je riadok záznamu");
+        assert!(r.termin().is_some_and(|t| t <= Instant::now() + LEHOTA_TEPU), "lehota odpovede budí slučku");
+        tx.send(odpoved_tepu(true, 3)).unwrap();
+        tx.send("TV Domov: kláves".to_string()).unwrap();
+        let (k, h) = r.krok(true);
+        assert_eq!((k, h), (Krok::Nic, vec!["TV (A8): TV Domov: kláves".to_string()]));
+        assert!(matches!(r.faza, FazaTv::Bezi { .. }));
+        // odpoveď na tep nie je odpoveďou poistky H43 (čakajúca otázka tlačidla ostáva)
+        let mut p = PoistkaDomova::nova(stary);
+        assert!(p.tlacidlo(Instant::now(), false));
+        assert!(!p.riadok(&odpoved_tepu(true, 3), Instant::now()));
+        assert!(p.tlacidlo.is_some() && p.termin().is_some());
+        // zamrznutý Domov: jedna otázka už ostala bez odpovede, druhá práve vypršala
+        let teraz = Instant::now();
+        let zamrznuty = |od: Instant| {
+            let mut tep = TepTv::novy(stary);
+            assert_eq!(tep.krok(od), KrokTepu::Opytaj);
+            assert_eq!(tep.krok(od + LEHOTA_TEPU), KrokTepu::Nic);
+            assert_eq!(tep.krok(od + Duration::from_secs(10)), KrokTepu::Opytaj);
+            tep
+        };
+        if let FazaTv::Bezi { poistka, .. } = &mut r.faza {
+            poistka.tep = zamrznuty(teraz - Duration::from_secs(16));
+        }
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert!(
+            h.iter().any(|t| t.contains("Domov neodpovedal") && t.contains("tep H343: proces TV neodpovedá")),
+            "{h:?}"
+        );
+        assert!(matches!(r.faza, FazaTv::Ukoncuje { .. }) && !r.prehrava());
+        let _ = dieta.wait(); // SIGTERM skupine – `cat` skončí
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::ObnovObrazovku);
+        assert!(h.iter().any(|t| t.contains("Domov znova o 2 s")), "{h:?}");
+        assert_eq!(r.pady.spolu, 0, "obnova tepom nie je pád Domova");
+        assert_eq!(
+            r.restart_po_opusteni(Instant::now(), |_| true),
+            None,
+            "prvá obnova – bez reštartu krabičky"
+        );
+        drop(tx);
+        // druhá a tretia obnova v okne 10 min – dôvod riadeného reštartu raz
+        for i in 2..=3 {
+            let (mut dieta, mut dalsi, tx) = falosny_domov();
+            dalsi.eskalacia = std::mem::take(&mut r.eskalacia);
+            if let FazaTv::Bezi { poistka, .. } = &mut dalsi.faza {
+                *poistka = PoistkaDomova::nova(stary);
+                poistka.tep = zamrznuty(Instant::now() - Duration::from_secs(16));
+            }
+            let (_, h) = dalsi.krok(true);
+            assert!(h.iter().any(|t| t.contains("tep H343")), "{i}: {h:?}");
+            let _ = dieta.wait();
+            let d = dalsi.restart_po_opusteni(Instant::now(), |_| true);
+            if i < 3 {
+                assert_eq!(d, None, "druhá obnova – ešte nie");
+            } else {
+                let d = d.expect("tretia obnova za 10 min – riadený reštart");
+                assert!(d.contains("strážca života (H343)") && d.contains("3×"), "{d}");
+                assert_eq!(dalsi.restart_po_opusteni(Instant::now(), |_| true), None, "dôvod len raz");
+            }
+            r.eskalacia = std::mem::take(&mut dalsi.eskalacia);
+            drop(tx);
+        }
+    }
+
+    /// **H343:** odpoveď Domova na tep – slučka čakajúca na vstup (pokoj aj film) hlási `caka=1`; mimo čakania vek
+    /// posledného bodu čakania (začiatok aj koniec `prijmi*` ho posúva).
+    #[test]
+    fn h343_odpoved_domova_na_tep() {
+        let p = Potvrdenie::nove();
+        assert_eq!(p.tep(5_000), "TEP_ZIJEM caka=0 vek_ms=5000", "slučka ešte nečakala – vek od štartu");
+        p.bod_cakania(6_000);
+        p.caka_na_vstup.store(true, Ordering::SeqCst);
+        assert_eq!(p.tep(3_600_000), "TEP_ZIJEM caka=1 vek_ms=3594000", "čaká (film, pokoj) – zdravá");
+        p.bod_cakania(3_600_100);
+        p.caka_na_vstup.store(false, Ordering::SeqCst);
+        assert_eq!(p.tep(3_600_250), "TEP_ZIJEM caka=0 vek_ms=150", "pracuje 150 ms");
+        assert_eq!(p.tep(3_700_100), "TEP_ZIJEM caka=0 vek_ms=100000", "stojí 100 s");
+        assert_eq!(p.tep(0), "TEP_ZIJEM caka=0 vek_ms=0", "hodiny nejdú dozadu – bez pretečenia");
+        // skutočné body čakania posúvajú čas
+        let p = Potvrdenie::nove();
+        p.zacni_cakanie();
+        assert!(p.caka_na_vstup.load(Ordering::SeqCst));
+        p.skonci_cakanie();
+        let (caka, vek) = crate::strazca_zivota::rozbor_odpovede(&p.tep(ms_od_zaciatku())).unwrap();
+        assert!(!caka && vek < 60_000, "{vek}");
     }
 
     #[test]

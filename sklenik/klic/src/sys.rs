@@ -111,6 +111,10 @@ const ETHTOOL_SEEE: u32 = 0x45;
 const SC_PAGESIZE: c_int = 30;
 const SWAP_FLAG_PREFER: c_int = 0x8000;
 const WDIOC_SETTIMEOUT: c_ulong = 0xC004_5706;
+/// H343: skutočne nastavený čas strážneho časovača (`_IOR('W', 7, int)`).
+const WDIOC_GETTIMEOUT: c_ulong = 0x8004_5707;
+/// H343: stav po štarte (`_IOR('W', 2, int)`) – bit `WDIOF_CARDRESET` = posledný reštart urobil časovač.
+const WDIOC_GETBOOTSTATUS: c_ulong = 0x8004_5702;
 const AF_NETLINK: u16 = 16;
 const SOCK_RAW: c_int = 3;
 const SOCK_NONBLOCK: c_int = 0o4000;
@@ -588,6 +592,18 @@ pub fn nastav_strazny_casovac(f: &std::fs::File, sekund: c_int) -> io::Result<()
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// **H343:** čas, ktorý ovládač strážneho časovača skutočne nastavil (s), a stav po štarte (`WDIOC_GETBOOTSTATUS`) –
+/// ovládač smie žiadaný čas zmeniť (hranice hardvéru); `None` = ovládač údaj nedá.
+pub fn stav_strazneho_casovaca(f: &std::fs::File) -> (Option<c_int>, Option<u32>) {
+    use std::os::fd::AsRawFd;
+    let citaj = |poziadavka: c_ulong| {
+        let mut h: c_int = 0;
+        // SAFETY: ukazovateľ na c_int, žije počas volania; deskriptor patrí f.
+        (unsafe { ioctl(f.as_raw_fd(), poziadavka, &mut h as *mut c_int) } >= 0).then_some(h)
+    };
+    (citaj(WDIOC_GETTIMEOUT), citaj(WDIOC_GETBOOTSTATUS).map(|b| b as u32))
 }
 
 /// R264: má deskriptor prežiť spustenie iného programu (exec)? Strážny časovač sa takto odovzdá novej verzii
