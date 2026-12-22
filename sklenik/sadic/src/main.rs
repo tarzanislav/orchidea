@@ -59,6 +59,9 @@ mod obraz_s2;
 mod oddiely;
 #[cfg(windows)]
 mod okno;
+/// H371: príprava kľúča pred zápisom (atribúty, zväzky, rozloženie) a obnova spojenia počas zápisu.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod priprava;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rozbal;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -792,6 +795,34 @@ mod platforma {
         }
     }
 
+    /// Chyba otvorenia disku: zrozumiteľná hláška kľúča (H371) ostane, ako je; iná dostane radu „spustite ako správca“.
+    fn chyba_otvorenia(cislo: u32, e: std::io::Error) -> Chyba {
+        if crate::priprava::je_chyba_kluca(&e) {
+            Chyba(1, s_dennikom(e.to_string()))
+        } else {
+            Chyba(1, format!("disk {cislo}: {e} (spustite ako správca)"))
+        }
+    }
+
+    /// H371: chyba prípravy kľúča – zrozumiteľná hláška ostane, iná dostane úvod.
+    fn chyba_pripravy(e: std::io::Error) -> Chyba {
+        if crate::priprava::je_chyba_kluca(&e) {
+            Chyba(1, e.to_string())
+        } else {
+            Chyba(1, format!("kľúč sa nedá pripraviť na zápis: {e}"))
+        }
+    }
+
+    /// H371: k chybe druhý riadok s cestou k denníku prípravy a zápisu kľúča (ak už nie je).
+    fn s_dennikom(e: String) -> String {
+        match windows::cesta_dennika() {
+            Some(p) if p.exists() && !e.contains("Podrobný denník zápisu:") => {
+                format!("{e}\nPodrobný denník zápisu: {}", p.display())
+            }
+            _ => e,
+        }
+    }
+
     /// Disky, na ktoré sa smie zapisovať (pre okno).
     pub fn povolene_disky(dovol_virtualny: bool) -> Vec<InfoDisku> {
         windows::disky().into_iter().filter(|d| disk::posud(d, dovol_virtualny).is_ok()).collect()
@@ -957,8 +988,7 @@ mod platforma {
         if u.zapisovat && !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
         }
-        let mut zariadenie = Disk::otvor(u.disk, u.zapisovat)
-            .map_err(|e| Chyba(1, format!("disk {}: {e} (spustite ako správca)", u.disk)))?;
+        let mut zariadenie = Disk::otvor(u.disk, u.zapisovat).map_err(|e| chyba_otvorenia(u.disk, e))?;
         if zariadenie.info != d {
             return Err(Chyba(2, "disk sa medzitým zmenil (vymenená karta?) – nič sa nezapísalo".into()));
         }
@@ -981,10 +1011,12 @@ mod platforma {
         } else {
             None
         };
-        if u.zapisovat {
-            zariadenie.uvolni_oddiely();
-        }
         let mut zvysok = || -> Vysledok<String> {
+            // H371: kľúč sa pripraví sám (zväzky, atribúty, rozloženie MBR/GPT, začiatok a koniec disku) – až po
+            // zálohe údajov starej karty; chyba tu už nesie poznámku o zálohe na PC
+            if u.zapisovat {
+                zariadenie.priprav_na_zapis().map_err(chyba_pripravy)?;
+            }
             let zrusene = || Chyba(1, "zrušené – karta nie je úplná, zapíšte ju znova".into());
             let mut kus = vec![0u8; KUS];
             // odtlačok každého kusu – pri chybe povie, kde na karte je problém
@@ -1131,7 +1163,9 @@ mod platforma {
                     .map_or(String::new(), |o| format!(" – prvý rozdiel v oblasti {} MB", o / 1_000_000));
                 return Err(Chyba(
                     1,
-                    format!("OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)"),
+                    format!(
+                        "OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená alebo môže mať falošnú kapacitu)"
+                    ),
                 ));
             }
             // H182 (H188 D3b): súbory na 2. oddiel (S2, pamäť Domova) sa nezapísali – záznam oddielu sa nezapísal, karta
@@ -1160,6 +1194,11 @@ mod platforma {
             Ok(ocakavany.to_string())
         };
         let r = zvysok();
+        // H371: pri chybe zápisu cesta k denníku prípravy a zápisu kľúča (len na tomto PC)
+        let r = match r {
+            Err(Chyba(k, e)) if u.zapisovat => Err(Chyba(k, s_dennikom(e))),
+            r => r,
+        };
         // H263: zlyhanie po zálohe – záloha ostáva na PC a Zapisovač povie presne kde
         match (r, &zaloha) {
             (Err(Chyba(k, e)), Some((z, _))) => {
@@ -1549,8 +1588,7 @@ mod platforma {
 
     pub fn zaloha(cislo: u32, cesta: &str, a: &Argumenty) -> Vysledok<()> {
         let d = povolene(cislo, a.dovol_virtualny)?;
-        let mut zariadenie = Disk::otvor(cislo, false)
-            .map_err(|e| Chyba(1, format!("disk {cislo}: {e} (spustite ako správca)")))?;
+        let mut zariadenie = Disk::otvor(cislo, false).map_err(|e| chyba_otvorenia(cislo, e))?;
         let mut f = File::create(cesta)?;
         let mut kus = vec![0u8; KUS];
         let mut h = Hasovac::novy();
@@ -1596,12 +1634,11 @@ mod platforma {
         if !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
         }
-        let mut z = Disk::otvor(cislo, true)
-            .map_err(|e| Chyba(1, format!("disk {cislo}: {e} (spustite ako správca)")))?;
+        let mut z = Disk::otvor(cislo, true).map_err(|e| chyba_otvorenia(cislo, e))?;
         if z.info != d {
             return Err(Chyba(2, "disk sa medzitým zmenil (vymenená karta?) – nič sa nezapísalo".into()));
         }
-        z.uvolni_oddiely();
+        z.priprav_na_zapis().map_err(|e| Chyba(1, s_dennikom(chyba_pripravy(e).1)))?;
         Ok(z)
     }
 
