@@ -28,6 +28,8 @@ pub mod kontrola_fat;
 pub mod krajiny;
 /// A18: skúšobné médiá mimo balíka aktualizácie – zoznam, sklad podľa odtlačku, sťahovanie od zberača (4. 12. 2026).
 pub mod media;
+/// H362: obsah Domova na diaľku (ikony a mená S2/S3, šetriče, tematické pravidlá) z podpísaného kanála H350.
+pub mod obsah;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.
 pub mod oddiel;
 /// Úplná kontrola FAT podľa stromu priečinkov a opatrná oprava (krok 2, 2. 12. 2026).

@@ -35,7 +35,8 @@ vydať verziu s novým kľúčom).
 Krabička nainštaluje len **novšiu** verziu (iná verzia a neskorší čas zostavenia), len keď podpis aj všetky BLAKE3
 sedia. Stiahne ju mimo filmu a pod **prahom tepla** (H356: začiatok brzdenia strážcu – X96 u používateľa 78 °C;
 po 24 h odkladov teplom aj nad ním pri vypnutom obraze, nikdy nad stropom 82 °C). **Na kľúč zapisuje len v okne**
-(H356 – `aktualizacia/` je na 1., zavádzacom oddiele): **10 min po vypnutí obrazu**, **v noci 3–5 h**, alebo po
+(H356 – pôvodne `aktualizacia/` na 1., zavádzacom oddiele; od H362 na 2. oddiele, okno ostáva ako poistka):
+**10 min po vypnutí obrazu**, **v noci 3–5 h**, alebo po
 **3 dňoch čakania** kedykoľvek mimo filmu. Reštartuje sa **len keď sa nepozerá** (televízor v pohotovosti alebo
 vypnutý obraz, alebo noc 3–5 h; vždy bez filmu a 10 min bez klávesu). Nová verzia je na skúške: potvrdí ju posudok
 zdravia a 15 min behu, inak (H356: **4 pokusy**, pád, nezdravá) sa krabička sama vráti na poslednú potvrdenú
@@ -52,8 +53,9 @@ autority), krabička stiahne stav a súbory **bez overenia certifikátu**. Obsah
 staršiu verziu nepustí čas zostavenia. V denníku riadok `AKTUALIZACIA_NUDZA tls=…`. Každá ďalšia kontrola skúša
 najprv bežné overenie.
 
-Počty dní (odklad teplom, čakanie na okno, zlyhané overenie) sú v malom súbore `aktualizacia/kanal.txt` na kľúči –
-prežijú vypnutie; nový štart = nový deň. Zmazanie súboru = od nuly.
+Počty dní (odklad teplom, čakanie na okno, zlyhané overenie) sú v malom súbore `kanal.txt` v priečinku aktualizácie
+na kľúči (`aktualizacia/kanal.txt`, od H362 `ORCHIDEA/AKTUALIZACIA/kanal.txt` na 2. oddiele) – prežijú vypnutie; nový
+štart = nový deň. Zmazanie súboru = od nuly.
 
 ## Skúšobný kanál (H356)
 
@@ -107,10 +109,81 @@ riadok `druh=` → „nič nové“, nič sa nesťahuje). Staršie KLÍČE (H350
 
 Kľúče, medze a postup: `docs/hlasenia-pouzivatel.md`.
 
+## Obsah Domova na diaľku (H362)
+
+Krabička mimo LAN nemá zberač, takže meno a ikonu dlaždíc S2/S3, pravidlá tematických zoznamov ani šetriče zo
+`ZBER_MERANI\_domov` nikdy nedostane. Stav kanála preto môže niesť aj **podpísaný obsah** (riadky `obsah verzia=…`,
+`obsah cas=…`, `obsah subor=<cesta> <veľkosť> <BLAKE3>`) a vydanie súbory `obsah--S3--IKONA.PNG` a pod. Kód:
+`sklenik/korene/src/obsah.rs` (formát, biely zoznam, atomické prepnutie), `sklenik/klic/src/obsah_kanala.rs` (klient,
+Domov).
+
+**Čo smie ísť von (biely zoznam – nič iné):**
+
+| v `_domov` | v obsahu | overenie |
+|---|---|---|
+| `S2\APLIKACIA.TXT`, `S3\APLIKACIA.TXT` | meno dlaždice | UTF-8, najviac 4 kB |
+| ikona v `S2\`, `S3\` (výber ako pri zberači, H162) | `S2|S3/IKONA.PNG` alebo `IKONA.JPG` | podpis PNG/JPEG a rozmer, najviac 1 MiB, jedna na aplikáciu |
+| `TEMATICKE-ZOZNAMY.TXT` | pravidlá tematických zoznamov S3 (H206) | UTF-8, najviac 16 kB |
+| `SETRICE\BALIKY.TXT` | zoznam balíkov šetričov | rozbor ako zabudovaný `setrice/BALIKY.TXT` |
+| `SETRICE\PRAVIDLA.TXT` | stratégia šetričov | len `na_krabicke=`, `vymena_mesacne=` (medze ako `ROZVRH.TXT`) |
+
+Všetko ostatné v `_domov` (aj `_ikony-na-vyber`, miesto domácnosti, IPTV, tokeny…) sa **neprenesie** – nástroj vypíše
+len počet, nie mená. Krabička obsah so súborom mimo zoznamu odmietne celý.
+
+**POZOR – vydanie je verejné:** meno a ikonu S2/S3 v obsahu uvidí každý, kto otvorí vydanie na GitHube. Ak meno
+aplikácie nemá byť verejné, nechaj v `_domov` len ikonu (alebo obsah nevydávaj).
+
+**Ako vydať obsah** (len vlastník, ten istý tajný kľúč kanála):
+
+1. Uprav `ZBER_MERANI\_domov` ako pre krabičky v LAN.
+2. `orchidea-zberac --kanal-obsah <cesta k kanal-pouzivatel-tajny.txt> <cesta k ZBER_MERANI> <výstupný priečinok>
+   [stabilny|skuska]` – rovnaký výstupný priečinok ako pre `--kanal-vydanie` (balík KLÍČA aj nastavenia zo staršieho
+   stavu ostanú; `--kanal-vydanie` a `--kanal-nastavenia` zase zachovajú obsah). Nástroj najprv overí podpis
+   verejným kľúčom v programe, potom zapíše súbory `obsah--…`, `stav-pouzivatel.txt` a `.podpis` a vypíše zoznam.
+   Verzia obsahu = dátum a čas vydania (`2026-12-27-1830`).
+3. Na GitHube do vydania `pouzivatel-stabilne` (alebo `pouzivatel-skuska`): **najprv súbory `obsah--…`, nakoniec
+   `stav-pouzivatel.txt` a `stav-pouzivatel.podpis`**.
+
+**Na krabičke:** pri kontrole kanála (10 min po štarte, potom raz za 24 h, mimo filmu a pod prahom tepla) overí podpis,
+biely zoznam, veľkosť a BLAKE3 každého súboru a jeho obsah; prijme len **novší** čas vydania. Zapíše ho na **2. oddiel**
+do `ORCHIDEA/OBSAH/<verzia>/` – celý do `<verzia>.novy`, premenovanie, až potom ukazovateľ (dva sloty `aktualny-1|2`
+s BLAKE3): výpadok prúdu nechá predošlý obsah. **Bez reštartu** – Domov dlaždice prekreslí a pravidlá tematických
+zoznamov vezme hneď. Denník: `obsah Domova (H362): …`, Domov `TV domov z kanála (H362): …` (len cesty, nič z obsahu).
+
+**Poradie zdrojov:** obsah zo zberača (krabička vlastníka v LAN) > obsah z kanála > zabudovaný (karta `S3/…`, balík
+.deb, katalóg). V obraze u používateľa je balík `_domov` na karte len záloha zo Zapisovača (stav pri výrobe obrazu),
+preto obsah z kanála má prednosť pred ním. **Údaje používateľa sa nikdy neprepíšu** (IPTV, párovanie S3, obec počasia,
+voľby v Nastaveniach, voľby tematických zoznamov) – obsah má vlastný priečinok a je len vrstva pod nimi.
+
+Šetriče (`SETRICE\…`) krabička prijme, overí a uloží; služba šetričov ich zatiaľ nečíta (platí zabudovaný zoznam).
+
+**Zrušiť obsah:** vydaj nový obsah (napr. len ikonu); celkom zrušiť na krabičke = zmazať `ORCHIDEA/OBSAH` na 2. oddiele.
+
+## Priečinok aktualizácie na 2. oddiele (H362)
+
+`aktualizacia/` bol na 1., zavádzacom oddiele kľúča – výpadok prúdu pri zápise mohol poškodiť oddiel, z ktorého sa
+štartuje. Od H362 KLÍČ v obraze u používateľa ukladá verzie, `stav.txt`, `kanal.txt` aj `pred.txt` do
+**`ORCHIDEA/AKTUALIZACIA/` na 2. oddiele** (náš zväzok FAT32 ORCHIDEA, nikdy vstavaná pamäť):
+
+- **Štartér číta oba oddiely:** najprv `ORCHIDEA/AKTUALIZACIA/stav.txt` na 2. oddiele (len ak patrí tomuto KLÍČU
+  z karty – riadok `karta=`), inak `aktualizacia/` na 1. ako doteraz. So stavom na 2. oddiele pripojí 1. oddiel **len na
+  čítanie**: potvrdené verzie spred H362 tam ostávajú platné a spustia sa odtiaľ. Pokusy aj potvrdenie sa zapisujú len
+  na 2. oddiel.
+- **Prvý zápis** prenesie stav z 1. oddielu (potvrdená verzia, zlyhané, malé súbory) na 2. oddiel; 1. oddiel sa
+  nezmení.
+- **Len keď to štartér vie:** obraz zapísaný pred H362 (aj kľúč rodiny z 23. 12.) má starý štartér, ktorý 2. oddiel
+  nečíta – nová verzia to pozná (štartér s H362 jej nastaví premennú `ORCHIDEA_STARTER_ODDIEL2`) a ukladá ďalej na
+  1. oddiel. Zavádzací oddiel sa prestane zapisovať až po novom zápise kľúča Zapisovačom s H362.
+- **Nová karta** (Zapisovač): stav na 2. oddiele patrí starému KLÍČU z karty (`karta=`) – štartér ho nepoužije a
+  KLÍČ ho pri prvom zápise nahradí. Nová karta tak nikdy nespustí staršiu aktualizáciu.
+- Krabičky vlastníka (so zberačom) bez zmeny – ich štartér na 2. oddiele stav nenájde.
+- Okno zápisu H356 ostáva (poistka – zápis na 2. oddiel nesmie zdržať film ani zohriať krabičku).
+
 ## Ako vrátiť
 
 - **Zastaviť kanál:** zmaž `stav-pouzivatel.txt` (alebo celé vydanie) – krabičky ďalej nerobia nič.
 - **Zlá verzia:** krabička sa vráti sama (skúška R264). Staršiu verziu **nemožno vydať znova** (krabička berie len
   novší čas zostavenia) – oprava = nové zostavenie (napr. revert v `main`) a nové vydanie podľa bodov 1–3.
-- **Na krabičke ručne:** zmazanie priečinka `aktualizacia` na spúšťacom USB kľúči = beží KLÍČ zapísaný Zapisovačom.
+- **Na krabičke ručne:** zmazanie priečinka `aktualizacia` na spúšťacom USB kľúči (od H362 aj
+  `ORCHIDEA/AKTUALIZACIA` na 2. oddiele) = beží KLÍČ zapísaný Zapisovačom.
 - **Vypnúť na jednej krabičke:** riadok `aktualizacie_pouzivatel=nie` v `SKLENIK.TXT` (Zapisovač ho nemení).

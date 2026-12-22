@@ -447,6 +447,13 @@ pub fn vezmi_novy() -> bool {
     NOVY_BALIK.swap(false, Ordering::SeqCst)
 }
 
+/// **H362:** vlákno kanála uložilo nový obsah Domova na kartu – hlavná slučka pošle Domovu ten istý riadok
+/// [`RIADOK_DOMOVU`] ako pri balíku zo zberača (Domov si obsah prevezme bez reštartu).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn ohlas_novy_obsah() {
+    NOVY_BALIK.store(true, Ordering::SeqCst);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Domov: karta a /run
 // ---------------------------------------------------------------------------------------------------------------

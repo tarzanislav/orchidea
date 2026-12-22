@@ -25,6 +25,15 @@
 //! **H356:** verzia z kanála používateľa má [`NAJVIAC_POKUSOV_BEZ_ZBERACA`] (4) pokusy (`najviac=` v `stav.txt`)
 //! a štart po vypnutí prúdu sa jej neráta ([`odpust_studeny`] – záznamník pádov); krabičky so zberačom bez zmeny.
 //!
+//! **H362 – priečinok aktualizácie na 2. oddiele** (obraz u používateľa): výpadok prúdu pri zápise nesmie poškodiť
+//! zavádzací (1.) oddiel. KLÍČ bez zberača ukladá verzie, stav aj malé súbory klienta do [`PRIECINOK_2`] na 2.
+//! oddiele spúšťacieho disku ([`pripoj_nosic`]) – **len keď štartér (KLÍČ z karty) vie 2. oddiel čítať** (premenná
+//! [`STARTER_2`], inak ako doteraz na 1. oddiel – obraz zapísaný pred H362). Pri prvom zápise sa stav z 1. oddielu
+//! prenesie ([`prenes_stav`]) a viaže sa na KLÍČ z karty (`karta=` – po novom zápise karty Zapisovačom sa starý stav
+//! na 2. oddiele nepoužije). Štartér číta **najprv 2. oddiel, potom 1.** ([`startuj`]); potvrdené verzie na 1. oddiele
+//! ostávajú platné (štartér ich nájde – [`do_pamate_z`]), 1. oddiel vtedy pripája len na čítanie. Krabičky vlastníka
+//! (so zberačom) bez zmeny.
+//!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
 //! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
@@ -41,6 +50,13 @@ use std::time::{Duration, Instant};
 
 /// Priečinok na karte (koreň oddielu FAT).
 pub const PRIECINOK: &str = "aktualizacia";
+/// **H362:** priečinok aktualizácie na 2. (dátovom) oddiele spúšťacieho disku – obraz u používateľa.
+pub const PRIECINOK_2: &str = "ORCHIDEA/AKTUALIZACIA";
+/// **H362:** bod pripojenia 2. oddielu pre aktualizáciu (štartér aj KLÍČ; 1. oddiel ostáva na [`BOD`]).
+const BOD_2: &str = "/run/karta-aktualizacia-2";
+/// **H362:** štartér (KLÍČ z karty) vie čítať aktualizáciu z 2. oddielu – nastaví ju novej verzii pri spustení.
+/// Bez nej (štartér zapísaný pred H362) sa ukladá na 1. oddiel ako doteraz, inak by ju štartér nikdy nenašiel.
+const STARTER_2: &str = "ORCHIDEA_STARTER_ODDIEL2";
 const STAV: &str = "stav.txt";
 /// Premenná prostredia novej verzie: `skuska <verzia> <pokus>` alebo `dobra <verzia>`.
 const REZIM: &str = "ORCHIDEA_KLIC";
@@ -221,6 +237,9 @@ pub struct Stav {
     pub najviac: u32,
     /// **H356:** koľko štartov skúšanej verzie po vypnutí prúdu sa neratalo ako pokus ([`odpust_studeny`]).
     pub studenych: u32,
+    /// **H362:** stav na 2. oddiele patrí KLÍČU z karty tejto verzie (štartér iný stav nepoužije – nová karta
+    /// Zapisovačom). V súbore len keď je – stav na 1. oddiele sa nemení.
+    pub karta: Option<String>,
 }
 
 impl Stav {
@@ -235,6 +254,7 @@ impl Stav {
                 // H356: poškodená hodnota = predvolené 2 pokusy, odpustené štarty vyčerpané
                 Some(("najviac", h)) => s.najviac = h.trim().parse().unwrap_or(0),
                 Some(("studenych", h)) => s.studenych = h.trim().parse().unwrap_or(NAJVIAC_STUDENYCH),
+                Some(("karta", h)) => s.karta = Some(h.trim().to_string()).filter(|k| !k.is_empty()),
                 Some(("zlyhane", h)) => {
                     s.zlyhane =
                         h.split_whitespace().filter(|v| balik::platna_verzia(v)).map(String::from).collect()
@@ -257,7 +277,7 @@ impl Stav {
             format!("najviac={}\nstudenych={}\n", self.najviac, self.studenych)
         } else {
             String::new()
-        }
+        } + &self.karta.as_ref().map(|k| format!("karta={k}\n")).unwrap_or_default()
     }
 
     /// **H356:** najviac pokusov skúšanej verzie (0 alebo nezmysel → [`NAJVIAC_POKUSOV`]).
@@ -457,7 +477,74 @@ fn ma_subor(n: &zaznam::Nosic, cesta: &Path) -> bool {
 
 fn odpoj() {
     let _ = sys::odpoj(BOD);
+    // H362: 2. oddiel (ak bol pripojený)
+    let _ = sys::odpoj(BOD_2);
     sys::zapis_vyrovnavacie();
+}
+
+/// **H362:** disk z mena 1. oddielu (`sda1` → `sda`, `mmcblk0p1` → `mmcblk0`).
+fn disk_z_oddielu(o: &str) -> &str {
+    let bez = o.trim_end_matches(|c: char| c.is_ascii_digit());
+    match bez.strip_suffix('p') {
+        Some(d) if d.ends_with(|c: char| c.is_ascii_digit()) => d,
+        _ => bez,
+    }
+}
+
+/// **H362:** 2. oddiel spúšťacieho disku nosiča `n`, ak je to náš zväzok FAT32 ORCHIDEA (Zapisovač) – nikdy
+/// vstavaná pamäť (eMMC) ani cudzí oddiel.
+fn druhy_oddiel(n: &zaznam::Nosic) -> Option<String> {
+    let disk = disk_z_oddielu(&n.oddiel);
+    if n.skratka == "eMMC" || n.popis.contains("eMMC") || zaznam::druh_disku(disk).1 == "eMMC" {
+        return None;
+    }
+    let o = crate::oddiel_merani::meno_oddielu(disk, 2);
+    if !Path::new("/sys/class/block").join(&o).exists() {
+        return None;
+    }
+    let s =
+        fs::File::open(format!("/dev/{o}")).and_then(|mut f| crate::oddiel_merani::citaj_sektor(&mut f, 0));
+    s.ok().filter(crate::oddiel_merani::je_nas_zvazok).map(|_| o)
+}
+
+/// **H362:** pripojí 2. oddiel na [`BOD_2`] (`priznaky` – napr. len na čítanie).
+fn pripoj_2(oddiel: &str, priznaky: std::ffi::c_ulong) -> Result<(), String> {
+    let _ = fs::create_dir_all(BOD_2);
+    crate::kontrola_karty::pripoj_fat(
+        &format!("/dev/{oddiel}"),
+        BOD_2,
+        priznaky | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+    )
+    .map_err(|e| format!("pripojenie {oddiel}: {e}"))
+}
+
+/// **H362:** štartér, ktorý tento KLÍČ spustil, číta aj 2. oddiel (KLÍČ z karty s H362 alebo jeho nová verzia).
+fn starter_cita_2() -> bool {
+    std::env::var_os(REZIM).is_none() || std::env::var_os(STARTER_2).is_some()
+}
+
+/// **H362:** verzia KLÍČA z karty (štartéra) – viazanie stavu na 2. oddiele.
+fn karta_verzia() -> String {
+    std::env::var(KARTA).unwrap_or_else(|_| crate::VERZIA.to_string())
+}
+
+/// **H362 – prenos stavu na 2. oddiel** (prvý zápis, alebo nová karta): malé súbory klienta (dni odkladu, stav „pred“)
+/// a nakoniec stav (`koren2/stav.txt` – po ňom štartér číta 2. oddiel) so stavom z 1. oddielu a viazaním `karta`.
+/// Verzie na 1. oddiele sa nekopírujú – štartér ich nájde tam (len čítanie).
+fn prenes_stav(
+    koren2: &Path,
+    stav1: Option<Stav>,
+    male: &[(&str, Vec<u8>)],
+    karta: &str,
+) -> std::io::Result<()> {
+    fs::create_dir_all(koren2)?;
+    for (meno, d) in male {
+        let mut f = fs::File::create(koren2.join(meno))?;
+        f.write_all(d)?;
+        f.sync_all()?;
+    }
+    let s = Stav { karta: Some(karta.to_string()), ..stav1.unwrap_or_default() };
+    zapis_stav(koren2, &s)
 }
 
 fn citaj_stav(koren: &Path) -> Option<Stav> {
@@ -504,8 +591,49 @@ fn nosic_spustacieho() -> Result<zaznam::Nosic, String> {
 /// [`odpoj`].
 fn pripoj_nosic() -> Result<PathBuf, String> {
     let n = nosic_spustacieho()?;
+    // H362: obraz u používateľa so štartérom, ktorý číta 2. oddiel – aktualizácia na 2. oddiel (nie zavádzací)
+    if bez_zberaca()
+        && starter_cita_2()
+        && let Some(o2) = druhy_oddiel(&n)
+    {
+        return pripoj_druhy(&n, &o2);
+    }
     pripoj(&n)?;
     Ok(Path::new(BOD).join(PRIECINOK))
+}
+
+/// **H362:** 2. oddiel na [`BOD_2`] a priečinok [`PRIECINOK_2`]; bez stavu viazaného na tento KLÍČ z karty sa najprv
+/// prenesie stav z 1. oddielu (pripojeného **len na čítanie**). Volajúci drží [`KARTA_ZAMOK`] a zavolá [`odpoj`].
+fn pripoj_druhy(n: &zaznam::Nosic, o2: &str) -> Result<PathBuf, String> {
+    pripoj_2(o2, 0)?;
+    let koren2 = Path::new(BOD_2).join(PRIECINOK_2);
+    let karta = karta_verzia();
+    if citaj_stav(&koren2).is_some_and(|s| s.karta.as_deref() == Some(karta.as_str())) {
+        return Ok(koren2);
+    }
+    // 1. oddiel len na čítanie; keď je už pripojený na zápis inde (jadro iné príznaky odmietne), tak ako doteraz –
+    // nepripojiteľný → bez prenosu (inak by sa stratila potvrdená verzia a zlyhané), skúsi sa neskôr
+    if pripoj_s(n, sys::MS_RDONLY).is_err()
+        && let Err(e) = pripoj(n)
+    {
+        odpoj();
+        return Err(format!("prenos stavu na 2. oddiel: 1. oddiel – {e}"));
+    }
+    let k1 = Path::new(BOD).join(PRIECINOK);
+    let male: Vec<(&str, Vec<u8>)> = [SUBOR_KANALA, SUBOR_PRED]
+        .into_iter()
+        .filter_map(|m| fs::read(k1.join(m)).ok().filter(|d| d.len() <= 4096).map(|d| (m, d)))
+        .collect();
+    let stav1 = citaj_stav(&k1);
+    let _ = sys::odpoj(BOD);
+    if let Err(e) = prenes_stav(&koren2, stav1, &male, &karta) {
+        odpoj();
+        return Err(format!("prenos stavu na 2. oddiel: {e}"));
+    }
+    hlas(
+        "aktualizácia (H362): priečinok aktualizácie je odteraz na 2. oddiele (zavádzací oddiel sa nezapisuje)",
+    );
+    Ok(koren2)
 }
 
 // ---------------------------------------------------------------- štartér
@@ -545,6 +673,14 @@ fn do_pamate(koren: &Path, v: &str, pamat: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// **H362:** verzia `v` z prvého koreňa, ktorý ju má (2. oddiel, potom potvrdené verzie na 1. oddiele) – inak chyba
+/// prvého koreňa.
+fn do_pamate_z(korene: &[&Path], v: &str, pamat: &Path) -> Result<(), String> {
+    let koren =
+        korene.iter().find(|k| k.join(v).join(POPIS).is_file()).or(korene.first()).ok_or("bez karty")?;
+    do_pamate(koren, v, pamat)
+}
+
 /// Otvorí strážny časovač (15 s), nakŕmi ho a nechá ho prežiť exec. Vráti číslo deskriptora.
 fn odovzdaj_strazcu() -> Option<i32> {
     use std::os::fd::IntoRawFd;
@@ -563,7 +699,8 @@ fn spusti(rezim: &str) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     let strazca = odovzdaj_strazcu();
     let mut c = std::process::Command::new(KLIC_V_PAMATI);
-    c.args(std::env::args_os().skip(1)).env(REZIM, rezim).env(KARTA, crate::VERZIA);
+    // H362: tento štartér číta aj 2. oddiel – nová verzia smie aktualizácie ukladať tam
+    c.args(std::env::args_os().skip(1)).env(REZIM, rezim).env(KARTA, crate::VERZIA).env(STARTER_2, "1");
     if let Some(fd) = strazca {
         c.env(STRAZCA, fd.to_string());
     }
@@ -606,11 +743,41 @@ fn startuj_vnutri() {
     for n in &nosice {
         // H328: aktualizácia sa spúšťa len z disku zapísaného Zapisovačom (má nastavenie) – priečinok
         // `aktualizacia` na cudzom disku (USB kľúč s filmami) štartér nespustí
-        if !ma_subor(n, Path::new(NASTAVENIE_NA_KARTE)) || !ma_aktualizaciu(n) || pripoj(n).is_err() {
+        if !ma_subor(n, Path::new(NASTAVENIE_NA_KARTE)) {
             continue;
         }
-        let koren = Path::new(BOD).join(PRIECINOK);
-        let Some((volba, zapis, zlyhanie)) = vyber_verziu(&koren, Path::new("/"), koniec, &mut |t| hlas(&t))
+        // H362: najprv 2. oddiel (stav viazaný na tento KLÍČ z karty), potom 1. oddiel ako doteraz
+        let koren2 = Path::new(BOD_2).join(PRIECINOK_2);
+        // (2. oddiel najprv len na čítanie – krabičky bez stavu na ňom, aj krabičky vlastníka, ho nezapisujú)
+        let druhy = druhy_oddiel(n);
+        let platny = druhy.as_deref().is_some_and(|o| pripoj_2(o, sys::MS_RDONLY).is_ok())
+            && match citaj_stav(&koren2) {
+                Some(s) if s.karta.as_deref() == Some(crate::VERZIA) => true,
+                Some(_) => {
+                    hlas("aktualizácia (H362): stav na 2. oddiele patrí inej karte – nepoužije sa");
+                    false
+                }
+                None => false,
+            };
+        let _ = sys::odpoj(BOD_2);
+        // pokus sa zapisuje do stavu – 2. oddiel na zápis
+        let na_druhom = platny && druhy.as_deref().is_some_and(|o| pripoj_2(o, 0).is_ok());
+        if platny && !na_druhom {
+            hlas("aktualizácia (H362): 2. oddiel sa nedá pripojiť na zápis – štartujem podľa 1. oddielu");
+        }
+        if !na_druhom && (!ma_aktualizaciu(n) || pripoj(n).is_err()) {
+            continue;
+        }
+        // stav na 2. oddiele: 1. oddiel len na čítanie (potvrdené verzie spred H362), nič sa naň nezapíše
+        let prvy = Path::new(BOD).join(PRIECINOK);
+        let (koren, zalozne): (PathBuf, Vec<&Path>) = if na_druhom {
+            let citatelny = pripoj_s(n, sys::MS_RDONLY).is_ok();
+            (koren2.clone(), if citatelny { vec![prvy.as_path()] } else { Vec::new() })
+        } else {
+            (prvy.clone(), Vec::new())
+        };
+        let Some((volba, zapis, zlyhanie)) =
+            vyber_verziu_z(&koren, &zalozne, Path::new("/"), koniec, &mut |t| hlas(&t))
         else {
             odpoj();
             continue;
@@ -622,7 +789,8 @@ fn startuj_vnutri() {
                 hlas(&format!("aktualizácia (R264): stav sa nedá zapísať ({e}) – beží KLÍČ z karty"));
             }
             (Some((rezim, popis)), _) => {
-                hlas(&format!("aktualizácia (R264): spúšťam {popis} ({})", n.oddiel));
+                let kde = if na_druhom { " – 2. oddiel" } else { "" };
+                hlas(&format!("aktualizácia (R264): spúšťam {popis} ({}{kde})", n.oddiel));
                 let e = spusti(&rezim);
                 hlas(&format!("aktualizácia (R264): nový KLÍČ sa nespustil ({e}) – beží KLÍČ z karty"));
             }
@@ -640,6 +808,7 @@ fn startuj_vnutri() {
 /// Jadro štartéra bez pripájania (skúšky ho volajú s dočasnými priečinkami): prečíta stav v `koren`,
 /// rozhodne, overí a skopíruje verziu do pamäte pod `pamat` a zapíše stav (pokus pred spustením).
 /// Vráti (režim a popis na spustenie, výsledok zápisu stavu, niečo zlyhalo) alebo `None` bez stavu.
+#[cfg(test)]
 #[allow(clippy::type_complexity)]
 fn vyber_verziu(
     koren: &Path,
@@ -647,6 +816,20 @@ fn vyber_verziu(
     koniec: PredoslyKoniec,
     hlas: &mut dyn FnMut(String),
 ) -> Option<(Option<(String, String)>, std::io::Result<()>, bool)> {
+    vyber_verziu_z(koren, &[], pamat, koniec, hlas)
+}
+
+/// **H362:** [`vyber_verziu`] so záložnými koreňmi verzií (`zalozne` – 1. oddiel, keď je stav na 2.): stav sa číta
+/// a zapisuje len v `koren`, verzia sa hľadá najprv v ňom, potom v záložných ([`do_pamate_z`]).
+#[allow(clippy::type_complexity)]
+fn vyber_verziu_z(
+    koren: &Path,
+    zalozne: &[&Path],
+    pamat: &Path,
+    koniec: PredoslyKoniec,
+    hlas: &mut dyn FnMut(String),
+) -> Option<(Option<(String, String)>, std::io::Result<()>, bool)> {
+    let korene: Vec<&Path> = std::iter::once(koren).chain(zalozne.iter().copied()).collect();
     let mut stav = citaj_stav(koren)?;
     let povodny = stav.clone();
     if odpust_studeny(&mut stav, koniec) {
@@ -663,7 +846,7 @@ fn vyber_verziu(
     let volba = loop {
         match rozhodni(&mut stav) {
             Volba::ZKarty => break None,
-            Volba::NaSkuske(v, p) => match do_pamate(koren, &v, pamat) {
+            Volba::NaSkuske(v, p) => match do_pamate_z(&korene, &v, pamat) {
                 Ok(()) => {
                     break Some((
                         format!("skuska {v} {p}"),
@@ -677,7 +860,7 @@ fn vyber_verziu(
                     zlyhanie = true;
                 }
             },
-            Volba::Potvrdena(v) => match do_pamate(koren, &v, pamat) {
+            Volba::Potvrdena(v) => match do_pamate_z(&korene, &v, pamat) {
                 Ok(()) => break Some((format!("dobra {v}"), format!("aktualizácia {v} (potvrdená)"))),
                 Err(e) => {
                     hlas(format!("aktualizácia (R264): potvrdená verzia {v} sa nedá spustiť – {e}"));
@@ -2414,5 +2597,84 @@ mod skusky {
         // v skúškach premenná nie je → KLÍČ z karty
         assert_eq!(rezim(), Rezim::ZKarty);
         assert!(popis_rezimu().starts_with("KLÍČ z karty"));
+    }
+    /// **H362:** štartér číta oba oddiely – stav na 2. oddiele (viazaný na KLÍČ z karty), verzia z 2. oddielu,
+    /// potvrdená verzia spred H362 z 1. oddielu (len čítanie – 1. oddiel sa nezmení); stav sa zapisuje len na 2.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h362_starter_cita_oba_oddiely() {
+        let prvy = docasny("h362-prvy");
+        let druhy = docasny("h362-druhy");
+        let pamat = docasny("h362-pamat");
+        // 1. oddiel: potvrdená verzia spred H362 a jej stav
+        verzia_na_karte(&prvy, "dobra01", b"KLIC-DOBRY");
+        let stav1 =
+            Stav { dobra: Some("dobra01".into()), zlyhane: vec!["zla0001".into()], ..Default::default() };
+        zapis_stav(&prvy, &stav1).unwrap();
+        fs::write(prvy.join(SUBOR_KANALA), b"teplo=1\nokno=0\ntls=0\n").unwrap();
+        let pred_stav1 = fs::read(prvy.join(STAV)).unwrap();
+        // prenos na 2. oddiel: stav 1. oddielu + viazanie na kartu, malé súbory; verzie sa nekopírujú
+        let male = vec![(SUBOR_KANALA, fs::read(prvy.join(SUBOR_KANALA)).unwrap())];
+        prenes_stav(&druhy, citaj_stav(&prvy), &male, "karta-1").unwrap();
+        let s2 = citaj_stav(&druhy).unwrap();
+        assert_eq!((s2.dobra.as_deref(), s2.karta.as_deref()), (Some("dobra01"), Some("karta-1")));
+        assert_eq!(s2.zlyhane, ["zla0001"]);
+        assert!(druhy.join(SUBOR_KANALA).exists() && !druhy.join("dobra01").exists());
+        // nová verzia uložená na 2. oddiel (ako `zapis_verziu`) – skúšaná
+        verzia_na_karte(&druhy, "nova002", b"KLIC-NOVY");
+        let mut s = citaj_stav(&druhy).unwrap();
+        s.skusana = Some("nova002".into());
+        s.najviac = NAJVIAC_POKUSOV_BEZ_ZBERACA;
+        zapis_stav(&druhy, &s).unwrap();
+        let (volba, zapis, _) =
+            vyber_verziu_z(&druhy, &[prvy.as_path()], &pamat, PredoslyKoniec::Teply, &mut |_| {}).unwrap();
+        assert_eq!(volba.unwrap().0, "skuska nova002 1");
+        assert!(zapis.is_ok());
+        assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-NOVY");
+        assert_eq!(citaj_stav(&druhy).unwrap().pokusov, 1, "pokus na 2. oddiele");
+        // 4 pokusy bez potvrdenia → potvrdená verzia z 1. oddielu
+        for _ in 0..3 {
+            let _ = vyber_verziu_z(&druhy, &[prvy.as_path()], &pamat, PredoslyKoniec::Teply, &mut |_| {})
+                .unwrap();
+        }
+        let (volba, _, zlyhanie) =
+            vyber_verziu_z(&druhy, &[prvy.as_path()], &pamat, PredoslyKoniec::Teply, &mut |_| {}).unwrap();
+        assert_eq!(volba.unwrap().0, "dobra dobra01", "potvrdená verzia na 1. oddiele ostáva platná");
+        assert!(zlyhanie);
+        assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-DOBRY");
+        assert_eq!(citaj_stav(&druhy).unwrap().zlyhane, ["zla0001", "nova002"]);
+        // 1. oddiel sa nezmenil (stav ani verzie)
+        assert_eq!(fs::read(prvy.join(STAV)).unwrap(), pred_stav1);
+        assert!(prvy.join("dobra01").join("init").exists());
+        // 1. oddiel nečitateľný (bez záložného koreňa) – potvrdená verzia sa nenájde → KLÍČ z karty, stav ostane
+        let (volba, _, _) = vyber_verziu_z(&druhy, &[], &pamat, PredoslyKoniec::Teply, &mut |_| {}).unwrap();
+        assert_eq!(volba, None);
+        // bez stavu na 2. oddiele (starý obraz) – 1. oddiel ako doteraz
+        let prazdny = docasny("h362-prazdny");
+        assert!(
+            vyber_verziu_z(&prazdny, &[prvy.as_path()], &pamat, PredoslyKoniec::Teply, &mut |_| {}).is_none()
+        );
+        let (volba, _, _) = vyber_verziu(&prvy, &pamat, PredoslyKoniec::Teply, &mut |_| {}).unwrap();
+        assert_eq!(volba.unwrap().0, "dobra dobra01");
+        // stav tam a späť s viazaním; krabička vlastníka (bez viazania) bez nového riadku
+        assert_eq!(Stav::z_textu(&s2.do_textu()), s2);
+        assert!(!stav1.do_textu().contains("karta="));
+        for d in [&prvy, &druhy, &pamat] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    /// **H362:** meno disku z 1. oddielu (2. oddiel toho istého disku) a štartér bez premennej – KLÍČ z karty
+    /// (štartér s H362) číta 2. oddiel; nová verzia len so značkou štartéra.
+    #[test]
+    fn h362_disk_a_starter() {
+        assert_eq!(disk_z_oddielu("sda1"), "sda");
+        assert_eq!(disk_z_oddielu("mmcblk0p1"), "mmcblk0");
+        assert_eq!(disk_z_oddielu("nvme0n1p1"), "nvme0n1");
+        assert_eq!(crate::oddiel_merani::meno_oddielu(disk_z_oddielu("mmcblk0p1"), 2), "mmcblk0p2");
+        assert_eq!(crate::oddiel_merani::meno_oddielu(disk_z_oddielu("sdb1"), 2), "sdb2");
+        // skúšky bežia bez REZIM – ako KLÍČ z karty (štartér s H362)
+        assert!(starter_cita_2());
+        assert!(!karta_verzia().is_empty());
     }
 }

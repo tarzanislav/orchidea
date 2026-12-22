@@ -502,8 +502,28 @@ pub fn spusti(skuska: bool) {
                     &mut || posledny_stav().is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno_dni)),
                     &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala(v, stiahni),
                 );
-                if let Some(stav) = z.stav.take() {
-                    crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                let (stav, podpis) = (z.stav.take(), z.podpis.take());
+                if let Some(stav) = stav {
+                    crate::hlasenia_von::nastavenia_z_kanala(&stav, podpis.as_deref());
+                    // H362: obsah Domova z toho istého podpísaného stavu – na 2. oddiel, bez reštartu
+                    let ulozeny = crate::obsah_kanala::ulozeny();
+                    let r = crate::obsah_kanala::kolo(
+                        &mut gh,
+                        &stav,
+                        podpis.as_deref(),
+                        kanal::VEREJNY_KLUC,
+                        ulozeny.as_ref().map(|(v, c)| (v.as_str(), *c)),
+                        &mut || smie_stahovat(posledny_stav(), profil, teplo_dni),
+                        &mut |o, d| crate::obsah_kanala::uloz_na_kartu(o, d),
+                    );
+                    use crate::obsah_kanala::Vysledok as O;
+                    match r {
+                        O::Nic(_) => {}
+                        O::Novy(p) => hlas(&format!("obsah Domova (H362): {p} – Domov ho prevezme bez reštartu")),
+                        O::Odmietnute(e) => hlas(&format!("obsah Domova (H362): ODMIETNUTÉ – {e}")),
+                        O::Chyba(e) => hlas(&format!("obsah Domova (H362): {e} – znova pri ďalšej kontrole")),
+                        O::Prerusene => hlas("obsah Domova (H362): prerušené (film alebo teplo) – znova neskôr"),
+                    }
                 }
                 (v, gh.tls_chyba, gh.odpoved)
             });

@@ -160,6 +160,11 @@ mod aktualizacia;
 // H350: obraz u používateľa – aktualizácie z podpísaného kanála GitHubu (bez zberača), reštart len keď sa nepozerá
 #[cfg(target_os = "linux")]
 mod aktualizacia_pouzivatel;
+// H362: obsah Domova (ikony a mená S2/S3, tematické pravidlá, šetriče) z podpísaného kanála – na 2. oddiel, bez
+// reštartu; Domov ho prevezme ako balík zo zberača
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod obsah_kanala;
 // H357: čierna skrinka – trvalý zber chýb na kľúči v režime používateľa (2. oddiel, nič neodosiela)
 #[cfg(target_os = "linux")]
 mod cierna_skrinka;

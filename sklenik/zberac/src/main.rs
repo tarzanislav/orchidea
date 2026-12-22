@@ -20,7 +20,8 @@
 //! `media.txt` – nástroj CI) · `--podpis-sprava <priečinok balíka>` a `--podpis-zapis <priečinok balíka> <podpis>`
 //! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]) · `--kanal-kluce <priečinok>` a `--kanal-vydanie
 //! <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska]` (H350: kanál obrazu u používateľa –
-//! `sklenik_korene::kanal`; H356: voľba kanála).
+//! `sklenik_korene::kanal`; H356: voľba kanála) · `--kanal-obsah <tajný súbor> <ZBER_MERANI> <výstup>
+//! [stabilny|skuska]` (H362: obsah Domova pre krabičky mimo LAN – `sklenik_korene::obsah`).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -465,10 +466,16 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
     }
     // H360: nastavenia na diaľku zo staršieho stavu vo výstupnom priečinku ostávajú (nová verzia ich nezruší)
     let stav = kanal::stav_z_popisu(&b);
-    let stav = match std::fs::read_to_string(von.join(kanal::STAV))
-        .ok()
-        .and_then(|t| kanal::NastaveniaKanala::z_textu(&t))
-    {
+    let stary = std::fs::read_to_string(von.join(kanal::STAV)).ok();
+    // H362: obsah Domova zo staršieho stavu tiež ostáva (súbory `obsah--…` vo výstupe sa nemenia)
+    let stav = match stary.as_deref().and_then(|t| sklenik_korene::obsah::Obsah::z_textu(t).ok().flatten()) {
+        Some(o) => {
+            println!("obsah Domova zo staršieho stavu ostáva ({}, {} súborov)", o.verzia, o.subory.len());
+            sklenik_korene::obsah::stav_s_obsahom(Some(&stav), &o)
+        }
+        None => stav,
+    };
+    let stav = match stary.as_deref().and_then(kanal::NastaveniaKanala::z_textu) {
         Some(n) => {
             println!(
                 "nastavenia na diaľku zo staršieho stavu ostávajú ({} kľúčov, čas {})",
@@ -491,6 +498,92 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         von.display(),
         b.verzia,
         b.subory.len(),
+        kanal::STAV,
+        kanal::PODPIS
+    );
+    Ok(())
+}
+
+/// **H362:** `--kanal-obsah <tajný súbor kanála> <ZBER_MERANI alebo priečinok _domov> <výstupný priečinok>
+/// [stabilny|skuska]` – obsah Domova pre krabičky mimo LAN (`sklenik_korene::obsah`): z `_domov` **len povolené
+/// súbory** (S2/S3 meno a ikona, `TEMATICKE-ZOZNAMY.TXT`, `SETRICE\BALIKY.TXT`, `SETRICE\PRAVIDLA.TXT`), ostatné sa
+/// len spočítajú (mená sa nevypisujú, nič súkromné nejde von). Zapíše súbory `obsah--…` a stav s riadkami `obsah …`
+/// (balík KLÍČA a nastavenia zo staršieho stavu ostávajú), podpis overí verejným kľúčom v programe. Nahrať: najprv
+/// `obsah--…`, potom `stav-pouzivatel.txt` a `.podpis` (`docs/kanal-pouzivatel.md`).
+fn prikaz_obsahu(arg: &[String]) -> Result<(), String> {
+    use sklenik_korene::{domov, kanal, obsah};
+    use std::path::Path;
+    let v_repozitari = |p: &Path| {
+        std::fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
+    };
+    let (tajny, zdroj, von, znacka) = match arg {
+        [t, z, v] => (t, z, v, kanal::ZNACKA),
+        [t, z, v, k] => match kanal::volba_kanala(k) {
+            Some(skuska) => (t, z, v, kanal::znacka(skuska)),
+            None => return Err(format!("kanál „{k}“: má byť stabilny alebo skuska")),
+        },
+        _ => {
+            return Err(
+                "použitie: orchidea-zberac --kanal-obsah <tajný súbor kanála> <ZBER_MERANI alebo _domov> \
+                        <výstup> [stabilny|skuska]"
+                    .into(),
+            );
+        }
+    };
+    let tajny = kanal::tajny_z_textu(&std::fs::read_to_string(tajny).map_err(|e| format!("{tajny}: {e}"))?)?;
+    // priečinok meraní (v ňom `_domov`) alebo priamo `_domov`
+    let z = Path::new(zdroj);
+    let d = domov::priecinok_domova(z).unwrap_or_else(|| z.to_path_buf());
+    if !d.is_dir() {
+        return Err(format!("{}: priečinok _domov nie je", d.display()));
+    }
+    let zostava = obsah::zo_priecinka(&d);
+    for r in &zostava.odmietnute {
+        println!("odmietnuté: {r}");
+    }
+    if zostava.subory.is_empty() {
+        return Err("v _domov nie je nič z bieleho zoznamu obsahu – nič sa nevydá".into());
+    }
+    let von = Path::new(von);
+    if v_repozitari(von) {
+        return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
+    }
+    std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
+    let stary = std::fs::read_to_string(von.join(kanal::STAV)).ok();
+    let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // čas vydania obsahu len rastie (krabička starší neprijme)
+    let predosly = stary.as_deref().and_then(|t| obsah::Obsah::z_textu(t).ok().flatten());
+    let cas = teraz.max(predosly.as_ref().map_or(0, |o| o.cas + 1));
+    let o = obsah::Obsah::zo_suborov(&obsah::verzia_z_casu(cas), cas, &zostava.subory)?;
+    let stav = obsah::stav_s_obsahom(stary.as_deref(), &o);
+    let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
+    kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
+        format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
+    })?;
+    // súbory predošlého obsahu, ktoré nový nemá, preč (inak by sa omylom nahrali)
+    if let Some(p) = &predosly {
+        for s in p.subory.iter().filter(|s| o.subory.iter().all(|n| n.cesta != s.cesta)) {
+            let _ = std::fs::remove_file(von.join(obsah::subor_vydania(&s.cesta)));
+        }
+    }
+    for (c, data) in &zostava.subory {
+        let meno = obsah::subor_vydania(c);
+        std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
+    }
+    std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
+    std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    for s in &o.subory {
+        println!("  {} ({} B) → {}", s.cesta, s.velkost, obsah::subor_vydania(&s.cesta));
+    }
+    println!(
+        "obsah Domova {} pripravený v {} ({} súborov, {} kB; {} iných súborov v _domov sa neprenesie). POZOR: \
+         vydanie je verejné – mená a ikony S2/S3 uvidí každý. Nahraj najprv súbory obsah--…, potom {} a {} do \
+         vydania so značkou {znacka}.",
+        o.verzia,
+        von.display(),
+        o.subory.len(),
+        o.spolu().div_ceil(1024),
+        zostava.vynechane,
         kanal::STAV,
         kanal::PODPIS
     );
@@ -600,6 +693,7 @@ fn main() {
                 "--kanal-kluce",
                 "--kanal-vydanie",
                 "--kanal-nastavenia",
+                "--kanal-obsah",
                 "--hlasenia-kluce",
             ]
             .contains(&a.as_str())
@@ -644,6 +738,16 @@ fn main() {
     // H350: kanál obrazu u používateľa – pár kľúčov a príprava podpísaného vydania (len počítač vlastníka)
     if let Some(prikaz @ ("--kanal-kluce" | "--kanal-vydanie")) = arg.first().map(String::as_str) {
         std::process::exit(match prikaz_kanala(prikaz, &arg[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    // H362: obsah Domova (ikony, tematické pravidlá, šetriče) pre krabičky mimo LAN (len počítač vlastníka)
+    if arg.first().map(String::as_str) == Some("--kanal-obsah") {
+        std::process::exit(match prikaz_obsahu(&arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");

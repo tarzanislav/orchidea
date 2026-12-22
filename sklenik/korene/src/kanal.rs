@@ -194,7 +194,7 @@ pub fn stav_z_textu(t: &str) -> Result<Balik, String> {
 }
 
 /// Riadok `kanal=` musí byť [`KANAL`] (podpis iného kanála tu neplatí).
-fn over_kanal(t: &str) -> Result<(), String> {
+pub(crate) fn over_kanal(t: &str) -> Result<(), String> {
     let kanal = t.lines().find_map(|r| r.trim().strip_prefix("kanal=").map(str::trim));
     if kanal != Some(KANAL) {
         return Err(format!("stav iného kanála ({})", kanal.unwrap_or("chýba")));
@@ -202,7 +202,8 @@ fn over_kanal(t: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// **H360:** stav nesie len nastavenia (žiadny balík – chýba riadok `druh=`).
+/// **H360:** stav nesie len nastavenia (žiadny balík – chýba riadok `druh=`). **H362:** aj stav len s obsahom Domova
+/// (riadky `obsah …`, [`crate::obsah`]) – balík KLÍČA v ňom nie je.
 pub fn len_nastavenia(t: &str) -> bool {
     !t.lines().any(|r| r.trim().starts_with("druh="))
 }
@@ -394,7 +395,7 @@ pub fn posud(
     };
     // H360: stav len s nastaveniami (bez balíka) – nič nové, nastavenia spracuje klient zvlášť
     if over_kanal(text).is_ok() && len_nastavenia(text) {
-        return Posudok::Nic("stav kanála nesie len nastavenia (bez novej verzie)".into());
+        return Posudok::Nic("stav kanála nesie len nastavenia alebo obsah (bez novej verzie)".into());
     }
     let b = match stav_z_textu(text) {
         Ok(b) => b,

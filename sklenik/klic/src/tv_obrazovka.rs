@@ -705,6 +705,8 @@ static ODTLACOK_ZBERACA: Mutex<String> = Mutex::new(String::new());
 static ODTLACOK_TEMATICKYCH: Mutex<String> = Mutex::new(String::new());
 /// **H337:** odtlačok miesta domácnosti z `/run`, o ktorom už Domov rozhodol (štart alebo riadok `DOMOV_ZBERAC`).
 static ODTLACOK_POLOHY: Mutex<String> = Mutex::new(String::new());
+/// **H362:** obsah z kanála, ktorý Domov ukazuje (`kanal-<verzia>`) – počas behu sa prevezme len nový.
+static ODTLACOK_KANALA: Mutex<String> = Mutex::new(String::new());
 static PREVZATIE_ZBERACA: Mutex<()> = Mutex::new(());
 /// **H162:** vlastné meno a ikona servera médií z karty (`S3/APLIKACIA.TXT`, `S3/IKONA.*`) – nižšia prednosť než
 /// zberač.
@@ -760,15 +762,51 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
             let posledny = ODTLACOK_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
             dz::prevezmi(karta.as_ref(), prijate, &posledny)
         };
-        let Some(n) = n else { return };
-        for r in &n.riadky {
-            println!("TV {r}");
+        // H362: obsah z podpísaného kanála (len obraz u používateľa – krabičky vlastníka ho nečítajú); poradie zdrojov
+        // zberač > kanál > zabudovaný ([`crate::obsah_kanala::zdroj_domova`]); karta ani údaje používateľa sa nemenia
+        let pouzivatel = obraz_u_pouzivatela();
+        let kanal =
+            if pouzivatel { karta.as_ref().and_then(|k| crate::obsah_kanala::pre_domov(&k.0)) } else { None };
+        if let Some(n) = &n {
+            for r in &n.riadky {
+                println!("TV {r}");
+            }
+            if !n.odtlacok.is_empty() {
+                *ODTLACOK_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()) = n.odtlacok.clone();
+            }
         }
-        if n.odtlacok.is_empty() {
-            return;
+        let zberac = n.as_ref().is_some_and(|n| n.dlazdice.is_some());
+        match (crate::obsah_kanala::zdroj_domova(pouzivatel, zberac, kanal.is_some()), kanal) {
+            (crate::obsah_kanala::ZdrojDomova::Kanal, Some(k)) => {
+                let odtlacok = format!("kanal-{}", k.obsah.verzia);
+                let predosly = std::mem::replace(
+                    &mut *ODTLACOK_KANALA.lock().unwrap_or_else(|e| e.into_inner()),
+                    odtlacok.clone(),
+                );
+                // pri štarte vždy (inak by platil balík karty), počas behu len nový obsah
+                if !pri_starte && predosly == odtlacok {
+                    return;
+                }
+                println!("TV domov z kanála (H362): {}", k.popis());
+                if let Some(p) = k.tematicke()
+                    && let Some(r) = crate::s3_tematicke::nastav_zo_zberaca(p.text)
+                {
+                    println!("TV {r}");
+                }
+                let b = k.domov();
+                let dlazdice = (!b.prazdny()).then(|| crate::domov_zberaca::DlazdiceZberaca::z_baliku(&b));
+                let _ = odosli.send(Vstup::DomovZberaca(crate::domov_zberaca::Nacitane {
+                    dlazdice,
+                    odtlacok,
+                    riadky: Vec::new(),
+                }));
+            }
+            _ => {
+                if let Some(n) = n.filter(|n| !n.odtlacok.is_empty()) {
+                    let _ = odosli.send(Vstup::DomovZberaca(n));
+                }
+            }
         }
-        *ODTLACOK_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()) = n.odtlacok.clone();
-        let _ = odosli.send(Vstup::DomovZberaca(n));
     });
 }
 

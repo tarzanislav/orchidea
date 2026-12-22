@@ -691,6 +691,19 @@ pub(crate) fn najdi_subor(d: &Path, meno: &str) -> Option<PathBuf> {
     najdi(d, meno, false)
 }
 
+/// **H362:** podpriečinok bez ohľadu na veľkosť písmen – [`najdi`].
+pub(crate) fn najdi_priecinok(d: &Path, meno: &str) -> Option<PathBuf> {
+    najdi(d, meno, true)
+}
+
+/// **H362:** platné sloty `meno-1|2` v priečinku `d` od najnovšieho: (poradie, zápis) – pre ukazovateľ obsahu
+/// z kanála ([`crate::obsah`]), ktorý pri poškodenej novšej verzii siahne po staršej.
+pub(crate) fn sloty_zapisu(d: &Path, meno: &str) -> Vec<(u64, Vec<u8>)> {
+    let mut v: Vec<_> = sloty(d, meno).into_iter().map(|(_, p, z)| (p, z)).collect();
+    v.sort_by_key(|s| std::cmp::Reverse(s.0));
+    v
+}
+
 /// **H206:** prečíta najviac `najviac + 1` bajtov – [`citaj_najviac`].
 pub(crate) fn citaj_subor_najviac(p: &Path, najviac: usize) -> io::Result<Vec<u8>> {
     citaj_najviac(p, najviac)
