@@ -16,6 +16,9 @@ MYKORÍZA and its other parts) therefore commit to:
 5. **Clean sources.** We accept no funding, data, models, code or cooperation whose purpose is war, weapons or the
    surveillance of people. For every source we also examine its purpose.
 6. **Privacy and freedom.** No telemetry, no mandatory account, no hidden features. People's data belongs to them.
+   ORCHIDEA never sends anything on its own. Technical error reports go to the authors only when a person of the
+   household that uses the device turns them on, on that device. They are off by default, their state is shown in
+   Settings, they can be turned off at any time, nothing depends on them and they never carry what is being watched.
 7. **For everyone.** ORCHIDEA is for everyone – regardless of language, country, wealth or device.
 8. **Cooperation, not hostility.** We are nobody's enemy. We cooperate through open standards and contribute to a
    new understanding of multimedia.

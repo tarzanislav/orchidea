@@ -12,7 +12,8 @@ zvukom, hudbou, pohybom a diskami. Spája ich jedna gramatika a jedno jadro, nie
 - **Vlastný pôvodný kód.** Cudzí kód len výnimočne, malý, so slobodnou permisívnou licenciou, oddelený a
   nahraditeľný. Pravidlá sú v [CONTRIBUTING.md](CONTRIBUTING.md) a v registri [zdroje.json](zdroje.json).
 - **Na každom zariadení.** Windows, Linux, Android, macOS, iOS a web. Prácu možno dokončiť na inom zariadení.
-- **Bez kont, bez telemetrie, bez kreditov.** Umelá inteligencia MYKORÍZA beží lokálne a zadarmo.
+- **Bez kont, bez telemetrie, bez kreditov.** Umelá inteligencia MYKORÍZA beží lokálne a zadarmo. Technické hlásenia chýb
+  posiela krabička len vtedy, keď ich na nej zapne človek z domácnosti (Mierová charta, bod 6).
 - **LÝRA** je samostatný prehrávač hudby, videa a animácií vrátane interaktívnych.
 - **Dve základné zásady na každom systéme** (Windows, Linux, Android, macOS, iOS, web, ORCHIDEA OS): **chladný systém** –
   každá práca má známu cenu v energii a teple a robí sa tou najchladnejšou cestou bez straty kvality; **pôvodnosť** –

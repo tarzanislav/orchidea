@@ -16,6 +16,9 @@ a ďalších častí) zaväzujú:
 5. **Čisté zdroje.** Neprijímame financovanie, dáta, modely, kód ani spoluprácu, ktorých účelom je vojna, zbrane
    alebo sledovanie ľudí. Pri každom zdroji skúmame aj jeho účel.
 6. **Súkromie a sloboda.** Bez telemetrie, bez povinného konta, bez skrytých funkcií. Dáta človeka patria človeku.
+   ORCHIDEA sama od seba nič neodosiela. Technické hlásenia chýb autorom idú len vtedy, keď ich na zariadení zapne
+   človek z domácnosti, ktorá ho používa. Predvolene sú vypnuté, stav je viditeľný v Nastaveniach, dajú sa
+   kedykoľvek vypnúť, nič od nich nezávisí a nikdy nenesú, čo sa pozerá.
 7. **Pre každého.** ORCHIDEA je pre každého – bez ohľadu na jazyk, krajinu, majetok či zariadenie.
 8. **Spolupráca, nie nepriateľstvo.** Nie sme nikoho nepriateľom. Spolupracujeme cez otvorené normy a prispievame
    k novému chápaniu multimédií.
