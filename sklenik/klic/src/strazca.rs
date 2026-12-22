@@ -790,7 +790,8 @@ pub fn hw_dekoder(ovladac: &str) -> bool {
 /// H86: stupne chladného prehrávania z dostupných taktov – spomedzi taktov nižších než najvyšší takt najbližší
 /// k 40, 60 a 80 % najvyššieho (pri zhode nižší), bez opakovania. Vráti (stupne vzostupne, index začiatku ~60 %);
 /// `None`, keď nižší takt nie je (takt sa nedá riadiť). S905X3 (100–1908 MHz): 667, **1200**, 1512 MHz; RPi 3 B+
-/// (600, 1400 MHz): **600** MHz.
+/// (H369: `raspberrypi-cpufreq` 600–1400 MHz po 100 MHz): 600, **800**, 1100 MHz – pod 60 °C ich ruší
+/// [`VolnoChladnejRpi3`].
 pub fn stupne_prehravania(takty_khz: &[u32]) -> Option<(Vec<u32>, usize)> {
     let mut takty: Vec<u32> = takty_khz.iter().copied().filter(|t| *t > 0).collect();
     takty.sort_unstable();
@@ -1165,8 +1166,8 @@ impl ChladnePrehravanie {
         self.jadier_dno
     }
 
-    /// Beží chladné prehrávanie (film s hardvérovým dekodérom)?
-    #[cfg(test)]
+    /// Beží chladné prehrávanie (film s hardvérovým dekodérom)? **H369:** aj mimo skúšok – voľno chladnej RPi 3
+    /// ([`VolnoChladnejRpi3`]) platí len počas neho.
     pub fn aktivne(&self) -> bool {
         self.film.is_some()
     }
@@ -1947,9 +1948,342 @@ impl DnoFilmuCloveka {
     }
 }
 
+// ---------------------------------------------------------------- H369: voľno chladnej RPi 3
+
+/// **H369 – voľno chladnej Raspberry Pi 3** (Hýfa 21. 12.: 03 kovový chladič a 04 plastová krabička pri filme
+/// 37–49 °C, strážca aj tak strop 800 MHz). Príčina [F – kód a zdroj jadra]: ovládač taktu `raspberrypi-cpufreq`
+/// (`CONFIG_ARM_RASPBERRYPI_CPUFREQ=y`, `RASPBERRYPI_FREQ_INTERVAL` 100 MHz) ponúka takty od najnižšieho po najvyšší
+/// po 100 MHz – RPi 3 B+ 600, 700 … 1400 MHz. Chladné prehrávanie (H86, [`stupne_prehravania`]) z nich vyberie
+/// stupne 600, **800** (~60 % z 1400 MHz = začiatok filmu) a 1100 MHz, takže film s hardvérovým dekodérom
+/// (`bcm2835-codec`) začína na 800 MHz **bez ohľadu na teplotu** a vyššie ide len pri zhoršení (vynechané snímky);
+/// zvýšenie, ktoré „nepomohlo“ (H171), sa vráti. Firmvér to nie je (`temp_soft_limit=60` – 1,4 → 1,2 GHz až od
+/// 60 °C, `temp_limit=75`), podpätie strážca nečíta do stropu vôbec.
+///
+/// Oprava: na RPi 3 počas chladného prehrávania **pod cieľom profilu** (60 °C – zároveň mäkký tepelný limit
+/// firmvéru) strop chladného prehrávania neplatí – platí úroveň regulátora (teplota, rast, predpoveď okolia R125)
+/// a takt aspoň [`DNO_CHLADNEJ_RPI3_KHZ`]. Od cieľa brzdí chladné prehrávanie ako doteraz; voľno sa vráti až pod
+/// cieľ − [`NAVRAT_VOLNA_RPI3_C`] (bez kmitania). Neznáma teplota a núdza regulátora (strop − 3 °C) = brzdenie.
+/// Napätie jadra RPi 3 je od 600 po 1400 MHz rovnaké (1,2 V – `pokoj.rs`), pri hardvérovom dekodéri procesor väčšinu
+/// času spí – vyšší strop pridá málo tepla [H – overí `FILM_TEPLO` na 03/04]. Ostatné dosky sa nemenia.
+pub const DNO_CHLADNEJ_RPI3_KHZ: u32 = 1_200_000;
+/// **H369:** voľno sa po brzdení vráti až toľko °C pod cieľom (RPi 3: pod 57 °C).
+pub const NAVRAT_VOLNA_RPI3_C: f64 = 3.0;
+
+/// **H369:** Raspberry Pi 3 (3 B, 3 B+, 3 A+ – BCM2837) podľa mena modelu.
+pub fn je_rpi3(model: &str) -> bool {
+    model.contains("Raspberry Pi 3")
+}
+
+/// **H369:** prečo platí terajší strop taktu počas filmu (riadok `TEPLO_STROP dovod=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DovodStropuTaktu {
+    /// film bez chladného prehrávania (softvérový dekodér, žiadny film) – rozhoduje regulátor
+    Regulator,
+    /// chladná doska – strop chladného prehrávania neplatí (regulátor, dno 1200 MHz)
+    ChladnaDoska,
+    /// teplota od cieľa (a kým neklesne pod cieľ − 3 °C) – strop chladného prehrávania
+    Teplo,
+    /// núdza regulátora (strop − 3 °C) – strop chladného prehrávania a najnižšia úroveň
+    Nudza,
+    /// teplota sa nedá prečítať – bezpečný režim
+    BezTeploty,
+}
+
+impl DovodStropuTaktu {
+    /// Slovo do denníka.
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DovodStropuTaktu::Regulator => "regulator",
+            DovodStropuTaktu::ChladnaDoska => "chladna_doska",
+            DovodStropuTaktu::Teplo => "teplo",
+            DovodStropuTaktu::Nudza => "nudza",
+            DovodStropuTaktu::BezTeploty => "bez_teploty",
+        }
+    }
+}
+
+/// **H369:** stav voľna chladnej RPi 3 (či teplota dosiahla cieľ a ešte neklesla pod návrat).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VolnoChladnejRpi3 {
+    brzdi: bool,
+}
+
+impl VolnoChladnejRpi3 {
+    /// Brzdí sa teplom (strop chladného prehrávania platí)?
+    #[cfg(test)]
+    pub fn brzdi(&self) -> bool {
+        self.brzdi
+    }
+
+    /// Úroveň po voľne: `regulator` = úroveň regulátora pred chladným prehrávaním, `chladne` = po ňom
+    /// ([`ChladnePrehravanie::obmedz`]), `film` = chladné prehrávanie beží. Pod cieľom (a po brzdení pod cieľ − 3 °C)
+    /// takt aj jadrá najmenej ako regulátor a chladné prehrávanie, takt aspoň [`DNO_CHLADNEJ_RPI3_KHZ`]; inak
+    /// `chladne` bez zmeny. Vráti aj dôvod stropu.
+    #[allow(clippy::too_many_arguments)]
+    pub fn obmedz(
+        &mut self,
+        regulator: Uroven,
+        chladne: Uroven,
+        takty_khz: &[u32],
+        jadier: u32,
+        teplota: Option<f64>,
+        profil: Profil,
+        film: bool,
+        nudza: bool,
+    ) -> (Uroven, DovodStropuTaktu) {
+        self.brzdi = match teplota {
+            None => true,
+            Some(t) if !t.is_finite() || t >= profil.ciel => true,
+            Some(t) if t < profil.ciel - NAVRAT_VOLNA_RPI3_C => false,
+            Some(_) => self.brzdi,
+        };
+        if !film {
+            return (chladne, DovodStropuTaktu::Regulator);
+        }
+        if teplota.is_none() {
+            return (chladne, DovodStropuTaktu::BezTeploty);
+        }
+        if nudza {
+            return (chladne, DovodStropuTaktu::Nudza);
+        }
+        if self.brzdi || jadier == 0 {
+            return (chladne, DovodStropuTaktu::Teplo);
+        }
+        let jadra = regulator.jadra.max(chladne.jadra).min(jadier);
+        let dno = takty_khz.iter().copied().filter(|&t| t > 0 && t <= DNO_CHLADNEJ_RPI3_KHZ).max();
+        let takt_khz = if regulator.takt_khz > 0 {
+            regulator.takt_khz.max(chladne.takt_khz).max(dno.unwrap_or(0))
+        } else {
+            0
+        };
+        if (jadra, takt_khz) == (chladne.jadra, chladne.takt_khz) {
+            return (chladne, DovodStropuTaktu::ChladnaDoska);
+        }
+        let fmax = takty_khz.iter().copied().max().unwrap_or(takt_khz).max(1);
+        let f_ = if takt_khz > 0 { takt_khz as f64 / fmax as f64 } else { 1.0 };
+        let v = 0.8 + 0.2 * f_;
+        let podiel = jadra as f64 / jadier as f64;
+        (
+            Uroven { jadra, takt_khz, prikon: podiel * f_ * v * v, vykon: podiel * f_ },
+            DovodStropuTaktu::ChladnaDoska,
+        )
+    }
+}
+
+/// **H369:** napájanie podľa snímača firmvéru (`rpi_volt`, `in0_lcrit_alarm` – lepkavý príznak podpätia, ovládač ho
+/// číta a nuluje každé 2 s):
+/// `Some(true)` podpätie, `Some(false)` v poriadku, `None` bez snímača.
+fn slovo_podpatia(podpatie: Option<bool>) -> &'static str {
+    match podpatie {
+        Some(true) => "ano",
+        Some(false) => "nie",
+        None => "-",
+    }
+}
+
+/// **H369:** riadok `TEPLO_STROP` – dôvod stropu taktu počas filmu (na RPi 3 pri každej zmene dôvodu).
+#[allow(clippy::too_many_arguments)]
+pub fn riadok_teplo_stropu(
+    dovod: DovodStropuTaktu,
+    teplota: Option<f64>,
+    uplatnena: &Uroven,
+    regulator: &Uroven,
+    chladne: &Uroven,
+    profil: Profil,
+    podpatie: Option<bool>,
+    podpatie_bolo: bool,
+) -> String {
+    format!(
+        "TEPLO_STROP dovod={} teplota={} strop_mhz={} jadra={} regulator_mhz={} chladne_mhz={} volno_pod_c={:.0} \
+         navrat_pod_c={:.0} dno_mhz={} podpatie={} podpatie_bolo={} (H369)",
+        dovod.slovo(),
+        teplota.map_or("-".to_string(), |t| format!("{t:.1}")),
+        uplatnena.takt_khz / 1000,
+        uplatnena.jadra,
+        regulator.takt_khz / 1000,
+        chladne.takt_khz / 1000,
+        profil.ciel,
+        profil.ciel - NAVRAT_VOLNA_RPI3_C,
+        DNO_CHLADNEJ_RPI3_KHZ / 1000,
+        slovo_podpatia(podpatie),
+        if podpatie_bolo { "ano" } else { "nie" },
+    )
+}
+
+/// **H369:** riadok `NAPAJANIE` (RPi 3 – pri štarte a pri každej zmene snímača podpätia). Podpätie brzdenie strážcu
+/// nemení – firmvér pri ňom znižuje takt sám; riadok povie vlastníkovi, že treba lepší zdroj.
+pub fn riadok_napajania(podpatie: Option<bool>, podpatie_bolo: bool) -> String {
+    let rada = match (podpatie, podpatie_bolo) {
+        (Some(true), _) => {
+            "podpätie teraz – firmvér brzdí takt sám; treba zdroj 5,1 V / 2,5 A a krátky hrubší kábel"
+        }
+        (_, true) => "podpätie bolo od štartu – treba zdroj 5,1 V / 2,5 A a krátky hrubší kábel",
+        (Some(false), false) => "v poriadku",
+        (None, false) => "bez snímača",
+    };
+    format!(
+        "NAPAJANIE podpatie={} podpatie_bolo={} snimac=rpi_volt ({rada}; H369)",
+        slovo_podpatia(podpatie),
+        if podpatie_bolo { "ano" } else { "nie" }
+    )
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H369:** takty RPi 3 B+ z ovládača `raspberrypi-cpufreq` (600 … 1400 MHz po 100 MHz).
+    fn takty_rpi3() -> Vec<u32> {
+        (6..=14).map(|x| x * 100_000).collect()
+    }
+
+    fn plna_rpi3() -> Uroven {
+        *urovne(&takty_rpi3(), 4).last().unwrap()
+    }
+
+    /// **H369 [F]:** príčina stropu 800 MHz – chladné prehrávanie začína film na ~60 % z 1400 MHz = 800 MHz aj na
+    /// studenej doske; RPi 3 jadrá nevypína (spin-table), takže 4 jadrá.
+    #[test]
+    fn h369_pricina_strop_800_mhz() {
+        let t = takty_rpi3();
+        assert_eq!(stupne_prehravania(&t), Some((vec![600_000, 800_000, 1_100_000], 1)));
+        let mut c = ChladnePrehravanie::nove(&t, 4, false).unwrap();
+        let teraz = Instant::now();
+        c.zacni("bcm2835-codec", Some(25.0), teraz);
+        assert!(c.aktivne());
+        let u = c.obmedz(plna_rpi3(), false);
+        assert_eq!((u.jadra, u.takt_khz), (4, 800_000), "strop chladného prehrávania bez ohľadu na teplotu");
+    }
+
+    /// **H369:** pod cieľom (60 °C) voľno – úroveň regulátora (1400 MHz), takt aspoň 1200 MHz; od 60 °C strop
+    /// chladného prehrávania, voľno späť až pod 57 °C; núdza a neznáma teplota brzdia.
+    #[test]
+    fn h369_volno_chladnej_rpi3() {
+        let t = takty_rpi3();
+        let p = Profil::pre_model("Raspberry Pi 3 Model B Plus Rev 1.3");
+        assert_eq!(p, Profil { ciel: 60.0, strop: 70.0 }, "profil RPi 3 bez zmeny");
+        let mut c = ChladnePrehravanie::nove(&t, 4, false).unwrap();
+        c.zacni("bcm2835-codec", Some(25.0), Instant::now());
+        let plna = plna_rpi3();
+        let chladne = c.obmedz(plna, false);
+        let mut v = VolnoChladnejRpi3::default();
+        let (u, d) = v.obmedz(plna, chladne, &t, 4, Some(41.0), p, true, false);
+        assert_eq!((u.jadra, u.takt_khz, d), (4, 1_400_000, DovodStropuTaktu::ChladnaDoska));
+        assert!(u.prikon > chladne.prikon && u.vykon > chladne.vykon);
+        // regulátor nižšie (napr. rozbeh po štarte) – dno 1200 MHz
+        let nizka = urovne(&t, 4).into_iter().find(|x| x.takt_khz == 700_000 && x.jadra == 4).unwrap();
+        let ch = c.obmedz(nizka, false);
+        let (u, _) = v.obmedz(nizka, ch, &t, 4, Some(49.0), p, true, false);
+        assert_eq!((u.jadra, u.takt_khz), (4, 1_200_000));
+        // 59,9 °C ešte voľno
+        assert_eq!(v.obmedz(plna, chladne, &t, 4, Some(59.9), p, true, false).0.takt_khz, 1_400_000);
+        // od cieľa brzdí chladné prehrávanie
+        let (u, d) = v.obmedz(plna, chladne, &t, 4, Some(60.0), p, true, false);
+        assert_eq!((u.takt_khz, d), (800_000, DovodStropuTaktu::Teplo));
+        assert!(v.brzdi());
+        // hysterézia: 58 °C ešte brzdí, pod 57 °C voľno
+        assert_eq!(v.obmedz(plna, chladne, &t, 4, Some(58.0), p, true, false).1, DovodStropuTaktu::Teplo);
+        assert_eq!(v.obmedz(plna, chladne, &t, 4, Some(57.0), p, true, false).1, DovodStropuTaktu::Teplo);
+        let (u, d) = v.obmedz(plna, chladne, &t, 4, Some(56.9), p, true, false);
+        assert_eq!((u.takt_khz, d), (1_400_000, DovodStropuTaktu::ChladnaDoska));
+        // núdza regulátora a neznáma teplota – strop chladného prehrávania (bezpečnosť)
+        let (u, d) = v.obmedz(plna, chladne, &t, 4, Some(45.0), p, true, true);
+        assert_eq!((u, d), (chladne, DovodStropuTaktu::Nudza));
+        let (u, d) = v.obmedz(plna, chladne, &t, 4, None, p, true, false);
+        assert_eq!((u, d), (chladne, DovodStropuTaktu::BezTeploty));
+        assert!(v.brzdi(), "neznáma teplota = brzdí aj potom");
+        assert_eq!(v.obmedz(plna, chladne, &t, 4, Some(58.0), p, true, false).1, DovodStropuTaktu::Teplo);
+        assert_eq!(v.obmedz(plna, chladne, &t, 4, Some(f64::NAN), p, true, false).1, DovodStropuTaktu::Teplo);
+        // bez chladného prehrávania (softvérový dekodér) nič nemení
+        let (u, d) = v.obmedz(nizka, nizka, &t, 4, Some(40.0), p, false, false);
+        assert_eq!((u, d), (nizka, DovodStropuTaktu::Regulator));
+    }
+
+    /// **H369:** voľno nikdy neznižuje pod chladné prehrávanie (dno chladného stupňa) a pri regulátore bez taktu
+    /// (doska bez DVFS) takt nemení.
+    #[test]
+    fn h369_volno_neznizuje() {
+        let t = takty_rpi3();
+        let p = Profil::pre_model("Raspberry Pi 3 Model B Rev 1.2");
+        let mut v = VolnoChladnejRpi3::default();
+        let reg = Uroven { jadra: 2, takt_khz: 600_000, prikon: 0.1, vykon: 0.1 };
+        let ch = Uroven { jadra: 4, takt_khz: 1_100_000, prikon: 0.5, vykon: 0.5 };
+        let (u, _) = v.obmedz(reg, ch, &t, 4, Some(40.0), p, true, false);
+        assert_eq!((u.jadra, u.takt_khz), (4, 1_200_000));
+        let bez = Uroven { jadra: 4, takt_khz: 0, prikon: 1.0, vykon: 1.0 };
+        let (u, _) = v.obmedz(bez, bez, &[], 4, Some(40.0), p, true, false);
+        assert_eq!(u, bez);
+    }
+
+    /// **H369:** ostatné dosky sa nemenia – voľno len pre RPi 3; firmvér RPi 3 B+ nemá vlastný strop taktu
+    /// (žiadne `arm_freq`), mäkký tepelný limit = cieľ profilu (60 °C).
+    #[test]
+    fn h369_len_rpi3_a_firmver() {
+        assert!(je_rpi3("Raspberry Pi 3 Model B Plus Rev 1.3"));
+        assert!(je_rpi3("Raspberry Pi 3 Model B Rev 1.2"));
+        for m in [
+            "Raspberry Pi 4 Model B Rev 1.4",
+            "Raspberry Pi 400 Rev 1.0",
+            "Raspberry Pi 5 Model B Rev 1.0",
+            "Amediatech X96 Max Plus",
+            "Hardkernel ODROID-C4",
+            "Tanix TX68",
+        ] {
+            assert!(!je_rpi3(m), "{m}");
+        }
+        let cfg = include_str!("../../boot/config.txt");
+        assert!(!cfg.lines().any(|r| r.trim_start().starts_with("arm_freq")), "bez arm_freq");
+        let pi3p = cfg.split("[pi3+]").nth(1).unwrap();
+        let mlimit = pi3p.lines().find_map(|r| r.strip_prefix("temp_soft_limit=")).unwrap();
+        assert_eq!(
+            mlimit.trim().parse::<f64>().unwrap(),
+            Profil::pre_model("Raspberry Pi 3 Model B Plus").ciel
+        );
+    }
+
+    /// **H369:** riadky `TEPLO_STROP` a `NAPAJANIE`.
+    #[test]
+    fn h369_riadky_dennika() {
+        let p = Profil::pre_model("Raspberry Pi 3 Model B Plus Rev 1.3");
+        let u = |t: u32| Uroven { jadra: 4, takt_khz: t, prikon: 0.5, vykon: 0.5 };
+        let r = riadok_teplo_stropu(
+            DovodStropuTaktu::ChladnaDoska,
+            Some(41.3),
+            &u(1_400_000),
+            &u(1_400_000),
+            &u(800_000),
+            p,
+            Some(false),
+            false,
+        );
+        assert_eq!(
+            r,
+            "TEPLO_STROP dovod=chladna_doska teplota=41.3 strop_mhz=1400 jadra=4 regulator_mhz=1400 chladne_mhz=800 \
+             volno_pod_c=60 navrat_pod_c=57 dno_mhz=1200 podpatie=nie podpatie_bolo=nie (H369)"
+        );
+        let r = riadok_teplo_stropu(
+            DovodStropuTaktu::Teplo,
+            None,
+            &u(800_000),
+            &u(1_400_000),
+            &u(800_000),
+            p,
+            None,
+            true,
+        );
+        assert!(
+            r.starts_with("TEPLO_STROP dovod=teplo teplota=- strop_mhz=800 ")
+                && r.contains("podpatie=- podpatie_bolo=ano")
+        );
+        let n = riadok_napajania(Some(true), true);
+        assert!(
+            n.starts_with("NAPAJANIE podpatie=ano podpatie_bolo=ano snimac=rpi_volt")
+                && n.contains("5,1 V / 2,5 A")
+        );
+        assert!(riadok_napajania(Some(false), false).contains("v poriadku"));
+        assert!(riadok_napajania(Some(false), true).contains("bolo od štartu"));
+        assert!(riadok_napajania(None, false).starts_with("NAPAJANIE podpatie=- "));
+    }
 
     /// **H347:** dno filmu človeka – 2 jadrá vždy, 1608 MHz pod 68 °C (X96 strop 72), návrat dna pod 66 °C.
     #[test]

@@ -3368,6 +3368,11 @@ pub fn spusti() {
     let takty_ucinne = hw.takty();
     // H347: S905X3 (X96 Max Plus, Odroid C4) – dno filmu človeka (2 jadrá, pod 68 °C aspoň 1608 MHz)
     let s905x3 = crate::strazca::je_s905x3(&model);
+    // H369: RPi 3 – voľno chladnej dosky pri filme, riadky `TEPLO_STROP` a `NAPAJANIE`
+    let rpi3 = crate::strazca::je_rpi3(&model);
+    let mut volno_rpi3 = crate::strazca::VolnoChladnejRpi3::default();
+    let mut teplo_strop_hlaseny: Option<crate::strazca::DovodStropuTaktu> = None;
+    let mut napajanie_hlasene: Option<Option<bool>> = None;
     let mut dno_filmu = if teplo_pouzivatela {
         crate::strazca::DnoFilmuCloveka::pre_pouzivatela()
     } else {
@@ -3691,7 +3696,47 @@ pub fn spusti() {
             if let Some(c) = chladne.as_mut() {
                 c.nastav_vsetky_jadra(hyfa_odomknute.jadra4);
             }
+            let uroven_regulatora = uroven;
             let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
+            // H369: RPi 3 – pod cieľom (60 °C) strop chladného prehrávania (800 MHz) neplatí: regulátor a takt aspoň
+            // 1200 MHz; od cieľa brzdí chladné prehrávanie ako doteraz. Riadky `TEPLO_STROP` (zmena dôvodu počas
+            // filmu) a `NAPAJANIE` (štart a zmena snímača podpätia)
+            let uroven = if rpi3 {
+                if napajanie_hlasene != Some(supis.podpatie) {
+                    napajanie_hlasene = Some(supis.podpatie);
+                    hlas_aj_zberacu(&crate::strazca::riadok_napajania(supis.podpatie, podpatie_bolo));
+                }
+                let film_chladu = chladne.as_ref().is_some_and(|c| c.aktivne());
+                let (k, dovod) = volno_rpi3.obmedz(
+                    uroven_regulatora,
+                    uroven,
+                    &takty_ucinne,
+                    hw.jadier(),
+                    teplota,
+                    profil,
+                    film_chladu,
+                    regulator.nudza(),
+                );
+                let film_teraz = film.bezi() || tv_domov.prehrava() || film_chladu;
+                if film_teraz && teplo_strop_hlaseny != Some(dovod) {
+                    teplo_strop_hlaseny = Some(dovod);
+                    hlas_aj_zberacu(&crate::strazca::riadok_teplo_stropu(
+                        dovod,
+                        teplota,
+                        &k,
+                        &uroven_regulatora,
+                        &uroven,
+                        profil,
+                        supis.podpatie,
+                        podpatie_bolo,
+                    ));
+                } else if !film_teraz {
+                    teplo_strop_hlaseny = None;
+                }
+                k
+            } else {
+                uroven
+            };
             // H281 (návrh H283 #1): strop na energeticky najúčinnejšom takte 1608 MHz – TV krabička, mimo odozvy klávesu (2 s), nie
             // počas skúšok (R248 naplno) ani záťaže dlhého testu (porovnateľnosť meraní)
             // H317: Hýfa smie strop odomknúť len pri zmerane lepšom chladení a `hyfa_odomykanie=ano`
