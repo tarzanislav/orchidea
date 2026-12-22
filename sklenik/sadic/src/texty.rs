@@ -1260,9 +1260,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // vzory s {parametrami}: hodnota parametra sa preloží tiež (vnorený text jadra)
     (
         "jadro.overenie_zlyhalo",
-        "OVĚŘENÍ SELHALO: na disku je jiný obsah{kde} (karta může být poškozená)",
-        "OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená)",
-        "VERIFICATION FAILED: the drive has different content{kde} (the card may be damaged)",
+        "OVĚŘENÍ SELHALO: na disku je jiný obsah{kde} (karta může být poškozená nebo může mít falešnou kapacitu)",
+        "OVERENIE ZLYHALO: na disku je iný obsah{kde} (karta môže byť poškodená alebo môže mať falošnú kapacitu)",
+        "VERIFICATION FAILED: the drive has different content{kde} (the card may be damaged or have a fake capacity)",
     ),
     (
         "jadro.prvy_rozdiel",
@@ -1379,6 +1379,46 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "{subor} není obraz disku (délka {dlzka} B)",
         "{subor} nie je obraz disku (dĺžka {dlzka} B)",
         "{subor} is not a disk image (length {dlzka} B)",
+    ),
+    // H371: príprava kľúča a výpadok počas zápisu (texty z `priprava.rs` – ChybaKluca)
+    (
+        "jadro.kluc.odpojil",
+        "Klíč se během zápisu odpojil od počítače nebo přestal odpovídat – zasuňte ho přímo do PC (zadní port, bez \
+         rozbočovače) nebo použijte jiný klíč a zapište ho znovu (podrobnosti: {p})",
+        "Kľúč sa počas zápisu odpojil od počítača alebo prestal odpovedať – zasuňte ho priamo do PC (zadný port, bez \
+         rozbočovača) alebo použite iný kľúč a zapíšte ho znova (podrobnosti: {p})",
+        "The USB drive disconnected from the computer or stopped responding during writing – plug it directly into \
+         the PC (a rear port, no hub) or use another drive, and write it again (details: {p})",
+    ),
+    (
+        "jadro.kluc.chraneny",
+        "Klíč je chráněný proti zápisu – posuňte přepínač ochrany na kartě nebo klíči, nebo použijte jiný klíč; nic \
+         se nezapsalo (podrobnosti: {p})",
+        "Kľúč je chránený proti zápisu – posuňte prepínač ochrany na karte alebo kľúči, alebo použite iný kľúč; nič \
+         sa nezapísalo (podrobnosti: {p})",
+        "The drive is write-protected – slide the protection switch on the card or drive, or use another drive; \
+         nothing was written (details: {p})",
+    ),
+    (
+        "jadro.kluc.drzany",
+        "Klíč nelze připravit – Windows ho drží (např. zamčený BitLocker nebo otevřené okno či program s klíčem); \
+         zavřete je, vytáhněte a znovu zasuňte klíč a zapište ho znovu (podrobnosti: {p})",
+        "Kľúč sa nedá pripraviť – Windows ho drží (napr. zamknutý BitLocker alebo otvorené okno či program s \
+         kľúčom); zatvorte ich, vytiahnite a znova zasuňte kľúč a zapíšte ho znova (podrobnosti: {p})",
+        "The drive cannot be prepared – Windows is holding it (e.g. a locked BitLocker drive or an open window or \
+         program using it); close them, unplug and replug the drive and write it again (details: {p})",
+    ),
+    (
+        "jadro.kluc.priprava",
+        "klíč nelze připravit k zápisu: {chyba}",
+        "kľúč sa nedá pripraviť na zápis: {chyba}",
+        "the drive cannot be prepared for writing: {chyba}",
+    ),
+    (
+        "jadro.kluc.dennik",
+        "Podrobný deník zápisu: {kde}",
+        "Podrobný denník zápisu: {kde}",
+        "Detailed write log: {kde}",
     ),
     // výsledky rozšíreného režimu (napálenie, formátovanie, kontrola karty) – po riadkoch
     (
@@ -1675,6 +1715,7 @@ mod skusky {
             include_str!("kontrola.rs"),
             include_str!("formatuj.rs"),
             include_str!("zachovaj.rs"),
+            include_str!("priprava.rs"),
         ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
             if !sk.contains('{') {
@@ -1703,13 +1744,16 @@ mod skusky {
         assert_eq!(
             preloz(
                 Jazyk::En,
-                "OVERENIE ZLYHALO: na disku je iný obsah – prvý rozdiel v oblasti 512 MB (karta môže byť poškodená)"
+                "OVERENIE ZLYHALO: na disku je iný obsah – prvý rozdiel v oblasti 512 MB (karta môže byť poškodená alebo môže mať falošnú kapacitu)"
             ),
-            "VERIFICATION FAILED: the drive has different content – first difference around 512 MB (the card may be damaged)"
+            "VERIFICATION FAILED: the drive has different content – first difference around 512 MB (the card may be damaged or have a fake capacity)"
         );
         assert_eq!(
-            preloz(Jazyk::Cs, "OVERENIE ZLYHALO: na disku je iný obsah (karta môže byť poškodená)"),
-            "OVĚŘENÍ SELHALO: na disku je jiný obsah (karta může být poškozená)"
+            preloz(
+                Jazyk::Cs,
+                "OVERENIE ZLYHALO: na disku je iný obsah (karta môže byť poškodená alebo môže mať falošnú kapacitu)"
+            ),
+            "OVĚŘENÍ SELHALO: na disku je jiný obsah (karta může být poškozená nebo může mít falešnou kapacitu)"
         );
         assert_eq!(
             preloz(
@@ -1723,6 +1767,30 @@ mod skusky {
             "drive 3: Prístup bol odmietnutý. (os error 5) (run as administrator)"
         );
         assert_eq!(preloz(Jazyk::Sk, "disk 3: x (spustite ako správca)"), "disk 3: x (spustite ako správca)");
+        // H371: hlášky kľúča z `priprava.rs` – presne ako v katalógu, kód Windows len v podrobnostiach
+        let p = "zápis na 0 MiB od začiatku disku: chyba Windows 21 – x";
+        let odpojil = crate::priprava::ChybaKluca::Odpojil(p.into()).to_string();
+        assert_eq!(preloz(Jazyk::Sk, &odpojil), odpojil);
+        let en =
+            preloz(Jazyk::En, &format!("{odpojil}\nPodrobný denník zápisu: C:\\x\\zapisovac-dennik.txt"));
+        assert!(en.starts_with("The USB drive disconnected from the computer"), "{en}");
+        assert!(
+            en.contains(&format!("(details: {p})"))
+                && en.ends_with("Detailed write log: C:\\x\\zapisovac-dennik.txt"),
+            "{en}"
+        );
+        for (ch, cs) in [
+            (crate::priprava::ChybaKluca::Odpojil(p.into()), "Klíč se během zápisu odpojil"),
+            (crate::priprava::ChybaKluca::Chraneny(p.into()), "Klíč je chráněný proti zápisu"),
+            (crate::priprava::ChybaKluca::Drzany(p.into()), "Klíč nelze připravit"),
+        ] {
+            let t = preloz(Jazyk::Cs, &ch.to_string());
+            assert!(t.starts_with(cs) && t.ends_with(&format!("(podrobnosti: {p})")), "{t}");
+        }
+        assert_eq!(
+            preloz(Jazyk::En, "kľúč sa nedá pripraviť na zápis: vynulovanie rozloženia: x"),
+            "the drive cannot be prepared for writing: vynulovanie rozloženia: x"
+        );
         // presná zhoda: dlhší text s tým istým začiatkom sa neprekladá
         assert_eq!(preloz(Jazyk::En, "nepotvrdené – nič sa nezapísalo!"), "nepotvrdené – nič sa nezapísalo!");
         // skutočné chyby nastavenia zariadenia z balíka karty (krátke heslo, heslo bez siete)

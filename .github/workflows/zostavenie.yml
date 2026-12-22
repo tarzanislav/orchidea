@@ -968,6 +968,166 @@ jobs:
           "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
           diskpart /s "$t\dp2.txt" | Out-Null
           Write-Output "✅ H182: obraz bez S2, nastavenia z PC (DPAPI, zlúčenie, zmazanie) a zápis na virtuálny disk"
+      # H371 (vlastník 22. 12.: „kľúč má sformátovať a bodka“): Zapisovač pripraví kľúč sám – nech je na ňom inštalačka
+      # Windows 11 (GPT aj MBR, oddiely bez písmen), zväzok alebo disk offline, atribút iba na čítanie, Ventoy, Linux,
+      # isohybrid ISO alebo nič; výpadok spojenia počas zápisu; ochrana proti zápisu a malý kľúč = jasná hláška
+      - name: H371 – zápis na kľúč s inštalačkou Windows 11 a inými rozloženiami (GPT, MBR, offline, výpadok, ochrana)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s = (Resolve-Path "target\release\sadic.exe").Path
+          $t = "$env:RUNNER_TEMP\h371"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          $img = "$t\skuska.img"
+          & $s skusobny-obraz $img 64; if ($LASTEXITCODE) { throw "skúšobný obraz" }
+          $dennik = "$env:APPDATA\ORCHIDEA\zapisovac-dennik.txt"
+          function Dp([string[]]$riadky) {
+            $riadky -join "`r`n" | Out-File -Encoding ascii "$t\dp.txt"
+            return (diskpart /s "$t\dp.txt" | Out-String)
+          }
+          function Novy([string]$meno, [int]$mb, [string[]]$kroky, [switch]$IbaCitanie) {
+            $vhd = "$t\$meno.vhd"
+            if (Test-Path $vhd) { Remove-Item $vhd -Force }
+            Dp @("create vdisk file=`"$vhd`" maximum=$mb type=expandable", "attach vdisk") | Out-Null
+            $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+            if ($kroky.Count) { Write-Host (Dp (@("select disk $n") + $kroky)) }
+            if ($IbaCitanie) {
+              # pripojenie iba na čítanie = ochrana proti zápisu ako prepínač na karte (Zapisovač ju nezruší)
+              Dp @("select vdisk file=`"$vhd`"", "detach vdisk") | Out-Null
+              Dp @("select vdisk file=`"$vhd`"", "attach vdisk readonly") | Out-Null
+              $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+            }
+            Start-Sleep -Seconds 2
+            Write-Host (Dp @("select disk $n", "detail disk"))
+            return @{ vhd = $vhd; n = $n; meno = $meno }
+          }
+          function Zapis($d) {
+            $v = & $s zapis $img $d.n --potvrdzujem $d.n --dovol-virtualny meno=h371 2>&1 | Out-String
+            $k = $LASTEXITCODE
+            Write-Host $v
+            return @{ kod = $k; vystup = $v }
+          }
+          function Over($d) {
+            Update-Disk -Number $d.n
+            Start-Sleep -Seconds 3
+            $p = Get-Partition -DiskNumber $d.n | Sort-Object Offset | Select-Object -First 1
+            if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) {
+              $p | Add-PartitionAccessPath -AssignDriveLetter
+              $p = Get-Partition -DiskNumber $d.n -PartitionNumber $p.PartitionNumber
+            }
+            $obsah = Get-Content "$($p.DriveLetter):\SKLENIK.TXT" -Raw
+            if ($obsah -notmatch 'meno=h371') { throw "$($d.meno): SKLENIK.TXT na kľúči nesedí" }
+          }
+          function Zahod($d) {
+            Dp @("select vdisk file=`"$($d.vhd)`"", "detach vdisk") | Out-Null
+            Remove-Item $d.vhd -Force -ErrorAction SilentlyContinue
+          }
+          function Zlyhalo($d, $r, [string]$co) {
+            if (Test-Path $dennik) { Write-Host (Get-Content $dennik -Raw) }
+            throw "H371 $($d.meno): $co (kód $($r.kod))"
+          }
+          $pripady = [ordered]@{
+            # inštalačka Windows 11 s GPT (EFI FAT32 a MSR bez písmena, NTFS s písmenom)
+            'win11-gpt' = @('convert gpt', 'create partition efi size=100', 'format quick fs=fat32 label=SYSTEM',
+              'create partition msr size=16', 'create partition primary', 'format quick fs=ntfs label=CCCOMA_X64', 'assign')
+            # Rufus MBR: NTFS + malý oddiel UEFI_NTFS bez písmena
+            'win11-rufus-mbr' = @('convert mbr', 'create partition primary size=500', 'format quick fs=ntfs label=ESD-ISO',
+              'assign', 'active', 'create partition primary', 'format quick fs=fat label=UEFI_NTFS')
+            # Media Creation Tool: jeden FAT32 – a zväzok v stave offline (stav kľúča vlastníka po chybe 22. 12.)
+            'win11-mct-offline' = @('convert mbr', 'create partition primary', 'format quick fs=fat32 label=ESD-USB', 'assign',
+              'active', 'offline volume')
+            'ventoy' = @('convert mbr', 'create partition primary size=600', 'format quick fs=exfat label=Ventoy', 'assign',
+              'create partition primary', 'format quick fs=fat label=VTOYEFI')
+            'linux-ext4-swap' = @('convert mbr', 'create partition primary size=450 id=83', 'create partition primary id=82')
+            'neinicializovany' = @()
+            'disk-offline' = @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign', 'offline disk')
+            'iba-na-citanie' = @('convert mbr', 'create partition primary', 'format quick fs=ntfs', 'assign',
+              'attributes disk set readonly')
+          }
+          $sumar = @()
+          foreach ($m in $pripady.Keys) {
+            $d = Novy $m 700 $pripady[$m]
+            $r = Zapis $d
+            if ($r.kod) { Zlyhalo $d $r "zápis zlyhal" }
+            Over $d
+            if ($m -eq 'win11-gpt') {
+              # predchádzajúca ORCHIDEA na tom istom kľúči
+              $r = Zapis $d
+              if ($r.kod) { Zlyhalo $d $r "zápis na predchádzajúcu ORCHIDEA zlyhal" }
+              Over $d
+            }
+            Zahod $d
+            $sumar += "- H371 ${m}: zapísané a overené"
+          }
+          # isohybrid Linux (ISO9660 + MBR/GPT) napálený na kľúč, potom ORCHIDEA
+          $d = Novy 'isohybrid' 700 @()
+          & $s napal "$env:RUNNER_TEMP\iso\hybrid.iso" $d.n --potvrdzujem $d.n --dovol-virtualny
+          if ($LASTEXITCODE) { throw "H371 isohybrid: napálenie ISO" }
+          Start-Sleep -Seconds 3
+          $r = Zapis $d
+          if ($r.kod) { Zlyhalo $d $r "zápis na isohybrid zlyhal" }
+          Over $d; Zahod $d
+          $sumar += "- H371 isohybrid: zapísané a overené"
+          # výpadok spojenia počas zápisu (umelý na 8 MiB): Zapisovač počká na ten istý kľúč a pokračuje
+          $d = Novy 'vypadok' 700 @('convert gpt', 'create partition primary', 'format quick fs=ntfs', 'assign')
+          $env:SADIC_SKUSKA_VYPADOK = "8"
+          $r = Zapis $d
+          Remove-Item Env:SADIC_SKUSKA_VYPADOK
+          $dn = Get-Content $dennik -Raw
+          if ($r.kod -or $dn -notmatch 'SKÚŠKA: umelý výpadok' -or $dn -notmatch 'kľúč je späť') { Zlyhalo $d $r "výpadok" }
+          Over $d; Zahod $d
+          $sumar += "- H371 výpadok spojenia na 8 MiB: kľúč otvorený znova, zápis pokračoval, overené"
+          # ochrana proti zápisu: jasná hláška (bez kódu navrchu), nič sa nezapíše
+          $d = Novy 'ochrana' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign') -IbaCitanie
+          $r = Zapis $d
+          if ($r.kod -eq 0 -or $r.vystup -notmatch 'Kľúč je chránený proti zápisu') { Zlyhalo $d $r "ochrana proti zápisu bez jasnej hlášky" }
+          Zahod $d
+          $sumar += "- H371 ochrana proti zápisu: jasná hláška"
+          # kľúč menší ako obraz: hláška pred zápisom (kód 2)
+          $d = Novy 'maly' 40 @()
+          $r = Zapis $d
+          if ($r.kod -ne 2 -or $r.vystup -notmatch 'väčší ako disk') { Zlyhalo $d $r "malý kľúč" }
+          Zahod $d
+          $sumar += "- H371 malý kľúč: odmietnutý pred zápisom"
+          $sumar | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $sumar | ForEach-Object { Write-Output $_ }
+          Write-Output "✅ H371: kľúč pripravený Zapisovačom pri všetkých rozloženiach, výpadok, ochrana a malý kľúč"
+      # H371: záznam (nie poistka) – pôvodný Zapisovač 77128f9a na tom istom kľúči so zväzkom offline: zopakuje sa
+      # chyba vlastníka 22. 12. („The device is not ready … na 0 MiB; zväzkov na disku: 0“)?
+      - name: H371 – pôvodný Zapisovač na kľúči so zväzkom offline (záznam)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = "$env:RUNNER_TEMP\h371-stary"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          git fetch --depth 1 origin 77128f9a21e82d946e017293fb0d0a3101b01c0b
+          git worktree add "$t\zdroj" FETCH_HEAD
+          cargo build --locked --release -p sklenik-sadic --manifest-path "$t\zdroj\Cargo.toml" --target-dir "$t\target"
+          if ($LASTEXITCODE) { throw "zostavenie pôvodného Zapisovača" }
+          $s = "$t\target\release\sadic.exe"
+          $img = "$t\skuska.img"
+          & $s skusobny-obraz $img 64
+          $vysledky = @()
+          foreach ($pripad in @(
+              @{ meno = 'win11-mct-offline'; kroky = @('convert mbr', 'create partition primary', 'format quick fs=fat32 label=ESD-USB', 'assign', 'active', 'offline volume') },
+              @{ meno = 'win11-gpt'; kroky = @('convert gpt', 'create partition efi size=100', 'format quick fs=fat32', 'create partition msr size=16', 'create partition primary', 'format quick fs=ntfs', 'assign') })) {
+            $vhd = "$t\$($pripad.meno).vhd"
+            "create vdisk file=`"$vhd`" maximum=700 type=expandable`r`nattach vdisk" | Out-File -Encoding ascii "$t\dp.txt"
+            diskpart /s "$t\dp.txt" | Out-Null
+            $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+            ((@("select disk $n") + $pripad.kroky) -join "`r`n") | Out-File -Encoding ascii "$t\dp.txt"
+            diskpart /s "$t\dp.txt" | Out-Null
+            Start-Sleep -Seconds 2
+            $v = & $s zapis $img $n --potvrdzujem $n --dovol-virtualny meno=h371 2>&1 | Out-String
+            $k = $LASTEXITCODE
+            Write-Output $v
+            $vysledky += "- H371 pôvodný Zapisovač, $($pripad.meno): kód $k – $((($v -split "`n") | Where-Object { $_ -match 'not ready|nie je pripraven|zlyhal|chyba|error|zapísané' } | Select-Object -First 1))"
+            "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp.txt"
+            diskpart /s "$t\dp.txt" | Out-Null
+          }
+          $vysledky | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $vysledky | ForEach-Object { Write-Output $_ }
       # H263: „Zachovať nastavenia“ – stará karta s 2. oddielom → prepísanie → údaje krabičky späť (odtlačky súborov
       # z Windows, chkdsk); continue-on-error: prvá skúška vo Windows nesmie zastaviť vydanie Zapisovača
       - name: H263 – prepísanie karty so zachovaním nastavení na virtuálnom disku
