@@ -4955,11 +4955,15 @@ fn hlasenia_von_karty() -> Option<bool> {
 }
 
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
-    crate::s3::disk_karty()
+    let mut n = crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
         .and_then(|mut f| sklenik_karta::citaj_nastavenie(&mut f).ok())
         .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // H363: prekryv vzdialenej správy (`obnova_filmu`, `zvuk_bez_restartu` …) – kópia v /run od správcu
+    #[cfg(target_os = "linux")]
+    crate::vzdialena_sprava::uplatni_z_run(&mut n);
+    n
 }
 
 /// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
@@ -9000,6 +9004,8 @@ pub struct RiadenieTv {
     /// **H343:** dôvod riadeného reštartu po opakovaných obnovách – vyberie ho hlavná slučka cez
     /// [`RiadenieTv::restart_po_opusteni`] (tá istá cesta ako opustený prehrávač H198)
     restart_tepom: Option<String>,
+    /// **H363:** Domov končí kvôli reštartu vzdialenou správou (nie pád, nie meranie – len iný riadok denníka)
+    restart_spravy: bool,
 }
 
 /// **H327:** riadok Domova „človek v Nastaveniach zvolil Kópiu systému“ – správca systému urobí prehľad diskov
@@ -9195,16 +9201,37 @@ impl RiadenieTv {
                 drop(vstup);
                 self.prehrava = false;
                 self.meranie = Some(obrazovka_klicu);
-                self.hlasenia.push(format!(
-                    "TV (A8): Domov odovzdáva obrazovku meraniu pri nečinnosti ({}) – H67",
-                    if obrazovka_klicu { "tepelný pokus" } else { "skúška prehrávania A6" }
-                ));
+                self.hlasenia.push(if self.restart_spravy {
+                    "TV (A8): reštart Domova vzdialenou správou (H363) – Domov uloží obraz a skončí".into()
+                } else {
+                    format!(
+                        "TV (A8): Domov odovzdáva obrazovku meraniu pri nečinnosti ({}) – H67",
+                        if obrazovka_klicu { "tepelný pokus" } else { "skúška prehrávania A6" }
+                    )
+                });
                 FazaTv::Odovzdava { riadky, pid, od: Instant::now() }
             }
             f => f,
         };
         // H109: Domov odovzdáva obrazovku – šetrič nikto nekreslí, zhasínanie ako bez neho
         self.zabudni_setric_bez_domova();
+    }
+
+    /// **H363:** reštart Domova príkazom vzdialenej správy – len keď Domov beží, neprehráva film a nekončí kvôli
+    /// hybridu ani meraniu: tá istá cesta ako odovzdanie meraniu (zatvorený vstup – Domov uloží obraz do `/run`
+    /// a skončí; nie je to pád) a hneď znova z pamäte. `false` = teraz nie (film, hybrid, meranie) – skúsi sa
+    /// v ďalšom kole; Domov, ktorý nebeží, sa nereštartuje (`true`).
+    pub fn restart_na_ziadost(&mut self) -> bool {
+        match &self.faza {
+            FazaTv::Bezi { .. } if self.prehrava || self.hybrid.is_some() || self.meranie.is_some() => false,
+            FazaTv::Bezi { .. } => {
+                self.restart_spravy = true;
+                self.odovzdaj_meraniu(false);
+                true
+            }
+            FazaTv::Odovzdava { .. } | FazaTv::Ukoncuje { .. } | FazaTv::Konci { .. } => false,
+            _ => true,
+        }
     }
 
     /// Jeden krok: `smie` = `domov=ano`, TV krabička, meranie, skúšky, skúška prehrávania a hybrid sú za nami.
@@ -9658,10 +9685,12 @@ impl RiadenieTv {
         let obrazovka_klicu = self.meranie.take()?;
         self.po_merani = true;
         self.dalsi_pokus = None;
-        h.push(
+        h.push(if std::mem::take(&mut self.restart_spravy) {
+            "TV (A8): Domov skončil – reštart vzdialenou správou (H363), Domov znova z pamäte".into()
+        } else {
             "TV (A8): Domov skončil – obrazovka pre meranie pri nečinnosti (H67); po ňom Domov z pamäte"
-                .into(),
-        );
+                .into()
+        });
         Some(if obrazovka_klicu { Krok::ObnovObrazovku } else { Krok::Nic })
     }
 

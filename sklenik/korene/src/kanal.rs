@@ -194,7 +194,7 @@ pub fn stav_z_textu(t: &str) -> Result<Balik, String> {
 }
 
 /// Riadok `kanal=` musí byť [`KANAL`] (podpis iného kanála tu neplatí).
-fn over_kanal(t: &str) -> Result<(), String> {
+pub(crate) fn over_kanal(t: &str) -> Result<(), String> {
     let kanal = t.lines().find_map(|r| r.trim().strip_prefix("kanal=").map(str::trim));
     if kanal != Some(KANAL) {
         return Err(format!("stav iného kanála ({})", kanal.unwrap_or("chýba")));
@@ -229,6 +229,8 @@ pub enum DruhNastavenia {
     Tema,
     /// adresa relé `https://host` ([`crate::hlasenia::platne_rele`])
     Rele,
+    /// **H363:** jedna z pevných hodnôt (napr. `auto`, `100`, `1000`)
+    Volba(&'static [&'static str]),
 }
 
 /// **Biely zoznam nastavení na diaľku** (kľúč, druh a medze) – čokoľvek iné krabička odmietne. Význam:
@@ -254,7 +256,14 @@ pub fn over_nastavenie(k: &str, v: &str) -> Result<String, String> {
     let Some((_, druh)) = POVOLENE.iter().find(|(p, _)| *p == k) else {
         return Err(format!("{k}: nie je v bielom zozname nastavení"));
     };
-    match *druh {
+    over_hodnotu(k, *druh, v)
+}
+
+/// Overí hodnotu `v` kľúča `k` podľa druhu (medze, tvar); vráti normalizovanú hodnotu. **H363:** spoločné pre
+/// nastavenia H360 aj príkazy vzdialenej správy ([`crate::sprava`]).
+pub fn over_hodnotu(k: &str, druh: DruhNastavenia, v: &str) -> Result<String, String> {
+    let v = v.trim();
+    match druh {
         DruhNastavenia::Cislo(od, po) => match v.parse::<u32>() {
             Ok(n) if (od..=po).contains(&n) => Ok(n.to_string()),
             _ => Err(format!("{k}={v}: má byť celé číslo {od}–{po}")),
@@ -267,6 +276,8 @@ pub fn over_nastavenie(k: &str, v: &str) -> Result<String, String> {
         DruhNastavenia::Tema => Err(format!("{k}: téma má 24–64 znakov A-Z a-z 0-9 _ -")),
         DruhNastavenia::Rele if crate::hlasenia::platne_rele(v) => Ok(v.to_string()),
         DruhNastavenia::Rele => Err(format!("{k}: relé má tvar https://meno.hostitela (bez cesty)")),
+        DruhNastavenia::Volba(m) if m.contains(&v) => Ok(v.to_string()),
+        DruhNastavenia::Volba(m) => Err(format!("{k}={v}: má byť {}", m.join(", "))),
     }
 }
 

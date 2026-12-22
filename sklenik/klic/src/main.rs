@@ -167,6 +167,10 @@ mod cierna_skrinka;
 // súhlasom `hlasenia_von=ano`), nastavenia na diaľku z podpísaného kanála H350
 #[cfg(target_os = "linux")]
 mod hlasenia_von;
+// H363: vzdialená správa krabičiek mimo LAN – podpísané príkazy v stave kanála H350 (pseudonym alebo všetky):
+// nastavenia, reset, reštart Domova a krabičky, hlásenie hneď
+#[cfg(target_os = "linux")]
+mod vzdialena_sprava;
 // H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
 // čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

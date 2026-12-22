@@ -591,7 +591,7 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
 }
 
 /// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
-const DOLEZITE: [&str; 19] = [
+const DOLEZITE: [&str; 20] = [
     "CHYBA",
     "chyba",
     "zlyhal",
@@ -612,6 +612,8 @@ const DOLEZITE: [&str; 19] = [
     "nepodaril",
     "neodpovedá",
     "NÁVRAT",
+    // H363: výsledky príkazov vzdialenej správy
+    "SPRAVA_PRIKAZ",
 ];
 
 /// Je riadok denníka dôležitý (pôjde do kruhu riadkov)?

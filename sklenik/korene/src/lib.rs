@@ -48,6 +48,8 @@ pub mod setrice_umenie;
 pub mod skuska_uloziska;
 /// Služba sledovania pozretého – prenos nastavenia PC → server zberača → krabičky (H17, 5. 12. 2026).
 pub mod sledovanie;
+/// H363: vzdialená správa krabičiek mimo LAN – podpísané príkazy pre jednu krabičku (pseudonym) alebo všetky.
+pub mod sprava;
 /// H206: pravidlá tematických zoznamov S3 (`_domov\TEMATICKE-ZOZNAMY.TXT`) – samostatná cesta PC → server → krabička
 pub mod tematicke;
 /// H212: verejné tematické zoznamy – výťah z krabičky vlastníka (balík krabička → zberač, `_verejne-zoznamy`)

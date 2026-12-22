@@ -479,6 +479,15 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         }
         None => stav,
     };
+    // H363: platné príkazy vzdialenej správy zo staršieho stavu ostávajú (nová verzia ich nezruší)
+    let stav = match std::fs::read_to_string(von.join(kanal::STAV)) {
+        Ok(stary) if !sklenik_korene::sprava::prikazy_z_textu(&stary).0.is_empty() => {
+            let teraz =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            sklenik_korene::sprava::prenes_prikazy(&stav, &stary, teraz)
+        }
+        _ => stav,
+    };
     let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
     kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
         format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
@@ -586,6 +595,120 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Rozbor argumentov `--kanal-prikaz` (bez tajného kľúča): adresát, príkaz, hodnoty (`k=v`, `@súbor` – riadky
+/// `kľúč=hodnota`), platnosť v dňoch (`plati_dni=N`, 1–31, predvolene 7), výstup a kanál.
+struct ArgPrikazu {
+    pre: sklenik_korene::sprava::Adresat,
+    meno: sklenik_korene::sprava::MenoPrikazu,
+    hodnoty: std::collections::BTreeMap<String, String>,
+    platnost_s: u64,
+    von: String,
+    znacka: &'static str,
+}
+
+const POUZITIE_PRIKAZU: &str = "použitie: orchidea-zberac --kanal-prikaz <tajný súbor kanála> <pseudonym|*> <príkaz> \
+     [kľúč=hodnota … | @súbor] [plati_dni=N] <výstup> [stabilny|skuska]\n príkazy: nastav, reset_nastaveni, \
+     restart_domova, restart_krabicky, odosli_hlasenie_teraz, nahraj_nastavenia";
+
+fn argumenty_prikazu(
+    arg: &[String],
+    citaj: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<ArgPrikazu, String> {
+    use sklenik_korene::{kanal, sprava as sp};
+    let [pre, meno, zvysok @ ..] = arg else { return Err(POUZITIE_PRIKAZU.into()) };
+    let pre = sp::Adresat::z_textu(pre)?;
+    let meno = sp::MenoPrikazu::zo_slova(meno)
+        .ok_or_else(|| format!("príkaz „{meno}“ nie je v bielom zozname\n{POUZITIE_PRIKAZU}"))?;
+    let mut hodnoty = std::collections::BTreeMap::new();
+    let mut platnost_s = sp::PREDVOLENA_PLATNOST_S;
+    let mut i = 0;
+    while let Some(a) = zvysok.get(i) {
+        if let Some(subor) = a.strip_prefix('@') {
+            for (k, v) in sp::nastavenia_zo_suboru(&citaj(subor)?).map_err(|e| format!("{subor}: {e}"))? {
+                if hodnoty.insert(k.clone(), v).is_some() {
+                    return Err(format!("{k} dvakrát"));
+                }
+            }
+        } else if let Some(d) = a.strip_prefix("plati_dni=") {
+            platnost_s = match d.parse::<u64>() {
+                Ok(n @ 1..=31) => n * 86_400,
+                _ => return Err(format!("plati_dni={d}: má byť 1 až 31")),
+            };
+        } else if let Some((k, v)) = a.split_once('=') {
+            if hodnoty.insert(k.to_string(), sp::over_kluc(k, v)?).is_some() {
+                return Err(format!("{k} dvakrát"));
+            }
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let (von, znacka) = match &zvysok[i..] {
+        [v] => (v.clone(), kanal::ZNACKA),
+        [v, k] => match kanal::volba_kanala(k) {
+            Some(skuska) => (v.clone(), kanal::znacka(skuska)),
+            None => return Err(format!("kanál „{k}“: má byť stabilny alebo skuska")),
+        },
+        _ => return Err(POUZITIE_PRIKAZU.into()),
+    };
+    if meno.s_hodnotami() && hodnoty.is_empty() {
+        return Err(format!("{} potrebuje aspoň jedno kľúč=hodnota", meno.slovo()));
+    }
+    if !meno.s_hodnotami() && !hodnoty.is_empty() {
+        return Err(format!("{} nemá hodnoty", meno.slovo()));
+    }
+    Ok(ArgPrikazu { pre, meno, hodnoty, platnost_s, von, znacka })
+}
+
+/// **H363:** `--kanal-prikaz <tajný súbor kanála> <pseudonym|*> <príkaz> [k=v … | @súbor] [plati_dni=N] <výstup>
+/// [stabilny|skuska]` – pridá podpísaný príkaz vzdialenej správy do stavu kanála vo výstupnom priečinku (balík,
+/// nastavenia H360 a ostatné platné príkazy ostanú; vypršané vypadnú). Id rastie (aspoň čas vydania), platnosť
+/// 7 dní (`plati_dni=`). Postup: `docs/vzdialena-sprava.md`.
+fn prikaz_spravy(arg: &[String]) -> Result<(), String> {
+    use sklenik_korene::{kanal, sprava as sp};
+    use std::path::Path;
+    let [tajny, zvysok @ ..] = arg else { return Err(POUZITIE_PRIKAZU.into()) };
+    let a = argumenty_prikazu(zvysok, &|s| std::fs::read_to_string(s).map_err(|e| format!("{s}: {e}")))?;
+    let tajny = kanal::tajny_z_textu(&std::fs::read_to_string(tajny).map_err(|e| format!("{tajny}: {e}"))?)?;
+    let von = Path::new(&a.von);
+    if std::fs::canonicalize(von).ok().is_some_and(|p| p.ancestors().any(|x| x.join(".git").exists())) {
+        return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
+    }
+    std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
+    let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stary = std::fs::read_to_string(von.join(kanal::STAV)).ok();
+    let p = sp::Prikaz {
+        pre: a.pre,
+        meno: a.meno,
+        hodnoty: a.hodnoty,
+        id: sp::dalsie_id(stary.as_deref(), teraz),
+        plati_do: teraz + a.platnost_s,
+    };
+    // kontrola tvaru – to isté, čo prečíta krabička
+    if sp::Prikaz::z_riadku(&p.riadok()).as_ref() != Ok(&p) {
+        return Err(format!("príkaz sa nedá prečítať späť: {}", p.riadok()));
+    }
+    let stav = sp::stav_s_prikazom(stary.as_deref(), &p, teraz);
+    let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
+    kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
+        format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
+    })?;
+    std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
+    std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    let platne = sp::prikazy_z_textu(&stav).0.len();
+    println!(
+        "príkaz pripravený v {}: {}\n  platí do {} (sekundy od 1970), príkazov v stave {platne} – nahraj {} a {} do \
+         vydania so značkou {} (nahradia staré); krabička ho vykoná raz pri najbližšej kontrole (do 24 h)",
+        von.display(),
+        p.riadok(),
+        p.plati_do,
+        kanal::STAV,
+        kanal::PODPIS,
+        a.znacka
+    );
+    Ok(())
+}
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
@@ -600,6 +723,7 @@ fn main() {
                 "--kanal-kluce",
                 "--kanal-vydanie",
                 "--kanal-nastavenia",
+                "--kanal-prikaz",
                 "--hlasenia-kluce",
             ]
             .contains(&a.as_str())
@@ -654,6 +778,16 @@ fn main() {
     // H360: kľúče hlásení z krabičiek mimo LAN a podpísané nastavenia na diaľku (len počítač vlastníka)
     if let Some(prikaz @ ("--hlasenia-kluce" | "--kanal-nastavenia")) = arg.first().map(String::as_str) {
         std::process::exit(match prikaz_hlaseni(prikaz, &arg[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    // H363: vzdialená správa – podpísaný príkaz pre jednu krabičku (pseudonym) alebo všetky (len počítač vlastníka)
+    if arg.first().map(String::as_str) == Some("--kanal-prikaz") {
+        std::process::exit(match prikaz_spravy(&arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
@@ -2381,5 +2515,51 @@ mod skusky {
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 1))).unwrap(), "prvý");
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 2))).unwrap(), "druhý");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    /// **H363:** argumenty `--kanal-prikaz` – adresát, príkaz z bieleho zoznamu, hodnoty (aj zo súboru), platnosť,
+    /// výstup a kanál; zlé vstupy sa odmietnu ešte na počítači vlastníka.
+    #[test]
+    fn h363_argumenty_prikazu() {
+        use sklenik_korene::sprava::{Adresat, MenoPrikazu, PREDVOLENA_PLATNOST_S};
+        let a = |t: &str| t.split(' ').map(String::from).collect::<Vec<_>>();
+        let subor = |s: &str| -> Result<String, String> {
+            match s {
+                "n.txt" => Ok("# moje\nzhasni_min=5\nsiet_rychlost=100\n".into()),
+                _ => Err(format!("{s}: nie je")),
+            }
+        };
+        let x = argumenty_prikazu(&a("0123456789ABCDEF restart_domova von"), &subor).unwrap();
+        assert_eq!(x.pre, Adresat::Krabicka("0123456789abcdef".into()));
+        assert_eq!(
+            (x.meno, x.platnost_s, x.von.as_str()),
+            (MenoPrikazu::RestartDomova, PREDVOLENA_PLATNOST_S, "von")
+        );
+        assert_eq!(x.znacka, "pouzivatel-stabilne");
+        let x = argumenty_prikazu(
+            &a("* nastav zhasni_min=5 hlasenia_suhrn_dni=1 plati_dni=2 von skuska"),
+            &subor,
+        )
+        .unwrap();
+        assert_eq!(
+            (x.pre, x.hodnoty.len(), x.platnost_s, x.znacka),
+            (Adresat::Vsetky, 2, 2 * 86_400, "pouzivatel-skuska")
+        );
+        let x = argumenty_prikazu(&a("* nahraj_nastavenia @n.txt von"), &subor).unwrap();
+        assert_eq!(x.hodnoty.len(), 2);
+        for zle in [
+            "* spusti von",
+            "abc restart_domova von",
+            "* nastav von",
+            "* restart_krabicky zhasni_min=5 von",
+            "* nastav rezim=vyvoj von",
+            "* nastav zhasni_min=5 zhasni_min=6 von",
+            "* nastav zhasni_min=5 plati_dni=40 von",
+            "* nahraj_nastavenia @nie.txt von",
+            "* restart_domova",
+            "* restart_domova von beta",
+            "* restart_domova von skuska navyse",
+        ] {
+            assert!(argumenty_prikazu(&a(zle), &subor).is_err(), "{zle}");
+        }
     }
 }

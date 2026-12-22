@@ -104,6 +104,9 @@ bieleho zoznamu a v medziach, len novšie ako uložené** – aj keď stav nenes
 
 `--kanal-vydanie` nastavenia zo staršieho stavu vo výstupnom priečinku zachová.
 
+**H363 – vzdialená správa jednej krabičky** (príkazy `nastav`, `reset_nastaveni`, reštarty, hlásenie hneď; kľúče
+hlásení v prekryve majú prednosť pred týmito spoločnými nastaveniami): `docs/vzdialena-sprava.md`.
+
 **Nová téma:** okrem `nastav hlasenia_tema=…` daj vlastníkovi do `ZBER_MERANI` súbor `_hlasenia-temy.txt`
 (riadky `tema=<téma>`, voliteľne pred nimi `rele=https://…`) – synchronizácia ho prenesie na server 07 a ten
 sťahuje aj nové témy (popri predvolenej).

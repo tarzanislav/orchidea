@@ -2287,6 +2287,8 @@ fn nacitaj_nastavenie_z(mena: &[String]) -> Option<(String, NastavenieZariadenia
                 hlas(&format!("nastavenie ({cesta}): {up}"));
             }
             predvol_domov(&mut n);
+            // H363: prekryv vzdialenej správy (kópia v /run – po štarte ju zapíše PID 1 z 2. oddielu)
+            crate::vzdialena_sprava::uplatni_z_run(&mut n);
             if n.pouzivatel {
                 hlas(
                     "obraz u používateľa (H340, rezim=pouzivatel): bez zberača a meraní, aktualizácie len z \
@@ -2944,6 +2946,20 @@ pub fn spusti() {
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
             nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von),
         );
+        // H363: vzdialená správa – vybavené príkazy a prekryv nastavení z 2. oddielu (len PID 1, režim používateľa);
+        // prekryv platí od tohto štartu (zhasínanie, strop linky) a cez /run aj pre Domov a prehrávač
+        let prekryv = crate::vzdialena_sprava::zapni(
+            pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+            nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+        );
+        if let Some((_, n)) = nastavenie.as_mut()
+            && !prekryv.is_empty()
+        {
+            let z = crate::vzdialena_sprava::uplatni(n, &prekryv);
+            if !z.is_empty() {
+                hlas(&format!("vzdialená správa (H363): SKLENIK.TXT s prekryvom {}", z.join(" ")));
+            }
+        }
     }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
     let mut regulator = Regulator::novy(urovne(&hw.takty(), hw.jadier()), profil);
@@ -6046,6 +6062,10 @@ pub fn spusti() {
                 #[cfg(target_pointer_width = "64")]
                 if crate::domov_zberaca::vezmi_novy() {
                     tv_domov.domov_zo_zberaca();
+                }
+                // H363: reštart Domova príkazom vzdialenej správy (alebo po nových voľbách Domova) – len mimo filmu
+                if crate::vzdialena_sprava::vezmi_restart_domova() && !tv_domov.restart_na_ziadost() {
+                    crate::vzdialena_sprava::restart_domova_neskor();
                 }
                 for t in hlasenia {
                     hlas(&t);

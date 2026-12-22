@@ -343,6 +343,8 @@ pub struct Planovac {
     posledny_pokus_mono: Option<u64>,
     posun_s: i64,
     suhrn_caka_od: Option<u64>,
+    /// **H363:** príkaz vzdialenej správy `odosli_hlasenie_teraz` – súhrn hneď (bez intervalu a prvých 30 min)
+    pub vynutit: bool,
 }
 
 impl Planovac {
@@ -357,6 +359,7 @@ impl Planovac {
             posledny_pokus_mono: None,
             posun_s: posun_s.clamp(-POSUN_S, POSUN_S),
             suhrn_caka_od: None,
+            vynutit: false,
         }
     }
 
@@ -407,6 +410,9 @@ impl Planovac {
 
     /// Nastal čas súhrnu (bez ohľadu na film)? Prvý najskôr [`PRVY_SUHRN_PO_S`] po štarte, ďalší o interval ± posun.
     pub fn splatny_cas(&self, v: &Vstup<'_>) -> bool {
+        if self.vynutit {
+            return true;
+        }
         if v.mono < PRVY_SUHRN_PO_S {
             return false;
         }
@@ -428,6 +434,7 @@ impl Planovac {
         }
         self.suhrn_caka_od = None;
         self.posun_s = novy_posun.clamp(-POSUN_S, POSUN_S);
+        self.vynutit = false;
         true
     }
 
@@ -478,6 +485,7 @@ impl Planovac {
     pub fn zahod(&mut self) {
         self.fronta.clear();
         self.kriticke.clear();
+        self.vynutit = false;
     }
 
     /// Počet správ vo fronte.
@@ -615,10 +623,10 @@ pub struct StavSuhrnu {
     pub nastavenia_cas: u64,
 }
 
-/// **Texty súhrnu** (najviac 3 časti po ≤ [`hl::NAJVIAC_TEXT_B`]): hlavička, krabička, plán, počítadlá 7 dní,
-/// zhrnutie podrobného merania od posledného súhrnu, posledné dôležité riadky (prečistené). Čo sa nezmestí,
-/// odpadne od konca (riadky denníka prvé).
-pub fn texty_suhrnu(s: &Skrinka, id: &str, cas: &str, st: StavSuhrnu) -> Vec<String> {
+/// **Texty súhrnu** (najviac 3 časti po ≤ [`hl::NAJVIAC_TEXT_B`]): hlavička, krabička, plán, **H363:** výsledky
+/// príkazov vzdialenej správy (`prikaz id=… meno=… vysledok=…`), počítadlá 7 dní, zhrnutie podrobného merania od
+/// posledného súhrnu, posledné dôležité riadky (prečistené). Čo sa nezmestí, odpadne od konca (riadky denníka prvé).
+pub fn texty_suhrnu(s: &Skrinka, id: &str, cas: &str, st: StavSuhrnu, prikazy: &[String]) -> Vec<String> {
     let h = hl::hlavicka(Druh::Suhrn, id, &s.pseudonym, cas);
     let mut r = riadky_krabicky(s);
     let od = if s.posledny_suhrn > 0 { cs::datum_a_cas(s.posledny_suhrn).1 } else { String::new() };
@@ -635,6 +643,11 @@ pub fn texty_suhrnu(s: &Skrinka, id: &str, cas: &str, st: StavSuhrnu) -> Vec<Str
         "kriticke_dnes={} kriticke_nad_limit={} nastavenia_cas={}",
         st.kriticke_dnes, st.nad_limit, st.nastavenia_cas
     ));
+    // H363: výsledky príkazov (len overené tvary – slová a čísla z vybavených príkazov)
+    if !prikazy.is_empty() {
+        r.push("[prikazy]".into());
+        r.extend(prikazy.iter().cloned());
+    }
     r.push("[dni]".into());
     r.extend(s.dni.iter().map(|d| d.riadok()));
     if !s.podrobne.is_empty() {
@@ -694,6 +707,15 @@ struct Globalny {
     /// (súhlas, kedy zistený)
     suhlas: Option<(bool, Instant)>,
     nastavenia: Option<NastaveniaKanala>,
+    /// **H363:** kľúče hlásení z prekryvu vzdialenej správy (prednosť pred spoločnými nastaveniami kanála)
+    sprava: BTreeMap<String, String>,
+}
+
+/// Pravidlá hlásení: predvolené ← nastavenia kanála H360 ← prekryv vzdialenej správy H363 (jednej krabičky).
+fn pravidla(n: Option<&NastaveniaKanala>, sprava: &BTreeMap<String, String>) -> Pravidla {
+    let mut h = n.map(|n| n.hodnoty.clone()).unwrap_or_default();
+    h.extend(sprava.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Pravidla::s_nastaveniami(&h)
 }
 
 static STAV: Mutex<Option<Globalny>> = Mutex::new(None);
@@ -732,7 +754,7 @@ pub fn zapni(pouzivatel: bool, disk: Option<String>, suhlas_sklenik: Option<bool
         return;
     }
     let ulozene = disk.as_deref().and_then(citaj_nastavenia);
-    let pravidla = ulozene.as_ref().map_or_else(Pravidla::default, |n| Pravidla::s_nastaveniami(&n.hodnoty));
+    let pravidla = pravidla(ulozene.as_ref(), &BTreeMap::new());
     *STAV.lock().unwrap_or_else(|e| e.into_inner()) = Some(Globalny {
         planovac: Planovac::novy(pravidla, nahodny_posun()),
         filmy: Filmy::default(),
@@ -742,6 +764,7 @@ pub fn zapni(pouzivatel: bool, disk: Option<String>, suhlas_sklenik: Option<bool
         suhlas_sklenik,
         suhlas: None,
         nastavenia: ulozene,
+        sprava: BTreeMap::new(),
     });
     AKTIVNE.store(true, Ordering::Relaxed);
     if let Err(e) = std::thread::Builder::new().name("hlasenia-von".into()).spawn(vlakno) {
@@ -830,6 +853,30 @@ pub fn film(bezi: bool) {
     FILM.store(bezi, Ordering::Relaxed);
 }
 
+/// **H363:** beží film? (vzdialená správa – reštart nie počas filmu)
+pub fn film_bezi() -> bool {
+    FILM.load(Ordering::Relaxed)
+}
+
+/// **H363:** kľúče hlásení z prekryvu vzdialenej správy (len kľúče hlásení H360; ostatné sa tu ignorujú) – platia
+/// hneď a majú prednosť pred spoločnými nastaveniami kanála.
+pub fn prekryv_hlaseni(p: &BTreeMap<String, String>) {
+    let sprava: BTreeMap<String, String> = p
+        .iter()
+        .filter(|(k, _)| kanal::POVOLENE.iter().any(|(x, _)| x == k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    s_globalnym(|g| {
+        g.planovac.pravidla = pravidla(g.nastavenia.as_ref(), &sprava);
+        g.sprava = sprava;
+    });
+}
+
+/// **H363:** príkaz `odosli_hlasenie_teraz` – súhrn hneď (len so súhlasom; počas filmu počká ako vždy).
+pub fn vynut_suhrn() {
+    s_globalnym(|g| g.planovac.vynutit = true);
+}
+
 /// **Nastavenia na diaľku** zo stiahnutého stavu kanála H350 (volá klient kanála po každej kontrole): len overený
 /// podpis, biely zoznam, medze a novší čas ako uložené – potom uloží na 2. oddiel a hneď použije.
 pub fn nastavenia_z_kanala(stav: &[u8], podpis: Option<&str>) {
@@ -857,7 +904,7 @@ pub fn nastavenia_z_kanala(stav: &[u8], podpis: Option<&str>) {
             let zapis = disk.as_deref().map(|d| zapis_nastavenia(d, &n));
             let popis = n.hodnoty.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
             s_globalnym(|g| {
-                g.planovac.pravidla = Pravidla::s_nastaveniami(&n.hodnoty);
+                g.planovac.pravidla = pravidla(Some(&n), &g.sprava);
                 g.nastavenia = Some(n.clone());
             });
             crate::linux::hlas(&format!(
@@ -880,6 +927,8 @@ fn vlakno() {
     let mut ohlasene: Option<bool> = None;
     loop {
         std::thread::sleep(KROK);
+        // H363: čakajúce príkazy vzdialenej správy (film, okno nečinnosti) – len keď nejaké sú
+        crate::vzdialena_sprava::krok();
         let u = unix();
         let Some(skrinka) = cs::snimka() else { continue };
         // podrobné meranie prvých N dní od prvého štartu
@@ -964,7 +1013,8 @@ fn vlakno() {
         })
         .flatten();
         if let Some(st) = suhrn {
-            let texty = texty_suhrnu(&skrinka, &nove_id(), &cs::datum_a_cas(u).1, st);
+            let prikazy = crate::vzdialena_sprava::na_hlasenie(skrinka.posledny_suhrn);
+            let texty = texty_suhrnu(&skrinka, &nove_id(), &cs::datum_a_cas(u).1, st, &prikazy);
             let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
             s_globalnym(|g| {
                 g.planovac.nad_limit = 0;
@@ -1341,7 +1391,7 @@ mod skusky {
             )));
         }
         let st = StavSuhrnu { interval_dni: 1, den_od_prveho: 0, podrobne: true, ..StavSuhrnu::default() };
-        let t = texty_suhrnu(&s, "a1b2c3d4", "2026-12-24 23:00:00", st);
+        let t = texty_suhrnu(&s, "a1b2c3d4", "2026-12-24 23:00:00", st, &[]);
         assert!(!t.is_empty() && t.len() <= hl::NAJVIAC_CASTI, "{}", t.len());
         let vsetko = t.join("\n");
         for z in ["Tajny", "Film", "192.168"] {
@@ -1363,7 +1413,7 @@ mod skusky {
         }
         // po súhrne – len novšie riadky a podrobné od posledného súhrnu
         s.posledny_suhrn = 1_798_070_400 + 12 * 3600; // 2026-12-24 12:00
-        let t = texty_suhrnu(&s, "b", "c", st).join("\n");
+        let t = texty_suhrnu(&s, "b", "c", st, &[]).join("\n");
         assert!(t.contains("teploty_hod 2026-12-24 12=") && !t.contains(" 11=55"), "{t}");
         assert!(!t.contains("[riadky]"), "riadky sú z 10:xx – pred súhrnom");
         // kritická
@@ -1405,5 +1455,44 @@ mod skusky {
         teploty(Some(90.0), Some(95.0));
         assert!(STAV.lock().unwrap().is_none(), "nič sa nezbiera");
         assert!(s_globalnym(|g| g.planovac.caka()).is_none());
+    }
+    /// **H363:** `odosli_hlasenie_teraz` – súhrn hneď (aj pred 30 min a mimo intervalu), počas filmu počká ako vždy,
+    /// raz; výsledky príkazov v súhrne; prekryv správy má prednosť pred nastaveniami kanála H360.
+    #[test]
+    fn h363_hlasenie_teraz_a_vysledky() {
+        let d0 = 1_798_070_400u64;
+        let v = |mono, film| Vstup {
+            mono,
+            unix: d0,
+            film,
+            posledny_suhrn: d0 - 3600,
+            prvy_start: "2026-12-24",
+            posledna_kriticka: "",
+        };
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        assert!(!p.suhrn_splatny(&v(60, false), 0));
+        p.vynutit = true;
+        assert!(p.splatny_cas(&v(60, false)));
+        assert!(!p.suhrn_splatny(&v(60, true), 0), "počas filmu počká");
+        assert!(p.suhrn_splatny(&v(61, false), 0));
+        assert!(!p.vynutit && !p.suhrn_splatny(&v(62, false), 0), "raz");
+        p.vynutit = true;
+        p.zahod();
+        assert!(!p.vynutit, "bez súhlasu sa zahodí");
+        // výsledky príkazov v súhrne
+        let st = StavSuhrnu::default();
+        let r = ["prikaz id=1797900000 meno=restart_domova vysledok=ok".to_string()];
+        let t = texty_suhrnu(&skrinka(), "a", "2026-12-24 23:00:00", st, &r).join("\n");
+        assert!(t.contains("[prikazy]\nprikaz id=1797900000 meno=restart_domova vysledok=ok"), "{t}");
+        assert!(!texty_suhrnu(&skrinka(), "a", "b", st, &[]).join("\n").contains("[prikazy]"));
+        // pravidlá: predvolené ← kanál ← správa
+        let mut n = NastaveniaKanala { cas: 1, ..NastaveniaKanala::default() };
+        n.hodnoty.insert("hlasenia_suhrn_dni".into(), "3".into());
+        n.hodnoty.insert("hlasenia_dlhy_dni".into(), "5".into());
+        let mut sp = BTreeMap::new();
+        sp.insert("hlasenia_suhrn_dni".to_string(), "1".to_string());
+        let p = pravidla(Some(&n), &sp);
+        assert_eq!((p.suhrn_dni, p.dlhy_dni), (1, 5));
+        assert_eq!(pravidla(None, &BTreeMap::new()), Pravidla::default());
     }
 }

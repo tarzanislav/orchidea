@@ -114,6 +114,12 @@ fn posledny_stav() -> Option<Stav> {
     *crate::posledna_sanca::zamkni(&STAV)
 }
 
+/// **H363:** okno nečinnosti pre reštart krabičky príkazom vzdialenej správy – rovnaké ako reštart do novej verzie
+/// ([`smie_restart`]: nie počas filmu, 10 min bez klávesu, obraz vypnutý alebo noc).
+pub fn okno_restartu() -> bool {
+    posledny_stav().is_some_and(|s| smie_restart(&s))
+}
+
 /// Ako dlho je obraz vypnutý (0 – zapnutý alebo nehlásený).
 fn obraz_vypnuty_dlho() -> Duration {
     crate::posledna_sanca::zamkni(&OBRAZ_VYPNUTY_OD).map_or(Duration::ZERO, |t| t.elapsed())
@@ -504,6 +510,8 @@ pub fn spusti(skuska: bool) {
                 );
                 if let Some(stav) = z.stav.take() {
                     crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                    // H363: príkazy vzdialenej správy (pseudonym tejto krabičky alebo všetky) – len s platným podpisom
+                    crate::vzdialena_sprava::zo_stavu_kanala(&stav, z.podpis.as_deref());
                 }
                 (v, gh.tls_chyba, gh.odpoved)
             });
