@@ -833,6 +833,7 @@ mod skusky {
     /// `…-pouzivatel.img` (aj zo ZIP); ten má príponu, ktorú filter výberu ukazuje (`*.img;*.zip`). Po príprave ho okno
     /// samo vyberie (`pouzivatel_hotovo` – cesta z výsledku `Pripravene::obraz`).
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h370_vyber_pouzivatel_img() {
         let d = std::env::temp_dir().join("obrazy");
         for zdroj in [d.join("sklenik-rpi.zip"), d.join("sklenik-rpi.img")] {

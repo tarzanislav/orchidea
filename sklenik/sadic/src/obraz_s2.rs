@@ -930,6 +930,8 @@ pub(crate) mod skusky {
                 .truncate(true)
                 .open(&c)
                 .unwrap();
+            #[cfg(target_os = "windows")]
+            crate::windows::riedky(&d);
             d.set_len(KARTA).unwrap();
             d
         };

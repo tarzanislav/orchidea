@@ -689,6 +689,8 @@ mod skusky {
                 o[z.posun as usize..z.posun as usize + n].copy_from_slice(&z.data);
             }
             f.write_all(&o).unwrap();
+            #[cfg(target_os = "windows")]
+            crate::windows::riedky(&f);
             f.set_len(KARTA * 512).unwrap();
             oddiel::zapis_do_korena(
                 &mut f,
@@ -869,6 +871,8 @@ mod skusky {
         let stary =
             sklenik_karta::Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Default::default() };
         f.write_all(&s_nastavenim(2_097_152, &stary)).unwrap();
+        #[cfg(target_os = "windows")]
+        crate::windows::riedky(&f);
         f.set_len(KARTA * 512).unwrap();
         let tokeny = b"iptv_server=http://iptv.example:8080\niptv_meno=rodina\niptv_heslo=tajne\ns3_adresa=http://s3.example\n";
         let poloha = b"obec=Trnava sirka=48.4 dlzka=17.6\n";
@@ -987,6 +991,8 @@ mod skusky {
         let stary =
             sklenik_karta::Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Default::default() };
         f.write_all(&s_nastavenim(2_097_152, &stary)).unwrap();
+        #[cfg(target_os = "windows")]
+        crate::windows::riedky(&f);
         f.set_len(KARTA * 512).unwrap();
         let z =
             oddiel::vytvor(&mut f, KARTA, 0x0364_0001, oddiel::MENOVKA_KARTY, &mut |f| f.sync_all()).unwrap();
@@ -1063,6 +1069,8 @@ mod skusky {
         std::fs::write(&o, sklenik_karta::skusobny_obraz_skrateny(8192, 8_388_608, 8)).unwrap();
         std::fs::copy(&o, &c).unwrap();
         let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&c).unwrap();
+        #[cfg(target_os = "windows")]
+        crate::windows::riedky(&f);
         f.set_len(KARTA * 512).unwrap();
         let zal = Zaloha { priecinok: k.clone(), subory: vec![], prvy: vec![] };
         let s = &mut |f: &mut File| f.sync_all();

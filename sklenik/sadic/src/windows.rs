@@ -54,6 +54,28 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// Riedky súbor (FSCTL_SET_SPARSE) – skúšky s obrazmi kariet niekoľkých GB, ktoré `set_len` na NTFS inak naozaj
+/// zaberie (CI na Windows hlásilo „There is not enough space on the disk“, os error 112). Chyba sa ignoruje.
+#[cfg(all(test, target_os = "windows"))]
+pub fn riedky(f: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+    let mut vratene = 0u32;
+    // SAFETY: rukoväť patrí otvorenému súboru `f` po celý čas volania; bez vstupu a výstupu (NULL, dĺžka 0).
+    unsafe {
+        DeviceIoControl(
+            f.as_raw_handle().cast(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut vratene,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
 /// H263: voľné bajty pre tohto používateľa na disku s priečinkom `p` (záloha údajov karty); `None` = nedá sa zistiť.
 pub fn volne_miesto(p: &std::path::Path) -> Option<u64> {
     let cesta = siroky(&p.display().to_string());
