@@ -223,6 +223,34 @@ pub trait Zdroj {
     fn ziskaj(&mut self, subor: &str, najviac: usize) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// **H360:** zdroj, ktorý si zapamätá stiahnutý stav kanála a jeho podpis – po kole sa z nich vezmú podpísané
+/// nastavenia na diaľku ([`crate::hlasenia_von::nastavenia_z_kanala`]), aj keď stav nenesie novú verziu.
+pub struct Zachytavac<'a> {
+    vnutorny: &'a mut dyn Zdroj,
+    pub stav: Option<Vec<u8>>,
+    pub podpis: Option<String>,
+}
+
+impl<'a> Zachytavac<'a> {
+    pub fn novy(vnutorny: &'a mut dyn Zdroj) -> Zachytavac<'a> {
+        Zachytavac { vnutorny, stav: None, podpis: None }
+    }
+}
+
+impl Zdroj for Zachytavac<'_> {
+    fn ziskaj(&mut self, subor: &str, najviac: usize) -> Result<Option<Vec<u8>>, String> {
+        let r = self.vnutorny.ziskaj(subor, najviac);
+        if let Ok(Some(d)) = &r {
+            if subor == kanal::STAV {
+                self.stav = Some(d.clone());
+            } else if subor == kanal::PODPIS {
+                self.podpis = Some(String::from_utf8_lossy(d).into_owned());
+            }
+        }
+        r
+    }
+}
+
 /// Výsledok jednej kontroly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vysledok {
@@ -461,8 +489,10 @@ pub fn spusti(skuska: bool) {
             let (teplo_dni, okno_dni) = (teplo.pocet, okno.pocet);
             let (v, zmena) = kontrola_s_nudzou(&mut tls, Instant::now(), &mut |nudza| {
                 let mut gh = GitHub::novy(znacka, nudza);
+                // H360: stav a podpis si zapamätá – nastavenia na diaľku platia aj bez novej verzie
+                let mut z = Zachytavac::novy(&mut gh);
                 let v = kolo(
-                    &mut gh,
+                    &mut z,
                     kanal::VEREJNY_KLUC,
                     crate::aktualizacia::arch(),
                     crate::aktualizacia::verzia(),
@@ -472,6 +502,9 @@ pub fn spusti(skuska: bool) {
                     &mut || posledny_stav().is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno_dni)),
                     &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala(v, stiahni),
                 );
+                if let Some(stav) = z.stav.take() {
+                    crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                }
                 (v, gh.tls_chyba, gh.odpoved)
             });
             if zmena {
@@ -668,6 +701,48 @@ mod skusky {
             &mut |_, _| panic!("nič sa nepripravuje"),
         );
         assert!(matches!(r, Vysledok::Odmietnute(_)));
+    }
+
+    /// **H360:** stav len s nastaveniami (bez balíka) – kolo nič nestiahne ani nenainštaluje, zachytávač má stav
+    /// a podpis a nastavenia z nich platia; s balíkom a nastaveniami – verzia aj nastavenia.
+    #[test]
+    fn h360_nastavenia_bez_verzie() {
+        let (t, kluc) = par();
+        let mut n = kanal::NastaveniaKanala { cas: 1_797_900_000, ..kanal::NastaveniaKanala::default() };
+        n.hodnoty.insert("hlasenia_suhrn_dni".into(), "2".into());
+        let stav = kanal::stav_s_nastaveniami(None, &n);
+        let mut v = Vydanie::default();
+        v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, stav.as_bytes()).unwrap().into_bytes());
+        v.subory.insert(kanal::STAV.into(), stav.clone().into_bytes());
+        let mut p = Vec::new();
+        let mut z = Zachytavac::novy(&mut v);
+        let r =
+            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |_, _| {
+                p.push(());
+                Ok(true)
+            });
+        assert!(matches!(&r, Vysledok::Nic(d) if d.contains("len nastavenia")), "{r:?}");
+        assert!(p.is_empty(), "nič sa nepripravuje");
+        let (st, po) = (z.stav.take().unwrap(), z.podpis.take());
+        let nn = kanal::nastavenia_zo_stavu(&st, po.as_deref(), &kluc).unwrap().unwrap();
+        assert_eq!(nn.hodnoty, n.hodnoty);
+        assert_eq!(v.ziadosti, [kanal::STAV, kanal::PODPIS], "len stav a podpis");
+        // s balíkom: verzia sa pripraví a nastavenia platia tiež
+        let mut v = vydanie("bbb2222", 2000, b"KLIC", false);
+        let s2 = kanal::stav_s_nastaveniami(Some(std::str::from_utf8(&v.subory[kanal::STAV]).unwrap()), &n);
+        v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, s2.as_bytes()).unwrap().into_bytes());
+        v.subory.insert(kanal::STAV.into(), s2.into_bytes());
+        let mut z = Zachytavac::novy(&mut v);
+        let mut pr = Vec::new();
+        let r =
+            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |v, st| {
+                let s = st()?;
+                pr.push((v.to_string(), s.subory[0].clone()));
+                Ok(true)
+            });
+        assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
+        let nn = kanal::nastavenia_zo_stavu(&z.stav.take().unwrap(), z.podpis.as_deref(), &kluc).unwrap();
+        assert_eq!(nn.unwrap().hodnoty, n.hodnoty);
     }
 
     #[test]

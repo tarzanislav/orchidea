@@ -707,9 +707,9 @@ pub struct NastavenieZariadenia {
     /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
     pub kanal_pouzivatel_skuska: Option<bool>,
     /// **H357** – súhlas s anonymnými hláseniami chýb (`hlasenia_von=ano|nie`, pole Zapisovača „Posielať anonymné
-    /// hlásenia chýb“, predvolene nie). Chýba = nie. Odosielanie doplní aktualizácia po Vianociach – teraz sa len
-    /// ukladá a ukazuje v Nastaveniach krabičky. Do šablóny sa nepíše (4 KB) – píše ho Zapisovač pri obraze
-    /// u používateľa.
+    /// hlásenia chýb“, predvolene nie). Chýba = nie. **H360:** pri `ano` posiela KLÍČ šifrované súhrny a kritické
+    /// chyby vlastníkovi (`docs/hlasenia-pouzivatel.md`); voľba v Nastaveniach TV má prednosť. Do šablóny sa nepíše
+    /// (4 KB) – píše ho Zapisovač pri obraze u používateľa.
     pub hlasenia_von: Option<bool>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete

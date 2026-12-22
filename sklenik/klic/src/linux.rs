@@ -2937,6 +2937,13 @@ pub fn spusti() {
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
             zaznamnik_startu.1.is_some(),
         );
+        // H360: hlásenia k vlastníkovi – len PID 1 v režime používateľa; odosiela len so súhlasom `hlasenia_von`
+        // (SKLENIK.TXT, voľba na TV má prednosť); podrobné meranie prvých 14 dní do čiernej skrinky
+        crate::hlasenia_von::zapni(
+            pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+            nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von),
+        );
     }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
     let mut regulator = Regulator::novy(urovne(&hw.takty(), hw.jadier()), profil);
@@ -3543,6 +3550,8 @@ pub fn spusti() {
                 let cip = citaj("/sys/class/thermal/thermal_zone0/temp")
                     .and_then(|t| t.parse::<f64>().ok())
                     .map(|m| m / 1000.0);
+                // H360: hodinové teploty čipu a DDR – podrobné meranie prvých 14 dní (čierna skrinka)
+                crate::hlasenia_von::teploty(cip, ddr);
                 let zdroj = crate::strazca::zdroj_riadenia(cip, ddr);
                 let perioda = if tv_domov.prehrava() { 60 } else { 600 };
                 let treba = teplo_riadi_posledny.is_none_or(|(kedy, z)| {

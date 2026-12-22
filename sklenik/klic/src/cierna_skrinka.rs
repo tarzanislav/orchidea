@@ -22,6 +22,12 @@
 //!
 //! Vývojový režim sa nemení: pred rozhodnutím o režime sa udalosti len držia v pamäti ([`Rezim::Nezname`]); bez
 //! `rezim=pouzivatel` sa zahodia a skrinka sa vypne.
+//!
+//! **H360:** hlavička má aj dátum prvého štartu (`prvy_start=`), poslednej kritickej udalosti
+//! (`posledna_kriticka=`) a čas posledného súhrnu hlásení (`posledny_suhrn=`); časť **`[podrobne]`** drží riadky
+//! podrobného merania prvých 14 dní (hodinové teploty čipu a DDR, linka, každý film – len technické hodnoty,
+//! [`PODROBNE_RIADKOV`]). Súbor ostáva ≤ 256 KiB. Odosiela ich (zašifrované, len so súhlasom `hlasenia_von=ano`)
+//! [`crate::hlasenia_von`]; skrinka sama stále nič neodosiela.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -47,6 +53,8 @@ pub const ZAPIS_NAJSKOR_PO: Duration = Duration::from_secs(10 * 60);
 pub const ZAPIS_LEN_TEPLOT: Duration = Duration::from_secs(60 * 60);
 /// Teplota, nad ktorou sa počíta čas (°C) – začiatok brzdenia filmu v režime používateľa (strop 82 − 4).
 pub const TEPLOTA_POCITANA_C: f64 = 78.0;
+/// **H360:** najviac riadkov podrobného merania (14 dní × 24 hodín + filmy, s rezervou).
+pub const PODROBNE_RIADKOV: usize = 1200;
 
 /// Udalosti, ktoré správca hlási priamo (ostatné rozpozná [`riadok`] podľa značiek denníka).
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +103,8 @@ pub struct Den {
     pub teplota_max: Option<f64>,
     /// sekundy nad [`TEPLOTA_POCITANA_C`]
     pub nad78_s: f64,
+    /// **H360:** dĺžka behu za deň v sekundách (súčet krokov strážcu) – v súbore `beh_min=`
+    pub beh_s: f64,
     /// ďalšie počítadlá (`pady_domova`, `aktualizacia.nic`, `chyba_prehravaca.hevc.2160p` …)
     pub pocty: BTreeMap<String, u64>,
 }
@@ -104,11 +114,12 @@ impl Den {
         Den { datum: datum.to_string(), ..Den::default() }
     }
 
-    fn pridaj(&mut self, kluc: &str, n: u64) {
+    pub fn pridaj(&mut self, kluc: &str, n: u64) {
         *self.pocty.entry(kluc.to_string()).or_insert(0) += n;
     }
 
-    fn riadok(&self) -> String {
+    /// Riadok dňa (aj do súhrnu hlásení H360).
+    pub fn riadok(&self) -> String {
         let c = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.1}"));
         let mut r = format!(
             "den={} teplota_min={} teplota_max={} nad78_s={:.0}",
@@ -117,6 +128,9 @@ impl Den {
             c(self.teplota_max),
             self.nad78_s
         );
+        if self.beh_s > 0.0 {
+            r.push_str(&format!(" beh_min={:.0}", self.beh_s / 60.0));
+        }
         for (k, v) in &self.pocty {
             r.push_str(&format!(" {k}={v}"));
         }
@@ -131,6 +145,7 @@ impl Den {
                 "teplota_min" => d.teplota_min = v.parse().ok(),
                 "teplota_max" => d.teplota_max = v.parse().ok(),
                 "nad78_s" => d.nad78_s = v.parse().unwrap_or(0.0),
+                "beh_min" => d.beh_s = v.parse::<f64>().unwrap_or(0.0) * 60.0,
                 _ => {
                     if let Ok(n) = v.parse() {
                         d.pocty.insert(k.to_string(), n);
@@ -152,6 +167,7 @@ impl Den {
             (a, b) => a.or(b),
         };
         self.nad78_s += o.nad78_s;
+        self.beh_s += o.beh_s;
         for (k, v) in &o.pocty {
             self.pridaj(k, *v);
         }
@@ -169,6 +185,14 @@ pub struct Skrinka {
     pub kriticky_bod: String,
     pub dni: VecDeque<Den>,
     pub riadky: VecDeque<String>,
+    /// **H360:** dátum prvého štartu kľúča v režime používateľa (`RRRR-MM-DD`, UTC; prázdny – čas ešte nebol známy)
+    pub prvy_start: String,
+    /// **H360:** dátum poslednej kritickej udalosti (frekvencia súhrnu)
+    pub posledna_kriticka: String,
+    /// **H360:** čas posledného zostaveného súhrnu hlásení (sekundy od 1970; 0 = ešte nebol)
+    pub posledny_suhrn: u64,
+    /// **H360:** riadky podrobného merania (`hod …`, `film …`) – najviac [`PODROBNE_RIADKOV`]
+    pub podrobne: VecDeque<String>,
     /// od posledného zápisu prišla udalosť alebo riadok (nie len teplota)
     pub zmena: bool,
     /// od posledného zápisu sa zmenila teplota
@@ -200,6 +224,15 @@ impl Skrinka {
         self.zmena = true;
     }
 
+    /// **H360:** riadok podrobného merania (už bez súkromných údajov) – najviac [`PODROBNE_RIADKOV`].
+    pub fn pridaj_podrobne(&mut self, r: String) {
+        self.podrobne.push_back(r);
+        while self.podrobne.len() > PODROBNE_RIADKOV {
+            self.podrobne.pop_front();
+        }
+        self.zmena = true;
+    }
+
     /// Udalosť do počítadiel dňa `datum`.
     pub fn udalost(&mut self, u: &Udalost, datum: &str, cas: &str) {
         match u {
@@ -220,6 +253,8 @@ impl Skrinka {
     /// Teplota z kroku strážcu (`dt_s` od predošlého kroku).
     pub fn teplota(&mut self, t: f64, dt_s: f64, datum: &str) {
         let d = self.den(datum);
+        // H360: dĺžka behu za deň (kroky strážcu, najviac 60 s na krok)
+        d.beh_s += dt_s.clamp(0.0, 60.0);
         let pred = (d.teplota_min, d.teplota_max);
         d.teplota_min = Some(d.teplota_min.map_or(t, |m| m.min(t)));
         d.teplota_max = Some(d.teplota_max.map_or(t, |m| m.max(t)));
@@ -246,22 +281,46 @@ impl Skrinka {
             ("phy", &self.phy),
             ("linka_mbs", &self.linka_mbs),
             ("kriticky_bod", &self.kriticky_bod),
+            ("prvy_start", &self.prvy_start),
+            ("posledna_kriticka", &self.posledna_kriticka),
         ] {
             hlava.push_str(&format!("{k}={}\n", jednoriadkovy(v)));
         }
+        hlava.push_str(&format!("posledny_suhrn={}\n", self.posledny_suhrn));
         hlava.push_str(&format!("zapisane={zapisane}\n\n[dni] posledných {DNI} dní (UTC)\n"));
         for d in &self.dni {
             hlava.push_str(&d.riadok());
             hlava.push('\n');
         }
-        hlava.push_str(&format!("\n[riadky] posledných {RIADKOV} dôležitých riadkov\n"));
+        // H360: podrobné meranie – pri nedostatku miesta odpadnú najprv dôležité riadky, potom najstaršie podrobné
+        let mut podrobne: Vec<&str> = self.podrobne.iter().map(String::as_str).collect();
         let mut riadky: Vec<&str> = self.riadky.iter().map(String::as_str).collect();
-        let mut dlzka = hlava.len() + riadky.iter().map(|r| r.len() + 1).sum::<usize>();
+        let hlavicky = format!(
+            "\n[podrobne] podrobné meranie H360 (najviac {PODROBNE_RIADKOV} riadkov)\n\n[riadky] posledných {RIADKOV} \
+             dôležitých riadkov\n"
+        );
+        let mut dlzka = hlava.len()
+            + hlavicky.len()
+            + podrobne.iter().map(|r| r.len() + 1).sum::<usize>()
+            + riadky.iter().map(|r| r.len() + 1).sum::<usize>();
         let mut zahodene = 0;
         while dlzka > NAJVIAC_BAJTOV && !riadky.is_empty() {
             dlzka -= riadky.remove(0).len() + 1;
             zahodene += 1;
         }
+        while dlzka > NAJVIAC_BAJTOV && !podrobne.is_empty() {
+            dlzka -= podrobne.remove(0).len() + 1;
+        }
+        if !self.podrobne.is_empty() {
+            hlava.push_str(&format!(
+                "\n[podrobne] podrobné meranie H360 (najviac {PODROBNE_RIADKOV} riadkov)\n"
+            ));
+            for r in podrobne {
+                hlava.push_str(r);
+                hlava.push('\n');
+            }
+        }
+        hlava.push_str(&format!("\n[riadky] posledných {RIADKOV} dôležitých riadkov\n"));
         let mut t = hlava;
         for r in riadky {
             t.push_str(r);
@@ -294,6 +353,10 @@ impl Skrinka {
                 cast = "riadky";
                 continue;
             }
+            if r.starts_with("[podrobne]") {
+                cast = "podrobne";
+                continue;
+            }
             match cast {
                 "" => {
                     if let Some((k, v)) = r.split_once('=') {
@@ -305,6 +368,9 @@ impl Skrinka {
                             "phy" => s.phy = v,
                             "linka_mbs" => s.linka_mbs = v,
                             "kriticky_bod" => s.kriticky_bod = v,
+                            "prvy_start" if je_datum(&v) => s.prvy_start = v,
+                            "posledna_kriticka" if je_datum(&v) => s.posledna_kriticka = v,
+                            "posledny_suhrn" => s.posledny_suhrn = v.parse().unwrap_or(0),
                             _ => {}
                         }
                     }
@@ -312,6 +378,11 @@ impl Skrinka {
                 "dni" => {
                     if let Some(d) = Den::z_riadku(r) {
                         s.dni.push_back(d);
+                    }
+                }
+                "podrobne" => {
+                    if !r.is_empty() {
+                        s.podrobne.push_back(r.to_string());
                     }
                 }
                 _ => {
@@ -326,6 +397,9 @@ impl Skrinka {
         }
         while s.riadky.len() > RIADKOV {
             s.riadky.pop_front();
+        }
+        while s.podrobne.len() > PODROBNE_RIADKOV {
+            s.podrobne.pop_front();
         }
         s
     }
@@ -352,12 +426,33 @@ impl Skrinka {
             riadky.pop_front();
         }
         self.riadky = riadky;
+        // H360: prvý štart ostáva najstarší, posledná kritická a súhrn najnovšie
+        if !stare.prvy_start.is_empty() && (self.prvy_start.is_empty() || stare.prvy_start < self.prvy_start)
+        {
+            self.prvy_start = stare.prvy_start;
+        }
+        if stare.posledna_kriticka > self.posledna_kriticka {
+            self.posledna_kriticka = stare.posledna_kriticka;
+        }
+        self.posledny_suhrn = self.posledny_suhrn.max(stare.posledny_suhrn);
+        let mut podrobne = stare.podrobne;
+        podrobne.extend(self.podrobne.drain(..));
+        while podrobne.len() > PODROBNE_RIADKOV {
+            podrobne.pop_front();
+        }
+        self.podrobne = podrobne;
     }
 }
 
 /// Pseudonym je 16 malých šestnástkových číslic (8 bajtov).
 fn je_pseudonym(p: &str) -> bool {
     p.len() == 16 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Dátum `RRRR-MM-DD`.
+fn je_datum(d: &str) -> bool {
+    d.len() == 10
+        && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
 }
 
 /// Nový pseudonym z `/dev/urandom` (8 bajtov).
@@ -634,7 +729,12 @@ fn s_stavom<R>(f: impl FnOnce(&mut Skrinka) -> R) -> Option<R> {
 
 /// Riadok denníka (volá `hlas`): dôležitý sa prečistí a uloží, počítadlá z neho sa pripočítajú. V iných režimoch nič.
 pub fn riadok(r: &str) {
-    if rezim() == Rezim::Vypnuta || !je_dolezity(r) {
+    if rezim() == Rezim::Vypnuta {
+        return;
+    }
+    // H360: podrobné meranie (filmy) a kritické udalosti z denníka – len keď sú hlásenia zapnuté
+    crate::hlasenia_von::riadok_dennika(r);
+    if !je_dolezity(r) {
         return;
     }
     let (datum, cas) = teraz();
@@ -650,7 +750,73 @@ pub fn riadok(r: &str) {
 /// Udalosť od správcu.
 pub fn udalost(u: Udalost) {
     let (datum, cas) = teraz();
+    // H360: kritická udalosť → hlásenie hneď (len so súhlasom; limity v `hlasenia_von`)
+    if rezim() != Rezim::Vypnuta {
+        crate::hlasenia_von::udalost_skrinky(&u);
+    }
     s_stavom(|s| s.udalost(&u, &datum, &cas));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H360: prístup pre hlásenia von (súhrn, kritické udalosti, podrobné meranie)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Kópia stavu skrinky (na zostavenie súhrnu) – len keď je skrinka zapnutá.
+pub fn snimka() -> Option<Skrinka> {
+    if rezim() != Rezim::Aktivna {
+        return None;
+    }
+    s_stavom(|s| s.clone())
+}
+
+/// Zaznamená kritickú udalosť dňa (frekvencia súhrnu – denný súhrn po kritickej).
+pub fn zaznamenaj_kriticku(datum: &str) {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    s_stavom(|s| {
+        if s.posledna_kriticka.as_str() < datum {
+            s.posledna_kriticka = datum.to_string();
+            s.zmena = true;
+        }
+    });
+}
+
+/// Zaznamená zostavený súhrn (čas od 1970) – ďalší sa plánuje od neho aj po reštarte.
+pub fn zaznamenaj_suhrn(unix: u64) {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    s_stavom(|s| {
+        s.posledny_suhrn = unix;
+        s.zmena = true;
+    });
+}
+
+/// Riadok podrobného merania do skrinky.
+pub fn pridaj_podrobne(r: String) {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    s_stavom(|s| s.pridaj_podrobne(r));
+}
+
+/// Doplní dátum prvého štartu, keď je čas zo siete známy (raz za život kľúča).
+pub fn prvy_start_ak_chyba(datum: &str) {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    s_stavom(|s| {
+        if s.prvy_start.is_empty() && je_datum(datum) {
+            s.prvy_start = datum.to_string();
+            s.zmena = true;
+        }
+    });
+}
+
+/// Rýchlosť linky pevného rozhrania (Mb/s alebo `bez_linky`, `-`).
+pub fn linka_mbs() -> String {
+    phy_a_linka().1
 }
 
 /// Teplota z kroku strážcu.
@@ -708,6 +874,8 @@ pub fn krok(film: bool) {
     if rezim() != Rezim::Aktivna {
         return;
     }
+    // H360: súhrn hlásení počas filmu počká
+    crate::hlasenia_von::film(film);
     let (od, carrier_teraz) = {
         let mut z = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         let carrier_teraz = z.carrier_kontrola.is_none_or(|k| k.elapsed() >= Duration::from_secs(60));
@@ -718,6 +886,11 @@ pub fn krok(film: bool) {
     };
     if carrier_teraz {
         vypadky_linky();
+        // H360: dátum prvého štartu, keď je čas zo siete známy
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if unix as i64 >= crate::nocny_pokus::NAJSKORSI_CAS_S {
+            prvy_start_ak_chyba(&datum_a_cas(unix).0);
+        }
     }
     let smie = s_stavom(|s| smie_zapisat(s.zmena, s.zmena_teploty, film, od)).unwrap_or(false);
     if smie {
@@ -812,6 +985,8 @@ pub fn zapis_hned() {
     if let Err(e) = zapis(&disk, &text) {
         // len na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
         println!("KLÍČ: čierna skrinka (H357): zápis zlyhal ({e})");
+        // H360: chyba úložiska – kritické hlásenie (len so súhlasom, limity)
+        crate::hlasenia_von::kriticka("chyba_uloziska", &format!("zápis čiernej skrinky zlyhal ({e})"));
     }
 }
 
@@ -1013,6 +1188,56 @@ mod skusky {
         assert_eq!(datum_a_cas(0).1, "1970-01-01 00:00:00");
         assert_eq!(datum_a_cas(1_797_901_323).1, "2026-12-22 01:02:03");
         assert_eq!(datum_a_cas(951_782_400).0, "2000-02-29");
+    }
+
+    /// **H360:** prvý štart, posledná kritická, posledný súhrn a podrobné meranie prežijú reštart; zlúčenie drží
+    /// najstarší prvý štart a najnovšiu kritickú; súbor ostáva ≤ 256 KiB aj s plným podrobným meraním.
+    #[test]
+    fn h360_skrinka_podrobne() {
+        let mut s = Skrinka {
+            pseudonym: "0123456789abcdef".into(),
+            prvy_start: "2026-12-24".into(),
+            posledna_kriticka: "2026-12-25".into(),
+            posledny_suhrn: 1_798_100_000,
+            ..Skrinka::default()
+        };
+        s.teplota(60.0, 30.0, "2026-12-24");
+        s.teplota(61.0, 30.0, "2026-12-24");
+        for i in 0..2000 {
+            s.pridaj_podrobne(format!(
+                "hod 2026-12-24 {:02} cip=55.0-71.2 ddr=60.1-74.9 linka=1000 #{i}",
+                i % 24
+            ));
+        }
+        assert_eq!(s.podrobne.len(), PODROBNE_RIADKOV);
+        for i in 0..RIADKOV {
+            s.pridaj_riadok(format!("2026-12-24 10:00:00 CHYBA {i} {}", "x".repeat(200)));
+        }
+        let t = s.text("2026-12-26 10:00:00 UTC");
+        assert!(t.len() <= NAJVIAC_BAJTOV, "{}", t.len());
+        assert!(
+            t.contains("prvy_start=2026-12-24\nposledna_kriticka=2026-12-25\nposledny_suhrn=1798100000\n")
+        );
+        assert!(t.contains("beh_min=1"), "{t}");
+        let z = Skrinka::z_textu(&t);
+        assert_eq!(
+            (z.prvy_start.as_str(), z.posledna_kriticka.as_str(), z.posledny_suhrn),
+            ("2026-12-24", "2026-12-25", 1_798_100_000)
+        );
+        assert_eq!(z.podrobne.len(), PODROBNE_RIADKOV);
+        assert!(z.podrobne.back().unwrap().ends_with("#1999"));
+        assert_eq!(z.riadky.len(), RIADKOV);
+        assert_eq!(z.dni[0].beh_s, 60.0);
+        // zlúčenie: nový štart bez dátumov prevezme staré; novšia kritická vyhrá
+        let mut n = Skrinka { posledna_kriticka: "2026-12-26".into(), ..Skrinka::default() };
+        n.pridaj_podrobne("film 2026-12-26 10:00 kodek=hevc vysledok=ok".into());
+        n.zluc_so_starym(z);
+        assert_eq!((n.prvy_start.as_str(), n.posledna_kriticka.as_str()), ("2026-12-24", "2026-12-26"));
+        assert_eq!(n.posledny_suhrn, 1_798_100_000);
+        assert_eq!(n.podrobne.len(), PODROBNE_RIADKOV);
+        assert!(n.podrobne.back().unwrap().starts_with("film 2026-12-26"));
+        // zlý dátum sa neprevezme
+        assert!(Skrinka::z_textu("prvy_start=24.12.2026\n").prvy_start.is_empty());
     }
 
     /// Pseudonym – 16 šestnástkových číslic, nový je náhodný (dva sa nerovnajú).

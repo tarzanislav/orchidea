@@ -16,6 +16,8 @@ pub mod aktualizacia;
 pub mod cas;
 /// H162: meno a ikona dlaždíc S2 a S3 na Domove zo zdieľaného priečinka `_domov` – balík PC → server → krabičky.
 pub mod domov;
+/// H360: šifrované hlásenia chýb a meranie z krabičky u používateľa (mimo LAN) – relé, šifrovanie, server, PC.
+pub mod hlasenia;
 /// H306: `HYFA.TXT` vlastníka (okno prednosti, merania internetu, príkazy), kalendár SR a pokyn zberača pre Hýfu.
 pub mod hyfa;
 /// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).

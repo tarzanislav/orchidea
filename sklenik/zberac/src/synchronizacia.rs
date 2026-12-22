@@ -72,6 +72,9 @@ pub(crate) fn vynechat(cesta: &str) -> bool {
         // a synchronizácia ich každú minútu sťahovala znova od nuly („má N B, nie 0 B“ – 20. 12. 2026)
         || (!cesta.contains('/') && !meno.starts_with('_') && !denny_subor(povodne_meno_kopie(meno).unwrap_or(meno)))
         || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
+        // H360: z `_externe/` len surové (zašifrované) správy `SIFRA_…` – dešifrované `HLASENIA_…` ostávajú na PC,
+        // stav servera a PC tam, kde vznikli
+        || sklenik_korene::hlasenia::nesynchronizovat(cesta)
 }
 
 /// **H342:** kópia súboru uložená pri konflikte (`<meno>.zo-servera`, `<meno>.zo-servera-<n>`, `<meno>.z-pc`) →

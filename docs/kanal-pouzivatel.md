@@ -93,6 +93,20 @@ Na 02 (obraz u používateľa) pridaj do `SKLENIK.TXT` riadok `kanal_pouzivatel=
 
 Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overenú verziu do `pouzivatel-stabilne`.
 
+## Nastavenia na diaľku (H360)
+
+Stav kanála môže niesť aj **podpísané nastavenia** (`nastav <kľúč>=<hodnota>`, `nastavenia_cas=<s>`) – frekvencia
+hlásení, limity kritických správ, podrobné meranie, téma relé. Krabička ich prijme len z overeného podpisu, z bieleho
+zoznamu a v medziach a len novšie ako uložené – **aj keď stav nenesie novú verziu** (stav len s nastaveniami nemá
+riadok `druh=` → „nič nové“, nič sa nesťahuje). Staršie KLÍČE (H350) tieto riadky preskočia.
+
+- `orchidea-zberac --kanal-nastavenia <tajný súbor> <súbor nastavení> <výstup> [stabilny|skuska]` – balík zo
+  staršieho `stav-pouzivatel.txt` vo výstupe ostane, nahradia sa len nastavenia; nahraj `stav-pouzivatel.txt` a
+  `.podpis`.
+- `--kanal-vydanie` nastavenia zo staršieho stavu vo výstupe zachová.
+
+Kľúče, medze a postup: `docs/hlasenia-pouzivatel.md`.
+
 ## Ako vrátiť
 
 - **Zastaviť kanál:** zmaž `stav-pouzivatel.txt` (alebo celé vydanie) – krabičky ďalej nerobia nič.
