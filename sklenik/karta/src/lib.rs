@@ -465,7 +465,8 @@ pub struct Nastavenie {
     /// **H340:** obraz u používateľa (`rezim=pouzivatel` – [`NastavenieZariadenia::pouzivatel`]); kľúč domácnosti
     /// pre zberač sa vtedy nezapíše.
     pub pouzivatel: bool,
-    /// **H357:** súhlas s anonymnými hláseniami chýb (`hlasenia_von=ano|nie`) – píše sa len pri obraze u používateľa.
+    /// **H357, H364:** pri prvom štarte sa opýtať na hlásenia chýb (`hlasenia_von=ano|nie`) – píše sa len pri obraze
+    /// u používateľa; súhlas nedáva (ten je len voľba na krabičke).
     pub hlasenia_von: Option<bool>,
 }
 
@@ -516,7 +517,7 @@ impl Nastavenie {
                 "rola" => n.rola = v,
                 // H340: obraz u používateľa
                 "rezim" if v.as_deref() == Some(REZIM_POUZIVATEL) => n.pouzivatel = true,
-                // H357: súhlas s anonymnými hláseniami chýb
+                // H357, H364: otázka na hlásenia chýb pri prvom štarte
                 "hlasenia_von" => {
                     n.hlasenia_von = Some(
                         ano_nie(v.as_deref().unwrap_or(""))
@@ -596,7 +597,7 @@ impl Nastavenie {
         if self.pouzivatel {
             // krátko – miesto pre SKLENIK.TXT v obraze je 4 KB (význam v `uplatni_rezim_pouzivatela`)
             t += &format!("# obraz u používateľa (H340)\nrezim={REZIM_POUZIVATEL}\n");
-            // H357: súhlas s anonymnými hláseniami chýb – predvolene nie
+            // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nie
             t += &format!("hlasenia_von={}\n", if self.hlasenia_von == Some(true) { "ano" } else { "nie" });
         }
         // H340: obraz u používateľa nemá kľúč domácnosti – krabička nič neposiela zberaču
@@ -706,10 +707,11 @@ pub struct NastavenieZariadenia {
     /// vydanie `pouzivatel-stabilne`; `skuska` (`Some(true)`) = vydanie `pouzivatel-skuska` (skúška vlastníka na 02
     /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
     pub kanal_pouzivatel_skuska: Option<bool>,
-    /// **H357** – súhlas s anonymnými hláseniami chýb (`hlasenia_von=ano|nie`, pole Zapisovača „Posielať anonymné
-    /// hlásenia chýb“, predvolene nie). Chýba = nie. **H360:** pri `ano` posiela KLÍČ šifrované súhrny a kritické
-    /// chyby vlastníkovi (`docs/hlasenia-pouzivatel.md`); voľba v Nastaveniach TV má prednosť. Do šablóny sa nepíše
-    /// (4 KB) – píše ho Zapisovač pri obraze u používateľa.
+    /// **H357, H364** – pri prvom štarte sa opýtať na hlásenia chýb (`hlasenia_von=ano|nie`, pole Zapisovača „Pri
+    /// prvom štarte sa opýtať na hlásenia chýb“, predvolene nie). Chýba = nie. **H364:** `ano` súhlas **nedáva** –
+    /// krabička sa pri prvom štarte raz opýta a platí len voľba urobená na krabičke (H360: až potom posiela KLÍČ
+    /// šifrované súhrny a kritické chyby vlastníkovi, `docs/hlasenia-pouzivatel.md`). Do šablóny sa nepíše (4 KB) –
+    /// píše ho Zapisovač pri obraze u používateľa.
     pub hlasenia_von: Option<bool>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
@@ -1174,7 +1176,7 @@ impl NastavenieZariadenia {
                     _ => upozornenia
                         .push(format!("riadok {}: kanal_pouzivatel má byť stabilny alebo skuska", i + 1)),
                 },
-                // H357: súhlas s anonymnými hláseniami chýb
+                // H357, H364: otázka na hlásenia chýb pri prvom štarte
                 "hlasenia_von" => match ano_nie(v) {
                     Some(a) => n.hlasenia_von = Some(a),
                     None if v.is_empty() => n.hlasenia_von = None,
@@ -2025,8 +2027,8 @@ mod skusky {
         assert!(t.contains("zberac=") && !t.contains("rezim=") && !t.contains("hlasenia_von="));
     }
 
-    /// **H357:** súhlas s anonymnými hláseniami chýb – Zapisovač ho píše len pri obraze u používateľa (predvolene
-    /// `nie`), krabička ho prečíta; chýba = nie.
+    /// **H357, H364:** otázka na hlásenia chýb pri prvom štarte – Zapisovač ju píše len pri obraze u používateľa
+    /// (predvolene `nie`), krabička ju prečíta; chýba = nie.
     #[test]
     fn h357_hlasenia_von() {
         let t = Nastavenie { pouzivatel: true, ..Nastavenie::default() }.text();

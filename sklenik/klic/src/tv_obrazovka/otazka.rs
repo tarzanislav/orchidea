@@ -236,6 +236,40 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
                 priebeh: None,
             }
         }
+        // H364: hlásenia chýb – raz pri úplne prvom štarte (obraz u používateľa, Zapisovač otázku zapol); predvolene
+        // zamerané „Nie, ďakujem“, Späť nič neuloží. Nikde „anonymné“ – autor vie, čia krabička je.
+        crate::hlasenia_von::DRUH_OTAZKY => Obsah {
+            nadpis: t(
+                j,
+                "Posielať hlásenia o poruchách?",
+                "Posílat hlášení o poruchách?",
+                "Send fault reports?",
+            ),
+            odseky: vec![
+                t(
+                    j,
+                    "Krabička môže autorovi ORCHIDEE posielať technické údaje o poruchách: teploty, pády, verziu \
+                     systému a technické údaje o prehrávaní. Nikdy názvy filmov ani staníc.",
+                    "Krabička může autorovi systému ORCHIDEA posílat technické údaje o poruchách: teploty, pády, \
+                     verzi systému a technické údaje o přehrávání. Nikdy názvy filmů ani stanic.",
+                    "The box can send the author of ORCHIDEA technical data about faults: temperatures, crashes, \
+                     system version and technical playback data. Never film or channel names.",
+                ),
+                t(
+                    j,
+                    "Dá sa to kedykoľvek vypnúť v Nastaveniach → Hlásenia chýb.",
+                    "Dá se to kdykoli vypnout v Nastavení → Hlášení chyb.",
+                    "You can switch it off at any time in Settings → Error reports.",
+                ),
+            ],
+            tlacidla: vec![
+                tlacidlo(crate::hlasenia_von::VOLBA_NIE, "Nie, ďakujem", "Ne, děkuji", "No, thanks"),
+                tlacidlo(crate::hlasenia_von::VOLBA_ANO, "Áno, posielať", "Ano, posílat", "Yes, send"),
+            ],
+            // súhlas nie je predvolená voľba
+            zamerane: 0,
+            priebeh: None,
+        },
         // H322: kontrola karty pri štarte našla skutočné chyby súborového systému dátovej časti – oprava len po
         // potvrdení človekom (`kontrola_karty::OtazkaOpravy`); systémový oddiel sa nepýta nikdy
         "oprava_karty" => {
@@ -594,7 +628,9 @@ fn panel(st: StupnicaTv, x: &Obsah) -> Otazka {
     o
 }
 
-/// **Relácia otázky** nad Domovom. Vráti `true`, ak správca systému zavrel vstup.
+/// **Relácia otázky** nad Domovom. Vráti `true`, ak správca systému zavrel vstup. **H364:** `pri_odpovedi` (otázka,
+/// slovo) sa zavolá **pred** riadkom `ODPOVED` pre správcu – Domov tak uloží voľbu (hlásenia chýb) skôr, než ju
+/// správca systému prečíta z karty.
 pub(super) fn relacia_otazky(
     o: &mut Obrazovka,
     st: StupnicaTv,
@@ -602,6 +638,7 @@ pub(super) fn relacia_otazky(
     v: &Vzhlad,
     prva: PrijataOtazka,
     ine: &mut Vec<Vstup>,
+    pri_odpovedi: &mut dyn FnMut(&PrijataOtazka, &str),
 ) -> bool {
     let Some(x) = obsah(&prva, v.jazyk) else {
         println!("TV otázka {} (id {}): neznámy druh – odpoveď späť", prva.druh, prva.id);
@@ -688,6 +725,7 @@ pub(super) fn relacia_otazky(
                     Volba::Pohyb => o.prenes(&p.kresli(v, o.mierka)),
                     Volba::Tlacidlo(i) => {
                         if let Some((slovo, _)) = obsah_teraz.tlacidla.get(i) {
+                            pri_odpovedi(&aktualna, slovo);
                             println!("{}", crate::otazka::riadok_odpovede(aktualna.id, slovo));
                         }
                     }
@@ -775,6 +813,43 @@ mod skusky {
         }
         let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
         assert!(sk.odseky[0].starts_with("Film je zastavený"));
+    }
+
+    /// **H364:** otázka na hlásenia chýb – texty vo všetkých jazykoch bez „anonymné“, tlačidlá „Nie, ďakujem“
+    /// (predvolene zamerané) a „Áno, posielať“ so slovami, ktoré pozná `hlasenia_von::volba_suhlasu`.
+    #[test]
+    fn h364_otazka_hlaseni() {
+        use crate::hlasenia_von as hv;
+        let q = OtazkaKlica::nova(2_200_000_001, hv::DRUH_OTAZKY);
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let x = obsah(&prijata(q.clone()), j).unwrap();
+            assert!(!x.nadpis.is_empty() && x.odseky.len() == 2 && x.odseky.iter().all(|o| !o.is_empty()));
+            assert_eq!(
+                x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+                [hv::VOLBA_NIE, hv::VOLBA_ANO]
+            );
+            assert_eq!(x.tlacidla[x.zamerane].0, hv::VOLBA_NIE, "predvolene Nie");
+            let vsetko = format!("{} {} {:?}", x.nadpis, x.odseky.join(" "), x.tlacidla).to_lowercase();
+            assert!(!vsetko.contains("anonym"), "{j:?}: {vsetko}");
+            assert_eq!(hv::volba_suhlasu(hv::DRUH_OTAZKY, x.tlacidla[0].0), Some(false));
+            assert_eq!(hv::volba_suhlasu(hv::DRUH_OTAZKY, x.tlacidla[1].0), Some(true));
+        }
+        let sk = obsah(&prijata(q), Jazyk::Sk).unwrap();
+        assert_eq!(sk.nadpis, "Posielať hlásenia o poruchách?");
+        assert_eq!(
+            sk.odseky,
+            [
+                "Krabička môže autorovi ORCHIDEE posielať technické údaje o poruchách: teploty, pády, verziu systému \
+                 a technické údaje o prehrávaní. Nikdy názvy filmov ani staníc.",
+                "Dá sa to kedykoľvek vypnúť v Nastaveniach → Hlásenia chýb."
+            ]
+        );
+        assert_eq!(
+            sk.tlacidla.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            ["Nie, ďakujem", "Áno, posielať"]
+        );
+        assert_eq!(hv::volba_suhlasu(hv::DRUH_OTAZKY, crate::otazka::SPAT), None, "Späť nič neuloží");
+        assert_eq!(hv::volba_suhlasu("oprava_karty", hv::VOLBA_ANO), None, "iný druh nie");
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.

@@ -235,20 +235,26 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.zberac", "Server sběrače měření", "Server zberača meraní", "Measurement server"),
     // H263: zachovať nastavenia pri prepísaní karty; záložné rozloženie prvého oddielu 1 GiB
     ("okno.zachovat", "Zachovat nastavení karty", "Zachovať nastavenia karty", "Keep the card's settings"),
-    // H357: súhlas s anonymnými hláseniami chýb (obraz pre používateľa) – predvolene nezaškrtnuté
+    // H357, H364: obraz pre používateľa – krabička sa pri prvom štarte opýta na hlásenia chýb (súhlas sa dáva na
+    // krabičke, nie tu) – predvolene nezaškrtnuté
     (
         "okno.hlasenia_von",
-        "Posílat anonymní hlášení chyb",
-        "Posielať anonymné hlásenia chýb",
-        "Send anonymous error reports",
+        "Při prvním startu se zeptat na hlášení chyb",
+        "Pri prvom štarte sa opýtať na hlásenia chýb",
+        "Ask about error reports at first start",
     ),
     (
         "okno.pouzivatel.hlasenia_ano",
-        "ano (jen anonymní technické údaje, žádné údaje o sledování)",
-        "áno (len anonymné technické údaje, žiadne údaje o sledovaní)",
-        "yes (only anonymous technical data, nothing about what is watched)",
+        "ano (krabička se při prvním startu zeptá; souhlas se dává na krabičce)",
+        "áno (krabička sa pri prvom štarte opýta; súhlas sa dáva na krabičke)",
+        "yes (the box asks at first start; consent is given on the box)",
     ),
-    ("okno.pouzivatel.hlasenia_nie", "ne", "nie", "no"),
+    (
+        "okno.pouzivatel.hlasenia_nie",
+        "ne (krabička se nezeptá, nic neposílá)",
+        "nie (krabička sa neopýta, nič neposiela)",
+        "no (the box does not ask, sends nothing)",
+    ),
     ("okno.prvy_1gib", "1. oddíl jen 1 GiB", "1. oddiel len 1 GiB", "1st partition 1 GiB only"),
     ("okno.zapisat", "Zapsat", "Zapísať", "Write"),
     ("okno.hybrid", "Připravit hybrid", "Pripraviť hybrid", "Prepare hybrid"),
@@ -775,20 +781,20 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "okno.pouzivatel.potvrd",
         "Zapisovač z vybraného obrazu připraví nový soubor:\n{obraz}\n\nObraz u uživatele: bez sběrače, měření a \
          aktualizací, bez S2, Hýfa jen sleduje; spořič po 5 min, vypnutí obrazu po 2 h. Do obrazu: {polia} (záložka \
-         Nastavení krabičky a adresa serveru S3), jméno a ikona S3: {domov}, anonymní hlášení chyb: {hlasenia}. Obec si \
+         Nastavení krabičky a adresa serveru S3), jméno a ikona S3: {domov}, otázka na hlášení chyb: {hlasenia}. Obec si \
          uživatel zadá při zápisu klíče.\n\n\
          ⚠ V obrazu bude heslo IPTV – je to soukromý soubor: nesdílejte ho veřejně, dejte ho jen tomu, pro koho je. \
          Pokračovat?",
         "Zapisovač z vybraného obrazu pripraví nový súbor:\n{obraz}\n\nObraz u používateľa: bez zberača, meraní a \
          aktualizácií, bez S2, Hýfa len sleduje; šetrič po 5 min, vypnutie obrazu po 2 h. Do obrazu: {polia} (záložka \
-         Nastavenie krabičky a adresa servera S3), meno a ikona S3: {domov}, anonymné hlásenia chýb: {hlasenia}. Obec si \
+         Nastavenie krabičky a adresa servera S3), meno a ikona S3: {domov}, otázka na hlásenia chýb: {hlasenia}. Obec si \
          používateľ zadá pri zápise kľúča.\n\n\
          ⚠ V obraze bude heslo IPTV – je to súkromný súbor: nezdieľajte ho verejne, dajte ho len tomu, pre koho je. \
          Pokračovať?",
         "The Writer prepares a new file from the selected image:\n{obraz}\n\nImage for a user: no collector, \
          measurements or updates, no S2, Hýfa only watches; screen saver after 5 min, picture off after 2 h. Into the \
-         image: {polia} (Box settings tab and the S3 server address), S3 name and icon: {domov}, anonymous error \
-         reports: {hlasenia}. The user enters the town when writing the key.\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
+         image: {polia} (Box settings tab and the S3 server address), S3 name and icon: {domov}, error reports \
+         question: {hlasenia}. The user enters the town when writing the key.\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
          share it publicly, give it only to the person it is for. Continue?",
     ),
     ("okno.pouzivatel.nic", "nic", "nič", "nothing"),

@@ -4948,12 +4948,6 @@ pub(crate) fn obraz_u_pouzivatela() -> bool {
     *POUZIVATEL.get_or_init(|| nastavenie_karty().pouzivatel)
 }
 
-/// **H357:** súhlas s anonymnými hláseniami chýb zo Zapisovača (`hlasenia_von=` v SKLENIK.TXT) – raz za proces.
-fn hlasenia_von_karty() -> Option<bool> {
-    static HLASENIA: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *HLASENIA.get_or_init(|| nastavenie_karty().hlasenia_von)
-}
-
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
     crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
@@ -5208,9 +5202,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         // H340: server médií hneď po štarte – s menom dlaždice S3
         s3_po_starte: volby.ulozene.s3_po_starte == Some(true),
         meno_s3: meno_dlazdice_s3(),
-        // H357: anonymné hlásenia chýb – riadok len v obraze u používateľa
-        hlasenia_von: obraz_u_pouzivatela()
-            .then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von, hlasenia_von_karty())),
+        // H357: hlásenia chýb – riadok len v obraze u používateľa; H364: platí len voľba na krabičke
+        hlasenia_von: obraz_u_pouzivatela().then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von)),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5545,11 +5538,13 @@ fn relacia_nastaveni(
                 }
                 obnov_udaje!();
             }
-            // H357: anonymné hlásenia chýb – voľba na TV (odosielanie doplní aktualizácia; teraz len súhlas)
+            // H357: hlásenia chýb – voľba na krabičke (H360 posiela len s ňou); H364: po uložení riadok správcovi
+            // systému – zruší pamäť súhlasu, platí hneď (vypnuté = nič viac neodíde)
             PrikazSystemu::HlaseniaVon(b) => {
                 volby.ulozene.hlasenia_von = Some(b);
                 println!("TV nastavenia: hlásenia chýb {}", nt::kod_ano_nie(b));
                 volby.uloz();
+                println!("{RIADOK_HLASENIA_ZMENA}");
             }
             // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky
             PrikazSystemu::S3PoStarte(b) => {
@@ -7948,7 +7943,19 @@ fn beh(
             Ok(Vstup::Otazka(r)) => {
                 if let Some(crate::otazka::RiadokOtazky::Otazka(q)) = crate::otazka::z_riadku(&r) {
                     let mut ine = Vec::new();
-                    if otazka::relacia_otazky(&mut o, st, vstup, &v, q, &mut ine) {
+                    // H364: odpoveď na otázku hlásení chýb uloží Domov na kartu (slot nastavení ako Nastavenia) skôr,
+                    // než riadok `ODPOVED` dostane správca systému; Späť nič neuloží
+                    let mut uloz_volbu = |q: &crate::otazka::PrijataOtazka, slovo: &str| {
+                        if let Some(b) = crate::hlasenia_von::volba_suhlasu(&q.druh, slovo) {
+                            volby.ulozene.hlasenia_von = Some(b);
+                            println!(
+                                "TV otázka: hlásenia chýb {} – voľba na krabičke (H364)",
+                                nt::kod_ano_nie(b)
+                            );
+                            volby.uloz();
+                        }
+                    };
+                    if otazka::relacia_otazky(&mut o, st, vstup, &v, q, &mut ine, &mut uloz_volbu) {
                         return Ok(());
                     }
                     kresli_domov_s_temou(&mut o, &d, &mut v);
@@ -9006,6 +9013,10 @@ pub struct RiadenieTv {
 /// a ponúkne kópiu (alebo povie, prečo nie). Sám nič nezapisuje.
 const RIADOK_KLON_ZIADOST: &str = "KLON_ZIADOST";
 
+/// **H364:** riadok Domova „voľba hlásení chýb v Nastaveniach uložená“ – správca systému zruší pamäť súhlasu
+/// (`hlasenia_von::zabudni_suhlas`), nová voľba platí hneď.
+const RIADOK_HLASENIA_ZMENA: &str = "HLASENIA_VON_ZMENA";
+
 /// **H318:** najviac toľko nevybratých odpovedí na otázky (vyberá ich každý krok hlavnej slučky).
 const NAJVIAC_ODPOVEDI: usize = 64;
 
@@ -9053,6 +9064,8 @@ enum RiadokDomova<'a> {
     Odpoved(&'a str),
     /// **H327:** žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     KlonZiadost,
+    /// **H364:** voľba hlásení chýb v Nastaveniach uložená ([`RIADOK_HLASENIA_ZMENA`])
+    ZmenaHlaseni,
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -9084,6 +9097,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
         RIADOK_KLON_ZIADOST => RiadokDomova::KlonZiadost,
+        RIADOK_HLASENIA_ZMENA => RiadokDomova::ZmenaHlaseni,
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
@@ -9274,6 +9288,12 @@ impl RiadenieTv {
                                 RiadokDomova::KlonZiadost => {
                                     h.push("TV (H327): žiadosť o kópiu systému z Nastavení".into());
                                     self.klon_ziadost = true;
+                                }
+                                RiadokDomova::ZmenaHlaseni => {
+                                    h.push(
+                                        "TV (H364): voľba hlásení chýb v Nastaveniach – platí hneď".into(),
+                                    );
+                                    crate::hlasenia_von::zabudni_suhlas();
                                 }
                                 RiadokDomova::Odpoved(r) => {
                                     h.push(format!("TV (H318): {r}"));
@@ -10718,6 +10738,9 @@ mod skusky {
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
         assert_eq!(riadok_domova("KLON_ZIADOST"), RiadokDomova::KlonZiadost);
         assert!(matches!(riadok_domova("KLON_ZIADOST x"), RiadokDomova::Zaznam(_)));
+        // H364: voľba hlásení v Nastaveniach – správca zruší pamäť súhlasu
+        assert_eq!(riadok_domova("HLASENIA_VON_ZMENA"), RiadokDomova::ZmenaHlaseni);
+        assert_eq!(riadok_domova(RIADOK_HLASENIA_ZMENA), RiadokDomova::ZmenaHlaseni);
         // H318: odpoveď na otázku správcu systému; otázka od KLÍČA je vstup Domova
         assert_eq!(
             riadok_domova("ODPOVED id=3 volba=overit"),

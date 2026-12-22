@@ -1389,8 +1389,9 @@ fn h340_s3_po_starte() {
     assert!(n.udaje().s3_po_starte);
 }
 
-/// **H357:** riadok „Hlásenia chýb“ len v obraze u používateľa (v skupine O systéme za Krabičkou); hodnota zapnuté
-/// s vysvetlením (len anonymné technické údaje) alebo vypnuté; vypnúť jedným výberom – príkaz pre hostiteľa.
+/// **H357, H364:** riadok „Hlásenia chýb“ len v obraze u používateľa (v skupine O systéme za Krabičkou); hodnota
+/// zapnuté s vysvetlením (technické údaje o krabičke, nikdy názvy filmov ani staníc – nie „anonymné“) alebo vypnuté;
+/// vypnúť jedným výberom – príkaz pre hostiteľa.
 #[test]
 fn h357_hlasenia_chyb() {
     let st = StupnicaTv::REFERENCNA;
@@ -1417,6 +1418,22 @@ fn h357_hlasenia_chyb() {
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::HlaseniaVon(false)));
     assert_eq!(n.udaje().hlasenia_von, Some(false));
     let sk = orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von.zapnute");
-    assert_eq!(sk, "zapnuté – krabička posiela len anonymné technické údaje (žiadne údaje o sledovaní)");
+    assert_eq!(sk, "zapnuté – technické údaje o krabičke; nikdy názvy filmov ani staníc");
     assert_eq!(orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von"), "Hlásenia chýb");
+}
+
+/// **H364:** texty hlásení chýb na TV bez „anonymné“ a bez „žiadne údaje o sledovaní“ vo všetkých jazykoch.
+#[test]
+fn h364_texty_bez_anonymne() {
+    for j in Jazyk::VSETKY {
+        for kluc in
+            ["nastavenia.hlasenia_von", "nastavenia.hlasenia_von.vypnute", "nastavenia.hlasenia_von.zapnute"]
+        {
+            let t = orchidea_tv::texty::text(j, kluc).to_lowercase();
+            for zle in ["anonym", "sledov", "watch"] {
+                assert!(!t.contains(zle), "{j:?} {kluc}: {t}");
+            }
+        }
+    }
+    assert_eq!(orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von.vypnute"), "vypnuté");
 }

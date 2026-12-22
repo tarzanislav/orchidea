@@ -813,14 +813,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.s3_po_starte.server", "server médií", "server médií", "media server"),
     ("nastavenia.s3_po_starte.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("nastavenia.s3_po_starte.zapnute", "Zapnuto", "Zapnuté", "On"),
-    // H357: anonymní hlášení chyb (obraz u uživatele)
+    // H357, H364: hlášení chyb (obraz u uživatele) – autor ví, čí krabička je, proto nikde „anonymní“
     ("nastavenia.hlasenia_von", "Hlášení chyb", "Hlásenia chýb", "Error reports"),
     ("nastavenia.hlasenia_von.vypnute", "vypnuto", "vypnuté", "off"),
     (
         "nastavenia.hlasenia_von.zapnute",
-        "zapnuto – krabička posílá jen anonymní technické údaje (žádné údaje o sledování)",
-        "zapnuté – krabička posiela len anonymné technické údaje (žiadne údaje o sledovaní)",
-        "on – the box sends only anonymous technical data (nothing about what you watch)",
+        "zapnuto – technické údaje o krabičce; nikdy názvy filmů ani stanic",
+        "zapnuté – technické údaje o krabičke; nikdy názvy filmov ani staníc",
+        "on – technical data about the box; never film or channel names",
     ),
     ("nastavenia.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     (

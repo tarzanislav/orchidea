@@ -1,10 +1,40 @@
 # Hlásenia chýb a meranie z krabičky u používateľa (H360)
 
 Krabička s obrazom **u používateľa** (`rezim=pouzivatel`, H340 – napr. kľúč pre rodinu kamaráta, mimo LAN vlastníka,
-bez zberača) posiela vlastníkovi **šifrované** súhrny a kritické chyby – **len keď je zapnutý súhlas
-`hlasenia_von=ano`** (Zapisovač: „Posielať anonymné hlásenia chýb“; voľba v Nastaveniach na TV má prednosť – H357).
-Na obrazovke sa nič neukazuje (okrem riadku „Hlásenia chýb: zapnuté“ v Nastaveniach). **Nikdy nič o tom, čo sa
-pozerá.**
+bez zberača) posiela vlastníkovi **šifrované** technické údaje o poruchách – **len keď súhlas dal človek na
+krabičke** (H364: otázka pri prvom štarte alebo Nastavenia → Hlásenia chýb). Hlásenia sú **predvolene vypnuté**.
+**Nikdy názvy filmov ani staníc.** Hlásenia sa nikde nenazývajú „anonymné“ – autor vie, čia krabička je.
+
+## Súhlas – otázka pri prvom štarte (H364, vlastník + nezávislý poradca 22. 12. 2026)
+
+1. **Zapisovač** (obraz „Pre používateľa“): pole **„Pri prvom štarte sa opýtať na hlásenia chýb“** (predvolene
+   nezaškrtnuté) → `hlasenia_von=ano` v `SKLENIK.TXT`. **Tento riadok súhlas nedáva** – len zapne otázku.
+   Vlastník súhlas nikdy nedáva.
+2. **Úplne prvý štart** krabičky (PID 1, `rezim=pouzivatel`, `hlasenia_von=ano`, na krabičke ešte nikto
+   neodpovedal): Domov **raz** ukáže otázku (najskôr 20 s po štarte, mimo filmu, nie cez iný panel – poistka
+   horúčavy, bez siete, klon, oprava karty; keď ju iný panel prekryje, vráti sa po ňom):
+
+   > **Posielať hlásenia o poruchách?**
+   > Krabička môže autorovi ORCHIDEE posielať technické údaje o poruchách: teploty, pády, verziu systému
+   > a technické údaje o prehrávaní. Nikdy názvy filmov ani staníc.
+   > Dá sa to kedykoľvek vypnúť v Nastaveniach → Hlásenia chýb.
+   >
+   > [**Nie, ďakujem**] (predvolene zamerané) [Áno, posielať]
+
+   Odpovedá **člen domácnosti, ktorý krabičku inštaluje** (kamarát) – rodina pri krabičke potom nič nerobí.
+3. **Áno / Nie** – Domov uloží voľbu na kľúč (`hlasenia_von=ano|nie` v slote `ORCHIDEA/NASTAVENIA/DOMOV/nastavenia`,
+   ako Nastavenia), správca systému zruší pamäť súhlasu – **platí hneď**. Pri ďalšom štarte sa už nepýta.
+   Denník: `HLASENIA_SUHLAS id=… odpoved=ano|nie … (H364)`.
+4. **Späť** – nič sa neuloží, nič sa neposiela; v tomto behu sa už nepýta, **pri ďalšom štarte znova**.
+5. `hlasenia_von=nie` alebo bez riadku – **žiadna otázka, nič sa neposiela** (kým niekto hlásenia sám nezapne
+   v Nastaveniach na TV).
+6. **Nastavenia → Hlásenia chýb** (len obraz u používateľa): „zapnuté – technické údaje o krabičke; nikdy názvy
+   filmov ani staníc“ / „vypnuté“. Zmena platí hneď (Domov pošle správcovi `HLASENIA_VON_ZMENA`).
+7. **Zapisovač „Zachovať nastavenia“** odpoveď z TV **neprenesie** – pri prepísaní kľúča sa z nastavení Domova
+   vyberie len riadok `hlasenia_von=` (ostatné voľby na TV ostanú); krabička sa opýta znova, ak to Zapisovač zapol.
+
+Pri štarte je v denníku riadok `HLASENIA_SUHLAS zapisovac=ano|nie|- na_krabicke=ano|nie|- otazka=ano|nie (H364)`.
+32-bitové dosky (bez Domova) sa nepýtajú a neposielajú nič.
 
 Kód: `sklenik/korene/src/hlasenia.rs` (formát, šifrovanie, relé, server, PC), `sklenik/klic/src/hlasenia_von.rs`
 (krabička), `sklenik/klic/src/cierna_skrinka.rs` (počítadlá a podrobné meranie – H357), `sklenik/zberac/src/hlasenia.rs`
@@ -42,8 +72,10 @@ Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá vere
 - **počítadlá čiernej skrinky za 7 dní** (teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova a KLÍČA,
   reštarty, aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu) – strata správy nič nestratí;
 - **zhrnutie podrobného merania** od posledného súhrnu (prvých 14 dní): hodinové teploty čipu/DDR (min-max),
-  hodiny podľa rýchlosti linky, filmy (počet, ok/chyba, najviac `vynechanych_promile`, prepnutia zvuku) a každý film
-  (kodek, rozlíšenie, fps, obnova, ‰, prepnutia zvuku, trvanie, výsledok);
+  hodiny podľa rýchlosti linky, filmy (počet, ok/chyba, najviac `vynechanych_promile`, prepnutia zvuku – jeden súčet
+  za celé obdobie) a každý film (kodek, rozlíšenie, fps, obnova, ‰, prepnutia zvuku, trvanie, výsledok) – **H364:
+  bez dátumu a času začiatku, trvanie zaokrúhlené na 10 min** (na kľúči sa začiatok drží len na hodinu kvôli výberu
+  „od posledného súhrnu“);
 - posledné dôležité riadky denníka od posledného súhrnu (prečistené filtrom súkromia H357).
 
 **Kritická správa** (hneď): pád KLÍČA alebo Domova, zamrznutie (strážny časovač), poistka horúčavy, brzda Stop,
@@ -52,8 +84,9 @@ X96 (H359), chyba úložiska (`I/O error`, len na čítanie, chyba FAT, zápis �
 prehrávania (3× `FILM_CHYBA` za 30 min). Limity: najmenej 10 min medzi správami (udalosti sa medzitým zbierajú
 do jednej), najviac 12 za deň (UTC) – nad limit len počet do súhrnu.
 
-**Nikdy:** tituly, mená súborov, adresy URL, IP, MAC, mená, obec, SSID, adresa servera S3, údaje IPTV. Film sa
-zapisuje len z overených technických polí (kodek `a-z0-9`, rozmer `ŠxV`, čísla); riadky denníka idú cez `cisti`.
+**Nikdy:** tituly, názvy staníc, mená súborov, adresy URL, IP, MAC, mená, obec, SSID, adresa servera S3, údaje IPTV,
+čas pozerania filmu. Film sa zapisuje len z overených technických polí (kodek `a-z0-9`, rozmer `ŠxV`, čísla);
+riadky denníka idú cez `cisti`.
 
 ## Frekvencia súhrnu (vlastník 22. 12. 2026)
 
@@ -133,8 +166,9 @@ serveri; AAD ho viaže na obsah.
 - **Nikto nezistí vlastníka:** v obraze nie je nič o ňom (žiadna adresa, meno, účet); téma je náhodný reťazec.
 - **Prevádzkovateľ relé** vidí len šifru, pseudonym, čas a IP domácnosti, ktorá posiela – a IP siete vlastníka, z
   ktorej server 07 sťahuje (obsah nikdy). Iný odberateľ témy IP odosielateľa nevidí.
-- Rodina na krabičke nič nevidí a nemusí nič robiť; súhlas sa dá na TV kedykoľvek vypnúť – vtedy sa nič neodosiela
-  a fronta sa zahodí. Podrobné meranie ostáva len v čiernej skrinke na kľúči.
+- Rodina na krabičke nič nevidí a nemusí nič robiť (otázku pri prvom štarte zodpovie kamarát pri inštalácii); súhlas
+  sa dá na TV kedykoľvek vypnúť – vtedy sa nič neodosiela a fronta sa zahodí. Podrobné meranie ostáva len v čiernej
+  skrinke na kľúči.
 
 ## Overené fakty o relé ([F] docs.ntfy.sh, 22. 12. 2026) a hypotézy [H]
 
@@ -149,12 +183,16 @@ serveri; AAD ho viaže na obsah.
 
 ## Skúška na krabičke 02 (pred vydaním rodine)
 
-1. Kľúč s `rezim=pouzivatel`, `hlasenia_von=ano`, `kanal_pouzivatel=skuska`. Po štarte v denníku:
-   `hlásenia (H360): zapnuté – šifrovaný súhrn …` (až keď je čo poslať, najneskôr o 30 min).
+1. Kľúč s `rezim=pouzivatel`, `hlasenia_von=ano` (Zapisovač: „Pri prvom štarte sa opýtať na hlásenia chýb“),
+   `kanal_pouzivatel=skuska`. Po štarte v denníku `HLASENIA_SUHLAS zapisovac=ano na_krabicke=- otazka=ano (H364)`,
+   o ~20 s na TV otázka „Posielať hlásenia o poruchách?“ (zamerané „Nie, ďakujem“). **Späť** → reštart → otázka
+   znova. **Áno, posielať** → `HLASENIA_SUHLAS … odpoved=ano` a `hlásenia (H360): zapnuté – šifrovaný súhrn …` (až
+   keď je čo poslať, najneskôr o 30 min); ďalší štart bez otázky (`na_krabicke=ano otazka=nie`).
 2. O 30–31 min: prvý súhrn na relé; server 07 do 15 min: `hlásenia mimo LAN (H360): uložené zašifrované N`;
    po synchronizácii PC do 5 min: `dešifrované N`. Súbor `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_…txt`.
 3. Kritická: napr. vytiahnuť sieťový kábel nestačí (nie je kritická); vyvolať pád Domova (H302) → správa
    `druh=kriticke udalost=pad_domova` do ~1 min (bez siete po návrate siete, najskôr o 5 min).
-4. Vypnúť „Hlásenia chýb“ v Nastaveniach TV → do hodiny `hlásenia (H360): vypnuté …`, nič sa neposiela.
+4. Vypnúť „Hlásenia chýb“ v Nastaveniach TV → `TV (H364): voľba hlásení chýb v Nastaveniach – platí hneď` a pred
+   ďalším odoslaním `hlásenia (H360): vypnuté …`, nič sa neposiela.
 5. Nastavenia na diaľku do skúšobného kanála (`--kanal-nastavenia … skuska`) → po kontrole kanála
    `hlásenia (H360): nastavenia na diaľku prijaté …` a súbor `ORCHIDEA/HLASENIA/NASTAVENIA.TXT` na 2. oddiele.

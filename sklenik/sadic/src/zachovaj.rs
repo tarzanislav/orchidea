@@ -492,6 +492,31 @@ pub fn na_vratenie(z: &Zaloha, nove: &[&str]) -> Vec<NaVratenie> {
         .collect()
 }
 
+/// **H364:** súhlas s hláseniami chýb sa dáva na krabičke – odpoveď z TV (`hlasenia_von=` v slote nastavení Domova
+/// `ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1|2`) sa na prepísaný kľúč **neprenesie** (krabička sa pri prvom štarte
+/// opýta znova, ak to Zapisovač zapol). Vráti oba sloty zo zálohy na PC ako súbory z pamäte – bez riadku
+/// `hlasenia_von=` (KORENE [`zk::bez_odpovede_hlaseni`]), ostatné nastavenia na TV ostanú; nič, keď v nich riadok nie
+/// je (potom sa vrátia bajt po bajte ako doteraz) alebo keď ich prináša nový zdroj (`nove`).
+pub fn bez_odpovede_tv(z: &Zaloha, nove: &[&str]) -> Vec<(String, Vec<u8>)> {
+    const SLOT: &str = "orchidea/nastavenia/domov/nastavenia";
+    if nove.iter().any(|c| zaklad_slotu(c) == SLOT) {
+        return Vec::new();
+    }
+    let mut zmena = false;
+    let mut v = Vec::new();
+    for s in z.subory.iter().filter(|s| zaklad_slotu(&s.cesta) == SLOT && s.dlzka <= 1 << 20) {
+        let Ok(d) = std::fs::read(z.na_pc(s)) else { return Vec::new() };
+        match zk::bez_odpovede_hlaseni(&s.cesta, &d) {
+            Some(n) => {
+                zmena = true;
+                v.push((s.cesta.clone(), n));
+            }
+            None => v.push((s.cesta.clone(), d)),
+        }
+    }
+    if zmena { v } else { Vec::new() }
+}
+
 /// **Krok 4:** `SKLENIK.TXT` (ak `aj_sklenik` – v okne nie je nové meno ani Wi-Fi), `API-TOKENY.TXT` (ak
 /// `aj_tokeny` – nezapisujú sa nové z PC) a **H357** `POLOHA.TXT` (obec kľúča u používateľa – vždy) zo zálohy do koreňa 1. oddielu karty (KORENE `zapis_do_korena` – disk po
 /// sektoroch, kontrola čítaním). Vráti mená vrátených súborov.
@@ -921,6 +946,109 @@ mod skusky {
             assert_eq!(w, obsah(c, d), "{c}");
         }
         crate::obraz_s2::skusky::bez_chyb(&mut f, 0);
+        crate::obraz_s2::skusky::bez_chyb(&mut f, 1);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// **H364:** „Zachovať nastavenia“ **neprenesie odpoveď z TV** na hlásenia chýb – oba sloty nastavení Domova
+    /// sa vrátia bez riadku `hlasenia_von=` (ostatné voľby na TV ostanú), ostatné súbory bajt po bajte; SKLENIK.TXT
+    /// (`hlasenia_von=ano` = len „pri prvom štarte sa opýtať“) sa vráti ako doteraz.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h364_zachovanie_bez_odpovede_z_tv() {
+        let slot = |poradie: u64, t: &str| {
+            let mut v = b"OS3\x01".to_vec();
+            v.extend_from_slice(&poradie.to_le_bytes());
+            v.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            v.extend_from_slice(t.as_bytes());
+            let c = sklenik_korene::zip::crc32(&v);
+            v.extend_from_slice(&c.to_le_bytes());
+            v
+        };
+        let k = docasny("h364");
+        let cesta = k.join("kluc.img");
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&cesta)
+            .unwrap();
+        let s_nastavenim = |prvy: u64, n: &sklenik_karta::Nastavenie| {
+            let mut o = sklenik_karta::skusobny_obraz_skrateny(8192, prvy, 8);
+            let mut c = std::io::Cursor::new(&mut o);
+            for z in sklenik_karta::zaplaty_nastavenia(&mut c, &n.text()).unwrap() {
+                let d = z.data.len();
+                o[z.posun as usize..z.posun as usize + d].copy_from_slice(&z.data);
+            }
+            o
+        };
+        let stary =
+            sklenik_karta::Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Default::default() };
+        f.write_all(&s_nastavenim(2_097_152, &stary)).unwrap();
+        f.set_len(KARTA * 512).unwrap();
+        let z =
+            oddiel::vytvor(&mut f, KARTA, 0x0364_0001, oddiel::MENOVKA_KARTY, &mut |f| f.sync_all()).unwrap();
+        // na TV: novší slot s odpoveďou áno, starší bez nej (jazyk), počasie Domova
+        let druhe: Vec<(&str, Vec<u8>)> = vec![
+            ("ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1", slot(3, "# x\njazyk=cs\n")),
+            (
+                "ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-2",
+                slot(4, "# x\njazyk=cs\nhlasenia_von=ano\nvelkost_pisma=vacsie\n"),
+            ),
+            ("ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1", obsah("ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1", 120)),
+        ];
+        let subory: Vec<oddiel::SuborNaOddiel> = druhe
+            .iter()
+            .map(|(c, d)| oddiel::SuborNaOddiel { cesta: (*c).into(), dlzka: d.len() as u64, cas: None })
+            .collect();
+        oddiel::zapis_subory(&mut f, &z, 1_797_000_000, &subory, &mut |i, w| w.write_all(&druhe[i].1))
+            .unwrap();
+        let plan = zisti(&mut f).unwrap().expect("kľúč má 2. oddiel");
+        let zal = zalohuj(&mut f, &plan, &k.join(PRIECINOK), UNIX, &mut |_, _| {}).unwrap();
+        let novy = s_nastavenim(
+            8_388_608,
+            &sklenik_karta::Nastavenie { pouzivatel: true, hlasenia_von: Some(true), ..Default::default() },
+        );
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&novy).unwrap();
+        std::fs::write(k.join("obraz.img"), &novy).unwrap();
+        let v = crate::zip::druhy_oddiel_s_hybridom(
+            &mut f,
+            KARTA,
+            0x0364_0002,
+            &k.join("obraz.img"),
+            &[],
+            Some(&zal),
+            UNIX as i64,
+            &mut |_, _| {},
+            &mut |f| f.sync_all(),
+        );
+        assert_eq!(v.chyba(), None);
+        assert_eq!(v.zachovane, Some(Ok(3)), "všetky 3 súbory sa vrátili");
+        assert_eq!(v.dalsie, None, "súbory z pamäte PC nepribudli");
+        let z2 = v.oddiel.unwrap();
+        let zv = zk::Zvazok::otvor(&mut f, &z2).unwrap();
+        let na_karte = zv.subory(&mut f).unwrap();
+        let citaj = |f: &mut std::fs::File, c: &str| {
+            let p = na_karte.iter().find(|p| p.cesta == c).unwrap_or_else(|| panic!("{c} chýba"));
+            let mut w = Vec::new();
+            zv.citaj_subor(f, p, &mut w).unwrap();
+            w
+        };
+        assert_eq!(
+            citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-2"),
+            slot(4, "# x\njazyk=cs\nvelkost_pisma=vacsie\n"),
+            "odpoveď z TV preč, ostatné voľby ostali"
+        );
+        assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1"), slot(3, "# x\njazyk=cs\n"));
+        assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1"), druhe[2].1, "ostatné bajt po bajte");
+        // SKLENIK.TXT: `hlasenia_von=ano` ostane – znamená len „pri prvom štarte sa opýtať“
+        vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap();
+        let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
+        let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
+        assert_eq!(n.hlasenia_von, Some(true));
         crate::obraz_s2::skusky::bez_chyb(&mut f, 1);
         drop(f);
         let _ = std::fs::remove_dir_all(&k);

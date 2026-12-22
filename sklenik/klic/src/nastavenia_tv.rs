@@ -122,14 +122,22 @@ pub struct UlozeneNastavenia {
     pub okraje_tv: Option<OkrajeTv>,
     /// **H340:** server médií (S3) hneď po štarte (`s3_po_starte=ano|nie`); `None` = nie (predvolené)
     pub s3_po_starte: Option<bool>,
-    /// **H357:** anonymné hlásenia chýb – voľba na TV (`hlasenia_von=ano|nie`) má prednosť pred súhlasom zo
-    /// Zapisovača (`SKLENIK.TXT`); `None` = platí SKLENIK.TXT (chýba = nie)
+    /// **H357, H364:** hlásenia chýb – voľba urobená na krabičke (otázka pri prvom štarte alebo Nastavenia na TV,
+    /// `hlasenia_von=ano|nie`); `None` = na krabičke sa ešte nikto nerozhodol (nič sa neposiela)
     pub hlasenia_von: Option<bool>,
 }
 
-/// **H357:** platná voľba anonymných hlásení chýb – voľba na TV, inak súhlas zo Zapisovača (SKLENIK.TXT), inak nie.
-pub fn hlasenia_von(ulozene: Option<bool>, sklenik: Option<bool>) -> bool {
-    ulozene.or(sklenik).unwrap_or(false)
+/// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
+/// na TV); bez nej vypnuté. `hlasenia_von=ano` zo Zapisovača (SKLENIK.TXT) súhlas nedáva – len zapne otázku
+/// ([`opytat_sa_na_hlasenia`]).
+pub fn hlasenia_von(ulozene: Option<bool>) -> bool {
+    ulozene.unwrap_or(false)
+}
+
+/// **H364:** opýtať sa na hlásenia chýb pri štarte? Len keď Zapisovač zaškrtol „Pri prvom štarte sa opýtať na
+/// hlásenia chýb“ (`hlasenia_von=ano` v SKLENIK.TXT) a na krabičke ešte nikto neodpovedal (`ulozene` = `None`).
+pub fn opytat_sa_na_hlasenia(ulozene: Option<bool>, sklenik: Option<bool>) -> bool {
+    sklenik == Some(true) && ulozene.is_none()
 }
 
 /// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
@@ -1807,8 +1815,8 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::default().s3_po_starte, None);
     }
 
-    /// **H357:** anonymné hlásenia chýb – voľba na TV na karte (`hlasenia_von=ano|nie`) má prednosť pred súhlasom
-    /// zo Zapisovača; bez oboch vypnuté.
+    /// **H357, H364:** hlásenia chýb – platí len voľba na krabičke (`hlasenia_von=ano|nie` na karte); súhlas zo
+    /// Zapisovača (SKLENIK.TXT) nič nezapne, len zapne otázku pri prvom štarte.
     #[test]
     fn h357_hlasenia_von() {
         let n = UlozeneNastavenia { hlasenia_von: Some(false), ..UlozeneNastavenia::default() };
@@ -1816,9 +1824,21 @@ mod skusky {
         assert!(t.contains("hlasenia_von=nie\n"), "{t}");
         assert_eq!(UlozeneNastavenia::z_textu(&t), n);
         assert!(n.popis().contains("hlásenia chýb nie"));
-        assert!(!hlasenia_von(None, None), "predvolene vypnuté");
-        assert!(hlasenia_von(None, Some(true)), "súhlas zo Zapisovača");
-        assert!(!hlasenia_von(Some(false), Some(true)), "vypnuté na TV");
-        assert!(hlasenia_von(Some(true), Some(false)));
+        assert!(!hlasenia_von(None), "predvolene vypnuté");
+        assert!(!hlasenia_von(Some(false)), "vypnuté na TV");
+        assert!(hlasenia_von(Some(true)), "zapnuté na TV");
+    }
+
+    /// **H364:** otázka pri prvom štarte – len so `hlasenia_von=ano` zo Zapisovača a kým na krabičke nikto
+    /// neodpovedal; `nie` alebo bez riadku žiadna otázka.
+    #[test]
+    fn h364_otazka_len_so_zapisovacom() {
+        assert!(opytat_sa_na_hlasenia(None, Some(true)));
+        assert!(!opytat_sa_na_hlasenia(Some(true), Some(true)), "odpovedané áno – už nie");
+        assert!(!opytat_sa_na_hlasenia(Some(false), Some(true)), "odpovedané nie – už nie");
+        assert!(!opytat_sa_na_hlasenia(None, Some(false)), "hlasenia_von=nie – žiadna otázka");
+        assert!(!opytat_sa_na_hlasenia(None, None), "bez riadku – žiadna otázka");
+        // súhlas zo Zapisovača sám nič neposiela
+        assert!(!hlasenia_von(None));
     }
 }

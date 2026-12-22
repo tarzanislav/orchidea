@@ -723,14 +723,18 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
     let z_pc: Vec<String> = dalsie.iter().map(|(c, _)| priecinok(c)).collect();
     vybrane.retain(|p| !z_pc.contains(&priecinok(p.cesta())));
     // H263: údaje starej karty – súbor nového zdroja (hybrid zo ZIP-u, pamäť `_domov`) má prednosť
-    let nove: Vec<&str> =
+    let mut nove: Vec<&str> =
         vybrane.iter().map(ZdrojDruheho::cesta).chain(dalsie.iter().map(|(c, _)| c.as_str())).collect();
+    // H364: slot nastavení Domova zo zálohy bez odpovede z TV na hlásenia chýb (z pamäte, kontrola bajt po bajte)
+    let upravene = zaloha.map(|z| crate::zachovaj::bez_odpovede_tv(z, &nove)).unwrap_or_default();
+    nove.extend(upravene.iter().map(|(c, _)| c.as_str()));
     let vratit = zaloha.map(|z| crate::zachovaj::na_vratenie(z, &nove)).unwrap_or_default();
-    if vybrane.is_empty() && dalsie.is_empty() && vratit.is_empty() {
+    let vsetky_dalsie: Vec<SuborZPamate> = dalsie.iter().cloned().chain(upravene.iter().cloned()).collect();
+    if vybrane.is_empty() && vsetky_dalsie.is_empty() && vratit.is_empty() {
         let zachovane = zaloha.map(|_| Ok(0)); // záloha bez súborov na 2. oddiel: 0, nie None (SKLENIK.TXT)
         return NaDruhom { hybrid: chyba_zip.map(Err), dalsie: None, z_obrazu, zachovane };
     }
-    let r = zapis_na_druhy(disk, z, obraz, &vybrane, &vratit, dalsie, unix_s, priebeh)
+    let r = zapis_na_druhy(disk, z, obraz, &vybrane, &vratit, &vsetky_dalsie, unix_s, priebeh)
         .map_err(|e| bez_mien_balikov(&e, vybrane.iter().map(ZdrojDruheho::cesta)));
     let spolu: u64 = vybrane.iter().map(ZdrojDruheho::dlzka).sum();
     NaDruhom {
@@ -740,7 +744,7 @@ pub fn kopiruj_na_druhy<D: Read + Write + Seek>(
         },
         dalsie: (!dalsie.is_empty()).then(|| r.clone().map(|()| dalsie.len())),
         z_obrazu,
-        zachovane: zaloha.map(|_| r.map(|()| vratit.len())),
+        zachovane: zaloha.map(|_| r.map(|()| vratit.len() + upravene.len())),
     }
 }
 
