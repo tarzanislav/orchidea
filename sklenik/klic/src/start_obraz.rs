@@ -1,0 +1,614 @@
+//! **H373 (vlákno A, 22. 12. 2026) – štartovacia obrazovka (obrazovka štartu) namiesto čiernej obrazovky a obrazovky
+//! merania.** Vlastník 22. 12. (X96 Max Plus, obraz u používateľa `rezim=pouzivatel`, nový kľúč): po logu výrobcu asi
+//! 3 minúty čierna obrazovka, potom na sekundu stavová obrazovka merača („meranie“) a až potom Domov. Rodina musí
+//! vidieť, že sa krabička štartuje a nie je pokazená.
+//!
+//! Čo tu je (čistá logika a kreslenie – skúšky bez krabičky):
+//!
+//! - [`vyber_obrazovky`] – čo KLÍČ kreslí, keď obrazovku drží on: v režime používateľa **nikdy stavovú obrazovku
+//!   merača**, len obrazovku štartu; na vývojových krabičkách obrazovka štartu namiesto čiernej, kým sa spúšťa Domov
+//!   (stavová obrazovka ostáva tam, kde bola – meranie a pokusy vlastníka);
+//! - [`vyber_textu`] a [`texty`] – „Štartuje…“, pri prvom štarte kľúča „Pripravujem krabičku…“ s poznámkou, že je to len
+//!   raz, a pri neobvykle dlhom štarte upokojenie; jazyk zo `SKLENIK.TXT` (sk, cs, en);
+//! - [`nakresli`] – obrázok štartu ([`OBRAZOK`], vymeniteľný súbor `grafika/start/start.png` vložený pri zostavení),
+//!   bez neho (alebo pri chybe súboru) kvet ORCHIDEE kreslený kódom ([`orchidea_vzhlad::znak`]); riadok textu, tenký
+//!   pás priebehu (podiel hotových fáz štartu, koniec pásu jemne tepe raz za 2 s – nie animácia) a poznámka.
+//!   **Chladne:** prekreslí sa najviac raz za sekundu a na obrazovku idú len zmenené riadky (`Displej::ukaz`); obrázok
+//!   sa dekóduje a zmenší raz za rozmer obrazovky a po štarte Domova sa pamäť uvoľní ([`uvolni`]);
+//! - [`FazyStartu`] – riadky denníka `START_FAZA meno=… ms=… od_jadra_ms=…` od jadra po Domov (bez súkromných údajov);
+//!   [`StopkyKroku`] – pomalé úseky hlavnej slučky pred Domovom (`START_FAZA meno=slucka_<úsek>`), aby ďalšia
+//!   skúška ukázala, čo trvá minúty;
+//! - [`prvy_start`] – je to prvý štart kľúča? Značka `ORCHIDEA/START/PRVY_START.TXT` na 2. oddiele (zapíše ju KLÍČ po
+//!   prvom obraze Domova); kým sa nezistí, platí „Štartuje…“;
+//! - [`merat_pri_necinnosti`] – v režime používateľa žiadne meranie pri nečinnosti (skúšobný film, zvuk HDMI).
+//!
+//! **Obrázok štartu** (H374, `grafika/start/CITAJ.md`): PNG (ISO/IEC 15948) RGB 8 bitov **1920 × 1080**, najviac
+//! [`NAJVIAC_BAJTOV_OBRAZKA`]; menšia obrazovka (chladný režim 960 × 540, 1280 × 720) ho dostane zmenšený vlastným
+//! kódom (`orchidea_formaty::zmensenie::vmesti`), väčšia zväčšený, iný pomer strán na stred. Miesto pre program (body
+//! pri 1080p): riadok textu na stred y = 872 (`#AAC0CC`), pás priebehu y = 932, šírka 560, výška 6 (podklad
+//! `#18282C`, priebeh `#9EE6B0`), poznámka y ≈ 992; pás x 660–1260, y 830–960 a spodok obrázka sú tmavé. Obrázok
+//! sa dá kedykoľvek vymeniť iným s rovnakým rozložením – stačí nahradiť súbor (prázdny súbor = kvet kódom).
+
+use orchidea_pismo::{Farba, Platno};
+use orchidea_vzhlad::Kreslic;
+use orchidea_vzhlad::miery::Rez;
+use orchidea_vzhlad::tema::{NOC, Tema};
+use orchidea_vzhlad::znak::{self, Znak};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+/// Obrázok štartu – jediné miesto: `grafika/start/start.png` (prázdny súbor = kvet kreslený kódom).
+pub const OBRAZOK: &[u8] = include_bytes!("../../../grafika/start/start.png");
+/// Najväčší prijatý súbor obrázka (väčší sa nepoužije – kvet kódom).
+pub const NAJVIAC_BAJTOV_OBRAZKA: usize = 4 << 20;
+/// Odporúčaný rozmer obrázka.
+#[cfg_attr(not(test), allow(dead_code))] // skúšky a výroba predvoleného obrázka
+pub const ODPORUCANY_ROZMER: (usize, usize) = (1920, 1080);
+/// Štart dlhší ako toto (bez známeho prvého štartu) – upokojujúca poznámka.
+pub const DLHY_START: Duration = Duration::from_secs(60);
+/// Pomalý úsek hlavnej slučky pred Domovom (riadok `START_FAZA meno=slucka_…`).
+pub const POMALY_USEK: Duration = Duration::from_millis(1500);
+/// Priečinok a súbor značky prvého štartu na 2. oddiele.
+pub const PRIECINOK_ZNACKY: &str = "ORCHIDEA/START";
+pub const SUBOR_ZNACKY: &str = "PRVY_START.TXT";
+
+/// Farba pozadia bez obrázka (tmavá) a farby textu a pásu podľa obrázka štartu (H374, „Nočná orchidea“).
+const POZADIE: Farba = 0x070C14;
+const TEXT: Farba = 0xAAC0CC;
+const POZNAMKA: Farba = 0x7F949E;
+const PAS_PODKLAD: Farba = 0x18282C;
+const PAS_PRIEBEH: Farba = 0x9EE6B0;
+const PAS_TEP: Farba = 0xD2F5DA;
+
+/// Text obrazovky štartu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextStartu {
+    /// bežný štart
+    Startuje,
+    /// prvý štart nového kľúča (príprava)
+    PrvyStart,
+    /// štart trvá neobvykle dlho a nevie sa, či je prvý
+    Dlhy,
+}
+
+/// Text podľa toho, či je štart prvý (`None` = ešte sa nevie) a ako dlho trvá.
+pub fn vyber_textu(prvy_start: Option<bool>, trva: Duration) -> TextStartu {
+    match prvy_start {
+        Some(true) => TextStartu::PrvyStart,
+        _ if trva >= DLHY_START => TextStartu::Dlhy,
+        _ => TextStartu::Startuje,
+    }
+}
+
+/// (nadpis, poznámka) v jazyku krabičky (`sk`, `cs`, `en`; iný kód = slovensky).
+pub fn texty(t: TextStartu, jazyk: Option<&str>) -> (&'static str, &'static str) {
+    let j = match jazyk {
+        Some("cs") | Some("cz") => 1,
+        Some("en") => 2,
+        _ => 0,
+    };
+    let v: [(&str, &str); 3] = match t {
+        TextStartu::Startuje => [
+            ("Štartuje…", "Chvíľu strpenia, krabička sa zapína."),
+            ("Spouští se…", "Chvilku strpení, krabička se zapíná."),
+            ("Starting…", "Please wait, the box is starting."),
+        ],
+        TextStartu::PrvyStart => [
+            (
+                "Pripravujem krabičku…",
+                "Len pri prvom štarte, môže to trvať niekoľko minút. Krabičku nevypínajte.",
+            ),
+            (
+                "Připravuji krabičku…",
+                "Jen při prvním spuštění, může to trvat několik minut. Krabičku nevypínejte.",
+            ),
+            (
+                "Preparing the box…",
+                "First start only – this may take a few minutes. Please do not switch it off.",
+            ),
+        ],
+        TextStartu::Dlhy => [
+            ("Štartuje…", "Trvá to dlhšie ako zvyčajne. Krabička pracuje – nevypínajte ju."),
+            ("Spouští se…", "Trvá to déle než obvykle. Krabička pracuje – nevypínejte ji."),
+            (
+                "Starting…",
+                "This is taking longer than usual. The box is working – please do not switch it off.",
+            ),
+        ],
+    };
+    v[j]
+}
+
+/// Čo kreslí KLÍČ na obrazovku, ktorú práve drží.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obrazovka {
+    /// stavová obrazovka merača (vývojové krabičky – ako doteraz)
+    Stav,
+    /// obrazovka štartu (logo, text, bodky)
+    Start,
+    /// nič (obrazovku má Domov, prehrávač alebo hybrid, alebo H67 skrýva stav)
+    Nic,
+}
+
+/// Vstup rozhodnutia [`vyber_obrazovky`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StavObrazovky {
+    /// obraz u používateľa (`rezim=pouzivatel`) na TV krabičke (proces 1, nie skúška v emulátore)
+    pub pouzivatel: bool,
+    /// TV krabička s Domovom (proces 1, nie skúška)
+    pub tv_s_domovom: bool,
+    /// H67: Domov sa práve spúšťa (prvá minúta po štarte, Domov ešte nebežal)
+    pub domov_sa_spusta: bool,
+    /// H67: stavová obrazovka sa má skryť (spúšťa sa alebo beží Domov pri odklade merania)
+    pub skryt_stav: bool,
+    /// KLÍČ drží obrazovku (inak ju má Domov, prehrávač alebo hybrid, alebo monitor nie je)
+    pub drzi_obrazovku: bool,
+    /// Domov už raz bežal (obrazovka štartu po jeho konci len v režime používateľa)
+    pub domov_bezal: bool,
+}
+
+/// **H373:** v režime používateľa sa stavová obrazovka merača neukáže nikdy (ani text na konzole) – namiesto nej
+/// obrazovka štartu (aj medzi pádom a novým štartom Domova). Na vývojových krabičkách obrazovka štartu len kým sa
+/// spúšťa Domov (predtým čierna); inak ako doteraz (aj stav na konzole bez obrazovky – skúška v emulátore).
+pub fn vyber_obrazovky(s: &StavObrazovky) -> Obrazovka {
+    if s.pouzivatel {
+        if s.drzi_obrazovku { Obrazovka::Start } else { Obrazovka::Nic }
+    } else if s.drzi_obrazovku && s.tv_s_domovom && s.domov_sa_spusta && !s.domov_bezal {
+        Obrazovka::Start
+    } else if s.skryt_stav {
+        Obrazovka::Nic
+    } else {
+        Obrazovka::Stav
+    }
+}
+
+/// **H373:** meranie pri nečinnosti (H67 – meranie karty, skúšky videa, zvuku HDMI a HEVC, skúšobný film A6) len na
+/// vývojových krabičkách. V režime používateľa nie: skúšobný film a skúška zvuku (čierny obraz) by sa rodine ukázali
+/// na televízore a výsledok nikto nečíta (zberač je vypnutý).
+pub fn merat_pri_necinnosti(pouzivatel: bool) -> bool {
+    !pouzivatel
+}
+
+/// Fázy štartu od jadra po Domov v poradí (ukazovateľ priebehu – jedna bodka na fázu).
+pub const FAZY: [&str; 8] =
+    ["jadro", "systemove", "aktualizacia", "nastavenie", "obrazovka", "slucka", "domov_spusteny", "domov"];
+
+/// Riadky `START_FAZA` – každá fáza raz, v čase od štartu jadra (`od_jadra_ms`, uptime) a trvanie od predošlej fázy.
+#[derive(Debug, Clone, Default)]
+pub struct FazyStartu {
+    posledna_ms: u64,
+    hotove: Vec<&'static str>,
+}
+
+impl FazyStartu {
+    /// Fáza `meno` skončila v čase `od_jadra_ms` od štartu jadra. Vráti riadok denníka (raz za fázu).
+    pub fn faza(&mut self, meno: &'static str, od_jadra_ms: u64) -> Option<String> {
+        if self.hotove.contains(&meno) {
+            return None;
+        }
+        let ms = od_jadra_ms.saturating_sub(self.posledna_ms);
+        self.posledna_ms = self.posledna_ms.max(od_jadra_ms);
+        self.hotove.push(meno);
+        Some(format!("START_FAZA meno={meno} ms={ms} od_jadra_ms={od_jadra_ms} (H373)"))
+    }
+
+    /// Koľko fáz z [`FAZY`] je hotových (ukazovateľ priebehu).
+    pub fn hotovych(&self) -> usize {
+        FAZY.iter().filter(|f| self.hotove.contains(f)).count()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // skúšky a výroba predvoleného obrázka
+    pub fn je(&self, meno: &str) -> bool {
+        self.hotove.contains(&meno)
+    }
+}
+
+/// **H373:** stopky úsekov jedného kroku hlavnej slučky – kým Domov nenabehol, pomalý úsek (≥ [`POMALY_USEK`]) dá
+/// riadok `START_FAZA meno=slucka_<úsek> ms=…`; po Domove nič (stopky sa vypnú).
+#[derive(Debug, Clone)]
+pub struct StopkyKroku {
+    od_ms: u64,
+    zapnute: bool,
+}
+
+impl StopkyKroku {
+    pub fn nove(teraz_ms: u64) -> StopkyKroku {
+        StopkyKroku { od_ms: teraz_ms, zapnute: true }
+    }
+
+    /// Začiatok kroku slučky.
+    pub fn zaciatok(&mut self, teraz_ms: u64) {
+        self.od_ms = teraz_ms;
+    }
+
+    /// Koniec úseku `usek`; riadok, ak úsek trval dlho.
+    pub fn bod(&mut self, usek: &str, teraz_ms: u64) -> Option<String> {
+        let ms = teraz_ms.saturating_sub(self.od_ms);
+        self.od_ms = teraz_ms;
+        (self.zapnute && ms >= POMALY_USEK.as_millis() as u64).then(|| {
+            format!("START_FAZA meno=slucka_{usek} ms={ms} od_jadra_ms={teraz_ms} (H373, pomalý úsek)")
+        })
+    }
+
+    pub fn vypni(&mut self) {
+        self.zapnute = false;
+    }
+}
+
+/// 0 = nevie sa, 1 = prvý štart, 2 = nie prvý.
+static PRVY_START: AtomicU8 = AtomicU8::new(0);
+
+/// Výsledok zistenia prvého štartu (vlákno pri štarte).
+pub fn nastav_prvy_start(prvy: bool) {
+    PRVY_START.store(if prvy { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// Je to prvý štart kľúča? `None` = ešte sa nevie.
+pub fn prvy_start() -> Option<bool> {
+    match PRVY_START.load(Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Obsah značky prvého štartu (bez súkromných údajov – len verzia).
+pub fn text_znacky(verzia: &str) -> String {
+    format!("ORCHIDEA – prvý štart tohto kľúča je za nami (verzia {verzia}). Súbor nemazať (H373).\r\n")
+}
+
+/// **H373:** je to prvý štart kľúča `disk` (`sda`, `mmcblk0`)? Na 2. oddiele chýba značka [`SUBOR_ZNACKY`]. Len
+/// čítanie (vo vlákne – pripája 2. oddiel). Chyba = nevie sa (text „Štartuje…“).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn zisti_prvy_start(disk: &str) -> std::io::Result<bool> {
+    let k = crate::s3::OddielKarty::spustacieho_disku(disk)?;
+    if !k.ma_datovy() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "kľúč nemá 2. oddiel"));
+    }
+    let o = k.otvor_na_datovom_citanie(PRIECINOK_ZNACKY)?;
+    Ok(!o.priecinok().join(SUBOR_ZNACKY).exists())
+}
+
+/// **H373:** po prvom obraze Domova značka prvého štartu na 2. oddiel (raz – keď už je, nič sa nezapisuje). `true`
+/// = zapísaná teraz.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn zapis_znacku(disk: &str, verzia: &str) -> std::io::Result<bool> {
+    let k = crate::s3::OddielKarty::spustacieho_disku(disk)?;
+    if !k.ma_datovy() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "kľúč nemá 2. oddiel"));
+    }
+    let o = k.otvor_na_datovom(PRIECINOK_ZNACKY)?;
+    if o.priecinok().join(SUBOR_ZNACKY).exists() {
+        return Ok(false);
+    }
+    crate::nastavenia_oddiel::zapis_atomicky(o.priecinok(), SUBOR_ZNACKY, text_znacky(verzia).as_bytes())?;
+    Ok(true)
+}
+
+/// 8-bitové RGB, RGBA alebo sivá → body 0xRRGGBB (priehľadnosť zložená na čiernu).
+fn na_body(o: &orchidea_formaty::Obraz) -> Option<Vec<Farba>> {
+    use orchidea_formaty::{Model, Vzorky};
+    let Vzorky::U8(v) = &o.vzorky else { return None };
+    let k = o.kanaly();
+    if k == 0 || o.sirka == 0 || o.vyska == 0 || v.len() != o.sirka * o.vyska * k {
+        return None;
+    }
+    let farebnych = if o.alfa { k - 1 } else { k };
+    Some(
+        v.chunks_exact(k)
+            .map(|p| {
+                let a = if o.alfa { p[k - 1] as u32 } else { 255 };
+                let (r, g, b) = match (o.model, farebnych) {
+                    (Model::Siva, _) | (_, 1) => (p[0], p[0], p[0]),
+                    _ => (p[0], p[1], p[2]),
+                };
+                let s = |c: u8| (c as u32 * a + 127) / 255;
+                (s(r) << 16) | (s(g) << 8) | s(b)
+            })
+            .collect(),
+    )
+}
+
+/// PNG zo súboru (`None` = prázdny, chybný alebo príliš veľký súbor – kvet kódom).
+fn citaj_png(data: &[u8]) -> Option<orchidea_formaty::Obraz> {
+    if data.is_empty() || data.len() > NAJVIAC_BAJTOV_OBRAZKA {
+        return None;
+    }
+    let limity = orchidea_formaty::Limity { pixelov: 4096 * 4096, bajtov: 64 << 20, metadat: 1 << 20 };
+    orchidea_formaty::png::citaj(data, &limity).ok()
+}
+
+/// Obrázok štartu zo súboru PNG ako body 0xRRGGBB v pôvodnom rozmere (skúšky).
+#[cfg(test)]
+fn obrazok_z_png(data: &[u8]) -> Option<(Vec<Farba>, usize, usize)> {
+    let o = citaj_png(data)?;
+    Some((na_body(&o)?, o.sirka, o.vyska))
+}
+
+/// Obrázok štartu v pamäti: dekódovaný súbor (raz za proces, kým sa neuvoľní) a obrázok pripravený pre jeden
+/// rozmer obrazovky (body, šírka, výška) – zmenšený vlastným kódom (`orchidea_formaty::zmensenie::vmesti`) raz za
+/// rozmer (obrazovka jadra 1080p, potom vlastný ovládač 960 × 540).
+#[derive(Default)]
+struct Pamat {
+    /// `None` = ešte nečítaný, `Some(None)` = súbor sa nedá použiť
+    zdroj: Option<Option<orchidea_formaty::Obraz>>,
+    #[allow(clippy::type_complexity)]
+    pripraveny: Option<((usize, usize), Option<(Vec<Farba>, usize, usize)>)>,
+}
+
+static PAMAT: std::sync::Mutex<Option<Pamat>> = std::sync::Mutex::new(None);
+
+/// Obrázok pre obrazovku `w × h`: z pamäte, inak dekódovanie súboru a zmenšenie (raz za rozmer).
+fn s_obrazkom<R>(w: usize, h: usize, f: impl FnOnce(Option<(&[Farba], usize, usize)>) -> R) -> R {
+    let mut g = PAMAT.lock().unwrap_or_else(|e| e.into_inner());
+    let p = g.get_or_insert_with(Pamat::default);
+    if p.pripraveny.as_ref().is_none_or(|(r, _)| *r != (w, h)) {
+        let zdroj = p.zdroj.get_or_insert_with(|| citaj_png(OBRAZOK));
+        let o = zdroj.as_ref().and_then(|o| {
+            let z;
+            let o = if o.sirka > w || o.vyska > h {
+                z = orchidea_formaty::zmensenie::vmesti(o, w, h).ok()?;
+                &z
+            } else {
+                o
+            };
+            Some((na_body(o)?, o.sirka, o.vyska))
+        });
+        p.pripraveny = Some(((w, h), o));
+    }
+    let o = p.pripraveny.as_ref().and_then(|(_, o)| o.as_ref()).map(|(b, ow, oh)| (b.as_slice(), *ow, *oh));
+    f(o)
+}
+
+/// Kreslil sa pri poslednom kreslení obrázok zo súboru (inak kvet kódom)?
+pub fn ma_obrazok() -> bool {
+    PAMAT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|p| p.pripraveny.as_ref())
+        .is_some_and(|(_, o)| o.is_some())
+}
+
+/// Po štarte Domova: pamäť obrázka (súbor ~6 MB a pripravený obrázok) späť systému – KLÍČ je proces 1 a beží stále.
+/// Pri ďalšej obrazovke štartu (pád Domova) sa súbor prečíta znova.
+pub fn uvolni() {
+    *PAMAT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Predvolený obrázok (kvet ORCHIDEE kódom a meno) – `sirka × vyska`, bez textov štartu.
+pub fn kresli_predvoleny(k: &mut Kreslic, sirka: f32, vyska: f32, t: &Tema) {
+    let s = vyska * 0.36;
+    znak::kresli(k, Znak::Orchidea, t, (sirka - s) / 2.0, vyska * 0.14, s);
+    let rez = Rez { meno: "start meno", velkost: vyska * 0.065, hrubka: vyska * 0.065 * 0.11 };
+    k.text_v_strede("ORCHIDEA", 0.0, sirka, vyska * 0.63, rez, POZNAMKA);
+}
+
+/// Obrazovka štartu `sirka × vyska`: obrázok (alebo kvet kódom), riadok textu, tenký pás priebehu (`hotovych`
+/// z `vsetkych` fáz; `tep` = sekundy – koniec pásu sa raz za 2 s jemne rozjasní) a pod ním poznámka. Rozloženie podľa
+/// H374 (body pri 1080p): text na stred y = 872, pás y = 932, šírka 560, výška 6; pod tým tmavé pozadie.
+pub fn nakresli(
+    sirka: usize,
+    vyska: usize,
+    text: TextStartu,
+    jazyk: Option<&str>,
+    hotovych: usize,
+    vsetkych: usize,
+    tep: u64,
+) -> Platno {
+    let (w, h) = (sirka as f32, vyska as f32);
+    let mut k = Kreslic::novy(w, h, 1.0, POZADIE);
+    let obrazok = s_obrazkom(sirka, vyska, |o| match o {
+        // 1 : 1 – len kópia
+        Some((body, ow, oh)) if (ow, oh) == (sirka, vyska) => {
+            k.p.body.copy_from_slice(body);
+            true
+        }
+        // iný pomer strán alebo menší obrázok – na stred, celý (okraje tmavé)
+        Some((body, ow, oh)) => {
+            let m = (w / ow as f32).min(h / oh as f32);
+            let (cw, ch) = (ow as f32 * m, oh as f32 * m);
+            k.obraz(body, ow, oh, (w - cw) / 2.0, (h - ch) / 2.0, cw, ch, 0.0);
+            true
+        }
+        None => false,
+    });
+    if !obrazok {
+        kresli_predvoleny(&mut k, w, h, &NOC);
+    }
+    let j = h / 1080.0;
+    let (nadpis, poznamka) = texty(text, jazyk);
+    let r1 = Rez { meno: "start text", velkost: 34.0 * j, hrubka: 34.0 * j * 0.09 };
+    let r2 = Rez { meno: "start poznamka", velkost: 24.0 * j, hrubka: 24.0 * j * 0.08 };
+    // stred riadku y = 872 → účiar o ~0,35 výšky písma nižšie
+    k.text_v_strede(nadpis, 0.0, w, (872.0 + 34.0 * 0.35) * j, r1, TEXT);
+    // pás priebehu
+    let (pw, ph, py) = (560.0 * j, (6.0 * j).max(2.0), 932.0 * j);
+    let px = (w - pw) / 2.0;
+    k.obdlznik(px, py, pw, ph, ph / 2.0, PAS_PODKLAD);
+    let podiel = (hotovych.min(vsetkych) as f32 / vsetkych.max(1) as f32).clamp(0.0, 1.0);
+    let plne = (pw * podiel).max(ph);
+    k.obdlznik(px, py, plne, ph, ph / 2.0, PAS_PRIEBEH);
+    if hotovych < vsetkych {
+        // jemný tep konca pásu (raz za 2 s) – krabička pracuje; nie animácia
+        let koniec = (12.0 * j).min(plne);
+        let f = if tep.is_multiple_of(2) { PAS_TEP } else { PAS_PRIEBEH };
+        k.obdlznik(px + plne - koniec, py, koniec, ph, ph / 2.0, f);
+    }
+    k.text_v_strede(poznamka, 0.0, w, 992.0 * j, r2, POZNAMKA);
+    k.p
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// H373: text podľa prvého štartu a trvania.
+    #[test]
+    fn h373_vyber_textu() {
+        let s = Duration::from_secs;
+        assert_eq!(vyber_textu(None, s(5)), TextStartu::Startuje);
+        assert_eq!(vyber_textu(Some(false), s(5)), TextStartu::Startuje);
+        assert_eq!(vyber_textu(Some(true), s(5)), TextStartu::PrvyStart);
+        assert_eq!(vyber_textu(Some(true), s(300)), TextStartu::PrvyStart);
+        assert_eq!(vyber_textu(None, s(61)), TextStartu::Dlhy);
+        assert_eq!(vyber_textu(Some(false), s(200)), TextStartu::Dlhy);
+        assert_eq!(texty(TextStartu::PrvyStart, Some("sk")).0, "Pripravujem krabičku…");
+        assert!(texty(TextStartu::PrvyStart, None).1.contains("Len pri prvom štarte"));
+        assert_eq!(texty(TextStartu::Startuje, Some("cs")).0, "Spouští se…");
+        assert_eq!(texty(TextStartu::Startuje, Some("en")).0, "Starting…");
+        assert_eq!(texty(TextStartu::Dlhy, Some("de")), texty(TextStartu::Dlhy, Some("sk")));
+    }
+
+    /// H373: v režime používateľa sa stavová obrazovka merača neukáže nikdy – ani po minúte, ani medzi pádom a novým
+    /// štartom Domova, ani keď H67 stav neskrýva.
+    #[test]
+    fn h373_pouzivatel_bez_obrazovky_merania() {
+        for domov_sa_spusta in [false, true] {
+            for skryt_stav in [false, true] {
+                for domov_bezal in [false, true] {
+                    for tv_s_domovom in [false, true] {
+                        let s = StavObrazovky {
+                            pouzivatel: true,
+                            tv_s_domovom,
+                            domov_sa_spusta,
+                            skryt_stav,
+                            drzi_obrazovku: true,
+                            domov_bezal,
+                        };
+                        assert_eq!(vyber_obrazovky(&s), Obrazovka::Start, "{s:?}");
+                        let inde = StavObrazovky { drzi_obrazovku: false, ..s };
+                        assert_eq!(vyber_obrazovky(&inde), Obrazovka::Nic, "{s:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// H373: v režime používateľa žiadne meranie pri nečinnosti (film A6, zvuk HDMI, meranie karty).
+    #[test]
+    fn h373_bez_merania_pri_necinnosti_u_pouzivatela() {
+        assert!(!merat_pri_necinnosti(true));
+        assert!(merat_pri_necinnosti(false));
+    }
+
+    /// H373: vývojové krabičky – obrazovka štartu len kým sa spúšťa Domov, inak ako doteraz (stav / skrytý stav).
+    #[test]
+    fn h373_vyvojova_krabicka_ako_doteraz() {
+        let z = StavObrazovky { tv_s_domovom: true, drzi_obrazovku: true, ..Default::default() };
+        assert_eq!(
+            vyber_obrazovky(&StavObrazovky { domov_sa_spusta: true, skryt_stav: true, ..z }),
+            Obrazovka::Start
+        );
+        assert_eq!(vyber_obrazovky(&StavObrazovky { skryt_stav: true, ..z }), Obrazovka::Nic);
+        assert_eq!(vyber_obrazovky(&z), Obrazovka::Stav);
+        assert_eq!(
+            vyber_obrazovky(&StavObrazovky {
+                domov_sa_spusta: true,
+                skryt_stav: true,
+                domov_bezal: true,
+                ..z
+            }),
+            Obrazovka::Nic
+        );
+        // krabička bez Domova (meracia) – stavová obrazovka; bez obrazovky stav na konzolu (skúška v emulátore)
+        assert_eq!(
+            vyber_obrazovky(&StavObrazovky { drzi_obrazovku: true, ..Default::default() }),
+            Obrazovka::Stav
+        );
+        assert_eq!(vyber_obrazovky(&StavObrazovky::default()), Obrazovka::Stav);
+        assert_eq!(
+            vyber_obrazovky(&StavObrazovky {
+                domov_sa_spusta: true,
+                skryt_stav: true,
+                drzi_obrazovku: false,
+                ..z
+            }),
+            Obrazovka::Nic
+        );
+    }
+
+    /// H373: fázy štartu – každá raz, trvanie od predošlej, poradie a ukazovateľ priebehu.
+    #[test]
+    fn h373_poradie_faz() {
+        let mut f = FazyStartu::default();
+        assert_eq!(f.faza("jadro", 1200).unwrap(), "START_FAZA meno=jadro ms=1200 od_jadra_ms=1200 (H373)");
+        assert_eq!(f.faza("jadro", 1300), None, "raz");
+        assert_eq!(
+            f.faza("systemove", 1290).unwrap(),
+            "START_FAZA meno=systemove ms=90 od_jadra_ms=1290 (H373)"
+        );
+        assert!(f.faza("aktualizacia", 4250).unwrap().contains("ms=2960"));
+        assert_eq!(f.hotovych(), 3);
+        assert!(f.je("systemove") && !f.je("domov"));
+        for (i, m) in FAZY.iter().enumerate().skip(3) {
+            assert!(f.faza(m, 5000 + i as u64 * 100).is_some());
+        }
+        assert_eq!(f.hotovych(), FAZY.len());
+        assert_eq!(FAZY.first(), Some(&"jadro"));
+        assert_eq!(FAZY.last(), Some(&"domov"));
+        // riadky bez súkromných údajov – len meno a čísla
+        let r = FazyStartu::default().faza("nastavenie", 9).unwrap();
+        assert!(r.split_whitespace().skip(1).all(|p| p.contains('=') || p == "(H373)"), "{r}");
+    }
+
+    /// H373: pomalý úsek slučky pred Domovom dá riadok, rýchly nie; po vypnutí nič.
+    #[test]
+    fn h373_stopky_kroku() {
+        let mut s = StopkyKroku::nove(1000);
+        assert_eq!(s.bod("strazca", 1200), None);
+        assert_eq!(
+            s.bod("periferie", 4000).unwrap(),
+            "START_FAZA meno=slucka_periferie ms=2800 od_jadra_ms=4000 (H373, pomalý úsek)"
+        );
+        s.zaciatok(10_000);
+        assert!(s.bod("domov", 200_000).is_some());
+        s.vypni();
+        assert_eq!(s.bod("x", 900_000), None);
+    }
+
+    /// H373: obrazovka štartu sa nakreslí v chladnom rozmere aj v 1080p a 720p (obrázok zmenšený vlastným kódom);
+    /// tep priebehu mení len pás (prekreslenie raz za sekundu zapíše len pár riadkov) a obrázok v pamäti sa po Domove
+    /// uvoľní.
+    #[test]
+    fn h373_kreslenie_startu() {
+        for (w, h) in [(960, 540), (1920, 1080), (1280, 720)] {
+            let p = nakresli(w, h, TextStartu::PrvyStart, Some("sk"), 3, FAZY.len(), 0);
+            assert_eq!((p.sirka, p.vyska, p.body.len()), (w, h, w * h));
+            // niečo okrem pozadia (logo, text)
+            assert!(p.body.iter().filter(|&&b| b != POZADIE).count() > w * h / 200, "{w}×{h}");
+            assert_eq!(ma_obrazok(), !OBRAZOK.is_empty(), "{w}×{h}");
+            // pás priebehu na mieste podľa H374 (y = 932 pri 1080p, na stred): podklad aj priebeh
+            let y = (935 * h / 1080).min(h - 1);
+            let riadok = &p.body[y * w..(y + 1) * w];
+            assert!(riadok.contains(&PAS_PODKLAD) && riadok.contains(&PAS_PRIEBEH), "{w}×{h}");
+        }
+        let a = nakresli(960, 540, TextStartu::Startuje, None, 3, 8, 0);
+        let b = nakresli(960, 540, TextStartu::Startuje, None, 3, 8, 1);
+        let zmenene: Vec<usize> =
+            (0..540).filter(|&y| a.body[y * 960..(y + 1) * 960] != b.body[y * 960..(y + 1) * 960]).collect();
+        assert!(
+            !zmenene.is_empty() && zmenene.iter().all(|&y| (460..475).contains(&y)),
+            "len pás: {zmenene:?}"
+        );
+        uvolni();
+        assert!(!ma_obrazok());
+    }
+
+    /// H373: obrázok štartu – prázdny alebo chybný súbor = kvet kódom; PNG RGB aj RGBA sa prečíta (alfa na čiernu);
+    /// vložený `grafika/start/start.png` je použiteľný (H374: 1920 × 1080).
+    #[test]
+    fn h373_obrazok_png() {
+        use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+        assert!(obrazok_z_png(&[]).is_none());
+        assert!(obrazok_z_png(b"nie je png").is_none());
+        let rgba =
+            Obraz::novy(2, 1, Model::Rgb, true, Vzorky::U8(vec![255, 0, 0, 255, 0, 255, 0, 0])).unwrap();
+        let png = orchidea_formaty::png::zapis(&rgba, &Default::default()).unwrap();
+        let (b, w, h) = obrazok_z_png(&png).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(b, vec![0xFF0000, 0x000000]);
+        let (_, w, h) = obrazok_z_png(OBRAZOK).expect("grafika/start/start.png sa nedá prečítať");
+        assert_eq!((w, h), ODPORUCANY_ROZMER);
+    }
+}
