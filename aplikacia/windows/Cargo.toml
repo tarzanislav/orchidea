@@ -1,0 +1,25 @@
+[package]
+name = "orchidea-windows"
+description = "Aplikácia Orchidea pre Windows 10/11 64-bit – okno (vlastné väzby na user32, gdi32, kernel32), trezor tajomstiev DPAPI (crypt32), nastavenia v %APPDATA%\\Orchidea; jadro je orchidea-aplikacia"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+build = "build.rs"
+
+[package.metadata.orchidea]
+# H368: profil – hostiteľ jadra aplikácie (vrstva 4) pre Windows
+vrstva = 4
+
+[[bin]]
+name = "orchidea"
+path = "src/main.rs"
+
+[dependencies]
+orchidea-aplikacia.workspace = true
+orchidea-pismo.workspace = true
+
+[lints]
+workspace = true

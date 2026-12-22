@@ -85,6 +85,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-aplikacia"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "lyra-s3",
+ "orchidea-formaty",
+ "orchidea-lokalizacia",
+ "orchidea-media",
+ "orchidea-pismo",
+ "orchidea-siet",
+ "orchidea-tv",
+ "orchidea-vzhlad",
+]
+
+[[package]]
 name = "orchidea-dlazdice"
 version = "0.1.0"
 dependencies = [
@@ -235,6 +250,14 @@ dependencies = [
 name = "orchidea-vzhlad"
 version = "0.1.0"
 dependencies = [
+ "orchidea-pismo",
+]
+
+[[package]]
+name = "orchidea-windows"
+version = "0.1.0"
+dependencies = [
+ "orchidea-aplikacia",
  "orchidea-pismo",
 ]
 

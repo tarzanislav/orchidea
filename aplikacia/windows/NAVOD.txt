@@ -1,0 +1,29 @@
+ORCHIDEA – aplikácia Orchidea pre Windows 10/11 (64-bit), prvá verzia (H368)
+=============================================================================
+
+Čo vie:
+  - ľavé menu ako na TV: Domov · Server médií · Živá TV · Nastavenia
+  - Server médií (S3): zadanie adresy servera, spárovanie kódom (kód potvrdíte v telefóne
+    alebo na webe servera), knižnica Filmy s plagátmi
+  - Živá TV (IPTV): pridanie zdroja – predvolene Xtream Codes (server, meno, heslo),
+    aj zoznam M3U; overenie a počet staníc
+  - Nastavenia: jazyk (čeština, slovenčina, angličtina), názvy v menu, odhlásenie servera,
+    odobratie zdroja IPTV
+
+Čo ešte nevie (ďalšie kroky): detail titulu a prehrávanie (softvérové dekódovanie H.264,
+HEVC, AAC a zvuk cez WASAPI), mriežka staníc IPTV, myš na klávesnici na obrazovke.
+
+Ovládanie:
+  šípky – pohyb, Enter – OK, Esc alebo Backspace – Späť, Page Up/Down, Home/End
+  myš: kurzor zameria, ľavé tlačidlo otvorí, koliesko posúva, bočné tlačidlo Späť
+  pri písaní (adresa, meno, heslo) píšte rovno z klávesnice, Enter potvrdí pole
+
+Kde sú nastavenia:
+  %APPDATA%\Orchidea
+    aplikacia.txt     – jazyk a menu (nič tajné)
+    s3-adresa.bin     – adresa servera médií      (šifrované DPAPI pre váš účet Windows)
+    s3-tokeny.bin     – prihlásenie k serveru     (šifrované DPAPI)
+    iptv-zdroje.bin   – zdroj IPTV aj s heslom    (šifrované DPAPI)
+  Súbory *.bin prečíta len váš účet Windows.
+
+Program nič neposiela inam ako na váš server médií a k vášmu poskytovateľovi IPTV.

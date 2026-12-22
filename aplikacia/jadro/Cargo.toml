@@ -1,0 +1,28 @@
+[package]
+name = "orchidea-aplikacia"
+description = "Aplikácia Orchidea (Windows 10/11, potom Android TV a Android 8+) – jadro nezávislé od systému: ľavé menu ako na TV (Domov, Server médií S3, Živá TV IPTV, Nastavenia), stavy, prihlásenie S3 párovaním, knižnica S3, zdroj IPTV (predvolene Xtream Codes), nastavenia a tajomstvá cez trezor hostiteľa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# H368: profil – aplikácia skladá schopnosti (vrstva 2: lyra-s3, lyra-iptv, siet) aj ateliér obrazovky TV
+# (vrstva 3: orchidea-tv) ako správca systému KLÍČ, preto vrstva 4
+vrstva = 4
+
+[dependencies]
+orchidea-tv.workspace = true
+orchidea-vzhlad.workspace = true
+orchidea-pismo.workspace = true
+orchidea-formaty.workspace = true
+orchidea-lokalizacia.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+lyra-s3.workspace = true
+lyra-iptv.workspace = true
+
+[lints]
+workspace = true
