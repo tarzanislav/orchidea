@@ -417,7 +417,8 @@ const ID_OBEC: i32 = 135;
 const ID_OBEC_VYBER: i32 = 136;
 /// H340: „Pripraviť obraz pre používateľa“ – IPTV (karta Setup) a adresa S3 do nového súboru `…-pouzivatel.img`.
 const ID_POUZIVATEL: i32 = 137;
-/// **H357:** „Posielať anonymné hlásenia chýb“ – súhlas do obrazu pre používateľa (`hlasenia_von=`), predvolene nie.
+/// **H357, H364:** „Pri prvom štarte sa opýtať na hlásenia chýb“ – do obrazu pre používateľa (`hlasenia_von=`),
+/// predvolene nie; súhlas sám dáva až človek na krabičke.
 const ID_HLASENIA: i32 = 138;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
@@ -445,7 +446,7 @@ const ID_S_POLE: i32 = 700;
 const SIRKA: i32 = 600;
 /// Posun obsahu záložky „Zápis karty“ pod pás záložiek (H69).
 const POSUN: i32 = 36;
-/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Posielať anonymné hlásenia chýb“.
+/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Pri prvom štarte sa opýtať na hlásenia chýb“ (H364).
 const VYSKA: i32 = 694 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
@@ -537,7 +538,7 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_ZBERAC, 386, 460, 190, 24),
     (ID_ZACHOVAT, 150, 488, 230, 22),
     (ID_PRVY_1GIB, 386, 488, 190, 22),
-    // H357: súhlas s anonymnými hláseniami chýb pre „Pre používateľa“ (predvolene nezaškrtnutý)
+    // H357, H364: otázka na hlásenia chýb pri prvom štarte pre „Pre používateľa“ (predvolene nezaškrtnutá)
     (ID_HLASENIA, 150, 514, 426, 22),
     // H340: Zapísať užšie – vedľa neho „Pre používateľa“
     (ID_ZAPIS, 24, 542, 180, 40),
@@ -3373,7 +3374,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let zachovat = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZACHOVAT);
         SendMessageW(zachovat, BM_SETCHECK, 1, 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
-        // H357: anonymné hlásenia chýb – predvolene nezaškrtnuté (súhlas len výslovne)
+        // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nezaškrtnuté (súhlas dáva človek na krabičke)
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_HLASENIA);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);

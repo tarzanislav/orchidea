@@ -52,7 +52,8 @@ pub fn len_s3(b: &kd::Balik) -> kd::Balik {
 }
 
 /// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=`, `rezim=` a `hlasenia_von=`, na konci
-/// poznámka, `rezim=pouzivatel` a **H357** `hlasenia_von=ano|nie` (pole okna „Posielať anonymné hlásenia chýb“).
+/// poznámka, `rezim=pouzivatel` a **H357** `hlasenia_von=ano|nie` (pole okna „Pri prvom štarte sa opýtať na hlásenia
+/// chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva).
 pub fn text_nastavenia(povodny: &str, hlasenia_von: bool) -> String {
     let mut t: String = povodny
         .lines()
@@ -303,7 +304,7 @@ pub fn uprav<F: Read + Write + Seek>(
     }
     riadky.push("SKLENIK.TXT: rezim=pouzivatel (bez zberača a meraní, aktualizácie z podpísaného kanála H350, bez S2)".into());
     riadky.push(format!(
-        "SKLENIK.TXT: hlasenia_von={} (anonymné hlásenia chýb – odosielanie doplní aktualizácia)",
+        "SKLENIK.TXT: hlasenia_von={} (pri prvom štarte sa opýtať na hlásenia chýb – súhlas len na krabičke, H364)",
         if hlasenia_von { "ano" } else { "nie" }
     ));
     let zaklad = zaciatok_prveho(f)?;

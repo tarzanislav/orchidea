@@ -2937,12 +2937,11 @@ pub fn spusti() {
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
             zaznamnik_startu.1.is_some(),
         );
-        // H360: hlásenia k vlastníkovi – len PID 1 v režime používateľa; odosiela len so súhlasom `hlasenia_von`
-        // (SKLENIK.TXT, voľba na TV má prednosť); podrobné meranie prvých 14 dní do čiernej skrinky
+        // H360: hlásenia k vlastníkovi – len PID 1 v režime používateľa; H364: odosiela len so súhlasom urobeným na
+        // krabičke (otázka pri prvom štarte, Nastavenia); podrobné meranie prvých 14 dní do čiernej skrinky
         crate::hlasenia_von::zapni(
             pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
-            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von),
         );
     }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
@@ -3384,6 +3383,31 @@ pub fn spusti() {
     #[cfg(target_pointer_width = "64")]
     let (mut oznam_bez_siete, mut otazka_bez_siete, mut oznamov_bez_siete, mut bez_siete_na_kluci) =
         (crate::siet_bez_spojenia::OznamBezSiete::default(), None::<u64>, 0u64, false);
+    // H364: otázka „Posielať hlásenia o poruchách?“ pri úplne prvom štarte – len PID 1 s televízorom v režime
+    // používateľa, keď Zapisovač otázku zapol (`hlasenia_von=ano` v SKLENIK.TXT) a na krabičke ešte nikto neodpovedal
+    #[cfg(target_pointer_width = "64")]
+    let mut otazka_hlaseni = {
+        let pouzivatel = tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
+        let zapisovac = nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von);
+        let na_krabicke = if pouzivatel && zapisovac == Some(true) {
+            crate::hlasenia_von::volba_na_krabicke(
+                nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/")),
+            )
+        } else {
+            None
+        };
+        let pytat = pouzivatel && crate::nastavenia_tv::opytat_sa_na_hlasenia(na_krabicke, zapisovac);
+        if pouzivatel {
+            let an = |b: Option<bool>| b.map_or("-", |b| if b { "ano" } else { "nie" });
+            hlas_aj_zberacu(&format!(
+                "HLASENIA_SUHLAS zapisovac={} na_krabicke={} otazka={} (H364)",
+                an(zapisovac),
+                an(na_krabicke),
+                if pytat { "ano" } else { "nie" }
+            ));
+        }
+        crate::hlasenia_von::OtazkaSuhlasu::nova(pytat, ID_OTAZKY_HLASENI)
+    };
     // H359: automatická voľba sieťového popisu hardvéru X96 (gbit / 100 Mb/s) – raz za štart, v každom režime
     #[cfg(target_pointer_width = "64")]
     let mut popis_x96 = crate::siet_popis_x96::Automat::default();
@@ -6152,6 +6176,35 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H364: otázka na hlásenia chýb pri prvom štarte – mimo filmu, nie cez iný panel (poistka horúčavy, bez
+                // siete, klon, oprava karty); odpoveď áno/nie uložil Domov na kartu → pamäť súhlasu preč (platí hneď);
+                // Späť nič neuloží (otázka príde pri ďalšom štarte)
+                {
+                    let iny_panel = otazka_horucavy.is_some()
+                        || otazka_bez_siete.is_some()
+                        || klon.automat.aktivny()
+                        || otazka_karty.termin().is_some();
+                    let a = otazka_hlaseni.krok(
+                        start.elapsed().as_secs_f64(),
+                        domov_moze,
+                        iny_panel,
+                        &odpovede_domova,
+                    );
+                    for r in &a.dennik {
+                        hlas_aj_zberacu(r);
+                    }
+                    if a.zabudni_suhlas {
+                        crate::hlasenia_von::zabudni_suhlas();
+                    }
+                    if let Some(r) = &a.zavri {
+                        tv_domov.otazka(r);
+                    }
+                    if let Some(r) = &a.ukaz
+                        && !tv_domov.otazka(r)
+                    {
+                        otazka_hlaseni.neukazana();
+                    }
+                }
                 // H359: X96 – 60 s po štarte s popisom gbit čip siete (PHY) na zbernici MDIO neodpovedá (rozhranie sa
                 // nedalo zapnúť a nemá pripojený čip) → raz popis 100 Mb/s (x96-100m.conf) a riadený reštart; ani tak
                 // nie → späť gbit a už nikdy nič. Nie počas filmu, hybridu, zápisu aktualizácie, nie so sadou H262.
@@ -7624,6 +7677,9 @@ const ID_OZNAMU_HORUCAVY: u64 = 2_000_000_000;
 /// **H355:** id oznamov „krabička nemá pripojenie k sieti“ (poistka horúčavy má 2 000 000 000+).
 #[cfg(target_pointer_width = "64")]
 const ID_OZNAMU_BEZ_SIETE: u64 = 2_100_000_000;
+/// **H364:** id otázky „Posielať hlásenia o poruchách?“ (oznamy bez siete majú 2 100 000 000+).
+#[cfg(target_pointer_width = "64")]
+const ID_OTAZKY_HLASENI: u64 = 2_200_000_001;
 
 #[cfg(not(target_pointer_width = "64"))]
 impl BezFilmu {

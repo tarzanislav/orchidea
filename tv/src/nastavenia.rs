@@ -459,7 +459,7 @@ pub struct UdajeSystemu {
     pub s3_po_starte: bool,
     /// **H340:** meno dlaždice S3 z Domova (balík `_domov`); `None` = „server médií“ z katalógu
     pub meno_s3: Option<String>,
-    /// **H357:** anonymné hlásenia chýb (len obraz u používateľa): `Some(true)` zapnuté, `Some(false)` vypnuté;
+    /// **H357, H364:** hlásenia chýb (len obraz u používateľa; voľba na krabičke): `Some(true)` zapnuté, `Some(false)` vypnuté;
     /// `None` = riadok sa neukáže
     pub hlasenia_von: Option<bool>,
 }
@@ -528,7 +528,7 @@ pub enum PrikazSystemu {
     ApiSparovanie,
     /// **H340:** spustiť server médií (S3) hneď po štarte – `true` zapnuté; hostiteľ voľbu uloží
     S3PoStarte(bool),
-    /// **H357:** anonymné hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
+    /// **H357:** hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
     HlaseniaVon(bool),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
@@ -628,7 +628,7 @@ pub enum RiadokSystemu {
     KopiaSystemu,
     /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – v skupine Zdroje pod Serverom médií
     S3PoStarte,
-    /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – len anonymné technické údaje) – v skupine O systéme, len
+    /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – technické údaje o krabičke, H364) – v skupine O systéme, len
     /// v obraze u používateľa
     HlaseniaVon,
 }
@@ -948,7 +948,7 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::Verzia),
             Prvok::Riadok(R::Krabicka),
         ]);
-        // H357: anonymné hlásenia chýb – len v obraze u používateľa
+        // H357: hlásenia chýb – len v obraze u používateľa
         if self.udaje.hlasenia_von.is_some() {
             p.push(Prvok::Riadok(R::HlaseniaVon));
         }
@@ -1252,7 +1252,7 @@ impl NastaveniaSystemu {
                     .collect(),
                 usize::from(u.s3_po_starte),
             ),
-            // H357: vypnuté / zapnuté – len anonymné technické údaje
+            // H357, H364: vypnuté / zapnuté – technické údaje o krabičke
             RiadokSystemu::HlaseniaVon => match u.hlasenia_von {
                 Some(b) => (
                     ["nastavenia.hlasenia_von.vypnute", "nastavenia.hlasenia_von.zapnute"]

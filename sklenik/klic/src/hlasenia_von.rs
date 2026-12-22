@@ -1,8 +1,10 @@
 //! **H360 (A, 22. 12. 2026) – šifrované hlásenia chýb a podrobné meranie z krabičky u používateľa k vlastníkovi.**
 //!
-//! Len správca (PID 1) v `rezim=pouzivatel` **a** so súhlasom `hlasenia_von=ano` (Zapisovač do SKLENIK.TXT, voľba
-//! v Nastaveniach TV má prednosť – H357). Bez súhlasu sa **nič neodosiela** a fronta sa zahodí; podrobné meranie
-//! ostáva len v čiernej skrinke na kľúči. Na obrazovke sa nič neukazuje.
+//! Len správca (PID 1) v `rezim=pouzivatel` **a** so súhlasom **urobeným na krabičke** (H364): otázka pri úplne
+//! prvom štarte ([`OtazkaSuhlasu`] – ukáže sa len, keď Zapisovač zaškrtol „Pri prvom štarte sa opýtať na hlásenia
+//! chýb“, `hlasenia_von=ano` v SKLENIK.TXT) alebo Nastavenia → Hlásenia chýb (`hlasenia_von=` v slote
+//! `DOMOV/nastavenia`). `hlasenia_von=ano` zo Zapisovača sám **nič nezapne**. Bez súhlasu sa **nič neodosiela**
+//! a fronta sa zahodí; podrobné meranie ostáva len v čiernej skrinke na kľúči.
 //!
 //! - **Súhrn** ([`texty_suhrnu`]): počítadlá čiernej skrinky za 7 dní, zhrnutie podrobného merania a posledné
 //!   dôležité riadky (prečistené filtrom súkromia H357) – najviac 3 správy po ≤ 4 KiB. Frekvencia podľa vlastníka
@@ -17,13 +19,15 @@
 //!   Strata správy nič nestratí – každý súhrn nesie počítadlá 7 dní.
 //! - **Odoslanie** len cez overený TLS (autority Mozilla) – `POST <relé>/<téma>`, vlákno s nízkou prioritou.
 //! - **Podrobné meranie** prvých 14 dní (`meranie_podrobne_dni`): hodinové teploty čipu a DDR (min/max), linka,
-//!   každý film (kodek, rozlíšenie, fps, obnova, `vynechanych_promile`, prepnutia zvuku, výsledok, trvanie) – riadky
-//!   `[podrobne]` v čiernej skrinke, do súhrnu len zhrnutie dní.
+//!   každý film (kodek, rozlíšenie, fps, obnova, `vynechanych_promile`, prepnutia zvuku, výsledok, trvanie
+//!   zaokrúhlené na 10 min – H364) – riadky `[podrobne]` v čiernej skrinke, do súhrnu zhrnutie dní; filmy v súhrne
+//!   **bez dátumu a času začiatku** (H364).
 //! - **Nastavenia na diaľku** ([`nastavenia_z_kanala`]): podpísané riadky `nastav …` v stave kanála H350 – len
 //!   z overeného podpisu, biely zoznam, medze, len novšie; uložené na 2. oddiele (`ORCHIDEA/HLASENIA/NASTAVENIA.TXT`).
 //!
 //! **Súkromie:** nikdy tituly, adresy, IP, mená, obec, SSID, server S3 ani IPTV – film len technické čísla
-//! (overené tvary), riadky denníka cez `cierna_skrinka::cisti`.
+//! (overené tvary), bez dátumu a času začiatku, trvanie po 10 min; riadky denníka cez `cierna_skrinka::cisti`.
+//! Autor vie, čia krabička je (pseudonym krabičky) – preto sa hlásenia nikde nenazývajú „anonymné“.
 
 use crate::cierna_skrinka::{self as cs, Skrinka, Udalost};
 use sklenik_korene::hlasenia::{self as hl, Druh, Pravidla};
@@ -63,6 +67,8 @@ pub const SUBOR_NASTAVENI: &str = "NASTAVENIA.TXT";
 const KROK: Duration = Duration::from_secs(60);
 /// Súhlas sa číta z karty najviac raz za toľko.
 const SUHLAS_PLATI: Duration = Duration::from_secs(10 * 60);
+/// **H364:** trvanie filmu v podrobnom meraní a súhrne – zaokrúhlené na toľko minút.
+pub const TRVANIE_PO_MIN: u64 = 10;
 
 // ---------------------------------------------------------------------------------------------------------------
 // kritické udalosti
@@ -178,12 +184,13 @@ pub struct Filmy {
 
 impl Filmy {
     /// Riadok denníka v čase `cas` (`RRRR-MM-DD hh:mm`, UTC) a monotónnom `mono` (s). Vráti (hotový riadok
-    /// podrobného merania, kritická udalosť).
+    /// podrobného merania, kritická udalosť). **H364:** začiatok filmu len na hodinu (`RRRR-MM-DD hh` – len na kľúči,
+    /// na výber „od posledného súhrnu“; do súhrnu nejde), trvanie zaokrúhlené na [`TRVANIE_PO_MIN`] min.
     pub fn riadok(&mut self, r: &str, cas: &str, mono: u64) -> (Option<String>, Option<&'static str>) {
         if r.contains("FILM verzia=") {
             let rezim = pole(r, "rezim=").unwrap_or("");
             self.film = Some(Film {
-                zaciatok: cas.to_string(),
+                zaciatok: cas.get(..13).unwrap_or(cas).to_string(),
                 zaciatok_mono: mono,
                 kodek: pole(r, "tok=").and_then(kodek).unwrap_or_else(|| "-".into()),
                 rozlisenie: pole(r, "video=").and_then(rozmer).unwrap_or_else(|| "-".into()),
@@ -238,7 +245,7 @@ impl Filmy {
     fn koniec(&mut self, vysledok: &str, mono: u64) -> Option<String> {
         let f = self.film.take()?;
         Some(format!(
-            "film {} kodek={} rozlisenie={} fps={} obnova={} vynechanych_promile={} prepnutia_zvuku={} trvanie_s={} \
+            "film {} kodek={} rozlisenie={} fps={} obnova={} vynechanych_promile={} prepnutia_zvuku={} trvanie_min={} \
              vysledok={vysledok}",
             f.zaciatok,
             f.kodek,
@@ -247,9 +254,36 @@ impl Filmy {
             f.obnova,
             f.promile,
             f.prepnutia_zvuku,
-            mono.saturating_sub(f.zaciatok_mono)
+            trvanie_po_10_min(mono.saturating_sub(f.zaciatok_mono))
         ))
     }
+}
+
+/// **H364:** trvanie v sekundách → minúty zaokrúhlené na [`TRVANIE_PO_MIN`] (najbližší násobok; 4:59 → 0, 5:00 → 10).
+pub fn trvanie_po_10_min(s: u64) -> u64 {
+    let krok = TRVANIE_PO_MIN * 60;
+    (s + krok / 2) / krok * TRVANIE_PO_MIN
+}
+
+/// **H364:** riadok filmu do súhrnu – len technické polia (overené tvary z [`Filmy`]), **bez dátumu a času
+/// začiatku**, trvanie po 10 min (aj zo starého riadku `trvanie_s=` spred H364).
+fn film_do_suhrnu(r: &str) -> String {
+    let p = |k: &str| pole(r, k).unwrap_or("-");
+    let trvanie = match pole(r, "trvanie_min=").and_then(|t| t.parse::<u64>().ok()) {
+        Some(m) => trvanie_po_10_min(m * 60),
+        None => pole(r, "trvanie_s=").and_then(|t| t.parse::<u64>().ok()).map_or(0, trvanie_po_10_min),
+    };
+    format!(
+        "film kodek={} rozlisenie={} fps={} obnova={} vynechanych_promile={} prepnutia_zvuku={} trvanie_min={trvanie} \
+         vysledok={}",
+        p("kodek="),
+        p("rozlisenie="),
+        p("fps="),
+        p("obnova="),
+        p("vynechanych_promile="),
+        p("prepnutia_zvuku="),
+        if pole(r, "vysledok=") == Some("ok") { "ok" } else { "chyba" }
+    )
 }
 
 /// **Hodinové teploty** čipu a DDR (min/max) – riadok `hod RRRR-MM-DD hh cip=a-b ddr=c-d linka=<Mb/s>` po skončení
@@ -527,19 +561,24 @@ pub fn text_kritickej(
     hl::rozdel(&h, &r, hl::NAJVIAC_TEXT_B, 1)
 }
 
-/// Zhrnutie podrobného merania z riadkov `[podrobne]` od času `od` (`RRRR-MM-DD hh:mm:ss`, UTC) po dňoch: hodinové
-/// teploty, linka, filmy (súčty a jednotlivo najviac [`FILMOV_V_SUHRNE`] za deň).
+/// Zhrnutie podrobného merania z riadkov `[podrobne]` od času `od` (`RRRR-MM-DD hh:mm:ss`, UTC): hodinové teploty
+/// a linka po dňoch; **H364:** filmy bez dátumu a času – jeden súčet za celé obdobie a jednotlivo (najviac
+/// [`FILMOV_V_SUHRNE`] za deň) len technické polia s trvaním po 10 min ([`film_do_suhrnu`]).
 pub fn zhrnutie_podrobneho(podrobne: &VecDeque<String>, od: &str) -> Vec<String> {
     #[derive(Default)]
     struct Den {
         teploty: Vec<String>,
         linka: BTreeMap<String, u32>,
         filmy: Vec<String>,
+    }
+    #[derive(Default)]
+    struct Filmy {
         ok: u32,
         chyba: u32,
         promile_max: f64,
         prepnutia: u32,
     }
+    let mut f = Filmy::default();
     let od_hodiny = od.get(..13).unwrap_or("");
     let mut dni: BTreeMap<String, Den> = BTreeMap::new();
     for r in podrobne {
@@ -565,31 +604,33 @@ pub fn zhrnutie_podrobneho(podrobne: &VecDeque<String>, od: &str) -> Vec<String>
             }
             "film" => {
                 if pole(r, "vysledok=") == Some("ok") {
-                    d.ok += 1;
+                    f.ok += 1;
                 } else {
-                    d.chyba += 1;
+                    f.chyba += 1;
                 }
                 if let Some(p) = pole(r, "vynechanych_promile=").and_then(|p| p.parse::<f64>().ok()) {
-                    d.promile_max = d.promile_max.max(p);
+                    f.promile_max = f.promile_max.max(p);
                 }
-                d.prepnutia += pole(r, "prepnutia_zvuku=").and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-                d.filmy.push(r.clone());
+                f.prepnutia += pole(r, "prepnutia_zvuku=").and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+                if d.filmy.len() < FILMOV_V_SUHRNE {
+                    d.filmy.push(film_do_suhrnu(r));
+                }
             }
             _ => {}
         }
     }
     let mut v = Vec::new();
+    if f.ok + f.chyba > 0 {
+        v.push(format!(
+            "filmy n={} ok={} chyba={} vynechanych_promile_max={:.1} prepnutia_zvuku={}",
+            f.ok + f.chyba,
+            f.ok,
+            f.chyba,
+            f.promile_max,
+            f.prepnutia
+        ));
+    }
     for (datum, d) in &dni {
-        if d.ok + d.chyba > 0 {
-            v.push(format!(
-                "filmy {datum} n={} ok={} chyba={} vynechanych_promile_max={:.1} prepnutia_zvuku={}",
-                d.ok + d.chyba,
-                d.ok,
-                d.chyba,
-                d.promile_max,
-                d.prepnutia
-            ));
-        }
         if !d.linka.is_empty() {
             let l: Vec<String> = d.linka.iter().map(|(k, n)| format!("{k}:{n}")).collect();
             v.push(format!("linka_hod {datum} {}", l.join(" ")));
@@ -599,7 +640,7 @@ pub fn zhrnutie_podrobneho(podrobne: &VecDeque<String>, od: &str) -> Vec<String>
         }
     }
     for d in dni.values() {
-        v.extend(d.filmy.iter().take(FILMOV_V_SUHRNE).cloned());
+        v.extend(d.filmy.iter().cloned());
     }
     v
 }
@@ -690,7 +731,6 @@ struct Globalny {
     hodiny: Hodiny,
     start: Instant,
     disk: Option<String>,
-    suhlas_sklenik: Option<bool>,
     /// (súhlas, kedy zistený)
     suhlas: Option<(bool, Instant)>,
     nastavenia: Option<NastaveniaKanala>,
@@ -724,10 +764,10 @@ fn nahodny_posun() -> i64 {
     (u64::from_le_bytes(b) % (2 * POSUN_S as u64 + 1)) as i64 - POSUN_S
 }
 
-/// Zapne hlásenia (len PID 1 v režime používateľa): `suhlas_sklenik` = `hlasenia_von=` zo SKLENIK.TXT (voľba na TV
-/// má prednosť, číta sa z karty pred odoslaním). Bez súhlasu vlákno nič neodosiela; podrobné meranie a detekcia idú
-/// do čiernej skrinky aj tak (len na kľúči).
-pub fn zapni(pouzivatel: bool, disk: Option<String>, suhlas_sklenik: Option<bool>) {
+/// Zapne hlásenia (len PID 1 v režime používateľa). Súhlas je len voľba na krabičke (H364 – číta sa z karty pred
+/// odoslaním). Bez súhlasu vlákno nič neodosiela; podrobné meranie a detekcia idú do čiernej skrinky aj tak (len na
+/// kľúči).
+pub fn zapni(pouzivatel: bool, disk: Option<String>) {
     if !pouzivatel {
         return;
     }
@@ -739,7 +779,6 @@ pub fn zapni(pouzivatel: bool, disk: Option<String>, suhlas_sklenik: Option<bool
         hodiny: Hodiny::default(),
         start: Instant::now(),
         disk,
-        suhlas_sklenik,
         suhlas: None,
         nastavenia: ulozene,
     });
@@ -908,7 +947,7 @@ fn vlakno() {
         if treba != Some(true) {
             continue;
         }
-        // súhlas (voľba na TV má prednosť pred SKLENIK.TXT) a pozastavenie na diaľku
+        // súhlas (H364: len voľba na krabičke) a pozastavenie na diaľku
         let suhlas = suhlas();
         let pozastavene = s_globalnym(|g| g.planovac.pravidla.pozastavene).unwrap_or(true);
         if ohlasene != Some(suhlas && !pozastavene) {
@@ -916,7 +955,7 @@ fn vlakno() {
             crate::linux::hlas(&format!(
                 "hlásenia (H360): {}",
                 if !suhlas {
-                    "vypnuté (hlasenia_von) – nič sa neodosiela, podrobné meranie len na kľúči"
+                    "vypnuté (na krabičke nezapnuté) – nič sa neodosiela, podrobné meranie len na kľúči"
                 } else if pozastavene {
                     "pozastavené na diaľku – nič sa neodosiela"
                 } else {
@@ -1016,33 +1055,207 @@ fn zasifruj_vsetky(pseudonym: &str, texty: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Súhlas: voľba na TV (karta) má prednosť pred SKLENIK.TXT; číta sa najviac raz za 10 min.
+/// Súhlas: len voľba na krabičke (H364 – slot `DOMOV/nastavenia` na karte); číta sa najviac raz za 10 min (bez
+/// súhlasu raz za hodinu) – odpoveď na otázku a zmena v Nastaveniach pamäť zrušia hneď ([`zabudni_suhlas`]).
 fn suhlas() -> bool {
-    let (cache, disk, sklenik) =
-        s_globalnym(|g| (g.suhlas, g.disk.clone(), g.suhlas_sklenik)).unwrap_or((None, None, None));
+    let (cache, disk) = s_globalnym(|g| (g.suhlas, g.disk.clone())).unwrap_or((None, None));
     // bez súhlasu sa karta pozrie znova až o hodinu (čas súhrnu je vtedy stále „splatný“)
     if let Some((s, kedy)) = cache
         && kedy.elapsed() < if s { SUHLAS_PLATI } else { SUHLAS_PLATI * 6 }
     {
         return s;
     }
-    let s = suhlas_karty(disk.as_deref(), sklenik);
+    // ako `nastavenia_tv::hlasenia_von` (H364 – len voľba na krabičke, bez nej nie); ten modul je len 64-bitový
+    let s = volba_na_krabicke(disk.as_deref()).unwrap_or(false);
     s_globalnym(|g| g.suhlas = Some((s, Instant::now())));
     s
 }
 
-#[cfg(target_pointer_width = "64")]
-fn suhlas_karty(disk: Option<&str>, sklenik: Option<bool>) -> bool {
-    let tv = disk
-        .and_then(|d| crate::s3::OddielKarty::spustacieho_disku(d).ok())
-        .and_then(|k| crate::nastavenia_tv::citaj(&crate::pocasie_domova::KartaDomova(k)).ok())
-        .and_then(|n| n.hlasenia_von);
-    crate::nastavenia_tv::hlasenia_von(tv, sklenik)
+/// **H364:** voľba na krabičke zmenená (odpoveď na otázku pri prvom štarte, Nastavenia → Hlásenia chýb) – pamäť
+/// súhlasu preč, vlákno ju pred ďalším odoslaním prečíta z karty znova (prejaví sa hneď, nie až o 10–60 min).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zabudni_suhlas() {
+    s_globalnym(|g| g.suhlas = None);
 }
 
+/// **H364:** voľba hlásení urobená na krabičke (`hlasenia_von=` v slote `DOMOV/nastavenia` spúšťacieho disku);
+/// `None` = nikto neodpovedal (alebo karta sa nedá čítať).
+#[cfg(target_pointer_width = "64")]
+pub fn volba_na_krabicke(disk: Option<&str>) -> Option<bool> {
+    disk.and_then(|d| crate::s3::OddielKarty::spustacieho_disku(d).ok())
+        .and_then(|k| crate::nastavenia_tv::citaj(&crate::pocasie_domova::KartaDomova(k)).ok())
+        .and_then(|n| n.hlasenia_von)
+}
+
+/// 32-bitové dosky nemajú Domov (otázka ani Nastavenia na TV nie sú) – voľba na krabičke nikdy nie je, nič sa
+/// neposiela.
 #[cfg(not(target_pointer_width = "64"))]
-fn suhlas_karty(_disk: Option<&str>, sklenik: Option<bool>) -> bool {
-    sklenik.unwrap_or(false)
+pub fn volba_na_krabicke(_disk: Option<&str>) -> Option<bool> {
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H364: otázka pri prvom štarte
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H364:** druh otázky pre Domov (`OTAZKA id=… druh=hlasenia_suhlas`) – „Posielať hlásenia o poruchách?“
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const DRUH_OTAZKY: &str = "hlasenia_suhlas";
+/// Slovo odpovede „Áno, posielať“.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const VOLBA_ANO: &str = "ano";
+/// Slovo odpovede „Nie, ďakujem“ (predvolene zamerané).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const VOLBA_NIE: &str = "nie";
+/// Otázka najskôr toľko sekúnd po štarte hlavnej slučky (Domov sa medzitým spustí).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const OTAZKA_PO_S: f64 = 20.0;
+/// Kým nikto neodpovedal, otázka sa Domovu posiela znova po toľkých sekundách (panel, ktorý Domov stratil – reštart
+/// Domova, iný panel – sa vráti; ten istý panel sa nemení).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const OTAZKA_ZNOVA_S: f64 = 60.0;
+
+/// **H364:** odpoveď na otázku → voľba na uloženie (`Some(true)` áno, `Some(false)` nie); Späť a iný druh `None`
+/// (nič sa neukladá – otázka príde pri ďalšom štarte).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn volba_suhlasu(druh: &str, volba: &str) -> Option<bool> {
+    match (druh, volba) {
+        (DRUH_OTAZKY, VOLBA_ANO) => Some(true),
+        (DRUH_OTAZKY, VOLBA_NIE) => Some(false),
+        _ => None,
+    }
+}
+
+/// Stav otázky v tomto behu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+enum StavOtazky {
+    /// nepýta sa (nie režim používateľa, Zapisovač otázku nezapol alebo už je odpovedané)
+    Nie,
+    /// čaká na chvíľu, keď ju Domov môže ukázať
+    Caka,
+    /// poslaná Domovu (kedy naposledy, s)
+    Ukazana(f64),
+    /// v tomto behu hotovo (odpoveď alebo Späť)
+    Hotovo,
+}
+
+/// Čo má hlavná slučka urobiť po kroku otázky.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub struct AkcieOtazky {
+    /// riadok `OTAZKA …` pre Domov – keď ho Domov neprijme (nebeží), volajúci zavolá [`OtazkaSuhlasu::neukazana`]
+    pub ukaz: Option<String>,
+    /// riadok `OTAZKA_ZAVRI …` pre Domov
+    pub zavri: Option<String>,
+    /// riadky do denníka
+    pub dennik: Vec<String>,
+    /// odpoveď áno/nie – Domov ju už uložil na kartu; zrušiť pamäť súhlasu ([`zabudni_suhlas`])
+    pub zabudni_suhlas: bool,
+}
+
+/// **H364 – otázka „Posielať hlásenia o poruchách?“ pri úplne prvom štarte** (vlastník + nezávislý poradca 22. 12.):
+/// hlásenia sú predvolene vypnuté; krabička sa **raz** opýta – odpovedá člen domácnosti, ktorý krabičku inštaluje.
+///
+/// - len `rezim=pouzivatel`, `hlasenia_von=ano` zo Zapisovača a na krabičke ešte nikto neodpovedal
+///   ([`crate::nastavenia_tv::opytat_sa_na_hlasenia`]); inak nič;
+/// - ukáže sa len mimo filmu, keď Domov môže, a nie cez iný panel (horúčava, bez siete, klon, oprava karty) – keď ju
+///   iný panel prekryje, vráti sa po ňom;
+/// - **áno/nie** uloží Domov na kartu (slot `DOMOV/nastavenia`, ako Nastavenia) – pri ďalšom štarte sa už nepýta;
+///   pamäť súhlasu sa zruší hneď;
+/// - **Späť** nič neuloží – otázka príde pri ďalšom štarte; v tomto behu už nie.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub struct OtazkaSuhlasu {
+    stav: StavOtazky,
+    id: u64,
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+impl OtazkaSuhlasu {
+    /// `pytat` = [`crate::nastavenia_tv::opytat_sa_na_hlasenia`] v režime používateľa; `id` otázky pre Domov.
+    pub fn nova(pytat: bool, id: u64) -> OtazkaSuhlasu {
+        OtazkaSuhlasu { stav: if pytat { StavOtazky::Caka } else { StavOtazky::Nie }, id }
+    }
+
+    /// Je panel otázky (podľa nás) na obrazovke?
+    pub fn ukazana(&self) -> bool {
+        matches!(self.stav, StavOtazky::Ukazana(_))
+    }
+
+    /// Domov otázku neprijal (nebeží) – skúsi sa znova.
+    pub fn neukazana(&mut self) {
+        if self.ukazana() {
+            self.stav = StavOtazky::Caka;
+        }
+    }
+
+    fn riadok(&self) -> String {
+        crate::otazka::Otazka::nova(self.id, DRUH_OTAZKY).riadok()
+    }
+
+    /// Krok hlavnej slučky: `teraz_s` od štartu, `domov_moze` = Domov beží a nehrá film, `iny_panel` = iná otázka
+    /// alebo oznam je na obrazovke, `odpovede` = riadky `ODPOVED …` Domova.
+    pub fn krok(
+        &mut self,
+        teraz_s: f64,
+        domov_moze: bool,
+        iny_panel: bool,
+        odpovede: &[String],
+    ) -> AkcieOtazky {
+        let mut a = AkcieOtazky::default();
+        if matches!(self.stav, StavOtazky::Nie | StavOtazky::Hotovo) {
+            return a;
+        }
+        for (id, volba) in odpovede.iter().filter_map(|r| crate::otazka::odpoved_z_riadku(r)) {
+            if id != self.id || matches!(self.stav, StavOtazky::Hotovo) {
+                continue;
+            }
+            self.stav = StavOtazky::Hotovo;
+            a.zavri = Some(crate::otazka::riadok_zavri(id));
+            match volba_suhlasu(DRUH_OTAZKY, &volba) {
+                Some(b) => {
+                    a.zabudni_suhlas = true;
+                    a.dennik.push(format!(
+                        "HLASENIA_SUHLAS id={id} odpoved={} – voľba na krabičke uložená (Domov), {} (H364)",
+                        if b { VOLBA_ANO } else { VOLBA_NIE },
+                        if b { "hlásenia sa posielajú" } else { "nič sa neposiela" }
+                    ));
+                }
+                None => a.dennik.push(format!(
+                    "HLASENIA_SUHLAS id={id} odpoved={volba} – nič sa neuložilo, nič sa neposiela; otázka príde pri \
+                     ďalšom štarte (H364)"
+                )),
+            }
+        }
+        if matches!(self.stav, StavOtazky::Hotovo) {
+            return a;
+        }
+        if iny_panel {
+            // iný panel nás prekryl (alebo prekryje) – po ňom sa otázka vráti
+            self.stav = StavOtazky::Caka;
+            return a;
+        }
+        if !domov_moze {
+            return a;
+        }
+        match self.stav {
+            StavOtazky::Caka if teraz_s >= OTAZKA_PO_S => {
+                a.dennik.push(format!(
+                    "HLASENIA_SUHLAS id={} otázka na TV: Posielať hlásenia o poruchách? (predvolene nie) (H364)",
+                    self.id
+                ));
+                a.ukaz = Some(self.riadok());
+                self.stav = StavOtazky::Ukazana(teraz_s);
+            }
+            StavOtazky::Ukazana(kedy) if teraz_s - kedy >= OTAZKA_ZNOVA_S => {
+                a.ukaz = Some(self.riadok());
+                self.stav = StavOtazky::Ukazana(teraz_s);
+            }
+            _ => {}
+        }
+        a
+    }
 }
 
 /// Uložené nastavenia na diaľku z 2. oddielu.
@@ -1267,8 +1480,8 @@ mod skusky {
         assert!(!p.caka());
     }
 
-    /// **H360:** filmy z riadkov prehrávača – len technické hodnoty (meno súboru nikdy), prepnutia zvuku, ‰,
-    /// výsledok; opakované zlyhanie (3× za 30 min) raz.
+    /// **H360, H364:** filmy z riadkov prehrávača – len technické hodnoty (meno súboru nikdy), prepnutia zvuku, ‰,
+    /// výsledok; začiatok len na hodinu (len na kľúči), trvanie po 10 min; opakované zlyhanie (3× za 30 min) raz.
     #[test]
     fn h360_filmy_a_sukromie() {
         let mut f = Filmy::default();
@@ -1284,25 +1497,29 @@ mod skusky {
             "x",
             3,
         );
-        let (r, k) = f.riadok("FILM_VYSLEDOK cas_s=5400.0 stav=ok", "x", 5400);
+        let (r, k) = f.riadok("FILM_VYSLEDOK cas_s=5400.0 stav=ok", "x", 5400 + 290);
         let r = r.unwrap();
         assert_eq!(
             r,
-            "film 2026-12-24 20:00 kodek=hevc rozlisenie=3840x2160 fps=23.976 obnova=23.976 vynechanych_promile=2 \
-             prepnutia_zvuku=1 trvanie_s=5400 vysledok=ok"
+            "film 2026-12-24 20 kodek=hevc rozlisenie=3840x2160 fps=23.976 obnova=23.976 vynechanych_promile=2 \
+             prepnutia_zvuku=1 trvanie_min=90 vysledok=ok"
         );
         assert!(k.is_none() && !r.contains("Tajny") && !r.contains("mkv"));
+        assert!(!r.contains("20:00"), "H364: bez minúty začiatku");
         // podvrhnuté pole v mene súboru neprejde (posledné pole je pravé, tvar sa overí)
         f.riadok(
             "FILM verzia=1 subor=x tok=<script> video=1920x1080 tok=H264 fps=25",
-            "2026-12-24 21:00",
+            "2026-12-24 21:07",
             6000,
         );
         let (r, _) = f.riadok("FILM_CHYBA dekodér neodpovedá", "x", 6100);
-        assert!(r.unwrap().contains(
-            "kodek=h264 rozlisenie=1920x1080 fps=25 obnova=- vynechanych_promile=- \
-                                     prepnutia_zvuku=0 trvanie_s=100 vysledok=chyba"
-        ));
+        assert_eq!(
+            r.unwrap(),
+            "film 2026-12-24 21 kodek=h264 rozlisenie=1920x1080 fps=25 obnova=- vynechanych_promile=- \
+             prepnutia_zvuku=0 trvanie_min=0 vysledok=chyba"
+        );
+        // H364: trvanie po 10 min (najbližší násobok)
+        assert_eq!([0, 299, 300, 599, 899, 900, 5400].map(trvanie_po_10_min), [0, 0, 10, 10, 10, 20, 90]);
         // opakované zlyhanie – tretia chyba za 30 min, raz
         assert_eq!(f.riadok("FILM_CHYBA x", "x", 6200).1, None);
         assert_eq!(f.riadok("FILM_CHYBA x", "x", 6300).1, Some("opakovane_zlyhanie_prehravania"));
@@ -1348,11 +1565,15 @@ mod skusky {
             assert!(!vsetko.contains(z), "{z}");
         }
         assert!(vsetko.contains("druh=suhrn") && vsetko.contains("pseudonym=0123456789abcdef"));
-        assert!(
-            vsetko.contains(
-                "filmy 2026-12-24 n=30 ok=29 chyba=1 vynechanych_promile_max=29.0 prepnutia_zvuku=30"
-            )
-        );
+        assert!(vsetko.contains("filmy n=30 ok=29 chyba=1 vynechanych_promile_max=29.0 prepnutia_zvuku=30"));
+        // H364: filmy bez dátumu a času začiatku, trvanie po 10 min (aj zo starého riadku `trvanie_s=`), najviac 20
+        assert!(!vsetko.contains("filmy 2026") && !vsetko.contains("film 2026"), "{vsetko}");
+        assert!(!vsetko.contains("trvanie_s=") && !vsetko.contains(" 07:07"));
+        assert!(vsetko.contains(
+            "film kodek=hevc rozlisenie=3840x2160 fps=23.976 obnova=60 vynechanych_promile=0.0 prepnutia_zvuku=1 \
+             trvanie_min=10 vysledok=ok"
+        ));
+        assert_eq!(vsetko.matches("\nfilm kodek=").count(), FILMOV_V_SUHRNE);
         assert!(vsetko.contains("teploty_hod 2026-12-24 00=55-71/60-75"), "{vsetko}");
         assert!(vsetko.contains("linka_hod 2026-12-24 1000:24"));
         assert!(vsetko.contains("den=2026-12-24"));
@@ -1398,12 +1619,139 @@ mod skusky {
     #[test]
     fn h360_nic_bez_rezimu_pouzivatela() {
         // globálny stav v skúške nie je zapnutý (zapni(false, …) nič nezapne)
-        zapni(false, None, Some(true));
+        zapni(false, None);
         assert!(!AKTIVNE.load(Ordering::Relaxed));
         riadok_dennika("TV (A8): Domov skončil n=1");
         kriticka("pad_klica", "x");
         teploty(Some(90.0), Some(95.0));
         assert!(STAV.lock().unwrap().is_none(), "nič sa nezbiera");
         assert!(s_globalnym(|g| g.planovac.caka()).is_none());
+    }
+
+    /// **H364:** nový riadok filmu (len hodina, `trvanie_min=`) v súhrne – bez dátumu a hodiny, trvanie po 10 min;
+    /// výber „od posledného súhrnu“ ide po hodinách.
+    #[test]
+    fn h364_filmy_bez_casu_v_suhrne() {
+        let mut p = VecDeque::new();
+        p.push_back(
+            "film 2026-12-24 20 kodek=hevc rozlisenie=3840x2160 fps=25 obnova=50 vynechanych_promile=1 \
+                     prepnutia_zvuku=0 trvanie_min=90 vysledok=ok"
+                .to_string(),
+        );
+        p.push_back(
+            "film 2026-12-24 22 kodek=h264 rozlisenie=1920x1080 fps=25 obnova=50 vynechanych_promile=- \
+                     prepnutia_zvuku=2 trvanie_min=40 vysledok=chyba"
+                .to_string(),
+        );
+        let z = zhrnutie_podrobneho(&p, "").join("\n");
+        assert_eq!(
+            z,
+            "filmy n=2 ok=1 chyba=1 vynechanych_promile_max=1.0 prepnutia_zvuku=2\n\
+             film kodek=hevc rozlisenie=3840x2160 fps=25 obnova=50 vynechanych_promile=1 prepnutia_zvuku=0 \
+             trvanie_min=90 vysledok=ok\n\
+             film kodek=h264 rozlisenie=1920x1080 fps=25 obnova=50 vynechanych_promile=- prepnutia_zvuku=2 \
+             trvanie_min=40 vysledok=chyba"
+        );
+        let z = zhrnutie_podrobneho(&p, "2026-12-24 21:30:00").join("\n");
+        assert!(z.starts_with("filmy n=1 ") && z.contains("kodek=h264") && !z.contains("kodek=hevc"), "{z}");
+    }
+
+    fn odpoved(id: u64, volba: &str) -> Vec<String> {
+        vec![crate::otazka::riadok_odpovede(id, volba)]
+    }
+
+    /// **H364:** otázka pri prvom štarte – raz (najskôr 20 s po štarte, mimo filmu), odpoveď nie: panel sa zavrie,
+    /// pamäť súhlasu preč, nič neodchádza; v tomto behu už nikdy; pri ďalšom štarte už nie (odpovedané).
+    #[test]
+    #[cfg(target_pointer_width = "64")] // nastavenia_tv je len 64-bitový (Domov)
+    fn h364_otazka_raz_a_nie() {
+        let id = 2_200_000_001;
+        let mut o = OtazkaSuhlasu::nova(crate::nastavenia_tv::opytat_sa_na_hlasenia(None, Some(true)), id);
+        assert_eq!(o.krok(5.0, true, false, &[]), AkcieOtazky::default(), "najskôr 20 s po štarte");
+        assert_eq!(o.krok(30.0, false, false, &[]), AkcieOtazky::default(), "počas filmu nie");
+        let a = o.krok(31.0, true, false, &[]);
+        assert_eq!(a.ukaz.as_deref(), Some(format!("OTAZKA id={id} druh={DRUH_OTAZKY}").as_str()));
+        assert!(o.ukazana() && a.dennik.len() == 1);
+        assert_eq!(o.krok(40.0, true, false, &[]), AkcieOtazky::default(), "už ukázaná – nič nové");
+        assert!(o.krok(91.0, true, false, &[]).ukaz.is_some(), "po 60 s znova (Domov ju mohol stratiť)");
+        // odpoveď iného panelu nič
+        assert_eq!(o.krok(92.0, true, false, &odpoved(7, VOLBA_NIE)), AkcieOtazky::default());
+        let a = o.krok(93.0, true, false, &odpoved(id, VOLBA_NIE));
+        assert_eq!(a.zavri, Some(crate::otazka::riadok_zavri(id)));
+        assert!(a.zabudni_suhlas && a.ukaz.is_none());
+        assert!(a.dennik[0].contains("odpoved=nie"), "{:?}", a.dennik);
+        for t in [200.0, 10_000.0] {
+            assert_eq!(o.krok(t, true, false, &[]), AkcieOtazky::default(), "otázka len raz");
+        }
+        // Nie → uložené `hlasenia_von=nie` → nič neodchádza a pri ďalšom štarte sa už nepýta
+        let ulozene = volba_suhlasu(DRUH_OTAZKY, VOLBA_NIE);
+        assert!(!crate::nastavenia_tv::hlasenia_von(ulozene));
+        assert!(!crate::nastavenia_tv::opytat_sa_na_hlasenia(ulozene, Some(true)));
+    }
+
+    /// **H364:** áno – súhlas platí hneď (pamäť súhlasu preč, voľba na karte áno); pri ďalšom štarte sa nepýta.
+    #[test]
+    #[cfg(target_pointer_width = "64")] // nastavenia_tv je len 64-bitový (Domov)
+    fn h364_ano_plati_hned() {
+        let id = 2_200_000_001;
+        let mut o = OtazkaSuhlasu::nova(true, id);
+        assert!(o.krok(20.0, true, false, &[]).ukaz.is_some());
+        let a = o.krok(25.0, true, false, &odpoved(id, VOLBA_ANO));
+        assert!(a.zabudni_suhlas && a.zavri.is_some() && a.dennik[0].contains("odpoved=ano"));
+        let ulozene = volba_suhlasu(DRUH_OTAZKY, VOLBA_ANO);
+        assert_eq!(ulozene, Some(true));
+        assert!(crate::nastavenia_tv::hlasenia_von(ulozene), "súhlas platí");
+        assert!(!crate::nastavenia_tv::opytat_sa_na_hlasenia(ulozene, Some(true)), "ďalší štart bez otázky");
+    }
+
+    /// **H364:** Späť nič neuloží – panel sa zavrie, v tomto behu už nie, pri ďalšom štarte znova.
+    #[test]
+    #[cfg(target_pointer_width = "64")] // nastavenia_tv je len 64-bitový (Domov)
+    fn h364_spat_znova_pri_dalsom_starte() {
+        let id = 2_200_000_001;
+        let mut o = OtazkaSuhlasu::nova(true, id);
+        assert!(o.krok(20.0, true, false, &[]).ukaz.is_some());
+        let a = o.krok(21.0, true, false, &odpoved(id, crate::otazka::SPAT));
+        assert!(a.zavri.is_some() && !a.zabudni_suhlas, "{a:?}");
+        assert!(a.dennik[0].contains("ďalšom štarte"));
+        assert_eq!(o.krok(500.0, true, false, &[]), AkcieOtazky::default(), "v tomto behu už nie");
+        assert_eq!(volba_suhlasu(DRUH_OTAZKY, crate::otazka::SPAT), None, "nič sa neuloží");
+        // ďalší štart: na krabičke stále nič → otázka znova
+        assert!(crate::nastavenia_tv::opytat_sa_na_hlasenia(None, Some(true)));
+        let mut o = OtazkaSuhlasu::nova(true, id);
+        assert!(o.krok(20.0, true, false, &[]).ukaz.is_some());
+    }
+
+    /// **H364:** `hlasenia_von=nie` alebo bez riadku zo Zapisovača – žiadna otázka a nič sa neposiela.
+    #[test]
+    #[cfg(target_pointer_width = "64")] // nastavenia_tv je len 64-bitový (Domov)
+    fn h364_bez_zapisovaca_ziadna_otazka() {
+        for zapisovac in [Some(false), None] {
+            let mut o = OtazkaSuhlasu::nova(crate::nastavenia_tv::opytat_sa_na_hlasenia(None, zapisovac), 1);
+            for t in [0.0, 20.0, 100.0, 1000.0] {
+                assert_eq!(o.krok(t, true, false, &odpoved(1, VOLBA_ANO)), AkcieOtazky::default());
+            }
+            assert!(!crate::nastavenia_tv::hlasenia_von(None), "nič sa neposiela");
+        }
+    }
+
+    /// **H364:** nie cez iný panel – kým je iný panel (horúčava, bez siete, klon, oprava karty), otázka čaká;
+    /// keď ju iný panel prekryje, po ňom sa vráti; Domov ju neprijal → znova.
+    #[test]
+    fn h364_nie_cez_iny_panel() {
+        let mut o = OtazkaSuhlasu::nova(true, 9);
+        assert_eq!(o.krok(30.0, true, true, &[]), AkcieOtazky::default(), "iný panel – čaká");
+        assert!(o.krok(31.0, true, false, &[]).ukaz.is_some());
+        assert_eq!(o.krok(32.0, true, true, &[]), AkcieOtazky::default(), "prekrytá iným panelom");
+        assert!(!o.ukazana());
+        assert!(o.krok(33.0, true, false, &[]).ukaz.is_some(), "po inom paneli znova");
+        o.neukazana();
+        assert!(o.krok(34.0, true, false, &[]).ukaz.is_some(), "Domov nebežal – znova");
+        assert_eq!(
+            o.krok(35.0, true, false, &odpoved(1, VOLBA_ANO)),
+            AkcieOtazky::default(),
+            "odpoveď inému panelu"
+        );
+        assert!(o.ukazana());
     }
 }

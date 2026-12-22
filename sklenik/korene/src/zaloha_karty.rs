@@ -361,9 +361,89 @@ pub fn subor_prveho<D: Read + Seek>(disk: &mut D, meno: &str) -> Option<Vec<u8>>
     Some(w)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H364: odpoveď na hlásenia chýb sa neprenáša
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Slot nastavení Domova (Nastavenia na TV) na 2. oddiele – `meno-1`, `meno-2` (R429), malými písmenami.
+const SLOT_NASTAVENI_TV: &str = "orchidea/nastavenia/domov/nastavenia";
+/// Značka slotu KLÍČA (`sklenik/klic/src/s3.rs`: `OS3\x01`, poradie u64 LE, dĺžka u32 LE, údaje, CRC-32 LE).
+const ZNACKA_SLOTU: &[u8; 4] = b"OS3\x01";
+const HLAVICKA_SLOTU: usize = 4 + 8 + 4;
+/// Kľúč voľby hlásení chýb v nastaveniach na TV.
+const KLUC_HLASENI: &str = "hlasenia_von";
+
+/// **H364:** súhlas s hláseniami chýb sa dáva **na krabičke** (otázka pri prvom štarte, Nastavenia na TV) – pri
+/// „Zachovať nastavenia“ sa preto odpoveď z TV (`hlasenia_von=` v slote `ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1|2`)
+/// **neprenesie** na prepísaný kľúč; ostatné nastavenia na TV ostanú. Vráti nový obsah slotu (to isté poradie,
+/// nová CRC-32), keď ho treba zmeniť; `None` = iný súbor, poškodený slot alebo bez riadku `hlasenia_von=` (vráti sa
+/// bajt po bajte ako doteraz).
+pub fn bez_odpovede_hlaseni(cesta: &str, obsah: &[u8]) -> Option<Vec<u8>> {
+    let c = cesta.to_ascii_lowercase();
+    let zaklad = c.strip_suffix("-1").or_else(|| c.strip_suffix("-2"))?;
+    if zaklad != SLOT_NASTAVENI_TV || obsah.len() < HLAVICKA_SLOTU + 4 || &obsah[..4] != ZNACKA_SLOTU {
+        return None;
+    }
+    let dlzka = u32::from_le_bytes(obsah[12..16].try_into().ok()?) as usize;
+    if obsah.len() != HLAVICKA_SLOTU + dlzka + 4 {
+        return None;
+    }
+    let (s_hlavickou, crc) = obsah.split_at(HLAVICKA_SLOTU + dlzka);
+    if crate::zip::crc32(s_hlavickou) != u32::from_le_bytes(crc.try_into().ok()?) {
+        return None;
+    }
+    let text = std::str::from_utf8(&s_hlavickou[HLAVICKA_SLOTU..]).ok()?;
+    let je_hlasenie = |r: &str| r.split_once('=').is_some_and(|(k, _)| k.trim() == KLUC_HLASENI);
+    if !text.lines().any(je_hlasenie) {
+        return None;
+    }
+    let novy: String = text.split_inclusive('\n').filter(|r| !je_hlasenie(r)).collect();
+    let mut v = Vec::with_capacity(HLAVICKA_SLOTU + novy.len() + 4);
+    v.extend_from_slice(&obsah[..12]);
+    v.extend_from_slice(&(novy.len() as u32).to_le_bytes());
+    v.extend_from_slice(novy.as_bytes());
+    let c = crate::zip::crc32(&v);
+    v.extend_from_slice(&c.to_le_bytes());
+    Some(v)
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H364:** odpoveď z TV na hlásenia chýb sa pri „Zachovať nastavenia“ neprenesie – riadok `hlasenia_von=`
+    /// preč zo slotu nastavení Domova (poradie ostane, CRC nová); iné súbory, poškodený slot a slot bez riadku nič.
+    #[test]
+    fn h364_bez_odpovede_hlaseni() {
+        let slot = |poradie: u64, t: &str| {
+            let mut v = b"OS3\x01".to_vec();
+            v.extend_from_slice(&poradie.to_le_bytes());
+            v.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            v.extend_from_slice(t.as_bytes());
+            let c = crate::zip::crc32(&v);
+            v.extend_from_slice(&c.to_le_bytes());
+            v
+        };
+        let s = slot(7, "# hlavicka\njazyk=sk\nhlasenia_von=ano\nvelkost_pisma=vacsie\n");
+        let n = bez_odpovede_hlaseni("ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-2", &s).unwrap();
+        assert_eq!(n, slot(7, "# hlavicka\njazyk=sk\nvelkost_pisma=vacsie\n"));
+        let s = slot(8, "jazyk=sk\nhlasenia_von=nie");
+        assert_eq!(
+            bez_odpovede_hlaseni("orchidea/nastavenia/domov/NASTAVENIA-1", &s).unwrap(),
+            slot(8, "jazyk=sk\n")
+        );
+        assert_eq!(
+            bez_odpovede_hlaseni("ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1", &slot(1, "jazyk=sk\n")),
+            None
+        );
+        assert_eq!(
+            bez_odpovede_hlaseni("ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1", &slot(1, "hlasenia_von=ano\n")),
+            None
+        );
+        let mut zle = slot(1, "hlasenia_von=ano\n");
+        zle[20] ^= 1;
+        assert_eq!(bez_odpovede_hlaseni("ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1", &zle), None, "poškodený");
+    }
     use crate::oddiel::{SuborNaOddiel, zapis_subory};
     use std::io::Cursor;
 
