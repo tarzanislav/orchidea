@@ -537,6 +537,23 @@ fn zisti_cas(servery: &[IpAddr]) -> Result<Cas, String> {
     najlepsi.ok_or(chyba)
 }
 
+/// **H372 (O3):** čas najprv zo serverov z DHCP; keď nie sú alebo žiadny neodpovie, z verejných (`verejne` –
+/// preložené [`SERVER_CASU`]). Chyba = posledná chyba (s oboma pokusmi).
+fn zisti_cas_so_zalohou<T>(
+    z_dhcp: &[IpAddr],
+    verejne: &[IpAddr],
+    zisti: impl Fn(&[IpAddr]) -> Result<T, String>,
+) -> Result<T, String> {
+    if z_dhcp.is_empty() {
+        return zisti(verejne);
+    }
+    match zisti(z_dhcp) {
+        Ok(c) => Ok(c),
+        Err(e) if verejne.is_empty() => Err(e),
+        Err(e) => zisti(verejne).map_err(|e2| format!("DHCP {e}; {SERVER_CASU} {e2}")),
+    }
+}
+
 fn posun_text(ns: i128) -> String {
     let ms = ns as f64 / 1e6;
     if ms.abs() >= 86_400_000.0 {
@@ -557,9 +574,10 @@ fn over_internet(p: &dhcp::Prenajom, nastavit: bool, hlas: fn(&str)) -> (Option<
         Err(e) => (format!("✗ ({e})"), Vec::new()),
     };
     hlas(&format!("internet (R268): preklad mien {preklad}"));
-    let servery: Vec<IpAddr> =
-        if p.ntp.is_empty() { ntp_mena } else { p.ntp.iter().map(|a| IpAddr::V4(*a)).collect() };
-    let cas = match zisti_cas(&servery) {
+    // H372 (O3): servery času z DHCP, a keď neodpovedia, aj verejné (`SERVER_CASU`) – inak hodiny ostanú v roku
+    // 1970 a HTTPS (S3, aktualizácie) nejde
+    let z_dhcp: Vec<IpAddr> = p.ntp.iter().map(|a| IpAddr::V4(*a)).collect();
+    let cas = match zisti_cas_so_zalohou(&z_dhcp, &ntp_mena, zisti_cas) {
         Ok(c) => {
             let v = c.vysledok;
             let mut t = format!(
@@ -1032,5 +1050,36 @@ mod testy {
         assert_eq!(posun_text(1_500_000), "+1,5 ms");
         assert_eq!(posun_text(-2_500_000_000), "-2,5 s");
         assert_eq!(posun_text(1_795_000_000_000_000_000), "+20775,5 dňa");
+    }
+}
+
+#[cfg(test)]
+mod skusky_h372 {
+    use super::*;
+
+    /// **H372 (O3):** server času z DHCP neodpovedá → verejný; bez servera z DHCP rovno verejný; chyba nesie oba.
+    #[test]
+    fn h372_cas_zo_zaloznych_serverov() {
+        let dhcp = [IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 1))];
+        let verejny = [IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 123))];
+        let odpovie = |ok: &'static [IpAddr]| {
+            move |s: &[IpAddr]| {
+                if s == ok {
+                    Ok(s[0])
+                } else {
+                    Err(format!("{} neodpovedá", s.first().map_or("nič".into(), |a| a.to_string())))
+                }
+            }
+        };
+        assert_eq!(
+            zisti_cas_so_zalohou(&dhcp, &verejny, odpovie(&[])),
+            Err(format!("DHCP 192.168.1.1 neodpovedá; {SERVER_CASU} 192.0.2.123 neodpovedá"))
+        );
+        static V: [IpAddr; 1] = [IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 123))];
+        static D: [IpAddr; 1] = [IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 1))];
+        assert_eq!(zisti_cas_so_zalohou(&dhcp, &verejny, odpovie(&V)), Ok(verejny[0]));
+        assert_eq!(zisti_cas_so_zalohou(&dhcp, &verejny, odpovie(&D)), Ok(dhcp[0]));
+        assert_eq!(zisti_cas_so_zalohou(&[], &verejny, odpovie(&V)), Ok(verejny[0]));
+        assert!(zisti_cas_so_zalohou(&dhcp, &[], odpovie(&V)).is_err());
     }
 }

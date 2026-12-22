@@ -690,13 +690,15 @@ mod beh {
         sys::zapis_vyrovnavacie();
     }
 
-    /// Pripojí 1. oddiel (len čítanie; keď je inde pripojený na zápis, tak na zápis – nič sa naň nezapisuje) a
+    /// Pripojí 1. oddiel (H372: s tými istými voľbami ako ostatní – na zápis, nič sa naň nezapisuje; pripojenie len
+    /// na čítanie by kým trvá, odmietlo pripojenie na zápis iným vláknam a procesom – `EBUSY`, napr. prenos
+    /// `API-TOKENY.TXT` pri štarte Domova; len na čítanie až keď na zápis nejde) a
     /// 2. oddiel (zápis), zavolá `f` a odpojí ich. `druhy` = false – len 1. oddiel (2. dostane prázdnu kartu).
     fn s_kartami<T>(druhy: bool, f: impl FnOnce(&KartaNaDisku, &mut KartaNaDisku) -> T) -> Result<T, String> {
         let _z = ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
         let (_, p1, disk) =
             crate::posledna_sanca::zamkni(&NOSIC).clone().ok_or("zavádzací oddiel nie je známy")?;
-        pripoj(&p1, BOD1, sys::MS_RDONLY).or_else(|_| pripoj(&p1, BOD1, 0))?;
+        pripoj(&p1, BOD1, 0).or_else(|_| pripoj(&p1, BOD1, sys::MS_RDONLY))?;
         let prvy = KartaNaDisku { koren: PathBuf::from(BOD1) };
         let r = if druhy {
             match druhy_oddiel(&disk).and_then(|o| pripoj(&o, BOD2, 0)) {

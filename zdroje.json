@@ -614,6 +614,16 @@
       "kde": "sklenik/jadro-ovladace/sklenik-hdmi-hdr.patch (tabuľka csc_coeff_rgb_out_bt2020 – H325), sklenik/klic/src/hdr_vystup.rs (tabulka_osd – H325)",
       "ucel": "H325: správne farby obrazu HDR na výstupe HDMI (prevod Y'CbCr → R'G'B' maticou BT.2020) a jas ponuky a titulkov pri výstupe HDR",
       "posudenie_charty": "verejné normy televízneho obrazu bez vojenského účelu; len konštanty a rovnice, žiadny cudzí kód"
+    },
+    {
+      "meno": "Kinovna – ikona aplikácie (Kinovna/kinovna-sdk, brand/png/icon-256.png, commit 9b3d0de1)",
+      "trieda": "C",
+      "licencia": "MIT",
+      "kde": "cudzie/kinovna/ (icon-256.png bajt po bajte, LICENSE, ZDROJE.txt); Zapisovač ju vloží do obrazu u používateľa ako predvolenú ikonu dlaždice S3 (DOMOVS3.BAL), keď vedľa neho nie je priečinok _domov; text licencie ide do ZDROJE.txt na 1. oddiel obrazu (na obrazovke sa nezobrazuje)",
+      "ucel": "H372: obraz u používateľa má vždy meno a ikonu dlaždice S3 (server S3 domácnosti je Kinovna)",
+      "posudenie_charty": "obrázok (dáta), nie kód; autor súhlasí, licencia MIT dovoľuje šírenie s uvedením autora a textu licencie – oboje je v repozitári aj na karte; logo sa nemení (pravidlá brand/README.md); ORCHIDEA nie je oficiálnou súčasťou Kinovny",
+      "suhlas_vlastnika": "22. 12. 2026 21:53 – výnimka pre jediný cudzí obrázok (vlastník, vlákno A)",
+      "odkaz": "https://github.com/Kinovna/kinovna-sdk"
     }
   ],
   "triedy": {

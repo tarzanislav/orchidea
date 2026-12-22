@@ -284,6 +284,44 @@ fn otvor_na_prepis(p: &Path) -> io::Result<std::fs::File> {
     }
 }
 
+/// **H372:** skupiny polí súboru, ktoré sa po chybe iného poľa prenesú samostatne: (id výsledku, polia súboru).
+const SAMOSTATNE_SKUPINY: [(&str, &[&str]); 2] =
+    [("s3_adresa", &["s3_adresa"]), ("iptv", &["iptv_adresa", "iptv_meno", "iptv_heslo", "iptv_xmltv"])];
+
+/// **H372:** riadok denníka o adrese servera S3 zo súboru na karte – len zdroj a dôvod, **nikdy adresa**.
+fn riadok_s3(zo_suboru: bool, dovod: &str) -> String {
+    format!("S3_ADRESA zdroj={} dovod={dovod}", if zo_suboru { "subor" } else { "ziadna" })
+}
+
+/// **H372:** stav poľa ako krátky kód do denníka (`ZlyTvar` → `zly_tvar`).
+fn kod_stavu(s: StavPola) -> String {
+    kod_ladenia(&s)
+}
+
+/// **H372:** riadok `S3_ADRESA` / `IPTV_ZDROJ zdroj=subor|ziadna dovod=…` po prenose (bez hodnôt).
+fn riadok_vysledku(
+    meno: &str,
+    id: &str,
+    polia: &[&str],
+    ine: &ZiadostApi,
+    vysledky: &[VysledokPola],
+    samostatne: &[&str],
+    ina: &str,
+) -> String {
+    let (zo_suboru, dovod) = if !polia.iter().any(|p| ine.hodnota(p).is_some()) {
+        (false, "v_subore_nie_je".to_string())
+    } else if samostatne.contains(&id) {
+        (true, "prenesena_samostatne".to_string())
+    } else {
+        match vysledky.iter().rev().find(|x| x.id == id || polia.contains(&x.id)) {
+            Some(x) if x.stav.ok() => (true, "prenesena".to_string()),
+            Some(x) => (false, kod_stavu(x.stav)),
+            None => (false, ina.to_string()),
+        }
+    };
+    format!("{meno} zdroj={} dovod={dovod}", if zo_suboru { "subor" } else { "ziadna" })
+}
+
 /// Dátum „7. 12. 2026“ z času zo siete (miestny čas ČR/SR).
 fn datum(cas_s: u64) -> String {
     let (d, _) = crate::tv_obrazovka::miestny_cas(cas_s as i64);
@@ -315,51 +353,19 @@ pub fn prenes_zo_suboru_s(
     uloz: &mut dyn FnMut(&Zmena) -> Result<(), String>,
     dalsie: &mut dyn FnMut() -> Option<crate::nastavenia_krabicky::DalsieNastavenia>,
 ) -> Vec<String> {
-    let o = match m.otvor() {
-        Ok(o) => o,
-        Err(e) => return vec![format!("1. oddiel karty sa nedá pripojiť ({:?})", e.kind())],
-    };
-    let d = o.priecinok();
-    // H92: aj odkaz (symlink) či priečinok s týmto menom sa nájde – nečíta sa ani neprepisuje (prepis cez odkaz by
-    // zapísal do cudzieho súboru; na FAT odkazy nie sú, na inom súborovom systéme áno)
-    let p = [SUBOR_TOKENOV, SUBOR_TOKENOV_WINDOWS]
-        .iter()
-        .map(|n| d.join(n))
-        .find_map(|p| std::fs::symlink_metadata(&p).ok().map(|m| (p, m.file_type().is_file())));
-    let p = match p {
-        Some((p, true)) => p,
-        Some((_, false)) => {
-            return vec![format!("{SUBOR_TOKENOV} nie je obyčajný súbor – nečíta sa ani neprepisuje")];
-        }
-        None => {
-            use std::os::unix::fs::OpenOptionsExt;
-            let r = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(d.join(SUBOR_TOKENOV))
-                .and_then(|mut f| {
-                    f.write_all(vzor_suboru().as_bytes())?;
-                    f.sync_all()
-                });
-            return vec![match r {
-                Ok(()) => format!("vzor súboru {SUBOR_TOKENOV} zapísaný na 1. oddiel karty"),
-                Err(e) => format!("vzor súboru {SUBOR_TOKENOV} sa nedá zapísať ({:?})", e.kind()),
-            }];
-        }
-    };
-    let text = match std::fs::symlink_metadata(&p) {
-        Ok(md) if md.len() > NAJVIAC_SUBOR => Err("súbor je priveľký"),
-        Ok(_) => std::fs::read(&p)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|_| "súbor sa nedá čítať"),
-        Err(_) => Err("súbor sa nedá čítať"),
+    // H372 (O1, nález Fable 22. 12.): karta sa **nedrží otvorená** počas prenosu – uloženie (S3, IPTV, sledovanie)
+    // otvára kartu samo a zámok karty nie je opakovateľný (vnorené otvorenie = vlákno navždy visí, súbor ostane
+    // neprepísaný a celý Domov „neuloží nič“). 1. otvor, prečítaj, zavri; 2. spracuj a ulož; 3. otvor a prepíš.
+    let (meno, text) = match precitaj_subor(m) {
+        Ok(x) => x,
+        Err(riadky) => return riadky,
     };
     let ine = text.as_deref().map(dalsie_zo_suboru).unwrap_or_default();
     let zmeny = text.and_then(|t| rozober_subor(&t));
     let tyka_sa = crate::nastavenia_krabicky::DalsieNastavenia::tyka_sa(&ine);
     if matches!(&zmeny, Ok(z) if z.is_empty()) && !tyka_sa {
-        return Vec::new();
+        // H372: aj prázdny súbor (vzor, po prenose) – jeden riadok o adrese S3 do denníka
+        return BEZ_HODNOT.iter().map(|r| r.to_string()).collect();
     }
     let mut zaznam = Vec::new();
     // do záznamu len mená polí a stav (nikdy hodnota)
@@ -368,6 +374,8 @@ pub fn prenes_zo_suboru_s(
             zaznam.push(format!("zo súboru na karte – {}", text_vysledku(Jazyk::Sk, x)));
         }
     };
+    // H372: výsledky polí (aj chyby tvaru) pre riadky denníka S3/IPTV a samostatný prenos
+    let mut vysledky: Vec<VysledokPola> = Vec::new();
     // 1. tvar všetkého
     let mut d = None;
     let mut plan = None;
@@ -386,6 +394,7 @@ pub fn prenes_zo_suboru_s(
                 }
                 Err(v) => {
                     pridaj(&mut zaznam, &v);
+                    vysledky.extend_from_slice(&v);
                     Some("niektorá hodnota nemá správny tvar – nič sa neprenieslo")
                 }
             },
@@ -411,20 +420,192 @@ pub fn prenes_zo_suboru_s(
                     if v.iter().any(|x| !x.stav.ok()) {
                         chyba = Some("niektorá hodnota sa neuložila");
                     }
+                    vysledky.extend(v);
                 }
                 Err(v) => {
                     pridaj(&mut zaznam, &v);
                     chyba = Some("niektorá hodnota sa neoverila – neuložila sa");
+                    vysledky.extend(v);
                 }
             }
         }
     }
-    let datum = cas_s.map(datum);
-    match prepis_na_mieste(&p, &text_po_prenose(datum.as_deref(), chyba)) {
-        Ok(()) => zaznam.push(format!("súbor {SUBOR_TOKENOV} prepísaný bez tokenov a hesiel")),
-        Err(e) => zaznam.push(format!("súbor {SUBOR_TOKENOV} sa nedá prepísať ({:?})", e.kind())),
+    // H372: chyba v inom poli nezahodí adresu servera S3 ani zdroj IPTV – bez nich je kľúč u používateľa nepoužiteľný
+    // (S3 by sa pýtal adresu, IPTV by bolo prázdne); každá skupina sa skúsi samostatne, ostatné polia ostanú
+    // „všetko alebo nič“ (H79)
+    let mut samostatne: Vec<&'static str> = Vec::new();
+    if chyba.is_some() {
+        for (id, polia) in SAMOSTATNE_SKUPINY {
+            let uz = vysledky.iter().any(|x| x.id == id && x.stav.ok());
+            let z = ZiadostApi {
+                hodnoty: polia
+                    .iter()
+                    .filter_map(|p| ine.hodnota(p).map(|h| (p.to_string(), h.to_string())))
+                    .collect(),
+                odobrat: Vec::new(),
+            };
+            if uz || z.hodnoty.is_empty() {
+                continue;
+            }
+            let Some(mut d) = dalsie() else { continue };
+            let v = match d.priprav(&z) {
+                Ok(mut p) => match d.over(&mut p) {
+                    Ok(()) => d.zapis(p),
+                    Err(v) => v,
+                },
+                Err(v) => v,
+            };
+            if v.iter().any(|x| x.id == id && x.stav.ok()) {
+                samostatne.push(id);
+                zaznam.push(format!("zo súboru na karte – {id}: prenesené samostatne (iné pole malo chybu)"));
+            }
+            vysledky.retain(|x| x.id != id);
+            vysledky.extend(v);
+        }
     }
+    // dôvod, keď pole nemá vlastný výsledok (chyba inde pred overením)
+    let ina = match chyba {
+        Some(t) if t.starts_with("karta s nastaveniami") => "nastavenia_karty_nedostupne",
+        Some(t) if t.starts_with("hodnota nemá správny tvar") => "zly_tvar_tokenu",
+        Some(t) if t.starts_with("uloženie v krabičke") => "ulozenie_tokenov_zlyhalo",
+        _ => "ina_chyba",
+    };
+    let vysledok = |meno: &str, id: &str, polia: &[&str]| {
+        riadok_vysledku(meno, id, polia, &ine, &vysledky, &samostatne, ina)
+    };
+    zaznam.push(vysledok("S3_ADRESA", "s3_adresa", &["s3_adresa"]));
+    if SAMOSTATNE_SKUPINY[1].1.iter().any(|p| ine.hodnota(p).is_some()) {
+        zaznam.push(vysledok("IPTV_ZDROJ", "iptv", SAMOSTATNE_SKUPINY[1].1));
+    }
+    let datum = cas_s.map(datum);
+    // 3. otvor znova a prepíš (vždy, aj pri chybe – token na karte neostane)
+    let nove = text_po_prenose(datum.as_deref(), chyba);
+    let prepisane = m.otvor().and_then(|o| {
+        let p = o.priecinok().join(meno);
+        match std::fs::symlink_metadata(&p) {
+            Ok(md) if md.file_type().is_file() => prepis_na_mieste(&p, &nove),
+            Ok(_) => Err(io::Error::other("nie je obyčajný súbor")),
+            Err(e) => Err(e),
+        }
+    });
+    let prepis = match prepisane {
+        Ok(()) => {
+            zaznam.push(format!("súbor {SUBOR_TOKENOV} prepísaný bez tokenov a hesiel"));
+            "ok".to_string()
+        }
+        Err(e) => {
+            zaznam.push(format!("súbor {SUBOR_TOKENOV} sa nedá prepísať ({:?})", e.kind()));
+            kod_ladenia(&e.kind())
+        }
+    };
+    // H372: súhrn prenosu do denníka – len mená skupín polí, nikdy hodnoty
+    let mut polia: Vec<&str> = Vec::new();
+    if let Ok(z) = &zmeny {
+        for x in z {
+            polia.push(if matches!(x, Zmena::Tmdb(_)) { "tmdb" } else { "sledovanie" });
+        }
+    }
+    for (k, _) in &ine.hodnoty {
+        let k = if k == "s3_adresa" {
+            "s3"
+        } else if k.starts_with("iptv_") {
+            "iptv"
+        } else {
+            k.as_str()
+        };
+        if !polia.contains(&k) {
+            polia.push(k);
+        }
+    }
+    let (stav, dovod) = match chyba {
+        None => ("ok", "ok"),
+        Some(_) if !samostatne.is_empty() => ("ciastocne", ina),
+        Some(_) => ("chyba", ina),
+    };
+    zaznam.push(format!("API_TOKENY prenos={stav} dovod={dovod} polia={} prepis={prepis}", polia.join(",")));
     zaznam
+}
+
+/// **H372 (O1) – krok 1 prenosu:** otvorí 1. oddiel, nájde súbor tokenov (H92: aj odkaz či priečinok s tým menom
+/// – nečíta sa ani neprepisuje), prečíta ho a **kartu zavrie** (koniec bloku). Chýba → zapíše vzor. `Err` = riadky
+/// do záznamu (prenos sa nekoná).
+fn precitaj_subor(m: &dyn MiestoS3) -> Result<(&'static str, Result<String, &'static str>), Vec<String>> {
+    let o = match m.otvor() {
+        Ok(o) => o,
+        Err(e) => {
+            return Err(vec![
+                format!("{CHYBA_PRIPOJENIA} ({:?})", e.kind()),
+                riadok_s3(false, "prvy_oddiel_sa_neda_pripojit"),
+                format!("API_TOKENY prenos=chyba dovod=pripojenie_{} polia=?", kod_ladenia(&e.kind())),
+            ]);
+        }
+    };
+    let d = o.priecinok();
+    let najdeny = [SUBOR_TOKENOV, SUBOR_TOKENOV_WINDOWS]
+        .into_iter()
+        .find_map(|n| std::fs::symlink_metadata(d.join(n)).ok().map(|m| (n, m.file_type().is_file())));
+    let meno = match najdeny {
+        Some((n, true)) => n,
+        Some((_, false)) => {
+            return Err(vec![format!("{SUBOR_TOKENOV} nie je obyčajný súbor – nečíta sa ani neprepisuje")]);
+        }
+        None => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let s3 = riadok_s3(false, "subor_nie_je");
+            let r = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(d.join(SUBOR_TOKENOV))
+                .and_then(|mut f| {
+                    f.write_all(vzor_suboru().as_bytes())?;
+                    f.sync_all()
+                });
+            return Err(vec![
+                match r {
+                    Ok(()) => format!("vzor súboru {SUBOR_TOKENOV} zapísaný na 1. oddiel karty"),
+                    Err(e) => format!("vzor súboru {SUBOR_TOKENOV} sa nedá zapísať ({:?})", e.kind()),
+                },
+                s3,
+                "API_TOKENY prenos=nic dovod=subor_nie_je polia=".to_string(),
+            ]);
+        }
+    };
+    let p = d.join(meno);
+    let text = match std::fs::symlink_metadata(&p) {
+        Ok(md) if md.len() > NAJVIAC_SUBOR => Err("súbor je priveľký"),
+        Ok(_) => std::fs::read(&p)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|_| "súbor sa nedá čítať"),
+        Err(_) => Err("súbor sa nedá čítať"),
+    };
+    drop(o);
+    Ok((meno, text))
+}
+
+/// **H372:** začiatok riadka, keď sa 1. oddiel karty nedal pripojiť (napr. `EBUSY` – iný proces ho práve má
+/// pripojený len na čítanie); volajúci skúsi prenos znova ([`treba_skusit_znova`]).
+pub const CHYBA_PRIPOJENIA: &str = "1. oddiel karty sa nedá pripojiť";
+
+/// **H372:** prenos sa nespustil, lebo 1. oddiel sa nedal pripojiť – súbor ostal nedotknutý, treba skúsiť znova.
+pub fn treba_skusit_znova(zaznam: &[String]) -> bool {
+    zaznam.iter().any(|r| r.starts_with(CHYBA_PRIPOJENIA))
+}
+
+/// **H372:** riadky denníka pri súbore bez hodnôt (vzor, po prenose).
+pub const BEZ_HODNOT: [&str; 2] =
+    ["S3_ADRESA zdroj=ziadna dovod=v_subore_nie_je", "API_TOKENY prenos=nic dovod=v_subore_nie_je polia="];
+
+/// Krátky kód z `Debug` (`ResourceBusy` → `resource_busy`).
+fn kod_ladenia(x: &impl std::fmt::Debug) -> String {
+    let mut k = String::new();
+    for (i, c) in format!("{x:?}").chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            k.push('_');
+        }
+        k.push(c.to_ascii_lowercase());
+    }
+    k
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1951,7 +2132,7 @@ mod skusky {
         assert!(r[0].contains("vzor"), "{r:?}");
         let vzor = std::fs::read_to_string(cesta_suboru(&d)).unwrap();
         assert_eq!(vzor, vzor_suboru());
-        assert!(prenes_zo_suboru(&m, None, &mut uloz).is_empty(), "vzor bez hodnôt – nič");
+        assert_eq!(prenes_zo_suboru(&m, None, &mut uloz), BEZ_HODNOT, "vzor bez hodnôt – nič");
         // tokeny
         let s = vzor
             .replace("tmdb=", &format!("tmdb={KLUC}"))
@@ -1969,7 +2150,7 @@ mod skusky {
         for x in &r {
             assert!(!x.contains(KLUC) && !x.contains(TOKEN), "{x}");
         }
-        assert!(prenes_zo_suboru(&m, None, &mut uloz).is_empty(), "druhý štart nič");
+        assert_eq!(prenes_zo_suboru(&m, None, &mut uloz), BEZ_HODNOT, "druhý štart nič");
         // chyba tvaru: nič sa neuloží, súbor sa prepíše; súbor .txt.txt
         std::fs::remove_file(cesta_suboru(&d)).unwrap();
         std::fs::write(d.join(SUBOR_TOKENOV_WINDOWS), format!("tmdb={TOKEN}\n")).unwrap();
@@ -2041,7 +2222,7 @@ mod skusky {
             crate::s3::adresa_servera(&crate::s3::Priecinok(d.join("S3"))).unwrap().as_deref(),
             Some("http://10.0.0.5:7")
         );
-        assert!(prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove).is_empty(), "druhý štart nič");
+        assert_eq!(prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove), BEZ_HODNOT, "druhý štart nič");
         // zlý tvar (obec vo viacerých krajoch) – nič sa neprenesie, ani token; súbor aj tak prepísaný
         let s = vzor_suboru()
             .replace("tmdb=", &format!("tmdb={KLUC}"))
@@ -2054,6 +2235,176 @@ mod skusky {
         assert!(po.contains("POZOR") && !po.contains(HESLO) && !po.contains(KLUC), "{po}");
         assert!(r.iter().any(|x| x.contains("Počasie – obec: obec je vo viacerých krajoch")), "{r:?}");
         assert_eq!(dalsie_zo_suboru(&vzor_suboru()), ZiadostApi::default(), "vzor nič nemení");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H372 – celá cesta S3 `https://` bez portu (krabička):** 1. oddiel kľúča presne ako po skúške Zapisovača
+    /// (`sadic`: `h372_s3_https_cela_cesta` – „Pre používateľa“ s `https://example.org`, „Zapísať“ s prázdnym poľom)
+    /// → KLÍČ pri štarte prenesie adresu do slotu `server` S3 (vlákno S3 potom hlási „server áno, nespárované“ –
+    /// Domov → S3 ukáže párovanie) aj IPTV; riadok `S3_ADRESA zdroj=subor dovod=prenesena` bez adresy. Chyba iného
+    /// poľa (obec vo viacerých krajoch) adresu S3 ani IPTV nezahodí (`prenesena_samostatne`); súbor bez adresy →
+    /// `zdroj=ziadna`.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h372_s3_adresa_z_obrazu_pouzivatela() {
+        use crate::nastavenia_krabicky::{DalsieNastavenia, skusky::dalsie};
+        const NA_KLUCI: &str = include_str!("../data/skuska-h372-api-tokeny.txt");
+        // (v repozitári LF – .gitattributes; Zapisovač píše CRLF, krabička číta oba)
+        assert!(
+            NA_KLUCI.lines().any(|r| r.trim_end() == "s3_adresa=https://example.org"),
+            "súbor zo Zapisovača"
+        );
+        assert_eq!(crate::s3::over_adresu("https://example.org").as_deref(), Ok("https://example.org"));
+        let d = docasny("subor-h372");
+        let koren = d.join("koren");
+        let m = crate::s3::Priecinok(koren.clone());
+        let s3 = crate::s3::Priecinok(d.join("S3"));
+        let mut uloz = |_: &Zmena| -> Result<(), String> { Ok(()) };
+        let otazky = Arc::new(Mutex::new(Vec::new()));
+        let mut nove = || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, otazky.clone()) });
+        for (subor, dovod) in [
+            (NA_KLUCI.to_string(), "prenesena"),
+            (NA_KLUCI.replace("pocasie_obec=", "pocasie_obec=Belá"), "prenesena_samostatne"),
+        ] {
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&koren).unwrap();
+            std::fs::write(koren.join("SKLENIK.TXT"), "# x\nrezim=pouzivatel\n").unwrap();
+            assert_eq!(crate::s3::adresa_servera(&s3).unwrap(), None);
+            std::fs::write(koren.join(SUBOR_TOKENOV), &subor).unwrap();
+            let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+            assert!(r.contains(&format!("S3_ADRESA zdroj=subor dovod={dovod}")), "{r:?}");
+            assert!(r.contains(&format!("IPTV_ZDROJ zdroj=subor dovod={dovod}")), "{r:?}");
+            assert_eq!(
+                crate::s3::adresa_servera(&s3).unwrap().as_deref(),
+                Some("https://example.org"),
+                "S3 má server ({dovod})"
+            );
+            let iptv = std::fs::read_dir(d.join("IPTV")).map(|r| r.count()).unwrap_or(0);
+            assert!(iptv > 0, "IPTV uložené ({dovod}): {r:?}");
+            for x in &r {
+                assert!(
+                    !x.contains("example.org") && !x.contains("iptv.example") && !x.contains("heslo-iptv"),
+                    "{x}"
+                );
+            }
+            let po = std::fs::read_to_string(koren.join(SUBOR_TOKENOV)).unwrap();
+            assert!(!po.contains("example.org") && !po.contains("heslo-iptv"), "{po}");
+        }
+        assert!(otazky.lock().unwrap().is_empty(), "S3 zo súboru bez otázky do siete");
+        // druhý štart: súbor bez adresy – adresa ostane, denník povie prečo zo súboru nič
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert_eq!(r, BEZ_HODNOT);
+        assert_eq!(crate::s3::adresa_servera(&s3).unwrap().as_deref(), Some("https://example.org"));
+        // zlý tvar samotnej adresy – dôvod v denníku
+        std::fs::write(koren.join(SUBOR_TOKENOV), "s3_adresa=http://\r\ntmdb=\r\n").unwrap();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+        assert!(r.contains(&"S3_ADRESA zdroj=ziadna dovod=zly_tvar".to_string()), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H372 (O1/O2, nález Fable):** prenos so skúšobnými miestami, ktoré pri otvorení **držia zámok karty** ako
+    /// skutočná karta – uloženie (S3, IPTV, Wi-Fi, sledovanie) otvára kartu samo; pred opravou vlákno navždy viselo
+    /// (súbor neprepísaný, nič neuložené). Súbory H68 (tokeny), H79 (S3, IPTV, Wi-Fi, jazyky) a H339/H372 (kľúč
+    /// u používateľa) – každý do 10 s, uložené a prepísané, bez riadka `KARTA_VNORENE`.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h372_prenos_so_zamkom_karty() {
+        use crate::nastavenia_krabicky::{
+            DalsieNastavenia,
+            skusky::{dalsie, miesta_so_zamkom},
+        };
+        let h79 = vzor_suboru()
+            .replace("tmdb=", &format!("tmdb={KLUC}"))
+            .replace("s3_adresa=", "s3_adresa=10.0.0.5:7")
+            .replace("iptv_adresa=", "iptv_adresa=iptv.example:8080")
+            .replace("iptv_meno=", "iptv_meno=pouzivatel")
+            .replace("iptv_heslo=", "iptv_heslo=heslo-iptv-77")
+            .replace("jazyky_titulkov=", "jazyky_titulkov=odobrat")
+            .replace("wifi=", "wifi=Domov")
+            .replace("wifi_heslo=", "wifi_heslo=heslo-wifi-tajne-42");
+        for (meno, subor) in [
+            ("h68", format!("tmdb={KLUC}\r\n")),
+            ("h79", h79),
+            ("h372", include_str!("../data/skuska-h372-api-tokeny.txt").to_string()),
+        ] {
+            let d = docasny(&format!("zamok-{meno}"));
+            let koren = d.join("koren");
+            std::fs::create_dir_all(&koren).unwrap();
+            std::fs::write(koren.join("SKLENIK.TXT"), "# x\nmeno=obyvacka\nrezim=pouzivatel\n").unwrap();
+            std::fs::write(koren.join(SUBOR_TOKENOV), &subor).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dd = d.clone();
+            std::thread::spawn(move || {
+                let m = crate::s3::PriecinokSoZamkom(dd.join("koren"));
+                let sled = crate::s3::PriecinokSoZamkom(dd.join("SLEDOVANIE"));
+                // ako `pozrete::zmen` → `uloz_na_kartu`: uloženie tokenu otvára kartu
+                let mut uloz = |z: &Zmena| -> Result<(), String> {
+                    let o = sled.otvor().map_err(|e| format!("{:?}", e.kind()))?;
+                    std::fs::write(o.priecinok().join("zmena.txt"), z.popis()).map_err(|e| e.to_string())
+                };
+                let otazky = Arc::new(Mutex::new(Vec::new()));
+                let mut nove = || {
+                    Some(DalsieNastavenia {
+                        zo_suboru: true,
+                        miesta: miesta_so_zamkom(&dd),
+                        ..dalsie(&dd, otazky.clone())
+                    })
+                };
+                let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+                let _ = tx.send((r, crate::s3::vlakno_drzi_kartu()));
+            });
+            let (r, drzi) =
+                rx.recv_timeout(Duration::from_secs(10)).expect("prenos visí – vnorené otvorenie karty");
+            assert!(!drzi, "{meno}: karta ostala zamknutá");
+            assert!(r.iter().any(|x| x.starts_with("API_TOKENY prenos=ok")), "{meno}: {r:?}");
+            assert!(r.iter().all(|x| !x.contains("sa neuložil") && !x.contains("nedá")), "{meno}: {r:?}");
+            let po = std::fs::read_to_string(koren.join(SUBOR_TOKENOV)).unwrap();
+            assert!(po.contains("prenesené do krabičky") && !po.contains(KLUC), "{meno}: {po}");
+            if meno != "h68" {
+                assert!(
+                    crate::s3::adresa_servera(&crate::s3::Priecinok(d.join("S3"))).unwrap().is_some(),
+                    "{meno}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        // vnorené otvorenie v tom istom vlákne: chyba, nie visenie
+        let d = docasny("zamok-vnorene");
+        let a = crate::s3::PriecinokSoZamkom(d.join("a"));
+        let o = a.otvor().unwrap();
+        let e = crate::s3::PriecinokSoZamkom(d.join("b")).otvor().unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        drop(o);
+        assert!(crate::s3::PriecinokSoZamkom(d.join("b")).otvor().is_ok(), "po zatvorení znova áno");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H372 – idempotencia:** výpadok prúdu po uložení, pred prepisom súboru → pri ďalšom štarte sa ten istý súbor
+    /// prenesie znova; IPTV ostane **jeden** zdroj, S3 tá istá adresa.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h372_opakovany_prenos_bez_druheho_zdroja_iptv() {
+        use crate::nastavenia_krabicky::{DalsieNastavenia, skusky::dalsie};
+        let subor = include_str!("../data/skuska-h372-api-tokeny.txt");
+        let d = docasny("idempotencia");
+        let koren = d.join("koren");
+        std::fs::create_dir_all(&koren).unwrap();
+        let m = crate::s3::Priecinok(koren.clone());
+        let mut uloz = |_: &Zmena| -> Result<(), String> { Ok(()) };
+        let mut nove =
+            || Some(DalsieNastavenia { zo_suboru: true, ..dalsie(&d, Arc::new(Mutex::new(Vec::new()))) });
+        for _ in 0..3 {
+            std::fs::write(koren.join(SUBOR_TOKENOV), subor).unwrap();
+            let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
+            assert!(r.iter().any(|x| x.starts_with("API_TOKENY prenos=ok")), "{r:?}");
+        }
+        let mut u = crate::iptv::UlozenieIptv(crate::nastavenia_krabicky::skusky::miesta(&d).iptv);
+        let zoznam = lyra_iptv::ZoznamZdrojov::nacitaj(&mut u).unwrap();
+        assert_eq!(zoznam.zdroje.len(), 1, "jeden zdroj IPTV");
+        assert_eq!(
+            crate::s3::adresa_servera(&crate::s3::Priecinok(d.join("S3"))).unwrap().as_deref(),
+            Some("https://example.org")
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

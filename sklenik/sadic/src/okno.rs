@@ -15,6 +15,7 @@ use crate::disk::{self, InfoDisku};
 use crate::formatuj::{Formatovanie, System};
 use crate::kluc_pouzivatela as kl;
 use crate::nastavenie_krabicky as nk;
+use crate::obraz_pouzivatela as op;
 use crate::oddiely::Schema;
 use crate::platforma;
 use crate::texty::{self, Trojica as _};
@@ -24,7 +25,7 @@ use sklenik_karta::{Nastavenie, navrhni_meno};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -420,6 +421,11 @@ const ID_POUZIVATEL: i32 = 137;
 /// **H357, H364:** „Pri prvom štarte sa opýtať na hlásenia chýb“ – do obrazu pre používateľa (`hlasenia_von=`),
 /// predvolene nie; súhlas sám dáva až človek na krabičke.
 const ID_HLASENIA: i32 = 138;
+/// **H370:** IPTV na hlavnej záložke (nápisy 217, 218) – server Xtream alebo zoznam M3U, používateľ, heslo v poradí
+/// [`kl::POLIA_IPTV`]; to isté nastavenie ako polia karty Setup (zrkadlí [`zrkadli_iptv`]). Nápis 219 pod obcou.
+const ID_IPTV_ADRESA: i32 = 142;
+const ID_IPTV_MENO: i32 = 143;
+const ID_IPTV_HESLO: i32 = 144;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -447,7 +453,9 @@ const SIRKA: i32 = 600;
 /// Posun obsahu záložky „Zápis karty“ pod pás záložiek (H69).
 const POSUN: i32 = 36;
 /// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Pri prvom štarte sa opýtať na hlásenia chýb“ (H364).
-const VYSKA: i32 = 694 + POSUN;
+/// H370: o 22 bodov (IPTV v dvoch riadkoch, Wi-Fi a heslo v jednom, nápoveda pod obcou, riadky po 32 bodoch) –
+/// tlačidlá zápisu ostanú pri 150 % na obrazovke 1920 × 1080 (spodok 640 bodov + lišta okna).
+const VYSKA: i32 = 716 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
 /// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
@@ -471,6 +479,9 @@ const VSETKY: &[i32] = &[
     214,
     215,
     216,
+    217,
+    218,
+    219,
     ID_OBRAZ,
     ID_VYBER,
     ID_KARTA,
@@ -479,6 +490,9 @@ const VSETKY: &[i32] = &[
     ID_WIFI,
     ID_HESLO,
     ID_S3,
+    ID_IPTV_ADRESA,
+    ID_IPTV_MENO,
+    ID_IPTV_HESLO,
     ID_OBEC,
     ID_OBEC_VYBER,
     ID_JAZYK,
@@ -512,43 +526,53 @@ const VSETKY: &[i32] = &[
     ID_SUCET,
 ];
 
-/// Rozloženie jednoduchého režimu: (id, x, y, šírka, výška) v logických bodoch (pri 96 DPI).
+/// Rozloženie jednoduchého režimu: (id, x, y, šírka, výška) v logických bodoch (pri 96 DPI). Pri zoznamoch
+/// (COMBOBOX) je výška vrátane rozbalenej ponuky – v okne je zoznam vysoký ako riadok. **H370:** bez prekrytia a vo
+/// vnútri okna overí `kluc_pouzivatela::skusky::h370_rozlozenie_zapisu_bez_prekrytia` (aj pri 125 % a 150 %).
 const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (201, 24, 110, 552, 24),
     (ID_OBRAZ, 24, 140, 430, 24),
     (ID_VYBER, 464, 136, 112, 30),
-    (202, 24, 184, 552, 24),
-    (ID_KARTA, 24, 212, 430, 240),
-    (ID_OBNOV, 464, 210, 112, 30),
-    (203, 24, 258, 552, 24),
-    (211, 24, 292, 120, 24),
-    (ID_MENO, 150, 288, 426, 28),
-    (212, 24, 326, 120, 24),
-    (ID_WIFI, 150, 322, 426, 28),
-    (213, 24, 360, 120, 24),
-    (ID_HESLO, 150, 356, 426, 28),
-    // H339: adresa servera S3; obec pre počasie – písať vľavo, vybrať v ponuke vpravo
-    (215, 24, 394, 120, 24),
-    (ID_S3, 150, 390, 426, 28),
-    (216, 24, 428, 120, 24),
-    (ID_OBEC, 150, 424, 170, 28),
-    (ID_OBEC_VYBER, 328, 424, 248, 300),
-    (214, 24, 462, 120, 24),
-    (ID_JAZYK, 150, 458, 220, 200),
-    (ID_ZBERAC, 386, 460, 190, 24),
-    (ID_ZACHOVAT, 150, 488, 230, 22),
-    (ID_PRVY_1GIB, 386, 488, 190, 22),
+    (202, 24, 174, 552, 24),
+    (ID_KARTA, 24, 202, 430, 240),
+    (ID_OBNOV, 464, 200, 112, 30),
+    (203, 24, 240, 552, 24),
+    // H370: riadky po 32 bodoch; sieť a heslo Wi-Fi v jednom riadku
+    (211, 24, 274, 120, 24),
+    (ID_MENO, 150, 270, 426, 28),
+    (212, 24, 306, 120, 24),
+    (ID_WIFI, 150, 302, 210, 28),
+    (ID_HESLO, 366, 302, 210, 28),
+    // H339: adresa servera S3
+    (215, 24, 338, 120, 24),
+    (ID_S3, 150, 334, 426, 28),
+    // H370: IPTV – server alebo M3U; používateľ a heslo (Xtream) v jednom riadku
+    (217, 24, 370, 120, 24),
+    (ID_IPTV_ADRESA, 150, 366, 426, 28),
+    (218, 24, 402, 120, 24),
+    (ID_IPTV_MENO, 150, 398, 210, 28),
+    (ID_IPTV_HESLO, 366, 398, 210, 28),
+    // H339: obec pre počasie – písať vľavo, vybrať v ponuke vpravo; H370: pod ňou „nevyplnené – krabička sa opýta“
+    (216, 24, 434, 120, 24),
+    (ID_OBEC, 150, 430, 170, 28),
+    (ID_OBEC_VYBER, 328, 430, 248, 300),
+    (219, 150, 459, 426, 18),
+    (214, 24, 484, 120, 24),
+    (ID_JAZYK, 150, 480, 220, 200),
+    (ID_ZBERAC, 386, 482, 190, 24),
+    (ID_ZACHOVAT, 150, 510, 230, 22),
+    (ID_PRVY_1GIB, 386, 510, 190, 22),
     // H357, H364: otázka na hlásenia chýb pri prvom štarte pre „Pre používateľa“ (predvolene nezaškrtnutá)
-    (ID_HLASENIA, 150, 514, 426, 22),
+    (ID_HLASENIA, 150, 536, 426, 22),
     // H340: Zapísať užšie – vedľa neho „Pre používateľa“
-    (ID_ZAPIS, 24, 542, 180, 40),
-    (ID_POUZIVATEL, 212, 542, 112, 40),
-    (ID_HYBRID, 332, 542, 120, 40),
-    (ID_OBRAZY, 460, 542, 116, 40),
-    (ID_PRIEBEH, 24, 590, 552, 12),
-    (ID_STAV, 24, 610, 552, 44),
-    (ID_PATA, 24, 662, 430, 22),
-    (ID_ROZSIRENE, 464, 658, 112, 28),
+    (ID_ZAPIS, 24, 564, 180, 40),
+    (ID_POUZIVATEL, 212, 564, 112, 40),
+    (ID_HYBRID, 332, 564, 120, 40),
+    (ID_OBRAZY, 460, 564, 116, 40),
+    (ID_PRIEBEH, 24, 612, 552, 12),
+    (ID_STAV, 24, 632, 552, 44),
+    (ID_PATA, 24, 684, 430, 22),
+    (ID_ROZSIRENE, 464, 680, 112, 28),
 ];
 
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
@@ -737,7 +761,19 @@ struct Stav {
     jazyk_karty_zmeneny: bool,
     /// H339: ponuka obcí pre počasie (položky zoznamu `ID_OBEC_VYBER` v tom istom poradí)
     obce_ponuka: Vec<kl::ObecZoznamu>,
+    /// **H370:** nastavenia vybraného obrazu u používateľa (`…-pouzivatel.img`) – okno ich predvyplní; pri zápise
+    /// ostane z obrazu to, čo používateľ v okne nezmenil
+    z_obrazu: Option<op::ZObrazu>,
 }
+
+/// **H370:** používateľ zmenil pole IPTV (klávesnicou) od výberu obrazu – programové vyplnenie (DPAPI, zrkadlenie
+/// počas neho) sa nepočíta ([`PROGRAM_PISE`]).
+static IPTV_ZMENENE: AtomicBool = AtomicBool::new(false);
+/// **H370:** okno práve samo vypĺňa polia (EN_CHANGE nie je zmena používateľa).
+static PROGRAM_PISE: AtomicBool = AtomicBool::new(false);
+/// **H372:** polia karty Setup, ktoré používateľ zmenil (klávesnicou) od výberu obrazu – bit `i` = `nk::POLIA[i]`.
+/// Pri obraze u používateľa prepíše hodnotu obrazu len zmenené pole ([`kl::ponechaj_z_obrazu`]).
+static SETUP_ZMENENE: AtomicU64 = AtomicU64::new(0);
 
 /// H69: výsledok práce siete karty Setup (z vlákna do okna).
 enum Siet {
@@ -951,7 +987,7 @@ fn rozloz(s: &mut Stav) {
         let font = match id {
             201..=203 | 301..=304 | 421..=423 => s.fonty[1],
             ID_ZAPIS | ID_S_ULOZ => s.fonty[2],
-            ID_PATA | ID_ROZBOR | ID_S_POPIS | ID_S_STAV => s.fonty[3],
+            ID_PATA | ID_ROZBOR | ID_S_POPIS | ID_S_STAV | 219 => s.fonty[3],
             _ => s.fonty[0],
         };
         let d = s.dpi;
@@ -1018,16 +1054,71 @@ fn vybrany_disk(s: &Stav) -> Option<InfoDisku> {
 }
 
 fn nastav_obraz(s: &mut Stav, p: Option<PathBuf>) {
+    let novy = s.obraz != p;
     s.obraz = p;
     let t =
         s.obraz.as_ref().map_or(tx(s.jazyk, "okno.ziadny_obraz").to_string(), |p| p.display().to_string());
     nastav_text(prvok(s.hwnd, ID_OBRAZ), &t);
+    if novy {
+        s.z_obrazu = s.obraz.as_deref().and_then(op::nacitaj_zo_suboru);
+        predvypln_z_obrazu(s);
+    }
 }
 
-fn vyber_subor(hwnd: Hwnd, filter: &str, nadpis: &str) -> Option<PathBuf> {
+/// **H370 – obraz u používateľa:** jazyk krabičky, otázka na hlásenia chýb, obec a server S3 z obrazu do polí okna;
+/// IPTV len nápoveda „zadané v obraze“ (hodnoty ani heslo sa neukazujú). Čo používateľ potom nezmení, zapíše sa
+/// z obrazu ([`op::jazyk_zapisu`], [`kl::iptv_z_obrazu`]).
+fn predvypln_z_obrazu(s: &mut Stav) {
+    IPTV_ZMENENE.store(false, Ordering::Relaxed);
+    SETUP_ZMENENE.store(0, Ordering::Relaxed);
+    napoveda_iptv(s);
+    let Some(z) = s.z_obrazu.clone() else { return };
+    let h = s.hwnd;
+    PROGRAM_PISE.store(true, Ordering::Relaxed);
+    if let Some(i) = JAZYKY.iter().position(|(_, k)| *k == z.jazyk) {
+        // SAFETY: náš prvok.
+        unsafe { SendMessageW(prvok(h, ID_JAZYK), CB_SETCURSEL, i, 0) };
+    }
+    s.jazyk_karty_zmeneny = false;
+    // SAFETY: náš prvok.
+    unsafe { SendMessageW(prvok(h, ID_HLASENIA), BM_SETCHECK, usize::from(z.hlasenia_von), 0) };
+    // H372: kľúč u používateľa je nový – „Zachovať nastavenia karty“ predvolene vypnuté (staré údaje kľúča by
+    // prepísali nastavenia obrazu); používateľ ho môže zapnúť
+    // SAFETY: náš prvok.
+    unsafe { SendMessageW(prvok(h, ID_ZACHOVAT), BM_SETCHECK, 0, 0) };
+    if let Some(a) = &z.s3_adresa {
+        nastav_text(prvok(h, ID_S3), a);
+    }
+    if let Some(p) = &z.poloha {
+        let t = kl::obec_z_polohy(kl::OBCE, p).map_or_else(|| p.obec.clone(), |o| o.popis());
+        nastav_text(prvok(h, ID_OBEC), &t);
+        obnov_ponuku_obci(s);
+    }
+    PROGRAM_PISE.store(false, Ordering::Relaxed);
+}
+
+/// **H370:** nápoveda polí IPTV hlavnej záložky – pri obraze u používateľa s IPTV „zadané v obraze – prázdne = bez
+/// zmeny“, inak bežná.
+fn napoveda_iptv(s: &Stav) {
+    let v_obraze = s.z_obrazu.as_ref().is_some_and(|z| z.iptv);
+    for (id, kluc) in [
+        (ID_IPTV_ADRESA, "okno.napoveda.iptv_adresa"),
+        (ID_IPTV_MENO, "okno.napoveda.iptv_meno"),
+        (ID_IPTV_HESLO, "okno.napoveda.iptv_heslo"),
+    ] {
+        let n = w(tx(s.jazyk, if v_obraze { "okno.napoveda.iptv_v_obraze" } else { kluc }));
+        // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
+        unsafe { SendMessageW(prvok(s.hwnd, id), EM_SETCUEBANNER, 0, n.as_ptr() as isize) };
+    }
+}
+
+/// Výber súboru (GetOpenFileNameW). **H370:** `priecinok` = počiatočný priečinok (lpstrInitialDir – priečinok práve
+/// vybraného obrazu, [`crate::obraz_pouzivatela::priecinok_vyberu`]); `None` = posledný použitý (Windows).
+fn vyber_subor(hwnd: Hwnd, filter: &str, nadpis: &str, priecinok: Option<PathBuf>) -> Option<PathBuf> {
     let mut buf = vec![0u16; 1024];
     let filter: Vec<u16> = filter.encode_utf16().collect();
     let nadpis = w(nadpis);
+    let priecinok = priecinok.map(|p| w(&p.display().to_string()));
     let mut o = OpenFileNameW {
         velkost: std::mem::size_of::<OpenFileNameW>() as u32,
         vlastnik: hwnd,
@@ -1040,7 +1131,7 @@ fn vyber_subor(hwnd: Hwnd, filter: &str, nadpis: &str) -> Option<PathBuf> {
         max_subor: buf.len() as u32,
         nazov_suboru: std::ptr::null_mut(),
         max_nazov: 0,
-        pociatocny: std::ptr::null(),
+        pociatocny: priecinok.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
         nadpis: nadpis.as_ptr(),
         priznaky: 0x1000 | 0x800 | 0x8_0000 | 0x8 | 0x4,
         posun_suboru: 0,
@@ -1070,6 +1161,9 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_WIFI,
         ID_HESLO,
         ID_S3,
+        ID_IPTV_ADRESA,
+        ID_IPTV_MENO,
+        ID_IPTV_HESLO,
         ID_OBEC,
         ID_OBEC_VYBER,
         ID_JAZYK,
@@ -1237,6 +1331,9 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (214, "okno.jazyk"),
         (215, "okno.s3"),
         (216, "okno.obec"),
+        (217, "okno.iptv"),
+        (218, "okno.iptv_prihlasenie"),
+        (219, "okno.obec_nevyplnena"),
         (ID_VYBER, "okno.vybrat"),
         (ID_OBNOV, "okno.obnovit"),
         (ID_ZBERAC, "okno.zberac"),
@@ -1271,6 +1368,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
         unsafe { SendMessageW(prvok(h, id), EM_SETCUEBANNER, 0, n.as_ptr() as isize) };
     }
+    napoveda_iptv(s);
     let ulohy: Vec<&str> = ULOHY.iter().map(|k| tx(j, k)).collect();
     napln_zoznam(h, ID_ULOHA, &ulohy, Some(s.uloha));
     let systemy: Vec<&str> = crate::formatuj::PONUKA.iter().map(|&x| system_v_ponuke(j, x)).collect();
@@ -1323,7 +1421,8 @@ fn zmen_jazyk(s: &mut Stav, j: nk::Jazyk) {
         // nepodarené uloženie nevadí – okno ostane v zvolenom jazyku do zatvorenia
         let _ = texty::uloz_jazyk(&c, j);
     }
-    if !s.jazyk_karty_zmeneny {
+    // H370: jazyk z obrazu u používateľa ostáva, kým ho používateľ nezmení
+    if !s.jazyk_karty_zmeneny && s.z_obrazu.is_none() {
         // SAFETY: náš prvok.
         unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_SETCURSEL, jazyk_karty(j), 0) };
     }
@@ -1375,6 +1474,7 @@ fn nastav_vysku(s: &Stav) {
 /// H69: prepne záložku „Zápis karty“ ↔ „Nastavenie krabičky (Setup)“.
 fn prepni_zalozku(s: &mut Stav, setup: bool) {
     s.setup = setup;
+    prenes_iptv(s.hwnd, setup);
     // SAFETY: náš prvok.
     unsafe { SendMessageW(prvok(s.hwnd, ID_ZALOZKY), TCM_SETCURSEL, usize::from(setup), 0) };
     if setup && s.meno_sluzby.is_none() {
@@ -1424,14 +1524,20 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     }
     // H339: adresa servera S3 a obec pre počasie z tejto záložky (adresa z okna má prednosť pred kartou Setup)
     let obec = obec_okna(s).map_err(|e| txs(j, "okno.chyba.obec", &[("chyba", &texty::preloz(j, e))]))?;
+    let setup = kl::iptv_z_obrazu(&setup, iptv_ostava_z_obrazu(s));
     let setup = kl::hodnoty_kluca(&setup, &text(prvok(s.hwnd, ID_S3)), obec.as_ref())
         .map_err(|e| txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]))?;
+    // H372: obraz u používateľa – hodnotu obrazu prepíše len pole, ktoré používateľ v okne zmenil
+    let setup = zasada_obrazu(s, &setup);
     // H69: API tokeny z karty Setup – tvar sa overí pred zápisom (zapíšu sa po ňom do API-TOKENY.TXT)
     nk::text_tokenov(&setup).map_err(|e| txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]))?;
     // H79: Wi-Fi ide do SKLENIK.TXT (vyššie), do API-TOKENY.TXT ostatné polia
     let tokeny = nk::popis_karty(s.jazyk, &nk::bez_wifi(&setup));
     // SAFETY: náš prvok.
     let jk = unsafe { SendMessageW(prvok(s.hwnd, ID_JAZYK), CB_GETCURSEL, 0, 0) }.clamp(0, 2) as usize;
+    // H370: obraz u používateľa – jazyk z obrazu, kým ho používateľ v okne nezmenil
+    let kod = op::jazyk_zapisu(JAZYKY[jk].1, s.jazyk_karty_zmeneny, s.z_obrazu.as_ref());
+    let jk = JAZYKY.iter().position(|(_, k)| *k == kod).unwrap_or(jk);
     let mut arg = vec![format!("jazyk={}", JAZYKY[jk].1)];
     if !meno.is_empty() {
         arg.push(format!("meno={meno}"));
@@ -1447,16 +1553,26 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if server {
         arg.push("rola=zberac".into());
     }
-    let nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
+    let mut nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
         .map_err(|e| txs(j, "okno.chyba.nastavenie", &[("chyba", &texty::preloz(j, &e))]))?;
+    // H370: otázka na hlásenia chýb pri obraze u používateľa – pole okna (predvyplnené z obrazu)
+    if s.z_obrazu.is_some() {
+        nastavenie.hlasenia_von = Some(zaskrtnute(s, ID_HLASENIA));
+    }
     // H97: potvrdenie – ktorý disk a že sa zmaže všetko (vo všetkých jazykoch)
     let nazov_disku = popis_disku(j, &disk);
-    let mut zhrnutie = format!(
-        "{}\n{}\n\n{}",
-        txs(j, "okno.potvrd.zapis", &[("disk", &nazov_disku)]),
-        txs(j, "okno.potvrd.zmaze_kartu", &[("disk", &nazov_disku)]),
-        txs(j, "okno.potvrd.meno", &[("meno", if meno.is_empty() { "–" } else { &meno })])
-    );
+    // H372: kľúč u používateľa bez adresy S3 alebo IPTV (ani v obraze, ani v okne) – výstraha na začiatku
+    let vystraha = s.z_obrazu.as_ref().map_or_else(String::new, |z| {
+        let iptv = z.iptv || kl::POLIA_IPTV.iter().any(|id| setup.hodnota(id).is_some());
+        kl::vystraha_chyba(j, z.s3_adresa.is_some() || setup.hodnota("s3_adresa").is_some(), iptv)
+    });
+    let mut zhrnutie = vystraha
+        + &format!(
+            "{}\n{}\n\n{}",
+            txs(j, "okno.potvrd.zapis", &[("disk", &nazov_disku)]),
+            txs(j, "okno.potvrd.zmaze_kartu", &[("disk", &nazov_disku)]),
+            txs(j, "okno.potvrd.meno", &[("meno", if meno.is_empty() { "–" } else { &meno })])
+        );
     if !meno.is_empty() && meno != meno_text.trim() {
         zhrnutie += &format!("  {}", txs(j, "okno.potvrd.upravene", &[("povodne", meno_text.trim())]));
     }
@@ -1873,21 +1989,24 @@ fn obrazy_hotovo(hwnd: Hwnd) {
 const DRUH_POUZIVATEL: u8 = 5;
 
 /// Výsledok prípravy (z vlákna do okna): v poriadku, text bez hodnôt.
-static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String)>> = Mutex::new(None);
+/// **H370:** pri úspechu aj cesta nového obrazu – okno ho samo vyberie (stačí stlačiť Zapísať).
+static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String, Option<PathBuf>)>> = Mutex::new(None);
 
 /// **„Pre používateľa“** – z vybraného obrazu nový súbor `…-pouzivatel.img` vedľa neho ([`crate::obraz_pouzivatela`]):
-/// `rezim=pouzivatel`, IPTV a ostatné polia karty Setup (bez Wi-Fi), adresa servera S3 z tejto záložky, meno a ikona
-/// S3 z `_domov`. Pred prípravou upozornenie, že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako
-/// WM_POUZIVATEL.
+/// `rezim=pouzivatel`, **H370:** IPTV, adresa servera S3, jazyk krabičky a obec (POLOHA.TXT) z tejto záložky,
+/// ostatné polia karty Setup (bez Wi-Fi a bez `pocasie_obec`), meno a ikona S3 z `_domov`. Pred prípravou upozornenie,
+/// že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako WM_POUZIVATEL.
 fn klik_pouzivatel(hwnd: Hwnd) {
-    let Some((obraz, j, pracuje, setup, s3, hlasenia)) = s_stavom(|s| {
+    let Some((obraz, j, pracuje, setup, s3, hlasenia, jk, obec)) = s_stavom(|s| {
         (
             s.obraz.clone(),
             s.jazyk,
             s.pracuje,
-            hodnoty_setup(s),
+            kl::s_iptv(&hodnoty_setup(s), &iptv_hlavnej(s)),
             text(prvok(s.hwnd, ID_S3)),
             zaskrtnute(s, ID_HLASENIA),
+            vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
+            obec_okna(s),
         )
     }) else {
         return;
@@ -1899,10 +2018,21 @@ fn klik_pouzivatel(hwnd: Hwnd) {
         sprava(hwnd, tx(j, "okno.chyba.najprv_obraz"), MB_ICONWARNING);
         return;
     };
+    // H370: obec pre počasie z hlavnej záložky do obrazu (POLOHA.TXT) – chyba obce hneď
+    let obec = match obec {
+        Ok(o) => o,
+        Err(e) => {
+            sprava(hwnd, &txs(j, "okno.chyba.obec", &[("chyba", &texty::preloz(j, e))]), MB_ICONWARNING);
+            return;
+        }
+    };
+    let volby = op::Volby {
+        hlasenia_von: hlasenia,
+        jazyk: Some(JAZYKY[jk].1.to_string()),
+        poloha: obec.as_ref().and_then(kl::ObecZoznamu::poloha),
+    };
     // tvar hodnôt hneď (chyba bez hodnôt – preklad z katalógu)
-    let h = match kl::hodnoty_kluca(&setup, &s3, None)
-        .and_then(|h| nk::text_tokenov(&nk::bez_wifi(&h)).map(|_| nk::bez_wifi(&h)))
-    {
+    let h = match kl::hodnoty_obrazu_pouzivatela(&setup, &s3).and_then(|h| nk::text_tokenov(&h).map(|_| h)) {
         Ok(h) => h,
         Err(e) => {
             sprava(hwnd, &txs(j, "okno.chyba.setup", &[("chyba", &texty::preloz(j, e))]), MB_ICONWARNING);
@@ -1930,8 +2060,16 @@ fn klik_pouzivatel(hwnd: Hwnd) {
                 "hlasenia",
                 tx(j, if hlasenia { "okno.pouzivatel.hlasenia_ano" } else { "okno.pouzivatel.hlasenia_nie" }),
             ),
+            ("jazyk", JAZYKY[jk].0),
+            (
+                "obec",
+                &obec.as_ref().map_or_else(|| tx(j, "okno.pouzivatel.obec_nie").to_string(), |o| o.popis()),
+            ),
         ],
     );
+    // H372: výstraha, keď obrazu chýba adresa S3 alebo IPTV
+    let iptv = kl::POLIA_IPTV.iter().any(|id| h.hodnota(id).is_some());
+    let otazka = kl::vystraha_chyba(j, h.hodnota("s3_adresa").is_some(), iptv) + &otazka;
     if sprava(hwnd, &otazka, MB_OKCANCEL | MB_ICONWARNING) != 1 {
         return;
     }
@@ -1950,7 +2088,7 @@ fn klik_pouzivatel(hwnd: Hwnd) {
     });
     std::thread::spawn(move || {
         let teraz = crate::oddiely::teraz() as i64;
-        let v = crate::obraz_pouzivatela::priprav(&obraz, &ciel, &h, "", domov.as_ref(), hlasenia, teraz);
+        let v = crate::obraz_pouzivatela::priprav(&obraz, &ciel, &h, "", domov.as_ref(), &volby, teraz);
         let vysledok = match v {
             Ok(p) => (
                 true,
@@ -1960,8 +2098,9 @@ fn klik_pouzivatel(hwnd: Hwnd) {
                     p.obraz.display(),
                     p.riadky.iter().map(|r| format!("✓ {r}")).collect::<Vec<_>>().join("\n")
                 ),
+                Some(p.obraz),
             ),
-            Err(e) => (false, format!("{}\n{e}", tx(j, "okno.pouzivatel.chyba"))),
+            Err(e) => (false, format!("{}\n{e}", tx(j, "okno.pouzivatel.chyba")), None),
         };
         if let Ok(mut g) = VYSLEDOK_POUZIVATELA.lock() {
             *g = Some(vysledok);
@@ -1973,7 +2112,7 @@ fn klik_pouzivatel(hwnd: Hwnd) {
 
 /// Výsledok prípravy obrazu pre používateľa (WM_POUZIVATEL).
 fn pouzivatel_hotovo(hwnd: Hwnd) {
-    let Some((ok, t)) = VYSLEDOK_POUZIVATELA.lock().ok().and_then(|mut g| g.take()) else { return };
+    let Some((ok, t, novy)) = VYSLEDOK_POUZIVATELA.lock().ok().and_then(|mut g| g.take()) else { return };
     if s_stavom(|s| s.zavriet).unwrap_or(false) {
         // SAFETY: naše okno.
         unsafe { DestroyWindow(hwnd) };
@@ -1991,6 +2130,11 @@ fn pouzivatel_hotovo(hwnd: Hwnd) {
             }
         }
         FARBA_STAVU.store(if ok { FARBA_OK } else { FARBA_CHYBA }, Ordering::Relaxed);
+        // H370: nový obraz pre používateľa je hneď vybraný – stačí vložiť kľúč a stlačiť Zapísať
+        if let Some(p) = novy {
+            nastav_obraz(s, Some(p));
+            nacitaj_disky(s);
+        }
         nastav_text(prvok(s.hwnd, ID_STAV), t.lines().next().unwrap_or(""));
         s.jazyk
     }) else {
@@ -2004,12 +2148,19 @@ fn pouzivatel_hotovo(hwnd: Hwnd) {
 fn nacitaj_zapamatane(hwnd: Hwnd) {
     let r = crate::nastavenia_pc::nacitaj();
     let Some(j) = s_stavom(|s| {
+        // H372: pri obraze u používateľa sa nastavenia z PC (DPAPI) do polí nenačítajú – platí obraz
+        if s.z_obrazu.is_some() {
+            return s.jazyk;
+        }
         if let Ok(Some(h)) = &r {
+            // H370: vyplnenie z PC nie je zmena IPTV v okne (obraz u používateľa si svoje IPTV nechá)
+            PROGRAM_PISE.store(true, Ordering::Relaxed);
             for (i, p) in nk::POLIA.iter().enumerate() {
                 if let Some(v) = h.hodnota(p.id) {
                     nastav_text(prvok(s.hwnd, ID_S_POLE + i as i32), v);
                 }
             }
+            PROGRAM_PISE.store(false, Ordering::Relaxed);
             // SAFETY: náš prvok.
             unsafe { SendMessageW(prvok(s.hwnd, ID_S_ZAPAMATAJ), BM_SETCHECK, 1, 0) };
         }
@@ -2151,7 +2302,19 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             ID_S_NACITAJ,
             ID_S_ULOZ,
         ];
-        let mut polia = vec![ID_MENO, ID_WIFI, ID_HESLO, ID_MENOVKA, ID_SUCET, ID_S_KOD];
+        let mut polia = vec![
+            ID_MENO,
+            ID_WIFI,
+            ID_HESLO,
+            ID_S3,
+            ID_IPTV_ADRESA,
+            ID_IPTV_MENO,
+            ID_IPTV_HESLO,
+            ID_OBEC,
+            ID_MENOVKA,
+            ID_SUCET,
+            ID_S_KOD,
+        ];
         polia.extend((0..nk::POLIA.len() as i32).map(|i| ID_S_POLE + i));
         for id in zaskrtavacie {
             // bez témy: text kreslí okno farbou z WM_CTLCOLORSTATIC (téma by ho nechala čierny)
@@ -2210,6 +2373,53 @@ fn hodnoty_setup(s: &Stav) -> nk::Hodnoty {
     h
 }
 
+/// **H370:** dvojice (pole hlavnej záložky, pole karty Setup) pre IPTV v poradí [`kl::POLIA_IPTV`].
+fn dvojice_iptv() -> impl Iterator<Item = (i32, i32)> {
+    (0..kl::POLIA_IPTV.len())
+        .filter_map(|i| kl::pole_setup_iptv(i).map(|k| (ID_IPTV_ADRESA + i as i32, ID_S_POLE + k as i32)))
+}
+
+/// **H370:** je `id` pole IPTV (hlavná záložka alebo karta Setup)?
+fn je_pole_iptv(id: i32) -> bool {
+    dvojice_iptv().any(|(a, b)| id == a || id == b)
+}
+
+/// **H370 – jedna hodnota, dve miesta:** po zmene poľa IPTV `id` (EN_CHANGE) dostane rovnaký text jeho dvojica na
+/// druhej záložke. Bez stavu okna (volá sa aj počas `s_stavom`, napr. keď DPAPI vyplní kartu Setup); zhodný text sa
+/// neprepisuje ([`kl::zrkadli`]) – zmena dvojice sa tak nevráti späť.
+fn zrkadli_iptv(hwnd: Hwnd, id: i32) {
+    for (a, b) in dvojice_iptv() {
+        let (z, na) = if id == a {
+            (a, b)
+        } else if id == b {
+            (b, a)
+        } else {
+            continue;
+        };
+        if let Some(t) = kl::zrkadli(&text(prvok(hwnd, z)), &text(prvok(hwnd, na))) {
+            nastav_text(prvok(hwnd, na), &t);
+        }
+    }
+}
+
+/// **H370:** pri prepnutí záložky dostane otváraná záložka hodnoty IPTV z tej, ktorá sa zatvára (poistka k EN_CHANGE).
+fn prenes_iptv(hwnd: Hwnd, na_setup: bool) {
+    for (a, b) in dvojice_iptv() {
+        zrkadli_iptv(hwnd, if na_setup { a } else { b });
+    }
+}
+
+/// **H370:** obraz u používateľa má IPTV a používateľ ho v okne od výberu obrazu nezmenil – na kľúči ostane IPTV
+/// z obrazu (hodnoty z okna, napr. z DPAPI, ho neprepíšu).
+fn iptv_ostava_z_obrazu(s: &Stav) -> bool {
+    s.z_obrazu.as_ref().is_some_and(|z| z.iptv) && !IPTV_ZMENENE.load(Ordering::Relaxed)
+}
+
+/// **H370:** IPTV z hlavnej záložky v poradí [`kl::POLIA_IPTV`] (nikdy do denníka).
+fn iptv_hlavnej(s: &Stav) -> [String; 3] {
+    [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO].map(|id| text(prvok(s.hwnd, id)))
+}
+
 /// **H339:** obec pre počasie z tejto záložky – položka vybraná v ponuke, inak napísaný text; prázdne = bez obce.
 fn obec_okna(s: &Stav) -> Result<Option<kl::ObecZoznamu>, &'static str> {
     // SAFETY: náš prvok.
@@ -2220,11 +2430,41 @@ fn obec_okna(s: &Stav) -> Result<Option<kl::ObecZoznamu>, &'static str> {
 /// **H339:** nastavenia na kľúč po zápise obrazu – karta Setup a nad ňou adresa servera S3 a obec z tejto záložky
 /// (overené už pred zápisom v `priprav`; chyba tu = len karta Setup, bez obce).
 fn kluc_okna(s: &Stav) -> (nk::Hodnoty, Option<kl::ObecZoznamu>) {
-    let setup = hodnoty_setup(s);
+    let setup = kl::iptv_z_obrazu(&hodnoty_setup(s), iptv_ostava_z_obrazu(s));
     let obec = obec_okna(s).ok().flatten();
+    // H372: obraz u používateľa – hodnotu obrazu prepíše len pole, ktoré používateľ v okne zmenil
     match kl::hodnoty_kluca(&setup, &text(prvok(s.hwnd, ID_S3)), obec.as_ref()) {
-        Ok(h) => (h, obec),
-        Err(_) => (setup, None),
+        Ok(h) => (zasada_obrazu(s, &h), obec),
+        Err(_) => (zasada_obrazu(s, &setup), None),
+    }
+}
+
+/// **H372 – zásada vlastníka pri obraze u používateľa:** z hodnôt okna `h` vypadnú polia, ktoré obraz má a ktoré
+/// používateľ v okne od výberu obrazu nezmenil (prázdne, predvyplnené z obrazu alebo z DPAPI) – na kľúči tak ostane
+/// hodnota obrazu ([`kl::zapis_na_kluc`] súbor obrazu len doplní). Bez obrazu u používateľa bez zmeny.
+fn zasada_obrazu(s: &Stav, h: &nk::Hodnoty) -> nk::Hodnoty {
+    let Some(z) = &s.z_obrazu else { return h.clone() };
+    let s3 = text(prvok(s.hwnd, ID_S3));
+    let bity = SETUP_ZMENENE.load(Ordering::Relaxed);
+    let setup = |id: &str| nk::POLIA.iter().position(|p| p.id == id).is_some_and(|i| bity & (1 << i) != 0);
+    let zmenene = |id: &str| match id {
+        "s3_adresa" => kl::s3_zmenena(&s3, z.s3_adresa.as_deref()) || setup(id),
+        id if kl::POLIA_IPTV.contains(&id) => IPTV_ZMENENE.load(Ordering::Relaxed) || setup(id),
+        id => setup(id),
+    };
+    kl::ponechaj_z_obrazu(h, &z.polia, &zmenene)
+}
+
+/// **H372:** EN_CHANGE poľa karty Setup od používateľa (nie programové vyplnenie) → bit v [`SETUP_ZMENENE`].
+fn oznac_zmenu_setup(id: i32) {
+    if PROGRAM_PISE.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(i) = usize::try_from(id - ID_S_POLE)
+        && i < nk::POLIA.len()
+        && i < 64
+    {
+        SETUP_ZMENENE.fetch_or(1 << i, Ordering::Relaxed);
     }
 }
 
@@ -2613,8 +2853,15 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
         return;
     };
     let karty = nk::karty_orchidea(&korene_diskov());
+    let pouzivatel = s_stavom(|s| s.z_obrazu.is_some()).unwrap_or(false);
     let vysledok = match karty.as_slice() {
-        [k] => Some(kl::zapis_na_kluc(k, j, &h, obec.as_ref())),
+        // H372: pri kľúči u používateľa súhrn „Na kľúči je: …“ (áno/nie, bez hodnôt)
+        [k] => Some(kl::zapis_na_kluc(k, j, &h, obec.as_ref()).map(|mut p| {
+            if pouzivatel {
+                p.push(kl::text_suhrnu(j, &kl::suhrn_kluca(k)));
+            }
+            p
+        })),
         [] if zostava > 0 => return,
         _ => None,
     };
@@ -2793,7 +3040,10 @@ fn hotovo(hwnd: Hwnd) {
         && matches!(r, Some(Ok(_)))
         && s_stavom(|s| {
             let (h, obec) = kluc_okna(s);
-            let tokeny = !nk::popis_karty(s.jazyk, &nk::bez_wifi(&h)).is_empty() || obec.is_some();
+            // H372: pri obraze u používateľa vždy (súhrn kľúča, aj keď z okna nie je čo dopísať)
+            let tokeny = !nk::popis_karty(s.jazyk, &nk::bez_wifi(&h)).is_empty()
+                || obec.is_some()
+                || s.z_obrazu.is_some();
             s.tokeny_po_zapise = if tokeny { 8 } else { 0 };
             tokeny
         })
@@ -2911,6 +3161,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             } else if lp == prvok(hwnd, ID_S_STAV) {
                 Some(farba_textu(FARBA_STAVU_SETUP.load(Ordering::Relaxed)))
             } else if lp == prvok(hwnd, ID_PATA)
+                || lp == prvok(hwnd, 219)
                 || lp == prvok(hwnd, ID_S_POPIS)
                 || lp == prvok(hwnd, ID_S_INFO)
             {
@@ -2940,13 +3191,16 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             let kod = (wp >> 16) & 0xFFFF;
             match (id, kod) {
                 (ID_VYBER, 0) => {
-                    let j = s_stavom(|s| s.jazyk).unwrap_or_default();
+                    let (j, priecinok) = s_stavom(|s| {
+                        (s.jazyk, crate::obraz_pouzivatela::priecinok_vyberu(s.obraz.as_deref()))
+                    })
+                    .unwrap_or_default();
                     let filter = format!(
                         "{}\0*.img;*.zip\0{}\0*.*\0\0",
                         tx(j, "okno.subor.obraz"),
                         tx(j, "okno.subor.vsetky")
                     );
-                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_obraz")) {
+                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_obraz"), priecinok) {
                         s_stavom(|s| {
                             nastav_obraz(s, Some(p));
                             nacitaj_disky(s);
@@ -2954,13 +3208,15 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     }
                 }
                 (ID_ISO_VYBER, 0) => {
-                    let j = s_stavom(|s| s.jazyk).unwrap_or_default();
+                    let (j, priecinok) =
+                        s_stavom(|s| (s.jazyk, crate::obraz_pouzivatela::priecinok_vyberu(s.iso.as_deref())))
+                            .unwrap_or_default();
                     let filter = format!(
                         "{}\0*.iso;*.img;*.zip;*.raw;*.bin\0{}\0*.*\0\0",
                         tx(j, "okno.subor.iso"),
                         tx(j, "okno.subor.vsetky")
                     );
-                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_iso")) {
+                    if let Some(p) = vyber_subor(hwnd, &filter, tx(j, "okno.subor.nadpis_iso"), priecinok) {
                         s_stavom(|s| {
                             nastav_iso(s, Some(p));
                             nacitaj_disky(s);
@@ -2992,6 +3248,18 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                             nk::Jazyk::VSETKY.get(vyber_combo(s, ID_JAZYK_OKNA)).copied().unwrap_or(s.jazyk);
                         zmen_jazyk(s, j);
                     });
+                }
+                // H370: IPTV na hlavnej záložke a na karte Setup – jedna hodnota, dve miesta
+                (_, EN_CHANGE) if je_pole_iptv(id) => {
+                    if !PROGRAM_PISE.load(Ordering::Relaxed) {
+                        IPTV_ZMENENE.store(true, Ordering::Relaxed);
+                    }
+                    oznac_zmenu_setup(id);
+                    zrkadli_iptv(hwnd, id);
+                }
+                // H372: zmena poľa karty Setup od používateľa (obraz u používateľa – prepíše len zmenené)
+                (_, EN_CHANGE) if (ID_S_POLE..ID_S_POLE + nk::POLIA.len() as i32).contains(&id) => {
+                    oznac_zmenu_setup(id);
                 }
                 // H339: obec pre počasie – ponuka podľa napísaného mena
                 (ID_OBEC, EN_CHANGE) => {
@@ -3338,7 +3606,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let dpi = GetDpiForWindow(hwnd).max(96);
         // H97: jazyk okna – uložená voľba, inak jazyk Windows; texty prvkov nastaví `nastav_texty_jazyka`
         let j = texty::jazyk_okna();
-        for id in [201, 202, 203, 211, 212, 213, 214, 215, 216] {
+        for id in [201, 202, 203, 211, 212, 213, 214, 215, 216, 217, 218, 219] {
             prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
         }
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_PATHELLIPSIS, 0, ID_OBRAZ);
@@ -3359,6 +3627,18 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         // H339: adresa servera S3 (najviac ako krabička), obec pre počasie a ponuka obcí (poradie tabulátora)
         let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_S3);
         SendMessageW(e, EM_LIMITTEXT, kl::NAJDLHSIA_ADRESA_S3, 0);
+        // H370: IPTV za S3 (poradie tabulátora ako na obrazovke); heslo skryté ako na karte Setup
+        for (id, heslo) in [(ID_IPTV_ADRESA, false), (ID_IPTV_MENO, false), (ID_IPTV_HESLO, true)] {
+            let e = prvok_novy(
+                hwnd,
+                "EDIT",
+                "",
+                WS_TABSTOP | ES_AUTOHSCROLL | if heslo { ES_PASSWORD } else { 0 },
+                WS_EX_CLIENTEDGE,
+                id,
+            );
+            SendMessageW(e, EM_LIMITTEXT, 2000, 0);
+        }
         let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_OBEC);
         SendMessageW(e, EM_LIMITTEXT, 100, 0);
         prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_OBEC_VYBER);
@@ -3501,6 +3781,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 tokeny_po_zapise: 0,
                 jazyk_karty_zmeneny: false,
                 obce_ponuka: Vec::new(),
+                z_obrazu: None,
             })
         });
         nastav_jazyk_priebehu(j);
