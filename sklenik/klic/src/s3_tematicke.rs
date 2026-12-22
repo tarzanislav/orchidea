@@ -242,6 +242,12 @@ impl TematickeS3 {
         self.aktivne.iter().map(|a| a.nadpis.clone()).collect()
     }
 
+    /// **H359:** koľko posledných nadpisov ([`Self::nadpisy`]) sú stále zoznamy – v ľavom menu ostanú vždy
+    /// (`orchidea_tv::s3::menu_s3_so_stalymi`).
+    pub fn stalych(&self) -> usize {
+        self.aktivne.iter().filter(|a| a.stale).count()
+    }
+
     /// Index tematického zoznamu s id `zoznam` (`verejny:<MENO>`) v menu.
     pub fn index(&self, zoznam: &str) -> Option<usize> {
         self.aktivne.iter().position(|a| a.id == zoznam)
@@ -328,6 +334,7 @@ impl TematickeS3 {
                     nadpis: z.nadpis_v(self.jazyk).to_string(),
                     zapnuty: v.zapnuty(&z.kluc()),
                     stav: tz::stav_zoznamu(z, self.pocet(i), d),
+                    stale: z.obdobie == tz::ObdobieZoznamu::Stale,
                 })
                 .collect(),
         }

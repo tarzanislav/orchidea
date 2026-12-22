@@ -50,7 +50,7 @@ pub use nastavenia::{
 };
 pub use navigacia::{
     NavigaciaS3, OdozvaNavigacie, POLOZKY_MENU, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
-    menu_s3_s_tematickymi,
+    menu_s3_s_tematickymi, menu_s3_so_stalymi,
 };
 pub use osd::{
     CastRoviny, KapitolaOsd, ODPOCET_MS, OdozvaOsd, OdpocetOsd, OsdS3, PozadieRoviny, PrikazOsd, RovinaArgb,

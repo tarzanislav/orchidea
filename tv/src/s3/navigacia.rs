@@ -126,15 +126,35 @@ pub fn menu_s3_s_tematickymi(
     rozbalene: bool,
     tematicke: &[String],
 ) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
-    let mut n = tematicke.len().min(super::tematicke::NAJVIAC_V_MENU);
+    menu_s3_so_stalymi(st, aktivna, rozbalene, tematicke, 0)
+}
+
+/// **H359 (vlastník 22. 12. 2026 – stále zoznamy v menu vždy):** ako [`menu_s3_s_tematickymi`], posledných
+/// `stalych` nadpisov sú stále zoznamy (`super::tematicke::aktivne` ich dáva na koniec). Keď sa blok nezmestí nad
+/// Nastavenia (najväčšie písmo na malom TV), ubúdajú najprv sezónne zoznamy odzadu – stále ostanú. Položka
+/// `PolozkaNavigacie::Tematicky(i)` má aj tak index `i` nadpisu v `tematicke` (nie poradie v menu).
+pub fn menu_s3_so_stalymi(
+    st: StupnicaTv,
+    aktivna: PolozkaNavigacie,
+    rozbalene: bool,
+    tematicke: &[String],
+    stalych: usize,
+) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
+    let n = tematicke.len();
+    let stalych = stalych.min(n);
+    let (ns, nt) = super::tematicke::pocty_v_menu(n - stalych, stalych);
+    let mut vyber: Vec<usize> = (0..ns).chain(n - stalych..n - stalych + nt).collect();
     loop {
-        let m = menu_s3_n(st, aktivna, rozbalene, &tematicke[..n]);
+        let m = menu_s3_n(st, aktivna, rozbalene, tematicke, &vyber);
         // H206: blok len toľko zoznamov, koľko sa zmestí nad Nastavenia (najväčšie písmo na malom TV) – inak by sa
-        // skupiny prekrývali; ostatné sa neukážu
-        if n == 0 || horne_nad_dolnymi(&m, &st) {
+        // skupiny prekrývali; ostatné sa neukážu. H359: najprv ubúdajú sezónne (odzadu), stále až nakoniec
+        if vyber.is_empty() || horne_nad_dolnymi(&m, &st) {
             return m;
         }
-        n -= 1;
+        match vyber.iter().rposition(|&i| i < n - stalych) {
+            Some(p) => vyber.remove(p),
+            None => vyber.remove(vyber.len() - 1),
+        };
     }
 }
 
@@ -148,15 +168,17 @@ fn horne_nad_dolnymi(m: &crate::lave_menu::LaveMenu<PolozkaNavigacie>, st: &Stup
     a.y + a.h + 2.0 * st.rozmer(10.0) + st.rozmer(4.0) <= b.y
 }
 
+/// Menu s nadpismi `tematicke[i]` pre `i` z `vyber` (položka `Tematicky(i)`).
 fn menu_s3_n(
     st: StupnicaTv,
     aktivna: PolozkaNavigacie,
     rozbalene: bool,
     tematicke: &[String],
+    vyber: &[usize],
 ) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
     use crate::lave_menu::{LaveMenu, PolozkaMenu};
     use PolozkaNavigacie as P;
-    let idy: Vec<P> = (0..tematicke.len()).map(|i| P::Tematicky(i as u8)).collect();
+    let idy: Vec<P> = vyber.iter().map(|&i| P::Tematicky(i as u8)).collect();
     let mut poradie: Vec<P> = Vec::with_capacity(POLOZKY_MENU.len() + idy.len());
     for p in POLOZKY_MENU {
         // H206: blok tematických zoznamov za Hľadať (pred dolnou skupinou Nastavenia, Odhlásiť)
@@ -182,10 +204,11 @@ fn menu_s3_n(
         })
         .collect();
     let aktivna = match aktivna {
-        P::Tematicky(i) if usize::from(i) >= tematicke.len() => P::Domov,
+        P::Tematicky(i) if !vyber.contains(&usize::from(i)) => P::Domov,
         a => a,
     };
-    let nazvy: Vec<(P, String)> = idy.iter().copied().zip(tematicke.iter().cloned()).collect();
+    let nazvy: Vec<(P, String)> =
+        vyber.iter().map(|&i| (P::Tematicky(i as u8), tematicke[i].clone())).collect();
     // H170 (vlastník 9. 12., bod 5): písmo menu o 1/3 menšie a nie tučné
     let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene)
         // H206: nadpisy tematických zoznamov z pravidiel, tučne

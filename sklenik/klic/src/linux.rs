@@ -3377,6 +3377,12 @@ pub fn spusti() {
     #[cfg(target_pointer_width = "64")]
     let (mut oznam_bez_siete, mut otazka_bez_siete, mut oznamov_bez_siete, mut bez_siete_na_kluci) =
         (crate::siet_bez_spojenia::OznamBezSiete::default(), None::<u64>, 0u64, false);
+    // H359: automatická voľba sieťového popisu hardvéru X96 (gbit / 100 Mb/s) – raz za štart, v každom režime
+    #[cfg(target_pointer_width = "64")]
+    let mut popis_x96 = crate::siet_popis_x96::Automat::default();
+    #[cfg(target_pointer_width = "64")]
+    let sada_h262 =
+        crate::jadro_amlogic::sada_z_cmdline(&prikazovy_riadok) != crate::jadro_amlogic::Sada::Koren;
     if teplo_pouzivatela {
         hlas_aj_zberacu(&format!(
             "TEPLO_RIADI riadi=max(cip,ddr) ciel={:.0} strop={:.0} brzdenie_od={:.0} nudza_od={:.0} \
@@ -6137,6 +6143,43 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H359: X96 – 60 s po štarte s popisom gbit čip siete (PHY) na zbernici MDIO neodpovedá (rozhranie sa
+                // nedalo zapnúť a nemá pripojený čip) → raz popis 100 Mb/s (x96-100m.conf) a riadený reštart; ani tak
+                // nie → späť gbit a už nikdy nič. Nie počas filmu, hybridu, zápisu aktualizácie, nie so sadou H262.
+                if pid1 && !skuska {
+                    use crate::siet_popis_x96 as spx;
+                    let eth = supis.siet.iter().find(|r| !r.bezdrotove);
+                    let krok = popis_x96.krok(spx::Pozorovanie {
+                        teraz_s: start.elapsed().as_secs_f64(),
+                        popis: spx::popis_z_modelu(&model),
+                        phy: spx::phy(
+                            eth.is_some(),
+                            eth.and_then(|r| r.cip.as_deref()),
+                            eth.is_some_and(|r| siet_chyby.contains(&r.meno)),
+                        ),
+                        film: film.bezi()
+                            || hybrid.bezi()
+                            || tv_domov.prehrava()
+                            || crate::aktualizacia::zapisuje_alebo_restartuje(),
+                        sada_h262,
+                    });
+                    match krok {
+                        spx::Krok::Koniec(Some(r)) => hlas_aj_zberacu(&r),
+                        spx::Krok::Over(popis) => {
+                            if let Some(e) = eth {
+                                hlas_aj_zberacu(&format!(
+                                    "{} popis={} cip_odpoveda=nie rozhranie={} – overujem znova a čítam značku na kľúči \
+                                     (H359)",
+                                    spx::RIADOK,
+                                    popis.text(),
+                                    e.meno
+                                ));
+                                spx::spusti(popis, e.meno.clone(), e.cip.clone());
+                            }
+                        }
+                        spx::Krok::Caka | spx::Krok::Koniec(None) => {}
+                    }
+                }
                 // H322: kontrola karty pri štarte – skutočná oprava FAT (2.–4. oddiel) len po otázke na TV a odpovedi
                 // človeka (tá istá brána človeka ako klon – Hýfa nič nepotvrdí); nie počas otázok klonu karty
                 for c in crate::kontrola_karty::vezmi_cakajuce() {
@@ -8338,7 +8381,7 @@ mod skusky {
         assert_eq!(pole(m100, "FDT"), ["/dtb/amlogic/meson-sm1-x96-air.dtb"]);
         assert!(m100.is_ascii());
         let uvod: String = m100.lines().take_while(|r| r.starts_with('#')).collect::<Vec<_>>().join(" ");
-        for x in ["100 Mb/s", "x96.conf", "premenujte", "Nic sa nevybera automaticky", "x96-gbit.conf"] {
+        for x in ["100 Mb/s", "x96.conf", "premenujte", "H359", "x96-siet.txt", "x96-gbit.conf"] {
             assert!(uvod.contains(x), "úvod: chýba {x}");
         }
     }

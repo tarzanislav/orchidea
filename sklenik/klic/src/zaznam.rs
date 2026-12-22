@@ -565,6 +565,26 @@ pub fn znacka_merani(n: &Nosic, meno: &str, novy: Option<&str>) -> Result<Option
     vysledok.map_err(|e| format!("{meno}: {e}"))
 }
 
+/// **H359:** oddiel nosiča `n` pripojený na zápis na vlastnom bode; `f` dostane koreň oddielu. Potom odpojenie a
+/// zápis vyrovnávacích pamätí (volajúci drží zámky karty).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn na_oddiele<T>(n: &Nosic, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    const BOD: &str = "/run/karta-x96";
+    let _ = fs::create_dir_all(BOD);
+    crate::kontrola_karty::pripoj_fat(
+        &format!("/dev/{}", n.oddiel),
+        BOD,
+        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+    )
+    .map_err(|e| format!("pripojenie: {e}"))?;
+    let vysledok = f(Path::new(BOD));
+    if sys::odpoj(BOD).is_err() {
+        let _ = sys::odpoj_s(BOD, true);
+    }
+    sys::zapis_vyrovnavacie();
+    vysledok
+}
+
 /// R199: súbor v priečinku `MERANIA` – prečíta ho (`append` = None) alebo k nemu pripíše riadok.
 pub fn subor_merani(n: &Nosic, meno: &str, append: Option<&str>) -> Result<Option<String>, String> {
     const BOD: &str = "/run/karta-pokusy";

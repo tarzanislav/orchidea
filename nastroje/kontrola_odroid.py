@@ -305,8 +305,9 @@ def main() -> int:
             f"x96.conf {kluc} {subor or '(chýba)'} – súbor na karte nie je",
         )
 
-    # H355: náhradná voľba pre X96 so sieťou 100 Mb/s – na karte vedľa x96.conf, nič ju nevyberá automaticky
-    # (človek ju premenuje na x96.conf); tie isté súbory a riadok jadra, len pevný popis meson-sm1-x96-air.dtb
+    # H355: náhradná voľba pre X96 so sieťou 100 Mb/s – na karte vedľa x96.conf; H359: KLÍČ ju raz vyberie sám
+    # (čip siete s popisom gbit neodpovedá), inak ju človek premenuje na x96.conf; tie isté súbory a riadok jadra,
+    # len pevný popis meson-sm1-x96-air.dtb
     x100 = boot / "extlinux" / "x96-100m.conf"
     if x100.is_file():
         x100m = nacitaj_extlinux(x100)

@@ -20,6 +20,7 @@ use orchidea_tv::s3::nastavenia::StavPravidla;
 use orchidea_tv::s3::{
     NastaveniaS3, OknoNastaveni, PolozkaNavigacie as P, PrikazNastaveni, RiadokNastaveni,
     TematickeNastavenia, TematickyRiadok, UdajeNastaveni, UdalostNastaveni, menu_s3, menu_s3_s_tematickymi,
+    menu_s3_so_stalymi,
 };
 use orchidea_tv::texty::{self, Jazyk};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -216,7 +217,8 @@ fn h206_kontrast_vo_vyzdobach() {
 // ------------------------------------------------------------------------------------------ Nastavenia S3
 
 fn tematicke() -> TematickeNastavenia {
-    let r = |nadpis: &str, zapnuty, stav| TematickyRiadok { nadpis: nadpis.into(), zapnuty, stav };
+    let r =
+        |nadpis: &str, zapnuty, stav| TematickyRiadok { nadpis: nadpis.into(), zapnuty, stav, stale: false };
     TematickeNastavenia {
         blok: true,
         zoznamy: vec![
@@ -409,4 +411,43 @@ fn h206_nastavenia_na_02_bez_posuvania_a_panel_citatelny() {
         }
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H359 (vlastník 22. 12. 2026):** stále zoznamy (posledné nadpisy) ostanú v menu pri každej veľkosti písma –
+/// keď sa blok nezmestí, ubúdajú najprv sezónne; položka `Tematicky(i)` má index nadpisu, nie poradie v menu.
+#[test]
+fn h359_stale_ostanu_v_menu() {
+    let mut n: Vec<String> = nadpisy(5);
+    n.extend(["ZLATÝ FOND CZ/SK".to_string(), "ROZPRÁVKY".to_string()]);
+    for vp in VelkostPisma::VSETKY {
+        let st = stupnica(vp);
+        for rozbalene in [true, false] {
+            let co = format!("{} názvy {rozbalene}", vp.text());
+            let m = menu_s3_so_stalymi(st, P::Tematicky(6), rozbalene, &n, 2);
+            let t: Vec<u8> = (0..m.pocet())
+                .filter_map(|i| match m.id(i) {
+                    Some(P::Tematicky(k)) => Some(k),
+                    _ => None,
+                })
+                .collect();
+            println!("H359 {co}: v menu {t:?}");
+            assert!(!t.is_empty() && t.len() <= 5, "{co}: strop menu");
+            if t.len() >= 2 {
+                assert!(t.ends_with(&[5, 6]), "{co}: oba stále zoznamy na konci bloku");
+                assert!(t[..t.len() - 2].iter().all(|&k| k < 5), "{co}: pred nimi sezónne");
+                assert_eq!(m.aktivna(), P::Tematicky(6), "{co}: aktívny stály zoznam");
+            } else {
+                // [F] H206: pri najväčšom písme sa nad Nastavenia zmestí len jeden zoznam – ostane stály
+                assert_eq!(t, [5], "{co}: jediné miesto má stály zoznam");
+            }
+            if !matches!(vp, VelkostPisma::Najvacsie) {
+                assert_eq!(t, [0, 1, 2, 5, 6], "{co}: 3 sezónne + 2 stále");
+            }
+        }
+    }
+    // bez stálych ako doteraz
+    let st = stupnica(VelkostPisma::Bezne);
+    let m = menu_s3_so_stalymi(st, P::Filmy, true, &nadpisy(5), 0);
+    let s = menu_s3_s_tematickymi(st, P::Filmy, true, &nadpisy(5));
+    assert_eq!(m.pocet(), s.pocet());
 }
