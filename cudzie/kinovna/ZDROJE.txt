@@ -1,0 +1,7 @@
+Ikona Kinovna (predvolená dlaždica S3 obrazu u používateľa, H372)
+súbor: icon-256.png – bajt po bajte, bez úprav (nedeformovať, neotáčať, neprefarbovať – brand/README.md)
+zdroj: https://github.com/Kinovna/kinovna-sdk/blob/9b3d0de184e941d1230fbab7af2380781ab74108/brand/png/icon-256.png
+commit: 9b3d0de184e941d1230fbab7af2380781ab74108
+licencia: MIT (text v LICENSE vedľa), Copyright (c) 2026 michalss
+SHA-256: c7defc411869da6f19bf32787b3bd59d87c0fb0129375731c54bc9a0506af443
+ORCHIDEA nie je oficiálnou súčasťou Kinovny. Výnimku (jediný cudzí obrázok) schválil vlastník 22. 12. 2026.

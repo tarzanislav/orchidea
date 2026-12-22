@@ -391,7 +391,14 @@ pub struct Sledovanie<M: MiestoS3 + Clone> {
     zverejni_tmdb: bool,
     /// H68: 1. oddiel karty so súborom `API-TOKENY.TXT` (prečíta sa raz pri štarte vlákna)
     subor_tokenov: Option<Box<dyn MiestoS3 + Send>>,
+    /// H372: čakanie medzi pokusmi o prenos `API-TOKENY.TXT` (v skúškach bez spánku)
+    cakaj: Box<dyn FnMut(Duration) + Send>,
 }
+
+/// **H372:** koľkokrát skúsiť prenos `API-TOKENY.TXT`, keď sa 1. oddiel nedá pripojiť (≈ 5 min spolu).
+const POKUSY_TOKENOV: u32 = 60;
+/// **H372:** odstup medzi pokusmi.
+const ODSTUP_TOKENOV: Duration = Duration::from_secs(5);
 
 impl<M: MiestoS3 + Clone + Send + 'static> std::fmt::Debug for Sledovanie<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -428,7 +435,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
             posledny_suhrn: None,
             zverejni_tmdb: false,
             subor_tokenov: None,
+            cakaj: Box::new(std::thread::sleep),
         }
+    }
+
+    /// H372: vlastné čakanie medzi pokusmi o prenos súboru tokenov (skúšky).
+    #[cfg(test)]
+    pub fn s_cakanim(mut self, c: Box<dyn FnMut(Duration) + Send>) -> Self {
+        self.cakaj = c;
+        self
     }
 
     /// H68: pri štarte prečítať súbor `API-TOKENY.TXT` v koreni miesta `m` (1. oddiel karty) – [`crate::api_tokeny`].
@@ -462,10 +477,31 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
         self.skontroluj_prijate();
         self.zverejni();
         if let Some(m) = self.subor_tokenov.take() {
-            let cas = (self.cas_siete)();
-            let zaznam = crate::api_tokeny::prenes_zo_suboru(m.as_ref(), cas, &mut |z| self.zmen(z));
-            for r in zaznam {
-                (self.hlas)(&format!("API tokeny: {r}"));
+            // H372 (nález 22. 12.: súbor na kľúči X96 ostal nedotknutý, S3 bez adresy): 1. oddiel môže mať práve
+            // pripojený iný proces KLÍČA len na čítanie (aktualizácia jadra H262, kontrola nosiča) – jadro potom
+            // pripojenie na zápis odmietne (EBUSY) a prenos by sa v tomto behu už nikdy neskúsil. Znova po
+            // `ODSTUP_TOKENOV`, najviac `POKUSY_TOKENOV`-krát (spolu ≈ 5 min); denník len prvý a posledný pokus.
+            for pokus in 1..=POKUSY_TOKENOV {
+                let cas = (self.cas_siete)();
+                let zaznam = crate::api_tokeny::prenes_zo_suboru(m.as_ref(), cas, &mut |z| self.zmen(z));
+                let znova = crate::api_tokeny::treba_skusit_znova(&zaznam) && pokus < POKUSY_TOKENOV;
+                if pokus == 1 || !znova {
+                    for r in &zaznam {
+                        // H372: riadky S3_ADRESA / IPTV_ZDROJ / API_TOKENY (bez hodnôt) v tvare pre hľadanie
+                        if r.starts_with("S3_ADRESA ")
+                            || r.starts_with("IPTV_ZDROJ ")
+                            || r.starts_with("API_TOKENY ")
+                        {
+                            (self.hlas)(&format!("{r} pokus={pokus}"));
+                        } else {
+                            (self.hlas)(&format!("API tokeny: {r}"));
+                        }
+                    }
+                }
+                if !znova {
+                    break;
+                }
+                (self.cakaj)(ODSTUP_TOKENOV);
             }
         }
     }
@@ -972,8 +1008,15 @@ pub fn spusti_v_tv() -> bool {
     if HLASIC.get().is_some() {
         return true;
     }
-    let Some(disk) = crate::s3::disk_karty() else { return false };
-    let Ok(oddiel) = OddielKarty::spustacieho_disku(&disk) else { return false };
+    // H372: bez karty sa súbor API-TOKENY.TXT nečíta – riadok o adrese S3 do denníka (bez adresy)
+    let Some(disk) = crate::s3::disk_karty() else {
+        println!("S3_ADRESA zdroj=ziadna dovod=karta_nenajdena");
+        return false;
+    };
+    let Ok(oddiel) = OddielKarty::spustacieho_disku(&disk) else {
+        println!("S3_ADRESA zdroj=ziadna dovod=oddiely_karty_nenajdene");
+        return false;
+    };
     // H68: 1. oddiel karty (posledný v zozname R420) – súbor API-TOKENY.TXT vedľa SKLENIK.TXT
     let prvy = oddiel
         .oddiely
@@ -988,8 +1031,9 @@ pub fn spusti_v_tv() -> bool {
         Box::new(|t: &str| println!("{t}")),
     )
     .so_zverejnenim_tmdb();
-    if let Some(m) = prvy {
-        s = s.so_suborom_tokenov(Box::new(m));
+    match prvy {
+        Some(m) => s = s.so_suborom_tokenov(Box::new(m)),
+        None => println!("S3_ADRESA zdroj=ziadna dovod=prvy_oddiel_nenajdeny"),
     }
     match Hlasic::spusti(s) {
         Ok(h) => HLASIC.set(h).is_ok() || HLASIC.get().is_some(),
@@ -1462,6 +1506,52 @@ mod skusky {
                 .iter()
                 .any(|r| r.contains("API tokeny: zo súboru na karte – kľúč TMDB zadaný v krabičke"))
         );
+        let _ = std::fs::remove_dir_all(karta.parent().unwrap().parent().unwrap());
+    }
+
+    /// **H372 – 1. oddiel práve zaneprázdnený** (iný proces KLÍČA ho má pripojený len na čítanie → `EBUSY`): prenos
+    /// `API-TOKENY.TXT` sa neskončí prvým neúspechom – skúša sa znova (odstup bez spánku v skúške), kým sa oddiel
+    /// nepripojí; denník: prvý pokus s dôvodom, potom výsledok s číslom pokusu, bez hodnôt.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h372_prenos_tokenov_po_zaneprazdnenom_oddiele() {
+        const KLUC: &str = "fedcba9876543210fedcba9876543210";
+        #[derive(Clone)]
+        struct Zaneprazdneny(crate::s3::Priecinok, std::sync::Arc<Mutex<u32>>);
+        impl MiestoS3 for Zaneprazdneny {
+            fn otvor(&self) -> io::Result<crate::s3::Otvorene> {
+                let mut n = self.1.lock().unwrap();
+                *n += 1;
+                if *n <= 2 {
+                    return Err(io::Error::new(io::ErrorKind::ResourceBusy, "EBUSY"));
+                }
+                self.0.otvor()
+            }
+        }
+        let Skuska { karta, s: jadro, riadky, .. } = skuska("h372-zaneprazdneny", Some(1_796_472_000));
+        let prvy = karta.parent().unwrap().join("prvy-oddiel");
+        std::fs::create_dir_all(&prvy).unwrap();
+        std::fs::write(prvy.join(crate::api_tokeny::SUBOR_TOKENOV), format!("tmdb={KLUC}\r\n")).unwrap();
+        let pokusy = std::sync::Arc::new(Mutex::new(0));
+        let cakania = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let c = cakania.clone();
+        let mut jadro = jadro
+            .so_suborom_tokenov(Box::new(Zaneprazdneny(crate::s3::Priecinok(prvy.clone()), pokusy.clone())))
+            .s_cakanim(Box::new(move |d| c.lock().unwrap().push(d)));
+        jadro.start();
+        // 2 × zaneprázdnený, potom čítanie a (H372 O1) zvlášť prepis
+        assert_eq!(*pokusy.lock().unwrap(), 4);
+        assert_eq!(*cakania.lock().unwrap(), [ODSTUP_TOKENOV; 2]);
+        let subor = std::fs::read_to_string(prvy.join(crate::api_tokeny::SUBOR_TOKENOV)).unwrap();
+        assert!(!subor.contains(KLUC) && subor.contains("prenesené"), "{subor}");
+        let r = riadky.lock().unwrap().clone();
+        assert!(
+            r.iter().any(|x| x == "API_TOKENY prenos=chyba dovod=pripojenie_resource_busy polia=? pokus=1"),
+            "{r:?}"
+        );
+        assert!(r.iter().any(|x| x == "API_TOKENY prenos=ok dovod=ok polia=tmdb prepis=ok pokus=3"), "{r:?}");
+        assert!(r.iter().any(|x| x == "S3_ADRESA zdroj=ziadna dovod=v_subore_nie_je pokus=3"), "{r:?}");
+        assert!(r.iter().all(|x| !x.contains(KLUC)), "{r:?}");
         let _ = std::fs::remove_dir_all(karta.parent().unwrap().parent().unwrap());
     }
 

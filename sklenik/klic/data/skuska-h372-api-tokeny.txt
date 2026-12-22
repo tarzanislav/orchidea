@@ -1,0 +1,33 @@
+# ORCHIDEA – nastavenia pre krabičku (zapísal ORCHIDEA Zapisovač)
+# Krabička si ich pri štarte prenesie a tento súbor hneď prepíše – token ani heslo na karte neostane.
+tmdb=
+sledovanie_adresa=
+sledovanie_token=
+s3_adresa=https://example.org
+s3_verzia=
+s3_serialy=
+s3_domov_riadky=
+s3_zoznamy_stlpce=
+iptv_adresa=http://iptv.example:8080
+iptv_meno=pouzivatel
+iptv_heslo=heslo-iptv-77
+iptv_xmltv=
+iptv_skryte=
+iptv_auto=
+pocasie_obec=
+doplnok_adresa=
+jazyky_zvuku=
+jazyky_titulkov=
+vyber_zvuku=
+vyber_titulkov=
+wifi=
+wifi_heslo=
+setric_druh=
+setric_po_min=
+setric_interval_s=
+setric_prelinanie=
+setric_hodiny=
+vzhlad_obdobia=
+okraje_tv=
+setric_striedat=
+zvuk_vystup=

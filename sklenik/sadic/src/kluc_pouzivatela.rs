@@ -297,6 +297,82 @@ pub fn iptv_z_obrazu(h: &Hodnoty, ponechat: bool) -> Hodnoty {
     h
 }
 
+/// **H372 – zásada obrazu u používateľa (vlastník, 22. 12. 2026):** pri zápise kľúča z obrazu `…-pouzivatel.img`
+/// hodnota z okna **prepíše hodnotu z obrazu len vtedy, keď ju používateľ v okne zmenil**; prázdne alebo nezmenené
+/// pole (aj predvyplnené z DPAPI či z obrazu) nechá hodnotu obrazu. `v_obraze` = polia s hodnotou v obraze
+/// ([`crate::obraz_pouzivatela::ZObrazu::polia`]), `zmenene(id)` = používateľ pole zmenil. Polia, ktoré obraz nemá,
+/// ostanú (doplnia sa).
+pub fn ponechaj_z_obrazu(h: &Hodnoty, v_obraze: &[&str], zmenene: &dyn Fn(&str) -> bool) -> Hodnoty {
+    let mut h = h.clone();
+    h.0.retain(|(k, _)| !v_obraze.contains(k) || zmenene(k));
+    h
+}
+
+/// **H372:** pole „Server S3“ hlavnej záložky je zmena proti obrazu – neprázdne a v tvare pre krabičku iné ako adresa
+/// v obraze (predvyplnená a nezmenená = nie je zmena; prázdne = nie je zmena, adresa obrazu ostane).
+pub fn s3_zmenena(pole: &str, v_obraze: Option<&str>) -> bool {
+    !pole.trim().is_empty() && over_adresu_s3(pole).ok().as_deref() != v_obraze
+}
+
+/// **H372 – súhrn kľúča u používateľa po zápise** (len áno/nie, nikdy hodnoty): čo je na 1. oddiele kľúča.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuhrnKluca {
+    pub jazyk: bool,
+    pub s3: bool,
+    pub iptv: bool,
+    pub obec: bool,
+    pub ikona: bool,
+}
+
+/// **H372:** [`SuhrnKluca`] z 1. oddielu kľúča `koren` (SKLENIK.TXT, `API-TOKENY.TXT`, [`SUBOR_POLOHY`],
+/// `DOMOVS3.BAL`).
+pub fn suhrn_kluca(koren: &Path) -> SuhrnKluca {
+    let citaj = |m: &str| std::fs::read(koren.join(m)).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let sklenik = citaj(crate::nastavenie_krabicky::SUBOR_NASTAVENIA).unwrap_or_default();
+    let tokeny = citaj(crate::nastavenie_krabicky::SUBOR_TOKENOV)
+        .map(|t| crate::obraz_pouzivatela::zluc_tokeny(&t, &Hodnoty::default()))
+        .unwrap_or_default();
+    let ikona = std::fs::read(koren.join(crate::obraz_pouzivatela::SUBOR_DOMOVA))
+        .ok()
+        .and_then(|b| sklenik_korene::domov::Balik::z_bajtov(&b).ok())
+        .is_some_and(|b| b.s3.ikona.is_some());
+    SuhrnKluca {
+        jazyk: sklenik_karta::NastavenieZariadenia::z_textu(&sklenik).0.jazyk.is_some(),
+        s3: tokeny.hodnota("s3_adresa").is_some(),
+        iptv: POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
+        obec: citaj(SUBOR_POLOHY).and_then(|t| kp::z_textu(&t)).is_some()
+            || tokeny.hodnota("pocasie_obec").is_some(),
+        ikona,
+    }
+}
+
+/// **H372:** text súhrnu do okna („Na kľúči je: jazyk áno · S3 áno …“).
+pub fn text_suhrnu(j: crate::texty::Jazyk, s: &SuhrnKluca) -> String {
+    let an = |b: bool| crate::texty::text(j, if b { "okno.kluc.ano" } else { "okno.kluc.nie" });
+    crate::texty::text(j, "okno.kluc.suhrn")
+        .replace("{jazyk}", an(s.jazyk))
+        .replace("{s3}", an(s.s3))
+        .replace("{iptv}", an(s.iptv))
+        .replace("{obec}", an(s.obec))
+        .replace("{ikona}", an(s.ikona))
+}
+
+/// **H372 – výstraha pred „Pre používateľa“ a „Zapísať“:** čo kľúču u používateľa chýba (S3, IPTV); prázdne = nič.
+/// Text pre začiatok potvrdenia (preklad z katalógu).
+pub fn vystraha_chyba(j: crate::texty::Jazyk, s3: bool, iptv: bool) -> String {
+    let mut polia = Vec::new();
+    if !s3 {
+        polia.push(crate::texty::text(j, "okno.pouzivatel.chyba_s3"));
+    }
+    if !iptv {
+        polia.push(crate::texty::text(j, "okno.pouzivatel.chyba_iptv"));
+    }
+    if polia.is_empty() {
+        return String::new();
+    }
+    crate::texty::text(j, "okno.pouzivatel.chybajuce").replace("{polia}", &polia.join(", "))
+}
+
 /// **H370:** obec zoznamu pre miesto z `POLOHA.TXT` (meno a súradnice na 0,1°) – okno ju ukáže ako „Obec (kraj)“,
 /// aby bola jednoznačná aj pri rovnakom mene vo viacerých krajoch. Nenájdená → `None`.
 pub fn obec_z_polohy(zoznam: &str, p: &kp::Poloha) -> Option<ObecZoznamu> {
@@ -373,7 +449,7 @@ pub fn zapis_na_kluc(
 ) -> Result<Vec<String>, String> {
     // H340: obraz u používateľa už má API-TOKENY.TXT (IPTV, S3) – hodnoty z okna ho doplnia, neprepíšu
     let zlucene;
-    let h = match zlucene_s_obrazom(koren, h) {
+    let h = match zlucene_s_obrazom(koren, h, obec.is_some())? {
         Some(z) => {
             zlucene = z;
             &zlucene
@@ -391,23 +467,36 @@ pub fn zapis_na_kluc(
 
 /// **H340:** kľúč s obrazom u používateľa (`rezim=pouzivatel` v SKLENIK.TXT) a s `API-TOKENY.TXT` z obrazu → hodnoty
 /// zlúčené ([`crate::obraz_pouzivatela::zluc_tokeny`]); inak `None` (ako doteraz – súbor sa prepíše).
-/// **H370:** na kľúči u používateľa platí len obec hlavnej záložky – `pocasie_obec=` karty Setup (aj zo staršieho
-/// obrazu) sa vynechá ([`hodnoty_obrazu_pouzivatela`]).
-fn zlucene_s_obrazom(koren: &Path, h: &Hodnoty) -> Option<Hodnoty> {
-    let sklenik = std::fs::read_to_string(koren.join(crate::nastavenie_krabicky::SUBOR_NASTAVENIA)).ok()?;
+/// **H370:** na kľúči u používateľa platí len obec hlavnej záložky – `pocasie_obec=` karty Setup z okna sa vynechá
+/// ([`hodnoty_obrazu_pouzivatela`]). **H372:** `pocasie_obec=` zo staršieho obrazu sa vynechá, len keď okno zapíše
+/// obec (`obec_okna` – [`SUBOR_POLOHY`]); inak ostane (prázdne pole obrazu neprepíše). Súbor obrazu, ktorý na kľúči
+/// je, ale nedá sa prečítať, sa **neprepíše** (chyba) – inak by hodnoty okna zmazali IPTV a S3 z obrazu.
+fn zlucene_s_obrazom(koren: &Path, h: &Hodnoty, obec_okna: bool) -> Result<Option<Hodnoty>, String> {
+    let Ok(sklenik) = std::fs::read_to_string(koren.join(crate::nastavenie_krabicky::SUBOR_NASTAVENIA))
+    else {
+        return Ok(None);
+    };
     if !sklenik_karta::rezim_pouzivatela_v_texte(&sklenik) {
-        return None;
+        return Ok(None);
     }
     let h = bez_obce_setup(h);
-    let Ok(t) = std::fs::read(koren.join(crate::nastavenie_krabicky::SUBOR_TOKENOV)) else { return Some(h) };
+    let subor = crate::nastavenie_krabicky::SUBOR_TOKENOV;
+    let t = match std::fs::read(koren.join(subor)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(h)),
+        Err(e) => {
+            return Err(format!("{subor} z obrazu sa nedá prečítať ({:?}) – nič sa neprepísalo", e.kind()));
+        }
+    };
     let t = String::from_utf8_lossy(&t);
     let s_obcou =
         crate::obraz_pouzivatela::zluc_tokeny(&t, &Hodnoty::default()).hodnota("pocasie_obec").is_some();
-    // nič nové z okna a obraz bez obce karty Setup – súbor z obrazu ostane ako je (prázdne = nič sa nezapíše)
-    if h.vyplnene().is_empty() && !s_obcou {
-        return Some(Hodnoty::default());
+    // nič nové z okna a nie je čo vynechať – súbor z obrazu ostane ako je (prázdne = nič sa nezapíše)
+    if h.vyplnene().is_empty() && !(obec_okna && s_obcou) {
+        return Ok(Some(Hodnoty::default()));
     }
-    Some(bez_obce_setup(&crate::obraz_pouzivatela::zluc_tokeny(&t, &h)))
+    let z = crate::obraz_pouzivatela::zluc_tokeny(&t, &h);
+    Ok(Some(if obec_okna { bez_obce_setup(&z) } else { z }))
 }
 
 #[cfg(test)]
@@ -724,7 +813,7 @@ mod skusky {
         assert!(t.contains("pocasie_obec=\r\n") && !t.contains("Žilina"), "{t}");
         // bežný zápis karty: bez obce hlavnej záložky ostáva obec karty Setup (ako doteraz)
         assert_eq!(hodnoty_kluca(&setup, "", None).unwrap().hodnota("pocasie_obec"), Some("Žilina"));
-        // zápis kľúča: u používateľa bez obce karty Setup (aj zo staršieho obrazu), inak ako doteraz
+        // zápis kľúča: u používateľa bez obce karty Setup z okna, inak ako doteraz
         let d = std::env::temp_dir().join(format!("sadic-h370-kluc-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let obraz = "iptv_adresa=http://iptv.example:8080\r\npocasie_obec=Brno\r\n";
@@ -735,7 +824,8 @@ mod skusky {
                 zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &okno, None).unwrap();
                 let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
                 if pouzivatel {
-                    assert!(!t.contains("Žilina") && !t.contains("Brno"), "{t}");
+                    // H372: obec karty Setup z okna nie; obec obrazu ostane, keď okno obec nezapíše (prázdne pole)
+                    assert!(!t.contains("Žilina") && t.contains("pocasie_obec=Brno"), "{t}");
                     assert!(t.contains("iptv_adresa=http://iptv.example:8080"), "IPTV z obrazu ostane: {t}");
                 } else {
                     // kľúč vlastníka: súbor z okna (s obcou karty Setup) alebo pôvodný, keď okno nič nemá
@@ -749,6 +839,193 @@ mod skusky {
         std::fs::write(d.join(SUBOR_TOKENOV), bez_obce).unwrap();
         zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &hodnoty(&[("pocasie_obec", "Žilina")]), None).unwrap();
         assert_eq!(std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap(), bez_obce);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // H372
+    // -----------------------------------------------------------------------------------------------------------
+
+    /// `API-TOKENY.TXT` na kľúči po celej ceste skúšky H372 – ten istý súbor prečíta skúška krabičky
+    /// (`api_tokeny::skusky::h372_s3_adresa_z_obrazu_pouzivatela`).
+    const H372_NA_KLUCI: &str = include_str!("../../klic/data/skuska-h372-api-tokeny.txt");
+
+    /// Obraz u používateľa ako po „Pre používateľa“ (H370: S3 `https://example.org` bez portu, IPTV Xtream z hlavnej
+    /// záložky, obec Žilina, jazyk cs, hlásenia áno) a jeho nastavenia na predvyplnenie okna.
+    fn h372_obraz() -> (std::io::Cursor<Vec<u8>>, crate::obraz_pouzivatela::ZObrazu) {
+        use crate::obraz_pouzivatela as op;
+        let mut f = std::io::Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let iptv =
+            ["http://iptv.example:8080".to_string(), "pouzivatel".to_string(), "heslo-iptv-77".to_string()];
+        let setup = s_iptv(&hodnoty(&[("pocasie_obec", "Brno"), ("wifi", "Domov")]), &iptv);
+        let h = hodnoty_obrazu_pouzivatela(&setup, "https://example.org").unwrap();
+        let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
+        let obec = vyber_obce(OBCE, "Žilina (Žilinský kraj)").unwrap();
+        let volby = op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha() };
+        op::uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
+        let z = op::nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
+        (f, z)
+    }
+
+    /// „Zapísať“ obrazu na kľúč a Windows pripojí 1. oddiel: súbory 1. oddielu do priečinka `d` (SKLENIK.TXT ako ho
+    /// zapíše Zapisovač – nastavenie okna s režimom z obrazu, `vykonaj_s`).
+    fn h372_zapis_obrazu(f: &mut std::io::Cursor<Vec<u8>>, d: &Path, n: &mut sklenik_karta::Nastavenie) {
+        let _ = std::fs::remove_dir_all(d);
+        std::fs::create_dir_all(d).unwrap();
+        let sklenik = sklenik_karta::citaj_nastavenie(f).unwrap();
+        crate::obraz_pouzivatela::prenes_rezim(n, Some(&sklenik));
+        std::fs::write(d.join("SKLENIK.TXT"), n.text()).unwrap();
+        let tok = sklenik_karta::citaj_subor(f, "API-TO~1.TXT").unwrap();
+        std::fs::write(d.join(crate::nastavenie_krabicky::SUBOR_TOKENOV), tok).unwrap();
+        let pol = sklenik_karta::citaj_subor(f, SUBOR_POLOHY).unwrap();
+        std::fs::write(d.join(SUBOR_POLOHY), pol).unwrap();
+        let bal = sklenik_karta::citaj_subor(f, crate::obraz_pouzivatela::SUBOR_DOMOVA).unwrap();
+        std::fs::write(d.join(crate::obraz_pouzivatela::SUBOR_DOMOVA), bal).unwrap();
+    }
+
+    /// **H372 – zásada vlastníka:** pri zápise kľúča z obrazu u používateľa prázdne alebo nezmenené pole okna
+    /// **neprepíše nič** z obrazu – S3, IPTV (adresa, meno, heslo), obec (POLOHA.TXT aj `pocasie_obec=`), jazyk,
+    /// hlásenia ani ďalšie tokeny; hodnoty z DPAPI na karte Setup tiež nie. Prepíše sa len zmenené pole.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h372_nic_neprepise_prazdne() {
+        use crate::nastavenie_krabicky::SUBOR_TOKENOV;
+        use crate::obraz_pouzivatela as op;
+        let (mut f, z) = h372_obraz();
+        assert_eq!(z.s3_adresa.as_deref(), Some("https://example.org"), "S3 HTTPS bez portu v obraze");
+        assert_eq!(z.polia, ["s3_adresa", "iptv_adresa", "iptv_meno", "iptv_heslo"]);
+        assert!(z.iptv && z.hlasenia_von && z.jazyk == "cs" && z.poloha.is_some());
+        let tokeny_obrazu =
+            String::from_utf8(sklenik_karta::citaj_subor(&mut f, "API-TO~1.TXT").unwrap()).unwrap();
+        // okno: karta Setup z DPAPI s inými hodnotami (aj S3 a IPTV), pole Server S3 prázdne, obec prázdna, nič
+        // nezmenené; Jazyk a hlásenia predvyplnené z obrazu
+        let dpapi = hodnoty(&[
+            ("s3_adresa", "http://192.0.2.1:1"),
+            ("iptv_adresa", "http://ine.example"),
+            ("iptv_meno", "iny"),
+            ("iptv_heslo", "ine-heslo"),
+            ("pocasie_obec", "Trnava"),
+        ]);
+        let nic = |_: &str| false;
+        let okno = |s3: &str, zmenene: &dyn Fn(&str) -> bool| {
+            let h = hodnoty_kluca(&iptv_z_obrazu(&dpapi, true), s3, None).unwrap();
+            ponechaj_z_obrazu(&crate::nastavenie_krabicky::bez_wifi(&h), &z.polia, zmenene)
+        };
+        // pole Server S3: prázdne ani predvyplnené (= obraz) nie je zmena, iná adresa áno
+        assert!(!s3_zmenena("", z.s3_adresa.as_deref()));
+        assert!(!s3_zmenena(" HTTPS://example.org ", z.s3_adresa.as_deref()));
+        assert!(s3_zmenena("https://ine.example", z.s3_adresa.as_deref()));
+        let d = std::env::temp_dir().join(format!("sadic-h372-kluc-{}", std::process::id()));
+        let mut n = sklenik_karta::Nastavenie::z_argumentov(
+            [format!("jazyk={}", op::jazyk_zapisu("sk", false, Some(&z)))].iter().map(String::as_str),
+        )
+        .unwrap();
+        n.hlasenia_von = Some(z.hlasenia_von);
+        h372_zapis_obrazu(&mut f, &d, &mut n);
+        let poloha_obrazu = std::fs::read(d.join(SUBOR_POLOHY)).unwrap();
+        let h = okno("", &nic);
+        // z DPAPI ostane len obec karty Setup – na kľúč u používateľa nejde (H370)
+        assert_eq!(h.vyplnene(), ["pocasie_obec"]);
+        assert!(bez_obce_setup(&h).vyplnene().is_empty(), "nič nezmenené – nič z okna");
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &h, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap(),
+            tokeny_obrazu,
+            "súbor obrazu ostane"
+        );
+        assert_eq!(std::fs::read(d.join(SUBOR_POLOHY)).unwrap(), poloha_obrazu, "obec z obrazu ostane");
+        let sk = sklenik_karta::NastavenieZariadenia::z_textu(
+            &std::fs::read_to_string(d.join("SKLENIK.TXT")).unwrap(),
+        )
+        .0;
+        assert!(
+            sk.pouzivatel && sk.hlasenia_von == Some(true) && sk.jazyk.as_deref() == Some("cs"),
+            "{sk:?}"
+        );
+        // predvyplnené pole Server S3 (= obraz) tiež nie je zmena
+        assert!(bez_obce_setup(&okno("https://example.org", &nic)).vyplnene().is_empty());
+        // nový token, ktorý obraz nemá, sa doplní; obraz ostane
+        let mut s_tmdb = okno("", &nic);
+        s_tmdb.nastav("tmdb", "0123456789abcdef0123456789abcdef");
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &s_tmdb, None).unwrap();
+        let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(t.contains("\r\ntmdb=0123456789abcdef0123456789abcdef\r\n"), "{t}");
+        for r in tokeny_obrazu.lines().filter(|r| r.contains("=") && !r.ends_with('=') && !r.starts_with('#'))
+        {
+            assert!(t.contains(r), "z obrazu ostane {r}: {t}");
+        }
+        // zmenené pole Server S3 prepíše len S3; IPTV ostane z obrazu
+        h372_zapis_obrazu(&mut f, &d, &mut n);
+        let h = okno("https://ine.example", &|id| id == "s3_adresa");
+        assert_eq!(bez_obce_setup(&h).vyplnene(), ["s3_adresa"]);
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &h, None).unwrap();
+        let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(
+            t.contains("s3_adresa=https://ine.example\r\n") && t.contains("iptv_meno=pouzivatel\r\n"),
+            "{t}"
+        );
+        // zmenené IPTV na karte Setup prepíše IPTV
+        h372_zapis_obrazu(&mut f, &d, &mut n);
+        let h = ponechaj_z_obrazu(&dpapi, &z.polia, &|id| id.starts_with("iptv_"));
+        assert_eq!(h.hodnota("s3_adresa"), None, "S3 z DPAPI nezmenené – obraz ostane");
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &bez_obce_setup(&h), None).unwrap();
+        let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(t.contains("iptv_meno=iny\r\n") && t.contains("s3_adresa=https://example.org\r\n"), "{t}");
+        // obec: prázdne pole – `pocasie_obec=` staršieho obrazu ostane; zadaná obec – POLOHA.TXT a bez nej
+        std::fs::write(
+            d.join(SUBOR_TOKENOV),
+            "iptv_adresa=http://iptv.example:8080\r\npocasie_obec=Brno\r\n",
+        )
+        .unwrap();
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &s_tmdb, None).unwrap();
+        assert!(std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap().contains("pocasie_obec=Brno"));
+        let o = vyber_obce(OBCE, "Brno").unwrap();
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &Hodnoty::default(), Some(&o)).unwrap();
+        let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(!t.contains("Brno") && t.contains("iptv_adresa=http://iptv.example:8080"), "{t}");
+        // súbor obrazu na kľúči sa nedá prečítať (tu priečinok s tým menom) – neprepíše sa, chyba
+        std::fs::remove_file(d.join(SUBOR_TOKENOV)).unwrap();
+        std::fs::create_dir(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &s_tmdb, None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H372 – celá cesta S3 `https://` bez portu:** „Pre používateľa“ s `https://example.org` → „Zapísať“ s prázdnym
+    /// poľom Server S3 (a karta Setup z DPAPI) → obsah 1. oddielu kľúča = súbor, ktorý skúška krabičky prenesie do S3
+    /// (`klic`: `h372_s3_adresa_z_obrazu_pouzivatela` – S3 potom má server a ukáže párovanie).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h372_s3_https_cela_cesta() {
+        use crate::nastavenie_krabicky::SUBOR_TOKENOV;
+        let (mut f, z) = h372_obraz();
+        let d = std::env::temp_dir().join(format!("sadic-h372-cesta-{}", std::process::id()));
+        let mut n = sklenik_karta::Nastavenie::z_argumentov(["jazyk=cs"].into_iter()).unwrap();
+        h372_zapis_obrazu(&mut f, &d, &mut n);
+        // okno po pretiahnutí obrazu: pole Server S3 vymazané, Setup z DPAPI (iný server), nič nezmenené
+        let dpapi = hodnoty(&[("s3_adresa", "http://192.0.2.1:1"), ("iptv_adresa", "http://ine.example")]);
+        let h = hodnoty_kluca(&iptv_z_obrazu(&dpapi, z.iptv), "", None).unwrap();
+        let h = ponechaj_z_obrazu(&h, &z.polia, &|id| {
+            id == "s3_adresa" && s3_zmenena("", z.s3_adresa.as_deref())
+        });
+        zapis_na_kluc(&d, crate::texty::Jazyk::Cs, &h, None).unwrap();
+        let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+        assert!(t.contains("\r\ns3_adresa=https://example.org\r\n"), "{t}");
+        assert_eq!(
+            t.replace("\r\n", "\n"),
+            H372_NA_KLUCI.replace("\r\n", "\n"),
+            "obsah 1. oddielu sa zmenil – aktualizuj sklenik/klic/data/skuska-h372-api-tokeny.txt (číta ho skúška krabičky)"
+        );
+        // súhrn po zápise (áno/nie, bez hodnôt) a výstraha pred zápisom
+        let suhrn = suhrn_kluca(&d);
+        assert_eq!(suhrn, SuhrnKluca { jazyk: true, s3: true, iptv: true, obec: true, ikona: true });
+        let t = text_suhrnu(crate::texty::Jazyk::Sk, &suhrn);
+        assert_eq!(t, "Na kľúči je: jazyk áno · S3 áno · IPTV áno · obec áno · ikona S3 áno");
+        assert!(!t.contains("example") && !t.contains("Žilina"));
+        assert_eq!(suhrn_kluca(&d.join("nic")), SuhrnKluca::default());
+        assert!(vystraha_chyba(crate::texty::Jazyk::Sk, true, true).is_empty());
+        let v = vystraha_chyba(crate::texty::Jazyk::Sk, false, false);
+        assert!(v.starts_with("⚠ CHÝBA: adresa servera S3, IPTV"), "{v}");
+        assert!(vystraha_chyba(crate::texty::Jazyk::En, true, false).contains("MISSING: IPTV"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

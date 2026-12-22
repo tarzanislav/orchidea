@@ -832,10 +832,29 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.pouzivatel.domov_ano", "ano (_domov)", "áno (_domov)", "yes (_domov)"),
     (
         "okno.pouzivatel.domov_nie",
-        "ne – vedle Zapisovače není _domov",
-        "nie – vedľa Zapisovača nie je _domov",
-        "no – there is no _domov next to the Writer",
+        "předvolené (Kinovna) – vedle Zapisovače není _domov",
+        "predvolené (Kinovna) – vedľa Zapisovača nie je _domov",
+        "default (Kinovna) – there is no _domov next to the Writer",
     ),
+    (
+        "okno.pouzivatel.chybajuce",
+        "⚠ CHYBÍ: {polia} – u kamaráda se krabička zeptá na adresu S3 a IPTV nebude. Doplňte je, nebo pokračujte \
+         jen pokud je to záměr.\n\n",
+        "⚠ CHÝBA: {polia} – u kamaráta sa krabička opýta adresu S3 a IPTV nebude. Doplňte ich, alebo pokračujte \
+         len ak je to zámer.\n\n",
+        "⚠ MISSING: {polia} – at your friend's the box will ask for the S3 address and there will be no IPTV. Fill \
+         them in, or continue only if this is intended.\n\n",
+    ),
+    ("okno.pouzivatel.chyba_s3", "adresa serveru S3", "adresa servera S3", "S3 server address"),
+    ("okno.pouzivatel.chyba_iptv", "IPTV", "IPTV", "IPTV"),
+    (
+        "okno.kluc.suhrn",
+        "Na klíči je: jazyk {jazyk} · S3 {s3} · IPTV {iptv} · obec {obec} · ikona S3 {ikona}",
+        "Na kľúči je: jazyk {jazyk} · S3 {s3} · IPTV {iptv} · obec {obec} · ikona S3 {ikona}",
+        "On the key: language {jazyk} · S3 {s3} · IPTV {iptv} · town {obec} · S3 icon {ikona}",
+    ),
+    ("okno.kluc.ano", "ano", "áno", "yes"),
+    ("okno.kluc.nie", "ne", "nie", "no"),
     (
         "okno.pouzivatel.pripravujem",
         "Připravuji obraz pro uživatele…",

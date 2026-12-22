@@ -1966,6 +1966,18 @@ pub(crate) mod skusky {
         }
     }
 
+    /// **H372:** skúšobné miesta, ktoré pri otvorení držia zámok karty ako skutočná karta.
+    pub(crate) fn miesta_so_zamkom(d: &std::path::Path) -> MiestaNastaveni {
+        let p = |m: &str| Miesto(Arc::new(crate::s3::PriecinokSoZamkom(d.join(m))));
+        MiestaNastaveni {
+            s3: p("S3"),
+            iptv: p("IPTV"),
+            domov: p("DOMOV"),
+            doplnky: p("DOPLNKY"),
+            koren: p("koren"),
+        }
+    }
+
     /// Skúšobné ďalšie nastavenia: S3 podľa adresy (…:1 platí, …:2 odmietnutá, inak nevedno), doplnok bez siete.
     pub(crate) fn dalsie(d: &std::path::Path, otazky: Arc<Mutex<Vec<String>>>) -> DalsieNastavenia {
         let o = otazky.clone();

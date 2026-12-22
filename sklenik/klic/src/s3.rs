@@ -446,7 +446,48 @@ const ZAMOK_TOKENOV_KARTY: &str = "/run/sklenik/s3-tokeny.zamok";
 pub struct Otvorene {
     priecinok: PathBuf,
     bod: Option<String>,
-    _zamok: Option<std::sync::MutexGuard<'static, ()>>,
+    _zamok: Option<ZamokKarty>,
+}
+
+thread_local! {
+    /// **H372 (O2):** toto vlákno práve drží zámok karty ([`zamkni_kartu`]).
+    static DRZI_KARTU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// **H372 (O2):** zámok karty `kontrola_karty::ZAPIS` pre jedno otvorenie; uvoľnením príznak vlákna zmizne.
+pub struct ZamokKarty {
+    _g: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ZamokKarty {
+    fn drop(&mut self) {
+        DRZI_KARTU.with(|d| d.set(false));
+    }
+}
+
+/// **H372 (O2, nález Fable 22. 12.):** zámok karty – zámok nie je opakovateľný, takže **vnorené otvorenie karty
+/// v tom istom vlákne** (kým žije iné [`Otvorene`]) by vlákno navždy zablokovalo (a s ním každé ďalšie otvorenie
+/// karty v procese – Domov „neuloží nič“). Namiesto visenia chyba `WouldBlock` a riadok denníka `KARTA_VNORENE`.
+pub fn zamkni_kartu() -> io::Result<ZamokKarty> {
+    if DRZI_KARTU.with(|d| d.get()) {
+        let t = "KARTA_VNORENE vlakno={} – karta je v tomto vlákne už otvorená, vnorené otvorenie odmietnuté (H372)";
+        let t = t.replace("{}", std::thread::current().name().unwrap_or("?"));
+        // nie `linux::hlas` – čierna skrinka by kartu otvárala znova
+        println!("{t}");
+        if let Ok(mut k) = fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+            let _ = io::Write::write_all(&mut k, format!("<4>KLÍČ: {t}\n").as_bytes());
+        }
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "karta je v tomto vlákne už otvorená (H372)"));
+    }
+    let g = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    DRZI_KARTU.with(|d| d.set(true));
+    Ok(ZamokKarty { _g: g })
+}
+
+/// **H372:** drží toto vlákno zámok karty (skúšky a kontroly)?
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn vlakno_drzi_kartu() -> bool {
+    DRZI_KARTU.with(|d| d.get())
 }
 
 impl Otvorene {
@@ -481,6 +522,25 @@ impl MiestoS3 for Priecinok {
     }
 
     /// H153: vedľa tokenov (skúšky, počítač).
+    fn zamok_tokenov(&self) -> Option<PathBuf> {
+        Some(self.0.join("tokeny.zamok"))
+    }
+}
+
+/// **H372:** skúšobný priečinok, ktorý pri otvorení **drží zámok karty** ako skutočná karta ([`zamkni_kartu`]) –
+/// vnorené otvorenie v tom istom vlákne sa tak v skúškach prejaví (pri obyčajnom [`Priecinok`] nie).
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct PriecinokSoZamkom(pub PathBuf);
+
+#[cfg(test)]
+impl MiestoS3 for PriecinokSoZamkom {
+    fn otvor(&self) -> io::Result<Otvorene> {
+        let z = zamkni_kartu()?;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0)?;
+        Ok(Otvorene { priecinok: self.0.clone(), bod: None, _zamok: Some(z) })
+    }
+
     fn zamok_tokenov(&self) -> Option<PathBuf> {
         Some(self.0.join("tokeny.zamok"))
     }
@@ -557,7 +617,7 @@ impl OddielKarty {
     /// A14 (4. 12. 2026): `DOMOV/` pre miesto počasia Domova – ten istý spôsob uloženia (`pocasie_domova.rs`).
     pub fn otvor_priecinok(&self, meno: &str) -> io::Result<Otvorene> {
         // kontrola karty môže práve mazať značku nečistého odpojenia (≈ 1 s) – rovnaký zámok ako hybrid (R420)
-        let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok = zamkni_kartu()?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let mut prvy_pripojitelny = None;
         let mut chyba = io::Error::new(io::ErrorKind::NotFound, "žiadny oddiel FAT na karte");
@@ -597,7 +657,7 @@ impl OddielKarty {
     /// dostane pri prvom použití opis štruktúry (`CITAJ.TXT`) a verziu (`VERZIA.TXT`); H63: zmenený opis sa raz za
     /// beh prepíše. Bez dátového oddielu chyba.
     pub fn otvor_na_datovom(&self, cesta: &str) -> io::Result<Otvorene> {
-        let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok = zamkni_kartu()?;
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let (mut vybrany, mut pripojeny) = (None, false);
@@ -639,7 +699,7 @@ impl OddielKarty {
     /// Pripája sa s tými istými voľbami ako všetci (nie `MS_RDONLY`): iný proces KLÍČA (kontrola karty, hybrid) môže
     /// ten istý oddiel súčasne pripájať na zápis a jadro by mu pri inom stave „len na čítanie“ vrátilo `EBUSY`.
     pub fn otvor_na_datovom_citanie(&self, cesta: &str) -> io::Result<Otvorene> {
-        let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok = zamkni_kartu()?;
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let mut chyba = io::Error::new(io::ErrorKind::NotFound, "karta nemá 2. oddiel FAT32");
@@ -678,7 +738,7 @@ impl OddielKarty {
             return Ok(0);
         }
         let Some(prvy) = self.oddiely.last() else { return Ok(0) };
-        let _zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let _zamok = zamkni_kartu()?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         Self::pripoj(prvy)?;
         let p = Path::new(BOD_PRIPOJENIA).join(meno);
@@ -701,7 +761,7 @@ impl OddielKarty {
     /// a zavolá `f(číslo oddielu, koreň)`; nepripojiteľný oddiel preskočí. Prechod nastavení aplikácií na 2. oddiel
     /// (`nastavenia_oddiel`).
     pub fn pre_kazdy_oddiel(&self, f: &mut dyn FnMut(usize, &Path)) -> io::Result<()> {
-        let _zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let _zamok = zamkni_kartu()?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         for (i, o) in self.oddiely.iter().enumerate() {
             if Self::pripoj(o).is_ok() {

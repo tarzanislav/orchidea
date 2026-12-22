@@ -125,18 +125,22 @@ pub struct ZObrazu {
     pub poloha: Option<kp::Poloha>,
     pub s3_adresa: Option<String>,
     pub iptv: bool,
+    /// **H372:** polia `API-TOKENY.TXT` s hodnotou v obraze (len mená) – pri zápise kľúča ich hodnota z okna prepíše,
+    /// len keď ich používateľ v okne zmenil ([`crate::kluc_pouzivatela::ponechaj_z_obrazu`])
+    pub polia: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for ZObrazu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ZObrazu(jazyk {}, hlasenia_von {}, obec {}, S3 {}, IPTV {})",
+            "ZObrazu(jazyk {}, hlasenia_von {}, obec {}, S3 {}, IPTV {}, polia {:?})",
             self.jazyk,
             self.hlasenia_von,
             self.poloha.is_some(),
             self.s3_adresa.is_some(),
-            self.iptv
+            self.iptv,
+            self.polia
         )
     }
 }
@@ -161,6 +165,7 @@ pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
         poloha,
         s3_adresa: tokeny.hodnota("s3_adresa").map(str::to_string),
         iptv: crate::kluc_pouzivatela::POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
+        polia: tokeny.vyplnene(),
     })
 }
 
@@ -306,6 +311,51 @@ pub fn zluc_tokeny(z_obrazu: &str, h: &Hodnoty) -> Hodnoty {
     v
 }
 
+/// **H372:** meno predvolenej dlaždice S3 obrazu u používateľa (server S3 domácnosti – Kinovna).
+pub const MENO_S3_PREDVOLENE: &str = "Kinovna";
+/// **H372:** ikona Kinovna (`cudzie/kinovna/icon-256.png`, MIT – `cudzie/kinovna/ZDROJE.txt`), bajt po bajte.
+const IKONA_S3_PREDVOLENA: &[u8] = include_bytes!("../../../cudzie/kinovna/icon-256.png");
+/// **H372:** text licencie ikony (MIT vyžaduje priložiť upozornenie a text licencie).
+const LICENCIA_IKONY: &str = include_str!("../../../cudzie/kinovna/LICENSE");
+/// **H372:** súbor zdrojov v koreni 1. oddielu karty (`ZDROJE.txt` z CI – meno 8.3, veľkosť písmen na FAT nehrá
+/// rolu; na obrazovke sa nezobrazuje).
+pub const SUBOR_ZDROJOV: &str = "ZDROJE.TXT";
+/// **H372:** prvý riadok záznamu o ikone v [`SUBOR_ZDROJOV`] (podľa neho sa záznam nezdvojí).
+const ZAZNAM_IKONY: &str = "Ikona dlaždice S3 obrazu u používateľa: Kinovna";
+
+/// **H372 – predvolená dlaždica S3** obrazu u používateľa (bez `_domov` vedľa Zapisovača): meno
+/// [`MENO_S3_PREDVOLENE`] a ikona Kinovna (PNG 256 × 256, bez úprav – logo sa nedeformuje ani neprefarbuje). Len S3.
+pub fn predvoleny_balik_s3() -> kd::Balik {
+    kd::Balik {
+        s2: kd::Polozka::default(),
+        s3: kd::Polozka {
+            text: Some(format!("meno={MENO_S3_PREDVOLENE}\n")),
+            ikona: Some((kd::DruhIkony::Png, IKONA_S3_PREDVOLENA.to_vec())),
+        },
+    }
+}
+
+/// **H372:** text záznamu o ikone do [`SUBOR_ZDROJOV`] – zdroj, licencia a jej text (len na karte, nie na obrazovke).
+pub fn zaznam_zdroja_ikony() -> String {
+    format!(
+        "\n{ZAZNAM_IKONY} – https://github.com/Kinovna/kinovna-sdk (brand/png/icon-256.png, commit \
+         9b3d0de184e941d1230fbab7af2380781ab74108), licencia MIT; ORCHIDEA nie je oficiálnou súčasťou Kinovny.\n\
+         Text licencie ikony:\n{LICENCIA_IKONY}"
+    )
+}
+
+/// **H372:** doplní [`zaznam_zdroja_ikony`] do [`SUBOR_ZDROJOV`] na 1. oddiele (súbor z CI ostane, záznam raz).
+fn zapis_zdroj_ikony<F: Read + Write + Seek>(f: &mut F, zaklad: u64, unix_s: i64) -> Result<(), String> {
+    let mut t = sklenik_karta::citaj_subor(f, SUBOR_ZDROJOV)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    if t.contains(ZAZNAM_IKONY) {
+        return Ok(());
+    }
+    t += &zaznam_zdroja_ikony();
+    oddiel::zapis_do_korena(f, zaklad, SUBOR_ZDROJOV, Some(t.as_bytes()), unix_s).map(|_| ())
+}
+
 /// **Balík `_domov` z obrazu u používateľa** ([`SUBOR_DOMOVA`]) – Zapisovač ho pri zápise použije, keď vedľa neho nie
 /// je priečinok `_domov` ani `domov`. Bez súboru alebo neplatný → `None`.
 pub fn domov_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<crate::domov_karta::DomovZPc> {
@@ -436,7 +486,17 @@ pub fn uprav<F: Read + Write + Seek>(
             oddiel::zapis_do_korena(f, zaklad, SUBOR_DOMOVA, Some(&b.do_bajtov()), unix_s)?;
             riadky.push(format!("meno a ikona S3: {} · odtlačok {}", b.popis(), kd::kratky(&b.odtlacok())));
         }
-        None => riadky.push(crate::domov_karta::bez_priecinka()),
+        // H372: bez `_domov` predvolená dlaždica S3 (Kinovna) – kamarát má vždy meno a ikonu S3
+        None => {
+            let b = predvoleny_balik_s3();
+            oddiel::zapis_do_korena(f, zaklad, SUBOR_DOMOVA, Some(&b.do_bajtov()), unix_s)?;
+            zapis_zdroj_ikony(f, zaklad, unix_s)?;
+            riadky.push(format!(
+                "meno a ikona S3: predvolené ({MENO_S3_PREDVOLENE}) – vedľa Zapisovača nie je priečinok {} · odtlačok {}",
+                kd::PRIECINOK,
+                kd::kratky(&b.odtlacok())
+            ));
+        }
     }
     // H370: jazyk a obec pre počasie z okna (pri zápise kľúča ostanú, kým ich používateľ v okne nezmení)
     if let Some(j) = &volby.jazyk {
@@ -577,7 +637,46 @@ mod skusky {
         let mut g = Cursor::new(sklenik_karta::skusobny_obraz(80));
         let r = uprav(&mut g, None, None, &Volby::hlasenia(false), 0).unwrap();
         assert!(r[2].contains("nezapísané"), "{r:?}");
-        assert!(domov_z_obrazu(&mut g).is_none());
+        // H372: bez `_domov` predvolená dlaždica S3
+        assert_eq!(domov_z_obrazu(&mut g).map(|d| d.balik), Some(predvoleny_balik_s3()));
+    }
+
+    /// **H372 – predvolená dlaždica S3:** obraz u používateľa bez `_domov` vedľa Zapisovača má na 1. oddiele balík
+    /// s menom „Kinovna“ a ikonou PNG (bajt po bajte zo `cudzie/kinovna/`, platný podpis a rozmer); Zapisovač ho pri
+    /// zápise kľúča vezme (`domov_z_obrazu`). Zdroj a text licencie MIT sú v `ZDROJE.txt` na 1. oddiele – raz, aj po
+    /// druhej úprave; `_domov` od vlastníka má prednosť.
+    #[test]
+    fn h372_obraz_pouzivatela_s_ikonou_s3_bez_domova() {
+        let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let r = uprav(&mut f, None, None, &Volby::hlasenia(false), 1_797_000_000).unwrap();
+        assert!(r.iter().any(|x| x.contains("predvolené (Kinovna)")), "{r:?}");
+        let d = domov_z_obrazu(&mut f).expect("dlaždica S3 v obraze");
+        assert_eq!(d.balik.s3.meno().as_deref(), Some(MENO_S3_PREDVOLENE));
+        let (druh, ikona) = d.balik.s3.ikona.clone().expect("ikona S3");
+        assert_eq!(druh, kd::DruhIkony::Png);
+        assert_eq!(kd::druh_ikony(&ikona), Some(kd::DruhIkony::Png));
+        assert_eq!(ikona, include_bytes!("../../../cudzie/kinovna/icon-256.png"));
+        assert_eq!(u32::from_be_bytes(ikona[16..20].try_into().unwrap()), 256, "šírka bez zmeny");
+        assert_eq!(d.balik.s2, kd::Polozka::default(), "len S3");
+        let zdroje = |f: &mut Cursor<Vec<u8>>| {
+            String::from_utf8(sklenik_karta::citaj_subor(f, SUBOR_ZDROJOV).unwrap()).unwrap()
+        };
+        let z = zdroje(&mut f);
+        assert!(
+            z.contains("Kinovna/kinovna-sdk") && z.contains("MIT License") && z.contains("michalss"),
+            "{z}"
+        );
+        uprav(&mut f, None, None, &Volby::hlasenia(true), 1_797_000_000).unwrap();
+        assert_eq!(zdroje(&mut f).matches(ZAZNAM_IKONY).count(), 1, "záznam raz");
+        // `_domov` vedľa Zapisovača má prednosť
+        let mut b = kd::Balik::default();
+        b.s3.text = Some("meno=Server domácnosti\n".into());
+        let vlastny =
+            crate::domov_karta::DomovZPc { odtlacok: b.odtlacok(), popis_balika: String::new(), balik: b };
+        let mut g = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        uprav(&mut g, None, Some(&vlastny), &Volby::hlasenia(false), 0).unwrap();
+        assert_eq!(domov_z_obrazu(&mut g).unwrap().balik.s3.meno().as_deref(), Some("Server domácnosti"));
+        assert!(sklenik_karta::citaj_subor(&mut g, SUBOR_ZDROJOV).is_err(), "bez cudzej ikony bez záznamu");
     }
 
     /// Zápis obrazu u používateľa s menom a jazykom z okna kamaráta: režim ostane, kľúč zberača nie.
