@@ -163,6 +163,10 @@ mod aktualizacia_pouzivatel;
 // H357: čierna skrinka – trvalý zber chýb na kľúči v režime používateľa (2. oddiel, nič neodosiela)
 #[cfg(target_os = "linux")]
 mod cierna_skrinka;
+// H360: šifrované hlásenia chýb a podrobné meranie z krabičky u používateľa k vlastníkovi (relé ntfy.sh, len so
+// súhlasom `hlasenia_von=ano`), nastavenia na diaľku z podpísaného kanála H350
+#[cfg(target_os = "linux")]
+mod hlasenia_von;
 // H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
 // čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

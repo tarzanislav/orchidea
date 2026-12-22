@@ -1,0 +1,160 @@
+# Hlásenia chýb a meranie z krabičky u používateľa (H360)
+
+Krabička s obrazom **u používateľa** (`rezim=pouzivatel`, H340 – napr. kľúč pre rodinu kamaráta, mimo LAN vlastníka,
+bez zberača) posiela vlastníkovi **šifrované** súhrny a kritické chyby – **len keď je zapnutý súhlas
+`hlasenia_von=ano`** (Zapisovač: „Posielať anonymné hlásenia chýb“; voľba v Nastaveniach na TV má prednosť – H357).
+Na obrazovke sa nič neukazuje (okrem riadku „Hlásenia chýb: zapnuté“ v Nastaveniach). **Nikdy nič o tom, čo sa
+pozerá.**
+
+Kód: `sklenik/korene/src/hlasenia.rs` (formát, šifrovanie, relé, server, PC), `sklenik/klic/src/hlasenia_von.rs`
+(krabička), `sklenik/klic/src/cierna_skrinka.rs` (počítadlá a podrobné meranie – H357), `sklenik/zberac/src/hlasenia.rs`
+(server a PC), `sklenik/korene/src/kanal.rs` (nastavenia na diaľku).
+
+## Tok správ
+
+```text
+krabička ──HTTPS POST──▶ relé ntfy.sh/<téma> ◀──HTTPS GET poll (15 min)── server zberača 07 ──synchronizácia──▶ PC
+ zašifruje                vidí šifru a IP          ukladá zašifrované (_externe)                     dešifruje
+```
+
+Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá verejnú IP ani otvorené porty).
+
+1. **Krabička** zostaví text, zašifruje ho a pošle `POST https://ntfy.sh/<téma>` (overený TLS – autority Mozilla,
+   pole `X-Firebase: no`). Správa ≤ 4 096 B. Bez siete čaká vo fronte v pamäti (najviac 24), ďalší pokus najskôr
+   o 5 min.
+2. **Relé** (ntfy.sh, bez účtu) drží správy ~12 h.
+3. **Server zberača (07)** raz za 15 min stiahne nové (`GET …/<téma>/json?poll=1&since=<posledné id>`) a uloží ich
+   **zašifrované** do `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` (riadok `<id> <čas> <správa>`,
+   len pripisuje). Nič nedešifruje – tajný kľúč nemá. Najviac 200 správ za deň; smeti bez tvaru hlásenia zahodí.
+4. **Synchronizácia** prenesie `SIFRA_…` na PC do `ZBER_MERANI\_externe\…` ako ostatné merania (v `ZBER_MERANI` sa
+   nič nemaže). Dešifrované súbory a stavové súbory sa nesynchronizujú (nikdy na server).
+5. **PC zberač** raz za 5 min dešifruje nové riadky do čitateľných
+   `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_RRRR-MM-DD.txt` (pripisuje, nemaže). Do okna a denníka len
+   počty: `hlásenia mimo LAN (H360): dešifrované N (kritických K), nečitateľné zahodené M`. Nečitateľné správy
+   (smeti na verejnej téme, cudzí kľúč) sa zahodia.
+
+## Čo krabička posiela
+
+**Súhrn** (najviac 3 správy po ≤ 4 KiB):
+- verzia, model, čip siete a rýchlosť linky, kritický bod jadra;
+- prvý štart, deň od prvého štartu, interval, posledný súhrn, posledná kritická udalosť, kritické správy dnes a nad
+  limit, čas nastavení na diaľku;
+- **počítadlá čiernej skrinky za 7 dní** (teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova a KLÍČA,
+  reštarty, aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu) – strata správy nič nestratí;
+- **zhrnutie podrobného merania** od posledného súhrnu (prvých 14 dní): hodinové teploty čipu/DDR (min-max),
+  hodiny podľa rýchlosti linky, filmy (počet, ok/chyba, najviac `vynechanych_promile`, prepnutia zvuku) a každý film
+  (kodek, rozlíšenie, fps, obnova, ‰, prepnutia zvuku, trvanie, výsledok);
+- posledné dôležité riadky denníka od posledného súhrnu (prečistené filtrom súkromia H357).
+
+**Kritická správa** (hneď): pád KLÍČA alebo Domova, zamrznutie (strážny časovač), poistka horúčavy, brzda Stop,
+riadené vypnutie horúčavou, návrat aktualizácie, odmietnutá alebo zlyhaná aktualizácia, prepnutie sieťového popisu
+X96 (H359), chyba úložiska (`I/O error`, len na čítanie, chyba FAT, zápis čiernej skrinky), opakované zlyhanie
+prehrávania (3× `FILM_CHYBA` za 30 min). Limity: najmenej 10 min medzi správami (udalosti sa medzitým zbierajú
+do jednej), najviac 12 za deň (UTC) – nad limit len počet do súhrnu.
+
+**Nikdy:** tituly, mená súborov, adresy URL, IP, MAC, mená, obec, SSID, adresa servera S3, údaje IPTV. Film sa
+zapisuje len z overených technických polí (kodek `a-z0-9`, rozmer `ŠxV`, čísla); riadky denníka idú cez `cisti`.
+
+## Frekvencia súhrnu (vlastník 22. 12. 2026)
+
+| Obdobie | Súhrn |
+|---|---|
+| prvých **14 dní** od prvého štartu (spolu s podrobným meraním) | **denne** |
+| potom (aspoň 3 dni bez kritickej udalosti) | raz za **3 dni** |
+| po ďalšom pokojnom týždni | raz za **7 dní** |
+| po kritickej udalosti | **denne 7 dní**, potom znova 3 → 7 |
+
+Prvý súhrn najskôr 30 min po štarte; náhodný posun ±2 h; počas filmu počká (najviac 4 h). Plán sa ráta od
+posledného súhrnu uloženého v čiernej skrinke – reštart neznamená nový súhrn. Kritické idú vždy hneď.
+
+## Nastavenia na diaľku (bez novej verzie, len odchádzajúcim spojením)
+
+Krabička si raz za 24 h sťahuje podpísaný stav kanála H350 (`stav-pouzivatel.txt` + `.podpis`). Stav môže niesť
+riadky `nastav <kľúč>=<hodnota>` a `nastavenia_cas=<s>`. Krabička ich prijme **len z overeného podpisu, len z
+bieleho zoznamu a v medziach, len novšie ako uložené** – aj keď stav nenesie novú verziu. Uloží ich na 2. oddiel
+(`ORCHIDEA/HLASENIA/NASTAVENIA.TXT`; nie SKLENIK.TXT – údaje používateľa sa nemenia). Každé vydanie nastavení je
+**úplné** – kľúč, ktorý chýba, má predvolenú hodnotu. Zmazanie súboru na kľúči = predvolené.
+
+| Kľúč | Medze | Predvolené | Význam |
+|---|---|---|---|
+| `hlasenia_suhrn_dni` | 0–7 | 0 | pevný interval súhrnu (0 = automaticky podľa tabuľky vyššie) |
+| `hlasenia_denne_dni` | 0–60 | 14 | denný súhrn prvých N dní |
+| `hlasenia_po_kritickej_dni` | 0–30 | 7 | denný súhrn N dní po kritickej (pokoj aj tak najskôr po 3 dňoch) |
+| `hlasenia_pokoj_dni` | 1–7 | 3 | interval v pokojnom režime |
+| `hlasenia_tyzden_po_dni` | 1–60 | 7 | po toľkých pokojných dňoch dlhý interval |
+| `hlasenia_dlhy_dni` | 1–14 | 7 | dlhý interval |
+| `hlasenia_kriticke_najviac_den` | 0–48 | 12 | najviac kritických správ za deň |
+| `hlasenia_kriticke_odstup_min` | 5–240 | 10 | najmenej minút medzi kritickými správami |
+| `meranie_podrobne_dni` | 0–60 | 14 | podrobné meranie prvých N dní |
+| `hlasenia_pozastavit` | ano/nie | nie | pozastaví odosielanie (nikdy nezapne hlásenia, ktoré používateľ vypol) |
+| `hlasenia_tema` | 24–64 znakov `A-Za-z0-9_-` | téma v kóde | nová téma relé (napr. keď je stará zaspamovaná) |
+| `hlasenia_rele` | `https://host` | `https://ntfy.sh` | iné relé ntfy (bez cesty) |
+
+**Postup (vlákno A / vlastník, na PC vlastníka):**
+1. Súbor nastavení, napr. `nastavenia.txt`:
+   ```text
+   hlasenia_suhrn_dni=3
+   hlasenia_kriticke_najviac_den=6
+   ```
+2. `orchidea-zberac --kanal-nastavenia <cesta k kanal-pouzivatel-tajny.txt> nastavenia.txt <výstupný priečinok> [stabilny|skuska]`
+   – keď vo výstupe už je `stav-pouzivatel.txt` (z `--kanal-vydanie`), balík ostane a nahradia sa len nastavenia;
+   inak vznikne stav len s nastaveniami. Nástroj overí medze a podpis (verejným kľúčom v programe).
+3. Do vydania `pouzivatel-stabilne` (alebo `pouzivatel-skuska`) nahraj `stav-pouzivatel.txt` a
+   `stav-pouzivatel.podpis` (nahradia staré). Krabička ich prevezme pri najbližšej kontrole (do 24 h).
+
+`--kanal-vydanie` nastavenia zo staršieho stavu vo výstupnom priečinku zachová.
+
+**Nová téma:** okrem `nastav hlasenia_tema=…` daj vlastníkovi do `ZBER_MERANI` súbor `_hlasenia-temy.txt`
+(riadky `tema=<téma>`, voliteľne pred nimi `rele=https://…`) – synchronizácia ho prenesie na server 07 a ten
+sťahuje aj nové témy (popri predvolenej).
+
+## Kľúče
+
+- **Tajný kľúč hlásení je len na PC vlastníka:** `<priečinok nad ZBER_MERANI>\KLUCE\hlasenia-tajny.txt` – pri
+  `…\RPI\ZBER_MERANI` teda **`…\RPI\KLUCE\hlasenia-tajny.txt`**. Nikdy do `ZBER_MERANI` (synchronizuje sa na server),
+  repozitára, e-mailu ani cloudu. Server ho nemá a nepotrebuje.
+- Verejný kľúč je `VEREJNY_KLUC` v `sklenik/korene/src/hlasenia.rs` (samostatný pár, nie podpisový kľúč kanála).
+- Nový pár (len keby sa kľúč stratil alebo unikol): `orchidea-zberac --hlasenia-kluce <priečinok mimo repozitára>` a
+  nový verejný kľúč do `VEREJNY_KLUC` – krabičky ho dostanú s ďalšou verziou kanála.
+- Kontrola, že tajný kľúč patrí ku kódu: `ORCHIDEA_H360_TAJNY=<cesta> cargo test -p sklenik-korene h360_tajny`.
+
+## Šifrovanie
+
+ECIES (SEC 1 v2 5.1) so súčasťami vlastnej kryptografie ORCHIDEE: jednorazový pár P-256 (FIPS 186-5 A.2.1) → ECDH
+s verejným kľúčom hlásení (SP 800-56A) → HKDF-SHA-256 (RFC 5869; soľ = R ‖ Q, info `ORCHIDEA hlasenia v1
+aes-256-gcm`) → AES-256-GCM (SP 800-38D; AAD = `OH1 <pseudonym>`). Správa: `OH1 <pseudonym> <base64(R ‖ šifra ‖
+značka)>`. Pseudonym (8 náhodných bajtov z čiernej skrinky, nie MAC ani sériové číslo) je navonok kvôli priečinku na
+serveri; AAD ho viaže na obsah.
+
+## Bezpečnosť a súkromie
+
+- **Z obrazu sa dá vyčítať len téma a verejný kľúč.** Kto ich má, vie na tému posielať smeti (PC ich zahodí, server
+  ukladá najviac 200 správ za deň) a čítať šifru – obsah nie.
+- **Nikto nezistí vlastníka:** v obraze nie je nič o ňom (žiadna adresa, meno, účet); téma je náhodný reťazec.
+- **Prevádzkovateľ relé** vidí len šifru, pseudonym, čas a IP domácnosti, ktorá posiela – a IP siete vlastníka, z
+  ktorej server 07 sťahuje (obsah nikdy). Iný odberateľ témy IP odosielateľa nevidí.
+- Rodina na krabičke nič nevidí a nemusí nič robiť; súhlas sa dá na TV kedykoľvek vypnúť – vtedy sa nič neodosiela
+  a fronta sa zahodí. Podrobné meranie ostáva len v čiernej skrinke na kľúči.
+
+## Overené fakty o relé ([F] docs.ntfy.sh, 22. 12. 2026) a hypotézy [H]
+
+- [F] Správa najviac **4 096 B**, väčšia sa pošle ako príloha → krabička drží ≤ 4 096 B.
+- [F] ntfy.sh drží správy v cache **12 h**; `poll=1` vráti cache a zavrie spojenie; `since=` berie trvanie, čas
+  Unix, id správy alebo `all`.
+- [F] Limity ntfy.sh na návštevníka (IP): 60 požiadaviek naraz, dopĺňa sa 1 za 5 s; **250 správ za deň**.
+  Krabička pošle najviac ~15 správ za deň (12 kritických + 3 časti súhrnu); server 96 požiadaviek poll za deň.
+- [F] `X-Firebase: no` – správa sa nepreposiela do Firebase.
+- [H] Pri neznámom alebo vypršanom `since=<id>` relé vráti celú cache – server duplicitné id neuloží dvakrát.
+- [H] Keď server 07 nebeží dlhšie než 12 h, správy z toho času sa stratia – ďalší súhrn nesie počítadlá 7 dní.
+
+## Skúška na krabičke 02 (pred vydaním rodine)
+
+1. Kľúč s `rezim=pouzivatel`, `hlasenia_von=ano`, `kanal_pouzivatel=skuska`. Po štarte v denníku:
+   `hlásenia (H360): zapnuté – šifrovaný súhrn …` (až keď je čo poslať, najneskôr o 30 min).
+2. O 30–31 min: prvý súhrn na relé; server 07 do 15 min: `hlásenia mimo LAN (H360): uložené zašifrované N`;
+   po synchronizácii PC do 5 min: `dešifrované N`. Súbor `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_…txt`.
+3. Kritická: napr. vytiahnuť sieťový kábel nestačí (nie je kritická); vyvolať pád Domova (H302) → správa
+   `druh=kriticke udalost=pad_domova` do ~1 min (bez siete po návrate siete, najskôr o 5 min).
+4. Vypnúť „Hlásenia chýb“ v Nastaveniach TV → do hodiny `hlásenia (H360): vypnuté …`, nič sa neposiela.
+5. Nastavenia na diaľku do skúšobného kanála (`--kanal-nastavenia … skuska`) → po kontrole kanála
+   `hlásenia (H360): nastavenia na diaľku prijaté …` a súbor `ORCHIDEA/HLASENIA/NASTAVENIA.TXT` na 2. oddiele.

@@ -49,6 +49,8 @@ mod export;
 mod farby;
 #[cfg(any(windows, test))]
 mod grafy;
+// H360: hlásenia z krabičiek u používateľa (mimo LAN) – server sťahuje šifrované z relé, PC dešifruje
+mod hlasenia;
 // H306: merač internetu domácnosti, HYFA.TXT a koordinácia Hýfy (SIET_INTERNET_*)
 mod internet;
 #[cfg(any(windows, test))]
@@ -461,7 +463,22 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         let meno = kanal::subor_vydania(&b.druh, &b.arch, &s.cesta);
         std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
     }
+    // H360: nastavenia na diaľku zo staršieho stavu vo výstupnom priečinku ostávajú (nová verzia ich nezruší)
     let stav = kanal::stav_z_popisu(&b);
+    let stav = match std::fs::read_to_string(von.join(kanal::STAV))
+        .ok()
+        .and_then(|t| kanal::NastaveniaKanala::z_textu(&t))
+    {
+        Some(n) => {
+            println!(
+                "nastavenia na diaľku zo staršieho stavu ostávajú ({} kľúčov, čas {})",
+                n.hodnoty.len(),
+                n.cas
+            );
+            kanal::stav_s_nastaveniami(Some(&stav), &n)
+        }
+        None => stav,
+    };
     let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
     kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
         format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
@@ -474,6 +491,95 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         von.display(),
         b.verzia,
         b.subory.len(),
+        kanal::STAV,
+        kanal::PODPIS
+    );
+    Ok(())
+}
+
+/// **H360:** nástroje hlásení z krabičiek mimo LAN – len na počítači vlastníka:
+/// - `--hlasenia-kluce <priečinok mimo repozitára>` vytvorí pár kľúčov hlásení P-256: tajný do `hlasenia-tajny.txt`
+///   (existujúci súbor neprepíše; priečinok v repozitári git odmietne), verejný vypíše (do
+///   `sklenik/korene/src/hlasenia.rs`, `VEREJNY_KLUC`). Na PC patrí tajný kľúč do `…\RPI\KLUCE\hlasenia-tajny.txt`
+///   (vedľa `ZBER_MERANI`).
+/// - `--kanal-nastavenia <tajný súbor kanála> <súbor nastavení> <výstupný priečinok> [stabilny|skuska]` – podpísané
+///   nastavenia na diaľku (frekvencia hlásení a pod., `sklenik_korene::kanal::POVOLENE`) bez novej verzie: keď vo
+///   výstupe už je `stav-pouzivatel.txt` (s balíkom), balík ostane a nahradia sa len nastavenia; inak vznikne stav len
+///   s nastaveniami. Zapíše `stav-pouzivatel.txt` a `.podpis` (overí verejným kľúčom v programe).
+fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
+    use sklenik_korene::{hlasenia, kanal};
+    use std::path::Path;
+    let v_repozitari = |p: &Path| {
+        std::fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
+    };
+    if prikaz == "--hlasenia-kluce" {
+        let [priecinok] = arg else {
+            return Err("použitie: orchidea-zberac --hlasenia-kluce <priečinok mimo repozitára>".into());
+        };
+        let d = Path::new(priecinok);
+        std::fs::create_dir_all(d).map_err(|e| format!("{priecinok}: {e}"))?;
+        if v_repozitari(d) {
+            return Err(format!("{priecinok} je v repozitári git – tajný kľúč tam nesmie byť"));
+        }
+        let cesta = d.join(hlasenia::SUBOR_TAJNEHO);
+        if cesta.exists() {
+            return Err(format!("{} už existuje – neprepisujem", cesta.display()));
+        }
+        let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40)
+            .map_err(|e| format!("náhoda systému: {e}"))?
+            .try_into()
+            .map_err(|_| "náhoda systému: krátka")?;
+        let (tajny, verejny) = hlasenia::par_klucov(&nahoda);
+        std::fs::write(&cesta, hlasenia::tajny_do_textu(&tajny, &verejny))
+            .map_err(|e| format!("{}: {e}", cesta.display()))?;
+        println!("tajný kľúč hlásení: {}", cesta.display());
+        println!("verejný kľúč hlásení (do sklenik/korene/src/hlasenia.rs, VEREJNY_KLUC): {verejny}");
+        return Ok(());
+    }
+    let (tajny, subor, von, znacka) = match arg {
+        [t, s, v] => (t, s, v, kanal::ZNACKA),
+        [t, s, v, k] => match kanal::volba_kanala(k) {
+            Some(skuska) => (t, s, v, kanal::znacka(skuska)),
+            None => return Err(format!("kanál „{k}“: má byť stabilny alebo skuska")),
+        },
+        _ => {
+            return Err(
+                "použitie: orchidea-zberac --kanal-nastavenia <tajný súbor kanála> <súbor nastavení> \
+                        <výstup> [stabilny|skuska]"
+                    .into(),
+            );
+        }
+    };
+    let tajny = kanal::tajny_z_textu(&std::fs::read_to_string(tajny).map_err(|e| format!("{tajny}: {e}"))?)?;
+    let hodnoty =
+        kanal::nastavenia_zo_suboru(&std::fs::read_to_string(subor).map_err(|e| format!("{subor}: {e}"))?)?;
+    let von = Path::new(von);
+    if v_repozitari(von) {
+        return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
+    }
+    std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
+    let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stary = std::fs::read_to_string(von.join(kanal::STAV)).ok();
+    // čas vydania nastavení len rastie (krabička staršie neprijme)
+    let cas = teraz.max(stary.as_deref().and_then(kanal::NastaveniaKanala::z_textu).map_or(0, |n| n.cas + 1));
+    let n = kanal::NastaveniaKanala { cas, hodnoty, odmietnute: Vec::new() };
+    let stav = kanal::stav_s_nastaveniami(stary.as_deref(), &n);
+    let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
+    kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
+        format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
+    })?;
+    std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
+    std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    println!(
+        "nastavenia kanála {znacka} pripravené v {} ({} kľúčov, čas {cas}{}) – nahraj {} a {} do vydania so značkou \
+         {znacka} (nahradia staré)",
+        von.display(),
+        n.hodnoty.len(),
+        if stary.as_deref().is_some_and(|s| !kanal::len_nastavenia(s)) {
+            ", balík zo staršieho stavu ostáva"
+        } else {
+            ", len nastavenia"
+        },
         kanal::STAV,
         kanal::PODPIS
     );
@@ -493,6 +599,8 @@ fn main() {
                 "--podpis-zapis",
                 "--kanal-kluce",
                 "--kanal-vydanie",
+                "--kanal-nastavenia",
+                "--hlasenia-kluce",
             ]
             .contains(&a.as_str())
         });
@@ -536,6 +644,16 @@ fn main() {
     // H350: kanál obrazu u používateľa – pár kľúčov a príprava podpísaného vydania (len počítač vlastníka)
     if let Some(prikaz @ ("--kanal-kluce" | "--kanal-vydanie")) = arg.first().map(String::as_str) {
         std::process::exit(match prikaz_kanala(prikaz, &arg[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    // H360: kľúče hlásení z krabičiek mimo LAN a podpísané nastavenia na diaľku (len počítač vlastníka)
+    if let Some(prikaz @ ("--hlasenia-kluce" | "--kanal-nastavenia")) = arg.first().map(String::as_str) {
+        std::process::exit(match prikaz_hlaseni(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
@@ -777,6 +895,16 @@ fn main() {
                 }
             }
         });
+    }
+    // H360: hlásenia z krabičiek mimo LAN – server sťahuje z relé (zašifrované), PC dešifruje svojím kľúčom
+    {
+        let h = hlas.clone();
+        let h: std::sync::Arc<dyn Fn(&str) + Send + Sync> = std::sync::Arc::new(move |t: &str| h(t));
+        if server {
+            hlasenia::spusti_server(z.sklad.koren.clone(), h);
+        } else {
+            hlasenia::spusti_pc(z.sklad.koren.clone(), h);
+        }
     }
     if server {
         hlas(&format!(

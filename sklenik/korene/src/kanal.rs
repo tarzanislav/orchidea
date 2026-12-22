@@ -20,9 +20,16 @@
 //! Krabička nainštaluje len **novšiu** verziu (iná verzia a neskorší čas zostavenia ako jej vlastný – podpísaný
 //! starší stav sa tak nedá prehrať znova), len pre svoj procesor, len druh `klic` a len keď podpis sedí. Všetko
 //! ostatné (zápis na kartu, skúška, návrat) robí cesta R264 v KLÍČI.
+//!
+//! **H360 – nastavenia na diaľku:** stav môže niesť aj podpísané riadky `nastav <kľúč>=<hodnota>` a
+//! `nastavenia_cas=<s>` (frekvencia hlásení, limity kritických správ, podrobné meranie – [`POVOLENE`]). Krabička ich
+//! prijme len z overeného podpisu, len z bieleho zoznamu a v medziach, len novšie ako uložené – aj keď stav nenesie
+//! novú verziu (stav len s nastaveniami: bez `druh=` → [`Posudok::Nic`]). Nástroj: `orchidea-zberac
+//! --kanal-nastavenia`.
 
 use crate::aktualizacia::{self as balik, Balik};
 use orchidea_kryptografia::Odtlacok;
+use std::collections::BTreeMap;
 
 /// Stála značka vydania na GitHube.
 pub const ZNACKA: &str = "pouzivatel-stabilne";
@@ -182,11 +189,176 @@ pub fn stav_z_popisu(b: &Balik) -> String {
 
 /// Balík zo stavu kanála: popis R264 a riadok `kanal=` [`KANAL`].
 pub fn stav_z_textu(t: &str) -> Result<Balik, String> {
+    over_kanal(t)?;
+    Balik::z_textu(t)
+}
+
+/// Riadok `kanal=` musí byť [`KANAL`] (podpis iného kanála tu neplatí).
+fn over_kanal(t: &str) -> Result<(), String> {
     let kanal = t.lines().find_map(|r| r.trim().strip_prefix("kanal=").map(str::trim));
     if kanal != Some(KANAL) {
         return Err(format!("stav iného kanála ({})", kanal.unwrap_or("chýba")));
     }
-    Balik::z_textu(t)
+    Ok(())
+}
+
+/// **H360:** stav nesie len nastavenia (žiadny balík – chýba riadok `druh=`).
+pub fn len_nastavenia(t: &str) -> bool {
+    !t.lines().any(|r| r.trim().starts_with("druh="))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H360: podpísané nastavenia na diaľku (len odchádzajúcim spojením – krabička si stav aj tak sťahuje)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Predpona podpísaného riadku nastavenia: `nastav <kľúč>=<hodnota>`. Staršie KLÍČE (H350) riadok preskočia
+/// (neznáme pole popisu balíka R264).
+pub const NASTAV: &str = "nastav ";
+/// Riadok s časom vydania nastavení (sekundy od 1970) – krabička prijme len rovnaký alebo novší (staršie podpísané
+/// nastavenia sa nedajú prehrať znova).
+pub const NASTAVENIA_CAS: &str = "nastavenia_cas=";
+
+/// Druh hodnoty povoleného nastavenia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhNastavenia {
+    /// celé číslo v medziach (vrátane)
+    Cislo(u32, u32),
+    /// `ano` alebo `nie`
+    AnoNie,
+    /// téma relé ([`crate::hlasenia::platna_tema`])
+    Tema,
+    /// adresa relé `https://host` ([`crate::hlasenia::platne_rele`])
+    Rele,
+}
+
+/// **Biely zoznam nastavení na diaľku** (kľúč, druh a medze) – čokoľvek iné krabička odmietne. Význam:
+/// `docs/hlasenia-pouzivatel.md`; predvolené hodnoty [`crate::hlasenia::Pravidla::default`].
+pub const POVOLENE: [(&str, DruhNastavenia); 12] = [
+    ("hlasenia_suhrn_dni", DruhNastavenia::Cislo(0, 7)),
+    ("hlasenia_denne_dni", DruhNastavenia::Cislo(0, 60)),
+    ("hlasenia_po_kritickej_dni", DruhNastavenia::Cislo(0, 30)),
+    ("hlasenia_pokoj_dni", DruhNastavenia::Cislo(1, 7)),
+    ("hlasenia_tyzden_po_dni", DruhNastavenia::Cislo(1, 60)),
+    ("hlasenia_dlhy_dni", DruhNastavenia::Cislo(1, 14)),
+    ("hlasenia_kriticke_najviac_den", DruhNastavenia::Cislo(0, 48)),
+    ("hlasenia_kriticke_odstup_min", DruhNastavenia::Cislo(5, 240)),
+    ("meranie_podrobne_dni", DruhNastavenia::Cislo(0, 60)),
+    ("hlasenia_pozastavit", DruhNastavenia::AnoNie),
+    ("hlasenia_tema", DruhNastavenia::Tema),
+    ("hlasenia_rele", DruhNastavenia::Rele),
+];
+
+/// Overí jedno nastavenie podľa [`POVOLENE`]; vráti normalizovanú hodnotu.
+pub fn over_nastavenie(k: &str, v: &str) -> Result<String, String> {
+    let (k, v) = (k.trim(), v.trim());
+    let Some((_, druh)) = POVOLENE.iter().find(|(p, _)| *p == k) else {
+        return Err(format!("{k}: nie je v bielom zozname nastavení"));
+    };
+    match *druh {
+        DruhNastavenia::Cislo(od, po) => match v.parse::<u32>() {
+            Ok(n) if (od..=po).contains(&n) => Ok(n.to_string()),
+            _ => Err(format!("{k}={v}: má byť celé číslo {od}–{po}")),
+        },
+        DruhNastavenia::AnoNie => match v {
+            "ano" | "nie" => Ok(v.to_string()),
+            _ => Err(format!("{k}={v}: má byť ano alebo nie")),
+        },
+        DruhNastavenia::Tema if crate::hlasenia::platna_tema(v) => Ok(v.to_string()),
+        DruhNastavenia::Tema => Err(format!("{k}: téma má 24–64 znakov A-Z a-z 0-9 _ -")),
+        DruhNastavenia::Rele if crate::hlasenia::platne_rele(v) => Ok(v.to_string()),
+        DruhNastavenia::Rele => Err(format!("{k}: relé má tvar https://meno.hostitela (bez cesty)")),
+    }
+}
+
+/// Nastavenia z podpísaného stavu kanála (alebo uložené na krabičke).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NastaveniaKanala {
+    /// čas vydania (sekundy od 1970)
+    pub cas: u64,
+    /// overené hodnoty (úplná sada – kľúč, ktorý chýba, má predvolenú hodnotu)
+    pub hodnoty: BTreeMap<String, String>,
+    /// odmietnuté riadky (mimo bieleho zoznamu alebo medzí) – len do denníka
+    pub odmietnute: Vec<String>,
+}
+
+impl NastaveniaKanala {
+    /// Riadky `nastav` a `nastavenia_cas=` z textu stavu (alebo uloženého súboru s predponou `nastav `).
+    pub fn z_textu(t: &str) -> Option<NastaveniaKanala> {
+        let mut n = NastaveniaKanala::default();
+        let mut cas = None;
+        for r in t.lines().map(str::trim) {
+            if let Some(c) = r.strip_prefix(NASTAVENIA_CAS) {
+                cas = c.trim().parse().ok();
+            } else if let Some(z) = r.strip_prefix(NASTAV) {
+                match z.split_once('=') {
+                    Some((k, v)) => match over_nastavenie(k, v) {
+                        Ok(v) => {
+                            n.hodnoty.insert(k.trim().to_string(), v);
+                        }
+                        Err(e) => n.odmietnute.push(e),
+                    },
+                    None => n.odmietnute.push(format!("{z}: chýba „=“")),
+                }
+            }
+        }
+        n.cas = cas?;
+        Some(n)
+    }
+
+    /// Riadky do stavu kanála (alebo do súboru na krabičke): čas a `nastav k=v`.
+    pub fn riadky(&self) -> String {
+        let mut t = format!("{NASTAVENIA_CAS}{}\n", self.cas);
+        for (k, v) in &self.hodnoty {
+            t.push_str(&format!("{NASTAV}{k}={v}\n"));
+        }
+        t
+    }
+}
+
+/// **H360:** nastavenia z podpísaného stavu kanála – **len pri platnom podpise** kľúčom `kluc` a riadku `kanal=`
+/// [`KANAL`]. `Ok(None)` – stav nastavenia nenesie (bez `nastavenia_cas=`); riadky mimo bieleho zoznamu alebo medzí
+/// sú v [`NastaveniaKanala::odmietnute`] a neplatia. Platí aj keď v stave nie je novšia verzia KLÍČA.
+pub fn nastavenia_zo_stavu(
+    stav: &[u8],
+    podpis: Option<&str>,
+    kluc: &str,
+) -> Result<Option<NastaveniaKanala>, String> {
+    let p = podpis.ok_or("stav bez podpisu – nastavenia neplatia")?;
+    over(stav, p, kluc).map_err(|e| format!("podpis stavu kanála ✗ – {e}; nastavenia neplatia"))?;
+    let t = std::str::from_utf8(stav).map_err(|_| "stav kanála nie je text".to_string())?;
+    over_kanal(t)?;
+    Ok(NastaveniaKanala::z_textu(t))
+}
+
+/// Súbor nastavení vlastníka (riadky `kľúč=hodnota`, komentáre `#`) → overené dvojice; prvá chyba = chyba.
+pub fn nastavenia_zo_suboru(t: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut v = BTreeMap::new();
+    for (i, r) in t.lines().enumerate() {
+        let r = r.trim().trim_start_matches('\u{feff}');
+        if r.is_empty() || r.starts_with('#') {
+            continue;
+        }
+        let r = r.strip_prefix(NASTAV).unwrap_or(r);
+        let (k, h) = r.split_once('=').ok_or_else(|| format!("riadok {}: chýba „=“", i + 1))?;
+        let h = over_nastavenie(k, h).map_err(|e| format!("riadok {}: {e}", i + 1))?;
+        v.insert(k.trim().to_string(), h);
+    }
+    Ok(v)
+}
+
+/// Stav kanála s novými nastaveniami: zo `stary` (ak je) ostane všetko okrem riadkov nastavení (balík ostáva),
+/// pripíše sa `nastavenia_cas=` a `nastav …`. Bez starého stavu vznikne stav len s nastaveniami.
+pub fn stav_s_nastaveniami(stary: Option<&str>, n: &NastaveniaKanala) -> String {
+    let mut t = match stary {
+        Some(s) => s
+            .lines()
+            .filter(|r| !r.trim().starts_with(NASTAV) && !r.trim().starts_with(NASTAVENIA_CAS))
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+        None => format!("# ORCHIDEA – kanál obrazu u používateľa: len nastavenia (H360)\nkanal={KANAL}\n"),
+    };
+    t.push_str(&n.riadky());
+    t
 }
 
 /// Rozhodnutie nad stiahnutým stavom.
@@ -220,6 +392,10 @@ pub fn posud(
     let Ok(text) = std::str::from_utf8(stav) else {
         return Posudok::Odmietnuty("stav kanála nie je text".into());
     };
+    // H360: stav len s nastaveniami (bez balíka) – nič nové, nastavenia spracuje klient zvlášť
+    if over_kanal(text).is_ok() && len_nastavenia(text) {
+        return Posudok::Nic("stav kanála nesie len nastavenia (bez novej verzie)".into());
+    }
     let b = match stav_z_textu(text) {
         Ok(b) => b,
         Err(e) => return Posudok::Odmietnuty(format!("stav kanála: {e}")),
@@ -394,6 +570,83 @@ mod skusky {
         assert!(over(stav.as_bytes(), &podpis(&t, stav.as_bytes()).unwrap(), VEREJNY_KLUC).is_err());
         assert_eq!(subor_vydania("klic", "aarch64", "usr/share/a.b"), "klic-aarch64--usr--share--a.b");
         assert!(adresa(STAV).ends_with("/releases/download/pouzivatel-stabilne/stav-pouzivatel.txt"));
+    }
+
+    /// **H360:** nastavenia na diaľku – podpis dobrý/zlý/chýba, biely zoznam a medze, stav len s nastaveniami (bez
+    /// verzie) → posudok „nič“, nastavenia platia; stav s balíkom a nastaveniami – balík aj nastavenia; súbor
+    /// vlastníka; starší KLÍČ (popis R264) riadky nastavení preskočí.
+    #[test]
+    fn h360_nastavenia_na_dialku() {
+        let (t, v) = par(5);
+        let mut n = NastaveniaKanala { cas: 1_797_900_000, ..NastaveniaKanala::default() };
+        n.hodnoty.insert("hlasenia_suhrn_dni".into(), "3".into());
+        n.hodnoty.insert("hlasenia_kriticke_najviac_den".into(), "6".into());
+        // len nastavenia (bez balíka)
+        let stav = stav_s_nastaveniami(None, &n);
+        assert!(len_nastavenia(&stav) && stav.contains("kanal=pouzivatel-stabilne"), "{stav}");
+        let p = podpis(&t, stav.as_bytes()).unwrap();
+        let z = nastavenia_zo_stavu(stav.as_bytes(), Some(&p), &v).unwrap().unwrap();
+        assert_eq!((z.cas, z.hodnoty.clone(), z.odmietnute.len()), (n.cas, n.hodnoty.clone(), 0));
+        assert!(matches!(
+            posud(stav.as_bytes(), Some(&p), &v, "aarch64", "aaa1111", 1000, &[]),
+            Posudok::Nic(r) if r.contains("len nastavenia")
+        ));
+        // zlý podpis, chýba podpis, cudzí kľúč → nastavenia neplatia
+        let zmeneny = stav.replace("hlasenia_suhrn_dni=3", "hlasenia_suhrn_dni=1");
+        assert!(nastavenia_zo_stavu(zmeneny.as_bytes(), Some(&p), &v).is_err());
+        assert!(nastavenia_zo_stavu(stav.as_bytes(), None, &v).is_err());
+        let (t2, _) = par(6);
+        assert!(
+            nastavenia_zo_stavu(stav.as_bytes(), Some(&podpis(&t2, stav.as_bytes()).unwrap()), &v).is_err()
+        );
+        // iný kanál (podpísaný správne) → nie
+        let iny = stav.replace("kanal=pouzivatel-stabilne", "kanal=vyvoj");
+        assert!(nastavenia_zo_stavu(iny.as_bytes(), Some(&podpis(&t, iny.as_bytes()).unwrap()), &v).is_err());
+        // mimo medzí a mimo bieleho zoznamu – podpísané, ale odmietnuté (ostatné platia)
+        let zle = format!(
+            "{stav}nastav hlasenia_kriticke_odstup_min=1\nnastav rezim=vyvoj\nnastav hlasenia_tema=kratka\n\
+             nastav hlasenia_rele=http://zly.sk\nnastav meranie_podrobne_dni=61\nnastav hlasenia_pozastavit=ano\n"
+        );
+        let z = nastavenia_zo_stavu(zle.as_bytes(), Some(&podpis(&t, zle.as_bytes()).unwrap()), &v)
+            .unwrap()
+            .unwrap();
+        assert_eq!(z.odmietnute.len(), 5, "{:?}", z.odmietnute);
+        assert_eq!(z.hodnoty.get("hlasenia_pozastavit").map(String::as_str), Some("ano"));
+        assert!(!z.hodnoty.contains_key("rezim") && !z.hodnoty.contains_key("meranie_podrobne_dni"));
+        // stav bez nastavení → Ok(None)
+        let bez = stav_z_popisu(&balik("bbb2222", 2000, b"KLIC"));
+        assert_eq!(
+            nastavenia_zo_stavu(bez.as_bytes(), Some(&podpis(&t, bez.as_bytes()).unwrap()), &v),
+            Ok(None)
+        );
+        // stav s balíkom aj nastaveniami: balík platí (novšia verzia) aj nastavenia
+        let oba = stav_s_nastaveniami(Some(&bez), &n);
+        assert!(!len_nastavenia(&oba));
+        let p2 = podpis(&t, oba.as_bytes()).unwrap();
+        assert!(matches!(
+            posud(oba.as_bytes(), Some(&p2), &v, "aarch64", "aaa1111", 1000, &[]),
+            Posudok::Novsia(_)
+        ));
+        assert_eq!(nastavenia_zo_stavu(oba.as_bytes(), Some(&p2), &v).unwrap().unwrap().hodnoty, n.hodnoty);
+        // popis balíka R264 (starší KLÍČ) riadky nastavení preskočí
+        assert_eq!(Balik::z_textu(&oba).unwrap(), Balik::z_textu(&bez).unwrap());
+        // nové nastavenia nahradia staré (balík ostane)
+        let n2 = NastaveniaKanala { cas: n.cas + 1, ..NastaveniaKanala::default() };
+        let oba2 = stav_s_nastaveniami(Some(&oba), &n2);
+        assert!(
+            !oba2.contains("hlasenia_suhrn_dni") && oba2.contains(&format!("nastavenia_cas={}", n.cas + 1))
+        );
+        assert_eq!(Balik::z_textu(&oba2).unwrap(), Balik::z_textu(&bez).unwrap());
+        // súbor vlastníka
+        let s = nastavenia_zo_suboru("# komentár\nhlasenia_suhrn_dni=2\nnastav meranie_podrobne_dni=21\n\n")
+            .unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(nastavenia_zo_suboru("hlasenia_suhrn_dni=9\n").unwrap_err().contains("riadok 1"));
+        assert!(nastavenia_zo_suboru("nieco=1\n").is_err());
+        assert!(nastavenia_zo_suboru("bez rovnasa\n").is_err());
+        // uložený text na krabičke tam a späť
+        assert_eq!(NastaveniaKanala::z_textu(&n.riadky()).unwrap(), n);
+        assert_eq!(NastaveniaKanala::z_textu("nastav hlasenia_suhrn_dni=3\n"), None, "bez času neplatí");
     }
 
     /// **H356:** skúšobný kanál – značka podľa nastavenia, adresa; stabilný kanál ostáva presne ako H350.
