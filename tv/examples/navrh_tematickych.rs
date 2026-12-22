@@ -55,7 +55,8 @@ fn menu_s_titulmi(st: StupnicaTv, t: &'static Tema, rozbalene: bool, mierka: f32
 }
 
 fn tematicke() -> TematickeNastavenia {
-    let r = |nadpis: &str, zapnuty, stav| TematickyRiadok { nadpis: nadpis.into(), zapnuty, stav };
+    let r =
+        |nadpis: &str, zapnuty, stav| TematickyRiadok { nadpis: nadpis.into(), zapnuty, stav, stale: false };
     TematickeNastavenia {
         blok: true,
         zoznamy: vec![

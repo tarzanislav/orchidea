@@ -1906,6 +1906,20 @@ pub fn znacka_na_karte(meno: &str, novy: Option<&str>) -> Result<Option<String>,
     zaznam::znacka_merani(&n, meno, novy)
 }
 
+/// **H359:** 1. oddiel spúšťacieho disku (kľúč alebo karta – **nikdy vstavaná eMMC**) pripojený na zápis so zámkami
+/// karty; `f` dostane jeho koreň. Po `f` sa oddiel odpojí a vyrovnávacie pamäte zapíšu.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn na_prvom_oddiele<T>(f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let disk = spustaci_disk().unwrap_or_default();
+    let n = nosic_spustacieho()?;
+    if n.skratka == "eMMC" || n.popis.contains("eMMC") || zaznam::druh_disku(&disk).1 == "eMMC" {
+        return Err("spúšťací disk je vstavaná pamäť (eMMC) – nezapisuje sa naň".into());
+    }
+    zaznam::na_oddiele(&n, f)
+}
+
 /// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
 const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 

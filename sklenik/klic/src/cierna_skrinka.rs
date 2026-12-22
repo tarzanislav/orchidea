@@ -496,7 +496,7 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
 }
 
 /// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
-const DOLEZITE: [&str; 18] = [
+const DOLEZITE: [&str; 19] = [
     "CHYBA",
     "chyba",
     "zlyhal",
@@ -509,6 +509,8 @@ const DOLEZITE: [&str; 18] = [
     "riadené vypnutie",
     "STRAZCA_SIETE",
     "SIET_LINKA",
+    // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
+    "SIET_POPIS",
     "aktualizácie (H350)",
     "panic",
     "Oops",

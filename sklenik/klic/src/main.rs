@@ -133,6 +133,9 @@ mod predchladenie;
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod siet_4k;
 /// H285: úsporný režim Ethernetu (EEE) – zistenie, skrátenie časovača LPI, meranie siete počas filmu.
+// H359: automatická voľba sieťového popisu hardvéru X96 (gbit / 100 Mb/s) – čisté časti všade, zápis na Linuxe 64
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod siet_popis_x96;
 // H355: oznam „krabička nemá pripojenie k sieti“ v režime používateľa (Domov len na 64-bitových doskách)
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod siet_bez_spojenia;

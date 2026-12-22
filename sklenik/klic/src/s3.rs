@@ -10917,11 +10917,12 @@ impl RelaciaS3 {
                 poslane_obrazky: Vec::new(),
                 poslane_predcitanie: Vec::new(),
                 na_nastavenia: false,
-                menu: orchidea_tv::s3::menu_s3_s_tematickymi(
+                menu: orchidea_tv::s3::menu_s3_so_stalymi(
                     stupnica,
                     orchidea_tv::s3::PolozkaNavigacie::Domov,
                     lave_menu_rozbalene(),
                     &tematicke.nadpisy(),
+                    tematicke.stalych(),
                 ),
                 tematicke,
                 cakaju_nastavenia: false,
@@ -12865,11 +12866,13 @@ impl RelaciaS3 {
         v.zaznam.push(format!("S3: tematické zoznamy – {}", self.tematicke.popis()));
         let v_menu = self.menu.v_menu();
         let aktivna = self.aktivna_polozka();
-        self.menu = orchidea_tv::s3::menu_s3_s_tematickymi(
+        // H359: stále zoznamy (na konci bloku) ostanú v menu vždy
+        self.menu = orchidea_tv::s3::menu_s3_so_stalymi(
             self.stupnica,
             aktivna,
             self.menu.rozbalene(),
             &self.tematicke.nadpisy(),
+            self.tematicke.stalych(),
         );
         if v_menu {
             self.menu.zameraj(true);

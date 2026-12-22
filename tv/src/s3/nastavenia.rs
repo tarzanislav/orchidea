@@ -366,6 +366,8 @@ pub struct TematickyRiadok {
     pub nadpis: String,
     pub zapnuty: bool,
     pub stav: StavPravidla,
+    /// **H359:** stály zoznam (obdobie `stále`) – v menu má vyhradené miesto
+    pub stale: bool,
 }
 
 impl std::fmt::Debug for TematickyRiadok {
@@ -383,16 +385,20 @@ pub struct TematickeNastavenia {
 }
 
 impl TematickeNastavenia {
-    /// Koľko zoznamov je práve v menu (zapnuté a s platným obdobím).
+    /// Koľko zoznamov je práve v menu (zapnuté a s platným obdobím; H359 – stále majú vyhradené miesto).
     pub fn v_menu(&self) -> usize {
         if !self.blok {
             return 0;
         }
-        self.zoznamy
-            .iter()
-            .filter(|z| z.zapnuty && z.stav == StavPravidla::Teraz)
-            .count()
-            .min(super::tematicke::NAJVIAC_V_MENU)
+        let v_menu = |stale: bool| {
+            self.zoznamy
+                .iter()
+                .filter(|z| z.zapnuty && z.stav == StavPravidla::Teraz && z.stale == stale)
+                .count()
+        };
+        // H359: stále zoznamy majú vyhradené miesto, sezónne vyplnia zvyšok (ako `tematicke::aktivne`)
+        let (s, t) = super::tematicke::pocty_v_menu(v_menu(false), v_menu(true));
+        s + t
     }
 }
 

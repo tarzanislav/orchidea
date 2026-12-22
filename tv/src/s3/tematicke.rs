@@ -36,6 +36,8 @@ pub const SUBOR_ZOZNAMOV: &str = "ZOZNAMY.TXT";
 /// **H214:** predpona id verejného zoznamu na obrazovke (`verejny:ZIMA`).
 pub const PREDPONA_ID: &str = "verejny:";
 /// Najviac tematických zoznamov naraz v ľavom menu (ostatné sa neukážu – menu musí ostať čitateľné).
+/// **H359:** stále zoznamy ([`ObdobieZoznamu::Stale`]) majú v ňom vyhradené miesto – sezónne vyplnia zvyšok
+/// ([`pocty_v_menu`]).
 pub const NAJVIAC_V_MENU: usize = 5;
 /// Najdlhšie obdobie pravidla v dňoch – dlhšie je takmer isto obrátené (H203 d6).
 pub const NAJDLHSIE_OBDOBIE_DNI: i64 = 200;
@@ -700,6 +702,8 @@ pub struct AktivnyZoznam {
     pub zoznam: usize,
     pub id: String,
     pub nadpis: String,
+    /// **H359:** stály zoznam (obdobie `stále`) – v menu vždy, na konci bloku
+    pub stale: bool,
 }
 
 impl std::fmt::Debug for AktivnyZoznam {
@@ -748,9 +752,19 @@ pub fn stav_zoznamu(z: &VerejnyZoznam, v_kniznici: Option<usize>, den: Option<De
     }
 }
 
-/// **Tematické zoznamy v menu** v deň `den`: zapnuté zoznamy (v poradí súboru), ktoré nie sú skryté, ich obdobie
-/// platí a v knižnici je aspoň jeden ich titul (`v_kniznici(i)` – počet pre zoznam s indexom `i`); najviac
-/// [`NAJVIAC_V_MENU`]. Vypnutý blok alebo neznámy čas = nič. **H352:** nadpis v jazyku rozhrania `j`.
+/// **H359 (vlastník 22. 12. 2026: stále zoznamy v menu S3 vždy):** koľko sezónnych a koľko stálych zoznamov ide do
+/// menu, keď ich platí `sezonnych` a `stalych`. Stále majú vyhradené miesto (najviac [`NAJVIAC_V_MENU`]), sezónne
+/// vyplnia zvyšok – celkom najviac [`NAJVIAC_V_MENU`], menu ostáva čitateľné. Dnes platia naraz najviac 3 sezónne
+/// (december: Vianoce CZ/SK, Vianoce, Zima; február: Valentín, Jarné prázdniny, Zima) + 2 stále = 5 – nič sa nestratí.
+pub fn pocty_v_menu(sezonnych: usize, stalych: usize) -> (usize, usize) {
+    let s = stalych.min(NAJVIAC_V_MENU);
+    (sezonnych.min(NAJVIAC_V_MENU - s), s)
+}
+
+/// **Tematické zoznamy v menu** v deň `den`: zapnuté zoznamy, ktoré nie sú skryté, ich obdobie platí a v knižnici
+/// je aspoň jeden ich titul (`v_kniznici(i)` – počet pre zoznam s indexom `i`). Najprv sezónne (v poradí súboru),
+/// na konci stále (**H359:** v menu vždy – vyhradené miesto, [`pocty_v_menu`]); spolu najviac [`NAJVIAC_V_MENU`].
+/// Vypnutý blok alebo neznámy čas = nič. **H352:** nadpis v jazyku rozhrania `j`.
 pub fn aktivne(
     zoznamy: &[VerejnyZoznam],
     v_kniznici: impl Fn(usize) -> Option<usize>,
@@ -758,16 +772,20 @@ pub fn aktivne(
     volby: &VolbyTematickych,
     j: Jazyk,
 ) -> Vec<AktivnyZoznam> {
-    let mut v: Vec<AktivnyZoznam> = Vec::new();
+    let (mut sezonne, mut stale): (Vec<AktivnyZoznam>, Vec<AktivnyZoznam>) = (Vec::new(), Vec::new());
     for (i, z) in zoznamy.iter().enumerate() {
-        if v.len() >= NAJVIAC_V_MENU {
-            break;
-        }
         if v_obdobi(z, den, volby) && v_kniznici(i).is_some_and(|n| n > 0) {
-            v.push(AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis_v(j).to_string() });
+            let je_stale = z.obdobie == ObdobieZoznamu::Stale;
+            let a =
+                AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis_v(j).to_string(), stale: je_stale };
+            if je_stale { stale.push(a) } else { sezonne.push(a) }
         }
     }
-    v
+    let (ns, nt) = pocty_v_menu(sezonne.len(), stale.len());
+    sezonne.truncate(ns);
+    stale.truncate(nt);
+    sezonne.extend(stale);
+    sezonne
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1124,6 +1142,53 @@ mod skusky {
         assert!(!r.zodpoveda("Rozprávky CZ"));
         let po_rade: Vec<&str> = Jazyk::VSETKY.iter().map(|&j| r.nadpis_v(j)).collect();
         assert_eq!(po_rade, ["POHÁDKY", "ROZPRÁVKY", "FAIRY TALES"], "cs, sk, en");
+    }
+
+    /// **H359 (vlastník 22. 12. 2026):** stále zoznamy (ZLATÝ FOND CZ/SK, ROZPRÁVKY) sú v menu **vždy**, keď majú
+    /// titul v knižnici – aj keď platí 6+ sezónnych; sezónne vyplnia zvyšok stropu, stále na konci, preklady ostávajú.
+    #[test]
+    fn h359_stale_vzdy_v_menu() {
+        let mut t = String::new();
+        // stále zoznamy v súbore pred sezónnymi – poradie v menu aj tak: sezónne, potom stále
+        t.push_str("ZLATY-FOND-CZ-SK | ZLATÝ FOND CZ/SK | stále\n");
+        for i in 0..7 {
+            t.push_str(&format!("S{i} | Sezónny {i} | 1.12.–31.12.\n"));
+        }
+        t.push_str("ROZPRAVKY | ROZPRÁVKY [cs: POHÁDKY] [en: FAIRY TALES] | stále\n");
+        let z = verejne_z_textov(&t, |_| Some("film | tmdb:1 | imdb:- | A | 2000\n")).viditelne();
+        assert_eq!(z.len(), 9);
+        let v = VolbyTematickych::default();
+        let vsetky = |_: usize| Some(3);
+        let d = den(2026, 12, 22);
+        let a = aktivne(&z, vsetky, d, &v, Jazyk::Sk);
+        assert_eq!(a.len(), NAJVIAC_V_MENU, "strop menu ostáva");
+        assert_eq!(nadpisy(&a), ["Sezónny 0", "Sezónny 1", "Sezónny 2", "ZLATÝ FOND CZ/SK", "ROZPRÁVKY"]);
+        assert_eq!(a.iter().filter(|a| a.stale).count(), 2);
+        assert!(a[..3].iter().all(|a| !a.stale) && a[3..].iter().all(|a| a.stale), "stále na konci");
+        assert_eq!((a[3].zoznam, a[4].zoznam), (0, 8), "index zoznamu v súbore ostáva");
+        let po_rade: Vec<String> =
+            Jazyk::VSETKY.iter().map(|&j| aktivne(&z, vsetky, d, &v, j)[4].nadpis.clone()).collect();
+        assert_eq!(po_rade, ["POHÁDKY", "ROZPRÁVKY", "FAIRY TALES"], "preklady nadpisu (cs, sk, en)");
+        // stály bez titulu v knižnici nie je v menu – jeho miesto dostane sezónny
+        let bez_zf = |i: usize| if i == 0 { Some(0) } else { Some(3) };
+        assert_eq!(
+            nadpisy(&aktivne(&z, bez_zf, d, &v, Jazyk::Sk)),
+            ["Sezónny 0", "Sezónny 1", "Sezónny 2", "Sezónny 3", "ROZPRÁVKY"]
+        );
+        // vypnutý stály zoznam (Nastavenia) v menu nie je
+        let mut vyp = VolbyTematickych::default();
+        vyp.nastav(&z[8].kluc(), false);
+        assert_eq!(nadpisy(&aktivne(&z, vsetky, d, &vyp, Jazyk::Sk)).last(), Some(&"ZLATÝ FOND CZ/SK"));
+        // v lete len stále
+        assert_eq!(
+            nadpisy(&aktivne(&z, vsetky, den(2027, 7, 1), &v, Jazyk::Sk)),
+            ["ZLATÝ FOND CZ/SK", "ROZPRÁVKY"]
+        );
+        // rozdelenie stropu
+        assert_eq!(pocty_v_menu(7, 2), (3, 2));
+        assert_eq!(pocty_v_menu(2, 2), (2, 2));
+        assert_eq!(pocty_v_menu(9, 0), (5, 0));
+        assert_eq!(pocty_v_menu(3, 9), (0, 5));
     }
 
     /// **H352:** nadpis s prekladmi `ROZPRÁVKY [cs: POHÁDKY]` – zátvorka bez kódu jazyka patrí k nadpisu, limit 40
