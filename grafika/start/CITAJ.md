@@ -59,3 +59,11 @@ rsvg-convert -w 1280 -h 720  /tmp/start/orchidea-1-fialova.svg -o start-720.png
 `rsvg-convert` (alebo iný prevodník SVG) je len nástroj v pracovnom prostredí na vykreslenie – do repozitára
 ani do systému krabičky sa z neho nič nedostane; výsledok je náš obrázok. Hotový `start.png` sa do repozitára
 pridá až po výbere variantu vlastníkom.
+
+## Zvolený štartovací obrázok (22. 12. 2026)
+
+`start.png` (1920×1080, PNG RGB) je štartovací obrázok krabičiek. Predlohu „Nočná orchidea v hlbokom modrom
+tichu“ vytvoril vlastník projektu nástrojom na tvorbu obrázkov a 22. 12. 2026 dal súhlas na jej uloženie do
+repozitára a použitie pri štarte krabičky. Vlákno A ju len zväčšilo na 1920×1080 (pomer strán zachovaný, orez
+okrajov pod 1 bod). Miesto pre text a pás priebehu (x 660–1260, y 830–960) je tmavé (jas 1–5/255, zmerané).
+Farby pre program: text `#AAC0CC`, pás podklad `#18282C`, priebeh `#9EE6B0` (ako variant 4).
