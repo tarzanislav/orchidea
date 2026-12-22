@@ -19,8 +19,8 @@
 //! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
 //! `media.txt` – nástroj CI) · `--podpis-sprava <priečinok balíka>` a `--podpis-zapis <priečinok balíka> <podpis>`
 //! (H328: podpis balíka – nástroj vydania, pozri [`podpis`]) · `--kanal-kluce <priečinok>` a `--kanal-vydanie
-//! <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska]` (H350: kanál obrazu u používateľa –
-//! `sklenik_korene::kanal`; H356: voľba kanála).
+//! <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska] [--zavadzanie <priečinok>]` (H350: kanál obrazu
+//! u používateľa – `sklenik_korene::kanal`; H356: voľba kanála; H361: jadro Amlogic v tom istom podpísanom stave).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -394,6 +394,9 @@ fn prikaz_podpisu(prikaz: &str, arg: &[String]) -> Result<(), String> {
 ///   vydania. Výstupný priečinok sa celý nahrá do vydania `pouzivatel-stabilne` (`docs/kanal-pouzivatel.md`).
 ///   **H356:** voliteľný 4. argument `stabilny` (predvolené) alebo `skuska` – vydanie `pouzivatel-skuska` pre
 ///   krabičky s `kanal_pouzivatel=skuska`; obsah aj podpis sú rovnaké, mení sa len značka, kam sa nahrá.
+///   **H361:** voliteľne `--zavadzanie <priečinok balíka zavadzanie-aarch64>` (kdekoľvek za príkazom) – do toho
+///   istého podpísaného stavu pribalí jadro a popisy hardvéru Amlogic (X96, C4; [`pribal_jadro`]). Bez neho stav
+///   jadro nenesie (krabičky jadro nemenia).
 fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
     use sklenik_korene::{aktualizacia as balik, kanal};
     use std::path::Path;
@@ -424,7 +427,18 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         println!("verejný kľúč (do sklenik/korene/src/kanal.rs, VEREJNY_KLUC): {verejny}");
         return Ok(());
     }
-    let (tajny, priecinok, von, znacka) = match arg {
+    // H361: `--zavadzanie <priečinok>` kdekoľvek za príkazom
+    let mut arg = arg.to_vec();
+    let zavadzanie = match arg.iter().position(|a| a == "--zavadzanie") {
+        Some(i) if i + 1 < arg.len() => {
+            let z = arg.remove(i + 1);
+            arg.remove(i);
+            Some(z)
+        }
+        Some(_) => return Err("--zavadzanie: chýba priečinok balíka zavadzanie-aarch64".into()),
+        None => None,
+    };
+    let (tajny, priecinok, von, znacka) = match &arg[..] {
         [t, p, v] => (t, p, v, kanal::ZNACKA),
         [t, p, v, k] => match kanal::volba_kanala(k) {
             Some(skuska) => (t, p, v, kanal::znacka(skuska)),
@@ -433,7 +447,7 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         _ => {
             return Err(
                 "použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup> \
-                        [stabilny|skuska]"
+                        [stabilny|skuska] [--zavadzanie <priečinok zavadzanie-aarch64>]"
                     .into(),
             );
         }
@@ -463,8 +477,13 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         let meno = kanal::subor_vydania(&b.druh, &b.arch, &s.cesta);
         std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
     }
+    // H361: jadro a popisy hardvéru Amlogic do toho istého podpísaného stavu
+    let jadro = match &zavadzanie {
+        Some(z) => Some(pribal_jadro(Path::new(z), &b, von)?),
+        None => None,
+    };
     // H360: nastavenia na diaľku zo staršieho stavu vo výstupnom priečinku ostávajú (nová verzia ich nezruší)
-    let stav = kanal::stav_z_popisu(&b);
+    let stav = kanal::stav_s_jadrom(&kanal::stav_z_popisu(&b), jadro.as_ref());
     let stav = match std::fs::read_to_string(von.join(kanal::STAV))
         .ok()
         .and_then(|t| kanal::NastaveniaKanala::z_textu(&t))
@@ -494,7 +513,83 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         kanal::STAV,
         kanal::PODPIS
     );
+    match &jadro {
+        Some(j) => println!(
+            "H361: stav nesie aj jadro Amlogic {} ({} súborov {}-{}--…) – X96 a C4 ho zapíšu do neaktívnej sady A/B",
+            j.verzia,
+            j.subory.len(),
+            j.druh,
+            j.arch
+        ),
+        None => println!("H361: stav jadro nenesie (bez --zavadzanie) – krabičky jadro nemenia"),
+    }
     Ok(())
+}
+
+/// **H361:** z priečinka balíka `zavadzanie-aarch64` (CI, vydanie `aktualizacia-zavadzanie-aarch64`) vyberie len
+/// jadro, popisy hardvéru a nastavenia extlinux Amlogic (`sklenik_korene::kanal::subor_jadra` – súbory RPi nie),
+/// overí každý súbor (veľkosť, BLAKE3) a zapíše ho do `von` pod menom súboru vydania
+/// (`zavadzanie-aarch64--amlogic--Image`…).
+/// Odmietne iný druh či procesor, neznámy čas zostavenia a **jadro staršie ako KLÍČ `klic`** toho istého vydania
+/// (krabičky by ho odmietli – nikdy staršie jadro ako bežiaci KLÍČ). Vráti popis vybraného balíka do stavu.
+fn pribal_jadro(
+    priecinok: &std::path::Path,
+    klic: &sklenik_korene::aktualizacia::Balik,
+    von: &std::path::Path,
+) -> Result<sklenik_korene::aktualizacia::Balik, String> {
+    use sklenik_korene::{aktualizacia as balik, kanal};
+    let popis = std::fs::read_to_string(priecinok.join(balik::POPIS))
+        .map_err(|e| format!("{}: {e}", priecinok.join(balik::POPIS).display()))?;
+    let z = balik::Balik::z_textu(&popis)?;
+    if z.druh != kanal::DRUH_JADRA || z.arch != klic.arch {
+        return Err(format!(
+            "balík {}-{} {}: jadro pre kanál musí byť {}-{}",
+            z.druh,
+            z.arch,
+            z.verzia,
+            kanal::DRUH_JADRA,
+            klic.arch
+        ));
+    }
+    if z.cas == 0 || z.cas < klic.cas {
+        return Err(format!(
+            "jadro {} (čas {}) je staršie ako KLÍČ {} (čas {}) – krabičky by ho odmietli; pribaľ zavadzanie-aarch64 \
+             z toho istého (alebo novšieho) behu CI",
+            z.verzia, z.cas, klic.verzia, klic.cas
+        ));
+    }
+    let vybrane = balik::Balik {
+        subory: z.subory.iter().filter(|s| kanal::subor_jadra(&s.cesta)).cloned().collect(),
+        ..z.clone()
+    };
+    for c in [
+        "amlogic/Image",
+        "dtb/amlogic/meson-sm1-x96-air-gbit.dtb",
+        "dtb/amlogic/meson-sm1-odroid-c4.dtb",
+        "extlinux/x96.conf",
+        "extlinux/extlinux.conf",
+    ] {
+        if vybrane.subor(c).is_none() {
+            return Err(format!("balík {} nemá {c} – nie je to balík jadra Amlogic z CI", z.verzia));
+        }
+    }
+    if vybrane.subor("dtb/amlogic/meson-sm1-x96-air.dtb").is_none() {
+        println!(
+            "H361: pozor – balík nemá popis 100 Mb/s (meson-sm1-x96-air.dtb); X96 so sieťou 100 Mb/s jadro nezmenia"
+        );
+    }
+    for s in &vybrane.subory {
+        let data = std::fs::read(s.cesta.split('/').fold(priecinok.to_path_buf(), |p, k| p.join(k)))
+            .map_err(|e| format!("{}: {e}", s.cesta))?;
+        if data.len() as u64 != s.velkost || balik::odtlacok(&data) != s.odtlacok {
+            return Err(format!("{} nesedí s popisom balíka jadra", s.cesta));
+        }
+        let meno = kanal::subor_vydania(&vybrane.druh, &vybrane.arch, &s.cesta);
+        std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
+    }
+    // overí, že stav s jadrom prejde kontrolou krabičky (druh, súbory, veľkosť)
+    kanal::jadro_z_textu(&kanal::jadro_do_stavu(&vybrane))?;
+    Ok(vybrane)
 }
 
 /// **H360:** nástroje hlásení z krabičiek mimo LAN – len na počítači vlastníka:
@@ -2381,5 +2476,78 @@ mod skusky {
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 1))).unwrap(), "prvý");
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 2))).unwrap(), "druhý");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    /// **H361:** nástroj vydania pribalí jadro – z balíka `zavadzanie-aarch64` z CI len súbory Amlogic (jadro, popisy
+    /// hardvéru, extlinux; RPi nie) pod menami súborov vydania; stav ich nesie s predponou a krabička ich prečíta;
+    /// staršie jadro ako KLÍČ, iný druh, chýbajúci alebo pokazený súbor → chyba.
+    #[test]
+    fn h361_kanal_vydanie_s_jadrom() {
+        use sklenik_korene::{aktualizacia as balik, kanal};
+        let z = docasny("h361-zavadzanie");
+        let von = docasny("h361-von");
+        std::fs::create_dir_all(&von).unwrap();
+        for (c, d) in [
+            ("kernel8.img", &b"RPI"[..]),
+            ("overlays/vc4-kms-v3d.dtbo", b"OVL"),
+            ("config.txt", b"CFG"),
+            ("amlogic/Image", b"IMAGE"),
+            ("dtb/amlogic/meson-sm1-x96-air-gbit.dtb", b"GBIT"),
+            ("dtb/amlogic/meson-sm1-x96-air.dtb", b"STO"),
+            ("dtb/amlogic/meson-sm1-odroid-c4.dtb", b"C4"),
+            ("extlinux/x96.conf", b"APPEND a"),
+            ("extlinux/extlinux.conf", b"APPEND b"),
+        ] {
+            let p = c.split('/').fold(z.clone(), |p, k| p.join(k));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, d).unwrap();
+        }
+        balik::zbal_priecinok(&z, kanal::DRUH_JADRA, "aarch64", "bbb2222", 2000).unwrap();
+        let init = balik::Subor { cesta: "init".into(), velkost: 4, odtlacok: balik::odtlacok(b"KLIC") };
+        let klic = balik::Balik {
+            druh: "klic".into(),
+            arch: "aarch64".into(),
+            verzia: "bbb2222".into(),
+            cas: 2000,
+            subory: vec![init],
+        };
+        let j = pribal_jadro(&z, &klic, &von).unwrap();
+        assert_eq!(j.subory.len(), 6, "len súbory Amlogic: {:?}", j.subory);
+        assert!(j.subory.iter().all(|s| kanal::subor_jadra(&s.cesta)));
+        let mut mena: Vec<String> = std::fs::read_dir(&von)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        mena.sort();
+        assert!(mena.contains(&"zavadzanie-aarch64--amlogic--Image".to_string()), "{mena:?}");
+        assert!(
+            mena.iter().all(|m| m.starts_with("zavadzanie-aarch64--") && !m.contains("kernel8")),
+            "{mena:?}"
+        );
+        assert_eq!(
+            std::fs::read(von.join("zavadzanie-aarch64--dtb--amlogic--meson-sm1-x96-air.dtb")).unwrap(),
+            b"STO"
+        );
+        // stav: KLÍČ aj jadro, krabička jadro prečíta, starší KLÍČ ho preskočí
+        let stav = kanal::stav_s_jadrom(&kanal::stav_z_popisu(&klic), Some(&j));
+        assert_eq!(kanal::jadro_z_textu(&stav), Ok(Some(j.clone())));
+        assert_eq!(balik::Balik::z_textu(&stav).unwrap().druh, "klic");
+        // jadro staršie ako KLÍČ toho istého vydania → chyba
+        let novsi = balik::Balik { cas: 2001, ..klic.clone() };
+        assert!(pribal_jadro(&z, &novsi, &von).unwrap_err().contains("staršie"));
+        // iný procesor KLÍČA → chyba
+        let arm = balik::Balik { arch: "arm".into(), ..klic.clone() };
+        assert!(pribal_jadro(&z, &arm, &von).is_err());
+        // pokazený súbor → chyba
+        std::fs::write(z.join("amlogic").join("Image"), b"IMAGF").unwrap();
+        assert!(pribal_jadro(&z, &klic, &von).unwrap_err().contains("nesedí"));
+        // balík bez jadra Amlogic (len RPi) → chyba
+        std::fs::remove_dir_all(z.join("amlogic")).unwrap();
+        balik::zbal_priecinok(&z, kanal::DRUH_JADRA, "aarch64", "bbb2222", 2000).unwrap();
+        assert!(pribal_jadro(&z, &klic, &von).unwrap_err().contains("amlogic/Image"));
+        // iný druh (balík KLÍČA namiesto jadra) → chyba
+        balik::zbal_priecinok(&z, "klic", "aarch64", "bbb2222", 2000).unwrap();
+        assert!(pribal_jadro(&z, &klic, &von).is_err());
+        let _ = std::fs::remove_dir_all(&z);
+        let _ = std::fs::remove_dir_all(&von);
     }
 }

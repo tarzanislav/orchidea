@@ -26,6 +26,14 @@
 //! prijme len z overeného podpisu, len z bieleho zoznamu a v medziach, len novšie ako uložené – aj keď stav nenesie
 //! novú verziu (stav len s nastaveniami: bez `druh=` → [`Posudok::Nic`]). Nástroj: `orchidea-zberac
 //! --kanal-nastavenia`.
+//!
+//! **H361 – jadro a popis hardvéru Amlogic (X96, C4) v tom istom podpísanom stave:** riadky s predponou
+//! [`PREDPONA_JADRA`] (`zavadzanie druh=zavadzanie`, `zavadzanie subor=amlogic/Image …`) nesú balík jadra – len
+//! jadro `amlogic/Image`, popisy hardvéru `dtb/amlogic/*.dtb` a nastavenia extlinux X96 a C4 ([`subor_jadra`]),
+//! súbory vydania `zavadzanie-aarch64--amlogic--Image`… Staršie KLÍČE (H350–H360) riadky preskočia (neznáme pole
+//! popisu R264). Krabička ich prijme len z overeného podpisu ([`jadro_zo_stavu`]); zápis do neaktívnej sady A/B na
+//! 2. oddiele, skúška U-Bootom a návrat sú cesta H262 v KLÍČI. RPi ostáva na H33 (súbory RPi kanál nenesie).
+//! Nástroj: `orchidea-zberac --kanal-vydanie … --zavadzanie <priečinok zavadzanie-aarch64>`.
 
 use crate::aktualizacia::{self as balik, Balik};
 use orchidea_kryptografia::Odtlacok;
@@ -430,8 +438,23 @@ pub fn stiahni_subory(
     ziskaj: &mut Ziskaj<'_>,
     pokracuj: &mut dyn FnMut() -> bool,
 ) -> Result<balik::Stiahnuty, String> {
-    let mut subory = Vec::with_capacity(b.subory.len());
-    for s in &b.subory {
+    let subory = stiahni_vybrane(b, &b.subory, ziskaj, pokracuj)?;
+    Ok(balik::Stiahnuty { balik: b.clone(), popis: b.do_textu().into_bytes(), subory })
+}
+
+/// **H361:** stiahne len súbory `vybrane` balíka `b` (každý musí byť v jeho popise – inak chyba) a overí veľkosť aj
+/// BLAKE3 každého; obsahy v poradí `vybrane`. Krabička tak z balíka jadra berie len svoje súbory.
+pub fn stiahni_vybrane(
+    b: &Balik,
+    vybrane: &[balik::Subor],
+    ziskaj: &mut Ziskaj<'_>,
+    pokracuj: &mut dyn FnMut() -> bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut subory = Vec::with_capacity(vybrane.len());
+    for s in vybrane {
+        if b.subor(&s.cesta) != Some(s) {
+            return Err(format!("{}: nie je v popise balíka", s.cesta));
+        }
         if !pokracuj() {
             return Err("prerušené (film alebo teplo) – skúsi sa neskôr".into());
         }
@@ -445,7 +468,84 @@ pub fn stiahni_subory(
         }
         subory.push(d);
     }
-    Ok(balik::Stiahnuty { balik: b.clone(), popis: b.do_textu().into_bytes(), subory })
+    Ok(subory)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H361: jadro a popis hardvéru Amlogic (X96, C4) v tom istom podpísanom stave
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H361:** predpona riadkov balíka jadra v stave kanála (`zavadzanie druh=zavadzanie`, `zavadzanie subor=…`).
+/// Staršie KLÍČE (H350–H360) ich preskočia: kľúč pred „=“ je `zavadzanie druh` – neznáme pole popisu R264.
+pub const PREDPONA_JADRA: &str = "zavadzanie ";
+/// **H361:** druh balíka jadra – ten istý ako H33/H262 (súbory vydania `zavadzanie-aarch64--amlogic--Image`…).
+pub const DRUH_JADRA: &str = "zavadzanie";
+
+/// **H361:** patrí súbor do balíka jadra v kanáli? Len jadro Amlogic, popisy hardvéru Amlogic a nastavenia extlinux
+/// X96 a C4 (riadok jadra APPEND). Súbory RPi (`kernel8.img`, prekrytia, firmvér) nie – RPi ostáva na H33.
+pub fn subor_jadra(cesta: &str) -> bool {
+    matches!(
+        cesta,
+        "amlogic/Image" | "extlinux/x96.conf" | "extlinux/x96-100m.conf" | "extlinux/extlinux.conf"
+    ) || (cesta.starts_with("dtb/amlogic/") && cesta.ends_with(".dtb") && cesta.matches('/').count() == 2)
+}
+
+/// **H361:** riadky balíka jadra `b` do stavu kanála (každý riadok popisu R264 s predponou [`PREDPONA_JADRA`]).
+pub fn jadro_do_stavu(b: &Balik) -> String {
+    let mut t = String::from(
+        "# H361 – jadro a popis hardvéru Amlogic (X96, C4): neaktívna sada A/B na 2. oddiele, skúška U-Bootom \
+         (H262)\n",
+    );
+    for r in b.do_textu().lines().filter(|r| !r.starts_with('#')) {
+        t.push_str(PREDPONA_JADRA);
+        t.push_str(r);
+        t.push('\n');
+    }
+    t
+}
+
+/// **H361:** stav kanála s balíkom jadra `b` (riadky staršieho balíka jadra a jeho komentár preč; `None` = stav bez
+/// jadra). Všetko ostatné (balík KLÍČA, nastavenia H360) ostáva.
+pub fn stav_s_jadrom(stav: &str, b: Option<&Balik>) -> String {
+    let mut t: String = stav
+        .lines()
+        .filter(|r| !r.trim().starts_with(PREDPONA_JADRA) && !r.starts_with("# H361 "))
+        .map(|r| format!("{r}\n"))
+        .collect();
+    if let Some(b) = b {
+        t.push_str(&jadro_do_stavu(b));
+    }
+    t
+}
+
+/// **H361:** balík jadra z textu stavu (bez overenia podpisu): `Ok(None)` – stav jadro nenesie. Odmietne iný druh a
+/// súbor mimo [`subor_jadra`].
+pub fn jadro_z_textu(t: &str) -> Result<Option<Balik>, String> {
+    let riadky: Vec<&str> = t.lines().filter_map(|r| r.trim().strip_prefix(PREDPONA_JADRA)).collect();
+    if riadky.is_empty() {
+        return Ok(None);
+    }
+    let b = Balik::z_textu(&riadky.join("\n")).map_err(|e| format!("balík jadra v stave: {e}"))?;
+    if b.druh != DRUH_JADRA {
+        return Err(format!("balík jadra v stave má druh {} (len {DRUH_JADRA})", b.druh));
+    }
+    if let Some(s) = b.subory.iter().find(|s| !subor_jadra(&s.cesta)) {
+        return Err(format!(
+            "{}: nepatrí do balíka jadra kanála (len jadro a popisy hardvéru Amlogic)",
+            s.cesta
+        ));
+    }
+    Ok(Some(b))
+}
+
+/// **H361:** balík jadra z podpísaného stavu kanála – **len pri platnom podpise** kľúčom `kluc` a riadku `kanal=`
+/// [`KANAL`]. `Ok(None)` – stav jadro nenesie. Zlý podpis, iný kanál, pokazený balík → chyba (nič sa nemení).
+pub fn jadro_zo_stavu(stav: &[u8], podpis: Option<&str>, kluc: &str) -> Result<Option<Balik>, String> {
+    let p = podpis.ok_or("stav bez podpisu – jadro sa nemení")?;
+    over(stav, p, kluc).map_err(|e| format!("podpis stavu kanála ✗ – {e}; jadro sa nemení"))?;
+    let t = std::str::from_utf8(stav).map_err(|_| "stav kanála nie je text".to_string())?;
+    over_kanal(t)?;
+    jadro_z_textu(t)
 }
 
 #[cfg(test)]
@@ -647,6 +747,123 @@ mod skusky {
         // uložený text na krabičke tam a späť
         assert_eq!(NastaveniaKanala::z_textu(&n.riadky()).unwrap(), n);
         assert_eq!(NastaveniaKanala::z_textu("nastav hlasenia_suhrn_dni=3\n"), None, "bez času neplatí");
+    }
+
+    /// Balík jadra Amlogic na skúšky (jadro, dva popisy hardvéru, nastavenie X96).
+    fn jadro(verzia: &str, cas: u64) -> Balik {
+        let s = |c: &str, d: &[u8]| Subor {
+            cesta: c.into(),
+            velkost: d.len() as u64,
+            odtlacok: balik::odtlacok(d),
+        };
+        Balik {
+            druh: DRUH_JADRA.into(),
+            arch: "aarch64".into(),
+            verzia: verzia.into(),
+            cas,
+            subory: vec![
+                s("amlogic/Image", b"IMAGE"),
+                s("dtb/amlogic/meson-sm1-x96-air-gbit.dtb", b"GBIT"),
+                s("dtb/amlogic/meson-sm1-x96-air.dtb", b"STO"),
+                s("extlinux/x96.conf", b"APPEND x"),
+            ],
+        }
+    }
+
+    /// **H361:** jadro v tom istom podpísanom stave – tam a späť; starší KLÍČ (popis R264, posudok H350, nastavenia
+    /// H360) riadky jadra preskočí; zlý podpis, iný kanál, iný druh a súbory RPi → chyba; nastavenia a nové vydanie
+    /// KLÍČA jadro zachovajú alebo nahradia.
+    #[test]
+    fn h361_jadro_v_podpisanom_stave() {
+        let (t, v) = par(7);
+        let klic = stav_z_popisu(&balik("bbb2222", 2000, b"KLIC"));
+        let j = jadro("bbb2222", 2000);
+        let stav = stav_s_jadrom(&klic, Some(&j));
+        assert!(
+            stav.contains("\nzavadzanie druh=zavadzanie\n")
+                && stav.contains("zavadzanie subor=amlogic/Image 5 ")
+        );
+        let p = podpis(&t, stav.as_bytes()).unwrap();
+        assert_eq!(jadro_zo_stavu(stav.as_bytes(), Some(&p), &v), Ok(Some(j.clone())));
+        // starší KLÍČ: popis R264 a posudok KLÍČA ostávajú presne ako bez jadra
+        assert_eq!(Balik::z_textu(&stav).unwrap(), Balik::z_textu(&klic).unwrap());
+        assert!(!len_nastavenia(&stav));
+        assert!(matches!(
+            posud(stav.as_bytes(), Some(&p), &v, "aarch64", "aaa1111", 1000, &[]),
+            Posudok::Novsia(b) if b.druh == "klic"
+        ));
+        assert_eq!(NastaveniaKanala::z_textu(&stav), None);
+        // stav bez jadra
+        let pk = podpis(&t, klic.as_bytes()).unwrap();
+        assert_eq!(jadro_zo_stavu(klic.as_bytes(), Some(&pk), &v), Ok(None));
+        // zlý podpis (zmenený odtlačok jadra), chýba podpis, cudzí kľúč, iný kanál
+        let zmeneny = stav.replace("zavadzanie cas=2000", "zavadzanie cas=2001");
+        assert_ne!(zmeneny, stav);
+        assert!(jadro_zo_stavu(zmeneny.as_bytes(), Some(&p), &v).unwrap_err().contains("✗"));
+        assert!(jadro_zo_stavu(stav.as_bytes(), None, &v).is_err());
+        let (t2, _) = par(8);
+        assert!(jadro_zo_stavu(stav.as_bytes(), Some(&podpis(&t2, stav.as_bytes()).unwrap()), &v).is_err());
+        let iny = stav.replace("kanal=pouzivatel-stabilne", "kanal=vyvoj");
+        assert!(jadro_zo_stavu(iny.as_bytes(), Some(&podpis(&t, iny.as_bytes()).unwrap()), &v).is_err());
+        // súbor RPi alebo iný druh v balíku jadra – odmietnutý aj s dobrým podpisom
+        let mut rpi = j.clone();
+        rpi.subory.push(Subor { cesta: "kernel8.img".into(), velkost: 1, odtlacok: balik::odtlacok(b"K") });
+        let s_rpi = stav_s_jadrom(&klic, Some(&rpi));
+        let r = jadro_zo_stavu(s_rpi.as_bytes(), Some(&podpis(&t, s_rpi.as_bytes()).unwrap()), &v);
+        assert!(r.unwrap_err().contains("kernel8.img"));
+        let iny_druh = Balik { druh: "klic".into(), ..j.clone() };
+        assert!(jadro_z_textu(&stav_s_jadrom(&klic, Some(&iny_druh))).is_err());
+        assert!(subor_jadra("dtb/amlogic/meson-sm1-odroid-c4.dtb") && subor_jadra("extlinux/extlinux.conf"));
+        assert!(
+            !subor_jadra("dtb/amlogic/x/y.dtb")
+                && !subor_jadra("overlays/a.dtbo")
+                && !subor_jadra("u-boot.ext")
+        );
+        // nastavenia H360 jadro zachovajú; nové jadro nahradí staré; bez jadra zmizne aj komentár
+        let n = NastaveniaKanala { cas: 5, ..NastaveniaKanala::default() };
+        let s_n = stav_s_nastaveniami(Some(&stav), &n);
+        assert_eq!(jadro_z_textu(&s_n), Ok(Some(j.clone())));
+        let j2 = jadro("ccc3333", 3000);
+        let s2 = stav_s_jadrom(&s_n, Some(&j2));
+        assert_eq!(jadro_z_textu(&s2), Ok(Some(j2)));
+        assert_eq!(s2.matches("# H361 ").count(), 1);
+        assert!(NastaveniaKanala::z_textu(&s2).is_some());
+        let bez = stav_s_jadrom(&s2, None);
+        assert!(!bez.contains("zavadzanie") && !bez.contains("H361"));
+        assert_eq!(Balik::z_textu(&bez).unwrap(), Balik::z_textu(&klic).unwrap());
+        // súbory vydania jadra
+        assert_eq!(
+            subor_vydania(DRUH_JADRA, "aarch64", "amlogic/Image"),
+            "zavadzanie-aarch64--amlogic--Image"
+        );
+    }
+
+    /// **H361:** stiahnutie len vybraných súborov balíka – BLAKE3 a veľkosť každého; súbor mimo popisu → chyba.
+    #[test]
+    fn h361_stiahni_vybrane() {
+        let j = jadro("bbb2222", 2000);
+        let vybrane = vec![j.subory[0].clone(), j.subory[2].clone()];
+        let mut ziadane = Vec::new();
+        let mut z = |m: &str, _: usize| -> Result<Vec<u8>, String> {
+            ziadane.push(m.to_string());
+            Ok(if m.ends_with("Image") { b"IMAGE".to_vec() } else { b"STO".to_vec() })
+        };
+        assert_eq!(
+            stiahni_vybrane(&j, &vybrane, &mut z, &mut || true).unwrap(),
+            [b"IMAGE".to_vec(), b"STO".to_vec()]
+        );
+        assert_eq!(
+            ziadane,
+            ["zavadzanie-aarch64--amlogic--Image", "zavadzanie-aarch64--dtb--amlogic--meson-sm1-x96-air.dtb"]
+        );
+        let mut zle = |_: &str, _: usize| -> Result<Vec<u8>, String> { Ok(b"IMAGF".to_vec()) };
+        assert!(stiahni_vybrane(&j, &vybrane[..1], &mut zle, &mut || true).unwrap_err().contains("BLAKE3"));
+        let cudzi = Subor { cesta: "amlogic/Image".into(), velkost: 5, odtlacok: balik::odtlacok(b"INY!!") };
+        let mut nic = |_: &str, _: usize| -> Result<Vec<u8>, String> { panic!("nesťahuje sa") };
+        assert!(
+            stiahni_vybrane(&j, &[cudzi], &mut nic, &mut || true).unwrap_err().contains("nie je v popise")
+        );
+        assert!(stiahni_vybrane(&j, &vybrane, &mut nic, &mut || false).is_err());
     }
 
     /// **H356:** skúšobný kanál – značka podľa nastavenia, adresa; stabilný kanál ostáva presne ako H350.

@@ -3489,6 +3489,9 @@ pub fn spusti() {
     // H328: posudok zdravia skúšanej verzie (Domov beží, obraz, bez pádu) – potvrdenie R264 naň čaká
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie = crate::zdravie_verzie::Posudzovatel::novy();
+    // H361: posudok zdravia nového jadra Amlogic z kanála používateľa (bez zberača) – ten istý posudzovateľ H328
+    #[cfg(target_pointer_width = "64")]
+    let mut zdravie_jadra = crate::zdravie_verzie::Posudzovatel::novy();
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie_krok = Instant::now();
     // H328: odkedy Domov beží súvisle (stav „pred“ pre najbližšiu aktualizáciu)
@@ -4714,6 +4717,12 @@ pub fn spusti() {
                 None if n.pouzivatel => {
                     crate::aktualizacia::rezim_bez_zberaca(
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                    );
+                    // H361: jadro Amlogic (X96, C4) aj bez zberača – stav skúšky nového jadra (potvrdenie posudkom
+                    // zdravia, 15 min behu a sieťou), zavádzač s háčikom; nové jadro prináša kanál H350
+                    crate::jadro_amlogic::pri_starte(
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                        false,
                     );
                     if n.aktualizacie_pouzivatel == Some(false) {
                         hlas(
@@ -6479,9 +6488,10 @@ pub fn spusti() {
                         t.elapsed().as_secs_f64() >= crate::zdravie_verzie::DOMOV_STABILNE_S
                     }),
                 );
+                let dt_zdravia = zdravie_verzie_krok.elapsed().as_secs_f64();
                 if crate::aktualizacia::zdravie_sa_posudzuje() {
                     let v = crate::zdravie_verzie::Vstup {
-                        dt_s: zdravie_verzie_krok.elapsed().as_secs_f64(),
+                        dt_s: dt_zdravia,
                         domov_ocakavany: tv
                             && domov
                             && crate::aktualizacia::domov_bezal_pred()
@@ -6493,6 +6503,28 @@ pub fn spusti() {
                     };
                     if let Some(p) = zdravie_verzie.krok(&v) {
                         crate::aktualizacia::zdravie_posudok(p);
+                    }
+                }
+                // H361: nové jadro Amlogic z kanála používateľa na skúške – ten istý posudok zdravia (Domov sa
+                // vyžaduje, len keď pred reštartom do skúšky bežal) a sieť (linka a adresa IP) pre potvrdenie bez
+                // zberača
+                crate::jadro_amlogic::siet_teraz(
+                    supis.siet.iter().any(|r| r.spojenie == Some(true)) && crate::internet::ma_adresu(),
+                );
+                if crate::jadro_amlogic::zdravie_sa_posudzuje() {
+                    let v = crate::zdravie_verzie::Vstup {
+                        dt_s: dt_zdravia,
+                        domov_ocakavany: tv
+                            && domov
+                            && crate::jadro_amlogic::domov_bezal_pred()
+                            && hdmi_zapojene(),
+                        domov_smie: smie_tv,
+                        domov_bezi: tv_domov.domov_pre_robota(),
+                        pady_domova: tv_domov.pady_domova(),
+                        paniky: crate::posledna_sanca::pocet(),
+                    };
+                    if let Some(p) = zdravie_jadra.krok(&v) {
+                        crate::jadro_amlogic::zdravie_posudok(p);
                     }
                 }
                 zdravie_verzie_krok = Instant::now();

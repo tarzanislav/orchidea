@@ -16,8 +16,9 @@
 //! 4. **Inštalácia** je cesta R264 ([`crate::aktualizacia::priprav_z_kanala`]): zápis na spúšťací disk, reštart
 //!    **len keď sa nepozerá** ([`smie_restart`]: televízor v pohotovosti alebo vypnutý obraz, prípadne noc 3–5 h; vždy
 //!    bez filmu a bez klávesu 10 min), verzia na skúške, potvrdenie posudkom zdravia + 15 min behu, inak návrat
-//!    na poslednú potvrdenú verziu alebo KLÍČ z karty. Zlyhaná verzia sa už nikdy znova nenainštaluje. Jadro,
-//!    popis hardvéru ani U-Boot sa touto cestou nemenia.
+//!    na poslednú potvrdenú verziu alebo KLÍČ z karty. Zlyhaná verzia sa už nikdy znova nenainštaluje. U-Boot sa
+//!    touto cestou nikdy nemení; **H361:** jadro a popis hardvéru Amlogic (X96, C4) z toho istého podpísaného stavu
+//!    cestou H262 ([`crate::jadro_amlogic::z_kanala`]) – len keď KLÍČ nič nové nemá ([`jadro_smie`]).
 //!
 //! Vypnutie: `aktualizacie_pouzivatel=nie` v SKLENIK.TXT (predvolené zapnuté; Zapisovač ho nemení).
 //!
@@ -108,6 +109,8 @@ pub fn stav(s: Stav) {
         *od = if s.obraz_vypnuty { Some(od.unwrap_or_else(Instant::now)) } else { None };
     }
     crate::aktualizacia::smie_restart_bez_zberaca(smie_restart(&s));
+    // H361: pripravené jadro Amlogic čaká na reštart do skúšky – keď sa nepozerá
+    crate::jadro_amlogic::krok_bez_zberaca();
 }
 
 fn posledny_stav() -> Option<Stav> {
@@ -487,6 +490,10 @@ pub fn spusti(skuska: bool) {
                 std::thread::sleep(Duration::from_secs(60));
             }
             let (teplo_dni, okno_dni) = (teplo.pocet, okno.pocet);
+            let pokracuj = || smie_stahovat(posledny_stav(), profil, teplo_dni);
+            let v_okne = || posledny_stav().is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno_dni));
+            // H361: jadro Amlogic z toho istého podpísaného stavu (len keď KLÍČ nič nové nemá)
+            let mut jadro: Option<crate::jadro_amlogic::VysledokKanala> = None;
             let (v, zmena) = kontrola_s_nudzou(&mut tls, Instant::now(), &mut |nudza| {
                 let mut gh = GitHub::novy(znacka, nudza);
                 // H360: stav a podpis si zapamätá – nastavenia na diaľku platia aj bez novej verzie
@@ -498,24 +505,43 @@ pub fn spusti(skuska: bool) {
                     crate::aktualizacia::verzia(),
                     crate::aktualizacia::cas(),
                     &odmietnute,
-                    &mut || smie_stahovat(posledny_stav(), profil, teplo_dni),
-                    &mut || posledny_stav().is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno_dni)),
+                    &mut || pokracuj(),
+                    &mut || v_okne(),
                     &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala(v, stiahni),
                 );
-                if let Some(stav) = z.stav.take() {
-                    crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                let (stav, podpis) = (z.stav.take(), z.podpis.take());
+                if let Some(stav) = &stav {
+                    crate::hlasenia_von::nastavenia_z_kanala(stav, podpis.as_deref());
+                }
+                jadro = None;
+                if jadro_smie(&v)
+                    && let Some(stav) = &stav
+                {
+                    jadro = crate::jadro_amlogic::z_kanala(&mut gh, stav, podpis.as_deref(), &pokracuj, &v_okne);
                 }
                 (v, gh.tls_chyba, gh.odpoved)
             });
             if zmena {
                 uloz(&teplo, &okno, &tls);
             }
-            if !matches!(v, Vysledok::CakaNaOkno(_) | Vysledok::Chyba(_) | Vysledok::Prerusene) {
+            let jadro_caka = matches!(jadro, Some(crate::jadro_amlogic::VysledokKanala::CakaNaOkno(_)));
+            if !matches!(v, Vysledok::CakaNaOkno(_) | Vysledok::Chyba(_) | Vysledok::Prerusene) && !jadro_caka {
                 caka_na_okno = false;
                 if okno.zrus() {
                     uloz(&teplo, &okno, &tls);
                 }
             }
+            let dalsia_jadro = jadro.as_ref().map(|j| {
+                if jadro_caka {
+                    caka_na_okno = true;
+                    if okno.zaznamenaj(Instant::now()) {
+                        uloz(&teplo, &okno, &tls);
+                    }
+                }
+                let (riadok, po) = riadok_jadra(j, okno.pocet);
+                hlas(&format!("aktualizácie (H361): jadro Amlogic – {riadok}"));
+                po
+            });
             let (riadok, po) = match &v {
                 Vysledok::NieJe => {
                     (format!("vydanie {znacka} zatiaľ nie je (404) – nič sa nemení"), KAZDYCH)
@@ -558,11 +584,44 @@ pub fn spusti(skuska: bool) {
                 Vysledok::Prerusene => "prerusena",
                 Vysledok::CakaNaOkno(_) => "caka_na_okno",
             }));
-            dalsia = Instant::now() + po;
+            // H361: skôr, keď to chce jadro (okno zápisu, prerušenie, chyba siete)
+            dalsia = Instant::now() + dalsia_jadro.map_or(po, |j| j.min(po));
         }
     });
     if let Err(e) = r {
         hlas(&format!("aktualizácie (H350): vlákno kanála sa nespustilo ({e})"));
+    }
+}
+
+/// **H361:** smie sa v tomto kole skúsiť jadro Amlogic? Len keď KLÍČ nič nové nemá (žiadna nová verzia, alebo tu
+/// zlyhala) – nikdy popri sťahovaní, čakaní ani príprave novej verzie KLÍČA, ani pri zlom podpise.
+pub fn jadro_smie(v: &Vysledok) -> bool {
+    matches!(v, Vysledok::Nic(_) | Vysledok::Zlyhala(_))
+}
+
+/// **H361:** riadok denníka a čas ďalšej kontroly podľa výsledku jadra (`okno_dni` – deň čakania na okno zápisu).
+pub fn riadok_jadra(j: &crate::jadro_amlogic::VysledokKanala, okno_dni: u32) -> (String, Duration) {
+    use crate::jadro_amlogic::VysledokKanala as J;
+    match j {
+        J::Nic(r) => (format!("nič – {r}"), KAZDYCH),
+        J::Odmietnute(r) => (format!("ODMIETNUTÉ – {r}"), KAZDYCH),
+        J::CakaNaOkno(v) => (
+            format!(
+                "jadro {v} čaká na okno zápisu (10 min po vypnutí obrazu, noc 3–5 h; deň čakania {okno_dni} \
+                 z {OKNO_DNI})"
+            ),
+            PO_CAKANI_NA_OKNO,
+        ),
+        J::Pripravena(s, v) => (
+            format!(
+                "jadro {v} zapísané a overené do sady {} na 2. oddiele – reštart do skúšky, keď sa nepozerá (U-Boot: \
+                 počítadlo štartov, strážny časovač; potvrdí posudok zdravia + 15 min + sieť)",
+                s.meno()
+            ),
+            KAZDYCH,
+        ),
+        J::Chyba(e) => (format!("{e} – znova o 1 h"), PO_CHYBE_SIETE),
+        J::Prerusene => ("prerušené (film alebo teplo) – znova o 10 min".into(), PO_PRERUSENI),
     }
 }
 
@@ -1047,5 +1106,31 @@ mod skusky {
         assert!(!je_chyba_certifikatu(&http::Chyba::Spojenie(std::io::Error::other("x"))));
         assert_eq!(GitHub::novy(kanal::znacka(true), false).znacka, "pouzivatel-skuska");
         assert_eq!(GitHub::novy(kanal::znacka(false), true).znacka, kanal::ZNACKA);
+    }
+
+    /// **H361:** jadro Amlogic sa v kole skúša len keď KLÍČ nič nové nemá (nikdy popri novej verzii KLÍČA, čakaní na
+    /// okno, chybe ani zlom podpise); riadok denníka a čas ďalšej kontroly podľa výsledku jadra.
+    #[test]
+    fn h361_jadro_len_ked_klic_nic() {
+        use crate::jadro_amlogic::{Sada, VysledokKanala as J};
+        assert!(jadro_smie(&Vysledok::Nic("x".into())) && jadro_smie(&Vysledok::Zlyhala("v".into())));
+        for v in [
+            Vysledok::NieJe,
+            Vysledok::Odmietnute("podpis".into()),
+            Vysledok::Pripravena("v".into()),
+            Vysledok::Chyba("siet".into()),
+            Vysledok::Prerusene,
+            Vysledok::CakaNaOkno("v".into()),
+        ] {
+            assert!(!jadro_smie(&v), "{v:?}");
+        }
+        assert_eq!(riadok_jadra(&J::Nic("zhodná".into()), 0).1, KAZDYCH);
+        assert_eq!(riadok_jadra(&J::CakaNaOkno("v".into()), 2).1, PO_CAKANI_NA_OKNO);
+        assert!(riadok_jadra(&J::CakaNaOkno("v".into()), 2).0.contains("deň čakania 2 z 4"));
+        assert_eq!(riadok_jadra(&J::Prerusene, 0).1, PO_PRERUSENI);
+        assert_eq!(riadok_jadra(&J::Chyba("x".into()), 0).1, PO_CHYBE_SIETE);
+        let (r, po) = riadok_jadra(&J::Pripravena(Sada::B, "v".into()), 0);
+        assert!(r.contains("sady B") && po == KAZDYCH);
+        assert!(riadok_jadra(&J::Odmietnute("podpis ✗".into()), 0).0.starts_with("ODMIETNUTÉ"));
     }
 }

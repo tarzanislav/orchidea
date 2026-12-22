@@ -17,7 +17,8 @@
 //! 3. čip odpovedá (aj bez kábla – linka nie je podmienkou) → nič.
 //!
 //! Nikdy nič, keď to nie je X96, keď beží film (alebo hybrid, zápis aktualizácie), keď beží jadro zo sady H262 na
-//! 2. oddiele (U-Boot berie popis hardvéru zo sady – vtedy len riadok do denníka) a keď sa značka a bežiaci popis
+//! 2. oddiele (U-Boot berie popis hardvéru zo sady – vtedy len riadok do denníka; **H361:** sada dostáva ten istý
+//! popis, aký vybral tento modul v `x96.conf` – `jadro_amlogic::dtb_z_nastavenia`) a keď sa značka a bežiaci popis
 //! nezhodujú (ručný zásah). Oznam H355 (krabička bez siete) ostáva.
 //!
 //! [H] Vnútorný PHY je v čipe S905X3 vždy – s popisom 100 Mb/s teda odpovedá takmer vždy, aj keď je krabička

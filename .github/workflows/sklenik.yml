@@ -1117,7 +1117,8 @@ jobs:
           grep -aq "amlogic/jadro.scr" "$x"
           j=uboot-vystup/jadro.scr
           test -s "$j" && grep -aq "skl_skusane" "$j" && grep -aq "jadro/pokus.txt 0x20" "$j" && grep -aq "wdt start 60000" "$j" \
-            && grep -aqF 'jadro/${skl_s}/amlogic/Image' "$j" || { echo "jadro.scr (H262) chýba alebo je neúplný"; exit 1; }
+            && grep -aqF 'jadro/${skl_s}/amlogic/Image' "$j" && grep -aqF 'jadro/${skl_s}/dtb/${skl_fdt}' "$j" \
+            && grep -aq "skl_fdt_a skl_fdt_b" "$j" || { echo "jadro.scr (H262, H361) chýba alebo je neúplný"; exit 1; }
           echo "### H262 – skript jadro.scr $(stat -c %s $j) B, sha256 $(sha256sum $j | cut -c1-16)…; háčik v u-boot.ext ✅" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -1561,6 +1562,8 @@ jobs:
           grep -q '^subor=kernel_2712.img ' /tmp/popis-zavadzanie.txt
           grep -q '^subor=amlogic/Image ' /tmp/popis-zavadzanie.txt
           grep -q '^subor=dtb/amlogic/meson-sm1-x96-air-gbit.dtb ' /tmp/popis-zavadzanie.txt
+          # H361: popis 100 Mb/s (H359) – sada jadra z kanála používateľa dostane ten istý popis ako x96.conf
+          grep -q '^subor=dtb/amlogic/meson-sm1-x96-air.dtb ' /tmp/popis-zavadzanie.txt
           grep -q '^subor=dtb/amlogic/meson-sm1-odroid-c4.dtb ' /tmp/popis-zavadzanie.txt
           grep -q '^subor=extlinux/x96.conf ' /tmp/popis-zavadzanie.txt
           { echo "### H33 – balík zavadzanie-aarch64 ($(du -sh "$z" | cut -f1), $(grep -c '^subor=' /tmp/popis-zavadzanie.txt) súborov) – ${GITHUB_SHA::7}"

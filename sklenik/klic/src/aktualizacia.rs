@@ -27,7 +27,8 @@
 //!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
-//! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
+//! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]); **H361:** to isté
+//! aj bez zberača z podpísaného kanála používateľa (nikdy dve skúšky naraz – [`priprav_z_kanala`] počká).
 
 use crate::linux::hlas;
 use crate::{sys, zaznam};
@@ -1067,9 +1068,12 @@ pub fn smu_media() -> bool {
 /// médií ([`smu_media`]), keď zberač má všetky záznamy a človek nepoužíva Domov (H44: rovnaký odklad ako reštart
 /// R264 – [`pouzivatel_aktivny`]). `true` = vyhradený: hybrid ani film sa už nespustia ([`hybrid_bezi`]), reštart do
 /// novej verzie R264 nepríde.
+/// **H361:** bez zberača (obraz u používateľa) navyše len keď sa nepozerá ([`smie_restart_bez_zberaca`]) – krabičky
+/// so zberačom bez zmeny.
 pub fn vyhrad_restart() -> bool {
     smu_media()
         && !POUZIVATEL.load(Ordering::SeqCst)
+        && restart_brana(BEZ_ZBERACA.load(Ordering::SeqCst), SMIE_RESTART_BEZ_ZBERACA.load(Ordering::SeqCst))
         && crate::zber::rad_prazdny()
         && !RESTART.swap(true, Ordering::SeqCst)
 }
@@ -1078,6 +1082,20 @@ pub fn vyhrad_restart() -> bool {
 /// nereštartuje: ani do skúšobného štartu (tryboot), ani návratom zo skúšanej sady (H33).
 pub fn pouziva_sa() -> bool {
     zaneprazdnena() || POUZIVATEL.load(Ordering::SeqCst)
+}
+
+/// **H361:** smie teraz prísť reštart, ktorý si krabička robí sama kvôli skúške jadra (H262/H361 – do skúšky aj po
+/// nepotvrdenej skúške)? Nikdy počas filmu, hybridu, klonu ani pri človeku pri Domove ([`pouziva_sa`]); bez zberača
+/// navyše len keď sa nepozerá ([`smie_restart_bez_zberaca`] – TV v pohotovosti alebo noc 3–5 h). So zberačom ako
+/// doteraz.
+pub fn smie_restart_teraz() -> bool {
+    !pouziva_sa()
+        && restart_brana(BEZ_ZBERACA.load(Ordering::SeqCst), SMIE_RESTART_BEZ_ZBERACA.load(Ordering::SeqCst))
+}
+
+/// **H361:** Domov práve beží súvisle (hlavná slučka – [`domov_stabilny`]); stav „pred“ skúškou jadra.
+pub fn domov_stabilny_teraz() -> bool {
+    DOMOV_STABILNY.load(Ordering::Relaxed)
 }
 
 /// H33: vyhradený reštart sa nekoná (skúšobný štart sa nedal pripraviť).
@@ -1414,6 +1432,13 @@ pub fn priprav_z_kanala(
     }
     if crate::posledna_sanca::zamkni(&PRIPRAVENA).as_deref() == Some(v) {
         return Ok(true);
+    }
+    // H361: nikdy dve skúšky naraz – kým je nové jadro na skúške alebo čaká na reštart do nej, KLÍČ počká
+    if crate::jadro_amlogic::blokuje_klic() {
+        return Err(
+            "prerušené (nové jadro Amlogic je na skúške alebo čaká na reštart – H361) – skúsi sa neskôr"
+                .into(),
+        );
     }
     if STAHUJE.swap(true, Ordering::Relaxed) {
         return Err("práve sa sťahuje iná verzia".into());
