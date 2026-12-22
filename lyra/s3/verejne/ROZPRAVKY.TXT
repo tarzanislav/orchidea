@@ -1,2 +1,184 @@
-# ROZPRÁVKY (cs: POHÁDKY) – odporúčania ORCHIDEA (H352, vlastník 21. 12. 2026; tituly doplní výťah z krabičky 02)
-# druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok
+# ROZPRÁVKY – odporúčania ORCHIDEA (výťah 22. 12. 2026, titulov 183, bez id 0)
+film | tmdb:160082 | imdb:tt0086833 | ...a zase ta Lucie! | 1984
+film | tmdb:1181712 | imdb:tt3836576 | Abaj a Žabaj | 1989
+serial | tmdb:44256 | imdb:tt0841927 | O krtkovi | 1957
+film | tmdb:12155 | imdb:tt1014759 | Alenka v říši divů | 2010
+film | tmdb:78818 | imdb:tt0074643 | Honza málem králem | 1977
+film | tmdb:47396 | imdb:tt0493107 | Anděl Páně | 2005
+film | tmdb:428330 | imdb:tt4901798 | Anděl Páně 2 | 2016
+film | tmdb:752455 | imdb:tt13260836 | Andělino vánoční přání | 2020
+film | tmdb:169270 | imdb:tt0358941 | Anynka a čert | 1984
+serial | tmdb:17784 | imdb:tt0175381 | Arabela | 1980
+film | tmdb:109980 | imdb:tt0251310 | Obušku, z pytle ven! | 1956
+film | tmdb:70349 | imdb:tt0078054 | Panna a netvor | 1979
+film | tmdb:226001 | imdb:tt2547100 | Kráska a zvíře | 2012
+film | tmdb:137762 | imdb:tt0238342 | Kaňka do pohádky | 1981
+film | tmdb:55511 | imdb:tt0295492 | O statečném kováři | 1984
+film | tmdb:630442 | imdb:tt1934349 | O kominickém učni a dceři cukráře | 2007
+film | tmdb:760533 | imdb:tt12803902 | O vánoční hvězdě | 2020
+film | tmdb:571037 | imdb:tt9504876 | O zakletém králi a odvážném Martinovi | 2018
+film | tmdb:411 | imdb:tt0363771 | Letopisy Narnie: Lev, čarodějnice a skříň | 2005
+film | tmdb:525347 | imdb:tt6314922 | Chudák muzika | 1981
+film | tmdb:116174 | imdb:tt0052721 | Dařbuján a Pandrhola | 1960
+film | tmdb:111550 | imdb:tt2129994 | Željesboj | 2011
+film | tmdb:286645 | imdb:tt1258947 | Žabí král aneb Železný Jindřich | 2008
+film | tmdb:1066396 | imdb:tt1683412 | Císařovy nové šaty | 2010
+film | tmdb:80045 | imdb:tt1706591 | Čertova nevěsta | 2011
+film | tmdb:85627 | imdb:tt0261448 | Z pekla štěstí 2 | 2001
+film | tmdb:1067191 | imdb:tt9046736 | Čarovné střevíce | 2018
+film | tmdb:1066154 | imdb:tt1505114 | Princezna Husopaska | 2009
+film | tmdb:774579 | imdb:tt11460700 | Unesená princezna | 2020
+film | tmdb:1067159 | imdb:tt5284240 | O princezně Amélii | 2015
+film | tmdb:426616 | imdb:tt9516560 | Dlhý, Široký, Bystrozraký | 1994
+film | tmdb:85371 | imdb:tt0095712 | Nebojsa | 1989
+film | tmdb:1110009 | imdb:tt11493226 | Nebojsa | 1981
+film | tmdb:510810 | imdb:tt0458653 | Duhová panna | 2000
+film | tmdb:814796 | imdb:tt9894412 | Dúhová cesta | 1991
+film | tmdb:523967 | imdb:tt5487046 | Dvanáct měsíčků | 1992
+film | tmdb:203880 | imdb:tt0204232 | Císař a tambor | 1998
+film | tmdb:36918 | imdb:tt0043411 | Císařův pekař – Pekařův císař | 1951
+film | tmdb:983985 | imdb:tt14454404 | Zakletá jeskyně | 2022
+film | tmdb:494841 | imdb:tt7412572 | Zakletá princezna | 2018
+film | tmdb:280678 | imdb:tt0237227 | Falešný princ | 1985
+film | tmdb:20932 | imdb:tt0058374 | Mrazík | 1965
+film | tmdb:29180 | imdb:tt0089800 | Perinbaba | 1985
+film | tmdb:642725 | imdb:tt14432536 | Perinbaba a dva světy | 2023
+film | tmdb:250917 | imdb:tt0119962 | Pták Ohnivák | 1997
+film | tmdb:308923 | imdb:tt1950171 | Fišpánská jablíčka | 2009
+serial | tmdb:2114 | imdb:tt0090434 | Teta | 1987
+film | tmdb:364159 | imdb:tt0093712 | Pihatý Max a strašidla | 1987
+film | tmdb:431872 | imdb:tt0407805 | Freonový duch | 1991
+film | tmdb:295628 | imdb:tt0150682 | Přezůvky štěstí | 1987
+film | tmdb:47712 | imdb:tt0067464 | Dívka na koštěti | 1972
+film | tmdb:54333 | imdb:tt0087731 | S čerty nejsou žerty | 1985
+film | tmdb:914920 | imdb:tt3603228 | Hádankář Vojta | 1969
+film | tmdb:727764 | imdb:tt13702222 | O léčivé vodě | 2020
+film | tmdb:85626 | imdb:tt0202703 | Z pekla štěstí | 1999
+film | tmdb:256702 | imdb:tt0113453 | Jak si zasloužit princeznu | 1995
+film | tmdb:36891 | imdb:tt0322810 | Jak dostat tatínka do polepšovny | 1978
+film | tmdb:36892 | imdb:tt0322811 | Jak vytrhnout velrybě stoličku | 1977
+film | tmdb:50774 | imdb:tt0076223 | Jak se budí princezny | 1978
+film | tmdb:537208 | imdb:tt0272659 | Husiarka a kráľ | 1983
+film | tmdb:370964 | imdb:tt4057376 | Legenda o drakovi | 2015
+film | tmdb:112225 | imdb:tt0107672 | Nesmrtelná teta | 1993
+film | tmdb:919695 | imdb:tt14852908 | Jak si nevzít princeznu | 2021
+film | tmdb:1313065 | imdb:tt0392181 | Jankove hračky | 1984
+film | tmdb:375460 | imdb:tt5248068 | Johančino tajemství | 2015
+film | tmdb:155908 | imdb:tt0087580 | Král Drozdí brada | 1984
+film | tmdb:1179960 | imdb:tt28231165 | Klíč svatého Petra | 2023
+film | tmdb:1066127 | imdb:tt1255954 | Král Drozdí brada | 2008
+film | tmdb:374060 | imdb:tt5062652 | Korunní princ | 2015
+film | tmdb:81614 | imdb:tt1364427 | Kouzla králů | 2008
+film | tmdb:160091 | imdb:tt0174827 | Krakonoš a lyžníci | 1981
+film | tmdb:512638 | imdb:tt0445079 | Křesadlo | 2004
+film | tmdb:313682 | imdb:tt4122590 | Láska na vlásku | 2014
+film | tmdb:81712 | imdb:tt1993366 | Láska rohatá | 2009
+film | tmdb:471968 | imdb:tt6175394 | Poslední bohatýr | 2017
+film | tmdb:385448 | imdb:tt5493944 | Malá mořská víla | 2018
+film | tmdb:74873 | imdb:tt0074846 | Malá mořská víla | 1976
+film | tmdb:309809 | imdb:tt1754656 | Malý princ | 2015
+film | tmdb:19101 | imdb:tt0113670 | Malá princezna | 1995
+film | tmdb:230731 | imdb:tt2769896 | Sluník a Ludvík a sněhový stroj | 2013
+film | tmdb:444101 | imdb:tt7533756 | Sluník a Ludvík - Mise na Měsíc | 2018
+film | tmdb:82192 | imdb:tt1176442 | Nejkrásnější hádanka | 2008
+film | tmdb:166145 | imdb:tt2605280 | Šťastný smolař | 2012
+film | tmdb:155580 | imdb:tt0087651 | Lucie, postrach ulice | 1984
+film | tmdb:287001 | imdb:tt0345600 | Mach a Šebestová k tabuli! | 1985
+film | tmdb:103923 | imdb:tt0116796 | Kouzelný měšec | 1996
+film | tmdb:567181 | imdb:tt7028140 | Čertí brko | 2018
+film | tmdb:656260 | imdb:tt11508202 | Čarovný kamínek | 2019
+film | tmdb:362811 | imdb:tt0166853 | Mahulena, zlatá panna | 1987
+film | tmdb:102651 | imdb:tt1587310 | Zloba: Královna černé magie | 2014
+film | tmdb:420809 | imdb:tt4777008 | Zloba: Královna všeho zlého | 2019
+film | tmdb:573085 | imdb:tt0092167 | Veselé Vánoce přejí chobotnice | 1987
+film | tmdb:241635 | imdb:tt2593084 | Dvanáct měsíčků | 2013
+film | tmdb:1030881 | imdb:tt2224262 | Múdry Maťko a blázni | 1984
+film | tmdb:54755 | imdb:tt0083162 | Tajemství hradu v Karpatech | 1981
+film | tmdb:426950 | imdb:tt5042340 | Tajemství Sněhové královny | 2015
+film | tmdb:494642 | imdb:tt6982626 | Nejlepší přítel | 2017
+film | tmdb:52217 | imdb:tt0070452 | Noc na Karlštejně | 1974
+film | tmdb:630440 | imdb:tt3849574 | O dívce, která šlápla na chléb | 2007
+film | tmdb:617242 | imdb:tt4112070 | O Emínce a Havlíčkovi | 1974
+film | tmdb:922179 | imdb:tt16263620 | O kouzelné rybí kostičce | 2021
+film | tmdb:848169 | imdb:tt3570562 | O moudré Sorfarině | 1995
+film | tmdb:512789 | imdb:tt0355846 | O nejchytřejší princezně | 1987
+film | tmdb:305422 | imdb:tt2497964 | O pokladech | 2012
+film | tmdb:305429 | imdb:tt3849810 | O princezně se zlatým lukem | 2002
+film | tmdb:85630 | imdb:tt2855902 | O štěstí a kráse | 1986
+film | tmdb:1000791 | imdb:tt7510750 | O tlustém pradědečkovi | 1970
+film | tmdb:512852 | imdb:tt0320192 | O třech ospalých princeznách | 1999
+film | tmdb:313968 | imdb:tt0171585 | O zatoulané princezně | 1987
+film | tmdb:159042 | imdb:tt0079604 | Na pytlácké stezce | 1979
+film | tmdb:49587 | imdb:tt0184316 | Byl jednou jeden král... | 1955
+serial | tmdb:54309 | imdb:tt0157238 | Pan Tau | 1970
+film | tmdb:1116952 | imdb:tt2856232 | Pane králi, jdeme zdáli | 1990
+serial | tmdb:20475 | imdb:tt0841929 | Pat a Mat | 1979
+film | tmdb:374397 | imdb:tt0237563 | Paví pírko | 1987
+film | tmdb:40696 | imdb:tt0123111 | Pippi se připravuje na Vánoce | 1969
+film | tmdb:12127 | imdb:tt0066227 | Pippi v zemi Taka-Tuka | 1970
+film | tmdb:12097 | imdb:tt0366905 | Pippi dlouhá punčocha | 1969
+film | tmdb:11626 | imdb:tt0066265 | Pipi na útěku | 1970
+film | tmdb:306278 | imdb:tt0176025 | Tři zlaté vlasy děda Vševěda | 1982
+film | tmdb:78851 | imdb:tt0231761 | Hrátky s čertem | 1957
+serial | tmdb:127476 | imdb:- | Pltník Paľko a vodník Venček | 1983
+film | tmdb:513516 | imdb:tt2468474 | Pohádka o splněných přáních | 1994
+film | tmdb:85271 | imdb:tt0084519 | Největší pecivál na světě | 1982
+film | tmdb:431721 | imdb:tt5934718 | Pravý rytíř | 2016
+film | tmdb:306260 | imdb:tt0067616 | Princ Bajaja | 1971
+film | tmdb:649034 | imdb:tt10687740 | Princezna zakletá v čase | 2020
+film | tmdb:126555 | imdb:tt0271272 | Zlatovláska | 1973
+film | tmdb:82279 | imdb:tt0226232 | O princezně Jasněnce a létajícím ševci | 1987
+film | tmdb:51959 | imdb:tt0152073 | Princezna se zlatou hvězdou | 1959
+film | tmdb:313686 | imdb:tt4310754 | Princezna a písař | 2014
+film | tmdb:656245 | imdb:tt10713106 | Princezna a půl království | 2019
+film | tmdb:55938 | imdb:tt1151388 | Princové jsou na draka | 1981
+film | tmdb:1067164 | imdb:tt5295224 | O panně Mahuleně | 2015
+film | tmdb:41228 | imdb:tt0191383 | Pyšná princezna | 1952
+film | tmdb:497000 | imdb:tt6771402 | Čertoviny | 2018
+film | tmdb:313750 | imdb:tt0145008 | Jezerní královna | 1998
+film | tmdb:500532 | imdb:tt0350027 | Radúz a Mahulena | 1971
+film | tmdb:51604 | imdb:tt0775461 | Dešťová víla | 2010
+film | tmdb:256690 | imdb:tt2066048 | Žabák Ribit | 2014
+film | tmdb:77595 | imdb:tt0119568 | Lotrando a Zubejda | 1997
+film | tmdb:208436 | imdb:tt0171765 | Sůl nad zlato | 1983
+film | tmdb:1066138 | imdb:tt1479358 | Sněhurka | 2009
+film | tmdb:322796 | imdb:tt3037336 | Sedmero krkavců | 2015
+film | tmdb:231623 | imdb:tt0108075 | Sedmero krkavců | 1993
+film | tmdb:641364 | imdb:tt11454948 | Soví příběh | 2019
+film | tmdb:431851 | imdb:tt6223650 | Slíbená princezna | 2016
+film | tmdb:704104 | imdb:tt3651668 | Snehuliaci | 1980
+serial | tmdb:156584 | imdb:- | Snehuľkovia | 1971
+film | tmdb:254136 | imdb:tt3426200 | Sněžný drak | 2013
+film | tmdb:16174 | imdb:tt0210294 | Sněhová královna | 2002
+film | tmdb:586801 | imdb:tt9858594 | Sněhurka a kouzelní trpaslíci | 2019
+film | tmdb:71504 | imdb:tt0062412 | Ukradená vzducholoď | 1967
+film | tmdb:374168 | imdb:tt5062646 | Svatojánský věneček | 2015
+film | tmdb:513565 | imdb:tt4293684 | Tajemství mořské panny | 1998
+film | tmdb:663302 | imdb:tt14404642 | Tajemství staré bambitky 2 | 2022
+film | tmdb:46657 | imdb:tt0072004 | Pohádky tisíce a jedné noci | 1974
+film | tmdb:5589 | imdb:tt0232750 | Šíleně smutná princezna | 1968
+film | tmdb:149504 | imdb:tt0086627 | Za humny je drak | 1983
+film | tmdb:46091 | imdb:tt0086477 | Tři veteráni | 1984
+film | tmdb:8703 | imdb:tt0070832 | Tři oříšky pro Popelku | 1973
+film | tmdb:660262 | imdb:tt10147580 | Tři přání pro Popelku | 2021
+film | tmdb:137892 | imdb:tt0234058 | Král sokolů | 2000
+film | tmdb:49738 | imdb:tt0244859 | Traja chrobáci | 1976
+film | tmdb:993544 | imdb:tt7275812 | Uloupený princ | 1971
+film | tmdb:951262 | imdb:tt2723794 | Uloupený smích | 1977
+film | tmdb:159048 | imdb:tt0124061 | Pod Jezevčí skálou | 1978
+film | tmdb:510677 | imdb:tt3591732 | Vodník a Zuzana | 1974
+film | tmdb:603931 | imdb:tt8955104 | Hodinářův učeň | 2019
+film | tmdb:82716 | imdb:tt0110893 | Princezna ze mlejna | 1994
+film | tmdb:82717 | imdb:tt0232465 | Princezna ze mlejna 2 | 2000
+film | tmdb:642695 | imdb:tt10110022 | Zakleté pírko | 2020
+film | tmdb:374660 | imdb:tt3018880 | Zázračné meče | 2002
+film | tmdb:431946 | imdb:tt5917338 | Zázračný nos | 2016
+film | tmdb:1194878 | imdb:tt14283018 | Zeleň kráľ | 1980
+film | tmdb:729251 | imdb:tt28290327 | Zhŕňajova nevesta | 1978
+film | tmdb:1067208 | imdb:tt23058622 | Trasořitka | 2022
+film | tmdb:1147173 | imdb:tt19631814 | Zlatná krajina | 1985
+film | tmdb:1070036 | imdb:tt14051104 | Zlodarov les | 1989
+film | tmdb:269338 | imdb:tt1354575 | Ztracený princ | 2009
+film | tmdb:919790 | imdb:tt19115170 | O trpaslíku Nosovi | 2021
+serial | tmdb:37882 | imdb:tt0175395 | Létající Čestmír | 1984
+film | tmdb:22376 | imdb:tt0069229 | Ostrov pokladů | 1972

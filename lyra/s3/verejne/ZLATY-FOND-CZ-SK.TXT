@@ -1,2 +1,197 @@
-# ZLATÝ FOND CZ/SK – odporúčania ORCHIDEA (H352, vlastník 21. 12. 2026; tituly doplní výťah z krabičky 02)
-# druh (film|serial) | tmdb:<id> | imdb:<id> | názov | rok
+# ZLATÝ FOND CZ/SK – odporúčania ORCHIDEA (výťah 22. 12. 2026, titulov 196, bez id 0)
+film | tmdb:685395 | imdb:tt0112244 | ...koně na betoně | 1995
+film | tmdb:399563 | imdb:tt0231058 | 105 % alibi | 1959
+film | tmdb:1127849 | imdb:tt9675218 | 110 metrov | 1990
+film | tmdb:372682 | imdb:tt0168443 | 13. revír | 1946
+serial | tmdb:3064 | imdb:tt0174369 | 30 případů majora Zemana | 1976
+film | tmdb:1104639 | imdb:tt0176043 | Adam Chvojka vicerichtár | 1973
+film | tmdb:20087 | imdb:tt0075633 | Adéla ještě nevečeřela | 1978
+film | tmdb:46659 | imdb:tt0063791 | Všichni dobří rodáci | 1969
+film | tmdb:36985 | imdb:tt0149669 | Anděl na horách | 1955
+film | tmdb:322592 | imdb:tt0109118 | Anděl milosrdenství | 1993
+film | tmdb:363435 | imdb:tt0089634 | Mravenci nesou smrt | 1986
+serial | tmdb:17784 | imdb:tt0175381 | Arabela | 1980
+serial | tmdb:43650 | imdb:tt0182728 | Arabela se vrací aneb Rumburak králem Říše pohádek | 1993
+film | tmdb:900906 | imdb:tt1634497 | Archa bláznů aneb Vyprávění z konce života | 1990
+film | tmdb:1199370 | imdb:tt13932476 | Lavína | 1977
+film | tmdb:36414 | imdb:tt0077821 | Kulový blesk | 1979
+film | tmdb:365036 | imdb:tt0083269 | V podstatě jsme normální | 1982
+film | tmdb:70349 | imdb:tt0078054 | Panna a netvor | 1979
+film | tmdb:253217 | imdb:tt0081797 | Za trnkovým keřem | 1981
+film | tmdb:46863 | imdb:tt0124222 | Zvony pre bosých | 1965
+film | tmdb:438357 | imdb:tt1440132 | Bičianka z doliny | 1981
+film | tmdb:455744 | imdb:tt0168559 | Bílá spona | 1961
+film | tmdb:137762 | imdb:tt0238342 | Kaňka do pohádky | 1981
+film | tmdb:805738 | imdb:tt3491250 | Bohyně krásy | 1984
+film | tmdb:47189 | imdb:tt0063527 | Rozmarné léto | 1968
+film | tmdb:172614 | imdb:tt0279489 | U pokladny stál… | 1939
+film | tmdb:88307 | imdb:tt0292694 | Slávnosť v botanickej záhrade | 1969
+film | tmdb:314134 | imdb:tt0248226 | Nebe a dudy | 1941
+film | tmdb:324472 | imdb:tt0176292 | Vianočné oblátky | 1977
+film | tmdb:325711 | imdb:tt0063758 | Vánoce s Alžbětou | 1968
+film | tmdb:789 | imdb:tt0060802 | Ostře sledované vlaky | 1966
+film | tmdb:798885 | imdb:tt9728726 | A čo láska? | 1981
+film | tmdb:152139 | imdb:tt0171518 | Medená veža | 1970
+film | tmdb:705799 | imdb:tt0101618 | Corpus delicti | 1991
+film | tmdb:552455 | imdb:tt0059947 | Zločin v dívčí škole | 1966
+film | tmdb:337435 | imdb:tt0091359 | Kukačka v temném lese | 1985
+film | tmdb:263818 | imdb:tt0074393 | Den pro mou lásku | 1977
+serial | tmdb:37109 | imdb:tt0388590 | Dobrodružství kriminalistiky | 1989
+serial | tmdb:256425 | imdb:- | Don Carlos | 1986
+film | tmdb:46212 | imdb:tt0175581 | Drak se vrací | 1968
+film | tmdb:400261 | imdb:tt0208114 | Džusový román | 1988
+film | tmdb:244800 | imdb:tt0171596 | Orlie pierko | 1972
+film | tmdb:88953 | imdb:tt0066498 | Ucho | 1990
+film | tmdb:65687 | imdb:tt0126985 | Konec agenta W4C prostřednictvím psa pana Foustky | 1967
+film | tmdb:79009 | imdb:tt0097681 | Konec starých časů | 1990
+film | tmdb:136479 | imdb:tt0230994 | Zánik samoty Berhof | 1985
+film | tmdb:375736 | imdb:tt0092291 | Zkrocení zlého muže | 1987
+film | tmdb:29180 | imdb:tt0089800 | Perinbaba | 1985
+film | tmdb:66127 | imdb:tt0083264 | Upír z Feratu | 1982
+film | tmdb:46215 | imdb:tt0241660 | Ľalie poľné | 1973
+film | tmdb:38442 | imdb:tt0061781 | Hoří, má panenko | 1967
+film | tmdb:249224 | imdb:tt0094758 | Blázni a děvčátka | 1988
+film | tmdb:80163 | imdb:tt0091976 | Smrt krásných srnců | 1987
+film | tmdb:50235 | imdb:tt0213662 | Fontána pro Zuzanu | 1986
+serial | tmdb:2114 | imdb:tt0090434 | Teta | 1987
+film | tmdb:392847 | imdb:tt0240590 | Hra bez pravidel | 1967
+film | tmdb:245121 | imdb:tt0176112 | Rysavá jalovica | 1970
+film | tmdb:326544 | imdb:tt0123891 | Holka na zabití | 1976
+film | tmdb:47712 | imdb:tt0067464 | Dívka na koštěti | 1972
+film | tmdb:247076 | imdb:tt0167195 | Holky z porcelánu | 1975
+film | tmdb:123513 | imdb:tt0049147 | Dobrý voják Švejk | 1957
+film | tmdb:270440 | imdb:tt0084721 | Srdečný pozdrav ze zeměkoule | 1983
+film | tmdb:59721 | imdb:tt0081655 | Trhák | 1981
+film | tmdb:132111 | imdb:tt0238949 | Dovolená s Andělem | 1953
+film | tmdb:327407 | imdb:tt0246893 | Rodná zem | 1954
+film | tmdb:1221030 | imdb:tt14951630 | Hosť k štedrovečernému stolu | 1980
+film | tmdb:439951 | imdb:tt0176676 | Dům ztracených duší | 1967
+film | tmdb:65918 | imdb:tt0093291 | Jak básníkům chutná život | 1988
+film | tmdb:84047 | imdb:tt0087495 | Jak básníci přicházejí o iluze | 1985
+film | tmdb:84045 | imdb:tt0082576 | Jak svět přichází o básníky | 1982
+film | tmdb:8704 | imdb:tt0071687 | Jak utopit dr. Mráčka aneb Konec vodníků v Čechách | 1975
+film | tmdb:36891 | imdb:tt0322810 | Jak dostat tatínka do polepšovny | 1978
+film | tmdb:36892 | imdb:tt0322811 | Jak vytrhnout velrybě stoličku | 1977
+serial | tmdb:66741 | imdb:tt0174400 | Hříšní lidé města pražského | 1969
+film | tmdb:123514 | imdb:tt0050853 | Poslušně hlásím | 1958
+film | tmdb:61127 | imdb:tt0065235 | Zabil jsem Einsteina, pánové... | 1970
+film | tmdb:19757 | imdb:tt0122111 | Ikarie XB 1 | 1963
+film | tmdb:1177242 | imdb:tt9660168 | V hodine strachu... | 1968
+serial | tmdb:90784 | imdb:tt0170987 | Nevera po slovensky | 1981
+film | tmdb:1150729 | imdb:tt10062078 | Jazda na spiacom obrovi | 1984
+film | tmdb:234426 | imdb:tt0071682 | Jáchyme, hoď ho do stroje! | 1974
+film | tmdb:105627 | imdb:tt0065241 | Žert | 1969
+film | tmdb:721076 | imdb:tt0407917 | Kam slunce nechodí... | 1971
+film | tmdb:140707 | imdb:tt0095426 | Kamarád do deště | 1988
+film | tmdb:195409 | imdb:tt0104592 | Kamarád do deště II. – Příběh z Brooklynu | 1992
+film | tmdb:1128965 | imdb:tt2335064 | Kamenný orchestr | 1982
+film | tmdb:84046 | imdb:tt0138558 | Konec básníků v Čechách... | 1993
+film | tmdb:160091 | imdb:tt0174827 | Krakonoš a lyžníci | 1981
+film | tmdb:597134 | imdb:tt0175829 | Krutá ľúbosť | 1978
+film | tmdb:434495 | imdb:tt3721522 | Kubo | 1965
+film | tmdb:12078 | imdb:tt0064994 | Skřivánci na niti | 1990
+film | tmdb:108970 | imdb:tt0100393 | Poslední motýl | 1991
+film | tmdb:295514 | imdb:tt0138714 | Poslední propadne peklu | 1982
+film | tmdb:20629 | imdb:tt0058275 | Limonádový Joe aneb Koňská opera | 1964
+film | tmdb:74862 | imdb:tt0174790 | Jen ho nechte, ať se bojí | 1978
+film | tmdb:314757 | imdb:tt0244680 | Neberte nám princeznu | 1981
+film | tmdb:341544 | imdb:tt0077883 | Lásky mezi kapkami deště | 1980
+film | tmdb:198864 | imdb:tt0056265 | Muž z prvního století | 1962
+film | tmdb:458495 | imdb:tt7675642 | Marcelka | 1971
+film | tmdb:75023 | imdb:tt0074865 | „Marečku, podejte mi pero!“ | 1976
+film | tmdb:25904 | imdb:tt0063278 | Marketa Lazarová | 1967
+film | tmdb:46864 | imdb:tt0245253 | Majster kat | 1966
+serial | tmdb:206009 | imdb:- | Matej Bel z Očovej | 1987
+film | tmdb:1104963 | imdb:tt9574744 | Medzihra | 1995
+film | tmdb:573085 | imdb:tt0092167 | Veselé Vánoce přejí chobotnice | 1987
+film | tmdb:1229676 | imdb:tt19383266 | Mizantrop | 1981
+film | tmdb:1171112 | imdb:tt2261857 | Mladé letá | 1962
+serial | tmdb:195253 | imdb:tt0175397 | Moje kone vrané | 1981
+film | tmdb:407129 | imdb:tt0172820 | Morálka paní Dulské | 1958
+film | tmdb:791772 | imdb:tt0172830 | Můj hříšný muž | 1987
+film | tmdb:831406 | imdb:tt0312984 | Muž s orlem a slepicí | 1978
+film | tmdb:789476 | imdb:tt10226748 | Muž, žena, Žoržík a klíč | 1965
+film | tmdb:31410 | imdb:tt0090257 | Vesničko má středisková | 1985
+film | tmdb:54755 | imdb:tt0083162 | Tajemství hradu v Karpatech | 1981
+film | tmdb:773776 | imdb:tt4581084 | Návrat pana Ryšánka | 1971
+film | tmdb:159042 | imdb:tt0079604 | Na pytlácké stezce | 1979
+film | tmdb:366526 | imdb:tt0064821 | Po stopách krve | 1970
+film | tmdb:41226 | imdb:tt0073504 | Pacho, hybský zbojník | 1976
+film | tmdb:46861 | imdb:tt0062525 | Zmluva s diablom | 1967
+serial | tmdb:54309 | imdb:tt0157238 | Pan Tau | 1970
+film | tmdb:276827 | imdb:tt0095815 | Pan Tau | 1988
+film | tmdb:182651 | imdb:tt0079694 | Panelstory aneb Jak se rodí sídliště | 1981
+film | tmdb:182653 | imdb:tt0091751 | Pěsti ve tmě | 1987
+film | tmdb:392841 | imdb:tt0329503 | Poklad byzantského kupce | 1967
+film | tmdb:455770 | imdb:tt0070550 | Pokus o vraždu | 1973
+film | tmdb:1041522 | imdb:tt0782152 | Pozdní léto | 1974
+film | tmdb:684056 | imdb:tt6369408 | Propast | 1982
+film | tmdb:124894 | imdb:tt0237632 | Rabaka | 1989
+film | tmdb:798906 | imdb:tt5985974 | Ráno budeme moudřejší | 1977
+film | tmdb:792939 | imdb:tt13726406 | Romance štědrovečerní | 1963
+film | tmdb:79510 | imdb:tt0088023 | Rumburak | 1984
+film | tmdb:36919 | imdb:tt0081730 | Vrchní, prchni | 1981
+serial | tmdb:131633 | imdb:tt0243085 | Safari | 1987
+film | tmdb:433163 | imdb:tt0138788 | Sebechlebskí hudci | 1975
+film | tmdb:75026 | imdb:tt0074947 | Na samotě u lesa | 1976
+film | tmdb:46793 | imdb:tt0076765 | Stíny horkého léta | 1978
+film | tmdb:327440 | imdb:tt0122678 | Pásla koně na betoně | 1982
+film | tmdb:331217 | imdb:tt0171828 | Tichá radosť | 1986
+film | tmdb:136472 | imdb:tt0098280 | Sedím na konári a je mi dobre | 1989
+film | tmdb:117237 | imdb:tt0069252 | 6 medvědů s Cibulkou | 1972
+serial | tmdb:35135 | imdb:tt0354336 | Slovácko sa nesúdí | 1976
+film | tmdb:297199 | imdb:tt0091974 | Smích se lepí na paty | 1987
+film | tmdb:67103 | imdb:tt0240003 | Smrť prichádza v daždi | 1966
+film | tmdb:643500 | imdb:tt26445611 | Smrt v kruhu | 1990
+film | tmdb:704104 | imdb:tt3651668 | Snehuliaci | 1980
+serial | tmdb:156584 | imdb:- | Snehuľkovia | 1971
+film | tmdb:25907 | imdb:tt0175184 | Sněženky a machři | 1983
+serial | tmdb:108116 | imdb:tt3600776 | Sršne v úli | 1985
+film | tmdb:71504 | imdb:tt0062412 | Ukradená vzducholoď | 1967
+film | tmdb:606657 | imdb:tt0176195 | Studené podnebie | 1975
+serial | tmdb:66300 | imdb:tt0256560 | Léto s Katkou | 1975
+film | tmdb:36993 | imdb:tt0246934 | Slunce, seno a pár facek | 1989
+film | tmdb:139085 | imdb:tt0168176 | Slunce, seno, erotika | 1991
+film | tmdb:1204090 | imdb:tt19072788 | Svadobný dar | 1977
+serial | tmdb:153326 | imdb:tt0176206 | Sváko Ragan | 1976
+serial | tmdb:208262 | imdb:- | Tá tajovská voda mútna | 1987
+film | tmdb:46657 | imdb:tt0072004 | Pohádky tisíce a jedné noci | 1974
+film | tmdb:56406 | imdb:tt0077202 | Báječní muži s klikou | 1979
+film | tmdb:46091 | imdb:tt0086477 | Tři veteráni | 1984
+film | tmdb:51424 | imdb:tt0213322 | Zítra vstanu a opařím se čajem | 1977
+film | tmdb:212738 | imdb:tt0408296 | Příliš hlučná samota | 1995
+film | tmdb:49738 | imdb:tt0244859 | Traja chrobáci | 1976
+film | tmdb:1109122 | imdb:tt27409929 | Učiteľka | 1983
+film | tmdb:890561 | imdb:tt0247789 | Ulička stratených snov | 1985
+film | tmdb:790909 | imdb:tt0314968 | Útěk do Budína | 2002
+serial | tmdb:77613 | imdb:- | Útek zo zlatej krajiny | 1979
+film | tmdb:508546 | imdb:tt0257250 | V erbu lvice | 1995
+film | tmdb:808177 | imdb:tt0250801 | V hodine dvanástej | 1959
+film | tmdb:471744 | imdb:tt0238538 | Prázdniny u starej mamy | 1977
+film | tmdb:25908 | imdb:tt0122770 | Údolí včel | 1968
+film | tmdb:515300 | imdb:tt0386860 | Vánice | 1962
+film | tmdb:825706 | imdb:tt15205130 | Velká kapela | 1966
+film | tmdb:657598 | imdb:tt3651678 | Vianoce Adama Boronču | 1988
+film | tmdb:120907 | imdb:tt0084872 | Vítr v kapse | 1983
+film | tmdb:755891 | imdb:tt0287361 | Čekání na Patrika | 1990
+film | tmdb:125392 | imdb:tt0167514 | Zítra to roztočíme, drahoušku...! | 1976
+film | tmdb:47852 | imdb:tt0056844 | Až přijde kocour | 1963
+film | tmdb:212871 | imdb:tt0028632 | Bílá nemoc | 1937
+film | tmdb:62843 | imdb:tt0064546 | Kladivo na čarodějnice | 1970
+film | tmdb:812828 | imdb:tt9752944 | S Rozarkou | 1970
+film | tmdb:50873 | imdb:tt0084620 | S tebou mě baví svět | 1983
+film | tmdb:123839 | imdb:tt0090271 | Vlčí bouda | 1987
+film | tmdb:449298 | imdb:tt0068013 | Ženy v ofsajdu | 1971
+film | tmdb:789854 | imdb:tt0138951 | Zatykač na královnu | 1974
+serial | tmdb:285511 | imdb:- | Zbojnícke fašiangy | 1987
+film | tmdb:1194878 | imdb:tt14283018 | Zeleň kráľ | 1980
+film | tmdb:- | imdb:tt14766374 | Zena úspesného muza | 1978
+film | tmdb:1159827 | imdb:tt0262935 | Ženské oddelenie | 1991
+film | tmdb:245213 | imdb:tt2262473 | Ženský zákon | 1967
+film | tmdb:1255158 | imdb:tt17275268 | Zimný semester | 1981
+film | tmdb:885239 | imdb:tt1045681 | Zlaté rybky | 1978
+film | tmdb:920585 | imdb:tt1996168 | A zlehka zazvoní | 1982
+film | tmdb:796052 | imdb:tt11590052 | Zločin Arthura Savila | 1984
+film | tmdb:1164389 | imdb:tt9686244 | Zlý záber | 1989
+film | tmdb:957941 | imdb:tt0306266 | Zpívali jsme Arizonu | 1964
+serial | tmdb:37882 | imdb:tt0175395 | Létající Čestmír | 1984

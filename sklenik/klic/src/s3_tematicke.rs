@@ -457,11 +457,13 @@ pub(crate) mod skusky {
         assert_eq!(&mena[mena.len() - 2..], ["ZLATY-FOND-CZ-SK", "ROZPRAVKY"], "stále zoznamy za sezónnymi");
         let r = v.zoznamy.iter().find(|z| z.meno == "ROZPRAVKY").unwrap();
         assert_eq!(r.obdobie, tz::ObdobieZoznamu::Stale);
-        // zabudované súbory zatiaľ bez titulov (doplní A z výťahu) – nič na spárovanie, nič v menu
+        // zabudované súbory majú tituly z výťahu 02 (22. 12. 2026) – stále zoznamy sú na spárovanie každý deň
         for den in [Den::novy(2026, 12, 21), Den::novy(2027, 7, 1)] {
-            assert!(
-                ciele(Some(den), &Default::default()).iter().all(|z| z.obdobie != tz::ObdobieZoznamu::Stale)
-            );
+            let stale = ciele(Some(den), &Default::default())
+                .iter()
+                .filter(|z| z.obdobie == tz::ObdobieZoznamu::Stale)
+                .count();
+            assert_eq!(stale, 2, "ZLATÝ FOND aj ROZPRÁVKY v deň {den:?}");
         }
         let zoznamy = tz::verejne_z_textov(
             "ZIMA | Zima | 1.12.–jar-1\nZLATY-FOND-CZ-SK | ZLATÝ FOND CZ/SK | stále\n\
