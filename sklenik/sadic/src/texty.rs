@@ -799,23 +799,36 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "okno.pouzivatel.potvrd",
         "Zapisovač z vybraného obrazu připraví nový soubor:\n{obraz}\n\nObraz u uživatele: bez sběrače, měření a \
          aktualizací, bez S2, Hýfa jen sleduje; spořič po 5 min, vypnutí obrazu po 2 h. Do obrazu: {polia} (IPTV a \
-         server S3 z této záložky, ostatní ze záložky Nastavení krabičky), jméno a ikona S3: {domov}, otázka na hlášení chyb: {hlasenia}. Obec si \
-         uživatel zadá při zápisu klíče (bez ní se krabička zeptá při prvním startu).\n\n\
+         server S3 z této záložky, ostatní ze záložky Nastavení krabičky), jméno a ikona S3: {domov}, otázka na hlášení chyb: {hlasenia}, jazyk \
+         krabičky: {jazyk}, obec pro počasí: {obec}.\n\n\
          ⚠ V obrazu bude heslo IPTV – je to soukromý soubor: nesdílejte ho veřejně, dejte ho jen tomu, pro koho je. \
          Pokračovat?",
         "Zapisovač z vybraného obrazu pripraví nový súbor:\n{obraz}\n\nObraz u používateľa: bez zberača, meraní a \
          aktualizácií, bez S2, Hýfa len sleduje; šetrič po 5 min, vypnutie obrazu po 2 h. Do obrazu: {polia} (IPTV a \
-         server S3 z tejto záložky, ostatné zo záložky Nastavenie krabičky), meno a ikona S3: {domov}, otázka na hlásenia chýb: {hlasenia}. Obec si \
-         používateľ zadá pri zápise kľúča (bez nej sa krabička opýta pri prvom štarte).\n\n\
+         server S3 z tejto záložky, ostatné zo záložky Nastavenie krabičky), meno a ikona S3: {domov}, otázka na hlásenia chýb: {hlasenia}, jazyk \
+         krabičky: {jazyk}, obec pre počasie: {obec}.\n\n\
          ⚠ V obraze bude heslo IPTV – je to súkromný súbor: nezdieľajte ho verejne, dajte ho len tomu, pre koho je. \
          Pokračovať?",
         "The Writer prepares a new file from the selected image:\n{obraz}\n\nImage for a user: no collector, \
          measurements or updates, no S2, Hýfa only watches; screen saver after 5 min, picture off after 2 h. Into the \
          image: {polia} (IPTV and S3 server from this tab, the rest from the Box settings tab), S3 name and icon: {domov}, error reports \
-         question: {hlasenia}. The user enters the town when writing the key (without it the box asks at first start).\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
+         question: {hlasenia}, box language: {jazyk}, town for the weather: {obec}.\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
          share it publicly, give it only to the person it is for. Continue?",
     ),
     ("okno.pouzivatel.nic", "nic", "nič", "nothing"),
+    // H370: obec v obraze pre používateľa a IPTV už zadané v obraze
+    (
+        "okno.pouzivatel.obec_nie",
+        "žádná (krabička se zeptá při prvním startu)",
+        "žiadna (krabička sa opýta pri prvom štarte)",
+        "none (the box asks at first start)",
+    ),
+    (
+        "okno.napoveda.iptv_v_obraze",
+        "zadáno v obrazu – prázdné = beze změny",
+        "zadané v obraze – prázdne = bez zmeny",
+        "set in the image – empty = unchanged",
+    ),
     ("okno.pouzivatel.domov_ano", "ano (_domov)", "áno (_domov)", "yes (_domov)"),
     (
         "okno.pouzivatel.domov_nie",
@@ -843,15 +856,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.pouzivatel.ako_zapisat",
-        "Tento obraz je už vybraný: vložte klíč, vyberte ho v seznamu (obec pro počasí nepovinně – bez ní se krabička \
-         zeptá při prvním startu) a stiskněte Zapsat. Jinde: Vybrat → tento obraz → Zapsat. Režim u uživatele a IPTV \
-         na klíči zůstanou. Soubor je soukromý (heslo IPTV).",
-        "Tento obraz je už vybraný: vložte kľúč, vyberte ho v zozname (obec pre počasie nepovinne – bez nej sa \
-         krabička opýta pri prvom štarte) a stlačte Zapísať. Inde: Vybrať → tento obraz → Zapísať. Režim \
-         u používateľa a IPTV na kľúči ostanú. Súbor je súkromný (heslo IPTV).",
-        "This image is already selected: insert the key, pick it in the list (town for the weather optional – \
-         without it the box asks at first start) and press Write. Elsewhere: Choose → this image → Write. The user \
-         mode and IPTV stay on the key. The file is private (IPTV password).",
+        "Tento obraz je už vybraný a jeho nastavení (jazyk, obec, hlášení chyb, S3, IPTV) jsou v okně: vložte klíč, \
+         vyberte ho v seznamu a stiskněte Zapsat. Co v okně nezměníte, zůstane z obrazu. Soubor je soukromý (heslo \
+         IPTV).",
+        "Tento obraz je už vybraný a jeho nastavenia (jazyk, obec, hlásenia chýb, S3, IPTV) sú v okne: vložte kľúč, \
+         vyberte ho v zozname a stlačte Zapísať. Čo v okne nezmeníte, ostane z obrazu. Súbor je súkromný (heslo \
+         IPTV).",
+        "This image is already selected and its settings (language, town, error reports, S3, IPTV) are in the \
+         window: insert the key, pick it in the list and press Write. What you do not change in the window stays \
+         from the image. The file is private (IPTV password).",
     ),
     (
         "okno.obrazy.stare",

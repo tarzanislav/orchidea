@@ -287,6 +287,25 @@ pub fn s_iptv(setup: &Hodnoty, iptv: &[String; 3]) -> Hodnoty {
     h
 }
 
+/// **H370 – IPTV z obrazu u používateľa:** `ponechat` = obraz má IPTV a používateľ ho v okne nezmenil → hodnoty
+/// bez polí IPTV (na kľúči ostane IPTV z obrazu – [`zapis_na_kluc`] súbor obrazu doplní); inak bez zmeny.
+pub fn iptv_z_obrazu(h: &Hodnoty, ponechat: bool) -> Hodnoty {
+    let mut h = h.clone();
+    if ponechat {
+        h.0.retain(|(k, _)| !POLIA_IPTV.contains(k));
+    }
+    h
+}
+
+/// **H370:** obec zoznamu pre miesto z `POLOHA.TXT` (meno a súradnice na 0,1°) – okno ju ukáže ako „Obec (kraj)“,
+/// aby bola jednoznačná aj pri rovnakom mene vo viacerých krajoch. Nenájdená → `None`.
+pub fn obec_z_polohy(zoznam: &str, p: &kp::Poloha) -> Option<ObecZoznamu> {
+    let meno = zjednot(&p.obec);
+    let blizko = |o: &ObecZoznamu| (o.sirka - p.sirka).abs() < 0.051 && (o.dlzka - p.dlzka).abs() < 0.051;
+    let rovnake: Vec<ObecZoznamu> = obce(zoznam).filter(|o| zjednot(&o.obec) == meno).collect();
+    rovnake.iter().find(|o| blizko(o)).or(rovnake.first()).cloned()
+}
+
 /// Hodnoty bez `pocasie_obec=` (voľba obce karty Setup).
 fn bez_obce_setup(h: &Hodnoty) -> Hodnoty {
     let mut h = h.clone();

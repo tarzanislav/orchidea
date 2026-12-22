@@ -11,10 +11,11 @@
 //! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
 //! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel, ako `_domov` vedľa programu) |
 //!
-//! - **Obec pre počasie** do obrazu nejde – ani `pocasie_obec=` karty Setup (**H370**, aby sa nepobili dve obce);
-//!   kamarát ju zadá pri zápise kľúča (pole H339 na hlavnej záložke, nepovinné – nevyplnená → krabička sa pri prvom
-//!   štarte opýta); Zapisovač pri zápise takého obrazu `rezim=pouzivatel` prenesie (`vykonaj_s`) a API-TOKENY.TXT
-//!   z obrazu doplní, nie prepíše ([`zluc_tokeny`]).
+//! - **Obec pre počasie:** `pocasie_obec=` karty Setup do obrazu nejde (**H370**, aby sa nepobili dve obce); obec
+//!   z hlavnej záložky áno – `POLOHA.TXT` ([`Volby`], spolu s jazykom krabičky `jazyk=`). Bez obce sa krabička pri
+//!   prvom štarte opýta. Zapisovač pri zápise takého obrazu `rezim=pouzivatel` prenesie (`vykonaj_s`) a
+//!   API-TOKENY.TXT z obrazu doplní, nie prepíše ([`zluc_tokeny`]); pri výbere obrazu predvyplní okno z obrazu
+//!   ([`nacitaj_z_obrazu`]) – zapíše sa len to, čo používateľ v okne zmenil.
 //! - **H370:** IPTV (server alebo M3U, používateľ, heslo) je aj na hlavnej záložke „Zápis karty“ – to isté
 //!   nastavenie ako na karte Setup; „Pre používateľa“ ho berie z hlavnej záložky.
 //! - **Súkromie:** v obraze je heslo IPTV – je to **súkromný súbor** (okno to povie pred prípravou). Hodnoty nikdy
@@ -26,7 +27,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use sklenik_korene::{domov as kd, oddiel};
+use sklenik_korene::{domov as kd, oddiel, poloha as kp};
 
 use crate::nastavenie_krabicky::{self as nk, Hodnoty};
 
@@ -60,24 +61,128 @@ pub fn len_s3(b: &kd::Balik) -> kd::Balik {
     kd::Balik { s2: kd::Polozka::default(), s3: b.s3.clone() }
 }
 
-/// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=`, `rezim=` a `hlasenia_von=`, na konci
-/// poznámka, `rezim=pouzivatel` a **H357** `hlasenia_von=ano|nie` (pole okna „Pri prvom štarte sa opýtať na hlásenia
-/// chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva).
-pub fn text_nastavenia(povodny: &str, hlasenia_von: bool) -> String {
+/// **Voľby okna pre obraz u používateľa:** H357 otázka na hlásenia chýb; **H370** jazyk krabičky (kód `cs`, `sk`,
+/// `en` z poľa Jazyk – `None` = ako v pôvodnom obraze) a obec pre počasie z hlavnej záložky (do obrazu ako
+/// [`crate::kluc_pouzivatela::SUBOR_POLOHY`]), aby pri zápise kľúča netrebalo nič vypĺňať znova.
+#[derive(Clone, Default, PartialEq)]
+pub struct Volby {
+    pub hlasenia_von: bool,
+    pub jazyk: Option<String>,
+    pub poloha: Option<kp::Poloha>,
+}
+
+impl std::fmt::Debug for Volby {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Volby(hlasenia_von {}, jazyk {:?}, obec {})",
+            self.hlasenia_von,
+            self.jazyk,
+            self.poloha.is_some()
+        )
+    }
+}
+
+impl Volby {
+    /// Len otázka na hlásenia chýb (jazyk a obec ako v pôvodnom obraze) – skúšky.
+    #[cfg(test)]
+    pub fn hlasenia(hlasenia_von: bool) -> Volby {
+        Volby { hlasenia_von, ..Default::default() }
+    }
+}
+
+/// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=`, `rezim=` a `hlasenia_von=` (a pri
+/// zvolenom jazyku `jazyk=`), na konci poznámka, `rezim=pouzivatel`, **H357** `hlasenia_von=ano|nie` (pole okna „Pri
+/// prvom štarte sa opýtať na hlásenia chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva) a **H370**
+/// `jazyk=`.
+pub fn text_nastavenia(povodny: &str, volby: &Volby) -> String {
     let mut t: String = povodny
         .lines()
         .filter(|r| {
             let k = r.trim().split('=').next().unwrap_or("").trim();
-            k != "zberac" && k != "rezim" && k != "hlasenia_von"
+            k != "zberac" && k != "rezim" && k != "hlasenia_von" && (volby.jazyk.is_none() || k != "jazyk")
         })
         .map(|r| format!("{r}\n"))
         .collect();
     t += &format!(
         "# obraz u používateľa (H340)\nrezim={}\nhlasenia_von={}\n",
         sklenik_karta::REZIM_POUZIVATEL,
-        if hlasenia_von { "ano" } else { "nie" }
+        if volby.hlasenia_von { "ano" } else { "nie" }
     );
+    if let Some(j) = &volby.jazyk {
+        t += &format!("jazyk={j}\n");
+    }
     t
+}
+
+/// **H370 – nastavenia obrazu u používateľa na predvyplnenie okna** pri výbere `…-pouzivatel.img`: jazyk krabičky,
+/// otázka na hlásenia chýb, obec ([`crate::kluc_pouzivatela::SUBOR_POLOHY`] v obraze), adresa servera S3 a či je
+/// zadané IPTV (hodnoty IPTV nie – heslo sa nikdy neukazuje). `Debug` obsah skryje.
+#[derive(Clone, PartialEq)]
+pub struct ZObrazu {
+    pub jazyk: String,
+    pub hlasenia_von: bool,
+    pub poloha: Option<kp::Poloha>,
+    pub s3_adresa: Option<String>,
+    pub iptv: bool,
+}
+
+impl std::fmt::Debug for ZObrazu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ZObrazu(jazyk {}, hlasenia_von {}, obec {}, S3 {}, IPTV {})",
+            self.jazyk,
+            self.hlasenia_von,
+            self.poloha.is_some(),
+            self.s3_adresa.is_some(),
+            self.iptv
+        )
+    }
+}
+
+/// **H370:** nastavenia obrazu u používateľa (`rezim=pouzivatel`) z 1. oddielu obrazu `f`; iný obraz → `None`. Bez
+/// riadka `jazyk=` platí predvolený jazyk obrazu u používateľa ([`sklenik_karta::POUZIVATEL_JAZYK`]).
+pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
+    let t = sklenik_karta::citaj_nastavenie(f).ok()?;
+    if !sklenik_karta::rezim_pouzivatela_v_texte(&t) {
+        return None;
+    }
+    let z = sklenik_karta::NastavenieZariadenia::z_textu(&t).0;
+    let tokeny = sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83)
+        .map(|b| zluc_tokeny(&String::from_utf8_lossy(&b), &Hodnoty::default()))
+        .unwrap_or_default();
+    let poloha = sklenik_karta::citaj_subor(f, crate::kluc_pouzivatela::SUBOR_POLOHY)
+        .ok()
+        .and_then(|b| kp::z_textu(&String::from_utf8_lossy(&b)));
+    Some(ZObrazu {
+        jazyk: z.jazyk.unwrap_or_else(|| sklenik_karta::POUZIVATEL_JAZYK.to_string()),
+        hlasenia_von: z.hlasenia_von.unwrap_or(false),
+        poloha,
+        s3_adresa: tokeny.hodnota("s3_adresa").map(str::to_string),
+        iptv: crate::kluc_pouzivatela::POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
+    })
+}
+
+/// **H370:** [`nacitaj_z_obrazu`] zo súboru – len `.img` (ZIP by sa musel celý rozbaliť; obraz u používateľa je vždy
+/// `.img`, [`PRIPONA`]).
+pub fn nacitaj_zo_suboru(p: &Path) -> Option<ZObrazu> {
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("img")) {
+        return None;
+    }
+    nacitaj_z_obrazu(&mut std::fs::File::open(p).ok()?)
+}
+
+/// `API-TOKENY.TXT` v koreni 1. oddielu menom 8.3 (dlhé meno zapíše [`oddiel::zapis_do_korena`] s krátkym `API-TO~1.TXT`).
+const SUBOR_TOKENOV_83: &str = "API-TO~1.TXT";
+
+/// **H370 – jazyk na zápis:** kým používateľ pole Jazyk v okne nezmenil, ostáva jazyk z obrazu u používateľa
+/// (`z_obrazu`); inak (alebo bez obrazu u používateľa) to, čo je v okne. Zásada: zapísať len to, čo sa v okne zmenilo.
+pub fn jazyk_zapisu<'a>(okno: &'a str, zmeneny_v_okne: bool, z_obrazu: Option<&'a ZObrazu>) -> &'a str {
+    match z_obrazu {
+        Some(z) if !zmeneny_v_okne => &z.jazyk,
+        _ => okno,
+    }
 }
 
 /// **H357:** háčik zavádzača pre aktualizácie jadra po sieti (H262) – na 1. oddiele obrazu musí byť.
@@ -243,7 +348,7 @@ pub fn priprav(
     setup: &Hodnoty,
     adresa_s3: &str,
     domov: Option<&crate::domov_karta::DomovZPc>,
-    hlasenia_von: bool,
+    volby: &Volby,
     unix_s: i64,
 ) -> Result<Pripravene, String> {
     // 1. hodnoty – tvar sa overí skôr, než sa čokoľvek kopíruje
@@ -279,7 +384,7 @@ pub fn priprav(
         .write(true)
         .open(&cast)
         .map_err(|e| format!("nový obraz sa nedá otvoriť ({:?})", e.kind()))?;
-    let mut riadky = uprav(&mut f, tokeny.as_deref(), domov, hlasenia_von, unix_s)?;
+    let mut riadky = uprav(&mut f, tokeny.as_deref(), domov, volby, unix_s)?;
     riadky.append(&mut kontroly);
     f.sync_all().map_err(|e| format!("zápis obrazu ({:?})", e.kind()))?;
     drop(f);
@@ -293,18 +398,20 @@ pub fn uprav<F: Read + Write + Seek>(
     f: &mut F,
     tokeny: Option<&str>,
     domov: Option<&crate::domov_karta::DomovZPc>,
-    hlasenia_von: bool,
+    volby: &Volby,
     unix_s: i64,
 ) -> Result<Vec<String>, String> {
+    let hlasenia_von = volby.hlasenia_von;
     let mut riadky = Vec::new();
     let povodny =
         sklenik_karta::citaj_nastavenie(f).map_err(|e| format!("nie je to obraz ORCHIDEA OS: {e}"))?;
     // SKLENIK.TXT má v obraze pevnú veľkosť (4 KB) – keď sa doň pôvodný text s riadkom nezmestí, šablóna Zapisovača
-    let mut zaplaty = sklenik_karta::zaplaty_nastavenia(f, &text_nastavenia(&povodny, hlasenia_von));
+    let mut zaplaty = sklenik_karta::zaplaty_nastavenia(f, &text_nastavenia(&povodny, volby));
     if zaplaty.is_err() {
         let n = sklenik_karta::Nastavenie {
             pouzivatel: true,
             hlasenia_von: Some(hlasenia_von),
+            jazyk: volby.jazyk.clone(),
             ..Default::default()
         };
         zaplaty = sklenik_karta::zaplaty_nastavenia(f, &n.text());
@@ -330,6 +437,24 @@ pub fn uprav<F: Read + Write + Seek>(
             riadky.push(format!("meno a ikona S3: {} · odtlačok {}", b.popis(), kd::kratky(&b.odtlacok())));
         }
         None => riadky.push(crate::domov_karta::bez_priecinka()),
+    }
+    // H370: jazyk a obec pre počasie z okna (pri zápise kľúča ostanú, kým ich používateľ v okne nezmení)
+    if let Some(j) = &volby.jazyk {
+        riadky.push(format!("SKLENIK.TXT: jazyk={j}"));
+    }
+    if let Some(p) = &volby.poloha {
+        let t = crate::kluc_pouzivatela::text_polohy(p);
+        oddiel::zapis_do_korena(
+            f,
+            zaklad,
+            crate::kluc_pouzivatela::SUBOR_POLOHY,
+            Some(t.as_bytes()),
+            unix_s,
+        )?;
+        riadky.push(format!(
+            "{}: obec pre počasie zapísaná, skontrolovaná čítaním",
+            crate::kluc_pouzivatela::SUBOR_POLOHY
+        ));
     }
     // kontrola: režim, balík a dĺžka skráteného obrazu (A19 – nový klaster môže byť za koncom súboru)
     let t = sklenik_karta::citaj_nastavenie(f).map_err(|e| format!("kontrola: {e}"))?;
@@ -381,12 +506,15 @@ mod skusky {
 
     #[test]
     fn h340_text_nastavenia_bez_zberaca() {
-        let t = text_nastavenia("# x\nmeno=a\nzberac=00ff\nrezim=vlastnik\nhlasenia_von=ano\n", false);
+        let t = text_nastavenia(
+            "# x\nmeno=a\nzberac=00ff\nrezim=vlastnik\nhlasenia_von=ano\n",
+            &Volby::hlasenia(false),
+        );
         assert!(!t.contains("zberac=") && !t.contains("rezim=vlastnik") && t.contains("meno=a"));
         assert!(sklenik_karta::rezim_pouzivatela_v_texte(&t));
         // H357: súhlas len z poľa okna, riadok raz
         assert!(t.contains("hlasenia_von=nie\n") && t.matches("hlasenia_von=").count() == 1);
-        assert!(text_nastavenia("", true).contains("hlasenia_von=ano\n"));
+        assert!(text_nastavenia("", &Volby::hlasenia(true)).contains("hlasenia_von=ano\n"));
     }
 
     /// IPTV z obrazu ostane, keď kamarát pri zápise zadá len adresu S3; neznáme riadky sa zahodia.
@@ -420,7 +548,7 @@ mod skusky {
         )
         .unwrap();
         let t = nk::text_tokenov(&h).unwrap().unwrap();
-        let r = uprav(&mut f, Some(&t), Some(&d), false, 1_797_000_000).unwrap();
+        let r = uprav(&mut f, Some(&t), Some(&d), &Volby::hlasenia(false), 1_797_000_000).unwrap();
         assert_eq!(r.len(), 4, "{r:?}");
         assert!(r.iter().all(|r| !r.contains("iptv.example") && !r.contains("Server domácnosti")));
         let nove = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
@@ -440,14 +568,14 @@ mod skusky {
                 && tok.contains("s3_adresa=http://server.example:8096")
         );
         // druhá úprava toho istého obrazu – nič sa nezdvojí
-        uprav(&mut f, Some(&t), Some(&d), true, 1_797_000_000).unwrap();
+        uprav(&mut f, Some(&t), Some(&d), &Volby::hlasenia(true), 1_797_000_000).unwrap();
         let nove2 = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
         assert_eq!(nove2.matches("rezim=").count(), 1);
         assert_eq!(nove2.matches("hlasenia_von=").count(), 1);
         assert_eq!(sklenik_karta::NastavenieZariadenia::z_textu(&nove2).0.hlasenia_von, Some(true));
         // bez hodnôt a bez _domov – len režim
         let mut g = Cursor::new(sklenik_karta::skusobny_obraz(80));
-        let r = uprav(&mut g, None, None, false, 0).unwrap();
+        let r = uprav(&mut g, None, None, &Volby::hlasenia(false), 0).unwrap();
         assert!(r[2].contains("nezapísané"), "{r:?}");
         assert!(domov_z_obrazu(&mut g).is_none());
     }
@@ -456,7 +584,7 @@ mod skusky {
     #[test]
     fn h340_zapis_prenesie_rezim() {
         let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
-        uprav(&mut f, None, None, true, 0).unwrap();
+        uprav(&mut f, None, None, &Volby::hlasenia(true), 0).unwrap();
         let t = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
         let mut n =
             sklenik_karta::Nastavenie::z_argumentov(["meno=obyvacka", "jazyk=sk"].into_iter()).unwrap();
@@ -585,20 +713,20 @@ mod skusky {
         let ciel = ciel_pre(&zdroj);
         // H357: obraz bez háčika jadra H262 – nič sa nepripraví
         std::fs::write(&zdroj, sklenik_karta::skusobny_obraz(80)).unwrap();
-        let e = priprav(&zdroj, &ciel, &iptv, "", None, false, 0).unwrap_err();
+        let e = priprav(&zdroj, &ciel, &iptv, "", None, &Volby::default(), 0).unwrap_err();
         assert!(e.contains(HACIK_JADRA), "{e}");
         assert!(!ciel.exists());
         let mut obsah = sklenik_karta::skusobny_obraz(80);
         pridaj_hacik_jadra(&mut obsah);
         std::fs::write(&zdroj, &obsah).unwrap();
-        assert!(priprav(&zdroj, &ciel, &iptv, "ftp://zle", None, false, 0).is_err());
+        assert!(priprav(&zdroj, &ciel, &iptv, "ftp://zle", None, &Volby::default(), 0).is_err());
         assert!(!ciel.exists());
-        let p = priprav(&zdroj, &ciel, &iptv, "", None, false, 0).unwrap();
+        let p = priprav(&zdroj, &ciel, &iptv, "", None, &Volby::default(), 0).unwrap();
         assert_eq!(p.obraz, ciel);
         assert!(p.riadky.iter().any(|r| r.contains(HACIK_JADRA)), "{:?}", p.riadky);
         assert!(je_obraz_pouzivatela(&ciel) && !je_obraz_pouzivatela(&zdroj));
         assert_eq!(std::fs::read(&zdroj).unwrap(), obsah, "pôvodný obraz sa nemení");
-        assert!(priprav(&ciel, &ciel, &iptv, "", None, false, 0).is_err());
+        assert!(priprav(&ciel, &ciel, &iptv, "", None, &Volby::default(), 0).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -627,5 +755,69 @@ mod skusky {
         );
         assert_eq!(priecinok_vyberu(None), None);
         assert_eq!(priecinok_vyberu(Some(Path::new("obraz.img"))), None, "bez priečinka – posledný použitý");
+    }
+
+    /// **H370 – načítanie z obrazu u používateľa:** jazyk `cs`, obec (POLOHA.TXT), otázka na hlásenia, S3 a IPTV
+    /// z „Pre používateľa“ sa pri výbere obrazu prečítajú späť; Zapisovač v slovenčine zapíše `cs`, kým sa pole Jazyk
+    /// nezmenilo; IPTV z okna (napr. z DPAPI) obraz neprepíše, kým ho používateľ nezmení. Obraz vlastníka → nič.
+    #[test]
+    fn h370_nacitanie_z_obrazu() {
+        use crate::kluc_pouzivatela as kl;
+        let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        assert!(nacitaj_z_obrazu(&mut f).is_none(), "obraz vlastníka sa nepredvypĺňa");
+        let obec = kl::hladaj_obce(kl::OBCE, "Žilina", "SK", 1).remove(0);
+        let h = kl::hodnoty_obrazu_pouzivatela(
+            &hodnoty(&[
+                ("iptv_adresa", "http://iptv.example:8080"),
+                ("iptv_heslo", "h"),
+                ("pocasie_obec", "Brno"),
+            ]),
+            "server.example:8096",
+        )
+        .unwrap();
+        let t = nk::text_tokenov(&h).unwrap().unwrap();
+        let volby = Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha() };
+        let r = uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
+        assert!(
+            r.iter().any(|r| r.contains("jazyk=cs")) && r.iter().any(|r| r.contains("POLOHA.TXT")),
+            "{r:?}"
+        );
+        assert!(r.iter().all(|r| !r.contains("Žilina") && !r.contains("iptv.example")), "bez hodnôt: {r:?}");
+        let nove = sklenik_karta::citaj_nastavenie(&mut f).unwrap();
+        assert_eq!(nove.matches("jazyk=").count(), 1, "{nove}");
+        let z = nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
+        assert_eq!(z.jazyk, "cs");
+        assert!(z.hlasenia_von && z.iptv);
+        assert_eq!(z.s3_adresa.as_deref(), Some("http://server.example:8096"));
+        let p = z.poloha.as_ref().expect("obec v obraze");
+        assert_eq!(kl::obec_z_polohy(kl::OBCE, p).map(|o| o.popis()), Some(obec.popis()));
+        let ladenie = format!("{z:?}");
+        assert!(!ladenie.contains("Žilina") && !ladenie.contains("server.example"), "{ladenie}");
+        // Zapisovač v slovenčine: pole Jazyk nezmenené → cs z obrazu; zmenené → okno
+        assert_eq!(jazyk_zapisu("sk", false, Some(&z)), "cs");
+        assert_eq!(jazyk_zapisu("sk", true, Some(&z)), "sk");
+        assert_eq!(jazyk_zapisu("sk", false, None), "sk");
+        // IPTV z okna (DPAPI) – kým sa nezmenilo, ostane z obrazu
+        let okno = hodnoty(&[("iptv_adresa", "http://ine.example"), ("tmdb", "t")]);
+        assert_eq!(kl::iptv_z_obrazu(&okno, true).hodnota("iptv_adresa"), None);
+        assert_eq!(kl::iptv_z_obrazu(&okno, true).hodnota("tmdb"), Some("t"));
+        assert_eq!(kl::iptv_z_obrazu(&okno, false), okno);
+        // obraz u používateľa bez jazyka a obce – predvolený jazyk, bez obce
+        let mut g = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        uprav(&mut g, None, None, &Volby::hlasenia(false), 0).unwrap();
+        let z = nacitaj_z_obrazu(&mut g).unwrap();
+        assert!(z.poloha.is_none() && !z.iptv && !z.hlasenia_von && z.s3_adresa.is_none());
+        let povodny = sklenik_karta::NastavenieZariadenia::z_textu(
+            &sklenik_karta::citaj_nastavenie(&mut Cursor::new(sklenik_karta::skusobny_obraz(80))).unwrap(),
+        )
+        .0
+        .jazyk;
+        assert_eq!(z.jazyk, povodny.unwrap_or_else(|| sklenik_karta::POUZIVATEL_JAZYK.into()));
+        // obec s rovnakým menom vo viacerých krajoch sa vráti s tým istým krajom
+        for o in kl::hladaj_obce(kl::OBCE, "Nová Ves", "SK", 40).into_iter().take(5) {
+            let p = o.poloha().unwrap();
+            let spat = kl::obec_z_polohy(kl::OBCE, &p).unwrap();
+            assert_eq!((spat.obec.as_str(), spat.poloha()), (o.obec.as_str(), Some(p)));
+        }
     }
 }
