@@ -15,6 +15,7 @@ Všetko je **pôvodná grafika projektu** – kvet aj písmená nápisu sú kriv
 | `orchidea-1-fialova.svg` | jeden veľký realistický fialový kvet, žilkovanie, mäkké svetlo |
 | `orchidea-2-vetvicka.svg` | realistická oblúková stonka s tromi bielymi kvetmi, púčikmi a dvoma listami |
 | `orchidea-3-stylizovana.svg` | štylizovaný priesvitný kvet so svetlými obrysmi vo farbe témy (akcent `#A77BFF`) |
+| `orchidea-4-nocna.svg` | „Nočná orchidea v hlbokom modrom tichu“ – tmavomodré pozadie, tenká stonka s tromi bielymi kvetmi (stredný najväčší) a dvoma púčikmi, mätovozelený široko rozostúpený nápis (H374b) |
 
 Vlastník vyberie jeden variant; SVG sa nemenia ručne – mení sa `kvet.py` a SVG sa vygenerujú znova.
 
@@ -24,9 +25,9 @@ Vlastník vyberie jeden variant; SVG sa nemenia ručne – mení sa `kvet.py` a 
 |---|---|---|
 | nápis ORCHIDEA (v obrázku) | účiar y = 786, výška písmen 64 | – |
 | riadok textu („Pripravujem krabičku…“, „Štartuje…“) | stred y = 872, vodorovne na stred, výška písma ~34 | `#B8AEC8` |
-| pás priebehu | y = 932, šírka 560, výška 6, na stred, zaoblený | podklad `#2A2534`, priebeh `#A77BFF` (akcent témy) |
+| pás priebehu | y = 932, šírka 560, výška 6, na stred, zaoblený | podklad `#2A2534`, priebeh `#A77BFF` (akcent témy); variant 4: podklad `#18282C`, priebeh `#9EE6B0`, text `#AAC0CC` |
 
-V obdĺžniku x 660 – 1260, y 830 – 960 je vo všetkých troch variantoch len tmavé pozadie (jas bodov 17 – 29
+V obdĺžniku x 660 – 1260, y 830 – 960 je vo všetkých štyroch variantoch len tmavé pozadie (jas bodov 10 – 29
 z 255, overené po vykreslení), takže program môže riadok textu a pás prekresliť
 bez toho, aby poznal obsah obrázka (prekreslí obdĺžnik farbou pozadia z rovnakého miesta obrázka, alebo si
 pred kreslením textu odloží pôvodné riadky obrázka). Chladný systém: obrázok sa nakreslí **raz**, potom sa

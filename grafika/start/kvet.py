@@ -342,7 +342,7 @@ def posun_cestu(d, x0, y0, k):
     return "".join(out)
 
 
-def napis(svg, text, cx, baseline, vyska, farba, hrubka, rozostup, ziara=None):
+def napis(svg, text, cx, baseline, vyska, farba, hrubka, rozostup, ziara=None, ziara_op=0.35):
     sirky = [PISMENA[c][0] * vyska for c in text]
     spolu = sum(sirky) + rozostup * (len(text) - 1)
     x = cx - spolu / 2
@@ -354,7 +354,7 @@ def napis(svg, text, cx, baseline, vyska, farba, hrubka, rozostup, ziara=None):
     g = "".join(casti)
     if ziara:
         svg.add(f'<g fill="none" stroke="{ziara}" stroke-width="{f(hrubka * 3)}" stroke-linecap="round" '
-                f'stroke-linejoin="round" opacity="0.35" filter="url(#rozmaz)">{g}</g>')
+                f'stroke-linejoin="round" opacity="{ziara_op}" filter="url(#rozmaz)">{g}</g>')
     svg.add(f'<g fill="none" stroke="{farba}" stroke-width="{f(hrubka)}" stroke-linecap="round" '
             f'stroke-linejoin="round">{g}</g>')
 
@@ -409,6 +409,18 @@ STYL = {
     "stlpik": "#eee6ff", "stlpik_tien": "#a98fd8", "pel": "#f2c14e",
 }
 
+
+NOCNA = {
+    "sepal": {"zaklad": "#d9b3c9", "stred": "#ebe5ec", "okraj": "#eeedf1", "zilka": "#b08aa2", "zilka_op": 0.3,
+              "lem": "#ffffff", "baza_tien": "#3a2a40", "baza_op": 0.35, "linka": "#fff", "lesk": 0.25},
+    "petal": {"zaklad": "#e0a9c7", "stred": "#ede3ec", "okraj": "#efedf2", "zilka": "#bb8aa8", "zilka_op": 0.32,
+              "lem": "#ffffff", "baza_tien": "#3a2a40", "baza_op": 0.3, "linka": "#fff", "lesk": 0.3},
+    "pysk": {"lalok_zaklad": "#f0a83a", "lalok": "#f3dce8", "lalok_okraj": "#d27aa8", "bodky": "#c22a45",
+             "zaklad": "#8a1e5e", "stred": "#b23a80", "okraj": "#d468a6", "zilka": "#560c3c",
+             "uponka": "#d89a3e", "mozol_svetly": "#ffe9a0", "mozol": "#f2b13e", "mozol_tmavy": "#d9782a"},
+    "stlpik": "#f7f3f6", "stlpik_tien": "#c3b2c6", "pel": "#f4d27c",
+    "puk_zaklad": "#5f8452", "puk_stred": "#bfd4ae", "puk_spicka": "#e8c3d5", "puk_sev": "#5a7a4a",
+}
 
 # ---------------------------------------------------------------- varianty
 
@@ -481,10 +493,48 @@ def variant_3():
     return s
 
 
+def variant_4():
+    """Nočná orchidea v hlbokom modrom tichu – tmavomodré pozadie, tenká stonka s tromi bielymi kvetmi
+    a dvoma púčikmi, mätovozelený široko rozostúpený nápis."""
+    s = Svg()
+    g = s.rad((380, 200), 1700, [(0, "#1a2c48", 1), (0.35, "#0d182b", 1), (0.7, "#070c16", 1), (1, "#04060b", 1)])
+    s.add(f'<rect width="{W}" height="{H}" fill="url(#{g})"/>')
+    ziara(s, 420, 230, 700, "#3d6a9e", 0.16)
+    ziara(s, 1880, 1060, 520, "#123826", 0.30)
+    g = s.lin((0, 700), (0, H), [(0, "#000", 0), (1, "#000", 0.45)])
+    s.add(f'<rect y="700" width="{W}" height="{H - 700}" fill="url(#{g})"/>')
+    # tenká tmavozelená stonka zľava dole doprava hore
+    stonka = [(200, 1080), (300, 800), (470, 560), (720, 400), (1020, 300), (1330, 250), (1560, 232),
+              (1700, 250)]
+    d = catmull(stonka, False)
+    s.add(f'<path d="{d}" fill="none" stroke="#000" stroke-width="10" stroke-opacity="0.4" '
+          f'filter="url(#rozmaz2)" transform="translate(0 4)"/>')
+    g = s.lin((200, 1080), (1700, 250), [(0, "#1d3320", 1), (0.6, "#2f4c2c", 1), (1, "#46663a", 1)])
+    s.add(f'<path d="{d}" fill="none" stroke="url(#{g})" stroke-width="6" stroke-linecap="round"/>')
+    s.add(f'<path d="{d}" fill="none" stroke="#a9c99a" stroke-width="1.4" stroke-opacity="0.2" '
+          f'transform="translate(-1.5 -1.5)"/>')
+    # dva púčiky na konci stonky s ružovým nádychom
+    for (x, y, r, u, sx, sy) in ((1640, 262, 26, 75, 1612, 236), (1730, 290, 19, 70, 1700, 252)):
+        s.add(f'<path d="M{sx},{sy} Q{sx + 14},{sy + 2} {x},{y}" fill="none" stroke="#3f5e34" '
+              f'stroke-width="3.5" stroke-linecap="round"/>')
+        puk(s, x, y, r, u, NOCNA)
+    # tri kvety: stredný najväčší a vyššie, krajné menšie a natočené bokom (zúžené vodorovne)
+    for (x, y, R, nat, sx, sy, stlac, fz) in ((1350, 452, 150, 9, 1350, 252, 0.84, 2.0),
+                                              (620, 482, 150, -9, 600, 438, 0.84, 0.6),
+                                              (985, 405, 184, 0, 1000, 296, 1.0, 1.2)):
+        s.add(f'<path d="M{sx},{sy} Q{sx + 20},{(sy + y) / 2} {x},{y}" fill="none" stroke="#2f4c2c" '
+              f'stroke-width="4" stroke-linecap="round"/>')
+        s.add(f'<g transform="translate({x} {y}) scale({stlac} 1) translate({-x} {-y})">')
+        kvet(s, x, y, R, NOCNA, natocenie=nat, faza=fz)
+        s.add('</g>')
+    napis(s, "ORCHIDEA", W / 2, NAPIS_Y, 66, "#9ee6b0", 3.2, 58, ziara="#9ee6b0", ziara_op=0.12)
+    return s
+
+
 if __name__ == "__main__":
     ciel = sys.argv[1] if len(sys.argv) > 1 else "."
     for meno, fn in (("orchidea-1-fialova", variant_1), ("orchidea-2-vetvicka", variant_2),
-                     ("orchidea-3-stylizovana", variant_3)):
+                     ("orchidea-3-stylizovana", variant_3), ("orchidea-4-nocna", variant_4)):
         with open(f"{ciel}/{meno}.svg", "w", encoding="utf-8") as subor:
             subor.write(fn().text())
         print(meno)
