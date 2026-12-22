@@ -252,6 +252,57 @@ pub fn hodnoty_kluca(
     Ok(h)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H370: IPTV na hlavnej záložke a jedna obec pre obraz u používateľa
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H370:** polia IPTV na záložke „Zápis karty“ v poradí prvkov okna (server Xtream alebo zoznam M3U, používateľ,
+/// heslo). Je to **to isté nastavenie** ako polia karty Setup s týmto `id` – jedna hodnota, dve miesta (okno ich
+/// zrkadlí [`zrkadli`], DPAPI ukladá len polia karty Setup).
+pub const POLIA_IPTV: [&str; 3] = ["iptv_adresa", "iptv_meno", "iptv_heslo"];
+
+/// **H370:** index poľa karty Setup (`nastavenie_krabicky::POLIA`) pre `i`-te pole IPTV hlavnej záložky.
+pub fn pole_setup_iptv(i: usize) -> Option<usize> {
+    let id = POLIA_IPTV.get(i)?;
+    crate::nastavenie_krabicky::POLIA.iter().position(|p| p.id == *id)
+}
+
+/// **H370 – zrkadlenie poľa:** nový text druhého poľa po zmene prvého; `None` = už je rovnaký a okno ho nemení (inak
+/// by zmena druhého poľa znova zmenila prvé a tak dokola).
+pub fn zrkadli(zmenene: &str, druhe: &str) -> Option<String> {
+    (zmenene != druhe).then(|| zmenene.to_string())
+}
+
+/// **H370:** hodnoty karty Setup s IPTV z hlavnej záložky (`iptv` v poradí [`POLIA_IPTV`]; prázdne pole = bez
+/// hodnoty). Ostatné polia ostanú.
+pub fn s_iptv(setup: &Hodnoty, iptv: &[String; 3]) -> Hodnoty {
+    let mut h = setup.clone();
+    for (id, v) in POLIA_IPTV.iter().zip(iptv) {
+        if v.trim().is_empty() {
+            h.0.retain(|(k, _)| k != id);
+        } else {
+            h.nastav(id, v);
+        }
+    }
+    h
+}
+
+/// Hodnoty bez `pocasie_obec=` (voľba obce karty Setup).
+fn bez_obce_setup(h: &Hodnoty) -> Hodnoty {
+    let mut h = h.clone();
+    h.0.retain(|(k, _)| *k != "pocasie_obec");
+    h
+}
+
+/// **H370 – nastavenia obrazu u používateľa** (`API-TOKENY.TXT` v obraze): karta Setup bez Wi-Fi a **bez
+/// `pocasie_obec=`**, nad ňou adresa servera S3 z okna (ako [`hodnoty_kluca`]). Obec pre počasie platí len z poľa
+/// „Obec – počasie“ hlavnej záložky (pri zápise kľúča [`SUBOR_POLOHY`]); nevyplnená → krabička sa pri prvom štarte
+/// opýta (okno Počasia na Domove). Tak sa nemôžu pobiť dve obce. Chyba je pevný text bez obsahu.
+pub fn hodnoty_obrazu_pouzivatela(setup: &Hodnoty, adresa_s3: &str) -> Result<Hodnoty, &'static str> {
+    let h = hodnoty_kluca(setup, adresa_s3, None)?;
+    Ok(bez_obce_setup(&crate::nastavenie_krabicky::bez_wifi(&h)))
+}
+
 /// **Obec z textu poľa:** „Obec (kraj)“ z ponuky alebo meno, ktoré je v zozname práve raz. Chyba je pevný text bez
 /// obsahu.
 pub fn vyber_obce(zoznam: &str, text: &str) -> Result<ObecZoznamu, &'static str> {
@@ -321,13 +372,23 @@ pub fn zapis_na_kluc(
 
 /// **H340:** kľúč s obrazom u používateľa (`rezim=pouzivatel` v SKLENIK.TXT) a s `API-TOKENY.TXT` z obrazu → hodnoty
 /// zlúčené ([`crate::obraz_pouzivatela::zluc_tokeny`]); inak `None` (ako doteraz – súbor sa prepíše).
+/// **H370:** na kľúči u používateľa platí len obec hlavnej záložky – `pocasie_obec=` karty Setup (aj zo staršieho
+/// obrazu) sa vynechá ([`hodnoty_obrazu_pouzivatela`]).
 fn zlucene_s_obrazom(koren: &Path, h: &Hodnoty) -> Option<Hodnoty> {
     let sklenik = std::fs::read_to_string(koren.join(crate::nastavenie_krabicky::SUBOR_NASTAVENIA)).ok()?;
-    if !sklenik_karta::rezim_pouzivatela_v_texte(&sklenik) || h.vyplnene().is_empty() {
+    if !sklenik_karta::rezim_pouzivatela_v_texte(&sklenik) {
         return None;
     }
-    let t = std::fs::read(koren.join(crate::nastavenie_krabicky::SUBOR_TOKENOV)).ok()?;
-    Some(crate::obraz_pouzivatela::zluc_tokeny(&String::from_utf8_lossy(&t), h))
+    let h = bez_obce_setup(h);
+    let Ok(t) = std::fs::read(koren.join(crate::nastavenie_krabicky::SUBOR_TOKENOV)) else { return Some(h) };
+    let t = String::from_utf8_lossy(&t);
+    let s_obcou =
+        crate::obraz_pouzivatela::zluc_tokeny(&t, &Hodnoty::default()).hodnota("pocasie_obec").is_some();
+    // nič nové z okna a obraz bez obce karty Setup – súbor z obrazu ostane ako je (prázdne = nič sa nezapíše)
+    if h.vyplnene().is_empty() && !s_obcou {
+        return Some(Hodnoty::default());
+    }
+    Some(bez_obce_setup(&crate::obraz_pouzivatela::zluc_tokeny(&t, &h)))
 }
 
 #[cfg(test)]
@@ -555,5 +616,196 @@ mod skusky {
             assert_eq!(t.contains("iptv_adresa=http://iptv.example:8080"), zluc, "{sklenik}");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // H370
+    // -----------------------------------------------------------------------------------------------------------
+
+    fn hodnoty(p: &[(&'static str, &str)]) -> Hodnoty {
+        let mut h = Hodnoty::default();
+        for (k, v) in p {
+            h.nastav(k, v);
+        }
+        h
+    }
+
+    /// **H370 – jedna hodnota, dve miesta:** polia IPTV hlavnej záložky sú polia karty Setup (na kartu, heslo
+    /// skryté); zrkadlenie dvojice sa po jednom kroku zastaví (model EN_CHANGE okna); DPAPI uloží tú istú hodnotu.
+    #[test]
+    fn h370_synchronizacia_iptv() {
+        use crate::nastavenie_krabicky::POLIA;
+        let k: Vec<usize> = (0..3).map(|i| pole_setup_iptv(i).expect("pole IPTV na karte Setup")).collect();
+        assert_eq!(k.iter().map(|&i| POLIA[i].id).collect::<Vec<_>>(), POLIA_IPTV);
+        assert!(k.iter().all(|&i| POLIA[i].na_kartu && POLIA[i].sekcia == POLIA[k[0]].sekcia));
+        assert!(POLIA[k[2]].tajne, "heslo IPTV je skryté");
+        assert_eq!(pole_setup_iptv(3), None);
+        // model okna: [hlavná záložka, karta Setup]; EN_CHANGE po každom nastavení textu
+        fn zmen(polia: &mut [String; 2], ktore: usize, t: &str) -> usize {
+            polia[ktore] = t.to_string();
+            let (mut z, mut krokov) = (ktore, 0);
+            while let Some(n) = zrkadli(&polia[z], &polia[1 - z]) {
+                krokov += 1;
+                assert!(krokov < 10, "zrkadlenie sa nezastavilo");
+                polia[1 - z] = n;
+                z = 1 - z;
+            }
+            krokov
+        }
+        let mut polia = [String::new(), String::new()];
+        assert_eq!(zmen(&mut polia, 0, "http://iptv.example:8080"), 1);
+        assert_eq!(polia[1], "http://iptv.example:8080");
+        assert_eq!(zmen(&mut polia, 1, "http://iptv.example:9090"), 1);
+        assert_eq!(polia[0], "http://iptv.example:9090");
+        zmen(&mut polia, 0, "");
+        assert_eq!(polia, [String::new(), String::new()]);
+        assert_eq!(zrkadli("a", "a"), None);
+        // hlavná záložka nad kartou Setup; prázdne pole = bez hodnoty; ostatné polia ostanú
+        let setup =
+            hodnoty(&[("iptv_adresa", "http://stare.example"), ("iptv_meno", "stary"), ("tmdb", "t")]);
+        let iptv = ["http://iptv.example:8080".to_string(), String::new(), "h".to_string()];
+        let h = s_iptv(&setup, &iptv);
+        assert_eq!(h.hodnota("iptv_adresa"), Some("http://iptv.example:8080"));
+        assert_eq!(h.hodnota("iptv_meno"), None);
+        assert_eq!(h.hodnota("iptv_heslo"), Some("h"));
+        assert_eq!(h.hodnota("tmdb"), Some("t"));
+        // DPAPI (nastavenia_pc) uloží a načíta tie isté hodnoty
+        let spat = crate::nastavenia_pc::z_textu(&crate::nastavenia_pc::text_ulozenia(&h).unwrap());
+        for id in POLIA_IPTV {
+            assert_eq!(spat.hodnota(id), h.hodnota(id), "{id}");
+        }
+    }
+
+    /// **H370:** obraz pre používateľa berie IPTV z hlavnej záložky a S3 z okna; Wi-Fi nie.
+    #[test]
+    fn h370_obraz_pouzivatela_iptv_z_hlavnej() {
+        let setup =
+            hodnoty(&[("iptv_adresa", "http://stare.example"), ("wifi", "Domov"), ("wifi_heslo", "x")]);
+        let iptv = ["http://iptv.example:8080".to_string(), "m".to_string(), "h".to_string()];
+        let h = hodnoty_obrazu_pouzivatela(&s_iptv(&setup, &iptv), "server.example:8096").unwrap();
+        let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("iptv_adresa=http://iptv.example:8080\r\n"), "{t}");
+        assert!(t.contains("iptv_meno=m\r\n") && t.contains("iptv_heslo=h\r\n"));
+        assert!(t.contains("s3_adresa=http://server.example:8096\r\n"));
+        assert!(!t.contains("stare.example") && !t.contains("Domov"), "{t}");
+        assert!(t.contains("wifi=\r\n") && t.contains("wifi_heslo=\r\n"), "Wi-Fi prázdne: {t}");
+        assert!(hodnoty_obrazu_pouzivatela(&setup, "ftp://zle").is_err());
+    }
+
+    /// **H370:** `pocasie_obec` karty Setup sa do obrazu pre používateľa ani na kľúč u používateľa nedostane (platí len
+    /// obec hlavnej záložky – POLOHA.TXT); pri bežnom zápise karty ostáva ako doteraz.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h370_obec_setup_nejde_do_obrazu_pouzivatela() {
+        use crate::nastavenie_krabicky::SUBOR_TOKENOV;
+        let setup = hodnoty(&[("pocasie_obec", "Žilina"), ("iptv_adresa", "http://iptv.example:8080")]);
+        let h = hodnoty_obrazu_pouzivatela(&setup, "").unwrap();
+        assert_eq!(h.hodnota("pocasie_obec"), None);
+        let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
+        assert!(t.contains("pocasie_obec=\r\n") && !t.contains("Žilina"), "{t}");
+        // bežný zápis karty: bez obce hlavnej záložky ostáva obec karty Setup (ako doteraz)
+        assert_eq!(hodnoty_kluca(&setup, "", None).unwrap().hodnota("pocasie_obec"), Some("Žilina"));
+        // zápis kľúča: u používateľa bez obce karty Setup (aj zo staršieho obrazu), inak ako doteraz
+        let d = std::env::temp_dir().join(format!("sadic-h370-kluc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let obraz = "iptv_adresa=http://iptv.example:8080\r\npocasie_obec=Brno\r\n";
+        for (sklenik, pouzivatel) in [("meno=a\nrezim=pouzivatel\n", true), ("meno=a\n", false)] {
+            for okno in [hodnoty(&[("pocasie_obec", "Žilina")]), Hodnoty::default()] {
+                std::fs::write(d.join("SKLENIK.TXT"), sklenik).unwrap();
+                std::fs::write(d.join(SUBOR_TOKENOV), obraz).unwrap();
+                zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &okno, None).unwrap();
+                let t = std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap();
+                if pouzivatel {
+                    assert!(!t.contains("Žilina") && !t.contains("Brno"), "{t}");
+                    assert!(t.contains("iptv_adresa=http://iptv.example:8080"), "IPTV z obrazu ostane: {t}");
+                } else {
+                    // kľúč vlastníka: súbor z okna (s obcou karty Setup) alebo pôvodný, keď okno nič nemá
+                    assert!(t.contains("pocasie_obec=Žilina") || t == obraz, "{t}");
+                }
+            }
+        }
+        // kľúč u používateľa, obraz bez obce a okno len s obcou karty Setup – súbor obrazu ostane celý
+        let bez_obce = "iptv_adresa=http://iptv.example:8080\r\n";
+        std::fs::write(d.join("SKLENIK.TXT"), "rezim=pouzivatel\n").unwrap();
+        std::fs::write(d.join(SUBOR_TOKENOV), bez_obce).unwrap();
+        zapis_na_kluc(&d, crate::texty::Jazyk::Sk, &hodnoty(&[("pocasie_obec", "Žilina")]), None).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(SUBOR_TOKENOV)).unwrap(), bez_obce);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Celé číslo konštanty `const MENO: i32 = 694 + POSUN;` zo zdrojového textu (súčet čísel a konštánt).
+    fn konstanta(zdroj: &str, meno: &str) -> i32 {
+        let r = zdroj.lines().find(|r| r.starts_with(&format!("const {meno}: i32 = "))).expect(meno);
+        let v = r.split('=').nth(1).unwrap().trim().trim_end_matches(';');
+        v.split('+').map(str::trim).map(|c| c.parse::<i32>().unwrap_or_else(|_| konstanta(zdroj, c))).sum()
+    }
+
+    /// **H370 – rozloženie záložky „Zápis karty“ bez okna** (tabuľka `ROZLOZENIE` v `okno.rs`, okno len vo Windows):
+    /// každý prvok je vnútri okna (šírka `SIRKA`, výška `VYSKA` s posunom `POSUN`) a žiadne dva sa neprekrývajú pri
+    /// 100 %, 125 % a 150 % – rovnaké zaokrúhlenie ako `skaluj` (nadol). Zoznamy (COMBOBOX) majú v tabuľke výšku
+    /// s ponukou; v okne sú vysoké ako riadok (28 bodov). Poradie tabulátora (poradie vytvorenia polí) ide zhora nadol.
+    #[test]
+    fn h370_rozlozenie_zapisu_bez_prekrytia() {
+        let zdroj = include_str!("okno.rs");
+        let (sirka, vyska, posun) =
+            (konstanta(zdroj, "SIRKA"), konstanta(zdroj, "VYSKA"), konstanta(zdroj, "POSUN"));
+        let zaciatok = zdroj.find("const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[").unwrap();
+        let tabulka = &zdroj[zaciatok..zaciatok + zdroj[zaciatok..].find("\n];").unwrap()];
+        let zoznamy = ["ID_KARTA", "ID_OBEC_VYBER", "ID_JAZYK"];
+        let mut prvky: Vec<(String, [i32; 4])> = Vec::new();
+        for r in tabulka.lines().skip(1).map(str::trim).filter(|r| r.starts_with('(')) {
+            let c: Vec<&str> =
+                r.trim_start_matches('(').trim_end_matches("),").split(',').map(str::trim).collect();
+            assert_eq!(c.len(), 5, "{r}");
+            let n: Vec<i32> = c[1..].iter().map(|x| x.parse().unwrap()).collect();
+            let v = if zoznamy.contains(&c[0]) { 28 } else { n[3] };
+            prvky.push((c[0].to_string(), [n[0], n[1], n[2], v]));
+        }
+        assert!(prvky.len() >= 35, "málo prvkov: {}", prvky.len());
+        for id in ["217", "218", "219", "ID_IPTV_ADRESA", "ID_IPTV_MENO", "ID_IPTV_HESLO", "ID_S3", "ID_OBEC"]
+        {
+            assert!(prvky.iter().any(|(p, _)| p == id), "{id} chýba v rozložení");
+        }
+        let skaluj = |v: i32, dpi: i32| (v as i64 * dpi as i64 / 96) as i32;
+        for dpi in [96, 120, 144] {
+            let r: Vec<(&str, [i32; 4])> = prvky
+                .iter()
+                .map(|(p, [x, y, w, v])| {
+                    let (x, y) = (skaluj(*x, dpi), skaluj(*y + posun, dpi));
+                    (p.as_str(), [x, y, x + skaluj(*w, dpi), y + skaluj(*v, dpi)])
+                })
+                .collect();
+            for (p, [x0, y0, x1, y1]) in &r {
+                assert!(*x0 >= 0 && *y0 >= skaluj(posun, dpi), "{p} pri {dpi} DPI");
+                assert!(
+                    *x1 <= skaluj(sirka, dpi) && *y1 <= skaluj(vyska, dpi),
+                    "{p} pretečie okno pri {dpi} DPI"
+                );
+            }
+            for (i, (a, ra)) in r.iter().enumerate() {
+                for (b, rb) in &r[i + 1..] {
+                    let prekryv = ra[0] < rb[2] && rb[0] < ra[2] && ra[1] < rb[3] && rb[1] < ra[3];
+                    assert!(!prekryv, "{a} a {b} sa prekrývajú pri {dpi} DPI: {ra:?} {rb:?}");
+                }
+            }
+        }
+        // poradie tabulátora: polia sa vytvárajú v poradí riadkov zhora nadol
+        let tvorba = &zdroj[zdroj.find("pub fn spusti(").unwrap()..];
+        let poradie = [
+            "(ID_MENO, false)",
+            "ID_S3);",
+            "(ID_IPTV_ADRESA, false)",
+            "ID_OBEC);",
+            "ID_OBEC_VYBER);",
+            "ID_JAZYK);",
+        ];
+        let miesta: Vec<usize> =
+            poradie.iter().map(|p| tvorba.find(p).unwrap_or_else(|| panic!("{p}"))).collect();
+        assert!(miesta.windows(2).all(|m| m[0] < m[1]), "poradie tabulátora: {miesta:?}");
+        assert!(tvorba.contains("[(ID_IPTV_ADRESA, false), (ID_IPTV_MENO, false), (ID_IPTV_HESLO, true)]"));
+        let y = |id: &str| prvky.iter().find(|(p, _)| p == id).unwrap().1[1];
+        assert!(y("ID_MENO") < y("ID_S3") && y("ID_S3") < y("ID_IPTV_ADRESA"));
+        assert!(y("ID_IPTV_ADRESA") < y("ID_IPTV_MENO") && y("ID_IPTV_MENO") == y("ID_IPTV_HESLO"));
+        assert!(y("ID_IPTV_HESLO") < y("ID_OBEC") && y("ID_OBEC") < y("219") && y("219") < y("ID_JAZYK"));
     }
 }

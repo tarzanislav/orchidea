@@ -8,12 +8,15 @@
 //! | súbor | obsah | kto ho použije |
 //! |---|---|---|
 //! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`] | KLÍČ: bez zberača, meraní, aktualizácií a S2, Hýfa len sleduje, predvolené časy šetriča |
-//! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – polia karty Setup H69/H79) a adresa servera S3 | KLÍČ pri štarte (ako zo Zapisovača H182) |
+//! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
 //! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel, ako `_domov` vedľa programu) |
 //!
-//! - **Obec pre počasie** do obrazu nejde – kamarát ju zadá pri zápise kľúča (pole H339, nepovinné); Zapisovač pri
-//!   zápise takého obrazu `rezim=pouzivatel` prenesie (`vykonaj_s`) a API-TOKENY.TXT z obrazu doplní, nie prepíše
-//!   ([`zluc_tokeny`]).
+//! - **Obec pre počasie** do obrazu nejde – ani `pocasie_obec=` karty Setup (**H370**, aby sa nepobili dve obce);
+//!   kamarát ju zadá pri zápise kľúča (pole H339 na hlavnej záložke, nepovinné – nevyplnená → krabička sa pri prvom
+//!   štarte opýta); Zapisovač pri zápise takého obrazu `rezim=pouzivatel` prenesie (`vykonaj_s`) a API-TOKENY.TXT
+//!   z obrazu doplní, nie prepíše ([`zluc_tokeny`]).
+//! - **H370:** IPTV (server alebo M3U, používateľ, heslo) je aj na hlavnej záložke „Zápis karty“ – to isté
+//!   nastavenie ako na karte Setup; „Pre používateľa“ ho berie z hlavnej záložky.
 //! - **Súkromie:** v obraze je heslo IPTV – je to **súkromný súbor** (okno to povie pred prípravou). Hodnoty nikdy
 //!   do výstupu, denníka ani `Debug` – len mená sekcií.
 //! - Výsledok sa píše najprv do `….img.cast` a až po kontrole sa premenuje; pri chybe ostane `.cast` (nič sa nemaže –
@@ -44,6 +47,12 @@ pub fn ciel_pre(zdroj: &Path) -> PathBuf {
     let meno = zdroj.file_stem().map_or_else(|| "orchidea".into(), |m| m.to_string_lossy().into_owned());
     let meno = meno.strip_suffix("-pouzivatel").unwrap_or(&meno).to_string();
     zdroj.with_file_name(format!("{meno}{PRIPONA}"))
+}
+
+/// **H370 – počiatočný priečinok výberu súboru** („Vybrať…“): priečinok práve vybraného obrazu (tam vzniká aj nový
+/// `…-pouzivatel.img`, [`ciel_pre`]); `None` = bez obrazu alebo bez priečinka – Windows otvorí posledný použitý.
+pub fn priecinok_vyberu(obraz: Option<&Path>) -> Option<PathBuf> {
+    obraz.and_then(Path::parent).filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
 }
 
 /// Balík len so S3 (S2 v obraze u používateľa nikdy).
@@ -238,7 +247,8 @@ pub fn priprav(
     unix_s: i64,
 ) -> Result<Pripravene, String> {
     // 1. hodnoty – tvar sa overí skôr, než sa čokoľvek kopíruje
-    let h = nk::bez_wifi(&crate::kluc_pouzivatela::hodnoty_kluca(setup, adresa_s3, None)?);
+    // H370: bez Wi-Fi a bez obce karty Setup – obec platí len z hlavnej záložky (POLOHA.TXT pri zápise kľúča)
+    let h = crate::kluc_pouzivatela::hodnoty_obrazu_pouzivatela(setup, adresa_s3)?;
     let tokeny = nk::text_tokenov(&h)?;
     if ciel == zdroj {
         return Err("nový obraz musí mať iné meno ako pôvodný".into());
@@ -590,5 +600,32 @@ mod skusky {
         assert_eq!(std::fs::read(&zdroj).unwrap(), obsah, "pôvodný obraz sa nemení");
         assert!(priprav(&ciel, &ciel, &iptv, "", None, false, 0).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H370:** výber súboru sa otvorí v priečinku vybraného obrazu – tam, kde „Pre používateľa“ vytvorí nový
+    /// `…-pouzivatel.img` (aj zo ZIP); ten má príponu, ktorú filter výberu ukazuje (`*.img;*.zip`). Po príprave ho okno
+    /// samo vyberie (`pouzivatel_hotovo` – cesta z výsledku `Pripravene::obraz`).
+    #[test]
+    fn h370_vyber_pouzivatel_img() {
+        let d = std::env::temp_dir().join("obrazy");
+        for zdroj in [d.join("sklenik-rpi.zip"), d.join("sklenik-rpi.img")] {
+            let zdroj = zdroj.as_path();
+            let ciel = ciel_pre(zdroj);
+            assert_eq!(priecinok_vyberu(Some(zdroj)).as_deref(), ciel.parent(), "{zdroj:?}");
+            let meno = ciel.file_name().unwrap().to_string_lossy().to_lowercase();
+            assert!(meno.ends_with(".img") && meno.contains("-pouzivatel"), "{meno}");
+            // znova z nového obrazu – ten istý súbor, ten istý priečinok
+            assert_eq!(ciel_pre(&ciel), ciel);
+            assert_eq!(priecinok_vyberu(Some(&ciel)), priecinok_vyberu(Some(zdroj)));
+        }
+        let okno = include_str!("okno.rs");
+        assert!(okno.contains("\\0*.img;*.zip\\0"), "filter výberu obrazu");
+        assert!(okno.contains("priecinok_vyberu(s.obraz.as_deref())"), "výber v priečinku obrazu");
+        assert!(
+            okno.contains("nastav_obraz(s, Some(p));\n            nacitaj_disky(s);"),
+            "nový obraz sa vyberie"
+        );
+        assert_eq!(priecinok_vyberu(None), None);
+        assert_eq!(priecinok_vyberu(Some(Path::new("obraz.img"))), None, "bez priečinka – posledný použitý");
     }
 }
