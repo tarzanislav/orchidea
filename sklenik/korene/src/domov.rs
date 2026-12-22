@@ -502,8 +502,14 @@ pub fn zo_priecinka(koren: &Path) -> ZPriecinka {
 /// **H339:** balík priamo z priečinka `domov` (rovnaké pravidlá ako [`zo_priecinka`]) – Zapisovač mimo priečinka
 /// meraní (priečinok vedľa programu môže mať meno aj bez podčiarknika).
 pub fn zo_priecinka_domova(domov: &Path) -> ZPriecinka {
+    zo_priecinka_domova_len(domov, &Aplikacia::VSETKY)
+}
+
+/// **H366:** balík len pre aplikácie `aplikacie` – priečinky ostatných sa vôbec nečítajú (obsah verejného kanála
+/// H362 nesmie S2 ani otvoriť).
+pub fn zo_priecinka_domova_len(domov: &Path, aplikacie: &[Aplikacia]) -> ZPriecinka {
     let mut z = ZPriecinka::default();
-    for a in Aplikacia::VSETKY {
+    for &a in aplikacie {
         let Some(d) = najdi(domov, a.meno(), true) else { continue };
         let mut p = Polozka::default();
         if let Some(c) = najdi(&d, SUBOR_TEXTU, false) {

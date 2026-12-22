@@ -1,6 +1,6 @@
 //! **H362 – obsah Domova na diaľku pre krabičky mimo LAN** (obraz u používateľa, `rezim=pouzivatel`, H340).
 //!
-//! Krabička u používateľa nemá zberač, takže balík `_domov` (H162 – meno a ikona dlaždíc S2 a S3), pravidlá
+//! Krabička u používateľa nemá zberač, takže balík `_domov` (H162 – meno a ikona dlaždice S3), pravidlá
 //! tematických zoznamov (H206) ani šetriče zo zberača nikdy nedostane. Preto môže podpísaný stav kanála (H350,
 //! [`crate::kanal`]) niesť aj **druh `obsah`** – balík povolených súborov zo `ZBER_MERANI\_domov`:
 //!
@@ -13,12 +13,13 @@
 //! krabička (2. oddiel):             ORCHIDEA/OBSAH/<verzia>/S3/IKONA.PNG …, OBSAH.TXT, ukazovateľ aktualny-1|2
 //! ```
 //!
-//! - **Biely zoznam** ([`POVOLENE`]): len `S2|S3/APLIKACIA.TXT`, `S2|S3/IKONA.PNG|JPG`, `TEMATICKE-ZOZNAMY.TXT`,
+//! - **Biely zoznam** ([`POVOLENE`]): len `S3/APLIKACIA.TXT`, `S3/IKONA.PNG|JPG`, `TEMATICKE-ZOZNAMY.TXT`,
 //!   `SETRICE/BALIKY.TXT` (zoznam balíkov šetričov) a `SETRICE/PRAVIDLA.TXT` (stratégia šetričov – len
 //!   `na_krabicke=`, `vymena_mesacne=`). Každý súbor sa overí aj obsahom ([`over_subor`]: UTF-8 a limity, ikona podľa
 //!   podpisu PNG/JPEG s rozmerom, rozbor zoznamu a pravidiel šetričov). Nič iné – **žiadne súkromné údaje** (miesto
 //!   domácnosti `_poloha.txt`, IPTV, tokeny, párovanie S3, voľby v Nastaveniach) – sa do obsahu nedostane ani na
-//!   krabičke neprijme.
+//!   krabičke neprijme. **S2 nikdy (H366):** vydanie je verejné a súkromná aplikácia S2 sa nesmie menovať ani
+//!   ukazovať – nástroj jej priečinok neotvorí, krabička `S2/…` (`obsah--S2--…`) odmietne ako mimo bieleho zoznamu.
 //! - **Podpis a BLAKE3:** obsah platí len zo stavu s platným podpisom ECDSA ([`zo_stavu`]); každý súbor sa overí
 //!   veľkosťou aj odtlačkom BLAKE3 zo stavu. Čokoľvek nesedí → **nič** (na karte sa nič nezmení).
 //! - **Len novší:** čas vydania `obsah cas=` musí byť väčší ako pri uloženom obsahu ([`posud`]) – starší podpísaný
@@ -50,7 +51,7 @@ pub const POPIS: &str = "OBSAH.TXT";
 const SLOT: &str = "aktualny";
 /// Prípona priečinka rozpísanej verzie.
 const NOVY: &str = ".novy";
-/// Najviac bajtov celého obsahu (dve ikony po 1 MiB, texty, pravidlá, šetriče).
+/// Najviac bajtov celého obsahu (ikona do 1 MiB, texty, pravidlá, šetriče).
 pub const NAJVIAC_SPOLU: u64 = 3 << 20;
 /// Najväčší súbor šetričov (`SETRICE/BALIKY.TXT`, `SETRICE/PRAVIDLA.TXT`).
 pub const NAJVIAC_SETRICE: usize = 64 << 10;
@@ -58,10 +59,8 @@ pub const NAJVIAC_SETRICE: usize = 64 << 10;
 pub const PRIECINOK_SETRICOV: &str = "SETRICE";
 
 /// **Biely zoznam** ciest obsahu (relatívne k `_domov`). Ikona aplikácie je najviac jedna (PNG alebo JPG).
-pub const POVOLENE: [&str; 9] = [
-    "S2/APLIKACIA.TXT",
-    "S2/IKONA.PNG",
-    "S2/IKONA.JPG",
+/// **H366:** nič z S2 (súkromná aplikácia – vydanie je verejné).
+pub const POVOLENE: [&str; 6] = [
     "S3/APLIKACIA.TXT",
     "S3/IKONA.PNG",
     "S3/IKONA.JPG",
@@ -155,10 +154,8 @@ impl Obsah {
         }
         let verzia = verzia.filter(|v| platna_verzia(v)).ok_or("obsah bez platnej verzie")?;
         let cas = cas.filter(|&c| c > 0).ok_or("obsah bez času vydania")?;
-        for a in ["S2", "S3"] {
-            if subory.iter().filter(|s| s.cesta.starts_with(a) && s.cesta.contains("/IKONA.")).count() > 1 {
-                return Err(format!("{a}: dve ikony v obsahu"));
-            }
+        if subory.iter().filter(|s| s.cesta.starts_with("S3/IKONA.")).count() > 1 {
+            return Err("S3: dve ikony v obsahu".into());
         }
         let o = Obsah { verzia, cas, subory };
         if o.spolu() > NAJVIAC_SPOLU {
@@ -189,8 +186,8 @@ pub fn over_subor(cesta: &str, d: &[u8]) -> Result<(), String> {
         std::str::from_utf8(d).map_err(|_| format!("{cesta}: nie je text UTF-8"))
     };
     match cesta {
-        "S2/APLIKACIA.TXT" | "S3/APLIKACIA.TXT" => text(domov::NAJVIAC_TEXT).map(|_| ()),
-        "S2/IKONA.PNG" | "S3/IKONA.PNG" | "S2/IKONA.JPG" | "S3/IKONA.JPG" => {
+        "S3/APLIKACIA.TXT" => text(domov::NAJVIAC_TEXT).map(|_| ()),
+        "S3/IKONA.PNG" | "S3/IKONA.JPG" => {
             if d.len() > domov::NAJVIAC_IKONA {
                 return Err(format!("{cesta}: ikona > 1 MiB"));
             }
@@ -372,7 +369,7 @@ pub fn nainstaluj(koren: &Path, o: &Obsah, data: &[Vec<u8>]) -> io::Result<()> {
             zapis_fsync(&na_karte(&novy, &s.cesta), d)?;
         }
         zapis_fsync(&novy.join(POPIS), o.riadky().as_bytes())?;
-        for a in ["S2", "S3", PRIECINOK_SETRICOV] {
+        for a in ["S3", PRIECINOK_SETRICOV] {
             fsync_priecinka(&novy.join(a));
         }
         fsync_priecinka(&novy);
@@ -424,17 +421,14 @@ impl Nacitany {
         self.subory.iter().find(|(c, _)| c == cesta).map(|(_, d)| d.as_slice())
     }
 
-    /// Balík `_domov` (H162) zo súborov S2 a S3 – Domov ho použije ako balík zo zberača.
+    /// Balík `_domov` (H162) zo súborov S3 – Domov ho použije ako balík zo zberača (S2 obsah nikdy nenesie, H366).
     pub fn domov(&self) -> domov::Balik {
         let mut b = domov::Balik::default();
-        for (a, p) in [("S2", &mut b.s2), ("S3", &mut b.s3)] {
-            p.text =
-                self.subor(&format!("{a}/APLIKACIA.TXT")).and_then(|d| String::from_utf8(d.to_vec()).ok());
-            p.ikona =
-                self.subor(&format!("{a}/IKONA.PNG")).map(|d| (domov::DruhIkony::Png, d.to_vec())).or_else(
-                    || self.subor(&format!("{a}/IKONA.JPG")).map(|d| (domov::DruhIkony::Jpeg, d.to_vec())),
-                );
-        }
+        b.s3.text = self.subor("S3/APLIKACIA.TXT").and_then(|d| String::from_utf8(d.to_vec()).ok());
+        b.s3.ikona = self
+            .subor("S3/IKONA.PNG")
+            .map(|d| (domov::DruhIkony::Png, d.to_vec()))
+            .or_else(|| self.subor("S3/IKONA.JPG").map(|d| (domov::DruhIkony::Jpeg, d.to_vec())));
         b
     }
 
@@ -512,6 +506,8 @@ fn pocet_suborov(d: &Path, hlbka: u32) -> usize {
         .into_iter()
         .flatten()
         .flatten()
+        // H366: priečinok S2 sa ani nespočíta
+        .filter(|e| !e.file_name().to_string_lossy().eq_ignore_ascii_case(domov::Aplikacia::S2.meno()))
         .map(|e| match e.file_type() {
             Ok(t) if t.is_dir() => pocet_suborov(&e.path(), hlbka - 1),
             Ok(t) if t.is_file() => 1,
@@ -520,23 +516,22 @@ fn pocet_suborov(d: &Path, hlbka: u32) -> usize {
         .sum()
 }
 
-/// **Zostava obsahu z priečinka `domov`** (`ZBER_MERANI\_domov`): S2 a S3 rovnakými pravidlami ako balík zberača
+/// **Zostava obsahu z priečinka `domov`** (`ZBER_MERANI\_domov`): S3 rovnakými pravidlami ako balík zberača
 /// ([`domov::zo_priecinka_domova`] – text a vybraná ikona, uložená ako `IKONA.PNG` alebo `IKONA.JPG` podľa podpisu),
 /// `TEMATICKE-ZOZNAMY.TXT`, `SETRICE/BALIKY.TXT` a `SETRICE/PRAVIDLA.TXT` (mená bez ohľadu na veľkosť písmen).
-/// Súbor, ktorý neprejde [`over_subor`], sa odmietne; všetko ostatné sa len spočíta (nejde von).
+/// Súbor, ktorý neprejde [`over_subor`], sa odmietne; všetko ostatné sa len spočíta (nejde von). **S2 (H366):**
+/// priečinok sa neotvorí, nečíta ani nespočíta – o súkromnej aplikácii nástroj nič nevypíše.
 pub fn zo_priecinka(domov_dir: &Path) -> Zostava {
     let mut z = Zostava::default();
-    let d = domov::zo_priecinka_domova(domov_dir);
+    let d = domov::zo_priecinka_domova_len(domov_dir, &[domov::Aplikacia::S3]);
     z.odmietnute.extend(d.odmietnute);
-    for a in domov::Aplikacia::VSETKY {
-        let p = d.balik.polozka(a);
-        if let Some(t) = &p.text {
-            z.subory.push((format!("{}/APLIKACIA.TXT", a.meno()), t.as_bytes().to_vec()));
-        }
-        if let Some((druh, b)) = &p.ikona {
-            let pripona = if *druh == domov::DruhIkony::Png { "PNG" } else { "JPG" };
-            z.subory.push((format!("{}/IKONA.{pripona}", a.meno()), b.clone()));
-        }
+    let p = d.balik.polozka(domov::Aplikacia::S3);
+    if let Some(t) = &p.text {
+        z.subory.push(("S3/APLIKACIA.TXT".into(), t.as_bytes().to_vec()));
+    }
+    if let Some((druh, b)) = &p.ikona {
+        let pripona = if *druh == domov::DruhIkony::Png { "PNG" } else { "JPG" };
+        z.subory.push((format!("S3/IKONA.{pripona}"), b.clone()));
     }
     let mut pridaj = |dir: &Path, meno: &str, cesta: &str, najviac: usize| {
         let Some(c) = domov::najdi_subor(dir, meno) else { return };
@@ -613,8 +608,8 @@ mod skusky {
         assert!(over_subor("S3/IKONA.JPG", &png(8, 8)).is_err(), "PNG pod menom JPG");
         let mut velka = png(8, 8);
         velka.resize(domov::NAJVIAC_IKONA + 1, 0);
-        assert!(over_subor("S2/IKONA.PNG", &velka).is_err());
-        assert!(over_subor("S2/APLIKACIA.TXT", &[0xff, 0xfe]).is_err());
+        assert!(over_subor("S3/IKONA.PNG", &velka).is_err());
+        assert!(over_subor("S3/APLIKACIA.TXT", &[0xff, 0xfe]).is_err());
         // šetriče: pravidlá len pre krabičku, zoznam balíkov sa musí dať rozobrať
         assert!(over_subor("SETRICE/PRAVIDLA.TXT", b"na_krabicke=40\nvymena_mesacne=5\n").is_ok());
         assert!(over_subor("SETRICE/PRAVIDLA.TXT", b"krabicka=06 uloha=zber\n").is_err());
@@ -769,6 +764,54 @@ mod skusky {
         assert!(z.subory.iter().all(|(_, b)| !b.starts_with(b"obec") && b != b"heslo"), "súkromné nejdú von");
         let o = Obsah::zo_suborov("v1", 1, &z.subory).unwrap();
         assert_eq!(o.subory.len(), 3);
+        let _ = fs::remove_dir_all(&k);
+    }
+
+    /// **H366:** S2 (súkromná aplikácia) nikdy v obsahu – mimo bieleho zoznamu, krabička `obsah--S2--…` odmietne celý
+    /// obsah (aj s platným podpisom), nástroj priečinok S2 nečíta, nevypíše ani nespočíta.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h366_bez_s2() {
+        assert!(POVOLENE.iter().all(|c| !c.to_ascii_uppercase().starts_with("S2")));
+        for c in ["S2/APLIKACIA.TXT", "S2/IKONA.PNG", "S2/IKONA.JPG", "s2/aplikacia.txt"] {
+            assert!(over_subor(c, b"meno=X\n").is_err(), "{c}");
+            assert!(over_subor(c, &png(8, 8)).is_err(), "{c}");
+        }
+        // krabička: podpísaný stav so súborom S2 → odmietnutý celý obsah
+        let (t, v) = kanal::par_klucov(&[9; 40]);
+        let o = Obsah::zo_suborov("v1", 1000, &subory("Kino")).unwrap();
+        let stav = format!(
+            "{}obsah subor=S2/APLIKACIA.TXT 7 {}\n",
+            stav_s_obsahom(None, &o),
+            balik::hex(&balik::odtlacok(b"meno=X\n"))
+        );
+        let p = kanal::podpis(&t, stav.as_bytes()).unwrap();
+        assert!(
+            matches!(posud(stav.as_bytes(), Some(&p), &v, None), Posudok::Odmietnuty(e) if e.contains("bieleho"))
+        );
+        // nástroj vydania zo súborov S2 neprijme
+        let mut s2 = subory("Kino");
+        s2.push(("S2/APLIKACIA.TXT".into(), b"meno=X\n".to_vec()));
+        assert!(Obsah::zo_suborov("v1", 1, &s2).is_err());
+        // nástroj z priečinka: S2 sa nečíta (ani chybné súbory nie sú v odmietnutých) ani nespočíta
+        let k = docasny("bez-s2");
+        let d = k.join("_domov");
+        fs::create_dir_all(d.join("S2")).unwrap();
+        fs::create_dir_all(d.join("S3")).unwrap();
+        fs::write(d.join("S2/APLIKACIA.TXT"), "meno=Tajne\n").unwrap();
+        fs::write(d.join("S2/IKONA.PNG"), png(16, 16)).unwrap();
+        fs::write(d.join("S2/zla.png"), b"nie je png").unwrap();
+        fs::write(d.join("S3/APLIKACIA.TXT"), "meno=Kino\n").unwrap();
+        let z = zo_priecinka(&d);
+        let cesty: Vec<&str> = z.subory.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(cesty, ["S3/APLIKACIA.TXT"]);
+        assert!(z.odmietnute.is_empty(), "{:?}", z.odmietnute);
+        assert_eq!(z.vynechane, 0, "S2 sa ani nespočíta");
+        assert!(z.subory.iter().all(|(_, b)| !String::from_utf8_lossy(b).contains("Tajne")));
+        // vypísaný popis ani balík Domova S2 nemajú
+        let n = Nacitany { obsah: Obsah::zo_suborov("v1", 1, &z.subory).unwrap(), subory: z.subory.clone() };
+        assert!(!n.popis().contains("S2"));
+        assert_eq!(n.domov().s2, domov::Polozka::default());
         let _ = fs::remove_dir_all(&k);
     }
 }

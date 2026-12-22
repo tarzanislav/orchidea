@@ -111,7 +111,7 @@ Kľúče, medze a postup: `docs/hlasenia-pouzivatel.md`.
 
 ## Obsah Domova na diaľku (H362)
 
-Krabička mimo LAN nemá zberač, takže meno a ikonu dlaždíc S2/S3, pravidlá tematických zoznamov ani šetriče zo
+Krabička mimo LAN nemá zberač, takže meno a ikonu dlaždice S3, pravidlá tematických zoznamov ani šetriče zo
 `ZBER_MERANI\_domov` nikdy nedostane. Stav kanála preto môže niesť aj **podpísaný obsah** (riadky `obsah verzia=…`,
 `obsah cas=…`, `obsah subor=<cesta> <veľkosť> <BLAKE3>`) a vydanie súbory `obsah--S3--IKONA.PNG` a pod. Kód:
 `sklenik/korene/src/obsah.rs` (formát, biely zoznam, atomické prepnutie), `sklenik/klic/src/obsah_kanala.rs` (klient,
@@ -121,8 +121,8 @@ Domov).
 
 | v `_domov` | v obsahu | overenie |
 |---|---|---|
-| `S2\APLIKACIA.TXT`, `S3\APLIKACIA.TXT` | meno dlaždice | UTF-8, najviac 4 kB |
-| ikona v `S2\`, `S3\` (výber ako pri zberači, H162) | `S2|S3/IKONA.PNG` alebo `IKONA.JPG` | podpis PNG/JPEG a rozmer, najviac 1 MiB, jedna na aplikáciu |
+| `S3\APLIKACIA.TXT` | meno dlaždice | UTF-8, najviac 4 kB |
+| ikona v `S3\` (výber ako pri zberači, H162) | `S3/IKONA.PNG` alebo `IKONA.JPG` | podpis PNG/JPEG a rozmer, najviac 1 MiB, jedna |
 | `TEMATICKE-ZOZNAMY.TXT` | pravidlá tematických zoznamov S3 (H206) | UTF-8, najviac 16 kB |
 | `SETRICE\BALIKY.TXT` | zoznam balíkov šetričov | rozbor ako zabudovaný `setrice/BALIKY.TXT` |
 | `SETRICE\PRAVIDLA.TXT` | stratégia šetričov | len `na_krabicke=`, `vymena_mesacne=` (medze ako `ROZVRH.TXT`) |
@@ -130,7 +130,10 @@ Domov).
 Všetko ostatné v `_domov` (aj `_ikony-na-vyber`, miesto domácnosti, IPTV, tokeny…) sa **neprenesie** – nástroj vypíše
 len počet, nie mená. Krabička obsah so súborom mimo zoznamu odmietne celý.
 
-**POZOR – vydanie je verejné:** meno a ikonu S2/S3 v obsahu uvidí každý, kto otvorí vydanie na GitHube. Ak meno
+**Druhá dlaždica (súkromná aplikácia) do obsahu nikdy nejde (H366):** nástroj jej podpriečinok v `_domov`
+neotvorí ani nespočíta a krabička taký súbor odmietne. Na krabičkách mimo LAN ostane jej zabudovaná podoba.
+
+**POZOR – vydanie je verejné:** meno a ikonu S3 v obsahu uvidí každý, kto otvorí vydanie na GitHube. Ak meno
 aplikácie nemá byť verejné, nechaj v `_domov` len ikonu (alebo obsah nevydávaj).
 
 **Ako vydať obsah** (len vlastník, ten istý tajný kľúč kanála):

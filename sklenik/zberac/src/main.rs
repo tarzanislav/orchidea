@@ -506,8 +506,8 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
 
 /// **H362:** `--kanal-obsah <tajný súbor kanála> <ZBER_MERANI alebo priečinok _domov> <výstupný priečinok>
 /// [stabilny|skuska]` – obsah Domova pre krabičky mimo LAN (`sklenik_korene::obsah`): z `_domov` **len povolené
-/// súbory** (S2/S3 meno a ikona, `TEMATICKE-ZOZNAMY.TXT`, `SETRICE\BALIKY.TXT`, `SETRICE\PRAVIDLA.TXT`), ostatné sa
-/// len spočítajú (mená sa nevypisujú, nič súkromné nejde von). Zapíše súbory `obsah--…` a stav s riadkami `obsah …`
+/// súbory** (S3 meno a ikona, `TEMATICKE-ZOZNAMY.TXT`, `SETRICE\BALIKY.TXT`, `SETRICE\PRAVIDLA.TXT`), ostatné sa
+/// len spočítajú (mená sa nevypisujú, nič súkromné nejde von; S2 sa vôbec nečíta – H366). Zapíše súbory `obsah--…` a stav s riadkami `obsah …`
 /// (balík KLÍČA a nastavenia zo staršieho stavu ostávajú), podpis overí verejným kľúčom v programe. Nahrať: najprv
 /// `obsah--…`, potom `stav-pouzivatel.txt` a `.podpis` (`docs/kanal-pouzivatel.md`).
 fn prikaz_obsahu(arg: &[String]) -> Result<(), String> {
@@ -577,7 +577,7 @@ fn prikaz_obsahu(arg: &[String]) -> Result<(), String> {
     }
     println!(
         "obsah Domova {} pripravený v {} ({} súborov, {} kB; {} iných súborov v _domov sa neprenesie). POZOR: \
-         vydanie je verejné – mená a ikony S2/S3 uvidí každý. Nahraj najprv súbory obsah--…, potom {} a {} do \
+         vydanie je verejné – meno a ikonu S3 uvidí každý. Nahraj najprv súbory obsah--…, potom {} a {} do \
          vydania so značkou {znacka}.",
         o.verzia,
         von.display(),
