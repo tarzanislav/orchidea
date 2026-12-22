@@ -105,6 +105,10 @@ mod meranie_filmu;
 // prerušenia skúšok na pozadí (skúša sa na každom systéme s falošnými hodinami)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod odklad_merania;
+// H373 (A, 22. 12. 2026): obrazovka štartu (logo ORCHIDEA a text) namiesto čiernej obrazovky a obrazovky merania,
+// riadky START_FAZA od jadra po Domov
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod start_obraz;
 // H187 (A, 10. 12. 2026): spúšťací USB kľúč – hlásenie jeho problémov zberaču aj z RAM (O1), neuspávať ho (O2), meranie
 // jeho rýchlosti raz za verziu (O3); čisté funkcie so skúškami na vzorových riadkoch jadra
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

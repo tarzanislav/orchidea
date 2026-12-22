@@ -2580,6 +2580,11 @@ fn uptime() -> Option<f64> {
     citaj("/proc/uptime")?.split_whitespace().next()?.parse().ok()
 }
 
+/// H373: milisekundy od štartu jadra (riadky `START_FAZA`).
+fn hore_ms() -> u64 {
+    (uptime().unwrap_or(0.0) * 1000.0) as u64
+}
+
 /// Stavová obrazovka – prekreslí sa len pri zmene (žiadne zbytočné prebúdzanie).
 fn ukaz_stav(model: &str, teplota: Option<f64>, r: &Regulator, cas_startu: Duration, p: &Supis) {
     let t = teplota.map_or("bez snímača".to_string(), |t| format!("{t:.1} °C"));
@@ -2627,15 +2632,50 @@ pub fn spusti() {
     // H343: stav záznamníka pádov a výklad predošlého štartu pre riadok `STRAZCA_ZIVOTA start` (zberaču)
     let mut zaznamnik_startu: (crate::strazca_zivota::Zaznamnik, Option<String>) =
         (crate::strazca_zivota::Zaznamnik::Prazdny, None);
+    // H373: fázy štartu od jadra po Domov (riadky `START_FAZA`) a obrazovka štartu na TV krabičke hneď po jadre (obyčajná
+    // obrazovka fbdev – kým KLÍČ nemá nastavenie a vlastný ovládač KMS)
+    let mut fazy_startu = crate::start_obraz::FazyStartu::default();
+    let mut displej_startu: Option<Displej> = None;
     if pid1 {
         let nova_verzia = crate::aktualizacia::spusteny_starterom();
         if !nova_verzia {
             pripoj_systemove();
         }
+        // H373: jadro a systém v pamäti až po KLÍČ (čas od štartu jadra – /proc je už pripojený)
+        if let Some(r) = fazy_startu.faza("jadro", hore_ms()) {
+            hlas(&r);
+        }
         // H236: čierna obrazovka namiesto textu Linuxu hneď po štarte (nie pri skúške v emulátore – CI číta konzolu)
         let cmdline = citaj("/proc/cmdline").unwrap_or_default();
         if !cmdline.split_whitespace().any(|x| x == "sklenik.skuska=1") {
             cierna_konzola_pri_starte(&cmdline);
+            // H373: logo ORCHIDEA a „Štartuje…“ namiesto čiernej obrazovky (len TV krabička – na RPi obraz firmvéru)
+            if je_tv_krabicka(&citaj("/proc/device-tree/model").unwrap_or_default()) {
+                displej_startu = Displej::otvor();
+                if let Some(d) = displej_startu.as_mut() {
+                    let t = Instant::now();
+                    let p = crate::start_obraz::nakresli(
+                        d.sirka,
+                        d.vyska,
+                        crate::start_obraz::TextStartu::Startuje,
+                        None,
+                        1,
+                        crate::start_obraz::FAZY.len(),
+                        0,
+                    );
+                    d.ukaz(p);
+                    hlas(&format!(
+                        "obrazovka štartu (H373): logo ORCHIDEA na obrazovke jadra {}×{} ({}) za {} ms",
+                        d.sirka,
+                        d.vyska,
+                        if crate::start_obraz::ma_obrazok() { "obrázok štartu" } else { "kvet kódom" },
+                        t.elapsed().as_millis()
+                    ));
+                }
+            }
+        }
+        if let Some(r) = fazy_startu.faza("systemove", hore_ms()) {
+            hlas(&r);
         }
         // R264: štartér – overená aktualizácia z karty sa spustí hneď (exec); nová verzia prevezme strážny časovač
         if nova_verzia {
@@ -2647,6 +2687,10 @@ pub fn spusti() {
             crate::aktualizacia::startuj();
         }
         hlas(&format!("KLÍČ (R264): {}", crate::aktualizacia::popis_rezimu()));
+        // H373: štartér aktualizácie čaká na spúšťací nosič (USB kľúč X96 najviac 20 s)
+        if let Some(r) = fazy_startu.faza("aktualizacia", hore_ms()) {
+            hlas(&r);
+        }
         // R216: čo sa dialo pred predošlým (nečakaným) reštartom
         let predosly = predosly_start();
         if !Path::new("/dev/pmsg0").exists() {
@@ -2730,6 +2774,31 @@ pub fn spusti() {
             if nastavenie.is_some() { "nájdené" } else { "nenájdené" },
             t.elapsed().as_secs_f64()
         ));
+    }
+    if pid1 && let Some(r) = fazy_startu.faza("nastavenie", hore_ms()) {
+        hlas(&r);
+    }
+    // H373: prvý štart kľúča? (značka na 2. oddiele – vo vlákne, pripája oddiel; text obrazovky štartu)
+    #[cfg(target_pointer_width = "64")]
+    if pid1
+        && !skuska
+        && let Some((cesta, _)) = nastavenie.as_ref()
+    {
+        let disk = cesta.trim_start_matches("/dev/").to_string();
+        let _ = std::thread::Builder::new().name("prvy-start".into()).spawn(move || {
+            match crate::start_obraz::zisti_prvy_start(&disk) {
+                Ok(p) => {
+                    crate::start_obraz::nastav_prvy_start(p);
+                    hlas(&format!(
+                        "START_PRVY prvy={} (H373 – značka na 2. oddiele)",
+                        if p { "ano" } else { "nie" }
+                    ));
+                }
+                Err(e) => {
+                    hlas(&format!("START_PRVY prvy=nezname – 2. oddiel sa nedal prečítať ({e}) (H373)"))
+                }
+            }
+        });
     }
     let nastav_zariadenie = |n: &Option<(String, NastavenieZariadenia)>| {
         if let Some((cesta, nz)) = n
@@ -2916,11 +2985,34 @@ pub fn spusti() {
             hlas("predošlý beh: po dlhom teste hardvéru sa krabička sama vypla (R184) ✓");
         }
     }
+    // H373: obrazovka štartu na fbdev sa zatvorí pred vlastným ovládačom obrazu (vlastník karty KMS je len jeden)
+    drop(displej_startu.take());
     let mut displej = if len_sledovanie {
         None
     } else {
         otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie))
     };
+    if pid1 && let Some(r) = fazy_startu.faza("obrazovka", hore_ms()) {
+        hlas(&r);
+    }
+    // H373: na TV krabičke s Domovom (aj v režime používateľa) hneď obrazovka štartu na vlastnom ovládači – prvý krok
+    // slučky môže trvať
+    if pid1
+        && tv
+        && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel || n.domov == Some(true))
+        && let Some(d) = displej.as_mut()
+    {
+        let p = crate::start_obraz::nakresli(
+            d.sirka,
+            d.vyska,
+            crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed()),
+            nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
+            fazy_startu.hotovych(),
+            crate::start_obraz::FAZY.len(),
+            0,
+        );
+        d.ukaz(p);
+    }
     let mut obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
     // H353: S905X3 v režime používateľa (`rezim=pouzivatel`, H340) – cieľ 65 °C, strop 82 °C, riadi max(čip, DDR),
     // dno filmu 1000 MHz aj pri brzdení a poistka 90 °C/60 s; vývojové krabičky presne ako H347 (60/72)
@@ -3556,7 +3648,18 @@ pub fn spusti() {
     if tv {
         let _ = crate::predchladenie::zapis_v(Path::new(crate::predchladenie::SUBOR), None);
     }
+    if pid1 && let Some(r) = fazy_startu.faza("slucka", hore_ms()) {
+        hlas(&r);
+    }
+    // H373: pomalé úseky hlavnej slučky, kým nenabehne Domov (riadky `START_FAZA meno=slucka_…`)
+    let mut stopky = crate::start_obraz::StopkyKroku::nove(hore_ms());
+    if !pid1 || skuska {
+        stopky.vypni();
+    }
+    // H373: obrazovka štartu – posledné nakreslené (text, hotových fáz, tep)
+    let mut zobrazeny_start: Option<(crate::start_obraz::TextStartu, usize, u64)> = None;
     loop {
+        stopky.zaciatok(hore_ms());
         // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
         domov_pokoj.prebudenie();
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
@@ -4463,6 +4566,9 @@ pub fn spusti() {
         }
 
         // periférie: pri udalosti jadra, inak raz za 10 s (podpätie, ktoré udalosť nemá); bez udalostí 2 s
+        if let Some(r) = stopky.bod("strazca", hore_ms()) {
+            hlas(&r);
+        }
         let interval = if udalosti.is_some() { 10 } else { 2 };
         let zmena_periferii = if udalost || posledny_supis.elapsed() >= Duration::from_secs(interval) {
             posledny_supis = Instant::now();
@@ -4750,6 +4856,9 @@ pub fn spusti() {
                 }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),
             }
+        }
+        if let Some(r) = stopky.bod("periferie_siet_zberac", hore_ms()) {
+            hlas(&r);
         }
         // H67: Domov hneď, meranie pri nečinnosti – rozhodnutie (najneskôr minútu po štarte) a riadok aj zberaču
         if !odklad.rozhodnute() {
@@ -5136,6 +5245,9 @@ pub fn spusti() {
             ));
         }
         // R184: dlhý test hardvéru = tepelný pokus s tromi fázami navyše (záťaž jadier, pamäte, chladnutie)
+        if let Some(r) = stopky.bod("skusky_kontrolky", hore_ms()) {
+            hlas(&r);
+        }
         let dlhy = nastavenie.as_ref().and_then(|(_, n)| n.dlhy_test) == Some(true);
         let pocet_faz = chlad::pocet_faz(dlhy);
         let pokus_s =
@@ -5658,6 +5770,9 @@ pub fn spusti() {
                 okolie.prekalibruj();
             }
         }
+        if let Some(r) = stopky.bod("tv_chlad_cec", hore_ms()) {
+            hlas(&r);
+        }
         let chlad_stav = tv.then(|| {
             let mut casti = Vec::new();
             if let Some(d) = displej.as_ref() {
@@ -5777,7 +5892,13 @@ pub fn spusti() {
         let pokus_chce =
             nastavenie.as_ref().and_then(|(_, n)| n.pokus).unwrap_or(TEPELNY_POKUS_KARTY && !pokus_hotovy_tu)
                 || dlhy;
+        // H373: v režime používateľa žiadne meranie pri nečinnosti – skúšobný film A6 ani skúška zvuku HDMI (čierny
+        // obraz) by sa rodine po 11 min nečinnosti ukázali na televízore; meranie karty tiež nie (výsledok netreba)
+        let merat_pri_necinnosti = crate::start_obraz::merat_pri_necinnosti(
+            pid1 && tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+        );
         let film_treba = cfg!(target_pointer_width = "64")
+            && merat_pri_necinnosti
             && tv
             && !model.contains("ODROID-C4")
             && novinka(&nastavenie, "dekoder")
@@ -5793,11 +5914,12 @@ pub fn spusti() {
                 setric: setric_od.map(|t| t.elapsed()),
                 chladno: teplota.is_none_or(|t| t < profil.ciel),
                 pripravene: hore >= 60.0 && !pamat_bezi && !skusky_bezia && !film.bezi(),
-                hotovo: zaznam_hotovy
-                    && skusky_hotove
-                    && !skusky_bezia
-                    && (!film_treba || film.hotovo())
-                    && !pokus_aktivny,
+                hotovo: !merat_pri_necinnosti
+                    || (zaznam_hotovy
+                        && skusky_hotove
+                        && !skusky_bezia
+                        && (!film_treba || film.hotovo())
+                        && !pokus_aktivny),
             },
             Instant::now(),
         );
@@ -6071,11 +6193,39 @@ pub fn spusti() {
                 if crate::domov_zberaca::vezmi_novy() {
                     tv_domov.domov_zo_zberaca();
                 }
+                // H373: fázy štartu – Domov dostal obrazovku, Domov nakreslil prvý obraz (riadok `TV štart Domova`)
+                if pid1
+                    && krok == crate::prehravac::Krok::UvolniObrazovku
+                    && let Some(r) = fazy_startu.faza("domov_spusteny", hore_ms())
+                {
+                    hlas(&r);
+                }
+                let domov_nakresleny = pid1 && hlasenia.iter().any(|t| t.contains("TV štart Domova"));
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
                     // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
                     chladne_riadok(&mut chladne, &t, teplota, profil);
+                }
+                if domov_nakresleny && let Some(r) = fazy_startu.faza("domov", hore_ms()) {
+                    hlas(&r);
+                    stopky.vypni();
+                    // obrázok štartu v pamäti (až 8 MB) späť systému – KLÍČ beží stále
+                    crate::start_obraz::uvolni();
+                    // H373: riadky START_FAZA hneď do čiernej skrinky na kľúči (inak až o 10 min) a značka prvého štartu
+                    let disk = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
+                    let _ = std::thread::Builder::new().name("start-hotovy".into()).spawn(move || {
+                        crate::cierna_skrinka::zapis_hned();
+                        if let Some(d) = disk {
+                            match crate::start_obraz::zapis_znacku(&d, crate::VERZIA) {
+                                Ok(true) => {
+                                    hlas("START_PRVY značka zapísaná – ďalší štart bude bežný (H373)")
+                                }
+                                Ok(false) => {}
+                                Err(e) => hlas(&format!("START_PRVY značka sa nezapísala ({e}) (H373)")),
+                            }
+                        }
+                    });
                 }
                 // H318: klon karty – prehľad diskov po udalosti jadra, odpovede Domova (brána človeka), vlákno a otázky
                 // pre Domov. Ponuka len pri Domove bez filmu, hybridu, sťahovania a reštartu; počas klonu je to činnosť
@@ -6693,6 +6843,9 @@ pub fn spusti() {
                 crate::hybrid::Krok::Nic => {}
             }
         }
+        if let Some(r) = stopky.bod("domov_hybrid_hyfa", hore_ms()) {
+            hlas(&r);
+        }
         let merania_teraz = merania.as_mut().filter(|_| !vypnute);
         if let Some(m) = merania_teraz {
             if let Some(sprava) = m.dokonci() {
@@ -7285,7 +7438,47 @@ pub fn spusti() {
             && !tv_domov.vzdany()
             && hore < 60.0;
         let skryt_stav = domov_sa_spusta || (odklad.odlozene() && tv_domov.bezi());
-        if (vsetko || novy_cas) && !skryt_stav {
+        // H373: čo kreslí KLÍČ – v režime používateľa nikdy stavovú obrazovku merača (ani po minúte, ani medzi pádom
+        // a novým štartom Domova), len obrazovku štartu; vývojové krabičky obrazovku štartu namiesto čiernej, kým sa
+        // spúšťa Domov
+        // nastavenie sa môže nájsť až v slučke (kľúč sa ohlásil neskoro) – režim sa číta v každom kroku
+        let pouzivatel_tv = pid1 && tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
+        let tv_s_domovom = pid1 && tv && nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
+        let jazyk_startu = nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref());
+        let co_kreslit = crate::start_obraz::vyber_obrazovky(&crate::start_obraz::StavObrazovky {
+            pouzivatel: pouzivatel_tv && !skuska,
+            tv_s_domovom: tv_s_domovom && !skuska,
+            domov_sa_spusta,
+            skryt_stav,
+            drzi_obrazovku: displej.is_some(),
+            domov_bezal: tv_domov.bezal(),
+        });
+        if co_kreslit == crate::start_obraz::Obrazovka::Start
+            && let Some(d) = displej.as_mut()
+        {
+            // prekreslenie najviac raz za sekundu (tep), na obrazovku len zmenené riadky
+            let text = crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed());
+            let kluc = (text, fazy_startu.hotovych(), bezi_s);
+            if zobrazeny_start != Some(kluc) {
+                let p = crate::start_obraz::nakresli(
+                    d.sirka,
+                    d.vyska,
+                    text,
+                    jazyk_startu,
+                    kluc.1,
+                    crate::start_obraz::FAZY.len(),
+                    bezi_s,
+                );
+                d.ukaz(p);
+                zobrazeny_start = Some(kluc);
+                // stavová obrazovka (ak príde) sa potom nakreslí celá, nie len hodiny do obrazovky štartu
+                zobrazene = None;
+                zobrazeny_cas = None;
+            }
+        } else if co_kreslit != crate::start_obraz::Obrazovka::Start {
+            zobrazeny_start = None;
+        }
+        if (vsetko || novy_cas) && co_kreslit == crate::start_obraz::Obrazovka::Stav {
             match displej.as_mut() {
                 // R109: zmenili sa len hodiny – prekreslí sa len ich obdĺžnik (zlomok práce)
                 Some(d) if !vsetko && d.predosle.is_some() => {
