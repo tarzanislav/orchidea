@@ -3466,8 +3466,10 @@ pub fn spusti() {
     let mut clovek_bol = false;
     // H382: obraz u používateľa naštartoval do skúšanej verzie (reštart po nočnej aktualizácii, často z pohotovosti) –
     // televízor zapne (CEC `<Image View On>`) až človek, nie krabička sama o 3. v noci
-    let tichy_start = nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel)
-        && matches!(crate::aktualizacia::rezim(), crate::aktualizacia::Rezim::NaSkuske { .. });
+    // (kontrola Fable 23. 12.): nastavenie z kľúča môže prísť až po 8 s (hľadá sa na pozadí v slučke) – preto sa
+    // tichý štart rozhoduje v slučke znova (`po_aktualizacii` + nastavenie v tej chvíli, bez nastavenia = tichý)
+    let po_aktualizacii = matches!(crate::aktualizacia::rezim(), crate::aktualizacia::Rezim::NaSkuske { .. });
+    let tichy_start = nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel) && po_aktualizacii;
     if tichy_start {
         hlas(
             "TV (H382): štart po aktualizácii – televízor zapne až človek (ovládač, televízor), nie krabička sama",
@@ -5667,7 +5669,11 @@ pub fn spusti() {
                     StavObrazu::Zapnuty if r.faza.is_some() && !r.rusi && necinnost >= 60 => false,
                     // dlhý test (aj po nečakanom reštarte v noci) zapne televízor len pre človeka; H382: aj štart po
                     // aktualizácii v obraze u používateľa
-                    StavObrazu::Zapnuty if (dlhy || tichy_start) && !clovek_bol => false,
+                    StavObrazu::Zapnuty
+                        if (dlhy || (po_aktualizacii && n.is_none_or(|n| n.pouzivatel))) && !clovek_bol =>
+                    {
+                        false
+                    }
                     StavObrazu::Zapnuty => {
                         c.obraz_zapnuty();
                         tv_budenie_od = Some(Instant::now());

@@ -141,6 +141,14 @@ pub fn text_krajin(krajiny: &str, v: &[os3::OznacenieS3]) -> (String, usize) {
     (t, n)
 }
 
+/// Fotky z Wikimedia Commons v balíku `slovenske-umenie` sa nepribaľujú (kontrola Fable 23. 12.): H386 vyradil
+/// kategórie s fotkami moderných sôch (sloboda panorámy nie je istá), no záznam v `ZOZNAM.TXT` na PC kategóriu nenesie –
+/// staršie stiahnuté fotky by inak prešli. Diela z Webu umenia ostávajú; krabička si Commons podľa nových
+/// `BALIKY.TXT` dotiahne sama.
+fn bez_istej_licencie(balik: &str, id: &str) -> bool {
+    balik == "slovenske-umenie" && id.starts_with("commons:")
+}
+
 /// **Šetriče pre krabičku** z `_setrice` priečinka meraní: pre každý známy balík výber ako od zberača
 /// ([`st::vyber`], [`st::Vyber::podla`] – strop a výmena zo stratégie, mesiac podľa `unix_s`) zo záznamov, ktorých súbor
 /// je celý; súbory a nový `ZOZNAM.TXT` (len vybrané) do `ORCHIDEA/PAMAT/SETRICE/<balík>/`. Priečinok `balicky/`
@@ -164,6 +172,7 @@ pub fn setrice(
         zoznam.zaznamy.retain(|z| {
             st::je_meno_obrazka(&z.subor)
                 && std::fs::metadata(dir.join(&z.subor)).is_ok_and(|m| m.is_file() && m.len() == z.bajtov)
+                && !bez_istej_licencie(&b.meno, &z.polozka.id)
         });
         let vybrane: Vec<st::Zaznam> = st::vyber(&zoznam.zaznamy, &vyber)
             .into_iter()
@@ -286,6 +295,15 @@ mod skusky {
     use super::*;
 
     const KD: [u8; 32] = [7; 32];
+
+    /// **Kontrola Fable 23. 12.:** fotky z Commons v balíku slovenske-umenie sa nepribalia (licencia sôch nie je istá),
+    /// diela Webu umenia a Commons iných balíkov áno.
+    #[test]
+    fn h384_setrice_bez_fotiek_commons_slovenskeho_umenia() {
+        assert!(bez_istej_licencie("slovenske-umenie", "commons:File:Socha.jpg"));
+        assert!(!bez_istej_licencie("slovenske-umenie", "webumenia:SVK:SNG.O_123"));
+        assert!(!bez_istej_licencie("priroda", "commons:File:Tatry.jpg"));
+    }
 
     fn riadok(kd: &[u8; 32], adresa: &str, id: &str, druh: &str, tmdb: &str, imdb: &str) -> String {
         let k = os3::osolene(kd, &os3::kluc_servera(adresa));

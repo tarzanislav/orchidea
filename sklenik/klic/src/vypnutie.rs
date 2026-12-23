@@ -70,6 +70,9 @@ pub const BEZ_ODPOVEDE: Duration = Duration::from_secs(90);
 pub const DRUHE_STLACENIE_PO: Duration = Duration::from_millis(500);
 /// Prvá chvíľa pohotovosti, keď nič neprebudí (doznievanie stlačenia, ktorým sa vypínalo).
 pub const ODKLAD_PREBUDENIA: Duration = Duration::from_secs(1);
+/// Po prebudení z pohotovosti tlačidlo napájania toľko času ponuku neotvorí (televízor sa budí 5–10 s a človek pri
+/// tmavej obrazovke stláča znova – tretie stlačenie by krabičku hneď uspalo; nález kontroly Fable 23. 12.).
+pub const PO_PREBUDENI: Duration = Duration::from_secs(10);
 /// Prvé id otázok vypnutia (iné rozsahy: horúčava 2,0 mld., bez siete 2,1 mld., hlásenia 2,2 mld.).
 pub const ID_OTAZKY: u64 = 2_300_000_000;
 /// Značka riadkov pohotovosti (do denníka a čiernej skrinky – `cierna_skrinka::DOLEZITE`).
@@ -170,11 +173,13 @@ pub struct Vypnutie {
     dalsie_id: u64,
     /// televízor práve ukazuje krabičku (CEC – `cec::Cec::aktivny`), hlási hlavná slučka
     tv_ukazuje: bool,
+    /// kedy sa krabička naposledy prebudila z pohotovosti (`PO_PREBUDENI`)
+    prebudene: Option<Instant>,
 }
 
 impl Default for Vypnutie {
     fn default() -> Self {
-        Vypnutie { stav: Stav::Nic, dalsie_id: ID_OTAZKY, tv_ukazuje: false }
+        Vypnutie { stav: Stav::Nic, dalsie_id: ID_OTAZKY, tv_ukazuje: false, prebudene: None }
     }
 }
 
@@ -274,6 +279,13 @@ impl Vypnutie {
             }
             // pohotovosť: stlačenie ju už prebudilo (`prebud`) – obraz bol vypnutý, ponuka sa neotvorí
             Stav::Pohotovost { .. } | Stav::Restartuje { .. } => Vec::new(),
+            Stav::Nic
+                if self.prebudene.is_some_and(|t| teraz.saturating_duration_since(t) < PO_PREBUDENI) =>
+            {
+                vec![Vystup::Dennik(
+                    "TLACIDLO_NAPAJANIA tesne po prebudení – ponuka sa neotvorí (H382, Fable 23. 12.)".into(),
+                )]
+            }
             Stav::Nic if !obraz_zapnuty => {
                 vec![Vystup::Dennik("TLACIDLO_NAPAJANIA obraz=nezapnuty – len prebudí obraz (H382)".into())]
             }
@@ -358,6 +370,7 @@ impl Vypnutie {
             return None;
         }
         self.stav = Stav::Nic;
+        self.prebudene = Some(teraz);
         Some(format!("{RIADOK_POHOTOVOSTI} koniec {} trvanie_s={} (H382)", p.popis(), trvanie.as_secs()))
     }
 
@@ -511,26 +524,29 @@ mod skusky {
         assert!(a.tlacidlo_napajania(false, true, false, t0).is_empty());
         assert!(a.z_nastaveni(true, t0).is_empty());
         assert!(a.prebud(Prebudenie::Ovladac, t0 + Duration::from_secs(5)).is_some() && !a.v_pohotovosti());
+        // po prebudení 10 s tlačidlo ponuku neotvorí (kontrola Fable 23. 12.) – ďalej čas po tejto lehote
+        let t1 = t0 + Duration::from_secs(5) + PO_PREBUDENI;
         // druhé stlačenie: príliš skoro nič, potom Vypnúť
-        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t0), DRUH_PONUKY);
-        assert!(a.tlacidlo_napajania(true, true, false, t0 + Duration::from_millis(100)).is_empty());
+        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t1), DRUH_PONUKY);
+        assert!(a.tlacidlo_napajania(true, true, false, t1 + Duration::from_millis(100)).is_empty());
         assert!(a.pyta_sa());
-        let v = a.tlacidlo_napajania(true, true, false, t0 + DRUHE_STLACENIE_PO);
+        let v = a.tlacidlo_napajania(true, true, false, t1 + DRUHE_STLACENIE_PO);
         assert_eq!(otazky(&v), vec![(id, "zavri".to_string())]);
         assert!(v.contains(&Vystup::Pohotovost) && a.v_pohotovosti());
         assert!(dennik(&v).iter().any(|r| r.contains("ako=druhe_stlacenie")));
-        a.prebud(Prebudenie::Ovladac, t0 + Duration::from_secs(5));
+        a.prebud(Prebudenie::Ovladac, t1 + Duration::from_secs(5));
+        let t2 = t1 + Duration::from_secs(5) + PO_PREBUDENI;
         // Vypnúť obraz
-        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t0), DRUH_PONUKY);
-        let v = a.odpovede(&odpoved(id, VOLBA_OBRAZ), true, t0);
+        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t2), DRUH_PONUKY);
+        let v = a.odpovede(&odpoved(id, VOLBA_OBRAZ), true, t2);
         assert!(v.contains(&Vystup::VypniObraz) && !v.contains(&Vystup::Pohotovost));
         assert!(!a.pyta_sa() && !a.v_pohotovosti());
         // Reštartovať – ten istý panel „Reštartujem…“, reštart, počas neho nič nové
-        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t0), DRUH_PONUKY);
-        let v = a.odpovede(&odpoved(id, VOLBA_RESTART), true, t0);
+        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t2), DRUH_PONUKY);
+        let v = a.odpovede(&odpoved(id, VOLBA_RESTART), true, t2);
         assert_eq!(otazky(&v), vec![(id, DRUH_RESTARTUJE.to_string())]);
         assert!(v.contains(&Vystup::Restart) && a.restartuje() && !a.pyta_sa());
-        assert!(a.tlacidlo_napajania(true, true, false, t0 + Duration::from_secs(3)).is_empty());
+        assert!(a.tlacidlo_napajania(true, true, false, t2 + Duration::from_secs(3)).is_empty());
         assert!(a.z_nastaveni(true, t0).is_empty());
         // Nastavenia → tá istá ponuka
         let mut b = Vypnutie::default();
@@ -602,6 +618,29 @@ mod skusky {
         assert_eq!(b.prebud(Prebudenie::TvZapnuty, s5), None);
         assert!(b.v_pohotovosti());
         assert!(b.prebud(Prebudenie::VstupTv, s5).is_some());
+    }
+
+    /// **H382 (kontrola Fable 23. 12.):** po prebudení tlačidlo napájania 10 s ponuku neotvorí – opakované stláčanie
+    /// pri tmavej obrazovke (televízor sa ešte budí) krabičku znova neuspí; po 10 s ponuka ako vždy.
+    #[test]
+    fn h382_po_prebudeni_tlacidlo_neuspi() {
+        let t0 = Instant::now();
+        let mut a = Vypnutie::default();
+        let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t0), DRUH_PONUKY);
+        a.odpovede(&odpoved(id, VOLBA_VYPNUT), true, t0);
+        assert!(a.v_pohotovosti());
+        let s5 = t0 + Duration::from_secs(5);
+        assert!(a.prebud(Prebudenie::Ovladac, s5).is_some());
+        // druhé a tretie stlačenie do 10 s: len riadok denníka, žiadna ponuka ani pohotovosť
+        for d in [500u64, 1_200, 9_500] {
+            let v = a.tlacidlo_napajania(true, true, false, s5 + Duration::from_millis(d));
+            assert!(otazky(&v).is_empty(), "{d} ms: {v:?}");
+            assert!(dennik(&v).iter().any(|r| r.contains("po prebudení")), "{d} ms");
+            assert!(!a.v_pohotovosti());
+        }
+        // po 10 s ponuka znova
+        let v = a.tlacidlo_napajania(true, true, false, s5 + PO_PREBUDENI);
+        assert_eq!(otazky(&v).len(), 1, "{v:?}");
     }
 
     /// **H382:** poradie panelov reštartu podľa fázy vlákna: Reštartujem… (hneď z odpovede) → (Dokončujem
