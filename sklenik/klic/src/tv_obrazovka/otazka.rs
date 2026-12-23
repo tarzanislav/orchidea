@@ -868,6 +868,10 @@ pub(super) fn relacia_otazky(
                     Volba::Nic => {}
                 }
             }
+            // H380 (čierna skrinka kľúča u používateľa 23. 12.: dve chyby párovania „v tej istej sekunde“ hneď po
+            // štarte – otázka hlásení chýb pri prvom štarte, H364): riadky vlákna S3 do denníka hneď, nie až po
+            // zavretí otázky (čas riadku v čiernej skrinke je čas prijatia procesom 1)
+            Ok(Vstup::S3(crate::s3::SpravaS3::Zaznam(z))) => println!("TV {z}"),
             Ok(x) => ine.push(x),
         }
     }

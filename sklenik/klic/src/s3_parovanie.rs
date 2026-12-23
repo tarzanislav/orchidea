@@ -8,31 +8,45 @@
 //! - **Knižnica:** všetky filmy a seriály servera po stranách po [`STRANA`] (`GET /items?kind=…` – ako index Moje
 //!   zoznamy), ku každej položke externé označenia zo súhrnu, ak ich server v zozname dáva
 //!   (`lyra_s3::Klient::polozky_s_oznaceniami`).
-//! - **Párovanie** ([`Parovanie::najdi`]): podľa **TMDB a druhu** (film a seriál majú v TMDB oddelené číslovanie),
+//! - **Párovanie** (`Parovanie::najdi_v`): podľa **TMDB a druhu** (film a seriál majú v TMDB oddelené číslovanie),
 //!   záloha **IMDb**, posledná záloha **názov a rok** (názov alebo pôvodný názov bez diakritiky, rok presne, inak ±1)
 //!   – len keď sa označenia nevylučujú (iné TMDB = iný titul).
 //! - **Označenia z detailu** (`GET /items/{id}` – **\[F denník 02\]** `tmdb_id`, `imdb_id`): keď ich súhrn nemá, krabička
 //!   sa **postupne** pýta na detail položiek, ktoré môžu byť titulom zoznamu – najprv rovnaký názov, potom rovnaký druh
 //!   a rok ±1 (iný jazyk názvov na inom serveri) – najviac [`NAJVIAC_DETAILOV_ZA_DEN`] za deň; odpovede sa pamätajú na
 //!   karte (slot [`SLOT`]: id S3 → TMDB, IMDb) – ďalšie dni sa pýta len na nové položky.
-//! - **Chladný systém:** jedna žiadosť najviac raz za [`TEMPO`]; nehrá film, krabička nie je teplá; strany knižnice
-//!   po [`POKOJ_KNIZNICE`] od posledného príkazu a klávesu, detaily po [`crate::s3_verejne::POKOJ`] (ako výťah H212).
-//!   Hotové párovanie → ďalšie najskôr o polnoci (jedno za deň) alebo pri iných zoznamoch v období.
+//! - **Chladný systém:** jedna žiadosť najviac raz za [`TEMPO`] (H380: strany knižnice pri prvom párovaní
+//!   [`TEMPO_PRVE`]); nehrá film; strany knižnice po [`POKOJ_KNIZNICE`] od posledného príkazu a klávesu (H380: prvé
+//!   párovanie bez pokoja), detaily po [`crate::s3_verejne::POKOJ`] (ako výťah H212). **H379:** teplota párovanie
+//!   zoznamov nebrzdí (len JSON zo siete; krabičku chráni tepelná poistka systému H357). Hotové párovanie → ďalšie
+//!   najskôr o polnoci (jedno za deň) alebo pri iných zoznamoch v období.
 //! - **Súkromie:** do denníka len počty – nikdy názvy titulov ani id; `Debug` bez obsahu.
 //! - **H224 – označenia celej knižnice** (filter Krajina pôvodu v Náhodnom výbere – server S3 v zozname TMDB ani IMDb
 //!   neposiela, krajinu zo zberača tak dostali len tituly s otvoreným detailom): po párovaní (aj bez zoznamov
-//!   v období) sa tým istým tempom, v pokoji a mimo tepla a filmu krabička pýta na detail **všetkých** filmov
+//!   v období) sa tým istým tempom, v pokoji, bez filmu a pod stropom strážcu (H380 K5 – ostáva len tu) krabička
+//!   pýta na detail **všetkých** filmov
 //!   a seriálov knižnice bez známych označení – spolu s párovaním najviac [`NAJVIAC_DETAILOV_ZA_DEN`] za deň; pamäť
 //!   je tá istá (slot [`SLOT`]), deň dokončenia riadok `hotovo=` (H252; denný limit `limit=`). Označenia (aj zapamätané) idú vláknu
 //!   ([`PoKroku::oznacenia`]) – žiadosť krajín pôvodu zberaču (H217, `s3_krajiny`).
 //! - **H237 (vlastník 12. 12.: „krajinu má zatiaľ 16 z 3199 titulov“; denník 02 X96 Max Plus):** po chybe siete sa
 //!   párovanie ani doplnenie **nevzdáva na celý deň** – ďalší pokus o [`ODKLAD_PO_VYPADKU`] (najviac 6× za hodinu);
 //!   teplotná brána vlákna je **strop strážcu** (65 °C na TV krabičke – len JSON zo siete, žiadne dekódovanie), nie
-//!   cieľ (Domov na X96 má 56–63 °C, pod cieľom by sa nepýtalo nikdy). **Server S3 označenia v zozname knižnice
+//!   cieľ (Domov na X96 má 56–63 °C, pod cieľom by sa nepýtalo nikdy) – od H379/H380 len pre doplnenie označení
+//!   celej knižnice. **Server S3 označenia v zozname knižnice
 //!   neposiela** a parameter polí zoznam nemá (`GET /items`: kind, q, genre, person, year, resolution, hdr, atmos,
 //!   audio_lang, subtitle_lang, sort, order, limit, cursor – \[F kód S3, H172\]; denník 02 12. 12. 01:30:52:
 //!   „položiek 10200, s označeniami v súhrne 0“) – ostáva detail (`GET /items/{id}`); keby ich novší server
 //!   v súhrne poslal, detail sa pre takú položku nepýta (súhrn má prednosť).
+//!
+//! - **H380 – predbežný výsledok** (čierna skrinka kľúča u používateľa 23. 12.: zoznamy sa neukázali ani po 10 min):
+//!   výsledok vznikal až po **všetkých** detailoch – server TMDB ani IMDb v zozname neposiela, čerstvý kľúč nemá
+//!   pamäť označení a v režime používateľa nie je zberač, detailov je tak prakticky celá knižnica (~10 000 × 1/s
+//!   v pokoji = hodiny). Teraz ide relácii **predbežný výsledok hneď po poslednej strane knižnice** (párovanie podľa
+//!   názvu a roku, kde označenia ešte nie sú – `Parovanie::najdi_v`) a počas detailov **priebežný** po
+//!   [`PRIEBEZNE_PO_ZHODACH`] nových zhodách; na kartu ide až konečný výsledok. Výsledok sa zostaví cez index
+//!   knižnice (`IndexKniznice`) – jeden prechod knižnice, nie prechod pre každý titul. Slot na karte má riadok
+//!   `server=` (odtlačok adresy servera – [`sklenik_korene::oznacenia_s3::kluc_servera`]); pamäť iného servera sa
+//!   nepoužije ([`Parovanie::nacitaj_pre_server`]).
 //!
 //! Táto časť je čistá (bez siete, karty a hodín) – vlákno S3 ju volá z `s3.rs` cez [`ZdrojKniznice`].
 
@@ -55,6 +69,15 @@ pub const TEMPO_PRVE: Duration = Duration::from_millis(250);
 /// **H380:** krabička ešte nie je spárovaná so serverom S3 – párovanie zoznamov sa pozrie znova o toľko (len pamäť
 /// procesu, bez siete a bez chyby).
 pub const NESPAROVANE_ZNOVA: Duration = Duration::from_secs(3);
+/// **H380 (posudok B1):** S3 nie je nastavené alebo klient nejde (napr. adresa servera ešte neprišla od KLÍČA pri
+/// prvom štarte) – znova o toľko (do H380 10 min); len karta, bez siete a bez riadku.
+pub const BEZ_KLIENTA_ZNOVA: Duration = Duration::from_secs(10);
+/// **H380 (posudok B4):** čas zo siete ešte nie je (prvé sekundy po štarte) – znova o toľko (do H380 10 min); len
+/// hodiny procesu, bez siete.
+pub const BEZ_CASU_ZNOVA: Duration = Duration::from_secs(10);
+/// **H380 (posudok B2):** počas detailov sa výsledok pošle relácii znova po toľkých nových zhodách (detail priniesol
+/// TMDB či IMDb titulu zoznamu) – tituly s iným názvom na serveri pribúdajú v menu priebežne, nie až po celej knižnici.
+pub const PRIEBEZNE_PO_ZHODACH: usize = 20;
 /// Strana knižnice.
 pub const STRANA: u32 = 200;
 /// **H248 (nález H243 S2):** najviac filmov knižnice – strop **zvlášť** pre filmy a pre seriály. Do H248 bol jeden
@@ -206,6 +229,8 @@ pub struct PoKroku {
     pub pamat: Option<String>,
     /// **H224:** známe označenia položiek knižnice (id, seriál?, označenia) – pre krajiny pôvodu zo zberača
     pub oznacenia: Vec<(String, bool, Oznacenia)>,
+    /// **H380:** `vysledok` je predbežný či priebežný (detaily ešte bežia) – relácii áno, na kartu nie
+    pub predbezny: bool,
 }
 
 /// **Stav párovania** vo vlákne S3 (pamäť procesu). `Debug` len počty.
@@ -237,6 +262,8 @@ pub struct Parovanie {
     pub(crate) suhrny_na_karte: Option<u64>,
     detailov: usize,
     s_oznaceniami: usize,
+    /// **H380:** nové zhody detailov s titulmi zoznamov od posledného (pred)výsledku
+    nove_zhody: usize,
     chyb: u32,
     /// odklad po chybe – vlákno ho premení na čas
     pub(crate) odklad: Option<Duration>,
@@ -245,6 +272,8 @@ pub struct Parovanie {
     /// **H252:** rozdelenie práce – poradie doplnenia podľa odtlačku id s týmto semienkom (každá krabička iné poradie;
     /// 0 = poradie knižnice – skúšky)
     pub(crate) semienko: u64,
+    /// **H380:** kľúč servera S3 (odtlačok adresy), ktorému patrí pamäť – riadok `server=` na karte
+    pub(crate) server: Option<String>,
 }
 
 /// **H252 – spoločná pamäť označení S3 cez zberač** ([`sklenik_korene::oznacenia_s3`]): výsledky vlastných detailov
@@ -302,10 +331,12 @@ impl Default for Parovanie {
             suhrny_na_karte: None,
             detailov: 0,
             s_oznaceniami: 0,
+            nove_zhody: 0,
             chyb: 0,
             odklad: None,
             zdielanie: Zdielanie::default(),
             semienko: 0,
+            server: None,
         }
     }
 }
@@ -356,6 +387,30 @@ impl Parovanie {
             }
         }
         self.nacitane = true;
+    }
+
+    /// **H380 (kontrola – [F] sloty `verejne-parovanie` a `verejne-suhrny` sa pri zmene servera z karty nemažú):**
+    /// pamäť z karty len keď patrí serveru `server` (riadok `server=`; slot staršej verzie bez neho sa použije ako
+    /// doteraz, bez známeho servera tiež). `true` = pamäť je z iného servera – nepoužila sa.
+    pub fn nacitaj_pre_server(&mut self, text: Option<&str>, server: Option<&str>) -> bool {
+        let na_karte = text.and_then(|t| riadok_slotu(t, "server="));
+        let iny = matches!((na_karte, server), (Some(a), Some(b)) if a != b);
+        self.nacitaj(if iny { None } else { text });
+        if self.server.is_none() {
+            self.server = server.map(str::to_string);
+        }
+        iny
+    }
+
+    /// **H380:** fáza doplnenia označení celej knižnice (H224) – len ona ostáva pod teplotnou bránou vlákna.
+    pub fn pri_doplneni(&self) -> bool {
+        matches!(self.faza, Faza::Doplnenie(_))
+    }
+
+    /// Skúšky: fáza doplnenia označení (teplotná brána vlákna).
+    #[cfg(test)]
+    pub(crate) fn skusobne_doplnenie(&mut self) {
+        self.faza = Faza::Doplnenie(0);
     }
 
     /// Posledný výsledok (z karty alebo dnešný).
@@ -417,6 +472,13 @@ impl Parovanie {
         self.pamat.iter().map(|(id, z)| (id, &z.oznacenia))
     }
 
+    /// **H380 (posudok B1/N2):** krabička sa práve spárovala so serverom S3 – chyby a odklad z času pred spárovaním
+    /// preč (ďalší krok hneď; prvá chyba potom znova len minútový odklad, nie 10 min).
+    pub fn znova_hned(&mut self) {
+        self.chyb = 0;
+        self.odklad = None;
+    }
+
     /// Iný server alebo odhlásenie – výsledok aj pamäť označení preč (id patria starému serveru).
     pub fn zabudni(&mut self) {
         let nacitane = self.nacitane;
@@ -453,7 +515,8 @@ impl Parovanie {
                     kurzor,
                     ..Default::default()
                 };
-                zdroj.strana(&f).map(|(s, o)| {
+                let mut kniznica_hotova = false;
+                let r = zdroj.strana(&f).map(|(s, o)| {
                     for (p, o) in s
                         .polozky
                         .into_iter()
@@ -487,10 +550,21 @@ impl Parovanie {
                                 self.s_oznaceniami,
                                 self.rad.len()
                             ));
+                            kniznica_hotova = true;
                             Faza::Detaily(0)
                         }
                     };
-                })
+                });
+                // H380: knižnica je celá – výsledok relácii hneď (podľa názvu a roku, kde označenia ešte nie sú);
+                // bez detailov na otázku rovno konečný
+                if kniznica_hotova {
+                    if self.rad.is_empty() {
+                        self.dokonci(dnes, 0, &mut po);
+                    } else {
+                        self.predbezny(dnes, &mut po, true);
+                    }
+                }
+                r
             }
             Faza::Detaily(j) => match self.rad.get(j).copied() {
                 Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
@@ -498,8 +572,14 @@ impl Parovanie {
                     match zdroj.detail(&id) {
                         Ok((_, o)) => {
                             self.detailov += 1;
+                            let zhoda = self.zhoda_s_cielmi(self.kniznica[i].serial, &o);
                             self.zapamataj(i, id, o, dnes, &mut po);
                             self.faza = Faza::Detaily(j + 1);
+                            // H380: priebežný výsledok po PRIEBEZNE_PO_ZHODACH nových zhodách (nie po každej)
+                            self.nove_zhody += usize::from(zhoda);
+                            if self.nove_zhody >= PRIEBEZNE_PO_ZHODACH {
+                                self.predbezny(dnes, &mut po, false);
+                            }
                             Ok(())
                         }
                         // položka medzičasom zo servera zmizla – ďalšia
@@ -611,6 +691,7 @@ impl Parovanie {
         self.rad_doplnenia.clear();
         self.detailov = 0;
         self.s_oznaceniami = 0;
+        self.nove_zhody = 0;
         self.chyb = 0;
     }
 
@@ -649,7 +730,9 @@ impl Parovanie {
         }
     }
 
-    /// Položky s rovnakým druhom a kľúčom názvu titulu a zlučiteľným rokom – najprv rok presne.
+    /// Položky s rovnakým druhom a kľúčom názvu titulu a zlučiteľným rokom – najprv rok presne. **H380:** v prevádzke
+    /// `podla_nazvu_v` (index); táto podoba ostáva ako vzor pre skúšku zhody.
+    #[cfg(test)]
     fn podla_nazvu(&self, t: &tz::TitulVerejny) -> Vec<usize> {
         let serial = t.druh == tz::DruhTitulu::Serial;
         let k = crate::s3::kluc_nazvu(&t.nazov);
@@ -667,7 +750,8 @@ impl Parovanie {
     }
 
     /// **Položka knižnice pre titul** (index): TMDB a druh, potom IMDb, nakoniec názov a rok (ak sa označenia
-    /// nevylučujú).
+    /// nevylučujú). **H380:** v prevádzke `najdi_v` (index); táto podoba ostáva ako vzor pre skúšku zhody.
+    #[cfg(test)]
     fn najdi(&self, t: &tz::TitulVerejny) -> Option<usize> {
         let serial = t.druh == tz::DruhTitulu::Serial;
         if t.tmdb.is_some() || t.imdb.is_some() {
@@ -693,43 +777,54 @@ impl Parovanie {
             .find(|&i| self.zname(&self.kniznica[i]).is_none_or(|o| zhoda_id(t, &o) != Some(false)))
     }
 
-    /// Položky na otázku o detail: titul s označeniami, ktorý sa podľa známych označení nenašiel – najprv položky
-    /// s rovnakým názvom, potom rovnakého druhu s rokom ±1 (iný jazyk názvov); len položky bez známych označení.
-    fn rad_detailov(&self) -> Vec<usize> {
-        let mut rad: Vec<usize> = Vec::new();
-        let mut v_rade: HashSet<usize> = HashSet::new();
-        let tituly: Vec<&tz::TitulVerejny> = self
-            .ciele
-            .iter()
-            .flat_map(|(_, t)| t)
-            .filter(|t| t.tmdb.is_some() || t.imdb.is_some())
-            .filter(|t| self.najdi(t).is_none_or(|i| self.zname(&self.kniznica[i]).is_none()))
-            .collect();
-        for t in &tituly {
-            for i in self.podla_nazvu(t) {
-                if self.zname(&self.kniznica[i]).is_none() && v_rade.insert(i) {
-                    rad.push(i);
-                }
+    /// **H380:** položka knižnice pre titul cez index knižnice: TMDB a druh, potom IMDb, nakoniec názov a rok (ak sa
+    /// označenia nevylučujú) – rovnaký výsledok ako prechod celej knižnice pred H380 (skúška `h380_index_ako_najdi`).
+    fn najdi_v(&self, t: &tz::TitulVerejny, ix: &IndexKniznice) -> Option<usize> {
+        let serial = t.druh == tz::DruhTitulu::Serial;
+        if t.tmdb.is_some() || t.imdb.is_some() {
+            let podla_tmdb = t.tmdb.and_then(|n| ix.tmdb.get(&(serial, n)).copied());
+            let podla_imdb = || t.imdb.as_ref().and_then(|m| ix.imdb.get(&(serial, m.clone())).copied());
+            if let Some(i) = podla_tmdb.or_else(podla_imdb) {
+                return Some(i);
             }
         }
-        for t in &tituly {
-            let serial = t.druh == tz::DruhTitulu::Serial;
-            let Some(r) = t.rok else { continue };
-            for (i, p) in self.kniznica.iter().enumerate() {
-                if p.serial == serial
-                    && p.suhrn.rok.is_some_and(|x| x.abs_diff(r) <= 1)
-                    && self.zname(p).is_none()
-                    && v_rade.insert(i)
-                {
-                    rad.push(i);
-                }
-            }
-        }
-        rad
+        self.podla_nazvu_v(t, ix)
+            .into_iter()
+            .find(|&i| ix.zname[i].as_ref().is_none_or(|o| zhoda_id(t, o) != Some(false)))
     }
 
-    /// Koniec: výsledok (každý zoznam – id v poradí titulov, každá položka raz), súhrny do pamäte, riadky denníka.
-    fn dokonci(&mut self, dnes: Den, nedokoncene: usize, po: &mut PoKroku) {
+    /// **H380:** položky s rovnakým druhom a kľúčom názvu titulu a zlučiteľným rokom – najprv rok presne (index).
+    fn podla_nazvu_v(&self, t: &tz::TitulVerejny, ix: &IndexKniznice) -> Vec<usize> {
+        let serial = t.druh == tz::DruhTitulu::Serial;
+        let k = crate::s3::kluc_nazvu(&t.nazov);
+        if k.is_empty() {
+            return Vec::new();
+        }
+        let mut v: Vec<usize> = ix
+            .nazvy
+            .get(&(serial, k))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| rok_sedi(t.rok, self.kniznica[i].suhrn.rok))
+            .collect();
+        v.sort_by_key(|&i| u8::from(self.kniznica[i].suhrn.rok != t.rok));
+        v
+    }
+
+    /// **H380:** detail položky (seriál?, označenia) patrí titulu niektorého zoznamu (TMDB či IMDb a druh)?
+    fn zhoda_s_cielmi(&self, serial: bool, o: &Oznacenia) -> bool {
+        !o.ziadne()
+            && self.ciele.iter().flat_map(|(_, t)| t).any(|t| {
+                (t.druh == tz::DruhTitulu::Serial) == serial
+                    && ((t.tmdb.is_some() && t.tmdb == o.tmdb) || (t.imdb.is_some() && t.imdb == o.imdb))
+            })
+    }
+
+    /// **Výsledok teraz** (z knižnice a známych označení): každý zoznam – id v poradí titulov, každá položka raz;
+    /// súhrny spárovaných položiek a počty (titulov, podľa TMDB či IMDb, podľa názvu a roku). H380: cez index.
+    fn zostav(&self, dnes: Den) -> (Sparovane, HashMap<String, SuhrnPolozky>, (usize, usize, usize)) {
+        let ix = IndexKniznice::novy(self);
         let mut v = Sparovane { den: dnes.dni(), kluc: self.kluc, zoznamy: Vec::new() };
         let (mut tmdb, mut nazov, mut titulov) = (0, 0, 0);
         let mut suhrny = HashMap::new();
@@ -737,9 +832,9 @@ impl Parovanie {
             let mut ids: Vec<String> = Vec::new();
             for t in tituly {
                 titulov += 1;
-                let Some(i) = self.najdi(t) else { continue };
+                let Some(i) = self.najdi_v(t, &ix) else { continue };
                 let p = &self.kniznica[i];
-                match self.zname(p).and_then(|o| zhoda_id(t, &o)) {
+                match ix.zname[i].as_ref().and_then(|o| zhoda_id(t, o)) {
                     Some(true) => tmdb += 1,
                     _ => nazov += 1,
                 }
@@ -750,6 +845,81 @@ impl Parovanie {
             }
             v.zoznamy.push((meno.clone(), ids));
         }
+        (v, suhrny, (titulov, tmdb, nazov))
+    }
+
+    /// **H380 (posudok B2/N1):** predbežný (`prvy` – hneď po poslednej strane knižnice) či priebežný (počas detailov)
+    /// výsledok relácii; fáza ostáva (detaily dobehnú v pokoji), na kartu nič – kartu zapíše až [`Self::dokonci`].
+    /// Priebežný sa nepošle, keď sa výsledok nezmenil. Do denníka len počty.
+    fn predbezny(&mut self, dnes: Den, po: &mut PoKroku, prvy: bool) {
+        self.nove_zhody = 0;
+        let (v, suhrny, _) = self.zostav(dnes);
+        if !prvy && self.vysledok.as_ref() == Some(&v) {
+            return;
+        }
+        let s_titulmi = v.zoznamy.iter().filter(|(_, ids)| !ids.is_empty()).count();
+        let titulov: usize = v.zoznamy.iter().map(|(_, ids)| ids.len()).sum();
+        po.riadky.push(if prvy {
+            format!(
+                "S3: verejné zoznamy – predbežný výsledok: zoznamov {s_titulmi}, titulov {titulov} (detailov na \
+                 otázku {}, dobehnú v pokoji)",
+                self.rad.len()
+            )
+        } else {
+            format!("S3: verejné zoznamy – priebežný výsledok: zoznamov {s_titulmi}, titulov {titulov}")
+        });
+        self.suhrny = suhrny;
+        self.vysledok = Some(v.clone());
+        po.vysledok = Some(v);
+        po.predbezny = true;
+    }
+
+    /// Položky na otázku o detail: titul s označeniami, ktorý sa podľa známych označení nenašiel – najprv položky
+    /// s rovnakým názvom, potom rovnakého druhu s rokom ±1 (iný jazyk názvov); len položky bez známych označení.
+    /// **H380:** cez index knižnice (do H380 prechod celej knižnice pre každý titul – pri ~900 tituloch a ~10 000
+    /// položkách desiatky miliónov otázok na pamäť označení hneď po poslednej strane knižnice).
+    fn rad_detailov(&self) -> Vec<usize> {
+        let ix = IndexKniznice::novy(self);
+        let mut rad: Vec<usize> = Vec::new();
+        let mut v_rade: HashSet<usize> = HashSet::new();
+        let tituly: Vec<&tz::TitulVerejny> = self
+            .ciele
+            .iter()
+            .flat_map(|(_, t)| t)
+            .filter(|t| t.tmdb.is_some() || t.imdb.is_some())
+            .filter(|t| self.najdi_v(t, &ix).is_none_or(|i| ix.zname[i].is_none()))
+            .collect();
+        for t in &tituly {
+            for i in self.podla_nazvu_v(t, &ix) {
+                if ix.zname[i].is_none() && v_rade.insert(i) {
+                    rad.push(i);
+                }
+            }
+        }
+        for t in &tituly {
+            let serial = t.druh == tz::DruhTitulu::Serial;
+            let Some(r) = t.rok else { continue };
+            // položky druhu s rokom ±1 v poradí knižnice
+            let mut v: Vec<usize> = (r.saturating_sub(1)..=r.saturating_add(1))
+                .filter_map(|x| ix.roky.get(&(serial, x)))
+                .flatten()
+                .copied()
+                .collect();
+            v.sort_unstable();
+            for i in v {
+                if ix.zname[i].is_none() && v_rade.insert(i) {
+                    rad.push(i);
+                }
+            }
+        }
+        rad
+    }
+
+    /// Koniec: výsledok (každý zoznam – id v poradí titulov, každá položka raz), súhrny do pamäte, riadky denníka.
+    fn dokonci(&mut self, dnes: Den, nedokoncene: usize, po: &mut PoKroku) {
+        let (v, suhrny, (titulov, tmdb, nazov)) = self.zostav(dnes);
+        self.nove_zhody = 0;
+        po.predbezny = false;
         po.riadky.push(format!(
             "S3: verejné zoznamy – párovanie hotové: zoznamov {}, titulov {titulov}, v knižnici {} (podľa TMDB či IMDb \
              {tmdb}, podľa názvu a roku {nazov}), detailov {}{}",
@@ -844,6 +1014,10 @@ impl Parovanie {
     /// (`o=<id>`, TMDB, IMDb, deň).
     fn pamat_na_text(&self) -> String {
         let mut s = String::from("v1\n");
+        // H380: server, ktorému pamäť patrí (staršia verzia riadok preskočí)
+        if let Some(k) = &self.server {
+            s += &format!("server={k}\n");
+        }
         // H224: deň dokončenia doplnenia označení celej knižnice (staršia verzia riadok preskočí)
         if let Some(d) = self.doplnene_den {
             s += &format!("hotovo={d}\n");
@@ -881,6 +1055,50 @@ impl Parovanie {
             s += &r;
         }
         s
+    }
+}
+
+/// **H380:** index knižnice pre výsledok – známe označenia každej položky a prvá položka podľa (druh, TMDB) a (druh,
+/// IMDb), položky podľa (druh, kľúč názvu) vzostupne. Zostaví sa jedným prechodom knižnice; hľadanie titulu
+/// (`Parovanie::najdi_v`) potom neprechádza celú knižnicu pre každý titul (predbežný a priebežný výsledok počas
+/// detailov – chladný systém).
+struct IndexKniznice {
+    zname: Vec<Option<Oznacenia>>,
+    tmdb: HashMap<(bool, u64), usize>,
+    imdb: HashMap<(bool, String), usize>,
+    nazvy: HashMap<(bool, String), Vec<usize>>,
+    /// položky podľa (druh, rok) vzostupne – rad detailov (rok ±1)
+    roky: HashMap<(bool, u32), Vec<usize>>,
+}
+
+impl IndexKniznice {
+    fn novy(p: &Parovanie) -> IndexKniznice {
+        let mut ix = IndexKniznice {
+            zname: Vec::with_capacity(p.kniznica.len()),
+            tmdb: HashMap::new(),
+            imdb: HashMap::new(),
+            nazvy: HashMap::new(),
+            roky: HashMap::new(),
+        };
+        for (i, x) in p.kniznica.iter().enumerate() {
+            let o = p.zname(x);
+            if let Some(o) = &o {
+                if let Some(n) = o.tmdb {
+                    ix.tmdb.entry((x.serial, n)).or_insert(i);
+                }
+                if let Some(m) = &o.imdb {
+                    ix.imdb.entry((x.serial, m.clone())).or_insert(i);
+                }
+            }
+            for k in &x.kluce {
+                ix.nazvy.entry((x.serial, k.clone())).or_default().push(i);
+            }
+            if let Some(r) = x.suhrn.rok {
+                ix.roky.entry((x.serial, r)).or_default().push(i);
+            }
+            ix.zname.push(o);
+        }
+        ix
     }
 }
 
@@ -990,6 +1208,18 @@ fn den_riadku(t: &str, kluc: &str) -> Option<i64> {
         return None;
     }
     riadky.find_map(|r| r.strip_prefix(kluc)).and_then(|d| d.trim().parse::<i64>().ok())
+}
+
+/// **H380:** hodnota riadku `kluc` slotu (`server=` – platný kľúč servera); iná verzia alebo nič → `None`.
+fn riadok_slotu<'a>(t: &'a str, kluc: &str) -> Option<&'a str> {
+    let mut riadky = t.lines();
+    if riadky.next() != Some("v1") {
+        return None;
+    }
+    riadky
+        .find_map(|r| r.strip_prefix(kluc))
+        .map(str::trim)
+        .filter(|k| sklenik_korene::oznacenia_s3::platny_kluc(k))
 }
 
 /// Platné id na karte: neprázdne, bez riadiacich znakov.
@@ -1393,6 +1623,246 @@ mod skusky {
         assert!(p2.vysledok().is_none() && p2.nacitane);
     }
 
+    /// **H380 (čierna skrinka kľúča u používateľa 23. 12.: zoznamy sa neukázali ani po 10 min; posudok B2/N1):** čerstvý
+    /// kľúč (bez pamäte označení) – výsledok ide relácii **hneď po poslednej strane knižnice** (podľa názvu a roku,
+    /// kde označenia ešte nie sú), nie až po všetkých detailoch; na kartu nič, fáza detailov ostáva; konečný výsledok
+    /// po detailoch ako doteraz (rovnomenný titul s iným TMDB z predbežného vypadne) a až ten na kartu. Denník len
+    /// počty.
+    #[test]
+    fn h380_predbezny_vysledok_po_kniznici() {
+        let c = ciele();
+        let den = Den::novy(2026, 12, 23);
+        let mut s = server();
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        let mut kroky = Vec::new();
+        let predbezny = loop {
+            let po = p.krok(&mut s, &c, den);
+            let v = po.vysledok.clone();
+            let (pred, pamat) = (po.predbezny, po.pamat.is_some());
+            kroky.push(po);
+            if let Some(v) = v {
+                assert!(pred && !pamat, "predbežný – na kartu nie");
+                break v;
+            }
+            assert!(kroky.len() < 10, "{kroky:?}");
+        };
+        assert_eq!(s.ziadosti.len(), 4, "hneď po poslednej strane knižnice: {:?}", s.ziadosti);
+        assert!(s.ziadosti.iter().all(|z| z.starts_with("strana")));
+        assert!(p.bezi() && p.pri_detailoch(), "detaily dobehnú v pokoji");
+        // podľa TMDB zo súhrnu (m1), podľa názvu a roku ±1 (m4) a predbežne aj rovnomenný m3 (TMDB 999 až z detailu)
+        assert_eq!(predbezny.polozky("ZIMA").unwrap(), ["m1", "m4", "m3"]);
+        assert_eq!(predbezny.polozky("VIANOCE").unwrap(), ["m1"]);
+        assert_eq!(p.vysledok(), Some(&predbezny));
+        assert_eq!(p.suhrn("m4").map(|x| x.nazov.as_str()), Some("Vianočná rozprávka"));
+        let riadky: Vec<&String> = kroky.iter().flat_map(|k| &k.riadky).collect();
+        assert!(riadky.iter().any(|r| r.contains("párovanie s knižnicou začína")), "{riadky:?}");
+        assert!(
+            riadky
+                .iter()
+                .any(|r| r.contains("predbežný výsledok: zoznamov 2, titulov 4 (detailov na otázku 3")),
+            "{riadky:?}"
+        );
+        // detaily → konečný výsledok (ako H214) a pamäť na kartu
+        let kroky = cele(&mut p, &mut s, &c, den);
+        let v = kroky.last().unwrap().vysledok.clone().expect("konečný výsledok");
+        assert!(!kroky.last().unwrap().predbezny);
+        assert_eq!(v.polozky("ZIMA").unwrap(), ["m1", "s1", "m2", "m4"]);
+        let pamat = kroky.last().unwrap().pamat.clone().unwrap();
+        assert!(pamat.contains("z=ZIMA\tm1\ts1\tm2\tm4"), "{pamat}");
+        let riadky: Vec<&String> = kroky.iter().flat_map(|k| &k.riadky).collect();
+        assert!(riadky.iter().any(|r| r.contains("párovanie hotové")), "{riadky:?}");
+        for r in &riadky {
+            for zakazane in ["Sám", "Frozen", "m1", "771", "ZIMA"] {
+                assert!(!r.contains(zakazane), "{zakazane} v {r}");
+            }
+        }
+        // pamäť z karty už pozná všetko – ďalší deň bez detailov a hneď konečný (žiadny predbežný)
+        let mut p2 = Parovanie::default();
+        p2.nacitaj(Some(&pamat));
+        let mut s2 = server();
+        let k2 = cele(&mut p2, &mut s2, &c, den.posun(1));
+        assert!(k2.iter().all(|k| !k.predbezny), "{k2:?}");
+        assert_eq!(k2.last().unwrap().vysledok.as_ref().unwrap().zoznamy, v.zoznamy);
+    }
+
+    /// **H380 (posudok B2):** počas detailov priebežný výsledok po [`PRIEBEZNE_PO_ZHODACH`] nových zhodách – tituly
+    /// s iným názvom na serveri (iný jazyk, TMDB len v detaile) pribúdajú v menu, nie až po celej knižnici; na kartu až
+    /// konečný.
+    #[test]
+    fn h380_priebezny_vysledok_pocas_detailov() {
+        let n = PRIEBEZNE_PO_ZHODACH + 5;
+        let titulov: String =
+            (1..=n).map(|i| format!("film | tmdb:{i} | imdb:- | Film číslo {i} | 2000\n")).collect();
+        let c = tz::verejne_z_textov("ZLATY | Zlatý | stále\n", |_| Some(titulov.as_str())).viditelne();
+        assert_eq!(c.len(), 1);
+        let mut s = Server {
+            filmy: (1..=n)
+                .map(|i| polozka(&format!("m{i}"), "movie", &format!("Movie {i}"), 2000, ""))
+                .collect(),
+            na_stranu: 10,
+            ..Default::default()
+        };
+        for i in 1..=n {
+            s.detaily.insert(
+                format!("m{i}"),
+                format!(r#"{{"id":"m{i}","kind":"movie","title":"Movie {i}","tmdb_id":{i}}}"#),
+            );
+        }
+        let den = Den::novy(2026, 12, 23);
+        let mut p = Parovanie::default();
+        p.nacitaj(None);
+        let kroky = cele(&mut p, &mut s, &c, den);
+        let vysledky: Vec<(usize, bool, bool)> = kroky
+            .iter()
+            .filter_map(|k| Some((k.vysledok.as_ref()?.pocet("ZLATY")?, k.predbezny, k.pamat.is_some())))
+            .collect();
+        assert_eq!(
+            vysledky,
+            [(0, true, false), (PRIEBEZNE_PO_ZHODACH, true, false), (n, false, true)],
+            "predbežný (názvy iné – nič), priebežný po {PRIEBEZNE_PO_ZHODACH} zhodách, konečný"
+        );
+        let riadky: Vec<&String> = kroky.iter().flat_map(|k| &k.riadky).collect();
+        assert!(
+            riadky
+                .iter()
+                .any(|r| r
+                    .contains(&format!("priebežný výsledok: zoznamov 1, titulov {PRIEBEZNE_PO_ZHODACH}"))),
+            "{riadky:?}"
+        );
+    }
+
+    /// **H380:** výsledok cez index knižnice je ten istý ako hľadanie prechodom celej knižnice (vzor pred H380) – aj rad
+    /// detailov: pseudonáhodná knižnica (názvy, roky, druhy, označenia zo súhrnu aj z pamäte, rovnomenné tituly).
+    #[test]
+    fn h380_index_ako_najdi() {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut nahoda = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let nazvy = ["Alfa", "Beta", "Gama", "Delta", "Sám doma", "Ľad"];
+        let mut tituly = String::new();
+        for _ in 0..120 {
+            let druh = if nahoda(4) == 0 { "serial" } else { "film" };
+            let tmdb = if nahoda(3) == 0 { "-".to_string() } else { (nahoda(30) + 1).to_string() };
+            let imdb = if nahoda(3) == 0 { format!("tt{:07}", nahoda(30) + 1) } else { "-".to_string() };
+            let nazov = nazvy[nahoda(nazvy.len() as u64) as usize];
+            tituly += &format!("{druh} | tmdb:{tmdb} | imdb:{imdb} | {nazov} | {}\n", 1989 + nahoda(8));
+        }
+        let c = tz::verejne_z_textov("ZLATY | Zlatý | stále\n", |_| Some(tituly.as_str())).viditelne();
+        let mut p = Parovanie::default();
+        p.zacni(&c, kluc_cielov(&c));
+        assert!(p.ciele[0].1.len() > 50, "{}", p.ciele[0].1.len());
+        for i in 0..400 {
+            let serial = nahoda(4) == 0;
+            let nazov = nazvy[nahoda(nazvy.len() as u64) as usize];
+            let rok = 1990 + nahoda(6) as u32;
+            let ids = match nahoda(5) {
+                0 => format!(r#","tmdb_id":{}"#, nahoda(30) + 1),
+                1 => format!(r#","imdb_id":"tt{:07}""#, nahoda(30) + 1),
+                _ => String::new(),
+            };
+            let t = polozka(&format!("x{i}"), if serial { "series" } else { "movie" }, nazov, rok, &ids);
+            let (st, o, _) =
+                lyra_s3::typy::rozober_stranu_s_oznaceniami(format!(r#"{{"items":[{t}]}}"#).as_bytes())
+                    .unwrap();
+            for (sp, o) in st.polozky.into_iter().zip(o) {
+                p.pridaj(sp, o);
+            }
+            if nahoda(6) == 0 {
+                let o = Oznacenia { tmdb: Some(nahoda(30) + 1), imdb: None };
+                p.pamat.insert(format!("x{i}"), Zapamatane { oznacenia: o, den: 1 });
+            }
+        }
+        assert_eq!(p.kniznica.len(), 400);
+        let ix = IndexKniznice::novy(&p);
+        let mut najdene = 0;
+        for t in &p.ciele[0].1 {
+            assert_eq!(p.najdi_v(t, &ix), p.najdi(t), "{t:?}");
+            najdene += usize::from(p.najdi(t).is_some());
+        }
+        assert!(najdene > 50, "{najdene}");
+        let rad = p.rad_detailov();
+        assert!(!rad.is_empty());
+        assert_eq!(rad, rad_detailov_vzor(&p));
+    }
+
+    /// Rad detailov pred H380 (prechod celej knižnice pre každý titul) – vzor pre [`h380_index_ako_najdi`].
+    fn rad_detailov_vzor(p: &Parovanie) -> Vec<usize> {
+        let mut rad: Vec<usize> = Vec::new();
+        let mut v_rade: HashSet<usize> = HashSet::new();
+        let tituly: Vec<&tz::TitulVerejny> = p
+            .ciele
+            .iter()
+            .flat_map(|(_, t)| t)
+            .filter(|t| t.tmdb.is_some() || t.imdb.is_some())
+            .filter(|t| p.najdi(t).is_none_or(|i| p.zname(&p.kniznica[i]).is_none()))
+            .collect();
+        for t in &tituly {
+            for i in p.podla_nazvu(t) {
+                if p.zname(&p.kniznica[i]).is_none() && v_rade.insert(i) {
+                    rad.push(i);
+                }
+            }
+        }
+        for t in &tituly {
+            let serial = t.druh == tz::DruhTitulu::Serial;
+            let Some(r) = t.rok else { continue };
+            for (i, x) in p.kniznica.iter().enumerate() {
+                if x.serial == serial
+                    && x.suhrn.rok.is_some_and(|y| y.abs_diff(r) <= 1)
+                    && p.zname(x).is_none()
+                    && v_rade.insert(i)
+                {
+                    rad.push(i);
+                }
+            }
+        }
+        rad
+    }
+
+    /// **H380 (nález vlákna A 23. 12. 12:41 – slot zo staršej krabičky bez stálych zoznamov):** v decembri sú v cieľoch
+    /// aj stále zoznamy ZLATÝ FOND CZ/SK a ROZPRÁVKY (zabudované súbory); výsledok z karty s iným kľúčom cieľov (len
+    /// sezónne zoznamy) je hneď k dispozícii a párovanie beží znova v ten istý deň – výsledok hneď po knižnici už má
+    /// aj stály zoznam (nie až o polnoci).
+    #[test]
+    fn h380_stale_zoznamy_v_cieloch_a_zmeneny_kluc() {
+        let den = Den::novy(2026, 12, 23);
+        let mena: Vec<String> =
+            crate::s3_tematicke::ciele(Some(den), &Default::default()).into_iter().map(|z| z.meno).collect();
+        for m in ["VIANOCE-CZ-SK", "VIANOCE", "ZIMA", "ZLATY-FOND-CZ-SK", "ROZPRAVKY"] {
+            assert!(mena.iter().any(|x| x == m), "{m} v cieľoch: {mena:?}");
+        }
+        let vsetky = crate::s3_tematicke::ciele(Some(den), &Default::default());
+        let sezonne: Vec<tz::VerejnyZoznam> =
+            vsetky.iter().filter(|z| z.obdobie != tz::ObdobieZoznamu::Stale).cloned().collect();
+        assert_ne!(kluc_cielov(&vsetky), kluc_cielov(&sezonne), "stále zoznamy menia kľúč cieľov");
+        // karta: dnešný výsledok len so sezónnym zoznamom (iný kľúč) – hneď v pamäti, párovanie znova
+        let c = tz::verejne_z_textov("ZIMA | Zima | 1.12.–jar-1\nZLATY | Zlatý | stále\n", |m| match m {
+            "ZIMA" => Some("film | tmdb:771 | imdb:- | Sám doma | 1990\n"),
+            _ => Some("film | tmdb:- | imdb:- | Vianočná rozprávka | 1998\n"),
+        })
+        .viditelne();
+        let karta = format!(
+            "v1\nhotovo={d}\nden={d}\nkluc={:016x}\nz=ZIMA\tm1\no=m1\t771\t-\t{d}\n",
+            kluc_cielov(&c[..1]),
+            d = den.dni()
+        );
+        let mut p = Parovanie::default();
+        p.nacitaj(Some(&karta));
+        let stary = p.vysledok().cloned().expect("výsledok z karty hneď");
+        assert_eq!((stary.pocet("ZIMA"), stary.pocet("ZLATY")), (Some(1), None));
+        assert!(p.treba(den, kluc_cielov(&c)), "iný kľúč cieľov – párovanie znova v ten istý deň");
+        let mut s = server();
+        let kroky = cele(&mut p, &mut s, &c, den);
+        let v = kroky.iter().find_map(|k| k.vysledok.clone()).expect("výsledok");
+        assert_eq!(v.polozky("ZLATY").unwrap(), ["m4"], "stály zoznam podľa názvu a roku");
+        assert_eq!(v.polozky("ZIMA").unwrap(), ["m1"]);
+        assert!(s.ziadosti.iter().all(|z| z.starts_with("strana")), "označenia z karty – bez detailov");
+    }
     /// **H252 – dve krabičky s tým istým serverom S3:** A doplní označenia a pošle výsledky (aj „bez čísel“), zberač
     /// ich dá B – B sa na tie položky detailom nepýta; posun `zdiel=` na karte; semienko mení poradie doplnenia.
     #[test]
@@ -1533,6 +2003,38 @@ mod skusky {
         assert_eq!(detaily, ["detail m1", "detail m2", "detail m2", "detail m2", "detail m3"]);
         assert_eq!(p.zapamatane().filter(|(_, o)| !o.ziadne()).count(), 2, "m1 zajtra");
         assert!(!p.bezi() && p.treba(den.posun(1), kluc_cielov(&[])));
+    }
+
+    /// **H380 (kontrola – [F] pri zmene servera ostanú sloty na karte):** pamäť nesie riadok `server=`; iný server ju
+    /// nepoužije (výsledok aj pamäť označení preč), ten istý áno, slot staršej verzie bez riadku ako doteraz.
+    #[test]
+    fn h380_pamat_len_pre_svoj_server() {
+        let den = Den::novy(2026, 12, 23);
+        let a = sklenik_korene::oznacenia_s3::kluc_servera("http://10.0.0.5:8096");
+        let b = sklenik_korene::oznacenia_s3::kluc_servera("http://10.0.0.6:8096");
+        let mut p = Parovanie { server: Some(a.clone()), ..Default::default() };
+        p.vysledok =
+            Some(Sparovane { den: den.dni(), kluc: 7, zoznamy: vec![("ZIMA".into(), vec!["m1".into()])] });
+        p.pamat
+            .insert("m1".into(), Zapamatane { oznacenia: Oznacenia { tmdb: Some(771), imdb: None }, den: 1 });
+        let t = p.pamat_na_text();
+        assert!(t.starts_with(&format!("v1\nserver={a}\n")), "{t}");
+        let mut iny = Parovanie::default();
+        assert!(iny.nacitaj_pre_server(Some(&t), Some(&b)), "iný server");
+        assert!(iny.vysledok().is_none() && iny.zapamatane().count() == 0 && iny.nacitane);
+        assert_eq!(iny.server.as_deref(), Some(b.as_str()));
+        let mut ten = Parovanie::default();
+        assert!(!ten.nacitaj_pre_server(Some(&t), Some(&a)));
+        assert_eq!(ten.vysledok().and_then(|v| v.pocet("ZIMA")), Some(1));
+        assert_eq!(ten.zapamatane().count(), 1);
+        // staršia verzia (bez riadku server=) a neznámy server – ako doteraz
+        let stary = t.replace(&format!("server={a}\n"), "");
+        let mut st = Parovanie::default();
+        assert!(!st.nacitaj_pre_server(Some(&stary), Some(&b)));
+        assert!(st.vysledok().is_some());
+        let mut bez = Parovanie::default();
+        assert!(!bez.nacitaj_pre_server(Some(&t), None));
+        assert!(bez.vysledok().is_some());
     }
 
     #[test]

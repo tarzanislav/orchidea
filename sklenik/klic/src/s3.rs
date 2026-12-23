@@ -2387,7 +2387,8 @@ pub fn chladne_na_predohrev(teplota: Option<f64>, ciel: f64) -> bool {
 /// H71: krabička je teplá – predohrev nepôjde na server (čidlo jadra a cieľ strážcu ako služba plagátov).
 /// **H252 (vlastník a A 12. 12. 17:50; denník 02 X96 Max Plus 17:45:38 „výťah čaká, krabička je teplá“ – X96 pri TV
 /// v pokoji 63–66 °C, pod cieľ 55 °C nikdy):** jedna brána pre **všetky práce S3 na pozadí** (výťah verejných zoznamov,
-/// zber Náhodného výberu, predohrev, detail vopred, párovanie a krajiny) – **strop strážcu** ([`chladne_na_parovanie`],
+/// zber Náhodného výberu, predohrev, detail vopred, doplnenie označení knižnice a krajiny; **H379/H380:** párovanie
+/// verejných zoznamov už nie) – **strop strážcu** ([`chladne_na_parovanie`],
 /// TV krabička 65 °C), nie cieľ. Sú to len malé JSON zo siete po jednom s odstupom (tempo, pokoj bez klávesu, nehrá
 /// film) – teplo nepridajú; pod cieľom by na X96 nebežali nikdy.
 fn je_teplo_krabicky() -> bool {
@@ -2402,7 +2403,8 @@ pub fn chladne_na_parovanie(teplota: Option<f64>, ciel: f64) -> bool {
     teplota.is_none_or(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
 }
 
-/// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice počkajú ([`chladne_na_parovanie`]).
+/// **H237:** krabička nad stropom strážcu – práce S3 na pozadí počkajú ([`chladne_na_parovanie`]; párovanie
+/// verejných zoznamov od H379 nie, doplnenie označení celej knižnice áno – H380 K5).
 fn nad_stropom_krabicky() -> bool {
     let t = crate::plagaty::Teplo::krabicky();
     !chladne_na_parovanie((t.citaj)(), t.ciel)
@@ -5480,13 +5482,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .otvor_pamat()
             .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT, sp::NAJVIAC_BAJTOV_SLOTU));
         let t = b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-        self.parovanie.nacitaj(t.as_deref());
+        // H380: pamäť z iného servera (zmena servera – sloty na karte ostali) sa nepoužije: id patria starému serveru
+        let server =
+            adresa_servera(&self.m).ok().flatten().map(|a| sklenik_korene::oznacenia_s3::kluc_servera(&a));
+        let iny_server = self.parovanie.nacitaj_pre_server(t.as_deref(), server.as_deref());
+        if iny_server {
+            (self.posli)(SpravaS3::Zaznam(
+                "S3: verejné zoznamy – pamäť párovania na karte je z iného servera – nepoužije sa, párovanie nanovo"
+                    .into(),
+            ));
+        }
         // H268: súhrny titulov verejných zoznamov z karty – prvé otvorenie zoznamu po reštarte bez otázok na server
         let b = self
             .m
             .otvor_pamat()
             .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT_SUHRNOV, sp::NAJVIAC_BAJTOV_SUHRNOV));
-        if let Some((suhrny, h)) = b.ok().flatten().and_then(|b| crate::s3_pamat::suhrny_z_ulozenia(&b)) {
+        if !iny_server
+            && let Some((suhrny, h)) = b.ok().flatten().and_then(|b| crate::s3_pamat::suhrny_z_ulozenia(&b))
+        {
             let n = suhrny.len();
             for s in suhrny {
                 if self.parovanie.suhrn(&s.id).is_none() {
@@ -5516,22 +5529,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// **H214:** smie teraz krok párovania? Zapnuté, čas zo siete, zoznamy v období s titulmi, dnes ešte nebolo (alebo
-    /// beží), nehrá film, krabička je pod stropom strážcu (H237), uplynulo tempo či odklad, a pokoj od posledného
-    /// príkazu relácie aj klávesu – strany knižnice [`crate::s3_parovanie::POKOJ_KNIZNICE`], detaily
-    /// [`crate::s3_verejne::POKOJ`] (a nie je otvorený detail). `Err(None)` = nebudiť, `Err(Some(d))` = znova o `d` (`teplo` = čaká pre teplo).
+    /// beží), nehrá film, uplynulo tempo či odklad, a pokoj od posledného príkazu relácie aj klávesu – strany knižnice
+    /// [`crate::s3_parovanie::POKOJ_KNIZNICE`] (H380: prvé párovanie bez pokoja), detaily [`crate::s3_verejne::POKOJ`]
+    /// (a nie je otvorený detail). Teplota párovanie zoznamov nebrzdí (H379), len doplnenie označení celej knižnice
+    /// (strop strážcu – kontrola H380 K5). `Err(None)` = nebudiť, `Err(Some(d))` = znova o `d`.
     #[allow(clippy::type_complexity)]
     fn podmienky_parovania(
         &self,
     ) -> Result<
         (orchidea_lokalizacia::kalendar::Den, Vec<orchidea_tv::s3::tematicke::VerejnyZoznam>),
-        (Option<Duration>, bool),
+        Option<Duration>,
     > {
         use crate::s3_parovanie as sp;
         use crate::s3_verejne as sv;
         if !self.parovanie_zapnute {
-            return Err((None, false));
+            return Err(None);
         }
-        let Some(dnes) = (self.verejne_dnes)() else { return Err((Some(sv::BEZ_CASU_ZNOVA), false)) };
+        // H380 (posudok B4): bez času zo siete (prvé sekundy po štarte) znova o 10 s, nie o 10 min
+        let Some(dnes) = (self.verejne_dnes)() else { return Err(Some(sp::BEZ_CASU_ZNOVA)) };
         let ciele = self.ciele_parovania(Some(dnes));
         // H224: aj bez zoznamov v období – označenia celej knižnice (krajiny pôvodu), raz za deň
         if ciele.is_empty()
@@ -5540,23 +5555,28 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             && !self.parovanie.treba_doplnit(dnes)
         {
             // nič v období (alebo blok vypnutý) – zobudí sa o polnoci (nový deň, nové obdobie)
-            return Err((Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }), false));
+            return Err(Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }));
         }
         if self.parovanie.nacitane && !self.parovanie.treba(dnes, sp::kluc_cielov(&ciele)) {
-            return Err((Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }), false));
+            return Err(Some(if cfg!(test) { sv::BEZ_CASU_ZNOVA } else { do_polnoci() }));
         }
         if self.film.is_some() || (self.hra_film)() {
-            return Err((Some(sv::ZNOVA_O), false));
+            return Err(Some(sv::ZNOVA_O));
         }
         // H379 (vlastník 23. 12. 12:12): teplota párovanie verejných zoznamov nebrzdí – len JSON zo siete; krabičku
-        // chráni tepelná poistka systému (H357), nie odklad zoznamov (predtým H237: strop strážcu 65 °C)
+        // chráni tepelná poistka systému (H357), nie odklad zoznamov (predtým H237: strop strážcu 65 °C). Kontrola
+        // H380 K5: doplnenie označení celej knižnice (H224 – hodiny siete, zoznamy v menu už sú) ostáva pod stropom
+        // strážcu
+        if self.parovanie.pri_doplneni() && (self.teplo)() {
+            return Err(Some(sv::ZNOVA_O));
+        }
         let teraz = Instant::now();
         if let Some(t) = self.parovanie_dalsi.filter(|&t| teraz < t) {
-            return Err((Some(t - teraz), false));
+            return Err(Some(t - teraz));
         }
         let detaily = self.parovanie.pri_detailoch();
         if detaily && (self.detail_otvoreny)() {
-            return Err((Some(sv::POKOJ), false));
+            return Err(Some(sv::POKOJ));
         }
         let od_prikazu = self
             .posledny_prikaz
@@ -5573,10 +5593,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // 23. 12.: „musí to fungovať okamžite“; ďalšie (denné) párovanie ostáva v pokoji
         let prve = self.parovanie.vysledok().is_none() && !detaily;
         match pokoj {
-            Some(p) if p < treba && !prve => Err((Some(treba - p), false)),
+            Some(p) if p < treba && !prve => Err(Some(treba - p)),
             // H379: predchladenie (H287 – teplotné odklady po filme) párovanie zoznamov nedrží
             // H254 N1: sieť pre prácu na pozadí
-            _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
+            _ if !(self.siet_pozadia)() => Err(Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT)),
             _ => Ok((dnes, ciele)),
         }
     }
@@ -5585,8 +5605,31 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn budenie_parovania(&self) -> Option<Duration> {
         match self.podmienky_parovania() {
             Ok(_) => Some(Duration::from_millis(50)),
-            Err((d, _)) => d,
+            Err(d) => d,
         }
+    }
+
+    /// **H380 (posudok B3/N4):** výsledok párovania relácii a do pamäte procesu (ďalšia relácia S3 ho má, aj keď
+    /// teraz žiadna nie je otvorená).
+    fn posli_sparovane(&self, s: crate::s3_parovanie::Sparovane) {
+        (self.pamat_sparovanych)(Some(&s));
+        (self.posli)(SpravaS3::VerejneSparovane(s));
+    }
+
+    /// **H380 (posudok B1/N2):** iný server, odhlásenie či zabudnutie – výsledok a pamäť označení párovania preč
+    /// ([`crate::s3_parovanie::Parovanie::zabudni`]) **aj odklad** (do H380 ostal: nový server čakal na odklad
+    /// starého až 10 min) a výsledok v pamäti procesu pre ďalšiu reláciu.
+    fn zabudni_parovanie(&mut self) {
+        self.parovanie.zabudni();
+        self.parovanie_dalsi = None;
+        (self.pamat_sparovanych)(None);
+    }
+
+    /// **H380 (posudok B1/N2):** krabička sa práve spárovala so serverom S3 – párovanie zoznamov hneď: odklad a chyby
+    /// z času pred spárovaním preč.
+    fn parovanie_po_sparovani_s3(&mut self) {
+        self.parovanie.znova_hned();
+        self.parovanie_dalsi = None;
     }
 
     /// **H214:** jeden krok párovania verejných zoznamov s knižnicou (najviac jedna žiadosť na server), len keď to
@@ -5594,58 +5637,59 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// relácii a pamäť na kartu. Do záznamu len počty.
     fn parovanie_na_pozadi(&mut self) -> bool {
         use crate::s3_parovanie as sp;
-        let (dnes, ciele) = match self.podmienky_parovania() {
-            Ok(d) => {
-                self.parovanie_v_teple = false;
-                d
-            }
-            Err((_, teplo)) => {
-                if teplo && !self.parovanie_v_teple {
-                    self.parovanie_v_teple = true;
-                    (self.posli)(SpravaS3::Zaznam(
-                        "S3: verejné zoznamy – párovanie s knižnicou čaká, krabička je nad stropom strážcu"
-                            .into(),
-                    ));
-                }
-                return false;
-            }
-        };
+        let Ok((dnes, ciele)) = self.podmienky_parovania() else { return false };
         if !self.parovanie.nacitane {
             self.nacitaj_parovanie();
+            // H380: výsledok z karty hneď – aj keď sa zoznamy v období zmenili (iný kľúč cieľov, napr. nová verzia so
+            // stálymi zoznamami H352) a párovanie beží znova: starý výsledok ostáva v menu, chýbajúce zoznamy
+            // pribudnú predbežným výsledkom po knižnici
+            if let Some(s) = self.parovanie.vysledok().cloned() {
+                self.posli_sparovane(s);
+            }
             if !self.parovanie.treba(dnes, sp::kluc_cielov(&ciele)) {
-                if let Some(s) = self.parovanie.vysledok().cloned() {
-                    (self.posli)(SpravaS3::VerejneSparovane(s));
-                }
                 self.znacka_pripravy(false);
                 return false;
             }
         }
-        // H338: zoznamy v období a ešte nijaký výsledok (ani z karty) – prvé párovanie, Hýfa s filmom počká; po chybe
-        // servera (odklad) nie – výpadok S3 by Hýfu zdržal na celý čas výpadku
-        self.znacka_pripravy(
-            !ciele.is_empty() && self.parovanie.vysledok().is_none() && self.parovanie.odklad.is_none(),
-        );
         // H224: bez zoznamov v období len kvôli označeniam celej knižnice – dnes už boli → nič
         if ciele.is_empty() && !self.parovanie.bezi() && !self.parovanie.treba_doplnit(dnes) {
             return false;
         }
         if self.klient().is_none() {
-            // S3 nenastavené alebo klient nejde – znova o 10 min (bez riadku)
-            self.parovanie_dalsi = Some(Instant::now() + crate::s3_verejne::BEZ_CASU_ZNOVA);
+            // S3 nenastavené alebo klient nejde (adresa od KLÍČA pri prvom štarte ešte neprišla) – H380 (posudok B1):
+            // znova o 10 s, nie o 10 min (bez riadku)
+            self.parovanie_dalsi = Some(Instant::now() + sp::BEZ_KLIENTA_ZNOVA);
             return false;
         }
         let Some(k) = self.klient.as_mut() else { return false };
         // H380 (čierna skrinka kľúča u používateľa 23. 12.: „párovanie: chyba servera (nespárované), chýb za sebou 2,
         // ďalší pokus o 600 s“ hneď po štarte): kým sa krabička so serverom S3 nespáruje, párovanie zoznamov čaká bez
-        // chyby a odkladu – hneď po spárovaní začne (kontrola každých NESPAROVANE_ZNOVA, len v pamäti, bez siete)
-        if !matches!(k.sparovane(), Ok(true)) {
+        // chyby a odkladu – hneď po spárovaní začne (kontrola každých NESPAROVANE_ZNOVA, len v pamäti, bez siete).
+        // Kontrola H380 K2: ticho len pri „nespárované“ (`Ok(false)`); chyba karty tokenov ide do kroku (odklad a
+        // riadok), inak by sa karta čítala každé 3 s bez stopy v denníku
+        if matches!(k.sparovane(), Ok(false)) {
             self.parovanie_dalsi = Some(Instant::now() + sp::NESPAROVANE_ZNOVA);
             return false;
         }
-        let prve = self.parovanie.vysledok().is_none();
+        // H338: zoznamy v období a ešte nijaký výsledok (ani z karty) – prvé párovanie, Hýfa s filmom počká; po chybe
+        // servera (odklad) nie – výpadok S3 by Hýfu zdržal na celý čas výpadku. Kontrola H380 K3: až po spárovaní –
+        // pred ním by sa značka obnovovala donekonečna a brána Hýfy ostala zavretá
+        self.znacka_pripravy(
+            !ciele.is_empty() && self.parovanie.vysledok().is_none() && self.parovanie.odklad.is_none(),
+        );
+        // H380: pamäť párovania na karte patrí tomuto serveru (riadok `server=` – po zmene servera sa nepoužije)
+        if let Some(a) = self.adresa_klienta.as_deref() {
+            self.parovanie.server = Some(sklenik_korene::oznacenia_s3::kluc_servera(a));
+        }
+        let Some(k) = self.klient.as_mut() else { return false };
         let po = self.parovanie.krok(k, &ciele, dnes);
-        // H380: prvé párovanie (zoznamy ešte nie sú v menu) rýchlejším tempom – zoznamy do ~1 min po spárovaní
-        let tempo = if prve { sp::TEMPO_PRVE } else { sp::TEMPO };
+        // H380: prvé párovanie (zoznamy ešte nie sú v menu – ani predbežný výsledok) rýchlejším tempom, **len strany
+        // knižnice** (kontrola H380 K4) – zoznamy do ~1 min po spárovaní; detaily vždy tempom TEMPO (1/s) v pokoji
+        let tempo = if self.parovanie.vysledok().is_none() && !self.parovanie.pri_detailoch() {
+            sp::TEMPO_PRVE
+        } else {
+            sp::TEMPO
+        };
         self.parovanie_dalsi = Some(Instant::now() + self.parovanie.odklad.unwrap_or(tempo));
         for r in po.riadky {
             (self.posli)(SpravaS3::Zaznam(r));
@@ -5665,8 +5709,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         }
         if let Some(v) = po.vysledok {
-            (self.posli)(SpravaS3::VerejneSparovane(v));
-            self.uloz_suhrny_verejnych();
+            self.posli_sparovane(v);
+            // H380: predbežný či priebežný výsledok len relácii a do pamäte procesu – na kartu až konečný
+            if !po.predbezny {
+                self.uloz_suhrny_verejnych();
+            }
             // H338: zoznamy sú v ľavom menu – Hýfa smie znova púšťať filmy
             self.znacka_pripravy(false);
         }
@@ -6687,7 +6734,7 @@ struct VlaknoS3<M> {
     verejne_v_teple: bool,
     /// **H214:** párovanie verejných tematických zoznamov s knižnicou ([`crate::s3_parovanie`]): zapnuté (v skúškach
     /// nie), stav, ďalší krok najskôr vtedy (tempo, odklad po chybe), voľby tematických zoznamov (z karty),
-    /// zoznamy v období (v skúškach iné), čaká pre teplo
+    /// zoznamy v období (v skúškach iné)
     parovanie_zapnute: bool,
     parovanie: crate::s3_parovanie::Parovanie,
     parovanie_dalsi: Option<Instant>,
@@ -6696,7 +6743,10 @@ struct VlaknoS3<M> {
         Option<orchidea_lokalizacia::kalendar::Den>,
         &orchidea_tv::s3::tematicke::VolbyTematickych,
     ) -> Vec<orchidea_tv::s3::tematicke::VerejnyZoznam>,
-    parovanie_v_teple: bool,
+    /// **H380 (posudok B3/N4):** výsledok párovania do pamäte procesu pre ďalšiu reláciu S3 – priamo z vlákna, aj keď
+    /// relácia nie je otvorená (obrazovka bez relácie pustí len riadky záznamu; [`crate::s3_tematicke::pamat_sparovanych`],
+    /// v skúškach nič – súbežné skúšky by sa ovplyvnili); `None` = iný server či odhlásenie
+    pamat_sparovanych: fn(Option<&crate::s3_parovanie::Sparovane>),
     /// **H338:** kedy vlákno naposledy obnovilo značku prvého párovania pre bránu Hýfy (`None` = značka nie je)
     priprava_znacka: Option<Instant>,
     /// **H217:** krajiny pôvodu zo zberača ([`crate::s3_krajiny`]) – stav zdieľaný s doplnkom klienta, priečinok
@@ -6890,7 +6940,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             parovanie_dalsi: None,
             parovanie_volby: None,
             parovanie_ciele: crate::s3_tematicke::ciele,
-            parovanie_v_teple: false,
+            pamat_sparovanych: if cfg!(test) { |_| {} } else { crate::s3_tematicke::pamat_sparovanych },
             priprava_znacka: None,
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
@@ -8112,7 +8162,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // H200 (nález H204 D2): zásobníky a konto šablón patria starému serveru
             self.nahodne.zabudni_zasobniky();
             self.verejne.zabudni();
-            self.parovanie.zabudni();
+            self.zabudni_parovanie();
             if zabudni(&self.m).is_err() {
                 return self.chyba("adresa", "karta");
             }
@@ -8170,7 +8220,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // H181 d15: nové párovanie – zásobníky Náhodného výberu patria starému
             self.nahodne.zabudni_zasobniky();
             self.verejne.zabudni();
-            self.parovanie.zabudni();
+            self.zabudni_parovanie();
         }
         // bez klienta (domov v pamäti z karty – predohrev): adresa domova nie je známa – pamäť sa načíta znova
         if zmenena
@@ -8191,7 +8241,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             // H181 d15: id titulov a kurzory zásobníkov patria starému serveru
             self.nahodne.zabudni_zasobniky();
             self.verejne.zabudni();
-            self.parovanie.zabudni();
+            self.zabudni_parovanie();
             self.oblubene_servera = None;
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: adresa servera zmenená mimo S3 (telefón, PC alebo Nastavenia){} – pamäť domova S3 zahodená, \
@@ -8469,7 +8519,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     // H200 (nález H204 D2): nové párovanie môže byť iný používateľ – konto šablón znova
                     self.nahodne.zabudni_zasobniky();
                     self.verejne.zabudni();
-                    self.parovanie.zabudni();
+                    self.zabudni_parovanie();
                     if !predohrev {
                         self.chyba("domov", druh);
                     }
@@ -8850,7 +8900,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 // H181 d15: zásobníky Náhodného výberu patria odhlásenému (nové párovanie môže byť iný používateľ)
                 self.nahodne.zabudni_zasobniky();
                 self.verejne.zabudni();
-                self.parovanie.zabudni();
+                self.zabudni_parovanie();
                 self.oblubene_servera = None;
                 (self.posli)(SpravaS3::Zaznam("S3: odhlásené – adresa servera ostáva".into()));
                 self.stav();
@@ -8979,7 +9029,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 (self.posli)(SpravaS3::TematickeVolby { volby });
                 self.nacitaj_parovanie();
                 if let Some(s) = self.parovanie.vysledok().cloned() {
-                    (self.posli)(SpravaS3::VerejneSparovane(s));
+                    self.posli_sparovane(s);
                 }
             }
             PrikazS3::UlozTematicke(v) => {
@@ -9263,7 +9313,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 // H181 d15: zásobníky Náhodného výberu patria zabudnutému serveru
                 self.nahodne.zabudni_zasobniky();
                 self.verejne.zabudni();
-                self.parovanie.zabudni();
+                self.zabudni_parovanie();
                 // H248: mazanie Obľúbených zabudnutého servera ďalej nie
                 self.skonci_mazanie(true);
                 self.oblubene_servera = None;
@@ -10565,6 +10615,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let schvalene = matches!(s, lyra_s3::StavParovania::Schvalene(_));
                 posli(self, U::Stav(s));
                 if schvalene {
+                    // H380 (posudok B1/N2): verejné zoznamy sa párujú hneď (nie po odklade z času pred spárovaním)
+                    self.parovanie_po_sparovani_s3();
                     self.stav();
                 }
             }
@@ -25537,10 +25589,10 @@ mod skusky {
         assert!(!chladne_na_predohrev(Some(56.0), 55.0), "predohrev ostáva pod cieľom");
     }
 
-    /// **H214:** párovanie verejných zoznamov vo vlákne – vypnuté nič a nebudí; bez zoznamov v období nič; v teple
-    /// čaká (riadok raz), bez pokoja čaká; potom strany knižnice → detaily (najprv… rok ±1) → výsledok relácii
-    /// (`VerejneSparovane`) a pamäť na kartu; tituly verejného zoznamu z pamäte (bez žiadosti); nové vlákno – výsledok
-    /// z karty pri voľbách, nič sa nepýta.
+    /// **H214:** párovanie verejných zoznamov vo vlákne – vypnuté nič a nebudí; bez zoznamov v období nič; teplota
+    /// nebrzdí (H379), prvé párovanie bez pokoja (H380), denné v pokoji; potom strany knižnice → detaily (najprv…
+    /// rok ±1) → výsledok relácii (`VerejneSparovane`) a pamäť na kartu; tituly verejného zoznamu z pamäte (bez
+    /// žiadosti); nové vlákno – výsledok z karty pri voľbách, nič sa nepýta.
     #[test]
     fn h214_parovanie_verejnych_vo_vlakne() {
         let (m, d) = sparuj_h181("h214-parovanie");
@@ -25593,9 +25645,10 @@ mod skusky {
         v.teplo = || true;
         assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "aj v teple – krok");
         v.teplo = || false;
+        // H380: prvé párovanie (v menu ešte nie je ani jeden verejný zoznam) na pokoj ovládača nečaká (denné áno –
+        // nižšie pri v2)
         v.posledny_prikaz = Some(Instant::now());
-        assert!(!v.parovanie_na_pozadi());
-        assert!(v.budenie_parovania().unwrap() > Duration::from_secs(10), "pokoj 15 s");
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "prvé párovanie bez pokoja");
         v.posledny_prikaz = None;
         let mut krokov = 0;
         while krokov < 20 {
@@ -25650,6 +25703,12 @@ mod skusky {
                 .any(|s| matches!(s, SpravaS3::VerejneSparovane(x) if *x == sparovane))
         );
         assert!(!v2.parovanie_na_pozadi());
+        // ďalšie (denné) párovanie – výsledok už je – čaká na pokoj ovládača 15 s
+        v2.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 12));
+        v2.posledny_prikaz = Some(Instant::now());
+        assert!(v2.budenie_parovania().unwrap() > Duration::from_secs(10), "pokoj 15 s");
+        v2.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 11));
+        v2.posledny_prikaz = None;
         // H268: tituly po reštarte – súhrn z karty (vlastník 14. 12.: prvé otvorenie 6–7 s), bez žiadosti na server
         v2.polozky_zoznamu("verejny:ZIMA", Box::default());
         assert_eq!(log.lock().unwrap().len(), 4, "po reštarte bez žiadosti – súhrn z karty");
@@ -25668,6 +25727,253 @@ mod skusky {
         let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
         assert_eq!(cesty[4..], ["/api/v1/items/m1"], "len doplnenie súhrnu");
         assert!(zaznamy_h181(&spravy).iter().any(|r| r.contains("súhrny titulov na kartu (1,")));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H380:** skúšobný server – párovanie zariadenia (prvá otázka hneď schválená), knižnica na dvoch stranách filmov
+    /// (rovnaký názov ako titul zoznamu aj iný film toho istého roku), detaily s TMDB.
+    struct ServerH380 {
+        log: ZaznamH181,
+    }
+
+    impl lyra_s3::Prenos for ServerH380 {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            self.log.lock().unwrap().push((Instant::now(), url.cesta.clone()));
+            let telo = match url.cesta.as_str() {
+                "/api/v1/auth/pair/start" => r#"{"code":"KOD-380","expires_in":600,"interval":1}"#,
+                "/api/v1/auth/pair/poll" => {
+                    r#"{"access_token":"a1","expires_in":900,"refresh_token":"r1","device_id":"zar-380","token_type":"Bearer"}"#
+                }
+                c if c.starts_with("/api/v1/items?")
+                    && c.contains("kind=movie")
+                    && c.contains("cursor=c2") =>
+                {
+                    r#"{"items":[{"id":"m2","kind":"movie","title":"Iný","year":1990}]}"#
+                }
+                c if c.starts_with("/api/v1/items?") && c.contains("kind=movie") => {
+                    r#"{"items":[{"id":"m1","kind":"movie","title":"Sám doma","year":1990}],"next_cursor":"c2"}"#
+                }
+                c if c.starts_with("/api/v1/items?") => r#"{"items":[]}"#,
+                "/api/v1/items/m1" => {
+                    r#"{"id":"m1","kind":"movie","title":"Sám doma","year":1990,"tmdb_id":771}"#
+                }
+                "/api/v1/items/m2" => r#"{"id":"m2","kind":"movie","title":"Iný","year":1990,"tmdb_id":5}"#,
+                _ => "{}",
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(telo.as_bytes().to_vec())),
+            })
+        }
+    }
+
+    /// **H380 (čierna skrinka kľúča u používateľa 23. 12., 10:55:56: „párovanie: chyba servera (nespárované), chýb za
+    /// sebou 2, ďalší pokus o 600 s“; zoznamy sa neukázali ani po 10 min):** čerstvý kľúč – kým S3 nie je spárované,
+    /// párovanie zoznamov čaká **bez chyby a bez žiadosti**; po spárovaní (aj keby ostal starý odklad 10 min) ide hneď
+    /// a bez pokoja ovládača, výsledok je relácii **hneď po poslednej strane knižnice** (predbežný – na kartu nie), aj
+    /// do pamäte procesu (relácia S3 nemusí byť otvorená – ďalšia ho ukáže); detaily dobehnú v pokoji a konečný
+    /// výsledok ide na kartu. Iný server: výsledok aj odklad preč. Denník len počty.
+    #[test]
+    fn h380_cerstvy_kluc_zoznamy_hned_po_sparovani() {
+        use crate::s3_parovanie as sp;
+        let d = docasny("h380-cerstvy");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let den = orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 23);
+        // H224: označenia celej knižnice dnes hotové – skúška len párovania zoznamov
+        m.otvor_pamat()
+            .and_then(|o| {
+                zapis_slot_najviac(
+                    o.priecinok(),
+                    sp::SLOT,
+                    format!("v1\nhotovo={}\n", den.dni()).as_bytes(),
+                    sp::NAJVIAC_BAJTOV_SLOTU,
+                )
+            })
+            .unwrap();
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let (l, s2) = (log.clone(), spravy.clone());
+        let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+            lyra_s3::Klient::novy(a, Box::new(ServerH380 { log: l.clone() }), ulozenie)
+        });
+        let mut v = VlaknoS3::novy(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| s2.lock().unwrap().push(s)),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        v.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 23));
+        v.parovanie_ciele = ciele_h214;
+        v.parovanie_zapnute = true;
+        // pamäť procesu pre ďalšiu reláciu – len táto skúška (ostatné skúšky vlákna nie)
+        v.pamat_sparovanych = crate::s3_tematicke::pamat_sparovanych;
+        // H338: značka prvého párovania pre bránu Hýfy (priečinok procesu 1 – v skúške dočasný)
+        v.krajiny_zapnute = true;
+        v.krajiny_priecinok = d.join("run");
+        let znacka = d.join("run").join(crate::s3_krajiny::SUBOR_PRIPRAVY);
+        // bez času zo siete: znova o 10 s, nie o 10 min
+        v.verejne_dnes = || None;
+        assert_eq!(v.budenie_parovania(), Some(sp::BEZ_CASU_ZNOVA));
+        assert!(sp::BEZ_CASU_ZNOVA <= Duration::from_secs(10));
+        v.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 23));
+        // nespárované: čaká bez chyby a bez žiadosti, pozrie sa znova o 3 s
+        for _ in 0..3 {
+            v.parovanie_dalsi = None;
+            assert!(!v.parovanie_na_pozadi());
+        }
+        assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+        assert!(v.budenie_parovania().is_some_and(|d| d <= sp::NESPAROVANE_ZNOVA));
+        // kontrola H380 K3: pred spárovaním značka „prvé párovanie“ nie je (brána Hýfy ostáva otvorená)
+        assert!(!znacka.exists());
+        // starý odklad (verzia pred H380: 600 s po chybe „nespárované“) – spárovanie ho zruší
+        v.parovanie_dalsi = Some(Instant::now() + Duration::from_secs(600));
+        let (_tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
+        let mut odlozeny = None;
+        v.parovanie(MENO_ZARIADENIA, &rx, &mut odlozeny);
+        assert!(matches!(v.klient.as_mut().map(|k| k.sparovane()), Some(Ok(true))));
+        // vlastník hneď ovláda S3 (kláves pred chvíľou) – prvé párovanie na pokoj nečaká
+        v.posledny_prikaz = Some(Instant::now());
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "po spárovaní hneď");
+        let sparovane = |sp: &SpravyH181| -> Vec<crate::s3_parovanie::Sparovane> {
+            sp.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|s| match s {
+                    SpravaS3::VerejneSparovane(x) => Some(x.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut krokov = 0;
+        while sparovane(&spravy).is_empty() && krokov < 10 {
+            // tempo prvého párovania 250 ms – v skúške hneď
+            v.parovanie_dalsi = None;
+            assert!(v.parovanie_na_pozadi(), "krok {krokov}");
+            krokov += 1;
+        }
+        assert_eq!(krokov, 3, "dve strany filmov a strana seriálov – výsledok hneď po knižnici");
+        // H338: počas prvého párovania značka bola, po výsledku v menu je preč (Hýfa smie filmy)
+        assert!(!znacka.exists(), "po predbežnom výsledku značka preč");
+        assert!(zaznamy_h181(&spravy).iter().any(|z| z.contains("skúšobné filmy Hýfy počkajú")));
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert!(!cesty.iter().any(|c| c.starts_with("/api/v1/items/")), "ešte bez detailov: {cesty:?}");
+        let predbezny = sparovane(&spravy).pop().unwrap();
+        assert_eq!(predbezny.polozky("ZIMA").unwrap(), ["m1"], "podľa názvu a roku");
+        assert!(v.parovanie.bezi() && v.parovanie.pri_detailoch(), "detaily dobehnú v pokoji");
+        // relácia S3 nie je otvorená – výsledok je v pamäti procesu, ďalšia relácia ho ukáže
+        assert_eq!(crate::s3_tematicke::sparovane_v_pamati().as_ref(), Some(&predbezny));
+        let t = crate::s3_tematicke::TematickeS3::na_skusku(
+            Some(Default::default()),
+            ciele_h214(Some(den), &Default::default()),
+            crate::s3_tematicke::sparovane_v_pamati(),
+            Some(den),
+        );
+        assert_eq!(t.nadpisy(), ["Zima"]);
+        // predbežný výsledok nie je na karte
+        let karta = || {
+            let b = m
+                .otvor_pamat()
+                .and_then(|o| citaj_slot_najviac(o.priecinok(), sp::SLOT, sp::NAJVIAC_BAJTOV_SLOTU));
+            String::from_utf8_lossy(&b.unwrap().unwrap_or_default()).into_owned()
+        };
+        assert!(!karta().contains("z=ZIMA"), "{}", karta());
+        // detaily: tempom 1 s a v pokoji ovládača (2 min)
+        assert!(v.budenie_parovania().is_some_and(|d| d <= sp::TEMPO), "po predbežnom výsledku tempo 1 s");
+        v.parovanie_dalsi = None;
+        assert!(v.budenie_parovania().is_some_and(|d| d > Duration::from_secs(60)), "detaily v pokoji");
+        v.posledny_prikaz = None;
+        for _ in 0..10 {
+            v.parovanie_dalsi = None;
+            if !v.parovanie_na_pozadi() {
+                break;
+            }
+        }
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert!(
+            cesty.ends_with(&["/api/v1/items/m1".to_string(), "/api/v1/items/m2".to_string()]),
+            "{cesty:?}"
+        );
+        let konecny = sparovane(&spravy).pop().unwrap();
+        assert_eq!(konecny.polozky("ZIMA").unwrap(), ["m1"]);
+        assert!(!v.parovanie.bezi());
+        assert!(karta().contains("z=ZIMA\tm1"), "{}", karta());
+        // pamäť na karte patrí tomuto serveru (iný server ju po reštarte nepoužije)
+        let kluc = sklenik_korene::oznacenia_s3::kluc_servera("http://10.0.0.5:8096");
+        assert!(karta().starts_with(&format!("v1\nserver={kluc}\n")), "{}", karta());
+        let mut v2 = VlaknoS3::novy(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|a, _, ulozenie| {
+                lyra_s3::Klient::novy(a, Box::new(ServerH380 { log: Default::default() }), ulozenie)
+            }),
+            Box::new(|_| {}),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        v2.nacitaj_parovanie();
+        assert_eq!(v2.parovanie.vysledok(), Some(&konecny), "ten istý server – výsledok z karty");
+        uloz_adresu_servera(&m, "http://10.0.0.6:8096").unwrap();
+        let mut v3 = VlaknoS3::novy(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|a, _, ulozenie| {
+                lyra_s3::Klient::novy(a, Box::new(ServerH380 { log: Default::default() }), ulozenie)
+            }),
+            Box::new(|_| {}),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        v3.nacitaj_parovanie();
+        assert_eq!(v3.parovanie.vysledok(), None, "iný server – id starého servera sa nepoužijú");
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        // kontrola H380 K5: doplnenie označení celej knižnice ostáva pod stropom strážcu, párovanie zoznamov nie
+        v.parovanie.skusobne_doplnenie();
+        v.parovanie_dalsi = None;
+        v.teplo = || true;
+        assert_eq!(v.budenie_parovania(), Some(crate::s3_verejne::ZNOVA_O), "doplnenie v teple čaká");
+        v.teplo = || false;
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "doplnenie pod stropom – krok");
+        let z: Vec<String> = zaznamy_h181(&spravy).into_iter().filter(|z| z.contains("verejné")).collect();
+        for r in
+            ["párovanie s knižnicou začína", "predbežný výsledok: zoznamov 1, titulov 1", "párovanie hotové"]
+        {
+            assert!(z.iter().any(|x| x.contains(r)), "{r}: {z:?}");
+        }
+        for r in zaznamy_h181(&spravy) {
+            assert!(!r.contains("nespárované") && !r.contains("chyba servera"), "{r}");
+            for zakazane in ["Sám", "m1", "771", "ZIMA"] {
+                assert!(!r.contains(zakazane) || !r.contains("verejné"), "{zakazane} v {r}");
+            }
+        }
+        // iný server / odhlásenie: výsledok, odklad aj pamäť procesu preč
+        v.parovanie_dalsi = Some(Instant::now() + Duration::from_secs(600));
+        v.zabudni_parovanie();
+        assert!(v.parovanie_dalsi.is_none() && v.parovanie.vysledok().is_none());
+        assert_eq!(crate::s3_tematicke::sparovane_v_pamati(), None);
         let _ = fs::remove_dir_all(d);
     }
 

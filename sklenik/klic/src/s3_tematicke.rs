@@ -130,6 +130,19 @@ pub fn uloz_volby_do_pamate(v: &tz::VolbyTematickych) {
     *zamkni(&VOLBY) = Some(v.clone());
 }
 
+/// **H380 (posudok B3/N4):** výsledok párovania do pamäte procesu **priamo z vlákna S3** – aj keď relácia S3 nie je
+/// otvorená. Do H380 ho sem dávala len relácia ([`TematickeS3::nastav_sparovane`]); obrazovka bez relácie pustí
+/// z vlákna len riadky záznamu, výsledok sa stratil a ďalšia relácia (voľby už v pamäti – `TematickeVolby` sa
+/// nepošle) zoznamy neukázala až do reštartu procesu. `None` = iný server či odhlásenie – preč.
+pub fn pamat_sparovanych(s: Option<&Sparovane>) {
+    *zamkni(&SPAROVANE) = s.cloned();
+}
+
+/// **H380:** výsledok párovania v pamäti procesu (ďalšia relácia S3 ho ukáže hneď – [`TematickeS3::novy`]).
+pub fn sparovane_v_pamati() -> Option<Sparovane> {
+    zamkni(&SPAROVANE).clone()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Relácia S3: stav bloku
 // ---------------------------------------------------------------------------------------------------------------
@@ -178,7 +191,7 @@ impl TematickeS3 {
         let mut t = TematickeS3 {
             zoznamy: verejne().viditelne(),
             volby: volby_v_pamati(),
-            sparovane: zamkni(&SPAROVANE).clone(),
+            sparovane: sparovane_v_pamati(),
             aktivne: Vec::new(),
             pamat_procesu: true,
             pevny_den: None,
