@@ -334,6 +334,7 @@ pub fn z_premennej(v: &str) -> Option<(TextStartu, usize, Option<String>)> {
 /// bez_obrazka_ms=…` – prevzatie obrazu (KLÍČ od jadra, Domov od KLÍČA). `bez_obrazka_ms` = 0, keď bol obrázok
 /// v buffri pred ukázaním (inak `-` – kreslil sa až po ukázaní, z čierneho); pri zmene režimu sa televízor znova
 /// synchronizuje (čierna 1–3 s – [H], krabička to nezmeria).
+#[cfg(target_os = "linux")]
 pub fn riadok_obrazu(
     krok: &str,
     pred: Option<&crate::kms::Rezim>,
@@ -739,6 +740,7 @@ mod skusky {
     /// H378: riadky `START_OBRAZ` a súhrn – doterajší štart (dve zmeny režimu, tri čierne medzisnímky) a plynulý štart
     /// (obrázok pred ukázaním, obraz ostáva pri odovzdaní, jedna alebo žiadna zmena režimu).
     #[test]
+    #[cfg(target_os = "linux")]
     fn h378_suhrn_preblikov() {
         use crate::kms::{DovodModesetu, NastavenieObrazu, Rezim};
         let r = |hz: f64| Rezim {
