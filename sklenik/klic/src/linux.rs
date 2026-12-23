@@ -3087,11 +3087,12 @@ pub fn spusti() {
     REZIM_DOMOVA.store(start_s_domovom, Ordering::Relaxed);
     // po fáze „obrazovka“ (pás priebehu ju už ukazuje – nemení sa hneď po ukázaní)
     let hotovych_po_obrazovke = fazy_startu.hotovych() + 1;
+    let text_startu = crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed());
     let obraz_startu = |w: usize, h: usize| {
         crate::start_obraz::nakresli(
             w,
             h,
-            crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed()),
+            text_startu,
             nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
             hotovych_po_obrazovke,
             crate::start_obraz::FAZY.len(),
@@ -3116,6 +3117,10 @@ pub fn spusti() {
         let p = obraz_startu(d.sirka, d.vyska);
         d.ukaz(p);
     }
+    // H378: obrazovka štartu je na TV od otvorenia – Domov sa môže spustiť už v prvom kroku slučky (skôr, ako ju slučka
+    // nakreslí) a odovzdanie s obrazom (CLOSEFB) to musí vedieť, inak by bola čierna
+    let start_pri_otvoreni =
+        (start_s_domovom && displej.is_some()).then_some((text_startu, hotovych_po_obrazovke, 0));
     let mut obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
     // H353: S905X3 v režime používateľa (`rezim=pouzivatel`, H340) – cieľ 65 °C, strop 82 °C, riadi max(čip, DDR),
     // dno filmu 1000 MHz aj pri brzdení a poistka 90 °C/60 s; vývojové krabičky presne ako H347 (60/72)
@@ -3766,7 +3771,7 @@ pub fn spusti() {
         stopky.vypni();
     }
     // H373: obrazovka štartu – posledné nakreslené (text, hotových fáz, tep)
-    let mut zobrazeny_start: Option<(crate::start_obraz::TextStartu, usize, u64)> = None;
+    let mut zobrazeny_start: Option<(crate::start_obraz::TextStartu, usize, u64)> = start_pri_otvoreni;
     loop {
         stopky.zaciatok(hore_ms());
         // H137: prebudenia hlavnej slučky (riadok DOMOV_POKOJ `slucka_s`)
@@ -6954,11 +6959,13 @@ pub fn spusti() {
                                 false
                             }
                         };
+                        // pás priebehu s fázou „domov_spusteny“ (zapísaná vyššie v tomto kroku)
+                        let hotovych = fazy_startu.hotovych();
                         crate::tv_obrazovka::obraz_startu_pre_domov(na_tv.filter(|_| ostava).map(
-                            |(text, hotovych, _)| {
+                            |(text, _, _)| {
                                 crate::start_obraz::premenna_startu(
                                     text,
-                                    hotovych + 1,
+                                    hotovych,
                                     nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
                                 )
                             },
