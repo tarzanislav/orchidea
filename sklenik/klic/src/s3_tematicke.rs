@@ -9,10 +9,12 @@
 //!   riadok v `ZOZNAMY.TXT`, súbor `<MENO>.TXT` a riadok v [`VEREJNE_SUBORY`] (skúška to stráži).
 //! - **Párovanie s knižnicou** tejto krabičky robí vlákno S3 ([`crate::s3_parovanie`]) – výsledok (počty a id titulov
 //!   v knižnici) príde relácii ([`TematickeS3::nastav_sparovane`]) a ostáva v pamäti procesu aj na karte. V menu sú
-//!   zapnuté zoznamy v období s aspoň jedným titulom v knižnici.
+//!   zapnuté zoznamy v období s aspoň jedným titulom v knižnici – **H392** aj zoznamy, ktoré sa ešte hľadajú (názvy
+//!   hneď po spárovaní, položky pribúdajú); prázdny zoznam po celej knižnici sa skryje.
 //! - **Voľby** (blok zapnutý, vypnuté zoznamy): slot [`SLOT`] v priečinku S3 na karte (číta a zapisuje vlákno S3),
 //!   v pamäti procesu po prvom čítaní.
-//! - **Deň:** miestny deň (SEČ/SELČ – `kalendar::miestny_cas`), len keď je čas zo siete (inak blok nie je).
+//! - **Deň:** miestny deň (SEČ/SELČ – `kalendar::miestny_cas`), len keď je čas zo siete (**H392:** inak len stále
+//!   zoznamy – sezónne pribudnú s časom).
 //! - **Pravidlá vlastníka** (súbor `TEMATICKE-ZOZNAMY.TXT` z `_domov` – samostatnou cestou zo zberača, kontrola H210
 //!   D1, `sklenik_korene::tematicke`) ostávajú len pre **výťah** verejných zoznamov na krabičke vlastníka (H212 –
 //!   [`pravidla_pre_vytah`]).
@@ -241,9 +243,34 @@ impl TematickeS3 {
         self.sparovane.as_ref().and_then(|s| s.pocet(&self.zoznamy.get(i)?.meno))
     }
 
+    /// **H392:** zoznam s indexom `i` sa ešte hľadá – párovanie ešte nebolo, výsledok ho ešte nemá (nové obdobie)
+    /// alebo je len rýchly a knižnica ešte nie je celá ([`Sparovane::hlada`]).
+    fn hlada_i(&self, i: usize) -> bool {
+        let Some(z) = self.zoznamy.get(i) else { return false };
+        self.hlada(&z.meno)
+    }
+
+    /// **H392:** verejný zoznam `meno` sa ešte hľadá (opis pri [`Self::hlada_i`]) – jeho mriežka ukáže
+    /// „Načítavam…“, kým je prázdna, a tituly sa do nej priebežne doplnia.
+    pub fn hlada(&self, meno: &str) -> bool {
+        match &self.sparovane {
+            None => true,
+            Some(s) => s.pocet(meno).is_none() || s.hlada_sa(meno),
+        }
+    }
+
+    /// **H392:** id titulov verejného zoznamu `meno` v poslednom výsledku (otvorený zoznam – zmena = doplniť mriežku).
+    pub fn polozky(&self, meno: &str) -> Option<&[String]> {
+        self.sparovane.as_ref()?.polozky(meno)
+    }
+
+    /// **H392 (vlastník 23. 12. 19:40: „Názvy zoznamov nech ukáže hneď a potom tam priradí jednotlivé položky“):**
+    /// v menu je zoznam s titulom v knižnici **aj zoznam, ktorý sa ešte hľadá** (aj prázdny); prázdny po celej
+    /// knižnici nie (H214 – skryje sa).
     fn vypocitaj(&self) -> Vec<tz::AktivnyZoznam> {
+        let v_menu = |i: usize| self.pocet(i).is_some_and(|n| n > 0) || self.hlada_i(i);
         match &self.volby {
-            Some(v) => tz::aktivne(&self.zoznamy, |i| self.pocet(i), self.den(), v, self.jazyk),
+            Some(v) => tz::aktivne_v_menu(&self.zoznamy, v_menu, self.den(), v, self.jazyk),
             None => Vec::new(),
         }
     }
@@ -356,7 +383,8 @@ impl TematickeS3 {
                 .map(|(i, z)| orchidea_tv::s3::nastavenia::TematickyRiadok {
                     nadpis: z.nadpis_v(self.jazyk).to_string(),
                     zapnuty: v.zapnuty(&z.kluc()),
-                    stav: tz::stav_zoznamu(z, self.pocet(i), d),
+                    // H392: zoznam, ktorý sa ešte hľadá, je „hľadá sa“ aj s prázdnym rýchlym výsledkom
+                    stav: tz::stav_zoznamu(z, self.pocet(i).filter(|&n| n > 0 || !self.hlada_i(i)), d),
                     stale: z.obdobie == tz::ObdobieZoznamu::Stale,
                 })
                 .collect(),
@@ -407,6 +435,7 @@ pub(crate) mod skusky {
                 .iter()
                 .map(|(m, n)| (m.to_string(), (0..*n).map(|i| format!("{m}-{i}")).collect()))
                 .collect(),
+            hlada: Vec::new(),
         }
     }
 
@@ -438,7 +467,7 @@ pub(crate) mod skusky {
     fn h214_blok_z_verejnych_zoznamov() {
         let den = Den::novy(2026, 12, 20);
         let mut t = TematickeS3::na_skusku(Some(Default::default()), skusobne(), None, Some(den));
-        assert!(t.nadpisy().is_empty(), "párovanie ešte nie je");
+        assert_eq!(t.nadpisy(), ["Vianoce", "Zima"], "H392: párovanie ešte nie je – názvy hneď");
         let n = t.nastavenia();
         let stavy: Vec<tz::StavPravidla> = n.zoznamy.iter().map(|r| r.stav).collect();
         use tz::StavPravidla as S;
@@ -463,18 +492,66 @@ pub(crate) mod skusky {
         assert!(t.prepocitaj());
         assert_eq!(t.nadpisy(), ["Zima"]);
         assert!(!t.nastavenia().zoznamy[0].zapnuty && t.zmen_zoznam(9, false).is_none());
-        // jar – zoznam JAR ešte nespárovaný (iný deň) → nič; neznámy čas → nič
+        // jar – zoznam JAR ešte nespárovaný (iný deň) → H392: hľadá sa, názov hneď; neznámy čas → len stále (tu nie sú)
         t.pevny_den = Some(Some(Den::novy(2027, 4, 1)));
-        assert!(t.prepocitaj() && t.nadpisy().is_empty());
+        assert!(t.prepocitaj());
+        assert_eq!(t.nadpisy(), ["Jar"]);
         t.pevny_den = Some(None);
-        assert!(!t.prepocitaj());
+        assert!(t.prepocitaj() && t.nadpisy().is_empty());
         assert!(!t.treba_volby());
         assert!(TematickeS3::na_skusku(None, skusobne(), None, Some(den)).treba_volby());
         // voľby z karty prídu neskôr → blok
         let mut t = TematickeS3::na_skusku(None, skusobne(), Some(sparovane(den, &[("ZIMA", 1)])), Some(den));
         assert!(t.nadpisy().is_empty());
         assert!(t.nastav_volby(Default::default()));
-        assert_eq!(t.nadpisy(), ["Zima"]);
+        assert_eq!(t.nadpisy(), ["Vianoce", "Zima"], "H392: Vianoce vo výsledku ešte nie sú – hľadajú sa");
+    }
+
+    /// **H392 (vlastník 23. 12. 19:40: „Názvy zoznamov nech ukáže hneď a potom tam priradí jednotlivé položky“):**
+    /// pred párovaním všetky zoznamy v období (aj prázdne – hľadajú sa); rýchly výsledok (knižnica ešte nie je celá)
+    /// – prázdny hľadaný ostáva v menu so stavom „hľadá sa“, položky pribúdajú; po celej knižnici sa prázdny skryje;
+    /// zoznam z posledného výsledku (prázdny) sa neukáže znova. Bez času zo siete len stále zoznamy.
+    #[test]
+    fn h392_nazvy_hned_polozky_potom() {
+        use tz::StavPravidla as S;
+        let zoznamy = tz::verejne_z_textov(
+            "VIANOCE | Vianoce | advent–8.1.\nZIMA | Zima | 1.12.–jar-1\nZLATY | ZLATÝ FOND | stále\n",
+            |_| Some("film | tmdb:1 | imdb:- | A | 2000\n"),
+        )
+        .viditelne();
+        let den = Den::novy(2026, 12, 23);
+        let mut t = TematickeS3::na_skusku(Some(Default::default()), zoznamy.clone(), None, Some(den));
+        assert_eq!(t.nadpisy(), ["Vianoce", "Zima", "ZLATÝ FOND"], "názvy hneď, ešte bez párovania");
+        assert!(t.hlada("ZIMA") && t.polozky("ZIMA").is_none());
+        // rýchly výsledok z označení: Vianoce 2, Zima ešte nič (hľadá sa), ZLATÝ FOND 1
+        let mut rychly = sparovane(den, &[("VIANOCE", 2), ("ZIMA", 0), ("ZLATY", 1)]);
+        rychly.hlada = vec!["VIANOCE".into(), "ZIMA".into(), "ZLATY".into()];
+        assert!(!t.nastav_sparovane(rychly.clone()), "menu sa nemení – názvy už sú");
+        assert_eq!(t.nadpisy(), ["Vianoce", "Zima", "ZLATÝ FOND"]);
+        assert_eq!(t.polozky("VIANOCE").map(<[String]>::len), Some(2));
+        assert!(t.hlada("ZIMA") && t.hlada("VIANOCE"));
+        let stavy: Vec<S> = t.nastavenia().zoznamy.iter().map(|r| r.stav).collect();
+        assert_eq!(stavy, [S::Teraz, S::Hlada, S::Teraz], "prázdny hľadaný – hľadá sa");
+        assert!(t.popis().contains("hľadá sa 3"), "{}", t.popis());
+        // celá knižnica: Zima prázdna → preč z menu
+        assert!(t.nastav_sparovane(sparovane(den, &[("VIANOCE", 3), ("ZIMA", 0), ("ZLATY", 1)])));
+        assert_eq!(t.nadpisy(), ["Vianoce", "ZLATÝ FOND"]);
+        assert!(!t.hlada("ZIMA") && !t.hlada("VIANOCE"));
+        let stavy: Vec<S> = t.nastavenia().zoznamy.iter().map(|r| r.stav).collect();
+        assert_eq!(stavy, [S::Teraz, S::BezZoznamu, S::Teraz]);
+        // ďalší deň: rýchly výsledok nesie zoznamy posledného výsledku bez zmeny (Zima prázdna, nehľadá sa) – menu to isté
+        let mut dalsi = sparovane(den, &[("VIANOCE", 3), ("ZIMA", 0), ("ZLATY", 1)]);
+        dalsi.hlada = Vec::new();
+        assert!(!t.nastav_sparovane(dalsi));
+        // bez času zo siete len stály zoznam (sezónne s časom)
+        t.pevny_den = Some(None);
+        assert!(t.prepocitaj());
+        assert_eq!(t.nadpisy(), ["ZLATÝ FOND"]);
+        let mut bez_casu = TematickeS3::na_skusku(Some(Default::default()), zoznamy, None, None);
+        assert_eq!(bez_casu.nadpisy(), ["ZLATÝ FOND"], "bez času zo siete len stále zoznamy");
+        bez_casu.pevny_den = Some(Some(den));
+        assert!(bez_casu.prepocitaj());
+        assert_eq!(bez_casu.nadpisy(), ["Vianoce", "Zima", "ZLATÝ FOND"], "čas prišiel – sezónne pribudnú");
     }
 
     /// **H352:** stále zoznamy ZLATÝ FOND CZ/SK a ROZPRÁVKY (česky POHÁDKY) – v menu za sezónnymi, len s titulom

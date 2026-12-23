@@ -274,6 +274,13 @@ impl PamatKniznicS3 {
         self.vnutro().zoznamy.tituly.clear();
     }
 
+    /// **H392:** zabudne tituly verejných zoznamov (`verejny:…`) – prišiel nový výsledok párovania; ďalšie otvorenie
+    /// zoznamu ich vypýta od vlákna (Moje zoznamy ostanú).
+    pub fn zabudni_tituly_verejnych(&self) {
+        let p = orchidea_tv::s3::tematicke::PREDPONA_ID;
+        self.vnutro().zoznamy.tituly.retain(|t| !t.0.starts_with(p));
+    }
+
     /// Tituly zoznamu `id`, kým platia – kópia a vek.
     pub fn tituly(&self, id: &str) -> Option<(Duration, lyra_s3::StranaPoloziek)> {
         self.vnutro().zoznamy.tituly(id).map(|(vek, s)| (vek, s.clone()))
