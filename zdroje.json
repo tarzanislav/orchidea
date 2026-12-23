@@ -401,6 +401,14 @@
       "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz, vlastné HTTPS (orchidea-siet) a rozbor JSON vlastným kódom"
     },
     {
+      "meno": "Wikidata – krajiny pôvodu filmov a seriálov zabudované v systéme (TMDB P4947/P4983, IMDb P345 → P495 → P297, pri bývalom štáte P773)",
+      "trieda": "B",
+      "licencia": "CC0 1.0 (voľné dielo) – dáta",
+      "kde": "sklenik/klic/data/krajiny-wikidata.bin (binárna tabuľka, tvar v sklenik/klic/src/krajiny_wikidata.rs), vytvára nastroje/krajiny_wikidata.py v CI (.github/workflows/udaje-krajiny.yml; vydanie udaje-krajiny s TSV druh|tmdb|imdb|kódy – dátum a počty v hlavičke); uvedenie zdroja na TV: Nastavenia („Krajina pôvodu: Wikidata (CC0) – www.wikidata.org“)",
+      "ucel": "H385: filter Krajina pôvodu v Náhodnom výbere S3 aj na krabičke bez zberača (u používateľa) – KLÍČ hľadá krajinu titulu v tabuľke podľa TMDB, inak IMDb; len Wikidata – z API TMDB ani z dátových súborov IMDb nič (posudok Fable H380, 23. 12. 2026)",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz a spracovanie vlastným nástrojom"
+    },
+    {
       "meno": "TMDB (The Movie Database) – API v3: GET /3/movie/{id} (origin_country, production_countries[].iso_3166_1) a GET /3/tv/{id} (origin_country) – krajina pôvodu titulov, ktoré Wikidata nemá",
       "trieda": "B",
       "licencia": "podmienky používania API TMDB (bezplatný kľúč vlastníka, uvedenie zdroja „This product uses the TMDB API but is not endorsed or certified by TMDB.“; logo TMDB sa zatiaľ nepoužíva)",
