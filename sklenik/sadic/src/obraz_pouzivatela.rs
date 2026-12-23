@@ -117,7 +117,8 @@ pub fn text_nastavenia(povodny: &str, volby: &Volby) -> String {
 
 /// **H370 – nastavenia obrazu u používateľa na predvyplnenie okna** pri výbere `…-pouzivatel.img`: jazyk krabičky,
 /// otázka na hlásenia chýb, obec ([`crate::kluc_pouzivatela::SUBOR_POLOHY`] v obraze), adresa servera S3 a či je
-/// zadané IPTV (hodnoty IPTV nie – heslo sa nikdy neukazuje). `Debug` obsah skryje.
+/// zadané IPTV. **H377:** aj adresa servera IPTV a používateľ (okno ich ukáže ako S3 – vlastník 23. 12.: „vyplnilo
+/// iba server S3, IPTV prázdne“); heslo IPTV nikdy – len či je v obraze. `Debug` obsah skryje.
 #[derive(Clone, PartialEq)]
 pub struct ZObrazu {
     pub jazyk: String,
@@ -125,6 +126,12 @@ pub struct ZObrazu {
     pub poloha: Option<kp::Poloha>,
     pub s3_adresa: Option<String>,
     pub iptv: bool,
+    /// **H377:** adresa servera Xtream alebo zoznamu M3U v obraze (len do poľa okna, nikdy do denníka ani hlášok)
+    pub iptv_adresa: Option<String>,
+    /// **H377:** používateľ Xtream v obraze (len do poľa okna)
+    pub iptv_meno: Option<String>,
+    /// **H377:** je v obraze heslo IPTV (hodnota sa nečíta do okna nikdy)
+    pub iptv_heslo: bool,
     /// **H372:** polia `API-TOKENY.TXT` s hodnotou v obraze (len mená) – pri zápise kľúča ich hodnota z okna prepíše,
     /// len keď ich používateľ v okne zmenil ([`crate::kluc_pouzivatela::ponechaj_z_obrazu`])
     pub polia: Vec<&'static str>,
@@ -165,8 +172,33 @@ pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
         poloha,
         s3_adresa: tokeny.hodnota("s3_adresa").map(str::to_string),
         iptv: crate::kluc_pouzivatela::POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
+        iptv_adresa: tokeny.hodnota("iptv_adresa").map(str::to_string),
+        iptv_meno: tokeny.hodnota("iptv_meno").map(str::to_string),
+        iptv_heslo: tokeny.hodnota("iptv_heslo").is_some(),
         polia: tokeny.vyplnene(),
     })
+}
+
+/// **H377 – IPTV z obrazu viditeľne v okne:** text polí „IPTV – server“ a „používateľ“ hlavnej záložky pri obraze
+/// u používateľa s IPTV (prázdny reťazec = hodnota v obraze nie je, napr. zoznam M3U bez používateľa); heslo do poľa
+/// nikdy (pole ostane prázdne s nápovedou [`napovedy_iptv`]). Obraz bez IPTV → `None` (polia sa nemenia). Zásada
+/// ostáva: pole, ktoré používateľ nezmenil, sa pri zápise neberie z okna, ale z obrazu (`iptv_ostava_z_obrazu`
+/// v okne); prázdne pole nič neprepíše.
+pub fn iptv_do_okna(z: &ZObrazu) -> Option<[String; 2]> {
+    z.iptv.then(|| [z.iptv_adresa.clone().unwrap_or_default(), z.iptv_meno.clone().unwrap_or_default()])
+}
+
+/// **H377:** kľúče textov nápovedy (sivý text v prázdnom poli) pre polia IPTV hlavnej záložky v poradí
+/// [`crate::kluc_pouzivatela::POLIA_IPTV`]: bez obrazu u používateľa s IPTV bežné; s ním „zadané v obraze“ a pri
+/// hesle „●●●●●● (v obraze)“ – len ak tú hodnotu obraz naozaj má.
+pub fn napovedy_iptv(z: Option<&ZObrazu>) -> [&'static str; 3] {
+    let bezne = ["okno.napoveda.iptv_adresa", "okno.napoveda.iptv_meno", "okno.napoveda.iptv_heslo"];
+    let Some(z) = z.filter(|z| z.iptv) else { return bezne };
+    [
+        if z.iptv_adresa.is_some() { "okno.napoveda.iptv_v_obraze" } else { bezne[0] },
+        if z.iptv_meno.is_some() { "okno.napoveda.iptv_v_obraze" } else { bezne[1] },
+        if z.iptv_heslo { "okno.napoveda.iptv_heslo_v_obraze" } else { bezne[2] },
+    ]
 }
 
 /// **H370:** [`nacitaj_z_obrazu`] zo súboru – len `.img` (ZIP by sa musel celý rozbaliť; obraz u používateľa je vždy
@@ -860,6 +892,32 @@ mod skusky {
     /// **H370 – načítanie z obrazu u používateľa:** jazyk `cs`, obec (POLOHA.TXT), otázka na hlásenia, S3 a IPTV
     /// z „Pre používateľa“ sa pri výbere obrazu prečítajú späť; Zapisovač v slovenčine zapíše `cs`, kým sa pole Jazyk
     /// nezmenilo; IPTV z okna (napr. z DPAPI) obraz neprepíše, kým ho používateľ nezmení. Obraz vlastníka → nič.
+    /// H377: kľúče nápoved IPTV z [`napovedy_iptv`] sú v katalógu textov vo všetkých jazykoch.
+    #[test]
+    fn h377_napovedy_iptv_su_v_katalogu() {
+        let z = ZObrazu {
+            jazyk: "sk".into(),
+            hlasenia_von: false,
+            poloha: None,
+            s3_adresa: None,
+            iptv: true,
+            iptv_adresa: Some("http://iptv.example".into()),
+            iptv_meno: Some("m".into()),
+            iptv_heslo: true,
+            polia: Vec::new(),
+        };
+        assert_eq!(iptv_do_okna(&z), Some(["http://iptv.example".to_string(), "m".to_string()]));
+        for k in napovedy_iptv(Some(&z)).into_iter().chain(napovedy_iptv(None)) {
+            for j in crate::texty::Jazyk::VSETKY {
+                assert_ne!(crate::texty::text(j, k), "?", "{k}");
+            }
+        }
+        assert!(
+            crate::texty::text(crate::texty::Jazyk::Sk, "okno.napoveda.iptv_heslo_v_obraze")
+                .contains("v obraze")
+        );
+    }
+
     #[test]
     fn h370_nacitanie_z_obrazu() {
         use crate::kluc_pouzivatela as kl;
@@ -889,6 +947,14 @@ mod skusky {
         assert_eq!(z.jazyk, "cs");
         assert!(z.hlasenia_von && z.iptv);
         assert_eq!(z.s3_adresa.as_deref(), Some("http://server.example:8096"));
+        // H377: adresa IPTV do poľa okna (ako S3), používateľ v obraze nie je, heslo nikdy – len nápoveda „●●●●●●“
+        assert_eq!(iptv_do_okna(&z), Some(["http://iptv.example:8080".to_string(), String::new()]));
+        assert!(z.iptv_heslo);
+        assert_eq!(
+            napovedy_iptv(Some(&z)),
+            ["okno.napoveda.iptv_v_obraze", "okno.napoveda.iptv_meno", "okno.napoveda.iptv_heslo_v_obraze"]
+        );
+        assert!(!format!("{z:?}").contains("iptv.example"), "Debug bez adresy IPTV");
         let p = z.poloha.as_ref().expect("obec v obraze");
         assert_eq!(kl::obec_z_polohy(kl::OBCE, p).map(|o| o.popis()), Some(obec.popis()));
         let ladenie = format!("{z:?}");
@@ -907,6 +973,10 @@ mod skusky {
         uprav(&mut g, None, None, &Volby::hlasenia(false), 0).unwrap();
         let z = nacitaj_z_obrazu(&mut g).unwrap();
         assert!(z.poloha.is_none() && !z.iptv && !z.hlasenia_von && z.s3_adresa.is_none());
+        // H377: obraz bez IPTV – polia okna sa nemenia, bežné nápovedy
+        assert_eq!(iptv_do_okna(&z), None);
+        assert_eq!(napovedy_iptv(Some(&z)), napovedy_iptv(None));
+        assert_eq!(napovedy_iptv(None)[2], "okno.napoveda.iptv_heslo");
         let povodny = sklenik_karta::NastavenieZariadenia::z_textu(
             &sklenik_karta::citaj_nastavenie(&mut Cursor::new(sklenik_karta::skusobny_obraz(80))).unwrap(),
         )
