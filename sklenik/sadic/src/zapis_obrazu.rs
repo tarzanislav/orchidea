@@ -95,7 +95,7 @@ fn spusti() -> crate::Vysledok<()> {
     match v.as_slice() {
         #[cfg(windows)]
         [] => std::process::exit(crate::zapis_obrazu_okno::spusti(a.dovol_virtualny)),
-        ["zoznam"] => crate::platforma::zoznam(a.dovol_virtualny),
+        ["zoznam"] => zoznam(a.dovol_virtualny),
         [cesta, d] if !cesta.starts_with('-') => zapis(cesta, crate::cislo_disku(d)?, &a),
         _ => {
             println!("{}", if texty::jazyk_systemu() == Jazyk::En { POMOC_EN } else { POMOC });
@@ -261,6 +261,42 @@ pub fn najdi_obraz(miesta: &[PathBuf]) -> Option<PathBuf> {
 }
 
 // ---- disky a chyby ----
+
+/// **Najväčší USB disk, ktorý sa hlási ako pevný** (nevymeniteľné médium), a Zápis obrazu ho ešte ponúkne: niektoré
+/// rýchle USB kľúče sa tak hlásia (aj 256 GB). Väčší pevný USB disk je takmer iste zálohovací disk alebo SSD v puzdre
+/// človeka, ktorý program dostal – ten sa neponúkne nikdy (Zapisovač vlastníka ho ponúka, Zápis obrazu nie).
+pub const NAJVACSI_PEVNY: u64 = 300_000_000_000;
+
+/// **Smie Zápis obrazu písať na tento disk?** Poistky Zapisovača ([`disk::posud`]: len SD karty a USB disky, disk so
+/// systémom nikdy) a navyše žiadny veľký pevný USB disk ([`NAJVACSI_PEVNY`]). Platí v okne (zoznam) aj v jadre zápisu.
+pub fn posud_kluca(d: &InfoDisku, dovol_virtualny: bool) -> Result<(), String> {
+    disk::posud(d, dovol_virtualny)?;
+    if d.zbernica != Zbernica::Virtualna && !d.vymenitelny && d.velkost > NAJVACSI_PEVNY {
+        return Err(format!(
+            "pevný USB disk väčší ako {} (napr. zálohovací disk) – Zápis obrazu zapisuje len na USB kľúče a SD karty",
+            disk::velkost(NAJVACSI_PEVNY)
+        ));
+    }
+    Ok(())
+}
+
+/// Príkaz `orchidea-zapis zoznam`: disky počítača a či na ne smie Zápis obrazu písať ([`posud_kluca`]).
+#[cfg(windows)]
+fn zoznam(dovol_virtualny: bool) -> crate::Vysledok<()> {
+    for d in crate::windows::disky() {
+        let verdikt = match posud_kluca(&d, dovol_virtualny) {
+            Ok(()) => "✅ smie sa zapisovať".to_string(),
+            Err(e) => format!("⛔ {e}"),
+        };
+        println!("disk {}: {}  {verdikt}", d.cislo, popis_disku(Jazyk::Sk, &d));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn zoznam(_: bool) -> crate::Vysledok<()> {
+    Err(crate::Chyba(1, t(Jazyk::Sk, "zapis.len_windows").into()))
+}
 
 /// Disk v zozname okna: model – veľkosť (zbernica) v jazyku okna (texty zberníc z katalógu Zapisovača).
 pub fn popis_disku(j: Jazyk, d: &InfoDisku) -> String {
@@ -646,6 +682,60 @@ mod skusky {
             popis_disku(Jazyk::En, &info("Card", 64_000_000_000, Zbernica::Sd)),
             "Card – 64.0 GB (SD card)"
         );
+    }
+
+    /// Zoznam Zápisu obrazu: poistky Zapisovača a navyše nikdy veľký pevný USB disk (zálohovací disk človeka).
+    #[test]
+    fn h390_len_kluce_a_karty() {
+        let gb = 1_000_000_000;
+        let kluc = |velkost, zbernica, vymenitelny, systemovy| InfoDisku {
+            cislo: 2,
+            model: "x".into(),
+            velkost,
+            zbernica,
+            vymenitelny,
+            systemovy,
+        };
+        assert!(posud_kluca(&kluc(32 * gb, Zbernica::Usb, true, false), false).is_ok(), "USB kľúč");
+        assert!(posud_kluca(&kluc(64 * gb, Zbernica::Sd, true, false), false).is_ok(), "SD karta");
+        assert!(
+            posud_kluca(&kluc(256 * gb, Zbernica::Usb, false, false), false).is_ok(),
+            "rýchly kľúč hlásený ako pevný"
+        );
+        assert!(
+            posud_kluca(&kluc(320 * gb, Zbernica::Usb, false, false), false).is_err(),
+            "pevný USB disk 320 GB"
+        );
+        assert!(
+            posud_kluca(&kluc(2000 * gb, Zbernica::Usb, false, false), false).is_err(),
+            "zálohovací disk"
+        );
+        assert!(
+            posud_kluca(&kluc(512 * gb, Zbernica::Usb, true, false), false).is_ok(),
+            "veľký vymeniteľný kľúč"
+        );
+        assert!(
+            posud_kluca(&kluc(32 * gb, Zbernica::Usb, true, true), true).is_err(),
+            "disk so systémom nikdy"
+        );
+        assert!(
+            posud_kluca(&kluc(512 * gb, Zbernica::Nvme, false, false), true).is_err(),
+            "vnútorný disk nikdy"
+        );
+        assert!(
+            posud_kluca(&kluc(512 * gb, Zbernica::Sata, true, false), true).is_err(),
+            "vnútorný SATA nikdy"
+        );
+        assert!(
+            posud_kluca(&kluc(gb, Zbernica::Virtualna, false, false), false).is_err(),
+            "VHD len pri skúške"
+        );
+        assert!(
+            posud_kluca(&kluc(2 * gb, Zbernica::Virtualna, false, false), true).is_ok(),
+            "VHD pri skúške"
+        );
+        let e = posud_kluca(&kluc(1000 * gb, Zbernica::Usb, false, false), false).unwrap_err();
+        assert!(e.contains("300.0 GB") && e.contains("USB kľúče a SD karty"), "{e}");
     }
 
     /// Chyby jadra jednou vetou: známe prípady vlastnou vetou (a podrobnosti), hlášky kľúča H371/H377 preložené.

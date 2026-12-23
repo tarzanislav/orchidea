@@ -1017,6 +1017,11 @@ mod platforma {
             );
         }
         let d = povolene(u.disk, u.dovol_virtualny)?;
+        // H390: Zápis obrazu navyše nikdy na veľký pevný USB disk (zálohovací disk človeka, ktorý program dostal)
+        if presne {
+            crate::zapis_obrazu::posud_kluca(&d, u.dovol_virtualny)
+                .map_err(|e| Chyba(2, format!("na disk {} sa nezapisuje: {e}", u.disk)))?;
+        }
         if dlzka > d.velkost {
             return Err(Chyba(
                 2,

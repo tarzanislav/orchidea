@@ -1239,6 +1239,12 @@ jobs:
             return @{ kod = $k; vystup = $v }
           }
           $sumar = @()
+          # práva správcu: výzva UAC hneď pri spustení (manifest requireAdministrator), nie pád uprostred zápisu
+          foreach ($exe in $s, $z) {
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+            if (-not $text.Contains("requireAdministrator")) { throw "${exe}: manifest bez requireAdministrator" }
+          }
+          $sumar += "- H390 orchidea-zapis.exe: manifest requireAdministrator (výzva UAC pri spustení)"
           $pomoc = & $z --help | Out-String
           if ($LASTEXITCODE -or $pomoc -notmatch 'orchidea-zapis zoznam') { throw "pomoc Zápisu obrazu" }
           & $z zoznam --dovol-virtualny

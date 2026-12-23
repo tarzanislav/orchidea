@@ -466,7 +466,11 @@ fn stav_pripravy(s: &Stav) {
 fn nacitaj_disky(s: &mut Stav) {
     let zoznam = prvok(s.hwnd, ID_KLUC);
     let predtym = vybrany_disk(s).map(|d| d.cislo);
-    s.disky = platforma::povolene_disky(s.dovol_virtualny);
+    // poistky Zapisovača a navyše žiadny veľký pevný USB disk (zálohovací disk človeka)
+    s.disky = platforma::povolene_disky(s.dovol_virtualny)
+        .into_iter()
+        .filter(|d| zo::posud_kluca(d, s.dovol_virtualny).is_ok())
+        .collect();
     // SAFETY: zoznam je náš prvok; reťazce žijú počas volania.
     unsafe {
         SendMessageW(zoznam, CB_RESETCONTENT, 0, 0);
