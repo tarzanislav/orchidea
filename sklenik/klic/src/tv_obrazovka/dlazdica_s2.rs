@@ -8,6 +8,8 @@
 //! - **OK na dlaždici bez aplikácie na karte** → krátky oznam (C `orchidea_tv::oznam`), čo treba urobiť (Zapisovač →
 //!   Pripraviť hybrid); OK, Späť aj Domov ho zavrú. Mená aplikácií nikde – len texty katalógu.
 //! - Do denníka len áno/nie.
+//! - **H391 (vlastník 23. 12.):** obraz u používateľa B (`pouzivatel_dlazdica=s2` – iba S2 + IPTV) dlaždicu S2 má,
+//!   ale len s aplikáciou na kľúči (hybridný obraz a balík) – [`je_dlazdica_pre`].
 
 use super::{
     KoniecSetrica, KrokObrazu, Obrazovka, Vstup, kluce_vstupu, prijmi, setric_nad_relaciou, zhasni_relaciu,
@@ -47,9 +49,32 @@ pub(super) fn nastav(je: bool) -> bool {
 }
 
 /// Je na Domove dlaždica S2 – aplikácia na karte (hybrid a balík) alebo S2 nastavené v `_domov/S2`? **H340:** v obraze
-/// u používateľa (`rezim=pouzivatel`) nikdy – iba S3, nič, čo by mýlilo.
+/// u používateľa A (`rezim=pouzivatel`, S3 + IPTV) nikdy – nič, čo by mýlilo. **H391:** v obraze u používateľa B
+/// (`pouzivatel_dlazdica=s2`) áno, ale len s aplikáciou na kľúči ([`je_dlazdica_pre`]).
 pub(super) fn je_dlazdica() -> bool {
-    !super::obraz_u_pouzivatela() && (super::je_aplikacia_hybridu() || zo_zberaca())
+    je_dlazdica_pre(super::druh_obrazu_pouzivatela(), super::je_aplikacia_hybridu(), zo_zberaca())
+}
+
+/// **H391 – rozhodnutie o dlaždici S2** podľa druhu obrazu (`None` = krabička vlastníka), aplikácie hybridu na
+/// karte (obraz hybridu a balík `.deb`) a S2 nastaveného v `_domov/S2`:
+///
+/// - krabička vlastníka: aplikácia na karte **alebo** S2 v `_domov/S2` (H242 – bez aplikácie OK ukáže oznam, čo
+///   urobiť v Zapisovači);
+/// - obraz u používateľa A (S3 + IPTV): nikdy (H340);
+/// - obraz u používateľa B (iba S2 + IPTV): **len s aplikáciou na kľúči** – meno a ikonu dá balík `_domov` (S2), ale
+///   bez hybridu by OK ukázal len technický oznam o Zapisovači, ktorý u používateľa nikomu nepomôže; vtedy na Domove
+///   ostane IPTV.
+pub(super) fn je_dlazdica_pre(
+    druh: Option<sklenik_karta::DlazdicaPouzivatela>,
+    aplikacia_na_karte: bool,
+    nastavene_v_domove: bool,
+) -> bool {
+    use sklenik_karta::DlazdicaPouzivatela as D;
+    match druh {
+        None => aplikacia_na_karte || nastavene_v_domove,
+        Some(D::S3) => false,
+        Some(D::S2) => aplikacia_na_karte,
+    }
 }
 
 /// **Oznam „aplikácia nie je na karte“** nad Domovom – vlastná krátka slučka bez časovača (šetrič a zhasnutie
@@ -134,5 +159,17 @@ mod skusky {
         assert!(nastavene(Some(&DlazdiceZberaca { s2: meno, s3: Pole::default() })));
         let ikona = Pole { meno: None, ikona: Some(vec![1, 2, 3]) };
         assert!(nastavene(Some(&DlazdiceZberaca { s2: ikona, s3: Pole::default() })));
+    }
+
+    /// **H391:** krabička vlastníka ako doteraz (H37, H242), obraz u používateľa A nikdy, B len s aplikáciou na kľúči.
+    #[test]
+    fn h391_dlazdica_s2_podla_druhu_obrazu() {
+        use sklenik_karta::DlazdicaPouzivatela as D;
+        for (aplikacia, domov) in [(false, false), (true, false), (false, true), (true, true)] {
+            let p = format!("aplikácia {aplikacia}, _domov/S2 {domov}");
+            assert_eq!(je_dlazdica_pre(None, aplikacia, domov), aplikacia || domov, "vlastník – {p}");
+            assert!(!je_dlazdica_pre(Some(D::S3), aplikacia, domov), "A – {p}");
+            assert_eq!(je_dlazdica_pre(Some(D::S2), aplikacia, domov), aplikacia, "B – {p}");
+        }
     }
 }

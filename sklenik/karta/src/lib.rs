@@ -733,6 +733,44 @@ pub struct NastavenieZariadenia {
     /// (monotónne hodiny namiesto hodín zvuku) – porovnanie, či vynechávanie súvisí s hodinami zvuku. Chýba aj `nie`
     /// = so zvukom; pri obraze u používateľa vždy `nie`. Do šablóny sa nepíše (4 KB).
     pub film_bez_zvuku: Option<bool>,
+    /// **H391 – druh obrazu u používateľa** (`pouzivatel_dlazdica=s3|s2`, vlastník 23. 12.): čo je na Domove popri
+    /// IPTV – `s3` (aj keď riadok chýba) = A, server médií S3 (Kinovna) ako doteraz; `s2` = B, iba dlaždica S2 (meno
+    /// a ikona z balíka `_domov`, aplikácia hybridu na kľúči), bez S3. Platí len pri `rezim=pouzivatel` – krabičky
+    /// vlastníka majú vždy predvolené (nemení sa im nič). Píše ho Zapisovač („Pre používateľa“); do šablóny sa nepíše
+    /// (4 KB).
+    pub pouzivatel_dlazdica: DlazdicaPouzivatela,
+}
+
+/// **H391:** riadok SKLENIK.TXT s druhom obrazu u používateľa ([`NastavenieZariadenia::pouzivatel_dlazdica`]).
+pub const POUZIVATEL_DLAZDICA: &str = "pouzivatel_dlazdica";
+
+/// **H391:** druh obrazu u používateľa – ktorá aplikácia je na Domove popri IPTV (`pouzivatel_dlazdica=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DlazdicaPouzivatela {
+    /// A – server médií S3 (Kinovna) + IPTV; predvolené, aj keď riadok chýba.
+    #[default]
+    S3,
+    /// B – iba S2 (aplikácia hybridného obrazu na kľúči) + IPTV, bez S3.
+    S2,
+}
+
+impl DlazdicaPouzivatela {
+    /// Hodnota riadku (`s3`, `s2`).
+    pub fn kod(self) -> &'static str {
+        match self {
+            DlazdicaPouzivatela::S3 => "s3",
+            DlazdicaPouzivatela::S2 => "s2",
+        }
+    }
+
+    /// Rozbor hodnoty (`s3`, `s2`, aj veľkými písmenami); iné = `None`.
+    pub fn z_textu(v: &str) -> Option<DlazdicaPouzivatela> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "s3" => Some(DlazdicaPouzivatela::S3),
+            "s2" => Some(DlazdicaPouzivatela::S2),
+            _ => None,
+        }
+    }
 }
 
 /// **H351:** voľba `obnova_filmu=` v SKLENIK.TXT – podľa čoho sa volí obnova televízora pri filme.
@@ -1088,6 +1126,12 @@ impl NastavenieZariadenia {
                         upozornenia.push(format!("riadok {}: film_bez_zvuku má byť ano alebo nie", i + 1))
                     }
                 },
+                // H391: druh obrazu u používateľa (A = S3 + IPTV, B = S2 + IPTV)
+                POUZIVATEL_DLAZDICA => match DlazdicaPouzivatela::z_textu(v) {
+                    Some(d) => n.pouzivatel_dlazdica = d,
+                    None if v.is_empty() => n.pouzivatel_dlazdica = DlazdicaPouzivatela::S3,
+                    None => upozornenia.push(format!("riadok {}: {k} má byť s3 alebo s2", i + 1)),
+                },
                 "vystup_4k" => match ano_nie(v) {
                     Some(m) => n.vystup_4k = Some(m),
                     None => upozornenia.push(format!("riadok {}: vystup_4k má byť ano alebo nie", i + 1)),
@@ -1231,8 +1275,12 @@ impl NastavenieZariadenia {
     ///   odomykania zdrojov a opráv;
     /// - **predvolené** (riadok v súbore má prednosť): Domov, jazyk [`POUZIVATEL_JAZYK`], šetrič po
     ///   [`POUZIVATEL_ZHASNI_MIN`] min, vypnutie obrazu po [`POUZIVATEL_VYPNI_MIN`] min.
+    /// - **H391:** [`NastavenieZariadenia::pouzivatel_dlazdica`] platí len tu; bez `rezim=pouzivatel` je vždy
+    ///   predvolené (A).
     pub fn uplatni_rezim_pouzivatela(&mut self) {
         if !self.pouzivatel {
+            // H391: druh obrazu u používateľa krabičku vlastníka nemení (S2 a S3 tam riadi karta a zberač)
+            self.pouzivatel_dlazdica = DlazdicaPouzivatela::S3;
             return;
         }
         self.zberac = None;
@@ -1996,6 +2044,38 @@ mod skusky {
         assert!(!blok_prepinacov().contains("rezim"));
         assert!(
             rezim_pouzivatela_v_texte("# x\nrezim=pouzivatel\n") && !rezim_pouzivatela_v_texte("meno=a\n")
+        );
+    }
+
+    /// **H391:** druh obrazu u používateľa – chýbajúci riadok aj `s3` = A, `s2` = B; zlá hodnota = upozornenie a A;
+    /// krabička vlastníka (bez `rezim=pouzivatel`) ostáva vždy A; do šablóny sa nepíše.
+    #[test]
+    fn h391_druh_obrazu_pouzivatela() {
+        use DlazdicaPouzivatela as D;
+        let z = NastavenieZariadenia::z_textu("rezim=pouzivatel\n").0;
+        assert_eq!(z.pouzivatel_dlazdica, D::S3, "riadok chýba = A");
+        for (t, d) in [("s3", D::S3), ("s2", D::S2), ("S2", D::S2), (" s2 ", D::S2), ("", D::S3)] {
+            let (z, u) =
+                NastavenieZariadenia::z_textu(&format!("rezim=pouzivatel\npouzivatel_dlazdica={t}\n"));
+            assert!(u.is_empty(), "{t}: {u:?}");
+            assert_eq!(z.pouzivatel_dlazdica, d, "{t}");
+        }
+        // poradie riadkov nerozhoduje
+        let z = NastavenieZariadenia::z_textu("pouzivatel_dlazdica=s2\nrezim=pouzivatel\n").0;
+        assert_eq!(z.pouzivatel_dlazdica, D::S2);
+        let (z, u) = NastavenieZariadenia::z_textu("rezim=pouzivatel\npouzivatel_dlazdica=s1\n");
+        assert_eq!((z.pouzivatel_dlazdica, u.len()), (D::S3, 1));
+        // krabička vlastníka: riadok nič nemení
+        for t in ["pouzivatel_dlazdica=s2\n", "rezim=vlastnik\npouzivatel_dlazdica=s2\n"] {
+            let (z, u) = NastavenieZariadenia::z_textu(t);
+            assert!(u.is_empty() && !z.pouzivatel, "{t}");
+            assert_eq!(z.pouzivatel_dlazdica, D::S3, "{t}");
+        }
+        assert_eq!((D::S3.kod(), D::S2.kod()), ("s3", "s2"));
+        assert!(D::z_textu(D::S2.kod()) == Some(D::S2) && D::z_textu(D::S3.kod()) == Some(D::S3));
+        assert!(!blok_prepinacov().contains(POUZIVATEL_DLAZDICA));
+        assert!(
+            !Nastavenie { pouzivatel: true, ..Nastavenie::default() }.text().contains(POUZIVATEL_DLAZDICA)
         );
     }
 

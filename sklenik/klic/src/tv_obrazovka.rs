@@ -815,8 +815,16 @@ const ZNACKA_S3_PO_STARTE: &str = "/run/sklenik/s3-po-starte";
 /// S3 – pri štarte Domova a pred návratom z podokna (Nastavenia, S3, Živá TV, Filmy a seriály, šetrič a prebudenie,
 /// film z USB, okno Počasia), teda pred kreslením Domova. Bez dlaždice S3 ostáva doterajšie zameranie
 /// (`Domov::zamer` → `Akcia::Nic`). Po aplikácii hybridu ostáva H37 (jej dlaždica).
+///
+/// **H391:** obraz u používateľa B (iba S2) dlaždicu S3 nemá – zameranie na dlaždicu S2 (ak je).
 fn zamer_s3(d: &mut Domov) -> Akcia {
-    d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::MedialnyServer))
+    zamer_hlavnej(d, ma_dlazdicu_s3(druh_obrazu_pouzivatela()))
+}
+
+/// **H391:** zameranie na hlavnú dlaždicu – S3 (`s3`), inak S2 (obraz u používateľa B).
+fn zamer_hlavnej(d: &mut Domov, s3: bool) -> Akcia {
+    let a = if s3 { Aplikacia::MedialnyServer } else { Aplikacia::Doplnok };
+    d.zamer(orchidea_tv::PrvokDomova::Aplikacia(a))
 }
 
 /// H37: koniec Domova – čítanie balíka zastaviť a počkať naň (oddiel karty sa odpojí, nič neostane pripojené).
@@ -839,6 +847,26 @@ fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<M
         .collect()
 }
 
+/// Hlavné aplikácie Domova v poradí Domova (H253): LÝRA, S3 (ak `s3` – H391: obraz u používateľa B ho nemá), Živá
+/// TV, S2 (ak `s2` – [`dlazdica_s2::je_dlazdica`]), Stav krabičky, Nastavenia.
+fn aplikacie_domova(s3: bool, s2: bool) -> Vec<Aplikacia> {
+    let mut aplikacie = vec![
+        Aplikacia::Lyra,
+        Aplikacia::MedialnyServer,
+        Aplikacia::ZivaTv,
+        Aplikacia::StavKrabicky,
+        Aplikacia::Nastavenia,
+    ];
+    if !s3 {
+        aplikacie.retain(|a| *a != Aplikacia::MedialnyServer);
+    }
+    if s2 {
+        crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
+    }
+    orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut aplikacie);
+    aplikacie
+}
+
 /// Údaje Domova pre tento okamih: hodiny, meniny (A16), zdroje, aplikácie a posledné počasie z vlákna `pocasie`
 /// (pokračovanie doplní A14).
 fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
@@ -850,20 +878,10 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     // ako aplikácia hneď za LÝROU. **H253 (vlastník 12. 12. skúška 16:22–17:40):** dlaždica „Filmy a seriály“
     // (doplnky LÝRY – pozostatok vývoja, to isté čo S3) z hlavných aplikácií preč, na jej miesto Stav krabičky;
     // v paneli Systém ostáva aj on (ako Nastavenia – hlavné aplikácie sú rýchla cesta, Systém celý zoznam)
-    let mut aplikacie = vec![
-        Aplikacia::Lyra,
-        Aplikacia::MedialnyServer,
-        Aplikacia::ZivaTv,
-        Aplikacia::StavKrabicky,
-        Aplikacia::Nastavenia,
-    ];
     // H37: dlaždica aplikácie hybridu (S2); H242: aj keď je S2 len nastavené v `_domov/S2` (bez hybridu na karte);
     // poradie z jediného miesta `ikony_aplikacii::PORADIE_DOMOVA` (H253: LÝRA → S3 → Živá TV → S2 → Web → ostatné)
-    // – Domov ho zaistí aj sám (C)
-    if dlazdica_s2::je_dlazdica() {
-        crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
-    }
-    orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut aplikacie);
+    // – Domov ho zaistí aj sám (C). H391: obraz u používateľa B bez S3
+    let aplikacie = aplikacie_domova(ma_dlazdicu_s3(druh_obrazu_pouzivatela()), dlazdica_s2::je_dlazdica());
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
@@ -5028,8 +5046,23 @@ pub(crate) fn novinka_karty(kluc: &str) -> bool {
 /// **H340:** obraz u používateľa (`rezim=pouzivatel` v SKLENIK.TXT) – prečíta sa raz za proces (mení sa len novým
 /// obrazom).
 pub(crate) fn obraz_u_pouzivatela() -> bool {
-    static POUZIVATEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *POUZIVATEL.get_or_init(|| nastavenie_karty().pouzivatel)
+    druh_obrazu_pouzivatela().is_some()
+}
+
+/// **H391:** druh obrazu u používateľa (`pouzivatel_dlazdica=` – A: S3 + IPTV, B: S2 + IPTV); `None` = krabička
+/// vlastníka. Prečíta sa raz za proces spolu s [`obraz_u_pouzivatela`].
+pub(crate) fn druh_obrazu_pouzivatela() -> Option<sklenik_karta::DlazdicaPouzivatela> {
+    static DRUH: std::sync::OnceLock<Option<sklenik_karta::DlazdicaPouzivatela>> = std::sync::OnceLock::new();
+    *DRUH.get_or_init(|| {
+        let n = nastavenie_karty();
+        n.pouzivatel.then_some(n.pouzivatel_dlazdica)
+    })
+}
+
+/// **H391:** je na Domove dlaždica servera médií S3? Krabička vlastníka a obraz u používateľa A áno, obraz B (iba S2)
+/// nie – vtedy ani skúška spojenia a predohrev S3 po štarte Domova, ani „S3 hneď po štarte“.
+fn ma_dlazdicu_s3(druh: Option<sklenik_karta::DlazdicaPouzivatela>) -> bool {
+    druh != Some(sklenik_karta::DlazdicaPouzivatela::S2)
 }
 
 fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
@@ -7581,11 +7614,21 @@ fn beh(
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
     let tx_dlazdica = odosli.clone();
+    // H391: obraz u používateľa B (iba S2) – bez S3: žiadna skúška spojenia, vlákno ani predohrev (chladný systém)
+    let s3_na_domove = ma_dlazdicu_s3(druh_obrazu_pouzivatela());
+    if !s3_na_domove {
+        println!(
+            "TV S3: obraz u používateľa iba so S2 (H391) – dlaždica S3 nie je, skúška spojenia a predohrev nie"
+        );
+    }
     let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(move || {
         let Some(disk) = crate::s3::disk_karty() else { return };
         let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
         // C 35cf3f7: voľba ľavého menu (ikony / ikony s názvami) – spoločná pre S3, IPTV a doplnky
         crate::s3::nacitaj_lave_menu(&miesto);
+        if !s3_na_domove {
+            return;
+        }
         // vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (S3/APLIKACIA.TXT, S3/IKONA.PNG) – do
         // záznamu len či sú
         if let Ok(k) = crate::s3::dlazdica_z_karty(&miesto)
@@ -7674,7 +7717,7 @@ fn beh(
     // H340: „Spustiť server médií hneď po štarte“ (Nastavenia, predvolene vypnuté) – S3 ako po OK na jeho dlaždici
     // (zameraná je od štartu Domova), raz za beh krabičky
     if s3_po_starte_raz(
-        volby.ulozene.s3_po_starte == Some(true),
+        volby.ulozene.s3_po_starte == Some(true) && s3_na_domove,
         po_hybride || po_merani,
         okno.is_some(),
         Path::new(ZNACKA_S3_PO_STARTE),
@@ -12698,6 +12741,61 @@ mod skusky {
         // iný EDID = iná stupnica (umelý monitor „79 × 0 cm“ → televízor 95 × 54 cm)
         let st = |e: &[u8]| StupnicaTv::pre(&MeraniaObrazovky::z_edid_bloku(e, VelkostPisma::Bezne));
         assert_ne!(st(&umely), st(&tv));
+    }
+
+    /// **H391:** hlavné aplikácie Domova podľa druhu obrazu – krabička vlastníka a obraz u používateľa A ako doteraz
+    /// (S3 + IPTV, S2 podľa `dlazdica_s2`), obraz B iba S2 + IPTV (bez S3); zameranie na S2 namiesto S3; po štarte
+    /// Domova v obraze B žiadna skúška spojenia ani predohrev S3 a ani „S3 hneď po štarte“.
+    #[test]
+    fn h391_aplikacie_domova_podla_druhu_obrazu() {
+        use orchidea_tv::PrvokDomova as P;
+        use sklenik_karta::DlazdicaPouzivatela as D;
+        assert!(ma_dlazdicu_s3(None) && ma_dlazdicu_s3(Some(D::S3)) && !ma_dlazdicu_s3(Some(D::S2)));
+        let dnes = aplikacie_domova(true, false);
+        let mut ocakavane = vec![
+            Aplikacia::Lyra,
+            Aplikacia::MedialnyServer,
+            Aplikacia::ZivaTv,
+            Aplikacia::StavKrabicky,
+            Aplikacia::Nastavenia,
+        ];
+        orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut ocakavane);
+        assert_eq!(dnes, ocakavane, "A a krabička vlastníka bez S2 – ako pred H391");
+        let so_s2 = aplikacie_domova(true, true);
+        assert!(so_s2.contains(&Aplikacia::MedialnyServer) && so_s2.contains(&Aplikacia::Doplnok));
+        let b = aplikacie_domova(false, true);
+        assert!(!b.contains(&Aplikacia::MedialnyServer), "B bez S3: {b:?}");
+        assert!(b.contains(&Aplikacia::Doplnok) && b.contains(&Aplikacia::ZivaTv), "B: S2 + IPTV {b:?}");
+        assert_eq!(b.len(), dnes.len(), "S3 nahradila S2");
+        let bez_hybridu = aplikacie_domova(false, false);
+        assert!(bez_hybridu.contains(&Aplikacia::ZivaTv), "B bez hybridu na kľúči: IPTV ostáva");
+        assert!(
+            !bez_hybridu.contains(&Aplikacia::MedialnyServer) && !bez_hybridu.contains(&Aplikacia::Doplnok)
+        );
+        // zameranie: B na S2, krabička vlastníka a A na S3
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let mut u = udaje(PocasieDomova::Bez);
+        u.aplikacie = b;
+        let mut d = Domov::so_stupnicou(u.clone(), st);
+        d.zamer(P::Pocasie);
+        let _ = zamer_hlavnej(&mut d, false);
+        assert_eq!(d.zamerany(), P::Aplikacia(Aplikacia::Doplnok));
+        u.aplikacie = bez_hybridu;
+        let mut d = Domov::so_stupnicou(u, st);
+        let pred = d.zamerany();
+        assert_eq!(zamer_hlavnej(&mut d, false), Akcia::Nic, "B bez S2 – zameranie ostáva");
+        assert_eq!(d.zamerany(), pred);
+        // zdroj: skúška spojenia a predohrev S3 a „S3 hneď po štarte“ len s dlaždicou S3
+        let zdroj = include_str!("tv_obrazovka.rs");
+        let kod = &zdroj[..zdroj.find("#[cfg(test)]\nmod skusky {").expect("skúšky")];
+        let z = kod.find("crate::s3::nacitaj_lave_menu(&miesto);").expect("ľavé menu");
+        assert!(
+            kod[z..].starts_with(
+                "crate::s3::nacitaj_lave_menu(&miesto);\n        if !s3_na_domove {\n            return;"
+            ),
+            "ľavé menu (aj IPTV) áno, S3 len s dlaždicou"
+        );
+        assert!(kod.contains("volby.ulozene.s3_po_starte == Some(true) && s3_na_domove,"));
     }
 
     /// **H236** (vlastník 12. 12.: „pri návrate z akéhokoľvek podokna kurzor na S3“): zameranie na dlaždicu S3 – zo
