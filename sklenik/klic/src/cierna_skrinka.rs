@@ -1163,12 +1163,20 @@ mod skusky {
         assert!(je_dolezity("TV (A8): Domov skončil n=1 v_okne=1 pauza_s=10 – znova po pauze (H302)"));
         assert!(!je_dolezity("TEPLO_RIADI riadi=max(cip,ddr) cip=60.0"));
         assert!(!je_dolezity("čierna skrinka (H357): zápis zlyhal (chyba)"), "vlastné riadky nie (slučka)");
-        // H381: zdroj filmu, ktorého server na prvú požiadavku s Range poslal 200 – áno; bežný (206) nie
-        let r =
-            "TV FILM_ZDROJ prva_odpoved=200 accept_ranges=bytes range=len_od_nenulovej kontajner=Matroska";
-        assert!(je_dolezity(r));
-        assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
-        assert!(!je_dolezity("TV FILM_ZDROJ prva_odpoved=206 accept_ranges=bytes range=ano kontajner=MP4"));
+        // H381: zdroj filmu, ktorého server na prvú požiadavku s Range poslal 200 – áno; bežný (206) nie. H395: aj
+        // s dĺžkou a kúskami prvej odpovede (server bez dĺžky – filmy IPTV 23. 12.)
+        for r in [
+            "TV FILM_ZDROJ prva_odpoved=200 dlzka=ano chunked=nie accept_ranges=bytes range=len_od_nenulovej \
+             kontajner=Matroska",
+            "TV FILM_ZDROJ prva_odpoved=200 dlzka=nie chunked=ano accept_ranges=- range=nie kontajner=Matroska",
+            "TV FILM_ZDROJ prva_odpoved=200 dlzka=nie chunked=nie accept_ranges=- range=- kontajner=?",
+        ] {
+            assert!(je_dolezity(r), "{r}");
+            assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
+        }
+        assert!(!je_dolezity(
+            "TV FILM_ZDROJ prva_odpoved=206 dlzka=ano chunked=nie accept_ranges=bytes range=ano kontajner=MP4"
+        ));
         assert_eq!(
             pocitadla_riadku("TV (A8): Domov skončil n=3 v_okne=2 pauza_s=40 – znova po pauze (H302)"),
             ["pady_domova"]

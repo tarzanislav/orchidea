@@ -33,7 +33,10 @@ use orchidea_siet::tls::Overovac;
 
 use crate::hls::{self, VolbyHls};
 use crate::http::{KlientHttp, OtvaracHttp};
-use crate::rozsah::{Otvorenie, Ovladanie, VolbyRozsahu, ZdrojRozsahu};
+use crate::rozsah::{
+    BEZ_DLZKY_A_PRETACANIA, NEDOVOLUJE_PRETACANIE, NEZNAMA_DLZKA_CHYBA, Otvorenie, Ovladanie, VolbyRozsahu,
+    ZdrojRozsahu,
+};
 use crate::vlakno::{Otvaranie, VolbyVlakna};
 
 /// Ako dlho pred koncom ponúknuť ďalší diel, ak plán nemá úsek záverečných titulkov.
@@ -48,6 +51,8 @@ pub struct OtvorenyPlan {
     prijimac: Option<Receiver<Ovladanie>>,
     /// H169: rozpoznaný kontajner priameho prúdu (prvé bajty), kým sa otvára
     kontajner: Arc<std::sync::OnceLock<&'static str>>,
+    /// **H395:** opis prvej odpovede, z ktorej sa zdroj neotvoril (ovládanie nie je) – riadok `FILM_ZDROJ` aj tak
+    bez_zdroja: Arc<std::sync::OnceLock<String>>,
 }
 
 impl OtvorenyPlan {
@@ -65,10 +70,17 @@ impl OtvorenyPlan {
     /// **H381:** riadok denníka o priamom prúde po otvorení – stav prvej odpovede, `Accept-Ranges`, či funguje `Range`
     /// (`ano`, `nie`, `len_od_nenulovej`, `neoverene` – ešte sa neskákalo) a kontajner; **bez adresy** (adresa Xtream
     /// nesie meno a heslo). HLS: `None`.
+    ///
+    /// **H395 [F] (čierna skrinka X96 23. 12. 18:45–18:51: riadok chýbal):** pri prvej odpovedi bez dĺžky sa zdroj
+    /// predtým neotvoril, ovládanie nevzniklo a riadok nešiel. Teraz ide aj vtedy (`dlzka=nie chunked=ano|nie`) –
+    /// z opisu odpovede, ak zdroj nevznikol.
     pub fn riadok_zdroja(&mut self) -> Option<String> {
-        let k = self.kontajner.get().copied().unwrap_or("?");
-        let o = self.ovladanie()?;
-        Some(format!("FILM_ZDROJ {} kontajner={}", o.opis_zdroja(), k.replace(' ', "_")))
+        let k = self.kontajner.get().copied().unwrap_or("?").replace(' ', "_");
+        if let Some(o) = self.ovladanie() {
+            return Some(format!("FILM_ZDROJ {} kontajner={k}", o.opis_zdroja()));
+        }
+        let o = self.bez_zdroja.get()?;
+        Some(format!("FILM_ZDROJ {o} kontajner={k}"))
     }
 
     /// **H169 (bod 15 vlastníka 9. 12. – „otvorenie trvá dlhšie ako 60 s“ bez riadka FILM):** čo otváranie doteraz
@@ -147,15 +159,22 @@ pub fn otvor_ulohu_so_zvukom(
             ovladanie: None,
             prijimac: None,
             kontajner: Arc::default(),
+            bez_zdroja: Arc::default(),
         });
     }
     let otvarac = Arc::new(OtvaracHttp::novy(&u.adresa, overenie)?);
     // prvá požiadavka (dĺžka, značka verzie) – vo vlákne, ovládanie sa odovzdá cez kanál hneď po nej
     let (tx, rx) = sync_channel::<Ovladanie>(1);
-    let volby_rozsahu =
-        VolbyRozsahu { cakanie_na_adresu: Duration::from_secs(60), ..VolbyRozsahu::default() };
+    // H395: prvá odpoveď bez dĺžky (200 po kúskoch alebo do zatvorenia spojenia) – film hrá postupným čítaním
+    let volby_rozsahu = VolbyRozsahu {
+        cakanie_na_adresu: Duration::from_secs(60),
+        bez_dlzky: true,
+        ..VolbyRozsahu::default()
+    };
     let kontajner_otvarania: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
     let kont = kontajner_otvarania.clone();
+    let bez_zdroja: Arc<std::sync::OnceLock<String>> = Arc::default();
+    let bez = bez_zdroja.clone();
     let vybrany = u
         .popis
         .zvuk
@@ -172,12 +191,19 @@ pub fn otvor_ulohu_so_zvukom(
                 if let Ok(n) = orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
                     let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
                 }
-                // H381: server `Range` nevie a kontajner potreboval koniec súboru (MP4 s `moov` na konci) – jasná chyba
+                // H381: server `Range` nevie a kontajner potreboval koniec súboru (MP4 s `moov` na konci) – jasná chyba;
+                // H395: server neposlal ani dĺžku – súbor sa nedá prehrať bez stiahnutia celého (to sa nerobí)
                 let k = kontajner::otvor(z, Limity::default()).map_err(|e| {
-                    if ovl.bez_pretacania() {
+                    let meno = kont.get().copied().unwrap_or("?");
+                    let t = e.to_string();
+                    let skok = t.contains(NEDOVOLUJE_PRETACANIE) || t.contains(NEZNAMA_DLZKA_CHYBA);
+                    if !ovl.dlzka_znama() && skok {
                         Chyba::Chybajuce(format!(
-                            "zdroj bez Range a index na konci súboru (kontajner {}) – {e}",
-                            kont.get().copied().unwrap_or("?")
+                            "{BEZ_DLZKY_A_PRETACANIA} (kontajner {meno}, index na konci súboru)"
+                        ))
+                    } else if ovl.bez_pretacania() {
+                        Chyba::Chybajuce(format!(
+                            "zdroj bez Range a index na konci súboru (kontajner {meno}) – {e}"
                         ))
                     } else {
                         e
@@ -195,12 +221,16 @@ pub fn otvor_ulohu_so_zvukom(
                     None => k,
                 })
             }
-            // H381: 200 so známou dĺžkou už hrá ([`CitanieOdPozicie`]); sem len odpoveď bez dĺžky (`Content-Length`)
-            Otvorenie::BezRozsahu(o) => Err(Chyba::Chybajuce(format!(
-                "S3: priamy prúd bez dĺžky súboru a bez čítania od pozície (stav {}, accept_ranges={})",
-                o.stav,
-                o.prijima_rozsahy.as_deref().unwrap_or("-")
-            ))),
+            // H381: 200 so známou dĺžkou už hrá ([`CitanieOdPozicie`]); H395: aj bez dĺžky (`bez_dlzky`) – sem už len
+            // nečakaná odpoveď (riadok FILM_ZDROJ z jej opisu)
+            Otvorenie::BezRozsahu(o) => {
+                let _ = bez.set(crate::rozsah::opis_odpovede(&o));
+                Err(Chyba::Chybajuce(format!(
+                    "S3: priamy prúd bez dĺžky súboru a bez čítania od pozície (stav {}, accept_ranges={})",
+                    o.stav,
+                    o.prijima_rozsahy.as_deref().unwrap_or("-")
+                )))
+            }
         },
         volby,
     )?;
@@ -210,6 +240,7 @@ pub fn otvor_ulohu_so_zvukom(
         ovladanie: None,
         prijimac: Some(rx),
         kontajner: kontajner_otvarania,
+        bez_zdroja,
     })
 }
 

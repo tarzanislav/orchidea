@@ -1309,9 +1309,12 @@ impl OsdS3 {
         // zobrazuje sa celá sekunda – riadok času sa mení raz za sekundu
         let poloha = self.poloha_ms / 1000 * 1000;
         k.cisla(&cas_text(poloha, s_hodinami), x0, z, st.text, t.text);
-        let zvysok =
-            format!("–{}", cas_text((self.dlzka_ms / 1000 * 1000).saturating_sub(poloha), s_hodinami));
-        k.cisla_vpravo(&zvysok, x1, z, st.text, t.text_druhy);
+        // H395: dĺžka neznáma (film IPTV zo servera bez dĺžky, kontajner bez trvania) – zvyšok sa neukazuje („–00:00“)
+        if self.dlzka_ms > 0 {
+            let zvysok =
+                format!("–{}", cas_text((self.dlzka_ms / 1000 * 1000).saturating_sub(poloha), s_hodinami));
+            k.cisla_vpravo(&zvysok, x1, z, st.text, t.text_druhy);
+        }
         let (bx0, bx1) = (x0 + wt + r(40.0), x1 - wt - r(40.0));
         let hb = r(8.0);
         let by = ro.os_y + ro.os_h / 2.0 - hb / 2.0;

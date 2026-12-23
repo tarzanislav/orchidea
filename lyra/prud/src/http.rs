@@ -18,6 +18,11 @@
 //! vo vlákne „lyra-prud“ sa po Stop alebo prepnutí stanice už neopakuje ani nečaká (`vlakno::zastavene`).
 //! H106: v zastavenom vlákne („lyra-prud“ aj „lyra-zvuk“) sa zdroj HLS už nežiada vôbec.
 //!
+//! **H395:** telo odpovede ohraničuje `orchidea-siet` podľa RFC 9112 §6.3 – `Content-Length`, po kúskoch
+//! (`Transfer-Encoding: chunked`, §7.1: rozšírenia kúskov a záverečné polia sa zahodia, predčasný koniec = chyba
+//! `UnexpectedEof`) aj do zatvorenia spojenia (HTTP/1.0 alebo 1.1 bez dĺžky; spojenie sa potom do bazéna nevráti).
+//! Či telo išlo po kúskoch, nesie [`OdpovedRozsahu::po_kuskoch`] (denník `chunked=ano`).
+//!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
 use std::io::Read;
@@ -326,6 +331,8 @@ impl OtvaracHttp {
             dlzka_tela: h.pole("content-length").and_then(|d| d.trim().parse().ok()),
             znacka: silna_znacka(h),
             prijima_rozsahy: prijima_rozsahy(h),
+            // H395: telo po kúskoch (RFC 9112 §7.1) – do denníka (`chunked=ano`)
+            po_kuskoch: o.telo.ramec() == http::Ramec::Kusy,
             telo: Box::new(o.telo),
         })
     }
