@@ -17,9 +17,11 @@ mod zabudovane {
 const NAJVIAC_V_PAMATI: usize = 96;
 
 type Stvorec = Arc<Vec<u32>>;
+/// Kľúč pamäte: (poradie ikony, strana v bodoch obrazu).
+type KlucStvorca = (usize, usize);
 
 /// Zmenšené štvorce: (ikona, strana v bodoch obrazu) → body 0xTTRRGGBB (TT = priehľadnosť).
-static PAMAT: Mutex<Vec<((usize, usize), Option<Stvorec>)>> = Mutex::new(Vec::new());
+static PAMAT: Mutex<Vec<(KlucStvorca, Option<Stvorec>)>> = Mutex::new(Vec::new());
 
 /// Je pre ikonu `i` zabudovaný súbor PNG?
 pub fn ma_subor(i: IkonaPocasia) -> bool {
