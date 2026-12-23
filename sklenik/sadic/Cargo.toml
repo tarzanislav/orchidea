@@ -16,6 +16,15 @@ vrstva = 2
 name = "sadic"
 path = "src/main.rs"
 
+# H390: ORCHIDEA Zápis obrazu – ten istý zdroj (overené jadro zápisu a poistky bez kópie kódu), ktorý podľa mena
+# cieľa (`CARGO_BIN_NAME`) otvorí len jednoduché okno zápisu hotového obrazu; skúšky bežia raz – v cieli `sadic`.
+# Cargo pri tom vypíše upozornenie „found to be present in multiple build targets“ – zámer, nie chyba.
+[[bin]]
+name = "orchidea-zapis"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
 orchidea-jadro.workspace = true
 sklenik-karta.workspace = true

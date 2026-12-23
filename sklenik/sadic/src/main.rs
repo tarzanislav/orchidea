@@ -82,6 +82,12 @@ mod xfs;
 /// H263: „Zachovať nastavenia“ – údaje 2. oddielu starej karty na PC a späť na novú kartu
 #[cfg_attr(not(windows), allow(dead_code))]
 mod zachovaj;
+/// H390: **ORCHIDEA Zápis obrazu** (`orchidea-zapis.exe`) – druhý program z tých istých zdrojov.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod zapis_obrazu;
+/// H390: okno programu Zápis obrazu (obraz → kľúč → Zapísať).
+#[cfg(windows)]
+mod zapis_obrazu_okno;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod zip;
 
@@ -220,6 +226,10 @@ fn nastavenie(zvysok: &[String]) -> Vysledok<Nastavenie> {
 }
 
 fn main() -> ExitCode {
+    // H390: ten istý zdroj zostavený ako `orchidea-zapis` (Cargo.toml) je program Zápis obrazu
+    if zapis_obrazu::JE_TENTO_PROGRAM {
+        return zapis_obrazu::main();
+    }
     match spusti() {
         Ok(()) => ExitCode::SUCCESS,
         Err(Chyba(kod, sprava)) => {
@@ -904,6 +914,43 @@ mod platforma {
         priebeh: &mut dyn FnMut(Faza, u64, u64),
         zrus: &AtomicBool,
     ) -> Vysledok<String> {
+        vykonaj_jadro(u, tokeny, false, potvrd, priebeh, zrus)
+    }
+
+    /// **H390 – ORCHIDEA Zápis obrazu:** zápis obrazu ORCHIDEA OS **presne tak, ako je** – bez nastavení (SKLENIK.TXT,
+    /// API-TOKENY.TXT a POLOHA.TXT ostanú z obrazu), bez kľúča domácnosti pre zberač, bez `_domov` vedľa programu
+    /// (balík dlaždice len z obrazu), bez zálohy starej karty a bez zoznamu zapísaných kariet na PC. Poistky, príprava
+    /// kľúča (H371, H377), overenie čítaním a 2. oddiel (súbory zo zoznamu obrazu, pamäť Domova) – to isté jadro ako
+    /// Zapisovač. Iný obraz ako ORCHIDEA OS sa nezapíše (chyba 1 skôr, než sa disk otvorí).
+    pub fn vykonaj_presne(
+        obraz: &str,
+        disk: u32,
+        dovol_virtualny: bool,
+        potvrd: &mut dyn FnMut(&InfoDisku) -> bool,
+        priebeh: &mut dyn FnMut(Faza, u64, u64),
+        zrus: &AtomicBool,
+    ) -> Vysledok<String> {
+        let u = Uloha {
+            obraz,
+            disk,
+            nastavenie: &Nastavenie::default(),
+            dovol_virtualny,
+            zapisovat: true,
+            zachovat: crate::zachovaj::Zachovat::Nie,
+            prvy_sektorov: None,
+        };
+        vykonaj_jadro(&u, None, true, potvrd, priebeh, zrus)
+    }
+
+    /// Spoločné jadro [`vykonaj_s`] a [`vykonaj_presne`] (`presne` = obraz bez akejkoľvek úpravy, H390).
+    fn vykonaj_jadro(
+        u: &Uloha,
+        tokeny: Option<&str>,
+        presne: bool,
+        potvrd: &mut dyn FnMut(&InfoDisku) -> bool,
+        priebeh: &mut dyn FnMut(Faza, u64, u64),
+        zrus: &AtomicBool,
+    ) -> Vysledok<String> {
         priebeh(Faza::Rozbalenie, 0, 1);
         let (cesta, docasny) = zip::priprav_obraz(std::path::Path::new(u.obraz))
             .map_err(|e| Chyba(1, format!("{}: {e}", u.obraz)))?;
@@ -918,6 +965,10 @@ mod platforma {
         let mut nastavenie = u.nastavenie.clone();
         let text_obrazu = obraz::citaj_nastavenie(&mut f).ok();
         let orchidea = text_obrazu.is_some();
+        // H390: Zápis obrazu zapisuje len obraz ORCHIDEA OS (napálenie iných systémov je v Zapisovači)
+        if presne && !orchidea {
+            return Err(Chyba(1, format!("{}: {}", u.obraz, crate::zapis_obrazu::NIE_JE_ORCHIDEA)));
+        }
         // H340: obraz u používateľa („Pripraviť obraz pre používateľa“) – `rezim=pouzivatel` ostane aj po zápise
         // (SKLENIK.TXT sa prepíše z nastavenia okna) a kľúč domácnosti pre zberač sa nepridá
         crate::obraz_pouzivatela::prenes_rezim(&mut nastavenie, text_obrazu.as_deref());
@@ -937,16 +988,20 @@ mod platforma {
         // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača, len čítanie) – na čerstvý
         // 2. oddiel tým istým zápisom ako hybridný obraz
         // H340: bez `_domov` vedľa Zapisovača balík z obrazu u používateľa (len S3)
+        // H390: Zápis obrazu – nikdy nič z PC, balík dlaždice len z obrazu
         let domov = if u.zapisovat && orchidea {
-            crate::domov_karta::DomovZPc::vedla_programu()
+            (!presne)
+                .then(crate::domov_karta::DomovZPc::vedla_programu)
+                .flatten()
                 .or_else(|| crate::obraz_pouzivatela::domov_z_obrazu(&mut f))
         } else {
             None
         };
-        if orchidea && nastavenie.zberac.is_none() && !nastavenie.pouzivatel {
+        if orchidea && !presne && nastavenie.zberac.is_none() && !nastavenie.pouzivatel {
             nastavenie.zberac = kluc_domacnosti(u.zapisovat);
         }
-        let mut zaplaty = if nastavenie.je_prazdne() {
+        // H390: Zápis obrazu – SKLENIK.TXT presne z obrazu (žiadne záplaty nastavenia)
+        let mut zaplaty = if presne || nastavenie.je_prazdne() {
             Vec::new()
         } else {
             obraz::zaplaty_nastavenia(&mut f, &nastavenie.text()).map_err(|e| Chyba(1, e))?
@@ -1184,7 +1239,8 @@ mod platforma {
             if let Some(e) = chyba_prveho {
                 return Err(Chyba(1, format!("KARTA NIE JE HOTOVÁ: údaje starej karty na 1. oddiel – {e}")));
             }
-            if u.zapisovat && orchidea {
+            // H390: Zápis obrazu nenecháva na PC nič (zoznam zapísaných kariet je pre zberač vlastníka)
+            if u.zapisovat && orchidea && !presne {
                 zapis_do_zoznamu(
                     u,
                     &d,
@@ -1610,8 +1666,8 @@ mod platforma {
         Ok(())
     }
 
-    /// Priebeh v príkazovom riadku pre ľubovoľné fázy.
-    fn priebeh_cli() -> impl FnMut(Faza, u64, u64) {
+    /// Priebeh v príkazovom riadku pre ľubovoľné fázy (H390: aj Zápis obrazu).
+    pub fn priebeh_cli() -> impl FnMut(Faza, u64, u64) {
         let mut p: Option<(Faza, Priebeh)> = None;
         move |f: Faza, hotovo: u64, celkom: u64| {
             if f == Faza::Rozbalenie {
@@ -1694,7 +1750,8 @@ mod platforma {
         Ok(text)
     }
 
-    fn potvrdenie_cli<'a>(
+    /// Potvrdenie disku v príkazovom riadku (H390: aj Zápis obrazu) – chyba potvrdenia do `chyba`.
+    pub fn potvrdenie_cli<'a>(
         a: &'a Argumenty,
         chyba: &'a mut Option<Chyba>,
     ) -> impl FnMut(&InfoDisku) -> bool + 'a {

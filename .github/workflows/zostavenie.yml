@@ -971,15 +971,27 @@ jobs:
       # H371 (vlastník 22. 12.: „kľúč má sformátovať a bodka“): Zapisovač pripraví kľúč sám – nech je na ňom inštalačka
       # Windows 11 (GPT aj MBR, oddiely bez písmen), zväzok alebo disk offline, atribút iba na čítanie, Ventoy, Linux,
       # isohybrid ISO alebo nič; výpadok spojenia počas zápisu; ochrana proti zápisu a malý kľúč = jasná hláška
-      - name: H371 – zápis na kľúč s inštalačkou Windows 11 a inými rozloženiami (GPT, MBR, offline, výpadok, ochrana)
+      # H390: každé rozloženie aj pre ORCHIDEA Zápis obrazu (orchidea-zapis.exe – to isté jadro, obraz bez úprav);
+      # aj inštalačka Windows 11 z programu Rufus: veľký NTFS + malý FAT „UEFI_NTFS“ na konci (GPT aj MBR)
+      - name: H371 – zápis na kľúč s inštalačkou Windows 11 a inými rozloženiami (GPT, MBR, Rufus, offline, výpadok, ochrana) – Zapisovač aj Zápis obrazu
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $s = (Resolve-Path "target\release\sadic.exe").Path
+          $z = (Resolve-Path "target\release\orchidea-zapis.exe").Path
           $t = "$env:RUNNER_TEMP\h371"
           New-Item -ItemType Directory -Force $t | Out-Null
           $img = "$t\skuska.img"
           & $s skusobny-obraz $img 64; if ($LASTEXITCODE) { throw "skúšobný obraz" }
+          # H390: obraz pre Zápis obrazu – nastavenie už v obraze; na kľúči má byť presne toto (riadky bez poznámok)
+          $img2 = "$t\h390.img"
+          & $s skusobny-obraz $img2 64; if ($LASTEXITCODE) { throw "skúšobný obraz H390" }
+          & $s priprav $img2 meno=h390 jazyk=cs | Out-Null; if ($LASTEXITCODE) { throw "priprav H390" }
+          function Riadky([string]$text) {
+            return @(($text -replace "`r", "") -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+          }
+          $ocak = (Riadky (& $s priprav $img2 | Out-String)) -join '|'
+          if ($ocak -notmatch 'meno=h390' -or $ocak -match 'zberac=') { throw "obraz H390 pred zápisom: $ocak" }
           $dennik = "$env:APPDATA\ORCHIDEA\zapisovac-dennik.txt"
           function Dp([string[]]$riadky) {
             $riadky -join "`r`n" | Out-File -Encoding ascii "$t\dp.txt"
@@ -1001,13 +1013,18 @@ jobs:
             Write-Host (Dp @("select disk $n", "detail disk"))
             return @{ vhd = $vhd; n = $n; meno = $meno }
           }
-          function Zapis($d) {
-            $v = & $s zapis $img $d.n --potvrdzujem $d.n --dovol-virtualny meno=h371 2>&1 | Out-String
+          function Zapis($d, [switch]$Jednoduchy) {
+            if ($Jednoduchy) {
+              # H390: Zápis obrazu – bez nastavení, obraz presne tak, ako je
+              $v = & $z $img2 $d.n --potvrdzujem $d.n --dovol-virtualny 2>&1 | Out-String
+            } else {
+              $v = & $s zapis $img $d.n --potvrdzujem $d.n --dovol-virtualny meno=h371 2>&1 | Out-String
+            }
             $k = $LASTEXITCODE
             Write-Host $v
             return @{ kod = $k; vystup = $v }
           }
-          function Over($d) {
+          function Over($d, [switch]$Jednoduchy) {
             Update-Disk -Number $d.n
             Start-Sleep -Seconds 3
             $p = Get-Partition -DiskNumber $d.n | Sort-Object Offset | Select-Object -First 1
@@ -1016,7 +1033,10 @@ jobs:
               $p = Get-Partition -DiskNumber $d.n -PartitionNumber $p.PartitionNumber
             }
             $obsah = Get-Content "$($p.DriveLetter):\SKLENIK.TXT" -Raw
-            if ($obsah -notmatch 'meno=h371') { throw "$($d.meno): SKLENIK.TXT na kľúči nesedí" }
+            if ($Jednoduchy) {
+              $na = (Riadky $obsah) -join '|'
+              if ($na -ne $ocak) { throw "$($d.meno): SKLENIK.TXT na kľúči nie je presne z obrazu ($na)" }
+            } elseif ($obsah -notmatch 'meno=h371') { throw "$($d.meno): SKLENIK.TXT na kľúči nesedí" }
           }
           function Zahod($d) {
             Dp @("select vdisk file=`"$($d.vhd)`"", "detach vdisk") | Out-Null
@@ -1032,6 +1052,13 @@ jobs:
               'create partition msr size=16', 'create partition primary', 'format quick fs=ntfs label=CCCOMA_X64', 'assign')
             # Rufus MBR: NTFS + malý oddiel UEFI_NTFS bez písmena
             'win11-rufus-mbr' = @('convert mbr', 'create partition primary size=500', 'format quick fs=ntfs label=ESD-ISO',
+              'assign', 'active', 'create partition primary', 'format quick fs=fat label=UEFI_NTFS')
+            # H390: Rufus s predvolenými voľbami (Windows 11, GPT): NTFS cez takmer celý kľúč s písmenom + malý oddiel
+            # UEFI_NTFS (FAT, druh EFI) na konci bez písmena
+            'win11-rufus-gpt' = @('convert gpt', 'create partition primary size=680', 'format quick fs=ntfs label=CCCOMA_X64FRE',
+              'assign', 'create partition efi', 'format quick fs=fat label=UEFI_NTFS')
+            # H390: Rufus MBR ako na skutočnom kľúči – malý FAT na konci (nie polovica kľúča)
+            'win11-rufus-mbr-maly' = @('convert mbr', 'create partition primary size=680', 'format quick fs=ntfs label=CCCOMA_X64FRE',
               'assign', 'active', 'create partition primary', 'format quick fs=fat label=UEFI_NTFS')
             # Media Creation Tool: jeden FAT32 – a zväzok v stave offline (stav kľúča vlastníka po chybe 22. 12.)
             'win11-mct-offline' = @('convert mbr', 'create partition primary', 'format quick fs=fat32 label=ESD-USB', 'assign',
@@ -1057,7 +1084,22 @@ jobs:
               Over $d
             }
             Zahod $d
-            $sumar += "- H371 ${m}: zapísané a overené"
+            # H390: to isté rozloženie nanovo pre Zápis obrazu
+            $d = Novy "$m-zapis-obrazu" 700 $pripady[$m]
+            $r = Zapis $d -Jednoduchy
+            if ($r.kod) { Zlyhalo $d $r "Zápis obrazu zlyhal" }
+            Over $d -Jednoduchy
+            if ($m -eq 'win11-gpt') {
+              # Zapisovač po Zápise obrazu a znova Zápis obrazu na ten istý kľúč
+              $r = Zapis $d
+              if ($r.kod) { Zlyhalo $d $r "Zapisovač po Zápise obrazu zlyhal" }
+              Over $d
+              $r = Zapis $d -Jednoduchy
+              if ($r.kod) { Zlyhalo $d $r "Zápis obrazu na predchádzajúcu ORCHIDEA zlyhal" }
+              Over $d -Jednoduchy
+            }
+            Zahod $d
+            $sumar += "- H371 ${m}: zapísané a overené (Zapisovač aj Zápis obrazu)"
           }
           # isohybrid Linux (ISO9660 + MBR/GPT) napálený na kľúč, potom ORCHIDEA
           $d = Novy 'isohybrid' 700 @()
@@ -1066,8 +1108,15 @@ jobs:
           Start-Sleep -Seconds 3
           $r = Zapis $d
           if ($r.kod) { Zlyhalo $d $r "zápis na isohybrid zlyhal" }
-          Over $d; Zahod $d
-          $sumar += "- H371 isohybrid: zapísané a overené"
+          Over $d
+          # H390: isohybrid znova a naň Zápis obrazu
+          & $s napal "$env:RUNNER_TEMP\iso\hybrid.iso" $d.n --potvrdzujem $d.n --dovol-virtualny
+          if ($LASTEXITCODE) { throw "H371 isohybrid: napálenie ISO pre Zápis obrazu" }
+          Start-Sleep -Seconds 3
+          $r = Zapis $d -Jednoduchy
+          if ($r.kod) { Zlyhalo $d $r "Zápis obrazu na isohybrid zlyhal" }
+          Over $d -Jednoduchy; Zahod $d
+          $sumar += "- H371 isohybrid: zapísané a overené (Zapisovač aj Zápis obrazu)"
           # výpadok spojenia počas zápisu (umelý na 8 MiB): Zapisovač počká na ten istý kľúč a pokračuje
           $d = Novy 'vypadok' 700 @('convert gpt', 'create partition primary', 'format quick fs=ntfs', 'assign')
           $env:SADIC_SKUSKA_VYPADOK = "8"
@@ -1077,6 +1126,16 @@ jobs:
           if ($r.kod -or $dn -notmatch 'SKÚŠKA: umelý výpadok' -or $dn -notmatch 'kľúč je späť') { Zlyhalo $d $r "výpadok" }
           Over $d; Zahod $d
           $sumar += "- H371 výpadok spojenia na 8 MiB: kľúč otvorený znova, zápis pokračoval, overené"
+          # H390: výpadok aj pri Zápise obrazu
+          $d = Novy 'vypadok-zapis-obrazu' 700 @('convert gpt', 'create partition primary', 'format quick fs=ntfs', 'assign')
+          Remove-Item $dennik -ErrorAction SilentlyContinue
+          $env:SADIC_SKUSKA_VYPADOK = "8"
+          $r = Zapis $d -Jednoduchy
+          Remove-Item Env:SADIC_SKUSKA_VYPADOK
+          $dn = Get-Content $dennik -Raw
+          if ($r.kod -or $dn -notmatch 'SKÚŠKA: umelý výpadok' -or $dn -notmatch 'kľúč je späť') { Zlyhalo $d $r "výpadok (Zápis obrazu)" }
+          Over $d -Jednoduchy; Zahod $d
+          $sumar += "- H390 Zápis obrazu, výpadok spojenia na 8 MiB: kľúč otvorený znova, zápis pokračoval, overené"
           # H377 (vlastník 23. 12.): kľúč je pripojený, ale skúšobný zápis sektora 0 hlási chybu 21 „nie je pripravený“ –
           # a) po 2 neúspešných pokusoch sa prebudí (CHECK_VERIFY2, LOAD_MEDIA2, nová rukoväť) a zápis prejde;
           # b) neodpovedá vôbec – po 20 s jasná hláška „pripojený, ale neodpovedá“ (nie „odpojil sa“)
@@ -1091,6 +1150,18 @@ jobs:
           }
           Over $d; Zahod $d
           $sumar += "- H377 kľúč pripojený, 2× chyba 21 pri skúšobnom zápise: prebudený, zapísané a overené"
+          # H390: prebudenie kľúča aj pri Zápise obrazu
+          $d = Novy 'neodpoveda-kratko-zapis-obrazu' 700 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign')
+          Remove-Item $dennik -ErrorAction SilentlyContinue
+          $env:SADIC_SKUSKA_NEODPOVEDA = "2"
+          $r = Zapis $d -Jednoduchy
+          Remove-Item Env:SADIC_SKUSKA_NEODPOVEDA
+          $dn = Get-Content $dennik -Raw
+          if ($r.kod -or $dn -notmatch 'SKÚŠKA: kľúč neodpovedá' -or $dn -notmatch 'kľúč odpovedá') {
+            Zlyhalo $d $r "kľúč neodpovedá krátko (Zápis obrazu)"
+          }
+          Over $d -Jednoduchy; Zahod $d
+          $sumar += "- H390 Zápis obrazu, 2× chyba 21 pri skúšobnom zápise: prebudený, zapísané a overené"
           $d = Novy 'neodpoveda' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign')
           $env:SADIC_SKUSKA_NEODPOVEDA = "1000"
           $zaciatok = Get-Date
@@ -1109,17 +1180,162 @@ jobs:
           $d = Novy 'ochrana' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign') -IbaCitanie
           $r = Zapis $d
           if ($r.kod -eq 0 -or $r.vystup -notmatch 'Kľúč je chránený proti zápisu') { Zlyhalo $d $r "ochrana proti zápisu bez jasnej hlášky" }
+          $r = Zapis $d -Jednoduchy
+          if ($r.kod -eq 0 -or $r.vystup -notmatch 'Kľúč je chránený proti zápisu') { Zlyhalo $d $r "Zápis obrazu: ochrana proti zápisu bez jasnej hlášky" }
           Zahod $d
-          $sumar += "- H371 ochrana proti zápisu: jasná hláška"
+          $sumar += "- H371 ochrana proti zápisu: jasná hláška (Zapisovač aj Zápis obrazu)"
           # kľúč menší ako obraz: hláška pred zápisom (kód 2)
           $d = Novy 'maly' 40 @()
           $r = Zapis $d
           if ($r.kod -ne 2 -or $r.vystup -notmatch 'väčší ako disk') { Zlyhalo $d $r "malý kľúč" }
+          $r = Zapis $d -Jednoduchy
+          if ($r.kod -ne 2 -or $r.vystup -notmatch 'väčší ako disk') { Zlyhalo $d $r "Zápis obrazu: malý kľúč" }
           Zahod $d
-          $sumar += "- H371 malý kľúč: odmietnutý pred zápisom"
+          $sumar += "- H371 malý kľúč: odmietnutý pred zápisom (Zapisovač aj Zápis obrazu)"
           $sumar | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           $sumar | ForEach-Object { Write-Output $_ }
           Write-Output "✅ H371: kľúč pripravený Zapisovačom pri všetkých rozloženiach, výpadok, ochrana a malý kľúč"
+      # H390 (vlastník 23. 12.: „ešte jeden Zapisovač … iba zápis img súboru“): ORCHIDEA Zápis obrazu – obraz presne tak,
+      # ako je (SKLENIK.TXT bez kľúča zberača, nič do zapisane.txt), len obraz ORCHIDEA OS, poistky ako Zapisovač,
+      # 2. oddiel so súbormi zo zoznamu obrazu (pamäť Domova), obraz pre používateľa, malý kľúč a okno
+      - name: H390 – ORCHIDEA Zápis obrazu – obraz bez úprav, len ORCHIDEA OS, poistky, 2. oddiel z obrazu, obraz pre používateľa, okno
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s = (Resolve-Path "target\release\sadic.exe").Path
+          $z = (Resolve-Path "target\release\orchidea-zapis.exe").Path
+          $t = "$env:RUNNER_TEMP\h390"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          function Dp([string[]]$riadky) {
+            $riadky -join "`r`n" | Out-File -Encoding ascii "$t\dp.txt"
+            return (diskpart /s "$t\dp.txt" | Out-String)
+          }
+          function Disk([string]$meno, [int]$mb) {
+            $vhd = "$t\$meno.vhd"
+            if (Test-Path $vhd) { Remove-Item $vhd -Force }
+            Dp @("create vdisk file=`"$vhd`" maximum=$mb type=expandable", "attach vdisk") | Out-Null
+            Start-Sleep -Seconds 2
+            return @{ vhd = $vhd; n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number; meno = $meno }
+          }
+          function Zahod($d) {
+            Dp @("select vdisk file=`"$($d.vhd)`"", "detach vdisk") | Out-Null
+            Remove-Item $d.vhd -Force -ErrorAction SilentlyContinue
+          }
+          function Oddiely($n) {
+            Update-Disk -Number $n
+            Start-Sleep -Seconds 3
+            foreach ($p in @(Get-Partition -DiskNumber $n)) {
+              if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) { $p | Add-PartitionAccessPath -AssignDriveLetter }
+            }
+            return @(Get-Partition -DiskNumber $n | Sort-Object Offset | ForEach-Object { "$($_.DriveLetter):" })
+          }
+          function Riadky([string]$text) {
+            return @(($text -replace "`r", "") -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+          }
+          function Pis([string]$obraz, $d) {
+            $v = & $z $obraz $d.n --potvrdzujem $d.n --dovol-virtualny 2>&1 | Out-String
+            $k = $LASTEXITCODE
+            Write-Output $v
+            return @{ kod = $k; vystup = $v }
+          }
+          $sumar = @()
+          $pomoc = & $z --help | Out-String
+          if ($LASTEXITCODE -or $pomoc -notmatch 'orchidea-zapis zoznam') { throw "pomoc Zápisu obrazu" }
+          & $z zoznam --dovol-virtualny
+          # obraz ORCHIDEA OS s nastavením – Zapisovač by pridal kľúč zberača, Zápis obrazu nič
+          $img = "$t\h390.img"
+          & $s skusobny-obraz $img 64; if ($LASTEXITCODE) { throw "skúšobný obraz" }
+          & $s priprav $img meno=h390 jazyk=cs | Out-Null; if ($LASTEXITCODE) { throw "priprav" }
+          $ocak = (Riadky (& $s priprav $img | Out-String)) -join '|'
+          if ($ocak -notmatch 'meno=h390' -or $ocak -match 'zberac=') { throw "obraz pred zápisom: $ocak" }
+          $zapisane = "$env:APPDATA\ORCHIDEA\zapisane.txt"
+          $pred = if (Test-Path $zapisane) { @(Get-Content $zapisane).Count } else { 0 }
+          $d = Disk 'h390' 2300
+          # poistky: systémový disk, virtuálny disk bez povolenia, zlé potvrdenie – kód 2
+          $sys = (Get-Partition -DriveLetter C | Get-Disk).Number
+          & $z $img $sys --potvrdzujem $sys --dovol-virtualny
+          if ($LASTEXITCODE -ne 2) { throw "POISTKA: systémový disk nebol odmietnutý (kód $LASTEXITCODE)" }
+          & $z $img $d.n --potvrdzujem $d.n
+          if ($LASTEXITCODE -ne 2) { throw "POISTKA: virtuálny disk bez povolenia nebol odmietnutý ($LASTEXITCODE)" }
+          & $z $img $d.n --potvrdzujem 999 --dovol-virtualny
+          if ($LASTEXITCODE -ne 2) { throw "POISTKA: zlé potvrdenie nebolo odmietnuté ($LASTEXITCODE)" }
+          # iný obraz ako ORCHIDEA OS: kód 1 a disk sa ani neotvorí (ostane neinicializovaný)
+          $cudzi = "$t\cudzi.img"
+          $b = [byte[]]::new(4MB); [System.Random]::new(390).NextBytes($b); [System.IO.File]::WriteAllBytes($cudzi, $b)
+          $r = Pis $cudzi $d
+          if ($r.kod -ne 1 -or $r.vystup -notmatch 'ORCHIDEA OS') { throw "iný obraz nebol odmietnutý (kód $($r.kod))" }
+          if ((Get-Disk -Number $d.n).PartitionStyle -ne 'RAW') { throw "po odmietnutí iného obrazu sa na disk niečo zapísalo" }
+          $sumar += "- H390 poistky: systémový disk, virtuálny bez povolenia, zlé potvrdenie (kód 2); iný obraz ako ORCHIDEA OS (kód 1, disk nedotknutý)"
+          # 1. obraz presne tak, ako je
+          $r = Pis $img $d
+          if ($r.kod -or $r.vystup -notmatch 'BLAKE3 [0-9a-f]{64}') { throw "Zápis obrazu zlyhal (kód $($r.kod))" }
+          $o = Oddiely $d.n
+          if ($o.Count -ne 2) { throw "na kľúči nie sú 2 oddiely ($($o.Count))" }
+          $na = (Riadky (Get-Content "$($o[0])\SKLENIK.TXT" -Raw)) -join '|'
+          if ($na -ne $ocak) { throw "SKLENIK.TXT na kľúči nie je presne z obrazu: $na" }
+          if (Test-Path "$($o[0])\API-TOKENY.TXT") { throw "API-TOKENY.TXT na kľúči – obraz ho nemal" }
+          $po = if (Test-Path $zapisane) { @(Get-Content $zapisane).Count } else { 0 }
+          if ($po -ne $pred) { throw "Zápis obrazu zapísal do zoznamu zapísaných kariet ($pred → $po riadkov)" }
+          foreach ($p in $o) {
+            $kontrola = chkdsk $p 2>&1 | Out-String
+            Write-Output $kontrola
+            if ($kontrola -notmatch 'found no problems') { throw "chkdsk $p našiel chyby" }
+          }
+          $sumar += "- H390 obraz presne: SKLENIK.TXT na kľúči ako v obraze (bez kľúča zberača), 2. oddiel, chkdsk bez chýb, nič do zapisane.txt"
+          # 2. obraz „bez S2“ zo Zapisovača (zoznam 2. oddielu s pamäťou Domova) prerobený na obraz pre používateľa
+          New-Item -ItemType Directory -Force "$t\m\_domov\S3", "$t\d", "$t\OBRAZY" | Out-Null
+          "meno=Skuska Kino" | Out-File -Encoding ascii "$t\m\_domov\S3\APLIKACIA.TXT"
+          & $s zostav-obraz $img bez-s2 "ciel=$t\OBRAZY" "doplnky=$t\d" "merania=$t\m" | Out-Null
+          if ($LASTEXITCODE) { throw "zostav-obraz bez S2" }
+          $obraz2 = (Get-ChildItem "$t\OBRAZY\*bez S2.img" | Select-Object -First 1).FullName
+          & $s priprav $obraz2 rezim=pouzivatel hlasenia_von=nie | Out-Null; if ($LASTEXITCODE) { throw "priprav rezim=pouzivatel" }
+          $ocak2 = (Riadky (& $s priprav $obraz2 | Out-String)) -join '|'
+          if ($ocak2 -notmatch 'rezim=pouzivatel') { throw "obraz pre používateľa: $ocak2" }
+          $r = Pis $obraz2 $d
+          if ($r.kod -or $r.vystup -notmatch 'BLAKE3 [0-9a-f]{64}' -or $r.vystup -notmatch 'S2 na karte: nie') {
+            throw "Zápis obrazu pre používateľa so zoznamom 2. oddielu zlyhal (kód $($r.kod))"
+          }
+          $o = Oddiely $d.n
+          if ($o.Count -ne 2) { throw "obraz pre používateľa: na kľúči nie sú 2 oddiely ($($o.Count))" }
+          if ((Get-Partition -DiskNumber $d.n | Sort-Object Offset)[1].Size -lt 2GB) { throw "2. oddiel nie je cez celý kľúč" }
+          $na = (Riadky (Get-Content "$($o[0])\SKLENIK.TXT" -Raw)) -join '|'
+          if ($na -ne $ocak2) { throw "obraz pre používateľa: SKLENIK.TXT nie je presne z obrazu: $na" }
+          if (-not (Test-Path "$($o[1])\ORCHIDEA\NASTAVENIA\DOMOV\zberac-1")) { throw "pamäť Domova z obrazu na 2. oddiele chýba" }
+          if (Test-Path "$($o[1])\ORCHIDEA\OBRAZ.TXT") { throw "zoznam obrazu nemá ísť na kľúč" }
+          Write-Output (chkdsk $o[1] 2>&1 | Out-String)
+          $sumar += "- H390 obraz pre používateľa so zoznamom 2. oddielu: SKLENIK.TXT z obrazu, 2. oddiel cez celý kľúč s pamäťou Domova z obrazu"
+          # 3. malý kľúč – odmietnutý pred zápisom (kód 2)
+          $m = Disk 'h390-maly' 40
+          $r = Pis $img $m
+          if ($r.kod -ne 2) { throw "malý kľúč nebol odmietnutý (kód $($r.kod))" }
+          Zahod $m
+          $sumar += "- H390 malý kľúč: odmietnutý pred zápisom"
+          # 4. okno: obraz pre používateľa → kľúč; otázka pred zápisom až po kontrolách (potvrdí sa sama)
+          $env:ZAPIS_SKUSKA_OKNA = "$obraz2|$($d.n)"
+          $vystup = & $z --dovol-virtualny 2>&1 | Out-String
+          $kod = $LASTEXITCODE
+          Remove-Item Env:ZAPIS_SKUSKA_OKNA
+          Write-Output $vystup
+          if ($kod -or $vystup -notmatch 'okno: potvrdenie .*ORCHIDEA OS' -or $vystup -notmatch 'okno: .+ [0-9a-f]{64}') {
+            throw "okno Zápisu obrazu: zápis zlyhal (kód $kod)"
+          }
+          $o = Oddiely $d.n
+          $na = (Riadky (Get-Content "$($o[0])\SKLENIK.TXT" -Raw)) -join '|'
+          if ($na -ne $ocak2) { throw "okno: SKLENIK.TXT nie je presne z obrazu: $na" }
+          # okno: iný obraz sa odmietne hneď pri výbere (nič sa nespustí)
+          $env:ZAPIS_SKUSKA_OKNA = "$cudzi|$($d.n)"
+          $vystup = & $z --dovol-virtualny 2>&1 | Out-String
+          $kod = $LASTEXITCODE
+          Remove-Item Env:ZAPIS_SKUSKA_OKNA
+          Write-Output $vystup
+          if ($kod -eq 0 -or $vystup -notmatch 'okno: .{1,3} odmietnut' -or $vystup -match 'okno: zapisujem') {
+            throw "okno Zápisu obrazu: iný obraz nebol odmietnutý (kód $kod)"
+          }
+          Zahod $d
+          $sumar += "- H390 okno: obraz pre používateľa zapísaný a overený (otázka po kontrolách), iný obraz odmietnutý pri výbere"
+          $sumar | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $sumar | ForEach-Object { Write-Output $_ }
+          Write-Output "✅ H390: ORCHIDEA Zápis obrazu – obraz bez úprav, poistky, 2. oddiel z obrazu, obraz pre používateľa, okno"
       # H371: záznam (nie poistka) – pôvodný Zapisovač 77128f9a na tom istom kľúči so zväzkom offline: zopakuje sa
       # chyba vlastníka 22. 12. („The device is not ready … na 0 MiB; zväzkov na disku: 0“)?
       - name: H371 – pôvodný Zapisovač na kľúči so zväzkom offline (záznam)
@@ -1226,6 +1442,12 @@ jobs:
           path: |
             target/release/sadic.exe
             target/release/orchidea-zberac.exe
+            target/release/orchidea-zapis.exe
+      # H390: ORCHIDEA Zápis obrazu samostatne – to, čo vlastník dá používateľovi spolu s jeho obrazom
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zapis-obrazu-windows-x64
+          path: target/release/orchidea-zapis.exe
       - uses: actions/upload-artifact@v4
         with:
           name: aktualizacia-zberac-windows
