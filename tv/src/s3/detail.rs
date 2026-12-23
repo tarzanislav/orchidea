@@ -3044,7 +3044,7 @@ impl DetailS3 {
         self.tvorcovia(&mut k, v);
         self.herci(&mut k, v);
         self.verzie(&mut k, v);
-        if self.okno != OknoDetailu::Ziadne
+        if !matches!(self.okno, OknoDetailu::Ziadne | OknoDetailu::Pripravuje)
             && let Some(m) = k.merania.as_mut()
         {
             // stránka pod oknom je zakrytá clonou – merajú sa len texty okna
@@ -3058,9 +3058,10 @@ impl DetailS3 {
             }
             OknoDetailu::Zoznamy(c) => self.okno_zoznamov(&mut k, v, c),
             OknoDetailu::Nehratelne(c) => self.okno_nehratelne(&mut k, v, c),
-            OknoDetailu::Pripravuje => {
-                self.okno_textu(&mut k, v, "s3.priprava.nadpis", "s3.priprava.text", &[], 0)
-            }
+            // H387 (vlastník 23. 12. 14:29: „odstráňte text pred spustením filmu – Připravuji, už to netreba, iba ak
+            // by bola nejaká chyba“): čakanie na server sa nekreslí – stav ostáva (ďalšie Prehrať sa nepošle, Späť ho
+            // zruší), chyba príde ako okno s dôvodom (Nehratelne)
+            OknoDetailu::Pripravuje => {}
         }
         k
     }
