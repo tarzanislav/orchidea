@@ -4,7 +4,7 @@
 //! bez kľúča domácnosti riadok zahodí – na kľúči neostane nič trvalé. Čierna skrinka drží v pamäti krátky súhrn
 //! a raz za čas ho zapíše na **2. oddiel** (`ORCHIDEA/CIERNA_SKRINKA/SKRINKA.TXT`, nie zavádzací):
 //!
-//! - **stavové počítadlá za posledných 7 dní** ([`DNI`]): teploty min/max, čas nad 78 °C, zásahy poistky a brzdy,
+//! - **stavové počítadlá za posledných 31 dní** ([`DNI`], H397: mesiac – predtým 7): teploty min/max, čas nad 78 °C, zásahy poistky a brzdy,
 //!   pády Domova a KLÍČA (výklad pstore), dôvody reštartov, výsledky aktualizácií, chyby prehrávača (kodek,
 //!   rozlíšenie), výpadky linky;
 //! - hlavička: verzia, model, čip PHY a rýchlosť linky, kritický bod jadra, pseudonym (8 náhodných bajtov z prvého
@@ -26,7 +26,7 @@
 //! **H360:** hlavička má aj dátum prvého štartu (`prvy_start=`), poslednej kritickej udalosti
 //! (`posledna_kriticka=`) a čas posledného súhrnu hlásení (`posledny_suhrn=`); časť **`[podrobne]`** drží riadky
 //! podrobného merania prvých 14 dní (hodinové teploty čipu a DDR, linka, každý film – len technické hodnoty,
-//! [`PODROBNE_RIADKOV`]). Súbor ostáva ≤ 256 KiB. Odosiela ich (zašifrované, len so súhlasom `hlasenia_von=ano`)
+//! [`PODROBNE_RIADKOV`]). Súbor ostáva ≤ 512 KiB (H397; predtým 256 KiB). Odosiela ich (zašifrované, len so súhlasom `hlasenia_von=ano`)
 //! [`crate::hlasenia_von`]; skrinka sama stále nič neodosiela.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -39,12 +39,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const PRIECINOK: &str = "ORCHIDEA/CIERNA_SKRINKA";
 /// Súbor čiernej skrinky.
 pub const SUBOR: &str = "SKRINKA.TXT";
-/// Súbor nikdy nepresiahne toľko bajtov (kruh – najstaršie riadky odpadnú).
-pub const NAJVIAC_BAJTOV: usize = 256 * 1024;
-/// Toľko dní počítadiel.
-pub const DNI: usize = 7;
-/// Toľko posledných dôležitých riadkov.
-pub const RIADKOV: usize = 200;
+/// Súbor nikdy nepresiahne toľko bajtov (kruh – najstaršie riadky odpadnú). **H397 (23. 12.):** 512 KiB, aby sa zmestil
+/// mesiac (31 dní počítadiel + 1000 riadkov po ≤ 240 znakov + 1200 riadkov podrobného merania) – zápis ostáva
+/// najviac raz za 10 min a mimo filmu, len je väčší.
+pub const NAJVIAC_BAJTOV: usize = 512 * 1024;
+/// Toľko dní počítadiel (H397: mesiac).
+pub const DNI: usize = 31;
+/// Toľko posledných dôležitých riadkov (H397: 1000 – skúšobný deň 23. 12. mal 109 riadkov za deň, bežný deň menej).
+pub const RIADKOV: usize = 1000;
 /// Najdlhší uložený riadok (znakov).
 pub const NAJDLHSI_RIADOK: usize = 240;
 /// Medzi dvoma zápismi aspoň toľko.
@@ -1038,7 +1040,7 @@ fn citaj(disk: &str) -> std::io::Result<Option<String>> {
 mod skusky {
     use super::*;
 
-    /// Kruh riadkov ani súbor nepretečú – ani pri tisícoch dlhých riadkov; dní najviac 7.
+    /// Kruh riadkov ani súbor nepretečú – ani pri tisícoch dlhých riadkov; dní najviac [`DNI`] (H397: 31).
     #[test]
     fn h357_kruh_nepretecie() {
         let mut s = Skrinka { pseudonym: "0123456789abcdef".into(), ..Skrinka::default() };
@@ -1047,17 +1049,21 @@ mod skusky {
         }
         assert_eq!(s.riadky.len(), RIADKOV);
         assert!(s.riadky.back().unwrap().contains("CHYBA 4999"));
-        for d in 1..=20 {
+        // H397: 40 dní (november + 10 dní decembra) – ostane posledných 31, najstarší je 10. 11.
+        for d in 1..=30 {
+            s.den(&format!("2026-11-{d:02}")).pridaj("starty", 1);
+        }
+        for d in 1..=10 {
             s.den(&format!("2026-12-{d:02}")).pridaj("starty", 1);
         }
         assert_eq!(s.dni.len(), DNI);
-        assert_eq!(s.dni.front().unwrap().datum, "2026-12-14");
+        assert_eq!(s.dni.front().unwrap().datum, "2026-11-10");
         // hodiny späť – existujúci deň, nie nový záznam
-        s.den("2026-12-16").pridaj("starty", 1);
+        s.den("2026-12-05").pridaj("starty", 1);
         assert_eq!(s.dni.len(), DNI);
         let t = s.text("2026-12-21 10:00:00 UTC");
         assert!(t.len() <= NAJVIAC_BAJTOV, "{}", t.len());
-        // obrovská hlavička (patologická verzia) – aj tak ≤ 256 KiB
+        // obrovská hlavička (patologická verzia) – aj tak ≤ NAJVIAC_BAJTOV
         s.model = "m".repeat(10_000);
         for _ in 0..3 {
             s.riadky.push_back("y".repeat(200_000));
@@ -1198,6 +1204,42 @@ mod skusky {
         assert!(!smie_zapisat(false, false, false, m(600)), "bez zmeny nič");
     }
 
+    /// **H397:** plný mesiac sa zmestí celý – 31 dní počítadiel, [`RIADKOV`] riadkov najväčšej dĺžky a plné podrobné
+    /// meranie; nič neodpadne (žiadny „kruh: … vynechaných“) a všetko sa po reštarte načíta späť.
+    #[test]
+    fn h397_mesiac_sa_zmesti() {
+        let mut s = Skrinka { pseudonym: "0123456789abcdef".into(), ..Skrinka::default() };
+        for m in [11, 12] {
+            for d in 1..=30 {
+                let den = s.den(&format!("2026-{m:02}-{d:02}"));
+                for k in
+                    ["starty", "restarty", "pady_domova", "zasahy_poistky", "chyby_filmu", "vypadky_linky"]
+                {
+                    den.pridaj(k, 9);
+                }
+            }
+        }
+        assert_eq!(s.dni.len(), DNI);
+        for i in 0..2000 {
+            s.pridaj_podrobne(format!(
+                "hod 2026-12-24 {:02} cip=55.0-71.2 ddr=60.1-74.9 linka=1000 #{i}",
+                i % 24
+            ));
+        }
+        for i in 0..RIADKOV {
+            let r = format!("2026-12-24 10:00:00 CHYBA {i:04} ");
+            let doplnok = NAJDLHSI_RIADOK - r.chars().count();
+            s.pridaj_riadok(format!("{r}{}", "x".repeat(doplnok)));
+        }
+        let t = s.text("2026-12-31 10:00:00 UTC");
+        assert!(t.len() <= NAJVIAC_BAJTOV, "{}", t.len());
+        assert!(!t.contains("(kruh:"), "mesiac sa nezmestil: {} B", t.len());
+        let z = Skrinka::z_textu(&t);
+        assert_eq!(z.dni.len(), DNI);
+        assert_eq!(z.riadky.len(), RIADKOV);
+        assert_eq!(z.podrobne.len(), PODROBNE_RIADKOV);
+    }
+
     /// Dátum z času (UTC) vrátane priestupného roka.
     #[test]
     fn h357_datum() {
@@ -1207,7 +1249,7 @@ mod skusky {
     }
 
     /// **H360:** prvý štart, posledná kritická, posledný súhrn a podrobné meranie prežijú reštart; zlúčenie drží
-    /// najstarší prvý štart a najnovšiu kritickú; súbor ostáva ≤ 256 KiB aj s plným podrobným meraním.
+    /// najstarší prvý štart a najnovšiu kritickú; súbor ostáva ≤ NAJVIAC_BAJTOV aj s plným podrobným meraním.
     #[test]
     fn h360_skrinka_podrobne() {
         let mut s = Skrinka {
