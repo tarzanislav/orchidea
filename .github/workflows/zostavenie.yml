@@ -897,18 +897,18 @@ jobs:
       # H182 (nález H188 D1): kód Zapisovača len pre Windows – DPAPI (h182_dpapi_tam_a_spat), obrazy so S2 / bez S2
       - name: H182 – skúšky Zapisovača vo Windows (DPAPI, obrazy so S2 a bez S2, zápis na kartu)
         run: cargo test --locked --release -p sklenik-sadic
-      # H389: okno „Pre používateľa“ (vlastné modálne okno – druh obrazu, otázka na hlásenia chýb, pribalenie údajov)
-      # sa otvorí, druh S2 sa vyberie, predvolené zaškrtnutia sa prečítajú a okno sa zavrie; obraz sa nepripravuje
-      - name: H389 – okno „Pre používateľa“ (druh obrazu S2, predvolené voľby, otvorí sa a zavrie)
+      # H389: okno „Pre používateľa“ (vlastné modálne okno – otázka na hlásenia chýb, pribalenie údajov z PC) sa
+      # otvorí, predvolené zaškrtnutia sa prečítajú a okno sa zavrie; obraz sa nepripravuje
+      - name: H389 – okno „Pre používateľa“ (predvolené voľby, otvorí sa a zavrie)
         shell: bash
         run: |
           set -o pipefail
           kod=0
-          vystup=$(SADIC_SKUSKA_VOLBY=s2 timeout 120 target/release/sadic.exe 2>&1) || kod=$?
+          vystup=$(SADIC_SKUSKA_VOLBY=1 timeout 120 target/release/sadic.exe 2>&1) || kod=$?
           echo "$vystup"
           echo "$vystup" | grep "^okno:" | sed 's/^/- /' | { echo "### Okno „Pre používateľa“ (H389)"; cat; } >> "$GITHUB_STEP_SUMMARY"
           [ "$kod" = 0 ] || { echo "::error::okno „Pre používateľa“ skončilo s kódom $kod"; exit 1; }
-          for o in 'okno: voľby – okno ' 'okno: ✅ voľby pre používateľa – druh s2 · hlásenia áno · pribaliť áno'; do
+          for o in 'okno: voľby – okno ' 'okno: ✅ voľby pre používateľa – hlásenia áno · pribaliť áno'; do
             echo "$vystup" | grep -qF "$o" || { echo "::error::okno „Pre používateľa“: chýba „$o“"; exit 1; }
           done
       - name: H182 – obraz „bez S2“ a nastavenia z PC (DPAPI) na virtuálnom disku

@@ -321,10 +321,7 @@ pub struct SuhrnKluca {
     pub s3: bool,
     pub iptv: bool,
     pub obec: bool,
-    /// ikona dlaždice druhu obrazu (S3, **H389** pri „S2 + IPTV“ S2)
     pub ikona: bool,
-    /// **H389:** kľúč druhu „S2 + IPTV“ (`pouzivatel_dlazdica=s2`)
-    pub s2: bool,
 }
 
 /// **H372:** [`SuhrnKluca`] z 1. oddielu kľúča `koren` (SKLENIK.TXT, `API-TOKENY.TXT`, [`SUBOR_POLOHY`],
@@ -335,28 +332,24 @@ pub fn suhrn_kluca(koren: &Path) -> SuhrnKluca {
     let tokeny = citaj(crate::nastavenie_krabicky::SUBOR_TOKENOV)
         .map(|t| crate::obraz_pouzivatela::zluc_tokeny(&t, &Hodnoty::default()))
         .unwrap_or_default();
-    let z = sklenik_karta::NastavenieZariadenia::z_textu(&sklenik).0;
-    let s2 = z.pouzivatel_dlazdica == sklenik_karta::DlazdicaPouzivatela::S2;
     let ikona = std::fs::read(koren.join(crate::obraz_pouzivatela::SUBOR_DOMOVA))
         .ok()
         .and_then(|b| sklenik_korene::domov::Balik::z_bajtov(&b).ok())
-        .is_some_and(|b| if s2 { b.s2.ikona.is_some() } else { b.s3.ikona.is_some() });
+        .is_some_and(|b| b.s3.ikona.is_some());
     SuhrnKluca {
-        jazyk: z.jazyk.is_some(),
+        jazyk: sklenik_karta::NastavenieZariadenia::z_textu(&sklenik).0.jazyk.is_some(),
         s3: tokeny.hodnota("s3_adresa").is_some(),
         iptv: POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
         obec: citaj(SUBOR_POLOHY).and_then(|t| kp::z_textu(&t)).is_some()
             || tokeny.hodnota("pocasie_obec").is_some(),
         ikona,
-        s2,
     }
 }
 
 /// **H372:** text súhrnu do okna („Na kľúči je: jazyk áno · S3 áno …“).
 pub fn text_suhrnu(j: crate::texty::Jazyk, s: &SuhrnKluca) -> String {
     let an = |b: bool| crate::texty::text(j, if b { "okno.kluc.ano" } else { "okno.kluc.nie" });
-    // H389: kľúč „S2 + IPTV“ – bez S3, ikona S2
-    crate::texty::text(j, if s.s2 { "okno.kluc.suhrn_s2" } else { "okno.kluc.suhrn" })
+    crate::texty::text(j, "okno.kluc.suhrn")
         .replace("{jazyk}", an(s.jazyk))
         .replace("{s3}", an(s.s3))
         .replace("{iptv}", an(s.iptv))
@@ -378,23 +371,6 @@ pub fn vystraha_chyba(j: crate::texty::Jazyk, s3: bool, iptv: bool) -> String {
         return String::new();
     }
     crate::texty::text(j, "okno.pouzivatel.chybajuce").replace("{polia}", &polia.join(", "))
-}
-
-/// **H389 – výstraha podľa druhu obrazu:** „Kinovna (S3) + IPTV“ ako [`vystraha_chyba`]; „S2 + IPTV“ je bez S3 –
-/// výstraha len pre chýbajúce IPTV.
-pub fn vystraha_chyba_druhu(
-    j: crate::texty::Jazyk,
-    d: sklenik_karta::DlazdicaPouzivatela,
-    s3: bool,
-    iptv: bool,
-) -> String {
-    match d {
-        sklenik_karta::DlazdicaPouzivatela::S3 => vystraha_chyba(j, s3, iptv),
-        sklenik_karta::DlazdicaPouzivatela::S2 if iptv => String::new(),
-        sklenik_karta::DlazdicaPouzivatela::S2 => {
-            crate::texty::text(j, "okno.pouzivatel.chybajuce_s2").into()
-        }
-    }
 }
 
 /// **H370:** obec zoznamu pre miesto z `POLOHA.TXT` (meno a súradnice na 0,1°) – okno ju ukáže ako „Obec (kraj)“,
@@ -885,12 +861,8 @@ mod skusky {
         let h = hodnoty_obrazu_pouzivatela(&setup, "https://example.org").unwrap();
         let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
         let obec = vyber_obce(OBCE, "Žilina (Žilinský kraj)").unwrap();
-        let volby = op::Volby {
-            hlasenia_von: true,
-            jazyk: Some("cs".into()),
-            poloha: obec.poloha(),
-            ..Default::default()
-        };
+        let volby =
+            op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
         op::uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         let z = op::nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
         (f, z)
@@ -1046,10 +1018,7 @@ mod skusky {
         );
         // súhrn po zápise (áno/nie, bez hodnôt) a výstraha pred zápisom
         let suhrn = suhrn_kluca(&d);
-        assert_eq!(
-            suhrn,
-            SuhrnKluca { jazyk: true, s3: true, iptv: true, obec: true, ikona: true, s2: false }
-        );
+        assert_eq!(suhrn, SuhrnKluca { jazyk: true, s3: true, iptv: true, obec: true, ikona: true });
         let t = text_suhrnu(crate::texty::Jazyk::Sk, &suhrn);
         assert_eq!(t, "Na kľúči je: jazyk áno · S3 áno · IPTV áno · obec áno · ikona S3 áno");
         assert!(!t.contains("example") && !t.contains("Žilina"));
@@ -1058,19 +1027,6 @@ mod skusky {
         let v = vystraha_chyba(crate::texty::Jazyk::Sk, false, false);
         assert!(v.starts_with("⚠ CHÝBA: adresa servera S3, IPTV"), "{v}");
         assert!(vystraha_chyba(crate::texty::Jazyk::En, true, false).contains("MISSING: IPTV"));
-        // H389: „S2 + IPTV“ – adresa S3 nechýba nikdy, IPTV áno; súhrn bez S3 a s ikonou S2
-        use sklenik_karta::DlazdicaPouzivatela as D;
-        for j in crate::texty::Jazyk::VSETKY {
-            assert!(vystraha_chyba_druhu(j, D::S2, false, true).is_empty());
-            let v = vystraha_chyba_druhu(j, D::S2, false, false);
-            assert!(v.starts_with('⚠') && v.contains("IPTV") && !v.contains("S3"), "{v}");
-            assert_eq!(vystraha_chyba_druhu(j, D::S3, false, false), vystraha_chyba(j, false, false));
-        }
-        let t = text_suhrnu(
-            crate::texty::Jazyk::Sk,
-            &SuhrnKluca { s2: true, iptv: true, ..SuhrnKluca::default() },
-        );
-        assert_eq!(t, "Na kľúči je: jazyk nie · IPTV áno · obec nie · ikona S2 nie");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1223,9 +1179,9 @@ mod skusky {
             poradie.iter().map(|p| tvorba.find(p).unwrap_or_else(|| panic!("{p}"))).collect();
         assert!(miesta.windows(2).all(|m| m[0] < m[1]), "poradie tabulátora: {miesta:?}");
         assert!(tvorba.contains("[(ID_IPTV_ADRESA, false), (ID_IPTV_MENO, false), (ID_IPTV_HESLO, true)]"));
-        // okno „Pre používateľa“: predvolené voľby – opýtať sa na hlásenia áno, pribaliť áno, druh S3
-        assert!(zdroj.contains(
-            "hlasenia: true,\n                pribalit: true,\n                dlazdica: Dlazdica::S3,"
-        ));
+        // okno „Pre používateľa“: predvolené voľby – opýtať sa na hlásenia áno, pribaliť áno
+        assert!(zdroj.contains("hlasenia: true,\n                pribalit: true,"));
+        // H389 (vlastník 23. 12. 20:20): voľba B (S2 + IPTV) až po Vianociach – v okne žiadny prepínač druhu obrazu
+        assert!(!zdroj.contains("ID_V_S2"), "prepínač A/B v okne „Pre používateľa“ zatiaľ nie");
     }
 }

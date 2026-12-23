@@ -798,12 +798,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
     // H340: obraz pre používateľa
     ("okno.pouzivatel", "Pro uživatele", "Pre používateľa", "For a user"),
-    // H389: okno „Pre používateľa“ – druh obrazu, otázka na hlásenia chýb a pribalenie údajov z PC
+    // H389: okno „Pre používateľa“ – otázka na hlásenia chýb a pribalenie údajov z PC (voľba S2 až po Vianociach)
     (
         "okno.volby.nadpis",
-        "Pro uživatele – druh obrazu a volby",
-        "Pre používateľa – druh obrazu a voľby",
-        "For a user – image kind and options",
+        "Pro uživatele – volby obrazu",
+        "Pre používateľa – voľby obrazu",
+        "For a user – image options",
     ),
     (
         "okno.volby.text",
@@ -820,19 +820,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
          measurements, Hýfa only watches; screen saver after 5 min, picture off after 2 h.\n\n⚠ The image will contain \
          the IPTV password – it is a private file: do not share it publicly, give it only to the person it is for.",
     ),
-    ("okno.volby.druh", "Druh obrazu:", "Druh obrazu:", "Image kind:"),
-    (
-        "okno.volby.druh_s3",
-        "Kinovna (S3) + IPTV – jako dosud",
-        "Kinovna (S3) + IPTV – ako doteraz",
-        "Kinovna (S3) + IPTV – as before",
-    ),
-    (
-        "okno.volby.druh_s2",
-        "S2 + IPTV – jen dlaždice S2 (jméno a ikona z _domov\\S2), bez S3",
-        "S2 + IPTV – len dlaždica S2 (meno a ikona z _domov\\S2), bez S3",
-        "S2 + IPTV – only the S2 tile (name and icon from _domov\\S2), no S3",
-    ),
     ("okno.volby.pripravit", "Připravit obraz", "Pripraviť obraz", "Prepare image"),
     (
         "okno.volby.dlazdica_s3",
@@ -845,32 +832,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "S3 – předvolená Kinovna (ve složce měření není _domov\\S3)",
         "S3 – predvolená Kinovna (v priečinku meraní nie je _domov\\S3)",
         "S3 – default Kinovna (no _domov\\S3 in the measurement folder)",
-    ),
-    (
-        "okno.volby.dlazdica_s2",
-        "S2 – jméno a ikona z _domov\\S2",
-        "S2 – meno a ikona z _domov\\S2",
-        "S2 – name and icon from _domov\\S2",
-    ),
-    (
-        "okno.volby.dlazdica_s2_chyba",
-        "S2 – CHYBÍ: ve složce měření není _domov\\S2 (obraz se nepřipraví)",
-        "S2 – CHÝBA: v priečinku meraní nie je _domov\\S2 (obraz sa nepripraví)",
-        "S2 – MISSING: no _domov\\S2 in the measurement folder (the image will not be prepared)",
-    ),
-    (
-        "okno.volby.bez_s2_v_obraze",
-        "⚠ Vybraný obraz je „bez S2“ – aplikace S2 na klíči nebude. Pro „S2 + IPTV“ vyberte obraz „se S2“.\n\n",
-        "⚠ Vybraný obraz je „bez S2“ – aplikácia S2 na kľúči nebude. Pre „S2 + IPTV“ vyberte obraz „so S2“.\n\n",
-        "⚠ The selected image is “without S2” – the S2 app will not be on the key. For “S2 + IPTV” pick the image \
-         “with S2”.\n\n",
-    ),
-    (
-        "okno.pouzivatel.chybajuce_s2",
-        "⚠ CHYBÍ: IPTV – u kamaráda IPTV nebude. Doplňte ho, nebo pokračujte jen pokud je to záměr.\n\n",
-        "⚠ CHÝBA: IPTV – u kamaráta IPTV nebude. Doplňte ho, alebo pokračujte len ak je to zámer.\n\n",
-        "⚠ MISSING: IPTV – there will be no IPTV at your friend's. Fill it in, or continue only if this is \
-         intended.\n\n",
     ),
     // H389: priečinok meraní sa hľadá sám – v okne len odkiaľ (nikdy cesta)
     (
@@ -897,12 +858,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Hotovo. Další klíč: vyměňte klíč, Obnovit, vyberte ho a Zapsat (Pro uživatele už není potřeba).",
         "Hotovo. Ďalší kľúč: vymeňte kľúč, Obnoviť, vyberte ho a Zapísať (Pre používateľa už netreba).",
         "Done. Next key: swap the key, Refresh, select it and Write (For a user is no longer needed).",
-    ),
-    (
-        "okno.kluc.suhrn_s2",
-        "Na klíči je: jazyk {jazyk} · IPTV {iptv} · obec {obec} · ikona S2 {ikona}",
-        "Na kľúči je: jazyk {jazyk} · IPTV {iptv} · obec {obec} · ikona S2 {ikona}",
-        "On the key: language {jazyk} · IPTV {iptv} · town {obec} · S2 icon {ikona}",
     ),
     ("okno.pouzivatel.nic", "nic", "nič", "nothing"),
     // H370: obec v obraze pre používateľa a IPTV už zadané v obraze
@@ -959,14 +914,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.pouzivatel.ako_zapisat",
-        "Tento obraz je už vybraný a jeho nastavení (jazyk, obec, S3, IPTV) jsou v okně; druh obrazu a otázka na \
-         hlášení chyb jsou v obrazu. Vložte klíč, vyberte ho v seznamu a stiskněte Zapsat – „Pro uživatele“ už není \
+        "Tento obraz je už vybraný a jeho nastavení (jazyk, obec, S3, IPTV) jsou v okně; otázka na hlášení chyb je \
+         v obrazu. Vložte klíč, vyberte ho v seznamu a stiskněte Zapsat – „Pro uživatele“ už není \
          potřeba. Co v okně nezměníte, zůstane z obrazu. Soubor je soukromý (heslo IPTV).",
-        "Tento obraz je už vybraný a jeho nastavenia (jazyk, obec, S3, IPTV) sú v okne; druh obrazu a otázka na \
-         hlásenia chýb sú v obraze. Vložte kľúč, vyberte ho v zozname a stlačte Zapísať – „Pre používateľa“ už \
+        "Tento obraz je už vybraný a jeho nastavenia (jazyk, obec, S3, IPTV) sú v okne; otázka na hlásenia chýb je \
+         v obraze. Vložte kľúč, vyberte ho v zozname a stlačte Zapísať – „Pre používateľa“ už \
          netreba. Čo v okne nezmeníte, ostane z obrazu. Súbor je súkromný (heslo IPTV).",
-        "This image is already selected and its settings (language, town, S3, IPTV) are in the window; the image \
-         kind and the error reports question are in the image. Insert the key, pick it in the list and press Write – \
+        "This image is already selected and its settings (language, town, S3, IPTV) are in the window; the error \
+         reports question is in the image. Insert the key, pick it in the list and press Write – \
          “For a user” is no longer needed. What you do not change in the window stays from the image. The file is \
          private (IPTV password).",
     ),

@@ -937,12 +937,11 @@ mod platforma {
             if s_druhym.is_some() { cesta.clone() } else { std::path::PathBuf::from(u.obraz) };
         // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov`, len čítanie) – na čerstvý 2. oddiel tým
         // istým zápisom ako hybridný obraz
-        // H389: obraz u používateľa – balík z obrazu (len dlaždica jeho druhu) má prednosť pred priečinkom meraní;
-        // S2 z priečinka meraní sa na kľúč „Kinovna (S3) + IPTV“ nikdy nezapíše
+        // H389: obraz u používateľa – balík z obrazu (len S3) má prednosť pred priečinkom meraní; S2 z priečinka
+        // meraní sa na kľúč pre používateľa nikdy nezapíše
         let domov = if u.zapisovat && orchidea {
             crate::obraz_pouzivatela::domov_na_zapis(
                 nastavenie.pouzivatel,
-                nastavenie.pouzivatel_dlazdica.unwrap_or_default(),
                 || crate::obraz_pouzivatela::domov_z_obrazu(&mut f),
                 crate::domov_karta::DomovZPc::vedla_programu,
             )
