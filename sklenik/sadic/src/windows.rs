@@ -706,6 +706,19 @@ impl Disk {
                 Ok(()) => return Ok(d),
                 Err(e) => match priprava::druh(e.raw_os_error()) {
                     priprava::Druh::Vypadok => {
+                        // H371: kľúč (alebo VHD) len na čítanie hlási pri skúšobnom zápise niekedy 1117/21, nie 19 –
+                        // najprv sa opýtať, či je zapisovateľný, a dať jasnú hlášku namiesto „odpojil sa“
+                        if na_zapis
+                            && let Err(w) = ioctl(&d.h, IOCTL_DISK_IS_WRITABLE, &[], &mut [])
+                            && matches!(priprava::druh(w.raw_os_error()), priprava::Druh::Chraneny)
+                        {
+                            zaznam(&format!("disk je zapisovateľný: {}", chyba_text(&w)));
+                            return Err(priprava::ChybaKluca::Chraneny(priprava::podrobnosti(
+                                &w,
+                                "kontrola ochrany proti zápisu",
+                            ))
+                            .do_io());
+                        }
                         priprava::obnov_alebo_chyba(&mut d, &e, "skúšobné čítanie sektora 0")?;
                     }
                     priprava::Druh::Chraneny => {
