@@ -24,6 +24,14 @@
 //!   nenulovej pozície); znova 200 → server `Range` nevie – **len postupne**: dopredu sa bajty preskočia tým istým
 //!   spojením (najviac [`VolbyRozsahu::preskocit_najviac`]), späť nové spojenie od 0 a preskočenie; ďalší skok je
 //!   chyba [`NEDOVOLUJE_PRETACANIE`] (čítanie pokračuje tam, kde bolo – prehrávač pretáčanie vopred odmietne).
+//! - **H395 – server, ktorý na prvú požiadavku pošle 200 bez dĺžky** (filmy IPTV 23. 12. [F]: `priamy prúd bez dĺžky
+//!   súboru a bez čítania od pozície (stav 200, accept_ranges=-)`; telo po kúskoch `Transfer-Encoding: chunked` alebo
+//!   do zatvorenia spojenia, RFC 9112 §6.3 a §7.1). S [`VolbyRozsahu::bez_dlzky`] sa telo použije ako prúd od bajtu 0
+//!   s **neznámou dĺžkou**: [`ZdrojBajtov::dlzka`] je [`NEZNAMA_DLZKA`], kým prúd neskončí (koniec tela = koniec
+//!   súboru, odvtedy je dĺžka známa). Čítanie od polohy odvodenej od neznámej dĺžky (čítačka hľadá koniec súboru –
+//!   trvanie MPEG-TS z konca) na server nejde ([`NEZNAMA_DLZKA_CHYBA`]). Prvý skok skúsi `Range` od tej pozície ako
+//!   pri H381 (jediná požiadavka navyše; 206 s `Content-Range` dá aj celkovú dĺžku, RFC 9110 §14.4) – inak len
+//!   postupne. Kým dĺžka nie je známa, prehrávač pretáčanie vopred odmietne ([`Ovladanie::bez_pretacania`]).
 
 use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -32,6 +40,7 @@ use std::time::Duration;
 
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_media::zdroj::ZdrojBajtov;
+use orchidea_siet::http;
 
 /// Rozsah bajtov odpovede 206 (pole `Content-Range: bytes prvý-posledný/celkom`, RFC 9110 §14.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,13 +82,52 @@ pub struct OdpovedRozsahu {
     pub znacka: Option<String>,
     /// **H381:** pole `Accept-Ranges` (RFC 9110 §14.3) – len krátke slovo (`bytes`, `none`), iné `None`
     pub prijima_rozsahy: Option<String>,
+    /// **H395:** telo po kúskoch (`Transfer-Encoding: chunked`, RFC 9112 §7.1) – pre denník
+    pub po_kuskoch: bool,
     pub telo: Box<dyn Read + Send>,
 }
 
 impl std::fmt::Debug for OdpovedRozsahu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OdpovedRozsahu({}, {:?}, telo {:?} B)", self.stav, self.rozsah, self.dlzka_tela)
+        write!(
+            f,
+            "OdpovedRozsahu({}, {:?}, telo {:?} B, po kúskoch {})",
+            self.stav, self.rozsah, self.dlzka_tela, self.po_kuskoch
+        )
     }
+}
+
+/// **H395:** polia denníka o odpovedi, z ktorej sa zdroj neotvoril (bez adresy) – ako [`Ovladanie::opis_zdroja`].
+pub fn opis_odpovede(o: &OdpovedRozsahu) -> String {
+    let dlzka =
+        if o.stav == 206 { o.rozsah.and_then(|r| r.celkom).is_some() } else { o.dlzka_tela.is_some() };
+    opis(&PrvaOdpoved { stav: o.stav, prijima: o.prijima_rozsahy.clone(), dlzka, kusky: o.po_kuskoch }, "-")
+}
+
+/// H381/H395: čo povedala prvá odpoveď servera (pre denník).
+#[derive(Debug, Clone)]
+struct PrvaOdpoved {
+    stav: u16,
+    /// pole `Accept-Ranges`
+    prijima: Option<String>,
+    /// dĺžka súboru (200: `Content-Length`, 206: celková v `Content-Range`)
+    dlzka: bool,
+    /// telo po kúskoch (`Transfer-Encoding: chunked`)
+    kusky: bool,
+}
+
+fn ano_nie(b: bool) -> &'static str {
+    if b { "ano" } else { "nie" }
+}
+
+fn opis(p: &PrvaOdpoved, range: &str) -> String {
+    format!(
+        "prva_odpoved={} dlzka={} chunked={} accept_ranges={} range={range}",
+        p.stav,
+        ano_nie(p.dlzka),
+        ano_nie(p.kusky),
+        p.prijima.as_deref().unwrap_or("-")
+    )
 }
 
 /// Otvorenie požiadavky na súbor od bajtu `od` do konca (`Range: bytes=od-`), s poľom `If-Range: znacka`, ak je
@@ -102,6 +150,21 @@ pub const ZAHODIT_NAJVIAC: u64 = 128 << 10;
 /// **H381:** chyba skoku v zdroji, ktorý nečíta od pozície (server `Range` nevie) – text pre denník a prehrávač.
 pub const NEDOVOLUJE_PRETACANIE: &str =
     "tento zdroj nedovoľuje pretáčanie (server nečíta od pozície – Range)";
+
+/// **H395:** [`ZdrojBajtov::dlzka`] zdroja, ktorého dĺžku server neposlal (200 bez `Content-Length`), kým prúd
+/// neskončí – čítačky kontajnerov s ním počítajú ako s veľmi dlhým súborom; koniec prúdu dá kratšie čítanie (0 B).
+pub const NEZNAMA_DLZKA: u64 = 1 << 62;
+
+/// H395: od tejto polohy je pri neznámej dĺžke poloha odvodená od [`NEZNAMA_DLZKA`] (čítačka hľadá koniec súboru) –
+/// požiadavka na server nejde.
+const HRANICA_NEZNAMEJ: u64 = NEZNAMA_DLZKA / 2;
+
+/// **H395:** chyba čítania „od konca“ pri neznámej dĺžke (trvanie MPEG-TS z konca súboru a pod.) – bez siete.
+pub const NEZNAMA_DLZKA_CHYBA: &str = "dĺžka súboru neznáma (server ju neposlal)";
+
+/// **H395:** súbor s indexom na konci (MP4 s `moov` za údajmi) zo servera bez dĺžky a bez `Range` – text pre denník.
+pub const BEZ_DLZKY_A_PRETACANIA: &str =
+    "server neposiela dĺžku ani pretáčanie – tento súbor sa nedá prehrať bez stiahnutia celého";
 
 /// **H381:** ako server číta od pozície (RFC 9110 §14) – zistené z prvej odpovede a z prvého skoku.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +222,14 @@ pub struct VolbyRozsahu {
     /// **H381:** zdroj bez `Range` – najviac bajtov, ktoré sa pri skoku preskočia čítaním (dopredu tým istým
     /// spojením, späť od 0 novým); ďalší skok = [`NEDOVOLUJE_PRETACANIE`]
     pub preskocit_najviac: u64,
+    /// **H395:** zdroj bez `Range` – po **prerušenom spojení** (výpadok siete, server zavrel spojenie počas pauzy) sa
+    /// smie znova čítať od 0 a preskočiť najviac toľko bajtov, aby film pokračoval tam, kde bol (bez toho by skončil
+    /// a od miesta by sa už nedalo pokračovať – pretáčanie nejde); skok z prehrávača ostáva na `preskocit_najviac`
+    pub obnova_najviac: u64,
+    /// **H395:** prvá odpoveď bez dĺžky súboru (200 bez `Content-Length`, 206 s `Content-Range: …/*`) otvorí zdroj
+    /// s neznámou dĺžkou ([`NEZNAMA_DLZKA`]) – film hrá postupným čítaním; `false` = [`Otvorenie::BezRozsahu`] ako
+    /// predtým (volajúci rozhodne – živý prúd, titulky)
+    pub bez_dlzky: bool,
 }
 
 impl Default for VolbyRozsahu {
@@ -173,6 +244,9 @@ impl Default for VolbyRozsahu {
             najviac_usek: 64 << 20,
             // ≈ 5 s pri 50 Mb/s – dlhšie čakanie by bolo horšie ako jasná hláška
             preskocit_najviac: 32 << 20,
+            // ≈ 2 h filmu pri 8 Mb/s; dobehnutie miesta beží počas prehrávania toho, čo je vo fronte
+            obnova_najviac: 8 << 30,
+            bez_dlzky: false,
         }
     }
 }
@@ -202,13 +276,38 @@ struct Spolocne {
     bez_usekov: AtomicBool,
     /// H381: [`CitanieOdPozicie`] ako číslo
     citanie: AtomicU8,
-    /// H381: stav prvej odpovede a pole `Accept-Ranges` (pre denník)
-    prva: OnceLock<(u16, Option<String>)>,
+    /// H381: stav prvej odpovede, pole `Accept-Ranges`, H395: dĺžka a kúsky (pre denník)
+    prva: OnceLock<PrvaOdpoved>,
+    /// **H395:** dĺžka súboru; [`NEZNAMA_DLZKA`] = server ju neposlal a prúd ešte neskončil
+    dlzka: AtomicU64,
 }
 
 impl Spolocne {
     fn otvarac(&self) -> MutexGuard<'_, Arc<dyn Otvarac>> {
         self.otvarac.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn dlzka(&self) -> u64 {
+        self.dlzka.load(Ordering::Acquire)
+    }
+
+    fn dlzka_znama(&self) -> bool {
+        self.dlzka() != NEZNAMA_DLZKA
+    }
+
+    /// H395: prvá odpoveď dĺžku nemala (server posiela celý súbor bez nej – aj keď ju neskôr dal `Content-Range`).
+    fn prva_bez_dlzky(&self) -> bool {
+        self.prva.get().is_some_and(|p| !p.dlzka)
+    }
+
+    /// H395: dĺžka zistená (koniec prúdu, `Content-Range`) – len raz, potom sa nemení.
+    fn nastav_dlzku(&self, d: u64) {
+        let _ = self.dlzka.compare_exchange(
+            NEZNAMA_DLZKA,
+            d.min(NEZNAMA_DLZKA - 1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     fn citanie(&self) -> CitanieOdPozicie {
@@ -260,19 +359,32 @@ impl Ovladanie {
         self.0.citanie()
     }
 
-    /// **H381:** zdroj nedovoľuje pretáčanie (server `Range` nevie) – prehrávač posun vopred odmietne.
+    /// **H381:** zdroj nedovoľuje pretáčanie (server `Range` nevie) – prehrávač posun vopred odmietne. **H395:** ani
+    /// kým dĺžka súboru nie je známa (server ju neposlal) – posun kontajnera by hľadal v neznámom rozsahu; ani zo
+    /// servera bez dĺžky, ktorého `Range` sa ešte neoveril (prúd sa prečítal po koniec bez skoku – prvý posun by mohol
+    /// skončiť chybou a s ňou film).
     pub fn bez_pretacania(&self) -> bool {
-        self.0.citanie() == CitanieOdPozicie::Nie
+        let c = self.0.citanie();
+        c == CitanieOdPozicie::Nie
+            || !self.0.dlzka_znama()
+            || (self.0.prva_bez_dlzky() && c == CitanieOdPozicie::Nezname)
     }
 
-    /// **H381:** polia denníka o zdroji – `prva_odpoved=200 accept_ranges=bytes range=len_od_nenulovej` (bez adresy).
+    /// **H395:** dĺžka súboru je známa (prvá odpoveď ju mala, alebo ju dal neskôr `Content-Range` či koniec prúdu).
+    pub fn dlzka_znama(&self) -> bool {
+        self.0.dlzka_znama()
+    }
+
+    /// **H381:** polia denníka o zdroji – `prva_odpoved=200 dlzka=nie chunked=ano accept_ranges=- range=neoverene`
+    /// (bez adresy; H395: dĺžka a kúsky z prvej odpovede).
     pub fn opis_zdroja(&self) -> String {
-        let (stav, prijima) = self.0.prva.get().cloned().unwrap_or((0, None));
-        format!(
-            "prva_odpoved={stav} accept_ranges={} range={}",
-            prijima.as_deref().unwrap_or("-"),
-            self.0.citanie().slovo()
-        )
+        let p = self.0.prva.get().cloned().unwrap_or(PrvaOdpoved {
+            stav: 0,
+            prijima: None,
+            dlzka: false,
+            kusky: false,
+        });
+        opis(&p, self.0.citanie().slovo())
     }
 }
 
@@ -293,7 +405,15 @@ struct Stav {
     prud: Option<Prud>,
     /// H169: kde skončil posledný dočítaný úsek (súvislé čítanie → väčší ďalší úsek) a jeho veľkosť
     dalej: Option<(u64, u64)>,
+    /// **H395:** poloha, kde sa spojenie prerušilo – obnova zdroja bez `Range` smie preskočiť až
+    /// [`VolbyRozsahu::obnova_najviac`]
+    prerusene: Option<u64>,
+    /// H395: koľko obnov s veľkým preskočením už bolo
+    obnov: u32,
 }
+
+/// **H395:** najviac obnov s preskočením nad [`VolbyRozsahu::preskocit_najviac`] za film.
+const OBNOV_NAJVIAC: u32 = 3;
 
 /// Telo odpovede: začiatok, pozícia, kde čítanie pokračuje, a koniec tela (bez neho).
 struct Prud {
@@ -321,9 +441,8 @@ impl Prud {
     }
 }
 
-/// Súbor na serveri s čítaním od pozície.
+/// Súbor na serveri s čítaním od pozície (H395: dĺžka v [`Spolocne::dlzka`] – môže byť neznáma).
 pub struct ZdrojRozsahu {
-    dlzka: u64,
     znacka: Option<String>,
     volby: VolbyRozsahu,
     sp: Arc<Spolocne>,
@@ -332,7 +451,10 @@ pub struct ZdrojRozsahu {
 
 impl std::fmt::Debug for ZdrojRozsahu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ZdrojRozsahu({} B, značka {})", self.dlzka, self.znacka.is_some())
+        match self.sp.dlzka_znama() {
+            true => write!(f, "ZdrojRozsahu({} B, značka {})", self.sp.dlzka(), self.znacka.is_some()),
+            false => write!(f, "ZdrojRozsahu(dĺžka neznáma, značka {})", self.znacka.is_some()),
+        }
     }
 }
 
@@ -366,6 +488,7 @@ impl ZdrojRozsahu {
             bez_usekov: AtomicBool::new(false),
             citanie: AtomicU8::new(CitanieOdPozicie::Ano as u8),
             prva: OnceLock::new(),
+            dlzka: AtomicU64::new(NEZNAMA_DLZKA),
         });
         let mut pokus = 0;
         let o = loop {
@@ -382,31 +505,48 @@ impl ZdrojRozsahu {
             std::thread::sleep(volby.prestavka * (1 << pokus.min(4)));
             pokus += 1;
         };
-        let _ = sp.prva.set((o.stav, o.prijima_rozsahy.clone()));
-        let zdroj = |dlzka: u64, koniec: u64, o: OdpovedRozsahu, sp: Arc<Spolocne>| ZdrojRozsahu {
-            dlzka,
-            znacka: o.znacka.clone(),
-            volby,
-            sp,
-            stav: Mutex::new(Stav {
-                bloky: Vec::new(),
-                prud: Some(Prud { od: 0, poz: 0, koniec, usek: false, telo: o.telo }),
-                dalej: None,
-            }),
+        let dlzka_prvej =
+            if o.stav == 206 { o.rozsah.and_then(|r| r.celkom).is_some() } else { o.dlzka_tela.is_some() };
+        let _ = sp.prva.set(PrvaOdpoved {
+            stav: o.stav,
+            prijima: o.prijima_rozsahy.clone(),
+            dlzka: dlzka_prvej,
+            kusky: o.po_kuskoch,
+        });
+        // H395: dĺžka `None` = neznáma (ostáva [`NEZNAMA_DLZKA`], kým prúd neskončí)
+        let zdroj = |dlzka: Option<u64>, koniec: u64, o: OdpovedRozsahu, sp: Arc<Spolocne>| {
+            if let Some(d) = dlzka {
+                sp.nastav_dlzku(d);
+            }
+            ZdrojRozsahu {
+                znacka: o.znacka.clone(),
+                volby,
+                sp,
+                stav: Mutex::new(Stav {
+                    bloky: Vec::new(),
+                    prud: Some(Prud { od: 0, poz: 0, koniec, usek: false, telo: o.telo }),
+                    dalej: None,
+                    prerusene: None,
+                    obnov: 0,
+                }),
+            }
         };
         match o.stav {
             206 => {
                 let r = o
                     .rozsah
                     .ok_or_else(|| Chyba::PoskodeneData("sieť: odpoveď 206 bez Content-Range".into()))?;
-                let Some(dlzka) = r.celkom else { return Ok(Otvorenie::BezRozsahu(o)) };
+                if r.celkom.is_none() && !volby.bez_dlzky {
+                    return Ok(Otvorenie::BezRozsahu(o));
+                }
                 if r.od != 0 {
                     return Err(Chyba::PoskodeneData(format!(
                         "sieť: server vrátil rozsah od {} namiesto od 0",
                         r.od
                     )));
                 }
-                Ok(Otvorenie::Rozsah(zdroj(dlzka, r.po.saturating_add(1), o, sp)))
+                // H395: `Content-Range: bytes 0-…/*` – rozsahy fungujú, celková dĺžka neznáma
+                Ok(Otvorenie::Rozsah(zdroj(r.celkom, r.po.saturating_add(1), o, sp)))
             }
             // **H381:** celý súbor so známou dĺžkou – telo je prúd od bajtu 0 (žiadne spojenie navyše); či server
             // vie `Range`, ukáže prvý skok ([`CitanieOdPozicie::Nezname`])
@@ -414,7 +554,13 @@ impl ZdrojRozsahu {
                 Some(0) => Err(Chyba::Chybajuce("sieť: súbor na serveri je prázdny".into())),
                 Some(dlzka) => {
                     sp.nastav_citanie(CitanieOdPozicie::Nezname);
-                    Ok(Otvorenie::Rozsah(zdroj(dlzka, dlzka, o, sp)))
+                    Ok(Otvorenie::Rozsah(zdroj(Some(dlzka), dlzka, o, sp)))
+                }
+                // **H395:** celý súbor bez dĺžky (po kúskoch alebo do zatvorenia spojenia) – prúd od bajtu 0 s neznámou
+                // dĺžkou; koniec tela = koniec súboru
+                None if volby.bez_dlzky => {
+                    sp.nastav_citanie(CitanieOdPozicie::Nezname);
+                    Ok(Otvorenie::Rozsah(zdroj(None, NEZNAMA_DLZKA, o, sp)))
                 }
                 None => Ok(Otvorenie::BezRozsahu(o)),
             },
@@ -458,12 +604,16 @@ impl ZdrojRozsahu {
     fn ziadaj(&self, od: u64, usek: u64) -> Vysledok<Prud> {
         let mut pokus = 0u32;
         let mut vymen = 0u32;
-        let mut po = if usek == 0 || self.sp.bez_usekov.load(Ordering::Relaxed) {
+        // H395: pri neznámej dĺžke vždy celý zvyšok `bytes=od-` (koniec úseku by mohol byť za koncom súboru)
+        let znama = self.sp.dlzka_znama();
+        let mut po = if usek == 0 || !znama || self.sp.bez_usekov.load(Ordering::Relaxed) {
             None
         } else {
-            Some(od.saturating_add(usek - 1).min(self.dlzka - 1))
+            Some(od.saturating_add(usek - 1).min(self.sp.dlzka() - 1))
         };
         loop {
+            let dlzka = self.sp.dlzka();
+            let znama = self.sp.dlzka_znama();
             self.sp.poziadaviek.fetch_add(1, Ordering::Relaxed);
             let otvarac = self.sp.otvarac().clone();
             let odpoved = match po {
@@ -481,27 +631,42 @@ impl ZdrojRozsahu {
                             r.od
                         )));
                     }
-                    let ina_dlzka = r.celkom.is_some_and(|c| c != self.dlzka);
+                    let ina_dlzka = znama && r.celkom.is_some_and(|c| c != dlzka);
                     let ina_znacka = matches!((&self.znacka, &o.znacka), (Some(a), Some(b)) if a != b);
                     if ina_dlzka || ina_znacka {
                         return Err(Chyba::PoskodeneData("sieť: súbor sa na serveri zmenil".into()));
                     }
-                    let koniec = r.po.saturating_add(1).min(self.dlzka);
+                    // **H395:** dĺžka bola neznáma – celková dĺžka z `Content-Range` (RFC 9110 §14.4); odteraz sa
+                    // smie pretáčať ako pri H381
+                    let dlzka = match r.celkom {
+                        Some(c) if !znama => {
+                            self.sp.nastav_dlzku(c);
+                            c
+                        }
+                        _ => dlzka,
+                    };
+                    let koniec = r.po.saturating_add(1).min(dlzka);
                     // H381: prvá odpoveď bola 200 – server vie `Range` len od nenulovej pozície
                     if self.sp.citanie() == CitanieOdPozicie::Nezname {
                         self.sp.nastav_citanie(CitanieOdPozicie::LenOdNenulovej);
                     }
-                    return Ok(Prud { od, poz: od, koniec, usek: koniec < self.dlzka, telo: o.telo });
+                    return Ok(Prud { od, poz: od, koniec, usek: koniec < dlzka, telo: o.telo });
                 }
                 // **H381:** od bajtu 0 je celý súbor (200) to isté ako rozsah od 0 – server, ktorý na `bytes=0-…`
-                // posiela 200 a od nenulovej pozície 206 (rovnaká dĺžka a značka = ten istý súbor)
+                // posiela 200 a od nenulovej pozície 206 (rovnaká dĺžka a značka = ten istý súbor); H395: pri neznámej
+                // dĺžke telo bez nej (koniec tela = koniec súboru)
                 Ok(o)
                     if o.stav == 200
                         && od == 0
-                        && o.dlzka_tela == Some(self.dlzka)
+                        && (if znama {
+                            o.dlzka_tela == Some(dlzka)
+                                || (o.dlzka_tela.is_none() && self.sp.prva_bez_dlzky())
+                        } else {
+                            o.dlzka_tela != Some(0)
+                        })
                         && (self.znacka.is_none() || o.znacka == self.znacka) =>
                 {
-                    return Ok(Prud { od: 0, poz: 0, koniec: self.dlzka, usek: false, telo: o.telo });
+                    return Ok(Prud { od: 0, poz: 0, koniec: dlzka, usek: false, telo: o.telo });
                 }
                 // **H175 d4:** server vie len `bytes=od-` (na úsek celý súbor 200) – hneď znova bez úseku a ďalej už
                 // len tak; 200 aj potom = zmena súboru alebo koniec čítania od pozície (nižšie)
@@ -514,11 +679,11 @@ impl ZdrojRozsahu {
                 // **H381:** prvá odpoveď 200 a od nenulovej pozície znova 200 – server `Range` nevie: telo je celý
                 // súbor od 0, ďalej len postupne ([`ZdrojRozsahu::postupne`]); iná dĺžka = iný súbor
                 Ok(o) if o.stav == 200 && self.sp.citanie() == CitanieOdPozicie::Nezname => {
-                    if o.dlzka_tela.is_some_and(|d| d != self.dlzka) {
+                    if znama && o.dlzka_tela.is_some_and(|d| d != dlzka) {
                         return Err(Chyba::PoskodeneData("sieť: súbor sa na serveri zmenil".into()));
                     }
                     self.sp.nastav_citanie(CitanieOdPozicie::Nie);
-                    return Ok(Prud { od: 0, poz: 0, koniec: self.dlzka, usek: false, telo: o.telo });
+                    return Ok(Prud { od: 0, poz: 0, koniec: dlzka, usek: false, telo: o.telo });
                 }
                 // `If-Range` nesedí (súbor sa zmenil) alebo server prestal čítať od pozície
                 Ok(o) if o.stav == 200 => {
@@ -560,7 +725,15 @@ impl ZdrojRozsahu {
     /// Väčší skok = [`NEDOVOLUJE_PRETACANIE`] a otvorené spojenie ostane, ako bolo (čítanie pokračuje). Chyba siete
     /// pri preskakovaní spojenie zahodí (volajúci skúsi znova od 0).
     fn postupne(&self, s: &mut Stav, poz: u64) -> Vysledok<()> {
-        let najviac = self.volby.preskocit_najviac;
+        // H395: obnova po prerušenom spojení – dobehnúť miesto, kde film je (skok prehrávača nie)
+        // (najviac [`OBNOV_NAJVIAC`]-krát za film – server, ktorý spojenie preruší vždy na tom istom mieste, nečíta
+        // film dookola)
+        let obnova = s.prerusene == Some(poz) && s.obnov < OBNOV_NAJVIAC;
+        let najviac = if obnova {
+            self.volby.obnova_najviac.max(self.volby.preskocit_najviac)
+        } else {
+            self.volby.preskocit_najviac
+        };
         let dopredu =
             s.prud.as_ref().is_some_and(|p| p.poz <= poz && poz < p.koniec && poz - p.poz <= najviac);
         if !dopredu {
@@ -568,18 +741,22 @@ impl ZdrojRozsahu {
                 return Err(Chyba::Chybajuce(format!("sieť: {NEDOVOLUJE_PRETACANIE}")));
             }
             s.prud = None;
+            if obnova && poz > self.volby.preskocit_najviac {
+                s.obnov += 1;
+            }
             self.sp.poziadaviek.fetch_add(1, Ordering::Relaxed);
             let otvarac = self.sp.otvarac().clone();
             let o = otvarac.otvor(0, None)?;
+            let (dlzka, znama) = (self.sp.dlzka(), self.sp.dlzka_znama());
             let od = match (o.stav, o.rozsah) {
                 (200, _) => 0,
-                (206, Some(r)) if r.celkom.is_none_or(|c| c == self.dlzka) => r.od,
+                (206, Some(r)) if r.celkom.is_none_or(|c| !znama || c == dlzka) => r.od,
                 (stav, _) if odmietnuta(stav) => {
                     return Err(Chyba::VstupVystup(format!("sieť: server adresu odmietol ({stav})")));
                 }
                 (stav, _) => return Err(chyba_stavu(stav)),
             };
-            if o.stav == 200 && o.dlzka_tela.is_some_and(|d| d != self.dlzka) {
+            if znama && o.stav == 200 && o.dlzka_tela.is_some_and(|d| d != dlzka) {
                 return Err(Chyba::PoskodeneData("sieť: súbor sa na serveri zmenil".into()));
             }
             if od > poz {
@@ -587,23 +764,48 @@ impl ZdrojRozsahu {
                     "sieť: server vrátil rozsah od {od} namiesto od 0"
                 )));
             }
-            s.prud = Some(Prud { od, poz: od, koniec: self.dlzka, usek: false, telo: o.telo });
+            s.prud = Some(Prud { od, poz: od, koniec: dlzka, usek: false, telo: o.telo });
         }
         let Some(p) = s.prud.as_mut() else { return Ok(()) };
         let n = poz - p.poz;
-        let k = std::io::copy(&mut (&mut p.telo).take(n), &mut std::io::sink());
-        let k = match k {
-            Ok(k) => k,
-            Err(e) => {
-                s.prud = None;
-                return Err(Chyba::VstupVystup(format!("sieť: {e}")));
+        // po kúskoch – Stop prehrávača (vlákno „lyra-prud“) preskakovanie preruší hneď
+        let mut k = 0u64;
+        let mut chyba = None;
+        while k < n {
+            if crate::vlakno::zastavene() {
+                chyba = Some(Chyba::VstupVystup("sieť: prehrávanie zastavené".into()));
+                break;
             }
-        };
+            match std::io::copy(&mut (&mut p.telo).take((n - k).min(8 << 20)), &mut std::io::sink()) {
+                Ok(0) => break,
+                Ok(m) => k += m,
+                // H395: TLS bez close_notify pri neznámej dĺžke = koniec prúdu (vetva nižšie)
+                Err(e) if !self.sp.dlzka_znama() && http::je_telo_bez_close_notify(&e) => break,
+                Err(e) => {
+                    chyba = Some(Chyba::VstupVystup(format!("sieť: {e}")));
+                    break;
+                }
+            }
+        }
         p.poz += k;
         self.sp.bajtov.fetch_add(k, Ordering::Relaxed);
-        if k < n {
+        if let Some(e) = chyba {
             s.prud = None;
-            return Err(Chyba::VstupVystup(format!("sieť: spojenie skončilo pri bajte {}", poz - (n - k))));
+            return Err(e);
+        }
+        if k == n && s.prerusene.is_some_and(|x| x <= poz) {
+            s.prerusene = None;
+        }
+        if k < n {
+            let koniec = p.poz;
+            s.prud = None;
+            // **H395:** telo bez dĺžky skončilo pred cieľom skoku – koniec súboru je tu (predčasný koniec tela po
+            // kúskoch je chyba čítania vyššie); čítanie za ním dá 0 B
+            if !self.sp.dlzka_znama() {
+                self.sp.nastav_dlzku(koniec);
+                return Ok(());
+            }
+            return Err(Chyba::VstupVystup(format!("sieť: spojenie skončilo pri bajte {koniec}")));
         }
         Ok(())
     }
@@ -616,18 +818,28 @@ impl ZdrojRozsahu {
             s.bloky.push(b);
             return Ok(d);
         }
-        let n = self.volby.blok.min(self.dlzka.saturating_sub(zaciatok)) as usize;
+        // **H395:** poloha odvodená od neznámej dĺžky (čítačka hľadá koniec súboru) – na server nejde
+        if !self.sp.dlzka_znama() && zaciatok >= HRANICA_NEZNAMEJ {
+            return Err(Chyba::Chybajuce(format!("sieť: {NEZNAMA_DLZKA_CHYBA}")));
+        }
+        let n = self.volby.blok.min(self.sp.dlzka().saturating_sub(zaciatok)) as usize;
         let mut d = vec![0u8; n];
         let mut hotovo = 0;
         let mut zlyhani = 0u32;
         while hotovo < n {
             let poz = zaciatok + hotovo as u64;
+            // H395: prúd neznámej dĺžky medzitým skončil – blok je posledný a kratší
+            if poz >= self.sp.dlzka() {
+                break;
+            }
             let mimo = |s: &Stav| s.prud.as_ref().is_none_or(|p| p.poz != poz || p.poz >= p.koniec);
             // H381: server `Range` nevie – preskočenie tým istým spojením alebo nové od 0 (chyba = prúd ostáva)
             if mimo(s) && self.sp.citanie() == CitanieOdPozicie::Nie {
                 match self.postupne(s, poz) {
                     Ok(()) => {}
-                    Err(e) if e.to_string().contains(NEDOVOLUJE_PRETACANIE) => return Err(e),
+                    Err(e) if e.to_string().contains(NEDOVOLUJE_PRETACANIE) || crate::vlakno::zastavene() => {
+                        return Err(e);
+                    }
                     Err(e) => {
                         zlyhani += 1;
                         if zlyhani >= self.volby.pokusov {
@@ -641,18 +853,18 @@ impl ZdrojRozsahu {
                 }
             } else if mimo(s) {
                 // H169: súvislé čítanie za dočítaným úsekom → dvojnásobný úsek; skok → úsek od začiatku
-                let usek = match (s.prud.take(), s.dalej) {
+                let (usek, pokracuje) = match (s.prud.take(), s.dalej) {
                     (Some(p), _) if p.poz == poz => {
                         let u = p.koniec - p.od;
                         p.dokonci();
-                        u
+                        (u, true)
                     }
                     (Some(p), _) => {
                         p.opusti();
-                        0
+                        (0, false)
                     }
-                    (None, Some((kde, u))) if kde == poz => u,
-                    (None, _) => 0,
+                    (None, Some((kde, u))) if kde == poz => (u, true),
+                    (None, _) => (0, false),
                 };
                 // celé bloky po koniec čítania volajúceho (okno čítačky) – úsek sa prečíta celý
                 let potreba = potreba_do.saturating_sub(poz).div_ceil(self.volby.blok) * self.volby.blok;
@@ -664,7 +876,16 @@ impl ZdrojRozsahu {
                 } else {
                     usek.saturating_mul(2).max(potreba).clamp(self.volby.usek, najviac)
                 };
-                s.prud = Some(self.ziadaj(poz, usek)?);
+                match self.ziadaj(poz, usek) {
+                    Ok(p) => s.prud = Some(p),
+                    // H395: pokračovanie za dočítaným úsekom neznámej dĺžky (`Content-Range: …/*`) a 416 – koniec
+                    // súboru je tu
+                    Err(Chyba::MimoRozsahu(_)) if pokracuje && !self.sp.dlzka_znama() => {
+                        self.sp.nastav_dlzku(poz);
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
                 // H381: server práve ukázal, že `Range` nevie – telo je od 0, na `poz` sa preskočí (vetva vyššie)
                 if mimo(s) {
                     continue;
@@ -672,7 +893,22 @@ impl ZdrojRozsahu {
             }
             let Some(p) = s.prud.as_mut() else { continue };
             let k = (n - hotovo).min(usize::try_from(p.koniec - p.poz).unwrap_or(usize::MAX));
+            let bez_konca = p.koniec == NEZNAMA_DLZKA;
             let chyba = match p.telo.read(&mut d[hotovo..hotovo + k]) {
+                // **H395:** telo bez dĺžky skončilo – koniec súboru (RFC 9112 §6.3: po kúskoch posledný kúsok 0, inak
+                // zatvorenie spojenia); predčasný koniec kúskov je chyba čítania (vetva nižšie, obnova)
+                Ok(0) if bez_konca && !self.sp.dlzka_znama() => {
+                    s.prud = None;
+                    self.sp.nastav_dlzku(poz);
+                    break;
+                }
+                // H395: telo do zatvorenia spojenia cez TLS bez close_notify (RFC 8446 §6.1, H126) – pri filme neznámej
+                // dĺžky koniec súboru (inak by obnova čítala celý film znova, aby našla ten istý koniec)
+                Err(e) if bez_konca && !self.sp.dlzka_znama() && http::je_telo_bez_close_notify(&e) => {
+                    s.prud = None;
+                    self.sp.nastav_dlzku(poz);
+                    break;
+                }
                 Ok(0) => Chyba::VstupVystup(format!("sieť: spojenie skončilo pri bajte {poz}")),
                 Ok(k) => {
                     hotovo += k;
@@ -681,7 +917,7 @@ impl ZdrojRozsahu {
                     zlyhani = 0;
                     // H169: úsek dočítaný – spojenie späť do bazéna hneď (nie až pri ďalšej požiadavke)
                     if p.poz >= p.koniec
-                        && p.koniec < self.dlzka
+                        && p.koniec < self.sp.dlzka()
                         && let Some(p) = s.prud.take()
                     {
                         s.dalej = Some((p.koniec, p.koniec - p.od));
@@ -692,8 +928,10 @@ impl ZdrojRozsahu {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => Chyba::VstupVystup(format!("sieť: {e}")),
             };
-            // spojenie sa prerušilo – pokračuje sa od posledného prijatého bajtu novou požiadavkou
+            // spojenie sa prerušilo – pokračuje sa od posledného prijatého bajtu novou požiadavkou (H395: zdroj bez
+            // `Range` od 0 a preskočením až po toto miesto)
             s.prud = None;
+            s.prerusene = Some(poz);
             zlyhani += 1;
             if zlyhani >= self.volby.pokusov {
                 return Err(chyba);
@@ -702,7 +940,12 @@ impl ZdrojRozsahu {
             orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52
             std::thread::sleep(self.volby.prestavka * (1 << (zlyhani - 1).min(4)));
         }
+        // H395: posledný blok prúdu neznámej dĺžky je kratší
+        d.truncate(hotovo);
         let d: Arc<[u8]> = d.into();
+        if d.is_empty() {
+            return Ok(d);
+        }
         if s.bloky.len() >= self.volby.blokov {
             s.bloky.remove(0);
         }
@@ -712,17 +955,18 @@ impl ZdrojRozsahu {
 }
 
 impl ZdrojBajtov for ZdrojRozsahu {
+    /// H395: [`NEZNAMA_DLZKA`], kým server dĺžku nepovedal a prúd neskončil.
     fn dlzka(&self) -> u64 {
-        self.dlzka
+        self.sp.dlzka()
     }
 
     fn citaj_na(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<usize> {
-        if pozicia >= self.dlzka || ciel.is_empty() {
+        if pozicia >= self.sp.dlzka() || ciel.is_empty() {
             return Ok(0);
         }
         let mut s = self.stav.lock().unwrap_or_else(|e| e.into_inner());
         let mut hotovo = 0;
-        while hotovo < ciel.len() && pozicia + (hotovo as u64) < self.dlzka {
+        while hotovo < ciel.len() && pozicia + (hotovo as u64) < self.sp.dlzka() {
             let p = pozicia + hotovo as u64;
             let z = p / self.volby.blok * self.volby.blok;
             let b = self.blok(&mut s, z, pozicia + ciel.len() as u64)?;
@@ -804,6 +1048,7 @@ pub(crate) mod skusky {
                 dlzka_tela: Some(0),
                 znacka: None,
                 prijima_rozsahy: None,
+                po_kuskoch: false,
                 telo: Box::new(std::io::empty()),
             };
             if s.vyprsana.load(Ordering::Acquire) {
@@ -832,6 +1077,7 @@ pub(crate) mod skusky {
                 dlzka_tela: Some(n as u64),
                 znacka: moja,
                 prijima_rozsahy: None,
+                po_kuskoch: false,
                 telo: Box::new(Prerusene {
                     data: std::io::Cursor::new(telo),
                     zostava: if po == 0 { n } else { po },
@@ -874,6 +1120,7 @@ pub(crate) mod skusky {
                     dlzka_tela: Some(d.len() as u64),
                     znacka: None,
                     prijima_rozsahy: None,
+                    po_kuskoch: false,
                     telo: Box::new(std::io::Cursor::new(d)),
                 })
             }
@@ -1012,6 +1259,7 @@ pub(crate) mod skusky {
                     dlzka_tela: (self.0 == 0).then_some(0),
                     znacka: None,
                     prijima_rozsahy: Some("none".into()),
+                    po_kuskoch: false,
                     telo: Box::new(std::io::Cursor::new(data(self.0))),
                 })
             }
@@ -1022,6 +1270,166 @@ pub(crate) mod skusky {
         }
         let e = ZdrojRozsahu::otvor(Arc::new(BezDlzky(0)), rychle()).unwrap_err();
         assert!(e.to_string().contains("prázdny"), "{e}");
+    }
+
+    /// **H395:** skúšobný server bez dĺžky a bez `Range` (vždy 200 bez `Content-Length`, telo po kúskoch); prvé telo
+    /// sa voliteľne preruší po `prerusit` bajtoch (chyba čítania – predčasný koniec kúskov).
+    struct BezDlzkyBezRange {
+        data: Vec<u8>,
+        prerusit: AtomicUsize,
+        poziadavky: Mutex<Vec<u64>>,
+    }
+
+    impl Otvarac for BezDlzkyBezRange {
+        fn otvor(&self, od: u64, _: Option<&str>) -> Vysledok<OdpovedRozsahu> {
+            self.poziadavky.lock().unwrap().push(od);
+            let po = self.prerusit.swap(0, Ordering::AcqRel);
+            Ok(OdpovedRozsahu {
+                stav: 200,
+                rozsah: None,
+                dlzka_tela: None,
+                znacka: None,
+                prijima_rozsahy: None,
+                po_kuskoch: true,
+                telo: Box::new(Prerusene {
+                    data: std::io::Cursor::new(self.data.clone()),
+                    zostava: if po == 0 { usize::MAX } else { po },
+                }),
+            })
+        }
+    }
+
+    fn bez_dlzky(d: &[u8], prerusit: usize, preskocit: u64) -> (Arc<BezDlzkyBezRange>, ZdrojRozsahu) {
+        let o = Arc::new(BezDlzkyBezRange {
+            data: d.to_vec(),
+            prerusit: AtomicUsize::new(prerusit),
+            poziadavky: Mutex::new(Vec::new()),
+        });
+        let v = VolbyRozsahu { bez_dlzky: true, preskocit_najviac: preskocit, ..rychle() };
+        match ZdrojRozsahu::otvor(o.clone(), v).unwrap() {
+            Otvorenie::Rozsah(z) => (o, z),
+            Otvorenie::BezRozsahu(o) => panic!("s bez_dlzky čakal sa zdroj, prišlo {o:?}"),
+        }
+    }
+
+    /// **H395 [F] (IPTV 23. 12.: `priamy prúd bez dĺžky súboru a bez čítania od pozície (stav 200, accept_ranges=-)`):**
+    /// s [`VolbyRozsahu::bez_dlzky`] zdroj neznámej dĺžky – postupné čítanie, čítanie „od konca“ bez požiadavky, prvý skok
+    /// jedna požiadavka s `Range` (server ho nevie → len postupne), skok dopredu tým istým spojením, koniec prúdu = dĺžka.
+    #[test]
+    fn h395_bez_dlzky_len_postupne() {
+        let d = data(100_000);
+        let (o, z) = bez_dlzky(&d, 0, 50_000);
+        let ovl = z.ovladanie();
+        let pz = || o.poziadavky.lock().unwrap().len();
+        assert_eq!(z.dlzka(), NEZNAMA_DLZKA);
+        assert!(ovl.bez_pretacania() && !ovl.dlzka_znama());
+        let opis = ovl.opis_zdroja();
+        assert_eq!(opis, "prva_odpoved=200 dlzka=nie chunked=ano accept_ranges=- range=neoverene");
+        let mut b = vec![0u8; 3000];
+        z.citaj_presne(0, &mut b).unwrap();
+        assert_eq!(b[..], d[..3000]);
+        // čítačka hľadá koniec súboru (trvanie MPEG-TS z konca) – chyba bez požiadavky, prúd ostal
+        let e = z.citaj_na(NEZNAMA_DLZKA - 100_000, &mut b).unwrap_err();
+        assert!(e.to_string().contains(NEZNAMA_DLZKA_CHYBA), "{e}");
+        assert_eq!(pz(), 1);
+        z.citaj_presne(3000, &mut b).unwrap();
+        assert_eq!(b[..], d[3000..6000]);
+        assert_eq!(pz(), 1, "súvislé čítanie tým istým telom");
+        // prvý skok: jedna požiadavka s Range (200 → len postupne), telo od 0 sa preskočí
+        z.citaj_presne(40_000, &mut b).unwrap();
+        assert_eq!(b[..], d[40_000..43_000]);
+        assert_eq!((pz(), ovl.citanie_od_pozicie()), (2, CitanieOdPozicie::Nie));
+        // dopredu tým istým spojením
+        z.citaj_presne(80_000, &mut b).unwrap();
+        assert_eq!(b[..], d[80_000..83_000]);
+        assert_eq!(pz(), 2);
+        // do konca prúdu: kratšie čítanie, dĺžka známa, za koncom 0 B
+        let mut v = vec![0u8; 50_000];
+        assert_eq!(z.citaj_na(83_000, &mut v).unwrap(), 17_000);
+        assert!(v[..17_000] == d[83_000..]);
+        assert!(ovl.dlzka_znama());
+        assert_eq!(z.dlzka(), 100_000);
+        assert_eq!(z.citaj_na(100_000, &mut b).unwrap(), 0);
+        assert!(ovl.bez_pretacania(), "server Range nevie");
+        // späť v limite: nové spojenie od 0
+        z.citaj_presne(30_000, &mut b).unwrap();
+        assert_eq!(b[..], d[30_000..33_000]);
+        assert_eq!(pz(), 3);
+        assert!(o.poziadavky.lock().unwrap().iter().all(|&od| od < 100_000), "{:?}", o.poziadavky);
+    }
+
+    /// **H395:** skok za koniec prúdu neznámej dĺžky (odkaz SeekHead za koncom) v limite preskočenia – dĺžka sa zistí,
+    /// čítanie vráti 0 B (nie chybu „spojenie skončilo“); prerušené telo po kúskoch sa obnoví (od 0 a preskočenie).
+    #[test]
+    fn h395_bez_dlzky_koniec_pri_skoku_a_prerusenie() {
+        let d = data(60_000);
+        let (_, z) = bez_dlzky(&d, 0, 200_000);
+        let mut b = vec![0u8; 1000];
+        z.citaj_presne(0, &mut b).unwrap();
+        assert_eq!(z.citaj_na(150_000, &mut b).unwrap(), 0);
+        assert_eq!(z.dlzka(), 60_000);
+        z.citaj_presne(59_000, &mut b).unwrap();
+        assert_eq!(b[..], d[59_000..]);
+        // prvé telo sa preruší po 10 000 B: obnova novým spojením od 0 a preskočením, údaje sedia
+        let (o, z) = bez_dlzky(&d, 10_000, 200_000);
+        let mut v = vec![0u8; 60_000];
+        z.citaj_presne(0, &mut v).unwrap();
+        assert!(v == d);
+        assert!(z.ovladanie().statistika().opakovani >= 1);
+        assert!(o.poziadavky.lock().unwrap().len() >= 2);
+        assert_eq!(z.citaj_na(60_000, &mut v).unwrap(), 0);
+    }
+
+    /// **H395:** zdroj bez `Range` a prerušené spojenie ďalej, ako dovolí skok (`preskocit_najviac`) – obnova novým
+    /// spojením od 0 dobehne miesto ([`VolbyRozsahu::obnova_najviac`]; výpadok siete, server zavrel spojenie počas pauzy),
+    /// film pokračuje; skok prehrávača rovnako ďaleko ostáva jasná chyba.
+    #[test]
+    fn h395_obnova_po_preruseni_dobehne_miesto() {
+        let d = data(100_000);
+        let (o, z) = bez_dlzky(&d, 40_000, 10_000);
+        let mut v = vec![0u8; 60_000];
+        z.citaj_presne(0, &mut v).unwrap();
+        assert!(v[..] == d[..60_000]);
+        let ovl = z.ovladanie();
+        assert_eq!(ovl.citanie_od_pozicie(), CitanieOdPozicie::Nie);
+        assert!(ovl.statistika().opakovani >= 1);
+        assert_eq!(o.poziadavky.lock().unwrap().len(), 2, "obnova jedným spojením od 0");
+        // skok prehrávača o 30 000 (viac ako 10 000) – chyba, čítanie pokračuje tam, kde bolo
+        let mut b = vec![0u8; 1000];
+        let e = z.citaj_presne(91_000, &mut b).unwrap_err();
+        assert!(e.to_string().contains(NEDOVOLUJE_PRETACANIE), "{e}");
+        let mut v = vec![0u8; 40_000];
+        z.citaj_presne(60_000, &mut v).unwrap();
+        assert!(v[..] == d[60_000..]);
+        // to isté so známou dĺžkou (H381: 200 s Content-Length, server bez Range)
+        let s = PametovyServer::novy(d.clone(), None);
+        s.bez_rozsahu.store(true, Ordering::Release);
+        s.prerusit_po.store(40_000, Ordering::Release);
+        let z = zdroj(&s, VolbyRozsahu { preskocit_najviac: 10_000, ..rychle() });
+        s.prerusit_po.store(0, Ordering::Release);
+        let mut v = vec![0u8; 100_000];
+        z.citaj_presne(0, &mut v).unwrap();
+        assert!(v == d);
+    }
+
+    /// **H395:** bez [`VolbyRozsahu::bez_dlzky`] ostáva odpoveď bez dĺžky [`Otvorenie::BezRozsahu`] (titulky H223, lyra-mpv
+    /// živý prúd) a [`opis_odpovede`] dá riadok denníka aj bez zdroja.
+    #[test]
+    fn h395_bez_volby_bez_rozsahu_a_opis() {
+        let o = Arc::new(BezDlzkyBezRange {
+            data: data(1000),
+            prerusit: AtomicUsize::new(0),
+            poziadavky: Mutex::new(Vec::new()),
+        });
+        match ZdrojRozsahu::otvor(o, rychle()).unwrap() {
+            Otvorenie::BezRozsahu(o) => {
+                assert_eq!(
+                    opis_odpovede(&o),
+                    "prva_odpoved=200 dlzka=nie chunked=ano accept_ranges=- range=-"
+                )
+            }
+            Otvorenie::Rozsah(_) => panic!("bez voľby bez_dlzky"),
+        }
     }
 
     /// **H381 [F] (IPTV Xtream 23. 12.: `priamy prúd bez čítania od pozície (stav 200)`):** server na `bytes=0-`

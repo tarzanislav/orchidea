@@ -429,7 +429,11 @@ fn uloha_prehravaca_riadok_a_chyba() {
     let mut pamat = kontajner::otvor(PametovyZdroj::novy(mkv), Limity::default()).unwrap();
     rovnake(&vsetky(&mut k), &vsetky(pamat.as_mut()), "úloha MKV");
     let r = o.riadok_zdroja().expect("priamy prúd");
-    assert!(r.starts_with("FILM_ZDROJ prva_odpoved=200 accept_ranges=bytes range="), "{r}");
+    // H395: aj dĺžka a kúsky prvej odpovede
+    assert!(
+        r.starts_with("FILM_ZDROJ prva_odpoved=200 dlzka=ano chunked=nie accept_ranges=bytes range="),
+        "{r}"
+    );
     assert!(r.ends_with(" kontajner=Matroska"), "{r}");
     for zakazane in ["tajne_meno", "tajne_heslo", "4711", "127.0.0.1", "movie", "token", &s.port.to_string()]
     {
@@ -464,5 +468,8 @@ fn uloha_prehravaca_riadok_a_chyba() {
     let st = o.ovladanie().expect("ovládanie").statistika();
     assert!(st.bajtov < n / 2, "celý súbor sa nesťahoval: {st:?}");
     let r = o.riadok_zdroja().unwrap();
-    assert!(r.contains("prva_odpoved=200 accept_ranges=none range=nie kontajner=MP4"), "{r}");
+    assert!(
+        r.contains("prva_odpoved=200 dlzka=ano chunked=nie accept_ranges=none range=nie kontajner=MP4"),
+        "{r}"
+    );
 }

@@ -49,8 +49,9 @@ pub use hls::{
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
 pub use rozsah::{
-    CitanieOdPozicie, NEDOVOLUJE_PRETACANIE, OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu,
-    Statistika, VolbyRozsahu, ZdrojRozsahu, rozober_rozsah,
+    BEZ_DLZKY_A_PRETACANIA, CitanieOdPozicie, NEDOVOLUJE_PRETACANIE, NEZNAMA_DLZKA, NEZNAMA_DLZKA_CHYBA,
+    OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu, Statistika, VolbyRozsahu, ZdrojRozsahu,
+    opis_odpovede, rozober_rozsah,
 };
 pub use s3::{
     HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, otvor_plan, otvor_ulohu,

@@ -1,6 +1,8 @@
 //! **Zdroje súborov** – miestny súbor (cesta alebo `file://`), súbor zo siete (`http://`, `https://` cez vlastný
 //! klient HTTP/TLS 1.3 balíka `orchidea-siet`, čítanie po blokoch požiadavkami `Range`, RFC 9110 §14) a živý prúd
 //! bez dĺžky (MPEG-TS, MP3, Ogg, fMP4 – `orchidea_media::kontajner::otvor_zivy` nad `ZivyZdroj`, vlákno sťahovania).
+//! **H395:** Matroska/WebM bez dĺžky (200 po kúskoch alebo do zatvorenia spojenia – filmy IPTV) ako súbor neznámej
+//! dĺžky (`lyra_prud::ZdrojRozsahu` s `bez_dlzky`) – živý prúd Matrosku nevie.
 //!
 //! HLS (`.m3u8`, RFC 8216 – VOD aj živý zoznam) cez `lyra_prud::hls` (výber variantu, segmenty TS aj fMP4)
 //! v kontajneri vo vlastnom vlákne (`lyra_prud::KontajnerVoVlakne` – fronta paketov s rozpočtom pamäte krabičky).
@@ -154,23 +156,63 @@ fn otvor_siet(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
             let kontajner = kontajner::otvor(zdroj, Limity::default())?;
             Ok(Otvoreny { kontajner, velkost: Some(velkost), ziva: false, straz: None })
         }
-        Some(d) if o.hlavicka.stav == 200 => otvor_od_nuly(adresa, volby, d, o),
+        Some(d) if o.hlavicka.stav == 200 => {
+            let znacka = znacka_odpovede(&o);
+            otvor_od_nuly(adresa, volby, Some(d), znacka, false, Box::new(o.telo))
+        }
         Some(_) => {
             Err(Chyba::Chybajuce("server nepodporuje čítanie od pozície (Range) a súbor je veľký".into()))
         }
-        None => otvor_zivy(o),
+        None => {
+            // **H395:** 200 bez dĺžky (po kúskoch alebo do zatvorenia spojenia) – Matroska/WebM (živý prúd ju nevie;
+            // filmy IPTV) ako súbor neznámej dĺžky postupným čítaním, ostatné (MPEG-TS, rádio, fMP4) živý prúd
+            let po_kuskoch = o.telo.ramec() == http::Ramec::Kusy;
+            let stav = o.hlavicka.stav;
+            let znacka = znacka_odpovede(&o);
+            let mut telo = o.telo;
+            let zaciatok = zaciatok_tela(&mut telo, 4096)?;
+            let matroska = matches!(
+                kontajner::rozpoznaj(&zaciatok),
+                Some(kontajner::FormatKontajnera::Matroska | kontajner::FormatKontajnera::WebM)
+            );
+            let telo: Box<dyn Read + Send> = Box::new(std::io::Cursor::new(zaciatok).chain(telo));
+            if matroska && stav == 200 {
+                otvor_od_nuly(adresa, volby, None, znacka, po_kuskoch, telo)
+            } else {
+                otvor_zivy(telo)
+            }
+        }
     }
+}
+
+/// H395: prvých najviac `n` bajtov tela (menej len na konci) – na rozpoznanie kontajnera.
+fn zaciatok_tela(telo: &mut impl Read, n: usize) -> Vysledok<Vec<u8>> {
+    let mut v = Vec::with_capacity(n);
+    telo.take(n as u64).read_to_end(&mut v).map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
+    Ok(v)
+}
+
+/// Silná značka verzie (`ETag` bez `W/`, RFC 9110 §13.1.5) – `If-Range` pri ďalších požiadavkách.
+fn znacka_odpovede(o: &Odpoved<BufReader<Prud>>) -> Option<String> {
+    o.hlavicka
+        .pole("etag")
+        .map(str::trim)
+        .filter(|z| z.len() >= 2 && z.starts_with('"') && z.ends_with('"'))
+        .map(str::to_string)
 }
 
 /// **H381:** veľký súbor zo servera, ktorý na `bytes=0-` poslal celý súbor (200 – RFC 9110 §14.2 to dovoľuje; filmy
 /// IPTV Xtream): zdroj `lyra_prud::ZdrojRozsahu` – telo tejto odpovede je prúd od bajtu 0 (žiadne spojenie navyše),
 /// pri prvom skoku sa skúsi `Range` od pozície; server, ktorý `Range` nevie vôbec, sa číta postupne (veľký skok =
-/// jasná chyba „nedovoľuje pretáčanie“). Nič sa nesťahuje celé do pamäte.
+/// jasná chyba „nedovoľuje pretáčanie“). Nič sa nesťahuje celé do pamäte. **H395:** `dlzka` `None` = server dĺžku
+/// neposlal (`lyra_prud::NEZNAMA_DLZKA`, kým prúd neskončí).
 fn otvor_od_nuly(
     adresa: &str,
     volby: &VolbySiete,
-    dlzka: u64,
-    o: Odpoved<BufReader<Prud>>,
+    dlzka: Option<u64>,
+    znacka: Option<String>,
+    po_kuskoch: bool,
+    telo: Box<dyn Read + Send>,
 ) -> Vysledok<Otvoreny> {
     use lyra_prud::{OdpovedRozsahu, Otvorenie, VolbyRozsahu, ZdrojRozsahu};
     let overenie: Option<Arc<dyn orchidea_siet::tls::Overovac + Send + Sync>> =
@@ -184,27 +226,24 @@ fn otvor_od_nuly(
         klient.cakanie = c;
         klient.necinnost = c.max(Duration::from_secs(5));
     }
-    let znacka = o
-        .hlavicka
-        .pole("etag")
-        .map(str::trim)
-        .filter(|z| z.len() >= 2 && z.starts_with('"') && z.ends_with('"'));
     let prva = OdpovedRozsahu {
         stav: 200,
         rozsah: None,
-        dlzka_tela: Some(dlzka),
-        znacka: znacka.map(str::to_string),
+        dlzka_tela: dlzka,
+        znacka,
         prijima_rozsahy: None,
-        telo: Box::new(o.telo),
+        po_kuskoch,
+        telo,
     };
     let otvarac = PrvaOdpoved {
         prva: Mutex::new(Some(prva)),
         dalej: lyra_prud::OtvaracHttp::s_klientom(klient, adresa)?,
     };
-    match ZdrojRozsahu::otvor(Arc::new(otvarac), VolbyRozsahu::default())? {
+    let v = VolbyRozsahu { bez_dlzky: true, ..VolbyRozsahu::default() };
+    match ZdrojRozsahu::otvor(Arc::new(otvarac), v)? {
         Otvorenie::Rozsah(z) => {
             let kontajner = kontajner::otvor(z, Limity::default())?;
-            Ok(Otvoreny { kontajner, velkost: Some(dlzka), ziva: false, straz: None })
+            Ok(Otvoreny { kontajner, velkost: dlzka, ziva: false, straz: None })
         }
         Otvorenie::BezRozsahu(_) => {
             Err(Chyba::Chybajuce("server nepodporuje čítanie od pozície (Range) a súbor je veľký".into()))
@@ -265,11 +304,10 @@ fn otvor_hls(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
 }
 
 /// Živý prúd bez dĺžky: vlákno sťahuje do `ZivyZdroj`, kontajner sa otvorí, keď je v okne aspoň 1 MiB.
-fn otvor_zivy(o: Odpoved<BufReader<Prud>>) -> Vysledok<Otvoreny> {
+fn otvor_zivy(mut telo: Box<dyn Read + Send>) -> Vysledok<Otvoreny> {
     let zivy = ZivyZdroj::novy(32 << 20);
     let zastav = Arc::new(AtomicBool::new(false));
     let (z, s) = (zivy.clone(), zastav.clone());
-    let mut telo = o.telo;
     std::thread::Builder::new()
         .name("lyra-siet".into())
         .spawn(move || {

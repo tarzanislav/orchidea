@@ -803,7 +803,8 @@ impl FilmS3 {
         let zaciatok = Instant::now();
         let mut k = loop {
             if let Some(r) = o.otvaranie.hotove() {
-                // H381: aj keď otvorenie zlyhalo – riadok o zdroji (stav prvej odpovede, Range) pred FILM_CHYBA
+                // H381: aj keď otvorenie zlyhalo – riadok o zdroji (stav prvej odpovede, Range) pred FILM_CHYBA; H395:
+                // aj pri prvej odpovedi bez dĺžky (`dlzka=nie chunked=ano|nie`) – predtým tu chýbal (ovládanie nevzniklo)
                 if let Some(z) = o.riadok_zdroja() {
                     println!("{z}");
                 }
@@ -855,7 +856,8 @@ impl FilmS3 {
     }
 
     /// **H381:** priamy prúd zo servera, ktorý nečíta od pozície (`Range` nevie – niektoré filmy IPTV) – film hrá
-    /// postupne, pretáčanie nejde.
+    /// postupne, pretáčanie nejde. **H395:** aj zo servera, ktorý neposlal dĺžku súboru (200 po kúskoch alebo do
+    /// zatvorenia spojenia), kým ju nepozná.
     pub fn bez_pretacania(&self) -> bool {
         self.ovladanie.borrow().as_ref().is_some_and(Ovladanie::bez_pretacania)
     }
@@ -2363,6 +2365,98 @@ mod skusky {
         assert!(film.odmietni_posun(Some(&Prikaz::Posun(KROK_POSUNU_NS))));
         assert!(!film.odmietni_posun(Some(&Prikaz::Pauza)));
         assert!(!film.odmietni_posun(None));
+    }
+
+    /// **H395 (filmy IPTV 23. 12. [F]: `S3: priamy prúd bez dĺžky súboru a bez čítania od pozície (stav 200,
+    /// accept_ranges=-)`, `paketov=0`):** server pošle 200 po kúskoch (`Transfer-Encoding: chunked`) bez dĺžky a bez
+    /// `Accept-Ranges`, `Range` nevie. MP4 s `moov` na začiatku (6 MB) cez presmerovanie 302 sa otvorí a hrá od
+    /// začiatku (pokračovanie sa preskočí), posun z OSD aj od hostiteľa sa zahodí s hláškou – film hrá ďalej.
+    #[test]
+    fn h395_server_bez_dlzky_po_kuskoch_film_hra() {
+        use mkv_skusobny::mp4::{StopaMp4, avc1, subor};
+        let v = (0..25 * 20u32).map(|k| (vec![(k % 251) as u8; 12_000], 512, 0, k % 25 == 0)).collect();
+        let data = Arc::new(subor(
+            &[StopaMp4 {
+                id: 1,
+                video: true,
+                mierka: 12800,
+                vzorky: v,
+                vzoriek_v_kusku: 5,
+                uprava: None,
+                zaznam: avc1(),
+            }],
+            false,
+            false,
+            false,
+        ));
+        assert!(data.len() > 5 << 20);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let d = data.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut prvy = String::new();
+                    loop {
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 || riadok.trim().is_empty() {
+                            break;
+                        }
+                        if prvy.is_empty() {
+                            prvy = riadok;
+                        }
+                    }
+                    let mut s = s;
+                    // Xtream: /movie/… → 302 na server s filmom
+                    if prvy.contains(" /movie/") {
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 302 Found\r\nLocation: /cdn/7.mp4?token=t\r\nContent-Length: 0\r\nConnection: \
+                             close\r\n\r\n"
+                        );
+                        return;
+                    }
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    );
+                    for kus in d.chunks(40_000) {
+                        let _ = write!(s, "{:x}\r\n", kus.len());
+                        let _ = s.write_all(kus);
+                        let _ = s.write_all(b"\r\n");
+                    }
+                    let _ = s.write_all(b"0\r\n\r\n");
+                });
+            }
+        });
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=20000 pokracovat_ms=12000 posun_prudu_ms=- dalsi=0\n\
+             S3_ADRESA http://127.0.0.1:{port}/movie/meno/heslo/7.mp4\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, rx, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1).unwrap();
+        let mut k = film.otvor().unwrap();
+        assert!(film.bez_pretacania(), "server bez dĺžky – len postupne");
+        assert!(prvy_cas(k.as_mut()) < SEK, "pokračovanie preskočené – film od začiatku");
+        assert!(film.odmietni_posun(Some(&Prikaz::PosunNa(15 * SEK))));
+        assert!(film.odmietni_posun(Some(&Prikaz::Posun(KROK_POSUNU_NS))));
+        assert!(!film.odmietni_posun(Some(&Prikaz::Pauza)));
+        // film hrá do konca: všetky snímky (500)
+        let zaciatok = Instant::now();
+        let mut pakety = 1;
+        loop {
+            match k.dalsi_paket().unwrap() {
+                Some(_) => pakety += 1,
+                None if k.caka_na_udaje() => {
+                    assert!(zaciatok.elapsed() < Duration::from_secs(30), "čítanie sa zaseklo");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                None => break,
+            }
+        }
+        assert_eq!(pakety, 500);
     }
 
     /// Prvý paket kontajnera (čaká na sieť) a jeho čas v osi kontajnera (ns).
