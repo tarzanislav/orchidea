@@ -232,14 +232,15 @@ pub enum DruhNastavenia {
 }
 
 /// **Biely zoznam nastavení na diaľku** (kľúč, druh a medze) – čokoľvek iné krabička odmietne. Význam:
-/// `docs/hlasenia-pouzivatel.md`; predvolené hodnoty [`crate::hlasenia::Pravidla::default`].
+/// `docs/hlasenia-pouzivatel.md`; predvolené hodnoty [`crate::hlasenia::Pravidla::default`]. **H398:** pevný a dlhý
+/// interval súhrnu najviac 31 dní (mesačný súhrn; čierna skrinka drží 31 dní počítadiel).
 pub const POVOLENE: [(&str, DruhNastavenia); 12] = [
-    ("hlasenia_suhrn_dni", DruhNastavenia::Cislo(0, 7)),
+    ("hlasenia_suhrn_dni", DruhNastavenia::Cislo(0, 31)),
     ("hlasenia_denne_dni", DruhNastavenia::Cislo(0, 60)),
     ("hlasenia_po_kritickej_dni", DruhNastavenia::Cislo(0, 30)),
     ("hlasenia_pokoj_dni", DruhNastavenia::Cislo(1, 7)),
     ("hlasenia_tyzden_po_dni", DruhNastavenia::Cislo(1, 60)),
-    ("hlasenia_dlhy_dni", DruhNastavenia::Cislo(1, 14)),
+    ("hlasenia_dlhy_dni", DruhNastavenia::Cislo(1, 31)),
     ("hlasenia_kriticke_najviac_den", DruhNastavenia::Cislo(0, 48)),
     ("hlasenia_kriticke_odstup_min", DruhNastavenia::Cislo(5, 240)),
     ("meranie_podrobne_dni", DruhNastavenia::Cislo(0, 60)),
@@ -641,7 +642,7 @@ mod skusky {
         let s = nastavenia_zo_suboru("# komentár\nhlasenia_suhrn_dni=2\nnastav meranie_podrobne_dni=21\n\n")
             .unwrap();
         assert_eq!(s.len(), 2);
-        assert!(nastavenia_zo_suboru("hlasenia_suhrn_dni=9\n").unwrap_err().contains("riadok 1"));
+        assert!(nastavenia_zo_suboru("hlasenia_suhrn_dni=32\n").unwrap_err().contains("riadok 1"));
         assert!(nastavenia_zo_suboru("nieco=1\n").is_err());
         assert!(nastavenia_zo_suboru("bez rovnasa\n").is_err());
         // uložený text na krabičke tam a späť
