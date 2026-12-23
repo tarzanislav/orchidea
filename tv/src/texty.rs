@@ -99,6 +99,21 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("pocasie.stav.dazd", "déšť", "dážď", "rain"),
     ("pocasie.stav.sneh", "sníh", "sneh", "snow"),
     ("pocasie.stav.burka", "bouřka", "búrka", "thunderstorm"),
+    // H383: jemnejší popis podľa kódu WMO (ikona z 29 druhov)
+    ("pocasie.ikona.takmer_jasno", "skoro jasno", "takmer jasno", "mainly clear"),
+    ("pocasie.ikona.namraza_hmla", "mlha s námrazou", "hmla s námrazou", "freezing fog"),
+    ("pocasie.ikona.mrholenie", "mrholení", "mrholenie", "drizzle"),
+    ("pocasie.ikona.mrznuce_mrholenie", "mrznoucí mrholení", "mrznúce mrholenie", "freezing drizzle"),
+    ("pocasie.ikona.silny_dazd", "silný déšť", "silný dážď", "heavy rain"),
+    ("pocasie.ikona.mrznuci_dazd", "mrznoucí déšť", "mrznúci dážď", "freezing rain"),
+    ("pocasie.ikona.sneh", "sněžení", "sneženie", "snow"),
+    ("pocasie.ikona.silne_snezenie", "husté sněžení", "silné sneženie", "heavy snow"),
+    ("pocasie.ikona.snehove_zrnka", "sněhová zrna", "snehové zrná", "snow grains"),
+    ("pocasie.ikona.prehanky", "přeháňky", "prehánky", "showers"),
+    ("pocasie.ikona.silne_prehanky", "silné přeháňky", "silné prehánky", "heavy showers"),
+    ("pocasie.ikona.snehove_prehanky", "sněhové přeháňky", "snehové prehánky", "snow showers"),
+    ("pocasie.ikona.burka_krupy", "bouřka s kroupami", "búrka s krupobitím", "thunderstorm with hail"),
+    ("pocasie.dnes", "Dnes", "Dnes", "Today"),
     // okno prvého spustenia Počasia
     (
         "pocasie.prve_spustenie.sukromie",
@@ -814,6 +829,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Start {meno} right after start-up",
     ),
     ("nastavenia.s3_po_starte.server", "server médií", "server médií", "media server"),
+    // H383: počet dní predpovede v paneli Počasie na Domove
+    ("nastavenia.dni_pocasia", "Počasí na Domově", "Počasie na Domove", "Weather on Home"),
+    ("nastavenia.dni_pocasia.3", "3 dny", "3 dni", "3 days"),
+    ("nastavenia.dni_pocasia.5", "5 dní", "5 dní", "5 days"),
+    ("nastavenia.dni_pocasia.7", "7 dní", "7 dní", "7 days"),
     ("nastavenia.s3_po_starte.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("nastavenia.s3_po_starte.zapnute", "Zapnuto", "Zapnuté", "On"),
     // H357, H364: hlášení chyb (obraz u uživatele) – autor ví, čí krabička je, proto nikde „anonymní“
@@ -1818,6 +1838,35 @@ pub fn stav_pocasia(j: Jazyk, s: StavPocasia) -> &'static str {
             StavPocasia::Burka => "pocasie.stav.burka",
         },
     )
+}
+
+/// **H383:** popis počasia podľa ikony (kód WMO) – jemnejší ako [`stav_pocasia`]; pomocné ikony (vietor, zrážky …)
+/// nemajú popis počasia – prázdny text.
+pub fn popis_ikony(j: Jazyk, i: orchidea_vzhlad::ikony_pocasia::IkonaPocasia) -> &'static str {
+    use orchidea_vzhlad::ikony_pocasia::IkonaPocasia::*;
+    let k = match i {
+        JasnoDen | JasnoNoc => "pocasie.stav.jasno",
+        TakmerJasnoDen | TakmerJasnoNoc => "pocasie.ikona.takmer_jasno",
+        PolojasnoDen | PolojasnoNoc => "pocasie.stav.polojasno",
+        Zamracene => "pocasie.stav.zamracene",
+        Hmla => "pocasie.stav.hmla",
+        NamrazaHmla => "pocasie.ikona.namraza_hmla",
+        Mrholenie => "pocasie.ikona.mrholenie",
+        MrznuceMrholenie => "pocasie.ikona.mrznuce_mrholenie",
+        Dazd => "pocasie.stav.dazd",
+        SilnyDazd => "pocasie.ikona.silny_dazd",
+        MrznuciDazd => "pocasie.ikona.mrznuci_dazd",
+        Sneh => "pocasie.ikona.sneh",
+        SilneSnezenie => "pocasie.ikona.silne_snezenie",
+        SnehoveZrnka => "pocasie.ikona.snehove_zrnka",
+        PrehankyDen | PrehankyNoc => "pocasie.ikona.prehanky",
+        SilnePrehanky => "pocasie.ikona.silne_prehanky",
+        SnehovePrehankyDen | SnehovePrehankyNoc => "pocasie.ikona.snehove_prehanky",
+        Burka => "pocasie.stav.burka",
+        BurkaSKrupobitim => "pocasie.ikona.burka_krupy",
+        Vietor | Zrazky | Teplomer | VychodSlnka | ZapadSlnka => return "",
+    };
+    text(j, k)
 }
 
 /// Skratka dňa v týždni (1 = pondelok … 7 = nedeľa): „po“, „Mon“ (z balíka `orchidea-lokalizacia`).

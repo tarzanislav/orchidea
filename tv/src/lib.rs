@@ -18,6 +18,7 @@ pub mod api_tokeny;
 mod dlazdica;
 pub mod domov;
 pub mod doplnky;
+pub mod ikony_pocasia;
 pub mod iptv;
 pub mod kreslenie;
 pub mod lave_menu;

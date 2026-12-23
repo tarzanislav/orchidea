@@ -125,6 +125,8 @@ pub struct UlozeneNastavenia {
     /// **H357, H364:** hlásenia chýb – voľba urobená na krabičke (otázka pri prvom štarte alebo Nastavenia na TV,
     /// `hlasenia_von=ano|nie`); `None` = na krabičke sa ešte nikto nerozhodol (nič sa neposiela)
     pub hlasenia_von: Option<bool>,
+    /// **H383:** počet dní počasia na Domove (`dni_pocasia=3|5|7`); `None` = 3 (predvolené)
+    pub dni_pocasia: Option<u8>,
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -216,6 +218,9 @@ impl UlozeneNastavenia {
         if let Some(b) = self.hlasenia_von {
             t += &format!("hlasenia_von={}\n", kod_ano_nie(b));
         }
+        if let Some(n) = self.dni_pocasia {
+            t += &format!("dni_pocasia={n}\n");
+        }
         t
     }
 
@@ -240,6 +245,11 @@ impl UlozeneNastavenia {
                 "okraje_tv" => n.okraje_tv = OkrajeTv::z_kodu(h),
                 "s3_po_starte" => n.s3_po_starte = sklenik_karta::ano_nie(h),
                 "hlasenia_von" => n.hlasenia_von = sklenik_karta::ano_nie(h),
+                // H383: len 3, 5 alebo 7 – iné ako neuložené
+                "dni_pocasia" => {
+                    n.dni_pocasia =
+                        h.trim().parse::<u8>().ok().filter(|d| orchidea_tv::domov::DNI_POCASIA.contains(d))
+                }
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -286,6 +296,9 @@ impl UlozeneNastavenia {
         }
         if let Some(b) = self.s3_po_starte {
             v.push(format!("S3 po štarte {}", kod_ano_nie(b)));
+        }
+        if let Some(n) = self.dni_pocasia {
+            v.push(format!("počasie {n} dní"));
         }
         if let Some(b) = self.hlasenia_von {
             v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
@@ -1077,6 +1090,7 @@ mod skusky {
             okraje_tv: Some(OkrajeTv { x: 36, y: 16 }),
             s3_po_starte: Some(false),
             hlasenia_von: Some(false),
+            dni_pocasia: Some(5),
         };
         let t = n.text();
         // H208: okraje TV
@@ -1840,5 +1854,20 @@ mod skusky {
         assert!(!opytat_sa_na_hlasenia(None, None), "bez riadku – žiadna otázka");
         // súhlas zo Zapisovača sám nič neposiela
         assert!(!hlasenia_von(None));
+    }
+
+    /// **H383:** „Počasie na Domove“ – na karte `dni_pocasia=3|5|7`, iné číslo alebo nič = predvolené (3 dni).
+    #[test]
+    fn h383_dni_pocasia_na_karte() {
+        for d in [3u8, 5, 7] {
+            let n = UlozeneNastavenia { dni_pocasia: Some(d), ..UlozeneNastavenia::default() };
+            let t = n.text();
+            assert!(t.contains(&format!("dni_pocasia={d}\n")), "{t}");
+            assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+            assert!(n.popis().contains(&format!("počasie {d} dní")));
+        }
+        assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=4\njazyk=sk\n").dni_pocasia, None);
+        assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=x\n").dni_pocasia, None);
+        assert_eq!(UlozeneNastavenia::default().dni_pocasia, None);
     }
 }

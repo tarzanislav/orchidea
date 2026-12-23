@@ -801,6 +801,13 @@ fn s3_po_starte_raz(zapnute: bool, po_navrate: bool, okno: bool, znacka: &Path) 
     std::fs::write(znacka, b"1").is_ok()
 }
 
+/// **H383:** počet dní počasia na Domove z uložených nastavení (3, 5 alebo 7; nič = 3).
+fn dni_pocasia(volby: &VolbyTv) -> u8 {
+    orchidea_tv::domov::platne_dni_pocasia(
+        volby.ulozene.dni_pocasia.unwrap_or(orchidea_tv::domov::DNI_POCASIA[0]),
+    )
+}
+
 /// **H340:** značka „S3 po štarte už bolo“ (tmpfs – po reštarte krabičky znova).
 const ZNACKA_S3_PO_STARTE: &str = "/run/sklenik/s3-po-starte";
 
@@ -5203,6 +5210,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         stav_albumu: crate::album_sukromne::posledny_vysledok(),
         // H340: server médií hneď po štarte – s menom dlaždice S3
         s3_po_starte: volby.ulozene.s3_po_starte == Some(true),
+        // H383: počet dní počasia na Domove (predvolené 3)
+        dni_pocasia: dni_pocasia(volby),
         meno_s3: meno_dlazdice_s3(),
         // H357: hlásenia chýb – riadok len v obraze u používateľa; H364: platí len voľba na krabičke
         hlasenia_von: obraz_u_pouzivatela().then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von)),
@@ -5547,6 +5556,12 @@ fn relacia_nastaveni(
                 println!("TV nastavenia: hlásenia chýb {}", nt::kod_ano_nie(b));
                 volby.uloz();
                 println!("{RIADOK_HLASENIA_ZMENA}");
+            }
+            // H383: počet dní počasia na Domove – uloží sa, Domov ho dostane po zatvorení Nastavení
+            PrikazSystemu::DniPocasia(n) => {
+                volby.ulozene.dni_pocasia = Some(orchidea_tv::domov::platne_dni_pocasia(n));
+                println!("TV nastavenia: počasie {n} dní");
+                volby.uloz();
             }
             // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky
             PrikazSystemu::S3PoStarte(b) => {
@@ -7408,6 +7423,8 @@ fn beh(
     // H162: meno a ikona dlaždíc S2 a S3 zo zberača – z karty (a novší z `/run`) vo vlákne
     domov_zberaca_vo_vlakne(true, odosli.clone());
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
+    // H383: počet dní počasia na Domove (Nastavenia, predvolené 3)
+    d.nastav_dni_pocasia(dni_pocasia(&volby));
     if dlazdica_s2::je_dlazdica() {
         let _ = nastav_dlazdicu_hybridu(&mut d);
     }
@@ -8459,6 +8476,8 @@ fn beh(
                             }
                         }
                         println!("TV nastavenia: zatvorené");
+                        // H383: počet dní počasia (Nastavenia → Počasie na Domove) platí hneď
+                        d.nastav_dni_pocasia(dni_pocasia(&volby));
                         // jazyk (cez `v`), kalendár (meniny) a veľkosť písma platia hneď aj na Domove
                         d.udalost(Udalost::Obrazovka(st));
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
@@ -11555,6 +11574,7 @@ mod skusky {
                     stav: orchidea_vzhlad::prvky_tv::StavPocasia::Zamracene,
                     max_c: 2,
                     min_c: -5,
+                    kod: None,
                 })
                 .collect(),
             // H238: bohatšie počasie (pocitová, vietor, zrážky, hodiny)
@@ -11562,6 +11582,10 @@ mod skusky {
             vietor_kmh: Some(20),
             zrazky_mm: Some(0.0),
             hodiny: Vec::new(),
+            kod: None,
+            je_den: None,
+            vychod: None,
+            zapad: None,
         });
         for mierka in mierky_h62() {
             for vp in VelkostPisma::VSETKY {

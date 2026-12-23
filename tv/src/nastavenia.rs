@@ -459,6 +459,8 @@ pub struct UdajeSystemu {
     pub s3_po_starte: bool,
     /// **H340:** meno dlaždice S3 z Domova (balík `_domov`); `None` = „server médií“ z katalógu
     pub meno_s3: Option<String>,
+    /// **H383 (vlastník 23. 12.):** počet dní predpovede v paneli Počasie na Domove – 3, 5 alebo 7 (predvolené 3)
+    pub dni_pocasia: u8,
     /// **H357, H364:** hlásenia chýb (len obraz u používateľa; voľba na krabičke): `Some(true)` zapnuté, `Some(false)` vypnuté;
     /// `None` = riadok sa neukáže
     pub hlasenia_von: Option<bool>,
@@ -498,6 +500,7 @@ impl Default for UdajeSystemu {
             kopia_systemu: false,
             s3_po_starte: false,
             meno_s3: None,
+            dni_pocasia: crate::domov::DNI_POCASIA[0],
             hlasenia_von: None,
             vypnut_krabicku: false,
         }
@@ -532,6 +535,8 @@ pub enum PrikazSystemu {
     ApiSparovanie,
     /// **H340:** spustiť server médií (S3) hneď po štarte – `true` zapnuté; hostiteľ voľbu uloží
     S3PoStarte(bool),
+    /// **H383:** počet dní predpovede na Domove (3, 5 alebo 7); hostiteľ voľbu uloží a dá Domovu
+    DniPocasia(u8),
     /// **H357:** hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
     HlaseniaVon(bool),
     /// H68: zadať (zmeniť) token ovládačom
@@ -635,6 +640,8 @@ pub enum RiadokSystemu {
     KopiaSystemu,
     /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – v skupine Zdroje pod Serverom médií
     S3PoStarte,
+    /// **H383:** „Počasie na Domove“ (3 dni / 5 dní / 7 dní) – v skupine Obraz pod vzhľadom obdobia
+    DniPocasia,
     /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – technické údaje o krabičke, H364) – v skupine O systéme, len
     /// v obraze u používateľa
     HlaseniaVon,
@@ -676,6 +683,7 @@ impl RiadokSystemu {
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
             RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
+            RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
         }
@@ -886,6 +894,8 @@ impl NastaveniaSystemu {
         // H174, H201: vzhľad podľa obdobia (Automaticky / pevne zvolený / Bežný) – v skupine Obraz, bez vlastného
         // nadpisu: všetky nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
         p.push(Prvok::Riadok(R::VzhladObdobia));
+        // H383: počet dní počasia na Domove – v skupine Obraz bez vlastného nadpisu (všetko na jednej obrazovke 02)
+        p.push(Prvok::Riadok(R::DniPocasia));
         if !u.vystupy_zvuku.is_empty() || u.priestorovy_zvuk.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
         }
@@ -1258,6 +1268,14 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H383: 3 dni / 5 dní / 7 dní
+            RiadokSystemu::DniPocasia => (
+                ["nastavenia.dni_pocasia.3", "nastavenia.dni_pocasia.5", "nastavenia.dni_pocasia.7"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                crate::domov::DNI_POCASIA.iter().position(|n| *n == u.dni_pocasia).unwrap_or(0),
+            ),
             // H340: Vypnuté / Zapnuté
             RiadokSystemu::S3PoStarte => (
                 ["nastavenia.s3_po_starte.vypnute", "nastavenia.s3_po_starte.zapnute"]
@@ -1644,6 +1662,12 @@ impl NastaveniaSystemu {
             RiadokSystemu::HlaseniaVon => {
                 u.hlasenia_von = Some(i == 1);
                 PrikazSystemu::HlaseniaVon(i == 1)
+            }
+            // H383: 3 / 5 / 7 dní
+            RiadokSystemu::DniPocasia => {
+                u.dni_pocasia =
+                    crate::domov::DNI_POCASIA.get(i).copied().unwrap_or(crate::domov::DNI_POCASIA[0]);
+                PrikazSystemu::DniPocasia(u.dni_pocasia)
             }
             // H340: Vypnuté (0) / Zapnuté (1)
             RiadokSystemu::S3PoStarte => {

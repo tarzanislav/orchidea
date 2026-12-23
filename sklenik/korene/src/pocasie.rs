@@ -12,7 +12,8 @@
 //!
 //! **H238 (vlastník 12. 12. 11:14 – bohatšie počasie na Domove z tej istej jedinej otázky):** `current` aj
 //! s `apparent_temperature` (pocitová) a `precipitation` (zrážky teraz), `hourly` (`temperature_2m`,
-//! `weather_code` – najbližšie hodiny) a 7 dní (`forecast_days=7` – dnes + 6). Stále jedna otázka v tých istých
+//! `weather_code` – najbližšie hodiny) a 8 dní (`forecast_days=8` – dnes + 7, **H383** Počasie 3/5/7 dní). **H383:**
+//! `current` aj s `is_day` (ikona dňa či noci). Stále jedna otázka v tých istých
 //! časoch [`CASY`]; odpoveď ~10 kB.
 //!
 //! Časy otázok [`CASY`] (vlastník 30. 11. 2026 10:52 „netreba toľkokrát“): ráno, naobed, poobede, večer, v noci;
@@ -79,10 +80,10 @@ pub fn adresa(sirka: f64, dlzka: f64) -> String {
     format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.1}&longitude={:.1}\
          &current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,\
-         wind_speed_10m\
+         wind_speed_10m,is_day\
          &hourly=temperature_2m,weather_code\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,sunrise,sunset\
-         &timezone=Europe%2FBratislava&forecast_days=7",
+         &timezone=Europe%2FBratislava&forecast_days=8",
         zaokruhli(sirka),
         zaokruhli(dlzka)
     )
@@ -102,6 +103,8 @@ pub struct Teraz {
     pub pocitova: Option<f64>,
     /// **H238:** zrážky teraz (mm, `precipitation`)
     pub zrazky_mm: Option<f64>,
+    /// **H383:** deň (`is_day` = 1) alebo noc – ikona slnka či mesiaca
+    pub je_den: Option<bool>,
 }
 
 /// **H238:** jedna hodina predpovede (`hourly`).
@@ -153,6 +156,7 @@ pub fn rozober_odpoved(text: &str) -> Result<Odpoved, String> {
         vietor_kmh: n(c, "wind_speed_10m"),
         pocitova: n(c, "apparent_temperature"),
         zrazky_mm: n(c, "precipitation"),
+        je_den: n(c, "is_day").map(|x| x >= 0.5),
     };
     // H238: hodiny – nepovinné (starší tvar otázky ich nemá)
     let po_hodinach = j.kluc("hourly").map_or_else(Vec::new, |h| {
@@ -409,7 +413,8 @@ mod skusky {
                 kod: Some(3),
                 vietor_kmh: Some(8.1),
                 pocitova: Some(-2.4),
-                zrazky_mm: Some(0.3)
+                zrazky_mm: Some(0.3),
+                je_den: None
             }
         );
         assert_eq!(o.dni.len(), 2);
@@ -468,7 +473,12 @@ mod skusky {
         assert!(a.contains("latitude=12.3&longitude=-45.7&"), "{a}");
         assert!(!a.contains("12.34") && !a.contains("45.67"));
         // H238: 7 dní, hodiny, pocitová a zrážky – stále jedna otázka
-        assert!(a.contains("forecast_days=7") && a.contains("&hourly=temperature_2m,weather_code&"), "{a}");
+        assert!(
+            a.contains("forecast_days=8")
+                && a.contains(",is_day&")
+                && a.contains("&hourly=temperature_2m,weather_code&"),
+            "{a}"
+        );
         assert!(a.contains("apparent_temperature,precipitation,"), "{a}");
         assert!(!a.contains(' '), "{a}");
     }

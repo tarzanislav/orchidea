@@ -39,7 +39,14 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
             }
         })
         .collect();
-    let den = |d, stav, max, min| DenPredpovede { den_v_tyzdni: d, stav, max_c: max, min_c: min };
+    // H383: kód WMO dňa (ikona z 29 druhov)
+    let den = |d, stav, max, min, kod| DenPredpovede {
+        den_v_tyzdni: d,
+        stav,
+        max_c: max,
+        min_c: min,
+        kod: Some(kod),
+    };
     UdajeDomova {
         cas: Cas { hodina: 20, minuta: 45 },
         datum: Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
@@ -50,13 +57,14 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
                 teplota_c: 2,
                 stav: StavPocasia::Zamracene,
                 predpoved: vec![
-                    den(2, StavPocasia::Jasno, 4, 1),
-                    den(3, StavPocasia::Polojasno, 6, 2),
-                    den(4, StavPocasia::Dazd, 5, 3),
-                    // H238: 6 dní (dnes + 6 z tej istej otázky), aj mráz a búrka
-                    den(5, StavPocasia::Sneh, -1, -6),
-                    den(6, StavPocasia::Hmla, 3, -2),
-                    den(7, StavPocasia::Burka, 9, 4),
+                    den(2, StavPocasia::Jasno, 4, 1, 0),
+                    den(3, StavPocasia::Polojasno, 6, 2, 2),
+                    den(4, StavPocasia::Dazd, 5, 3, 61),
+                    // H238: 6 dní (dnes + 6 z tej istej otázky), aj mráz a búrka; H383: 7 dní
+                    den(5, StavPocasia::Sneh, -1, -6, 73),
+                    den(6, StavPocasia::Hmla, 3, -2, 45),
+                    den(7, StavPocasia::Burka, 9, 4, 95),
+                    den(1, StavPocasia::Dazd, -10, -14, 80),
                 ],
                 pocitova_c: Some(-1),
                 vietor_kmh: Some(14),
@@ -75,6 +83,11 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
                         teplota_c: [1, 0, -1, -2, -1, 1, 3, 4][usize::from(i / 3) % 8],
                     })
                     .collect(),
+                // H383: zamračené večer (noc), východ a západ slnka
+                kod: Some(3),
+                je_den: Some(false),
+                vychod: Some("07:31".into()),
+                zapad: Some("15:58".into()),
             })
             .map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie,

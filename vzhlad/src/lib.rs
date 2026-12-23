@@ -20,6 +20,7 @@
 
 pub mod ikony;
 pub mod ikony_aplikacii;
+pub mod ikony_pocasia;
 pub mod kontrast;
 pub mod kreslic;
 pub mod miery;

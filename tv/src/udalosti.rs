@@ -80,6 +80,8 @@ pub struct DenPredpovede {
     pub stav: StavPocasia,
     pub max_c: i16,
     pub min_c: i16,
+    /// **H383:** kód WMO dňa (ikona z 29 druhov – `vzhlad::ikony_pocasia`); `None` = ikona podľa `stav`
+    pub kod: Option<u8>,
 }
 
 /// **H238:** jedna hodina predpovede (miestny čas) – najbližšie hodiny na Domove vyberie obrazovka podľa času.
@@ -105,6 +107,12 @@ pub struct Pocasie {
     pub zrazky_mm: Option<f32>,
     /// **H238:** hodiny predpovede od polnoci dňa otázky (najviac 48)
     pub hodiny: Vec<HodinaPredpovede>,
+    /// **H383:** kód WMO teraz a deň či noc (`is_day`) – ikona z 29 druhov; `None` = podľa `stav` (deň)
+    pub kod: Option<u8>,
+    pub je_den: Option<bool>,
+    /// **H383:** východ a západ slnka dnes („07:43“), ak ich služba poslala
+    pub vychod: Option<String>,
+    pub zapad: Option<String>,
 }
 
 /// Rozpozeraný film alebo diel – karta „Pokračovať v pozeraní“.
