@@ -154,7 +154,10 @@ fn otvor_siet(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
             let kontajner = kontajner::otvor(zdroj, Limity::default())?;
             Ok(Otvoreny { kontajner, velkost: Some(velkost), ziva: false, straz: None })
         }
-        Some(d) => otvor_od_nuly(adresa, volby, d, o),
+        Some(d) if o.hlavicka.stav == 200 => otvor_od_nuly(adresa, volby, d, o),
+        Some(_) => {
+            Err(Chyba::Chybajuce("server nepodporuje čítanie od pozície (Range) a súbor je veľký".into()))
+        }
         None => otvor_zivy(o),
     }
 }
@@ -187,7 +190,7 @@ fn otvor_od_nuly(
         .map(str::trim)
         .filter(|z| z.len() >= 2 && z.starts_with('"') && z.ends_with('"'));
     let prva = OdpovedRozsahu {
-        stav: o.hlavicka.stav,
+        stav: 200,
         rozsah: None,
         dlzka_tela: Some(dlzka),
         znacka: znacka.map(str::to_string),
