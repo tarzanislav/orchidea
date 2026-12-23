@@ -769,7 +769,8 @@ pub fn zacni_skusku() {
                  posudok zdravia) – reštart (štartér ju skúsi znova alebo vráti predošlú)"
             ));
             std::thread::sleep(Duration::from_secs(2));
-            let _ = sys::vypni(true);
+            // H396: s poistkou (strážny časovač 3 s, sysrq) – nie 15 s čakania na hardvér
+            let _ = crate::strazca_zivota::restartuj("skuska_verzie");
         }
     });
 }
@@ -832,7 +833,7 @@ fn vrat_verziu(verzia: String, dovod: String, kto: &'static str) {
         while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = sys::vypni(true);
+        let _ = crate::strazca_zivota::restartuj("navrat_verzie");
     });
 }
 
@@ -1660,7 +1661,8 @@ pub fn restartuj_ak_mozno() {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_secs(1));
-        let _ = sys::vypni(true);
+        // H396: s poistkou – na X96 doteraz 24 s od volania po nové jadro (strážny časovač 15 s)
+        let _ = crate::strazca_zivota::restartuj("aktualizacia");
     });
 }
 
@@ -1673,8 +1675,9 @@ const SUBOR_ODOSLANYCH: &str = "RESTARTY_ODOSLANE.TXT";
 const CAKANIE_NA_AKTUALIZACIU: Duration = Duration::from_secs(600);
 /// **H198 (rozhodnutie A, d4):** najviac toľko riadených reštartov za hodinu – potom len hlásenie zberaču.
 const NAJVIAC_RESTARTOV_ZA_HODINU: usize = 3;
-/// **H198 (rozhodnutie A):** bežný reštart, ktorý sa do tohto času nevykoná (zaseknutý ovládač pri vypínaní
-/// zariadení), nahradí núdzový cez `/proc/sysrq-trigger` (`s` – zápis, `b` – reštart bez vypínania zariadení).
+/// **H198 (rozhodnutie A):** bežné **vypnutie** (H357), ktoré sa do tohto času nevykoná (zaseknutý ovládač pri
+/// vypínaní zariadení), nahradí núdzové cez `/proc/sysrq-trigger` (`s` – zápis, `o` – vypnutie). **H396:** reštarty
+/// majú spoločnú poistku `strazca_zivota::restartuj` (sysrq `b` po 2 s, strážny časovač 3 s).
 const NUDZOVY_RESTART_PO: Duration = Duration::from_secs(20);
 /// Hodiny pred týmto časom (sekundy od 1. 1. 1970 – 1. 12. 2025) nie sú platné (bez SNTP) – počet sa neráta.
 const PLATNE_HODINY_OD: u64 = 1_764_547_200;
@@ -1734,8 +1737,8 @@ pub fn restart_prijaty_pred() -> Option<Duration> {
 /// - Nie počas sťahovania a zápisu aktualizácie (počká najviac [`CAKANIE_NA_AKTUALIZACIU`]); **H198 N2:** zámok
 ///   aktualizácie aj zámok zápisu na kartu (`kontrola_karty::ZAPIS`) drží až do reštartu – nič nezačne zapisovať.
 /// - **H198 d4:** najviac [`NAJVIAC_RESTARTOV_ZA_HODINU`] za hodinu (podľa `MERANIA/RESTARTY.TXT`), potom len hlásenie.
-/// - Dôvod do denníka, zberaču aj na kartu; médiá sa dopíšu, zápis pamätí, reštart; **H198:** keď sa reštart do
-///   [`NUDZOVY_RESTART_PO`] nevykoná, núdzový cez `/proc/sysrq-trigger`.
+/// - Dôvod do denníka, zberaču aj na kartu; médiá sa dopíšu, zápis pamätí, reštart; **H198, H396:** s poistkou
+///   `strazca_zivota::restartuj` (sysrq `b` po 2 s, strážny časovač 3 s).
 /// - Druhá žiadosť počas prebiehajúceho reštartu – len riadok.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn riadeny_restart(dovod: &str) {
@@ -1759,7 +1762,7 @@ pub fn riadeny_restart(dovod: &str) {
         crate::cierna_skrinka::zapis_hned();
         // H198 N2: od teraz po reštart žiadny zápis aktualizácie ani práca s kartou v správcovi
         let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-        let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok_karty = crate::kontrola_karty::zamkni_zapis();
         let t = format!("riadený reštart krabičky (H196): {dovod}");
         // H328: dôvod reštartu len na spúšťací disk (inak sa nezapíše nikam)
         let nosic = nosic_spustacieho().ok();
@@ -1795,18 +1798,13 @@ pub fn riadeny_restart(dovod: &str) {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_secs(1));
-        // H198: núdzový reštart, ak bežný (vypnutie zariadení) uviazne v zaseknutom ovládači
-        let _ = std::thread::Builder::new().name("nudzovy-restart".into()).spawn(|| {
-            std::thread::sleep(NUDZOVY_RESTART_PO);
-            hlas("riadený reštart (H198): bežný reštart sa nevykonal – núdzový cez sysrq (s, b)");
-            let _ = fs::write("/proc/sysrq-trigger", b"s");
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = fs::write("/proc/sysrq-trigger", b"b");
-        });
-        let e = sys::vypni(true);
-        hlas(&format!("riadený reštart (H196): reštart sa nepodaril ({e}) – núdzový o {} s", NUDZOVY_RESTART_PO.as_secs()));
-        // zámky ostanú do núdzového reštartu; keď ani ten nepríde, pustia sa
-        std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
+        // H198: núdzový reštart, ak bežný (vypnutie zariadení) uviazne v zaseknutom ovládači. H396: spoločná
+        // poistka všetkých reštartov správcu – sysrq b po 2 s a strážny časovač na 3 s (predtým sysrq až po 20 s,
+        // ktoré nikdy neprišlo – strážny časovač s 15 s bol rýchlejší)
+        let e = crate::strazca_zivota::restartuj("riadeny");
+        hlas(&format!("riadený reštart (H196): reštart sa nepodaril ({e}) ani poistkou (H396)"));
+        // zámky sa pustia (H343: hlavná slučka po minúte od prijatia reštartu prestane kŕmiť časovač)
+        std::thread::sleep(Duration::from_secs(10));
         drop(zamok_karty);
         drop(zamok_aktualizacie);
         RESTART.store(false, Ordering::SeqCst);
@@ -1832,7 +1830,7 @@ pub fn riadene_vypnutie(dovod: &str) {
             std::thread::sleep(Duration::from_secs(1));
         }
         let zamok_aktualizacie = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-        let zamok_karty = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let zamok_karty = crate::kontrola_karty::zamkni_zapis();
         let t = format!("riadené vypnutie krabičky (H357): {dovod}");
         hlas(&t);
         crate::zber::hlasenie(&t);
@@ -1885,8 +1883,9 @@ fn zamkni_pred_restartom<'a>(m: &'a Mutex<()>, co: &str) -> std::sync::MutexGuar
 ///    `CakaNaAktualizaciu`;
 /// 3. médium na 2. oddiele sa dopíše (najviac 10 s); fáza `Restartuje` („Reštartujem…“
 ///    [`crate::vypnutie::UKAZ_RESTARTUJEM`]);
-/// 4. `sync`, odpojenie oddielov ([`crate::vypnutie::oddiely_na_odpojenie`]), `sys::vypni(true)` (reštart); keď sa
-///    reštart do [`NUDZOVY_RESTART_PO`] nevykoná, núdzový cez sysrq (s, b); pri chybe fáza `Zlyhalo`.
+/// 4. `sync`, odpojenie oddielov ([`crate::vypnutie::oddiely_na_odpojenie`]), **H396:** reštart s poistkou
+///    (`strazca_zivota::restartuj` – strážny časovač 3 s, sysrq `b` po 2 s); keď doska nereštartuje ani poistkou,
+///    fáza `Zlyhalo`.
 ///
 /// Televízor sa neuspáva (krabička je o chvíľu späť a zapne ho). Bez limitu reštartov za hodinu (človek) a bez zápisu
 /// do `RESTARTY.TXT` (ten počíta riadené reštarty). `false` = už prebieha iný reštart alebo vypnutie – nič sa nezačalo.
@@ -1912,21 +1911,18 @@ pub fn restart_pouzivatelom() -> bool {
         sys::zapis_vyrovnavacie();
         let oddiely = vy::oddiely_na_odpojenie(&fs::read_to_string("/proc/mounts").unwrap_or_default());
         let odpojene = oddiely.iter().filter(|c| sys::odpoj(c).is_ok()).count();
+        // H396: 0/0 nie je chyba – KLÍČ pripája oddiely kľúča len na chvíľu zápisu (pod zámkami, ktoré tu drží)
         hlas(&format!(
-            "VYPNUTIE (H382): sync hotový, odpojené oddiely {odpojene}/{} – reštartujem",
-            oddiely.len()
+            "VYPNUTIE (H382): sync hotový, odpojené oddiely {odpojene}/{}{} – reštartujem",
+            oddiely.len(),
+            if oddiely.is_empty() { " (žiadny nebol pripojený)" } else { "" }
         ));
-        let _ = std::thread::Builder::new().name("nudzovy-restart-cloveka".into()).spawn(|| {
-            std::thread::sleep(NUDZOVY_RESTART_PO);
-            hlas("VYPNUTIE (H382): bežný reštart sa nevykonal – núdzový cez sysrq (s, b)");
-            let _ = fs::write("/proc/sysrq-trigger", b"s");
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = fs::write("/proc/sysrq-trigger", b"b");
-        });
-        let e = sys::vypni(true);
+        // H396: s poistkou – na X96 23. 12. od volania po nové jadro 24 s (strážny časovač 15 s; núdzový sysrq
+        // po 20 s neprišiel nikdy): teraz strážny časovač 3 s a sysrq b po 2 s
+        let e = crate::strazca_zivota::restartuj("pouzivatel");
         hlas(&format!("VYPNUTIE (H382): reštart sa nepodaril ({e}) – na TV oznam: vytiahnuť napájanie"));
         vy::nastav_fazu(Faza::Zlyhalo);
-        std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
+        std::thread::sleep(Duration::from_secs(10));
         drop(zamok_karty);
         drop(zamok_aktualizacie);
         RESTART.store(false, Ordering::SeqCst);
@@ -1945,7 +1941,7 @@ pub fn restart_pouzivatelom() -> bool {
 pub fn dovod_restartu_po_starte() {
     let _ = std::thread::Builder::new().name("dovod-restartu".into()).spawn(|| {
         let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-        let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let _zk = crate::kontrola_karty::zamkni_zapis();
         let Ok(n) = nosic_spustacieho() else { return };
         let Ok(Some(restarty)) = zaznam::subor_merani(&n, SUBOR_RESTARTOV, None) else { return };
         let odoslane = zaznam::subor_merani(&n, SUBOR_ODOSLANYCH, None).ok().flatten().unwrap_or_default();
@@ -1962,7 +1958,7 @@ pub fn dovod_restartu_po_starte() {
 /// (najviac raz za 6 h). So zámkami karty ako [`dovod_restartu_po_starte`]; `None` – karta alebo súbor nie je.
 pub fn restarty_na_karte() -> Option<String> {
     let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::zamkni_zapis();
     let n = nosic_spustacieho().ok()?;
     zaznam::subor_merani(&n, SUBOR_RESTARTOV, None).ok().flatten()
 }
@@ -1972,7 +1968,7 @@ pub fn restarty_na_karte() -> Option<String> {
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn subor_merani_na_karte(meno: &str, pripis: Option<&str>) -> Result<Option<String>, String> {
     let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::zamkni_zapis();
     let n = nosic_spustacieho()?;
     zaznam::subor_merani(&n, meno, pripis)
 }
@@ -1981,7 +1977,7 @@ pub fn subor_merani_na_karte(meno: &str, pripis: Option<&str>) -> Result<Option<
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn znacka_na_karte(meno: &str, novy: Option<&str>) -> Result<Option<String>, String> {
     let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::zamkni_zapis();
     let n = nosic_spustacieho()?;
     zaznam::znacka_merani(&n, meno, novy)
 }
@@ -1991,7 +1987,7 @@ pub fn znacka_na_karte(meno: &str, novy: Option<&str>) -> Result<Option<String>,
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn na_prvom_oddiele<T>(f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let _za = KARTA_ZAMOK.lock().unwrap_or_else(|e| e.into_inner());
-    let _zk = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let _zk = crate::kontrola_karty::zamkni_zapis();
     let disk = spustaci_disk().unwrap_or_default();
     let n = nosic_spustacieho()?;
     if n.skratka == "eMMC" || n.popis.contains("eMMC") || zaznam::druh_disku(&disk).1 == "eMMC" {

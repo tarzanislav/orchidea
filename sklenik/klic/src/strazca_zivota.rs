@@ -259,6 +259,186 @@ pub fn riadok_startu(casovac: Option<&Casovac>, zaznamnik: Zaznamnik, vyklad: Op
     format!("STRAZCA_ZIVOTA start {c} {z} (H343){v}")
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H396 (A, 23. 12. 2026) – reštart s poistkou. Čierna skrinka X96 Max Plus (kľúč a-kluc-23-12, `rezim=pouzivatel`)
+// [F]: po „Reštartovať“ posledný riadok KLÍČA „sync hotový … – reštartujem“, od volania `reboot(2)` po nové jadro
+// 24 s (2× po sebe); núdzový sysrq (po 20 s) sa nespustil nikdy – strážny časovač (15 s od posledného kŕmenia) bol
+// rýchlejší. Ovládač `meson_gxbb_wdt` (jadro 6.18) časovač pri reštarte nezastavuje (nemá `watchdog_stop_on_reboot`).
+// Teraz každý reštart správcu ([`restartuj`]): zápis, vyprázdnenie spúšťacieho disku, **strážny časovač na
+// [`POISTKA_CASOVAC_S`] a koniec kŕmenia**, značka [`RIADOK_VOLANY`] (čas volania), vlákno so značkami života
+// a po [`POISTKA_SYSRQ`] sysrq `b`, potom `reboot(2)`. Po štarte sa plánovaný reštart nepočíta ako pád
+// ([`predosly_restart`] → [`RIADOK_PREDOSLY`]) a keď sú hodiny zo siete, riadok [`RIADOK_TRVANIE`] povie, koľko
+// trvalo od volania po nové jadro.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H396:** strážny časovač tesne pred `reboot(2)` (s) – ak doska dovtedy nereštartuje (zaseknuté vypínanie
+/// zariadení alebo firmvér, ktorý reštart nevykoná), reštartuje ju hardvér. Hlavná slučka ho už nekŕmi.
+pub const POISTKA_CASOVAC_S: i32 = 3;
+/// **H396:** núdzový reštart cez sysrq `b` (bez vypínania zariadení), keď správca systému po volaní ešte žije –
+/// skôr ako strážny časovač; pomôže aj doskám, ktorých ovládač časovač pri reštarte zastaví (RPi, Allwinner).
+pub const POISTKA_SYSRQ: Duration = Duration::from_millis(2000);
+/// **H396:** po volaní reštartu značka života do záznamníka pádov – koľko ešte žil správca systému.
+pub const ZNACKA_ZIVOTA_KAZDYCH: Duration = Duration::from_millis(250);
+/// Bežný čas strážneho časovača (R99) – vráti sa, keď reštart nevyšiel ani poistkou.
+pub const BEZNY_CASOVAC_S: i32 = 15;
+/// Riadok pred `reboot(2)` (denník, záznamník pádov, čierna skrinka).
+pub const RIADOK_VOLANY: &str = "RESTART_VOLANY";
+/// Značka života po volaní (len záznamník pádov – nie čierna skrinka).
+pub const ZNACKA_ZIVOTA: &str = "reštart: správca systému žije";
+/// Riadok pred núdzovým sysrq `b`.
+pub const RIADOK_SYSRQ: &str = "RESTART_SYSRQ";
+/// Riadok po štarte: predošlý štart skončil plánovaným reštartom (nie pád).
+pub const RIADOK_PREDOSLY: &str = "RESTART_PREDOSLY";
+/// Riadok po štarte, keď sú hodiny zo siete: od volania reštartu po nové jadro.
+pub const RIADOK_TRVANIE: &str = "RESTART_TRVANIE";
+/// Riadok, keď doska nereštartovala ani poistkou.
+pub const RIADOK_ZLYHAL: &str = "RESTART_ZLYHAL";
+/// Hodiny pred 1. 1. 2026 nie sú platné (bez SNTP) – čas sa neráta (ms).
+const PLATNE_HODINY_MS: u64 = 1_767_225_600_000;
+/// Dlhší „reštart“ už nie je reštart (napr. krabička stála vypnutá) – riadok trvania sa nedá.
+const TRVANIE_NAJVIAC_MS: u64 = 15 * 60 * 1000;
+
+/// **H396:** kroky reštartu správcu v poradí ([`restartuj`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KrokRestartu {
+    /// `sync` a vyprázdnenie spúšťacieho disku (nie vstavaná eMMC) – strážny časovač sa ešte kŕmi, dlhý zápis
+    /// nesmie skončiť reštartom
+    Zapis,
+    /// hlavná slučka prestane kŕmiť, strážny časovač na [`POISTKA_CASOVAC_S`]
+    KratkyCasovac,
+    /// riadok [`RIADOK_VOLANY`] (čas volania)
+    Znacka,
+    /// vlákno: značky života a po [`POISTKA_SYSRQ`] sysrq `b`
+    Nudzovy,
+    /// `reboot(2)` (`LINUX_REBOOT_CMD_RESTART` – na Amlogic PSCI SYSTEM_RESET do firmvéru)
+    Restart,
+}
+
+/// **H396:** poradie krokov reštartu; `casovac` = správca má otvorený strážny časovač.
+pub fn kroky_restartu(casovac: bool) -> Vec<KrokRestartu> {
+    let mut v = vec![KrokRestartu::Zapis];
+    if casovac {
+        v.push(KrokRestartu::KratkyCasovac);
+    }
+    v.extend([KrokRestartu::Znacka, KrokRestartu::Nudzovy, KrokRestartu::Restart]);
+    v
+}
+
+/// **H396:** riadok pred `reboot(2)`; `casovac_s` = čas, ktorý ovládač časovača nastavil (`None` – bez časovača),
+/// `unix_ms` = čas volania (`None` – hodiny bez siete).
+pub fn riadok_volany(kto: &str, casovac_s: Option<i32>, unix_ms: Option<u64>) -> String {
+    format!(
+        "{RIADOK_VOLANY} kto={kto} casovac_s={} sysrq_ms={} unix_ms={} (H396)",
+        casovac_s.map_or_else(|| "-".to_string(), |s| s.to_string()),
+        POISTKA_SYSRQ.as_millis(),
+        unix_ms.filter(|&t| t >= PLATNE_HODINY_MS).map_or_else(|| "-".to_string(), |t| t.to_string())
+    )
+}
+
+/// **H396:** značka života `po_ms` po volaní reštartu.
+pub fn riadok_zivota(po_ms: u64) -> String {
+    format!("{ZNACKA_ZIVOTA} po_ms={po_ms} (H396)")
+}
+
+/// **H396:** riadok pred núdzovým sysrq `b`.
+pub fn riadok_sysrq(po_ms: u64) -> String {
+    format!("{RIADOK_SYSRQ} po_ms={po_ms} – reboot(2) dosku nereštartoval, núdzový sysrq b (H396)")
+}
+
+/// **H396:** predošlý štart skončil plánovaným reštartom (výklad záznamníka pádov).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PredoslyRestart {
+    pub kto: String,
+    pub casovac_s: String,
+    /// čas volania (ms od 1. 1. 1970), ak boli hodiny zo siete
+    pub unix_ms: Option<u64>,
+    /// posledná značka života (ms po volaní; 0 = žiadna)
+    pub zil_ms: u64,
+    /// správca stihol núdzový sysrq `b`
+    pub sysrq: bool,
+    /// čo zapísala konzola jadra: `restarting` (jadro vypol zariadenia a volá firmvér), `sysrq`, `nic`, `?` (bez
+    /// záznamu konzoly)
+    pub jadro: &'static str,
+}
+
+impl PredoslyRestart {
+    pub fn riadok(&self) -> String {
+        format!(
+            "{RIADOK_PREDOSLY} kto={} casovac_s={} spravca_zil_ms={} sysrq={} jadro={} (H396) – plánovaný reštart, \
+             nie pád",
+            self.kto,
+            self.casovac_s,
+            self.zil_ms,
+            if self.sysrq { "ano" } else { "nie" },
+            self.jadro
+        )
+    }
+}
+
+/// Hodnota `kluc=` v riadku.
+fn hodnota<'a>(r: &'a str, kluc: &str) -> Option<&'a str> {
+    r.split_whitespace().find_map(|w| w.strip_prefix(kluc)?.strip_prefix('='))
+}
+
+/// **H396:** skončil predošlý štart plánovaným reštartom? `riadky` = výstup záznamníka pádov (`pmsg-ramoops-0: [čas]
+/// text`, `console-ramoops-0: …`). Áno, keď posledný riadok KLÍČA [`RIADOK_VOLANY`] nasledujú len značky života
+/// a [`RIADOK_SYSRQ`] (tep sa nepočíta). Inak `None` – výklad pádu ako doteraz (R238).
+pub fn predosly_restart(riadky: &[String]) -> Option<PredoslyRestart> {
+    let klic: Vec<&str> = riadky
+        .iter()
+        .filter(|r| r.starts_with("pmsg"))
+        .map(|r| r.split_once(": ").map_or(r.as_str(), |(_, t)| t))
+        .map(|t| t.split_once("] ").map_or(t, |(_, t)| t))
+        .filter(|t| !t.starts_with("tep: "))
+        .collect();
+    let i = klic.iter().rposition(|t| t.starts_with(RIADOK_VOLANY))?;
+    let potom = &klic[i + 1..];
+    if !potom.iter().all(|t| t.starts_with(ZNACKA_ZIVOTA) || t.starts_with(RIADOK_SYSRQ)) {
+        return None;
+    }
+    let volany = klic[i];
+    let zil_ms = potom
+        .iter()
+        .filter(|t| t.starts_with(ZNACKA_ZIVOTA))
+        .filter_map(|t| hodnota(t, "po_ms")?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let konzola: Vec<&str> = riadky.iter().filter(|r| r.starts_with("console")).map(String::as_str).collect();
+    let jadro = if konzola.iter().any(|r| r.contains("Restarting system")) {
+        "restarting"
+    } else if konzola.iter().any(|r| r.contains("sysrq: Resetting")) {
+        "sysrq"
+    } else if konzola.is_empty() {
+        "?"
+    } else {
+        "nic"
+    };
+    Some(PredoslyRestart {
+        kto: hodnota(volany, "kto").unwrap_or("?").to_string(),
+        casovac_s: hodnota(volany, "casovac_s").unwrap_or("?").to_string(),
+        unix_ms: hodnota(volany, "unix_ms").and_then(|t| t.parse().ok()).filter(|&t| t >= PLATNE_HODINY_MS),
+        zil_ms,
+        sysrq: potom.iter().any(|t| t.starts_with(RIADOK_SYSRQ)),
+        jadro,
+    })
+}
+
+/// **H396:** riadok trvania reštartu – od volania (`volanie_unix_ms`, predošlý štart) po štart tohto jadra
+/// (`teraz_unix_ms − hore_ms`). `None`, kým hodiny nie sú zo siete, alebo keď čas nedáva zmysel.
+pub fn riadok_trvania(kto: &str, volanie_unix_ms: u64, teraz_unix_ms: u64, hore_ms: u64) -> Option<String> {
+    if volanie_unix_ms < PLATNE_HODINY_MS || teraz_unix_ms < PLATNE_HODINY_MS {
+        return None;
+    }
+    let jadro_ms = teraz_unix_ms.checked_sub(hore_ms)?;
+    let trvanie = jadro_ms.checked_sub(volanie_unix_ms)?;
+    (trvanie <= TRVANIE_NAJVIAC_MS).then(|| {
+        format!(
+            "{RIADOK_TRVANIE} kto={kto} od_volania_po_jadro_ms={trvanie} poistka_casovac_s={POISTKA_CASOVAC_S} \
+             (H396)"
+        )
+    })
+}
+
 /// Riadky pre zberač, kým nie je zapnutý (štart: záznamník pádov a časovač sa čítajú skôr ako nastavenie zberača).
 #[cfg(target_os = "linux")]
 mod beh {
@@ -284,6 +464,126 @@ mod beh {
 
 #[cfg(target_os = "linux")]
 pub use beh::{vezmi, zapamataj};
+
+/// **H396:** reštart správcu s poistkou (strážny časovač, sysrq) a čakanie na riadok trvania po štarte.
+#[cfg(target_os = "linux")]
+mod restart_beh {
+    use super::*;
+    use crate::linux::hlas;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    /// Deskriptor strážneho časovača hlavnej slučky (`-1` – nie je). Súbor drží hlavná slučka celý beh.
+    static STRAZNY_FD: AtomicI32 = AtomicI32::new(-1);
+    /// Reštart je volaný – hlavná slučka časovač nekŕmi.
+    static KRMENIE_STOP: AtomicBool = AtomicBool::new(false);
+    /// Predošlý plánovaný reštart čaká na hodiny zo siete (riadok trvania).
+    static CAKA_TRVANIE: Mutex<Option<(String, u64)>> = Mutex::new(None);
+    static CAKA: AtomicBool = AtomicBool::new(false);
+
+    /// Hlavná slučka otvorila strážny časovač (deskriptor žije do konca procesu).
+    pub fn zaregistruj_strazny(fd: i32) {
+        STRAZNY_FD.store(fd, Ordering::SeqCst);
+    }
+
+    /// Smie hlavná slučka kŕmiť? Nie od volania reštartu ([`restartuj`]).
+    pub fn krmenie_zastavene() -> bool {
+        KRMENIE_STOP.load(Ordering::SeqCst)
+    }
+
+    fn unix_ms() -> Option<u64> {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+        (t >= PLATNE_HODINY_MS).then_some(t)
+    }
+
+    /// Spúšťací disk (USB kľúč, karta) – vyprázdnenie jeho vyrovnávacej pamäte (`fsync` celého disku = príkaz
+    /// FLUSH, ak disk zapisuje cez vlastnú pamäť). Vstavaná pamäť (eMMC) nikdy. Vráti meno disku.
+    fn vyprazdni_spustaci() -> Option<String> {
+        let disk = crate::aktualizacia::spustaci_disk()?;
+        let disk = disk.trim_start_matches("/dev/").to_string();
+        if disk.is_empty()
+            || !disk.bytes().all(|b| b.is_ascii_alphanumeric())
+            || crate::zaznam::druh_disku(&disk).1 == "eMMC"
+        {
+            return None;
+        }
+        std::fs::File::open(format!("/dev/{disk}")).and_then(|f| f.sync_all()).ok()?;
+        Some(disk)
+    }
+
+    /// **H396:** reštart krabičky správcom systému – kroky [`kroky_restartu`]. Vráti sa len vtedy, keď dosku
+    /// nereštartoval `reboot(2)`, sysrq `b` ani strážny časovač do [`POISTKA_CASOVAC_S`] + 5 s; potom sa vráti bežný
+    /// čas časovača a kŕmenie (riadok [`RIADOK_ZLYHAL`]) a volajúci pokračuje ako pri zlyhaní doteraz.
+    pub fn restartuj(kto: &str) -> std::io::Error {
+        let fd = STRAZNY_FD.load(Ordering::SeqCst);
+        let mut casovac_s = None;
+        let mut chyba = std::io::Error::other("reštart sa nevolal");
+        for k in kroky_restartu(fd >= 0) {
+            match k {
+                KrokRestartu::Zapis => {
+                    crate::sys::zapis_vyrovnavacie();
+                    let _ = vyprazdni_spustaci();
+                }
+                KrokRestartu::KratkyCasovac => {
+                    KRMENIE_STOP.store(true, Ordering::SeqCst);
+                    casovac_s = crate::sys::strazny_cas_fd(fd, POISTKA_CASOVAC_S).ok();
+                }
+                KrokRestartu::Znacka => hlas(&riadok_volany(kto, casovac_s, unix_ms())),
+                KrokRestartu::Nudzovy => {
+                    let _ = std::thread::Builder::new().name("restart-poistka".into()).spawn(|| {
+                        let od = Instant::now();
+                        loop {
+                            std::thread::sleep(ZNACKA_ZIVOTA_KAZDYCH);
+                            let po_ms = od.elapsed().as_millis() as u64;
+                            if po_ms >= POISTKA_SYSRQ.as_millis() as u64 {
+                                hlas(&riadok_sysrq(po_ms));
+                                let _ = std::fs::write("/proc/sysrq-trigger", b"b");
+                                return;
+                            }
+                            crate::linux::do_zaznamnika(&riadok_zivota(po_ms));
+                        }
+                    });
+                }
+                KrokRestartu::Restart => chyba = crate::sys::vypni(true),
+            }
+        }
+        // doska stále beží – časovač (ak je) mal reštartovať do POISTKA_CASOVAC_S
+        std::thread::sleep(Duration::from_secs(POISTKA_CASOVAC_S as u64 + 5));
+        let obnoveny = if fd >= 0 { crate::sys::strazny_cas_fd(fd, BEZNY_CASOVAC_S).ok() } else { None };
+        KRMENIE_STOP.store(false, Ordering::SeqCst);
+        hlas(&format!(
+            "{RIADOK_ZLYHAL} kto={kto} chyba={chyba} – doska nereštartovala ani poistkou; časovač {} s, kŕmenie \
+             znova (H396)",
+            obnoveny.map_or_else(|| "-".to_string(), |s| s.to_string())
+        ));
+        chyba
+    }
+
+    /// Po štarte: predošlý plánovaný reštart s časom volania – riadok trvania, keď budú hodiny zo siete.
+    pub fn cakaj_na_trvanie(p: &PredoslyRestart) {
+        if let Some(t) = p.unix_ms {
+            *crate::posledna_sanca::zamkni(&CAKA_TRVANIE) = Some((p.kto.clone(), t));
+            CAKA.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Krok strážcu: riadok [`RIADOK_TRVANIE`] raz, keď sú hodiny zo siete (`hore_ms` = čas od štartu jadra).
+    pub fn trvanie_restartu(hore_ms: u64) -> Option<String> {
+        if !CAKA.load(Ordering::Relaxed) {
+            return None;
+        }
+        let teraz = unix_ms()?;
+        let mut g = crate::posledna_sanca::zamkni(&CAKA_TRVANIE);
+        let (kto, volanie) = g.take()?;
+        CAKA.store(false, Ordering::SeqCst);
+        riadok_trvania(&kto, volanie, teraz, hore_ms)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use restart_beh::{
+    cakaj_na_trvanie, krmenie_zastavene, restartuj, trvanie_restartu, zaregistruj_strazny,
+};
 
 #[cfg(test)]
 mod skusky {
@@ -485,5 +785,143 @@ mod skusky {
         let dlhy = "ž".repeat(1000);
         let r = riadok_startu(None, Zaznamnik::Riadky(1), Some(&dlhy));
         assert_eq!(r.chars().filter(|c| *c == 'ž').count(), VYKLAD_NAJVIAC);
+    }
+
+    /// **H396:** poradie krokov reštartu – najprv zápis (časovač sa ešte kŕmi), potom krátky časovač a koniec
+    /// kŕmenia, značka so skutočným časom časovača, vlákno poistky a až nakoniec `reboot(2)`. Bez časovača bez kroku
+    /// časovača. Poistky: sysrq skôr ako časovač, oba oveľa skôr ako bežných 15 s.
+    #[test]
+    fn h396_poradie_krokov_restartu() {
+        use KrokRestartu as K;
+        let k = kroky_restartu(true);
+        assert_eq!(k, vec![K::Zapis, K::KratkyCasovac, K::Znacka, K::Nudzovy, K::Restart]);
+        let poz = |x: K| k.iter().position(|y| *y == x).expect("krok");
+        assert!(poz(K::Zapis) < poz(K::KratkyCasovac), "dlhý zápis nesmie skončiť reštartom časovačom");
+        assert!(poz(K::KratkyCasovac) < poz(K::Znacka), "značka nesie čas, ktorý ovládač nastavil");
+        assert!(
+            poz(K::Nudzovy) < poz(K::Restart),
+            "poistka beží skôr, ako `reboot(2)` zastaví ostatné jadrá"
+        );
+        let bez = kroky_restartu(false);
+        assert_eq!(bez, vec![K::Zapis, K::Znacka, K::Nudzovy, K::Restart]);
+        assert!(ZNACKA_ZIVOTA_KAZDYCH < POISTKA_SYSRQ);
+        assert!(POISTKA_SYSRQ < Duration::from_secs(POISTKA_CASOVAC_S as u64));
+        assert!((2..BEZNY_CASOVAC_S / 2).contains(&POISTKA_CASOVAC_S));
+        assert_eq!(
+            riadok_volany("riadeny", None, None),
+            "RESTART_VOLANY kto=riadeny casovac_s=- sysrq_ms=2000 unix_ms=- (H396)"
+        );
+        assert_eq!(
+            riadok_volany("pouzivatel", Some(3), Some(5)),
+            "RESTART_VOLANY kto=pouzivatel casovac_s=3 sysrq_ms=2000 unix_ms=- (H396)",
+            "hodiny bez siete sa nepíšu"
+        );
+    }
+
+    fn pmsg(t: &str) -> String {
+        format!("pmsg-ramoops-0: {t}")
+    }
+
+    /// Čierna skrinka X96 23. 12. [F]: koniec predošlého štartu pri reštarte človekom (riadky H382) + nová značka.
+    fn restart_x96(volanie_ms: u64) -> Vec<String> {
+        vec![
+            pmsg("[0:07:10] tep: teplota 59.1 °C · pokus fáza – · obraz zapnutý"),
+            pmsg("[0:07:49] VYPNUTIE ponuka: reštart človekom – bezpečný reštart (H382)"),
+            pmsg("[0:07:49] VYPNUTIE restart dovod=pouzivatel – bezpečný reštart krabičky (H382)"),
+            pmsg("[0:07:51] VYPNUTIE (H382): sync hotový, odpojené oddiely 0/0 – reštartujem"),
+            pmsg(&format!("[0:07:51] {}", riadok_volany("pouzivatel", Some(3), Some(volanie_ms)))),
+            pmsg(&format!("[0:07:51] {}", riadok_zivota(250))),
+            pmsg(&format!("[0:07:52] {}", riadok_zivota(500))),
+            "console-ramoops-0: [  471.902114] reboot: Restarting system".into(),
+        ]
+    }
+
+    /// **H396:** plánovaný reštart (posledný riadok KLÍČA `RESTART_VOLANY`, potom len značky života a sysrq) nie je
+    /// pád; riadky H382 bez značky (stará verzia), alebo KLÍČ, ktorý po značke pokračoval, sa vykladajú ako doteraz.
+    #[test]
+    fn h396_planovany_restart_nie_je_pad() {
+        let volanie = 1_798_051_356_000; // 23. 12. 2026 18:42:36 UTC
+        let v = restart_x96(volanie);
+        let p = predosly_restart(&v).expect("plánovaný reštart");
+        assert_eq!(
+            p,
+            PredoslyRestart {
+                kto: "pouzivatel".into(),
+                casovac_s: "3".into(),
+                unix_ms: Some(volanie),
+                zil_ms: 500,
+                sysrq: false,
+                jadro: "restarting",
+            }
+        );
+        assert!(
+            p.riadok().starts_with(
+                "RESTART_PREDOSLY kto=pouzivatel casovac_s=3 spravca_zil_ms=500 sysrq=nie jadro=restarting (H396)"
+            ),
+            "{}",
+            p.riadok()
+        );
+        // núdzový sysrq po značke
+        let mut s = v.clone();
+        s.push(pmsg(&format!("[0:07:53] {}", riadok_sysrq(2000))));
+        s.push("console-ramoops-0: [  473.1] sysrq: Resetting".into());
+        let p = predosly_restart(&s).expect("aj so sysrq");
+        assert!(p.sysrq && p.zil_ms == 500, "{p:?}");
+        // bez konzoly jadra / konzola bez riadku reštartu
+        let bez: Vec<String> = v.iter().filter(|r| !r.starts_with("console")).cloned().collect();
+        assert_eq!(predosly_restart(&bez).map(|p| p.jadro), Some("?"));
+        let mut ina = bez.clone();
+        ina.push("console-ramoops-0: [    3.2] Buffer I/O error on dev sda1".into());
+        assert_eq!(predosly_restart(&ina).map(|p| p.jadro), Some("nic"));
+        // stará verzia (H382 bez značky) – výklad pádu ako doteraz
+        assert!(predosly_restart(&v[..4]).is_none());
+        // KLÍČ po značke pokračoval (reštart zlyhal ani poistkou, neskôr pád) – nie plánovaný
+        let mut dalej = v.clone();
+        dalej.push(pmsg("[0:08:01] RESTART_ZLYHAL kto=pouzivatel chyba=x (H396)"));
+        dalej.push(pmsg("[0:09:30] Domov skončil n=1"));
+        assert!(predosly_restart(&dalej).is_none());
+        // tep po značke nevadí; bez hodín zo siete bez času volania
+        let mut tep = restart_x96(5);
+        tep.push(pmsg("[0:08:10] tep: teplota 60.0 °C"));
+        assert_eq!(predosly_restart(&tep).map(|p| p.unix_ms), Some(None));
+        assert!(predosly_restart(&[]).is_none());
+    }
+
+    /// **H396:** riadky reštartu do čiernej skrinky (dôležité), značky života nie (len záznamník pádov).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn h396_riadky_do_ciernej_skrinky() {
+        use crate::cierna_skrinka::je_dolezity;
+        let p = predosly_restart(&restart_x96(1_798_051_356_000)).expect("plánovaný");
+        assert!(je_dolezity(&p.riadok()));
+        assert!(je_dolezity(&riadok_volany("pouzivatel", Some(3), None)));
+        assert!(je_dolezity(&riadok_sysrq(2000)));
+        assert!(je_dolezity(
+            &riadok_trvania("x", 1_798_051_356_000, 1_798_051_390_000, 9_000).expect("trvanie")
+        ));
+        assert!(!je_dolezity(&riadok_zivota(250)));
+        assert!(!je_dolezity(&format!("  predošlý štart: pmsg-ramoops-0: [0:07:51] {}", riadok_zivota(250))));
+    }
+
+    /// **H396:** trvanie od volania reštartu po nové jadro. X96 23. 12. [F]: volanie 18:42:36, riadok s
+    /// `od_jadra_ms=8950` o 18:43:09 → nové jadro 18:43:00 → 24 s. Bez hodín zo siete a pri nezmysle nič.
+    #[test]
+    fn h396_trvanie_restartu() {
+        let volanie = 1_798_051_356_000;
+        let teraz = 1_798_051_389_000;
+        assert_eq!(
+            riadok_trvania("pouzivatel", volanie, teraz, 8_950).as_deref(),
+            Some("RESTART_TRVANIE kto=pouzivatel od_volania_po_jadro_ms=24050 poistka_casovac_s=3 (H396)")
+        );
+        assert!(riadok_trvania("x", volanie, 9_000, 8_950).is_none(), "hodiny ešte bez siete");
+        assert!(riadok_trvania("x", 5, teraz, 8_950).is_none(), "predošlý štart bez hodín");
+        assert!(
+            riadok_trvania("x", volanie, volanie + 1_000, 5_000).is_none(),
+            "jadro pred volaním – nezmysel"
+        );
+        assert!(
+            riadok_trvania("x", volanie, volanie + 3_600_000, 9_000).is_none(),
+            "krabička medzitým stála"
+        );
     }
 }

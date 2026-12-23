@@ -589,6 +589,22 @@ pub fn nastav_strazny_casovac(f: &std::fs::File, sekund: c_int) -> io::Result<()
     Ok(())
 }
 
+/// **H396:** nový čas strážneho časovača cez deskriptor hlavnej slučky (reštart s poistkou zo svojho vlákna –
+/// zariadenie sa nedá otvoriť druhýkrát). `WDIOC_SETTIMEOUT` časovač zároveň nakŕmi (odpočet začína teraz)
+/// a vráti čas, ktorý ovládač skutočne nastavil.
+pub fn strazny_cas_fd(fd: c_int, sekund: c_int) -> io::Result<c_int> {
+    if fd < 0 {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    let mut t = sekund;
+    // SAFETY: ukazovateľ na c_int, žije počas volania; deskriptor patrí otvorenému strážnemu časovaču hlavnej
+    // slučky (súbor sa nezatvára do konca procesu), neplatný deskriptor jadro odmietne (EBADF).
+    if unsafe { ioctl(fd, WDIOC_SETTIMEOUT, &mut t as *mut c_int) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(t)
+}
+
 /// **H343:** čas, ktorý ovládač strážneho časovača skutočne nastavil (s), a stav po štarte (`WDIOC_GETBOOTSTATUS`) –
 /// ovládač smie žiadaný čas zmeniť (hranice hardvéru); `None` = ovládač údaj nedá.
 pub fn stav_strazneho_casovaca(f: &std::fs::File) -> (Option<c_int>, Option<u32>) {

@@ -142,10 +142,15 @@ fn zapis_chladne(c: &ChladnePrehravanie) {
 /// R238: riadok len do záznamníka pádov (nie na obrazovku ani do merania) – tep hlavnej slučky raz za minútu.
 /// Po zamrznutí a reštarte ukáže, čo KLÍČ robil v posledných minútach (či slučka žila, či stál zápis).
 fn tep(sprava: &str) {
+    do_zaznamnika(&format!("tep: {sprava}"));
+}
+
+/// **H396:** riadok len do záznamníka pádov (pstore pmsg) vo formáte `hlas` – značky života pri reštarte
+/// (`strazca_zivota::restartuj`); nie do denníka ani čiernej skrinky.
+pub(crate) fn do_zaznamnika(sprava: &str) {
     if let Ok(mut p) = fs::OpenOptions::new().write(true).open("/dev/pmsg0") {
         let s = uptime().unwrap_or(0.0) as u64;
-        let _ = p
-            .write_all(format!("[{}:{:02}:{:02}] tep: {sprava}\n", s / 3600, s / 60 % 60, s % 60).as_bytes());
+        let _ = p.write_all(format!("[{}:{:02}:{:02}] {sprava}\n", s / 3600, s / 60 % 60, s % 60).as_bytes());
     }
 }
 
@@ -2794,7 +2799,14 @@ pub fn spusti() {
             );
         } else {
             hlas(&format!("záznamník pádov (R216): PREDOŠLÝ ŠTART – posledných {} riadkov:", predosly.len()));
-            let vyklad = vyklad_predosleho(&predosly);
+            // H396: plánovaný reštart správcu (posledný riadok `RESTART_VOLANY`) nie je pád – pamäť záznamníka
+            // prežije každý teplý reštart, takže doteraz sa aj bežný reštart vykladal ako „zamrznutie, ktoré ukončil
+            // strážny časovač“ (PAD_PREDOSLEHO_STARTU, pády KLÍČA, kritické hlásenie)
+            let planovany = crate::strazca_zivota::predosly_restart(&predosly);
+            let vyklad = match &planovany {
+                Some(p) => Some(p.riadok()),
+                None => vyklad_predosleho(&predosly),
+            };
             // H343: výklad aj zberaču (doteraz len v miestnom denníku – po nečakanom štarte zberač dôvod nevidel)
             zaznamnik_startu = (crate::strazca_zivota::Zaznamnik::Riadky(predosly.len()), vyklad.clone());
             // H275: blok dôkazu strážcu siete pôjde aj zberaču, keď sa zapne
@@ -2802,7 +2814,10 @@ pub fn spusti() {
             for r in predosly {
                 hlas(&format!("  predošlý štart: {r}"));
             }
-            if let Some(v) = vyklad {
+            if let Some(p) = &planovany {
+                hlas(&p.riadok());
+                crate::strazca_zivota::cakaj_na_trvanie(p);
+            } else if let Some(v) = vyklad {
                 crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::PadPredosleho(v.clone()));
                 hlas(&format!("záznamník pádov (R238): {v}"));
             }
@@ -3314,6 +3329,11 @@ pub fn spusti() {
         // R264: po aktualizácii prevzatý od štartéra (zariadenie sa nedá otvoriť dvakrát)
         match crate::aktualizacia::strazny_casovac(15) {
             Ok(f) => {
+                // H396: reštart s poistkou nastaví z vlákna reštartu krátky čas cez ten istý deskriptor
+                {
+                    use std::os::fd::AsRawFd;
+                    crate::strazca_zivota::zaregistruj_strazny(f.as_raw_fd());
+                }
                 // H343: čas, ktorý ovládač skutočne nastavil (smie žiadaný zmeniť), a či posledný reštart urobil
                 // časovač – do denníka aj zberaču (overenie na každej doske bez sériovej linky)
                 let (nastaveny_s, bootstatus) = sys::stav_strazneho_casovaca(&f);
@@ -3715,9 +3735,13 @@ pub fn spusti() {
     let mut hyfa_teplo = crate::hyfa_teplo::TepelnaRezerva::nova();
     #[cfg(target_pointer_width = "64")]
     let start_hyfa_teplo = Instant::now();
-    // H317: základ chladenia na karte (MERANIA/HYFA_CHLADENIE.TXT) – načíta sa raz, zapíše pri zmene
+    // H317: základ chladenia na karte (MERANIA/HYFA_CHLADENIE.TXT) – načíta sa raz, zapíše pri zmene.
+    // H396: čítanie karty vo vlákne (hlavná slučka kartu nepripája – pripojenie, odpojenie a sync), výsledok
+    // prevezme ďalší krok slučky
     #[cfg(target_pointer_width = "64")]
     let mut hyfa_zaklad_nacitany = false;
+    #[cfg(target_pointer_width = "64")]
+    let mut hyfa_zaklad_z_karty: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     // H334b: jednotné nastavenie karty – chýbajúce `domov=ano` a `hyfa=ano` (zapnutá zberačom) do SKLENIK.TXT
     #[cfg(target_pointer_width = "64")]
     let mut jednotne = crate::jednotne_nastavenie::Jednotne::nove(start);
@@ -4102,12 +4126,14 @@ pub fn spusti() {
             let uroven = nocny_zasah.as_ref().map_or(uroven, |z| z.uroven(uroven, hw.jadier()));
             nocny_nova_teplota = true;
             // KLÍČ žije – nakŕmiť strážny časovač. H343: nie, keď prijatý riadený reštart dosku do minúty
-            // nereštartoval (zaseknuté vypínanie zariadení aj núdzový sysrq) – dokončí ho hardvér do 15 s
+            // nereštartoval (zaseknuté vypínanie zariadení aj núdzový sysrq) – dokončí ho hardvér do 15 s.
+            // H396: nie od volania reštartu (`strazca_zivota::restartuj` – časovač na poistke 3 s)
             if let Some(f) = strazny.as_mut() {
                 let prijaty = crate::aktualizacia::restart_prijaty_pred();
-                if crate::strazca_zivota::smie_krmit(prijaty) {
+                let restart_volany = crate::strazca_zivota::krmenie_zastavene();
+                if !restart_volany && crate::strazca_zivota::smie_krmit(prijaty) {
                     let _ = f.write_all(b"\0");
-                } else if !krmenie_zastavene {
+                } else if !restart_volany && !krmenie_zastavene {
                     krmenie_zastavene = true;
                     hlas_aj_zberacu(&format!(
                         "STRAZCA_ZIVOTA krmenie=zastavene dovod=riadeny_restart_uviazol po_s={} – dosku reštartuje \
@@ -4115,6 +4141,10 @@ pub fn spusti() {
                         prijaty.map_or(0, |d| d.as_secs())
                     ));
                 }
+            }
+            // H396: po plánovanom reštarte – od volania po toto jadro (raz, keď sú hodiny zo siete)
+            if let Some(r) = crate::strazca_zivota::trvanie_restartu(hore_ms()) {
+                hlas_aj_zberacu(&r);
             }
             if let Some(r) = stopky.bod("strazca_regulator", hore_ms()) {
                 hlas(&r);
@@ -6320,6 +6350,11 @@ pub fn spusti() {
                     });
                 }
             }
+            // H396: jemnejšie stopky úseku Domov – hybrid – Hýfa (pri štarte X96 stál 5 s; riadky START_FAZA
+            // faza=slucka_… len pri pomalom úseku pred Domovom)
+            if let Some(r) = stopky.bod("film_oddiel", hore_ms()) {
+                hlas(&r);
+            }
             // A8: Domov – až keď je za nami skúška prehrávania aj hybrid (HYBRID.TXT má prednosť)
             #[cfg(target_pointer_width = "64")]
             {
@@ -6348,6 +6383,9 @@ pub fn spusti() {
                     },
                 );
                 let (krok, hlasenia) = tv_domov.krok(smie_tv);
+                if let Some(r) = stopky.bod("domov_krok", hore_ms()) {
+                    hlas(&r);
+                }
                 // H162: nový balík `_domov` od zberača (proces 1 ho dal do `/run`) – bežiaci Domov ho prevezme a dlaždice
                 // prekreslí; Domov, ktorý nebeží, si ho prečíta pri štarte
                 #[cfg(target_pointer_width = "64")]
@@ -6683,6 +6721,9 @@ pub fn spusti() {
                     }
                 }
                 crate::aktualizacia::klon_bezi(klon.automat.aktivny());
+                if let Some(r) = stopky.bod("domov_otazky_klon_vypnutie", hore_ms()) {
+                    hlas(&r);
+                }
                 if klon.automat.aktivny() {
                     posledna_aktivita = Instant::now();
                     hyfa.clovek(Instant::now());
@@ -6761,10 +6802,38 @@ pub fn spusti() {
                     };
                     if zapnuty && !hyfa_zaklad_nacitany {
                         hyfa_zaklad_nacitany = true;
-                        if let Ok(Some(t)) = crate::aktualizacia::znacka_na_karte(SUBOR_CHLADENIA_HYFY, None)
+                        // H396: vo vlákne (pri štarte tu hlavná slučka stála 5 s – `kontrola_karty::zamkni_zapis`);
+                        // keď sa vlákno nespustí, prečíta sa tu ako doteraz
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let vlakno =
+                            std::thread::Builder::new().name("hyfa-zaklad".into()).spawn(move || {
+                                let t = crate::aktualizacia::znacka_na_karte(SUBOR_CHLADENIA_HYFY, None)
+                                    .ok()
+                                    .flatten();
+                                let _ = tx.send(t);
+                            });
+                        if vlakno.is_ok() {
+                            hyfa_zaklad_z_karty = Some(rx);
+                        } else if let Ok(Some(t)) =
+                            crate::aktualizacia::znacka_na_karte(SUBOR_CHLADENIA_HYFY, None)
                         {
                             let n = hyfa_teplo.nacitaj_zaklad(&t);
                             k.riadky.push(format!("HYFA chladenie udalost=zaklad_z_karty zataze={n} (H317)"));
+                        }
+                    }
+                    if let Some(rx) = hyfa_zaklad_z_karty.as_ref() {
+                        match rx.try_recv() {
+                            Ok(t) => {
+                                hyfa_zaklad_z_karty = None;
+                                if let Some(t) = t {
+                                    let n = hyfa_teplo.nacitaj_zaklad(&t);
+                                    k.riadky.push(format!(
+                                        "HYFA chladenie udalost=zaklad_z_karty zataze={n} (H317)"
+                                    ));
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => hyfa_zaklad_z_karty = None,
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
                         }
                     }
                     if zapnuty {
@@ -6913,6 +6982,9 @@ pub fn spusti() {
                             crate::zber::hlasenie(&r);
                         }
                     }
+                }
+                if let Some(r) = stopky.bod("hyfa", hore_ms()) {
+                    hlas(&r);
                 }
                 // H328: posudok zdravia skúšanej verzie – potvrdí sa, len keď krabička naozaj funguje (hlavná slučka
                 // beží, Domov beží a má obraz); nezdravá sa vráti na predošlú potvrdenú verziu
@@ -7134,7 +7206,8 @@ pub fn spusti() {
                 crate::hybrid::Krok::Nic => {}
             }
         }
-        if let Some(r) = stopky.bod("domov_hybrid_hyfa", hore_ms()) {
+        // H396: koniec úseku (predtým `domov_hybrid_hyfa` – celý úsek od CEC po hybrid)
+        if let Some(r) = stopky.bod("zdravie_hybrid", hore_ms()) {
             hlas(&r);
         }
         let merania_teraz = merania.as_mut().filter(|_| !vypnute);

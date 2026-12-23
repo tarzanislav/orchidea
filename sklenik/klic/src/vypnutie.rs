@@ -32,7 +32,8 @@
 //!   [`ODKLAD_PREBUDENIA`] po začiatku pohotovosti nič (doznievanie stlačenia OK).
 //! - **Reštartovať** = bezpečný reštart (`aktualizacia::restart_pouzivatelom`, vo vlákne): rozpísaný zápis aktualizácie
 //!   sa dokončí („Dokončujem aktualizáciu…“ – [`DRUH_CAKA`]), na TV „Reštartujem…“ ([`DRUH_RESTARTUJE`]); pri zlyhaní
-//!   [`DRUH_ZLYHALO`].
+//!   [`DRUH_ZLYHALO`]. **H396:** samotný reštart s poistkou (`strazca_zivota::restartuj` – strážny časovač 3 s,
+//!   sysrq `b` po 2 s); X96 23. 12. predtým 24 s od volania po nové jadro (strážny časovač 15 s).
 //! - **Vypnúť obraz** = len obraz (ako Domov → Vypnúť, A8); krabička pracuje ďalej, prebudí ju ktorékoľvek tlačidlo.
 //! - **Nastavenia → Vypnúť krabičku** (riadok `VYPNUT_KRABICKU` od Domova) → tá istá ponuka.
 //! - **Brána H318:** Vypnúť, Reštartovať a Vypnúť obraz platia len od človeka (Hýfa krabičku nevypne, neuspí ani
