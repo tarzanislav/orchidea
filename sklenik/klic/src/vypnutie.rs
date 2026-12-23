@@ -10,8 +10,10 @@
 //! Teraz (len správca systému – proces 1; Domov len ukazuje otázky H318):
 //!
 //! - **Tlačidlo napájania pri zapnutom obraze** → jedna ponuka [`DRUH_PONUKY`], tlačidlá pod sebou:
-//!   **Vypnúť** (predvolené – kurzor na ňom) · Reštartovať · Vypnúť obraz · Späť. Žiadna druhá otázka. Druhé stlačenie
-//!   napájania pri otvorenej ponuke (najskôr [`DRUHE_STLACENIE_PO`]) = Vypnúť. Počas filmu najprv kláves Domov (film
+//!   **Vypnúť** (predvolené – kurzor na ňom) · Reštartovať · Vypnúť obraz · Späť. Žiadna druhá otázka. Ďalšie stlačenie
+//!   napájania pri otvorenej ponuke **nič nerobí** – uspí len OK na Vypnúť (H393: skúška vlastníka 23. 12. – v IPTV bez
+//!   viditeľnej ponuky druhé stlačenie krabičku nečakane uspalo; viac stlačení za sebou nesmie nič vypnúť). Vždy najprv
+//!   kláves Domov (IPTV, Kinovna aj film panel neukážu – H393). Počas filmu najprv kláves Domov (film
 //!   sa zastaví – bezpečnejšie a jednoduchšie ako ponuka nad filmom), ponuka sa ukáže na Domove. Pri vypnutom alebo
 //!   čiernom obraze tlačidlo len prebudí.
 //! - **Vypnúť = pohotovosť (spánok), nie vypnutie cez PSCI:** obraz aj HDMI zhasnú (`StavObrazu::Vypnuty` až do
@@ -65,9 +67,6 @@ pub const VOLBA_OBRAZ: &str = "obraz";
 pub const PORADIE_PONUKY: [&str; 4] = [VOLBA_VYPNUT, VOLBA_RESTART, VOLBA_OBRAZ, crate::otazka::SPAT];
 /// Ponuka bez odpovede sa zavrie.
 pub const BEZ_ODPOVEDE: Duration = Duration::from_secs(90);
-/// Druhé stlačenie napájania pri otvorenej ponuke = Vypnúť – najskôr toľko po jej otvorení (jedno stlačenie, ktoré
-/// ovládač alebo prijímač IR pošle dvakrát, ponuku hneď nezavrie).
-pub const DRUHE_STLACENIE_PO: Duration = Duration::from_millis(500);
 /// Prvá chvíľa pohotovosti, keď nič neprebudí (doznievanie stlačenia, ktorým sa vypínalo).
 pub const ODKLAD_PREBUDENIA: Duration = Duration::from_secs(1);
 /// Po prebudení z pohotovosti tlačidlo napájania toľko času ponuku neotvorí (televízor sa budí 5–10 s a človek pri
@@ -272,14 +271,10 @@ impl Vypnutie {
         teraz: Instant,
     ) -> Vec<Vystup> {
         match self.stav {
-            Stav::Ponuka { id, od } => {
-                if teraz.saturating_duration_since(od) < DRUHE_STLACENIE_PO {
-                    return Vec::new();
-                }
-                let mut v = vec![zavri(id)];
-                v.extend(self.zacni_pohotovost(teraz, "druhe_stlacenie"));
-                v
-            }
+            // H393: ďalšie stlačenie pri otvorenej ponuke nič nerobí (uspí len OK na Vypnúť)
+            Stav::Ponuka { id, .. } => vec![Vystup::Dennik(format!(
+                "TLACIDLO_NAPAJANIA ponuka id={id} už je otvorená – nič (uspí len OK, H393)"
+            ))],
             // pohotovosť: stlačenie ju už prebudilo (`prebud`) – obraz bol vypnutý, ponuka sa neotvorí
             Stav::Pohotovost { .. } | Stav::Restartuje { .. } => Vec::new(),
             Stav::Nic
@@ -531,16 +526,16 @@ mod skusky {
         assert!(a.prebud(Prebudenie::Ovladac, t0 + Duration::from_secs(5)).is_some() && !a.v_pohotovosti());
         // po prebudení 10 s tlačidlo ponuku neotvorí (kontrola Fable 23. 12.) – ďalej čas po tejto lehote
         let t1 = t0 + Duration::from_secs(5) + PO_PREBUDENI;
-        // druhé stlačenie: príliš skoro nič, potom Vypnúť
+        // H393: ďalšie stlačenia pri otvorenej ponuke nič nerobia – nič sa nezavrie ani neuspí (uspí len OK)
         let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t1), DRUH_PONUKY);
-        assert!(a.tlacidlo_napajania(true, true, false, t1 + Duration::from_millis(100)).is_empty());
-        assert!(a.pyta_sa());
-        let v = a.tlacidlo_napajania(true, true, false, t1 + DRUHE_STLACENIE_PO);
-        assert_eq!(otazky(&v), vec![(id, "zavri".to_string())]);
-        assert!(v.contains(&Vystup::Pohotovost) && a.v_pohotovosti());
-        assert!(dennik(&v).iter().any(|r| r.contains("ako=druhe_stlacenie")));
-        a.prebud(Prebudenie::Ovladac, t1 + Duration::from_secs(5));
-        let t2 = t1 + Duration::from_secs(5) + PO_PREBUDENI;
+        for ms in [100u64, 600, 1_500, 5_000] {
+            let v = a.tlacidlo_napajania(true, true, false, t1 + Duration::from_millis(ms));
+            assert!(otazky(&v).is_empty() && !v.contains(&Vystup::Pohotovost), "{ms} ms: {v:?}");
+            assert!(a.pyta_sa() && !a.v_pohotovosti(), "{ms} ms");
+        }
+        a.odpovede(&odpoved(id, crate::otazka::SPAT), true, t1 + Duration::from_secs(6));
+        assert!(!a.pyta_sa());
+        let t2 = t1 + Duration::from_secs(7);
         // Vypnúť obraz
         let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t2), DRUH_PONUKY);
         let v = a.odpovede(&odpoved(id, VOLBA_OBRAZ), true, t2);
