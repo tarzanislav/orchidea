@@ -1,0 +1,63 @@
+# H385 (D, 23. 12. 2026): krajiny pôvodu filmov a seriálov z Wikidata (CC0) pre tabuľku zabudovanú v KLÍČI – filter
+# Krajina v Náhodnom výbere S3 aj u používateľa bez zberača. Sťahuje sa len tu v CI (prostredie vlákien na Wikidata
+# nemá prístup); výsledok je vydanie „udaje-krajiny“ (predbežné, len dáta): TSV na kontrolu a binárna tabuľka. Vlákno
+# D ju po kontrole vloží do sklenik/klic/data/krajiny-wikidata.bin. Krabička nič nesťahuje. Len Wikidata – z API TMDB
+# ani z dátových súborov IMDb nie (posudok Fable H380).
+name: Údaje – krajiny pôvodu titulov z Wikidata (H385)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rozsah:
+        description: "Ktoré tituly"
+        type: choice
+        options: [vsetky, zoznamy]
+        default: vsetky
+  push:
+    branches: [main, d-h385-krajiny-wikidata]
+    paths:
+      - nastroje/krajiny_wikidata.py
+      - .github/workflows/udaje-krajiny.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: udaje-krajiny
+  cancel-in-progress: false
+
+jobs:
+  krajiny:
+    name: Krajiny pôvodu z Wikidata (verejné zoznamy, potom všetky)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - name: Skúšky skriptu (bez siete)
+        run: python3 nastroje/krajiny_wikidata.py --skusky
+      - name: Dotazy na Wikidata a tabuľka
+        env:
+          ROZSAH: ${{ inputs.rozsah }}
+        run: |
+          volby=()
+          if [ "$ROZSAH" = zoznamy ]; then volby+=(--len-zoznamy); fi
+          echo "### Krajiny pôvodu z Wikidata (H385)" >> "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/krajiny_wikidata.py krajiny-wikidata.tsv "${volby[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep '^#' krajiny-wikidata.tsv | sed 's/^# /- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/krajiny_wikidata.py --binarne krajiny-wikidata.tsv krajiny-wikidata.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in krajiny-wikidata.tsv krajiny-wikidata.bin; do
+            echo "- $f: $(stat -c %s "$f") B, SHA-256 $(sha256sum "$f" | cut -c1-16)…" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- najčastejšie krajiny:" >> "$GITHUB_STEP_SUMMARY"
+          grep -v '^#' krajiny-wikidata.tsv | cut -d'|' -f4 | tr ',' '\n' | sort | uniq -c | sort -rn | head -15 \
+            | sed 's/^/  - /' | tee -a "$GITHUB_STEP_SUMMARY"
+          gzip -9 -k krajiny-wikidata.tsv
+      - name: Vydanie udaje-krajiny (predbežné, len dáta)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view udaje-krajiny > /dev/null 2>&1 || gh release create udaje-krajiny --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Údaje – krajiny pôvodu titulov z Wikidata (H385)" \
+            --notes "Wikidata (CC0 1.0), nastroje/krajiny_wikidata.py – druh|tmdb|imdb|kódy ISO 3166-1. Len dáta pre vlákno D."
+          gh release upload udaje-krajiny krajiny-wikidata.tsv.gz krajiny-wikidata.bin --clobber
