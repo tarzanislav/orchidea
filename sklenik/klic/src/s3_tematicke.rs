@@ -130,6 +130,19 @@ pub fn uloz_volby_do_pamate(v: &tz::VolbyTematickych) {
     *zamkni(&VOLBY) = Some(v.clone());
 }
 
+/// **H380 (posudok B3/N4):** výsledok párovania do pamäte procesu **priamo z vlákna S3** – aj keď relácia S3 nie je
+/// otvorená. Do H380 ho sem dávala len relácia ([`TematickeS3::nastav_sparovane`]); obrazovka bez relácie pustí
+/// z vlákna len riadky záznamu, výsledok sa stratil a ďalšia relácia (voľby už v pamäti – `TematickeVolby` sa
+/// nepošle) zoznamy neukázala až do reštartu procesu. `None` = iný server či odhlásenie – preč.
+pub fn pamat_sparovanych(s: Option<&Sparovane>) {
+    *zamkni(&SPAROVANE) = s.cloned();
+}
+
+/// **H380:** výsledok párovania v pamäti procesu (ďalšia relácia S3 ho ukáže hneď – [`TematickeS3::novy`]).
+pub fn sparovane_v_pamati() -> Option<Sparovane> {
+    zamkni(&SPAROVANE).clone()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Relácia S3: stav bloku
 // ---------------------------------------------------------------------------------------------------------------
@@ -175,15 +188,25 @@ impl TematickeS3 {
             t.v_nastaveniach = false;
             return t;
         }
+        TematickeS3::z_pamate_procesu(verejne().viditelne(), crate::tv_obrazovka::jazyk_karty(), None)
+    }
+
+    /// Stav relácie z pamäte procesu (voľby a výsledok párovania – **H380:** pripravené vláknom S3 už pri štarte
+    /// Domova): blok v menu je hneď v prvom vykreslení. `pevny_den` – skúšky.
+    pub(crate) fn z_pamate_procesu(
+        zoznamy: Vec<tz::VerejnyZoznam>,
+        jazyk: orchidea_tv::texty::Jazyk,
+        pevny_den: Option<Option<Den>>,
+    ) -> TematickeS3 {
         let mut t = TematickeS3 {
-            zoznamy: verejne().viditelne(),
+            zoznamy,
             volby: volby_v_pamati(),
-            sparovane: zamkni(&SPAROVANE).clone(),
+            sparovane: sparovane_v_pamati(),
             aktivne: Vec::new(),
             pamat_procesu: true,
-            pevny_den: None,
+            pevny_den,
             v_nastaveniach: true,
-            jazyk: crate::tv_obrazovka::jazyk_karty(),
+            jazyk,
         };
         t.aktivne = t.vypocitaj();
         t
