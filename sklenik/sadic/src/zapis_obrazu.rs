@@ -271,7 +271,8 @@ pub const NAJVACSI_PEVNY: u64 = 300_000_000_000;
 /// systémom nikdy) a navyše žiadny veľký pevný USB disk ([`NAJVACSI_PEVNY`]). Platí v okne (zoznam) aj v jadre zápisu.
 pub fn posud_kluca(d: &InfoDisku, dovol_virtualny: bool) -> Result<(), String> {
     disk::posud(d, dovol_virtualny)?;
-    if d.zbernica != Zbernica::Virtualna && !d.vymenitelny && d.velkost > NAJVACSI_PEVNY {
+    // karty (zbernica SD, MMC) sú vymeniteľné vždy; pevný veľký disk je len na zbernici USB
+    if d.zbernica == Zbernica::Usb && !d.vymenitelny && d.velkost > NAJVACSI_PEVNY {
         return Err(format!(
             "pevný USB disk väčší ako {} (napr. zálohovací disk) – Zápis obrazu zapisuje len na USB kľúče a SD karty",
             disk::velkost(NAJVACSI_PEVNY)
@@ -298,22 +299,63 @@ fn zoznam(_: bool) -> crate::Vysledok<()> {
     Err(crate::Chyba(1, t(Jazyk::Sk, "zapis.len_windows").into()))
 }
 
-/// Disk v zozname okna: model – veľkosť (zbernica) v jazyku okna (texty zberníc z katalógu Zapisovača).
-pub fn popis_disku(j: Jazyk, d: &InfoDisku) -> String {
-    let z = match d.zbernica {
-        Zbernica::Sd => texty::text(j, "okno.zbernica.sd").to_string(),
-        Zbernica::Virtualna => texty::text(j, "okno.zbernica.virtualna").to_string(),
-        Zbernica::Nvme => texty::text(j, "okno.zbernica.nvme").to_string(),
-        Zbernica::Sata => texty::text(j, "okno.zbernica.sata").to_string(),
-        Zbernica::Ina(k) => texty::text_s(j, "okno.zbernica.ina", &[("kod", &k.to_string())]),
-        z => z.popis(),
-    };
-    format!("{} – {} ({z})", d.model.trim(), disk::velkost(d.velkost))
+/// Druh média v zozname – tak, ako ho človek pozná.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhMedia {
+    /// SD alebo microSD karta: zabudovaná čítačka (zbernica SD alebo MMC) alebo USB čítačka kariet (podľa mena).
+    SdKarta,
+    /// USB kľúč (vymeniteľné médium na USB).
+    UsbKluc,
+    /// USB disk hlásený ako pevný (do [`NAJVACSI_PEVNY`] – napr. rýchly kľúč).
+    UsbDisk,
+    /// Virtuálny disk (len skúšky).
+    Virtualny,
 }
 
-/// Potvrdenie pred zápisom: meno a veľkosť disku a že sa všetko zmaže.
+/// Slová v mene zariadenia, podľa ktorých je USB zariadenie čítačka kariet („Generic- SD/MMC“, „USB3.0 CRW -SD“,
+/// „Generic STORAGE DEVICE“ …), a slová kľúča („Generic Flash Disk“, „General UDisk“, „USB DISK 2.0“).
+const SLOVA_KARTY: [&str; 9] =
+    ["SD", "SDHC", "SDXC", "MICROSD", "MMC", "CARD", "READER", "CARDREADER", "CRW"];
+const SLOVA_KLUCA: [&str; 4] = ["FLASH", "DISK", "UDISK", "DRIVE"];
+
+/// Druh média podľa zbernice a mena: zabudovaná čítačka kariet má zbernicu SD (0x0C) alebo MMC (0x0D), USB čítačka
+/// kariet je na zbernici USB – pozná sa podľa mena (len popis v zozname; o zápise rozhoduje [`posud_kluca`]).
+pub fn druh_media(d: &InfoDisku) -> DruhMedia {
+    let slova: Vec<String> = d
+        .model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+    let ma = |zoznam: &[&str]| slova.iter().any(|s| zoznam.contains(&s.as_str()));
+    let ma_slovo = |x: &str| slova.iter().any(|s| s == x);
+    let citacka = ma(&SLOVA_KARTY) || (!ma(&SLOVA_KLUCA) && ma_slovo("STORAGE") && ma_slovo("DEVICE"));
+    match d.zbernica {
+        Zbernica::Sd | Zbernica::Mmc => DruhMedia::SdKarta,
+        Zbernica::Virtualna => DruhMedia::Virtualny,
+        _ if citacka => DruhMedia::SdKarta,
+        _ if d.vymenitelny => DruhMedia::UsbKluc,
+        _ => DruhMedia::UsbDisk,
+    }
+}
+
+/// Médium v zozname okna: „SD karta 63.9 GB – Generic STORAGE DEVICE“, „USB kľúč 32.0 GB – SanDisk Ultra“.
+pub fn popis_disku(j: Jazyk, d: &InfoDisku) -> String {
+    let druh = t(
+        j,
+        match druh_media(d) {
+            DruhMedia::SdKarta => "zapis.druh.sd_karta",
+            DruhMedia::UsbKluc => "zapis.druh.usb_kluc",
+            DruhMedia::UsbDisk => "zapis.druh.usb_disk",
+            DruhMedia::Virtualny => "zapis.druh.virtualny",
+        },
+    );
+    format!("{druh} {} – {}", disk::velkost(d.velkost), d.model.trim())
+}
+
+/// Potvrdenie pred zápisom: druh, veľkosť a meno média (na samostatnom riadku) a že sa všetko zmaže.
 pub fn potvrdenie(j: Jazyk, d: &InfoDisku) -> String {
-    ts(j, "zapis.potvrd", &[("disk", d.model.trim()), ("velkost", &disk::velkost(d.velkost))])
+    ts(j, "zapis.potvrd", &[("disk", &popis_disku(j, d))])
 }
 
 /// **Chyba jadra jednou vetou pre človeka** (okno): známe prípady vlastnou vetou bez technických slov a pod ňou
@@ -363,6 +405,10 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "2   USB kľúč alebo SD karta",
         "2   USB stick or SD card",
     ),
+    ("zapis.druh.sd_karta", "SD karta", "SD karta", "SD card"),
+    ("zapis.druh.usb_kluc", "USB klíč", "USB kľúč", "USB stick"),
+    ("zapis.druh.usb_disk", "USB disk", "USB disk", "USB drive"),
+    ("zapis.druh.virtualny", "Virtuální disk", "Virtuálny disk", "Virtual disk"),
     ("zapis.vybrat", "Vybrat…", "Vybrať…", "Choose…"),
     ("zapis.obnovit", "Obnovit", "Obnoviť", "Refresh"),
     ("zapis.zapisat", "Zapsat", "Zapísať", "Write"),
@@ -430,8 +476,8 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "zapis.stav.vlozte",
-        "Vložte USB klíč nebo SD kartu – seznam se obnoví sám (nebo stiskněte Obnovit).",
-        "Vložte USB kľúč alebo SD kartu – zoznam sa obnoví sám (alebo stlačte Obnoviť).",
+        "Zasuňte USB klíč nebo SD kartu – seznam se obnoví sám (nebo stiskněte Obnovit).",
+        "Zasuňte USB kľúč alebo SD kartu – zoznam sa obnoví sám (alebo stlačte Obnoviť).",
         "Insert a USB stick or SD card – the list refreshes by itself (or press Refresh).",
     ),
     (
@@ -461,28 +507,25 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("zapis.faza.zapis", "Zápis", "Zápis", "Writing"),
     ("zapis.faza.overenie", "Ověření", "Overenie", "Verifying"),
-    ("zapis.faza.kopirovanie", "Druhá část klíče", "Druhá časť kľúča", "Second part of the stick"),
+    ("zapis.faza.kopirovanie", "Dokončení", "Dokončenie", "Finishing"),
     ("zapis.faza.ina", "Práce", "Práca", "Working"),
     (
         "zapis.potvrd",
-        "⚠ VŠECHNO, co je teď na „{disk}“ ({velkost}), se nenávratně smaže.\n\nZapsat ORCHIDEA OS?",
-        "⚠ VŠETKO, čo je teraz na „{disk}“ ({velkost}), sa nenávratne zmaže.\n\nZapísať ORCHIDEA OS?",
-        "⚠ EVERYTHING currently on “{disk}” ({velkost}) will be permanently erased.\n\nWrite ORCHIDEA OS?",
+        "⚠ VŠECHNO, co je teď na tomto klíči nebo kartě, se nenávratně smaže:\n\n{disk}\n\nZapsat ORCHIDEA OS?",
+        "⚠ VŠETKO, čo je teraz na tomto kľúči alebo karte, sa nenávratne zmaže:\n\n{disk}\n\nZapísať ORCHIDEA OS?",
+        "⚠ EVERYTHING currently on this stick or card will be permanently erased:\n\n{disk}\n\nWrite ORCHIDEA OS?",
     ),
     (
         "zapis.hotovo",
-        "✓ Hotovo – klíč je zapsaný a ověřený. Další klíč: vyměňte ho, stiskněte Obnovit a Zapsat.",
-        "✓ Hotovo – kľúč je zapísaný a overený. Ďalší kľúč: vymeňte ho, stlačte Obnoviť a Zapísať.",
-        "✓ Done – the stick is written and verified. Next stick: swap it, press Refresh and Write.",
+        "✓ Hotovo – zapsáno a ověřeno. Klíč nebo kartu můžete vyjmout (další: vyměňte, Obnovit, Zapsat).",
+        "✓ Hotovo – zapísané a overené. Kľúč alebo kartu môžete vybrať (ďalší: vymeňte, Obnoviť, Zapísať).",
+        "✓ Done – written and verified. You can remove the stick or card (next one: swap, Refresh, Write).",
     ),
     (
         "zapis.hotovo.sprava",
-        "Hotovo – klíč je zapsaný a ověřený.\n\nMůžete ho vytáhnout a zasunout do krabičky.\nDalší klíč: vyměňte ho, \
-         stiskněte Obnovit a Zapsat.",
-        "Hotovo – kľúč je zapísaný a overený.\n\nMôžete ho vytiahnuť a zasunúť do krabičky.\nĎalší kľúč: vymeňte ho, \
-         stlačte Obnoviť a Zapísať.",
-        "Done – the stick is written and verified.\n\nYou can pull it out and plug it into the box.\nNext stick: swap \
-         it, press Refresh and Write.",
+        "Hotovo – zapsáno a ověřeno.\n\nKlíč nebo kartu můžete vyjmout a vložit do krabičky.\nDalší klíč nebo kartu: vyměňte, stiskněte Obnovit a Zapsat.",
+        "Hotovo – zapísané a overené.\n\nKľúč alebo kartu môžete vybrať a vložiť do krabičky.\nĎalší kľúč alebo kartu: vymeňte, stlačte Obnoviť a Zapísať.",
+        "Done – written and verified.\n\nYou can remove the stick or card and put it into the box.\nNext stick or card: swap it, press Refresh and Write.",
     ),
     (
         "zapis.chyba.nie_orchidea",
@@ -492,47 +535,44 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "zapis.chyba.maly",
-        "Klíč (karta) je na tento obraz malý – nic se nezapsalo. Použijte větší klíč.",
-        "Kľúč (karta) je na tento obraz malý – nič sa nezapísalo. Použite väčší kľúč.",
-        "The stick (card) is too small for this image – nothing was written. Use a bigger stick.",
+        "Klíč nebo karta je na tento obraz příliš malá – nic se nezapsalo. Použijte větší klíč nebo kartu.",
+        "Kľúč alebo karta je na tento obraz príliš malá – nič sa nezapísalo. Použite väčší kľúč alebo kartu.",
+        "The stick or card is too small for this image – nothing was written. Use a bigger stick or card.",
     ),
     (
         "zapis.chyba.vymeneny",
-        "Klíč se mezitím vyměnil nebo vytáhl – nic se nezapsalo. Stiskněte Obnovit a vyberte ho znovu.",
-        "Kľúč sa medzitým vymenil alebo vytiahol – nič sa nezapísalo. Stlačte Obnoviť a vyberte ho znova.",
-        "The stick was swapped or pulled out in the meantime – nothing was written. Press Refresh and choose it again.",
+        "Klíč nebo karta se mezitím vytáhli nebo vyměnili – nic se nezapsalo. Stiskněte Obnovit a vyberte znovu.",
+        "Kľúč alebo karta sa medzitým vytiahli alebo vymenili – nič sa nezapísalo. Stlačte Obnoviť a vyberte znova.",
+        "The stick or card was pulled out or swapped in the meantime – nothing was written. Press Refresh and choose again.",
     ),
     (
         "zapis.chyba.overenie",
-        "Klíč se po zápisu nepodařilo ověřit – může být poškozený. Zapište ho znovu nebo použijte jiný klíč.",
-        "Kľúč sa po zápise nepodarilo overiť – môže byť poškodený. Zapíšte ho znova alebo použite iný kľúč.",
-        "The stick could not be verified after writing – it may be damaged. Write it again or use another stick.",
+        "Po zápisu se nepodařilo ověřit, že je vše v pořádku – klíč nebo karta může být poškozená. Zapište znovu nebo použijte jiný klíč či kartu.",
+        "Po zápise sa nepodarilo overiť, že je všetko v poriadku – kľúč alebo karta môže byť poškodená. Zapíšte znova alebo použite iný kľúč či kartu.",
+        "After writing it could not be verified that everything is right – the stick or card may be damaged. Write again or use another stick or card.",
     ),
     (
         "zapis.chyba.nehotovy",
-        "Klíč není hotový – zapište ho znovu.",
-        "Kľúč nie je hotový – zapíšte ho znova.",
-        "The stick is not finished – write it again.",
+        "Zápis není hotový – zapište znovu.",
+        "Zápis nie je hotový – zapíšte znova.",
+        "Writing is not finished – write again.",
     ),
     (
         "zapis.chyba.zrusene",
-        "Zrušeno – klíč není hotový, zapište ho znovu.",
-        "Zrušené – kľúč nie je hotový, zapíšte ho znova.",
-        "Cancelled – the stick is not finished, write it again.",
+        "Zrušeno – zápis není hotový, zapište znovu.",
+        "Zrušené – zápis nie je hotový, zapíšte znova.",
+        "Cancelled – writing is not finished, write again.",
     ),
     (
         "zapis.chyba.ina",
-        "Zápis se nepodařil – klíč není hotový. Zkuste to znovu; když se to opakuje, pošlete podrobnosti tomu, kdo vám \
-         obraz dal.",
-        "Zápis sa nepodaril – kľúč nie je hotový. Skúste to znova; keď sa to opakuje, pošlite podrobnosti tomu, kto vám \
-         obraz dal.",
-        "Writing failed – the stick is not finished. Try again; if it keeps happening, send the details to whoever gave \
-         you the image.",
+        "Zápis se nepodařil – není hotový. Zkuste to znovu; když se to opakuje, pošlete podrobnosti tomu, kdo vám obraz dal.",
+        "Zápis sa nepodaril – nie je hotový. Skúste to znova; keď sa to opakuje, pošlite podrobnosti tomu, kto vám obraz dal.",
+        "Writing failed – it is not finished. Try again; if it keeps happening, send the details to whoever gave you the image.",
     ),
     (
         "zapis.chyba.ziadny_kluc",
-        "Vložte USB klíč nebo SD kartu a stiskněte Obnovit.",
-        "Vložte USB kľúč alebo SD kartu a stlačte Obnoviť.",
+        "Zasuňte USB klíč nebo SD kartu a stiskněte Obnovit.",
+        "Zasuňte USB kľúč alebo SD kartu a stlačte Obnoviť.",
         "Insert a USB stick or SD card and press Refresh.",
     ),
     (
@@ -544,15 +584,15 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("zapis.podrobnosti", "Podrobnosti: {text}", "Podrobnosti: {text}", "Details: {text}"),
     (
         "zapis.zrusit_otazka",
-        "Zrušit zápis? Klíč pak nebude hotový – bude potřeba ho zapsat znovu.",
-        "Zrušiť zápis? Kľúč potom nebude hotový – bude ho treba zapísať znova.",
-        "Cancel writing? The stick will then not be finished – it will have to be written again.",
+        "Zrušit zápis? Klíč nebo karta pak nebude hotová – bude potřeba zapsat znovu.",
+        "Zrušiť zápis? Kľúč alebo karta potom nebude hotová – bude treba zapísať znova.",
+        "Cancel writing? The stick or card will then not be finished – it will have to be written again.",
     ),
     (
         "zapis.zavriet_otazka",
-        "Zápis právě běží. Zrušit ho a zavřít okno? Klíč pak nebude hotový.",
-        "Zápis práve beží. Zrušiť ho a zavrieť okno? Kľúč potom nebude hotový.",
-        "Writing is in progress. Cancel it and close the window? The stick will then not be finished.",
+        "Zápis právě běží. Zrušit ho a zavřít okno? Zápis pak nebude hotový.",
+        "Zápis práve beží. Zrušiť ho a zavrieť okno? Zápis potom nebude hotový.",
+        "Writing is in progress. Cancel it and close the window? The writing will then not be finished.",
     ),
     ("zapis.nevytvorene", "okno nejde otevřít", "okno sa nedá otvoriť", "the window cannot be opened"),
     (
@@ -667,20 +707,60 @@ mod skusky {
         InfoDisku { cislo: 3, model: model.into(), velkost, zbernica, vymenitelny: true, systemovy: false }
     }
 
-    /// Potvrdenie pred zápisom vo všetkých jazykoch menuje disk aj veľkosť a hovorí, že sa zmaže VŠETKO.
+    /// Potvrdenie pred zápisom vo všetkých jazykoch menuje druh, veľkosť a meno média a hovorí, že sa zmaže VŠETKO.
     #[test]
     fn h390_potvrdenie_menuje_disk_velkost_a_vsetko() {
         let d = info("SanDisk Ultra ", 32_000_000_000, Zbernica::Usb);
         for (j, vsetko) in [(Jazyk::Cs, "VŠECHNO"), (Jazyk::Sk, "VŠETKO"), (Jazyk::En, "EVERYTHING")] {
             let p = potvrdenie(j, &d);
-            assert!(p.starts_with('⚠'), "{p}");
-            assert!(p.contains("„SanDisk Ultra“") || p.contains("“SanDisk Ultra”"), "{p}");
-            assert!(p.contains("32.0 GB") && p.contains(vsetko) && p.contains("ORCHIDEA OS"), "{j:?}: {p}");
+            assert!(p.starts_with('⚠') && p.contains(vsetko) && p.contains("ORCHIDEA OS"), "{j:?}: {p}");
+            assert!(p.contains(&format!("\n\n{}\n\n", popis_disku(j, &d))), "{j:?}: {p}");
+            assert!(p.contains("32.0 GB") && p.contains("SanDisk Ultra"), "{j:?}: {p}");
         }
-        assert_eq!(popis_disku(Jazyk::Sk, &d), "SanDisk Ultra – 32.0 GB (USB)");
+        assert_eq!(popis_disku(Jazyk::Sk, &d), "USB kľúč 32.0 GB – SanDisk Ultra");
+        assert_eq!(potvrdenie(Jazyk::Sk, &d).lines().nth(2), Some("USB kľúč 32.0 GB – SanDisk Ultra"));
         assert_eq!(
-            popis_disku(Jazyk::En, &info("Card", 64_000_000_000, Zbernica::Sd)),
-            "Card – 64.0 GB (SD card)"
+            popis_disku(Jazyk::En, &info("SD Card", 64_000_000_000, Zbernica::Sd)),
+            "SD card 64.0 GB – SD Card"
+        );
+    }
+
+    /// Druh média v zozname: karta v zabudovanej čítačke (SD, MMC) aj v USB čítačke (podľa mena), USB kľúč, pevný USB
+    /// disk; meno kľúča so slovom DISK či FLASH nie je karta.
+    #[test]
+    fn h390_druh_media_karta_alebo_kluc() {
+        let gb = 1_000_000_000;
+        let d = |model: &str, zbernica, vymenitelny| InfoDisku {
+            cislo: 4,
+            model: model.into(),
+            velkost: 64 * gb,
+            zbernica,
+            vymenitelny,
+            systemovy: false,
+        };
+        for (model, zbernica, vym, druh) in [
+            ("SDXC Card", Zbernica::Sd, true, DruhMedia::SdKarta),
+            ("Realtek PCIE CardReader", Zbernica::Mmc, true, DruhMedia::SdKarta),
+            ("Generic- SD/MMC", Zbernica::Usb, true, DruhMedia::SdKarta),
+            ("Generic- USB3.0 CRW -SD", Zbernica::Usb, true, DruhMedia::SdKarta),
+            ("Generic STORAGE DEVICE", Zbernica::Usb, true, DruhMedia::SdKarta),
+            ("Mass Storage Device", Zbernica::Usb, true, DruhMedia::SdKarta),
+            ("Generic Flash Disk", Zbernica::Usb, true, DruhMedia::UsbKluc),
+            ("General UDisk", Zbernica::Usb, true, DruhMedia::UsbKluc),
+            ("SanDisk Cruzer Blade", Zbernica::Usb, true, DruhMedia::UsbKluc),
+            ("Kingston DataTraveler 3.0", Zbernica::Usb, true, DruhMedia::UsbKluc),
+            ("SanDisk Extreme", Zbernica::Usb, false, DruhMedia::UsbDisk),
+            ("Msft Virtual Disk", Zbernica::Virtualna, false, DruhMedia::Virtualny),
+        ] {
+            assert_eq!(druh_media(&d(model, zbernica, vym)), druh, "{model}");
+        }
+        assert_eq!(
+            popis_disku(Jazyk::Sk, &d("Generic STORAGE DEVICE", Zbernica::Usb, true)),
+            "SD karta 64.0 GB – Generic STORAGE DEVICE"
+        );
+        assert_eq!(
+            popis_disku(Jazyk::Cs, &d("General UDisk", Zbernica::Usb, true)),
+            "USB klíč 64.0 GB – General UDisk"
         );
     }
 
@@ -698,6 +778,14 @@ mod skusky {
         };
         assert!(posud_kluca(&kluc(32 * gb, Zbernica::Usb, true, false), false).is_ok(), "USB kľúč");
         assert!(posud_kluca(&kluc(64 * gb, Zbernica::Sd, true, false), false).is_ok(), "SD karta");
+        assert!(
+            posud_kluca(&kluc(128 * gb, Zbernica::Mmc, true, false), false).is_ok(),
+            "microSD v čítačke notebooku"
+        );
+        assert!(
+            posud_kluca(&kluc(512 * gb, Zbernica::Sd, false, false), false).is_ok(),
+            "veľká microSD (zbernica SD)"
+        );
         assert!(
             posud_kluca(&kluc(256 * gb, Zbernica::Usb, false, false), false).is_ok(),
             "rýchly kľúč hlásený ako pevný"
