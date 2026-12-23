@@ -94,6 +94,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         meno_s3: plne.then(|| "Kino".to_string()),
         // H357: riadok „Hlásenia chýb“ len v obraze u používateľa – v skúške H357
         hlasenia_von: None,
+        // H376: riadok „Vypnúť krabičku“ – v skúške H376
+        vypnut_krabicku: false,
     }
 }
 
@@ -1363,6 +1365,59 @@ fn h327_kopia_systemu_len_na_ziadost() {
         }
     }
     assert!(zle.is_empty(), "riadok Kópia systému posunul Nastavenia na 02:\n{}", zle.join("\n"));
+}
+
+/// **H376 – „Vypnúť krabičku“** (rodina – nie len obraz): riadok len keď to hostiteľ vie (správca systému je proces
+/// 1), na konci skupiny O systéme (za Kópiou systému); OK → príkaz pre hostiteľa – potvrdenie (predvolené Nie)
+/// a bezpečné vypnutie sú správcu systému, obrazovka sama nič nevypína. Hodnota „Vypnúť“ (sk/cs/en). **Na 02 sa
+/// Nastavenia s týmto riadkom (aj s Kópiou systému) neposúvajú** pri menšom ani bežnom písme.
+#[test]
+fn h376_vypnut_krabicku_v_nastaveniach() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::DruhSetrica;
+    use orchidea_tv::texty;
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    assert!(!NastaveniaSystemu::nove(st, udaje(true)).riadky().contains(&R::VypnutKrabicku));
+    let u = UdajeSystemu { kopia_systemu: true, vypnut_krabicku: true, ..udaje(true) };
+    let mut n = NastaveniaSystemu::nove(st, u);
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == R::VypnutKrabicku).expect("riadok Vypnúť krabičku");
+    assert_eq!(r[i - 1], R::KopiaSystemu, "za Kópiou systému: {r:?}");
+    assert_eq!(i, r.len() - 1, "posledný riadok");
+    na(&mut n, R::VypnutKrabicku);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VypnutKrabicku));
+    assert_eq!(n.zameranie(), Some(R::VypnutKrabicku), "obrazovka nič nevypla ani nezmenila");
+    for (j, nazov, akcia) in [
+        (Jazyk::Sk, "Vypnúť krabičku", "Vypnúť"),
+        (Jazyk::Cs, "Vypnout krabičku", "Vypnout"),
+        (Jazyk::En, "Turn off the box", "Turn off"),
+    ] {
+        assert_eq!(texty::text(j, "nastavenia.vypnut_krabicku"), nazov);
+        assert_eq!(texty::text(j, "nastavenia.vypnut_krabicku.akcia"), akcia);
+    }
+    let mut zle = Vec::new();
+    for vp in [VelkostPisma::Mensie, VelkostPisma::Bezne] {
+        for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+            for druh in DruhSetrica::VSETKY {
+                for jazyk in Jazyk::VSETKY {
+                    for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                        let mut u =
+                            UdajeSystemu { jazyk, kopia_systemu: true, vypnut_krabicku: true, ..udaje(true) };
+                        u.setric.druh = druh;
+                        u.ostrost_4k = ostrost;
+                        u.priestorovy_zvuk = Some(true);
+                        for z in pod_spodkom_na_02(&u, vp, okraje) {
+                            zle.push(format!(
+                                "{vp:?} okraje {} {druh:?} {jazyk:?} {ostrost:?}: {z}",
+                                okraje.kod()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "riadok Vypnúť krabičku posunul Nastavenia na 02:\n{}", zle.join("\n"));
 }
 
 /// **H340:** riadok „Spustiť … hneď po štarte“ v skupine Zdroje pod Serverom médií – s menom dlaždice S3, bez neho

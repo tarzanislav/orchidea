@@ -3567,6 +3567,12 @@ pub fn spusti() {
     // H318: klon karty priamo v krabičke – nový disk USB, otázka v Domove, kópia s kontrolným súčtom (len pri Domove)
     #[cfg(target_pointer_width = "64")]
     let mut klon = crate::klon::linux::KlonVKlici::novy(nastavenie.as_ref().map(|(c, _)| c.as_str()));
+    // H376: vypnutie krabičky človekom – tlačidlo napájania (ponuka) a Nastavenia → Vypnúť krabičku (otázky v Domove);
+    // `napajanie_stlacene` = stlačené tlačidlo napájania od posledného kroku (bol obraz zapnutý?)
+    #[cfg(target_pointer_width = "64")]
+    let mut vypnutie = crate::vypnutie::Vypnutie::default();
+    #[cfg(target_pointer_width = "64")]
+    let mut napajanie_stlacene: Option<bool> = None;
     // H322: otázka na TV pred skutočnou opravou FAT, ktorú našla kontrola karty pri štarte
     #[cfg(target_pointer_width = "64")]
     let mut otazka_karty = crate::kontrola_karty::OtazkaOpravy::nova();
@@ -6333,7 +6339,10 @@ pub fn spusti() {
                     let iny_panel = otazka_horucavy.is_some()
                         || otazka_bez_siete.is_some()
                         || klon.automat.aktivny()
-                        || otazka_karty.termin().is_some();
+                        || otazka_karty.termin().is_some()
+                        // H376: otvorená ponuka alebo potvrdenie vypnutia, prebiehajúce vypínanie
+                        || vypnutie.pyta_sa()
+                        || vypnutie.vypina();
                     let a = otazka_hlaseni.krok(
                         start.elapsed().as_secs_f64(),
                         domov_moze,
@@ -6426,6 +6435,65 @@ pub fn spusti() {
                         hlas_aj_zberacu(
                             "KLON žiadosť z Nastavení zahodená – Domov teraz nemôže ukázať otázku",
                         );
+                    }
+                }
+                // H376: vypnutie krabičky – ponuka po tlačidle napájania (aj počas filmu: najprv kláves Domov), žiadosť
+                // z Nastavení, potvrdenie len od človeka (brána H318), panely počas bezpečného vypnutia; nie počas
+                // hybridu (vstupy má aplikácia) ani skúšobného filmu správcu
+                {
+                    let teraz = Instant::now();
+                    let moze = tv && domov && tv_domov.bezi() && !film.bezi() && !hybrid.bezi();
+                    let mut v = Vec::new();
+                    if let Some(obraz_zapnuty) = napajanie_stlacene.take() {
+                        v.extend(vypnutie.tlacidlo_napajania(
+                            obraz_zapnuty,
+                            moze,
+                            tv_domov.prehrava(),
+                            teraz,
+                        ));
+                    }
+                    if tv_domov.vezmi_vypnut_krabicku() {
+                        v.extend(vypnutie.z_nastaveni(moze, teraz));
+                    }
+                    v.extend(vypnutie.odpovede(&odpovede_domova, klon.brana.od_cloveka(teraz), teraz));
+                    v.extend(vypnutie.krok(crate::vypnutie::faza(), teraz));
+                    let mut i = 0;
+                    while i < v.len() {
+                        match v[i].clone() {
+                            crate::vypnutie::Vystup::Domovu(r) => {
+                                tv_domov.otazka(&r);
+                            }
+                            crate::vypnutie::Vystup::Dennik(r) => hlas_aj_zberacu(&r),
+                            crate::vypnutie::Vystup::KlavesDomov => tv_domov.klaves(KLAVES_DOMOV),
+                            // ako Domov → Vypnúť (A8): vypnutý obraz, televízor podľa `cec=` do pohotovosti
+                            crate::vypnutie::Vystup::VypniObraz => {
+                                vypnute_z_domova = Some(Instant::now());
+                                hlas(&format!(
+                                    "TV (H376): tlačidlo napájania – {}",
+                                    crate::tv_obrazovka::popis_vypnutia(cec.as_ref().map(|c| c.rezim))
+                                ));
+                            }
+                            crate::vypnutie::Vystup::Vypni => {
+                                if !crate::aktualizacia::vypnutie_pouzivatelom() {
+                                    v.extend(vypnutie.nezacalo());
+                                }
+                            }
+                            // televízor do pohotovosti len pri `cec=` Všetko (vlastník môže uspávanie vypnúť)
+                            crate::vypnutie::Vystup::UspiTv => {
+                                if let Some(c) = cec.as_mut()
+                                    && c.rezim == crate::cec::Rezim::Vsetko
+                                {
+                                    c.uspi_tv_hned();
+                                    hlas("VYPNUTIE (H376): televízor do pohotovosti (CEC)");
+                                }
+                            }
+                        }
+                        i += 1;
+                    }
+                    // počas vypínania je krabička v činnosti – obraz nezhasne, meranie ani Hýfa nezačnú
+                    if vypnutie.vypina() {
+                        posledna_aktivita = Instant::now();
+                        hyfa.clovek(Instant::now());
                     }
                 }
                 vystupy_klonu.extend(klon.krok(domov_moze, odpovede_domova));
@@ -7633,6 +7701,11 @@ pub fn spusti() {
         #[cfg(target_pointer_width = "64")]
         let cakat =
             otazka_karty.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H376: lehota otázok vypnutia a panely počas vypínania (CEC načas)
+        #[cfg(target_pointer_width = "64")]
+        let cakat = vypnutie
+            .termin(Instant::now())
+            .map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         // H137: činnosť človeka počas čakania (ovládač, klávesnica, CEC) – ďalší krok strážcu najneskôr o 1 s (po kroku
         // 4 s v Domove na dne sa práca po stlačení zistí rovnako rýchlo ako doteraz)
         let aktivita_pred = posledna_aktivita;
@@ -7688,6 +7761,11 @@ pub fn spusti() {
                     }
                     // H43: Domov a podržané Späť idú aj poistke Domova (neodpovedajúci Domov sa obnoví)
                     tv_domov.tlacidlo_poistky(crate::ovladac::z_klavesu(k), opakovanie);
+                    // H376: tlačidlo napájania – ponuka vypnutia v kroku Domova (pri zapnutom obraze; inak len prebudí)
+                    #[cfg(target_pointer_width = "64")]
+                    if k == crate::vypnutie::KEY_POWER && !opakovanie {
+                        napajanie_stlacene = Some(stav_obrazu_tv == Some(StavObrazu::Zapnuty) && !tv_spi);
+                    }
                     if !opakovanie {
                         opakovanie_klavesov.stlacenie(k, teraz);
                         film.klaves(k);

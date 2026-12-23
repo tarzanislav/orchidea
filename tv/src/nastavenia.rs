@@ -462,6 +462,9 @@ pub struct UdajeSystemu {
     /// **H357, H364:** hlásenia chýb (len obraz u používateľa; voľba na krabičke): `Some(true)` zapnuté, `Some(false)` vypnuté;
     /// `None` = riadok sa neukáže
     pub hlasenia_von: Option<bool>,
+    /// **H376:** hostiteľ vie vypnúť celú krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
+    /// skupiny O systéme; `false` = riadok sa neukáže
+    pub vypnut_krabicku: bool,
 }
 
 impl Default for UdajeSystemu {
@@ -496,6 +499,7 @@ impl Default for UdajeSystemu {
             s3_po_starte: false,
             meno_s3: None,
             hlasenia_von: None,
+            vypnut_krabicku: false,
         }
     }
 }
@@ -557,6 +561,9 @@ pub enum PrikazSystemu {
     /// **H327:** „Kópia systému“ – hostiteľ zavrie Nastavenia a požiada správcu systému o ponuku kópie na disk USB
     /// (otázky, overenie disku a dve potvrdenia sú jeho – H318); nič sa tým ešte nezapisuje
     KopiaSystemu,
+    /// **H376:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; potvrdenie
+    /// (predvolené Nie) a bezpečné vypnutie sú jeho
+    VypnutKrabicku,
     Zavriet,
 }
 
@@ -631,6 +638,8 @@ pub enum RiadokSystemu {
     /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – technické údaje o krabičke, H364) – v skupine O systéme, len
     /// v obraze u používateľa
     HlaseniaVon,
+    /// **H376:** „Vypnúť krabičku“ – úkon na konci skupiny O systéme (len keď to hostiteľ vie)
+    VypnutKrabicku,
 }
 
 impl RiadokSystemu {
@@ -668,6 +677,7 @@ impl RiadokSystemu {
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
             RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
+            RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
         }
     }
 }
@@ -958,6 +968,10 @@ impl NastaveniaSystemu {
         // H327: kópia systému na disk USB len na žiadosť odtiaľto (sama sa ponúkne iba pri úplne prázdnom disku)
         if u.kopia_systemu {
             p.push(Prvok::Riadok(R::KopiaSystemu));
+        }
+        // H376: vypnutie krabičky (rodina – nie len obraz); potvrdenie ukáže správca systému
+        if u.vypnut_krabicku {
+            p.push(Prvok::Riadok(R::VypnutKrabicku));
         }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
@@ -1747,6 +1761,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::KopiaSystemu => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::KopiaSystemu), prekresli: None }
                     }
+                    RiadokSystemu::VypnutKrabicku => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::VypnutKrabicku), prekresli: None }
+                    }
                     // H208: kalibrácia okrajov – od orezania, ktoré platí
                     RiadokSystemu::OkrajeTv => {
                         self.okno = OknoSystemu::OkrajeTv(self.udaje.okraje_tv);
@@ -1913,6 +1930,9 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())
+                        }
+                        RiadokSystemu::VypnutKrabicku => {
+                            Some(texty::text(j, "nastavenia.vypnut_krabicku.akcia").to_string())
                         }
                         // H174 (D2 kontroly H183): pripojenie s adresou IP – najúplnejšia hodnota, ktorá sa zmestí
                         RiadokSystemu::Pripojenie => {

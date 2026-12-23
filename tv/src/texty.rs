@@ -803,6 +803,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Kópia systému na disk USB",
         "Copy system to USB drive",
     ),
+    // H376: vypnutí celé krabičky (ne jen obrazu) – potvrzení ukáže správce systému
+    ("nastavenia.vypnut_krabicku", "Vypnout krabičku", "Vypnúť krabičku", "Turn off the box"),
+    ("nastavenia.vypnut_krabicku.akcia", "Vypnout", "Vypnúť", "Turn off"),
     // H340: server médií (S3) hneď po štarte – meno dlaždice S3, bez neho „server médií“
     (
         "nastavenia.s3_po_starte",

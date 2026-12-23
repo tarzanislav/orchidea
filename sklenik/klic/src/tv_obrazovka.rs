@@ -5185,6 +5185,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         okraje_vlastne: nt::okraje_ulozene().is_some(),
         // H327: kópia systému len pod správcom systému (proces 1) – on drží automat klonu a pýta sa otázkami
         kopia_systemu: std::os::unix::process::parent_id() == 1,
+        // H376: vypnutie celej krabičky len pod správcom systému (proces 1) – potvrdenie a bezpečné vypnutie sú jeho
+        vypnut_krabicku: std::os::unix::process::parent_id() == 1,
         // H239: riadok „Priestorový zvuk do TV“ len keď televízor priechod AC-3 alebo E-AC-3 podľa EDID vie
         priestorovy_zvuk: crate::cesta_zvuku::tv_vie_priechod(
             crate::zvuk::film::zvuk_z_edid(&o.edid).as_ref(),
@@ -5619,6 +5621,11 @@ fn relacia_nastaveni(
             // H327: žiadosť správcovi systému a späť na Domov – jeho otázka (panel H318) sa ukáže nad Domovom
             PrikazSystemu::KopiaSystemu => {
                 println!("{RIADOK_KLON_ZIADOST}");
+                return KoniecNastaveni::Domov;
+            }
+            // H376: žiadosť o vypnutie krabičky a späť na Domov – potvrdenie (predvolené Nie) ukáže správca systému
+            PrikazSystemu::VypnutKrabicku => {
+                println!("{RIADOK_VYPNUT_KRABICKU}");
                 return KoniecNastaveni::Domov;
             }
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
@@ -9002,6 +9009,8 @@ pub struct RiadenieTv {
     odpovede: Vec<String>,
     /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     klon_ziadost: bool,
+    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`])
+    vypnut_krabicku: bool,
     /// **H343:** obnovy Domova tepom v okne 10 min (stupňovanie na riadený reštart krabičky)
     eskalacia: crate::strazca_zivota::Eskalacia,
     /// **H343:** dôvod riadeného reštartu po opakovaných obnovách – vyberie ho hlavná slučka cez
@@ -9012,6 +9021,10 @@ pub struct RiadenieTv {
 /// **H327:** riadok Domova „človek v Nastaveniach zvolil Kópiu systému“ – správca systému urobí prehľad diskov
 /// a ponúkne kópiu (alebo povie, prečo nie). Sám nič nezapisuje.
 const RIADOK_KLON_ZIADOST: &str = "KLON_ZIADOST";
+
+/// **H376:** riadok Domova „človek v Nastaveniach zvolil Vypnúť krabičku“ – správca systému sa opýta (predvolené Nie)
+/// a až potom krabičku bezpečne vypne.
+const RIADOK_VYPNUT_KRABICKU: &str = "VYPNUT_KRABICKU";
 
 /// **H364:** riadok Domova „voľba hlásení chýb v Nastaveniach uložená“ – správca systému zruší pamäť súhlasu
 /// (`hlasenia_von::zabudni_suhlas`), nová voľba platí hneď.
@@ -9064,6 +9077,8 @@ enum RiadokDomova<'a> {
     Odpoved(&'a str),
     /// **H327:** žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     KlonZiadost,
+    /// **H376:** žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`])
+    VypnutKrabicku,
     /// **H364:** voľba hlásení chýb v Nastaveniach uložená ([`RIADOK_HLASENIA_ZMENA`])
     ZmenaHlaseni,
     /// ostatné – do záznamu
@@ -9097,6 +9112,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
         RIADOK_KLON_ZIADOST => RiadokDomova::KlonZiadost,
+        RIADOK_VYPNUT_KRABICKU => RiadokDomova::VypnutKrabicku,
         RIADOK_HLASENIA_ZMENA => RiadokDomova::ZmenaHlaseni,
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
@@ -9288,6 +9304,10 @@ impl RiadenieTv {
                                 RiadokDomova::KlonZiadost => {
                                     h.push("TV (H327): žiadosť o kópiu systému z Nastavení".into());
                                     self.klon_ziadost = true;
+                                }
+                                RiadokDomova::VypnutKrabicku => {
+                                    h.push("TV (H376): žiadosť o vypnutie krabičky z Nastavení".into());
+                                    self.vypnut_krabicku = true;
                                 }
                                 RiadokDomova::ZmenaHlaseni => {
                                     h.push(
@@ -9635,6 +9655,11 @@ impl RiadenieTv {
     /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení od posledného volania.
     pub fn vezmi_klon_ziadost(&mut self) -> bool {
         std::mem::take(&mut self.klon_ziadost)
+    }
+
+    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení od posledného volania.
+    pub fn vezmi_vypnut_krabicku(&mut self) -> bool {
+        std::mem::take(&mut self.vypnut_krabicku)
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -10738,6 +10763,9 @@ mod skusky {
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
         assert_eq!(riadok_domova("KLON_ZIADOST"), RiadokDomova::KlonZiadost);
         assert!(matches!(riadok_domova("KLON_ZIADOST x"), RiadokDomova::Zaznam(_)));
+        // H376: žiadosť o vypnutie krabičky z Nastavení
+        assert_eq!(riadok_domova("VYPNUT_KRABICKU"), RiadokDomova::VypnutKrabicku);
+        assert!(matches!(riadok_domova("VYPNUT_KRABICKU x"), RiadokDomova::Zaznam(_)));
         // H364: voľba hlásení v Nastaveniach – správca zruší pamäť súhlasu
         assert_eq!(riadok_domova("HLASENIA_VON_ZMENA"), RiadokDomova::ZmenaHlaseni);
         assert_eq!(riadok_domova(RIADOK_HLASENIA_ZMENA), RiadokDomova::ZmenaHlaseni);
