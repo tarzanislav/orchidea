@@ -751,13 +751,16 @@ fn h325_okno_pripravujem_film() {
     )
     .unwrap();
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let o_kopia = d.clone();
     let mut o = DetailS3::novy(d, StupnicaTv::REFERENCNA);
     let pripravuje = |ano: bool, titul: &str| UdalostDetailuS3::Pripravuje { titul: titul.into(), ano };
     assert!(matches!(o.udalost(pripravuje(true, "iny")), AkciaS3::Nic), "iný titul – nič");
     assert!(matches!(o.udalost(pripravuje(false, "uhd1")), AkciaS3::Nic), "okno nie je – nič");
     assert!(!matches!(o.udalost(pripravuje(true, "uhd1")), AkciaS3::Nic), "prekresliť");
     assert_eq!(o.okno(), OknoDetailu::Pripravuje);
-    let _ = o.kresli(&v, 1.0);
+    // H387: čakanie sa nekreslí – obraz je rovnaký ako bez okna
+    let bez = DetailS3::novy(o_kopia.clone(), StupnicaTv::REFERENCNA).kresli(&v, 1.0);
+    assert!(o.kresli(&v, 1.0).p.body == bez.p.body, "H387: „Pripravujem film…“ sa nekreslí");
     // klávesy v okne nič – ďalšie Prehrať sa neposiela (17. 12.: 7 žiadostí za 15 s)
     for k in [Kluc::Ok, Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
         assert!(matches!(kluc(&mut o, k), AkciaS3::Nic), "{k:?}");
