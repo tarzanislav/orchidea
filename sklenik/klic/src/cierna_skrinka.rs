@@ -609,6 +609,8 @@ const DOLEZITE: [&str; 23] = [
     "VYPNUTIE",
     "POHOTOVOST",
     "STRAZCA_SIETE",
+    // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
+    "FILM_ZDROJ prva_odpoved=200",
     "SIET_LINKA",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
@@ -1159,6 +1161,12 @@ mod skusky {
         assert!(je_dolezity("TV (A8): Domov skončil n=1 v_okne=1 pauza_s=10 – znova po pauze (H302)"));
         assert!(!je_dolezity("TEPLO_RIADI riadi=max(cip,ddr) cip=60.0"));
         assert!(!je_dolezity("čierna skrinka (H357): zápis zlyhal (chyba)"), "vlastné riadky nie (slučka)");
+        // H381: zdroj filmu, ktorého server na prvú požiadavku s Range poslal 200 – áno; bežný (206) nie
+        let r =
+            "TV FILM_ZDROJ prva_odpoved=200 accept_ranges=bytes range=len_od_nenulovej kontajner=Matroska";
+        assert!(je_dolezity(r));
+        assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
+        assert!(!je_dolezity("TV FILM_ZDROJ prva_odpoved=206 accept_ranges=bytes range=ano kontajner=MP4"));
         assert_eq!(
             pocitadla_riadku("TV (A8): Domov skončil n=3 v_okne=2 pauza_s=40 – znova po pauze (H302)"),
             ["pady_domova"]

@@ -33,7 +33,7 @@ use orchidea_media::kontajner::PolohaPaketu;
 use orchidea_media::prehravanie::PaketTitulkov;
 use orchidea_media::{DruhStopy, Kodek, Limity};
 
-use crate::rozsah::{Otvarac, Otvorenie, VolbyRozsahu, ZdrojRozsahu};
+use crate::rozsah::{CitanieOdPozicie, Otvarac, Otvorenie, VolbyRozsahu, ZdrojRozsahu};
 
 /// Nastavenie čítania titulkov z pôvodného súboru.
 #[derive(Debug, Clone, Copy)]
@@ -202,6 +202,10 @@ fn citaj(
         ..VolbyRozsahu::default()
     };
     let zdroj = match ZdrojRozsahu::otvor(otvarac, volby_rozsahu).map_err(|e| format!("sieť ({e})"))? {
+        // H381: prvá odpoveď 200 (celý súbor) – titulky popri filme súbor celý nečítajú (záloha od servera)
+        Otvorenie::Rozsah(z) if z.ovladanie().citanie_od_pozicie() == CitanieOdPozicie::Nezname => {
+            return Err("server nečíta od pozície (stav 200)".into());
+        }
         Otvorenie::Rozsah(z) => z,
         Otvorenie::BezRozsahu(o) => return Err(format!("server nečíta od pozície (stav {})", o.stav)),
     };

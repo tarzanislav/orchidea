@@ -62,6 +62,15 @@ impl OtvorenyPlan {
         self.ovladanie.as_ref()
     }
 
+    /// **H381:** riadok denníka o priamom prúde po otvorení – stav prvej odpovede, `Accept-Ranges`, či funguje `Range`
+    /// (`ano`, `nie`, `len_od_nenulovej`, `neoverene` – ešte sa neskákalo) a kontajner; **bez adresy** (adresa Xtream
+    /// nesie meno a heslo). HLS: `None`.
+    pub fn riadok_zdroja(&mut self) -> Option<String> {
+        let k = self.kontajner.get().copied().unwrap_or("?");
+        let o = self.ovladanie()?;
+        Some(format!("FILM_ZDROJ {} kontajner={}", o.opis_zdroja(), k.replace(' ', "_")))
+    }
+
     /// **H169 (bod 15 vlastníka 9. 12. – „otvorenie trvá dlhšie ako 60 s“ bez riadka FILM):** čo otváranie doteraz
     /// urobilo – kontajner z prvých bajtov, požiadavky a prečítané bajty priameho prúdu (bez adresy).
     pub fn opis_otvarania(&mut self) -> String {
@@ -156,13 +165,24 @@ pub fn otvor_ulohu_so_zvukom(
     let otvaranie = Otvaranie::spusti(
         move || match ZdrojRozsahu::otvor(otvarac, volby_rozsahu)? {
             Otvorenie::Rozsah(z) => {
-                let _ = tx.send(z.ovladanie());
+                let ovl = z.ovladanie();
+                let _ = tx.send(ovl.clone());
                 // H169: kontajner z prvých bajtov (blok je už v pamäti zdroja) – pre hlásenie pomalého otvárania
                 let mut d = [0u8; 64];
                 if let Ok(n) = orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
                     let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
                 }
-                let k = kontajner::otvor(z, Limity::default())?;
+                // H381: server `Range` nevie a kontajner potreboval koniec súboru (MP4 s `moov` na konci) – jasná chyba
+                let k = kontajner::otvor(z, Limity::default()).map_err(|e| {
+                    if ovl.bez_pretacania() {
+                        Chyba::Chybajuce(format!(
+                            "zdroj bez Range a index na konci súboru (kontajner {}) – {e}",
+                            kont.get().copied().unwrap_or("?")
+                        ))
+                    } else {
+                        e
+                    }
+                })?;
                 Ok(match &volba {
                     Some(v) => {
                         let stopa = match &vybrany {
@@ -175,9 +195,12 @@ pub fn otvor_ulohu_so_zvukom(
                     None => k,
                 })
             }
-            Otvorenie::BezRozsahu(o) => {
-                Err(Chyba::Chybajuce(format!("S3: priamy prúd bez čítania od pozície (stav {})", o.stav)))
-            }
+            // H381: 200 so známou dĺžkou už hrá ([`CitanieOdPozicie`]); sem len odpoveď bez dĺžky (`Content-Length`)
+            Otvorenie::BezRozsahu(o) => Err(Chyba::Chybajuce(format!(
+                "S3: priamy prúd bez dĺžky súboru a bez čítania od pozície (stav {}, accept_ranges={})",
+                o.stav,
+                o.prijima_rozsahy.as_deref().unwrap_or("-")
+            ))),
         },
         volby,
     )?;

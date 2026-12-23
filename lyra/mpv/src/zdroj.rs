@@ -154,10 +154,81 @@ fn otvor_siet(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
             let kontajner = kontajner::otvor(zdroj, Limity::default())?;
             Ok(Otvoreny { kontajner, velkost: Some(velkost), ziva: false, straz: None })
         }
-        Some(_) => {
+        Some(d) => otvor_od_nuly(adresa, volby, d, o),
+        None => otvor_zivy(o),
+    }
+}
+
+/// **H381:** veľký súbor zo servera, ktorý na `bytes=0-` poslal celý súbor (200 – RFC 9110 §14.2 to dovoľuje; filmy
+/// IPTV Xtream): zdroj `lyra_prud::ZdrojRozsahu` – telo tejto odpovede je prúd od bajtu 0 (žiadne spojenie navyše),
+/// pri prvom skoku sa skúsi `Range` od pozície; server, ktorý `Range` nevie vôbec, sa číta postupne (veľký skok =
+/// jasná chyba „nedovoľuje pretáčanie“). Nič sa nesťahuje celé do pamäte.
+fn otvor_od_nuly(
+    adresa: &str,
+    volby: &VolbySiete,
+    dlzka: u64,
+    o: Odpoved<BufReader<Prud>>,
+) -> Vysledok<Otvoreny> {
+    use lyra_prud::{OdpovedRozsahu, Otvorenie, VolbyRozsahu, ZdrojRozsahu};
+    let overenie: Option<Arc<dyn orchidea_siet::tls::Overovac + Send + Sync>> =
+        if adresa.get(..8).is_some_and(|z| z.eq_ignore_ascii_case("https://")) {
+            Some(Arc::new(Overenie::mozilla(teraz_s()).0))
+        } else {
+            None
+        };
+    let mut klient = lyra_prud::KlientHttp::novy(overenie).s_hlavickami(volby.hlavicky.clone());
+    if let Some(c) = volby.cakanie {
+        klient.cakanie = c;
+        klient.necinnost = c.max(Duration::from_secs(5));
+    }
+    let znacka = o
+        .hlavicka
+        .pole("etag")
+        .map(str::trim)
+        .filter(|z| z.len() >= 2 && z.starts_with('"') && z.ends_with('"'));
+    let prva = OdpovedRozsahu {
+        stav: o.hlavicka.stav,
+        rozsah: None,
+        dlzka_tela: Some(dlzka),
+        znacka: znacka.map(str::to_string),
+        prijima_rozsahy: None,
+        telo: Box::new(o.telo),
+    };
+    let otvarac = PrvaOdpoved {
+        prva: Mutex::new(Some(prva)),
+        dalej: lyra_prud::OtvaracHttp::s_klientom(klient, adresa)?,
+    };
+    match ZdrojRozsahu::otvor(Arc::new(otvarac), VolbyRozsahu::default())? {
+        Otvorenie::Rozsah(z) => {
+            let kontajner = kontajner::otvor(z, Limity::default())?;
+            Ok(Otvoreny { kontajner, velkost: Some(dlzka), ziva: false, straz: None })
+        }
+        Otvorenie::BezRozsahu(_) => {
             Err(Chyba::Chybajuce("server nepodporuje čítanie od pozície (Range) a súbor je veľký".into()))
         }
-        None => otvor_zivy(o),
+    }
+}
+
+/// H381: otvárač, ktorý na prvú požiadavku od 0 vráti už prijatú odpoveď (jej telo je prúd od začiatku), ďalšie idú
+/// na sieť.
+struct PrvaOdpoved {
+    prva: Mutex<Option<lyra_prud::OdpovedRozsahu>>,
+    dalej: lyra_prud::OtvaracHttp,
+}
+
+impl lyra_prud::Otvarac for PrvaOdpoved {
+    fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<lyra_prud::OdpovedRozsahu> {
+        if od == 0
+            && znacka.is_none()
+            && let Some(o) = self.prva.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            return Ok(o);
+        }
+        self.dalej.otvor(od, znacka)
+    }
+
+    fn otvor_usek(&self, od: u64, po: u64, znacka: Option<&str>) -> Vysledok<lyra_prud::OdpovedRozsahu> {
+        self.dalej.otvor_usek(od, po, znacka)
     }
 }
 

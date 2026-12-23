@@ -1200,15 +1200,19 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let vysledok = match uloha {
         Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy, rx_tlacidla, rx_titulky) {
             Ok(film) => {
-                let mut prikazy = || {
-                    film.prikaz().or_else(|| {
+                let mut prikazy = || loop {
+                    let p = film.prikaz().or_else(|| {
                         let p = rx.try_recv().ok();
                         // H215: Stop od hostiteľa (Domov, nová úloha) – ďalší diel sám nie
                         if p == Some(crate::ovladac::Prikaz::Stop) {
                             film.oznac_zastavenie();
                         }
                         p
-                    })
+                    });
+                    // H381: zdroj bez Range (niektoré filmy IPTV) – posun sa zahodí s hláškou, film hrá ďalej
+                    if !film.odmietni_posun(p.as_ref()) {
+                        return p;
+                    }
                 };
                 let r = prehraj_s3(&film, najviac, &|riadok| println!("{riadok}"), &mut prikazy);
                 film.koniec();
