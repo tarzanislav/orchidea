@@ -47,8 +47,14 @@ pub use crate::s3_verejne::ChybaZdroja;
 
 /// Najviac jedna žiadosť na server S3 za tento čas.
 pub const TEMPO: Duration = Duration::from_secs(1);
-/// Pokoj pred stranou knižnice – od posledného príkazu relácie aj klávesu ovládača.
+/// Pokoj pred stranou knižnice – od posledného príkazu relácie aj klávesu ovládača (H380: nie pri prvom párovaní).
 pub const POKOJ_KNIZNICE: Duration = Duration::from_secs(15);
+/// **H380:** tempo prvého párovania (v ľavom menu ešte nie je ani jeden verejný zoznam) – knižnica ~10 000 titulov
+/// (≈ 55 strán) za ~15 s namiesto ~1 min; len JSON zo siete.
+pub const TEMPO_PRVE: Duration = Duration::from_millis(250);
+/// **H380:** krabička ešte nie je spárovaná so serverom S3 – párovanie zoznamov sa pozrie znova o toľko (len pamäť
+/// procesu, bez siete a bez chyby).
+pub const NESPAROVANE_ZNOVA: Duration = Duration::from_secs(3);
 /// Strana knižnice.
 pub const STRANA: u32 = 200;
 /// **H248 (nález H243 S2):** najviac filmov knižnice – strop **zvlášť** pre filmy a pre seriály. Do H248 bol jeden

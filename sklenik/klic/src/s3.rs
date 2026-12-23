@@ -5548,10 +5548,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if self.film.is_some() || (self.hra_film)() {
             return Err((Some(sv::ZNOVA_O), false));
         }
-        // H237: strop strážcu (65 °C), nie cieľ – len JSON zo siete
-        if (self.teplo_parovania)() {
-            return Err((Some(sv::ZNOVA_O), true));
-        }
+        // H379 (vlastník 23. 12. 12:12): teplota párovanie verejných zoznamov nebrzdí – len JSON zo siete; krabičku
+        // chráni tepelná poistka systému (H357), nie odklad zoznamov (predtým H237: strop strážcu 65 °C)
         let teraz = Instant::now();
         if let Some(t) = self.parovanie_dalsi.filter(|&t| teraz < t) {
             return Err((Some(t - teraz), false));
@@ -5571,12 +5569,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             (a, b) => a.or(b),
         };
         let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
+        // H380: prvé párovanie (v menu ešte nie je ani jeden verejný zoznam) nečaká na pokoj ovládača – vlastník
+        // 23. 12.: „musí to fungovať okamžite“; ďalšie (denné) párovanie ostáva v pokoji
+        let prve = self.parovanie.vysledok().is_none() && !detaily;
         match pokoj {
-            Some(p) if p < treba => Err((Some(treba - p), false)),
-            // H287: predchladenie – po filme / pri detaile filmu párovanie počká (sieť sa kvôli nemu nebudí)
-            _ if self.odlozit(crate::predchladenie::Druh::Parovanie) => {
-                Err((Some(crate::predchladenie::ZNOVA_O), false))
-            }
+            Some(p) if p < treba && !prve => Err((Some(treba - p), false)),
+            // H379: predchladenie (H287 – teplotné odklady po filme) párovanie zoznamov nedrží
             // H254 N1: sieť pre prácu na pozadí
             _ if !(self.siet_pozadia)() => Err((Some(crate::domov_pokoj::SIET_DOMOVA_POCKAT), false)),
             _ => Ok((dnes, ciele)),
@@ -5637,8 +5635,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             return false;
         }
         let Some(k) = self.klient.as_mut() else { return false };
+        // H380 (čierna skrinka kľúča u používateľa 23. 12.: „párovanie: chyba servera (nespárované), chýb za sebou 2,
+        // ďalší pokus o 600 s“ hneď po štarte): kým sa krabička so serverom S3 nespáruje, párovanie zoznamov čaká bez
+        // chyby a odkladu – hneď po spárovaní začne (kontrola každých NESPAROVANE_ZNOVA, len v pamäti, bez siete)
+        if !matches!(k.sparovane(), Ok(true)) {
+            self.parovanie_dalsi = Some(Instant::now() + sp::NESPAROVANE_ZNOVA);
+            return false;
+        }
+        let prve = self.parovanie.vysledok().is_none();
         let po = self.parovanie.krok(k, &ciele, dnes);
-        self.parovanie_dalsi = Some(Instant::now() + self.parovanie.odklad.unwrap_or(sp::TEMPO));
+        // H380: prvé párovanie (zoznamy ešte nie sú v menu) rýchlejším tempom – zoznamy do ~1 min po spárovaní
+        let tempo = if prve { sp::TEMPO_PRVE } else { sp::TEMPO };
+        self.parovanie_dalsi = Some(Instant::now() + self.parovanie.odklad.unwrap_or(tempo));
         for r in po.riadky {
             (self.posli)(SpravaS3::Zaznam(r));
         }
@@ -6646,9 +6654,6 @@ struct VlaknoS3<M> {
     /// H71: krabička je teplá (predohrev nejde na server; H154 – ani detail vopred; H181 – ani zber na pozadí;
     /// H212 – ani výťah). **H252:** nad stropom strážcu ([`je_teplo_krabicky`]), nie nad cieľom.
     teplo: fn() -> bool,
-    /// **H237:** krabička nad stropom strážcu – párovanie a označenia knižnice (len JSON zo siete) čakajú
-    /// ([`nad_stropom_krabicky`])
-    teplo_parovania: fn() -> bool,
     /// **H254 N1:** žiada sieť pre prácu na pozadí ([`crate::domov_pokoj::ziadaj_siet`]); `false` = sieť mohla
     /// spať – práca počká [`crate::domov_pokoj::SIET_DOMOVA_POCKAT`]
     siet_pozadia: fn() -> bool,
@@ -6845,7 +6850,6 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
-            teplo_parovania: if cfg!(test) { || false } else { nad_stropom_krabicky },
             siet_pozadia: if cfg!(test) { || true } else { crate::domov_pokoj::ziadaj_siet },
             hra_film: if cfg!(test) { || false } else { crate::tv_obrazovka::hra_film },
             pokoj_klaves: if cfg!(test) { || None } else { crate::plagaty::pokoj },
@@ -25585,16 +25589,9 @@ mod skusky {
         assert!(!v.parovanie_na_pozadi());
         assert_eq!(v.budenie_parovania(), Some(crate::s3_verejne::BEZ_CASU_ZNOVA));
         v.parovanie_volby = None;
-        // H237: nad stropom strážcu čaká (riadok raz); nad cieľom (Domov na X96 56–63 °C) nie
-        v.teplo_parovania = || true;
-        assert!(!v.parovanie_na_pozadi() && !v.parovanie_na_pozadi());
-        assert_eq!(
-            zaznamy_h181(&spravy).iter().filter(|z| z.contains("párovanie s knižnicou čaká")).count(),
-            1
-        );
-        v.teplo_parovania = || false;
+        // H379: teplota párovanie nebrzdí (ani nad stropom strážcu)
         v.teplo = || true;
-        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "nad cieľom, pod stropom – krok");
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "aj v teple – krok");
         v.teplo = || false;
         v.posledny_prikaz = Some(Instant::now());
         assert!(!v.parovanie_na_pozadi());
