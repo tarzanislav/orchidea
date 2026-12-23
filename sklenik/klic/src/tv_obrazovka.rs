@@ -11927,6 +11927,53 @@ mod skusky {
         }
     }
 
+    /// **H394:** prechod zamerania z radu plagátov na iný prvok a späť (hore, dole, vľavo, vpravo z prvého aj
+    /// posledného plagátu) je bod po bode celé kreslenie – na Cortex-A53 viedla šípka vpravo z posledného plagátu na
+    /// Vypnúť a nechala 188 bodov starého obrazu.
+    #[test]
+    fn h394_prechod_z_radu_plagatov_bod_po_bode() {
+        use orchidea_tv::PrvokDomova;
+        use orchidea_tv::udalosti::TitulDomova;
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        let t = |id: String, priebeh: Option<f32>| TitulDomova {
+            id: id.clone(),
+            nazov: format!("Titul {id}"),
+            podnazov: Some("2026".into()),
+            priebeh,
+            zamknute: false,
+            dostupne: true,
+        };
+        for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+            let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+            let pokracovanie: Vec<_> = (1..=2).map(|i| t(format!("p{i}"), Some(0.3))).collect();
+            let novinky: Vec<_> = (1..=3).map(|i| t(format!("n{i}"), None)).collect();
+            let _ = d.nastav_kinovnu(pokracovanie, novinky);
+            let mut pamat = PamatDomova::nova(1.0);
+            let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+            for start in [PrvokDomova::Pokracovat(0), PrvokDomova::Novinka(2)] {
+                for k in [Kluc::Vpravo, Kluc::Vlavo, Kluc::Hore, Kluc::Dole] {
+                    let _ = d.udalost(Udalost::Kluc(Kluc::Domov));
+                    let _ = d.zamer(start);
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{vp:?}: začiatok {start:?}");
+                    for _ in 0..4 {
+                        let pred = d.zamerany();
+                        if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                            kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                            assert_eq!(
+                                rozdiel_h62(&tv, &d, &v, 1.0),
+                                0,
+                                "{vp:?}: {k:?} z {pred:?} na {:?}",
+                                d.zamerany()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
     /// je bod po bode rovnaký ako celé kreslenie; nový obsah (dlaždica) a posun obrazovky celé. 720p, 1080p (4K na
     /// x86-64), 4 veľkosti písma – Mozaika aj po radoch.

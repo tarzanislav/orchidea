@@ -1167,6 +1167,14 @@ impl Domov {
             self.premietni();
             return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
         }
+        // H394 (CI aarch64 24. 12.): prechod medzi radom plagátov Kinovne a iným prvkom (napr. z posledného plagátu
+        // na Vypnúť) nechal mimo rozsahu oboch prvkov 188 bodov starého obrazu (skúška
+        // h394_plagaty_kinovne_bod_po_bode na Cortex-A53) – takýto prechod je zriedkavý, prekreslí sa celá obrazovka
+        let je_plagat = |p: PrvokDomova| matches!(p, PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_));
+        if je_plagat(self.prvky[self.zameranie].0) != je_plagat(self.prvky[i].0) {
+            self.zameranie = i;
+            return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+        }
         let oblast = self.rozsah(self.zameranie).spoj(&self.rozsah(i));
         self.zameranie = i;
         Akcia::Prekresli(oblast)
