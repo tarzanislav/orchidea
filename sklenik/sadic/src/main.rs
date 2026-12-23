@@ -310,7 +310,8 @@ fn zostav_obraz(cesta: &str, zvysok: &[&str]) -> Vysledok<()> {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let ciel = volba("ciel=").unwrap_or_else(|| vedla.join(obraz_s2::PRIECINOK));
     let doplnky = volba("doplnky=").unwrap_or_else(|| vedla.join(hybrid_karta::DOPLNKY));
-    let merania = volba("merania=").unwrap_or_else(|| vedla.clone());
+    // H389: priečinok meraní sám (vedľa Zapisovača, inak podľa zberača) – ako okno
+    let merania = volba("merania=").or_else(pribalenie::priecinok_merani).unwrap_or_else(|| vedla.clone());
     let domov = domov_karta::DomovZPc::z_adresara(&merania);
     let obraz = std::path::Path::new(cesta);
     // ZIP karty s hybridom: zadaný, alebo samotný obraz, alebo najnovší vedľa Zapisovača / v Stiahnutých súboroch
@@ -934,12 +935,17 @@ mod platforma {
         // zdroj súborov 2. oddielu: rozbalený obraz so zoznamom (aj zo ZIP-u – H188 d9), inak zadaný súbor (ZIP s HYBRID/)
         let zdroj_druheho =
             if s_druhym.is_some() { cesta.clone() } else { std::path::PathBuf::from(u.obraz) };
-        // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov` vedľa Zapisovača, len čítanie) – na čerstvý
-        // 2. oddiel tým istým zápisom ako hybridný obraz
-        // H340: bez `_domov` vedľa Zapisovača balík z obrazu u používateľa (len S3)
+        // H165: meno a ikona dlaždíc S2 a S3 z priečinka meraní (`_domov`, len čítanie) – na čerstvý 2. oddiel tým
+        // istým zápisom ako hybridný obraz
+        // H389: obraz u používateľa – balík z obrazu (len dlaždica jeho druhu) má prednosť pred priečinkom meraní;
+        // S2 z priečinka meraní sa na kľúč „Kinovna (S3) + IPTV“ nikdy nezapíše
         let domov = if u.zapisovat && orchidea {
-            crate::domov_karta::DomovZPc::vedla_programu()
-                .or_else(|| crate::obraz_pouzivatela::domov_z_obrazu(&mut f))
+            crate::obraz_pouzivatela::domov_na_zapis(
+                nastavenie.pouzivatel,
+                nastavenie.pouzivatel_dlazdica.unwrap_or_default(),
+                || crate::obraz_pouzivatela::domov_z_obrazu(&mut f),
+                crate::domov_karta::DomovZPc::vedla_programu,
+            )
         } else {
             None
         };

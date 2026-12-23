@@ -321,7 +321,10 @@ pub struct SuhrnKluca {
     pub s3: bool,
     pub iptv: bool,
     pub obec: bool,
+    /// ikona dlaždice druhu obrazu (S3, **H389** pri „S2 + IPTV“ S2)
     pub ikona: bool,
+    /// **H389:** kľúč druhu „S2 + IPTV“ (`pouzivatel_dlazdica=s2`)
+    pub s2: bool,
 }
 
 /// **H372:** [`SuhrnKluca`] z 1. oddielu kľúča `koren` (SKLENIK.TXT, `API-TOKENY.TXT`, [`SUBOR_POLOHY`],
@@ -332,24 +335,28 @@ pub fn suhrn_kluca(koren: &Path) -> SuhrnKluca {
     let tokeny = citaj(crate::nastavenie_krabicky::SUBOR_TOKENOV)
         .map(|t| crate::obraz_pouzivatela::zluc_tokeny(&t, &Hodnoty::default()))
         .unwrap_or_default();
+    let z = sklenik_karta::NastavenieZariadenia::z_textu(&sklenik).0;
+    let s2 = z.pouzivatel_dlazdica == sklenik_karta::DlazdicaPouzivatela::S2;
     let ikona = std::fs::read(koren.join(crate::obraz_pouzivatela::SUBOR_DOMOVA))
         .ok()
         .and_then(|b| sklenik_korene::domov::Balik::z_bajtov(&b).ok())
-        .is_some_and(|b| b.s3.ikona.is_some());
+        .is_some_and(|b| if s2 { b.s2.ikona.is_some() } else { b.s3.ikona.is_some() });
     SuhrnKluca {
-        jazyk: sklenik_karta::NastavenieZariadenia::z_textu(&sklenik).0.jazyk.is_some(),
+        jazyk: z.jazyk.is_some(),
         s3: tokeny.hodnota("s3_adresa").is_some(),
         iptv: POLIA_IPTV.iter().any(|id| tokeny.hodnota(id).is_some()),
         obec: citaj(SUBOR_POLOHY).and_then(|t| kp::z_textu(&t)).is_some()
             || tokeny.hodnota("pocasie_obec").is_some(),
         ikona,
+        s2,
     }
 }
 
 /// **H372:** text súhrnu do okna („Na kľúči je: jazyk áno · S3 áno …“).
 pub fn text_suhrnu(j: crate::texty::Jazyk, s: &SuhrnKluca) -> String {
     let an = |b: bool| crate::texty::text(j, if b { "okno.kluc.ano" } else { "okno.kluc.nie" });
-    crate::texty::text(j, "okno.kluc.suhrn")
+    // H389: kľúč „S2 + IPTV“ – bez S3, ikona S2
+    crate::texty::text(j, if s.s2 { "okno.kluc.suhrn_s2" } else { "okno.kluc.suhrn" })
         .replace("{jazyk}", an(s.jazyk))
         .replace("{s3}", an(s.s3))
         .replace("{iptv}", an(s.iptv))
@@ -371,6 +378,23 @@ pub fn vystraha_chyba(j: crate::texty::Jazyk, s3: bool, iptv: bool) -> String {
         return String::new();
     }
     crate::texty::text(j, "okno.pouzivatel.chybajuce").replace("{polia}", &polia.join(", "))
+}
+
+/// **H389 – výstraha podľa druhu obrazu:** „Kinovna (S3) + IPTV“ ako [`vystraha_chyba`]; „S2 + IPTV“ je bez S3 –
+/// výstraha len pre chýbajúce IPTV.
+pub fn vystraha_chyba_druhu(
+    j: crate::texty::Jazyk,
+    d: sklenik_karta::DlazdicaPouzivatela,
+    s3: bool,
+    iptv: bool,
+) -> String {
+    match d {
+        sklenik_karta::DlazdicaPouzivatela::S3 => vystraha_chyba(j, s3, iptv),
+        sklenik_karta::DlazdicaPouzivatela::S2 if iptv => String::new(),
+        sklenik_karta::DlazdicaPouzivatela::S2 => {
+            crate::texty::text(j, "okno.pouzivatel.chybajuce_s2").into()
+        }
+    }
 }
 
 /// **H370:** obec zoznamu pre miesto z `POLOHA.TXT` (meno a súradnice na 0,1°) – okno ju ukáže ako „Obec (kraj)“,
@@ -861,8 +885,12 @@ mod skusky {
         let h = hodnoty_obrazu_pouzivatela(&setup, "https://example.org").unwrap();
         let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
         let obec = vyber_obce(OBCE, "Žilina (Žilinský kraj)").unwrap();
-        let volby =
-            op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
+        let volby = op::Volby {
+            hlasenia_von: true,
+            jazyk: Some("cs".into()),
+            poloha: obec.poloha(),
+            ..Default::default()
+        };
         op::uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         let z = op::nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
         (f, z)
@@ -1018,7 +1046,10 @@ mod skusky {
         );
         // súhrn po zápise (áno/nie, bez hodnôt) a výstraha pred zápisom
         let suhrn = suhrn_kluca(&d);
-        assert_eq!(suhrn, SuhrnKluca { jazyk: true, s3: true, iptv: true, obec: true, ikona: true });
+        assert_eq!(
+            suhrn,
+            SuhrnKluca { jazyk: true, s3: true, iptv: true, obec: true, ikona: true, s2: false }
+        );
         let t = text_suhrnu(crate::texty::Jazyk::Sk, &suhrn);
         assert_eq!(t, "Na kľúči je: jazyk áno · S3 áno · IPTV áno · obec áno · ikona S3 áno");
         assert!(!t.contains("example") && !t.contains("Žilina"));
@@ -1027,6 +1058,19 @@ mod skusky {
         let v = vystraha_chyba(crate::texty::Jazyk::Sk, false, false);
         assert!(v.starts_with("⚠ CHÝBA: adresa servera S3, IPTV"), "{v}");
         assert!(vystraha_chyba(crate::texty::Jazyk::En, true, false).contains("MISSING: IPTV"));
+        // H389: „S2 + IPTV“ – adresa S3 nechýba nikdy, IPTV áno; súhrn bez S3 a s ikonou S2
+        use sklenik_karta::DlazdicaPouzivatela as D;
+        for j in crate::texty::Jazyk::VSETKY {
+            assert!(vystraha_chyba_druhu(j, D::S2, false, true).is_empty());
+            let v = vystraha_chyba_druhu(j, D::S2, false, false);
+            assert!(v.starts_with('⚠') && v.contains("IPTV") && !v.contains("S3"), "{v}");
+            assert_eq!(vystraha_chyba_druhu(j, D::S3, false, false), vystraha_chyba(j, false, false));
+        }
+        let t = text_suhrnu(
+            crate::texty::Jazyk::Sk,
+            &SuhrnKluca { s2: true, iptv: true, ..SuhrnKluca::default() },
+        );
+        assert_eq!(t, "Na kľúči je: jazyk nie · IPTV áno · obec nie · ikona S2 nie");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1037,72 +1081,151 @@ mod skusky {
         v.split('+').map(str::trim).map(|c| c.parse::<i32>().unwrap_or_else(|_| konstanta(zdroj, c))).sum()
     }
 
-    /// **H370 – rozloženie záložky „Zápis karty“ bez okna** (tabuľka `ROZLOZENIE` v `okno.rs`, okno len vo Windows):
-    /// každý prvok je vnútri okna (šírka `SIRKA`, výška `VYSKA` s posunom `POSUN`) a žiadne dva sa neprekrývajú pri
-    /// 100 %, 125 % a 150 % – rovnaké zaokrúhlenie ako `skaluj` (nadol). Zoznamy (COMBOBOX) majú v tabuľke výšku
-    /// s ponukou; v okne sú vysoké ako riadok (28 bodov). Poradie tabulátora (poradie vytvorenia polí) ide zhora nadol.
-    #[test]
-    fn h370_rozlozenie_zapisu_bez_prekrytia() {
-        let zdroj = include_str!("okno.rs");
-        let (sirka, vyska, posun) =
-            (konstanta(zdroj, "SIRKA"), konstanta(zdroj, "VYSKA"), konstanta(zdroj, "POSUN"));
-        let zaciatok = zdroj.find("const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[").unwrap();
+    /// Tabuľka rozloženia `meno` zo zdrojového textu `okno.rs`: (prvok, [x, y, šírka, výška]); zoznamy (COMBOBOX) majú
+    /// v tabuľke výšku s ponukou – v okne sú vysoké ako riadok (28 bodov).
+    fn tabulka_rozlozenia(zdroj: &str, meno: &str) -> Vec<(String, [i32; 4])> {
+        let zaciatok = zdroj
+            .find(&format!("const {meno}: &[(i32, i32, i32, i32, i32)] = &["))
+            .unwrap_or_else(|| panic!("tabuľka {meno}"));
         let tabulka = &zdroj[zaciatok..zaciatok + zdroj[zaciatok..].find("\n];").unwrap()];
-        let zoznamy = ["ID_KARTA", "ID_OBEC_VYBER", "ID_JAZYK"];
-        let mut prvky: Vec<(String, [i32; 4])> = Vec::new();
+        let zoznamy = ["ID_KARTA", "ID_OBEC_VYBER", "ID_JAZYK", "ID_ULOHA", "ID_SYSTEM", "ID_SCHEMA"];
+        let mut prvky = Vec::new();
         for r in tabulka.lines().skip(1).map(str::trim).filter(|r| r.starts_with('(')) {
             let c: Vec<&str> =
                 r.trim_start_matches('(').trim_end_matches("),").split(',').map(str::trim).collect();
-            assert_eq!(c.len(), 5, "{r}");
+            assert_eq!(c.len(), 5, "{meno}: {r}");
             let n: Vec<i32> = c[1..].iter().map(|x| x.parse().unwrap()).collect();
             let v = if zoznamy.contains(&c[0]) { 28 } else { n[3] };
             prvky.push((c[0].to_string(), [n[0], n[1], n[2], v]));
         }
-        assert!(prvky.len() >= 35, "málo prvkov: {}", prvky.len());
-        for id in ["217", "218", "219", "ID_IPTV_ADRESA", "ID_IPTV_MENO", "ID_IPTV_HESLO", "ID_S3", "ID_OBEC"]
-        {
-            assert!(prvky.iter().any(|(p, _)| p == id), "{id} chýba v rozložení");
+        prvky
+    }
+
+    /// **H389 (nález Fable 23. 12., H370) – rozloženia okna Zapisovača bez okna** (okno len vo Windows): hlavná záložka
+    /// a všetky úlohy rozšíreného režimu – každý prvok vnútri okna (šírka `SIRKA`, výška `VYSKA` alebo
+    /// `VYSKA_ROZSIRENA` s posunom `POSUN`), žiadne dva sa neprekrývajú pri 100 %, 125 %, 150 %, 175 % a 200 % (rovnaké
+    /// zaokrúhlenie ako `skaluj` – nadol) a **okno má najviac 640 bodov** (pri 150 % na obrazovke 1920 × 1080 sa
+    /// zmestí aj s lištou okna). Na hlavnej záložke je len to, čo treba pri bežnom zápise; meno, Wi-Fi, server
+    /// zberača, zachovanie, 1 GiB, hybrid a obrazy sú v rozšírenom režime. Poradie tabulátora (poradie vytvorenia
+    /// polí) ide zhora nadol.
+    #[test]
+    fn h389_rozlozenia_bez_prekrytia_do_640() {
+        let zdroj = include_str!("okno.rs");
+        let (sirka, posun) = (konstanta(zdroj, "SIRKA"), konstanta(zdroj, "POSUN"));
+        let (vyska, rozsirena, setup) =
+            (konstanta(zdroj, "VYSKA"), konstanta(zdroj, "VYSKA_ROZSIRENA"), konstanta(zdroj, "VYSKA_SETUP"));
+        for (m, v) in [("VYSKA", vyska), ("VYSKA_ROZSIRENA", rozsirena), ("VYSKA_SETUP", setup)] {
+            assert!(v <= 640, "{m} = {v} bodov – okno sa pri 150 % na 1920 × 1080 nezmestí (najviac 640)");
         }
         let skaluj = |v: i32, dpi: i32| (v as i64 * dpi as i64 / 96) as i32;
-        for dpi in [96, 120, 144] {
-            let r: Vec<(&str, [i32; 4])> = prvky
-                .iter()
-                .map(|(p, [x, y, w, v])| {
-                    let (x, y) = (skaluj(*x, dpi), skaluj(*y + posun, dpi));
-                    (p.as_str(), [x, y, x + skaluj(*w, dpi), y + skaluj(*v, dpi)])
-                })
-                .collect();
-            for (p, [x0, y0, x1, y1]) in &r {
-                assert!(*x0 >= 0 && *y0 >= skaluj(posun, dpi), "{p} pri {dpi} DPI");
-                assert!(
-                    *x1 <= skaluj(sirka, dpi) && *y1 <= skaluj(vyska, dpi),
-                    "{p} pretečie okno pri {dpi} DPI"
-                );
+        for (meno, vyska) in [
+            ("ROZLOZENIE", vyska),
+            ("ROZSIRENE_ZAPIS", rozsirena),
+            ("ROZSIRENE_NAPAL", rozsirena),
+            ("ROZSIRENE_FORMAT", rozsirena),
+            ("ROZSIRENE_KONTROLA", rozsirena),
+        ] {
+            let prvky = tabulka_rozlozenia(zdroj, meno);
+            assert!(prvky.len() >= 14, "{meno}: málo prvkov ({})", prvky.len());
+            for id in ["ID_ZAPIS", "ID_ROZSIRENE", "ID_PRIEBEH", "ID_STAV"] {
+                assert!(prvky.iter().any(|(p, _)| p == id), "{meno}: {id} chýba");
             }
-            for (i, (a, ra)) in r.iter().enumerate() {
-                for (b, rb) in &r[i + 1..] {
-                    let prekryv = ra[0] < rb[2] && rb[0] < ra[2] && ra[1] < rb[3] && rb[1] < ra[3];
-                    assert!(!prekryv, "{a} a {b} sa prekrývajú pri {dpi} DPI: {ra:?} {rb:?}");
+            for dpi in [96, 120, 144, 168, 192] {
+                let r: Vec<(&str, [i32; 4])> = prvky
+                    .iter()
+                    .map(|(p, [x, y, w, v])| {
+                        let (x, y) = (skaluj(*x, dpi), skaluj(*y + posun, dpi));
+                        (p.as_str(), [x, y, x + skaluj(*w, dpi), y + skaluj(*v, dpi)])
+                    })
+                    .collect();
+                for (p, [x0, y0, x1, y1]) in &r {
+                    assert!(*x0 >= 0 && *y0 >= skaluj(posun, dpi), "{meno}: {p} pri {dpi} DPI");
+                    assert!(
+                        *x1 <= skaluj(sirka, dpi) && *y1 <= skaluj(vyska, dpi),
+                        "{meno}: {p} pretečie okno pri {dpi} DPI"
+                    );
+                }
+                for (i, (a, ra)) in r.iter().enumerate() {
+                    for (b, rb) in &r[i + 1..] {
+                        let prekryv = ra[0] < rb[2] && rb[0] < ra[2] && ra[1] < rb[3] && rb[1] < ra[3];
+                        assert!(!prekryv, "{meno}: {a} a {b} sa prekrývajú pri {dpi} DPI: {ra:?} {rb:?}");
+                    }
                 }
             }
         }
-        // poradie tabulátora: polia sa vytvárajú v poradí riadkov zhora nadol
+        // hlavná záložka: len to, čo treba pri bežnom zápise (vlastník 23. 12.)
+        let hlavna = tabulka_rozlozenia(zdroj, "ROZLOZENIE");
+        let ma = |t: &[(String, [i32; 4])], id: &str| t.iter().any(|(p, _)| p == id);
+        for id in [
+            "ID_OBRAZ",
+            "ID_VYBER",
+            "ID_KARTA",
+            "ID_OBNOV",
+            "ID_JAZYK",
+            "ID_S3",
+            "ID_IPTV_ADRESA",
+            "ID_IPTV_MENO",
+            "ID_IPTV_HESLO",
+            "ID_OBEC",
+            "ID_OBEC_VYBER",
+            "219",
+            "ID_POUZIVATEL",
+            "ID_ZAPIS",
+            "ID_PRIEBEH",
+            "ID_STAV",
+            "ID_ROZSIRENE",
+        ] {
+            assert!(ma(&hlavna, id), "hlavná záložka: {id} chýba");
+        }
+        let presunute = [
+            "ID_MENO",
+            "ID_WIFI",
+            "ID_HESLO",
+            "ID_ZBERAC",
+            "ID_ZACHOVAT",
+            "ID_PRVY_1GIB",
+            "ID_HYBRID",
+            "ID_OBRAZY",
+        ];
+        let zapis = tabulka_rozlozenia(zdroj, "ROZSIRENE_ZAPIS");
+        for id in presunute {
+            assert!(!ma(&hlavna, id), "hlavná záložka: {id} má byť v Rozšírené…");
+            assert!(ma(&zapis, id), "Rozšírené – zápis: {id} chýba");
+        }
+        assert!(!ma(&hlavna, "ID_PATA"), "päta na hlavnej záložke nie (je v Rozšírené…)");
+        assert!(
+            !zdroj.contains("ID_HLASENIA") && !zdroj.contains("ID_PRIBALIT"),
+            "hlásenia a pribalenie sú v okne „Pre používateľa“"
+        );
+        // H370: poradie riadkov – jazyk, S3, IPTV (používateľ a heslo v jednom riadku), obec, nápoveda pod ňou
+        let y = |id: &str| hlavna.iter().find(|(p, _)| p == id).unwrap().1[1];
+        assert!(y("ID_JAZYK") < y("ID_S3") && y("ID_S3") < y("ID_IPTV_ADRESA"));
+        assert!(y("ID_IPTV_ADRESA") < y("ID_IPTV_MENO") && y("ID_IPTV_MENO") == y("ID_IPTV_HESLO"));
+        assert!(y("ID_IPTV_HESLO") < y("ID_OBEC") && y("ID_OBEC") < y("219") && y("219") < y("ID_ZAPIS"));
+        // poradie tabulátora: polia sa vytvárajú v poradí riadkov zhora nadol (hlavná záložka, potom rozšírené)
         let tvorba = &zdroj[zdroj.find("pub fn spusti(").unwrap()..];
         let poradie = [
-            "(ID_MENO, false)",
+            "ID_KARTA);",
+            "ID_JAZYK);",
             "ID_S3);",
             "(ID_IPTV_ADRESA, false)",
             "ID_OBEC);",
             "ID_OBEC_VYBER);",
-            "ID_JAZYK);",
+            "(ID_MENO, false)",
+            "ID_ZBERAC);",
+            "ID_PRVY_1GIB);",
+            "ID_ZACHOVAT);",
+            "ID_ZAPIS);",
+            "ID_POUZIVATEL);",
+            "ID_ROZSIRENE);",
         ];
         let miesta: Vec<usize> =
             poradie.iter().map(|p| tvorba.find(p).unwrap_or_else(|| panic!("{p}"))).collect();
         assert!(miesta.windows(2).all(|m| m[0] < m[1]), "poradie tabulátora: {miesta:?}");
         assert!(tvorba.contains("[(ID_IPTV_ADRESA, false), (ID_IPTV_MENO, false), (ID_IPTV_HESLO, true)]"));
-        let y = |id: &str| prvky.iter().find(|(p, _)| p == id).unwrap().1[1];
-        assert!(y("ID_MENO") < y("ID_S3") && y("ID_S3") < y("ID_IPTV_ADRESA"));
-        assert!(y("ID_IPTV_ADRESA") < y("ID_IPTV_MENO") && y("ID_IPTV_MENO") == y("ID_IPTV_HESLO"));
-        assert!(y("ID_IPTV_HESLO") < y("ID_OBEC") && y("ID_OBEC") < y("219") && y("219") < y("ID_JAZYK"));
+        // okno „Pre používateľa“: predvolené voľby – opýtať sa na hlásenia áno, pribaliť áno, druh S3
+        assert!(zdroj.contains(
+            "hlasenia: true,\n                pribalit: true,\n                dlazdica: Dlazdica::S3,"
+        ));
     }
 }

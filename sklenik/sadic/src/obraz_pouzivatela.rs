@@ -7,9 +7,9 @@
 //!
 //! | súbor | obsah | kto ho použije |
 //! |---|---|---|
-//! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`] | KLÍČ: bez zberača, meraní, aktualizácií a S2, Hýfa len sleduje, predvolené časy šetriča |
+//! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`]; **H389** `pouzivatel_dlazdica=s3\|s2` (druh obrazu) | KLÍČ: bez zberača, meraní a aktualizácií vlastníka, Hýfa len sleduje, predvolené časy šetriča; dlaždica S3 alebo S2 |
 //! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
-//! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel, ako `_domov` vedľa programu) |
+//! | [`SUBOR_DOMOVA`] | meno a ikona **jednej** dlaždice (H165, **H389** podľa druhu obrazu): (A) „Kinovna (S3) + IPTV“ – len S3 z `_domov\S3` (bez neho Kinovna), (B) „S2 + IPTV“ – len S2 z `_domov\S2` | Zapisovač pri zápise obrazu (na 2. oddiel) – **má prednosť** pred `_domov` priečinka meraní ([`domov_na_zapis`]) |
 //! | **H384** `S3OZNAC.TXT`, `S3KRAJIN.TXT` | označenia S3 a krajiny pôvodu zo zberača tohto PC ([`crate::pribalenie`], pole „Pribaliť údaje z tohto PC“) | KLÍČ pri prvom štarte – prevezme a zmaže |
 //!
 //! **H384:** šetriče (výber pre krabičku z `_setrice`) idú na **2. oddiel obrazu** (`ORCHIDEA/PAMAT/SETRICE/`, zoznam
@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use sklenik_korene::{domov as kd, oddiel, poloha as kp};
 
 use crate::nastavenie_krabicky::{self as nk, Hodnoty};
+use sklenik_karta::DlazdicaPouzivatela as Dlazdica;
 
 /// Balík `_domov` (len S3) v koreni 1. oddielu obrazu u používateľa (meno 8.3 – prečíta ho `sklenik_karta::citaj_subor`).
 pub const SUBOR_DOMOVA: &str = "DOMOVS3.BAL";
@@ -61,9 +62,40 @@ pub fn priecinok_vyberu(obraz: Option<&Path>) -> Option<PathBuf> {
     obraz.and_then(Path::parent).filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
 }
 
-/// Balík len so S3 (S2 v obraze u používateľa nikdy).
+/// Balík len so S3 (druh obrazu „Kinovna (S3) + IPTV“ – S2 v ňom nikdy).
 pub fn len_s3(b: &kd::Balik) -> kd::Balik {
     kd::Balik { s2: kd::Polozka::default(), s3: b.s3.clone() }
+}
+
+/// **H389:** balík len so S2 (druh obrazu „S2 + IPTV“ – S3 v ňom nikdy).
+pub fn len_s2(b: &kd::Balik) -> kd::Balik {
+    kd::Balik { s2: b.s2.clone(), s3: kd::Polozka::default() }
+}
+
+/// **H389:** balík len s dlaždicou druhu obrazu `d` ([`len_s3`], [`len_s2`]).
+pub fn balik_druhu(b: &kd::Balik, d: Dlazdica) -> kd::Balik {
+    match d {
+        Dlazdica::S3 => len_s3(b),
+        Dlazdica::S2 => len_s2(b),
+    }
+}
+
+/// **H389:** meno dlaždice druhu obrazu do riadkov okna („S3“, „S2“).
+pub fn meno_dlazdice(d: Dlazdica) -> &'static str {
+    match d {
+        Dlazdica::S3 => "S3",
+        Dlazdica::S2 => "S2",
+    }
+}
+
+/// **H389 – hodnoty `API-TOKENY.TXT` podľa druhu obrazu:** „S2 + IPTV“ je bez S3 – adresa servera S3 do obrazu
+/// nejde (ani z karty Setup, ani z okna); „Kinovna (S3) + IPTV“ bez zmeny.
+pub fn hodnoty_druhu(h: &Hodnoty, d: Dlazdica) -> Hodnoty {
+    let mut h = h.clone();
+    if d == Dlazdica::S2 {
+        h.0.retain(|(k, _)| *k != "s3_adresa");
+    }
+    h
 }
 
 /// **Voľby okna pre obraz u používateľa:** H357 otázka na hlásenia chýb; **H370** jazyk krabičky (kód `cs`, `sk`,
@@ -77,17 +109,20 @@ pub struct Volby {
     /// **H384:** pribaliť súkromné údaje z priečinka meraní (zoznamy, krajiny, šetriče – [`crate::pribalenie`]);
     /// `None` = nie (súbory z predošlej prípravy sa z 1. oddielu zmažú)
     pub pribalit: Option<PathBuf>,
+    /// **H389:** druh obrazu – dlaždica S3 (Kinovna, predvolené) alebo S2 (`pouzivatel_dlazdica=` v SKLENIK.TXT)
+    pub dlazdica: Dlazdica,
 }
 
 impl std::fmt::Debug for Volby {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Volby(hlasenia_von {}, jazyk {:?}, obec {}, pribaliť {})",
+            "Volby(hlasenia_von {}, jazyk {:?}, obec {}, pribaliť {}, dlaždica {})",
             self.hlasenia_von,
             self.jazyk,
             self.poloha.is_some(),
-            self.pribalit.is_some()
+            self.pribalit.is_some(),
+            self.dlazdica.kod()
         )
     }
 }
@@ -102,21 +137,27 @@ impl Volby {
 
 /// **Text `SKLENIK.TXT` obrazu u používateľa:** pôvodný bez riadkov `zberac=`, `rezim=` a `hlasenia_von=` (a pri
 /// zvolenom jazyku `jazyk=`), na konci poznámka, `rezim=pouzivatel`, **H357** `hlasenia_von=ano|nie` (pole okna „Pri
-/// prvom štarte sa opýtať na hlásenia chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva) a **H370**
-/// `jazyk=`.
+/// prvom štarte sa opýtať na hlásenia chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva), **H389**
+/// `pouzivatel_dlazdica=s3|s2` (druh obrazu) a **H370** `jazyk=`.
 pub fn text_nastavenia(povodny: &str, volby: &Volby) -> String {
     let mut t: String = povodny
         .lines()
         .filter(|r| {
             let k = r.trim().split('=').next().unwrap_or("").trim();
-            k != "zberac" && k != "rezim" && k != "hlasenia_von" && (volby.jazyk.is_none() || k != "jazyk")
+            k != "zberac"
+                && k != "rezim"
+                && k != "hlasenia_von"
+                && k != sklenik_karta::KLUC_DLAZDICE
+                && (volby.jazyk.is_none() || k != "jazyk")
         })
         .map(|r| format!("{r}\n"))
         .collect();
     t += &format!(
-        "# obraz u používateľa (H340)\nrezim={}\nhlasenia_von={}\n",
+        "# obraz u používateľa (H340)\nrezim={}\nhlasenia_von={}\n{}={}\n",
         sklenik_karta::REZIM_POUZIVATEL,
-        if volby.hlasenia_von { "ano" } else { "nie" }
+        if volby.hlasenia_von { "ano" } else { "nie" },
+        sklenik_karta::KLUC_DLAZDICE,
+        volby.dlazdica.kod()
     );
     if let Some(j) = &volby.jazyk {
         t += &format!("jazyk={j}\n");
@@ -144,19 +185,22 @@ pub struct ZObrazu {
     /// **H372:** polia `API-TOKENY.TXT` s hodnotou v obraze (len mená) – pri zápise kľúča ich hodnota z okna prepíše,
     /// len keď ich používateľ v okne zmenil ([`crate::kluc_pouzivatela::ponechaj_z_obrazu`])
     pub polia: Vec<&'static str>,
+    /// **H389:** druh obrazu (`pouzivatel_dlazdica=`; chýba = S3)
+    pub dlazdica: Dlazdica,
 }
 
 impl std::fmt::Debug for ZObrazu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ZObrazu(jazyk {}, hlasenia_von {}, obec {}, S3 {}, IPTV {}, polia {:?})",
+            "ZObrazu(jazyk {}, hlasenia_von {}, obec {}, S3 {}, IPTV {}, polia {:?}, dlaždica {})",
             self.jazyk,
             self.hlasenia_von,
             self.poloha.is_some(),
             self.s3_adresa.is_some(),
             self.iptv,
-            self.polia
+            self.polia,
+            self.dlazdica.kod()
         )
     }
 }
@@ -185,6 +229,7 @@ pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
         iptv_meno: tokeny.hodnota("iptv_meno").map(str::to_string),
         iptv_heslo: tokeny.hodnota("iptv_heslo").is_some(),
         polia: tokeny.vyplnene(),
+        dlazdica: z.pouzivatel_dlazdica,
     })
 }
 
@@ -397,15 +442,42 @@ fn zapis_zdroj_ikony<F: Read + Write + Seek>(f: &mut F, zaklad: u64, unix_s: i64
     oddiel::zapis_do_korena(f, zaklad, SUBOR_ZDROJOV, Some(t.as_bytes()), unix_s).map(|_| ())
 }
 
-/// **Balík `_domov` z obrazu u používateľa** ([`SUBOR_DOMOVA`]) – Zapisovač ho pri zápise použije, keď vedľa neho nie
-/// je priečinok `_domov` ani `domov`. Bez súboru alebo neplatný → `None`.
+/// **Balík `_domov` z obrazu u používateľa** ([`SUBOR_DOMOVA`]) – **H389:** len dlaždica druhu obrazu
+/// (`pouzivatel_dlazdica=` v jeho SKLENIK.TXT: S3 alebo S2, druhá nikdy). Bez súboru alebo neplatný → `None`.
 pub fn domov_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<crate::domov_karta::DomovZPc> {
+    let dlazdica = sklenik_karta::citaj_nastavenie(f)
+        .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.pouzivatel_dlazdica)
+        .unwrap_or_default();
     let d = sklenik_karta::citaj_subor(f, SUBOR_DOMOVA).ok()?;
-    let b = len_s3(&kd::Balik::z_bajtov(&d).ok()?);
+    let b = balik_druhu(&kd::Balik::z_bajtov(&d).ok()?, dlazdica);
     Some(crate::domov_karta::DomovZPc {
         odtlacok: b.odtlacok(),
         popis_balika: format!("{} (z obrazu u používateľa)", b.popis()),
         balik: b,
+    })
+}
+
+/// **H389 – balík `_domov` na zápis obrazu** (`vykonaj_s`, „Zapísať“):
+/// - **obraz u používateľa** (`pouzivatel`): balík z obrazu ([`domov_z_obrazu`] – len dlaždica jeho druhu) **má
+///   prednosť** pred `_domov` priečinka meraní; bez neho (obraz pred H372) z priečinka meraní len dlaždica druhu
+///   `dlazdica` (prázdna → nič). S2 z priečinka meraní sa tak na kľúč „Kinovna (S3) + IPTV“ nikdy nezapíše;
+/// - **bežný obraz** (krabičky vlastníka): `_domov` z priečinka meraní ako doteraz (H165), bez neho balík z obrazu.
+pub fn domov_na_zapis(
+    pouzivatel: bool,
+    dlazdica: Dlazdica,
+    z_obrazu: impl FnOnce() -> Option<crate::domov_karta::DomovZPc>,
+    z_pc: impl FnOnce() -> Option<crate::domov_karta::DomovZPc>,
+) -> Option<crate::domov_karta::DomovZPc> {
+    if !pouzivatel {
+        return z_pc().or_else(z_obrazu);
+    }
+    z_obrazu().or_else(|| {
+        let b = balik_druhu(&z_pc()?.balik, dlazdica);
+        (!b.prazdny()).then(|| crate::domov_karta::DomovZPc {
+            odtlacok: b.odtlacok(),
+            popis_balika: format!("{} (z priečinka meraní, len {})", b.popis(), meno_dlazdice(dlazdica)),
+            balik: b,
+        })
     })
 }
 
@@ -417,6 +489,8 @@ pub fn prenes_rezim(n: &mut sklenik_karta::Nastavenie, text_obrazu: Option<&str>
         n.pouzivatel = true;
         // H357: súhlas s hláseniami chýb z obrazu (okno ho pri zápise nemení)
         n.hlasenia_von = n.hlasenia_von.or(z.hlasenia_von);
+        // H389: druh obrazu (dlaždica S3 alebo S2) ostáva z obrazu
+        n.pouzivatel_dlazdica = n.pouzivatel_dlazdica.or(Some(z.pouzivatel_dlazdica));
     }
 }
 
@@ -431,8 +505,9 @@ fn zaciatok_prveho<R: Read + Seek>(f: &mut R) -> Result<u64, String> {
 }
 
 /// **Pripraví obraz u používateľa** `ciel` zo `zdroj` (`.img` alebo ZIP): `setup` = hodnoty karty Setup (IPTV …),
-/// `adresa_s3` = pole okna (prázdne = z karty Setup alebo nič), `domov` = balík `_domov` vedľa Zapisovača. Chyba je
-/// text bez hodnôt.
+/// `adresa_s3` = pole okna (prázdne = z karty Setup alebo nič), `domov` = balík `_domov` priečinka meraní (H389: do
+/// obrazu len dlaždica druhu `volby.dlazdica`; „S2 + IPTV“ bez adresy S3 – [`hodnoty_druhu`]). Chyba je text bez
+/// hodnôt.
 pub fn priprav(
     zdroj: &Path,
     ciel: &Path,
@@ -444,11 +519,16 @@ pub fn priprav(
 ) -> Result<Pripravene, String> {
     // 1. hodnoty – tvar sa overí skôr, než sa čokoľvek kopíruje
     // H370: bez Wi-Fi a bez obce karty Setup – obec platí len z hlavnej záložky (POLOHA.TXT pri zápise kľúča)
-    let h = crate::kluc_pouzivatela::hodnoty_obrazu_pouzivatela(setup, adresa_s3)?;
+    let h = hodnoty_druhu(
+        &crate::kluc_pouzivatela::hodnoty_obrazu_pouzivatela(setup, adresa_s3)?,
+        volby.dlazdica,
+    );
     let tokeny = nk::text_tokenov(&h)?;
     if ciel == zdroj {
         return Err("nový obraz musí mať iné meno ako pôvodný".into());
     }
+    // H389: „S2 + IPTV“ bez mena a ikony S2 v priečinku meraní – nič sa nekopíruje
+    over_domov_druhu(domov, volby.dlazdica)?;
     // H357: háčik jadra H262 a miesto na 2. oddiele – skôr, než sa čokoľvek kopíruje
     let mut kontroly = {
         let (cesta, docasny) = crate::zip::priprav_obraz(zdroj)
@@ -499,6 +579,20 @@ pub fn priprav(
     Ok(Pripravene { obraz: ciel.to_path_buf(), riadky })
 }
 
+/// **H389:** druh „S2 + IPTV“ potrebuje meno alebo ikonu S2 z `_domov\S2` priečinka meraní (predvolená dlaždica S2
+/// nie je); druh „Kinovna (S3) + IPTV“ vždy (bez `_domov` predvolená Kinovna). Chyba = text pre okno.
+pub fn over_domov_druhu(domov: Option<&crate::domov_karta::DomovZPc>, d: Dlazdica) -> Result<(), String> {
+    if d == Dlazdica::S2 && domov.is_none_or(|x| len_s2(&x.balik).prazdny()) {
+        return Err(format!(
+            "druh „S2 + IPTV“: v priečinku meraní nie je {}\\S2 s menom a ikonou S2 – nič sa nepripravilo (vyberte \
+             „Kinovna (S3) + IPTV“ alebo doplňte {}\\S2)",
+            kd::PRIECINOK,
+            kd::PRIECINOK
+        ));
+    }
+    Ok(())
+}
+
 /// Úprava otvoreného obrazu (súbor alebo pamäť v skúškach): SKLENIK.TXT, API-TOKENY.TXT, balík `_domov`; potom
 /// kontrola čítaním. Vráti riadky bez hodnôt.
 pub fn uprav<F: Read + Write + Seek>(
@@ -509,6 +603,7 @@ pub fn uprav<F: Read + Write + Seek>(
     unix_s: i64,
 ) -> Result<Vec<String>, String> {
     let hlasenia_von = volby.hlasenia_von;
+    over_domov_druhu(domov, volby.dlazdica)?;
     let mut riadky = Vec::new();
     let povodny =
         sklenik_karta::citaj_nastavenie(f).map_err(|e| format!("nie je to obraz ORCHIDEA OS: {e}"))?;
@@ -519,6 +614,7 @@ pub fn uprav<F: Read + Write + Seek>(
             pouzivatel: true,
             hlasenia_von: Some(hlasenia_von),
             jazyk: volby.jazyk.clone(),
+            pouzivatel_dlazdica: Some(volby.dlazdica),
             ..Default::default()
         };
         zaplaty = sklenik_karta::zaplaty_nastavenia(f, &n.text());
@@ -526,7 +622,13 @@ pub fn uprav<F: Read + Write + Seek>(
     for z in zaplaty? {
         f.seek(SeekFrom::Start(z.posun)).and_then(|_| f.write_all(&z.data)).map_err(|e| e.to_string())?;
     }
-    riadky.push("SKLENIK.TXT: rezim=pouzivatel (bez zberača a meraní, aktualizácie z podpísaného kanála H350, bez S2)".into());
+    riadky.push(format!(
+        "SKLENIK.TXT: rezim=pouzivatel (bez zberača a meraní, aktualizácie z podpísaného kanála H350), {}={} \
+         (dlaždica {} + IPTV, H389)",
+        sklenik_karta::KLUC_DLAZDICE,
+        volby.dlazdica.kod(),
+        meno_dlazdice(volby.dlazdica)
+    ));
     riadky.push(format!(
         "SKLENIK.TXT: hlasenia_von={} (pri prvom štarte sa opýtať na hlásenia chýb – súhlas len na krabičke, H364)",
         if hlasenia_von { "ano" } else { "nie" }
@@ -538,10 +640,15 @@ pub fn uprav<F: Read + Write + Seek>(
     } else {
         riadky.push(format!("{}: nič vyplnené – nezapísané", nk::SUBOR_TOKENOV));
     }
-    match domov.map(|d| len_s3(&d.balik)).filter(|b| !b.prazdny()) {
+    match domov.map(|d| balik_druhu(&d.balik, volby.dlazdica)).filter(|b| !b.prazdny()) {
         Some(b) => {
             oddiel::zapis_do_korena(f, zaklad, SUBOR_DOMOVA, Some(&b.do_bajtov()), unix_s)?;
-            riadky.push(format!("meno a ikona S3: {} · odtlačok {}", b.popis(), kd::kratky(&b.odtlacok())));
+            riadky.push(format!(
+                "meno a ikona {}: {} · odtlačok {}",
+                meno_dlazdice(volby.dlazdica),
+                b.popis(),
+                kd::kratky(&b.odtlacok())
+            ));
         }
         // H372: bez `_domov` predvolená dlaždica S3 (Kinovna) – kamarát má vždy meno a ikonu S3
         None => {
@@ -637,6 +744,14 @@ mod skusky {
         // H357: súhlas len z poľa okna, riadok raz
         assert!(t.contains("hlasenia_von=nie\n") && t.matches("hlasenia_von=").count() == 1);
         assert!(text_nastavenia("", &Volby::hlasenia(true)).contains("hlasenia_von=ano\n"));
+        // H389: druh obrazu raz, starý riadok preč
+        assert!(t.contains("\npouzivatel_dlazdica=s3\n"), "{t}");
+        let b = Volby { dlazdica: Dlazdica::S2, ..Volby::default() };
+        let t = text_nastavenia("meno=a\npouzivatel_dlazdica=s3\n", &b);
+        assert!(
+            t.contains("\npouzivatel_dlazdica=s2\n") && t.matches("pouzivatel_dlazdica=").count() == 1,
+            "{t}"
+        );
     }
 
     /// IPTV z obrazu ostane, keď kamarát pri zápise zadá len adresu S3; neznáme riadky sa zahodia.
@@ -935,6 +1050,7 @@ mod skusky {
             iptv_meno: Some("m".into()),
             iptv_heslo: true,
             polia: Vec::new(),
+            dlazdica: Dlazdica::S3,
         };
         assert_eq!(iptv_do_okna(&z), Some(["http://iptv.example".to_string(), "m".to_string()]));
         for k in napovedy_iptv(Some(&z)).into_iter().chain(napovedy_iptv(None)) {
@@ -964,8 +1080,13 @@ mod skusky {
         )
         .unwrap();
         let t = nk::text_tokenov(&h).unwrap().unwrap();
-        let volby =
-            Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
+        let volby = Volby {
+            hlasenia_von: true,
+            jazyk: Some("cs".into()),
+            poloha: obec.poloha(),
+            pribalit: None,
+            dlazdica: Dlazdica::S3,
+        };
         let r = uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         assert!(
             r.iter().any(|r| r.contains("jazyk=cs")) && r.iter().any(|r| r.contains("POLOHA.TXT")),
@@ -1020,5 +1141,172 @@ mod skusky {
             let spat = kl::obec_z_polohy(kl::OBCE, &p).unwrap();
             assert_eq!((spat.obec.as_str(), spat.poloha()), (o.obec.as_str(), Some(p)));
         }
+    }
+
+    /// Balík `_domov` priečinka meraní s menom a ikonou S2 aj S3 (skúšky H389).
+    fn balik_s2_s3(meno_s2: &str, meno_s3: &str) -> crate::domov_karta::DomovZPc {
+        let mut b = kd::Balik::default();
+        b.s2.text = Some(format!("meno={meno_s2}\n"));
+        b.s2.ikona =
+            Some((kd::DruhIkony::Png, include_bytes!("../../../cudzie/kinovna/icon-256.png").to_vec()));
+        b.s3.text = Some(format!("meno={meno_s3}\n"));
+        crate::domov_karta::DomovZPc { odtlacok: b.odtlacok(), popis_balika: String::new(), balik: b }
+    }
+
+    /// **H389 – dva druhy obrazu u používateľa:** (A) „Kinovna (S3) + IPTV“ má v obraze len balík S3 a
+    /// `pouzivatel_dlazdica=s3`; (B) „S2 + IPTV“ len balík S2 (meno a ikona z `_domov\S2`) a `pouzivatel_dlazdica=s2`,
+    /// bez adresy S3. B bez S2 v priečinku meraní → chyba, nič sa nezmení. Okno pri výbere obrazu druh prečíta späť.
+    #[test]
+    fn h389_druhy_obrazu_a_b() {
+        let domov = balik_s2_s3("Druhá", "Server domácnosti");
+        let h = crate::kluc_pouzivatela::hodnoty_kluca(
+            &hodnoty(&[("iptv_adresa", "http://iptv.example:8080"), ("iptv_meno", "m"), ("iptv_heslo", "h")]),
+            "server.example:8096",
+            None,
+        )
+        .unwrap();
+        // (A)
+        let mut a = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let t = nk::text_tokenov(&hodnoty_druhu(&h, Dlazdica::S3)).unwrap().unwrap();
+        let r = uprav(&mut a, Some(&t), Some(&domov), &Volby::default(), 1_797_000_000).unwrap();
+        assert!(r.iter().any(|r| r.contains("pouzivatel_dlazdica=s3")), "{r:?}");
+        let text_a = sklenik_karta::citaj_nastavenie(&mut a).unwrap();
+        assert!(text_a.lines().any(|r| r == "pouzivatel_dlazdica=s3"), "{text_a}");
+        let ba = kd::Balik::z_bajtov(&sklenik_karta::citaj_subor(&mut a, SUBOR_DOMOVA).unwrap()).unwrap();
+        assert_eq!(
+            (ba.s2.clone(), ba.s3.meno().as_deref()),
+            (kd::Polozka::default(), Some("Server domácnosti"))
+        );
+        assert_eq!(nacitaj_z_obrazu(&mut a).unwrap().dlazdica, Dlazdica::S3);
+        // (B)
+        let mut b = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let hb = hodnoty_druhu(&h, Dlazdica::S2);
+        assert_eq!(hb.hodnota("s3_adresa"), None, "S2 + IPTV je bez S3");
+        assert!(hb.hodnota("iptv_adresa").is_some());
+        let t = nk::text_tokenov(&hb).unwrap().unwrap();
+        let vb = Volby { dlazdica: Dlazdica::S2, ..Volby::default() };
+        let r = uprav(&mut b, Some(&t), Some(&domov), &vb, 1_797_000_000).unwrap();
+        assert!(
+            r.iter().any(|r| r.contains("pouzivatel_dlazdica=s2"))
+                && r.iter().any(|r| r.contains("ikona S2"))
+        );
+        assert!(r.iter().all(|r| !r.contains("Druhá")), "bez mien: {r:?}");
+        let text_b = sklenik_karta::citaj_nastavenie(&mut b).unwrap();
+        assert!(text_b.lines().any(|r| r == "pouzivatel_dlazdica=s2"), "{text_b}");
+        assert_eq!(text_b.matches("pouzivatel_dlazdica=").count(), 1);
+        let bb = kd::Balik::z_bajtov(&sklenik_karta::citaj_subor(&mut b, SUBOR_DOMOVA).unwrap()).unwrap();
+        assert_eq!(bb.s3, kd::Polozka::default(), "len S2");
+        assert_eq!(bb.s2.meno().as_deref(), Some("Druhá"));
+        assert!(bb.s2.ikona.is_some());
+        assert!(sklenik_karta::citaj_subor(&mut b, SUBOR_ZDROJOV).is_err(), "Kinovna v obraze B nie je");
+        let tok = String::from_utf8(sklenik_karta::citaj_subor(&mut b, "API-TO~1.TXT").unwrap()).unwrap();
+        assert!(
+            tok.lines().any(|r| r == "s3_adresa=") && !tok.contains("server.example"),
+            "S3 prázdne: {tok}"
+        );
+        assert!(tok.contains("iptv_adresa=http://iptv.example:8080"));
+        let zb = nacitaj_z_obrazu(&mut b).unwrap();
+        assert_eq!((zb.dlazdica, zb.s3_adresa.as_deref()), (Dlazdica::S2, None));
+        assert_eq!(domov_z_obrazu(&mut b).unwrap().balik, len_s2(&domov.balik));
+        // B z obrazu A (ten istý súbor znova) – S3 balík preč, riadok raz
+        uprav(&mut a, None, Some(&domov), &vb, 1_797_000_000).unwrap();
+        let t = sklenik_karta::citaj_nastavenie(&mut a).unwrap();
+        assert_eq!(t.matches("pouzivatel_dlazdica=").count(), 1);
+        assert_eq!(domov_z_obrazu(&mut a).unwrap().balik.s3, kd::Polozka::default());
+        // B bez S2 v priečinku meraní: chyba, obraz sa nezmení
+        let mut c = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let povodny = c.get_ref().clone();
+        let mut len_s3_pc = domov.clone();
+        len_s3_pc.balik = len_s3(&domov.balik);
+        for d in [None, Some(&len_s3_pc)] {
+            let e = uprav(&mut c, None, d, &vb, 0).unwrap_err();
+            assert!(e.contains("_domov\\S2") && e.contains("nič sa nepripravilo"), "{e}");
+            assert!(c.get_ref() == &povodny, "obraz sa nezmenil");
+        }
+        // zápis obrazu B prenesie druh (okno ho nemení)
+        let mut n = sklenik_karta::Nastavenie::z_argumentov(["meno=obyvacka"].into_iter()).unwrap();
+        prenes_rezim(&mut n, Some(&text_b));
+        assert_eq!(n.pouzivatel_dlazdica, Some(Dlazdica::S2));
+        assert!(n.text().contains("\npouzivatel_dlazdica=s2\n"));
+    }
+
+    /// **H389 – zápis obrazu pre používateľa:** `_domov` (S2 + S3) v priečinku meraní na kľúč nejde – balík z obrazu má
+    /// prednosť (pri A len S3 z obrazu, pri B len S2 z obrazu); obraz bez balíka (pred H372) dostane z priečinka
+    /// meraní len dlaždicu svojho druhu. Bežný obraz (krabičky vlastníka) ostáva ako H165: celý `_domov` z PC. Súbory,
+    /// ktoré Zapisovač zapíše na 2. oddiel kľúča (`subory_pre_obraz`), nesú len S3 z obrazu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h389_zapis_pouzivatela_len_s3_z_obrazu() {
+        use crate::domov_karta::{self as dk, DomovZPc};
+        let d = std::env::temp_dir().join(format!("sadic-h389-zapis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for (a, meno) in [("S2", "Druhá z PC"), ("S3", "Server z PC")] {
+            std::fs::create_dir_all(d.join("_domov").join(a)).unwrap();
+            std::fs::write(d.join("_domov").join(a).join("APLIKACIA.TXT"), format!("meno={meno}\n")).unwrap();
+        }
+        let z_pc = || DomovZPc::z_adresara(&d);
+        let pc = z_pc().unwrap();
+        assert!(!pc.balik.s2.text.is_none() && !pc.balik.s3.text.is_none(), "_domov na PC má S2 aj S3");
+        // obraz A s vlastným balíkom S3
+        let mut a = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        uprav(&mut a, None, Some(&balik_s2_s3("Druhá", "Kinovna obrazu")), &Volby::default(), 0).unwrap();
+        let t = sklenik_karta::citaj_nastavenie(&mut a).unwrap();
+        let mut n = sklenik_karta::Nastavenie::z_argumentov(["jazyk=sk"].into_iter()).unwrap();
+        prenes_rezim(&mut n, Some(&t));
+        assert!(n.pouzivatel);
+        let v = domov_na_zapis(
+            n.pouzivatel,
+            n.pouzivatel_dlazdica.unwrap_or_default(),
+            || domov_z_obrazu(&mut a),
+            z_pc,
+        )
+        .expect("balík na kľúč");
+        assert_eq!(v.balik.s2, kd::Polozka::default(), "S2 z priečinka meraní na kľúč nejde");
+        assert_eq!(v.balik.s3.meno().as_deref(), Some("Kinovna obrazu"), "S3 z obrazu, nie z PC");
+        // presne to, čo pôjde na 2. oddiel kľúča
+        let pamat = d.join("karta");
+        for (cesta, obsah) in dk::subory_pre_obraz(Some(&v)).unwrap() {
+            let c = cesta.split('/').fold(pamat.clone(), |p, x| p.join(x));
+            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+            std::fs::write(c, obsah).unwrap();
+        }
+        let na_karte = kd::citaj_pamat(
+            &kd::PAMAT_NA_KARTE.split('/').filter(|x| !x.is_empty()).fold(pamat, |p, x| p.join(x)),
+        )
+        .expect("pamäť DOMOV na 2. oddiele")
+        .0;
+        assert_eq!(na_karte.s2, kd::Polozka::default());
+        assert_eq!(na_karte.s3.meno().as_deref(), Some("Kinovna obrazu"));
+        // obraz B – len S2 z obrazu
+        let mut b = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        let vb = Volby { dlazdica: Dlazdica::S2, ..Volby::default() };
+        uprav(&mut b, None, Some(&balik_s2_s3("Druhá obrazu", "x")), &vb, 0).unwrap();
+        let v = domov_na_zapis(true, Dlazdica::S2, || domov_z_obrazu(&mut b), z_pc).unwrap();
+        assert_eq!(
+            (v.balik.s2.meno().as_deref(), v.balik.s3.clone()),
+            (Some("Druhá obrazu"), kd::Polozka::default())
+        );
+        // obraz u používateľa bez balíka (pred H372): z PC len dlaždica druhu
+        let v = domov_na_zapis(true, Dlazdica::S3, || None, z_pc).unwrap();
+        assert_eq!(
+            (v.balik.s2.clone(), v.balik.s3.meno().as_deref()),
+            (kd::Polozka::default(), Some("Server z PC"))
+        );
+        assert!(v.popis_balika.contains("len S3"), "{}", v.popis_balika);
+        let v = domov_na_zapis(true, Dlazdica::S2, || None, z_pc).unwrap();
+        assert_eq!(v.balik.s3, kd::Polozka::default());
+        assert!(domov_na_zapis(true, Dlazdica::S3, || None, || None).is_none());
+        // bežný obraz (krabičky vlastníka): celý `_domov` z PC ako doteraz, bez neho balík z obrazu
+        let v = domov_na_zapis(false, Dlazdica::S3, || domov_z_obrazu(&mut a), z_pc).unwrap();
+        assert_eq!(v.balik, pc.balik);
+        let v = domov_na_zapis(false, Dlazdica::S3, || domov_z_obrazu(&mut a), || None).unwrap();
+        assert_eq!(v.balik.s3.meno().as_deref(), Some("Kinovna obrazu"));
+        // zdroj zápisu (main.rs, vykonaj_s) volá práve túto funkciu
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains("crate::obraz_pouzivatela::domov_na_zapis("),
+            "vykonaj_s používa domov_na_zapis"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

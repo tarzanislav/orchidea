@@ -7,9 +7,11 @@ krabičke** (H364: otázka pri prvom štarte alebo Nastavenia → Hlásenia chý
 
 ## Súhlas – otázka pri prvom štarte (H364, vlastník + nezávislý poradca 22. 12. 2026)
 
-1. **Zapisovač** (obraz „Pre používateľa“): pole **„Pri prvom štarte sa opýtať na hlásenia chýb“** (predvolene
-   nezaškrtnuté) → `hlasenia_von=ano` v `SKLENIK.TXT`. **Tento riadok súhlas nedáva** – len zapne otázku.
-   Vlastník súhlas nikdy nedáva.
+1. **Zapisovač** (obraz „Pre používateľa“): pole **„Pri prvom štarte sa opýtať na hlásenia chýb“** – **H389:**
+   v okne, ktoré „Pre používateľa“ otvorí, **predvolene zaškrtnuté** (krabička sa pri prvom štarte raz opýta;
+   pred H389 bolo na hlavnej záložke predvolene nezaškrtnuté) → `hlasenia_von=ano` v `SKLENIK.TXT`. **Tento
+   riadok súhlas nedáva** – len zapne otázku; hlásenia ostávajú vypnuté, kým človek na krabičke nepovie „Áno“.
+   Vlastník súhlas nikdy nedáva. Pri „Zapísať“ ostáva hodnota z obrazu (okno ju nemení).
 2. **Úplne prvý štart** krabičky (PID 1, `rezim=pouzivatel`, `hlasenia_von=ano`, na krabičke ešte nikto
    neodpovedal): Domov **raz** ukáže otázku (najskôr 20 s po štarte, mimo filmu, nie cez iný panel – poistka
    horúčavy, bez siete, klon, oprava karty; keď ju iný panel prekryje, vráti sa po ňom):

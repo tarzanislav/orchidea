@@ -468,6 +468,43 @@ pub struct Nastavenie {
     /// **H357, H364:** pri prvom štarte sa opýtať na hlásenia chýb (`hlasenia_von=ano|nie`) – píše sa len pri obraze
     /// u používateľa; súhlas nedáva (ten je len voľba na krabičke).
     pub hlasenia_von: Option<bool>,
+    /// **H389:** druh obrazu u používateľa – dlaždica na Domove (`pouzivatel_dlazdica=s3|s2`, [`DlazdicaPouzivatela`]);
+    /// píše sa len pri obraze u používateľa (`None` = [`DlazdicaPouzivatela::S3`]).
+    pub pouzivatel_dlazdica: Option<DlazdicaPouzivatela>,
+}
+
+/// **H389 – druh obrazu u používateľa** (vlastník 23. 12. 19:30): ktorá súkromná aplikácia má na Domove kľúča dlaždicu.
+/// Riadok `pouzivatel_dlazdica=s3|s2` v `SKLENIK.TXT` (kľúč [`KLUC_DLAZDICE`]); chýba = [`DlazdicaPouzivatela::S3`]
+/// (obrazy pred H389). Meno a ikonu dlaždice nesie balík `_domov` obrazu (Zapisovač) – len tej jednej aplikácie.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlazdicaPouzivatela {
+    /// (A) „Kinovna (S3) + IPTV“ – ako pred H389.
+    #[default]
+    S3,
+    /// (B) „S2 + IPTV“ – len dlaždica S2 (meno a ikona z `_domov\S2`), bez S3.
+    S2,
+}
+
+/// **H389:** kľúč riadka druhu obrazu u používateľa v `SKLENIK.TXT`.
+pub const KLUC_DLAZDICE: &str = "pouzivatel_dlazdica";
+
+impl DlazdicaPouzivatela {
+    /// Hodnota v `SKLENIK.TXT` (`s3`, `s2`).
+    pub fn kod(self) -> &'static str {
+        match self {
+            DlazdicaPouzivatela::S3 => "s3",
+            DlazdicaPouzivatela::S2 => "s2",
+        }
+    }
+
+    /// Rozbor hodnoty (`s3`, `s2`, aj veľkými písmenami); iné → `None`.
+    pub fn z_kodu(v: &str) -> Option<DlazdicaPouzivatela> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "s3" => Some(DlazdicaPouzivatela::S3),
+            "s2" => Some(DlazdicaPouzivatela::S2),
+            _ => None,
+        }
+    }
 }
 
 /// **H340 – obraz u používateľa** (kľúč rodiny kamaráta vlastníka): riadok `rezim=pouzivatel` v `SKLENIK.TXT`. Zapíše
@@ -525,9 +562,16 @@ impl Nastavenie {
                     )
                 }
                 "rezim" => return Err(format!("rezim: len {REZIM_POUZIVATEL}")),
+                // H389: druh obrazu u používateľa (dlaždica S3 alebo S2)
+                KLUC_DLAZDICE => {
+                    n.pouzivatel_dlazdica = Some(
+                        DlazdicaPouzivatela::z_kodu(v.as_deref().unwrap_or(""))
+                            .ok_or_else(|| format!("{KLUC_DLAZDICE}: s3 alebo s2"))?,
+                    )
+                }
                 _ => {
                     return Err(format!(
-                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola, rezim, hlasenia_von)"
+                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola, rezim, hlasenia_von, {KLUC_DLAZDICE})"
                     ));
                 }
             }
@@ -599,6 +643,8 @@ impl Nastavenie {
             t += &format!("# obraz u používateľa (H340)\nrezim={REZIM_POUZIVATEL}\n");
             // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nie
             t += &format!("hlasenia_von={}\n", if self.hlasenia_von == Some(true) { "ano" } else { "nie" });
+            // H389: druh obrazu u používateľa – vždy výslovne (chýba = s3)
+            t += &format!("{KLUC_DLAZDICE}={}\n", self.pouzivatel_dlazdica.unwrap_or_default().kod());
         }
         // H340: obraz u používateľa nemá kľúč domácnosti – krabička nič neposiela zberaču
         if let Some(k) = self.zberac.as_ref().filter(|_| !self.pouzivatel) {
@@ -713,6 +759,10 @@ pub struct NastavenieZariadenia {
     /// šifrované súhrny a kritické chyby vlastníkovi, `docs/hlasenia-pouzivatel.md`). Do šablóny sa nepíše (4 KB) –
     /// píše ho Zapisovač pri obraze u používateľa.
     pub hlasenia_von: Option<bool>,
+    /// **H389** – druh obrazu u používateľa (`pouzivatel_dlazdica=s3|s2`, [`DlazdicaPouzivatela`]): dlaždica S3
+    /// (Kinovna) alebo S2 na Domove kľúča. Chýba = S3 (obrazy pred H389). Píše ho Zapisovač pri obraze u používateľa;
+    /// do šablóny sa nepíše (4 KB).
+    pub pouzivatel_dlazdica: DlazdicaPouzivatela,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
     /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
@@ -1181,6 +1231,12 @@ impl NastavenieZariadenia {
                     Some(a) => n.hlasenia_von = Some(a),
                     None if v.is_empty() => n.hlasenia_von = None,
                     None => upozornenia.push(format!("riadok {}: hlasenia_von má byť ano alebo nie", i + 1)),
+                },
+                // H389: druh obrazu u používateľa (prázdne = s3)
+                KLUC_DLAZDICE => match DlazdicaPouzivatela::z_kodu(v) {
+                    Some(d) => n.pouzivatel_dlazdica = d,
+                    None if v.is_empty() => n.pouzivatel_dlazdica = DlazdicaPouzivatela::S3,
+                    None => upozornenia.push(format!("riadok {}: {KLUC_DLAZDICE} má byť s3 alebo s2", i + 1)),
                 },
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
@@ -1721,6 +1777,7 @@ mod skusky {
             rola: None,
             pouzivatel: false,
             hlasenia_von: None,
+            pouzivatel_dlazdica: None,
         };
         let mut text = n.text();
         assert!(text.contains("meranie=nie\n"));
@@ -1773,6 +1830,7 @@ mod skusky {
             rola: Some(ROLY.iter().max_by_key(|r| r.len()).unwrap().to_string()),
             pouzivatel: false,
             hlasenia_von: None,
+            pouzivatel_dlazdica: None,
         }
         .text();
         assert!(najdlhsie.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", najdlhsie.len());
@@ -2013,6 +2071,7 @@ mod skusky {
             rola: None,
             pouzivatel: true,
             hlasenia_von: Some(true),
+            pouzivatel_dlazdica: Some(DlazdicaPouzivatela::S2),
         };
         let t = n.text();
         let miesto = include_bytes!("../../boot/sklenik.txt").len();
@@ -2044,6 +2103,50 @@ mod skusky {
         assert_eq!(u.len(), 1);
         let n = Nastavenie::z_argumentov(["rezim=pouzivatel", "hlasenia_von=ano"].into_iter()).unwrap();
         assert_eq!(n.hlasenia_von, Some(true));
+    }
+
+    /// **H389:** druh obrazu u používateľa – Zapisovač píše `pouzivatel_dlazdica=s3|s2` (len pri obraze u používateľa,
+    /// vždy výslovne), krabička ho prečíta; chýba aj prázdne = S3, neplatná hodnota = upozornenie a S3.
+    #[test]
+    fn h389_dlazdica_pouzivatela() {
+        let t = Nastavenie { pouzivatel: true, ..Nastavenie::default() }.text();
+        assert!(t.contains("\npouzivatel_dlazdica=s3\n"), "{t}");
+        let (z, u) = NastavenieZariadenia::z_textu(&t);
+        assert!(u.is_empty(), "{u:?}");
+        assert_eq!(z.pouzivatel_dlazdica, DlazdicaPouzivatela::S3);
+        let n = Nastavenie {
+            pouzivatel: true,
+            pouzivatel_dlazdica: Some(DlazdicaPouzivatela::S2),
+            ..Nastavenie::default()
+        };
+        let t = n.text();
+        assert!(t.contains("\npouzivatel_dlazdica=s2\n") && t.matches("pouzivatel_dlazdica=").count() == 1);
+        let (z, u) = NastavenieZariadenia::z_textu(&t);
+        assert!(u.is_empty(), "{u:?}");
+        assert!(z.pouzivatel);
+        assert_eq!(z.pouzivatel_dlazdica, DlazdicaPouzivatela::S2);
+        // krabička vlastníka riadok nedostane
+        let t =
+            Nastavenie { pouzivatel_dlazdica: Some(DlazdicaPouzivatela::S2), ..Nastavenie::default() }.text();
+        assert!(!t.contains("pouzivatel_dlazdica="));
+        // chýba, prázdne, veľké písmená, neplatné
+        assert_eq!(
+            NastavenieZariadenia::z_textu("rezim=pouzivatel\n").0.pouzivatel_dlazdica,
+            DlazdicaPouzivatela::S3
+        );
+        let (z, u) = NastavenieZariadenia::z_textu("pouzivatel_dlazdica=\n");
+        assert_eq!((z.pouzivatel_dlazdica, u.len()), (DlazdicaPouzivatela::S3, 0));
+        assert_eq!(
+            NastavenieZariadenia::z_textu("pouzivatel_dlazdica=S2\n").0.pouzivatel_dlazdica,
+            DlazdicaPouzivatela::S2
+        );
+        let (z, u) = NastavenieZariadenia::z_textu("pouzivatel_dlazdica=s4\n");
+        assert_eq!((z.pouzivatel_dlazdica, u.len()), (DlazdicaPouzivatela::S3, 1));
+        // príkazový riadok Zapisovača
+        let n = Nastavenie::z_argumentov(["rezim=pouzivatel", "pouzivatel_dlazdica=s2"].into_iter()).unwrap();
+        assert_eq!(n.pouzivatel_dlazdica, Some(DlazdicaPouzivatela::S2));
+        assert!(Nastavenie::z_argumentov(["pouzivatel_dlazdica=s1"].into_iter()).is_err());
+        assert_eq!(DlazdicaPouzivatela::z_kodu(DlazdicaPouzivatela::S2.kod()), Some(DlazdicaPouzivatela::S2));
     }
 
     /// **H347:** úspory siete na linke predvolene vypnuté, `siet_uspora=ano` ich vráti; `siet_rychlost=100` pevný

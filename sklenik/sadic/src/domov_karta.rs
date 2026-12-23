@@ -13,7 +13,8 @@
 //! | „Pripraviť hybrid“ | 2. oddiel s hybridom (písmeno disku) |
 //! | karta „Nastavenie krabičky“ – zápis na kartu | 2. oddiel tej istej karty (číslo disku), bez neho `DOMOV\` na 1. oddiele |
 //!
-//! - `_domov` sa hľadá **len vedľa Zapisovača** (adresár programu = priečinok meraní); nie je → nič sa nezapíše
+//! - `_domov` sa hľadá v priečinku meraní: vedľa Zapisovača, **H389:** inak v priečinku zberača meraní (príkaz Po
+//!   spustení, `priecinok=` zberača – [`crate::pribalenie::najdi_priecinok_merani`]); nie je → nič sa nezapíše
 //!   (riadok „z priečinka meraní nie“). Výber súborov, limity a pravidlo ikony sú v KORENIACH
 //!   ([`sklenik_korene::domov::zo_priecinka`]) – rovnaký balík a odtlačok ako zo zberača, nič vlastné.
 //! - Na karte je už rovnaký odtlačok → nič sa nezapisuje. Prázdny `_domov` („nič“) → prázdny balík, ako zo zberača
@@ -53,10 +54,10 @@ impl DomovZPc {
         Some(DomovZPc { odtlacok: z.balik.odtlacok(), popis_balika: z.popis(), balik: z.balik })
     }
 
-    /// Balík z priečinka `_domov` vedľa Zapisovača (adresár programu = priečinok meraní).
+    /// Balík z priečinka `_domov` priečinka meraní – **H389:** vedľa Zapisovača, inak podľa zberača meraní
+    /// ([`crate::pribalenie::priecinok_merani`] – príkaz Po spustení, `priecinok=` zberača); len čítanie.
     pub fn vedla_programu() -> Option<DomovZPc> {
-        let exe = std::env::current_exe().ok()?;
-        DomovZPc::z_adresara(exe.parent()?)
+        DomovZPc::z_adresara(&crate::pribalenie::priecinok_merani()?)
     }
 
     /// „meno a ikona S2/S3: z priečinka meraní áno – <popis balíka> · odtlačok 1a2b3c4d“ (bez mien a obsahu).

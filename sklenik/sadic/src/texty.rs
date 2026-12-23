@@ -133,9 +133,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.podtitul_rozsirene",
-        "Rozšířené: ISO, formátování a kontrola karet",
-        "Rozšírené: ISO, formátovanie a kontrola kariet",
-        "Advanced: ISO, formatting and card check",
+        "Rozšířené: volby zápisu, ISO, formátování a kontrola karet",
+        "Rozšírené: voľby zápisu, ISO, formátovanie a kontrola kariet",
+        "Advanced: write options, ISO, formatting and card check",
     ),
     (
         "okno.podtitul_setup",
@@ -254,7 +254,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H263: zachovať nastavenia pri prepísaní karty; záložné rozloženie prvého oddielu 1 GiB
     ("okno.zachovat", "Zachovat nastavení karty", "Zachovať nastavenia karty", "Keep the card's settings"),
     // H357, H364: obraz pre používateľa – krabička sa pri prvom štarte opýta na hlásenia chýb (súhlas sa dáva na
-    // krabičke, nie tu) – predvolene nezaškrtnuté
+    // krabičke, nie tu); H389: v okne „Pre používateľa“, predvolene zaškrtnuté (krabička sa raz opýta, H364)
     (
         "okno.hlasenia_von",
         "Při prvním startu se zeptat na hlášení chyb",
@@ -266,18 +266,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Přibalit údaje z tohoto PC (seznamy, země, spořiče) – obraz je soukromý",
         "Pribaliť údaje z tohto PC (zoznamy, krajiny, šetriče) – obraz je súkromný",
         "Include data from this PC (lists, countries, screensavers) – the image is private",
-    ),
-    (
-        "okno.pouzivatel.hlasenia_ano",
-        "ano (krabička se při prvním startu zeptá; souhlas se dává na krabičce)",
-        "áno (krabička sa pri prvom štarte opýta; súhlas sa dáva na krabičke)",
-        "yes (the box asks at first start; consent is given on the box)",
-    ),
-    (
-        "okno.pouzivatel.hlasenia_nie",
-        "ne (krabička se nezeptá, nic neposílá)",
-        "nie (krabička sa neopýta, nič neposiela)",
-        "no (the box does not ask, sends nothing)",
     ),
     ("okno.prvy_1gib", "1. oddíl jen 1 GiB", "1. oddiel len 1 GiB", "1st partition 1 GiB only"),
     ("okno.zapisat", "Zapsat", "Zapísať", "Write"),
@@ -308,6 +296,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.krok.co_sa_stane", "2   Co se stane", "2   Čo sa stane", "2   What will happen"),
     ("okno.krok.disk", "3   Disk", "3   Disk", "3   Drive"),
     ("okno.krok.moznosti", "4   Možnosti", "4   Možnosti", "4   Options"),
+    // H389: meno, Wi-Fi, server zberača, zachovanie, 1 GiB, hybrid a zostavenie obrazov – z hlavnej záložky sem
+    (
+        "okno.uloha.zapis",
+        "Zapsat obraz ORCHIDEA OS – další volby (jméno, Wi-Fi, server sběrače, hybrid, obrazy)",
+        "Zapísať obraz ORCHIDEA OS – ďalšie voľby (meno, Wi-Fi, server zberača, hybrid, obrazy)",
+        "Write an ORCHIDEA OS image – more options (name, Wi-Fi, measurement server, hybrid, images)",
+    ),
+    ("okno.krok.obraz_zapis", "2   Obraz ORCHIDEA OS", "2   Obraz ORCHIDEA OS", "2   ORCHIDEA OS image"),
+    ("okno.krok.karta_3", "3   Karta", "3   Karta", "3   Card"),
     (
         "okno.uloha.napal",
         "Vypálit ISO nebo obraz disku (Linux, Windows, jiné systémy)",
@@ -801,25 +798,111 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("okno.obrazy", "Sestavit obrazy", "Zostaviť obrazy", "Build images"),
     // H340: obraz pre používateľa
     ("okno.pouzivatel", "Pro uživatele", "Pre používateľa", "For a user"),
+    // H389: okno „Pre používateľa“ – druh obrazu, otázka na hlásenia chýb a pribalenie údajov z PC
     (
-        "okno.pouzivatel.potvrd",
-        "Zapisovač z vybraného obrazu připraví nový soubor:\n{obraz}\n\nObraz u uživatele: bez sběrače, měření a \
-         aktualizací, bez S2, Hýfa jen sleduje; spořič po 5 min, vypnutí obrazu po 2 h. Do obrazu: {polia} (IPTV a \
-         server S3 z této záložky, ostatní ze záložky Nastavení krabičky), jméno a ikona S3: {domov}, otázka na hlášení chyb: {hlasenia}, jazyk \
-         krabičky: {jazyk}, obec pro počasí: {obec}.\n\n\
-         ⚠ V obrazu bude heslo IPTV – je to soukromý soubor: nesdílejte ho veřejně, dejte ho jen tomu, pro koho je. \
-         Pokračovat?",
-        "Zapisovač z vybraného obrazu pripraví nový súbor:\n{obraz}\n\nObraz u používateľa: bez zberača, meraní a \
-         aktualizácií, bez S2, Hýfa len sleduje; šetrič po 5 min, vypnutie obrazu po 2 h. Do obrazu: {polia} (IPTV a \
-         server S3 z tejto záložky, ostatné zo záložky Nastavenie krabičky), meno a ikona S3: {domov}, otázka na hlásenia chýb: {hlasenia}, jazyk \
-         krabičky: {jazyk}, obec pre počasie: {obec}.\n\n\
-         ⚠ V obraze bude heslo IPTV – je to súkromný súbor: nezdieľajte ho verejne, dajte ho len tomu, pre koho je. \
-         Pokračovať?",
-        "The Writer prepares a new file from the selected image:\n{obraz}\n\nImage for a user: no collector, \
-         measurements or updates, no S2, Hýfa only watches; screen saver after 5 min, picture off after 2 h. Into the \
-         image: {polia} (IPTV and S3 server from this tab, the rest from the Box settings tab), S3 name and icon: {domov}, error reports \
-         question: {hlasenia}, box language: {jazyk}, town for the weather: {obec}.\n\n⚠ The image will contain the IPTV password – it is a private file: do not \
-         share it publicly, give it only to the person it is for. Continue?",
+        "okno.volby.nadpis",
+        "Pro uživatele – druh obrazu a volby",
+        "Pre používateľa – druh obrazu a voľby",
+        "For a user – image kind and options",
+    ),
+    (
+        "okno.volby.text",
+        "Zapisovač z vybraného obrazu připraví nový soubor:\n{obraz}\n\nDo obrazu: {polia}; dlaždice na Domově: \
+         {dlazdica}; jazyk krabičky: {jazyk}; obec pro počasí: {obec}. Obraz u uživatele: bez sběrače a měření, Hýfa \
+         jen sleduje; spořič po 5 min, vypnutí obrazu po 2 h.\n\n⚠ V obrazu bude heslo IPTV – je to soukromý soubor: \
+         nesdílejte ho veřejně, dejte ho jen tomu, pro koho je.",
+        "Zapisovač z vybraného obrazu pripraví nový súbor:\n{obraz}\n\nDo obrazu: {polia}; dlaždica na Domove: \
+         {dlazdica}; jazyk krabičky: {jazyk}; obec pre počasie: {obec}. Obraz u používateľa: bez zberača a meraní, Hýfa \
+         len sleduje; šetrič po 5 min, vypnutie obrazu po 2 h.\n\n⚠ V obraze bude heslo IPTV – je to súkromný súbor: \
+         nezdieľajte ho verejne, dajte ho len tomu, pre koho je.",
+        "The Writer prepares a new file from the selected image:\n{obraz}\n\nInto the image: {polia}; tile on Home: \
+         {dlazdica}; box language: {jazyk}; town for the weather: {obec}. Image for a user: no collector or \
+         measurements, Hýfa only watches; screen saver after 5 min, picture off after 2 h.\n\n⚠ The image will contain \
+         the IPTV password – it is a private file: do not share it publicly, give it only to the person it is for.",
+    ),
+    ("okno.volby.druh", "Druh obrazu:", "Druh obrazu:", "Image kind:"),
+    (
+        "okno.volby.druh_s3",
+        "Kinovna (S3) + IPTV – jako dosud",
+        "Kinovna (S3) + IPTV – ako doteraz",
+        "Kinovna (S3) + IPTV – as before",
+    ),
+    (
+        "okno.volby.druh_s2",
+        "S2 + IPTV – jen dlaždice S2 (jméno a ikona z _domov\\S2), bez S3",
+        "S2 + IPTV – len dlaždica S2 (meno a ikona z _domov\\S2), bez S3",
+        "S2 + IPTV – only the S2 tile (name and icon from _domov\\S2), no S3",
+    ),
+    ("okno.volby.pripravit", "Připravit obraz", "Pripraviť obraz", "Prepare image"),
+    (
+        "okno.volby.dlazdica_s3",
+        "S3 – jméno a ikona z _domov\\S3",
+        "S3 – meno a ikona z _domov\\S3",
+        "S3 – name and icon from _domov\\S3",
+    ),
+    (
+        "okno.volby.dlazdica_kinovna",
+        "S3 – předvolená Kinovna (ve složce měření není _domov\\S3)",
+        "S3 – predvolená Kinovna (v priečinku meraní nie je _domov\\S3)",
+        "S3 – default Kinovna (no _domov\\S3 in the measurement folder)",
+    ),
+    (
+        "okno.volby.dlazdica_s2",
+        "S2 – jméno a ikona z _domov\\S2",
+        "S2 – meno a ikona z _domov\\S2",
+        "S2 – name and icon from _domov\\S2",
+    ),
+    (
+        "okno.volby.dlazdica_s2_chyba",
+        "S2 – CHYBÍ: ve složce měření není _domov\\S2 (obraz se nepřipraví)",
+        "S2 – CHÝBA: v priečinku meraní nie je _domov\\S2 (obraz sa nepripraví)",
+        "S2 – MISSING: no _domov\\S2 in the measurement folder (the image will not be prepared)",
+    ),
+    (
+        "okno.volby.bez_s2_v_obraze",
+        "⚠ Vybraný obraz je „bez S2“ – aplikace S2 na klíči nebude. Pro „S2 + IPTV“ vyberte obraz „se S2“.\n\n",
+        "⚠ Vybraný obraz je „bez S2“ – aplikácia S2 na kľúči nebude. Pre „S2 + IPTV“ vyberte obraz „so S2“.\n\n",
+        "⚠ The selected image is “without S2” – the S2 app will not be on the key. For “S2 + IPTV” pick the image \
+         “with S2”.\n\n",
+    ),
+    (
+        "okno.pouzivatel.chybajuce_s2",
+        "⚠ CHYBÍ: IPTV – u kamaráda IPTV nebude. Doplňte ho, nebo pokračujte jen pokud je to záměr.\n\n",
+        "⚠ CHÝBA: IPTV – u kamaráta IPTV nebude. Doplňte ho, alebo pokračujte len ak je to zámer.\n\n",
+        "⚠ MISSING: IPTV – there will be no IPTV at your friend's. Fill it in, or continue only if this is \
+         intended.\n\n",
+    ),
+    // H389: priečinok meraní sa hľadá sám – v okne len odkiaľ (nikdy cesta)
+    (
+        "okno.merania.vedla",
+        "Složka měření: vedle Zapisovače",
+        "Priečinok meraní: vedľa Zapisovača",
+        "Measurement folder: next to the Writer",
+    ),
+    (
+        "okno.merania.zberac",
+        "Složka měření: podle sběrače",
+        "Priečinok meraní: podľa zberača",
+        "Measurement folder: from the collector",
+    ),
+    (
+        "okno.merania.nie",
+        "Složka měření: nenašla se",
+        "Priečinok meraní: nenašiel sa",
+        "Measurement folder: not found",
+    ),
+    // H389: po zápise kľúča pre používateľa – čo ďalej
+    (
+        "okno.hotovo.dalsi_kluc",
+        "Hotovo. Další klíč: vyměňte klíč, Obnovit, vyberte ho a Zapsat (Pro uživatele už není potřeba).",
+        "Hotovo. Ďalší kľúč: vymeňte kľúč, Obnoviť, vyberte ho a Zapísať (Pre používateľa už netreba).",
+        "Done. Next key: swap the key, Refresh, select it and Write (For a user is no longer needed).",
+    ),
+    (
+        "okno.kluc.suhrn_s2",
+        "Na klíči je: jazyk {jazyk} · IPTV {iptv} · obec {obec} · ikona S2 {ikona}",
+        "Na kľúči je: jazyk {jazyk} · IPTV {iptv} · obec {obec} · ikona S2 {ikona}",
+        "On the key: language {jazyk} · IPTV {iptv} · town {obec} · S2 icon {ikona}",
     ),
     ("okno.pouzivatel.nic", "nic", "nič", "nothing"),
     // H370: obec v obraze pre používateľa a IPTV už zadané v obraze
@@ -837,13 +920,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // H377: heslo IPTV v obraze sa nikdy neukazuje – len viditeľné potvrdenie, že tam je
     ("okno.napoveda.iptv_heslo_v_obraze", "●●●●●● (v obrazu)", "●●●●●● (v obraze)", "●●●●●● (in the image)"),
-    ("okno.pouzivatel.domov_ano", "ano (_domov)", "áno (_domov)", "yes (_domov)"),
-    (
-        "okno.pouzivatel.domov_nie",
-        "předvolené (Kinovna) – vedle Zapisovače není _domov",
-        "predvolené (Kinovna) – vedľa Zapisovača nie je _domov",
-        "default (Kinovna) – there is no _domov next to the Writer",
-    ),
     (
         "okno.pouzivatel.chybajuce",
         "⚠ CHYBÍ: {polia} – u kamaráda se krabička zeptá na adresu S3 a IPTV nebude. Doplňte je, nebo pokračujte \
@@ -883,15 +959,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.pouzivatel.ako_zapisat",
-        "Tento obraz je už vybraný a jeho nastavení (jazyk, obec, hlášení chyb, S3, IPTV) jsou v okně: vložte klíč, \
-         vyberte ho v seznamu a stiskněte Zapsat. Co v okně nezměníte, zůstane z obrazu. Soubor je soukromý (heslo \
-         IPTV).",
-        "Tento obraz je už vybraný a jeho nastavenia (jazyk, obec, hlásenia chýb, S3, IPTV) sú v okne: vložte kľúč, \
-         vyberte ho v zozname a stlačte Zapísať. Čo v okne nezmeníte, ostane z obrazu. Súbor je súkromný (heslo \
-         IPTV).",
-        "This image is already selected and its settings (language, town, error reports, S3, IPTV) are in the \
-         window: insert the key, pick it in the list and press Write. What you do not change in the window stays \
-         from the image. The file is private (IPTV password).",
+        "Tento obraz je už vybraný a jeho nastavení (jazyk, obec, S3, IPTV) jsou v okně; druh obrazu a otázka na \
+         hlášení chyb jsou v obrazu. Vložte klíč, vyberte ho v seznamu a stiskněte Zapsat – „Pro uživatele“ už není \
+         potřeba. Co v okně nezměníte, zůstane z obrazu. Soubor je soukromý (heslo IPTV).",
+        "Tento obraz je už vybraný a jeho nastavenia (jazyk, obec, S3, IPTV) sú v okne; druh obrazu a otázka na \
+         hlásenia chýb sú v obraze. Vložte kľúč, vyberte ho v zozname a stlačte Zapísať – „Pre používateľa“ už \
+         netreba. Čo v okne nezmeníte, ostane z obrazu. Súbor je súkromný (heslo IPTV).",
+        "This image is already selected and its settings (language, town, S3, IPTV) are in the window; the image \
+         kind and the error reports question are in the image. Insert the key, pick it in the list and press Write – \
+         “For a user” is no longer needed. What you do not change in the window stays from the image. The file is \
+         private (IPTV password).",
     ),
     (
         "okno.obrazy.stare",

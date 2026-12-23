@@ -1,7 +1,13 @@
 //! Okno SADIČA pre Windows 11 – jednoduché ako Raspberry Pi Imager: 1. obraz, 2. karta, 3. nastavenie,
 //! tlačidlo **Zapísať** a ukazovateľ priebehu. Tlačidlo **Rozšírené…** prepne okno do pokročilého
-//! režimu: napálenie ISO (Linux, Windows …) s rozborom a kontrolným súčtom, čisté formátovanie
+//! režimu: **H389** zápis obrazu s ďalšími voľbami (meno, Wi-Fi, server zberača, zachovanie, 1 GiB, hybrid,
+//! zostavenie obrazov), napálenie ISO (Linux, Windows …) s rozborom a kontrolným súčtom, čisté formátovanie
 //! (FAT32/exFAT, MBR/GPT) a kontrola falošnej kapacity. Súbor sa dá do okna aj pretiahnuť myšou.
+//!
+//! **H389 (vlastník 23. 12.: „veľa zbytočných vecí“, „maximálna automatizácia, aby som sa necyklil“):** hlavná
+//! záložka má len to, čo treba pri bežnom zápise (obraz, karta, jazyk, S3, IPTV, obec, Zapísať, Pre používateľa);
+//! voľby obrazu pre používateľa (druh obrazu, otázka na hlásenia chýb, pribalenie údajov z PC) sú v okne, ktoré
+//! „Pre používateľa“ otvorí ([`okno_volieb`]); priečinok meraní sa nájde sám ([`crate::pribalenie::najdi_priecinok_merani`]).
 //!
 //! Vlastné väzby na user32, gdi32, comctl32 a comdlg32 (prvky okna Windows – platforma); hlavička je
 //! nakreslená vlastným písmom STONKA. Zápis beží vo vlastnom vlákne a do okna posiela priebeh.
@@ -21,7 +27,7 @@ use crate::platforma;
 use crate::texty::{self, Trojica as _};
 use crate::{Faza, Uloha, iso, sha256};
 use orchidea_pismo::{Pismo, Platno};
-use sklenik_karta::{Nastavenie, navrhni_meno};
+use sklenik_karta::{DlazdicaPouzivatela as Dlazdica, Nastavenie, navrhni_meno};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -207,6 +213,12 @@ unsafe extern "system" {
     fn GetSysColorBrush(index: i32) -> isize;
     fn GetSysColor(index: i32) -> u32;
     fn FillRect(hdc: isize, r: *const Rect, stetec: isize) -> i32;
+    // H389: okno „Pre používateľa“ – výška textu, poloha nad hlavným oknom, zameranie
+    fn GetDC(h: Hwnd) -> isize;
+    fn ReleaseDC(h: Hwnd, hdc: isize) -> i32;
+    fn DrawTextW(hdc: isize, text: *const u16, dlzka: i32, r: *mut Rect, format: u32) -> i32;
+    fn GetWindowRect(h: Hwnd, r: *mut Rect) -> i32;
+    fn SetFocus(h: Hwnd) -> Hwnd;
 }
 
 #[link(name = "gdi32")]
@@ -245,6 +257,7 @@ unsafe extern "system" {
     fn SetTextColor(hdc: isize, farba: u32) -> u32;
     fn SetBkColor(hdc: isize, farba: u32) -> u32;
     fn CreateSolidBrush(farba: u32) -> isize;
+    fn SelectObject(hdc: isize, o: isize) -> isize;
 }
 
 // H69: tmavý režim (Windows: Nastavenia – Prispôsobenie – Farby – Tmavý)
@@ -364,6 +377,8 @@ const WM_SIET: u32 = WM_APP + 4;
 const WM_OBRAZY: u32 = WM_APP + 5;
 /// H340: obraz pre používateľa je pripravený (výsledok vo [`VYSLEDOK_POUZIVATELA`]).
 const WM_POUZIVATEL: u32 = WM_APP + 6;
+/// **H389:** skúška okna „Pre používateľa“ v CI (`SADIC_SKUSKA_VOLBY`).
+const WM_SKUSKA_VOLBY: u32 = WM_APP + 7;
 const WS_GROUP: u32 = 0x0002_0000;
 const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const BS_AUTORADIOBUTTON: u32 = 0x9;
@@ -418,12 +433,8 @@ const ID_OBEC: i32 = 135;
 const ID_OBEC_VYBER: i32 = 136;
 /// H340: „Pripraviť obraz pre používateľa“ – IPTV (karta Setup) a adresa S3 do nového súboru `…-pouzivatel.img`.
 const ID_POUZIVATEL: i32 = 137;
-/// **H357, H364:** „Pri prvom štarte sa opýtať na hlásenia chýb“ – do obrazu pre používateľa (`hlasenia_von=`),
-/// predvolene nie; súhlas sám dáva až človek na krabičke.
-const ID_HLASENIA: i32 = 138;
-/// **H384:** „Pribaliť údaje z tohto PC (zoznamy, krajiny, šetriče) – obraz je súkromný“ – do obrazu pre používateľa
-/// ([`crate::pribalenie`]), predvolene áno.
-const ID_PRIBALIT: i32 = 139;
+// **H389:** „Pri prvom štarte sa opýtať na hlásenia chýb“ (H357, H364) a „Pribaliť údaje z tohto PC“ (H384) sú
+// v okne „Pre používateľa“ ([`okno_volieb`], prvky `ID_V_…`) – na hlavnej záložke nie.
 /// **H370:** IPTV na hlavnej záložke (nápisy 217, 218) – server Xtream alebo zoznam M3U, používateľ, heslo v poradí
 /// [`kl::POLIA_IPTV`]; to isté nastavenie ako polia karty Setup (zrkadlí [`zrkadli_iptv`]). Nápis 219 pod obcou.
 const ID_IPTV_ADRESA: i32 = 142;
@@ -455,22 +466,23 @@ const ID_S_POLE: i32 = 700;
 const SIRKA: i32 = 600;
 /// Posun obsahu záložky „Zápis karty“ pod pás záložiek (H69).
 const POSUN: i32 = 36;
-/// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Pri prvom štarte sa opýtať na hlásenia chýb“ (H364).
-/// H370: o 22 bodov (IPTV v dvoch riadkoch, Wi-Fi a heslo v jednom, nápoveda pod obcou, riadky po 32 bodoch) –
-/// tlačidlá zápisu ostanú pri 150 % na obrazovke 1920 × 1080 (spodok 640 bodov + lišta okna).
-/// H384: o riadok „Pribaliť údaje z tohto PC“.
-const VYSKA: i32 = 742 + POSUN;
-/// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
-const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
+/// **H389:** celé okno najviac 640 bodov (pri 150 % na obrazovke 1920 × 1080 sa zmestí aj s lištou okna; H370
+/// rátal 640, ale okno malo po H384 spodok tlačidiel 666 – nález Fable 23. 12.). Meno, Wi-Fi, server zberača,
+/// zachovanie, 1 GiB, hybrid a obrazy sú v rozšírenom režime, voľby „Pre používateľa“ v jeho okne. Overuje
+/// `kluc_pouzivatela::skusky::h389_rozlozenia_bez_prekrytia_do_640` (100–200 %).
+const VYSKA: i32 = 594 + POSUN;
+/// Rozšírený režim (**H389:** tiež najviac 640 bodov – tlačidlo „◂ Jednoduché“ je v riadku tlačidiel).
+const VYSKA_ROZSIRENA: i32 = 598 + POSUN;
 /// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
 const VYSKA_SETUP: i32 = 600 + POSUN;
 const HLAVICKA: i32 = 92;
 
-/// Úlohy rozšíreného režimu (kľúče textov).
-const ULOHY: [&str; 3] = ["okno.uloha.napal", "okno.uloha.format", "okno.uloha.kontrola"];
-const U_NAPAL: usize = 0;
-const U_FORMAT: usize = 1;
-const U_KONTROLA: usize = 2;
+/// Úlohy rozšíreného režimu (kľúče textov). **H389:** prvá je zápis obrazu ORCHIDEA s ďalšími voľbami.
+const ULOHY: [&str; 4] = ["okno.uloha.zapis", "okno.uloha.napal", "okno.uloha.format", "okno.uloha.kontrola"];
+const U_ZAPIS: usize = 0;
+const U_NAPAL: usize = 1;
+const U_FORMAT: usize = 2;
+const U_KONTROLA: usize = 3;
 
 /// Všetky prvky okna (na skrývanie prvkov, ktoré v režime nie sú).
 const VSETKY: &[i32] = &[
@@ -503,8 +515,6 @@ const VSETKY: &[i32] = &[
     ID_ZBERAC,
     ID_ZACHOVAT,
     ID_PRVY_1GIB,
-    ID_HLASENIA,
-    ID_PRIBALIT,
     ID_ZAPIS,
     ID_HYBRID,
     ID_OBRAZY,
@@ -532,8 +542,9 @@ const VSETKY: &[i32] = &[
 ];
 
 /// Rozloženie jednoduchého režimu: (id, x, y, šírka, výška) v logických bodoch (pri 96 DPI). Pri zoznamoch
-/// (COMBOBOX) je výška vrátane rozbalenej ponuky – v okne je zoznam vysoký ako riadok. **H370:** bez prekrytia a vo
-/// vnútri okna overí `kluc_pouzivatela::skusky::h370_rozlozenie_zapisu_bez_prekrytia` (aj pri 125 % a 150 %).
+/// (COMBOBOX) je výška vrátane rozbalenej ponuky – v okne je zoznam vysoký ako riadok. **H389:** len to, čo treba pri
+/// bežnom zápise (vlastník 23. 12.); bez prekrytia, vo vnútri okna a najviac 640 bodov overí
+/// `kluc_pouzivatela::skusky::h389_rozlozenia_bez_prekrytia_do_640` (100 % až 200 %).
 const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (201, 24, 110, 552, 24),
     (ID_OBRAZ, 24, 140, 430, 24),
@@ -542,44 +553,123 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_KARTA, 24, 202, 430, 240),
     (ID_OBNOV, 464, 200, 112, 30),
     (203, 24, 240, 552, 24),
-    // H370: riadky po 32 bodoch; sieť a heslo Wi-Fi v jednom riadku
-    (211, 24, 274, 120, 24),
-    (ID_MENO, 150, 270, 426, 28),
-    (212, 24, 306, 120, 24),
-    (ID_WIFI, 150, 302, 210, 28),
-    (ID_HESLO, 366, 302, 210, 28),
-    // H339: adresa servera S3
-    (215, 24, 338, 120, 24),
-    (ID_S3, 150, 334, 426, 28),
-    // H370: IPTV – server alebo M3U; používateľ a heslo (Xtream) v jednom riadku
-    (217, 24, 370, 120, 24),
-    (ID_IPTV_ADRESA, 150, 366, 426, 28),
-    (218, 24, 402, 120, 24),
-    (ID_IPTV_MENO, 150, 398, 210, 28),
-    (ID_IPTV_HESLO, 366, 398, 210, 28),
+    // riadky po 32 bodoch: jazyk krabičky, server S3, IPTV (server alebo M3U; používateľ a heslo), obec
+    (214, 24, 274, 120, 24),
+    (ID_JAZYK, 150, 270, 220, 200),
+    (215, 24, 306, 120, 24),
+    (ID_S3, 150, 302, 426, 28),
+    (217, 24, 338, 120, 24),
+    (ID_IPTV_ADRESA, 150, 334, 426, 28),
+    (218, 24, 370, 120, 24),
+    (ID_IPTV_MENO, 150, 366, 210, 28),
+    (ID_IPTV_HESLO, 366, 366, 210, 28),
     // H339: obec pre počasie – písať vľavo, vybrať v ponuke vpravo; H370: pod ňou „nevyplnené – krabička sa opýta“
-    (216, 24, 434, 120, 24),
-    (ID_OBEC, 150, 430, 170, 28),
-    (ID_OBEC_VYBER, 328, 430, 248, 300),
-    (219, 150, 459, 426, 18),
-    (214, 24, 484, 120, 24),
-    (ID_JAZYK, 150, 480, 220, 200),
-    (ID_ZBERAC, 386, 482, 190, 24),
-    (ID_ZACHOVAT, 150, 510, 230, 22),
-    (ID_PRVY_1GIB, 386, 510, 190, 22),
-    // H357, H364: otázka na hlásenia chýb pri prvom štarte pre „Pre používateľa“ (predvolene nezaškrtnutá)
-    (ID_HLASENIA, 150, 536, 426, 22),
-    // H384: pribaliť súkromné údaje zo zberača (celý riadok – dlhý text)
-    (ID_PRIBALIT, 24, 562, 552, 22),
-    // H340: Zapísať užšie – vedľa neho „Pre používateľa“
-    (ID_ZAPIS, 24, 590, 180, 40),
-    (ID_POUZIVATEL, 212, 590, 112, 40),
-    (ID_HYBRID, 332, 590, 120, 40),
-    (ID_OBRAZY, 460, 590, 116, 40),
-    (ID_PRIEBEH, 24, 638, 552, 12),
-    (ID_STAV, 24, 658, 552, 44),
-    (ID_PATA, 24, 710, 430, 22),
-    (ID_ROZSIRENE, 464, 706, 112, 28),
+    (216, 24, 402, 120, 24),
+    (ID_OBEC, 150, 398, 170, 28),
+    (ID_OBEC_VYBER, 328, 398, 248, 300),
+    (219, 150, 427, 426, 18),
+    // Zapísať, Pre používateľa; „Rozšírené…“ vpravo v tom istom riadku
+    (ID_ZAPIS, 24, 454, 180, 40),
+    (ID_POUZIVATEL, 212, 454, 150, 40),
+    (ID_ROZSIRENE, 464, 460, 112, 28),
+    (ID_PRIEBEH, 24, 502, 552, 12),
+    // H389: tri riadky – po zápise kľúča pre používateľa „Hotovo. Ďalší kľúč: …“ a súhrn kľúča
+    (ID_STAV, 24, 522, 552, 64),
+];
+
+/// **H389 – rozšírený režim, úloha „Zapísať obraz ORCHIDEA OS – ďalšie voľby“:** to, čo bolo na hlavnej záložke
+/// navyše – meno, Wi-Fi a heslo, server zberača meraní, 1. oddiel len 1 GiB, zachovať nastavenia karty, Pripraviť
+/// hybrid, Zostaviť obrazy. Jazyk, S3, IPTV a obec sa berú z hlavnej záložky (to isté nastavenie).
+const ROZSIRENE_ZAPIS: &[(i32, i32, i32, i32, i32)] = &[
+    (301, 24, 104, 552, 24),
+    (ID_ULOHA, 24, 132, 552, 200),
+    (302, 24, 168, 552, 24),
+    (ID_OBRAZ, 24, 198, 430, 24),
+    (ID_VYBER, 464, 194, 112, 30),
+    (303, 24, 232, 552, 24),
+    (ID_KARTA, 24, 260, 430, 240),
+    (ID_OBNOV, 464, 258, 112, 30),
+    (304, 24, 296, 552, 24),
+    (211, 24, 330, 120, 24),
+    (ID_MENO, 150, 326, 426, 28),
+    (212, 24, 362, 120, 24),
+    (ID_WIFI, 150, 358, 210, 28),
+    (ID_HESLO, 366, 358, 210, 28),
+    (ID_ZBERAC, 150, 392, 230, 22),
+    (ID_PRVY_1GIB, 386, 392, 190, 22),
+    (ID_ZACHOVAT, 150, 418, 426, 22),
+    (ID_ZAPIS, 24, 450, 180, 40),
+    (ID_HYBRID, 212, 450, 120, 40),
+    (ID_OBRAZY, 340, 450, 116, 40),
+    (ID_ROZSIRENE, 464, 456, 112, 28),
+    (ID_PRIEBEH, 24, 498, 552, 12),
+    (ID_STAV, 24, 518, 552, 44),
+    (ID_PATA, 24, 568, 552, 22),
+];
+
+/// Rozšírený režim – napálenie ISO alebo obrazu disku.
+const ROZSIRENE_NAPAL: &[(i32, i32, i32, i32, i32)] = &[
+    (301, 24, 104, 552, 24),
+    (ID_ULOHA, 24, 132, 552, 200),
+    (302, 24, 168, 552, 24),
+    (ID_ISO, 24, 198, 430, 24),
+    (ID_ISO_VYBER, 464, 194, 112, 30),
+    (ID_ROZBOR, 24, 230, 552, 50),
+    (303, 24, 286, 552, 24),
+    (ID_KARTA, 24, 314, 430, 240),
+    (ID_OBNOV, 464, 312, 112, 30),
+    (304, 24, 350, 552, 24),
+    (311, 24, 384, 120, 24),
+    (ID_SCHEMA, 150, 380, 150, 200),
+    (313, 24, 416, 120, 24),
+    (ID_SUCET, 150, 412, 426, 28),
+    (ID_ZAPIS, 24, 450, 432, 40),
+    (ID_ROZSIRENE, 464, 456, 112, 28),
+    (ID_PRIEBEH, 24, 498, 552, 12),
+    (ID_STAV, 24, 518, 552, 44),
+    (ID_PATA, 24, 568, 552, 22),
+];
+
+/// Rozšírený režim – čisté formátovanie.
+const ROZSIRENE_FORMAT: &[(i32, i32, i32, i32, i32)] = &[
+    (301, 24, 104, 552, 24),
+    (ID_ULOHA, 24, 132, 552, 200),
+    (302, 24, 168, 552, 24),
+    (ID_ROZBOR, 24, 198, 552, 80),
+    (303, 24, 286, 552, 24),
+    (ID_KARTA, 24, 314, 430, 240),
+    (ID_OBNOV, 464, 312, 112, 30),
+    (304, 24, 350, 552, 24),
+    (311, 24, 384, 120, 24),
+    (ID_SYSTEM, 150, 380, 150, 200),
+    (312, 320, 384, 80, 24),
+    (ID_SCHEMA, 400, 380, 176, 200),
+    (313, 24, 416, 120, 24),
+    (ID_MENOVKA, 150, 412, 150, 28),
+    (ID_UPLNE, 320, 414, 256, 24),
+    (ID_ZAPIS, 24, 450, 432, 40),
+    (ID_ROZSIRENE, 464, 456, 112, 28),
+    (ID_PRIEBEH, 24, 498, 552, 12),
+    (ID_STAV, 24, 518, 552, 44),
+    (ID_PATA, 24, 568, 552, 22),
+];
+
+/// Rozšírený režim – kontrola karty.
+const ROZSIRENE_KONTROLA: &[(i32, i32, i32, i32, i32)] = &[
+    (301, 24, 104, 552, 24),
+    (ID_ULOHA, 24, 132, 552, 200),
+    (302, 24, 168, 552, 24),
+    (ID_ROZBOR, 24, 198, 552, 80),
+    (303, 24, 286, 552, 24),
+    (ID_KARTA, 24, 314, 430, 240),
+    (ID_OBNOV, 464, 312, 112, 30),
+    (304, 24, 350, 552, 24),
+    (ID_UPLNE, 24, 384, 552, 24),
+    (ID_ZAPIS, 24, 450, 432, 40),
+    (ID_ROZSIRENE, 464, 456, 112, 28),
+    (ID_PRIEBEH, 24, 498, 552, 12),
+    (ID_STAV, 24, 518, 552, 44),
+    (ID_PATA, 24, 568, 552, 22),
 ];
 
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
@@ -640,49 +730,16 @@ fn rozlozenie_setup(s: &Stav) -> Vec<(i32, i32, i32, i32, i32)> {
     r
 }
 
-/// Rozloženie záložky „Zápis karty“ podľa režimu a úlohy.
+/// Rozloženie záložky „Zápis karty“ podľa režimu a úlohy (**H389:** pevné tabuľky – overuje ich skúška).
 fn rozlozenie(rozsirene: bool, uloha: usize) -> Vec<(i32, i32, i32, i32, i32)> {
-    if !rozsirene {
-        return ROZLOZENIE.to_vec();
-    }
-    let mut r = vec![(301, 24, 104, 552, 24), (ID_ULOHA, 24, 132, 552, 200), (302, 24, 176, 552, 24)];
-    if uloha == U_NAPAL {
-        r.extend([
-            (ID_ISO, 24, 206, 430, 24),
-            (ID_ISO_VYBER, 464, 202, 112, 30),
-            (ID_ROZBOR, 24, 238, 552, 50),
-        ]);
-    } else {
-        r.push((ID_ROZBOR, 24, 206, 552, 80));
-    }
-    r.extend([(303, 24, 294, 552, 24), (ID_KARTA, 24, 322, 430, 240), (ID_OBNOV, 464, 320, 112, 30)]);
-    r.push((304, 24, 366, 552, 24));
-    match uloha {
-        U_NAPAL => r.extend([
-            (311, 24, 400, 120, 24),
-            (ID_SCHEMA, 150, 396, 150, 200),
-            (313, 24, 434, 120, 24),
-            (ID_SUCET, 150, 430, 426, 28),
-        ]),
-        U_FORMAT => r.extend([
-            (311, 24, 400, 120, 24),
-            (ID_SYSTEM, 150, 396, 150, 200),
-            (312, 320, 400, 80, 24),
-            (ID_SCHEMA, 400, 396, 176, 200),
-            (313, 24, 434, 120, 24),
-            (ID_MENOVKA, 150, 430, 150, 28),
-            (ID_UPLNE, 320, 432, 256, 24),
-        ]),
-        _ => r.push((ID_UPLNE, 24, 400, 552, 24)),
-    }
-    r.extend([
-        (ID_ZAPIS, 24, 488, 552, 46),
-        (ID_PRIEBEH, 24, 546, 552, 12),
-        (ID_STAV, 24, 566, 552, 44),
-        (ID_PATA, 24, 618, 430, 22),
-        (ID_ROZSIRENE, 464, 614, 112, 28),
-    ]);
-    r
+    let t = match (rozsirene, uloha) {
+        (false, _) => ROZLOZENIE,
+        (true, U_ZAPIS) => ROZSIRENE_ZAPIS,
+        (true, U_NAPAL) => ROZSIRENE_NAPAL,
+        (true, U_FORMAT) => ROZSIRENE_FORMAT,
+        _ => ROZSIRENE_KONTROLA,
+    };
+    t.to_vec()
 }
 
 /// Jazyk ORCHIDEA OS na karte (`jazyk=` v SKLENIK.TXT): meno v ňom samom a kód.
@@ -774,6 +831,13 @@ struct Stav {
     /// **H377:** polia IPTV hlavnej záložky vyplnilo okno z obrazu u používateľa (pri výbere iného obrazu sa
     /// vyprázdnia, ak ich používateľ nezmenil – IPTV jedného obrazu nesmie prejsť na kľúč z iného)
     iptv_predvyplnene: bool,
+    /// **H389:** voľby okna „Pre používateľa“ (ostanú do zatvorenia; pri výbere obrazu u používateľa z obrazu) –
+    /// otázka na hlásenia chýb (predvolene áno – krabička sa raz opýta, H364), pribaliť údaje z PC (áno), druh obrazu
+    hlasenia: bool,
+    pribalit: bool,
+    dlazdica: Dlazdica,
+    /// **H389:** skúška v CI – okno „Pre používateľa“ sa otvorí, vyberie tento druh a potvrdí
+    skuska_volby: Option<Dlazdica>,
 }
 
 /// **H370:** používateľ zmenil pole IPTV (klávesnicou) od výberu obrazu – programové vyplnenie (DPAPI, zrkadlenie
@@ -1041,15 +1105,17 @@ fn nacitaj_disky(s: &mut Stav) {
         } else if s.rozsirene && s.uloha == U_NAPAL && s.iso.is_none() {
             FARBA_STAVU.store(0x0050_6070, Ordering::Relaxed);
             nastav_text(stav, tx(j, "okno.stav.vyberte_iso"));
-        } else if s.rozsirene {
+        } else if s.rozsirene && s.uloha != U_ZAPIS {
             FARBA_STAVU.store(0x0030_3030, Ordering::Relaxed);
             nastav_text(stav, tx(j, "okno.stav.pripravene_rozsirene"));
         } else if s.obraz.is_none() {
             FARBA_STAVU.store(0x0050_6070, Ordering::Relaxed);
             nastav_text(stav, tx(j, "okno.stav.vyberte_obraz"));
         } else {
+            // H389: druhý riadok – odkiaľ je priečinok meraní (`_domov`, zoznamy, šetriče), bez cesty
             FARBA_STAVU.store(0x0030_3030, Ordering::Relaxed);
-            nastav_text(stav, tx(j, "okno.stav.pripravene"));
+            let merania = tx(j, crate::pribalenie::priecinok_merani_na_pc().1.kluc_textu());
+            nastav_text(stav, &format!("{}\n{merania}", tx(j, "okno.stav.pripravene")));
         }
     }
 }
@@ -1100,8 +1166,9 @@ fn predvypln_z_obrazu(s: &mut Stav) {
         unsafe { SendMessageW(prvok(h, ID_JAZYK), CB_SETCURSEL, i, 0) };
     }
     s.jazyk_karty_zmeneny = false;
-    // SAFETY: náš prvok.
-    unsafe { SendMessageW(prvok(h, ID_HLASENIA), BM_SETCHECK, usize::from(z.hlasenia_von), 0) };
+    // H389: otázka na hlásenia chýb a druh obrazu z obrazu – do okna „Pre používateľa“ (pri zápise ostanú z obrazu)
+    s.hlasenia = z.hlasenia_von;
+    s.dlazdica = z.dlazdica;
     // H372: kľúč u používateľa je nový – „Zachovať nastavenia karty“ predvolene vypnuté (staré údaje kľúča by
     // prepísali nastavenia obrazu); používateľ ho môže zapnúť
     // SAFETY: náš prvok.
@@ -1194,8 +1261,6 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_ZBERAC,
         ID_ZACHOVAT,
         ID_PRVY_1GIB,
-        ID_HLASENIA,
-        ID_PRIBALIT,
         ID_ROZSIRENE,
         ID_ULOHA,
         ID_ISO_VYBER,
@@ -1218,7 +1283,7 @@ fn text_tlacidla(s: &Stav) -> &'static str {
     tx(
         s.jazyk,
         match (s.rozsirene, s.uloha) {
-            (false, _) => "okno.zapisat",
+            (false, _) | (true, U_ZAPIS) => "okno.zapisat",
             (true, U_NAPAL) => "okno.tlacidlo.napal",
             (true, U_FORMAT) => "okno.tlacidlo.format",
             _ => "okno.tlacidlo.kontrola",
@@ -1240,12 +1305,18 @@ fn zaskrtnute(s: &Stav, id: i32) -> bool {
 fn obnov_texty(s: &mut Stav) {
     let (h, j) = (s.hwnd, s.jazyk);
     let (nadpis2, rozbor) = match s.uloha {
+        U_ZAPIS => (tx(j, "okno.krok.obraz_zapis"), String::new()),
         U_NAPAL => (tx(j, "okno.krok.obraz_iso"), popis_rozboru(s)),
         U_FORMAT => (tx(j, "okno.krok.co_sa_stane"), tx(j, "okno.popis.format").to_string()),
         _ => (tx(j, "okno.krok.co_sa_stane"), tx(j, "okno.popis.kontrola").to_string()),
     };
     nastav_text(prvok(h, 302), nadpis2);
     nastav_text(prvok(h, ID_ROZBOR), &rozbor);
+    // H389: pri zápise obrazu „3 Karta“ (ako na hlavnej záložke), inak „3 Disk“
+    nastav_text(
+        prvok(h, 303),
+        tx(j, if s.uloha == U_ZAPIS { "okno.krok.karta_3" } else { "okno.krok.disk" }),
+    );
     let (l1, l2, l3) = match s.uloha {
         U_NAPAL => (tx(j, "okno.tabulka"), "", "SHA-256"),
         U_FORMAT => (tx(j, "okno.system"), tx(j, "okno.tabulka"), tx(j, "okno.menovka")),
@@ -1364,14 +1435,11 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_ZBERAC, "okno.zberac"),
         (ID_ZACHOVAT, "okno.zachovat"),
         (ID_PRVY_1GIB, "okno.prvy_1gib"),
-        (ID_HLASENIA, "okno.hlasenia_von"),
-        (ID_PRIBALIT, "okno.pribalit"),
         (ID_HYBRID, "okno.hybrid"),
         (ID_OBRAZY, "okno.obrazy"),
         (ID_POUZIVATEL, "okno.pouzivatel"),
         (ID_PATA, "okno.pata"),
         (301, "okno.krok.uloha"),
-        (303, "okno.krok.disk"),
         (304, "okno.krok.moznosti"),
         (ID_ISO_VYBER, "okno.vybrat"),
     ] {
@@ -1579,18 +1647,21 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if server {
         arg.push("rola=zberac".into());
     }
-    let mut nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
+    let nastavenie = Nastavenie::z_argumentov(arg.iter().map(String::as_str))
         .map_err(|e| txs(j, "okno.chyba.nastavenie", &[("chyba", &texty::preloz(j, &e))]))?;
-    // H370: otázka na hlásenia chýb pri obraze u používateľa – pole okna (predvyplnené z obrazu)
-    if s.z_obrazu.is_some() {
-        nastavenie.hlasenia_von = Some(zaskrtnute(s, ID_HLASENIA));
-    }
+    // H389: otázka na hlásenia chýb a druh obrazu u používateľa ostanú z obrazu (`prenes_rezim` pri zápise)
     // H97: potvrdenie – ktorý disk a že sa zmaže všetko (vo všetkých jazykoch)
     let nazov_disku = popis_disku(j, &disk);
     // H372: kľúč u používateľa bez adresy S3 alebo IPTV (ani v obraze, ani v okne) – výstraha na začiatku
+    // H389: obraz „S2 + IPTV“ je bez S3 – výstraha len pre IPTV
     let vystraha = s.z_obrazu.as_ref().map_or_else(String::new, |z| {
         let iptv = z.iptv || kl::POLIA_IPTV.iter().any(|id| setup.hodnota(id).is_some());
-        kl::vystraha_chyba(j, z.s3_adresa.is_some() || setup.hodnota("s3_adresa").is_some(), iptv)
+        kl::vystraha_chyba_druhu(
+            j,
+            z.dlazdica,
+            z.s3_adresa.is_some() || setup.hodnota("s3_adresa").is_some(),
+            iptv,
+        )
     });
     let mut zhrnutie = vystraha
         + &format!(
@@ -2020,21 +2091,25 @@ static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String, Option<PathBuf>)>> = Mu
 
 /// **„Pre používateľa“** – z vybraného obrazu nový súbor `…-pouzivatel.img` vedľa neho ([`crate::obraz_pouzivatela`]):
 /// `rezim=pouzivatel`, **H370:** IPTV, adresa servera S3, jazyk krabičky a obec (POLOHA.TXT) z tejto záložky,
-/// ostatné polia karty Setup (bez Wi-Fi a bez `pocasie_obec`), meno a ikona S3 z `_domov`. Pred prípravou upozornenie,
-/// že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako WM_POUZIVATEL.
+/// ostatné polia karty Setup (bez Wi-Fi a bez `pocasie_obec`). **H389:** najprv okno volieb ([`okno_volieb`]) – druh
+/// obrazu (Kinovna (S3) + IPTV alebo S2 + IPTV), otázka na hlásenia chýb, pribalenie údajov z PC, odkiaľ je priečinok
+/// meraní a upozornenie, že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako WM_POUZIVATEL.
 fn klik_pouzivatel(hwnd: Hwnd) {
-    let Some((obraz, j, pracuje, setup, s3, (hlasenia, pribalit), jk, obec)) = s_stavom(|s| {
-        (
-            s.obraz.clone(),
-            s.jazyk,
-            s.pracuje,
-            kl::s_iptv(&hodnoty_setup(s), &iptv_pre_obraz(s)),
-            text(prvok(s.hwnd, ID_S3)),
-            (zaskrtnute(s, ID_HLASENIA), zaskrtnute(s, ID_PRIBALIT)),
-            vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
-            obec_okna(s),
-        )
-    }) else {
+    let Some((obraz, j, pracuje, setup, s3, jk, obec, (hlasenia, pribalit, dlazdica), (dpi, skuska))) =
+        s_stavom(|s| {
+            (
+                s.obraz.clone(),
+                s.jazyk,
+                s.pracuje,
+                kl::s_iptv(&hodnoty_setup(s), &iptv_pre_obraz(s)),
+                text(prvok(s.hwnd, ID_S3)),
+                vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
+                obec_okna(s),
+                (s.hlasenia, s.pribalit, s.dlazdica),
+                (s.dpi, s.skuska_volby),
+            )
+        })
+    else {
         return;
     };
     if pracuje {
@@ -2052,13 +2127,6 @@ fn klik_pouzivatel(hwnd: Hwnd) {
             return;
         }
     };
-    let volby = op::Volby {
-        hlasenia_von: hlasenia,
-        jazyk: Some(JAZYKY[jk].1.to_string()),
-        poloha: obec.as_ref().and_then(kl::ObecZoznamu::poloha),
-        // H384: zoznamy, krajiny a šetriče z priečinka meraní vedľa Zapisovača (len čítanie)
-        pribalit: if pribalit { crate::pribalenie::priecinok_merani() } else { None },
-    };
     // tvar hodnôt hneď (chyba bez hodnôt – preklad z katalógu)
     let h = match kl::hodnoty_obrazu_pouzivatela(&setup, &s3).and_then(|h| nk::text_tokenov(&h).map(|_| h)) {
         Ok(h) => h,
@@ -2068,39 +2136,41 @@ fn klik_pouzivatel(hwnd: Hwnd) {
         }
     };
     let ciel = crate::obraz_pouzivatela::ciel_pre(&obraz);
-    let domov = crate::domov_karta::DomovZPc::vedla_programu();
-    let polia = nk::popis_karty(j, &h);
-    let nic = tx(j, "okno.pouzivatel.nic");
-    let otazka = txs(
-        j,
-        "okno.pouzivatel.potvrd",
-        &[
-            ("obraz", &ciel.display().to_string()),
-            ("polia", &if polia.is_empty() { nic.to_string() } else { polia.join(", ") }),
-            (
-                "domov",
-                tx(
-                    j,
-                    if domov.is_some() { "okno.pouzivatel.domov_ano" } else { "okno.pouzivatel.domov_nie" },
-                ),
-            ),
-            (
-                "hlasenia",
-                tx(j, if hlasenia { "okno.pouzivatel.hlasenia_ano" } else { "okno.pouzivatel.hlasenia_nie" }),
-            ),
-            ("jazyk", JAZYKY[jk].0),
-            (
-                "obec",
-                &obec.as_ref().map_or_else(|| tx(j, "okno.pouzivatel.obec_nie").to_string(), |o| o.popis()),
-            ),
-        ],
-    );
-    // H372: výstraha, keď obrazu chýba adresa S3 alebo IPTV
-    let iptv = kl::POLIA_IPTV.iter().any(|id| h.hodnota(id).is_some());
-    let otazka = kl::vystraha_chyba(j, h.hodnota("s3_adresa").is_some(), iptv) + &otazka;
-    if sprava(hwnd, &otazka, MB_OKCANCEL | MB_ICONWARNING) != 1 {
+    // H389: priečinok meraní sa nájde sám (vedľa Zapisovača, inak podľa zberača) – `_domov`, zoznamy, šetriče
+    let (merania, odkial) = crate::pribalenie::priecinok_merani_na_pc();
+    let domov = merania.as_deref().and_then(crate::domov_karta::DomovZPc::z_adresara);
+    let so_s2 = obraz_so_s2(&obraz);
+    let texty = [Dlazdica::S3, Dlazdica::S2]
+        .map(|d| text_volieb(j, d, &ciel, &h, domov.as_ref(), JAZYKY[jk].0, obec.as_ref(), so_s2));
+    let vstup = VolbyOkna { texty, merania: tx(j, odkial.kluc_textu()).into(), dlazdica, hlasenia, pribalit };
+    let Some(v) = okno_volieb(hwnd, j, dpi, vstup, skuska) else { return };
+    s_stavom(|s| {
+        s.hlasenia = v.hlasenia;
+        s.pribalit = v.pribalit;
+        s.dlazdica = v.dlazdica;
+    });
+    if skuska.is_some() {
+        // H389: skúška v CI – okno volieb sa otvorilo, prečítalo a zatvorilo; obraz sa nepripravuje
+        let an = |b: bool| if b { "áno" } else { "nie" };
+        println!(
+            "okno: ✅ voľby pre používateľa – druh {} · hlásenia {} · pribaliť {} · {}",
+            v.dlazdica.kod(),
+            an(v.hlasenia),
+            an(v.pribalit),
+            odkial.kluc_textu()
+        );
+        // SAFETY: koniec skúšky.
+        unsafe { PostQuitMessage(0) };
         return;
     }
+    let volby = op::Volby {
+        hlasenia_von: v.hlasenia,
+        jazyk: Some(JAZYKY[jk].1.to_string()),
+        poloha: obec.as_ref().and_then(kl::ObecZoznamu::poloha),
+        // H384: zoznamy, krajiny a šetriče z priečinka meraní (len čítanie)
+        pribalit: if v.pribalit { merania } else { None },
+        dlazdica: v.dlazdica,
+    };
     s_stavom(|s| {
         s.pracuje = true;
         s.vysledok = false;
@@ -2136,6 +2206,448 @@ fn klik_pouzivatel(hwnd: Hwnd) {
         // SAFETY: odoslanie správy oknu z iného vlákna je vo Win32 dovolené.
         unsafe { PostMessageW(hwnd, WM_POUZIVATEL, 0, 0) };
     });
+}
+
+/// **H389:** je obraz `p` „so S2“ (`.img` so zoznamom 2. oddielu zo „Zostaviť obrazy“ – [`crate::obraz_s2`])? Iba v ňom
+/// je aplikácia S2 (hybrid a doplnok); ZIP a obraz bez 2. oddielu ju nemajú.
+fn obraz_so_s2(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("img"))
+        && std::fs::File::open(p)
+            .ok()
+            .and_then(|mut f| crate::obraz_s2::rozpoznaj(&mut f))
+            .and_then(Result::ok)
+            .is_some_and(|o| o.so_s2)
+}
+
+/// **H389:** text okna „Pre používateľa“ pre druh `d` – výstraha, čo chýba (S3 a IPTV, pri „S2 + IPTV“ len IPTV; obraz
+/// bez S2), nový súbor, čo pôjde do obrazu (len mená polí), dlaždica, jazyk a obec. Hodnoty nikdy.
+#[allow(clippy::too_many_arguments)]
+fn text_volieb(
+    j: nk::Jazyk,
+    d: Dlazdica,
+    ciel: &std::path::Path,
+    h: &nk::Hodnoty,
+    domov: Option<&crate::domov_karta::DomovZPc>,
+    jazyk: &str,
+    obec: Option<&kl::ObecZoznamu>,
+    so_s2: bool,
+) -> String {
+    let h = op::hodnoty_druhu(h, d);
+    let polia = nk::popis_karty(j, &h);
+    let ma = |f: fn(&sklenik_korene::domov::Balik) -> sklenik_korene::domov::Balik| {
+        domov.is_some_and(|x| !f(&x.balik).prazdny())
+    };
+    let dlazdica = match d {
+        Dlazdica::S3 if ma(op::len_s3) => "okno.volby.dlazdica_s3",
+        Dlazdica::S3 => "okno.volby.dlazdica_kinovna",
+        Dlazdica::S2 if ma(op::len_s2) => "okno.volby.dlazdica_s2",
+        Dlazdica::S2 => "okno.volby.dlazdica_s2_chyba",
+    };
+    let iptv = kl::POLIA_IPTV.iter().any(|id| h.hodnota(id).is_some());
+    let mut t = kl::vystraha_chyba_druhu(j, d, h.hodnota("s3_adresa").is_some(), iptv);
+    if d == Dlazdica::S2 && !so_s2 {
+        t += tx(j, "okno.volby.bez_s2_v_obraze");
+    }
+    let nic = tx(j, "okno.pouzivatel.nic");
+    t + &txs(
+        j,
+        "okno.volby.text",
+        &[
+            ("obraz", &ciel.display().to_string()),
+            ("polia", &if polia.is_empty() { nic.to_string() } else { polia.join(", ") }),
+            ("dlazdica", tx(j, dlazdica)),
+            ("jazyk", jazyk),
+            (
+                "obec",
+                &obec.map_or_else(|| tx(j, "okno.pouzivatel.obec_nie").to_string(), kl::ObecZoznamu::popis),
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H389: okno „Pre používateľa“ – druh obrazu, otázka na hlásenia chýb, pribalenie údajov z PC (vlastné modálne okno;
+// MessageBox zaškrtávacie polia nemá a na hlavnej záložke pre ne nie je miesto do 640 bodov)
+// ---------------------------------------------------------------------------------------------------------------
+
+const ID_V_TEXT: i32 = 801;
+const ID_V_DRUH: i32 = 802;
+const ID_V_S3: i32 = 803;
+const ID_V_S2: i32 = 804;
+const ID_V_HLASENIA: i32 = 805;
+const ID_V_PRIBALIT: i32 = 806;
+const ID_V_MERANIA: i32 = 807;
+/// IDOK – Enter (IsDialogMessageW)
+const ID_V_OK: i32 = 1;
+/// IDCANCEL – Esc
+const ID_V_ZRUS: i32 = 2;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_EX_DLGMODALFRAME: u32 = 0x1;
+const DT_CALCRECT: u32 = 0x400;
+const DT_WORDBREAK: u32 = 0x10;
+const DT_NOPREFIX: u32 = 0x800;
+const DT_EXPANDTABS: u32 = 0x40;
+/// Šírka okna volieb (logické body).
+const SIRKA_VOLIEB: i32 = 560;
+
+/// Vstup a výsledok okna volieb.
+struct VolbyOkna {
+    /// text pre druh S3 a S2 (výstraha, nový súbor, čo pôjde do obrazu) – mení sa s prepínačom druhu
+    texty: [String; 2],
+    /// „Priečinok meraní: vedľa Zapisovača“ (bez cesty)
+    merania: String,
+    dlazdica: Dlazdica,
+    hlasenia: bool,
+    pribalit: bool,
+}
+
+/// Stav otvoreného okna volieb: voľby a výsledok (`None` = okno je otvorené, `Some(true)` = Pripraviť).
+struct StavVolieb {
+    volby: VolbyOkna,
+    vysledok: Option<bool>,
+}
+
+thread_local! {
+    static VOLBY: RefCell<Option<StavVolieb>> = const { RefCell::new(None) };
+}
+
+static TRIEDA_VOLIEB: AtomicBool = AtomicBool::new(false);
+
+/// Zatvorí okno volieb: pri `ok` prečíta prepínač a zaškrtnutia.
+fn zavri_volby(h: Hwnd, ok: bool) {
+    let zaskrt = |id: i32| {
+        // SAFETY: náš prvok.
+        unsafe { SendMessageW(prvok(h, id), BM_GETCHECK, 0, 0) == 1 }
+    };
+    let (s2, hlasenia, pribalit) = (zaskrt(ID_V_S2), zaskrt(ID_V_HLASENIA), zaskrt(ID_V_PRIBALIT));
+    VOLBY.with(|v| {
+        if let Ok(mut v) = v.try_borrow_mut()
+            && let Some(v) = v.as_mut()
+        {
+            if ok {
+                v.volby.dlazdica = if s2 { Dlazdica::S2 } else { Dlazdica::S3 };
+                v.volby.hlasenia = hlasenia;
+                v.volby.pribalit = pribalit;
+            }
+            v.vysledok = Some(ok);
+        }
+    });
+}
+
+extern "system" fn volby_proc(h: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
+    match m {
+        WM_COMMAND => {
+            match (wp & 0xFFFF) as i32 {
+                ID_V_OK => zavri_volby(h, true),
+                ID_V_ZRUS => zavri_volby(h, false),
+                // prepínač druhu – text a výstraha pre zvolený druh
+                id @ (ID_V_S3 | ID_V_S2) => {
+                    let i = usize::from(id == ID_V_S2);
+                    let t = VOLBY.with(|v| {
+                        v.try_borrow().ok().and_then(|v| v.as_ref().map(|v| v.volby.texty[i].clone()))
+                    });
+                    if let Some(t) = t {
+                        nastav_text(prvok(h, ID_V_TEXT), &t);
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            zavri_volby(h, false);
+            0
+        }
+        WM_ERASEBKGND if TMAVY.load(Ordering::Relaxed) => {
+            let mut r = Rect::default();
+            // SAFETY: wp je kontext kreslenia zo správy; štetec žije do konca programu.
+            unsafe {
+                GetClientRect(h, &mut r);
+                FillRect(wp as isize, &r, STETEC_POZADIA.load(Ordering::Relaxed));
+            }
+            1
+        }
+        WM_CTLCOLORSTATIC => {
+            let (hdc, tmavy) = (wp as isize, TMAVY.load(Ordering::Relaxed));
+            let farba = if lp == prvok(h, ID_V_MERANIA) {
+                // SAFETY: systémová farba.
+                Some(if tmavy { TMAVY_SIVY } else { unsafe { GetSysColor(COLOR_GRAYTEXT) } })
+            } else if tmavy {
+                Some(TMAVY_TEXT)
+            } else {
+                None
+            };
+            // SAFETY: hdc patrí kresleniu prvku; vrátime systémový štetec alebo náš (žije do konca programu).
+            unsafe {
+                if let Some(f) = farba {
+                    SetTextColor(hdc, f);
+                }
+                if tmavy {
+                    SetBkColor(hdc, TMAVE_POZADIE);
+                    STETEC_POZADIA.load(Ordering::Relaxed)
+                } else {
+                    SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
+                    GetSysColorBrush(COLOR_WINDOW)
+                }
+            }
+        }
+        // SAFETY: ostatné správy spracuje Windows.
+        _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+}
+
+/// Výška textu `t` v bodoch obrazovky pri šírke `sirka` (bodov obrazovky) a písme `pismo` – ako ho zalomí STATIC.
+fn vyska_textu(h: Hwnd, t: &str, sirka: i32, pismo: isize) -> i32 {
+    let w16: Vec<u16> = t.encode_utf16().collect();
+    let mut r = Rect { l: 0, t: 0, r: sirka, b: 0 };
+    // SAFETY: kontext kreslenia okna `h` sa vráti; text a obdĺžnik žijú počas volania.
+    unsafe {
+        let hdc = GetDC(h);
+        let stare = SelectObject(hdc, pismo);
+        DrawTextW(
+            hdc,
+            w16.as_ptr(),
+            w16.len() as i32,
+            &mut r,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS,
+        );
+        SelectObject(hdc, stare);
+        ReleaseDC(h, hdc);
+    }
+    r.b - r.t
+}
+
+/// **H389 – okno „Pre používateľa“** (modálne nad hlavným oknom `vlastnik`): text obrazu, druh obrazu (prepínač),
+/// „Pri prvom štarte sa opýtať na hlásenia chýb“, „Pribaliť údaje z tohto PC“, odkiaľ je priečinok meraní, tlačidlá
+/// Pripraviť obraz a Zrušiť. `None` = zrušené. `skuska` (CI) – vyberie druh a sám potvrdí.
+fn okno_volieb(
+    vlastnik: Hwnd,
+    j: nk::Jazyk,
+    dpi: u32,
+    vstup: VolbyOkna,
+    skuska: Option<Dlazdica>,
+) -> Option<VolbyOkna> {
+    let d = dpi.max(96);
+    let k = |v: i32| skaluj(v, d);
+    let trieda = w("SadicVolbyPouzivatela");
+    // SAFETY: obyčajné volania Win32; reťazce a štruktúry žijú počas volaní; okno a písma po skončení zrušíme.
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        if !TRIEDA_VOLIEB.swap(true, Ordering::Relaxed) {
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                styl: 0,
+                proc_: Some(volby_proc),
+                cls_extra: 0,
+                wnd_extra: 0,
+                instancia: inst,
+                ikona: 0,
+                kurzor: LoadCursorW(0, 32512usize as *const u16),
+                pozadie: (COLOR_WINDOW + 1) as isize,
+                menu: std::ptr::null(),
+                meno_triedy: trieda.as_ptr(),
+                ikona_mala: 0,
+            };
+            RegisterClassExW(&wc);
+        }
+        let styl = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let ex = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+        let nazov = w(tx(j, "okno.volby.nadpis"));
+        let h = CreateWindowExW(
+            ex,
+            trieda.as_ptr(),
+            nazov.as_ptr(),
+            styl,
+            0,
+            0,
+            10,
+            10,
+            vlastnik,
+            0,
+            inst,
+            std::ptr::null_mut(),
+        );
+        if h == 0 {
+            return None;
+        }
+        let meno_pisma = w("Segoe UI");
+        let pismo = |v: i32, hrubka: i32| {
+            CreateFontW(-k(v), 0, 0, 0, hrubka, 0, 0, 0, 1, 0, 0, 5, 0, meno_pisma.as_ptr())
+        };
+        let (bezne, tucne) = (pismo(15, 400), pismo(16, 600));
+        // výška textu: väčšia z dvoch druhov (prepínač ho mení), o riadok viac na istotu
+        let sirka_textu = k(SIRKA_VOLIEB - 48);
+        let riadok = vyska_textu(h, "Ag", sirka_textu, bezne);
+        let v_textu =
+            vstup.texty.iter().map(|t| vyska_textu(h, t, sirka_textu, bezne)).max().unwrap_or(0) + riadok;
+        let novy = |trieda: &str, styl: u32, id: i32, x: i32, y: i32, sirka: i32, vyska: i32, pis: isize| {
+            let (t, e) = (w(trieda), w(""));
+            let p = CreateWindowExW(
+                0,
+                t.as_ptr(),
+                e.as_ptr(),
+                WS_CHILD | WS_VISIBLE | styl,
+                x,
+                y,
+                sirka,
+                vyska,
+                h,
+                id as isize,
+                inst,
+                std::ptr::null_mut(),
+            );
+            SendMessageW(p, WM_SETFONT, pis as usize, 0);
+            p
+        };
+        let mut y = k(16);
+        novy("STATIC", SS_NOPREFIX, ID_V_TEXT, k(24), y, sirka_textu, v_textu, bezne);
+        y += v_textu + k(8);
+        novy("STATIC", SS_NOPREFIX, ID_V_DRUH, k(24), y, sirka_textu, k(24), tucne);
+        y += k(28);
+        novy(
+            "BUTTON",
+            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+            ID_V_S3,
+            k(36),
+            y,
+            sirka_textu - k(12),
+            k(24),
+            bezne,
+        );
+        y += k(26);
+        novy("BUTTON", BS_AUTORADIOBUTTON, ID_V_S2, k(36), y, sirka_textu - k(12), k(24), bezne);
+        y += k(36);
+        novy(
+            "BUTTON",
+            WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
+            ID_V_HLASENIA,
+            k(24),
+            y,
+            sirka_textu,
+            k(24),
+            bezne,
+        );
+        y += k(28);
+        novy("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX, ID_V_PRIBALIT, k(24), y, sirka_textu, k(24), bezne);
+        y += k(30);
+        novy("STATIC", SS_NOPREFIX, ID_V_MERANIA, k(24), y, sirka_textu, k(22), bezne);
+        y += k(34);
+        let (s_ok, s_zrus) = (k(170), k(120));
+        novy(
+            "BUTTON",
+            WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON,
+            ID_V_OK,
+            k(SIRKA_VOLIEB - 24) - s_zrus - k(8) - s_ok,
+            y,
+            s_ok,
+            k(34),
+            bezne,
+        );
+        novy("BUTTON", WS_TABSTOP, ID_V_ZRUS, k(SIRKA_VOLIEB - 24) - s_zrus, y, s_zrus, k(34), bezne);
+        y += k(34) + k(16);
+        for (id, t) in [
+            (ID_V_DRUH, tx(j, "okno.volby.druh")),
+            (ID_V_S3, tx(j, "okno.volby.druh_s3")),
+            (ID_V_S2, tx(j, "okno.volby.druh_s2")),
+            (ID_V_HLASENIA, tx(j, "okno.hlasenia_von")),
+            (ID_V_PRIBALIT, tx(j, "okno.pribalit")),
+            (ID_V_MERANIA, vstup.merania.as_str()),
+            (ID_V_OK, tx(j, "okno.volby.pripravit")),
+            (ID_V_ZRUS, tx(j, "okno.zrusit")),
+        ] {
+            nastav_text(prvok(h, id), t);
+        }
+        let druh = if vstup.dlazdica == Dlazdica::S2 { ID_V_S2 } else { ID_V_S3 };
+        nastav_text(prvok(h, ID_V_TEXT), &vstup.texty[usize::from(druh == ID_V_S2)]);
+        SendMessageW(prvok(h, druh), BM_SETCHECK, 1, 0);
+        SendMessageW(prvok(h, ID_V_HLASENIA), BM_SETCHECK, usize::from(vstup.hlasenia), 0);
+        SendMessageW(prvok(h, ID_V_PRIBALIT), BM_SETCHECK, usize::from(vstup.pribalit), 0);
+        if TMAVY.load(Ordering::Relaxed) {
+            let ano: i32 = 1;
+            if DwmSetWindowAttribute(h, 20, &ano as *const i32 as *const c_void, 4) != 0 {
+                DwmSetWindowAttribute(h, 19, &ano as *const i32 as *const c_void, 4);
+            }
+            let (explorer, prazdne) = (w("DarkMode_Explorer"), w(""));
+            for id in [ID_V_S3, ID_V_S2, ID_V_HLASENIA, ID_V_PRIBALIT] {
+                SetWindowTheme(prvok(h, id), prazdne.as_ptr(), prazdne.as_ptr());
+            }
+            for id in [ID_V_OK, ID_V_ZRUS] {
+                SetWindowTheme(prvok(h, id), explorer.as_ptr(), std::ptr::null());
+            }
+        }
+        // veľkosť podľa obsahu a poloha nad hlavným oknom (stred, nie nad hornou hranou obrazovky)
+        let mut r = Rect { l: 0, t: 0, r: k(SIRKA_VOLIEB), b: y };
+        AdjustWindowRectExForDpi(&mut r, styl, 0, ex, d);
+        let (sirka, vyska) = (r.r - r.l, r.b - r.t);
+        let mut o = Rect::default();
+        GetWindowRect(vlastnik, &mut o);
+        let x = o.l + ((o.r - o.l) - sirka) / 2;
+        let y0 = (o.t + ((o.b - o.t) - vyska) / 2).max(o.t.min(0));
+        SetWindowPos(h, 0, x, y0, sirka, vyska, 0x4 | 0x10);
+        VOLBY.with(|v| *v.borrow_mut() = Some(StavVolieb { volby: vstup, vysledok: None }));
+        EnableWindow(vlastnik, 0);
+        ShowWindow(h, SW_SHOW);
+        SetFocus(prvok(h, ID_V_OK));
+        if let Some(dz) = skuska {
+            // CI: druh podľa skúšky, potom „Pripraviť obraz“ (správa prejde slučkou nižšie)
+            SendMessageW(prvok(h, ID_V_S3), BM_SETCHECK, usize::from(dz == Dlazdica::S3), 0);
+            SendMessageW(prvok(h, ID_V_S2), BM_SETCHECK, usize::from(dz == Dlazdica::S2), 0);
+            let mut c = Rect::default();
+            GetClientRect(h, &mut c);
+            let mut tl = Rect::default();
+            GetWindowRect(prvok(h, ID_V_ZRUS), &mut tl);
+            println!(
+                "okno: voľby – okno {}×{} bodov, tlačidlá vysoké {} (DPI {d})",
+                c.r - c.l,
+                c.b - c.t,
+                tl.b - tl.t
+            );
+            PostMessageW(h, WM_COMMAND, ID_V_OK as usize, 0);
+        }
+        let mut msg = Msg::default();
+        loop {
+            if VOLBY.with(|v| {
+                v.try_borrow().ok().is_some_and(|v| v.as_ref().is_some_and(|v| v.vysledok.is_some()))
+            }) {
+                break;
+            }
+            let r = GetMessageW(&mut msg, 0, 0, 0);
+            if r <= 0 {
+                // WM_QUIT počas okna volieb – vrátiť ho hlavnej slučke
+                if r == 0 {
+                    PostQuitMessage(msg.wparam as i32);
+                }
+                break;
+            }
+            if IsDialogMessageW(h, &mut msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        // hlavné okno najprv povoliť – Windows mu vráti aktiváciu
+        EnableWindow(vlastnik, 1);
+        DestroyWindow(h);
+        DeleteObject(bezne);
+        DeleteObject(tucne);
+        let v = VOLBY.with(|v| v.borrow_mut().take())?;
+        (v.vysledok == Some(true)).then_some(v.volby)
+    }
+}
+
+/// **H389 – skúška okna „Pre používateľa“ v CI:** bez obrazu (CI ho nemá) skúšobný obraz `sklenik-skuska-volby.img`
+/// v dočasnom priečinku, potom tlačidlo „Pre používateľa“ – okno volieb vyberie druh zo skúšky, potvrdí a výsledok
+/// vypíše (`klik_pouzivatel`); obraz sa nepripravuje.
+fn skuska_volieb(hwnd: Hwnd) {
+    let p = std::env::temp_dir().join("sklenik-skuska-volby.img");
+    if std::fs::write(&p, sklenik_karta::skusobny_obraz(40)).is_err() {
+        println!("okno: ❌ skúšobný obraz pre okno volieb sa nedá zapísať");
+        // SAFETY: koniec skúšky.
+        unsafe { PostQuitMessage(1) };
+        return;
+    }
+    s_stavom(|s| nastav_obraz(s, Some(p.clone())));
+    klik_pouzivatel(hwnd);
+    let _ = std::fs::remove_file(&p);
 }
 
 /// Výsledok prípravy obrazu pre používateľa (WM_POUZIVATEL).
@@ -2308,8 +2820,6 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             ID_ZBERAC,
             ID_ZACHOVAT,
             ID_PRVY_1GIB,
-            ID_HLASENIA,
-            ID_PRIBALIT,
             ID_UPLNE,
             ID_S_KARTA,
             ID_S_SIET,
@@ -2491,7 +3001,8 @@ fn zasada_obrazu(s: &Stav, h: &nk::Hodnoty) -> nk::Hodnoty {
         id if kl::POLIA_IPTV.contains(&id) => IPTV_ZMENENE.load(Ordering::Relaxed) || setup(id),
         id => setup(id),
     };
-    kl::ponechaj_z_obrazu(h, &z.polia, &zmenene)
+    // H389: obraz „S2 + IPTV“ – adresa S3 na kľúč nejde (ani z okna, ani z karty Setup)
+    op::hodnoty_druhu(&kl::ponechaj_z_obrazu(h, &z.polia, &zmenene), z.dlazdica)
 }
 
 /// **H372:** EN_CHANGE poľa karty Setup od používateľa (nie programové vyplnenie) → bit v [`SETUP_ZMENENE`].
@@ -2895,12 +3406,10 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
     let pouzivatel = s_stavom(|s| s.z_obrazu.is_some()).unwrap_or(false);
     let vysledok = match karty.as_slice() {
         // H372: pri kľúči u používateľa súhrn „Na kľúči je: …“ (áno/nie, bez hodnôt)
-        [k] => Some(kl::zapis_na_kluc(k, j, &h, obec.as_ref()).map(|mut p| {
-            if pouzivatel {
-                p.push(kl::text_suhrnu(j, &kl::suhrn_kluca(k)));
-            }
-            p
-        })),
+        [k] => Some(
+            kl::zapis_na_kluc(k, j, &h, obec.as_ref())
+                .map(|p| (p, pouzivatel.then(|| kl::text_suhrnu(j, &kl::suhrn_kluca(k))))),
+        ),
         [] if zostava > 0 => return,
         _ => None,
     };
@@ -2908,7 +3417,9 @@ fn tokeny_po_zapise(hwnd: Hwnd) {
     unsafe { KillTimer(hwnd, CASOVAC_TOKENOV) };
     s_stavom(|s| s.tokeny_po_zapise = 0);
     let (t, farba) = match vysledok {
-        Some(Ok(p)) => (
+        // H389: kľúč pre používateľa – čo ďalej (ďalší kľúč) a súhrn kľúča
+        Some(Ok((_, Some(suhrn)))) => (format!("✓ {}\n{suhrn}", tx(j, "okno.hotovo.dalsi_kluc")), FARBA_OK),
+        Some(Ok((p, None))) => (
             format!(
                 "✓ {} ({}) – {}",
                 tx(j, "okno.setup.nastavenia_su_karte"),
@@ -2941,7 +3452,8 @@ fn klik_zapis(hwnd: Hwnd) {
         return;
     }
     let Some(priprava) = s_stavom(|s| {
-        if s.rozsirene {
+        // H389: úloha „Zapísať obraz ORCHIDEA OS – ďalšie voľby“ je ten istý zápis ako na hlavnej záložke
+        if s.rozsirene && s.uloha != U_ZAPIS {
             priprav_rozsirenu(s).map(|(p, z)| {
                 let druh = match p {
                     Praca::Napal { .. } => 1,
@@ -3009,11 +3521,13 @@ fn klik_zapis(hwnd: Hwnd) {
 
 fn hotovo(hwnd: Hwnd) {
     let r = VYSLEDOK.lock().ok().and_then(|mut g| g.take());
-    let Some((skuska, zavriet, druh, j)) = s_stavom(|s| {
+    let Some((skuska, zavriet, druh, j, pouzivatel)) = s_stavom(|s| {
         s.pracuje = false;
         s.vysledok = true;
         zamkni(s, false);
         let ok = matches!(r, Some(Ok(_)));
+        // H389: kľúč pre používateľa – po zápise jasne, čo ďalej
+        let pouzivatel = s.z_obrazu.is_some() && s.druh_prace == 0;
         // SAFETY: náš ukazovateľ priebehu.
         unsafe {
             SendMessageW(prvok(s.hwnd, ID_PRIEBEH), PBM_SETSTATE, if ok { 1 } else { 2 }, 0);
@@ -3028,6 +3542,8 @@ fn hotovo(hwnd: Hwnd) {
                 let druhy = platforma::DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
                 if druhy.contains("NESKOPÍROVAL") {
                     txs(j, "okno.hotovo.ale", &[("co", druhy.rsplit(" · ").next().unwrap_or(&druhy))])
+                } else if pouzivatel {
+                    format!("✓ {}", tx(j, "okno.hotovo.dalsi_kluc"))
                 } else if druhy.contains("S2 na karte: áno") {
                     // H182 (H188 D3c): obraz so S2 – jasne, že S2 je na karte
                     tx(j, "okno.hotovo.s2_ano").to_string()
@@ -3049,12 +3565,12 @@ fn hotovo(hwnd: Hwnd) {
         };
         // H165: meno a ikona S2/S3 z priečinka meraní (riadok bez mien) za výsledkom zápisu karty
         let t = match (&r, s.druh_prace, platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone())) {
-            (Some(Ok(_)), 0, Some(d)) => format!("{t} · {d}"),
+            (Some(Ok(_)), 0, Some(d)) if !pouzivatel => format!("{t} · {d}"),
             _ => t,
         };
         FARBA_STAVU.store(if ok { 0x0028_8A2E } else { 0x0020_20C8 }, Ordering::Relaxed);
         nastav_text(prvok(s.hwnd, ID_STAV), &t);
-        (s.skuska.is_some(), s.zavriet, s.druh_prace, j)
+        (s.skuska.is_some(), s.zavriet, s.druh_prace, j, pouzivatel)
     }) else {
         return;
     };
@@ -3110,12 +3626,18 @@ fn hotovo(hwnd: Hwnd) {
             sprava(
                 hwnd,
                 &format!(
-                    "{}\n{}\n\n{}{}{}",
+                    "{}\n{}\n\n{}{}{}{}",
                     tx(j, "okno.hotovo.sprava"),
                     tx(j, if tokeny { "okno.hotovo.pockat_na_setup" } else { "okno.hotovo.vybrat" }),
                     tx(j, "okno.rada_umiestnenie"),
                     zachovanie.unwrap_or_default(),
-                    domov.unwrap_or_default()
+                    domov.unwrap_or_default(),
+                    // H389: kľúč pre používateľa – ďalší kľúč bez „Pre používateľa“
+                    if pouzivatel {
+                        format!("\n\n{}", tx(j, "okno.hotovo.dalsi_kluc"))
+                    } else {
+                        String::new()
+                    }
                 ),
                 MB_ICONINFORMATION,
             )
@@ -3271,7 +3793,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 }
                 (ID_ULOHA, CBN_SELCHANGE) => {
                     s_stavom(|s| {
-                        s.uloha = vyber_combo(s, ID_ULOHA).min(2);
+                        s.uloha = vyber_combo(s, ID_ULOHA).min(ULOHY.len() - 1);
                         obnov_texty(s);
                         rozloz(s);
                         nacitaj_disky(s);
@@ -3361,6 +3883,10 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             pouzivatel_hotovo(hwnd);
             0
         }
+        WM_SKUSKA_VOLBY => {
+            skuska_volieb(hwnd);
+            0
+        }
         WM_DROPFILES => {
             let hdrop = wp as isize;
             let mut buf = vec![0u16; 1024];
@@ -3382,7 +3908,11 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     }
                     // obraz SKLENÍK do jednoduchého režimu, všetko ostatné (ISO …) do napálenia
                     // H182: aj obraz so S2 / bez S2 zo Zapisovača („ORCHIDEA … .img“ z priečinka OBRAZY)
-                    if !iso && (meno.starts_with("sklenik") || meno.starts_with("orchidea")) && !s.rozsirene {
+                    // H389: aj do úlohy „Zapísať obraz ORCHIDEA OS – ďalšie voľby“ rozšíreného režimu
+                    if !iso
+                        && (meno.starts_with("sklenik") || meno.starts_with("orchidea"))
+                        && (!s.rozsirene || s.uloha == U_ZAPIS)
+                    {
                         nastav_obraz(s, Some(p));
                     } else {
                         if !s.rozsirene || s.uloha != U_NAPAL {
@@ -3592,11 +4122,13 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 rozsirena: Some((uloha, c.get(2).unwrap_or(&"").to_string())),
             })
         });
+    // H389: skúška okna „Pre používateľa“ v CI – „s3“ alebo „s2“ (druh, ktorý okno vyberie a potvrdí)
+    let skuska_volby = std::env::var("SADIC_SKUSKA_VOLBY").ok().and_then(|v| Dlazdica::z_kodu(&v));
     // SAFETY: obyčajné volania Win32 pri štarte; štruktúry žijú počas volaní.
     unsafe {
         // spustené dvojklikom: konzolové okno, ktoré Windows otvorilo len pre nás, zatvoríme
         let mut procesy = [0u32; 2];
-        if skuska.is_none() && GetConsoleProcessList(procesy.as_mut_ptr(), 2) == 1 {
+        if skuska.is_none() && skuska_volby.is_none() && GetConsoleProcessList(procesy.as_mut_ptr(), 2) == 1 {
             FreeConsole();
         }
         SetProcessDpiAwarenessContext(-4);
@@ -3652,17 +4184,15 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_VYBER);
         prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_KARTA);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBNOV);
-        for (id, heslo) in [(ID_MENO, false), (ID_WIFI, false), (ID_HESLO, true)] {
-            let e = prvok_novy(
-                hwnd,
-                "EDIT",
-                "",
-                WS_TABSTOP | ES_AUTOHSCROLL | if heslo { ES_PASSWORD } else { 0 },
-                WS_EX_CLIENTEDGE,
-                id,
-            );
-            SendMessageW(e, EM_LIMITTEXT, if id == ID_HESLO { 63 } else { 32 }, 0);
+        // H389: poradie tabulátora ako na obrazovke – hlavná záložka (jazyk, S3, IPTV, obec), potom voľby zápisu
+        // rozšíreného režimu (meno, Wi-Fi, server zberača, 1 GiB, zachovať); skryté prvky tabulátor preskočí
+        let jazyk = prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_JAZYK);
+        for (nazov, _) in JAZYKY {
+            let t = w(nazov);
+            SendMessageW(jazyk, CB_ADDSTRING, 0, t.as_ptr() as isize);
         }
+        // jazyk ORCHIDEA OS na karte: predvolený podľa jazyka okna
+        SendMessageW(jazyk, CB_SETCURSEL, jazyk_karty(j), 0);
         // H339: adresa servera S3 (najviac ako krabička), obec pre počasie a ponuka obcí (poradie tabulátora)
         let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_S3);
         SendMessageW(e, EM_LIMITTEXT, kl::NAJDLHSIA_ADRESA_S3, 0);
@@ -3681,32 +4211,31 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         let e = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_OBEC);
         SendMessageW(e, EM_LIMITTEXT, 100, 0);
         prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_OBEC_VYBER);
-        let jazyk = prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_JAZYK);
-        for (nazov, _) in JAZYKY {
-            let t = w(nazov);
-            SendMessageW(jazyk, CB_ADDSTRING, 0, t.as_ptr() as isize);
+        for (id, heslo) in [(ID_MENO, false), (ID_WIFI, false), (ID_HESLO, true)] {
+            let e = prvok_novy(
+                hwnd,
+                "EDIT",
+                "",
+                WS_TABSTOP | ES_AUTOHSCROLL | if heslo { ES_PASSWORD } else { 0 },
+                WS_EX_CLIENTEDGE,
+                id,
+            );
+            SendMessageW(e, EM_LIMITTEXT, if id == ID_HESLO { 63 } else { 32 }, 0);
         }
-        // jazyk ORCHIDEA OS na karte: predvolený podľa jazyka okna
-        SendMessageW(jazyk, CB_SETCURSEL, jazyk_karty(j), 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
-        // H263: zachovať nastavenia – predvolene áno; záložné rozloženie 1 GiB – predvolene nie
+        // H263: záložné rozloženie 1 GiB – predvolene nie; zachovať nastavenia – predvolene áno
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
         let zachovat = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZACHOVAT);
         SendMessageW(zachovat, BM_SETCHECK, 1, 0);
-        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
-        // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nezaškrtnuté (súhlas dáva človek na krabičke)
-        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_HLASENIA);
-        // H384: pribaliť súkromné údaje z tohto PC – predvolene áno
-        let pribalit = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRIBALIT);
-        SendMessageW(pribalit, BM_SETCHECK, 1, 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_POUZIVATEL);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBRAZY);
-        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_POUZIVATEL);
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_ROZSIRENE);
         let pb = prvok_novy(hwnd, "msctls_progress32", "", 0, 0, ID_PRIEBEH);
         SendMessageW(pb, PBM_SETRANGE32, 0, 1000);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_STAV);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_PATA);
-        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_ROZSIRENE);
         // rozšírený režim (skrytý, kým sa neprepne)
         for id in [301, 302, 303, 304, 311, 312, 313] {
             prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, id);
@@ -3808,7 +4337,8 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 dovol_virtualny,
                 skuska,
                 rozsirene: false,
-                uloha: U_NAPAL,
+                // H389: „Rozšírené…“ otvorí najprv ďalšie voľby zápisu (meno, Wi-Fi, server zberača …)
+                uloha: U_ZAPIS,
                 iso: None,
                 rozbor: None,
                 druh_prace: 0,
@@ -3825,6 +4355,11 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 obce_ponuka: Vec::new(),
                 z_obrazu: None,
                 iptv_predvyplnene: false,
+                // H389: predvolené voľby „Pre používateľa“ – opýtať sa na hlásenia (áno), pribaliť údaje (áno), S3
+                hlasenia: true,
+                pribalit: true,
+                dlazdica: Dlazdica::S3,
+                skuska_volby,
             })
         });
         nastav_jazyk_priebehu(j);
@@ -3843,6 +4378,10 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         UpdateWindow(hwnd);
         if s_stavom(|s| s.skuska.is_some()).unwrap_or(false) {
             PostMessageW(hwnd, WM_SKUSKA, 0, 0);
+        }
+        // H389: skúška okna „Pre používateľa“ (CI) – otvorí ho cez tlačidlo, bez obrazu sa nič nepripraví
+        if skuska_volby.is_some() {
+            PostMessageW(hwnd, WM_SKUSKA_VOLBY, 0, 0);
         }
         let mut msg = Msg::default();
         let mut kod = 0;
