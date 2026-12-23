@@ -16,6 +16,9 @@
 //! - **H237 – žiadosti po dávkach** (denník 02 X96 Max Plus 12. 12.: žiadosti po 1 titule – dopĺňanie označení dáva
 //!   tituly po jednom): žiadosť ide, keď čaká aspoň [`DAVKA`] titulov, alebo keď rad [`TICHO_RADU`] nepribudol
 //!   (prehliadanie knižnice, koniec dopĺňania) – zberač tak nedostáva desiatky žiadostí po jednom titule.
+//! - **H385 (D, 23. 12.) – bez zberača** (krabička u používateľa): titul, ktorý pamäť karty s kódmi nemá, sa hľadá
+//!   v tabuľke krajín z Wikidata zabudovanej v systéme ([`crate::krajiny_wikidata`]); nájdený sa zberaču neposiela.
+//!   Kódy nájdené v tabuľke pre tituly tejto knižnice idú do zoznamu Krajina pôvodu ([`zname_kody`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -81,9 +84,10 @@ pub fn titul(p: &lyra_s3::SuhrnPolozky) -> Option<Titul> {
 }
 
 /// Stav krajín vlákna S3 (pamäť, tituly na opýtanie). `Debug` len počty.
-#[derive(Default)]
 pub struct Stav {
     pub pamat: Pamat,
+    /// **H385:** zabudovaná tabuľka krajín z Wikidata (v skúškach predvolene žiadna – skúšky zberača sa nemenia)
+    pub zabudovana: Option<&'static crate::krajiny_wikidata::Tabulka<'static>>,
     /// pamäť z karty už prečítaná
     pub nacitane: bool,
     /// pamäť zmenená – zapísať na kartu
@@ -100,6 +104,22 @@ pub struct Stav {
     pub pribudlo: Option<Instant>,
 }
 
+impl Default for Stav {
+    fn default() -> Self {
+        Stav {
+            pamat: Pamat::default(),
+            zabudovana: if cfg!(test) { None } else { crate::krajiny_wikidata::zabudovana() },
+            nacitane: false,
+            zmenene: false,
+            chybajuce: BTreeSet::new(),
+            opytane: HashMap::new(),
+            cakam_od: None,
+            oznacenia: HashMap::new(),
+            pribudlo: None,
+        }
+    }
+}
+
 impl std::fmt::Debug for Stav {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -114,6 +134,24 @@ impl std::fmt::Debug for Stav {
 }
 
 impl Stav {
+    /// **H385:** čo krabička o titule vie: kódy z pamäte karty, inak zo zabudovanej tabuľky Wikidata
+    /// ([`crate::krajiny_wikidata`]), inak „nenájdené“ z pamäte (opakovať po 30 dňoch); `None` = opýtať sa zberača.
+    pub fn vysledok(&self, t: &Titul, dnes: u32) -> Option<Vysledok> {
+        match self.pamat.vysledok(t, dnes) {
+            Some(Vysledok::Kody(k)) => Some(Vysledok::Kody(k)),
+            r => self.zabudovana.and_then(|z| z.kody(t)).map(|k| Vysledok::Kody(k.to_vec())).or(r),
+        }
+    }
+
+    /// **H385:** výsledok titulu knižnice – kódy zo zabudovanej tabuľky sa zapamätajú pre zoznam Krajina pôvodu.
+    fn vysledok_kniznice(&mut self, t: &Titul, dnes: u32) -> Option<Vysledok> {
+        let r = self.vysledok(t, dnes);
+        if let Some(Vysledok::Kody(k)) = &r {
+            pridaj_zname_zabudovane(k);
+        }
+        r
+    }
+
     /// **Doplní krajiny** súhrnu bez krajiny podľa pamäte; neznámy titul (nie nedávno opýtaný) na opýtanie.
     /// **H224:** súhrn bez čísel TMDB a IMDb – čísla z pamäte označení párovania podľa id.
     pub fn dopln(&mut self, p: &mut lyra_s3::SuhrnPolozky, dnes: u32, teraz: Instant) {
@@ -121,7 +159,7 @@ impl Stav {
             return;
         }
         let Some(t) = self.titul_polozky(p) else { return };
-        match self.pamat.vysledok(&t, dnes) {
+        match self.vysledok_kniznice(&t, dnes) {
             Some(Vysledok::Kody(k)) => p.krajiny = k,
             Some(_) => {}
             None => self.na_opytanie(t, teraz),
@@ -151,7 +189,7 @@ impl Stav {
         if !p.krajiny.is_empty() {
             return p.krajiny.clone();
         }
-        match self.titul_polozky(p).and_then(|t| self.pamat.vysledok(&t, dnes)) {
+        match self.titul_polozky(p).and_then(|t| self.vysledok(&t, dnes)) {
             Some(Vysledok::Kody(k)) => k,
             _ => Vec::new(),
         }
@@ -175,7 +213,7 @@ impl Stav {
         }
         let druh = druh.or_else(|| self.oznacenia.get(id).and_then(|x| x.0));
         if let Some(t) = druh.and_then(|d| Titul::novy(d, o.imdb.as_deref(), o.tmdb))
-            && self.pamat.vysledok(&t, dnes).is_none()
+            && self.vysledok_kniznice(&t, dnes).is_none()
         {
             self.na_opytanie(t, teraz);
         }
@@ -189,7 +227,7 @@ impl Stav {
             .oznacenia
             .values()
             .filter_map(|(d, o)| Titul::novy((*d)?, o.imdb.as_deref(), o.tmdb))
-            .filter(|t| self.pamat.vysledok(t, dnes).is_none() && !self.chybajuce.contains(t))
+            .filter(|t| self.vysledok(t, dnes).is_none() && !self.chybajuce.contains(t))
             .collect();
         for t in tituly {
             if self.chybajuce.len() >= NAJVIAC_CHYBAJUCICH {
@@ -211,8 +249,8 @@ impl Stav {
         self.nacitane = true;
         // H224: tituly pridané na opýtanie pred načítaním (označenia z párovania) – známe z karty preč
         let dnes = kk::dnes();
-        let pamat = &self.pamat;
-        self.chybajuce.retain(|t| pamat.vysledok(t, dnes).is_none());
+        let chybajuce = std::mem::take(&mut self.chybajuce);
+        self.chybajuce = chybajuce.into_iter().filter(|t| self.vysledok(t, dnes).is_none()).collect();
     }
 
     /// **H237:** o koľko je dávka hotová – hneď pri [`DAVKA`] tituloch, inak po [`TICHO_RADU`] od posledného
@@ -302,9 +340,25 @@ pub fn nastav_zname_kody(k: Vec<String>) {
     }
 }
 
-/// Relácia S3: kódy, ktoré pamäť krabičky pozná.
+/// **H385:** kódy zo zabudovanej tabuľky Wikidata pre tituly knižnice tejto krabičky (bez zberača).
+static ZNAME_ZABUDOVANE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// **H385:** kódy titulu knižnice nájdené v zabudovanej tabuľke – do zoznamu Krajina pôvodu.
+fn pridaj_zname_zabudovane(k: &[String]) {
+    let mut g = crate::posledna_sanca::zamkni(&ZNAME_ZABUDOVANE);
+    for x in k {
+        if !g.contains(x) {
+            g.insert(x.clone());
+        }
+    }
+}
+
+/// Relácia S3: kódy, ktoré pamäť krabičky pozná (**H385:** aj zo zabudovanej tabuľky pre tituly knižnice) –
+/// zoradené, bez opakovania.
 pub fn zname_kody() -> Vec<String> {
-    crate::posledna_sanca::zamkni(&ZNAME_KODY).clone()
+    let mut v: BTreeSet<String> = crate::posledna_sanca::zamkni(&ZNAME_KODY).iter().cloned().collect();
+    v.extend(crate::posledna_sanca::zamkni(&ZNAME_ZABUDOVANE).iter().cloned());
+    v.into_iter().collect()
 }
 
 /// Spoločný stav vlákna S3 a doplnku klienta.
@@ -544,6 +598,52 @@ mod skusky {
         assert_eq!(s.chybajuce.len(), 50);
         s.prijmi(b"", d, t0 + Duration::from_secs(20));
         assert!(s.ziadost(t0 + Duration::from_secs(20)).is_some(), "zvyšok po odpovedi (ticho už bolo)");
+    }
+
+    /// **H385:** bez zberača – titul bez kódov v pamäti karty dostane krajiny zo zabudovanej tabuľky (TMDB a druh,
+    /// inak IMDb) a zberaču sa neposiela; kódy z pamäte karty majú prednosť; „nenájdené“ zo zberača tabuľka prebije;
+    /// kódy titulov knižnice idú do zoznamu Krajina pôvodu.
+    #[test]
+    fn h385_zabudovana_tabulka_bez_zberaca() {
+        let d = kk::den_z_datumu("2026-12-23").unwrap();
+        let t0 = Instant::now();
+        let data = crate::krajiny_wikidata::skusky::tabulka(
+            &[&["US"], &["CZ"], &["GB", "US"]],
+            [&[(771, 2), (8_888, 1)], &[(1399, 0)], &[(167_331, 1)]],
+        );
+        let tab: &'static _ = Box::leak(Box::new(
+            crate::krajiny_wikidata::Tabulka::z_bajtov(Box::leak(data.into_boxed_slice())).unwrap(),
+        ));
+        let mut s = Stav { zabudovana: Some(tab), ..Stav::default() };
+        // karta: 771 má kódy (prednosť), 8888 „nenájdené“ zo zberača (tabuľka ho prebije)
+        s.nacitaj(Some("-|771-film|FR|2026-12-23|zberac\n-|8888-film|-|2026-12-23|zberac\n"));
+        let mut a = suhrn("a", "movie", r#","tmdb_id":771"#);
+        let mut b = suhrn("b", "series", r#","tmdb_id":1399"#);
+        let mut c = suhrn("c", "movie", r#","imdb_id":"tt0167331""#);
+        let mut e = suhrn("e", "movie", r#","tmdb_id":8888"#);
+        let mut x = suhrn("x", "movie", r#","tmdb_id":5"#);
+        for p in [&mut a, &mut b, &mut c, &mut e, &mut x] {
+            s.dopln(p, d, t0);
+        }
+        assert_eq!(a.krajiny, ["FR"], "pamäť karty s kódmi má prednosť");
+        assert_eq!(b.krajiny, ["US"], "seriál podľa TMDB z tabuľky");
+        assert_eq!(c.krajiny, ["CZ"], "podľa IMDb z tabuľky");
+        assert_eq!(e.krajiny, ["CZ"], "nenájdené zo zberača – tabuľka vie");
+        assert!(x.krajiny.is_empty());
+        assert_eq!(s.chybajuce.len(), 1, "zberaču len titul, ktorý nevie ani tabuľka");
+        assert_eq!(s.krajiny_titulu(&suhrn("b", "series", r#","tmdb_id":1399"#), d), ["US"]);
+        // z párovania (bez súhrnu): titul z tabuľky sa nepýta
+        s.pridaj_oznacenia(
+            "p",
+            Some(Druh::Serial),
+            lyra_s3::Oznacenia { tmdb: Some(1399), imdb: None },
+            d,
+            t0,
+        );
+        assert_eq!(s.chybajuce.len(), 1);
+        let z = zname_kody();
+        assert!(["CZ", "US"].iter().all(|k| z.iter().any(|x| x == k)), "{z:?}");
+        assert!(z.windows(2).all(|w| w[0] < w[1]), "zoradené bez opakovania");
     }
 
     #[test]
