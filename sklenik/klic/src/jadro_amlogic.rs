@@ -777,7 +777,7 @@ mod beh {
                             ohlas("nové jadro sa do 15 min nespojilo so zberačom – reštart (U-Boot: ďalší pokus alebo návrat)");
                             crate::media::pred_restartom();
                             std::thread::sleep(Duration::from_secs(2));
-                            let _ = sys::vypni(true);
+                            let _ = crate::strazca_zivota::restartuj("jadro_amlogic");
                         }
                     });
                 }
@@ -1012,7 +1012,7 @@ mod beh {
                     ));
                     crate::media::pred_restartom();
                     std::thread::sleep(Duration::from_secs(1));
-                    let _ = sys::vypni(true);
+                    let _ = crate::strazca_zivota::restartuj("jadro_amlogic");
                 }
                 Err(e) => {
                     CAKA_NA_RESTART.store(false, Ordering::SeqCst);

@@ -50,9 +50,41 @@ const ZAPIS_CAKANIE: Duration = Duration::from_secs(5);
 /// `O_EXCL` pre blokové zariadenie: otvorenie zlyhá (EBUSY), ak je oddiel pripojený.
 const O_EXCL: i32 = 0o200;
 
+thread_local! {
+    /// **H396:** toto vlákno drží [`ZAPIS`] cez [`zamkni_zapis`] (zámok nie je opakovateľný).
+    static DRZI_ZAPIS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// **H396:** [`ZAPIS`] pre volajúceho, ktorý pod ním pripája oddiel ([`pripoj_fat`]); uvoľnením príznak vlákna
+/// zmizne.
+pub struct ZamokZapisu {
+    _g: MutexGuard<'static, ()>,
+}
+
+impl Drop for ZamokZapisu {
+    fn drop(&mut self) {
+        DRZI_ZAPIS.with(|d| d.set(false));
+    }
+}
+
+/// **H396 (čierna skrinka X96 23. 12.: `START_FAZA faza=slucka_domov_hybrid_hyfa ms=5030–5200` pri každom
+/// štarte):** zámok zápisu karty s príznakom vlákna. Doteraz `aktualizacia::znacka_na_karte` a ďalšie (dôvody
+/// reštartov, odklad Hýfy, riadený reštart a vypnutie) držali [`ZAPIS`] a potom pripájali oddiel cez
+/// [`pripoj_fat`] → [`pred_pripojenim`] čakal **na zámok, ktorý drží to isté vlákno**, celých [`ZAPIS_CAKANIE`]
+/// (5 s) a potom pripojil aj tak. Hlavná slučka tak pri štarte (základ chladenia Hýfy) stála 5 s.
+pub fn zamkni_zapis() -> ZamokZapisu {
+    let g = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    DRZI_ZAPIS.with(|d| d.set(true));
+    ZamokZapisu { _g: g }
+}
+
 /// Pred pripojením oddielu nosiča: počká (najviac [`ZAPIS_CAKANIE`]), kým nebeží oprava karty. Zámok sa drží len
 /// počas samotného pripojenia (potom ho oprava nedostane – výlučné otvorenie pripojeného oddielu zlyhá).
+/// **H396:** keď [`ZAPIS`] drží už toto vlákno ([`zamkni_zapis`]), nečaká sa – oprava teraz bežať nemôže.
 pub fn pred_pripojenim() -> Option<MutexGuard<'static, ()>> {
+    if DRZI_ZAPIS.with(|d| d.get()) {
+        return None;
+    }
     let od = Instant::now();
     loop {
         match ZAPIS.try_lock() {
@@ -820,6 +852,27 @@ mod skusky {
         drop(z);
         let (dostal, cakal) = h.join().unwrap();
         assert!(dostal && cakal >= Duration::from_millis(200) && cakal < ZAPIS_CAKANIE, "{cakal:?}");
+        assert!(pred_pripojenim().is_some());
+    }
+
+    /// **H396:** vlákno, ktoré samo drží zámok zápisu ([`zamkni_zapis`]), pri pripájaní nečaká 5 s samo na seba;
+    /// po uvoľnení príznak zmizne a pripojenie zámok znova dostane. Iné vlákno na držiteľa počká ako doteraz.
+    #[test]
+    fn h396_pripojenie_necaka_samo_na_seba() {
+        let z = zamkni_zapis();
+        let od = Instant::now();
+        assert!(pred_pripojenim().is_none(), "zámok drží toto vlákno – nič sa nečaká a nič sa nevracia");
+        assert!(od.elapsed() < Duration::from_secs(1), "{:?}", od.elapsed());
+        let h = std::thread::spawn(|| {
+            let od = Instant::now();
+            let g = pred_pripojenim();
+            (g.is_some(), od.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(z);
+        let (dostal, cakal) = h.join().unwrap();
+        assert!(dostal && cakal >= Duration::from_millis(200), "iné vlákno počká na držiteľa: {cakal:?}");
+        assert!(!DRZI_ZAPIS.with(|d| d.get()));
         assert!(pred_pripojenim().is_some());
     }
 }

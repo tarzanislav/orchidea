@@ -590,8 +590,9 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
     w.contains("::") || w.split(':').count() >= 6
 }
 
-/// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
-const DOLEZITE: [&str; 25] = [
+/// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť). **H396:** zoznam bez
+/// pevnej dĺžky (pri zlúčení vetiev sa dĺžka poľa rozchádzala).
+const DOLEZITE: &[&str] = &[
     // H373: fázy štartu od jadra po Domov a pomalé úseky slučky; prvý štart kľúča
     "START_FAZA",
     "START_PRVY",
@@ -610,6 +611,8 @@ const DOLEZITE: [&str; 25] = [
     // H376: vypnutie človekom (tlačidlo napájania, Nastavenia); H382: reštart človekom a pohotovosť (začiatok, koniec)
     "VYPNUTIE",
     "POHOTOVOST",
+    // H396: reštart s poistkou – volanie, núdzový sysrq, po štarte plánovaný reštart (nie pád) a jeho trvanie
+    "RESTART_",
     "STRAZCA_SIETE",
     // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
     "FILM_ZDROJ prva_odpoved=200",
