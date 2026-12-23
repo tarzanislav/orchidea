@@ -115,16 +115,26 @@ pub struct Pocasie {
     pub zapad: Option<String>,
 }
 
-/// Rozpozeraný film alebo diel – karta „Pokračovať v pozeraní“.
+/// **H394** (vlastník 23. 12. 20:04 a 21:40): titul servera médií S3 (Kinovne) na Domove – malý plagát v rade
+/// „Pokračovať v sledovaní“ (rozpozerané filmy; seriál ako jedna dlaždica – rozpozeraný diel) alebo „Novo pridané“
+/// (filmy a celé seriály). Len texty a čísla (lacné porovnanie a kópia
+/// pri každých údajoch Domova); plagát dá hostiteľ zvlášť ([`crate::Domov::nastav_plagat`]). Texty z údajov servera
+/// sa zobrazia tak, ako prišli – do denníka nejdú.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Pokracovanie {
+pub struct TitulDomova {
+    /// identifikátor položky servera – OK otvorí jej detail (film, seriál; pri dlaždici seriálu v Pokračovať
+    /// rozpozeraný diel)
+    pub id: String,
+    /// názov filmu či seriálu (pri dieli názov seriálu)
     pub nazov: String,
-    /// pozretá časť 0–1
-    pub postup: f32,
-    /// zostávajúci čas v sekundách
-    pub zostava_s: u32,
-    /// náhľad – snímka z videa (0xRRGGBB, šírka, výška); `None` = náhľad ešte nie je
-    pub nahlad: Option<(Vec<u32>, usize, usize)>,
+    /// druhý riadok pod názvom: rok filmu alebo označenie dielu „S01E02“
+    pub podnazov: Option<String>,
+    /// pozretá časť 0–1 (pásik na plagáte); `None` = bez pásika
+    pub priebeh: Option<f32>,
+    /// rodičovský zámok – plagát rozmazaný (ako v Kinovni)
+    pub zamknute: bool,
+    /// súbor je na serveri (chýbajúci = tlmená karta)
+    pub dostupne: bool,
 }
 
 /// Zdroj médií.
@@ -163,7 +173,12 @@ pub struct UdajeDomova {
     pub meniny: Vec<Meniny>,
     /// počasie: bez miesta (výzva „Počasie – nastaviť“), čaká na údaje alebo údaje
     pub pocasie: PocasieDomova,
-    pub pokracovanie: Vec<Pokracovanie>,
+    /// **H394:** rozpozerané filmy a diely z Kinovne (S3) v poradí jej radu „Pokračovať v sledovaní“; prázdne = rad
+    /// sa nezobrazí (S3 nespárované, nič rozpozerané)
+    pub pokracovanie: Vec<TitulDomova>,
+    /// **H394:** novo pridané filmy a celé seriály z Kinovne v poradí pridania (rad „Novo pridané“); prázdne = rad sa
+    /// nezobrazí
+    pub novinky: Vec<TitulDomova>,
     /// pripojené zdroje (nepripojené sa zobrazia tlmene a nedajú sa otvoriť)
     pub zdroje: Vec<(DruhZdroja, bool)>,
     /// nainštalované aplikácie v poradí na Domove (bez „Všetky“ – tú pridá obrazovka)
@@ -212,8 +227,11 @@ pub enum Akcia {
     Prekresli(Obdlznik),
     /// spustiť aplikáciu (LÝRA, živá TV, fotografie, … aj Nastavenia, Stav krabičky, Aktualizácie)
     Spusti(Aplikacia),
-    /// pokračovať v pozeraní položky `i` z `UdajeDomova::pokracovanie`
+    /// **H394:** plagát `i` z `UdajeDomova::pokracovanie` – hostiteľ otvorí detail titulu v Kinovni (zameraný
+    /// „Pokračovať“; Späť → Domov)
     Pokracuj(usize),
+    /// **H394:** plagát `i` z `UdajeDomova::novinky` – detail filmu či seriálu v Kinovni (Späť → Domov)
+    OtvorNovinku(usize),
     OtvorZdroj(DruhZdroja),
     /// zoznam všetkých aplikácií
     VsetkyAplikacie,

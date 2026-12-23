@@ -31,7 +31,11 @@ pub use detail::{
     dovod_nehratelnej, poradie_verzii, poradie_verzii_jazykov, poradie_verzii_volby, verzia_automaticky,
     verzia_hratelna,
 };
-pub use domov::{DomovS3, UdalostDomovaS3, kluc_radu_domova, poradie_blokov, riadky_domova};
+pub use domov::{
+    DomovS3, NAJVIAC_NA_DOMOVE_TV, RAD_NOVO_FILMY, RAD_NOVO_SERIALY, RAD_POKRACOVAT, RAD_SERVERA_NOVE_FILMY,
+    RAD_SERVERA_NOVE_SERIALY, RAD_SERVERA_POKRACOVAT, UdalostDomovaS3, kluc_radu_domova, poradie_blokov,
+    riadky_domova, titul_domova_tv, tituly_domova_tv, ziadost_plagatu_domova_tv,
+};
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, OknoMazania, PEVNE_KRAJINY,
     PriebehMazania, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny,

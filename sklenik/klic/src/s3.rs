@@ -2368,6 +2368,12 @@ impl PamatDomovaS3 {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = d;
     }
 
+    /// **H394:** odtlačok obsahu posledného domova (bez kópie údajov) – Domov TV podľa neho vie, či sa rady Kinovne
+    /// zmenili; `None` = domov v pamäti nie je (S3 nespárované, ešte nenačítané).
+    pub fn odtlacok(&self) -> Option<u64> {
+        self.obsah().map(|x| x.0)
+    }
+
     /// Odtlačok obsahu a zdroj (bez kópie údajov).
     fn obsah(&self) -> Option<(u64, ZdrojDomova)> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|u| (u.obsah, u.zdroj))
@@ -8615,6 +8621,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         let siet_ms = od.elapsed().as_millis();
+        // H394: novo pridané pre Domov TV (filmy a seriály) – do riadku
+        let novo = d.novo_pridane.len();
         let t = Instant::now();
         let (zapis, obsah) = domov_na_ulozenie(&d);
         let obsah_ms = t.elapsed().as_millis();
@@ -8654,7 +8662,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let (m, prenos) = vezmi_merania();
         (self.posli)(SpravaS3::Zaznam(format!(
             "S3: domov{} – {siet_ms} ms po údaje: klient {klient_ms} ms · {} · telo {telo_kb} kB {ako}, JSON {} ms · \
-             obsah {} ({n} položiek, odtlačok {obsah_ms} ms; v pamäti bol: {}) · karta {karta}",
+             obsah {} ({n} položiek, odtlačok {obsah_ms} ms; v pamäti bol: {}) · karta {karta} · novo pridané \
+             {novo}",
             if predohrev { " (predohrev)" } else { "" },
             text_rozpisu(&m, prenos),
             json.as_millis(),
@@ -8696,6 +8705,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 "S3: domov – rady KLÍČa {} (bloky servera bez kariet)",
                 d.bloky.len() - pred
             )));
+        }
+        // H394 (vlastník 23. 12. 21:40): Novo pridané na Domove TV – filmy aj celé seriály spolu v poradí pridania
+        // (server: `GET /items` bez druhu, `sort=added` = posledný pridaný súbor, pri seriáli najnovší diel); jedna
+        // malá požiadavka, len keď sa domov zmenil (nie pri 304 ani rovnakom tele); počet ide do riadku domova
+        let f = lyra_s3::FilterPoloziek {
+            triedenie: Some("added".into()),
+            poradie: Some("desc".into()),
+            limit: Some(lyra_s3::typy::NAJVIAC_V_RADE_KLICA as u32),
+            ..Default::default()
+        };
+        match self.klient().map(|k| k.polozky(&f).map(|s| s.polozky)) {
+            Some(Ok(v)) => d.nastav_novo_pridane(v),
+            Some(Err(e)) => (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: domov – novo pridané pre Domov TV nie ({})",
+                druh_chyby(&e)
+            ))),
+            None => {}
         }
         // H224: súhrny seriálov dielov (obrázok seriálu, keď diel vlastný nemá) – až po radoch KLÍČa (tie berú
         // všetky položky domova)
@@ -10938,6 +10964,8 @@ pub struct RelaciaS3 {
     hladanie: Option<(lyra_s3::FilterPoloziek, Instant)>,
     /// R440: po filme je riadok „Pokračovať“ na domove servera starý – pri návrate na domov ho obnoviť
     domov_zastaraly: bool,
+    /// **H394:** detail titulu otvorený plagátom z Domova TV (id) – Späť z neho zavrie reláciu (návrat na Domov TV)
+    domov_tv: Option<String>,
     stupnica: orchidea_vzhlad::miery::StupnicaTv,
     mierka: f32,
     /// R444: skupina → meno služby z posledných údajov nastavení (pre obrazovku prepojenia)
@@ -11115,6 +11143,7 @@ impl RelaciaS3 {
                 ulozene_v_relacii: String::new(),
                 hladanie: None,
                 domov_zastaraly: false,
+                domov_tv: None,
                 mena_sluzieb: Vec::new(),
                 riadky_domova: volby_s3.riadky(),
                 stlpce_zoznamov: volby_s3.stlpce_zoznamov(),
@@ -11327,6 +11356,40 @@ impl RelaciaS3 {
         }
         let tematicke = self.tematicke.nadpisy();
         Some(OdlozenyDomovS3 { domov: d, obraz, tematicke, stupnica: self.stupnica, mierka: self.mierka })
+    }
+
+    /// **H394 (vlastník 23. 12. 20:04 – plagáty Kinovne na Domove TV):** OK na plagáte Domova TV – detail titulu `id`
+    /// hneď (súhrn `suhrn` z domova servera v pamäti do pamäte detailov – bez čakania na sieť), tlačidlo Prehrať
+    /// zamerané (rozpozeraný titul: „Pokračovať (zostáva N min)“). Pod detailom je domov Kinovne z pamäte, ale Späť
+    /// z detailu zavrie reláciu – návrat na Domov TV. Relácia vznikla [`RelaciaS3::nova_z_pamate`].
+    pub fn otvor_z_domova_tv(&mut self, id: String, suhrn: Option<lyra_s3::SuhrnPolozky>) -> VysledokS3 {
+        let mut v = VysledokS3::nic();
+        if let Some(s) = suhrn.filter(|s| s.id == id) {
+            crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz(&s);
+        }
+        // detail nemá ľavé menu – zameranie v obsahu (nova_z_pamate zameria menu); obraz domova Kinovne z pamäte
+        // (H62 – `navrat`) neplatí, na obrazovku ide detail
+        if self.menu.v_menu() {
+            let _ = self.menu.zameraj(false);
+        }
+        self.navrat = None;
+        self.domov_tv = Some(id.clone());
+        v.zaznam.push("S3: detail z Domova TV (plagát Kinovne)".into());
+        self.akcia(orchidea_tv::s3::AkciaS3::Otvor(id), &mut v);
+        if v.krok == KrokS3::Nic {
+            v.krok = KrokS3::Kresli;
+        }
+        v
+    }
+
+    /// **H394:** Späť má zavrieť reláciu – na obrazovke je detail otvorený z Domova TV (nie detail otvorený z neho).
+    fn spat_na_domov_tv(&self) -> bool {
+        match (&self.domov_tv, &self.obrazovka) {
+            (Some(id), ObrazovkaS3::Detail(d)) => {
+                d.id() == id && !self.spat.iter().any(|o| matches!(o, ObrazovkaS3::Detail(_)))
+            }
+            _ => false,
+        }
     }
 
     /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
@@ -11960,6 +12023,11 @@ impl RelaciaS3 {
             },
             // vlákno po schválení samo pošle stav (spárované) → profil a domov
             A::Prihlaseny => v.zaznam.push("S3: párovanie schválené".into()),
+            // H394: Späť z detailu otvoreného plagátom na Domove TV – späť na Domov TV (nie na domov Kinovne)
+            A::Zavriet if self.spat_na_domov_tv() => {
+                v.zaznam.push("S3: detail z Domova TV – Späť na Domov".into());
+                self.zavri(v);
+            }
             A::Zavriet => match self.spat.pop() {
                 // R440: späť na predošlú obrazovku (detail → knižnica/domov, knižnica → domov)
                 Some(predosla)
@@ -12286,6 +12354,12 @@ impl RelaciaS3 {
     /// (a jej obraz) ostane pre ďalšie otvorenie ([`RelaciaS3::odloz`]).
     fn zavri(&mut self, v: &mut VysledokS3) {
         self.odlozeny = self.odloz_domov();
+        self.domov_tv = None;
+        // H394: po filme domov servera (rad „Pokračovať“) znova – pamäť procesu sa obnoví a Domov TV ukáže nový stav
+        // (predtým až pri ďalšom otvorení Kinovne); vlákno pošle domov, Domov TV si ho vezme z pamäte
+        if std::mem::take(&mut self.domov_zastaraly) {
+            v.prikazy.push(PrikazS3::Domov);
+        }
         // H99: overenie knižnice už nikomu – kópie plagátov preč
         self.overenie_kniznic.clear();
         self.plagaty_overenia.clear();
@@ -20185,7 +20259,8 @@ mod skusky {
         let (_, z) = h71_hostitel(&mut r, nic(Vec::new()), &tx, &srx, doma, Duration::from_secs(20));
         let rozpis = z.iter().find(|x| x.contains(" ms po údaje")).cloned().unwrap_or_default();
         assert!(
-            rozpis.contains("požiadavky 1 po sebe (GET home 200)")
+            // H394: aj novo pridané pre Domov TV (filmy a seriály spolu – `GET /items`)
+            rozpis.contains("požiadavky 2 po sebe (GET home 200, GET items 200)")
                 && rozpis.contains("obsah zmenený (278 položiek")
                 && rozpis.contains("karta zapísaný"),
             "{rozpis}"
@@ -20382,6 +20457,79 @@ mod skusky {
         assert!(r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Ziadna));
         let _ = r.sprava(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))));
         assert!(r.menu.v_menu() && aktivny(&r) == Some(false));
+    }
+
+    /// **H394:** plagát Kinovne na Domove TV – detail titulu hneď (súhrn z domova v pamäti, bez čakania na sieť),
+    /// zameraný prvé tlačidlo (Prehrať – rozpozeraný „Pokračovať“), na obrazovke detail (nie domov Kinovne z pamäte);
+    /// Späť z neho zavrie reláciu (Domov TV), domov Kinovne ostane na ďalšie otvorenie. Detail otvorený z detailu sa
+    /// Späť vráti naň. Po filme zatvorenie vypýta domov servera (rad Pokračovať na Domove TV sa obnoví). Dlaždica
+    /// celého seriálu (Novo pridané) otvorí detail seriálu.
+    #[test]
+    fn h394_detail_z_domova_tv_spat_na_domov() {
+        use orchidea_tv::Kluc;
+        let d = lyra_s3::typy::rozober_domov(domov_vlastnika("x", "Prvý film").as_bytes()).unwrap();
+        let otvor = || {
+            let u =
+                UlozenyDomov { domov: d.clone(), obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+            let (mut r, _) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+            let v = r.otvor_z_domova_tv("m3".into(), d.polozky.get("m3").cloned());
+            (r, v)
+        };
+        let (mut r, v) = otvor();
+        assert_eq!(v.krok, KrokS3::Kresli);
+        match &r.obrazovka {
+            ObrazovkaS3::Detail(dt) => {
+                assert_eq!(dt.id(), "m3", "detail hneď z pamäte");
+                assert_eq!(
+                    dt.zameranie(),
+                    Some((orchidea_tv::s3::ZonaDetailu::Tlacidla, 0)),
+                    "Prehrať zamerané"
+                );
+            }
+            _ => panic!("na obrazovke nie je detail"),
+        }
+        assert!(!r.menu.v_menu(), "zameranie v obsahu");
+        assert!(r.navrat.is_none(), "obraz domova Kinovne z pamäte neplatí");
+        let k = r.kresli(&vzhlad()).expect("obraz detailu");
+        r.vrat_kreslic(k);
+        let v = r.kluc(Kluc::Spat);
+        assert_eq!(v.krok, KrokS3::Zavriet, "Späť z detailu → Domov TV");
+        assert!(!v.prikazy.contains(&PrikazS3::Domov), "bez filmu domov servera netreba");
+        assert!(r.odloz().is_some(), "domov Kinovne na ďalšie otvorenie");
+        // detail z detailu (iný titul) – Späť naň, až potom na Domov TV
+        let (mut r, _) = otvor();
+        crate::s3_detail::zamkni(&r.detail_hned.pamat).suhrny.vloz(&d.polozky["m4"]);
+        let mut v = VysledokS3::nic();
+        r.akcia(orchidea_tv::s3::AkciaS3::Otvor("m4".into()), &mut v);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(dt) if dt.id() == "m4"));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(dt) if dt.id() == "m3"));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+        // po filme: Späť zavrie a vlákno dostane domov servera (pamäť → Domov TV), Stav posledný
+        let (mut r, _) = otvor();
+        r.film = Some("m3".into());
+        let _ = r.po_filme();
+        let v = r.kluc(Kluc::Spat);
+        assert_eq!(v.krok, KrokS3::Zavriet);
+        assert!(v.prikazy.contains(&PrikazS3::Domov), "{:?}", v.prikazy);
+        assert_eq!(v.prikazy.last(), Some(&PrikazS3::Stav));
+        // H394 (vlastník 21:40): dlaždica celého seriálu v Novo pridané – detail seriálu, Späť na Domov TV
+        let u = UlozenyDomov { domov: d.clone(), obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        let (mut r, _) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+        let serial =
+            lyra_s3::typy::rozober_detail(br#"{"id":"s9","kind":"series","title":"Serial"}"#).unwrap().suhrn;
+        let _ = r.otvor_z_domova_tv("s9".into(), Some(serial));
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(dt) if dt.id() == "s9" && dt.je_serial()));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+        // bežné otvorenie Kinovne (nie z Domova TV): Späť z detailu ide na domov Kinovne ako doteraz
+        let u = UlozenyDomov { domov: d.clone(), obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        let (mut r, _) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+        let _ = r.sprava(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d.clone()))));
+        let _ = r.kluc(Kluc::Vpravo);
+        let _ = r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
     }
 
     /// H71 (pohyby v S3): posun radov domova kreslí rovno celú obrazovku (nie výrez celej obrazovky, ktorý by sa

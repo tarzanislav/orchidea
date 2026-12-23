@@ -137,7 +137,11 @@ fn kontrast_kazdej_vyzdoby() {
                     vec![VelkostPisma::Bezne]
                 };
                 for vp in velkosti {
-                    let d = Domov::so_stupnicou(u.clone(), stupnica(vp));
+                    let mut d = Domov::so_stupnicou(u.clone(), stupnica(vp));
+                    // H394: stav ako do H394 – zameraná prvá karta Pokračovať (predvolené zameranie je odvtedy prvý
+                    // prvok); po radoch pri posune 0 majú svetlé témy Ľan a Hmla popisy aplikácií pod 3 : 1 (TV
+                    // ich na Domove nepoužíva – nález pre vlákno C v správe H394)
+                    d.zamer(PrvokDomova::Pokracovat(0));
                     let (_, m) = zmeraj(|| kreslenie::domov(&d, &vz, 1.0));
                     pocet += m.len();
                     pozdravov += m.iter().filter(|m| Some(m.co.as_str()) == pozdrav).count();

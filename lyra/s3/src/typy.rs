@@ -1454,7 +1454,15 @@ pub struct Domov {
     pub polozky: BTreeMap<String, SuhrnPolozky>,
     /// `version` – zmena rozloženia
     pub verzia: Option<String>,
+    /// **H394 (vlastník 23. 12. 21:40):** novo pridané filmy aj seriály spolu v poradí servera – `GET /items` bez
+    /// druhu, `sort=added`, `order=desc` (server: dátum pridania posledného súboru, pri seriáli najnovšieho dielu –
+    /// seriál s novým dielom ide dopredu a neopakuje sa). Pre Domov TV; Kinovna ho ako rad neukazuje. Doplní KLÍČ
+    /// ([`Domov::nastav_novo_pridane`]), na karte pod kľúčom [`KLUC_NOVO_PRIDANE`].
+    pub novo_pridane: Vec<String>,
 }
+
+/// **H394:** kľúč zoznamu [`Domov::novo_pridane`] v zápise domova na kartu (server ho neposiela).
+pub const KLUC_NOVO_PRIDANE: &str = "orchidea_novo_pridane";
 
 impl Domov {
     /// Diagnostika pre denník **bez názvov a hodnôt**: počty blokov podľa druhu a s kartami, tvar blokov bez
@@ -1506,37 +1514,24 @@ impl Domov {
     /// novo pridané z knižnice (`sort=added`, `order=desc`). Bloky majú id `orchidea:…` a nadpis bez textu –
     /// nadpis berie obrazovka zo svojho katalógu. Prázdny rad sa nepridá.
     pub fn pridaj_rady_klica(&mut self, novo_filmy: Vec<SuhrnPolozky>, novo_serialy: Vec<SuhrnPolozky>) {
-        const NAJVIAC: usize = 20;
-        let mut polozky: Vec<&SuhrnPolozky> = self.polozky.values().collect();
-        polozky.sort_by_cached_key(|p| {
-            (
-                p.serial_nazov.clone().unwrap_or_default().to_lowercase(),
-                p.cislo_sezony,
-                p.cislo_dielu,
-                p.nazov.to_lowercase(),
-            )
-        });
-        let rozpozerane = |p: &&SuhrnPolozky| {
-            !p.pouzivatel.pozrete
-                && p.pouzivatel.priebeh.is_some_and(|x| x > 0.0 && x < 0.95)
-                && matches!(p.druh, DruhPolozky::Film | DruhPolozky::Diel)
-        };
-        let mut pokracovat: Vec<&SuhrnPolozky> = polozky.iter().copied().filter(rozpozerane).collect();
-        pokracovat.sort_by(|a, b| {
-            b.pouzivatel.priebeh.partial_cmp(&a.pouzivatel.priebeh).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let polozky = self.polozky_podla_nazvu();
+        let rozpozerane = |p: &&SuhrnPolozky| je_rozpozerana(p);
+        let pokracovat = self.rozpozerane();
         let dalsi: Vec<String> = polozky
             .iter()
             .filter(|p| p.druh == DruhPolozky::Diel && !p.pouzivatel.pozrete && !rozpozerane(p))
             .map(|p| p.id.clone())
-            .take(NAJVIAC)
+            .take(NAJVIAC_V_RADE_KLICA)
             .collect();
-        let chcem: Vec<String> =
-            polozky.iter().filter(|p| p.pouzivatel.na_neskor).map(|p| p.id.clone()).take(NAJVIAC).collect();
-        let pokracovat: Vec<String> = pokracovat.into_iter().map(|p| p.id.clone()).take(NAJVIAC).collect();
+        let chcem: Vec<String> = polozky
+            .iter()
+            .filter(|p| p.pouzivatel.na_neskor)
+            .map(|p| p.id.clone())
+            .take(NAJVIAC_V_RADE_KLICA)
+            .collect();
         let mut nove = |v: Vec<SuhrnPolozky>| -> Vec<String> {
             v.into_iter()
-                .take(NAJVIAC)
+                .take(NAJVIAC_V_RADE_KLICA)
                 .map(|p| {
                     let id = p.id.clone();
                     self.polozky.entry(id.clone()).or_insert(p);
@@ -1566,10 +1561,62 @@ impl Domov {
         }
     }
 
+    /// Položky domova zoradené podľa seriálu, sezóny, dielu a názvu (základ radov KLÍČa).
+    fn polozky_podla_nazvu(&self) -> Vec<&SuhrnPolozky> {
+        let mut polozky: Vec<&SuhrnPolozky> = self.polozky.values().collect();
+        polozky.sort_by_cached_key(|p| {
+            (
+                p.serial_nazov.clone().unwrap_or_default().to_lowercase(),
+                p.cislo_sezony,
+                p.cislo_dielu,
+                p.nazov.to_lowercase(),
+            )
+        });
+        polozky
+    }
+
+    /// **H394:** rozpozerané filmy a diely domova ([`je_rozpozerana`]) v poradí radu KLÍČa „Pokračovať v sledovaní“
+    /// – najviac pozretý najprv, najviac [`NAJVIAC_V_RADE_KLICA`]. Ten istý zoznam dáva [`Self::pridaj_rady_klica`] rade
+    /// `orchidea:pokracovat` a Domov TV ho ukáže, keď sa bloky servera spárovali (rad KLÍČa vtedy nie je).
+    pub fn rozpozerane(&self) -> Vec<String> {
+        let mut pokracovat: Vec<&SuhrnPolozky> =
+            self.polozky_podla_nazvu().into_iter().filter(|p| je_rozpozerana(p)).collect();
+        pokracovat.sort_by(|a, b| {
+            b.pouzivatel.priebeh.partial_cmp(&a.pouzivatel.priebeh).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        pokracovat.into_iter().map(|p| p.id.clone()).take(NAJVIAC_V_RADE_KLICA).collect()
+    }
+
+    /// **H394:** novo pridané filmy a seriály (`GET /items` bez druhu, `sort=added`, `order=desc`) – súhrny do
+    /// položiek domova (ak tam nie sú), poradie do [`Self::novo_pridane`]; najviac [`NAJVIAC_V_RADE_KLICA`], len
+    /// filmy a seriály.
+    pub fn nastav_novo_pridane(&mut self, v: Vec<SuhrnPolozky>) {
+        self.novo_pridane = v
+            .into_iter()
+            .filter(|p| matches!(p.druh, DruhPolozky::Film | DruhPolozky::Serial))
+            .take(NAJVIAC_V_RADE_KLICA)
+            .map(|p| {
+                let id = p.id.clone();
+                self.polozky.entry(id.clone()).or_insert(p);
+                id
+            })
+            .collect();
+    }
+
     /// Súhrny položiek bloku v poradí (chýbajúce súhrny sa vynechajú).
     pub fn polozky_bloku<'a>(&'a self, b: &'a Blok) -> impl Iterator<Item = &'a SuhrnPolozky> + 'a {
         b.polozky.iter().filter_map(|id| self.polozky.get(id))
     }
+}
+
+/// Najviac položiek v rade KLÍČa ([`Domov::pridaj_rady_klica`]).
+pub const NAJVIAC_V_RADE_KLICA: usize = 20;
+
+/// **H394:** rozpozeraný film či diel – nie pozretý, priebeh nad 0 a pod 95 % (rad „Pokračovať v sledovaní“).
+pub fn je_rozpozerana(p: &SuhrnPolozky) -> bool {
+    !p.pouzivatel.pozrete
+        && p.pouzivatel.priebeh.is_some_and(|x| x > 0.0 && x < 0.95)
+        && matches!(p.druh, DruhPolozky::Film | DruhPolozky::Diel)
 }
 
 /// \[H\] mená polí s identifikátorom položky v objekte prvku bloku (v tomto poradí).
@@ -1718,7 +1765,13 @@ pub fn rozober_domov(telo: &[u8]) -> Result<Domov, Chyba> {
         }
         _ => {}
     }
-    let mut d = Domov { polozky, verzia: text(&j, "version"), ..Domov::default() };
+    // H394: novo pridané z karty (zápis KLÍČa) – len id so súhrnom
+    let novo_pridane = pole(&j, KLUC_NOVO_PRIDANE)
+        .iter()
+        .filter_map(|x| x.neprazdny_text())
+        .filter(|id| polozky.contains_key(id))
+        .collect();
+    let mut d = Domov { polozky, verzia: text(&j, "version"), novo_pridane, ..Domov::default() };
     for b in pole(&j, "blocks").iter().filter(|b| matches!(b, Json::Objekt(_))) {
         let druh = DruhBloku::z_textu(&text(b, "type").unwrap_or_default());
         if matches!(druh, DruhBloku::Iny(_)) {
@@ -1767,6 +1820,10 @@ pub fn domov_na_ulozenie(d: &Domov, odkaz: &dyn Fn(&str) -> Option<String>) -> J
         })
         .collect();
     o.push(("blocks".into(), Json::Pole(bloky)));
+    if !d.novo_pridane.is_empty() {
+        let ids = d.novo_pridane.iter().map(|i| i.as_str().into()).collect();
+        o.push((KLUC_NOVO_PRIDANE.into(), Json::Pole(ids)));
+    }
     Json::Objekt(o)
 }
 
@@ -2597,6 +2654,36 @@ mod skusky {
         let i1 = ocakavane.get_mut("i1").unwrap();
         i1.obrazky = Obrazky { plagat: Some("/api/v1/images/p1".into()), ..Obrazky::default() };
         assert_eq!(d2.polozky, ocakavane, "súhrny celé, adresy bez podpisu, cudzia adresa vynechaná");
+    }
+
+    /// **H394:** novo pridané filmy aj seriály spolu (poradie servera) – súhrny do položiek domova, len filmy
+    /// a seriály, najviac 20; na karte a späť (rovnaký odtlačok zápisu), bez nich zápis ako doteraz.
+    #[test]
+    fn novo_pridane_h394() {
+        let mut d =
+            rozober_domov(br#"{"items":{"f1":{"id":"f1","kind":"movie","title":"A"}},"blocks":[]}"#).unwrap();
+        let bez_novych = domov_na_ulozenie(&d, &|a| Some(a.to_string())).zapis();
+        assert!(!bez_novych.contains(KLUC_NOVO_PRIDANE));
+        let s = |id: &str, kind: &str| {
+            let j = rozober_json(format!(r#"{{"id":"{id}","kind":"{kind}","title":"T {id}"}}"#).as_bytes())
+                .unwrap();
+            suhrn(&j, None).unwrap()
+        };
+        let mut v = vec![s("s1", "series"), s("f1", "movie"), s("e1", "episode"), s("f2", "movie")];
+        v.extend((0..30).map(|i| s(&format!("x{i}"), "movie")));
+        d.nastav_novo_pridane(v);
+        assert_eq!(
+            d.novo_pridane[..3],
+            ["s1".to_string(), "f1".into(), "f2".into()],
+            "bez dielu, poradie servera"
+        );
+        assert_eq!(d.novo_pridane.len(), NAJVIAC_V_RADE_KLICA);
+        assert!(d.polozky.contains_key("s1") && !d.polozky.contains_key("e1"));
+        assert_eq!(d.polozky["f1"].nazov, "A", "súhrn domova sa neprepíše");
+        let j = domov_na_ulozenie(&d, &|a| Some(a.to_string())).zapis();
+        let d2 = rozober_domov(j.as_bytes()).unwrap();
+        assert_eq!(d2.novo_pridane, d.novo_pridane);
+        assert_eq!(domov_na_ulozenie(&d2, &|a| Some(a.to_string())).zapis(), j, "ustálený zápis");
     }
 
     #[test]

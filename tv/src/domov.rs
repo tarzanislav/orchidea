@@ -6,11 +6,16 @@
 //! posunie nadol, keď zameraný rad nie je celý v bezpečnej ploche.
 
 use crate::navigacia::{self, Obdlznik, Smer};
-use crate::udalosti::{Akcia, DruhZdroja, Kluc, UdajeDomova, Udalost};
+use crate::s3::plagat::{Plagat, na_rozmer, rozmaz};
+use crate::udalosti::{Akcia, DruhZdroja, Kluc, TitulDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{self, StupnicaTv};
-use orchidea_vzhlad::prvky_tv::rez_hodin;
+use orchidea_vzhlad::miery::{
+    self, Rez, StupnicaTv, TV_ZAMERANE_ZVACSENIE, TV_ZAMERANIE_HRUBKA, TV_ZAMERANIE_ODSTUP,
+};
+use orchidea_vzhlad::prvky_tv::{Obrazok, rez_hodin, rozstup_riadkov};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// H36: počítadlo verzií obsahu Domova (údaje, stupnica) – kreslenie podľa nej vie, kedy uložené kusy obrazu neplatia.
@@ -26,10 +31,231 @@ pub enum PrvokDomova {
     Aplikacia(Aplikacia),
     PridatModul,
     Pocasie,
+    /// **H394:** plagát `i` radu „Pokračovať v sledovaní“ (`UdajeDomova::pokracovanie`)
     Pokracovat(usize),
+    /// **H394:** plagát `i` radu „Novo pridané“ – film alebo celý seriál (`UdajeDomova::novinky`)
+    Novinka(usize),
     Zdroj(DruhZdroja),
     /// Nastavenia, Stav krabičky, Aktualizácie, Vypnúť
     System(Aplikacia),
+}
+
+impl PrvokDomova {
+    /// **H394:** plagát Kinovne (Pokračovať v sledovaní, Novo pridané)?
+    pub fn je_plagat(&self) -> bool {
+        matches!(self, PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_))
+    }
+}
+
+/// **H394:** titul plagátu `p` v údajoch `u` (iný prvok alebo index mimo zoznamu → `None`).
+pub fn titul(u: &UdajeDomova, p: PrvokDomova) -> Option<&TitulDomova> {
+    match p {
+        PrvokDomova::Pokracovat(i) => u.pokracovanie.get(i),
+        PrvokDomova::Novinka(i) => u.novinky.get(i),
+        _ => None,
+    }
+}
+
+/// **H394:** najmenšia medzera medzi nadpismi dvoch skupín v hlavičke panela Pokračovať (body).
+pub const MEDZERA_NADPISOV: f32 = 24.0;
+
+/// **H394:** nadpisy skupín plagátov – „Pokračovať v sledovaní“ ako rad Kinovne, „Novo pridané“ (filmy aj
+/// seriály – vlastník 23. 12. 21:40).
+pub const NADPIS_POKRACOVANIA: &str = "s3.domov.pokracovat";
+pub const NADPIS_NOVINIEK: &str = "domov.novinky";
+
+/// **H394:** rozstup riadkov textov pod plagátom (rez popisu – na Domove nič menšie ako popis).
+fn rozstup(st: &StupnicaTv) -> f32 {
+    rozstup_riadkov(st.popis)
+}
+
+/// **H394:** miesto nad plagátom a pod ním pre zväčšenie pri zameraní a rámik zamerania.
+fn rezerva_zamerania(kh: f32) -> f32 {
+    kh * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA
+}
+
+/// **H394:** výška pod plagátom (od jeho spodnej hrany) po dolný ťah posledného textu – zameraný plagát má texty
+/// o 8 bodov nižšie (`prvky_tv::karta_plagatu_v_stlpci`); `riadkov` riadkov názvu a podnázov (rok, diel) rezom
+/// popisu. Bez textov len zväčšenie a rámik.
+pub fn vyska_pod_plagatom(st: &StupnicaTv, kh: f32, riadkov: u8, podnazov: bool) -> f32 {
+    if riadkov == 0 {
+        return rezerva_zamerania(kh);
+    }
+    let rs = rozstup(st);
+    28.0 + st.popis.velkost + (riadkov - 1) as f32 * rs + if podnazov { rs } else { 0.0 }
+        - orchidea_pismo::DOLE * st.popis.velkost
+}
+
+/// **H394:** najširší nadpis `kluc` zo všetkých jazykov v reze `rez` – rozloženie nezávisí od jazyka.
+fn sirka_nadpisu(kluc: &str, rez: Rez) -> f32 {
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    crate::texty::Jazyk::VSETKY
+        .iter()
+        .map(|j| k.sirka(crate::texty::text(*j, kluc), rez))
+        .fold(0.0, f32::max)
+        .ceil()
+}
+
+/// **H394 (vlastník 23. 12. 20:04 – „pekné maličké ikonky, veľkosť taká istá ako keď vojdem do Kinovny, takže ich
+/// tam vojde dosť“):** rad malých plagátov Kinovne na Domove. V Mozaike jeden rad v paneli Pokračovať – skupina
+/// „Pokračovať v sledovaní“ a za ňou (s väčšou medzerou a vlastným nadpisom v hlavičke panela) „Novo pridané“
+/// (filmy aj celé seriály); po radoch (väčšie písmo) rad pre každú skupinu pod jej nadpisom. Plagát a stĺpec ako v mriežke Kinovne
+/// (`s3::kniznica::plagat_kinovne`), pod plagátom názov a rok či diel rezom popisu. Rad sa posúva po celých
+/// plagátoch (zameraný plagát je vždy celý), ďalší plagát vykukuje spoza okraja – bez posuvníka (návrh Domova).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadPlagatov {
+    /// skupiny zľava: kľúč nadpisu (R9) a index prvej položky v `polozky`
+    pub skupiny: Vec<(&'static str, usize)>,
+    /// položky radu v poradí (`Pokracovat`, `Novinka`)
+    pub polozky: Vec<PrvokDomova>,
+    /// ľavý okraj stĺpca položky na stránke pri posune 0 (body)
+    pub x: Vec<f32>,
+    /// horná hrana plagátov na stránke (po radoch pred posunom obrazovky nadol)
+    pub y: f32,
+    pub karta_w: f32,
+    pub karta_h: f32,
+    pub stlpec_w: f32,
+    /// celé položky ležia medzi `od` a `po` (body); vykukujúca končí na `orez_po`
+    pub od: f32,
+    pub po: f32,
+    pub orez_po: f32,
+    /// riadky názvu pod plagátom (0–2) a podnázov (rok, označenie dielu)
+    pub riadkov_nazvu: u8,
+    pub podnazov: bool,
+    /// Mozaika: nadpisy skupín v hlavičke panela (základná čiara); po radoch `None` – nadpis má skupina Domova
+    pub zaklad_nadpisov: Option<f32>,
+    /// Mozaika: najširší nadpis každej skupiny zo všetkých jazykov (body)
+    pub sirky_nadpisov: Vec<f32>,
+    /// prvá viditeľná položka (posun radu po celých položkách)
+    pub posun: usize,
+    /// rad v `RozlozenieRiadkov::riadky` (po radoch), pri Mozaike 0
+    pub rad: usize,
+}
+
+impl RadPlagatov {
+    /// Rad zo skupín `skupiny` od ľavého okraja `od`; `odstup_skupin` – nadpisy v jednom riadku (Mozaika): ďalšia
+    /// skupina začne až za nadpisom predošlej.
+    fn novy(
+        skupiny: &[(&'static str, Vec<PrvokDomova>)],
+        st: &StupnicaTv,
+        od: f32,
+        odstup_skupin: bool,
+    ) -> Self {
+        let (kw, kh, sw) = crate::s3::kniznica::plagat_kinovne(st);
+        let krok = sw + crate::s3::kniznica::medzera(st);
+        let (mut x, mut polozky, mut sk, mut sirky) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut kx = od;
+        for (kluc, prvky) in skupiny.iter().filter(|(_, p)| !p.is_empty()) {
+            if let Some(&(pk, prva)) = sk.last()
+                && odstup_skupin
+            {
+                kx = (kx + st.rozmer(32.0)).max(x[prva] + sirka_nadpisu(pk, st.text) + st.rozmer(32.0));
+            }
+            sk.push((*kluc, polozky.len()));
+            sirky.push(if odstup_skupin { sirka_nadpisu(kluc, st.text) } else { 0.0 });
+            for p in prvky {
+                x.push(kx);
+                polozky.push(*p);
+                kx += krok;
+            }
+        }
+        RadPlagatov {
+            skupiny: sk,
+            polozky,
+            x,
+            y: 0.0,
+            karta_w: kw,
+            karta_h: kh,
+            stlpec_w: sw,
+            od,
+            po: od,
+            orez_po: od,
+            riadkov_nazvu: 2,
+            podnazov: true,
+            zaklad_nadpisov: None,
+            sirky_nadpisov: sirky,
+            posun: 0,
+            rad: 0,
+        }
+    }
+
+    /// Posun radu doľava (body) pri prvej viditeľnej položke `posun`.
+    pub fn odsun(&self) -> f32 {
+        self.x.get(self.posun).map_or(0.0, |x| x - self.x[0])
+    }
+
+    /// Ľavý okraj stĺpca položky `i` na stránke pri terajšom posune radu.
+    pub fn stlpec_x(&self, i: usize) -> f32 {
+        self.x[i] - self.odsun()
+    }
+
+    /// Plagát položky `i` (na stránke; stĺpec na celé body, plagát v jeho strede).
+    pub fn karta(&self, i: usize) -> Obdlznik {
+        let x = self.stlpec_x(i) + ((self.stlpec_w - self.karta_w) / 2.0).round();
+        Obdlznik::novy(x, self.y, self.karta_w, self.karta_h)
+    }
+
+    /// Položka `i` je celá vo viditeľnej šírke (dá sa zamerať, má texty).
+    pub fn cela(&self, i: usize) -> bool {
+        let x = self.stlpec_x(i);
+        i >= self.posun && x >= self.od - 0.5 && x + self.stlpec_w <= self.po + 0.5
+    }
+
+    /// Položka `i` sa kreslí – celá alebo vykukujúca spoza pravého okraja.
+    pub fn kresli_sa(&self, i: usize) -> bool {
+        i >= self.posun && self.stlpec_x(i) < self.orez_po
+    }
+
+    /// Najväčší posun, pri ktorom je posledná položka ešte celá (ďalej sa rad neposúva).
+    fn najvacsi_posun(&self) -> usize {
+        let Some(&posledny) = self.x.last() else { return 0 };
+        (0..self.x.len())
+            .find(|&p| posledny + self.stlpec_w - (self.x[p] - self.x[0]) <= self.po + 0.5)
+            .unwrap_or(self.x.len() - 1)
+    }
+
+    /// Posun radu, pri ktorom je položka `i` celá – terajší, ak už je, inak najmenšia zmena (po celých položkách).
+    fn posun_pre(&self, i: usize) -> usize {
+        if self.cela(i) {
+            return self.posun;
+        }
+        if i < self.posun || self.stlpec_x(i) < self.od {
+            return i;
+        }
+        let treba = self.x[i] + self.stlpec_w - self.po + self.x[0] - 0.5;
+        let p = (self.posun..=i).find(|&p| self.x[p] >= treba).unwrap_or(i);
+        self.bez_osameleho(p, i)
+    }
+
+    /// Mozaika: pri posune doprava neostane vľavo zvyšok skupiny, ktorej nadpis by sa nezmestil pred nadpis ďalšej
+    /// skupiny (plagáty bez nadpisu) – rad sa posunie až na začiatok ďalšej skupiny, ak tým položka `i` ostane celá.
+    fn bez_osameleho(&self, p: usize, i: usize) -> usize {
+        if self.zaklad_nadpisov.is_none() {
+            return p;
+        }
+        let Some(g) = self.skupiny.iter().rposition(|s| s.1 <= p) else { return p };
+        let Some(&(_, dalsia)) = self.skupiny.get(g + 1) else { return p };
+        if p == self.skupiny[g].1 || dalsia > i {
+            return p;
+        }
+        let miesto = self.x[dalsia] - (self.x[p] - self.x[0]) - self.od;
+        if miesto >= self.sirky_nadpisov[g] + MEDZERA_NADPISOV { p } else { dalsia }
+    }
+
+    /// Výška textov pod plagátom ([`vyska_pod_plagatom`]).
+    pub fn vyska_pod(&self, st: &StupnicaTv) -> f32 {
+        vyska_pod_plagatom(st, self.karta_h, self.riadkov_nazvu, self.podnazov)
+    }
+
+    /// Index položky `p` v rade.
+    pub fn index(&self, p: PrvokDomova) -> Option<usize> {
+        self.polozky.iter().position(|q| *q == p)
+    }
+
+    /// Kľúč radu pre jeho posun (prvá skupina).
+    fn kluc(&self) -> &'static str {
+        self.skupiny.first().map_or("", |s| s.0)
+    }
 }
 
 const W: f32 = 1920.0;
@@ -64,17 +290,46 @@ pub fn bunka_aplikacie(st: &StupnicaTv, i: usize) -> (Obdlznik, f32) {
     (Obdlznik::novy(x, y, IKONA_APLIKACIE, IKONA_APLIKACIE), bunka)
 }
 
-/// Karty Pokračovať: veľká a dve menšie.
-pub fn karty_pokracovania(st: &StupnicaTv) -> [Obdlznik; 3] {
-    let pk = panely(st)[3];
-    let (vw, vh) = (532.0, 300.0);
-    let vy = pk.y + 92.0;
-    let (mw, mh) = (pk.w - 64.0 - vw - 32.0, (vh - 24.0) / 2.0);
+/// **H394:** skupiny plagátov Kinovne z údajov – Pokračovať v sledovaní, Novo pridané (prázdne sa vynechajú).
+fn skupiny_kinovne(u: &UdajeDomova) -> Vec<(&'static str, Vec<PrvokDomova>)> {
     [
-        Obdlznik::novy(pk.x + 32.0, vy, vw, vh),
-        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy, mw, mh),
-        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy + mh + 24.0, mw, mh),
+        (NADPIS_POKRACOVANIA, (0..u.pokracovanie.len()).map(PrvokDomova::Pokracovat).collect::<Vec<_>>()),
+        (NADPIS_NOVINIEK, (0..u.novinky.len()).map(PrvokDomova::Novinka).collect()),
     ]
+    .into_iter()
+    .filter(|(_, p)| !p.is_empty())
+    .collect()
+}
+
+/// **H394:** varianty textov pod plagátom od najbohatšieho – dva riadky názvu a rok či diel, jeden riadok a rok či
+/// diel, len názov, nič (panel Mozaiky má pevnú výšku: pri väčšej mierke alebo orezaní televízora sa texty krátia).
+const TEXTY_POD_PLAGATOM: &[(u8, bool)] = &[(2, true), (1, true), (1, false), (0, false)];
+
+/// **H394:** rad plagátov v paneli Pokračovať (Mozaika) – nadpisy skupín v hlavičke panela, plagáty pod nimi;
+/// `posun` = prvá viditeľná položka. Bez rozpozeraných aj novo pridaných `None` (panel ukáže len nadpis a výzvu).
+pub fn rad_mozaiky(u: &UdajeDomova, st: &StupnicaTv, posun: usize) -> Option<RadPlagatov> {
+    let skupiny = skupiny_kinovne(u);
+    if skupiny.is_empty() {
+        return None;
+    }
+    let p = panely(st)[3];
+    let mut r = RadPlagatov::novy(&skupiny, st, p.x + 32.0, true);
+    r.po = p.x + p.w - 32.0;
+    r.orez_po = p.x + p.w - 12.0;
+    let zaklad = p.y + 32.0 + st.text.velkost;
+    r.zaklad_nadpisov = Some(zaklad);
+    // plagát pod nadpisom: zväčšenie a rámik zamerania sa nedotknú dolného ťahu nadpisu (aspoň 92 ako karty do H394)
+    let pod_nadpisom = zaklad - orchidea_pismo::DOLE * st.text.velkost + 4.0 + rezerva_zamerania(r.karta_h);
+    r.y = (p.y + 92.0).max(pod_nadpisom).ceil();
+    let dno = p.y + p.h - 16.0;
+    let (n, s) = TEXTY_POD_PLAGATOM
+        .iter()
+        .copied()
+        .find(|&(n, s)| r.y + r.karta_h + vyska_pod_plagatom(st, r.karta_h, n, s) <= dno)
+        .unwrap_or((0, false));
+    (r.riadkov_nazvu, r.podnazov) = (n, s);
+    r.posun = posun.min(r.najvacsi_posun());
+    Some(r)
 }
 
 /// Položka č. `i` (mriežka 2 × 2, ikona 44 bodov s popisom vpravo) v paneli `panel` (Zdroje, Systém).
@@ -109,8 +364,13 @@ pub fn tlacidlo_vypnut(st: &StupnicaTv) -> Obdlznik {
     Obdlznik::novy(sy.x + sy.w - 32.0 - 200.0, sy.y + 26.0, 200.0, 40.0)
 }
 
-/// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma) a stupnicu `st` (H208: orezanie televízora).
-pub fn rozlozenie(u: &UdajeDomova, st: &StupnicaTv) -> Vec<(PrvokDomova, Obdlznik)> {
+/// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma) a stupnicu `st` (H208: orezanie televízora);
+/// **H394:** z radu plagátov `rad` len celé plagáty (vykukujúci sa nezameriava – rad sa posunie šípkou).
+pub fn rozlozenie(
+    u: &UdajeDomova,
+    st: &StupnicaTv,
+    rad: Option<&RadPlagatov>,
+) -> Vec<(PrvokDomova, Obdlznik)> {
     let mut v = Vec::new();
     // Aplikácie: 2 rady po 4 bunkách – najviac 6 aplikácií, potom „Všetky“ a „Pridať modul“
     let mut bunky: Vec<PrvokDomova> =
@@ -121,8 +381,10 @@ pub fn rozlozenie(u: &UdajeDomova, st: &StupnicaTv) -> Vec<(PrvokDomova, Obdlzni
         v.push((p, bunka_aplikacie(st, i).0));
     }
     v.push((PrvokDomova::Pocasie, panely(st)[2]));
-    for (i, k) in karty_pokracovania(st).iter().enumerate().take(u.pokracovanie.len()) {
-        v.push((PrvokDomova::Pokracovat(i), *k));
+    if let Some(r) = rad {
+        for (i, p) in r.polozky.iter().enumerate().filter(|(i, _)| r.cela(*i)) {
+            v.push((*p, r.karta(i)));
+        }
     }
     // Zdroje 2 + 1 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
     for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
@@ -185,6 +447,9 @@ pub struct RozlozenieRiadkov {
     pub prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
     /// všetky zdroje vrátane nepripojených (kreslia sa tlmene): druh, poloha, rad
     pub zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
+    /// **H394:** rady plagátov Kinovne (Pokračovať v sledovaní, Novo pridané) – každý pod nadpisom svojej
+    /// skupiny, polohy na stránke
+    pub plagaty: Vec<RadPlagatov>,
 }
 
 /// Stavba rozloženia po radoch – skupina s nadpisom a radmi prvkov pod sebou.
@@ -199,15 +464,16 @@ struct Stavba {
 
 impl Stavba {
     /// Skupina: nadpis nad prvým radom, rady prvkov (y v obdĺžnikoch sa doplní); `nad` a `pod` – miesto nad prvkom
-    /// (zväčšenie pri zameraní) a pod ním (popisy, rámik).
+    /// (zväčšenie pri zameraní) a pod ním (popisy, rámik). Vráti hornú hranu prvkov prvého radu (H394).
     fn skupina(
         &mut self,
         nadpis: &'static str,
         rady: Vec<Vec<(PrvokDomova, bool, Obdlznik)>>,
         nad: f32,
         pod: f32,
-    ) {
+    ) -> f32 {
         let r = |b: f32| self.st.rozmer(b);
+        let mut prvy = self.y;
         for (i, rad) in rady.into_iter().enumerate() {
             let cislo = self.riadky.len();
             let horny = self.y;
@@ -216,6 +482,9 @@ impl Stavba {
                 self.y += self.st.text.velkost + r(28.0);
             }
             let iy = self.y + nad;
+            if i == 0 {
+                prvy = iy;
+            }
             let mut vyska: f32 = 0.0;
             for (p, zameratelny, o) in rad {
                 let o = Obdlznik::novy(o.x, iy, o.w, o.h);
@@ -232,11 +501,17 @@ impl Stavba {
             self.y += r(32.0);
         }
         self.y += r(16.0);
+        prvy
     }
 }
 
-/// Rozloženie po radoch pre údaje `u` a stupnicu `st`.
-pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov {
+/// Rozloženie po radoch pre údaje `u` a stupnicu `st`; **H394:** `posun(kľúč skupiny)` = prvá viditeľná položka
+/// radu plagátov tej skupiny.
+pub fn rozlozenie_riadkov(
+    u: &UdajeDomova,
+    st: &StupnicaTv,
+    posun: &dyn Fn(&'static str) -> usize,
+) -> RozlozenieRiadkov {
     let r = |b: f32| st.rozmer(b);
     let (xl, xp, yh) = (st.okraj_x(), W - st.okraj_x(), st.okraj_y());
     let hodiny = rez_hodin(st, 1.5);
@@ -279,28 +554,23 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
     // pod ikonou dva riadky popisu (zameraná ikona má popis nižšie – pod rámikom)
     let popisy = 28.0 + 2.0 * st.popis.velkost + 12.0 + 0.4 * st.popis.velkost;
     z.skupina("domov.aplikacie", ikony(&aplikacie, r(144.0)), 8.0, popisy);
-    // Pokračovať – karty 16 : 9 (zameraná je o 5 % väčšia a má rámik)
-    if !u.pokracovanie.is_empty() {
-        let (kw, kh, km) = (r(320.0), r(180.0), r(32.0));
-        let v_rade_kariet = ((((xp - xl) + km) / (kw + km)).floor() as usize).max(1);
-        let rezerva = kh * (miery::TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + 12.0;
-        let karty: Vec<Vec<(PrvokDomova, bool, Obdlznik)>> = (0..u.pokracovanie.len())
-            .collect::<Vec<_>>()
-            .chunks(v_rade_kariet)
-            .map(|rad| {
-                rad.iter()
-                    .enumerate()
-                    .map(|(c, i)| {
-                        (
-                            PrvokDomova::Pokracovat(*i),
-                            true,
-                            Obdlznik::novy(xl + c as f32 * (kw + km), 0.0, kw, kh),
-                        )
-                    })
-                    .collect()
-            })
+    // H394: Pokračovať v sledovaní a Novo pridané – každá skupina jeden rad malých plagátov ako v Kinovni (do
+    // H394 karty 16 : 9 Pokračovať, ktoré KLÍČ nikdy nenaplnil); rad sa posúva vodorovne, ďalší plagát vykukuje
+    let mut plagaty = Vec::new();
+    for (kluc, prvky) in skupiny_kinovne(u) {
+        let mut rp = RadPlagatov::novy(&[(kluc, prvky)], st, xl, false);
+        rp.po = xp;
+        rp.orez_po = W;
+        rp.posun = posun(kluc).min(rp.najvacsi_posun());
+        let rezerva = rezerva_zamerania(rp.karta_h) + 4.0;
+        let pod = rp.vyska_pod(st) + 12.0;
+        let rad: Vec<(PrvokDomova, bool, Obdlznik)> = (0..rp.polozky.len())
+            .filter(|&i| rp.cela(i))
+            .map(|i| (rp.polozky[i], true, rp.karta(i)))
             .collect();
-        z.skupina("domov.pokracovat", karty, rezerva, rezerva);
+        rp.rad = z.riadky.len();
+        rp.y = z.skupina(kluc, vec![rad], rezerva, pod);
+        plagaty.push(rp);
     }
     let zdroje: Vec<(PrvokDomova, bool)> = DruhZdroja::VSETKY
         .iter()
@@ -323,6 +593,7 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
         riadky,
         prvky,
         zdroje,
+        plagaty,
     }
 }
 
@@ -365,6 +636,18 @@ pub struct Domov {
     verzia_pocasia: u64,
     /// **H383:** počet dní predpovede v paneli Počasie (Nastavenia → Počasie → Počet dní: 3, 5 alebo 7)
     dni_pocasia: u8,
+    /// **H394:** rady plagátov Kinovne v terajšom rozložení (Mozaika najviac jeden, po radoch jeden na skupinu)
+    rady: Vec<RadPlagatov>,
+    /// **H394:** posun radov plagátov (prvá viditeľná položka) podľa kľúča prvej skupiny radu
+    posuny: Vec<(&'static str, usize)>,
+    /// **H394:** plagáty titulov (id položky → obraz z pamäte plagátov hostiteľa); zamknuté rozmazané
+    plagaty: BTreeMap<String, Plagat>,
+    /// **H394:** plagáty pripravené na rozmer karty v obrazových bodoch (kreslenie ich len kopíruje)
+    pripravene: RefCell<BTreeMap<String, Plagat>>,
+    /// **H394:** plagáty, o ktoré už hostiteľ požiadal ([`Domov::chybajuce_plagaty`])
+    ziadane: BTreeSet<String>,
+    /// **H394:** počítadlo prijatých plagátov ([`Domov::verzia_plagatov`])
+    verzia_plagatov: u64,
 }
 
 /// **H383:** povolené počty dní predpovede (Nastavenia → Počasie → Počet dní); prvý je predvolený.
@@ -384,8 +667,8 @@ fn rozsah_ikony(o: Obdlznik, bunka: f32, popis: f32) -> Obdlznik {
 }
 
 impl Domov {
-    /// Domov s údajmi `u` pri bežnom písme (referenčná stupnica); zameranie na prvej karte Pokračovať, inak na
-    /// prvej aplikácii.
+    /// Domov s údajmi `u` pri bežnom písme (referenčná stupnica); zameranie na prvom prvku (Mozaika – prvá
+    /// aplikácia, po radoch Počasie v hlavičke). **H394:** plagáty Kinovne zameranie po štarte nikdy nedostanú.
     pub fn novy(u: UdajeDomova) -> Domov {
         Domov::so_stupnicou(u, StupnicaTv::REFERENCNA)
     }
@@ -406,6 +689,12 @@ impl Domov {
             verzia: nova_verzia(),
             verzia_pocasia: nova_verzia(),
             dni_pocasia: DNI_POCASIA[0],
+            rady: Vec::new(),
+            posuny: Vec::new(),
+            plagaty: BTreeMap::new(),
+            pripravene: RefCell::new(BTreeMap::new()),
+            ziadane: BTreeSet::new(),
+            verzia_plagatov: 0,
         };
         d.rozloz(None);
         d
@@ -413,24 +702,83 @@ impl Domov {
 
     /// Nové rozloženie (údaje, stupnica); zameranie ostane na prvku `predtym`, ak ešte je.
     fn rozloz(&mut self, predtym: Option<PrvokDomova>) {
-        let polozky: Vec<(PrvokDomova, Obdlznik, usize)> = match Usporiadanie::pre(&self.stupnica) {
-            Usporiadanie::Mozaika => {
-                self.riadky = None;
-                rozlozenie(&self.udaje, &self.stupnica).into_iter().map(|(p, o)| (p, o, 0)).collect()
+        self.rozloz_s(predtym, false);
+    }
+
+    /// **H394:** posun radu plagátov s kľúčom `kluc` (prvá viditeľná položka).
+    fn posun_radu(&self, kluc: &str) -> usize {
+        self.posuny.iter().find(|(k, _)| *k == kluc).map_or(0, |x| x.1)
+    }
+
+    fn nastav_posun_radu(&mut self, kluc: &'static str, posun: usize) {
+        self.posuny.retain(|(k, _)| *k != kluc);
+        if posun > 0 {
+            self.posuny.push((kluc, posun));
+        }
+    }
+
+    /// Nové rozloženie; **H394:** `zachovaj_posun` – obrazovka po radoch ostane posunutá ako doteraz (posun radu
+    /// plagátov vodorovne nemení výšky radov). Plagát `predtym`, ktorý by po zmene údajov bol mimo viditeľnej šírky,
+    /// rad posunie k sebe – zameranie ostane na ňom.
+    fn rozloz_s(&mut self, predtym: Option<PrvokDomova>, zachovaj_posun: bool) {
+        for _ in 0..2 {
+            let polozky: Vec<(PrvokDomova, Obdlznik, usize)> = match Usporiadanie::pre(&self.stupnica) {
+                Usporiadanie::Mozaika => {
+                    self.riadky = None;
+                    // posun patrí prvej skupine radu (bez rozpozeraných je prvou Novo pridané)
+                    let rad = rad_mozaiky(&self.udaje, &self.stupnica, 0).map(|mut r| {
+                        r.posun = self.posun_radu(r.kluc()).min(r.najvacsi_posun());
+                        r
+                    });
+                    let v = rozlozenie(&self.udaje, &self.stupnica, rad.as_ref())
+                        .into_iter()
+                        .map(|(p, o)| (p, o, 0))
+                        .collect();
+                    self.rady = rad.into_iter().collect();
+                    v
+                }
+                Usporiadanie::Riadky => {
+                    let posuny = self.posuny.clone();
+                    let posun = |k: &'static str| posuny.iter().find(|(q, _)| *q == k).map_or(0, |x| x.1);
+                    let r = rozlozenie_riadkov(&self.udaje, &self.stupnica, &posun);
+                    let v = r.prvky.clone();
+                    self.rady = r.plagaty.clone();
+                    self.riadky = Some(r);
+                    v
+                }
+            };
+            // plagát mimo viditeľnej šírky (zmena údajov, stupnice) – rad k nemu, rozložiť znova
+            let skryty = predtym.filter(|p| p.je_plagat()).and_then(|p| {
+                let r = self.rady.iter().find(|r| r.index(p).is_some())?;
+                let i = r.index(p)?;
+                (!r.cela(i)).then(|| (r.kluc(), r.posun_pre(i)))
+            });
+            if let Some((kluc, posun)) = skryty {
+                self.nastav_posun_radu(kluc, posun);
+                continue;
             }
-            Usporiadanie::Riadky => {
-                let r = rozlozenie_riadkov(&self.udaje, &self.stupnica);
-                let v = r.prvky.clone();
-                self.riadky = Some(r);
-                v
+            self.strana = polozky.iter().map(|(_, o, r)| (*o, *r)).collect();
+            self.prvky = polozky.iter().map(|(p, o, _)| (*p, *o)).collect();
+            break;
+        }
+        // posuny radov, ktoré už nie sú, preč
+        let kluce: Vec<&'static str> = self.rady.iter().map(|r| r.kluc()).collect();
+        self.posuny.retain(|(k, _)| kluce.contains(k));
+        for r in &self.rady {
+            if r.posun != self.posun_radu(r.kluc()) {
+                let (k, p) = (r.kluc(), r.posun);
+                self.posuny.retain(|(q, _)| *q != k);
+                if p > 0 {
+                    self.posuny.push((k, p));
+                }
             }
-        };
-        self.strana = polozky.iter().map(|(_, o, r)| (*o, *r)).collect();
-        self.prvky = polozky.iter().map(|(p, o, _)| (*p, *o)).collect();
+        }
         self.zameranie = predtym
             .and_then(|p| self.prvky.iter().position(|(q, _)| *q == p))
             .unwrap_or_else(|| self.predvolene());
-        self.posun = 0.0;
+        if !zachovaj_posun {
+            self.posun = 0.0;
+        }
         self.posun = self.posun_pre(self.zameranie);
         self.premietni();
         self.priprav_dlazdice();
@@ -529,8 +877,196 @@ impl Domov {
         self.posun
     }
 
+    /// Predvolený prvok (štart, kláves Domov): prvý prvok – Mozaika prvá aplikácia, po radoch Počasie v hlavičke.
+    /// **H394:** nikdy plagát Kinovne (do H394 prvá karta Pokračovať, ktorú KLÍČ nikdy nenaplnil – zameranie po
+    /// štarte ostáva tam, kde bolo; KLÍČ ho potom dá na dlaždicu S3 – H236).
     fn predvolene(&self) -> usize {
-        self.prvky.iter().position(|(p, _)| *p == PrvokDomova::Pokracovat(0)).unwrap_or(0)
+        self.prvky.iter().position(|(p, _)| !p.je_plagat()).unwrap_or(0)
+    }
+
+    /// **H394:** rady plagátov Kinovne v terajšom rozložení (kreslenie, skúšky).
+    pub fn rady_plagatov(&self) -> &[RadPlagatov] {
+        &self.rady
+    }
+
+    /// **H394:** rad a index položky plagátu `p` v ňom.
+    pub fn plagat_v_rade(&self, p: PrvokDomova) -> Option<(usize, usize)> {
+        self.rady.iter().enumerate().find_map(|(r, rad)| rad.index(p).map(|i| (r, i)))
+    }
+
+    /// **H394:** šírka plagátu Kinovne v bodoch (= mriežka Kinovne) – hostiteľ podľa nej žiada plagáty (× mierka).
+    pub fn sirka_plagatu(&self) -> f32 {
+        crate::s3::kniznica::plagat_kinovne(&self.stupnica).0
+    }
+
+    /// **H394:** rozsah plagátu položky `i` radu `r` na obrazovke – zväčšenie, rámik, tieň zameraného a texty pod
+    /// ním (aj zameraného – o 8 bodov nižšie).
+    pub fn rozsah_plagatu(&self, r: usize, i: usize) -> Obdlznik {
+        let rad = &self.rady[r];
+        let o = rad.karta(i);
+        let y = o.y - if self.riadky.is_some() { self.posun } else { 0.0 };
+        let sx = rad.stlpec_x(i);
+        let x0 = (sx - 8.0).min(o.x - 32.0);
+        let x1 = (sx + rad.stlpec_w + 8.0).max(o.x + o.w + 32.0);
+        let dno = (o.h + rad.vyska_pod(&self.stupnica) + 12.0).max(o.h + 32.0);
+        Obdlznik::novy(x0, y - 32.0, x1 - x0, dno + 32.0)
+    }
+
+    /// **H394:** počítadlo prijatých plagátov – mení sa s každým plagátom (verzia obsahu nie); hostiteľ podľa neho
+    /// vie, že obraz Domova v pamäti (kreslený, keď Domov nebol na obrazovke) nemá nový plagát.
+    pub fn verzia_plagatov(&self) -> u64 {
+        self.verzia_plagatov
+    }
+
+    /// **H394:** plagát titulu `id` (obraz od hostiteľa), ak je.
+    pub fn plagat(&self, id: &str) -> Option<&Plagat> {
+        self.plagaty.get(id)
+    }
+
+    /// **H394:** plagát titulu `id` pripravený na rozmer `w × h` obrazových bodov pre kreslenie `f` (pripraví sa raz,
+    /// potom sa len kopíruje); bez plagátu `f(None)`.
+    pub fn s_plagatom<R>(&self, id: &str, w: usize, h: usize, f: impl FnOnce(Option<Obrazok<'_>>) -> R) -> R {
+        let Some(p) = self.plagaty.get(id) else { return f(None) };
+        // plagát od služby má zvyčajne presne rozmer karty – bez kópie
+        if (p.w, p.h) == (w, h) {
+            return f(Some(p.obrazok()));
+        }
+        let mut pripravene = self.pripravene.borrow_mut();
+        if pripravene.get(id).is_none_or(|q| (q.w, q.h) != (w, h)) {
+            pripravene.insert(id.to_string(), na_rozmer(p, w, h));
+        }
+        f(pripravene.get(id).map(|p| p.obrazok()))
+    }
+
+    /// **H394:** obrazovka ukazuje titul `id` (celý alebo vykukujúci plagát) – oblasť na prekreslenie.
+    fn oblast_titulu(&self, id: &str) -> Option<Obdlznik> {
+        let mut oblast: Option<Obdlznik> = None;
+        for (r, rad) in self.rady.iter().enumerate() {
+            for (i, p) in rad.polozky.iter().enumerate() {
+                if rad.kresli_sa(i) && titul(&self.udaje, *p).is_some_and(|t| t.id == id) {
+                    let o = self.rozsah_plagatu(r, i);
+                    oblast = Some(oblast.map_or(o, |a| a.spoj(&o)));
+                }
+            }
+        }
+        oblast
+    }
+
+    /// **H394:** plagát titulu `id` od hostiteľa (pamäť plagátov – RAM, karta, sieť cez existujúcu službu). Titul,
+    /// ktorý Domov nemá, a obrázok na šírku (pozadie, nie plagát) sa ignorujú (`Akcia::Nic`); zamknutý titul sa
+    /// rozmaže ako v Kinovni. Prekreslí sa len plagát, ak je na obrazovke.
+    pub fn nastav_plagat(&mut self, id: &str, p: Plagat) -> Akcia {
+        let titul = self.udaje.pokracovanie.iter().chain(&self.udaje.novinky).find(|t| t.id == id);
+        let Some(zamknute) = titul.map(|t| t.zamknute) else { return Akcia::Nic };
+        if p.w == 0 || p.h == 0 || p.w > p.h {
+            return Akcia::Nic;
+        }
+        let mut p = if zamknute { rozmaz(&p) } else { p };
+        // plagát je 0xRRGGBB (alfa zložená pri dekódovaní); horný bajt by skladanie z kusov (H36) bralo ako značku
+        // nezapísaného bodu – pre istotu preč
+        if p.body.iter().any(|b| b >> 24 != 0) {
+            p.body.iter_mut().for_each(|b| *b &= 0xFF_FFFF);
+        }
+        self.ziadane.remove(id);
+        self.pripravene.borrow_mut().remove(id);
+        self.plagaty.insert(id.to_string(), p);
+        self.verzia_plagatov += 1;
+        // H36: verzia obsahu ostáva (ostatné uložené kusy platia) – kľúč kusu plagátu má aj to, či plagát je
+        // (`kreslenie::kluc_kusu`); prekreslí sa len plagát
+        self.oblast_titulu(id).map_or(Akcia::Nic, Akcia::Prekresli)
+    }
+
+    /// **H394:** chýbajúce plagáty (id titulov) – na obrazovke a najviac dva za pravým okrajom každého radu; každý len
+    /// raz (do [`Self::zabudni_ziadosti_plagatov`]). Hostiteľ ich vezme z pamäte plagátov alebo vypýta.
+    pub fn chybajuce_plagaty(&mut self) -> Vec<String> {
+        let mut v = Vec::new();
+        for rad in &self.rady {
+            let mut za = 0;
+            for (i, p) in rad.polozky.iter().enumerate().skip(rad.posun) {
+                if !rad.kresli_sa(i) {
+                    za += 1;
+                    if za > 2 {
+                        break;
+                    }
+                }
+                let Some(t) = titul(&self.udaje, *p) else { continue };
+                if !self.plagaty.contains_key(&t.id) && !self.ziadane.contains(&t.id) && !v.contains(&t.id) {
+                    v.push(t.id.clone());
+                }
+            }
+        }
+        self.ziadane.extend(v.iter().cloned());
+        v
+    }
+
+    /// **H394:** zabudne vypýtané plagáty – ďalšie [`Self::chybajuce_plagaty`] vráti všetky chýbajúce (služba
+    /// plagátov zrušila čakajúce, napr. pri zatvorení Kinovne).
+    pub fn zabudni_ziadosti_plagatov(&mut self) {
+        self.ziadane.clear();
+    }
+
+    /// **H394:** nové rady Kinovne (rozpozerané, novo pridané) – pri vstupe na Domov a po filme (nie neustále). Rovnaké =
+    /// `Akcia::Nic`; inak nové rozloženie (zameranie ostane na tom istom prvku, ak ešte je), plagáty titulov, ktoré
+    /// už na Domove nie sú, preč, a celá obrazovka.
+    pub fn nastav_kinovnu(&mut self, pokracovanie: Vec<TitulDomova>, novinky: Vec<TitulDomova>) -> Akcia {
+        if pokracovanie == self.udaje.pokracovanie && novinky == self.udaje.novinky {
+            return Akcia::Nic;
+        }
+        let predtym = self.zamerany();
+        self.udaje.pokracovanie = pokracovanie;
+        self.udaje.novinky = novinky;
+        self.po_zmene_kinovne();
+        self.verzia = nova_verzia();
+        self.rozloz(Some(predtym));
+        Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// **H394:** po zmene titulov – plagáty a žiadosti titulov, ktoré na Domove už nie sú, preč; plagát titulu, ktorý
+    /// sa zamkol, sa rozmaže.
+    fn po_zmene_kinovne(&mut self) {
+        let tituly: BTreeMap<&str, bool> = self
+            .udaje
+            .pokracovanie
+            .iter()
+            .chain(&self.udaje.novinky)
+            .map(|t| (t.id.as_str(), t.zamknute))
+            .collect();
+        self.plagaty.retain(|id, _| tituly.contains_key(id.as_str()));
+        self.pripravene.borrow_mut().retain(|id, _| tituly.contains_key(id.as_str()));
+        self.ziadane.retain(|id| tituly.contains_key(id.as_str()));
+    }
+
+    /// **H394:** šípka vľavo či vpravo na plagáte pri okraji radu, za ktorým je ďalší plagát – rad sa posunie (po
+    /// celých plagátoch) a zameraný je ďalší plagát; inak `None` (pohyb podľa polohy ako doteraz). Prekreslí sa len
+    /// rad (Mozaika panel, po radoch pás radu).
+    fn posun_v_rade(&mut self, s: Smer) -> Option<Akcia> {
+        let p = self.zamerany();
+        let (r, i) = self.plagat_v_rade(p)?;
+        let rad = &self.rady[r];
+        let j = match s {
+            Smer::Vpravo if i + 1 < rad.polozky.len() => i + 1,
+            Smer::Vlavo if i > 0 => i - 1,
+            _ => return None,
+        };
+        if rad.cela(j) {
+            return None;
+        }
+        let (kluc, posun, ciel) = (rad.kluc(), rad.posun_pre(j), rad.polozky[j]);
+        let pas = self.pas_radu(r);
+        self.nastav_posun_radu(kluc, posun);
+        self.rozloz_s(Some(ciel), true);
+        Some(Akcia::Prekresli(pas))
+    }
+
+    /// **H394:** pás radu plagátov `r` na obrazovke – Mozaika celý panel Pokračovať, po radoch pás radu cez celú šírku.
+    fn pas_radu(&self, r: usize) -> Obdlznik {
+        match &self.riadky {
+            None => panely(&self.stupnica)[3],
+            Some(rr) => {
+                let (h, d) = rr.riadky[self.rady[r].rad];
+                Obdlznik::novy(0.0, h - self.posun - 16.0, W, d - h + 32.0)
+            }
+        }
     }
 
     /// Bez počasia (pozadie okna prvého spustenia Počasia).
@@ -590,7 +1126,11 @@ impl Domov {
         let riadky = self.riadky.as_ref();
         match (p, riadky) {
             (PrvokDomova::Pocasie, _) => rozsir(o, 24.0),
-            (PrvokDomova::Pokracovat(_), _) => rozsir(o, 56.0),
+            // H394: plagát Kinovne – s textami pod ním
+            (PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_), _) => match self.plagat_v_rade(p) {
+                Some((r, i)) => self.rozsah_plagatu(r, i),
+                None => rozsir(o, 56.0),
+            },
             // po radoch má každá ikona popis pod sebou
             (_, Some(r)) => rozsah_ikony(o, r.bunka, popis),
             (PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul, None) => {
@@ -681,7 +1221,12 @@ impl Domov {
                 if pocasie_ine {
                     self.verzia_pocasia = nova_verzia();
                 }
+                let ina_kinovna =
+                    nove.pokracovanie != self.udaje.pokracovanie || nove.novinky != self.udaje.novinky;
                 self.udaje = *nove;
+                if ina_kinovna {
+                    self.po_zmene_kinovne();
+                }
                 self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
             }
@@ -732,6 +1277,10 @@ impl Domov {
             _ => None,
         };
         if let Some(s) = smer {
+            // H394: na okraji radu plagátov s ďalším plagátom za ním sa rad posunie
+            if let Some(a) = self.posun_v_rade(s) {
+                return a;
+            }
             return match navigacia::dalsi(&obdlzniky, self.zameranie, s) {
                 Some(i) => self.zamer_index(i),
                 None => Akcia::Nic,
@@ -744,6 +1293,7 @@ impl Domov {
                 PrvokDomova::PridatModul => Akcia::PridatModul,
                 PrvokDomova::Pocasie => Akcia::Pocasie,
                 PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
+                PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
                 PrvokDomova::Zdroj(d) => Akcia::OtvorZdroj(d),
                 PrvokDomova::System(Aplikacia::Vypnut) => {
                     self.potvrdenie = Some(false);
@@ -752,6 +1302,12 @@ impl Domov {
                 PrvokDomova::System(a) => Akcia::Spusti(a),
             },
             Kluc::Domov => {
+                // H394: rady plagátov späť na začiatok (Domov = od začiatku)
+                if !self.posuny.is_empty() {
+                    self.posuny.clear();
+                    self.rozloz_s(None, false);
+                    return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+                }
                 let p = self.predvolene();
                 self.zamer_index(p)
             }
@@ -763,16 +1319,32 @@ impl Domov {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::udalosti::{Cas, Datum, Meniny, Pokracovanie};
+    use crate::udalosti::{Cas, Datum, Meniny};
+
+    /// H394: vymyslený titul Kinovne
+    fn t(id: &str, n: &str, priebeh: Option<f32>) -> TitulDomova {
+        TitulDomova {
+            id: id.into(),
+            nazov: n.into(),
+            podnazov: Some("2024".into()),
+            priebeh,
+            zamknute: false,
+            dostupne: true,
+        }
+    }
 
     fn udaje() -> UdajeDomova {
-        let p = |n: &str| Pokracovanie { nazov: n.into(), postup: 0.5, zostava_s: 2400, nahlad: None };
         UdajeDomova {
             cas: Cas { hodina: 20, minuta: 45 },
             datum: Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
             meniny: vec![Meniny { krajina: "SK".into(), mena: vec!["Ondrej".into(), "Andrej".into()] }],
             pocasie: crate::udalosti::PocasieDomova::Bez,
-            pokracovanie: vec![p("Svetlo nad jazerom"), p("Mestá v daždi"), p("Polárna noc")],
+            pokracovanie: vec![
+                t("p1", "Svetlo nad jazerom", Some(0.5)),
+                t("p2", "Mestá v daždi", Some(0.3)),
+                t("p3", "Polárna noc", Some(0.8)),
+            ],
+            novinky: (1..=12).map(|i| t(&format!("n{i}"), &format!("Novinka {i}"), None)).collect(),
             zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, true)).collect(),
             aplikacie: vec![
                 Aplikacia::Lyra,
@@ -824,7 +1396,9 @@ mod skusky {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
         let mut d = Domov::so_stupnicou(udaje(), st);
         assert_eq!(d.usporiadanie(), Usporiadanie::Riadky);
-        // zameranie na prvej karte Pokračovať – jej rad je celý na obrazovke
+        // H394: zameranie po štarte na Počasí v hlavičke (nie na plagáte); prvý plagát – jeho rad je celý na obrazovke
+        assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
+        d.zamer(PrvokDomova::Pokracovat(0));
         let o = d.prvky()[d.zameranie].1;
         assert!(o.y >= st.okraj_y() && o.y + o.h <= H - st.okraj_y(), "{o:?}");
         d.zamer(PrvokDomova::Pocasie);
@@ -860,8 +1434,10 @@ mod skusky {
     #[test]
     fn pohyb_zamerania_podla_rozlozenia() {
         let mut d = Domov::novy(udaje());
-        assert_eq!(d.zamerany(), PrvokDomova::Pokracovat(0));
-        // z veľkej karty hore do Aplikácií, potom doprava v rade
+        // H394: po štarte prvá aplikácia (nie plagát Kinovne)
+        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Lyra));
+        // z plagátu hore do Aplikácií, potom doprava v rade
+        d.zamer(PrvokDomova::Pokracovat(0));
         stlac(&mut d, Kluc::Hore);
         assert!(matches!(d.zamerany(), PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul));
         // poradie LÝRA → server médií → … (rozhodnutie vlastníka 6. 12.)
@@ -883,7 +1459,10 @@ mod skusky {
     #[test]
     fn ok_vrati_akciu_a_domov_vrati_zameranie() {
         let mut d = Domov::novy(udaje());
+        d.zamer(PrvokDomova::Pokracovat(0));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pokracuj(0));
+        d.zamer(PrvokDomova::Novinka(0));
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::OtvorNovinku(0));
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Spusti(Aplikacia::Lyra));
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie));
@@ -907,7 +1486,7 @@ mod skusky {
         d.zameranie = index(&d, PrvokDomova::Pocasie);
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pocasie);
         assert!(matches!(stlac(&mut d, Kluc::Domov), Akcia::Prekresli(_)));
-        assert_eq!(d.zamerany(), PrvokDomova::Pokracovat(0));
+        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Lyra));
         assert_eq!(stlac(&mut d, Kluc::Domov), Akcia::Nic);
         assert_eq!(stlac(&mut d, Kluc::Spat), Akcia::Nic);
     }
@@ -921,7 +1500,8 @@ mod skusky {
             d.udalost(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, dt)),
             Akcia::Prekresli(panely(d.stupnica())[1])
         );
-        // pohyb zamerania prekreslí len okolie starého a nového prvku (z veľkej karty na malú ≈ 20 % plochy)
+        // pohyb zamerania prekreslí len okolie starého a nového prvku (z plagátu na susedný plagát)
+        d.zamer(PrvokDomova::Pokracovat(0));
         match stlac(&mut d, Kluc::Vpravo) {
             Akcia::Prekresli(o) => assert!(o.w * o.h < 0.25 * W * H, "{o:?}"),
             a => panic!("{a:?}"),

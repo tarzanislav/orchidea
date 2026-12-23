@@ -19,6 +19,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // domovská obrazovka TV
     ("domov.aplikacie", "Aplikace", "Aplikácie", "Apps"),
     ("domov.pokracovat", "Pokračovat ve sledování", "Pokračovať v pozeraní", "Continue watching"),
+    // H394: rad Domova – novo pridané filmy aj seriály (vlastník 23. 12. 21:40)
+    ("domov.novinky", "Nově přidané", "Novo pridané", "Recently added"),
+    // H394: prázdny panel Pokračovať (Mozaika) – nič rozpozerané ani novo pridané (server médií nespárovaný)
+    (
+        "domov.pokracovat_prazdne",
+        "Zde se zobrazí rozkoukané a nově přidané filmy a seriály.",
+        "Tu sa ukážu rozpozerané a novo pridané filmy a seriály.",
+        "Films and series you are watching and new arrivals will appear here.",
+    ),
     ("domov.zdroje", "Zdroje", "Zdroje", "Sources"),
     ("domov.system", "Systém", "Systém", "System"),
     ("domov.pridat_modul", "Přidat modul", "Pridať modul", "Add module"),

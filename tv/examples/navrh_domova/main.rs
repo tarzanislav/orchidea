@@ -24,38 +24,99 @@ fn uloz(p: &Platno, priecinok: &Path, meno: &str) {
     println!("{} ({} × {})", cesta.display(), p.sirka, p.vyska);
 }
 
+/// **H394:** Domov s plagátmi Kinovne (vymyslené obrázky) – ako na krabičke, keď sú plagáty v pamäti.
+fn so_stupnicou(u: orchidea_tv::UdajeDomova, st: StupnicaTv) -> Domov {
+    let mut d = Domov::so_stupnicou(u, st);
+    ukazka::plagaty(&mut d, 1.0);
+    d
+}
+
+fn novy(u: orchidea_tv::UdajeDomova) -> Domov {
+    so_stupnicou(u, StupnicaTv::REFERENCNA)
+}
+
+/// **H394:** Domov s radmi Kinovne – Pokračovať v sledovaní a Novo pridané (Mozaika, zameraný plagát, posunutý rad,
+/// prázdny panel, väčšie a najväčšie písmo, tri jazyky).
+fn kinovna(var: &Path) {
+    use orchidea_tv::PrvokDomova as P;
+    let vzhlad = |j| Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+    for (j, meno) in
+        [(Jazyk::Sk, "h394_domov.png"), (Jazyk::Cs, "h394_domov_cs.png"), (Jazyk::En, "h394_domov_en.png")]
+    {
+        let mut d = novy(ukazka::udaje(j, true, 1.0));
+        d.zamer(P::Aplikacia(orchidea_vzhlad::ikony_aplikacii::Aplikacia::MedialnyServer));
+        uloz(&kreslenie::domov(&d, &vzhlad(j), 1.0).p, var, meno);
+    }
+    let sk = Jazyk::Sk;
+    let mut d = novy(ukazka::udaje(sk, true, 1.0));
+    d.zamer(P::Pokracovat(1));
+    uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_zamerany_plagat.png");
+    // šípkou doprava až do Novo pridaných – rad sa posúva
+    for _ in 0..7 {
+        d.udalost(Udalost::Kluc(Kluc::Vpravo));
+    }
+    uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_posun_radu.png");
+    let mut u = ukazka::udaje(sk, true, 1.0);
+    u.pokracovanie.clear();
+    u.novinky.clear();
+    uloz(&kreslenie::domov(&novy(u), &vzhlad(sk), 1.0).p, var, "h394_domov_bez_kinovne.png");
+    let mut u = ukazka::udaje(sk, true, 1.0);
+    u.pokracovanie.clear();
+    uloz(&kreslenie::domov(&novy(u), &vzhlad(sk), 1.0).p, var, "h394_domov_len_novinky.png");
+    for (vp, meno) in [
+        (VelkostPisma::Mensie, "h394_domov_mensie_pismo.png"),
+        (VelkostPisma::Vacsie, "h394_domov_vacsie_pismo.png"),
+        (VelkostPisma::Najvacsie, "h394_domov_najvacsie_pismo.png"),
+    ] {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let mut d = so_stupnicou(ukazka::udaje(sk, true, 1.0), st);
+        d.zamer(P::Pokracovat(0));
+        uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, meno);
+    }
+    // väčšie písmo na menšom televízore (Mozaika pri mierke ~1,2 – texty pod plagátom kratšie)
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(79, 0, VelkostPisma::Vacsie));
+    let mut d = so_stupnicou(ukazka::udaje(sk, true, 1.0), st);
+    d.zamer(P::Novinka(0));
+    uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_mierka_1_2.png");
+}
+
 fn main() {
     let var =
         std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "vzhlad/navrh/varianty".into()));
     std::fs::create_dir_all(&var).expect("priečinok");
+    kinovna(&var);
+    // H394: `H394_LEN=1` – len obrázky Domova s radmi Kinovne (snímky CI)
+    if std::env::var_os("H394_LEN").is_some() {
+        return;
+    }
     let vzhlad = |pozadie, jazyk| Vzhlad { tema: &NOC, pozadie, jazyk };
     // obrázky návrhu po slovensky (ako doteraz) a Mozaika aj v češtine (predvolená) a angličtine
     for (j, meno) in
         [(Jazyk::Sk, "domov_2.png"), (Jazyk::Cs, "domov_2_cs.png"), (Jazyk::En, "domov_2_en.png")]
     {
-        let d = Domov::novy(ukazka::udaje(j, true, 1.0));
+        let d = novy(ukazka::udaje(j, true, 1.0));
         uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
     }
     let sk = Jazyk::Sk;
-    let d = Domov::novy(ukazka::udaje(sk, true, 1.0));
+    let d = novy(ukazka::udaje(sk, true, 1.0));
     uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Atmosfera, sk), 1.0).p, &var, "domov_2_atmosfera.png");
     // H208: televízor, ktorý obraz oreže – okraje z kalibrácie (36 × 16 bodov = bezpečná plocha ako do H208)
     let orez = StupnicaTv::REFERENCNA.s_okrajmi(OkrajeTv::standardne(1920.0));
-    let d_orez = Domov::so_stupnicou(ukazka::udaje(sk, true, 1.0), orez);
+    let d_orez = so_stupnicou(ukazka::udaje(sk, true, 1.0), orez);
     uloz(
         &kreslenie::domov(&d_orez, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
         &var,
         "domov_2_okraje_tv.png",
     );
     // zameranie na aplikácii LÝRA (o rad vyššie) – ukážka pohybu ovládačom
-    let mut d2 = Domov::novy(ukazka::udaje(sk, true, 1.0));
+    let mut d2 = novy(ukazka::udaje(sk, true, 1.0));
     d2.udalost(Udalost::Kluc(Kluc::Hore));
     uloz(
         &kreslenie::domov(&d2, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
         &var,
         "domov_2_zameranie_hore.png",
     );
-    let bez = Domov::novy(ukazka::udaje(sk, false, 1.0));
+    let bez = novy(ukazka::udaje(sk, false, 1.0));
     let mut okno = OknoPocasia::nove(ukazka::kraje(), false);
     okno.kluc(Kluc::Ok); // kraj Bratislavský → obce
     let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
@@ -64,18 +125,18 @@ fn main() {
     // najväčšie písmo (50″ z 5 m) – usporiadanie po radoch; po zameraní Systému sa obrazovka posunie nadol
     let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
     for (j, meno) in [(sk, "domov_2_najvacsie_pismo.png"), (Jazyk::Cs, "domov_2_najvacsie_pismo_cs.png")] {
-        let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), najvacsie);
+        let d = so_stupnicou(ukazka::udaje(j, true, 1.0), najvacsie);
         uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
     }
     // okno Počasia pri najväčšom písme – dva kroky (text o súkromí, potom zoznamy)
-    let bez = Domov::so_stupnicou(ukazka::udaje(sk, false, 1.0), najvacsie);
+    let bez = so_stupnicou(ukazka::udaje(sk, false, 1.0), najvacsie);
     let mut okno = OknoPocasia::nove(ukazka::kraje(), true);
     let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
     uloz(&k.p, &var, "domov_pocasie_najvacsie_pismo_1.png");
     okno.kluc(Kluc::Ok);
     let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
     uloz(&k.p, &var, "domov_pocasie_najvacsie_pismo_2.png");
-    let mut d = Domov::so_stupnicou(ukazka::udaje(sk, true, 1.0), najvacsie);
+    let mut d = so_stupnicou(ukazka::udaje(sk, true, 1.0), najvacsie);
     d.zamer(orchidea_tv::PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Nastavenia));
     uloz(
         &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
@@ -93,7 +154,7 @@ fn main() {
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let mut u = ukazka::udaje(sk, true, 1.0);
         u.pocasie = orchidea_tv::PocasieDomova::Caka("Bratislava".into());
-        let mut d = Domov::so_stupnicou(u, st);
+        let mut d = so_stupnicou(u, st);
         if pripona.is_empty() {
             uloz(
                 &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,

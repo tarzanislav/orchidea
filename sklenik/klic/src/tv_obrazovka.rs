@@ -122,7 +122,7 @@ use orchidea_tv::nastavenia::{
     DruhSetrica, NastaveniaSetrica, NastaveniaSystemu, OstrostRozhrania, PrikazSystemu, UdajeSystemu,
     UdalostSystemu,
 };
-use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
+use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie, TitulDomova};
 use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
@@ -864,6 +864,7 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
     }
     orchidea_vzhlad::ikony_aplikacii::zorad_pre_domov(&mut aplikacie);
+    let (pokracovanie, novinky) = tituly_kinovne();
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
@@ -872,10 +873,91 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         meniny: meniny_domova(&TabulkyMien::VSTAVANE, datum, kalendar),
         // A14 (4. 12. 2026, žiadosť C): Bez · Caka(obec) – miesto zadané, údaje ešte nie · Udaje
         pocasie,
-        pokracovanie: Vec::new(),
+        // H394: rozpozerané a novo pridané z Kinovne (posledný domov S3 v pamäti procesu)
+        pokracovanie,
+        novinky,
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         aplikacie,
     }
+}
+
+/// **H394:** tituly Kinovne pre Domov podľa posledného domova S3 v pamäti procesu – odtlačok obsahu a rady
+/// (prepočítajú sa len pri inom odtlačku: obnova domova zo servera, predohrev z karty, film).
+static TITULY_KINOVNE: Mutex<Option<TitulyKinovne>> = Mutex::new(None);
+
+/// **H394:** odtlačok obsahu domova S3, rozpozerané a novo pridané tituly.
+type TitulyKinovne = (u64, Vec<TitulDomova>, Vec<TitulDomova>);
+
+/// **H394 (vlastník 23. 12. 20:04):** rozpozerané a novo pridané tituly Kinovne pre rady Domova – z posledného domova
+/// S3 v pamäti procesu (vlákno S3 ho píše po obnove zo servera a pri predohreve z karty; bez siete ostáva posledný
+/// známy – ako Kinovna). Domov v pamäti nie je (S3 nespárované, ešte nenačítané) → prázdne (rady sa nezobrazia).
+/// Nič na sieť ani na kartu; pri rovnakom odtlačku len kópia malých zoznamov.
+fn tituly_kinovne() -> (Vec<TitulDomova>, Vec<TitulDomova>) {
+    let mut c = TITULY_KINOVNE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(odtlacok) = pamat_s3().odtlacok() else {
+        *c = None;
+        return (Vec::new(), Vec::new());
+    };
+    if let Some((o, p, n)) = c.as_ref()
+        && *o == odtlacok
+    {
+        return (p.clone(), n.clone());
+    }
+    let Some(u) = pamat_s3().citaj() else { return (Vec::new(), Vec::new()) };
+    let (p, n) = orchidea_tv::s3::tituly_domova_tv(&u.domov);
+    // do záznamu len počty (názvy titulov nie)
+    println!("TV Domov: rady Kinovne – rozpozerané {}, novo pridané {} (z pamäte S3)", p.len(), n.len());
+    *c = Some((u.obsah, p.clone(), n.clone()));
+    (p, n)
+}
+
+/// **H394:** rady Kinovne na Domove podľa pamäte domova S3 (pri vstupe na Domov, po zatvorení Kinovne, po filme,
+/// po obnove domova S3 na pozadí) – zmena = celé prekreslenie (`Akcia::Prekresli`), inak `Akcia::Nic`.
+fn obnov_kinovnu(d: &mut Domov) -> Akcia {
+    let (p, n) = tituly_kinovne();
+    d.nastav_kinovnu(p, n)
+}
+
+/// **H394:** chýbajúce plagáty radov Kinovne na Domove – najprv z RAM služby plagátov (hneď, bez siete a karty),
+/// ostatné cez vlákno S3 existujúcou službou plagátov (RAM → karta → server; skupina `s3`, keď je Kinovna
+/// zatvorená). Bez vlákna S3 sa nič nežiada (skúsi sa pri ďalšej udalosti). Vráti oblasť na prekreslenie (plagáty
+/// z RAM). Volá sa pri udalostiach Domova – bez časovača; každý plagát sa žiada raz (`Domov::chybajuce_plagaty`).
+fn plagaty_kinovne(
+    d: &mut Domov,
+    s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
+    mierka: f32,
+) -> Option<orchidea_tv::navigacia::Obdlznik> {
+    let ids = d.chybajuce_plagaty();
+    if ids.is_empty() {
+        return None;
+    }
+    vlakno_s3_z_pozadia(s3_vlakno);
+    let Some(t) = s3_vlakno.as_ref() else {
+        d.zabudni_ziadosti_plagatov();
+        return None;
+    };
+    let u = pamat_s3().citaj()?;
+    let sirka = d.sirka_plagatu();
+    let mut oblast: Option<orchidea_tv::navigacia::Obdlznik> = None;
+    let mut ziadosti = Vec::new();
+    for id in ids {
+        let Some(z) = orchidea_tv::s3::ziadost_plagatu_domova_tv(&u.domov, &id, sirka) else { continue };
+        let cesta = crate::plagaty::kluc_adresy(&z.odkaz);
+        let titul = crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz);
+        match crate::plagaty::plagat_z_ram(&cesta, titul.as_deref()) {
+            Some(p) => {
+                if let Akcia::Prekresli(o) = d.nastav_plagat(&id, p) {
+                    oblast = Some(oblast.map_or(o, |a| zjednot(a, o)));
+                }
+            }
+            None => ziadosti.push(z),
+        }
+    }
+    if !ziadosti.is_empty() {
+        println!("TV Domov: plagáty Kinovne – žiadam {} (služba plagátov)", ziadosti.len());
+        posli_s3(t, crate::s3::PrikazS3::Obrazky { ziadosti, mierka, predcitanie: Vec::new() });
+    }
+    oblast
 }
 
 /// Obrazovka Domova na KMS.
@@ -2055,6 +2137,8 @@ impl KlucObrazu {
 struct StavDomova {
     verzia: u64,
     verzia_pocasia: u64,
+    /// H394: plagáty radov Kinovne (prišiel plagát – len panel či rady, nie celý Domov)
+    verzia_plagatov: u64,
     cas: Cas,
     datum: Datum,
     zamerany: orchidea_tv::PrvokDomova,
@@ -2067,6 +2151,7 @@ impl StavDomova {
         StavDomova {
             verzia: d.verzia(),
             verzia_pocasia: d.verzia_pocasia(),
+            verzia_plagatov: d.verzia_plagatov(),
             cas: d.udaje().cas,
             datum: d.udaje().datum,
             zamerany: d.zamerany(),
@@ -2132,6 +2217,13 @@ fn oblast_zmeny(stary: &StavDomova, d: &Domov) -> Vec<orchidea_tv::navigacia::Ob
         match d.rozlozenie_riadkov() {
             None => oblasti.push(orchidea_tv::domov::panely(d.stupnica())[1]),
             Some(_) => oblasti.extend(hlavicka(d)),
+        }
+    }
+    // H394: nový plagát Kinovne – Mozaika panel Pokračovať, po radoch celá obrazovka (kusy z pamäte, nový len plagát)
+    if novy.verzia_plagatov != stary.verzia_plagatov {
+        match d.rozlozenie_riadkov() {
+            None => oblasti.push(orchidea_tv::domov::panely(d.stupnica())[3]),
+            Some(_) => return cela,
         }
     }
     if novy.verzia_pocasia != stary.verzia_pocasia {
@@ -4375,14 +4467,16 @@ fn prehraj_prud(
 
 /// Server médií S3 (R434): vlákno siete (raz za beh procesu) a nová relácia – z dlaždice Domova (domov servera) alebo
 /// z Nastavení → Server médií (`na_nastavenia` – rovno nastavenia S3). Bez adresy relácia otvorí zadanie adresy.
+/// **H394:** `titul` – plagát Kinovne na Domove: rovno detail titulu (Späť z neho → Domov).
 #[allow(clippy::too_many_arguments)]
 fn otvor_s3(
     na_nastavenia: bool,
+    titul: Option<String>,
     odosli: &mpsc::Sender<Vstup>,
     s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
     s3: &mut Option<crate::s3::RelaciaS3>,
     o: &mut Obrazovka,
-    d: &Domov,
+    d: &mut Domov,
     v: &Vzhlad,
     st: StupnicaTv,
 ) {
@@ -4415,6 +4509,15 @@ fn otvor_s3(
     // H99: Filmy a Seriály z pamäte procesu (vlákno do nej píše, relácia z nej ukáže prvú stranu hneď)
     let mut r = r;
     r.pouzi_pamat_kniznic(pamat_s3().kniznice());
+    // H394: plagát Kinovne na Domove – rovno detail titulu (súhrn z domova S3 v pamäti; jedno kreslenie – detail)
+    let mut krok = krok;
+    if let Some(id) = titul {
+        let suhrn = pamat_s3().citaj().and_then(|u| u.domov.polozky.get(&id).cloned());
+        let detail = r.otvor_z_domova_tv(id, suhrn);
+        krok.prikazy.extend(detail.prikazy);
+        krok.zaznam.extend(detail.zaznam);
+        krok.krok = detail.krok;
+    }
     *s3 = Some(r);
     let po_relacii = std::time::Instant::now();
     // H65: prvé viditeľné plagáty S3 (domov) sú úvod – rozohriatie po ďalšom štarte ich načíta najprv
@@ -4521,7 +4624,7 @@ fn vykonaj_s3(
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
     relacia: &mut Option<crate::s3::RelaciaS3>,
     o: &mut Obrazovka,
-    d: &Domov,
+    d: &mut Domov,
     vz: &Vzhlad,
 ) -> Option<lyra_prud::UlohaS3> {
     for z in v.zaznam {
@@ -4600,6 +4703,12 @@ fn vykonaj_s3(
             println!("TV S3: zatvorené");
             // H72: riadok dávky plagátov hneď (aj plagáty len z RAM)
             crate::plagaty::zatvorena("s3");
+            // H394: rady Kinovne na Domove podľa pamäte (Pokračovať sa po filme zmení); zatvorenie zrušilo čakajúce
+            // plagáty skupiny `s3` – Domov si chýbajúce vypýta znova (ďalšia udalosť slučky), tie z RAM má hneď
+            let _ = obnov_kinovnu(d);
+            d.zabudni_ziadosti_plagatov();
+            let mut vlakno_plagatov = vlakno.cloned();
+            let _ = plagaty_kinovne(d, &mut vlakno_plagatov, o.mierka);
             o.kresli(d, vz);
         }
         // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`)
@@ -7683,9 +7792,19 @@ fn beh(
         Path::new(ZNACKA_S3_PO_STARTE),
     ) {
         println!("TV S3: otvorené hneď po štarte (voľba Nastavení – H340)");
-        otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
+        otvor_s3(false, None, odosli, &mut s3_vlakno, &mut s3, &mut o, &mut d, &v, st);
     }
     loop {
+        // H394: chýbajúce plagáty radov Kinovne – každý raz (z RAM hneď, ostatné služba plagátov cez vlákno S3); pri
+        // udalosti Domova, bez časovača. Domov na obrazovke dostane len prekreslené plagáty.
+        if s3.is_none()
+            && okno.is_none()
+            && let Some(oblast) = plagaty_kinovne(&mut d, &mut s3_vlakno, o.mierka)
+            && o.obraz() == StavObrazu::Zapnuty
+            && !o.setric
+        {
+            o.kresli_oblast(&d, &v, oblast);
+        }
         // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
         // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene; H173: na každej obrazovke (aj nad S3
         // a oknom Počasia – predtým `SETRIC 0`)
@@ -7752,7 +7871,7 @@ fn beh(
                 if let Some(r) = s3.as_mut() {
                     // R434: odpočet kódu párovania; Domov TV je pod obrazovkou S3 – nekreslí sa
                     let krok = r.minuta(crate::s3::teraz_ms());
-                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                 } else if okno.is_none() {
                     // pod oknom Počasia je Domov za clonou (nie na čítanie) – hodiny sa prekreslia po zatvorení
                     // okna (predtým minúta prekreslila Domov cez otvorené okno); H27: len oblasť hodín
@@ -7776,7 +7895,7 @@ fn beh(
         {
             let krok = r.pokoj();
             let n = o.prenosov;
-            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
             println!("{}", riadok_nahladu("S3", t, o.prenosov != n));
         }
         // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
@@ -7899,7 +8018,7 @@ fn beh(
                     for k in klavesy_pri_pisani(&mut znaky, kod, std::time::Instant::now()) {
                         let Some(r) = s3.as_mut() else { break };
                         let krok = r.kluc(k);
-                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                     }
                     continue;
                 }
@@ -7910,7 +8029,7 @@ fn beh(
                         if let Some(k) = pismeno_klavesu(kod) {
                             if let Some(r) = s3.as_mut() {
                                 let krok = r.kluc(k);
-                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                             } else if let Some(w) = okno.as_mut()
                                 && w.kluc(k) == orchidea_tv::pocasie::VysledokOkna::Prekresli
                             {
@@ -7926,7 +8045,7 @@ fn beh(
                 for k in znaky.cislica(c, std::time::Instant::now()) {
                     if let Some(r) = s3.as_mut() {
                         let krok = r.kluc(k);
-                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                     }
                 }
                 continue;
@@ -7935,7 +8054,7 @@ fn beh(
             Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if s3.is_some() => {
                 if let Some(r) = s3.as_mut() {
                     let krok = r.kluc(orchidea_tv::Kluc::Cislica(c));
-                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                 }
                 continue;
             }
@@ -8133,6 +8252,38 @@ fn beh(
                 {
                     println!("TV {z}");
                 }
+                // H394: bez relácie – plagát pre rad Kinovne na Domove (len plagát na obrazovke sa prekreslí), alebo
+                // vlákno S3 zmenilo pamäť domova (predohrev z karty, obnova zo servera, domov po filme) – rady znova
+                // (zmena = celý Domov)
+                if s3.is_none() {
+                    let domov_viditelny = okno.is_none() && o.obraz() == StavObrazu::Zapnuty && !o.setric;
+                    match sprava {
+                        crate::s3::SpravaS3::Obrazok(ref id, ref p) => {
+                            // aj ďalšie čakajúce plagáty naraz – jedno kreslenie zjednotenej oblasti (H42)
+                            let mut oblast = match d.nastav_plagat(id, p.clone()) {
+                                Akcia::Prekresli(o) => Some(o),
+                                _ => None,
+                            };
+                            let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_s3);
+                            navyse = ina;
+                            for x in dalsie {
+                                if let Vstup::S3(crate::s3::SpravaS3::Obrazok(id, p)) = x
+                                    && let Akcia::Prekresli(o) = d.nastav_plagat(&id, p)
+                                {
+                                    oblast = Some(oblast.map_or(o, |a| zjednot(a, o)));
+                                }
+                            }
+                            if let Some(oblast) = oblast.filter(|_| domov_viditelny) {
+                                o.kresli_oblast(&d, &v, oblast);
+                            }
+                        }
+                        _ => {
+                            if obnov_kinovnu(&mut d) != Akcia::Nic && domov_viditelny {
+                                kresli_domov_s_temou(&mut o, &d, &mut v);
+                            }
+                        }
+                    }
+                }
                 if let Some(r) = s3.as_mut() {
                     let plagat = matches!(sprava, crate::s3::SpravaS3::Obrazok(..));
                     let mut krok = r.sprava(sprava);
@@ -8180,7 +8331,7 @@ fn beh(
                         }
                     }
                     // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
-                    if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v) {
+                    if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v) {
                         drop(o);
                         // A8 (4. 12. 2026): film = činnosť pre správcu systému (nezhasína obraz ani televízor)
                         println!("PREHRAVANIE 1");
@@ -8245,14 +8396,14 @@ fn beh(
                                 println!("TV S3: Domov počas prehrávania – na Domov");
                                 krok = r.kluc(Kluc::Domov);
                             }
-                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                         } else {
                             kresli_domov_s_temou(&mut o, &d, &mut v);
                         }
                         for sprava in odlozene {
                             if let Some(r) = s3.as_mut() {
                                 let krok = r.sprava(sprava);
-                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                             }
                         }
                         // počasie a stav obrazu z času filmu – znova do slučky
@@ -8286,7 +8437,7 @@ fn beh(
                     if s3_plagaty.is_some() && matches!(krok.krok, crate::s3::KrokS3::KresliOblast { .. }) {
                         krok.krok = crate::s3::KrokS3::Kresli;
                     }
-                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                     continue;
                 }
                 // H70: Domov v okne Počasia – okno sa zavrie bez voľby (nič sa neuloží) a je Domov
@@ -8481,7 +8632,38 @@ fn beh(
                         // H236: Domov pod S3 so zameraním na dlaždicu S3 – po zatvorení S3 (aj tlačidlom Domov počas
                         // filmu) je zameraná ona, aj keď sa S3 otvorilo zo Zdrojov
                         zamer_s3(&mut d);
-                        otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
+                        otvor_s3(false, None, odosli, &mut s3_vlakno, &mut s3, &mut o, &mut d, &v, st);
+                    }
+                    // H394 (vlastník 23. 12. 20:04): plagát Kinovne na Domove (Pokračovať v sledovaní, Novo pridané)
+                    // – detail titulu v Kinovni, „Pokračovať“ zamerané; Späť z detailu → Domov (H236: na dlaždicu S3)
+                    a @ (Akcia::Pokracuj(_) | Akcia::OtvorNovinku(_)) => {
+                        let titul = match a {
+                            Akcia::Pokracuj(i) => d.udaje().pokracovanie.get(i),
+                            Akcia::OtvorNovinku(i) => d.udaje().novinky.get(i),
+                            _ => None,
+                        };
+                        if let Some(id) = titul.map(|t| t.id.clone()) {
+                            println!(
+                                "TV Domov: plagát Kinovne ({}) – detail titulu",
+                                if matches!(a, Akcia::Pokracuj(_)) {
+                                    "Pokračovať"
+                                } else {
+                                    "Novo pridané"
+                                }
+                            );
+                            zamer_s3(&mut d);
+                            otvor_s3(
+                                false,
+                                Some(id),
+                                odosli,
+                                &mut s3_vlakno,
+                                &mut s3,
+                                &mut o,
+                                &mut d,
+                                &v,
+                                st,
+                            );
+                        }
                     }
                     // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
                     // pohotovosti cez CEC podľa `cec=`; prebudí ho ľubovoľné tlačidlo
@@ -8599,7 +8781,7 @@ fn beh(
                         }
                         // vlastník 6. 12.: Nastavenia → Server médií – relácia S3 na nastaveniach S3
                         if std::mem::take(&mut s3_nastavenia) {
-                            otvor_s3(true, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
+                            otvor_s3(true, None, odosli, &mut s3_vlakno, &mut s3, &mut o, &mut d, &v, st);
                         }
                     }
                     // H27: len zmenená oblasť (zameranie) – nie celý Domov pri každom klávese
@@ -8666,7 +8848,7 @@ fn beh(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(r) = s3.as_mut() {
                     let krok = r.termin(std::time::Instant::now());
-                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                 }
                 // odložené plagáty S3: nakresliť, ak sa od posledného plagátu obrazovka nekreslila (kláves)
                 if let Some(n) = s3_plagaty
@@ -11674,6 +11856,77 @@ mod skusky {
             .count()
     }
 
+    /// **H394:** rady Kinovne na Domove – plagáty prídu, keď je Domov na obrazovke (len ich oblasť) aj keď nie je
+    /// (okno Počasia, šetrič – návrat z obrazu v pamäti dokreslí len panel, resp. obrazovku z kusov), posun radu
+    /// šípkami: obraz je vždy bod po bode celé kreslenie. Mozaika aj po radoch (vymyslené tituly a obrázky).
+    #[test]
+    fn h394_plagaty_kinovne_bod_po_bode() {
+        use orchidea_tv::PrvokDomova;
+        use orchidea_tv::udalosti::TitulDomova;
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        let t = |id: String, priebeh: Option<f32>| TitulDomova {
+            id: id.clone(),
+            nazov: format!("Titul {id}"),
+            podnazov: Some("2026".into()),
+            priebeh,
+            zamknute: id == "p2",
+            dostupne: true,
+        };
+        let plagat = |i: usize, w: usize| {
+            let h = w * 3 / 2;
+            orchidea_tv::s3::Plagat {
+                body: (0..w * h)
+                    .map(|b| ((b as u32).wrapping_mul(2654435761) ^ (i as u32 * 77)) & 0xFF_FFFF)
+                    .collect(),
+                w,
+                h,
+            }
+        };
+        for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+            let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+            let pokracovanie: Vec<_> = (1..=4).map(|i| t(format!("p{i}"), Some(0.25 * i as f32))).collect();
+            let novinky: Vec<_> = (1..=14).map(|i| t(format!("n{i}"), None)).collect();
+            assert!(matches!(d.nastav_kinovnu(pokracovanie, novinky), Akcia::Prekresli(_)));
+            let mut pamat = PamatDomova::nova(1.0);
+            let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+            kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+            let w = (d.sirka_plagatu()).ceil() as usize;
+            let mut ids = d.chybajuce_plagaty();
+            assert!(!ids.is_empty(), "{vp:?}: plagáty sa majú žiadať");
+            // polovica plagátov s Domovom na obrazovke – len ich oblasť
+            let druha = ids.split_off(ids.len() / 2);
+            for (i, id) in ids.iter().enumerate() {
+                if let Akcia::Prekresli(o) = d.nastav_plagat(id, plagat(i, w)) {
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                }
+            }
+            assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{vp:?}: plagáty na obrazovke");
+            // druhá polovica, keď Domov nie je na obrazovke (iná obrazovka v buffri) – návrat z pamäte
+            for (i, id) in druha.iter().enumerate() {
+                let _ = d.nastav_plagat(id, plagat(i + 20, w));
+            }
+            tv.fill(0);
+            let (z_pamate, _) = kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+            assert!(z_pamate, "{vp:?}: návrat z obrazu v pamäti");
+            assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{vp:?}: návrat po plagátoch mimo obrazovky");
+            // posun radu šípkami (Novo pridané až na koniec a späť)
+            let _ = d.zamer(PrvokDomova::Novinka(0));
+            kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+            for k in [Kluc::Vpravo; 16].into_iter().chain([Kluc::Vlavo; 16]) {
+                if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                    for id in d.chybajuce_plagaty() {
+                        if let Akcia::Prekresli(o) = d.nastav_plagat(&id, plagat(7, w)) {
+                            kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                        }
+                    }
+                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{vp:?}: po {k:?} na {:?}", d.zamerany());
+                }
+            }
+        }
+    }
+
     /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
     /// je bod po bode rovnaký ako celé kreslenie; nový obsah (dlaždica) a posun obrazovky celé. 720p, 1080p (4K na
     /// x86-64), 4 veľkosti písma – Mozaika aj po radoch.
@@ -12740,8 +12993,9 @@ mod skusky {
             let k = kod[z + 1..].find("\nfn ").map_or(kod.len(), |k| z + 1 + k);
             &kod[z..k]
         };
-        // H337: +1 – okno Počasia zatvorené samo po mieste domácnosti zo zberača
-        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 11, "štart a návraty v slučke Domova");
+        // H337: +1 – okno Počasia zatvorené samo po mieste domácnosti zo zberača; H394: +1 – plagát Kinovne na Domove
+        // (detail titulu – po Späť na dlaždicu S3)
+        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 12, "štart a návraty v slučke Domova");
         assert!(
             telo("prebud").contains("Kluc::Domov));\n        // H236"),
             "po Vypnúť S3 po predvolenom prvku"
