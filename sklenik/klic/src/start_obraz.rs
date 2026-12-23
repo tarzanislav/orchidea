@@ -15,8 +15,9 @@
 //!   pás priebehu (podiel hotových fáz štartu, koniec pásu jemne tepe raz za 2 s – nie animácia) a poznámka.
 //!   **Chladne:** prekreslí sa najviac raz za sekundu a na obrazovku idú len zmenené riadky (`Displej::ukaz`); obrázok
 //!   sa dekóduje a zmenší raz za rozmer obrazovky a po štarte Domova sa pamäť uvoľní ([`uvolni`]);
-//! - [`FazyStartu`] – riadky denníka `START_FAZA meno=… ms=… od_jadra_ms=…` od jadra po Domov (bez súkromných údajov);
-//!   [`StopkyKroku`] – pomalé úseky hlavnej slučky pred Domovom (`START_FAZA meno=slucka_<úsek>`), aby ďalšia
+//! - [`FazyStartu`] – riadky denníka `START_FAZA faza=… ms=… od_jadra_ms=…` od jadra po Domov (bez súkromných údajov;
+//!   H378: kľúč `faza=` – `meno=` čierna skrinka skrýva ako citlivý);
+//!   [`StopkyKroku`] – pomalé úseky hlavnej slučky pred Domovom (`START_FAZA faza=slucka_<úsek>`), aby ďalšia
 //!   skúška ukázala, čo trvá minúty;
 //! - [`prvy_start`] – je to prvý štart kľúča? Značka `ORCHIDEA/START/PRVY_START.TXT` na 2. oddiele (zapíše ju KLÍČ po
 //!   prvom obraze Domova); kým sa nezistí, platí „Štartuje…“;
@@ -46,7 +47,7 @@ pub const NAJVIAC_BAJTOV_OBRAZKA: usize = 4 << 20;
 pub const ODPORUCANY_ROZMER: (usize, usize) = (1920, 1080);
 /// Štart dlhší ako toto (bez známeho prvého štartu) – upokojujúca poznámka.
 pub const DLHY_START: Duration = Duration::from_secs(60);
-/// Pomalý úsek hlavnej slučky pred Domovom (riadok `START_FAZA meno=slucka_…`).
+/// Pomalý úsek hlavnej slučky pred Domovom (riadok `START_FAZA faza=slucka_…`).
 pub const POMALY_USEK: Duration = Duration::from_millis(1500);
 /// Priečinok a súbor značky prvého štartu na 2. oddiele.
 pub const PRIECINOK_ZNACKY: &str = "ORCHIDEA/START";
@@ -189,7 +190,7 @@ impl FazyStartu {
         let ms = od_jadra_ms.saturating_sub(self.posledna_ms);
         self.posledna_ms = self.posledna_ms.max(od_jadra_ms);
         self.hotove.push(meno);
-        Some(format!("START_FAZA meno={meno} ms={ms} od_jadra_ms={od_jadra_ms} (H373)"))
+        Some(format!("START_FAZA faza={meno} ms={ms} od_jadra_ms={od_jadra_ms} (H373)"))
     }
 
     /// Koľko fáz z [`FAZY`] je hotových (ukazovateľ priebehu).
@@ -204,7 +205,7 @@ impl FazyStartu {
 }
 
 /// **H373:** stopky úsekov jedného kroku hlavnej slučky – kým Domov nenabehol, pomalý úsek (≥ [`POMALY_USEK`]) dá
-/// riadok `START_FAZA meno=slucka_<úsek> ms=…`; po Domove nič (stopky sa vypnú).
+/// riadok `START_FAZA faza=slucka_<úsek> ms=…`; po Domove nič (stopky sa vypnú).
 #[derive(Debug, Clone)]
 pub struct StopkyKroku {
     od_ms: u64,
@@ -226,7 +227,7 @@ impl StopkyKroku {
         let ms = teraz_ms.saturating_sub(self.od_ms);
         self.od_ms = teraz_ms;
         (self.zapnute && ms >= POMALY_USEK.as_millis() as u64).then(|| {
-            format!("START_FAZA meno=slucka_{usek} ms={ms} od_jadra_ms={teraz_ms} (H373, pomalý úsek)")
+            format!("START_FAZA faza=slucka_{usek} ms={ms} od_jadra_ms={teraz_ms} (H373, pomalý úsek)")
         })
     }
 
@@ -283,6 +284,133 @@ pub fn zapis_znacku(disk: &str, verzia: &str) -> std::io::Result<bool> {
     }
     crate::nastavenia_oddiel::zapis_atomicky(o.priecinok(), SUBOR_ZNACKY, text_znacky(verzia).as_bytes())?;
     Ok(true)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H378 (23. 12. 2026) – plynulý štart bez preblikovania. Vlastník (X96, kľúč 6f5bb183, `rezim=pouzivatel`): „pri
+// zmene priebehu vždy preblikla obrazovka, akoby sa nanovo načítal obrázok“. Z kódu [F]: jadro beží v 1080p60
+// (`video=` v x96.conf), KLÍČ otváral KMS v chladnom režime (1080p24 – zmena režimu, televízor sa synchronizuje) do
+// nového **čierneho** buffra a kreslil až po ukázaní; pri odovzdaní Domovu karta zhasla rovinu (čierna) a Domov
+// otvoril KMS v 1080p50 (druhá zmena režimu) opäť do čierneho buffra. Teraz: obrázok do buffra pred ukázaním
+// (`Kms::nastav_s`), KLÍČ hneď v režime Domova (`kms::vyber_rezim_startu`), pri odovzdaní obraz ostáva
+// (`Kms::zatvor_s_obrazom`) a Domov ukáže ako prvý ten istý obrázok ([`PREMENNA_STARTU`]). Riadky `START_OBRAZ`
+// (denník aj čierna skrinka) povedia, koľkokrát sa menil režim a koľko čiernych medzisnímok bolo.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H378:** premenná prostredia Domova – KLÍČ odovzdal obrazovku s obrazovkou štartu na televízore; Domov ju
+/// nakreslí do svojho buffra pred ukázaním (`text=… hotovych=… jazyk=…`).
+pub const PREMENNA_STARTU: &str = "KLIC_START_OBRAZ";
+
+fn slovo_textu(t: TextStartu) -> &'static str {
+    match t {
+        TextStartu::Startuje => "startuje",
+        TextStartu::PrvyStart => "prvy",
+        TextStartu::Dlhy => "dlhy",
+    }
+}
+
+/// **H378:** hodnota [`PREMENNA_STARTU`] (bez súkromných údajov – text, počet fáz, kód jazyka).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn premenna_startu(text: TextStartu, hotovych: usize, jazyk: Option<&str>) -> String {
+    let jazyk = jazyk.filter(|j| !j.is_empty() && j.bytes().all(|b| b.is_ascii_alphabetic())).unwrap_or("-");
+    format!("text={} hotovych={hotovych} jazyk={jazyk}", slovo_textu(text))
+}
+
+/// **H378:** obrazovka štartu z [`PREMENNA_STARTU`] (text, hotových fáz, jazyk); `None` = chýba alebo je chybná.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn z_premennej(v: &str) -> Option<(TextStartu, usize, Option<String>)> {
+    let pole = |k: &str| v.split_whitespace().find_map(|p| p.strip_prefix(k));
+    let text = match pole("text=")? {
+        "startuje" => TextStartu::Startuje,
+        "prvy" => TextStartu::PrvyStart,
+        "dlhy" => TextStartu::Dlhy,
+        _ => return None,
+    };
+    let hotovych = pole("hotovych=")?.parse::<usize>().ok()?.min(FAZY.len());
+    let jazyk = pole("jazyk=").filter(|j| *j != "-").map(str::to_string);
+    Some((text, hotovych, jazyk))
+}
+
+/// **H378:** riadok `START_OBRAZ krok=<krok> pred=<režim> po=<režim> modeset=ano|nie … predkreslene=ano|nie
+/// bez_obrazka_ms=…` – prevzatie obrazu (KLÍČ od jadra, Domov od KLÍČA). `bez_obrazka_ms` = 0, keď bol obrázok
+/// v buffri pred ukázaním (inak `-` – kreslil sa až po ukázaní, z čierneho); pri zmene režimu sa televízor znova
+/// synchronizuje (čierna 1–3 s – [H], krabička to nezmeria).
+#[cfg(target_os = "linux")]
+pub fn riadok_obrazu(
+    krok: &str,
+    pred: Option<&crate::kms::Rezim>,
+    po: &crate::kms::Rezim,
+    nastavenie: Option<crate::kms::NastavenieObrazu>,
+    predkreslene: bool,
+    trvanie: Duration,
+) -> String {
+    let modeset = match nastavenie {
+        Some(n) => n.kluce(),
+        None => "modeset=? commit_ms=?".into(),
+    };
+    let tv = if nastavenie.is_some_and(|n| n.modeset.is_some()) { " tv_synchronizacia=ano" } else { "" };
+    format!(
+        "START_OBRAZ krok={krok} pred={} po={} {modeset}{tv} predkreslene={} bez_obrazka_ms={} trvanie_ms={} (H378)",
+        pred.map_or("-".to_string(), |r| r.kratko()),
+        po.kratko(),
+        if predkreslene { "ano" } else { "nie" },
+        if predkreslene { "0" } else { "-" },
+        trvanie.as_millis()
+    )
+}
+
+/// **H378:** súhrn prevzatí obrazu od jadra po Domov z riadkov `START_OBRAZ` – koľkokrát sa menil režim (televízor
+/// sa synchronizuje) a koľko čiernych medzisnímok (obraz bez obrázka pred ukázaním, čierna pri odovzdaní).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SuhrnObrazu {
+    pub prevzati: u32,
+    pub zmien_rezimu: u32,
+    pub ciernych: u32,
+}
+
+impl SuhrnObrazu {
+    /// Riadok denníka (KLÍČ aj preposlaný od Domova); iné riadky nič nemenia.
+    pub fn zapis(&mut self, r: &str) {
+        if !r.contains("START_OBRAZ krok=") {
+            return;
+        }
+        let ma = |k: &str| r.split_whitespace().any(|p| p == k);
+        if ma("modeset=ano") {
+            self.zmien_rezimu += 1;
+        }
+        if ma("predkreslene=nie") || ma("cierna=ano") {
+            self.ciernych += 1;
+        }
+        if r.contains("predkreslene=") {
+            self.prevzati += 1;
+        }
+    }
+
+    /// `START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 (H378)`.
+    pub fn riadok(&self) -> String {
+        format!(
+            "START_OBRAZ suhrn prevzati={} zmien_rezimu={} ciernych={} preblikov={} (H378)",
+            self.prevzati,
+            self.zmien_rezimu,
+            self.ciernych,
+            self.zmien_rezimu + self.ciernych
+        )
+    }
+}
+
+/// H378: súhrn tohto štartu (KLÍČ – proces 1).
+static SUHRN: std::sync::Mutex<SuhrnObrazu> =
+    std::sync::Mutex::new(SuhrnObrazu { prevzati: 0, zmien_rezimu: 0, ciernych: 0 });
+
+/// **H378:** riadok denníka do súhrnu štartu (volá `hlas` pri každom riadku `START_OBRAZ krok=…`).
+pub fn zaznamenaj(r: &str) {
+    SUHRN.lock().unwrap_or_else(|e| e.into_inner()).zapis(r);
+}
+
+/// **H378:** súhrn štartu (po prvom obraze Domova).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn suhrn() -> SuhrnObrazu {
+    *SUHRN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// 8-bitové RGB, RGBA alebo sivá → body 0xRRGGBB (priehľadnosť zložená na čiernu).
@@ -532,11 +660,11 @@ mod skusky {
     #[test]
     fn h373_poradie_faz() {
         let mut f = FazyStartu::default();
-        assert_eq!(f.faza("jadro", 1200).unwrap(), "START_FAZA meno=jadro ms=1200 od_jadra_ms=1200 (H373)");
+        assert_eq!(f.faza("jadro", 1200).unwrap(), "START_FAZA faza=jadro ms=1200 od_jadra_ms=1200 (H373)");
         assert_eq!(f.faza("jadro", 1300), None, "raz");
         assert_eq!(
             f.faza("systemove", 1290).unwrap(),
-            "START_FAZA meno=systemove ms=90 od_jadra_ms=1290 (H373)"
+            "START_FAZA faza=systemove ms=90 od_jadra_ms=1290 (H373)"
         );
         assert!(f.faza("aktualizacia", 4250).unwrap().contains("ms=2960"));
         assert_eq!(f.hotovych(), 3);
@@ -559,7 +687,7 @@ mod skusky {
         assert_eq!(s.bod("strazca", 1200), None);
         assert_eq!(
             s.bod("periferie", 4000).unwrap(),
-            "START_FAZA meno=slucka_periferie ms=2800 od_jadra_ms=4000 (H373, pomalý úsek)"
+            "START_FAZA faza=slucka_periferie ms=2800 od_jadra_ms=4000 (H373, pomalý úsek)"
         );
         s.zaciatok(10_000);
         assert!(s.bod("domov", 200_000).is_some());
@@ -593,6 +721,80 @@ mod skusky {
         );
         uvolni();
         assert!(!ma_obrazok());
+    }
+
+    /// H378: obrazovka štartu pre Domov (premenná prostredia) – tam a späť, chybné hodnoty nič; bez súkromných údajov.
+    #[test]
+    fn h378_premenna_startu() {
+        let v = premenna_startu(TextStartu::PrvyStart, 7, Some("cs"));
+        assert_eq!(v, "text=prvy hotovych=7 jazyk=cs");
+        assert_eq!(z_premennej(&v), Some((TextStartu::PrvyStart, 7, Some("cs".into()))));
+        let bez = premenna_startu(TextStartu::Startuje, 99, None);
+        assert_eq!(z_premennej(&bez), Some((TextStartu::Startuje, FAZY.len(), None)));
+        // jazyk len písmená (nič iné sa do prostredia nedostane)
+        assert_eq!(premenna_startu(TextStartu::Dlhy, 3, Some("x y")), "text=dlhy hotovych=3 jazyk=-");
+        assert_eq!(z_premennej(""), None);
+        assert_eq!(z_premennej("text=iny hotovych=1"), None);
+        assert_eq!(z_premennej("text=dlhy hotovych=x"), None);
+    }
+
+    /// H378: riadky `START_OBRAZ` a súhrn – doterajší štart (dve zmeny režimu, tri čierne medzisnímky) a plynulý štart
+    /// (obrázok pred ukázaním, obraz ostáva pri odovzdaní, jedna alebo žiadna zmena režimu).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn h378_suhrn_preblikov() {
+        use crate::kms::{DovodModesetu, NastavenieObrazu, Rezim};
+        let r = |hz: f64| Rezim {
+            sirka: 1920,
+            vyska: 1080,
+            obnova: hz,
+            takt_khz: 148_500,
+            prekladany: false,
+            preferovany: false,
+        };
+        let so = Some(NastavenieObrazu { modeset: Some(DovodModesetu::InyRezim), commit_us: 140_000 });
+        let bez = Some(NastavenieObrazu { modeset: None, commit_us: 21_000 });
+        let ms = Duration::from_millis;
+        let klic = riadok_obrazu("klic_kms", Some(&r(60.0)), &r(50.0), so, true, ms(180));
+        assert_eq!(
+            klic,
+            "START_OBRAZ krok=klic_kms pred=1920x1080@60 po=1920x1080@50 modeset=ano dovod=iny_rezim commit_ms=140 \
+             tv_synchronizacia=ano predkreslene=ano bez_obrazka_ms=0 trvanie_ms=180 (H378)"
+        );
+        let domov = riadok_obrazu("domov", Some(&r(50.0)), &r(50.0), bez, true, ms(90));
+        assert!(
+            domov.contains("modeset=nie") && domov.contains("bez_obrazka_ms=0") && !domov.contains("tv_")
+        );
+        assert!(crate::cierna_skrinka::je_dolezity(&domov), "do čiernej skrinky");
+        // plynulý štart s jadrom v 1080p60: jedna zmena režimu (KLÍČ), nijaká čierna
+        let mut s = SuhrnObrazu::default();
+        s.zapis("START_OBRAZ krok=jadro_fbdev rozmer=1920x1080 kreslenie_ms=40 (H378)");
+        s.zapis(&klic);
+        s.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=ano cierna=nie – … (H378)");
+        s.zapis(&format!("TV {domov}"));
+        s.zapis("START_FAZA faza=domov ms=1 od_jadra_ms=2 (H373)");
+        assert_eq!(s, SuhrnObrazu { prevzati: 2, zmien_rezimu: 1, ciernych: 0 });
+        assert_eq!(s.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 (H378)");
+        // doterajší štart: čierny buffer KLÍČA, čierna pri odovzdaní, čierny buffer Domova, dve zmeny režimu
+        let mut d = SuhrnObrazu::default();
+        d.zapis(&riadok_obrazu("klic_kms", Some(&r(60.0)), &r(24.0), so, false, ms(1)));
+        d.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=nie cierna=ano – x (H378)");
+        d.zapis(&riadok_obrazu("domov", Some(&r(24.0)), &r(50.0), so, false, ms(1)));
+        assert_eq!(d.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=2 ciernych=3 preblikov=5 (H378)");
+    }
+
+    /// H378: mená fáz štartu ostanú v čiernej skrinke (kľúč `faza=`, nie citlivé `meno=`).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn h378_mena_faz_v_ciernej_skrinke() {
+        let r = FazyStartu::default().faza("aktualizacia", 4000).unwrap();
+        let p = StopkyKroku::nove(0).bod("strazca_uplatni", 5100).unwrap();
+        for x in [r, p] {
+            assert!(crate::cierna_skrinka::je_dolezity(&x), "{x}");
+            let c = crate::cierna_skrinka::cisti(&x);
+            assert!(c.contains("faza=aktualizacia") || c.contains("faza=slucka_strazca_uplatni"), "{c}");
+            assert!(!c.contains("skryté"), "{c}");
+        }
     }
 
     /// H373: obrázok štartu – prázdny alebo chybný súbor = kvet kódom; PNG RGB aj RGBA sa prečíta (alfa na čiernu);
