@@ -353,6 +353,7 @@ mod skusky {
     /// **H384 – šetriče:** výber len celých obrázkov známych balíkov, `ZOZNAM.TXT` len s nimi; `balicky/`
     /// a poškodený obrázok nie.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h384_setrice_vyber() {
         let d = std::env::temp_dir().join(format!("sadic-h384-set-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -392,6 +393,7 @@ mod skusky {
     /// 2. oddiel – súbory, ktoré už mal, ostanú, staré šetriče sa nahradia); obraz prejde kontrolou pred prípravou aj
     /// pred zápisom kľúča; vypnuté pribalenie súbory z 1. oddielu zmaže.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h384_zapis_do_obrazu_a_druhy_oddiel() {
         use std::io::{Seek, SeekFrom, Write};
         let d = std::env::temp_dir().join(format!("sadic-h384-obraz-{}", std::process::id()));
