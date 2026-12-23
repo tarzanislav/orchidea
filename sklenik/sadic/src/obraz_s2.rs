@@ -662,6 +662,173 @@ pub fn zostav(
     })
 }
 
+/// **H384 – nový súbor na 2. oddiel obrazu** ([`dopln_druhy`]): cesta na oddiele (s `/`), dĺžka a odkiaľ sa číta.
+pub enum NovySubor {
+    /// súbor na PC (číta sa až pri zápise; CRC-32 z prečítaných bajtov)
+    Subor(PathBuf),
+    /// obsah v pamäti
+    Pamat(Vec<u8>),
+}
+
+/// Najviac bajtov súborov, ktoré už 2. oddiel obrazu má a [`dopln_druhy`] ich prenesie (číta ich do pamäte).
+pub const NAJVIAC_PRENESENYCH_B: u64 = 256 << 20;
+
+/// **H384 – doplnenie súborov na 2. oddiel obrazu** (obraz u používateľa – súkromné údaje z PC): 2. oddiel so
+/// zoznamom [`OBSAH`] sa zostaví znova od konca 1. oddielu (zarovnaný ako v [`zostav`]) – súbory, ktoré už mal (každý
+/// overený CRC-32, najviac [`NAJVIAC_PRENESENYCH_B`]), a `nove`; obraz bez 2. oddielu ho dostane. Na oddiele ostane
+/// voľných aspoň `volne_b` + [`REZERVA`]. Súbory pod priečinkom `nahrad` (napr. šetriče z predošlej prípravy) sa
+/// neprenesú. Obraz „so S2“ a cudzí 2. oddiel → chyba, obraz sa nezmení. Potom kontrola čítaním ([`rozpoznaj`],
+/// CRC-32 každého súboru). Vráti (súborov spolu, bajtov nových). Do správ len počty.
+pub fn dopln_druhy(
+    f: &mut File,
+    nove: Vec<(String, u64, NovySubor)>,
+    nahrad: Option<&str>,
+    volne_b: u64,
+    unix_s: i64,
+) -> Result<(usize, u64), String> {
+    let mbr = oddiel::citaj_sektor(f, 0).map_err(|e| format!("obraz sa nedá prečítať ({:?})", e.kind()))?;
+    let zz = oddiel::zaznamy(&mbr).ok_or("obraz nemá tabuľku oddielov MBR")?;
+    if zz[2..].iter().any(|x| x.dlzka != 0 || x.typ != 0) {
+        return Err("obraz má viac ako dva oddiely".into());
+    }
+    // 1. súbory, ktoré 2. oddiel už má – do pamäte (oddiel sa prepíše)
+    let mut subory: Vec<(String, u64, Zdroj)> = Vec::new();
+    match rozpoznaj(f) {
+        Some(Ok(o)) if o.so_s2 => return Err("obraz „so S2“ – na obraz u používateľa nie".into()),
+        Some(Ok(o)) => {
+            if o.subory.iter().map(|p| p.dlzka).sum::<u64>() > NAJVIAC_PRENESENYCH_B {
+                return Err("2. oddiel obrazu má priveľa súborov na prenesenie".into());
+            }
+            let pod = |c: &str| {
+                nahrad.is_some_and(|n| {
+                    c.len() > n.len() && c[..n.len()].eq_ignore_ascii_case(n) && c.as_bytes()[n.len()] == b'/'
+                })
+            };
+            for p in o.subory.iter().filter(|p| !pod(&p.cesta)) {
+                let mut d = vec![0u8; p.dlzka as usize];
+                f.seek(SeekFrom::Start(p.posun))
+                    .and_then(|_| f.read_exact(&mut d))
+                    .map_err(|e| format!("2. oddiel obrazu ({:?})", e.kind()))?;
+                let mut c = crate::zip::Crc32::novy();
+                c.pridaj(&d);
+                if c.hodnota() != p.crc {
+                    return Err("2. oddiel obrazu je poškodený (CRC-32 súboru nesedí)".into());
+                }
+                subory.push((p.cesta.clone(), p.dlzka, Zdroj::Pamat(d)));
+            }
+        }
+        Some(Err(e)) => return Err(e),
+        None if zz[1].dlzka != 0 || zz[1].typ != 0 => {
+            return Err("obraz má 2. oddiel bez zoznamu Zapisovača".into());
+        }
+        None => {}
+    }
+    let nove_b: u64 = nove.iter().map(|(_, n, _)| n).sum();
+    for (c, n, s) in nove {
+        if subory.iter().any(|(x, _, _)| x.eq_ignore_ascii_case(&c)) {
+            return Err("súbor je na 2. oddiele dvakrát".into());
+        }
+        subory.push((
+            c,
+            n,
+            match s {
+                NovySubor::Subor(p) => Zdroj::Subor(p),
+                NovySubor::Pamat(d) => Zdroj::Pamat(d),
+            },
+        ));
+    }
+    let mut polozky: Vec<PolozkaObrazu> = subory
+        .iter()
+        .map(|(c, n, _)| PolozkaObrazu { cesta: c.clone(), posun: 0, dlzka: *n, crc: 0 })
+        .collect();
+    let dlzka_obsahu = text_obsahu(Variant::BezS2, &polozky).len() as u64;
+    // 2. rozmer a miesto ako v [`zostav`] (+ voľné miesto pre krabičku)
+    let koniec_prveho = (u64::from(zz[0].zaciatok) + u64::from(zz[0].dlzka)) * oddiel::SEKTOR;
+    let zaciatok = (koniec_prveho / oddiel::SEKTOR).div_ceil(ZAROVNANIE) * ZAROVNANIE;
+    let obsah_b: u64 = subory.iter().map(|(_, n, _)| n.div_ceil(32 << 10) * (32 << 10)).sum::<u64>()
+        + dlzka_obsahu
+        + (1 << 20)
+        + (subory.len() as u64) * 256;
+    let sektorov = ((obsah_b + volne_b + REZERVA) / oddiel::SEKTOR).div_ceil(ZAROVNANIE) * ZAROVNANIE;
+    let sektorov = sektorov.max(NAJMENEJ_SEKTOROV);
+    let z2 = oddiel::Zaznam {
+        typ: 0x0C,
+        zaciatok: u32::try_from(zaciatok).map_err(|_| "obraz je priveľký")?,
+        dlzka: u32::try_from(sektorov).map_err(|_| "obraz je priveľký")?,
+    };
+    let f2 = oddiel::rozvrh(sektorov, z2.zaciatok)?;
+    // 3. nový 2. oddiel (starý obsah je v pamäti; za koncom 1. oddielu nič iné nie je)
+    f.set_len(zaciatok * oddiel::SEKTOR).map_err(|e| format!("obraz ({:?})", e.kind()))?;
+    let cislo = (unix_s as u32) ^ 0x1838_4000;
+    oddiel::naformatuj(f, zaciatok * oddiel::SEKTOR, &f2, cislo, oddiel::MENOVKA_KARTY)
+        .map_err(|e| format!("druhý oddiel: {e}"))?;
+    let mut na_oddiel: Vec<oddiel::SuborNaOddiel> = subory
+        .iter()
+        .map(|(c, n, _)| oddiel::SuborNaOddiel { cesta: c.clone(), dlzka: *n, cas: None })
+        .collect();
+    na_oddiel.push(oddiel::SuborNaOddiel { cesta: OBSAH.into(), dlzka: dlzka_obsahu, cas: None });
+    let mut crc = vec![0u32; subory.len()];
+    let nuly = text_obsahu(Variant::BezS2, &polozky);
+    let (mut hotovo, zrus) = (0u64, AtomicBool::new(false));
+    let posuny = oddiel::zapis_subory(f, &z2, unix_s, &na_oddiel, &mut |i, w| {
+        let Some((_, n, s)) = subory.get(i) else { return w.write_all(nuly.as_bytes()) };
+        let mut sc = SCrc {
+            w,
+            crc: crate::zip::Crc32::novy(),
+            hotovo: &mut hotovo,
+            spolu: 0,
+            priebeh: &mut |_, _| {},
+            zrus: &zrus,
+        };
+        match s {
+            Zdroj::Subor(p) => {
+                let mut z = File::open(p)?;
+                if z.metadata()?.len() != *n {
+                    return Err(std::io::Error::other("súbor na PC sa medzitým zmenil"));
+                }
+                kopiruj(&mut z, &mut sc, *n)?;
+            }
+            Zdroj::Pamat(d) => sc.write_all(d)?,
+            Zdroj::Zip(_) => return Err(std::io::Error::other("ZIP tu nie")),
+        }
+        crc[i] = sc.crc.hodnota();
+        Ok(())
+    })
+    .map_err(|e| format!("druhý oddiel: {e}"))?;
+    for (i, p) in polozky.iter_mut().enumerate() {
+        p.posun = posuny[i];
+        p.crc = crc[i];
+    }
+    let text = text_obsahu(Variant::BezS2, &polozky);
+    if text.len() as u64 != dlzka_obsahu {
+        return Err("zoznam obrazu zmenil dĺžku".into());
+    }
+    let mut b = text.into_bytes();
+    b.resize(b.len().div_ceil(512) * 512, 0);
+    let kde = posuny[subory.len()];
+    let koniec = (u64::from(z2.zaciatok) + u64::from(z2.dlzka)) * oddiel::SEKTOR;
+    let novy_mbr = oddiel::s_oddielom(&mbr, z2);
+    f.seek(SeekFrom::Start(kde))
+        .and_then(|_| f.write_all(&b))
+        .and_then(|()| f.set_len(koniec))
+        .and_then(|()| f.seek(SeekFrom::Start(0)))
+        .and_then(|_| f.write_all(&novy_mbr))
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("obraz ({:?})", e.kind()))?;
+    // 4. kontrola čítaním
+    let o = rozpoznaj(f).ok_or("kontrola: obraz nemá zoznam druhého oddielu")??;
+    if o.subory != polozky || o.so_s2 {
+        return Err("kontrola: zoznam druhého oddielu nesedí".into());
+    }
+    for p in &polozky {
+        if crc_v_subore(f, p.posun, p.dlzka).map_err(|e| e.to_string())? != p.crc {
+            return Err(format!("kontrola: súbor na druhom oddiele sa nezhoduje ({} B)", p.dlzka));
+        }
+    }
+    sklenik_karta::citaj_nastavenie(f).map_err(|e| format!("kontrola: {e}"))?;
+    Ok((polozky.len(), nove_b))
+}
+
 #[cfg(test)]
 pub(crate) mod skusky {
     use super::*;

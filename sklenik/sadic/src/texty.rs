@@ -262,6 +262,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Ask about error reports at first start",
     ),
     (
+        "okno.pribalit",
+        "Přibalit údaje z tohoto PC (seznamy, země, spořiče) – obraz je soukromý",
+        "Pribaliť údaje z tohto PC (zoznamy, krajiny, šetriče) – obraz je súkromný",
+        "Include data from this PC (lists, countries, screensavers) – the image is private",
+    ),
+    (
         "okno.pouzivatel.hlasenia_ano",
         "ano (krabička se při prvním startu zeptá; souhlas se dává na krabičce)",
         "áno (krabička sa pri prvom štarte opýta; súhlas sa dáva na krabičke)",

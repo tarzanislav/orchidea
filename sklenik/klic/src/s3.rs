@@ -154,6 +154,9 @@ use lyra_s3::{Tokeny, UlozenieTokenov};
 
 use crate::sys;
 
+/// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
+mod prevzatie_obrazu;
+
 /// Priečinok S3 na oddiele karty.
 pub const PRIECINOK_NA_NOSICI: &str = "S3";
 /// Kam KLÍČ oddiel na chvíľu pripojí.
@@ -5901,6 +5904,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 sk::nastav_zname_kody(s.pamat.vsetky_kody());
             }
         }
+        // H384: obraz pre používateľa – označenia S3 a krajiny z 1. oddielu do pamäte (raz za adresu servera)
+        self.prevezmi_z_obrazu();
         if let Some(d) = sk::vezmi_odpoved(&self.krajiny_priecinok) {
             let (n, zapis) = match self.krajiny.lock() {
                 Ok(mut s) => {
@@ -6726,6 +6731,8 @@ struct VlaknoS3<M> {
     predvolby_stop: Option<(Instant, Option<PredvolbyStop>)>,
     /// **H248:** mazanie Obľúbených (Vymazať všetko) – kým beží, iné činnosti na pozadí čakajú
     mazanie: Option<MazanieOblubenych>,
+    /// **H384:** prevzatie údajov z obrazu pre používateľa (raz za adresu servera)
+    prevzatie_obrazu: prevzatie_obrazu::Stav,
 }
 
 /// **H248:** odstup medzi začiatkami žiadostí pri mazaní Obľúbených – najviac 2 za sekundu (chladne, server
@@ -6902,6 +6909,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             zoznamy_v_pamati: None,
             predvolby_stop: None,
             mazanie: None,
+            prevzatie_obrazu: prevzatie_obrazu::Stav::default(),
         }
     }
 

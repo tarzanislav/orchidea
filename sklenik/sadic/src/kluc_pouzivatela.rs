@@ -861,7 +861,8 @@ mod skusky {
         let h = hodnoty_obrazu_pouzivatela(&setup, "https://example.org").unwrap();
         let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
         let obec = vyber_obce(OBCE, "Žilina (Žilinský kraj)").unwrap();
-        let volby = op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha() };
+        let volby =
+            op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
         op::uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         let z = op::nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
         (f, z)

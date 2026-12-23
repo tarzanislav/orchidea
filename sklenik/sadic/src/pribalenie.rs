@@ -1,0 +1,477 @@
+//! **H384 (vlákno A, 23. 12. 2026) – súkromné údaje zo zberača v obraze pre používateľa** (návrh: nezávislý posudok
+//! `h380-fable-zoznamy-krajiny-setrice.md`). Krabička u používateľa nemá zberač – „Pre používateľa“ preto do obrazu
+//! pribalí z priečinka meraní vedľa Zapisovača (**len čítanie** – v priečinku meraní sa nič nezapisuje ani nemaže),
+//! aby mala všetko hneď pri prvom štarte:
+//!
+//! | v obraze | zdroj na PC | obsah |
+//! |---|---|---|
+//! | [`SUBOR_OZNACENI`] (koreň 1. oddielu) | `_krajiny\OZNACENIA-S3.TXT` (spoločná pamäť H252) | len riadky servera S3 z okna – kľúč H254 osolený kľúčom domácnosti tohto PC; `v1`, `server=` (kľúč servera bez soli), `vyrobene=`, `o=id⇥tmdb⇥imdb⇥0` ([`text_oznaceni`]) |
+//! | [`SUBOR_KRAJIN`] (koreň 1. oddielu) | `_krajiny\KRAJINY.TXT` | riadky pamäte krajín len pre tituly z vybraných označení a **len zdroja `wikidata`** – riadky zdroja `tmdb` nie (podmienky TMDB) ([`text_krajin`]) |
+//! | `ORCHIDEA/PAMAT/SETRICE/<balík>/` (2. oddiel) | `_setrice\<balík>\` | výber pre krabičku tento mesiac ako od zberača (`setrice::vyber`, stratégia z `ROZVRH.TXT`), len celé obrázky (veľkosť a odtlačok), `ZOZNAM.TXT` len s nimi ([`setrice`]) |
+//!
+//! KLÍČ súbory z 1. oddielu pri prvom štarte prevezme do pamäte párovania a krajín (overí `server=` proti svojej
+//! adrese S3) a zmaže ich (`klic/src/s3/prevzatie_obrazu.rs`); šetriče na 2. oddiele už sú tam, kde ich krabička má.
+//! Nič nesedí (iný server, kľúč domácnosti chýba) → okno to povie s počtami a označenia ani krajiny sa nepribalia.
+//!
+//! **Súkromie:** obraz s týmito údajmi je súkromný (inventár súkromnej knižnice) – nikdy do repozitára, CI ani
+//! verejného odkazu. Do okna a denníka len počty; `Debug` bez obsahu.
+
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use sklenik_korene::{krajiny as kk, oddiel, oznacenia_s3 as os3, setrice as st};
+
+use crate::obraz_s2::NovySubor;
+
+/// Označenia S3 pre krabičku v koreni 1. oddielu (meno 8.3).
+pub const SUBOR_OZNACENI: &str = "S3OZNAC.TXT";
+/// Krajiny pôvodu pre krabičku v koreni 1. oddielu (meno 8.3).
+pub const SUBOR_KRAJIN: &str = "S3KRAJIN.TXT";
+/// Najviac označení (ako pamäť párovania KLÍČA `s3_parovanie::NAJVIAC_V_PAMATI`).
+pub const NAJVIAC_OZNACENI: usize = 40_000;
+/// Najviac bajtov prečítaného súboru zberača.
+const NAJVIAC_CITAT: u64 = 64 << 20;
+
+/// Čo pribaliť (bez hodnôt v `Debug`).
+#[derive(Default)]
+pub struct Pribalenie {
+    /// text [`SUBOR_OZNACENI`]; `None` = nepribaliť
+    pub oznacenia: Option<String>,
+    /// text [`SUBOR_KRAJIN`]; `None` = nepribaliť
+    pub krajiny: Option<String>,
+    /// súbory šetričov na 2. oddiel (cesta, dĺžka, zdroj)
+    pub setrice: Vec<(String, u64, NovySubor)>,
+    /// riadky do okna (len počty)
+    pub riadky: Vec<String>,
+}
+
+impl std::fmt::Debug for Pribalenie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Pribalenie(označenia {}, krajiny {}, súborov šetričov {})",
+            self.oznacenia.is_some(),
+            self.krajiny.is_some(),
+            self.setrice.len()
+        )
+    }
+}
+
+/// Súbor najviac [`NAJVIAC_CITAT`] bajtov (`None` = nie je alebo je väčší).
+fn citaj(p: &Path) -> Option<String> {
+    let f = File::open(p).ok()?;
+    if f.metadata().ok()?.len() > NAJVIAC_CITAT {
+        return None;
+    }
+    let mut d = Vec::new();
+    f.take(NAJVIAC_CITAT).read_to_end(&mut d).ok()?;
+    Some(String::from_utf8_lossy(&d).into_owned())
+}
+
+/// **Označenia servera** zo spoločného súboru zberača: riadky s kľúčom `osolene(kľúč domácnosti, kluc_servera(adresa))`
+/// – neskorší riadok toho istého id dopĺňa (čísla, ktoré starší nemal, ostanú), poradie podľa prvého výskytu, najviac
+/// [`NAJVIAC_OZNACENI`]. Vráti aj (platných riadkov, riadkov iných serverov).
+pub fn oznacenia_servera(
+    text: &str,
+    kluc_domacnosti: &[u8; 32],
+    adresa: &str,
+) -> (Vec<os3::OznacenieS3>, usize, usize) {
+    let kluc = os3::osolene(kluc_domacnosti, &os3::kluc_servera(adresa));
+    let mut v: Vec<os3::OznacenieS3> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let (mut platnych, mut inych) = (0, 0);
+    for (k, o) in text.lines().filter_map(os3::z_riadku_suboru) {
+        platnych += 1;
+        if k != kluc {
+            inych += 1;
+            continue;
+        }
+        match index.get(&o.id) {
+            Some(&i) => {
+                let s = &mut v[i];
+                s.druh = o.druh;
+                s.tmdb = o.tmdb.or(s.tmdb);
+                s.imdb = o.imdb.or(s.imdb.take());
+            }
+            None if v.len() < NAJVIAC_OZNACENI => {
+                index.insert(o.id.clone(), v.len());
+                v.push(o);
+            }
+            None => {}
+        }
+    }
+    (v, platnych, inych)
+}
+
+/// **Text [`SUBOR_OZNACENI`]:** `v1`, `server=<kluc_servera(adresa)>`, `vyrobene=RRRR-MM-DD`, potom
+/// `o=<id>\t<tmdb|->\t<imdb|->\t0` (riadok pamäte párovania KLÍČA; deň 0 = mimo denného limitu ako pri zberači H252).
+pub fn text_oznaceni(adresa: &str, den: u32, v: &[os3::OznacenieS3]) -> String {
+    let mut t = format!("v1\nserver={}\nvyrobene={}\n", os3::kluc_servera(adresa), kk::datum(den));
+    for o in v {
+        t += &format!(
+            "o={}\t{}\t{}\t0\n",
+            o.id,
+            o.tmdb.map_or("-".to_string(), |n| n.to_string()),
+            o.imdb.as_deref().unwrap_or("-")
+        );
+    }
+    t
+}
+
+/// **Text [`SUBOR_KRAJIN`]:** riadky pamäte zberača ([`kk::Pamat`] – neskorší riadok titulu platí) pre tituly
+/// označení `v`, len keď platný záznam titulu je zo zdroja `wikidata` (riadky zdroja `tmdb` nie – podmienky TMDB).
+/// Vráti text a počet titulov.
+pub fn text_krajin(krajiny: &str, v: &[os3::OznacenieS3]) -> (String, usize) {
+    let p = kk::Pamat::z_textu(krajiny);
+    let mut riadky = std::collections::BTreeSet::new();
+    for o in v {
+        if let Some(z) = kk::Titul::novy(o.druh, o.imdb.as_deref(), o.tmdb).and_then(|t| p.najdi(&t))
+            && z.zdroj == kk::Zdroj::Wikidata.text()
+        {
+            riadky.insert(z.riadok());
+        }
+    }
+    let n = riadky.len();
+    let mut t = String::from("# ORCHIDEA – krajiny pôvodu pre krabičku (H384, len zdroj wikidata)\n");
+    for r in riadky {
+        t += &r;
+        t.push('\n');
+    }
+    (t, n)
+}
+
+/// **Šetriče pre krabičku** z `_setrice` priečinka meraní: pre každý známy balík výber ako od zberača
+/// ([`st::vyber`], [`st::Vyber::podla`] – strop a výmena zo stratégie, mesiac podľa `unix_s`) zo záznamov, ktorých súbor
+/// je celý; súbory a nový `ZOZNAM.TXT` (len vybrané) do `ORCHIDEA/PAMAT/SETRICE/<balík>/`. Priečinok `balicky/`
+/// a cudzie priečinky sa preskočia. Vráti súbory a riadky do okna (počty).
+pub fn setrice(
+    koren: &Path,
+    strategia: &sklenik_korene::rozvrh::Strategia,
+    unix_s: i64,
+) -> (Vec<(String, u64, NovySubor)>, Vec<String>) {
+    let (rok, mesiac, ..) = sklenik_korene::cas::miestny(unix_s);
+    let vyber = st::Vyber::podla(strategia.na_krabicke, strategia.vymena_mesacne, rok, mesiac);
+    let (mut subory, mut riadky) = (Vec::new(), Vec::new());
+    let (mut balikov, mut obrazkov, mut bajtov) = (0, 0, 0u64);
+    for b in st::baliky() {
+        let dir = koren.join(&b.meno);
+        if !dir.is_dir() {
+            continue;
+        }
+        // záznamy so súborom správnej veľkosti; výber; potom odtlačok len vybraných
+        let mut zoznam = st::Zoznam::citaj(&dir);
+        zoznam.zaznamy.retain(|z| {
+            st::je_meno_obrazka(&z.subor)
+                && std::fs::metadata(dir.join(&z.subor)).is_ok_and(|m| m.is_file() && m.len() == z.bajtov)
+        });
+        let vybrane: Vec<st::Zaznam> = st::vyber(&zoznam.zaznamy, &vyber)
+            .into_iter()
+            .filter(|z| st::je_cely(&dir, z))
+            .cloned()
+            .collect();
+        if vybrane.is_empty() {
+            continue;
+        }
+        let ciel = format!("{}/{}", st::PRIECINOK_KARTY, b.meno);
+        for z in &vybrane {
+            subory.push((format!("{ciel}/{}", z.subor), z.bajtov, NovySubor::Subor(dir.join(&z.subor))));
+            bajtov += z.bajtov;
+        }
+        let text = st::Zoznam { zaznamy: vybrane.clone() }.text(b.nadpis("sk")).into_bytes();
+        subory.push((format!("{ciel}/{}", st::ZOZNAM), text.len() as u64, NovySubor::Pamat(text)));
+        balikov += 1;
+        obrazkov += vybrane.len();
+    }
+    riadky.push(if balikov == 0 {
+        format!("šetriče: v priečinku {} nič celé – nepribalené", st::PRIECINOK_ZBERACA)
+    } else {
+        format!(
+            "šetriče: {balikov} balíkov, {obrazkov} obrázkov ({:.1} MB) na 2. oddiel – výber ako od zberača \
+             (najviac {} na balík)",
+            bajtov as f64 / 1e6,
+            strategia.na_krabicke
+        )
+    });
+    (subory, riadky)
+}
+
+/// **Čo pribaliť z priečinka meraní `meranie`** (len čítanie): označenia a krajiny pre server `adresa` (kľúč
+/// domácnosti `kluc`), šetriče. Bez adresy alebo kľúča – označenia a krajiny nie (riadok povie prečo).
+pub fn zber(meranie: &Path, kluc: Option<&[u8; 32]>, adresa: Option<&str>, unix_s: i64) -> Pribalenie {
+    let mut p = Pribalenie::default();
+    let priecinok = meranie.join(kk::PRIECINOK);
+    match (adresa, kluc) {
+        (None, _) => {
+            p.riadky.push("zoznamy a krajiny: adresa servera S3 nie je vyplnená – nepribalené".into())
+        }
+        (_, None) => p
+            .riadky
+            .push("zoznamy a krajiny: na tomto PC nie je kľúč domácnosti (zberač) – nepribalené".into()),
+        (Some(a), Some(k)) => match citaj(&priecinok.join(os3::SUBOR)) {
+            None => p.riadky.push(format!(
+                "zoznamy a krajiny: súbor {}\\{} nie je – nepribalené",
+                kk::PRIECINOK,
+                os3::SUBOR
+            )),
+            Some(t) => {
+                let (v, platnych, inych) = oznacenia_servera(&t, k, a);
+                if v.is_empty() {
+                    p.riadky.push(format!(
+                        "zoznamy a krajiny: pre tento server S3 nič nesedí (riadkov {platnych}, iných serverov \
+                         {inych}) – nepribalené"
+                    ));
+                } else {
+                    let den = u32::try_from(unix_s.max(0) / 86_400).unwrap_or(0);
+                    p.oznacenia = Some(text_oznaceni(a, den, &v));
+                    p.riadky.push(format!(
+                        "{SUBOR_OZNACENI}: označení {} (z riadkov {platnych}, iných serverov {inych})",
+                        v.len()
+                    ));
+                    match citaj(&priecinok.join(kk::SUBOR)) {
+                        Some(kt) => {
+                            let (t, n) = text_krajin(&kt, &v);
+                            p.krajiny = (n > 0).then_some(t);
+                            p.riadky.push(format!("{SUBOR_KRAJIN}: titulov {n} (len zdroj wikidata)"));
+                        }
+                        None => p.riadky.push(format!(
+                            "{SUBOR_KRAJIN}: súbor {}\\{} nie je – krajiny nepribalené",
+                            kk::PRIECINOK,
+                            kk::SUBOR
+                        )),
+                    }
+                }
+            }
+        },
+    }
+    let strategia = sklenik_korene::rozvrh::zo_suboru(meranie).0.rozvrh().strategia;
+    let (s, r) = setrice(&meranie.join(st::PRIECINOK_ZBERACA), &strategia, unix_s);
+    p.setrice = s;
+    p.riadky.extend(r);
+    p
+}
+
+/// **Zapíše `p` do obrazu `f`** (súbor obrazu u používateľa, 1. oddiel od `zaklad`): súbory 1. oddielu (`None` =
+/// zmazať starý z predošlej prípravy), šetriče na 2. oddiel ([`crate::obraz_s2::dopln_druhy`] – staré šetriče
+/// z obrazu preč). Vráti riadky do okna (počty).
+pub fn zapis(f: &mut File, zaklad: u64, p: Pribalenie, unix_s: i64) -> Result<Vec<String>, String> {
+    let mut riadky = p.riadky;
+    for (meno, obsah) in [(SUBOR_OZNACENI, &p.oznacenia), (SUBOR_KRAJIN, &p.krajiny)] {
+        oddiel::zapis_do_korena(f, zaklad, meno, obsah.as_ref().map(|t| t.as_bytes()), unix_s)
+            .map_err(|e| format!("{meno}: {e}"))?;
+    }
+    if !p.setrice.is_empty() {
+        let (n, b) = crate::obraz_s2::dopln_druhy(
+            f,
+            p.setrice,
+            Some(st::PRIECINOK_KARTY),
+            crate::obraz_pouzivatela::MIESTO_DRUHEHO_B,
+            unix_s,
+        )?;
+        riadky.push(format!(
+            "2. oddiel obrazu: súborov {n}, šetriče {:.1} MB – skontrolované čítaním (CRC-32)",
+            b as f64 / 1e6
+        ));
+    }
+    Ok(riadky)
+}
+
+/// Priečinok meraní (vedľa Zapisovača – ako `_domov`, H165).
+pub fn priecinok_merani() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    const KD: [u8; 32] = [7; 32];
+
+    fn riadok(kd: &[u8; 32], adresa: &str, id: &str, druh: &str, tmdb: &str, imdb: &str) -> String {
+        let k = os3::osolene(kd, &os3::kluc_servera(adresa));
+        format!("{k}|{id}|{druh}|{tmdb}|{imdb}|2026-12-20\n")
+    }
+
+    /// **H384 – výber riadkov podľa kľúča:** len riadky servera z okna (osolené kľúčom domácnosti), iný server a iná
+    /// domácnosť nie; neskorší riadok id dopĺňa; formát `S3OZNAC.TXT`.
+    #[test]
+    fn h384_oznacenia_len_pre_server_a_domacnost() {
+        let a = "http://server.example:8096/";
+        let mut t = String::from("poškodený riadok\n");
+        t += &riadok(&KD, a, "a1", "film", "603", "-");
+        t += &riadok(&KD, "http://iny.example:8096", "b1", "film", "1", "tt0000001");
+        t += &riadok(&[8; 32], a, "c1", "film", "2", "tt0000002");
+        t += &riadok(&KD, "HTTP://SERVER.example:8096", "a1", "film", "-", "tt0133093");
+        t += &riadok(&KD, a, "s9", "serial", "1399", "tt0944947");
+        let (v, platnych, inych) = oznacenia_servera(&t, &KD, a);
+        assert_eq!((v.len(), platnych, inych), (2, 5, 2));
+        assert_eq!(v[0].id, "a1");
+        assert_eq!((v[0].tmdb, v[0].imdb.as_deref()), (Some(603), Some("tt0133093")));
+        assert_eq!(v[1].druh, kk::Druh::Serial);
+        let s = text_oznaceni(a, 20_810, &v);
+        let r: Vec<&str> = s.lines().collect();
+        assert_eq!(r[0], "v1");
+        assert_eq!(r[1], format!("server={}", os3::kluc_servera("http://server.example:8096")));
+        assert_eq!(r[2], format!("vyrobene={}", kk::datum(20_810)));
+        assert_eq!(r[3], "o=a1\t603\ttt0133093\t0");
+        assert_eq!(r[4], "o=s9\t1399\ttt0944947\t0");
+        assert_eq!(r.len(), 5);
+        // adresa ani osolený kľúč v texte nie
+        assert!(!s.contains("example") && !s.contains(&os3::osolene(&KD, &os3::kluc_servera(a))));
+        // nič nesedí – prázdne
+        assert!(oznacenia_servera(&t, &[9; 32], a).0.is_empty());
+    }
+
+    /// **H384 – krajiny len zdroja wikidata** a len pre tituly z označení.
+    #[test]
+    fn h384_krajiny_len_wikidata() {
+        let oz = |id: &str, tmdb: Option<u64>, imdb: Option<&str>| os3::OznacenieS3 {
+            id: id.into(),
+            druh: kk::Druh::Film,
+            tmdb,
+            imdb: imdb.map(str::to_string),
+        };
+        let v = [
+            oz("a", Some(603), Some("tt0133093")),
+            oz("b", Some(11), None),
+            oz("c", None, Some("tt0000003")),
+        ];
+        let k = "tt0133093|603-film|US|2026-12-01|wikidata\n\
+                 -|11-film|US|2026-12-01|tmdb\n\
+                 tt0000003|-film|CZ|2026-11-01|wikidata\n\
+                 tt0000003|-film|SK|2026-12-02|tmdb\n\
+                 tt0000009|-film|FR|2026-12-02|wikidata\n";
+        let (t, n) = text_krajin(k, &v);
+        assert_eq!(n, 1, "{t}");
+        assert!(t.contains("tt0133093|603-film|US|2026-12-01|wikidata"));
+        assert!(!t.contains("tmdb\n") && !t.contains("tt0000009") && !t.contains("|SK|"));
+        // krabička text prečíta
+        let p = kk::Pamat::z_textu(&t);
+        assert_eq!(p.pocet(), (1, 1));
+    }
+
+    /// **H384 – šetriče:** výber len celých obrázkov známych balíkov, `ZOZNAM.TXT` len s nimi; `balicky/`
+    /// a poškodený obrázok nie.
+    #[test]
+    fn h384_setrice_vyber() {
+        let d = std::env::temp_dir().join(format!("sadic-h384-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let b = st::baliky().into_iter().next().unwrap();
+        let dir = d.join(&b.meno);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(d.join(st::PRIECINOK_BALICKOV)).unwrap();
+        std::fs::write(d.join(st::PRIECINOK_BALICKOV).join("x.zip"), b"zip").unwrap();
+        let mut zoznam = String::from("# hlavička\n");
+        for i in 0..3u8 {
+            let data = vec![i; 1000 + usize::from(i)];
+            let meno = format!("{:016x}.jpg", 0xa0 + u64::from(i));
+            std::fs::write(dir.join(&meno), &data).unwrap();
+            let o = st::odtlacok(if i == 2 { b"iny obsah" } else { &data });
+            zoznam += &format!(
+                "{meno}|commons:File:X{i}.jpg|{}|{o}|Autor|CC0|Názov|2020|commons|https://commons.wikimedia.org/x{i}\n",
+                data.len()
+            );
+        }
+        std::fs::write(dir.join(st::ZOZNAM), &zoznam).unwrap();
+        let precitany = st::Zoznam::citaj(&dir);
+        assert_eq!(precitany.zaznamy.len(), 3, "skúšobný zoznam");
+        let (s, r) = setrice(&d, &sklenik_korene::rozvrh::Strategia::default(), 1_797_000_000);
+        assert_eq!(s.len(), 3, "{r:?}");
+        assert!(r[0].contains("1 balíkov, 2 obrázkov"), "{r:?}");
+        let pred = format!("{}/{}/", st::PRIECINOK_KARTY, b.meno);
+        assert!(s.iter().all(|(c, _, _)| c.starts_with(&pred)));
+        let (_, _, NovySubor::Pamat(z)) = s.iter().find(|(c, _, _)| c.ends_with(st::ZOZNAM)).unwrap() else {
+            panic!("zoznam v pamäti")
+        };
+        let z = st::Zoznam::z_textu(&String::from_utf8_lossy(z));
+        assert_eq!(z.zaznamy.len(), 2);
+        assert!(z.zaznamy.iter().all(|x| st::je_cely(&dir, x)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// **H384 – zápis do obrazu:** zoznamy a krajiny v koreni 1. oddielu, šetriče na 2. oddiele (nový aj existujúci
+    /// 2. oddiel – súbory, ktoré už mal, ostanú, staré šetriče sa nahradia); obraz prejde kontrolou pred prípravou aj
+    /// pred zápisom kľúča; vypnuté pribalenie súbory z 1. oddielu zmaže.
+    #[test]
+    fn h384_zapis_do_obrazu_a_druhy_oddiel() {
+        use std::io::{Seek, SeekFrom, Write};
+        let d = std::env::temp_dir().join(format!("sadic-h384-obraz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cesta = d.join("obraz.img");
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&cesta)
+            .unwrap();
+        f.write_all(&sklenik_karta::skusobny_obraz(80)).unwrap();
+        let zaklad = 2048 * oddiel::SEKTOR;
+        let obr = |n: u8| (0..5000u32).map(|i| (i as u8) ^ n).collect::<Vec<u8>>();
+        let setric = |n: u8| {
+            vec![(
+                format!("{}/slovensko/{:016x}.jpg", st::PRIECINOK_KARTY, u64::from(n)),
+                5000u64,
+                NovySubor::Pamat(obr(n)),
+            )]
+        };
+        let p = Pribalenie {
+            oznacenia: Some("v1\nserver=0123456789abcdef\n".into()),
+            krajiny: Some("# k\n".into()),
+            setrice: setric(1),
+            riadky: vec!["x".into()],
+        };
+        let r = zapis(&mut f, zaklad, p, 1_797_000_000).unwrap();
+        assert!(r.iter().any(|r| r.contains("súborov 1")), "{r:?}");
+        assert_eq!(
+            sklenik_karta::citaj_subor(&mut f, SUBOR_OZNACENI).unwrap(),
+            b"v1\nserver=0123456789abcdef\n"
+        );
+        assert_eq!(sklenik_karta::citaj_subor(&mut f, SUBOR_KRAJIN).unwrap(), b"# k\n");
+        let o = crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap();
+        assert_eq!(o.subory.len(), 1);
+        assert!(o.dlzka_prveho <= o.koniec_prveho && !o.so_s2);
+        // pred prípravou ďalšieho obrazu: voľné miesto na 2. oddiele stačí
+        let v = crate::obraz_pouzivatela::volne_na_druhom(&mut f).unwrap().unwrap();
+        assert!(v >= crate::obraz_pouzivatela::MIESTO_DRUHEHO_B, "{v}");
+        // existujúci 2. oddiel: iný súbor ostane, starý šetrič sa nahradí
+        crate::obraz_s2::dopln_druhy(
+            &mut f,
+            vec![("ORCHIDEA/PAMAT/DOMOV/meno".into(), 3, NovySubor::Pamat(b"abc".to_vec()))],
+            None,
+            0,
+            1_797_000_000,
+        )
+        .unwrap();
+        let p = Pribalenie { setrice: setric(2), ..Default::default() };
+        zapis(&mut f, zaklad, p, 1_797_000_100).unwrap();
+        let o = crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap();
+        let mena: Vec<&str> = o.subory.iter().map(|p| p.cesta.as_str()).collect();
+        assert_eq!(mena.len(), 2, "{mena:?}");
+        assert!(mena.contains(&"ORCHIDEA/PAMAT/DOMOV/meno"));
+        assert!(mena.iter().any(|m| m.ends_with("0000000000000002.jpg")));
+        let mbr = oddiel::citaj_sektor(&mut f, 0).unwrap();
+        let z2 = oddiel::zaznamy(&mbr).unwrap()[1];
+        // obsah na mieste zo zoznamu (dlhé mená – čítačka 8.3 ich nevie; Zapisovač kopíruje podľa zoznamu)
+        let p = o.subory.iter().find(|p| p.cesta.ends_with("0000000000000002.jpg")).unwrap();
+        let mut b = vec![0u8; p.dlzka as usize];
+        f.seek(SeekFrom::Start(p.posun)).unwrap();
+        std::io::Read::read_exact(&mut f, &mut b).unwrap();
+        assert_eq!(b, obr(2));
+        // oba oddiely bez chýb súborového systému (fatgen103 – úplná kontrola KORENÍ), v strome 2. oddielu
+        // priečinky ORCHIDEA/PAMAT/SETRICE/slovensko a DOMOV
+        crate::obraz_s2::skusky::bez_chyb(&mut f, 0);
+        let zaklad2 = crate::obraz_s2::skusky::bez_chyb(&mut f, 1);
+        assert_eq!(zaklad2, u64::from(z2.zaciatok) * oddiel::SEKTOR);
+        // súbor obrazu končí presne 2. oddielom (zápis kľúča číta súbory zo zoznamu)
+        let dlzka = f.seek(SeekFrom::End(0)).unwrap();
+        assert_eq!(dlzka, (u64::from(z2.zaciatok) + u64::from(z2.dlzka)) * oddiel::SEKTOR);
+        // pribalenie vypnuté: súbory z 1. oddielu preč, 2. oddiel ostane
+        zapis(&mut f, zaklad, Pribalenie::default(), 1_797_000_200).unwrap();
+        assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_OZNACENI).is_err());
+        assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_KRAJIN).is_err());
+        assert_eq!(crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap().subory.len(), 2);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
