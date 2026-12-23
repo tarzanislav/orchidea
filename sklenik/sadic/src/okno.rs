@@ -421,6 +421,9 @@ const ID_POUZIVATEL: i32 = 137;
 /// **H357, H364:** „Pri prvom štarte sa opýtať na hlásenia chýb“ – do obrazu pre používateľa (`hlasenia_von=`),
 /// predvolene nie; súhlas sám dáva až človek na krabičke.
 const ID_HLASENIA: i32 = 138;
+/// **H384:** „Pribaliť údaje z tohto PC (zoznamy, krajiny, šetriče) – obraz je súkromný“ – do obrazu pre používateľa
+/// ([`crate::pribalenie`]), predvolene áno.
+const ID_PRIBALIT: i32 = 139;
 /// **H370:** IPTV na hlavnej záložke (nápisy 217, 218) – server Xtream alebo zoznam M3U, používateľ, heslo v poradí
 /// [`kl::POLIA_IPTV`]; to isté nastavenie ako polia karty Setup (zrkadlí [`zrkadli_iptv`]). Nápis 219 pod obcou.
 const ID_IPTV_ADRESA: i32 = 142;
@@ -455,7 +458,8 @@ const POSUN: i32 = 36;
 /// H339: o dva riadky vyšší (adresa servera S3, obec pre počasie); H357: o riadok „Pri prvom štarte sa opýtať na hlásenia chýb“ (H364).
 /// H370: o 22 bodov (IPTV v dvoch riadkoch, Wi-Fi a heslo v jednom, nápoveda pod obcou, riadky po 32 bodoch) –
 /// tlačidlá zápisu ostanú pri 150 % na obrazovke 1920 × 1080 (spodok 640 bodov + lišta okna).
-const VYSKA: i32 = 716 + POSUN;
+/// H384: o riadok „Pribaliť údaje z tohto PC“.
+const VYSKA: i32 = 742 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
 /// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
@@ -500,6 +504,7 @@ const VSETKY: &[i32] = &[
     ID_ZACHOVAT,
     ID_PRVY_1GIB,
     ID_HLASENIA,
+    ID_PRIBALIT,
     ID_ZAPIS,
     ID_HYBRID,
     ID_OBRAZY,
@@ -564,15 +569,17 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_PRVY_1GIB, 386, 510, 190, 22),
     // H357, H364: otázka na hlásenia chýb pri prvom štarte pre „Pre používateľa“ (predvolene nezaškrtnutá)
     (ID_HLASENIA, 150, 536, 426, 22),
+    // H384: pribaliť súkromné údaje zo zberača (celý riadok – dlhý text)
+    (ID_PRIBALIT, 24, 562, 552, 22),
     // H340: Zapísať užšie – vedľa neho „Pre používateľa“
-    (ID_ZAPIS, 24, 564, 180, 40),
-    (ID_POUZIVATEL, 212, 564, 112, 40),
-    (ID_HYBRID, 332, 564, 120, 40),
-    (ID_OBRAZY, 460, 564, 116, 40),
-    (ID_PRIEBEH, 24, 612, 552, 12),
-    (ID_STAV, 24, 632, 552, 44),
-    (ID_PATA, 24, 684, 430, 22),
-    (ID_ROZSIRENE, 464, 680, 112, 28),
+    (ID_ZAPIS, 24, 590, 180, 40),
+    (ID_POUZIVATEL, 212, 590, 112, 40),
+    (ID_HYBRID, 332, 590, 120, 40),
+    (ID_OBRAZY, 460, 590, 116, 40),
+    (ID_PRIEBEH, 24, 638, 552, 12),
+    (ID_STAV, 24, 658, 552, 44),
+    (ID_PATA, 24, 710, 430, 22),
+    (ID_ROZSIRENE, 464, 706, 112, 28),
 ];
 
 /// Všetky prvky okna vrátane karty Setup (na skrývanie).
@@ -1188,6 +1195,7 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_ZACHOVAT,
         ID_PRVY_1GIB,
         ID_HLASENIA,
+        ID_PRIBALIT,
         ID_ROZSIRENE,
         ID_ULOHA,
         ID_ISO_VYBER,
@@ -1357,6 +1365,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (ID_ZACHOVAT, "okno.zachovat"),
         (ID_PRVY_1GIB, "okno.prvy_1gib"),
         (ID_HLASENIA, "okno.hlasenia_von"),
+        (ID_PRIBALIT, "okno.pribalit"),
         (ID_HYBRID, "okno.hybrid"),
         (ID_OBRAZY, "okno.obrazy"),
         (ID_POUZIVATEL, "okno.pouzivatel"),
@@ -2014,14 +2023,14 @@ static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String, Option<PathBuf>)>> = Mu
 /// ostatné polia karty Setup (bez Wi-Fi a bez `pocasie_obec`), meno a ikona S3 z `_domov`. Pred prípravou upozornenie,
 /// že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako WM_POUZIVATEL.
 fn klik_pouzivatel(hwnd: Hwnd) {
-    let Some((obraz, j, pracuje, setup, s3, hlasenia, jk, obec)) = s_stavom(|s| {
+    let Some((obraz, j, pracuje, setup, s3, (hlasenia, pribalit), jk, obec)) = s_stavom(|s| {
         (
             s.obraz.clone(),
             s.jazyk,
             s.pracuje,
             kl::s_iptv(&hodnoty_setup(s), &iptv_pre_obraz(s)),
             text(prvok(s.hwnd, ID_S3)),
-            zaskrtnute(s, ID_HLASENIA),
+            (zaskrtnute(s, ID_HLASENIA), zaskrtnute(s, ID_PRIBALIT)),
             vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
             obec_okna(s),
         )
@@ -2047,6 +2056,8 @@ fn klik_pouzivatel(hwnd: Hwnd) {
         hlasenia_von: hlasenia,
         jazyk: Some(JAZYKY[jk].1.to_string()),
         poloha: obec.as_ref().and_then(kl::ObecZoznamu::poloha),
+        // H384: zoznamy, krajiny a šetriče z priečinka meraní vedľa Zapisovača (len čítanie)
+        pribalit: if pribalit { crate::pribalenie::priecinok_merani() } else { None },
     };
     // tvar hodnôt hneď (chyba bez hodnôt – preklad z katalógu)
     let h = match kl::hodnoty_obrazu_pouzivatela(&setup, &s3).and_then(|h| nk::text_tokenov(&h).map(|_| h)) {
@@ -2298,6 +2309,7 @@ fn zapni_tmavy_rezim(hwnd: Hwnd) {
             ID_ZACHOVAT,
             ID_PRVY_1GIB,
             ID_HLASENIA,
+            ID_PRIBALIT,
             ID_UPLNE,
             ID_S_KARTA,
             ID_S_SIET,
@@ -3683,6 +3695,9 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
         // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nezaškrtnuté (súhlas dáva človek na krabičke)
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_HLASENIA);
+        // H384: pribaliť súkromné údaje z tohto PC – predvolene áno
+        let pribalit = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRIBALIT);
+        SendMessageW(pribalit, BM_SETCHECK, 1, 0);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_HYBRID);
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_OBRAZY);

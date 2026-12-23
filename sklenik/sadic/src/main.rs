@@ -59,6 +59,9 @@ mod obraz_s2;
 mod oddiely;
 #[cfg(windows)]
 mod okno;
+/// H384: súkromné údaje zo zberača (zoznamy, krajiny, šetriče) do obrazu pre používateľa.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pribalenie;
 /// H371: príprava kľúča pred zápisom (atribúty, zväzky, rozloženie) a obnova spojenia počas zápisu.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod priprava;

@@ -10,6 +10,11 @@
 //! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`] | KLÍČ: bez zberača, meraní, aktualizácií a S2, Hýfa len sleduje, predvolené časy šetriča |
 //! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
 //! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel, ako `_domov` vedľa programu) |
+//! | **H384** `S3OZNAC.TXT`, `S3KRAJIN.TXT` | označenia S3 a krajiny pôvodu zo zberača tohto PC ([`crate::pribalenie`], pole „Pribaliť údaje z tohto PC“) | KLÍČ pri prvom štarte – prevezme a zmaže |
+//!
+//! **H384:** šetriče (výber pre krabičku z `_setrice`) idú na **2. oddiel obrazu** (`ORCHIDEA/PAMAT/SETRICE/`, zoznam
+//! [`crate::obraz_s2::OBSAH`]) – Zapisovač ich pri zápise kľúča skopíruje na nový 2. oddiel ako súbory obrazu
+//! „bez S2“. Obraz s týmito údajmi je súkromný (inventár knižnice) – nikdy do repozitára, CI ani verejného odkazu.
 //!
 //! - **Obec pre počasie:** `pocasie_obec=` karty Setup do obrazu nejde (**H370**, aby sa nepobili dve obce); obec
 //!   z hlavnej záložky áno – `POLOHA.TXT` ([`Volby`], spolu s jazykom krabičky `jazyk=`). Bez obce sa krabička pri
@@ -69,16 +74,20 @@ pub struct Volby {
     pub hlasenia_von: bool,
     pub jazyk: Option<String>,
     pub poloha: Option<kp::Poloha>,
+    /// **H384:** pribaliť súkromné údaje z priečinka meraní (zoznamy, krajiny, šetriče – [`crate::pribalenie`]);
+    /// `None` = nie (súbory z predošlej prípravy sa z 1. oddielu zmažú)
+    pub pribalit: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Volby {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Volby(hlasenia_von {}, jazyk {:?}, obec {})",
+            "Volby(hlasenia_von {}, jazyk {:?}, obec {}, pribaliť {})",
             self.hlasenia_von,
             self.jazyk,
-            self.poloha.is_some()
+            self.poloha.is_some(),
+            self.pribalit.is_some()
         )
     }
 }
@@ -467,6 +476,22 @@ pub fn priprav(
         .open(&cast)
         .map_err(|e| format!("nový obraz sa nedá otvoriť ({:?})", e.kind()))?;
     let mut riadky = uprav(&mut f, tokeny.as_deref(), domov, volby, unix_s)?;
+    // H384: súkromné údaje z priečinka meraní (len čítanie) – zoznamy a krajiny na 1. oddiel, šetriče na 2. oddiel
+    let p = match &volby.pribalit {
+        Some(m) => crate::pribalenie::zber(
+            m,
+            sklenik_korene::zber::nacitaj_kluc().as_ref(),
+            h.hodnota("s3_adresa"),
+            unix_s,
+        ),
+        None => crate::pribalenie::Pribalenie::default(),
+    };
+    let zaklad = zaciatok_prveho(&mut f)?;
+    riadky.extend(crate::pribalenie::zapis(&mut f, zaklad, p, unix_s)?);
+    if volby.pribalit.is_some() {
+        // kontrola: dĺžka skráteného obrazu (A19 – nový klaster môže byť za koncom súboru)
+        dopln_po_koniec(&mut f)?;
+    }
     riadky.append(&mut kontroly);
     f.sync_all().map_err(|e| format!("zápis obrazu ({:?})", e.kind()))?;
     drop(f);
@@ -553,15 +578,20 @@ pub fn uprav<F: Read + Write + Seek>(
     if !sklenik_karta::rezim_pouzivatela_v_texte(&t) {
         return Err("kontrola: v SKLENIK.TXT chýba rezim=pouzivatel".into());
     }
+    dopln_po_koniec(f)?;
+    Ok(riadky)
+}
+
+/// Doplnenie nulami po zarovnaný koniec použitej časti 1. oddielu (ako obraz z CI – A19).
+fn dopln_po_koniec<F: Read + Write + Seek>(f: &mut F) -> Result<(), String> {
     let r = sklenik_karta::rozmery(f).map_err(|e| format!("kontrola: {e}"))?;
     let dlzka = f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
     if dlzka < r.dlzka_skrateneho() {
-        // doplnenie nulami po zarovnaný koniec použitej časti (ako obraz z CI)
         f.seek(SeekFrom::Start(r.dlzka_skrateneho() - 1))
             .and_then(|_| f.write_all(&[0]))
             .map_err(|e| e.to_string())?;
     }
-    Ok(riadky)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -934,7 +964,8 @@ mod skusky {
         )
         .unwrap();
         let t = nk::text_tokenov(&h).unwrap().unwrap();
-        let volby = Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha() };
+        let volby =
+            Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
         let r = uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         assert!(
             r.iter().any(|r| r.contains("jazyk=cs")) && r.iter().any(|r| r.contains("POLOHA.TXT")),
