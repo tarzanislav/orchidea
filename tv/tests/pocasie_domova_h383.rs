@@ -138,6 +138,7 @@ fn udaje(p: Pocasie) -> UdajeDomova {
         meniny: Vec::new(),
         pocasie: PocasieDomova::Udaje(p),
         pokracovanie: Vec::new(),
+        novinky: Vec::new(),
         zdroje: Vec::new(),
         aplikacie: Vec::new(),
     }

@@ -115,6 +115,129 @@ pub struct DomovS3 {
     riadky: Vec<(String, bool)>,
 }
 
+/// **H394:** rady domova servera, z ktorých berie Domov TV: rad KLÍČa (`lyra_s3::Domov::pridaj_rady_klica`) a rad
+/// servera S3 (`core.*` – keď sa bloky servera spárovali, radov KLÍČa niet).
+pub const RAD_POKRACOVAT: &str = "orchidea:pokracovat";
+pub const RAD_NOVO_FILMY: &str = "orchidea:novo-filmy";
+pub const RAD_NOVO_SERIALY: &str = "orchidea:novo-serialy";
+pub const RAD_SERVERA_POKRACOVAT: &str = "core.continue";
+pub const RAD_SERVERA_NOVE_FILMY: &str = "core.latest_movies";
+pub const RAD_SERVERA_NOVE_SERIALY: &str = "core.latest_series";
+
+/// **H394:** najviac titulov v jednom rade Domova TV (ako rad KLÍČa).
+pub const NAJVIAC_NA_DOMOVE_TV: usize = lyra_s3::typy::NAJVIAC_V_RADE_KLICA;
+
+/// **H394:** titul Domova TV zo súhrnu položky – film názov a rok; seriál názov a rok (dlaždica celého seriálu);
+/// diel ako dlaždica svojho seriálu – názov seriálu a „S02E05“ (označenie dielu ako všade v Kinovni – H253), id
+/// zostáva dielu (OK pokračuje v ňom). Priebeh len nepozretého.
+pub fn titul_domova_tv(p: &SuhrnPolozky) -> crate::udalosti::TitulDomova {
+    let (nazov, podnazov) = match (p.cislo_sezony, p.cislo_dielu) {
+        (Some(s), Some(d)) if p.druh == DruhPolozky::Diel => (
+            p.serial_nazov.clone().unwrap_or_else(|| p.nazov.clone()),
+            Some(super::kod_dielu(s, d, p.cislo_dielu_do)),
+        ),
+        _ => (p.nazov.clone(), p.rok.map(|r| r.to_string())),
+    };
+    crate::udalosti::TitulDomova {
+        id: p.id.clone(),
+        nazov,
+        podnazov,
+        priebeh: if p.pouzivatel.pozrete { None } else { p.pouzivatel.priebeh.map(|x| x as f32) },
+        zamknute: p.zamknute,
+        dostupne: p.dostupne,
+    }
+}
+
+/// **H394:** kľúč seriálu dielu (id seriálu, inak jeho názov) – jeden seriál je na Domove jedna dlaždica.
+fn kluc_serialu(p: &SuhrnPolozky) -> Option<String> {
+    if p.druh != DruhPolozky::Diel {
+        return None;
+    }
+    p.serial_id.clone().filter(|s| !s.trim().is_empty()).or_else(|| p.serial_nazov.clone())
+}
+
+/// **H394 (vlastník 23. 12. 20:04 a 21:40 – na Domove „odkazy na Kinovnu, ktoré sú rozpozerané … Posledné
+/// pridané“; seriál vždy ako celý seriál):** tituly pre rady Domova TV z domova servera `d` (posledný známy – pamäť
+/// procesu, po reštarte karta):
+///
+/// - **Pokračovať v sledovaní** – ten istý zdroj a poradie ako rad Kinovne: rad KLÍČa `orchidea:pokracovat`, inak
+///   rad servera `core.continue`, inak prvý rad servera s výlučne rozpozeranými titulmi, inak rozpozerané položky
+///   domova pravidlom radu KLÍČa (`lyra_s3::Domov::rozpozerane`). **Seriál je jedna dlaždica** – prvý rozpozeraný diel
+///   v poradí radu (plagát seriálu, názov seriálu, „S02E05“), ďalšie diely toho istého seriálu sa vynechajú; OK
+///   pokračuje v tom dieli. „Ďalšia epizóda“ je v Kinovni samostatný rad – na Domov nejde.
+/// - **Novo pridané** – filmy aj **celé seriály** spolu v poradí pridania ([`lyra_s3::Domov::novo_pridane`] – server
+///   radí seriál podľa najnovšieho dielu, neopakuje ho); bez neho (domov z karty spred H394) rady novo pridaných
+///   filmov a seriálov striedavo (dátum pridania súhrn nemá – poradie len približné do najbližšej obnovy domova).
+///
+/// Najviac [`NAJVIAC_NA_DOMOVE_TV`] v každom rade; položky bez súhrnu sa vynechajú.
+pub fn tituly_domova_tv(d: &Domov) -> (Vec<crate::udalosti::TitulDomova>, Vec<crate::udalosti::TitulDomova>) {
+    let rad =
+        |id: &str| d.bloky.iter().find(|b| b.id == id && b.druh == DruhBloku::Riadok).map(|b| &b.polozky);
+    let zdroj_pokracovania: Vec<String> = match rad(RAD_POKRACOVAT).or_else(|| rad(RAD_SERVERA_POKRACOVAT)) {
+        Some(ids) => ids.clone(),
+        None => d
+            .bloky
+            .iter()
+            .find(|b| {
+                b.druh == DruhBloku::Riadok
+                    && !b.id.starts_with("orchidea:")
+                    && d.polozky_bloku(b).next().is_some()
+                    && d.polozky_bloku(b).all(lyra_s3::typy::je_rozpozerana)
+            })
+            .map_or_else(|| d.rozpozerane(), |b| b.polozky.clone()),
+    };
+    let mut serialy = BTreeSet::new();
+    let pokracovat: Vec<_> = zdroj_pokracovania
+        .iter()
+        .filter_map(|id| d.polozky.get(id))
+        .filter(|p| kluc_serialu(p).is_none_or(|k| serialy.insert(k)))
+        .take(NAJVIAC_NA_DOMOVE_TV)
+        .map(titul_domova_tv)
+        .collect();
+    let nove: Vec<&String> = if d.novo_pridane.is_empty() {
+        let filmy = rad(RAD_NOVO_FILMY).or_else(|| rad(RAD_SERVERA_NOVE_FILMY));
+        let serialy = rad(RAD_NOVO_SERIALY).or_else(|| rad(RAD_SERVERA_NOVE_SERIALY));
+        let (f, s) = (filmy.map_or(&[][..], |v| v.as_slice()), serialy.map_or(&[][..], |v| v.as_slice()));
+        (0..f.len().max(s.len())).flat_map(|i| f.get(i).into_iter().chain(s.get(i))).collect()
+    } else {
+        d.novo_pridane.iter().collect()
+    };
+    let mut videne = BTreeSet::new();
+    let novinky = nove
+        .into_iter()
+        .filter_map(|id| d.polozky.get(id))
+        .filter(|p| matches!(p.druh, DruhPolozky::Film | DruhPolozky::Serial) && videne.insert(p.id.clone()))
+        .take(NAJVIAC_NA_DOMOVE_TV)
+        .map(titul_domova_tv)
+        .collect();
+    (pokracovat, novinky)
+}
+
+/// **H394:** žiadosť o plagát titulu `id` pre Domov TV (šírka plagátu Kinovne `sirka` v bodoch): film a seriál vlastný
+/// plagát; diel (dlaždica seriálu v Pokračovať) **plagát seriálu**, potom vlastný plagát dielu (seriál bez súhrnu
+/// v domove – hneď plagát dielu). Obrázky na šírku (pozadie, záber) nie – karta na výšku by ich zdeformovala. Bez
+/// plagátu `None` (náhradná karta s názvom).
+pub fn ziadost_plagatu_domova_tv(d: &Domov, id: &str, sirka: f32) -> Option<ZiadostObrazka> {
+    let p = d.polozky.get(id)?;
+    let serial = (p.druh == DruhPolozky::Diel)
+        .then(|| p.serial_id.as_deref().filter(|s| *s != p.id).and_then(|s| d.polozky.get(s)))
+        .flatten();
+    let kandidati = [serial.map(|s| &s.obrazky.plagat), Some(&p.obrazky.plagat)];
+    let mut odkazy: Vec<String> = Vec::new();
+    for a in kandidati.into_iter().flatten().flatten() {
+        if !a.trim().is_empty() && !odkazy.contains(a) {
+            odkazy.push(a.clone());
+        }
+    }
+    let mut odkazy = odkazy.into_iter();
+    Some(ZiadostObrazka {
+        id: id.to_string(),
+        odkaz: odkazy.next()?,
+        zalohy: odkazy.collect(),
+        sirka: sirka.ceil() as u32,
+    })
+}
+
 /// **H215:** nadpis z katalógu textov pre rady, ktoré zostaví KLÍČ (`orchidea:…`).
 pub fn kluc_radu_domova(id: &str) -> Option<&'static str> {
     match id {

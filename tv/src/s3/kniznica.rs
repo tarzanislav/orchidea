@@ -662,6 +662,15 @@ pub(crate) fn mriezka_kniznice(st: &StupnicaTv, lavy: f32) -> MriezkaPlagatov {
     mriezka_plagatov(st, obdlznik_mriezky(st, lavy, y + h + st.rozmer(32.0)))
 }
 
+/// **H394 (vlastník 23. 12. 20:04: plagáty na Domove TV „veľkosť taká istá ako keď vojdem do Kinovny“):** plagát
+/// a stĺpec mriežky Kinovne (servera médií S3) pri ľavom menu S3 bez názvov v stupnici `st` – tá istá mriežka ako
+/// knižnica, domov S3 a karty hercov v detaile (H238). Vráti (šírka plagátu, výška plagátu, šírka stĺpca) v bodoch.
+pub fn plagat_kinovne(st: &StupnicaTv) -> (f32, f32, f32) {
+    let lavy = super::navigacia::menu_s3(*st, super::navigacia::PolozkaNavigacie::Domov, false).sirka();
+    let m = mriezka_kniznice(st, lavy);
+    (m.karta_w, m.karta_h, m.stlpec_w)
+}
+
 pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
     st.rozmer(18.0)
 }

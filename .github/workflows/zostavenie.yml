@@ -112,6 +112,16 @@ jobs:
         run: cargo test --locked --workspace
       - name: Skúšky (optimalizovaný preklad)
         run: cargo test --locked --workspace --release
+      # H394: snímky Domova s radmi Kinovne (Pokračovať v sledovaní, Novo pridané) na pozretie – kreslí ich ten istý
+      # kód ako krabička, vymyslené tituly a obrázky; len artefakt behu, do repozitára nie
+      - name: H394 – snímky Domova (rady Kinovne)
+        if: matrix.meno == 'Linux x86-64'
+        run: H394_LEN=1 cargo run --locked --release -p orchidea-tv --example navrh_domova -- domov-snimky-h394
+      - uses: actions/upload-artifact@v4
+        if: matrix.meno == 'Linux x86-64'
+        with:
+          name: domov-snimky-h394
+          path: domov-snimky-h394
       # A12-W (4. 12. 2026): skúšky vektormi Wycheproof (C2SP) bežia v predchádzajúcich krokoch na každej platforme
       # (aj ARMv6/ARMv7 a WASI); tu sa len zapíšu počty vektorov po súboroch do súhrnu behu
       - name: Wycheproof – počty vektorov vlastnej kryptografie (A12-W)

@@ -7,7 +7,7 @@ use crate::obrazky::plagat;
 use orchidea_tv::pocasie::KrajObce;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::udalosti::{
-    Cas, Datum, DenPredpovede, DruhZdroja, Meniny, Pocasie, Pokracovanie, StavPocasia, UdajeDomova,
+    Cas, Datum, DenPredpovede, DruhZdroja, Meniny, Pocasie, StavPocasia, TitulDomova, UdajeDomova,
 };
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 
@@ -22,23 +22,58 @@ fn meniny(j: Jazyk) -> Vec<Meniny> {
     }
 }
 
-/// Údaje Domova v jazyku `j`; náhľady filmov v mierke `mierka` (rozmery najväčšej karty).
-pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
-    let filmy = [("Svetlo nad jazerom", 0.64), ("Mestá v daždi", 0.42), ("Polárna noc", 0.81)];
-    let (w, h) = ((532.0 * 1.05 * mierka) as usize, (300.0 * 1.05 * mierka) as usize);
-    let pokracovanie = filmy
-        .iter()
-        .enumerate()
-        .map(|(i, (n, p))| {
-            let o = plagat(i + 1, w, h, "");
-            Pokracovanie {
-                nazov: n.to_string(),
-                postup: *p,
-                zostava_s: 2400,
-                nahlad: Some((o.body, o.w, o.h)),
-            }
-        })
-        .collect();
+/// **H394:** vymyslené tituly Kinovne (žiadne skutočné názvy) – rozpozerané filmy a diel seriálu, jeden dlhý názov,
+/// zamknutý a chýbajúci súbor; novo pridané filmy (viac, než sa zmestí – rad sa posúva).
+pub fn tituly() -> (Vec<TitulDomova>, Vec<TitulDomova>) {
+    let t = |id: &str, n: &str, pn: &str, priebeh: Option<f32>| TitulDomova {
+        id: id.into(),
+        nazov: n.into(),
+        podnazov: Some(pn.into()),
+        priebeh,
+        zamknute: false,
+        dostupne: true,
+    };
+    let pokracovanie = vec![
+        t("p1", "Svetlo nad jazerom", "2023", Some(0.64)),
+        t("p2", "Mestá v daždi", "S02E05", Some(0.42)),
+        t("p3", "Polárna noc nad severným morom a ďalekými ostrovmi", "2019", Some(0.81)),
+        TitulDomova { zamknute: true, ..t("p4", "Hory v hmle", "2021", Some(0.2)) },
+    ];
+    let mut novinky: Vec<TitulDomova> = [
+        "Ohnivá krajina",
+        "Tichý prístav",
+        "Lesná cesta",
+        "Biele noci",
+        "Starý most",
+        "Modrá rieka",
+        "Vietor z juhu",
+        "Posledný vlak",
+        "Zimná záhrada",
+        "Hviezdy nad mestom",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, n)| t(&format!("n{i}"), n, &format!("{}", 2026 - i), None))
+    .collect();
+    novinky[3].dostupne = false;
+    (pokracovanie, novinky)
+}
+
+/// **H394:** plagáty titulov Kinovne na Domove (vymyslené obrázky v šírke plagátu Kinovne × `mierka`); jeden titul
+/// bez plagátu – náhradná karta s názvom.
+pub fn plagaty(d: &mut orchidea_tv::Domov, mierka: f32) {
+    let w = (d.sirka_plagatu() * mierka).ceil() as usize;
+    let h = (w as f32 * 1.5) as usize;
+    let u = d.udaje().clone();
+    for (i, t) in u.pokracovanie.iter().chain(&u.novinky).enumerate().filter(|(_, t)| t.id != "n1") {
+        let o = plagat(i + 1, w, h, "");
+        let _ = d.nastav_plagat(&t.id, orchidea_tv::s3::Plagat { body: o.body, w: o.w, h: o.h });
+    }
+}
+
+/// Údaje Domova v jazyku `j` (`_mierka` – do H394 rozmer náhľadov kariet Pokračovať; plagáty dáva [`plagaty`]).
+pub fn udaje(j: Jazyk, s_pocasim: bool, _mierka: f32) -> UdajeDomova {
+    let (pokracovanie, novinky) = tituly();
     // H383: kód WMO dňa (ikona z 29 druhov)
     let den = |d, stav, max, min, kod| DenPredpovede {
         den_v_tyzdni: d,
@@ -91,6 +126,7 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
             })
             .map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie,
+        novinky,
         zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, *d != DruhZdroja::Karta)).collect(),
         // H253: ako na krabičke (vlastník 12. 12.: LÝRA → S3 → Živá TV → S2 → …, Stav krabičky namiesto Filmov
         // a seriálov)

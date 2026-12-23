@@ -1452,8 +1452,7 @@ impl DetailS3 {
     /// **H238** (vlastník 11. 12.: „stačila by veľkosť posterov na úvodnej obrazovke Domov, Film, Seriál“): šírka
     /// karty herca = plagát Domova S3 a knižnice (mriežka pri ľavom menu S3 bez názvov) v stupnici `st`.
     fn sirka_karty_domova(st: &StupnicaTv) -> f32 {
-        let lavy = super::navigacia::menu_s3(*st, super::navigacia::PolozkaNavigacie::Domov, false).sirka();
-        super::kniznica::mriezka_kniznice(st, lavy).karta_w
+        super::kniznica::plagat_kinovne(st).0
     }
 
     fn rozloz_s(&self, s_plagatom: bool, riadkov: usize) -> Rozlozenie {

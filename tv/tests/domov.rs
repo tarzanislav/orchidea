@@ -129,9 +129,10 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
     for vp in velkosti {
         let st = stupnica(vp);
         let mozaika = Usporiadanie::pre(&st) == Usporiadanie::Mozaika;
-        // po radoch dva stavy: obrazovka hore (zameranie na Počasí) a posunutá (zameranie na Pokračovať)
+        // po radoch dva stavy: obrazovka hore (zameranie na Počasí) a posunutá (zameranie na Pokračovať – H394:
+        // plagát Kinovne, po štarte už nie je zameraný)
         let stavy: &[Option<PrvokDomova>] =
-            if mozaika { &[None] } else { &[Some(PrvokDomova::Pocasie), None] };
+            if mozaika { &[None] } else { &[Some(PrvokDomova::Pocasie), Some(PrvokDomova::Pokracovat(0))] };
         for (j, stav) in jazyky().into_iter().flat_map(|j| stavy.iter().map(move |s| (j, *s))) {
             let mut d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
             if let Some(p) = stav {
