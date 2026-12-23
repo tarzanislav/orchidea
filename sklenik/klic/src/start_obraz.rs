@@ -15,8 +15,9 @@
 //!   pás priebehu (podiel hotových fáz štartu, koniec pásu jemne tepe raz za 2 s – nie animácia) a poznámka.
 //!   **Chladne:** prekreslí sa najviac raz za sekundu a na obrazovku idú len zmenené riadky (`Displej::ukaz`); obrázok
 //!   sa dekóduje a zmenší raz za rozmer obrazovky a po štarte Domova sa pamäť uvoľní ([`uvolni`]);
-//! - [`FazyStartu`] – riadky denníka `START_FAZA meno=… ms=… od_jadra_ms=…` od jadra po Domov (bez súkromných údajov);
-//!   [`StopkyKroku`] – pomalé úseky hlavnej slučky pred Domovom (`START_FAZA meno=slucka_<úsek>`), aby ďalšia
+//! - [`FazyStartu`] – riadky denníka `START_FAZA faza=… ms=… od_jadra_ms=…` od jadra po Domov (bez súkromných údajov;
+//!   H378: kľúč `faza=` – `meno=` čierna skrinka skrýva ako citlivý);
+//!   [`StopkyKroku`] – pomalé úseky hlavnej slučky pred Domovom (`START_FAZA faza=slucka_<úsek>`), aby ďalšia
 //!   skúška ukázala, čo trvá minúty;
 //! - [`prvy_start`] – je to prvý štart kľúča? Značka `ORCHIDEA/START/PRVY_START.TXT` na 2. oddiele (zapíše ju KLÍČ po
 //!   prvom obraze Domova); kým sa nezistí, platí „Štartuje…“;
@@ -46,7 +47,7 @@ pub const NAJVIAC_BAJTOV_OBRAZKA: usize = 4 << 20;
 pub const ODPORUCANY_ROZMER: (usize, usize) = (1920, 1080);
 /// Štart dlhší ako toto (bez známeho prvého štartu) – upokojujúca poznámka.
 pub const DLHY_START: Duration = Duration::from_secs(60);
-/// Pomalý úsek hlavnej slučky pred Domovom (riadok `START_FAZA meno=slucka_…`).
+/// Pomalý úsek hlavnej slučky pred Domovom (riadok `START_FAZA faza=slucka_…`).
 pub const POMALY_USEK: Duration = Duration::from_millis(1500);
 /// Priečinok a súbor značky prvého štartu na 2. oddiele.
 pub const PRIECINOK_ZNACKY: &str = "ORCHIDEA/START";
@@ -189,7 +190,7 @@ impl FazyStartu {
         let ms = od_jadra_ms.saturating_sub(self.posledna_ms);
         self.posledna_ms = self.posledna_ms.max(od_jadra_ms);
         self.hotove.push(meno);
-        Some(format!("START_FAZA meno={meno} ms={ms} od_jadra_ms={od_jadra_ms} (H373)"))
+        Some(format!("START_FAZA faza={meno} ms={ms} od_jadra_ms={od_jadra_ms} (H373)"))
     }
 
     /// Koľko fáz z [`FAZY`] je hotových (ukazovateľ priebehu).
@@ -204,7 +205,7 @@ impl FazyStartu {
 }
 
 /// **H373:** stopky úsekov jedného kroku hlavnej slučky – kým Domov nenabehol, pomalý úsek (≥ [`POMALY_USEK`]) dá
-/// riadok `START_FAZA meno=slucka_<úsek> ms=…`; po Domove nič (stopky sa vypnú).
+/// riadok `START_FAZA faza=slucka_<úsek> ms=…`; po Domove nič (stopky sa vypnú).
 #[derive(Debug, Clone)]
 pub struct StopkyKroku {
     od_ms: u64,
@@ -226,7 +227,7 @@ impl StopkyKroku {
         let ms = teraz_ms.saturating_sub(self.od_ms);
         self.od_ms = teraz_ms;
         (self.zapnute && ms >= POMALY_USEK.as_millis() as u64).then(|| {
-            format!("START_FAZA meno=slucka_{usek} ms={ms} od_jadra_ms={teraz_ms} (H373, pomalý úsek)")
+            format!("START_FAZA faza=slucka_{usek} ms={ms} od_jadra_ms={teraz_ms} (H373, pomalý úsek)")
         })
     }
 
@@ -659,11 +660,11 @@ mod skusky {
     #[test]
     fn h373_poradie_faz() {
         let mut f = FazyStartu::default();
-        assert_eq!(f.faza("jadro", 1200).unwrap(), "START_FAZA meno=jadro ms=1200 od_jadra_ms=1200 (H373)");
+        assert_eq!(f.faza("jadro", 1200).unwrap(), "START_FAZA faza=jadro ms=1200 od_jadra_ms=1200 (H373)");
         assert_eq!(f.faza("jadro", 1300), None, "raz");
         assert_eq!(
             f.faza("systemove", 1290).unwrap(),
-            "START_FAZA meno=systemove ms=90 od_jadra_ms=1290 (H373)"
+            "START_FAZA faza=systemove ms=90 od_jadra_ms=1290 (H373)"
         );
         assert!(f.faza("aktualizacia", 4250).unwrap().contains("ms=2960"));
         assert_eq!(f.hotovych(), 3);
@@ -686,7 +687,7 @@ mod skusky {
         assert_eq!(s.bod("strazca", 1200), None);
         assert_eq!(
             s.bod("periferie", 4000).unwrap(),
-            "START_FAZA meno=slucka_periferie ms=2800 od_jadra_ms=4000 (H373, pomalý úsek)"
+            "START_FAZA faza=slucka_periferie ms=2800 od_jadra_ms=4000 (H373, pomalý úsek)"
         );
         s.zaciatok(10_000);
         assert!(s.bod("domov", 200_000).is_some());
@@ -771,7 +772,7 @@ mod skusky {
         s.zapis(&klic);
         s.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=ano cierna=nie – … (H378)");
         s.zapis(&format!("TV {domov}"));
-        s.zapis("START_FAZA meno=domov ms=1 od_jadra_ms=2 (H373)");
+        s.zapis("START_FAZA faza=domov ms=1 od_jadra_ms=2 (H373)");
         assert_eq!(s, SuhrnObrazu { prevzati: 2, zmien_rezimu: 1, ciernych: 0 });
         assert_eq!(s.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 (H378)");
         // doterajší štart: čierny buffer KLÍČA, čierna pri odovzdaní, čierny buffer Domova, dve zmeny režimu
@@ -780,6 +781,20 @@ mod skusky {
         d.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=nie cierna=ano – x (H378)");
         d.zapis(&riadok_obrazu("domov", Some(&r(24.0)), &r(50.0), so, false, ms(1)));
         assert_eq!(d.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=2 ciernych=3 preblikov=5 (H378)");
+    }
+
+    /// H378: mená fáz štartu ostanú v čiernej skrinke (kľúč `faza=`, nie citlivé `meno=`).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn h378_mena_faz_v_ciernej_skrinke() {
+        let r = FazyStartu::default().faza("aktualizacia", 4000).unwrap();
+        let p = StopkyKroku::nove(0).bod("strazca_uplatni", 5100).unwrap();
+        for x in [r, p] {
+            assert!(crate::cierna_skrinka::je_dolezity(&x), "{x}");
+            let c = crate::cierna_skrinka::cisti(&x);
+            assert!(c.contains("faza=aktualizacia") || c.contains("faza=slucka_strazca_uplatni"), "{c}");
+            assert!(!c.contains("skryté"), "{c}");
+        }
     }
 
     /// H373: obrázok štartu – prázdny alebo chybný súbor = kvet kódom; PNG RGB aj RGBA sa prečíta (alfa na čiernu);

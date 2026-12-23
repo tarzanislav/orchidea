@@ -430,11 +430,37 @@ impl Rezim {
 /// ([`vyber_rezim_domov`]) – Domov potom prevezme obraz bez zmeny režimu (H66) a televízor sa nesynchronizuje znova
 /// uprostred štartu (vlastník 23. 12.: „pri zmene priebehu vždy preblikla obrazovka“ – predtým jadro 1080p60 →
 /// KLÍČ chladne 1080p24 → Domov 1080p50, dve zmeny režimu). Inak ako doteraz podľa cieľa ([`vyber_rezim`]).
-pub fn vyber_rezim_startu(rezimy: &[Rezim], ciel: Ciel, domov: bool) -> Option<usize> {
-    if domov && let Some(i) = vyber_rezim_domov(rezimy) {
+///
+/// **H378 (2):** `beziaci` = režim, v ktorom CRTC už beží ([`Kms::rezim_crtc`] – konzola jadra fbdev, KLÍČ, iný
+/// proces): keď je to režim vhodný pre Domov ([`rezim_domova_bez_zmeny`]), ostáva – žiadna zmena režimu, televízor
+/// nestratí obraz ani na chvíľu.
+pub fn vyber_rezim_startu(
+    rezimy: &[Rezim],
+    ciel: Ciel,
+    domov: bool,
+    beziaci: Option<usize>,
+) -> Option<usize> {
+    if domov && let Some(i) = rezim_domova_bez_zmeny(rezimy, beziaci) {
         return Some(i);
     }
     vyber_rezim(rezimy, ciel)
+}
+
+/// **H378 (2, vlastník 23. 12. 13:48: „medzi obrázkom prvej orchidey a ďalším je asi 4–5 s čierna obrazovka“):**
+/// režim Domova bez zbytočnej zmeny režimu. Keď CRTC už beží v režime s rovnakým rozmerom ako režim Domova
+/// ([`vyber_rezim_domov`]), neprekladanom a s obnovou 49–61 Hz (jadro štartuje v 1080p60 – `video=` v x96.conf),
+/// Domov aj obrazovka štartu ho prevezmú tak, ako je – televízor sa nesynchronizuje znova (pri každej zmene režimu
+/// je obraz 1–5 s čierny, [H] podľa televízora). Takt HDMI je pri 1080p50 aj 1080p60 rovnaký (148,5 MHz); pri 60 Hz
+/// sa z pamäte číta o 20 % viac (Domov 1920 × 1080 × 32 b: 498 namiesto 415 MB/s) – [H] teplo zanedbateľné, overí
+/// riadok DOMOV_POKOJ. Inak (CRTC bez režimu, film 24 Hz, iný rozmer) režim Domova ako doteraz.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rezim_domova_bez_zmeny(rezimy: &[Rezim], beziaci: Option<usize>) -> Option<usize> {
+    let p = vyber_rezim_domov(rezimy)?;
+    let d = rezimy[p];
+    let vhodny = |r: &Rezim| {
+        (r.sirka, r.vyska) == (d.sirka, d.vyska) && !r.prekladany && r.obnova >= 49.0 && r.obnova <= 61.0
+    };
+    Some(beziaci.filter(|&b| rezimy.get(b).is_some_and(vhodny)).unwrap_or(p))
 }
 
 /// Vyberie režim zo zoznamu televízora. Nikdy si režim nevymýšľa – iba vyberá z toho, čo televízor ponúkol;
@@ -4109,40 +4135,59 @@ mod skusky {
         assert_eq!(s.kluce(), "modeset=ano dovod=iny_rezim commit_ms=140");
     }
 
-    /// **H378:** obrazovka KLÍČA pri štarte s Domovom hneď v režime Domova – jadro (fbdev, `video=…@50`) → KLÍČ →
-    /// Domov bez zmeny režimu; s jadrom v 1080p60 len jedna zmena (KLÍČ), Domov potom bez nej. Bez Domova chladne
-    /// ako doteraz (1080p24).
+    /// **H378:** obrazovka KLÍČA pri štarte s Domovom v režime Domova a bežiaci vhodný režim (jadro 1080p60) ostáva
+    /// – jadro → KLÍČ → Domov bez zmeny režimu; pri nevhodnom režime jadra najviac jedna zmena (KLÍČ). Bez Domova
+    /// chladne ako doteraz (1080p24).
     #[test]
     fn h378_rezim_startu_jedna_zmena() {
         let p50 = m(148_500, (2448, 2492), 2640);
         let p24 = m(74_250, (2558, 2602), 2750);
         let p60 = m(148_500, (2008, 2052), 2200);
-        let rezimy = [Rezim::z(&p60), Rezim::z(&p24), Rezim::z(&p50)];
-        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, false), Some(1), "bez Domova chladne 1080p24");
+        let mut p1080i = p60;
+        p1080i.flags |= MODE_FLAG_INTERLACE;
+        let p720 = ModeInfo { hdisplay: 1280, vdisplay: 720, ..p60 };
+        let mody = [p60, p24, p50, p1080i, p720];
+        let rezimy: Vec<Rezim> = mody.iter().map(Rezim::z).collect();
+        let (i60, i24, i50) = (Some(0), Some(1), Some(2));
+        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, false, i60), i24, "bez Domova chladne 1080p24");
         assert_eq!(
-            vyber_rezim_startu(&rezimy, Ciel::Chladny, true),
-            Some(2),
-            "s Domovom režim Domova 1080p50"
+            vyber_rezim_startu(&rezimy, Ciel::Chladny, true, None),
+            i50,
+            "CRTC bez režimu: Domov 1080p50"
         );
-        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, true), vyber_rezim_domov(&rezimy));
-        assert_eq!(vyber_rezim_startu(&[], Ciel::Chladny, true), None);
+        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, true, i60), i60, "jadro 1080p60 ostáva");
+        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, true, i50), i50);
+        // nevhodný bežiaci režim (film 24 Hz, prekladaný, iný rozmer, mimo zoznamu) – režim Domova
+        for b in [i24, Some(3), Some(4), Some(99)] {
+            assert_eq!(rezim_domova_bez_zmeny(&rezimy, b), i50, "{b:?}");
+        }
+        assert_eq!(vyber_rezim_startu(&[], Ciel::Chladny, true, None), None);
         // televízor bez 50/60 Hz – ako doteraz chladne
         let len_24 = [Rezim::z(&p24)];
-        assert_eq!(vyber_rezim_startu(&len_24, Ciel::Chladny, true), Some(0));
-        let mody = [p60, p24, p50];
+        assert_eq!(vyber_rezim_startu(&len_24, Ciel::Chladny, true, Some(0)), Some(0));
         let stav = |m: ModeInfo| AktivnyStav { rezim: Some(m), aktivny: true, crtc_konektora: 41 };
-        // počet zmien režimu od jadra po Domov (KLÍČ a Domov – každý `nastav`)
-        let zmien = |jadro: ModeInfo, domov_s_klicom: bool| {
-            let klic = mody[vyber_rezim_startu(&rezimy, Ciel::Chladny, domov_s_klicom).unwrap()];
-            let domov = mody[vyber_rezim_domov(&rezimy).unwrap()];
+        let index = |m: ModeInfo| mody.iter().position(|x| rovnake_casovanie(x, &m));
+        // počet zmien režimu od jadra po Domov (KLÍČ a Domov – každý `nastav` vyberá podľa bežiaceho režimu)
+        let zmien = |jadro: ModeInfo, h378: bool| {
+            let klic = if h378 {
+                mody[vyber_rezim_startu(&rezimy, Ciel::Chladny, true, index(jadro)).unwrap()]
+            } else {
+                mody[vyber_rezim(&rezimy, Ciel::Chladny).unwrap()]
+            };
+            let domov = if h378 {
+                mody[rezim_domova_bez_zmeny(&rezimy, index(klic)).unwrap()]
+            } else {
+                mody[vyber_rezim_domov(&rezimy).unwrap()]
+            };
             [(jadro, klic), (klic, domov)]
                 .iter()
                 .filter(|(crtc, chce)| bez_zmeny_rezimu(&stav(*crtc), 41, chce).is_err())
                 .count()
         };
         assert_eq!(zmien(p60, false), 2, "do H378: 60 → 24 → 50");
-        assert_eq!(zmien(p60, true), 1, "H378: 60 → 50 (KLÍČ), Domov bez zmeny");
-        assert_eq!(zmien(p50, true), 0, "jadro už v režime Domova – bez zmeny režimu");
+        assert_eq!(zmien(p60, true), 0, "H378: jadro 1080p60 → KLÍČ a Domov bez zmeny režimu");
+        assert_eq!(zmien(p50, true), 0, "jadro v 1080p50 – bez zmeny režimu");
+        assert_eq!(zmien(p24, true), 1, "nevhodný režim jadra – jediná zmena (KLÍČ), Domov bez nej");
         assert_eq!(Rezim::z(&p50).kratko(), "1920x1080@50");
         assert_eq!(r(1920, 1080, 23.976, 74_176).kratko(), "1920x1080@23.976");
     }

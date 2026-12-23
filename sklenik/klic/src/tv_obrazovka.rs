@@ -1319,7 +1319,10 @@ impl Obrazovka {
         let rezimy = kms.rezimy();
         let doska_4k = doska_4k();
         let ostrost = ostrost_tv();
-        let predvoleny = crate::kms::vyber_rezim_domov(&rezimy).ok_or("televízor bez režimu")?;
+        // H378 (2): vhodný režim, v ktorom CRTC už beží (obrazovka štartu, konzola jadra 1080p60), ostáva – bez zmeny
+        // režimu (televízor by bol 1–5 s čierny)
+        let predvoleny =
+            crate::kms::rezim_domova_bez_zmeny(&rezimy, kms.rezim_crtc()).ok_or("televízor bez režimu")?;
         let ulozeny = REZIM_TV
             .lock()
             .unwrap_or_else(|e| e.into_inner())

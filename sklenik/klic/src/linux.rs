@@ -693,7 +693,7 @@ fn nastav_kms(
     obraz: Option<ObrazPredUkazanim>,
 ) -> Option<((kms::Rezim, kms::Kreslenie), Option<Platno>)> {
     let rezimy = k.rezimy();
-    let i = kms::vyber_rezim_startu(&rezimy, ciel, REZIM_DOMOVA.load(Ordering::Relaxed))?;
+    let i = kms::vyber_rezim_startu(&rezimy, ciel, REZIM_DOMOVA.load(Ordering::Relaxed), k.rezim_crtc())?;
     let r = rezimy[i];
     let plne16 = kms::Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 16 };
     let poradie = match ciel {
@@ -3760,7 +3760,7 @@ pub fn spusti() {
     if pid1 && let Some(r) = fazy_startu.faza("slucka", hore_ms()) {
         hlas(&r);
     }
-    // H373: pomalé úseky hlavnej slučky, kým nenabehne Domov (riadky `START_FAZA meno=slucka_…`)
+    // H373: pomalé úseky hlavnej slučky, kým nenabehne Domov (riadky `START_FAZA faza=slucka_…`)
     let mut stopky = crate::start_obraz::StopkyKroku::nove(hore_ms());
     if !pid1 || skuska {
         stopky.vypni();
@@ -3810,6 +3810,10 @@ pub fn spusti() {
             }
             // H357: čierna skrinka – zápis najviac raz za 10 min a len mimo filmu
             crate::cierna_skrinka::krok(film.bezi() || hybrid.bezi() || tv_domov.prehrava());
+            // H378: jemnejšie úseky kroku strážcu (vlastník 23. 12.: úsek „strazca“ prvého kroku trval 5 s)
+            if let Some(r) = stopky.bod("strazca_teplota_skrinka", hore_ms()) {
+                hlas(&r);
+            }
             // H287: predchladenie – krok automatu (film z Domova, z USB kľúča aj hybrid; teplota strážcu)
             if tv {
                 let k = predchladenie.krok(
@@ -4092,8 +4096,14 @@ pub fn spusti() {
                     ));
                 }
             }
+            if let Some(r) = stopky.bod("strazca_regulator", hore_ms()) {
+                hlas(&r);
+            }
             if !len_sledovanie {
                 hw.uplatni(&uroven);
+                if let Some(r) = stopky.bod("strazca_uplatni", hore_ms()) {
+                    hlas(&r);
+                }
                 // R162, R176: tok pamäte v krátkom okne raz za minútu – nie pri obraze s veľkým tokom (pôvodný
                 // alebo ostrý obraz na celej ploche), lebo merač by rušil HDMI
                 // R177: len počas tepelného pokusu – v bežnom režime sa merač nespúšťa vôbec
@@ -4618,6 +4628,9 @@ pub fn spusti() {
                 }
             } else {
                 strazca_hybridu = None;
+            }
+            if let Some(r) = stopky.bod("strazca_siet_okolie", hore_ms()) {
+                hlas(&r);
             }
             // H137: Domov v pokoji (beží, nehrá film, minútu bez stlačenia) – riadok DOMOV_POKOJ raz za 60 s z hodnôt
             // tohto kroku a z počítadiel jadra (čítajú sa raz za okno – žiadne nové prebúdzanie)
