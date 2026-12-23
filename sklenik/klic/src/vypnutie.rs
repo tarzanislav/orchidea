@@ -231,16 +231,19 @@ impl Vypnutie {
         }
     }
 
-    fn ponuka(&mut self, film: bool, teraz: Instant, odkial: &str) -> Vec<Vystup> {
+    /// `na_domov` = najprv kláves Domov (tlačidlo napájania na ovládači – človek môže byť v IPTV, Kinovni alebo pri
+    /// filme; tieto obrazovky panel otázky neukážu a odložia ho až na Domov – skúška vlastníka 23. 12. 19:53).
+    fn ponuka(&mut self, na_domov: bool, film: bool, teraz: Instant, odkial: &str) -> Vec<Vystup> {
         let id = self.nove_id();
         self.stav = Stav::Ponuka { id, od: teraz };
         let mut v = Vec::new();
-        if film {
+        if na_domov {
             v.push(Vystup::KlavesDomov);
         }
         v.push(otazka(id, DRUH_PONUKY));
         v.push(Vystup::Dennik(format!(
-            "VYPNUTIE {odkial} – ponuka id={id}{} (H382)",
+            "VYPNUTIE {odkial} – ponuka id={id}{}{} (H382)",
+            if na_domov { " na_domov=ano" } else { "" },
             if film { " film=stop" } else { "" }
         )));
         v
@@ -292,14 +295,14 @@ impl Vypnutie {
             Stav::Nic if !domov_moze => vec![Vystup::Dennik(
                 "TLACIDLO_NAPAJANIA – Domov teraz nemôže ukázať ponuku, nič (H382)".into(),
             )],
-            Stav::Nic => self.ponuka(film, teraz, "tlacidlo=napajanie"),
+            Stav::Nic => self.ponuka(true, film, teraz, "tlacidlo=napajanie"),
         }
     }
 
     /// Nastavenia → Vypnúť krabičku: tá istá ponuka ako tlačidlo napájania.
     pub fn z_nastaveni(&mut self, domov_moze: bool, teraz: Instant) -> Vec<Vystup> {
         match self.stav {
-            Stav::Nic if domov_moze => self.ponuka(false, teraz, "z Nastavení"),
+            Stav::Nic if domov_moze => self.ponuka(false, false, teraz, "z Nastavení"),
             Stav::Nic => vec![Vystup::Dennik(
                 "VYPNUTIE z Nastavení – Domov teraz nemôže ukázať ponuku, nič (H382)".into(),
             )],
@@ -494,9 +497,11 @@ mod skusky {
         let v = a.odpovede(&odpoved(id, crate::otazka::SPAT), true, t0);
         assert_eq!(otazky(&v), vec![(id, "zavri".to_string())]);
         assert!(!a.pyta_sa() && !a.v_pohotovosti());
-        // mimo filmu bez klávesu Domov
+        // mimo filmu tiež najprv kláves Domov – IPTV a Kinovna panel neukážu, odložili by ho až na Domov (skúška
+        // vlastníka 23. 12. 19:53: v IPTV „nič sa neudialo“, okno až po tlačidle Domov)
         let v = a.tlacidlo_napajania(true, true, false, t0);
-        assert!(!v.contains(&Vystup::KlavesDomov));
+        assert_eq!(v[0], Vystup::KlavesDomov);
+        assert!(dennik(&v).iter().any(|r| r.contains("na_domov=ano")));
         // bez odpovede sa zavrie
         let id = id_ponuky(&v, DRUH_PONUKY);
         assert!(a.krok(Faza::Nic, t0 + BEZ_ODPOVEDE - Duration::from_secs(1)).is_empty());
