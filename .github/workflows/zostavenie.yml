@@ -1104,7 +1104,7 @@ jobs:
             Zlyhalo $d $r "kľúč neodpovedá – bez jasnej hlášky"
           }
           Zahod $d
-          $sumar += "- H377 kľúč pripojený, ale neodpovedá: po $([int]$trvanie) s jasná hláška (nie „odpojil sa“)"
+          $sumar += "- H377 kľúč pripojený, ale neodpovedá: po $([int]$trvanie) s jasná hláška, nie odpojil sa"
           # ochrana proti zápisu: jasná hláška (bez kódu navrchu), nič sa nezapíše
           $d = Novy 'ochrana' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign') -IbaCitanie
           $r = Zapis $d
