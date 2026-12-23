@@ -12,3 +12,19 @@ The Charter binds the project and its contributors; it is not part of the
 license and does not restrict the rights granted by the license.
 
 Mená ORCHIDEA a LÝRA používajte podľa zásad v súbore ZNAMKY.md.
+
+Obrázky šetriča obrazovky (H240, H241, H386) nie sú súčasťou tohto diela a nie sú
+pod licenciou Apache License 2.0. V repozitári je len zoznam balíkov
+(setrice/BALIKY.TXT, setrice/ROZVRH.TXT), nie obrázky. Krabička si obrázky stiahne
+z voľných zdrojov (Wikimedia Commons, Web umenia, The Met, Art Institute of Chicago,
+Cleveland Museum of Art) sama; každý obrázok si ponechá vlastnú licenciu (CC0,
+voľné dielo, CC BY, CC BY-SA). Autor, licencia, odkaz na pôvodné dielo a vyznačenie
+úprav (zmenšenie, orez 16 : 9) sú v súbore ZOZNAM.TXT pri obrázkoch na karte
+a v každom balíku .zip.
+
+Screensaver images (H240, H241, H386) are not part of this work and are not
+licensed under the Apache License 2.0. The repository contains only the list of
+packages, not the images. Each image keeps its own licence (CC0, public domain,
+CC BY, CC BY-SA); author, licence, link to the original and the changes made
+(resized, cropped to 16 : 9) are listed in ZOZNAM.TXT next to the images and in
+every .zip package.

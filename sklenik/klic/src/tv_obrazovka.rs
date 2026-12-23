@@ -6579,6 +6579,20 @@ fn baliky_setrica(n: &NastaveniaSetrica) -> Vec<String> {
     druhy.into_iter().filter_map(|d| d.balik().map(str::to_string)).collect()
 }
 
+/// **H386 (úloha A 23. 12.: „albumy šetriča sa majú na krabičke u používateľa naplniť samé, aj bez zberača“):**
+/// v obraze u používateľa **všetky zabudované balíky** (Slovensko, Zem z vesmíru, Svetové maliarstvo, Slovenské
+/// umenie) – najprv balíky zvoleného šetriča (naplnia sa skôr), potom ostatné; predvolený šetrič (Filmy) balík
+/// nemá a albumy by inak ostali prázdne, kým si ich človek nevyberie.
+fn baliky_pouzivatela(n: &NastaveniaSetrica) -> Vec<String> {
+    let mut v = baliky_setrica(n);
+    for b in sklenik_korene::setrice::baliky() {
+        if !v.contains(&b.meno) {
+            v.push(b.meno);
+        }
+    }
+    v
+}
+
 /// **H240:** pokoj na sťahovanie fotiek – ako originály pozadí H225 (film nehrá, 2 min bez klávesu, pod stropom
 /// strážcu).
 fn pokoj_na_stahovanie(pokoj: Option<Duration>, film: bool, teplota: Option<f64>, ciel: f64) -> bool {
@@ -6595,17 +6609,23 @@ const POKYN_FOTKAM_PO: Duration = Duration::from_secs(50);
 /// zo servera zberača si služba kopíruje sama aj počas šetriča a pri zhasnutom obraze – predtým dostala krok len
 /// v Domove po 2 min bez klávesu a bez šetriča, čo pri šetriči po 1 min takmer nikdy nenastalo (19. 12.: na karte
 /// 5 obrázkov). Pokoj, film a teplotu si služba overí pred každým krokom sama ([`pokoj_na_stahovanie`]).
+///
+/// **H386:** v obraze u používateľa ([`crate::setric_fotky_commons::RezimFotiek`]) všetky balíky
+/// ([`baliky_pouzivatela`]) a zo zdroja aj počas šetriča a pri zhasnutom obraze pod cieľom strážcu
+/// ([`crate::setric_fotky_commons::zdroj_smie`]); bez kľúča zberača sa služba zberača nepýta.
 fn fotky_pokyn(
     sluzba: &mut Option<crate::setric_fotky_commons::SluzbaFotiek>,
     posledny: &mut Option<(std::time::Instant, Vec<String>)>,
     domov: bool,
+    rezim: crate::setric_fotky_commons::RezimFotiek,
 ) {
     // slučka sa počas šetriča točí často (snímky prelínania) – nastavenia sa čítajú len raz za odstup
     let teraz = std::time::Instant::now();
     if posledny.as_ref().is_some_and(|(t, _)| teraz < *t + POKYN_FOTKAM_PO) {
         return;
     }
-    let baliky = baliky_setrica(&nt::setric());
+    let n = nt::setric();
+    let baliky = if rezim.pouzivatel { baliky_pouzivatela(&n) } else { baliky_setrica(&n) };
     if sluzba.is_none() {
         if baliky.is_empty() {
             *posledny = Some((teraz, baliky));
@@ -6617,7 +6637,13 @@ fn fotky_pokyn(
         }));
     }
     if let Some(s) = sluzba {
-        s.dopln(baliky.clone(), domov);
+        // H386: teplota len pri obraze u používateľa (inak rozhoduje Domov ako doteraz)
+        let zdroj = domov
+            || (rezim.pouzivatel && {
+                let t = crate::plagaty::Teplo::krabicky();
+                crate::setric_fotky_commons::zdroj_smie(false, true, (t.citaj)(), t.ciel)
+            });
+        s.dopln(baliky.clone(), zdroj, rezim.zberac);
     }
     *posledny = Some((teraz, baliky));
 }
@@ -7643,6 +7669,8 @@ fn beh(
     let mut fotky: Option<crate::setric_fotky_commons::SluzbaFotiek> = None;
     // H335: posledný pokyn službe fotiek (čas a balíky)
     let mut fotky_pokyn_cas: Option<(std::time::Instant, Vec<String>)> = None;
+    // H386: obraz u používateľa a kľúč zberača (zo SKLENIK.TXT) – ako sa plnia balíky šetriča
+    let rezim_fotiek = crate::setric_fotky_commons::RezimFotiek::z_nastavenia(&nastavenie);
     // H340: „Spustiť server médií hneď po štarte“ (Nastavenia, predvolene vypnuté) – S3 ako po OK na jeho dlaždici
     // (zameraná je od štartu Domova), raz za beh krabičky
     if s3_po_starte_raz(
@@ -7670,11 +7698,13 @@ fn beh(
         if let Some(n) = nocna.as_mut() {
             krok_nocnej(n, &mut o, &mut d, &v, &pocasie);
         }
-        // H335: pokyn službe fotiek šetriča – kopírovanie zo zberača aj počas šetriča, zo zdroja len v Domove
+        // H335: pokyn službe fotiek šetriča – kopírovanie zo zberača aj počas šetriča, zo zdroja v Domove; H386
+        // v obraze u používateľa zo zdroja aj počas šetriča a pri zhasnutom obraze
         fotky_pokyn(
             &mut fotky,
             &mut fotky_pokyn_cas,
             o.obraz() == StavObrazu::Zapnuty && album.is_none() && nocna.is_none(),
+            rezim_fotiek,
         );
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
@@ -12747,6 +12777,32 @@ mod skusky {
         assert!(!pokoj_na_stahovanie(dve, false, None, 55.0), "teplota neznáma");
         assert_eq!(meno_setrica(DruhSetrica::FotkyZem), "fotky Zem z vesmíru");
         assert_eq!(meno_setrica(DruhSetrica::SlovenskeUmenie), "slovenské umenie");
+    }
+
+    /// **H386:** v obraze u používateľa sa plnia všetky štyri albumy – aj pri predvolenom šetriči Filmy (bez
+    /// balíka) a Nočnej orchidei; balíky zvoleného šetriča vpredu, každý raz.
+    #[test]
+    fn h386_baliky_u_pouzivatela() {
+        use orchidea_tv::nastavenia::SadaSetricov;
+        let n = |druh, striedat| NastaveniaSetrica { druh, striedat, ..NastaveniaSetrica::default() };
+        let vsetky = ["slovensko", "zem-z-vesmiru", "svetove-maliarstvo", "slovenske-umenie"];
+        assert_eq!(
+            baliky_pouzivatela(&NastaveniaSetrica::default()),
+            vsetky,
+            "predvolené Filmy – všetky albumy"
+        );
+        assert_eq!(baliky_pouzivatela(&n(DruhSetrica::NocnaOrchidea, SadaSetricov::VSETKY)), vsetky);
+        assert_eq!(
+            baliky_pouzivatela(&n(DruhSetrica::SlovenskeUmenie, SadaSetricov::VSETKY)),
+            ["slovenske-umenie", "slovensko", "zem-z-vesmiru", "svetove-maliarstvo"],
+            "zvolený šetrič prvý"
+        );
+        assert_eq!(
+            baliky_pouzivatela(&n(DruhSetrica::Striedat, SadaSetricov(96))),
+            ["svetove-maliarstvo", "slovenske-umenie", "slovensko", "zem-z-vesmiru"]
+        );
+        // mimo režimu používateľa ako doteraz – len zvolený šetrič
+        assert!(baliky_setrica(&NastaveniaSetrica::default()).is_empty());
     }
 
     /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min
