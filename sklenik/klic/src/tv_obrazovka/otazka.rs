@@ -21,19 +21,6 @@ use std::time::{Duration, Instant};
 /// Bez riadku od správcu systému tak dlho sa panel zavrie sám (KLÍČ otázku opakuje každých 15 s).
 const BEZ_SPRAVY: Duration = Duration::from_secs(15 * 60);
 
-/// **H376:** ako krabičku po vypnutí znova zapnúť – len to, čo platí vždy (vytiahnuť a zapojiť napájací kábel);
-/// zobudenie tlačidlom ovládača závisí od firmvéru výrobcu a nie je zmerané (`vypnutie.rs`).
-const ZNOVA_SK: &str =
-    "Znova ju zapnete tak, že napájací kábel krabičky vytiahnete zo zásuvky a znova zapojíte.";
-const ZNOVA_CS: &str =
-    "Znovu ji zapnete tak, že napájecí kabel krabičky vytáhnete ze zásuvky a znovu zapojíte.";
-const ZNOVA_EN: &str = "To turn it on again, unplug the box's power cable and plug it back in.";
-
-/// H376: veta pred [`ZNOVA_SK`] (sk, cs, en) a celý odsek.
-fn znova(j: Jazyk, pred: (&str, &str, &str)) -> String {
-    t(j, pred.0, pred.1, pred.2) + " " + &t(j, ZNOVA_SK, ZNOVA_CS, ZNOVA_EN)
-}
-
 /// Obsah panelu: nadpis, odseky, tlačidlá (slovo odpovede, text), zameranie, priebeh (‰).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Obsah {
@@ -251,67 +238,34 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
         }
         // H364: hlásenia chýb – raz pri úplne prvom štarte (obraz u používateľa, Zapisovač otázku zapol); predvolene
         // zamerané „Nie, ďakujem“, Späť nič neuloží. Nikde „anonymné“ – autor vie, čia krabička je.
-        // H376: tlačidlo napájania – ponuka; predvolené „Len vypnúť obraz“ (vratné, ako Domov → Vypnúť)
+        // H382: tlačidlo napájania (aj Nastavenia → Vypnúť krabičku) – jedna ponuka, tlačidlá pod sebou, kurzor na
+        // Vypnúť (pohotovosť – vratná, preto bez ďalšej otázky); jedna krátka veta, ako krabičku znova zapnúť
         crate::vypnutie::DRUH_PONUKY => Obsah {
-            nadpis: t(j, "Vypnúť?", "Vypnout?", "Turn off?"),
-            odseky: vec![
-                t(
-                    j,
-                    "Len obraz: obraz sa vypne a televízor prejde do pohotovosti. Krabička ostane zapnutá – zobudí ju \
-                     ktorékoľvek tlačidlo ovládača.",
-                    "Jen obraz: obraz se vypne a televizor přejde do pohotovosti. Krabička zůstane zapnutá – probudí \
-                     ji kterékoli tlačítko ovladače.",
-                    "Picture only: the picture turns off and the TV goes to standby. The box stays on – any button \
-                     on the remote wakes it.",
-                ),
-                znova(
-                    j,
-                    ("Krabička: vypne sa celá.", "Krabička: vypne se celá.", "Box: it turns off completely."),
-                ),
-            ],
+            nadpis: t(j, "Vypnúť krabičku?", "Vypnout krabičku?", "Turn off the box?"),
+            odseky: vec![t(
+                j,
+                "Znova ju zapnete ktorýmkoľvek tlačidlom ovládača alebo zapnutím televízora.",
+                "Znovu ji zapnete kterýmkoli tlačítkem ovladače nebo zapnutím televizoru.",
+                "Any button on the remote, or turning on the TV, turns it on again.",
+            )],
             tlacidla: vec![
-                tlacidlo(
-                    crate::vypnutie::VOLBA_KRABICKA,
-                    "Vypnúť krabičku",
-                    "Vypnout krabičku",
-                    "Turn off the box",
-                ),
-                tlacidlo(
-                    crate::vypnutie::VOLBA_OBRAZ,
-                    "Len vypnúť obraz",
-                    "Jen vypnout obraz",
-                    "Picture only",
-                ),
+                tlacidlo(crate::vypnutie::VOLBA_VYPNUT, "Vypnúť", "Vypnout", "Turn off"),
+                tlacidlo(crate::vypnutie::VOLBA_RESTART, "Reštartovať", "Restartovat", "Restart"),
+                tlacidlo(crate::vypnutie::VOLBA_OBRAZ, "Vypnúť obraz", "Vypnout obraz", "Screen off"),
                 tlacidlo(crate::otazka::SPAT, "Späť", "Zpět", "Back"),
             ],
-            zamerane: 1,
+            zamerane: 0,
             priebeh: None,
         },
-        // H376: potvrdenie vypnutia krabičky – predvolené Nie
-        crate::vypnutie::DRUH_POTVRD => Obsah {
-            nadpis: t(j, "Vypnúť krabičku?", "Vypnout krabičku?", "Turn off the box?"),
-            odseky: vec![
-                znova(
-                    j,
-                    ("Krabička sa celá vypne.", "Krabička se celá vypne.", "The box turns off completely."),
-                ),
-                t(
-                    j,
-                    "Krabička najprv dokončí, čo práve zapisuje, a potom sa sama vypne.",
-                    "Krabička nejdřív dokončí, co právě zapisuje, a potom se sama vypne.",
-                    "The box first finishes what it is writing, then turns itself off.",
-                ),
-            ],
-            tlacidla: vec![
-                tlacidlo(crate::vypnutie::VOLBA_NIE, "Nie", "Ne", "No"),
-                tlacidlo(
-                    crate::vypnutie::VOLBA_VYPNUT,
-                    "Vypnúť krabičku",
-                    "Vypnout krabičku",
-                    "Turn off the box",
-                ),
-            ],
-            // vypnutie nie je predvolená voľba
+        crate::vypnutie::DRUH_RESTARTUJE => Obsah {
+            nadpis: t(j, "Reštartujem…", "Restartuji…", "Restarting…"),
+            odseky: vec![t(
+                j,
+                "Krabička sa o chvíľu znova zapne. Napájací kábel nevyťahujte.",
+                "Krabička se za chvíli znovu zapne. Napájecí kabel nevytahujte.",
+                "The box will start again in a moment. Do not unplug the power cable.",
+            )],
+            tlacidla: Vec::new(),
             zamerane: 0,
             priebeh: None,
         },
@@ -319,46 +273,16 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
             nadpis: t(j, "Dokončujem aktualizáciu…", "Dokončuji aktualizaci…", "Finishing the update…"),
             odseky: vec![t(
                 j,
-                "Krabička sa potom vypne sama. Napájací kábel teraz nevyťahujte.",
-                "Krabička se potom vypne sama. Napájecí kabel teď nevytahujte.",
-                "The box will then turn itself off. Do not unplug the power cable now.",
+                "Krabička sa potom reštartuje sama. Napájací kábel teraz nevyťahujte.",
+                "Krabička se potom restartuje sama. Napájecí kabel teď nevytahujte.",
+                "The box will then restart by itself. Do not unplug the power cable now.",
             )],
             tlacidla: Vec::new(),
             zamerane: 0,
             priebeh: None,
         },
-        crate::vypnutie::DRUH_VYPINA => Obsah {
-            nadpis: t(j, "Vypínam krabičku…", "Vypínám krabičku…", "Turning off the box…"),
-            odseky: vec![
-                znova(
-                    j,
-                    (
-                        "Keď obrazovka zhasne, krabička je vypnutá.",
-                        "Až obrazovka zhasne, krabička je vypnutá.",
-                        "When the screen goes dark, the box is off.",
-                    ),
-                ),
-                t(
-                    j,
-                    "Keby tento nápis svietil dlhšie ako minútu, krabička je už zastavená – napájací kábel môžete \
-                     vytiahnuť.",
-                    "Kdyby tento nápis svítil déle než minutu, krabička je už zastavená – napájecí kabel můžete \
-                     vytáhnout.",
-                    "If this message stays on for more than a minute, the box has already stopped – you can unplug \
-                     the power cable.",
-                ),
-            ],
-            tlacidla: Vec::new(),
-            zamerane: 0,
-            priebeh: None,
-        },
         crate::vypnutie::DRUH_ZLYHALO => Obsah {
-            nadpis: t(
-                j,
-                "Krabičku sa nepodarilo vypnúť",
-                "Krabičku se nepodařilo vypnout",
-                "The box could not turn itself off",
-            ),
+            nadpis: t(j, "Reštart sa nepodaril", "Restart se nepodařil", "The box could not restart"),
             odseky: vec![t(
                 j,
                 "Údaje sú uložené. Vytiahnite napájací kábel krabičky zo zásuvky a znova ho zapojte – krabička sa \
@@ -905,46 +829,52 @@ mod skusky {
         );
     }
 
-    /// **H376:** panely vypnutia – texty vo všetkých jazykoch; ponuka Vypnúť krabičku / Len vypnúť obraz (predvolené)
-    /// / Späť; potvrdenie Nie (predvolené) / Vypnúť krabičku; čakanie a vypínanie bez tlačidiel; zlyhanie s OK.
-    /// Zapnutie znova len pravdivo: vytiahnuť a zapojiť napájací kábel (zobudenie ovládačom nie je zmerané).
+    /// **H382:** panely vypnutia – jedna ponuka Vypnúť (predvolené) · Reštartovať · Vypnúť obraz · Späť, texty vo všetkých
+    /// jazykoch (čeština podľa krabičky vlastníka: Vypnout · Restartovat · Vypnout obraz · Zpět), celé bez „…“ pri každej
+    /// veľkosti písma a televízora (tlačidlá pod sebou); Reštartujem… a Dokončujem aktualizáciu… bez tlačidiel, zlyhanie
+    /// s OK. Ponuka nikoho neposiela vytiahnuť kábel zo zásuvky – Vypnúť je pohotovosť.
     #[test]
-    fn h376_panely_vypnutia() {
+    fn h382_panely_vypnutia() {
         use crate::vypnutie as v;
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
         let tlacidla = |x: &Obsah| x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>();
+        fn texty(x: &Obsah) -> Vec<&str> {
+            x.tlacidla.iter().map(|(_, t)| t.as_str()).collect()
+        }
         for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
             let o = |druh| obsah(&prijata(OtazkaKlica::nova(v::ID_OTAZKY + 1, druh)), j).unwrap();
             let ponuka = o(v::DRUH_PONUKY);
-            assert_eq!(tlacidla(&ponuka), [v::VOLBA_KRABICKA, v::VOLBA_OBRAZ, crate::otazka::SPAT]);
-            assert_eq!(ponuka.zamerane, 1, "predvolené Len vypnúť obraz");
-            let potvrd = o(v::DRUH_POTVRD);
-            assert_eq!(tlacidla(&potvrd), [v::VOLBA_NIE, v::VOLBA_VYPNUT]);
-            assert_eq!(potvrd.zamerane, 0, "predvolené Nie");
-            assert!(o(v::DRUH_CAKA).tlacidla.is_empty() && o(v::DRUH_VYPINA).tlacidla.is_empty());
+            assert_eq!(tlacidla(&ponuka), v::PORADIE_PONUKY, "{j:?}");
+            assert_eq!(ponuka.zamerane, 0, "predvolené Vypnúť");
+            assert_eq!(ponuka.odseky.len(), 1, "jedna krátka veta – netreba čítať");
+            assert!(o(v::DRUH_CAKA).tlacidla.is_empty() && o(v::DRUH_RESTARTUJE).tlacidla.is_empty());
             assert_eq!(tlacidla(&o(v::DRUH_ZLYHALO)), ["ok"]);
-            for druh in [v::DRUH_PONUKY, v::DRUH_POTVRD, v::DRUH_CAKA, v::DRUH_VYPINA, v::DRUH_ZLYHALO] {
+            for druh in [v::DRUH_PONUKY, v::DRUH_RESTARTUJE, v::DRUH_CAKA, v::DRUH_ZLYHALO] {
                 let x = o(druh);
                 assert!(!x.nadpis.is_empty() && x.odseky.iter().all(|t| !t.is_empty()), "{druh} {j:?}");
                 assert!(x.tlacidla.iter().all(|(_, t)| !t.is_empty()));
             }
-            let zapnutie = match j {
-                Jazyk::Sk => "vytiahnete zo zásuvky a znova zapojíte",
-                Jazyk::Cs => "vytáhnete ze zásuvky a znovu zapojíte",
-                Jazyk::En => "unplug the box's power cable and plug it back in",
-            };
-            for druh in [v::DRUH_PONUKY, v::DRUH_POTVRD, v::DRUH_VYPINA] {
-                assert!(o(druh).odseky.iter().any(|t| t.contains(zapnutie)), "{druh} {j:?}");
+            // Vypnúť je pohotovosť – ponuka nikoho neposiela k zásuvke
+            assert!(!ponuka.odseky.iter().any(|t| t.contains("zásuvk") || t.contains("unplug")), "{j:?}");
+            // celé texty na obrazovke – panel, ako ho Domov kreslí
+            for vp in VelkostPisma::VSETKY {
+                for (w, h) in [(52, 29), (95, 54), (164, 92)] {
+                    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(w, h, vp));
+                    assert!(panel(st, &ponuka).tlacidla_sa_zmestia(), "{j:?} {} {w}×{h}", vp.text());
+                    for druh in [v::DRUH_PONUKY, v::DRUH_RESTARTUJE, v::DRUH_CAKA, v::DRUH_ZLYHALO] {
+                        assert!(panel(st, &o(druh)).text_sa_zmesti(), "{druh} {j:?} {} {w}×{h}", vp.text());
+                    }
+                    assert_eq!(panel(st, &ponuka).zamerane(), 0);
+                }
             }
         }
-        let sk = |druh| obsah(&prijata(OtazkaKlica::nova(1, druh)), Jazyk::Sk).unwrap();
-        assert_eq!(sk(v::DRUH_POTVRD).nadpis, "Vypnúť krabičku?");
-        assert_eq!(
-            sk(v::DRUH_POTVRD).odseky[0],
-            "Krabička sa celá vypne. Znova ju zapnete tak, že napájací kábel krabičky vytiahnete zo zásuvky a \
-             znova zapojíte."
-        );
-        assert_eq!(sk(v::DRUH_CAKA).nadpis, "Dokončujem aktualizáciu…");
-        assert_eq!(sk(v::DRUH_VYPINA).nadpis, "Vypínam krabičku…");
+        let o = |j, druh| obsah(&prijata(OtazkaKlica::nova(1, druh)), j).unwrap();
+        assert_eq!(texty(&o(Jazyk::Sk, v::DRUH_PONUKY)), ["Vypnúť", "Reštartovať", "Vypnúť obraz", "Späť"]);
+        assert_eq!(texty(&o(Jazyk::Cs, v::DRUH_PONUKY)), ["Vypnout", "Restartovat", "Vypnout obraz", "Zpět"]);
+        assert_eq!(texty(&o(Jazyk::En, v::DRUH_PONUKY)), ["Turn off", "Restart", "Screen off", "Back"]);
+        assert_eq!(o(Jazyk::Sk, v::DRUH_RESTARTUJE).nadpis, "Reštartujem…");
+        assert_eq!(o(Jazyk::Cs, v::DRUH_RESTARTUJE).nadpis, "Restartuji…");
+        assert_eq!(o(Jazyk::Sk, v::DRUH_CAKA).nadpis, "Dokončujem aktualizáciu…");
     }
 
     /// **H353:** oznam poistky horúčavy – texty vo všetkých jazykoch a jediné tlačidlo OK.

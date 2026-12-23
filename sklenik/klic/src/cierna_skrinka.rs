@@ -591,7 +591,7 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
 }
 
 /// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
-const DOLEZITE: [&str; 22] = [
+const DOLEZITE: [&str; 23] = [
     // H373: fázy štartu od jadra po Domov a pomalé úseky slučky; prvý štart kľúča
     "START_FAZA",
     "START_PRVY",
@@ -605,8 +605,9 @@ const DOLEZITE: [&str; 22] = [
     "Domov skončil",
     "riadený reštart",
     "riadené vypnutie",
-    // H376: vypnutie človekom (tlačidlo napájania, Nastavenia)
+    // H376: vypnutie človekom (tlačidlo napájania, Nastavenia); H382: reštart človekom a pohotovosť (začiatok, koniec)
     "VYPNUTIE",
+    "POHOTOVOST",
     "STRAZCA_SIETE",
     "SIET_LINKA",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)

@@ -1860,70 +1860,71 @@ pub fn riadene_vypnutie(dovod: &str) {
 }
 
 /// **H376:** zámok bez čakania, ak je voľný; inak fáza „Dokončujem aktualizáciu…“ a čakanie, kým ho držiteľ pustí
-/// (rozpísaný zápis aktualizácie alebo karty sa dokončí – nikdy sa nevypína uprostred prepisu súboru).
-fn zamkni_pred_vypnutim<'a>(m: &'a Mutex<()>, co: &str) -> std::sync::MutexGuard<'a, ()> {
+/// (rozpísaný zápis aktualizácie alebo karty sa dokončí – nikdy sa nereštartuje uprostred prepisu súboru).
+fn zamkni_pred_restartom<'a>(m: &'a Mutex<()>, co: &str) -> std::sync::MutexGuard<'a, ()> {
     match m.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
             crate::vypnutie::nastav_fazu(crate::vypnutie::Faza::CakaNaAktualizaciu);
             hlas(&format!(
-                "VYPNUTIE (H376): čaká na koniec zápisu ({co}) – na TV „Dokončujem aktualizáciu…“"
+                "VYPNUTIE (H382): reštart čaká na koniec zápisu ({co}) – na TV „Dokončujem aktualizáciu…“"
             ));
             m.lock().unwrap_or_else(|e| e.into_inner())
         }
     }
 }
 
-/// **H376:** bezpečné vypnutie krabičky človekom (tlačidlo napájania alebo Nastavenia, po potvrdení – automat
-/// `vypnutie::Vypnutie`). Vo vlastnom vlákne; fázy pre panel na TV v `vypnutie::faza`:
+/// **H382 (predtým H376 – vypnutie cez PSCI):** bezpečný reštart krabičky človekom (ponuka tlačidla napájania alebo
+/// Nastavení – automat `vypnutie::Vypnutie`). Rodina krabičku nevypína cez PSCI (po SYSTEM_OFF ju zapne len zdroj) –
+/// „Vypnúť“ je pohotovosť; tu je len reštart. Vo vlastnom vlákne; fázy pre panel na TV v `vypnutie::faza`:
 /// 1. riadok [`crate::vypnutie::RIADOK_SKRINKY`] do denníka a čiernej skrinky, jej zápis na kľúč (pred zámkami – sama
 ///    si ich vezme);
 /// 2. zámok aktualizácie a zápisu na kartu (H198 N2) – **rozpísaný zápis aktualizácie (H350/H356) sa dokončí**, nový
-///    nezačne (sťahovanie zo siete sa len preruší vypnutím – na kartu ešte nič nepíše); kým sa čaká, fáza
+///    nezačne (sťahovanie zo siete sa len preruší reštartom – na kartu ešte nič nepíše); kým sa čaká, fáza
 ///    `CakaNaAktualizaciu`;
-/// 3. médium na 2. oddiele sa dopíše (najviac 10 s); fáza `Vypina` („Vypínam krabičku…“ [`crate::vypnutie::UKAZ_VYPINAM`]),
-///    potom `UspiTv` (hlavná slučka pošle televízoru pohotovosť cez CEC);
-/// 4. `sync`, odpojenie oddielov ([`crate::vypnutie::oddiely_na_odpojenie`]), `sys::vypni(false)`; keď sa vypnutie do
-///    [`NUDZOVY_RESTART_PO`] nevykoná, núdzové cez sysrq (s, o); pri chybe fáza `Zlyhalo`.
+/// 3. médium na 2. oddiele sa dopíše (najviac 10 s); fáza `Restartuje` („Reštartujem…“
+///    [`crate::vypnutie::UKAZ_RESTARTUJEM`]);
+/// 4. `sync`, odpojenie oddielov ([`crate::vypnutie::oddiely_na_odpojenie`]), `sys::vypni(true)` (reštart); keď sa
+///    reštart do [`NUDZOVY_RESTART_PO`] nevykoná, núdzový cez sysrq (s, b); pri chybe fáza `Zlyhalo`.
 ///
-/// Bez limitu reštartov za hodinu (človek) a bez zápisu do `RESTARTY.TXT` (ten počíta riadené reštarty). `false` =
-/// už prebieha iný reštart alebo vypnutie – nič sa nezačalo.
+/// Televízor sa neuspáva (krabička je o chvíľu späť a zapne ho). Bez limitu reštartov za hodinu (človek) a bez zápisu
+/// do `RESTARTY.TXT` (ten počíta riadené reštarty). `false` = už prebieha iný reštart alebo vypnutie – nič sa nezačalo.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
-pub fn vypnutie_pouzivatelom() -> bool {
+pub fn restart_pouzivatelom() -> bool {
     use crate::vypnutie::{self as vy, Faza};
     if RESTART.swap(true, Ordering::SeqCst) {
-        hlas("VYPNUTIE (H376): už prebieha reštart alebo vypnutie – žiadosť sa teraz nevykoná");
+        hlas("VYPNUTIE (H382): už prebieha reštart alebo vypnutie – reštart človekom sa teraz nevykoná");
         return false;
     }
     vy::nastav_fazu(Faza::Nic);
-    let vlakno = std::thread::Builder::new().name("vypnutie".into()).spawn(|| {
-        hlas(&format!("{} – bezpečné vypnutie krabičky (H376)", vy::RIADOK_SKRINKY));
+    let vlakno = std::thread::Builder::new().name("restart-cloveka".into()).spawn(|| {
+        hlas(&format!("{} – bezpečný reštart krabičky (H382)", vy::RIADOK_SKRINKY));
         crate::cierna_skrinka::zapis_hned();
-        let zamok_aktualizacie = zamkni_pred_vypnutim(&KARTA_ZAMOK, "aktualizácia");
-        let zamok_karty = zamkni_pred_vypnutim(&crate::kontrola_karty::ZAPIS, "karta");
-        vy::nastav_fazu(Faza::Vypina);
-        hlas("VYPNUTIE (H376): zápis aktualizácie a karty zastavený – médium sa dopíše, na TV „Vypínam krabičku…“");
+        let zamok_aktualizacie = zamkni_pred_restartom(&KARTA_ZAMOK, "aktualizácia");
+        let zamok_karty = zamkni_pred_restartom(&crate::kontrola_karty::ZAPIS, "karta");
+        vy::nastav_fazu(Faza::Restartuje);
+        hlas(
+            "VYPNUTIE (H382): zápis aktualizácie a karty zastavený – médium sa dopíše, na TV „Reštartujem…“",
+        );
         crate::media::pred_restartom();
-        std::thread::sleep(vy::UKAZ_VYPINAM);
-        vy::nastav_fazu(Faza::UspiTv);
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(vy::UKAZ_RESTARTUJEM);
         sys::zapis_vyrovnavacie();
         let oddiely = vy::oddiely_na_odpojenie(&fs::read_to_string("/proc/mounts").unwrap_or_default());
         let odpojene = oddiely.iter().filter(|c| sys::odpoj(c).is_ok()).count();
         hlas(&format!(
-            "VYPNUTIE (H376): sync hotový, odpojené oddiely {odpojene}/{} – vypínam (PSCI SYSTEM_OFF)",
+            "VYPNUTIE (H382): sync hotový, odpojené oddiely {odpojene}/{} – reštartujem",
             oddiely.len()
         ));
-        let _ = std::thread::Builder::new().name("nudzove-vypnutie".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("nudzovy-restart-cloveka".into()).spawn(|| {
             std::thread::sleep(NUDZOVY_RESTART_PO);
-            hlas("VYPNUTIE (H376): bežné vypnutie sa nevykonalo – núdzové cez sysrq (s, o)");
+            hlas("VYPNUTIE (H382): bežný reštart sa nevykonal – núdzový cez sysrq (s, b)");
             let _ = fs::write("/proc/sysrq-trigger", b"s");
             std::thread::sleep(Duration::from_secs(2));
-            let _ = fs::write("/proc/sysrq-trigger", b"o");
+            let _ = fs::write("/proc/sysrq-trigger", b"b");
         });
-        let e = sys::vypni(false);
-        hlas(&format!("VYPNUTIE (H376): vypnutie sa nepodarilo ({e}) – na TV oznam: vytiahnuť napájanie"));
+        let e = sys::vypni(true);
+        hlas(&format!("VYPNUTIE (H382): reštart sa nepodaril ({e}) – na TV oznam: vytiahnuť napájanie"));
         vy::nastav_fazu(Faza::Zlyhalo);
         std::thread::sleep(NUDZOVY_RESTART_PO + Duration::from_secs(10));
         drop(zamok_karty);
@@ -1931,7 +1932,7 @@ pub fn vypnutie_pouzivatelom() -> bool {
         RESTART.store(false, Ordering::SeqCst);
     });
     if vlakno.is_err() {
-        hlas("VYPNUTIE (H376): vlákno vypínania sa nespustilo – nič sa nevypína");
+        hlas("VYPNUTIE (H382): vlákno reštartu sa nespustilo – nič sa nereštartuje");
         RESTART.store(false, Ordering::SeqCst);
         return false;
     }

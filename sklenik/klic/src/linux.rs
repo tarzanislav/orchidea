@@ -3356,6 +3356,15 @@ pub fn spusti() {
     let straz_hdmi = novinka(&nastavenie, "straz_hdmi");
     // R184: človek sa krabičky dotkol (ovládač, klávesnica, ovládač TV) – až potom smie dlhý test zapnúť TV
     let mut clovek_bol = false;
+    // H382: obraz u používateľa naštartoval do skúšanej verzie (reštart po nočnej aktualizácii, často z pohotovosti) –
+    // televízor zapne (CEC `<Image View On>`) až človek, nie krabička sama o 3. v noci
+    let tichy_start = nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel)
+        && matches!(crate::aktualizacia::rezim(), crate::aktualizacia::Rezim::NaSkuske { .. });
+    if tichy_start {
+        hlas(
+            "TV (H382): štart po aktualizácii – televízor zapne až človek (ovládač, televízor), nie krabička sama",
+        );
+    }
     let mut rusene = [false; chlad::FAZY.len()];
     let mut usb_spanok_od: Option<(u64, u64)> = None;
     let mut usb_nastavene: Vec<String> = Vec::new();
@@ -3429,6 +3438,10 @@ pub fn spusti() {
     let mut tv_spi = false;
     // A8 (4. 12. 2026): kedy prišlo tlačidlo Vypnúť z Domova – obraz vypnutý ako po nečinnosti, kým sa niekto neozve
     let mut vypnute_z_domova: Option<Instant> = None;
+    // H382: posledné nové stlačenie (ovládač, klávesnica, ovládač TV, kláves robota, výber vstupu na TV, nové
+    // zariadenie) – nie pustenie klávesu, opakovanie pri držaní ani kód prijímača IR bez stlačenia; tie predtým
+    // vypnutý obraz hneď znova zapli (skúška 23. 12.: po „Jen vypnout obraz“ ostal Domov)
+    let mut posledne_stlacenie: Option<Instant> = None;
     // R166: takt obvodu obrazu podľa potreby (vlastný ovládač jadra)
     let mut takt_vpu = if tv && novinka(&nastavenie, "takt_obrazu") { TaktVpu::otvor() } else { None };
     // H260: stav rovín z debugfs pre takt VPU pri zapnutom obraze (najviac raz za 5 s, pri zmene obrazu hneď)
@@ -4620,6 +4633,7 @@ pub fn spusti() {
                 }
                 if novy.usb != supis.usb || novy.vstupy != supis.vstupy {
                     posledna_aktivita = Instant::now();
+                    posledne_stlacenie = Some(Instant::now());
                     tv_spi = false;
                 }
                 hlas(&novy.riadok());
@@ -5302,10 +5316,22 @@ pub fn spusti() {
             // A8 (4. 12. 2026): tlačidlo Vypnúť na Domove – to isté ako nečinnosť: vypnutý obraz a CEC nižšie podľa
             // `cec=` (Standby nie pri `cec=zapni` ani `cec=nie` a len keď televízor ukazuje krabičku); platí do prvej
             // činnosti po stlačení (ovládač, klávesnica, CEC) – potom zapnutý obraz a Domov
-            if vypnute_z_domova.is_some_and(|t| posledna_aktivita > t) {
+            // H382: len nové stlačenie neskôr ako `ODKLAD_PREBUDENIA` po vypnutí (nie pustenie OK, ktorým sa vypínalo)
+            if vypnute_z_domova.is_some_and(|t| {
+                posledne_stlacenie.is_some_and(|s| s > t + crate::vypnutie::ODKLAD_PREBUDENIA)
+            }) {
                 vypnute_z_domova = None;
             }
             if vypnute_z_domova.is_some() && r.faza.is_none() {
+                r.stav = StavObrazu::Vypnuty;
+            }
+            // H382: pohotovosť (Vypnúť z ponuky tlačidla napájania) – obraz aj HDMI vypnuté až do prebudenia
+            // ovládačom alebo televízorom (`vypnutie::Vypnutie::prebud`), nie do prvej činnosti
+            #[cfg(target_pointer_width = "64")]
+            let pohotovost = vypnutie.v_pohotovosti();
+            #[cfg(not(target_pointer_width = "64"))]
+            let pohotovost = false;
+            if pohotovost && r.faza.is_none() {
                 r.stav = StavObrazu::Vypnuty;
             }
             // R181: CEC – otvorí sa podľa nastavenia; keď jadro adaptér ešte nemá, skúsi sa znova o 30 s
@@ -5373,6 +5399,7 @@ pub fn spusti() {
             // zvuk bez obrazu neotvorí – R229); po skúške zase vypnutý. Televízor sa kvôli tomu nebudí (CEC nie).
             if r.faza.is_none()
                 && r.stav == StavObrazu::Vypnuty
+                && !pohotovost
                 && odklad.bezi()
                 && zvuk_treba
                 && !skuska_zvuku.hotova()
@@ -5517,8 +5544,9 @@ pub fn spusti() {
                 let spracovane = match r.stav {
                     // počas pokusu (aj v noci) krabička televízor sama nezapína – len keď ju človek zobudí
                     StavObrazu::Zapnuty if r.faza.is_some() && !r.rusi && necinnost >= 60 => false,
-                    // dlhý test (aj po nečakanom reštarte v noci) zapne televízor len pre človeka
-                    StavObrazu::Zapnuty if dlhy && !clovek_bol => false,
+                    // dlhý test (aj po nečakanom reštarte v noci) zapne televízor len pre človeka; H382: aj štart po
+                    // aktualizácii v obraze u používateľa
+                    StavObrazu::Zapnuty if (dlhy || tichy_start) && !clovek_bol => false,
                     StavObrazu::Zapnuty => {
                         c.obraz_zapnuty();
                         tv_budenie_od = Some(Instant::now());
@@ -6340,9 +6368,9 @@ pub fn spusti() {
                         || otazka_bez_siete.is_some()
                         || klon.automat.aktivny()
                         || otazka_karty.termin().is_some()
-                        // H376: otvorená ponuka alebo potvrdenie vypnutia, prebiehajúce vypínanie
+                        // H376, H382: otvorená ponuka vypnutia, prebiehajúci reštart človekom
                         || vypnutie.pyta_sa()
-                        || vypnutie.vypina();
+                        || vypnutie.restartuje();
                     let a = otazka_hlaseni.krok(
                         start.elapsed().as_secs_f64(),
                         domov_moze,
@@ -6437,12 +6465,14 @@ pub fn spusti() {
                         );
                     }
                 }
-                // H376: vypnutie krabičky – ponuka po tlačidle napájania (aj počas filmu: najprv kláves Domov), žiadosť
-                // z Nastavení, potvrdenie len od človeka (brána H318), panely počas bezpečného vypnutia; nie počas
-                // hybridu (vstupy má aplikácia) ani skúšobného filmu správcu
+                // H376, H382: vypnutie krabičky – jedna ponuka po tlačidle napájania (aj počas filmu: najprv kláves
+                // Domov) alebo z Nastavení: Vypnúť (pohotovosť) · Reštartovať · Vypnúť obraz · Späť; voľby platia len od
+                // človeka (brána H318); panely počas reštartu; nie počas hybridu (vstupy má aplikácia) ani skúšobného
+                // filmu správcu
                 {
                     let teraz = Instant::now();
                     let moze = tv && domov && tv_domov.bezi() && !film.bezi() && !hybrid.bezi();
+                    vypnutie.tv_ukazuje(cec.as_ref().is_some_and(|c| c.aktivny));
                     let mut v = Vec::new();
                     if let Some(obraz_zapnuty) = napajanie_stlacene.take() {
                         v.extend(vypnutie.tlacidlo_napajania(
@@ -6465,34 +6495,51 @@ pub fn spusti() {
                             }
                             crate::vypnutie::Vystup::Dennik(r) => hlas_aj_zberacu(&r),
                             crate::vypnutie::Vystup::KlavesDomov => tv_domov.klaves(KLAVES_DOMOV),
-                            // ako Domov → Vypnúť (A8): vypnutý obraz, televízor podľa `cec=` do pohotovosti
+                            // ako Domov → Vypnúť (A8): vypnutý obraz do nového stlačenia, televízor podľa `cec=`
                             crate::vypnutie::Vystup::VypniObraz => {
                                 vypnute_z_domova = Some(Instant::now());
                                 hlas(&format!(
-                                    "TV (H376): tlačidlo napájania – {}",
+                                    "TV (H382): Vypnúť obraz – {}",
                                     crate::tv_obrazovka::popis_vypnutia(cec.as_ref().map(|c| c.rezim))
                                 ));
                             }
-                            crate::vypnutie::Vystup::Vypni => {
-                                if !crate::aktualizacia::vypnutie_pouzivatelom() {
-                                    v.extend(vypnutie.nezacalo());
+                            // pohotovosť: film stop (ak medzitým začal), televízor do pohotovosti – len pri `cec=`
+                            // Všetko a keď neukazuje iný vstup (krabička nevypína televízor, na ktorom sa pozerá
+                            // anténa); obraz vypne krok obrazu (`v_pohotovosti`)
+                            crate::vypnutie::Vystup::Pohotovost => {
+                                if tv_domov.prehrava() {
+                                    tv_domov.klaves(KLAVES_DOMOV);
                                 }
+                                vypnute_z_domova = None;
+                                let tv_stav = match cec.as_mut() {
+                                    Some(c)
+                                        if c.rezim == crate::cec::Rezim::Vsetko && !iny_vstup.aktivny() =>
+                                    {
+                                        c.uspi_tv_hned();
+                                        "do pohotovosti (CEC <Standby> 0x36)"
+                                    }
+                                    Some(c) if c.rezim == crate::cec::Rezim::Vsetko => {
+                                        "nechaný – ukazuje iný vstup"
+                                    }
+                                    Some(_) => "nechaný (cec=zapni)",
+                                    None => "bez CEC",
+                                };
+                                hlas_aj_zberacu(&format!("POHOTOVOST televízor {tv_stav} (H382)"));
                             }
-                            // televízor do pohotovosti len pri `cec=` Všetko (vlastník môže uspávanie vypnúť)
-                            crate::vypnutie::Vystup::UspiTv => {
-                                if let Some(c) = cec.as_mut()
-                                    && c.rezim == crate::cec::Rezim::Vsetko
-                                {
-                                    c.uspi_tv_hned();
-                                    hlas("VYPNUTIE (H376): televízor do pohotovosti (CEC)");
+                            crate::vypnutie::Vystup::Restart => {
+                                if !crate::aktualizacia::restart_pouzivatelom() {
+                                    v.extend(vypnutie.nezacalo());
                                 }
                             }
                         }
                         i += 1;
                     }
-                    // počas vypínania je krabička v činnosti – obraz nezhasne, meranie ani Hýfa nezačnú
-                    if vypnutie.vypina() {
+                    // počas reštartu je krabička v činnosti – obraz nezhasne, meranie ani Hýfa nezačnú; v pohotovosti
+                    // Hýfa ustúpi (nič nespúšťa), kým krabičku človek neprebudí
+                    if vypnutie.restartuje() {
                         posledna_aktivita = Instant::now();
+                    }
+                    if vypnutie.restartuje() || vypnutie.v_pohotovosti() {
                         hyfa.clovek(Instant::now());
                     }
                 }
@@ -6708,8 +6755,10 @@ pub fn spusti() {
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
                         tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(kod), false);
-                        // kláves robota je činnosť pre obraz (nezhasne pod ním) – nie pre bránu človeka
+                        // kláves robota je činnosť pre obraz (nezhasne pod ním) – nie pre bránu človeka; H382:
+                        // z pohotovosti krabičku neprebudí (len človek alebo televízor)
                         posledna_aktivita = Instant::now();
+                        posledne_stlacenie = Some(Instant::now());
                         tv_spi = false;
                     }
                     let (ok, chyba) = crate::zber::spojenie();
@@ -7744,6 +7793,9 @@ pub fn spusti() {
                 }
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 let teraz = Instant::now();
+                // H382: nové stlačenie (nie pustenie, opakovanie pri držaní ani kód IR bez stlačenia) – prebúdza
+                // z pohotovosti a z „Vypnúť obraz“
+                let nove_stlacenie = stlacene > 0 || klavesy.iter().any(|&(_, opakovanie)| !opakovanie);
                 for (k, opakovanie) in klavesy {
                     // H73: + / − / stlmiť ovládača krabičky (IR, USB) – televízoru (AV prijímaču) cez CEC, inak
                     // softvérová hlasitosť prehrávača cez Domov; podržané + a − najviac 4× za sekundu
@@ -7807,6 +7859,16 @@ pub fn spusti() {
                     posledna_aktivita = Instant::now();
                     tv_spi = false;
                     clovek_bol = true;
+                    // H382: nové stlačenie ovládača krabičky prebudí z pohotovosti (aj tlačidlo napájania – ponuku pri
+                    // vypnutom obraze neotvorí)
+                    if nove_stlacenie {
+                        posledne_stlacenie = Some(Instant::now());
+                        #[cfg(target_pointer_width = "64")]
+                        if let Some(r) = vypnutie.prebud(crate::vypnutie::Prebudenie::Ovladac, Instant::now())
+                        {
+                            hlas_aj_zberacu(&r);
+                        }
+                    }
                     // H300: kláves pri čiernom obraze iného vstupu – Domov hneď späť (presne ako bol)
                     if iny_vstup.klaves() {
                         hlas("TV (H300): kláves – Domov späť z čierneho obrazu iného vstupu");
@@ -7873,7 +7935,22 @@ pub fn spusti() {
                                 hlas("CEC: televízor zaspal – krabička vypína obraz");
                                 tv_spi = true;
                             }
-                            cec::Udalost::InyZdroj => {}
+                            cec::Udalost::InyZdroj | cec::Udalost::TvSaPyta => {}
+                        }
+                        // H382: tlačidlo ovládača TV, výber vstupu krabičky, zapnutý televízor (ak pred pohotovosťou
+                        // ukazoval krabičku) – prebudenie z pohotovosti; obraz sa potom zapne a televízor dostane
+                        // `<Image View On>` a `<Active Source>` (krok obrazu nižšie)
+                        if let Some(p) = cec::prebudenie(&ud) {
+                            if p != crate::vypnutie::Prebudenie::TvZapnuty {
+                                posledne_stlacenie = Some(Instant::now());
+                            }
+                            #[cfg(target_pointer_width = "64")]
+                            if let Some(r) = vypnutie.prebud(p, Instant::now()) {
+                                hlas_aj_zberacu(&r);
+                                posledna_aktivita = Instant::now();
+                                tv_spi = false;
+                                clovek_bol = true;
+                            }
                         }
                         // H300: televízor prepol na iný vstup alebo sa vrátil na krabičku – Domov čierny / hneď späť
                         if tv
