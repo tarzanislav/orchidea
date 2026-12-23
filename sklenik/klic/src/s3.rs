@@ -2649,6 +2649,9 @@ pub enum PrikazS3 {
     UlozKniznicu(String),
     /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::TitulyZoznamu`
     PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
+    /// **H392:** otvorený verejný zoznam `zoznam` (`verejny:<MENO>`) – výsledok párovania sa zmenil, tituly znova →
+    /// `SpravaS3::TitulyZoznamu` s [`orchidea_tv::s3::UdalostKniznice::Obnova`] (mriežka sa doplní bez straty zamerania)
+    DoplnVerejny { zoznam: String },
     /// **H206:** voľby tematických zoznamov z karty → [`SpravaS3::TematickeVolby`]; **H214:** aj posledné párovanie
     /// verejných zoznamov z karty → [`SpravaS3::VerejneSparovane`]
     TematickeVolby,
@@ -5472,6 +5475,9 @@ impl crate::s3_parovanie::ZdrojKniznice for lyra_s3::Klient {
 /// **H214:** najviac titulov verejného zoznamu, ktorých súhrn sa na žiadosť obrazovky dopýta (po reštarte procesu
 /// je z karty len id).
 const NAJVIAC_DOPLNENYCH_SUHRNOV: usize = 120;
+/// **H392:** toľko titulov verejného zoznamu ide obrazovke hneď, kým sa na súhrny ďalších pýtajú detaily – prvá
+/// obrazovka mriežky (najhustejšia 10 stĺpcov × 2 celé rady a naznačený tretí – H116).
+const PRVA_DAVKA_VEREJNEHO: usize = 30;
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H214:** pamäť párovania z karty (raz za proces).
@@ -5594,7 +5600,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let treba = if detaily { sv::POKOJ } else { sp::POKOJ_KNIZNICE };
         // H380: prvé párovanie (v menu ešte nie je ani jeden verejný zoznam) nečaká na pokoj ovládača – vlastník
         // 23. 12.: „musí to fungovať okamžite“; ďalšie (denné) párovanie ostáva v pokoji
-        let prve = self.parovanie.vysledok().is_none() && !detaily;
+        // H392: aj kým sa v menu niektorý zoznam ešte hľadá (rýchly výsledok, nový zoznam v období)
+        let prve = self.parovanie.hlada_sa(&ciele) && !detaily;
         match pokoj {
             Some(p) if p < treba && !prve => Err(Some(treba - p)),
             // H379: predchladenie (H287 – teplotné odklady po filme) párovanie zoznamov nedrží
@@ -5656,6 +5663,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn parovanie_po_sparovani_s3(&mut self) {
         self.parovanie.znova_hned();
         self.parovanie_dalsi = None;
+        // H392: časy výsledkov v denníku od spárovania (meranie u vlastníka – názvy hneď, položky za X ms)
+        self.parovanie_od = (Instant::now(), true);
     }
 
     /// **H214:** jeden krok párovania verejných zoznamov s knižnicou (najviac jedna žiadosť na server), len keď to
@@ -5701,17 +5710,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // servera (odklad) nie – výpadok S3 by Hýfu zdržal na celý čas výpadku. Kontrola H380 K3: až po spárovaní –
         // pred ním by sa značka obnovovala donekonečna a brána Hýfy ostala zavretá
         self.znacka_pripravy(
-            !ciele.is_empty() && self.parovanie.vysledok().is_none() && self.parovanie.odklad.is_none(),
+            !ciele.is_empty() && self.parovanie.hlada_sa(&ciele) && self.parovanie.odklad.is_none(),
         );
         // H380: pamäť párovania na karte patrí tomuto serveru (riadok `server=` – po zmene servera sa nepoužije)
         if let Some(a) = self.adresa_klienta.as_deref() {
             self.parovanie.server = Some(sklenik_korene::oznacenia_s3::kluc_servera(a));
         }
+        // H392: čas od spárovania (štartu) do riadkov denníka s výsledkom
+        self.parovanie.cas = Some((self.parovanie_od.0.elapsed(), self.parovanie_od.1));
         let Some(k) = self.klient.as_mut() else { return false };
         let po = self.parovanie.krok(k, &ciele, dnes);
         // H380: prvé párovanie (zoznamy ešte nie sú v menu – ani predbežný výsledok) rýchlejším tempom, **len strany
-        // knižnice** (kontrola H380 K4) – zoznamy do ~1 min po spárovaní; detaily vždy tempom TEMPO (1/s) v pokoji
-        let tempo = if self.parovanie.vysledok().is_none() && !self.parovanie.pri_detailoch() {
+        // knižnice** (kontrola H380 K4) – zoznamy do ~1 min po spárovaní; detaily vždy tempom TEMPO (1/s) v pokoji.
+        // H392: kým sa niektorý zoznam hľadá (aj po rýchlom výsledku z označení)
+        let tempo = if self.parovanie.hlada_sa(&ciele) && !self.parovanie.pri_detailoch() {
             sp::TEMPO_PRVE
         } else {
             sp::TEMPO
@@ -5803,7 +5815,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H214:** tituly verejného zoznamu `meno` z knižnice tejto krabičky (výsledok párovania, v poradí zoznamu):
     /// súhrny z dnešného párovania; chýbajúce (po reštarte procesu je z karty len id) z detailu – najviac
     /// [`NAJVIAC_DOPLNENYCH_SUHRNOV`]. Do záznamu len počty.
-    fn tituly_verejneho(&mut self, zoznam: &str, meno: &str, f: Box<lyra_s3::FilterPoloziek>) {
+    ///
+    /// **H392:** `f` = žiadosť obrazovky (prvá strana); `None` = otvorený zoznam znova po novom výsledku párovania
+    /// ([`PrikazS3::DoplnVerejny`]) → [`orchidea_tv::s3::UdalostKniznice::Obnova`]. Rýchly výsledok z označení má
+    /// id bez súhrnu (čerstvý kľúč) – kým sa pýtajú detaily, prvá obrazovka titulov ([`PRVA_DAVKA_VEREJNEHO`]) ide
+    /// hneď a zvyšok potom ako obnova (mriežka sa doplní bez straty zamerania).
+    fn tituly_verejneho(&mut self, zoznam: &str, meno: &str, mut f: Option<Box<lyra_s3::FilterPoloziek>>) {
         self.nacitaj_parovanie();
         let ids: Vec<String> = self
             .parovanie
@@ -5813,6 +5830,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .unwrap_or_default();
         let mut polozky = Vec::new();
         let (mut doplnenych, mut chyb, mut vzdane) = (0, 0, false);
+        let obnova = f.is_none();
+        let mut prva_poslana = false;
         for id in &ids {
             if let Some(p) = self.parovanie.suhrn(id) {
                 polozky.push(p.clone());
@@ -5820,6 +5839,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             if vzdane || doplnenych + chyb >= NAJVIAC_DOPLNENYCH_SUHRNOV {
                 continue;
+            }
+            // H392: prvá obrazovka titulov hneď, detaily ďalších potom (obnova)
+            if polozky.len() >= PRVA_DAVKA_VEREJNEHO
+                && let Some(f) = f.take()
+            {
+                let u = orchidea_tv::s3::UdalostKniznice::Strana(
+                    f,
+                    Box::new(lyra_s3::StranaPoloziek { polozky: polozky.clone(), dalsi_kurzor: None }),
+                );
+                (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
+                prva_poslana = true;
             }
             match self.klient().map(|k| k.oznacenia_polozky(id)) {
                 Some(Ok((p, _, _))) => {
@@ -5838,14 +5868,22 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         }
         (self.posli)(SpravaS3::Zaznam(format!(
-            "S3: verejný zoznam – v knižnici {}, na obrazovke {} (doplnené z detailu {doplnenych}, chyby {chyb})",
+            "S3: verejný zoznam – v knižnici {}, na obrazovke {} (doplnené z detailu {doplnenych}, chyby {chyb}){}",
             ids.len(),
-            polozky.len()
+            polozky.len(),
+            if obnova {
+                " – obnova"
+            } else if prva_poslana {
+                " – prvá obrazovka hneď, zvyšok obnovou"
+            } else {
+                ""
+            }
         )));
-        let u = orchidea_tv::s3::UdalostKniznice::Strana(
-            f,
-            Box::new(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None }),
-        );
+        let strana = Box::new(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None });
+        let u = match f {
+            Some(f) => orchidea_tv::s3::UdalostKniznice::Strana(f, strana),
+            None => orchidea_tv::s3::UdalostKniznice::Obnova(strana),
+        };
         (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
         // H268: doplnené súhrny na kartu až po odoslaní obrazovke (zápis nezdrží zoznam)
         if doplnenych > 0 {
@@ -6588,7 +6626,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             if p == PrikazS3::Zije {
                 continue;
             }
-            if !z_fronty {
+            // H392: obnova otvoreného verejného zoznamu nie je príkaz človeka – pokoj pre prácu na pozadí neruší
+            if !z_fronty && !matches!(p, PrikazS3::DoplnVerejny { .. }) {
                 v.posledny_prikaz = Some(Instant::now());
             }
             if !z_fronty && matches!(p, PrikazS3::Obrazok { .. }) {
@@ -6783,6 +6822,9 @@ struct VlaknoS3<M> {
     pamat_volieb: fn(&orchidea_tv::s3::tematicke::VolbyTematickych),
     /// **H338:** kedy vlákno naposledy obnovilo značku prvého párovania pre bránu Hýfy (`None` = značka nie je)
     priprava_znacka: Option<Instant>,
+    /// **H392:** od kedy sa merajú časy výsledkov párovania v denníku – spárovanie so serverom S3 v tomto procese
+    /// (`true`), inak štart vlákna (štart Domova)
+    parovanie_od: (Instant, bool),
     /// **H217:** krajiny pôvodu zo zberača ([`crate::s3_krajiny`]) – stav zdieľaný s doplnkom klienta, priečinok
     /// žiadosti a odpovede pre proces 1 (v skúškach dočasný), zapnuté (v skúškach len výslovne)
     krajiny: crate::s3_krajiny::Zdielane,
@@ -6979,6 +7021,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             pamat_sparovanych: if cfg!(test) { |_| {} } else { crate::s3_tematicke::pamat_sparovanych },
             pamat_volieb: if cfg!(test) { |_| {} } else { crate::s3_tematicke::uloz_volby_do_pamate },
             priprava_znacka: None,
+            parovanie_od: (Instant::now(), false),
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
             serialy_domova: std::collections::HashMap::new(),
@@ -7806,7 +7849,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         // H214: verejný tematický zoznam – tituly z knižnice tejto krabičky (párovanie)
         if let Some(meno) = zoznam.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID) {
-            return self.tituly_verejneho(zoznam, meno, f);
+            return self.tituly_verejneho(zoznam, meno, Some(f));
         }
         let verzia = self.verzie_zoznamov.get(zoznam).cloned();
         let v_pamati = self
@@ -9285,6 +9328,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.zapis_nastavenie_kniznice(nove);
             }
             PrikazS3::PolozkyZoznamu { zoznam, filter } => self.polozky_zoznamu(&zoznam, filter),
+            // H392: otvorený verejný zoznam – tituly znova (výsledok párovania sa zmenil)
+            PrikazS3::DoplnVerejny { zoznam } => {
+                if let Some(meno) = zoznam.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID) {
+                    let meno = meno.to_string();
+                    self.tituly_verejneho(&zoznam, &meno, None);
+                }
+            }
             PrikazS3::LaveMenu(b) => {
                 let ok = uloz_lave_menu(b).is_ok();
                 (self.posli)(SpravaS3::Zaznam(format!(
@@ -13014,6 +13064,62 @@ impl RelaciaS3 {
         }
     }
 
+    /// **H392:** otvorený verejný zoznam (id `verejny:<MENO>`, meno) – na obrazovke alebo v zásobníku Späť (detail
+    /// titulu nad ním).
+    fn otvoreny_verejny(&self) -> Option<(String, String)> {
+        std::iter::once(&self.obrazovka).chain(self.spat.iter().rev()).find_map(|o| match o {
+            ObrazovkaS3::Kniznica(k) => {
+                let z = k.zoznam()?;
+                Some((z.to_string(), z.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID)?.to_string()))
+            }
+            _ => None,
+        })
+    }
+
+    /// **H392:** knižniciam verejného zoznamu `zoznam` (na obrazovke aj v zásobníku Späť) stav dopĺňania titulov –
+    /// prázdna mriežka „Načítavam…“, kým sa zoznam hľadá; na obrazovke len výrez mriežky.
+    fn doplna_verejneho(&mut self, zoznam: &str, doplna: bool, v: &mut VysledokS3) {
+        for o in &mut self.spat {
+            if let ObrazovkaS3::Kniznica(kn) = o
+                && kn.zoznam() == Some(zoznam)
+            {
+                let _ = kn.nastav_doplna(doplna);
+            }
+        }
+        if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+            && kn.zoznam() == Some(zoznam)
+        {
+            let a = kn.nastav_doplna(doplna);
+            self.vyrezy_kniznice(a, v);
+        }
+    }
+
+    /// **H392:** prekreslenie otvorenej knižnice po správe vlákna (obnova verejného zoznamu, stav dopĺňania) – len
+    /// zmenené časti (H57-3 výrezy, ako plagát H72), nie celé kreslenie; s časťami toho istého kroku sa spoja.
+    fn vyrezy_kniznice(&mut self, a: orchidea_tv::s3::AkciaS3, v: &mut VysledokS3) {
+        let orchidea_tv::s3::AkciaS3::Prekresli(oblast) = a else { return self.akcia(a, v) };
+        let c = match &self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) => kn.casti_prekreslenia().to_vec(),
+            _ => Vec::new(),
+        };
+        let casti: Vec<orchidea_tv::navigacia::Obdlznik> = if c.is_empty() { vec![oblast] } else { c }
+            .iter()
+            .filter_map(|o| na_obrazovke(o, self.stupnica.sirka_plochy))
+            .collect();
+        if casti.is_empty() {
+            return;
+        }
+        v.krok = match std::mem::replace(&mut v.krok, KrokS3::Nic) {
+            KrokS3::Nic => KrokS3::KresliOblast { casti },
+            KrokS3::KresliOblast { casti: mut c0 } => {
+                c0.extend(casti);
+                KrokS3::KresliOblast { casti: c0 }
+            }
+            KrokS3::KresliMenu => KrokS3::Kresli,
+            k => k,
+        };
+    }
+
     /// **H206:** ľavé menu znova s novým blokom tematických zoznamov – aktívna časť a voľba názvov ostávajú
     /// (zamerané menu ostane zamerané, na otvorenej časti); obrazy v pamäti (H62, H57) majú staré menu – preč.
     fn prestav_menu(&mut self, v: &mut VysledokS3) {
@@ -13128,7 +13234,10 @@ impl RelaciaS3 {
             P::Tematicky(i) => {
                 let Some(a) = self.tematicke.aktivne().get(usize::from(i)).cloned() else { return };
                 self.hladanie = None;
-                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &a.id, &a.nadpis);
+                let mut k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &a.id, &a.nadpis);
+                // H392: zoznam sa ešte hľadá – kým je prázdny, „Načítavam…“ (tituly pribudnú obnovou)
+                let meno = a.id.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID).unwrap_or(&a.id);
+                let _ = k.nastav_doplna(self.tematicke.hlada(meno));
                 self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
                 self.ziadosti(v, false);
             }
@@ -13505,12 +13614,36 @@ impl RelaciaS3 {
                 {
                     self.pamat_kniznic.uloz_tituly(&zoznam, (**s).clone());
                 }
+                // H392: obnova otvoreného verejného zoznamu – do pamäte a knižnici toho zoznamu aj v zásobníku Späť
+                // (detail titulu nad ňou); na obrazovke len zmenené časti
+                let obnova = matches!(udalost, orchidea_tv::s3::UdalostKniznice::Obnova(_));
+                if let orchidea_tv::s3::UdalostKniznice::Obnova(s) = &udalost {
+                    let f = lyra_s3::FilterPoloziek::default();
+                    self.zapamataj_stranu(&f, s);
+                    self.pamat_kniznic.uloz_tituly(&zoznam, (**s).clone());
+                    for o in &mut self.spat {
+                        if let ObrazovkaS3::Kniznica(kn) = o
+                            && kn.zoznam() == Some(zoznam.as_str())
+                        {
+                            let _ = kn.udalost(udalost.clone());
+                        }
+                    }
+                }
                 if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
                     && kn.zoznam() == Some(zoznam.as_str())
                 {
                     let a = kn.udalost(udalost);
-                    self.akcia(a, &mut v);
+                    if obnova {
+                        self.vyrezy_kniznice(a, &mut v)
+                    } else {
+                        self.akcia(a, &mut v)
+                    }
                     self.ziadosti(&mut v, false);
+                }
+                // H392: verejný zoznam, ktorý sa ešte hľadá – prázdna mriežka „Načítavam…“
+                if let Some(meno) = zoznam.strip_prefix(orchidea_tv::s3::tematicke::PREDPONA_ID) {
+                    let hlada = self.tematicke.hlada(meno);
+                    self.doplna_verejneho(&zoznam, hlada, &mut v);
                 }
             }
             SpravaS3::Zoznamy(u) => {
@@ -13740,8 +13873,30 @@ impl RelaciaS3 {
             }
             // H214: párovanie verejných tematických zoznamov s knižnicou – blok v menu podľa neho
             SpravaS3::VerejneSparovane(s) => {
+                // H392: otvorený verejný zoznam (na obrazovke alebo pod detailom) – tituly a hľadanie pred zmenou
+                let otvoreny = self.otvoreny_verejny();
+                let stav = |t: &crate::s3_tematicke::TematickeS3, m: &str| {
+                    (t.polozky(m).map(<[String]>::to_vec), t.hlada(m))
+                };
+                let pred = otvoreny.as_ref().map(|(_, m)| stav(&self.tematicke, m));
                 if self.tematicke.nastav_sparovane(s) {
                     self.prestav_menu(&mut v);
+                }
+                // H392: tituly verejných zoznamov v pamäti relácie sú staré – ďalšie otvorenie od vlákna
+                self.pamat_kniznic.zabudni_tituly_verejnych();
+                if let (Some((zoznam, meno)), Some(pred)) = (otvoreny, pred) {
+                    let po = stav(&self.tematicke, &meno);
+                    // nové tituly, alebo knižnica je už celá (súhrny všetkých titulov – aj nad limit detailov)
+                    if po != pred {
+                        v.zaznam.push(format!(
+                            "S3: verejný zoznam otvorený – nový výsledok párovania, tituly znova ({} → {}{})",
+                            pred.0.as_ref().map_or(0, Vec::len),
+                            po.0.as_ref().map_or(0, Vec::len),
+                            if po.1 { ", hľadá sa" } else { "" }
+                        ));
+                        v.prikazy.push(PrikazS3::DoplnVerejny { zoznam: zoznam.clone() });
+                    }
+                    self.doplna_verejneho(&zoznam, po.1, &mut v);
                 }
             }
             SpravaS3::Nastavenia(mut u) => {
@@ -26068,6 +26223,213 @@ mod skusky {
             .collect()
     }
 
+    /// **H392 (vlastník 23. 12. 19:38–19:40 – X96, obraz pre používateľa s označeniami H384: párovanie 7 s, verejné
+    /// zoznamy až 1 min 45 s po spárovaní):** pamäť označení na karte (prevzatá z obrazu) – hneď prvý krok po
+    /// spárovaní S3 dá relácii položky zoznamu **bez žiadosti na knižnicu** (zoznam sa ešte hľadá; v denníku počty
+    /// a čas od spárovania); ďalšie kroky tempom prvého párovania aj bez pokoja ovládača; otvorený zoznam – súhrn
+    /// z detailu; po celej knižnici sa nič nehľadá a obnova otvoreného zoznamu (`DoplnVerejny`) pošle tituly ako
+    /// `Obnova` (bez žiadosti).
+    #[test]
+    fn h392_polozky_z_oznaceni_hned_po_sparovani() {
+        use crate::s3_parovanie as sp;
+        let d = docasny("h392-oznacenia");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let den = orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 23);
+        let kluc = sklenik_korene::oznacenia_s3::kluc_servera("http://10.0.0.5:8096");
+        // H384: označenia z obrazu pre používateľa už prevzaté (deň 0), výsledok párovania ešte nie je
+        m.otvor_pamat()
+            .and_then(|o| {
+                zapis_slot_najviac(
+                    o.priecinok(),
+                    sp::SLOT,
+                    format!("v1\nserver={kluc}\nhotovo={}\no=m1\t771\t-\t0\n", den.dni()).as_bytes(),
+                    sp::NAJVIAC_BAJTOV_SLOTU,
+                )
+            })
+            .unwrap();
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let (l, s2) = (log.clone(), spravy.clone());
+        let vytvor: VytvorKlienta = Box::new(move |a, _, ulozenie| {
+            lyra_s3::Klient::novy(a, Box::new(ServerH380 { log: l.clone() }), ulozenie)
+        });
+        let mut v = VlaknoS3::novy(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| s2.lock().unwrap().push(s)),
+            std::sync::Arc::new(|_: &str, _| {}),
+            std::sync::Arc::new(|_| {}),
+            Box::new(|| None),
+            PamatDomovaS3::default(),
+            PORADIE_JAZYKOV,
+            crate::s3_pamat::PamatKniznicS3::default(),
+        );
+        v.verejne_dnes = || Some(orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 23));
+        v.parovanie_ciele = ciele_h214;
+        v.parovanie_zapnute = true;
+        let (_tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
+        v.parovanie(MENO_ZARIADENIA, &rx, &mut None);
+        assert!(matches!(v.klient.as_mut().map(|k| k.sparovane()), Some(Ok(true))));
+        let pred = log.lock().unwrap().len();
+        let sparovane = |sp: &SpravyH181| -> Vec<crate::s3_parovanie::Sparovane> {
+            sp.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|s| match s {
+                    SpravaS3::VerejneSparovane(x) => Some(x.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // vlastník hneď ovláda S3 – prvý krok po spárovaní: položky z označení, bez žiadosti na server
+        v.posledny_prikaz = Some(Instant::now());
+        v.parovanie_dalsi = None;
+        assert!(v.parovanie_na_pozadi());
+        assert_eq!(log.lock().unwrap().len(), pred, "bez žiadosti na knižnicu");
+        let rychly = sparovane(&spravy).pop().expect("rýchly výsledok relácii");
+        assert_eq!(rychly.polozky("ZIMA").unwrap(), ["m1"]);
+        assert_eq!(rychly.hlada, ["ZIMA"], "zoznam sa ešte hľadá");
+        let z = zaznamy_h181(&spravy);
+        let r = z.iter().find(|r| r.contains("hneď")).expect("riadok názvov");
+        assert!(
+            r.contains("názvy 1 hneď (hľadá sa 1); z označení 1 položiek za ")
+                && r.contains("ms od spárovania"),
+            "{r}"
+        );
+        for zakazane in ["m1", "771", "ZIMA", "Sám", "10.0.0.5"] {
+            assert!(!z.iter().any(|r| r.contains(zakazane)), "{zakazane} v {z:?}");
+        }
+        // ďalší krok tempom prvého párovania a bez pokoja (zoznam sa hľadá)
+        assert!(v.budenie_parovania().is_some_and(|d| d <= sp::TEMPO_PRVE));
+        v.parovanie_dalsi = None;
+        assert_eq!(v.budenie_parovania(), Some(Duration::from_millis(50)), "bez pokoja ovládača");
+        // otvorený zoznam – súhrn z detailu (čerstvý kľúč ho nemá)
+        v.polozky_zoznamu("verejny:ZIMA", Box::default());
+        assert_eq!(log.lock().unwrap().last().map(|x| x.1.as_str()), Some("/api/v1/items/m1"));
+        assert!(spravy.lock().unwrap().iter().any(|s| matches!(s,
+            SpravaS3::TitulyZoznamu { zoznam, udalost: orchidea_tv::s3::UdalostKniznice::Strana(_, st) }
+                if zoznam == "verejny:ZIMA" && st.polozky.len() == 1 && st.polozky[0].id == "m1")));
+        // strany knižnice → výsledok po celej knižnici (nič sa nehľadá)
+        for _ in 0..10 {
+            v.parovanie_dalsi = None;
+            if !v.parovanie_na_pozadi() || sparovane(&spravy).last().is_some_and(|x| x.hlada.is_empty()) {
+                break;
+            }
+        }
+        let cely = sparovane(&spravy).pop().unwrap();
+        assert!(cely.hlada.is_empty() && cely.polozky("ZIMA").unwrap() == ["m1"], "{cely:?}");
+        assert!(
+            zaznamy_h181(&spravy)
+                .iter()
+                .any(|r| r.contains("párovanie hotové") && r.contains("ms od spárovania"))
+        );
+        // obnova otvoreného zoznamu – súhrn z pamäte, bez žiadosti
+        let n = log.lock().unwrap().len();
+        spravy.lock().unwrap().clear();
+        v.prikaz(PrikazS3::DoplnVerejny { zoznam: "verejny:ZIMA".into() });
+        assert_eq!(log.lock().unwrap().len(), n, "bez žiadosti");
+        assert!(spravy.lock().unwrap().iter().any(|s| matches!(s,
+            SpravaS3::TitulyZoznamu { zoznam, udalost: orchidea_tv::s3::UdalostKniznice::Obnova(st) }
+                if zoznam == "verejny:ZIMA" && st.polozky.len() == 1 && st.polozky[0].id == "m1")));
+        assert!(zaznamy_h181(&spravy).iter().any(|r| r.contains("verejný zoznam") && r.contains("– obnova")));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H392 (vlastník 23. 12. 19:40: „Názvy zoznamov nech ukáže hneď a potom tam priradí jednotlivé položky, ak by
+    /// náhodou používateľ zašiel skôr na ten zoznam, tak nech sa to priebežne tam aktualizuje“):** relácia – názvy
+    /// v menu hneď (pred párovaním); otvorený zoznam, ktorý sa hľadá, má prázdnu mriežku „Načítavam…“; nový výsledok
+    /// párovania s inými titulmi otvoreného zoznamu → `DoplnVerejny` (menu sa nemení – žiadne celé kreslenie), obnova
+    /// od vlákna len výrezmi; rovnaký výsledok nič; po celej knižnici sa prázdny zoznam skryje a otvorený už nečaká.
+    #[test]
+    fn h392_otvoreny_verejny_zoznam_sa_doplna() {
+        use crate::s3_parovanie::Sparovane;
+        use orchidea_lokalizacia::kalendar::Den;
+        use orchidea_tv::s3::tematicke::VolbyTematickych;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostDomovaS3, UdalostKniznice as UK};
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let den = Den::novy(2026, 12, 11);
+        let verejne = crate::s3_tematicke::skusky::skusobne();
+        r.tematicke = crate::s3_tematicke::TematickeS3::na_skusku(None, verejne, None, Some(den));
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        let v = r.sprava(SpravaS3::TematickeVolby { volby: VolbyTematickych::default() });
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce", "Zima"], "názvy hneď, ešte bez párovania");
+        // Zima z menu – zoznam sa hľadá
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::Tematicky(1), &mut v);
+        let f = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::PolozkyZoznamu { zoznam, filter } if zoznam == "verejny:ZIMA" => {
+                    Some(filter.clone())
+                }
+                _ => None,
+            })
+            .expect("žiadosť titulov");
+        let kniznica = |r: &RelaciaS3| match &r.obrazovka {
+            ObrazovkaS3::Kniznica(k) => (k.polozky().len(), k.doplna()),
+            _ => panic!("knižnica"),
+        };
+        assert_eq!(kniznica(&r), (0, true));
+        r.sprava(SpravaS3::TitulyZoznamu {
+            zoznam: "verejny:ZIMA".into(),
+            udalost: UK::Strana(f, Box::default()),
+        });
+        assert_eq!(kniznica(&r), (0, true), "prázdna mriežka – „Načítavam…“");
+        // rýchly výsledok z označení: Zima m1 (hľadá sa) → tituly znova; menu bez zmeny – nič celé
+        let rychly = Sparovane {
+            den: den.dni(),
+            kluc: 7,
+            zoznamy: vec![("VIANOCE".into(), Vec::new()), ("ZIMA".into(), vec!["m1".into()])],
+            hlada: vec!["VIANOCE".into(), "ZIMA".into()],
+        };
+        let v = r.sprava(SpravaS3::VerejneSparovane(rychly.clone()));
+        assert!(
+            v.prikazy.contains(&PrikazS3::DoplnVerejny { zoznam: "verejny:ZIMA".into() }),
+            "{:?}",
+            v.prikazy
+        );
+        assert_ne!(v.krok, KrokS3::Kresli, "menu sa nemení");
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce", "Zima"], "prázdne Vianoce sa ešte hľadajú");
+        assert!(v.zaznam.iter().any(|z| z.contains("tituly znova (0 → 1, hľadá sa)")), "{:?}", v.zaznam);
+        // obnova od vlákna – len výrezy
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}]}"#,
+        )
+        .unwrap();
+        let v = r.sprava(SpravaS3::TitulyZoznamu {
+            zoznam: "verejny:ZIMA".into(),
+            udalost: UK::Obnova(Box::new(strana.clone())),
+        });
+        assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
+        assert_eq!(kniznica(&r), (1, true));
+        assert_eq!(r.pamat_kniznic.tituly("verejny:ZIMA").map(|x| x.1.polozky.len()), Some(1));
+        // ten istý výsledok znova – nič
+        let v = r.sprava(SpravaS3::VerejneSparovane(rychly));
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::DoplnVerejny { .. })), "{:?}", v.prikazy);
+        // po celej knižnici: Vianoce prázdne – preč z menu; Zima m1, m2 – tituly znova, už sa nehľadá
+        let cely = Sparovane {
+            den: den.dni(),
+            kluc: 7,
+            zoznamy: vec![("VIANOCE".into(), Vec::new()), ("ZIMA".into(), vec!["m1".into(), "m2".into()])],
+            hlada: Vec::new(),
+        };
+        let v = r.sprava(SpravaS3::VerejneSparovane(cely));
+        assert!(v.prikazy.contains(&PrikazS3::DoplnVerejny { zoznam: "verejny:ZIMA".into() }));
+        assert!(v.zaznam.iter().any(|z| z.contains("tituly znova (1 → 2)")), "{:?}", v.zaznam);
+        assert_eq!(r.tematicke.nadpisy(), ["Zima"]);
+        assert_eq!(kniznica(&r), (1, false), "už sa nehľadá");
+        assert!(r.pamat_kniznic.tituly("verejny:ZIMA").is_none(), "staré tituly z pamäte relácie preč");
+    }
+
     /// **H181 D1:** zber na pozadí nejde v teple, počas filmu (aj IPTV či LÝRA – Domov bez obrazovky) ani bez pokoja
     /// 2 s po príkaze relácie či klávese; potom menšia strana (100).
     #[test]
@@ -27014,8 +27376,10 @@ mod skusky {
         let v = r.sprava(SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy)));
         assert_eq!(v.krok, KrokS3::Nic, "Moje zoznamy blok nemenia");
         let v = r.sprava(SpravaS3::TematickeVolby { volby: VolbyTematickych::default() });
-        assert_eq!(v.krok, KrokS3::Nic, "bez párovania blok ešte nie je");
-        // párovanie z vlákna: Vianoce 0 titulov v knižnici, Zima 2 → v menu len Zima; potom aj Vianoce
+        // H392 (vlastník 23. 12. 19:40): názvy zoznamov hneď – blok aj pred párovaním (zoznamy sa hľadajú)
+        assert_eq!(v.krok, KrokS3::Kresli, "názvy hneď – celé kreslenie");
+        assert_eq!(r.tematicke.nadpisy(), ["Vianoce", "Zima"]);
+        // párovanie z vlákna (celá knižnica): Vianoce 0 titulov v knižnici, Zima 2 → v menu len Zima; potom aj Vianoce
         let sparovane = |vianoce: usize| Sparovane {
             den: den.dni(),
             kluc: 7,
@@ -27023,9 +27387,10 @@ mod skusky {
                 ("VIANOCE".into(), (0..vianoce).map(|i| format!("v{i}")).collect()),
                 ("ZIMA".into(), vec!["m1".into(), "m2".into()]),
             ],
+            hlada: Vec::new(),
         };
         let v = r.sprava(SpravaS3::VerejneSparovane(sparovane(0)));
-        assert_eq!(v.krok, KrokS3::Kresli, "blok sa objavil – celé kreslenie");
+        assert_eq!(v.krok, KrokS3::Kresli, "prázdne Vianoce po celej knižnici preč – celé kreslenie");
         assert_eq!(r.tematicke.nadpisy(), ["Zima"]);
         let v = r.sprava(SpravaS3::VerejneSparovane(sparovane(1)));
         let riadok = v.zaznam.iter().find(|z| z.starts_with("S3: tematické zoznamy")).unwrap();

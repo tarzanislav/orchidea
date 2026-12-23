@@ -78,6 +78,15 @@ impl ObdobieZoznamu {
         }
     }
 
+    /// **H392 (vlastník 23. 12. 19:40 – názvy zoznamov hneď):** platí obdobie v deň `den`? Bez času zo siete (`None`)
+    /// platia len stále zoznamy – sezónne pribudnú, keď čas príde.
+    pub fn plati_v(self, den: Option<Den>) -> bool {
+        match den {
+            Some(d) => self.plati(d),
+            None => self == ObdobieZoznamu::Stale,
+        }
+    }
+
     /// Jarné prázdniny bez termínov pre deň `den` – posledné známe skončili pred viac ako 300 dňami (zo starého
     /// školského roka; nové doplní A po pokynoch ministerstiev – kontrola H210 d5).
     pub fn bez_terminov(self, den: Option<Den>) -> bool {
@@ -728,13 +737,10 @@ pub enum StavPravidla {
 }
 
 /// Zoznam patrí do menu v deň `den` (bez ohľadu na knižnicu): nie je skrytý, má tituly, je zapnutý a obdobie platí.
-/// Len takým zoznamom hostiteľ hľadá tituly v knižnici (chladný systém – mimo obdobia nič).
+/// Len takým zoznamom hostiteľ hľadá tituly v knižnici (chladný systém – mimo obdobia nič). **H392:** bez času zo siete
+/// (`den` = `None`) len stále zoznamy ([`ObdobieZoznamu::plati_v`]).
 pub fn v_obdobi(z: &VerejnyZoznam, den: Option<Den>, volby: &VolbyTematickych) -> bool {
-    volby.blok
-        && !z.skryty
-        && !z.tituly.is_empty()
-        && volby.zapnuty(&z.kluc())
-        && den.is_some_and(|d| z.obdobie.plati(d))
+    volby.blok && !z.skryty && !z.tituly.is_empty() && volby.zapnuty(&z.kluc()) && z.obdobie.plati_v(den)
 }
 
 /// Stav zoznamu `z` v deň `den`; `v_kniznici` = počet titulov v knižnici (`None` = ešte nevedno).
@@ -742,7 +748,7 @@ pub fn stav_zoznamu(z: &VerejnyZoznam, v_kniznici: Option<usize>, den: Option<De
     if z.obdobie.bez_terminov(den) {
         return StavPravidla::BezTerminov;
     }
-    if !den.is_some_and(|d| z.obdobie.plati(d)) {
+    if !z.obdobie.plati_v(den) {
         return StavPravidla::MimoObdobia;
     }
     match v_kniznici {
@@ -772,9 +778,22 @@ pub fn aktivne(
     volby: &VolbyTematickych,
     j: Jazyk,
 ) -> Vec<AktivnyZoznam> {
+    aktivne_v_menu(zoznamy, |i| v_kniznici(i).is_some_and(|n| n > 0), den, volby, j)
+}
+
+/// **H392 (vlastník 23. 12. 19:40: „Názvy zoznamov nech ukáže hneď a potom tam priradí jednotlivé položky“):**
+/// tematické zoznamy v menu ako [`aktivne`], ale o tom, či zoznam s indexom `i` do menu patrí, rozhodne hostiteľ
+/// (`v_menu(i)` – napr. má titul v knižnici **alebo sa ešte hľadá**; prázdny zoznam po úplnom spárovaní nie).
+pub fn aktivne_v_menu(
+    zoznamy: &[VerejnyZoznam],
+    v_menu: impl Fn(usize) -> bool,
+    den: Option<Den>,
+    volby: &VolbyTematickych,
+    j: Jazyk,
+) -> Vec<AktivnyZoznam> {
     let (mut sezonne, mut stale): (Vec<AktivnyZoznam>, Vec<AktivnyZoznam>) = (Vec::new(), Vec::new());
     for (i, z) in zoznamy.iter().enumerate() {
-        if v_obdobi(z, den, volby) && v_kniznici(i).is_some_and(|n| n > 0) {
+        if v_obdobi(z, den, volby) && v_menu(i) {
             let je_stale = z.obdobie == ObdobieZoznamu::Stale;
             let a =
                 AktivnyZoznam { zoznam: i, id: z.id(), nadpis: z.nadpis_v(j).to_string(), stale: je_stale };
@@ -1189,6 +1208,31 @@ mod skusky {
         assert_eq!(pocty_v_menu(2, 2), (2, 2));
         assert_eq!(pocty_v_menu(9, 0), (5, 0));
         assert_eq!(pocty_v_menu(3, 9), (0, 5));
+    }
+
+    /// **H392 (vlastník 23. 12. 19:40 – názvy zoznamov hneď):** o mieste v menu rozhodne hostiteľ (aj zoznam, ktorý sa
+    /// ešte hľadá); bez času zo siete len stále zoznamy – sezónne pribudnú s časom; stav v Nastaveniach rovnako.
+    #[test]
+    fn h392_bez_casu_len_stale_a_v_menu_aj_hladane() {
+        let z = verejne_z_textov(
+            "ZIMA | Zima | 1.12.–jar-1\nZLATY-FOND-CZ-SK | ZLATÝ FOND CZ/SK | stále\nLETO | Leto | leto–jesen-1\n",
+            |_| Some("film | tmdb:1 | imdb:- | A | 2000\n"),
+        )
+        .viditelne();
+        let v = VolbyTematickych::default();
+        // hostiteľ: všetky v menu (ešte sa hľadajú) – v decembri Zima a stály; bez času len stály
+        assert_eq!(
+            nadpisy(&aktivne_v_menu(&z, |_| true, den(2026, 12, 23), &v, Jazyk::Sk)),
+            ["Zima", "ZLATÝ FOND CZ/SK"]
+        );
+        assert_eq!(nadpisy(&aktivne_v_menu(&z, |_| true, None, &v, Jazyk::Sk)), ["ZLATÝ FOND CZ/SK"]);
+        assert_eq!(nadpisy(&aktivne_v_menu(&z, |i| i == 0, den(2026, 12, 23), &v, Jazyk::Sk)), ["Zima"]);
+        assert!(ObdobieZoznamu::Stale.plati_v(None) && !z[0].obdobie.plati_v(None));
+        assert!(v_obdobi(&z[1], None, &v) && !v_obdobi(&z[0], None, &v));
+        // pôvodné `aktivne` (počty) bez zmeny – bez času aj tu len stály
+        assert_eq!(nadpisy(&aktivne(&z, |_| Some(2), None, &v, Jazyk::Sk)), ["ZLATÝ FOND CZ/SK"]);
+        assert_eq!(stav_zoznamu(&z[1], None, None), StavPravidla::Hlada);
+        assert_eq!(stav_zoznamu(&z[0], None, None), StavPravidla::MimoObdobia);
     }
 
     /// **H352:** nadpis s prekladmi `ROZPRÁVKY [cs: POHÁDKY]` – zátvorka bez kódu jazyka patrí k nadpisu, limit 40

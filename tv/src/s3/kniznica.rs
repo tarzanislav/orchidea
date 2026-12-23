@@ -391,6 +391,11 @@ pub enum UdalostKniznice {
     Mazanie(PriebehMazania),
     /// **H248:** titulov zoznamu na serveri spolu (aj pozreté, ktoré Obľúbené skrývajú) – počet v potvrdení
     VsetkychVZozname(usize),
+    /// **H392 (vlastník 23. 12. 19:40: „ak by náhodou používateľ zašiel skôr na ten zoznam, tak nech sa to priebežne
+    /// tam aktualizuje“):** novšie tituly zoznamu od hostiteľa (verejný zoznam sa ešte páruje s knižnicou) –
+    /// nahradia doterajšie: zameraný titul ostane zameraný a na tom istom rade obrazovky, prekreslí sa len zmenená
+    /// časť mriežky (od prvej zmenenej karty; zmena mimo obrazovky – len posuvník). Kým čaká prvá strana, nič.
+    Obnova(Box<StranaPoloziek>),
 }
 
 /// **H207 (vlastník 10. 12. 18:40):** krajiny vždy hore v zozname Krajina pôvodu (za najčastejšie pozeranými);
@@ -538,6 +543,9 @@ pub struct KniznicaS3 {
     /// **H190 D1, D2, D4:** tituly zoznamu Obľúbených (z ľavého menu aj z Mojich zoznamov) – odobratý titul zmizne
     /// hneď (bez nového načítania), prázdny zoznam s radou, ako pridať
     zoznam_oblubenych: bool,
+    /// **H392:** tituly zoznamu sa ešte dopĺňajú (verejný zoznam – hostiteľ ho páruje s knižnicou): prázdny zoznam
+    /// ukáže „Načítavam…“, nie „Nič sa nenašlo.“ ([`Self::nastav_doplna`])
+    doplna: bool,
     /// **H172b:** šablóny filtrov (Moje filtre) – od hostiteľa
     sablony: Vec<SablonaFiltrov>,
     /// **H207:** jazyk rozhrania od hostiteľa – poradie krajín podľa abecedy (a skok na písmeno) v ňom
@@ -764,6 +772,7 @@ impl KniznicaS3 {
             nahodne_pri_otvoreni: None,
             rezim_nahodny: false,
             zoznam_oblubenych: false,
+            doplna: false,
             sablony: Vec::new(),
             stav_nahodneho: StavNahodneho::Prazdny,
             do_mriezky: false,
@@ -1048,6 +1057,27 @@ impl KniznicaS3 {
     /// **H190:** je to zoznam Obľúbených ([`Self::nastav_zoznam_oblubenych`]).
     pub fn je_zoznam_oblubenych(&self) -> bool {
         self.zoznam_oblubenych
+    }
+
+    /// **H392 (vlastník 23. 12. 19:40):** tituly zoznamu sa ešte dopĺňajú (hostiteľ páruje verejný zoznam
+    /// s knižnicou) – kým je zoznam úplne prázdny, mriežka ukáže „Načítavam…“ (ten istý text ako pri čakaní na
+    /// server), inak „Nič sa nenašlo.“. Prekreslí sa len oblasť mriežky a len keď je prázdna a stav sa zmenil.
+    pub fn nastav_doplna(&mut self, doplna: bool) -> AkciaS3 {
+        if self.doplna == doplna {
+            return AkciaS3::Nic;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.doplna = doplna;
+        if self.polozky.is_empty() && self.zoznam.is_some() {
+            AkciaS3::Prekresli(self.oblast_mriezky())
+        } else {
+            AkciaS3::Nic
+        }
+    }
+
+    /// **H392:** tituly zoznamu sa ešte dopĺňajú ([`Self::nastav_doplna`]).
+    pub fn doplna(&self) -> bool {
+        self.doplna
     }
 
     /// **H248:** otvorené okno Vymazať všetko (potvrdenie alebo priebeh) – klávesy patria jemu (hostiteľ vtedy
@@ -1736,6 +1766,97 @@ impl KniznicaS3 {
         AkciaS3::Prekresli(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, H))
     }
 
+    /// **H392:** mriežka od radu `rad` (na obrazovke) po spodok obrazovky – karty s rámikom a textami.
+    fn rozsah_od_radu(&self, rad: usize) -> Obdlznik {
+        let m = self.oblast_mriezky();
+        let y = (self.stlpec(rad * self.roz.stlpcov.max(1)).y - 56.0).max(m.y);
+        Obdlznik::novy(m.x, y, m.w, (m.y + m.h - y).max(1.0))
+    }
+
+    /// **H392:** posuvník vpravo od mriežky (celá výška mriežky).
+    fn rozsah_posuvnika(&self) -> Obdlznik {
+        let w = self.stupnica.rozmer(prvky_tv::SIRKA_POSUVNIKA);
+        let m = self.roz.mriezka;
+        Obdlznik::novy(pravy(&self.stupnica) - w - 4.0, m.y - 4.0, w + 8.0, m.h + 8.0)
+    }
+
+    /// **H392 – novšie tituly zoznamu od hostiteľa** ([`UdalostKniznice::Obnova`]): nahradia doterajšie bez straty
+    /// zamerania – zameraný titul (podľa id) ostane zameraný a na tom istom rade obrazovky (mriežka sa posunie len
+    /// o toľko, o koľko sa titul posunul); zmizol → zameranie na tom istom mieste. Prekreslí sa len zmena: od prvej
+    /// zmenenej karty po spodok (zmena mimo obrazovky – len posuvník, žiadna – nič). Kým čaká strana (prvá odpoveď
+    /// ešte nebola), nič – príde s novšími titulmi.
+    fn obnov_tituly(&mut self, s: StranaPoloziek) -> AkciaS3 {
+        if self.zoznam.is_none() || self.rezim_nahodny || self.caka.is_some() || self.pripravena.is_some() {
+            return AkciaS3::Nic;
+        }
+        let nove = s.polozky;
+        if nove == self.polozky && self.kurzor == s.dalsi_kurzor {
+            return AkciaS3::Nic;
+        }
+        let n = self.roz.stlpcov.max(1);
+        let prvy_zmeneny = self
+            .polozky
+            .iter()
+            .zip(&nove)
+            .position(|(a, b)| a != b)
+            .unwrap_or(self.polozky.len().min(nove.len()));
+        let radov_pred = self.polozky.len().div_ceil(n) + usize::from(self.kurzor.is_some());
+        let prvy_rad_pred = self.prvy_rad;
+        let zamerane = match self.zona {
+            ZonaKniznice::Mriezka(i) => Some((i, self.polozky.get(i).map(|p| p.id.clone()))),
+            _ => None,
+        };
+        let v_mriezke_pred = zamerane.is_some();
+        self.polozky = nove;
+        self.koniec = s.dalsi_kurzor.is_none();
+        self.kurzor = s.dalsi_kurzor;
+        match zamerane {
+            Some(_) if self.polozky.is_empty() => {
+                self.zona = ZonaKniznice::Hlavicka(0);
+                self.prvy_rad = 0;
+            }
+            Some((i, id)) => {
+                let j = id
+                    .and_then(|id| self.polozky.iter().position(|p| p.id == id))
+                    .unwrap_or_else(|| i.min(self.polozky.len() - 1));
+                // ten istý rad obrazovky – mriežka sa posunie o toľko radov, o koľko sa zameraný titul posunul
+                if j / n != i / n {
+                    self.prvy_rad = (self.prvy_rad + j / n).saturating_sub(i / n);
+                }
+                self.zameraj_kartu(j);
+            }
+            // tituly zoznamu nemajú hlavičku na zameranie – prvá karta (ako pri strane)
+            None if matches!(self.zona, ZonaKniznice::Hlavicka(_)) && !self.polozky.is_empty() => {
+                self.zameraj_kartu(0)
+            }
+            None => {}
+        }
+        self.zameraj_po_vstupe();
+        // H57: časti – mriežka od prvej zmenenej karty na obrazovke, posuvník, pás hlavičky pri zmene zóny zamerania
+        // (nie spoločný obdĺžnik cez celú obrazovku)
+        let mut casti: Vec<Obdlznik> = Vec::new();
+        if self.prvy_rad != prvy_rad_pred {
+            casti.push(self.oblast_mriezky());
+        } else {
+            let radov = self.polozky.len().div_ceil(n) + usize::from(self.kurzor.is_some());
+            let rad = (prvy_zmeneny / n).max(self.prvy_rad);
+            if rad <= self.prvy_rad + self.radov_na_obrazovke() {
+                casti.push(self.rozsah_od_radu(rad));
+            }
+            if radov != radov_pred {
+                casti.push(self.rozsah_posuvnika());
+            }
+        }
+        if v_mriezke_pred != matches!(self.zona, ZonaKniznice::Mriezka(_)) {
+            casti.push(self.pas_hlavicky());
+        }
+        let Some(spolu) = casti.iter().copied().reduce(|a, b| a.spoj(&b)) else { return AkciaS3::Nic };
+        if casti.len() > 1 {
+            self.casti = casti;
+        }
+        AkciaS3::Prekresli(spolu)
+    }
+
     /// Panel vpravo nad mriežkou (pod hlavičkou až po spodok bezpečnej plochy), výška riadku a vnútorný okraj.
     fn rozmer_panela(&self) -> (Obdlznik, f32, f32) {
         let st = &self.stupnica;
@@ -2157,6 +2278,7 @@ impl KniznicaS3 {
                 self.vsetkych_v_zozname = Some(n);
                 AkciaS3::Nic
             }
+            UdalostKniznice::Obnova(s) => self.obnov_tituly(*s),
             UdalostKniznice::StavNahodneho(stav) => {
                 if !self.rezim_nahodny || self.stav_nahodneho == stav {
                     return AkciaS3::Nic;
@@ -3065,7 +3187,11 @@ impl KniznicaS3 {
                 "s3.kniznica.chyba"
             } else if self.zalozka == Zalozka::Hladat && self.hladaj.trim().is_empty() {
                 "s3.kniznica.napiste"
-            } else if self.caka.is_some() || self.pripravena.is_some() {
+            } else if self.caka.is_some()
+                || self.pripravena.is_some()
+                || (self.doplna && self.zoznam.is_some())
+            {
+                // H392: verejný zoznam sa ešte dopĺňa – „Načítavam…“ (nie „Nič sa nenašlo.“)
                 "s3.detail.nacitavam"
             } else if self.zoznam_oblubenych {
                 // H190 D2: prázdne Obľúbené s radou, ako ich pridať

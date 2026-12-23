@@ -1919,3 +1919,129 @@ fn pamat_plagaty_len_v_okne_a_uvolnenie() {
     dodaj_plagaty(&mut s);
     assert!(pred == s.kresli(&v, 1.0).p, "po uvoľnení a dodaní iný obraz");
 }
+
+/// **H392:** každý bod, ktorý sa medzi `pred` a `po` zmenil, leží v oblasti `a` (a v niektorej časti `casti`, keď ich
+/// knižnica dala) – prekreslí sa len zmena.
+fn zmeny_len_v_oblasti<T: PartialEq>(
+    pred: &[T],
+    po: &[T],
+    sirka: usize,
+    a: &AkciaS3,
+    casti: &[orchidea_tv::navigacia::Obdlznik],
+    co: &str,
+) -> usize {
+    let mut zmenenych = 0;
+    for (i, (x, y)) in pred.iter().zip(po).enumerate() {
+        if x != y {
+            zmenenych += 1;
+            let (bx, by) = ((i % sirka) as f32 + 0.5, (i / sirka) as f32 + 0.5);
+            let dnu = |o: &orchidea_tv::navigacia::Obdlznik| {
+                bx >= o.x && bx <= o.x + o.w && by >= o.y && by <= o.y + o.h
+            };
+            match a {
+                AkciaS3::Prekresli(o) if dnu(o) && (casti.is_empty() || casti.iter().any(dnu)) => {}
+                _ => panic!("{co}: bod {bx},{by} zmenený mimo {a:?} (časti {casti:?})"),
+            }
+        }
+    }
+    zmenenych
+}
+
+/// **H392 (vlastník 23. 12. 19:40):** verejný zoznam, ktorý sa ešte dopĺňa (hostiteľ ho páruje s knižnicou) –
+/// prázdna mriežka ukáže „Načítavam…“ (ten istý obraz ako pri čakaní na server), nie „Nič sa nenašlo.“; prekreslí sa
+/// len mriežka; s titulmi stav dopĺňania obraz nemení.
+#[test]
+fn h392_doplna_prazdny_zoznam_nacitavam() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let caka = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "verejny:ZIMA", "Zima");
+    let obraz_caka = caka.kresli(&v, 1.0).p;
+    let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "verejny:ZIMA", "Zima");
+    odpovedz(&mut s, 0, None);
+    assert!(!s.doplna());
+    let nic = s.kresli(&v, 1.0).p;
+    assert!(nic.body != obraz_caka.body, "prázdny zoznam – „Nič sa nenašlo.“");
+    let a = s.nastav_doplna(true);
+    assert!(matches!(a, AkciaS3::Prekresli(_)), "{a:?}");
+    let doplna = s.kresli(&v, 1.0).p;
+    assert!(doplna.body == obraz_caka.body, "dopĺňa sa – „Načítavam…“ ako pri čakaní na server");
+    assert!(zmeny_len_v_oblasti(&nic.body, &doplna.body, nic.sirka, &a, &[], "dopĺňa sa") > 0);
+    assert_eq!(s.nastav_doplna(true), AkciaS3::Nic, "bez zmeny nič");
+    let a = s.nastav_doplna(false);
+    assert!(s.kresli(&v, 1.0).p.body == nic.body && matches!(a, AkciaS3::Prekresli(_)));
+    let mut t = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "verejny:ZIMA", "Zima");
+    odpovedz(&mut t, 5, None);
+    assert_eq!(t.nastav_doplna(true), AkciaS3::Nic, "s titulmi – obraz ten istý");
+}
+
+/// **H392 (vlastník 23. 12. 19:40: „ak by náhodou používateľ zašiel skôr na ten zoznam, tak nech sa to priebežne tam
+/// aktualizuje“):** obnova titulov otvoreného zoznamu ([`UdalostKniznice::Obnova`]) – prvé tituly do prázdneho
+/// zoznamu (zameranie na prvý), nové pred zameraným titulom: zameraný ostane zameraný a **na tom istom mieste
+/// obrazovky**, zmenené body len v oblasti, ktorú knižnica vráti (mriežka od prvej zmeny, posuvník); tituly mimo
+/// obrazovky len posuvník; rovnaké tituly nič; zameraný titul zmizol – zameranie na tom istom mieste; kým čaká prvá
+/// strana, nič.
+#[test]
+fn h392_obnova_zoznamu_bez_straty_zamerania() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let st = StupnicaTv::REFERENCNA;
+    let obnova = |polozky: Vec<lyra_s3::typy::SuhrnPolozky>| {
+        UdalostKniznice::Obnova(Box::new(lyra_s3::typy::StranaPoloziek { polozky, dalsi_kurzor: None }))
+    };
+    let tituly = |seria: &str, od: usize, n: usize| ukazka::strana_s3(seria, od, n, None).polozky;
+    // kým čaká prvá strana – nič (príde s novšími titulmi)
+    let mut c = KniznicaS3::zoznamu(st, "verejny:ZIMA", "Zima");
+    assert_eq!(c.udalost(obnova(tituly("z", 0, 3))), AkciaS3::Nic);
+    assert!(c.polozky().is_empty());
+    // prázdny zoznam (dopĺňa sa) → prvé tituly: zameranie na prvú kartu
+    let mut s = KniznicaS3::zoznamu(st, "verejny:ZIMA", "Zima");
+    odpovedz(&mut s, 0, None);
+    s.nastav_doplna(true);
+    let mut pred = s.kresli(&v, 1.0).p;
+    let krok = |s: &mut KniznicaS3,
+                pred: &mut orchidea_pismo::Platno,
+                polozky: Vec<lyra_s3::typy::SuhrnPolozky>,
+                co: &str| {
+        let a = s.udalost(obnova(polozky));
+        let po = s.kresli(&v, 1.0).p;
+        let n = zmeny_len_v_oblasti(&pred.body, &po.body, po.sirka, &a, s.casti_prekreslenia(), co);
+        *pred = po;
+        (a, n)
+    };
+    let (a, n) = krok(&mut s, &mut pred, tituly("z", 0, 40), "prvé tituly");
+    assert!(matches!(a, AkciaS3::Prekresli(_)) && n > 0);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    // zameranie na druhý rad, potom tri nové tituly na začiatku zoznamu
+    let (stlpcov, _) = s.rozmer_mriezky();
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Vpravo);
+    pred = s.kresli(&v, 1.0).p;
+    let zamerany = s.zamerany_titul().unwrap().id.clone();
+    let miesto = s.karty_na_obrazovke().into_iter().find(|x| x.0 == zamerany).unwrap().1;
+    let mut nove = tituly("n", 0, 3);
+    nove.extend(tituly("z", 0, 40));
+    let (a, _) = krok(&mut s, &mut pred, nove.clone(), "nové na začiatku");
+    assert!(matches!(a, AkciaS3::Prekresli(_)));
+    assert_eq!(s.zamerany_titul().map(|t| t.id.as_str()), Some(zamerany.as_str()), "zameraný titul ostal");
+    let ZonaKniznice::Mriezka(i) = s.zameranie() else { panic!("mriežka") };
+    assert_eq!(i, stlpcov + 1 + 3);
+    let teraz = s.karty_na_obrazovke().into_iter().find(|x| x.0 == zamerany).unwrap().1;
+    assert_eq!(teraz.y, miesto.y, "ten istý rad obrazovky");
+    // rovnaké tituly – nič
+    let (a, n) = krok(&mut s, &mut pred, nove.clone(), "rovnaké");
+    assert_eq!((a, n), (AkciaS3::Nic, 0));
+    // tituly pribudli na konci, ďaleko pod obrazovkou – len posuvník
+    let mut dlhy = nove.clone();
+    dlhy.extend(tituly("d", 0, 200));
+    let (a, _) = krok(&mut s, &mut pred, dlhy.clone(), "na konci");
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.w < 100.0, "len posuvník: {o:?}");
+    assert_eq!(s.zamerany_titul().map(|t| t.id.as_str()), Some(zamerany.as_str()));
+    // zameraný titul zmizol (zo servera vyradený) – zameranie na tom istom mieste
+    let bez: Vec<_> = dlhy.iter().filter(|p| p.id != zamerany).cloned().collect();
+    let (a, _) = krok(&mut s, &mut pred, bez, "zameraný zmizol");
+    assert!(matches!(a, AkciaS3::Prekresli(_)));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(i));
+    assert_ne!(s.zamerany_titul().map(|t| t.id.as_str()), Some(zamerany.as_str()));
+    // všetko preč – prázdna mriežka, zameranie mimo mriežky
+    let (_, n) = krok(&mut s, &mut pred, Vec::new(), "prázdne");
+    assert!(n > 0 && s.polozky().is_empty() && !matches!(s.zameranie(), ZonaKniznice::Mriezka(_)));
+}
