@@ -419,6 +419,19 @@ pub struct Zaznam {
 const HLAVICKA_ZOZNAMU: &str =
     "# súbor | id | bajtov | odtlačok | autor | licencia | názov | rok | zdroj | odkaz";
 
+/// **H386 – licencie v ZOZNAM.TXT:** pri každom obrázku autor, licencia a odkaz na pôvodné dielo (stĺpce vyššie);
+/// v hlavičke **vyznačenie zmien** (CC BY, CC BY-SA: „indicate if changes were made“) – každý obrázok je zmenšený
+/// a znova uložený ako JPEG, fotky na celú obrazovku sú navyše orezané na 16 : 9 – a že obrázky **nie sú** pod
+/// licenciou kódu ORCHIDEA (Apache-2.0, súbor NOTICE). Riadky `#` rozbor preskočí – staršie verzie aj zipy platia.
+pub const POZNAMKA_ZOZNAMU: &str = "\
+# Úprava: každý obrázok je zmenšený na najviac 1920 × 1080 bodov a uložený ako JPEG; fotky na celú obrazovku sú
+# orezané na pomer 16 : 9 (stred), umelecké diela sú celé bez orezu. Pôvodné dielo je na odkaze v poslednom stĺpci.
+# Licencia: každý obrázok má vlastnú licenciu (stĺpec licencia; autor a odkaz pri ňom) – CC0, voľné dielo, CC BY
+# alebo CC BY-SA. Obrázky nie sú súčasťou ORCHIDEA ani pod jej licenciou Apache-2.0.
+# Changes: each image was resized to at most 1920 × 1080 pixels and re-encoded as JPEG; full-screen photos were
+# cropped to 16 : 9 (centre), artworks are shown whole. Each image keeps its own licence (column licencia) and is
+# not covered by the Apache-2.0 licence of ORCHIDEA.";
+
 impl Zaznam {
     fn riadok(&self) -> String {
         let p = &self.polozka;
@@ -501,10 +514,11 @@ impl Zoznam {
     }
 
     pub fn text(&self, nadpis: &str) -> String {
-        let mut s = format!(
-            "# ORCHIDEA – šetrič „{}“ – obrázky z voľných zdrojov\n{HLAVICKA_ZOZNAMU}\n",
-            pole(nadpis)
-        );
+        let mut s = format!("# ORCHIDEA – šetrič „{}“ – obrázky z voľných zdrojov\n", pole(nadpis));
+        s += POZNAMKA_ZOZNAMU;
+        s.push('\n');
+        s += HLAVICKA_ZOZNAMU;
+        s.push('\n');
         for z in &self.zaznamy {
             s += &z.riadok();
             s.push('\n');
@@ -1641,6 +1655,49 @@ mod skusky {
             rozober_baliky("a | a | b | c | commons | cele | 10 | x").unwrap()[0].zobrazenie
                 == Zobrazenie::Cele
         );
+    }
+
+    /// **H386:** zo zabudovaných balíkov sú vynechané kategórie fotiek moderných sôch (sloboda panorámy nie je
+    /// istá); ZOZNAM.TXT má v hlavičke vyznačenie zmien a licenciu (CC BY, CC BY-SA) a rozbor ju preskočí.
+    #[test]
+    fn h386_bez_modernych_soch_a_vyznacenie_zmien() {
+        for b in baliky() {
+            for p in &b.parametre {
+                assert!(
+                    !p.contains("Statues in Bratislava") && !p.contains("Sculptures in Slovakia"),
+                    "{}: {p}",
+                    b.meno
+                );
+            }
+        }
+        let umenie = balik("slovenske-umenie").unwrap();
+        assert!(
+            umenie.parametre.iter().any(|p| p == "commons:Sculptures by Alojz Rigele"),
+            "staré diela ostali"
+        );
+        let z = Zoznam {
+            zaznamy: vec![Zaznam {
+                subor: "0123456789abcdef.jpg".into(),
+                bajtov: 3,
+                odtlacok: "b3:00".into(),
+                polozka: Polozka {
+                    id: "commons:File:A.jpg".into(),
+                    autor: "Eva".into(),
+                    licencia: Some(Licencia::Cc0),
+                    odkaz: "https://commons.wikimedia.org/wiki/File:A.jpg".into(),
+                    ..Default::default()
+                },
+            }],
+        };
+        let t = z.text("Slovensko");
+        assert!(
+            t.contains("# Úprava: každý obrázok je zmenšený") && t.contains("orezané na pomer 16 : 9"),
+            "{t}"
+        );
+        assert!(t.contains("nie sú súčasťou ORCHIDEA ani pod jej licenciou Apache-2.0"), "{t}");
+        assert!(t.lines().filter(|r| !r.starts_with('#')).count() == 1, "poznámka je len v riadkoch #");
+        assert_eq!(Zoznam::z_textu(&t), z, "rozbor poznámku preskočí – zoznam sa nezmení");
+        assert!(POZNAMKA_ZOZNAMU.lines().all(|r| r.starts_with("# ") && r.chars().count() <= 118));
     }
 
     /// **H240 – filter licencií:** CC0, voľné dielo, CC BY, CC BY-SA (aj IGO a národné verzie) áno; NC, ND,
