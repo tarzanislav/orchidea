@@ -5609,6 +5609,29 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H380 (vlastník 23. 12. 14:26–14:27: po reštarte sa zoznamy ukázali až 10–15 s po otvorení Kinovny – výsledok
+    /// z karty sa čítal až v kroku párovania, teda až po pokoji 15 s a sieti):** pri štarte vlákna S3 (štart Domova)
+    /// hneď voľby tematických zoznamov a výsledok párovania z karty do pamäte procesu – relácia S3 ich má pri
+    /// otvorení v prvom vykreslení. Len čítanie karty, bez siete; podmienky párovania platia len pre nové párovanie.
+    fn priprav_tematicke(&mut self) {
+        if !self.parovanie_zapnute {
+            return;
+        }
+        // chyba karty – relácia sa na voľby opýta sama (`TematickeVolby`), ako doteraz
+        if let Ok(v) = self.m.otvor().and_then(|o| crate::s3_tematicke::citaj_volby(o.priecinok())) {
+            (self.pamat_volieb)(&v);
+            self.parovanie_volby = Some(v);
+        }
+        self.nacitaj_parovanie();
+        if let Some(s) = self.parovanie.vysledok().cloned() {
+            (self.pamat_sparovanych)(Some(&s));
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: verejné zoznamy – výsledok z karty pripravený pri štarte ({})",
+                s.popis()
+            )));
+        }
+    }
+
     /// **H380 (posudok B3/N4):** výsledok párovania relácii a do pamäte procesu (ďalšia relácia S3 ho má, aj keď
     /// teraz žiadna nie je otvorená).
     fn posli_sparovane(&self, s: crate::s3_parovanie::Sparovane) {
@@ -6521,6 +6544,9 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             poradie,
             pamat_kniznic,
         );
+        // H380 (vlastník 23. 12. 14:27): zoznamy z karty v pamäti procesu už pri štarte Domova – prvá relácia S3 ich
+        // má v prvom vykreslení
+        v.priprav_tematicke();
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
@@ -6747,6 +6773,9 @@ struct VlaknoS3<M> {
     /// relácia nie je otvorená (obrazovka bez relácie pustí len riadky záznamu; [`crate::s3_tematicke::pamat_sparovanych`],
     /// v skúškach nič – súbežné skúšky by sa ovplyvnili); `None` = iný server či odhlásenie
     pamat_sparovanych: fn(Option<&crate::s3_parovanie::Sparovane>),
+    /// **H380:** voľby tematických zoznamov z karty do pamäte procesu pri štarte vlákna
+    /// ([`crate::s3_tematicke::uloz_volby_do_pamate`]; v skúškach nič)
+    pamat_volieb: fn(&orchidea_tv::s3::tematicke::VolbyTematickych),
     /// **H338:** kedy vlákno naposledy obnovilo značku prvého párovania pre bránu Hýfy (`None` = značka nie je)
     priprava_znacka: Option<Instant>,
     /// **H217:** krajiny pôvodu zo zberača ([`crate::s3_krajiny`]) – stav zdieľaný s doplnkom klienta, priečinok
@@ -6941,6 +6970,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             parovanie_volby: None,
             parovanie_ciele: crate::s3_tematicke::ciele,
             pamat_sparovanych: if cfg!(test) { |_| {} } else { crate::s3_tematicke::pamat_sparovanych },
+            pamat_volieb: if cfg!(test) { |_| {} } else { crate::s3_tematicke::uloz_volby_do_pamate },
             priprava_znacka: None,
             krajiny: Default::default(),
             krajiny_priecinok: crate::s3_krajiny::priecinok_run(),
@@ -25930,8 +25960,23 @@ mod skusky {
             PORADIE_JAZYKOV,
             crate::s3_pamat::PamatKniznicS3::default(),
         );
-        v2.nacitaj_parovanie();
+        // H380 (vlastník 14:27): štart vlákna (štart Domova) bez relácie – výsledok aj voľby z karty hneď v pamäti
+        // procesu, bez siete a bez čakania na pokoj; relácia S3 ich má v prvom vykreslení
+        crate::s3_tematicke::pamat_sparovanych(None);
+        v2.parovanie_zapnute = true;
+        v2.pamat_sparovanych = crate::s3_tematicke::pamat_sparovanych;
+        v2.pamat_volieb = crate::s3_tematicke::uloz_volby_do_pamate;
+        v2.posledny_prikaz = Some(Instant::now());
+        v2.priprav_tematicke();
         assert_eq!(v2.parovanie.vysledok(), Some(&konecny), "ten istý server – výsledok z karty");
+        assert_eq!(crate::s3_tematicke::sparovane_v_pamati().as_ref(), Some(&konecny));
+        let t = crate::s3_tematicke::TematickeS3::z_pamate_procesu(
+            ciele_h214(Some(den), &Default::default()),
+            orchidea_tv::texty::Jazyk::Sk,
+            Some(Some(den)),
+        );
+        assert_eq!(t.nadpisy(), ["Zima"], "prvé vykreslenie relácie");
+        assert!(!t.treba_volby(), "voľby z karty už v pamäti – relácia sa nepýta");
         uloz_adresu_servera(&m, "http://10.0.0.6:8096").unwrap();
         let mut v3 = VlaknoS3::novy(
             m.clone(),

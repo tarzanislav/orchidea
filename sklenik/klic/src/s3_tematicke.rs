@@ -188,15 +188,25 @@ impl TematickeS3 {
             t.v_nastaveniach = false;
             return t;
         }
+        TematickeS3::z_pamate_procesu(verejne().viditelne(), crate::tv_obrazovka::jazyk_karty(), None)
+    }
+
+    /// Stav relácie z pamäte procesu (voľby a výsledok párovania – **H380:** pripravené vláknom S3 už pri štarte
+    /// Domova): blok v menu je hneď v prvom vykreslení. `pevny_den` – skúšky.
+    pub(crate) fn z_pamate_procesu(
+        zoznamy: Vec<tz::VerejnyZoznam>,
+        jazyk: orchidea_tv::texty::Jazyk,
+        pevny_den: Option<Option<Den>>,
+    ) -> TematickeS3 {
         let mut t = TematickeS3 {
-            zoznamy: verejne().viditelne(),
+            zoznamy,
             volby: volby_v_pamati(),
             sparovane: sparovane_v_pamati(),
             aktivne: Vec::new(),
             pamat_procesu: true,
-            pevny_den: None,
+            pevny_den,
             v_nastaveniach: true,
-            jazyk: crate::tv_obrazovka::jazyk_karty(),
+            jazyk,
         };
         t.aktivne = t.vypocitaj();
         t
