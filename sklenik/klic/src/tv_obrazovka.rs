@@ -1205,6 +1205,53 @@ pub(crate) fn hra_film() -> bool {
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
 const PLOCHA: (f32, f32) = (1920.0, 1080.0);
 
+/// **H378:** KLÍČ odovzdáva obrazovku s obrazovkou štartu na televízore (CLOSEFB) – hodnota premennej
+/// [`crate::start_obraz::PREMENNA_STARTU`] pre najbližší proces Domova ([`spusti_tv`]); `None` = bez nej.
+static START_PRE_DOMOV: Mutex<Option<String>> = Mutex::new(None);
+
+/// **H378:** (KLÍČ) obrazovka štartu ostala na televízore – Domov ju ukáže ako prvú; `None` = obrazovka bola čierna.
+pub fn obraz_startu_pre_domov(v: Option<String>) {
+    *START_PRE_DOMOV.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// **H378:** (Domov) obrazovka štartu sa do buffra kreslí len pri prvom otvorení obrazovky procesu.
+static START_POUZITY: AtomicBool = AtomicBool::new(false);
+
+/// **H378:** (Domov) obrazovka štartu od KLÍČA – pri prvom otvorení obrazovky procesu, ak ju KLÍČ nechal na TV.
+fn start_od_klica() -> Option<(crate::start_obraz::TextStartu, usize, Option<String>)> {
+    if START_POUZITY.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let v = std::env::var(crate::start_obraz::PREMENNA_STARTU).ok()?;
+    crate::start_obraz::z_premennej(&v)
+}
+
+/// **H378:** obrazovka štartu do buffra XRGB8888 (`w × h`, `riadok` bajtov) – pred ukázaním; iný formát nič.
+fn kresli_start_do(
+    pamat: &mut [u8],
+    riadok: usize,
+    w: u32,
+    h: u32,
+    format: u32,
+    start: &(crate::start_obraz::TextStartu, usize, Option<String>),
+) -> bool {
+    if format != crate::kms::XRGB8888 {
+        return false;
+    }
+    let (w, h) = (w as usize, h as usize);
+    let p = crate::start_obraz::nakresli(
+        w,
+        h,
+        start.0,
+        start.2.as_deref(),
+        start.1,
+        crate::start_obraz::FAZY.len(),
+        0,
+    );
+    prenes_do(pamat, riadok, w, h, &p, 0, 0);
+    true
+}
+
 /// H49: nastaví režim `ri` s rozhraním podľa ostrosti (Domov v plnom rozlíšení do Full HD, pri 4K podľa voľby) –
 /// keď ovládač zväčšenie roviny nedovolí (skúška nanečisto zlyhá), natívne 4K v mierke 2. Vráti nastavené rozhranie.
 fn nastav_s_rozhranim(
@@ -1212,6 +1259,7 @@ fn nastav_s_rozhranim(
     ri: usize,
     r: &crate::kms::Rezim,
     ostrost: OstrostRozhrania,
+    kresli: &mut crate::kms::KresliPredUkazanim,
 ) -> std::io::Result<nt::Rozhranie> {
     let mut chyba = std::io::Error::other("bez pokusu");
     let ovladac = kms.ovladac();
@@ -1228,7 +1276,7 @@ fn nastav_s_rozhranim(
                 continue;
             }
         }
-        match kms.nastav(ri, roz.kreslenie) {
+        match kms.nastav_s(ri, roz.kreslenie, kresli) {
             Ok(()) => return Ok(roz),
             Err(e) if roz.zvacsene => {
                 println!(
@@ -1259,6 +1307,15 @@ impl Obrazovka {
         let zaciatok = std::time::Instant::now();
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
         let karta = zaciatok.elapsed();
+        // H378: KLÍČ nechal na TV obrazovku štartu – do nového buffra najprv ona (pred ukázaním), potom Domov
+        let start = start_od_klica();
+        let pred = start.as_ref().and_then(|_| kms.rezim_jadra());
+        let mut predkreslene = false;
+        let mut kresli = |pamat: &mut [u8], riadok: usize, w: u32, h: u32, f: u32| {
+            if let Some(s) = start.as_ref() {
+                predkreslene = kresli_start_do(pamat, riadok, w, h, f, s);
+            }
+        };
         let rezimy = kms.rezimy();
         let doska_4k = doska_4k();
         let ostrost = ostrost_tv();
@@ -1272,7 +1329,7 @@ impl Obrazovka {
         let mut odkial = "";
         let mut rozhranie = None;
         if let Some(u) = ulozeny {
-            match nastav_s_rozhranim(&mut kms, u, &rezimy[u], ostrost) {
+            match nastav_s_rozhranim(&mut kms, u, &rezimy[u], ostrost, &mut kresli) {
                 Ok(roz) => {
                     ri = u;
                     odkial = " (z Nastavení)";
@@ -1287,7 +1344,7 @@ impl Obrazovka {
             Some(roz) => roz,
             None => {
                 let r = rezimy[ri];
-                match nastav_s_rozhranim(&mut kms, ri, &r, ostrost) {
+                match nastav_s_rozhranim(&mut kms, ri, &r, ostrost, &mut kresli) {
                     Ok(roz) => roz,
                     Err(e) => {
                         // H139 (D5): široký režim Domova (2560 × 1080) sa nenastavil – záloha Full HD, nie chyba
@@ -1300,7 +1357,7 @@ impl Obrazovka {
                             r.popis(),
                             rz.popis()
                         );
-                        let roz = nastav_s_rozhranim(&mut kms, z, &rz, ostrost)
+                        let roz = nastav_s_rozhranim(&mut kms, z, &rz, ostrost, &mut kresli)
                             .map_err(|e| format!("režim {}: {e}", rz.popis()))?;
                         ri = z;
                         roz
@@ -1309,6 +1366,22 @@ impl Obrazovka {
             }
         };
         let r = rezimy[ri];
+        // H378: prevzatie obrazu od KLÍČA – zmena režimu áno/nie a či bol obrázok v buffri pred ukázaním
+        if start.is_some() {
+            println!(
+                "TV {}",
+                crate::start_obraz::riadok_obrazu(
+                    "domov",
+                    pred.as_ref(),
+                    &r,
+                    kms.posledne_nastavenie(),
+                    predkreslene,
+                    zaciatok.elapsed()
+                )
+            );
+            // obrázok štartu (až 8 MB) späť systému – Domov ho už nekreslí
+            crate::start_obraz::uvolni();
+        }
         let otvorenie = popis_otvorenia(karta, kms.posledne_nastavenie());
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
@@ -1399,7 +1472,8 @@ impl Obrazovka {
     /// ostáva doterajší. Aj ten istý režim s inou ostrosťou (nová snímka KMS, režim sa nemení).
     fn nastav_rezim(&mut self, ri: usize) -> Result<(), String> {
         let r = *self.rezimy.get(ri).ok_or("neznámy režim")?;
-        let roz = nastav_s_rozhranim(&mut self.kms, ri, &r, ostrost_tv()).map_err(|e| e.to_string())?;
+        let roz = nastav_s_rozhranim(&mut self.kms, ri, &r, ostrost_tv(), &mut |_, _, _, _, _| {})
+            .map_err(|e| e.to_string())?;
         // H66: rovnaký režim s inou ostrosťou = len nová snímka na rovine (modeset nie)
         let n = self.kms.posledne_nastavenie().map(|n| format!(" · {}", n.popis())).unwrap_or_default();
         println!("TV obrazovka {} · {}{n}", r.popis(), roz.popis(&r));
@@ -9753,7 +9827,14 @@ fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let mut dieta = Command::new("/proc/self/exe")
+    // H378: obrazovka štartu ostala na televízore – Domov ju ukáže ako prvú (inak premenná preč)
+    let start = START_PRE_DOMOV.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut prikaz = Command::new("/proc/self/exe");
+    match start {
+        Some(v) => prikaz.env(crate::start_obraz::PREMENNA_STARTU, v),
+        None => prikaz.env_remove(crate::start_obraz::PREMENNA_STARTU),
+    };
+    let mut dieta = prikaz
         .arg("--tv")
         .args(po_hybride.then_some(ARG_PO_HYBRIDE))
         .args(po_merani.then_some(ARG_Z_PAMATE))

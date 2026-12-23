@@ -414,6 +414,27 @@ impl Rezim {
         };
         format!("{}×{} · {obnova} Hz", self.sirka, self.vyska)
     }
+
+    /// **H378:** krátko pre riadky `kľúč=hodnota` – `1920x1080@50`, `1920x1080@23.976`.
+    pub fn kratko(&self) -> String {
+        let obnova = if (self.obnova - self.obnova.round()).abs() < 0.01 {
+            format!("{:.0}", self.obnova)
+        } else {
+            format!("{:.3}", self.obnova)
+        };
+        format!("{}x{}@{obnova}", self.sirka, self.vyska)
+    }
+}
+
+/// **H378:** režim obrazovky KLÍČA. Keď po obrazovke štartu príde Domov (`domov`), hneď **režim Domova**
+/// ([`vyber_rezim_domov`]) – Domov potom prevezme obraz bez zmeny režimu (H66) a televízor sa nesynchronizuje znova
+/// uprostred štartu (vlastník 23. 12.: „pri zmene priebehu vždy preblikla obrazovka“ – predtým jadro 1080p60 →
+/// KLÍČ chladne 1080p24 → Domov 1080p50, dve zmeny režimu). Inak ako doteraz podľa cieľa ([`vyber_rezim`]).
+pub fn vyber_rezim_startu(rezimy: &[Rezim], ciel: Ciel, domov: bool) -> Option<usize> {
+    if domov && let Some(i) = vyber_rezim_domov(rezimy) {
+        return Some(i);
+    }
+    vyber_rezim(rezimy, ciel)
 }
 
 /// Vyberie režim zo zoznamu televízora. Nikdy si režim nevymýšľa – iba vyberá z toho, čo televízor ponúkol;
@@ -715,6 +736,9 @@ fn bez_zmeny_rezimu(s: &AktivnyStav, crtc: u32, ziadany: &ModeInfo) -> Result<()
     Ok(())
 }
 
+/// **H378:** kreslenie do nového buffra pred ukázaním – (bajty, riadok v bajtoch, šírka, výška, formát).
+pub type KresliPredUkazanim<'a> = dyn FnMut(&mut [u8], usize, u32, u32, u32) + 'a;
+
 /// Atómové zmeny: objekt → (vlastnosť, hodnota).
 type Zmeny = [(u32, Vec<(u32, u64)>)];
 /// Atómové zmeny vo vlastnom zozname.
@@ -849,6 +873,9 @@ pub struct Kms {
     /// **H325:** tabuľka jasu OSD pre EOTF výstupu (`None` = SDR) – [`crate::hdr_vystup::tabulka_osd`]; počíta sa
     /// raz pri prvom OSD po zmene výstupu
     osd_tabulka: Option<(Option<u8>, Option<[u8; 256]>)>,
+    /// **H378:** snímka hlavnej roviny ponechaná na obrazovke pri zatvorení karty ([`Kms::zatvor_s_obrazom`] –
+    /// CLOSEFB): obraz štartu ostane, kým ďalší proces (Domov) neukáže svoj buffer; `Drop` ju už nesmie rušiť
+    ponechana_hlavna: Option<u32>,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -1032,6 +1059,7 @@ impl Kms {
                 hdr_data: None,
                 hdr_cakajuce: None,
                 osd_tabulka: None,
+                ponechana_hlavna: None,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -1351,6 +1379,19 @@ impl Kms {
     /// ten istý proces), nastaví sa len hlavná rovina bez ALLOW_MODESET – televízor sa nesynchronizuje znova; inak
     /// (aj keď jadro rovinu bez zmeny režimu odmietne) pôvodná cesta. Výsledok: [`Kms::posledne_nastavenie`].
     pub fn nastav(&mut self, rezim: usize, k: Kreslenie) -> io::Result<()> {
+        self.nastav_s(rezim, k, &mut |_, _, _, _, _| {})
+    }
+
+    /// **H378:** [`Kms::nastav`] s obrázkom nakresleným do nového buffra **pred** tým, ako ho dostane rovina –
+    /// `kresli(bajty, riadok v bajtoch, šírka, výška, formát)`. Na obrazovke je až do commitu doterajší obraz (iný
+    /// proces – obrazovka štartu jadra alebo KLÍČA) a hneď po ňom celý nový obrázok: žiadny čierny medzisnímok
+    /// (predtým nový buffer = nuly na rovine a kreslenie po riadkoch až potom). Pri opakovaní (HDR) sa kreslí znova.
+    pub fn nastav_s(
+        &mut self,
+        rezim: usize,
+        k: Kreslenie,
+        kresli: &mut KresliPredUkazanim,
+    ) -> io::Result<()> {
         let m = *self.rezimy.get(rezim).ok_or_else(|| io::Error::other("neznámy režim"))?;
         // H309: HDR, ktoré nechal iný proces (prehrávač filmu HDR10 skončil) – Domov a ďalší film bez HDR ho zrušia
         if self.hdr_blob == 0 && self.hdr_cakajuce.is_none() {
@@ -1359,7 +1400,10 @@ impl Kms {
         if !self.formaty.contains(&k.format()) {
             return Err(io::Error::other("rovina nemá tento formát"));
         }
-        let b = self.novy_buffer(k)?;
+        let mut b = self.novy_buffer(k)?;
+        // H378: najprv celý obrázok do buffra, až potom na rovinu
+        let (riadok, sirka, vyska, format) = (b.riadok as usize, b.sirka, b.vyska, b.format);
+        kresli(b.mapa.bajty(), riadok, sirka, vyska, format);
         let zaciatok = Instant::now();
         let rovnaky = match self.aktivny_stav() {
             Ok(s) => bez_zmeny_rezimu(&s, self.crtc, &m),
@@ -1420,7 +1464,7 @@ impl Kms {
                 // H309: jadro odmietlo režim s metadátami HDR – ešte raz bez nich (film ide ako SDR, nie chyba)
                 if hdr_blob.get() != 0 {
                     self.hdr_cakajuce = None;
-                    return self.nastav(rezim, k);
+                    return self.nastav_s(rezim, k, kresli);
                 }
                 return Err(e);
             }
@@ -1515,6 +1559,43 @@ impl Kms {
 
     pub fn cierny_cez_buffer(&self) -> bool {
         self.cierny_cez_buffer
+    }
+
+    /// **H378:** snímka na hlavnej rovine (GETPLANE); `None` = rovina vypnutá.
+    #[cfg(test)]
+    fn snimka_hlavnej_roviny(&self) -> Option<u32> {
+        let mut g = Rovina { plane_id: self.rovina, ..Rovina::default() };
+        sys::ioctl_struct(self.fd(), GETPLANE, &mut g).ok()?;
+        (g.fb_id != 0).then_some(g.fb_id)
+    }
+
+    /// **H378:** režim, v ktorom CRTC práve beží (nastavil ho iný proces alebo konzola jadra fbdev) – aj keď nie je
+    /// v zozname konektora; `None` = CRTC bez režimu, vypnutý alebo stav sa nedá prečítať.
+    pub fn rezim_jadra(&self) -> Option<Rezim> {
+        let s = self.aktivny_stav().ok().filter(|s| s.aktivny)?;
+        s.rezim.as_ref().map(Rezim::z)
+    }
+
+    /// **H378:** zatvorí kartu a obraz hlavnej roviny **nechá na obrazovke** (CLOSEFB – ako H122 pri snímke videa):
+    /// rovina ho zobrazuje, kým ďalší proces (Domov) nenastaví svoj buffer – žiadna čierna medzi procesmi. Len keď
+    /// rovina ukazuje buffer tohto procesu (obraz zapnutý, bez šetriča, videa a OSD). `Err` = nedá sa (starší
+    /// ovládač bez CLOSEFB, iný stav) – karta sa zatvorí ako doteraz (čierna bez zmeny režimu).
+    pub fn zatvor_s_obrazom(mut self) -> io::Result<()> {
+        let snimka = match &self.buffer {
+            Some(b)
+                if self.stav == StavObrazu::Zapnuty
+                    && !self.setric_na_rovine
+                    && !self.video_zapnute
+                    && self.drzana.is_none()
+                    && self.osd.as_ref().is_none_or(|o| !o.zapnute) =>
+            {
+                b.snimka
+            }
+            _ => return Err(io::Error::other("rovina neukazuje obraz tohto procesu")),
+        };
+        sys::ioctl_struct(self.fd(), CLOSEFB, &mut ZatvorSnimku { fb_id: snimka, pad: 0 })?;
+        self.ponechana_hlavna = Some(snimka);
+        Ok(())
     }
 
     /// H38: strážca karty – druhé otvorenie tej istej karty **bez vlastníctva obrazu** (DROP_MASTER). Kým ho
@@ -2884,7 +2965,9 @@ impl Drop for Kms {
         if self.drzana.is_some() {
             let _ = self.vypni_video();
         }
-        let ponechana = if odovzdana { None } else { self.odovzdaj_ciernu() };
+        // H378: obraz hlavnej roviny ostáva (zatvor_s_obrazom) – nijaká čierna, ďalší proces ho len vymení
+        let ponechana =
+            if odovzdana || self.ponechana_hlavna.is_some() { None } else { self.odovzdaj_ciernu() };
         if let Some(o) = self.osd.take() {
             self.zrus_buffer(o.buffer);
         }
@@ -2896,7 +2979,14 @@ impl Drop for Kms {
             self.zrus_buffer(b);
         }
         if let Some(b) = self.buffer.take() {
-            self.zrus_buffer(b);
+            if Some(b.snimka) == self.ponechana_hlavna {
+                // H378: snímka zatvorená cez CLOSEFB ostáva na rovine – len pamäť a rukoväť (buffer drží snímka)
+                let rukovat = b.rukovat;
+                drop(b.mapa);
+                let _ = sys::ioctl_struct(self.fd(), DESTROY_DUMB, &mut Rukovat { handle: rukovat });
+            } else {
+                self.zrus_buffer(b);
+            }
         }
         if let Some(b) = self.cierny.take() {
             if Some(b.snimka) == ponechana {
@@ -4019,6 +4109,44 @@ mod skusky {
         assert_eq!(s.kluce(), "modeset=ano dovod=iny_rezim commit_ms=140");
     }
 
+    /// **H378:** obrazovka KLÍČA pri štarte s Domovom hneď v režime Domova – jadro (fbdev, `video=…@50`) → KLÍČ →
+    /// Domov bez zmeny režimu; s jadrom v 1080p60 len jedna zmena (KLÍČ), Domov potom bez nej. Bez Domova chladne
+    /// ako doteraz (1080p24).
+    #[test]
+    fn h378_rezim_startu_jedna_zmena() {
+        let p50 = m(148_500, (2448, 2492), 2640);
+        let p24 = m(74_250, (2558, 2602), 2750);
+        let p60 = m(148_500, (2008, 2052), 2200);
+        let rezimy = [Rezim::z(&p60), Rezim::z(&p24), Rezim::z(&p50)];
+        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, false), Some(1), "bez Domova chladne 1080p24");
+        assert_eq!(
+            vyber_rezim_startu(&rezimy, Ciel::Chladny, true),
+            Some(2),
+            "s Domovom režim Domova 1080p50"
+        );
+        assert_eq!(vyber_rezim_startu(&rezimy, Ciel::Chladny, true), vyber_rezim_domov(&rezimy));
+        assert_eq!(vyber_rezim_startu(&[], Ciel::Chladny, true), None);
+        // televízor bez 50/60 Hz – ako doteraz chladne
+        let len_24 = [Rezim::z(&p24)];
+        assert_eq!(vyber_rezim_startu(&len_24, Ciel::Chladny, true), Some(0));
+        let mody = [p60, p24, p50];
+        let stav = |m: ModeInfo| AktivnyStav { rezim: Some(m), aktivny: true, crtc_konektora: 41 };
+        // počet zmien režimu od jadra po Domov (KLÍČ a Domov – každý `nastav`)
+        let zmien = |jadro: ModeInfo, domov_s_klicom: bool| {
+            let klic = mody[vyber_rezim_startu(&rezimy, Ciel::Chladny, domov_s_klicom).unwrap()];
+            let domov = mody[vyber_rezim_domov(&rezimy).unwrap()];
+            [(jadro, klic), (klic, domov)]
+                .iter()
+                .filter(|(crtc, chce)| bez_zmeny_rezimu(&stav(*crtc), 41, chce).is_err())
+                .count()
+        };
+        assert_eq!(zmien(p60, false), 2, "do H378: 60 → 24 → 50");
+        assert_eq!(zmien(p60, true), 1, "H378: 60 → 50 (KLÍČ), Domov bez zmeny");
+        assert_eq!(zmien(p50, true), 0, "jadro už v režime Domova – bez zmeny režimu");
+        assert_eq!(Rezim::z(&p50).kratko(), "1920x1080@50");
+        assert_eq!(r(1920, 1080, 23.976, 74_176).kratko(), "1920x1080@23.976");
+    }
+
     /// H66: postup nastavenia na falošnom rozhraní jadra – zapisuje volania (príznaky, objekty) a odpovedá ako jadro.
     #[test]
     fn h66_postup_na_falosnom_rozhrani() {
@@ -4212,6 +4340,48 @@ mod skusky {
         println!(
             "H145_VKMS ✅ šetrič {}×{} ({} b) na rovine a späť bez ALLOW_MODESET",
             k.sirka, k.vyska, k.bitov
+        );
+    }
+
+    /// **H378:** plynulé odovzdanie na vkms (CI – `SKLENIK_VKMS=1`): obrázok je v buffri pred ukázaním (`nastav_s`),
+    /// `zatvor_s_obrazom` nechá snímku na hlavnej rovine aj po zatvorení karty a ďalší „proces“ ju vymení svojou bez
+    /// zmeny režimu – žiadna čierna medzi nimi.
+    #[test]
+    #[ignore]
+    fn h378_odovzdanie_s_obrazom_na_vkms() {
+        if std::env::var_os("SKLENIK_VKMS").is_none() {
+            println!("H378_VKMS preskočené: chýba SKLENIK_VKMS=1 (skúška mení obraz karty)");
+            return;
+        }
+        let mut a = Kms::otvor().expect("karta KMS (vkms)");
+        let rezimy = a.rezimy();
+        let ri = rezimy.iter().position(|r| r.preferovany).unwrap_or(0);
+        let r = rezimy[ri];
+        let mut kreslene = 0;
+        a.nastav_s(ri, Kreslenie::povodne(&r), &mut |pamat, _, _, _, f| {
+            assert_eq!(f, XRGB8888);
+            pamat.fill(0x5A);
+            kreslene += 1;
+        })
+        .expect("nastavenie s obrázkom");
+        assert_eq!(kreslene, 1, "kreslí sa raz, pred ukázaním");
+        let (pamat, ..) = a.pamat().expect("pamäť");
+        assert!(pamat.iter().all(|&b| b == 0x5A), "na rovine je buffer s obrázkom, nie nuly");
+        let snimka = a.snimka_hlavnej_roviny().expect("hlavná rovina so snímkou");
+        match a.zatvor_s_obrazom() {
+            Ok(()) => {}
+            Err(e) => {
+                println!("H378_VKMS CLOSEFB jadro nemá ({e}) – odovzdanie ako doteraz (čierna)");
+                return;
+            }
+        }
+        let mut b = Kms::otvor().expect("druhé otvorenie karty");
+        assert_eq!(b.snimka_hlavnej_roviny(), Some(snimka), "obraz ostal na rovine po zatvorení karty");
+        b.nastav_s(ri, Kreslenie::povodne(&r), &mut |pamat, _, _, _, _| pamat.fill(0x33)).expect("Domov");
+        assert_eq!(b.posledne_nastavenie().and_then(|n| n.modeset), None, "Domov bez zmeny režimu");
+        assert_ne!(b.snimka_hlavnej_roviny(), Some(snimka), "rovina ukazuje nový buffer");
+        println!(
+            "H378_VKMS ✅ obrázok pred ukázaním, obraz ostal po zatvorení karty, prevzatie bez zmeny režimu"
         );
     }
 

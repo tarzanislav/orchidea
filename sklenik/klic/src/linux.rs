@@ -61,6 +61,10 @@ fn slovo_stavu(s: StavObrazu) -> &'static str {
 /// jadra (`/dev/kmsg` – samomeranie, hlásenia) a do záznamníka pádov. Zberaču idú riadky zvlášť (`zber::hlasenie`).
 pub(crate) fn hlas(sprava: &str) {
     println!("KLÍČ: {sprava}");
+    // H378: prevzatia obrazu pri štarte (zmeny režimu, čierne medzisnímky) do súhrnu
+    if sprava.contains("START_OBRAZ krok=") {
+        crate::start_obraz::zaznamenaj(sprava);
+    }
     // H357: čierna skrinka (len režim používateľa) – dôležité riadky prečistené do kruhu na 2. oddiele
     crate::cierna_skrinka::riadok(sprava);
     // jeden zápis = jeden záznam denníka jadra
@@ -657,10 +661,39 @@ fn format_kms(f: u32) -> FormatBodu {
     }
 }
 
+/// **H378:** KLÍČ drží obrazovku štartu a po nej príde Domov – obrazovka KLÍČA sa otvára rovno v režime Domova
+/// ([`kms::vyber_rezim_startu`]); Domov ju potom prevezme bez zmeny režimu. Nastavuje hlavná slučka (a štart pred
+/// prvým otvorením obrazovky); vývojové krabičky po prvom Domove (tepelný pokus, meranie) chladne ako doteraz.
+static REZIM_DOMOVA: AtomicBool = AtomicBool::new(false);
+
+/// **H378:** obrázok, ktorý sa nakreslí do nového buffra KMS ešte pred jeho ukázaním (šírka, výška → plátno).
+type ObrazPredUkazanim<'a> = &'a dyn Fn(usize, usize) -> Platno;
+
+/// **H378:** plátno (0xRRGGBB) do pamäte buffra KMS vo formáte `f` (`riadok` bajtov na riadok) – celé, pred
+/// ukázaním; pri inom rozmere len prekryv. Vráti počet zapísaných riadkov.
+fn zapis_platno(p: &Platno, f: &FormatBodu, pamat: &mut [u8], riadok: usize) -> usize {
+    let mut bajty = Vec::with_capacity(p.sirka * f.bajtov);
+    let mut zapisane = 0;
+    for y in 0..p.vyska {
+        f.preved(&p.body[y * p.sirka..(y + 1) * p.sirka], &mut bajty);
+        let n = bajty.len().min(riadok);
+        let Some(ciel) = pamat.get_mut(y * riadok..y * riadok + n) else { break };
+        ciel.copy_from_slice(&bajty[..n]);
+        zapisane += 1;
+    }
+    zapisane
+}
+
 /// Nastaví režim a kreslenie podľa cieľa; skúša od najchladnejšieho, kým ovládač jadra niečo neprijme.
-fn nastav_kms(k: &mut kms::Kms, ciel: Ciel, ostre: bool) -> Option<(kms::Rezim, kms::Kreslenie)> {
+/// **H378:** `obraz` = obrázok (obrazovka štartu) do nového buffra ešte pred ukázaním – vráti aj jeho plátno.
+fn nastav_kms(
+    k: &mut kms::Kms,
+    ciel: Ciel,
+    ostre: bool,
+    obraz: Option<ObrazPredUkazanim>,
+) -> Option<((kms::Rezim, kms::Kreslenie), Option<Platno>)> {
     let rezimy = k.rezimy();
-    let i = kms::vyber_rezim(&rezimy, ciel)?;
+    let i = kms::vyber_rezim_startu(&rezimy, ciel, REZIM_DOMOVA.load(Ordering::Relaxed))?;
     let r = rezimy[i];
     let plne16 = kms::Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 16 };
     let poradie = match ciel {
@@ -669,8 +702,16 @@ fn nastav_kms(k: &mut kms::Kms, ciel: Ciel, ostre: bool) -> Option<(kms::Rezim, 
         Ciel::Chladny => vec![kms::Kreslenie::chladne(&r), plne16, kms::Kreslenie::povodne(&r)],
     };
     for kr in poradie {
-        match k.nastav(i, kr) {
-            Ok(()) => return Some((r, kr)),
+        let mut platno = None;
+        let mut kresli = |pamat: &mut [u8], riadok: usize, w: u32, h: u32, f: u32| {
+            if let Some(o) = obraz {
+                let p = o(w as usize, h as usize);
+                zapis_platno(&p, &format_kms(f), pamat, riadok);
+                platno = Some(p);
+            }
+        };
+        match k.nastav_s(i, kr, &mut kresli) {
+            Ok(()) => return Some(((r, kr), platno)),
             Err(e) => hlas(&format!(
                 "obraz: {} s kreslením {}×{} ({} b) ovládač neprijal: {e}",
                 r.popis(),
@@ -714,7 +755,9 @@ impl Displej {
     }
 
     /// R158: vlastný ovládač obrazovky cez KMS (TV krabičky). `None` = ostane sa pri `/dev/fb0`.
-    fn otvor_kms(ciel: Ciel, ostre: bool) -> Option<Displej> {
+    /// **H378:** `obraz` = obrazovka štartu nakreslená do nového buffra pred ukázaním (bez čierneho medzisnímku);
+    /// riadok `START_OBRAZ krok=klic_kms` – režim pred a po, zmena režimu áno/nie, čas bez obrázka.
+    fn otvor_kms(ciel: Ciel, ostre: bool, obraz: Option<ObrazPredUkazanim>) -> Option<Displej> {
         let mut k = match kms::Kms::otvor() {
             Ok(k) => k,
             Err(e) => {
@@ -722,7 +765,19 @@ impl Displej {
                 return None;
             }
         };
-        let nastavenie = nastav_kms(&mut k, ciel, ostre)?;
+        let pred = k.rezim_jadra();
+        let t = Instant::now();
+        let (nastavenie, platno) = nastav_kms(&mut k, ciel, ostre, obraz)?;
+        if obraz.is_some() {
+            hlas(&crate::start_obraz::riadok_obrazu(
+                "klic_kms",
+                pred.as_ref(),
+                &nastavenie.0,
+                k.posledne_nastavenie(),
+                platno.is_some(),
+                t.elapsed(),
+            ));
+        }
         // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev
         drz_strazcu(&k);
         let tty = graficka_konzola();
@@ -739,7 +794,26 @@ impl Displej {
             kms_nastavenie: None,
         };
         d.prevezmi_kms(nastavenie);
+        // H378: obrázok je v buffri celý – ďalšie kreslenie zapíše len zmenené riadky (pás priebehu)
+        if platno.is_some() {
+            d.predosle = platno;
+        }
         Some(d)
+    }
+
+    /// **H378:** zatvorí obrazovku a obraz (obrazovku štartu) nechá na televízore, kým ho Domov nevymení svojím
+    /// (CLOSEFB). `false` = nedá sa – zatvorí sa ako doteraz (čierna bez zmeny režimu). Riadok `START_OBRAZ`.
+    fn zatvor_s_obrazom(self) -> bool {
+        let Displej { vystup, .. } = self;
+        let vysledok = match vystup {
+            Vystup::Kms(k) => k.zatvor_s_obrazom().map_err(|e| e.to_string()),
+            Vystup::Fb(_) => Err("obyčajná obrazovka fbdev".into()),
+        };
+        hlas(&match &vysledok {
+            Ok(()) => "START_OBRAZ krok=odovzdanie_domovu obraz_ostava=ano cierna=nie – obrazovka štartu ostáva, kým Domov neukáže svoj obraz (H378)".to_string(),
+            Err(e) => format!("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=nie cierna=ano – {e} (H378)"),
+        });
+        vysledok.is_ok()
     }
 
     fn prevezmi_kms(&mut self, nastavenie: (kms::Rezim, kms::Kreslenie)) {
@@ -773,8 +847,8 @@ impl Displej {
     /// R160: iný cieľ obrazu (fáza tepelného pokusu) bez znovuotvorenia karty.
     fn prestav(&mut self, ciel: Ciel, ostre: bool) -> bool {
         let Vystup::Kms(k) = &mut self.vystup else { return false };
-        match nastav_kms(k, ciel, ostre) {
-            Some(n) => {
+        match nastav_kms(k, ciel, ostre, None) {
+            Some((n, _)) => {
                 self.prevezmi_kms(n);
                 true
             }
@@ -2155,6 +2229,16 @@ fn drz_kartu(drzat: bool) {
 
 /// Otvorí obrazovku: na TV krabičke vlastný ovládač KMS (chladný obraz), inak a pri chybe `/dev/fb0`.
 fn otvor_displej(chlad: bool, ciel: Ciel, ostre: bool) -> Option<Displej> {
+    otvor_displej_s(chlad, ciel, ostre, None)
+}
+
+/// **H378:** [`otvor_displej`] s obrázkom (obrazovka štartu) nakresleným do buffra KMS ešte pred ukázaním.
+fn otvor_displej_s(
+    chlad: bool,
+    ciel: Ciel,
+    ostre: bool,
+    obraz: Option<ObrazPredUkazanim>,
+) -> Option<Displej> {
     if chlad {
         // R236: výstup HDMI je, monitor nie – bez obrazu, karta držaná
         if !vystupy_hdmi().is_empty() && !hdmi_zapojene() {
@@ -2168,7 +2252,7 @@ fn otvor_displej(chlad: bool, ciel: Ciel, ostre: bool) -> Option<Displej> {
             hlas("obraz: monitor sa ozval (R236)");
         }
         drz_kartu(false);
-        if let Some(d) = Displej::otvor_kms(ciel, ostre) {
+        if let Some(d) = Displej::otvor_kms(ciel, ostre, obraz) {
             return Some(d);
         }
     }
@@ -2671,6 +2755,14 @@ pub fn spusti() {
                         if crate::start_obraz::ma_obrazok() { "obrázok štartu" } else { "kvet kódom" },
                         t.elapsed().as_millis()
                     ));
+                    // H378: obraz jadra (fbdev, režim z `video=` v nastavení zavádzača) – kreslí sa do zobrazovanej
+                    // pamäte po riadkoch; nasledujúce prevzatia (KLÍČ, Domov) už s obrázkom pred ukázaním
+                    hlas(&format!(
+                        "START_OBRAZ krok=jadro_fbdev rozmer={}x{} kreslenie_ms={} (H378)",
+                        d.sirka,
+                        d.vyska,
+                        t.elapsed().as_millis()
+                    ));
                 }
             }
         }
@@ -2985,32 +3077,43 @@ pub fn spusti() {
             hlas("predošlý beh: po dlhom teste hardvéru sa krabička sama vypla (R184) ✓");
         }
     }
-    // H373: obrazovka štartu na fbdev sa zatvorí pred vlastným ovládačom obrazu (vlastník karty KMS je len jeden)
+    // H373: obrazovka štartu na fbdev sa zatvorí pred vlastným ovládačom obrazu (vlastník karty KMS je len jeden);
+    // H378: zatvorenie /dev/fb0 obraz nemení – rovina ukazuje obraz konzoly jadra, kým ho nevymení KLÍČ
     drop(displej_startu.take());
+    // H373: na TV krabičke s Domovom (aj v režime používateľa) hneď obrazovka štartu na vlastnom ovládači – prvý krok
+    // slučky môže trvať. H378: nakreslená do buffra ešte pred ukázaním a v režime Domova (jediná zmena režimu)
+    let start_s_domovom =
+        pid1 && tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel || n.domov == Some(true));
+    REZIM_DOMOVA.store(start_s_domovom, Ordering::Relaxed);
+    // po fáze „obrazovka“ (pás priebehu ju už ukazuje – nemení sa hneď po ukázaní)
+    let hotovych_po_obrazovke = fazy_startu.hotovych() + 1;
+    let obraz_startu = |w: usize, h: usize| {
+        crate::start_obraz::nakresli(
+            w,
+            h,
+            crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed()),
+            nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
+            hotovych_po_obrazovke,
+            crate::start_obraz::FAZY.len(),
+            0,
+        )
+    };
     let mut displej = if len_sledovanie {
         None
     } else {
-        otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie))
+        otvor_displej_s(
+            tv,
+            ciel_obrazu(&nastavenie),
+            ostry_obraz(&nastavenie),
+            start_s_domovom.then_some(&obraz_startu as ObrazPredUkazanim),
+        )
     };
     if pid1 && let Some(r) = fazy_startu.faza("obrazovka", hore_ms()) {
         hlas(&r);
     }
-    // H373: na TV krabičke s Domovom (aj v režime používateľa) hneď obrazovka štartu na vlastnom ovládači – prvý krok
-    // slučky môže trvať
-    if pid1
-        && tv
-        && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel || n.domov == Some(true))
-        && let Some(d) = displej.as_mut()
-    {
-        let p = crate::start_obraz::nakresli(
-            d.sirka,
-            d.vyska,
-            crate::start_obraz::vyber_textu(crate::start_obraz::prvy_start(), start.elapsed()),
-            nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
-            fazy_startu.hotovych(),
-            crate::start_obraz::FAZY.len(),
-            0,
-        );
+    // obyčajná obrazovka (fbdev – bez obrázka pred ukázaním): obrazovka štartu hneď po otvorení ako doteraz
+    if start_s_domovom && let Some(d) = displej.as_mut().filter(|d| d.predosle.is_none()) {
+        let p = obraz_startu(d.sirka, d.vyska);
         d.ukaz(p);
     }
     let mut obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
@@ -6215,6 +6318,8 @@ pub fn spusti() {
                 }
                 if domov_nakresleny && let Some(r) = fazy_startu.faza("domov", hore_ms()) {
                     hlas(&r);
+                    // H378: koľkokrát obraz od jadra po Domov preblikol (zmeny režimu, čierne medzisnímky)
+                    hlas(&crate::start_obraz::suhrn().riadok());
                     stopky.vypni();
                     // obrázok štartu v pamäti (až 8 MB) späť systému – KLÍČ beží stále
                     crate::start_obraz::uvolni();
@@ -6825,11 +6930,54 @@ pub fn spusti() {
                 }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
-                        drop(displej.take());
+                        // H378: obrazovka štartu ostane na televízore, kým Domov neukáže svoj obraz (CLOSEFB) – Domov
+                        // ju dostane (premenná prostredia) a ukáže ako prvú; inak čierna ako doteraz
+                        let na_tv =
+                            zobrazeny_start.take().filter(|_| displej.as_ref().is_some_and(|d| d.je_kms()));
+                        let ostava = match (displej.take(), na_tv) {
+                            (Some(d), Some(_)) => d.zatvor_s_obrazom(),
+                            (d, _) => {
+                                drop(d);
+                                false
+                            }
+                        };
+                        crate::tv_obrazovka::obraz_startu_pre_domov(na_tv.filter(|_| ostava).map(
+                            |(text, hotovych, _)| {
+                                crate::start_obraz::premenna_startu(
+                                    text,
+                                    hotovych + 1,
+                                    nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref()),
+                                )
+                            },
+                        ));
                         obraz_teraz = None;
                     }
                     crate::prehravac::Krok::ObnovObrazovku => {
-                        displej = otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie));
+                        // H378: v režime používateľa (obrazovka štartu medzi pádom a novým štartom Domova) obrázok do
+                        // buffra pred ukázaním
+                        let jazyk = nastavenie.as_ref().and_then(|(_, n)| n.jazyk.clone());
+                        let hotovych = fazy_startu.hotovych();
+                        let obraz = |w: usize, h: usize| {
+                            crate::start_obraz::nakresli(
+                                w,
+                                h,
+                                crate::start_obraz::vyber_textu(
+                                    crate::start_obraz::prvy_start(),
+                                    start.elapsed(),
+                                ),
+                                jazyk.as_deref(),
+                                hotovych,
+                                crate::start_obraz::FAZY.len(),
+                                0,
+                            )
+                        };
+                        let pouzivatel = pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
+                        displej = otvor_displej_s(
+                            tv,
+                            ciel_obrazu(&nastavenie),
+                            ostry_obraz(&nastavenie),
+                            pouzivatel.then_some(&obraz as ObrazPredUkazanim),
+                        );
                         obraz_teraz =
                             displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
                         prekreslit = true;
@@ -7512,6 +7660,12 @@ pub fn spusti() {
         // nastavenie sa môže nájsť až v slučke (kľúč sa ohlásil neskoro) – režim sa číta v každom kroku
         let pouzivatel_tv = pid1 && tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
         let tv_s_domovom = pid1 && tv && nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
+        // H378: obrazovka KLÍČA (obrazovka štartu, aj medzi pádom a novým štartom Domova) v režime Domova – Domov ju
+        // prevezme bez zmeny režimu; vývojové krabičky po prvom Domove (tepelný pokus, meranie) chladne ako doteraz
+        REZIM_DOMOVA.store(
+            tv_s_domovom && !skuska && !tv_domov.vzdany() && (pouzivatel_tv || !tv_domov.bezal()),
+            Ordering::Relaxed,
+        );
         let jazyk_startu = nastavenie.as_ref().and_then(|(_, n)| n.jazyk.as_deref());
         let co_kreslit = crate::start_obraz::vyber_obrazovky(&crate::start_obraz::StavObrazovky {
             pouzivatel: pouzivatel_tv && !skuska,
@@ -8660,6 +8814,34 @@ mod skusky {
     /// tiché (`quiet loglevel=1`), bez kurzora a loga, konzola len sériová linka; KLÍČ to pozná (výpisy na tty1).
     /// Konzola obrazovky je fbcon, nie „dummy“. **H245:** `loglevel=1`, nie 0 – pri 0 jadro neukáže na sériovej linke
     /// ani paniku (`console_verbose` zvýši úroveň len z nenulovej); obrazovka konzolou jadra nie je (bez `console=tty`).
+    /// **H378:** obrazovka štartu do pamäte buffra KMS pred ukázaním – každý riadok (XRGB8888 aj RGB565, riadok
+    /// buffra širší ako plátno), nič mimo; poradie „nakresli, potom ukáž“ zaručuje `Kms::nastav_s`.
+    #[test]
+    fn h378_obraz_do_buffra_pred_ukazanim() {
+        let mut p = Platno::nove(4, 3, 0);
+        p.body
+            .copy_from_slice(&[0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF, 0, 0, 0, 0, 0x123456, 0, 0, 0x010203]);
+        for (f, bajtov) in [(kms::XRGB8888, 4), (kms::RGB565, 2)] {
+            let riadok = 4 * bajtov + 8;
+            let mut pamat = vec![0xEEu8; riadok * 3];
+            assert_eq!(zapis_platno(&p, &format_kms(f), &mut pamat, riadok), 3);
+            // výplň za riadkom ostáva
+            for y in 0..3 {
+                assert!(pamat[y * riadok + 4 * bajtov..(y + 1) * riadok].iter().all(|&b| b == 0xEE), "{f:x}");
+            }
+            if f == kms::XRGB8888 {
+                assert_eq!(&pamat[0..4], &[0x00, 0x00, 0xFF, 0x00][..], "červená");
+                assert_eq!(&pamat[2 * riadok..2 * riadok + 4], &[0x56, 0x34, 0x12, 0x00][..]);
+            } else {
+                assert_eq!(u16::from_le_bytes([pamat[0], pamat[1]]), 0xF800, "červená RGB565");
+                assert_eq!(u16::from_le_bytes([pamat[6], pamat[7]]), 0xFFFF, "biela RGB565");
+            }
+        }
+        // menší buffer – nič mimo pamäte
+        let mut male = vec![0u8; 16 * 2];
+        assert_eq!(zapis_platno(&p, &format_kms(kms::XRGB8888), &mut male, 16), 2);
+    }
+
     #[test]
     fn h236_cierna_konzola_pri_starte() {
         use super::{konzola_len_seriova, konzola_obrazovky};
