@@ -803,9 +803,16 @@ impl FilmS3 {
         let zaciatok = Instant::now();
         let mut k = loop {
             if let Some(r) = o.otvaranie.hotove() {
+                // H381: aj keď otvorenie zlyhalo – riadok o zdroji (stav prvej odpovede, Range) pred FILM_CHYBA
+                if let Some(z) = o.riadok_zdroja() {
+                    println!("{z}");
+                }
                 break r.map_err(|e| format!("S3: {e}"))?;
             }
             if zaciatok.elapsed() >= OTVORENIE {
+                if let Some(z) = o.riadok_zdroja() {
+                    println!("{z}");
+                }
                 // H169: kontajner, požiadavky a prečítané MB – riadok FILM pri tom nie je
                 return Err(format!(
                     "S3: otvorenie trvá dlhšie ako {} s ({})",
@@ -816,10 +823,6 @@ impl FilmS3 {
             std::thread::sleep(Duration::from_millis(20));
         };
         *self.ovladanie.borrow_mut() = o.ovladanie().cloned();
-        // H381: priamy prúd – stav prvej odpovede, Accept-Ranges, či funguje Range a kontajner (bez adresy)
-        if let Some(r) = o.riadok_zdroja() {
-            println!("{r}");
-        }
         *self.kapitoly.borrow_mut() = k.kapitoly().to_vec();
         // H119: stopy obrazu a fronta vlákna – strážca posunu z nej vidí, či po posune prišli údaje
         let obraz: Vec<usize> = k
