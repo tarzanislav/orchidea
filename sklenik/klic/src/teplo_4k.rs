@@ -12,6 +12,10 @@
 //! ukáže okno s ponukou verzie FHD, ktorá pokračuje od tej istej polohy. Riadok `S3_4K_TEPLO_FILM …`.
 //!
 //! Prepínač `teplo_4k_brzda=nie` v SKLENIK.TXT brzdu vypne (napr. skúška s chladiacou podložkou).
+//!
+//! **H400 (A, 23. 12. 2026 – vlastník 21:37 „vypni“; predtým „teplotou už neargumentuj, 105 stupňov ešte je
+//! v poriadku“):** na S905X3 v režime používateľa (`rezim=pouzivatel`) je brzda vypnutá vždy ([`zapnuta`]) – film
+//! človeka sa pod 90 °C pre teplo nebrzdí; horúčavu stráži poistka 90 °C / 60 s (H353) a tvrdá brzda H357 v KLÍČI.
 
 /// Teplota (°C), od ktorej sa film 4K zastaví – núdzový prah, ktorý uvádza H305 pri bráne štartu (68 °C je brána
 /// štartu, 65 °C strop strážcu pre TV krabičky). **[H]** – po zmeraní 20 min 4K HDR (H316, skúška S5) sa má
@@ -19,6 +23,13 @@
 pub const PRAH_STOP_C: f32 = 75.0;
 /// Koľko úsekov `FILM_TEPLO` po sebe (30 s každý) musí byť celých nad prahom.
 pub const USEKOV: u32 = 2;
+
+/// **H400:** platí brzda pre tento film? `novinka` = SKLENIK.TXT ju nevypol (`teplo_4k_brzda`), `pouzivatel` = obraz
+/// u používateľa (`rezim=pouzivatel`), `model` = `/proc/device-tree/model`. S905X3 (X96 Max Plus, Odroid C4) v režime
+/// používateľa nikdy; vývojové krabičky a ostatné dosky ako doteraz.
+pub fn zapnuta(novinka: bool, pouzivatel: bool, model: &str) -> bool {
+    novinka && !(pouzivatel && crate::strazca::je_s905x3(model))
+}
 
 /// Stav brzdy jedného prehrávača (jeden film alebo diel).
 #[derive(Debug, Default)]
@@ -99,6 +110,20 @@ mod skusky {
         );
         // len raz
         assert_eq!(b.riadok(&usek(78.0, 79.0)), None);
+    }
+
+    /// **H400:** režim používateľa na S905X3 – brzda 4K vypnutá; vývoj a iné dosky podľa prepínača ako doteraz.
+    #[test]
+    fn h400_brzda_4k_vypnuta_u_pouzivatela() {
+        for model in ["Amediatech X96 Max Plus\0", "Hardkernel ODROID-C4"] {
+            assert!(!zapnuta(true, true, model), "{model}: režim používateľa");
+            assert!(zapnuta(true, false, model), "{model}: vývoj ako doteraz");
+            assert!(!zapnuta(false, false, model), "{model}: teplo_4k_brzda=nie");
+        }
+        for model in ["Tanix TX68", "Raspberry Pi 4 Model B"] {
+            assert!(zapnuta(true, true, model), "{model}: iná doska ako doteraz");
+            assert!(!zapnuta(false, true, model));
+        }
     }
 
     #[test]
