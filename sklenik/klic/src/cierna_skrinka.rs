@@ -51,8 +51,12 @@ pub const NAJDLHSI_RIADOK: usize = 240;
 pub const ZAPIS_NAJSKOR_PO: Duration = Duration::from_secs(10 * 60);
 /// Bez nových udalostí (len teploty) sa zapíše najviac raz za toľko.
 pub const ZAPIS_LEN_TEPLOT: Duration = Duration::from_secs(60 * 60);
-/// Teplota, nad ktorou sa počíta čas (°C) – začiatok brzdenia filmu v režime používateľa (strop 82 − 4).
+/// Teplota, nad ktorou sa počíta čas (°C) – začiatok brzdenia filmu v režime používateľa (strop 82 − 4). **H400:**
+/// brzdenie filmu človeka pod 90 °C je vypnuté – počítadlo ostáva (porovnanie s dňami pred H400, Domov mimo filmu).
 pub const TEPLOTA_POCITANA_C: f64 = 78.0;
+/// **H400:** čas aspoň pri tejto teplote (°C) sa počíta zvlášť (`nad90_s`) – pásmo poistky horúčavy H353, kde sa film
+/// znova brzdí a po 60 s pozastaví.
+pub const TEPLOTA_POISTKY_C: f64 = crate::strazca::POISTKA_HORUCAVY_C;
 /// **H360:** najviac riadkov podrobného merania (14 dní × 24 hodín + filmy, s rezervou).
 pub const PODROBNE_RIADKOV: usize = 1200;
 
@@ -103,6 +107,8 @@ pub struct Den {
     pub teplota_max: Option<f64>,
     /// sekundy nad [`TEPLOTA_POCITANA_C`]
     pub nad78_s: f64,
+    /// **H400:** sekundy aspoň pri [`TEPLOTA_POISTKY_C`]
+    pub nad90_s: f64,
     /// **H360:** dĺžka behu za deň v sekundách (súčet krokov strážcu) – v súbore `beh_min=`
     pub beh_s: f64,
     /// ďalšie počítadlá (`pady_domova`, `aktualizacia.nic`, `chyba_prehravaca.hevc.2160p` …)
@@ -122,11 +128,12 @@ impl Den {
     pub fn riadok(&self) -> String {
         let c = |x: Option<f64>| x.map_or("-".to_string(), |v| format!("{v:.1}"));
         let mut r = format!(
-            "den={} teplota_min={} teplota_max={} nad78_s={:.0}",
+            "den={} teplota_min={} teplota_max={} nad78_s={:.0} nad90_s={:.0}",
             self.datum,
             c(self.teplota_min),
             c(self.teplota_max),
-            self.nad78_s
+            self.nad78_s,
+            self.nad90_s
         );
         if self.beh_s > 0.0 {
             r.push_str(&format!(" beh_min={:.0}", self.beh_s / 60.0));
@@ -145,6 +152,7 @@ impl Den {
                 "teplota_min" => d.teplota_min = v.parse().ok(),
                 "teplota_max" => d.teplota_max = v.parse().ok(),
                 "nad78_s" => d.nad78_s = v.parse().unwrap_or(0.0),
+                "nad90_s" => d.nad90_s = v.parse().unwrap_or(0.0),
                 "beh_min" => d.beh_s = v.parse::<f64>().unwrap_or(0.0) * 60.0,
                 _ => {
                     if let Ok(n) = v.parse() {
@@ -167,6 +175,7 @@ impl Den {
             (a, b) => a.or(b),
         };
         self.nad78_s += o.nad78_s;
+        self.nad90_s += o.nad90_s;
         self.beh_s += o.beh_s;
         for (k, v) in &o.pocty {
             self.pridaj(k, *v);
@@ -260,6 +269,10 @@ impl Skrinka {
         d.teplota_max = Some(d.teplota_max.map_or(t, |m| m.max(t)));
         if t > TEPLOTA_POCITANA_C {
             d.nad78_s += dt_s.clamp(0.0, 60.0);
+        }
+        // H400: pásmo poistky (≥ 90 °C) zvlášť
+        if t >= TEPLOTA_POISTKY_C {
+            d.nad90_s += dt_s.clamp(0.0, 60.0);
         }
         if pred != (d.teplota_min, d.teplota_max) || t > TEPLOTA_POCITANA_C {
             self.zmena_teploty = true;
@@ -1107,6 +1120,30 @@ mod skusky {
         assert_eq!(nove.dni[0].teplota_min, Some(50.0));
         assert_eq!(nove.riadky.back().unwrap(), "r2");
         assert!(nove.riadky.iter().any(|r| r.contains("PAD_PREDOSLEHO_STARTU panika jadra po 5 h")));
+    }
+
+    /// **H400:** čas v pásme poistky (≥ 90 °C) zvlášť – `nad90_s` prežije reštart, zlúčenie ho sčíta; starý súbor bez
+    /// `nad90_s` = 0; `nad78_s` ostáva.
+    #[test]
+    fn h400_nad90_s() {
+        let mut s = Skrinka::default();
+        s.teplota(89.9, 5.0, "2026-12-24");
+        s.teplota(90.0, 3.0, "2026-12-24");
+        s.teplota(95.0, 120.0, "2026-12-24");
+        s.teplota(80.0, 7.0, "2026-12-24");
+        let d = &s.dni[0];
+        assert_eq!(d.nad90_s, 63.0, "3 s + 60 s (krok najviac 60 s); 89,9 °C nie");
+        assert_eq!(d.nad78_s, 5.0 + 3.0 + 60.0 + 7.0);
+        let t = s.text("2026-12-24 20:00:00 UTC");
+        assert!(t.contains("teplota_max=95.0 nad78_s=75 nad90_s=63"), "{t}");
+        let mut nove = Skrinka::default();
+        nove.teplota(91.0, 2.0, "2026-12-24");
+        nove.zluc_so_starym(Skrinka::z_textu(&t));
+        assert_eq!(nove.dni[0].nad90_s, 65.0);
+        // súbor pred H400 (bez `nad90_s`)
+        let stary = Den::z_riadku("den=2026-12-23 teplota_min=50.0 teplota_max=85.0 nad78_s=64").unwrap();
+        assert_eq!((stary.nad78_s, stary.nad90_s), (64.0, 0.0));
+        assert!(stary.pocty.is_empty());
     }
 
     /// Filter súkromia: URL, IP (v4, v6), MAC, e-mail, cesty, súbory médií, tituly v úvodzovkách a citlivé kľúče

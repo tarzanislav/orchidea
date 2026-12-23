@@ -72,6 +72,10 @@ pub const STROP_S905X3: f64 = 72.0;
 /// 110 °C critical. Cieľ 65 °C, strop 82 °C – dnešnými vzťahmi brzdenie filmu od 78 °C (strop −
 /// [`BRZDENIE_POD_STROPOM`]), núdza od 79 °C (strop − 3 °C) a návrat dna 1608 MHz pod 76 °C (− [`NAVRAT_DNA_C`]).
 /// Vývojové krabičky (bez `rezim=pouzivatel`) ostávajú na [`CIEL_S905X3`] a [`STROP_S905X3`].
+///
+/// **H400 (23. 12., vlastník: „vypni“):** počas filmu človeka sa brzdenie od 78 °C ani núdza od 79 °C neuplatnia –
+/// film beží na plnom výkone až do 90 °C ([`PlnyVykonFilmu`]); profil (a z neho odvodené prahy mimo filmu, napr.
+/// sťahovanie aktualizácie pod 78 °C – H356) sa nemení.
 pub const CIEL_S905X3_POUZIVATEL: f64 = 65.0;
 /// **H353:** strop profilu S905X3 v režime používateľa.
 pub const STROP_S905X3_POUZIVATEL: f64 = 82.0;
@@ -1888,6 +1892,8 @@ pub struct DnoFilmuCloveka {
 
 /// **H353:** v režime používateľa ani pri brzdení (nad 78 °C, aj v núdzi) film človeka nejde pod 1000 MHz – Android
 /// výrobcu brzdí na 2 jadrá a 1000 MHz a film ide plynulo [F]; bezpečnosť drží [`PoistkaHorucavy`] a jadro (110 °C).
+/// **H400:** v režime používateľa sa dno filmu uplatní len od 90 °C a pri neznámej teplote ([`PlnyVykonFilmu`]) –
+/// pod 90 °C dostane film najvyššiu úroveň a dno nič nemení.
 pub const DNO_BRZDENIA_POUZIVATEL_KHZ: u32 = 1_000_000;
 
 impl DnoFilmuCloveka {
@@ -1945,6 +1951,84 @@ impl DnoFilmuCloveka {
         let podiel = jadra as f64 / jadier as f64;
         Uroven { jadra, takt_khz, prikon: podiel * f_ * v * v, vykon: podiel * f_ }
     }
+}
+
+// ---------------------------------------------------------------- H400: film človeka bez jemného brzdenia
+
+/// **H400 (A, 23. 12. 2026) – jemné brzdenie teplotou v režime používateľa na S905X3 je vypnuté.** Vlastník 23. 12.
+/// 21:37: „vypni“ (predtým: „teplotou už neargumentuj, 105 stupňov ešte je v poriadku“). Počas **filmu človeka**
+/// (Domov prehráva; nie skúšky ani záťaž dlhého testu) pri **známej** riadiacej teplote (max čip, DDR – H353) pod
+/// [`POISTKA_HORUCAVY_C`] nič neznižuje výkon kvôli teplote: regulátor (cieľ 65 °C, núdza od 79 °C), dno filmu pri
+/// brzdení (od 78 °C – [`DnoFilmuCloveka`]) ani chladné prehrávanie H86 ([`ChladnePrehravanie`]) sa neuplatnia – film
+/// má najvyššiu úroveň regulátora (všetky jadrá, najvyšší takt), obmedzenú len netepelnými pravidlami (strop H281
+/// 1608 MHz mimo odozvy klávesu – [`strop_najucinnejsieho_taktu`]). Tepelnú brzdu filmu 4K (H325) vypína
+/// `teplo_4k::zapnuta`, teplotné uberanie obrazov softvérového dekodéra `prehravac_sw::Chlad::bez_jemneho_brzdenia`.
+///
+/// **Profil sa nemení** (65/82 °C): prahy mimo filmu – sťahovanie aktualizácie pod 78 °C (H356), regulácia Domova a
+/// nečinnosti, predchladenie H287 – ostávajú. **Bezpečnosť ostáva:** od 90 °C (a pri neznámej teplote) platí doterajšie
+/// brzdenie (regulátor v núdzi, dno 2 jadrá a 1000 MHz) a plný výkon sa vráti až pod [`NAVRAT_PLNEHO_VYKONU_C`] – ten
+/// istý prah, pod ktorým poistka zruší odpočet (bez kmitania jadier pri 90 °C a brzda má šancu poistku odvrátiť); poistka
+/// 90 °C dlhšie ako 60 s → pauza (H353), tvrdá brzda 100 °C / 3. zásah za 30 min → stop a 10 min chladenia (počas neho
+/// tiež doterajšie pravidlá), ≥ 105 °C riadené vypnutie (H357), kritický bod jadra 110 °C. Vývojové krabičky (bez
+/// `rezim=pouzivatel`) a ostatné dosky sa nemenia.
+pub const NAVRAT_PLNEHO_VYKONU_C: f64 = POISTKA_HORUCAVY_ZRUS_C;
+
+/// **H400:** poznámka do riadkov denníka o tepelných pravidlách filmu v režime používateľa.
+pub const POZNAMKA_H400: &str =
+    "H400 – režim používateľa: film bez jemného brzdenia, brzdí len od 90 °C alebo pri neznámej teplote";
+
+/// **H400:** stav plného výkonu filmu človeka (len režim používateľa na S905X3 – volá ho správca).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlnyVykonFilmu {
+    /// od [`POISTKA_HORUCAVY_C`] (alebo pri neznámej teplote) platí doterajšie brzdenie – až do poklesu pod
+    /// [`NAVRAT_PLNEHO_VYKONU_C`]
+    brzdi: bool,
+}
+
+impl PlnyVykonFilmu {
+    /// Krok strážcu: `film_cloveka` = Domov prehráva (bez skúšok a záťaže), `chladi` = chladenie po tvrdej brzde H357,
+    /// `teplota` = riadiaca. Vráti `true`, keď film teraz beží na plnom výkone. Bez filmu a počas chladenia `false`
+    /// (doterajšie pravidlá) a stav sa vynuluje.
+    pub fn krok(&mut self, film_cloveka: bool, chladi: bool, teplota: Option<f64>) -> bool {
+        if !film_cloveka || chladi {
+            self.brzdi = false;
+            return false;
+        }
+        self.brzdi = match teplota {
+            None => true,
+            Some(t) if t >= POISTKA_HORUCAVY_C => true,
+            Some(t) if t < NAVRAT_PLNEHO_VYKONU_C => false,
+            Some(_) => self.brzdi,
+        };
+        !self.brzdi
+    }
+
+    /// Brzdí sa počas filmu (od 90 °C alebo pri neznámej teplote)?
+    pub fn brzdi(&self) -> bool {
+        self.brzdi
+    }
+}
+
+impl Regulator {
+    /// **H400:** najvyššia úroveň (všetky jadrá, najvyšší takt) – film človeka na plnom výkone.
+    pub fn najvyssia(&self) -> Uroven {
+        self.urovne[self.urovne.len() - 1]
+    }
+}
+
+/// **H400:** úroveň filmu po regulátore pred netepelnými stropmi (H281) a dnom filmu – jedno miesto pre správcu aj
+/// skúšky. `plny` ([`PlnyVykonFilmu::krok`]) → najvyššia úroveň regulátora (regulátor ani chladné prehrávanie neuberú);
+/// inak doterajšie chladné prehrávanie H86 (v núdzi regulátora len jeho strop).
+pub fn uroven_filmu(
+    plny: bool,
+    regulator: &Regulator,
+    u: Uroven,
+    chladne: Option<&ChladnePrehravanie>,
+) -> Uroven {
+    if plny {
+        return regulator.najvyssia();
+    }
+    chladne.map_or(u, |c| c.obmedz(u, regulator.nudza()))
 }
 
 #[cfg(test)]
@@ -2033,7 +2117,9 @@ mod skusky {
     }
 
     /// **H353:** dno filmu človeka v režime používateľa – 2 jadrá vždy, 1608 MHz pod 78 °C, nad tým (aj v núdzi)
-    /// nikdy pod 1000 MHz; návrat 1608 MHz pod 76 °C. Vývojové dno pri brzdení takt nedrží.
+    /// nikdy pod 1000 MHz; návrat 1608 MHz pod 76 °C. Vývojové dno pri brzdení takt nedrží. **H400:** správca dno v
+    /// režime používateľa volá len od 90 °C a pri neznámej teplote (pod 90 °C plný výkon – `h400_*`); samo dno sa
+    /// nemení.
     #[test]
     fn h353_dno_1000_mhz_a_2_jadra() {
         let p = Profil::pre_model_v_rezime("Amediatech X96 Max Plus", true);
@@ -2214,6 +2300,171 @@ mod skusky {
         );
         assert!(kriticke_body(&k.join("nie")).is_empty());
         let _ = std::fs::remove_dir_all(&k);
+    }
+
+    /// **H400:** riadok `FILM` hardvérového dekodéra (chladné prehrávanie H86 začne).
+    const FILM_HW: &str = "TV (A8): TV FILM verzia=1 subor=s3 kontajner=MP4 tok=H264 video=1920x800 fps=25.000 \
+                           dekoder=meson-vdec rezim=1920x1080@50.000";
+
+    /// **H400:** reťazec tepelných pravidiel filmu presne v poradí správcu (`linux.rs`, krok strážcu): regulátor (pri
+    /// neznámej teplote bezpečný režim), plný výkon, chladné prehrávanie, netepelný strop H281, dno filmu.
+    struct RetazecFilmu {
+        pouzivatel: bool,
+        profil: Profil,
+        regulator: Regulator,
+        chladne: ChladnePrehravanie,
+        dno: DnoFilmuCloveka,
+        plny: PlnyVykonFilmu,
+    }
+
+    impl RetazecFilmu {
+        /// X96 Max Plus; `pouzivatel` = `rezim=pouzivatel`. Film (hardvérový dekodér) začne pri 60 °C.
+        fn novy(pouzivatel: bool) -> RetazecFilmu {
+            let profil = Profil::pre_model_v_rezime("Amediatech X96 Max Plus", pouzivatel);
+            let mut chladne = ChladnePrehravanie::nove(&TAKTY_S905X3, 4, true).unwrap();
+            assert!(chladne.riadok(FILM_HW, Some(60.0), profil, Instant::now()).is_some());
+            assert!(chladne.aktivne());
+            RetazecFilmu {
+                pouzivatel,
+                profil,
+                regulator: Regulator::novy(urovne(&TAKTY_S905X3, 4), profil),
+                chladne,
+                dno: if pouzivatel { DnoFilmuCloveka::pre_pouzivatela() } else { DnoFilmuCloveka::default() },
+                plny: PlnyVykonFilmu::default(),
+            }
+        }
+
+        /// Krok 1 s: `teplota` riadiaca, `film` = Domov prehráva, `chladi` = chladenie po tvrdej brzde, `od_klavesu_s`
+        /// = čas od posledného klávesu. Vyťaženie 30 % – regulátor by pri teplote nad cieľom znižoval. Vráti (jadrá, kHz).
+        fn krok(&mut self, teplota: Option<f64>, film: bool, chladi: bool, od_klavesu_s: f64) -> (u32, u32) {
+            let u = match teplota {
+                Some(t) => self.regulator.krok_s_vytazenim(t, 1.0, Some(0.3)),
+                None => self.regulator.krok(self.profil.strop + 5.0, 1.0),
+            };
+            self.chladne.poistka(film, Instant::now());
+            let plny = self.pouzivatel && self.plny.krok(film, chladi, teplota);
+            let u = uroven_filmu(plny, &self.regulator, u, Some(&self.chladne));
+            let u = strop_najucinnejsieho_taktu(u, &TAKTY_S905X3, 4, od_klavesu_s);
+            let u = self.dno.obmedz(u, &TAKTY_S905X3, 4, teplota, self.profil, film && !chladi && !plny);
+            (u.jadra, u.takt_khz)
+        }
+
+        /// `n` krokov pri teplote `t` (film, bez klávesu); vráti posledný výsledok.
+        fn film_pri(&mut self, t: Option<f64>, n: u32) -> (u32, u32) {
+            (0..n).map(|_| self.krok(t, true, false, 10.0)).last().unwrap()
+        }
+    }
+
+    /// **H400:** stav plného výkonu – pod 90 °C áno, od 90 °C nie a späť až pod 88 °C; neznáma teplota, bez filmu
+    /// a chladenie po tvrdej brzde nie.
+    #[test]
+    fn h400_plny_vykon_hranice() {
+        let mut p = PlnyVykonFilmu::default();
+        for t in [40.0, 70.0, 78.0, 79.0, 85.0, 89.0, 89.9] {
+            assert!(p.krok(true, false, Some(t)), "{t} °C – plný výkon");
+            assert!(!p.brzdi());
+        }
+        assert!(!p.krok(true, false, Some(90.0)), "90 °C – doterajšie brzdenie");
+        assert!(p.brzdi());
+        assert!(!p.krok(true, false, Some(89.0)), "hysteréza: 89 °C po 90 °C ešte brzdí");
+        assert!(!p.krok(true, false, Some(88.0)));
+        assert!(p.krok(true, false, Some(87.9)), "pod 88 °C plný výkon späť");
+        // neznáma teplota = bezpečný režim (a po nej sa čaká na pokles pod 88 °C)
+        assert!(!p.krok(true, false, None));
+        assert!(!p.krok(true, false, Some(89.0)));
+        assert!(p.krok(true, false, Some(70.0)));
+        // bez filmu a počas chladenia nie – stav sa vynuluje
+        assert!(!p.krok(false, false, Some(70.0)));
+        assert!(!p.krok(true, true, Some(70.0)));
+        assert!(!p.krok(true, false, Some(95.0)));
+        assert!(!p.krok(false, false, Some(95.0)));
+        assert!(p.krok(true, false, Some(89.0)), "nový film pri 89 °C – plný výkon");
+        assert_eq!(NAVRAT_PLNEHO_VYKONU_C, POISTKA_HORUCAVY_ZRUS_C);
+    }
+
+    /// **H400:** režim používateľa – film človeka pri 70, 85 a 89 °C na plnom výkone: 4 jadrá, 1608 MHz (netepelný
+    /// strop H281 mimo odozvy klávesu), po klávese 1908 MHz; regulátor by pritom brzdil (pri 85 °C je v núdzi).
+    #[test]
+    fn h400_film_cloveka_plny_vykon_70_85_89() {
+        for t in [70.0, 85.0, 89.0] {
+            let mut r = RetazecFilmu::novy(true);
+            assert_eq!(r.film_pri(Some(t), 30), (4, 1_608_000), "{t} °C");
+            assert!(r.regulator.index() < r.regulator.pocet_urovni() - 1, "{t} °C: regulátor by ubral");
+            if t >= 79.0 {
+                assert!(r.regulator.nudza(), "{t} °C: doterajšie pravidlá – núdza (1 jadro, najnižší takt)");
+            }
+            assert_eq!(
+                r.krok(Some(t), true, false, 0.5),
+                (4, 1_908_000),
+                "{t} °C: odozva klávesu – plný takt"
+            );
+            assert!(r.chladne.aktivne(), "chladné prehrávanie beží (takt VPU, denník), len sa neuplatní");
+        }
+    }
+
+    /// **H400:** od 90 °C doterajšie brzdenie (2 jadrá, 1000 MHz) a poistka H353 po 60 s film pozastaví; plný výkon
+    /// späť až pod 88 °C.
+    #[test]
+    fn h400_od_90_c_brzdenie_a_poistka() {
+        let mut r = RetazecFilmu::novy(true);
+        let mut b = BrzdaHorucavy::default();
+        assert_eq!(r.film_pri(Some(85.0), 10), (4, 1_608_000));
+        let mut pauza_s = None;
+        for s in 0..70 {
+            assert_eq!(r.krok(Some(90.5), true, false, 10.0), (2, 1_000_000), "{s} s pri 90,5 °C");
+            if b.krok(Some(90.5), true, 100.0 + s as f64) == ZasahHorucavy::Pauza {
+                pauza_s.get_or_insert(s);
+            }
+        }
+        assert_eq!(pauza_s, Some(61), "poistka: dlhšie ako 60 s → pauza (H353 bez zmeny)");
+        assert_eq!(r.film_pri(Some(89.0), 5), (2, 1_000_000), "89 °C po 90 °C ešte brzdí");
+        assert_eq!(r.film_pri(Some(87.9), 1), (4, 1_608_000), "pod 88 °C plný výkon");
+        // tvrdá brzda (H357) ostáva: ≥ 100 °C dve čítania po sebe → stop
+        let mut b = BrzdaHorucavy::default();
+        assert_eq!(b.krok(Some(100.0), true, 0.0), ZasahHorucavy::Nic);
+        assert_eq!(b.krok(Some(100.0), true, 1.0), ZasahHorucavy::Stop(DovodStopu::Nad100));
+        // počas chladenia po tvrdej brzde doterajšie pravidlá (chladné prehrávanie, dno neplatí – strážca smie na
+        // minimum), nie plný výkon
+        let k = r.krok(Some(70.0), true, true, 10.0);
+        let u = r.chladne.obmedz(r.regulator.uroven(), r.regulator.nudza());
+        let u = strop_najucinnejsieho_taktu(u, &TAKTY_S905X3, 4, 10.0);
+        assert_eq!(k, (u.jadra, u.takt_khz));
+        assert_ne!(k, (4, 1_608_000));
+    }
+
+    /// **H400:** neznáma teplota počas filmu = bezpečný režim ako doteraz (2 jadrá, takt regulátora – najnižší).
+    #[test]
+    fn h400_nezname_teplota_bezpecne() {
+        let mut r = RetazecFilmu::novy(true);
+        assert_eq!(r.film_pri(Some(70.0), 5), (4, 1_608_000));
+        assert_eq!(r.film_pri(None, 5), (2, 100_000));
+        assert!(r.plny.brzdi());
+    }
+
+    /// **H400:** vývojový režim (bez `rezim=pouzivatel`) brzdí ako doteraz – pri 70 °C (núdza od 69 °C) 2 jadrá a takt
+    /// regulátora; pod začiatkom brzdenia (68 °C) dno 1608 MHz a 2 jadrá (chladné prehrávanie drží 2 jadrá).
+    #[test]
+    fn h400_vyvoj_bez_zmeny() {
+        let mut r = RetazecFilmu::novy(false);
+        assert_eq!(r.film_pri(Some(70.0), 30), (2, 100_000));
+        let mut r = RetazecFilmu::novy(false);
+        assert_eq!(r.film_pri(Some(60.0), 30), (2, 1_608_000));
+        assert!(!r.plny.brzdi() && r.plny == PlnyVykonFilmu::default(), "plný výkon sa vo vývoji nepočíta");
+    }
+
+    /// **H400:** mimo filmu (Domov, nečinnosť) regulátor ako doteraz aj v režime používateľa.
+    #[test]
+    fn h400_mimo_filmu_regulacia_bez_zmeny() {
+        let mut r = RetazecFilmu::novy(true);
+        let mut kontrola = Regulator::novy(urovne(&TAKTY_S905X3, 4), r.profil);
+        let na_zaciatku = kontrola.index();
+        for _ in 0..30 {
+            let k = kontrola.krok_s_vytazenim(70.0, 1.0, Some(0.3));
+            let k = strop_najucinnejsieho_taktu(k, &TAKTY_S905X3, 4, 10.0);
+            assert_eq!(r.krok(Some(70.0), false, false, 10.0), (k.jadra, k.takt_khz));
+        }
+        assert!(!r.chladne.aktivne(), "bez prehrávania chladné prehrávanie skončí (poistka H86)");
+        assert!(kontrola.index() + 10 <= na_zaciatku, "pri 70 °C nad cieľom 65 °C regulátor znižuje");
     }
 
     /// Fyzikálny model dosky: doska (veľká tepelná kapacita) a čip nad ňou (snímač je v čipe).

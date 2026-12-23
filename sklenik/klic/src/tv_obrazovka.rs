@@ -4773,8 +4773,11 @@ fn prehraj_s3(
     // poistka: od Stop, Domov alebo chyby prehrávača; H195: po SIGKILL ešte 3 s, potom opustiť (stav D)
     let mut poistka = PoistkaPrehravaca::default();
     let mut opusteny = false;
-    // H325: tepelná brzda filmu 4K – z riadkov prehrávača (`FILM_4K`, `FILM_TEPLO`); `teplo_4k_brzda=nie` ju vypne
-    let mut brzda = novinka_karty("teplo_4k_brzda").then(crate::teplo_4k::Brzda4k::default);
+    // H325: tepelná brzda filmu 4K – z riadkov prehrávača (`FILM_4K`, `FILM_TEPLO`); `teplo_4k_brzda=nie` ju vypne.
+    // H400: na S905X3 v režime používateľa vypnutá vždy (film človeka sa pod 90 °C pre teplo nebrzdí)
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    let mut brzda = crate::teplo_4k::zapnuta(novinka_karty("teplo_4k_brzda"), obraz_u_pouzivatela(), &model)
+        .then(crate::teplo_4k::Brzda4k::default);
     loop {
         let prijate = match prijmi_s_poistkou(vstup, poistka.od()) {
             Err(true) => match poistka.krok(std::time::Instant::now()) {

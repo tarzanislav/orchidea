@@ -113,13 +113,23 @@ fn nastav_usb_uloziska(
 }
 
 /// H86: riadok prehrávača od hostiteľa (Domov, skúška A6) pre chladné prehrávanie – zmena do denníka aj zberaču
-/// a stav do súboru pre prehrávač (`FILM_TEPLO … chladne=`).
+/// a stav do súboru pre prehrávač (`FILM_TEPLO … chladne=`). **H400:** `poznamka` – dovetok riadku (režim
+/// používateľa: chladné prehrávanie sa pri filme človeka pod 90 °C neuplatní, [`crate::strazca::POZNAMKA_H400`]).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // prehrávač je len na 64-bitových doskách
-fn chladne_riadok(c: &mut Option<ChladnePrehravanie>, r: &str, teplota: Option<f64>, profil: Profil) {
+fn chladne_riadok(
+    c: &mut Option<ChladnePrehravanie>,
+    r: &str,
+    teplota: Option<f64>,
+    profil: Profil,
+    poznamka: Option<&str>,
+) {
     if let Some(c) = c.as_mut()
         && let Some(z) = c.riadok(r, teplota, profil, Instant::now())
     {
-        hlas_aj_zberacu(&z);
+        match poznamka {
+            Some(p) => hlas_aj_zberacu(&format!("{z} ({p})")),
+            None => hlas_aj_zberacu(&z),
+        }
         zapis_chladne(c);
     }
 }
@@ -3123,7 +3133,8 @@ pub fn spusti() {
         (start_s_domovom && displej.is_some()).then_some((text_startu, hotovych_po_obrazovke, 0));
     let mut obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
     // H353: S905X3 v režime používateľa (`rezim=pouzivatel`, H340) – cieľ 65 °C, strop 82 °C, riadi max(čip, DDR),
-    // dno filmu 1000 MHz aj pri brzdení a poistka 90 °C/60 s; vývojové krabičky presne ako H347 (60/72)
+    // dno filmu 1000 MHz aj pri brzdení a poistka 90 °C/60 s; vývojové krabičky presne ako H347 (60/72).
+    // H400 (23. 12.): film človeka bez jemného brzdenia – pod 90 °C plný výkon; profil (prahy mimo filmu) bez zmeny
     let teplo_pouzivatela =
         crate::strazca::je_s905x3(&model) && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
     let profil = Profil::pre_model_v_rezime(&model, teplo_pouzivatela);
@@ -3237,11 +3248,16 @@ pub fn spusti() {
             let (stupne, zaciatok, jadra) = c.stupne();
             format!(
                 "strážca: chladné prehrávanie (H86) – pri hardvérovom dekodéri strop {} MHz, jadrá najviac {jadra}; \
-                 stupne {} MHz, potom normál; H133: teplá krabička začína na dne, na dne jadier {}, predpoveď τ {:.0} s",
+                 stupne {} MHz, potom normál; H133: teplá krabička začína na dne, na dne jadier {}, predpoveď τ {:.0} s{}",
                 stupne[zaciatok] / 1000,
                 stupne.iter().map(|t| (t / 1000).to_string()).collect::<Vec<_>>().join("/"),
                 c.jadier_dno(),
-                tau_predvolena
+                tau_predvolena,
+                if teplo_pouzivatela {
+                    format!(" ({})", crate::strazca::POZNAMKA_H400)
+                } else {
+                    String::new()
+                }
             )
         }
         None if !ma_chladnu_sadu(&model) => {
@@ -3588,6 +3604,8 @@ pub fn spusti() {
     } else {
         crate::strazca::DnoFilmuCloveka::default()
     };
+    // H400: film človeka bez jemného brzdenia (len režim používateľa na S905X3) – plný výkon pod 90 °C
+    let mut plny_vykon = crate::strazca::PlnyVykonFilmu::default();
     // H353: poistka horúčavy (len režim používateľa) a riadok zdroja regulácie `TEPLO_RIADI`
     // H357: tvrdá brzda nad poistkou (3. zásah za 30 min alebo ≥ 100 °C → stop a 10 min chladenia, ≥ 105 °C vypnutie)
     let mut poistka_horucavy = crate::strazca::BrzdaHorucavy::default();
@@ -3630,16 +3648,20 @@ pub fn spusti() {
     let sada_h262 =
         crate::jadro_amlogic::sada_z_cmdline(&prikazovy_riadok) != crate::jadro_amlogic::Sada::Koren;
     if teplo_pouzivatela {
+        // H400: brzdenie od 78 °C a núdza od 79 °C platia len mimo filmu človeka; film pod 90 °C na plnom výkone
         hlas_aj_zberacu(&format!(
             "TEPLO_RIADI riadi=max(cip,ddr) ciel={:.0} strop={:.0} brzdenie_od={:.0} nudza_od={:.0} \
-             dno_mhz=1608/{} poistka={:.0}C/{:.0}s (H353 – režim používateľa)",
+             dno_mhz=1608/{} poistka={:.0}C/{:.0}s film_cloveka=plny_vykon_pod_{:.0}C navrat_pod={:.0}C \
+             (H353 – režim používateľa; H400 – brzdenie a núdza len mimo filmu)",
             profil.ciel,
             profil.strop,
             profil.strop - crate::strazca::BRZDENIE_POD_STROPOM,
             profil.strop - 3.0,
             crate::strazca::DNO_BRZDENIA_POUZIVATEL_KHZ / 1000,
             crate::strazca::POISTKA_HORUCAVY_C,
-            crate::strazca::POISTKA_HORUCAVY_S
+            crate::strazca::POISTKA_HORUCAVY_S,
+            crate::strazca::POISTKA_HORUCAVY_C,
+            crate::strazca::NAVRAT_PLNEHO_VYKONU_C
         ));
         // H357: kritický bod jadra (dtb `cpu-critical`, `ddr-critical`) – do denníka, čo krabička naozaj má
         let body = crate::strazca::kriticke_body(Path::new("/sys/class/thermal"));
@@ -3648,13 +3670,16 @@ pub fn spusti() {
         } else {
             body.iter().map(|(z, t)| format!("{z}:{t:.0}")).collect::<Vec<_>>().join(",")
         };
+        // H400: aj do čiernej skrinky (značka TEPLO_BRZDA) – jemné brzdenie filmu človeka vypnuté
         hlas_aj_zberacu(&format!(
-            "TEPLO_BRZDA kriticky_bod_jadra={body} stop={:.0}C|{}x/{:.0}min chladenie={:.0}min vypnutie={:.0}C (H357)",
+            "TEPLO_BRZDA kriticky_bod_jadra={body} stop={:.0}C|{}x/{:.0}min chladenie={:.0}min vypnutie={:.0}C \
+             jemne_brzdenie=vypnute plny_vykon_pod={:.0}C brzda_4k=vypnuta (H357, H400)",
             crate::strazca::BRZDA_HNED_C,
             crate::strazca::BRZDA_ZASAHOV,
             crate::strazca::BRZDA_OKNO_S / 60.0,
             crate::strazca::BRZDA_CHLADENIE_S / 60.0,
-            crate::strazca::VYPNUTIE_HORUCAVOU_C
+            crate::strazca::VYPNUTIE_HORUCAVOU_C,
+            crate::strazca::POISTKA_HORUCAVY_C
         ));
     }
     let mut ucinny_hlaseny = false;
@@ -3927,7 +3952,17 @@ pub fn spusti() {
             if let Some(c) = chladne.as_mut() {
                 c.nastav_vsetky_jadra(hyfa_odomknute.jadra4);
             }
-            let uroven = chladne.as_ref().map_or(uroven, |c| c.obmedz(uroven, regulator.nudza()));
+            // H347: film človeka (Domov prehráva) – nie počas skúšok ani záťaže dlhého testu
+            let film_cloveka = tv_domov.prehrava()
+                && zataznik.is_none()
+                && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi());
+            // H357: počas chladenia po tvrdej brzde dno filmu neplatí – strážca smie ísť na minimum
+            let chladi = teplo_pouzivatela && poistka_horucavy.chladi(start.elapsed().as_secs_f64());
+            // H400 (vlastník 23. 12. 21:37 „vypni“): režim používateľa na S905X3 – film človeka pri známej riadiacej
+            // teplote pod 90 °C na plnom výkone (regulátor ani chladné prehrávanie neuberú, dno filmu nič nemení); od
+            // 90 °C a pri neznámej teplote doterajšie brzdenie, späť pod 88 °C. Netepelný strop H281 nižšie ostáva.
+            let plny = teplo_pouzivatela && plny_vykon.krok(film_cloveka, chladi, teplota);
+            let uroven = crate::strazca::uroven_filmu(plny, &regulator, uroven, chladne.as_ref());
             // H281 (návrh H283 #1): strop na energeticky najúčinnejšom takte 1608 MHz – TV krabička, mimo odozvy klávesu (2 s), nie
             // počas skúšok (R248 naplno) ani záťaže dlhého testu (porovnateľnosť meraní)
             // H317: Hýfa smie strop odomknúť len pri zmerane lepšom chladení a `hyfa_odomykanie=ano`
@@ -3956,30 +3991,38 @@ pub fn spusti() {
                 uroven
             };
             // H347: S905X3 – film človeka (Domov prehráva) nikdy pod 2 jadrá a pod začiatkom brzdenia (strop − 4 °C =
-            // 68 °C) aspoň 1608 MHz; nie počas skúšok ani záťaže dlhého testu
+            // 68 °C) aspoň 1608 MHz; nie počas skúšok ani záťaže dlhého testu. H400: v režime používateľa len od 90 °C
+            // a pri neznámej teplote (pod 90 °C má film najvyššiu úroveň – `plny`)
             let uroven = if s905x3 {
-                let film_cloveka = tv_domov.prehrava()
-                    && zataznik.is_none()
-                    && !(skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi());
                 let brzdi_pred = dno_filmu.brzdi();
-                // H357: počas chladenia po tvrdej brzde dno filmu neplatí – strážca smie ísť na minimum
-                let chladi = teplo_pouzivatela && poistka_horucavy.chladi(start.elapsed().as_secs_f64());
+                // H400: pri plnom výkone dno filmu nič nemení (a jeho brzdenie od 78 °C sa nezačne)
                 let k = dno_filmu.obmedz(
                     uroven,
                     &takty_ucinne,
                     hw.jadier(),
                     teplota,
                     profil,
-                    film_cloveka && !chladi,
+                    film_cloveka && !chladi && !plny,
                 );
                 if film_cloveka && dno_filmu.brzdi() != brzdi_pred {
+                    let pravidlo = if teplo_pouzivatela {
+                        format!(
+                            "{}, plný výkon späť pod {:.0} °C",
+                            crate::strazca::POZNAMKA_H400,
+                            crate::strazca::NAVRAT_PLNEHO_VYKONU_C
+                        )
+                    } else {
+                        format!(
+                            "H347 – dno 1608 MHz pod {:.0} °C",
+                            profil.strop - crate::strazca::BRZDENIE_POD_STROPOM
+                        )
+                    };
                     hlas_aj_zberacu(&format!(
-                        "FILM_DNO brzdi={} teplota={} jadra={} takt_mhz={} (H347 – dno 1608 MHz pod {:.0} °C)",
+                        "FILM_DNO brzdi={} teplota={} jadra={} takt_mhz={} ({pravidlo})",
                         if dno_filmu.brzdi() { "ano" } else { "nie" },
                         teplota.map_or("-".to_string(), |t| format!("{t:.1}")),
                         k.jadra,
                         k.takt_khz / 1000,
-                        profil.strop - crate::strazca::BRZDENIE_POD_STROPOM
                     ));
                 }
                 // H353: poistka horúčavy – 90 °C dlhšie ako 60 s → film na pauzu (kláves Pauza – len pozastaví,
@@ -4094,7 +4137,19 @@ pub fn spusti() {
                     // H281: rýchlosť linky počas filmu – či film nebeží zbytočne na gigabite
                     let linka = chlad::rychlost_linky(Path::new("/sys/class/net"))
                         .map_or_else(|| "-".to_string(), |m| m.to_string());
-                    hlas_aj_zberacu(&format!("{r} siet_mbs={linka}"));
+                    // H400: režim používateľa – či film beží na plnom výkone (chladné prehrávanie sa neuplatnilo), alebo
+                    // brzdí od 90 °C či pri neznámej teplote (inak nie je film človeka alebo beží chladenie)
+                    let plny_txt = if teplo_pouzivatela {
+                        let stav = match (plny, plny_vykon.brzdi()) {
+                            (true, _) => "ano",
+                            (false, true) => "nie_od_90C",
+                            (false, false) => "nie",
+                        };
+                        format!(" plny_vykon={stav} (H400)")
+                    } else {
+                        String::new()
+                    };
+                    hlas_aj_zberacu(&format!("{r} siet_mbs={linka}{plny_txt}"));
                 }
             }
             // H284: nočný tepelný pokus – pevná úroveň pri jeho záťaži (takt_cpu: 2 jadrá a strop A/B, ddr: 1 jadro na
@@ -6274,7 +6329,7 @@ pub fn spusti() {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
                     // H86: začiatok filmu, úsek FILM_TEPLO, koniec – chladné prehrávanie
-                    chladne_riadok(&mut chladne, &t, teplota, profil);
+                    chladne_riadok(&mut chladne, &t, teplota, profil, None);
                 }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
@@ -6365,8 +6420,15 @@ pub fn spusti() {
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
-                    // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie
-                    chladne_riadok(&mut chladne, &t, teplota, profil);
+                    // H86: riadky prehrávača preposlané Domovom (`TV FILM …`) – chladné prehrávanie; H400: v režime
+                    // používateľa sa pod 90 °C neuplatní (dovetok riadku)
+                    chladne_riadok(
+                        &mut chladne,
+                        &t,
+                        teplota,
+                        profil,
+                        teplo_pouzivatela.then_some(crate::strazca::POZNAMKA_H400),
+                    );
                 }
                 if domov_nakresleny && let Some(r) = fazy_startu.faza("domov", hore_ms()) {
                     hlas(&r);

@@ -686,10 +686,15 @@ impl Uroven {
 /// prestane dekódovať obrazy bez odkazov, pri **strope − 2 °C** (RPi 3: 68 °C) len kľúčové obrazy. Späť o stupeň
 /// až pod prah − 3 °C a po [`Chlad::DRZAT_S`] na stupni (bez kmitania). Hore hneď (bezpečnosť). **Hypotéza** –
 /// prahy overí skúška na 03 (`FILM_SW … teplota= uroven=`).
+///
+/// **H400 (23. 12. 2026, vlastník: „vypni“):** S905X3 v režime používateľa – [`Chlad::bez_jemneho_brzdenia`]: pod
+/// 90 °C (poistka horúčavy H353) sa obrazy pre teplo neuberú.
 #[derive(Debug, Clone)]
 pub struct Chlad {
-    ciel: f64,
-    strop: f64,
+    /// od tejto teploty (°C) bez obrazov bez odkazov
+    prah_bez: f64,
+    /// od tejto teploty (°C) len kľúčové obrazy
+    prah_klucove: f64,
     uroven: Uroven,
     od_s: f64,
 }
@@ -698,14 +703,31 @@ impl Chlad {
     pub const DRZAT_S: f64 = 10.0;
 
     pub fn novy(profil: crate::strazca::Profil) -> Chlad {
-        Chlad { ciel: profil.ciel, strop: profil.strop, uroven: Uroven::Plna, od_s: 0.0 }
+        Chlad {
+            prah_bez: profil.ciel + 3.0,
+            prah_klucove: profil.strop - 2.0,
+            uroven: Uroven::Plna,
+            od_s: 0.0,
+        }
+    }
+
+    /// **H400:** režim používateľa na S905X3 – obrazy bez odkazov preč až od [`crate::strazca::POISTKA_HORUCAVY_C`]
+    /// (90 °C; späť pod 87 °C), len kľúčové až od [`crate::strazca::BRZDA_HNED_C`] (100 °C – vtedy tvrdá brzda KLÍČA
+    /// film aj tak zastaví). Pod 90 °C plný dekodér; nestíhanie dekodéra (nie teplo) uberá ako doteraz.
+    pub fn bez_jemneho_brzdenia() -> Chlad {
+        Chlad {
+            prah_bez: crate::strazca::POISTKA_HORUCAVY_C,
+            prah_klucove: crate::strazca::BRZDA_HNED_C,
+            uroven: Uroven::Plna,
+            od_s: 0.0,
+        }
     }
 
     fn prah(&self, u: Uroven) -> f64 {
         match u {
             Uroven::Plna => f64::NEG_INFINITY,
-            Uroven::BezNereferencnych => self.ciel + 3.0,
-            Uroven::LenKlucove => self.strop - 2.0,
+            Uroven::BezNereferencnych => self.prah_bez,
+            Uroven::LenKlucove => self.prah_klucove,
         }
     }
 
@@ -738,6 +760,17 @@ impl Chlad {
 pub fn profil_dosky() -> crate::strazca::Profil {
     let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
     crate::strazca::Profil::pre_model(model.trim_end_matches('\0'))
+}
+
+/// **H400:** chladný systém pre túto dosku – S905X3 v režime používateľa (`rezim=pouzivatel`, karta sa číta len na
+/// S905X3) [`Chlad::bez_jemneho_brzdenia`], inak podľa profilu dosky ako doteraz.
+fn chlad_dosky() -> Chlad {
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    if crate::strazca::je_s905x3(&model) && crate::tv_obrazovka::obraz_u_pouzivatela() {
+        Chlad::bez_jemneho_brzdenia()
+    } else {
+        Chlad::novy(profil_dosky())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -918,7 +951,8 @@ fn slucka<O: ObrazovkaSw>(
     // H74: pretáčanie – stlačenia sa zbierajú, posun ide raz po krátkom pokoji
     let mut pret = crate::pretacanie::Pretacanie::default();
     // chladný systém
-    let mut chlad = Chlad::novy(profil_dosky());
+    // H400: S905X3 v režime používateľa bez jemného brzdenia (pod 90 °C plný dekodér)
+    let mut chlad = chlad_dosky();
     let mut uroven = Uroven::Plna;
     let mut nereferencne = false;
     let mut len_klucove = false;
@@ -1741,6 +1775,23 @@ mod skusky {
         assert_eq!(x.krok(Some(58.0), 0.0), Uroven::Plna);
         assert_eq!(x.krok(Some(63.0), 1.0), Uroven::BezNereferencnych);
         assert_eq!(x.krok(Some(70.0), 2.0), Uroven::LenKlucove);
+    }
+
+    /// **H400:** S905X3 v režime používateľa – pod 90 °C plný dekodér (70, 85, 89 °C), od 90 °C bez obrazov bez
+    /// odkazov (späť pod 87 °C po 10 s), len kľúčové až od 100 °C; neznáma teplota nič nemení.
+    #[test]
+    fn h400_sw_bez_jemneho_brzdenia() {
+        let mut c = Chlad::bez_jemneho_brzdenia();
+        assert_eq!(c.krok(None, 0.0), Uroven::Plna);
+        for (i, t) in [70.0, 85.0, 89.0, 89.9].into_iter().enumerate() {
+            assert_eq!(c.krok(Some(t), i as f64), Uroven::Plna, "{t} °C");
+        }
+        assert_eq!(c.krok(Some(90.0), 10.0), Uroven::BezNereferencnych);
+        assert_eq!(c.krok(Some(99.0), 11.0), Uroven::BezNereferencnych);
+        assert_eq!(c.krok(Some(100.0), 12.0), Uroven::LenKlucove);
+        assert_eq!(c.krok(Some(88.0), 30.0), Uroven::BezNereferencnych, "pod 97 °C o stupeň");
+        assert_eq!(c.krok(Some(87.5), 45.0), Uroven::BezNereferencnych, "hysteréza: pod 87 °C");
+        assert_eq!(c.krok(Some(86.9), 56.0), Uroven::Plna);
     }
 
     // -----------------------------------------------------------------------------------------------------------
