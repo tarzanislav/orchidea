@@ -235,7 +235,14 @@ impl<Z: ZdrojBajtov> Citac<Z> {
         self.zaciatok = pozicia;
         let mut hotovo = ponechat;
         while hotovo < k {
-            let m = self.zdroj.citaj_na(pozicia + hotovo as u64, &mut self.okno[hotovo..])?;
+            // H395: chyba zdroja – v okne ostane len prečítané (nie nuly za ním: ďalšie čítanie by ich vzalo za údaje)
+            let m = match self.zdroj.citaj_na(pozicia + hotovo as u64, &mut self.okno[hotovo..]) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.okno.truncate(hotovo);
+                    return Err(e);
+                }
+            };
             self.citani += 1;
             if m == 0 {
                 break;
@@ -338,5 +345,33 @@ mod skusky {
         assert_eq!(c.bajty(99_990, 20).unwrap().len(), 10);
         // za koncom zdroja, keď okno siaha po koniec – nájdené fuzzerom
         assert!(c.bajty(100_005, 3).unwrap().is_empty());
+    }
+
+    /// **H395:** zdroj zlyhá uprostred dávky (sieť: skok za koniec, ktorý server nedovolí) – okno nesmie ostať
+    /// naplnené nulami na mieste, ktoré sa neprečítalo (ďalšie čítanie tej polohy by ich vzalo za údaje).
+    #[test]
+    fn citac_po_chybe_zdroja_bez_nul() {
+        #[derive(Debug)]
+        struct Zlyha(PametovyZdroj);
+        impl ZdrojBajtov for Zlyha {
+            fn dlzka(&self) -> u64 {
+                self.0.dlzka()
+            }
+            fn citaj_na(&self, p: u64, c: &mut [u8]) -> Vysledok<usize> {
+                if p >= 60_000 {
+                    return Err(Chyba::Chybajuce("sem nie".into()));
+                }
+                let n = c.len().min(1000);
+                self.0.citaj_na(p, &mut c[..n])
+            }
+        }
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8 + 1).collect();
+        let mut c = Citac::novy(Zlyha(PametovyZdroj::novy(data.clone())), 50_000);
+        // dávka 50 000 od 20 000 siaha za 60 000 – chyba
+        assert!(c.bajty(20_000, 10).is_err());
+        // to isté miesto znova: údaje (bez núl), nie okno z predošlého pokusu
+        assert_eq!(c.bajty(55_000, 10).unwrap(), &data[55_000..55_010]);
+        // za prečítaným: znova chyba zdroja, nie nuly z okna (pred opravou okno siahalo po 70 000)
+        assert!(c.bajty(61_000, 10).is_err(), "za chybou znova chyba, nie nuly");
     }
 }

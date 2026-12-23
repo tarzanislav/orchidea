@@ -930,6 +930,12 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         }
         while self.p_fragmentov + 8 <= self.koniec {
             let p = self.p_fragmentov;
+            // H395: zdroj neznámej dĺžky zo siete (`lyra_prud` – dĺžka sa zistí až na konci prúdu): koniec súboru je
+            // tam, kde prúd skončil – nie chyba „súbor končí“ (súbor so známou dĺžkou tu má vždy celú hlavičku)
+            if !self.zivy && self.c.bajty(p, 8)?.len() < 8 {
+                self.koniec = p;
+                return Ok(false);
+            }
             let Some((typ, hlava, velkost)) = self.hlavicka_boxu(p)? else { return Ok(false) };
             if self.zivy && &typ == b"moof" && p + velkost > self.koniec {
                 if self.c.zdroj().najviac_v_okne().is_some_and(|o| velkost > o) {

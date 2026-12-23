@@ -478,6 +478,13 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             // náhodou začína bajtom 0x47, nezoberie so sebou začiatok platného paketu
             let s = self.posun_sync as usize;
             let b = self.c.bajty(self.p, 2 * v)?;
+            // **H395:** zdroj neznámej dĺžky zo siete (`lyra_prud` – dĺžka sa zistí až na konci prúdu) skončil: koniec
+            // súboru je tu – rozpracované PES sa vydajú ako na konci súboru (nie zahodia ako pri strate synchronizácie).
+            // Súbor so známou dĺžkou sem nepríde (celý paket pred koncom je vždy), živý prúd má koniec z okna.
+            if b.len() < v && !self.zivy {
+                self.koniec = self.p;
+                return Ok(None);
+            }
             if b.len() >= v && b[s] == SYNC && b.get(v + s).is_none_or(|&x| x == SYNC) {
                 self.pak[..v].copy_from_slice(&b[..v]);
                 let poz = self.p;
