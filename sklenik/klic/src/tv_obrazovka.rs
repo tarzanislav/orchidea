@@ -6546,10 +6546,11 @@ fn fotky_pokyn(
     }
     if let Some(s) = sluzba {
         // H386: teplota len pri obraze u používateľa (inak rozhoduje Domov ako doteraz)
-        let zdroj = domov || {
-            let t = crate::plagaty::Teplo::krabicky();
-            crate::setric_fotky_commons::zdroj_smie(false, rezim.pouzivatel, (t.citaj)(), t.ciel)
-        };
+        let zdroj = domov
+            || (rezim.pouzivatel && {
+                let t = crate::plagaty::Teplo::krabicky();
+                crate::setric_fotky_commons::zdroj_smie(false, true, (t.citaj)(), t.ciel)
+            });
         s.dopln(baliky.clone(), zdroj, rezim.zberac);
     }
     *posledny = Some((teraz, baliky));
