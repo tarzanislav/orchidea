@@ -4368,6 +4368,8 @@ mod skusky {
         let (pamat, ..) = a.pamat().expect("pamäť");
         assert!(pamat.iter().all(|&b| b == 0x5A), "na rovine je buffer s obrázkom, nie nuly");
         let snimka = a.snimka_hlavnej_roviny().expect("hlavná rovina so snímkou");
+        // strážca karty ako správca systému (H38) – inak by jadro po zatvorení obnovilo svoju konzolu fbdev
+        let _strazca = a.otvor_strazcu().expect("strážca karty");
         match a.zatvor_s_obrazom() {
             Ok(()) => {}
             Err(e) => {
