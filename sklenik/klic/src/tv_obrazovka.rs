@@ -5185,7 +5185,7 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         okraje_vlastne: nt::okraje_ulozene().is_some(),
         // H327: kópia systému len pod správcom systému (proces 1) – on drží automat klonu a pýta sa otázkami
         kopia_systemu: std::os::unix::process::parent_id() == 1,
-        // H376: vypnutie celej krabičky len pod správcom systému (proces 1) – potvrdenie a bezpečné vypnutie sú jeho
+        // H376, H382: vypnutie krabičky len pod správcom systému (proces 1) – ponuka vypnutia a pohotovosť sú jeho
         vypnut_krabicku: std::os::unix::process::parent_id() == 1,
         // H239: riadok „Priestorový zvuk do TV“ len keď televízor priechod AC-3 alebo E-AC-3 podľa EDID vie
         priestorovy_zvuk: crate::cesta_zvuku::tv_vie_priechod(
@@ -5623,7 +5623,7 @@ fn relacia_nastaveni(
                 println!("{RIADOK_KLON_ZIADOST}");
                 return KoniecNastaveni::Domov;
             }
-            // H376: žiadosť o vypnutie krabičky a späť na Domov – potvrdenie (predvolené Nie) ukáže správca systému
+            // H376, H382: žiadosť o vypnutie krabičky a späť na Domov – ponuku vypnutia ukáže správca systému
             PrikazSystemu::VypnutKrabicku => {
                 println!("{RIADOK_VYPNUT_KRABICKU}");
                 return KoniecNastaveni::Domov;
@@ -9022,8 +9022,8 @@ pub struct RiadenieTv {
 /// a ponúkne kópiu (alebo povie, prečo nie). Sám nič nezapisuje.
 const RIADOK_KLON_ZIADOST: &str = "KLON_ZIADOST";
 
-/// **H376:** riadok Domova „človek v Nastaveniach zvolil Vypnúť krabičku“ – správca systému sa opýta (predvolené Nie)
-/// a až potom krabičku bezpečne vypne.
+/// **H376, H382:** riadok Domova „človek v Nastaveniach zvolil Vypnúť krabičku“ – správca systému ukáže tú istú ponuku
+/// ako tlačidlo napájania (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť).
 const RIADOK_VYPNUT_KRABICKU: &str = "VYPNUT_KRABICKU";
 
 /// **H364:** riadok Domova „voľba hlásení chýb v Nastaveniach uložená“ – správca systému zruší pamäť súhlasu

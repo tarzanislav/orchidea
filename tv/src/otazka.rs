@@ -1,5 +1,7 @@
 //! **Otázka na obrazovke** (H318, 18. 12. 2026 – klon karty priamo v krabičke): panel uprostred obrazovky s nadpisom,
-//! textom, voliteľným pruhom priebehu a jedným až tromi tlačidlami vedľa seba. Na rozdiel od oznamu ([`crate::oznam`])
+//! textom, voliteľným pruhom priebehu a jedným až tromi tlačidlami vedľa seba – **H382:** pri štyroch a viac (ponuka
+//! vypnutia: Vypnúť · Reštartovať · Vypnúť obraz · Späť) **pod sebou**, každé na celú šírku stĺpca, aby sa žiadny
+//! text neorezal (H376: „Jen vypnout ob…“). Na rozdiel od oznamu ([`crate::oznam`])
 //! texty prichádzajú hotové od hostiteľa (KLÍČ – údaje disku, priebeh, výsledok overenia), lebo sa menia počas behu.
 //! ◀ ▶ (aj ▲ ▼) presúvajú zameranie, OK vyberie tlačidlo, Späť a Domov vrátia [`Volba::Spat`]. Obrazovka nemá časovač
 //! (chladný systém) – prekreslí ju hostiteľ, keď dostane nový stav.
@@ -15,8 +17,15 @@ use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// Najviac tlačidiel (viac sa nezmestí vedľa seba pri najväčšom písme).
+/// Najviac tlačidiel vedľa seba (viac sa nezmestí pri najväčšom písme) – viac ide pod seba ([`NAJVIAC_POD_SEBOU`]).
 pub const NAJVIAC_TLACIDIEL: usize = 3;
+/// **H382:** najviac tlačidiel pod sebou (ponuka).
+pub const NAJVIAC_POD_SEBOU: usize = 5;
+
+/// **H382:** tlačidlá pod sebou, keď ich je viac, ako sa zmestí vedľa seba.
+fn pod_sebou(n: usize) -> bool {
+    n > NAJVIAC_TLACIDIEL
+}
 
 /// Čo urobil kláves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +59,8 @@ struct Rozlozenie {
     p: f32,
     nadpis: f32,
     riadky: Vec<String>,
+    /// H382: text sa nezmestil – posledný riadok končí „…“
+    orezane: bool,
     text: f32,
     pruh: Option<Obdlznik>,
     tlacidla: Vec<Obdlznik>,
@@ -65,7 +76,7 @@ impl Otazka {
         zamerane: usize,
     ) -> Otazka {
         let mut tlacidla = tlacidla;
-        tlacidla.truncate(NAJVIAC_TLACIDIEL);
+        tlacidla.truncate(NAJVIAC_POD_SEBOU);
         let zamerane = zamerane.min(tlacidla.len().saturating_sub(1));
         Otazka { stupnica: st, nadpis, text, priebeh: None, tlacidla, zamerane }
     }
@@ -81,7 +92,7 @@ impl Otazka {
     /// Nové texty tlačidiel – zameranie ostáva, ak je ich rovnako veľa, inak `zamerane`.
     pub fn nastav_tlacidla(&mut self, tlacidla: Vec<String>, zamerane: usize) {
         let mut tlacidla = tlacidla;
-        tlacidla.truncate(NAJVIAC_TLACIDIEL);
+        tlacidla.truncate(NAJVIAC_POD_SEBOU);
         if tlacidla.len() != self.tlacidla.len() {
             self.zamerane = zamerane.min(tlacidla.len().saturating_sub(1));
         }
@@ -115,15 +126,37 @@ impl Otazka {
         let th = st.text.velkost + r(40.0);
         let nadpis_h = (HORE - DOLE) * st.nadpis.velkost;
         let pruh_h = if self.priebeh.is_some() { r(24.0) + r(28.0) } else { 0.0 };
-        let tlacidla_h = if self.tlacidla.is_empty() { 0.0 } else { r(32.0) + th };
-        let pevne = 2.0 * p + nadpis_h + r(24.0) + pruh_h + tlacidla_h;
-        let volne = H - 2.0 * st.okraj_y() - pevne;
-        let najviac = ((volne / rozstup_riadkov(st.text)).floor().max(1.0)) as usize;
+        let n = self.tlacidla.len();
+        let medzera = r(32.0);
+        // H382: pod sebou – nižšie tlačidlá a menšia medzera (stĺpec ponuky); keď by sa pri veľkom písme na malom
+        // televízore nezmestil text, dva stĺpce vedľa seba
+        let th_pod = st.text.velkost + r(24.0);
+        let medzera_pod = r(12.0);
+        let vyska_tlacidiel = |stlpce: usize| {
+            let rady = n.div_ceil(stlpce.max(1)) as f32;
+            r(32.0) + rady * th_pod + (rady - 1.0) * medzera_pod
+        };
         let mut riadky: Vec<String> = Vec::new();
         for odsek in &self.text {
             riadky.extend(prvky_tv::zalom(k, odsek, vnutri, st.text));
         }
-        if riadky.len() > najviac {
+        let pevne_bez = 2.0 * p + nadpis_h + r(24.0) + pruh_h;
+        let najviac_pri = |tlacidla_h: f32| {
+            let volne = H - 2.0 * st.okraj_y() - pevne_bez - tlacidla_h;
+            ((volne / rozstup_riadkov(st.text)).floor().max(1.0)) as usize
+        };
+        let stlpce = if pod_sebou(n) && riadky.len() > najviac_pri(vyska_tlacidiel(1)) { 2 } else { 1 };
+        let tlacidla_h = if n == 0 {
+            0.0
+        } else if pod_sebou(n) {
+            vyska_tlacidiel(stlpce)
+        } else {
+            r(32.0) + th
+        };
+        let pevne = pevne_bez + tlacidla_h;
+        let najviac = najviac_pri(tlacidla_h);
+        let orezane = riadky.len() > najviac;
+        if orezane {
             riadky.truncate(najviac);
             if let Some(posledny) = riadky.last_mut() {
                 *posledny = skrat(k, &format!("{posledny}…"), vnutri, st.text);
@@ -139,19 +172,49 @@ impl Otazka {
             Obdlznik::novy(panel.x + p, y, vnutri, r(28.0))
         });
         // tlačidlá vedľa seba, spolu v strede; šírka podľa najdlhšieho textu (rovnaké – pokojný vzhľad)
-        let n = self.tlacidla.len();
-        let medzera = r(32.0);
         let najsirsie = self.tlacidla.iter().map(|t| k.sirka(t, st.text)).fold(0.0f32, f32::max);
-        let tw = if n == 0 {
-            0.0
+        let tlacidla = if pod_sebou(n) {
+            // H382: stĺpec (alebo dva) v strede, šírka podľa najdlhšieho textu (najviac vnútrajšok panelu), prvé hore
+            let sc = stlpce as f32;
+            let tw = (najsirsie + 2.0 * r(48.0)).max(r(480.0)).min((vnutri - (sc - 1.0) * medzera) / sc);
+            let x0 = panel.x + (w - (sc * tw + (sc - 1.0) * medzera)) / 2.0;
+            let ty0 = panel.y + h - p - (vyska_tlacidiel(stlpce) - r(32.0));
+            (0..n)
+                .map(|i| {
+                    let (rad, stlpec) = ((i / stlpce) as f32, (i % stlpce) as f32);
+                    Obdlznik::novy(
+                        x0 + stlpec * (tw + medzera),
+                        ty0 + rad * (th_pod + medzera_pod),
+                        tw,
+                        th_pod,
+                    )
+                })
+                .collect()
         } else {
-            (najsirsie + 2.0 * r(48.0)).min((vnutri - medzera * (n as f32 - 1.0)) / n as f32)
+            let tw = if n == 0 {
+                0.0
+            } else {
+                (najsirsie + 2.0 * r(48.0)).min((vnutri - medzera * (n as f32 - 1.0)) / n as f32)
+            };
+            let spolu = tw * n as f32 + medzera * (n as f32 - 1.0).max(0.0);
+            let x0 = panel.x + (w - spolu) / 2.0;
+            let ty = panel.y + h - p - th;
+            (0..n).map(|i| Obdlznik::novy(x0 + i as f32 * (tw + medzera), ty, tw, th)).collect()
         };
-        let spolu = tw * n as f32 + medzera * (n as f32 - 1.0).max(0.0);
-        let x0 = panel.x + (w - spolu) / 2.0;
-        let ty = panel.y + h - p - th;
-        let tlacidla = (0..n).map(|i| Obdlznik::novy(x0 + i as f32 * (tw + medzera), ty, tw, th)).collect();
-        Rozlozenie { panel, p, nadpis, riadky, text, pruh, tlacidla }
+        Rozlozenie { panel, p, nadpis, riadky, orezane, text, pruh, tlacidla }
+    }
+
+    /// **H382:** zmestia sa texty všetkých tlačidiel celé (bez skrátenia „…“)? Tá istá miera ako pri kreslení.
+    pub fn tlacidla_sa_zmestia(&self) -> bool {
+        let st = &self.stupnica;
+        let k = Kreslic::novy(W, H, 1.0, 0x000000);
+        let ro = self.rozloz(&k);
+        ro.tlacidla.iter().zip(&self.tlacidla).all(|(o, t)| k.sirka(t, st.text) <= o.w - st.rozmer(24.0))
+    }
+
+    /// **H382:** zmestí sa celý text panelu (žiadny riadok sa neodrezal)?
+    pub fn text_sa_zmesti(&self) -> bool {
+        !self.rozloz(&Kreslic::novy(W, H, 1.0, 0x000000)).orezane
     }
 
     /// Nakreslí panel v mierke `mierka`.
@@ -240,6 +303,73 @@ mod skusky {
                 assert!(!ro.riadky.is_empty());
             }
         }
+    }
+
+    /// **H382:** štyri tlačidlá (ponuka vypnutia) pod sebou – v poradí zhora, neprekrývajú sa, sú v paneli a v bezpečnej
+    /// ploche pri každej veľkosti písma a veľkosti televízora; texty celé (bez „…“) vo všetkých jazykoch; ▲ ▼ aj ◀ ▶
+    /// posúvajú zameranie, OK vyberie zamerané.
+    #[test]
+    fn h382_ponuka_pod_sebou() {
+        let ponuky: [[&str; 4]; 3] = [
+            ["Vypnúť", "Reštartovať", "Vypnúť obraz", "Späť"],
+            ["Vypnout", "Restartovat", "Vypnout obraz", "Zpět"],
+            ["Turn off", "Restart", "Screen off", "Back"],
+        ];
+        for v in VelkostPisma::VSETKY {
+            for (sirka_cm, vyska_cm) in [(52, 29), (95, 54), (111, 62), (164, 92)] {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sirka_cm, vyska_cm, v));
+                for texty in ponuky {
+                    let o = Otazka::nova(
+                        st,
+                        "Vypnúť krabičku?".into(),
+                        vec!["Znova ju zapnete ktorýmkoľvek tlačidlom ovládača.".into()],
+                        texty.iter().map(|s| s.to_string()).collect(),
+                        0,
+                    );
+                    let k = Kreslic::novy(W, H, 1.0, 0x000000);
+                    let ro = o.rozloz(&k);
+                    let p = format!("{} {sirka_cm}×{vyska_cm} {texty:?}", v.text());
+                    assert_eq!(ro.tlacidla.len(), 4, "{p}");
+                    assert!(o.tlacidla_sa_zmestia(), "orezaný text: {p}");
+                    assert!(ro.panel.y >= 0.0 && ro.panel.y + ro.panel.h <= H + 1.0, "{p}");
+                    // pod sebou (pri veľkom písme na malom televízore 2 × 2) – v poradí, neprekrývajú sa
+                    for (i, a) in ro.tlacidla.iter().enumerate() {
+                        for b in &ro.tlacidla[i + 1..] {
+                            assert!(a.y + a.h < b.y || (a.y == b.y && a.x + a.w < b.x), "{p}");
+                        }
+                    }
+                    for t in &ro.tlacidla {
+                        assert!(t.x >= ro.panel.x && t.x + t.w <= ro.panel.x + ro.panel.w, "{p}");
+                        assert!(t.y >= ro.panel.y && t.y + t.h <= ro.panel.y + ro.panel.h, "{p}");
+                    }
+                    assert!(!ro.riadky.is_empty() && !ro.orezane && o.text_sa_zmesti(), "orezaný text: {p}");
+                    // jeden stĺpec všade okrem najväčšieho písma na malom televízore
+                    if sirka_cm >= 95 || matches!(v, VelkostPisma::Mensie | VelkostPisma::Bezne) {
+                        assert!(ro.tlacidla.windows(2).all(|d| d[0].x == d[1].x), "jeden stĺpec: {p}");
+                    }
+                }
+            }
+        }
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::VSETKY[0]));
+        let mut o =
+            Otazka::nova(st, "x".into(), vec![], ponuky[0].iter().map(|s| s.to_string()).collect(), 0);
+        assert_eq!((o.zamerane(), o.tlacidla().len()), (0, 4), "predvolené prvé – Vypnúť");
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(0));
+        assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Vpravo), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Dole), Volba::Nic);
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(3));
+        assert_eq!(o.kluc(Kluc::Hore), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(2));
+        // tri a menej ostávajú vedľa seba
+        let o3 = otazka(st, 3);
+        let k = Kreslic::novy(W, H, 1.0, 0x000000);
+        let ro = o3.rozloz(&k);
+        assert!(ro.tlacidla.windows(2).all(|d| d[0].y == d[1].y));
+        // z ponuky na „Reštartujem…“ bez tlačidiel (ten istý panel)
+        o.nastav_tlacidla(Vec::new(), 0);
+        assert!(o.tlacidla().is_empty() && o.kluc(Kluc::Ok) == Volba::Nic);
     }
 
     /// ◀ ▶ menia zameranie v hraniciach, OK vyberie zamerané, Späť a Domov vrátia Spat.

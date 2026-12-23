@@ -462,7 +462,7 @@ pub struct UdajeSystemu {
     /// **H357, H364:** hlásenia chýb (len obraz u používateľa; voľba na krabičke): `Some(true)` zapnuté, `Some(false)` vypnuté;
     /// `None` = riadok sa neukáže
     pub hlasenia_von: Option<bool>,
-    /// **H376:** hostiteľ vie vypnúť celú krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
+    /// **H376, H382:** hostiteľ vie uspať krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
     /// skupiny O systéme; `false` = riadok sa neukáže
     pub vypnut_krabicku: bool,
 }
@@ -561,8 +561,8 @@ pub enum PrikazSystemu {
     /// **H327:** „Kópia systému“ – hostiteľ zavrie Nastavenia a požiada správcu systému o ponuku kópie na disk USB
     /// (otázky, overenie disku a dve potvrdenia sú jeho – H318); nič sa tým ešte nezapisuje
     KopiaSystemu,
-    /// **H376:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; potvrdenie
-    /// (predvolené Nie) a bezpečné vypnutie sú jeho
+    /// **H376, H382:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; ponuka
+    /// (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť) a pohotovosť sú jeho
     VypnutKrabicku,
     Zavriet,
 }
@@ -969,7 +969,7 @@ impl NastaveniaSystemu {
         if u.kopia_systemu {
             p.push(Prvok::Riadok(R::KopiaSystemu));
         }
-        // H376: vypnutie krabičky (rodina – nie len obraz); potvrdenie ukáže správca systému
+        // H376, H382: vypnutie krabičky (rodina – nie len obraz); ponuku vypnutia ukáže správca systému
         if u.vypnut_krabicku {
             p.push(Prvok::Riadok(R::VypnutKrabicku));
         }

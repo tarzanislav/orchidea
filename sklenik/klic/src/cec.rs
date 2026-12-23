@@ -29,6 +29,8 @@ const STANDBY: u8 = 0x36;
 const USER_CONTROL_PRESSED: u8 = 0x44;
 const USER_CONTROL_RELEASED: u8 = 0x45;
 const ROUTING_CHANGE: u8 = 0x80;
+// H382: prepínač HDMI oznamuje cestu k aktívnemu zdroju (HDMI 1.4b CEC, Routing Control)
+const ROUTING_INFORMATION: u8 = 0x81;
 const ACTIVE_SOURCE: u8 = 0x82;
 const REQUEST_ACTIVE_SOURCE: u8 = 0x85;
 const SET_STREAM_PATH: u8 = 0x86;
@@ -84,6 +86,25 @@ pub enum Udalost {
     ChceMa,
     /// Aktívny je iný zdroj (pozerá sa iný vstup).
     InyZdroj,
+    /// **H382:** televízor sa pýta, kto je aktívny zdroj (`<Request Active Source>` 0x85 od TV) a krabička mu
+    /// neodpovedá (má vypnutý obraz alebo televízor ju neukazuje) – televízor sa práve zapol. Z pohotovosti krabičku
+    /// prebudí len vtedy, keď televízor pred ňou ukazoval krabičku (`vypnutie::Vypnutie::prebud`).
+    TvSaPyta,
+}
+
+/// **H382:** udalosť CEC, ktorá krabičku prebudí z pohotovosti (`vypnutie::Prebudenie`): tlačidlo ovládača TV
+/// (`<User Control Pressed>` 0x44 – aj Power 0x40, Power Toggle 0x6B, Power On 0x6D), výber vstupu krabičky
+/// (`<Set Stream Path>` 0x86, `<Routing Change>` 0x80, `<Routing Information>` 0x81 s našou fyzickou adresou) a
+/// zapnutý televízor, ktorý sa pýta na aktívny zdroj (`<Request Active Source>` 0x85). Opakovanie podržaného
+/// tlačidla, spiaci televízor ani iný zdroj nie.
+pub fn prebudenie(u: &Udalost) -> Option<crate::vypnutie::Prebudenie> {
+    use crate::vypnutie::Prebudenie as P;
+    match u {
+        Udalost::Tlacidlo(_) => Some(P::TlacidloTv),
+        Udalost::ChceMa => Some(P::VstupTv),
+        Udalost::TvSaPyta => Some(P::TvZapnuty),
+        Udalost::Opakovanie(_) | Udalost::TvSpi | Udalost::InyZdroj => None,
+    }
 }
 
 fn adresa(pa: u16) -> [u8; 2] {
@@ -284,12 +305,21 @@ pub fn spracuj(
             Some(_) => (Some(Udalost::InyZdroj), None),
             None => (None, None),
         },
+        // H382: `<Routing Information>` [fyzická adresa] – prepínač ukazuje cestu k aktívnemu zdroju; naša adresa =
+        // televízor ukazuje krabičku (ako `<Routing Change>` na nás); cudzia sa nechá (prepínač len hlási cestu)
+        ROUTING_INFORMATION => match pa_z(data) {
+            Some(p) if p == pa => (Some(Udalost::ChceMa), Some(aktivny_zdroj(ja, pa))),
+            _ => (None, None),
+        },
         SET_STREAM_PATH => match pa_z(data) {
             Some(p) if p == pa => (Some(Udalost::ChceMa), Some(aktivny_zdroj(ja, pa))),
             Some(_) => (Some(Udalost::InyZdroj), None),
             None => (None, None),
         },
         REQUEST_ACTIVE_SOURCE if aktivny && obraz => (None, Some(aktivny_zdroj(ja, pa))),
+        // H382: televízor (len on) sa pýta a krabička nie je aktívny zdroj – neodpovedá (CEC: odpovedá len aktívny
+        // zdroj), ale hlavná slučka sa dozvie, že sa televízor zapol (prebudenie z pohotovosti)
+        REQUEST_ACTIVE_SOURCE if od == TV => (Some(Udalost::TvSaPyta), None),
         GIVE_DEVICE_POWER_STATUS if komu == ja => {
             // 0 = zapnutý, 1 = pohotovosť (obraz vypnutý)
             (None, Some(vec![ja << 4 | od, REPORT_POWER_STATUS, if obraz { 0 } else { 1 }]))
@@ -884,7 +914,7 @@ impl Cec {
                 }
                 Some(Udalost::ChceMa) => self.aktivny = true,
                 Some(Udalost::InyZdroj) => self.aktivny = false,
-                None => {}
+                Some(Udalost::TvSaPyta) | None => {}
             }
             if let Some(u) = u {
                 udalosti.push(u);
@@ -982,8 +1012,15 @@ impl InyVstup {
         let novy = match u {
             Udalost::InyZdroj => true,
             Udalost::ChceMa | Udalost::Tlacidlo(_) | Udalost::Opakovanie(_) | Udalost::TvSpi => false,
+            // H382: otázka televízora na aktívny zdroj nemení, čo ukazuje
+            Udalost::TvSaPyta => return None,
         };
         (std::mem::replace(&mut self.aktivny, novy) != novy).then_some(novy)
+    }
+
+    /// **H382:** televízor podľa CEC ukazuje iný vstup (pohotovosť ho potom neuspí).
+    pub fn aktivny(&self) -> bool {
+        self.aktivny
     }
 
     /// Kláves (IR, klávesnica, myš) – `true`, ak sa tým čierny obraz skončil.
@@ -1103,10 +1140,54 @@ mod skusky {
         assert_eq!(spracuj(&[0x04, 0x8F], JA, PA, false, false), (None, Some(vec![0x40, 0x90, 1])));
         assert_eq!(spracuj(&[0x04, 0x8F], JA, PA, true, false), (None, Some(vec![0x40, 0x90, 0])));
         assert_eq!(spracuj(&[0x0F, 0x85], JA, PA, true, true), (None, Some(vec![0x4F, 0x82, 0x10, 0x00])));
-        assert_eq!(spracuj(&[0x0F, 0x85], JA, PA, true, false), (None, None));
+        // H382: krabička nie je aktívny zdroj – neodpovedá, ale hlavná slučka sa dozvie, že sa televízor pýta
+        assert_eq!(spracuj(&[0x0F, 0x85], JA, PA, true, false), (Some(Udalost::TvSaPyta), None));
         assert_eq!(spracuj(&[0x04, 0x8D, 0x00], JA, PA, true, true), (None, Some(vec![0x40, 0x8E, 0])));
         // správa pre iné zariadenie
         assert_eq!(spracuj(&[0x08, 0x8F], JA, PA, true, true), (None, None));
+    }
+
+    /// **H382 – prebudenie z pohotovosti správou televízora** (HDMI 1.4b / 2.0 CEC, čísla operačných kódov):
+    /// `<Set Stream Path>` 0x86, `<Routing Change>` 0x80 a `<Routing Information>` 0x81 s našou fyzickou adresou
+    /// (krabička odpovie `<Active Source>` 0x82), `<Request Active Source>` 0x85 od televízora pri vypnutom obraze
+    /// (bez odpovede – odpovedá len aktívny zdroj), `<User Control Pressed>` 0x44 s Power 0x40, Power Toggle 0x6B,
+    /// Power On 0x6D. Cudzia adresa, `<Request Active Source>` od iného zariadenia, opakovanie, `<Standby>` ani
+    /// `<Active Source>` iného zdroja neprebudia.
+    #[test]
+    fn h382_prebudenie_spravou_televizora() {
+        use crate::vypnutie::Prebudenie as P;
+        let pr = |m: &[u8], obraz: bool, aktivny: bool| {
+            let (u, odpoved) = spracuj(m, JA, PA, obraz, aktivny);
+            (u.as_ref().and_then(prebudenie), odpoved)
+        };
+        let as_ = Some(vec![0x4F, 0x82, 0x10, 0x00]);
+        // výber vstupu krabičky (spí: obraz vypnutý, nie je aktívna)
+        assert_eq!(pr(&[0x0F, 0x86, 0x10, 0x00], false, false), (Some(P::VstupTv), as_.clone()));
+        assert_eq!(pr(&[0x0F, 0x80, 0x00, 0x00, 0x10, 0x00], false, false), (Some(P::VstupTv), as_.clone()));
+        assert_eq!(pr(&[0x5F, 0x81, 0x10, 0x00], false, false), (Some(P::VstupTv), as_.clone()));
+        // cudzia adresa – iný vstup, nie prebudenie
+        assert_eq!(pr(&[0x0F, 0x86, 0x20, 0x00], false, false), (None, None));
+        assert_eq!(pr(&[0x0F, 0x80, 0x10, 0x00, 0x20, 0x00], false, false), (None, None));
+        assert_eq!(spracuj(&[0x5F, 0x81, 0x20, 0x00], JA, PA, false, false), (None, None));
+        assert_eq!(spracuj(&[0x5F, 0x81, 0x10], JA, PA, false, false), (None, None), "krátka správa");
+        // televízor sa zapol a pýta sa – bez odpovede (krabička nie je aktívny zdroj)
+        assert_eq!(pr(&[0x0F, 0x85], false, false), (Some(P::TvZapnuty), None));
+        assert_eq!(pr(&[0x0F, 0x85], false, true), (Some(P::TvZapnuty), None));
+        // iné zariadenie (prehrávač 4) sa pýta – nie televízor, nič
+        assert_eq!(spracuj(&[0x8F, 0x85], JA, PA, false, false), (None, None));
+        // ovládač televízora – Power, Power Toggle, Power On, OK
+        for kod in [0x40, 0x6B, 0x6D, 0x00] {
+            assert_eq!(pr(&[0x04, 0x44, kod], false, false), (Some(P::TlacidloTv), None), "{kod:#x}");
+        }
+        // televízor zaspal, iný zdroj, opakovanie – nie
+        assert_eq!(pr(&[0x0F, 0x36], false, false).0, None);
+        assert_eq!(pr(&[0x8F, 0x82, 0x20, 0x00], false, false).0, None);
+        assert_eq!(prebudenie(&Udalost::Opakovanie(0x00)), None);
+        // H300: otázka televízora nemení, čo ukazuje
+        let mut v = InyVstup::default();
+        v.udalost(&Udalost::InyZdroj);
+        assert_eq!(v.udalost(&Udalost::TvSaPyta), None);
+        assert!(v.aktivny());
     }
 
     /// H73: bajty správ hlasitosti podľa HDMI 1.4b CEC – hlavička (odosielateľ << 4 | cieľ), operačný kód, operand.

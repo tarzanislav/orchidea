@@ -1368,8 +1368,8 @@ fn h327_kopia_systemu_len_na_ziadost() {
 }
 
 /// **H376 – „Vypnúť krabičku“** (rodina – nie len obraz): riadok len keď to hostiteľ vie (správca systému je proces
-/// 1), na konci skupiny O systéme (za Kópiou systému); OK → príkaz pre hostiteľa – potvrdenie (predvolené Nie)
-/// a bezpečné vypnutie sú správcu systému, obrazovka sama nič nevypína. Hodnota „Vypnúť“ (sk/cs/en). **Na 02 sa
+/// 1), na konci skupiny O systéme (za Kópiou systému); OK → príkaz pre hostiteľa – ponuka vypnutia (H382: Vypnúť =
+/// pohotovosť · Reštartovať · Vypnúť obraz · Späť) je správcu systému, obrazovka sama nič nevypína. Hodnota „Vypnúť“ (sk/cs/en). **Na 02 sa
 /// Nastavenia s týmto riadkom (aj s Kópiou systému) neposúvajú** pri menšom ani bežnom písme.
 #[test]
 fn h376_vypnut_krabicku_v_nastaveniach() {
