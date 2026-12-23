@@ -591,7 +591,7 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
 }
 
 /// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť).
-const DOLEZITE: [&str; 23] = [
+const DOLEZITE: [&str; 24] = [
     // H373: fázy štartu od jadra po Domov a pomalé úseky slučky; prvý štart kľúča
     "START_FAZA",
     "START_PRVY",
