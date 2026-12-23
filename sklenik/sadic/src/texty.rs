@@ -829,6 +829,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "zadané v obraze – prázdne = bez zmeny",
         "set in the image – empty = unchanged",
     ),
+    // H377: heslo IPTV v obraze sa nikdy neukazuje – len viditeľné potvrdenie, že tam je
+    ("okno.napoveda.iptv_heslo_v_obraze", "●●●●●● (v obrazu)", "●●●●●● (v obraze)", "●●●●●● (in the image)"),
     ("okno.pouzivatel.domov_ano", "ano (_domov)", "áno (_domov)", "yes (_domov)"),
     (
         "okno.pouzivatel.domov_nie",
@@ -1390,6 +1392,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "The USB drive disconnected from the computer or stopped responding during writing – plug it directly into \
          the PC (a rear port, no hub) or use another drive, and write it again (details: {p})",
     ),
+    // H377: kľúč je v zozname diskov, ale neodpovedá ani po čakaní a prebudení (nie „odpojil sa“)
+    (
+        "jadro.kluc.neodpoveda",
+        "Klíč je připojený, ale neodpovídá. Vytáhněte ho, počkejte 10 sekund a zasuňte přímo do zadního portu PC. \
+         Pokud to nepomůže, použijte jiný klíč. (podrobnosti: {p})",
+        "Kľúč je pripojený, ale neodpovedá. Vytiahnite ho, počkajte 10 sekúnd a zasuňte priamo do zadného portu PC. \
+         Ak to nepomôže, použite iný kľúč. (podrobnosti: {p})",
+        "The USB drive is connected but not responding. Unplug it, wait 10 seconds and plug it directly into a rear \
+         port of the PC. If that does not help, use another drive. (details: {p})",
+    ),
     (
         "jadro.kluc.chraneny",
         "Klíč je chráněný proti zápisu – posuňte přepínač ochrany na kartě nebo klíči, nebo použijte jiný klíč; nic \
@@ -1779,8 +1791,18 @@ mod skusky {
                 && en.ends_with("Detailed write log: C:\\x\\zapisovac-dennik.txt"),
             "{en}"
         );
+        // H377: pripojený, ale neodpovedá – vlastná hláška vo všetkých jazykoch (nie „odpojil sa“)
+        let neodpoveda = crate::priprava::ChybaKluca::Neodpoveda(p.into()).to_string();
+        assert!(neodpoveda.starts_with("Kľúč je pripojený, ale neodpovedá. Vytiahnite ho"), "{neodpoveda}");
+        let en = preloz(Jazyk::En, &neodpoveda);
+        assert!(
+            en.starts_with("The USB drive is connected but not responding.")
+                && en.ends_with(&format!("(details: {p})")),
+            "{en}"
+        );
         for (ch, cs) in [
             (crate::priprava::ChybaKluca::Odpojil(p.into()), "Klíč se během zápisu odpojil"),
+            (crate::priprava::ChybaKluca::Neodpoveda(p.into()), "Klíč je připojený, ale neodpovídá."),
             (crate::priprava::ChybaKluca::Chraneny(p.into()), "Klíč je chráněný proti zápisu"),
             (crate::priprava::ChybaKluca::Drzany(p.into()), "Klíč nelze připravit"),
         ] {

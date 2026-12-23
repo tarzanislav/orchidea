@@ -220,6 +220,14 @@ const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
 const FSCTL_ALLOW_EXTENDED_DASD_IO: u32 = 0x0009_0083;
 const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
 const IOCTL_DISK_CREATE_DISK: u32 = 0x0007_C058;
+/// H377: CTL_CODE(IOCTL_STORAGE_BASE 0x2D, 0x200, METHOD_BUFFERED, FILE_ANY_ACCESS) – „zmenilo sa médium / je
+/// pripravené?“ pre rukoväť otvorenú s FILE_READ_ATTRIBUTES (ntddstor.h, WDK).
+const IOCTL_STORAGE_CHECK_VERIFY2: u32 = 0x002D_0800;
+/// H377: CTL_CODE(0x2D, 0x203, METHOD_BUFFERED, FILE_ANY_ACCESS) – načítať médium (po vysunutí), rukoväť
+/// s FILE_READ_ATTRIBUTES (ntddstor.h, WDK).
+const IOCTL_STORAGE_LOAD_MEDIA2: u32 = 0x002D_080C;
+/// FILE_READ_ATTRIBUTES – prístup pre dotazy IOCTL_STORAGE_*2 (bez pripojenia súborového systému).
+const CITAJ_ATRIBUTY: u32 = 0x0080;
 
 /// DISK_ATTRIBUTE_OFFLINE | DISK_ATTRIBUTE_READ_ONLY.
 const ATRIBUTY_OFFLINE_IBA_CITANIE: u64 = 1 | 2;
@@ -574,17 +582,26 @@ pub fn disky() -> Vec<InfoDisku> {
         .collect()
 }
 
-/// Číslo disku, ktorý je ten istý kľúč (po výpadku sa číslo môže zmeniť).
-fn najdi_kluc(hladany: &priprava::Identita) -> Option<u32> {
+/// Všetky disky počítača ako kandidáti pri hľadaní kľúča.
+fn kandidati() -> Vec<priprava::Kandidat> {
     let systemove = systemove_disky();
-    let kandidati: Vec<priprava::Kandidat> = (0..64)
+    (0..64)
         .filter_map(|c| {
             let h = otvor(&format!(r"\\.\PhysicalDrive{c}"), 0, 0).ok()?;
             let (i, _, s) = citaj_info(c, &h, &systemove).ok()?;
             Some(priprava::Kandidat { cislo: c, identita: identita(&i, &s), systemovy: i.systemovy })
         })
-        .collect();
-    priprava::najdi(&kandidati, hladany)
+        .collect()
+}
+
+/// Číslo disku, ktorý je ten istý kľúč (po výpadku sa číslo môže zmeniť).
+fn najdi_kluc(hladany: &priprava::Identita) -> Option<u32> {
+    priprava::najdi(&kandidati(), hladany)
+}
+
+/// H377: číslo disku toho istého kľúča aj bez pripraveného média (veľkosť 0) – „je kľúč ešte pripojený?“.
+fn najdi_kluc_aj_bez_media(hladany: &priprava::Identita) -> Option<u32> {
+    priprava::najdi_aj_bez_media(&kandidati(), hladany)
 }
 
 /// Rozloženie disku pre denník: štýl a počet oddielov s nenulovou dĺžkou.
@@ -667,6 +684,9 @@ pub struct Disk {
     obnov: u32,
     /// H371 (len skúška v CI, `SADIC_SKUSKA_VYPADOK=<MiB>`): umelý výpadok pri zápise bloku presne na tomto mieste.
     skuska_vypadku: Option<u64>,
+    /// H377 (len skúška v CI, `SADIC_SKUSKA_NEODPOVEDA=<počet>`): toľko skúšobných zápisov sektora 0 vráti chybu 21
+    /// ERROR_NOT_READY, hoci kľúč je pripojený (prípad vlastníka 23. 12.).
+    skuska_neodpoveda: u32,
 }
 
 impl std::fmt::Debug for Disk {
@@ -678,7 +698,9 @@ impl std::fmt::Debug for Disk {
 impl Disk {
     /// Otvorí disk; pri `na_zapis` najprv zruší atribúty offline a iba na čítanie a uzamkne a odpojí všetky jeho
     /// zväzky (Windows do nich potom nezapisuje). Disk sa potom skúšobne prečíta (pri zápise sa prvý sektor aj
-    /// zapíše späť nezmenený); ak neodpovedá, čaká sa na ten istý kľúč a otvorí sa znova (H371).
+    /// zapíše späť nezmenený); ak neodpovedá, čaká sa na ten istý kľúč a otvorí sa znova (H371). **H377:** ak kľúč
+    /// hlási „nie je pripravený“ a je stále v zozname diskov, najprv sa čaká a prebúdza
+    /// ([`priprava::pockaj_na_pripravenost`]); neodpovedá ani potom → [`priprava::ChybaKluca::Neodpoveda`].
     pub fn otvor(cislo: u32, na_zapis: bool) -> io::Result<Disk> {
         if na_zapis {
             dennik_novy();
@@ -693,33 +715,39 @@ impl Disk {
                 _ => e,
             }
         })?;
-        let n = d.sektor as usize;
+        let kde = if na_zapis {
+            "skúšobné čítanie a zápis sektora 0"
+        } else {
+            "skúšobné čítanie sektora 0"
+        };
         loop {
-            let skuska =
-                d.citaj_buf(0, n, n).and_then(|_| if na_zapis { d.zapis_buf(0, 0, n) } else { Ok(()) });
-            zaznam(&format!(
-                "skúšobné čítanie{} sektora 0: {}",
-                if na_zapis { " a zápis" } else { "" },
-                vysledok(&skuska)
-            ));
-            match skuska {
+            match d.skusobna() {
                 Ok(()) => return Ok(d),
                 Err(e) => match priprava::druh(e.raw_os_error()) {
                     priprava::Druh::Vypadok => {
                         // H371: kľúč (alebo VHD) len na čítanie hlási pri skúšobnom zápise niekedy 1117/21, nie 19 –
                         // najprv sa opýtať, či je zapisovateľný, a dať jasnú hlášku namiesto „odpojil sa“
-                        if na_zapis
-                            && let Err(w) = ioctl(&d.h, IOCTL_DISK_IS_WRITABLE, &[], &mut [])
-                            && matches!(priprava::druh(w.raw_os_error()), priprava::Druh::Chraneny)
-                        {
-                            zaznam(&format!("disk je zapisovateľný: {}", chyba_text(&w)));
-                            return Err(priprava::ChybaKluca::Chraneny(priprava::podrobnosti(
-                                &w,
-                                "kontrola ochrany proti zápisu",
-                            ))
-                            .do_io());
+                        if na_zapis {
+                            let w = ioctl(&d.h, IOCTL_DISK_IS_WRITABLE, &[], &mut []);
+                            zaznam(&format!("disk je zapisovateľný: {}", vysledok(&w)));
+                            if let Err(w) = w
+                                && matches!(priprava::druh(w.raw_os_error()), priprava::Druh::Chraneny)
+                            {
+                                return Err(priprava::ChybaKluca::Chraneny(priprava::podrobnosti(
+                                    &w,
+                                    "kontrola ochrany proti zápisu",
+                                ))
+                                .do_io());
+                            }
                         }
-                        priprava::obnov_alebo_chyba(&mut d, &e, "skúšobné čítanie sektora 0")?;
+                        // H377: kľúč je pripojený, ale „nie je pripravený“ – čakať a prebudiť (nie 4 rýchle obnovy)
+                        if priprava::nepripraveny(e.raw_os_error())
+                            && d.pritomny_kluc()
+                            && priprava::pockaj_na_pripravenost(&mut d, &e, kde, |d| d.skusobna_bez_inej())?
+                        {
+                            return Ok(d);
+                        }
+                        priprava::obnov_alebo_chyba(&mut d, &e, kde)?;
                     }
                     priprava::Druh::Chraneny => {
                         return Err(priprava::ChybaKluca::Chraneny(priprava::podrobnosti(
@@ -733,6 +761,95 @@ impl Disk {
                 },
             }
         }
+    }
+
+    /// H377: skúšobné čítanie sektora 0 a pri zápise aj zápis toho istého obsahu späť – v denníku každé zvlášť
+    /// (23. 12. jeden riadok pre oboje nepovedal, ktoré z nich zlyhalo).
+    fn skusobna(&mut self) -> io::Result<()> {
+        let n = self.sektor as usize;
+        let r = self.citaj_buf(0, n, n);
+        zaznam(&format!("skúšobné čítanie sektora 0: {}", vysledok(&r)));
+        r?;
+        if !self.na_zapis {
+            return Ok(());
+        }
+        let r = if self.skuska_neodpoveda > 0 {
+            // skúška v CI: kľúč je pripojený, ale zápis hlási „zariadenie nie je pripravené“
+            self.skuska_neodpoveda -= 1;
+            zaznam(&format!("SKÚŠKA: kľúč neodpovedá (umelá chyba 21, ešte {})", self.skuska_neodpoveda));
+            Err(io::Error::from_raw_os_error(21))
+        } else {
+            self.zapis_buf(0, 0, n)
+        };
+        zaznam(&format!("skúšobný zápis sektora 0 (nezmenený): {}", vysledok(&r)));
+        r
+    }
+
+    /// [`Disk::skusobna`] pri prebúdzaní: iná chyba (nie výpadok ani ochrana) skúšku nezastaví – ako v [`Disk::otvor`].
+    fn skusobna_bez_inej(&mut self) -> io::Result<()> {
+        match self.skusobna() {
+            Err(e) if priprava::druh(e.raw_os_error()) == priprava::Druh::Ina => Ok(()),
+            r => r,
+        }
+    }
+
+    /// H377: je ten istý kľúč ešte v zozname diskov počítača (aj bez pripraveného média)?
+    fn pritomny_kluc(&self) -> bool {
+        let c = najdi_kluc_aj_bez_media(&self.identita);
+        zaznam(&format!(
+            "kľúč v zozname diskov: {}",
+            c.map_or_else(|| "nie".to_string(), |c| format!("áno, disk {c}"))
+        ));
+        c.is_some()
+    }
+
+    /// H377: `pokus`-té prebudenie kľúča, ktorý je pripojený, ale neodpovedá (každý krok a výsledok do denníka):
+    /// 1. `IOCTL_STORAGE_CHECK_VERIFY2` – je médium pripravené (TEST UNIT READY);
+    /// 2. ak nie, `IOCTL_STORAGE_LOAD_MEDIA2` – načítať médium (kľúč po vysunutí alebo „bezpečnom odobratí“);
+    /// 3. od 3. pokusu `IOCTL_DISK_UPDATE_PROPERTIES` – Windows disk znovu vyhodnotí;
+    /// 4. nová rukoväť k tomu istému kľúču (aj zámky zväzkov).
+    fn prebud_kluc(&mut self, pokus: usize) -> io::Result<()> {
+        let c = najdi_kluc_aj_bez_media(&self.identita).unwrap_or(self.cislo);
+        match otvor(&format!(r"\\.\PhysicalDrive{c}"), CITAJ_ATRIBUTY, 0) {
+            Ok(h) => {
+                let r = ioctl(&h, IOCTL_STORAGE_CHECK_VERIFY2, &[], &mut []);
+                zaznam(&format!(
+                    "prebudenie {pokus}: IOCTL_STORAGE_CHECK_VERIFY2 (médium pripravené): {}",
+                    vysledok(&r)
+                ));
+                if r.is_err() {
+                    let r = ioctl(&h, IOCTL_STORAGE_LOAD_MEDIA2, &[], &mut []);
+                    zaznam(&format!(
+                        "prebudenie {pokus}: IOCTL_STORAGE_LOAD_MEDIA2 (načítanie média): {}",
+                        vysledok(&r)
+                    ));
+                }
+                if pokus >= 3 {
+                    let r = ioctl(&h, IOCTL_DISK_UPDATE_PROPERTIES, &[], &mut []);
+                    zaznam(&format!("prebudenie {pokus}: IOCTL_DISK_UPDATE_PROPERTIES: {}", vysledok(&r)));
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+            Err(e) => {
+                zaznam(&format!("prebudenie {pokus}: otvorenie disku {c} na dotaz: {}", chyba_text(&e)))
+            }
+        }
+        self.nova_rukovat(c)
+    }
+
+    /// H377: nová rukoväť k tomu istému kľúču (disk `c`) bez skúšobného čítania – stará rukoväť a zámky sa najprv
+    /// zavrú. Údaje o disku (veľkosť, model) ostávajú zo začiatku práce.
+    fn nova_rukovat(&mut self, c: u32) -> io::Result<()> {
+        self.zamky.clear();
+        self.h = Rukovat(NEPLATNY);
+        let d = Disk::otvor_raz(c, self.na_zapis);
+        zaznam(&format!("nová rukoväť k disku {c}: {}", vysledok(&d)));
+        let d = d?;
+        self.h = d.h;
+        self.zamky = d.zamky;
+        self.cislo = c;
+        self.info.cislo = c;
+        Ok(())
     }
 
     fn otvor_raz(cislo: u32, na_zapis: bool) -> io::Result<Disk> {
@@ -757,6 +874,11 @@ impl Disk {
             identita,
             obnov: 0,
             skuska_vypadku,
+            skuska_neodpoveda: std::env::var("SADIC_SKUSKA_NEODPOVEDA")
+                .ok()
+                .filter(|_| std::env::var_os("SADIC_SKUSKA").is_some())
+                .and_then(|n| n.trim().parse::<u32>().ok())
+                .unwrap_or(0),
         };
         if na_zapis {
             zaznam(&format!(
@@ -923,6 +1045,15 @@ impl Disk {
                 Err(e) if priprava::druh(e.raw_os_error()) == priprava::Druh::Vypadok => {
                     let kde = format!("čítanie na {} MiB od začiatku disku", posun >> 20);
                     zaznam(&format!("{kde}: {}", chyba_text(&e)));
+                    // H377: pripojený kľúč, ktorý „nie je pripravený“ – najprv čakať a prebudiť
+                    if priprava::nepripraveny(e.raw_os_error())
+                        && self.pritomny_kluc()
+                        && priprava::pockaj_na_pripravenost(self, &e, &kde, |d| {
+                            znova(|| d.citaj_buf(posun, n, len))
+                        })?
+                    {
+                        break;
+                    }
                     priprava::obnov_alebo_chyba(self, &e, &kde)?;
                 }
                 Err(e) => return Err(e),
@@ -997,12 +1128,14 @@ impl priprava::Zapis for Disk {
         if let Some(m) = self.skuska_vypadku
             && posun == m
         {
-            // skúška v CI: rukoväť sa zavrie ako pri odpojení kľúča a ohlási sa „zariadenie nie je pripravené“
+            // skúška v CI: rukoväť sa zavrie ako pri odpojení kľúča a ohlási sa „zariadenie nie je pripojené“
+            // (H377: ERROR_DEVICE_NOT_CONNECTED 1167 – obnova spojenia; „nie je pripravený“ 21 skúša
+            // `SADIC_SKUSKA_NEODPOVEDA` cez prebúdzanie)
             self.skuska_vypadku = None;
             self.zamky.clear();
             self.h = Rukovat(NEPLATNY);
             zaznam(&format!("SKÚŠKA: umelý výpadok na {} MiB", posun >> 20));
-            return Err(io::Error::from_raw_os_error(21));
+            return Err(io::Error::from_raw_os_error(1167));
         }
         let r = znova(|| self.zapis_buf(posun, od, n));
         if let Err(e) = &r {
@@ -1018,6 +1151,22 @@ impl priprava::Zapis for Disk {
 
     fn obnovy(&mut self) -> &mut u32 {
         &mut self.obnov
+    }
+
+    fn pritomny(&mut self) -> bool {
+        self.pritomny_kluc()
+    }
+
+    fn prebud(&mut self, pokus: usize) -> io::Result<()> {
+        self.prebud_kluc(pokus)
+    }
+
+    fn cakaj(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    fn zaznamenaj(&mut self, riadok: &str) {
+        zaznam(riadok);
     }
 }
 

@@ -764,6 +764,9 @@ struct Stav {
     /// **H370:** nastavenia vybraného obrazu u používateľa (`…-pouzivatel.img`) – okno ich predvyplní; pri zápise
     /// ostane z obrazu to, čo používateľ v okne nezmenil
     z_obrazu: Option<op::ZObrazu>,
+    /// **H377:** polia IPTV hlavnej záložky vyplnilo okno z obrazu u používateľa (pri výbere iného obrazu sa
+    /// vyprázdnia, ak ich používateľ nezmenil – IPTV jedného obrazu nesmie prejsť na kľúč z iného)
+    iptv_predvyplnene: bool,
 }
 
 /// **H370:** používateľ zmenil pole IPTV (klávesnicou) od výberu obrazu – programové vyplnenie (DPAPI, zrkadlenie
@@ -1066,14 +1069,24 @@ fn nastav_obraz(s: &mut Stav, p: Option<PathBuf>) {
 }
 
 /// **H370 – obraz u používateľa:** jazyk krabičky, otázka na hlásenia chýb, obec a server S3 z obrazu do polí okna;
-/// IPTV len nápoveda „zadané v obraze“ (hodnoty ani heslo sa neukazujú). Čo používateľ potom nezmení, zapíše sa
-/// z obrazu ([`op::jazyk_zapisu`], [`kl::iptv_z_obrazu`]).
+/// **H377:** aj adresa servera IPTV a používateľ (viditeľne ako S3), heslo nikdy – prázdne pole s nápovedou
+/// „●●●●●● (v obraze)“ ([`op::iptv_do_okna`], [`op::napovedy_iptv`]). Čo používateľ potom nezmení, zapíše sa
+/// z obrazu ([`op::jazyk_zapisu`], [`kl::iptv_z_obrazu`]); prázdne pole nič neprepíše.
 fn predvypln_z_obrazu(s: &mut Stav) {
-    IPTV_ZMENENE.store(false, Ordering::Relaxed);
+    let zmenene = IPTV_ZMENENE.swap(false, Ordering::Relaxed);
     SETUP_ZMENENE.store(0, Ordering::Relaxed);
     napoveda_iptv(s);
-    let Some(z) = s.z_obrazu.clone() else { return };
     let h = s.hwnd;
+    // H377: IPTV predošlého obrazu, ktoré používateľ nezmenil, z polí preč (pri zrkadlení aj z karty Setup)
+    if s.iptv_predvyplnene && !zmenene {
+        PROGRAM_PISE.store(true, Ordering::Relaxed);
+        for id in [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO] {
+            nastav_text(prvok(h, id), "");
+        }
+        PROGRAM_PISE.store(false, Ordering::Relaxed);
+    }
+    s.iptv_predvyplnene = false;
+    let Some(z) = s.z_obrazu.clone() else { return };
     PROGRAM_PISE.store(true, Ordering::Relaxed);
     if let Some(i) = JAZYKY.iter().position(|(_, k)| *k == z.jazyk) {
         // SAFETY: náš prvok.
@@ -1089,6 +1102,13 @@ fn predvypln_z_obrazu(s: &mut Stav) {
     if let Some(a) = &z.s3_adresa {
         nastav_text(prvok(h, ID_S3), a);
     }
+    // H377: IPTV z obrazu viditeľne – server a používateľ do polí, heslo pole prázdne (nápoveda „●●●●●● (v obraze)“)
+    if let Some([adresa, meno]) = op::iptv_do_okna(&z) {
+        nastav_text(prvok(h, ID_IPTV_ADRESA), &adresa);
+        nastav_text(prvok(h, ID_IPTV_MENO), &meno);
+        nastav_text(prvok(h, ID_IPTV_HESLO), "");
+        s.iptv_predvyplnene = true;
+    }
     if let Some(p) = &z.poloha {
         let t = kl::obec_z_polohy(kl::OBCE, p).map_or_else(|| p.obec.clone(), |o| o.popis());
         nastav_text(prvok(h, ID_OBEC), &t);
@@ -1098,17 +1118,14 @@ fn predvypln_z_obrazu(s: &mut Stav) {
 }
 
 /// **H370:** nápoveda polí IPTV hlavnej záložky – pri obraze u používateľa s IPTV „zadané v obraze – prázdne = bez
-/// zmeny“, inak bežná.
+/// zmeny“, **H377:** pri hesle „●●●●●● (v obraze)“ (aj keď je pole práve aktívne), inak bežná ([`op::napovedy_iptv`]).
 fn napoveda_iptv(s: &Stav) {
-    let v_obraze = s.z_obrazu.as_ref().is_some_and(|z| z.iptv);
-    for (id, kluc) in [
-        (ID_IPTV_ADRESA, "okno.napoveda.iptv_adresa"),
-        (ID_IPTV_MENO, "okno.napoveda.iptv_meno"),
-        (ID_IPTV_HESLO, "okno.napoveda.iptv_heslo"),
-    ] {
-        let n = w(tx(s.jazyk, if v_obraze { "okno.napoveda.iptv_v_obraze" } else { kluc }));
+    let kluce = op::napovedy_iptv(s.z_obrazu.as_ref());
+    for (id, kluc) in [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO].into_iter().zip(kluce) {
+        let n = w(tx(s.jazyk, kluc));
+        let aj_aktivne = usize::from(kluc == "okno.napoveda.iptv_heslo_v_obraze");
         // SAFETY: náš prvok; prvok si text nápovedy skopíruje.
-        unsafe { SendMessageW(prvok(s.hwnd, id), EM_SETCUEBANNER, 0, n.as_ptr() as isize) };
+        unsafe { SendMessageW(prvok(s.hwnd, id), EM_SETCUEBANNER, aj_aktivne, n.as_ptr() as isize) };
     }
 }
 
@@ -2002,7 +2019,7 @@ fn klik_pouzivatel(hwnd: Hwnd) {
             s.obraz.clone(),
             s.jazyk,
             s.pracuje,
-            kl::s_iptv(&hodnoty_setup(s), &iptv_hlavnej(s)),
+            kl::s_iptv(&hodnoty_setup(s), &iptv_pre_obraz(s)),
             text(prvok(s.hwnd, ID_S3)),
             zaskrtnute(s, ID_HLASENIA),
             vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
@@ -2418,6 +2435,16 @@ fn iptv_ostava_z_obrazu(s: &Stav) -> bool {
 /// **H370:** IPTV z hlavnej záložky v poradí [`kl::POLIA_IPTV`] (nikdy do denníka).
 fn iptv_hlavnej(s: &Stav) -> [String; 3] {
     [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO].map(|id| text(prvok(s.hwnd, id)))
+}
+
+/// **H377:** IPTV hlavnej záložky pre „Pre používateľa“ – polia, ktoré okno len predvyplnilo z obrazu u používateľa
+/// (heslo v nich nie je) a používateľ ich nezmenil, sa neberú – ako pred H377, keď tieto polia ostali prázdne.
+fn iptv_pre_obraz(s: &Stav) -> [String; 3] {
+    if s.iptv_predvyplnene && !IPTV_ZMENENE.load(Ordering::Relaxed) {
+        Default::default()
+    } else {
+        iptv_hlavnej(s)
+    }
 }
 
 /// **H339:** obec pre počasie z tejto záložky – položka vybraná v ponuke, inak napísaný text; prázdne = bez obce.
@@ -3782,6 +3809,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 jazyk_karty_zmeneny: false,
                 obce_ponuka: Vec::new(),
                 z_obrazu: None,
+                iptv_predvyplnene: false,
             })
         });
         nastav_jazyk_priebehu(j);

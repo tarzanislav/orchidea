@@ -1077,6 +1077,34 @@ jobs:
           if ($r.kod -or $dn -notmatch 'SKÚŠKA: umelý výpadok' -or $dn -notmatch 'kľúč je späť') { Zlyhalo $d $r "výpadok" }
           Over $d; Zahod $d
           $sumar += "- H371 výpadok spojenia na 8 MiB: kľúč otvorený znova, zápis pokračoval, overené"
+          # H377 (vlastník 23. 12.): kľúč je pripojený, ale skúšobný zápis sektora 0 hlási chybu 21 „nie je pripravený“ –
+          # a) po 2 neúspešných pokusoch sa prebudí (CHECK_VERIFY2, LOAD_MEDIA2, nová rukoväť) a zápis prejde;
+          # b) neodpovedá vôbec – po 20 s jasná hláška „pripojený, ale neodpovedá“ (nie „odpojil sa“)
+          $d = Novy 'neodpoveda-kratko' 700 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign')
+          $env:SADIC_SKUSKA_NEODPOVEDA = "2"
+          $r = Zapis $d
+          Remove-Item Env:SADIC_SKUSKA_NEODPOVEDA
+          $dn = Get-Content $dennik -Raw
+          if ($r.kod -or $dn -notmatch 'SKÚŠKA: kľúč neodpovedá' -or $dn -notmatch 'IOCTL_STORAGE_CHECK_VERIFY2' -or
+              $dn -notmatch 'kľúč odpovedá' -or $dn -notmatch 'skúšobný zápis sektora 0 \(nezmenený\): áno') {
+            Zlyhalo $d $r "kľúč neodpovedá krátko"
+          }
+          Over $d; Zahod $d
+          $sumar += "- H377 kľúč pripojený, 2× chyba 21 pri skúšobnom zápise: prebudený, zapísané a overené"
+          $d = Novy 'neodpoveda' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign')
+          $env:SADIC_SKUSKA_NEODPOVEDA = "1000"
+          $zaciatok = Get-Date
+          $r = Zapis $d
+          $trvanie = ((Get-Date) - $zaciatok).TotalSeconds
+          Remove-Item Env:SADIC_SKUSKA_NEODPOVEDA
+          $dn = Get-Content $dennik -Raw
+          if ($r.kod -eq 0 -or $r.vystup -notmatch 'Kľúč je pripojený, ale neodpovedá' -or $r.vystup -match 'odpojil' -or
+              $dn -notmatch 'neodpovedá ani po 20 s' -or $trvanie -lt 20) {
+            Write-Host "trvanie $trvanie s"
+            Zlyhalo $d $r "kľúč neodpovedá – bez jasnej hlášky"
+          }
+          Zahod $d
+          $sumar += "- H377 kľúč pripojený, ale neodpovedá: po $([int]$trvanie) s jasná hláška, nie odpojil sa"
           # ochrana proti zápisu: jasná hláška (bez kódu navrchu), nič sa nezapíše
           $d = Novy 'ochrana' 300 @('convert mbr', 'create partition primary', 'format quick fs=fat32', 'assign') -IbaCitanie
           $r = Zapis $d
