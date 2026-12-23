@@ -89,8 +89,8 @@ use lyra_prud::s3::{
     riadok_zmeny_v,
 };
 use lyra_prud::{
-    CitanieTitulkov, FrontaZvuku, OtvaracHttp, Ovladanie, SpravaTitulkov, VolbaZvuku, VolbyHls,
-    VolbyTitulkovSuboru, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
+    CitanieTitulkov, FrontaZvuku, NEDOVOLUJE_PRETACANIE, OtvaracHttp, Ovladanie, SpravaTitulkov, VolbaZvuku,
+    VolbyHls, VolbyTitulkovSuboru, VolbyVlakna, ZasahFronty, predvoleny_rozpocet,
 };
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::Prehravanie;
@@ -112,6 +112,8 @@ use crate::pretacanie::{CasovaOs, Pretacanie, StrazPosunu};
 const OTVORENIE: Duration = Duration::from_secs(60);
 /// Ako často sa pozrieť na stav prehrávania (hlásenie, adresa) – stačí 4× za sekundu.
 const KOLO: Duration = Duration::from_millis(250);
+/// **H381:** hláška „zdroj nedovoľuje pretáčanie“ do denníka najviac raz za toľko (podržané ⏩ ju neopakuje).
+const HLASKA_PRETACANIA: Duration = Duration::from_secs(5);
 /// Najskorší čas, ktorý sa považuje za nastavený zo SNTP (1. 1. 2026 0:00 UTC).
 const NAJSKORSI_CAS: i64 = 1_767_225_600;
 
@@ -689,6 +691,8 @@ pub struct FilmS3 {
     pokus_straze: Cell<bool>,
     /// H119: cieľ posledného posunu (ns, os kontajnera) – OSD ho ukazuje, kým po posune nebežia hodiny
     ciel_posunu: Cell<Option<i64>>,
+    /// H381: kedy naposledy išla do denníka hláška „zdroj nedovoľuje pretáčanie“
+    hlaska_pretacania: Cell<Option<Instant>>,
     /// H119: fronta kontajnera vo vlákne a stopy obrazu – prišli po posune údaje?
     zasah: RefCell<Option<(ZasahFronty, Vec<usize>)>>,
     /// H126: posledná ◀ ▶ (smer `true` = ▶) pohybom v OSD mimo časovej osi, alebo jej zahodené opakovanie, a kedy
@@ -739,6 +743,7 @@ impl FilmS3 {
             posunov_straze: Cell::new(0),
             pokus_straze: Cell::new(false),
             ciel_posunu: Cell::new(None),
+            hlaska_pretacania: Cell::new(None),
             zasah: RefCell::new(None),
             drzanie: Cell::new(None),
             tlacidla,
@@ -811,6 +816,10 @@ impl FilmS3 {
             std::thread::sleep(Duration::from_millis(20));
         };
         *self.ovladanie.borrow_mut() = o.ovladanie().cloned();
+        // H381: priamy prúd – stav prvej odpovede, Accept-Ranges, či funguje Range a kontajner (bez adresy)
+        if let Some(r) = o.riadok_zdroja() {
+            println!("{r}");
+        }
         *self.kapitoly.borrow_mut() = k.kapitoly().to_vec();
         // H119: stopy obrazu a fronta vlákna – strážca posunu z nej vidí, či po posune prišli údaje
         let obraz: Vec<usize> = k
@@ -832,9 +841,39 @@ impl FilmS3 {
         // H107: poloha pre server a OSD je čas filmu – MPEG-TS a HLS z TS nezačínajú PTS 0 (začiatok osi kontajnera)
         self.hlasenie.borrow_mut().nastav_zaciatok_osi(k.zaciatok_ns());
         if let Some(ciel) = self.hlasenie.borrow().pokracovanie_ns() {
-            k.posun(ciel, Posun::KlucovyPred).map_err(|e| format!("S3: pokračovanie: {e}"))?;
+            if self.bez_pretacania() {
+                // H381: server bez Range – pokračovanie by bol skok cez celý film; hrá sa od začiatku
+                println!("FILM_UPOZORNENIE pokračovanie: {NEDOVOLUJE_PRETACANIE} – film hrá od začiatku");
+            } else {
+                k.posun(ciel, Posun::KlucovyPred).map_err(|e| format!("S3: pokračovanie: {e}"))?;
+            }
         }
         Ok(Box::new(k))
+    }
+
+    /// **H381:** priamy prúd zo servera, ktorý nečíta od pozície (`Range` nevie – niektoré filmy IPTV) – film hrá
+    /// postupne, pretáčanie nejde.
+    pub fn bez_pretacania(&self) -> bool {
+        self.ovladanie.borrow().as_ref().is_some_and(Ovladanie::bez_pretacania)
+    }
+
+    /// **H381:** posun (OSD, tlačidlá, hostiteľ) v zdroji bez pretáčania sa zahodí – `true` = zahodený; do denníka
+    /// jasná hláška (najviac raz za [`HLASKA_PRETACANIA`]), film hrá ďalej. Posun by inak skončil chybou a koncom filmu.
+    pub fn odmietni_posun(&self, p: Option<&Prikaz>) -> bool {
+        if !matches!(p, Some(Prikaz::Posun(_) | Prikaz::PosunNa(_))) || !self.bez_pretacania() {
+            return false;
+        }
+        self.ciel_posunu.set(None);
+        let teraz = Instant::now();
+        if self
+            .hlaska_pretacania
+            .get()
+            .is_none_or(|t| teraz.saturating_duration_since(t) >= HLASKA_PRETACANIA)
+        {
+            self.hlaska_pretacania.set(Some(teraz));
+            println!("FILM_UPOZORNENIE pretáčanie: {NEDOVOLUJE_PRETACANIE} – film hrá ďalej");
+        }
+        true
     }
 
     /// Ďalší príkaz pre slučku prehrávača (z OSD alebo kláves bez OSD).
@@ -2259,6 +2298,68 @@ mod skusky {
         // H107: os od 0 (ADTS, MKV, MP4) – poloha pre server a OSD bez zmeny
         assert_eq!(k.zaciatok_ns(), None);
         assert_eq!(film.hlasenie.borrow().poloha_ms(t), (t / 1_000_000) as u64);
+    }
+
+    /// **H381 (filmy IPTV 23. 12. [F]: `S3: priamy prúd bez čítania od pozície (stav 200)`):** server, ktorý `Range`
+    /// nevie (vždy 200 s celým súborom). MP4 s `moov` na konci (6 MB, mimo okna čítačky) sa otvorí postupným čítaním,
+    /// film hrá od začiatku (pokračovanie by bol skok), posun z OSD aj od hostiteľa sa zahodí s hláškou – nie koniec
+    /// filmu chybou. Pauza a iné príkazy idú ďalej.
+    #[test]
+    fn h381_server_bez_range_film_hra_bez_pretacania() {
+        use mkv_skusobny::mp4::{StopaMp4, avc1, subor};
+        let v = (0..25 * 20u32).map(|k| (vec![(k % 251) as u8; 12_000], 512, 0, k % 25 == 0)).collect();
+        let data = Arc::new(subor(
+            &[StopaMp4 {
+                id: 1,
+                video: true,
+                mierka: 12800,
+                vzorky: v,
+                vzoriek_v_kusku: 5,
+                uprava: None,
+                zaznam: avc1(),
+            }],
+            true,
+            false,
+            false,
+        ));
+        assert!(data.len() > 5 << 20);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let d = data.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    loop {
+                        let mut riadok = String::new();
+                        if r.read_line(&mut riadok).unwrap_or(0) == 0 || riadok.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let mut s = s;
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n",
+                        d.len()
+                    );
+                    let _ = s.write_all(&d);
+                });
+            }
+        });
+        let uloha = format!(
+            "S3_ULOHA verzia=1 hls=0 dlzka_ms=20000 pokracovat_ms=12000 posun_prudu_ms=- dalsi=0\n\
+             S3_ADRESA http://127.0.0.1:{port}/movie/meno/heslo/7.mp4\nS3_KONIEC\n"
+        );
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let film = FilmS3::novy(u, rx, std::sync::mpsc::channel().1, std::sync::mpsc::channel().1).unwrap();
+        let mut k = film.otvor().unwrap();
+        assert!(film.bez_pretacania(), "server bez Range – len postupne");
+        assert!(prvy_cas(k.as_mut()) < SEK, "pokračovanie preskočené – film od začiatku");
+        assert!(film.odmietni_posun(Some(&Prikaz::PosunNa(15 * SEK))));
+        assert!(film.odmietni_posun(Some(&Prikaz::Posun(KROK_POSUNU_NS))));
+        assert!(!film.odmietni_posun(Some(&Prikaz::Pauza)));
+        assert!(!film.odmietni_posun(None));
     }
 
     /// Prvý paket kontajnera (čaká na sieť) a jeho čas v osi kontajnera (ns).

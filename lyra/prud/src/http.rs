@@ -325,7 +325,16 @@ impl OtvaracHttp {
             rozsah: h.pole("content-range").and_then(rozober_rozsah),
             dlzka_tela: h.pole("content-length").and_then(|d| d.trim().parse().ok()),
             znacka: silna_znacka(h),
+            prijima_rozsahy: prijima_rozsahy(h),
             telo: Box::new(o.telo),
         })
     }
+}
+
+/// **H381:** pole `Accept-Ranges` (RFC 9110 §14.3) do denníka – len krátke slovo z písmen, číslic a `-`, `_`
+/// (`bytes`, `none`); iný text servera do denníka nejde.
+fn prijima_rozsahy(h: &http::Hlavicka) -> Option<String> {
+    let v = h.pole("accept-ranges")?.trim().to_ascii_lowercase();
+    (!v.is_empty() && v.len() <= 16 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .then_some(v)
 }
