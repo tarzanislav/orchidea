@@ -67,18 +67,30 @@ Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá vere
 
 ## Čo krabička posiela
 
-**Súhrn** (najviac 3 správy po ≤ 4 KiB):
+**Súhrn** pokrýva **celé obdobie od predošlého súhrnu** (H398) – denný najviac **3 správy**, týždenný a mesačný
+najviac **8 správ**, každá ≤ 4 096 B (limit relé; text ≤ 2 900 B → zašifrovaná ≤ 3 997 B). Denný súhrn za dlhší čas
+(krabička bola vypnutá alebo bez siete viac ako 36 h) dostane 8 správ ako týždenný. Obsah:
 - verzia, model, čip siete a rýchlosť linky, kritický bod jadra;
 - prvý štart, deň od prvého štartu, interval, posledný súhrn, posledná kritická udalosť, kritické správy dnes a nad
   limit, čas nastavení na diaľku;
-- **počítadlá čiernej skrinky za 7 dní** (teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova a KLÍČA,
-  reštarty, aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu) – strata správy nič nestratí;
+- **počítadlá čiernej skrinky všetkých dní od posledného súhrnu** (aspoň posledných 7, najviac 31 – čierna
+  skrinka drží mesiac, H397): teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova a KLÍČA, reštarty,
+  aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu;
 - **zhrnutie podrobného merania** od posledného súhrnu (prvých 14 dní): hodinové teploty čipu/DDR (min-max),
   hodiny podľa rýchlosti linky, filmy (počet, ok/chyba, najviac `vynechanych_promile`, prepnutia zvuku – jeden súčet
   za celé obdobie) a každý film (kodek, rozlíšenie, fps, obnova, ‰, prepnutia zvuku, trvanie, výsledok) – **H364:
   bez dátumu a času začiatku, trvanie zaokrúhlené na 10 min** (na kľúči sa začiatok drží len na hodinu kvôli výberu
   „od posledného súhrnu“);
-- posledné dôležité riadky denníka od posledného súhrnu (prečistené filtrom súkromia H357).
+- **všetky dôležité riadky denníka od posledného súhrnu** (prečistené filtrom súkromia H357; čierna skrinka ich
+  drží 1000).
+
+Keď sa všetko nezmestí, vyberá sa podľa prednosti: súčty podrobného merania (teploty), riadky s **chybami, pádmi,
+teplom, reštartmi a vypnutiami**, jednotlivé filmy, ostatné riadky (štart, sieť, aktualizácie) – v skupine striedavo
+od začiatku a od konca obdobia (prvý výskyt poruchy aj posledný stav), v texte chronologicky. Zvyšok len počtom:
+`vynechane=N prednostne=… ostatne=… filmy=… druhy=start_faza:57,siet:4 – vynechaných N riadkov, sú na karte
+(čierna skrinka)`. Celý súbor `SKRINKA.TXT` sa **neodosiela** nikdy – je len na kľúči.
+
+Bez siete sa nový súhrn zaradí namiesto neodoslaného staršieho a pokryje aj jeho obdobie (kým krabička beží).
 
 **Kritická správa** (hneď): pád KLÍČA alebo Domova, zamrznutie (strážny časovač), poistka horúčavy, brzda Stop,
 riadené vypnutie horúčavou, návrat aktualizácie, odmietnutá alebo zlyhaná aktualizácia, prepnutie sieťového popisu
@@ -90,14 +102,18 @@ do jednej), najviac 12 za deň (UTC) – nad limit len počet do súhrnu.
 čas pozerania filmu. Film sa zapisuje len z overených technických polí (kodek `a-z0-9`, rozmer `ŠxV`, čísla);
 riadky denníka idú cez `cisti`.
 
-## Frekvencia súhrnu (vlastník 22. 12. 2026)
+## Frekvencia súhrnu (H398, vlastník 23. 12. 2026: „prvé 2 týždne každý deň, potom raz za týždeň a potom raz za mesiac“)
 
-| Obdobie | Súhrn |
-|---|---|
-| prvých **14 dní** od prvého štartu (spolu s podrobným meraním) | **denne** |
-| potom (aspoň 3 dni bez kritickej udalosti) | raz za **3 dni** |
-| po ďalšom pokojnom týždni | raz za **7 dní** |
-| po kritickej udalosti | **denne 7 dní**, potom znova 3 → 7 |
+| Deň od prvého štartu | Súhrn | Najviac správ |
+|---|---|---|
+| **0–13** (spolu s podrobným meraním) | **denne** | 3 |
+| **14–41** | raz za **7 dní** (napr. dni 20, 27, 34, 41) | 8 |
+| od **42.** | raz za **30 dní** (napr. dni 71, 101, …) | 8 |
+| po kritickej udalosti | **denne 7 dní**, potom späť podľa veku krabičky (týždenne alebo mesačne) | 3 (prvý za dlhšie obdobie 8) |
+
+Príklad: kritická udalosť v deň 50 → súhrny v dni 50–56 denne, ďalší v deň 86 (raz za 30 dní). Kritická udalosť
+fázu neposúva – ráta sa vždy od prvého štartu. (H360 do 23. 12. mal: 14 dní denne, potom raz za 3 dni, po
+pokojnom týždni raz za 7 dní.)
 
 Prvý súhrn najskôr 30 min po štarte; náhodný posun ±2 h; počas filmu počká (najviac 4 h). Plán sa ráta od
 posledného súhrnu uloženého v čiernej skrinke – reštart neznamená nový súhrn. Kritické idú vždy hneď.
@@ -112,12 +128,12 @@ bieleho zoznamu a v medziach, len novšie ako uložené** – aj keď stav nenes
 
 | Kľúč | Medze | Predvolené | Význam |
 |---|---|---|---|
-| `hlasenia_suhrn_dni` | 0–7 | 0 | pevný interval súhrnu (0 = automaticky podľa tabuľky vyššie) |
+| `hlasenia_suhrn_dni` | 0–31 | 0 | pevný interval súhrnu (0 = automaticky podľa tabuľky vyššie) – má prednosť pred všetkým |
 | `hlasenia_denne_dni` | 0–60 | 14 | denný súhrn prvých N dní |
-| `hlasenia_po_kritickej_dni` | 0–30 | 7 | denný súhrn N dní po kritickej (pokoj aj tak najskôr po 3 dňoch) |
-| `hlasenia_pokoj_dni` | 1–7 | 3 | interval v pokojnom režime |
-| `hlasenia_tyzden_po_dni` | 1–60 | 7 | po toľkých pokojných dňoch dlhý interval |
-| `hlasenia_dlhy_dni` | 1–14 | 7 | dlhý interval |
+| `hlasenia_po_kritickej_dni` | 0–30 | 7 | denný súhrn N dní po kritickej (aj tak najmenej 3 dni) |
+| `hlasenia_pokoj_dni` | 1–7 | 7 | interval po dennom období (týždenný) |
+| `hlasenia_tyzden_po_dni` | 1–60 | 28 | koľko dní po dennom období trvá týždenný interval (14 + 28 → mesačne od 42. dňa) |
+| `hlasenia_dlhy_dni` | 1–31 | 30 | dlhý (mesačný) interval |
 | `hlasenia_kriticke_najviac_den` | 0–48 | 12 | najviac kritických správ za deň |
 | `hlasenia_kriticke_odstup_min` | 5–240 | 10 | najmenej minút medzi kritickými správami |
 | `meranie_podrobne_dni` | 0–60 | 14 | podrobné meranie prvých N dní |
@@ -178,10 +194,14 @@ serveri; AAD ho viaže na obsah.
 - [F] ntfy.sh drží správy v cache **12 h**; `poll=1` vráti cache a zavrie spojenie; `since=` berie trvanie, čas
   Unix, id správy alebo `all`.
 - [F] Limity ntfy.sh na návštevníka (IP): 60 požiadaviek naraz, dopĺňa sa 1 za 5 s; **250 správ za deň**.
-  Krabička pošle najviac ~15 správ za deň (12 kritických + 3 časti súhrnu); server 96 požiadaviek poll za deň.
+  Krabička pošle najviac ~23 správ za deň (12 kritických + súhrn ≤ 8 častí, denné súhrny môžu padnúť dva na jeden
+  deň UTC); server 96 požiadaviek poll za deň. Súhrn nezdieľa denný limit kritických (12) – inak by deň s
+  12 kritickými zablokoval práve súhrn, ktorý ich vysvetľuje; súhrn má vlastné medze (najskôr ~22 h po
+  predošlom, ≤ 8 správ). Krabička posiela najviac 4 správy za minútu (8-dielny súhrn ide 2 minúty).
 - [F] `X-Firebase: no` – správa sa nepreposiela do Firebase.
 - [H] Pri neznámom alebo vypršanom `since=<id>` relé vráti celú cache – server duplicitné id neuloží dvakrát.
-- [H] Keď server 07 nebeží dlhšie než 12 h, správy z toho času sa stratia – ďalší súhrn nesie počítadlá 7 dní.
+- [H] Keď server 07 nebeží dlhšie než 12 h, správy z toho času sa stratia – ďalší súhrn nesie počítadlá aspoň
+  posledných 7 dní; obdobie strateného súhrnu sa už neopakuje (je na karte v čiernej skrinke).
 
 ## Skúška na krabičke 02 (pred vydaním rodine)
 

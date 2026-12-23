@@ -52,10 +52,14 @@ pub const INFO: &[u8] = b"ORCHIDEA hlasenia v1 aes-256-gcm";
 pub const PREDPONA: &str = "OH1";
 /// Limit relé na jednu správu (väčšia sa stane prílohou).
 pub const NAJVIAC_SPRAVA_B: usize = 4096;
-/// Najväčší čistý text jednej správy: base64(65 + text + 16) + predpona a pseudonym (21 B) ≤ 4 096 B s rezervou.
+/// Najväčší čistý text jednej správy: base64(65 + text + 16) + predpona a pseudonym (21 B) ≤ 4 096 B s rezervou
+/// (2 900 B textu → 3 997 B správy).
 pub const NAJVIAC_TEXT_B: usize = 2900;
-/// Najviac správ na jeden súhrn.
+/// Najviac správ na jeden **denný** súhrn.
 pub const NAJVIAC_CASTI: usize = 3;
+/// **H398:** najviac správ na týždenný a mesačný súhrn (aj denný po dlhšom čase bez súhrnu) – každá ≤
+/// [`NAJVIAC_SPRAVA_B`]. Najviac 9 – rezerva na riadok `cast=i/n` v [`rozdel`] je na jednu číslicu.
+pub const NAJVIAC_CASTI_DLHY: usize = 8;
 /// Priečinok hlásení zvonku v priečinku meraní (server `MERANIA`, PC `ZBER_MERANI`).
 pub const EXTERNE: &str = "_externe";
 /// Surové (zašifrované) správy dňa – `SIFRA_RRRR-MM-DD.txt`, riadok `<id> <čas> <správa>`; len tie sa synchronizujú.
@@ -296,21 +300,18 @@ impl Druh {
 /// Rozdelí text hlásenia na časti po najviac `najviac_b` bajtov (po riadkoch) – najviac `najviac_casti`. Každá časť
 /// začína `hlavicka` a riadkom `cast=i/n`. Čo sa nezmestí, odpadne a posledná časť dostane riadok
 /// `skratene=<n riadkov>`. Príliš dlhý riadok sa skráti na hranici znaku.
-pub fn rozdel(hlavicka: &str, riadky: &[String], najviac_b: usize, najviac_casti: usize) -> Vec<String> {
-    // rezerva na `cast=i/n\n` a `skratene=<n>\n`
-    let rezerva = "cast=9/9\n".len() + "skratene=99999\n".len();
-    let miesto = najviac_b.saturating_sub(hlavicka.len() + rezerva).max(64);
+pub fn rozdel<S: AsRef<str>>(
+    hlavicka: &str,
+    riadky: &[S],
+    najviac_b: usize,
+    najviac_casti: usize,
+) -> Vec<String> {
+    let miesto = miesto_v_casti(hlavicka, najviac_b);
     let mut casti: Vec<String> = vec![String::new()];
     let mut vynechane = 0usize;
     for r in riadky {
-        let mut r = r.replace(['\n', '\r'], " ");
-        if r.len() + 1 > miesto {
-            let mut k = miesto - 2;
-            while !r.is_char_boundary(k) {
-                k -= 1;
-            }
-            r.truncate(k);
-        }
+        let mut r = r.as_ref().replace(['\n', '\r'], " ");
+        r.truncate(dlzka_v_casti(&r, miesto));
         if casti.last().is_some_and(|c| c.len() + r.len() + 1 > miesto) {
             if casti.len() >= najviac_casti.max(1) {
                 vynechane += 1;
@@ -337,30 +338,69 @@ pub fn rozdel(hlavicka: &str, riadky: &[String], najviac_b: usize, najviac_casti
         .collect()
 }
 
+/// Miesto na riadky v jednej časti: bez hlavičky a rezervy na `cast=i/n\n` (najviac `9/9`) a `skratene=<n>\n`.
+fn miesto_v_casti(hlavicka: &str, najviac_b: usize) -> usize {
+    let rezerva = "cast=9/9\n".len() + "skratene=99999\n".len();
+    najviac_b.saturating_sub(hlavicka.len() + rezerva).max(64)
+}
+
+/// Dĺžka riadku v časti – príliš dlhý sa skráti na hranici znaku (bez nového riadku).
+fn dlzka_v_casti(r: &str, miesto: usize) -> usize {
+    if r.len() < miesto {
+        return r.len();
+    }
+    let mut k = miesto - 2;
+    while !r.is_char_boundary(k) {
+        k -= 1;
+    }
+    k
+}
+
+/// **H398:** koľko častí by [`rozdel`] potreboval, aby nevynechal žiadny riadok (rovnaké balenie po riadkoch –
+/// výber riadkov súhrnu podľa prednosti sa dá overiť bez zostavenia textov).
+pub fn potrebne_casti<S: AsRef<str>>(hlavicka: &str, riadky: &[S], najviac_b: usize) -> usize {
+    let miesto = miesto_v_casti(hlavicka, najviac_b);
+    let (mut n, mut c) = (1usize, 0usize);
+    for r in riadky {
+        let l = dlzka_v_casti(r.as_ref(), miesto) + 1;
+        if c + l > miesto {
+            n += 1;
+            c = 0;
+        }
+        c += l;
+    }
+    n
+}
+
 /// Hlavička hlásenia (bez `cast=`): formát, druh, id hlásenia (rovnaké pre všetky časti), pseudonym, čas UTC.
 pub fn hlavicka(druh: Druh, id: &str, pseudonym: &str, cas: &str) -> String {
     format!("hlasenie=1\ndruh={}\nid={id}\npseudonym={pseudonym}\ncas={cas}\n", druh.slovo())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// pravidlá frekvencie súhrnu (H360 doplnok vlastníka 22. 12. 08:45–08:46)
+// pravidlá frekvencie súhrnu (H360 doplnok vlastníka 22. 12. 08:45–08:46; H398 vlastník 23. 12. 21:30)
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Pravidlá súhrnu a kritických správ – predvolené podľa vlastníka, zmena na diaľku podpísanými riadkami kanála
 /// (`nastav <kľúč>=<hodnota>`, [`crate::kanal::POVOLENE`]).
+///
+/// **H398 (vlastník 23. 12.: „prvé 2 týždne každý deň, potom raz za týždeň a potom raz za mesiac“):** dni 0–13 od
+/// prvého štartu denne, potom raz za 7 dní do 42. dňa, potom raz za 30 dní; po kritickej udalosti 7 dní denne
+/// a potom späť do fázy podľa veku krabičky.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pravidla {
-    /// pevný interval súhrnu v dňoch (1–7); 0 = automaticky podľa pravidiel nižšie
+    /// pevný interval súhrnu v dňoch (1–31); 0 = automaticky podľa pravidiel nižšie
     pub suhrn_dni: u32,
     /// denný súhrn prvých N dní od prvého štartu (vlastník: 14 – ako podrobné meranie)
     pub denne_dni: u32,
     /// po kritickej udalosti denný súhrn N dní (vlastník: 7)
     pub po_kritickej_dni: u32,
-    /// interval v pokojnom režime (vlastník: 3 dni)
+    /// interval po dennom období – týždenný (H398: 7 dní; H360 mal 3)
     pub pokoj_dni: u32,
-    /// po toľkých pokojných dňoch dlhý interval (vlastník: ďalší pokojný týždeň = 7)
+    /// koľko dní po dennom období trvá týždenný interval, potom dlhý (H398: 28 → mesačne od 14 + 28 = 42. dňa;
+    /// ráta sa od prvého štartu, kritická udalosť ho neposúva)
     pub tyzden_po_dni: u32,
-    /// dlhý interval (vlastník: 7 dní)
+    /// dlhý interval (H398: mesačný – 30 dní; H360 mal 7)
     pub dlhy_dni: u32,
     /// najviac kritických správ za deň (UTC)
     pub kriticke_najviac_den: u32,
@@ -382,9 +422,9 @@ impl Default for Pravidla {
             suhrn_dni: 0,
             denne_dni: 14,
             po_kritickej_dni: 7,
-            pokoj_dni: 3,
-            tyzden_po_dni: 7,
-            dlhy_dni: 7,
+            pokoj_dni: 7,
+            tyzden_po_dni: 28,
+            dlhy_dni: 30,
             kriticke_najviac_den: 12,
             kriticke_odstup_min: 10,
             podrobne_dni: 14,
@@ -395,7 +435,7 @@ impl Default for Pravidla {
     }
 }
 
-/// Pokojný režim (dlhší interval) najskôr toľko dní po poslednej kritickej udalosti (vlastník: „3 dni bez kritickej
+/// Dlhší interval najskôr toľko dní po poslednej kritickej udalosti (vlastník 22. 12.: „3 dni bez kritickej
 /// udalosti“) – platí aj keď sa na diaľku skráti denný súhrn po kritickej.
 pub const POKOJ_NAJMENEJ_DNI: u32 = 3;
 
@@ -423,11 +463,12 @@ impl Pravidla {
         p
     }
 
-    /// **Interval súhrnu v dňoch** (vlastník 22. 12.): prvých [`Pravidla::denne_dni`] (14) dní denne; po kritickej
-    /// udalosti denne [`Pravidla::po_kritickej_dni`] (7) dní; potom pokojný režim – raz za [`Pravidla::pokoj_dni`]
-    /// (3) dni a po ďalších [`Pravidla::tyzden_po_dni`] (7) pokojných dňoch raz za [`Pravidla::dlhy_dni`] (7).
-    /// `dni_od_prveho` – celé dni od prvého štartu kľúča, `dni_od_kritickej` – od poslednej kritickej (`None` = nikdy).
-    /// Pevný [`Pravidla::suhrn_dni`] (na diaľku) má prednosť pred všetkým.
+    /// **Interval súhrnu v dňoch** (H398, vlastník 23. 12.): dni 0 až [`Pravidla::denne_dni`] − 1 (0–13) od prvého
+    /// štartu denne; potom raz za [`Pravidla::pokoj_dni`] (7) dní do dňa `denne_dni + tyzden_po_dni` (42); potom raz
+    /// za [`Pravidla::dlhy_dni`] (30). Po kritickej udalosti denne [`Pravidla::po_kritickej_dni`] (7, najmenej
+    /// [`POKOJ_NAJMENEJ_DNI`]) dní a potom **späť do fázy podľa veku krabičky** (týždenne alebo mesačne – kritická
+    /// fázu neposúva). `dni_od_prveho` – celé dni od prvého štartu kľúča, `dni_od_kritickej` – od poslednej
+    /// kritickej (`None` = nikdy). Pevný [`Pravidla::suhrn_dni`] (na diaľku) má prednosť pred všetkým.
     pub fn interval_suhrnu(&self, dni_od_prveho: u32, dni_od_kritickej: Option<u32>) -> u32 {
         if self.suhrn_dni > 0 {
             return self.suhrn_dni;
@@ -439,13 +480,11 @@ impl Pravidla {
         if dni_od_kritickej.is_some_and(|k| k < po_kritickej) {
             return 1;
         }
-        // začiatok pokoja (v dňoch od prvého štartu): koniec denného obdobia alebo koniec denných súhrnov po kritickej
-        let zaciatok = match dni_od_kritickej {
-            Some(k) => self.denne_dni.max(dni_od_prveho.saturating_sub(k) + po_kritickej),
-            None => self.denne_dni,
-        };
-        let pokoj = dni_od_prveho.saturating_sub(zaciatok);
-        if pokoj >= self.tyzden_po_dni { self.dlhy_dni.max(1) } else { self.pokoj_dni.max(1) }
+        if dni_od_prveho < self.denne_dni.saturating_add(self.tyzden_po_dni) {
+            self.pokoj_dni.max(1)
+        } else {
+            self.dlhy_dni.max(1)
+        }
     }
 }
 
@@ -1078,41 +1117,95 @@ mod skusky {
         assert!(c.len() == 1 && c[0].len() <= NAJVIAC_TEXT_B);
     }
 
-    /// **H360:** frekvencia súhrnu podľa vlastníka – 14 dní denne, pokoj 3 dni → raz za 3 dni, po ďalšom pokojnom
-    /// týždni raz za 7 dní; kritická → denne 7 dní; pevný interval na diaľku má prednosť.
+    /// **H398:** rozvrh súhrnu podľa vlastníka (23. 12.) – dni 0–13 denne, potom raz za 7 dní do 42. dňa, potom raz za
+    /// 30 dní; kritická → denne 7 dní a potom späť do fázy podľa veku krabičky; pevný interval na diaľku má prednosť.
     #[test]
-    fn h360_frekvencia_suhrnu() {
+    fn h398_frekvencia_suhrnu() {
         let p = Pravidla::default();
-        assert_eq!(p.interval_suhrnu(0, None), 1);
-        assert_eq!(p.interval_suhrnu(13, None), 1);
-        assert_eq!(p.interval_suhrnu(14, None), 3);
-        assert_eq!(p.interval_suhrnu(20, None), 3);
-        assert_eq!(p.interval_suhrnu(21, None), 7);
-        assert_eq!(p.interval_suhrnu(100, None), 7);
-        // kritická v deň 13 (dni_od_kritickej = 1 v deň 14) → denne do dňa 20, potom 3, od dňa 27 raz za 7
+        for (den, interval) in
+            [(0, 1), (13, 1), (14, 7), (20, 7), (41, 7), (42, 30), (71, 30), (72, 30), (400, 30)]
+        {
+            assert_eq!(p.interval_suhrnu(den, None), interval, "deň {den}");
+        }
+        // kritická v deň 50 (mesačná fáza) → denne dni 50–56, deň 57 späť mesačne
+        for den in 50..57 {
+            assert_eq!(p.interval_suhrnu(den, Some(den - 50)), 1, "deň {den} po kritickej");
+        }
+        assert_eq!(p.interval_suhrnu(57, Some(7)), 30);
+        assert_eq!(p.interval_suhrnu(80, Some(30)), 30);
+        // kritická v deň 13 → denne do dňa 19, deň 20 späť týždenne (fáza podľa veku, nie od kritickej)
         assert_eq!(p.interval_suhrnu(14, Some(1)), 1);
         assert_eq!(p.interval_suhrnu(19, Some(6)), 1);
-        assert_eq!(p.interval_suhrnu(20, Some(7)), 3);
-        assert_eq!(p.interval_suhrnu(26, Some(13)), 3);
-        assert_eq!(p.interval_suhrnu(27, Some(14)), 7);
-        // kritická v prvých dňoch – po 14 dňoch bežne
-        assert_eq!(p.interval_suhrnu(14, Some(10)), 3);
-        // kritická pri dlhom intervale → späť na denný 7 dní
-        assert_eq!(p.interval_suhrnu(60, Some(0)), 1);
-        assert_eq!(p.interval_suhrnu(66, Some(6)), 1);
-        assert_eq!(p.interval_suhrnu(67, Some(7)), 3);
-        // na diaľku: pevný interval, kratšie denné obdobie, po kritickej 0 → aj tak 3 dni pokoja
+        assert_eq!(p.interval_suhrnu(20, Some(7)), 7);
+        // kritická v deň 38 → denne do dňa 44, deň 45 už mesačne
+        assert_eq!(p.interval_suhrnu(42, Some(4)), 1);
+        assert_eq!(p.interval_suhrnu(45, Some(7)), 30);
+        // kritická v prvých dňoch – po 14 dňoch bežne týždenne
+        assert_eq!(p.interval_suhrnu(14, Some(10)), 7);
+        // na diaľku: pevný interval (aj mesačný), kratšie denné obdobie, po kritickej 0 → aj tak 3 dni denne
         let mut h = BTreeMap::new();
         h.insert("hlasenia_suhrn_dni".to_string(), "5".to_string());
         assert_eq!(Pravidla::s_nastaveniami(&h).interval_suhrnu(0, Some(0)), 5);
+        h.insert("hlasenia_suhrn_dni".to_string(), "31".to_string());
+        assert_eq!(Pravidla::s_nastaveniami(&h).interval_suhrnu(60, Some(0)), 31);
         let mut h = BTreeMap::new();
         h.insert("hlasenia_denne_dni".to_string(), "3".to_string());
         h.insert("hlasenia_po_kritickej_dni".to_string(), "0".to_string());
         let q = Pravidla::s_nastaveniami(&h);
-        assert_eq!(q.interval_suhrnu(3, None), 3);
+        assert_eq!(q.interval_suhrnu(3, None), 7);
+        assert_eq!(q.interval_suhrnu(30, None), 7);
+        assert_eq!(q.interval_suhrnu(31, None), 30, "mesačne od 3 + 28 = 31. dňa");
         assert_eq!(q.interval_suhrnu(10, Some(1)), 1);
-        assert_eq!(q.interval_suhrnu(10, Some(3)), 3);
+        assert_eq!(q.interval_suhrnu(10, Some(3)), 7);
+        // na diaľku: späť na starý rozvrh H360 (3 dni, po 7 dňoch týždenne)
+        let mut h = BTreeMap::new();
+        h.insert("hlasenia_pokoj_dni".to_string(), "3".to_string());
+        h.insert("hlasenia_tyzden_po_dni".to_string(), "7".to_string());
+        h.insert("hlasenia_dlhy_dni".to_string(), "7".to_string());
+        let r = Pravidla::s_nastaveniami(&h);
+        assert_eq!([14, 20, 21, 100].map(|d| r.interval_suhrnu(d, None)), [3, 3, 7, 7]);
         assert_eq!(Pravidla::s_nastaveniami(&BTreeMap::new()), Pravidla::default());
+        // všetky predvolené hodnoty sú v medziach bieleho zoznamu (dajú sa poslať aj na diaľku)
+        let d = Pravidla::default();
+        for (k, v) in [
+            ("hlasenia_suhrn_dni", d.suhrn_dni),
+            ("hlasenia_denne_dni", d.denne_dni),
+            ("hlasenia_po_kritickej_dni", d.po_kritickej_dni),
+            ("hlasenia_pokoj_dni", d.pokoj_dni),
+            ("hlasenia_tyzden_po_dni", d.tyzden_po_dni),
+            ("hlasenia_dlhy_dni", d.dlhy_dni),
+        ] {
+            assert_eq!(crate::kanal::over_nastavenie(k, &v.to_string()), Ok(v.to_string()), "{k}");
+        }
+    }
+
+    /// **H398:** [`potrebne_casti`] balí rovnako ako [`rozdel`] – keď stačí `n` častí, rozdel nič nevynechá; 8 častí
+    /// po šifrovaní ≤ 4 096 B.
+    #[test]
+    fn h398_potrebne_casti_ako_rozdel() {
+        let (_, v) = par(8);
+        let h = hlavicka(Druh::Suhrn, "a1b2c3d4", "0123456789abcdef", "2026-12-22 08:00:00");
+        for n in [1usize, 10, 57, 58, 120, 333, 1000] {
+            let riadky: Vec<String> =
+                (0..n).map(|i| format!("r{i:04} {}", "ž".repeat(i % 97) + &"x".repeat(i % 31))).collect();
+            let treba = potrebne_casti(&h, &riadky, NAJVIAC_TEXT_B);
+            let c = rozdel(&h, &riadky, NAJVIAC_TEXT_B, treba);
+            assert_eq!(c.len(), treba, "{n}");
+            assert!(c.iter().all(|k| !k.contains("skratene=") && k.len() <= NAJVIAC_TEXT_B), "{n}");
+            if treba > 1 {
+                let menej = rozdel(&h, &riadky, NAJVIAC_TEXT_B, treba - 1);
+                assert!(menej.last().unwrap().contains("skratene="), "{n}: o časť menej už nestačí");
+            }
+        }
+        // 8 plných častí – každá zašifrovaná ≤ 4 096 B, cast=i/8
+        let riadky: Vec<String> = (0..2000).map(|i| format!("riadok {i:04} {}", "q".repeat(60))).collect();
+        let c = rozdel(&h, &riadky, NAJVIAC_TEXT_B, NAJVIAC_CASTI_DLHY);
+        assert_eq!(c.len(), NAJVIAC_CASTI_DLHY);
+        for (i, k) in c.iter().enumerate() {
+            assert!(k.len() <= NAJVIAC_TEXT_B && k.contains(&format!("cast={}/8\n", i + 1)));
+            let s = zasifruj(&v, "0123456789abcdef", k.as_bytes(), &nahoda(i as u8)).unwrap();
+            assert!(s.len() <= NAJVIAC_SPRAVA_B, "{}", s.len());
+        }
     }
 
     /// **H360:** rozbor odpovede poll – len `message` s našou témou a platným id; iné udalosti, cudzia téma,

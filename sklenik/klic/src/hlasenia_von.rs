@@ -6,18 +6,26 @@
 //! `DOMOV/nastavenia`). `hlasenia_von=ano` zo Zapisovača sám **nič nezapne**. Bez súhlasu sa **nič neodosiela**
 //! a fronta sa zahodí; podrobné meranie ostáva len v čiernej skrinke na kľúči.
 //!
-//! - **Súhrn** ([`texty_suhrnu`]): počítadlá čiernej skrinky za 7 dní, zhrnutie podrobného merania a posledné
-//!   dôležité riadky (prečistené filtrom súkromia H357) – najviac 3 správy po ≤ 4 KiB. Frekvencia podľa vlastníka
-//!   ([`sklenik_korene::hlasenia::Pravidla::interval_suhrnu`]): prvých 14 dní denne, potom raz za 3 dni a po ďalšom
-//!   pokojnom týždni raz za 7 dní; po kritickej udalosti 7 dní denne. Prvý súhrn najskôr [`PRVY_SUHRN_PO_S`] po
-//!   štarte, náhodný posun ±2 h; počas filmu počká (najviac [`SUHRN_CAKA_NA_FILM_S`]).
+//! - **Súhrn** ([`texty_suhrnu`]) pokrýva **celé obdobie od predošlého súhrnu** (H398): počítadlá čiernej skrinky
+//!   všetkých dní od neho (aspoň posledných 7, najviac 31), zhrnutie podrobného merania a všetky dôležité riadky od
+//!   neho (prečistené filtrom súkromia H357). Denný súhrn najviac 3 správy, týždenný a mesačný najviac 8 – každá
+//!   ≤ 4 096 B (limit relé). Čo sa nezmestí: prednosť majú chyby, pády, teplo, reštarty a vypnutia, zvyšok sa
+//!   zhrnie počtom („vynechaných N riadkov, sú na karte“). Rozvrh podľa vlastníka (23. 12.,
+//!   [`sklenik_korene::hlasenia::Pravidla::interval_suhrnu`]): dni 0–13 od prvého štartu denne, potom raz za 7 dní
+//!   do 42. dňa, potom raz za 30 dní; po kritickej udalosti 7 dní denne a potom späť podľa veku krabičky. Prvý súhrn
+//!   najskôr [`PRVY_SUHRN_PO_S`] po štarte, náhodný posun ±2 h; počas filmu počká (najviac
+//!   [`SUHRN_CAKA_NA_FILM_S`]).
 //! - **Kritické udalosti hneď** ([`kriticka_z_riadku`], [`kriticka_z_udalosti`]): pád KLÍČA alebo Domova, zamrznutie
 //!   (strážny časovač), poistka a brzda Stop, riadené vypnutie horúčavou, návrat a odmietnutá aktualizácia, prepnutie
 //!   sieťového popisu X96 (H359), chyby úložiska, opakované zlyhanie prehrávania. Limity: najmenej 10 min medzi
 //!   správami (udalosti sa medzitým zbierajú do jednej), najviac 12 za deň – nad limit len počet do súhrnu.
 //! - **Bez siete** správy čakajú vo fronte v pamäti ([`FRONTA_NAJVIAC`]); opakovanie najskôr po [`OPAKOVANIE_S`].
-//!   Strata správy nič nestratí – každý súhrn nesie počítadlá 7 dní.
-//! - **Odoslanie** len cez overený TLS (autority Mozilla) – `POST <relé>/<téma>`, vlákno s nízkou prioritou.
+//!   Nový súhrn nahradí neodoslaný starší a pokryje aj jeho obdobie (kým krabička beží); každý súhrn nesie aspoň
+//!   počítadlá posledných 7 dní.
+//! - **Odoslanie** len cez overený TLS (autority Mozilla) – `POST <relé>/<téma>`, vlákno s nízkou prioritou; najviac
+//!   4 správy za minútu (8-dielny súhrn ide 2 minúty). Súhrn nezdieľa denný limit kritických správ (12) – súhrn je
+//!   najskôr ~22 h po predošlom (≤ 8 správ), spolu najviac ~23 správ za deň (relé ntfy.sh dovolí 250 na IP,
+//!   server ukladá najviac 200).
 //! - **Podrobné meranie** prvých 14 dní (`meranie_podrobne_dni`): hodinové teploty čipu a DDR (min/max), linka,
 //!   každý film (kodek, rozlíšenie, fps, obnova, `vynechanych_promile`, prepnutia zvuku, výsledok, trvanie
 //!   zaokrúhlené na 10 min – H364) – riadky `[podrobne]` v čiernej skrinke, do súhrnu zhrnutie dní; filmy v súhrne
@@ -53,8 +61,12 @@ pub const OPAKOVANE_ZLYHANIA: usize = 3;
 pub const OKNO_ZLYHANI_S: u64 = 30 * 60;
 /// Najviac čakajúcich kritických udalostí (zvyšok len počet).
 const KRITICKYCH_NAJVIAC: usize = 30;
-/// Riadkov denníka v súhrne (posledné od predošlého súhrnu).
-const RIADKOV_V_SUHRNE: usize = 30;
+/// **H398:** počítadlá v súhrne – všetky dni od predošlého súhrnu, ale aspoň toľko posledných (strata správy nič
+/// nestratí).
+const DNI_V_SUHRNE_NAJMENEJ: usize = 7;
+/// **H398:** denný súhrn (najviac [`hl::NAJVIAC_CASTI`] správ) pokrýva najviac toľko od predošlého; dlhšie obdobie
+/// (krabička bola vypnutá, bez siete) dostane [`hl::NAJVIAC_CASTI_DLHY`] ako týždenný.
+const DENNY_SUHRN_NAJVIAC_S: u64 = 36 * 3600;
 /// Filmov (jednotlivo) v zhrnutí jedného dňa.
 const FILMOV_V_SUHRNE: usize = 20;
 /// Priečinok na 2. oddiele (nastavenia na diaľku).
@@ -377,6 +389,9 @@ pub struct Planovac {
     posledny_pokus_mono: Option<u64>,
     posun_s: i64,
     suhrn_caka_od: Option<u64>,
+    /// **H398:** začiatok obdobia súhrnu (s od 1970), ktorý ešte nie je celý odoslaný – nový súhrn ho nahradí vo
+    /// fronte a pokryje aj jeho obdobie
+    suhrn_od: Option<u64>,
 }
 
 impl Planovac {
@@ -391,7 +406,21 @@ impl Planovac {
             posledny_pokus_mono: None,
             posun_s: posun_s.clamp(-POSUN_S, POSUN_S),
             suhrn_caka_od: None,
+            suhrn_od: None,
         }
+    }
+
+    /// **H398:** začiatok obdobia nového súhrnu – posledný zostavený súhrn ([`Skrinka::posledny_suhrn`]), alebo
+    /// začiatok obdobia súhrnu, ktorý ešte nie je celý odoslaný (bez siete; nový ho nahradí – nič sa nestratí).
+    pub fn od_suhrnu(&self, posledny_suhrn: u64) -> u64 {
+        self.suhrn_od.map_or(posledny_suhrn, |o| o.min(posledny_suhrn))
+    }
+
+    /// **H398:** zaradí súhrn s obdobím od `od` ([`Planovac::zarad`]); kým nie je celý odoslaný, ďalší súhrn začne
+    /// od `od`.
+    pub fn zarad_suhrn(&mut self, spravy: Vec<String>, od: u64) {
+        self.zarad(Druh::Suhrn, spravy);
+        self.suhrn_od = Some(od);
     }
 
     /// Kritická udalosť do čakania (najviac [`KRITICKYCH_NAJVIAC`], ďalšie len počet).
@@ -497,9 +526,12 @@ impl Planovac {
         self.fronta.front()
     }
 
-    /// Správa odoslaná.
+    /// Správa odoslaná. Po poslednej časti súhrnu je jeho obdobie u vlastníka (ďalší súhrn začne od posledného).
     pub fn odoslane(&mut self) {
-        self.fronta.pop_front();
+        let bol_suhrn = self.fronta.pop_front().is_some_and(|c| c.druh == Druh::Suhrn);
+        if bol_suhrn && !self.fronta.iter().any(|c| c.druh == Druh::Suhrn) {
+            self.suhrn_od = None;
+        }
         self.posledny_pokus_mono = None;
     }
 
@@ -512,6 +544,7 @@ impl Planovac {
     pub fn zahod(&mut self) {
         self.fronta.clear();
         self.kriticke.clear();
+        self.suhrn_od = None;
     }
 
     /// Počet správ vo fronte.
@@ -654,40 +687,242 @@ pub struct StavSuhrnu {
     pub kriticke_dnes: u32,
     pub nad_limit: u32,
     pub nastavenia_cas: u64,
+    /// **H398:** začiatok obdobia súhrnu (s od 1970; 0 = od začiatku čiernej skrinky) – [`Planovac::od_suhrnu`]
+    pub od: u64,
+    /// **H398:** najviac správ ([`casti_suhrnu`]); 0 = [`hl::NAJVIAC_CASTI`]
+    pub casti: usize,
 }
 
-/// **Texty súhrnu** (najviac 3 časti po ≤ [`hl::NAJVIAC_TEXT_B`]): hlavička, krabička, plán, počítadlá 7 dní,
-/// zhrnutie podrobného merania od posledného súhrnu, posledné dôležité riadky (prečistené). Čo sa nezmestí,
-/// odpadne od konca (riadky denníka prvé).
+/// **H398:** najviac správ jedného súhrnu. Denný súhrn (interval 1 deň a obdobie od predošlého najviac
+/// [`DENNY_SUHRN_NAJVIAC_S`]) [`hl::NAJVIAC_CASTI`] (3); týždenný, mesačný a každý súhrn za dlhší čas (krabička bola
+/// vypnutá alebo bez siete, prvý súhrn po neskoršom súhlase) [`hl::NAJVIAC_CASTI_DLHY`] (8).
+pub fn casti_suhrnu(interval_dni: u32, od: u64, teraz: u64, s: &Skrinka) -> usize {
+    let dlhe_obdobie = if od > 0 {
+        teraz.saturating_sub(od) > DENNY_SUHRN_NAJVIAC_S
+    } else {
+        // prvý súhrn – obdobie od najstaršieho dňa v čiernej skrinke
+        let dnes = cs::datum_a_cas(teraz).0;
+        s.dni.front().and_then(|d| dni_medzi(&d.datum, &dnes)).is_some_and(|d| d >= 2)
+    };
+    if interval_dni <= 1 && !dlhe_obdobie { hl::NAJVIAC_CASTI } else { hl::NAJVIAC_CASTI_DLHY }
+}
+
+/// **H398:** druhy dôležitých riadkov v súhrne – (značka malými písmenami, druh, prednosť); platí prvá zhoda.
+/// Prednosť (vlastník 23. 12.) majú chyby, pády, teplo, reštarty a vypnutia.
+const DRUHY_RIADKOV: [(&str, &str, bool); 25] = [
+    ("pad_predosleho", "pad", true),
+    ("domov skončil", "pad_domova", true),
+    ("panic", "pad", true),
+    ("oops", "pad", true),
+    ("teplo_", "teplo", true),
+    ("horúč", "teplo", true),
+    ("vypnut", "vypnutie", true),
+    ("reštart", "restart", true),
+    ("návrat", "navrat", true),
+    ("chyba", "chyba", true),
+    ("zlyhal", "chyba", true),
+    ("nevykonan", "chyba", true),
+    ("odmietnut", "chyba", true),
+    ("nepodaril", "chyba", true),
+    ("neodpovedá", "chyba", true),
+    ("error", "chyba", true),
+    ("start_faza", "start_faza", false),
+    ("start_prvy", "start_prvy", false),
+    ("start_obraz", "start_obraz", false),
+    ("pohotovost", "pohotovost", false),
+    ("strazca_siete", "strazca_siete", false),
+    ("siet_popis", "siet_popis", false),
+    ("siet_", "siet", false),
+    ("film_zdroj", "film_zdroj", false),
+    ("aktualizáci", "aktualizacia", false),
+];
+
+/// **H398:** druh riadku do súhrnu a či má prednosť ([`DRUHY_RIADKOV`]; neznámy `ine`, bez prednosti).
+fn druh_riadku(r: &str) -> (&'static str, bool) {
+    let m = r.to_lowercase();
+    DRUHY_RIADKOV.iter().find(|(z, _, _)| m.contains(z)).map_or(("ine", false), |&(_, d, p)| (d, p))
+}
+
+/// **H398:** riadok čiernej skrinky do súhrnu ešte raz cez filter súkromia [`cs::cisti`] (obrana do hĺbky – riadky
+/// načítané z karty sa pri načítaní nečistia; súhrn ich teraz nesie až 1000): časová pečiatka `RRRR-MM-DD hh:mm:ss`
+/// ostane, text za ňou sa prečistí. Na riadku, ktorý filtrom už prešiel, sa nič nezmení.
+fn cisti_riadok(r: &str) -> String {
+    let b = r.as_bytes();
+    let peciatka = b.len() > 20
+        && b[..20].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 | 19 => *c == b' ',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        });
+    if peciatka { format!("{} {}", &r[..19], cs::cisti(&r[20..])) } else { cs::cisti(r) }
+}
+
+/// Poradie výberu z chronologického zoznamu, keď sa nezmestí celý: striedavo od začiatku a od konca (prvý výskyt
+/// poruchy aj posledný stav), v texte ostane chronologické poradie.
+fn z_oboch_koncov(v: &[usize]) -> Vec<usize> {
+    let (mut a, mut b) = (0usize, v.len());
+    let mut o = Vec::with_capacity(v.len());
+    while a < b {
+        o.push(v[a]);
+        a += 1;
+        if a < b {
+            b -= 1;
+            o.push(v[b]);
+        }
+    }
+    o
+}
+
+/// Kus súhrnu, ktorý sa nemusí zmestiť (poradie prednosti).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kus {
+    /// súčet podrobného merania (filmy spolu, linka a teploty po hodinách – teplo)
+    Sucet(usize),
+    /// riadok denníka (index v zozname riadkov od posledného súhrnu)
+    Riadok(usize),
+    /// jednotlivý film podrobného merania
+    Film(usize),
+}
+
+/// **Texty súhrnu** (H398) – najviac `st.casti` správ po ≤ [`hl::NAJVIAC_TEXT_B`] pre **celé obdobie od
+/// `st.od`**: hlavička, krabička, plán, počítadlá všetkých dní od posledného súhrnu (aspoň posledných
+/// [`DNI_V_SUHRNE_NAJMENEJ`]), zhrnutie podrobného merania a všetky dôležité riadky od neho (už prečistené filtrom
+/// súkromia pri ukladaní). Keď sa všetko nezmestí, vyberie sa podľa prednosti: súčty podrobného merania (teplo),
+/// riadky s chybami, pádmi, teplom, reštartmi a vypnutiami, jednotlivé filmy, ostatné riadky (v skupine striedavo
+/// od začiatku a od konca obdobia); vynechané sa zhrnú počtom (`vynechane=… – vynechaných N riadkov, sú na
+/// karte`).
 pub fn texty_suhrnu(s: &Skrinka, id: &str, cas: &str, st: StavSuhrnu) -> Vec<String> {
     let h = hl::hlavicka(Druh::Suhrn, id, &s.pseudonym, cas);
-    let mut r = riadky_krabicky(s);
-    let od = if s.posledny_suhrn > 0 { cs::datum_a_cas(s.posledny_suhrn).1 } else { String::new() };
-    r.push(format!(
-        "prvy_start={} den={} interval_dni={} podrobne={} posledny_suhrn={} posledna_kriticka={}",
+    let casti = if st.casti == 0 { hl::NAJVIAC_CASTI } else { st.casti.min(hl::NAJVIAC_CASTI_DLHY) };
+    let od = if st.od > 0 { cs::datum_a_cas(st.od).1 } else { String::new() };
+    let pole_casu = |t: &str| if t.is_empty() { "-".to_string() } else { t.replace(' ', "_") };
+    // povinné: krabička, plán, počítadlá dní
+    let mut zaklad = riadky_krabicky(s);
+    zaklad.push(format!(
+        "prvy_start={} den={} interval_dni={} casti_najviac={casti} podrobne={} posledny_suhrn={} obdobie_od={} \
+         posledna_kriticka={}",
         if s.prvy_start.is_empty() { "-" } else { &s.prvy_start },
         st.den_od_prveho,
         st.interval_dni,
         if st.podrobne { "ano" } else { "nie" },
-        if od.is_empty() { "-".into() } else { od.replace(' ', "_") },
+        pole_casu(&if s.posledny_suhrn > 0 { cs::datum_a_cas(s.posledny_suhrn).1 } else { String::new() }),
+        pole_casu(&od),
         if s.posledna_kriticka.is_empty() { "-" } else { &s.posledna_kriticka },
     ));
-    r.push(format!(
+    zaklad.push(format!(
         "kriticke_dnes={} kriticke_nad_limit={} nastavenia_cas={}",
         st.kriticke_dnes, st.nad_limit, st.nastavenia_cas
     ));
-    r.push("[dni]".into());
-    r.extend(s.dni.iter().map(|d| d.riadok()));
-    if !s.podrobne.is_empty() {
-        r.push("[podrobne]".into());
-        r.extend(zhrnutie_podrobneho(&s.podrobne, &od));
+    let od_dna = od.get(..10).unwrap_or("");
+    let n_dni = s.dni.len();
+    let dni: Vec<String> = s
+        .dni
+        .iter()
+        .enumerate()
+        .filter(|(i, d)| od.is_empty() || d.datum.as_str() >= od_dna || i + DNI_V_SUHRNE_NAJMENEJ >= n_dni)
+        .map(|(_, d)| d.riadok())
+        .collect();
+    zaklad.push(format!("[dni] {}", dni.len()));
+    zaklad.extend(dni);
+    // podrobné meranie: súčty (filmy spolu, linka, teploty po hodinách) a jednotlivé filmy
+    let (filmy, sucty): (Vec<String>, Vec<String>) = if s.podrobne.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        zhrnutie_podrobneho(&s.podrobne, &od).into_iter().partition(|r| r.starts_with("film "))
+    };
+    // dôležité riadky od posledného súhrnu (chronologicky), každý ešte raz cez filter súkromia
+    let nove: Vec<String> = s
+        .riadky
+        .iter()
+        .filter(|x| od.is_empty() || x.as_str() >= od.as_str())
+        .map(|r| cisti_riadok(r))
+        .collect();
+    let druhy: Vec<(&'static str, bool)> = nove.iter().map(|r| druh_riadku(r)).collect();
+    let prednostne: Vec<usize> = (0..nove.len()).filter(|&i| druhy[i].1).collect();
+    let ostatne: Vec<usize> = (0..nove.len()).filter(|&i| !druhy[i].1).collect();
+    let hlavicka_riadkov = format!("[riadky] {} od posledného súhrnu", nove.len());
+    let mut poradie: Vec<Kus> = (0..sucty.len()).map(Kus::Sucet).collect();
+    poradie.extend(z_oboch_koncov(&prednostne).into_iter().map(Kus::Riadok));
+    poradie.extend((0..filmy.len()).map(Kus::Film));
+    poradie.extend(z_oboch_koncov(&ostatne).into_iter().map(Kus::Riadok));
+    // riadky súhrnu, keď sa zmestí prvých `k` kusov z poradia prednosti (+ riadok o vynechaných)
+    let zostav = |k: usize| -> (Vec<&str>, Option<String>) {
+        let (mut sucet, mut riadok, mut film) =
+            (vec![false; sucty.len()], vec![false; nove.len()], vec![false; filmy.len()]);
+        for kus in &poradie[..k] {
+            match *kus {
+                Kus::Sucet(i) => sucet[i] = true,
+                Kus::Riadok(i) => riadok[i] = true,
+                Kus::Film(i) => film[i] = true,
+            }
+        }
+        let mut v: Vec<&str> = zaklad.iter().map(String::as_str).collect();
+        if !sucty.is_empty() || !filmy.is_empty() {
+            v.push("[podrobne]");
+        }
+        v.extend(sucty.iter().zip(&sucet).filter(|(_, b)| **b).map(|(x, _)| x.as_str()));
+        v.extend(filmy.iter().zip(&film).filter(|(_, b)| **b).map(|(x, _)| x.as_str()));
+        if !nove.is_empty() {
+            v.push(&hlavicka_riadkov);
+        }
+        v.extend(nove.iter().zip(&riadok).filter(|(_, b)| **b).map(|(x, _)| x.as_str()));
+        if k >= poradie.len() {
+            return (v, None);
+        }
+        // vynechané – len počty (druhy riadkov sú naše slová, nič z denníka)
+        let mut podla_druhu: BTreeMap<&str, usize> = BTreeMap::new();
+        let (mut vyn_prednostne, mut vyn_ostatne) = (0usize, 0usize);
+        for (i, _) in riadok.iter().enumerate().filter(|(_, b)| !**b) {
+            *podla_druhu.entry(druhy[i].0).or_default() += 1;
+            if druhy[i].1 {
+                vyn_prednostne += 1;
+            } else {
+                vyn_ostatne += 1;
+            }
+        }
+        let vyn_filmy = film.iter().filter(|b| !**b).count();
+        let vyn_sucty = sucet.iter().filter(|b| !**b).count();
+        let spolu = vyn_prednostne + vyn_ostatne + vyn_filmy + vyn_sucty;
+        let druhy_text: Vec<String> = podla_druhu.iter().map(|(d, n)| format!("{d}:{n}")).collect();
+        let t = format!(
+            "vynechane={spolu} prednostne={vyn_prednostne} ostatne={vyn_ostatne} filmy={vyn_filmy} \
+             podrobne_sucty={vyn_sucty} druhy={} – vynechaných {spolu} riadkov, sú na karte (čierna skrinka)",
+            if druhy_text.is_empty() { "-".to_string() } else { druhy_text.join(",") }
+        );
+        (v, Some(t))
+    };
+    let sedi = |k: usize| {
+        let (mut v, vyn) = zostav(k);
+        if let Some(t) = &vyn {
+            v.push(t);
+        }
+        hl::potrebne_casti(&h, &v, hl::NAJVIAC_TEXT_B) <= casti
+    };
+    let vsetko = poradie.len();
+    let mut k = vsetko;
+    if !sedi(vsetko) {
+        // najviac kusov, pri ktorých sa zmestí aj riadok o vynechaných (pribúdajúce riadky časti len pridávajú)
+        let (mut lo, mut hi) = (0usize, vsetko - 1);
+        while lo < hi {
+            let stred = (lo + hi).div_ceil(2);
+            if sedi(stred) {
+                lo = stred;
+            } else {
+                hi = stred - 1;
+            }
+        }
+        // poistka: riadok o vynechaných sa skracuje s počtom – overiť a prípadne ubrať
+        k = lo;
+        while k > 0 && !sedi(k) {
+            k -= 1;
+        }
     }
-    let nove: Vec<&String> = s.riadky.iter().filter(|x| od.is_empty() || x.as_str() >= od.as_str()).collect();
-    if !nove.is_empty() {
-        r.push(format!("[riadky] {} od posledného súhrnu", nove.len()));
-        r.extend(nove.iter().rev().take(RIADKOV_V_SUHRNE).rev().map(|x| (*x).clone()));
+    let (mut v, vyn) = zostav(k);
+    if let Some(t) = &vyn {
+        v.push(t);
     }
-    hl::rozdel(&h, &r, hl::NAJVIAC_TEXT_B, hl::NAJVIAC_CASTI)
+    hl::rozdel(&h, &v, hl::NAJVIAC_TEXT_B, casti)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -992,13 +1227,19 @@ fn vlakno() {
                 posledna_kriticka: &skrinka.posledna_kriticka,
             };
             let interval = g.planovac.interval(&v);
-            g.planovac.suhrn_splatny(&v, nahodny_posun()).then(|| StavSuhrnu {
-                interval_dni: interval,
-                den_od_prveho: den.unwrap_or(-1),
-                podrobne: PODROBNE.load(Ordering::Relaxed),
-                kriticke_dnes: g.planovac.kriticke_dnes(&dnes),
-                nad_limit: g.planovac.nad_limit,
-                nastavenia_cas,
+            g.planovac.suhrn_splatny(&v, nahodny_posun()).then(|| {
+                // H398: celé obdobie od predošlého (aj neodoslaného) súhrnu; počet správ podľa intervalu a obdobia
+                let od = g.planovac.od_suhrnu(skrinka.posledny_suhrn);
+                StavSuhrnu {
+                    interval_dni: interval,
+                    den_od_prveho: den.unwrap_or(-1),
+                    podrobne: PODROBNE.load(Ordering::Relaxed),
+                    kriticke_dnes: g.planovac.kriticke_dnes(&dnes),
+                    nad_limit: g.planovac.nad_limit,
+                    nastavenia_cas,
+                    od,
+                    casti: casti_suhrnu(interval, od, u, &skrinka),
+                }
             })
         })
         .flatten();
@@ -1007,11 +1248,11 @@ fn vlakno() {
             let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
             s_globalnym(|g| {
                 g.planovac.nad_limit = 0;
-                g.planovac.zarad(Druh::Suhrn, spravy);
+                g.planovac.zarad_suhrn(spravy, st.od);
             });
             cs::zaznamenaj_suhrn(u);
         }
-        // odoslanie (najviac 4 správy za kolo; po chybe ďalší pokus o 5 min)
+        // odoslanie (najviac 4 správy za kolo – 8-dielny súhrn ide 2 kolá; po chybe ďalší pokus o 5 min)
         let (rele, tema) =
             s_globalnym(|g| (g.planovac.pravidla.rele.clone(), g.planovac.pravidla.tema.clone()))
                 .unwrap_or_else(|| (hl::RELE.into(), hl::TEMA.into()));
@@ -1427,8 +1668,9 @@ mod skusky {
         assert_eq!((p.kriticke_na_odoslanie(0, "d").unwrap().len(), p.nad_limit), (30, 5));
     }
 
-    /// **H360:** súhrn – prvý 30 min po štarte, potom podľa intervalu (14 dní denne, potom 3 dni) s posunom; počas
-    /// filmu počká najviac 4 h; fronta: nový súhrn nahradí starý, kritické pred súhrnom, opakovanie o 5 min.
+    /// **H360, H398:** súhrn – prvý 30 min po štarte, potom podľa intervalu (14 dní denne, potom týždenne) s
+    /// posunom; počas filmu počká najviac 4 h; fronta: nový súhrn nahradí starý, kritické pred súhrnom, opakovanie
+    /// o 5 min.
     #[test]
     fn h360_suhrn_a_fronta() {
         let mut p = Planovac::novy(Pravidla::default(), 0);
@@ -1446,11 +1688,15 @@ mod skusky {
         // ďalší: 24 h + posun 1 h
         assert!(!p.suhrn_splatny(&v(9999, d0 + 86_400 + 3599, false, d0), 0));
         assert!(p.suhrn_splatny(&v(9999, d0 + 86_400 + 3600, false, d0), 0));
-        // po 14 dňoch raz za 3 dni
+        // H398: po 14 dňoch raz za 7 dní (posledný denný v deň 13 → ďalší v deň 20)
         let d14 = d0 + 14 * 86_400;
-        assert_eq!(p.interval(&v(0, d14, false, d14 - 86_400)), 3);
+        assert_eq!(p.interval(&v(0, d14, false, d14 - 86_400)), 7);
         assert!(!p.suhrn_splatny(&v(9999, d14, false, d14 - 86_400), 0));
-        assert!(p.suhrn_splatny(&v(9999, d14 + 2 * 86_400, false, d14 - 86_400), 0));
+        assert!(!p.suhrn_splatny(&v(9999, d14 + 6 * 86_400 - 1, false, d14 - 86_400), 0));
+        assert!(p.suhrn_splatny(&v(9999, d14 + 6 * 86_400, false, d14 - 86_400), 0));
+        // H398: od 42. dňa raz za 30 dní
+        let d42 = d0 + 42 * 86_400;
+        assert_eq!(p.interval(&v(0, d42, false, d42 - 86_400)), 30);
         // kritická včera → denne
         let mut w = v(0, d0 + 30 * 86_400, false, 0);
         w.posledna_kriticka = "2027-01-22";
@@ -1551,7 +1797,7 @@ mod skusky {
                 if i == 3 { "chyba" } else { "ok" }
             ));
         }
-        for i in 0..200 {
+        for i in 0..20 {
             s.pridaj_riadok(cs::cisti(&format!(
                 "2026-12-24 10:{:02}:00 CHYBA {i} titul=Tajny „Film“ 192.168.1.5",
                 i % 60
@@ -1561,6 +1807,11 @@ mod skusky {
         let t = texty_suhrnu(&s, "a1b2c3d4", "2026-12-24 23:00:00", st);
         assert!(!t.is_empty() && t.len() <= hl::NAJVIAC_CASTI, "{}", t.len());
         let vsetko = t.join("\n");
+        assert!(
+            !vsetko.contains("vynechane=") && !vsetko.contains("skratene="),
+            "všetko sa zmestí: {vsetko}"
+        );
+        assert_eq!(vsetko.matches(" CHYBA ").count(), 20);
         for z in ["Tajny", "Film", "192.168"] {
             assert!(!vsetko.contains(z), "{z}");
         }
@@ -1582,8 +1833,27 @@ mod skusky {
             let z = hl::zasifruj(hl::VEREJNY_KLUC, &s.pseudonym, c.as_bytes(), &[7; 40]).unwrap();
             assert!(z.len() <= hl::NAJVIAC_SPRAVA_B);
         }
+        // veľa chýb v dennom súhrne: ≤ 3 správy, prednosť chyby, filmy a zvyšok len počtom; súkromie aj tak
+        for i in 20..200 {
+            s.pridaj_riadok(cs::cisti(&format!(
+                "2026-12-24 10:{:02}:00 CHYBA {i} titul=Tajny „Film“ 192.168.1.5",
+                i % 60
+            )));
+        }
+        let t = texty_suhrnu(&s, "a1b2c3d4", "2026-12-24 23:00:00", st);
+        assert!(t.len() <= hl::NAJVIAC_CASTI, "{}", t.len());
+        let vsetko = t.join("\n");
+        for z in ["Tajny", "Film", "192.168", "skratene="] {
+            assert!(!vsetko.contains(z), "{z}");
+        }
+        assert!(
+            vsetko.contains("CHYBA 0 ") && vsetko.contains("CHYBA 199 "),
+            "prvá aj posledná chyba: {vsetko}"
+        );
+        assert!(vsetko.contains("filmy n=30 ") && vsetko.contains("riadkov, sú na karte"), "{vsetko}");
         // po súhrne – len novšie riadky a podrobné od posledného súhrnu
         s.posledny_suhrn = 1_798_070_400 + 12 * 3600; // 2026-12-24 12:00
+        let st = StavSuhrnu { od: s.posledny_suhrn, ..st };
         let t = texty_suhrnu(&s, "b", "c", st).join("\n");
         assert!(t.contains("teploty_hod 2026-12-24 12=") && !t.contains(" 11=55"), "{t}");
         assert!(!t.contains("[riadky]"), "riadky sú z 10:xx – pred súhrnom");
@@ -1601,6 +1871,258 @@ mod skusky {
             "{}",
             t[0]
         );
+    }
+
+    /// **H398:** rozvrh v čase (krok 1 h, bez posunu) – súhrny v dni 0–13, potom 20, 27, 34, 41 (týždenne do 42.
+    /// dňa), potom 71, 101 (raz za 30 dní); po kritickej v deň 50 denne dni 50–56 a potom späť mesačne (86, 116).
+    #[test]
+    fn h398_rozvrh_suhrnov_v_case() {
+        let d0 = 1_798_070_400u64; // 2026-12-24 00:00 UTC – prvý štart
+        let simuluj = |kriticka_den: Option<u64>| -> Vec<u64> {
+            let mut p = Planovac::novy(Pravidla::default(), 0);
+            let (mut posledny, mut dni) = (0u64, Vec::new());
+            for hod in 0..130 * 24u64 {
+                let unix = d0 + hod * 3600;
+                let den = hod / 24;
+                let kriticka = kriticka_den
+                    .filter(|&k| den >= k)
+                    .map(|k| cs::datum_a_cas(d0 + k * 86_400).0)
+                    .unwrap_or_default();
+                let v = Vstup {
+                    mono: PRVY_SUHRN_PO_S + hod * 3600,
+                    unix,
+                    film: false,
+                    posledny_suhrn: posledny,
+                    prvy_start: "2026-12-24",
+                    posledna_kriticka: &kriticka,
+                };
+                if p.suhrn_splatny(&v, 0) {
+                    posledny = unix;
+                    dni.push(den);
+                }
+            }
+            dni
+        };
+        let mut cakane: Vec<u64> = (0..14).collect();
+        cakane.extend([20, 27, 34, 41, 71, 101]);
+        assert_eq!(simuluj(None), cakane);
+        let mut cakane: Vec<u64> = (0..14).collect();
+        cakane.extend([20, 27, 34, 41]);
+        cakane.extend(50..57);
+        cakane.extend([86, 116]);
+        assert_eq!(simuluj(Some(50)), cakane);
+    }
+
+    /// Čierna skrinka za `dni` dní pred `teraz` (počítadlá každého dňa) a `n` dôležitých riadkov rovnomerne od `od`
+    /// do `teraz` – každý `kazdy`-ty s prednosťou (chyby, pády, teplo, reštarty, vypnutia), ostatné bežné značky;
+    /// všetky so súkromnými údajmi, ktoré filter musí zmazať.
+    fn skrinka_obdobia(teraz: u64, dni: u64, od: u64, n: u64, kazdy: u64) -> Skrinka {
+        let mut s = skrinka();
+        s.dni.clear();
+        for d in (0..=dni).rev() {
+            let datum = cs::datum_a_cas(teraz - d * 86_400).0;
+            s.teplota(55.0 + (d % 9) as f64, 60.0, &datum);
+            s.teplota(70.0 + (d % 5) as f64, 60.0, &datum);
+            let den = s.den(&datum);
+            den.pridaj("starty", 1 + d % 3);
+            den.pridaj("aktualizacia.nic", 1);
+            den.pridaj("chyba_prehravaca.hevc.3840_2160", d % 2);
+        }
+        let prednostne = [
+            "CHYBA dekodér neodpovedá kodek=hevc titul=Tajny",
+            "PAD_PREDOSLEHO_STARTU panika jadra „Film“",
+            "TEPLO_POISTKA teplota=91.0 pozastavené (H353) ssid=MojaSiet",
+            "riadený reštart krabičky (H196): aktualizácia 192.168.1.5",
+            "VYPNUTIE tlačidlo napájania (H376) /media/Tajny.mkv",
+        ];
+        let ostatne = [
+            "START_FAZA faza=domov_pripraveny od_jadra_ms=12345 slucka_ms=67 (H373) titul=Tajny 192.168.1.5",
+            "SIET_LINKA hore rychlost=1000 duplex=plny (H359) ssid=MojaSiet brana=192.168.1.1",
+            "START_OBRAZ prevzatie rezim=3840x2160@60 ciernych=2 (H378) server=http://s3.example.org/x",
+        ];
+        for i in 0..n {
+            let t = od + 3600 + i * (teraz - od - 7200) / n.max(1);
+            let r = if i % kazdy == 0 {
+                format!("{} #{i}", prednostne[(i / kazdy) as usize % prednostne.len()])
+            } else {
+                format!("{} #{i}", ostatne[i as usize % ostatne.len()])
+            };
+            s.pridaj_riadok(format!("{} {}", cs::datum_a_cas(t).1, cs::cisti(&r)));
+        }
+        s.posledny_suhrn = od;
+        s
+    }
+
+    /// Spoločné kontroly súhrnu: počet a veľkosť správ (aj zašifrovaných), súkromie, riadky `cast=i/n`.
+    fn over_spravy(t: &[String], najviac: usize, pseudonym: &str) -> String {
+        assert!(!t.is_empty() && t.len() <= najviac, "{} správ", t.len());
+        for (i, c) in t.iter().enumerate() {
+            assert!(c.len() <= hl::NAJVIAC_TEXT_B, "{}", c.len());
+            assert!(c.contains(&format!("cast={}/{}\n", i + 1, t.len())));
+            let z = hl::zasifruj(hl::VEREJNY_KLUC, pseudonym, c.as_bytes(), &[i as u8; 40]).unwrap();
+            assert!(z.len() <= hl::NAJVIAC_SPRAVA_B, "zašifrovaná {} B", z.len());
+        }
+        let vsetko = t.join("\n");
+        for z in ["Tajny", "Film", "192.168", "MojaSiet", "example.org", "/media", ".mkv", "skratene="] {
+            assert!(!vsetko.contains(z), "{z}: {vsetko}");
+        }
+        vsetko
+    }
+
+    /// **H398:** mesačný súhrn po 30 dňoch s 1000 dôležitými riadkami – ≤ 8 správ po ≤ 4 KiB (aj zašifrované),
+    /// počítadlá všetkých 31 dní, všetky riadky s prednosťou (chyby, pády, teplo, reštarty, vypnutia), z ostatných
+    /// prvý aj posledný a zvyšok len počtom („vynechaných N riadkov, sú na karte“) – spolu presne 1000.
+    #[test]
+    fn h398_mesacny_suhrn_1000_riadkov() {
+        let teraz = 1_798_070_400 + 71 * 86_400 + 10 * 3600; // deň 71
+        let od = teraz - 30 * 86_400; // mesačný súhrn v deň 41
+        let s = skrinka_obdobia(teraz, 40, od, 1000, 25);
+        assert_eq!((s.riadky.len(), s.dni.len()), (cs::RIADKOV, cs::DNI));
+        let casti = casti_suhrnu(30, od, teraz, &s);
+        assert_eq!(casti, hl::NAJVIAC_CASTI_DLHY);
+        let st = StavSuhrnu { interval_dni: 30, den_od_prveho: 71, od, casti, ..StavSuhrnu::default() };
+        let t = texty_suhrnu(&s, "a1b2c3d4", &cs::datum_a_cas(teraz).1, st);
+        let vsetko = over_spravy(&t, hl::NAJVIAC_CASTI_DLHY, &s.pseudonym);
+        assert!(t.len() >= 6, "mesiac využije viac správ: {}", t.len());
+        // počítadlá všetkých dní od posledného súhrnu (31 kalendárnych dní – deň súhrnu aj dnešok)
+        assert!(vsetko.contains("[dni] 31\n"), "{vsetko}");
+        for d in 0..=30u64 {
+            assert!(vsetko.contains(&format!("den={} ", cs::datum_a_cas(teraz - d * 86_400).0)), "deň −{d}");
+        }
+        assert!(vsetko.contains("[riadky] 1000 od posledného súhrnu"));
+        // všetkých 40 riadkov s prednosťou
+        for i in (0..1000).step_by(25) {
+            assert!(vsetko.contains(&format!(" #{i}\n")), "prednostný #{i}");
+        }
+        // z ostatných prvý aj posledný (začiatok a koniec obdobia)
+        assert!(vsetko.contains(" #1\n") && vsetko.contains(" #999\n"));
+        // vynechané len počtom; zahrnuté + vynechané = 1000
+        let zahrnute = (0..1000).filter(|i| vsetko.contains(&format!(" #{i}\n"))).count();
+        let vyn = 1000 - zahrnute;
+        assert!(
+            vyn > 0 && vsetko.contains(&format!("vynechaných {vyn} riadkov, sú na karte")),
+            "{vyn}: {vsetko}"
+        );
+        assert!(vsetko.contains(&format!("vynechane={vyn} prednostne=0 ostatne={vyn} filmy=0")), "{vsetko}");
+        assert!(vsetko.contains("druhy=") && vsetko.contains("start_faza:"));
+        // poradie v texte chronologické
+        let cisla: Vec<usize> =
+            vsetko.lines().filter_map(|r| r.rsplit_once(" #").and_then(|(_, c)| c.parse().ok())).collect();
+        assert!(cisla.windows(2).all(|w| w[0] < w[1]), "{cisla:?}");
+        // samé chyby (1000 s prednosťou) – zmestí sa začiatok aj koniec, zvyšok počtom
+        let s = skrinka_obdobia(teraz, 40, od, 1000, 1);
+        let t = texty_suhrnu(&s, "a", &cs::datum_a_cas(teraz).1, st);
+        let vsetko = over_spravy(&t, hl::NAJVIAC_CASTI_DLHY, &s.pseudonym);
+        assert!(vsetko.contains(" #0\n") && vsetko.contains(" #999\n") && vsetko.contains("prednostne="));
+        assert!(vsetko.contains("[dni] 31\n"));
+    }
+
+    /// **H398:** denný súhrn ostane ≤ 3 správy aj pri 1000 riadkoch za deň (prednosť chyby, počítadlá aspoň 7 dní);
+    /// týždenný, mesačný a denný po dlhšom čase bez súhrnu najviac 8; prvý súhrn podľa dní v čiernej skrinke.
+    #[test]
+    fn h398_denny_suhrn_najviac_3() {
+        let teraz = 1_798_070_400 + 5 * 86_400 + 20 * 3600;
+        let od = teraz - 86_400 - 3600; // včera (+ posun)
+        let s = skrinka_obdobia(teraz, 40, od, 1000, 40);
+        assert_eq!(casti_suhrnu(1, od, teraz, &s), hl::NAJVIAC_CASTI);
+        assert_eq!(
+            casti_suhrnu(1, teraz - 26 * 3600 - 4 * 3600, teraz, &s),
+            hl::NAJVIAC_CASTI,
+            "posun + film"
+        );
+        assert_eq!(
+            casti_suhrnu(1, teraz - 3 * 86_400, teraz, &s),
+            hl::NAJVIAC_CASTI_DLHY,
+            "3 dni bez súhrnu"
+        );
+        assert_eq!(casti_suhrnu(7, teraz - 7 * 86_400, teraz, &s), hl::NAJVIAC_CASTI_DLHY);
+        assert_eq!(casti_suhrnu(30, teraz - 30 * 86_400, teraz, &s), hl::NAJVIAC_CASTI_DLHY);
+        assert_eq!(casti_suhrnu(1, 0, teraz, &s), hl::NAJVIAC_CASTI_DLHY, "prvý súhrn po 40 dňoch v skrinke");
+        assert_eq!(casti_suhrnu(1, 0, teraz, &skrinka_obdobia(teraz, 1, od, 0, 1)), hl::NAJVIAC_CASTI);
+        let st = StavSuhrnu {
+            interval_dni: 1,
+            den_od_prveho: 5,
+            od,
+            casti: casti_suhrnu(1, od, teraz, &s),
+            ..StavSuhrnu::default()
+        };
+        let t = texty_suhrnu(&s, "a1b2c3d4", &cs::datum_a_cas(teraz).1, st);
+        let vsetko = over_spravy(&t, hl::NAJVIAC_CASTI, &s.pseudonym);
+        assert!(vsetko.contains("[dni] 7\n"), "aspoň 7 dní počítadiel: {vsetko}");
+        for i in (0..1000).step_by(40) {
+            assert!(vsetko.contains(&format!(" #{i}\n")), "prednostný #{i}");
+        }
+        assert!(vsetko.contains("riadkov, sú na karte"));
+        // bez nastavenia počtu správ (0) tiež najviac 3
+        let t = texty_suhrnu(&s, "b", "c", StavSuhrnu { casti: 0, ..st });
+        assert!(t.len() <= hl::NAJVIAC_CASTI);
+    }
+
+    /// **H398:** filter súkromia na každý riadok súhrnu – aj na riadok načítaný z karty bez filtra (obrana do
+    /// hĺbky); na riadku, ktorý filtrom už prešiel, sa nič nezmení (ani dĺžka – najviac 240 znakov za pečiatkou).
+    #[test]
+    fn h398_cisti_kazdy_riadok() {
+        let spinave = [
+            "CHYBA prehrávania titul=Tajny „Film“ http://iptv.example.org/x 192.168.1.5 ssid=MojaSiet",
+            "VYPNUTIE /media/Tajny.film.mkv fe80::1%eth0 aa:bb:cc:dd:ee:ff 'Stanica' obec=Mesto",
+            &format!("START_FAZA {}", "dlhé slovo ".repeat(40)),
+        ];
+        for r in spinave {
+            let raz = format!("2026-12-24 10:00:00 {}", cs::cisti(r));
+            assert_eq!(cisti_riadok(&raz), raz, "nič sa nezmení: {raz}");
+            assert_eq!(cisti_riadok(&format!("2026-12-24 10:00:00 {r}")), raz, "z karty bez filtra");
+        }
+        assert_eq!(cisti_riadok("bez pečiatky 10.0.0.1"), "bez pečiatky ‹ip›");
+        // riadok podvrhnutý do súboru na karte (bez filtra) do súhrnu nejde so súkromnými údajmi
+        let mut s = skrinka();
+        s.riadky.push_back(format!("2026-12-24 10:00:00 {}", spinave[0]));
+        s.riadky.push_back(format!("2026-12-24 11:00:00 {}", spinave[1]));
+        let t = texty_suhrnu(&s, "a", "2026-12-24 12:00:00", StavSuhrnu::default());
+        let vsetko = over_spravy(&t, hl::NAJVIAC_CASTI, &s.pseudonym);
+        for z in ["iptv", "fe80", "aa:bb", "Stanica", "Mesto"] {
+            assert!(!vsetko.contains(z), "{z}: {vsetko}");
+        }
+        assert!(vsetko.contains("2026-12-24 10:00:00 CHYBA prehrávania titul=‹skryté›"), "{vsetko}");
+    }
+
+    /// **H398:** neodoslaný súhrn (bez siete) – ďalší súhrn ho nahradí a pokryje aj jeho obdobie; po odoslaní
+    /// poslednej časti a po vypnutí súhlasu sa obdobie ráta od posledného súhrnu.
+    #[test]
+    fn h398_obdobie_neodoslaneho_suhrnu() {
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        assert_eq!(p.od_suhrnu(500), 500);
+        p.zarad_suhrn(vec!["s1a".into(), "s1b".into()], 500);
+        assert_eq!(p.od_suhrnu(600), 500, "bez siete – ďalší začne od neodoslaného");
+        let od = p.od_suhrnu(600);
+        p.zarad_suhrn(vec!["s2a".into(), "s2b".into()], od);
+        assert_eq!(p.vo_fronte(), 2, "nahradil starý");
+        p.odoslane();
+        assert_eq!(p.od_suhrnu(700), 500, "ešte nie celý");
+        p.odoslane();
+        assert_eq!(p.od_suhrnu(700), 700, "celý odoslaný – od posledného");
+        p.zarad_suhrn(vec!["s3".into()], 700);
+        p.zarad(Druh::Kriticke, vec!["k".into()]);
+        p.odoslane();
+        assert_eq!(p.od_suhrnu(800), 700, "odoslaná len kritická");
+        p.odoslane();
+        assert_eq!(p.od_suhrnu(800), 800);
+        p.zarad_suhrn(vec!["s4".into()], 800);
+        p.zahod();
+        assert_eq!(p.od_suhrnu(900), 900);
+    }
+
+    /// **H398:** bez súhlasu nič – bez voľby na krabičke súhlas nie je a vlákno frontu zahodí (ani 8-dielny súhrn,
+    /// ani kritické nečakajú).
+    #[test]
+    fn h398_bez_suhlasu_nic() {
+        assert_eq!(volba_na_krabicke(None), None);
+        assert!(!suhlas(), "bez voľby na krabičke nie");
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        p.zarad_suhrn((0..hl::NAJVIAC_CASTI_DLHY).map(|i| format!("s{i}")).collect(), 0);
+        p.pridaj_kriticku(Kriticka { druh: "pad_klica", popis: "x".into(), cas: "c".into() });
+        assert!(p.caka());
+        p.zahod();
+        assert!(!p.caka() && p.na_odoslanie(0).is_none() && p.vo_fronte() == 0);
     }
 
     /// **H360:** nastavenia na diaľku – len novšie ako uložené (staršie podpísané sa nedajú prehrať znova).
