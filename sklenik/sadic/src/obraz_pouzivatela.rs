@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`] | KLÍČ: bez zberača, meraní, aktualizácií a S2, Hýfa len sleduje, predvolené časy šetriča |
 //! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
-//! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel, ako `_domov` vedľa programu) |
+//! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel) – **H389:** má prednosť pred `_domov` priečinka meraní ([`domov_na_zapis`]) |
 //! | **H384** `S3OZNAC.TXT`, `S3KRAJIN.TXT` | označenia S3 a krajiny pôvodu zo zberača tohto PC ([`crate::pribalenie`], pole „Pribaliť údaje z tohto PC“) | KLÍČ pri prvom štarte – prevezme a zmaže |
 //!
 //! **H384:** šetriče (výber pre krabičku z `_setrice`) idú na **2. oddiel obrazu** (`ORCHIDEA/PAMAT/SETRICE/`, zoznam
@@ -397,8 +397,8 @@ fn zapis_zdroj_ikony<F: Read + Write + Seek>(f: &mut F, zaklad: u64, unix_s: i64
     oddiel::zapis_do_korena(f, zaklad, SUBOR_ZDROJOV, Some(t.as_bytes()), unix_s).map(|_| ())
 }
 
-/// **Balík `_domov` z obrazu u používateľa** ([`SUBOR_DOMOVA`]) – Zapisovač ho pri zápise použije, keď vedľa neho nie
-/// je priečinok `_domov` ani `domov`. Bez súboru alebo neplatný → `None`.
+/// **Balík `_domov` z obrazu u používateľa** ([`SUBOR_DOMOVA`], len S3) – **H389:** pri zápise obrazu u používateľa má
+/// prednosť pred `_domov` priečinka meraní ([`domov_na_zapis`]). Bez súboru alebo neplatný → `None`.
 pub fn domov_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<crate::domov_karta::DomovZPc> {
     let d = sklenik_karta::citaj_subor(f, SUBOR_DOMOVA).ok()?;
     let b = len_s3(&kd::Balik::z_bajtov(&d).ok()?);
@@ -406,6 +406,29 @@ pub fn domov_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<crate::domov_karta::D
         odtlacok: b.odtlacok(),
         popis_balika: format!("{} (z obrazu u používateľa)", b.popis()),
         balik: b,
+    })
+}
+
+/// **H389 – balík `_domov` na zápis obrazu** (`vykonaj_s`, „Zapísať“):
+/// - **obraz u používateľa** (`pouzivatel`): balík z obrazu ([`domov_z_obrazu`] – len S3) **má prednosť** pred
+///   `_domov` priečinka meraní; bez neho (obraz pred H372) z priečinka meraní len S3 (prázdne → nič). S2 z priečinka
+///   meraní sa tak na kľúč pre používateľa nikdy nezapíše;
+/// - **bežný obraz** (krabičky vlastníka): `_domov` z priečinka meraní ako doteraz (H165), bez neho balík z obrazu.
+pub fn domov_na_zapis(
+    pouzivatel: bool,
+    z_obrazu: impl FnOnce() -> Option<crate::domov_karta::DomovZPc>,
+    z_pc: impl FnOnce() -> Option<crate::domov_karta::DomovZPc>,
+) -> Option<crate::domov_karta::DomovZPc> {
+    if !pouzivatel {
+        return z_pc().or_else(z_obrazu);
+    }
+    z_obrazu().or_else(|| {
+        let b = len_s3(&z_pc()?.balik);
+        (!b.prazdny()).then(|| crate::domov_karta::DomovZPc {
+            odtlacok: b.odtlacok(),
+            popis_balika: format!("{} (z priečinka meraní, len S3)", b.popis()),
+            balik: b,
+        })
     })
 }
 
@@ -431,8 +454,8 @@ fn zaciatok_prveho<R: Read + Seek>(f: &mut R) -> Result<u64, String> {
 }
 
 /// **Pripraví obraz u používateľa** `ciel` zo `zdroj` (`.img` alebo ZIP): `setup` = hodnoty karty Setup (IPTV …),
-/// `adresa_s3` = pole okna (prázdne = z karty Setup alebo nič), `domov` = balík `_domov` vedľa Zapisovača. Chyba je
-/// text bez hodnôt.
+/// `adresa_s3` = pole okna (prázdne = z karty Setup alebo nič), `domov` = balík `_domov` priečinka meraní (H389: nájde
+/// sa sám – [`crate::pribalenie::najdi_priecinok_merani`]; do obrazu len S3). Chyba je text bez hodnôt.
 pub fn priprav(
     zdroj: &Path,
     ciel: &Path,
@@ -1020,5 +1043,69 @@ mod skusky {
             let spat = kl::obec_z_polohy(kl::OBCE, &p).unwrap();
             assert_eq!((spat.obec.as_str(), spat.poloha()), (o.obec.as_str(), Some(p)));
         }
+    }
+
+    /// **H389 – zápis obrazu pre používateľa:** `_domov` (S2 + S3) v priečinku meraní na kľúč nejde – balík obrazu (len S3)
+    /// má prednosť; obraz bez balíka (pred H372) dostane z priečinka meraní len S3. Bežný obraz (krabičky vlastníka)
+    /// ostáva ako H165: celý `_domov` z PC. Súbory, ktoré Zapisovač zapíše na 2. oddiel kľúča (`subory_pre_obraz`),
+    /// nesú len S3 z obrazu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h389_zapis_pouzivatela_len_s3_z_obrazu() {
+        use crate::domov_karta::{self as dk, DomovZPc};
+        let d = std::env::temp_dir().join(format!("sadic-h389-zapis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for (a, meno) in [("S2", "Druhá z PC"), ("S3", "Server z PC")] {
+            std::fs::create_dir_all(d.join("_domov").join(a)).unwrap();
+            std::fs::write(d.join("_domov").join(a).join("APLIKACIA.TXT"), format!("meno={meno}\n")).unwrap();
+        }
+        let z_pc = || DomovZPc::z_adresara(&d);
+        let pc = z_pc().unwrap();
+        assert!(pc.balik.s2.text.is_some() && pc.balik.s3.text.is_some(), "_domov na PC má S2 aj S3");
+        // obraz u používateľa s vlastným balíkom (pri príprave mal `_domov` S2 aj S3 – do obrazu len S3)
+        let mut b = kd::Balik::default();
+        b.s2.text = Some("meno=Druhá\n".into());
+        b.s3.text = Some("meno=Kinovna obrazu\n".into());
+        let pri_priprave = DomovZPc { odtlacok: b.odtlacok(), popis_balika: String::new(), balik: b };
+        let mut a = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        uprav(&mut a, None, Some(&pri_priprave), &Volby::default(), 0).unwrap();
+        let t = sklenik_karta::citaj_nastavenie(&mut a).unwrap();
+        let mut n = sklenik_karta::Nastavenie::z_argumentov(["jazyk=sk"].into_iter()).unwrap();
+        prenes_rezim(&mut n, Some(&t));
+        assert!(n.pouzivatel);
+        let v = domov_na_zapis(n.pouzivatel, || domov_z_obrazu(&mut a), z_pc).expect("balík na kľúč");
+        assert_eq!(v.balik.s2, kd::Polozka::default(), "S2 z priečinka meraní na kľúč nejde");
+        assert_eq!(v.balik.s3.meno().as_deref(), Some("Kinovna obrazu"), "S3 z obrazu, nie z PC");
+        // presne to, čo pôjde na 2. oddiel kľúča
+        let karta = d.join("karta");
+        for (cesta, obsah) in dk::subory_pre_obraz(Some(&v)).unwrap() {
+            let c = cesta.split('/').fold(karta.clone(), |p, x| p.join(x));
+            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+            std::fs::write(c, obsah).unwrap();
+        }
+        let pamat = kd::PAMAT_NA_KARTE.split('/').filter(|x| !x.is_empty()).fold(karta, |p, x| p.join(x));
+        let na_karte = kd::citaj_pamat(&pamat).expect("pamäť DOMOV na 2. oddiele").0;
+        assert_eq!(na_karte.s2, kd::Polozka::default());
+        assert_eq!(na_karte.s3.meno().as_deref(), Some("Kinovna obrazu"));
+        // obraz u používateľa bez balíka (pred H372): z PC len S3
+        let v = domov_na_zapis(true, || None, z_pc).unwrap();
+        assert_eq!(
+            (v.balik.s2.clone(), v.balik.s3.meno().as_deref()),
+            (kd::Polozka::default(), Some("Server z PC"))
+        );
+        assert!(v.popis_balika.contains("len S3"), "{}", v.popis_balika);
+        assert!(domov_na_zapis(true, || None, || None).is_none());
+        // bežný obraz (krabičky vlastníka): celý `_domov` z PC ako doteraz, bez neho balík z obrazu
+        let v = domov_na_zapis(false, || domov_z_obrazu(&mut a), z_pc).unwrap();
+        assert_eq!(v.balik, pc.balik);
+        let v = domov_na_zapis(false, || domov_z_obrazu(&mut a), || None).unwrap();
+        assert_eq!(v.balik.s3.meno().as_deref(), Some("Kinovna obrazu"));
+        // zdroj zápisu (main.rs, vykonaj_s) volá práve túto funkciu
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains("crate::obraz_pouzivatela::domov_na_zapis("),
+            "vykonaj_s používa domov_na_zapis"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -285,9 +285,122 @@ pub fn zapis(f: &mut File, zaklad: u64, p: Pribalenie, unix_s: i64) -> Result<Ve
     Ok(riadky)
 }
 
-/// Priečinok meraní (vedľa Zapisovača – ako `_domov`, H165).
+/// **H389 – odkiaľ je priečinok meraní** (riadok v okne – len toto, nikdy cesta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OdkialMerani {
+    /// priečinok Zapisovača má údaje zberača (Zapisovač leží v priečinku meraní – H165)
+    VedlaZapisovaca,
+    /// priečinok zberača z príkazu Po spustení (alebo `priecinok=` jeho nastavenia) má údaje zberača
+    PodlaZberaca,
+    /// nenašiel sa – platí priečinok Zapisovača ako pred H389
+    Nenasiel,
+}
+
+impl OdkialMerani {
+    /// Kľúč textu okna (`okno.merania.…`).
+    pub fn kluc_textu(self) -> &'static str {
+        match self {
+            OdkialMerani::VedlaZapisovaca => "okno.merania.vedla",
+            OdkialMerani::PodlaZberaca => "okno.merania.zberac",
+            OdkialMerani::Nenasiel => "okno.merania.nie",
+        }
+    }
+}
+
+/// Meno príkazu, ktorý zberač meraní píše do priečinka Po spustení (`zberac::zapni_spustanie`).
+pub const PRIKAZ_ZBERACA: &str = "ORCHIDEA zberac.cmd";
+
+/// Je v `d` priečinok `meno` (bez ohľadu na veľkosť písmen, nie skrytý)?
+fn ma_priecinok(d: &Path, meno: &str) -> bool {
+    std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| {
+        let m = e.file_name().to_string_lossy().into_owned();
+        !m.starts_with('.') && m.eq_ignore_ascii_case(meno) && e.file_type().is_ok_and(|t| t.is_dir())
+    })
+}
+
+/// **H389:** sú v `d` údaje zberača – priečinok `_krajiny`, `_setrice`, `_domov` alebo `domov`? (Len čítanie.)
+pub fn ma_udaje_merani(d: &Path) -> bool {
+    [
+        kk::PRIECINOK,
+        st::PRIECINOK_ZBERACA,
+        sklenik_korene::domov::PRIECINOK,
+        crate::domov_karta::PRIECINOK_BEZ_PODCIARKNIKA,
+    ]
+    .iter()
+    .any(|m| ma_priecinok(d, m))
+}
+
+/// **H389:** cesta k programu zberača z textu príkazu Po spustení – riadok
+/// `start "ORCHIDEA zberac" "<cesta k orchidea-zberac.exe>" --skryte` (píše ho `zberac::zapni_spustanie`).
+pub fn zberac_z_prikazu(text: &str) -> Option<PathBuf> {
+    text.lines().map(str::trim).find_map(|r| {
+        if !r.get(..6).is_some_and(|z| z.eq_ignore_ascii_case("start ")) {
+            return None;
+        }
+        // „start "nadpis" "cesta" voľby“ → úseky medzi úvodzovkami: nadpis (1), cesta (3)
+        let cesta = r.split('"').nth(3)?.trim();
+        (!cesta.is_empty()).then(|| PathBuf::from(cesta))
+    })
+}
+
+/// **H389:** priečinok meraní z nastavenia zberača (`zberac.txt`, riadok `priecinok=`).
+pub fn priecinok_z_nastavenia_zberaca(text: &str) -> Option<PathBuf> {
+    text.lines()
+        .find_map(|r| r.trim().strip_prefix("priecinok="))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// **H389 – kde je priečinok meraní** (vlastník 23. 12.: „maximálna automatizácia“), len čítanie:
+/// 1. priečinok programu `program`, ak má údaje zberača ([`ma_udaje_merani`]) – [`OdkialMerani::VedlaZapisovaca`];
+/// 2. priečinok programu zberača z príkazu Po spustení `prikaz` ([`zberac_z_prikazu`]), potom `priecinok=`
+///    z nastavenia zberača `nastavenie_zberaca`, ak majú údaje zberača – [`OdkialMerani::PodlaZberaca`];
+/// 3. inak priečinok programu ako pred H389 – [`OdkialMerani::Nenasiel`].
+pub fn najdi_priecinok_merani(
+    program: Option<&Path>,
+    prikaz: Option<&str>,
+    nastavenie_zberaca: Option<&str>,
+) -> (Option<PathBuf>, OdkialMerani) {
+    if let Some(p) = program.filter(|p| ma_udaje_merani(p)) {
+        return (Some(p.to_path_buf()), OdkialMerani::VedlaZapisovaca);
+    }
+    let zo_zberaca = prikaz
+        .and_then(zberac_z_prikazu)
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+        .into_iter()
+        .chain(nastavenie_zberaca.and_then(priecinok_z_nastavenia_zberaca))
+        .find(|d| !d.as_os_str().is_empty() && ma_udaje_merani(d));
+    match zo_zberaca {
+        Some(d) => (Some(d), OdkialMerani::PodlaZberaca),
+        None => (program.map(Path::to_path_buf), OdkialMerani::Nenasiel),
+    }
+}
+
+/// **H389:** [`najdi_priecinok_merani`] na tomto PC – priečinok Zapisovača, príkaz zberača v priečinku Po spustení
+/// (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, len Windows) a nastavenie zberača (`zberac.txt`).
+pub fn priecinok_merani_na_pc() -> (Option<PathBuf>, OdkialMerani) {
+    let program = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let prikaz = std::env::var_os("APPDATA")
+        .filter(|_| cfg!(windows))
+        .map(|a| {
+            PathBuf::from(a)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup")
+                .join(PRIKAZ_ZBERACA)
+        })
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let nastavenie = sklenik_korene::zber::priecinok_nastavenia()
+        .and_then(|p| std::fs::read_to_string(p.join("zberac.txt")).ok());
+    najdi_priecinok_merani(program.as_deref(), prikaz.as_deref(), nastavenie.as_deref())
+}
+
+/// Priečinok meraní – **H389:** vedľa Zapisovača, inak podľa zberača ([`priecinok_merani_na_pc`]); H165, H384.
 pub fn priecinok_merani() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+    priecinok_merani_na_pc().0
 }
 
 #[cfg(test)]
@@ -493,5 +606,91 @@ mod skusky {
         assert_eq!(crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap().subory.len(), 2);
         drop(f);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H389 – priečinok meraní sa nájde sám** (dočasné priečinky, len čítanie): vedľa Zapisovača s údajmi zberača
+    /// (`_krajiny`, `_setrice`, `_domov`, `domov`) má prednosť; inak priečinok programu zberača z príkazu Po spustení,
+    /// potom `priecinok=` z nastavenia zberača; inak priečinok programu (nenašiel sa). V priečinkoch sa nič nezmení.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h389_priecinok_merani_sam() {
+        let d = std::env::temp_dir().join(format!("sadic-h389-merania-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (program, merania, druhe) = (d.join("Zapisovac"), d.join("ZBER MERANI"), d.join("ine merania"));
+        for p in [&program, &merania, &druhe] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::create_dir_all(merania.join("_Krajiny")).unwrap();
+        std::fs::create_dir_all(druhe.join("_setrice")).unwrap();
+        let exe = merania.join("orchidea-zberac.exe");
+        let prikaz = format!("@echo off\r\nstart \"ORCHIDEA zberac\" \"{}\" --skryte\r\n", exe.display());
+        assert_eq!(zberac_z_prikazu(&prikaz), Some(exe.clone()));
+        assert_eq!(zberac_z_prikazu("@echo off\r\nSTART \"x\" \"\" --skryte\r\n"), None);
+        assert_eq!(zberac_z_prikazu("rem nič\n"), None);
+        let nastavenie =
+            format!("# ORCHIDEA – zberač meraní (R247)\npriecinok={}\ntema=tmava\n", druhe.display());
+        assert_eq!(priecinok_z_nastavenia_zberaca(&nastavenie), Some(druhe.clone()));
+        let pred = format!("{:?}", obsah(&d));
+        // (c) Zapisovač bez údajov, bez zberača → priečinok programu, „nenašiel sa“
+        assert_eq!(
+            najdi_priecinok_merani(Some(&program), None, None),
+            (Some(program.clone()), OdkialMerani::Nenasiel)
+        );
+        // (b) podľa príkazu zberača
+        assert_eq!(
+            najdi_priecinok_merani(Some(&program), Some(&prikaz), Some(&nastavenie)),
+            (Some(merania.clone()), OdkialMerani::PodlaZberaca)
+        );
+        // (b) príkaz ukazuje na priečinok bez údajov → priečinok z nastavenia zberača
+        let zly = format!(
+            "start \"ORCHIDEA zberac\" \"{}\" --skryte\r\n",
+            program.join("orchidea-zberac.exe").display()
+        );
+        assert_eq!(
+            najdi_priecinok_merani(Some(&program), Some(&zly), Some(&nastavenie)),
+            (Some(druhe.clone()), OdkialMerani::PodlaZberaca)
+        );
+        // (a) vedľa Zapisovača s údajmi má prednosť (aj „domov“ bez podčiarknika – ZIP pre kamaráta)
+        std::fs::create_dir_all(program.join("domov")).unwrap();
+        assert_eq!(
+            najdi_priecinok_merani(Some(&program), Some(&prikaz), Some(&nastavenie)),
+            (Some(program.clone()), OdkialMerani::VedlaZapisovaca)
+        );
+        assert!(ma_udaje_merani(&program) && ma_udaje_merani(&merania) && !ma_udaje_merani(&d.join("nie")));
+        // súbor „_domov“ nie je priečinok
+        let s = d.join("subor");
+        std::fs::create_dir_all(&s).unwrap();
+        std::fs::write(s.join("_domov"), b"x").unwrap();
+        assert!(!ma_udaje_merani(&s));
+        // len čítanie: v priečinkoch meraní sa nič nezmenilo (okrem toho, čo pridala skúška)
+        std::fs::remove_dir(program.join("domov")).unwrap();
+        std::fs::remove_file(s.join("_domov")).unwrap();
+        std::fs::remove_dir(&s).unwrap();
+        assert_eq!(format!("{:?}", obsah(&d)), pred);
+        // texty riadka okna sú v katalógu (bez cesty)
+        for o in [OdkialMerani::VedlaZapisovaca, OdkialMerani::PodlaZberaca, OdkialMerani::Nenasiel] {
+            for j in crate::texty::Jazyk::VSETKY {
+                let t = crate::texty::text(j, o.kluc_textu());
+                assert!(t != "?" && !t.contains('\\') && !t.contains('/'), "{o:?} {j:?}: {t}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Mená a dĺžky všetkého pod `d` (zoradené) – kontrola, že sa nič nezmenilo.
+    fn obsah(d: &Path) -> Vec<(PathBuf, u64)> {
+        let mut v = Vec::new();
+        let mut zasobnik = vec![d.to_path_buf()];
+        while let Some(p) = zasobnik.pop() {
+            for e in std::fs::read_dir(&p).into_iter().flatten().flatten() {
+                let m = e.metadata().unwrap();
+                if m.is_dir() {
+                    zasobnik.push(e.path());
+                }
+                v.push((e.path(), if m.is_dir() { 0 } else { m.len() }));
+            }
+        }
+        v.sort();
+        v
     }
 }
