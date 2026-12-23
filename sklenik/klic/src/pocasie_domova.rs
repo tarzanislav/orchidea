@@ -53,8 +53,9 @@ const SLOT: &str = "pocasie";
 /// Najdlhší názov kraja alebo obce (zoznam má najviac desiatky znakov).
 const NAJDLHSI_NAZOV: usize = 100;
 /// Dní predpovede na Domove (za dneškom – dnešok ukazuje „teraz“; ako návrh C, `tv/examples/navrh_domova`).
-/// **H238** (vlastník 12. 12. 11:14 – „viac dní (5–7)“ z tej istej otázky): 6 (do H238 3).
-pub const DNI_PREDPOVEDE: usize = 6;
+/// **H238** (vlastník 12. 12. 11:14 – „viac dní (5–7)“ z tej istej otázky): 6 (do H238 3). **H383** (Nastavenia →
+/// Počasie → Počet dní 3 / 5 / 7): 7 – koľko ukázať, vyberie obrazovka.
+pub const DNI_PREDPOVEDE: usize = 7;
 /// **H238:** najviac hodín predpovede pre Domov (od polnoci dňa otázky – najbližšie vyberie obrazovka podľa času).
 pub const HODIN_PREDPOVEDE: usize = 48;
 /// Prvé čakanie na čas zo siete (potom dvojnásobné, najviac [`om::PO_CHYBE_S`]).
@@ -499,6 +500,8 @@ pub fn pocasie_z_odpovede(o: &om::Odpoved, obec: &str, dnes: &str) -> Option<Poc
                 stav: stav_z_kodu(d.kod?),
                 max_c: stupne(d.max?),
                 min_c: stupne(d.min?),
+                // H383: kód WMO pre ikonu z 29 druhov
+                kod: d.kod,
             })
         })
         .take(DNI_PREDPOVEDE)
@@ -523,6 +526,9 @@ pub fn pocasie_z_odpovede(o: &om::Odpoved, obec: &str, dnes: &str) -> Option<Poc
         .take(HODIN_PREDPOVEDE)
         .collect();
     let t = &o.teraz;
+    // H383: východ a západ slnka dnes (prázdne = služba neposlala)
+    let dnes_den = o.dni.iter().find(|d| d.datum == dnes);
+    let cas_slnka = |s: Option<&String>| s.filter(|s| !s.is_empty()).cloned();
     Some(Pocasie {
         obec: obec.into(),
         teplota_c: stupne(t.teplota?),
@@ -532,6 +538,10 @@ pub fn pocasie_z_odpovede(o: &om::Odpoved, obec: &str, dnes: &str) -> Option<Poc
         vietor_kmh: t.vietor_kmh.filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.round().min(999.0) as u16),
         zrazky_mm: t.zrazky_mm.filter(|z| z.is_finite() && *z >= 0.0).map(|z| z as f32),
         hodiny,
+        kod: t.kod,
+        je_den: t.je_den,
+        vychod: cas_slnka(dnes_den.map(|d| &d.vychod)),
+        zapad: cas_slnka(dnes_den.map(|d| &d.zapad)),
     })
 }
 
@@ -911,15 +921,24 @@ mod skusky {
         let p = pocasie_z_odpovede(&o, "Obec", "2026-12-04").unwrap();
         assert_eq!(p.obec, "Obec");
         assert_eq!((p.teplota_c, p.stav), (0, StavPocasia::Hmla), "−0,4 °C → 0 (nie −0)");
-        let den = |d, stav, max, min| DenPredpovede { den_v_tyzdni: d, stav, max_c: max, min_c: min };
+        let den = |d, stav, max, min, kod| DenPredpovede {
+            den_v_tyzdni: d,
+            stav,
+            max_c: max,
+            min_c: min,
+            kod: Some(kod),
+        };
         assert_eq!(
             p.predpoved,
             vec![
-                den(6, StavPocasia::Zamracene, 5, -2), // sobota, 4,5 → 5 a −1,5 → −2 (od nuly)
-                den(7, StavPocasia::Dazd, 6, 3),
-                den(1, StavPocasia::Sneh, 1, -3),
+                den(6, StavPocasia::Zamracene, 5, -2, 3), // sobota, 4,5 → 5 a −1,5 → −2 (od nuly)
+                den(7, StavPocasia::Dazd, 6, 3, 61),
+                den(1, StavPocasia::Sneh, 1, -3, 71),
             ]
         );
+        // H383: kód WMO teraz, deň či noc (vzorka bez `is_day`), východ a západ slnka dnes
+        assert_eq!((p.kod, p.je_den), (Some(45), None));
+        assert_eq!((p.vychod.as_deref(), p.zapad.as_deref()), (Some("07:00"), Some("16:00")));
         // H238: pocitová, vietor, zrážky a hodiny od dnešnej polnoci (bez kódu sa preskočí)
         assert_eq!((p.pocitova_c, p.vietor_kmh, p.zrazky_mm), (Some(-4), Some(3), Some(0.0)));
         let h: Vec<_> = p.hodiny.iter().map(|h| (h.datum, h.hodina, h.teplota_c)).collect();

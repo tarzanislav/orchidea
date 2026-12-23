@@ -22,3 +22,16 @@
 | 21-snehove-prehanky-den / 22-snehove-prehanky-noc | snehové prehánky | 85, 86 |
 | 23-burka / 24-burka-s-krupobitim | búrka, búrka s krupobitím | 95 / 96, 99 |
 | 25-vietor, 26-zrazky, 27-teplomer, 28-vychod-slnka, 29-zapad-slnka | pomocné ikony | – |
+
+## Ako ich používa program (vlákno C, H383)
+
+- Pri zostavení ich zabuduje `tv/build.rs` (súbory `NN-meno.png`, NN = 01–29 podľa tabuľky; iné súbory, napríklad
+  `00-prehlad.jpg`, nie). Program každú ikonu dekóduje a zmenší **raz** pre rozmer na obrazovke (Lanczos v lineárnom
+  svetle – `tv/src/ikony_pocasia.rs`), nie pri každom snímku (chladný systém).
+- Kód WMO → ikona: `vzhlad/src/ikony_pocasia.rs` (`IkonaPocasia::z_wmo`, deň a noc podľa `is_day`); ostatné kódy
+  tabuľky WMO 4677 podľa hrubého stavu (jasno, polojasno, zamračené, hmla, dážď, sneh, búrka).
+- **Záloha:** keď súbor chýba alebo sa nedá prečítať, ikonu nakreslí kód (vektorovo, v rovnakých farbách); v téme
+  s vysokým kontrastom vždy kód (farby témy). Náhľad ikon kódom:
+  `cargo run --release -p orchidea-vzhlad --example ikony_pocasia /tmp/ikony.png`.
+- Nový súbor musí mať presné meno zo zoznamu (skúška `h383_mena_zabudovanych_suborov`); väčší ako 512 × 512 netreba –
+  na Domove sa kreslí najviac ~130 bodov (pri 4K ~260).

@@ -363,6 +363,16 @@ pub struct Domov {
     /// ([`Domov::verzia`]); verzia počasia zvlášť ([`Domov::verzia_pocasia`])
     verzia: u64,
     verzia_pocasia: u64,
+    /// **H383:** počet dní predpovede v paneli Počasie (Nastavenia → Počasie → Počet dní: 3, 5 alebo 7)
+    dni_pocasia: u8,
+}
+
+/// **H383:** povolené počty dní predpovede (Nastavenia → Počasie → Počet dní); prvý je predvolený.
+pub const DNI_POCASIA: [u8; 3] = [3, 5, 7];
+
+/// **H383:** počet dní z karty či voľby – len 3, 5 alebo 7, inak predvolené 3.
+pub fn platne_dni_pocasia(n: u8) -> u8 {
+    if DNI_POCASIA.contains(&n) { n } else { DNI_POCASIA[0] }
 }
 
 /// Rozsah ikony s popisom pod ňou (bunka `bunka`, rez popisu `popis`): zväčšenie pri zameraní, rámik, tieň zdvihnutej
@@ -395,6 +405,7 @@ impl Domov {
             potvrdenie: None,
             verzia: nova_verzia(),
             verzia_pocasia: nova_verzia(),
+            dni_pocasia: DNI_POCASIA[0],
         };
         d.rozloz(None);
         d
@@ -537,6 +548,23 @@ impl Domov {
     /// H36: verzia počasia – mení sa len so zmenou počasia (rozloženie od počasia nezávisí).
     pub fn verzia_pocasia(&self) -> u64 {
         self.verzia_pocasia
+    }
+
+    /// **H383:** počet dní predpovede v paneli Počasie (3, 5 alebo 7).
+    pub fn dni_pocasia(&self) -> u8 {
+        self.dni_pocasia
+    }
+
+    /// **H383:** nastaví počet dní predpovede (iný ako 3, 5, 7 = 3); vráti, či sa zmenil – vtedy nová verzia
+    /// počasia (uložené kusy panela Počasie neplatia).
+    pub fn nastav_dni_pocasia(&mut self, n: u8) -> bool {
+        let n = platne_dni_pocasia(n);
+        if n == self.dni_pocasia {
+            return false;
+        }
+        self.dni_pocasia = n;
+        self.verzia_pocasia = nova_verzia();
+        true
     }
 
     pub fn udaje(&self) -> &UdajeDomova {

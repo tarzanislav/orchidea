@@ -500,7 +500,12 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         Some("domov.zdroje"),
         Some("domov.system"),
     ];
-    for (p, n) in panely(d.stupnica()).iter().zip(nadpisy) {
+    for (i, (p, n)) in panely(d.stupnica()).iter().zip(nadpisy).enumerate() {
+        // H383: Počasie má vlastnú kartu v štýle ORCHIDEA (hlboká modrá, perlový lem)
+        if i == 2 {
+            karta_pocasia(k, t, *p, st.text);
+            continue;
+        }
         prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
     }
     // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
@@ -545,7 +550,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     pridat_modul(k, t, st, j, o, bunka_aplikacie(d.stupnica(), 7).1, z)
                 }
                 PrvokDomova::Pocasie => {
-                    pocasie(k, t, st, j, &u.pocasie, po, (u.datum, u.cas));
+                    pocasie(k, t, st, j, &u.pocasie, po, usize::from(d.dni_pocasia()));
                     if z {
                         zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
                     }
@@ -646,7 +651,8 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
         Kus::Hlavicka { z } => {
             k.cisla(&cas(u.cas), st.okraj_x(), r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
             let po = r.pocasie;
-            pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
+            let dni = usize::from(d.dni_pocasia());
+            pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h), dni);
             if z {
                 zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
             }
@@ -757,7 +763,17 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
 }
 
 /// Počasie v hlavičke (po radoch): symbol, teplota, stav, potom dni predpovede, koľko sa zmestí do šírky bloku.
-fn pocasie_v_hlavicke(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: &PocasieDomova, po: Obdlznik) {
+/// **H383:** ikony z 29 druhov podľa kódu WMO; dní najviac `dni` (Nastavenia → Počasie na Domove).
+#[allow(clippy::too_many_arguments)]
+fn pocasie_v_hlavicke(
+    k: &mut Kreslic,
+    t: &Tema,
+    st: &StupnicaTv,
+    j: Jazyk,
+    p: &PocasieDomova,
+    po: Obdlznik,
+    dni: usize,
+) {
     let r = |b: f32| st.rozmer(b);
     let ik = r(80.0);
     let tz = po.y + r(8.0) + st.nadpis.velkost;
@@ -770,22 +786,27 @@ fn pocasie_v_hlavicke(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: &
         k.text(&s, po.x + ik + r(16.0), y, st.popis, t.text_druhy);
         return;
     };
-    // H238: farebné symboly ako v Mozaike
-    prvky_tv::pocasie_farebne(k, t, p.stav, po.x, po.y + r(4.0), ik);
+    // H238: farebné symboly ako v Mozaike; H383: ikona podľa kódu WMO a dňa či noci
+    let ikona = crate::ikony_pocasia::ikona(p.kod, p.stav, p.je_den);
+    crate::ikony_pocasia::kresli(k, t, ikona, po.x, po.y + r(4.0), ik);
     let tx = po.x + ik + r(16.0);
     let x1 = k.cisla(&texty::teplota(p.teplota_c), tx, tz, st.nadpis, t.text);
-    let x2 =
-        k.text(texty::stav_pocasia(j, p.stav), tx, tz + st.popis.velkost + r(16.0), st.popis, t.text_druhy);
+    let popis = match texty::popis_ikony(j, ikona) {
+        "" => texty::stav_pocasia(j, p.stav),
+        s => s,
+    };
+    let x2 = k.text(popis, tx, tz + st.popis.velkost + r(16.0), st.popis, t.text_druhy);
     let mut x = x1.max(x2) + r(40.0);
     let koniec = po.x + po.w;
-    for den in p.predpoved.iter().take(3) {
+    for den in p.predpoved.iter().take(dni) {
         let (dt, tt) = (texty::den_kratko(j, den.den_v_tyzdni), texty::teploty(den.max_c, den.min_c));
         let w = k.sirka(dt, st.popis).max(k.sirka_cisel(&tt, st.popis)).max(r(52.0));
         if x + w > koniec {
             break;
         }
         k.text(dt, x, po.y + st.popis.velkost, st.popis, t.text_druhy);
-        prvky_tv::pocasie_farebne(k, t, den.stav, x - r(4.0), po.y + st.popis.velkost + r(8.0), r(52.0));
+        let ikona = crate::ikony_pocasia::ikona(den.kod, den.stav, Some(true));
+        crate::ikony_pocasia::kresli(k, t, ikona, x - r(4.0), po.y + st.popis.velkost + r(8.0), r(52.0));
         k.cisla(&tt, x, po.y + st.popis.velkost + r(64.0) + st.popis.velkost, st.popis, t.text);
         x += w + r(28.0);
     }
@@ -835,12 +856,266 @@ fn popis_bez_udajov(
     }
 }
 
-/// **H238 (vlastník 12. 12. 11:11 a 11:14):** panel Počasie – farebné symboly (`prvky_tv::pocasie_farebne`), písmo
-/// o stupeň menšie (teplota textom, ostatné popisom – nikdy menšie ako popis), teploty jemne podľa hodnoty
-/// (`prvky_tv::farba_teploty`). Teraz (teplota a stav, obec a vietor, pocitová a zrážky), najbližšie hodiny (4 časy po
-/// 3 h od terajšej hodiny `teraz`) a dni (5–6, koľko sa zmestí); riadok zdroja Open-Meteo najmenším rezom systému
-/// (rok pod plagátom – licencia CC BY 4.0 ho vyžaduje). Symboly hodín a dní tak veľké, ako dovolí výška panela; čo sa
-/// nezmestí (väčšia mierka), vypadne: najprv hodiny, potom dni.
+/// **H383 (vlastník 23. 12. 2026 – „taký krásny názov a taká nepekná grafická verzia počasia“):** farby karty
+/// Počasie v štýle ORCHIDEA – tmavé témy hlboká modrá zo štartovacieho obrázka „Nočná orchidea“ s perlovým lemom
+/// a mätovým akcentom, svetlé témy perlová karta, vysoký kontrast panel témy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarbyKartyPocasia {
+    /// prechod podkladu karty (ľavý horný → pravý dolný roh); pri vysokom kontraste `None` (panel témy)
+    pub podklad: Option<(u32, u32)>,
+    /// plocha pre výpočet kontrastu textu (najsvetlejšia časť podkladu v tmavej karte, najtmavšia vo svetlej)
+    pub plocha: u32,
+    pub text: u32,
+    pub text_druhy: u32,
+    /// mätový akcent (obec, deliaca čiara)
+    pub akcent: u32,
+}
+
+/// Farby karty Počasie v téme `t`.
+pub fn farby_karty_pocasia(t: &Tema) -> FarbyKartyPocasia {
+    if t.vysoky_kontrast {
+        return FarbyKartyPocasia {
+            podklad: None,
+            plocha: t.plocha,
+            text: t.text,
+            text_druhy: t.text_druhy,
+            akcent: t.text,
+        };
+    }
+    if t.tmava {
+        FarbyKartyPocasia {
+            podklad: Some((0x1D3254, 0x0A1424)),
+            plocha: 0x1D3254,
+            text: 0xF2F5FA,
+            text_druhy: 0xAAC0CC,
+            akcent: 0x9EE6B0,
+        }
+    } else {
+        FarbyKartyPocasia {
+            podklad: Some((0xFFFFFF, 0xE4ECF6)),
+            plocha: 0xE4ECF6,
+            text: 0x15203A,
+            text_druhy: 0x445269,
+            akcent: 0x1E6B4A,
+        }
+    }
+}
+
+/// **H383:** podklad karty Počasie (kreslí sa raz v podklade Mozaiky – mení sa len s témou): tieň, prechod hlbokej
+/// modrej, jemná žiara vľavo hore a perlový lem; žiadny „okienkový“ rám.
+fn karta_pocasia(k: &mut Kreslic, t: &Tema, p: Obdlznik, rez: Rez) {
+    let f = farby_karty_pocasia(t);
+    let Some((f1, f2)) = f.podklad else {
+        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, None, rez);
+        return;
+    };
+    let r = 28.0;
+    k.tien_mimo(p.x, p.y, p.w, p.h, r, 12.0, 30.0, if t.tmava { 110 } else { 45 });
+    k.obdlznik_s_prechodom(p.x, p.y, p.w, p.h, r, f1, f2);
+    // mäkká žiara (perlové svetlo) vľavo hore – sústredné kruhy s malým krytím, celé vnútri karty
+    let (cx, cy) = (p.x + p.w * 0.24, p.y + p.h * 0.30);
+    let rmax = (p.h * 0.28).min(p.w * 0.2);
+    for i in 0..8 {
+        let (rr, a) = (rmax * (1.0 - i as f32 * 0.1), 5.0);
+        k.obdlznik_a(cx - rr, cy - rr, 2.0 * rr, 2.0 * rr, rr, if t.tmava { 0x6F9BDA } else { 0xFFFFFF }, a);
+    }
+    k.lem_svetla(
+        p.x,
+        p.y,
+        p.w,
+        p.h,
+        r,
+        1.5,
+        if t.tmava { 0xEAF2FF } else { 0xFFFFFF },
+        if t.tmava { 110 } else { 200 },
+    );
+}
+
+/// **H383:** rozloženie panela Počasie (body) – podľa neho kreslenie aj skúšky (nič sa neprekrýva, všetko vo vnútri
+/// panela).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RozlozeniePocasia {
+    /// vnútro panela (bez okrajov)
+    pub vnutro: Obdlznik,
+    /// riadok hore: obec vľavo a vpravo východ a západ slnka (ak sa zmestia)
+    pub hlavicka: Obdlznik,
+    pub obec: Obdlznik,
+    pub slnko: Option<Obdlznik>,
+    /// dnes: veľká ikona, teplota a vedľa nej stĺpec (popis, pocitová, vietor a zrážky)
+    pub ikona_dnes: Obdlznik,
+    /// vietor a zrážky vo vlastnom (treťom) riadku stĺpca; inak za pocitovou teplotou, ak sa zmestia
+    pub treti_riadok: bool,
+    pub teplota: Obdlznik,
+    pub text_dnes: Obdlznik,
+    /// zvislá poloha deliacej čiary
+    pub ciara_y: f32,
+    /// dni: stĺpec, ikona a obdĺžnik teplôt (pri 3 dňoch vedľa ikony, inak pod ňou)
+    pub dni: Vec<(Obdlznik, Obdlznik, Obdlznik)>,
+    /// teploty dňa v dvoch riadkoch (najvyššia nad najnižšou)
+    pub teploty_pod_sebou: bool,
+    /// riadok zdroja (licencia CC BY 4.0)
+    pub zdroj: Obdlznik,
+}
+
+/// Výška riadku rezu (od vrchu diakritiky po spodok dolných dĺžňov).
+fn vyska_riadku(r: Rez) -> f32 {
+    (HORE - DOLE) * r.velkost
+}
+
+/// **H383:** rez teploty dnes – tenké číslice hodín ([`rez_hodin`]) s výškou 1,55 × nadpis.
+pub fn rez_teploty_dnes(st: &StupnicaTv) -> Rez {
+    let h = rez_hodin(st, 1.0);
+    let velkost = (st.nadpis.velkost * 1.55).round();
+    Rez { meno: h.meno, velkost, hrubka: h.hrubka * velkost / h.velkost.max(1.0) }
+}
+
+/// Šírka teplôt dňa „max°  min°“ v jednom riadku.
+fn sirka_teplot(k: &Kreslic, d: &crate::udalosti::DenPredpovede, rez: Rez) -> f32 {
+    k.sirka_cisel(&texty::stupne(d.max_c), rez)
+        + rez.velkost * 0.6
+        + k.sirka_cisel(&texty::stupne(d.min_c), rez)
+}
+
+/// Veľkosť malých ikon v riadkoch (východ a západ slnka, vietor, zrážky) pri reze `r`.
+fn mala_ikona(r: Rez) -> f32 {
+    (r.velkost * 1.5).round()
+}
+
+/// **H383:** rozloženie panela Počasie `po` pre `dni` dní predpovede (3, 5, 7 – najviac koľko poslala služba).
+pub fn rozlozenie_pocasia(
+    k: &Kreslic,
+    st: &StupnicaTv,
+    p: &crate::udalosti::Pocasie,
+    po: Obdlznik,
+    dni: usize,
+) -> RozlozeniePocasia {
+    let (rp, rt, rz) = (st.popis, st.text, st.rok_karty());
+    let rtd = rez_teploty_dnes(st);
+    let pad = 28.0;
+    let vnutro = Obdlznik::novy(po.x + pad, po.y + 18.0, po.w - 2.0 * pad, po.h - 18.0 - 12.0);
+    let (x0, w) = (vnutro.x, vnutro.w);
+    // hlavička: obec a východ / západ slnka
+    let hlavicka = Obdlznik::novy(x0, vnutro.y, w, vyska_riadku(rp).max(mala_ikona(rp)));
+    let ik_m = mala_ikona(rp);
+    let slnko = match (&p.vychod, &p.zapad) {
+        (Some(v), Some(z)) => {
+            let sw = 2.0 * (ik_m + 4.0) + k.sirka_cisel(v, rp) + k.sirka_cisel(z, rp) + 20.0;
+            (sw <= w * 0.55).then(|| Obdlznik::novy(x0 + w - sw, hlavicka.y, sw, hlavicka.h))
+        }
+        _ => None,
+    };
+    let obec = Obdlznik::novy(x0, hlavicka.y, slnko.map_or(w, |s| s.x - 16.0 - x0), hlavicka.h);
+    // zdroj dole
+    let zdroj = Obdlznik::novy(x0, vnutro.y + vnutro.h - vyska_riadku(rz), w, vyska_riadku(rz));
+    // dni: počet a šírka stĺpca
+    let n = dni.min(p.predpoved.len());
+    let cw = if n > 0 { w / n as f32 } else { w };
+    let jeden_riadok = n > 0 && p.predpoved.iter().take(n).all(|d| sirka_teplot(k, d, rp) <= cw - 12.0);
+    // pri 3 dňoch (široký stĺpec) teploty vedľa ikony, pod sebou
+    let vedla = n > 0 && n <= 3;
+    let teploty_pod_sebou = vedla || !jeden_riadok;
+    let max_teplot = p
+        .predpoved
+        .iter()
+        .take(n)
+        .map(|d| k.sirka_cisel(&texty::stupne(d.max_c), rp).max(k.sirka_cisel(&texty::stupne(d.min_c), rp)))
+        .fold(0.0f32, f32::max);
+    let s_den_pref: f32 = match n {
+        0..=3 => 104.0,
+        4..=5 => 80.0,
+        _ => 64.0,
+    };
+    // dnes: ikona | teplota | stĺpec (popis, pocitová, vietor a zrážky)
+    let h_stlpca = |treti: bool| vyska_riadku(rt) + if treti { 2.0 } else { 1.0 } * (vyska_riadku(rp) + 2.0);
+    let mut treti_riadok = true;
+    let y_dnes = hlavicka.y + hlavicka.h + 4.0;
+    // výška dní pri ikone s
+    let nazov = vyska_riadku(rp) + 4.0;
+    let vyska_dni = |s: f32| {
+        if vedla {
+            nazov + s.max(2.0 * vyska_riadku(rp))
+        } else if teploty_pod_sebou {
+            nazov + s + 4.0 + 2.0 * vyska_riadku(rp)
+        } else {
+            nazov + s + 4.0 + vyska_riadku(rp)
+        }
+    };
+    let dole = zdroj.y - 6.0;
+    let medzera = 22.0;
+    let s_max_sirka = if vedla { cw - max_teplot - 24.0 } else { cw - 12.0 };
+    let mut s_den = s_den_pref.min(s_max_sirka).max(28.0);
+    let mut s_dnes = 128.0f32;
+    let h_dnes = |s: f32, treti: bool| s.max(h_stlpca(treti)).max(rtd.velkost * 1.3);
+    // zmenšovanie, kým sa nezmestí: najprv ikona dnes (do 104), potom vietor a zrážky za pocitovú teplotu, potom
+    // dni (do 36), potom dnes (do 72)
+    while y_dnes + h_dnes(s_dnes, treti_riadok) + medzera + vyska_dni(s_den) > dole {
+        if s_dnes > 104.0 {
+            s_dnes -= 4.0;
+        } else if treti_riadok {
+            treti_riadok = false;
+        } else if s_den > 36.0 {
+            s_den -= 2.0;
+        } else if s_dnes > 72.0 {
+            s_dnes -= 4.0;
+        } else {
+            break;
+        }
+    }
+    let hd = h_dnes(s_dnes, treti_riadok);
+    let ikona_dnes = Obdlznik::novy(x0 - 8.0, y_dnes + (hd - s_dnes) / 2.0, s_dnes, s_dnes);
+    let tx = ikona_dnes.x + s_dnes + 14.0;
+    let tw = k.sirka_cisel(&texty::teplota(p.teplota_c), rtd);
+    let teplota = Obdlznik::novy(tx, y_dnes + (hd - rtd.velkost * 1.3) / 2.0, tw, rtd.velkost * 1.3);
+    let sx = tx + tw + 20.0;
+    let hs = h_stlpca(treti_riadok);
+    let text_dnes = Obdlznik::novy(sx, y_dnes + (hd - hs) / 2.0, (x0 + w - sx).max(0.0), hs);
+    let ciara_y = y_dnes + hd + medzera / 2.0;
+    let y_dni = ciara_y + medzera / 2.0;
+    let vd = vyska_dni(s_den);
+    let dni_v: Vec<(Obdlznik, Obdlznik, Obdlznik)> = (0..n)
+        .map(|i| {
+            let stlpec = Obdlznik::novy(x0 + i as f32 * cw, y_dni, cw, vd);
+            let y_ik = y_dni + nazov;
+            if vedla {
+                // ikona a vedľa nej teploty pod sebou – spolu na stred stĺpca
+                let sw = s_den + 12.0 + max_teplot;
+                let xi = stlpec.x + (cw - sw) / 2.0;
+                let ik = Obdlznik::novy(xi, y_ik, s_den, s_den);
+                let h2 = 2.0 * vyska_riadku(rp);
+                let tep =
+                    Obdlznik::novy(xi + s_den + 12.0, y_ik + (s_den - h2).max(0.0) / 2.0, max_teplot, h2);
+                (stlpec, ik, tep)
+            } else {
+                let ik = Obdlznik::novy(stlpec.x + (cw - s_den) / 2.0, y_ik, s_den, s_den);
+                let riadkov = if teploty_pod_sebou { 2.0 } else { 1.0 };
+                let tep =
+                    Obdlznik::novy(stlpec.x + 4.0, y_ik + s_den + 4.0, cw - 8.0, riadkov * vyska_riadku(rp));
+                (stlpec, ik, tep)
+            }
+        })
+        .collect();
+    RozlozeniePocasia {
+        vnutro,
+        hlavicka,
+        obec,
+        slnko,
+        ikona_dnes,
+        treti_riadok,
+        teplota,
+        text_dnes,
+        ciara_y,
+        dni: dni_v,
+        teploty_pod_sebou,
+        zdroj,
+    }
+}
+
+/// **H383 (vlastník 23. 12. 2026):** panel Počasie v štýle ORCHIDEA – karta hlbokej modrej (podklad
+/// [`karta_pocasia`]), hore obec (mätovo) a východ a západ slnka; **dnes veľko** (ikona z 29 druhov podľa kódu WMO
+/// a dňa či noci, teplota tenkými číslicami hodín, popis, pocitová teplota, vietor, zrážky); pod tenkou čiarou
+/// **3, 5 alebo 7 dní** (Nastavenia → Počasie na Domove) – pri 3 dňoch veľké ikony a teploty vedľa nich, pri 5 a 7
+/// menšie. Riadok zdroja Open-Meteo najmenším rezom (licencia CC BY 4.0). Rozloženie [`rozlozenie_pocasia`].
+#[allow(clippy::too_many_arguments)]
 fn pocasie(
     k: &mut Kreslic,
     t: &Tema,
@@ -848,160 +1123,138 @@ fn pocasie(
     j: Jazyk,
     pd: &PocasieDomova,
     po: Obdlznik,
-    teraz: (crate::udalosti::Datum, Cas),
+    dni: usize,
 ) {
-    let p_rez = st.popis;
-    let riadok = |r: Rez| (HORE - DOLE) * r.velkost;
+    use orchidea_vzhlad::ikony_pocasia::IkonaPocasia as I;
+    let fk = farby_karty_pocasia(t);
+    let (rp, rt) = (st.popis, st.text);
     let Some(p) = pd.udaje() else {
-        prvky_tv::pocasie(
-            k,
-            StavPocasia::Zamracene,
-            po.x + 20.0,
-            po.y + 14.0,
-            96.0,
-            t.text_druhy,
-            t.text_druhy,
-        );
-        let tx = po.x + 20.0 + 96.0 + 16.0;
-        let z1 = po.y + 24.0 + HORE * st.text.velkost;
-        k.text(texty::text(j, "pocasie.nadpis"), tx, z1, st.text, t.text);
-        let z2 = z1 - DOLE * st.text.velkost + 10.0 + HORE * p_rez.velkost;
-        let s = popis_bez_udajov(k, j, pd, po.x + po.w - 24.0 - tx, p_rez);
-        k.text(&s, tx, z2, p_rez, t.text_druhy);
+        let s = 104.0;
+        crate::ikony_pocasia::kresli(k, t, I::Zamracene, po.x + 28.0, po.y + 24.0, s);
+        let tx = po.x + 28.0 + s + 20.0;
+        let z1 = po.y + 34.0 + HORE * st.nadpis.velkost;
+        k.text(texty::text(j, "pocasie.nadpis"), tx, z1, st.nadpis, fk.text);
+        let z2 = z1 - DOLE * st.nadpis.velkost + 10.0 + HORE * rp.velkost;
+        let s = popis_bez_udajov(k, j, pd, po.x + po.w - 28.0 - tx, rp);
+        k.text(&s, tx, z2, rp, fk.text_druhy);
         return;
     };
-    let plocha = t.plocha;
-    let (x0, w) = (po.x + 32.0, po.w - 64.0);
-    // teraz: symbol; teplota a stav; obec a vietor; pocitová a zrážky (riadky, ktoré nie sú, vypadnú)
-    let s_teraz = 104.0;
-    prvky_tv::pocasie_farebne(k, t, p.stav, po.x + 20.0, po.y + 14.0, s_teraz);
-    let tx = po.x + 20.0 + s_teraz + 16.0;
-    let koniec = po.x + po.w - 24.0;
-    let z1 = po.y + 20.0 + HORE * st.text.velkost;
-    let x1 = k.cisla(
-        &texty::teplota(p.teplota_c),
-        tx,
-        z1,
-        st.text,
-        prvky_tv::farba_teploty(t, p.teplota_c, plocha),
-    );
-    let stav = crate::s3::detail::skrat(k, texty::stav_pocasia(j, p.stav), koniec - x1 - 16.0, p_rez);
-    k.text(&stav, x1 + 16.0, z1, p_rez, t.text_druhy);
-    let mut dole = (po.y + 14.0 + s_teraz).max(z1 - DOLE * st.text.velkost);
-    let mut z = z1 - DOLE * st.text.velkost;
-    // riadok pod teplotou: spodok predošlého `z` → spodok nového (prázdne nič)
-    let riadok_teraz = |k: &mut Kreslic, casti: &[String], z: f32| -> f32 {
-        if casti.is_empty() {
-            return z;
+    let ro = rozlozenie_pocasia(k, st, p, po, dni);
+    let v_strede = |o: Obdlznik, r: Rez| zakladna_v_strede(o.y, o.h, r);
+    let ikm = mala_ikona(rp);
+    // hlavička: obec mätovo, vpravo východ a západ slnka
+    let obec = crate::s3::detail::skrat(k, &p.obec, ro.obec.w, rp);
+    k.text(&obec, ro.obec.x, v_strede(ro.hlavicka, rp), rp, fk.akcent);
+    if let (Some(s), Some(v), Some(z)) = (ro.slnko, &p.vychod, &p.zapad) {
+        let yi = s.y + (s.h - ikm) / 2.0;
+        let mut x = s.x;
+        for (i, c) in [(I::VychodSlnka, v), (I::ZapadSlnka, z)] {
+            crate::ikony_pocasia::kresli(k, t, i, x, yi, ikm);
+            x = k.cisla(c, x + ikm + 4.0, v_strede(s, rp), rp, fk.text_druhy) + 20.0;
         }
-        let zz = z + 6.0 + HORE * p_rez.velkost;
-        let s = crate::s3::detail::skrat(k, &casti.join(" · "), koniec - tx, p_rez);
-        k.text(&s, tx, zz, p_rez, t.text_druhy);
-        zz - DOLE * p_rez.velkost
+    }
+    // dnes: ikona a teplota
+    let ik = crate::ikony_pocasia::ikona(p.kod, p.stav, p.je_den);
+    let o = ro.ikona_dnes;
+    crate::ikony_pocasia::kresli(k, t, ik, o.x, o.y, o.w);
+    let rtd = rez_teploty_dnes(st);
+    let te = ro.teplota;
+    k.cisla(
+        &texty::teplota(p.teplota_c),
+        te.x,
+        v_strede(te, rtd),
+        rtd,
+        prvky_tv::farba_teploty(t, p.teplota_c, fk.plocha),
+    );
+    // stĺpec vedľa teploty: popis, pocitová, vietor a zrážky (čo sa nezmestí, vypadne)
+    let td = ro.text_dnes;
+    let popis = match texty::popis_ikony(j, ik) {
+        "" => texty::stav_pocasia(j, p.stav),
+        s => s,
     };
-    let mut r2 = vec![p.obec.clone()];
-    if let Some(v) = p.vietor_kmh {
-        r2.push(texty::text_s(j, "pocasie.vietor", &[("v", &v.to_string())]));
-    }
-    z = riadok_teraz(k, &r2, z);
-    dole = dole.max(z);
-    let mut r3 = Vec::new();
+    let z1 = td.y + HORE * rt.velkost;
+    let popis = crate::s3::detail::skrat(k, popis, td.w, rt);
+    k.text(&popis, td.x, z1, rt, fk.text);
+    let z2 = z1 - DOLE * rt.velkost + 2.0 + HORE * rp.velkost;
+    let mut x = td.x;
     if let Some(pc) = p.pocitova_c {
-        r3.push(texty::text_s(j, "pocasie.pocitovo", &[("t", &texty::teplota(pc))]));
+        let s = texty::text_s(j, "pocasie.pocitovo", &[("t", &texty::teplota(pc))]);
+        if k.sirka(&s, rp) <= td.w {
+            x = k.text(&s, td.x, z2, rp, fk.text_druhy) + 18.0;
+        }
     }
-    let z_pred = z;
-    z = riadok_teraz(k, &r3, z);
-    dole = dole.max(z);
-    // zrážky: modrá kvapka (farba dažďa symbolov) a „0,2 mm“ za pocitovou teplotou, keď sa zmestia
+    // vietor a zrážky: vlastný riadok, alebo za pocitovou teplotou (keď na tretí nie je miesto)
+    let z3 = if ro.treti_riadok {
+        x = td.x;
+        z2 - DOLE * rp.velkost + 2.0 + HORE * rp.velkost
+    } else {
+        z2
+    };
+    let yi = z3 - rp.velkost * 0.55 - ikm / 2.0;
+    let mut casti: Vec<(I, String)> = Vec::new();
+    if let Some(v) = p.vietor_kmh {
+        casti.push((I::Vietor, format!("{v} km/h")));
+    }
     if let Some(mm) = p.zrazky_mm {
         let mm =
             texty::text_s(j, "pocasie.zrazky", &[("mm", &orchidea_lokalizacia::cislo(f64::from(mm), 1, j))]);
-        let zz = if r3.is_empty() { z_pred + 6.0 + HORE * p_rez.velkost } else { z + DOLE * p_rez.velkost };
-        let x = if r3.is_empty() { tx } else { tx + k.sirka(&r3.join(" · "), p_rez) + 20.0 };
-        let kv = p_rez.velkost;
-        if x + kv * 0.8 + 8.0 + k.sirka(&mm, p_rez) <= koniec {
-            let f = prvky_tv::farby_pocasia(t).dazd;
-            let (cx, cy) = (x + kv * 0.4, zz - kv * 0.35);
-            k.kruh(cx, cy, kv * 0.32, f);
-            k.mnohouholnik(
-                &[(cx - kv * 0.3, cy - kv * 0.1), (cx, cy - kv * 0.75), (cx + kv * 0.3, cy - kv * 0.1)],
-                f,
-            );
-            k.text(&mm, x + kv * 0.8 + 8.0, zz, p_rez, t.text_druhy);
-            if r3.is_empty() {
-                dole = dole.max(zz - DOLE * p_rez.velkost);
+        casti.push((I::Zrazky, mm));
+    }
+    let zaciatok = x;
+    for (i, (ic, s)) in casti.iter().enumerate() {
+        let medzera = if i == 0 || x == zaciatok { 0.0 } else { 18.0 };
+        if x + medzera + ikm + 2.0 + k.sirka(s, rp) > td.x + td.w {
+            break;
+        }
+        x += medzera;
+        crate::ikony_pocasia::kresli(k, t, *ic, x - 4.0, yi, ikm);
+        x = k.text(s, x + ikm - 2.0, z3, rp, fk.text_druhy);
+    }
+    // tenká deliaca čiara – mätová, slabnúca do strán
+    let (xc0, wc) = (ro.vnutro.x, ro.vnutro.w);
+    for (od, do_, a) in
+        [(0.0, 0.12, 25.0), (0.12, 0.3, 50.0), (0.3, 0.7, 80.0), (0.7, 0.88, 50.0), (0.88, 1.0, 25.0)]
+    {
+        k.obdlznik_a(xc0 + wc * od, ro.ciara_y - 1.0, wc * (do_ - od), 2.0, 0.0, fk.akcent, a);
+    }
+    // dni
+    for ((stlpec, ik_o, tep), d) in ro.dni.iter().zip(&p.predpoved) {
+        let den = texty::den_kratko(j, d.den_v_tyzdni);
+        k.text_v_strede(den, stlpec.x, stlpec.w, stlpec.y + HORE * rp.velkost, rp, fk.text_druhy);
+        let ic = crate::ikony_pocasia::ikona(d.kod, d.stav, Some(true));
+        crate::ikony_pocasia::kresli(k, t, ic, ik_o.x, ik_o.y, ik_o.w);
+        let (tmax, tmin) = (texty::stupne(d.max_c), texty::stupne(d.min_c));
+        let fmax = prvky_tv::farba_teploty(t, d.max_c, fk.plocha);
+        if ro.teploty_pod_sebou {
+            // pri teplotách vedľa ikony zarovnané vľavo, pod ikonou na stred
+            let vedla = tep.y < ik_o.y + ik_o.h;
+            let z_max = tep.y + HORE * rp.velkost;
+            let z_min = z_max - DOLE * rp.velkost + HORE * rp.velkost;
+            if vedla {
+                k.cisla(&tmax, tep.x, z_max, rp, fmax);
+                k.cisla(&tmin, tep.x, z_min, rp, fk.text_druhy);
+            } else {
+                let c = |k: &Kreslic, s: &str| tep.x + (tep.w - k.sirka_cisel(s, rp)) / 2.0;
+                let (xa, xb) = (c(k, &tmax), c(k, &tmin));
+                k.cisla(&tmax, xa, z_max, rp, fmax);
+                k.cisla(&tmin, xb, z_min, rp, fk.text_druhy);
             }
+        } else {
+            let sw = sirka_teplot(k, d, rp);
+            let xa = tep.x + (tep.w - sw) / 2.0;
+            let x2 = k.cisla(&tmax, xa, tep.y + HORE * rp.velkost, rp, fmax) + rp.velkost * 0.6;
+            k.cisla(&tmin, x2, tep.y + HORE * rp.velkost, rp, fk.text_druhy);
         }
     }
-    // zdroj údajov (CC BY 4.0) – najmenší rez systému pri spodnom okraji
-    let zdroj = st.rok_karty();
-    let z_zdroja = po.y + po.h - 14.0 + DOLE * zdroj.velkost;
-    k.text(texty::text(j, "pocasie.zdroj_kratko"), x0, z_zdroja, zdroj, t.text_druhy);
-    let dostupne = z_zdroja - HORE * zdroj.velkost - 8.0;
-    // hodiny a dni: symboly tak veľké, ako dovolí výška panela (36–56 bodov); keď sa nezmestia ani najmenšie, najprv
-    // vypadnú hodiny
-    let rd = riadok(p_rez);
-    let y = dole + 10.0;
-    let medzera = 12.0;
-    // hodiny a dni: symbol a pod ním jeden riadok (čas či deň tlmene, teplota podľa hodnoty); symboly tak veľké, ako
-    // dovolí výška panela (36–64 bodov); keď sa nezmestia ani najmenšie, najprv vypadnú hodiny
-    let s_oba = (dostupne - y - 2.0 * rd - 4.0 - medzera) / 2.0;
-    let (dnes, cas) = teraz;
-    let kluc = |d: (u16, u8, u8), h: u8| (d.0, d.1, d.2, h);
-    let od = p
-        .hodiny
-        .iter()
-        .position(|h| kluc(h.datum, h.hodina) > kluc((dnes.rok, dnes.mesiac, dnes.den), cas.hodina));
-    let hodiny: Vec<_> = od.map_or_else(Vec::new, |i| p.hodiny[i..].iter().step_by(3).take(4).collect());
-    let mut y = y;
-    // hodina: symbol, vpravo od neho teplota (v strede symbolu), pod ním čas
-    let s_den = if !hodiny.is_empty() && s_oba >= 36.0 {
-        let s = s_oba.min(64.0).floor();
-        let sw = w / 4.0;
-        for (i, h) in hodiny.iter().enumerate() {
-            let x = x0 + i as f32 * sw;
-            prvky_tv::pocasie_farebne(k, t, h.stav, x - 4.0, y, s);
-            let f = prvky_tv::farba_teploty(t, h.teplota_c, plocha);
-            k.cisla(&texty::stupne(h.teplota_c), x + s + 2.0, zakladna_v_strede(y, s, p_rez), p_rez, f);
-            let zt = y + s + 2.0 + HORE * p_rez.velkost;
-            k.cisla(&orchidea_lokalizacia::datum::cas(h.hodina, 0), x, zt, p_rez, t.text_druhy);
-        }
-        y += s + 2.0 + rd + medzera;
-        s
-    } else {
-        (dostupne - y - rd - 2.0).min(64.0).floor()
-    };
-    // deň: symbol a vpravo od neho najvyššia teplota (podľa hodnoty); pod symbolom deň a za ním najnižšia teplota;
-    // stĺpce podľa najširšieho textu (5–6, koľko sa zmestí)
-    if p.predpoved.is_empty() || s_den < 36.0 {
-        return;
-    }
-    let sirky = |d: &crate::udalosti::DenPredpovede| {
-        let w_dna = k.sirka(texty::den_kratko(j, d.den_v_tyzdni), p_rez);
-        let w_max = k.sirka_cisel(&texty::stupne(d.max_c), p_rez);
-        let w_min = k.sirka_cisel(&texty::stupne(d.min_c), p_rez);
-        (w_dna, w_max, w_min)
-    };
-    let potrebne = p
-        .predpoved
-        .iter()
-        .take(6)
-        .map(|d| {
-            let (w_dna, w_max, w_min) = sirky(d);
-            (s_den + 2.0 + w_max).max(w_dna + 8.0 + w_min) + 12.0
-        })
-        .fold(0.0, f32::max);
-    let n = ((w / potrebne).floor() as usize).clamp(1, 6).min(p.predpoved.len());
-    let cw = w / n as f32;
-    for (i, d) in p.predpoved.iter().take(n).enumerate() {
-        let x = x0 + i as f32 * cw;
-        prvky_tv::pocasie_farebne(k, t, d.stav, x - 4.0, y, s_den);
-        let f = prvky_tv::farba_teploty(t, d.max_c, plocha);
-        k.cisla(&texty::stupne(d.max_c), x + s_den + 2.0, zakladna_v_strede(y, s_den, p_rez), p_rez, f);
-        let zt = y + s_den + 2.0 + HORE * p_rez.velkost;
-        let x1 = k.text(texty::den_kratko(j, d.den_v_tyzdni), x, zt, p_rez, t.text_druhy) + 8.0;
-        k.cisla(&texty::stupne(d.min_c), x1.max(x + s_den + 2.0), zt, p_rez, t.text_druhy);
-    }
+    // zdroj údajov (CC BY 4.0)
+    let rz = st.rok_karty();
+    k.text(
+        texty::text(j, "pocasie.zdroj_kratko"),
+        ro.zdroj.x,
+        ro.zdroj.y + HORE * rz.velkost,
+        rz,
+        fk.text_druhy,
+    );
 }
 
 /// Čas „20:45“ (24-hodinový vo všetkých jazykoch).

@@ -92,6 +92,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         // H340: server médií hneď po štarte – pri plných údajoch zapnuté a s menom S3
         s3_po_starte: plne,
         meno_s3: plne.then(|| "Kino".to_string()),
+        // H383: počet dní počasia na Domove
+        dni_pocasia: 3,
         // H357: riadok „Hlásenia chýb“ len v obraze u používateľa – v skúške H357
         hlasenia_von: None,
         // H376: riadok „Vypnúť krabičku“ – v skúške H376
@@ -192,6 +194,8 @@ fn pohyb_vyber_a_prikazy() {
             R::OkrajeTv,
             R::Televizor,
             R::VzhladObdobia,
+            // H383: počet dní počasia na Domove
+            R::DniPocasia,
             R::VystupZvuku,
             R::SetricDruh,
             R::SetricPo,
@@ -764,7 +768,9 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     };
     let u02 = UdajeSystemu { setric: nocna, ostrost_4k: None, ..udaje(true) };
     let mut n = NastaveniaSystemu::nove(st, u02.clone());
-    assert_eq!(n.stlpcov(), 2, "02: dva stĺpce");
+    // H383: s riadkom „Počasie na Domove“ tri stĺpce – všetko ostáva na jednej obrazovke bez posunu
+    let posledny = n.stlpcov() - 1;
+    assert!((2..=3).contains(&n.stlpcov()), "02: dva alebo tri stĺpce, nie {}", n.stlpcov());
     let jazyk = n.obdlznik_riadku(R::Jazyk).unwrap();
     k(&mut n, Kluc::Koniec);
     assert_eq!(n.zameranie(), Some(R::Teplota));
@@ -775,8 +781,14 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli.is_some());
     let z = n.zameranie().unwrap();
     assert_eq!(n.stlpec_riadku(z), Some(1), "{z:?}");
+    for _ in 1..posledny {
+        k(&mut n, Kluc::Vpravo);
+    }
+    assert_eq!(n.stlpec_riadku(n.zameranie().unwrap()), Some(posledny));
     assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None, "vpravo už nie je stĺpec");
-    k(&mut n, Kluc::Vlavo);
+    for _ in 0..posledny {
+        k(&mut n, Kluc::Vlavo);
+    }
     assert_eq!(n.zameranie(), Some(R::Jazyk));
     assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
     // dole z posledného riadka prvého stĺpca na prvý riadok druhého
@@ -800,7 +812,10 @@ fn h170_husta_stupnica_a_dva_stlpce() {
         m.iter().any(|x| x.co.starts_with("Najväčšie") && x.x >= druhy.x - 8.0),
         "voľby vo výbere vpravo"
     );
-    assert!(!m.iter().any(|x| x.co == "Teplota procesora"), "druhý stĺpec pod výberom sa nekreslí");
+    // druhý stĺpec pod výberom sa nekreslí (pri dvoch stĺpcoch aj posledný riadok – Teplota procesora)
+    if posledny == 1 {
+        assert!(!m.iter().any(|x| x.co == "Teplota procesora"), "druhý stĺpec pod výberom sa nekreslí");
+    }
     // d2 kontroly H179: výber pri riadku v ľavom stĺpci (vpravo od neho) zatvára ◀, ▶ nič
     assert_eq!(v.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None);
     assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
@@ -809,7 +824,7 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     // pri riadku v pravom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
     let mut w = NastaveniaSystemu::nove(st, u02.clone());
     na(&mut w, R::ApiTmdb);
-    assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(1));
+    assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(posledny));
     k(&mut w, Kluc::Ok);
     assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
     assert_eq!(w.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
@@ -1491,4 +1506,36 @@ fn h364_texty_bez_anonymne() {
         }
     }
     assert_eq!(orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.hlasenia_von.vypnute"), "vypnuté");
+}
+
+/// **H383 (vlastník 23. 12.):** „Počasie na Domove“ – 3 dni / 5 dní / 7 dní v skupine Obraz pod vzhľadom obdobia,
+/// predvolené 3; výber → príkaz pre hostiteľa (uloží ho a dá Domovu).
+#[test]
+fn h383_dni_pocasia() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut n = NastaveniaSystemu::nove(st, udaje(true));
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::DniPocasia).expect("riadok Počasie na Domove");
+    assert_eq!(r[i - 1], RiadokSystemu::VzhladObdobia);
+    assert_eq!(n.udaje().dni_pocasia, 3, "predvolené 3 dni");
+    for (j, nazov) in
+        [(Jazyk::Sk, "Počasie na Domove"), (Jazyk::Cs, "Počasí na Domově"), (Jazyk::En, "Weather on Home")]
+    {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.dni_pocasia"), nazov);
+    }
+    na(&mut n, RiadokSystemu::DniPocasia);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::DniPocasia(7)));
+    assert_eq!(n.udaje().dni_pocasia, 7);
+    // nakreslí sa vo všetkých jazykoch a pri každej voľbe
+    for j in Jazyk::VSETKY {
+        for d in [3u8, 5, 7] {
+            let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, dni_pocasia: d, ..udaje(true) });
+            na(&mut m, RiadokSystemu::DniPocasia);
+            let _ = m.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+        }
+    }
 }
