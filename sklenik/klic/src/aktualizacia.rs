@@ -768,6 +768,8 @@ pub fn zacni_skusku() {
                 "aktualizácia (R264): verzia {verzia} sa do 15 min nepotvrdila (zberač neodpovedal alebo chýba \
                  posudok zdravia) – reštart (štartér ju skúsi znova alebo vráti predošlú)"
             ));
+            // H405 (24. 12.): čierna skrinka pred reštartom (ako riadený reštart H196) – chyby od posledného zápisu sa nestratia
+            crate::cierna_skrinka::zapis_hned();
             std::thread::sleep(Duration::from_secs(2));
             // H396: s poistkou (strážny časovač 3 s, sysrq) – nie 15 s čakania na hardvér
             let _ = crate::strazca_zivota::restartuj("skuska_verzie");
@@ -828,6 +830,8 @@ fn vrat_verziu(verzia: String, dovod: String, kto: &'static str) {
                 "aktualizácia ({kto}): verzia {verzia} sa nedá označiť ako zlyhaná – {e} ({dovod})"
             ));
         }
+        // H405 (24. 12.): čierna skrinka pred reštartom (ako riadený reštart H196) – chyby od posledného zápisu sa nestratia
+        crate::cierna_skrinka::zapis_hned();
         // hlásenie odíde pred reštartom (najviac 3 s)
         let od = Instant::now();
         while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
