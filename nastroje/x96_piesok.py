@@ -110,6 +110,10 @@ def main() -> int:
     for vzor in ("saveenv", "env save", "mmc write", "usb write", "fatrm", "erase"):
         over(vzor not in st, f"servisný súbor bez {vzor}", f"servisný súbor obsahuje {vzor}")
 
+    # H407 oprava: skutočný skript jadra A/B (H262) – nastavuje vlastné premenné (skl_pokus …) a nesmie prepísať
+    # makrá príkazu štartu (kontrola Fable 24. 12.: náhradný skript chybu zakryl)
+    jadro_cmd = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(servis)), "jadro.cmd"))
+    skutocny_jadro = "".join(r for r in open(jadro_cmd, encoding="utf-8") if not r.startswith("#"))
     dir_ = tempfile.mkdtemp(prefix="x96-piesok-")
     os.chdir(dir_)
 
@@ -122,7 +126,7 @@ def main() -> int:
     spusti(dtc, "-I", "dts", "-O", "dtb", "-o", "piesok.dtb", "piesok.dts")
 
     # skript jadra A/B (H262) – v skúške len ohlási, odkiaľ ho príkaz štartu spustil
-    open("jadro.txt", "w").write("echo T-JADRO ${skl_if} ${skl_cis}\n")
+    open("jadro.txt", "w").write("echo T-JADRO ${skl_if} ${skl_cis}\n" + skutocny_jadro)
     spusti(mkimage, "-C", "none", "-A", "arm64", "-T", "script", "-n", "skuska", "-d", "jadro.txt", "jadro.scr")
     jadro_scr = open("jadro.scr", "rb").read()
     image = bytes((i * 7 + 3) & 0xFF for i in range(1 << 20))  # „jadro“ 1 MiB

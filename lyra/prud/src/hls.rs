@@ -1630,7 +1630,8 @@ fn typ_segmentov(m: &MedialnyZoznam) -> &'static str {
 /// s menom a heslom poskytovateľa), najviac 160 znakov.
 fn dovod_bez_adries(e: &Chyba) -> String {
     let t = e.to_string();
-    let rez = ["„", "://", "http", "?", "@"].iter().filter_map(|z| t.find(z)).min();
+    // kontrola Fable 24. 12.: aj pred prvou lomkou – relatívna cesta zoznamu (napr. /hls/<meno>/<heslo>/…) nesmie do denníka
+    let rez = ["„", "://", "http", "?", "@", "/"].iter().filter_map(|z| t.find(z)).min();
     let t = match rez {
         Some(i) => format!("{}…", t[..i].trim_end()),
         None => t,

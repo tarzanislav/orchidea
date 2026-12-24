@@ -1140,7 +1140,7 @@ jobs:
           # orchidea-servis.txt číta len z USB kľúča
           b=$(tr '\0' '\n' < "$x" | grep -a '^bootcmd=echo; echo SKLENIK' || true)
           echo "bootcmd v u-boot.ext: ${#b} znakov"
-          for t in 'mmc dev 1 0 ${skl_m}' 'sysboot mmc 1:1 any' 'mw.l 0xffe05000 ${skl_c}' 'setenv skl_m 0; setenv skl_c 268; run skl_pokus' \
+          for t in 'mmc dev 1 0 ${skl_m}' 'sysboot mmc 1:1 any' 'mw.l 0xffe05000 ${skl_c}' 'setenv skl_m 0; setenv skl_c 268; run skl_skus' \
                    'fatload usb ${d} ${scriptaddr} orchidea-servis.txt' 'env import -t -r ${scriptaddr} ${filesize} skl_servis'; do
             grep -qF -- "$t" <<< "$b" || { echo "u-boot.ext X96: bootcmd bez „$t“ (H407)"; exit 1; }
           done
