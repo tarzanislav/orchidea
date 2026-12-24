@@ -1114,6 +1114,9 @@ jobs:
           grep -aq "amlogic/meson-sm1-x96-air-gbit.dtb" "$x"
           grep -aq "SKLENIK: hladam system na USB" "$x"
           grep -aq "extlinux/x96.conf" "$x"
+          # H402: karta microSD je v tomto U-Boote mmc 1 (radic SDIO Wi-Fi je mmc 0) – hľadá sa najprv mmc 1
+          grep -aqF 'for m in 1 0; do if fatload mmc ${m}:1' "$x" && grep -aqF 'sysboot mmc ${m}:1 any' "$x" \
+            || { echo "u-boot.ext X96 nehľadá kartu na mmc 1 (H402)"; exit 1; }
           # H262: háčik skriptu jadra A/B v u-boot.ext (C4 – kontrola .config pri zostavení) a skript sám
           grep -aq "amlogic/jadro.scr" "$x"
           j=uboot-vystup/jadro.scr
