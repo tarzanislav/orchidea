@@ -51,8 +51,11 @@ pub struct OtvorenyPlan {
     prijimac: Option<Receiver<Ovladanie>>,
     /// H169: rozpoznaný kontajner priameho prúdu (prvé bajty), kým sa otvára
     kontajner: Arc<std::sync::OnceLock<&'static str>>,
-    /// **H395:** opis prvej odpovede, z ktorej sa zdroj neotvoril (ovládanie nie je) – riadok `FILM_ZDROJ` aj tak
-    bez_zdroja: Arc<std::sync::OnceLock<String>>,
+    /// **H395:** opis prvej odpovede, z ktorej sa zdroj neotvoril (ovládanie nie je) – riadok `FILM_ZDROJ` aj tak;
+    /// **H406:** a polia `typ=… presmerovane=…` tej odpovede
+    bez_zdroja: Arc<std::sync::OnceLock<(String, String)>>,
+    /// **H406:** prípona cesty adresy (bez bodky, bez query) – do riadka `FILM_ZDROJ` (`pripona=mkv|-`)
+    pripona: Option<String>,
 }
 
 impl OtvorenyPlan {
@@ -74,13 +77,22 @@ impl OtvorenyPlan {
     /// **H395 [F] (čierna skrinka X96 23. 12. 18:45–18:51: riadok chýbal):** pri prvej odpovedi bez dĺžky sa zdroj
     /// predtým neotvoril, ovládanie nevzniklo a riadok nešiel. Teraz ide aj vtedy (`dlzka=nie chunked=ano|nie`) –
     /// z opisu odpovede, ak zdroj nevznikol.
+    ///
+    /// **H406 (X96 24. 12.: filmy IPTV `kontajner=?` po 0,6 s):** na koniec riadka `pripona=<prípona cesty|->` (bez
+    /// bodky – filter čiernej skrinky mení slová končiace `.m3u8` na ‹súbor›), `typ=<prvé slovo Content-Type|->` a
+    /// `presmerovane=ano|nie`. Doterajšia časť riadka (`prva_odpoved=… kontajner=…`) ostáva v tom istom tvare.
     pub fn riadok_zdroja(&mut self) -> Option<String> {
         let k = self.kontajner.get().copied().unwrap_or("?").replace(' ', "_");
+        let p = self.pripona.clone().unwrap_or_else(|| "-".into());
         if let Some(o) = self.ovladanie() {
-            return Some(format!("FILM_ZDROJ {} kontajner={k}", o.opis_zdroja()));
+            return Some(format!(
+                "FILM_ZDROJ {} kontajner={k} pripona={p} {}",
+                o.opis_zdroja(),
+                o.polia_prvej_odpovede()
+            ));
         }
-        let o = self.bez_zdroja.get()?;
-        Some(format!("FILM_ZDROJ {o} kontajner={k}"))
+        let (o, polia) = self.bez_zdroja.get()?;
+        Some(format!("FILM_ZDROJ {o} kontajner={k} pripona={p} {polia}"))
     }
 
     /// **H169 (bod 15 vlastníka 9. 12. – „otvorenie trvá dlhšie ako 60 s“ bez riadka FILM):** čo otváranie doteraz
@@ -160,6 +172,7 @@ pub fn otvor_ulohu_so_zvukom(
             prijimac: None,
             kontajner: Arc::default(),
             bez_zdroja: Arc::default(),
+            pripona: pripona_adresy(&u.adresa),
         });
     }
     let otvarac = Arc::new(OtvaracHttp::novy(&u.adresa, overenie)?);
@@ -176,7 +189,7 @@ pub fn otvor_ulohu_so_zvukom(
     // H403: podpis prvých bajtov tela (len pri nerozpoznanom kontajneri do FILM_CHYBA) – čo server naozaj poslal
     let zaciatok_otvarania: Arc<std::sync::OnceLock<String>> = Arc::default();
     let zac = zaciatok_otvarania.clone();
-    let bez_zdroja: Arc<std::sync::OnceLock<String>> = Arc::default();
+    let bez_zdroja: Arc<std::sync::OnceLock<(String, String)>> = Arc::default();
     let bez = bez_zdroja.clone();
     let vybrany = u
         .popis
@@ -189,8 +202,10 @@ pub fn otvor_ulohu_so_zvukom(
             Otvorenie::Rozsah(z) => {
                 let ovl = z.ovladanie();
                 let _ = tx.send(ovl.clone());
-                // H169: kontajner z prvých bajtov (blok je už v pamäti zdroja) – pre hlásenie pomalého otvárania
-                let mut d = [0u8; 64];
+                // H169: kontajner z prvých bajtov (blok je už v pamäti zdroja) – pre hlásenie pomalého otvárania.
+                // H406: 1024 B (ako `kontajner::otvor`) – MPEG-TS sa rozpozná až z viacerých paketov po 188 B, zo 64 B
+                // nie; do denníka z nich ide aj tak len hrubý druh a 8 B ([`podpis_zaciatku`])
+                let mut d = [0u8; 1024];
                 match orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
                     Ok(n) => {
                         let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
@@ -209,7 +224,7 @@ pub fn otvor_ulohu_so_zvukom(
                     if meno == "?" {
                         // H403: telo nie je známy kontajner (stránka chyby, zoznam HLS, AVI …) – nie „index na konci“
                         Chyba::Chybajuce(format!(
-                            "server neposlal film v známom kontajneri ({} dlzka={}) – {e}",
+                            "{NEZNAMY_KONTAJNER} ({} dlzka={}) – {e}",
                             zac.get().map(String::as_str).unwrap_or("druh=? zaciatok=-"),
                             if ovl.dlzka_znama() { "ano" } else { "nie" }
                         ))
@@ -240,7 +255,10 @@ pub fn otvor_ulohu_so_zvukom(
             // H381: 200 so známou dĺžkou už hrá ([`CitanieOdPozicie`]); H395: aj bez dĺžky (`bez_dlzky`) – sem už len
             // nečakaná odpoveď (riadok FILM_ZDROJ z jej opisu)
             Otvorenie::BezRozsahu(o) => {
-                let _ = bez.set(crate::rozsah::opis_odpovede(&o));
+                let _ = bez.set((
+                    crate::rozsah::opis_odpovede(&o),
+                    crate::rozsah::polia_odpovede(o.typ_obsahu.as_deref(), o.presmerovane),
+                ));
                 Err(Chyba::Chybajuce(format!(
                     "S3: priamy prúd bez dĺžky súboru a bez čítania od pozície (stav {}, accept_ranges={})",
                     o.stav,
@@ -257,7 +275,99 @@ pub fn otvor_ulohu_so_zvukom(
         prijimac: Some(rx),
         kontajner: kontajner_otvarania,
         bez_zdroja,
+        pripona: pripona_adresy(&u.adresa),
     })
+}
+
+// ------------------------------------------------------------------ H406: filmy a diely IPTV (Xtream VOD) – HLS
+
+/// **H406:** začiatok textu chyby, keď telo priameho prúdu nie je známy kontajner (za ním v zátvorke
+/// [`podpis_zaciatku`] – `druh=… zaciatok=…`). Podľa neho hostiteľ rozhodne o pokuse navyše ([`poistka_vod`]).
+pub const NEZNAMY_KONTAJNER: &str = "server neposlal film v známom kontajneri";
+
+/// **H406:** prípona poslednej časti cesty adresy (bez query a fragmentu, RFC 3986 §3.3), malými písmenami, bez bodky;
+/// len 1 až 8 písmen a číslic (`mp4`, `mkv`, `m3u8`) – iný text `None`. Do denníka smie (nič o človeku nepovie).
+pub fn pripona_adresy(adresa: &str) -> Option<String> {
+    let (_, meno) = posledna_cast(adresa)?;
+    let (zaklad, p) = meno.rsplit_once('.')?;
+    (!zaklad.is_empty() && (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| p.to_ascii_lowercase())
+}
+
+/// **H406:** adresa je podľa prípony zoznam HLS (`.m3u8`, `.m3u` – RFC 8216 §4) – film a diel IPTV sa potom otvorí ako
+/// HLS hneď, bez pokusu o priamy prúd.
+pub fn je_adresa_hls(adresa: &str) -> bool {
+    matches!(pripona_adresy(adresa).as_deref(), Some("m3u8" | "m3u"))
+}
+
+/// **H406:** tá istá adresa s inou príponou poslednej časti cesty (`/movie/…/42.mkv?x` → `/movie/…/42.m3u8?x`); časť
+/// bez prípony ju dostane. Query a fragment ostanú. Adresa bez cesty → `None`.
+pub fn adresa_s_priponou(adresa: &str, pripona: &str) -> Option<String> {
+    let a = adresa.trim();
+    let (koniec_cesty, meno) = posledna_cast(a)?;
+    let zaklad = match meno.rsplit_once('.') {
+        Some((z, _)) if !z.is_empty() => z,
+        _ => meno,
+    };
+    let zac_mena = koniec_cesty - meno.len();
+    Some(format!("{}{zaklad}.{pripona}{}", &a[..zac_mena], &a[koniec_cesty..]))
+}
+
+/// Koniec cesty (index pred `?`/`#`) a posledná neprázdna časť cesty za `/` (za autoritou `//…`).
+fn posledna_cast(a: &str) -> Option<(usize, &str)> {
+    let koniec = a.find(['?', '#']).unwrap_or(a.len());
+    let cesta = &a[..koniec];
+    let zac = cesta.find("://").map_or(0, |i| i + 3);
+    let lomka = zac + cesta[zac..].find('/')?;
+    let posledna = lomka + cesta[lomka..].rfind('/')?;
+    let meno = &cesta[posledna + 1..];
+    (!meno.is_empty()).then_some((koniec, meno))
+}
+
+/// **H406:** pokus navyše pri filme alebo dieli IPTV, ktorého priamy prúd skončil nerozpoznaným kontajnerom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PokusVod {
+    /// telo bolo zoznam HLS (`#EXTM3U`, aj po BOM a medzerách) – tá istá adresa ako HLS
+    ObsahHls,
+    /// telo bolo niečo iné (prázdne, krátka stránka, JSON …) – tá istá adresa s príponou `.m3u8` ako HLS
+    PriponaM3u8,
+}
+
+impl PokusVod {
+    /// Slovo do denníka (`pokus=obsah_hls|pripona_m3u8`).
+    pub fn slovo(self) -> &'static str {
+        match self {
+            PokusVod::ObsahHls => "obsah_hls",
+            PokusVod::PriponaM3u8 => "pripona_m3u8",
+        }
+    }
+
+    /// Úloha podľa zapamätanej cesty zdroja (H406 – úspešný pokus platí pre ďalšie filmy zdroja do konca behu).
+    pub fn uplatni(self, u: &UlohaS3) -> Option<UlohaS3> {
+        let mut n = u.clone();
+        n.hls = true;
+        if self == PokusVod::PriponaM3u8 {
+            n.adresa = adresa_s_priponou(&u.adresa, "m3u8")?;
+        }
+        Some(n)
+    }
+}
+
+/// **H406 – poistka filmu IPTV (Xtream VOD):** priamy prúd bez servera S3 skončil textom chyby [`NEZNAMY_KONTAJNER`]
+/// (X96 24. 12.: `kontajner=?` po 0,6 s, živé stanice toho poskytovateľa sú len HLS). Telo `druh=hls` → tá istá
+/// adresa ako HLS ([`PokusVod::ObsahHls`]); inak tá istá adresa s príponou `.m3u8` ako HLS
+/// ([`PokusVod::PriponaM3u8`]). Úloha HLS, úloha servera S3 a iná chyba → `None`. Volajúci (hostiteľ) skúsi **najviac
+/// jeden** pokus na film – druhý beh je HLS, takže by poistka aj tak nič nevrátila (žiadne opakovanie dookola).
+pub fn poistka_vod(u: &UlohaS3, chyba: &str) -> Option<(UlohaS3, PokusVod)> {
+    if u.hls || !u.bez_servera {
+        return None;
+    }
+    let za = chyba.split_once(NEZNAMY_KONTAJNER)?.1;
+    let druh =
+        za.split_ascii_whitespace().next().and_then(|w| w.trim_start_matches('(').strip_prefix("druh="));
+    let pokus = if druh == Some("hls") { PokusVod::ObsahHls } else { PokusVod::PriponaM3u8 };
+    let n = pokus.uplatni(u)?;
+    (pokus == PokusVod::ObsahHls || n.adresa != u.adresa).then_some((n, pokus))
 }
 
 // ------------------------------------------------------------------ úloha pre samostatný proces prehrávača
@@ -284,6 +394,7 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_TITULKY id=<id> jazyk=<text|-> nazov=<text|-> kodek=<text|-> znaky=<…|->       (0 až 32-krát)
 /// S3_ADRESA <úplná podpísaná adresa>
 /// S3_SUBOR <podpísaná adresa pôvodného súboru>                     (nepovinné, H223 – len HLS)
+/// S3_BEZ_SERVERA 1                                                (nepovinné, H406 – IPTV a doplnky)
 /// S3_KONIEC
 /// ```
 /// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …), pri obnove adresy
@@ -322,6 +433,10 @@ pub struct UlohaS3 {
     /// vložené titulky z neho číta prehrávač sám ([`crate::titulky_suboru`]), nie server. Riadok `S3_SUBOR`; ako
     /// `adresa` nikdy do výpisu.
     pub adresa_suboru: Option<String>,
+    /// **H406:** prehrávanie **bez servera S3** (film a diel IPTV, prúd doplnku) – nový plán od cieľa nikto nedá, takže
+    /// nevydarený posun HLS sa skúsi ešte raz v tom istom prúde (nie `S3_NOVA_ADRESA` a čakanie). Riadok
+    /// `S3_BEZ_SERVERA 1` len pri `true` (starý prehrávač ho preskočí).
+    pub bez_servera: bool,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -696,7 +811,7 @@ impl std::fmt::Debug for UlohaS3 {
         write!(
             f,
             "UlohaS3({}, dĺžka {:?} ms, pokračovať {:?} ms, posun prúdu {:?} ms, {} úsekov, ďalší diel {}, \
-             {} stôp zvuku, {} titulkov{})",
+             {} stôp zvuku, {} titulkov{}{})",
             if self.hls { "HLS" } else { "priamo" },
             self.dlzka_ms,
             self.pokracovat_ms,
@@ -705,7 +820,8 @@ impl std::fmt::Debug for UlohaS3 {
             self.dalsi_diel,
             self.popis.zvuk.len(),
             self.popis.titulky.len(),
-            if self.adresa_suboru.is_some() { ", pôvodný súbor" } else { "" }
+            if self.adresa_suboru.is_some() { ", pôvodný súbor" } else { "" },
+            if self.bez_servera { ", bez servera" } else { "" }
         )
     }
 }
@@ -764,6 +880,7 @@ impl UlohaS3 {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            bez_servera: false,
         })
     }
 
@@ -801,6 +918,10 @@ impl UlohaS3 {
         if let Some(a) = self.adresa_suboru.as_deref().filter(|a| self.hls && !a.trim().is_empty()) {
             writeln!(w, "S3_SUBOR {}", a.trim().replace(['\n', '\r'], ""))?;
         }
+        // H406: len bez servera (chýbajúci riadok = server S3 je, predvolené)
+        if self.bez_servera {
+            writeln!(w, "S3_BEZ_SERVERA 1")?;
+        }
         writeln!(w, "S3_KONIEC")?;
         w.flush()
     }
@@ -822,6 +943,7 @@ impl UlohaS3 {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            bez_servera: false,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -877,6 +999,9 @@ impl UlohaS3 {
                 }
                 "S3_OTAZKA" => {
                     u.pozeras_este = riadok.split_ascii_whitespace().nth(1) == Some("1");
+                }
+                "S3_BEZ_SERVERA" => {
+                    u.bez_servera = riadok.split_ascii_whitespace().nth(1) == Some("1");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 "S3_SUBOR" => {
@@ -1170,6 +1295,93 @@ mod skusky {
     }
 
     use super::*;
+
+    fn uloha_vod(adresa: &str) -> UlohaS3 {
+        UlohaS3 {
+            adresa: adresa.into(),
+            hls: je_adresa_hls(adresa),
+            dlzka_ms: None,
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+            popis: PopisUlohy::default(),
+            velkost_titulkov: 1,
+            inteligentne_titulky: true,
+            dalsi_automaticky: true,
+            pozeras_este: false,
+            adresa_suboru: None,
+            bez_servera: true,
+        }
+    }
+
+    /// H406: prípona cesty (bez query), HLS podľa prípony, výmena prípony.
+    #[test]
+    fn h406_pripona_adresy() {
+        assert_eq!(pripona_adresy("http://h:8080/movie/m/h/42.MKV?x=1.mp4").as_deref(), Some("mkv"));
+        assert_eq!(pripona_adresy("http://h/series/m/h/7.m3u8#t").as_deref(), Some("m3u8"));
+        assert_eq!(pripona_adresy("http://h/movie/m/h/42"), None);
+        assert_eq!(pripona_adresy("http://h.example.com"), None, "bodka v mene servera nie je prípona");
+        assert_eq!(pripona_adresy("http://h/a/.skryty"), None);
+        assert_eq!(pripona_adresy("http://h/a/b.dlhaaaaaaaa"), None);
+        assert!(je_adresa_hls("http://h/movie/m/h/1.m3u8?token=a"));
+        assert!(je_adresa_hls("http://h/movie/m/h/1.M3U"));
+        assert!(!je_adresa_hls("http://h/movie/m/h/1.mp4?f=x.m3u8"), "query sa nepočíta");
+        assert_eq!(
+            adresa_s_priponou("http://h:1/movie/m/h/42.mkv?a=b.c", "m3u8").as_deref(),
+            Some("http://h:1/movie/m/h/42.m3u8?a=b.c")
+        );
+        assert_eq!(
+            adresa_s_priponou("http://h/series/m/h/9", "m3u8").as_deref(),
+            Some("http://h/series/m/h/9.m3u8")
+        );
+        assert_eq!(adresa_s_priponou("http://h", "m3u8"), None);
+    }
+
+    /// H406: poistka – telo HLS → tá istá adresa ako HLS; iné telo → prípona `.m3u8`; HLS, server S3 a iná chyba
+    /// nič. Druhý beh je HLS, takže poistka na jeho chybu nič nevráti (najviac jeden pokus).
+    #[test]
+    fn h406_poistka_najviac_jeden_pokus() {
+        let u = uloha_vod("http://h/movie/m/h/42.mkv");
+        assert!(!u.hls);
+        let hls =
+            format!("FILM_CHYBA S3: S3: chýba: {NEZNAMY_KONTAJNER} (druh=hls zaciatok=2345 dlzka=nie) – x");
+        let (n, p) = poistka_vod(&u, &hls).unwrap();
+        assert_eq!(p, PokusVod::ObsahHls);
+        assert!(n.hls && n.adresa == u.adresa);
+        let ine = format!("FILM_CHYBA S3: {NEZNAMY_KONTAJNER} (druh=prazdne zaciatok=- dlzka=nie) – x");
+        let (n2, p2) = poistka_vod(&u, &ine).unwrap();
+        assert_eq!(p2, PokusVod::PriponaM3u8);
+        assert!(n2.hls);
+        assert_eq!(n2.adresa, "http://h/movie/m/h/42.m3u8");
+        // druhý beh (HLS) – už nič
+        assert_eq!(poistka_vod(&n, &hls), None);
+        assert_eq!(poistka_vod(&n2, &ine), None);
+        // iná chyba, server S3
+        assert_eq!(poistka_vod(&u, "FILM_CHYBA S3: sieť: server odpovedal 404"), None);
+        let s3 = UlohaS3 { bez_servera: false, ..u.clone() };
+        assert_eq!(poistka_vod(&s3, &hls), None);
+        // zapamätaná cesta
+        assert_eq!(PokusVod::PriponaM3u8.uplatni(&u).unwrap().adresa, "http://h/movie/m/h/42.m3u8");
+        assert_eq!(PokusVod::ObsahHls.slovo(), "obsah_hls");
+        assert_eq!(PokusVod::PriponaM3u8.slovo(), "pripona_m3u8");
+    }
+
+    /// H406: riadok `S3_BEZ_SERVERA 1` – zápis a čítanie; bez neho `false`.
+    #[test]
+    fn h406_uloha_bez_servera() {
+        let u = uloha_vod("http://h/movie/m/h/42.mkv");
+        let mut v = Vec::new();
+        u.zapis(&mut v).unwrap();
+        let t = String::from_utf8(v.clone()).unwrap();
+        assert!(t.contains("S3_BEZ_SERVERA 1\n"), "{t}");
+        assert!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().bez_servera);
+        let s3 = UlohaS3 { bez_servera: false, ..u };
+        let mut v = Vec::new();
+        s3.zapis(&mut v).unwrap();
+        assert!(!String::from_utf8(v.clone()).unwrap().contains("S3_BEZ_SERVERA"));
+        assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().bez_servera);
+    }
 
     /// **H168 (kontrola H178 D1, d5):** prepnutie zvuku súboru len pri tej istej konfigurácii kodeku (AAC LC ↔ HE-AAC
     /// = nový prehrávač); záložná stopa podľa kodeku plánu, inak predvolená dekódovateľná, nie prvá v poradí jazykov.

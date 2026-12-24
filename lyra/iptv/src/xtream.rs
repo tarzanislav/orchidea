@@ -13,6 +13,10 @@
 //! `{server}/movie/{meno}/{heslo}/{id}.{prípona}`, `{server}/series/{meno}/{heslo}/{id dielu}.{prípona}` – prípona
 //! z `container_extension`.
 //!
+//! **H406 (24. 12. 2026):** na žiadosť vlastníka sa porovnalo **správanie** verejného klienta (filmy Xtream: HLS
+//! podľa prípony a obsahu, prípona z podrobností, potom zo zoznamu) s LÝROU – len opis správania, **nič sa
+//! neprevzalo** (žiadny kód ani text). Poistka HLS je vlastná (`lyra_prud::s3::poistka_vod`).
+//!
 //! Vlastník: IPTV a Xtream v LÝRE, 4. 12. 2026 (úloha I1).
 
 use orchidea_media::json::{self, Json};
@@ -23,7 +27,8 @@ use crate::chyba::Chyba;
 use crate::model::TajnaAdresa;
 use crate::xmltv::Relacia;
 
-/// Prípona filmu alebo dielu, keď ju služba neuvedie. **\[H\]**
+/// Prípona filmu alebo dielu, keď ju služba neuvedie (H406: film – ani v podrobnostiach, ani v položke zoznamu;
+/// doplní KLÍČ). **\[H\]**
 pub const PRIPONA_VOD: &str = "mp4";
 /// Najviac položiek v jednej odpovedi (filmy, seriály, diely) – ochrana pamäte krabičky.
 pub const NAJVIAC_POLOZIEK: usize = 200_000;

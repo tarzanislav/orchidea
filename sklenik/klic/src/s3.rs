@@ -17725,6 +17725,7 @@ mod skusky {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            bez_servera: false,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();

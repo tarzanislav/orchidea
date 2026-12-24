@@ -84,6 +84,11 @@ pub struct OdpovedRozsahu {
     pub prijima_rozsahy: Option<String>,
     /// **H395:** telo po kúskoch (`Transfer-Encoding: chunked`, RFC 9112 §7.1) – pre denník
     pub po_kuskoch: bool,
+    /// **H406:** prvé slovo poľa `Content-Type` (RFC 9110 §8.3, bez parametrov), očistené na krátke slovo
+    /// (`video/mp2t`, `application/vnd.apple.mpegurl`, `text/html`) – pre denník; iný text servera `None`
+    pub typ_obsahu: Option<String>,
+    /// **H406:** odpoveď prišla po presmerovaní (Xtream → server s filmom) – pre denník (adresa nikdy)
+    pub presmerovane: bool,
     pub telo: Box<dyn Read + Send>,
 }
 
@@ -101,7 +106,23 @@ impl std::fmt::Debug for OdpovedRozsahu {
 pub fn opis_odpovede(o: &OdpovedRozsahu) -> String {
     let dlzka =
         if o.stav == 206 { o.rozsah.and_then(|r| r.celkom).is_some() } else { o.dlzka_tela.is_some() };
-    opis(&PrvaOdpoved { stav: o.stav, prijima: o.prijima_rozsahy.clone(), dlzka, kusky: o.po_kuskoch }, "-")
+    opis(
+        &PrvaOdpoved {
+            stav: o.stav,
+            prijima: o.prijima_rozsahy.clone(),
+            dlzka,
+            kusky: o.po_kuskoch,
+            typ: o.typ_obsahu.clone(),
+            presmerovane: o.presmerovane,
+        },
+        "-",
+    )
+}
+
+/// **H406:** polia denníka navyše o prvej odpovedi – `typ=<prvé slovo Content-Type|-> presmerovane=<ano|nie>` (bez
+/// adresy). Idú na koniec riadka `FILM_ZDROJ` (za `kontajner=`), aby sa doterajší tvar riadka nezmenil.
+pub fn polia_odpovede(typ: Option<&str>, presmerovane: bool) -> String {
+    format!("typ={} presmerovane={}", typ.unwrap_or("-"), ano_nie(presmerovane))
 }
 
 /// H381/H395: čo povedala prvá odpoveď servera (pre denník).
@@ -114,6 +135,9 @@ struct PrvaOdpoved {
     dlzka: bool,
     /// telo po kúskoch (`Transfer-Encoding: chunked`)
     kusky: bool,
+    /// H406: prvé slovo `Content-Type` a či prišla po presmerovaní
+    typ: Option<String>,
+    presmerovane: bool,
 }
 
 fn ano_nie(b: bool) -> &'static str {
@@ -383,8 +407,18 @@ impl Ovladanie {
             prijima: None,
             dlzka: false,
             kusky: false,
+            typ: None,
+            presmerovane: false,
         });
         opis(&p, self.0.citanie().slovo())
+    }
+
+    /// **H406:** [`polia_odpovede`] prvej odpovede zdroja (`typ=… presmerovane=…`).
+    pub fn polia_prvej_odpovede(&self) -> String {
+        match self.0.prva.get() {
+            Some(p) => polia_odpovede(p.typ.as_deref(), p.presmerovane),
+            None => polia_odpovede(None, false),
+        }
     }
 }
 
@@ -512,6 +546,8 @@ impl ZdrojRozsahu {
             prijima: o.prijima_rozsahy.clone(),
             dlzka: dlzka_prvej,
             kusky: o.po_kuskoch,
+            typ: o.typ_obsahu.clone(),
+            presmerovane: o.presmerovane,
         });
         // H395: dĺžka `None` = neznáma (ostáva [`NEZNAMA_DLZKA`], kým prúd neskončí)
         let zdroj = |dlzka: Option<u64>, koniec: u64, o: OdpovedRozsahu, sp: Arc<Spolocne>| {
@@ -1049,6 +1085,8 @@ pub(crate) mod skusky {
                 znacka: None,
                 prijima_rozsahy: None,
                 po_kuskoch: false,
+                typ_obsahu: None,
+                presmerovane: false,
                 telo: Box::new(std::io::empty()),
             };
             if s.vyprsana.load(Ordering::Acquire) {
@@ -1078,6 +1116,8 @@ pub(crate) mod skusky {
                 znacka: moja,
                 prijima_rozsahy: None,
                 po_kuskoch: false,
+                typ_obsahu: None,
+                presmerovane: false,
                 telo: Box::new(Prerusene {
                     data: std::io::Cursor::new(telo),
                     zostava: if po == 0 { n } else { po },
@@ -1121,6 +1161,8 @@ pub(crate) mod skusky {
                     znacka: None,
                     prijima_rozsahy: None,
                     po_kuskoch: false,
+                    typ_obsahu: None,
+                    presmerovane: false,
                     telo: Box::new(std::io::Cursor::new(d)),
                 })
             }
@@ -1260,6 +1302,8 @@ pub(crate) mod skusky {
                     znacka: None,
                     prijima_rozsahy: Some("none".into()),
                     po_kuskoch: false,
+                    typ_obsahu: None,
+                    presmerovane: false,
                     telo: Box::new(std::io::Cursor::new(data(self.0))),
                 })
             }
@@ -1291,6 +1335,8 @@ pub(crate) mod skusky {
                 znacka: None,
                 prijima_rozsahy: None,
                 po_kuskoch: true,
+                typ_obsahu: None,
+                presmerovane: false,
                 telo: Box::new(Prerusene {
                     data: std::io::Cursor::new(self.data.clone()),
                     zostava: if po == 0 { usize::MAX } else { po },

@@ -323,7 +323,8 @@ impl OtvaracHttp {
         if let Some(z) = znacka {
             polia.push(("If-Range", z));
         }
-        let o = self.klient.ziadaj(&self.url, &polia)?;
+        // H406: aj adresa po presmerovaniach – do denníka len `presmerovane=ano|nie`
+        let (o, kde) = self.klient.ziadaj_http(&self.url, &polia).map_err(chyba_siete)?;
         let h = &o.hlavicka;
         Ok(OdpovedRozsahu {
             stav: h.stav,
@@ -333,9 +334,22 @@ impl OtvaracHttp {
             prijima_rozsahy: prijima_rozsahy(h),
             // H395: telo po kúskoch (RFC 9112 §7.1) – do denníka (`chunked=ano`)
             po_kuskoch: o.telo.ramec() == http::Ramec::Kusy,
+            typ_obsahu: typ_obsahu(h),
+            presmerovane: kde != self.url,
             telo: Box::new(o.telo),
         })
     }
+}
+
+/// **H406:** prvé slovo poľa `Content-Type` (RFC 9110 §8.3 – typ/podtyp pred `;`) do denníka – malými písmenami,
+/// najviac 64 znakov z písmen, číslic a `/ . + - _`; iný text servera do denníka nejde (ako [`prijima_rozsahy`]).
+fn typ_obsahu(h: &http::Hlavicka) -> Option<String> {
+    let v = h.pole("content-type")?.split(';').next()?.trim().to_ascii_lowercase();
+    (!v.is_empty()
+        && v.len() <= 64
+        && v.contains('/')
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'+' | b'-' | b'_')))
+    .then_some(v)
 }
 
 /// **H381:** pole `Accept-Ranges` (RFC 9110 §14.3) do denníka – len krátke slovo z písmen, číslic a `-`, `_`

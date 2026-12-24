@@ -408,6 +408,7 @@ fn uloha_prehravaca_riadok_a_chyba() {
         dalsi_automaticky: true,
         pozeras_este: false,
         adresa_suboru: None,
+        bez_servera: false,
     };
     let hotove = |o: &mut lyra_prud::OtvorenyPlan| {
         let zaciatok = Instant::now();
@@ -434,7 +435,8 @@ fn uloha_prehravaca_riadok_a_chyba() {
         r.starts_with("FILM_ZDROJ prva_odpoved=200 dlzka=ano chunked=nie accept_ranges=bytes range="),
         "{r}"
     );
-    assert!(r.ends_with(" kontajner=Matroska"), "{r}");
+    // H406: na konci prípona cesty, typ obsahu a presmerovanie (302 ako Xtream; bez adresy)
+    assert!(r.ends_with(" kontajner=Matroska pripona=mkv typ=- presmerovane=ano"), "{r}");
     for zakazane in ["tajne_meno", "tajne_heslo", "4711", "127.0.0.1", "movie", "token", &s.port.to_string()]
     {
         assert!(!r.contains(zakazane), "„{zakazane}“ v {r}");

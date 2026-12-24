@@ -631,6 +631,8 @@ const DOLEZITE: &[&str] = &[
     "STRAZCA_SIETE",
     // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
     "FILM_ZDROJ prva_odpoved=200",
+    // H406: pokus navyše pri filme IPTV (HLS podľa obsahu alebo prípona m3u8) a jeho výsledok
+    "FILM_POKUS",
     "SIET_LINKA",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",

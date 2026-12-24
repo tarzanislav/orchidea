@@ -3668,8 +3668,18 @@ fn relacia_iptv(
                     let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_vod = Vec::new();
                     let mut titulky = Vec::new();
-                    let (koniec, odlozene, _, _) =
-                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky, false);
+                    // H406: s poistkou HLS (najviac jeden beh navyše); úspešný pokus si vlákno zapamätá
+                    let (koniec, odlozene, pokus) = prehraj_vod_s_poistkou(
+                        &u,
+                        vstup,
+                        odosli,
+                        Some(&riadky_tx),
+                        &mut ine_vod,
+                        &mut titulky,
+                    );
+                    if let Some(c) = pokus {
+                        let _ = vlakno.send(crate::iptv::PrikazIptv::VodCesta(c));
+                    }
                     println!("PREHRAVANIE 0");
                     zaciatok = std::time::Instant::now();
                     if let (Some(t), Some(d)) = (hlasit, u.dlzka_ms) {
@@ -4810,7 +4820,7 @@ fn prehraj_s3(
     titulky: &mut Vec<crate::s3::SuborTitulkov>,
     // H168 (kontrola H178 d4): nová úloha toho istého filmu (zmena stopy) – režim obrazovky smie ostať
     ten_isty_film: bool,
-) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>, bool) {
+) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>, bool, BehS3) {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut odlozene = Vec::new();
@@ -4832,14 +4842,14 @@ fn prehraj_s3(
         Err(e) => {
             println!("TV S3: prehrávač sa nespustil: {e}");
             koniec_filmu(vlakno);
-            return (false, odlozene, None, false);
+            return (false, odlozene, None, false, BehS3::default());
         }
     };
     let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None, false);
+        return (false, odlozene, None, false, BehS3::default());
     };
     // úloha ako prvá – pred akýmkoľvek príkazom ovládača (D)
     if let Err(e) = uloha.zapis(&mut vstup_prehravaca) {
@@ -4847,7 +4857,7 @@ fn prehraj_s3(
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None, false);
+        return (false, odlozene, None, false, BehS3::default());
     }
     println!("TV S3: film – prehrávač spustený ({uloha:?})");
     // H51b (A 7476299056): ďalší diel, zmena stopy pri HLS – nový prehrávač otvára cez sieť; poistka KLÍČA po konci
@@ -4865,7 +4875,7 @@ fn prehraj_s3(
         let _ = dieta.kill();
         let _ = dieta.wait();
         koniec_filmu(vlakno);
-        return (false, odlozene, None, false);
+        return (false, odlozene, None, false, BehS3::default());
     };
     let mut koniec_vstupu = false;
     let mut dalsia: Option<lyra_prud::UlohaS3> = None;
@@ -4885,6 +4895,7 @@ fn prehraj_s3(
     // H325: tepelná brzda filmu 4K – z riadkov prehrávača (`FILM_4K`, `FILM_TEPLO`); `teplo_4k_brzda=nie` ju vypne.
     // H400: na S905X3 v režime používateľa vypnutá vždy (film človeka sa pod 90 °C pre teplo nebrzdí)
     let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    let mut beh = BehS3::default();
     let mut brzda = crate::teplo_4k::zapnuta(novinka_karty("teplo_4k_brzda"), obraz_u_pouzivatela(), &model)
         .then(crate::teplo_4k::Brzda4k::default);
     loop {
@@ -4918,7 +4929,12 @@ fn prehraj_s3(
                 if chyba_prehravaca(&r) {
                     posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
                     poistka.zastav(std::time::Instant::now());
+                    // H406: prvá chyba behu (poistka HLS filmu IPTV)
+                    if beh.chyba.is_none() {
+                        beh.chyba = Some(r.clone());
+                    }
                 }
+                beh.hralo |= r.starts_with("FILM verzia=");
                 // H325: film 4K trvalo nad prahom – zastaviť ako tlačidlom Stop (poloha sa uloží), ďalší diel sám
                 // nepôjde; vlákno S3 pripraví okno detailu s ponukou FHD (príde po filme ako odložená správa)
                 if let Some(z) = brzda.as_mut().and_then(|b| b.riadok(&r)) {
@@ -5068,7 +5084,69 @@ fn prehraj_s3(
     if dalsia.is_none() {
         koniec_filmu(vlakno);
     }
-    (koniec_vstupu, odlozene, dalsia, klaves)
+    (koniec_vstupu, odlozene, dalsia, klaves, beh)
+}
+
+/// **H406:** ako dopadol beh prehrávača S3 – prvá chyba, po ktorej skončil (`FILM_CHYBA …`), a či film začal hrať
+/// (riadok `FILM verzia=…` po otvorení a nastavení obrazu). Hostiteľ filmu IPTV podľa toho skúsi poistku HLS
+/// ([`lyra_prud::s3::poistka_vod`]) a úspešnú cestu zapamätá.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct BehS3 {
+    chyba: Option<String>,
+    hralo: bool,
+}
+
+/// **H406 – film alebo diel IPTV (Xtream VOD) s poistkou HLS:** prvý beh podľa úlohy; keď skončil pred prvou snímkou
+/// nerozpoznaným kontajnerom (X96 24. 12.: `kontajner=?` po 0,6 s), **najviac jeden** beh navyše ako HLS (telo
+/// `#EXTM3U` → tá istá adresa, inak prípona `.m3u8`). Pokus je v hostiteľovi, nie v prehrávači: nový proces dostane
+/// úlohu HLS od začiatku, takže stav prehrávača odvodený z `hls` (OSD, strážca posunu, voľba zvuku, pretáčanie) je
+/// správny – prepnutie uprostred otvárania by ovládanie priameho prúdu (`bez_pretacania`) muselo zadržať. Vráti
+/// výsledok posledného behu, úlohu, ktorá naň išla (dĺžka pre pozreté), a úspešný pokus (zapamätá ho vlákno IPTV).
+#[allow(clippy::too_many_arguments)]
+fn prehraj_vod_s_poistkou(
+    uloha: &lyra_prud::UlohaS3,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
+    ine: &mut Vec<Vstup>,
+    titulky: &mut Vec<crate::s3::SuborTitulkov>,
+) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::s3::PokusVod>) {
+    let (koniec, mut odlozene, _, _, beh) = prehraj_s3(uloha, vstup, odosli, vlakno, ine, titulky, false);
+    let Some((nova, pokus)) = rozhodni_poistku_vod(uloha, &beh, koniec) else {
+        return (koniec, odlozene, None);
+    };
+    let z = format!("FILM_POKUS pokus={} hls=ano", pokus.slovo());
+    println!("TV {z}");
+    do_dennika_karty(format!("TV S3 {z}"));
+    let (koniec, mut odl, _, _, beh) = prehraj_s3(&nova, vstup, odosli, vlakno, ine, titulky, false);
+    odlozene.append(&mut odl);
+    let z = format!(
+        "FILM_POKUS pokus={} vysledok={}",
+        pokus.slovo(),
+        if beh.hralo {
+            "hra"
+        } else if beh.chyba.is_some() {
+            "chyba"
+        } else {
+            "zastavene"
+        }
+    );
+    println!("TV {z}");
+    do_dennika_karty(format!("TV S3 {z}"));
+    (koniec, odlozene, beh.hralo.then_some(pokus))
+}
+
+/// **H406:** poistka HLS sa skúsi, len keď prvý beh nehral, skončil chybou nerozpoznaného kontajnera a vstup nie je
+/// zavretý; Domov počas prvého behu (H70) ju zruší.
+fn rozhodni_poistku_vod(
+    uloha: &lyra_prud::UlohaS3,
+    beh: &BehS3,
+    koniec_vstupu: bool,
+) -> Option<(lyra_prud::UlohaS3, lyra_prud::s3::PokusVod)> {
+    if koniec_vstupu || beh.hralo || DOMOV_POCAS_FILMU.load(Ordering::Relaxed) {
+        return None;
+    }
+    lyra_prud::s3::poistka_vod(uloha, beh.chyba.as_deref()?)
 }
 
 /// **H212:** krabička robí výťah verejných tematických zoznamov (`vytah_verejnych_zoznamov=ano` v SKLENIK.TXT –
@@ -6416,7 +6494,7 @@ fn relacia_doplnkov(
                     let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_prud = Vec::new();
                     let mut titulky = Vec::new();
-                    let (koniec, s3, _, _) =
+                    let (koniec, s3, _, _, _) =
                         prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_prud, &mut titulky, false);
                     println!("PREHRAVANIE 0");
                     if let Some(p) = pozrete {
@@ -8353,7 +8431,7 @@ fn beh(
                                     pocitadlo.dielov() + 1
                                 );
                             }
-                            let (k, mut odl, dalsia, klaves) = prehraj_s3(
+                            let (k, mut odl, dalsia, klaves, _) = prehraj_s3(
                                 &uloha,
                                 vstup,
                                 odosli,
@@ -10337,6 +10415,46 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    /// **H406:** poistka HLS filmu IPTV – len po chybe nerozpoznaného kontajnera v behu, ktorý nehral; zavretý vstup
+    /// ju zruší; druhý beh (HLS) už poistku nedá – najviac jeden pokus na film.
+    #[test]
+    fn h406_rozhodnutie_poistky_vod() {
+        let u = lyra_prud::UlohaS3 {
+            adresa: "http://tv.test/movie/ja/x/42.mkv".into(),
+            hls: false,
+            dlzka_ms: None,
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+            popis: lyra_prud::PopisUlohy::default(),
+            velkost_titulkov: 1,
+            inteligentne_titulky: true,
+            dalsi_automaticky: true,
+            pozeras_este: false,
+            adresa_suboru: None,
+            bez_servera: true,
+        };
+        let chyba = format!(
+            "FILM_CHYBA S3: S3: chýba: {} (druh=hls zaciatok=234558544d33550a dlzka=nie) – x",
+            lyra_prud::s3::NEZNAMY_KONTAJNER
+        );
+        let beh = BehS3 { chyba: Some(chyba.clone()), hralo: false };
+        let (n, p) = rozhodni_poistku_vod(&u, &beh, false).expect("poistka");
+        assert_eq!(p, lyra_prud::s3::PokusVod::ObsahHls);
+        assert!(n.hls);
+        assert_eq!(rozhodni_poistku_vod(&n, &beh, false), None, "druhý beh – už nie");
+        assert_eq!(rozhodni_poistku_vod(&u, &beh, true), None, "vstup zavretý");
+        assert_eq!(
+            rozhodni_poistku_vod(&u, &BehS3 { chyba: Some(chyba), hralo: true }, false),
+            None,
+            "hralo"
+        );
+        assert_eq!(rozhodni_poistku_vod(&u, &BehS3::default(), false), None, "bez chyby (Stop)");
+        let iny = BehS3 { chyba: Some("FILM_CHYBA S3: sieť: server odpovedal 404".into()), hralo: false };
+        assert_eq!(rozhodni_poistku_vod(&u, &iny, false), None, "iná chyba");
     }
 
     #[test]
