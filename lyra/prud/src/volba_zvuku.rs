@@ -216,6 +216,10 @@ pub struct VyberZvuku {
 struct StavVolby {
     /// H408: čo kontajner pri otvorení vybral
     vyber: Option<VyberZvuku>,
+    /// H408b: typ segmentov zvukového vydania, ktoré sa otváralo naposledy (`ts`, `fmp4`, `aac`, `ec3`, `mp3`, `?`)
+    segmenty: Option<&'static str>,
+    /// H408b: prvé vydanie, ktoré sa pri otvorení filmu neotvorilo – dôvod (bez adries) a typ jeho segmentov
+    neotvorene: Option<(String, &'static str)>,
     vydania: Vec<ZvukoveVydanie>,
     /// **H168:** zvukové stopy kontajnera v poradí vydaní – (index v kontajneri, stopa); len pri [`JedenZvuk`]
     stopy: Vec<(usize, Stopa)>,
@@ -385,6 +389,33 @@ impl VolbaZvuku {
         self.zamkni().vyber = Some(v);
     }
 
+    /// **H408b (X96 24. 12.: `FILM_ZVUK … dovod=neotvorene neotvorenych=4` bez dôvodu):** typ segmentov zvukového
+    /// vydania, ktoré sa otváralo naposledy – `ts`, `fmp4`, `aac`, `ec3`, `mp3` alebo `?` (zoznam vydania sa načítal);
+    /// `None` = žiadne vydanie sa neotváralo alebo sa nenačítal ani jeho zoznam.
+    pub fn segmenty(&self) -> Option<&'static str> {
+        self.zamkni().segmenty
+    }
+
+    /// **H408b:** prvé zvukové vydanie, ktoré sa pri otvorení filmu neotvorilo – dôvod (text chyby bez adries) a typ
+    /// jeho segmentov (`?` = nenačítal sa ani zoznam vydania). Do riadka `FILM_ZVUK … chyba=`.
+    pub fn neotvorene(&self) -> Option<(String, &'static str)> {
+        self.zamkni().neotvorene.clone()
+    }
+
+    /// H408b: typ segmentov práve otváraného vydania (kontajner HLS po načítaní jeho zoznamu); `None` pred pokusom.
+    pub(crate) fn nastav_segmenty(&self, typ: Option<&'static str>) {
+        self.zamkni().segmenty = typ;
+    }
+
+    /// H408b: vydanie sa pri otvorení filmu neotvorilo – zapamätá sa prvé (dôvod a typ segmentov z posledného pokusu).
+    pub(crate) fn nastav_neotvorene(&self, dovod: String) {
+        let mut s = self.zamkni();
+        if s.neotvorene.is_none() {
+            let typ = s.segmenty.unwrap_or("?");
+            s.neotvorene = Some((dovod, typ));
+        }
+    }
+
     /// **H408:** kontajner filmu sa otvára znova s tou istou voľbou (poistka cesty zvuku H229 – prehrávač po
     /// odmietnutom priechode či výstupe otvorí film ešte raz): stav predošlého otvorenia preč. Inak by obal
     /// ([`obal_so_stopou`], [`obal_bez_planu`]) podľa starých vydaní nechal kontajner neobalený – jadro by dostalo
@@ -393,6 +424,8 @@ impl VolbaZvuku {
     pub(crate) fn nove_otvorenie(&self) {
         let mut s = self.zamkni();
         s.vyber = None;
+        s.segmenty = None;
+        s.neotvorene = None;
         s.vydania.clear();
         s.stopy.clear();
         s.aktualne = None;

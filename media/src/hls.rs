@@ -8,6 +8,12 @@
 //! (§4.3.3.1, „REQUIRED“), `EXT-X-BYTERANGE` bez posunu bez predošlého úseku toho istého zdroja (§4.3.2.2),
 //! verzia vyššia ako 7 (§6.3.1), rovnaký atribút dvakrát (§4.2, „SHOULD refuse“). Neznáme značky, atribúty
 //! a hodnoty vymenovaní sa ignorujú (§6.3.1).
+//!
+//! **H408b – zhovievavý rozbor** ([`rozober_zhovievavo`]) pre zoznamy cudzích poskytovateľov (film a diel IPTV,
+//! zvukové vydania): zoznam, ktorý bežné prehrávače hrajú, sa pre formálnu chybu neodmietne – verzia nad 7, druhá
+//! `EXT-X-VERSION`, chýbajúce `EXT-X-TARGETDURATION` (vezme sa najdlhší `EXTINF`), `EXT-X-MEDIA-SEQUENCE` až po
+//! segmente, `EXT-X-BYTERANGE` bez posunu a bez predošlého úseku (od 0), atribút dvakrát (platí prvý). To, čo
+//! zoznam robí nečitateľným, ostáva chybou (bez `#EXTM3U`, zlé trvanie, zmes hlavného a mediálneho zoznamu).
 
 use crate::odkaz;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -27,6 +33,11 @@ fn chyba(text: impl Into<String>) -> Chyba {
 /// Zoznam atribútov `MENO=hodnota,…` (RFC 8216 §4.2). Meno z `[A-Z0-9-]`; rovnaké meno dvakrát → chyba.
 /// Tolerancia: medzery okolo mien (časté v praxi) sa odstránia.
 fn atributy(s: &str) -> Vysledok<Vec<(&str, &str)>> {
+    atributy_z(s, false)
+}
+
+/// Ako [`atributy`]; `zhovievavo` = rovnaké meno dvakrát nie je chyba, platí prvá hodnota (H408b).
+fn atributy_z(s: &str, zhovievavo: bool) -> Vysledok<Vec<(&str, &str)>> {
     let mut v: Vec<(&str, &str)> = Vec::new();
     let mut zvysok = s.trim();
     while !zvysok.is_empty() {
@@ -50,9 +61,12 @@ fn atributy(s: &str) -> Vysledok<Vec<(&str, &str)>> {
             (za[..k].trim(), &za[k..])
         };
         if v.iter().any(|(m, _)| *m == meno) {
-            return Err(chyba(format!("atribút {meno} dvakrát (RFC 8216 §4.2)")));
+            if !zhovievavo {
+                return Err(chyba(format!("atribút {meno} dvakrát (RFC 8216 §4.2)")));
+            }
+        } else {
+            v.push((meno, hodnota));
         }
-        v.push((meno, hodnota));
         zvysok = match dalej.strip_prefix(',') {
             Some(z) => z.trim_start(),
             None if dalej.trim().is_empty() => "",
@@ -316,6 +330,16 @@ fn hex16(s: &str) -> Option<[u8; 16]> {
 
 /// Rozloží zoznam HLS. `adresa_zoznamu` je základ pre relatívne adresy (RFC 8216 §4.1, RFC 3986 §5).
 pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
+    rozober_s(text, adresa_zoznamu, false)
+}
+
+/// **H408b:** ako [`rozober`], ale zhovievavo k formálnym chybám, s ktorými bežné prehrávače zoznam hrajú (pozri
+/// úvod modulu) – pre zoznamy cudzích poskytovateľov, kde odmietnutý zoznam znamená film bez zvuku.
+pub fn rozober_zhovievavo(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
+    rozober_s(text, adresa_zoznamu, true)
+}
+
+fn rozober_s(text: &str, adresa_zoznamu: &str, zhovievavo: bool) -> Vysledok<Hls> {
     if text.len() > crate::m3u::NAJVIAC_BAJTOV {
         return Err(Chyba::Limit(format!("zoznam HLS má {} B", text.len())));
     }
@@ -361,12 +385,15 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
             match znacka {
                 "EXT-X-VERSION" => {
                     if verzia.is_some() {
+                        if zhovievavo {
+                            continue;
+                        }
                         return Err(chyba("viac značiek EXT-X-VERSION (RFC 8216 §4.3.1.2)"));
                     }
                     let v = cele(hodnota)
                         .and_then(|v| u32::try_from(v).ok())
                         .ok_or_else(|| chyba("neplatná verzia"))?;
-                    if v > NAJVYSSIA_VERZIA {
+                    if v > NAJVYSSIA_VERZIA && !zhovievavo {
                         return Err(Chyba::Chybajuce(format!(
                             "HLS: verzia {v} – podporovaná najviac {NAJVYSSIA_VERZIA} (RFC 8216 §6.3.1)"
                         )));
@@ -394,7 +421,7 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
                 }
                 "EXT-X-KEY" => {
                     ma_segmentove = true;
-                    let a = atributy(hodnota)?;
+                    let a = atributy_z(hodnota, zhovievavo)?;
                     let format = najdi(&a, "KEYFORMAT").map_or("identity".to_string(), |v| v.to_string());
                     let adresa = najdi(&a, "URI").map(uplna);
                     match najdi(&a, "METHOD") {
@@ -417,7 +444,7 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
                 }
                 "EXT-X-MAP" => {
                     ma_segmentove = true;
-                    let a = atributy(hodnota)?;
+                    let a = atributy_z(hodnota, zhovievavo)?;
                     let adresa = uplna(najdi(&a, "URI").ok_or_else(|| chyba("EXT-X-MAP bez URI"))?);
                     let rozsah = match najdi(&a, "BYTERANGE") {
                         Some(v) => match rozsah(v) {
@@ -439,6 +466,9 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
                 }
                 "EXT-X-MEDIA-SEQUENCE" => {
                     if !segmenty.is_empty() || extinf.is_some() {
+                        if zhovievavo {
+                            continue;
+                        }
                         return Err(chyba("EXT-X-MEDIA-SEQUENCE po prvom segmente (RFC 8216 §4.3.3.2)"));
                     }
                     prve_cislo =
@@ -459,7 +489,7 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
                 // značky hlavného zoznamu (§4.3.4)
                 "EXT-X-MEDIA" => {
                     ma_hlavne = true;
-                    let a = atributy(hodnota)?;
+                    let a = atributy_z(hodnota, zhovievavo)?;
                     let druh = match najdi(&a, "TYPE") {
                         Some("AUDIO") => DruhVydania::Zvuk,
                         Some("VIDEO") => DruhVydania::Video,
@@ -487,7 +517,7 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
                 "EXT-X-STREAM-INF" | "EXT-X-I-FRAME-STREAM-INF" => {
                     ma_hlavne = true;
                     let iframe = znacka == "EXT-X-I-FRAME-STREAM-INF";
-                    let a = atributy(hodnota)?;
+                    let a = atributy_z(hodnota, zhovievavo)?;
                     let sirka = najdi(&a, "BANDWIDTH")
                         .and_then(cele)
                         .ok_or_else(|| chyba(format!("{znacka} bez BANDWIDTH (RFC 8216 §4.3.4.2)")))?;
@@ -549,6 +579,7 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
             Some((n, Some(o))) => Some((n, o)),
             Some((n, None)) => match &posledny_usek {
                 Some((a, k)) if *a == adresa => Some((n, *k)),
+                _ if zhovievavo => Some((n, 0)),
                 _ => {
                     return Err(chyba("EXT-X-BYTERANGE bez posunu bez predošlého úseku (RFC 8216 §4.3.2.2)"));
                 }
@@ -586,8 +617,13 @@ pub fn rozober(text: &str, adresa_zoznamu: &str) -> Vysledok<Hls> {
             zaciatok: start,
         }));
     }
-    let Some(ciel) = ciel else {
-        return Err(chyba("mediálny zoznam bez EXT-X-TARGETDURATION (RFC 8216 §4.3.3.1)"));
+    let ciel = match ciel {
+        Some(c) => c,
+        // H408b: bez značky sa vezme najdlhší segment zaokrúhlený nahor (aspoň 1 s)
+        None if zhovievavo && !segmenty.is_empty() => {
+            segmenty.iter().map(|s| s.trvanie_ns).max().unwrap_or(0).div_ceil(1_000_000_000).max(1)
+        }
+        None => return Err(chyba("mediálny zoznam bez EXT-X-TARGETDURATION (RFC 8216 §4.3.3.1)")),
     };
     Ok(Hls::Medialny(MedialnyZoznam {
         verzia,
@@ -1233,6 +1269,29 @@ mod skusky {
         for c in chyby {
             assert!(rozober(c, "").is_err(), "{c:?}");
         }
+        // H408b: zhovievavý rozbor – formálne chyby, s ktorými bežné prehrávače hrajú, zoznam nezhodia …
+        let Hls::Medialny(z) = rozober_zhovievavo(
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-VERSION:3\n#EXT-X-MAP:URI=\"i.mp4\",URI=\"j.mp4\"\n\
+             #EXT-X-BYTERANGE:100\n#EXTINF:5.2,\na.m4s\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\nb.m4s\n#EXT-X-ENDLIST\n",
+            "",
+        )
+        .unwrap() else {
+            panic!("mediálny zoznam")
+        };
+        assert_eq!((z.verzia, z.cielove_trvanie_s, z.prve_cislo, z.segmenty.len()), (9, 6, 0, 2));
+        assert_eq!(z.segmenty[0].rozsah, Some((100, 0)));
+        assert_eq!(z.segmenty[0].inicializacia.as_ref().map(|i| i.adresa.as_str()), Some("i.mp4"));
+        let Hls::Hlavny(h) =
+            rozober_zhovievavo("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,BANDWIDTH=2\nx.m3u8\n", "").unwrap()
+        else {
+            panic!("hlavný zoznam")
+        };
+        assert_eq!(h.varianty[0].sirka_pasma, 1);
+        // … čo zoznam robí nečitateľným, ostáva chybou
+        for i in [0usize, 4, 7, 8, 9] {
+            assert!(rozober_zhovievavo(chyby[i], "").is_err(), "{:?}", chyby[i]);
+        }
+        assert!(rozober_zhovievavo("#EXTM3U\n", "").is_err(), "prázdny zoznam bez značiek");
         // neznáme značky, poznámky, neznáma metóda šifrovania → ignorované
         let m = medialny(
             "#EXTM3U\n# poznámka\n#EXT-X-NOVA-ZNACKA:A=1\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=BUDUCA,URI=\"k\"\n\

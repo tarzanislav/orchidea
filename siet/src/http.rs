@@ -225,6 +225,21 @@ fn normalizuj_cestu(c: &str) -> Option<String> {
         return None;
     }
     let c = c.replace(' ', "%20");
+    // H408b: znaky mimo ASCII (napr. meno zvukového vydania v ceste zoznamu HLS – „Čeština/index.m3u8“) ako %XX
+    // bajtov UTF-8 (RFC 3986 §2.1) – surové bajty ≥ 0x80 v riadku požiadavky servery odmietajú (400)
+    let c = if c.is_ascii() {
+        c
+    } else {
+        let mut k = String::with_capacity(c.len() + 16);
+        for b in c.bytes() {
+            if b.is_ascii() {
+                k.push(b as char);
+            } else {
+                k.push_str(&format!("%{b:02X}"));
+            }
+        }
+        k
+    };
     let (cesta, otazka) = match c.split_once('?') {
         Some((p, q)) => (p.to_string(), Some(q.to_string())),
         None => (c, None),
@@ -1100,6 +1115,11 @@ mod testy {
         let u = Url::rozober("http://[2001:db8::1]:81/zoznam.m3u").unwrap();
         assert_eq!((u.hostitel.as_str(), u.host()), ("2001:db8::1", "[2001:db8::1]:81".to_string()));
         assert_eq!(Url::rozober("http://h/a b.m3u").unwrap().cesta, "/a%20b.m3u");
+        // H408b: znaky mimo ASCII v ceste aj v otázke ako %XX bajtov UTF-8; už zakódované ostáva
+        assert_eq!(
+            Url::rozober("http://h/Čeština/a%20b.m3u8?n=á").unwrap().cesta,
+            "/%C4%8Ce%C5%A1tina/a%20b.m3u8?n=%C3%A1"
+        );
         assert_eq!(Url::rozober("http://h/a/./b/../c").unwrap().cesta, "/a/c");
         let z = Url::rozober("HTTPS://h/").unwrap();
         assert_eq!(

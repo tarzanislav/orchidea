@@ -85,8 +85,9 @@
 //!   ([`FilmS3::zvuk_bez_planu`]) a prepína ho v prehrávači. Variant = najvyšší, ktorý krabička dekóduje, v strope
 //!   voľby „Kvalita filmov“ (`S3_KVALITA_4K`; riadok `FILM_VARIANT` píše kontajner HLS). Riadok denníka raz za film:
 //!   `FILM_ZVUK vyber=<vydanie|vo_variante|stopa|jediny|ziadny> ponuknutych=<n> vybrate=<i|-> jazyk=<kód|->
-//!   dovod=<slovo> neotvorenych=<n> kodek=<meno|-> kanaly=<n|-> vystup=<stereo|lpcm<n>|priechod|-> hra=<ano|nie>
-//!   [chyba=<text>]` – bez adries a mien.
+//!   dovod=<slovo> neotvorenych=<n> kodek=<meno|-> kanaly=<n|-> vystup=<stereo|lpcm<n>|priechod|->
+//!   segmenty=<ts|fmp4|aac|ec3|mp3|?|-> hra=<ano|nie> [chyba=<text>]` – bez adries a mien. **H408b:** `segmenty` =
+//!   typ segmentov zvukového vydania HLS, `chyba` aj dôvod prvého vydania, ktoré sa neotvorilo.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -688,12 +689,17 @@ fn meno_kodeku_zvuku(k: &orchidea_media::Kodek) -> Option<&'static str> {
 /// pri otvorení vybralo za zvuk a či ho jadro hrá:
 /// `FILM_ZVUK vyber=<vydanie|vo_variante|stopa|jediny|ziadny> ponuknutych=<n> vybrate=<poradie od 1|-> jazyk=<kód|->
 /// dovod=<jazyk|predvolene|prve|zaloha|skupina_zoznamu|neotvorene|plan|-> neotvorenych=<n> kodek=<meno|->
-/// kanaly=<n|-> vystup=<stereo|lpcm<n>|priechod|-> hra=<ano|nie> [chyba=<text>]`. `vyber` – kontajner bez servera
+/// kanaly=<n|-> vystup=<stereo|lpcm<n>|priechod|-> segmenty=<ts|fmp4|aac|ec3|mp3|?|-> hra=<ano|nie>
+/// [chyba=<text>]`. `vyber` – kontajner bez servera
 /// ([`lyra_prud::VyberZvuku`]), inak stopy kontajnera, ako ich dostalo jadro; `vystup` – kam jadro zvuk posiela
 /// ([`crate::cesta_zvuku::cesta`]: stereo PCM, LPCM s viac kanálmi, priechod do televízora – ten pri televízore,
 /// ktorý formát nehrá, mlčí; pole sa nevolá `cesta`, podľa neho nástroje poznajú riadok `FILM_ZVUK cesta=…` z H229).
 /// Len počty, jazyk, kodek a výstup – žiadne mená stôp ani adresy.
-fn riadok_vyberu_zvuku(vyber: Option<&lyra_prud::VyberZvuku>, p: &Prehravanie) -> String {
+fn riadok_vyberu_zvuku(
+    vyber: Option<&lyra_prud::VyberZvuku>,
+    volba: Option<&VolbaZvuku>,
+    p: &Prehravanie,
+) -> String {
     let info = p.info();
     let stopa = info.zvuk.as_ref().and_then(|z| p.stopy().get(z.stopa));
     let zvukovych = p.stopy().iter().filter(|s| s.druh == orchidea_media::DruhStopy::Zvuk).count();
@@ -703,7 +709,22 @@ fn riadok_vyberu_zvuku(vyber: Option<&lyra_prud::VyberZvuku>, p: &Prehravanie) -
         jazyk: stopa.and_then(|s| s.jazyk.clone()),
         vystup: crate::cesta_zvuku::cesta(z),
     });
-    riadok_zvuku_filmu(vyber, zvukovych, hra.as_ref(), info.chyba_zvuku.as_deref())
+    // H408b: typ segmentov zvukového vydania HLS a prvé vydanie, ktoré sa neotvorilo (dôvod bez adries)
+    let neotvorene = volba.and_then(|v| v.neotvorene());
+    let vydanie = VydanieHls {
+        segmenty: volba.and_then(|v| v.segmenty()).or(neotvorene.as_ref().map(|x| x.1)),
+        neotvorene: neotvorene.as_ref().map(|x| x.0.as_str()),
+    };
+    riadok_zvuku_filmu(vyber, zvukovych, hra.as_ref(), info.chyba_zvuku.as_deref(), &vydanie)
+}
+
+/// **H408b (X96 24. 12.: `FILM_ZVUK … dovod=neotvorene neotvorenych=4` bez dôvodu):** čo kontajner HLS vie
+/// o zvukovom vydaní – typ segmentov (`ts`, `fmp4`, `aac`, `ec3`, `mp3`, `?`) a dôvod prvého vydania, ktoré sa
+/// neotvorilo.
+#[derive(Default)]
+struct VydanieHls<'a> {
+    segmenty: Option<&'a str>,
+    neotvorene: Option<&'a str>,
 }
 
 /// H408: zvuk, ktorý jadro hrá – pre [`riadok_zvuku_filmu`].
@@ -721,6 +742,7 @@ fn riadok_zvuku_filmu(
     zvukovych: usize,
     hra: Option<&HrajuciZvuk>,
     chyba: Option<&str>,
+    vydanie: &VydanieHls,
 ) -> String {
     let jazyk_stopy = hra
         .and_then(|h| h.jazyk.as_deref())
@@ -744,17 +766,20 @@ fn riadok_zvuku_filmu(
     let pomlcka = || "-".to_string();
     let mut r = format!(
         "FILM_ZVUK vyber={druh} ponuknutych={ponuknutych} vybrate={} jazyk={} dovod={dovod} \
-         neotvorenych={neotvorenych} kodek={} kanaly={} vystup={} hra={}",
+         neotvorenych={neotvorenych} kodek={} kanaly={} vystup={} segmenty={} hra={}",
         poradie.map_or_else(pomlcka, |i| (i + 1).to_string()),
         jazyk.unwrap_or_else(pomlcka),
         // meno kodeku bez medzier („MPEG audio vrstva 2“) – riadok kľúč=hodnota
         hra.map_or_else(pomlcka, |h| h.kodek.split_whitespace().collect::<Vec<_>>().join("_")),
         hra.and_then(|h| h.kanalov).map_or_else(pomlcka, |k| k.to_string()),
         hra.map_or("-", |h| h.vystup.as_str()),
+        vydanie.segmenty.unwrap_or("-"),
         if hra.is_some() { "ano" } else { "nie" },
     );
-    if let Some(c) = chyba.filter(|_| hra.is_none()) {
-        r.push_str(&format!(" chyba={}", dovod_do_riadku(c)));
+    // H408b: dôvod prvého neotvoreného vydania (aj keď potom hrá záložné), inak dôvod jadra, keď zvuk nehrá
+    // (najviac 72 znakov – čierna skrinka ukladá riadok do 240 znakov a dôvod je na jeho konci)
+    if let Some(c) = vydanie.neotvorene.or(chyba.filter(|_| hra.is_none())) {
+        r.push_str(&format!(" chyba={}", dovod_do_riadku(c).chars().take(72).collect::<String>()));
     }
     r
 }
@@ -1142,7 +1167,8 @@ impl FilmS3 {
     /// Hlásenia voľby zvuku z kontajnera vo vlákne a (H408) raz za film riadok `FILM_ZVUK vyber=…`.
     fn kolo_volby_zvuku(&self, p: &Prehravanie) {
         if !self.zvuk_ohlaseny.replace(true) {
-            println!("{}", riadok_vyberu_zvuku(self.vyber_zvuku_do_dennika().as_ref(), p));
+            let vyber = self.vyber_zvuku_do_dennika();
+            println!("{}", riadok_vyberu_zvuku(vyber.as_ref(), self.volba_zvuku.as_deref(), p));
         }
         let Some(v) = &self.volba_zvuku else { return };
         // H168: prepnutie zvukovej stopy kontajnerom vo vlákne (hotové, iný kodek) do denníka
@@ -4848,9 +4874,9 @@ mod skusky {
         );
         assert_eq!(vybrany, Some(1));
         assert_eq!(
-            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), &p),
+            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), film.volba_zvuku.as_deref(), &p),
             "FILM_ZVUK vyber=vydanie ponuknutych=2 vybrate=2 jazyk=cs dovod=jazyk neotvorenych=0 kodek=AAC \
-             kanaly=2 vystup=stereo hra=ano"
+             kanaly=2 vystup=stereo segmenty=ts hra=ano"
         );
         // zmena v OSD na angličtinu: žiadosť kontajneru (prepne vydanie sám), bez posunu a výmeny dekodéra
         let h = HlasenieS3::z_ulohy(&film.uloha);
@@ -4898,9 +4924,9 @@ mod skusky {
         assert_eq!(riadky, [(Some(0), Some("cs"), Some("aac")), (Some(1), Some("en"), Some("aac"))]);
         assert_eq!(vybrany, Some(1));
         assert_eq!(
-            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), &p),
+            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), film.volba_zvuku.as_deref(), &p),
             "FILM_ZVUK vyber=stopa ponuknutych=2 vybrate=2 jazyk=en dovod=jazyk neotvorenych=0 kodek=AAC kanaly=2 \
-             vystup=stereo hra=ano"
+             vystup=stereo segmenty=- hra=ano"
         );
         // zmena v OSD na češtinu: voľba v kontajneri a posun na tú istú polohu
         let h = HlasenieS3::z_ulohy(&film.uloha);
@@ -4934,9 +4960,9 @@ mod skusky {
         );
         assert_eq!(vybrany, Some(0));
         assert_eq!(
-            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), &p),
+            riadok_vyberu_zvuku(film.vyber_zvuku_do_dennika().as_ref(), film.volba_zvuku.as_deref(), &p),
             "FILM_ZVUK vyber=stopa ponuknutych=1 vybrate=1 jazyk=sk dovod=jazyk neotvorenych=0 kodek=AAC kanaly=2 \
-             vystup=stereo hra=ano"
+             vystup=stereo segmenty=- hra=ano"
         );
     }
 
@@ -4952,9 +4978,9 @@ mod skusky {
             vystup: vystup.into(),
         };
         assert_eq!(
-            riadok_zvuku_filmu(None, 0, None, None),
+            riadok_zvuku_filmu(None, 0, None, None, &VydanieHls::default()),
             "FILM_ZVUK vyber=ziadny ponuknutych=0 vybrate=- jazyk=- dovod=- neotvorenych=0 kodek=- kanaly=- vystup=- \
-             hra=nie"
+             segmenty=- hra=nie"
         );
         // zvuková stopa je, jadro ju nehrá – dôvod jadra, adresa v ňom sa utne
         let v = VyberZvuku {
@@ -4966,11 +4992,23 @@ mod skusky {
             neotvorenych: 0,
         };
         assert_eq!(
-            riadok_zvuku_filmu(Some(&v), 1, None, Some("stopa AAC: chýba: stopa nemá parametre zvuku")),
+            riadok_zvuku_filmu(
+                Some(&v),
+                1,
+                None,
+                Some("stopa AAC: chýba: stopa nemá parametre zvuku"),
+                &VydanieHls::default()
+            ),
             "FILM_ZVUK vyber=stopa ponuknutych=1 vybrate=1 jazyk=- dovod=prve neotvorenych=0 kodek=- kanaly=- \
-             vystup=- hra=nie chyba=stopa_AAC:_chýba:_stopa_nemá_parametre_zvuku"
+             vystup=- segmenty=- hra=nie chyba=stopa_AAC:_chýba:_stopa_nemá_parametre_zvuku"
         );
-        let r = riadok_zvuku_filmu(Some(&v), 1, None, Some("zvuk http://server/tajne?kluc=1 nejde"));
+        let r = riadok_zvuku_filmu(
+            Some(&v),
+            1,
+            None,
+            Some("zvuk http://server/tajne?kluc=1 nejde"),
+            &VydanieHls::default(),
+        );
         assert!(r.ends_with("hra=nie chyba=zvuk…") && !r.contains("tajne"), "{r}");
         // záložná stopa (prvá česká je DTS): jazyk z výberu, kodek hrajúcej stopy
         let v =
@@ -4980,10 +5018,11 @@ mod skusky {
                 Some(&v),
                 1,
                 Some(&hra("MPEG audio vrstva 2", 2, Some("eng"), "stereo")),
-                None
+                None,
+                &VydanieHls::default()
             ),
             "FILM_ZVUK vyber=stopa ponuknutych=3 vybrate=2 jazyk=en dovod=zaloha neotvorenych=0 \
-             kodek=MPEG_audio_vrstva_2 kanaly=2 vystup=stereo hra=ano"
+             kodek=MPEG_audio_vrstva_2 kanaly=2 vystup=stereo segmenty=- hra=ano"
         );
         // vydania HLS sa neotvorili a variant zvuk nemá
         let v = VyberZvuku {
@@ -4995,20 +5034,66 @@ mod skusky {
             neotvorenych: 3,
         };
         assert_eq!(
-            riadok_zvuku_filmu(Some(&v), 0, None, None),
+            riadok_zvuku_filmu(Some(&v), 0, None, None, &VydanieHls::default()),
             "FILM_ZVUK vyber=vydanie ponuknutych=3 vybrate=- jazyk=- dovod=neotvorene neotvorenych=3 kodek=- \
-             kanaly=- vystup=- hra=nie"
+             kanaly=- vystup=- segmenty=- hra=nie"
+        );
+        // H408b: to isté s dôvodom prvého neotvoreného vydania a typom segmentov – adresa z chyby siete sa utne
+        let neotvorene = VydanieHls {
+            segmenty: Some("ec3"),
+            neotvorene: Some("chýba: živý prúd vo formáte E-AC-3 zatiaľ nie je podporovaný"),
+        };
+        assert_eq!(
+            riadok_zvuku_filmu(Some(&v), 0, None, None, &neotvorene),
+            "FILM_ZVUK vyber=vydanie ponuknutych=3 vybrate=- jazyk=- dovod=neotvorene neotvorenych=3 kodek=- \
+             kanaly=- vystup=- segmenty=ec3 hra=nie \
+             chyba=chýba:_živý_prúd_vo_formáte_E-AC-3_zatiaľ_nie_je_podporovaný"
+        );
+        let siet = VydanieHls {
+            segmenty: Some("?"),
+            neotvorene: Some("sieť: server odpovedal 403 http://h/tajne"),
+        };
+        let r = riadok_zvuku_filmu(Some(&v), 0, None, Some("iná chyba jadra"), &siet);
+        assert!(
+            r.ends_with(" segmenty=? hra=nie chyba=sieť:_server_odpovedal_403…") && !r.contains("tajne"),
+            "{r}"
+        );
+        // záložné vydanie hrá: dôvod prvého neotvoreného ostáva v riadku
+        let zaloha = VyberZvuku {
+            poradie: Some(1),
+            jazyk: Some("en".into()),
+            dovod: "zaloha",
+            neotvorenych: 1,
+            ..v.clone()
+        };
+        let fmp4 = VydanieHls { segmenty: Some("fmp4"), neotvorene: Some("sieť: server odpovedal 404") };
+        assert_eq!(
+            riadok_zvuku_filmu(Some(&zaloha), 1, Some(&hra("AAC", 2, None, "stereo")), None, &fmp4),
+            "FILM_ZVUK vyber=vydanie ponuknutych=3 vybrate=2 jazyk=en dovod=zaloha neotvorenych=1 kodek=AAC \
+             kanaly=2 vystup=stereo segmenty=fmp4 hra=ano chyba=sieť:_server_odpovedal_404"
         );
         // bez výberu kontajnera (plán servera): jediná stopa, viac stôp
         assert_eq!(
-            riadok_zvuku_filmu(None, 1, Some(&hra("AC-3", 6, Some("ces"), "priechod")), None),
+            riadok_zvuku_filmu(
+                None,
+                1,
+                Some(&hra("AC-3", 6, Some("ces"), "priechod")),
+                None,
+                &VydanieHls::default()
+            ),
             "FILM_ZVUK vyber=jediny ponuknutych=1 vybrate=1 jazyk=cs dovod=- neotvorenych=0 kodek=AC-3 kanaly=6 \
-             vystup=priechod hra=ano"
+             vystup=priechod segmenty=- hra=ano"
         );
         assert_eq!(
-            riadok_zvuku_filmu(None, 3, Some(&hra("E-AC-3", 6, Some("fre"), "lpcm6")), None),
+            riadok_zvuku_filmu(
+                None,
+                3,
+                Some(&hra("E-AC-3", 6, Some("fre"), "lpcm6")),
+                None,
+                &VydanieHls::default()
+            ),
             "FILM_ZVUK vyber=stopa ponuknutych=3 vybrate=- jazyk=fr dovod=plan neotvorenych=0 kodek=E-AC-3 \
-             kanaly=6 vystup=lpcm6 hra=ano"
+             kanaly=6 vystup=lpcm6 segmenty=- hra=ano"
         );
         // mená kodekov pre OSD
         use orchidea_media::Kodek;

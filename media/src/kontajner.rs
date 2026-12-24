@@ -272,11 +272,15 @@ pub fn otvor_zivy(
         Some(FormatKontajnera::Adts) => {
             Ok(Box::new(crate::adts_subor::SuborAdts::otvor_zivy(zdroj, limity)?))
         }
+        // H408b: balený zvuk HLS v AC-3 / E-AC-3 (RFC 8216 §3.4) – zvukové vydania filmov IPTV
+        Some(FormatKontajnera::Ac3 { .. }) => {
+            Ok(Box::new(crate::ac3_subor::SuborAc3::otvor_zivy(zdroj, limity)?))
+        }
         Some(f) => {
             Err(Chyba::Chybajuce(format!("živý prúd vo formáte {} zatiaľ nie je podporovaný", f.meno())))
         }
         None => Err(Chyba::PoskodeneData(
-            "živý prúd: neznámy formát (nie MPEG-TS, MPEG audio, AAC, MP4 ani Ogg)".into(),
+            "živý prúd: neznámy formát (nie MPEG-TS, MPEG audio, AAC, AC-3, MP4 ani Ogg)".into(),
         )),
     }
 }
