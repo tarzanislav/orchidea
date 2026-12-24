@@ -520,6 +520,14 @@ impl OsdS3 {
             id.and_then(|id| self.titulky.iter().position(|t| t.id == id)).map_or(0, |i| i + 1);
     }
 
+    /// **H408:** zvuk, ktorý naozaj hrá, keď sa prepnutie v prehrávači nepodarilo (zvukové vydanie HLS sa neotvorilo) –
+    /// len značka vybranej stopy v zozname; neznámy prúd = bez zmeny.
+    pub fn nastav_zvuk(&mut self, prud: Option<u32>) {
+        if let Some(i) = self.zvuk.iter().position(|z| z.prud.is_some() && z.prud == prud) {
+            self.zvuk_vybrany = Some(i);
+        }
+    }
+
     pub fn zameranie(&self) -> (ZonaOsd, TlacidloOsd) {
         (self.zona, self.tlacidlo)
     }

@@ -284,6 +284,8 @@ class Film:
         self.zvuk = None
         # H229: riadok `FILM_ZVUK cesta=… dovod=… volba=…` pri štarte filmu (cesta zvuku podľa EDID)
         self.cesta_zvuku = None
+        # H408: riadok `FILM_ZVUK vyber=…` pri štarte filmu (vydanie HLS alebo stopa, jazyk, kodek, hrá / nehrá)
+        self.vyber_zvuku = None
         self.useky = []  # (ts, polia FILM_TEPLO cast=usek)
         self.cpu = []  # (ts, polia FILM_CPU)
         self.chlad = []  # (ts, polia FILM_CHLAD)
@@ -649,6 +651,9 @@ class Rozbor:
         elif tag == "FILM_ZVUK":
             if f and "cesta" in p:
                 f.cesta_zvuku = p
+            elif f and "vyber" in p:
+                # H408: výber zvuku pri štarte – nie súhrn zvuku z konca filmu (ten je `zariadenie=…`)
+                f.vyber_zvuku = p
             elif f:
                 f.zvuk = p
         elif tag == "FILM_ZVUK_HLADUJE":
@@ -1677,6 +1682,16 @@ def vypis_zvuku(r, filmy):
     o.append(f"- FILM_ZVUK: {len(s_zvukom)} filmov; podtečení spolu "
              f"{sum(cele(f.zvuk.get('podteceni')) or 0 for f in s_zvukom)}; s ramcov=0 "
              f"{sum(1 for f in s_zvukom if f.zvuk.get('ramcov') == '0')}")
+    # H408: výber zvuku pri štarte filmu (vydanie HLS alebo stopa, jazyk, kodek) a filmy, ktoré zvuk nehrali
+    s_vyberom = [f for f in filmy if f.vyber_zvuku]
+    if s_vyberom:
+        bez = [f for f in s_vyberom if f.vyber_zvuku.get("hra") == "nie"]
+        popis = "; ".join(
+            f"film {f.cislo}: vyber={f.vyber_zvuku.get('vyber', '?')} dovod={f.vyber_zvuku.get('dovod', '?')}"
+            + (f" chyba={f.vyber_zvuku['chyba']}" if f.vyber_zvuku.get("chyba") else "")
+            for f in bez[:8])
+        o.append(f"- výber zvuku pri štarte (H408, `FILM_ZVUK vyber=`): {len(s_vyberom)} filmov; bez zvuku "
+                 f"{len(bez)}" + (f" ({popis})" if bez else ""))
     # H146: kde sa zmiešava na stereo a koľko stojí dekódovanie zvuku (za 30 s bez pauzy)
     zm = {}
     for f in filmy:

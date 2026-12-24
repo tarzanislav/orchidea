@@ -1925,6 +1925,70 @@ pub fn strop_toku(t: TriedaDosky) -> Option<u64> {
     }
 }
 
+/// **H408:** strop rozlíšenia variantu HLS podľa voľby IPTV „Kvalita filmov“ – Full HD (predvolené) a 4K.
+pub const STROP_FHD: (u32, u32) = (1920, 1080);
+pub const STROP_4K: (u32, u32) = (3840, 2160);
+
+/// **H408 – hranice výberu variantu HLS pre film bez servera** (film a diel IPTV; X96 24. 12.: film hral
+/// 1280 × 720, hoci poskytovateľ dáva vyššiu kvalitu) z profilu krabičky – toho istého, ktorý dostáva server S3
+/// ([`profil`]: dekodéry obrazu podľa V4L2 s rozmermi a bitovou hĺbkou, vlastné dekodéry zvuku). `kvalita_4k` =
+/// voľba „Kvalita filmov: 4K, ak je k dispozícii“; predvolene strop Full HD (krabička bez vetrania sa pri 4K hreje
+/// viac). Variant vyberie `orchidea_media::hls::vyber_variant_filmu`.
+pub fn hranice_filmu(profil: &lyra_s3::Schopnosti, kvalita_4k: bool) -> orchidea_media::hls::HraniceFilmu {
+    use orchidea_media::Kodek;
+    use orchidea_media::hls::{HranicaObrazu, HraniceFilmu};
+    let obraz = profil
+        .video
+        .iter()
+        .filter_map(|v| {
+            let kodek = match v.kodek.as_str() {
+                "h264" => Kodek::H264,
+                "hevc" => Kodek::Hevc,
+                _ => return None,
+            };
+            Some(HranicaObrazu {
+                kodek,
+                sirka: v.max_sirka,
+                vyska: v.max_vyska,
+                bitov: v.max_bitova_hlbka.min(16) as u8,
+            })
+        })
+        .collect();
+    // mená kodekov profilu (ako ffprobe) → kodeky z poľa `CODECS` zoznamu (`orchidea_media::hls::kodek_rfc6381`)
+    let zvuk = profil
+        .zvuk
+        .iter()
+        .filter_map(|z| {
+            Some(match z.kodek.as_str() {
+                "aac" => Kodek::Aac,
+                "ac3" => Kodek::Ac3,
+                "eac3" => Kodek::Eac3,
+                "flac" => Kodek::Flac,
+                "opus" => Kodek::Opus,
+                "mp3" => Kodek::MpegAudio { vrstva: 3 },
+                _ => return None,
+            })
+        })
+        .collect();
+    HraniceFilmu { obraz, zvuk, strop: if kvalita_4k { STROP_4K } else { STROP_FHD } }
+}
+
+/// **H408:** [`hranice_filmu`] tejto krabičky – čip, dekodér V4L2 a jadro ako [`profil_krabicky`] (bez merania siete:
+/// strop toku tu nie je, varianty do Full HD linka 100 Mb/s prenesie). `hevc_10bit`, `hevc_4k` = prepínače
+/// SKLENIK.TXT. Volá ho proces prehrávača pri otvorení filmu bez servera cez HLS.
+pub fn hranice_filmu_krabicky(
+    kvalita_4k: bool,
+    hevc_10bit: bool,
+    hevc_4k: bool,
+) -> orchidea_media::hls::HraniceFilmu {
+    let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
+    let t = trieda_dosky(hw.cip.as_deref());
+    let dekoder = sklenik_v4l2::najdi();
+    let main10 = hevc_10bit && jadro_vie_hevc_main10(Path::new("/"));
+    let uhd = hevc_4k && t == TriedaDosky::S905x3 && jadro_vie_hevc_4k(Path::new("/"));
+    hranice_filmu(&profil(t, dekoder.as_ref(), main10, uhd, false, None).0, kvalita_4k)
+}
+
 /// R430 + R431 + R432: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`,
 /// `max_bitrate` z meraní na karte a stropu dosky. **H304:** `hevc_10bit` = prepínač `hevc_10bit` v SKLENIK.TXT
 /// (predvolene áno); 10 bitov sa hlási, len keď ho vie aj bežiace jadro.
@@ -10881,8 +10945,10 @@ pub enum KrokS3 {
     },
     /// relácia skončila – späť na Domov TV
     Zavriet,
-    /// R437: prehrať film zo servera – hostiteľ uvoľní obrazovku a spustí `klic --prehraj --s3` s touto úlohou
-    Prehraj(lyra_prud::UlohaS3),
+    /// R437: prehrať film zo servera – hostiteľ uvoľní obrazovku a spustí `klic --prehraj --s3` s touto úlohou.
+    /// H408: úloha v krabici (ako `KrokDoplnkov::Prehraj`) – s voľbami výberu bez servera by bol každý krok relácie
+    /// o vyše 200 B väčší než ostatné varianty.
+    Prehraj(Box<lyra_prud::UlohaS3>),
 }
 
 /// H57-3: tieň podložiek ľavého menu za jeho šírkou (body; C 1235af3 – `LaveMenu::oblast` pri názvoch).
@@ -14069,7 +14135,7 @@ impl RelaciaS3 {
                 // H325: film prišiel – okno „Pripravujem film…“ preč (obrazovku preberá prehrávač)
                 self.okno_pripravy(false, &mut v);
                 if matches!(self.obrazovka, ObrazovkaS3::Detail(_)) && self.film.is_some() {
-                    v.krok = KrokS3::Prehraj(u);
+                    v.krok = KrokS3::Prehraj(Box::new(u));
                 } else {
                     self.film = None;
                     v.prikazy.push(PrikazS3::KoniecFilmu);
@@ -15208,6 +15274,57 @@ mod skusky {
         let maly = dekoder("meson-vdec", &[(sklenik_v4l2::HEVC, Some((1920, 1080)))]);
         let (s, _) = profil_v(TriedaDosky::S905x3, Some(&maly), Softver::ZIADNY, false, true, false, None);
         assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8)]);
+    }
+
+    /// **H408 (vlastník 24. 12.: film IPTV „v najvyššej kvalite“, predvolene najviac Full HD, 4K si zapne
+    /// používateľ):** hranice filmu z profilu krabičky a výber variantu zo zoznamu 480p/720p/1080p (H.264) a 2160p
+    /// (HEVC Main 10) – predvolené Full HD vyberie 1080p; 4K zapnuté vyberie 2160p, ak ho dekodér vie (X96 s jadrom
+    /// HEVC 4K a Main 10), inak 1080p (jadro bez 4K, len 8 bitov, RPi so softvérovým HEVC do 1080p).
+    #[test]
+    fn h408_hranice_filmu_a_vyber_variantu() {
+        use orchidea_media::Kodek;
+        use orchidea_media::hls::{DovodVariantu, Hls, rozober, vyber_variant_filmu};
+        let zoznam = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS=\"avc1.4d401e,mp4a.40.2\"\n480\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\"\n720\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\n1080\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=16000000,RESOLUTION=3840x2160,CODECS=\"hvc1.2.4.L150.B0,ec-3\"\n2160\n";
+        let Hls::Hlavny(h) = rozober(zoznam, "").unwrap() else { panic!("hlavný zoznam") };
+        let vyber = |profil: &lyra_s3::Schopnosti, kvalita_4k: bool| {
+            let (i, d) = vyber_variant_filmu(&h, &hranice_filmu(profil, kvalita_4k)).unwrap();
+            assert_eq!(d, DovodVariantu::VHraniciach);
+            h.varianty[i].adresa.clone()
+        };
+        let meson = dekoder(
+            "meson-vdec",
+            &[(sklenik_v4l2::H264, Some((3840, 2160))), (sklenik_v4l2::HEVC, Some((3840, 2160)))],
+        );
+        let x96 = |main10: bool, uhd: bool| {
+            profil_v(TriedaDosky::S905x3, Some(&meson), Softver::OBA, main10, uhd, false, None).0
+        };
+        // X96 s jadrom HEVC 4K a Main 10: hranice ako profil pre server S3
+        let m = hranice_filmu(&x96(true, true), false);
+        assert_eq!(m.strop, STROP_FHD);
+        assert_eq!(
+            m.obraz.iter().map(|x| (x.kodek.clone(), x.sirka, x.vyska, x.bitov)).collect::<Vec<_>>(),
+            [(Kodek::H264, 1920, 1080, 8), (Kodek::Hevc, 3840, 2160, 10)]
+        );
+        assert!(m.zvuk.contains(&Kodek::Aac) && m.zvuk.contains(&Kodek::Ac3));
+        assert_eq!(m.zvuk.contains(&Kodek::Eac3), orchidea_media::zvuk::dekoduje_eac3());
+        assert_eq!(hranice_filmu(&x96(true, true), true).strop, STROP_4K);
+        // predvolené Full HD: 1080p, aj keď dekodér 4K vie
+        assert_eq!(vyber(&x96(true, true), false), "1080");
+        // 4K zapnuté: 2160p, ak ho dekodér vie (zvuk E-AC-3 variantu len s dekodérom E-AC-3)
+        let s_eac3 = orchidea_media::zvuk::dekoduje_eac3();
+        assert_eq!(vyber(&x96(true, true), true), if s_eac3 { "2160" } else { "1080" });
+        // 4K zapnuté, ale jadro bez HEVC 4K / bez Main 10 (variant je Main 10) → 1080p
+        assert_eq!(vyber(&x96(true, false), true), "1080");
+        assert_eq!(vyber(&x96(false, true), true), "1080");
+        // RPi 4: H.264 hardvérom do 1080p, HEVC softvérom do 1080p → 1080p aj so zapnutým 4K
+        let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1920)))]);
+        let rpi4 = profil_v(TriedaDosky::Rpi4, Some(&rpi), Softver::OBA, false, false, false, None).0;
+        assert_eq!(vyber(&rpi4, true), "1080");
+        assert_eq!(vyber(&rpi4, false), "1080");
     }
 
     /// **H309:** HDR10, HDR10+ a HLG pri HEVC z meson-vdec s Main 10 alebo 4K (prepínač `hdr`); Dolby Vision nie
@@ -17726,8 +17843,9 @@ mod skusky {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: false,
+            vyber: lyra_prud::VyberBezServera::default(),
         };
-        assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
+        assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(Box::new(u.clone())));
         let v = r.po_filme();
         assert_eq!((v.krok, v.prikazy), (KrokS3::Kresli, vec![PrikazS3::Polozka("m1".into())]));
         assert!(r.domov_zastaraly);

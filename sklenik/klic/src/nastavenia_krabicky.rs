@@ -7,6 +7,7 @@
 //! |---|---|---|---|
 //! | S3 | `s3_adresa` | slot `server` S3 ([`crate::s3::uloz_adresu_servera`]); iný server = staré párovanie preč | `/health` |
 //! | IPTV | `iptv_adresa`, `iptv_meno`, `iptv_heslo`, `iptv_xmltv`, `iptv_skryte` | zdroje IPTV (R429), slot `skryte` | tvar |
+//! | IPTV (H253, H408) | `iptv_auto` (spustiť stanicu automaticky), `iptv_kvalita_filmov` (fhd – predvolené, 4k) | sloty `IPTV/auto`, `IPTV/kvalita` | voľby |
 //! | Počasie | `pocasie_obec` | voľba počasia Domova ([`crate::pocasie_domova::uloz`]) | miestny zoznam obcí |
 //! | Doplnky | `doplnok_adresa` | zbierka doplnkov ([`crate::doplnky::SuborDoplnkov`]) | stiahnutie manifestu |
 //! | Jazyky | `jazyky_zvuku`, `jazyky_titulkov` | slot `jazyky` v nastaveniach Domova | tvar |
@@ -57,6 +58,8 @@ pub const SUBOR_NASTAVENIA: &str = "SKLENIK.TXT";
 const SLOT_SKRYTE: &str = "skryte";
 /// **H253:** slot voľby „Spustiť stanicu automaticky“ (`IPTV/auto-1`, `-2`): `ano` alebo `nie`; bez slotu áno.
 const SLOT_AUTO_IPTV: &str = "auto";
+/// **H408:** slot voľby IPTV „Kvalita filmov“ (`IPTV/kvalita-1`, `-2`): `fhd` alebo `4k`; bez slotu Full HD.
+const SLOT_KVALITA_IPTV: &str = "kvalita";
 /// Slot poradia jazykov v nastaveniach Domova (`DOMOV/jazyky-1`, `-2`).
 const SLOT_JAZYKY: &str = "jazyky";
 /// **H215:** slot volieb S3 v nastaveniach Domova (`DOMOV/s3volby-1`, `-2`).
@@ -77,7 +80,7 @@ const NAJDLHSIA_SKUPINA: usize = 100;
 const NAJVIAC_NASTAVENIE: u64 = 64 << 10;
 
 /// Ids polí, ktoré patria týmto sekciám (nie API tokenom).
-pub const POLIA: [&str; 28] = [
+pub const POLIA: [&str; 29] = [
     "s3_adresa",
     "s3_verzia",
     "s3_serialy",
@@ -91,6 +94,8 @@ pub const POLIA: [&str; 28] = [
     "iptv_skryte",
     // H253: spustiť stanicu automaticky po otvorení Živej TV (áno – predvolené, nie)
     "iptv_auto",
+    // H408: kvalita filmov IPTV – fhd (predvolené, najvyšší variant do 1080p) alebo 4k (ak je k dispozícii)
+    "iptv_kvalita_filmov",
     "pocasie_obec",
     "doplnok_adresa",
     "jazyky_zvuku",
@@ -690,6 +695,41 @@ pub fn iptv_automaticky_domova() -> bool {
     crate::pocasie_domova::karta().map(|k| iptv_automaticky(&crate::iptv::MiestoIptv(k.0))).unwrap_or(true)
 }
 
+/// **H408 (vlastník 24. 12.: film IPTV „v najvyššej kvalite“ – „predvolene najviac FHD, voľbu 4K si zapne
+/// používateľ“):** voľba IPTV „Kvalita filmov“ uložená na karte. `true` = **4K, ak je k dispozícii** (variant HLS
+/// do 3840 × 2160, ak ho dekodér krabičky vie); neuložená alebo `fhd` = **Full HD** – najvyšší variant do
+/// 1920 × 1080 (predvolené: krabička bez vetrania sa pri 4K hreje viac).
+pub fn iptv_kvalita_4k<M: MiestoS3>(m: &M) -> bool {
+    m.otvor()
+        .and_then(|o| citaj_slot(o.priecinok(), SLOT_KVALITA_IPTV))
+        .ok()
+        .flatten()
+        .and_then(|b| rozober_kvalitu(&String::from_utf8_lossy(&b)))
+        .unwrap_or(false)
+}
+
+/// **H408:** kvalita filmov z textu (API, karta): `fhd`, `full hd`, `1080p` … = Full HD (`false`); `4k`, `uhd`,
+/// `2160p` … = 4K, ak je k dispozícii (`true`); inak `None`.
+pub fn rozober_kvalitu(t: &str) -> Option<bool> {
+    match zjednot(t).trim() {
+        "fhd" | "full hd" | "fullhd" | "1080" | "1080p" => Some(false),
+        "4k" | "uhd" | "ultra hd" | "2160" | "2160p" => Some(true),
+        _ => None,
+    }
+}
+
+/// **H408:** čo si prehrávač bez servera (film a diel IPTV) vyberá sám, z nastavení krabičky – poradie jazykov
+/// zvuku Domova (H83, ako pri živej stanici) a voľba „Kvalita filmov“ z karty (jeden malý slot pri spustení filmu,
+/// nie v slučke); bez karty predvolené (cs → sk → en → pôvodný, Full HD).
+pub fn vyber_bez_servera_domova() -> lyra_prud::VyberBezServera {
+    lyra_prud::VyberBezServera {
+        poradie_jazykov: poradie_jazykov_domova().zvuk,
+        kvalita_4k: crate::pocasie_domova::karta()
+            .map(|k| iptv_kvalita_4k(&crate::iptv::MiestoIptv(k.0)))
+            .unwrap_or(false),
+    }
+}
+
 /// Skryté skupiny IPTV uložené na karte (prázdne = žiadne).
 pub fn skryte_skupiny<M: MiestoS3>(m: &M) -> Vec<String> {
     m.otvor()
@@ -816,6 +856,8 @@ pub(crate) struct Plan {
     skryte: Option<Option<Vec<String>>>,
     /// **H253:** spustiť stanicu automaticky
     iptv_auto: Option<bool>,
+    /// **H408:** kvalita filmov IPTV – `true` = 4K, ak je k dispozícii; `false` = Full HD
+    iptv_kvalita_4k: Option<bool>,
     pocasie: Option<MiestoPocasia>,
     /// adresa doplnku; po overení zbierka s ním (`None` = už v zbierke)
     doplnok: Option<String>,
@@ -873,6 +915,15 @@ impl DalsieNastavenia {
         let auto = iptv_automaticky(&m.iptv);
         let auto_ulozene =
             m.iptv.otvor().and_then(|o| citaj_slot(o.priecinok(), SLOT_AUTO_IPTV)).ok().flatten().is_some();
+        // H408: kvalita filmov (predvolené Full HD)
+        let kvalita_4k = iptv_kvalita_4k(&m.iptv);
+        let kvalita_ulozena = m
+            .iptv
+            .otvor()
+            .and_then(|o| citaj_slot(o.priecinok(), SLOT_KVALITA_IPTV))
+            .ok()
+            .flatten()
+            .is_some();
         // počasie, doplnky, jazyky, Wi-Fi
         let pocasie = crate::pocasie_domova::citaj(&m.domov).ok().flatten();
         let doplnkov = Zbierka::nacitaj(&mut crate::doplnky::SuborDoplnkov::nove(m.doplnky.clone()))
@@ -1073,6 +1124,25 @@ impl DalsieNastavenia {
                             auto_ulozene,
                         )
                     },
+                    // H408: kvalita filmov – Full HD (predvolené) alebo 4K, ak je k dispozícii
+                    PoleApi {
+                        maska: Some(if kvalita_4k { "4k" } else { "fhd" }.to_string()),
+                        ..pole(
+                            "iptv_kvalita_filmov",
+                            t3(j, "Kvalita filmů", "Kvalita filmov", "Movie quality"),
+                            t3(
+                                j,
+                                "fhd (výchozí) – filmy a díly IPTV v nejvyšší kvalitě do Full HD; 4k – 4K, je-li \
+                                 k dispozici a krabička ho umí (víc se zahřívá).",
+                                "fhd (predvolené) – filmy a diely IPTV v najvyššej kvalite do Full HD; 4k – 4K, ak \
+                                 je k dispozícii a krabička ho vie (viac sa zahrieva).",
+                                "fhd (default) – IPTV movies and episodes in the best quality up to Full HD; 4k – \
+                                 4K when available and the box can decode it (it runs warmer).",
+                            ),
+                            DruhPola::Text,
+                            kvalita_ulozena,
+                        )
+                    },
                 ],
             },
             SekciaApi {
@@ -1242,6 +1312,13 @@ impl DalsieNastavenia {
             match rozober_ano_nie(t) {
                 Some(b) => p.iptv_auto = Some(b),
                 None => e.push(chyba("iptv_auto", StavPola::ZlyTvar)),
+            }
+        }
+        // H408: kvalita filmov IPTV
+        if let Some(t) = z.hodnota("iptv_kvalita_filmov") {
+            match rozober_kvalitu(t) {
+                Some(b) => p.iptv_kvalita_4k = Some(b),
+                None => e.push(chyba("iptv_kvalita_filmov", StavPola::ZlyTvar)),
             }
         }
         if z.odobrat("iptv_skryte") {
@@ -1476,6 +1553,14 @@ impl DalsieNastavenia {
                 .and_then(|o| zapis_slot(o.priecinok(), SLOT_AUTO_IPTV, if b { b"ano" } else { b"nie" }))
                 .map(|_| ());
             v.push(chyba("iptv_auto", vysledok(r, StavPola::Ulozene)));
+        }
+        if let Some(b) = p.iptv_kvalita_4k {
+            let r = m
+                .iptv
+                .otvor()
+                .and_then(|o| zapis_slot(o.priecinok(), SLOT_KVALITA_IPTV, if b { b"4k" } else { b"fhd" }))
+                .map(|_| ());
+            v.push(chyba("iptv_kvalita_filmov", vysledok(r, StavPola::Ulozene)));
         }
         if let Some(mp) = p.pocasie {
             let r = crate::pocasie_domova::uloz(&m.domov, &VolbaPocasia::Miesto(mp));
@@ -1841,6 +1926,9 @@ pub fn nazov_pola(j: Jazyk, id: &str) -> Option<String> {
             "IPTV – spustiť stanicu automaticky",
             "IPTV – start channel automatically",
         ),
+        "iptv_kvalita_filmov" => {
+            t3(j, "IPTV – kvalita filmů", "IPTV – kvalita filmov", "IPTV – movie quality")
+        }
         "pocasie_obec" => t3(j, "Počasí – obec", "Počasie – obec", "Weather – town"),
         "doplnok_adresa" => t3(j, "Doplněk", "Doplnok", "Add-on"),
         "jazyky" => t3(j, "Pořadí jazyků", "Poradie jazykov", "Language order"),
@@ -2327,6 +2415,33 @@ pub(crate) mod skusky {
         assert!(!iptv_automaticky(&n.miesta.iptv));
         n.uloz(&ziadost(&[("iptv_auto", "áno")], &[])).unwrap();
         assert!(iptv_automaticky(&n.miesta.iptv));
+        // H408: kvalita filmov IPTV – predvolené Full HD (neuložené), z API 4k a späť, zlý tvar odmietnutý
+        let kvalita = |n: &DalsieNastavenia| {
+            let polia: Vec<PoleApi> = n.sekcie(Jazyk::Sk).into_iter().flat_map(|s| s.polia).collect();
+            let p = polia.iter().find(|p| p.id == "iptv_kvalita_filmov").unwrap();
+            (p.maska.clone().unwrap(), p.zadane)
+        };
+        assert_eq!(kvalita(&n), ("fhd".to_string(), false));
+        assert!(!iptv_kvalita_4k(&n.miesta.iptv));
+        let e = n.uloz(&ziadost(&[("iptv_kvalita_filmov", "8k")], &[])).unwrap_err();
+        assert_eq!(stavy(&e), [("iptv_kvalita_filmov", StavPola::ZlyTvar)]);
+        assert!(!iptv_kvalita_4k(&n.miesta.iptv), "zlý tvar nič neuloží");
+        n.uloz(&ziadost(&[("iptv_kvalita_filmov", "4K")], &[])).unwrap();
+        assert!(iptv_kvalita_4k(&n.miesta.iptv));
+        assert_eq!(kvalita(&n), ("4k".to_string(), true));
+        n.uloz(&ziadost(&[("iptv_kvalita_filmov", "Full HD")], &[])).unwrap();
+        assert!(!iptv_kvalita_4k(&n.miesta.iptv));
+        assert_eq!(kvalita(&n), ("fhd".to_string(), true));
+        assert_eq!(
+            [
+                rozober_kvalitu("UHD"),
+                rozober_kvalitu("2160p"),
+                rozober_kvalitu(" fhd "),
+                rozober_kvalitu("1080p")
+            ],
+            [Some(true), Some(true), Some(false), Some(false)]
+        );
+        assert_eq!((rozober_kvalitu("hd"), rozober_kvalitu("")), (None, None));
         zabudni_volby_s3();
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2518,6 +2633,8 @@ pub(crate) mod skusky {
                         && (!id.starts_with("s3_") || **id == "s3_adresa")
                         // H253: spustiť stanicu automaticky – tamtiež
                         && **id != "iptv_auto"
+                        // H408: kvalita filmov IPTV – tamtiež
+                        && **id != "iptv_kvalita_filmov"
                 })
                 .all(|id| pole(id).zadane),
             "všetko zadané"

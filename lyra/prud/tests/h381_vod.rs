@@ -409,6 +409,7 @@ fn uloha_prehravaca_riadok_a_chyba() {
         pozeras_este: false,
         adresa_suboru: None,
         bez_servera: false,
+        vyber: lyra_prud::s3::VyberBezServera::default(),
     };
     let hotove = |o: &mut lyra_prud::OtvorenyPlan| {
         let zaciatok = Instant::now();

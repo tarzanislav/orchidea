@@ -196,22 +196,32 @@ fn citaj_obraz(k: &mut dyn Kontajner, obraz: usize, n: usize) -> Vec<orchidea_me
     v
 }
 
+/// Chyba zvukového zoznamu obraz nezastaví. **H408:** zoznam s koncom (VOD, film) – keď sa vybraté vydanie (cs)
+/// neotvorí, hrá záložné (en, `DEFAULT=YES`); predtým len obraz. Keď sa neotvorí žiadne, len obraz ako doteraz.
 #[test]
 fn zvukovy_zoznam_chyba_obraz_hra() {
-    let mut s = Arc::into_inner(server()).unwrap();
-    s.subory.remove(&format!("{ZAKLAD}cs/zvuk.m3u8"));
-    let s = Arc::new(s);
-    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
-    let r = riadky.clone();
-    let volby = VolbyHls {
-        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
-        ..VolbyHls::default()
-    };
-    let mut k = hls::otvor(s, &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
-    assert_eq!(k.stopy().len(), 1, "len obraz");
-    let p = citaj_obraz(&mut k, 0, usize::MAX);
-    assert_eq!(p.len() as u64, 25 * SEGMENTOV);
-    assert_eq!(riadky.lock().unwrap()[1], "HLS: zvukové vydanie sa neotvorilo – len obraz");
+    for (chybaju, stop, riadok) in [
+        (&["cs"][..], 2, "HLS: zvukové vydanie sa neotvorilo (1×) – hrá záložné vydanie"),
+        (&["cs", "en"][..], 1, "HLS: zvukové vydanie sa neotvorilo – len obraz"),
+    ] {
+        let mut s = Arc::into_inner(server()).unwrap();
+        for j in chybaju {
+            s.subory.remove(&format!("{ZAKLAD}{j}/zvuk.m3u8"));
+        }
+        let s = Arc::new(s);
+        let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+        let r = riadky.clone();
+        let volby = VolbyHls {
+            hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+            ..VolbyHls::default()
+        };
+        let mut k = hls::otvor(s, &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+        assert_eq!(k.stopy().len(), stop, "{chybaju:?}");
+        let p = citaj_obraz(&mut k, 0, usize::MAX);
+        assert_eq!(p.iter().filter(|x| x.stopa == 0).count() as u64, 25 * SEGMENTOV, "celý obraz");
+        assert_eq!(p.len() as u64 > 25 * SEGMENTOV, stop == 2, "pakety záložného zvuku");
+        assert_eq!(riadky.lock().unwrap()[1], riadok);
+    }
 }
 
 #[test]
