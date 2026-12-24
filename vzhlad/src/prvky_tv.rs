@@ -897,7 +897,9 @@ fn karta_plagatu_s(
     if p.tlmena {
         k.obdlznik_a(zx, zy, zw, zh, r, 0x000000, 150.0);
     }
-    if p.obraz.is_none() && !bez_textu {
+    // H404: na úzkej karte (malý plagát Domova TV) sa názov v strede nekreslí – zmestili by sa len zlomky slov
+    // („n…“); názov je pod kartou
+    if p.obraz.is_none() && !bez_textu && zw - 24.0 >= 2.0 * popis.velkost {
         // bez obrázka aspoň názov v strede
         let riadky = dva_riadky(k, p.nazov, zw - 24.0, popis);
         let mut z =

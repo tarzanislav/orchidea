@@ -12139,6 +12139,135 @@ mod skusky {
         }
     }
 
+    /// **H404 (vlastník 24. 12. 10:24–10:30):** dva rady plagátov pod sebou (v Mozaike Pokračovať v sledovaní hore,
+    /// Novo pridané pod ním; po radoch rad pod nadpisom skupiny) – pri 4 veľkostiach písma, bez orezania aj
+    /// s orezaním televízora (32 bodov – Mozaika ešte ostáva; 48 – po radoch), s oboma skupinami aj bez každej: z
+    /// prvého a posledného celého plagátu každého radu dve stlačenia každej šípky (▲▼ medzi radmi a do susedných
+    /// panelov, ◀▶ posun radu a von z neho), potom na Vypnúť a späť na plagát; plagát prichádza aj počas pohybu.
+    /// Obraz na „obrazovke“ je po každom kroku bod po bode celé kreslenie (žiadne zvyšky starého obrazu – 23.–24. 12.
+    /// bola stará oblasť pri Vypnúť o 16 bodov užšia).
+    #[test]
+    fn h404_dva_rady_plagatov_bod_po_bode() {
+        use orchidea_tv::PrvokDomova;
+        use orchidea_tv::udalosti::TitulDomova;
+        use orchidea_vzhlad::miery::OkrajeTv;
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        let t = |id: String, priebeh: Option<f32>| TitulDomova {
+            id: id.clone(),
+            nazov: format!("Titul s dlhším názvom {id}"),
+            podnazov: Some("S01E02".into()),
+            priebeh,
+            zamknute: id == "p2",
+            dostupne: id != "n3",
+        };
+        let plagat = |i: usize, w: usize| {
+            let h = w * 3 / 2;
+            orchidea_tv::s3::Plagat {
+                body: (0..w * h)
+                    .map(|b| ((b as u32).wrapping_mul(2654435761) ^ (i as u32 * 131)) & 0xFF_FFFF)
+                    .collect(),
+                w,
+                h,
+            }
+        };
+        let okraje: &[OkrajeTv] = if cfg!(target_arch = "x86_64") {
+            &[OkrajeTv::ZIADNE, OkrajeTv { x: 32, y: 32 }, OkrajeTv { x: 48, y: 48 }]
+        } else {
+            &[OkrajeTv::ZIADNE, OkrajeTv { x: 32, y: 32 }]
+        };
+        let mut krokov = 0;
+        for vp in VelkostPisma::VSETKY {
+            for &ok in okraje {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)).s_okrajmi(ok);
+                for (pokracovanie, novinky) in [(5, 14), (0, 14), (5, 0)] {
+                    let meno = format!("{vp:?} {ok:?} {pokracovanie}+{novinky}");
+                    let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                    let p: Vec<_> =
+                        (1..=pokracovanie).map(|i| t(format!("p{i}"), Some(0.2 * i as f32))).collect();
+                    let n: Vec<_> = (1..=novinky).map(|i| t(format!("n{i}"), None)).collect();
+                    let _ = d.nastav_kinovnu(p, n);
+                    let rady = usize::from(pokracovanie > 0) + usize::from(novinky > 0);
+                    assert_eq!(d.rady_plagatov().len(), rady, "{meno}: rad pre každú neprázdnu skupinu");
+                    let w = d.sirka_plagatu().ceil() as usize;
+                    let mut pamat = PamatDomova::nova(1.0);
+                    let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    // časť plagátov hneď (z pamäte plagátov), ostatné počas pohybu
+                    let mut ids = d.chybajuce_plagaty();
+                    let neskor = ids.split_off(ids.len() / 2);
+                    for (i, id) in ids.iter().enumerate() {
+                        let _ = d.nastav_plagat(id, plagat(i, w));
+                    }
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    let mut neskor = neskor.into_iter();
+                    // prvý a posledný celý plagát každého radu
+                    let mut starty = Vec::new();
+                    for rad in d.rady_plagatov() {
+                        let cele: Vec<usize> = (0..rad.polozky.len()).filter(|&i| rad.cela(i)).collect();
+                        starty
+                            .extend([rad.polozky[cele[0]], rad.polozky[*cele.last().expect("celý plagát")]]);
+                    }
+                    for start in starty {
+                        for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                            let _ = d.udalost(Udalost::Kluc(Kluc::Domov));
+                            let _ = d.zamer(start);
+                            kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+                            assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{meno}: začiatok {start:?}");
+                            for _ in 0..2 {
+                                let pred = d.zamerany();
+                                let a = d.udalost(Udalost::Kluc(k));
+                                if let Akcia::Prekresli(o) = a {
+                                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                                }
+                                krokov += 1;
+                                assert_eq!(
+                                    rozdiel_h62(&tv, &d, &v, 1.0),
+                                    0,
+                                    "{meno}: {k:?} z {pred:?} na {:?}",
+                                    d.zamerany()
+                                );
+                                // ▲▼ z plagátu: do susedného radu plagátov, ak je (Mozaika: oba v paneli)
+                                if let (Some((r, _)), Kluc::Hore | Kluc::Dole) =
+                                    (d.plagat_v_rade(pred).filter(|_| rady == 2), k)
+                                {
+                                    let ciel = if k == Kluc::Dole { r + 1 } else { r.wrapping_sub(1) };
+                                    if ciel < 2 {
+                                        assert_eq!(
+                                            d.plagat_v_rade(d.zamerany()).map(|x| x.0),
+                                            Some(ciel),
+                                            "{meno}: {k:?} z {pred:?} do susedného radu"
+                                        );
+                                    }
+                                }
+                                // ◀▶ z plagátu nikdy do iného radu plagátov
+                                if let (Some((r, _)), Kluc::Vlavo | Kluc::Vpravo) = (d.plagat_v_rade(pred), k)
+                                    && let Some((q, _)) = d.plagat_v_rade(d.zamerany())
+                                {
+                                    assert_eq!(q, r, "{meno}: {k:?} z {pred:?} do iného radu");
+                                }
+                                // plagát prichádza počas pohybu (len jeho oblasť)
+                                if let Some(id) = neskor.next()
+                                    && let Akcia::Prekresli(o) = d.nastav_plagat(&id, plagat(40, w))
+                                {
+                                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{meno}: plagát {id}");
+                                }
+                            }
+                            // na Vypnúť a späť na plagát
+                            for ciel in [PrvokDomova::System(Aplikacia::Vypnut), start] {
+                                if let Akcia::Prekresli(o) = d.zamer(ciel) {
+                                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                                }
+                                assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{meno}: na {ciel:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(krokov >= 4 * 2 * 3 * 2 * 4 * 2, "málo krokov: {krokov}");
+    }
+
     /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
     /// je bod po bode rovnaký ako celé kreslenie; nový obsah (dlaždica) a posun obrazovky celé. 720p, 1080p (4K na
     /// x86-64), 4 veľkosti písma – Mozaika aj po radoch.

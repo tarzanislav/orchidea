@@ -317,8 +317,8 @@ enum Kus {
     Rad { i: usize, z: bool },
     /// po radoch: prvok `i` z rozloženia – rad len naznačený (ikona či obrázok bez textu, stlmené)
     Naznaceny(usize),
-    /// **H394:** Mozaika: hlavička panela Pokračovať – nadpisy skupín plagátov (posúvajú sa s radom); bez plagátov
-    /// nadpis a výzva
+    /// **H394:** Mozaika: nadpisy panela Pokračovať – H404: nadpis každého radu plagátov vľavo nad ním (s radom sa
+    /// neposúva); bez plagátov nadpis a výzva
     NadpisyPlagatov,
     /// **H394:** plagát `i` radu plagátov `r` (celý s textami, vykukujúci spoza okraja len obrázok, po radoch v rade
     /// naznačenom pod okrajom obrazovky stlmený); `z` – zameraný
@@ -344,8 +344,9 @@ fn kluc_kusu(d: &Domov, kus: Kus) -> KlucKusu {
         // H247: Počasie s hodinou (H238 – najbližšie hodiny od terajšej), bez minúty
         Kus::Prvok { i, .. } if d.prvky()[i].0 == PrvokDomova::Pocasie => (kus, cas >> 8, 0, pocasie),
         Kus::Prvok { .. } | Kus::Zdroj { .. } => (kus, 0, 0, 0),
-        // H394: plagáty a nadpisy skupín sa posúvajú s radom (vodorovne) a po radoch s obrazovkou (zvislo)
-        Kus::NadpisyPlagatov => (kus, odsun_radu(d, 0), 0, 0),
+        // H394: plagáty sa posúvajú s radom (vodorovne) a po radoch s obrazovkou (zvislo); H404: nadpisy radov
+        // v Mozaike stoja vľavo nad radom (s radom sa neposúvajú – do H404 boli v hlavičke panela nad skupinou)
+        Kus::NadpisyPlagatov => (kus, 0, 0, 0),
         // H394: aj či plagát titulu už je – príchod plagátu zmení len svoj kus (verzia obsahu ostáva)
         Kus::Plagat { r, i, .. } => (kus, odsun_radu(d, r), posun, u64::from(ma_plagat(d, r, i))),
         _ => (kus, 0, posun, 0),
@@ -387,9 +388,11 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
         if let Some(i) = index(PrvokDomova::Pocasie) {
             prvok(&mut v, i);
         }
-        // H394: hlavička panela Pokračovať a plagáty Kinovne (celé aj vykukujúci)
+        // H394: nadpisy panela Pokračovať a plagáty Kinovne (celé aj vykukujúci); H404: nadpis každého radu nad jeho
+        // plagátmi – rozsah od hornej hrany panela po plagáty posledného radu (nadpis dolného radu leží pod textami
+        // horného)
         let pk = panely(d.stupnica())[3];
-        let hlavicka = match d.rady_plagatov().first() {
+        let hlavicka = match d.rady_plagatov().last() {
             Some(rad) => Obdlznik::novy(pk.x, pk.y, pk.w, rad.y - pk.y - 8.0),
             None => pk,
         };
@@ -690,14 +693,14 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     }
 }
 
-/// **H394:** hlavička panela Pokračovať (Mozaika) – nadpis každej skupiny nad jej prvým viditeľným plagátom; nadpis
-/// skupiny, ktorej začiatok je posunutý doľava, ostane vľavo, kým sa zmestí pred nadpis ďalšej skupiny. Nadpis sa
-/// nikdy neoreže (celý v paneli, inak sa nekreslí). Bez plagátov nadpis „Pokračovať v sledovaní“ a výzva.
+/// **H394:** nadpisy panela Pokračovať (Mozaika); bez plagátov nadpis „Pokračovať v sledovaní“ a výzva. **H404
+/// (vlastník 24. 12.):** každý rad (Pokračovať v sledovaní, pod ním Novo pridané) má nadpis vľavo nad svojimi
+/// plagátmi – pri posune radu stojí; dlhší ako rad sa skráti „…“ (aspoň tri znaky), inak sa nekreslí.
 fn nadpisy_plagatov(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let p = panely(st)[3];
     let zaklad = p.y + 32.0 + st.text.velkost;
-    let Some(rad) = d.rady_plagatov().first() else {
+    if d.rady_plagatov().is_empty() {
         k.text(texty::text(j, crate::domov::NADPIS_POKRACOVANIA), p.x + 32.0, zaklad, st.text, t.text);
         // výzva – čo sa tu ukáže (nič technické); dlhšia sa zalomí, riadky mimo panela sa vynechajú
         let mut z = zaklad + st.text.velkost * 0.6 + prvky_tv::rozstup_riadkov(st.popis);
@@ -709,32 +712,24 @@ fn nadpisy_plagatov(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
             z += prvky_tv::rozstup_riadkov(st.popis);
         }
         return;
-    };
-    let zaklad = rad.zaklad_nadpisov.unwrap_or(zaklad);
-    let (od, po) = (rad.od, rad.po);
-    // od poslednej skupiny: x nadpisu a ľavý okraj nasledujúceho (nadpis predošlej sa zmestí pred neho)
-    let mut dalsi = f32::INFINITY;
-    for (n, (kluc, prva)) in rad.skupiny.iter().enumerate().rev() {
-        let koniec = rad.skupiny.get(n + 1).map_or(rad.polozky.len(), |s| s.1);
-        if koniec <= rad.posun {
-            continue;
-        }
-        let x = rad.stlpec_x(*prva).max(od);
-        // nadpis skupiny posunutej doľava pred nadpisom ďalšej skrátený „…“ (aspoň tri znaky), inak nič
-        let miesto = po.min(dalsi - crate::domov::MEDZERA_NADPISOV) - x;
+    }
+    for rad in d.rady_plagatov() {
+        let (Some(zaklad), Some(&(kluc, _))) = (rad.zaklad_nadpisov, rad.skupiny.first()) else { continue };
+        let miesto = rad.po - rad.od;
         let text = prvky_tv::skrat_na(k, texty::text(j, kluc), miesto, st.text);
         if k.sirka(&text, st.text) <= miesto && miesto >= 3.0 * st.text.velkost {
-            k.text(&text, x, zaklad, st.text, t.text);
-            dalsi = x;
+            k.text(&text, rad.od, zaklad, st.text, t.text);
         }
     }
 }
 
 /// **H394:** plagát `i` radu `r` – karta ako v Kinovni (plagát 2 : 3, priebeh, štítky zamknuté a chýba, zameraný
-/// o 5 % väčší s rámikom), pod ním názov a rok či diel rezom popisu (na Domove nič menšie). Vykukujúci spoza okraja
-/// a plagát v rade naznačenom pod okrajom obrazovky len obrázok; orezané na viditeľnú šírku radu.
+/// o 5 % väčší s rámikom), pod ním názov a rok či diel. Vykukujúci spoza okraja a plagát v rade naznačenom pod
+/// okrajom obrazovky len obrázok; orezané na viditeľnú šírku radu. **H404:** plagát najviac na polovicu Kinovne,
+/// názov a rok či diel rezmi radu (`RadPlagatov::rez_nazvu` – Mozaika rezy mriežky Kinovne, po radoch popis); štítky
+/// a názov na plagáte bez obrázka rezom podnázvu (na malom plagáte sa kreslia, len keď sa zmestia).
 fn kresli_plagat(k: &mut Kreslic, d: &Domov, v: &Vzhlad, r: usize, i: usize, z: bool, naznaceny: bool) {
-    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let (t, j) = (v.tema, v.jazyk);
     let Some(rad) = d.rady_plagatov().get(r) else { return };
     let Some(ti) = crate::domov::titul(d.udaje(), rad.polozky[i]) else { return };
     let posun = if d.usporiadanie() == Usporiadanie::Riadky { d.posun() } else { 0.0 };
@@ -774,9 +769,10 @@ fn kresli_plagat(k: &mut Kreslic, d: &Domov, v: &Vzhlad, r: usize, i: usize, z: 
             stitky.push(texty::text(j, "s3.polozka.chyba"));
         }
         let sx = rad.stlpec_x(i);
+        let (rn, rp) = (rad.rez_nazvu, rad.rez_podnazvu);
         // jeden riadok názvu – dlhší skrátený „…“ (dva riadky by sa do panela nezmestili)
         let nazov = if rad.riadkov_nazvu == 1 {
-            prvky_tv::skrat_na(k, &ti.nazov, rad.stlpec_w, st.popis)
+            prvky_tv::skrat_na(k, &ti.nazov, rad.stlpec_w, rn)
         } else {
             ti.nazov.clone()
         };
@@ -788,13 +784,13 @@ fn kresli_plagat(k: &mut Kreslic, d: &Domov, v: &Vzhlad, r: usize, i: usize, z: 
             stitky: [stitky.first().copied(), stitky.get(1).copied()],
             tlmena: !ti.dostupne,
         };
-        let texty = prvky_tv::TextyKarty { nazov: st.popis, podnazov: st.popis, x: sx, w: rad.stlpec_w };
+        let texty = prvky_tv::TextyKarty { nazov: rn, podnazov: rp, x: sx, w: rad.stlpec_w };
         prvky_tv::karta_plagatu_v_stlpci(
             k,
             t,
             &karta,
             (o.x, o.y, o.w, o.h),
-            st.popis,
+            rp,
             texty,
             z,
             rad.riadkov_nazvu == 0,
