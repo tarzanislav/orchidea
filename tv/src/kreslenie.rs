@@ -1120,7 +1120,8 @@ pub struct RozlozeniePocasia {
     pub text_dnes: Obdlznik,
     /// zvislá poloha deliacej čiary
     pub ciara_y: f32,
-    /// dni: stĺpec, ikona a obdĺžnik teplôt (pri 3 dňoch vedľa ikony, inak pod ňou)
+    /// dni: stĺpec, ikona a obdĺžnik teplôt (pri 3 dňoch vedľa ikony, inak pod ňou); H412: pri nedostatku miesta
+    /// úsporne vedľa ikony v jednom riadku, prípadne menej dní, ako sa žiadalo
     pub dni: Vec<(Obdlznik, Obdlznik, Obdlznik)>,
     /// teploty dňa v dvoch riadkoch (najvyššia nad najnižšou)
     pub teploty_pod_sebou: bool,
@@ -1153,6 +1154,11 @@ fn mala_ikona(r: Rez) -> f32 {
 }
 
 /// **H383:** rozloženie panela Počasie `po` pre `dni` dní predpovede (3, 5, 7 – najviac koľko poslala služba).
+///
+/// **H412 (meranie H409: orezanie televízora 36 × 16 a mierka od 1,16 – teploty dní pod okrajom panela a cez riadok
+/// zdroja):** keď sa rozloženie H383 nezmestí ani po najmenšie ikony, skúsi sa úspornejšie – menšia medzera pod
+/// dneškom a pri najviac 3 dňoch teploty vedľa ikony v jednom riadku („5°  −2°“); ak ani to nestačí, ukáže sa menej
+/// dní (prvé dni predpovede). Text ostáva rezom popisu (nie menší), panel sa nemení.
 pub fn rozlozenie_pocasia(
     k: &Kreslic,
     st: &StupnicaTv,
@@ -1160,6 +1166,32 @@ pub fn rozlozenie_pocasia(
     po: Obdlznik,
     dni: usize,
 ) -> RozlozeniePocasia {
+    let n = dni.min(p.predpoved.len());
+    let (ro, zmesti) = rozlozenie_pocasia_pre(k, st, p, po, n, false);
+    if zmesti {
+        return ro;
+    }
+    let mut posledne = ro;
+    for m in (1..=n).rev() {
+        let (ro, zmesti) = rozlozenie_pocasia_pre(k, st, p, po, m, true);
+        if zmesti {
+            return ro;
+        }
+        posledne = ro;
+    }
+    posledne
+}
+
+/// Rozloženie pre presne `n` dní; `usporne` = úspornejší variant H412. Vráti aj to, či sa všetko zmestilo nad
+/// riadok zdroja.
+fn rozlozenie_pocasia_pre(
+    k: &Kreslic,
+    st: &StupnicaTv,
+    p: &crate::udalosti::Pocasie,
+    po: Obdlznik,
+    n: usize,
+    usporne: bool,
+) -> (RozlozeniePocasia, bool) {
     let (rp, rt, rz) = (st.popis, st.text, st.rok_karty());
     let rtd = rez_teploty_dnes(st);
     let pad = 28.0;
@@ -1178,19 +1210,21 @@ pub fn rozlozenie_pocasia(
     let obec = Obdlznik::novy(x0, hlavicka.y, slnko.map_or(w, |s| s.x - 16.0 - x0), hlavicka.h);
     // zdroj dole
     let zdroj = Obdlznik::novy(x0, vnutro.y + vnutro.h - vyska_riadku(rz), w, vyska_riadku(rz));
-    // dni: počet a šírka stĺpca
-    let n = dni.min(p.predpoved.len());
+    // dni: šírka stĺpca
     let cw = if n > 0 { w / n as f32 } else { w };
     let jeden_riadok = n > 0 && p.predpoved.iter().take(n).all(|d| sirka_teplot(k, d, rp) <= cw - 12.0);
     // pri 3 dňoch (široký stĺpec) teploty vedľa ikony, pod sebou
     let vedla = n > 0 && n <= 3;
-    let teploty_pod_sebou = vedla || !jeden_riadok;
     let max_teplot = p
         .predpoved
         .iter()
         .take(n)
         .map(|d| k.sirka_cisel(&texty::stupne(d.max_c), rp).max(k.sirka_cisel(&texty::stupne(d.min_c), rp)))
         .fold(0.0f32, f32::max);
+    // H412: úsporne vedľa ikony v jednom riadku, ak popri ňom ostane ikona aspoň 36 bodov
+    let max_riadku = p.predpoved.iter().take(n).map(|d| sirka_teplot(k, d, rp)).fold(0.0f32, f32::max);
+    let v_riadku = usporne && vedla && cw - max_riadku - 24.0 >= 36.0;
+    let teploty_pod_sebou = if vedla { !v_riadku } else { !jeden_riadok };
     let s_den_pref: f32 = match n {
         0..=3 => 104.0,
         4..=5 => 80.0,
@@ -1203,7 +1237,9 @@ pub fn rozlozenie_pocasia(
     // výška dní pri ikone s
     let nazov = vyska_riadku(rp) + 4.0;
     let vyska_dni = |s: f32| {
-        if vedla {
+        if v_riadku {
+            nazov + s.max(vyska_riadku(rp))
+        } else if vedla {
             nazov + s.max(2.0 * vyska_riadku(rp))
         } else if teploty_pod_sebou {
             nazov + s + 4.0 + 2.0 * vyska_riadku(rp)
@@ -1212,8 +1248,14 @@ pub fn rozlozenie_pocasia(
         }
     };
     let dole = zdroj.y - 6.0;
-    let medzera = 22.0;
-    let s_max_sirka = if vedla { cw - max_teplot - 24.0 } else { cw - 12.0 };
+    let medzera = if usporne { 14.0 } else { 22.0 };
+    let s_max_sirka = if v_riadku {
+        cw - max_riadku - 24.0
+    } else if vedla {
+        cw - max_teplot - 24.0
+    } else {
+        cw - 12.0
+    };
     let mut s_den = s_den_pref.min(s_max_sirka).max(28.0);
     let mut s_dnes = 128.0f32;
     let h_dnes = |s: f32, treti: bool| s.max(h_stlpca(treti)).max(rtd.velkost * 1.3);
@@ -1232,6 +1274,7 @@ pub fn rozlozenie_pocasia(
             break;
         }
     }
+    let zmesti = y_dnes + h_dnes(s_dnes, treti_riadok) + medzera + vyska_dni(s_den) <= dole + 0.01;
     let hd = h_dnes(s_dnes, treti_riadok);
     let ikona_dnes = Obdlznik::novy(x0 - 8.0, y_dnes + (hd - s_dnes) / 2.0, s_dnes, s_dnes);
     let tx = ikona_dnes.x + s_dnes + 14.0;
@@ -1247,7 +1290,15 @@ pub fn rozlozenie_pocasia(
         .map(|i| {
             let stlpec = Obdlznik::novy(x0 + i as f32 * cw, y_dni, cw, vd);
             let y_ik = y_dni + nazov;
-            if vedla {
+            if v_riadku {
+                // H412: ikona a vedľa nej „max°  min°“ v jednom riadku – spolu na stred stĺpca, zvisle na stred
+                let sw = s_den + 12.0 + max_riadku;
+                let xi = stlpec.x + (cw - sw) / 2.0;
+                let (h1, hr) = (s_den.max(vyska_riadku(rp)), vyska_riadku(rp));
+                let ik = Obdlznik::novy(xi, y_ik + (h1 - s_den) / 2.0, s_den, s_den);
+                let tep = Obdlznik::novy(xi + s_den + 12.0, y_ik + (h1 - hr) / 2.0, max_riadku, hr);
+                (stlpec, ik, tep)
+            } else if vedla {
                 // ikona a vedľa nej teploty pod sebou – spolu na stred stĺpca
                 let sw = s_den + 12.0 + max_teplot;
                 let xi = stlpec.x + (cw - sw) / 2.0;
@@ -1265,7 +1316,7 @@ pub fn rozlozenie_pocasia(
             }
         })
         .collect();
-    RozlozeniePocasia {
+    let ro = RozlozeniePocasia {
         vnutro,
         hlavicka,
         obec,
@@ -1278,7 +1329,8 @@ pub fn rozlozenie_pocasia(
         dni: dni_v,
         teploty_pod_sebou,
         zdroj,
-    }
+    };
+    (ro, zmesti)
 }
 
 /// **H383 (vlastník 23. 12. 2026):** panel Počasie v štýle ORCHIDEA – karta hlbokej modrej (podklad
@@ -1412,7 +1464,8 @@ fn pocasie(
             }
         } else {
             let sw = sirka_teplot(k, d, rp);
-            let xa = tep.x + (tep.w - sw) / 2.0;
+            // H412: vedľa ikony zarovnané vľavo, pod ikonou na stred
+            let xa = if tep.x >= ik_o.x + ik_o.w - 0.01 { tep.x } else { tep.x + (tep.w - sw) / 2.0 };
             let x2 = k.cisla(&tmax, xa, tep.y + HORE * rp.velkost, rp, fmax) + rp.velkost * 0.6;
             k.cisla(&tmin, x2, tep.y + HORE * rp.velkost, rp, fk.text_druhy);
         }
