@@ -5482,6 +5482,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         meno_s3: meno_dlazdice_s3(),
         // H357: hlásenia chýb – riadok len v obraze u používateľa; H364: platí len voľba na krabičke
         hlasenia_von: obraz_u_pouzivatela().then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von)),
+        // H409: kvalita filmov IPTV zo slotu karty (pri otvorení Nastavení; bez karty sa riadok neukáže)
+        iptv_kvalita_4k: crate::nastavenia_krabicky::kvalita_iptv_domova(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5829,6 +5831,18 @@ fn relacia_nastaveni(
                 volby.ulozene.dni_pocasia = Some(orchidea_tv::domov::platne_dni_pocasia(n));
                 println!("TV nastavenia: počasie {n} dní");
                 volby.uloz();
+            }
+            // H409: kvalita filmov IPTV – zápis do slotu karty `IPTV/kvalita` (ten istý ako webová stránka nastavení
+            // a API); platí od ďalšieho spustenia filmu. Pri chybe zápisu obnovené údaje ukážu voľbu, ktorá na karte je.
+            PrikazSystemu::IptvKvalita4k(b) => {
+                let kod = if b { "4k" } else { "fhd" };
+                match crate::nastavenia_krabicky::uloz_kvalitu_iptv_domova(b) {
+                    Ok(()) => println!("TV nastavenia: IPTV kvalita filmov {kod}"),
+                    Err(e) => {
+                        println!("TV nastavenia: IPTV kvalita filmov {kod} – nepodarilo sa ({e})");
+                        obnov_udaje!();
+                    }
+                }
             }
             // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky
             PrikazSystemu::S3PoStarte(b) => {

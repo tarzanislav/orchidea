@@ -98,6 +98,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         hlasenia_von: None,
         // H376: riadok „Vypnúť krabičku“ – v skúške H376
         vypnut_krabicku: false,
+        // H409: kvalita filmov IPTV (karta je) – pri plných údajoch predvolené Full HD
+        iptv_kvalita_4k: plne.then_some(false),
     }
 }
 
@@ -107,7 +109,7 @@ fn k(n: &mut NastaveniaSystemu, kl: Kluc) -> Option<PrikazSystemu> {
 
 /// Posunie zameranie na riadok `r` (len dole od začiatku).
 fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
-    for _ in 0..30 {
+    for _ in 0..40 {
         if n.zameranie() == Some(r) {
             return;
         }
@@ -211,6 +213,8 @@ fn pohyb_vyber_a_prikazy() {
             R::S3PoStarte,
             R::Doplnky,
             R::ZdrojeIptv,
+            // H409: kvalita filmov IPTV
+            R::IptvKvalita,
             R::ApiTelefon,
             R::ApiTmdb,
             R::ApiSledovanie,
@@ -306,6 +310,9 @@ fn pohyb_vyber_a_prikazy() {
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));
+    // H409: pod Zdrojmi IPTV kvalita filmov IPTV
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::IptvKvalita));
     // H68: API tokeny – telefón alebo PC; TMDB zadaný (Zmeniť, Odobrať); služba nezadaná (len Zadať)
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::ApiTelefon));
@@ -1538,4 +1545,116 @@ fn h383_dni_pocasia() {
             let _ = m.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
         }
     }
+}
+
+/// **H409 (vlastník 24. 12.: „predvolene najviac FHD, voľbu 4K si zapne používateľ“):** riadok „Kvalita filmov
+/// IPTV“ v skupine Zdroje pod Zdrojmi IPTV – Full HD (predvolené) / 4K, ak je k dispozícii; výber → príkaz pre
+/// hostiteľa (zapíše slot karty), hodnota v riadku krátko; bez karty (`None`) riadok nie je. Nakreslí sa v každom
+/// jazyku, pri každej veľkosti písma a v režimoch 720p, 1080p a 4K bez presahu textu z riadka; obe voľby výberu celé.
+#[test]
+fn h409_kvalita_filmov_iptv() {
+    use RiadokSystemu as R;
+    let st = StupnicaTv::REFERENCNA;
+    let mut n = NastaveniaSystemu::nove(st, udaje(true));
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == R::IptvKvalita).expect("riadok Kvalita filmov IPTV");
+    assert_eq!((r[i - 1], r[i + 1]), (R::ZdrojeIptv, R::ApiTelefon));
+    assert_eq!(n.udaje().iptv_kvalita_4k, Some(false), "predvolené Full HD");
+    // bez karty riadok nie je
+    let bez = NastaveniaSystemu::nove(st, UdajeSystemu { iptv_kvalita_4k: None, ..udaje(true) });
+    assert!(!bez.riadky().contains(&R::IptvKvalita));
+    for (j, nazov, fhd, uhd) in [
+        (Jazyk::Sk, "Kvalita filmov IPTV", "Full HD (predvolené)", "4K, ak je k dispozícii"),
+        (Jazyk::Cs, "Kvalita filmů IPTV", "Full HD (výchozí)", "4K, pokud je k dispozici"),
+        (Jazyk::En, "IPTV movie quality", "Full HD (default)", "4K, if available"),
+    ] {
+        let t = |k| orchidea_tv::texty::text(j, k);
+        assert_eq!(
+            [
+                t("nastavenia.iptv_kvalita"),
+                t("nastavenia.iptv_kvalita.fhd"),
+                t("nastavenia.iptv_kvalita.uhd")
+            ],
+            [nazov, fhd, uhd]
+        );
+    }
+    // výber začína na Full HD (predvolené), dole 4K → príkaz; potom späť na Full HD
+    na(&mut n, R::IptvKvalita);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::IptvKvalita, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::IptvKvalita4k(true)));
+    assert_eq!(n.udaje().iptv_kvalita_4k, Some(true));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::IptvKvalita, 1));
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::IptvKvalita4k(false)));
+    assert_eq!(n.udaje().iptv_kvalita_4k, Some(false));
+    // kreslenie: každá veľkosť písma, jazyk, voľba a režim (720p, 1080p, 4K)
+    let mut zle = Vec::new();
+    let mierky: &[f32] = if cfg!(target_arch = "x86_64") { &[2.0 / 3.0, 1.0, 2.0] } else { &[1.0] };
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for j in Jazyk::VSETKY {
+            let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+            for uhd in [false, true] {
+                let mut m = NastaveniaSystemu::nove(
+                    st,
+                    UdajeSystemu { jazyk: j, iptv_kvalita_4k: Some(uhd), ..udaje(true) },
+                );
+                na(&mut m, R::IptvKvalita);
+                let o = m.obdlznik_riadku(R::IptvKvalita).expect("riadok na obrazovke");
+                let krat = orchidea_tv::texty::text(
+                    j,
+                    if uhd {
+                        "nastavenia.iptv_kvalita.uhd_kratko"
+                    } else {
+                        "nastavenia.iptv_kvalita.fhd_kratko"
+                    },
+                );
+                for &mierka in mierky {
+                    let meno = format!("{} {j:?} 4K {uhd} mierka {mierka:.2}", vp.text());
+                    merat_kontrast(true);
+                    let mut kr = m.kresli(&v, mierka);
+                    merat_kontrast(false);
+                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    let v_riadku: Vec<&Meranie> = merania
+                        .iter()
+                        .filter(|x| {
+                            !x.ikona
+                                && x.y + x.h > o.y
+                                && x.y < o.y + o.h
+                                && x.x + x.w > o.x
+                                && x.x < o.x + o.w
+                        })
+                        .collect();
+                    if !v_riadku.iter().any(|x| x.co == krat) {
+                        zle.push(format!("{meno}: hodnota „{krat}“ nie je v riadku"));
+                    }
+                    for x in v_riadku {
+                        if x.x < o.x - 0.5
+                            || x.x + x.w > o.x + o.w + 0.5
+                            || x.y < o.y - 0.5
+                            || x.y + x.h > o.y + o.h + 0.5
+                        {
+                            zle.push(format!("{meno}: „{}“ presahuje riadok", x.co));
+                        }
+                    }
+                }
+                // otvorený výber – obe voľby sa nakreslia celé (bez „…“)
+                k(&mut m, Kluc::Ok);
+                merat_kontrast(true);
+                let mut kr = m.kresli(&v, 1.0);
+                merat_kontrast(false);
+                let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                for kl in ["nastavenia.iptv_kvalita.fhd", "nastavenia.iptv_kvalita.uhd"] {
+                    let text = orchidea_tv::texty::text(j, kl);
+                    if !merania.iter().any(|x| x.co == text) {
+                        zle.push(format!("{} {j:?}: voľba „{text}“ nie je celá vo výbere", vp.text()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "{}", zle.join("\n"));
 }

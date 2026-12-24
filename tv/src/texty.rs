@@ -70,6 +70,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.usb_kluc", "USB zařízení", "USB zariadenie", "USB device"),
     // H242: keď sa celý popis v paneli Zdroje nezmestí (veľké písmo, malý televízor)
     ("aplikacia.usb_kluc_kratko", "USB", "USB", "USB"),
+    // H409: krátke meno, keď sa celé na Domove nezmestí (panel Systém, Aplikácie) – ikona hovorí zvyšok
+    ("aplikacia.stav_krabicky_kratko", "Stav", "Stav", "Status"),
     ("aplikacia.karta", "Karta", "Karta", "SD card"),
     ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
     ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),
@@ -845,6 +847,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.dni_pocasia.7", "7 dní", "7 dní", "7 days"),
     ("nastavenia.s3_po_starte.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("nastavenia.s3_po_starte.zapnute", "Zapnuto", "Zapnuté", "On"),
+    // H409: kvalita filmov IPTV v Nastaveniach na TV (slot karty IPTV/kvalita – H408)
+    ("nastavenia.iptv_kvalita", "Kvalita filmů IPTV", "Kvalita filmov IPTV", "IPTV movie quality"),
+    ("nastavenia.iptv_kvalita.fhd", "Full HD (výchozí)", "Full HD (predvolené)", "Full HD (default)"),
+    ("nastavenia.iptv_kvalita.uhd", "4K, pokud je k dispozici", "4K, ak je k dispozícii", "4K, if available"),
+    ("nastavenia.iptv_kvalita.fhd_kratko", "Full HD", "Full HD", "Full HD"),
+    ("nastavenia.iptv_kvalita.uhd_kratko", "4K", "4K", "4K"),
     // H357, H364: hlášení chyb (obraz u uživatele) – autor ví, čí krabička je, proto nikde „anonymní“
     ("nastavenia.hlasenia_von", "Hlášení chyb", "Hlásenia chýb", "Error reports"),
     ("nastavenia.hlasenia_von.vypnute", "vypnuto", "vypnuté", "off"),
@@ -1823,6 +1831,15 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
 /// Meno aplikácie alebo položky na Domove.
 pub fn aplikacia(j: Jazyk, a: Aplikacia) -> &'static str {
     text(j, kluc_aplikacie(a))
+}
+
+/// **H409:** krátke meno aplikácie na Domove, keď sa celé nezmestí (panel Systém, jeden riadok pod ikonou v paneli
+/// Aplikácie) – ikona hovorí zvyšok; `None` = len skrátenie „…“.
+pub fn aplikacia_kratko(j: Jazyk, a: Aplikacia) -> Option<&'static str> {
+    match a {
+        Aplikacia::StavKrabicky => Some(text(j, "aplikacia.stav_krabicky_kratko")),
+        _ => None,
+    }
 }
 
 /// H161: podnázov dlaždice aplikácie na Domove (druhý riadok pod menom) – zatiaľ len Živá TV („IPTV“).
