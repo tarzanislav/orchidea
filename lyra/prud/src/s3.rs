@@ -173,6 +173,9 @@ pub fn otvor_ulohu_so_zvukom(
     };
     let kontajner_otvarania: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
     let kont = kontajner_otvarania.clone();
+    // H403: podpis prvých bajtov tela (len pri nerozpoznanom kontajneri do FILM_CHYBA) – čo server naozaj poslal
+    let zaciatok_otvarania: Arc<std::sync::OnceLock<String>> = Arc::default();
+    let zac = zaciatok_otvarania.clone();
     let bez_zdroja: Arc<std::sync::OnceLock<String>> = Arc::default();
     let bez = bez_zdroja.clone();
     let vybrany = u
@@ -188,8 +191,14 @@ pub fn otvor_ulohu_so_zvukom(
                 let _ = tx.send(ovl.clone());
                 // H169: kontajner z prvých bajtov (blok je už v pamäti zdroja) – pre hlásenie pomalého otvárania
                 let mut d = [0u8; 64];
-                if let Ok(n) = orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
-                    let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
+                match orchidea_media::ZdrojBajtov::citaj_na(&z, 0, &mut d) {
+                    Ok(n) => {
+                        let _ = kont.set(kontajner::rozpoznaj(&d[..n]).map_or("?", |f| f.meno()));
+                        let _ = zac.set(podpis_zaciatku(&d[..n]));
+                    }
+                    Err(e) => {
+                        let _ = zac.set(format!("druh=chyba_citania ({e})"));
+                    }
                 }
                 // H381: server `Range` nevie a kontajner potreboval koniec súboru (MP4 s `moov` na konci) – jasná chyba;
                 // H395: server neposlal ani dĺžku – súbor sa nedá prehrať bez stiahnutia celého (to sa nerobí)
@@ -197,7 +206,14 @@ pub fn otvor_ulohu_so_zvukom(
                     let meno = kont.get().copied().unwrap_or("?");
                     let t = e.to_string();
                     let skok = t.contains(NEDOVOLUJE_PRETACANIE) || t.contains(NEZNAMA_DLZKA_CHYBA);
-                    if !ovl.dlzka_znama() && skok {
+                    if meno == "?" {
+                        // H403: telo nie je známy kontajner (stránka chyby, zoznam HLS, AVI …) – nie „index na konci“
+                        Chyba::Chybajuce(format!(
+                            "server neposlal film v známom kontajneri ({} dlzka={}) – {e}",
+                            zac.get().map(String::as_str).unwrap_or("druh=? zaciatok=-"),
+                            if ovl.dlzka_znama() { "ano" } else { "nie" }
+                        ))
+                    } else if !ovl.dlzka_znama() && skok {
                         Chyba::Chybajuce(format!(
                             "{BEZ_DLZKY_A_PRETACANIA} (kontajner {meno}, index na konci súboru)"
                         ))
@@ -1100,8 +1116,59 @@ impl HlasenieS3 {
     }
 }
 
+/// **H403:** podpis prvých bajtov tela pre denník, keď kontajner nie je rozpoznaný: hrubý druh (`html`, `json`,
+/// `hls`, `text`, `riff`, `flv`, `prazdne`, `binarne`) a prvých najviac 8 bajtov v šestnástkovej sústave. Bez
+/// adries a mien – 8 bajtov začiatku tela (napr. `<!DOCTYPE`, `#EXTM3U`, `RIFF`) nič o človeku nepovie.
+pub(crate) fn podpis_zaciatku(d: &[u8]) -> String {
+    let t: Vec<u8> = d
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace() || *b == 0xEF || *b == 0xBB || *b == 0xBF)
+        .collect();
+    let mala = |p: &[u8]| t.len() >= p.len() && t[..p.len()].eq_ignore_ascii_case(p);
+    let druh = if d.is_empty() {
+        "prazdne"
+    } else if mala(b"#EXTM3U") {
+        "hls"
+    } else if mala(b"<!doctype") || mala(b"<html") || mala(b"<?xml") || mala(b"<head") || mala(b"<body") {
+        "html"
+    } else if t.first().is_some_and(|b| *b == b'{' || *b == b'[') {
+        "json"
+    } else if d.starts_with(b"RIFF") {
+        "riff"
+    } else if d.starts_with(b"FLV") {
+        "flv"
+    } else if d.iter().take(32).all(|b| b.is_ascii_graphic() || b.is_ascii_whitespace()) {
+        "text"
+    } else {
+        "binarne"
+    };
+    let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("druh={druh} zaciatok={}", if hex.is_empty() { "-" } else { &hex })
+}
+
 #[cfg(test)]
 mod skusky {
+    /// H403: podpis začiatku tela pri nerozpoznanom kontajneri – druh a 8 bajtov, nič viac.
+    #[test]
+    fn h403_podpis_zaciatku() {
+        assert_eq!(podpis_zaciatku(b""), "druh=prazdne zaciatok=-");
+        assert_eq!(podpis_zaciatku(b"#EXTM3U\n#EXT-X-VERSION:3"), "druh=hls zaciatok=234558544d33550a");
+        assert!(podpis_zaciatku(b"\n<!DOCTYPE html><html>").starts_with("druh=html "));
+        assert!(podpis_zaciatku(b"{\"user_info\":{\"auth\":0}}").starts_with("druh=json "));
+        assert!(podpis_zaciatku(b"RIFF\x10\x00\x00\x00AVI LIST").starts_with("druh=riff zaciatok=52494646"));
+        assert!(podpis_zaciatku(b"Max connections reached").starts_with("druh=text "));
+        assert_eq!(
+            podpis_zaciatku(&[0x47, 0x40, 0x11, 0x10, 0, 0x42, 0xF0, 0x25, 0xFF]),
+            "druh=binarne zaciatok=474011100042f025"
+        );
+        // len 8 bajtov – zvyšok tela (napr. heslo v odpovedi JSON) sa do denníka nedostane
+        assert_eq!(
+            podpis_zaciatku(b"{\"user\":\"tajne-meno\"}").split("zaciatok=").nth(1).map(str::len),
+            Some(16)
+        );
+    }
+
     use super::*;
 
     /// **H168 (kontrola H178 D1, d5):** prepnutie zvuku súboru len pri tej istej konfigurácii kodeku (AAC LC ↔ HE-AAC
