@@ -664,6 +664,8 @@ const DOLEZITE: &[&str] = &[
     // (rozlíšenie, tok, počet variantov) – raz za film, bez adries a mien
     "FILM_ZVUK vyber=",
     "FILM_VARIANT",
+    // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
+    "HLS: zvukové vydanie",
     "SIET_LINKA",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
@@ -1437,15 +1439,19 @@ mod skusky {
         // H408: výber zvuku a variantu filmu (raz za film) – áno, celé; súhrn zvuku na konci filmu ako doteraz nie
         for r in [
             "TV FILM_ZVUK vyber=vydanie ponuknutych=3 vybrate=3 jazyk=cs dovod=jazyk neotvorenych=0 kodek=AAC \
-             kanaly=2 vystup=stereo hra=ano",
+             kanaly=2 vystup=stereo segmenty=ts hra=ano",
             "TV FILM_ZVUK vyber=ziadny ponuknutych=0 vybrate=- jazyk=- dovod=- neotvorenych=0 kodek=- kanaly=- \
-             vystup=- hra=nie",
+             vystup=- segmenty=- hra=nie",
             "TV FILM_VARIANT variantov=4 vybraty=3 rozlisenie=1920x1080 tok_kbs=5500 kodeky=avc1.640028,mp4a.40.2 \
              strop=1920x1080 dovod=v_hraniciach zvuk_skupina=ano (H408)",
         ] {
             assert!(je_dolezity(r), "{r}");
             assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
         }
+        // H408b: prečo sa zvukové vydanie neotvorilo
+        assert!(je_dolezity(
+            "TV HLS: zvukové vydanie 1/4 sa neotvorilo (segmenty fmp4): sieť: server odpovedal 403"
+        ));
         assert!(!je_dolezity("TV FILM_ZVUK zariadenie=pcmC0D0p nastavenie=32_bitov ramcov=100 podteceni=0"));
         assert!(!je_dolezity("TV FILM_ZVUK cesta=stereo dovod=edid:lpcm2 volba=automaticky"));
         assert_eq!(

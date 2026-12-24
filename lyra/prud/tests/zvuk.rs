@@ -220,7 +220,11 @@ fn zvukovy_zoznam_chyba_obraz_hra() {
         let p = citaj_obraz(&mut k, 0, usize::MAX);
         assert_eq!(p.iter().filter(|x| x.stopa == 0).count() as u64, 25 * SEGMENTOV, "celý obraz");
         assert_eq!(p.len() as u64 > 25 * SEGMENTOV, stop == 2, "pakety záložného zvuku");
-        assert_eq!(riadky.lock().unwrap()[1], riadok);
+        // H408b: pred súhrnným riadkom riadok o každom neotvorenom vydaní s dôvodom (bez adries)
+        let riadky = riadky.lock().unwrap();
+        assert!(riadky[1].starts_with("HLS: zvukové vydanie 1/2 sa neotvorilo (segmenty ?): "), "{riadky:?}");
+        assert!(!riadky[1].contains("iptv.test"), "{riadky:?}");
+        assert_eq!(riadky.last().map(String::as_str), Some(riadok));
     }
 }
 

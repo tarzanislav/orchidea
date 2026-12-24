@@ -96,7 +96,7 @@ SYNTETICKY = [
     r("10:01:02", TV + FILM_S3),
     # H408: výber zvuku pri štarte filmu (nie súhrn zvuku z konca filmu)
     r("10:01:02", TV + "FILM_ZVUK vyber=stopa ponuknutych=2 vybrate=1 jazyk=cs dovod=plan neotvorenych=0 kodek=AC-3 "
-                       "kanaly=6 vystup=lpcm6 hra=ano"),
+                       "kanaly=6 vystup=lpcm6 segmenty=- hra=ano"),
     r("10:01:02", "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 1/3)"),
     r("10:01:03", TV + "FILM_BRANA dovod=start druh=idr cakanie_na_idr_ms=0 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=nie restartov=0"),
@@ -203,7 +203,7 @@ SYNTETICKY = [
     r("10:30:00", TV + "FILM_OBRAZOVKA karta_ms=330 modeset=ano dovod=iny_rezim commit_ms=150"),
     r("10:30:00", TV + FILM_SUBOR),
     r("10:30:00", TV + "FILM_ZVUK vyber=stopa ponuknutych=1 vybrate=1 jazyk=- dovod=prve neotvorenych=0 kodek=- "
-                       "kanaly=- vystup=- hra=nie chyba=stopa_DTS:_dekodér_zvuku_DTS_ešte_nie_je"),
+                       "kanaly=- vystup=- segmenty=- hra=nie chyba=stopa_DTS:_dekodér_zvuku_DTS_ešte_nie_je"),
     r("10:30:05", TV + "prehrávač: panic – thread 'main' panicked at src/prehravac.rs:10:5 /home/x/Tajny_Titul.mkv"),
     r("10:30:06", TV + "FILM_CHYBA dekodér: Invalid argument (os error 22)"),
     r("10:30:06", TV + vysledok(6.0, "-", 0, 0, 0, "61.0-61.0", stav="chyba")),

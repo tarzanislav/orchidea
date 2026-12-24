@@ -76,12 +76,29 @@ pub struct SuborAc3<Z> {
     p: u64,
     vzorka: u64,
     prerusenie: bool,
+    /// **H408b:** živý prúd zo siete ([`crate::zivy::ZivyZdroj`]) – balený zvuk HLS (RFC 8216 §3.4)
+    zivy: bool,
+    cakam: bool,
+    uvolnene: u64,
 }
 
 impl<Z: ZdrojBajtov> SuborAc3<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<SuborAc3<Z>> {
+        SuborAc3::otvor_s(zdroj, limity, false)
+    }
+
+    /// **H408b (X96 24. 12.: film IPTV cez HLS, zvukové vydania E-AC-3 sa neotvorili):** živý prúd – balený zvuk HLS
+    /// (RFC 8216 §3.4: segmenty `.ec3` / `.ac3` sú surové rámce, značku ID3 s časom vyberie podávač HLS). Zdroj
+    /// rastie ([`ZdrojBajtov::rastie`]); otvoriť, keď je prijatý aspoň prvý rámec a hlavička ďalšieho. Paket sa
+    /// vydá, až keď je za ním vidno hlavičku ďalšieho rámca (závislé podtoky E-AC-3 patria k nemu) alebo zdroj
+    /// skončil. Posun robí HLS novým zdrojom.
+    pub fn otvor_zivy(zdroj: Z, limity: Limity) -> Vysledok<SuborAc3<Z>> {
+        SuborAc3::otvor_s(zdroj, limity, true)
+    }
+
+    fn otvor_s(zdroj: Z, limity: Limity, zivy: bool) -> Vysledok<SuborAc3<Z>> {
         let _ = limity;
-        let mut c = Citac::novy(zdroj, Citac::<Z>::PREDVOLENA_DAVKA);
+        let mut c = Citac::novy(zdroj, if zivy { 64 << 10 } else { Citac::<Z>::PREDVOLENA_DAVKA });
         let koniec = c.dlzka();
         let hlava = c.bajty(0, 10)?.to_vec();
         let za_id3 = if hlava.len() >= 10 && &hlava[..3] == b"ID3" {
@@ -101,15 +118,21 @@ impl<Z: ZdrojBajtov> SuborAc3<Z> {
             p: 0,
             vzorka: 0,
             prerusenie: true,
+            zivy: false,
+            cakam: false,
+            uvolnene: 0,
         };
         let (q, h) = s
             .hladaj_ramec(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)))?
             .ok_or_else(|| Chyba::PoskodeneData("AC-3: súbor nemá ani jeden platný rámec".into()))?;
         s.prvy = q;
         s.p = q;
+        s.uvolnene = q;
         s.eac3 = h.eac3;
         s.vzoriek_paketu = h.hl.vzoriek as u64;
         let dlzka = s.dlzka_paketu(q, &h)?.unwrap_or(h.hl.dlzka);
+        // (dĺžka prvého paketu sa meria ešte ako zo súboru – z toho, čo už prišlo)
+        s.zivy = zivy;
         s.priemer_paketu = dlzka as f64;
         let zakladna = zakladna_z_frekvencie(h.hl.frekvencia as u64)
             .ok_or_else(|| Chyba::PoskodeneData("AC-3: frekvencia".into()))?;
@@ -132,8 +155,10 @@ impl<Z: ZdrojBajtov> SuborAc3<Z> {
         &self.c
     }
 
-    /// Dĺžka paketu od rámca na `p`: rámec a závislé podtoky E-AC-3 za ním; `None` = neúplný na konci súboru.
+    /// Dĺžka paketu od rámca na `p`: rámec a závislé podtoky E-AC-3 za ním; `None` = neúplný na konci súboru
+    /// (živý prúd, ktorý ešte rastie: paket alebo hlavička za ním ešte neprišli – čakať).
     fn dlzka_paketu(&mut self, p: u64, h: &Ramec) -> Vysledok<Option<usize>> {
+        let rastie = self.zivy && self.c.zdroj().rastie();
         let mut dlzka = h.hl.dlzka;
         if p + dlzka as u64 > self.koniec {
             return Ok(None);
@@ -142,9 +167,19 @@ impl<Z: ZdrojBajtov> SuborAc3<Z> {
             // najviac 8 závislých podtokov (substreamid 0–7, A/52 príloha E)
             for _ in 0..8 {
                 let q = p + dlzka as u64;
+                // H408b: živý prúd – či za rámcom ide závislý podtok, sa vie až z ďalšej hlavičky
+                if rastie && q + ramce::NAJMENEJ_HLAVICKY as u64 > self.koniec {
+                    return Ok(None);
+                }
                 let hl = self.c.bajty(q, ramce::NAJMENEJ_HLAVICKY)?.to_vec();
                 match Ramec::z(&hl) {
-                    Some(z) if z.hl.zavisly && h.rovnaky_tok(&z) && q + z.hl.dlzka as u64 <= self.koniec => {
+                    Some(z) if z.hl.zavisly && h.rovnaky_tok(&z) => {
+                        if q + z.hl.dlzka as u64 > self.koniec {
+                            if rastie {
+                                return Ok(None);
+                            }
+                            break;
+                        }
                         dlzka += z.hl.dlzka;
                     }
                     _ => break,
@@ -152,6 +187,15 @@ impl<Z: ZdrojBajtov> SuborAc3<Z> {
             }
         }
         Ok(Some(dlzka))
+    }
+
+    /// H408b: živý prúd čaká na údaje – všetko pred `p` sa uvoľní, aby sa okno zdroja nezaplnilo.
+    fn cakaj(&mut self) {
+        self.cakam = true;
+        if self.p > self.uvolnene {
+            self.uvolnene = self.p;
+            self.c.zdroj().uvolni_pred(self.p);
+        }
     }
 
     /// Najbližší začiatok paketu od `od`, za ktorým nasleduje ďalšia zhodná hlavička (alebo koniec súboru).
@@ -201,13 +245,33 @@ impl<Z: ZdrojBajtov> Kontajner for SuborAc3<Z> {
     }
 
     fn trvanie_ns(&self) -> Option<i64> {
+        if self.zivy {
+            return None;
+        }
         let paketov = ((self.koniec - self.prvy) as f64 / self.priemer_paketu).round() as u64;
         na_ns((paketov * self.vzoriek_paketu) as i64, self.stopy[0].zakladna)
     }
 
+    fn caka_na_udaje(&self) -> bool {
+        self.zivy && self.cakam && self.c.zdroj().rastie()
+    }
+
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         loop {
+            let rastie = self.zivy && self.c.zdroj().rastie();
+            if self.zivy {
+                self.koniec = self.c.dlzka();
+                self.cakam = false;
+                // prečítané uvoľniť po 64 KiB (všetko ďalšie čítanie je od `p` ďalej)
+                if self.p >= self.uvolnene + (64 << 10) {
+                    self.uvolnene = self.p;
+                    self.c.zdroj().uvolni_pred(self.p);
+                }
+            }
             if self.p + ramce::NAJMENEJ_HLAVICKY as u64 > self.koniec {
+                if rastie {
+                    self.cakaj();
+                }
                 return Ok(None);
             }
             let p = self.p;
@@ -217,6 +281,11 @@ impl<Z: ZdrojBajtov> Kontajner for SuborAc3<Z> {
             match h {
                 Some(h) if h.zaciatok_paketu() => {
                     let Some(dlzka) = self.dlzka_paketu(p, &h)? else {
+                        // živý prúd: paket ešte nie je celý prijatý
+                        if rastie {
+                            self.cakaj();
+                            return Ok(None);
+                        }
                         // neúplný posledný rámec
                         self.p = self.koniec;
                         return Ok(None);
@@ -240,6 +309,11 @@ impl<Z: ZdrojBajtov> Kontajner for SuborAc3<Z> {
                 }
                 // rámec iného programu E-AC-3 alebo osamotený závislý podtok: preskočí sa celý
                 Some(h) if p + h.hl.dlzka as u64 <= self.koniec => self.p = p + h.hl.dlzka as u64,
+                // živý prúd: preskakovaný rámec ešte nie je celý prijatý
+                Some(_) if rastie => {
+                    self.cakaj();
+                    return Ok(None);
+                }
                 _ => {
                     // poškodenie: ďalší platný rámec; čas podľa priemernej dĺžky (časová os ostane súvislá)
                     self.prerusenie = true;
@@ -249,6 +323,13 @@ impl<Z: ZdrojBajtov> Kontajner for SuborAc3<Z> {
                             let stratenych = ((q - p) as f64 / self.priemer_paketu).round() as u64;
                             self.vzorka += stratenych * self.vzoriek_paketu;
                             self.p = q;
+                        }
+                        // živý prúd: nič platné – čakať na posledných bajtoch (môžu byť začiatkom hlavičky)
+                        None if rastie => {
+                            self.p =
+                                self.koniec.saturating_sub(ramce::NAJMENEJ_HLAVICKY as u64 - 1).max(p + 1);
+                            self.cakaj();
+                            return Ok(None);
                         }
                         None => {
                             self.p = self.koniec;
@@ -261,6 +342,9 @@ impl<Z: ZdrojBajtov> Kontajner for SuborAc3<Z> {
     }
 
     fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
+        if self.zivy {
+            return Err(Chyba::Chybajuce("živý prúd AC-3 – posun v čase nie je možný".into()));
+        }
         let zakladna = self.stopy[0].zakladna;
         let ciel = z_ns(ciel_ns.max(0), zakladna).unwrap_or(0).max(0) as u64;
         // o paket skôr: nájdený paket potom nie je za cieľom (každý rámec je kľúčový; prekrytie MDCT dobehne
@@ -337,6 +421,59 @@ mod skusky {
         let t = s.posun(100_000_000, Posun::KlucovyPred).unwrap();
         assert_eq!(t, 64_000_000);
         assert_eq!(s.dalsi_paket().unwrap().unwrap().data[100], 2);
+    }
+
+    /// **H408b:** živý prúd (balený zvuk HLS) – bajty prichádzajú po kúskoch; pakety sú tie isté ako zo súboru
+    /// (závislý podtok E-AC-3 ostáva pri svojom rámci, iný program sa preskočí), čítačka medzitým čaká na údaje
+    /// a po konci zdroja vydá aj posledný paket. AC-3 rovnako.
+    #[test]
+    fn h408b_zivy_prud_po_kuskoch() {
+        use crate::zivy::ZivyZdroj;
+        let mut eac3 = Vec::new();
+        for k in 0..6u8 {
+            eac3.extend(ramec_eac3(false, 0, 300, k));
+            eac3.extend(ramec_eac3(true, 0, 100, 100 + k));
+            eac3.extend(ramec_eac3(false, 1, 50, 200));
+        }
+        let ac3: Vec<u8> = (0..5u8).flat_map(ramec_ac3).collect();
+        for (d, je_eac3, dlzka, paketov) in [(eac3, true, 800usize, 6usize), (ac3, false, 512, 5)] {
+            let mut zo_suboru = Vec::new();
+            let mut s = SuborAc3::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+            while let Some(p) = s.dalsi_paket().unwrap() {
+                zo_suboru.push((p.data, p.pts));
+            }
+            assert_eq!(zo_suboru.len(), paketov);
+            for kus in [1usize, 7, 333, 5000] {
+                let z = ZivyZdroj::novy(1 << 20);
+                // na otvorenie: prvý rámec a hlavička ďalšieho
+                let na_otvorenie = (dlzka + 16).min(d.len());
+                z.pridaj(&d[..na_otvorenie]);
+                let mut s = SuborAc3::otvor_zivy(z.clone(), Limity::default()).unwrap();
+                assert_eq!(s.format(), FormatKontajnera::Ac3 { eac3: je_eac3 });
+                assert_eq!(s.trvanie_ns(), None);
+                let mut zive = Vec::new();
+                let mut i = na_otvorenie;
+                loop {
+                    match s.dalsi_paket().unwrap() {
+                        Some(p) => zive.push((p.data, p.pts)),
+                        None if i < d.len() => {
+                            assert!(s.caka_na_udaje(), "kus {kus}: čaká na údaje");
+                            let n = kus.min(d.len() - i);
+                            assert_eq!(z.pridaj(&d[i..i + n]), n);
+                            i += n;
+                        }
+                        None if !z.skonceny() => {
+                            assert!(s.caka_na_udaje());
+                            z.ukonci();
+                        }
+                        None => break,
+                    }
+                }
+                assert_eq!(zive, zo_suboru, "kus {kus}, E-AC-3 {je_eac3}");
+                assert!(!s.caka_na_udaje());
+                assert!(s.posun(0, Posun::KlucovyPred).is_err(), "posun robí HLS novým zdrojom");
+            }
+        }
     }
 
     #[test]
