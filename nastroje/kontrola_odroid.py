@@ -252,7 +252,7 @@ def main() -> int:
         priznaky = struct.unpack_from("<Q", hlavicka, 24)[0]
         over((priznaky >> 1) & 3 == 1, "jadro má stránky 4 kB", "jadro nemá stránky 4 kB")
 
-    def popis(subor: str, kompat_dosky: bytes, model_ma: str, bez_uhs: bool, bez_wifi: bool) -> None:
+    def popis(subor: str, kompat_dosky: bytes, model_ma: str, bez_uhs: bool, bez_wifi: bool, strop_sd: bool = True) -> None:
         cesta = boot / fdtdir.lstrip("/") / subor
         if not cesta.is_file():
             over(False, "", f"{fdtdir}/{subor} na karte nie je")
@@ -273,19 +273,21 @@ def main() -> int:
                 f"{subor}: SD karta bez rýchlych režimov UHS – reštart zo SD funguje (R96)",
                 f"{subor}: SD karta má režimy {uhs or 'uzol chýba'} – reštart zo SD by zamrzol",
             )
-            hz = uzol_vlastnost(dtb, "mmc@ffe05000", "max-frequency")
-            hz = struct.unpack(">I", hz)[0] if hz and len(hz) == 4 else None
-            over(
-                hz is not None and hz <= 25_000_000,
-                f"{subor}: SD karta najviac {hz // 1_000_000 if hz else '?'} MHz – bez chýb CRC (R238)",
-                f"{subor}: SD karta až {hz} Hz – pri 50 MHz chyby CRC (R238)",
-            )
             nevym = uzol_vlastnost(dtb, "mmc@ffe05000", "non-removable") is not None
             cd = uzol_vlastnost(dtb, "mmc@ffe05000", "cd-gpios") is not None
             over(
                 nevym and not cd,
                 f"{subor}: SD karta nevymeniteľná – jadro ju neskúša každú sekundu (R240)",
                 f"{subor}: SD karta {'s cd-gpios' if cd else 'vymeniteľná'} – jadro ju skúša každú sekundu (R240)",
+            )
+        if strop_sd:
+            # R238 Odroid C4, H407 X96 Max Plus (popis X96 Air dáva 35 MHz): karta microSD najviac 25 MHz
+            hz = uzol_vlastnost(dtb, "mmc@ffe05000", "max-frequency")
+            hz = struct.unpack(">I", hz)[0] if hz and len(hz) == 4 else None
+            over(
+                hz is not None and hz <= 25_000_000,
+                f"{subor}: SD karta najviac {hz // 1_000_000 if hz else '?'} MHz – bez chýb CRC (R238, H407)",
+                f"{subor}: SD karta až {hz} Hz – pri vyššom takte chyby CRC (R238, H407)",
             )
         if bez_wifi:
             stav = uzol_vlastnost(dtb, "mmc@ffe03000", "status")
@@ -381,6 +383,8 @@ def main() -> int:
     # X96 Max Plus – reťaz štartu: pôvodný zavádzač → aml_autoscript (raz) → s905_autoscript → u-boot.ext
     for meno, musi, nesmie in (
         ("aml_autoscript", ["saveenv", "storeboot", "s905_autoscript", "fatload mmc 0", "fatload usb", "upgrade_step 2",
+                            # H407: karta 3 pokusy
+                            "for i in 1 2 3; do if mmcinfo",
                             # H327: pôvodný bootcmd sa odkladá a bez storeboot sa nič nemení
                             "if printenv storeboot; then setenv bootcmd", "sklenik_povodny_bootcmd", "exit; fi"], []),
         ("s905_autoscript", ["u-boot.ext", "go 0x01000000", "fatload mmc 0", "fatload usb"], ["saveenv", "store ", "mmc write"]),
@@ -403,6 +407,11 @@ def main() -> int:
         )
         over(len(u) < 2 << 20, "u-boot.ext má menej ako 2 MB (nahrá sa na 0x01000000, skripty sú na 0x09000000)", "u-boot.ext je príliš veľký")
         over(b"amlogic/jadro.scr" in u, "u-boot.ext: háčik H262 (amlogic/jadro.scr pred extlinux)", "u-boot.ext nemá háčik H262")
+        over(
+            b"mmc dev 1 0 ${skl_m}" in u and b"mw.l 0xffe05000 ${skl_c}" in u and b"orchidea-servis.txt" in u,
+            "u-boot.ext: karta 5 pokusov od 25 MHz/180° a servisný háčik z USB kľúča (H407)",
+            "u-boot.ext nemá opatrné pokusy o kartu H407 (starý u-boot.ext – karta v slote sa nemusí načítať)",
+        )
     else:
         over(False, "", "u-boot.ext na karte nie je")
 

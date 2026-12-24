@@ -1,0 +1,24 @@
+# ORCHIDEA - servisne meranie karty microSD v slote X96 Max Plus (H407). Patri do korena USB kluca (FAT32).
+# Nas U-Boot (u-boot.ext) z tohto suboru prevezme LEN premennu skl_servis, spusti ju a vysledky zapise na ten
+# isty USB kluc do suboru orchidea-vysledok.txt. Karta sa len cita (2x amlogic/Image v kazdom nastaveni);
+# na kartu ani do vnutornej pamate krabicky sa nic nezapisuje. Navod a vyklad: docs/x96-karta-meranie.md
+# Riadky koncia " \" = pokracovanie tej istej premennej; konce riadkov Windows (CRLF) nevadia.
+skl_servis=echo SERVIS: meranie karty v slote - rezimy, takt a faza; \
+setenv dg_ver 3-H407; \
+for v in maly t1 t2 t3 t4 t5 t6 t7 r1 r2 r3 r4 pokusy; do setenv dg_${v} -; done; \
+setenv dg_zapis 'env export -t ${scriptaddr} dg_ver dg_krok dg_maly dg_t1 dg_t2 dg_t3 dg_t4 dg_t5 dg_t6 dg_t7 dg_r1 dg_r2 dg_r3 dg_r4 dg_pokusy; fatwrite usb ${skl_usb} ${scriptaddr} orchidea-vysledok.txt ${filesize}'; \
+setenv skl_zaznam 'setenv dg_pokusy ${dg_pokusy}_${skl_m}-${skl_c}; setenv dg_krok start-z-karty; run dg_zapis'; \
+setenv dg_krok 0-servis-bezi; run dg_zapis; \
+setexpr.l dg_r1 *0xffe05004; setexpr.l dg_r2 *0xffe05008; setexpr.l dg_r3 *0xffe0500c; setexpr.l dg_r4 *0xffe05044; \
+setenv dg_krok 1-registre; run dg_zapis; \
+setenv dg_citaj 'if fatload mmc 1:1 ${kernel_addr_r} amlogic/Image; then setenv dg_x ok; else setenv dg_x zle; fi'; \
+setenv dg_skus 'if mmc dev 1 0 ${dg_m}; then if env exists dg_c; then mw.l 0xffe05000 ${dg_c}; fi; setexpr.l dg_reg *0xffe05000; run dg_citaj; setenv dg_y ${dg_x}; run dg_citaj; setenv dg_y ${dg_y}-${dg_x}-reg-${dg_reg}; else setenv dg_y karta-sa-nespustila; fi'; \
+if mmc dev 1 0 0; then if fatload mmc 1:1 ${kernel_addr_r} extlinux/x96.conf; then setenv dg_maly ok-${filesize}; else setenv dg_maly zle; fi; else setenv dg_maly karta-sa-nespustila; fi; setenv dg_krok 2-maly-subor; run dg_zapis; \
+setenv dg_m 0; setenv dg_c 268; run dg_skus; setenv dg_t1 25MHz-faza180:${dg_y}; setenv dg_krok t1; run dg_zapis; \
+setenv dg_m 0; setenv dg_c 202; run dg_skus; setenv dg_t2 12MHz-faza180:${dg_y}; setenv dg_krok t2; run dg_zapis; \
+setenv dg_m 0; setenv dg_c 27f; run dg_skus; setenv dg_t3 16MHz-faza180:${dg_y}; setenv dg_krok t3; run dg_zapis; \
+setenv dg_m 0; setenv dg_c; run dg_skus; setenv dg_t4 25MHz-faza270:${dg_y}; setenv dg_krok t4; run dg_zapis; \
+setenv dg_m 0; setenv dg_c 302; run dg_skus; setenv dg_t5 12MHz-faza270:${dg_y}; setenv dg_krok t5; run dg_zapis; \
+setenv dg_m 2; setenv dg_c 259; run dg_skus; setenv dg_t6 40MHz-faza180:${dg_y}; setenv dg_krok t6; run dg_zapis; \
+setenv dg_m 2; setenv dg_c; run dg_skus; setenv dg_t7 40MHz-faza270:${dg_y}; setenv dg_krok t7; run dg_zapis; \
+setenv dg_c; setenv dg_m; setenv dg_krok 9-servis-hotovy; run dg_zapis
