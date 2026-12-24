@@ -315,6 +315,21 @@ pub fn bunka_aplikacie(st: &StupnicaTv, i: usize) -> (Obdlznik, f32) {
     (Obdlznik::novy(x, y, IKONA_APLIKACIE, IKONA_APLIKACIE), bunka)
 }
 
+/// **H409:** voľný okraj textov vnútri panela Mozaiky (body) – text nesmie siahať bližšie k okraju panela.
+pub const OKRAJ_TEXTU_PANELA: f32 = 12.0;
+
+/// **H409 (H404 na náhľade pri písme Väčšie: „Stav krabičky“ pod okrajom panela Aplikácie):** popis ikony
+/// aplikácie č. `i` v Mozaike smie mať dva riadky, len keď je aj druhý riadok (pod zameranou ikonou – nižšie, aj
+/// s dolnými ťahmi písma) v paneli Aplikácie s okrajom [`OKRAJ_TEXTU_PANELA`]; inak jeden riadok (kreslenie
+/// skráti meno – `kreslenie::popis_aplikacie`).
+pub fn dva_riadky_popisu(st: &StupnicaTv, i: usize) -> bool {
+    let ap = panely(st)[0];
+    let (o, _) = bunka_aplikacie(st, i);
+    let rez = st.popis;
+    let zakladna = orchidea_vzhlad::prvky_tv::zakladna_popisu(o.y, o.w, rez, true, 1);
+    zakladna - orchidea_pismo::DOLE * rez.velkost <= ap.y + ap.h - OKRAJ_TEXTU_PANELA
+}
+
 /// **H394:** skupiny plagátov Kinovne z údajov – Pokračovať v sledovaní, Novo pridané (prázdne sa vynechajú).
 fn skupiny_kinovne(u: &UdajeDomova) -> Vec<(&'static str, Vec<PrvokDomova>)> {
     [
@@ -423,6 +438,20 @@ fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
 /// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
 pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
 
+/// **H409:** najväčšia šírka popisu položky s ikonou vľavo (Zdroje, Systém) `o` v paneli `panel`, keď v jej rade
+/// vpravo začína ďalšia položka na `dalsia_x` (ľavý okraj ikony). Popis začína 14 bodov za ikonou; rámik zameranej
+/// položky siaha 12 bodov za popis (`prvky_tv::polozka_vedla`). Platí najmenšie z: rozsah položky (H242 –
+/// [`SIRKA_POLOZKY_VEDLA`] bez rámika), okraj panela s okrajom textu [`OKRAJ_TEXTU_PANELA`] (H404: „Stav krabičky“
+/// pri písme Väčšie siahal za panel Systém) a rámik susednej položky (jej rámik začína 6 bodov pred ikonou; medzi
+/// rámikmi 4 body).
+pub fn sirka_popisu_vedla(panel: Obdlznik, o: Obdlznik, dalsia_x: Option<f32>) -> f32 {
+    let zaciatok = o.x + o.h + 14.0;
+    let rozsah = SIRKA_POLOZKY_VEDLA - 16.0 - o.h - 14.0 - 20.0;
+    let do_panela = panel.x + panel.w - OKRAJ_TEXTU_PANELA - zaciatok;
+    let po_susedu = dalsia_x.map_or(f32::INFINITY, |x| x - 6.0 - 4.0 - 12.0 - zaciatok);
+    rozsah.min(do_panela).min(po_susedu).max(0.0)
+}
+
 /// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB zariadenie, Karta / Stiahnuté). Druhý stĺpec je ďalej
 /// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
 pub fn polozka_zdroja(st: &StupnicaTv, i: usize) -> Obdlznik {
@@ -436,6 +465,21 @@ pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
 /// Položka Systému č. `i`.
 pub fn polozka_systemu(st: &StupnicaTv, i: usize) -> Obdlznik {
     polozka_v_paneli(panely(st)[5], i, 292.0)
+}
+
+/// **H409:** najväčšia šírka popisu položky Systému č. `i` – v paneli a pred susednou položkou vpravo
+/// ([`sirka_popisu_vedla`]); dlhší popis kreslenie skráti.
+pub fn sirka_popisu_systemu(st: &StupnicaTv, i: usize) -> f32 {
+    let dalsia = (i.is_multiple_of(2) && i + 1 < POLOZKY_SYSTEMU.len()).then(|| polozka_systemu(st, i + 1).x);
+    sirka_popisu_vedla(panely(st)[5], polozka_systemu(st, i), dalsia)
+}
+
+/// **H409:** najväčšia šírka popisu zdroja č. `i` (USB zariadenie, Karta / Stiahnuté) – v paneli Zdroje a pred
+/// susednou položkou vpravo ([`sirka_popisu_vedla`]).
+pub fn sirka_popisu_zdroja(st: &StupnicaTv, i: usize) -> f32 {
+    let dalsia =
+        (i.is_multiple_of(2) && i + 1 < DruhZdroja::VSETKY.len()).then(|| polozka_zdroja(st, i + 1).x);
+    sirka_popisu_vedla(panely(st)[4], polozka_zdroja(st, i), dalsia)
 }
 
 /// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.

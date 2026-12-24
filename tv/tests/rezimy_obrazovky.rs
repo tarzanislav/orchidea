@@ -376,3 +376,104 @@ fn cas_kreslenia() {
         println!("{riadok}");
     }
 }
+
+/// **H409 (H404 na náhľade pri písme Väčšie: „Stav krabičky“ za okrajom panela Aplikácie aj Systém):** v Mozaike
+/// je každý text, ktorý zasahuje do panela, celý vnútri s okrajom `domov::OKRAJ_TEXTU_PANELA` (12 bodov) – popisy
+/// aplikácií (aj druhý riadok pod ikonou), položky Zdroje a Systém, nadpisy. Každá veľkosť písma, každý televízor
+/// od 50 po 200 cm šírky (pri ktorom je Domov v Mozaike), každý jazyk, s orezaním televízora aj bez neho; v režime
+/// 1920 × 1080 všetko, v 1280 × 720 a 3840 × 2160 najväčšia mierka Mozaiky pri každej veľkosti písma (najhorší
+/// prípad – texty sú v bodoch, mierka mení len ich kreslenie).
+///
+/// **Zistená výnimka (H409, samostatná úloha):** panel Počasie (H383) pri orezaní televízora (okraje 36 × 16) a mierke
+/// od 1,16 (väčšie písmo 105–110 cm, najväčšie 140 cm) – rozloženie sa zmenší po najmenšie ikony a teploty dní („1°“)
+/// siahajú ~5 bodov pod okraj textu panela; pri orezaní sa Počasie preto nekontroluje.
+#[test]
+fn h409_texty_vnutri_panelov_mozaiky() {
+    use orchidea_tv::domov::{OKRAJ_TEXTU_PANELA, Usporiadanie, panely};
+    use orchidea_vzhlad::miery::OkrajeTv;
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let mut chyby = Vec::new();
+    let mut kresieb = 0;
+    for vp in VelkostPisma::VSETKY {
+        for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+            let mozaiky: Vec<(u8, StupnicaTv)> = (50u8..=200)
+                .step_by(5)
+                .map(|sw| {
+                    let sh = (u32::from(sw) * 9 / 16) as u8;
+                    (sw, StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp)).s_okrajmi(okraje))
+                })
+                .filter(|(_, st)| Usporiadanie::pre(st) == Usporiadanie::Mozaika)
+                .collect();
+            let najvacsia = mozaiky.iter().map(|(_, st)| st.mierka).fold(0.0, f32::max);
+            for (sw, st) in &mozaiky {
+                let rezimy: &[(&str, f32)] = if st.mierka == najvacsia { &REZIMY } else { &REZIMY[1..2] };
+                for j in Jazyk::VSETKY {
+                    let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), *st);
+                    if d.usporiadanie() != Usporiadanie::Mozaika {
+                        continue;
+                    }
+                    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    for (rezim, m) in rezimy {
+                        merat_kontrast(true);
+                        let mut k = kreslenie::domov(&d, &v, *m);
+                        merat_kontrast(false);
+                        kresieb += 1;
+                        let merania = k.merania.take().unwrap_or_default();
+                        // na 02 (95 cm, bežné písmo) ostáva celé meno „Stav krabičky“ v Aplikáciách aj v Systéme
+                        if vp == VelkostPisma::Bezne && *sw == 95 && okraje == OkrajeTv::ZIADNE {
+                            let cele = orchidea_tv::texty::aplikacia(
+                                j,
+                                orchidea_vzhlad::ikony_aplikacii::Aplikacia::StavKrabicky,
+                            );
+                            let n = merania.iter().filter(|t| t.co == cele).count();
+                            if n != 2 {
+                                chyby.push(format!("02 {j:?} {rezim}: celé „{cele}“ {n}× (treba 2×)"));
+                            }
+                        }
+                        for t in merania.iter().filter(|t| !t.ikona && !t.co.trim().is_empty()) {
+                            for (pi, p) in panely(st).into_iter().enumerate() {
+                                // zistená výnimka – Počasie pri orezaní televízora (pozri popis skúšky)
+                                if pi == 2 && okraje != OkrajeTv::ZIADNE {
+                                    continue;
+                                }
+                                let zasahuje =
+                                    t.x < p.x + p.w && t.x + t.w > p.x && t.y < p.y + p.h && t.y + t.h > p.y;
+                                let o = OKRAJ_TEXTU_PANELA;
+                                let vnutri = t.x >= p.x + o - 0.01
+                                    && t.x + t.w <= p.x + p.w - o + 0.01
+                                    && t.y >= p.y + o - 0.01
+                                    && t.y + t.h <= p.y + p.h - o + 0.01;
+                                if zasahuje && !vnutri {
+                                    chyby.push(format!(
+                                        "{} {sw} cm (mierka {:.3}) okraje {} {j:?} {rezim}: „{}“ ({:.0}–{:.0} × \
+                                         {:.0}–{:.0}) presahuje panel ({:.0}–{:.0} × {:.0}–{:.0})",
+                                        vp.text(),
+                                        st.mierka,
+                                        okraje.kod(),
+                                        t.co,
+                                        t.x,
+                                        t.x + t.w,
+                                        t.y,
+                                        t.y + t.h,
+                                        p.x,
+                                        p.x + p.w,
+                                        p.y,
+                                        p.y + p.h
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("H409 Mozaika: {kresieb} kreslení, {} chýb", chyby.len());
+    assert!(kresieb > 100, "málo kreslení Mozaiky ({kresieb})");
+    chyby.sort();
+    chyby.dedup();
+    chyby.truncate(40);
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}

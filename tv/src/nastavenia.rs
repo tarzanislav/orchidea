@@ -42,6 +42,12 @@
 //! Obraz, len keď ho hostiteľ ponúkne ([`UdajeSystemu::ostrost_4k`] – doska zvládne 4K a televízor ho ponúka).
 //! **Úsporná (1080p)** – rozhranie sa kreslí v 1920 × 1080 a na 3840 × 2160 ho zväčší obvod obrazu (4× menej bodov
 //! na kreslenie aj čítanie z pamäte – chladnejšie); **Ostrá (4K)** – kreslí sa v plnom rozlíšení (mierka 2).
+//!
+//! **Kvalita filmov IPTV** (H409, vlastník 24. 12.: film IPTV „predvolene najviac FHD, voľbu 4K si zapne
+//! používateľ“): riadok v skupine Zdroje pod Zdrojmi IPTV – **Full HD (predvolené) / 4K, ak je k dispozícii** (H408),
+//! len keď ho hostiteľ ponúkne ([`UdajeSystemu::iptv_kvalita_4k`] – karta je); hostiteľ voľbu zapíše do slotu karty
+//! `IPTV/kvalita`, z ktorého číta prehrávač filmov IPTV aj webová stránka nastavení. Voľba „Spustiť stanicu
+//! automaticky“ (H253) sem nepribudla: ďalší riadok by sa na 02 pri bežnom písme nezmestil bez posunu (H174).
 
 use crate::api_tokeny::DruhApi;
 use crate::kreslenie::Vzhlad;
@@ -467,6 +473,10 @@ pub struct UdajeSystemu {
     /// **H376, H382:** hostiteľ vie uspať krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
     /// skupiny O systéme; `false` = riadok sa neukáže
     pub vypnut_krabicku: bool,
+    /// **H409 (vlastník 24. 12.: „voľbu 4K si zapne používateľ“):** voľba IPTV „Kvalita filmov“ (H408) zo slotu
+    /// karty `IPTV/kvalita` – `Some(true)` 4K, ak je k dispozícii, `Some(false)` Full HD (predvolené); `None` =
+    /// riadok sa neukáže (hostiteľ kartu nemá, voľbu by neuložil)
+    pub iptv_kvalita_4k: Option<bool>,
 }
 
 impl Default for UdajeSystemu {
@@ -503,6 +513,7 @@ impl Default for UdajeSystemu {
             dni_pocasia: crate::domov::DNI_POCASIA[0],
             hlasenia_von: None,
             vypnut_krabicku: false,
+            iptv_kvalita_4k: None,
         }
     }
 }
@@ -539,6 +550,9 @@ pub enum PrikazSystemu {
     DniPocasia(u8),
     /// **H357:** hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
     HlaseniaVon(bool),
+    /// **H409:** IPTV „Kvalita filmov“ – `true` 4K, ak je k dispozícii, `false` Full HD; hostiteľ voľbu zapíše do
+    /// slotu karty `IPTV/kvalita` (ten istý, ktorý číta prehrávač filmov IPTV – H408)
+    IptvKvalita4k(bool),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -647,6 +661,9 @@ pub enum RiadokSystemu {
     HlaseniaVon,
     /// **H376:** „Vypnúť krabičku“ – úkon na konci skupiny O systéme (len keď to hostiteľ vie)
     VypnutKrabicku,
+    /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – v skupine Zdroje pod
+    /// Zdrojmi IPTV
+    IptvKvalita,
 }
 
 impl RiadokSystemu {
@@ -686,6 +703,7 @@ impl RiadokSystemu {
             RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
+            RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
         }
     }
 }
@@ -958,6 +976,12 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::S3PoStarte),
             Prvok::Riadok(R::Doplnky),
             Prvok::Riadok(R::ZdrojeIptv),
+        ]);
+        // H409: kvalita filmov IPTV pod zdrojmi IPTV – len keď ju hostiteľ vie uložiť (karta)
+        if u.iptv_kvalita_4k.is_some() {
+            p.push(Prvok::Riadok(R::IptvKvalita));
+        }
+        p.extend([
             // H68: API tokeny – zadanie z telefónu alebo PC, TMDB, služba sledovania; poznámka o troch spôsoboch
             Prvok::Nadpis("nastavenia.skupina.api"),
             Prvok::Riadok(R::ApiTelefon),
@@ -1284,6 +1308,17 @@ impl NastaveniaSystemu {
                     .collect(),
                 usize::from(u.s3_po_starte),
             ),
+            // H409: Full HD (predvolené) / 4K, ak je k dispozícii
+            RiadokSystemu::IptvKvalita => match u.iptv_kvalita_4k {
+                Some(b) => (
+                    ["nastavenia.iptv_kvalita.fhd", "nastavenia.iptv_kvalita.uhd"]
+                        .iter()
+                        .map(|k| texty::text(j, k).to_string())
+                        .collect(),
+                    usize::from(b),
+                ),
+                None => (Vec::new(), 0),
+            },
             // H357, H364: vypnuté / zapnuté – technické údaje o krabičke
             RiadokSystemu::HlaseniaVon => match u.hlasenia_von {
                 Some(b) => (
@@ -1390,6 +1425,15 @@ impl NastaveniaSystemu {
             let kluc = match u.vzhlad_obdobia {
                 VolbaVzhladu::Automaticky => "nastavenia.vzhlad.automaticky_kratko",
                 v => v.kluc_kratko(),
+            };
+            return Some(texty::text(j, kluc).to_string());
+        }
+        // H409: v riadku krátko „Full HD“ / „4K“ (opis voľby je v ponuke výberu)
+        if r == RiadokSystemu::IptvKvalita {
+            let kluc = if u.iptv_kvalita_4k? {
+                "nastavenia.iptv_kvalita.uhd_kratko"
+            } else {
+                "nastavenia.iptv_kvalita.fhd_kratko"
             };
             return Some(texty::text(j, kluc).to_string());
         }
@@ -1662,6 +1706,11 @@ impl NastaveniaSystemu {
             RiadokSystemu::HlaseniaVon => {
                 u.hlasenia_von = Some(i == 1);
                 PrikazSystemu::HlaseniaVon(i == 1)
+            }
+            // H409: Full HD (0) / 4K, ak je k dispozícii (1)
+            RiadokSystemu::IptvKvalita => {
+                u.iptv_kvalita_4k = Some(i == 1);
+                PrikazSystemu::IptvKvalita4k(i == 1)
             }
             // H383: 3 / 5 / 7 dní
             RiadokSystemu::DniPocasia => {

@@ -8,7 +8,8 @@
 
 use crate::domov::{
     Domov, IKONA_APLIKACIE, POLOZKY_SYSTEMU, PrvokDomova, SIRKA_POLOZKY_VEDLA, Usporiadanie, bunka_aplikacie,
-    panely, polozka_systemu, polozka_zdroja, tlacidlo_vypnut,
+    dva_riadky_popisu, panely, polozka_systemu, polozka_zdroja, sirka_popisu_systemu, sirka_popisu_zdroja,
+    tlacidlo_vypnut,
 };
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
@@ -38,10 +39,35 @@ pub struct Vzhlad<'a> {
 
 /// Popis dlaždice aplikácie: vlastné meno z karty v **jednom riadku** (dlhé skrátené „…“ na šírku bunky – dva
 /// riadky ľubovoľného mena by sa dotýkali diakritikou), inak naše meno (môže mať dva riadky).
-fn popis_aplikacie(k: &Kreslic, d: &Domov, j: Jazyk, a: Aplikacia, bunka: f32, rez: Rez) -> String {
+/// **H409:** keď dva riadky nesmú byť (`dva_riadky` – v Mozaike by druhý riadok siahal pod panel Aplikácie,
+/// [`dva_riadky_popisu`]), aj naše meno v jednom riadku: celé, ak sa zmestí, inak krátke ([`kratky_popis`]).
+fn popis_aplikacie(
+    k: &Kreslic,
+    d: &Domov,
+    j: Jazyk,
+    a: Aplikacia,
+    bunka: f32,
+    rez: Rez,
+    dva_riadky: bool,
+) -> String {
     match d.vlastne_meno(a) {
         Some(m) => crate::s3::detail::skrat(k, m, bunka - 8.0, rez),
-        None => texty::aplikacia(j, a).to_string(),
+        None if dva_riadky => texty::aplikacia(j, a).to_string(),
+        None => kratky_popis(k, j, a, bunka - 8.0, rez),
+    }
+}
+
+/// **H409:** meno aplikácie najviac na šírku `w` v jednom riadku – celé, ak sa zmestí; inak krátke meno z katalógu
+/// (`texty::aplikacia_kratko` – „Stav krabičky“ → „Stav“; ikona hovorí zvyšok, ako „USB“ pri zdrojoch – H242), ak
+/// sa zmestí; inak skrátené „…“.
+fn kratky_popis(k: &Kreslic, j: Jazyk, a: Aplikacia, w: f32, rez: Rez) -> String {
+    let cele = texty::aplikacia(j, a);
+    if k.sirka(cele, rez) <= w {
+        return cele.to_string();
+    }
+    match texty::aplikacia_kratko(j, a) {
+        Some(kratke) if k.sirka(kratke, rez) <= w => kratke.to_string(),
+        _ => prvky_tv::skrat_na(k, cele, w, rez),
     }
 }
 
@@ -73,7 +99,7 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
         }
     };
     let w = k.sirka(text, rez);
-    let meno = popis_aplikacie(k, d, j, a, bunka, rez);
+    let meno = popis_aplikacie(k, d, j, a, bunka, rez, true);
     if w > bunka - 8.0 || prvky_tv::dva_riadky_v_sirke(k, &meno, bunka - 8.0, rez).len() != 1 {
         return None;
     }
@@ -591,8 +617,10 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     let n =
                         d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
                     let (_, bunka) = bunka_aplikacie(d.stupnica(), n);
-                    // vlastné meno a ikona z karty vlastníka (`Domov::nastav_dlazdicu`), inak naše
-                    let popis = popis_aplikacie(k, d, j, a, bunka, st.popis);
+                    // vlastné meno a ikona z karty vlastníka (`Domov::nastav_dlazdicu`), inak naše; H409: dva riadky
+                    // len keď sa druhý zmestí do panela Aplikácie
+                    let popis =
+                        popis_aplikacie(k, d, j, a, bunka, st.popis, dva_riadky_popisu(d.stupnica(), n));
                     let ikona = d.ikona_aplikacie(a);
                     prvky_tv::aplikacia_s_ikonou(
                         k, t, a, ikona, &popis, o.x, o.y, o.w, bunka, st.popis, z, None,
@@ -620,18 +648,10 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 PrvokDomova::System(a) => {
                     let n = POLOZKY_SYSTEMU.iter().position(|b| *b == a).unwrap_or(0);
                     let o = polozka_systemu(d.stupnica(), n);
-                    prvky_tv::polozka_vedla(
-                        k,
-                        t,
-                        a,
-                        texty::aplikacia(j, a),
-                        o.x,
-                        o.y,
-                        o.h,
-                        st.popis,
-                        z,
-                        false,
-                    );
+                    // H409 (H404: „Stav krabičky“ pri písme Väčšie za okrajom panela Systém): popis najviac po okraj
+                    // panela a pred susednú položku – inak krátke meno („Stav“) alebo skrátené „…“
+                    let popis = kratky_popis(k, j, a, sirka_popisu_systemu(d.stupnica(), n), st.popis);
+                    prvky_tv::polozka_vedla(k, t, a, &popis, o.x, o.y, o.h, st.popis, z, false);
                 }
                 // zdroje kreslí `Kus::Zdroj` (aj nepripojené)
                 PrvokDomova::Zdroj(_) => {}
@@ -676,7 +696,8 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             // H242: „USB zariadenie“ je dlhšie ako „USB kľúč“ – popis najviac po koniec rozsahu položky (rámik
             // zameranej siaha 18 bodov za popis; nesmie prečnievať mimo prekreslenej oblasti ani k susednej ikone);
             // keď sa nezmestí (veľké písmo, malý televízor), len „USB“ (ikona hovorí zvyšok)
-            let najviac = SIRKA_POLOZKY_VEDLA - 16.0 - o.h - 14.0 - 20.0;
+            // H409: aj po okraj panela Zdroje a pred susednú položku (`domov::sirka_popisu_vedla`)
+            let najviac = sirka_popisu_zdroja(d.stupnica(), i);
             let cely = texty::aplikacia(j, dz.ikona());
             let popis = if k.sirka(cely, st.popis) <= najviac {
                 cely.to_string()
@@ -862,7 +883,7 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     // vlastné meno a ikona z karty vlastníka (len aplikácie, nie Systém)
                     let vlastna = matches!(p, PrvokDomova::Aplikacia(_));
                     let popis = if vlastna {
-                        popis_aplikacie(k, d, j, a, r.bunka, st.popis)
+                        popis_aplikacie(k, d, j, a, r.bunka, st.popis, true)
                     } else {
                         texty::aplikacia(j, a).to_string()
                     };

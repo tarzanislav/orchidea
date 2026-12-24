@@ -708,6 +708,34 @@ pub fn iptv_kvalita_4k<M: MiestoS3>(m: &M) -> bool {
         .unwrap_or(false)
 }
 
+/// **H409:** zapíše voľbu „Kvalita filmov“ do slotu karty (`4k` / `fhd`) – stránka nastavení, API aj Nastavenia
+/// na TV zapisujú to isté (prehrávač ho číta pri spustení filmu – [`vyber_bez_servera_domova`]).
+pub fn uloz_iptv_kvalita_4k<M: MiestoS3>(m: &M, uhd: bool) -> io::Result<()> {
+    m.otvor()
+        .and_then(|o| zapis_slot(o.priecinok(), SLOT_KVALITA_IPTV, if uhd { b"4k" } else { b"fhd" }))
+        .map(|_| ())
+}
+
+/// **H409:** voľba „Kvalita filmov“ pre Nastavenia na TV – `Some(true)` 4K, `Some(false)` Full HD (aj neuložená);
+/// `None` = miesto sa nedá otvoriť (voľba by sa ani neuložila – riadok sa neukáže).
+pub fn kvalita_iptv_pre_tv<M: MiestoS3>(m: &M) -> Option<bool> {
+    let o = m.otvor().ok()?;
+    let slot = citaj_slot(o.priecinok(), SLOT_KVALITA_IPTV).ok().flatten();
+    Some(slot.and_then(|b| rozober_kvalitu(&String::from_utf8_lossy(&b))).unwrap_or(false))
+}
+
+/// **H409:** voľba „Kvalita filmov“ procesu TV (Nastavenia) z karty – pri otvorení Nastavení, nie v slučke; bez
+/// karty `None`.
+pub fn kvalita_iptv_domova() -> Option<bool> {
+    crate::pocasie_domova::karta().and_then(|k| kvalita_iptv_pre_tv(&crate::iptv::MiestoIptv(k.0)))
+}
+
+/// **H409:** zápis voľby „Kvalita filmov“ z Nastavení na TV na kartu procesu TV.
+pub fn uloz_kvalitu_iptv_domova(uhd: bool) -> io::Result<()> {
+    let k = crate::pocasie_domova::karta().ok_or_else(|| io::Error::other("karta nedostupná"))?;
+    uloz_iptv_kvalita_4k(&crate::iptv::MiestoIptv(k.0), uhd)
+}
+
 /// **H408:** kvalita filmov z textu (API, karta): `fhd`, `full hd`, `1080p` … = Full HD (`false`); `4k`, `uhd`,
 /// `2160p` … = 4K, ak je k dispozícii (`true`); inak `None`.
 pub fn rozober_kvalitu(t: &str) -> Option<bool> {
@@ -1555,11 +1583,7 @@ impl DalsieNastavenia {
             v.push(chyba("iptv_auto", vysledok(r, StavPola::Ulozene)));
         }
         if let Some(b) = p.iptv_kvalita_4k {
-            let r = m
-                .iptv
-                .otvor()
-                .and_then(|o| zapis_slot(o.priecinok(), SLOT_KVALITA_IPTV, if b { b"4k" } else { b"fhd" }))
-                .map(|_| ());
+            let r = uloz_iptv_kvalita_4k(&m.iptv, b);
             v.push(chyba("iptv_kvalita_filmov", vysledok(r, StavPola::Ulozene)));
         }
         if let Some(mp) = p.pocasie {
@@ -2432,6 +2456,14 @@ pub(crate) mod skusky {
         n.uloz(&ziadost(&[("iptv_kvalita_filmov", "Full HD")], &[])).unwrap();
         assert!(!iptv_kvalita_4k(&n.miesta.iptv));
         assert_eq!(kvalita(&n), ("fhd".to_string(), true));
+        // H409: Nastavenia na TV zapisujú do toho istého slotu – webová stránka aj prehrávač vidia voľbu z TV
+        uloz_iptv_kvalita_4k(&n.miesta.iptv, true).unwrap();
+        assert_eq!(kvalita_iptv_pre_tv(&n.miesta.iptv), Some(true));
+        assert!(iptv_kvalita_4k(&n.miesta.iptv));
+        assert_eq!(kvalita(&n), ("4k".to_string(), true));
+        uloz_iptv_kvalita_4k(&n.miesta.iptv, false).unwrap();
+        assert_eq!(kvalita_iptv_pre_tv(&n.miesta.iptv), Some(false));
+        assert_eq!(kvalita(&n), ("fhd".to_string(), true));
         assert_eq!(
             [
                 rozober_kvalitu("UHD"),
@@ -2684,6 +2716,32 @@ pub(crate) mod skusky {
         let e = n.uloz(&ziadost(&[("s3_adresa", "10.0.0.9:3")], &[])).unwrap_err();
         assert_eq!(stavy(&e), [("s3_adresa", StavPola::Nedostupne)]);
         assert_eq!(crate::s3::adresa_servera(&m.s3).unwrap().as_deref(), Some("http://10.0.0.5:1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H409:** voľba „Kvalita filmov“ pre Nastavenia na TV – neuložená = Full HD, zápis z TV a čítanie tým istým
+    /// slotom ako webová stránka a prehrávač; miesto, ktoré sa nedá otvoriť = `None` (riadok sa neukáže).
+    #[test]
+    fn h409_kvalita_iptv_z_tv() {
+        let d = docasny("h409");
+        let m = crate::s3::Priecinok(d.join("IPTV"));
+        assert_eq!(kvalita_iptv_pre_tv(&m), Some(false), "predvolené Full HD");
+        uloz_iptv_kvalita_4k(&m, true).unwrap();
+        assert_eq!(kvalita_iptv_pre_tv(&m), Some(true));
+        assert!(iptv_kvalita_4k(&m), "prehrávač číta ten istý slot");
+        assert_eq!(citaj_slot(&d.join("IPTV"), SLOT_KVALITA_IPTV).unwrap().unwrap(), b"4k");
+        uloz_iptv_kvalita_4k(&m, false).unwrap();
+        assert_eq!(citaj_slot(&d.join("IPTV"), SLOT_KVALITA_IPTV).unwrap().unwrap(), b"fhd");
+        assert_eq!(kvalita_iptv_pre_tv(&m), Some(false));
+        assert!(!iptv_kvalita_4k(&m));
+        // nečitateľný obsah slotu = predvolené Full HD
+        zapis_slot(&d.join("IPTV"), SLOT_KVALITA_IPTV, b"8k").unwrap();
+        assert_eq!(kvalita_iptv_pre_tv(&m), Some(false));
+        // miesto, ktoré sa nedá otvoriť (súbor namiesto priečinka)
+        std::fs::write(d.join("subor"), b"x").unwrap();
+        let zle = crate::s3::Priecinok(d.join("subor").join("IPTV"));
+        assert_eq!(kvalita_iptv_pre_tv(&zle), None);
+        assert!(uloz_iptv_kvalita_4k(&zle, true).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
