@@ -1071,7 +1071,10 @@ jobs:
           # krabičiek s S905X3 (popis hardvéru X96 Air z hlavného Linuxu), pamäť nastavenia NIKDE (nikdy nezapisuje).
           cd u-boot-x96
           make -s CROSS_COMPILE=aarch64-linux-gnu- bananapi-m5_defconfig
-          printf '#include "meson-sm1-u-boot.dtsi"\n' > arch/arm/dts/meson-sm1-x96-air-gbit-u-boot.dtsi
+          # H412 (NA SKÚŠKU, vetva a-h412-karta180): doplnok popisu hardvéru zo súboru – radič karty s fázou taktu 180°
+          # aj pri spúšťaní karty (dôvod v súbore). Súbor je v sklenik/boot/amlogic/, takže jeho zmena mení aj kľúč
+          # pamäte CI (inak by sa použil starý u-boot.ext z pamäte). Pôvodne: len #include "meson-sm1-u-boot.dtsi".
+          cp ../sklenik/boot/amlogic/x96-u-boot.dtsi arch/arm/dts/meson-sm1-x96-air-gbit-u-boot.dtsi
           scripts/config --set-str DEFAULT_DEVICE_TREE "amlogic/meson-sm1-x96-air-gbit" \
             --set-str IDENT_STRING " SKLENIK x96-max-plus" \
             --enable ENV_IS_NOWHERE --disable ENV_IS_IN_MMC --disable ENV_IS_IN_FAT \
@@ -1090,6 +1093,19 @@ jobs:
           grep -qx '# CONFIG_WATCHDOG_AUTOSTART is not set' .config || { echo "strážny časovač by štartoval vždy"; exit 1; }
           if grep -E '^CONFIG_ENV_IS_IN_[A-Z0-9_]+=y' .config; then echo "U-Boot by zapisoval nastavenie"; exit 1; fi
           make -s -j"$(nproc)" CROSS_COMPILE=aarch64-linux-gnu-
+          # H412: kontrola variantu – popis hardvéru pripojený na konci u-boot.bin (= u-boot.ext) dekompilovaný:
+          # radič karty mmc@ffe05000 má compatible axg (fáza 180°), SDIO (ffe03000) a eMMC (ffe07000) ostávajú sm1
+          d=$(stat -c %s u-boot.dtb)
+          tail -c "$d" u-boot.bin | cmp -s - u-boot.dtb || { echo "u-boot.bin nekončí popisom hardvéru u-boot.dtb (H412)"; exit 1; }
+          tail -c "$d" u-boot.bin > /tmp/x96-uboot-ext.dtb
+          scripts/dtc/dtc -q -I dtb -O dts /tmp/x96-uboot-ext.dtb > /tmp/x96-uboot-ext.dts
+          kompat() { awk -v u="mmc@$1 {" 'index($0, u) { f = 1; next } f && /compatible = / { sub(/^[ \t]+/, ""); print; exit }' /tmp/x96-uboot-ext.dts; }
+          for r in ffe05000:axg ffe03000:sm1 ffe07000:sm1; do
+            c=$(kompat "${r%%:*}")
+            echo "mmc@${r%%:*}: $c"
+            grep -qF "\"amlogic,meson-${r##*:}-mmc\"" <<< "$c" || { echo "u-boot.ext: mmc@${r%%:*} nemá meson-${r##*:}-mmc (H412)"; exit 1; }
+          done
+          echo "### H412 (skúška) – u-boot.ext: radič karty mmc@ffe05000 = meson-axg-mmc (fáza 180° aj pri spúšťaní), SDIO a eMMC meson-sm1-mmc ✅" | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p ../uboot-vystup/x96
           cp u-boot.bin ../uboot-vystup/x96/u-boot.ext
           for s in aml_autoscript s905_autoscript; do

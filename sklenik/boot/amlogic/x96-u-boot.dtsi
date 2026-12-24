@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0+
+// SKLENIK - X96 Max Plus: doplnok popisu hardveru pre nas U-Boot (u-boot.ext). CI ho kopiruje ako
+// arch/arm/dts/meson-sm1-x96-air-gbit-u-boot.dtsi (U-Boot ho pri zostaveni pripoji k meson-sm1-x96-air-gbit.dts).
+//
+// H412 (A, 24. 12. 2026) - VARIANT NA SKUSKU (vetva a-h412-karta180, nezlucovat pred meranim na krabicke 02):
+// meson-sm1-u-boot.dtsi dava vsetkym trom radicom SD/eMMC compatible "amlogic,meson-sm1-mmc" a ovladac
+// drivers/mmc/meson_gx_mmc.c (U-Boot v2026.10) potom pri KAZDOM nastaveni taktu, teda uz pri spustani karty
+// (mmc dev), pouzije fazu vystupneho taktu 270 st. - skor, nez ju pokusy H407 prepisu zapisom do registra.
+// Povodny zavadzac aj Linux citaju kartu pri faze 180 st. (poradca Fable 24. 12.). Preto LEN radic karty
+// sd_emmc_b (mmc@ffe05000) dostane compatible "amlogic,meson-axg-mmc" - ten isty ovladac, jediny rozdiel je faza
+// 180 st. (vratane spustania karty). Radice eMMC (sd_emmc_c) a SDIO/Wi-Fi (sd_emmc_a) ostavaju bez zmeny.
+// Riziko: komentar ovladaca uvadza, ze SM1 pri 180 st. nad 50 MHz nefunguje dobre - nase pokusy o kartu
+// idu najviac 40 MHz (rezim 2), rychlejsie rezimy UHS karta v U-Boote nepouziva (MMC_UHS_SUPPORT vypnute).
+// CI kontroluje v dekompilovanom popise z u-boot.ext, ze mmc@ffe05000 ma axg a ostatne dva sm1.
+
+#include "meson-sm1-u-boot.dtsi"
+
+&sd_emmc_b {
+	compatible = "amlogic,meson-axg-mmc";
+};

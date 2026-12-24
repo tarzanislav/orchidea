@@ -72,3 +72,30 @@ Pokusy o štart v `dg_pokusy`: `0-268` = 25 MHz/180°, `0-202` = 12 MHz/180°, `
 
 Technické podrobnosti: `sklenik/boot/amlogic/x96-uboot.config` (príkaz štartu), `sklenik/boot/amlogic/orchidea-servis.txt`
 (meranie), skúška v simulátore U-Bootu `nastroje/x96_piesok.py` (CI).
+
+## Variant na skúšku: fáza 180° už pri spúšťaní karty (H412, vetva `a-h412-karta180`)
+
+**Prečo:** popis hardvéru nášho U-Bootu dáva radiču karty `amlogic,meson-sm1-mmc` a ovládač preto používa fázu
+taktu **270° už pri spúšťaní karty** (`mmc dev`) – skôr, než pokusy H407 zapíšu register hodín. Pôvodný zavádzač
+aj Linux používajú 180°. Variant mení **len radič karty** (`mmc@ffe05000`) na `amlogic,meson-axg-mmc` – rovnaký
+ovládač, jediný rozdiel je fáza 180° vo všetkých krokoch. Radiče eMMC a SDIO (Wi-Fi) ostávajú bez zmeny; do
+vnútornej pamäte krabičky sa nezapisuje nič. Zmena: `sklenik/boot/amlogic/x96-u-boot.dtsi`; CI overí
+v dekompilovanom popise z `u-boot.ext`, že radič karty má `axg` a ostatné dva `sm1`.
+
+**Hypotéza (nezmerané):** ak karta zlyhávala pre fázu 270° pri spúšťaní, s týmto variantom sa ORCHIDEA spustí
+z karty už pri 1. pokuse (25 MHz). V tomto variante sú aj pokusy „bez zápisu“ (3. a 5.) a meranie t4 a t7 pri
+fáze 180° – v servisnom výsledku sa to prejaví v registri hodín (`reg-…`): bity 8–9 = fáza (2 = 180°, 3 = 270°),
+teda pri t4 namiesto `…368` hodnota `…268`.
+
+**Postup (vlastník, krabička 02):**
+
+1. Na GitHube otvor zostavy CI vetvy `a-h412-karta180`:
+   https://github.com/tarzanislav/orchidea/actions/workflows/sklenik.yml?query=branch%3Aa-h412-karta180
+   a v poslednej úspešnej zostave dole v časti **Artifacts** stiahni **`sklenik-rpi`** (obraz karty; na vetve sa
+   nevydáva ako „obraz-skusobny“ – to je len pre `main`). V súhrne zostavy má byť riadok „H412 (skúška) … ✅“.
+2. Zapíš obraz na kartu, kartu zasuň do slotu krabičky 02 a zapni ju (bez USB kľúča so systémom).
+3. Počkaj 4 minúty a napíš do chatu vlákna A, či sa ORCHIDEA spustila z karty a čo bolo na televízore.
+4. Ak sa nespustila, urob s touto kartou servisné meranie podľa postupu vyššie (súbory `u-boot.ext`
+   a `s905_autoscript` skopíruj z tejto karty) a prines `orchidea-vysledok.txt`.
+
+Vetva sa **nezlučuje**, kým vlastník po meraní nerozhodne.
