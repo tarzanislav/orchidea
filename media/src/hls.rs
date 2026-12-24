@@ -743,6 +743,169 @@ pub fn vyber_variant(h: &HlavnyZoznam, m: &MoznostiPrehravania) -> Option<usize>
         .or_else(|| bezne.iter().copied().min_by_key(|&i| h.varianty[i].sirka_pasma))
 }
 
+// ------------------------------------------------------------------ H408: variant pre film bez servera
+
+/// **H408:** najväčší obraz jedného kodeku, ktorý krabička dekóduje (hardvér podľa V4L2, inak vlastný softvérový
+/// dekodér – profil krabičky).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HranicaObrazu {
+    pub kodek: crate::stopa::Kodek,
+    pub sirka: u32,
+    pub vyska: u32,
+    /// najviac bitov na vzorku (8; 10 pri HEVC Main 10)
+    pub bitov: u8,
+}
+
+/// **H408 – hranice výberu variantu pre film bez servera** (film a diel IPTV): server plán nedáva, variant vyberá
+/// prehrávač sám ([`vyber_variant_filmu`]). Živé stanice ostávajú pri [`vyber_variant`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HraniceFilmu {
+    /// dekodéry obrazu krabičky – kodek, najväčšie rozmery a bitová hĺbka
+    pub obraz: Vec<HranicaObrazu>,
+    /// kodeky zvuku, ktoré krabička prehrá (vlastné dekodéry)
+    pub zvuk: Vec<crate::stopa::Kodek>,
+    /// strop rozlíšenia podľa voľby používateľa „Kvalita filmov“: Full HD 1920 × 1080 (predvolené) alebo 4K
+    /// 3840 × 2160
+    pub strop: (u32, u32),
+}
+
+/// **H408:** kodek obrazu a bitová hĺbka, ktorú jeho profil žiada, z identifikátora RFC 6381 (pole `CODECS`).
+/// - `avc1.PPCCLL` / `avc3.…` (RFC 6381 §3.3: `profile_idc`, príznaky obmedzení a `level_idc` šestnástkovo; staršie
+///   zoznamy aj desiatkovo `avc1.66.30`): Baseline 66, Main 77, Extended 88, High 100 = 8 b; High 10 (110) = 10 b;
+///   High 4:2:2 (122), High 4:4:4 (244, 44) = [`MIMO_PROFILU`].
+/// - `hvc1.[A-C]P.…` / `hev1.…` (ISO/IEC 14496-15 príloha E: `general_profile_space` písmenom a
+///   `general_profile_idc` desiatkovo): Main 1 a Main Still Picture 3 = 8 b; Main 10 (2) = 10 b; ostatné (rozšírenia
+///   rozsahu 4:2:2, 4:4:4, 12 b …) = [`MIMO_PROFILU`].
+///
+/// Profil, ktorý sa nedá prečítať, sa berie ako 8 b (bežný prípad). `None` = nie je to H.264 ani HEVC.
+pub fn naroky_obrazu(id: &str) -> Option<(crate::stopa::Kodek, u8)> {
+    use crate::stopa::Kodek;
+    let mut casti = id.trim().split('.');
+    let zaklad = casti.next()?;
+    let prva = casti.next().unwrap_or("");
+    match zaklad {
+        "avc1" | "avc3" => {
+            let sestnastkovo =
+                (prva.len() == 6 && prva.bytes().all(|b| b.is_ascii_hexdigit())).then(|| &prva[..2]);
+            let profil = match sestnastkovo {
+                Some(p) => u8::from_str_radix(p, 16).ok(),
+                None => prva.parse::<u8>().ok(),
+            };
+            let bitov = match profil {
+                Some(110) => 10,
+                Some(122 | 244 | 44) => MIMO_PROFILU,
+                _ => 8,
+            };
+            Some((Kodek::H264, bitov))
+        }
+        "hvc1" | "hev1" => {
+            let profil = prva.trim_start_matches(['A', 'B', 'C']).parse::<u8>().ok();
+            let bitov = match profil {
+                Some(2) => 10,
+                Some(1 | 3) | None => 8,
+                Some(_) => MIMO_PROFILU,
+            };
+            Some((Kodek::Hevc, bitov))
+        }
+        _ => None,
+    }
+}
+
+/// **H408:** „bitová hĺbka“ profilu, ktorý dekodéry krabičiek nevedia (4:2:2, 4:4:4, 12 bitov) – nad každou hranicou.
+pub const MIMO_PROFILU: u8 = u8::MAX;
+
+/// **H408:** prečo [`vyber_variant_filmu`] vybral tento variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DovodVariantu {
+    /// najvyšší variant, ktorý krabička dekóduje, v strope rozlíšenia
+    VHraniciach,
+    /// žiadny variant v hraniciach – najmenší obraz s kodekmi, ktoré krabička vie
+    NadHranicou,
+    /// kodeky žiadneho variantu krabička nevie – najnižší tok (lepšie niečo ako nič)
+    NajnizsiTok,
+}
+
+impl DovodVariantu {
+    /// Slovo do denníka (`dovod=…`).
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DovodVariantu::VHraniciach => "v_hraniciach",
+            DovodVariantu::NadHranicou => "nad_hranicou",
+            DovodVariantu::NajnizsiTok => "najnizsi_tok",
+        }
+    }
+}
+
+/// Rozmer zaokrúhlený nahor na násobok 16 – zoznamy uvádzajú aj kódovaný rozmer (1920 × 1088 pri filme 1080p).
+fn na_makrobloky(x: u32) -> u32 {
+    x.div_ceil(16).saturating_mul(16)
+}
+
+/// **H408 – variant pre film bez servera:** z bežných variantov (nie I-snímkových) **najvyšší, ktorý krabička
+/// dekóduje** – všetky kodeky z `CODECS` pozná ([`naroky_obrazu`], [`kodek_rfc6381`]) a obraz je v hranici svojho
+/// kodeku aj v strope voľby používateľa; pri rovnakom rozlíšení vyšší `BANDWIDTH`. Variant bez `CODECS` sa berie
+/// ako prehrateľný (zoznam to nehovorí), variant len so zvukom (všetky kodeky zvukové, bez `RESOLUTION`) sa pre film
+/// neberie, kým je iný. Keď v hraniciach nie je nič: najmenší obraz s kodekmi, ktoré krabička vie
+/// ([`DovodVariantu::NadHranicou`]), inak najnižší tok ([`DovodVariantu::NajnizsiTok`]).
+///
+/// Dôvod zmeny (X96 24. 12.: film IPTV hral 1280 × 720, hoci poskytovateľ dáva vyššiu kvalitu): [`vyber_variant`]
+/// bez zoznamu kodekov krabičky nepozná žiadny variant s `CODECS` a vráti najnižší tok.
+pub fn vyber_variant_filmu(h: &HlavnyZoznam, m: &HraniceFilmu) -> Option<(usize, DovodVariantu)> {
+    let bezne: Vec<usize> = (0..h.varianty.len()).filter(|&i| !h.varianty[i].len_kluce).collect();
+    let obrazove = |v: &Variant| -> Vec<(crate::stopa::Kodek, u8)> {
+        v.kodeky.iter().filter_map(|k| naroky_obrazu(k)).collect()
+    };
+    // variant má obraz: uvádza rozlíšenie, kodek obrazu, alebo o kodekoch nehovorí nič
+    let s_obrazom = |v: &Variant| {
+        v.rozlisenie.is_some()
+            || v.kodeky.is_empty()
+            || v.kodeky
+                .iter()
+                .any(|k| kodek_rfc6381(k).is_none_or(|k| k.druh() == crate::stopa::DruhStopy::Video))
+    };
+    let hranica = |k: &crate::stopa::Kodek| m.obraz.iter().find(|x| x.kodek == *k);
+    // kodeky variantu krabička vie (obraz s bitovou hĺbkou profilu, zvuk vlastným dekodérom)
+    let dekoduje = |v: &Variant| {
+        v.kodeky.iter().all(|k| match naroky_obrazu(k) {
+            Some((kodek, bitov)) => hranica(&kodek).is_some_and(|x| bitov <= x.bitov),
+            None => kodek_rfc6381(k).is_some_and(|k| m.zvuk.contains(&k)),
+        })
+    };
+    // rozmery v strope voľby a v hranici každého kodeku obrazu variantu (bez `CODECS`: v najväčšej hranici)
+    let v_rozmeroch = |v: &Variant| {
+        let Some((s, w)) = v.rozlisenie else { return true };
+        let vojde = |a: u32, b: u32| s <= na_makrobloky(a) && w <= na_makrobloky(b);
+        let kodeky = obrazove(v);
+        let dekoder = if kodeky.is_empty() {
+            m.obraz.is_empty() || m.obraz.iter().any(|x| vojde(x.sirka, x.vyska))
+        } else {
+            kodeky.iter().all(|(k, _)| hranica(k).is_some_and(|x| vojde(x.sirka, x.vyska)))
+        };
+        dekoder && vojde(m.strop.0, m.strop.1)
+    };
+    let plocha = |v: &Variant| v.rozlisenie.map_or(0u64, |(a, b)| u64::from(a) * u64::from(b));
+    let v = |i: usize| &h.varianty[i];
+    let filmove: Vec<usize> = bezne.iter().copied().filter(|&i| s_obrazom(v(i))).collect();
+    if let Some(i) = filmove
+        .iter()
+        .copied()
+        .filter(|&i| dekoduje(v(i)) && v_rozmeroch(v(i)))
+        .max_by_key(|&i| (plocha(v(i)), v(i).sirka_pasma, std::cmp::Reverse(i)))
+    {
+        return Some((i, DovodVariantu::VHraniciach));
+    }
+    if let Some(i) = filmove
+        .iter()
+        .copied()
+        .filter(|&i| dekoduje(v(i)))
+        .min_by_key(|&i| (plocha(v(i)), v(i).sirka_pasma, i))
+    {
+        return Some((i, DovodVariantu::NadHranicou));
+    }
+    let zvysok = if filmove.is_empty() { &bezne } else { &filmove };
+    zvysok.iter().copied().min_by_key(|&i| (v(i).sirka_pasma, i)).map(|i| (i, DovodVariantu::NajnizsiTok))
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -920,6 +1083,111 @@ mod skusky {
         assert_eq!(kodek_rfc6381("mp4a.40.34"), Some(Kodek::MpegAudio { vrstva: 3 }));
         assert_eq!(kodek_rfc6381("ec-3"), Some(Kodek::Eac3));
         assert_eq!(kodek_rfc6381("xyz1"), None);
+    }
+
+    /// Hlavný zoznam filmu: 480p, 720p, 1080p (H.264) a 2160p (HEVC Main 10), I-snímkový variant a variant len so
+    /// zvukom – poradie zámerne pomiešané.
+    const FILM: &str = "#EXTM3U\n\
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"Cesky\",LANGUAGE=\"cs\",DEFAULT=YES,URI=\"cs.m3u8\"\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\",AUDIO=\"aac\"\n720.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS=\"avc1.4d401e,mp4a.40.2\",AUDIO=\"aac\"\n480.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=18000000,RESOLUTION=3840x2160,CODECS=\"hvc1.2.4.L150.B0,mp4a.40.2\",AUDIO=\"aac\"\n2160.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aac\"\n1080a.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=6500000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aac\"\n1080b.m3u8\n\
+        #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\",URI=\"i.m3u8\"\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=130000,CODECS=\"mp4a.40.2\",AUDIO=\"aac\"\nzvuk.m3u8\n";
+
+    fn hranice(strop: (u32, u32), hevc: Option<(u32, u32, u8)>) -> HraniceFilmu {
+        let mut obraz = vec![HranicaObrazu { kodek: Kodek::H264, sirka: 1920, vyska: 1080, bitov: 8 }];
+        if let Some((sirka, vyska, bitov)) = hevc {
+            obraz.push(HranicaObrazu { kodek: Kodek::Hevc, sirka, vyska, bitov });
+        }
+        HraniceFilmu { obraz, zvuk: vec![Kodek::Aac, Kodek::Ac3], strop }
+    }
+
+    /// **H408 (X96 24. 12.: film IPTV hral 1280 × 720, hoci zoznam má viac):** výber pre film – predvolené Full HD
+    /// vyberie 1080p s vyšším tokom zo 480/720/1080/2160; 4K zapnuté vyberie 2160p, ak ho dekodér vie (HEVC do 4K
+    /// s Main 10), inak 1080p. Doterajší výber bez zoznamu kodekov (živé stanice) dáva najnižší tok – ostáva.
+    #[test]
+    fn h408_variant_filmu_fhd_a_4k() {
+        let h = hlavny(FILM);
+        let adresa = |v: Option<(usize, DovodVariantu)>| {
+            let (i, d) = v.unwrap();
+            (h.varianty[i].adresa.rsplit('/').next().unwrap().to_string(), d)
+        };
+        let v = DovodVariantu::VHraniciach;
+        // predvolené Full HD: dekodér HEVC 4K je, strop voľby 1080p
+        let fhd = hranice((1920, 1080), Some((3840, 2160, 10)));
+        assert_eq!(adresa(vyber_variant_filmu(&h, &fhd)), ("1080b.m3u8".into(), v));
+        // 4K zapnuté a dekodér ho vie
+        let uhd = hranice((3840, 2160), Some((3840, 2160, 10)));
+        assert_eq!(adresa(vyber_variant_filmu(&h, &uhd)), ("2160.m3u8".into(), v));
+        // 4K zapnuté, dekodér HEVC len do 1080p / len 8 bitov (Main 10 nie) / HEVC vôbec → 1080p
+        for hevc in [Some((1920, 1080, 10)), Some((3840, 2160, 8)), None] {
+            let m = hranice((3840, 2160), hevc);
+            assert_eq!(adresa(vyber_variant_filmu(&h, &m)), ("1080b.m3u8".into(), v), "{hevc:?}");
+        }
+        // doterajší výber (živé stanice, bez zoznamu kodekov): najnižší tok – variant len so zvukom
+        let i = vyber_variant(&h, &MoznostiPrehravania::default()).unwrap();
+        assert_eq!(h.varianty[i].adresa, "http://example.com/zvuk.m3u8");
+    }
+
+    /// H408: hranice – kódovaný rozmer 1920 × 1088 je 1080p; nič v hraniciach → najmenší obraz so známymi kodekmi;
+    /// neznáme kodeky → najnižší tok s obrazom (nie variant len so zvukom); zoznam bez `CODECS` a `RESOLUTION` →
+    /// najvyšší tok; profily mimo dekodéra (High 10, 4:2:2) sa neberú.
+    #[test]
+    fn h408_variant_filmu_hranice_a_zalohy() {
+        let fhd = hranice((1920, 1080), None);
+        let vyber = |t: &str, m: &HraniceFilmu| {
+            let h = hlavny(t);
+            let (i, d) = vyber_variant_filmu(&h, m).unwrap();
+            (h.varianty[i].adresa.rsplit('/').next().unwrap().to_string(), d.slovo())
+        };
+        let s = |tok: u32, rozmer: &str, kodeky: &str, meno: &str| {
+            format!("#EXT-X-STREAM-INF:BANDWIDTH={tok},RESOLUTION={rozmer},CODECS=\"{kodeky}\"\n{meno}\n")
+        };
+        let t = format!(
+            "#EXTM3U\n{}{}",
+            s(3_000_000, "1280x720", "avc1.64001f,mp4a.40.2", "a"),
+            s(6_000_000, "1920x1088", "avc1.640028,mp4a.40.2", "b")
+        );
+        assert_eq!(vyber(&t, &fhd), ("b".into(), "v_hraniciach"));
+        // len 4K HEVC a 1440p H.264: nič v hraniciach → najmenší obraz, ktorého kodeky krabička vie
+        let t = format!(
+            "#EXTM3U\n{}{}",
+            s(20_000_000, "3840x2160", "hvc1.1.6.L150.90,mp4a.40.2", "uhd"),
+            s(9_000_000, "2560x1440", "avc1.640032,mp4a.40.2", "qhd")
+        );
+        assert_eq!(vyber(&t, &fhd), ("qhd".into(), "nad_hranicou"));
+        // kodeky nevie nikto (Dolby Vision, AC-4): najnižší tok s obrazom, variant len so zvukom nie
+        let t = format!(
+            "#EXTM3U\n{}{}#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nzvuk\n",
+            s(8_000_000, "1920x1080", "dvh1.05.06,ec-3", "dv"),
+            s(4_000_000, "1280x720", "avc1.64001f,ac-4.02.01.03", "ac4")
+        );
+        assert_eq!(vyber(&t, &fhd), ("ac4".into(), "najnizsi_tok"));
+        // zoznam bez CODECS a RESOLUTION: najvyšší tok (ako doteraz)
+        let t = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nnizky\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nvysoky\n";
+        assert_eq!(vyber(t, &fhd), ("vysoky".into(), "v_hraniciach"));
+        // High 10 a High 4:2:2 dekodér 8 b nevie → High 720p; HEVC Main 10 len s dekodérom 10 b
+        let t = format!(
+            "#EXTM3U\n{}{}{}",
+            s(9_000_000, "1920x1080", "avc1.6e0028,mp4a.40.2", "hi10"),
+            s(9_500_000, "1920x1080", "avc1.7a0028,mp4a.40.2", "hi422"),
+            s(3_000_000, "1280x720", "avc1.64001f,mp4a.40.2", "high")
+        );
+        assert_eq!(vyber(&t, &fhd), ("high".into(), "v_hraniciach"));
+        assert_eq!(naroky_obrazu("avc1.640028"), Some((Kodek::H264, 8)));
+        assert_eq!(naroky_obrazu("avc1.66.30"), Some((Kodek::H264, 8)), "starý desiatkový tvar");
+        assert_eq!(naroky_obrazu("avc3.6e0029"), Some((Kodek::H264, 10)));
+        assert_eq!(naroky_obrazu("avc1.F4001F"), Some((Kodek::H264, MIMO_PROFILU)));
+        assert_eq!(naroky_obrazu("hvc1.1.6.L93.B0"), Some((Kodek::Hevc, 8)));
+        assert_eq!(naroky_obrazu("hev1.A2.4.H150.B0"), Some((Kodek::Hevc, 10)));
+        assert_eq!(naroky_obrazu("hvc1.4.10.L120.B0"), Some((Kodek::Hevc, MIMO_PROFILU)));
+        assert_eq!(naroky_obrazu("hvc1"), Some((Kodek::Hevc, 8)));
+        assert_eq!(naroky_obrazu("mp4a.40.2"), None);
+        // prázdny zoznam variantov
+        assert_eq!(vyber_variant_filmu(&hlavny("#EXTM3U\n#EXT-X-SESSION-DATA:DATA-ID=\"x\"\n"), &fhd), None);
     }
 
     #[test]

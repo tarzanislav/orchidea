@@ -193,6 +193,8 @@ pub fn vzor_suboru() -> String {
      iptv_skryte=\r\n\
      # IPTV – spustiť stanicu automaticky po otvorení Živej TV: ano (predvolené) alebo nie (zoznam staníc)\r\n\
      iptv_auto=\r\n\
+     # IPTV – kvalita filmov a dielov: fhd (predvolené – najvyššia do Full HD) alebo 4k (ak je k dispozícii)\r\n\
+     iptv_kvalita_filmov=\r\n\
      # Počasie na Domove – obec (Slovensko, Česko); obec vo viacerých krajoch aj s krajom: Belá, Žilinský\r\n\
      pocasie_obec=\r\n\
      # Doplnky LÝRY – adresa doplnku (…/manifest.json)\r\n\
@@ -2430,6 +2432,7 @@ mod skusky {
             "s3_domov_riadky",
             "s3_zoznamy_stlpce",
             "iptv_auto",
+            "iptv_kvalita_filmov",
         ]) {
             assert!(vzor.contains(&format!("\r\n{id}=\r\n")), "vzor: {id}");
         }

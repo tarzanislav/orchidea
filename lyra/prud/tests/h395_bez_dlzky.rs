@@ -427,6 +427,7 @@ fn uloha(adresa: String) -> lyra_prud::UlohaS3 {
         pozeras_este: false,
         adresa_suboru: None,
         bez_servera: false,
+        vyber: lyra_prud::s3::VyberBezServera::default(),
     }
 }
 

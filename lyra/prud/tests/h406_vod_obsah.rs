@@ -9,6 +9,13 @@
 //! nikdy nemá viac ako jedno spojenie naraz (Xtream často dovolí len jedno), do denníka ide najviac 8 B tela a nikdy
 //! adresa, meno ani heslo.
 //!
+//! **H408 – film IPTV cez HLS bez zvuku a v nízkej kvalite** ([F] 24. 12., X96: film s príponou `m3u8` hral obraz
+//! 1280 × 720 bez zvuku, prehrávač neponúkal žiadnu voľbu zvuku, čierna skrinka o zvuku nič). Tá istá cesta ako
+//! prehrávač filmu bez servera (`otvor_ulohu_so_zvukom` s voľbou zvuku a hranicami filmu): zvukové vydanie
+//! hlavného zoznamu podľa jazykov krabičky, `DEFAULT=YES`, poradia; záložné vydanie, keď sa vybraté neotvorí;
+//! variant bez skupiny zvuku; zvuk v tom istom MPEG-TS (stopa podľa jazyka len z hrateľných); zvuk až za prvým
+//! mebibajtom segmentu; najvyšší variant, ktorý krabička dekóduje, v strope voľby „Kvalita filmov“.
+//!
 //! WebAssembly (WASI) nemá sokety ani vlákna – skúšky len mimo neho.
 #![cfg(not(target_family = "wasm"))]
 
@@ -20,10 +27,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lyra_prud::s3::{NEZNAMY_KONTAJNER, PokusVod, poistka_vod};
-use lyra_prud::{KontajnerVoVlakne, VolbyHls, VolbyVlakna};
+use lyra_prud::{DruhVyberu, KontajnerVoVlakne, VolbaZvuku, VolbyHls, VolbyVlakna, VyberZvuku};
+use orchidea_media::hls::{HranicaObrazu, HraniceFilmu};
 use orchidea_media::kontajner::{self, Kontajner};
 use orchidea_media::stopa::DruhStopy;
-use orchidea_media::{Limity, Paket, PametovyZdroj};
+use orchidea_media::{Kodek, Limity, Paket, PametovyZdroj};
 
 #[allow(dead_code, clippy::too_many_arguments)]
 #[path = "../../../media/tests/spolocne/ts.rs"]
@@ -46,11 +54,16 @@ fn segment_obrazu(k: u64) -> Vec<u8> {
 
 /// Segment zvuku `k`: rámce ADTS sekundy `k` (48 kHz, 1024 vzoriek), každý vo vlastnom PES.
 fn segment_zvuku(k: u64) -> Vec<u8> {
+    segment_zvuku_s(k, 0xC5)
+}
+
+/// Ako [`segment_zvuku`] s výplňou rámcov `v` (podľa nej sa pozná jazyk vydania).
+fn segment_zvuku_s(k: u64, v: u8) -> Vec<u8> {
     let mut z = ts::Zapisovac::novy(188);
     z.pat(&[(1, 0x1000)]);
     z.pmt(0x1000, 1, &[], &[(0x0F, 0x101, vec![])]);
     for f in (k * 48_000).div_ceil(1024)..((k + 1) * 48_000).div_ceil(1024) {
-        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, 0xC5), true);
+        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, v), true);
     }
     z.data
 }
@@ -188,6 +201,7 @@ fn uloha(adresa: String) -> lyra_prud::UlohaS3 {
         pozeras_este: false,
         adresa_suboru: None,
         bez_servera: true,
+        vyber: lyra_prud::s3::VyberBezServera::default(),
     }
 }
 
@@ -474,4 +488,515 @@ fn h406_pripona_m3u8_hned_hls() {
     assert!(obsah(&vsetky(&mut k), i) == obraz_zo_suboru());
     let p = s.poziadavky.lock().unwrap().clone();
     assert_eq!(p.iter().filter(|x| x.contains("/3.")).count(), 1, "{p:?}");
+}
+
+// ------------------------------------------------------------------ H408: zvuk a variant filmu bez servera
+
+/// Výplň rámcov zvuku podľa jazyka vydania alebo stopy.
+const CS: u8 = 0xC5;
+const HU: u8 = 0x48;
+const EN: u8 = 0xE7;
+
+/// Televízor so stereo LPCM (ako 02 X96) – jadro prehrávania otvorí zvuk vlastným dekodérom.
+fn tv_stereo() -> orchidea_media::r5::SchopnostiHdmi {
+    use orchidea_media::r5::FormatVzoriekHdmi;
+    orchidea_media::r5::SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
+        max_kanalov: 2,
+        frekvencie: vec![44_100, 48_000],
+        max_bitov: 24,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    }
+}
+
+/// Hranice krabičky ako X96: H.264 do 1080p 8 b, HEVC do 4K 10 b; strop podľa voľby „Kvalita filmov“.
+fn hranice(kvalita_4k: bool) -> HraniceFilmu {
+    HraniceFilmu {
+        obraz: vec![
+            HranicaObrazu { kodek: Kodek::H264, sirka: 1920, vyska: 1080, bitov: 8 },
+            HranicaObrazu { kodek: Kodek::Hevc, sirka: 3840, vyska: 2160, bitov: 10 },
+        ],
+        zvuk: vec![Kodek::Aac, Kodek::Ac3],
+        strop: if kvalita_4k { (3840, 2160) } else { (1920, 1080) },
+    }
+}
+
+/// Film otvorený ako v prehrávači filmu IPTV: kontajner, voľba zvuku (čo sa vybralo) a riadky záznamu HLS.
+struct Film {
+    k: KontajnerVoVlakne,
+    volba: Arc<VolbaZvuku>,
+    riadky: Vec<String>,
+}
+
+/// Ako prehrávač filmu bez servera (`FilmS3::otvor`): úloha HLS s poradím jazykov krabičky, voľba zvuku aj pri HLS
+/// a (ak sú) hranice filmu pre výber variantu.
+fn otvor_film(adresa: String, poradie: &[&str], film: Option<HraniceFilmu>) -> Film {
+    let mut u = uloha(adresa);
+    assert!(u.hls && u.bez_servera, "film IPTV s príponou m3u8");
+    u.vyber.poradie_jazykov = poradie.iter().map(|j| j.to_string()).collect();
+    let volba = VolbaZvuku::s_poradim(None, &u.vyber.poradie_jazykov);
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        film,
+        ..VolbyHls::default()
+    };
+    let mut o =
+        lyra_prud::s3::otvor_ulohu_so_zvukom(&u, None, VolbyVlakna::default(), volby, Some(volba.clone()))
+            .unwrap();
+    let k = hotove(&mut o).unwrap_or_else(|e| panic!("film sa neotvoril: {e}"));
+    let riadky = riadky.lock().unwrap().clone();
+    Film { k, volba, riadky }
+}
+
+/// Hlavný zoznam filmu: zvukové vydania skupiny `aac` (jazyk, `DEFAULT`, cesta zoznamu – `None` = zvuk vo variante)
+/// a jeden variant 720p so skupinou `skupina_variantu` (`None` = variant skupinu neuvádza).
+fn hlavny_s_vydaniami(vydania: &[(&str, bool, Option<&str>)], skupina_variantu: Option<&str>) -> String {
+    let mut t = String::from("#EXTM3U\n#EXT-X-VERSION:4\n");
+    for (jazyk, predvolene, cesta) in vydania {
+        t += &format!(
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"{jazyk}\",NAME=\"Zvuk {jazyk}\",DEFAULT={},\
+             AUTOSELECT=YES{}\n",
+            if *predvolene { "YES" } else { "NO" },
+            cesta.map_or(String::new(), |c| format!(",URI=\"{c}\""))
+        );
+    }
+    let skupina = skupina_variantu.map_or(String::new(), |g| format!(",AUDIO=\"{g}\""));
+    t + &format!(
+        "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\"{skupina}\n\
+         obraz/index.m3u8\n"
+    )
+}
+
+const KOREN: &str = "/movie/tajne_meno/tajne_heslo/";
+const TYP_ZOZNAMU: &str = "application/vnd.apple.mpegurl";
+
+/// Súbory filmu `/movie/…/7.m3u8`: hlavný zoznam, obraz v `obraz/` (segmenty `obraz`) a zvukové vydania v priečinku
+/// jazyka (výplň rámcov podľa jazyka). Vydanie, ktoré tu nie je, server nemá (404).
+fn film_s_vydaniami(
+    hlavny: String,
+    obraz: &dyn Fn(u64) -> Vec<u8>,
+    vydania: &[(&str, u8)],
+) -> HashMap<String, Odpoved> {
+    let mut m = HashMap::from([
+        (format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, hlavny.into())),
+        (format!("{KOREN}obraz/index.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, medialny("o").into())),
+    ]);
+    for k in 0..SEGMENTOV {
+        m.insert(format!("{KOREN}obraz/o{k}.ts"), Odpoved::Cele("video/mp2t", obraz(k)));
+    }
+    for (jazyk, v) in vydania {
+        m.insert(format!("{KOREN}{jazyk}/index.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, medialny("z").into()));
+        for k in 0..SEGMENTOV {
+            m.insert(format!("{KOREN}{jazyk}/z{k}.ts"), Odpoved::Cele("video/mp2t", segment_zvuku_s(k, *v)));
+        }
+    }
+    m
+}
+
+/// Segment `k` s obrazom aj zvukom v tom istom MPEG-TS: stopy zvuku (typ toku, PID, jazyk ISO 639-2, výplň) –
+/// typ 0x0F = AAC (ADTS), 0x82 = DTS (prehrávač naň dekodér nemá; ľubovoľné bajty).
+fn segment_spolocny(k: u64, zvuky: &[(u8, u16, &str, u8)]) -> Vec<u8> {
+    let mut z = ts::Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    let mut toky: Vec<(u8, u16, Vec<u8>)> = vec![(0x1B, 0x100, vec![])];
+    for (typ, pid, jazyk, _) in zvuky {
+        let j = jazyk.as_bytes();
+        toky.push((*typ, *pid, vec![0x0A, 4, j[0], j[1], j[2], 0]));
+    }
+    z.pmt(0x1000, 1, &[], &toky);
+    let mut ramce = ((k * 48_000).div_ceil(1024)..((k + 1) * 48_000).div_ceil(1024)).peekable();
+    for s in 0..25 {
+        let t = ZACIATOK + (k * 25 + s) * 3600;
+        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 300 + s as usize, s as u8), false);
+        // rámce zvuku, ktoré začínajú pred ďalšou snímkou
+        while let Some(&r) = ramce.peek().filter(|&&r| ZACIATOK + r * 1920 < t + 3600) {
+            for (typ, pid, _, v) in zvuky {
+                let data = if *typ == 0x0F { ts::adts(200, *v) } else { vec![*v; 200] };
+                z.pes(*pid, 0xC0, Some(ZACIATOK + r * 1920), None, true, &data, true);
+            }
+            ramce.next();
+        }
+    }
+    z.data
+}
+
+/// Výplne rámcov zvuku, ktoré prehrávač dostal (bez opakovania), a ich počet; pakety obrazu ako súbor.
+fn zvuk_filmu(k: &mut KontajnerVoVlakne) -> (Vec<u8>, usize) {
+    let stopy = k.stopy().to_vec();
+    let v = stopy.iter().position(|t| t.druh == DruhStopy::Video).expect("obraz");
+    let a = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("film má zvukovú stopu");
+    assert_eq!(stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), 1, "jadro dostane jeden zvuk");
+    let pakety = vsetky(k);
+    assert!(obsah(&pakety, v) == obraz_zo_suboru(), "pakety obrazu ako súbor");
+    let mut vyplne: Vec<u8> =
+        pakety.iter().filter(|p| p.stopa == a).map(|p| p.data[p.data.len() - 1]).collect();
+    let n = vyplne.len();
+    vyplne.dedup();
+    (vyplne, n)
+}
+
+/// Jadro prehrávania film otvorí so zvukom (dekodér AAC a výstup stereo) – nie „stopa nemá parametre zvuku“.
+fn jadro_hra_zvuk(k: KontajnerVoVlakne) {
+    use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
+    let p = Prehravanie::otvor(Box::new(k), &tv_stereo(), &VolbyPrehravania::default()).unwrap();
+    let z = p.info().zvuk.as_ref().unwrap_or_else(|| panic!("bez zvuku: {:?}", p.info().chyba_zvuku));
+    assert_eq!(z.kodek, Kodek::Aac);
+}
+
+fn vyber(
+    druh: DruhVyberu,
+    ponuknutych: usize,
+    poradie: usize,
+    jazyk: &str,
+    dovod: &'static str,
+) -> VyberZvuku {
+    VyberZvuku {
+        druh,
+        ponuknutych,
+        poradie: Some(poradie),
+        jazyk: Some(jazyk.into()),
+        dovod,
+        neotvorenych: 0,
+    }
+}
+
+/// **H408 bod 1 (film IPTV s príponou `m3u8`, hlavný zoznam so zvukovými vydaniami en/hu/cs, variant len s obrazom):**
+/// prehrávač dostane pakety zvuku vydania vybratého podľa jazykov krabičky (cs), bez jazyka z poradia podľa
+/// `DEFAULT=YES` (hu), bez neho prvé (en). Ostatné vydania sa nesťahujú; čo sa vybralo, drží voľba zvuku (riadok
+/// `FILM_ZVUK`) a vydania sú na výber v prehrávači.
+#[test]
+fn h408_zvukove_vydanie_podla_jazyka_predvolene_prve() {
+    /// Poradie jazykov krabičky a či má hu `DEFAULT=YES`; čo má hrať (výplň rámcov, poradie vydania, jazyk) a prečo.
+    struct Pripad {
+        poradie: &'static [&'static str],
+        predvolene: bool,
+        vypln: u8,
+        index: usize,
+        jazyk: &'static str,
+        dovod: &'static str,
+    }
+    let pripad = |poradie, predvolene, vypln, index, jazyk, dovod| Pripad {
+        poradie,
+        predvolene,
+        vypln,
+        index,
+        jazyk,
+        dovod,
+    };
+    let pripady = [
+        pripad(&["cs", "sk", "en", "povodny"], true, CS, 2, "cs", "jazyk"),
+        pripad(&["de", "povodny"], true, HU, 1, "hu", "predvolene"),
+        pripad(&["de", "povodny"], false, EN, 0, "en", "prve"),
+    ];
+    for Pripad { poradie, predvolene, vypln, index, jazyk, dovod } in pripady {
+        let hlavny = hlavny_s_vydaniami(
+            &[
+                ("en", false, Some("en/index.m3u8")),
+                ("hu", predvolene, Some("hu/index.m3u8")),
+                ("cs", false, Some("cs/index.m3u8")),
+            ],
+            Some("aac"),
+        );
+        let s = server(film_s_vydaniami(hlavny, &segment_obrazu, &[("en", EN), ("hu", HU), ("cs", CS)]));
+        let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), poradie, None);
+        let (vyplne, n) = zvuk_filmu(&mut f.k);
+        assert_eq!(vyplne, [vypln], "zvuk vydania {jazyk}");
+        assert!(n >= 140, "rámce zvuku: {n}");
+        assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Vydanie, 3, index, jazyk, dovod)));
+        assert_eq!(
+            f.riadky,
+            [format!("HLS: zvukových vydaní 3 (jazyky en,hu,cs), vybraté {jazyk}")],
+            "záznam bez adries"
+        );
+        // voľba zvuku v prehrávači: tri vydania, hrá vybraté
+        let v = f.volba.vydania();
+        assert_eq!(
+            v.iter().map(|x| x.jazyk.as_deref()).collect::<Vec<_>>(),
+            [Some("en"), Some("hu"), Some("cs")]
+        );
+        assert_eq!(f.volba.aktualne(), Some(index));
+        // iné vydania sa nesťahujú
+        let p = s.poziadavky.lock().unwrap().clone();
+        for ine in ["en", "hu", "cs"].iter().filter(|j| **j != jazyk) {
+            assert!(!p.iter().any(|x| x.contains(&format!("/{ine}/"))), "{ine} sa nesťahuje: {p:?}");
+        }
+        jadro_hra_zvuk(f.k);
+    }
+}
+
+/// **H408:** vybraté vydanie (cs) server nemá (404) → hrá záložné – najprv `DEFAULT=YES` (hu); do voľby ide dôvod
+/// `zaloha` a počet neotvorených. Predtým film hral len obraz. Keď sa neotvorí žiadne, film hrá obraz a voľba to
+/// hovorí (`neotvorene`).
+#[test]
+fn h408_vydanie_sa_neotvori_hra_zalozne() {
+    let hlavny = || {
+        hlavny_s_vydaniami(
+            &[
+                ("en", false, Some("en/index.m3u8")),
+                ("hu", true, Some("hu/index.m3u8")),
+                ("cs", false, Some("cs/index.m3u8")),
+            ],
+            Some("aac"),
+        )
+    };
+    let s = server(film_s_vydaniami(hlavny(), &segment_obrazu, &[("en", EN), ("hu", HU)]));
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk"], None);
+    let (vyplne, n) = zvuk_filmu(&mut f.k);
+    assert_eq!((vyplne, n >= 140), (vec![HU], true), "záložné vydanie hu");
+    assert_eq!(
+        f.volba.vyber(),
+        Some(VyberZvuku { dovod: "zaloha", neotvorenych: 1, ..vyber(DruhVyberu::Vydanie, 3, 1, "hu", "") })
+    );
+    assert!(
+        f.riadky.contains(&"HLS: zvukové vydanie sa neotvorilo (1×) – hrá záložné vydanie".to_string()),
+        "{:?}",
+        f.riadky
+    );
+    assert_eq!(f.volba.aktualne(), Some(1), "v prehrávači je označené vydanie, ktoré hrá");
+    for r in &f.riadky {
+        bez_tajomstiev(r, s.port);
+    }
+    // žiadne vydanie sa neotvorí: obraz hrá, zvuk nie – voľba hovorí prečo
+    let s = server(film_s_vydaniami(hlavny(), &segment_obrazu, &[]));
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk"], None);
+    assert!(!f.k.stopy().iter().any(|t| t.druh == DruhStopy::Zvuk));
+    let v = f.k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    assert!(obsah(&vsetky(&mut f.k), v) == obraz_zo_suboru());
+    assert_eq!(
+        f.volba.vyber(),
+        Some(VyberZvuku {
+            druh: DruhVyberu::Vydanie,
+            ponuknutych: 3,
+            poradie: None,
+            jazyk: None,
+            dovod: "neotvorene",
+            neotvorenych: 3
+        })
+    );
+    assert_eq!(f.riadky.last().map(String::as_str), Some("HLS: zvukové vydanie sa neotvorilo – len obraz"));
+}
+
+/// **H408:** variant skupinu zvuku neuvádza (`EXT-X-STREAM-INF` bez `AUDIO=`), zoznam ale zvukové vydania má a
+/// variant je len obraz → vydanie zo zoznamu podľa jazykov krabičky (predtým film bez zvuku). Variant, ktorý zvuk
+/// sám má, vydania nepotrebuje – nesťahujú sa.
+#[test]
+fn h408_variant_bez_skupiny_zvuku() {
+    let hlavny = || {
+        hlavny_s_vydaniami(&[("hu", true, Some("hu/index.m3u8")), ("cs", false, Some("cs/index.m3u8"))], None)
+    };
+    let s = server(film_s_vydaniami(hlavny(), &segment_obrazu, &[("hu", HU), ("cs", CS)]));
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk", "en", "povodny"], None);
+    let (vyplne, n) = zvuk_filmu(&mut f.k);
+    assert_eq!((vyplne, n >= 140), (vec![CS], true));
+    assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Vydanie, 2, 1, "cs", "skupina_zoznamu")));
+    assert_eq!(
+        f.riadky,
+        [
+            "HLS: variant neuvádza skupinu zvuku a zvuk nemá – vydanie zo zoznamu (H408)",
+            "HLS: zvukových vydaní 2 (jazyky hu,cs), vybraté cs"
+        ]
+    );
+    // variant so zvukom vnútri: vydania zoznamu sa nepoužijú
+    let obraz_so_zvukom = |k: u64| segment_spolocny(k, &[(0x0F, 0x101, "eng", EN)]);
+    let s = server(film_s_vydaniami(hlavny(), &obraz_so_zvukom, &[("hu", HU), ("cs", CS)]));
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk", "en", "povodny"], None);
+    let (vyplne, n) = zvuk_filmu(&mut f.k);
+    assert_eq!((vyplne, n >= 140), (vec![EN], true));
+    assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Stopa, 1, 0, "en", "jazyk")));
+    assert!(f.riadky.is_empty(), "{:?}", f.riadky);
+    let p = s.poziadavky.lock().unwrap().clone();
+    assert!(!p.iter().any(|x| x.contains("/hu/") || x.contains("/cs/")), "{p:?}");
+}
+
+/// **H408 bod 1 (zvuk v tom istom MPEG-TS ako obraz, mediálny zoznam bez hlavného):** zvuk ide; pri viacerých
+/// stopách jazyk podľa nastavení krabičky **len zo stôp, ktoré prehrávač zahrá** – prvá česká stopa DTS (bez
+/// dekodéra) sa preskočí (`zaloha`), jadro dostane jednu zvukovú stopu a ostatné sú na výber v prehrávači.
+#[test]
+fn h408_zvuk_v_tom_istom_ts() {
+    let film = |zvuky: &'static [(u8, u16, &'static str, u8)]| {
+        let mut m =
+            HashMap::from([(format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, medialny("s").into()))]);
+        for k in 0..SEGMENTOV {
+            m.insert(format!("{KOREN}s{k}.ts"), Odpoved::Cele("video/mp2t", segment_spolocny(k, zvuky)));
+        }
+        server(m)
+    };
+    // jedna stopa AAC
+    let s = film(&[(0x0F, 0x101, "slk", CS)]);
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk", "en", "povodny"], None);
+    let (vyplne, n) = zvuk_filmu(&mut f.k);
+    assert_eq!((vyplne, n >= 140), (vec![CS], true));
+    assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Stopa, 1, 0, "sk", "jazyk")));
+    assert!(f.volba.vydania().is_empty(), "jeden zvuk – nie je čo voliť");
+    jadro_hra_zvuk(f.k);
+    // DTS česky (prvá), AAC anglicky, AAC maďarsky
+    const TRI: [(u8, u16, &str, u8); 3] =
+        [(0x82, 0x101, "cze", 0x11), (0x0F, 0x102, "eng", EN), (0x0F, 0x103, "hun", HU)];
+    let s = film(&TRI);
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk", "en", "povodny"], None);
+    let (vyplne, n) = zvuk_filmu(&mut f.k);
+    assert_eq!((vyplne, n >= 140), (vec![EN], true), "česká DTS sa nedá zahrať – angličtina");
+    assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Stopa, 3, 1, "en", "zaloha")));
+    let v = f.volba.vydania();
+    assert_eq!(
+        v.iter().map(|x| x.jazyk.as_deref()).collect::<Vec<_>>(),
+        [Some("cs"), Some("en"), Some("hu")]
+    );
+    assert_eq!(f.volba.aktualne(), Some(1));
+    jadro_hra_zvuk(f.k);
+    // poradie krabičky s maďarčinou na začiatku
+    let s = film(&TRI);
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["hu", "povodny"], None);
+    assert_eq!(zvuk_filmu(&mut f.k).0, [HU]);
+    assert_eq!(f.volba.vyber(), Some(vyber(DruhVyberu::Stopa, 3, 2, "hu", "jazyk")));
+}
+
+/// **H408:** prehrávač otvára film druhý raz s tou istou voľbou zvuku (poistka cesty zvuku H229 – po odmietnutom
+/// priechode či výstupe sa kontajner otvorí znova): film s viacerými zvukovými stopami je obalený aj druhý raz –
+/// jadro dostane jednu, tú istú vybratú stopu, a voľba v prehrávači platí ďalej. Bez vynulovania stavu voľby by
+/// druhé otvorenie ostalo neobalené (jadro by hralo prvú stopu súboru).
+#[test]
+fn h408_druhe_otvorenie_s_tou_istou_volbou() {
+    const DVA: [(u8, u16, &str, u8); 2] = [(0x0F, 0x101, "eng", EN), (0x0F, 0x102, "cze", CS)];
+    let mut m = HashMap::from([(format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, medialny("s").into()))]);
+    for k in 0..SEGMENTOV {
+        m.insert(format!("{KOREN}s{k}.ts"), Odpoved::Cele("video/mp2t", segment_spolocny(k, &DVA)));
+    }
+    let s = server(m);
+    let mut u = uloha(adresa(s.port, "movie", "7.m3u8"));
+    u.vyber.poradie_jazykov = vec!["cs".into(), "povodny".into()];
+    let volba = VolbaZvuku::s_poradim(None, &u.vyber.poradie_jazykov);
+    for otvorenie in 1..=2 {
+        let mut o = lyra_prud::s3::otvor_ulohu_so_zvukom(
+            &u,
+            None,
+            VolbyVlakna::default(),
+            VolbyHls::default(),
+            Some(volba.clone()),
+        )
+        .unwrap();
+        let mut k = hotove(&mut o).unwrap_or_else(|e| panic!("film sa neotvoril: {e}"));
+        let zvukovych = k.stopy().iter().filter(|s| s.druh == DruhStopy::Zvuk).count();
+        assert_eq!(zvukovych, 1, "otvorenie {otvorenie}: jadro dostane jednu zvukovú stopu");
+        assert_eq!(zvuk_filmu(&mut k).0, [CS], "otvorenie {otvorenie}: hrá čeština");
+        assert_eq!(volba.vyber(), Some(vyber(DruhVyberu::Stopa, 2, 1, "cs", "jazyk")));
+        assert_eq!((volba.vydania().len(), volba.aktualne()), (2, Some(1)), "otvorenie {otvorenie}");
+    }
+}
+
+/// Jeden segment 2 s: najprv celý obraz (50 snímok po 30 kB ≈ 1,5 MiB), až potom zvuk – v prvom mebibajte nie je
+/// ani jeden rámec zvuku.
+fn segment_zvuk_za_obrazom() -> Vec<u8> {
+    let mut z = ts::Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![]), (0x0F, 0x101, vec![])]);
+    for s in 0..50u64 {
+        let t = ZACIATOK + s * 3600;
+        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 30_000, s as u8), false);
+    }
+    for f in 0..(2 * 48_000u64).div_ceil(1024) {
+        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, CS), true);
+    }
+    z.data
+}
+
+/// **H408 (jedna z ciest k filmu bez zvuku v kóde):** MPEG-TS, v ktorého prvom mebibajte nie je ani jeden rámec
+/// zvuku. Predtým sa čítačka otvorila z prvého 1 MiB, zvuková stopa ostala bez parametrov a jadro dekodér
+/// nevytvorilo (`stopa nemá parametre zvuku`) – film hral celý bez zvuku. Teraz sa podá viac z prvého segmentu
+/// a čítačka sa otvorí znova: stopa má parametre a jadro zvuk hrá.
+#[test]
+fn h408_zvuk_az_za_prvym_mebibajtom() {
+    let segment = segment_zvuk_za_obrazom();
+    assert!(segment.len() > (1 << 20) + (1 << 18), "obraz presahuje prvý mebibajt: {}", segment.len());
+    let zoznam = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                  #EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:2.000,\ns0.ts\n#EXT-X-ENDLIST\n";
+    let s = server(HashMap::from([
+        (format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, zoznam.into())),
+        (format!("{KOREN}s0.ts"), Odpoved::Cele("video/mp2t", segment)),
+    ]));
+    let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs"], None);
+    let a = f.k.stopy().iter().position(|t| t.druh == DruhStopy::Zvuk).expect("zvuková stopa");
+    assert!(f.k.stopy()[a].zvuk.is_some(), "zvuková stopa má parametre už pri otvorení");
+    let zvuku = vsetky(&mut f.k).iter().filter(|p| p.stopa == a).count();
+    assert_eq!(zvuku as u64, (2 * 48_000u64).div_ceil(1024));
+    assert_eq!(
+        s.poziadavky.lock().unwrap().iter().filter(|x| x.ends_with("s0.ts")).count(),
+        1,
+        "nič dvakrát"
+    );
+    // jadro: zvuk sa hrá (nový film – pakety prvého sú prečítané)
+    let s = server(HashMap::from([
+        (format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, zoznam.into())),
+        (format!("{KOREN}s0.ts"), Odpoved::Cele("video/mp2t", segment_zvuk_za_obrazom())),
+    ]));
+    jadro_hra_zvuk(otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs"], None).k);
+}
+
+/// **H408 (X96 24. 12.: film IPTV hral 1280 × 720, poskytovateľ dáva vyššiu kvalitu):** hlavný zoznam so 480p,
+/// 720p, 1080p a 2160p. Prehrávač filmu bez servera vyberie najvyšší variant, ktorý krabička dekóduje, v strope
+/// voľby „Kvalita filmov“ – predvolene Full HD (1080p), so zapnutým 4K 2160p – a zvukové vydanie zo skupiny
+/// vybraného variantu; riadok `FILM_VARIANT` bez adries. Doterajší výber (bez hraníc – živé stanice) ostáva:
+/// najnižší tok.
+#[test]
+fn h408_najvyssi_variant_filmu() {
+    let hlavny = "#EXTM3U\n#EXT-X-VERSION:4\n\
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"cs\",NAME=\"Cesky\",DEFAULT=YES,URI=\"cs/index.m3u8\"\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\",AUDIO=\"aac\"\n\
+        720/index.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS=\"avc1.4d401e,mp4a.40.2\",AUDIO=\"aac\"\n\
+        480/index.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"aac\"\n\
+        1080/index.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=16000000,RESOLUTION=3840x2160,CODECS=\"hvc1.2.4.L150.B0,mp4a.40.2\",AUDIO=\"aac\"\n\
+        2160/index.m3u8\n";
+    let subory = || {
+        let mut m = HashMap::from([(format!("{KOREN}7.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, hlavny.into()))]);
+        for v in ["480", "720", "1080", "2160", "cs"] {
+            let (predpona, segment): (&str, &dyn Fn(u64) -> Vec<u8>) =
+                if v == "cs" { ("z", &|k| segment_zvuku_s(k, CS)) } else { ("o", &segment_obrazu) };
+            m.insert(format!("{KOREN}{v}/index.m3u8"), Odpoved::Cele(TYP_ZOZNAMU, medialny(predpona).into()));
+            for k in 0..SEGMENTOV {
+                m.insert(format!("{KOREN}{v}/{predpona}{k}.ts"), Odpoved::Cele("video/mp2t", segment(k)));
+            }
+        }
+        m
+    };
+    // (hranice filmu, priečinok vybraného variantu, riadok FILM_VARIANT)
+    let pripady = [
+        (
+            Some(hranice(false)),
+            "1080",
+            Some(
+                "FILM_VARIANT variantov=4 vybraty=3 rozlisenie=1920x1080 tok_kbs=5500 \
+                 kodeky=avc1.640028,mp4a.40.2 strop=1920x1080 dovod=v_hraniciach zvuk_skupina=ano (H408)",
+            ),
+        ),
+        (
+            Some(hranice(true)),
+            "2160",
+            Some(
+                "FILM_VARIANT variantov=4 vybraty=4 rozlisenie=3840x2160 tok_kbs=16000 \
+                 kodeky=hvc1.2.4.L150.B0,mp4a.40.2 strop=3840x2160 dovod=v_hraniciach zvuk_skupina=ano (H408)",
+            ),
+        ),
+        (None, "480", None),
+    ];
+    for (film, variant, riadok) in pripady {
+        let s = server(subory());
+        let mut f = otvor_film(adresa(s.port, "movie", "7.m3u8"), &["cs", "sk"], film);
+        let (vyplne, n) = zvuk_filmu(&mut f.k);
+        assert_eq!((vyplne, n >= 140), (vec![CS], true), "zvuk zo skupiny variantu {variant}");
+        let p = s.poziadavky.lock().unwrap().clone();
+        for v in ["480", "720", "1080", "2160"] {
+            assert_eq!(p.iter().any(|x| x.contains(&format!("/{v}/"))), v == variant, "variant {v}: {p:?}");
+        }
+        assert_eq!(f.riadky.iter().find(|r| r.starts_with("FILM_VARIANT")).map(String::as_str), riadok);
+        for r in &f.riadky {
+            bez_tajomstiev(r, s.port);
+        }
+    }
 }

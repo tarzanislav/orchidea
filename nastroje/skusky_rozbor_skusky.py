@@ -94,6 +94,9 @@ SYNTETICKY = [
                        "posun prúdu Some(542321) ms, 0 úsekov, ďalší diel false, 2 stôp zvuku, 2 titulkov))"),
     r("10:01:01", TV + "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-"),
     r("10:01:02", TV + FILM_S3),
+    # H408: výber zvuku pri štarte filmu (nie súhrn zvuku z konca filmu)
+    r("10:01:02", TV + "FILM_ZVUK vyber=stopa ponuknutych=2 vybrate=1 jazyk=cs dovod=plan neotvorenych=0 kodek=AC-3 "
+                       "kanaly=6 vystup=lpcm6 hra=ano"),
     r("10:01:02", "strážca: chladné prehrávanie – strop 1200 MHz, jadrá 2 (začiatok filmu, meson-vdec, úroveň 1/3)"),
     r("10:01:03", TV + "FILM_BRANA dovod=start druh=idr cakanie_na_idr_ms=0 zahodenych=0 vlozene_sady=nie "
                        "restart_dekodera=nie restartov=0"),
@@ -199,6 +202,8 @@ SYNTETICKY = [
     # súbor s menom titulu (meno sa nesmie objaviť), pád prehrávača
     r("10:30:00", TV + "FILM_OBRAZOVKA karta_ms=330 modeset=ano dovod=iny_rezim commit_ms=150"),
     r("10:30:00", TV + FILM_SUBOR),
+    r("10:30:00", TV + "FILM_ZVUK vyber=stopa ponuknutych=1 vybrate=1 jazyk=- dovod=prve neotvorenych=0 kodek=- "
+                       "kanaly=- vystup=- hra=nie chyba=stopa_DTS:_dekodér_zvuku_DTS_ešte_nie_je"),
     r("10:30:05", TV + "prehrávač: panic – thread 'main' panicked at src/prehravac.rs:10:5 /home/x/Tajny_Titul.mkv"),
     r("10:30:06", TV + "FILM_CHYBA dekodér: Invalid argument (os error 22)"),
     r("10:30:06", TV + vysledok(6.0, "-", 0, 0, 0, "61.0-61.0", stav="chyba")),
@@ -490,6 +495,12 @@ class SynteticketRiadky(unittest.TestCase):
     def test_zvuk(self):
         t = self.text
         self.assertIn("| 1 | S3 | 100 | 5000 | 2 | 0 | 1 | 512 | 3184 |", t)
+        # H408: výber zvuku pri štarte je zvlášť – súhrn zvuku filmu 1 je z konca filmu, film bez zvuku je vymenovaný
+        self.assertEqual(self.r.filmy[0].vyber_zvuku["vybrate"], "1")
+        self.assertEqual(self.r.filmy[0].zvuk["ramcov"], "100")
+        self.assertIsNone(self.r.filmy[-1].zvuk)
+        self.assertIn("- výber zvuku pri štarte (H408, `FILM_ZVUK vyber=`): 2 filmov; bez zvuku 1 (film 5: "
+                      "vyber=stopa dovod=prve chyba=stopa_DTS:_dekodér_zvuku_DTS_ešte_nie_je)", t)
         self.assertIn("`HLS: zvuk nejde` 1×, `zvuk sa pripojil` 1×", t)
         self.assertIn("`časy zvuku a obrazu sa líšia`: 1× (o 100 s)", t)
         self.assertIn("`nový zvuk má inú časovú os`: 1×", t)

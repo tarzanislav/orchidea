@@ -172,8 +172,50 @@ pub fn poradie_jazyka_s(
     povodne()
 }
 
+/// **H408:** odkiaľ zvuk filmu je – do riadka denníka `FILM_ZVUK vyber=…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhVyberu {
+    /// samostatné zvukové vydanie HLS (`EXT-X-MEDIA:TYPE=AUDIO` s `URI`)
+    Vydanie,
+    /// zvuk v tom istom prúde ako obraz, zoznam ho uvádza ako vydanie bez `URI`
+    VoVariante,
+    /// zvuková stopa kontajnera (MPEG-TS, Matroska, MP4 – aj segmenty HLS so zvukom vnútri)
+    Stopa,
+}
+
+impl DruhVyberu {
+    /// Slovo do denníka.
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DruhVyberu::Vydanie => "vydanie",
+            DruhVyberu::VoVariante => "vo_variante",
+            DruhVyberu::Stopa => "stopa",
+        }
+    }
+}
+
+/// **H408 (X96 24. 12.: film IPTV cez HLS bez zvuku a čierna skrinka o zvuku nič):** čo kontajner pri otvorení
+/// vybral – len počty, jazyk a dôvod (bez mien a adries). Prehrávač z toho píše riadok `FILM_ZVUK vyber=…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VyberZvuku {
+    pub druh: DruhVyberu,
+    /// koľko vydaní alebo stôp bolo na výber
+    pub ponuknutych: usize,
+    /// poradie vybratého (od 0) medzi ponúknutými
+    pub poradie: Option<usize>,
+    /// základný jazyk vybratého ([`zakladny_jazyk`])
+    pub jazyk: Option<String>,
+    /// prečo práve toto: `jazyk`, `predvolene`, `prve`, `plan` (server S3), `zaloha` (vybraté sa neotvorilo alebo
+    /// sa nedá dekódovať), `skupina_zoznamu` (variant skupinu zvuku neuvádza)
+    pub dovod: &'static str,
+    /// koľko vydaní sa pred vybratým neotvorilo
+    pub neotvorenych: usize,
+}
+
 #[derive(Default)]
 struct StavVolby {
+    /// H408: čo kontajner pri otvorení vybral
+    vyber: Option<VyberZvuku>,
     vydania: Vec<ZvukoveVydanie>,
     /// **H168:** zvukové stopy kontajnera v poradí vydaní – (index v kontajneri, stopa); len pri [`JedenZvuk`]
     stopy: Vec<(usize, Stopa)>,
@@ -331,7 +373,35 @@ impl VolbaZvuku {
         self.zamkni().stopy.clone()
     }
 
+    /// **H408:** čo kontajner pri otvorení vybral (`None` = kontajner výber nerobil – jediná stopa, bez zvuku).
+    pub fn vyber(&self) -> Option<VyberZvuku> {
+        self.zamkni().vyber.clone()
+    }
+
     // --- strana kontajnera ---
+
+    /// H408: zapíše výber kontajnera pri otvorení ([`VolbaZvuku::vyber`]).
+    pub(crate) fn nastav_vyber(&self, v: VyberZvuku) {
+        self.zamkni().vyber = Some(v);
+    }
+
+    /// **H408:** kontajner filmu sa otvára znova s tou istou voľbou (poistka cesty zvuku H229 – prehrávač po
+    /// odmietnutom priechode či výstupe otvorí film ešte raz): stav predošlého otvorenia preč. Inak by obal
+    /// ([`obal_so_stopou`], [`obal_bez_planu`]) podľa starých vydaní nechal kontajner neobalený – jadro by dostalo
+    /// všetky zvukové stopy (hrala by prvá, nie vybratá) a voľba v OSD by nič nerobila. Poradie jazykov, zapamätaný
+    /// jazyk, fronta, povolená výmena dekodéra a neprečítané hlásenia ostávajú.
+    pub(crate) fn nove_otvorenie(&self) {
+        let mut s = self.zamkni();
+        s.vyber = None;
+        s.vydania.clear();
+        s.stopy.clear();
+        s.aktualne = None;
+        s.ziadost = None;
+        s.prebieha = None;
+        s.znova = None;
+        s.neuspech = None;
+        self.ziadost.store(false, Ordering::Release);
+    }
 
     pub(crate) fn nastav_vydania(&self, v: Vec<ZvukoveVydanie>, aktualne: Option<usize>) {
         let mut s = self.zamkni();
@@ -470,6 +540,87 @@ pub fn zhodny_zvuk_suboru(a: &Stopa, b: &Stopa) -> bool {
 /// (H228) – jedno miesto s prehrávačom: `orchidea_media::zvuk::vlastny_dekoder`.
 pub fn dekodovatelny_zvuk(k: &orchidea_media::Kodek) -> bool {
     orchidea_media::zvuk::dekoduje_vlastny(k)
+}
+
+/// **H408:** zvuková stopa, ktorú prehrávač naozaj zahrá – pozná jej parametre (frekvencia, kanály; MPEG-TS ich číta
+/// z prvých rámcov) a má na ňu dekodér ([`dekodovatelny_zvuk`]). Bez parametrov jadro dekodér nevytvorí.
+pub fn hratelny_zvuk(s: &Stopa) -> bool {
+    s.druh == DruhStopy::Zvuk && s.zvuk.is_some() && dekodovatelny_zvuk(&s.kodek)
+}
+
+/// Výber zo stôp `kandidati` (indexy do `stopy`): `preferovany` jazyk a jazyky poradia po `povodny` (v jazyku
+/// najprv predvolená stopa), potom predvolená stopa, potom prvá. Vráti index a dôvod.
+fn vyber_stopy(
+    stopy: &[Stopa],
+    kandidati: &[usize],
+    preferovany: Option<&str>,
+    poradie: &[String],
+) -> Option<(usize, &'static str)> {
+    let jazyk = |i: usize| stopy[i].jazyk.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty());
+    let pref = preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty());
+    for j in pref.iter().chain(poradie).map(String::as_str) {
+        if j == POVODNY {
+            break;
+        }
+        let v_jazyku: Vec<usize> =
+            kandidati.iter().copied().filter(|&i| jazyk(i).as_deref() == Some(j)).collect();
+        if let Some(&prva) = v_jazyku.first() {
+            let i = v_jazyku.iter().copied().find(|&i| stopy[i].predvolena).unwrap_or(prva);
+            return Some((i, "jazyk"));
+        }
+    }
+    kandidati
+        .iter()
+        .copied()
+        .find(|&i| stopy[i].predvolena)
+        .map(|i| (i, "predvolene"))
+        .or_else(|| kandidati.first().map(|&i| (i, "prve")))
+}
+
+/// **H408 – zvuková stopa kontajnera bez plánu servera** (film a diel IPTV: zvuk v tom istom MPEG-TS, MKV či MP4 ako
+/// obraz): poradie jazykov z nastavení krabičky ako pri živej stanici (`poradie` – [`VolbaZvuku::poradie`];
+/// `povodny` = predvolená stopa, inak prvá), ale **len zo stôp, ktoré prehrávač zahrá** ([`hratelny_zvuk`]) – prvá
+/// česká stopa môže byť DTS (bez zvuku) alebo bez parametrov. Dôvod `zaloha` = stopa, ktorá by vyhrala bez ohľadu
+/// na dekodér, sa zahrať nedá. Nič hrateľné → tá stopa aj tak (jadro ohlási, prečo zvuk nejde). Vráti index
+/// v `stopy` a dôvod (`jazyk`, `predvolene`, `prve`, `zaloha`); `None` = kontajner zvuk nemá.
+pub fn stopa_bez_planu(
+    stopy: &[Stopa],
+    preferovany: Option<&str>,
+    poradie: &[String],
+) -> Option<(usize, &'static str)> {
+    let zvukove: Vec<usize> = (0..stopy.len()).filter(|&i| stopy[i].druh == DruhStopy::Zvuk).collect();
+    let hratelne: Vec<usize> = zvukove.iter().copied().filter(|&i| hratelny_zvuk(&stopy[i])).collect();
+    let idealna = vyber_stopy(stopy, &zvukove, preferovany, poradie)?;
+    Some(match vyber_stopy(stopy, &hratelne, preferovany, poradie) {
+        Some((i, d)) if i == idealna.0 => (i, d),
+        Some((i, _)) => (i, "zaloha"),
+        None => idealna,
+    })
+}
+
+/// **H408 (X96 24. 12.: film IPTV cez HLS bez zvuku, v prehrávači žiadna voľba zvuku):** ako [`obal_so_stopou`] pre
+/// prehrávanie **bez plánu servera** – zvukovú stopu vyberie [`stopa_bez_planu`] (poradie jazykov voľby, len
+/// hrateľné stopy) a výber zapíše do voľby ([`VolbaZvuku::vyber`] – riadok `FILM_ZVUK`). HLS so samostatnými
+/// vydaniami (voľbu vyplnil sám) vráti bez zmeny.
+pub fn obal_bez_planu(k: Box<dyn Kontajner>, volba: &Arc<VolbaZvuku>) -> Box<dyn Kontajner> {
+    let zvukovych = k.stopy().iter().filter(|s| s.druh == DruhStopy::Zvuk).count();
+    if zvukovych == 0 || !volba.vydania().is_empty() {
+        return k;
+    }
+    let vybrata = stopa_bez_planu(k.stopy(), volba.preferovany(), volba.poradie());
+    // jediná stopa z vydania HLS (výber už zapísal kontajner HLS) ostáva; inak platí výber stopy
+    if let Some((i, dovod)) = vybrata.filter(|_| zvukovych >= 2 || volba.vyber().is_none()) {
+        let s = &k.stopy()[i];
+        volba.nastav_vyber(VyberZvuku {
+            druh: DruhVyberu::Stopa,
+            ponuknutych: zvukovych,
+            poradie: Some(k.stopy()[..i].iter().filter(|x| x.druh == DruhStopy::Zvuk).count()),
+            jazyk: s.jazyk.as_deref().map(zakladny_jazyk).filter(|j| !j.is_empty()),
+            dovod,
+            neotvorenych: 0,
+        });
+    }
+    obal_so_stopou(k, volba, vybrata.map(|x| x.0))
 }
 
 /// Text vydania do záznamu: `cs (2/3)`.
@@ -880,5 +1031,194 @@ mod skusky {
         assert_eq!((v.prebieha(), v.znova()), (None, Some(2)));
         // poradie vlastníka pri otvorení ostáva cs → sk → en → pôvodný
         assert_eq!(predvolene_poradie(), ["cs", "sk", "en", POVODNY]);
+    }
+
+    /// Stopy filmu bez plánu servera: obraz a zvukové stopy `(kodek, jazyk, predvolená, s parametrami)`.
+    fn h408_stopy(zvuk: &[(orchidea_media::Kodek, &str, bool, bool)]) -> Vec<Stopa> {
+        use orchidea_media::stopa::ParametreZvuku;
+        use orchidea_media::zvuk::RozlozenieKanalov;
+        let ms = orchidea_jadro::Zlomok::novy(1, 1000).unwrap();
+        let mut stopy = vec![Stopa::nova(1, orchidea_media::Kodek::H264, ms)];
+        for (n, (kodek, jazyk, predvolena, parametre)) in zvuk.iter().enumerate() {
+            let mut s = Stopa::nova(2 + n as u64, kodek.clone(), ms);
+            s.jazyk = Some(jazyk.to_string()).filter(|j| !j.is_empty());
+            s.predvolena = *predvolena;
+            s.zvuk = parametre.then_some(ParametreZvuku {
+                frekvencia: 48_000,
+                kanalov: 2,
+                rozlozenie: RozlozenieKanalov::STEREO,
+                bitov: None,
+            });
+            stopy.push(s);
+        }
+        stopy
+    }
+
+    fn h408_poradie(j: &[&str]) -> Vec<String> {
+        j.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// **H408:** zvuková stopa filmu bez plánu servera – jazyk podľa poradia (v jazyku predvolená stopa),
+    /// `povodny` = predvolená, inak prvá; len zo stôp, ktoré prehrávač zahrá (dekodér aj parametre), inak záloha.
+    #[test]
+    fn h408_stopa_bez_planu() {
+        use orchidea_media::Kodek;
+        let v = |stopy: &[Stopa], pref: Option<&str>, poradie: &[&str]| {
+            stopa_bez_planu(stopy, pref, &h408_poradie(poradie))
+        };
+        // en (predvolená), cs, cs predvolená – indexy v stopách súboru (0 = obraz)
+        let s = h408_stopy(&[
+            (Kodek::Aac, "eng", true, true),
+            (Kodek::Aac, "cze", false, true),
+            (Kodek::Ac3, "ces", true, true),
+        ]);
+        assert_eq!(v(&s, None, &["cs", "sk", "en", POVODNY]), Some((3, "jazyk")));
+        assert_eq!(v(&s, None, &["sk", "en", POVODNY]), Some((1, "jazyk")));
+        assert_eq!(v(&s, Some("cs"), &["en", POVODNY]), Some((3, "jazyk")));
+        // jazyk poradia film nemá → predvolená stopa; `povodny` hľadanie jazyka ukončí
+        assert_eq!(v(&s, None, &["sk", POVODNY]), Some((1, "predvolene")));
+        assert_eq!(v(&s, None, &[POVODNY, "cs"]), Some((1, "predvolene")));
+        // bez predvolenej stopy prvá
+        let bez = h408_stopy(&[(Kodek::Aac, "hun", false, true), (Kodek::Aac, "", false, true)]);
+        assert_eq!(v(&bez, None, &["cs", POVODNY]), Some((1, "prve")));
+        // česká stopa je DTS (dekodér nemáme) → záloha: ďalšia podľa poradia, ktorú zahráme
+        let dts = h408_stopy(&[
+            (Kodek::Dts, "cze", true, true),
+            (Kodek::Aac, "eng", false, true),
+            (Kodek::Ac3, "slk", false, true),
+        ]);
+        assert_eq!(v(&dts, None, &["cs", "sk", "en", POVODNY]), Some((3, "zaloha")));
+        assert_eq!(v(&dts, None, &["cs", POVODNY]), Some((2, "zaloha")));
+        // česká stopa bez parametrov (MPEG-TS bez rámca pri otvorení) → záloha s parametrami
+        let bez_parametrov = h408_stopy(&[
+            (Kodek::Aac, "cze", true, false),
+            (Kodek::MpegAudio { vrstva: 2 }, "eng", false, true),
+        ]);
+        assert_eq!(v(&bez_parametrov, None, &["cs", POVODNY]), Some((2, "zaloha")));
+        // nič hrateľné: stopa podľa poradia aj tak (jadro ohlási, prečo zvuk nejde)
+        let nic = h408_stopy(&[(Kodek::Dts, "eng", false, true), (Kodek::TrueHd, "cze", false, true)]);
+        assert_eq!(v(&nic, None, &["cs", POVODNY]), Some((2, "jazyk")));
+        assert!(!hratelny_zvuk(&nic[1]) && !hratelny_zvuk(&nic[0]) && hratelny_zvuk(&s[1]));
+        // film bez zvuku
+        assert_eq!(v(&h408_stopy(&[]), None, &["cs", POVODNY]), None);
+    }
+
+    /// Kontajner zo stôp – pakety po rade podľa stôp (dáta = index stopy).
+    #[derive(Debug)]
+    struct ZoStop(Vec<Stopa>, usize);
+
+    impl Kontajner for ZoStop {
+        fn format(&self) -> FormatKontajnera {
+            FormatKontajnera::Matroska
+        }
+        fn stopy(&self) -> &[Stopa] {
+            &self.0
+        }
+        fn trvanie_ns(&self) -> Option<i64> {
+            None
+        }
+        fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+            let stopa = self.1 % self.0.len();
+            let pts = (self.1 / self.0.len()) as i64 * 10;
+            self.1 += 1;
+            Ok(Some(Paket { stopa, data: vec![stopa as u8; 4], pts: Some(pts), ..Paket::default() }))
+        }
+        fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
+            Ok(ciel_ns)
+        }
+    }
+
+    /// **H408:** obal bez plánu servera – jadro dostane stopu podľa poradia jazykov (nie prvú stopu súboru),
+    /// voľba má vydania na prepínanie v prehrávači a výber do riadka `FILM_ZVUK`; jediná stopa ostáva bez obalu.
+    #[test]
+    fn h408_obal_bez_planu() {
+        use orchidea_media::Kodek;
+        // en AAC, hu MP2, cs AC-3: poradie cs → hrá tretia zvuková stopa súboru
+        let stopy = h408_stopy(&[
+            (Kodek::Aac, "eng", true, true),
+            (Kodek::MpegAudio { vrstva: 2 }, "hun", false, true),
+            (Kodek::Ac3, "cze", false, true),
+        ]);
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["cs", "sk", "en", POVODNY]));
+        let mut k = obal_bez_planu(Box::new(ZoStop(stopy.clone(), 0)), &v);
+        assert_eq!(zvuk_po(&mut *k, 12), (vec![3], Kodek::Ac3));
+        assert_eq!(k.stopy().iter().filter(|s| s.druh == DruhStopy::Zvuk).count(), 1);
+        let jazyky: Vec<Option<String>> = v.vydania().into_iter().map(|x| x.jazyk).collect();
+        assert_eq!(jazyky, [Some("en".to_string()), Some("hu".to_string()), Some("cs".to_string())]);
+        assert_eq!(v.aktualne(), Some(2));
+        assert_eq!(
+            v.vyber(),
+            Some(VyberZvuku {
+                druh: DruhVyberu::Stopa,
+                ponuknutych: 3,
+                poradie: Some(2),
+                jazyk: Some("cs".into()),
+                dovod: "jazyk",
+                neotvorenych: 0,
+            })
+        );
+        // poradie bez jazyka filmu: predvolená stopa (en)
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["sk", POVODNY]));
+        let mut k = obal_bez_planu(Box::new(ZoStop(stopy.clone(), 0)), &v);
+        assert_eq!(zvuk_po(&mut *k, 12), (vec![1], Kodek::Aac));
+        assert_eq!(
+            v.vyber().map(|x| (x.poradie, x.jazyk, x.dovod)),
+            Some((Some(0), Some("en".into()), "predvolene"))
+        );
+        // jediná zvuková stopa: bez obalu (stopy bez zmeny, žiadne vydania), výber `stopa` 1 z 1
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["cs", POVODNY]));
+        let jedna = h408_stopy(&[(Kodek::Aac, "hun", false, true)]);
+        let k = obal_bez_planu(Box::new(ZoStop(jedna.clone(), 0)), &v);
+        assert_eq!(k.stopy(), &jedna[..]);
+        assert!(v.vydania().is_empty());
+        assert_eq!(
+            v.vyber().map(|x| (x.druh, x.ponuknutych, x.poradie, x.jazyk, x.dovod)),
+            Some((DruhVyberu::Stopa, 1, Some(0), Some("hu".into()), "prve"))
+        );
+        // jediná stopa z vydania HLS (výber už zapísal kontajner HLS) ostáva
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["cs", POVODNY]));
+        let z_hls = VyberZvuku {
+            druh: DruhVyberu::Vydanie,
+            ponuknutych: 2,
+            poradie: Some(1),
+            jazyk: Some("cs".into()),
+            dovod: "jazyk",
+            neotvorenych: 0,
+        };
+        v.nastav_vyber(z_hls.clone());
+        let _k = obal_bez_planu(Box::new(ZoStop(jedna, 0)), &v);
+        assert_eq!(v.vyber(), Some(z_hls));
+        // film bez zvuku: nič sa nezapíše
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["cs", POVODNY]));
+        let _k = obal_bez_planu(Box::new(ZoStop(h408_stopy(&[]), 0)), &v);
+        assert_eq!(v.vyber(), None);
+    }
+
+    /// **H408:** film sa otvára znova s tou istou voľbou (poistka cesty zvuku otvorí kontajner druhý raz) – po
+    /// [`VolbaZvuku::nove_otvorenie`] sa kontajner obalí znova a jadro dostane tú istú vybratú stopu. Bez neho by
+    /// ostal neobalený (voľba má vydania z prvého otvorenia): jadro by dostalo všetky zvukové stopy.
+    #[test]
+    fn h408_druhe_otvorenie_s_tou_istou_volbou() {
+        use orchidea_media::Kodek;
+        let stopy = h408_stopy(&[(Kodek::Aac, "eng", true, true), (Kodek::Ac3, "cze", false, true)]);
+        let zvukovych = |k: &dyn Kontajner| k.stopy().iter().filter(|s| s.druh == DruhStopy::Zvuk).count();
+        let v = VolbaZvuku::s_poradim(None, &h408_poradie(&["cs", POVODNY]));
+        v.povol_vymenu_dekodera();
+        let mut prve = obal_bez_planu(Box::new(ZoStop(stopy.clone(), 0)), &v);
+        assert_eq!(zvuk_po(&mut *prve, 9), (vec![2], Kodek::Ac3));
+        let vyber = v.vyber();
+        assert!(v.prepni(0), "žiadosť z OSD, ktorú prvé otvorenie už nevybaví");
+        // bez nového otvorenia: voľba má vydania z prvého otvorenia – kontajner ostane neobalený
+        let neobaleny = obal_bez_planu(Box::new(ZoStop(stopy.clone(), 0)), &v);
+        assert_eq!(zvukovych(&*neobaleny), 2);
+        // nové otvorenie: obal znova, tá istá stopa, žiadna stará žiadosť; nastavenie prehrávača ostáva
+        v.nove_otvorenie();
+        assert_eq!((v.vyber(), v.vydania().len(), v.aktualne(), v.ziadost()), (None, 0, None, None));
+        assert!(v.stopy_kontajnera().is_empty() && v.vymena_dekodera());
+        assert_eq!(v.poradie(), ["cs", POVODNY]);
+        let mut druhe = obal_bez_planu(Box::new(ZoStop(stopy, 0)), &v);
+        assert_eq!(zvukovych(&*druhe), 1);
+        assert_eq!(zvuk_po(&mut *druhe, 9), (vec![2], Kodek::Ac3));
+        assert_eq!((v.vyber(), v.aktualne(), v.vydania().len()), (vyber, Some(1), 2));
     }
 }

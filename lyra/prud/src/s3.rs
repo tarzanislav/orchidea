@@ -139,8 +139,14 @@ pub fn otvor_ulohu(
 /// neurobila). Priamy prúd (`direct`) je celý súbor so všetkými zvukovými stopami – voľbu stopy robí prehrávač, nie
 /// server (nová podpísaná adresa toho istého súboru zvuk nemení). S `volba` sa kontajner vo vlákne obalí
 /// [`crate::volba_zvuku::JedenZvuk`] so stopou, ktorú úloha označila ako vybranú ([`index_zvuku_ulohy`]); prehrávač
-/// potom prepína stopu za behu cez `volba` (ako zvuk stanice IPTV, H80). HLS: `volba` sa nepoužije (zvuk dáva
-/// plán servera).
+/// potom prepína stopu za behu cez `volba` (ako zvuk stanice IPTV, H80). HLS podľa plánu servera: `volba` sa
+/// nepoužije (zvuk dáva plán servera).
+///
+/// **H408 – bez servera S3** ([`UlohaS3::bez_servera`] – film a diel IPTV; X96 24. 12.: film cez HLS hral bez zvuku
+/// a prehrávač neponúkal žiadnu voľbu zvuku): plán nie je, zvuk vyberá prehrávač sám. `volba` (s poradím jazykov
+/// z nastavení krabičky) platí **aj pri HLS** – zvukové vydanie hlavného zoznamu podľa jazyka, `DEFAULT=YES`, poradia
+/// ([`crate::hls::otvor`]), zvuk v segmentoch a v súbore podľa jazyka len zo stôp, ktoré prehrávač zahrá
+/// ([`crate::volba_zvuku::obal_bez_planu`]). Čo sa vybralo, drží `volba` ([`crate::volba_zvuku::VolbaZvuku::vyber`]).
 pub fn otvor_ulohu_so_zvukom(
     u: &UlohaS3,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
@@ -148,8 +154,15 @@ pub fn otvor_ulohu_so_zvukom(
     volby_hls: VolbyHls,
     volba: Option<Arc<crate::volba_zvuku::VolbaZvuku>>,
 ) -> Vysledok<OtvorenyPlan> {
+    // H408: úloha sa môže otvárať znova s tou istou voľbou (poistka cesty zvuku H229) – stav predošlého otvorenia
+    // preč, inak by kontajner s viacerými zvukovými stopami ostal druhý raz neobalený
+    if let Some(v) = &volba {
+        v.nove_otvorenie();
+    }
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(KlientHttp::novy(overenie));
+        // H408: bez servera – voľba zvuku platí aj pri HLS (vydania zoznamu, stopy v segmentoch)
+        let volba_hls = volba.filter(|_| u.bez_servera);
         let volby_hls = VolbyHls {
             // H75: rastúci zoznam prekladu S3 nie je živé vysielanie – chyba po opakovaniach ukončí prehrávanie
             zivy_bez_konca: false,
@@ -158,11 +171,18 @@ pub fn otvor_ulohu_so_zvukom(
                 u.dlzka_ms
                     .map(|d| d.saturating_sub(posun).min(i64::MAX as u64 / 1_000_000) as i64 * 1_000_000)
             }),
+            volba_zvuku: volby_hls.volba_zvuku.clone().or_else(|| volba_hls.clone()),
             ..volby_hls
         };
         let a = u.adresa.clone();
         let otvaranie = Otvaranie::spusti(
-            move || Ok(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>),
+            move || {
+                let k = Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>;
+                Ok(match &volba_hls {
+                    Some(v) => crate::volba_zvuku::obal_bez_planu(k, v),
+                    None => k,
+                })
+            },
             volby,
         )?;
         return Ok(OtvorenyPlan {
@@ -191,6 +211,7 @@ pub fn otvor_ulohu_so_zvukom(
     let zac = zaciatok_otvarania.clone();
     let bez_zdroja: Arc<std::sync::OnceLock<(String, String)>> = Arc::default();
     let bez = bez_zdroja.clone();
+    let bez_servera = u.bez_servera;
     let vybrany = u
         .popis
         .zvuk
@@ -241,6 +262,9 @@ pub fn otvor_ulohu_so_zvukom(
                     }
                 })?;
                 Ok(match &volba {
+                    // H408: bez servera plán nie je (úloha stopu neoznačila) – stopa podľa jazykov krabičky, len
+                    // z hrateľných
+                    Some(v) if bez_servera && vybrany.is_none() => crate::volba_zvuku::obal_bez_planu(k, v),
                     Some(v) => {
                         let stopa = match &vybrany {
                             Some((p, j, kodek)) => index_zvuku_ulohy(k.stopy(), *p, j.as_deref())
@@ -395,6 +419,8 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_ADRESA <úplná podpísaná adresa>
 /// S3_SUBOR <podpísaná adresa pôvodného súboru>                     (nepovinné, H223 – len HLS)
 /// S3_BEZ_SERVERA 1                                                (nepovinné, H406 – IPTV a doplnky)
+/// S3_PORADIE_JAZYKOV jazyky=<cs,sk,en,povodny>                    (nepovinné, H408 – zvuk bez servera)
+/// S3_KVALITA_4K 1                                                 (nepovinné, H408 – variant HLS do 4K)
 /// S3_KONIEC
 /// ```
 /// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …), pri obnove adresy
@@ -437,6 +463,21 @@ pub struct UlohaS3 {
     /// nevydarený posun HLS sa skúsi ešte raz v tom istom prúde (nie `S3_NOVA_ADRESA` a čakanie). Riadok
     /// `S3_BEZ_SERVERA 1` len pri `true` (starý prehrávač ho preskočí).
     pub bez_servera: bool,
+    /// **H408:** čo si prehrávač bez servera vyberá sám – poradie jazykov zvuku a strop kvality obrazu (riadky
+    /// `S3_PORADIE_JAZYKOV`, `S3_KVALITA_4K`; starý prehrávač ich preskočí). Pri pláne servera S3 sa nepoužije.
+    pub vyber: VyberBezServera,
+}
+
+/// **H408 – voľby výberu pri prehrávaní bez servera S3** (film a diel IPTV, prúd doplnku): server plán nedáva, zvuk
+/// a variant HLS vyberá prehrávač sám podľa nastavení krabičky (vyplní hostiteľ).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VyberBezServera {
+    /// poradie jazykov zvuku z nastavení Domova ako pri živej stanici (H83; `povodny` = predvolené vydanie alebo
+    /// stopa); prázdne = predvolené cs → sk → en → pôvodný
+    pub poradie_jazykov: Vec<String>,
+    /// voľba IPTV „Kvalita filmov: 4K, ak je k dispozícii“ – variant HLS do 3840 × 2160, ak ho dekodér vie;
+    /// `false` (predvolené) = najvyšší variant do Full HD 1920 × 1080
+    pub kvalita_4k: bool,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -821,7 +862,11 @@ impl std::fmt::Debug for UlohaS3 {
             self.popis.zvuk.len(),
             self.popis.titulky.len(),
             if self.adresa_suboru.is_some() { ", pôvodný súbor" } else { "" },
-            if self.bez_servera { ", bez servera" } else { "" }
+            match (self.bez_servera, self.vyber.kvalita_4k) {
+                (true, true) => ", bez servera, do 4K",
+                (true, false) => ", bez servera",
+                (false, _) => "",
+            }
         )
     }
 }
@@ -881,6 +926,7 @@ impl UlohaS3 {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: false,
+            vyber: VyberBezServera::default(),
         })
     }
 
@@ -922,6 +968,20 @@ impl UlohaS3 {
         if self.bez_servera {
             writeln!(w, "S3_BEZ_SERVERA 1")?;
         }
+        // H408: poradie jazykov zvuku (len písmená a `povodny`, bez opakovania – ako `PRUD_PORADIE_JAZYKOV`) a 4K
+        let poradie: Vec<String> = self
+            .vyber
+            .poradie_jazykov
+            .iter()
+            .filter(|j| !j.is_empty() && j.len() <= 8 && j.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|j| j.to_ascii_lowercase())
+            .collect();
+        if !poradie.is_empty() {
+            writeln!(w, "S3_PORADIE_JAZYKOV jazyky={}", poradie.join(","))?;
+        }
+        if self.vyber.kvalita_4k {
+            writeln!(w, "S3_KVALITA_4K 1")?;
+        }
         writeln!(w, "S3_KONIEC")?;
         w.flush()
     }
@@ -944,6 +1004,7 @@ impl UlohaS3 {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: false,
+            vyber: VyberBezServera::default(),
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -1002,6 +1063,18 @@ impl UlohaS3 {
                 }
                 "S3_BEZ_SERVERA" => {
                     u.bez_servera = riadok.split_ascii_whitespace().nth(1) == Some("1");
+                }
+                "S3_PORADIE_JAZYKOV" => {
+                    u.vyber.poradie_jazykov = crate::volba_zvuku::poradie_z_nastaveni(
+                        &pole(&p, "jazyky")
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(str::to_string)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                "S3_KVALITA_4K" => {
+                    u.vyber.kvalita_4k = riadok.split_ascii_whitespace().nth(1) == Some("1");
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 "S3_SUBOR" => {
@@ -1312,6 +1385,7 @@ mod skusky {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: true,
+            vyber: VyberBezServera::default(),
         }
     }
 
@@ -1381,6 +1455,57 @@ mod skusky {
         s3.zapis(&mut v).unwrap();
         assert!(!String::from_utf8(v.clone()).unwrap().contains("S3_BEZ_SERVERA"));
         assert!(!UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().bez_servera);
+    }
+
+    /// H408: riadky `S3_PORADIE_JAZYKOV` a `S3_KVALITA_4K` – zápis a čítanie; bez nich predvolené (prázdne poradie =
+    /// cs → sk → en → pôvodný, kvalita do Full HD). Do úlohy idú len kódy jazykov (písmená), nič iné.
+    #[test]
+    fn h408_uloha_vyber_bez_servera() {
+        let zapis = |u: &UlohaS3| {
+            let mut v = Vec::new();
+            u.zapis(&mut v).unwrap();
+            String::from_utf8(v).unwrap()
+        };
+        let citaj = |t: &str| UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec())).unwrap();
+        // predvolené: riadky sa nepíšu (starý prehrávač aj nový hostiteľ si rozumejú)
+        let u = uloha_vod("http://h/movie/m/h/42.m3u8");
+        let t = zapis(&u);
+        assert!(!t.contains("S3_PORADIE_JAZYKOV") && !t.contains("S3_KVALITA_4K"), "{t}");
+        assert_eq!(citaj(&t).vyber, VyberBezServera::default());
+        // poradie z nastavení a 4K
+        let poradie = |j: &[&str]| j.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let u = UlohaS3 {
+            vyber: VyberBezServera {
+                poradie_jazykov: poradie(&["sk", "EN", "povodny", "cs"]),
+                kvalita_4k: true,
+            },
+            ..u
+        };
+        let t = zapis(&u);
+        assert!(t.contains("S3_PORADIE_JAZYKOV jazyky=sk,en,povodny,cs\n"), "{t}");
+        assert!(t.contains("S3_KVALITA_4K 1\n"), "{t}");
+        let n = citaj(&t);
+        assert_eq!(n.vyber.poradie_jazykov, ["sk", "en", "povodny", "cs"]);
+        assert!(n.vyber.kvalita_4k && n.bez_servera);
+        // do riadka úlohy len písmená: položka s medzerou, znakom `=` či číslom sa vynechá (riadok sa nerozbije)
+        let u = UlohaS3 {
+            vyber: VyberBezServera {
+                poradie_jazykov: poradie(&["cs sk", "a=b", "en\nS3_KONIEC", "x1", "", "hu"]),
+                kvalita_4k: false,
+            },
+            ..u
+        };
+        let t = zapis(&u);
+        assert!(t.contains("S3_PORADIE_JAZYKOV jazyky=hu\n") && !t.contains("S3_KVALITA_4K"), "{t}");
+        assert_eq!(t.matches("S3_KONIEC").count(), 1, "{t}");
+        let n = citaj(&t);
+        assert_eq!((n.vyber.poradie_jazykov, n.vyber.kvalita_4k), (poradie(&["hu"]), false));
+        // čítanie: jazyky sa zjednotia (ces → cs), opakovanie preč, najviac 8; prázdny zoznam = predvolené
+        let ruky = t.replace("jazyky=hu", "jazyky=ces,cs,SLK,povodny,eng");
+        assert_eq!(citaj(&ruky).vyber.poradie_jazykov, ["cs", "sk", "povodny", "en"]);
+        let prazdne = t.replace("jazyky=hu", "jazyky=");
+        assert_eq!(citaj(&prazdne).vyber.poradie_jazykov, crate::volba_zvuku::predvolene_poradie());
+        assert!(!citaj(&t.replace("S3_KONIEC", "S3_KVALITA_4K 0\nS3_KONIEC")).vyber.kvalita_4k);
     }
 
     /// **H168 (kontrola H178 D1, d5):** prepnutie zvuku súboru len pri tej istej konfigurácii kodeku (AAC LC ↔ HE-AAC

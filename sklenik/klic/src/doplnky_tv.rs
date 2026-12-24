@@ -1203,6 +1203,8 @@ impl VlaknoDoplnkov {
             adresa_suboru: None,
             // H406: bez servera S3 – nevydarený posun HLS sa skúsi znova v prúde (nový plán nikto nedá)
             bez_servera: true,
+            // H408: zvuk a variant HLS vyberá prehrávač sám – jazyky zvuku krabičky a voľba „Kvalita filmov“
+            vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),
         };
         self.zaznam(format!("doplnky: prúd {} ({})", index + 1, if hls { "HLS" } else { "priamo" }));
         let pozrete = self.pozrete.clone();
@@ -2671,6 +2673,7 @@ mod skusky {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: false,
+            vyber: lyra_prud::VyberBezServera::default(),
         };
         let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: None });
         assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_, None)));
@@ -2959,6 +2962,7 @@ mod skusky {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: false,
+            vyber: lyra_prud::VyberBezServera::default(),
         };
         let pz = PozreteDoplnku {
             titul: crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))),

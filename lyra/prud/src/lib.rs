@@ -44,7 +44,8 @@ pub mod zvuk_vlakno;
 
 pub use hls::{
     Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, RIEDENIE_OBNOVY, RiedenieObnovy, Stahovac,
-    VolbyHls, riadok_zvuku, vyber_zvuk, vyber_zvuk_poradie, vyber_zvuk_s,
+    VolbyHls, riadok_variantu, riadok_zvuku, vyber_zvuk, vyber_zvuk_poradie, vyber_zvuk_s,
+    vyber_zvuk_s_dovodom,
 };
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
@@ -54,12 +55,14 @@ pub use rozsah::{
     opis_odpovede, rozober_rozsah,
 };
 pub use s3::{
-    HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, otvor_plan, otvor_ulohu,
-    riadok_zmeny,
+    HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, VyberBezServera, otvor_plan,
+    otvor_ulohu, riadok_zmeny,
 };
 pub use titulky_suboru::{CitanieTitulkov, SpravaTitulkov, VolbyTitulkovSuboru};
 pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};
 pub use vlakno::{FrontaZvuku, KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna, ZasahFronty};
-pub use volba_zvuku::{JedenZvuk, VolbaZvuku, ZvukoveVydanie, poradie_jazyka, poradie_jazyka_s};
+pub use volba_zvuku::{
+    DruhVyberu, JedenZvuk, VolbaZvuku, VyberZvuku, ZvukoveVydanie, poradie_jazyka, poradie_jazyka_s,
+};
 pub use zivy::{VolbyZiveho, ZivyPrud};

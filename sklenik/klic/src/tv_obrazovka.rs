@@ -4722,7 +4722,7 @@ fn vykonaj_s3(
             o.kresli(d, vz);
         }
         // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`)
-        crate::s3::KrokS3::Prehraj(u) => return Some(u),
+        crate::s3::KrokS3::Prehraj(u) => return Some(*u),
     }
     None
 }
@@ -10436,6 +10436,7 @@ mod skusky {
             pozeras_este: false,
             adresa_suboru: None,
             bez_servera: true,
+            vyber: lyra_prud::VyberBezServera::default(),
         };
         let chyba = format!(
             "FILM_CHYBA S3: S3: chýba: {} (druh=hls zaciatok=234558544d33550a dlzka=nie) – x",

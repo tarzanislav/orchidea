@@ -2218,6 +2218,9 @@ impl VlaknoIptv {
             adresa_suboru: None,
             // H406: bez servera S3 – nevydarený posun HLS sa nepýta nový plán; hostiteľ smie skúsiť poistku HLS
             bez_servera: true,
+            // H408: zvuk a variant HLS vyberá prehrávač sám – poradie jazykov zvuku krabičky (ako živá stanica)
+            // a voľba „Kvalita filmov“ (predvolene Full HD)
+            vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),
         };
         // H406: zapamätaná úspešná cesta servera zdroja (pokus navyše v tomto behu) – rovno ňou
         let u = match self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied()) {
