@@ -426,6 +426,7 @@ fn uloha(adresa: String) -> lyra_prud::UlohaS3 {
         dalsi_automaticky: true,
         pozeras_este: false,
         adresa_suboru: None,
+        bez_servera: false,
     }
 }
 
@@ -464,7 +465,8 @@ fn uloha_prehravaca_bez_dlzky() {
     let mut k = hotove(&mut o).unwrap();
     let r = o.riadok_zdroja().expect("priamy prúd");
     assert!(r.starts_with("FILM_ZDROJ prva_odpoved=200 dlzka=nie chunked=ano accept_ranges=- range="), "{r}");
-    assert!(r.ends_with(" kontajner=Matroska"), "{r}");
+    // H406: na konci prípona cesty, typ obsahu a presmerovanie (302 Xtream → server s filmom; bez adresy)
+    assert!(r.ends_with(" kontajner=Matroska pripona=mkv typ=video/x-matroska presmerovane=ano"), "{r}");
     bez_tajomstiev(&r, s.port);
     assert!(o.ovladanie().unwrap().bez_pretacania());
     let mut pamat = kontajner::otvor(PametovyZdroj::novy(mkv), Limity::default()).unwrap();

@@ -1110,9 +1110,10 @@ impl FilmS3 {
         let Some(z) = straz.kontrola(teraz) else { return riadky };
         if !z.znova {
             riadky.push(z.riadok("vzdane"));
-        } else if self.uloha.hls {
+        } else if self.uloha.hls && !self.uloha.bez_servera {
             // HLS: server prekladá od cieľa len v novej relácii – hostiteľ vypýta plán od cieľa a spustí nový
-            // prehrávač (R443); tento čaká, kým ho hostiteľ zastaví
+            // prehrávač (R443); tento čaká, kým ho hostiteľ zastaví. H406: HLS bez servera S3 (film IPTV) – nový plán
+            // nikto nedá (čakanie by trvalo do Stop), posun sa skúsi znova v tom istom prúde (vetva nižšie)
             riadky.push(z.riadok("novy_plan"));
             riadky.push(riadok_novej_adresy(self.hlasenie.borrow().poloha_ms(z.ciel_ns)));
         } else {
@@ -3004,12 +3005,18 @@ mod skusky {
     /// H119: film S3 (HLS zo [`server_hls`], dĺžka `dlzka_ms`), jadro prehrávania bez zvuku (simulácia slučky
     /// prehrávača bez hardvéru) a OSD na rovine – ako v `kolo_osd`.
     fn film_hls(segmentov: u64, koniec: bool) -> (FilmS3, Prehravanie, StavOsd) {
+        film_hls_s(segmentov, koniec, false)
+    }
+
+    /// H406: `bez_servera` – úloha HLS bez servera S3 (film IPTV, riadok `S3_BEZ_SERVERA 1`).
+    fn film_hls_s(segmentov: u64, koniec: bool, bez_servera: bool) -> (FilmS3, Prehravanie, StavOsd) {
         let port = server_hls(segmentov, koniec);
         let uloha = format!(
             "S3_ULOHA verzia=1 hls=1 dlzka_ms={} pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
-             S3_NAZOV nazov=Film podnazov=-\n\
+             S3_NAZOV nazov=Film podnazov=-\n{}\
              S3_ADRESA http://127.0.0.1:{port}/api/v1/hls/r1/master.m3u8?uid=1&exp=9&sig=podpis\nS3_KONIEC\n",
-            segmentov * 2000
+            segmentov * 2000,
+            if bez_servera { "S3_BEZ_SERVERA 1\n" } else { "" }
         );
         let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
         let film = FilmS3::novy(
@@ -3301,6 +3308,38 @@ mod skusky {
         assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(60)).is_empty(), "vzdal sa");
         // OSD a hlásenie ukazujú cieľ (nie starú polohu), kým nebežia hodiny
         assert_eq!(film.ciel_posunu.get(), Some(ciel));
+    }
+
+    /// **H406 – HLS bez servera S3 (film IPTV):** posun za posledný segment nedá údaje → strážca **neposiela**
+    /// `S3_NOVA_ADRESA` (nový plán by nikto nedal a prehrávač by čakal do Stop), ale skúsi posun ešte raz v tom istom
+    /// prúde (`riesenie=posun_znova`); potom sa vzdá – žiadne čakanie ani opakovanie dookola.
+    #[test]
+    fn h406_hls_bez_servera_posun_bez_noveho_planu() {
+        let (film, mut p, _s) = film_hls_s(5, false, true);
+        assert!(film.uloha.bez_servera, "riadok S3_BEZ_SERVERA");
+        let z = p.info().zaciatok_ns.unwrap_or(0);
+        assert!(prvy_paket_videa(&mut p, Duration::from_secs(10)).is_some());
+        let ciel = z + 106 * SEK;
+        film.posun_na(ciel);
+        film.prikazy.borrow_mut().clear();
+        p.posun(ciel, Posun::Presny).unwrap();
+        let t0 = Instant::now();
+        assert!(film.pretacanie_v(&p, 1, t0).is_empty());
+        let ms = ciel / 1_000_000;
+        let r = film.pretacanie_v(&p, 1, t0 + Duration::from_secs(6));
+        assert_eq!(
+            r,
+            [format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=0 cakanie_ms=6000 riesenie=posun_znova")]
+        );
+        assert!(!r.iter().any(|x| x.starts_with("S3_NOVA_ADRESA")), "bez servera nový plán nie");
+        assert_eq!(film.prikazy.borrow_mut().pop_front(), Some(Prikaz::PosunNa(ciel)), "posun znova");
+        // posun znova (slučka ho vykoná – počítadlo posunov +1) tiež nič – strážca sa vzdá 6 s po druhom pokuse
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(7)).is_empty());
+        assert_eq!(
+            film.pretacanie_v(&p, 2, t0 + Duration::from_secs(12)),
+            [format!("FILM_POSUN_ZLYHAL ciel_ms={ms} pokus=1 cakanie_ms=6000 riesenie=vzdane")]
+        );
+        assert!(film.pretacanie_v(&p, 2, t0 + Duration::from_secs(60)).is_empty(), "vzdal sa");
     }
 
     /// **H168:** MPEG-TS so zvukmi AAC česky (výplň 0xC5), AAC francúzsky (0xF4) a AC-3 anglicky – ako súbor

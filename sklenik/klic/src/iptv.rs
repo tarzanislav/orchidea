@@ -385,6 +385,8 @@ pub enum PrikazIptv {
     VodPlagatDetailu { sirka: usize },
     /// VOD: úloha prehrávača pre otvorený film (`None`) alebo diel seriálu (id dielu)
     VodPrehraj(Option<String>),
+    /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu
+    VodCesta(lyra_prud::s3::PokusVod),
     /// H82 (vnútorný): výsledok obnovy staníc zo siete na pozadí, koniec hostiteľa
     #[doc(hidden)]
     Obnova(Obnova),
@@ -1342,6 +1344,9 @@ struct VlaknoIptv {
     pripona: Option<String>,
     /// H82: stanica z pamäte M3U čaká na adresu zo siete; H105: zruší ju odchod alebo iný výber
     cakajuci_prehraj: Option<KlucStanice>,
+    /// **H406:** úspešný pokus navyše pri filme alebo dieli (HLS podľa obsahu alebo prípona `.m3u8`) podľa servera
+    /// Xtream – ďalšie filmy toho servera idú touto cestou hneď, do konca behu (len v pamäti RAM, nikam sa nezapisuje)
+    cesta_vod: HashMap<String, lyra_prud::s3::PokusVod>,
 }
 
 /// Najviac staníc v Histórii Živej TV.
@@ -1451,6 +1456,23 @@ fn kluc_plagatu(k: &str) -> Option<(orchidea_tv::iptv::DruhVod, u64)> {
     Some((druh, k[1..].parse().ok()?))
 }
 
+/// **H406:** chýbajúcu príponu detailu filmu doplní z tej istej položky v načítaných zoznamoch (`get_vod_streams` ju
+/// uvádza ako `container_extension`). Ak ju nemá ani zoznam, ostane `None` – adresa potom dostane `mp4`.
+fn dopln_priponu(
+    d: &mut lyra_iptv::DetailFilmu,
+    filmy: &HashMap<Option<String>, Vec<lyra_iptv::FilmXtream>>,
+) {
+    if d.film.pripona.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+        return;
+    }
+    let id = d.film.id;
+    d.film.pripona = filmy
+        .values()
+        .flatten()
+        .filter(|f| f.id == id)
+        .find_map(|f| f.pripona.clone().filter(|p| !p.trim().is_empty()));
+}
+
 /// VOD v pamäti vlákna – zoznamy podľa kategórie (`None` = všetky) a otvorený detail.
 #[derive(Default)]
 struct Vod {
@@ -1488,6 +1510,7 @@ impl VlaknoIptv {
             pocet_v_pamati: None,
             pripona: None,
             cakajuci_prehraj: None,
+            cesta_vod: HashMap::new(),
             zdroje: ZoznamZdrojov::default(),
             stav: StavIptv::default(),
             zmeneny: false,
@@ -1711,6 +1734,16 @@ impl VlaknoIptv {
                 self.vod_plagaty(&polozky, sirka, &predcitanie)
             }
             PrikazIptv::VodDetail(druh, id) => self.vod_detail(druh, id),
+            PrikazIptv::VodCesta(c) => {
+                if let Some(p) = self.prihlasenie()
+                    && self.cesta_vod.insert(p.server.clone(), c) != Some(c)
+                {
+                    self.zaznam(format!(
+                        "IPTV: VOD – cesta filmov zdroja pokus={} (do konca behu)",
+                        c.slovo()
+                    ));
+                }
+            }
             PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
                 Some((u, titul)) => {
                     self.zaznam(format!("IPTV: VOD – {u:?}"));
@@ -2169,7 +2202,8 @@ impl VlaknoIptv {
             };
         let u = lyra_prud::UlohaS3 {
             adresa: adresa.odkaz().to_string(),
-            hls: false,
+            // H406: prípona `.m3u8`/`.m3u` (cesta bez query) = zoznam HLS – film aj diel hneď ako HLS
+            hls: lyra_prud::s3::je_adresa_hls(adresa.odkaz()),
             // bez dĺžky ju prehrávač vezme z kontajnera (D b978ca5)
             dlzka_ms: trvanie_s.map(|s| u64::from(s) * 1000),
             pokracovat_ms: None,
@@ -2182,6 +2216,13 @@ impl VlaknoIptv {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            // H406: bez servera S3 – nevydarený posun HLS sa nepýta nový plán; hostiteľ smie skúsiť poistku HLS
+            bez_servera: true,
+        };
+        // H406: zapamätaná úspešná cesta servera zdroja (pokus navyše v tomto behu) – rovno ňou
+        let u = match self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied()) {
+            Some(c) if !u.hls => c.uplatni(&u).unwrap_or(u),
+            _ => u,
         };
         Some((u, titul))
     }
@@ -2194,7 +2235,10 @@ impl VlaknoIptv {
         let Some(p) = self.prihlasenie() else { return (self.posli)(SpravaIptv::VodDetail(None)) };
         let mut k = (self.vytvor)();
         let u = match druh {
-            DruhVod::Filmy => k.xtream_film(&p, id).map(|d| {
+            DruhVod::Filmy => k.xtream_film(&p, id).map(|mut d| {
+                // H406: detail bez prípony (`movie_data` bez `container_extension`) – prípona z položky zoznamu,
+                // až potom predvolená `mp4` (pri zostavení adresy)
+                dopln_priponu(&mut d, &self.vod.filmy);
                 let u = UdajeDetailuVod {
                     nazov: d.film.meno.clone(),
                     rok: d.film.rok,
@@ -4321,6 +4365,44 @@ mod testy {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    /// **H406:** detail filmu bez prípony (`movie_data` bez `container_extension`) vezme príponu z položky zoznamu;
+    /// prípona detailu má prednosť; bez oboch ostane `None` (adresa dostane `mp4`).
+    #[test]
+    fn h406_pripona_detailu_zo_zoznamu() {
+        use lyra_iptv::xtream::{rozober_detail_filmu, rozober_filmy};
+        let filmy = rozober_filmy(
+            br#"[{"stream_id":101,"name":"A","container_extension":"mkv"},{"stream_id":102,"name":"B"}]"#,
+        )
+        .unwrap();
+        let zoznam = HashMap::from([(Some("5".to_string()), filmy)]);
+        let mut d =
+            rozober_detail_filmu(br#"{"info":{},"movie_data":{"stream_id":101,"name":"A"}}"#, 101).unwrap();
+        assert_eq!(d.film.pripona, None);
+        dopln_priponu(&mut d, &zoznam);
+        assert_eq!(d.film.pripona.as_deref(), Some("mkv"));
+        let mut d = rozober_detail_filmu(
+            br#"{"info":{},"movie_data":{"stream_id":101,"name":"A","container_extension":"avi"}}"#,
+            101,
+        )
+        .unwrap();
+        dopln_priponu(&mut d, &zoznam);
+        assert_eq!(d.film.pripona.as_deref(), Some("avi"), "prípona detailu má prednosť");
+        let mut d = rozober_detail_filmu(br#"{"info":{}}"#, 102).unwrap();
+        dopln_priponu(&mut d, &zoznam);
+        assert_eq!(d.film.pripona, None);
+        // H406 bod 1: prípona `m3u8` → úloha HLS hneď (`uloha_vod` – `je_adresa_hls` z adresy filmu)
+        let p = lyra_iptv::PrihlasenieXtream {
+            server: "http://tv.test".into(),
+            meno: "ja".into(),
+            heslo: "x".into(),
+        };
+        d.film.pripona = Some("m3u8".into());
+        assert!(lyra_prud::s3::je_adresa_hls(lyra_iptv::adresa_filmu(&p, &d.film).odkaz()));
+        d.film.pripona = None;
+        assert!(lyra_iptv::adresa_filmu(&p, &d.film).odkaz().ends_with("/102.mp4"), "predvolená mp4");
+        assert!(!lyra_prud::s3::je_adresa_hls(lyra_iptv::adresa_filmu(&p, &d.film).odkaz()));
+    }
+
     /// Skúšobný prenos: M3U na `http://iptv.test/zoznam.m3u`, ostatné 404; zapisuje žiadané cesty.
     struct Prenos(Arc<Mutex<Vec<String>>>);
 
@@ -4707,12 +4789,25 @@ mod testy {
             SpravaIptv::UlohaVod(u, _) => {
                 assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.mp4");
                 assert!(!u.hls && u.dlzka_ms == Some(2_700_000));
+                // H406: bez servera S3 (posun HLS bez nového plánu, poistka HLS hostiteľa)
+                assert!(u.bez_servera);
                 assert_eq!(u.popis.podnazov.as_deref(), Some("S1 E1 · Pilot"));
                 assert!(!format!("{u:?}").contains("tajne"));
                 assert!(matches!(
                     r.sprava(SpravaIptv::UlohaVod(u, None)).krok,
                     KrokIptv::PrehrajVod(_, None)
                 ));
+            }
+            x => panic!("{x:?}"),
+        }
+        // H406: pokus `.m3u8` prehral – ďalší diel toho servera rovno ako HLS s príponou `.m3u8` (do konca behu)
+        // (riadok denníka `pokus=pripona_m3u8` `dalsia` preskočí – overí len, že v ňom nie je heslo)
+        tx.send(PrikazIptv::VodCesta(lyra_prud::s3::PokusVod::PriponaM3u8)).unwrap();
+        tx.send(PrikazIptv::VodPrehraj(Some("301".into()))).unwrap();
+        match dalsia() {
+            SpravaIptv::UlohaVod(u, _) => {
+                assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.m3u8");
+                assert!(u.hls && u.bez_servera);
             }
             x => panic!("{x:?}"),
         }

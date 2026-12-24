@@ -1201,6 +1201,8 @@ impl VlaknoDoplnkov {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            // H406: bez servera S3 – nevydarený posun HLS sa skúsi znova v prúde (nový plán nikto nedá)
+            bez_servera: true,
         };
         self.zaznam(format!("doplnky: prúd {} ({})", index + 1, if hls { "HLS" } else { "priamo" }));
         let pozrete = self.pozrete.clone();
@@ -2668,6 +2670,7 @@ mod skusky {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            bez_servera: false,
         };
         let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: None });
         assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_, None)));
@@ -2955,6 +2958,7 @@ mod skusky {
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,
+            bez_servera: false,
         };
         let pz = PozreteDoplnku {
             titul: crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))),

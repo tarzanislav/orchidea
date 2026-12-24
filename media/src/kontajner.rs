@@ -284,7 +284,8 @@ pub fn otvor_zivy(
 /// Otvorí kontajner podľa obsahu zdroja.
 pub fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z, limity: Limity) -> Vysledok<Box<dyn Kontajner>> {
     let citaj = |od: u64| -> Vysledok<Vec<u8>> {
-        let mut d = vec![0u8; 1024.min(zdroj.dlzka().saturating_sub(od) as usize)];
+        // H406: najprv obmedziť v u64 – neznáma dĺžka prúdu (2^62) by po `as usize` na 32 bitoch dala 0 B
+        let mut d = vec![0u8; zdroj.dlzka().saturating_sub(od).min(1024) as usize];
         let n = zdroj.citaj_na(od, &mut d)?;
         d.truncate(n);
         Ok(d)

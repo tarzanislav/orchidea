@@ -487,6 +487,7 @@ fn h169_opis_otvarania_s3() {
         dalsi_automaticky: true,
         pozeras_este: false,
         adresa_suboru: None,
+        bez_servera: false,
     };
     let mut o =
         lyra_prud::otvor_ulohu(&u, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default()).unwrap();

@@ -233,6 +233,8 @@ fn otvor_od_nuly(
         znacka,
         prijima_rozsahy: None,
         po_kuskoch,
+        typ_obsahu: None,
+        presmerovane: false,
         telo,
     };
     let otvarac = PrvaOdpoved {
