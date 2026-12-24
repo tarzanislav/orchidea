@@ -5,6 +5,7 @@ on:
     paths:
       - "sklenik/**"
       - "nastroje/kontrola_odroid.py"
+      - "nastroje/x96_piesok.py"
       - "nastroje/kontrola_obrazu_karty.py"
       - "nastroje/initramfs.py"
       - "nastroje/kontrola_karty.py"
@@ -1023,15 +1024,17 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: uboot-vystup
-          key: uboot-amlogic-${{ env.UBOOT_TAG }}-${{ env.FIP_COMMIT }}-${{ hashFiles('sklenik/boot/amlogic/*') }}
+          key: uboot-amlogic-${{ env.UBOOT_TAG }}-${{ env.FIP_COMMIT }}-${{ hashFiles('sklenik/boot/amlogic/*', 'nastroje/x96_piesok.py') }}
       - name: U-Boot (odroid-c4_defconfig) a podpísanie nástrojom Amlogic
         if: steps.pamat.outputs.cache-hit != 'true'
         run: |
           sh nastroje/balicky.sh build-essential bc bison flex libssl-dev libgnutls28-dev uuid-dev \
-            python3-dev python3-setuptools python3-pyelftools swig gcc-aarch64-linux-gnu
+            python3-dev python3-setuptools python3-pyelftools swig gcc-aarch64-linux-gnu mtools dosfstools fdisk
           curl -sSfL "https://github.com/u-boot/u-boot/archive/refs/tags/${UBOOT_TAG}.tar.gz" | tar xz
           curl -sSfL "https://github.com/LibreELEC/amlogic-boot-fip/archive/${FIP_COMMIT}.tar.gz" | tar xz
           cp -r "u-boot-${UBOOT_TAG#v}" u-boot-x96
+          # H407: čistá kópia pre simulátor U-Bootu (skúška príkazu štartu X96)
+          cp -r "u-boot-${UBOOT_TAG#v}" u-boot-piesok
           cd "u-boot-${UBOOT_TAG#v}"
           make -s CROSS_COMPILE=aarch64-linux-gnu- odroid-c4_defconfig
           # H262: zápis FAT (počítadlo štartov), strážny časovač meson len príkazom wdt (bez AUTOSTART) a háčik
@@ -1081,7 +1084,7 @@ jobs:
           grep -E '^CONFIG_(DEFAULT_DEVICE_TREE|ENV_IS_NOWHERE|TEXT_BASE|BOOTDELAY|USB_STORAGE|BOOTCOMMAND|VIDEO_MESON)=' .config
           for k in USB_STORAGE CMD_USB FS_FAT USB_XHCI_DWC3 USB_DWC3_MESON_G12A \
                    WDT WDT_MESON_GXBB CMD_WDT WATCHDOG FAT_WRITE CMD_FAT CMD_IMPORTENV CMD_EXPORTENV CMD_SOURCE \
-                   CMD_BOOTI HUSH_PARSER LEGACY_IMAGE_FORMAT; do
+                   CMD_BOOTI HUSH_PARSER LEGACY_IMAGE_FORMAT MMC_SPEED_MODE_SET CMD_SETEXPR CMD_ENV_EXISTS CMD_MEMORY; do
             grep -qx "CONFIG_$k=y" .config || { echo "U-Boot pre X96 nemá CONFIG_$k"; exit 1; }
           done
           grep -qx '# CONFIG_WATCHDOG_AUTOSTART is not set' .config || { echo "strážny časovač by štartoval vždy"; exit 1; }
@@ -1096,7 +1099,25 @@ jobs:
           # H262: skript jadra po sieti s poistkou (oba zavádzače ho hľadajú na 1. oddiele ako amlogic/jadro.scr)
           grep -v '^#' ../sklenik/boot/amlogic/jadro.cmd > /tmp/jadro.txt
           tools/mkimage -C none -A arm64 -T script -n "SKLENIK H262 jadro A/B" -d /tmp/jadro.txt ../uboot-vystup/jadro.scr
+          # H407: servisné meranie karty – súbor pre USB kľúč (docs/x96-karta-meranie.md)
+          cp ../sklenik/boot/amlogic/orchidea-servis.txt ../uboot-vystup/x96/
           ls -l ../uboot-vystup/x96 ../uboot-vystup/jadro.scr
+      - name: X96 Max Plus – skúška príkazu štartu a servisného merania v simulátore U-Bootu (H407)
+        if: steps.pamat.outputs.cache-hit != 'true'
+        run: |
+          # Simulátor U-Bootu (sandbox) tej istej verzie: karta a USB kľúč sú súbory; skúša poradie 5 pokusov o kartu,
+          # servisný súbor s CRLF, zápis výsledkov len na USB kľúč, prednosť USB kľúča a že karta ostane nezmenená.
+          # Bez SDL (NO_SDL), bez EFI, jednotkových skúšok a UPL – netreba ich a predĺžili by zostavenie.
+          set -o pipefail
+          cd u-boot-piesok
+          make -s sandbox_defconfig
+          scripts/config --disable EFI_LOADER --disable UNIT_TEST --disable CMD_UPL --disable TOOLS_MKEFICAPSULE
+          make -s olddefconfig
+          make -s -j"$(nproc)" NO_SDL=1
+          cd ..
+          python3 nastroje/x96_piesok.py u-boot-piesok sklenik/boot/amlogic/x96-uboot.config \
+            sklenik/boot/amlogic/orchidea-servis.txt | tee /tmp/piesok.txt
+          { echo "### H407 – simulátor U-Bootu: príkaz štartu X96 a servisné meranie"; grep -E '^(✅|❌)' /tmp/piesok.txt; } >> "$GITHUB_STEP_SUMMARY"
       - name: Uloženie zostavených zavádzačov do pamäte
         if: steps.pamat.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1114,9 +1135,17 @@ jobs:
           grep -aq "amlogic/meson-sm1-x96-air-gbit.dtb" "$x"
           grep -aq "SKLENIK: hladam system na USB" "$x"
           grep -aq "extlinux/x96.conf" "$x"
-          # H402: karta microSD je v tomto U-Boote mmc 1 (radic SDIO Wi-Fi je mmc 0) – hľadá sa najprv mmc 1
-          grep -aqF 'for m in 1 0; do if fatload mmc ${m}:1' "$x" && grep -aqF 'sysboot mmc ${m}:1 any' "$x" \
-            || { echo "u-boot.ext X96 nehľadá kartu na mmc 1 (H402)"; exit 1; }
+          # H402: karta microSD je v tomto U-Boote mmc 1 (radič SDIO Wi-Fi je mmc 0). H407: karta sa skúša 5× od
+          # najopatrnejšieho nastavenia (mmc dev 1 0 <režim>, prvý pokus 25 MHz s fázou 180°) a servisný háčik
+          # orchidea-servis.txt číta len z USB kľúča
+          b=$(tr '\0' '\n' < "$x" | grep -a '^bootcmd=echo; echo SKLENIK' || true)
+          echo "bootcmd v u-boot.ext: ${#b} znakov"
+          for t in 'mmc dev 1 0 ${skl_m}' 'sysboot mmc 1:1 any' 'mw.l 0xffe05000 ${skl_c}' 'setenv skl_m 0; setenv skl_c 268; run skl_pokus' \
+                   'fatload usb ${d} ${scriptaddr} orchidea-servis.txt' 'env import -t -r ${scriptaddr} ${filesize} skl_servis'; do
+            grep -qF -- "$t" <<< "$b" || { echo "u-boot.ext X96: bootcmd bez „$t“ (H407)"; exit 1; }
+          done
+          if grep -qE 'fatwrite|saveenv|env save|mmc write' <<< "$b"; then echo "bootcmd X96 by zapisoval"; exit 1; fi
+          echo "### H407 – u-boot.ext: karta 5 pokusov (25 MHz/180° prvý), servisný háčik z USB ✅" | tee -a "$GITHUB_STEP_SUMMARY"
           # H262: háčik skriptu jadra A/B v u-boot.ext (C4 – kontrola .config pri zostavení) a skript sám
           grep -aq "amlogic/jadro.scr" "$x"
           j=uboot-vystup/jadro.scr
@@ -1450,6 +1479,10 @@ jobs:
             fdtput -t s "$f" / model "${d#*:}"
             fdtput -t s "$f" /soc/mmc@ffe03000 status disabled
             echo "$f: $(fdtget "$f" / model) – Wi-Fi $(fdtget "$f" /soc/mmc@ffe03000 status)"
+            # H407: karta microSD najviac 25 MHz ako Odroid C4 (R238) – popis X96 Air dáva 35 MHz; ten istý radič
+            # a čip, na X96 sa karta zatiaľ nenačítala (hypotéza H407: časovanie radiča pri vyššom takte)
+            fdtput -t u "$f" /soc/mmc@ffe05000 max-frequency 25000000
+            echo "$f: karta SD najviac $(fdtget "$f" /soc/mmc@ffe05000 max-frequency) Hz (H407)"
           done
           # R161: X96 Max Plus – nepoužívané časti čipu vypnuté: grafický procesor Mali (obraz skladajú roviny
           # obvodu obrazu VPU, GPU netreba; bez napájania v popise hlásil chybu) a USB OTG dwc2 (krabička nikdy
@@ -1520,6 +1553,8 @@ jobs:
           # H262: skript jadra po sieti s poistkou – háčik oboch zavádzačov Amlogic ho spustí pred extlinux; bez neho
           # (staré karty) štart ako doteraz
           cp uboot/jadro.scr boot/amlogic/jadro.scr
+          # H407: servisné meranie karty X96 – súbor sa kopíruje na prázdny USB kľúč (docs/x96-karta-meranie.md)
+          cp uboot/x96/orchidea-servis.txt boot/amlogic/orchidea-servis.txt
           # A H286: zoznam modelov podľa toho, či je na karte 32-bit (ARMv6: RPi 1, Zero, Zero W; ARMv7: RPi 2)
           v6="" v7=""
           case " ${{ steps.b32.outputs.verzie }} " in *" 6 "*) v6=1 ;; esac
