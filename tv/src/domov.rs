@@ -1137,8 +1137,10 @@ impl Domov {
                 rozsah_ikony(o, bunka_aplikacie(&self.stupnica, 0).1, popis)
             }
             // Vypnúť – obsah zarovnaný vpravo, dlhší preklad siaha doľava
+            // H394 (CI 24. 12.): rámik zamerania siaha až po koniec textu + 12 a jeho okraj ďalšie body – vpravo 16
+            // chýbali 4 stĺpce (188 bodov starého obrazu pri zameraní Vypnúť), preto vpravo 32
             (PrvokDomova::System(Aplikacia::Vypnut), None) => {
-                Obdlznik::novy(o.x - 140.0, o.y - 16.0, o.w + 156.0, o.h + 32.0)
+                Obdlznik::novy(o.x - 140.0, o.y - 16.0, o.w + 172.0, o.h + 32.0)
             }
             // ikona s popisom vpravo (Zdroje, Systém) – po susednú bunku a rámik okolo popisu
             (PrvokDomova::Zdroj(_) | PrvokDomova::System(_), None) => {
@@ -1165,14 +1167,6 @@ impl Domov {
             self.zameranie = i;
             self.posun = posun;
             self.premietni();
-            return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
-        }
-        // H394 (CI aarch64 24. 12.): prechod medzi radom plagátov Kinovne a iným prvkom (napr. z posledného plagátu
-        // na Vypnúť) nechal mimo rozsahu oboch prvkov 188 bodov starého obrazu (skúška
-        // h394_plagaty_kinovne_bod_po_bode na Cortex-A53) – takýto prechod je zriedkavý, prekreslí sa celá obrazovka
-        let je_plagat = |p: PrvokDomova| matches!(p, PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_));
-        if je_plagat(self.prvky[self.zameranie].0) != je_plagat(self.prvky[i].0) {
-            self.zameranie = i;
             return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
         }
         let oblast = self.rozsah(self.zameranie).spoj(&self.rozsah(i));

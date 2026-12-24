@@ -11974,6 +11974,53 @@ mod skusky {
         }
     }
 
+    /// **H394/H376:** zameranie Vypnúť z každého prvku Domova (4 veľkosti písma, s radmi Kinovne aj bez) je bod po
+    /// bode celé kreslenie – rozsah Vypnúť vpravo nepokrýval okraj rámika zamerania (4 stĺpce, 188 bodov; CI 24. 12.).
+    #[test]
+    fn h394_vypnut_z_kazdeho_prvku_bod_po_bode() {
+        use orchidea_tv::PrvokDomova;
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        for vp in VelkostPisma::VSETKY {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+            for s_kinovnou in [false, true] {
+                let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                if s_kinovnou {
+                    let t = |id: &str| orchidea_tv::udalosti::TitulDomova {
+                        id: id.into(),
+                        nazov: id.into(),
+                        podnazov: None,
+                        priebeh: None,
+                        zamknute: false,
+                        dostupne: true,
+                    };
+                    let _ = d.nastav_kinovnu(vec![t("p1")], vec![t("n1")]);
+                }
+                let mut pamat = PamatDomova::nova(1.0);
+                let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+                let prvky: Vec<PrvokDomova> = d.prvky().iter().map(|(p, _)| *p).collect();
+                for p in prvky {
+                    if p == PrvokDomova::System(Aplikacia::Vypnut) {
+                        continue;
+                    }
+                    if let Akcia::Prekresli(o) = d.zamer(p) {
+                        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                    } else {
+                        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+                    }
+                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{vp:?} {s_kinovnou}: na {p:?}");
+                    if let Akcia::Prekresli(o) = d.zamer(PrvokDomova::System(Aplikacia::Vypnut)) {
+                        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, Some(o), true);
+                        assert_eq!(
+                            rozdiel_h62(&tv, &d, &v, 1.0),
+                            0,
+                            "{vp:?} {s_kinovnou}: z {p:?} na Vypnúť"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
     /// je bod po bode rovnaký ako celé kreslenie; nový obsah (dlaždica) a posun obrazovky celé. 720p, 1080p (4K na
     /// x86-64), 4 veľkosti písma – Mozaika aj po radoch.
