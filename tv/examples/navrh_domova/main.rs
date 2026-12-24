@@ -51,8 +51,9 @@ fn kinovna(var: &Path) {
     let mut d = novy(ukazka::udaje(sk, true, 1.0));
     d.zamer(P::Pokracovat(1));
     uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_zamerany_plagat.png");
-    // šípkou doprava až do Novo pridaných – rad sa posúva
-    for _ in 0..7 {
+    // H404: ▼ do radu Novo pridané (pod Pokračovať v sledovaní), šípkou doprava – rad sa posúva
+    d.udalost(Udalost::Kluc(Kluc::Dole));
+    for _ in 0..12 {
         d.udalost(Udalost::Kluc(Kluc::Vpravo));
     }
     uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_posun_radu.png");

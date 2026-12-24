@@ -281,7 +281,20 @@ fn obrazovky_pri_720p_1080p_a_4k() {
                     let zdroj = Jazyk::VSETKY
                         .iter()
                         .any(|j| mm.co == orchidea_tv::texty::text(*j, "pocasie.zdroj_kratko"));
-                    let najmenej = if zdroj { stupnica(vp).rok_karty().velkost } else { popis };
+                    // H404 (vlastník 24. 12.): na Domove názvy a rok či diel pod malými plagátmi Kinovne rezmi
+                    // mriežky Kinovne (tests/domov.rs overuje, že len v rozsahu plagátu)
+                    let pod_plagatom = meno == "Domov" && {
+                        let u = ukazka::udaje(Jazyk::Sk, true, 1.0);
+                        let cast = mm.co.trim().trim_end_matches('…');
+                        // prázdny zvyšok („…“) nie je časť názvu – inak by výnimka platila pre každý text
+                        !cast.is_empty()
+                            && u.pokracovanie.iter().chain(&u.novinky).any(|t| {
+                                t.nazov.contains(cast)
+                                    || t.podnazov.as_deref().is_some_and(|p| p.contains(cast))
+                            })
+                    };
+                    let najmenej =
+                        if zdroj || pod_plagatom { stupnica(vp).rok_karty().velkost } else { popis };
                     if mm.velkost + 1e-3 < najmenej {
                         chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
                     }
