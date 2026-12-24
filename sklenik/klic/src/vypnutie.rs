@@ -158,6 +158,16 @@ pub enum Vystup {
     Restart,
 }
 
+impl Vystup {
+    /// **H405 (24. 12.):** po tomto výstupe sa čierna skrinka zapíše hneď (`cierna_skrinka::zapis_pri_vypnuti`) –
+    /// človek krabičku „vypol“ (pohotovosť alebo len obraz) a často potom vytiahne zdroj. X96 s kľúčom bcb93f4b
+    /// (24. 12.): po Vypnúť a vytiahnutí zdroja ostalo v súbore len prvých 6 s, šesť riadkov `FILM_CHYBA` sa stratilo.
+    /// Reštart ([`Vystup::Restart`]) zapisuje sám (`aktualizacia::restart_pouzivatelom`).
+    pub fn zapisat_skrinku(&self) -> bool {
+        matches!(self, Vystup::Pohotovost | Vystup::VypniObraz)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stav {
     Nic,
@@ -517,6 +527,8 @@ mod skusky {
         let v = a.odpovede(&odpoved(id, VOLBA_VYPNUT), true, t0);
         assert_eq!(otazky(&v), vec![(id, "zavri".to_string())], "len zavretie – nič nové");
         assert!(v.contains(&Vystup::Pohotovost) && !v.contains(&Vystup::Restart));
+        // H405: pred pohotovosťou sa čierna skrinka zapíše hneď (riadok POHOTOVOST je v tom istom zozname)
+        assert!(v.iter().any(Vystup::zapisat_skrinku));
         assert!(a.v_pohotovosti() && !a.pyta_sa() && a.termin(t0).is_none(), "pohotovosť bez časovača");
         let d = dennik(&v);
         assert!(d.iter().any(|r| r.starts_with("POHOTOVOST zacatok dovod=pouzivatel ako=ponuka")), "{d:?}");
@@ -541,6 +553,7 @@ mod skusky {
         let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t2), DRUH_PONUKY);
         let v = a.odpovede(&odpoved(id, VOLBA_OBRAZ), true, t2);
         assert!(v.contains(&Vystup::VypniObraz) && !v.contains(&Vystup::Pohotovost));
+        assert!(v.iter().any(Vystup::zapisat_skrinku), "H405: aj len obraz – čierna skrinka hneď");
         assert!(!a.pyta_sa() && !a.v_pohotovosti());
         // Reštartovať – ten istý panel „Reštartujem…“, reštart, počas neho nič nové
         let id = id_ponuky(&a.tlacidlo_napajania(true, true, false, t2), DRUH_PONUKY);
@@ -717,5 +730,31 @@ mod skusky {
             None,
             "Domov tlačidlo napájania nepozná – rieši KLÍČ"
         );
+    }
+
+    /// **H405 (24. 12.):** čierna skrinka sa zapíše hneď len po pohotovosti a „len obraz“ – nie po otvorení ponuky,
+    /// Späť, riadku denníka ani pri reštarte (ten zapisuje sám pred zámkami karty).
+    #[test]
+    fn h405_zapis_skrinky_pri_vypnuti() {
+        assert!(Vystup::Pohotovost.zapisat_skrinku() && Vystup::VypniObraz.zapisat_skrinku());
+        for v in [
+            Vystup::Restart,
+            Vystup::KlavesDomov,
+            Vystup::Dennik("POHOTOVOST zacatok".into()),
+            Vystup::Domovu("OTAZKA".into()),
+        ] {
+            assert!(!v.zapisat_skrinku(), "{v:?}");
+        }
+        let t0 = Instant::now();
+        let mut a = Vypnutie::default();
+        let v = a.tlacidlo_napajania(true, true, false, t0);
+        assert!(!v.iter().any(Vystup::zapisat_skrinku), "otvorenie ponuky nič nezapisuje");
+        let v = a.odpovede(&odpoved(id_ponuky(&v, DRUH_PONUKY), crate::otazka::SPAT), true, t0);
+        assert!(!v.iter().any(Vystup::zapisat_skrinku), "Späť nič nezapisuje");
+        // Nastavenia → Vypnúť krabičku → ponuka → Vypnúť = pohotovosť so zápisom
+        let v = a.z_nastaveni(true, t0 + Duration::from_secs(1));
+        let v =
+            a.odpovede(&odpoved(id_ponuky(&v, DRUH_PONUKY), VOLBA_VYPNUT), true, t0 + Duration::from_secs(2));
+        assert!(a.v_pohotovosti() && v.iter().any(Vystup::zapisat_skrinku), "{v:?}");
     }
 }

@@ -775,6 +775,8 @@ mod beh {
                         }
                         if NA_SKUSKE.load(Ordering::SeqCst) {
                             ohlas("nové jadro sa do 15 min nespojilo so zberačom – reštart (U-Boot: ďalší pokus alebo návrat)");
+                            // H405 (24. 12.): čierna skrinka pred reštartom (ako riadený reštart H196) – chyby od posledného zápisu sa nestratia
+                            crate::cierna_skrinka::zapis_hned();
                             crate::media::pred_restartom();
                             std::thread::sleep(Duration::from_secs(2));
                             let _ = crate::strazca_zivota::restartuj("jadro_amlogic");
@@ -1010,6 +1012,8 @@ mod beh {
                         "reštart do nového jadra ({n}. reštart) – U-Boot ho skúsi najviac {NAJVIAC_POKUSOV}-krát so \
                          strážnym časovačom, potom spustí predošlé"
                     ));
+                    // H405 (24. 12.): čierna skrinka pred reštartom (ako riadený reštart H196) – chyby od posledného zápisu sa nestratia
+                    crate::cierna_skrinka::zapis_hned();
                     crate::media::pred_restartom();
                     std::thread::sleep(Duration::from_secs(1));
                     let _ = crate::strazca_zivota::restartuj("jadro_amlogic");

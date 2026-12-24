@@ -1204,6 +1204,8 @@ mod beh {
                         "reštart so skúšobným štartom (tryboot), pokus {pokus} z {NAJVIAC_POKUSOV} – pri zlyhaní \
                          firmvér sám naštartuje predošlú sadu"
                     ));
+                    // H405 (24. 12.): čierna skrinka pred reštartom (ako riadený reštart H196) – chyby od posledného zápisu sa nestratia
+                    crate::cierna_skrinka::zapis_hned();
                     crate::media::pred_restartom();
                     std::thread::sleep(Duration::from_secs(1));
                     let pf = crate::vcio::Schranka::otvor().ok().map(|s| s.nastav_priznak_tryboot());

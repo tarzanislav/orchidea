@@ -3877,7 +3877,8 @@ pub fn spusti() {
                     ));
                 }
             }
-            // H357: čierna skrinka – zápis najviac raz za 10 min a len mimo filmu
+            // H357: čierna skrinka – zápis najviac raz za 10 min a len mimo filmu; H405: naliehavý riadok (chyba, pád,
+            // poistka) do minúty
             crate::cierna_skrinka::krok(film.bezi() || hybrid.bezi() || tv_domov.prehrava());
             // H378: jemnejšie úseky kroku strážcu (vlastník 23. 12.: úsek „strazca“ prvého kroku trval 5 s)
             if let Some(r) = stopky.bod("strazca_teplota_skrinka", hore_ms()) {
@@ -6716,6 +6717,9 @@ pub fn spusti() {
                     }
                     v.extend(vypnutie.odpovede(&odpovede_domova, klon.brana.od_cloveka(teraz), teraz));
                     v.extend(vypnutie.krok(crate::vypnutie::faza(), teraz));
+                    // H405: po pohotovosti alebo „len obraz“ čierna skrinka hneď (po spracovaní – riadky POHOTOVOST
+                    // a VYPNUTIE už budú v nej); človek po vypnutí často vytiahne zdroj (X96 24. 12.)
+                    let skrinka_hned = v.iter().any(crate::vypnutie::Vystup::zapisat_skrinku);
                     let mut i = 0;
                     while i < v.len() {
                         match v[i].clone() {
@@ -6762,6 +6766,9 @@ pub fn spusti() {
                             }
                         }
                         i += 1;
+                    }
+                    if skrinka_hned {
+                        crate::cierna_skrinka::zapis_pri_vypnuti();
                     }
                     // počas reštartu je krabička v činnosti – obraz nezhasne, meranie ani Hýfa nezačnú; v pohotovosti
                     // Hýfa ustúpi (nič nespúšťa), kým krabičku človek neprebudí
@@ -7129,6 +7136,9 @@ pub fn spusti() {
                     );
                     hlas(&t);
                     crate::zber::hlasenie(&t);
+                    // H405: Domov → Vypnúť – čierna skrinka hneď (24. 12.: po Vypnúť a vytiahnutí zdroja ostalo v nej
+                    // len prvých 6 s)
+                    crate::cierna_skrinka::zapis_pri_vypnuti();
                 }
                 // H37: dlaždica aplikácie hybridu na Domove – Domov skončil, hybrid sa spustí v kroku nižšie (R410);
                 // po jeho konci je hybrid znova „hotovo“ a Domov sa spustí sám

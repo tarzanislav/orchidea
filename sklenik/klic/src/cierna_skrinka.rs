@@ -20,6 +20,15 @@
 //! štarte); bez nových udalostí len raz za [`ZAPIS_LEN_TEPLOT`]. Súbor sa prepíše celý atomicky
 //! (`nastavenia_oddiel::zapis_atomicky`) a nikdy nepresiahne [`NAJVIAC_BAJTOV`].
 //!
+//! **H405 (24. 12. 2026):** X96 s kľúčom bcb93f4b mal v súbore len prvých 6 s po štarte, hoci bežala ~5 min a mala 6×
+//! `FILM_CHYBA` – po Vypnúť (pohotovosť) vlastník vytiahol zdroj skôr, ako uplynulo 10 min. Preto: (1) pred
+//! pohotovosťou a „len obraz“ ([`zapis_pri_vypnuti`]) a pred každým riadeným reštartom či vypnutím
+//! ([`zapis_hned`]) sa zapíše hneď; (2) **naliehavý riadok** ([`je_naliehavy`] – chyba filmu, pád, poistka, chyba
+//! úložiska …) sa zapíše najneskôr do [`NALIEHAVY_NAJSKOR_PO`] (60 s) po predošlom zápise, nie skôr ako
+//! [`NALIEHAVY_ZBER`] (15 s) po prvom naliehavom riadku (dávka opakovaní sa zapíše naraz) a najviac
+//! [`NALIEHAVYCH_ZA_HODINU`]-krát za hodinu (potom znova raz za 10 min) – pravidlo [`smie_zapisat`]. Počas filmu sa
+//! ani naliehavý riadok nezapisuje (zapíše sa hneď po filme).
+//!
 //! Vývojový režim sa nemení: pred rozhodnutím o režime sa udalosti len držia v pamäti ([`Rezim::Nezname`]); bez
 //! `rezim=pouzivatel` sa zahodia a skrinka sa vypne.
 //!
@@ -32,7 +41,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Priečinok na 2. oddiele.
@@ -61,6 +70,16 @@ pub const TEPLOTA_POCITANA_C: f64 = 78.0;
 pub const TEPLOTA_POISTKY_C: f64 = crate::strazca::POISTKA_HORUCAVY_C;
 /// **H360:** najviac riadkov podrobného merania (14 dní × 24 hodín + filmy, s rezervou).
 pub const PODROBNE_RIADKOV: usize = 1200;
+/// **H405 (24. 12.):** naliehavý riadok sa zapíše najskôr toľko po predošlom zápise (strop „raz za minútu“ –
+/// karta alebo USB kľúč sa zbytočne neopotrebúva). Zároveň najneskôr – naliehavý riadok tak nečaká dlhšie ako 60 s.
+pub const NALIEHAVY_NAJSKOR_PO: Duration = Duration::from_secs(60);
+/// **H405:** od prvého naliehavého riadku sa počká aspoň toľko – opakované chyby jednej príčiny (napr. 6× `FILM_CHYBA`
+/// pri opakovaní filmu, Domov padajúci dookola) sa zapíšu jedným zápisom, nie každá zvlášť.
+pub const NALIEHAVY_ZBER: Duration = Duration::from_secs(15);
+/// **H405:** najviac toľko naliehavých zápisov za poslednú hodinu – pri chybe, ktorá sa opakuje stále (slučka), by
+/// minútový zápis 512 KiB súboru bol až 720 MB denne; po vyčerpaní platí znova [`ZAPIS_NAJSKOR_PO`] (10 min), takže
+/// najhorší prípad je 6 + 6 zápisov za hodinu namiesto 6.
+pub const NALIEHAVYCH_ZA_HODINU: usize = 6;
 
 /// Udalosti, ktoré správca hlási priamo (ostatné rozpozná [`riadok`] podľa značiek denníka).
 #[derive(Debug, Clone, PartialEq)]
@@ -208,6 +227,8 @@ pub struct Skrinka {
     pub zmena: bool,
     /// od posledného zápisu sa zmenila teplota
     pub zmena_teploty: bool,
+    /// **H405:** kedy prišiel prvý naliehavý riadok od posledného zápisu ([`je_naliehavy`]); zápis ho vynuluje
+    pub naliehava_od: Option<Instant>,
 }
 
 impl Skrinka {
@@ -241,6 +262,12 @@ impl Skrinka {
         while self.podrobne.len() > PODROBNE_RIADKOV {
             self.podrobne.pop_front();
         }
+        self.zmena = true;
+    }
+
+    /// **H405:** naliehavý riadok alebo udalosť – zapíše sa skôr ([`smie_zapisat`]); čas drží prvý od zápisu.
+    pub fn oznac_naliehavu(&mut self, teraz: Instant) {
+        self.naliehava_od.get_or_insert(teraz);
         self.zmena = true;
     }
 
@@ -647,6 +674,40 @@ pub fn je_dolezity(r: &str) -> bool {
     DOLEZITE.iter().any(|z| r.contains(z)) && !r.contains("čierna skrinka")
 }
 
+/// **H405 (24. 12.):** značky naliehavých riadkov – chyba (filmu, úložiska, prehrávača …), pád, poistka a brzda
+/// teploty, zlyhanie. Takéto riadky sa nesmú stratiť ani pri vytiahnutí zdroja skôr ako o 10 min; informačné riadky
+/// (fázy štartu, linka, pohotovosť) čakajú na bežný zápis.
+const NALIEHAVE: &[&str] = &[
+    "CHYBA",
+    "chyba",
+    "zlyhal",
+    "TEPLO_POISTKA",
+    "TEPLO_BRZDA",
+    "Domov skončil",
+    "PAD_PREDOSLEHO",
+    "panic",
+    "Oops",
+    "neodpovedá",
+    "NEVYKONAN",
+];
+
+/// **H405:** je riadok denníka naliehavý (dôležitý a chyba – zapíše sa do minúty, [`smie_zapisat`])?
+pub fn je_naliehavy(r: &str) -> bool {
+    je_dolezity(r) && NALIEHAVE.iter().any(|z| r.contains(z))
+}
+
+/// **H405:** je udalosť správcu naliehavá? Poistka, brzda, vypnutie horúčavou, pád predošlého štartu a zlyhaná alebo
+/// odmietnutá aktualizácia áno; bežný výsledok kontroly aktualizácie nie.
+pub fn je_naliehava_udalost(u: &Udalost) -> bool {
+    match u {
+        Udalost::ZasahPoistky
+        | Udalost::StopBrzdy
+        | Udalost::VypnutieHorucavou
+        | Udalost::PadPredosleho(_) => true,
+        Udalost::Aktualizacia(s) => matches!(*s, "zlyhala" | "odmietnuta"),
+    }
+}
+
 /// Počítadlá, ktoré sa dajú vyčítať z riadku denníka (pády Domova, reštarty, chyby prehrávača, sieť).
 pub fn pocitadla_riadku(r: &str) -> Vec<String> {
     let mut v = Vec::new();
@@ -692,16 +753,60 @@ fn bez_diakritiky(s: &str) -> String {
         .collect()
 }
 
+/// Podklad rozhodnutia o zápise ([`smie_zapisat`]) – čisté údaje, skúšky bez karty.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Podklad {
+    /// od posledného zápisu prišla udalosť alebo riadok
+    pub zmena: bool,
+    /// od posledného zápisu sa zmenila teplota
+    pub zmena_teploty: bool,
+    /// práve beží film (prehrávač správcu, hybrid alebo film Domova)
+    pub film: bool,
+    /// čas od posledného zápisu (`None` – od štartu ešte nebol)
+    pub od_posledneho: Option<Duration>,
+    /// **H405:** čas od prvého naliehavého riadku, ktorý ešte nie je zapísaný (`None` – žiadny)
+    pub od_naliehavej: Option<Duration>,
+    /// **H405:** naliehavých zápisov za poslednú hodinu
+    pub naliehavych_za_hodinu: usize,
+}
+
+/// Rozhodnutie o zápise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zapisat {
+    /// teraz nie
+    Nie,
+    /// bežný zápis (prvý po štarte, raz za 10 min, len teploty raz za hodinu)
+    Bezne,
+    /// **H405:** skorší zápis kvôli naliehavému riadku (počíta sa do [`NALIEHAVYCH_ZA_HODINU`])
+    Naliehavo,
+}
+
 /// Smie sa teraz zapisovať? Nie počas filmu; najskôr [`ZAPIS_NAJSKOR_PO`] po predošlom; bez udalostí (len teploty)
 /// najskôr po [`ZAPIS_LEN_TEPLOT`]; bez zmeny vôbec.
-pub fn smie_zapisat(zmena: bool, zmena_teploty: bool, film: bool, od_posledneho: Option<Duration>) -> bool {
-    if film || !(zmena || zmena_teploty) {
-        return false;
+///
+/// **H405 (24. 12.):** naliehavý riadok (`od_naliehavej`) skôr – keď od neho uplynulo aspoň [`NALIEHAVY_ZBER`]
+/// (15 s, dávka opakovaní naraz), od predošlého zápisu aspoň [`NALIEHAVY_NAJSKOR_PO`] (60 s, strop raz za minútu) a za
+/// hodinu ešte nebolo [`NALIEHAVYCH_ZA_HODINU`] naliehavých zápisov. Naliehavý riadok tak čaká najviac 60 s (bez
+/// filmu a pred vyčerpaním hodinového stropu). Film má prednosť aj pred naliehavým riadkom (ako doteraz – počas filmu
+/// sa na kartu nezapisuje; po filme sa zapíše hneď, lebo vtedy už podmienky platia).
+pub fn smie_zapisat(p: &Podklad) -> Zapisat {
+    if p.film || !(p.zmena || p.zmena_teploty) {
+        return Zapisat::Nie;
     }
-    match od_posledneho {
-        None => true,
-        Some(d) if zmena => d >= ZAPIS_NAJSKOR_PO,
-        Some(d) => d >= ZAPIS_LEN_TEPLOT,
+    let Some(d) = p.od_posledneho else { return Zapisat::Bezne };
+    if (p.zmena && d >= ZAPIS_NAJSKOR_PO) || d >= ZAPIS_LEN_TEPLOT {
+        return Zapisat::Bezne;
+    }
+    match p.od_naliehavej {
+        Some(n)
+            if p.zmena
+                && n >= NALIEHAVY_ZBER
+                && d >= NALIEHAVY_NAJSKOR_PO
+                && p.naliehavych_za_hodinu < NALIEHAVYCH_ZA_HODINU =>
+        {
+            Zapisat::Naliehavo
+        }
+        _ => Zapisat::Nie,
     }
 }
 
@@ -742,10 +847,26 @@ struct Zapis {
     disk: Option<String>,
     carrier: Option<(String, u64)>,
     carrier_kontrola: Option<Instant>,
+    /// **H405:** časy naliehavých zápisov za poslednú hodinu ([`NALIEHAVYCH_ZA_HODINU`])
+    naliehave: VecDeque<Instant>,
 }
 
-static ZAPIS: Mutex<Zapis> =
-    Mutex::new(Zapis { posledny: None, disk: None, carrier: None, carrier_kontrola: None });
+static ZAPIS: Mutex<Zapis> = Mutex::new(Zapis {
+    posledny: None,
+    disk: None,
+    carrier: None,
+    carrier_kontrola: None,
+    naliehave: VecDeque::new(),
+});
+
+/// **H405:** zápis z kroku už je naplánovaný alebo beží – ďalší krok (o zlomok sekundy) nespustí druhé vlákno, kým
+/// prvé nevynuluje `zmena` (inak dva zápisy toho istého hneď po sebe).
+static ZAPIS_BEZI: AtomicBool = AtomicBool::new(false);
+
+/// **H405:** poradie zápisov – zostavenie textu a zápis na kartu idú spolu. Bez neho by pri súbežnom zápise (krok +
+/// pohotovosť alebo reštart) mohol starší text prepísať novší (karta sa zamyká až pri zápise) a riadky novšieho by
+/// do ďalšej zmeny chýbali.
+static ZAPIS_PORADIE: Mutex<()> = Mutex::new(());
 
 fn s_stavom<R>(f: impl FnOnce(&mut Skrinka) -> R) -> Option<R> {
     if rezim() == Rezim::Vypnuta {
@@ -767,11 +888,16 @@ pub fn riadok(r: &str) {
     }
     let (datum, cas) = teraz();
     let pocty = pocitadla_riadku(r);
+    let naliehavy = je_naliehavy(r);
     s_stavom(|s| {
         for k in &pocty {
             s.den(&datum).pridaj(k, 1);
         }
         s.pridaj_riadok(format!("{cas} {}", cisti(r)));
+        // H405: chyba, pád, poistka … – zapíše sa do minúty, nie až o 10 min
+        if naliehavy {
+            s.oznac_naliehavu(Instant::now());
+        }
     });
 }
 
@@ -782,7 +908,13 @@ pub fn udalost(u: Udalost) {
     if rezim() != Rezim::Vypnuta {
         crate::hlasenia_von::udalost_skrinky(&u);
     }
-    s_stavom(|s| s.udalost(&u, &datum, &cas));
+    s_stavom(|s| {
+        s.udalost(&u, &datum, &cas);
+        // H405: poistka, brzda, pád … – zapíše sa do minúty
+        if je_naliehava_udalost(&u) {
+            s.oznac_naliehavu(Instant::now());
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -897,20 +1029,25 @@ pub fn zapni(pouzivatel: bool, verzia: &str, model: &str, disk: Option<String>, 
     });
 }
 
-/// Krok hlavnej slučky: zapíše, keď smie ([`smie_zapisat`]); raz za minútu pozrie výpadky linky.
+/// Krok hlavnej slučky: zapíše, keď smie ([`smie_zapisat`] – H405 aj naliehavo do minúty); raz za minútu pozrie
+/// výpadky linky.
 pub fn krok(film: bool) {
     if rezim() != Rezim::Aktivna {
         return;
     }
     // H360: súhrn hlásení počas filmu počká
     crate::hlasenia_von::film(film);
-    let (od, carrier_teraz) = {
+    let (od, naliehavych, carrier_teraz) = {
         let mut z = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         let carrier_teraz = z.carrier_kontrola.is_none_or(|k| k.elapsed() >= Duration::from_secs(60));
         if carrier_teraz {
             z.carrier_kontrola = Some(Instant::now());
         }
-        (z.posledny.map(|p| p.elapsed()), carrier_teraz)
+        // H405: naliehavé zápisy staršie ako hodina sa nepočítajú
+        while z.naliehave.front().is_some_and(|t| t.elapsed() >= Duration::from_secs(3600)) {
+            z.naliehave.pop_front();
+        }
+        (z.posledny.map(|p| p.elapsed()), z.naliehave.len(), carrier_teraz)
     };
     if carrier_teraz {
         vypadky_linky();
@@ -920,9 +1057,61 @@ pub fn krok(film: bool) {
             prvy_start_ak_chyba(&datum_a_cas(unix).0);
         }
     }
-    let smie = s_stavom(|s| smie_zapisat(s.zmena, s.zmena_teploty, film, od)).unwrap_or(false);
-    if smie {
-        let _ = std::thread::Builder::new().name("cierna-skrinka".into()).spawn(zapis_hned);
+    if ZAPIS_BEZI.load(Ordering::SeqCst) {
+        return;
+    }
+    let rozhodnutie = s_stavom(|s| {
+        smie_zapisat(&Podklad {
+            zmena: s.zmena,
+            zmena_teploty: s.zmena_teploty,
+            film,
+            od_posledneho: od,
+            od_naliehavej: s.naliehava_od.map(|t| t.elapsed()),
+            naliehavych_za_hodinu: naliehavych,
+        })
+    })
+    .unwrap_or(Zapisat::Nie);
+    if rozhodnutie == Zapisat::Nie || ZAPIS_BEZI.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if rozhodnutie == Zapisat::Naliehavo {
+        ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).naliehave.push_back(Instant::now());
+        // H405: počítadlo dňa – na diaľku vidno, ako často sa zapisovalo naliehavo
+        let (datum, _) = teraz();
+        s_stavom(|s| s.den(&datum).pridaj("zapisy_naliehave", 1));
+    }
+    let spustene = std::thread::Builder::new().name("cierna-skrinka".into()).spawn(|| {
+        zapis_hned();
+        ZAPIS_BEZI.store(false, Ordering::SeqCst);
+    });
+    if spustene.is_err() {
+        ZAPIS_BEZI.store(false, Ordering::SeqCst);
+    }
+}
+
+/// **H405 (24. 12.):** človek krabičku „vypol“ (pohotovosť, len obraz, Domov → Vypnúť) – zapíše hneď vo vlastnom
+/// vlákne (hlavná slučka nečaká na kartu), ak sa od posledného zápisu niečo zmenilo. Bez ohľadu na 10 min a film
+/// (pohotovosť film zastavuje) – po vypnutí človek často vytiahne zdroj (X96, kľúč bcb93f4b, 24. 12.: stratilo sa
+/// 6× `FILM_CHYBA`). Zápis vypnutím človeka je zriedkavý – karta sa neopotrebúva.
+pub fn zapis_pri_vypnuti() {
+    if rezim() != Rezim::Aktivna {
+        return;
+    }
+    let (datum, _) = teraz();
+    let treba = s_stavom(|s| {
+        let t = s.zmena || s.zmena_teploty;
+        if t {
+            s.den(&datum).pridaj("zapisy_pri_vypnuti", 1);
+        }
+        t
+    })
+    .unwrap_or(false);
+    if !treba {
+        return;
+    }
+    if std::thread::Builder::new().name("cierna-skrinka".into()).spawn(zapis_hned).is_err() {
+        // bez vlákna (nemalo by nastať) radšej hneď tu – ide o chvíľu pred vytiahnutím zdroja
+        zapis_hned();
     }
 }
 
@@ -995,6 +1184,10 @@ pub fn zapis_hned() {
     }
     let disk = ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).disk.clone();
     let Some(disk) = disk else { return };
+    // H405: zápisy idú po poradí (zostavenie textu aj zápis). Vlákno, ktoré už drží kartu, zápis aj tak nedostane
+    // (`s3::zamkni_kartu` ho odmietne ako doteraz) – nečaká na poradie, aby nevzniklo vzájomné čakanie.
+    let _poradie =
+        if drzi_kartu() { None } else { Some(ZAPIS_PORADIE.lock().unwrap_or_else(|e| e.into_inner())) };
     let (phy, linka) = phy_a_linka();
     let (_, cas) = teraz();
     let Some(text) = s_stavom(|s| {
@@ -1005,6 +1198,7 @@ pub fn zapis_hned() {
         }
         s.zmena = false;
         s.zmena_teploty = false;
+        s.naliehava_od = None;
         s.text(&format!("{cas} UTC"))
     }) else {
         return;
@@ -1016,6 +1210,17 @@ pub fn zapis_hned() {
         // H360: chyba úložiska – kritické hlásenie (len so súhlasom, limity)
         crate::hlasenia_von::kriticka("chyba_uloziska", &format!("zápis čiernej skrinky zlyhal ({e})"));
     }
+}
+
+/// **H405:** drží toto vlákno zámok karty (`s3::zamkni_kartu`)?
+#[cfg(target_pointer_width = "64")]
+fn drzi_kartu() -> bool {
+    crate::s3::vlakno_drzi_kartu()
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn drzi_kartu() -> bool {
+    false
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -1238,18 +1443,110 @@ mod skusky {
         assert_eq!(pocitadla_riadku("FILM_CHYBA S3: https://x/y"), ["chyba_prehravaca.ine.ine"]);
     }
 
-    /// Zápis len mimo filmu, najviac raz za 10 min; len teploty najviac raz za hodinu; bez zmeny nikdy.
+    /// Zápis len mimo filmu, najviac raz za 10 min; len teploty najviac raz za hodinu; bez zmeny nikdy. (H405: bez
+    /// naliehavého riadku sa pravidlo nemení.)
     #[test]
     fn h357_zapis_mimo_filmu() {
         let m = |x: u64| Some(Duration::from_secs(x * 60));
-        assert!(smie_zapisat(true, false, false, None), "prvý zápis po štarte hneď");
-        assert!(!smie_zapisat(true, true, true, None), "nie počas filmu");
-        assert!(!smie_zapisat(true, false, true, m(120)), "nie počas filmu ani po dlhom čase");
-        assert!(!smie_zapisat(true, false, false, m(9)));
-        assert!(smie_zapisat(true, false, false, m(10)));
-        assert!(!smie_zapisat(false, true, false, m(59)), "len teploty – hodina");
-        assert!(smie_zapisat(false, true, false, m(60)));
-        assert!(!smie_zapisat(false, false, false, m(600)), "bez zmeny nič");
+        let smie = |zmena, zmena_teploty, film, od_posledneho| {
+            smie_zapisat(&Podklad { zmena, zmena_teploty, film, od_posledneho, ..Podklad::default() })
+                != Zapisat::Nie
+        };
+        assert!(smie(true, false, false, None), "prvý zápis po štarte hneď");
+        assert!(!smie(true, true, true, None), "nie počas filmu");
+        assert!(!smie(true, false, true, m(120)), "nie počas filmu ani po dlhom čase");
+        assert!(!smie(true, false, false, m(9)));
+        assert!(smie(true, false, false, m(10)));
+        assert!(!smie(false, true, false, m(59)), "len teploty – hodina");
+        assert!(smie(false, true, false, m(60)));
+        assert!(!smie(false, false, false, m(600)), "bez zmeny nič");
+        assert_eq!(
+            smie_zapisat(&Podklad { zmena: true, od_posledneho: m(10), ..Podklad::default() }),
+            Zapisat::Bezne,
+            "bežný zápis sa nepočíta do naliehavých"
+        );
+    }
+
+    /// **H405 (24. 12.):** naliehavý riadok sa zapíše najneskôr 60 s po predošlom zápise – nie skôr ako 15 s po prvom
+    /// naliehavom riadku (dávka), nie častejšie ako raz za minútu, nie počas filmu a najviac 6-krát za hodinu (potom
+    /// znova 10 min). Prípad X96 (kľúč bcb93f4b): zápis v 6. s po štarte, `FILM_CHYBA` o chvíľu – zapíše sa v 66. s,
+    /// nie až v 10. minúte.
+    #[test]
+    fn h405_naliehavy_zapis() {
+        let s = |x: u64| Some(Duration::from_secs(x));
+        let p = |od_posledneho, od_naliehavej, film, naliehavych_za_hodinu| Podklad {
+            zmena: true,
+            zmena_teploty: false,
+            film,
+            od_posledneho,
+            od_naliehavej,
+            naliehavych_za_hodinu,
+        };
+        // čas: FILM_CHYBA 30 s po zápise (6. s po štarte)
+        assert_eq!(smie_zapisat(&p(s(40), s(10), false, 0)), Zapisat::Nie, "zber 15 s ešte trvá");
+        assert_eq!(
+            smie_zapisat(&p(s(50), s(20), false, 0)),
+            Zapisat::Nie,
+            "minúta od zápisu ešte neuplynula"
+        );
+        assert_eq!(smie_zapisat(&p(s(60), s(30), false, 0)), Zapisat::Naliehavo, "66. s po štarte");
+        // dlho po zápise: len zber 15 s
+        assert_eq!(smie_zapisat(&p(s(300), s(14), false, 0)), Zapisat::Nie);
+        assert_eq!(smie_zapisat(&p(s(300), s(15), false, 0)), Zapisat::Naliehavo);
+        // film: ani naliehavý riadok (karta počas filmu nie); po filme hneď
+        assert_eq!(smie_zapisat(&p(s(300), s(200), true, 0)), Zapisat::Nie, "počas filmu nie");
+        assert_eq!(smie_zapisat(&p(None, s(200), true, 0)), Zapisat::Nie, "počas filmu nie ani prvý");
+        // minútový strop: tesne po zápise nič, ani pri starom naliehavom riadku
+        assert_eq!(smie_zapisat(&p(s(59), s(3000), false, 0)), Zapisat::Nie);
+        // hodinový strop: 6 naliehavých za hodinu – ďalej platí 10 min
+        assert_eq!(smie_zapisat(&p(s(120), s(60), false, 5)), Zapisat::Naliehavo);
+        assert_eq!(smie_zapisat(&p(s(120), s(60), false, NALIEHAVYCH_ZA_HODINU)), Zapisat::Nie);
+        assert_eq!(smie_zapisat(&p(s(600), s(60), false, NALIEHAVYCH_ZA_HODINU)), Zapisat::Bezne);
+        // bez naliehavého riadku sa nič nemení (10 min)
+        assert_eq!(smie_zapisat(&p(s(300), None, false, 0)), Zapisat::Nie);
+        // najhorší čas čakania naliehavého riadku (bez filmu, pred stropom) je 60 s: každý čas po zápise ≥ 60 s
+        // s riadkom starým ≥ 15 s zapíše (od 10 min už bežne)
+        for po_zapise in 60..600 {
+            assert_eq!(smie_zapisat(&p(s(po_zapise), s(15), false, 0)), Zapisat::Naliehavo, "{po_zapise}");
+        }
+    }
+
+    /// **H405:** ktoré riadky a udalosti sú naliehavé; prvý naliehavý čas ostáva do zápisu.
+    #[test]
+    fn h405_naliehave_riadky() {
+        for r in [
+            "TV FILM_CHYBA kodek=hevc rozlisenie=3840x2160 dekodér neodpovedá",
+            "TEPLO_POISTKA teplota=91.0 (H353)",
+            "TEPLO_BRZDA stop teplota=95.0",
+            "TV (A8): Domov skončil n=1 v_okne=1 pauza_s=10 – znova po pauze (H302)",
+            "S3 zápis na kartu zlyhal (Input/output error)",
+            "panic: kernel BUG",
+        ] {
+            assert!(je_naliehavy(r), "{r}");
+        }
+        for r in [
+            "START_FAZA faza=domov ms=5200 (H373)",
+            "POHOTOVOST zacatok dovod=pouzivatel ako=ponuka tv_ukazoval_krabicku=ano (H382)",
+            "SIET_LINKA rychlost=1000",
+            "TEPLO_RIADI riadi=max(cip,ddr) cip=60.0",
+            "čierna skrinka (H357): zápis zlyhal (chyba)",
+        ] {
+            assert!(!je_naliehavy(r), "{r}");
+        }
+        assert!(je_naliehava_udalost(&Udalost::ZasahPoistky));
+        assert!(je_naliehava_udalost(&Udalost::PadPredosleho("panika".into())));
+        assert!(je_naliehava_udalost(&Udalost::Aktualizacia("zlyhala")));
+        assert!(!je_naliehava_udalost(&Udalost::Aktualizacia("nic")));
+        let t0 = Instant::now();
+        let mut s = Skrinka::default();
+        s.oznac_naliehavu(t0);
+        s.oznac_naliehavu(t0 + Duration::from_secs(30));
+        assert_eq!(
+            s.naliehava_od,
+            Some(t0),
+            "čaká sa od prvého, nie od posledného (inak by sa zápis odkladal)"
+        );
+        assert!(s.zmena);
     }
 
     /// **H397:** plný mesiac sa zmestí celý – 31 dní počítadiel, [`RIADKOV`] riadkov najväčšej dĺžky a plné podrobné
