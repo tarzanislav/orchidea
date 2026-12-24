@@ -1651,6 +1651,9 @@ pub fn restartuj_ak_mozno() {
         // minút skôr (05 RPi 400, 6. 12.: 16:18:13, reštart až 16:39:5x). Zberač text „reštart do verzie“ berie ako
         // ohlásený reštart (A3b).
         crate::zber::hlasenie(&format!("reštart do verzie {v} – {DOVOD_RESTARTU}"));
+        // H401 N4 (Fable 24. 12.): čierna skrinka pred reštartom do novej verzie (ako riadený reštart H196) – inak sa
+        // reštart mohol trafiť do jej zápisu na 2. oddiel (najviac otázka na opravu karty po štarte)
+        crate::cierna_skrinka::zapis_hned();
         // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
         crate::media::pred_restartom();
         // H328: stav „pred“ (bežal Domov?) na kartu – nová verzia podľa neho posúdi svoje zdravie
