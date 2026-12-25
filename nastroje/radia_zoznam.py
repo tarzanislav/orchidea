@@ -77,6 +77,8 @@ def citaj_kurator(text: str):
             raise ValueError(f"riadok {i}: zlé alebo opakované id {id_!r}")
         if not set(skupiny) <= SKUPINY or not set(vlajky) <= VLAJKY or len(krajina) != 2:
             raise ValueError(f"riadok {i}: neznáma skupina, vlajka alebo krajina")
+        if adresa == "-" and hladaj == "-":
+            raise ValueError(f"riadok {i}: chýba adresa aj hľadanie")
         idy.add(id_)
         stanice.append({"id": id_, "meno": meno, "krajina": krajina, "skupiny": skupiny, "vlajky": vlajky,
                         "adresa": None if adresa == "-" else adresa,
