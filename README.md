@@ -21,6 +21,35 @@ zvukom, hudbou, pohybom a diskami. Spája ich jedna gramatika a jedno jadro, nie
 - **Pojmy:** najprv tradičný pojem z IT a vedy, tvorivý názov v zátvorke – napr. správca systému (KLÍČ),
   profil hardvéru (PÔDA), tepelný regulátor (strážca); mená produktov ORCHIDEA, ORCHIDEA OS, ORCHIDEA Zapisovač, LÝRA.
 
+## Prehľad – ORCHIDEA OS na TV krabičkách (stav 25. 12. 2026)
+
+**ORCHIDEA OS** je vlastný operačný systém pre **TV krabičky X96 Max Plus** a **Raspberry Pi**, ovládaný
+diaľkovým ovládačom. Na krabičke X96 beží z USB kľúča – Android v krabičke ostáva nedotknutý a do jej vnútornej
+pamäte sa nezapisuje nič okrem poradia zavádzania. Návod pre domácnosť: [docs/navod-pouzivatel-cs.md](docs/navod-pouzivatel-cs.md).
+
+| Časť | Čo robí | Balíky |
+|---|---|---|
+| domovská obrazovka (Domov) | rady aplikácií a plagátov, počasie, hodiny, nastavenia – všetko diaľkovým ovládačom | `tv`, `vzhlad`, `lokalizacia` |
+| **Živá TV** (IPTV) | živé stanice, filmy a seriály zo zdrojov M3U a Xtream, program EPG (krátke EPG a XMLTV), obľúbené a posledná stanica | `lyra/iptv` |
+| **Kinovňa** | klient domáceho servera médií – knižnica filmov a seriálov s plagátmi, pokračovanie v pozeraní, pozreté | `lyra/s3`, `lyra/pozrete` |
+| prehrávač médií **LÝRA** | kontajnery a kodeky zvuku a obrazu vlastným kódom, hardvérové dekódovanie (V4L2), softvérové dekodéry HEVC a H.264, zvuk cez HDMI | `media`, `aac-dekoder`, `hevc-dekoder`, `h264-dekoder`, `lyra/*` |
+| správca systému (KLÍČ) | prvý proces systému: štart, periférie, sieť, tepelný regulátor, aktualizácie, obrazovka TV | `sklenik/klic` |
+| **ORCHIDEA Zapisovač** | program pre Windows: zapíše a overí obraz systému na USB kľúč alebo kartu, pripraví nastavenie krabičky | `sklenik/sadic` |
+| zberač meraní | prijíma výsledky meraní krabičiek ORCHIDEA OS v domácej sieti a ukladá ich | `sklenik/zberac` |
+| spoločné pomôcky | jedna overená implementácia CRC-32, Base64 a prepočtu dátumu pre všetky balíky (H423) | `pomocky` |
+
+**Zásady:**
+
+- **Vlastný pôvodný kód** podľa noriem a vedeckých publikácií, žiadne cudzie knižnice ani skopírovaný kód. Cudzie
+  programy (napríklad FFmpeg) slúžia len ako nezávislý rozhodca v CI – výsledky sa s nimi porovnávajú bit po bite.
+- **Chladný systém** – krabička sa nesmie prehrievať: každá práca sa robí najchladnejšou cestou bez straty kvality
+  (hardvérové dekódovanie, žiadna zbytočná práca), tepelný regulátor stráži teplotu.
+- **Súkromie** – bez kont a bez telemetrie; prihlasovacie údaje k službám ostávajú v obraze a na krabičke, technické
+  hlásenia odchádzajú len vtedy, keď ich na krabičke zapne človek z domácnosti.
+- **Strážcovia v CI** – smer závislostí medzi vrstvami a neutralita jadra (`nastroje/kontrola_vrstiev.py`), pojmy
+  (`nastroje/kontrola_pojmov.py`), register zdrojov (`nastroje/kontrola_zdrojov.py`) a veľkosť súborov a funkcií
+  (`nastroje/kontrola_velkosti.py` – veľké súbory a funkcie nesmú ďalej rásť).
+
 ## Stav
 
 **Etapa E0 je hotová** – jadro, motor Neurón a GPU vrstva, všetko vlastným kódom bez cudzích knižníc:
