@@ -41,6 +41,8 @@ pub mod pocasie;
 mod pole;
 /// H337: miesto domácnosti (`_poloha.txt`) pre počasie Domova – samostatná cesta zberač → krabička, odtlačok BLAKE3.
 pub mod poloha;
+/// H430: týždenný zoznam rádií LÝRY zo zberača (len domáca sieť).
+pub mod radia;
 /// H335: `ROZVRH.TXT` – rozvrh práce krabičiek (jeden zdroj – jeden pracovník) a stratégia obrázkov šetriča.
 pub mod rozvrh;
 /// H240: šetriče s obrázkami z voľných zdrojov – balíky, zdroje (Commons), sťahovanie, ZOZNAM.TXT, zip a import.

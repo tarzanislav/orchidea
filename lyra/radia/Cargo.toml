@@ -1,0 +1,17 @@
+[package]
+name = "lyra-radia"
+description = "Rádiá LÝRY (H430) – zabudovaný štartovací zoznam staníc (STANICE.TXT), skupiny a témy, hodnotenie kvality, obľúbené a posledná stanica, prepínanie CH+/−, skrytie médií zo sankčného zoznamu EÚ; vlastný kód bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako lyra-iptv a lyra-pozrete – nad ňou správca systému KLÍČ (záložka Rádiá v LÝRE);
+# čisté spracovanie textu, bez siete a bez súborov
+vrstva = 2
+
+[lints]
+workspace = true

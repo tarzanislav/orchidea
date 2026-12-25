@@ -63,6 +63,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyra-radia"
+version = "0.1.0"
+
+[[package]]
 name = "lyra-s3"
 version = "0.1.0"
 dependencies = [
@@ -272,6 +276,7 @@ dependencies = [
  "lyra-iptv",
  "lyra-pozrete",
  "lyra-prud",
+ "lyra-radia",
  "lyra-s3",
  "orchidea-formaty",
  "orchidea-h264",
@@ -330,6 +335,7 @@ name = "sklenik-zberac"
 version = "0.1.0"
 dependencies = [
  "lyra-pozrete",
+ "lyra-radia",
  "orchidea-formaty",
  "orchidea-kryptografia",
  "orchidea-media",

@@ -28,6 +28,8 @@ orchidea-vzhlad.workspace = true
 orchidea-pismo.workspace = true
 # H17: služba sledovania pozretého – overenie osobného tokenu z okna (`sledovanie.rs`, GET /auth/me)
 lyra-pozrete.workspace = true
+# H430 (D, 25. 12. 2026): týždenný zoznam rádií LÝRY – kurátorský zoznam, zostavenie, sonda (`radia.rs`)
+lyra-radia.workspace = true
 # H217: čítač JSON (odpovede Wikidata SPARQL a API TMDB – krajina pôvodu titulov)
 orchidea-media.workspace = true
 

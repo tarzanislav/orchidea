@@ -262,7 +262,9 @@ pub fn po_odpovedi_zberaca() {
     let hyfa = je_cas(&DALSIA_HYFA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
     // H337: miesto domácnosti pre počasie Domova – rytmus tematických zoznamov, len TV krabička (Domov)
     let poloha = je_cas(&DALSIA_POLOHA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
-    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa || poloha)
+    // H430 (D): týždenný zoznam rádií LÝRY – raz za 6 h, len TV krabička
+    let radia = je_cas(&crate::radia_zberaca::DALSIA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
+    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa || poloha || radia)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;
@@ -309,6 +311,14 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(PRIJATE_POLOHA),
             );
             vybav(o, &DALSIA_POLOHA, &POSLEDNY_RIADOK_POLOHY);
+        }
+        if radia {
+            let o = crate::radia_zberaca::opytaj_sa(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::radia_zberaca::PRIJATE),
+            );
+            vybav(o, &crate::radia_zberaca::DALSIA, &crate::radia_zberaca::POSLEDNY_RIADOK);
         }
         if verejne {
             let o = posli_verejne(

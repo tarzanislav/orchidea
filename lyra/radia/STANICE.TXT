@@ -1,0 +1,55 @@
+# zabudovaný štartovací zoznam rádií LÝRY (H430) – 2026-12-25; vytvoril nastroje/radia_zoznam.py z lyra/radia/KURATOR.TXT
+# adresy: kurátorský zoznam a Radio Browser (údaje sú voľné dielo), každá overená sondou
+# id|meno|krajina|skupiny|vlajky|kodek|tok|hls|adresa
+stvr-slovensko|Rádio Slovensko|SK|sk,spravy|verejnopravne|mp3|256|0|http://live.slovakradio.sk:8000/Slovensko_256.mp3
+stvr-devin|Rádio Devín|SK|sk,vazna|verejnopravne|mp3|128|0|http://icecast.stv.livebox.sk/devin_128.mp3
+stvr-fm|Rádio FM|SK|sk,pop|verejnopravne|mp3|128|0|https://icecast.stv.livebox.sk/fm_128.mp3
+stvr-regina-zapad|Rádio Regina Západ|SK|sk|verejnopravne|mp3|128|0|https://icecast.stv.livebox.sk/regina-ba_128.mp3
+stvr-regina-stred|Rádio Regina Stred|SK|sk|verejnopravne|mp3|128|0|http://icecast.stv.livebox.sk/regina-bb_128.mp3
+stvr-regina-vychod|Rádio Regina Východ|SK|sk|verejnopravne|mp3|128|0|http://icecast.stv.livebox.sk/regina-ke_128.mp3
+stvr-patria|Rádio Patria|SK|sk|verejnopravne|mp3|128|0|https://icecast.stv.livebox.sk/patria_128.mp3
+stvr-junior|Rádio Junior|SK|sk,detske|verejnopravne|mp3|128|0|http://live.slovakradio.sk:8000/Junior_128.mp3
+stvr-litera|Rádio Litera|SK|sk,spravy|verejnopravne|mp3|128|0|https://icecast.stv.livebox.sk/litera_128.mp3
+stvr-rsi|Radio Slovakia International|SK|sk,spravy|verejnopravne|mp3|128|0|http://icecast.stv.livebox.sk/rsi_128.mp3
+cro-radiozurnal|ČRo Radiožurnál|CZ|cz,spravy|verejnopravne|aac|192|0|https://rozhlas.stream/radiozurnal_high.aac
+cro-dvojka|ČRo Dvojka|CZ|cz|verejnopravne|aac|192|0|https://rozhlas.stream/dvojka_high.aac
+cro-vltava|ČRo Vltava|CZ|cz,vazna|verejnopravne|aac|192|0|https://rozhlas.stream/vltava_high.aac
+cro-plus|ČRo Plus|CZ|cz,spravy|verejnopravne|aac|192|0|https://rozhlas.stream/plus_high.aac
+cro-ddur|ČRo D-dur|CZ|cz,vazna|verejnopravne,cista-hudba|aac|192|0|https://rozhlas.stream/ddur_high.aac
+cro-jazz|ČRo Jazz|CZ|cz,jazz|verejnopravne,cista-hudba|aac|192|0|https://rozhlas.stream/jazz_high.aac
+cro-wave|ČRo Radio Wave|CZ|cz,pop|verejnopravne|aac|192|0|https://rozhlas.stream/radio_wave_high.aac
+cro-pohoda|ČRo Pohoda|CZ|cz|verejnopravne|aac|192|0|https://rozhlas.stream/pohoda_high.aac
+cro-junior|ČRo Junior|CZ|cz,detske|verejnopravne|aac|192|0|https://rozhlas.stream/radio_junior_high.aac
+cro-sport|ČRo Radiožurnál Sport|CZ|cz|verejnopravne|aac|192|0|https://rozhlas.stream/radiozurnal_sport_high.aac
+srg-classic|Radio Swiss Classic|CH|vazna,relax|verejnopravne,bez-reklamy,cista-hudba|aac|176|0|https://stream.srg-ssr.ch/srgssr/rsc_de/aac/192
+fm-baroque|France Musique Baroque|FR|vazna|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/francemusiquebaroque-hifi.aac?id=radiofrance
+fm-easy|France Musique Easy Classique|FR|vazna,relax|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/francemusiqueeasyclassique-hifi.aac?id=radiofrance
+fm-opera|France Musique Opéra|FR|vazna|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/francemusiqueopera-hifi.aac?id=radiofrance
+kan-musica|Kan Kol HaMusica|IL|vazna|verejnopravne|mp3|192|0|https://playerservices.streamtheworld.com/api/livestream-redirect/KAN_KOL_HAMUSICA.mp3
+nacional-clasica|Nacional Clásica|AR|vazna|verejnopravne|mp3|160|0|http://sa.mp3.icecast.magma.edge-access.net:7200/sc_rad37
+srg-jazz|Radio Swiss Jazz|CH|jazz|verejnopravne,bez-reklamy,cista-hudba|aac|176|0|https://stream.srg-ssr.ch/srgssr/rsj/aac/192
+fip-jazz|FIP Jazz|FR|jazz|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/fipjazz-hifi.aac?id=radiofrance
+fm-lajazz|France Musique La Jazz|FR|jazz|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/francemusiquelajazz-hifi.aac?id=radiofrance
+soma-groovesalad|SomaFM Groove Salad|US|relax|bez-reklamy,cista-hudba,posluchaci|aac|128|0|https://ice2.somafm.com/groovesalad-128-aac
+soma-dronezone|SomaFM Drone Zone|US|relax|bez-reklamy,cista-hudba,posluchaci|aac|128|0|https://ice2.somafm.com/dronezone-128-aac
+bbc-world|BBC World Service|GB|spravy|verejnopravne|hls|101|1|http://a.files.bbci.co.uk/media/live/manifesto/audio/simulcast/hls/nonuk/sbr_low/ak/bbc_world_service.m3u8
+soma-missioncontrol|SomaFM Mission Control|US|vesmir|bez-reklamy,posluchaci|mp3|128|0|https://ice2.somafm.com/missioncontrol-128-mp3
+soma-deepspace|SomaFM Deep Space One|US|vesmir,relax|bez-reklamy,cista-hudba,posluchaci|aac|128|0|https://ice2.somafm.com/deepspaceone-128-aac
+fip|FIP|FR|svet,pop|verejnopravne,bez-reklamy|aac|192|0|https://icecast.radiofrance.fr/fip-hifi.aac?id=radiofrance
+fip-monde|FIP Monde|FR|svet|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/fipworld-hifi.aac?id=radiofrance
+fm-ocora|France Musique Ocora Monde|FR|svet|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/francemusiqueocoramonde-hifi.aac?id=radiofrance
+srg-pop|Radio Swiss Pop|CH|pop|verejnopravne,bez-reklamy,cista-hudba|aac|184|0|https://stream.srg-ssr.ch/srgssr/rsp/aac/192
+fip-pop|FIP Pop|FR|pop|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/fippop-hifi.aac?id=radiofrance
+fip-rock|FIP Rock|FR|pop|verejnopravne,bez-reklamy,cista-hudba|aac|192|0|https://icecast.radiofrance.fr/fiprock-hifi.aac?id=radiofrance
+rb-a39a5e6981|RÁDIO EXPRES|SK|sk||mp3|128|0|https://stream.bauermedia.sk/128.mp3
+rb-71d410fade|FUN RÁDIO DANCE|SK|sk||mp3|128|0|http://stream.funradio.sk:8000/dance128.mp3
+rb-6f0d9de7af|RÁDIO VLNA|SK|sk||mp3|128|0|http://stream.radiovlna.sk/vlna-hi.mp3
+rb-333d11b178|RÁDIO VLNA Classic Rock|SK|sk||mp3|128|0|http://stream.radiovlna.sk:8000/rock-hi.mp3
+rb-6a8becdf46|RÁDIO BETA 80-90|SK|sk||mp3|128|0|http://109.71.67.102:8000/beta_80a90.mp3
+rb-685f6c2467|FUN RÁDIO|SK|sk||mp3|128|0|http://stream.funradio.sk:8000/fun128.mp3
+rb-d7415eb04f|Radio ROCK|CZ|cz||mp3|128|0|http://ice.abradio.cz/rockradio128.mp3
+rb-eac6a047c0|Rádio BLANÍK|CZ|cz||aac|128|0|https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_BLANIK.aac?gdpr=0
+rb-96209a4c06|Rock Rádio Šumava|CZ|cz||mp3|128|0|http://ice.abradio.cz/sumava128.mp3
+rb-ce32fdeb3e|Impuls Ráááádio|CZ|cz||mp3|128|0|https://stream.sepia.sk:8000/impuls128.mp3
+rb-12e7ad0fe9|RockZone|CZ|cz||mp3|128|0|https://icecast5.play.cz/rockzone.mp3
+rb-960ec63306|Radio Humor|CZ|cz||mp3|128|0|http://mp3stream4.abradio.cz:8000/humor128.mp3

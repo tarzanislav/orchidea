@@ -14,6 +14,8 @@
 //!   fotka na celej obrazovke a prezentácia ([`Lyra::fotky`]).
 //! - **Hudba**: skladby priečinka za sebou; prehrávač hrá bez obrazovky a relácia ukazuje pokojnú stmavenú
 //!   obrazovku, ktorá po chvíli zhasne úplne ([`Lyra::hudba`]).
+//! - **Rádiá** ([`radia`], H430 – vlákno D): záložka Rádiá so zabudovaným zoznamom staníc a prehrávaním živého
+//!   prúdu (`klic --prehraj --prud`) na stmavenej obrazovke hudby.
 //! - **Nikdy ticho:** čo sa nedá prehrať alebo prečítať, povie okno s hlásením ([`Hlasenie`]).
 //!
 //! **Chladný systém:** mimo otvorenej LÝRY nebeží nič (žiadne vlákno, časovač ani pripojené zariadenie). Do
@@ -24,6 +26,7 @@
 
 mod obrazky;
 mod praca;
+mod radia;
 mod stav;
 mod titulky;
 mod zdroje;
@@ -337,6 +340,8 @@ struct Lyra {
     kreslic: Kreslic,
     kresli: Prekreslenie,
     mierka: f32,
+    /// H430: zoznam staníc a pamäť rádií (posledná stanica, obľúbené)
+    radia: radia::Radia,
 }
 
 impl Lyra {
@@ -346,13 +351,8 @@ impl Lyra {
         let karta = nosic.as_deref().and_then(stav::karta_disku);
         let ulozeny = karta.as_ref().and_then(|k| stav::nacitaj(k).ok()).unwrap_or_default();
         let praca = Praca::spusti(v.jazyk, karta.as_ref().map(|k| k.0.clone()))?;
-        let s = MojeMedia::nove(
-            st,
-            &Zalozka::MIESTNE,
-            ulozeny.zalozka,
-            ulozeny.zoradenie,
-            ulozeny.menu_rozbalene,
-        );
+        let s =
+            MojeMedia::nove(st, &radia::ZALOZKY, ulozeny.zalozka, ulozeny.zoradenie, ulozeny.menu_rozbalene);
         let mut l = Lyra {
             st,
             s,
@@ -377,6 +377,7 @@ impl Lyra {
             kreslic: Kreslic::novy(st.sirka_plochy, 1080.0, mierka, v.tema.okolie),
             kresli: Prekreslenie::Vsetko,
             mierka,
+            radia: radia::Radia::otvor(karta.as_ref(), v.jazyk),
             karta,
         };
         // médiá v krabičke: prehľad hneď (miesto sa ukáže, len ak v ňom niečo je)
@@ -550,6 +551,13 @@ impl Lyra {
 
     /// Odpovie obrazovke na žiadosť o obsah – z prehľadu miesta; ak ešte nie je, prehľad sa spustí a žiadosť počká.
     fn odpovedz(&mut self, z: Ziadost) {
+        // H430: Rádiá nepotrebujú zariadenie – zoznam staníc je v systéme
+        if z.zalozka == Zalozka::Radia {
+            let (polozky, zamerat) = self.radia.obsah(&z);
+            let o = self.s.udalost(Udalost::Obsah { ziadost: z, obsah: Obsah::Polozky(polozky), zamerat });
+            self.zluc(o.prekresli);
+            return;
+        }
         let obsah = match self.miesta.iter_mut().find(|m| m.id == z.miesto) {
             None => Obsah::Odpojene,
             Some(m) => match &m.stav {
@@ -1697,6 +1705,13 @@ impl Lyra {
         id: u32,
         prehrat: bool,
     ) -> Result<(Obrazovka, Option<KoniecRelacie>), String> {
+        // H430: stanica rádia (priečinok skupiny otvorí obrazovka sama; tlačidlo Prehrať na skupine = jej prvá stanica)
+        if ziadost.zalozka == Zalozka::Radia {
+            let koniec = self.radio(&mut o, vstup, odosli, v, ine, ziadost, id);
+            self.posledny_klaves = Instant::now();
+            self.zluc(Prekreslenie::Vsetko);
+            return Ok((o, koniec));
+        }
         let Some(index) = self.miesto(ziadost.miesto).and_then(|m| m.index()).cloned() else {
             self.hlas(Hlasenie::Odpojene);
             return Ok((o, None));
@@ -1794,6 +1809,7 @@ fn dovod(h: &Hlasenie) -> &'static str {
         Hlasenie::Privelky => "súbor je na pamäť priveľký",
         Hlasenie::Odpojene => "zariadenie odpojené",
         Hlasenie::Teplo => "teplo pri 4K",
+        Hlasenie::StanicaNehra => "stanica sa nedá naladiť",
     }
 }
 
