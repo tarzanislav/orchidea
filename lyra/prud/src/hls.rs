@@ -216,6 +216,9 @@ pub struct VolbyHls {
     /// s ktorou bežné prehrávače hrajú, ho nezhodí. Vždy pri filme bez servera ([`VolbyHls::film`]) a pri zoznamoch
     /// zvukových vydaní; inak (živé stanice, plán S3) prísne ako doteraz.
     pub zhovievavy_rozbor: bool,
+    /// **H450:** titulky z vydaní HLS (`EXT-X-MEDIA:TYPE=SUBTITLES`) – po otvorení dostane vydania vybraného variantu,
+    /// sťahovač a začiatok osi ([`crate::titulky_hls`]); sťahuje až na voľbu prehrávača, vo vlastnom vlákne.
+    pub titulky: Option<Arc<crate::titulky_hls::VolbaTitulkovHls>>,
 }
 
 /// H75: riadok do záznamu prehrávača.
@@ -326,6 +329,7 @@ impl Default for VolbyHls {
             cakanie_na_zvuk: Duration::from_secs(6),
             film: None,
             zhovievavy_rozbor: false,
+            titulky: None,
         }
     }
 }
@@ -1543,6 +1547,8 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     let pocty_pred = crate::http::pocty_206();
     // H75, H408: zvukové vydania hlavného zoznamu pre vybraný variant
     let mut zvuk_zoznamu: Option<ZvukZoznamu> = None;
+    // H450: vydania titulkov vybraného variantu
+    let mut titulky_variantu = Vec::new();
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
     // H83: poradie jazykov z nastavení Domova (bez voľby predvolené)
     let poradie =
@@ -1560,6 +1566,27 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 }
                 None => hls::vyber_variant(&h, &volby.moznosti).ok_or_else(bez_variantu)?,
             };
+            titulky_variantu =
+                crate::titulky_hls::vydania_variantu(&h.vydania, h.varianty[i].titulky.as_deref());
+            if !titulky_variantu.is_empty() {
+                let jazyky: Vec<String> = titulky_variantu
+                    .iter()
+                    .map(|t| {
+                        let j = t.jazyk.as_deref().map(zakladny_jazyk).unwrap_or_default();
+                        let j: String = j.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+                        let j = if j.is_empty() { "-".to_string() } else { j };
+                        if t.vynutene { format!("{j}:vynutene") } else { j }
+                    })
+                    .collect();
+                hlas_text(
+                    &volby,
+                    &format!(
+                        "HLS: titulkových vydaní {} (jazyky {})",
+                        titulky_variantu.len(),
+                        jazyky.join(",")
+                    ),
+                );
+            }
             let skupina_variantu = h.varianty[i].zvuk.as_deref();
             if let Some(g) = skupina_variantu {
                 let z = vyber_zvuk_poradie(&h.vydania, g, pref.as_deref(), &poradie);
@@ -1599,6 +1626,10 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     let mut s = KontajnerHls::novy(st.clone(), adresa, otazka.clone(), zoznam, volby.clone())?;
     s.stopy = s.k.stopy().to_vec();
     s.zaciatok_ns = s.k.zaciatok_ns();
+    // H450: titulky HLS – vydania, sťahovač filmu (po jednom) a začiatok osi; sťahuje sa až na voľbu
+    if let Some(t) = &volby.titulky {
+        t.nastav(titulky_variantu, st.clone(), s.zaciatok_ns.unwrap_or(0), volby.hlasenie.clone());
+    }
     // A Fable 206: zoznamy a začiatok obrazu
     let pocty_obrazu = crate::http::pocty_206().od(&pocty_pred);
     if let Some(r) = riadok_206(&pocty_obrazu) {

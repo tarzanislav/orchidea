@@ -790,6 +790,8 @@ const DOLEZITE: &[&str] = &[
     "FILM_OSD",
     // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
     "HLS: zvukové vydanie",
+    // H450: titulky filmu IPTV z vydaní HLS – ponuknuté, vybraté, jazyk, segmenty, chyby (raz za film, bez adries)
+    "FILM_TITULKY_HLS",
     "SIET_LINKA",
     // H418: nastavenie (rezim=pouzivatel) nájdené až v slučke – štart sa rozhodol bez neho
     "NASTAVENIE_NESKORO",

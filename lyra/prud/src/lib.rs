@@ -25,6 +25,8 @@
 //!   obraz).
 //! - [`titulky_suboru`] – **H223: titulky priamo z pôvodného súboru pri prúde HLS** (rozsahy HTTP, index
 //!   kontajnera, len pakety titulkovej stopy po dávkach).
+//! - [`titulky_hls`] – **H450: titulky filmu IPTV z vydaní HLS** (`EXT-X-MEDIA:TYPE=SUBTITLES`, segmenty WebVTT
+//!   s `X-TIMESTAMP-MAP`, oddelené vlákno s nízkou záťažou).
 //! - [`rozpocet`] – veľkosť vyrovnávacej pamäte podľa pamäte krabičky (RPi 3 B+ 64 MiB, nie stovky MiB).
 //!
 //! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
@@ -35,6 +37,7 @@ pub mod http;
 pub mod rozpocet;
 pub mod rozsah;
 pub mod s3;
+pub mod titulky_hls;
 pub mod titulky_suboru;
 pub mod uloha;
 pub mod vlakno;
@@ -58,6 +61,7 @@ pub use s3::{
     HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, VyberBezServera, otvor_plan,
     otvor_ulohu, riadok_zmeny,
 };
+pub use titulky_hls::{StatistikaTitulkovHls, TitulkoveVydanie, VolbaTitulkovHls};
 pub use titulky_suboru::{CitanieTitulkov, SpravaTitulkov, VolbyTitulkovSuboru};
 pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};

@@ -259,6 +259,43 @@ pub fn text_znacky(t: &str) -> Vec<Vec<Usek>> {
     riadky
 }
 
+/// **H450 – mapa času segmentu WebVTT v HLS** (`X-TIMESTAMP-MAP`, RFC 8216 §3.5): čas značky `lokalny_ns`
+/// zodpovedá času MPEG-2 PES `mpegts` (90 kHz, 33 bitov) ostatných vydaní variantu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapaCasuVtt {
+    /// čas MPEG-2 (90 kHz; vyššie bity nad 33 sa zahodia)
+    pub mpegts: u64,
+    /// čas značky WebVTT (ns), ktorý mu zodpovedá
+    pub lokalny_ns: i64,
+}
+
+/// **H450:** `X-TIMESTAMP-MAP=MPEGTS:<90 kHz>,LOCAL:<čas WebVTT>` z hlavičky súboru (pred prvým prázdnym riadkom;
+/// poradie atribútov ľubovoľné, oba povinné). Bez neho (alebo neplatný) `None` – podľa RFC 8216 §3.5 potom čas
+/// značky 0 zodpovedá času MPEG-2 0.
+pub fn mapa_casu(bajty: &[u8]) -> Option<MapaCasuVtt> {
+    let b = bajty.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bajty);
+    let hlavicka = String::from_utf8_lossy(&b[..b.len().min(4096)]);
+    if !podpis(&hlavicka) {
+        return None;
+    }
+    for riadok in hlavicka.split('\n').map(|r| r.trim_end_matches('\r')).take_while(|r| !r.is_empty()) {
+        let Some(h) = riadok.strip_prefix("X-TIMESTAMP-MAP=") else { continue };
+        let (mut mpegts, mut lokalny) = (None, None);
+        for cast in h.split(',').map(str::trim) {
+            if let Some(v) = cast.strip_prefix("MPEGTS:") {
+                mpegts = (!v.is_empty() && v.len() <= 19 && v.bytes().all(|c| c.is_ascii_digit()))
+                    .then(|| v.parse::<u64>().ok())
+                    .flatten()
+                    .map(|t| t & ((1 << 33) - 1));
+            } else if let Some(v) = cast.strip_prefix("LOCAL:") {
+                lokalny = cas(v);
+            }
+        }
+        return Some(MapaCasuVtt { mpegts: mpegts?, lokalny_ns: lokalny? });
+    }
+    None
+}
+
 /// Rozloží súbor WebVTT.
 pub fn rozober(bajty: &[u8]) -> Vysledok<Titulky> {
     let mut s = Titulky::nove(FormatTitulkov::WebVtt);
@@ -378,6 +415,32 @@ mod skusky {
         let r = text_znacky("<ruby>漢<rt>kan</rt></ruby> <lang sk>slovo</lang>");
         assert!(r[0][1].format.ruby);
         assert_eq!(r[0][3].format.jazyk.as_deref(), Some("sk"));
+    }
+
+    /// H450: `X-TIMESTAMP-MAP` (RFC 8216 §3.5) – poradie atribútov, CR LF, BOM, chýbajúca časť, mimo hlavičky.
+    #[test]
+    fn h450_mapa_casu() {
+        let m = mapa_casu(
+            b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nA\n",
+        );
+        assert_eq!(m, Some(MapaCasuVtt { mpegts: 900_000, lokalny_ns: 0 }));
+        let m =
+            mapa_casu(b"\xEF\xBB\xBFWEBVTT\r\nX-TIMESTAMP-MAP=LOCAL:00:00:10.500, MPEGTS:8589934593\r\n\r\n");
+        assert_eq!(m, Some(MapaCasuVtt { mpegts: 1, lokalny_ns: 10_500_000_000 }), "33 bitov");
+        assert_eq!(mapa_casu(b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000\n"), None, "bez LOCAL");
+        assert_eq!(mapa_casu(b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:x,LOCAL:00:00.000\n"), None);
+        assert_eq!(
+            mapa_casu(b"WEBVTT\n\nX-TIMESTAMP-MAP=MPEGTS:1,LOCAL:00:00.000\n"),
+            None,
+            "nie v hlavičke"
+        );
+        assert_eq!(mapa_casu(b"X-TIMESTAMP-MAP=MPEGTS:1,LOCAL:00:00.000\n"), None, "bez podpisu");
+        // súbor s mapou sa rozoberie ako doteraz (hlavička sa preskočí)
+        let s = rozober(
+            b"WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nA\n",
+        )
+        .unwrap();
+        assert_eq!(s.udalosti.len(), 1);
     }
 
     #[test]
