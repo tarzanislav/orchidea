@@ -207,6 +207,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-pomocky"
+version = "0.1.0"
+
+[[package]]
 name = "orchidea-siet"
 version = "0.1.0"
 dependencies = [
