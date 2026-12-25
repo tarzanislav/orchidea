@@ -218,8 +218,10 @@ je 10 minút po štarte).
   okno zápisu, verzia, ktorá tu zlyhala. Skúšobný pár kľúčov vzniká až za behu.
 - **`cargo test -p sklenik-zberac kanal_vydanie`** – nástroj `--kanal-vydanie` a `--kanal-over` (mená súborov
   vydania, posudok krabičky nad výstupom, kolízia mien, cudzí kľúč).
-- **`cargo test -p orchidea-siet -- --ignored`** (CI, úloha Internet) – `github_subor_vydania_cez_presmerovanie`:
-  skutočný GitHub, presmerovanie na úložisko, 404, stráž dĺžky hlavičky.
+- **`cargo test -p orchidea-siet -- --ignored`** (CI, úloha Internet) – `siet/tests/github_vydanie.rs`:
+  `github_subor_vydania_cez_presmerovanie` (skutočný GitHub s nastavením klienta kanála: presmerovanie na úložisko,
+  celý súbor, 404, stráž dĺžky hlavičky) a `github_nudzova_cesta_bez_overenia_certifikatu` (to isté núdzovým
+  overením H356 – bez autorít a s hodinami v roku 1970).
 - **Ručne proti skutočnému GitHubu** (priamy internet): `cargo test -p sklenik-klic -- --ignored --nocapture
   kanal_skutocny_github` (zdroj krabičky vrátane núdzovej cesty) a `ORCHIDEA_KANAL_ADRESA=https://github.com/tarzanislav/orchidea/releases/download/pouzivatel-skuska
   ORCHIDEA_KANAL_ARCH=aarch64 cargo test -p sklenik-klic -- --ignored --nocapture kanal_proti_serveru` (celé kolo
@@ -234,6 +236,18 @@ je 10 minút po štarte).
      kanal_proti_serveru`.
 - **Zverejnené vydanie zvonku:** `python3 nastroje/kanal_github_rozhodca.py stiahni pouzivatel-skuska <priečinok>`
   (nezávislý klient) a `orchidea-zberac --kanal-over <priečinok>` (podpis kľúčom v programe, veľkosti, BLAKE3).
+- **Kde ide HTTPS len cez sprostredkovateľa** (vývojové prostredie): `python3 nastroje/kanal_github_rozhodca.py
+  tunel --koren <autorita.pem> <autorita.der>` vypíše `ORCHIDEA_KANAL_KOREN=…` a `ORCHIDEA_KANAL_PREKLAD=…`; s nimi
+  ide `kanal_proti_serveru` proti skutočnému GitHubu skutočným klientom (TLS končí u sprostredkovateľa, odpovede
+  HTTP sú GitHubu).
+
+**Zmerané 25. 12. 2026** [F]: nástroj (kód `--kanal-vydanie`) podpísal skúšobným kľúčom skutočný balík z 21. 12.
+(16 súborov, 31,5 MB) a podpis overil aj nezávislý `openssl dgst -verify`; skutočný klient ho z rozhodcu stiahol
+(s `Content-Length` za 0,5 s; po kúskoch pri 3 MB/s za 11 s), zapísal bajt po bajte zhodne a štartér ho vzal na
+skúšku; zmenený znak stavu, chýbajúci podpis, bajt v poslednom súbore, súbor o bajt väčší aj menší, chýbajúci súbor,
+tá istá verzia a rovnaký či neskorší čas zostavenia skončili odmietnutím alebo „nič nové“ bez zápisu. Funkcia klienta
+`ziskaj_z_adresy` stiahla cez sprostredkovateľa zo skutočného GitHubu 15 081 387 B (302 → `release-assets…` → 200)
+so SHA-256 zhodným s údajom API a značky `pouzivatel-skuska` aj `pouzivatel-stabilne` dali „vydanie zatiaľ nie je“.
 
 ## Nastavenia na diaľku (H360)
 

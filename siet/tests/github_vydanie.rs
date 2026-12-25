@@ -10,16 +10,20 @@
 //! Skúška zároveň **stráži rezervu limitov klienta** proti hlavičke presmerovania GitHubu (riadok
 //! `Content-Security-Policy` mal 25. 12. 2026 4 204 B, limit riadku je 32 kB): veľkosti vypíše a zlyhá, keď najdlhší
 //! riadok prejde polovicu limitu – včas, nie až keď krabičky prestanú vedieť stiahnuť aktualizáciu.
+//!
+//! Druhá skúška prejde tú istú cestu **núdzovým overením servera** (H356 – po troch dňoch zlyhaného overenia
+//! certifikátu, napr. zlé hodiny krabičky): bez autorít, bez času a bez mena, len kľúč z certifikátu servera.
 
 use orchidea_siet::http::{self, Nastavenie, Ramec, Url};
-use orchidea_siet::x509::Overenie;
+use orchidea_siet::tls::{Overovac, VerejnyKluc};
+use orchidea_siet::x509::{Certifikat, Overenie};
 use std::time::Duration;
 
 /// Verejné vydanie projektu, ktoré CI vydáva pri každom zelenom behu na `main` (R264).
 const VYDANIE: &str = "https://github.com/tarzanislav/orchidea/releases/download/aktualizacia-klic";
 const SUBOR: &str = "aktualizacia-klic-aarch64.tar.gz";
 
-fn nastavenie(overenie: &Overenie, presmerovani: usize) -> Nastavenie<'_> {
+fn nastavenie(overenie: &dyn Overovac, presmerovani: usize) -> Nastavenie<'_> {
     Nastavenie {
         cakanie: Duration::from_secs(15),
         necinnost: Duration::from_secs(30),
@@ -95,4 +99,69 @@ fn github_subor_vydania_cez_presmerovanie() {
         println!("KANAL_GITHUB {adresa} stav={}", odp.hlavicka.stav);
         assert_eq!(odp.hlavicka.stav, 404, "{adresa}");
     }
+}
+
+/// Núdzové overenie servera – ten istý postup ako `BezAutority` klienta kanála
+/// (`sklenik/klic/src/aktualizacia_pouzivatel.rs`): certifikát servera sa len rozoberie a jeho kľúčom sa overia
+/// podpisy výmeny TLS; reťaz k autorite, platnosť ani meno sa neoverujú.
+struct BezAutority(Overenie);
+
+impl Overovac for BezAutority {
+    fn over_retaz(&self, retaz: &[Vec<u8>], _meno: &str) -> Result<VerejnyKluc, String> {
+        let list = retaz.first().ok_or("prázdna reťaz")?;
+        Certifikat::precitaj(list).map(|c| c.kluc).map_err(|e| format!("certifikát servera: {e}"))
+    }
+
+    fn over_podpis(
+        &self,
+        kluc: &VerejnyKluc,
+        schema: u16,
+        sprava: &[u8],
+        podpis: &[u8],
+    ) -> Result<(), String> {
+        self.0.over_podpis(kluc, schema, sprava, podpis)
+    }
+
+    fn over_podpis_tls12(
+        &self,
+        kluc: &VerejnyKluc,
+        schema: u16,
+        sprava: &[u8],
+        podpis: &[u8],
+    ) -> Result<(), String> {
+        self.0.over_podpis_tls12(kluc, schema, sprava, podpis)
+    }
+}
+
+/// **Núdzová cesta kanála (H356) proti skutočnému GitHubu:** s overením bez autorít a s „časom“ 0 (hodiny krabičky
+/// v roku 1970) prejde výmena TLS s `github.com` aj s úložiskom a súbor vydania príde celý – podpisy výmeny sa overia
+/// kľúčom z certifikátu servera (ECDSA aj RSA podľa toho, čo servery práve majú). Bežné overenie s tým istým časom
+/// musí zlyhať (inak by skúška nič nehovorila).
+#[test]
+#[ignore = "verejný internet (GitHub) – v CI úloha Internet"]
+fn github_nudzova_cesta_bez_overenia_certifikatu() {
+    let adresa = format!("{VYDANIE}/{SUBOR}");
+    let (bezne, _) = Overenie::mozilla(0);
+    let chyba = http::stiahni_s(&adresa, &[], &mut preloz, nastavenie(&bezne, 3)).unwrap_err();
+    assert!(matches!(chyba, http::Chyba::Tls(orchidea_siet::tls::Chyba::Overenie(_))), "{chyba}");
+    println!("KANAL_GITHUB bežné overenie s časom 0: {chyba}");
+    let nudzove = BezAutority(Overenie::nove(&[], 0).0);
+    let t = std::time::Instant::now();
+    let mut odp = http::stiahni_s(&adresa, &[], &mut preloz, nastavenie(&nudzove, 3)).unwrap();
+    if odp.hlavicka.stav == 404 {
+        println!("KANAL_GITHUB vydanie zatiaľ nie je (404) – skúška preskočená");
+        return;
+    }
+    assert_eq!(odp.hlavicka.stav, 200, "{:?}", odp.hlavicka);
+    let dlzka: u64 = odp.hlavicka.pole("content-length").expect("Content-Length").parse().unwrap();
+    let telo = odp.telo.cele(256 << 20).unwrap();
+    println!(
+        "KANAL_GITHUB núdzová cesta: subor={SUBOR} {} B za {:.1} s z {}",
+        telo.len(),
+        t.elapsed().as_secs_f64(),
+        odp.url.hostitel
+    );
+    assert_eq!(telo.len() as u64, dlzka);
+    assert!(telo.starts_with(&[0x1f, 0x8b]), "súbor vydania je gzip");
+    assert_ne!(odp.url.hostitel, "github.com");
 }

@@ -414,7 +414,8 @@ fn over_vydanie_kanala(
     let stav = std::fs::read(von.join(kanal::STAV)).map_err(|e| format!("{}: {e}", kanal::STAV))?;
     let podpis =
         std::fs::read_to_string(von.join(kanal::PODPIS)).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
-    // podpis a riadok kanála (aj pre stav len s nastaveniami)
+    kanal::over(&stav, &podpis, verejny).map_err(|e| format!("podpis stavu kanála ✗ – {e}"))?;
+    // riadok kanála a nastavenia na diaľku (aj pre stav len s nastaveniami)
     let nastaveni = kanal::nastavenia_zo_stavu(&stav, Some(&podpis), verejny)?.map_or(0, |n| n.hodnoty.len());
     let text = std::str::from_utf8(&stav).map_err(|_| "stav kanála nie je text".to_string())?;
     if kanal::len_nastavenia(text) {
