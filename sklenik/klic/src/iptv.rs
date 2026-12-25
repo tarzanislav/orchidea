@@ -2281,7 +2281,9 @@ impl VlaknoIptv {
             dalsi_diel: false,
             popis: lyra_prud::PopisUlohy { nazov, podnazov, ..Default::default() },
             velkost_titulkov: 1,
-            inteligentne_titulky: true,
+            // H450: Inteligentný výber titulkov z nastavení krabičky (predvolene zapnutý) – určuje, či sa pri cudzom
+            // zvuku zapnú plné titulky HLS v jazyku krabičky
+            inteligentne_titulky: crate::nastavenia_krabicky::poradie_jazykov_domova().inteligentny().1,
             dalsi_automaticky: true,
             pozeras_este: false,
             adresa_suboru: None,

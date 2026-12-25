@@ -1318,3 +1318,28 @@ fn h451_tlacidlo_zvuku_s_jazykom_a_hlaska() {
     assert!(p.ukaz_hlasku("s3.osd.zvuk_neprepnuty").is_some());
     assert!(p.viditelne());
 }
+
+/// **H450:** film IPTV – titulky z vydaní HLS doplnené po vzniku OSD: tlačidlo Titulky sa objaví, stopa s tým istým
+/// id sa nepridá druhýkrát, vybraný riadok ostane.
+#[test]
+fn h450_titulky_doplnene_po_vzniku_osd() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut o = OsdS3::z_udajov(st, UdajeOsd { nazov: "Film".into(), ..UdajeOsd::default() });
+    assert!(!o.tlacidla().contains(&TlacidloOsd::Titulky));
+    let t = |id: &str, jazyk: &str, vynutene: bool| StopaTitulkovOsd {
+        id: id.into(),
+        nazov: Some(String::new()),
+        jazyk: Some(jazyk.into()),
+        sdh: false,
+        vynutene,
+    };
+    assert!(o.dopln_titulky(vec![t("hls_titulky:0", "cs", false), t("hls_titulky:1", "cs", true)]));
+    assert!(o.tlacidla().contains(&TlacidloOsd::Titulky));
+    assert_eq!(o.stopy_titulkov().len(), 2);
+    assert_eq!(o.stopy_titulkov()[0].nazov, None, "prázdne meno = bez mena");
+    o.nastav_titulky(Some("hls_titulky:1"));
+    assert!(!o.dopln_titulky(vec![t("hls_titulky:1", "cs", true)]), "to isté id sa nepridá");
+    assert!(o.dopln_titulky(vec![t("hls_titulky:2", "en", false)]));
+    assert_eq!(o.stopy_titulkov().len(), 3);
+    assert!(!o.dopln_titulky(Vec::new()));
+}

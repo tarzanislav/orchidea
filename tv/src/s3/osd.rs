@@ -612,6 +612,23 @@ impl OsdS3 {
         true
     }
 
+    /// **H450:** titulky doplnené neskôr (vydania titulkov HLS filmu IPTV, keď OSD vzniklo skôr, ako ich kontajner
+    /// poznal) – pridajú sa na koniec zoznamu len stopy s novým id; vybraný riadok ostane (človekova voľba sa nikdy
+    /// neprepíše). Vráti, či sa zoznam zmenil (rozloženie sa prepočíta – tlačidlo Titulky sa môže objaviť).
+    pub fn dopln_titulky(&mut self, titulky: Vec<StopaTitulkovOsd>) -> bool {
+        let pred = self.titulky.len();
+        for t in titulky {
+            if !self.titulky.iter().any(|x| x.id == t.id) {
+                self.titulky.push(StopaTitulkovOsd { nazov: neprazdne(t.nazov), ..t });
+            }
+        }
+        if self.titulky.len() == pred {
+            return false;
+        }
+        self.rozloz();
+        true
+    }
+
     /// **H408:** zvuk, ktorý naozaj hrá, keď sa prepnutie v prehrávači nepodarilo (zvukové vydanie HLS sa neotvorilo) –
     /// len značka vybranej stopy v zozname; neznámy prúd = bez zmeny.
     pub fn nastav_zvuk(&mut self, prud: Option<u32>) {

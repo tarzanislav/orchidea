@@ -148,6 +148,8 @@ fn vydanie(jazyk: Option<&str>, predvolene: bool, automaticky: bool, adresa: boo
         automaticky,
         adresa: adresa.then(|| "http://x/z.m3u8".to_string()),
         kanalov: Some(2),
+        vynutene: false,
+        charakteristiky: None,
     }
 }
 

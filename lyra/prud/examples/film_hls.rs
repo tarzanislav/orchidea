@@ -22,14 +22,27 @@
 //! súboru).
 //! `<čo>`: `zvuk` (predvolené – inicializácia a segmenty zvukových vydaní), `segmenty` (aj obraz), `vsetko` (aj
 //! zoznamy).
+//!
+//! **H450 – titulky HLS** (`--titulky <posun_ms>`): server pridá do hlavného zoznamu dve vydania
+//! `EXT-X-MEDIA:TYPE=SUBTITLES` (skupina `tit`, každému variantu `SUBTITLES="tit"`) a vygeneruje ich obsah:
+//! - `cs` – mediálny zoznam so 6 segmentmi WebVTT po 2 s, v hlavičke `X-TIMESTAMP-MAP=LOCAL:<posun>,MPEGTS:<PTS
+//!   začiatku filmu>` (značka v čase WebVTT `posun` = začiatok obrazu), značka `i` v čase WebVTT
+//!   `posun + 1000 + 2000·i` ms (film 1 + 2i s); značka cez hranicu segmentov 0 a 1 je v oboch (RFC 8216 §3.5);
+//! - `en` – jeden súbor WebVTT bez zoznamu a bez mapy, značky v čase filmu 1,5 + 2i s.
+//!
+//! PTS začiatku filmu server pozná až po otvorení obrazu (ako skutočný server, ktorý ho má z kódovania); titulky sa
+//! sťahujú až na voľbu. Program zvolí `cs`, počas čítania paketov dáva vláknu titulkov polohu a nakoniec porovná čas
+//! každej značky na osi kontajnera s očakávaným (začiatok obrazu + čas filmu); potom to isté pre `en`. Do
+//! `VYSLEDOK` pridá `titulky_ponuknutych= titulky_cs= titulky_en= titulky_odchylka_ms= titulky_chyby=`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lyra_prud::{KontajnerVoVlakne, VolbaZvuku, VolbyHls, VolbyVlakna};
+use lyra_prud::{KontajnerVoVlakne, VolbaTitulkovHls, VolbaZvuku, VolbyHls, VolbyVlakna};
 use orchidea_media::hls::{HranicaObrazu, HraniceFilmu};
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania, vystup_zvuku};
@@ -39,6 +52,81 @@ use orchidea_media::{BlokZvuku, Kodek, RozlozenieKanalov, VolbyZvuku, VzorkyZvuk
 
 const KOREN: &str = "/movie/meno/heslo/";
 const PO_PRESMEROVANI: &str = "/cdn/token123/";
+
+/// H450: posun mapy titulkov (ms, `LOCAL`); `-1` = titulky vypnuté.
+static POSUN_TITULKOV: AtomicI64 = AtomicI64::new(-1);
+/// H450: PTS začiatku obrazu (90 kHz) pre `X-TIMESTAMP-MAP`; `u64::MAX` = ešte nie je (titulky sa ešte nesťahujú).
+static ZACIATOK_90K: AtomicU64 = AtomicU64::new(u64::MAX);
+/// H450: segmentov titulkov `cs` (po 2 s) a značiek súboru `en`.
+const SEGMENTOV_TITULKOV: u64 = 6;
+
+/// H450: čas WebVTT `hh:mm:ss.ttt`.
+fn cas_vtt(ms: u64) -> String {
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// H450: hlavný zoznam s vydaniami titulkov (pred prvým `EXT-X-STREAM-INF`, variantom skupina `tit`).
+fn s_titulkami(hlavny: &str) -> String {
+    let mut v = String::new();
+    let mut pridane = false;
+    for r in hlavny.lines() {
+        if r.starts_with("#EXT-X-STREAM-INF:") {
+            if !pridane {
+                v += "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"tit\",NAME=\"Čeština\",LANGUAGE=\"cze\",AUTOSELECT=YES,\
+                      URI=\"tit/cs.m3u8\"\n";
+                v += "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"tit\",NAME=\"English\",LANGUAGE=\"en\",\
+                      URI=\"tit/en.vtt\"\n";
+                pridane = true;
+            }
+            v += &format!("{r},SUBTITLES=\"tit\"\n");
+        } else {
+            v += r;
+            v += "\n";
+        }
+    }
+    v
+}
+
+/// H450: vygenerovaný súbor titulkov (`tit/…`); `None` = nie je (alebo PTS začiatku ešte nie je známy).
+fn subor_titulkov(meno: &str) -> Option<Vec<u8>> {
+    let posun = u64::try_from(POSUN_TITULKOV.load(Ordering::Relaxed)).ok()?;
+    let zaciatok = ZACIATOK_90K.load(Ordering::Relaxed);
+    if zaciatok == u64::MAX {
+        return None;
+    }
+    let t = match meno {
+        "tit/cs.m3u8" => {
+            let mut t = String::from(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+            );
+            for k in 0..SEGMENTOV_TITULKOV {
+                t += &format!("#EXTINF:2.000,\ncs{k}.vtt\n");
+            }
+            t + "#EXT-X-ENDLIST\n"
+        }
+        "tit/en.vtt" => {
+            let mut t = String::from("WEBVTT\n\n");
+            for i in 0..SEGMENTOV_TITULKOV {
+                t += &format!("{} --> {}\nLine {i}\n\n", cas_vtt(1500 + 2000 * i), cas_vtt(2000 + 2000 * i));
+            }
+            t
+        }
+        m => {
+            let k: u64 = m.strip_prefix("tit/cs")?.strip_suffix(".vtt")?.parse().ok()?;
+            let mut t = format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:{},MPEGTS:{zaciatok}\n\n", cas_vtt(posun));
+            t += &format!(
+                "{} --> {}\nVeta {k}\n\n",
+                cas_vtt(posun + 1000 + 2000 * k),
+                cas_vtt(posun + 1800 + 2000 * k)
+            );
+            if k <= 1 {
+                t += &format!("{} --> {}\nCez hranicu\n\n", cas_vtt(posun + 1900), cas_vtt(posun + 2300));
+            }
+            t
+        }
+    };
+    Some(t.into_bytes())
+}
 
 /// A Fable 206: ako server odpovie na GET bez poľa `Range`.
 #[derive(Clone, Copy, PartialEq)]
@@ -148,9 +236,21 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
             write!(s, "HTTP/1.1 302 Found\r\nLocation: {kam}\r\nContent-Length: 0\r\n\r\n")
         } else {
             let meno = cesta.strip_prefix(KOREN).or_else(|| cesta.strip_prefix(PO_PRESMEROVANI));
-            let subor = meno
-                .filter(|m| !m.split('/').any(|c| c == ".."))
-                .and_then(|m| std::fs::read(priecinok.join(m)).ok());
+            let titulky = POSUN_TITULKOV.load(Ordering::Relaxed) >= 0;
+            let subor = meno.filter(|m| !m.split('/').any(|c| c == "..")).and_then(|m| {
+                if titulky && m.starts_with("tit/") {
+                    return subor_titulkov(m);
+                }
+                let d = std::fs::read(priecinok.join(m)).ok()?;
+                // H450: hlavný zoznam s vydaniami titulkov
+                match String::from_utf8(d) {
+                    Ok(t) if titulky && t.contains("#EXT-X-STREAM-INF:") => {
+                        Some(s_titulkami(&t).into_bytes())
+                    }
+                    Ok(t) => Some(t.into_bytes()),
+                    Err(e) => Some(e.into_bytes()),
+                }
+            });
             let rezim = if meno.is_some_and(|m| srv.plati(m)) { srv.rezim } else { Rezim206::Nie };
             // `cast<k>`: aj na požiadavku s `Range` najviac `k` bajtov
             let strop = match rezim {
@@ -247,6 +347,7 @@ struct Otvoreny {
     riadky: Vec<String>,
     /// H451: všetky riadky záznamu HLS aj po otvorení
     vsetky: Arc<Mutex<Vec<String>>>,
+    titulky: Arc<VolbaTitulkovHls>,
 }
 
 fn otvor(adresa: &str, jazyky: &[String], vlakno: VolbyVlakna) -> Result<Otvoreny, String> {
@@ -271,7 +372,10 @@ fn otvor(adresa: &str, jazyky: &[String], vlakno: VolbyVlakna) -> Result<Otvoren
     let volba = VolbaZvuku::s_poradim(None, &u.vyber.poradie_jazykov);
     let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
     let r = riadky.clone();
+    // H450: titulky HLS – prvá požiadavka hneď po voľbe (v prehrávači až po odklade)
+    let titulky = VolbaTitulkovHls::s_odkladom(Duration::ZERO);
     let volby = VolbyHls {
+        titulky: Some(titulky.clone()),
         hlasenie: Some(Arc::new(move |t: &str| r.lock().expect("riadky").push(t.into()))),
         film: Some(HraniceFilmu {
             obraz: vec![
@@ -297,7 +401,32 @@ fn otvor(adresa: &str, jazyky: &[String], vlakno: VolbyVlakna) -> Result<Otvoren
     };
     let vsetky = riadky.clone();
     let riadky = riadky.lock().expect("riadky").clone();
-    Ok(Otvoreny { k, volba, riadky, vsetky })
+    Ok(Otvoreny { k, volba, riadky, vsetky, titulky })
+}
+
+/// H450: čaká na udalosti titulkov (najviac 10 s, kým nepríde `n`) a vráti najväčšiu odchýlku (ms) času značiek od
+/// očakávaného (`ocakavane(i)` = čas filmu značky `i` v ms; značka cez hranicu v `cs` sa počíta zvlášť) a počet.
+fn over_titulky(
+    t: &VolbaTitulkovHls,
+    zaciatok_ns: i64,
+    n: usize,
+    ocakavane: &dyn Fn(&str) -> Option<i64>,
+) -> (usize, i64) {
+    let mut u = Vec::new();
+    let od = Instant::now();
+    while u.len() < n && od.elapsed() < Duration::from_secs(10) {
+        u.extend(t.nove_udalosti());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut odchylka = 0i64;
+    for x in &u {
+        let ms = match ocakavane(&x.text()) {
+            Some(ms) => ms,
+            None => return (u.len(), i64::MAX),
+        };
+        odchylka = odchylka.max((x.od_ns - zaciatok_ns - ms * 1_000_000).abs() / 1_000_000);
+    }
+    (u.len(), odchylka)
 }
 
 fn main() {
@@ -309,6 +438,7 @@ fn main() {
         std::process::exit(2);
     };
     let mut jazyky = vec!["cs".to_string(), "sk".into(), "en".into(), "povodny".into()];
+    let mut titulky = false;
     let mut srv =
         Server { presmeruj: false, rezim: Rezim206::Nie, co: Co206::Zvuk, oneskorenie_ms: 0, tok_kbps: 0 };
     let mut plan: Vec<(u64, usize)> = Vec::new();
@@ -317,6 +447,11 @@ fn main() {
     while let Some(x) = a.next() {
         match x.as_str() {
             "--presmeruj" => srv.presmeruj = true,
+            "--titulky" => {
+                let posun: i64 = a.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                POSUN_TITULKOV.store(posun.max(0), Ordering::Relaxed);
+                titulky = true;
+            }
             // H451: `--siet <ms>:<kb/s>` – oneskorenie odpovede a tok linky
             "--siet" => {
                 let h = a.next().unwrap_or_default();
@@ -406,6 +541,13 @@ fn main() {
     for r in &o.riadky {
         println!("{r}");
     }
+    // H450: server pozná PTS začiatku obrazu; titulky cs zvolené od začiatku
+    let zaciatok_ns = o.k.zaciatok_ns().unwrap_or(0);
+    if titulky {
+        ZACIATOK_90K.store((zaciatok_ns.max(0) as u128 * 9 / 100_000) as u64, Ordering::Relaxed);
+        o.titulky.vyber(Some(0));
+        o.titulky.poloha(zaciatok_ns);
+    }
     let stopy = o.k.stopy().to_vec();
     let zvuk = stopy.iter().position(|s| s.druh == DruhStopy::Zvuk);
     let obraz = stopy.iter().position(|s| s.druh == DruhStopy::Video);
@@ -427,6 +569,9 @@ fn main() {
                 if Some(p.stopa) == obraz {
                     paketov_obrazu += 1;
                     prvy_obraz = prvy_obraz.or(cas);
+                    if let (true, Some(ms)) = (titulky, cas) {
+                        o.titulky.poloha(ms * 1_000_000);
+                    }
                 } else if Some(p.stopa) == zvuk {
                     paketov_zvuku += 1;
                     prvy_zvuk = prvy_zvuk.or(cas);
@@ -460,6 +605,32 @@ fn main() {
             }
         }
     }
+    // H450: časovanie titulkov voči obrazu (os kontajnera): cs s mapou, potom en jeden súbor
+    let titulky_vysledok = if titulky {
+        let ponuknutych = o.titulky.vydania().len();
+        o.titulky.poloha(zaciatok_ns);
+        let cs = |t: &str| -> Option<i64> {
+            if t == "Cez hranicu" {
+                return Some(1900);
+            }
+            Some(1000 + 2000 * t.strip_prefix("Veta ")?.parse::<i64>().ok()?)
+        };
+        let (n_cs, o_cs) = over_titulky(&o.titulky, zaciatok_ns, SEGMENTOV_TITULKOV as usize + 1, &cs);
+        o.titulky.vyber(Some(1));
+        let en =
+            |t: &str| -> Option<i64> { Some(1500 + 2000 * t.strip_prefix("Line ")?.parse::<i64>().ok()?) };
+        let (n_en, o_en) = over_titulky(&o.titulky, zaciatok_ns, SEGMENTOV_TITULKOV as usize, &en);
+        let st = o.titulky.statistika();
+        println!("{}", st.riadok());
+        format!(
+            " titulky_ponuknutych={ponuknutych} titulky_cs={n_cs} titulky_en={n_en} titulky_odchylka_ms={} \
+             titulky_chyby={}",
+            o_cs.max(o_en),
+            st.chyby
+        )
+    } else {
+        String::new()
+    };
     let z = zvuk.map(|i| &stopy[i]);
     let pocty = *pocty.lock().expect("počty");
     let vyber = o.volba.vyber();
@@ -469,7 +640,7 @@ fn main() {
         "VYSLEDOK otvorene=ano hra={} vyber={} vybrate={} jazyk={} dovod={} neotvorenych={} segmenty={} kodek={} \
          frekvencia={} kanalov={} dekoder={} paketov_obrazu={paketov_obrazu} paketov_zvuku={paketov_zvuku} \
          ramcov={ramcov} chyb={chyb} spicka={spicka:.3} prvy_obraz_ms={} prvy_zvuk_ms={} chyba_jadra={} \
-         chyba_vydania={} chyba={} odpovedi_200={} odpovedi_206_bez_range={} odpovedi_206_s_range={}",
+         chyba_vydania={} chyba={} odpovedi_200={} odpovedi_206_bez_range={} odpovedi_206_s_range={}{titulky_vysledok}",
         if hra { "ano" } else { "nie" },
         vyber.as_ref().map_or("-", |v| v.druh.slovo()),
         vyber.as_ref().and_then(|v| v.poradie).map_or("-".to_string(), |i| (i + 1).to_string()),

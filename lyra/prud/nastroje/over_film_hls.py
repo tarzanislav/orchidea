@@ -37,6 +37,9 @@ je plná (`film_hls --prepni`), zo servera s oneskorením 150 ms na odpoveď a l
 prepína medzi vydaniami (aj AAC ↔ E-AC-3 výmenou dekodéra a raz po prečítaní celého filmu). Každé prepnutie musí
 skončiť `hotovo` do 2 s, zvuk po ňom dekódovať bez chyby a obraz sa nesmie zaseknúť.
 
+H450: titulky HLS – tie isté filmy (ts, fmp4) s vydaniami titulkov WebVTT od servera (`film_hls --titulky`): čas
+každej značky na osi kontajnera musí sedieť s obrazom (mapa `X-TIMESTAMP-MAP` s posunom aj jeden súbor bez mapy).
+
 Použitie: over_film_hls.py <program film_hls> <pracovný priečinok>
 """
 
@@ -189,7 +192,7 @@ def kanaly_aac(kde, pocet):
 
 
 def skus(meno, kde, hlavny="master.m3u8", navyse=(), kodek="AAC", dekoder="48000Hz/2k", segmenty=None,
-         s_206=False):
+         s_206=False, titulky=False):
     r = subprocess.run([PROGRAM, kde, hlavny, *navyse], capture_output=True, text=True, timeout=300)
     vysledok = next((x for x in r.stdout.split("\n") if x.startswith("VYSLEDOK ")), "")
     p = dict(x.split("=", 1) for x in vysledok.split()[1:] if "=" in x)
@@ -219,6 +222,11 @@ def skus(meno, kde, hlavny="master.m3u8", navyse=(), kodek="AAC", dekoder="48000
         zle.append("bez času")
     if p.get("chyba", "-") != "-":
         zle.append("chyba čítania")
+    # H450: titulky HLS – obe vydania ponúknuté, všetky značky (cs 7 so značkou cez hranicu raz, en 6) presne
+    # v čase obrazu (odchýlka do 1 ms), bez chyby
+    if titulky and (p.get("titulky_ponuknutych") != "2" or p.get("titulky_cs") != "7" or p.get("titulky_en") != "6"
+                    or int(p.get("titulky_odchylka_ms", "999999")) > 1 or p.get("titulky_chyby") != "0"):
+        zle.append("titulky HLS")
     print(f"{'ZLE' if zle else 'OK '} {meno:28s} {vysledok or r.stderr.strip()[-200:]}")
     if zle:
         CHYBY.append(f"{meno}: {', '.join(zle)}")
@@ -322,6 +330,14 @@ def main():
                 continue
             skus(f"{tvar} 206 {rezim} +302", c(tvar), navyse=["--206", rezim, "--presmeruj"], segmenty=seg,
                  s_206=True)
+
+    # H450: titulky HLS (vydania WebVTT, ktoré pridá server `film_hls --titulky <posun ms>`): segmenty
+    # s X-TIMESTAMP-MAP s posunom LOCAL a jeden súbor bez mapy – časovanie voči obrazu MPEG-TS aj fMP4
+    for tvar, seg in [("ts", "ts"), ("fmp4", "fmp4")]:
+        for posun in ["0", "5000"]:
+            skus(f"{tvar} titulky posun {posun}", c(tvar), navyse=["--titulky", posun], segmenty=seg, titulky=True)
+        skus(f"{tvar} titulky +302", c(tvar), navyse=["--titulky", "3000", "--presmeruj"], segmenty=seg,
+             titulky=True)
 
     # kanály AAC podľa konfigurácie dekodéra, nie podľa záznamu vzorky MP4 (`channelcount` = 2)
     for pocet in [1, 6]:
