@@ -2032,7 +2032,7 @@ fn zvukove_vydanie(v: &Vydanie) -> ZvukoveVydanie {
 
 /// **A Fable 206:** počty odpovedí 206 na požiadavky bez `Range` do riadka záznamu – `<n>×: celé <a>, bez
 /// Content-Range <b>, po častiach <c>, od iného bajtu <d>, dočítaní <e>` ([`crate::http::Pocty206`]); `None` = server
-/// to nerobil.
+/// to nerobil. H448: na konci `, celé podľa obsahu <f>` a `, ignoruje Range <g>`, len keď nie sú 0.
 pub fn riadok_206(p: &crate::http::Pocty206) -> Option<String> {
     (p.spolu() > 0 || p.docitani > 0).then(|| {
         format!(
@@ -2043,8 +2043,21 @@ pub fn riadok_206(p: &crate::http::Pocty206) -> Option<String> {
             p.casti,
             p.od_ineho,
             p.docitani
-        )
+        ) + &navyse_206(p)
     })
+}
+
+/// H448: počty prijatia celého tela podľa obsahu a serverov, ktoré `Range` ignorujú (len nenulové – riadok bez nich
+/// ostáva ako pred H448).
+fn navyse_206(p: &crate::http::Pocty206) -> String {
+    let mut r = String::new();
+    if p.obsah > 0 {
+        r += &format!(", celé podľa obsahu {}", p.obsah);
+    }
+    if p.ignoruje > 0 {
+        r += &format!(", ignoruje Range {}", p.ignoruje);
+    }
+    r
 }
 
 fn hlas_text(volby: &VolbyHls, riadok: &str) {

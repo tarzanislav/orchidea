@@ -32,6 +32,12 @@
 //! je, je chyba (na požiadavku bez `Range` sa prijme tak, ako prišiel – server skladá odpoveď z väčšieho súboru
 //! a hlási jeho rozsah). Počty takých odpovedí: [`pocty_206`] (riadok záznamu v [`crate::hls`]).
 //!
+//! **H448 – „virtuálny súbor“** (\[F\] X96 25. 12., obraz 95cba41: `… server odpovedal 206 s iným úsekom (od 0 po
+//! 902 namiesto od 903)`): server dá celé telo adresy so stavom 206 a `Content-Range: bytes 0-(n−1)/<väčší celok>`
+//! a `Range` ignoruje. Malé telo, ktoré je celou postupnosťou boxov MP4 ([`cele_boxy_mp4`]), sa prijme hneď; inak
+//! keď prvé dočítanie dostane úsek končiaci pred žiadaným bajtom (alebo 200 s tou istou dĺžkou), stiahnuté telo je
+//! celý zdroj ([`Docitanie`]). Počty `obsah` a `ignoruje` v [`Pocty206`].
+//!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
 use std::io::Read;
@@ -387,13 +393,27 @@ impl KlientHttp {
         }
         match koniec {
             Some(k) if koniec_casti < k => {
+                // H448: malé telo od bajtu 0 bez `Range` – je to celý zdroj („virtuálny súbor“)?
+                let mut telo: Box<dyn Read + Send> = Box::new(telo);
+                let mut po_kuskoch = po_kuskoch;
+                if bez_range && u.od == 0 && koniec_casti <= NAJVIAC_NAHLAD {
+                    let (nahlad, chyba) = nacitaj_nahlad(&mut telo, koniec_casti);
+                    if chyba.is_none() && nahlad.len() as u64 == koniec_casti && cele_boxy_mp4(&nahlad) {
+                        zapocitaj_206(|p| p.obsah += 1);
+                        return Ok(Box::new(std::io::Cursor::new(nahlad)));
+                    }
+                    // telo je celé v pamäti (spojenie sa už vrátilo do bazéna); chyba čítania príde po prečítaných
+                    // bajtoch, ako by prišla z tela
+                    telo = Box::new(std::io::Cursor::new(nahlad).chain(ChybaCitania(chyba)));
+                    po_kuskoch = false;
+                }
                 if bez_range {
                     zapocitaj_206(|p| p.casti += 1);
                 }
                 Ok(Box::new(Docitanie {
                     klient: KlientHttp { opakovani, ..self.kopia() },
                     url: url.clone(),
-                    telo: Some(Box::new(telo)),
+                    telo: Some(telo),
                     po_kuskoch,
                     poz: od,
                     koniec_casti,
@@ -414,6 +434,87 @@ impl KlientHttp {
             }
         }
     }
+}
+
+/// **H448:** najdlhší prvý úsek 206 bez `Range`, ktorý sa pred dočítaním prečíta do pamäti a posúdi
+/// ([`cele_boxy_mp4`]) – inicializácia fMP4 má stovky bajtov až desiatky kB, segment zvuku desiatky až stovky kB.
+const NAJVIAC_NAHLAD: u64 = 1 << 20;
+
+/// **H448:** prečíta telo (najviac `n` + 1 bajtov – telo po kúskoch tak dočíta aj záverečný kúsok a spojenie sa
+/// vráti do bazéna). Chyba čítania sa vráti zvlášť s tým, čo prišlo pred ňou.
+fn nacitaj_nahlad(telo: &mut dyn Read, n: u64) -> (Vec<u8>, Option<std::io::Error>) {
+    let mut v = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
+    let mut t = telo.take(n.saturating_add(1));
+    let mut kus = [0u8; 16 << 10];
+    loop {
+        match t.read(&mut kus) {
+            Ok(0) => return (v, None),
+            Ok(k) => v.extend_from_slice(&kus[..k]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return (v, Some(e)),
+        }
+    }
+}
+
+/// **H448:** čitateľ, ktorý vráti jednu chybu (odloženú chybu čítania tela – [`nacitaj_nahlad`]), inak koniec.
+struct ChybaCitania(Option<std::io::Error>);
+
+impl Read for ChybaCitania {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.take() {
+            Some(e) => Err(e),
+            None => Ok(0),
+        }
+    }
+}
+
+/// **H448 – telo je celá postupnosť boxov ISO BMFF na najvyššej úrovni** (ISO/IEC 14496-12 §4.2): prvý box
+/// `ftyp`, `styp`, `moof`, `sidx` alebo `moov`; každá veľkosť ≥ 8 (≥ 16 pri 64-bitovej, `size` = 1); `size` = 0
+/// („po koniec súboru“) len pri poslednom boxe; veľkosti presne pokrývajú celé telo.
+///
+/// \[F\] X96 25. 12. (obraz 95cba41): server IPTV dal inicializáciu zvukového vydania (903 a 862 B – `ftyp` + `moov`)
+/// so stavom 206 a `Content-Range: bytes 0-902/<väčší celok>` a na dočítanie s `Range: bytes=903-…` poslal znova
+/// `0-902` – telo bolo celý zdroj tejto adresy, celok v `Content-Range` patrí väčšiemu súboru. Začiatok zdroja,
+/// ktorý server naozaj dáva po častiach, sa s hranicou boxu zhoduje len náhodou (časti majú pevnú dĺžku).
+/// MPEG-TS sa takto neposudzuje: každý začiatok segmentu TS rezaný po 188 B by vyzeral ako celý (skrátený segment
+/// by prešiel potichu) – tam pomôže až [`Docitanie`] (server `Range` ignoruje).
+fn cele_boxy_mp4(d: &[u8]) -> bool {
+    const PRVE: [&[u8; 4]; 5] = [b"ftyp", b"styp", b"moof", b"sidx", b"moov"];
+    if d.len() < 8 || !PRVE.iter().any(|t| d[4..8] == t[..]) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < d.len() {
+        let Some(h) = d.get(i..i + 8) else { return false };
+        let typ = &h[4..8];
+        if !typ.iter().all(|x| x.is_ascii_alphanumeric() || *x == b' ') {
+            return false;
+        }
+        let v = u64::from(u32::from_be_bytes([h[0], h[1], h[2], h[3]]));
+        let velkost = match v {
+            0 => (d.len() - i) as u64,
+            1 => match d.get(i + 8..i + 16) {
+                Some(b) => {
+                    let mut x = [0u8; 8];
+                    x.copy_from_slice(b);
+                    let x = u64::from_be_bytes(x);
+                    if x < 16 {
+                        return false;
+                    }
+                    x
+                }
+                None => return false,
+            },
+            v if v < 8 => return false,
+            v => v,
+        };
+        let Some(dalsi) = (i as u64).checked_add(velkost) else { return false };
+        if dalsi > d.len() as u64 {
+            return false;
+        }
+        i = dalsi as usize;
+    }
+    true
 }
 
 /// Preskočí `n` bajtov tela (menej = telo skončilo skôr – chyba `UnexpectedEof`).
@@ -443,12 +544,17 @@ pub struct Pocty206 {
     pub od_ineho: u64,
     /// ďalšie požiadavky s `Range` na dočítanie zvyšku (aj pri žiadanom úseku `EXT-X-BYTERANGE`)
     pub docitani: u64,
+    /// H448: len začiatok podľa `Content-Range`, ale telo je celá postupnosť boxov MP4 – prijaté ako celý zdroj
+    /// bez dočítania ([`cele_boxy_mp4`])
+    pub obsah: u64,
+    /// H448: dočítanie dostalo znova začiatok (server `Range` ignoruje) – stiahnuté telo je celý zdroj
+    pub ignoruje: u64,
 }
 
 impl Pocty206 {
     /// Odpovedí 206 bez `Range` spolu.
     pub fn spolu(&self) -> u64 {
-        self.cele + self.bez_pola + self.casti + self.od_ineho
+        self.cele + self.bez_pola + self.casti + self.od_ineho + self.obsah
     }
 
     /// Rozdiel od skoršieho stavu `zaciatok`.
@@ -459,13 +565,23 @@ impl Pocty206 {
             casti: self.casti.saturating_sub(zaciatok.casti),
             od_ineho: self.od_ineho.saturating_sub(zaciatok.od_ineho),
             docitani: self.docitani.saturating_sub(zaciatok.docitani),
+            obsah: self.obsah.saturating_sub(zaciatok.obsah),
+            ignoruje: self.ignoruje.saturating_sub(zaciatok.ignoruje),
         }
     }
 }
 
 thread_local! {
     static POCTY_206: std::cell::Cell<Pocty206> = const {
-        std::cell::Cell::new(Pocty206 { cele: 0, bez_pola: 0, casti: 0, od_ineho: 0, docitani: 0 })
+        std::cell::Cell::new(Pocty206 {
+            cele: 0,
+            bez_pola: 0,
+            casti: 0,
+            od_ineho: 0,
+            docitani: 0,
+            obsah: 0,
+            ignoruje: 0,
+        })
     };
 }
 
@@ -566,6 +682,13 @@ impl Docitanie {
                 preskoc(&mut telo, self.poz - u.od)?;
                 self.koniec_casti = u.po.saturating_add(1);
             }
+            // H448: prvé dočítanie dostalo úsek, ktorý končí pred polohou (\[F\] X96 25. 12.: znova `0-902`) –
+            // server `Range` ignoruje a iné telo pre túto adresu nemá: stiahnuté telo je celý zdroj
+            (206, Some(u)) if self.casti == 1 && u.po < self.poz => {
+                zapocitaj_206(|p| p.ignoruje += 1);
+                self.koniec = self.poz;
+                return Ok(());
+            }
             (206, Some(u)) => {
                 return Err(chyba_docitania(format!(
                     "sieť: server odpovedal 206 s iným úsekom (od {} po {} namiesto od {})",
@@ -574,6 +697,16 @@ impl Docitanie {
             }
             // bez `Content-Range`: žiadaný úsek
             (206, None) => self.koniec_casti = self.koniec,
+            // H448: prvé dočítanie, server `Range` nevzal a dal znova to isté telo (dĺžka = čo už prešlo) – celý zdroj
+            (200, _)
+                if self.casti == 1
+                    && o.hlavicka.pole("content-length").and_then(|d| d.trim().parse::<u64>().ok())
+                        == Some(self.poz) =>
+            {
+                zapocitaj_206(|p| p.ignoruje += 1);
+                self.koniec = self.poz;
+                return Ok(());
+            }
             // server `Range` nevzal – celý zdroj od 0: preskočiť, čo už prešlo
             (200, _) => {
                 preskoc(&mut telo, self.poz)?;
@@ -715,4 +848,55 @@ fn prijima_rozsahy(h: &http::Hlavicka) -> Option<String> {
     let v = h.pole("accept-ranges")?.trim().to_ascii_lowercase();
     (!v.is_empty() && v.len() <= 16 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
         .then_some(v)
+}
+
+#[cfg(test)]
+mod skusky_h448 {
+    use super::cele_boxy_mp4;
+
+    fn bx(typ: &[u8; 4], obsah: usize) -> Vec<u8> {
+        let mut v = ((8 + obsah) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(typ);
+        v.resize(8 + obsah, 0xAB);
+        v
+    }
+
+    /// H448: celé boxy áno (inicializácia `ftyp` + `moov`, segment `styp`/`moof` + `mdat`, 64-bitová veľkosť,
+    /// `size` = 0 na konci); začiatok rezaný mimo hranice boxu, iný prvý box, text a MPEG-TS nie.
+    #[test]
+    fn h448_cele_boxy_mp4() {
+        let init = [bx(b"ftyp", 20), bx(b"moov", 867)].concat();
+        assert_eq!(init.len(), 903);
+        assert!(cele_boxy_mp4(&init));
+        let seg = [bx(b"styp", 16), bx(b"moof", 300), bx(b"mdat", 30_000)].concat();
+        assert!(cele_boxy_mp4(&seg));
+        assert!(cele_boxy_mp4(&[bx(b"moof", 100), bx(b"mdat", 500)].concat()));
+        // 64-bitová veľkosť mdat a mdat po koniec (size = 0)
+        let mut velky = bx(b"moof", 50);
+        velky.extend_from_slice(&1u32.to_be_bytes());
+        velky.extend_from_slice(b"mdat");
+        velky.extend_from_slice(&(16u64 + 40).to_be_bytes());
+        velky.resize(velky.len() + 40, 1);
+        assert!(cele_boxy_mp4(&velky));
+        let mut do_konca = bx(b"moof", 50);
+        do_konca.extend_from_slice(&[0, 0, 0, 0]);
+        do_konca.extend_from_slice(b"mdat");
+        do_konca.resize(do_konca.len() + 99, 2);
+        assert!(cele_boxy_mp4(&do_konca));
+        // začiatky po častiach – hranica boxu nesedí
+        for k in [7, 8, 64, 700, 1000, seg.len() - 1] {
+            assert!(!cele_boxy_mp4(&seg[..k]), "{k}");
+        }
+        assert!(!cele_boxy_mp4(&init[..902]));
+        // veľkosť < 8 nie
+        let mut zla = bx(b"ftyp", 8);
+        zla.extend_from_slice(&[0, 0, 0, 4]);
+        zla.extend_from_slice(b"moov");
+        assert!(!cele_boxy_mp4(&zla));
+        // iný prvý box, text, MPEG-TS, prázdne
+        assert!(!cele_boxy_mp4(&[bx(b"mdat", 100)].concat()));
+        assert!(!cele_boxy_mp4(b"#EXTM3U\n#EXT-X-VERSION:7\n"));
+        assert!(!cele_boxy_mp4(&[0x47u8; 188 * 4]));
+        assert!(!cele_boxy_mp4(&[]));
+    }
 }

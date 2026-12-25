@@ -17,6 +17,9 @@
 //! `Content-Range`), `hviezda` (`bytes 0-(n−1)/*`), `velke` (jednotka `Bytes`), `cast<k>` (len prvých `k` bajtov,
 //! `bytes 0-(k−1)/n` – zvyšok dá až na požiadavky s `Range`, zakaždým najviac `k` bajtov), `od` (úsek „odinakiaľ“
 //! `bytes 1000-(999+n)/(2000+n)` s celým telom – server skladá odpoveď z väčšieho súboru a hlási jeho rozsah).
+//! **H448** (X96 25. 12., obraz 95cba41): `virtualny` – „virtuálny súbor“: `bytes 0-(n−1)/(n+1000000)` s celým telom
+//! a **aj na požiadavku s `Range` to isté** (server `Range` ignoruje; telo je celý zdroj adresy, celok patrí väčšiemu
+//! súboru).
 //! `<čo>`: `zvuk` (predvolené – inicializácia a segmenty zvukových vydaní), `segmenty` (aj obraz), `vsetko` (aj
 //! zoznamy).
 
@@ -47,6 +50,7 @@ enum Rezim206 {
     Velke,
     Cast(usize),
     Od,
+    Virtualny,
 }
 
 /// A Fable 206: ktorým súborom platí [`Rezim206`].
@@ -123,6 +127,18 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
                 _ => usize::MAX,
             };
             match (subor, rozsah) {
+                // H448: virtuálny súbor – na `Range` aj bez neho ten istý úsek od 0 s väčším celkom
+                (Some(d), r) if rezim == Rezim206::Virtualny && !d.is_empty() => {
+                    let n = d.len();
+                    pocty.lock().expect("počty")[if r.is_some() { 2 } else { 1 }] += 1;
+                    write!(
+                        s,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {n}\r\n\r\n",
+                        n - 1,
+                        n + 1_000_000
+                    )
+                    .and_then(|_| s.write_all(&d))
+                }
                 (Some(d), Some((od, po))) if od < d.len() => {
                     let po = po.unwrap_or(d.len() - 1).min(d.len() - 1).min(od.saturating_add(strop - 1));
                     pocty.lock().expect("počty")[2] += 1;
@@ -147,7 +163,7 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
                         Rezim206::Od => {
                             (format!("Content-Range: bytes 1000-{}/{}\r\n", 999 + n, 2000 + n), &d[..])
                         }
-                        Rezim206::Bez | Rezim206::Nie => (String::new(), &d[..]),
+                        Rezim206::Bez | Rezim206::Nie | Rezim206::Virtualny => (String::new(), &d[..]),
                     };
                     pocty.lock().expect("počty")[1] += 1;
                     write!(s, "HTTP/1.1 206 Partial Content\r\n{pole}Content-Length: {}\r\n\r\n", telo.len())
@@ -276,6 +292,7 @@ fn main() {
                     "hviezda" => Rezim206::Hviezda,
                     "velke" => Rezim206::Velke,
                     "od" => Rezim206::Od,
+                    "virtualny" => Rezim206::Virtualny,
                     r => match r.strip_prefix("cast").and_then(|k| k.parse().ok()) {
                         Some(k) => Rezim206::Cast(k),
                         None => {

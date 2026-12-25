@@ -1076,6 +1076,9 @@ mod h446 {
         Od,
         /// 206, len prvých `k` bajtov (`bytes 0-(k−1)/n`); aj na požiadavku s `Range` najviac `k` bajtov
         Cast(usize),
+        /// H448: „virtuálny súbor“ – `bytes 0-(n−1)/(n+1000000)` s celým telom, aj na požiadavku s `Range` (server
+        /// `Range` ignoruje; \[F\] X96 25. 12., obraz 95cba41)
+        Virtualny,
     }
 
     /// Odpoveď servera na súbor `d` podľa [`Ako`] a poľa `Range` požiadavky.
@@ -1086,6 +1089,9 @@ mod h446 {
             _ => usize::MAX,
         };
         match (rozsah, ako) {
+            (_, Ako::Virtualny) => {
+                (206, format!("Content-Range: bytes 0-{}/{}\r\n", n - 1, n + 1_000_000), d.to_vec())
+            }
             (Some((od, _)), _) if od >= n => (416, format!("Content-Range: bytes */{n}\r\n"), Vec::new()),
             (Some((od, po)), _) => {
                 let po = po.unwrap_or(n - 1).min(n - 1).min(od.saturating_add(strop - 1));
@@ -1257,6 +1263,55 @@ mod h446 {
                         .any(|r| r.starts_with("HLS: zvukové vydanie 1/2 – server odpovedá 206 aj bez")),
                     "{riadky:?}"
                 );
+            }
+        }
+    }
+
+    /// **H448 – virtuálny súbor** (\[F\] X96 25. 12., obraz 95cba41: `zvukové vydanie 1/4 sa neotvorilo (segmenty
+    /// fmp4): … server odpovedal 206 s iným úsekom (od 0 po 902 namiesto od 903)`): server dá celé telo adresy so
+    /// stavom 206 a `Content-Range: bytes 0-(n−1)/(väčší celok)` a na dočítanie s `Range` znova to isté. fMP4
+    /// (inicializácia aj segmenty – celé boxy): prijaté podľa obsahu bez dočítania; MPEG-TS: po prvom dočítaní
+    /// (server `Range` ignoruje) – stiahnuté telo je celý zdroj. Pakety tie isté ako zo servera, ktorý odpovedá 200.
+    #[test]
+    fn h448_virtualny_subor() {
+        for (obraz_fmp4, tvar, komu) in [
+            (true, Tvar::Fmp4Aac, Komu::Zvuk),
+            (true, Tvar::Fmp4HeAac, Komu::Zvuk),
+            (true, Tvar::Fmp4Eac3, Komu::Zvuk),
+            (true, Tvar::Fmp4Eac3, Komu::Vsetko),
+            (false, Tvar::TsAacPoSiestich, Komu::Vsetko),
+        ] {
+            let (adresa, _) = film_na_serveri(obraz_fmp4, tvar, Ako::Ok, komu);
+            let (vzor, _, _) = prehraj_film(klient(), &adresa);
+            assert!(vzor.paketov_zvuku >= 72 && vzor.paketov_obrazu >= 75, "{vzor:?}");
+            let pred = pocty_206();
+            let (adresa, poziadavky) = film_na_serveri(obraz_fmp4, tvar, Ako::Virtualny, komu);
+            let (p, riadky, volba) = prehraj_film(klient(), &adresa);
+            assert_eq!(p, vzor, "{tvar:?} {komu:?}: {riadky:?}");
+            assert_eq!(volba.neotvorene(), None, "{tvar:?} {komu:?}");
+            assert_eq!(volba.vyber().map(|v| (v.poradie, v.neotvorenych)), Some((Some(1), 0)));
+            let d = pocty_206().od(&pred);
+            let z = poziadavky.lock().unwrap().clone();
+            let s_range = z.iter().filter(|(_, r)| r.is_some()).count() as u64;
+            let riadok = riadky
+                .iter()
+                .find(|r| r.starts_with("HLS: zvukové vydanie 1/2 – server odpovedá 206 aj bez"));
+            let riadok = riadok.unwrap_or_else(|| panic!("{riadky:?}"));
+            if tvar == Tvar::TsAacPoSiestich {
+                // každý zdroj (aj zoznamy) – jedno dočítanie, server ho ignoruje
+                assert!(d.ignoruje > 0 && d.ignoruje == d.docitani && d.docitani == s_range, "{d:?}");
+                assert_eq!(d.casti, d.ignoruje, "{d:?}");
+                assert!(riadok.contains(", ignoruje Range "), "{riadok}");
+            } else {
+                // inicializácia a segmenty fMP4 sú celé boxy – bez jedinej požiadavky s `Range`
+                assert!(d.obsah >= 2, "{d:?}");
+                assert!(riadok.contains(", celé podľa obsahu "), "{riadok}");
+                if komu == Komu::Zvuk {
+                    assert_eq!((d.casti, d.docitani, d.ignoruje, s_range), (0, 0, 0, 0), "{d:?} {z:?}");
+                } else {
+                    // zoznamy (text) sa dočítajú raz a server Range ignoruje
+                    assert_eq!(d.ignoruje, s_range, "{d:?} {z:?}");
+                }
             }
         }
     }
