@@ -9,6 +9,7 @@
 //! - [`ikony`] – vlastné vektorové ikony na jednej mriežke s jednou hrúbkou ťahu,
 //! - [`ikony_aplikacii`] – veľké ikony aplikácií, zdrojov a systému pre domovskú obrazovku TV krabičky,
 //! - [`kreslic`] – kreslenie s vyhladením v mierke 100 % aj 200 % (HiDPI),
+//! - [`napoveda`] – riadok nápovedy na TV: tlačidlá diaľkového ovládača nakreslené ako klávesy a krátky popis,
 //! - [`prvky`] – ovládacie prvky a ich stavy (bežný, pod myšou, stlačený, zameraný, vypnutý),
 //! - [`znak`] – znak ORCHIDEE (logo), tri návrhy kvetu orchidey na výber vlastníkom,
 //! - [`ozdoby`] – H174: vianočné ozdoby (snehový rám, vetvička, sneh šetriča) pre vianočné varianty tém.
@@ -24,6 +25,7 @@ pub mod ikony_pocasia;
 pub mod kontrast;
 pub mod kreslic;
 pub mod miery;
+pub mod napoveda;
 pub mod ozdoby;
 pub mod prvky;
 pub mod prvky_tv;
