@@ -74,8 +74,8 @@ najviac **8 správ**, každá ≤ 4 096 B (limit relé; text ≤ 2 900 B → za�
 - prvý štart, deň od prvého štartu, interval, posledný súhrn, posledná kritická udalosť, kritické správy dnes a nad
   limit, čas nastavení na diaľku;
 - **počítadlá čiernej skrinky všetkých dní od posledného súhrnu** (aspoň posledných 7, najviac 31 – čierna
-  skrinka drží mesiac, H397): teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova a KLÍČA, reštarty,
-  aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu;
+  skrinka drží mesiac, H397): teploty min/max, čas nad 78 °C, poistka, brzda, pády Domova
+  a správcu systému (KLÍČ), reštarty, aktualizácie, chyby prehrávača, výpadky linky, štarty, dĺžka behu;
 - **zhrnutie podrobného merania** od posledného súhrnu (prvých 14 dní): hodinové teploty čipu/DDR (min-max),
   hodiny podľa rýchlosti linky, filmy (počet, ok/chyba, najviac `vynechanych_promile`, prepnutia zvuku – jeden súčet
   za celé obdobie) a každý film (kodek, rozlíšenie, fps, obnova, ‰, prepnutia zvuku, trvanie, výsledok) – **H364:
@@ -92,7 +92,7 @@ od začiatku a od konca obdobia (prvý výskyt poruchy aj posledný stav), v tex
 
 Bez siete sa nový súhrn zaradí namiesto neodoslaného staršieho a pokryje aj jeho obdobie (kým krabička beží).
 
-**Kritická správa** (hneď): pád KLÍČA alebo Domova, zamrznutie (strážny časovač), poistka horúčavy, brzda Stop,
+**Kritická správa** (hneď): pád správcu systému (KLÍČ) alebo Domova, zamrznutie (strážny časovač), poistka horúčavy, brzda Stop,
 riadené vypnutie horúčavou, návrat aktualizácie, odmietnutá alebo zlyhaná aktualizácia, prepnutie sieťového popisu
 X96 (H359), chyba úložiska (`I/O error`, len na čítanie, chyba FAT, zápis čiernej skrinky), opakované zlyhanie
 prehrávania (3× `FILM_CHYBA` za 30 min). Limity: najmenej 10 min medzi správami (udalosti sa medzitým zbierajú

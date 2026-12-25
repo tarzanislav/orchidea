@@ -25,7 +25,7 @@ zvukom, hudbou, pohybom a diskami. Spája ich jedna gramatika a jedno jadro, nie
 
 **ORCHIDEA OS** je vlastný operačný systém pre **TV krabičky X96 Max Plus** a **Raspberry Pi**, ovládaný
 diaľkovým ovládačom. Na krabičke X96 beží z USB kľúča – Android v krabičke ostáva nedotknutý a do jej vnútornej
-pamäte sa nezapisuje nič okrem poradia zavádzania. Návod pre domácnosť: [docs/navod-pouzivatel-cs.md](docs/navod-pouzivatel-cs.md).
+pamäte sa nezapisuje nič okrem poradia zavádzania. Návod pre domácnosť: [po slovensky](docs/navod-pouzivatel-sk.md), [po česky](docs/navod-pouzivatel-cs.md).
 
 | Časť | Čo robí | Balíky |
 |---|---|---|
@@ -80,7 +80,7 @@ cargo run --release -p orchidea-gpu --example vektor      # interpret vs. vektor
 cargo run --release -p orchidea-dlazdice --example dlazdice # dlaždice, história a pyramída náhľadu (4K)
 ```
 
-## ORCHIDEA OS – vlastný systém pre Raspberry Pi, Odroid C4 a TV krabičky (SKLENÍK)
+## ORCHIDEA OS – vlastný systém pre Raspberry Pi, Odroid C4 a TV krabičky
 
 Heslo: **Chladný systém.** Oficiálne jadro Raspberry Pi s vlastným nastavením a nad ním všetko vlastné.
 **Jedna univerzálna karta** štartuje na RPi 1, 2, 3, 4, 5, Zero, Zero W a Zero 2 W – firmvér každého modelu si
@@ -92,25 +92,46 @@ stav so zelenou 32-bitovou kartou je commit `d3dfc9fb`.*
 | Balík | Obsah |
 |---|---|
 | `sklenik/klic` | správca systému (KLÍČ) – prvý proces systému; grafická stavová obrazovka (sk/cs/en), meno zariadenia zo Zapisovača, inventár periférií (SÚPIS) a zapnutie siete; tepelný regulátor (strážca) drží Raspberry Pi chladné aj bez chladiča (cieľ 60 °C, strop 70 °C na RPi 3), ventilátor zapne až vtedy, keď treba |
-| `sklenik/sadic` | **ORCHIDEA Zapisovač** (SADIČ) pre Windows 11: **dvojklik otvorí okno** (obraz → karta → nastavenie → Zapísať), obraz vezme aj priamo zo stiahnutého ZIP; zapíše a overí kartu, pripraví meno, Wi-Fi a jazyk, zálohuje a obnovuje; ponúkne len SD karty a USB disky, nikdy disk so systémom; záložka **Nastavenie krabičky (Setup)** – API tokeny a ďalšie nastavenia na kartu (`API-TOKENY.TXT`) alebo cez domácu sieť do zapnutej krabičky (kód z TV); okno **po česky, slovensky aj anglicky** podľa jazyka Windows, jazyk sa dá prepnúť v hlavičke (zapamätá sa) |
+| `sklenik/sadic` | **ORCHIDEA Zapisovač** (`orchidea-zapisovac.exe`) pre Windows 11: **dvojklik otvorí okno** (obraz → karta → nastavenie → Zapísať), obraz vezme aj priamo zo stiahnutého ZIP; zapíše a overí kartu, pripraví meno, Wi-Fi a jazyk, zálohuje a obnovuje; ponúkne len SD karty a USB disky, nikdy disk so systémom; záložka **Nastavenie krabičky (Setup)** – API tokeny a ďalšie nastavenia na kartu (`API-TOKENY.TXT`) alebo cez domácu sieť do zapnutej krabičky (kód z TV); okno **po česky, slovensky aj anglicky** podľa jazyka Windows, jazyk sa dá prepnúť v hlavičke (zapamätá sa) |
 | `sklenik/karta` | spoločný kód karty: oddiel FAT32 a nastavenie `SKLENIK.TXT` (meno, Wi-Fi, jazyk) – Zapisovač ho zapíše, správca systému prečíta |
 | `sklenik/korene` | zabezpečené spojenie zariadení (KORENE) – sieť ORCHIDEE; zatiaľ vlastná kryptografia X25519 a ChaCha20-Poly1305 overená testovacími vektormi RFC 7748 a RFC 8439 |
 | `pismo` | vlastné ťahové písmo (STONKA) s diakritikou (slovenčina, čeština), ľubovoľná veľkosť, vyhladené kreslenie |
 | `sklenik/jadro.config`, `sklenik/boot` | nastavenie jadra a zavádzania podľa modelu (systém beží z pamäte, karta sa takmer nepoužíva) |
 
-Obraz `sklenik-rpi.img` a `sadic.exe` zostavuje CI. Pri každej zmene sa overí výber jadra a systému za každý
+Obraz systému `orchidea-obraz.img` a program `orchidea-zapisovac.exe` zostavuje CI. Pri každej zmene sa overí výber jadra a systému za každý
 model a karta sa naštartuje v emulovanom RPi Zero, RPi 2 a RPi 3 (jadro pre RPi 5 na procesore Cortex-A76).
 ORCHIDEA OS a ORCHIDEA zdieľajú balíky `zariadenie` a `teplo` (R204) – jeden profil hardvéru a jeden tepelný model.
 Prvý oddiel karty má od 4. 12. 2026 1 GiB (A19; staršie karty s 256 MiB sa nemenia); obraz končí za posledným
 použitým klastrom – voľné klastre sa na kartu nezapisujú, karta musí mať aspoň 2 GB.
 
-Najjednoduchšie: stiahnuť `sklenik-rpi` a `sadic-windows-x64`, spustiť `sadic.exe` dvojklikom a stlačiť Zapísať.
+Najjednoduchšie: stiahnuť obraz `orchidea-obraz.zip` (vydanie
+[obraz-skusobny](https://github.com/tarzanislav/orchidea/releases/tag/obraz-skusobny) alebo posledné stabilné
+[obraz-…](https://github.com/tarzanislav/orchidea/releases/latest)) a program z artefaktu CI
+`orchidea-zapisovac-windows`, spustiť `orchidea-zapisovac.exe` dvojklikom a stlačiť Zapísať.
 V termináli:
 
 ```
-sadic zoznam                                        # disky, na ktoré sa smie zapisovať
-sadic zapis sklenik-rpi.zip 3 meno=pi1 wifi=Domov wifi_heslo=… jazyk=sk
+orchidea-zapisovac zoznam                           # disky, na ktoré sa smie zapisovať
+orchidea-zapisovac zapis orchidea-obraz.zip 3 meno=pi1 wifi=Domov wifi_heslo=… jazyk=sk
 ```
+
+### Mená balíkov na stiahnutie (A H442, od 25. 12. 2026)
+
+Všetko, čo si človek stiahne z GitHubu, má predponu `orchidea-` a slovenské slovo. Vnútorné mená v kóde
+(priečinky `sklenik/…`, balíky Rust, cieľ `sadic`) sa nemenia.
+
+| Čo to je | Artefakt CI / súbor vo vydaní | Staré meno |
+|---|---|---|
+| obraz systému ORCHIDEA OS (karta, USB kľúč) | artefakt `orchidea-obraz` (`obraz/orchidea-obraz.img`), vo vydaniach `orchidea-obraz.zip` | predtým `sklenik-rpi`, `sklenik-rpi.zip` |
+| obraz s hybridom (Debian) | `orchidea-obraz-hybrid` | predtým `sklenik-rpi-hybrid` |
+| obraz pre Tanix TX68 (Allwinner) | `orchidea-obraz-allwinner` | predtým `sklenik-allwinner` |
+| ORCHIDEA Zapisovač + Zápis obrazu + zberač meraní | `orchidea-zapisovac-windows` (`orchidea-zapisovac.exe`, `orchidea-zapis.exe`, `orchidea-zberac.exe`) | predtým `sadic-windows-x64` (`sadic.exe`) |
+| ORCHIDEA Zápis obrazu (jednoduchý zapisovač) | `orchidea-zapis-windows` | predtým `zapis-obrazu-windows-x64` |
+| aktualizácia systému krabičiek (medzi úlohami CI) | `orchidea-aktualizacia-aarch64` | predtým `aktualizacia-klic-aarch64` |
+
+Vydania, ktoré sťahujú krabičky a zberač meraní samy, ostávajú pod pôvodnými značkami a menami súborov
+(`aktualizacia-klic` s `aktualizacia-klic-aarch64.tar.gz`, `aktualizacia-zberac` s
+`aktualizacia-zberac-windows.tar.gz`) – inak by ich krabičky v domácnostiach nenašli.
 
 ## Kópie repozitára
 

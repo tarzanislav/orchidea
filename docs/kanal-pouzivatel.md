@@ -20,8 +20,9 @@ vydať verziu s novým kľúčom).
 
 ## Ako vydať
 
-1. Vyber verziu, ktorá **už beží bez chýb na krabičkách vlastníka** (balík `klic-aarch64` z vydania
-   `aktualizacia-klic`: stiahni `aktualizacia-klic-aarch64.tar.gz` a rozbaľ – vznikne priečinok `klic-aarch64`).
+1. Vyber verziu, ktorá **už beží bez chýb na krabičkách vlastníka** (balík aktualizácie systému `klic-aarch64`
+   z vydania `aktualizacia-klic` – technické mená, podľa ktorých ho sťahujú krabičky, sa nemenia: stiahni
+   `aktualizacia-klic-aarch64.tar.gz` a rozbaľ – vznikne priečinok `klic-aarch64`).
 2. Na svojom počítači:
    `orchidea-zberac --kanal-vydanie <cesta k kanal-pouzivatel-tajny.txt> <priečinok klic-aarch64> <výstupný priečinok>`
    Nástroj overí balík (BLAKE3 každého súboru), zapíše `stav-pouzivatel.txt`, podpis `stav-pouzivatel.podpis`
@@ -46,7 +47,7 @@ po 24 h odkladov teplom aj nad ním pri vypnutom obraze, nikdy nad stropom 82 °
 **3 dňoch čakania** kedykoľvek mimo filmu. Reštartuje sa **len keď sa nepozerá** (televízor v pohotovosti alebo
 vypnutý obraz, alebo noc 3–5 h; vždy bez filmu a 10 min bez klávesu). Nová verzia je na skúške: potvrdí ju posudok
 zdravia a 15 min behu, inak (H356: **4 pokusy**, pád, nezdravá) sa krabička sama vráti na poslednú potvrdenú
-verziu alebo KLÍČ z karty a **túto verziu už nikdy nenainštaluje**. Jadro, popis hardvéru ani U-Boot sa touto
+verziu alebo správcu systému (KLÍČ) z karty a **túto verziu už nikdy nenainštaluje**. Jadro, popis hardvéru ani U-Boot sa touto
 cestou nemenia.
 
 **Pokus (H356):** ráta sa len **teplý reštart** – pád, strážny časovač, reštart skúšky bez potvrdenia – a zlý
@@ -103,7 +104,7 @@ Na 02 (obraz u používateľa) pridaj do `SKLENIK.TXT` riadok `kanal_pouzivatel=
    `beží … potvrdená` predošlá verzia a `zlyhane=<verzia>` v `stav.txt`. Táto verzia sa už nikdy nenainštaluje.
 5. **Vytiahnutie prúdu pri zápise:** v okne zápisu (10 min po vypnutí TV) vytiahni napájanie počas sťahovania alebo
    zápisu (`verzia … overená a na karte` ešte nie je v denníku). Po zapnutí: 02 štartuje z poslednej potvrdenej
-   verzie alebo KLÍČA z karty, napoly zapísaný priečinok sa pri ďalšom zápise zmaže a verzia sa stiahne znova.
+   verzie alebo správcu systému z karty, napoly zapísaný priečinok sa pri ďalšom zápise zmaže a verzia sa stiahne znova.
    Navyše: vytiahni prúd **počas skúšky** (do 15 min po reštarte) – po zapnutí riadok
    `predošlý štart … skončil vypnutím prúdu – pokus sa neráta` (ak ho nevidíš a namiesto toho `pokus 2`, záznamník
    pádov na 02 vypnutie prúdu nerozlíši – zapíš to do správy; platia aj tak 4 pokusy).
@@ -153,15 +154,17 @@ Krabička 02 (X96) s obrazom u používateľa si sama stiahne novú verziu zo sk
 **A – vydanie (počítač, asi 10 minút)**
 
 1. **Balík novej verzie.** Na stránke behu zostavenia (odkaz dá vlákno A) celkom dole v časti „Artifacts“ klikni na
-   `aktualizacia-klic-aarch64`. Stiahnutý súbor `aktualizacia-klic-aarch64.zip` rozbaľ (pravé tlačidlo →
-   „Extrahovať všetko“). Vnútri je priečinok **`klic-aarch64`** (v ňom `popis.txt`, `init`, `usr`).
+   `orchidea-aktualizacia-aarch64` (behy pred 25. 12. 2026: `aktualizacia-klic-aarch64`). Stiahnutý súbor
+   `orchidea-aktualizacia-aarch64.zip` rozbaľ (pravé tlačidlo → „Extrahovať všetko“). Vnútri je priečinok
+   **`klic-aarch64`** (v ňom `popis.txt`, `init`, `usr`) – je to technické meno balíka aktualizácie systému,
+   krabička ho hľadá presne pod týmto menom, preto sa nemení.
 2. **Príkazový riadok.** V Prieskumníkovi otvor priečinok, kde je `orchidea-zberac.exe` (priečinok meraní), klikni
    do riadku s cestou, napíš `cmd` a stlač Enter.
 3. **Kontrola programu.** Napíš `start /wait "" orchidea-zberac.exe --kanal-vydanie` a Enter. Má sa vypísať riadok
    `použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska]`.
    Ak sa nevypíše (alebo v ňom chýba `[stabilny|skuska]`), program je starý – napíš to vláknu A a nepokračuj.
 4. **Podpis.** Jeden riadok (cesty uprav podľa seba; úvodzovky nechaj):
-   `start /wait "" orchidea-zberac.exe --kanal-vydanie "<priečinok kľúčov>\kanal-pouzivatel-tajny.txt" "%USERPROFILE%\Downloads\aktualizacia-klic-aarch64\klic-aarch64" "%USERPROFILE%\Downloads\kanal-skuska" skuska`
+   `start /wait "" orchidea-zberac.exe --kanal-vydanie "<priečinok kľúčov>\kanal-pouzivatel-tajny.txt" "%USERPROFILE%\Downloads\orchidea-aktualizacia-aarch64\klic-aarch64" "%USERPROFILE%\Downloads\kanal-skuska" skuska`
    Na konci má byť: `vydanie kanála pouzivatel-skuska pripravené v …: verzia … (16 súborov + stav-pouzivatel.txt +
    stav-pouzivatel.podpis) – nahraj ho do vydania so značkou pouzivatel-skuska`. V priečinku `kanal-skuska` je potom
    toľko súborov, koľko hovorí riadok, a dva navyše (stav a podpis) – pri balíku s 16 súbormi spolu 18.
@@ -259,7 +262,7 @@ so SHA-256 zhodným s údajom API a značky `pouzivatel-skuska` aj `pouzivatel-s
 Stav kanála môže niesť aj **podpísané nastavenia** (`nastav <kľúč>=<hodnota>`, `nastavenia_cas=<s>`) – frekvencia
 hlásení, limity kritických správ, podrobné meranie, téma relé. Krabička ich prijme len z overeného podpisu, z bieleho
 zoznamu a v medziach a len novšie ako uložené – **aj keď stav nenesie novú verziu** (stav len s nastaveniami nemá
-riadok `druh=` → „nič nové“, nič sa nesťahuje). Staršie KLÍČE (H350) tieto riadky preskočia.
+riadok `druh=` → „nič nové“, nič sa nesťahuje). Staršie verzie správcu systému (H350) tieto riadky preskočia.
 
 - `orchidea-zberac --kanal-nastavenia <tajný súbor> <súbor nastavení> <výstup> [stabilny|skuska]` – balík zo
   staršieho `stav-pouzivatel.txt` vo výstupe ostane, nahradia sa len nastavenia; nahraj `stav-pouzivatel.txt` a
@@ -273,5 +276,5 @@ Kľúče, medze a postup: `docs/hlasenia-pouzivatel.md`.
 - **Zastaviť kanál:** zmaž `stav-pouzivatel.txt` (alebo celé vydanie) – krabičky ďalej nerobia nič.
 - **Zlá verzia:** krabička sa vráti sama (skúška R264). Staršiu verziu **nemožno vydať znova** (krabička berie len
   novší čas zostavenia) – oprava = nové zostavenie (napr. revert v `main`) a nové vydanie podľa bodov 1–3.
-- **Na krabičke ručne:** zmazanie priečinka `aktualizacia` na spúšťacom USB kľúči = beží KLÍČ zapísaný Zapisovačom.
+- **Na krabičke ručne:** zmazanie priečinka `aktualizacia` na spúšťacom USB kľúči = beží správca systému (KLÍČ) zapísaný Zapisovačom.
 - **Vypnúť na jednej krabičke:** riadok `aktualizacie_pouzivatel=nie` v `SKLENIK.TXT` (Zapisovač ho nemení).
