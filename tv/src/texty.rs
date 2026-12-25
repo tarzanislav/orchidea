@@ -770,6 +770,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.kalendar.sk", "Slovenská + česká", "Slovenské + české", "Slovak + Czech"),
     ("nastavenia.kalendar.ziadny", "Nezobrazovat", "Nezobrazovať", "Do not show"),
     ("nastavenia.format", "Formát", "Formát", "Format"),
+    // H420: rozloženie klávesnice (USB aj obrazovková) – zoznam povolených, prepína Alt + Shift a kláves 🌐
+    ("nastavenia.klavesnica", "Rozložení klávesnice", "Rozloženie klávesnice", "Keyboard layout"),
+    ("nastavenia.klavesnica.sk", "slovenské", "slovenské", "Slovak"),
+    ("nastavenia.klavesnica.cz", "české", "české", "Czech"),
+    ("nastavenia.klavesnica.en", "anglické", "anglické", "English"),
     ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
     ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
     // H49: ostrosť rozhrania pri 4K

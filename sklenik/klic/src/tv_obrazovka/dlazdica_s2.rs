@@ -84,7 +84,7 @@ pub(super) fn relacia_oznamu(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&z.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -107,7 +107,7 @@ pub(super) fn relacia_oznamu(
         match prijate {
             Err(_) | Ok(Vstup::Koniec) => return true,
             Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 if let Some(&k) = kluce_vstupu(&x, false, None).first()
                     && z.kluc(k)
                 {

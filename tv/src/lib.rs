@@ -20,6 +20,7 @@ pub mod domov;
 pub mod doplnky;
 pub mod ikony_pocasia;
 pub mod iptv;
+pub mod klavesnica;
 pub mod kreslenie;
 pub mod lave_menu;
 pub mod nastavenia;

@@ -14765,7 +14765,6 @@ const OKNO_ZNAKU: Duration = Duration::from_secs(1);
 pub struct VstupZnakov {
     posledna: Option<(u8, Instant)>,
     index: usize,
-    shift: bool,
 }
 
 impl VstupZnakov {
@@ -14787,38 +14786,59 @@ impl VstupZnakov {
         von
     }
 
-    /// Kláves USB klávesnice (kód Linuxu, len stlačenie) → kláves poľa. Shift (42, 54) platí pre najbližší
-    /// kláves – KLÍČ pustenia neposiela, ale Shift sa stláča tesne pred znakom.
-    pub fn klaves(&mut self, kod: u16) -> Option<orchidea_tv::Kluc> {
+    /// Kláves USB klávesnice (kód Linuxu, stlačenie) so stavom modifikátorov pred ním (`m` – bity
+    /// `orchidea_lokalizacia::klavesnica::Modifikatory`, posiela ho KLÍČ) → klávesy poľa; `None` = kláves pole
+    /// nepozná (tlačidlo ovládača IR – vybaví ho volajúci ako mimo písania).
+    ///
+    /// **H420:** znak podľa zvoleného rozloženia (SK, CZ, EN – spoločný stav s obrazovkovou klávesnicou
+    /// `orchidea_tv::klavesnica`): Shift, Caps Lock, AltGr, mŕtve klávesy (ˇ + c = č; znamienko čaká – `Some(vec![])`),
+    /// ľavý Alt + ľavý Shift prepne rozloženie ([`Kluc::Rozlozenie`](orchidea_tv::Kluc::Rozlozenie) – obrazovka
+    /// prekreslí klávesnicu). Desatinný kláves klávesnice čísel píše vždy bodku (adresy IP), Enter = OK, Esc = Späť,
+    /// Backspace = zmazať, šípky, Home / End, Page Up / Down ako doteraz.
+    pub fn klaves(&mut self, kod: u16, m: u8) -> Option<Vec<orchidea_tv::Kluc>> {
+        use orchidea_lokalizacia::klavesnica::{Akcia, Modifikatory, Udalost, kody};
         use orchidea_tv::Kluc;
         self.posledna = None;
-        if kod == 42 || kod == 54 {
-            self.shift = true;
-            return None;
+        let m = Modifikatory(m);
+        // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
+        if matches!(kod, 125 | 126 | 172) {
+            return Some(vec![Kluc::Domov]);
         }
-        let shift = std::mem::take(&mut self.shift);
-        Some(match kod {
-            14 => Kluc::Zmaz,                                           // KEY_BACKSPACE
-            28 | 96 => Kluc::Ok,                                        // KEY_ENTER, KEY_KPENTER
-            1 => Kluc::Spat,                                            // KEY_ESC
-            103 => Kluc::Hore,                                          // KEY_UP
-            108 => Kluc::Dole,                                          // KEY_DOWN
-            105 => Kluc::Vlavo,                                         // KEY_LEFT
-            106 => Kluc::Vpravo,                                        // KEY_RIGHT
-            71..=73 => Kluc::Znak(char::from(b'7' + (kod - 71) as u8)), // KEY_KP7 … KEY_KP9
-            75..=77 => Kluc::Znak(char::from(b'4' + (kod - 75) as u8)), // KEY_KP4 … KEY_KP6
-            79..=81 => Kluc::Znak(char::from(b'1' + (kod - 79) as u8)), // KEY_KP1 … KEY_KP3
-            82 => Kluc::Znak('0'),                                      // KEY_KP0
-            83 => Kluc::Znak('.'),                                      // KEY_KPDOT
-            74 => Kluc::Znak('-'),                                      // KEY_KPMINUS
-            98 => Kluc::Znak('/'),                                      // KEY_KPSLASH
-            // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE;
-            // KEY_HOME, KEY_END = prvá / posledná položka
-            125 | 126 | 172 => Kluc::Domov,
-            102 => Kluc::Zaciatok,
-            107 => Kluc::Koniec,
-            // rovnaká tabuľka ako R424 (rozloženie US), naopak
-            _ => Kluc::Znak((' '..='~').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, shift)))?),
+        // adresy servera a IP sa píšu s bodkou aj na slovenskej a českej klávesnici čísel
+        if kod == kody::KPDOT {
+            return Some(vec![Kluc::Znak('.')]);
+        }
+        let jazyk = orchidea_tv::texty::Jazyk::default();
+        Some(match orchidea_tv::klavesnica::stlac(kod, m, jazyk) {
+            Some(Udalost::Znak(c)) => vec![Kluc::Znak(c)],
+            Some(Udalost::DvaZnaky(a, b)) => vec![Kluc::Znak(a), Kluc::Znak(b)],
+            Some(Udalost::Mrtvy(_)) => Vec::new(),
+            Some(Udalost::PrepniRozlozenie(_)) => vec![Kluc::Rozlozenie],
+            Some(Udalost::Akcia(a)) => vec![match a {
+                Akcia::Backspace => Kluc::Zmaz,
+                Akcia::Enter => Kluc::Ok,
+                Akcia::Esc => Kluc::Spat,
+                Akcia::Hore => Kluc::Hore,
+                Akcia::Dole => Kluc::Dole,
+                Akcia::Vlavo => Kluc::Vlavo,
+                Akcia::Vpravo => Kluc::Vpravo,
+                Akcia::Home => Kluc::Zaciatok,
+                Akcia::End => Kluc::Koniec,
+                Akcia::StranaHore => Kluc::StranaHore,
+                Akcia::StranaDole => Kluc::StranaDole,
+                // Tab a Delete pole nepozná – ako doteraz nič
+                Akcia::Tab | Akcia::TabSpat | Akcia::Delete => return Some(Vec::new()),
+            }],
+            // modifikátor, Caps Lock, Ctrl + písmeno – nič; iný kód (tlačidlo ovládača IR) vybaví volajúci
+            None if Modifikatory::je_modifikator(kod)
+                || m.ma(Modifikatory::CTRL_L | Modifikatory::CTRL_R) =>
+            {
+                Vec::new()
+            }
+            None if (kody::K1..=kody::SLASH).contains(&kod) || kod == kody::SPACE || kod == kody::K102ND => {
+                Vec::new()
+            }
+            None => return None,
         })
     }
 }
@@ -15629,28 +15649,41 @@ mod skusky {
         assert_eq!(z.cislica(3, ms(2300)), vec![Znak('3')]);
         assert_eq!(z.cislica(0, ms(2400)), vec![Znak('0')]);
         assert_eq!(z.cislica(0, ms(2500)), vec![Znak('0')]);
-        // USB klávesnica: písmená, číslice, Shift + ; = ':', / . - ; Backspace, Enter; Shift len pre jeden kláves
+        // USB klávesnica (H420: anglické rozloženie; stav modifikátorov posiela KLÍČ s každým stlačením): písmená,
+        // číslice, Shift + ; = ':', / . - ; Backspace, Enter
+        orchidea_tv::klavesnica::nastav_povolene(
+            &[orchidea_lokalizacia::klavesnica::Rozlozenie::En],
+            orchidea_tv::texty::Jazyk::En,
+        );
         let mut z = VstupZnakov::default();
-        let napis = |z: &mut VstupZnakov, kody: &[u16]| -> Vec<Kluc> {
-            kody.iter().filter_map(|&k| z.klaves(k)).collect()
+        let napis = |z: &mut VstupZnakov, kody: &[(u16, u8)]| -> Vec<Kluc> {
+            kody.iter().filter_map(|&(k, m)| z.klaves(k, m)).flatten().collect()
         };
+        let bez = |k: &[u16]| k.iter().map(|&k| (k, 0)).collect::<Vec<_>>();
         // h t t p s Shift+; / / 1 0 . 0 KP. 5 Shift+; 8 0 9 6
-        let v =
-            napis(&mut z, &[35, 20, 20, 25, 31, 42, 39, 53, 53, 2, 11, 52, 11, 83, 6, 54, 39, 9, 11, 10, 7]);
+        let mut kody = bez(&[35, 20, 20, 25, 31]);
+        kody.extend([(42, 0), (39, 1)]);
+        kody.extend(bez(&[53, 53, 2, 11, 52, 11, 83, 6]));
+        kody.extend([(54, 0), (39, 2)]);
+        kody.extend(bez(&[9, 11, 10, 7]));
+        let v = napis(&mut z, &kody);
         let text: String = v.iter().map(|k| if let Znak(c) = k { *c } else { '?' }).collect();
         assert_eq!(text, "https://10.0.5:8096");
-        assert_eq!(napis(&mut z, &[39]), vec![], "bez Shift ';' adresa nepotrebuje – tabuľka R424 ho nemá");
-        assert_eq!(napis(&mut z, &[14, 28, 1]), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
+        assert_eq!(napis(&mut z, &[(39, 0)]), vec![Znak(';')]);
+        assert_eq!(napis(&mut z, &bez(&[14, 28, 1])), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
         // H41: Home / End ako v `ovladac::z_klavesu`; Domov = Windows a Home Page
         assert_eq!(
-            napis(&mut z, &[102, 107, 125, 126, 172]),
+            napis(&mut z, &bez(&[102, 107, 125, 126, 172])),
             vec![Kluc::Zaciatok, Kluc::Koniec, Kluc::Domov, Kluc::Domov, Kluc::Domov]
         );
         assert_eq!(
-            napis(&mut z, &[42, 30, 30]),
+            napis(&mut z, &[(42, 0), (30, 1), (30, 0)]),
             vec![Znak('A'), Znak('a')],
-            "Shift platí len pre jeden kláves"
+            "Shift platí, kým je držaný (stav od KLÍČA)"
         );
+        // kód, ktorý pole nepozná (tlačidlo ovládača IR), vybaví volajúci
+        assert_eq!(z.klaves(0x160, 0), None, "KEY_OK");
+        orchidea_tv::klavesnica::zabudni();
     }
 
     /// Telo, ktoré pri každom čítaní posunie umelé hodiny podľa toku (b/s).

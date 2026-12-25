@@ -951,8 +951,9 @@ pub struct DavkaVstupu {
     pub cinnost: bool,
     /// R185: počet stlačení (opakovanie pri držaní sa nepočíta)
     pub stlacene: u32,
-    /// A8: klávesy `KEY_*` – (kód, `true` = opakovanie pri podržaní, H35); najviac 32
-    pub klavesy: Vec<(u16, bool)>,
+    /// A8: klávesy `KEY_*` – (kód, `true` = opakovanie pri podržaní, H35, **H420:** stav modifikátorov pred
+    /// stlačením – `orchidea_lokalizacia::klavesnica::Modifikatory`); najviac 32
+    pub klavesy: Vec<(u16, bool, u8)>,
     /// H27: najdlhšie čakanie stlačenia v jadre (ms)
     pub cakanie: Option<u64>,
     /// H70: stlačenia z prijímača IR, ktoré jadro zlúčilo s držaním (sú aj v `klavesy` ako stlačenia) – volajúci
@@ -1031,7 +1032,11 @@ impl DavkaVstupu {
                                 self.stlacene += 1;
                             }
                             if self.klavesy.len() < 32 {
-                                self.klavesy.push((k, false));
+                                self.klavesy.push((
+                                    k,
+                                    false,
+                                    MODIFIKATORY.load(std::sync::atomic::Ordering::Relaxed),
+                                ));
                             }
                             self.zlucene.push(k);
                         }
@@ -1060,9 +1065,8 @@ impl DavkaVstupu {
                     _ => {}
                 }
             }
-            // A (6. 12. 2026): stav Shift a Caps Lock cez všetky dávky – Domov dostáva len stlačenia, preto KLÍČ
-            // pri držanom Shifte zopakuje Shift pred každým ďalším znakom (vlastník: SHIFT + viac veľkých písmen)
-            modifikatory_klavesnice(kod, hodnota);
+            // H420: stav modifikátorov (Shift, Ctrl, Alt, AltGr, Caps Lock) cez všetky dávky – ide so stlačením
+            let pred = modifikatory_klavesnice(kod, hodnota);
             // H73: pustené +, − alebo stlmiť – koniec podržania hlasitosti na zbernici CEC
             if hodnota == 0 && matches!(kod, 113..=115) {
                 PUSTENA_HLASITOST.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1075,16 +1079,16 @@ impl DavkaVstupu {
                         self.stlacene += 1;
                     }
                     if self.klavesy.len() < 32 {
-                        self.klavesy.push((kod, false));
+                        self.klavesy.push((kod, false, pred));
                     }
                     if let Some(ms) = cakanie_udalosti(u, teraz) {
                         self.cakanie = Some(self.cakanie.map_or(ms, |c| c.max(ms)));
                     }
                 }
-                2 if self.klavesy.len() < 32 => self.klavesy.push((kod, true)),
+                2 if self.klavesy.len() < 32 => self.klavesy.push((kod, true, pred)),
                 // H35: kláves pustený v tej istej dávke – jeho čakajúce opakovania už neplatia (zoznam by po
                 // pustení ešte bežal)
-                0 => self.klavesy.retain(|&(k, opakovanie)| !(opakovanie && k == kod)),
+                0 => self.klavesy.retain(|&(k, opakovanie, _)| !(opakovanie && k == kod)),
                 _ => {}
             }
         }
@@ -1100,39 +1104,24 @@ pub fn vezmi_pustenie_hlasitosti() -> bool {
     PUSTENA_HLASITOST.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A (6. 12. 2026): počet držaných Shiftov (ľavý, pravý) a Caps Lock – cez všetky dávky a zariadenia.
-static SHIFT_DOLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static CAPS_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// **H420:** stav modifikátorov klávesnice (Shift, Ctrl, Alt, AltGr) a Caps Lock cez všetky dávky a zariadenia
+/// (`orchidea_lokalizacia::klavesnica::Modifikatory`). Ide Domovu s každým stlačením (`KLAVES <kód> <stav>`) –
+/// Domov podľa neho a podľa zvoleného rozloženia (SK, CZ, EN) preloží kláves na znak. Predtým (A, 6. 12.) KLÍČ
+/// pred každým znakom zopakoval Shift; pustenie Domov nepoznal, AltGr ani mŕtve klávesy nešli.
+static MODIFIKATORY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// A (6. 12. 2026): KEY_LEFTSHIFT 42, KEY_RIGHTSHIFT 54 (stlačenie 1 / pustenie 0), KEY_CAPSLOCK 58 (prepne pri
-/// stlačení).
-fn modifikatory_klavesnice(kod: u16, hodnota: i32) {
+/// **H420:** zmena stavu modifikátorov udalosťou `EV_KEY`; vráti stav **pred** ňou (ten ide so stlačením).
+fn modifikatory_klavesnice(kod: u16, hodnota: i32) -> u8 {
+    use orchidea_lokalizacia::klavesnica::Modifikatory;
     use std::sync::atomic::Ordering::Relaxed;
-    match (kod, hodnota) {
-        (42 | 54, 1) => {
-            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_add(1).min(2)));
-        }
-        (42 | 54, 0) => {
-            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
-        }
-        (58, 1) => {
-            CAPS_LOCK.fetch_xor(true, Relaxed);
-        }
-        _ => {}
-    }
-}
-
-/// A (6. 12. 2026): má sa pred kláves `kod` poslať Domovu Shift? Pri držanom Shifte pred každým ďalším klávesom
-/// (okrem samotných modifikátorov), pri Caps Lock pred písmenami (bez Shiftu).
-pub fn shift_pred_klavesom(kod: u16) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    shift_pred(kod, SHIFT_DOLE.load(Relaxed) > 0, CAPS_LOCK.load(Relaxed))
-}
-
-fn shift_pred(kod: u16, shift: bool, caps: bool) -> bool {
-    let modifikator = matches!(kod, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126);
-    let pismeno = matches!(kod, 16..=25 | 30..=38 | 44..=50);
-    !modifikator && (if pismeno { shift != caps } else { shift })
+    let mut pred = 0;
+    let _ = MODIFIKATORY.fetch_update(Relaxed, Relaxed, |m| {
+        pred = m;
+        let mut n = Modifikatory(m);
+        n.udalost(kod, hodnota);
+        Some(n.0)
+    });
+    pred
 }
 
 /// H27: ako dlho čakala udalosť vstupu (`struct input_event` – čas v sekundách a mikrosekundách veľkosti `usize`)
@@ -1839,20 +1828,13 @@ pub fn uvolni_modul(meno: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod skusky {
-    /// A (6. 12. 2026): držaný Shift platí pre všetky ďalšie znaky, Caps Lock pre písmená.
-    #[test]
-    fn shift_pre_viac_znakov() {
-        assert!(shift_pred(30, true, false), "A s držaným Shiftom");
-        assert!(shift_pred(3, true, false), "@ (Shift+2)");
-        assert!(!shift_pred(30, false, false));
-        assert!(shift_pred(30, false, true), "Caps Lock – veľké písmeno");
-        assert!(!shift_pred(30, true, true), "Caps Lock + Shift – malé");
-        assert!(!shift_pred(3, false, true), "Caps Lock nemení číslice");
-        assert!(!shift_pred(42, true, false), "samotný Shift nie");
-    }
-
     use super::*;
     use std::time::Duration;
+
+    /// **H420:** klávesy dávky bez stavu modifikátorov (ten je spoločný pre celý proces – iné skúšky ho menia).
+    fn kl(v: &[(u16, bool, u8)]) -> Vec<(u16, bool)> {
+        v.iter().map(|&(k, o, _)| (k, o)).collect()
+    }
 
     /// **H236** (skúška 12. 12. na 02 X96 Max Plus: odpojenie HDMI zachytené, pripojenie nie): zmena výstupu obrazu
     /// počas utíchania dávky udalostí jadra sa nezahodí – pripojenie televízora (`HOTPLUG=1` za inou udalosťou
@@ -1961,7 +1943,7 @@ mod skusky {
         for b in [ram_nec(0, Some(108)), ram_nec(120, None), ram_nec(350, None), pustenie(585, 108)] {
             d.pridaj_ir(&b, teraz, &mut ir);
         }
-        assert_eq!(d.klavesy, vec![(108, false), (108, false)], "dve stlačenia");
+        assert_eq!(kl(&d.klavesy), vec![(108, false), (108, false)], "dve stlačenia");
         assert_eq!((d.stlacene, d.zlucene.clone()), (2, vec![108]));
         // dávky môžu prísť po jednej (KLÍČ číta, keď príde rám)
         let mut ir = StavIr::default();
@@ -1969,7 +1951,7 @@ mod skusky {
         for b in [ram_nec(0, Some(108)), ram_nec(60, None), ram_nec(350, None), pustenie(585, 108)] {
             let mut d = DavkaVstupu::default();
             d.pridaj_ir(&b, teraz, &mut ir);
-            spolu.extend(d.klavesy);
+            spolu.extend(kl(&d.klavesy));
         }
         assert_eq!(spolu, vec![(108, false), (108, false)]);
         // držanie 1 s: kódy opakovania každých 108 ms, opakovania jadra (EV_KEY 2) – jedno stlačenie
@@ -1988,7 +1970,7 @@ mod skusky {
         }
         d.pridaj_ir(&pustenie(t + 235, 108), teraz, &mut ir);
         assert_eq!(d.stlacene, 1, "{:?}", d.klavesy);
-        assert!(d.zlucene.is_empty() && d.klavesy.iter().skip(1).all(|&(k, o)| k == 108 && o));
+        assert!(d.zlucene.is_empty() && d.klavesy.iter().skip(1).all(|&(k, o, _)| k == 108 && o));
         // ▼ a hneď ▶: jadro pustí ▼ a pošle nové stlačenie ▶ – nič navyše
         let mut ir = StavIr::default();
         let mut d = DavkaVstupu::default();
@@ -1996,7 +1978,7 @@ mod skusky {
         b.extend(udalost_ms(300, 1, 108, 0));
         b.extend(ram_nec(300, Some(106)));
         d.pridaj_ir(&b, teraz, &mut ir);
-        assert_eq!(d.klavesy, vec![(108, false), (106, false)]);
+        assert_eq!(kl(&d.klavesy), vec![(108, false), (106, false)]);
         assert!(d.zlucene.is_empty());
         // kód po pustení (jadro ho už nedrží) – nič
         let mut d = DavkaVstupu::default();
@@ -2008,11 +1990,11 @@ mod skusky {
         let mut d = DavkaVstupu::default();
         d.pridaj_ir(&ram_nec(0, Some(102)), teraz, &mut ir);
         d.pridaj_ir(&pustenie(300, 102), teraz, &mut ir);
-        assert_eq!(d.klavesy, vec![(172, false)]);
+        assert_eq!(kl(&d.klavesy), vec![(172, false)]);
         assert_eq!(ir, StavIr { drzany: None, posledny_kod_us: ir.posledny_kod_us, kandidat: false });
         let mut d = DavkaVstupu::default();
         d.pridaj(&ram_nec(0, Some(102)), teraz);
-        assert_eq!(d.klavesy, vec![(102, false)]);
+        assert_eq!(kl(&d.klavesy), vec![(102, false)]);
         // H73: rýchle dvojité − ovládača X96 (KEY_VOLUMEDOWN 114) – dva kroky hlasitosti, ale do R185 (5× tlačidlo =
         // reštart linky HDMI) sa nepočíta ani zlúčené stlačenie (bez pustenia – príznak pustenia hlasitosti je
         // spoločný a skúšky bežia súbežne)
@@ -2021,8 +2003,57 @@ mod skusky {
         for b in [ram_nec(0, Some(114)), ram_nec(120, None), ram_nec(350, None)] {
             d.pridaj_ir(&b, teraz, &mut ir);
         }
-        assert_eq!(d.klavesy, vec![(114, false), (114, false)]);
+        assert_eq!(kl(&d.klavesy), vec![(114, false), (114, false)]);
         assert_eq!((d.stlacene, d.zlucene.clone(), d.cinnost), (0, vec![114], true));
+    }
+
+    /// **H420:** stav modifikátorov ide s každým stlačením – stav **pred** ním, aj keď je Shift stlačený, písmeno
+    /// a pustenie Shiftu v jednej dávke (rýchle písanie); pustenie platí pre ďalší kláves; Caps Lock sa prepne
+    /// pri stlačení a ostane do ďalšieho. Jediná skúška, ktorá stav (spoločný pre proces) mení – na konci je 0.
+    #[test]
+    fn h420_modifikatory_so_stlacenim() {
+        use orchidea_lokalizacia::klavesnica::Modifikatory as M;
+        let n = size_of::<usize>();
+        let udalost = |kod: u16, hodnota: i32| {
+            let mut u = vec![0u8; 2 * n + 8];
+            u[2 * n..2 * n + 2].copy_from_slice(&1u16.to_ne_bytes());
+            u[2 * n + 2..2 * n + 4].copy_from_slice(&kod.to_ne_bytes());
+            u[2 * n + 4..].copy_from_slice(&hodnota.to_ne_bytes());
+            u
+        };
+        let teraz = Duration::from_secs(1000);
+        // Shift, A, Shift pustený, B – v jednej dávke; potom AltGr + V, Caps Lock, A, Caps Lock
+        let mut buf = Vec::new();
+        for (k, h) in
+            [(42, 1), (30, 1), (30, 0), (42, 0), (48, 1), (48, 0), (100, 1), (47, 1), (47, 2), (100, 0)]
+        {
+            buf.extend(udalost(k, h));
+        }
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&buf, teraz);
+        assert_eq!(
+            d.klavesy,
+            vec![
+                (42, false, 0),
+                (30, false, M::SHIFT_L),
+                (48, false, 0),
+                (100, false, 0),
+                (47, false, M::ALTGR),
+                (47, true, M::ALTGR),
+            ],
+            "stav pred stlačením"
+        );
+        let mut buf = Vec::new();
+        for (k, h) in [(58, 1), (58, 0), (30, 1), (30, 0), (58, 1), (58, 0), (30, 1)] {
+            buf.extend(udalost(k, h));
+        }
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&buf, teraz);
+        assert_eq!(
+            d.klavesy,
+            vec![(58, false, 0), (30, false, M::CAPS), (58, false, M::CAPS), (30, false, 0)]
+        );
+        assert_eq!(MODIFIKATORY.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// H35: opakovanie pri podržaní (`EV_KEY` hodnota 2) sa už nezahadzuje – ide ďalej označené; pustenie v tej istej
@@ -2046,12 +2077,13 @@ mod skusky {
         }
         let mut d = DavkaVstupu::default();
         d.pridaj(&buf, teraz);
+        assert_eq!(kl(&d.klavesy), vec![(108, false), (108, true), (108, true)]);
         assert_eq!(
             d,
             DavkaVstupu {
                 cinnost: true,
                 stlacene: 1,
-                klavesy: vec![(108, false), (108, true), (108, true)],
+                klavesy: d.klavesy.clone(),
                 cakanie: Some(0),
                 zlucene: Vec::new(),
                 hdmi: false,
@@ -2068,7 +2100,7 @@ mod skusky {
         }
         let mut d = DavkaVstupu::default();
         d.pridaj(&buf, teraz);
-        assert_eq!((d.stlacene, d.klavesy, d.cakanie), (0, vec![(103, true)], None));
+        assert_eq!((d.stlacene, kl(&d.klavesy), d.cakanie), (0, vec![(103, true)], None));
         // H73: hlasitosť – stlačenia idú ďalej, ale R185 ich nepočíta; pustenie sa zapamätá
         let _ = vezmi_pustenie_hlasitosti();
         let mut buf = Vec::new();
@@ -2078,7 +2110,7 @@ mod skusky {
         let mut d = DavkaVstupu::default();
         d.pridaj(&buf, teraz);
         assert_eq!(
-            (d.stlacene, d.klavesy),
+            (d.stlacene, kl(&d.klavesy)),
             (1, vec![(114, false), (115, false), (113, false), (108, false)])
         );
         assert!(vezmi_pustenie_hlasitosti());

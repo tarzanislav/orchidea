@@ -143,8 +143,10 @@ mod stav_krabicky;
 enum Vstup {
     /// tlačidlo CEC
     Tlacidlo(Tlacidlo),
-    /// kláves vstupného zariadenia (kód Linuxu) – R436: pri písaní adresy servera znak, inak tlačidlo
-    Klaves(u16),
+    /// kláves vstupného zariadenia (kód Linuxu) – R436: pri písaní adresy servera znak, inak tlačidlo; **H420:** so
+    /// stavom modifikátorov pred stlačením (`orchidea_lokalizacia::klavesnica::Modifikatory` – Shift, AltGr, Caps
+    /// Lock …), podľa ktorého sa pri písaní kláves preloží na znak zvoleného rozloženia
+    Klaves(u16, u8),
     S3(crate::s3::SpravaS3),
     /// I4 (F): správa z vlákna IPTV
     Iptv(crate::iptv::SpravaIptv),
@@ -303,8 +305,15 @@ pub fn kluc_domova(t: Tlacidlo) -> Option<Kluc> {
 /// H41: písmeno z USB klávesnice mimo písania (rozloženie US, tabuľka R424) → `Kluc::Znak` – skok na písmeno
 /// v zoznamoch (`tv::zoznam`). `ovladac::z_klavesu` písmená nepozná – bez tohto sa zahodili (postreh vlastníka
 /// 6. 12. 13:39: skok vo výbere mesta Počasia nefungoval).
+///
+/// **H420:** písmeno podľa zvoleného rozloženia klávesnice (na slovenskej a českej Z a Y vymenené), len a – z.
 fn pismeno_klavesu(kod: u16) -> Option<Kluc> {
-    ('a'..='z').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, false))).map(Kluc::Znak)
+    use orchidea_lokalizacia::klavesnica::Symbol;
+    let r = orchidea_tv::klavesnica::rozlozenie(orchidea_tv::texty::Jazyk::default());
+    match r.klaves(kod)?.zakladny {
+        Symbol::Znak(c) if c.is_ascii_lowercase() => Some(Kluc::Znak(c)),
+        _ => None,
+    }
 }
 
 /// Kláves klávesnice alebo IR mimo písania → kláves obrazovky: tlačidlo ovládača, inak písmeno (skok v zozname).
@@ -319,7 +328,15 @@ fn kluc_klavesu(kod: u16) -> Option<Kluc> {
 /// ovládač X96, mapa jadra `rc-x96max` 0x119), OK (`KEY_OK`, `KEY_SELECT`), CH±, Ponuka. Predtým sa tieto kódy pri
 /// písaní zahodili (ovládač TV išiel cestou tlačidiel CEC a fungoval). Tlačidlo „Del“ ovládača X96 posiela
 /// `KEY_BACKSPACE` – maže znak ako na klávesnici.
-fn klavesy_pri_pisani(znaky: &mut crate::s3::VstupZnakov, kod: u16, teraz: std::time::Instant) -> Vec<Kluc> {
+///
+/// **H420:** znaky z klávesnice podľa zvoleného rozloženia (SK, CZ, EN) a stavu modifikátorov `m` (Shift, AltGr,
+/// Caps Lock, mŕtve klávesy) – `VstupZnakov::klaves`.
+fn klavesy_pri_pisani(
+    znaky: &mut crate::s3::VstupZnakov,
+    kod: u16,
+    m: u8,
+    teraz: std::time::Instant,
+) -> Vec<Kluc> {
     // KEY_NUMERIC_0 … KEY_NUMERIC_9 (ovládač IR) ako v SMS – pred `klaves`, ktorý zabudne predošlú číslicu (opakované
     // stlačenie do 1 s by inak nedalo ďalší znak); číslice klávesnice (KEY_1 …) sú znaky
     if (0x200..=0x209).contains(&kod)
@@ -327,8 +344,8 @@ fn klavesy_pri_pisani(znaky: &mut crate::s3::VstupZnakov, kod: u16, teraz: std::
     {
         return znaky.cislica(c, teraz);
     }
-    if let Some(k) = znaky.klaves(kod) {
-        return vec![k];
+    if let Some(k) = znaky.klaves(kod, m) {
+        return k;
     }
     match ovladac::z_klavesu(kod) {
         Some(t) => kluc_domova(t).into_iter().collect(),
@@ -344,7 +361,7 @@ fn klavesy_pri_pisani(znaky: &mut crate::s3::VstupZnakov, kod: u16, teraz: std::
 fn je_domov(x: &Vstup) -> bool {
     match x {
         Vstup::Tlacidlo(t) => *t == Tlacidlo::Domov,
-        Vstup::Klaves(kod) => ovladac::z_klavesu(*kod) == Some(Tlacidlo::Domov),
+        Vstup::Klaves(kod, _) => ovladac::z_klavesu(*kod) == Some(Tlacidlo::Domov),
         _ => false,
     }
 }
@@ -435,21 +452,47 @@ fn vstup_z_riadku(r: &str) -> Option<Vstup> {
         (crate::otazka::RIADOK_OTAZKY | crate::otazka::RIADOK_ZAVRI, _) => {
             Some(Vstup::Otazka(r.trim().to_string()))
         }
-        ("KLAVES", kod) => Some(Vstup::Klaves(kod.parse().ok()?)),
+        ("KLAVES", _) => {
+            let (kod, m) = klaves_z_riadku(r)?;
+            Some(Vstup::Klaves(kod, m))
+        }
         ("OBRAZ", s) if s.trim() == SLOVO_SETRIC => Some(Vstup::Setric),
         ("OBRAZ", s) => Some(Vstup::Obraz(obraz_zo_slova(s)?)),
         _ => tlacidlo_z_riadku(r).map(Vstup::Tlacidlo),
     }
 }
 
-/// Riadok od správcu systému (`CEC <kód>`, `KLAVES <kód>`) → tlačidlo.
+/// Riadok od správcu systému (`CEC <kód>`, `KLAVES <kód>`, H420 aj `KLAVES <kód> <modifikátory>`) → tlačidlo.
 pub fn tlacidlo_z_riadku(r: &str) -> Option<Tlacidlo> {
     let (druh, kod) = r.trim().split_once(' ')?;
     match druh {
         "CEC" => ovladac::z_cec(kod.parse().ok()?),
-        "KLAVES" => ovladac::z_klavesu(kod.parse().ok()?),
+        "KLAVES" => ovladac::z_klavesu(klaves_z_riadku(r)?.0),
         _ => None,
     }
+}
+
+/// **H420:** riadok klávesu pre Domov – `KLAVES <kód>`, s modifikátormi (Shift, AltGr, Caps Lock …, bity
+/// `orchidea_lokalizacia::klavesnica::Modifikatory`) `KLAVES <kód> <stav>`.
+pub fn riadok_klavesu(kod: u16, modifikatory: u8) -> String {
+    if modifikatory == 0 { format!("KLAVES {kod}") } else { format!("KLAVES {kod} {modifikatory}") }
+}
+
+/// **H420:** (kód, stav modifikátorov) z riadku `KLAVES <kód> [<stav>]`; bez stavu 0, neplatný stav = chyba.
+fn klaves_z_riadku(r: &str) -> Option<(u16, u8)> {
+    let mut casti = r.split_whitespace();
+    if casti.next()? != "KLAVES" {
+        return None;
+    }
+    let kod = casti.next()?.parse().ok()?;
+    let m = match casti.next() {
+        Some(m) => m
+            .parse::<u8>()
+            .ok()
+            .filter(|m| m & !orchidea_lokalizacia::klavesnica::Modifikatory::VSETKY == 0)?,
+        None => 0,
+    };
+    casti.next().is_none().then_some((kod, m))
 }
 
 /// Filmy v priečinku (bez podpriečinkov), zoradené podľa mena bez ohľadu na veľkosť písmen.
@@ -1055,7 +1098,7 @@ fn obraz_slucky(setric: bool, stav: StavObrazu) -> StavObrazu {
 fn krok_obrazu(obraz: StavObrazu, setric: bool, x: &Vstup) -> KrokObrazu {
     let pre_slucky = obraz_slucky(setric, obraz);
     match x {
-        Vstup::Tlacidlo(_) | Vstup::Klaves(_) if pre_slucky != StavObrazu::Zapnuty => KrokObrazu::Prebud,
+        Vstup::Tlacidlo(_) | Vstup::Klaves(..) if pre_slucky != StavObrazu::Zapnuty => KrokObrazu::Prebud,
         Vstup::Obraz(StavObrazu::Zapnuty) if pre_slucky == StavObrazu::Zapnuty => KrokObrazu::Nic,
         Vstup::Obraz(StavObrazu::Zapnuty) => KrokObrazu::Prebud,
         Vstup::Obraz(s) if !setric && *s == obraz => KrokObrazu::Nic,
@@ -2722,7 +2765,7 @@ fn kluc_caka() -> bool {
 /// vlákno) po klávese bez obrazu sa poznačí (obraz čakal na údaje).
 fn zaznac_vstup<E>(prijate: &Result<Vstup, E>) {
     match prijate {
-        Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)) => odozva().vybrany(std::time::Instant::now()),
+        Ok(Vstup::Klaves(..) | Vstup::Tlacidlo(_)) => odozva().vybrany(std::time::Instant::now()),
         Ok(Vstup::Obraz(_) | Vstup::Setric | Vstup::Koniec) | Err(_) => {}
         Ok(_) => odozva().sprava(std::time::Instant::now()),
     }
@@ -2762,7 +2805,7 @@ fn dalsi_smerovy(vstup: &mpsc::Receiver<Vstup>, navyse: &mut Option<Vstup>) -> O
     let x = vyber_hned(vstup).ok()?;
     let t = match &x {
         Vstup::Tlacidlo(t) => Some(*t),
-        Vstup::Klaves(kod) => ovladac::z_klavesu(*kod),
+        Vstup::Klaves(kod, _) => ovladac::z_klavesu(*kod),
         _ => None,
     };
     match t {
@@ -3170,7 +3213,7 @@ pub fn prikaz() -> i32 {
                 println!("{z}");
             }
             let Some(u) = vstup_z_riadku(&r) else { continue };
-            if matches!(u, Vstup::Klaves(_) | Vstup::Tlacidlo(_)) {
+            if matches!(u, Vstup::Klaves(..) | Vstup::Tlacidlo(_)) {
                 odozva().prijaty(std::time::Instant::now());
                 // H65: plagáty z karty do RAM vopred len pri pokoji – kláves ich preruší
                 crate::plagaty::klaves();
@@ -3494,7 +3537,7 @@ fn relacia_iptv(
             };
             po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
             zaciatok = std::time::Instant::now();
-            let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
+            let klaves = matches!(prijate, Ok(Vstup::Klaves(..) | Vstup::Tlacidlo(_)));
             if klaves {
                 posledny_kluc = zaciatok;
             }
@@ -3564,13 +3607,13 @@ fn relacia_iptv(
                 }
                 Ok(Vstup::Iptv(sprava)) => vec![r.sprava(sprava)],
                 // H70: pri písaní aj tlačidlá ovládača IR (Späť, OK, číslice) – `klavesy_pri_pisani`
-                Ok(Vstup::Klaves(kod)) if r.pise_text() => {
-                    klavesy_pri_pisani(znaky, kod, std::time::Instant::now())
+                Ok(Vstup::Klaves(kod, m)) if r.pise_text() => {
+                    klavesy_pri_pisani(znaky, kod, m, std::time::Instant::now())
                         .into_iter()
                         .map(|k| r.kluc(k))
                         .collect()
                 }
-                Ok(Vstup::Klaves(kod)) => {
+                Ok(Vstup::Klaves(kod, _)) => {
                     let k = kluc_klavesu(kod);
                     if matches!(k, Some(orchidea_tv::Kluc::Cislica(_))) {
                         hlas_prvu_cislicu(&r, true);
@@ -4221,7 +4264,7 @@ fn prehraj_prud(
                 },
             },
         };
-        let z_klavesu = matches!(prijate, Ok(Vstup::Klaves(_)));
+        let z_klavesu = matches!(prijate, Ok(Vstup::Klaves(..)));
         let tlacidlo = match prijate {
             Ok(Vstup::Prehravac(riadok)) => {
                 // adresy nikdy do záznamu (prehrávač ich podľa D nevypisuje – obrana navyše)
@@ -4342,7 +4385,7 @@ fn prehraj_prud(
                 continue;
             }
             Ok(Vstup::Tlacidlo(t)) => t,
-            Ok(Vstup::Klaves(k)) => match ovladac::z_klavesu(k) {
+            Ok(Vstup::Klaves(k, _)) => match ovladac::z_klavesu(k) {
                 Some(t) => t,
                 None => continue,
             },
@@ -4975,14 +5018,14 @@ fn prehraj_s3(
                 }
             }
             // H70: kláves Domov (Windows, Home Page, domček ovládača IR) ako tlačidlo Domov – film zastaví
-            Ok(Vstup::Klaves(k)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
+            Ok(Vstup::Klaves(k, _)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
                 klaves = true;
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(Tlacidlo::Domov));
                 poistka.zastav(std::time::Instant::now());
                 DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
                 zastavil = true;
             }
-            Ok(Vstup::Klaves(k)) => {
+            Ok(Vstup::Klaves(k, _)) => {
                 klaves = true;
                 let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
             }
@@ -5069,13 +5112,13 @@ fn prehraj_s3(
                     break;
                 }
                 // H221: kláves Domov (IR, klávesnica) ako tlačidlo Domov
-                Ok(Vstup::Klaves(k)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
+                Ok(Vstup::Klaves(k, _)) if ovladac::z_klavesu(k) == Some(Tlacidlo::Domov) => {
                     println!("TV S3: ďalší diel – čakanie zrušené tlačidlom");
                     DOMOV_POCAS_FILMU.store(true, Ordering::Relaxed);
                     break;
                 }
                 // H222: kláves počas čakania – používateľ je pri televízore
-                Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)) => klaves = true,
+                Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..)) => klaves = true,
                 Ok(Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
                 Ok(x) => ine.push(x),
                 Err(_) => {
@@ -5436,6 +5479,11 @@ impl VolbyTv {
             p.push((nt::PREMENNA_VYSTUP, z.clone()));
         }
         *PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()) = p;
+        // H420: rozloženia klávesnice (USB aj obrazovková – jeden stav vo vlákne Domova); bez voľby podľa jazyka
+        orchidea_tv::klavesnica::nastav_povolene(
+            self.ulozene.klavesnica.as_deref().unwrap_or(&[]),
+            self.jazyk(),
+        );
     }
 
     /// Uloží voľby na kartu (oddiel pripojený len na čas zápisu); výsledok do záznamu.
@@ -5533,6 +5581,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         hlasenia_von: obraz_u_pouzivatela().then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von)),
         // H409: kvalita filmov IPTV zo slotu karty (pri otvorení Nastavení; bez karty sa riadok neukáže)
         iptv_kvalita_4k: crate::nastavenia_krabicky::kvalita_iptv_domova(),
+        // H420: povolené rozloženia klávesnice (prázdne = podľa jazyka)
+        klavesnica: volby.ulozene.klavesnica.clone().unwrap_or_default(),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5631,7 +5681,7 @@ fn relacia_nastaveni(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.kresli_nastavenia(n, v);
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             k @ (KrokObrazu::Zhasni(_) | KrokObrazu::Setric) => {
@@ -5695,7 +5745,7 @@ fn relacia_nastaveni(
                 Some(k) => k,
                 None => continue,
             },
-            Ok(Vstup::Klaves(kod)) => match kluc_klavesu(kod) {
+            Ok(Vstup::Klaves(kod, _)) => match kluc_klavesu(kod) {
                 Some(k) => k,
                 None => continue,
             },
@@ -5875,6 +5925,17 @@ fn relacia_nastaveni(
                 volby.uloz();
                 println!("{RIADOK_HLASENIA_ZMENA}");
             }
+            // H420: rozloženia klávesnice – uložia sa a platia hneď (USB aj obrazovková klávesnica)
+            PrikazSystemu::Klavesnica(z) => {
+                let zoznam = z.ako_zoznam().to_vec();
+                println!(
+                    "TV nastavenia: klávesnica {}",
+                    orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(&zoznam)
+                );
+                volby.ulozene.klavesnica = Some(zoznam).filter(|z| !z.is_empty());
+                volby.uloz();
+                volby.uplatni();
+            }
             // H383: počet dní počasia na Domove – uloží sa, Domov ho dostane po zatvorení Nastavení
             PrikazSystemu::DniPocasia(n) => {
                 volby.ulozene.dni_pocasia = Some(orchidea_tv::domov::platne_dni_pocasia(n));
@@ -6038,8 +6099,8 @@ fn kresli_domov_s_temou(o: &mut Obrazovka, d: &Domov, v: &mut Vzhlad) {
 /// H68: kláves z ovládača alebo klávesnice (pri písaní textu znak – `znaky`); `None` = nič.
 fn kluce_vstupu(x: &Vstup, pise: bool, znaky: Option<&mut crate::s3::VstupZnakov>) -> Vec<Kluc> {
     match (x, znaky) {
-        (Vstup::Klaves(kod), Some(z)) if pise => z.klaves(*kod).into_iter().collect(),
-        (Vstup::Klaves(kod), _) => kluc_klavesu(*kod).into_iter().collect(),
+        (Vstup::Klaves(kod, m), Some(z)) if pise => z.klaves(*kod, *m).unwrap_or_default(),
+        (Vstup::Klaves(kod, _), _) => kluc_klavesu(*kod).into_iter().collect(),
         (Vstup::Tlacidlo(Tlacidlo::Cislo(c)), Some(z)) if pise => z.cislica(*c, std::time::Instant::now()),
         (Vstup::Tlacidlo(t), _) => kluc_domova(*t).into_iter().collect(),
         _ => Vec::new(),
@@ -6129,7 +6190,7 @@ fn relacia_sparovania(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&s.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -6184,7 +6245,7 @@ fn relacia_sparovania(
             Ok(Vstup::Api(_)) => continue,
             // vybavené vyššie (H70 – `krok_obrazu`)
             Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, false, None);
                 match k.first() {
                     Some(Kluc::Domov) => return false,
@@ -6245,7 +6306,7 @@ fn relacia_zadania_api(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&z.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -6288,7 +6349,7 @@ fn relacia_zadania_api(
             Ok(Vstup::Api(_)) => continue,
             // vybavené vyššie (H70 – `krok_obrazu`)
             Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, z.pise_text(), Some(znaky));
                 if k.contains(&Kluc::Domov) {
                     return false;
@@ -6435,7 +6496,7 @@ fn relacia_doplnkov(
                 },
             };
             po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
-            let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
+            let klaves = matches!(prijate, Ok(Vstup::Klaves(..) | Vstup::Tlacidlo(_)));
             // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v Doplnkoch aj vykonal); H173: aj šetrič
             match o.krok_obrazu(&prijate) {
                 KrokObrazu::Spracuj => {}
@@ -6496,13 +6557,13 @@ fn relacia_doplnkov(
                 }
                 Ok(Vstup::Doplnky(s)) => vec![r.sprava(s)],
                 // H70: pri písaní aj tlačidlá ovládača IR (Späť, OK, číslice) – `klavesy_pri_pisani`
-                Ok(Vstup::Klaves(kod)) if r.pise_text() => {
-                    klavesy_pri_pisani(znaky, kod, std::time::Instant::now())
+                Ok(Vstup::Klaves(kod, m)) if r.pise_text() => {
+                    klavesy_pri_pisani(znaky, kod, m, std::time::Instant::now())
                         .into_iter()
                         .map(|k| r.kluc(k))
                         .collect()
                 }
-                Ok(Vstup::Klaves(kod)) => kluc_klavesu(kod).map(|k| r.kluc(k)).into_iter().collect(),
+                Ok(Vstup::Klaves(kod, _)) => kluc_klavesu(kod).map(|k| r.kluc(k)).into_iter().collect(),
                 Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
                     znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
                 }
@@ -7624,7 +7685,7 @@ fn setric_nad_relaciou(
         // počas šetriča je obraz pre slučky „čierny“: kláves a `OBRAZ zapnuty` prebudia, `OBRAZ setric` nič
         match o.krok_obrazu(&prijate) {
             KrokObrazu::Prebud => {
-                let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)));
+                let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..)));
                 // S6 kontroly H180 (N2): ovládač niekedy pošle OK dvakrát – druhé stlačenie tesne po spustení
                 // vyskúšania ho neukončí
                 if ukazka && klaves && zaciatok.elapsed() < UKAZKA_BEZ_KLAVESU {
@@ -8068,7 +8129,7 @@ fn beh(
         // znova (keby sa udalosť pri pripojení stratila); samotný kláves sa spracuje hneď potom (`navyse`)
         let po_hdmi = std::mem::take(&mut kluc_po_hdmi);
         let prijate = match prijate {
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_) | Vstup::Obraz(StavObrazu::Zapnuty)))
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..) | Vstup::Obraz(StavObrazu::Zapnuty)))
                 if hdmi.caka() && navyse.is_none() && !po_hdmi =>
             {
                 navyse = Some(x);
@@ -8084,7 +8145,7 @@ fn beh(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 let po = std::mem::take(&mut po_vypnuti);
-                let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)));
+                let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..)));
                 // H89, H94: šetrič (album, Nočná orchidea) končí – kláves sa nevykoná (H70), Domov sa nakreslí celý
                 skonci_setric(
                     &mut album,
@@ -8147,16 +8208,16 @@ fn beh(
                 continue;
             }
         }
-        if matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+        if matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))) {
             posledny_vstup = std::time::Instant::now();
             kluc_s3 = true;
         }
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
-            Ok(Vstup::Klaves(kod)) => match s3.as_mut() {
+            Ok(Vstup::Klaves(kod, m)) => match s3.as_mut() {
                 // H70: aj tlačidlá ovládača IR (Späť `KEY_BACK`, OK, číslice) – `klavesy_pri_pisani`
                 Some(r) if r.pise_text() => {
-                    for k in klavesy_pri_pisani(&mut znaky, kod, std::time::Instant::now()) {
+                    for k in klavesy_pri_pisani(&mut znaky, kod, m, std::time::Instant::now()) {
                         let Some(r) = s3.as_mut() else { break };
                         let krok = r.kluc(k);
                         vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
@@ -8288,7 +8349,7 @@ fn beh(
                 let z_klavesu = std::mem::take(&mut hdmi_z_klavesu);
                 if z_klavesu
                     && krok == KrokHdmi::Znova
-                    && matches!(navyse, Some(Vstup::Tlacidlo(_) | Vstup::Klaves(_)))
+                    && matches!(navyse, Some(Vstup::Tlacidlo(_) | Vstup::Klaves(..)))
                 {
                     navyse = None;
                 }
@@ -8984,7 +9045,7 @@ fn beh(
             Ok(Vstup::Doplnky(crate::doplnky_tv::SpravaVlakna::Zaznam(z))) => println!("TV {z}"),
             Ok(Vstup::Doplnky(_)) => {}
             // premenený vyššie
-            Ok(Vstup::Klaves(_)) => {}
+            Ok(Vstup::Klaves(..)) => {}
             // minúta – vybaví sa na začiatku slučky; R440: termín relácie S3 (hľadanie po pauze v písaní)
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(r) = s3.as_mut() {
@@ -9025,7 +9086,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                     return Some(p);
                 }
             }
-            Ok(Vstup::Klaves(kod)) => {
+            Ok(Vstup::Klaves(kod, _)) => {
                 if let Some(p) = ovladac::z_klavesu(kod).and_then(ovladac::prikaz_filmu) {
                     return Some(p);
                 }
@@ -10034,7 +10095,13 @@ impl RiadenieTv {
 
     /// Kláves IR alebo klávesnice (`KEY_*`) pre Domov.
     pub fn klaves(&mut self, kod: u16) {
-        self.posli(&format!("KLAVES {kod}"));
+        self.klaves_s(kod, 0);
+    }
+
+    /// **H420:** kláves so stavom modifikátorov pred stlačením (`orchidea_lokalizacia::klavesnica::Modifikatory`)
+    /// – riadok [`riadok_klavesu`].
+    pub fn klaves_s(&mut self, kod: u16, modifikatory: u8) {
+        self.posli(&riadok_klavesu(kod, modifikatory));
     }
 
     /// H73: krok softvérovej hlasitosti (`HLASITOST hore|dole|ticho`) – Domov zmení úroveň prehrávača. `false` =
@@ -10907,7 +10974,7 @@ mod skusky {
         let (tx, rx) = mpsc::channel();
         for x in [
             Vstup::Tlacidlo(Tlacidlo::Dole),
-            Vstup::Klaves(108), // KEY_DOWN
+            Vstup::Klaves(108, 0), // KEY_DOWN
             Vstup::Tlacidlo(Tlacidlo::StranaDole),
             Vstup::Tlacidlo(Tlacidlo::Ok),
             Vstup::Tlacidlo(Tlacidlo::Dole),
@@ -11273,7 +11340,7 @@ mod skusky {
     #[test]
     fn vstup_klaves_r436() {
         // kláves ostáva kódom (pri písaní adresy znak), CEC je tlačidlo
-        assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30))));
+        assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30, 0))));
         assert!(matches!(vstup_z_riadku("CEC 33"), Some(Vstup::Tlacidlo(Tlacidlo::Cislo(1)))));
         assert!(vstup_z_riadku("KLAVES x").is_none() && vstup_z_riadku("INE 1").is_none());
     }
@@ -11942,9 +12009,17 @@ mod skusky {
         assert_eq!(kluc_domova(Tlacidlo::HlasitostHore), None);
         // H41: číslica ovládača = skok ako na telefóne; písmeno z klávesnice = znak (aj Q/A/Z/M – rozloženie US)
         assert_eq!(kluc_domova(Tlacidlo::Cislo(7)), Some(Kluc::Cislica(7)));
+        use orchidea_lokalizacia::klavesnica::Rozlozenie as Rz;
+        orchidea_tv::klavesnica::nastav_povolene(&[Rz::En], orchidea_tv::texty::Jazyk::Sk);
         for (kod, z) in [(16, 'q'), (30, 'a'), (44, 'z'), (50, 'm'), (25, 'p'), (38, 'l')] {
             assert_eq!(kluc_klavesu(kod), Some(Kluc::Znak(z)), "kláves {kod}");
         }
+        // H420: slovenské rozloženie – Z a Y vymenené; kláves „ô“ (písmeno mimo a – z) skok nie je
+        orchidea_tv::klavesnica::nastav_povolene(&[Rz::Sk], orchidea_tv::texty::Jazyk::Sk);
+        assert_eq!(kluc_klavesu(44), Some(Kluc::Znak('y')));
+        assert_eq!(kluc_klavesu(21), Some(Kluc::Znak('z')));
+        assert_eq!(pismeno_klavesu(39), None, "ô");
+        orchidea_tv::klavesnica::zabudni();
         assert_eq!(kluc_klavesu(103), Some(Kluc::Hore), "šípky ostávajú");
         assert_eq!(kluc_klavesu(57), Some(Kluc::Ok), "medzerník ako doteraz (Prehrať/Pauza = OK)");
         assert_eq!(kluc_klavesu(42), None, "Shift nič");
@@ -12757,7 +12832,7 @@ mod skusky {
         .collect();
         // šípky, OK, Späť a domček X96, číslice IR, písmeno a Enter klávesnice, neznámy kód (farebné tlačidlo)
         for kod in [103u16, 108, 105, 106, 0x160, 158, 172, 102, 0x205, 30, 28, 0x18e, 9999] {
-            vstupy.push(Vstup::Klaves(kod));
+            vstupy.push(Vstup::Klaves(kod, 0));
         }
         for x in &vstupy {
             for zhasnuty in [StavObrazu::Cierny, StavObrazu::Vypnuty] {
@@ -12794,9 +12869,9 @@ mod skusky {
         let mut vykonane = 0;
         for x in [
             Vstup::Obraz(StavObrazu::Cierny),
-            Vstup::Klaves(108),
+            Vstup::Klaves(108, 0),
             Vstup::Obraz(StavObrazu::Zapnuty),
-            Vstup::Klaves(108),
+            Vstup::Klaves(108, 0),
             Vstup::Obraz(StavObrazu::Vypnuty),
             Vstup::Tlacidlo(Tlacidlo::Spat),
             Vstup::Tlacidlo(Tlacidlo::Spat),
@@ -12819,7 +12894,12 @@ mod skusky {
         use orchidea_tv::Kluc;
         let mut z = crate::s3::VstupZnakov::default();
         let t = std::time::Instant::now();
-        let mut k = |kod: u16| klavesy_pri_pisani(&mut z, kod, t);
+        // H420: anglické rozloženie (rad číslic = číslice)
+        orchidea_tv::klavesnica::nastav_povolene(
+            &[orchidea_lokalizacia::klavesnica::Rozlozenie::En],
+            orchidea_tv::texty::Jazyk::En,
+        );
+        let mut k = |kod: u16| klavesy_pri_pisani(&mut z, kod, 0, t);
         assert_eq!(k(158), vec![Kluc::Spat], "KEY_BACK – Späť ovládača X96 (rc-x96max 0x119)");
         assert_eq!(k(174), vec![Kluc::Spat], "KEY_EXIT");
         assert_eq!(k(1), vec![Kluc::Spat], "KEY_ESC");
@@ -12836,6 +12916,72 @@ mod skusky {
         assert_eq!(k(0x205), vec![Kluc::Znak('5')]);
         assert_eq!(k(0x205), vec![Kluc::Zmaz, Kluc::Znak('j')]);
         assert_eq!(k(0x200), vec![Kluc::Znak('0')]);
+        orchidea_tv::klavesnica::zabudni();
+    }
+
+    /// **H420:** USB klávesnica do poľa podľa zvoleného rozloženia – riadky `KLAVES <kód> <modifikátory>` od KLÍČA
+    /// (stav Shift, AltGr, Caps Lock pred stlačením) → vstup slučky → klávesy poľa: slovenské QWERTZ, mŕtvy kláves
+    /// (Shift + ´ = ˇ, potom c = č), AltGr + V = @, Caps Lock, ľavý Alt + Shift prepne na EN (pole dostane
+    /// `Kluc::Rozlozenie`, obrazovková klávesnica ho vidí – spoločný stav), tlačidlá ovládača ako doteraz.
+    #[test]
+    fn h420_klavesnica_cez_klic_do_pola() {
+        use orchidea_lokalizacia::klavesnica::{Modifikatory as M, Rozlozenie as Rz, kody};
+        use orchidea_tv::Kluc;
+        orchidea_tv::klavesnica::nastav_povolene(&[Rz::Sk, Rz::En], orchidea_tv::texty::Jazyk::Sk);
+        let mut z = crate::s3::VstupZnakov::default();
+        let t = std::time::Instant::now();
+        let mut napis = |riadky: &[String]| -> Vec<Kluc> {
+            riadky
+                .iter()
+                .flat_map(|r| match vstup_z_riadku(r) {
+                    Some(Vstup::Klaves(kod, m)) => klavesy_pri_pisani(&mut z, kod, m, t),
+                    x => panic!("{r}: {:?}", x.is_some()),
+                })
+                .collect()
+        };
+        let text = |v: &[Kluc]| -> String {
+            v.iter().map(|k| if let Kluc::Znak(c) = k { *c } else { '¤' }).collect()
+        };
+        let r = |kod: u16, m: u8| riadok_klavesu(kod, m);
+        // z (kláves Y na SK), ľ (rad číslic), Shift + 2 = 2
+        let v = napis(&[r(kody::Y, 0), r(kody::K2, 0), r(kody::LEFTSHIFT, 0), r(kody::K2, M::SHIFT_L)]);
+        assert_eq!(text(&v), "zľ2");
+        // mŕtvy kláves: Shift + ´ = ˇ (nič sa nenapíše), potom c → č; ´ + a → á; ˇ + 1 → ˇ1
+        assert_eq!(napis(&[r(kody::EQUAL, M::SHIFT_L)]), vec![], "znamienko čaká");
+        assert_eq!(text(&napis(&[r(kody::C, 0)])), "č");
+        assert_eq!(text(&napis(&[r(kody::EQUAL, 0), r(kody::A, 0)])), "á");
+        assert_eq!(text(&napis(&[r(kody::EQUAL, M::SHIFT_L), r(kody::K1, M::SHIFT_L)])), "ˇ1");
+        // AltGr + V = @; Caps Lock (stav od KLÍČA) – veľké písmeno, so Shiftom malé
+        assert_eq!(text(&napis(&[r(kody::V, M::ALTGR)])), "@");
+        assert_eq!(text(&napis(&[r(kody::A, M::CAPS), r(kody::A, M::CAPS | M::SHIFT_L)])), "Aa");
+        // Ctrl + písmeno nepíše
+        assert_eq!(napis(&[r(kody::A, M::CTRL_L)]), vec![]);
+        // ľavý Alt + ľavý Shift → EN; obrazovková klávesnica (Kinovňa) ukáže QWERTY a EN na medzerníku
+        let v = napis(&[r(kody::LEFTALT, 0), r(kody::LEFTSHIFT, M::ALT_L)]);
+        assert_eq!(v, vec![Kluc::Rozlozenie]);
+        assert_eq!(orchidea_tv::klavesnica::rozlozenie(orchidea_tv::texty::Jazyk::Sk), Rz::En);
+        assert_eq!(text(&napis(&[r(kody::Y, 0), r(kody::K2, 0)])), "y2");
+        // kláves 🌐 na obrazovke → USB klávesnica znova slovensky
+        orchidea_tv::klavesnica::dalsie_rozlozenie(orchidea_tv::texty::Jazyk::Sk);
+        assert_eq!(text(&napis(&[r(kody::Y, 0)])), "z");
+        // klávesy poľa a ovládača ako doteraz; desatinný kláves klávesnice čísel = bodka (adresy IP)
+        assert_eq!(
+            napis(&[r(14, 0), r(28, 0), r(1, 0), r(105, 0)]),
+            vec![Kluc::Zmaz, Kluc::Ok, Kluc::Spat, Kluc::Vlavo]
+        );
+        assert_eq!(
+            napis(&[r(kody::KPDOT, 0), r(102, 0), r(107, 0)]),
+            vec![Kluc::Znak('.'), Kluc::Zaciatok, Kluc::Koniec]
+        );
+        assert_eq!(napis(&[r(158, 0), r(0x160, 0)]), vec![Kluc::Spat, Kluc::Ok], "Späť a OK ovládača X96");
+        // riadok bez stavu (staršie) a neplatný stav
+        assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30, 0))));
+        assert!(matches!(vstup_z_riadku("KLAVES 30 65"), Some(Vstup::Klaves(30, 65))));
+        assert!(vstup_z_riadku("KLAVES 30 128").is_none() && vstup_z_riadku("KLAVES 30 1 2").is_none());
+        assert_eq!(tlacidlo_z_riadku("KLAVES 28 1"), Some(Tlacidlo::Ok), "prehrávač a OSD stav nepotrebujú");
+        assert_eq!(riadok_klavesu(30, 0), "KLAVES 30");
+        assert_eq!(riadok_klavesu(30, 1), "KLAVES 30 1");
+        orchidea_tv::klavesnica::zabudni();
     }
 
     /// H70: tlačidlo Domov – CEC Root Menu, `KEY_HOMEPAGE`, klávesy Windows; domček ovládača X96 (`KEY_HOME`
@@ -12891,7 +13037,7 @@ mod skusky {
             assert!(vstup_z_riadku(r).as_ref().is_some_and(je_domov), "{r}");
         }
         let ir = crate::sys::kod_ir(102);
-        assert!(je_domov(&Vstup::Klaves(ir)), "domček X96");
+        assert!(je_domov(&Vstup::Klaves(ir, 0)), "domček X96");
         for r in ["KLAVES 102", "CEC 13", "KLAVES 158", "CEC 11", "KLAVES 108"] {
             assert!(!vstup_z_riadku(r).as_ref().is_some_and(je_domov), "{r}");
         }
@@ -13831,7 +13977,7 @@ mod skusky {
         .into_iter()
         .map(Vstup::Tlacidlo)
         .collect();
-        klavesy.extend([103u16, 28, 30, 0x18e, 9999].map(Vstup::Klaves));
+        klavesy.extend([103u16, 28, 30, 0x18e, 9999].map(|k| Vstup::Klaves(k, 0)));
         for (i, x) in klavesy.iter().enumerate() {
             assert_eq!(krok_obrazu(StavObrazu::Zapnuty, true, x), KrokObrazu::Prebud, "kláves {i}");
         }

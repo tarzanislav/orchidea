@@ -323,7 +323,7 @@ pub(super) fn relacia_stavu(
                 s.nastav_udaje(udaje(&pevne, volby));
                 dalsia = Instant::now() + OBNOVA;
                 o.prenes(&s.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -359,7 +359,7 @@ pub(super) fn relacia_stavu(
             Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => return true,
             // vybavené vyššie (H70 – `krok_obrazu`)
             Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, false, None);
                 if let Some(&k) = k.first()
                     && s.kluc(k) == OdozvaStavu::Zavriet

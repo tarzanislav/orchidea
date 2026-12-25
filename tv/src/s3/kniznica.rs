@@ -459,6 +459,8 @@ enum Klavesa {
     /// **H411:** kurzor v texte o znak doľava / doprava (oprava preklepu uprostred textu)
     KurzorVlavo,
     KurzorVpravo,
+    /// **H420:** 🌐 – ďalšie povolené rozloženie klávesnice (spoločné s USB klávesnicou – `crate::klavesnica`)
+    Rozlozenie,
 }
 
 /// Radov klávesnice: tri rady znakov a dolný rad ovládacích klávesov.
@@ -476,8 +478,10 @@ const STLPCOV_KLAVESNICE: usize = 10;
 /// - **diakritika** – á ä č ď é ě í ĺ ľ ň / ó ô ŕ ř š ť ú ů ý ž / ö ü ß ñ ç à è (český aj slovenský text
 ///   bez prepínania jazyka);
 /// - **?123** – číslice a interpunkcia, ktorá býva v názvoch filmov (: / \ ' " ! ? & ( ) @ # % + = * ;);
-/// - **dolný rad** (rovnaký na všetkých stranách): ?123/abc, ◀, ▶, medzera (3 stĺpce), pomlčka, dvojbodka,
-///   Hľadať (2 stĺpce).
+/// - **dolný rad** (rovnaký na všetkých stranách): ?123/abc, ◀, ▶, **H420:** 🌐 (ďalšie rozloženie – SK, CZ, EN),
+///   medzera (2 stĺpce, so skratkou rozloženia), pomlčka, dvojbodka, Hľadať (2 stĺpce).
+///
+/// **H420:** QWERTZ alebo QWERTY podľa zvoleného rozloženia klávesnice (`anglicky` = EN), nie podľa jazyka rozhrania.
 ///
 /// Rad je (kláves, stĺpcov); súčet stĺpcov je vždy [`STLPCOV_KLAVESNICE`].
 fn rad_klavesnice(strana: StranaKlavesnice, anglicky: bool, rad: usize) -> Vec<(Klavesa, usize)> {
@@ -505,7 +509,8 @@ fn rad_klavesnice(strana: StranaKlavesnice, anglicky: bool, rad: usize) -> Vec<(
             (prepni_znaky, 1),
             (Klavesa::KurzorVlavo, 1),
             (Klavesa::KurzorVpravo, 1),
-            (Klavesa::Medzera, 3),
+            (Klavesa::Rozlozenie, 1),
+            (Klavesa::Medzera, 2),
             (Klavesa::Znak('-'), 1),
             (Klavesa::Znak(':'), 1),
             (Klavesa::Hladaj, 2),
@@ -559,6 +564,34 @@ fn ikona_medzery(k: &mut Kreslic, x: f32, y: f32, w: f32, s: f32, f: orchidea_pi
     k.ciara((x0, hore), (x0, dole), h, f);
     k.ciara((x0, dole), (x1, dole), h, f);
     k.ciara((x1, dole), (x1, hore), h, f);
+}
+
+/// **H420:** ikona 🌐 (zemeguľa – kláves rozloženia klávesnice): kruh, poludník (elipsa), rovník a dve rovnobežky,
+/// ťah ako ikony `vzhlad` – vlastná kresba (písmo znak 🌐 nemá); `s` – veľkosť štvorca ikony.
+fn ikona_globusu(k: &mut Kreslic, x: f32, y: f32, s: f32, f: orchidea_pismo::Farba) {
+    let u = s / 20.0;
+    let h = orchidea_vzhlad::miery::TAH_IKONY * u;
+    let (cx, cy, r) = (x + 10.0 * u, y + 10.0 * u, 8.0 * u);
+    let elipsa = |rx: f32| {
+        (0..=32)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 32.0;
+                (cx + rx * a.cos(), cy + r * a.sin())
+            })
+            .collect::<Vec<_>>()
+    };
+    for rx in [r, r * 0.42] {
+        for w in elipsa(rx).windows(2) {
+            k.ciara(w[0], w[1], h, f);
+        }
+    }
+    k.ciara((cx, cy - r), (cx, cy + r), h, f);
+    k.ciara((cx - r, cy), (cx + r, cy), h, f);
+    // rovnobežky v polovici polomeru: polovica tetivy = r · √(1 − 0,5²)
+    let t = r * 0.866;
+    for dy in [-0.5 * r, 0.5 * r] {
+        k.ciara((cx - t, cy + dy), (cx + t, cy + dy), h, f);
+    }
 }
 
 /// Rozloženie obrazovky (body).
@@ -1904,9 +1937,25 @@ impl KniznicaS3 {
         self.kurzor_textu.min(self.hladaj.chars().count())
     }
 
-    /// **H411:** kláves na (rad, stĺpec) – strana klávesnice a rozloženie podľa jazyka rozhrania (QWERTZ, QWERTY).
+    /// **H411:** kláves na (rad, stĺpec) – strana klávesnice a rozloženie (**H420:** zvolené rozloženie klávesnice –
+    /// EN = QWERTY, SK a CZ = QWERTZ; spoločné s USB klávesnicou).
     fn klavesa(&self, rad: usize, s: usize) -> Option<Klavesa> {
-        klaves_v_stlpci(self.strana_klav, self.jazyk == texty::Jazyk::En, rad, s).map(|k| k.0)
+        let qwerty = crate::klavesnica::qwerty(crate::klavesnica::rozlozenie(self.jazyk));
+        klaves_v_stlpci(self.strana_klav, qwerty, rad, s).map(|k| k.0)
+    }
+
+    /// **H420:** aktívne rozloženie klávesnice (skratka na medzerníku – skúšky).
+    pub fn rozlozenie_klavesnice(&self) -> orchidea_lokalizacia::klavesnica::Rozlozenie {
+        crate::klavesnica::rozlozenie(self.jazyk)
+    }
+
+    /// **H420:** rozloženie sa zmenilo (🌐, ľavý Alt + Shift) – prekreslí sa klávesnica, ak je na obrazovke.
+    fn prekresli_rozlozenie(&mut self) -> AkciaS3 {
+        if !(self.zalozka == Zalozka::Hladat && self.klavesnica) {
+            return AkciaS3::Nic;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        AkciaS3::Prekresli(self.oblast_klavesnice())
     }
 
     /// **H207:** pole hľadania v hlavičke (skúšky, myš).
@@ -2983,6 +3032,10 @@ impl KniznicaS3 {
     }
 
     fn kluc(&mut self, k: Kluc) -> AkciaS3 {
+        // H420: hostiteľ prepol rozloženie (ľavý Alt + Shift na USB klávesnici) – len prekresliť klávesnicu
+        if k == Kluc::Rozlozenie {
+            return self.prekresli_rozlozenie();
+        }
         // H194: kláves v obsahu – čakanie na tituly po ▶ z menu sa ruší (zameranie si človek zvolil sám)
         self.do_mriezky = false;
         // H248: okno Vymazať všetko – klávesy len jemu
@@ -3156,6 +3209,12 @@ impl KniznicaS3 {
                                 self.kurzor_textu = novy;
                                 self.verzia = crate::domov::nova_verzia();
                                 AkciaS3::Prekresli(self.roz.pole)
+                            }
+                            // H420: 🌐 – ďalšie povolené rozloženie (spoločné s USB klávesnicou); prekreslí sa
+                            // len klávesnica (QWERTZ/QWERTY, skratka na medzerníku)
+                            Some(Klavesa::Rozlozenie) => {
+                                crate::klavesnica::dalsie_rozlozenie(self.jazyk);
+                                self.prekresli_rozlozenie()
                             }
                             // H411: iná strana – prekreslí sa len klávesnica, zameranie ostáva na mieste
                             Some(Klavesa::Strana(st)) => {
@@ -4052,9 +4111,20 @@ impl KniznicaS3 {
                         ikona_zmaz(k, ix, iy, is, t.text);
                         String::new()
                     }
+                    // H420: medzerník so skratkou rozloženia (SK, CZ, EN) nad podstavcom ␣
                     Klavesa::Medzera => {
-                        let iw = (o.w * 0.5).max(is);
-                        ikona_medzery(k, o.x + (o.w - iw) / 2.0, iy, iw, is, t.text);
+                        let skratka = crate::klavesnica::rozlozenie(self.jazyk).skratka();
+                        let rez = st.popis;
+                        let zakladna = zakladna_v_strede(o.y, o.h * 0.78, rez);
+                        k.text_v_strede(skratka, o.x, o.w, zakladna, rez, t.text);
+                        let (iw, is2) = ((o.w * 0.4).max(is), is * 0.7);
+                        let iy2 = (zakladna + r(4.0) - 9.0 * is2 / 20.0)
+                            .min(o.y + o.h - r(4.0) - 14.0 * is2 / 20.0);
+                        ikona_medzery(k, o.x + (o.w - iw) / 2.0, iy2, iw, is2, t.text);
+                        String::new()
+                    }
+                    Klavesa::Rozlozenie => {
+                        ikona_globusu(k, ix, iy, is, t.text);
                         String::new()
                     }
                     Klavesa::Hladaj => {
