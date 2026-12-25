@@ -1400,6 +1400,29 @@ impl Klient {
         Ok((self.doplnene(rozober_detail(&b)?), tvar))
     }
 
+    /// **H431 K0 (sonda sťahovania, vlákno B 25. 12. 2026):** surové telo `GET /me` ako JSON – sonda z neho dá do
+    /// denníka **len mená polí** (či server oznamuje oprávnenie na sťahovanie), nikdy hodnoty.
+    pub fn ja_json(&mut self) -> Result<Json, Chyba> {
+        let b = self.telo(&ziadosti::ja())?;
+        rozober_json(&b)
+    }
+
+    /// **H431 K0:** surový detail položky (`GET /items/{id}`) – sonda z neho berie identifikátory a veľkosti verzií
+    /// (`versions[]`) a mená polí; do denníka nikdy identifikátor ani názov.
+    pub fn polozka_json(&mut self, id: &str) -> Result<Json, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        rozober_json(&b)
+    }
+
+    /// **H431 K0:** plán prehrávania a jeho surový JSON (mená polí plánu – napr. pole oprávnenia vedľa
+    /// `download_url`).
+    pub fn plan_s_json(&mut self, z: &PlanZiadost) -> Result<(Plan, Json), Chyba> {
+        neprazdne(&z.polozka)?;
+        let b = self.telo(&ziadosti::plan(z))?;
+        Ok((rozober_plan(&b)?, rozober_json(&b)?))
+    }
+
     /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).
     pub fn deti(&mut self, id: &str) -> Result<Vec<SuhrnPolozky>, Chyba> {
         neprazdne(id)?;
