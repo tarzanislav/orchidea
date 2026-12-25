@@ -4,6 +4,11 @@
 //!
 //! Údaje pripraví hostiteľ z `lyra_iptv::xtream::{DetailFilmu, DetailSerialu}` (F); adresy obrazovka nedostane –
 //! diel je len jeho id. Plagát si obrazovka vypýta raz (`potrebny_plagat`).
+//!
+//! **H441 – pamäť polohy IPTV** (vlastník 25. 12. 4:12): hostiteľ dá stav pozerania filmu a dielov
+//! ([`DetailVod::nastav_stav`] – vlastná pamäť IPTV, nie Pokračovať servera médií). Rozpozeraný titul má pod
+//! tlačidlom alebo v riadku dielu pásik priebehu, dopozeraný ✓. OK na rozpozeranom otvorí **okno s voľbou**
+//! „Pokračovať od 42:10“ (zamerané) / „Od začiatku“; Späť okno zavrie.
 
 use crate::domov::MIERKA_RIADKOV;
 use crate::kreslenie::Vzhlad;
@@ -67,7 +72,48 @@ pub enum PrikazDetailuVod {
     PrehrajDiel(String),
     /// **H202:** ☰ (Ponuka) – titul pridaný do Obľúbených filmov a seriálov (`true`) alebo odobratý
     Oblubeny(bool),
+    /// **H441:** pokračovať od zapamätanej polohy – film (`None`) alebo diel (id); polohu vie hostiteľ
+    Pokracuj(Option<String>),
     Zavriet,
+}
+
+/// **H441:** stav pozerania titulu z pamäte polohy IPTV (dáva hostiteľ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StavPozeraniaVod {
+    /// zastavené na `ms`; dĺžka, ak ju zdroj uvádza (pásik priebehu)
+    Rozpozerane { ms: u64, dlzka_ms: Option<u64> },
+    /// dopozerané (posledných 5 %) – ✓, spustí sa od začiatku
+    Dopozerane,
+}
+
+impl StavPozeraniaVod {
+    /// Podiel pozretého 0–1 pre pásik priebehu (len rozpozerané so známou dĺžkou).
+    fn podiel(self) -> Option<f32> {
+        match self {
+            StavPozeraniaVod::Rozpozerane { ms, dlzka_ms: Some(d) } if d > 0 => {
+                Some((ms as f64 / d as f64).clamp(0.0, 1.0) as f32)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// **H441:** čas pre okno pokračovania: `42:10`, od hodiny `1:02:05`.
+pub fn text_casu(ms: u64) -> String {
+    let s = ms / 1000;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// H441: otvorené okno s voľbou Pokračovať / Od začiatku.
+#[derive(Debug, Clone, PartialEq)]
+struct OknoPokracovania {
+    /// diel (id) alebo film (`None`)
+    diel: Option<String>,
+    ms: u64,
+    dlzka_ms: Option<u64>,
+    /// zamerané „Pokračovať“ (inak „Od začiatku“)
+    pokracovat: bool,
 }
 
 /// Odozva obrazovky.
@@ -147,6 +193,10 @@ pub struct DetailVod {
     prvy_diel: usize,
     /// **H202:** titul v Obľúbených filmoch a seriáloch (`None` = hostiteľ obľúbené nevedie – detail doplnku)
     oblubeny: Option<bool>,
+    /// **H441:** stav pozerania filmu a dielov (id) z pamäte polohy IPTV a otvorené okno pokračovania
+    stav_filmu: Option<StavPozeraniaVod>,
+    stav_dielov: Vec<(String, StavPozeraniaVod)>,
+    okno: Option<OknoPokracovania>,
 }
 
 impl DetailVod {
@@ -173,7 +223,46 @@ impl DetailVod {
             diel_i: 0,
             prvy_diel: 0,
             oblubeny: None,
+            stav_filmu: None,
+            stav_dielov: Vec::new(),
+            okno: None,
         }
+    }
+
+    /// **H441:** stav pozerania filmu a dielov z pamäte polohy IPTV (hostiteľ; prázdne = nič zapamätané alebo
+    /// voľba „Pamätať polohu IPTV“ vypnutá).
+    pub fn nastav_stav(&mut self, film: Option<StavPozeraniaVod>, diely: Vec<(String, StavPozeraniaVod)>) {
+        self.verzia = crate::domov::nova_verzia();
+        self.stav_filmu = film;
+        self.stav_dielov = diely;
+    }
+
+    /// H441: stav pozerania filmu.
+    pub fn stav_filmu(&self) -> Option<StavPozeraniaVod> {
+        self.stav_filmu
+    }
+
+    /// H441: stav pozerania dielu (id).
+    pub fn stav_dielu(&self, id: &str) -> Option<StavPozeraniaVod> {
+        self.stav_dielov.iter().find(|(d, _)| d == id).map(|x| x.1)
+    }
+
+    /// **H441 – ďalší diel:** zameranie na diel `id` (jeho sezóna, zoznam posunutý, aby ho bolo vidno); `false` =
+    /// taký diel nie je.
+    pub fn zamer_diel(&mut self, id: &str) -> bool {
+        let Some(s) = self.u.diely.iter().find(|d| d.id == id).map(|d| d.sezona) else { return false };
+        let Some(si) = self.u.sezony.iter().position(|&x| x == s) else { return false };
+        self.sezona_i = si;
+        self.diel_i = self.diely().iter().position(|d| d.id == id).unwrap_or(0);
+        self.zona = ZonaDetailuVod::Diely;
+        self.posun();
+        self.verzia = crate::domov::nova_verzia();
+        true
+    }
+
+    /// H441: otvorené okno pokračovania – diel (`None` = film), poloha (ms) a či je zamerané „Pokračovať“.
+    pub fn okno_pokracovania(&self) -> Option<(Option<&str>, u64, bool)> {
+        self.okno.as_ref().map(|o| (o.diel.as_deref(), o.ms, o.pokracovat))
     }
 
     /// **H202:** je titul v Obľúbených (hostiteľ to vie z karty)? `None` = ☰ nič nerobí a ★ sa nekreslí.
@@ -278,6 +367,7 @@ impl DetailVod {
                         .map(|o| Obdlznik::novy(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0)),
                 }
             }
+            UdalostDetailuVod::Kluc(k) if self.okno.is_some() => self.kluc_okna(k),
             UdalostDetailuVod::Kluc(k) => match (self.zona, k) {
                 (_, Kluc::Spat) => {
                     OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Zavriet), prekresli: None }
@@ -291,9 +381,7 @@ impl DetailVod {
                         prekresli: Some(Obdlznik::novy(0.0, 0.0, W, H)),
                     }
                 }
-                (ZonaDetailuVod::Prehrat, Kluc::Ok) => {
-                    OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Prehraj), prekresli: None }
-                }
+                (ZonaDetailuVod::Prehrat, Kluc::Ok) => self.prehraj_alebo_okno(None),
                 (ZonaDetailuVod::Sezony, Kluc::Vlavo) if self.sezona_i > 0 => {
                     self.vyber_sezonu(self.sezona_i - 1)
                 }
@@ -332,14 +420,59 @@ impl DetailVod {
                     }
                 }
                 (ZonaDetailuVod::Diely, Kluc::Ok) => match self.diely().get(self.diel_i) {
-                    Some(d) => OdozvaDetailuVod {
-                        prikaz: Some(PrikazDetailuVod::PrehrajDiel(d.id.clone())),
-                        prekresli: None,
-                    },
+                    Some(d) => {
+                        let id = d.id.clone();
+                        self.prehraj_alebo_okno(Some(id))
+                    }
                     None => nic,
                 },
                 _ => nic,
             },
+        }
+    }
+
+    /// **H441:** OK na filme (`None`) alebo dieli – rozpozeraný otvorí okno pokračovania (zamerané Pokračovať),
+    /// inak prehrať od začiatku hneď.
+    fn prehraj_alebo_okno(&mut self, diel: Option<String>) -> OdozvaDetailuVod {
+        let stav = match &diel {
+            Some(id) => self.stav_dielu(id),
+            None => self.stav_filmu,
+        };
+        if let Some(StavPozeraniaVod::Rozpozerane { ms, dlzka_ms }) = stav {
+            self.okno = Some(OknoPokracovania { diel, ms, dlzka_ms, pokracovat: true });
+            return OdozvaDetailuVod { prikaz: None, prekresli: Some(Obdlznik::novy(0.0, 0.0, W, H)) };
+        }
+        let prikaz = match diel {
+            Some(d) => PrikazDetailuVod::PrehrajDiel(d),
+            None => PrikazDetailuVod::Prehraj,
+        };
+        OdozvaDetailuVod { prikaz: Some(prikaz), prekresli: None }
+    }
+
+    /// **H441:** klávesy okna pokračovania: Hore / Dole prepínajú Pokračovať a Od začiatku, OK vyberie, Späť
+    /// zavrie (ostatné nič – ani ☰).
+    fn kluc_okna(&mut self, k: Kluc) -> OdozvaDetailuVod {
+        let cela = Some(Obdlznik::novy(0.0, 0.0, W, H));
+        let Some(o) = self.okno.as_mut() else { return OdozvaDetailuVod::default() };
+        match k {
+            Kluc::Hore | Kluc::Dole if o.pokracovat != (k == Kluc::Hore) => {
+                o.pokracovat = k == Kluc::Hore;
+                OdozvaDetailuVod { prikaz: None, prekresli: cela }
+            }
+            Kluc::Ok => {
+                let o = self.okno.take().expect("okno je otvorené");
+                let prikaz = match (o.pokracovat, o.diel) {
+                    (true, d) => PrikazDetailuVod::Pokracuj(d),
+                    (false, Some(d)) => PrikazDetailuVod::PrehrajDiel(d),
+                    (false, None) => PrikazDetailuVod::Prehraj,
+                };
+                OdozvaDetailuVod { prikaz: Some(prikaz), prekresli: cela }
+            }
+            Kluc::Spat => {
+                self.okno = None;
+                OdozvaDetailuVod { prikaz: None, prekresli: cela }
+            }
+            _ => OdozvaDetailuVod::default(),
         }
     }
 
@@ -480,6 +613,9 @@ impl DetailVod {
         }
         if self.je_serial() {
             self.kresli_serial(&mut k, v);
+            if let Some(o) = &self.okno {
+                self.kresli_okno(&mut k, v, o);
+            }
         } else {
             // tlačidlo Prehrať
             let popis = texty::text(j, "s3.detail.prehrat");
@@ -488,15 +624,87 @@ impl DetailVod {
             k.obdlznik(x, by, w, bh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
             k.text_v_strede(popis, x, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
             prvky_tv::zameranie(&mut k, t, x, by, w, bh, r(12.0));
+            // H441: rozpozeraný film – pásik priebehu na spodku tlačidla; dopozeraný – ✓ vedľa tlačidla
+            let mut nx = x + w + r(32.0);
+            if let Some(p) = self.stav_filmu.and_then(StavPozeraniaVod::podiel) {
+                let (px, pw, ph) = (x + r(16.0), w - r(32.0), r(4.0));
+                k.obdlznik(px, by + bh - r(8.0), pw, ph, ph / 2.0, zmiesaj(t.plocha, t.text, 60));
+                k.obdlznik(px, by + bh - r(8.0), (pw * p).max(ph), ph, ph / 2.0, t.text);
+            } else if self.stav_filmu == Some(StavPozeraniaVod::Dopozerane) {
+                let si = st.text.velkost.round();
+                k.ikona(Ikona::Fajka, nx, zakladna_v_strede(by, bh, st.text) - si * 0.85, si, t.akcent);
+                nx += si + r(24.0);
+            }
             // H202: nápoveda – ☰ pridá do Obľúbených (alebo odoberie)
             if let Some(ano) = self.oblubeny {
                 let kl = if ano { "iptv.detail.ponuka_odobrat" } else { "iptv.detail.ponuka_pridat" };
-                let nx = x + w + r(32.0);
                 let txt = skrat(&k, texty::text(j, kl), ro.sirka - (nx - x), st.popis);
                 k.text(&txt, nx, zakladna_v_strede(by, bh, st.popis), st.popis, t.text_druhy);
             }
+            if let Some(o) = &self.okno {
+                self.kresli_okno(&mut k, v, o);
+            }
         }
         k
+    }
+
+    /// **H441:** okno pokračovania nad stlmeným detailom – názov (film alebo „S1 E3 · diel“), kde sa zastavilo
+    /// a dve tlačidlá pod sebou: „Pokračovať od 42:10“ a „Od začiatku“.
+    fn kresli_okno(&self, k: &mut Kreslic, v: &Vzhlad, o: &OknoPokracovania) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let nadpis = match o.diel.as_deref().and_then(|id| self.u.diely.iter().find(|d| d.id == id)) {
+            Some(d) => match d.cislo {
+                Some(c) => format!("S{} E{c} · {}", d.sezona, d.meno),
+                None => format!("S{} · {}", d.sezona, d.meno),
+            },
+            None => self.u.nazov.clone(),
+        };
+        let cas = text_casu(o.ms);
+        let text = match o.dlzka_ms.filter(|&d| d > o.ms) {
+            Some(d) => {
+                texty::text_s(j, "iptv.detail.zastavene_z", &[("cas", &cas), ("dlzka", &text_casu(d))])
+            }
+            None => texty::text_s(j, "iptv.detail.zastavene", &[("cas", &cas)]),
+        };
+        let tlacidla = [
+            texty::text_s(j, "iptv.detail.pokracovat_od", &[("cas", &cas)]),
+            texty::text(j, "iptv.detail.od_zaciatku").to_string(),
+        ];
+        let p = r(40.0).clamp(28.0, 56.0);
+        let w = r(1000.0).min(W - 2.0 * st.okraj_x());
+        let vnutri = w - 2.0 * p;
+        let th = st.text.velkost + r(40.0);
+        let g = r(16.0);
+        let h = 2.0 * p
+            + (HORE - DOLE) * st.nadpis.velkost
+            + r(20.0)
+            + rozstup_riadkov(st.text)
+            + r(24.0)
+            + 2.0 * th
+            + g;
+        let (ox, oy) = ((W - w) / 2.0, ((H - h) / 2.0).max(st.okraj_y()));
+        k.clona(0.0, 0.0, W, H, 0x000000, if t.tmava { 150 } else { 110 });
+        // nepriehľadný podklad – text okna nesmie splývať s detailom pod ním
+        k.obdlznik(ox, oy, w, h, 24.0, zmiesaj(t.okolie, t.plocha, 200));
+        prvky_tv::panel(k, t, ox, oy, w, h, None, st.text);
+        let x = ox + p;
+        let mut y = oy + p + HORE * st.nadpis.velkost;
+        k.text(&skrat(k, &nadpis, vnutri, st.nadpis), x, y, st.nadpis, t.text);
+        y += -DOLE * st.nadpis.velkost + r(20.0) + HORE * st.text.velkost;
+        k.text(&skrat(k, &text, vnutri, st.text), x, y, st.text, t.text_druhy);
+        let mut ty = oy + h - p - 2.0 * th - g;
+        for (i, tl) in tlacidla.iter().enumerate() {
+            let zam = (i == 0) == o.pokracovat;
+            let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(x, ty, vnutri, th, r(12.0), fill);
+            let txt = skrat(k, tl, vnutri - r(32.0), st.text);
+            k.text_v_strede(&txt, x, vnutri, zakladna_v_strede(ty, th, st.text), st.text, t.text);
+            if zam {
+                prvky_tv::zameranie(k, t, x, ty, vnutri, th, r(12.0));
+            }
+            ty += th + g;
+        }
     }
 
     fn kresli_serial(&self, k: &mut Kreslic, v: &Vzhlad) {
@@ -588,6 +796,22 @@ impl DetailVod {
                 let druhy = if zamerany { t.text } else { t.text_druhy };
                 k.text_vpravo(&dl, vpravo, z, st.text, druhy);
                 koniec -= k.sirka(&dl, st.text) + r(24.0);
+            }
+            // H441: dopozeraný diel ✓ pred dĺžkou; rozpozeraný – pásik priebehu na spodku riadka
+            match self.stav_dielu(&d.id) {
+                Some(StavPozeraniaVod::Dopozerane) => {
+                    let si = st.text.velkost.round();
+                    k.ikona(Ikona::Fajka, koniec - si, z - si * 0.85, si, t.akcent);
+                    koniec -= si + r(24.0);
+                }
+                Some(s) => {
+                    if let Some(p) = s.podiel() {
+                        let (px, pw, ph) = (so.x + r(24.0), sw - r(48.0), r(4.0));
+                        k.obdlznik(px, y + h - r(6.0), pw, ph, ph / 2.0, zmiesaj(fill, t.text, 50));
+                        k.obdlznik(px, y + h - r(6.0), (pw * p).max(ph), ph, ph / 2.0, t.akcent);
+                    }
+                }
+                None => {}
             }
             let cislo = d.cislo.map_or(String::new(), |c| format!("{c}. "));
             let txt = skrat(k, &format!("{cislo}{}", d.meno), koniec - so.x - r(24.0), st.text);

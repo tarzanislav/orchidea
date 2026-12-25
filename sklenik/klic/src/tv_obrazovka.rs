@@ -3438,7 +3438,7 @@ fn spusti_iptv(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::iptv:
 }
 
 /// I4: poloha (ms) z riadku prehrávača `S3_PRIEBEH udalost=… poloha_ms=…` (VOD – hlásenie pozretého).
-fn poloha_z_priebehu(r: &str) -> Option<u64> {
+pub(crate) fn poloha_z_priebehu(r: &str) -> Option<u64> {
     let zvysok = r.strip_prefix("S3_PRIEBEH ")?;
     zvysok.split_whitespace().find_map(|x| x.strip_prefix("poloha_ms="))?.parse().ok()
 }
@@ -3763,19 +3763,8 @@ fn relacia_iptv(
                     }
                     println!("PREHRAVANIE 0");
                     zaciatok = std::time::Instant::now();
-                    if let (Some(t), Some(d)) = (hlasit, u.dlzka_ms) {
-                        let poloha = riadky_rx
-                            .try_iter()
-                            .filter_map(|p| match p {
-                                crate::s3::PrikazS3::Prehravac(r) => poloha_z_priebehu(&r),
-                                _ => None,
-                            })
-                            .last();
-                        if let Some(ms) = poloha {
-                            let percenta = (ms as f64 * 100.0 / d as f64).clamp(0.0, 100.0);
-                            crate::pozrete::nahlas(t, lyra_pozrete::Akcia::Stop, percenta);
-                        }
-                    }
+                    // H441: posledná poloha do pamäte polohy IPTV (vlákno) a hlásenie pozretého (H17)
+                    crate::iptv::vod_poloha::po_filme(&riadky_rx, hlasit, u.dlzka_ms, vlakno);
                     for x in odlozene {
                         let _ = odosli.send(Vstup::S3(x));
                     }
@@ -5649,6 +5638,8 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         hlasenia_von: obraz_u_pouzivatela().then(|| nt::hlasenia_von(volby.ulozene.hlasenia_von)),
         // H409: kvalita filmov IPTV zo slotu karty (pri otvorení Nastavení; bez karty sa riadok neukáže)
         iptv_kvalita_4k: crate::nastavenia_krabicky::kvalita_iptv_domova(),
+        // H441: pamätať polohu IPTV zo slotu karty (bez karty sa riadok neukáže)
+        iptv_pamatat_polohu: crate::iptv::vod_poloha::pamatat_polohu_domova(),
         // H420: povolené rozloženia klávesnice (prázdne = podľa jazyka)
         klavesnica: volby.ulozene.klavesnica.clone().unwrap_or_default(),
         ..UdajeSystemu::default()
@@ -6014,16 +6005,13 @@ fn relacia_nastaveni(
                 println!("TV nastavenia: počasie {n} dní");
                 volby.uloz();
             }
-            // H409: kvalita filmov IPTV – zápis do slotu karty `IPTV/kvalita` (ten istý ako webová stránka nastavení
-            // a API); platí od ďalšieho spustenia filmu. Pri chybe zápisu obnovené údaje ukážu voľbu, ktorá na karte je.
-            PrikazSystemu::IptvKvalita4k(b) => {
-                let kod = if b { "4k" } else { "fhd" };
-                match crate::nastavenia_krabicky::uloz_kvalitu_iptv_domova(b) {
-                    Ok(()) => println!("TV nastavenia: IPTV kvalita filmov {kod}"),
-                    Err(e) => {
-                        println!("TV nastavenia: IPTV kvalita filmov {kod} – nepodarilo sa ({e})");
-                        obnov_udaje!();
-                    }
+            // H409, H441: voľby IPTV na karte (kvalita filmov, pamätať polohu, vymazať polohy) – `vod_poloha`; pri
+            // chybe zápisu obnovené údaje ukážu voľbu, ktorá na karte je
+            p @ (PrikazSystemu::IptvKvalita4k(_)
+            | PrikazSystemu::IptvPamatatPolohu(_)
+            | PrikazSystemu::IptvVymazatPolohy) => {
+                if !crate::iptv::vod_poloha::prikaz_nastaveni(p) {
+                    obnov_udaje!();
                 }
             }
             // H340: server médií hneď po štarte – uloží sa, platí od ďalšieho štartu krabičky

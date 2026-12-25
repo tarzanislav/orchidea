@@ -49,6 +49,11 @@
 //! `IPTV/kvalita`, z ktorého číta prehrávač filmov IPTV aj webová stránka nastavení. Voľba „Spustiť stanicu
 //! automaticky“ (H253) sem nepribudla: ďalší riadok by sa na 02 pri bežnom písme nezmestil bez posunu (H174).
 //!
+//! **Pamätať polohu IPTV** (H441, vlastník 25. 12. 4:12: „daj nastavenie do IPTV nastavení, že sa to dá vypnúť, toto
+//! by teraz bolo zapnuté“): v Základných v skupine Filmy a televízia pod Kvalitou filmov IPTV – **Zapnuté
+//! (predvolené) / Vypnuté** a úkon **Vymazať zapamätané polohy** (voľba ostane). Len keď ho hostiteľ ponúkne
+//! ([`UdajeSystemu::iptv_pamatat_polohu`] – karta je); vlastná pamäť IPTV, nie Pokračovať servera médií.
+//!
 //! **H422 – Základné a Rozšírené nastavenia** (bod 7 posudku Fable 25. 12.: husté dve kolóny písmom 16–18 bodov,
 //! bežné voľby pomiešané s odbornými): obrazovka má dve stránky ([`StrankaSystemu`]).
 //! - **Základné** (to, čo potrebuje rodina) – v **bežnej stupnici obrazoviek TV** (text [`StupnicaTv::text`] – pri
@@ -493,6 +498,9 @@ pub struct UdajeSystemu {
     /// **H376, H382:** hostiteľ vie uspať krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
     /// skupiny O systéme; `false` = riadok sa neukáže
     pub vypnut_krabicku: bool,
+    /// **H441:** voľba „Pamätať polohu IPTV“ zo slotu karty `IPTV/pamatat_polohu` – `Some(true)` zapnuté
+    /// (predvolené, aj neuložená), `Some(false)` vypnuté; `None` = riadok sa neukáže (hostiteľ kartu nemá)
+    pub iptv_pamatat_polohu: Option<bool>,
     /// **H409 (vlastník 24. 12.: „voľbu 4K si zapne používateľ“):** voľba IPTV „Kvalita filmov“ (H408) zo slotu
     /// karty `IPTV/kvalita` – `Some(true)` 4K, ak je k dispozícii, `Some(false)` Full HD (predvolené); `None` =
     /// riadok sa neukáže (hostiteľ kartu nemá, voľbu by neuložil)
@@ -537,6 +545,7 @@ impl Default for UdajeSystemu {
             dni_pocasia: crate::domov::DNI_POCASIA[0],
             hlasenia_von: None,
             vypnut_krabicku: false,
+            iptv_pamatat_polohu: None,
             iptv_kvalita_4k: None,
             klavesnica: Vec::new(),
         }
@@ -575,6 +584,11 @@ pub enum PrikazSystemu {
     DniPocasia(u8),
     /// **H357:** hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
     HlaseniaVon(bool),
+    /// **H441:** „Pamätať polohu IPTV“ – `true` zapnuté; hostiteľ voľbu zapíše do slotu karty `IPTV/pamatat_polohu`
+    /// (ten istý číta vlákno IPTV pri otvorení Živej TV a pri uložení polohy)
+    IptvPamatatPolohu(bool),
+    /// **H441:** vymazať zapamätané polohy filmov a dielov IPTV (úkon; voľba ostane)
+    IptvVymazatPolohy,
     /// **H409:** IPTV „Kvalita filmov“ – `true` 4K, ak je k dispozícii, `false` Full HD; hostiteľ voľbu zapíše do
     /// slotu karty `IPTV/kvalita` (ten istý, ktorý číta prehrávač filmov IPTV – H408)
     IptvKvalita4k(bool),
@@ -692,6 +706,9 @@ pub enum RiadokSystemu {
     HlaseniaVon,
     /// **H376:** „Vypnúť krabičku“ – úkon v skupine O systéme Základných (len keď to hostiteľ vie)
     VypnutKrabicku,
+    /// **H441:** „Pamätať polohu IPTV“ (Zapnuté – predvolené / Vypnuté / úkon Vymazať zapamätané polohy) –
+    /// Základné, skupina Filmy a televízia pod Kvalitou filmov IPTV
+    IptvPoloha,
     /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – H422: Základné, skupina
     /// Filmy a televízia
     IptvKvalita,
@@ -750,6 +767,7 @@ impl RiadokSystemu {
             RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
+            RiadokSystemu::IptvPoloha => "nastavenia.iptv_poloha",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
             RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
             RiadokSystemu::Rozsirene => "nastavenia.rozsirene",
@@ -1081,6 +1099,10 @@ impl NastaveniaSystemu {
         p.push(Prvok::Nadpis("nastavenia.skupina.filmy"));
         if u.iptv_kvalita_4k.is_some() {
             p.push(Prvok::Riadok(R::IptvKvalita));
+        }
+        // H441: pamäť polohy filmov a dielov IPTV (len keď ju hostiteľ vie uložiť – karta)
+        if u.iptv_pamatat_polohu.is_some() {
+            p.push(Prvok::Riadok(R::IptvPoloha));
         }
         p.push(Prvok::Riadok(R::S3PoStarte));
         // O systéme stručne: verzia (podrobnosti v Rozšírených a v Stave krabičky); H376, H382: vypnutie krabičky
@@ -1456,6 +1478,21 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H441: Zapnuté (predvolené) / Vypnuté / úkon Vymazať zapamätané polohy
+            RiadokSystemu::IptvPoloha => match u.iptv_pamatat_polohu {
+                Some(b) => (
+                    [
+                        "nastavenia.iptv_poloha.zapnute",
+                        "nastavenia.vypnute",
+                        "nastavenia.iptv_poloha.vymazat",
+                    ]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                    usize::from(!b),
+                ),
+                None => (Vec::new(), 0),
+            },
             // H357, H364: vypnuté / zapnuté – technické údaje o krabičke
             RiadokSystemu::HlaseniaVon => match u.hlasenia_von {
                 Some(b) => (
@@ -1591,6 +1628,11 @@ impl NastaveniaSystemu {
             } else {
                 "nastavenia.iptv_kvalita.fhd_kratko"
             };
+            return Some(texty::text(j, kluc).to_string());
+        }
+        // H441: v riadku krátko „Zapnuté“ / „Vypnuté“
+        if r == RiadokSystemu::IptvPoloha {
+            let kluc = if u.iptv_pamatat_polohu? { "nastavenia.zapnute" } else { "nastavenia.vypnute" };
             return Some(texty::text(j, kluc).to_string());
         }
         // H208: okraje automaticky podľa televízora, inak orezanie v bodoch
@@ -1889,6 +1931,12 @@ impl NastaveniaSystemu {
             RiadokSystemu::HlaseniaVon => {
                 u.hlasenia_von = Some(i == 1);
                 PrikazSystemu::HlaseniaVon(i == 1)
+            }
+            // H441: Zapnuté (0) / Vypnuté (1); Vymazať zapamätané polohy (2) je úkon – voľba ostane
+            RiadokSystemu::IptvPoloha if i == 2 => PrikazSystemu::IptvVymazatPolohy,
+            RiadokSystemu::IptvPoloha => {
+                u.iptv_pamatat_polohu = Some(i == 0);
+                PrikazSystemu::IptvPamatatPolohu(i == 0)
             }
             // H409: Full HD (0) / 4K, ak je k dispozícii (1)
             RiadokSystemu::IptvKvalita => {

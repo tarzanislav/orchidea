@@ -438,6 +438,10 @@ pub enum Zaznam {
     SkryteSkupiny,
     /// H202: obľúbené filmy a seriály (VOD) – KLÍČ, zvlášť od obľúbených staníc
     OblubeneVod,
+    /// **H441:** pamäť polohy filmov a dielov VOD (KLÍČ – vlastná pamäť IPTV, nie Pokračovať servera médií)
+    PolohyVod,
+    /// **H441:** voľba „Pamätať polohu IPTV“ (`ano` / `nie`; bez záznamu zapnuté) – Nastavenia na TV aj KLÍČ
+    PamatatPolohu,
 }
 
 impl Zaznam {
@@ -450,6 +454,8 @@ impl Zaznam {
             Zaznam::JazykyZvuku => "jazyky_zvuku",
             Zaznam::SkryteSkupiny => "skryte",
             Zaznam::OblubeneVod => "oblubene_vod",
+            Zaznam::PolohyVod => "polohy_vod",
+            Zaznam::PamatatPolohu => "pamatat_polohu",
         }
     }
 }

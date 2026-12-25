@@ -44,6 +44,8 @@ use lyra_iptv::{Chyba, KlucStanice, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, Zo
 use orchidea_tv::iptv::{ChybaZdroja, SkupinaZoznamu, StanicaZoznamu, UdajeStanic, ZadanyZdroj};
 
 use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_slot};
+/// **H441:** pamäť polohy filmov a dielov VOD, úloha prehrávača filmu (vlastná pamäť IPTV, nie Kinovne)
+pub(crate) mod vod_poloha;
 
 /// Priečinok IPTV na oddiele karty (vedľa `S3/` a `DOMOV/`).
 pub const PRIECINOK_IPTV: &str = "IPTV";
@@ -390,6 +392,10 @@ pub enum PrikazIptv {
     VodPlagatDetailu { sirka: usize },
     /// VOD: úloha prehrávača pre otvorený film (`None`) alebo diel seriálu (id dielu)
     VodPrehraj(Option<String>),
+    /// **H441:** ako `VodPrehraj`, ale od zapamätanej polohy (pamäť polohy IPTV – [`vod_poloha`])
+    VodPokracuj(Option<String>),
+    /// **H441:** po filme alebo dieli VOD posledná poloha prehrávača (`None` = nehralo) – pamäť polohy
+    VodPoloha(Option<u64>),
     /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu;
     /// **H413:** zapamätaná cesta zlyhala – zabudnúť
     VodCesta(lyra_prud::s3::ZmenaCestyVod),
@@ -440,6 +446,8 @@ pub enum SpravaIptv {
     /// VOD: priama úloha prehrávača S3 bez servera (adresa skrytá v `Debug`), titul pre hlásenie pozretého a
     /// zapamätaná cesta servera zdroja (H406/H413 – hostiteľ ju uplatní a pri jej chybe skúsi priamu úlohu)
     UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>, Option<lyra_prud::s3::PokusVod>),
+    /// **H441:** stav pozerania otvoreného detailu (pamäť polohy IPTV) – rozpozerané, dopozerané, ďalší diel
+    VodStav(Box<vod_poloha::StavDetailuVod>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
     /// **H418:** stanica (index) sa nespustila a účet Xtream má obsadené všetky spojenia (povolené: `najviac`)
@@ -1380,6 +1388,8 @@ struct VlaknoIptv {
     /// **H406:** úspešný pokus navyše pri filme alebo dieli (HLS podľa obsahu alebo prípona `.m3u8`) podľa servera
     /// Xtream – ďalšie filmy toho servera idú touto cestou hneď, do konca behu (len v pamäti RAM, nikam sa nezapisuje)
     cesta_vod: HashMap<String, lyra_prud::s3::PokusVod>,
+    /// **H441:** pamäť polohy filmov a dielov VOD (voľba, záznam karty, práve hraný titul)
+    polohy: vod_poloha::PolohyVlakna,
 }
 
 /// Najviac staníc v Histórii Živej TV.
@@ -1544,6 +1554,7 @@ impl VlaknoIptv {
             pripona: None,
             cakajuci_prehraj: None,
             cesta_vod: HashMap::new(),
+            polohy: Default::default(),
             zdroje: ZoznamZdrojov::default(),
             stav: StavIptv::default(),
             zmeneny: false,
@@ -1607,7 +1618,7 @@ impl VlaknoIptv {
         let dovod = match &p {
             PrikazIptv::Odchod => Some("odchod z IPTV"),
             PrikazIptv::Prehraj(_) => Some("iná stanica"),
-            PrikazIptv::VodPrehraj(_) => Some("film VOD"),
+            PrikazIptv::VodPrehraj(_) | PrikazIptv::VodPokracuj(_) => Some("film VOD"),
             PrikazIptv::Pridaj(_) | PrikazIptv::OtvorZdroj(_) | PrikazIptv::OdoberZdroj(_) => {
                 Some("iný zdroj")
             }
@@ -1809,16 +1820,10 @@ impl VlaknoIptv {
                     }
                 }
             }
-            PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
-                Some((u, titul)) => {
-                    self.zaznam(format!("IPTV: VOD – {u:?}"));
-                    // H413: zapamätaná cesta servera ide hostiteľovi zvlášť – uplatní ju a pri jej chybe skúsi
-                    // priamu úlohu
-                    let cesta = self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied());
-                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul, cesta));
-                }
-                None => self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into()),
-            },
+            // H441: od začiatku / od zapamätanej polohy; poloha po filme do pamäte polohy (`vod_poloha`)
+            PrikazIptv::VodPrehraj(diel) => self.prehraj_vod(diel, false),
+            PrikazIptv::VodPokracuj(diel) => self.prehraj_vod(diel, true),
+            PrikazIptv::VodPoloha(ms) => self.poloha_vod(ms),
             PrikazIptv::VodPlagatDetailu { sirka } => {
                 let (adresa, titul) = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
                     (Some(f), _) => (
@@ -2235,66 +2240,6 @@ impl VlaknoIptv {
         }
     }
 
-    /// VOD: úloha prehrávača S3 bez servera (D b978ca5) pre film alebo diel otvoreného detailu a titul pre
-    /// hlásenie pozretého (podľa `tmdb`).
-    fn uloha_vod(&self, diel: Option<&str>) -> Option<(lyra_prud::UlohaS3, Option<crate::pozrete::Titul>)> {
-        let p = self.prihlasenie()?;
-        let (adresa, nazov, podnazov, trvanie_s, titul) =
-            match (diel, &self.vod.detail_filmu, &self.vod.detail_serialu) {
-                (None, Some(f), _) => (
-                    lyra_iptv::adresa_filmu(&p, &f.film),
-                    Some(f.film.meno.clone()),
-                    f.film.rok.map(|r| r.to_string()),
-                    f.trvanie_s,
-                    f.film.tmdb.as_deref().and_then(crate::pozrete::Titul::film_tmdb),
-                ),
-                (Some(id), _, Some(s)) => {
-                    let d = s.diely.iter().find(|d| d.id == id)?;
-                    let oznacenie = match d.cislo {
-                        Some(c) => format!("S{} E{c} · {}", d.sezona, d.meno),
-                        None => format!("S{} · {}", d.sezona, d.meno),
-                    };
-                    let titul = match (s.serial.tmdb.as_deref(), d.cislo) {
-                        (Some(t), Some(c)) => crate::pozrete::Titul::diel_tmdb(t, d.sezona, c),
-                        _ => None,
-                    };
-                    (
-                        lyra_iptv::adresa_dielu(&p, d),
-                        Some(s.serial.meno.clone()),
-                        Some(oznacenie),
-                        d.trvanie_s,
-                        titul,
-                    )
-                }
-                _ => return None,
-            };
-        let u = lyra_prud::UlohaS3 {
-            adresa: adresa.odkaz().to_string(),
-            // H406: prípona `.m3u8`/`.m3u` (cesta bez query) = zoznam HLS – film aj diel hneď ako HLS
-            hls: lyra_prud::s3::je_adresa_hls(adresa.odkaz()),
-            // bez dĺžky ju prehrávač vezme z kontajnera (D b978ca5)
-            dlzka_ms: trvanie_s.map(|s| u64::from(s) * 1000),
-            pokracovat_ms: None,
-            posun_prudu_ms: None,
-            useky: Vec::new(),
-            dalsi_diel: false,
-            popis: lyra_prud::PopisUlohy { nazov, podnazov, ..Default::default() },
-            velkost_titulkov: 1,
-            inteligentne_titulky: true,
-            dalsi_automaticky: true,
-            pozeras_este: false,
-            adresa_suboru: None,
-            // H406: bez servera S3 – nevydarený posun HLS sa nepýta nový plán; hostiteľ smie skúsiť poistku HLS
-            bez_servera: true,
-            // H408: zvuk a variant HLS vyberá prehrávač sám – poradie jazykov zvuku krabičky (ako živá stanica)
-            // a voľba „Kvalita filmov“ (predvolene Full HD)
-            vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),
-        };
-        // H406/H413: zapamätanú cestu servera zdroja uplatní hostiteľ (`lyra_prud::s3::prva_uloha_vod`) – tu priama
-        // úloha, na ktorú sa pri chybe zapamätanej cesty vráti
-        Some((u, titul))
-    }
-
     /// VOD: detail filmu alebo seriálu → údaje obrazovky C; detail ostáva v pamäti (plagát, spustenie).
     fn vod_detail(&mut self, druh: orchidea_tv::iptv::DruhVod, id: u64) {
         use orchidea_tv::iptv::{DielVod, DruhVod, UdajeDetailuVod};
@@ -2355,7 +2300,10 @@ impl VlaknoIptv {
             }),
         };
         match u {
-            Ok(u) => (self.posli)(SpravaIptv::VodDetail(Some(Box::new(u)))),
+            Ok(u) => {
+                (self.posli)(SpravaIptv::VodDetail(Some(Box::new(u))));
+                self.stav_po_detaile();
+            }
             Err(e) => {
                 self.zaznam(format!("IPTV: VOD detail – chyba ({})", druh_chyby(&e)));
                 (self.posli)(SpravaIptv::VodDetail(None));
@@ -2449,6 +2397,7 @@ impl VlaknoIptv {
             Err(_) => self.zaznam("IPTV: obľúbené filmy a seriály z karty – chyba (karta)".into()),
         }
         self.zmenene_oblubene_vod = false;
+        self.nacitaj_polohy();
         match self.u.citaj(Zaznam::JazykyZvuku) {
             Ok(b) => {
                 self.jazyky_zvuku =
@@ -3458,6 +3407,9 @@ impl RelaciaIptv {
                     }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::PrehrajDiel(id)) => {
                         v.prikazy.push(PrikazIptv::VodPrehraj(Some(id)))
+                    }
+                    Some(orchidea_tv::iptv::PrikazDetailuVod::Pokracuj(diel)) => {
+                        v.prikazy.push(PrikazIptv::VodPokracuj(diel))
                     }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
                     // H202: ☰ v detaile – titul do Obľúbených filmov a seriálov (Živá TV pod detailom aj karta)
@@ -4480,6 +4432,7 @@ impl RelaciaIptv {
             }
             SpravaIptv::VodDetail(None) => v.zaznam.push("IPTV: VOD detail sa nenačítal".into()),
             SpravaIptv::UlohaVod(u, titul, cesta) => v.krok = KrokIptv::PrehrajVod(u, titul, cesta),
+            SpravaIptv::VodStav(s) => self.stav_vod(*s, &mut v),
             SpravaIptv::VodPlagatDetailu(p) => {
                 if let ObrazovkaIptv::DetailVod(d) = &mut self.obrazovka
                     && d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Plagat(p)).prekresli.is_some()
