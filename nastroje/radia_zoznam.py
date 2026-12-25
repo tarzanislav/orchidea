@@ -273,8 +273,9 @@ def zostav(stanice, top, adresar, sonduj=sonda, zaznam=print):
                 duvod = duvod or "v adresári nenájdená"
         if duvod is not None or not vysledok or not vysledok[-1].startswith(st["id"] + "|"):
             chyby.append((st["id"], duvod or "v adresári nenájdená"))
+    mena = {podpis_mena(r.split("|")[1]) for r in vysledok}  # tá istá stanica len raz v celom zozname
     for t in top:
-        n, mena = 0, set()
+        n = 0
         for s in kandidati(adresar.top(t["krajina"]), ""):
             meno = s["name"].strip()
             nm = podpis_mena(meno)
