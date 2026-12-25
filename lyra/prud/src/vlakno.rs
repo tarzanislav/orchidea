@@ -110,6 +110,9 @@ struct Stav {
     posun: Option<(u64, Vysledok<i64>)>,
     koniec: bool,
     chyba: Option<Chyba>,
+    /// H456: koniec je chybou (od otvorenia alebo posledného posunu) – paket po nej koniec nezruší a ďalšia chyba
+    /// sa neohlási znova
+    po_chybe: bool,
     /// živý prúd čaká na údaje zo siete
     caka: bool,
     /// H104: do kedy čakať (budík kontajnera); `None` = skúsiť znova o 20 ms
@@ -350,6 +353,18 @@ fn naplnene(st: &Stav, v: &VolbyVlakna) -> bool {
     st.bajtov >= v.najviac_bajtov || st.fronta.len() >= v.najviac_paketov
 }
 
+/// **H456 (posudok Fable N2):** kým nový zvuk po prepnutí dobieha koniec fronty (pakety sa vkladajú podľa času,
+/// [`FrontaZvuku::vymen_stopy`]), fronta sa za rozpočtom neoznačí za nasýtenú – inak by pri vydaní s vyšším tokom
+/// (AAC → E-AC-3) vlákno zaspalo s novým zvukom len na začiatku fronty a obraz za ním by sa hral bez zvuku, kým
+/// fronta neklesne pod 3/4. Dobiehanie je ohraničené predstihom obrazu; tvrdý strop: rozpočet + štvrtina rozpočtu
+/// (najviac [`NAJVIAC_NAD_ROZPOCET`]).
+const NAJVIAC_NAD_ROZPOCET: usize = 64 << 20;
+
+fn nad_stropom(st: &Stav, v: &VolbyVlakna) -> bool {
+    let strop = v.najviac_bajtov.saturating_add((v.najviac_bajtov / 4).min(NAJVIAC_NAD_ROZPOCET));
+    st.bajtov >= strop || st.fronta.len() >= v.najviac_paketov.saturating_add(v.najviac_paketov / 4)
+}
+
 fn pod_tromi_stvrtinami(st: &Stav, v: &VolbyVlakna) -> bool {
     st.bajtov < v.najviac_bajtov / 4 * 3 && st.fronta.len() < v.najviac_paketov / 4 * 3
 }
@@ -435,6 +450,7 @@ where
                     if let Err(e) = &r {
                         st.chyba = Some(e.clone());
                         st.koniec = true;
+                        st.po_chybe = true;
                     }
                     st.posun = Some((g, r));
                 }
@@ -469,13 +485,15 @@ where
                         }
                     }
                     budit = st.fronta.is_empty();
-                    // H451: po konci súboru prišiel paket (nový zvuk po prepnutí) – vlákno pokračuje
-                    if st.chyba.is_none() {
+                    // H451: po konci súboru prišiel paket (nový zvuk po prepnutí) – vlákno pokračuje; H456 (Fable
+                    // N8): nie po chybe (chybu si volajúci už mohol vziať – vlákno by čítalo ďalej a ohlásilo ju znova)
+                    if !st.po_chybe {
                         st.koniec = false;
                     }
                     st.bajtov += p.data.len();
                     vloz(&mut st, &stopy, p);
-                    if naplnene(&st, &v) {
+                    // H456 (Fable N2): kým nový zvuk dobieha, nie nasýtené (do tvrdého stropu)
+                    if naplnene(&st, &v) && (st.podla_casu.is_empty() || nad_stropom(&st, &v)) {
                         st.nasytene = true;
                     }
                 }
@@ -488,9 +506,13 @@ where
                     budit = true;
                 }
                 Err(e) => {
-                    st.chyba = Some(e);
+                    // H456 (Fable N8): chyba sa ohlási raz (ďalšie volanie po žiadosti o zvuk ju môže zopakovať)
+                    if !st.po_chybe {
+                        st.chyba = Some(e);
+                        budit = true;
+                    }
+                    st.po_chybe = true;
                     st.koniec = true;
-                    budit = true;
                 }
             }
         }
@@ -534,6 +556,13 @@ pub trait FrontaZvuku: Send + Sync {
     /// H104: zobudí vlákno, ktoré spí na budík kontajnera (žiadosť o iný zvuk sa vybaví hneď, nie až pri ďalšom
     /// načítaní zoznamu).
     fn zobud(&self) {}
+
+    /// **H456:** smie vedľajšie sťahovanie v tom istom spojení (titulky HLS) teraz poslať požiadavku? Áno, keď má
+    /// fronta zásobu aspoň `ns` (najmenej zo stôp), je plná (vlákno spí), prečítala súbor do konca alebo živý prúd
+    /// čaká na údaje. Predvolene áno (fronta bez vlákna – skúšky).
+    fn ma_zasobu(&self, _ns: i64) -> bool {
+        true
+    }
 }
 
 /// H80: zásah do fronty [`KontajnerVoVlakne`] ([`KontajnerVoVlakne::zasah_fronty`]).
@@ -554,6 +583,14 @@ impl FrontaZvuku for ZasahFronty {
         st.ziadost_zvuku = true;
         drop(st);
         self.0.vlakno.notify_all();
+    }
+
+    fn ma_zasobu(&self, ns: i64) -> bool {
+        let st = self.0.zamkni();
+        if st.koniec || st.nasytene || st.caka {
+            return true;
+        }
+        dopredu_ns(&st).is_some_and(|d| d >= ns)
     }
 
     fn poloha(&self, stopy: &[usize]) -> Option<i64> {
@@ -619,16 +656,13 @@ impl KontajnerVoVlakne {
     }
 }
 
+fn dopredu_ns(st: &Stav) -> Option<i64> {
+    st.vlozeny_ns.iter().zip(&st.vybraty_ns).filter_map(|(a, b)| Some((*a)? - (*b)?)).min().map(|d| d.max(0))
+}
+
 fn stav_fronty(sp: &Spolocne) -> StavFronty {
     let st = sp.zamkni();
-    let dopredu_ns = st
-        .vlozeny_ns
-        .iter()
-        .zip(&st.vybraty_ns)
-        .filter_map(|(a, b)| Some((*a)? - (*b)?))
-        .min()
-        .map(|d| d.max(0));
-    StavFronty { bajtov: st.bajtov, paketov: st.fronta.len(), dopredu_ns, koniec: st.koniec }
+    StavFronty { bajtov: st.bajtov, paketov: st.fronta.len(), dopredu_ns: dopredu_ns(&st), koniec: st.koniec }
 }
 
 impl ZasahFronty {
@@ -715,6 +749,7 @@ impl Kontajner for KontajnerVoVlakne {
         st.nasytene = false;
         st.koniec = false;
         st.chyba = None;
+        st.po_chybe = false;
         st.caka = false;
         st.naposledy_nic = false;
         st.posun = None;
@@ -1154,5 +1189,232 @@ mod skusky {
             assert!(zaciatok.elapsed() < Duration::from_secs(10), "vlákno nezaniklo");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// H456: obraz (stopa 0, 40 ms, `obraz` B) a zvuk (stopa 1, 20 ms) prekladané podľa času do 60 s; po prepnutí
+    /// (`prepni` = poloha zvuku) nový zvuk od nasledujúceho rámca s `nasobok`-krát väčšími paketmi.
+    struct DvaPrudy {
+        stopy: Vec<Stopa>,
+        tv: i64,
+        ta: i64,
+        obraz: usize,
+        zvuk: usize,
+        nasobok: usize,
+        prepni: Arc<Mutex<Option<i64>>>,
+        citani: Arc<AtomicUsize>,
+        chyba_po: Option<usize>,
+    }
+
+    impl std::fmt::Debug for DvaPrudy {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "DvaPrudy({}, {})", self.tv, self.ta)
+        }
+    }
+
+    impl Kontajner for DvaPrudy {
+        fn format(&self) -> FormatKontajnera {
+            FormatKontajnera::Adts
+        }
+        fn stopy(&self) -> &[Stopa] {
+            &self.stopy
+        }
+        fn trvanie_ns(&self) -> Option<i64> {
+            Some(60_000_000_000)
+        }
+        fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+            let n = self.citani.fetch_add(1, Ordering::Relaxed);
+            if let Some(t) = self.prepni.lock().unwrap().take() {
+                self.ta = t + 20;
+                self.zvuk *= self.nasobok;
+            }
+            if self.chyba_po.is_some_and(|c| n >= c) {
+                return Err(Chyba::PoskodeneData("skúšobná chyba".into()));
+            }
+            if self.tv > 60_000 {
+                return Ok(None);
+            }
+            let (stopa, t, velkost) = if self.ta <= self.tv {
+                self.ta += 20;
+                (1, self.ta - 20, self.zvuk)
+            } else {
+                self.tv += 40;
+                (0, self.tv - 40, self.obraz)
+            };
+            Ok(Some(Paket { stopa, data: vec![0; velkost], pts: Some(t), klucovy: true, ..Paket::default() }))
+        }
+        fn posun(&mut self, ciel_ns: i64, _: Posun) -> Vysledok<i64> {
+            Ok(ciel_ns)
+        }
+    }
+
+    fn dva_prudy(chyba_po: Option<usize>) -> (DvaPrudy, Arc<Mutex<Option<i64>>>, Arc<AtomicUsize>) {
+        let z = Zlomok::novy(1, 1000).unwrap();
+        let prepni = Arc::new(Mutex::new(None));
+        let citani = Arc::new(AtomicUsize::new(0));
+        let k = DvaPrudy {
+            stopy: vec![Stopa::nova(1, Kodek::H264, z), Stopa::nova(2, Kodek::Aac, z)],
+            tv: 0,
+            ta: 0,
+            obraz: 2000,
+            zvuk: 32,
+            nasobok: 5,
+            prepni: prepni.clone(),
+            citani: citani.clone(),
+            chyba_po,
+        };
+        (k, prepni, citani)
+    }
+
+    /// Čaká, kým vlákno prestane čítať (počet čítaní sa 50 ms nemení).
+    fn pokoj(citani: &AtomicUsize) {
+        let zaciatok = Instant::now();
+        loop {
+            let c = citani.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            if citani.load(Ordering::Relaxed) == c {
+                return;
+            }
+            assert!(zaciatok.elapsed() < Duration::from_secs(20), "vlákno neprestáva čítať");
+        }
+    }
+
+    /// **H456 (posudok Fable N2):** plná fronta, prepnutie na zvuk s 5× vyšším tokom (AAC → E-AC-3). Predtým sa
+    /// fronta po niekoľkých paketoch nového zvuku znova nasýtila – nový zvuk bol len na začiatku fronty a obraz za
+    /// ním (asi 4/5 fronty) by hral bez zvuku, kým fronta neklesne pod 3/4. Teraz nový zvuk dobehne koniec fronty
+    /// (pamäť najviac rozpočet + štvrtina) a pri prehrávaní nemá medzeru.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn h456_prepnutie_na_vyssi_tok_pri_plnej_fronte_bez_medzery() {
+        const ROZPOCET: usize = 200_000;
+        let (k, prepni, citani) = dva_prudy(None);
+        let kv = Otvaranie::spusti(
+            move || Ok(Box::new(k) as Box<dyn Kontajner>),
+            VolbyVlakna { najviac_bajtov: ROZPOCET, ..VolbyVlakna::default() },
+        )
+        .unwrap();
+        let mut kv = kv.cakaj(Duration::from_secs(10)).unwrap();
+        pokoj(&citani);
+        assert!(kv.stav_fronty().bajtov >= ROZPOCET, "{:?}", kv.stav_fronty());
+        let mut zvuk_naposledy = 0;
+        for _ in 0..20 {
+            let p = kv.dalsi_paket().unwrap().unwrap();
+            if p.stopa == 1 {
+                zvuk_naposledy = p.pts.unwrap();
+            }
+        }
+        pokoj(&citani);
+        let z = kv.zasah_fronty();
+        let t = z.poloha(&[1]).unwrap();
+        assert_eq!(t, zvuk_naposledy * 1_000_000);
+        *prepni.lock().unwrap() = Some(zvuk_naposledy);
+        z.vymen_stopy(&[1]);
+        pokoj(&citani);
+        {
+            let st = kv.sp.zamkni();
+            let najviac =
+                |s: usize| st.fronta.iter().filter(|p| p.stopa == s).filter_map(|p| p.pts).max().unwrap();
+            assert!(
+                najviac(1) >= najviac(0) - 40,
+                "nový zvuk do {} ms, obraz do {} ms",
+                najviac(1),
+                najviac(0)
+            );
+            assert!(st.bajtov <= ROZPOCET + ROZPOCET / 4 + 2000, "pamäť {} B", st.bajtov);
+            assert!(st.nasytene && st.podla_casu.is_empty());
+        }
+        // prehrávanie do 20 s: zvuk bez medzery a nikdy za obrazom
+        let mut a = zvuk_naposledy;
+        let zaciatok = Instant::now();
+        loop {
+            match kv.dalsi_paket().unwrap() {
+                Some(p) if p.stopa == 1 => {
+                    assert_eq!(p.pts.unwrap(), a + 20, "medzera v zvuku");
+                    a += 20;
+                    assert_eq!(p.data.len(), 160, "nový zvuk");
+                }
+                Some(p) => {
+                    let v = p.pts.unwrap();
+                    assert!(a >= v - 100, "obraz {v} ms bez zvuku (zvuk do {a} ms)");
+                    if v > 20_000 {
+                        break;
+                    }
+                }
+                None => {
+                    assert!(zaciatok.elapsed() < Duration::from_secs(20), "vlákno sa zaseklo");
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            }
+        }
+    }
+
+    /// **H456 (posudok Fable N8):** chyba kontajnera sa ohlási raz – ani žiadosť o iný zvuk po nej (ďalšie volanie
+    /// kontajnera, ktoré chybu zopakuje) ju neohlási znova.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn h456_chyba_sa_ohlasi_raz() {
+        let (k, _, citani) = dva_prudy(Some(30));
+        let mut kv = spusti_dva(k);
+        let mut chyb = 0;
+        let mut paketov = 0;
+        let zaciatok = Instant::now();
+        loop {
+            match kv.dalsi_paket() {
+                Ok(Some(_)) => paketov += 1,
+                Ok(None) if kv.caka_na_udaje() => {
+                    assert!(zaciatok.elapsed() < Duration::from_secs(10), "vlákno sa zaseklo");
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    chyb += 1;
+                    // žiadosť o iný zvuk po chybe – kontajner sa zavolá znova a chybu zopakuje
+                    let c = citani.load(Ordering::Relaxed);
+                    kv.zasah_fronty().zobud();
+                    while citani.load(Ordering::Relaxed) == c {
+                        assert!(zaciatok.elapsed() < Duration::from_secs(10), "žiadosť nezobudila vlákno");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    pokoj(&citani);
+                }
+            }
+        }
+        assert_eq!((paketov, chyb), (30, 1));
+        assert!(kv.stav_fronty().koniec);
+    }
+
+    /// H456: zásoba pre titulky – plná fronta áno, po vybratí pod rozpočet podľa predstihu, prečítaná do konca áno.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn h456_zasoba_pre_titulky() {
+        let (k, _, citani) = dva_prudy(None);
+        let kv = Otvaranie::spusti(
+            move || Ok(Box::new(k) as Box<dyn Kontajner>),
+            VolbyVlakna { najviac_bajtov: 200_000, ..VolbyVlakna::default() },
+        )
+        .unwrap()
+        .cakaj(Duration::from_secs(10))
+        .unwrap();
+        pokoj(&citani);
+        let z = kv.zasah_fronty();
+        assert!(z.ma_zasobu(30_000_000_000), "plná fronta (asi 4 s) – vlákno spí");
+        // fronta nie je plná (vlákno spí ďalej – bez budenia), predstih 3 s
+        {
+            let mut st = kv.sp.zamkni();
+            st.nasytene = false;
+            for s in 0..2 {
+                st.vybraty_ns[s] = st.vlozeny_ns[s].map(|t| t - 3_000_000_000);
+            }
+        }
+        assert!(z.ma_zasobu(2_000_000_000));
+        assert!(!z.ma_zasobu(30_000_000_000));
+        kv.sp.zamkni().koniec = true;
+        assert!(z.ma_zasobu(30_000_000_000), "prečítané do konca");
+    }
+
+    fn spusti_dva(k: DvaPrudy) -> KontajnerVoVlakne {
+        Otvaranie::spusti(move || Ok(Box::new(k) as Box<dyn Kontajner>), VolbyVlakna::default())
+            .unwrap()
+            .cakaj(Duration::from_secs(10))
+            .unwrap()
     }
 }

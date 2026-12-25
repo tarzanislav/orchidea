@@ -465,9 +465,16 @@ fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<H
 /// požiadavkou **dočíta rozpracované telo do pamäte** (najviac [`NAJVIAC_DOCITANIA`]; zvyšok jedného segmentu) –
 /// spojenie sa vráti do bazéna a ďalšia požiadavka ide po ňom. Naraz je teda otvorené najviac jedno telo
 /// a spravidla jedno spojenie TCP. Väčší zvyšok sa nedočíta (ostáva súbežné – ako doteraz).
+///
+/// **H456 (posudok Fable N3):** titulky HLS sťahuje iné vlákno („lyra-tit-hls“) tým istým obalom. Medzi
+/// dočítaním a novou požiadavkou nebol spoločný zámok – požiadavka na titulky a na segment filmu mohli bežať
+/// súčasne (dve spojenia naraz; účet IPTV často dovolí len jedno). Teraz zámok poradia ([`PoJednom::poradie`])
+/// drží dočítanie, požiadavku aj obalenie tela – dve požiadavky HTTP na ten istý zdroj nikdy nebežia naraz.
 struct PoJednom {
     st: Arc<dyn Stahovac>,
     otvorene: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Rozpracovane>>>,
+    /// H456: zámok poradia – dočítanie + požiadavka + obal jednej požiadavky naraz (aj z viacerých vlákien)
+    poradie: std::sync::Mutex<()>,
 }
 
 /// Najviac bajtov rozpracovaného tela, ktoré [`PoJednom`] dočíta do pamäte (segment 4K ≈ 20–40 MB).
@@ -509,7 +516,12 @@ impl Read for TeloPoJednom {
 
 impl PoJednom {
     fn novy(st: Arc<dyn Stahovac>) -> PoJednom {
-        PoJednom { st, otvorene: std::sync::Mutex::default() }
+        PoJednom { st, otvorene: std::sync::Mutex::default(), poradie: std::sync::Mutex::default() }
+    }
+
+    /// H456: zámok poradia (otrávený zámok nevadí – chráni len poradie).
+    fn v_poradi(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.poradie.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Dočíta rozpracované telo (ak je) do pamäte – jeho spojenie je potom voľné.
@@ -554,11 +566,13 @@ impl PoJednom {
 
 impl Stahovac for PoJednom {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni(adresa, rozsah).map(|t| self.obal(t))
     }
 
     fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_raz(adresa, rozsah).map(|t| self.obal(t))
     }
@@ -569,6 +583,7 @@ impl Stahovac for PoJednom {
         rozsah: Option<(u64, u64)>,
         raz: bool,
     ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_s_adresou(adresa, rozsah, raz).map(|(t, kde)| (self.obal(t), kde))
     }
@@ -1505,6 +1520,8 @@ pub struct KontajnerHls {
     vopred_zvuku: Vec<Option<ZvukVopred>>,
     /// H451: vydania, ktorých zoznam sa už skúsil stiahnuť vopred (raz za film)
     vopred_skusene: Vec<bool>,
+    /// A Fable D zvuk: koniec posledného sťahovania vopred (odstup [`VOPRED_ODSTUP`])
+    vopred_naposledy: Option<Instant>,
     /// H451: nové vydanie s iným kodekom čaká na výmenu dekodéra v prehrávači
     cakajuci_zvuk: Option<CakajuciZvuk>,
     /// **H451:** hrajúce vydanie má inú časovú základňu ako stopa z otvorenia (jadro a fronta vlákna rátajú podľa
@@ -1527,6 +1544,15 @@ struct ZvukVopred {
 /// H451: zoznamy ostatných zvukových vydaní filmu sa sťahujú (po jednom, raz za film), až keď obraz prečítal toľko
 /// od začiatku (ns) – štart filmu má prednosť. Zoznam a inicializácia sú malé (kB); nič sa nesťahuje trvalo.
 const VOPRED_PO_NS: i64 = 8_000_000_000;
+/// **A Fable D zvuk:** sťahovanie vopred beží vo vlákne, ktoré číta obraz aj zvuk – kým trvá, do fronty nič
+/// nepribúda. Film s 12 vydaniami = 22 požiadaviek za sebou hneď po prvých 8 s obrazu (pri pokračovaní od polohy
+/// hneď po prvom pakete); pomalý server alebo jedno visiace vydanie by zastavili film, ktorý človek ani neprepína.
+/// Preto vopred len so zásobou vo fronte vlákna aspoň toľko (ns pred polohou prehrávania), …
+const VOPRED_ZASOBA_NS: i64 = 30_000_000_000;
+/// … najviac jedno vydanie za toľko, a po prvej chybe alebo pomalom vydaní (nad [`VOPRED_NAJDLHSIE`]) už žiadne
+/// (ostatné sa stiahnu až pri prepnutí, ako pred H451).
+const VOPRED_ODSTUP: Duration = Duration::from_secs(2);
+const VOPRED_NAJDLHSIE: Duration = Duration::from_secs(3);
 /// H451: najväčšia inicializácia, ktorá sa drží v pamäti na prepnutie zvuku a na posun.
 const NAJVIAC_INIT_VOPRED: usize = 64 << 10;
 /// H451: najdlhšie čakanie na výmenu dekodéra prehrávačom – potom hrá doterajší zvuk.
@@ -1686,6 +1712,11 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     // H450: titulky HLS – vydania, sťahovač filmu (po jednom) a začiatok osi; sťahuje sa až na voľbu
     if let Some(t) = &volby.titulky {
         t.nastav(titulky_variantu, st.clone(), s.zaciatok_ns.unwrap_or(0), volby.hlasenie.clone());
+        // H456 (Fable N3): titulky idú tým istým spojením ako film – požiadavka len so zásobou fronty filmu (fronta
+        // vlákna z voľby zvuku; bez nej – skúšky, nástroje – ako doteraz)
+        t.nastav_zasobu(volby.volba_zvuku.clone().map(|v| -> crate::titulky_hls::SmieSietovat {
+            Arc::new(move || v.fronta().is_none_or(|f| f.ma_zasobu(crate::titulky_hls::ZASOBA_NS)))
+        }));
     }
     // A Fable 206: zoznamy a začiatok obrazu
     let pocty_obrazu = crate::http::pocty_206().od(&pocty_pred);
@@ -2258,6 +2289,7 @@ impl KontajnerHls {
             zvuk_po_obnove: false,
             vopred_zvuku: Vec::new(),
             vopred_skusene: Vec::new(),
+            vopred_naposledy: None,
             cakajuci_zvuk: None,
             zvuk_mierka: None,
         })
@@ -3438,6 +3470,19 @@ impl KontajnerHls {
         if self.spoj_posledny[0].is_none_or(|t| t.saturating_sub(zaciatok) < VOPRED_PO_NS) {
             return;
         }
+        // A Fable D zvuk: len so zásobou pred polohou prehrávania a s odstupom (fronta vlákna „lyra-prud“; bez nej –
+        // kontajner bez vlákna v skúškach a nástrojoch – ako doteraz)
+        let fronta = self.volby.volba_zvuku.as_ref().and_then(|v| v.fronta());
+        if let Some(f) = &fronta {
+            if self.vopred_naposledy.is_some_and(|t| t.elapsed() < VOPRED_ODSTUP) {
+                return;
+            }
+            let vsetky: Vec<usize> = (0..self.stopy.len()).collect();
+            let zasoba = f.poloha(&vsetky).zip(self.spoj_posledny[0]).map(|(p, t)| t.saturating_sub(p));
+            if zasoba.is_none_or(|z| z < VOPRED_ZASOBA_NS) {
+                return;
+            }
+        }
         self.vopred_skusene.resize(n, false);
         self.vopred_zvuku.resize(n, None);
         let Some(j) = (0..n).find(|&j| !self.vopred_skusene[j] && Some(j) != self.zvuk_index) else {
@@ -3453,6 +3498,7 @@ impl KontajnerHls {
             return;
         };
         let op = Opakovanie::z(&self.volby);
+        let od = Instant::now();
         let r = zoznam_zvuku(&*self.st, &a, &self.volby).map(|zoznam| {
             let init = zoznam.segmenty.first().and_then(|s| s.inicializacia.clone()).and_then(|i| {
                 let b = stiahni_cele(
@@ -3476,6 +3522,15 @@ impl KontajnerHls {
             Err(e) => format!("HLS: vopred zvuk {}/{n} nejde: {}", j + 1, dovod_bez_adries(e)),
         };
         hlas_text(&self.volby, &riadok);
+        // A Fable D zvuk: chyba alebo pomalé vydanie – ďalšie vopred už nie (film má prednosť)
+        if fronta.is_some() && (r.is_err() || od.elapsed() > VOPRED_NAJDLHSIE) {
+            self.vopred_skusene.iter_mut().for_each(|x| *x = true);
+            hlas_text(
+                &self.volby,
+                "HLS: vopred zvuk – ďalšie vydania až pri prepnutí (chyba alebo pomalý server)",
+            );
+        }
+        self.vopred_naposledy = Some(Instant::now());
         self.vopred_zvuku[j] = r.ok();
     }
 
