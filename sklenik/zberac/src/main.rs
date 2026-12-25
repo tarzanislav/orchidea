@@ -72,6 +72,8 @@ mod synchronizacia;
 mod tematicke;
 // H217: krajina pôvodu titulov – pamäť `_krajiny`, hľadanie vo Wikidata a TMDB (len server zberača)
 mod krajiny;
+// H428: jazyk originálu a anglický názov titulov – pamäť `_krajiny\JAZYKY.TXT` (tá istá žiadosť a vlákno ako krajiny)
+mod jazyky;
 // H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
 mod oznacenia_s3;
 // A272: obrazy kariet z vydaní GitHub do OBRAZY\ (len zberač na PC – vlastník 16. 12. 2026 07:54)

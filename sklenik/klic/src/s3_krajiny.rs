@@ -19,12 +19,18 @@
 //! - **H385 (D, 23. 12.) – bez zberača** (krabička u používateľa): titul, ktorý pamäť karty s kódmi nemá, sa hľadá
 //!   v tabuľke krajín z Wikidata zabudovanej v systéme ([`crate::krajiny_wikidata`]); nájdený sa zberaču neposiela.
 //!   Kódy nájdené v tabuľke pre tituly tejto knižnice idú do zoznamu Krajina pôvodu ([`zname_kody`]).
+//! - **H428 (A, 25. 12.) – jazyk originálu a anglický názov** ([`sklenik_korene::jazyky`]): tá istá žiadosť (proces 1
+//!   pridá pole `jazyky=1`), novší zberač odpovie aj jazykmi. Pamäť jazykov ([`Stav::jazyky`]) je na karte v slote
+//!   [`SLOT_JAZYKOV`]; doplnok vyplní `SuhrnPolozky::jazyk_originalu` a `SuhrnPolozky::anglicky_nazov`. Titul so známou
+//!   krajinou, ale bez jazyka, sa zberaču pošle tiež – **okrem prípadu, keď zberač odpovedal po starom** (bez jazykov):
+//!   potom sa pre jazyk nepýta [`BEZ_JAZYKOV`] (starý zberač by dostával tie isté tituly dokola).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sklenik_korene::jazyky::{self as jz, PamatJazykov, VysledokJazyka, ZaznamJazyka};
 use sklenik_korene::krajiny::{self as kk, Druh, Pamat, Titul, Vysledok, Zaznam};
 
 /// Priečinok žiadosti a odpovede pre proces 1 (v pamäti RAM).
@@ -49,6 +55,12 @@ pub const SLOT: &str = "krajiny";
 /// **H251:** 1 MiB → 3 MiB – riadok pamäte ~50 B, pri 40 000 tituloch (H248) ~2 MB; nad 1 MiB by zápis zlyhal vždy
 /// („priveľa údajov pre slot“) a nové krajiny by sa na kartu už neuložili.
 pub const NAJVIAC_BAJTOV_SLOTU: usize = 3 << 20;
+/// **H428:** slot pamäte jazykov na karte (riadky [`ZaznamJazyka`]).
+pub const SLOT_JAZYKOV: &str = "jazyky";
+/// **H428:** riadok jazyka ~70 B (s anglickým názvom), 40 000 titulov ~3 MB.
+pub const NAJVIAC_BAJTOV_SLOTU_JAZYKOV: usize = 4 << 20;
+/// **H428:** zberač odpovedal bez jazykov (starší zberač) – tituly len pre jazyk sa nepýtajú takto dlho.
+pub const BEZ_JAZYKOV: Duration = Duration::from_secs(6 * 3600);
 /// „Zatiaľ nezistené“ (server ešte hľadá) – znova najskôr o.
 pub const ZNOVA_NEZISTENE: Duration = Duration::from_secs(10 * 60);
 /// Bez odpovede na žiadosť (zberač nebeží, starý zberač) – vlákno sa prestane budiť po.
@@ -102,6 +114,14 @@ pub struct Stav {
     pub oznacenia: HashMap<String, (Option<Druh>, lyra_s3::Oznacenia)>,
     /// **H237:** kedy do radu naposledy pribudol titul (dávky – [`TICHO_RADU`])
     pub pribudlo: Option<Instant>,
+    /// **H428:** pamäť jazyka originálu a anglického názvu (slot [`SLOT_JAZYKOV`])
+    pub jazyky: PamatJazykov,
+    /// **H428:** pamäť jazykov zmenená – zapísať na kartu
+    pub jazyky_zmenene: bool,
+    /// **H428:** zberač odpovedal po starom (bez jazykov) – do tohto času sa pre samotný jazyk nepýta
+    pub bez_jazykov_do: Option<Instant>,
+    /// **H428:** počty jazykov z poslednej odpovede (s jazykom, nenájdených, nezistených); `None` = bez jazykov
+    pub pocty_jazykov: Option<(usize, usize, usize)>,
 }
 
 impl Default for Stav {
@@ -116,6 +136,10 @@ impl Default for Stav {
             cakam_od: None,
             oznacenia: HashMap::new(),
             pribudlo: None,
+            jazyky: PamatJazykov::default(),
+            jazyky_zmenene: false,
+            bez_jazykov_do: None,
+            pocty_jazykov: None,
         }
     }
 }
@@ -124,8 +148,9 @@ impl std::fmt::Debug for Stav {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Stav krajín ({:?}, chýba {}, opýtané {}, označení {})",
+            "Stav krajín ({:?}, {:?}, chýba {}, opýtané {}, označení {})",
             self.pamat,
+            self.jazyky,
             self.chybajuce.len(),
             self.opytane.len(),
             self.oznacenia.len()
@@ -152,17 +177,43 @@ impl Stav {
         r
     }
 
+    /// **H428:** pýtať sa zberača aj na samotný jazyk? Nie, kým platí odpoveď starého zberača ([`BEZ_JAZYKOV`]).
+    pub fn pyta_jazyky(&self, teraz: Instant) -> bool {
+        self.bez_jazykov_do.is_none_or(|d| teraz >= d)
+    }
+
+    /// **H428:** jazyk titulu treba zistiť (pamäť jazykov ho nemá a zberač jazyky pozná alebo sa to nevie).
+    fn jazyk_chyba(&self, t: &Titul, dnes: u32, teraz: Instant) -> bool {
+        self.pyta_jazyky(teraz) && self.jazyky.vysledok(t, dnes).is_none()
+    }
+
+    /// Titul treba zberaču poslať – chýba krajina, alebo (**H428**) jazyk.
+    fn treba_opytat(&self, t: &Titul, dnes: u32, teraz: Instant) -> bool {
+        self.vysledok(t, dnes).is_none() || self.jazyk_chyba(t, dnes, teraz)
+    }
+
     /// **Doplní krajiny** súhrnu bez krajiny podľa pamäte; neznámy titul (nie nedávno opýtaný) na opýtanie.
-    /// **H224:** súhrn bez čísel TMDB a IMDb – čísla z pamäte označení párovania podľa id.
+    /// **H224:** súhrn bez čísel TMDB a IMDb – čísla z pamäte označení párovania podľa id. **H428:** aj jazyk
+    /// originálu a anglický názov z pamäte jazykov (len prázdne polia – údaj servera má prednosť).
     pub fn dopln(&mut self, p: &mut lyra_s3::SuhrnPolozky, dnes: u32, teraz: Instant) {
-        if !p.krajiny.is_empty() {
-            return;
-        }
         let Some(t) = self.titul_polozky(p) else { return };
-        match self.vysledok_kniznice(&t, dnes) {
-            Some(Vysledok::Kody(k)) => p.krajiny = k,
-            Some(_) => {}
-            None => self.na_opytanie(t, teraz),
+        let mut opytat = false;
+        if p.krajiny.is_empty() {
+            match self.vysledok_kniznice(&t, dnes) {
+                Some(Vysledok::Kody(k)) => p.krajiny = k,
+                Some(_) => {}
+                None => opytat = true,
+            }
+        }
+        let (jazyk, anglicky) = self.jazyky.udaje(&t);
+        if p.jazyk_originalu.is_none() {
+            p.jazyk_originalu = jazyk;
+        }
+        if p.anglicky_nazov.is_none() {
+            p.anglicky_nazov = anglicky;
+        }
+        if opytat || self.jazyk_chyba(&t, dnes, teraz) {
+            self.na_opytanie(t, teraz);
         }
     }
 
@@ -195,6 +246,11 @@ impl Stav {
         }
     }
 
+    /// **H428:** jazyk originálu titulu z pamäte jazykov (čísla zo súhrnu alebo z párovania); nevedno → `None`.
+    pub fn jazyk_titulu(&self, p: &lyra_s3::SuhrnPolozky) -> Option<String> {
+        self.titul_polozky(p).and_then(|t| self.jazyky.udaje(&t).0)
+    }
+
     /// **H224:** označenia položky `id` z párovania (detail S3) – do pamäte označení; titul bez krajiny (známy druh)
     /// na opýtanie zberača. `druh` `None` = zápis z karty bez druhu (druh doplní súhrn alebo ďalšie párovanie).
     pub fn pridaj_oznacenia(
@@ -213,7 +269,7 @@ impl Stav {
         }
         let druh = druh.or_else(|| self.oznacenia.get(id).and_then(|x| x.0));
         if let Some(t) = druh.and_then(|d| Titul::novy(d, o.imdb.as_deref(), o.tmdb))
-            && self.vysledok_kniznice(&t, dnes).is_none()
+            && (self.vysledok_kniznice(&t, dnes).is_none() || self.jazyk_chyba(&t, dnes, teraz))
         {
             self.na_opytanie(t, teraz);
         }
@@ -227,7 +283,7 @@ impl Stav {
             .oznacenia
             .values()
             .filter_map(|(d, o)| Titul::novy((*d)?, o.imdb.as_deref(), o.tmdb))
-            .filter(|t| self.vysledok(t, dnes).is_none() && !self.chybajuce.contains(t))
+            .filter(|t| self.treba_opytat(t, dnes, teraz) && !self.chybajuce.contains(t))
             .collect();
         for t in tituly {
             if self.chybajuce.len() >= NAJVIAC_CHYBAJUCICH {
@@ -248,9 +304,14 @@ impl Stav {
         self.pamat = Pamat::z_textu(t.unwrap_or_default());
         self.nacitane = true;
         // H224: tituly pridané na opýtanie pred načítaním (označenia z párovania) – známe z karty preč
-        let dnes = kk::dnes();
+        let (dnes, teraz) = (kk::dnes(), Instant::now());
         let chybajuce = std::mem::take(&mut self.chybajuce);
-        self.chybajuce = chybajuce.into_iter().filter(|t| self.vysledok(t, dnes).is_none()).collect();
+        self.chybajuce = chybajuce.into_iter().filter(|t| self.treba_opytat(t, dnes, teraz)).collect();
+    }
+
+    /// **H428:** pamäť jazykov z textu slotu karty (pred [`Self::nacitaj`] – tá podľa nej vyradí známe tituly).
+    pub fn nacitaj_jazyky(&mut self, t: Option<&str>) {
+        self.jazyky = PamatJazykov::z_textu(t.unwrap_or_default());
     }
 
     /// **H237:** o koľko je dávka hotová – hneď pri [`DAVKA`] tituloch, inak po [`TICHO_RADU`] od posledného
@@ -281,23 +342,25 @@ impl Stav {
     }
 
     /// **Odpoveď zberača** → pamäť (kódy a nenájdené s dnešným dňom; „?“ = opýtať sa neskôr). Vráti počty
-    /// (s kódmi, nenájdené, nezistené).
+    /// (s kódmi, nenájdené, nezistené). **H428:** odpoveď s jazykmi aj do pamäte jazykov (počty v
+    /// [`Self::pocty_jazykov`]); odpoveď bez jazykov (starý zberač) → pre samotný jazyk sa nepýta [`BEZ_JAZYKOV`].
     pub fn prijmi(&mut self, d: &[u8], dnes: u32, teraz: Instant) -> (usize, usize, usize) {
         self.cakam_od = None;
         let mut n = (0, 0, 0);
-        for (t, r) in kk::odpoved_z_bajtov(d) {
+        let (mut nj, mut s_jazykmi, mut riadkov) = ((0, 0, 0), false, 0);
+        for (t, r, j) in jz::odpoved_z_bajtov(d) {
+            riadkov += 1;
+            let mut neskor = false;
             match r {
                 Vysledok::Kody(kody) => {
                     n.0 += 1;
-                    self.opytane.remove(&t);
-                    self.pamat.pridaj(Zaznam { titul: t, kody, den: dnes, zdroj: "zberac".into() });
+                    self.pamat.pridaj(Zaznam { titul: t.clone(), kody, den: dnes, zdroj: "zberac".into() });
                     self.zmenene = true;
                 }
                 Vysledok::Nenajdene => {
                     n.1 += 1;
-                    self.opytane.remove(&t);
                     self.pamat.pridaj(Zaznam {
-                        titul: t,
+                        titul: t.clone(),
                         kody: Vec::new(),
                         den: dnes,
                         zdroj: "zberac".into(),
@@ -306,9 +369,45 @@ impl Stav {
                 }
                 Vysledok::Nezistene => {
                     n.2 += 1;
-                    self.opytane.insert(t, teraz);
+                    neskor = true;
                 }
             }
+            match j {
+                Some(VysledokJazyka::Zistene { jazyky, anglicky }) => {
+                    s_jazykmi = true;
+                    if jazyky.is_empty() {
+                        nj.1 += 1;
+                    } else {
+                        nj.0 += 1;
+                    }
+                    self.jazyky.pridaj(ZaznamJazyka {
+                        titul: t.clone(),
+                        jazyky,
+                        anglicky,
+                        den: dnes,
+                        zdroj: "zberac".into(),
+                    });
+                    self.jazyky_zmenene = true;
+                }
+                Some(VysledokJazyka::Nezistene) => {
+                    s_jazykmi = true;
+                    nj.2 += 1;
+                    neskor = true;
+                }
+                None => {}
+            }
+            if neskor {
+                self.opytane.insert(t, teraz);
+            } else {
+                self.opytane.remove(&t);
+            }
+        }
+        if s_jazykmi {
+            self.bez_jazykov_do = None;
+            self.pocty_jazykov = Some(nj);
+        } else if riadkov > 0 {
+            self.bez_jazykov_do = Some(teraz + BEZ_JAZYKOV);
+            self.pocty_jazykov = None;
         }
         // H224: ďalšie tituly z pamäte označení (celá knižnica) na ďalšiu žiadosť
         if self.chybajuce.is_empty() {
@@ -462,6 +561,12 @@ mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// **H428:** stav ako pri staršom zberači bez jazykov – skúšky H217 až H385 overujú správanie krajín samotných
+    /// (pre samotný jazyk sa nepýta).
+    fn bez_jazykov(s: &mut Stav) {
+        s.bez_jazykov_do = Some(Instant::now() + Duration::from_secs(1 << 24));
+    }
+
     fn suhrn(id: &str, kind: &str, ozn: &str) -> lyra_s3::SuhrnPolozky {
         let t = format!(r#"{{"id":"{id}","kind":"{kind}","title":"T"{ozn}}}"#);
         lyra_s3::typy::rozober_suhrn(&orchidea_media::json::rozober(t.as_bytes()).unwrap()).unwrap()
@@ -474,6 +579,7 @@ mod skusky {
         let d = kk::den_z_datumu("2026-12-11").unwrap();
         let t0 = Instant::now();
         let mut s = Stav::default();
+        bez_jazykov(&mut s);
         s.nacitaj(Some("tt0099785|771-film|US|2026-12-11|zberac\n"));
         let mut a = suhrn("a", "movie", r#","tmdb_id":771"#);
         s.dopln(&mut a, d, t0);
@@ -515,6 +621,7 @@ mod skusky {
         assert_eq!(s.chybajuce.len(), 1);
         // pamäť na kartu a späť
         let mut s2 = Stav::default();
+        bez_jazykov(&mut s2);
         s2.nacitaj(Some(&s.pamat.riadky()));
         let mut b2 = suhrn("b", "series", r#","tmdb_id":1399"#);
         s2.dopln(&mut b2, d, t0);
@@ -531,6 +638,7 @@ mod skusky {
         let d = kk::den_z_datumu("2026-12-11").unwrap();
         let t0 = Instant::now();
         let mut s = Stav::default();
+        bez_jazykov(&mut s);
         s.nacitaj(Some("tt0099785|771-film|US|2026-12-11|zberac\n"));
         let oz =
             |tmdb: Option<u64>, imdb: Option<&str>| lyra_s3::Oznacenia { tmdb, imdb: imdb.map(String::from) };
@@ -615,6 +723,7 @@ mod skusky {
             crate::krajiny_wikidata::Tabulka::z_bajtov(Box::leak(data.into_boxed_slice())).unwrap(),
         ));
         let mut s = Stav { zabudovana: Some(tab), ..Stav::default() };
+        bez_jazykov(&mut s);
         // karta: 771 má kódy (prednosť), 8888 „nenájdené“ zo zberača (tabuľka ho prebije)
         s.nacitaj(Some("-|771-film|FR|2026-12-23|zberac\n-|8888-film|-|2026-12-23|zberac\n"));
         let mut a = suhrn("a", "movie", r#","tmdb_id":771"#);
@@ -644,6 +753,66 @@ mod skusky {
         let z = zname_kody();
         assert!(["CZ", "US"].iter().all(|k| z.iter().any(|x| x == k)), "{z:?}");
         assert!(z.windows(2).all(|w| w[0] < w[1]), "zoradené bez opakovania");
+    }
+
+    /// **H428:** jazyk originálu a anglický názov (vymyslené názvy) – titul so známou krajinou, ale bez jazyka, ide
+    /// zberaču tiež; pamäť jazykov do súhrnu (údaj servera má prednosť); odpoveď s jazykmi do pamäte; pamäť na kartu
+    /// a späť; odpoveď starého zberača (bez jazykov) → pre samotný jazyk sa [`BEZ_JAZYKOV`] nepýta.
+    #[test]
+    fn h428_jazyky_doplnenie_odpoved_a_stary_zberac() {
+        let d = kk::den_z_datumu("2026-12-25").unwrap();
+        let t0 = Instant::now();
+        let mut s = Stav::default();
+        s.nacitaj_jazyky(Some("-|772-film|fr|French Invented|2026-12-25|zberac\n"));
+        s.nacitaj(Some("-|771-film|US|2026-12-25|zberac\n-|772-film|FR|2026-12-25|zberac\n"));
+        let mut a = suhrn("a", "movie", r#","tmdb_id":771"#);
+        s.dopln(&mut a, d, t0);
+        assert_eq!(a.krajiny, ["US"]);
+        assert_eq!((a.jazyk_originalu.as_deref(), a.anglicky_nazov.as_deref()), (None, None));
+        assert_eq!(s.chybajuce.len(), 1, "krajina známa, jazyk nie – zberaču");
+        let mut b = suhrn("b", "movie", r#","tmdb_id":772"#);
+        s.dopln(&mut b, d, t0);
+        assert_eq!(
+            (b.jazyk_originalu.as_deref(), b.anglicky_nazov.as_deref()),
+            (Some("fr"), Some("French Invented"))
+        );
+        assert_eq!(s.chybajuce.len(), 1, "všetko známe – nepýta sa");
+        let mut c = suhrn("c", "movie", r#","tmdb_id":772,"original_language":"it""#);
+        s.dopln(&mut c, d, t0);
+        assert_eq!(c.jazyk_originalu.as_deref(), Some("it"), "údaj servera má prednosť");
+        assert_eq!(s.ziadost(t0 + TICHO_RADU).unwrap(), b"film|-|771\n");
+        let n = s.prijmi(b"film|-|771|US|en|Invented%20Title\n", d, t0 + TICHO_RADU);
+        assert_eq!((n, s.pocty_jazykov), ((1, 0, 0), Some((1, 0, 0))));
+        assert!(s.jazyky_zmenene && s.pyta_jazyky(t0 + TICHO_RADU));
+        let mut a2 = suhrn("a", "movie", r#","tmdb_id":771"#);
+        s.dopln(&mut a2, d, t0 + TICHO_RADU);
+        assert_eq!(
+            (a2.jazyk_originalu.as_deref(), a2.anglicky_nazov.as_deref()),
+            (Some("en"), Some("Invented Title"))
+        );
+        assert!(s.chybajuce.is_empty());
+        assert_eq!(s.jazyk_titulu(&suhrn("a", "movie", r#","tmdb_id":771"#)).as_deref(), Some("en"));
+        // pamäť jazykov na kartu a späť
+        let mut s2 = Stav::default();
+        s2.nacitaj_jazyky(Some(&s.jazyky.riadky()));
+        let t771 = Titul::novy(Druh::Film, None, Some(771)).unwrap();
+        assert_eq!(s2.jazyky.udaje(&t771), (Some("en".into()), Some("Invented Title".into())));
+        assert!(!format!("{s:?}").contains("771") && !format!("{s:?}").contains("Invented"));
+        // starý zberač: odpoveď bez jazykov → pre samotný jazyk nič, kým neuplynie BEZ_JAZYKOV
+        let mut s3 = Stav::default();
+        s3.nacitaj(Some("-|771-film|US|2026-12-25|zberac\n"));
+        let mut e = suhrn("e", "movie", r#","tmdb_id":5"#);
+        s3.dopln(&mut e, d, t0);
+        s3.chybajuce.retain(|t| t.tmdb == Some(5));
+        assert_eq!(s3.ziadost(t0 + TICHO_RADU).unwrap(), b"film|-|5\n");
+        s3.prijmi(b"film|-|5|DE\n", d, t0 + TICHO_RADU);
+        assert_eq!(s3.pocty_jazykov, None);
+        assert!(!s3.pyta_jazyky(t0 + TICHO_RADU) && s3.pyta_jazyky(t0 + TICHO_RADU + BEZ_JAZYKOV));
+        let mut a3 = suhrn("a", "movie", r#","tmdb_id":771"#);
+        s3.dopln(&mut a3, d, t0 + Duration::from_secs(60));
+        assert!(s3.chybajuce.is_empty(), "starý zberač – samotný jazyk sa nepýta");
+        s3.dopln(&mut a3, d, t0 + TICHO_RADU + BEZ_JAZYKOV);
+        assert_eq!(s3.chybajuce.len(), 1, "po čase skúsi znova (zberač mohol dostať aktualizáciu)");
     }
 
     #[test]

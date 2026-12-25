@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | [`SUBOR_OZNACENI`] (koreň 1. oddielu) | `_krajiny\OZNACENIA-S3.TXT` (spoločná pamäť H252) | len riadky servera S3 z okna – kľúč H254 osolený kľúčom domácnosti tohto PC; `v1`, `server=` (kľúč servera bez soli), `vyrobene=`, `o=id⇥tmdb⇥imdb⇥0` ([`text_oznaceni`]) |
 //! | [`SUBOR_KRAJIN`] (koreň 1. oddielu) | `_krajiny\KRAJINY.TXT` | riadky pamäte krajín len pre tituly z vybraných označení a **len zdroja `wikidata`** – riadky zdroja `tmdb` nie (podmienky TMDB) ([`text_krajin`]) |
+//! | [`SUBOR_JAZYKOV`] (koreň 1. oddielu) | `_krajiny\JAZYKY.TXT` | **H428:** jazyk originálu a anglický názov – tie isté tituly a tiež **len zdroj `wikidata`** ([`text_jazykov`]) |
 //! | `ORCHIDEA/PAMAT/SETRICE/<balík>/` (2. oddiel) | `_setrice\<balík>\` | výber pre krabičku tento mesiac ako od zberača (`setrice::vyber`, stratégia z `ROZVRH.TXT`), len celé obrázky (veľkosť a odtlačok), `ZOZNAM.TXT` len s nimi ([`setrice`]) |
 //!
 //! KLÍČ súbory z 1. oddielu pri prvom štarte prevezme do pamäte párovania a krajín (overí `server=` proti svojej
@@ -28,6 +29,8 @@ use crate::obraz_s2::NovySubor;
 pub const SUBOR_OZNACENI: &str = "S3OZNAC.TXT";
 /// Krajiny pôvodu pre krabičku v koreni 1. oddielu (meno 8.3).
 pub const SUBOR_KRAJIN: &str = "S3KRAJIN.TXT";
+/// **H428:** jazyk originálu a anglický názov pre krabičku v koreni 1. oddielu (meno 8.3).
+pub const SUBOR_JAZYKOV: &str = "S3JAZYK.TXT";
 /// Najviac označení (ako pamäť párovania KLÍČA `s3_parovanie::NAJVIAC_V_PAMATI`).
 pub const NAJVIAC_OZNACENI: usize = 40_000;
 /// Najviac bajtov prečítaného súboru zberača.
@@ -40,6 +43,8 @@ pub struct Pribalenie {
     pub oznacenia: Option<String>,
     /// text [`SUBOR_KRAJIN`]; `None` = nepribaliť
     pub krajiny: Option<String>,
+    /// **H428:** text [`SUBOR_JAZYKOV`]; `None` = nepribaliť
+    pub jazyky: Option<String>,
     /// súbory šetričov na 2. oddiel (cesta, dĺžka, zdroj)
     pub setrice: Vec<(String, u64, NovySubor)>,
     /// riadky do okna (len počty)
@@ -50,9 +55,10 @@ impl std::fmt::Debug for Pribalenie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Pribalenie(označenia {}, krajiny {}, súborov šetričov {})",
+            "Pribalenie(označenia {}, krajiny {}, jazyky {}, súborov šetričov {})",
             self.oznacenia.is_some(),
             self.krajiny.is_some(),
+            self.jazyky.is_some(),
             self.setrice.len()
         )
     }
@@ -134,6 +140,31 @@ pub fn text_krajin(krajiny: &str, v: &[os3::OznacenieS3]) -> (String, usize) {
     }
     let n = riadky.len();
     let mut t = String::from("# ORCHIDEA – krajiny pôvodu pre krabičku (H384, len zdroj wikidata)\n");
+    for r in riadky {
+        t += &r;
+        t.push('\n');
+    }
+    (t, n)
+}
+
+/// **H428 – text [`SUBOR_JAZYKOV`]:** riadky pamäte jazykov zberača ([`sklenik_korene::jazyky::PamatJazykov`])
+/// pre tituly označení `v`, len keď platný záznam titulu je **celý zo zdroja `wikidata`** (jazyk či anglický názov
+/// z TMDB nie – podmienky TMDB, ako pri krajinách). Vráti text a počet titulov.
+pub fn text_jazykov(jazyky: &str, v: &[os3::OznacenieS3]) -> (String, usize) {
+    let p = sklenik_korene::jazyky::PamatJazykov::z_textu(jazyky);
+    let mut riadky = std::collections::BTreeSet::new();
+    for o in v {
+        if let Some(z) = kk::Titul::novy(o.druh, o.imdb.as_deref(), o.tmdb).and_then(|t| p.najdi(&t))
+            && z.zdroj == kk::Zdroj::Wikidata.text()
+            && (!z.jazyky.is_empty() || z.anglicky.is_some())
+        {
+            riadky.insert(z.riadok());
+        }
+    }
+    let n = riadky.len();
+    let mut t = String::from(
+        "# ORCHIDEA – jazyk originálu a anglický názov pre krabičku (H428, len zdroj wikidata)\n",
+    );
     for r in riadky {
         t += &r;
         t.push('\n');
@@ -249,6 +280,12 @@ pub fn zber(meranie: &Path, kluc: Option<&[u8; 32]>, adresa: Option<&str>, unix_
                             kk::SUBOR
                         )),
                     }
+                    // H428: jazyk originálu a anglický názov (súbor nemusí byť – starší zberač)
+                    if let Some(jt) = citaj(&priecinok.join(sklenik_korene::jazyky::SUBOR)) {
+                        let (t, n) = text_jazykov(&jt, &v);
+                        p.jazyky = (n > 0).then_some(t);
+                        p.riadky.push(format!("{SUBOR_JAZYKOV}: titulov {n} (len zdroj wikidata)"));
+                    }
                 }
             }
         },
@@ -265,7 +302,9 @@ pub fn zber(meranie: &Path, kluc: Option<&[u8; 32]>, adresa: Option<&str>, unix_
 /// z obrazu preč). Vráti riadky do okna (počty).
 pub fn zapis(f: &mut File, zaklad: u64, p: Pribalenie, unix_s: i64) -> Result<Vec<String>, String> {
     let mut riadky = p.riadky;
-    for (meno, obsah) in [(SUBOR_OZNACENI, &p.oznacenia), (SUBOR_KRAJIN, &p.krajiny)] {
+    for (meno, obsah) in
+        [(SUBOR_OZNACENI, &p.oznacenia), (SUBOR_KRAJIN, &p.krajiny), (SUBOR_JAZYKOV, &p.jazyky)]
+    {
         oddiel::zapis_do_korena(f, zaklad, meno, obsah.as_ref().map(|t| t.as_bytes()), unix_s)
             .map_err(|e| format!("{meno}: {e}"))?;
     }
@@ -481,6 +520,40 @@ mod skusky {
         assert_eq!(p.pocet(), (1, 1));
     }
 
+    /// **H428 – jazyky len zdroja wikidata** a len pre tituly z označení (vymyslené tituly a názvy).
+    #[test]
+    fn h428_jazyky_len_wikidata() {
+        let oz = |id: &str, tmdb: Option<u64>, imdb: Option<&str>| os3::OznacenieS3 {
+            id: id.into(),
+            druh: kk::Druh::Film,
+            tmdb,
+            imdb: imdb.map(str::to_string),
+        };
+        let v = [
+            oz("a", Some(11), Some("tt0000001")),
+            oz("b", Some(12), None),
+            oz("c", None, Some("tt0000003")),
+            oz("d", Some(14), None),
+        ];
+        let j = "tt0000001|11-film|ko|Invented Title|2026-12-25|wikidata\n\
+                 -|12-film|ja|TMDB Title|2026-12-25|tmdb\n\
+                 tt0000003|-film|fr|Third|2026-12-01|wikidata\n\
+                 tt0000003|-film|fr|Third|2026-12-02|wikidata+tmdb\n\
+                 -|14-film|-|-|2026-12-02|wikidata\n\
+                 tt0000009|-film|de|Not Here|2026-12-02|wikidata\n";
+        let (t, n) = text_jazykov(j, &v);
+        assert_eq!(n, 1, "{t}");
+        assert!(t.contains("tt0000001|11-film|ko|Invented Title|2026-12-25|wikidata\n"));
+        assert!(
+            !t.contains("TMDB Title")
+                && !t.contains("Third")
+                && !t.contains("Not Here")
+                && !t.contains("|14-")
+        );
+        let p = sklenik_korene::jazyky::PamatJazykov::z_textu(&t);
+        assert_eq!(p.pocet(), (1, 1));
+    }
+
     /// **H384 – šetriče:** výber len celých obrázkov známych balíkov, `ZOZNAM.TXT` len s nimi; `balicky/`
     /// a poškodený obrázok nie.
     #[test]
@@ -551,6 +624,7 @@ mod skusky {
         let p = Pribalenie {
             oznacenia: Some("v1\nserver=0123456789abcdef\n".into()),
             krajiny: Some("# k\n".into()),
+            jazyky: Some("# j\n".into()),
             setrice: setric(1),
             riadky: vec!["x".into()],
         };
@@ -561,6 +635,7 @@ mod skusky {
             b"v1\nserver=0123456789abcdef\n"
         );
         assert_eq!(sklenik_karta::citaj_subor(&mut f, SUBOR_KRAJIN).unwrap(), b"# k\n");
+        assert_eq!(sklenik_karta::citaj_subor(&mut f, SUBOR_JAZYKOV).unwrap(), b"# j\n");
         let o = crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap();
         assert_eq!(o.subory.len(), 1);
         assert!(o.dlzka_prveho <= o.koniec_prveho && !o.so_s2);
@@ -603,6 +678,7 @@ mod skusky {
         zapis(&mut f, zaklad, Pribalenie::default(), 1_797_000_200).unwrap();
         assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_OZNACENI).is_err());
         assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_KRAJIN).is_err());
+        assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_JAZYKOV).is_err());
         assert_eq!(crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap().subory.len(), 2);
         drop(f);
         let _ = std::fs::remove_dir_all(&d);

@@ -20,6 +20,8 @@ pub mod domov;
 pub mod hlasenia;
 /// H306: `HYFA.TXT` vlastníka (okno prednosti, merania internetu, príkazy), kalendár SR a pokyn zberača pre Hýfu.
 pub mod hyfa;
+/// H428: jazyk originálu a anglický názov titulov zo zberača – rovnaká žiadosť ako krajiny, pamäť `_krajiny\JAZYKY.TXT`.
+pub mod jazyky;
 /// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).
 pub mod kanal;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).

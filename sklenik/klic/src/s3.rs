@@ -4748,15 +4748,18 @@ fn filter_v_krabicke(f: &orchidea_tv::s3::FiltreNahodneho) -> bool {
     !f.krajiny.is_empty() || !f.jazyky_originalu.is_empty()
 }
 
-/// **H411:** jazyk originálu titulu – zo súhrnu (server, zberač), z písma pôvodného názvu
-/// ([`lyra_s3::ziadosti::jazyk_originalu`]), inak z krajín pôvodu (pamäť krajín – [`orchidea_tv::s3::jazyk_z_krajin`]).
-/// Jazyk zvukovej stopy sa nepoužíva (dabing by ho skreslil).
+/// **H411:** jazyk originálu titulu – zo súhrnu (server, zberač), **H428:** inak z pamäte jazykov zberača (súhrn
+/// zozbieraný pred odpoveďou zberača), z písma pôvodného názvu ([`lyra_s3::ziadosti::jazyk_originalu`]), inak
+/// z krajín pôvodu (pamäť krajín – [`orchidea_tv::s3::jazyk_z_krajin`]). Jazyk zvukovej stopy sa nepoužíva (dabing
+/// by ho skreslil).
 fn jazyk_originalu_titulu(
     p: &lyra_s3::SuhrnPolozky,
     g: &crate::s3_krajiny::Stav,
     dnes: u32,
 ) -> Option<String> {
-    lyra_s3::ziadosti::jazyk_originalu(p)
+    let zo_suhrnu = p.jazyk_originalu.as_deref().is_some_and(|j| !j.trim().is_empty());
+    (if zo_suhrnu { None } else { g.jazyk_titulu(p) })
+        .or_else(|| lyra_s3::ziadosti::jazyk_originalu(p))
         .or_else(|| orchidea_tv::s3::jazyk_z_krajin(&g.krajiny_titulu(p, dnes)).map(String::from))
 }
 
@@ -6158,8 +6161,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 .ok()
                 .flatten()
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
+            // H428: pamäť jazyka originálu a anglického názvu (samostatný slot; karta otvorená znova – H372)
+            let tj = self
+                .m
+                .otvor_pamat()
+                .and_then(|o| {
+                    citaj_slot_najviac(o.priecinok(), sk::SLOT_JAZYKOV, sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV)
+                })
+                .ok()
+                .flatten()
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
             {
                 let mut s = crate::posledna_sanca::zamkni(&self.krajiny);
+                s.nacitaj_jazyky(tj.as_deref());
                 s.nacitaj(t.as_deref());
                 sk::nastav_zname_kody(s.pamat.vsetky_kody());
             }
@@ -6167,24 +6181,52 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H384: obraz pre používateľa – označenia S3 a krajiny z 1. oddielu do pamäte (raz za adresu servera)
         self.prevezmi_z_obrazu();
         if let Some(d) = sk::vezmi_odpoved(&self.krajiny_priecinok) {
-            let (n, zapis) = match self.krajiny.lock() {
+            let (n, zapis, nj, zapis_jazykov) = match self.krajiny.lock() {
                 Ok(mut s) => {
                     let n = s.prijmi(&d, dnes, teraz);
                     sk::nastav_zname_kody(s.pamat.vsetky_kody());
                     let zapis = std::mem::take(&mut s.zmenene).then(|| s.pamat.riadky());
-                    (n, zapis)
+                    // H428: jazyk originálu a anglický názov (len odpoveď novšieho zberača)
+                    let zj = std::mem::take(&mut s.jazyky_zmenene).then(|| s.jazyky.riadky());
+                    (n, zapis, s.pocty_jazykov, zj)
                 }
-                Err(_) => ((0, 0, 0), None),
+                Err(_) => ((0, 0, 0), None, None, None),
             };
             // H220: nové kódy – zásobníky Náhodného výberu s filtrom krajiny majú krajiny titulov spred odpovede
             // (platia 30 min) → preč; ďalší návrh ich zozbiera znova s doplnkom (inak „zisťuje sa“ až 30 min)
             if n.0 > 0 {
                 self.nahodne.zasobniky.retain(|z| z.filtre.krajiny.is_empty());
             }
+            // H428: to isté pre filter Jazyk originálu
+            if nj.is_some_and(|j| j.0 > 0) {
+                self.nahodne.zasobniky.retain(|z| z.filtre.jazyky_originalu.is_empty());
+            }
+            let jazyky = nj.map_or(String::new(), |j| {
+                format!(
+                    "; jazyk originálu – s jazykom {}, nenájdených {}, zatiaľ nezistených {}",
+                    j.0, j.1, j.2
+                )
+            });
             (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
+                "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}{jazyky}",
                 n.0, n.1, n.2
             )));
+            if let Some(t) = zapis_jazykov {
+                let r = self.m.otvor_pamat().and_then(|o| {
+                    zapis_slot_najviac(
+                        o.priecinok(),
+                        sk::SLOT_JAZYKOV,
+                        t.as_bytes(),
+                        sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV,
+                    )
+                });
+                if let Err(e) = r {
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: jazyk originálu – pamäť sa neuložila na kartu ({:?})",
+                        e.kind()
+                    )));
+                }
+            }
             if let Some(t) = zapis {
                 let r = self.m.otvor_pamat().and_then(|o| {
                     zapis_slot_najviac(o.priecinok(), sk::SLOT, t.as_bytes(), sk::NAJVIAC_BAJTOV_SLOTU)
@@ -23044,6 +23086,8 @@ mod skusky {
         v.krajiny_zapnute = true;
         v.krajiny_priecinok = run.clone();
         v.hra_film = || false;
+        // H428: zberač bez jazykov – skúška overuje krajiny samotné (pre samotný jazyk sa nepýta)
+        v.krajiny.lock().unwrap().bez_jazykov_do = Some(Instant::now() + Duration::from_secs(1 << 24));
         v.krajiny.lock().unwrap().nacitaj(Some(
             "-|1000-film|CZ|2026-12-11|zberac\n-|1002-film|FR|2026-12-11|zberac\n-|1001-serial|CZ,SK|2026-12-11|zberac\n",
         ));
@@ -23105,6 +23149,51 @@ mod skusky {
         let nezname = navrhy(&mut v, "ZZ");
         assert!(
             !nezname.is_empty() && !nezname.iter().any(|t| ["t0", "t1", "t2", "t4"].contains(&t.as_str()))
+        );
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H428:** odpoveď zberača s jazykmi (vymyslené názvy) – pamäť jazykov a slot `jazyky` na karte, záznam len
+    /// s počtami; po reštarte sa pamäť jazykov načíta z karty a doplnok vyplní jazyk originálu a anglický názov.
+    #[test]
+    fn h428_jazyky_zo_zberaca_na_kartu_a_spat() {
+        use crate::s3_krajiny as sk;
+        let (mut v, _log, spravy, _, d) = vlakno_h181("h428-jazyky", 4);
+        let run = d.join("run-krajiny");
+        v.krajiny_zapnute = true;
+        v.krajiny_priecinok = run.clone();
+        v.hra_film = || false;
+        v.krajiny.lock().unwrap().nacitaj(None);
+        sk::zapis_run(&run, sk::SUBOR_ODPOVEDE, b"film|-|1000|KR|ko|Invented%20Title\nfilm|-|1001|?|?|-\n")
+            .unwrap();
+        assert!(!v.krajiny_na_pozadi());
+        let slot =
+            v.m.otvor_pamat()
+                .and_then(|o| {
+                    citaj_slot_najviac(o.priecinok(), sk::SLOT_JAZYKOV, sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV)
+                })
+                .unwrap()
+                .unwrap();
+        assert!(String::from_utf8(slot).unwrap().contains("-|1000-film|ko|Invented Title|"));
+        let z = zaznamy_h181(&spravy);
+        assert!(
+            z.iter().any(|x| x
+                == "S3: krajiny pôvodu zo zberača – s krajinou 1, nenájdených 0, zatiaľ nezistených 1; jazyk \
+                    originálu – s jazykom 1, nenájdených 0, zatiaľ nezistených 1"),
+            "{z:?}"
+        );
+        assert!(!z.iter().any(|x| x.contains("Invented")), "len počty");
+        // reštart: nový stav, pamäť z karty
+        *v.krajiny.lock().unwrap() = sk::Stav::default();
+        assert!(!v.krajiny_na_pozadi());
+        let t = r#"{"id":"x","kind":"movie","title":"T","tmdb_id":1000}"#;
+        let mut p =
+            lyra_s3::typy::rozober_suhrn(&orchidea_media::json::rozober(t.as_bytes()).unwrap()).unwrap();
+        (sk::doplnok(v.krajiny.clone()))(&mut p);
+        assert_eq!(p.krajiny, ["KR"]);
+        assert_eq!(
+            (p.jazyk_originalu.as_deref(), p.anglicky_nazov.as_deref()),
+            (Some("ko"), Some("Invented Title"))
         );
         let _ = fs::remove_dir_all(d);
     }

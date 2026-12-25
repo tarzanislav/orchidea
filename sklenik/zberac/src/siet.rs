@@ -571,6 +571,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     &sprava.obsah,
                     z.server,
                     z.sledovanie.as_deref(),
+                    // H428: novší KLÍČ chce aj jazyk originálu a anglický názov
+                    sprava.pole(sklenik_korene::jazyky::POLE_ZIADOSTI) == Some("1"),
                 ) {
                     Ok((d, p)) => {
                         let popis = Some(format!("{kto}: krajiny pôvodu – {}", p.popis()))
