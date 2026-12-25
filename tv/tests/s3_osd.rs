@@ -1014,3 +1014,27 @@ fn h194_druh_zvuku_v_zozname() {
         assert!(!meno.co.contains("5.1") && !meno.co.contains("2.0"), "{}", meno.co);
     }
 }
+
+/// **H449:** film IPTV – OSD vzniklo bez zvuku (vydanie HLS sa ešte nerozbehlo); zoznam doplnený neskôr ukáže
+/// tlačidlo zvuku a vybraný riadok; plný zoznam sa už neprepíše.
+#[test]
+fn h449_zvuk_doplneny_po_vzniku_osd() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let u = UdajeOsd { nazov: "Film".into(), dlzka_ms: 5_400_000, ..UdajeOsd::default() };
+    let mut o = OsdS3::z_udajov(st, u);
+    assert!(!o.tlacidla().contains(&TlacidloOsd::Zvuk));
+    let z = |prud: u32, jazyk: &str| StopaZvukuOsd {
+        prud: Some(prud),
+        jazyk: Some(jazyk.into()),
+        kodek: Some("AAC".into()),
+        kanaly: Some(2),
+        ..StopaZvukuOsd::default()
+    };
+    assert!(o.dopln_zvuk(vec![z(0, "en"), z(1, "cs"), z(2, "sk")], Some(0)));
+    assert!(o.tlacidla().contains(&TlacidloOsd::Zvuk));
+    // druhé doplnenie nič nemení (zoznam už je)
+    assert!(!o.dopln_zvuk(vec![z(5, "de"), z(6, "fr")], Some(1)));
+    // prázdny zoznam sa nedopĺňa
+    let mut p = OsdS3::z_udajov(st, UdajeOsd::default());
+    assert!(!p.dopln_zvuk(Vec::new(), None));
+}

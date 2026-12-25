@@ -802,6 +802,8 @@ pub struct FilmS3 {
     osd: RefCell<Option<StavOsd>>,
     /// karta rovinu OSD nemá (skúsilo sa) – klávesy ostanú príkazmi
     bez_osd: Cell<bool>,
+    /// H449: zoznam zvuku OSD už je (pri vzniku OSD alebo doplnený neskôr)
+    zvuk_osd_doplneny: Cell<bool>,
     /// kapitoly súboru (Matroska) pre OSD
     kapitoly: RefCell<Vec<orchidea_media::Kapitola>>,
     /// súbory titulkov od hostiteľa a posledný prijatý
@@ -893,6 +895,7 @@ impl FilmS3 {
             prikazy: RefCell::new(VecDeque::new()),
             osd: RefCell::new(None),
             bez_osd: Cell::new(false),
+            zvuk_osd_doplneny: Cell::new(false),
             kapitoly: RefCell::new(Vec::new()),
             overenie: overenie(&uloha.adresa)?,
             hlasenie: RefCell::new(HlasenieS3::z_ulohy(&uloha)),
@@ -1484,6 +1487,7 @@ impl FilmS3 {
             if let Some((zvuk, vybrany)) = self.zvuk_bez_planu(p) {
                 udaje.zvuk = zvuk;
                 udaje.zvuk_vybrany = vybrany;
+                self.zvuk_osd_doplneny.set(true);
             }
             // H222: kláves už pred prvým OSD
             udaje.pozeras_este &= self.otazka.get();
@@ -1563,6 +1567,18 @@ impl FilmS3 {
             self.prikazy_bez_osd(p, tlacidla);
             return;
         };
+        // H449: zvuk vydania HLS sa rozbehol až po vzniku OSD – doplniť zoznam zvuku (inak by tlačidlo chýbalo celý film)
+        if !self.zvuk_osd_doplneny.get()
+            && let Some((zvuk, vybrany)) = self.zvuk_bez_planu(p)
+        {
+            self.zvuk_osd_doplneny.set(true);
+            let prud = vybrany.and_then(|i| zvuk.get(i)).and_then(|z| z.prud);
+            let n = zvuk.len();
+            if s.osd.dopln_zvuk(zvuk, vybrany) {
+                s.zvuk = prud;
+                println!("FILM_OSD zvuk={n} doplnene=ano (H449)");
+            }
+        }
         if !self.otazka.get() {
             s.osd.klaves_pouzivatela();
         }

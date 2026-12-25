@@ -520,6 +520,19 @@ impl OsdS3 {
             id.and_then(|id| self.titulky.iter().position(|t| t.id == id)).map_or(0, |i| i + 1);
     }
 
+    /// **H449 (skúška 25. 12., 02 X96):** zoznam zvuku doplnený neskôr – OSD vzniklo skôr, ako sa zvukové vydanie
+    /// HLS rozbehlo, a tlačidlo zvuku by chýbalo celý film. Doplní sa len prázdny zoznam (vybraný riadok ostane, ak ho
+    /// človek už zmenil, nikdy sa neprepíše); vráti, či sa zoznam zmenil (rozloženie sa prepočíta).
+    pub fn dopln_zvuk(&mut self, zvuk: Vec<StopaZvukuOsd>, vybrany: Option<usize>) -> bool {
+        if !self.zvuk.is_empty() || zvuk.is_empty() {
+            return false;
+        }
+        self.zvuk = zvuk.into_iter().map(|z| StopaZvukuOsd { nazov: neprazdne(z.nazov), ..z }).collect();
+        self.zvuk_vybrany = vybrany.filter(|&i| i < self.zvuk.len());
+        self.rozloz();
+        true
+    }
+
     /// **H408:** zvuk, ktorý naozaj hrá, keď sa prepnutie v prehrávači nepodarilo (zvukové vydanie HLS sa neotvorilo) –
     /// len značka vybranej stopy v zozname; neznámy prúd = bez zmeny.
     pub fn nastav_zvuk(&mut self, prud: Option<u32>) {
