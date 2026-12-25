@@ -23,6 +23,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyra-ladenie"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
 name = "lyra-mpv"
 version = "0.1.0"
 dependencies = [

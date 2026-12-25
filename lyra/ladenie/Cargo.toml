@@ -1,0 +1,20 @@
+[package]
+name = "lyra-ladenie"
+description = "Ladenie LÝRY (H433): preladenie 440 → 432 Hz – reálna FFT, prevzorkovač ľubovoľného pomeru, neskôr fázový vokodér, merač ladenia a hlasitosti (BS.1770); vlastný kód podľa publikácií, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako lyra-zvuk a lyra-radia – čisté spracovanie vzoriek, bez siete, súborov a zariadení;
+# nad ňou prehrávač a správca systému KLÍČ
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+
+[lints]
+workspace = true

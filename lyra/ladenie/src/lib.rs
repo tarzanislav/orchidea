@@ -1,0 +1,17 @@
+//! **Ladenie LÝRY** (H433, vlákno D) – preladenie hudby z 440 Hz na 432 Hz, merač ladenia a hlasitosti.
+//! Výskum a návrh: `docs/lyra-ladenie-merac-vizualizer.md` (vetva `a-h433-ladenie`), kroky L1–L11.
+//!
+//! - [`fft`] – rýchla Fourierova transformácia (Cooley a Tukey 1965, radix 2) a reálna FFT dĺžky N cez komplexnú
+//!   dĺžky N/2 (L2);
+//! - [`prevzorkovanie`] – prevzorkovač ľubovoľného pomeru: polyfázový filter sinc × okno Kaiser, 128 fáz × 64
+//!   odbočiek, lineárna interpolácia medzi fázami (L1). Samotné prevzorkovanie 55 : 54 je **verné preladenie
+//!   súborov** (tón × 54/55, skladba o 1,8 % dlhšia).
+//!
+//! Všetko v plávajúcej čiarke `f32`, sínusy a kosínusy z [`orchidea_jadro::matematika`] – výsledok rovnaký na
+//! všetkých strojoch. Žiadne vlákna, žiadna pamäť počas spracovania (tabuľky sa pripravia vopred).
+
+pub mod fft;
+pub mod prevzorkovanie;
+
+/// Posun 440 → 432 Hz: pomer frekvencií 54/55 (−31,77 centu).
+pub const POMER_432: f64 = 54.0 / 55.0;
