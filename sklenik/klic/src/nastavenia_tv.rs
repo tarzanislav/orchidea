@@ -779,21 +779,15 @@ impl Rozhranie {
 /// H49: rozhranie pre režim `r` a voľbu ostrosti. Nad 1080 riadkov (4K) a pri voľbe Úsporná snímka s výškou 1080
 /// a rovnakým pomerom strán (3840 × 2160 → 1920 × 1080, mierka 1) – zväčší ju obvod obrazu; inak snímka v plnom
 /// rozlíšení režimu a mierka výška / 1080. Vždy 32 bitov (obrazovky C kreslia XRGB8888).
+/// **H445:** úsporná snímka z jediného miesta ([`Kreslenie::rozhrania_domova`]) – tú istú kreslí KLÍČ pre obrazovku
+/// štartu pred Domovom (`kms::poradie_kreslenia`), aby sa obraz pri prevzatí nezmenil.
 pub fn rozhranie(r: &Rezim, ostrost: OstrostRozhrania) -> Rozhranie {
-    let (w, h) = (r.sirka as u32, r.vyska as u32);
-    if h > 1080 && ostrost == OstrostRozhrania::Usporna {
-        let sirka = (w * 1080).div_ceil(h);
-        return Rozhranie {
-            kreslenie: Kreslenie { sirka, vyska: 1080, bitov: 32 },
-            mierka: 1.0,
-            zvacsene: true,
-        };
-    }
-    Rozhranie {
-        kreslenie: Kreslenie { sirka: w, vyska: h, bitov: 32 },
-        mierka: h as f32 / 1080.0,
-        zvacsene: false,
-    }
+    let kreslenie = match ostrost {
+        OstrostRozhrania::Usporna => Kreslenie::rozhrania_domova(r),
+        OstrostRozhrania::Ostra => Kreslenie::povodne(r),
+    };
+    let zvacsene = kreslenie.vyska < r.vyska as u32;
+    Rozhranie { kreslenie, mierka: if zvacsene { 1.0 } else { kreslenie.vyska as f32 / 1080.0 }, zvacsene }
 }
 
 /// H49: poradie pokusov o nastavenie režimu – najprv podľa voľby; keď je rozhranie zväčšené a ovládač zväčšenie
