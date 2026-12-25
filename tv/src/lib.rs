@@ -40,6 +40,8 @@ pub mod pocasie;
 pub mod predpoved;
 pub mod s3;
 pub mod skladanie;
+/// Fronta C bod 2: sprievodca prvým štartom (veľkosť písma, okraje TV, ovládač v skratke).
+pub mod sprievodca;
 /// H242: obrazovka Stav krabičky (štatistiky, graf teploty a vyťaženia).
 pub mod stav_krabicky;
 pub mod stlpec_kategorii;

@@ -94,6 +94,19 @@ fn main() {
             orchidea_tv::casovac::kresli_upozornenie(&mut k, &v, &st, 1920.0, 45);
             uloz(&k.p, &var, &format!("casovac_upozornenie_{pripona}.png"));
         }
+        // fronta C bod 2: sprievodca prvým štartom – tri kroky (okraje aj pri orezaní 48 × 28)
+        {
+            let mut s = orchidea_tv::sprievodca::Sprievodca::novy(
+                VelkostPisma::Bezne,
+                orchidea_vzhlad::miery::OkrajeTv { x: 48, y: 28 },
+            );
+            for krok in 1..=orchidea_tv::sprievodca::KROKOV {
+                let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+                s.kresli(&mut k, &v, &st, 1920.0);
+                uloz(&k.p, &var, &format!("sprievodca_{krok}_{pripona}.png"));
+                s.kluc(Kluc::Ok);
+            }
+        }
         // fronta C bod 6: Čo je nové – okno nad Domovom pod clonou
         {
             let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);

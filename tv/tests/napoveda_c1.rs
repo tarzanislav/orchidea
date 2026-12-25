@@ -506,3 +506,72 @@ fn c7_casovac_v_nastaveniach() {
         }
     }
 }
+
+/// **Fronta C bod 2 – sprievodca prvým štartom:** každý krok pri každej veľkosti písma × televízore × jazyku × téme
+/// (aj pri najväčšom orezaní okrajov) – nadpis, krok a nápoveda na obrazovke, voľby veľkosti a klávesy ovládača,
+/// texty v karte, nie menšie ako popis, bez prekrytia, kontrast.
+#[test]
+fn c2_sprievodca_obraz() {
+    use orchidea_tv::sprievodca::{KrokSprievodcu, Sprievodca};
+    use orchidea_vzhlad::miery::OkrajeTv;
+    use orchidea_vzhlad::tema::TEMY;
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                for t in TEMY.iter() {
+                    for okraje in [OkrajeTv::ZIADNE, OkrajeTv::NAJVIAC] {
+                        let mut s = Sprievodca::novy(vp, okraje);
+                        for krok in [KrokSprievodcu::Pismo, KrokSprievodcu::Okraje, KrokSprievodcu::Ovladac] {
+                            assert_eq!(s.krok(), krok);
+                            let meno = format!("{vp:?} {sw}×{sh} {j:?} {} {okraje:?} {krok:?}", t.meno);
+                            let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                            merat_kontrast(true);
+                            let mut k =
+                                orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                            s.kresli(&mut k, &vz, &st, 1920.0);
+                            merat_kontrast(false);
+                            let m = k.merania.take().unwrap_or_default();
+                            // nadpis môže byť zalomený – hľadá sa aj v spojených riadkoch
+                            let spojene = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
+                            let ma = |text: &str| m.iter().any(|x| x.co == text) || spojene.contains(text);
+                            for (_, kl) in s.riadok_napovedy() {
+                                if !ma(texty::text(j, kl)) {
+                                    chyby.push(format!("{meno}: nápoveda „{kl}“ chýba"));
+                                }
+                            }
+                            let ocakavane: Vec<&str> = match krok {
+                                KrokSprievodcu::Pismo => vec![
+                                    "nastavenia.pismo.mensie",
+                                    "nastavenia.pismo.bezne",
+                                    "nastavenia.pismo.vacsie",
+                                    "nastavenia.pismo.najvacsie",
+                                    "sprievodca.pismo.nadpis",
+                                ],
+                                KrokSprievodcu::Okraje => vec!["sprievodca.okraje.nadpis"],
+                                KrokSprievodcu::Ovladac => vec![
+                                    "sprievodca.ovladac.ok",
+                                    "sprievodca.ovladac.spat",
+                                    "sprievodca.ovladac.domov",
+                                    "sprievodca.ovladac.sipky",
+                                    "sprievodca.ovladac.ponuka",
+                                    "sprievodca.ovladac.nadpis",
+                                ],
+                            };
+                            for kl in ocakavane {
+                                if !ma(texty::text(j, kl)) {
+                                    chyby.push(format!("{meno}: „{kl}“ chýba (skrátené alebo mimo karty)"));
+                                }
+                            }
+                            skontroluj_texty(&meno, &m, s.oblast(&st, 1920.0), &st, t, &mut chyby);
+                            s.kluc(Kluc::Ok);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{} chýb, prvé: {:#?}", chyby.len(), &chyby[..chyby.len().min(20)]);
+}
