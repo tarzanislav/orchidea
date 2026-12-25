@@ -853,6 +853,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.iptv_kvalita.uhd", "4K, pokud je k dispozici", "4K, ak je k dispozícii", "4K, if available"),
     ("nastavenia.iptv_kvalita.fhd_kratko", "Full HD", "Full HD", "Full HD"),
     ("nastavenia.iptv_kvalita.uhd_kratko", "4K", "4K", "4K"),
+    // H422: Základné a Rozšírené nastavenia – posledný riadok Základných a nadpis Rozšírených, skupina Filmy
+    // a televízia, voľby riadka „Vždy AC-3 do TV“ v Rozšírených
+    ("nastavenia.rozsirene", "Rozšířená nastavení", "Rozšírené nastavenia", "Advanced settings"),
+    ("nastavenia.skupina.filmy", "Filmy a televize", "Filmy a televízia", "Films and TV"),
+    ("nastavenia.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    ("nastavenia.zapnute", "Zapnuto", "Zapnuté", "On"),
     // H357, H364: hlášení chyb (obraz u uživatele) – autor ví, čí krabička je, proto nikde „anonymní“
     ("nastavenia.hlasenia_von", "Hlášení chyb", "Hlásenia chýb", "Error reports"),
     ("nastavenia.hlasenia_von.vypnute", "vypnuto", "vypnuté", "off"),

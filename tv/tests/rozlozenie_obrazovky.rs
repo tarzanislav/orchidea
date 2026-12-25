@@ -1061,7 +1061,10 @@ fn h208_okraje_tv_kazda_obrazovka_a_pismo() {
                 println!("H208|okraje {}|{meno}|vľavo {l}|vpravo {p}|hore {hore}", o.kod());
                 // pri okraji 0 obsah po plochu grafiky (hore + 8 bodov: nadpis má nad písmenami voľné miesto);
                 // nastavenia S3 sú úzky zoznam vľavo (výber hodnoty sa otvára vpravo) – pás vpravo nemeria
-                let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8);
+                // H422: Nastavenia systému (Základné) majú nadpis v bežnej stupnici (38 bodov ako nastavenia S3 –
+                // tie 47) – nad dĺžňom „é“ ostáva 10 bodov voľného miesta písma, nie 8
+                let navyse = if meno == "Nastavenia systému" { 4 } else { 0 };
+                let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8 + navyse);
                 let p = if meno == "nastavenia S3" { 0 } else { p };
                 // H207: Hľadať sa tu kreslí bez ľavého menu a okno Pridať do zoznamu leží v strede nad stmaveným
                 // detailom – pásy sa nemerajú (texty áno)
