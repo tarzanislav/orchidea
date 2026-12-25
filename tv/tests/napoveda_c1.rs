@@ -15,7 +15,7 @@ use orchidea_tv::napoveda::{KATALOG, Tlacidlo};
 use orchidea_tv::nastavenia::{
     NastaveniaSystemu, OknoSystemu, RiadokSystemu, StrankaSystemu, UdajeSystemu, UdalostSystemu,
 };
-use orchidea_tv::s3::{AkciaS3, KniznicaS3, UdalostKniznice, Zalozka};
+use orchidea_tv::s3::{AkciaS3, DomovS3, KniznicaS3, UdalostKniznice, Zalozka};
 use orchidea_tv::texty::{self, Jazyk};
 use orchidea_vzhlad::kreslic::merat_kontrast;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
@@ -168,4 +168,119 @@ fn c1_kinovna_kniznica_podla_zony() {
     // Hľadať a panel filtrov: riadok nie je (plná hlavička)
     let s = KniznicaS3::nova(st, Zalozka::Hladat);
     assert!(s.riadok_napovedy().is_empty());
+}
+
+/// Kinovňa – domov: ☰ obľúbené a Späť vpravo v riadku nadpisu (stály riadok).
+#[test]
+fn c1_kinovna_domov() {
+    for (st, meno) in [
+        (StupnicaTv::REFERENCNA, "referencia"),
+        (StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)), "02"),
+    ] {
+        for j in Jazyk::VSETKY {
+            let d = DomovS3::novy(ukazka::domov_s3(), st);
+            assert_eq!(
+                d.riadok_napovedy(),
+                vec![(Tlacidlo::Ponuka, "napoveda.oblubene"), (Tlacidlo::Spat, "napoveda.spat")]
+            );
+            let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+            merat_kontrast(true);
+            let mut k = d.kresli(&vz, 1.0);
+            merat_kontrast(false);
+            let t: Vec<String> = k.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+            for kl in ["napoveda.oblubene", "napoveda.spat"] {
+                let text = texty::text(j, kl);
+                assert!(t.iter().any(|x| x == text), "{meno} {j:?}: chýba „{text}“");
+            }
+        }
+    }
+}
+
+/// **Fronta C bod 5 – okno predpovede:** OK = Zmeniť obec, Späť a Domov zavrú; obraz pri každej veľkosti písma
+/// × jazyku × téme – texty v okne, nie menšie ako popis, bez prekrytia, s kontrastom; hodiny od aktuálnej hodiny.
+#[test]
+fn c5_predpoved_klavesy_a_obraz() {
+    use orchidea_tv::predpoved::{self, AkciaPredpovede, OknoPredpovede};
+    use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+    use orchidea_vzhlad::tema::TEMY;
+    let mut w = OknoPredpovede::nove();
+    assert_eq!(w.kluc(Kluc::Ok), AkciaPredpovede::ZmenitObec);
+    assert_eq!(w.kluc(Kluc::Spat), AkciaPredpovede::Zavriet);
+    assert_eq!(w.kluc(Kluc::Domov), AkciaPredpovede::Zavriet);
+    for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo, Kluc::Ponuka, Kluc::Cislica(3)] {
+        assert_eq!(w.kluc(kl), AkciaPredpovede::Nic, "{kl:?}");
+    }
+    // bez údajov počasia predpoveď nie je (OK otvorí výber miesta ako doteraz)
+    let bez = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, false, 1.0), StupnicaTv::REFERENCNA);
+    assert!(!predpoved::ma_udaje(&bez));
+    let d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), StupnicaTv::REFERENCNA);
+    assert!(predpoved::ma_udaje(&d));
+    // ukážka: 30. 11. 20:45 – prvá hodina 20 h
+    let p = d.udaje().pocasie.udaje().expect("počasie");
+    let h = predpoved::najblizsie_hodiny(&d, p, 12);
+    assert_eq!((h[0].datum, h[0].hodina), ((2026, 11, 30), 20));
+    assert_eq!(h.len(), 12);
+    assert_eq!((h[4].datum, h[4].hodina), ((2026, 12, 1), 0));
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                for t in TEMY.iter() {
+                    let d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+                    let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    merat_kontrast(true);
+                    let mut k = predpoved::kresli(&d, &vz, 1.0, &OknoPredpovede::nove());
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    let o = predpoved::oblast(&st);
+                    let meno = format!("{vp:?} {sw}×{sh} {j:?} {}", t.meno);
+                    let texty_: Vec<_> = m.iter().filter(|x| !x.ikona).collect();
+                    assert!(
+                        texty_.iter().any(|x| x.co == texty::text(j, "predpoved.zmenit_obec")),
+                        "{meno}: bez tlačidla"
+                    );
+                    assert!(texty_.iter().any(|x| x.co == "Bratislava"), "{meno}: bez obce");
+                    // ďalšie dni vždy (pri tesnom mieste bez nadpisu pásu) – ukážka: 1. deň je utorok
+                    let utorok = texty::den_kratko(j, 2);
+                    assert!(texty_.iter().any(|x| x.co == utorok), "{meno}: bez ďalších dní");
+                    for x in &texty_ {
+                        if x.velkost + 0.01 < st.popis.velkost {
+                            chyby.push(format!("{meno}: „{}“ menší ako popis", x.co));
+                        }
+                        if x.x < o.x - 0.5
+                            || x.x + x.w > o.x + o.w + 0.5
+                            || x.y < o.y - 0.5
+                            || x.y + x.h > o.y + o.h + 0.5
+                        {
+                            chyby.push(format!("{meno}: „{}“ mimo okna", x.co));
+                        }
+                        if let Some(treba) = pozadovany_kontrast(t, x, true)
+                            && x.percentil_2 + 0.01 < treba
+                        {
+                            chyby.push(format!("{meno}: „{}“ kontrast {:.2} < {treba}", x.co, x.percentil_2));
+                        }
+                    }
+                    for (a, x) in texty_.iter().enumerate() {
+                        for y in &texty_[a + 1..] {
+                            let prekryva = x.x < y.x + y.w - 0.5
+                                && y.x < x.x + x.w - 0.5
+                                && x.y < y.y + y.h - 0.5
+                                && y.y < x.y + x.h - 0.5;
+                            if prekryva {
+                                chyby.push(format!("{meno}: „{}“ prekrýva „{}“", x.co, y.co));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(
+        chyby.is_empty(),
+        "{} chýb:\n{}",
+        chyby.len(),
+        chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
 }

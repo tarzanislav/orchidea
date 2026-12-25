@@ -43,7 +43,10 @@ fn main() {
     };
     let st02 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
     let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
-    for (st, pripona) in [(StupnicaTv::REFERENCNA, "ref"), (st02, "02"), (najvacsie, "najvacsie")] {
+    let male = StupnicaTv::pre(&MeraniaObrazovky::z_edid(70, 39, VelkostPisma::Vacsie));
+    for (st, pripona) in
+        [(StupnicaTv::REFERENCNA, "ref"), (st02, "02"), (najvacsie, "najvacsie"), (male, "male_vacsie")]
+    {
         let mut n = NastaveniaSystemu::nove(st, system.clone());
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_{pripona}.png"));
         while n.zameranie() != Some(RiadokSystemu::Jazyk) {
@@ -56,6 +59,39 @@ fn main() {
         n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_rozsirene_{pripona}.png"));
         kinovna(&var, st, pripona, &v);
+        // fronta C bod 5: okno predpovede počasia (OK na Počasí na Domove)
+        for j in [Jazyk::Sk, Jazyk::En] {
+            let vj = Vzhlad { jazyk: j, ..v };
+            let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+            ukazka::plagaty(&mut d, 1.0);
+            let okno = orchidea_tv::predpoved::OknoPredpovede::nove();
+            let kod = if j == Jazyk::Sk { "sk" } else { "en" };
+            uloz(
+                &orchidea_tv::predpoved::kresli(&d, &vj, 1.0, &okno).p,
+                &var,
+                &format!("predpoved_{pripona}_{kod}.png"),
+            );
+        }
+        // fronta C bod 4: ukazovateľ hlasitosti nad Domovom (35 % a stlmené)
+        let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+        ukazka::plagaty(&mut d, 1.0);
+        for (uroven, ticho, meno) in [(35u8, false, "35"), (35, true, "ticho")] {
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            let txt = orchidea_tv::texty::text(Jazyk::Sk, "hlasitost.ticho");
+            orchidea_vzhlad::hlasitost::kresli(&mut k, v.tema, &st, 1920.0, uroven, ticho, txt);
+            uloz(&k.p, &var, &format!("hlasitost_{pripona}_{meno}.png"));
+        }
+        for t in [&orchidea_vzhlad::tema::LAN, &orchidea_vzhlad::tema::POLNOC] {
+            let vt = Vzhlad { tema: t, ..v };
+            let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+            ukazka::plagaty(&mut d, 1.0);
+            let okno = orchidea_tv::predpoved::OknoPredpovede::nove();
+            uloz(
+                &orchidea_tv::predpoved::kresli(&d, &vt, 1.0, &okno).p,
+                &var,
+                &format!("predpoved_{pripona}_{}.png", t.meno),
+            );
+        }
     }
 }
 

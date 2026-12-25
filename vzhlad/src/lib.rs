@@ -6,6 +6,7 @@
 //! - [`kontrast`] – kontrastný pomer podľa WCAG 2.2, meraný kódom pre každý pár text/pozadie každej témy,
 //! - [`miery`] – mriežka 4 bodov, rozostupy, zaoblenia, výšky, typografická stupnica písma STONKA, čitateľnosť
 //!   obrazovky na diaľku,
+//! - [`hlasitost`] – ukazovateľ hlasitosti na TV, keď hlasitosť mení krabička (bez CEC),
 //! - [`ikony`] – vlastné vektorové ikony na jednej mriežke s jednou hrúbkou ťahu,
 //! - [`ikony_aplikacii`] – veľké ikony aplikácií, zdrojov a systému pre domovskú obrazovku TV krabičky,
 //! - [`kreslic`] – kreslenie s vyhladením v mierke 100 % aj 200 % (HiDPI),
@@ -19,6 +20,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod hlasitost;
 pub mod ikony;
 pub mod ikony_aplikacii;
 pub mod ikony_pocasia;

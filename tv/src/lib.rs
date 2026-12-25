@@ -35,6 +35,7 @@ pub mod otazka;
 /// H242: krátky oznam s tlačidlom OK (dlaždica S2 bez aplikácie na karte).
 pub mod oznam;
 pub mod pocasie;
+pub mod predpoved;
 pub mod s3;
 pub mod skladanie;
 /// H242: obrazovka Stav krabičky (štatistiky, graf teploty a vyťaženia).
