@@ -512,3 +512,67 @@ fn abecedy_a_ascii_su_napisatelne() {
         assert!(sk.contains(&c), "SK: chýba {c}");
     }
 }
+
+/// **H420:** stav modifikátorov v správe (KLÍČ → obrazovka): [`Modifikatory::udalost`] sleduje stlačenie a pustenie
+/// (opakovanie nič nemení, Caps Lock sa prepne pri stlačení); [`Klavesnica::stlac`] so stavom pred stlačením dá to
+/// isté ako postupnosť udalostí `spracuj` – Shift, AltGr, Caps Lock, mŕtvy kláves aj prepnutie Alt + Shift.
+#[test]
+fn h420_modifikatory_v_sprave() {
+    let mut m = Modifikatory::default();
+    m.udalost(LEFTSHIFT, STLACENY);
+    m.udalost(RIGHTALT, STLACENY);
+    m.udalost(LEFTSHIFT, 2);
+    assert_eq!(m, Modifikatory(Modifikatory::SHIFT_L | Modifikatory::ALTGR));
+    m.udalost(LEFTSHIFT, PUSTENY);
+    m.udalost(CAPSLOCK, STLACENY);
+    m.udalost(CAPSLOCK, PUSTENY);
+    m.udalost(A, STLACENY);
+    assert_eq!(m, Modifikatory(Modifikatory::ALTGR | Modifikatory::CAPS));
+    m.udalost(RIGHTALT, PUSTENY);
+    m.udalost(CAPSLOCK, STLACENY);
+    assert_eq!(m, Modifikatory::default());
+    assert!(Modifikatory::je_modifikator(CAPSLOCK) && Modifikatory::je_modifikator(RIGHTCTRL));
+    assert!(!Modifikatory::je_modifikator(A));
+
+    // stlac so stavom = spracuj postupnosti
+    let sh = Modifikatory(Modifikatory::SHIFT_L);
+    let mut k = Klavesnica::new(&[Rozlozenie::Sk, Rozlozenie::En]);
+    assert_eq!(k.stlac(A, sh), Some(Udalost::Znak('A')));
+    assert_eq!(
+        k.stlac(A, Modifikatory::default()),
+        Some(Udalost::Znak('a')),
+        "Shift pustený – v stave nie je"
+    );
+    assert_eq!(k.stlac(K2, Modifikatory::default()), Some(Udalost::Znak('ľ')));
+    assert_eq!(k.stlac(K2, Modifikatory(Modifikatory::CAPS)), Some(Udalost::Znak('Ľ')));
+    assert_eq!(k.stlac(V, Modifikatory(Modifikatory::ALTGR)), Some(Udalost::Znak('@')));
+    assert_eq!(k.stlac(EQUAL, sh), Some(Udalost::Mrtvy(Mrtvy::Makcen)));
+    assert_eq!(k.stlac(C, Modifikatory::default()), Some(Udalost::Znak('č')));
+    // Caps Lock: stav po stlačení je opak stavu pred ním
+    assert_eq!(k.stlac(CAPSLOCK, Modifikatory::default()), None);
+    assert!(k.caps_lock());
+    // ľavý Alt + ľavý Shift (Shift stlačený pri držanom Alt) – prepnutie; samotný stav s oboma neprepína
+    assert_eq!(k.stlac(LEFTALT, Modifikatory::default()), None);
+    assert_eq!(
+        k.stlac(LEFTSHIFT, Modifikatory(Modifikatory::ALT_L)),
+        Some(Udalost::PrepniRozlozenie(Rozlozenie::En))
+    );
+    assert_eq!(
+        k.stlac(A, Modifikatory(Modifikatory::ALT_L | Modifikatory::SHIFT_L)),
+        None,
+        "Alt + písmeno nepíše"
+    );
+    assert_eq!(k.rozlozenie(), Rozlozenie::En);
+    assert_eq!(
+        k.stlac(LEFTALT, Modifikatory(Modifikatory::SHIFT_L)),
+        Some(Udalost::PrepniRozlozenie(Rozlozenie::Sk)),
+        "aj Alt stlačený pri držanom Shifte"
+    );
+    // s Ctrl je to AltGr (ľavý Ctrl + ľavý Alt), nie prepnutie
+    assert_eq!(k.stlac(LEFTSHIFT, Modifikatory(Modifikatory::ALT_L | Modifikatory::CTRL_L)), None);
+    assert_eq!(k.rozlozenie(), Rozlozenie::Sk);
+    // modifikatory() vráti nastavený stav
+    let m = Modifikatory(Modifikatory::SHIFT_R | Modifikatory::CTRL_R | Modifikatory::CAPS);
+    k.nastav_modifikatory(m);
+    assert_eq!(k.modifikatory(), m);
+}

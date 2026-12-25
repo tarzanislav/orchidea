@@ -59,7 +59,7 @@ match kl.spracuj(kod, hodnota) {
 (úrovne klávesu – na popisy), `Mrtvy::zloz(c)` (to isté skladanie pre obrazovkovú klávesnicu),
 `Rozlozenie::zoznam_z_textu("sk,en")` a `zoznam_na_text` (nastavenie), `nazov(jazyk)` a `skratka()`.
 
-## Návrh ďalšieho kroku (pripojenie – úloha pre koordinátora / H411)
+## Návrh ďalšieho kroku (pripojenie – úloha pre koordinátora / H411; urobené v H420, pozri nižšie)
 
 1. **KLÍČ (správca systému):** pri čítaní evdev klávesnice (nie diaľkového ovládača) držať jednu `Klavesnica`
    na zariadenie; keď je zameranie v poli s textom, `Udalost::Znak` / `DvaZnaky` poslať obrazovke ako
@@ -74,6 +74,33 @@ match kl.spracuj(kod, hodnota) {
    Popisy klávesov sa dajú zobraziť z `Rozlozenie::klaves(kod)`, mŕtve klávesy skladať cez `Mrtvy::zloz`.
    Dlhé podržanie písmena na obrazovkovej klávesnici (ponuka á ä …) je samostatná vec obrazovkovej klávesnice.
 4. Krátke ohlásenie po prepnutí (Alt + Shift): na 1 s skratka rozloženia v rohu poľa.
+
+## Pripojenie (H420 – hotové)
+
+- **KLÍČ** (`sys::DavkaVstupu`) sleduje zo všetkých udalostí `EV_KEY` (stlačenie aj pustenie) stav modifikátorov
+  a Caps Locku (`Modifikatory` – jeden bajt: ľavý/pravý Shift, ľavý/pravý Ctrl, ľavý Alt, AltGr, Caps Lock) a
+  posiela ho Domovu **s každým stlačením**: riadok `KLAVES <kód> <stav>` (bez modifikátorov ako doteraz
+  `KLAVES <kód>`). Stav je ten **pred** stlačením. Keďže ide v správe, nezasekne sa (Shift pustený na inej
+  obrazovke alebo počas kreslenia) a poradie stlačení a pustení v jednej dávke ostane správne. Starší spôsob
+  (KLÍČ pred znakom zopakoval Shift) je preč.
+- **Domov** pri písaní do poľa (`VstupZnakov::klaves`) zavolá `Klavesnica::stlac(kód, stav)` – nastaví
+  modifikátory a spracuje stlačenie. Znak → `Kluc::Znak`, Backspace → `Kluc::Zmaz`, Enter → OK, Esc → Späť, šípky,
+  Home/End, Page Up/Down; mŕtvy kláves čaká (nič sa nenapíše); ľavý Alt + ľavý Shift → `Kluc::Rozlozenie`
+  (obrazovková klávesnica sa prekreslí). Desatinný kláves klávesnice čísel píše vždy bodku (adresy IP). Tlačidlá
+  ovládača IR (Späť, OK, číslice ako v SMS) a klávesy mimo poľa ostali bez zmeny; skok na písmeno v zoznamoch
+  berie písmeno zo zvoleného rozloženia (Z/Y na SK a CZ).
+- **Spoločný stav** – `orchidea_tv::klavesnica` (vo vlákne Domova): povolené rozloženia a aktívne. Fyzická klávesnica
+  (Alt + Shift) aj obrazovková (kláves 🌐) prepínajú to isté.
+- **Nastavenia → Jazyk a oblasť → Rozloženie klávesnice:** Slovenské + anglické, České + anglické, Anglické,
+  Slovenské, České, Slovenské + české + anglické, České + slovenské + anglické (zoznam z karty, ktorý medzi nimi
+  nie je, sa ukáže ako ďalšia voľba). Bez voľby podľa jazyka rozhrania (sk → SK, EN; cs → CZ, EN; en → EN). Na
+  karte riadok `klavesnica=sk,en` v slote nastavení `DOMOV/nastavenia-1|2` (dva sloty s CRC – rovnaký zápis ako
+  ostatné voľby TV). Platí hneď.
+- **Obrazovková klávesnica Kinovne (Hľadať):** v dolnom rade kláves **🌐** (vlastná kresba zemegule) – ďalšie
+  rozloženie; medzerník (2 stĺpce) ukazuje skratku **SK / CZ / EN**; písmená QWERTZ pri SK a CZ, QWERTY pri EN.
+- **Zadanie textu** (`tv::zadanie` – mená zoznamov, hľadanie staníc a filmov IPTV, doplnky): textová klávesnica
+  QWERTZ/QWERTY podľa zvoleného rozloženia (Z a Y vymenené); adresa ostáva QWERTY. Celá klávesnica Kinovne
+  (diakritika „áč“, 🌐) tam zatiaľ nie je – iné rozloženie panelu (5 radov, kláves Hotovo), samostatná úloha.
 
 ## Overiť na skutočnej klávesnici (hypotézy, nie merania)
 

@@ -56,6 +56,7 @@ use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use crate::vzhlad_obdobia::VolbaVzhladu;
+use orchidea_lokalizacia::klavesnica::Rozlozenie;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -477,6 +478,10 @@ pub struct UdajeSystemu {
     /// karty `IPTV/kvalita` – `Some(true)` 4K, ak je k dispozícii, `Some(false)` Full HD (predvolené); `None` =
     /// riadok sa neukáže (hostiteľ kartu nemá, voľbu by neuložil)
     pub iptv_kvalita_4k: Option<bool>,
+    /// **H420:** povolené rozloženia klávesnice (USB aj obrazovková; prvé platí po štarte, ďalšie prepína ľavý
+    /// Alt + Shift a kláves 🌐) – voľba z karty (`klavesnica=sk,en`); prázdne = predvolené podľa jazyka
+    /// (`Rozlozenie::predvolene`)
+    pub klavesnica: Vec<Rozlozenie>,
 }
 
 impl Default for UdajeSystemu {
@@ -514,6 +519,7 @@ impl Default for UdajeSystemu {
             hlasenia_von: None,
             vypnut_krabicku: false,
             iptv_kvalita_4k: None,
+            klavesnica: Vec::new(),
         }
     }
 }
@@ -553,6 +559,9 @@ pub enum PrikazSystemu {
     /// **H409:** IPTV „Kvalita filmov“ – `true` 4K, ak je k dispozícii, `false` Full HD; hostiteľ voľbu zapíše do
     /// slotu karty `IPTV/kvalita` (ten istý, ktorý číta prehrávač filmov IPTV – H408)
     IptvKvalita4k(bool),
+    /// **H420:** povolené rozloženia klávesnice (voľba z [`crate::klavesnica::VOLBY`] alebo zoznam z karty);
+    /// hostiteľ ich uloží (`klavesnica=sk,en`) a nastaví spoločný stav klávesníc
+    Klavesnica(crate::klavesnica::ZoznamRozlozeni),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -664,6 +673,8 @@ pub enum RiadokSystemu {
     /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – v skupine Zdroje pod
     /// Zdrojmi IPTV
     IptvKvalita,
+    /// **H420:** „Rozloženie klávesnice“ (slovenské + anglické …) – v skupine Jazyk a oblasť pod Formátom
+    Klavesnica,
 }
 
 impl RiadokSystemu {
@@ -704,8 +715,24 @@ impl RiadokSystemu {
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
+            RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
         }
     }
+}
+
+/// **H420:** voľby riadka „Rozloženie klávesnice“ a vybraná: [`crate::klavesnica::VOLBY`], zoznam z karty, ktorý
+/// medzi nimi nie je, navyše na konci (výber ho nezmení); bez voľby predvolený podľa jazyka.
+fn volby_klavesnice(u: &UdajeSystemu) -> (Vec<Vec<Rozlozenie>>, usize) {
+    let platny = if u.klavesnica.is_empty() { Rozlozenie::predvolene(u.jazyk) } else { u.klavesnica.clone() };
+    let mut volby: Vec<Vec<Rozlozenie>> = crate::klavesnica::VOLBY.iter().map(|v| v.to_vec()).collect();
+    let i = match volby.iter().position(|v| *v == platny) {
+        Some(i) => i,
+        None => {
+            volby.push(platny);
+            volby.len() - 1
+        }
+    };
+    (volby, i)
 }
 
 /// H170: rámik zamerania presahuje prvok o odstup a hrúbku (body – nemení sa so stupnicou).
@@ -895,6 +922,8 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::Jazyk),
             Prvok::Riadok(R::KalendarMien),
             Prvok::Riadok(R::Format),
+            // H420: rozloženie klávesnice (USB aj obrazovková) – Alt + Shift a 🌐 prepínajú
+            Prvok::Riadok(R::Klavesnica),
             Prvok::Nadpis("nastavenia.skupina.obraz"),
         ];
         if !u.rezimy.is_empty() {
@@ -1292,6 +1321,11 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H420: zoznamy rozložení; zoznam z karty, ktorý medzi voľbami nie je, ako posledná voľba
+            RiadokSystemu::Klavesnica => {
+                let (volby, i) = volby_klavesnice(u);
+                (volby.iter().map(|v| crate::klavesnica::text_zoznamu(j, v)).collect(), i)
+            }
             // H383: 3 dni / 5 dní / 7 dní
             RiadokSystemu::DniPocasia => (
                 ["nastavenia.dni_pocasia.3", "nastavenia.dni_pocasia.5", "nastavenia.dni_pocasia.7"]
@@ -1711,6 +1745,13 @@ impl NastaveniaSystemu {
             RiadokSystemu::IptvKvalita => {
                 u.iptv_kvalita_4k = Some(i == 1);
                 PrikazSystemu::IptvKvalita4k(i == 1)
+            }
+            // H420: voľba zoznamu rozložení (posledná môže byť zoznam z karty – ten sa nemení)
+            RiadokSystemu::Klavesnica => {
+                let (volby, _) = volby_klavesnice(u);
+                let z = crate::klavesnica::ZoznamRozlozeni::novy(&volby[i.min(volby.len() - 1)]);
+                u.klavesnica = z.ako_zoznam().to_vec();
+                PrikazSystemu::Klavesnica(z)
             }
             // H383: 3 / 5 / 7 dní
             RiadokSystemu::DniPocasia => {

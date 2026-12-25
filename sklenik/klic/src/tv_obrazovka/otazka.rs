@@ -789,7 +789,7 @@ pub(super) fn relacia_otazky(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&p.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -840,7 +840,7 @@ pub(super) fn relacia_otazky(
                 }
                 _ => {}
             },
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let Some(&k) = kluce_vstupu(&x, false, None).first() else { continue };
                 match p.kluc(k) {
                     Volba::Pohyb => o.prenes(&p.kresli(v, o.mierka)),

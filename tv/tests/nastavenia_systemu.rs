@@ -100,6 +100,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vypnut_krabicku: false,
         // H409: kvalita filmov IPTV (karta je) – pri plných údajoch predvolené Full HD
         iptv_kvalita_4k: plne.then_some(false),
+        // H420: rozloženie klávesnice – predvolené podľa jazyka
+        klavesnica: Vec::new(),
     }
 }
 
@@ -190,6 +192,8 @@ fn pohyb_vyber_a_prikazy() {
             R::Jazyk,
             R::KalendarMien,
             R::Format,
+            // H420: rozloženie klávesnice
+            R::Klavesnica,
             R::Rezim,
             R::Ostrost4k,
             R::VelkostPisma,
@@ -241,6 +245,11 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // H420: rozloženie klávesnice – bez voľby podľa jazyka (teraz čeština → České + anglické), ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Klavesnica, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
     // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
@@ -1544,6 +1553,57 @@ fn h383_dni_pocasia() {
             na(&mut m, RiadokSystemu::DniPocasia);
             let _ = m.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
         }
+    }
+}
+
+/// **H420:** „Rozloženie klávesnice“ v skupine Jazyk a oblasť pod Formátom – predvolené podľa jazyka (sk → SK + EN,
+/// cs → CZ + EN, en → EN), výber → príkaz pre hostiteľa so zoznamom; zoznam z karty, ktorý medzi voľbami nie je, sa
+/// ukáže ako posledná voľba a nestratí sa. Nakreslí sa v každom jazyku.
+#[test]
+fn h420_rozlozenie_klavesnice() {
+    use orchidea_lokalizacia::klavesnica::Rozlozenie as Rz;
+    use orchidea_tv::klavesnica::ZoznamRozlozeni;
+    let st = StupnicaTv::REFERENCNA;
+    let mut n = NastaveniaSystemu::nove(st, udaje(true));
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::Klavesnica).expect("riadok Rozloženie klávesnice");
+    assert_eq!(r[i - 1], RiadokSystemu::Format);
+    for (j, nazov) in [
+        (Jazyk::Sk, "Rozloženie klávesnice"),
+        (Jazyk::Cs, "Rozložení klávesnice"),
+        (Jazyk::En, "Keyboard layout"),
+    ] {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.klavesnica"), nazov);
+    }
+    // predvolené SK + EN (prvá voľba) → Dole → CZ + EN
+    na(&mut n, RiadokSystemu::Klavesnica);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&[Rz::Cz, Rz::En]))));
+    assert_eq!(n.udaje().klavesnica, vec![Rz::Cz, Rz::En]);
+    // čeština bez voľby → CZ + EN vybrané; angličtina → EN
+    for (j, cakane) in [(Jazyk::Cs, vec![Rz::Cz, Rz::En]), (Jazyk::En, vec![Rz::En])] {
+        let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        na(&mut m, RiadokSystemu::Klavesnica);
+        m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        let o = m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&cakane))), "{j:?}");
+    }
+    // zoznam z karty, ktorý medzi voľbami nie je (EN, SK) – posledná voľba, OK ho ponechá
+    let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { klavesnica: vec![Rz::En, Rz::Sk], ..udaje(true) });
+    na(&mut m, RiadokSystemu::Klavesnica);
+    m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    let o = m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&[Rz::En, Rz::Sk]))));
+    // nakreslí sa vo všetkých jazykoch, s výberom aj bez
+    for j in Jazyk::VSETKY {
+        let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        na(&mut m, RiadokSystemu::Klavesnica);
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let _ = m.kresli(&v, 1.0);
+        m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        let _ = m.kresli(&v, 1.0);
     }
 }
 

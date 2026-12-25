@@ -171,6 +171,61 @@ impl Udalost {
     }
 }
 
+/// **H420:** stav modifikátorov a Caps Locku v jednom bajte – správca systému (KLÍČ) ho sleduje zo všetkých
+/// udalostí `EV_KEY` (stlačenie aj pustenie, [`Modifikatory::udalost`]) a posiela ho obrazovke spolu s každým
+/// stlačením; obrazovka ním pred [`Klavesnica::spracuj`] nastaví [`Klavesnica::nastav_modifikatory`]. Stav ide
+/// v správe, takže sa nestratí ani nezasekne, keď kláves pustíte na inej obrazovke alebo počas kreslenia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct Modifikatory(pub u8);
+
+impl Modifikatory {
+    pub const SHIFT_L: u8 = 1;
+    pub const SHIFT_R: u8 = 2;
+    pub const CTRL_L: u8 = 4;
+    pub const CTRL_R: u8 = 8;
+    pub const ALT_L: u8 = 16;
+    /// pravý Alt
+    pub const ALTGR: u8 = 32;
+    pub const CAPS: u8 = 64;
+    /// Všetky platné bity.
+    pub const VSETKY: u8 = 127;
+
+    /// Bit modifikátora klávesu (`None` – kláves nie je modifikátor; Caps Lock je prepínač, nie modifikátor).
+    pub fn bit(kod: u16) -> Option<u8> {
+        Some(match kod {
+            kody::LEFTSHIFT => Self::SHIFT_L,
+            kody::RIGHTSHIFT => Self::SHIFT_R,
+            kody::LEFTCTRL => Self::CTRL_L,
+            kody::RIGHTCTRL => Self::CTRL_R,
+            kody::LEFTALT => Self::ALT_L,
+            kody::RIGHTALT => Self::ALTGR,
+            _ => return None,
+        })
+    }
+
+    /// Je kláves modifikátor alebo Caps Lock (nepíše, len mení stav)?
+    pub fn je_modifikator(kod: u16) -> bool {
+        Self::bit(kod).is_some() || kod == kody::CAPSLOCK
+    }
+
+    /// Zmena stavu udalosťou `EV_KEY` (hodnota 0 = pustený, 1 = stlačený, 2 = opakovanie – nemení nič).
+    pub fn udalost(&mut self, kod: u16, hodnota: i32) {
+        if let Some(b) = Self::bit(kod) {
+            match hodnota {
+                kody::STLACENY => self.0 |= b,
+                kody::PUSTENY => self.0 &= !b,
+                _ => {}
+            }
+        } else if kod == kody::CAPSLOCK && hodnota == kody::STLACENY {
+            self.0 ^= Self::CAPS;
+        }
+    }
+
+    pub fn ma(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+}
+
 /// Stav klávesnice: povolené rozloženia, modifikátory, Caps Lock a čakajúci mŕtvy kláves.
 #[derive(Debug, Clone)]
 pub struct Klavesnica {
@@ -256,6 +311,49 @@ impl Klavesnica {
         let (caps, aktualne) = (self.caps, self.aktualne);
         // poradie povolených ostáva, aktívne rozloženie tiež
         *self = Klavesnica { caps, aktualne, ..Klavesnica::new(&self.povolene) };
+    }
+
+    /// **H420:** stav modifikátorov a Caps Locku.
+    pub fn modifikatory(&self) -> Modifikatory {
+        let mut m = 0;
+        for (b, bit) in [
+            (self.shift_l, Modifikatory::SHIFT_L),
+            (self.shift_r, Modifikatory::SHIFT_R),
+            (self.ctrl_l, Modifikatory::CTRL_L),
+            (self.ctrl_r, Modifikatory::CTRL_R),
+            (self.alt_l, Modifikatory::ALT_L),
+            (self.altgr, Modifikatory::ALTGR),
+            (self.caps, Modifikatory::CAPS),
+        ] {
+            if b {
+                m |= bit;
+            }
+        }
+        Modifikatory(m)
+    }
+
+    /// **H420:** nastaví modifikátory a Caps Lock zo stavu, ktorý poslal správca systému pred stlačením klávesu.
+    /// Prepnutie rozloženia (ľavý Alt + ľavý Shift) to nespustí – to len stlačenie modifikátora v [`Self::spracuj`].
+    pub fn nastav_modifikatory(&mut self, m: Modifikatory) {
+        self.shift_l = m.ma(Modifikatory::SHIFT_L);
+        self.shift_r = m.ma(Modifikatory::SHIFT_R);
+        self.ctrl_l = m.ma(Modifikatory::CTRL_L);
+        self.ctrl_r = m.ma(Modifikatory::CTRL_R);
+        self.alt_l = m.ma(Modifikatory::ALT_L);
+        self.altgr = m.ma(Modifikatory::ALTGR);
+        self.caps = m.ma(Modifikatory::CAPS);
+    }
+
+    /// **H420:** stlačenie klávesu so stavom modifikátorov **pred** ním (ako ho poslal správca systému):
+    /// [`Self::nastav_modifikatory`] a [`Self::spracuj`] s hodnotou 1. Caps Lock sa tu neprepína – jeho stav je
+    /// už v `m` (správca systému ho prepne sám).
+    pub fn stlac(&mut self, kod: u16, m: Modifikatory) -> Option<Udalost> {
+        self.nastav_modifikatory(m);
+        if kod == kody::CAPSLOCK {
+            self.caps = !m.ma(Modifikatory::CAPS);
+            return None;
+        }
+        self.spracuj(kod, kody::STLACENY)
     }
 
     fn shift(&self) -> bool {

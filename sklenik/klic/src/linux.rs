@@ -8161,8 +8161,8 @@ pub fn spusti() {
                 let teraz = Instant::now();
                 // H382: nové stlačenie (nie pustenie, opakovanie pri držaní ani kód IR bez stlačenia) – prebúdza
                 // z pohotovosti a z „Vypnúť obraz“
-                let nove_stlacenie = stlacene > 0 || klavesy.iter().any(|&(_, opakovanie)| !opakovanie);
-                for (k, opakovanie) in klavesy {
+                let nove_stlacenie = stlacene > 0 || klavesy.iter().any(|&(_, opakovanie, _)| !opakovanie);
+                for (k, opakovanie, modifikatory) in klavesy {
                     // H73: + / − / stlmiť ovládača krabičky (IR, USB) – televízoru (AV prijímaču) cez CEC, inak
                     // softvérová hlasitosť prehrávača cez Domov; podržané + a − najviac 4× za sekundu
                     if let Some(krok) = crate::hlasitost::Krok::z_klavesu(k)
@@ -8187,12 +8187,10 @@ pub fn spusti() {
                     if !opakovanie {
                         opakovanie_klavesov.stlacenie(k, teraz);
                         film.klaves(k);
-                        // A (6. 12. 2026): držaný Shift / Caps Lock – Domov pozná len stlačenia (Shift platí pre
-                        // najbližší znak), preto ho pred každým ďalším znakom zopakovať
-                        if sys::shift_pred_klavesom(k) {
-                            tv_domov.klaves(42);
-                        }
-                        tv_domov.klaves(k);
+                        // H420: so stavom modifikátorov pred stlačením (Shift, AltGr, Caps Lock …) – Domov podľa neho
+                        // a zvoleného rozloženia (SK, CZ, EN) preloží kláves na znak; predtým KLÍČ pred znakom
+                        // zopakoval Shift (A, 6. 12.)
+                        tv_domov.klaves_s(k, modifikatory);
                     } else if tv_domov.prehrava() || film.bezi() {
                         // H119: počas filmu len podržané ◀ ▶, najviac raz za 200 ms a ako ⏪ ⏩ – zberač pretáčania
                         // prehrávača z nich urobí súvislé pretáčanie so zrýchľovaním (predtým film opakovanie
@@ -8207,7 +8205,7 @@ pub fn spusti() {
                     } else if opakovanie_klavesov.opakovanie(k, teraz) {
                         // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; OK,
                         // Späť, Domov opakovanie nedostanú
-                        tv_domov.klaves(k);
+                        tv_domov.klaves_s(k, modifikatory);
                     }
                 }
                 // H73: pustené podržané + / − – televízoru (AV prijímaču) `<User Control Released>`

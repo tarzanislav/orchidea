@@ -31,6 +31,9 @@ pub enum Kluc {
     Znak(char),
     /// zmazať posledný znak (Backspace)
     Zmaz,
+    /// **H420:** hostiteľ prepol rozloženie klávesnice (ľavý Alt + ľavý Shift na USB klávesnici – spoločný stav
+    /// [`crate::klavesnica`]); pole s obrazovkovou klávesnicou ju prekreslí (skratka na medzerníku, QWERTZ/QWERTY)
+    Rozlozenie,
 }
 
 /// Udalosť myši na obrazovke TV (súradnice v bodoch 1920 × 1080, pri 4K prepočíta hostiteľ) – KLÍČ ju prepošle

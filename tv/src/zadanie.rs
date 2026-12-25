@@ -102,7 +102,11 @@ enum Klavesa {
 
 /// Rady klávesnice: kláves a jeho šírka v jednotkách (rad má 10 jednotiek). Spodný rad má vždy 4 klávesy, aby
 /// zameranie pri zmene strany ostalo na mieste.
-fn rady(druh: DruhKlavesnice, strana: Strana) -> Vec<Vec<(Klavesa, usize)>> {
+///
+/// **H420:** textová klávesnica je QWERTZ pri slovenskom a českom rozložení klávesnice (`qwertz`), QWERTY pri
+/// anglickom – rovnako ako USB klávesnica (`crate::klavesnica`); adresa ostáva QWERTY (adresy sú latinkou bez
+/// diakritiky, rad „http://“).
+fn rady(druh: DruhKlavesnice, strana: Strana, qwertz: bool) -> Vec<Vec<(Klavesa, usize)>> {
     let znaky = |s: &str| s.chars().map(|c| (Klavesa::Znak(c), 1)).collect::<Vec<_>>();
     let velke = |s: &str| s.chars().map(|c| (Klavesa::Znak(c.to_ascii_uppercase()), 1)).collect::<Vec<_>>();
     let pismena = |s: &str| if strana == Strana::Velke { velke(s) } else { znaky(s) };
@@ -142,9 +146,9 @@ fn rady(druh: DruhKlavesnice, strana: Strana) -> Vec<Vec<(Klavesa, usize)>> {
                 ],
                 _ => vec![
                     znaky("1234567890"),
-                    pismena("qwertyuiop"),
+                    pismena(if qwertz { "qwertzuiop" } else { "qwertyuiop" }),
                     pismena("asdfghjkl_"),
-                    pismena("zxcvbnm.-/"),
+                    pismena(if qwertz { "yxcvbnm.-/" } else { "zxcvbnm.-/" }),
                     spodny(if strana == Strana::Velke { Strana::Male } else { Strana::Velke }, Strana::Znaky),
                 ],
             }
@@ -352,7 +356,9 @@ impl ZadanieTextu {
     }
 
     fn rady(&self) -> Vec<Vec<(Klavesa, usize)>> {
-        rady(self.pole_def.klavesnica, self.strana)
+        // H420: zvolené rozloženie klávesnice (hostiteľ ho nastaví pri štarte – jazyk je len náhradný)
+        let r = crate::klavesnica::rozlozenie(Jazyk::default());
+        rady(self.pole_def.klavesnica, self.strana, !crate::klavesnica::qwerty(r))
     }
 
     /// Obdĺžnik klávesu `(rad, poradie)` na obrazovke.
@@ -469,6 +475,10 @@ impl ZadanieTextu {
         let rady = self.rady();
         let (r, i) = self.zameranie;
         match k {
+            // H420: ľavý Alt + Shift na USB klávesnici – textová klávesnica prekreslí QWERTZ/QWERTY
+            Kluc::Rozlozenie if self.pole_def.klavesnica == DruhKlavesnice::Text => {
+                OdozvaZadania::Prekresli(self.oblast_klavesnice())
+            }
             Kluc::Vlavo if i > 0 => self.presun((r, i - 1)),
             Kluc::Vpravo if i + 1 < rady[r].len() => self.presun((r, i + 1)),
             Kluc::Hore | Kluc::Dole => {
@@ -623,7 +633,7 @@ impl ZadanieTextu {
 
 /// Počet klávesov v radoch klávesnice (prvá strana).
 pub(crate) fn pocty_klaves(druh: DruhKlavesnice) -> Vec<usize> {
-    rady(druh, Strana::Male).iter().map(|r| r.len()).collect()
+    rady(druh, Strana::Male, false).iter().map(|r| r.len()).collect()
 }
 
 fn popis_klavesu(kl: Klavesa, j: Jazyk, pd: &Pole) -> String {
