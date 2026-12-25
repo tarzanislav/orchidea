@@ -227,6 +227,7 @@ fn h450_ponuka_vyber_a_casovanie() {
 
 /// Chyba titulkov je len riadok – film hrá ďalej.
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI bez vlákien – titulky sa na pozadí nesťahujú")]
 fn h450_chyba_titulkov_nezastavi_film() {
     let s = film(&["tit/cs.m3u8", "tit/f0.vtt"]);
     let t = VolbaTitulkovHls::s_odkladom(Duration::ZERO);
