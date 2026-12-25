@@ -795,6 +795,8 @@ const DOLEZITE: &[&str] = &[
     "IPTV_UCET",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
+    // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
+    "S3_K0",
     "aktualizácie (H350)",
     "panic",
     "Oops",
@@ -1860,5 +1862,24 @@ mod skusky {
         assert!(je_pseudonym("0123456789abcdef") && !je_pseudonym("0123456789ABCDEF") && !je_pseudonym("12"));
         let (a, b) = (novy_pseudonym(), novy_pseudonym());
         assert!(je_pseudonym(&a) && je_pseudonym(&b) && a != b);
+    }
+
+    /// **H431 K0 (B):** riadky sondy sťahovania idú do kruhu a filter súkromia ich nemení (len mená polí a čísla).
+    #[test]
+    fn h431_k0_riadky_sondy_cez_filter() {
+        for r in [
+            "S3_K0 zapnuta",
+            "S3_K0 krok=ja polia={id:t,display_name:t,role:t,can_download:b}",
+            "S3_K0 krok=detail verzii=4 skusim=3 polia_stiahnutia=download_allowed casti=2",
+            "S3_K0 krok=detail cast=1/2 polia_verzie={id:t,label:t,size:n,container:t,video_codec:t,",
+            "S3_K0 krok=plan verzia=0 metoda=direct stiahnutie=ano parametre=dl,exp,sig platnost_s=600 \
+             polia={method:t,url:t,download_url:t,expires_at:t}",
+            "S3_K0 krok=hlavicka verzia=0 sposob=head stav=200 rozsahy=bytes dlzka=40000000000 \
+             velkost_verzie=40000000000 zhoda=ano etag=ano zmenene=ano typ=video/x-matroska",
+            "S3_K0 koniec krokov=6 chyb=1",
+        ] {
+            assert!(je_dolezity(r), "{r}");
+            assert_eq!(cisti(r), r);
+        }
     }
 }

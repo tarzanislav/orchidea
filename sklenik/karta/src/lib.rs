@@ -703,6 +703,10 @@ pub struct NastavenieZariadenia {
     /// chýba aj `ano` = zapnuté (podpísaný kanál, skúška a návrat R264), `nie` = vypnuté. Platí len pri
     /// `rezim=pouzivatel`; Zapisovač ho nepíše ani nemení. Do šablóny sa nepíše (4 KB).
     pub aktualizacie_pouzivatel: Option<bool>,
+    /// **H431 K0 (B, 25. 12. 2026)** – sonda sťahovania z Kinovne (`sonda_k0=ano`): KLÍČ pri prvom otvorenom detaile
+    /// filmu zistí, čo server dovoľuje (do denníka a čiernej skrinky len mená polí a čísla, nič nesťahuje). Chýba aj
+    /// `nie` = vypnutá. Zapína ju vlastník na skúšku; do šablóny sa nepíše (4 KB).
+    pub sonda_k0: bool,
     /// **H356** – kanál aktualizácií obrazu u používateľa (`kanal_pouzivatel=stabilny|skuska`): chýba aj `stabilny` =
     /// vydanie `pouzivatel-stabilne`; `skuska` (`Some(true)`) = vydanie `pouzivatel-skuska` (skúška vlastníka na 02
     /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
@@ -1158,6 +1162,12 @@ impl NastavenieZariadenia {
                     "vyvoj" | "vývoj" | "" => n.aktualizacie_bezne = None,
                     "bezne" | "bežne" | "bezny" | "bežný" => n.aktualizacie_bezne = Some(true),
                     _ => upozornenia.push(format!("riadok {}: aktualizacie má byť vyvoj alebo bezne", i + 1)),
+                },
+                // H431 K0: sonda sťahovania z Kinovne (skúška vlastníka)
+                "sonda_k0" => match ano_nie(v) {
+                    Some(a) => n.sonda_k0 = a,
+                    None if v.is_empty() => n.sonda_k0 = false,
+                    None => upozornenia.push(format!("riadok {}: sonda_k0 má byť ano alebo nie", i + 1)),
                 },
                 // H350: kanál aktualizácií obrazu u používateľa
                 "aktualizacie_pouzivatel" => match ano_nie(v) {
@@ -1973,6 +1983,12 @@ mod skusky {
         );
         assert_eq!(NastavenieZariadenia::z_textu("aktualizacie_pouzivatel=hej\n").1.len(), 1);
         assert!(!blok_prepinacov().contains("aktualizacie_pouzivatel"));
+        // H431 K0: sonda sťahovania – predvolene vypnutá, `ano` zapne aj u používateľa; do šablóny sa nepíše
+        assert!(!z.sonda_k0);
+        let (z, u) = NastavenieZariadenia::z_textu("rezim=pouzivatel\nsonda_k0=ano\n");
+        assert!(u.is_empty() && z.sonda_k0 && z.pouzivatel);
+        assert_eq!(NastavenieZariadenia::z_textu("sonda_k0=mozno\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("sonda_k0"));
         // H356: kanál – predvolený stabilný (riadok chýba), `skuska` = skúšobné vydanie; do šablóny sa nepíše
         assert_eq!(z.kanal_pouzivatel_skuska, None);
         for (t, v) in [("stabilny", Some(false)), ("skuska", Some(true)), ("Skúška", Some(true)), ("", None)]

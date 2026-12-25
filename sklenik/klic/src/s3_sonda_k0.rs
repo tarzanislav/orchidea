@@ -16,9 +16,10 @@
 //! Riadky denníka (`S3_K0`, vždy jeden riadok na krok):
 //! ```text
 //! S3_K0 krok=ja polia={…}
-//! S3_K0 krok=detail verzii=<n> skusim=<n> polia_verzie={…} polia_stiahnutia=<mená|->
+//! S3_K0 krok=detail verzii=<n> skusim=<n> polia_stiahnutia=<mená|-> polia_verzie={…}
 //! S3_K0 krok=plan verzia=<i> metoda=<direct|remux|audio_transcode|unsupported|…> stiahnutie=ano|nie
 //!       parametre=<mená|-> platnost_s=<n|-> polia={…}
+//! (dlhý opis polí: hlavný riadok s casti=<n> a riadky S3_K0 krok=<krok> cast=<i>/<n> polia=… – najviac 230 znakov)
 //! S3_K0 krok=hlavicka verzia=<i> sposob=head|rozsah stav=<kód> rozsahy=<bytes|none|-> dlzka=<n|->
 //!       velkost_verzie=<n|-> zhoda=ano|nie|- etag=ano|nie zmenene=ano|nie typ=<mime|->
 //! S3_K0 krok=<…> chyba=<druh>
@@ -111,17 +112,18 @@ impl SondaK0 {
         self.krok == Krok::Hotovo
     }
 
-    /// Jeden krok sondy – najviac jedna požiadavka na server; vráti riadok denníka. `teraz_s` = čas Unix (zvyšná
+    /// Jeden krok sondy – najviac jedna požiadavka na server; vráti riadky denníka (dlhý opis polí rozdelený na
+    /// časti do [`NAJDLHSI_RIADOK`] znakov – čierna skrinka dlhšie riadky skracuje). `teraz_s` = čas Unix (zvyšná
     /// platnosť podpisu adresy).
-    pub fn krok<S: ServerK0>(&mut self, s: &mut S, teraz_s: u64) -> Option<String> {
+    pub fn krok<S: ServerK0>(&mut self, s: &mut S, teraz_s: u64) -> Option<Vec<String>> {
         let polozka = self.polozka.clone()?;
-        let riadok = match self.krok.clone() {
+        let riadky = match self.krok.clone() {
             Krok::Hotovo => return None,
             Krok::Ja => {
                 self.krok = Krok::Detail;
                 match s.ja_json() {
-                    Ok(j) => format!("S3_K0 krok=ja polia={}", kratke(&lyra_s3::typy::mena_poli(&j))),
-                    Err(e) => self.chyba("ja", &e),
+                    Ok(j) => s_poliami("S3_K0 krok=ja".into(), "ja", "polia", &lyra_s3::typy::mena_poli(&j)),
+                    Err(e) => vec![self.chyba("ja", &e)],
                 }
             }
             Krok::Detail => match s.polozka_json(&polozka) {
@@ -135,17 +137,17 @@ impl SondaK0 {
                     mena_stiahnutia(&j, &mut stiahnutie);
                     self.verzie = vsetky.iter().take(NAJVIAC_VERZII).cloned().collect();
                     self.krok = if self.verzie.is_empty() { Krok::Koniec } else { Krok::Plan(0) };
-                    format!(
-                        "S3_K0 krok=detail verzii={} skusim={} polia_verzie={} polia_stiahnutia={}",
+                    let hlavny = format!(
+                        "S3_K0 krok=detail verzii={} skusim={} polia_stiahnutia={}",
                         vsetky.len(),
                         self.verzie.len(),
-                        kratke(&polia_verzie),
                         if stiahnutie.is_empty() { "-".into() } else { stiahnutie.join(",") }
-                    )
+                    );
+                    s_poliami(hlavny, "detail", "polia_verzie", &polia_verzie)
                 }
                 Err(e) => {
                     self.krok = Krok::Koniec;
-                    self.chyba("detail", &e)
+                    vec![self.chyba("detail", &e)]
                 }
             },
             Krok::Plan(i) => {
@@ -160,22 +162,21 @@ impl SondaK0 {
                             .as_deref()
                             .map(|a| (mena_parametrov(a), platnost_s(a, teraz_s)))
                             .unwrap_or_default();
-                        let r = format!(
-                            "S3_K0 krok=plan verzia={i} metoda={} stiahnutie={} parametre={} platnost_s={} polia={}",
+                        let hlavny = format!(
+                            "S3_K0 krok=plan verzia={i} metoda={} stiahnutie={} parametre={} platnost_s={}",
                             slovo(&metoda),
                             if adresa.is_some() { "ano" } else { "nie" },
                             if parametre.is_empty() { "-".into() } else { parametre.join(",") },
                             platnost.map_or("-".into(), |p| p.to_string()),
-                            kratke(&lyra_s3::typy::mena_poli(&j)),
                         );
                         self.krok = if adresa.is_some() { Krok::Hlavicka(i) } else { Krok::Plan(i + 1) };
                         self.adresa = adresa;
-                        r
+                        s_poliami(hlavny, "plan", "polia", &lyra_s3::typy::mena_poli(&j))
                     }
                     Err(e) => {
                         self.krok = Krok::Plan(i + 1);
                         self.chyb += 1;
-                        format!("S3_K0 krok=plan verzia={i} chyba={}", slovo_chyby(&e))
+                        vec![format!("S3_K0 krok=plan verzia={i} chyba={}", slovo_chyby(&e))]
                     }
                 }
             }
@@ -184,10 +185,10 @@ impl SondaK0 {
                 let Some(a) = self.adresa.take() else { return self.krok(s, teraz_s) };
                 let velkost = self.verzie.get(i).and_then(|v| v.velkost);
                 match s.hlavicka(&a) {
-                    Ok(h) => riadok_hlavicky(i, &h, velkost),
+                    Ok(h) => vec![riadok_hlavicky(i, &h, velkost)],
                     Err(e) => {
                         self.chyb += 1;
-                        format!("S3_K0 krok=hlavicka verzia={i} chyba={}", slovo_chyby(&e))
+                        vec![format!("S3_K0 krok=hlavicka verzia={i} chyba={}", slovo_chyby(&e))]
                     }
                 }
             }
@@ -195,11 +196,11 @@ impl SondaK0 {
                 self.krok = Krok::Hotovo;
                 self.polozka = None;
                 self.verzie.clear();
-                return Some(format!("S3_K0 koniec krokov={} chyb={}", self.krokov, self.chyb));
+                return Some(vec![format!("S3_K0 koniec krokov={} chyb={}", self.krokov, self.chyb)]);
             }
         };
         self.krokov += 1;
-        Some(riadok)
+        Some(riadky)
     }
 
     fn chyba(&mut self, krok: &str, e: &str) -> String {
@@ -267,6 +268,40 @@ fn slovo(v: &str) -> String {
 fn slovo_chyby(e: &str) -> String {
     let t: String = e.trim().chars().take(60).map(|c| if c.is_whitespace() { '_' } else { c }).collect();
     if t.contains("://") || t.contains('?') { "ine".into() } else { t }
+}
+
+/// Najdlhší riadok sondy v znakoch – čierna skrinka (`cierna_skrinka::NAJDLHSI_RIADOK` = 240) dlhšie skracuje.
+pub const NAJDLHSI_RIADOK: usize = 230;
+
+/// Hlavný riadok a opis polí `meno={…}`: zmestí sa – jeden riadok; inak hlavný riadok s `casti=<n>` a za ním riadky
+/// `S3_K0 krok=<krok> cast=<i>/<n> <meno>=<časť>` (delené za čiarkou, celý opis najviac [`NAJVIAC_ZNAKOV_POLI`]).
+fn s_poliami(hlavny: String, krok: &str, meno: &str, polia: &str) -> Vec<String> {
+    let polia = kratke(polia);
+    let jeden = format!("{hlavny} {meno}={polia}");
+    if jeden.chars().count() <= NAJDLHSI_RIADOK {
+        return vec![jeden];
+    }
+    let miesto = NAJDLHSI_RIADOK - format!("S3_K0 krok={krok} cast=99/99 {meno}=").chars().count();
+    let mut casti: Vec<String> = Vec::new();
+    let mut zvysok: &str = &polia;
+    while !zvysok.is_empty() {
+        let znakov = zvysok.chars().count();
+        if znakov <= miesto {
+            casti.push(zvysok.to_string());
+            break;
+        }
+        // hranica `miesto` znakov v bajtoch, rez za poslednou čiarkou pred ňou (inak natvrdo)
+        let hranica = zvysok.char_indices().nth(miesto).map_or(zvysok.len(), |(b, _)| b);
+        let rez = zvysok[..hranica].rfind(',').map_or(hranica, |b| b + 1);
+        casti.push(zvysok[..rez].to_string());
+        zvysok = &zvysok[rez..];
+    }
+    let n = casti.len();
+    let mut v = vec![format!("{hlavny} casti={n}")];
+    v.extend(
+        casti.iter().enumerate().map(|(i, c)| format!("S3_K0 krok={krok} cast={}/{n} {meno}={c}", i + 1)),
+    );
+    v
 }
 
 /// Opis polí skrátený na [`NAJVIAC_ZNAKOV_POLI`] znakov (na hranici znaku).
@@ -512,8 +547,11 @@ mod skusky {
         assert!(k.caka());
         let mut riadky = Vec::new();
         while let Some(r) = k.krok(s, 1_767_000_000) {
-            riadky.push(r);
-            assert!(riadky.len() < 20, "sonda musí skončiť");
+            riadky.extend(r);
+            assert!(riadky.len() < 40, "sonda musí skončiť");
+        }
+        for r in &riadky {
+            assert!(r.chars().count() <= NAJDLHSI_RIADOK, "dlhý riadok {r}");
         }
         assert!(k.hotova() && !k.caka());
         k.polozka_otvorena("dalsi");
@@ -534,9 +572,12 @@ mod skusky {
         );
         assert_eq!(riadky[0], "S3_K0 krok=ja polia={id:t,display_name:t,role:t,can_download:b}");
         assert!(
-            riadky[1].starts_with("S3_K0 krok=detail verzii=4 skusim=3 polia_verzie={id:t,label:t,size:n,")
+            riadky[1].starts_with(
+                "S3_K0 krok=detail verzii=4 skusim=3 polia_stiahnutia=download_allowed polia_verzie={id:t,label:t,"
+            ),
+            "{}",
+            riadky[1]
         );
-        assert!(riadky[1].ends_with("polia_stiahnutia=download_allowed"), "{}", riadky[1]);
         assert!(
             riadky[2].starts_with(
                 "S3_K0 krok=plan verzia=0 metoda=direct stiahnutie=ano parametre=dl,exp,sig platnost_s=600 polia={"
@@ -590,15 +631,38 @@ mod skusky {
         let mut k = SondaK0::default();
         k.polozka_otvorena("s1");
         let mut b = BezVerzii;
-        let riadky: Vec<String> = std::iter::from_fn(|| k.krok(&mut b, 0)).collect();
+        let riadky: Vec<String> = std::iter::from_fn(|| k.krok(&mut b, 0)).flatten().collect();
         assert_eq!(
             riadky,
             [
                 "S3_K0 krok=ja chyba=sieť",
-                "S3_K0 krok=detail verzii=0 skusim=0 polia_verzie=- polia_stiahnutia=-",
+                "S3_K0 krok=detail verzii=0 skusim=0 polia_stiahnutia=- polia_verzie=-",
                 "S3_K0 koniec krokov=2 chyb=1",
             ]
         );
+    }
+
+    /// **H431 K0:** dlhý opis polí sa delí za čiarkou na riadky do 230 znakov (čierna skrinka skracuje na 240);
+    /// spojené časti dajú celý opis.
+    #[test]
+    fn h431_k0_dlhe_polia_na_casti() {
+        let polia =
+            format!("{{{}}}", (0..60).map(|i| format!("pole_cislo_{i}:t")).collect::<Vec<_>>().join(","));
+        let v = s_poliami("S3_K0 krok=detail verzii=2".into(), "detail", "polia_verzie", &polia);
+        let n = v.len() - 1;
+        assert!(n >= 4, "{v:?}");
+        assert_eq!(v[0], format!("S3_K0 krok=detail verzii=2 casti={n}"));
+        let mut spolu = String::new();
+        for (i, r) in v[1..].iter().enumerate() {
+            assert!(r.chars().count() <= NAJDLHSI_RIADOK, "{r}");
+            let predpona = format!("S3_K0 krok=detail cast={}/{n} polia_verzie=", i + 1);
+            assert!(r.starts_with(&predpona), "{r}");
+            let c = &r[predpona.len()..];
+            assert!(i + 1 == n || c.ends_with(','), "rez za čiarkou: {c}");
+            spolu.push_str(c);
+        }
+        assert_eq!(spolu, kratke(&polia));
+        assert_eq!(s_poliami("S3_K0 krok=ja".into(), "ja", "polia", "{a:t}"), ["S3_K0 krok=ja polia={a:t}"]);
     }
 
     /// **H431 K0:** mená parametrov a platnosť podpisu – sekundy, milisekundy, `X-Amz-Expires`; čudné mená ako `…`.

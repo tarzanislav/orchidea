@@ -6172,6 +6172,28 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H431 K0:** je sonda zapnutá voľbou `sonda_k0=ano` v SKLENIK.TXT? Súbor sa číta raz za beh (prvý detail
+    /// s verziami); zapnutá sonda dá do záznamu riadok `S3_K0 zapnuta`.
+    fn sonda_k0_zapnuta(&mut self) -> bool {
+        if let Some(z) = self.sonda_k0_zapnuta {
+            return z;
+        }
+        let z = self
+            .m
+            .otvor_koren()
+            .and_then(|o| {
+                citaj_subor_karty(o.priecinok(), crate::nastavenia_krabicky::SUBOR_NASTAVENIA, 64 * 1024)
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.sonda_k0);
+        self.sonda_k0_zapnuta = Some(z);
+        if z {
+            (self.posli)(SpravaS3::Zaznam("S3_K0 zapnuta".into()));
+        }
+        z
+    }
+
     /// **H431 K0:** budenie vlákna pre ďalší krok sondy.
     fn budenie_sondy(&self) -> Option<Duration> {
         match self.podmienky_sondy() {
@@ -6193,8 +6215,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let Some(k) = self.klient.as_mut() else { return false };
         match self.sonda_k0.krok(k, teraz_s) {
-            Some(r) => {
-                (self.posli)(SpravaS3::Zaznam(r));
+            Some(riadky) => {
+                for r in riadky {
+                    (self.posli)(SpravaS3::Zaznam(r));
+                }
                 true
             }
             None => false,
@@ -6959,6 +6983,8 @@ struct VlaknoS3<M> {
     sonda_k0: crate::s3_sonda_k0::SondaK0,
     /// **H431 K0:** najskôr vtedy ďalší krok sondy (odstup krokov)
     sonda_k0_dalsi: Option<Instant>,
+    /// **H431 K0:** voľba `sonda_k0=ano` v SKLENIK.TXT (prečítaná raz pri prvom detaile s verziami)
+    sonda_k0_zapnuta: Option<bool>,
     /// **H309:** (položka, verzia) 4K HDR, ktorú vlastník pustil „aj tak“ na TV bez HDR – kontrola EDID sa nezopakuje
     sdr_potvrdene: Option<(String, String)>,
     /// **H322:** verzie (id súboru), ktoré prehrávač odmietol – H.264 mimo rozsahu dekodéra ITU-T H.264 (03/2005);
@@ -7206,6 +7232,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             detail_opisany: false,
             sonda_k0: Default::default(),
             sonda_k0_dalsi: None,
+            sonda_k0_zapnuta: None,
             sdr_potvrdene: None,
             mimo_rozsahu: Vec::new(),
             krajiny_opisane: false,
@@ -9278,7 +9305,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 match r {
                     Ok((d, tvar)) => {
                         // H431 K0: prvý detail s verziami (film, diel) – sonda sťahovania neskôr v pokoji
-                        if !d.verzie.is_empty() {
+                        if !d.verzie.is_empty() && self.sonda_k0_zapnuta() {
                             self.sonda_k0.polozka_otvorena(&id);
                         }
                         if let Some(t) = tvar {
