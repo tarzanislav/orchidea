@@ -1216,13 +1216,33 @@ fn main() {
         // H68: API tokeny
         ..UdajeSystemu::default()
     };
+    // H422: riadok `r` šípkami – na Základných, inak cez „Rozšírené nastavenia ›“ (Koniec a OK) v Rozšírených
+    let na_riadok = |n: &mut NastaveniaSystemu, r: RiadokSystemu| {
+        for stranka in 0..2 {
+            for _ in 0..60 {
+                if n.zameranie() == Some(r) {
+                    return;
+                }
+                n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+            }
+            if stranka == 0 {
+                n.udalost(UdalostSystemu::Kluc(Kluc::Koniec));
+                n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+            }
+        }
+        panic!("riadok {r:?} nie je");
+    };
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
         let mut n = NastaveniaSystemu::nove(st, system.clone());
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu{pripona}.png"));
-        while n.zameranie() != Some(RiadokSystemu::Rezim) {
-            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
-        }
+        // H422: Základné – koniec zoznamu (posun, „Rozšírené nastavenia ›“) a Rozšírené (začiatok)
+        n.udalost(UdalostSystemu::Kluc(Kluc::Koniec));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_koniec{pripona}.png"));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_rozsirene{pripona}.png"));
+        let mut n = NastaveniaSystemu::nove(st, system.clone());
+        na_riadok(&mut n, RiadokSystemu::Rezim);
         n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_obraz{pripona}.png"));
         n.udalost(UdalostSystemu::Kluc(Kluc::Hore));
@@ -1230,9 +1250,7 @@ fn main() {
         n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_potvrdenie{pripona}.png"));
         n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
-        while n.zameranie() != Some(RiadokSystemu::Teplota) {
-            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
-        }
+        na_riadok(&mut n, RiadokSystemu::Teplota);
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_o_systeme{pripona}.png"));
         // H208: kalibrácia okrajov TV – rámik na orezaní 36 × 16 bodov (televízor, ktorý obraz oreže)
         let mut n = NastaveniaSystemu::nove(st, system.clone());
