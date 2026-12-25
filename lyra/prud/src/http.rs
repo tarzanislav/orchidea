@@ -267,6 +267,11 @@ impl KlientHttp {
         let kde = (kde != url).then(|| kde.to_string());
         match (o.hlavicka.stav, rozsah) {
             (200, None) | (206, Some(_)) => Ok((Box::new(o.telo), kde)),
+            // H446 (skúška 25. 12., 02 X96): server IPTV dáva segmenty zvuku fMP4 so stavom 206 aj bez `Range`.
+            // Ak úsek začína od bajtu 0 (alebo `Content-Range` chýba), je to celé telo – prijať ako 200.
+            (206, None) if rozsah_od_zaciatku(o.hlavicka.pole("content-range")) => {
+                Ok((Box::new(o.telo), kde))
+            }
             // server nečíta od pozície: preskočiť začiatok a vziať len úsek
             (200, Some((d, p))) => {
                 let mut telo = o.telo;
@@ -279,6 +284,31 @@ impl KlientHttp {
             ))),
             (s, _) => Err(Chyba::VstupVystup(format!("sieť: server odpovedal {s}"))),
         }
+    }
+}
+
+/// H446: `Content-Range` (RFC 9110 §14.4) začína od bajtu 0 alebo chýba – odpoveď 206 bez požiadavky `Range`
+/// potom nesie celé telo od začiatku a dá sa čítať ako 200. Iný začiatok (napr. `bytes 500-999/1000`) nie.
+fn rozsah_od_zaciatku(pole: Option<&str>) -> bool {
+    let Some(p) = pole else { return true };
+    let p = p.trim();
+    let Some(zvysok) = p.strip_prefix("bytes").map(str::trim_start) else { return false };
+    zvysok.split('-').next().is_some_and(|z| z.trim() == "0")
+}
+
+#[cfg(test)]
+mod h446_skusky {
+    use super::rozsah_od_zaciatku;
+
+    #[test]
+    fn h446_206_bez_range_od_zaciatku() {
+        assert!(rozsah_od_zaciatku(None));
+        assert!(rozsah_od_zaciatku(Some("bytes 0-1023/1024")));
+        assert!(rozsah_od_zaciatku(Some("bytes 0-1023/*")));
+        assert!(rozsah_od_zaciatku(Some(" bytes  0-9/10 ")));
+        assert!(!rozsah_od_zaciatku(Some("bytes 500-999/1000")));
+        assert!(!rozsah_od_zaciatku(Some("bytes */1000")));
+        assert!(!rozsah_od_zaciatku(Some("items 0-9/10")));
     }
 }
 
