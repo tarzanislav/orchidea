@@ -3,6 +3,15 @@
 
 /// Katalóg: kľúč, čeština, slovenčina, angličtina.
 pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
+    // kategórie záložky Hry (kap. 4.2)
+    ("hry.kategoria.hudba", "Hudba", "Hudba", "Music"),
+    ("hry.kategoria.jazyky", "Jazyky", "Jazyky", "Languages"),
+    ("hry.kategoria.matematika", "Matematika", "Matematika", "Maths"),
+    ("hry.kategoria.zemepis", "Zeměpis", "Zemepis", "Geography"),
+    ("hry.kategoria.logika", "Logika", "Logika", "Logic"),
+    ("hry.kategoria.informatika", "Informatika", "Informatika", "Computing"),
+    ("hry.kategoria.veda", "Věda a bezpečnost", "Veda a bezpečnosť", "Science and safety"),
+    ("hry.kyberbezpecnost.nazov", "Kyberbezpečnost", "Kyberbezpečnosť", "Cyber safety"),
     // profily obťažnosti – neutrálne mená (kap. 4.3)
     ("hry.profil.pokojne", "Klidné tempo", "Pokojné tempo", "Calm pace"),
     ("hry.profil.zaklad", "Základ", "Základ", "Basic"),
@@ -161,6 +170,7 @@ mod skusky {
             include_str!("rychlopocty.rs"),
             include_str!("obsah.rs"),
             include_str!("kviz_sady.rs"),
+            include_str!("katalog.rs"),
         ];
         for (k, ..) in KATALOG {
             assert!(zdroje.iter().any(|z| z.contains(&format!("\"{k}\""))), "kľúč {k} sa v kóde nepoužíva");

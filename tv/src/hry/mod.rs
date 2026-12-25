@@ -9,9 +9,13 @@
 //! - [`skore`] – body, séria, hviezdičky, osobný rekord a miestny rebríček (súbor na karte, nikdy na internet);
 //! - [`ramec`] – fázy hry Úvod → Kolo → Vyhodnotenie → Výsledok, pauza tlačidlom Späť s otázkou „Naozaj skončiť?“.
 //!
-//! Prvá hra na rámci je **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`).
+//! - [`kviz`] – kvízové kolo A–D pre všetky kvízové hry, [`obsah`] – sady otázok zo súboru, [`kviz_sady`] – kvíz zo sady;
+//! - [`katalog`] – kategórie a hry záložky Hry v LÝRE a jedna obrazovka hry pre hostiteľa.
+//!
+//! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kyberbezpečnosť – Odhaľ podvod**.
 
 pub mod casovac;
+pub mod katalog;
 pub mod klaviatura;
 pub mod kviz;
 pub mod kviz_sady;
