@@ -648,3 +648,81 @@ fn c3_pomocnik_obraz() {
     chyby.dedup();
     assert!(chyby.is_empty(), "{} chýb, prvé: {:#?}", chyby.len(), &chyby[..chyby.len().min(20)]);
 }
+
+/// **Fronta C bod 8 – program na večer a pripomienka:** okno (zoznam staníc aj relácie, s bežiacou reláciou,
+/// pripomienkou a stanicou bez programu) a oznam pripomienky pri každej veľkosti písma × televízore × jazyku ×
+/// téme – nápoveda na obrazovke, texty v ploche, nie menšie ako popis, bez prekrytia, kontrast.
+#[test]
+fn c8_program_vecer_obraz() {
+    use orchidea_tv::iptv::RelaciaZoznamu;
+    use orchidea_tv::program_vecer::{
+        Pripomienka, Pripomienky, ProgramVecera, StanicaVecera, kresli_oznam, oblast_oznamu,
+    };
+    use orchidea_vzhlad::tema::TEMY;
+    let h = |x: i64| x * 3600;
+    let rel = |n: &str, od: i64, kon: i64| RelaciaZoznamu { nazov: n.into(), od, koniec: Some(kon) };
+    let stanice = vec![
+        StanicaVecera {
+            meno: "Jednotka HD – veľmi dlhé meno stanice z programu".into(),
+            relacie: vec![
+                rel("Správy", h(17), h(18)),
+                rel("Film o veľmi dlhom názve, ktorý sa nezmestí do riadku", h(18), h(20)),
+                rel("Šport", h(20), h(21)),
+                rel("Koncert", h(21), h(23)),
+            ],
+        },
+        StanicaVecera { meno: "Dvojka".into(), relacie: Vec::new() },
+    ];
+    let teraz = h(18) + 600;
+    let mut pripomienky = Pripomienky::default();
+    let p = Pripomienka { stanica: stanice[0].meno.clone(), nazov: "Koncert".into(), od: h(21) };
+    pripomienky.prepni(p.clone());
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                let n = if vp == VelkostPisma::Bezne { TEMY.len() } else { 2 };
+                for t in TEMY.iter().take(n) {
+                    let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    let mut okno = ProgramVecera::nove(stanice.clone(), teraz);
+                    for krok in 0..3 {
+                        let meno = format!("{vp:?} {sw}×{sh} {j:?} {} krok {krok}", t.meno);
+                        merat_kontrast(true);
+                        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                        okno.kresli(&mut k, &vz, &st, 1920.0, (teraz, 3600), &pripomienky);
+                        merat_kontrast(false);
+                        let m = k.merania.take().unwrap_or_default();
+                        for (_, kl) in okno.riadok_napovedy() {
+                            if !m.iter().any(|x| x.co == texty::text(j, kl)) {
+                                chyby.push(format!("{meno}: nápoveda „{kl}“ chýba"));
+                            }
+                        }
+                        skontroluj_texty(&meno, &m, ProgramVecera::oblast(&st, 1920.0), &st, t, &mut chyby);
+                        match krok {
+                            0 => {
+                                okno.kluc(Kluc::Ok, teraz);
+                            }
+                            _ => {
+                                okno.kluc(Kluc::Spat, teraz);
+                                okno.kluc(Kluc::Dole, teraz);
+                            }
+                        }
+                    }
+                    merat_kontrast(true);
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                    kresli_oznam(&mut k, &vz, &st, 1920.0, &p, 3600);
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    let meno = format!("{vp:?} {sw}×{sh} {j:?} {} oznam", t.meno);
+                    if !m.iter().any(|x| x.co == texty::text(j, "napoveda.prepnut")) {
+                        chyby.push(format!("{meno}: bez nápovedy"));
+                    }
+                    skontroluj_texty(&meno, &m, oblast_oznamu(&st, 1920.0), &st, t, &mut chyby);
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{} chýb, prvé: {:#?}", chyby.len(), &chyby[..chyby.len().min(20)]);
+}

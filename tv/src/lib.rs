@@ -40,6 +40,8 @@ pub mod pocasie;
 /// Fronta C bod 3: Pomocník na krabičke (skrátený návod pre domácnosť H415).
 pub mod pomocnik;
 pub mod predpoved;
+/// Fronta C bod 8: program staníc na celý večer a pripomienka relácie.
+pub mod program_vecer;
 pub mod s3;
 pub mod skladanie;
 /// Fronta C bod 2: sprievodca prvým štartom (veľkosť písma, okraje TV, ovládač v skratke).

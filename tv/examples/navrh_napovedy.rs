@@ -124,6 +124,39 @@ fn main() {
                 p.kluc(Kluc::Spat);
             }
         }
+        // fronta C bod 8: program na večer (relácie, bežiaca a s pripomienkou) a oznam pripomienky
+        {
+            use orchidea_tv::iptv::RelaciaZoznamu;
+            use orchidea_tv::program_vecer::{Pripomienka, Pripomienky, ProgramVecera, StanicaVecera};
+            let h = |x: i64| x * 3600;
+            let rel = |n: &str, od: i64, kon: i64| RelaciaZoznamu { nazov: n.into(), od, koniec: Some(kon) };
+            let stanice = vec![
+                StanicaVecera {
+                    meno: "Jednotka".into(),
+                    relacie: vec![
+                        rel("Správy", h(17), h(18)),
+                        rel("Večerníček", h(18), h(18) + 900),
+                        rel("Film na dnes", h(18) + 900, h(20)),
+                        rel("Šport", h(20), h(21)),
+                        rel("Koncert", h(21), h(23)),
+                    ],
+                },
+                StanicaVecera { meno: "Dvojka".into(), relacie: vec![rel("Dokument", h(18), h(19))] },
+                StanicaVecera { meno: "Rádio s obrazom".into(), relacie: Vec::new() },
+            ];
+            let teraz = h(18) + 1200;
+            let mut z = Pripomienky::default();
+            let p = Pripomienka { stanica: "Jednotka".into(), nazov: "Koncert".into(), od: h(21) };
+            z.prepni(p.clone());
+            let mut okno = ProgramVecera::nove(stanice, teraz);
+            okno.kluc(Kluc::Ok, teraz);
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+            okno.kresli(&mut k, &v, &st, 1920.0, (teraz, 3600), &z);
+            uloz(&k.p, &var, &format!("program_vecer_{pripona}.png"));
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            orchidea_tv::program_vecer::kresli_oznam(&mut k, &v, &st, 1920.0, &p, 3600);
+            uloz(&k.p, &var, &format!("program_oznam_{pripona}.png"));
+        }
         // fronta C bod 6: Čo je nové – okno nad Domovom pod clonou
         {
             let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);

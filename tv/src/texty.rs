@@ -1972,6 +1972,7 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         .chain(crate::novinky::KATALOG)
         .chain(crate::sprievodca::KATALOG)
         .chain(crate::pomocnik::KATALOG)
+        .chain(crate::program_vecer::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {

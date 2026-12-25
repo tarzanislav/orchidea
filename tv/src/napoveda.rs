@@ -45,6 +45,8 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("napoveda.dalej", "další", "ďalej", "next"),
     ("napoveda.posunut", "posunout", "posunúť", "move"),
     ("napoveda.hotovo", "hotovo", "hotovo", "done"),
+    ("napoveda.pripomenut", "připomenout", "pripomenúť", "remind me"),
+    ("napoveda.prepnut", "přepnout", "prepnúť", "switch"),
 ];
 
 /// Výška pásu nápovedy dole na obrazovke (obrazovka o ňu zmenší svoj obsah).
