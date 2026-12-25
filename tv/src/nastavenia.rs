@@ -572,6 +572,9 @@ pub enum PrikazSystemu {
     /// **H241 (vlastník 12. 12. 09:33):** import súkromného balíka zip do Albumu (`ORCHIDEA/ALBUM/sukromne/`) – len
     /// na kartu, nikdy do exportu ani na server zberača
     AlbumImport,
+    /// **H429 (vlastník 25. 12. 4:14 – fotorámik z mobilu):** otvoriť „Poslať fotky z telefónu“ – hostiteľ zavrie
+    /// Nastavenia, spustí server v domácej sieti (len kým je obrazovka otvorená) a potom sa vráti do Nastavení
+    AlbumZTelefonu,
     /// H174, H201: vzhľad podľa obdobia – hostiteľ uloží voľbu a hneď vymení tému (rámik, ozdoby)
     VzhladObdobia(VolbaVzhladu),
     /// **H208:** okraje TV z kalibrácie (`Some`) alebo automaticky podľa EDID (`None`) – hostiteľ uloží voľbu
@@ -1383,9 +1386,14 @@ impl NastaveniaSystemu {
                 u.setric.na_obrazku(),
             ),
             // H241: úkon súkromného balíka – žiadna vybraná
-            RiadokSystemu::AlbumSukromne => {
-                (vec![texty::text(j, "nastavenia.album.sukromne.import").to_string()], usize::MAX)
-            }
+            // H429: aj Poslať fotky z telefónu (server v domácej sieti len kým je okno otvorené)
+            RiadokSystemu::AlbumSukromne => (
+                vec![
+                    texty::text(j, "nastavenia.album.sukromne.import").to_string(),
+                    texty::text(j, "nastavenia.album.telefon").to_string(),
+                ],
+                usize::MAX,
+            ),
             // H240: úkony balíkov šetriča – žiadna vybraná
             RiadokSystemu::SetricBaliky => (
                 vec![
@@ -1701,6 +1709,8 @@ impl NastaveniaSystemu {
                 }
             }
             // H241: import súkromného balíka do Albumu
+            // H429: druhý úkon – fotky z telefónu v domácej sieti
+            RiadokSystemu::AlbumSukromne if i == 1 => PrikazSystemu::AlbumZTelefonu,
             RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
             // H357: vypnuté (0) / zapnuté (1)
             RiadokSystemu::HlaseniaVon => {

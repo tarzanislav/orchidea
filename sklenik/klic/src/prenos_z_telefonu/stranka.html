@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="{{LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>{{NADPIS}}</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#101418;color:#eef2f5}
+main{max-width:46rem;margin:0 auto;padding:1.1rem}
+h1{font-size:1.35rem}
+label.pole{display:block;margin:1rem 0 .3rem;font-weight:600}
+input[type=text],select{width:100%;box-sizing:border-box;font-size:1.1rem;padding:.6rem;border-radius:.4rem;border:1px solid #6b7785;background:#1b2229;color:#eef2f5}
+button,.tlacidlo{display:inline-block;margin:.8rem .5rem 0 0;font-size:1.05rem;padding:.7rem 1.2rem;border:0;border-radius:.5rem;background:#4f8cff;color:#fff;cursor:pointer}
+button.druhe{background:#2c3742}
+button:disabled{opacity:.5}
+nav button{background:#2c3742} nav button.zvolene{background:#4f8cff}
+.popis{font-size:.9rem;color:#b9c3cc;margin:.3rem 0}
+.chyba{color:#ff9a8a} .ok{color:#9fd29f}
+#zona{margin-top:1rem;border:2px dashed #6b7785;border-radius:.6rem;padding:1.4rem;text-align:center;color:#b9c3cc}
+#zona.nad{border-color:#4f8cff;color:#eef2f5}
+#prehlad p{margin:.25rem 0}
+progress{width:100%;height:1.2rem}
+#chyby{font-size:.85rem;color:#ff9a8a;max-height:12rem;overflow:auto}
+.riadok{display:flex;align-items:center;gap:.4rem;padding:.25rem 0;border-bottom:1px solid #222b33}
+.riadok .meno{flex:1;overflow-wrap:anywhere}
+.riadok .info{font-size:.8rem;color:#b9c3cc;white-space:nowrap}
+.prepni{width:1.4rem;cursor:pointer;color:#b9c3cc;user-select:none}
+.ramik{font-size:.8rem;color:#b9c3cc;white-space:nowrap}
+dialog{background:#1b2229;color:#eef2f5;border:1px solid #6b7785;border-radius:.6rem;max-width:30rem}
+input[type=file]{display:none}
+</style></head><body><main>
+<h1>{{NADPIS}}</h1><p id="krabicka" class="popis"></p>
+<section id="krok1"><label class="pole" for="kod" id="l_kod"></label>
+<input type="text" id="kod" inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus>
+<button id="dalej" type="button"></button><p id="chyba1" class="chyba"></p></section>
+<section id="hlavna" hidden>
+<nav><button id="tab_poslat" class="zvolene" type="button"></button><button id="tab_spravovat" type="button"></button></nav>
+<div id="karta_poslat">
+<label class="pole" for="album" id="l_album"></label>
+<input type="text" id="album" list="albumy" autocomplete="off"><datalist id="albumy"></datalist>
+<p id="album_popis" class="popis"></p>
+<label class="tlacidlo" for="subory" id="l_subory"></label>
+<label class="tlacidlo" for="priecinok" id="l_priecinok"></label>
+<input type="file" id="subory" multiple accept="image/*,audio/*,video/*,.flac,.mkv,.webm,.m4a,.opus,.ts">
+<input type="file" id="priecinok" multiple webkitdirectory>
+<div id="zona"></div>
+<div id="prehlad"></div>
+<div id="tlacidla" hidden><button id="preniest" type="button"></button><button id="preniest_cast" type="button" hidden></button><button id="zrusit" class="druhe" type="button"></button></div>
+<div id="priebeh" hidden><progress id="pruh" max="1" value="0"></progress><p id="priebeh_text" class="popis"></p><p id="obrazovka" class="popis"></p><button id="zastavit" class="druhe" type="button"></button></div>
+<p id="vysledok"></p><ul id="chyby"></ul>
+</div>
+<div id="karta_spravovat" hidden>
+<label class="pole" for="druh" id="l_druh"></label>
+<select id="druh"><option value="fotky"></option><option value="hudba"></option><option value="videa"></option><option value="stiahnute"></option></select>
+<div id="strom"></div>
+<button id="zmazat" type="button"></button><p id="zmaz_vysledok"></p>
+</div>
+</section>
+<dialog id="potvrdenie"><p id="otazka"></p><button id="nie" class="druhe" type="button" autofocus></button><button id="ano" type="button"></button></dialog>
+</main><script>
+"use strict";
+const T={{T}};
+const $=id=>document.getElementById(id);
+const L=document.documentElement.lang;
+let kod="",info=null,vyber=[],bezi=false,stop=false,volne=null;
+function t(k,p){let s=T[k]||k;if(p)for(const x in p)s=s.split("{"+x+"}").join(String(p[x]));return s;}
+function vel(b){if(b===null||b===undefined)return "?";for(const [n,d] of [["GB",2**30],["MB",2**20],["kB",1024]])if(b>=d||n==="kB"){const h=b/d;return h.toLocaleString(L,{maximumFractionDigits:h<10?1:0})+"\u00a0"+n;}}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;}
+function uvodz(n){return L==="en"?"\u201c"+n+"\u201d":"\u201e"+n+"\u201c";}
+function chyba(j){let s=T["ch_"+(j&&j.chyba)]||T.ch_siet;if(j&&j.zostava_pokusov!==undefined)s+=" "+T.zostava+j.zostava_pokusov;return s;}
+function api(metoda,cesta,telo){return new Promise(ok=>{const r=new XMLHttpRequest();r.open(metoda,cesta);r.setRequestHeader("X-Orchidea-Kod",kod);
+ if(telo!==undefined)r.setRequestHeader("Content-Type","application/json");
+ r.onload=()=>{let j={};try{j=JSON.parse(r.responseText);}catch(e){}ok([r.status,j]);};r.onerror=r.ontimeout=()=>ok([0,{chyba:"siet"}]);
+ r.send(telo===undefined?null:JSON.stringify(telo));});}
+function nahraj(url,telo,pri){return new Promise(ok=>{const r=new XMLHttpRequest();r.open("POST",url);r.setRequestHeader("X-Orchidea-Kod",kod);
+ r.upload.onprogress=e=>pri(e.loaded);r.onload=()=>{let j={};try{j=JSON.parse(r.responseText);}catch(e){}ok([r.status,j]);};
+ r.onerror=r.ontimeout=()=>ok([0,{chyba:"siet"}]);r.send(telo);});}
+const cakaj=ms=>new Promise(ok=>setTimeout(ok,ms));
+// texty
+for(const [id,k] of [["l_kod","kod"],["dalej","dalej"],["tab_poslat","poslat"],["tab_spravovat","spravovat"],["l_album","album"],["l_subory","vybrat_subory"],["l_priecinok","vybrat_priecinok"],["zona","potiahnut"],["preniest","preniest"],["preniest_cast","preniest_cast"],["zrusit","zrusit"],["zastavit","zastavit"],["obrazovka","obrazovka"],["l_druh","druh"],["zmazat","zmazat"],["nie","zrusit"],["ano","zmazat_ano"]])$(id).textContent=T[k];
+for(const o of $("druh").options)o.textContent=T[o.value];
+if(!("webkitdirectory" in document.createElement("input")))$("l_priecinok").hidden=true;
+// kód (z kódu QR za # – prehliadač ho nepošle na server; z adresy sa hneď odstráni)
+const h=location.hash.match(/k=(\d{6})/);if(h){$("kod").value=h[1];history.replaceState(null,"",location.pathname);}
+function nastavInfo(j){info=j;volne=j.volne;$("krabicka").textContent=j.krabicka||"";const p=j.predvolene||{};
+ $("album_popis").textContent=t("album_popis",{f:p.fotky,h:p.hudba,v:p.videa});
+ const dl=$("albumy");dl.textContent="";const mena=new Set();for(const d of ["fotky","hudba","videa"])for(const a of (j.albumy||{})[d]||[])mena.add(a.nazov);
+ for(const m of [...mena].sort())dl.appendChild(el("option","",undefined)).value=m;}
+$("dalej").onclick=async()=>{kod=$("kod").value.replace(/\D/g,"");const [s,j]=await api("GET","/api/info");
+ if(s!==200){$("chyba1").textContent=chyba(j);return;}nastavInfo(j);$("krok1").hidden=true;$("hlavna").hidden=false;};
+if(h)$("dalej").click();
+$("tab_poslat").onclick=()=>{$("karta_poslat").hidden=false;$("karta_spravovat").hidden=true;$("tab_poslat").className="zvolene";$("tab_spravovat").className="";};
+$("tab_spravovat").onclick=()=>{$("karta_poslat").hidden=true;$("karta_spravovat").hidden=false;$("tab_poslat").className="";$("tab_spravovat").className="zvolene";nacitajStrom();};
+// rozpoznanie druhu podľa obsahu (ako krabička – tá rozhodne)
+function zac(b,s,o){o=o||0;for(let i=0;i<s.length;i++)if(b[o+i]!==s.charCodeAt(i))return false;return true;}
+function obsahuje(b,s,max){const n=Math.min(b.length,max);hladaj:for(let i=0;i+s.length<=n;i++){for(let j=0;j<s.length;j++)if(b[i+j]!==s.charCodeAt(j))continue hladaj;return true;}return false;}
+function rozpoznaj(b,meno){const m=meno.toLowerCase();
+ if(b[0]===0xFF&&b[1]===0xD8&&b[2]===0xFF)return ["fotky","ok"];
+ if(zac(b,"\x89PNG"))return ["fotky","ok"];
+ if(zac(b,"ftyp",4)){const z=String.fromCharCode(b[8],b[9],b[10],b[11]);
+  if(/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1|avif|avis)$/.test(z))return ["fotky","previest"];
+  if(/^M4[ABP] $/.test(z))return ["hudba","ok"];if(z==="qt  ")return ["videa","ok"];
+  const v=obsahuje(b,"vide",65536),s=obsahuje(b,"soun",65536);if(v||s)return [s&&!v?"hudba":"videa","ok"];
+  return [/\.(m4a|m4b|aac)$/.test(m)?"hudba":"videa","ok"];}
+ if((zac(b,"RIFF")&&zac(b,"WEBP",8))||zac(b,"GIF8")||zac(b,"BM"))return ["fotky","previest"];
+ if(zac(b,"fLaC")||zac(b,"ID3"))return ["hudba","ok"];
+ if(zac(b,"OggS"))return obsahuje(b,"OpusHead",256)?["hudba","ok"]:["hudba","nie"];
+ if(b[0]===0x1A&&b[1]===0x45&&b[2]===0xDF&&b[3]===0xA3)return ["videa","ok"];
+ if(b[0]===0x47&&b[188]===0x47)return ["videa","ok"];
+ if(zac(b,"moov",4)||zac(b,"mdat",4)||zac(b,"wide",4)||zac(b,"free",4))return ["videa","ok"];
+ if(b[0]===0xFF&&(b[1]&0xF6)===0xF0)return ["hudba","ok"];
+ if(b[0]===0xFF&&(b[1]&0xE0)===0xE0&&((b[1]>>1)&3)!==0)return ["hudba","ok"];
+ return [null,"nie"];}
+// prevod HEIC, WebP, GIF, BMP (alebo priveľkej fotky) na JPEG v prehliadači – najviac 4096 bodov
+async function naJpeg(f){let src;try{src=await createImageBitmap(f,{imageOrientation:"from-image"});}
+ catch(e){src=await new Promise((ok,zle)=>{const i=new Image();const u=URL.createObjectURL(f);i.onload=()=>ok(i);i.onerror=()=>{URL.revokeObjectURL(u);zle(e);};i.src=u;});}
+ const w=src.width||src.naturalWidth,v=src.height||src.naturalHeight;if(!w||!v)throw new Error("rozmer");const k=Math.min(1,4096/Math.max(w,v));
+ const c=document.createElement("canvas");c.width=Math.round(w*k);c.height=Math.round(v*k);c.getContext("2d").drawImage(src,0,0,c.width,c.height);
+ return await new Promise((ok,zle)=>c.toBlob(b=>b?ok(b):zle(new Error("jpeg")),"image/jpeg",0.9));}
+// výber súborov a priečinkov
+const VEDLAJSIE=/^(thumbs\.db|desktop\.ini)$/i;
+function pridaj(zoznam){if(bezi)return;const kluce=new Set(vyber.map(x=>x.rel+"/"+x.f.name+"/"+x.f.size));
+ for(const x of zoznam){const casti=(x.rel?x.rel.split("/"):[]).concat([x.f.name]);if(casti.some(c=>c.startsWith("."))||VEDLAJSIE.test(x.f.name))continue;
+  const k=x.rel+"/"+x.f.name+"/"+x.f.size;if(!kluce.has(k)){kluce.add(k);vyber.push(x);}}
+ analyzuj();}
+$("subory").onchange=e=>{pridaj([...e.target.files].map(f=>({f,rel:""})));e.target.value="";};
+$("priecinok").onchange=e=>{pridaj([...e.target.files].map(f=>{const c=(f.webkitRelativePath||f.name).split("/");c.pop();return {f,rel:c.join("/")};}));e.target.value="";};
+async function zPolozky(p,cesta,out){if(p.isFile){try{out.push({f:await new Promise((ok,zle)=>p.file(ok,zle)),rel:cesta});}catch(e){}}
+ else if(p.isDirectory){const r=p.createReader(),nova=cesta?cesta+"/"+p.name:p.name;let dav;do{dav=await new Promise((ok,zle)=>r.readEntries(ok,zle));for(const x of dav)await zPolozky(x,nova,out);}while(dav.length);}}
+const zona=$("zona");
+zona.ondragover=e=>{e.preventDefault();zona.className="nad";};zona.ondragleave=()=>{zona.className="";};
+zona.ondrop=async e=>{e.preventDefault();zona.className="";const pol=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry?i.webkitGetAsEntry():null);
+ if(pol.some(x=>x)){$("prehlad").textContent=T.pocitam;const out=[];for(const p of pol)if(p)await zPolozky(p,"",out);pridaj(out);}
+ else pridaj([...e.dataTransfer.files].map(f=>({f,rel:""})));};
+$("album").onchange=()=>{if(vyber.length&&!bezi)analyzuj();};
+$("zrusit").onclick=()=>{vyber=[];$("prehlad").textContent="";$("tlacidla").hidden=true;};
+let plan=[],planCast=[];
+function hlbka(rel){return rel?rel.split("/").length:0;}
+// prehľad pred prenosom: veľkosť, rozdelenie podľa druhu, preskočené (už prenesené), nepodporované, voľné miesto
+async function analyzuj(){const pr=$("prehlad");pr.textContent=T.pocitam;$("tlacidla").hidden=true;
+ for(const x of vyber){if(x.druh!==undefined)continue;let b;try{b=new Uint8Array(await x.f.slice(0,65536).arrayBuffer());}catch(e){b=new Uint8Array(0);}
+  [x.druh,x.stav]=rozpoznaj(b,x.f.name);
+  if(x.stav==="ok"&&hlbka(x.rel)>info.limity.hlbka)x.stav="nie";
+  if(x.druh==="fotky"&&x.stav==="ok"&&x.f.size>info.limity.fotky)x.stav="previest";
+  if(x.druh&&x.druh!=="fotky"&&x.f.size>info.limity[x.druh])x.stav="nie";}
+ const album=$("album").value.trim();const kand=vyber.filter(x=>x.stav!=="nie");
+ for(let i=0;i<kand.length;i+=500){const cast=kand.slice(i,i+500);
+  const [s,j]=await api("POST","/api/prehlad",{album,subory:cast.map(x=>({rel:x.rel,meno:x.f.name,velkost:x.f.size,druh:x.druh}))});
+  if(s!==200){pr.textContent=chyba(j);return;}
+  cast.forEach((x,k)=>{x.uz=!!(j.uz_je||[])[k];if((j.zle||[])[k])x.stav="nie";});volne=j.volne;}
+ plan=kand.filter(x=>x.stav!=="nie"&&!x.uz);const odm=vyber.filter(x=>x.stav==="nie").length,presk=kand.filter(x=>x.uz).length;
+ const spolu=plan.reduce((a,x)=>a+x.f.size,0),druhy={fotky:0,hudba:0,videa:0};for(const x of plan)druhy[x.druh]++;
+ const priec=new Set();for(const x of vyber)if(x.rel){const c=x.rel.split("/");for(let i=1;i<=c.length;i++)priec.add(c.slice(0,i).join("/"));}
+ pr.textContent="";pr.appendChild(el("p","",t("vybrane",{p:priec.size,n:plan.length,b:vel(spolu)})));
+ pr.appendChild(el("p","popis",t("rozdelenie",{f:druhy.fotky,h:druhy.hudba,v:druhy.videa})));
+ if(presk)pr.appendChild(el("p","popis",t("preskoci",{n:presk})));
+ const prev=plan.filter(x=>x.stav==="previest").length;if(prev)pr.appendChild(el("p","popis",t("previest",{n:prev})));
+ if(odm)pr.appendChild(el("p","chyba",t("odmietne",{n:odm})));
+ planCast=plan;
+ if(volne!==null&&volne!==undefined){pr.appendChild(el("p","",t("volne",{b:vel(volne),o:vel(Math.max(0,volne-spolu))})));
+  if(spolu>volne){let s=0;planCast=[];for(const x of plan){if(s+x.f.size>volne)break;s+=x.f.size;planCast.push(x);}
+   pr.appendChild(el("p","chyba",t("nezmesti",{n:planCast.length,b:vel(s)})));}}
+ api("POST","/api/prehlad",{album,subory:[],spolu:{suborov:plan.length,bajtov:spolu,preskocit:presk,odmietnut:odm}});
+ $("tlacidla").hidden=!plan.length;$("preniest").hidden=planCast.length!==plan.length;$("preniest_cast").hidden=!planCast.length||planCast.length===plan.length;}
+$("preniest").onclick=()=>prenes(plan);$("preniest_cast").onclick=()=>prenes(planCast);
+$("zastavit").onclick=()=>{stop=true;};
+function pridajChybu(x,k){$("chyby").appendChild(el("li","",(x.rel?x.rel+"/":"")+x.f.name+" – "+(T["ch_"+k]||T.ch_siet)));}
+async function prenes(zoznam){if(bezi||!zoznam.length)return;bezi=true;stop=false;$("tlacidla").hidden=true;$("priebeh").hidden=false;$("vysledok").textContent="";$("chyby").textContent="";
+ const album=$("album").value.trim(),spolu=zoznam.reduce((a,x)=>a+x.f.size,0);let hotovo=0,i=0,nove=0,bajtov=0,rovn=0,chyb=0,koniec="";
+ const ukaz=p=>{$("pruh").value=spolu?(hotovo+p)/spolu:1;$("priebeh_text").textContent=t("priebeh",{i,n:zoznam.length,b:vel(hotovo+p),s:vel(spolu)});};
+ for(const x of zoznam){if(stop)break;i++;ukaz(0);let telo=x.f,meno=x.f.name;
+  if(x.stav==="previest"){try{telo=await naJpeg(x.f);meno=meno.replace(/\.[^.]*$/,"")+".jpg";}catch(e){chyb++;pridajChybu(x,"heic");hotovo+=x.f.size;continue;}}
+  const url="/api/subor?album="+encodeURIComponent(album)+"&rel="+encodeURIComponent(x.rel)+"&meno="+encodeURIComponent(meno);
+  let [s,j]=await nahraj(url,telo,ukaz);if(s===0&&!stop){await cakaj(2000);[s,j]=await nahraj(url,telo,ukaz);}
+  hotovo+=x.f.size;if(j.volne!==undefined)volne=j.volne;
+  if(s===200){if(j.stav==="novy"){nove++;bajtov+=telo.size;}else rovn++;x.uz=true;}
+  else{chyb++;pridajChybu(x,j.chyba);if(s===0||["kod","vyprsal","privela_pokusov","vypnute","karta","miesto"].includes(j.chyba)){koniec=chyba(j);break;}}
+  ukaz(0);}
+ bezi=false;$("priebeh").hidden=true;
+ $("vysledok").textContent=koniec||(stop?T.zastavene:t("hotovo",{n:nove,b:vel(bajtov),r:rovn,c:chyb}));
+ vyber=vyber.filter(x=>!x.uz);$("prehlad").textContent="";if(vyber.length&&!koniec)analyzuj();}
+// správa: strom, fotorámik, mazanie s potvrdením
+let skryte=new Set(),zbalene=new Set();
+function predkovia(c){const p=c.split("/"),v=[];for(let i=1;i<p.length;i++)v.push(p.slice(0,i).join("/"));return v;}
+function viditelnost(){for(const r of document.querySelectorAll("#strom .riadok"))r.hidden=predkovia(r.dataset.cesta).some(a=>zbalene.has(a));}
+async function nacitajStrom(){const d=$("druh").value,box=$("strom");box.textContent=T.pocitam;const [s,j]=await api("GET","/api/strom?druh="+d);box.textContent="";
+ if(s!==200){box.textContent=chyba(j);return;}skryte=new Set(j.skryte||[]);zbalene=new Set();const pol=j.polozky||[];
+ if(!pol.length){box.textContent=T.prazdne;return;}
+ for(const u of pol){const r=el("div","riadok");r.dataset.cesta=u.cesta;r.style.paddingLeft=(u.hlbka*1.2)+"em";
+  const c=el("input","oznac");c.type="checkbox";c.dataset.cesta=u.cesta;r.appendChild(c);
+  const pp=el("span","prepni",u.priecinok?"\u25b8":"");if(u.priecinok){zbalene.add(u.cesta);pp.onclick=()=>{if(zbalene.has(u.cesta)){zbalene.delete(u.cesta);pp.textContent="\u25be";}else{zbalene.add(u.cesta);pp.textContent="\u25b8";}viditelnost();};}
+  r.appendChild(pp);const m=el("span","meno",u.nazov);if(u.priecinok)m.onclick=pp.onclick;r.appendChild(m);
+  r.appendChild(el("span","info",u.priecinok?t("suborov",{n:u.suborov,b:vel(u.bajtov)}):vel(u.bajtov)));
+  if(d==="fotky"&&u.priecinok&&u.hlbka===0){const l=el("label","ramik");const f=el("input");f.type="checkbox";f.checked=!skryte.has(u.cesta);
+   f.onchange=async()=>{if(f.checked)skryte.delete(u.cesta);else skryte.add(u.cesta);await api("POST","/api/fotoramik",{skryte:[...skryte]});};
+   l.appendChild(f);l.appendChild(document.createTextNode(" "+T.fotoramik));r.appendChild(l);}
+  box.appendChild(r);}
+ viditelnost();}
+$("druh").onchange=nacitajStrom;
+function potvrd(text){const dl=$("potvrdenie");if(!dl.showModal)return Promise.resolve(window.confirm(text));$("otazka").textContent=text;
+ return new Promise(ok=>{$("ano").onclick=()=>{dl.close();ok(true);};$("nie").onclick=()=>{dl.close();ok(false);};dl.oncancel=()=>ok(false);dl.showModal();$("nie").focus();});}
+$("zmazat").onclick=async()=>{const d=$("druh").value;let c=[...document.querySelectorAll("#strom input.oznac:checked")].map(x=>x.dataset.cesta);
+ c=c.filter(x=>!c.some(y=>y!==x&&x.startsWith(y+"/")));if(!c.length)return;
+ const [s,j]=await api("POST","/api/zmaz",{druh:d,cesty:c});if(s!==200){$("zmaz_vysledok").textContent=chyba(j);return;}
+ const n=j.nazvy||[];let co=n.slice(0,3).map(uvodz).join(", ");if(n.length>3)co+=" "+t("a_dalsie",{n:n.length-3});
+ if(!await potvrd(t("potvrdit",{co,n:j.suborov,b:vel(j.bajtov)})))return;
+ const [s2,j2]=await api("POST","/api/zmaz",{druh:d,cesty:c,potvrdit:true});
+ $("zmaz_vysledok").textContent=s2===200?t("zmazane",{n:j2.suborov,b:vel(j2.bajtov)}):chyba(j2);nacitajStrom();};
+</script></body></html>

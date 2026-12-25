@@ -1335,6 +1335,12 @@ fn h241_umenie_a_sukromny_album() {
     k(&mut m, Kluc::Ok);
     assert!(matches!(m.okno(), OknoSystemu::Vyber(R::AlbumSukromne, 0)));
     assert_eq!(k(&mut m, Kluc::Ok), Some(PrikazSystemu::AlbumImport));
+    // H429: druhý úkon – Poslať fotky z telefónu (fotorámik z mobilu)
+    let mut m = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    na(&mut m, R::AlbumSukromne);
+    k(&mut m, Kluc::Ok);
+    k(&mut m, Kluc::Dole);
+    assert_eq!(k(&mut m, Kluc::Ok), Some(PrikazSystemu::AlbumZTelefonu));
     // ostatné druhy riadok Súkromné fotky nemajú
     for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::FotkySlovensko, DruhSetrica::SvetoveMaliarstvo] {
         let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };

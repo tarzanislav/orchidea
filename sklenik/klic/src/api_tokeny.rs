@@ -1121,7 +1121,7 @@ impl Kod {
 
     /// Porovnanie v stálom čase (medzery a pomlčky v zadanom sa ignorujú; dĺžka – 6 – nie je tajná). H92:
     /// `black_box` – prekladač nesmie porovnanie skrátiť pri prvom rozdielnom znaku.
-    fn sedi(&self, zadany: &str) -> bool {
+    pub(crate) fn sedi(&self, zadany: &str) -> bool {
         let z: Vec<u8> = zadany.bytes().filter(|b| b.is_ascii_digit()).collect();
         let k = self.text.as_bytes();
         if z.len() != k.len() {
@@ -1162,7 +1162,7 @@ fn je_loopback(ip: IpAddr) -> bool {
 /// **H92: klient servera** (spojenie HTTP aj otázka objavenia): domáca sieť ([`je_lan`]); loopback len keď ho
 /// nastavenie dovolí (skúšky) – na krabičke nie je prehliadač a cez loopback by sa dalo ísť len z krabičky samej
 /// (napr. adresa podstrčená klientovi IPTV alebo doplnkov).
-fn klient_povoleny(ip: IpAddr, loopback: bool) -> bool {
+pub(crate) fn klient_povoleny(ip: IpAddr, loopback: bool) -> bool {
     if je_loopback(ip) { loopback } else { je_lan(ip) }
 }
 
@@ -1170,7 +1170,7 @@ fn klient_povoleny(ip: IpAddr, loopback: bool) -> bool {
 /// (mDNS) – iné meno nie (**DNS rebinding**: cudzia stránka, ktorej meno sa prepne na adresu krabičky, pošle svoje
 /// meno). H92: adresa musí byť tá, na ktorú spojenie prišlo (`lokalna`, ak je známa), port len číslice,
 /// za `]` len port, `localhost` len so skúšobným loopback.
-fn hostitel_povoleny(host: &str, lokalna: Option<IpAddr>, loopback: bool) -> bool {
+pub(crate) fn hostitel_povoleny(host: &str, lokalna: Option<IpAddr>, loopback: bool) -> bool {
     let port_ok = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     let ip_ok = |ip: IpAddr| lokalna.is_none_or(|l| l == ip);
     if let Some(z) = host.strip_prefix('[') {
@@ -1196,7 +1196,7 @@ fn hostitel_povoleny(host: &str, lokalna: Option<IpAddr>, loopback: bool) -> boo
 /// §7, Fetch Metadata): `Origin` chýba (aplikácia, `GET` vlastnej stránky) alebo je presne `http://<Host>`
 /// (`null` nie); `Sec-Fetch-Site` chýba, `same-origin` alebo `none`. Cudzia stránka kód poslať nevie (vlastná
 /// hlavička = predbežná otázka CORS, ktorú server nepovolí), toto je druhá poistka – zlý pokus sa ani nezapočíta.
-fn povod_povoleny(z: &Ziadost) -> bool {
+pub(crate) fn povod_povoleny(z: &Ziadost) -> bool {
     let bez_80 = |t: &str| t.strip_suffix(":80").unwrap_or(t).to_ascii_lowercase();
     let povod = match (z.povod.as_deref(), z.host.as_deref()) {
         (None, _) => true,
@@ -1358,7 +1358,7 @@ impl Odpoved {
     }
 }
 
-fn dovod(stav: u16) -> &'static str {
+pub(crate) fn dovod(stav: u16) -> &'static str {
     match stav {
         200 => "OK",
         400 => "Bad Request",
@@ -1403,17 +1403,17 @@ fn posli_odpoved(s: &mut TcpStream, o: &Odpoved) {
 
 /// Žiadosť HTTP (len to, čo server potrebuje). `Debug` bez kódu.
 #[derive(Default)]
-struct Ziadost {
-    metoda: String,
-    cesta: String,
-    host: Option<String>,
-    kod: Option<String>,
+pub(crate) struct Ziadost {
+    pub(crate) metoda: String,
+    pub(crate) cesta: String,
+    pub(crate) host: Option<String>,
+    pub(crate) kod: Option<String>,
     /// H92: `Origin` a `Sec-Fetch-Site` (žiadosť z cudzej stránky – [`povod_povoleny`])
     povod: Option<String>,
     fetch_site: Option<String>,
-    dlzka: Option<u64>,
+    pub(crate) dlzka: Option<u64>,
     /// bajty tela, ktoré prišli s hlavičkou
-    zaciatok_tela: Vec<u8>,
+    pub(crate) zaciatok_tela: Vec<u8>,
 }
 
 impl std::fmt::Debug for Ziadost {
@@ -1430,13 +1430,13 @@ impl std::fmt::Debug for Ziadost {
 }
 
 /// Chyba čítania → stav HTTP: vypršaná lehota 408, inak 400.
-fn stav_chyby_citania(e: &io::Error) -> u16 {
+pub(crate) fn stav_chyby_citania(e: &io::Error) -> u16 {
     if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) { 408 } else { 400 }
 }
 
 /// Prečíta hlavičku žiadosti (najviac [`NAJVIAC_HLAVICKA`]); chyba = stav HTTP. H92: koniec hlavičky sa hľadá len
 /// v nových bajtoch (predtým vždy v celej – pri 1 bajte naraz kvadraticky veľa práce).
-fn citaj_hlavicku(s: &mut impl Read) -> Result<Ziadost, u16> {
+pub(crate) fn citaj_hlavicku(s: &mut impl Read) -> Result<Ziadost, u16> {
     let mut b = Vec::with_capacity(1024);
     let mut kus = [0u8; 1024];
     let koniec = loop {
@@ -1546,9 +1546,9 @@ fn citaj_telo(s: &mut impl Read, z: &Ziadost) -> Result<Vec<u8>, u16> {
 
 /// **H92: čítanie so spoločnou lehotou pre celú žiadosť** – každé čítanie čaká najviac do konca lehoty (pomalé
 /// spojenie po bajtoch ju nepredĺži).
-struct SLehotou<'a> {
-    s: &'a TcpStream,
-    koniec: Instant,
+pub(crate) struct SLehotou<'a> {
+    pub(crate) s: &'a TcpStream,
+    pub(crate) koniec: Instant,
 }
 
 impl Read for SLehotou<'_> {
