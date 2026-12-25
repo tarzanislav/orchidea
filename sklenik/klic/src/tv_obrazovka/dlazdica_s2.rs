@@ -76,6 +76,27 @@ pub(super) fn relacia_oznamu(
     relacia_oznamu_druhu(o, st, vstup, v, ine, DruhOznamu::S2NieJeNaKarte)
 }
 
+/// **H455 (posudok Fable 25. 12.):** Zdroje → USB bez filmu (alebo bez USB zariadenia) – oznam namiesto ticha;
+/// vstupy, ktoré prišli počas oznamu, idú späť do frontu. Vráti `true`, keď správca systému zavrel vstup.
+pub(super) fn usb_bez_filmu(
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    v: &Vzhlad,
+    odosli: &mpsc::Sender<Vstup>,
+    chyba: &str,
+) -> bool {
+    println!("TV USB kľúč: {chyba} – oznam (H455)");
+    let mut ine = Vec::new();
+    if relacia_oznamu_druhu(o, st, vstup, v, &mut ine, DruhOznamu::UsbBezFilmu) {
+        return true;
+    }
+    for x in ine {
+        let _ = odosli.send(x);
+    }
+    false
+}
+
 /// **H410:** oznam `druh` nad Domovom (OK, Späť aj Domov ho zavrú) – S2 bez aplikácie na karte (H242) a dlaždice,
 /// ktoré ešte nič neotvárajú (LÝRA, Všetky, Pridať modul – posudok Fable 25. 12.: po OK boli tiché). Vráti `true`,
 /// keď správca systému zavrel vstup.
