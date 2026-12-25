@@ -118,10 +118,12 @@ Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overen
 [F] = zmerané (`curl` cez sprostredkovateľa vývojového prostredia, verejné vydanie `aktualizacia-klic`; denníky CI
 24. 12.), [H] = hypotéza.
 
-- [F] `https://github.com/tarzanislav/orchidea/releases/download/<značka>/<súbor>` odpovie **302** bez tela. Hlavička:
-  23 riadkov, spolu 6 452 B; najdlhší riadok `Content-Security-Policy` **4 204 B**, `Location` 956 B, tri
-  `Set-Cookie`. Klient pred 25. 12. mal limit riadku 8 kB (rezerva 2×), od 25. 12. 32 kB; skúška v CI
-  (`siet/tests/github_vydanie.rs`) dĺžku stráži a ohlási sa pri 16 kB.
+- [F] `https://github.com/tarzanislav/orchidea/releases/download/<značka>/<súbor>` odpovie **302** bez tela. Hlavička
+  (cez sprostredkovateľa, ktorý pridáva vlastné polia): 23 riadkov, spolu 6 452 B; najdlhší riadok
+  `Content-Security-Policy` **4 204 B**, `Location` 956 B, tri `Set-Cookie`. **Priamo, vlastným klientom v CI
+  25. 12. (úloha Internet): 16 polí, 5 767 B, najdlhší riadok 4 203 B, `Location` 947 B.** Klient pred 25. 12. mal
+  limit riadku 8 kB (rezerva 2×), od 25. 12. 32 kB; skúška v CI (`siet/tests/github_vydanie.rs`) dĺžku stráži
+  a ohlási sa pri 16 kB.
 - [F] `Location` vedie na **iného hostiteľa** s podpísanými parametrami a krátkou platnosťou – videné obe podoby:
   `release-assets.githubusercontent.com/github-production-release-asset/<repozitár>/<súbor>?sp=r&sv=…&se=…&sig=…&jwt=…`
   (odpoveď na GET) a `objects.githubusercontent.com/github-production-release-asset-2e65be/…?X-Amz-Algorithm=…&X-Amz-Expires=1800&X-Amz-Signature=…`
@@ -134,6 +136,8 @@ Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overen
 - [F] Vlastné HTTPS (autority Mozilla) s `github.com` aj s úložiskom funguje: CI 24. 12. – `https://github.com/robots.txt`
   200 a zberač stiahol `aktualizacia-klic-aarch64.tar.gz` cez presmerovanie za 1,8 s (tá istá funkcia
   `http::stiahni_s` s tým istým nastavením, aké má klient kanála: spojenie 15 s, nečinnosť 30 s, 3 presmerovania).
+  CI 25. 12. (`github_subor_vydania_cez_presmerovanie`): 302 → `release-assets.githubusercontent.com` → 200,
+  15 081 387 B za 0,2 s; chýbajúci súbor aj chýbajúca značka 404.
 - [F] Predbežné vydanie („pre-release“) sa sťahuje rovnako (`aktualizacia-klic` je predbežné). Koncept („draft“) nie.
 - [F, dokumentácia GitHubu] GitHub pri nahrávaní premenuje súbory so zvláštnymi znakmi; súbor s menom, ktoré vo
   vydaní už je, neprijme, kým starý nezmažeš. [H] Mená súborov vydania kanála (`klic-aarch64--usr--bin--…` – len
