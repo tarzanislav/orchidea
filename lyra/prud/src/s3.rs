@@ -394,6 +394,43 @@ pub fn poistka_vod(u: &UlohaS3, chyba: &str) -> Option<(UlohaS3, PokusVod)> {
     (pokus == PokusVod::ObsahHls || n.adresa != u.adresa).then_some((n, pokus))
 }
 
+/// **H413:** čo hostiteľ po filme IPTV urobí so zapamätanou cestou servera zdroja (vlákno IPTV ju drží do konca behu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ZmenaCestyVod {
+    /// pokus navyše prehral – ďalšie filmy servera rovno touto cestou
+    Zapamataj(PokusVod),
+    /// zapamätaná cesta zlyhala – zabudnúť (ďalší film znova priamo, s poistkou [`poistka_vod`])
+    Zabudni,
+}
+
+/// **H413:** prvý beh filmu IPTV – so zapamätanou cestou servera (H406), keď sa na priamu úlohu `priama` dá
+/// uplatniť (nie HLS, bez servera S3, adresa s cestou); inak priama úloha. Vráti úlohu behu a cestu, ktorá naň
+/// naozaj išla (`None` = priamo) – podľa nej sa po neúspechu rozhodne o spätnej ceste ([`spatna_cesta_vod`]).
+pub fn prva_uloha_vod(priama: &UlohaS3, zapamatana: Option<PokusVod>) -> (UlohaS3, Option<PokusVod>) {
+    match zapamatana {
+        Some(c) if !priama.hls && priama.bez_servera => match c.uplatni(priama) {
+            Some(u) => (u, Some(c)),
+            None => (priama.clone(), None),
+        },
+        _ => (priama.clone(), None),
+    }
+}
+
+/// **H413 – spätná cesta zapamätanej poistky (kontrola Fable 24. 12., nález 3):** beh zapamätanou cestou `cesta`
+/// skončil pred prvou snímkou chybou `chyba` (poskytovateľ zmenil správanie, zoznam `.m3u8` už nemá …). Vráti priamu
+/// úlohu `priama` na **jeden** pokus navyše; volajúci potom cestu zabudne ([`ZmenaCestyVod::Zabudni`]) – či priamy beh
+/// hral, či nie. Priamy beh už poistku neskúša (najviac dva behy na film, žiadne opakovanie dookola). Beh bez
+/// zapamätanej cesty (`cesta` = `None`), prázdna chyba (zastavené používateľom) alebo úloha, na ktorú sa cesta
+/// neuplatní → `None`.
+pub fn spatna_cesta_vod(priama: &UlohaS3, cesta: Option<PokusVod>, chyba: &str) -> Option<UlohaS3> {
+    let c = cesta?;
+    if chyba.trim().is_empty() || priama.hls || !priama.bez_servera {
+        return None;
+    }
+    c.uplatni(priama)?;
+    Some(priama.clone())
+}
+
 // ------------------------------------------------------------------ úloha pre samostatný proces prehrávača
 
 /// Najdlhší riadok úlohy (B).
@@ -1439,6 +1476,35 @@ mod skusky {
         assert_eq!(PokusVod::PriponaM3u8.uplatni(&u).unwrap().adresa, "http://h/movie/m/h/42.m3u8");
         assert_eq!(PokusVod::ObsahHls.slovo(), "obsah_hls");
         assert_eq!(PokusVod::PriponaM3u8.slovo(), "pripona_m3u8");
+    }
+
+    /// H413: zapamätaná cesta sa uplatní len na priamu úlohu bez servera S3; po jej chybe jeden priamy pokus
+    /// (priamy beh už spätnú cestu ani poistku nemá); zastavenie bez chyby a beh bez cesty nič.
+    #[test]
+    fn h413_spatna_cesta_zapamatanej_poistky() {
+        let u = uloha_vod("http://h/movie/m/h/42.mkv");
+        let (prva, c) = prva_uloha_vod(&u, Some(PokusVod::PriponaM3u8));
+        assert_eq!(c, Some(PokusVod::PriponaM3u8));
+        assert!(prva.hls && prva.adresa == "http://h/movie/m/h/42.m3u8");
+        // HLS podľa prípony a úloha servera S3 – priamo, bez cesty
+        let hls = uloha_vod("http://h/movie/m/h/42.m3u8");
+        assert_eq!(prva_uloha_vod(&hls, Some(PokusVod::ObsahHls)), (hls.clone(), None));
+        let s3 = UlohaS3 { bez_servera: false, ..u.clone() };
+        assert_eq!(prva_uloha_vod(&s3, Some(PokusVod::ObsahHls)), (s3.clone(), None));
+        assert_eq!(prva_uloha_vod(&u, None), (u.clone(), None));
+        // zapamätaná cesta zlyhala → priama úloha (tá istá adresa, nie HLS)
+        let chyba = "FILM_CHYBA S3: sieť: server odpovedal 404";
+        let p = spatna_cesta_vod(&u, c, chyba).unwrap();
+        assert_eq!(p, u);
+        assert!(!p.hls);
+        // priamy beh: bez cesty → nič ďalšie; poistka tiež nie (najviac dva behy) – volajúci ju už nevolá
+        assert_eq!(spatna_cesta_vod(&p, None, chyba), None);
+        // zastavené bez chyby, HLS, server S3 – nič
+        assert_eq!(spatna_cesta_vod(&u, c, " "), None);
+        assert_eq!(spatna_cesta_vod(&hls, c, chyba), None);
+        assert_eq!(spatna_cesta_vod(&s3, c, chyba), None);
+        // cesta, ktorá sa na adresu neuplatní (bez cesty), nič
+        assert_eq!(spatna_cesta_vod(&uloha_vod("http://h"), Some(PokusVod::PriponaM3u8), chyba), None);
     }
 
     /// H406: riadok `S3_BEZ_SERVERA 1` – zápis a čítanie; bez neho `false`.

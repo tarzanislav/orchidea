@@ -3657,7 +3657,7 @@ fn relacia_iptv(
                     }
                 }
                 // VOD: film alebo diel v prehrávači S3 bez servera (D b978ca5) – posun, OSD, časová os
-                KrokIptv::PrehrajVod(u, titul) => {
+                KrokIptv::PrehrajVod(u, titul, cesta) => {
                     drop(o);
                     println!("PREHRAVANIE 1");
                     // pozreté (H17): štart hneď, koniec s percentami z poslednej polohy a dĺžky Xtream
@@ -3669,16 +3669,18 @@ fn relacia_iptv(
                     let mut ine_vod = Vec::new();
                     let mut titulky = Vec::new();
                     // H406: s poistkou HLS (najviac jeden beh navyše); úspešný pokus si vlákno zapamätá
-                    let (koniec, odlozene, pokus) = prehraj_vod_s_poistkou(
+                    // H413: zapamätaná cesta, ktorá zlyhala → jeden priamy beh a vlákno cestu zabudne
+                    let (koniec, odlozene, zmena) = prehraj_vod_s_poistkou(
                         &u,
+                        cesta,
                         vstup,
                         odosli,
                         Some(&riadky_tx),
                         &mut ine_vod,
                         &mut titulky,
                     );
-                    if let Some(c) = pokus {
-                        let _ = vlakno.send(crate::iptv::PrikazIptv::VodCesta(c));
+                    if let Some(z) = zmena {
+                        let _ = vlakno.send(crate::iptv::PrikazIptv::VodCesta(z));
                     }
                     println!("PREHRAVANIE 0");
                     zaciatok = std::time::Instant::now();
@@ -5100,18 +5102,47 @@ struct BehS3 {
 /// nerozpoznaným kontajnerom (X96 24. 12.: `kontajner=?` po 0,6 s), **najviac jeden** beh navyše ako HLS (telo
 /// `#EXTM3U` → tá istá adresa, inak prípona `.m3u8`). Pokus je v hostiteľovi, nie v prehrávači: nový proces dostane
 /// úlohu HLS od začiatku, takže stav prehrávača odvodený z `hls` (OSD, strážca posunu, voľba zvuku, pretáčanie) je
-/// správny – prepnutie uprostred otvárania by ovládanie priameho prúdu (`bez_pretacania`) muselo zadržať. Vráti
-/// výsledok posledného behu, úlohu, ktorá naň išla (dĺžka pre pozreté), a úspešný pokus (zapamätá ho vlákno IPTV).
+/// správny – prepnutie uprostred otvárania by ovládanie priameho prúdu (`bez_pretacania`) muselo zadržať.
+///
+/// **H413 – spätná cesta:** so zapamätanou cestou servera (`cesta`) ide prvý beh rovno ňou
+/// ([`lyra_prud::s3::prva_uloha_vod`]); keď skončí chybou pred prvou snímkou, **jeden** beh priamou úlohou `uloha`
+/// (bez poistky) a vlákno cestu zabudne, či priamy beh hral, či nie ([`lyra_prud::s3::spatna_cesta_vod`]). Aj tak
+/// najviac dva behy na film.
+///
+/// Vráti výsledok posledného behu a zmenu zapamätanej cesty pre vlákno IPTV (úspešný pokus alebo zabudnúť).
 #[allow(clippy::too_many_arguments)]
 fn prehraj_vod_s_poistkou(
     uloha: &lyra_prud::UlohaS3,
+    cesta: Option<lyra_prud::s3::PokusVod>,
     vstup: &mpsc::Receiver<Vstup>,
     odosli: &mpsc::Sender<Vstup>,
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
     ine: &mut Vec<Vstup>,
     titulky: &mut Vec<crate::s3::SuborTitulkov>,
-) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::s3::PokusVod>) {
-    let (koniec, mut odlozene, _, _, beh) = prehraj_s3(uloha, vstup, odosli, vlakno, ine, titulky, false);
+) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::s3::ZmenaCestyVod>) {
+    use lyra_prud::s3::ZmenaCestyVod;
+    let (prva, cesta) = lyra_prud::s3::prva_uloha_vod(uloha, cesta);
+    if let Some(c) = cesta {
+        let z = format!("FILM_POKUS pokus={} zapamatana=ano hls=ano", c.slovo());
+        println!("TV {z}");
+        do_dennika_karty(format!("TV S3 {z}"));
+    }
+    let (koniec, mut odlozene, _, _, beh) = prehraj_s3(&prva, vstup, odosli, vlakno, ine, titulky, false);
+    if let Some(c) = cesta {
+        let Some(priama) = rozhodni_spatnu_cestu_vod(uloha, c, &beh, koniec) else {
+            return (koniec, odlozene, None);
+        };
+        let z = format!("FILM_POKUS pokus=priamo zapamatana={} hls=nie", c.slovo());
+        println!("TV {z}");
+        do_dennika_karty(format!("TV S3 {z}"));
+        let (koniec, mut odl, _, _, beh) = prehraj_s3(&priama, vstup, odosli, vlakno, ine, titulky, false);
+        odlozene.append(&mut odl);
+        let z =
+            format!("FILM_POKUS pokus=priamo vysledok={} cesta={}=zabudnuta", vysledok_behu(&beh), c.slovo());
+        println!("TV {z}");
+        do_dennika_karty(format!("TV S3 {z}"));
+        return (koniec, odlozene, Some(ZmenaCestyVod::Zabudni));
+    }
     let Some((nova, pokus)) = rozhodni_poistku_vod(uloha, &beh, koniec) else {
         return (koniec, odlozene, None);
     };
@@ -5120,20 +5151,35 @@ fn prehraj_vod_s_poistkou(
     do_dennika_karty(format!("TV S3 {z}"));
     let (koniec, mut odl, _, _, beh) = prehraj_s3(&nova, vstup, odosli, vlakno, ine, titulky, false);
     odlozene.append(&mut odl);
-    let z = format!(
-        "FILM_POKUS pokus={} vysledok={}",
-        pokus.slovo(),
-        if beh.hralo {
-            "hra"
-        } else if beh.chyba.is_some() {
-            "chyba"
-        } else {
-            "zastavene"
-        }
-    );
+    let z = format!("FILM_POKUS pokus={} vysledok={}", pokus.slovo(), vysledok_behu(&beh));
     println!("TV {z}");
     do_dennika_karty(format!("TV S3 {z}"));
-    (koniec, odlozene, beh.hralo.then_some(pokus))
+    (koniec, odlozene, beh.hralo.then_some(ZmenaCestyVod::Zapamataj(pokus)))
+}
+
+/// Slovo do denníka podľa behu prehrávača (`hra|chyba|zastavene`).
+fn vysledok_behu(beh: &BehS3) -> &'static str {
+    if beh.hralo {
+        "hra"
+    } else if beh.chyba.is_some() {
+        "chyba"
+    } else {
+        "zastavene"
+    }
+}
+
+/// **H413:** spätná cesta sa skúsi, len keď beh zapamätanou cestou nehral, skončil chybou a vstup nie je zavretý;
+/// Domov počas behu (H70) ju zruší (cesta potom ostane – nič o nej nevieme).
+fn rozhodni_spatnu_cestu_vod(
+    uloha: &lyra_prud::UlohaS3,
+    cesta: lyra_prud::s3::PokusVod,
+    beh: &BehS3,
+    koniec_vstupu: bool,
+) -> Option<lyra_prud::UlohaS3> {
+    if koniec_vstupu || beh.hralo || DOMOV_POCAS_FILMU.load(Ordering::Relaxed) {
+        return None;
+    }
+    lyra_prud::s3::spatna_cesta_vod(uloha, Some(cesta), beh.chyba.as_deref()?)
 }
 
 /// **H406:** poistka HLS sa skúsi, len keď prvý beh nehral, skončil chybou nerozpoznaného kontajnera a vstup nie je
@@ -10470,6 +10516,44 @@ mod skusky {
         assert_eq!(rozhodni_poistku_vod(&u, &BehS3::default(), false), None, "bez chyby (Stop)");
         let iny = BehS3 { chyba: Some("FILM_CHYBA S3: sieť: server odpovedal 404".into()), hralo: false };
         assert_eq!(rozhodni_poistku_vod(&u, &iny, false), None, "iná chyba");
+    }
+
+    /// **H413:** spätná cesta zapamätanej poistky – po chybe behu zapamätanou cestou jeden priamy beh (tá istá
+    /// priama úloha); hralo, zastavené bez chyby a zavretý vstup nič. Slová denníka výsledku.
+    #[test]
+    fn h413_rozhodnutie_spatnej_cesty_vod() {
+        use lyra_prud::s3::PokusVod;
+        let u = lyra_prud::UlohaS3 {
+            adresa: "http://tv.test/movie/meno/heslo/42.mkv".into(),
+            hls: false,
+            dlzka_ms: None,
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+            popis: lyra_prud::PopisUlohy::default(),
+            velkost_titulkov: 1,
+            inteligentne_titulky: true,
+            dalsi_automaticky: true,
+            pozeras_este: false,
+            adresa_suboru: None,
+            bez_servera: true,
+            vyber: lyra_prud::VyberBezServera::default(),
+        };
+        let chyba = BehS3 { chyba: Some("FILM_CHYBA S3: sieť: server odpovedal 404".into()), hralo: false };
+        let p = rozhodni_spatnu_cestu_vod(&u, PokusVod::PriponaM3u8, &chyba, false).expect("priamy beh");
+        assert_eq!(p, u);
+        assert_eq!(rozhodni_spatnu_cestu_vod(&u, PokusVod::ObsahHls, &chyba, true), None, "vstup zavretý");
+        let hralo = BehS3 { chyba: None, hralo: true };
+        assert_eq!(rozhodni_spatnu_cestu_vod(&u, PokusVod::PriponaM3u8, &hralo, false), None, "hralo");
+        assert_eq!(
+            rozhodni_spatnu_cestu_vod(&u, PokusVod::PriponaM3u8, &BehS3::default(), false),
+            None,
+            "bez chyby (Stop)"
+        );
+        assert_eq!(vysledok_behu(&hralo), "hra");
+        assert_eq!(vysledok_behu(&chyba), "chyba");
+        assert_eq!(vysledok_behu(&BehS3::default()), "zastavene");
     }
 
     #[test]

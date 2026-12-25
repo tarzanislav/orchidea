@@ -385,8 +385,9 @@ pub enum PrikazIptv {
     VodPlagatDetailu { sirka: usize },
     /// VOD: úloha prehrávača pre otvorený film (`None`) alebo diel seriálu (id dielu)
     VodPrehraj(Option<String>),
-    /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu
-    VodCesta(lyra_prud::s3::PokusVod),
+    /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu;
+    /// **H413:** zapamätaná cesta zlyhala – zabudnúť
+    VodCesta(lyra_prud::s3::ZmenaCestyVod),
     /// H82 (vnútorný): výsledok obnovy staníc zo siete na pozadí, koniec hostiteľa
     #[doc(hidden)]
     Obnova(Obnova),
@@ -431,8 +432,9 @@ pub enum SpravaIptv {
     VodDetail(Option<Box<orchidea_tv::iptv::UdajeDetailuVod>>),
     /// VOD: plagát detailu
     VodPlagatDetailu(orchidea_tv::s3::Plagat),
-    /// VOD: úloha prehrávača S3 bez servera (adresa skrytá v `Debug`) a titul pre hlásenie pozretého
-    UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
+    /// VOD: priama úloha prehrávača S3 bez servera (adresa skrytá v `Debug`), titul pre hlásenie pozretého a
+    /// zapamätaná cesta servera zdroja (H406/H413 – hostiteľ ju uplatní a pri jej chybe skúsi priamu úlohu)
+    UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>, Option<lyra_prud::s3::PokusVod>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
 }
@@ -1734,20 +1736,35 @@ impl VlaknoIptv {
                 self.vod_plagaty(&polozky, sirka, &predcitanie)
             }
             PrikazIptv::VodDetail(druh, id) => self.vod_detail(druh, id),
-            PrikazIptv::VodCesta(c) => {
-                if let Some(p) = self.prihlasenie()
-                    && self.cesta_vod.insert(p.server.clone(), c) != Some(c)
-                {
-                    self.zaznam(format!(
-                        "IPTV: VOD – cesta filmov zdroja pokus={} (do konca behu)",
-                        c.slovo()
-                    ));
+            PrikazIptv::VodCesta(z) => {
+                let Some(server) = self.prihlasenie().map(|p| p.server.clone()) else { return };
+                match z {
+                    lyra_prud::s3::ZmenaCestyVod::Zapamataj(c) => {
+                        if self.cesta_vod.insert(server, c) != Some(c) {
+                            self.zaznam(format!(
+                                "IPTV: VOD – cesta filmov zdroja pokus={} (do konca behu)",
+                                c.slovo()
+                            ));
+                        }
+                    }
+                    // H413: zapamätaná cesta zlyhala – ďalší film znova priamo (s poistkou H406)
+                    lyra_prud::s3::ZmenaCestyVod::Zabudni => {
+                        if let Some(c) = self.cesta_vod.remove(&server) {
+                            self.zaznam(format!(
+                                "IPTV: VOD – cesta filmov zdroja pokus={} zabudnutá (zlyhala)",
+                                c.slovo()
+                            ));
+                        }
+                    }
                 }
             }
             PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
                 Some((u, titul)) => {
                     self.zaznam(format!("IPTV: VOD – {u:?}"));
-                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul));
+                    // H413: zapamätaná cesta servera ide hostiteľovi zvlášť – uplatní ju a pri jej chybe skúsi
+                    // priamu úlohu
+                    let cesta = self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied());
+                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul, cesta));
                 }
                 None => self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into()),
             },
@@ -2222,11 +2239,8 @@ impl VlaknoIptv {
             // a voľba „Kvalita filmov“ (predvolene Full HD)
             vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),
         };
-        // H406: zapamätaná úspešná cesta servera zdroja (pokus navyše v tomto behu) – rovno ňou
-        let u = match self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied()) {
-            Some(c) if !u.hls => c.uplatni(&u).unwrap_or(u),
-            _ => u,
-        };
+        // H406/H413: zapamätanú cestu servera zdroja uplatní hostiteľ (`lyra_prud::s3::prva_uloha_vod`) – tu priama
+        // úloha, na ktorú sa pri chybe zapamätanej cesty vráti
         Some((u, titul))
     }
 
@@ -2943,8 +2957,9 @@ pub enum KrokIptv {
     KresliOblast(Vec<orchidea_tv::navigacia::Obdlznik>),
     /// živá stanica – prehrávač (`klic --prehraj --prud`), alebo ďalšia úloha bežiacemu prehrávaču
     Prehraj(Box<lyra_prud::UlohaPrudu>),
-    /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`) a titul pre hlásenie pozretého
-    PrehrajVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
+    /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`), titul pre hlásenie pozretého a zapamätaná
+    /// cesta servera zdroja (H413)
+    PrehrajVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>, Option<lyra_prud::s3::PokusVod>),
     /// späť na Domov
     Zavriet,
 }
@@ -4349,7 +4364,7 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::VodDetail(None) => v.zaznam.push("IPTV: VOD detail sa nenačítal".into()),
-            SpravaIptv::UlohaVod(u, titul) => v.krok = KrokIptv::PrehrajVod(u, titul),
+            SpravaIptv::UlohaVod(u, titul, cesta) => v.krok = KrokIptv::PrehrajVod(u, titul, cesta),
             SpravaIptv::VodPlagatDetailu(p) => {
                 if let ObrazovkaIptv::DetailVod(d) = &mut self.obrazovka
                     && d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Plagat(p)).prekresli.is_some()
@@ -4789,31 +4804,54 @@ mod testy {
         // spustenie dielu: úloha S3 bez servera s adresou dielu (skrytou), názvom seriálu a „S1 E1 · Pilot“
         tx.send(PrikazIptv::VodPrehraj(Some("301".into()))).unwrap();
         match dalsia() {
-            SpravaIptv::UlohaVod(u, _) => {
+            SpravaIptv::UlohaVod(u, _, cesta) => {
                 assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.mp4");
                 assert!(!u.hls && u.dlzka_ms == Some(2_700_000));
                 // H406: bez servera S3 (posun HLS bez nového plánu, poistka HLS hostiteľa)
                 assert!(u.bez_servera);
                 assert_eq!(u.popis.podnazov.as_deref(), Some("S1 E1 · Pilot"));
                 assert!(!format!("{u:?}").contains("tajne"));
+                assert_eq!(cesta, None, "cesta ešte nie je zapamätaná");
                 assert!(matches!(
-                    r.sprava(SpravaIptv::UlohaVod(u, None)).krok,
-                    KrokIptv::PrehrajVod(_, None)
+                    r.sprava(SpravaIptv::UlohaVod(u, None, None)).krok,
+                    KrokIptv::PrehrajVod(_, None, None)
                 ));
             }
             x => panic!("{x:?}"),
         }
-        // H406: pokus `.m3u8` prehral – ďalší diel toho servera rovno ako HLS s príponou `.m3u8` (do konca behu)
+        // H406: pokus `.m3u8` prehral – ďalší diel toho servera dostane zapamätanú cestu (do konca behu); hostiteľ ju
+        // uplatní (`prva_uloha_vod` → HLS s príponou `.m3u8`), priama úloha ostáva pre spätnú cestu (H413)
         // (riadok denníka `pokus=pripona_m3u8` `dalsia` preskočí – overí len, že v ňom nie je heslo)
-        tx.send(PrikazIptv::VodCesta(lyra_prud::s3::PokusVod::PriponaM3u8)).unwrap();
+        use lyra_prud::s3::{PokusVod, ZmenaCestyVod};
+        tx.send(PrikazIptv::VodCesta(ZmenaCestyVod::Zapamataj(PokusVod::PriponaM3u8))).unwrap();
         tx.send(PrikazIptv::VodPrehraj(Some("301".into()))).unwrap();
         match dalsia() {
-            SpravaIptv::UlohaVod(u, _) => {
-                assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.m3u8");
-                assert!(u.hls && u.bez_servera);
+            SpravaIptv::UlohaVod(u, _, cesta) => {
+                assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.mp4");
+                assert_eq!(cesta, Some(PokusVod::PriponaM3u8));
+                let (prva, c) = lyra_prud::s3::prva_uloha_vod(&u, cesta);
+                assert_eq!(prva.adresa, "http://tv.test/series/ja/tajne/301.m3u8");
+                assert!(prva.hls && prva.bez_servera && c == cesta);
+                assert!(matches!(
+                    r.sprava(SpravaIptv::UlohaVod(u, None, cesta)).krok,
+                    KrokIptv::PrehrajVod(_, None, Some(PokusVod::PriponaM3u8))
+                ));
             }
             x => panic!("{x:?}"),
         }
+        // H413: zapamätaná cesta zlyhala – hostiteľ ju dá zabudnúť; ďalší diel znova priamo, bez cesty
+        tx.send(PrikazIptv::VodCesta(ZmenaCestyVod::Zabudni)).unwrap();
+        tx.send(PrikazIptv::VodPrehraj(Some("301".into()))).unwrap();
+        match dalsia() {
+            SpravaIptv::UlohaVod(u, _, cesta) => {
+                assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.mp4");
+                assert!(!u.hls);
+                assert_eq!(cesta, None, "cesta zabudnutá");
+            }
+            x => panic!("{x:?}"),
+        }
+        // zabudnúť znova (nič zapamätané) – bez chyby
+        tx.send(PrikazIptv::VodCesta(ZmenaCestyVod::Zabudni)).unwrap();
         r.kluc(orchidea_tv::Kluc::Spat);
         assert!(matches!(&r.obrazovka, ObrazovkaIptv::Stanice(z) if z.vod().is_some()), "späť na Filmy");
         // plagáty položiek

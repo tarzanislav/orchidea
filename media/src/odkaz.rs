@@ -153,9 +153,27 @@ pub fn zakoduj(text: &str) -> String {
     v
 }
 
+/// **H413:** koľko úsekov cesty za kľúčovým slovom Xtream `useky[0]` nesie prihlasovacie údaje (`None` = nie je to
+/// tvar Xtream). `live|movie|series|timeshift|hls/<meno>/<heslo>/…` → 2, `hlsr/<token>/<meno>/<heslo>/…` → 3; za
+/// nimi musí byť ešte aspoň jeden úsek (súbor, číslo), aby bežná adresa `…/live/kanal/index.m3u8` ostala čitateľná.
+/// Výnimka: `movie|series|live/<meno>/<heslo>` na konci cesty, keď posledný úsek nemá príponu (nie je to súbor) –
+/// heslo by inak ostalo viditeľné.
+fn tajne_useky_xtream(useky: &[String]) -> Option<usize> {
+    let n = match useky.first()?.as_str() {
+        "live" | "movie" | "series" | "timeshift" | "hls" => 2,
+        "hlsr" => 3,
+        _ => return None,
+    };
+    if useky.len() > n + 1 {
+        return Some(n);
+    }
+    (useky.len() == n + 1 && !useky[n].is_empty() && !useky[n].contains('.')).then_some(n)
+}
+
 /// Adresa na zobrazenie a do záznamu bez prihlasovacích údajov: `používateľ:heslo@` v autorite sa nahradí
 /// `…@`, hodnoty `username`, `password`, `pass`, `token` v otázke `…` a úseky cesty Xtream
-/// `/live|movie|series/<meno>/<heslo>/` tiež `…` (zásada: údaje von len so súhlasom vlastníka).
+/// `/live|movie|series|timeshift|hls/<meno>/<heslo>/` a `/hlsr/<token>/<meno>/<heslo>/` tiež `…`
+/// ([`tajne_useky_xtream`]; zásada: údaje von len so súhlasom vlastníka).
 pub fn bez_hesla(adresa: &str) -> String {
     let o = rozloz(adresa);
     let autorita = o.autorita.map(|a| match a.rfind('@') {
@@ -180,9 +198,10 @@ pub fn bez_hesla(adresa: &str) -> String {
     });
     let mut useky: Vec<String> = o.cesta.split('/').map(str::to_string).collect();
     for i in 0..useky.len() {
-        if matches!(useky[i].as_str(), "live" | "movie" | "series" | "timeshift") && i + 3 < useky.len() {
-            useky[i + 1] = "…".into();
-            useky[i + 2] = "…".into();
+        if let Some(n) = tajne_useky_xtream(&useky[i..]) {
+            for u in &mut useky[i + 1..=i + n] {
+                *u = "…".into();
+            }
             break;
         }
     }
@@ -277,5 +296,48 @@ mod skusky {
             "http://…@srv:80/live/…/…/12.ts?username=…&password=…&action=x"
         );
         assert_eq!(bez_hesla("http://srv/zoznam.m3u"), "http://srv/zoznam.m3u");
+    }
+
+    /// **H413:** všetky tvary adries Xtream – meno, heslo (a token `hlsr`) nikdy neostanú v texte.
+    #[test]
+    fn h413_tvary_xtream_bez_hesla() {
+        let tvary = [
+            ("http://srv/live/meno/heslo/12.ts", "http://srv/live/…/…/12.ts"),
+            ("http://srv/live/meno/heslo/12.m3u8", "http://srv/live/…/…/12.m3u8"),
+            ("http://srv/movie/meno/heslo/42.mkv", "http://srv/movie/…/…/42.mkv"),
+            ("http://srv/series/meno/heslo/301.mp4", "http://srv/series/…/…/301.mp4"),
+            ("http://srv/hls/meno/heslo/12/index.m3u8", "http://srv/hls/…/…/12/index.m3u8"),
+            ("http://srv/hls/meno/heslo/seg_1.ts", "http://srv/hls/…/…/seg_1.ts"),
+            ("http://srv/hlsr/token/meno/heslo/12/1/seg.ts", "http://srv/hlsr/…/…/…/12/1/seg.ts"),
+            (
+                "http://srv/timeshift/meno/heslo/120/2026-12-24:20-00/12.ts",
+                "http://srv/timeshift/…/…/120/2026-12-24:20-00/12.ts",
+            ),
+            ("http://srv:8080/movie/meno/heslo", "http://srv:8080/movie/…/…"),
+            ("http://srv/movie/meno/heslo/", "http://srv/movie/…/…/"),
+            ("http://srv/x/movie/meno/heslo/1.mp4?a=1", "http://srv/x/movie/…/…/1.mp4?a=1"),
+            (
+                "http://srv/get.php?username=meno&password=heslo&type=m3u_plus",
+                "http://srv/get.php?username=…&password=…&type=m3u_plus",
+            ),
+            ("http://srv/hls/s.m3u8?token=tajne&x=1", "http://srv/hls/s.m3u8?token=…&x=1"),
+            ("http://srv/a.m3u8?Token=tajne", "http://srv/a.m3u8?Token=…"),
+        ];
+        for (a, ocak) in tvary {
+            let b = bez_hesla(a);
+            assert_eq!(b, ocak, "adresa {a}");
+            for zakazane in ["meno", "heslo", "token/", "tajne"] {
+                assert!(!b.contains(zakazane), "„{zakazane}“ v {b}");
+            }
+        }
+        // bežné adresy (nie Xtream) ostanú čitateľné
+        for a in [
+            "https://cdn.priklad.sk/live/kanal/index.m3u8",
+            "https://cdn.priklad.sk/hls/kanal.m3u8",
+            "https://cdn.priklad.sk/movie/trailer.mp4",
+            "https://cdn.priklad.sk/live/kanal/1.ts",
+        ] {
+            assert_eq!(bez_hesla(a), a);
+        }
     }
 }
