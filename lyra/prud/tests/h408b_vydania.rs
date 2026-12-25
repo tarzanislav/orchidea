@@ -377,15 +377,41 @@ fn film(obraz_fmp4: bool, tvar: Tvar) -> Arc<Server> {
 
 /// Otvorí film ako prehrávač filmu bez servera a prečíta ho celý: (stopy, počet paketov zvuku, riadky, voľba).
 fn prehraj(s: Arc<Server>) -> (Vec<orchidea_media::Stopa>, usize, Vec<String>, Arc<VolbaZvuku>) {
+    prehraj_s(s, &format!("{ZAKLAD}7.m3u8"), false)
+}
+
+/// Hranice filmu ako X96 (H.264 do 1080p).
+fn hranice() -> orchidea_media::hls::HraniceFilmu {
+    orchidea_media::hls::HraniceFilmu {
+        obraz: vec![orchidea_media::hls::HranicaObrazu {
+            kodek: Kodek::H264,
+            sirka: 1920,
+            vyska: 1080,
+            bitov: 8,
+        }],
+        zvuk: vec![Kodek::Aac, Kodek::Ac3],
+        strop: (1920, 1080),
+    }
+}
+
+/// Ako [`prehraj`] s vlastným sťahovačom a adresou; `film` = s hranicami filmu ([`VolbyHls::film`] – tak otvára
+/// prehrávač filmu IPTV).
+fn prehraj_s(
+    s: Arc<dyn Stahovac>,
+    adresa: &str,
+    film: bool,
+) -> (Vec<orchidea_media::Stopa>, usize, Vec<String>, Arc<VolbaZvuku>) {
     let volba = VolbaZvuku::s_poradim(None, &["cs".to_string(), "povodny".to_string()]);
     let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
     let r = riadky.clone();
     let volby = VolbyHls {
         hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
         volba_zvuku: Some(volba.clone()),
+        film: film.then(hranice),
+        zivy_bez_konca: false,
         ..VolbyHls::default()
     };
-    let mut k = hls::otvor(s, &format!("{ZAKLAD}7.m3u8"), volby).unwrap();
+    let mut k = hls::otvor(s, adresa, volby).unwrap();
     let stopy = k.stopy().to_vec();
     let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk);
     let mut n = 0;
@@ -517,4 +543,191 @@ fn h408b_odmietnute_vydanie_sa_skusi_znova() {
     let (_, n, riadky, volba) = prehraj(s);
     assert_eq!(n, 144, "{riadky:?}");
     assert_eq!(volba.neotvorene(), Some(("vstup a výstup: sieť: server odpovedal 458".to_string(), "?")));
+}
+
+// ------------------------------------------------------------------ A Fable zvuk (25. 12. 2026)
+
+/// Sťahovač ako poskytovateľ IPTV: počíta **naraz otvorené telá** (spojenia), voliteľne žiada token v otázke adresy
+/// (bez neho 403 textom skutočného klienta) a vie raz odmietnuť adresu stavom 403.
+#[derive(Default)]
+struct Poskytovatel {
+    subory: HashMap<String, Vec<u8>>,
+    otvorenych: Arc<Mutex<(usize, usize)>>,
+    token: Option<&'static str>,
+    odmietne_403: Mutex<HashMap<String, u32>>,
+    poziadavky: Mutex<Vec<String>>,
+}
+
+struct Telo(Cursor<Vec<u8>>, Arc<Mutex<(usize, usize)>>, bool);
+
+impl Telo {
+    fn zavri(&mut self) {
+        if !std::mem::replace(&mut self.2, true) {
+            self.1.lock().unwrap().0 -= 1;
+        }
+    }
+}
+
+impl Read for Telo {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        // po malých kúskoch – telo ostáva otvorené, kým ho čitateľ nedočíta
+        let n = b.len().min(16 << 10);
+        let n = self.0.read(&mut b[..n])?;
+        if n == 0 {
+            self.zavri();
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for Telo {
+    fn drop(&mut self) {
+        self.zavri();
+    }
+}
+
+const TEXT_403: &str = "sieť: server adresu odmietol (403) – podpísaná adresa vypršala, treba nový plán";
+
+impl Stahovac for Poskytovatel {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        assert!(rozsah.is_none());
+        self.poziadavky.lock().unwrap().push(adresa.to_string());
+        let (cesta, otazka) = adresa.split_once('?').unwrap_or((adresa, ""));
+        if self.token.is_some_and(|t| otazka != t) {
+            return Err(Chyba::VstupVystup(TEXT_403.into()));
+        }
+        if let Some(n) = self.odmietne_403.lock().unwrap().get_mut(cesta).filter(|n| **n > 0) {
+            *n -= 1;
+            return Err(Chyba::VstupVystup(TEXT_403.into()));
+        }
+        let d = self.subory.get(cesta).cloned();
+        let d = d.ok_or_else(|| Chyba::VstupVystup("sieť: server odpovedal 404".into()))?;
+        let mut o = self.otvorenych.lock().unwrap();
+        o.0 += 1;
+        o.1 = o.1.max(o.0);
+        Ok(Box::new(Telo(Cursor::new(d), self.otvorenych.clone(), false)))
+    }
+}
+
+/// Film ako [`film`], ale segmenty obrazu majú ≈ 1,5 MiB (ako skutočný film 1080p – prvý segment sa pri otvorení
+/// nestiahne celý).
+fn velky_film(tvar: Tvar) -> Poskytovatel {
+    let mut subory = Arc::into_inner(film(false, tvar)).unwrap().subory;
+    for k in 0..SEGMENTOV as u64 {
+        let mut z = ts::Zapisovac::novy(188);
+        z.pat(&[(1, 0x1000)]);
+        z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+        for s in 0..25 {
+            let t = 900_000 + (k * 25 + s) * 3600;
+            z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 60_000, s as u8), false);
+        }
+        assert!(z.data.len() > (1 << 20) + (1 << 18));
+        subory.insert(format!("{ZAKLAD}obraz/o{k}.ts"), z.data);
+    }
+    Poskytovatel { subory, ..Poskytovatel::default() }
+}
+
+/// **A Fable zvuk – film IPTV sťahuje po jednom.** \[F\] Film so samostatným zvukovým vydaním mal od prvej sekundy
+/// **dve otvorené telá naraz** (rozpracovaný segment obrazu a zoznam či segment zvuku) – poskytovateľ, ktorý účtu
+/// dovolí jedno sledovanie, môže druhé súbežné spojenie odmietnuť (všetky vydania „neotvorené“). Prehrávač filmu
+/// bez servera ([`VolbyHls::film`]) teraz pred každou požiadavkou dočíta rozpracované telo: naraz je otvorené
+/// najviac jedno a pakety sú tie isté. Bez hraníc filmu (živé stanice, plán servera) ostáva sťahovanie ako doteraz.
+#[test]
+fn fable_film_stahuje_po_jednom() {
+    for tvar in [Tvar::TsAacPoSiestich, Tvar::BalenyAac, Tvar::BalenyEac3] {
+        let mut vysledky = Vec::new();
+        for film in [false, true] {
+            let p = Arc::new(velky_film(tvar));
+            let (stopy, n, riadky, volba) = prehraj_s(p.clone(), &format!("{ZAKLAD}7.m3u8"), film);
+            assert_eq!(stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), 1, "{tvar:?}: {riadky:?}");
+            assert_eq!(volba.neotvorene(), None, "{tvar:?}");
+            let o = *p.otvorenych.lock().unwrap();
+            assert_eq!(o.0, 0, "{tvar:?}: všetky telá zavreté");
+            vysledky.push((n, o.1));
+        }
+        assert_eq!(vysledky[0].0, vysledky[1].0, "{tvar:?}: tie isté pakety zvuku");
+        assert!(vysledky[0].0 >= 90, "{tvar:?}: {vysledky:?}");
+        assert_eq!(vysledky[0].1, 2, "{tvar:?}: doteraz dve telá naraz (obraz + zvuk)");
+        assert_eq!(vysledky[1].1, 1, "{tvar:?}: film – najviac jedno telo naraz");
+    }
+}
+
+/// **A Fable zvuk:** stav 403 hlási skutočný klient textom „server adresu odmietol (403)“ – opakovanie H408b ho
+/// nepoznalo (čakalo „server odpovedal 403“), takže vydanie odmietnuté 403 sa znova neskúsilo. Teraz sa po 1 s skúsi
+/// to isté vydanie znova a hrá.
+#[test]
+fn fable_403_skutocneho_klienta_sa_skusi_znova() {
+    let p = Poskytovatel {
+        subory: Arc::into_inner(film(false, Tvar::TsAacPoSiestich)).unwrap().subory,
+        ..Poskytovatel::default()
+    };
+    p.odmietne_403.lock().unwrap().insert(format!("{ZAKLAD}cs/zvuk.m3u8"), 1);
+    let p = Arc::new(p);
+    let (stopy, n, riadky, volba) = prehraj_s(p.clone(), &format!("{ZAKLAD}7.m3u8"), true);
+    assert_eq!((stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), n), (1, 144), "{riadky:?}");
+    assert!(
+        riadky.contains(&"HLS: zvukové vydanie 1/2 server odmietol – znova po 1 s".to_string()),
+        "{riadky:?}"
+    );
+    assert_eq!(volba.neotvorene(), None);
+    assert!(!p.poziadavky.lock().unwrap().iter().any(|a| a.contains("/en/")), "iný jazyk sa neskúšal");
+}
+
+/// **A Fable zvuk – token relácie len na riadkoch s adresou:** server žiada token v otázke každej adresy. Hlavný
+/// zoznam ho dal adrese variantu (riadok), ale nie atribútu `URI="…"` zvukových vydaní, a zoznam vydania ho nedal
+/// segmentom → server vydania odmieta (403) a film bol bez zvuku. Teraz sa odmietnuté vydanie bez otázky skúsi
+/// s otázkou adresy variantu (potom filmu) a tá sa doplní aj jeho segmentom.
+#[test]
+fn fable_vydanie_s_otazkou_variantu() {
+    let mut subory = Arc::into_inner(film(false, Tvar::TsAacPoSiestich)).unwrap().subory;
+    let s_tokenom = |m: &mut HashMap<String, Vec<u8>>, a: &str, co: &[&str]| {
+        let mut t = String::from_utf8(m[a].clone()).unwrap();
+        for c in co {
+            assert!(t.contains(c), "{c}");
+            t = t.replace(c, &format!("{c}?t=abc"));
+        }
+        m.insert(a.to_string(), t.into_bytes());
+    };
+    s_tokenom(&mut subory, &format!("{ZAKLAD}7.m3u8"), &["obraz/index.m3u8"]);
+    s_tokenom(&mut subory, &format!("{ZAKLAD}obraz/index.m3u8"), &["o0.ts", "o1.ts", "o2.ts"]);
+    let p = Arc::new(Poskytovatel { subory, token: Some("t=abc"), ..Poskytovatel::default() });
+    let (stopy, n, riadky, volba) = prehraj_s(p.clone(), &format!("{ZAKLAD}7.m3u8?t=abc"), true);
+    assert_eq!((stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), n), (1, 144), "{riadky:?}");
+    assert_eq!(stopy.iter().find(|t| t.druh == DruhStopy::Zvuk).unwrap().jazyk.as_deref(), Some("cs"));
+    assert!(
+        riadky.iter().any(|r| r
+            == "HLS: zvukové vydanie 1/2 otvorené s otázkou adresy variantu (server ho bez nej odmietol)"),
+        "{riadky:?}"
+    );
+    assert_eq!(volba.vyber().map(|v| (v.poradie, v.neotvorenych)), Some((Some(1), 0)));
+    for r in &riadky {
+        assert!(!r.contains("abc") && !r.contains("iptv.test"), "{r}");
+    }
+}
+
+/// **A Fable zvuk:** dôvod neotvoreného vydania povie, čo server namiesto zoznamu alebo segmentu poslal – hrubý druh
+/// tela a najviac 8 bajtov (stránka chyby, JSON, prázdne telo), bez adries.
+#[test]
+fn fable_dovod_povie_co_server_poslal() {
+    let mut s = Arc::into_inner(film(false, Tvar::BalenyAac)).unwrap();
+    for (a, d) in s.subory.iter_mut() {
+        if a.ends_with(".aac") {
+            *d = b"<html><body>Max connections</body></html>".repeat(40);
+        }
+        if a.ends_with("en/zvuk.m3u8") {
+            *d = br#"{"error":"account in use"}"#.to_vec();
+        }
+    }
+    let (_, n, riadky, volba) = prehraj(Arc::new(s));
+    assert_eq!(n, 0);
+    assert_eq!(
+        riadky[1..3],
+        [
+            "HLS: zvukové vydanie 1/2 sa neotvorilo (segmenty aac): poškodené dáta: HLS: segment má neznámy \
+             formát (druh=html zaciatok=3c68746d6c3e3c62 bajtov=1640)",
+            "HLS: zvukové vydanie 2/2 sa neotvorilo (segmenty ?): poškodené dáta: HLS: namiesto zoznamu prišlo iné \
+             telo (druh=json zaciatok=7b226572726f7222 bajtov=26)",
+        ]
+    );
+    assert!(volba.neotvorene().unwrap().0.contains("druh=html"));
 }
