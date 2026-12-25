@@ -517,6 +517,11 @@ pub fn spusti_so_zdrojom<V: Send + 'static>(
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Čakanie na správu vlákna šetriča v skúškach. Vlákno beží s najnižšou prioritou (nice 19, `sys::nizka_priorita`)
+    /// – pri súbežných skúškach na slabom stroji (CI ARM64 1 GB, 4 vlákna skúšok) dostane len zlomok procesora a 20 s
+    /// nestačilo (25. 12. 2026). Úspešná skúška nečaká dlhšie – `recv_timeout` sa vráti hneď po správe.
+    const CAKANIE_POZADIA: Duration = Duration::from_secs(120);
     use crate::setric_album::{PrikazAlbumu, SluzbaAlbumu, SpravaAlbumu};
     use orchidea_tv::texty::Jazyk;
     use std::sync::Arc;
@@ -652,7 +657,7 @@ mod skusky {
             )
             .unwrap();
             s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540, obdobie: None });
-            match (rx.recv_timeout(Duration::from_secs(20)), cakane) {
+            match (rx.recv_timeout(CAKANIE_POZADIA), cakane) {
                 (Ok(SpravaAlbumu::Fotka(f)), Some(popis)) => {
                     assert_eq!((f.obraz.w, f.obraz.h), (960, 540), "na celú plochu");
                     // H238: názov ako film (jazyk vyberie obrazovka), popis nie

@@ -287,11 +287,32 @@ jobs:
           cargo build --locked --workspace --release --examples
           cat binarky.txt
       - name: Skúšky v obmedzenom kontajneri
+        # E 25. 12. 2026: binárka skúšok KLÍČa padala potichu (OOM – kontajner 1 GB, docker vráti 137, výpis skončí bez
+        # „test result“). [F] x86-64 release, 1519 skúšok: 4 vlákna 1384 MB špička; s MALLOC_ARENA_MAX=1 852 MB (pamäť
+        # držali voľné arény glibc pre každé vlákno skúšok); bez tv_obrazovka:: 394 MB, tv_obrazovka:: po jednej 373 MB.
+        # Preto: jedna aréna glibc pre všetky skúšky a ťažké skúšky obrazoviek TV (každá 230–380 MB plátien) po jednej.
+        # Kód návratu docker sa vypíše (137 = pamäť).
+        shell: bash
         run: |
+          spusti() {
+            k=0
+            docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 -e MALLOC_ARENA_MAX=1 \
+              -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$@" || k=$?
+            if [ "$k" -ne 0 ]; then
+              [ "$k" -eq 137 ] && echo "::error::$1: kontajner ukončený pre pamäť (OOM, limit 1 GB) – kód 137" \
+                || echo "::error::$1: skúšky skončili s kódom $k"
+              exit 1
+            fi
+          }
           for b in $(cat binarky.txt); do
             echo "== $b"
-            docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 \
-              -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$b" || exit 1
+            case "$(basename "$b")" in
+              klic-*)
+                spusti "$b" --skip tv_obrazovka::
+                echo "== $b (tv_obrazovka:: po jednej)"
+                spusti "$b" tv_obrazovka:: --test-threads=1 ;;
+              *) spusti "$b" ;;
+            esac
           done
       # H135 (nález H134 d8): `shell: bash` = pipefail – pád meracieho programu v kontajneri (panika 101, pamäť 1 GB
       # → OOM 137) za `| tee` už neprejde (beh 9. 12. na main: všetkých 6 programov celý výstup, bez paniky)
