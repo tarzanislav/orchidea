@@ -1,0 +1,47 @@
+# H430 (D, 25. 12. 2026): zabudovaný štartovací zoznam rádií LÝRY – lyra/radia/STANICE.TXT z kurátorského zoznamu
+# lyra/radia/KURATOR.TXT. Adresy prúdov overí sonda (najviac 32 kB alebo 8 s na stanicu), chýbajúce nájde v adresári
+# Radio Browser (voľné dielo, bez kľúča; počítadlo kliknutí ani hlasy sa nevolajú). Len tu v CI – prostredie vlákien
+# k staniciam ani k adresáru nemá prístup. Výsledok je vydanie „udaje-radia“ (predbežné, len dáta); vlákno D ho po
+# kontrole vloží do repozitára. Krabička adresár nevolá.
+name: Údaje – štartovací zoznam rádií LÝRY (H430)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, d-h430-radia]
+    paths:
+      - nastroje/radia_zoznam.py
+      - lyra/radia/KURATOR.TXT
+      - .github/workflows/udaje-radia.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: udaje-radia
+  cancel-in-progress: false
+
+jobs:
+  radia:
+    name: Rádiá – sonda prúdov a Radio Browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Skúšky skriptu (bez siete)
+        run: python3 nastroje/radia_zoznam.py --skusky
+      - name: Sonda a zoznam
+        run: |
+          echo "### Štartovací zoznam rádií (H430)" >> "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/radia_zoznam.py STANICE.TXT | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- STANICE.TXT: $(grep -vc '^#' STANICE.TXT) staníc, $(stat -c %s STANICE.TXT) B" | tee -a "$GITHUB_STEP_SUMMARY"
+          cut -d'|' -f6 STANICE.TXT | grep -v '^#' | sort | uniq -c | sed 's/^/- kodek /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Vydanie udaje-radia (predbežné, len dáta)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view udaje-radia > /dev/null 2>&1 || gh release create udaje-radia --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Údaje – štartovací zoznam rádií LÝRY (H430)" \
+            --notes "Kurátorský zoznam + Radio Browser (voľné dielo), adresy overené sondou; nastroje/radia_zoznam.py. Len dáta pre vlákno D."
+          gh release upload udaje-radia STANICE.TXT --clobber
