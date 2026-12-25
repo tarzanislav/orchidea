@@ -116,6 +116,7 @@ use crate::nastavenia_tv as nt;
 use crate::ovladac::{self, Tlacidlo};
 use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
+use dlazdica_s2::usb_bez_filmu;
 use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::nastavenia::{
@@ -8679,8 +8680,7 @@ fn beh(
                         if koniec_vstupu {
                             return Ok(());
                         }
-                        let o2 = Obrazovka::otvor()?;
-                        o = o2;
+                        o = Obrazovka::otvor()?;
                         // H70: Domov počas filmu – po ňom relácia S3 zavretá a Domov (nie detail)
                         let domov = domov_po_filme();
                         if let Some(r) = s3.as_mut() {
@@ -8859,13 +8859,13 @@ fn beh(
                                 if koniec_vstupu {
                                     return Ok(());
                                 }
-                                let o2 = Obrazovka::otvor()?;
-                                o = o2;
+                                o = Obrazovka::otvor()?;
                                 for x in ine {
                                     let _ = odosli.send(x);
                                 }
                             }
-                            Err(e) => println!("TV USB kľúč: {e}"),
+                            Err(e) if usb_bez_filmu(&mut o, st, vstup, &v, odosli, &e) => return Ok(()),
+                            Err(_) => {}
                         }
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                         // H236: návrat z filmu – zameranie na dlaždicu S3

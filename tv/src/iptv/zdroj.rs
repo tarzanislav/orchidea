@@ -135,6 +135,8 @@ impl PoleZdroja {
             klavesnica,
             skryte,
             povinne,
+            // H455: adresa, meno a heslo zdroja – číslica píše číslicu prvú; názov je voľný text (T9 písmená)
+            udaje: self != PoleZdroja::Nazov,
             potvrdit,
             spat: "iptv.zdroj.spat_krok",
         }

@@ -49,6 +49,9 @@ pub struct Pole {
     pub skryte: bool,
     /// prázdne pole sa nedá potvrdiť
     pub povinne: bool,
+    /// **H455 (posudok Fable 25. 12. – regresia T9 H437):** pole údajov (adresa, meno, heslo, kľúč) – číslica
+    /// ovládača píše najprv číslicu (znaky ako pri adrese); T9 písmená prvé ostávajú pre hľadanie a voľný text
+    pub udaje: bool,
     /// popis klávesu potvrdenia (Hotovo, Ďalej, Uložiť)
     pub potvrdit: &'static str,
     /// riadok pod klávesnicou (Späť – zrušiť, Späť – predchádzajúci krok)
@@ -82,6 +85,14 @@ impl fmt::Debug for OdozvaZadania {
             OdozvaZadania::Hotovo(_) => write!(f, "Hotovo(…)"),
             OdozvaZadania::Spat => write!(f, "Spat"),
         }
+    }
+}
+
+impl Pole {
+    /// **H455:** znaky číslic ovládača – v poli adresy, v skrytom poli (heslo) a v poli údajov najprv číslica
+    /// ([`Druh::Adresa`]: „2abc“), inak T9 písmená prvé (hľadanie, voľný text).
+    pub fn druh_cislic(&self) -> Druh {
+        if self.skryte || self.udaje { Druh::Adresa } else { self.klavesnica.druh_pisania() }
     }
 }
 
@@ -295,6 +306,7 @@ impl ZadanieTextu {
         self.cislice.slovnik.is_some()
             && pisanie::prediktivne()
             && self.pole_def.klavesnica == DruhKlavesnice::Text
+            && self.pole_def.druh_cislic() != Druh::Adresa
     }
 
     /// Ukáže „N / M“ vpravo od nadpisu (keď sa zmestí).
@@ -517,7 +529,7 @@ impl ZadanieTextu {
             }
             self.cislice.predikcia.koniec();
         }
-        let druh = self.pole_def.klavesnica.druh_pisania();
+        let druh = self.pole_def.druh_cislic();
         let r = crate::klavesnica::rozlozenie(Jazyk::default());
         let znaky = pisanie::znaky_cislice(d, druh, r);
         let o = match self.cislice.t9.stlac(d, znaky, std::time::Instant::now()) {
@@ -753,7 +765,7 @@ impl ZadanieTextu {
             return;
         }
         let Some((d, i)) = self.cislice.t9.caka() else { return };
-        let druh = self.pole_def.klavesnica.druh_pisania();
+        let druh = self.pole_def.druh_cislic();
         let (znaky, zvoleny) = pisanie::pas_t9(d, druh, crate::klavesnica::rozlozenie(Jazyk::default()), i);
         let mut cx = x;
         let medzera = r(14.0);

@@ -91,6 +91,7 @@ pub const POLE_NOVEHO_ZOZNAMU: crate::zadanie::Pole = crate::zadanie::Pole {
     klavesnica: crate::zadanie::DruhKlavesnice::Text,
     skryte: false,
     povinne: true,
+    udaje: false,
     potvrdit: "s3.zoznamy.vytvorit",
     spat: "s3.spat_zrusit",
 };
@@ -103,6 +104,7 @@ pub const POLE_SABLONY: crate::zadanie::Pole = crate::zadanie::Pole {
     klavesnica: crate::zadanie::DruhKlavesnice::Text,
     skryte: false,
     povinne: true,
+    udaje: false,
     potvrdit: "s3.sablony.ulozit",
     spat: "s3.spat_zrusit",
 };

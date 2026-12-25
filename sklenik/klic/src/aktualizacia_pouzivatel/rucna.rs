@@ -13,6 +13,9 @@
 //!   do denníka. Bez vlákna kanála (krabička vlastníka so zberačom alebo `aktualizacie_pouzivatel=nie`) hneď slovo
 //!   [`VYPNUTE`].
 //!
+//! **H455 (posudok bezpečnosti N4):** medzi ručnými kontrolami odstup [`ODSTUP`] – každá kontrola sú dve žiadosti na
+//! GitHub; žiadosť počas odstupu hneď dostane posledný výsledok a nič sa nesťahuje.
+//!
 //! Chladný systém: vlákno čaká na podmienke (žiadne krátke budenie), Domov nič nemeria ani nečaká.
 
 #![cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
@@ -28,6 +31,9 @@ pub const RIADOK_VYSLEDOK: &str = "AKTUALIZACIA_VYSLEDOK";
 pub const VYPNUTE: &str = "vypnute";
 /// Slovo výsledku: kontrola teraz nemôže začať – krabička je nad prahom tepla (alebo beží film).
 pub const TEPLO: &str = "teplo";
+/// **H455 (posudok bezpečnosti N4):** najmenší odstup medzi dvoma kontrolami, ktoré šli na GitHub – ručná žiadosť
+/// počas neho dostane posledný výsledok (nič sa nesťahuje).
+pub const ODSTUP: Duration = Duration::from_secs(60);
 
 /// Stav ručnej kontroly (čistá logika – skúša sa bez vlákna).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -42,6 +48,8 @@ pub struct RucnaKontrola {
     pyta_sa: bool,
     /// výsledok pre Domov
     vysledok: Option<String>,
+    /// H455: kedy skončila posledná kontrola, ktorá šla na server, a jej slovo (odstup [`ODSTUP`])
+    posledna: Option<(Instant, String)>,
 }
 
 impl RucnaKontrola {
@@ -50,16 +58,23 @@ impl RucnaKontrola {
         self.kanal = true;
     }
 
-    /// Človek stlačil „Skontrolovať teraz“. `Some(slovo)` = výsledok hneď (kanál nebeží); `None` = výsledok príde.
-    /// Vráti aj to, či treba zobudiť vlákno (nová žiadosť, nič nebeží).
-    pub fn ziadost(&mut self) -> (Option<&'static str>, bool) {
+    /// Človek stlačil „Skontrolovať teraz“ v čase `teraz`. `Some(slovo)` = výsledok hneď (kanál nebeží; **H455:**
+    /// alebo posledná kontrola skončila pred menej než [`ODSTUP`] – jej slovo, nič sa nesťahuje); `None` = výsledok
+    /// príde. Vráti aj to, či treba zobudiť vlákno (nová žiadosť, nič nebeží).
+    pub fn ziadost(&mut self, teraz: Instant) -> (Option<String>, bool) {
         if !self.kanal {
-            return (Some(VYPNUTE), false);
+            return (Some(VYPNUTE.to_string()), false);
         }
-        self.pyta_sa = true;
         if self.bezi || self.caka {
+            self.pyta_sa = true;
             return (None, false);
         }
+        if let Some((kedy, slovo)) = &self.posledna
+            && teraz.saturating_duration_since(*kedy) < ODSTUP
+        {
+            return (Some(slovo.clone()), false);
+        }
+        self.pyta_sa = true;
         self.caka = true;
         (None, true)
     }
@@ -75,8 +90,14 @@ impl RucnaKontrola {
         self.bezi = true;
     }
 
-    /// Kontrola skončila so slovom `slovo` – kto čaká, dostane ho.
-    pub fn skonci(&mut self, slovo: &str) {
+    /// Kontrola skončila so slovom `slovo` v čase `teraz` (šla na server – H455: odtiaľ beží [`ODSTUP`]) – kto čaká,
+    /// dostane ho.
+    pub fn skonci(&mut self, slovo: &str, teraz: Instant) {
+        self.posledna = Some((teraz, slovo.to_string()));
+        self.vrat(slovo);
+    }
+
+    fn vrat(&mut self, slovo: &str) {
         self.bezi = false;
         self.caka = false;
         if std::mem::take(&mut self.pyta_sa) {
@@ -87,7 +108,8 @@ impl RucnaKontrola {
     /// Žiadosť nemôže začať (teplo, film) – odpoveď hneď, nič nebeží.
     pub fn odloz(&mut self, slovo: &str) {
         if std::mem::take(&mut self.caka) {
-            self.skonci(slovo);
+            // H455: na server nešla – odstup sa nezačína
+            self.vrat(slovo);
         }
     }
 
@@ -97,8 +119,14 @@ impl RucnaKontrola {
     }
 }
 
-static STAV: Mutex<RucnaKontrola> =
-    Mutex::new(RucnaKontrola { kanal: false, caka: false, bezi: false, pyta_sa: false, vysledok: None });
+static STAV: Mutex<RucnaKontrola> = Mutex::new(RucnaKontrola {
+    kanal: false,
+    caka: false,
+    bezi: false,
+    pyta_sa: false,
+    vysledok: None,
+    posledna: None,
+});
 static BUDIK: Condvar = Condvar::new();
 
 fn stav() -> std::sync::MutexGuard<'static, RucnaKontrola> {
@@ -139,7 +167,7 @@ pub fn zacni() {
 
 /// Kontrola skončila (slovo ako v čiernej skrinke).
 pub fn skonci(slovo: &str) {
-    stav().skonci(slovo);
+    stav().skonci(slovo, Instant::now());
 }
 
 /// Ručná žiadosť teraz nemôže začať.
@@ -157,11 +185,11 @@ pub fn riadok(slovo: &str) -> String {
 pub fn krok(ziadost: bool) -> Option<String> {
     let mut s = stav();
     if ziadost {
-        let (hned, zobud) = s.ziadost();
+        let (hned, zobud) = s.ziadost(Instant::now());
         crate::linux::hlas(&format!(
             "aktualizácie (H453): ručná kontrola zo Stavu krabičky – {}",
-            match (hned, zobud) {
-                (Some(v), _) => format!("hneď: {v}"),
+            match (&hned, zobud) {
+                (Some(v), _) => format!("hneď: {v} (H455: kanál nebeží alebo odstup {} s)", ODSTUP.as_secs()),
                 (None, true) => "začína (tá istá cesta ako automatická)".into(),
                 (None, false) => "kontrola už beží – výsledok tejto".into(),
             }
@@ -170,7 +198,7 @@ pub fn krok(ziadost: bool) -> Option<String> {
             BUDIK.notify_all();
         }
         if let Some(v) = hned {
-            return Some(riadok(v));
+            return Some(riadok(&v));
         }
     }
     let v = s.vezmi()?;
@@ -187,29 +215,64 @@ mod skusky {
     #[test]
     fn h453_bez_dvojiteho_behu() {
         let mut r = RucnaKontrola::default();
-        assert_eq!(r.ziadost(), (Some(VYPNUTE), false));
+        let t0 = Instant::now();
+        // H455: časy za odstupom, aby skúška H453 skúšala beh, nie odstup
+        let t = |n: u32| t0 + ODSTUP * n;
+        assert_eq!(r.ziadost(t(0)), (Some(VYPNUTE.to_string()), false));
         r.zapni_kanal();
-        assert_eq!(r.ziadost(), (None, true), "zaradená, zobudiť vlákno");
-        assert_eq!(r.ziadost(), (None, false), "už čaká – nič navyše");
+        assert_eq!(r.ziadost(t(0)), (None, true), "zaradená, zobudiť vlákno");
+        assert_eq!(r.ziadost(t(0)), (None, false), "už čaká – nič navyše");
         assert!(r.caka());
         r.zacni();
         assert!(!r.caka());
-        assert_eq!(r.ziadost(), (None, false), "beží – žiadny druhý beh");
+        assert_eq!(r.ziadost(t(0)), (None, false), "beží – žiadny druhý beh");
         assert!(!r.caka(), "počas behu sa nič nezaradí");
-        r.skonci("nic");
+        r.skonci("nic", t(0));
         assert_eq!(r.vezmi().as_deref(), Some("nic"));
         assert_eq!(r.vezmi(), None, "raz");
         // automatická kontrola bez žiadosti – nič pre Domov
         r.zacni();
-        r.skonci("nie_je");
+        r.skonci("nie_je", t(1));
         assert_eq!(r.vezmi(), None);
         // teplo: žiadosť nemôže začať – odpoveď hneď, ďalšia žiadosť sa zaradí znova
-        assert_eq!(r.ziadost(), (None, true));
+        assert_eq!(r.ziadost(t(2)), (None, true));
         r.odloz(TEPLO);
         assert_eq!(r.vezmi().as_deref(), Some(TEPLO));
         r.odloz(TEPLO);
         assert_eq!(r.vezmi(), None, "bez čakajúcej žiadosti nič");
         assert_eq!(riadok("nic"), "AKTUALIZACIA_VYSLEDOK nic");
+    }
+
+    /// **H455 (posudok bezpečnosti N4):** po kontrole, ktorá šla na server, ďalšia žiadosť do [`ODSTUP`] (60 s) hneď
+    /// dostane posledné slovo a vlákno sa nebudí (nič sa nesťahuje); po odstupe sa zaradí znova. Odklad teplom
+    /// odstup nezačne. Odstup platí aj po automatickej kontrole.
+    #[test]
+    fn h455_odstup_medzi_kontrolami() {
+        assert!(ODSTUP >= Duration::from_secs(60));
+        let mut r = RucnaKontrola::default();
+        r.zapni_kanal();
+        let t0 = Instant::now();
+        assert_eq!(r.ziadost(t0), (None, true));
+        r.zacni();
+        r.skonci("nie_je", t0);
+        assert_eq!(r.vezmi().as_deref(), Some("nie_je"));
+        for s in [1, 30, 59] {
+            let t = t0 + Duration::from_secs(s);
+            assert_eq!(r.ziadost(t), (Some("nie_je".to_string()), false), "{s} s – posledný výsledok");
+            assert!(!r.caka(), "{s} s – nič sa nezaradí");
+        }
+        assert_eq!(r.vezmi(), None, "odpoveď šla hneď, nie cez vlákno");
+        let t1 = t0 + ODSTUP;
+        assert_eq!(r.ziadost(t1), (None, true), "po odstupe znova");
+        // teplo: na server nešla – ďalšia žiadosť hneď zaradená
+        r.odloz(TEPLO);
+        assert_eq!(r.vezmi().as_deref(), Some(TEPLO));
+        assert_eq!(r.ziadost(t1 + Duration::from_secs(1)), (None, true), "po teple bez odstupu");
+        // automatická kontrola tiež začne odstup
+        r.zacni();
+        r.skonci("nic", t1 + Duration::from_secs(2));
+        let _ = r.vezmi();
+        assert_eq!(r.ziadost(t1 + Duration::from_secs(10)), (Some("nic".to_string()), false));
     }
 
     /// Čakanie vlákna: bez žiadosti po čase `false`, so žiadosťou hneď `true` (bez čakania na čas).
@@ -222,7 +285,8 @@ mod skusky {
         zapni_kanal();
         let h = std::thread::spawn(|| cakaj(Duration::from_secs(30)));
         std::thread::sleep(Duration::from_millis(20));
-        let (_, zobud) = stav().ziadost();
+        stav().posledna = None; // H455: bez odstupu z iných skúšok
+        let (_, zobud) = stav().ziadost(Instant::now());
         assert!(zobud);
         BUDIK.notify_all();
         assert!(h.join().unwrap(), "žiadosť zobudí vlákno");
