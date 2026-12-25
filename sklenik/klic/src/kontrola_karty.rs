@@ -347,6 +347,18 @@ pub fn vezmi_cakajuce() -> Vec<Cakajuci> {
     std::mem::take(&mut *CAKAJUCE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// **H418:** nosič oddielu pre texty otázky (`tv_obrazovka/otazka.rs`): `mmcblk…` = karta (SD), `sd…` = USB kľúč
+/// (alebo USB disk), iné = neznámy (otázka povie neutrálne „úložisko“).
+pub fn nosic_oddielu(oddiel: &str) -> &'static str {
+    if oddiel.starts_with("mmcblk") {
+        "karta"
+    } else if oddiel.starts_with("sd") {
+        "kluc"
+    } else {
+        "nezname"
+    }
+}
+
 /// Druh otázky pre dialóg na obrazovke (`tv_obrazovka/otazka.rs`).
 pub const DRUH_OTAZKY: &str = "oprava_karty";
 /// Slovo tlačidla, ktoré opravu spustí.
@@ -403,7 +415,11 @@ impl OtazkaOpravy {
     }
 
     fn riadok_otazky(id: u64, c: &Cakajuci) -> String {
-        crate::otazka::Otazka::nova(id, DRUH_OTAZKY).s("oddiel", c.cislo).s("zasahov", c.zasahov).riadok()
+        crate::otazka::Otazka::nova(id, DRUH_OTAZKY)
+            .s("oddiel", c.cislo)
+            .s("zasahov", c.zasahov)
+            .s("nosic", nosic_oddielu(&c.oddiel))
+            .riadok()
     }
 
     /// Krok hlavnej slučky: `domov_moze` = Domov beží a smie ukázať panel, `odpovede` = riadky `ODPOVED …` Domova,
@@ -621,6 +637,16 @@ fn riadok_a_cakajuce(disk: &str, popis: &str) -> (String, Vec<Cakajuci>) {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H418:** otázka opravy povie nosič – karta (mmcblk), USB kľúč (sd…), inak neutrálne.
+    #[test]
+    fn h418_nosic_otazky() {
+        assert_eq!(nosic_oddielu("mmcblk0p2"), "karta");
+        assert_eq!(nosic_oddielu("sda2"), "kluc");
+        assert_eq!(nosic_oddielu("nvme0n1p2"), "nezname");
+        let r = OtazkaOpravy::riadok_otazky(7, &Cakajuci { oddiel: "sda3".into(), cislo: 3, zasahov: 2 });
+        assert!(r.contains("nosic=kluc") && r.contains("oddiel=3"), "{r}");
+    }
 
     #[test]
     fn pripojenie_a_hlasenie_jadra() {

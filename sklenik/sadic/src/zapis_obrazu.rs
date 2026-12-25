@@ -281,15 +281,99 @@ pub fn posud_kluca(d: &InfoDisku, dovol_virtualny: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// **H418:** vymeniteľné médium väčšie ako toto dostane v zozname a v potvrdení upozornenie. Kľúč či karta
+/// „256 GB“ má skutočne 246–257 GB (výrobcovia rátajú rôzne) – hranica s rezervou, aby bežný 256 GB kľúč upozornenie
+/// nedostal; 512 GB a viac už áno (častejšie je to disk s dátami ako kľúč na obraz).
+pub const VELKE_MEDIUM: u64 = 260_000_000_000;
+
+/// **H418:** upozornenie pri médiu, ktoré Zápis obrazu ponúkne, ale môže to byť disk s dátami človeka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upozornenie {
+    /// USB disk hlásený ako pevný (nevymeniteľné médium, do [`NAJVACSI_PEVNY`]) – môže to byť externý disk.
+    PevnyUsb,
+    /// Vymeniteľné médium nad [`VELKE_MEDIUM`].
+    VelkeMedium,
+}
+
+/// Upozornenie pre médium (žiadne pri bežnom kľúči a karte; virtuálny disk skúšok nikdy).
+pub fn upozornenie(d: &InfoDisku) -> Option<Upozornenie> {
+    match druh_media(d) {
+        DruhMedia::Virtualny => None,
+        DruhMedia::UsbDisk => Some(Upozornenie::PevnyUsb),
+        _ if d.velkost > VELKE_MEDIUM => Some(Upozornenie::VelkeMedium),
+        _ => None,
+    }
+}
+
+/// **H418 – ponuka diskov v okne** (čistá funkcia, overená skúškami bez okna).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ponuka {
+    /// Disky, na ktoré smie Zápis obrazu písať ([`posud_kluca`]), v poradí čísel.
+    pub disky: Vec<InfoDisku>,
+    /// Predvybraný disk (index do `disky`): jediný vhodný disk, alebo ten, ktorý človek sám vybral predtým (ten istý
+    /// disk – číslo, meno aj veľkosť). Pri viacerých diskoch bez výberu človeka **nič** – vyberie človek.
+    pub vyber: Option<usize>,
+    /// Kľúč textu ([`KATALOG`]) chyby, pre ktorú sa nič neponúka (`None` = bez chyby).
+    pub chyba: Option<&'static str>,
+}
+
+/// **H418 – ponuka diskov:** `systemovy_zisteny` = podarilo sa zistiť, na ktorom disku je Windows; ak nie, nič sa
+/// neponúkne (zlyhanie do bezpečia – inak by sa systémový disk nedal vylúčiť). `vybral_clovek` = disk, ktorý človek
+/// v zozname sám vybral (po obnovení zoznamu ostane vybraný, len ak je to stále ten istý disk).
+pub fn ponuka(
+    vsetky: Vec<InfoDisku>,
+    systemovy_zisteny: bool,
+    dovol_virtualny: bool,
+    vybral_clovek: Option<&InfoDisku>,
+) -> Ponuka {
+    if !systemovy_zisteny {
+        return Ponuka { disky: Vec::new(), vyber: None, chyba: Some("zapis.chyba.system_neznamy") };
+    }
+    let mut disky: Vec<InfoDisku> =
+        vsetky.into_iter().filter(|d| posud_kluca(d, dovol_virtualny).is_ok()).collect();
+    disky.sort_by_key(|d| d.cislo);
+    let ten_isty =
+        |d: &InfoDisku, v: &InfoDisku| d.cislo == v.cislo && d.model == v.model && d.velkost == v.velkost;
+    let vyber = match vybral_clovek.and_then(|v| disky.iter().position(|d| ten_isty(d, v))) {
+        Some(i) => Some(i),
+        None if disky.len() == 1 => Some(0),
+        None => None,
+    };
+    Ponuka { disky, vyber, chyba: None }
+}
+
+/// Písmená jednotiek v zozname: „E:“, „E:, F:“; prázdne, ak Windows disku písmeno nedal.
+pub fn text_pismen(pismena: &[char]) -> String {
+    pismena.iter().map(|p| format!("{p}:")).collect::<Vec<_>>().join(", ")
+}
+
+/// **H418 – riadok zoznamu okna:** druh, veľkosť, písmeno jednotky (ak ho Windows dal), meno a krátke upozornenie
+/// („USB kľúč 32.0 GB (E:) – SanDisk Ultra“, „USB disk 250.0 GB (F:) – Samsung T7 – ⚠ pevný disk“).
+pub fn riadok_zoznamu(j: Jazyk, d: &InfoDisku, pismena: &[char]) -> String {
+    let mut r = popis_s_pismenami(j, d, pismena);
+    match upozornenie(d) {
+        Some(Upozornenie::PevnyUsb) => r += &format!(" – {}", t(j, "zapis.upozornenie.pevny_kratko")),
+        Some(Upozornenie::VelkeMedium) => r += &format!(" – {}", t(j, "zapis.upozornenie.velke_kratko")),
+        None => {}
+    }
+    r
+}
+
 /// Príkaz `orchidea-zapis zoznam`: disky počítača a či na ne smie Zápis obrazu písať ([`posud_kluca`]).
 #[cfg(windows)]
 fn zoznam(dovol_virtualny: bool) -> crate::Vysledok<()> {
+    // H418: systémový disk sa nedá zistiť – každý disk sa berie ako systémový (nič sa nesmie), povie sa prečo
+    if !crate::windows::systemovy_disk_zisteny() {
+        println!("⛔ {}", t(Jazyk::Sk, "zapis.chyba.system_neznamy"));
+    }
+    let pismena = crate::windows::pismena_diskov();
     for d in crate::windows::disky() {
         let verdikt = match posud_kluca(&d, dovol_virtualny) {
             Ok(()) => "✅ smie sa zapisovať".to_string(),
             Err(e) => format!("⛔ {e}"),
         };
-        println!("disk {}: {}  {verdikt}", d.cislo, popis_disku(Jazyk::Sk, &d));
+        let p = pismena.get(&d.cislo).map_or(&[][..], Vec::as_slice);
+        println!("disk {}: {}  {verdikt}", d.cislo, riadok_zoznamu(Jazyk::Sk, &d, p));
     }
     Ok(())
 }
@@ -339,8 +423,13 @@ pub fn druh_media(d: &InfoDisku) -> DruhMedia {
     }
 }
 
-/// Médium v zozname okna: „SD karta 63.9 GB – Generic STORAGE DEVICE“, „USB kľúč 32.0 GB – SanDisk Ultra“.
+/// Médium bez písmena jednotky: „SD karta 63.9 GB – Generic STORAGE DEVICE“, „USB kľúč 32.0 GB – SanDisk Ultra“.
 pub fn popis_disku(j: Jazyk, d: &InfoDisku) -> String {
+    popis_s_pismenami(j, d, &[])
+}
+
+/// Médium s písmenom jednotky (ak ho Windows dal): „USB kľúč 32.0 GB (E:) – SanDisk Ultra“.
+pub fn popis_s_pismenami(j: Jazyk, d: &InfoDisku, pismena: &[char]) -> String {
     let druh = t(
         j,
         match druh_media(d) {
@@ -350,12 +439,19 @@ pub fn popis_disku(j: Jazyk, d: &InfoDisku) -> String {
             DruhMedia::Virtualny => "zapis.druh.virtualny",
         },
     );
-    format!("{druh} {} – {}", disk::velkost(d.velkost), d.model.trim())
+    let pismena = if pismena.is_empty() { String::new() } else { format!(" ({})", text_pismen(pismena)) };
+    format!("{druh} {}{pismena} – {}", disk::velkost(d.velkost), d.model.trim())
 }
 
-/// Potvrdenie pred zápisom: druh, veľkosť a meno média (na samostatnom riadku) a že sa všetko zmaže.
-pub fn potvrdenie(j: Jazyk, d: &InfoDisku) -> String {
-    ts(j, "zapis.potvrd", &[("disk", &popis_disku(j, d))])
+/// Potvrdenie pred zápisom: druh, veľkosť, písmeno a meno média (na samostatnom riadku) a že sa všetko zmaže.
+/// **H418:** pri pevnom USB disku a veľkom médiu je **na začiatku** výrazné upozornenie ([`upozornenie`]).
+pub fn potvrdenie(j: Jazyk, d: &InfoDisku, pismena: &[char]) -> String {
+    let zaklad = ts(j, "zapis.potvrd", &[("disk", &popis_s_pismenami(j, d, pismena))]);
+    match upozornenie(d) {
+        Some(Upozornenie::PevnyUsb) => format!("{}\n\n{zaklad}", t(j, "zapis.upozornenie.pevny")),
+        Some(Upozornenie::VelkeMedium) => format!("{}\n\n{zaklad}", t(j, "zapis.upozornenie.velke")),
+        None => zaklad,
+    }
 }
 
 /// **Chyba jadra jednou vetou pre človeka** (okno): známe prípady vlastnou vetou bez technických slov a pod ňou
@@ -486,6 +582,13 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Vyberte obraz (1) a potom stlačte Zapísať.",
         "Choose the image (1), then press Write.",
     ),
+    // H418: viac vhodných diskov – nič nie je predvybrané, človek vyberie sám
+    (
+        "zapis.stav.vyberte_kluc",
+        "Vyberte v seznamu (2) USB klíč nebo SD kartu, na kterou se má zapsat, a stiskněte Zapsat.",
+        "Vyberte v zozname (2) USB kľúč alebo SD kartu, na ktorú sa má zapísať, a stlačte Zapísať.",
+        "Choose in the list (2) the USB stick or SD card to write to, then press Write.",
+    ),
     (
         "zapis.stav.pripravene",
         "Připraveno – stiskněte Zapsat.",
@@ -541,7 +644,7 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "zapis.chyba.vymeneny",
-        "Klíč nebo karta se mezitím vytáhli nebo vyměnili – nic se nezapsalo. Stiskněte Obnovit a vyberte znovu.",
+        "Klíč nebo karta se mezitím vytáhly nebo vyměnily – nic se nezapsalo. Stiskněte Obnovit a vyberte znovu.",
         "Kľúč alebo karta sa medzitým vytiahli alebo vymenili – nič sa nezapísalo. Stlačte Obnoviť a vyberte znova.",
         "The stick or card was pulled out or swapped in the meantime – nothing was written. Press Refresh and choose again.",
     ),
@@ -574,6 +677,39 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Zasuňte USB klíč nebo SD kartu a stiskněte Obnovit.",
         "Zasuňte USB kľúč alebo SD kartu a stlačte Obnoviť.",
         "Insert a USB stick or SD card and press Refresh.",
+    ),
+    (
+        "zapis.chyba.vyberte_kluc",
+        "Nejdřív vyberte v seznamu (2) USB klíč nebo SD kartu, na kterou se má zapsat.",
+        "Najprv vyberte v zozname (2) USB kľúč alebo SD kartu, na ktorú sa má zapísať.",
+        "First choose in the list (2) the USB stick or SD card to write to.",
+    ),
+    // H418: systémový disk sa nedá zistiť – zlyhanie do bezpečia (nič sa neponúkne)
+    (
+        "zapis.chyba.system_neznamy",
+        "Nepodařilo se zjistit, na kterém disku je Windows – pro jistotu se nenabízí žádný disk. Zavřete program a spusťte ho znovu; když se to opakuje, restartujte počítač.",
+        "Nepodarilo sa zistiť, na ktorom disku je Windows – pre istotu sa neponúka žiadny disk. Zatvorte program a spustite ho znova; keď sa to opakuje, reštartujte počítač.",
+        "Could not find out which drive Windows is on – to be safe, no drive is offered. Close the program and start it again; if it keeps happening, restart the computer.",
+    ),
+    // H418: upozornenia v zozname (krátko) a v potvrdení pred zápisom (na začiatku)
+    ("zapis.upozornenie.pevny_kratko", "POZOR: pevný disk", "POZOR: pevný disk", "CAUTION: fixed drive"),
+    (
+        "zapis.upozornenie.velke_kratko",
+        "POZOR: víc než 256 GB",
+        "POZOR: viac ako 256 GB",
+        "CAUTION: over 256 GB",
+    ),
+    (
+        "zapis.upozornenie.pevny",
+        "⚠ POZOR: Toto je pevný USB disk, ne obyčejný klíč. Může to být externí nebo záložní disk s vašimi fotkami a dokumenty. Pokračujte jen tehdy, když víte jistě, že je to správný disk.",
+        "⚠ POZOR: Toto je pevný USB disk, nie obyčajný kľúč. Môže to byť externý alebo zálohovací disk s vašimi fotkami a dokumentmi. Pokračujte, len ak viete určite, že je to správny disk.",
+        "⚠ CAUTION: This is a fixed USB drive, not an ordinary stick. It may be an external or backup drive with your photos and documents. Continue only if you are sure it is the right drive.",
+    ),
+    (
+        "zapis.upozornenie.velke",
+        "⚠ POZOR: Tento klíč nebo karta má víc než 256 GB. Zkontrolujte, že to není disk s vašimi daty.",
+        "⚠ POZOR: Tento kľúč alebo karta má viac ako 256 GB. Skontrolujte, že to nie je disk s vašimi údajmi.",
+        "⚠ CAUTION: This stick or card is larger than 256 GB. Check that it is not a drive with your data.",
     ),
     (
         "zapis.chyba.ziadny_obraz",
@@ -712,13 +848,13 @@ mod skusky {
     fn h390_potvrdenie_menuje_disk_velkost_a_vsetko() {
         let d = info("SanDisk Ultra ", 32_000_000_000, Zbernica::Usb);
         for (j, vsetko) in [(Jazyk::Cs, "VŠECHNO"), (Jazyk::Sk, "VŠETKO"), (Jazyk::En, "EVERYTHING")] {
-            let p = potvrdenie(j, &d);
+            let p = potvrdenie(j, &d, &[]);
             assert!(p.starts_with('⚠') && p.contains(vsetko) && p.contains("ORCHIDEA OS"), "{j:?}: {p}");
             assert!(p.contains(&format!("\n\n{}\n\n", popis_disku(j, &d))), "{j:?}: {p}");
             assert!(p.contains("32.0 GB") && p.contains("SanDisk Ultra"), "{j:?}: {p}");
         }
         assert_eq!(popis_disku(Jazyk::Sk, &d), "USB kľúč 32.0 GB – SanDisk Ultra");
-        assert_eq!(potvrdenie(Jazyk::Sk, &d).lines().nth(2), Some("USB kľúč 32.0 GB – SanDisk Ultra"));
+        assert_eq!(potvrdenie(Jazyk::Sk, &d, &[]).lines().nth(2), Some("USB kľúč 32.0 GB – SanDisk Ultra"));
         assert_eq!(
             popis_disku(Jazyk::En, &info("SD Card", 64_000_000_000, Zbernica::Sd)),
             "SD card 64.0 GB – SD Card"
@@ -824,6 +960,112 @@ mod skusky {
         );
         let e = posud_kluca(&kluc(1000 * gb, Zbernica::Usb, false, false), false).unwrap_err();
         assert!(e.contains("300.0 GB") && e.contains("USB kľúče a SD karty"), "{e}");
+    }
+
+    fn disk_h418(cislo: u32, model: &str, velkost: u64, zbernica: Zbernica, vymenitelny: bool) -> InfoDisku {
+        InfoDisku { cislo, model: model.into(), velkost, zbernica, vymenitelny, systemovy: false }
+    }
+
+    /// **H418 (audit Fable):** pri viacerých vhodných diskoch nič predvybraté; jeden disk predvybratý; výber človeka
+    /// ostane po obnovení, len ak je to ten istý disk (číslo, meno, veľkosť); systémový disk nezistený = nič.
+    #[test]
+    fn h418_ponuka_diskov() {
+        let gb = 1_000_000_000;
+        let kluc = disk_h418(3, "SanDisk Ultra", 32 * gb, Zbernica::Usb, true);
+        let karta = disk_h418(5, "Generic- SD/MMC", 64 * gb, Zbernica::Usb, true);
+        let systemovy =
+            InfoDisku { systemovy: true, ..disk_h418(0, "NVMe disk", 512 * gb, Zbernica::Nvme, false) };
+        let zalohovy = disk_h418(4, "WD Elements", 2000 * gb, Zbernica::Usb, false);
+
+        // jeden vhodný disk – predvybratý (systémový a zálohovací sa neponúknu)
+        let p = ponuka(vec![systemovy.clone(), kluc.clone(), zalohovy.clone()], true, false, None);
+        assert_eq!((p.disky.len(), p.vyber, p.chyba), (1, Some(0), None));
+        assert_eq!(p.disky[0].cislo, 3);
+
+        // dva vhodné disky – nič predvybraté
+        let p = ponuka(vec![karta.clone(), systemovy.clone(), kluc.clone()], true, false, None);
+        assert_eq!(p.disky.iter().map(|d| d.cislo).collect::<Vec<_>>(), [3, 5], "v poradí čísel");
+        assert_eq!(p.vyber, None);
+
+        // človek vybral kartu – po obnovení ostane vybratá
+        let p = ponuka(vec![kluc.clone(), karta.clone()], true, false, Some(&karta));
+        assert_eq!(p.vyber, Some(1));
+        // karta vymenená za inú s tým istým číslom disku – výber neplatí
+        let ina = disk_h418(5, "Generic- SD/MMC", 128 * gb, Zbernica::Usb, true);
+        let p = ponuka(vec![kluc.clone(), ina], true, false, Some(&karta));
+        assert_eq!(p.vyber, None);
+        // vybratá karta vytiahnutá, ostal jeden kľúč – ten je predvybratý (jediný)
+        let p = ponuka(vec![kluc.clone()], true, false, Some(&karta));
+        assert_eq!(p.vyber, Some(0));
+
+        // systémový disk sa nedá zistiť – nič, s dôvodom
+        let p = ponuka(vec![kluc.clone(), karta.clone()], false, false, Some(&kluc));
+        assert_eq!((p.disky.len(), p.vyber, p.chyba), (0, None, Some("zapis.chyba.system_neznamy")));
+        for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+            assert!(t(j, "zapis.chyba.system_neznamy").contains("Windows"));
+        }
+
+        // žiadny disk
+        let p = ponuka(vec![systemovy], true, false, None);
+        assert_eq!((p.disky.len(), p.vyber, p.chyba), (0, None, None));
+    }
+
+    /// **H418:** riadok zoznamu s písmenom jednotky a upozornením; potvrdenie s výrazným upozornením na začiatku.
+    #[test]
+    fn h418_pismena_a_upozornenia() {
+        let gb = 1_000_000_000;
+        let kluc = disk_h418(3, "SanDisk Ultra ", 32 * gb, Zbernica::Usb, true);
+        assert_eq!(riadok_zoznamu(Jazyk::Sk, &kluc, &['E']), "USB kľúč 32.0 GB (E:) – SanDisk Ultra");
+        assert_eq!(riadok_zoznamu(Jazyk::Cs, &kluc, &[]), "USB klíč 32.0 GB – SanDisk Ultra");
+        assert_eq!(
+            riadok_zoznamu(Jazyk::En, &kluc, &['E', 'F']),
+            "USB stick 32.0 GB (E:, F:) – SanDisk Ultra"
+        );
+        assert_eq!(upozornenie(&kluc), None);
+        let p = potvrdenie(Jazyk::Cs, &kluc, &['E']);
+        assert!(
+            p.starts_with("⚠ VŠECHNO") && p.contains("\n\nUSB klíč 32.0 GB (E:) – SanDisk Ultra\n\n"),
+            "{p}"
+        );
+
+        // bežný „256 GB“ kľúč bez upozornenia, 512 GB s upozornením
+        let k256 = disk_h418(3, "Kingston DataTraveler", 256_060_514_304, Zbernica::Usb, true);
+        assert_eq!(upozornenie(&k256), None);
+        let k512 = disk_h418(3, "Kingston DataTraveler", 512 * gb, Zbernica::Usb, true);
+        assert_eq!(upozornenie(&k512), Some(Upozornenie::VelkeMedium));
+        let karta512 = disk_h418(6, "SDXC Card", 512 * gb, Zbernica::Sd, true);
+        assert_eq!(upozornenie(&karta512), Some(Upozornenie::VelkeMedium));
+        assert!(riadok_zoznamu(Jazyk::Sk, &k512, &['G']).ends_with("– POZOR: viac ako 256 GB"));
+        let p = potvrdenie(Jazyk::Sk, &k512, &['G']);
+        assert!(
+            p.starts_with("⚠ POZOR: Tento kľúč alebo karta má viac ako 256 GB") && p.contains("VŠETKO"),
+            "{p}"
+        );
+
+        // pevný USB disk (do 300 GB) – ponúkne sa, ale s výrazným upozornením v zozname aj v potvrdení
+        let pevny = disk_h418(4, "Samsung Portable SSD T7", 250 * gb, Zbernica::Usb, false);
+        assert!(posud_kluca(&pevny, false).is_ok());
+        assert_eq!(upozornenie(&pevny), Some(Upozornenie::PevnyUsb));
+        assert_eq!(
+            riadok_zoznamu(Jazyk::Cs, &pevny, &['F']),
+            "USB disk 250.0 GB (F:) – Samsung Portable SSD T7 – POZOR: pevný disk"
+        );
+        for (j, slovo) in
+            [(Jazyk::Cs, "pevný USB disk"), (Jazyk::Sk, "pevný USB disk"), (Jazyk::En, "fixed USB drive")]
+        {
+            let p = potvrdenie(j, &pevny, &['F']);
+            assert!(p.starts_with('⚠') && p.lines().next().unwrap().contains(slovo), "{j:?}: {p}");
+            assert!(p.contains("(F:)"), "{j:?}: {p}");
+        }
+        // virtuálny disk skúšok bez upozornenia
+        assert_eq!(upozornenie(&disk_h418(9, "Msft Virtual Disk", 2 * gb, Zbernica::Virtualna, false)), None);
+    }
+
+    /// **H418:** čeština – „klíč nebo karta se vytáhly nebo vyměnily“ (podmet v množnom čísle, ženský a neživotný rod).
+    #[test]
+    fn h418_ceska_zhoda() {
+        let v = t(Jazyk::Cs, "zapis.chyba.vymeneny");
+        assert!(v.contains("vytáhly nebo vyměnily") && !v.contains("vytáhli"), "{v}");
     }
 
     /// Chyby jadra jednou vetou: známe prípady vlastnou vetou (a podrobnosti), hlášky kľúča H371/H377 preložené.

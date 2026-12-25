@@ -168,9 +168,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.parovanie.ziadam_kod", "Žádám server o kód…", "Žiadam server o kód…", "Requesting a code…"),
     (
         "s3.parovanie.chyba",
-        "Server médií neodpovídá. Zkontrolujte, zda je zapnutý a ve stejné síti.",
-        "Server médií neodpovedá. Skontrolujte, či je zapnutý a v rovnakej sieti.",
-        "The media server is not responding. Check that it is on and on the same network.",
+        "Server médií neodpovídá. Zkontrolujte, zda je zapnutý, adresu serveru a připojení k internetu.",
+        "Server médií neodpovedá. Skontrolujte, či je zapnutý, adresu servera a pripojenie na internet.",
+        "The media server is not responding. Check that it is on, the server address and the internet connection.",
     ),
     ("s3.parovanie.znova", "OK – zkusit znovu", "OK – skúsiť znova", "OK – try again"),
     // H163: tokeny na karte sa nedajú prečítať – nie odhlásenie, nový kód sa nežiada
@@ -247,9 +247,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.adresa.nadpis", "Adresa serveru médií", "Adresa servera médií", "Media server address"),
     (
         "s3.adresa.navod",
-        "Napište adresu serveru v domácí síti, například http://192.168.1.20.",
-        "Napíšte adresu servera v domácej sieti, napríklad http://192.168.1.20.",
-        "Enter the server address on your home network, for example http://192.168.1.20.",
+        "Napište adresu serveru (v domácí síti nebo na internetu), například http://192.168.1.20.",
+        "Napíšte adresu servera (v domácej sieti alebo na internete), napríklad http://192.168.1.20.",
+        "Enter the server address (on your home network or on the internet), for example http://192.168.1.20.",
     ),
     (
         "s3.adresa.neplatna",
@@ -1708,6 +1708,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Stanice se nespustila – zkuste znovu",
         "Stanica sa nespustila – skúste znova",
         "Channel did not start – try again",
+    ),
+    // H418: stanica sa nespustila a účet Xtream má obsadené všetky spojenia (active_cons >= max_connections)
+    (
+        "iptv.ucet.obsadeny",
+        "Účet IPTV se právě používá na jiném zařízení (povoleno: {n}). Ukončete sledování jinde a zkuste znovu.",
+        "Účet IPTV sa práve používa na inom zariadení (povolené: {n}). Ukončite sledovanie inde a skúste znova.",
+        "The IPTV account is in use on another device right now (allowed: {n}). Stop watching elsewhere and try again.",
     ),
     // H202: ☰ počas vysielania – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice)
     (

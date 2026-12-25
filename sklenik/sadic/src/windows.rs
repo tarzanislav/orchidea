@@ -46,6 +46,8 @@ unsafe extern "system" {
     fn FindNextVolumeW(h: Handle, meno: *mut u16, dlzka: u32) -> i32;
     fn FindVolumeClose(h: Handle) -> i32;
     fn GetSystemWindowsDirectoryW(buf: *mut u16, dlzka: u32) -> u32;
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(koren: *const u16) -> u32;
     fn GetDiskFreeSpaceExW(
         cesta: *const u16,
         volne: *mut u64,
@@ -364,17 +366,56 @@ pub(crate) fn disky_zvazku(meno: &str) -> BTreeSet<u32> {
     otvor(meno, 0, 0).ok().and_then(|h| disky_zvazku_h(&h)).unwrap_or_default()
 }
 
-/// Disky, na ktorých je Windows (zväzok so systémovým priečinkom).
-fn systemove_disky() -> BTreeSet<u32> {
+/// Disky, na ktorých je Windows (zväzok so systémovým priečinkom); `None` = nedá sa zistiť. **H418 (audit Fable):**
+/// predtým sa pri zlyhaní dotazu na zväzok vrátila prázdna množina – za systémový by sa nepovažoval žiadny disk;
+/// teraz prázdna množina aj chyba dotazu = „nedá sa zistiť“.
+fn systemove_disky_zistene() -> Option<BTreeSet<u32>> {
     let mut buf = [0u16; 260];
     // SAFETY: buffer má uvedenú dĺžku.
     let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let priecinok = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
-    match priecinok.get(..2) {
-        Some(pismeno) => disky_zvazku(&format!(r"\\.\{pismeno}")),
-        // ak sa systémový disk nedá zistiť, za systémový sa považuje každý (nič sa neponúkne)
-        None => (0..64).collect(),
+    if n == 0 || n >= buf.len() {
+        return None;
     }
+    let priecinok = String::from_utf16_lossy(&buf[..n]);
+    let pismeno = priecinok.get(..2).filter(|p| p.ends_with(':') && p.as_bytes()[0].is_ascii_alphabetic())?;
+    let h = otvor(&format!(r"\\.\{pismeno}"), 0, 0).ok()?;
+    disky_zvazku_h(&h).filter(|d| !d.is_empty())
+}
+
+/// Disky, na ktorých je Windows; ak sa to nedá zistiť, za systémový sa považuje **každý** disk (nič sa neponúkne –
+/// zlyhanie do bezpečia).
+fn systemove_disky() -> BTreeSet<u32> {
+    systemove_disky_zistene().unwrap_or_else(|| (0..64).collect())
+}
+
+/// **H418:** dá sa zistiť, na ktorom disku je Windows? (Okno Zápisu obrazu inak nič neponúkne a povie prečo.)
+pub fn systemovy_disk_zisteny() -> bool {
+    systemove_disky_zistene().is_some()
+}
+
+/// **H418:** písmená jednotiek (`C`…`Z`) podľa čísla disku – do zoznamu okna, nech človek pozná svoj kľúč („E:“).
+/// Jednotka bez média alebo s chybou dotazu sa vynechá (zoznam je len popis; o zápise rozhodujú poistky).
+pub fn pismena_diskov() -> std::collections::BTreeMap<u32, Vec<char>> {
+    // SAFETY: obyčajné volanie bez parametrov.
+    let maska = unsafe { GetLogicalDrives() };
+    let mut out: std::collections::BTreeMap<u32, Vec<char>> = std::collections::BTreeMap::new();
+    for i in 2..26u32 {
+        if maska & (1 << i) == 0 {
+            continue;
+        }
+        let pismeno = (b'A' + i as u8) as char;
+        // len vymeniteľné a pevné jednotky (2, 3) – sieťová jednotka by mohla dlho čakať
+        let koren = siroky(&format!("{pismeno}:\\"));
+        // SAFETY: koren je reťazec ukončený nulou.
+        if !matches!(unsafe { GetDriveTypeW(koren.as_ptr()) }, 2 | 3) {
+            continue;
+        }
+        let Ok(h) = otvor(&format!(r"\\.\{pismeno}:"), 0, 0) else { continue };
+        for c in disky_zvazku_h(&h).unwrap_or_default() {
+            out.entry(c).or_default().push(pismeno);
+        }
+    }
+    out
 }
 
 /// Mená všetkých zväzkov počítača (`\\?\Volume{…}` bez koncovej lomky) – aj bez písmena.

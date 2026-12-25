@@ -532,6 +532,10 @@ const CITLIVE_KLUCE: [&str; 24] = [
     "playlist",
 ];
 
+/// **H418:** citlivé kľúče, ktorých hodnota je vždy jedno slovo (adresa, číslo) – za nimi sa ďalšie slová neskrývajú.
+/// Ostatné (`titul`, `ssid`, `heslo`, `cesta` …) môžu mať hodnotu s medzerami – skryje sa až po koniec poľa.
+const JEDNOSLOVNE_KLUCE: [&str; 6] = ["url", "server", "host", "ip", "mac", "token"];
+
 /// Prípony súborov médií – slovo s nimi je meno súboru (titul).
 const PRIPONY_MEDII: [&str; 14] = [
     ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".m3u", ".m3u8", ".mp3", ".flac", ".jpg",
@@ -567,8 +571,29 @@ pub fn cisti(r: &str) -> String {
     if v_uvodzovkach.is_some() {
         bez.push('…');
     }
-    // 2. slovo po slove
-    let slova: Vec<String> = bez.split_whitespace().map(cisti_slovo).collect();
+    // 2. slovo po slove; H418: hodnota citlivého kľúča môže mať viac slov (`titul=Môj film 2019`) – skryje sa celá
+    // až po koniec poľa (ďalšie `k=v`, oddeľovač, alebo slovo končiace čiarkou či bodkočiarkou)
+    let mut slova: Vec<String> = Vec::new();
+    let mut skryva = false;
+    for w in bez.split_whitespace() {
+        if skryva {
+            if zacina_pole(w) {
+                skryva = false;
+            } else {
+                skryva = !konci_pole(w);
+                continue;
+            }
+        }
+        if let Some(k) = citlivy_kluc(w) {
+            slova.push(format!("{k}=‹skryté›"));
+            let hodnota = w.split_once('=').map_or("", |(_, v)| v);
+            let kl = k.to_lowercase();
+            let jednoslovny = JEDNOSLOVNE_KLUCE.iter().any(|c| kl == *c || kl.ends_with(&format!("_{c}")));
+            skryva = !jednoslovny && (hodnota.is_empty() || !konci_pole(hodnota));
+            continue;
+        }
+        slova.push(cisti_slovo(w));
+    }
     let mut v = slova.join(" ");
     if v.chars().count() > NAJDLHSI_RIADOK {
         v = v.chars().take(NAJDLHSI_RIADOK - 1).collect::<String>() + "…";
@@ -576,13 +601,41 @@ pub fn cisti(r: &str) -> String {
     v
 }
 
+/// Kľúč `k=v`, ktorého hodnota sa nikdy neuloží ([`CITLIVE_KLUCE`], aj s predponou `iptv_heslo`); inak `None`.
+fn citlivy_kluc(w: &str) -> Option<&str> {
+    let (k, _) = w.split_once('=')?;
+    let kl = k.to_lowercase();
+    CITLIVE_KLUCE.iter().any(|c| kl == *c || kl.ends_with(&format!("_{c}"))).then_some(k)
+}
+
+/// **H418:** začína slovom nové pole? `k=v` s kľúčom zo znakov `a-z 0-9 _` (aj veľkých), oddeľovač (`–`, `-`,
+/// `|`, `·`, `—`) alebo poradové číslo `#12`.
+fn zacina_pole(w: &str) -> bool {
+    if matches!(w, "–" | "-" | "|" | "·" | "—") {
+        return true;
+    }
+    // poradové číslo riadku (`#12`) – technická značka, nie časť mena
+    if let Some(c) = w.strip_prefix('#')
+        && !c.is_empty()
+        && c.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    match w.split_once('=') {
+        Some((k, _)) => !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+        None => false,
+    }
+}
+
+/// **H418:** končí slovom pole? (čiarka, bodkočiarka alebo zátvorka na konci)
+fn konci_pole(w: &str) -> bool {
+    w.ends_with([',', ';', ')', ']'])
+}
+
 fn cisti_slovo(w: &str) -> String {
     // k=v s citlivým kľúčom
-    if let Some((k, _)) = w.split_once('=') {
-        let kl = k.to_lowercase();
-        if CITLIVE_KLUCE.iter().any(|c| kl == *c || kl.ends_with(&format!("_{c}"))) {
-            return format!("{k}=‹skryté›");
-        }
+    if let Some(k) = citlivy_kluc(w) {
+        return format!("{k}=‹skryté›");
     }
     let holy =
         w.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '.' | ':' | '<' | '>'));
@@ -602,14 +655,83 @@ fn cisti_slovo(w: &str) -> String {
     if je_ipv4(holy) || je_ipv6_alebo_mac(holy) {
         return "‹ip›".into();
     }
-    // hodnota k=v môže byť adresa (napr. `brana=192.168.1.1`)
+    // H418: meno hostiteľa (`iptv.example.cz`, `example.com:8080`) – prezradí poskytovateľa či server človeka
+    if je_meno_hostitela(holy) {
+        return "‹hostiteľ›".into();
+    }
+    // hodnota k=v môže byť adresa (napr. `brana=192.168.1.1`, `zdroj=tv.example.cz`)
     if let Some((k, v)) = w.split_once('=') {
         let hv = v.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '.' | '<' | '>'));
-        if hv.contains("://") || je_ipv4(hv) || je_ipv6_alebo_mac(hv) || hv.starts_with('/') {
+        if hv.contains("://")
+            || je_ipv4(hv)
+            || je_ipv6_alebo_mac(hv)
+            || hv.starts_with('/')
+            || je_meno_hostitela(hv)
+        {
             return format!("{k}=‹skryté›");
         }
     }
     w.to_string()
+}
+
+/// **H418:** bežné domény najvyššej úrovne – pri mene s **jednou** bodkou (`example.com`) je meno hostiteľom len
+/// s jednou z nich. Vynechané sú tie, ktoré sú zároveň bežnou príponou súboru v denníku (`rs`, `sh`, `py`, `md`,
+/// `so`, `zip`, `mov` …) – `domov.rs` či `SKRINKA.TXT` ostanú.
+const ZNAME_TLD: &[&str] = &[
+    "com", "net", "org", "info", "biz", "io", "tv", "me", "eu", "cz", "sk", "de", "at", "pl", "hu", "uk",
+    "fr", "it", "es", "nl", "be", "ch", "ru", "ua", "us", "ca", "co", "cc", "to", "ws", "su", "lt", "lv",
+    "ee", "ro", "bg", "hr", "si", "ba", "al", "gr", "tr", "se", "no", "dk", "fi", "ie", "pt", "lu", "li",
+    "app", "dev", "xyz", "online", "site", "top", "club", "live", "stream", "pro", "fun", "store", "shop",
+    "cloud", "tech", "space", "website", "link", "click", "host", "network", "media", "news", "world",
+    "today", "local", "lan", "home", "arpa",
+];
+
+/// **H418:** prípony súborov (a technické koncovky), ktoré pri mene s dvoma a viac bodkami **nie sú** doménou
+/// (`obraz.img.zip`, `nastavenia.txt.bak`, `libc.so.6` má číselnú koncovku a neprejde aj tak).
+const PRIPONY_SUBOROV: &[&str] = &[
+    "txt", "img", "zip", "gz", "xz", "zst", "json", "toml", "yaml", "yml", "log", "bin", "conf", "cfg",
+    "ini", "md", "rs", "so", "ko", "dtb", "dtbo", "sh", "py", "bak", "tmp", "old", "new", "csv", "xml",
+    "html", "htm", "js", "css", "svg", "ttf", "otf", "wav", "ass", "vtt", "sub", "idx", "iso", "exe", "dll",
+    "sys", "efi", "part", "lock", "pem", "crt", "der", "key", "service", "mount", "rules", "desktop", "gif",
+    "bmp", "jpeg", "webp",
+];
+
+/// **H418 – meno hostiteľa** (filter súkromia): časti oddelené bodkou, každá 1–63 znakov `a-z 0-9 -` (nie na
+/// začiatku ani konci), posledná (doména najvyššej úrovne) len písmená, 2–12 znakov (alebo `xn--…`); voliteľne port
+/// `:číslo`. **Dve a viac bodiek** (`s3.example.org`) – hostiteľ, ak koncovka nie je prípona súboru; **jedna bodka**
+/// (`example.com`) – len so známou doménou ([`ZNAME_TLD`]). Čísla verzií (`1.2.3`, `avc1.640028`, `mp4a.40.2`)
+/// a súbory (`SKRINKA.TXT`, `domov.rs`) nie sú hostiteľ – koncovka nie je písmenová alebo nie je známa.
+fn je_meno_hostitela(w: &str) -> bool {
+    // port a bodka na konci (plne kvalifikované meno) preč
+    let w = match w.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => w,
+    };
+    let w = w.strip_suffix('.').unwrap_or(w);
+    let casti: Vec<&str> = w.split('.').collect();
+    if casti.len() < 2 || w.len() > 253 {
+        return false;
+    }
+    let cast_ok = |c: &str| {
+        !c.is_empty()
+            && c.len() <= 63
+            && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !c.starts_with('-')
+            && !c.ends_with('-')
+    };
+    if !casti.iter().all(|c| cast_ok(c)) {
+        return false;
+    }
+    let tld = casti[casti.len() - 1].to_ascii_lowercase();
+    let pismenova = (2..=12).contains(&tld.len()) && tld.bytes().all(|b| b.is_ascii_alphabetic());
+    if !(pismenova || tld.starts_with("xn--")) {
+        return false;
+    }
+    if casti.len() >= 3 {
+        !PRIPONY_SUBOROV.contains(&tld.as_str())
+    } else {
+        ZNAME_TLD.contains(&tld.as_str())
+    }
 }
 
 /// IPv4 (aj s portom alebo maskou).
@@ -667,6 +789,10 @@ const DOLEZITE: &[&str] = &[
     // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
     "HLS: zvukové vydanie",
     "SIET_LINKA",
+    // H418: nastavenie (rezim=pouzivatel) nájdené až v slučke – štart sa rozhodol bez neho
+    "NASTAVENIE_NESKORO",
+    // H418: účet IPTV po stanici, ktorá sa nespustila – počty spojení (obsadený účet), bez mena a hesla
+    "IPTV_UCET",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
     "aktualizácie (H350)",
@@ -1413,6 +1539,76 @@ mod skusky {
         assert!(!cisti("CHYBA a\nb\rc").contains(['\n', '\r']));
         // dlhý riadok orezaný
         assert_eq!(cisti(&"CHYBA ".repeat(200)).chars().count(), NAJDLHSI_RIADOK);
+    }
+
+    /// **H418 (audit Fable):** mená hostiteľov preč (dve bodky, alebo jedna bodka so známou doménou, aj s portom
+    /// a v `k=v`), čísla verzií, kodeky a mená súborov ostanú.
+    #[test]
+    fn h418_mena_hostitelov() {
+        for (w, hostitel) in [
+            ("iptv.example.cz", true),
+            ("tv.poskytovatel.eu:8080", true),
+            ("example.com", true),
+            ("EXAMPLE.COM.", true),
+            ("abc.def.ghi", true),
+            ("xn--bcher-kva.de", true),
+            ("server.lan", true),
+            ("1.2.3", false),
+            ("2026.12.25", false),
+            ("avc1.640028", false),
+            ("mp4a.40.2", false),
+            ("hvc1.2.4.L153.B0", false),
+            ("91.5", false),
+            ("SKRINKA.TXT", false),
+            ("domov.rs", false),
+            ("obraz-pouzivatel.img.zip", false),
+            ("nastavenia.txt.bak", false),
+            ("libc.so.6", false),
+            ("H357", false),
+            ("napr", false),
+            ("-zly.example.com", false),
+        ] {
+            assert_eq!(je_meno_hostitela(w), hostitel, "{w}");
+        }
+        let r = cisti(
+            "IPTV: chyba siete tv.poskytovatel.eu:8080 (spojenie) zdroj=iptv.example.cz z example.com, \
+             kodeky=avc1.640028,mp4a.40.2 verzia=1.2.3 SKRINKA.TXT domov.rs t=91.5",
+        );
+        for zakazane in ["poskytovatel", "example"] {
+            assert!(!r.contains(zakazane), "„{zakazane}“ ostalo v: {r}");
+        }
+        for ostava in ["kodeky=avc1.640028,mp4a.40.2", "verzia=1.2.3", "SKRINKA.TXT", "domov.rs", "t=91.5"] {
+            assert!(r.contains(ostava), "„{ostava}“ chýba v: {r}");
+        }
+        assert!(r.contains("‹hostiteľ›") && r.contains("zdroj=‹skryté›"), "{r}");
+        // DNS: meno v úvodzovkách – filter ho skryje celé
+        let e = orchidea_siet::dns::ChybaPrekladu::Neexistuje("tajny-server.example.org".into()).to_string();
+        assert!(e.contains("„tajny-server.example.org“"), "{e}");
+        assert!(!cisti(&format!("CHYBA preklad: {e}")).contains("tajny"));
+    }
+
+    /// **H418:** hodnota citlivého kľúča s medzerami sa skryje celá až po koniec poľa (ďalšie `k=v`, oddeľovač,
+    /// čiarka či bodkočiarka); pri kľúčoch s hodnotou vždy jedným slovom (server, ip …) sa ďalšie slová neskrývajú.
+    #[test]
+    fn h418_viacslovna_hodnota() {
+        assert_eq!(
+            cisti("FILM_CHYBA titul=Môj tajný film 2019 kodek=hevc"),
+            "FILM_CHYBA titul=‹skryté› kodek=hevc"
+        );
+        assert_eq!(cisti("SIET ssid=Moja Domáca Wifi – linka=1000"), "SIET ssid=‹skryté› – linka=1000");
+        assert_eq!(cisti("S3 nazov=Leto pri mori, chyba=404"), "S3 nazov=‹skryté› chyba=404");
+        assert_eq!(cisti("S3 nazov=Leto, chyba=404"), "S3 nazov=‹skryté› chyba=404");
+        // prázdna hodnota a text za ňou
+        assert_eq!(
+            cisti("IPTV stanica= Dvojka HD rozlisenie=1920x1080"),
+            "IPTV stanica=‹skryté› rozlisenie=1920x1080"
+        );
+        // hodnota do konca riadku
+        assert_eq!(cisti("CHYBA obec=Horná Dolná Ves"), "CHYBA obec=‹skryté›");
+        assert_eq!(cisti("CHYBA titul=Tajný film #12"), "CHYBA titul=‹skryté› #12");
+        // jednoslovné kľúče: ďalšie slová ostanú (len adresy v nich sa skryjú samy)
+        assert_eq!(cisti("HTTP server=10.0.0.5 odpovedal 403"), "HTTP server=‹skryté› odpovedal 403");
+        assert_eq!(cisti("iptv_heslo=tajne heslo s medzerou kodek=hevc"), "iptv_heslo=‹skryté› kodek=hevc");
     }
 
     /// Dôležité riadky a počítadlá z nich.

@@ -2680,6 +2680,22 @@ fn uptime() -> Option<f64> {
 }
 
 /// H373: milisekundy od štartu jadra (riadky `START_FAZA`).
+/// **H418:** riadok o nastavení nájdenom až v slučke (značka `NASTAVENIE_NESKORO` – do čiernej skrinky): kedy od
+/// štartu a či sa čierna skrinka a hlásenia zapli až teraz (režim používateľa) – rozhodnutia pri štarte padli bez
+/// nastavenia.
+fn riadok_neskoreho_nastavenia(pouzivatel: bool, hore_ms: u64) -> String {
+    format!(
+        "NASTAVENIE_NESKORO po_s={:.1} rezim={} – štart sa rozhodol bez nastavenia{} (H418)",
+        hore_ms as f64 / 1000.0,
+        if pouzivatel { "pouzivatel" } else { "vyvojovy" },
+        if pouzivatel {
+            "; zber chýb a hlásenia zapnuté teraz, teplotný profil vývojový (chladnejší) do reštartu"
+        } else {
+            ""
+        }
+    )
+}
+
 fn hore_ms() -> u64 {
     (uptime().unwrap_or(0.0) * 1000.0) as u64
 }
@@ -3543,6 +3559,8 @@ pub fn spusti() {
     let mut periferie_pre_eee: Option<bool> = None;
     // R215: práca s úložiskami na pozadí – hlavná slučka (strážny časovač) nikdy nečaká na kartu ani kľúč
     let mut hladanie_nastavenia: Option<uloziska::Cakanie<Option<(String, NastavenieZariadenia)>>> = None;
+    // H418: nastavenie sa našlo až v slučke (raz za beh)
+    let mut neskore_nastavenie = false;
     let mut hladanie_nosicov: Option<uloziska::Cakanie<Vec<String>>> = None;
     let mut nosice: Option<Vec<String>> = None;
     let mut pozadie: Vec<uloziska::Cakanie<()>> = Vec::new();
@@ -4640,6 +4658,29 @@ pub fn spusti() {
                         if n.is_some() {
                             nastavenie = n;
                             nastav_zariadenie(&nastavenie);
+                            // H418 (audit Fable): nastavenie prišlo až po čakaní pri štarte (pomalý kľúč > 8 s) –
+                            // čierna skrinka a hlásenia sa pri štarte rozhodli bez neho (vypnuté); v režime
+                            // používateľa sa zapnú teraz a riadok to povie. Teplotný profil ostáva vývojový (prísnejší
+                            // – chladnejší) do reštartu
+                            if pid1
+                                && !skuska
+                                && !neskore_nastavenie
+                                && let Some((c, n)) = nastavenie.as_ref()
+                            {
+                                neskore_nastavenie = true;
+                                if n.pouzivatel {
+                                    let disk = c.trim_start_matches("/dev/").to_string();
+                                    crate::cierna_skrinka::zapni(
+                                        true,
+                                        crate::VERZIA,
+                                        &model,
+                                        Some(disk.clone()),
+                                        zaznamnik_startu.1.is_some(),
+                                    );
+                                    crate::hlasenia_von::zapni(true, Some(disk));
+                                }
+                                hlas(&riadok_neskoreho_nastavenia(n.pouzivatel, hore_ms()));
+                            }
                             // spúšťací disk je teraz známy – poradie nosičov sa zistí znova
                             nosice = None;
                             // O2 (H187): úspora USB bežala bez nastavenia – spúšťací kľúč teraz bdie
@@ -9057,6 +9098,16 @@ fn dolezite_hlasenie(zaznam: &str, najvyssia_uroven: u32) -> Option<String> {
 
 #[cfg(test)]
 mod skusky {
+    /// **H418:** nastavenie nájdené až v slučke – riadok ide do čiernej skrinky (dôležitý) a prejde filtrom celý.
+    #[test]
+    fn h418_neskore_nastavenie() {
+        let r = super::riadok_neskoreho_nastavenia(true, 12_345);
+        assert!(r.starts_with("NASTAVENIE_NESKORO po_s=12.3 rezim=pouzivatel"), "{r}");
+        assert!(crate::cierna_skrinka::je_dolezity(&r));
+        assert_eq!(crate::cierna_skrinka::cisti(&r), r);
+        assert!(!super::riadok_neskoreho_nastavenia(false, 9_000).contains("zber chýb"));
+    }
+
     /// **H236** (vlastník 12. 12.: „pri štarte čierna obrazovka namiesto textu Linuxu“): zavádzacie súbory karty
     /// (RPi `cmdline.txt`, Odroid a X96 `extlinux.conf`, X96 `x96.conf`, Tanix `allwinner/extlinux.conf`) – jadro
     /// tiché (`quiet loglevel=1`), bez kurzora a loga, konzola len sériová linka; KLÍČ to pozná (výpisy na tty1).
