@@ -7,7 +7,8 @@ use lyra_klaviatura::abc::citaj;
 use lyra_klaviatura::klavesy::Klavesnica;
 use orchidea_tv::Kluc;
 use orchidea_tv::hry::klaviatura::{
-    Klaviatura, PrikazKlaviatury, Rezim, SILA, SILA_INAK, Styl, Tvar, cierny, farba, meno, rozsah, tvar,
+    Klaviatura, PrikazKlaviatury, Rezim, RiadokUvodu, SILA, SILA_INAK, Styl, Tvar, cierny, farba, meno,
+    rozsah, tvar,
 };
 use orchidea_tv::hry::profil::Profil;
 use orchidea_tv::hry::ramec::Faza;
@@ -81,7 +82,7 @@ fn rozsah_tvary_farby_a_mena() {
 
 #[test]
 fn nota_caka_usb_klavesnicou_az_po_vysledok() {
-    let mut h = Klaviatura::nova(bezna(), oda(), Profil::PokojneTempo, 100);
+    let mut h = Klaviatura::nova(bezna(), vec![oda()], Profil::PokojneTempo, 100);
     assert_eq!(h.rezim(), Rezim::NotaCaka);
     assert_eq!(h.faza(), Faza::Uvod);
     // na úvode kláves len zaznie (voľná hra)
@@ -114,7 +115,7 @@ fn nota_caka_usb_klavesnicou_az_po_vysledok() {
 
 #[test]
 fn ovladac_vyber_jedno_tlacidlo_a_pauza() {
-    let mut h = Klaviatura::nova(bezna(), oda(), Profil::PokojneTempo, 100);
+    let mut h = Klaviatura::nova(bezna(), vec![oda()], Profil::PokojneTempo, 100);
     h.kluc(Kluc::Ok, J);
     // výber klávesu šípkami: začína na prvom tóne (e¹)
     h.kluc(Kluc::Vlavo, J);
@@ -151,7 +152,7 @@ fn ovladac_vyber_jedno_tlacidlo_a_pauza() {
 
 #[test]
 fn v_rytme_s_tikmi_az_po_vysledok() {
-    let mut h = Klaviatura::nova(bezna(), oda(), Profil::Zaklad, 100);
+    let mut h = Klaviatura::nova(bezna(), vec![oda()], Profil::Zaklad, 100);
     assert_eq!(h.rezim(), Rezim::VRytme);
     assert!(!h.potrebuje_tiky(), "na úvode čas nebeží");
     h.kluc(Kluc::Ok, J);
@@ -177,7 +178,7 @@ fn v_rytme_s_tikmi_az_po_vysledok() {
     let v = h.texty_vysledku(J);
     assert!(v[1].ends_with(&s.noty.len().to_string()), "séria cez celú skladbu: {v:?}");
     // zmeškané noty bez stlačenia: koniec príde aj tak a pochvala ostane pozitívna
-    let mut nic = Klaviatura::nova(bezna(), oda(), Profil::Expert, 120);
+    let mut nic = Klaviatura::nova(bezna(), vec![oda()], Profil::Expert, 120);
     nic.kluc(Kluc::Ok, J);
     for _ in 0..2_000 {
         nic.tik(50.0);
@@ -195,23 +196,23 @@ fn obrazovky_citatelne_pri_kazdej_velkosti_televizore_a_jazyku() {
         for vp in VelkostPisma::VSETKY {
             let stup = st(sw, sh, vp);
             let mut stavy: Vec<(&str, Klaviatura)> = Vec::new();
-            let uvod = Klaviatura::nova(stup, oda(), Profil::Zaklad, 100);
-            let mut kolo = Klaviatura::nova(stup, oda(), Profil::PokojneTempo, 100);
+            let uvod = Klaviatura::nova(stup, vec![oda()], Profil::Zaklad, 100);
+            let mut kolo = Klaviatura::nova(stup, vec![oda()], Profil::PokojneTempo, 100);
             kolo.kluc(Kluc::Ok, J);
-            let mut rytmus = Klaviatura::nova(stup, oda(), Profil::Pokrocile, 100);
+            let mut rytmus = Klaviatura::nova(stup, vec![oda()], Profil::Pokrocile, 100);
             rytmus.kluc(Kluc::Ok, J);
             rytmus.tik(10.0);
             rytmus.klaves(kod(62), true);
-            let mut vysledok = Klaviatura::nova(stup, oda(), Profil::Expert, 120);
+            let mut vysledok = Klaviatura::nova(stup, vec![oda()], Profil::Expert, 120);
             vysledok.kluc(Kluc::Ok, J);
             for _ in 0..2_000 {
                 vysledok.tik(50.0);
             }
-            let mut dazd = Klaviatura::nova(stup, oda(), Profil::Zaklad, 100);
+            let mut dazd = Klaviatura::nova(stup, vec![oda()], Profil::Zaklad, 100);
             dazd.kluc(Kluc::Ok, J);
             dazd.tik(1_200.0);
             dazd.klaves(kod(64), true);
-            let mut dazd_caka = Klaviatura::nova(stup, oda(), Profil::PokojneTempo, 100);
+            let mut dazd_caka = Klaviatura::nova(stup, vec![oda()], Profil::PokojneTempo, 100);
             dazd_caka.nastav_styl(Styl::DazdNot);
             dazd_caka.kluc(Kluc::Ok, J);
             stavy.extend([
@@ -277,7 +278,7 @@ fn obrazovky_citatelne_pri_kazdej_velkosti_televizore_a_jazyku() {
 #[test]
 fn dazd_not_pada_v_rytme_a_stoji_pri_nota_caka() {
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: J };
-    let mut h = Klaviatura::nova(bezna(), oda(), Profil::Zaklad, 100);
+    let mut h = Klaviatura::nova(bezna(), vec![oda()], Profil::Zaklad, 100);
     assert_eq!(h.styl(), Styl::DazdNot, "predvolený mimo Pokojného tempa");
     h.kluc(Kluc::Ok, J);
     let (_, y, _, vyska) = h.oblast_pohybu();
@@ -290,7 +291,7 @@ fn dazd_not_pada_v_rytme_a_stoji_pri_nota_caka() {
     let b = pasmo(&h.kresli(&v, 1.0));
     assert_ne!(a, b, "pásy sa po tiku posunú");
     // nota čaká: bez tikov sa nič nehýbe, po správnom tóne sa posunie
-    let mut c = Klaviatura::nova(bezna(), oda(), Profil::PokojneTempo, 100);
+    let mut c = Klaviatura::nova(bezna(), vec![oda()], Profil::PokojneTempo, 100);
     c.nastav_styl(Styl::DazdNot);
     c.kluc(Kluc::Ok, J);
     assert!(!c.potrebuje_tiky());
@@ -301,7 +302,7 @@ fn dazd_not_pada_v_rytme_a_stoji_pri_nota_caka() {
     c.klaves(kod(64), false);
     assert_ne!(p1, pasmo(&c.kresli(&v, 1.0)), "po správnom tóne ďalšia nota");
     // znova zachová štýl
-    let mut d = Klaviatura::nova(bezna(), oda(), Profil::Expert, 120);
+    let mut d = Klaviatura::nova(bezna(), vec![oda()], Profil::Expert, 120);
     d.nastav_styl(Styl::Majak);
     d.kluc(Kluc::Ok, J);
     for _ in 0..2_000 {
@@ -310,4 +311,51 @@ fn dazd_not_pada_v_rytme_a_stoji_pri_nota_caka() {
     assert_eq!(d.faza(), Faza::Vysledok);
     d.kluc(Kluc::Ok, J);
     assert_eq!((d.faza(), d.styl()), (Faza::Kolo, Styl::Majak));
+}
+
+#[test]
+fn uvod_vyber_skladby_profilu_stylu_a_rychlosti() {
+    let skladby: Vec<_> = lyra_klaviatura::SKLADBY.iter().map(|(_, t)| citaj(t).unwrap()).collect();
+    let mut h = Klaviatura::nova(bezna(), skladby, Profil::Zaklad, 100);
+    assert_eq!(h.riadok(), RiadokUvodu::Zacat, "OK hneď začne");
+    for _ in 0..10 {
+        h.kluc(Kluc::Hore, J);
+    }
+    assert_eq!(h.riadok(), RiadokUvodu::Skladba);
+    assert_eq!(h.nazov_skladby(), "Tichá noc");
+    assert!(h.kluc(Kluc::Vpravo, J).prekreslit);
+    assert_eq!(h.nazov_skladby(), "Óda na radosť");
+    h.kluc(Kluc::Vlavo, J);
+    h.kluc(Kluc::Vlavo, J);
+    assert_eq!(h.nazov_skladby(), "Kánon D", "dokola");
+    assert_eq!(h.text_riadku(RiadokUvodu::Skladba, J), "Skladba: Kánon D");
+    // profil: Pokojné tempo prepne štýl na Maják a rýchlosť ostane v rozsahu
+    h.kluc(Kluc::Dole, J);
+    h.kluc(Kluc::Vlavo, J);
+    assert_eq!((h.profil(), h.styl()), (Profil::PokojneTempo, Styl::Majak));
+    assert_eq!(h.text_riadku(RiadokUvodu::Profil, J), "Profil: Pokojné tempo");
+    h.kluc(Kluc::Dole, J);
+    h.kluc(Kluc::Vpravo, J);
+    assert_eq!(h.styl(), Styl::DazdNot);
+    h.kluc(Kluc::Dole, J);
+    for _ in 0..3 {
+        h.kluc(Kluc::Vlavo, J);
+    }
+    assert_eq!(h.rychlost(), 70);
+    assert_eq!(h.text_riadku(RiadokUvodu::Rychlost, J), "Rýchlosť: 70 %");
+    h.kluc(Kluc::Dole, J);
+    h.kluc(Kluc::Vpravo, J);
+    assert_eq!(h.text_riadku(RiadokUvodu::MenaTonov, J), "Mená tónov: nie");
+    // zamknutý profil sa nezmení
+    h.zamkni_profil(true);
+    for _ in 0..3 {
+        h.kluc(Kluc::Hore, J);
+    }
+    assert_eq!(h.riadok(), RiadokUvodu::Profil);
+    assert!(!h.kluc(Kluc::Vpravo, J).prekreslit);
+    assert_eq!(h.profil(), Profil::PokojneTempo);
+    // začať z ktoréhokoľvek riadku: Kánon D, nota čaká, Dážď nôt
+    h.kluc(Kluc::Ok, J);
+    assert_eq!((h.faza(), h.rezim(), h.styl()), (Faza::Kolo, Rezim::NotaCaka, Styl::DazdNot));
+    assert_eq!(h.na_rade().0, Some(78), "Kánon D začína fis²");
 }

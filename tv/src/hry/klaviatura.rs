@@ -183,12 +183,39 @@ pub fn rozsah(melodia: &[Nota]) -> (u8, u8) {
     (od, po)
 }
 
+/// Riadok úvodu (voľby pred hrou).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RiadokUvodu {
+    Skladba,
+    Profil,
+    Styl,
+    Rychlost,
+    MenaTonov,
+    Zacat,
+}
+
+impl RiadokUvodu {
+    pub const VSETKY: [RiadokUvodu; 6] = [
+        RiadokUvodu::Skladba,
+        RiadokUvodu::Profil,
+        RiadokUvodu::Styl,
+        RiadokUvodu::Rychlost,
+        RiadokUvodu::MenaTonov,
+        RiadokUvodu::Zacat,
+    ];
+}
+
 /// Obrazovka Klaviatúry.
 #[derive(Clone, Debug)]
 pub struct Klaviatura {
     stupnica: StupnicaTv,
     ramec: Ramec,
+    skladby: Vec<Skladba>,
+    vyber_skladby: usize,
     profil: Profil,
+    profil_zamknuty: bool,
+    rychlost: u8,
+    riadok: RiadokUvodu,
     rezim: Rezim,
     styl: Styl,
     jedno_tlacidlo: bool,
@@ -208,35 +235,151 @@ pub struct Klaviatura {
 }
 
 impl Klaviatura {
-    /// Hra pre skladbu; režim podľa profilu (Pokojné tempo = nota čaká). `rychlost` v percentách sa obmedzí na
-    /// rozsah profilu.
-    pub fn nova(st: StupnicaTv, skladba: Skladba, profil: Profil, rychlost: u8) -> Klaviatura {
-        let melodia = hra::melodia(&skladba.noty);
-        let (od, po) = profil.tempo_percent();
-        let rychlost = rychlost.clamp(od, po);
-        let ms_na_tik = hra::ms_na_tik(skladba.tempo, f64::from(rychlost) / 100.0);
-        let okna = if matches!(profil, Profil::Zaklad) { OknaPresnosti::ZS } else { OknaPresnosti::SS };
-        let rozsah = rozsah(&melodia);
-        Klaviatura {
+    /// Hra so zoznamom skladieb (vyberie sa na úvode); režim a štýl podľa profilu (Pokojné tempo = nota čaká
+    /// a Maják). `rychlost` v percentách sa obmedzí na rozsah profilu.
+    pub fn nova(st: StupnicaTv, skladby: Vec<Skladba>, profil: Profil, rychlost: u8) -> Klaviatura {
+        let mut skladby = skladby;
+        if skladby.is_empty() {
+            skladby.push(Skladba::default());
+        }
+        let mut h = Klaviatura {
             stupnica: st,
             ramec: Ramec::novy(st),
+            skladba: skladby[0].clone(),
+            skladby,
+            vyber_skladby: 0,
             profil,
-            rezim: if profil.nota_caka() { Rezim::NotaCaka } else { Rezim::VRytme },
+            profil_zamknuty: false,
+            rychlost,
+            riadok: RiadokUvodu::Zacat,
+            rezim: Rezim::NotaCaka,
             styl: if profil.nota_caka() { Styl::Majak } else { Styl::DazdNot },
             jedno_tlacidlo: false,
             mena_tonov: true,
-            nota_caka: NotaCaka::nova(&melodia, false),
-            rytmus: HraVRytme::nova(&melodia, ms_na_tik, okna, 0.0),
-            vyber: melodia.first().map_or(60, |n| n.nota),
-            melodia,
-            ms_na_tik,
-            skladba,
-            rozsah,
+            melodia: Vec::new(),
+            ms_na_tik: 1.0,
+            rozsah: (60, 84),
             klavesnica: Klavesnica::default(),
             stlacene: BTreeSet::new(),
+            vyber: 60,
             drzana_ovladacom: None,
+            nota_caka: NotaCaka::nova(&[], false),
+            rytmus: HraVRytme::nova(&[], 1.0, OknaPresnosti::ZS, 0.0),
             cas_ms: 0.0,
             posledny_zasah: None,
+        };
+        h.priprav();
+        h
+    }
+
+    /// Pripraví hru podľa volieb úvodu (skladba, profil, rýchlosť).
+    fn priprav(&mut self) {
+        self.skladba = self.skladby[self.vyber_skladby.min(self.skladby.len() - 1)].clone();
+        self.melodia = hra::melodia(&self.skladba.noty);
+        let (od, po) = self.profil.tempo_percent();
+        self.rychlost = self.rychlost.clamp(od, po);
+        self.ms_na_tik = hra::ms_na_tik(self.skladba.tempo, f64::from(self.rychlost) / 100.0);
+        let okna = if matches!(self.profil, Profil::Zaklad) { OknaPresnosti::ZS } else { OknaPresnosti::SS };
+        self.rezim = if self.profil.nota_caka() { Rezim::NotaCaka } else { Rezim::VRytme };
+        self.nota_caka = NotaCaka::nova(&self.melodia, false);
+        self.rytmus = HraVRytme::nova(&self.melodia, self.ms_na_tik, okna, 0.0);
+        self.rozsah = rozsah(&self.melodia);
+        self.vyber = self.melodia.first().map_or(60, |n| n.nota);
+        self.stlacene.clear();
+        self.drzana_ovladacom = None;
+        self.cas_ms = 0.0;
+        self.posledny_zasah = None;
+    }
+
+    /// Učiteľ alebo rodič zamkol profil (riadok profilu sa nedá meniť).
+    pub fn zamkni_profil(&mut self, zamknuty: bool) {
+        self.profil_zamknuty = zamknuty;
+    }
+
+    pub fn profil(&self) -> Profil {
+        self.profil
+    }
+
+    pub fn rychlost(&self) -> u8 {
+        self.rychlost
+    }
+
+    pub fn riadok(&self) -> RiadokUvodu {
+        self.riadok
+    }
+
+    /// Názov vybranej skladby.
+    pub fn nazov_skladby(&self) -> &str {
+        &self.skladby[self.vyber_skladby].nazov
+    }
+
+    /// Text riadku úvodu.
+    pub fn text_riadku(&self, r: RiadokUvodu, j: Jazyk) -> String {
+        match r {
+            RiadokUvodu::Skladba => {
+                texty::text(j, "hry.klaviatura.skladba").replace("{nazov}", self.nazov_skladby())
+            }
+            RiadokUvodu::Profil => texty::text(j, "hry.klaviatura.profil")
+                .replace("{profil}", texty::text(j, self.profil.kluc_textu())),
+            RiadokUvodu::Styl => texty::text(j, "hry.klaviatura.styl").replace(
+                "{styl}",
+                texty::text(
+                    j,
+                    match self.styl {
+                        Styl::Majak => "hry.klaviatura.styl_majak",
+                        Styl::DazdNot => "hry.klaviatura.styl_dazd",
+                    },
+                ),
+            ),
+            RiadokUvodu::Rychlost => texty::text(j, "hry.klaviatura.rychlost").replace(
+                "{p}",
+                &self
+                    .rychlost
+                    .clamp(self.profil.tempo_percent().0, self.profil.tempo_percent().1)
+                    .to_string(),
+            ),
+            RiadokUvodu::MenaTonov => texty::text(j, "hry.klaviatura.mena")
+                .replace("{ano}", texty::text(j, if self.mena_tonov { "hry.ano" } else { "hry.nie" })),
+            RiadokUvodu::Zacat => texty::text(j, "hry.klaviatura.zacat").to_string(),
+        }
+    }
+
+    /// Zmena hodnoty riadku úvodu šípkou (`vpravo` = ďalšia).
+    fn zmen(&mut self, vpravo: bool) -> bool {
+        let krok = |i: usize, n: usize| if vpravo { (i + 1) % n } else { (i + n - 1) % n };
+        match self.riadok {
+            RiadokUvodu::Skladba => {
+                let n = self.skladby.len();
+                self.vyber_skladby = krok(self.vyber_skladby, n);
+                n > 1
+            }
+            RiadokUvodu::Profil if !self.profil_zamknuty => {
+                let v = Profil::VSETKY;
+                let i = v.iter().position(|&p| p == self.profil).unwrap_or(1);
+                self.profil = v[krok(i, v.len())];
+                self.styl = if self.profil.nota_caka() { Styl::Majak } else { Styl::DazdNot };
+                let (od, po) = self.profil.tempo_percent();
+                self.rychlost = self.rychlost.clamp(od, po);
+                true
+            }
+            RiadokUvodu::Styl => {
+                self.styl = if self.styl == Styl::Majak { Styl::DazdNot } else { Styl::Majak };
+                true
+            }
+            RiadokUvodu::Rychlost => {
+                let (od, po) = self.profil.tempo_percent();
+                let nova =
+                    if vpravo { self.rychlost.saturating_add(10) } else { self.rychlost.saturating_sub(10) };
+                let nova = nova.clamp(od, po);
+                let zmena = nova != self.rychlost;
+                self.rychlost = nova;
+                zmena
+            }
+            RiadokUvodu::MenaTonov => {
+                self.mena_tonov = !self.mena_tonov;
+                true
+            }
+            RiadokUvodu::Profil | RiadokUvodu::Zacat => false,
         }
     }
 
@@ -397,17 +540,20 @@ impl Klaviatura {
             Odozva::Pohyb | Odozva::Pokracuj => o.prekreslit = true,
             Odozva::Nic => {}
             Odozva::Hra(k) => match (self.ramec.faza(), k) {
-                (Faza::Uvod, Kluc::Ok) => {
+                (Faza::Uvod, Kluc::Ok) | (Faza::Vysledok, Kluc::Ok) => {
+                    // začať (z ktoréhokoľvek riadku úvodu) alebo znova s tými istými voľbami
+                    self.priprav();
                     self.zacni();
                     o.prekreslit = true;
                 }
-                (Faza::Vysledok, Kluc::Ok) => {
-                    // znova
-                    *self = Klaviatura::nova(self.stupnica, self.skladba.clone(), self.profil, 100)
-                        .s_nastaveniami(self.jedno_tlacidlo, self.mena_tonov, self.styl);
-                    self.zacni();
-                    o.prekreslit = true;
+                (Faza::Uvod, Kluc::Hore | Kluc::Dole) => {
+                    let v = RiadokUvodu::VSETKY;
+                    let i = v.iter().position(|&r| r == self.riadok).unwrap_or(0);
+                    let nove = if k == Kluc::Hore { i.saturating_sub(1) } else { (i + 1).min(v.len() - 1) };
+                    o.prekreslit = nove != i;
+                    self.riadok = v[nove];
                 }
+                (Faza::Uvod, Kluc::Vlavo | Kluc::Vpravo) => o.prekreslit = self.zmen(k == Kluc::Vpravo),
                 (Faza::Kolo, Kluc::Vlavo | Kluc::Vpravo) => {
                     let (od, po) = self.rozsah;
                     self.vyber = if k == Kluc::Vlavo {
@@ -434,13 +580,6 @@ impl Klaviatura {
             },
         }
         o
-    }
-
-    fn s_nastaveniami(mut self, jedno_tlacidlo: bool, mena_tonov: bool, styl: Styl) -> Klaviatura {
-        self.jedno_tlacidlo = jedno_tlacidlo;
-        self.mena_tonov = mena_tonov;
-        self.styl = styl;
-        self
     }
 
     /// Tik času (ms) počas hry v rytme: zmeškané noty, posun Majáku, koniec skladby.
@@ -540,18 +679,36 @@ impl Klaviatura {
             Faza::Uvod => {
                 let nadpis = skrat(&k, texty::text(j, "hry.klaviatura.nazov"), sirka, st.nadpis);
                 k.text(&nadpis, x, zakladna(y, st.nadpis), st.nadpis, text);
-                y += rozstup_riadkov(st.nadpis) + r(16.0);
-                for veta in orchidea_vzhlad::prvky_tv::zalom(
+                y += rozstup_riadkov(st.nadpis) + r(8.0);
+                // voľby: riadky s rámikom zamerania; pravidlá nad nimi, ak sa zmestia
+                let v_riadku = rozstup_riadkov(st.text) + r(16.0);
+                let v_volieb = RiadokUvodu::VSETKY.len() as f32 * v_riadku;
+                let pravidla = orchidea_vzhlad::prvky_tv::zalom(
                     &k,
                     texty::text(j, "hry.klaviatura.pravidla"),
                     sirka,
-                    st.text,
-                ) {
-                    if y + rozstup_riadkov(st.text) > dole {
+                    st.popis,
+                );
+                if y + pravidla.len() as f32 * rozstup_riadkov(st.popis) + r(16.0) + v_volieb <= dole {
+                    for veta in &pravidla {
+                        k.text(veta, x, zakladna(y, st.popis), st.popis, druhy);
+                        y += rozstup_riadkov(st.popis);
+                    }
+                    y += r(16.0);
+                }
+                for riadok in RiadokUvodu::VSETKY {
+                    if y + v_riadku > dole + r(16.0) {
                         break;
                     }
-                    k.text(&veta, x, zakladna(y, st.text), st.text, druhy);
-                    y += rozstup_riadkov(st.text);
+                    let zamerany = riadok == self.riadok;
+                    let zamknuty = riadok == RiadokUvodu::Profil && self.profil_zamknuty;
+                    if zamerany {
+                        k.ram(x, y, sirka, v_riadku - r(8.0), r(10.0), r(3.0), t.akcent_v_texte);
+                    }
+                    let s = skrat(&k, &self.text_riadku(riadok, j), sirka - r(48.0), st.text);
+                    let farba = if zamerany && !zamknuty { text } else { druhy };
+                    k.text(&s, x + r(24.0), zakladna(y + r(4.0), st.text), st.text, farba);
+                    y += v_riadku;
                 }
             }
             Faza::Vysledok => {
