@@ -6947,6 +6947,23 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     odlozeny = Some(dalsi);
                 }
             }
+            // H458: hľadanie je staré, keď už čaká novšie (písalo sa ďalej) – preskočiť; knižnica by jeho výsledok aj
+            // tak zahodila (čaká na novší filter) a server by zdržal novšie hľadanie
+            let je_hladanie =
+                |p: &PrikazS3| matches!(p, PrikazS3::Polozky(f) if f.hladaj.is_some() && f.kurzor.is_none());
+            if je_hladanie(&p)
+                && let Ok(dalsi) = rx.try_recv()
+            {
+                if je_hladanie(&dalsi) {
+                    odlozeny = Some(dalsi);
+                    continue;
+                }
+                if !z_fronty && matches!(dalsi, PrikazS3::Obrazok { .. }) {
+                    obrazky.push_back(dalsi);
+                } else {
+                    odlozeny = Some(dalsi);
+                }
+            }
             if let PrikazS3::Parovanie { meno } = &p {
                 v.parovanie(meno, &rx, &mut odlozeny);
             } else if let PrikazS3::Prepoj(skupina) = &p {
@@ -11211,8 +11228,10 @@ pub(crate) fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
 /// H99: najviac kópií plagátov knižnice čakajúcej na overenie (≈ dve obrazovky kariet).
 const NAJVIAC_PLAGATOV_OVERENIA: usize = 64;
 
-/// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“).
-const PAUZA_HLADANIA: Duration = Duration::from_millis(600);
+/// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“). **H458:** 0,4 s – pauza
+/// počíta aj písmená z klávesnice na obrazovke a pohyb po nej (predtým len znaky USB klávesnice a číslice), kratšia
+/// pauza tak neposiela hľadanie počas písania a výsledky prídu skôr.
+const PAUZA_HLADANIA: Duration = Duration::from_millis(400);
 
 /// R434: relácia S3 – obrazovky C a príkazy pre vlákno S3. Každý krok vráti, čo nakresliť, príkazy pre vlákno a
 /// riadky do záznamu (bez adries a tokenov).
@@ -12989,6 +13008,15 @@ impl RelaciaS3 {
             return v;
         }
         let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz | Kluc::Cislica(_)) && self.pise_text();
+        // H458 (vlastník 25. 12. na 02: „v hľadaní, keď klikám na písmenká, niečo strašne zdržiava písanie“): aj
+        // písmeno z klávesnice na obrazovke (OK na klávese) čaká na pauzu v písaní – predtým išlo hľadanie na server
+        // pri každom písmene (a výsledky každého prekresľovali obrazovku počas písania)
+        let text_pred = match &self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) if kn.zalozka() == orchidea_tv::s3::Zalozka::Hladat => {
+                Some(kn.hladany_text().to_string())
+            }
+            _ => None,
+        };
         let a = match &mut self.obrazovka {
             // Späť bez obrazovky (čaká sa na server) zavrie
             ObrazovkaS3::Ziadna if k == Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
@@ -13090,6 +13118,18 @@ impl RelaciaS3 {
                 return v;
             }
         };
+        // H458: text hľadania sa zmenil (aj OK na klávese klávesnice na obrazovke) – hľadanie až po pauze v písaní
+        let zmena_textu = text_pred
+            .is_some_and(|t| matches!(&self.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.hladany_text() != t));
+        let pauza = pauza || zmena_textu;
+        // H458: pohyb po klávesnici na obrazovke je písanie (cesta k ďalšiemu písmenu) – čakajúce hľadanie sa odloží;
+        // bez časovača navyše (termín len posunie, keď hľadanie čaká)
+        if matches!(k, Kluc::Hore | Kluc::Dole | Kluc::Vlavo | Kluc::Vpravo)
+            && let Some((_, termin)) = self.hladanie.as_mut()
+            && matches!(&self.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.klavesnica_vidno())
+        {
+            *termin = Instant::now() + PAUZA_HLADANIA;
+        }
         // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel; H70 (vlastník 7. 12. 21:01
         // na 02: „aby sa dalo šípkou doľava presunúť späť do ľavého menu“): aj v Hľadať – z prvého stĺpca klávesnice
         // alebo zo záložiek (pri písaní sa ◀ inak nikam nepohne)
@@ -13108,11 +13148,13 @@ impl RelaciaS3 {
                 // časti platia len do ďalšej udalosti – hneď do kroku; prázdne = celá oblasť
                 let casti = if c.is_empty() { vec![oblast] } else { c.to_vec() };
                 self.ziadosti(&mut v, pauza);
-                // nová strana knižnice (iná záložka, hľadanie) mení mriežku mimo častí – celé kreslenie
-                let strana = self.hladanie.is_some()
-                    || v.prikazy
-                        .iter()
-                        .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
+                // nová strana knižnice (iná záložka) mení mriežku mimo častí – celé kreslenie. H458: čakajúce
+                // hľadanie (pauza v písaní) nie – písmeno mení len pole (a mriežku, keď výsledky zmizli – je
+                // v častiach knižnice); predtým každý kláves počas pauzy (aj pohyb po klávesnici) kreslil celú obrazovku
+                let strana = v
+                    .prikazy
+                    .iter()
+                    .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
                 // H71: posun radov (oblasť cez celú obrazovku) – rovno celé kreslenie: výrez celej obrazovky by sa
                 // nakreslil a pri inom obsahu pod pásom menu zahodil (na 02 tak dvakrát celé kreslenie)
                 let cela = casti.iter().any(|c| c.x <= 0.0 && c.y <= 0.0 && c.w >= 1920.0 && c.h >= 1080.0);
@@ -15289,6 +15331,7 @@ fn citaj_jeden(p: &Path) -> Option<u64> {
 mod skusky {
     use super::*;
     mod domov_tv; // H440: plagát Domova TV – prehrať hneď
+    mod hladanie; // H458: knižnica a hľadanie – pauza v písaní
 
     fn docasny(meno: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("s3-{meno}-{}", std::process::id()));
@@ -19091,100 +19134,6 @@ mod skusky {
         r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
         assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
-    }
-
-    #[test]
-    fn relacia_kniznica_a_hladanie() {
-        use orchidea_tv::Kluc;
-        use orchidea_tv::s3::{UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice, Zalozka};
-        let st = stupnica();
-        let (mut r, _) = RelaciaS3::nova(st, 1.0);
-        let domov = lyra_s3::typy::rozober_domov(
-            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
-                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
-        )
-        .unwrap();
-        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        // ◀ na domove → bočný panel (H190: Ponuka na karte = Obľúbené); ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
-        let v = r.kluc(Kluc::Vlavo);
-        assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(r.menu.v_menu() && v.prikazy.is_empty());
-        // H57: pohyb v menu = len pás menu
-        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::KresliMenu);
-        let v = r.kluc(Kluc::Ok);
-        assert!(!r.menu.v_menu());
-        assert_eq!(v.krok, KrokS3::Kresli);
-        // (H42: plagáty domova, ktoré ešte neprišli, sa zrušia – prázdny zoznam; H95: najprv žánre pre filtre)
-        let f = match v.prikazy.as_slice() {
-            [PrikazS3::Zanre, PrikazS3::Polozky(f), PrikazS3::Obrazky { ziadosti, .. }]
-                if ziadosti.is_empty() =>
-            {
-                f.clone()
-            }
-            x => panic!("{x:?}"),
-        };
-        assert_eq!(f.druh.as_deref(), Some("movie"));
-        assert!(!r.pise_text() && r.najblizsi_termin().is_none());
-        // strana prišla → plagáty
-        let strana = lyra_s3::typy::rozober_stranu(
-            br#"{"items":[{"id":"k1","kind":"movie","title":"K","images":{"poster":"/i/k1"}}],"next_cursor":null}"#,
-        )
-        .unwrap();
-        let v = r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
-        assert!(
-            v.prikazy.iter().any(
-                |p| matches!(p, PrikazS3::Obrazky { ziadosti, .. } if ziadosti.iter().any(|z| z.id == "k1"))
-            ),
-            "{:?}",
-            v.prikazy
-        );
-        // OK na karte → detail nad knižnicou; Späť → knižnica; Späť → domov servera (relácia ostáva)
-        // zameranie začína na záložkách – dole do mriežky
-        r.kluc(Kluc::Dole);
-        // H117: detail hneď zo súhrnu karty knižnice, server ho doplní
-        let v = r.kluc(Kluc::Ok);
-        assert!(v.prikazy.contains(&PrikazS3::Polozka("k1".into())), "{:?}", v.prikazy);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
-        let d = lyra_s3::typy::rozober_detail(br#"{"id":"k1","kind":"movie","title":"K"}"#).unwrap();
-        assert_eq!(r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d)))).krok, KrokS3::Kresli);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)) && r.spat.len() == 2);
-        // (H42: knižnica znova vypýta plagát, ktorý ešte nemá – zoznam pre službu plagátov)
-        let v = r.kluc(Kluc::Spat);
-        assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(v.prikazy.iter().all(|p| matches!(p, PrikazS3::Obrazky { .. })), "{:?}", v.prikazy);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // 13. 12.: Späť z mriežky ide do ľavého menu na časť knižnice, Späť v menu na Domov S3
-        for _ in 0..3 {
-            if matches!(r.obrazovka, ObrazovkaS3::Domov(_)) {
-                break;
-            }
-            // H57-3: na záložky len oblasť, zatvorenie knižnice celé
-            assert!(matches!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli | KrokS3::KresliOblast { .. }));
-        }
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty());
-        // hľadanie: písanie čaká na pauzu 0,6 s, potom jedna žiadosť s posledným textom
-        r.otvor(
-            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Hladat))),
-            &mut VysledokS3::nic(),
-        );
-        assert!(r.pise_text());
-        r.ziadosti(&mut VysledokS3::nic(), false);
-        for c in ['m', 'a', 't'] {
-            let v = r.kluc(Kluc::Znak(c));
-            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "{:?}", v.prikazy);
-        }
-        let t = r.najblizsi_termin().expect("čakajúce hľadanie");
-        assert!(r.termin(t - Duration::from_millis(1)).prikazy.is_empty());
-        let v = r.termin(t);
-        match v.prikazy.as_slice() {
-            [PrikazS3::Polozky(f)] => assert_eq!(f.hladaj.as_deref(), Some("mat")),
-            x => panic!("{x:?}"),
-        }
-        assert!(r.najblizsi_termin().is_none());
-        // Domov zavrie celú reláciu
-        let v = r.kluc(Kluc::Domov);
-        assert_eq!(v.krok, KrokS3::Zavriet);
-        assert!(r.spat.is_empty() && !r.kresli_sa());
     }
 
     fn suhrn(nazov: &str) -> lyra_s3::SuhrnPolozky {
@@ -27228,31 +27177,6 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Nic);
         let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
         assert!(det.oblubene());
-    }
-
-    /// **H209 d10:** Hľadať – Enter (OK na poli) po písaní z USB klávesnice pošle čakajúcu žiadosť hneď, nie až po
-    /// pauze písania.
-    #[test]
-    fn h209_hladat_enter_posle_hned() {
-        use orchidea_tv::Kluc;
-        use orchidea_tv::s3::Zalozka;
-        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
-        r.otvor(
-            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(stupnica(), Zalozka::Hladat))),
-            &mut VysledokS3::nic(),
-        );
-        for c in ['m', 'a', 't'] {
-            let v = r.kluc(Kluc::Znak(c));
-            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))));
-        }
-        assert!(r.najblizsi_termin().is_some(), "čaká na pauzu");
-        let v = r.kluc(Kluc::Ok);
-        let f = v.prikazy.iter().find_map(|p| match p {
-            PrikazS3::Polozky(f) => Some(f.hladaj.clone()),
-            _ => None,
-        });
-        assert_eq!(f, Some(Some("mat".to_string())), "{:?}", v.prikazy);
-        assert!(r.najblizsi_termin().is_none());
     }
 
     /// **H207 (vlastník 10. 12. 18:40):** krajina pôvodu – porovnanie kódov ISO 3166-1 (meno aj kód), štatistika

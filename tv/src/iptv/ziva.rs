@@ -1415,12 +1415,12 @@ impl ZivaTv {
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, s_menu: bool, oblast: Option<&[Obdlznik]>) {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         if let Some(z) = &self.hladanie {
-            *k = z.kresli(v, k.mierka);
+            z.kresli_namiesto(k, v, oblast);
             return;
         }
         // H120: hľadanie vo Filmoch alebo Seriáloch – klávesnica knižnice
         if let Some(z) = self.vod.as_ref().and_then(|kn| kn.hladanie()) {
-            *k = z.kresli(v, k.mierka);
+            z.kresli_namiesto(k, v, oblast);
             return;
         }
         // stĺpec v jazyku obrazovky (texty Obľúbené, Všetky, Výsledky a nadpis)
