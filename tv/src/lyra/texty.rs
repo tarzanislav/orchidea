@@ -103,6 +103,28 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "OK – pauza · šípky – ďalšia skladba · Späť – zastaviť",
         "OK – pause · arrows – next track · Back – stop",
     ),
+    // H433 – okno merača (ladenie, hlasitosť; mínus a čísla dopĺňa kód)
+    (
+        "lyra.napoveda.merac",
+        "OK – další pohled · Zpět – zavřít",
+        "OK – ďalší pohľad · Späť – zavrieť",
+        "OK – next view · Back – close",
+    ),
+    ("lyra.merac.ladenie", "Ladění: {hz} Hz", "Ladenie: {hz} Hz", "Tuning: {hz} Hz"),
+    ("lyra.merac.ladenie_priblizne", "Ladění: ≈ {hz} Hz", "Ladenie: ≈ {hz} Hz", "Tuning: ≈ {hz} Hz"),
+    ("lyra.merac.ladenie_neurcene", "Ladění: nelze určit", "Ladenie: nedá sa určiť", "Tuning: cannot tell"),
+    ("lyra.merac.ladenie_meria", "Ladění: měřím…", "Ladenie: meriam…", "Tuning: measuring…"),
+    ("lyra.merac.po_prevode", "po převodu {hz} Hz", "po prevode {hz} Hz", "after conversion {hz} Hz"),
+    (
+        "lyra.merac.hlasitost",
+        "Hlasitost S: {lufs} LUFS",
+        "Hlasitosť S: {lufs} LUFS",
+        "Loudness S: {lufs} LUFS",
+    ),
+    ("lyra.merac.hlasitost_meria", "Hlasitost S: měřím…", "Hlasitosť S: meriam…", "Loudness S: measuring…"),
+    ("lyra.merac.integrovana", "I {lufs} LUFS", "I {lufs} LUFS", "I {lufs} LUFS"),
+    ("lyra.merac.spicka", "špička {db} dBTP", "špička {db} dBTP", "peak {db} dBTP"),
+    ("lyra.merac.zisk", "zisk {db} dB", "zisk {db} dB", "gain {db} dB"),
     // poradie zameranej položky v zozname a fotky na celej obrazovke
     ("lyra.poradie", "{i} / {n}", "{i} / {n}", "{i} / {n}"),
     // fotka na celej obrazovke
@@ -278,7 +300,12 @@ mod skusky {
     /// Každý kľúč `lyra.…` napísaný v kóde aplikácie je v katalógu a každý kľúč katalógu sa v kóde používa.
     #[test]
     fn kazdy_kluc_z_kodu_lyry_je_v_katalogu() {
-        let zdroje = [include_str!("media.rs"), include_str!("fotka.rs"), include_str!("hudba.rs")];
+        let zdroje = [
+            include_str!("media.rs"),
+            include_str!("fotka.rs"),
+            include_str!("hudba.rs"),
+            include_str!("merac.rs"),
+        ];
         let mut pouzite = std::collections::BTreeSet::new();
         for z in zdroje {
             for cast in z.split('"').skip(1).step_by(2) {

@@ -19,5 +19,8 @@ orchidea-media.workspace = true
 orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
 
+[dev-dependencies]
+lyra-ladenie.workspace = true
+
 [lints]
 workspace = true

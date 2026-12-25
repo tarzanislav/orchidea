@@ -247,6 +247,7 @@ version = "0.1.0"
 name = "orchidea-tv"
 version = "0.1.0"
 dependencies = [
+ "lyra-ladenie",
  "lyra-s3",
  "orchidea-formaty",
  "orchidea-lokalizacia",
