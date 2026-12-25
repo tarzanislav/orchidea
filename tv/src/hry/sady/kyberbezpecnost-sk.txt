@@ -1,0 +1,84 @@
+# Kyberbezpečnosť – Odhaľ podvod
+# Vstavaná sada ORCHIDEA (vlastný text). Firmy a mená sú vymyslené. Obsah skontroluje vlastník (učiteľ).
+
+? Prišiel e-mail od „Banky Bobor“: „Do 24 hodín potvrďte heslo, inak vám zablokujeme účet.“ Čo urobíš?
+- Kliknem na odkaz a heslo potvrdím
++ Nekliknem, e-mail zmažem a poviem to dospelému
+- Pošlem heslo odpoveďou na e-mail
+- Prepošlem e-mail kamarátom
+! Banka nikdy nežiada heslo e-mailom. Naliehanie „do 24 hodín“ je typický znak podvodu.
+
+? Ktorá adresa odosielateľa je podozrivá, keď píše „Kuriér Strela“?
++ info@kurier-strela.podpora-balik.xyz
+- info@kurierstrela.sk
+- podpora@kurierstrela.sk
+! Podvodníci skrývajú cudziu doménu za známe slová. Rozhoduje koniec adresy za posledným „@“ a bodkou.
+
+? V SMS je správa: „Váš balík čaká, zaplaťte 1 € za doručenie“ a odkaz. Čo je správne?
+- Zaplatím, je to len 1 €
++ Na odkaz nekliknem, balík si overím priamo u obchodu
+- Pošlem číslo karty v SMS
+! Malá suma má zlákať k zadaniu údajov karty. Stav zásielky si over v aplikácii alebo na stránke obchodu, ktorú poznáš.
+
+? Príloha e-mailu sa volá „faktura.pdf.exe“. Je to v poriadku?
+= nepravda
+! Koncovka .exe znamená program. Dvojitá koncovka má oklamať, že ide o dokument.
+
+? Ktoré heslo je najbezpečnejšie?
+- 12345678
+- Jano2012
++ slon-tulipán-vlak-oblak
+- Heslo123!
+! Dlhá veta z náhodných slov sa ťažko uhádne a ľahko zapamätá. Dĺžka je dôležitejšia než zložité znaky.
+
+? Môžeš mať jedno heslo na všetky stránky, ak je dlhé?
+= nepravda
+! Keď jednu stránku napadnú, skúsia to isté heslo aj inde. Každá stránka má mať iné heslo – pomôže správca hesiel.
+
+? Čo je dvojfaktorové overenie?
++ Okrem hesla treba aj kód z telefónu alebo kľúča
+- Heslo napíšem dvakrát
+- Dve rôzne heslá na jednom papieri
+! Druhý krok overenia ochráni účet, aj keď niekto heslo zistí.
+
+? Treba heslo meniť každý mesiac, aj keď nikto nič nezistil?
+= nepravda
+! Podľa súčasných odporúčaní (NIST SP 800-63B) sa heslo mení vtedy, keď hrozí, že ho niekto pozná – inak radšej jedno dlhé a jedinečné.
+
+? Chceš zverejniť fotku z dovolenky. Na čo si dáš pozor?
++ Aby na nej nebola adresa, poloha domu ani doklady
+- Aby bola čo najväčšia
+- Aby ju videl každý na internete
+! Fotka môže prezradiť, kde bývaš a že nie ste doma. Polohu vo fotke sa oplatí vypnúť.
+
+? Kamarát ťa prosí o heslo k tvojmu účtu na chvíľu. Čo urobíš?
+- Dám mu ho, veď je to kamarát
++ Heslo nedám nikomu, ani kamarátovi
+- Napíšem mu ho do správy a potom zmažem
+! Heslo je ako kľúč od bytu – patrí len tebe. Zdieľanie sa ľahko zneužije, aj nechtiac.
+
+? Na stránke svieti: „Vyhrali ste telefón! Zadajte údaje karty na poštovné.“ Je to výhra?
+= nepravda
+! Súťaž, do ktorej si sa neprihlásil, a žiadosť o údaje karty sú znaky podvodu.
+
+? Na počítači sa objaví: „Súbory sú zašifrované, zaplaťte výkupné.“ Čo pomáha najviac vopred?
++ Pravidelná záloha súborov na disk mimo počítača
+- Silnejší monitor
+- Vypnúť aktualizácie
+! Pri vydieračskom programe (ransomvér) zachráni súbory záloha. Aktualizácie a antivírus riziko zmenšia.
+
+? Prečo inštalovať aktualizácie systému a programov?
++ Opravujú chyby, cez ktoré by sa dal napadnúť počítač
+- Aby počítač vyzeral inak
+- Nie je to potrebné
+! Útočníci zneužívajú známe chyby. Aktualizácia ich zatvorí.
+
+? Niekto ti v skupine opakovane posiela urážlivé správy. Čo je dobré urobiť?
++ Uložiť si dôkazy, zablokovať ho a povedať to dospelému
+- Odpísať ešte horšie
+- Nikomu nič nehovoriť
+! Pri kyberšikane pomôže dôverný dospelý – rodič, učiteľ. Dôkazy (snímky správ) sa hodia pri riešení.
+
+? Môžeš na svoj web voľne dať cudziu fotku z internetu?
+= nepravda
+! Fotky majú autora a chráni ich autorské právo. Použi vlastné fotky alebo také, ktoré autor dovolil.

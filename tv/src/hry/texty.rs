@@ -39,6 +39,8 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "OK – play again · Back – leave",
     ),
     ("hry.kviz.body", "Body: {body}", "Body: {body}", "Score: {body}"),
+    ("hry.kviz.pravda", "Pravda", "Pravda", "True"),
+    ("hry.kviz.nepravda", "Nepravda", "Nepravda", "False"),
     ("hry.kviz.spravne", "Správně: {n} z {spolu}", "Správne: {n} z {spolu}", "Correct: {n} of {spolu}"),
     ("hry.kviz.pochvala3", "Výborně!", "Výborne!", "Excellent!"),
     ("hry.kviz.pochvala2", "Velmi dobře!", "Veľmi dobre!", "Very good!"),
@@ -48,6 +50,14 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Dobrý začátek – zkus to znovu!",
         "Dobrý začiatok – skús to znova!",
         "A good start – try again!",
+    ),
+    // kvíz zo sady otázok (vstavanej alebo učiteľa)
+    ("hry.sada.bez_nazvu", "Kvíz", "Kvíz", "Quiz"),
+    (
+        "hry.sada.pravidla",
+        "Přečti si otázku a vyber správnou odpověď šipkami a OK, nebo číslicí. Po každé odpovědi uvidíš vysvětlení.",
+        "Prečítaj si otázku a vyber správnu odpoveď šípkami a OK, alebo číslicou. Po každej odpovedi uvidíš vysvetlenie.",
+        "Read the question and choose the right answer with the arrows and OK, or with a digit. After each answer you will see why.",
     ),
     // Rýchlopočty (H436, kap. 2.4)
     ("hry.rychlopocty.nazov", "Rychlopočty", "Rýchlopočty", "Quick maths"),
@@ -149,6 +159,8 @@ mod skusky {
             include_str!("klaviatura.rs"),
             include_str!("kviz.rs"),
             include_str!("rychlopocty.rs"),
+            include_str!("obsah.rs"),
+            include_str!("kviz_sady.rs"),
         ];
         for (k, ..) in KATALOG {
             assert!(zdroje.iter().any(|z| z.contains(&format!("\"{k}\""))), "kľúč {k} sa v kóde nepoužíva");

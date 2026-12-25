@@ -245,8 +245,8 @@ impl Rychlopocty {
     ) -> Rychlopocty {
         let kviz = Kviz::novy(
             st,
-            "hry.rychlopocty.nazov",
-            "hry.rychlopocty.pravidla",
+            texty::text(j, "hry.rychlopocty.nazov").to_string(),
+            texty::text(j, "hry.rychlopocty.pravidla").to_string(),
             ulohy(profil, semienko, PRIKLADOV, j),
             profil,
             CAS_PRIKLADU_MS,

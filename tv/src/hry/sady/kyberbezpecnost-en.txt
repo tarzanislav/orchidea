@@ -1,0 +1,84 @@
+# Cyber safety – Spot the scam
+# Built-in ORCHIDEA set (own text). Companies and names are made up. Content to be checked by the owner (teacher).
+
+? An e-mail from “Beaver Bank” says: “Confirm your password within 24 hours or we will block your account.” What do you do?
+- Click the link and confirm the password
++ Not click, delete the e-mail and tell an adult
+- Send the password in a reply
+- Forward the e-mail to friends
+! A bank never asks for a password by e-mail. Pressure like “within 24 hours” is a typical sign of a scam.
+
+? Which sender address is suspicious when it claims to be “Arrow Couriers”?
++ info@arrow-couriers.parcel-help.xyz
+- info@arrowcouriers.com
+- support@arrowcouriers.com
+! Scammers hide a foreign domain behind familiar words. What counts is the end of the address after the last “@” and dot.
+
+? A text message says: “Your parcel is waiting, pay €1 for delivery” with a link. What is right?
+- Pay, it is only €1
++ Not click the link and check the parcel with the shop directly
+- Send the card number by text
+! The small amount is bait to get your card details. Check the parcel in the app or on the shop's website you know.
+
+? An e-mail attachment is called “invoice.pdf.exe”. Is that all right?
+= false
+! The .exe ending means a program. The double ending is meant to look like a document.
+
+? Which password is the safest?
+- 12345678
+- John2012
++ elephant-tulip-train-cloud
+- Password123!
+! A long phrase of random words is hard to guess and easy to remember. Length matters more than odd characters.
+
+? Can you use one password for every site if it is long?
+= false
+! When one site is breached, the same password is tried elsewhere. Every site should have its own password – a password manager helps.
+
+? What is two-factor authentication?
++ Besides the password you also need a code from your phone or a key
+- Typing the password twice
+- Two different passwords on one piece of paper
+! The second step protects the account even if someone learns the password.
+
+? Should you change your password every month even if nothing happened?
+= false
+! Current guidance (NIST SP 800-63B) says change it when it may be known to someone – otherwise keep one long, unique password.
+
+? You want to post a holiday photo. What do you watch out for?
++ That it shows no address, location of your home or documents
+- That it is as big as possible
+- That everyone on the internet can see it
+! A photo can reveal where you live and that you are away. Turning off location in photos is worth it.
+
+? A friend asks for your account password just for a moment. What do you do?
+- Give it, they are a friend
++ Not give my password to anyone, not even a friend
+- Send it in a message and delete it later
+! A password is like a house key – it belongs only to you. Sharing is easily misused, even by accident.
+
+? A page says: “You won a phone! Enter your card details for postage.” Is it a prize?
+= false
+! A contest you never entered and a request for card details are signs of a scam.
+
+? A message appears: “Your files are encrypted, pay a ransom.” What helps most beforehand?
++ Regular backups of files on a drive outside the computer
+- A bigger monitor
+- Turning off updates
+! With ransomware, a backup saves your files. Updates and antivirus lower the risk.
+
+? Why install system and program updates?
++ They fix flaws that could be used to attack the computer
+- To make the computer look different
+- It is not needed
+! Attackers use known flaws. An update closes them.
+
+? Someone keeps sending you insulting messages in a group. What is good to do?
++ Save the evidence, block them and tell an adult
+- Reply with something worse
+- Tell nobody
+! With cyberbullying, an adult you trust helps – a parent or teacher. Evidence (screenshots) helps to sort it out.
+
+? Can you freely put someone else's photo from the internet on your website?
+= false
+! Photos have an author and are protected by copyright. Use your own photos or ones the author allows.

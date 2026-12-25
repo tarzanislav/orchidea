@@ -14,6 +14,8 @@
 pub mod casovac;
 pub mod klaviatura;
 pub mod kviz;
+pub mod kviz_sady;
+pub mod obsah;
 pub mod profil;
 pub mod ramec;
 pub mod rychlopocty;

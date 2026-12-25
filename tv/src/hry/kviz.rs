@@ -32,6 +32,24 @@ pub struct Uloha {
     pub preco: String,
 }
 
+/// Rozloženie úlohy na obrazovke.
+struct RozlozenieUlohy {
+    rez_z: Rez,
+    zadanie: Vec<String>,
+    rez_o: Rez,
+    /// riadky každej viditeľnej odpovede
+    odpovede: Vec<Vec<String>>,
+    /// indexy viditeľných odpovedí
+    viditelne: Vec<usize>,
+    stlpce: usize,
+    vysky_radov: Vec<f32>,
+    preco: Vec<String>,
+    spolu: f32,
+    /// medzera medzi radmi odpovedí a pod zadaním (tesné rozloženie má menšie)
+    medzera: f32,
+    medzera_zad: f32,
+}
+
 /// Odozva kvízu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct OdozvaKvizu {
@@ -55,8 +73,8 @@ pub struct Kviz {
     stupnica: StupnicaTv,
     ramec: Ramec,
     profil: Profil,
-    nazov_kluc: &'static str,
-    pravidla_kluc: &'static str,
+    nazov: String,
+    pravidla: String,
     ulohy: Vec<Uloha>,
     poradie: usize,
     zamerana: usize,
@@ -68,11 +86,12 @@ pub struct Kviz {
 }
 
 impl Kviz {
-    /// Kvíz hry s menom a pravidlami (kľúče textov), úlohami a časom kola (ms pri normálnom čase).
+    /// Kvíz hry s menom a pravidlami (hotové texty – vstavaná hra alebo sada učiteľa), úlohami a časom kola
+    /// (ms pri normálnom čase).
     pub fn novy(
         st: StupnicaTv,
-        nazov_kluc: &'static str,
-        pravidla_kluc: &'static str,
+        nazov: String,
+        pravidla: String,
         ulohy: Vec<Uloha>,
         profil: Profil,
         cas_kola_ms: u32,
@@ -82,8 +101,8 @@ impl Kviz {
             stupnica: st,
             ramec: Ramec::novy(st),
             profil,
-            nazov_kluc,
-            pravidla_kluc,
+            nazov,
+            pravidla,
             ulohy,
             poradie: 0,
             zamerana: 0,
@@ -121,6 +140,29 @@ impl Kviz {
         self.ramec.faza() == Faza::Kolo && !self.ramec.v_pauze() && self.casovac.bezi()
     }
 
+    /// Stĺpce odpovedí: 2 × 2 pri štyroch krátkych odpovediach, inak pod sebou (dlhé odpovede sa neorežú).
+    pub fn stlpce(&self) -> usize {
+        let Some(u) = self.uloha() else { return 1 };
+        if u.moznosti.len() != 4 {
+            return 1;
+        }
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let sirka = st.sirka_plochy - 2.0 * st.okraj_x();
+        let w_odp = (sirka - r(24.0)) / 2.0;
+        // miesto pre tvar a písmeno vľavo (ako pri kreslení), rezerva na ✓
+        let miesto = w_odp
+            - r(24.0)
+            - 2.0 * r(26.0)
+            - r(16.0)
+            - k.sirka("D", st.text)
+            - r(16.0)
+            - r(24.0)
+            - k.sirka(" ✓", st.text);
+        if u.moznosti.iter().all(|m| k.sirka(m, st.text) <= miesto) { 2 } else { 1 }
+    }
+
     fn nove_kolo(&mut self) {
         self.zamerana = 0;
         self.zvolena = None;
@@ -149,7 +191,7 @@ impl Kviz {
     pub fn kluc(&mut self, k: Kluc, j: Jazyk) -> OdozvaKvizu {
         let mut o = OdozvaKvizu::default();
         let n = self.uloha().map_or(0, |u| u.moznosti.len());
-        let stlpce = if n == 4 { 2 } else { 1 };
+        let stlpce = self.stlpce();
         match self.ramec.kluc(k, j) {
             Odozva::Skonci => o.odchod = true,
             Odozva::Pauza => {
@@ -273,7 +315,7 @@ impl Kviz {
             _ => texty::text(j, self.profil.kluc_textu()).to_string(),
         };
         let w_vpravo = k.sirka(&vpravo, st.popis) + r(32.0);
-        let nazov = skrat(&k, texty::text(j, self.nazov_kluc), sirka - w_vpravo, st.text);
+        let nazov = skrat(&k, &self.nazov, sirka - w_vpravo, st.text);
         k.text(&nazov, x, zakladna(y, st.text), st.text, text);
         k.text_vpravo(&vpravo, x + sirka, zakladna(y, st.text), st.popis, druhy);
         y += rozstup_riadkov(st.text) + r(16.0);
@@ -289,7 +331,7 @@ impl Kviz {
         y += r(24.0);
         match faza {
             Faza::Uvod => {
-                for riadok in zalom(&k, texty::text(j, self.pravidla_kluc), sirka, st.text) {
+                for riadok in zalom(&k, &self.pravidla, sirka, st.text) {
                     if y + rozstup_riadkov(st.text) > dole {
                         break;
                     }
@@ -346,8 +388,152 @@ impl Kviz {
         k
     }
 
+    /// Rozloženie úlohy: najväčšie písmo, pri ktorom sa celá úloha zmestí bez orezania. Postupne: zadanie titul →
+    /// nadpis → text; odpovede dva riadky → jeden; pri vyhodnotení len správna a zvolená odpoveď; odpovede menším
+    /// rezom (popis). Keď nič nestačí, posledná (najmenšia) možnosť s „…“.
+    fn rozloz(&self, k: &Kreslic, u: &Uloha, vyska: f32) -> RozlozenieUlohy {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let sirka = st.sirka_plochy - 2.0 * st.okraj_x();
+        let vyhodnotenie = self.ramec.faza() == Faza::Vyhodnotenie;
+        let stlpce = self.stlpce();
+        let medzera = r(24.0);
+        let w_odp = (sirka - (stlpce as f32 - 1.0) * medzera) / stlpce as f32;
+        let znacka = |i: usize| {
+            if vyhodnotenie && i == u.spravna {
+                " ✓"
+            } else if vyhodnotenie && self.zvolena == Some(i) {
+                " ✗"
+            } else {
+                ""
+            }
+        };
+        let riadky = |t: &str, w: f32, rez: Rez, n: usize| -> (Vec<String>, bool) {
+            let mut v = zalom(k, t, w, rez);
+            let orez = v.len() > n;
+            if orez {
+                v.truncate(n);
+                if let Some(p) = v.last_mut() {
+                    *p = skrat(k, &format!("{p}…"), w, rez);
+                }
+            }
+            (v, orez)
+        };
+        let vsetky: Vec<usize> = (0..u.moznosti.len()).collect();
+        let len_dolezite: Vec<usize> =
+            vsetky.iter().copied().filter(|&i| i == u.spravna || self.zvolena == Some(i)).collect();
+        let mut kandidati: Vec<(Rez, usize, Rez, usize, Vec<usize>)> = Vec::new();
+        for (rez_z, n_z) in [(st.titul, 2usize), (st.nadpis, 3), (st.text, 4)] {
+            for (rez_o, n_o) in [(st.text, 2usize), (st.text, 1)] {
+                kandidati.push((rez_z, n_z, rez_o, n_o, vsetky.clone()));
+            }
+        }
+        if vyhodnotenie {
+            for (rez_z, n_z) in [(st.text, 4usize), (st.text, 6)] {
+                kandidati.push((rez_z, n_z, st.text, 2, len_dolezite.clone()));
+            }
+        }
+        for n_o in [2usize, 1] {
+            kandidati.push((
+                st.text,
+                6,
+                st.popis,
+                n_o,
+                if vyhodnotenie { len_dolezite.clone() } else { vsetky.clone() },
+            ));
+        }
+        if vyhodnotenie {
+            // najväčšie písmo na malom televízore: pri vyhodnotení stačí správna odpoveď a vysvetlenie
+            for n_o in [2usize, 1] {
+                kandidati.push((st.text, 6, st.popis, n_o, vec![u.spravna]));
+            }
+        }
+        // tesné okraje (veľké písmo na malom televízore): posledné štyri kandidáty ešte raz bez vzduchu
+        let tesne_od = kandidati.len();
+        let tesne: Vec<_> = kandidati[kandidati.len().saturating_sub(4)..].to_vec();
+        kandidati.extend(tesne);
+        let mut posledne = None;
+        for (c, (rez_z, n_z, rez_o, n_o, viditelne)) in kandidati.into_iter().enumerate() {
+            let tesny = c >= tesne_od;
+            let (pad, medzera, medzera_zad) =
+                if tesny { (r(8.0), r(8.0), r(8.0)) } else { (r(28.0), medzera, r(24.0)) };
+            let (zadanie, orez_z) = riadky(&u.zadanie, sirka, rez_z, n_z);
+            let stl = if viditelne.len() == u.moznosti.len() { stlpce } else { 1 };
+            let w = if stl == stlpce { w_odp } else { sirka };
+            let rr = r(26.0).min(rozstup_riadkov(rez_o) * 0.3);
+            let w_textu = w - r(24.0) - 2.0 * rr - r(16.0) - k.sirka("D", rez_o) - r(16.0) - r(24.0);
+            let mut orez = orez_z;
+            let odpovede: Vec<Vec<String>> = viditelne
+                .iter()
+                .map(|&i| {
+                    let (v, o) = riadky(&format!("{}{}", u.moznosti[i], znacka(i)), w_textu, rez_o, n_o);
+                    orez |= o;
+                    v
+                })
+                .collect();
+            let rady = viditelne.len().div_ceil(stl);
+            let vysky_radov: Vec<f32> = (0..rady)
+                .map(|rad| {
+                    let n =
+                        (0..stl).filter_map(|c| odpovede.get(rad * stl + c)).map(Vec::len).max().unwrap_or(1);
+                    n as f32 * rozstup_riadkov(rez_o) + pad
+                })
+                .collect();
+            let (preco, orez_p) = if vyhodnotenie && !u.preco.is_empty() {
+                riadky(&u.preco, sirka, st.text, 3)
+            } else {
+                (Vec::new(), false)
+            };
+            orez |= orez_p;
+            let spolu = zadanie.len() as f32 * rozstup_riadkov(rez_z)
+                + medzera_zad
+                + vysky_radov.iter().sum::<f32>()
+                + (rady as f32 - 1.0).max(0.0) * medzera
+                + if preco.is_empty() {
+                    0.0
+                } else {
+                    medzera_zad + preco.len() as f32 * rozstup_riadkov(st.text)
+                };
+            let roz = RozlozenieUlohy {
+                rez_z,
+                zadanie,
+                rez_o,
+                odpovede,
+                viditelne,
+                stlpce: stl,
+                vysky_radov,
+                preco,
+                spolu,
+                medzera,
+                medzera_zad,
+            };
+            if !orez && spolu <= vyska {
+                return roz;
+            }
+            posledne = Some(roz);
+        }
+        // posledná záchrana: skrátiť vysvetlenie a zadanie tak, aby sa zmestili (riadok končí „…“)
+        let mut roz = posledne.expect("aspoň jedna možnosť rozloženia");
+        let skrat_riadky = |v: &mut Vec<String>, rez: Rez| {
+            v.pop();
+            if let Some(p) = v.last_mut() {
+                *p = skrat(k, &format!("{p}…"), sirka, rez);
+            }
+        };
+        while roz.spolu > vyska && (roz.preco.len() > 1 || roz.zadanie.len() > 1) {
+            if roz.preco.len() > 1 {
+                skrat_riadky(&mut roz.preco, st.text);
+                roz.spolu -= rozstup_riadkov(st.text);
+            } else {
+                skrat_riadky(&mut roz.zadanie, roz.rez_z);
+                roz.spolu -= rozstup_riadkov(roz.rez_z);
+            }
+        }
+        roz
+    }
+
     fn kresli_ulohu(&self, k: &mut Kreslic, v: &Vzhlad, u: &Uloha, hore: f32, dole: f32) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let pozadie = zmiesaj(0x000000, t.okolie, 120);
         let text = zmiesaj(pozadie, 0xFFFFFF, 225);
@@ -355,93 +541,77 @@ impl Kviz {
         let x = st.okraj_x();
         let sirka = st.sirka_plochy - 2.0 * x;
         let vyhodnotenie = self.ramec.faza() == Faza::Vyhodnotenie;
-        // zadanie veľkým písmom (najviac dva riadky); celý blok úlohy v strede voľnej výšky
-        let rez_zad = st.titul;
-        let riadky_zad: Vec<String> = zalom(k, &u.zadanie, sirka, rez_zad).into_iter().take(2).collect();
-        let n_odp = u.moznosti.len();
-        let rady_odp = n_odp.div_ceil(if n_odp == 4 { 2 } else { 1 });
-        let blok = riadky_zad.len() as f32 * rozstup_riadkov(rez_zad)
-            + r(24.0)
-            + rady_odp as f32 * r(140.0)
-            + (rady_odp as f32 - 1.0) * r(24.0)
-            + if vyhodnotenie && !u.preco.is_empty() {
-                r(16.0) + 2.0 * rozstup_riadkov(st.text)
-            } else {
-                0.0
-            };
-        let mut y = hore + ((dole - hore - blok) / 2.0).max(0.0);
-        for riadok in riadky_zad {
-            k.text_v_strede(&riadok, x, sirka, y + HORE * rez_zad.velkost, rez_zad, text);
-            y += rozstup_riadkov(rez_zad);
+        let roz = self.rozloz(k, u, dole - hore);
+        // blok v strede voľnej výšky; rady odpovedí môžu byť vyššie (do 140 bodov), ak je miesto
+        let navyse = ((dole - hore - roz.spolu) / roz.vysky_radov.len().max(1) as f32)
+            .clamp(0.0, (r(140.0) - roz.vysky_radov.iter().cloned().fold(0.0, f32::max)).max(0.0));
+        let spolu = roz.spolu + navyse * roz.vysky_radov.len() as f32;
+        let mut y = hore + ((dole - hore - spolu) / 2.0).max(0.0);
+        for riadok in &roz.zadanie {
+            k.text_v_strede(riadok, x, sirka, y + HORE * roz.rez_z.velkost, roz.rez_z, text);
+            y += rozstup_riadkov(roz.rez_z);
         }
-        y += r(24.0);
-        // vysvetlenie pri vyhodnotení (pod odpoveďami) – rezervovať miesto
-        let preco: Vec<String> = if vyhodnotenie && !u.preco.is_empty() {
-            zalom(k, &u.preco, sirka, st.text).into_iter().take(2).collect()
-        } else {
-            Vec::new()
-        };
-        let v_preco =
-            preco.len() as f32 * rozstup_riadkov(st.text) + if preco.is_empty() { 0.0 } else { r(16.0) };
-        // odpovede: 2 × 2, alebo pod sebou pri 3 a menej
-        let n = u.moznosti.len();
-        let stlpce = if n == 4 { 2 } else { 1 };
-        let rady = n.div_ceil(stlpce);
-        let medzera = r(24.0);
-        let v_odp = ((dole - v_preco - y - (rady as f32 - 1.0) * medzera) / rady as f32).min(r(140.0));
-        let w_odp = (sirka - (stlpce as f32 - 1.0) * medzera) / stlpce as f32;
+        y += roz.medzera_zad;
+        let medzera = roz.medzera;
+        let stl = roz.stlpce;
+        let w_odp = (sirka - (stl as f32 - 1.0) * medzera) / stl as f32;
         let tvary = [
             super::klaviatura::Tvar::Kruh,
             super::klaviatura::Tvar::Trojuholnik,
             super::klaviatura::Tvar::Stvorec,
             super::klaviatura::Tvar::Kosostvorec,
         ];
-        for (i, m) in u.moznosti.iter().enumerate() {
-            let (sx, sy) = (i % stlpce, i / stlpce);
+        let rez_o = roz.rez_o;
+        let rr = r(26.0).min(rozstup_riadkov(rez_o) * 0.3);
+        for (poradie, &i) in roz.viditelne.iter().enumerate() {
+            let (sx, rad) = (poradie % stl, poradie / stl);
+            let v_radu = roz.vysky_radov[rad] + navyse;
             let xo = x + sx as f32 * (w_odp + medzera);
-            let yo = y + sy as f32 * (v_odp + medzera);
+            let yo = y + (0..rad).map(|q| roz.vysky_radov[q] + navyse + medzera).sum::<f32>();
             let spravna = vyhodnotenie && i == u.spravna;
-            let zla = vyhodnotenie && self.zvolena == Some(i) && i != u.spravna;
             let plocha =
                 if spravna { zmiesaj(pozadie, t.uspech, 70) } else { zmiesaj(pozadie, 0xFFFFFF, 22) };
-            k.obdlznik(xo, yo, w_odp, v_odp, r(14.0), plocha);
+            k.obdlznik(xo, yo, w_odp, v_radu, r(14.0), plocha);
             if (!vyhodnotenie && i == self.zamerana) || spravna {
                 k.ram(
                     xo,
                     yo,
                     w_odp,
-                    v_odp,
+                    v_radu,
                     r(14.0),
                     r(4.0),
                     if spravna { t.uspech } else { t.akcent_v_texte },
                 );
             }
-            // písmeno a tvar vľavo
-            let rr = (v_odp * 0.22).min(r(26.0));
+            let riadky = &roz.odpovede[poradie];
+            let v_textu = riadky.len() as f32 * rozstup_riadkov(rez_o);
+            let y_textu = yo + (v_radu - v_textu) / 2.0;
             let xt = xo + r(24.0) + rr;
-            super::klaviatura::kresli_tvar(k, tvary[i % 4], xt, yo + v_odp / 2.0, rr, druhy);
-            let pismeno = PISMENA[i % 4];
+            super::klaviatura::kresli_tvar(
+                k,
+                tvary[i % 4],
+                xt,
+                y_textu + rozstup_riadkov(rez_o) / 2.0,
+                rr,
+                druhy,
+            );
             let zx = xt + rr + r(16.0);
-            let zak = yo + (v_odp - (HORE - DOLE) * st.text.velkost) / 2.0 + HORE * st.text.velkost;
-            let zx = k.text(pismeno, zx, zak, st.text, druhy) + r(16.0);
-            let znacka = if spravna {
-                " ✓"
-            } else if zla {
-                " ✗"
-            } else {
-                ""
-            };
-            let s = skrat(k, &format!("{m}{znacka}"), xo + w_odp - r(24.0) - zx, st.text);
-            k.text(&s, zx, zak, st.text, text);
+            let zak = y_textu + HORE * rez_o.velkost;
+            let zx = k.text(PISMENA[i % 4], zx, zak, rez_o, druhy) + r(16.0);
+            for (n, riadok) in riadky.iter().enumerate() {
+                k.text(riadok, zx, zak + n as f32 * rozstup_riadkov(rez_o), rez_o, text);
+            }
         }
-        if !preco.is_empty() {
-            let mut yp = y + rady as f32 * v_odp + (rady as f32 - 1.0) * medzera + r(16.0);
-            for riadok in &preco {
+        if !roz.preco.is_empty() {
+            let mut yp = y
+                + roz.vysky_radov.iter().map(|h| h + navyse).sum::<f32>()
+                + (roz.vysky_radov.len() as f32 - 1.0) * medzera
+                + roz.medzera_zad;
+            for riadok in &roz.preco {
                 k.text(riadok, x, yp + HORE * st.text.velkost, st.text, druhy);
                 yp += rozstup_riadkov(st.text);
             }
         }
-        let _ = j;
     }
 
     pub fn kresli_pauzu(&self, v: &Vzhlad, mierka: f32) -> Option<Kreslic> {
