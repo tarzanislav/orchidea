@@ -1,8 +1,8 @@
 # R278: karta ORCHIDEA OS s hybridným obrazom v JEDNOM súbore ZIP (vlastník 29. 11. 2026, 18:02 – „aby som kartu
-# napálil jedným razom“). Zoberie obraz karty z posledného úspešného behu karty na main (sklenik-rpi) a hybridný
-# obraz z posledného úspešného behu hybridu (hybrid-debian13-arm64), na prvý oddiel dá HYBRID.TXT a všetko zabalí
-# do artefaktu „sklenik-rpi-hybrid“:
-#   sklenik-rpi.img                   – obraz karty (Zapisovač ho zapíše a overí)
+# napálil jedným razom“). Zoberie obraz karty z posledného úspešného behu karty na main (orchidea-obraz; staršie
+# behy sklenik-rpi) a hybridný obraz z posledného úspešného behu hybridu (orchidea-hybrid-debian13-arm64; staršie
+# hybrid-debian13-arm64), na prvý oddiel dá HYBRID.TXT a všetko zabalí do artefaktu „orchidea-obraz-hybrid“:
+#   orchidea-obraz.img                – obraz karty (Zapisovač ho zapíše a overí)
 #   HYBRID/debian13-arm64.sqfs        – Zapisovač ho po zápise skopíruje na nový druhý oddiel ORCHIDEA (R274, R278)
 #   HYBRID/balicky-verzie.txt         – verzie balíkov Debianu v obraze
 # Pred nahraním to isté urobí kód Zapisovača na riedkom disku 64 GB (sklenik-sadic, karta_s_hybridom_zo_zip)
@@ -57,10 +57,15 @@ jobs:
           karta=$(posledny sklenik.yml)
           hybrid=$(posledny hybrid.yml)
           test -n "$karta" && test -n "$hybrid"
-          gh run download "$karta" -R "$GITHUB_REPOSITORY" -n sklenik-rpi -D stiahnute/karta
-          gh run download "$hybrid" -R "$GITHUB_REPOSITORY" -n hybrid-debian13-arm64 -D stiahnute/hybrid
+          # A H442 (25. 12. 2026): nové mená artefaktov; behy spred premenovania majú staré (sklenik-rpi, hybrid-debian13-arm64)
+          gh run download "$karta" -R "$GITHUB_REPOSITORY" -n orchidea-obraz -D stiahnute/karta \
+            || gh run download "$karta" -R "$GITHUB_REPOSITORY" -n sklenik-rpi -D stiahnute/karta
+          gh run download "$hybrid" -R "$GITHUB_REPOSITORY" -n orchidea-hybrid-debian13-arm64 -D stiahnute/hybrid \
+            || gh run download "$hybrid" -R "$GITHUB_REPOSITORY" -n hybrid-debian13-arm64 -D stiahnute/hybrid
           mkdir -p vystup/HYBRID
-          mv "$(find stiahnute/karta -name sklenik-rpi.img | head -1)" vystup/sklenik-rpi.img
+          img="$(find stiahnute/karta \( -name orchidea-obraz.img -o -name sklenik-rpi.img \) | head -1)"
+          test -n "$img" || { echo "::error::v artefakte karty nie je obraz .img"; exit 1; }
+          mv "$img" vystup/orchidea-obraz.img
           mv "$(find stiahnute/hybrid -name 'hybrid-debian13-arm64.sqfs' | head -1)" vystup/HYBRID/debian13-arm64.sqfs
           v=$(find stiahnute/hybrid -name balicky-verzie.txt | head -1)
           [ -n "$v" ] && mv "$v" vystup/HYBRID/balicky-verzie.txt
@@ -75,13 +80,13 @@ jobs:
           if [ -n "$PROGRAM" ]; then
             printf '# R278 – karta s hybridom: KLÍČ po štarte spustí tento program v hybride (obrazovku prevezme Weston)\nprogram=%s\n' \
               "$PROGRAM" > HYBRID.TXT
-            mcopy -o -i vystup/sklenik-rpi.img@@$((8192 * 512)) HYBRID.TXT ::HYBRID.TXT
+            mcopy -o -i vystup/orchidea-obraz.img@@$((8192 * 512)) HYBRID.TXT ::HYBRID.TXT
             echo "- HYBRID.TXT: program=$PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          mdir -i vystup/sklenik-rpi.img@@$((8192 * 512)) :: | tail -3
+          mdir -i vystup/orchidea-obraz.img@@$((8192 * 512)) :: | tail -3
           ls -la vystup vystup/HYBRID
       - name: Zabalenie ako artefakt CI (ZIP) – rovnaké mená, aké uvidí Zapisovač
-        run: cd vystup && zip -q -1 -r ../karta-hybrid.zip sklenik-rpi.img HYBRID && ls -la ../karta-hybrid.zip
+        run: cd vystup && zip -q -1 -r ../karta-hybrid.zip orchidea-obraz.img HYBRID && ls -la ../karta-hybrid.zip
       - name: Kód Zapisovača na riedkom disku 64 GB + nezávislá kontrola
         run: |
           rustup toolchain install
@@ -89,9 +94,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         id: nahranie
         with:
-          name: sklenik-rpi-hybrid
+          name: orchidea-obraz-hybrid
           path: |
-            vystup/sklenik-rpi.img
+            vystup/orchidea-obraz.img
             vystup/HYBRID/
           retention-days: 7
           compression-level: 1
@@ -104,4 +109,4 @@ jobs:
             sleep 15
           done
           unzip -l artefakt.zip | tee -a "$GITHUB_STEP_SUMMARY"
-          bash nastroje/kontrola_karty_hybrid.sh "$PWD/artefakt.zip" vystup/HYBRID "artefakt sklenik-rpi-hybrid z GitHubu"
+          bash nastroje/kontrola_karty_hybrid.sh "$PWD/artefakt.zip" vystup/HYBRID "artefakt orchidea-obraz-hybrid z GitHubu"

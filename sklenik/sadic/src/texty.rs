@@ -1342,11 +1342,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "jadro.zachovat.ostala",
         "Záloha dat staré karty zůstala na PC: {kde} – kartu zapište znovu (Zapisovač zálohu použije sám; příkaz: \
-         sadic zapis <obraz> <disk> zachovat-z={kde2})",
+         orchidea-zapisovac zapis <obraz> <disk> zachovat-z={kde2})",
         "Záloha údajov starej karty ostala na PC: {kde} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: \
-         sadic zapis <obraz> <disk> zachovat-z={kde2})",
+         orchidea-zapisovac zapis <obraz> <disk> zachovat-z={kde2})",
         "The old card's data backup stayed on the PC: {kde} – write the card again (the Writer uses the backup by \
-         itself; command: sadic zapis <image> <drive> zachovat-z={kde2})",
+         itself; command: orchidea-zapisovac zapis <image> <drive> zachovat-z={kde2})",
     ),
     (
         "jadro.zachovat.appdata",

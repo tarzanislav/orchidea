@@ -333,13 +333,16 @@ fn polozky_hybridu(p: &Path) -> Result<Vec<crate::zip::Polozka>, String> {
         .collect())
 }
 
-/// Najnovší ZIP karty s hybridom medzi `miesta` (mená `sklenik*.zip` – ako hľadanie obrazu v okne).
+/// Najnovší ZIP karty s hybridom medzi `miesta` (mená `orchidea-obraz*.zip`, staršie `sklenik*.zip` – ako hľadanie
+/// obrazu v okne).
 pub fn najdi_zip_s_hybridom(miesta: &[PathBuf]) -> Option<PathBuf> {
     let mut najlepsi: Option<(std::time::SystemTime, PathBuf)> = None;
     for m in miesta {
         for z in std::fs::read_dir(m).into_iter().flatten().flatten() {
             let meno = z.file_name().to_string_lossy().to_lowercase();
-            if !(meno.starts_with("sklenik") && meno.ends_with(".zip")) || !je_zip_s_hybridom(&z.path()) {
+            if !(crate::zip::je_meno_stiahnuteho_obrazu(&meno) && meno.ends_with(".zip"))
+                || !je_zip_s_hybridom(&z.path())
+            {
                 continue;
             }
             let cas = z.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -449,7 +452,7 @@ pub fn zostav(
     let zz = oddiel::zaznamy(&mbr).ok_or("obraz nemá tabuľku oddielov MBR")?;
     if zz[1..].iter().any(|x| x.dlzka != 0 || x.typ != 0) {
         return Err(
-            "obraz už má druhý oddiel – zostavte z obrazu z GitHubu (ZIP alebo sklenik-rpi.img)".into()
+            "obraz už má druhý oddiel – zostavte z obrazu z GitHubu (orchidea-obraz.zip alebo orchidea-obraz.img)".into()
         );
     }
     let dlzka_zdroja = zdroj.metadata().map_err(|e| e.to_string())?.len();
@@ -464,7 +467,7 @@ pub fn zostav(
         let h = polozky_hybridu(zip_hybridu)?;
         if !h.iter().any(|x| x.meno == OBRAZ_HYBRIDU) {
             return Err(
-                "Na obraz so S2 treba ZIP karty s hybridom (sklenik-rpi-hybrid z GitHub Actions – karta s \
+                "Na obraz so S2 treba ZIP karty s hybridom (orchidea-obraz-hybrid z GitHub Actions – karta s \
                         hybridom). Stiahnite ho vedľa Zapisovača alebo do Stiahnutých súborov."
                     .into(),
             );

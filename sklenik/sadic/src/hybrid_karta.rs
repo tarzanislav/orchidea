@@ -54,7 +54,7 @@ pub fn priprav(korene: &[PathBuf], doplnky: &Path) -> Result<Pripravene, String>
     let druhy = match druhe.as_slice() {
         [d] => (*d).clone(),
         [] => {
-            return Err("Na karte nie je hybridný obraz. Najprv kartu zapíš ZIP-om „sklenik-rpi-hybrid“ \
+            return Err("Na karte nie je hybridný obraz. Najprv kartu zapíš ZIP-om „orchidea-obraz-hybrid“ \
                         (tlačidlo Zapísať), potom klikni na Pripraviť hybrid."
                 .into());
         }

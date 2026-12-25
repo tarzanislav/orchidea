@@ -122,7 +122,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: opus-pakety
+          name: orchidea-opus-pakety
           path: ${{ runner.temp }}/opus/*.opuspak
           retention-days: 7
       - name: Opus (L7) – skúšobné vektory RFC 8251 (konečný stav pri každom pakete)
@@ -311,6 +311,6 @@ jobs:
       - name: Knižnica pre hybrid (artefakt HYBRID/lyra/sledovanie.so.2)
         uses: actions/upload-artifact@v4
         with:
-          name: lyra-sledovanie-aarch64
+          name: orchidea-lyra-sledovanie-aarch64
           path: ${{ runner.temp }}/hybrid
           retention-days: 14

@@ -4,7 +4,8 @@
 //! CI zverejní obraz karty A (oficiálny: S3, bez S2, **bez osobných údajov** – stráž A272 v CI) ako vydanie:
 //! skúšobný `obraz-skusobny` (posledný zelený beh, prepisuje sa) a stabilný `obraz-RRRR-MM-DD-<verzia>` (posledný je
 //! „latest“). Každé vydanie má `popis-obrazu.txt` (druh, kanál, verzia, čas commitu, veľkosť a SHA-256 súboru) a
-//! `sklenik-rpi.zip`. **Zberač sa GitHubu nepýta sám** (vlastník 16. 12. 08:00: „nemusí to skenovať každých 10 minút,
+//! `orchidea-obraz.zip` (do 25. 12. 2026 `sklenik-rpi.zip`; meno súboru berie zberač z popisu). **Zberač sa GitHubu
+//! nepýta sám** (vlastník 16. 12. 08:00: „nemusí to skenovať každých 10 minút,
 //! stačí, keď mu to povieš … a on si bude sledovať svoj txt súbor“): raz za minútu pozrie miestny súbor
 //! `OBRAZY\POKYN.TXT` (bez siete). Riadok `stiahni=skusobny`, `stiahni=stabilny` (posledný stabilný) alebo
 //! `stiahni=<značka vydania>` (napr. `obraz-2026-12-16-c2dd89c`) zapíše vlákno A (alebo vlastník). Zberač stiahne popis
@@ -15,8 +16,8 @@
 //! OBRAZY\                      (vedľa ZBER_MERANI)
 //!   _CITAJ.TXT                 čo je kde a ako zapisovať
 //!   NAJNOVSIE.TXT              najnovší skúšobný a stabilný obraz
-//!   A-OFICIALNY-S3\SKUSOBNY\   sklenik-rpi.zip + popis.txt (prepisuje sa)
-//!   A-OFICIALNY-S3\STABILNY\<RRRR-MM-DD HH-MM verzia>\   sklenik-rpi.zip + popis.txt (ukladajú sa všetky)
+//!   A-OFICIALNY-S3\SKUSOBNY\   orchidea-obraz.zip + popis.txt (prepisuje sa)
+//!   A-OFICIALNY-S3\STABILNY\<RRRR-MM-DD HH-MM verzia>\   orchidea-obraz.zip + popis.txt (ukladajú sa všetky)
 //! ```
 //!
 //! Odosiela sa len požiadavka HTTP GET na verejné vydanie – žiadne údaje.
@@ -244,7 +245,7 @@ fn najnovsi(obrazy: &Path, stabilny: bool) -> Option<(PathBuf, PopisObrazu)> {
 pub fn zapis_prehlad(obrazy: &Path) {
     let mut t = String::from(
         "Najnovšie obrazy karty ORCHIDEA OS (zapisuje zberač meraní – nemeniť ručne)\r\n\
-         Zapisovač (sadic.exe): Vybrať → súbor sklenik-rpi.zip z riadku nižšie.\r\n\
+         ORCHIDEA Zapisovač (orchidea-zapisovac.exe): Vybrať → súbor .zip z riadku nižšie.\r\n\
          Nový obraz: do POKYN.TXT riadok stiahni=skusobny alebo stiahni=stabilny (zapisuje aj vlákno A).\r\n\r\n",
     );
     for (stabilny, meno) in [(true, "stabilný"), (false, "skúšobný")] {
@@ -275,7 +276,7 @@ pub fn zapis_prehlad(obrazy: &Path) {
     if !citaj.exists() {
         let _ = fs::write(
             citaj,
-            "OBRAZY – obrazy kariet ORCHIDEA OS na zápis Zapisovačom (sadic.exe)\r\n\r\n\
+            "OBRAZY – obrazy kariet ORCHIDEA OS na zápis programom ORCHIDEA Zapisovač (orchidea-zapisovac.exe)\r\n\r\n\
              A-OFICIALNY-S3\\SKUSOBNY\\  – posledný úspešne zostavený obraz (prepisuje sa; na skúšky)\r\n\
              A-OFICIALNY-S3\\STABILNY\\  – obrazy overené na krabičkách (ukladajú sa všetky)\r\n\
              B-SUKROMNY-S3-S2\\         – súkromný obraz so S2 (pripravuje sa)\r\n\r\n\
@@ -458,11 +459,14 @@ mod skusky {
         let obrazy = d.join("OBRAZY");
         let zip = b"PK obraz karty".to_vec();
         let mut z = Falosny { subory: HashMap::new(), ziadosti: Vec::new() };
+        // A H442: od 25. 12. 2026 orchidea-obraz.zip (stabilná skúška nižšie ostáva so starým sklenik-rpi.zip)
         z.subory.insert(
             Ciel::Skusobny.adresa("popis-obrazu.txt"),
-            popis("c2dd89c", "skusobny", &zip, "2026-12-16T06:25:13Z").into_bytes(),
+            popis("c2dd89c", "skusobny", &zip, "2026-12-16T06:25:13Z")
+                .replace("sklenik-rpi", "orchidea-obraz")
+                .into_bytes(),
         );
-        z.subory.insert(Ciel::Skusobny.adresa("sklenik-rpi.zip"), zip.clone());
+        z.subory.insert(Ciel::Skusobny.adresa("orchidea-obraz.zip"), zip.clone());
         let mut stav = StavObrazov::default();
         assert!(kolo(&obrazy, &mut z, &mut stav, 1_000_000).is_empty());
         assert!(z.ziadosti.is_empty(), "bez POKYN.TXT žiadna sieť");
@@ -471,7 +475,7 @@ mod skusky {
         let r = kolo(&obrazy, &mut z, &mut stav, 1_000_060);
         assert_eq!(r.len(), 1, "{r:?}");
         assert!(r[0].contains("skúšobný obraz 2026-12-16 07-25 c2dd89c stiahnutý a overený"), "{r:?}");
-        assert_eq!(fs::read(obrazy.join("A-OFICIALNY-S3/SKUSOBNY/sklenik-rpi.zip")).unwrap(), zip);
+        assert_eq!(fs::read(obrazy.join("A-OFICIALNY-S3/SKUSOBNY/orchidea-obraz.zip")).unwrap(), zip);
         let p = fs::read_to_string(obrazy.join(POKYN)).unwrap();
         assert!(p.starts_with("# vlákno A\r\nvybavene=skusobny · "), "{p}");
         assert!(!p.contains("stiahni="), "{p}");

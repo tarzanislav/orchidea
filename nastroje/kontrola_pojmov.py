@@ -7,7 +7,9 @@ Prechádza:
 - reťazce v zdrojovom kóde Rust (mimo komentárov a modulov so skúškami),
 - README.md a návody v balíkoch (NAVOD.txt),
 - popisy balíkov (description v Cargo.toml),
-- texty v pracovných postupoch CI, ktoré vidí človek (name:, echo, printf, Write-Output).
+- texty v pracovných postupoch CI, ktoré vidí človek (name:, echo, printf, Write-Output),
+- A H442: návody a dokumenty pre ľudí (DOKUMENTY_PRE_LUDI) bez interných mien (sadic.exe, sklenik-rpi, SADIČ …)
+  a s „KLÍČ“ len vedľa „správca systému“; mená artefaktov CI s predponou orchidea- bez sklenik/sadic/klic.
 
 Výnimka pre jeden riadok: značka „pojmy: výnimka“ v riadku (napríklad v komentári za reťazcom).
 Použitie: python3 nastroje/kontrola_pojmov.py   (kód 1 pri nájdenom probléme)
@@ -82,8 +84,70 @@ def texty_ci(cesta: pathlib.Path):
             yield c, s
 
 
+# A H442 (vlastník 25. 12. 2026: „dávaj už reálne názvy tým balíčkom … nie sklenik-rpi, ale orchidea; nie sadič, ale
+# zapisovač“): v návodoch a dokumentoch pre ľudí nie sú interné mená programov a balíkov na stiahnutie. Zmienka
+# o starom mene je dovolená v riadku, ktorý hovorí, že ide o staré meno (predtým / do 25. 12. 2026 / pred 25. 12. 2026).
+DOKUMENTY_PRE_LUDI = [
+    "README.md",
+    "docs/navod-pouzivatel-sk.md",
+    "docs/navod-pouzivatel-cs.md",
+    "docs/navod-pouzivatel-kontrola.md",
+    "docs/hlasenia-pouzivatel.md",
+    "docs/kanal-pouzivatel.md",
+    "docs/x96-karta-meranie.md",
+]
+INTERNE_MENA = re.compile(
+    r"\bsadic\.exe\b|\bsadic-windows|\bsklenik-rpi|\bsklenik-allwinner|\bzapis-obrazu-windows|SADIČ|[Ss]adič"
+)
+STARE_MENO = re.compile(r"[Pp]redtým|do 25\. 12\. 2026|pred 25\. 12\. 2026")
+# KLÍČ ako meno programu len spolu s tradičným pojmom „správca systému“
+KLUC = re.compile(r"\bKLÍČ\w*")
+# A H442: artefakty CI, ktoré si človek stiahne – predpona orchidea-, bez interných mien
+ARTEFAKT = re.compile(r"uses:\s*actions/upload-artifact")
+MENO_ARTEFAKTU = re.compile(r"^\s*name:\s*(\S+)")
+INTERNE_V_ARTEFAKTE = re.compile(r"sklenik|sadic|klic")
+
+
+def problemy_dokumentu(riadok: str) -> list[str]:
+    chyby = []
+    if VYNIMKA in riadok:
+        return chyby
+    for m in INTERNE_MENA.finditer(riadok):
+        if not STARE_MENO.search(riadok):
+            chyby.append(f"interné meno „{m.group(0)}“ (A H442: orchidea-…, Zapisovač)")
+    for m in KLUC.finditer(riadok):
+        if "správc" not in riadok:
+            chyby.append(f"„{m.group(0)}“ bez „správca systému“")
+    return chyby
+
+
+def problemy_artefaktov(text: str) -> list[tuple[int, str]]:
+    chyby = []
+    riadky = text.splitlines()
+    for i, r in enumerate(riadky):
+        if not ARTEFAKT.search(r):
+            continue
+        for d in riadky[i + 1 : i + 8]:
+            m = MENO_ARTEFAKTU.match(d)
+            if m:
+                meno = m.group(1).strip("\"'")
+                if not meno.startswith("orchidea-") or INTERNE_V_ARTEFAKTE.search(meno):
+                    chyby.append((i + 1, f"artefakt „{meno}“ – meno má byť orchidea-<slovo> bez sklenik/sadic/klic"))
+                break
+    return chyby
+
+
 def main() -> int:
     najdene = []
+    for meno in DOKUMENTY_PRE_LUDI:
+        subor = KOREN / meno
+        if subor.exists():
+            for c, riadok in enumerate(subor.read_text(encoding="utf-8").splitlines(), 1):
+                for ch in problemy_dokumentu(riadok):
+                    najdene.append(f"{meno}:{c}: {ch}")
+    for subor in sorted((KOREN / ".github" / "workflows").glob("*.yml")):
+        for c, ch in problemy_artefaktov(subor.read_text(encoding="utf-8")):
+            najdene.append(f"{subor.relative_to(KOREN)}:{c}: {ch}")
     for p in priecinky_rust():
         for subor in sorted(p.rglob("*.rs")):
             if "target" in subor.parts:

@@ -412,7 +412,13 @@ pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
 /// Premenná prostredia nového zberača po výmene – počká, kým starý uvoľní porty.
 pub const NASLEDNIK: &str = "ORCHIDEA_ZBERAC_NASLEDNIK";
 
-/// R265: ostatné programy z balíka zberača (ORCHIDEA Zapisovač `sadic.exe`) vedľa zberača – vždy aktuálne.
+/// **A H442 (vlastník 25. 12. 2026: „nie sadič, ale zapisovač“):** programy z balíka, ktoré nahradili program so
+/// starým menom – (nové meno, staré meno). Keď je nový vedľa zberača aktuálny, starý sa premenuje na `.stary`, aby
+/// v priečinku neostali dva Zapisovače (starý by sa už neaktualizoval).
+pub const ZASTARANE: &[(&str, &str)] = &[("orchidea-zapisovac.exe", "sadic.exe")];
+
+/// R265: ostatné programy z balíka zberača (ORCHIDEA Zapisovač `orchidea-zapisovac.exe`, do 25. 12. 2026 `sadic.exe`)
+/// vedľa zberača – vždy aktuálne.
 /// Vlastník 27. 11.: „Zapisovač by mohol byť tiež tam ako zberač a vždy by bol aktuálny“. Vráti popisy zmien.
 pub fn obnov_pomocne(ponuky: &Ponuky) -> Vec<String> {
     let Some(priecinok) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else {
@@ -442,6 +448,7 @@ pub fn obnov_pomocne_v(ponuky: &Ponuky, arch: &str, ciel: &Path, vlastne: &str) 
         let aktualny = std::fs::read(&cesta)
             .is_ok_and(|x| x.len() as u64 == s.velkost && aktualizacia::odtlacok(&x) == s.odtlacok);
         if aktualny {
+            zmeny.extend(odloz_zastarany(ciel, &s.cesta));
             continue;
         }
         let r = (|| -> std::io::Result<()> {
@@ -454,12 +461,32 @@ pub fn obnov_pomocne_v(ponuky: &Ponuky, arch: &str, ciel: &Path, vlastne: &str) 
             }
             std::fs::rename(&novy, &cesta)
         })();
+        let ok = r.is_ok();
         zmeny.push(match r {
             Ok(()) => format!("{} aktualizovaný na {} (R265)", s.cesta, b.verzia),
             Err(e) => format!("{} sa nepodarilo aktualizovať: {e}", s.cesta),
         });
+        if ok {
+            zmeny.extend(odloz_zastarany(ciel, &s.cesta));
+        }
     }
     zmeny
+}
+
+/// [`ZASTARANE`]: k aktuálnemu `novy` v `ciel` premenuje program so starým menom na `.stary` (bežiaci program
+/// Windows premenovať dovolí). Vráti popis zmeny alebo chyby.
+fn odloz_zastarany(ciel: &Path, novy: &str) -> Option<String> {
+    let (_, stary) = ZASTARANE.iter().find(|(n, _)| n.eq_ignore_ascii_case(novy))?;
+    let cesta = ciel.join(stary);
+    if !cesta.is_file() {
+        return None;
+    }
+    let odlozeny = cesta.with_extension("stary");
+    let _ = std::fs::remove_file(&odlozeny);
+    Some(match std::fs::rename(&cesta, &odlozeny) {
+        Ok(()) => format!("{stary} nahradil {novy} – starý odložený ako {} (H442)", odlozeny.display()),
+        Err(e) => format!("{stary} sa nepodarilo odložiť (nahradil ho {novy}): {e}"),
+    })
 }
 
 #[cfg(test)]
@@ -497,6 +524,38 @@ mod skusky {
         assert_eq!(obnov_pomocne_v(&p, "windows-x86_64", &ciel, "orchidea-zberac.exe").len(), 1);
         assert_eq!(std::fs::read(ciel.join("sadic.exe")).unwrap(), b"ZAPISOVAC-2");
         assert_eq!(std::fs::read(ciel.join("sadic.stary")).unwrap(), b"ZAPISOVAC-1");
+        let _ = std::fs::remove_dir_all(&m);
+        let _ = std::fs::remove_dir_all(&ciel);
+    }
+
+    /// **A H442:** balík s `orchidea-zapisovac.exe` – nový Zapisovač vedľa zberača, starý `sadic.exe` sa odloží
+    /// (`sadic.stary`), aby v priečinku neostali dva; bez starého sa nič nedeje.
+    #[test]
+    fn h442_novy_zapisovac_odlozi_sadic() {
+        let m = docasny("h442");
+        let ciel = docasny("h442-ciel");
+        std::fs::create_dir_all(&ciel).unwrap();
+        std::fs::write(ciel.join("sadic.exe"), b"STARY-ZAPISOVAC").unwrap();
+        let p = Ponuky::novy(&m);
+        let d = p.priecinok("zberac", "windows-x86_64").unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("orchidea-zberac.exe"), b"ZBERAC").unwrap();
+        std::fs::write(d.join("orchidea-zapisovac.exe"), b"ZAPISOVAC-NOVY").unwrap();
+        aktualizacia::zbal_priecinok(&d, "zberac", "windows-x86_64", "abc1234", 1).unwrap();
+        let z = obnov_pomocne_v(&p, "windows-x86_64", &ciel, "orchidea-zberac.exe");
+        assert_eq!(z.len(), 2, "{z:?}");
+        assert_eq!(std::fs::read(ciel.join("orchidea-zapisovac.exe")).unwrap(), b"ZAPISOVAC-NOVY");
+        assert!(!ciel.join("sadic.exe").exists(), "starý Zapisovač odložený");
+        assert_eq!(std::fs::read(ciel.join("sadic.stary")).unwrap(), b"STARY-ZAPISOVAC");
+        assert!(
+            obnov_pomocne_v(&p, "windows-x86_64", &ciel, "orchidea-zberac.exe").is_empty(),
+            "už aktuálny"
+        );
+        // starý sa objaví znova (napr. skopírovaný ručne) – odloží sa aj pri aktuálnom novom
+        std::fs::write(ciel.join("sadic.exe"), b"ZNOVA").unwrap();
+        let z = obnov_pomocne_v(&p, "windows-x86_64", &ciel, "orchidea-zberac.exe");
+        assert_eq!(z.len(), 1, "{z:?}");
+        assert_eq!(std::fs::read(ciel.join("sadic.stary")).unwrap(), b"ZNOVA");
         let _ = std::fs::remove_dir_all(&m);
         let _ = std::fs::remove_dir_all(&ciel);
     }

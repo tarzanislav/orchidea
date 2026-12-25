@@ -574,7 +574,7 @@ pub fn text_ostala(priecinok: &Path) -> String {
     format!(
         concat!(
             "Záloha údajov starej karty ostala na PC: ",
-            "{} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: sadic zapis <obraz> <disk> zachovat-z=",
+            "{} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: orchidea-zapisovac zapis <obraz> <disk> zachovat-z=",
             "{})"
         ),
         priecinok.display(),

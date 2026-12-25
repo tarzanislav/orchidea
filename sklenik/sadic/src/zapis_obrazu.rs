@@ -58,7 +58,7 @@ pub const NIE_JE_ORCHIDEA: &str = "nie je to obraz ORCHIDEA OS – nič sa nezap
 
 /// Pomoc príkazového riadka (príkazy po slovensky bez diakritiky – ako Zapisovač).
 pub const POMOC: &str =
-    "ORCHIDEA Zápis obrazu – jednoduchý Zapisovač (MALÝ SADIČ): hotový obraz ORCHIDEA OS na USB kľúč alebo SD kartu
+    "ORCHIDEA Zápis obrazu – jednoduchý Zapisovač: hotový obraz ORCHIDEA OS na USB kľúč alebo SD kartu
 
   orchidea-zapis                                    okno (rovnaké ako dvojklik)
   orchidea-zapis zoznam                             disky, na ktoré sa smie zapisovať

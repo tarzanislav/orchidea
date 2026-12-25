@@ -122,7 +122,7 @@ jobs:
             vystup/vrstva-skuska "$IPTVNATOR_DIR" "$IPTVNATOR_PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: hybrid-debian13-arm64
+          name: orchidea-hybrid-debian13-arm64
           path: |
             vystup/hybrid-debian13-arm64.sqfs
             vystup/balicky-verzie.txt

@@ -98,34 +98,34 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::process::ExitCode;
 
-const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS, formátovanie a ISO
+const POMOC: &str = "ORCHIDEA Zapisovač – zápis kariet ORCHIDEA OS, formátovanie a ISO
 
-  sadic zoznam                                   disky, na ktoré sa smie zapisovať
-  sadic                                          okno (rovnaké ako dvojklik)
-  sadic zapis <obraz.img|.zip> <disk> [nast.]    zapíše obraz a overí ho (aj priamo zo ZIP)
-  sadic over <obraz.img> <disk> [nastavenie]     len overí, či je na disku obraz
-  sadic zaloha <disk> <súbor.img>                uloží celý disk do súboru
-  sadic obnov <súbor.img> <disk>                 vráti zálohu na disk
-  sadic priprav <obraz.img> [nastavenie]         zapíše nastavenie priamo do súboru obrazu
-  sadic skrat-obraz <obraz.img>                  skráti obraz za posledný použitý klaster (voľné sa nezapisujú)
-  sadic skusobny-obraz <súbor.img> [MB] [skrateny]  malý obraz na skúšky (skrateny = len použitá časť oddielu)
-  sadic zostav-obraz <obraz.zip|.img> [so-s2|bez-s2] [hybrid=…]  obrazy .img s 2. oddielom do OBRAZY (so S2, bez S2)
+  orchidea-zapisovac zoznam                                   disky, na ktoré sa smie zapisovať
+  orchidea-zapisovac                                          okno (rovnaké ako dvojklik)
+  orchidea-zapisovac zapis <obraz.img|.zip> <disk> [nast.]    zapíše obraz a overí ho (aj priamo zo ZIP)
+  orchidea-zapisovac over <obraz.img> <disk> [nastavenie]     len overí, či je na disku obraz
+  orchidea-zapisovac zaloha <disk> <súbor.img>                uloží celý disk do súboru
+  orchidea-zapisovac obnov <súbor.img> <disk>                 vráti zálohu na disk
+  orchidea-zapisovac priprav <obraz.img> [nastavenie]         zapíše nastavenie priamo do súboru obrazu
+  orchidea-zapisovac skrat-obraz <obraz.img>                  skráti obraz za posledný použitý klaster (voľné sa nezapisujú)
+  orchidea-zapisovac skusobny-obraz <súbor.img> [MB] [skrateny]  malý obraz na skúšky (skrateny = len použitá časť oddielu)
+  orchidea-zapisovac zostav-obraz <obraz.zip|.img> [so-s2|bez-s2] [hybrid=…]  obrazy .img s 2. oddielom do OBRAZY (so S2, bez S2)
 
   NASTAVENIE KRABIČKY (na TV: Nastavenia → API tokeny → Zadať z telefónu alebo PC)
-  sadic krabicka hladaj [adresa…]                nájde krabičky v domácej sieti (aj na zadanej adrese)
-  sadic krabicka nacitaj <adresa> <kód z TV>     čo krabička dovolí nastaviť (len mená polí, bez hodnôt)
-  sadic krabicka uloz <adresa> <kód z TV>        uloží riadky id=hodnota zo štandardného vstupu (napr. tmdb=…)
-  sadic nastavenia-pc uloz|zobraz|zmaz           nastavenia krabičky na tomto PC (šifrované DPAPI, len Windows;
-                                                 uloz zlúči riadky id=hodnota so zapamätanými, id= pole zmaže)
-  sadic zapis <obraz> <disk> [nast.] nastavenia-pc   zapíše kartu aj s nimi (API-TOKENY.TXT na 1. oddiel)
+  orchidea-zapisovac krabicka hladaj [adresa…]                nájde krabičky v domácej sieti (aj na zadanej adrese)
+  orchidea-zapisovac krabicka nacitaj <adresa> <kód z TV>     čo krabička dovolí nastaviť (len mená polí, bez hodnôt)
+  orchidea-zapisovac krabicka uloz <adresa> <kód z TV>        uloží riadky id=hodnota zo štandardného vstupu (napr. tmdb=…)
+  orchidea-zapisovac nastavenia-pc uloz|zobraz|zmaz           nastavenia krabičky na tomto PC (šifrované DPAPI, len Windows;
+                                                              uloz zlúči riadky id=hodnota so zapamätanými, id= pole zmaže)
+  orchidea-zapisovac zapis <obraz> <disk> [nast.] nastavenia-pc   zapíše kartu aj s nimi (API-TOKENY.TXT na 1. oddiel)
 
   ROZŠÍRENÉ
-  sadic skumaj <obraz.iso|.img> [subory] [sha256|sucet=…]  rozbor: druh, systém, štart BIOS/UEFI
-  sadic napal <obraz.iso|.img|.zip> <disk> [mbr|gpt] [sucet=…]  napáli ISO (Linux, Windows …) a overí ho
-  sadic formatuj <disk> [voľby]                  čisté formátovanie karty alebo USB disku
-  sadic formatuj-obraz <súbor.img> <MB> [voľby]  naformátovaný obraz disku (aj na skúšky)
-  sadic napal-obraz <obraz.iso> <súbor.img> <MB> [mbr|gpt] [exfat]  ISO „napálené“ do súboru obrazu
-  sadic skontroluj <disk> [uplne]                falošná kapacita, chybné miesta, rýchlosť; potom naformátuje
+  orchidea-zapisovac skumaj <obraz.iso|.img> [subory] [sha256|sucet=…]  rozbor: druh, systém, štart BIOS/UEFI
+  orchidea-zapisovac napal <obraz.iso|.img|.zip> <disk> [mbr|gpt] [sucet=…]  napáli ISO (Linux, Windows …) a overí ho
+  orchidea-zapisovac formatuj <disk> [voľby]                  čisté formátovanie karty alebo USB disku
+  orchidea-zapisovac formatuj-obraz <súbor.img> <MB> [voľby]  naformátovaný obraz disku (aj na skúšky)
+  orchidea-zapisovac napal-obraz <obraz.iso> <súbor.img> <MB> [mbr|gpt] [exfat]  ISO „napálené“ do súboru obrazu
+  orchidea-zapisovac skontroluj <disk> [uplne]                falošná kapacita, chybné miesta, rýchlosť; potom naformátuje
 
   nastavenie: meno=… wifi=… wifi_heslo=… jazyk=… meranie=ano/nie rola=zberac   (heslo sa neukladá, len kľúč WPA)
   zápis karty: údaje starej karty sa predvolene zachovajú (záloha v %APPDATA%\\ORCHIDEA\\ZALOHA-KARIET a späť);
@@ -137,34 +137,34 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
 
 /// H97: pomoc po anglicky – `sadic --help` (a každý neznámy príkaz) podľa jazyka systému: čeština a slovenčina
 /// [`POMOC`], ostatné jazyky táto. Príkazy a voľby sú tie isté (po slovensky bez diakritiky).
-const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač, SADIČ) – writes ORCHIDEA OS cards, formats drives, burns ISO images
+const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač) – writes ORCHIDEA OS cards, formats drives, burns ISO images
 
-  sadic zoznam                                   drives that may be written to
-  sadic                                          window (same as double-click)
-  sadic zapis <image.img|.zip> <drive> [sett.]   writes the image and verifies it (also straight from a ZIP)
-  sadic over <image.img> <drive> [settings]      only verifies that the image is on the drive
-  sadic zaloha <drive> <file.img>                saves the whole drive to a file (backup)
-  sadic obnov <file.img> <drive>                 writes a backup back to the drive (restore)
-  sadic priprav <image.img> [settings]           writes the settings straight into the image file
-  sadic skrat-obraz <image.img>                  shortens the image after the last used cluster
-  sadic skusobny-obraz <file.img> [MB] [skrateny]  small image for tests (skrateny = only the used part)
-  sadic zostav-obraz <image.zip|.img> [so-s2|bez-s2] [hybrid=…]  .img images with the 2nd partition into OBRAZY (with/without S2)
+  orchidea-zapisovac zoznam                                   drives that may be written to
+  orchidea-zapisovac                                          window (same as double-click)
+  orchidea-zapisovac zapis <image.img|.zip> <drive> [sett.]   writes the image and verifies it (also straight from a ZIP)
+  orchidea-zapisovac over <image.img> <drive> [settings]      only verifies that the image is on the drive
+  orchidea-zapisovac zaloha <drive> <file.img>                saves the whole drive to a file (backup)
+  orchidea-zapisovac obnov <file.img> <drive>                 writes a backup back to the drive (restore)
+  orchidea-zapisovac priprav <image.img> [settings]           writes the settings straight into the image file
+  orchidea-zapisovac skrat-obraz <image.img>                  shortens the image after the last used cluster
+  orchidea-zapisovac skusobny-obraz <file.img> [MB] [skrateny]  small image for tests (skrateny = only the used part)
+  orchidea-zapisovac zostav-obraz <image.zip|.img> [so-s2|bez-s2] [hybrid=…]  .img images with the 2nd partition into OBRAZY (with/without S2)
 
   BOX SETTINGS (on the TV: Settings → API tokens → Enter from phone or PC)
-  sadic krabicka hladaj [address…]               finds boxes on the home network (also at a given address)
-  sadic krabicka nacitaj <address> <TV code>     what the box allows to set (field names only, no values)
-  sadic krabicka uloz <address> <TV code>        saves id=value lines from standard input (e.g. tmdb=…)
-  sadic nastavenia-pc uloz|zobraz|zmaz           box settings on this PC (encrypted with DPAPI, Windows only;
-                                                 uloz merges id=value lines with the remembered ones, id= clears)
-  sadic zapis <image> <drive> [sett.] nastavenia-pc  writes the card with them (API-TOKENY.TXT on the 1st partition)
+  orchidea-zapisovac krabicka hladaj [address…]               finds boxes on the home network (also at a given address)
+  orchidea-zapisovac krabicka nacitaj <address> <TV code>     what the box allows to set (field names only, no values)
+  orchidea-zapisovac krabicka uloz <address> <TV code>        saves id=value lines from standard input (e.g. tmdb=…)
+  orchidea-zapisovac nastavenia-pc uloz|zobraz|zmaz           box settings on this PC (encrypted with DPAPI, Windows only;
+                                                              uloz merges id=value lines with the remembered ones, id= clears)
+  orchidea-zapisovac zapis <image> <drive> [sett.] nastavenia-pc  writes the card with them (API-TOKENY.TXT on the 1st partition)
 
   ADVANCED
-  sadic skumaj <image.iso|.img> [subory] [sha256|sucet=…]  analysis: kind, system, BIOS/UEFI boot
-  sadic napal <image.iso|.img|.zip> <drive> [mbr|gpt] [sucet=…]  burns an ISO (Linux, Windows …) and verifies it
-  sadic formatuj <drive> [options]               clean format of a card or USB drive
-  sadic formatuj-obraz <file.img> <MB> [options] formatted disk image (also for tests)
-  sadic napal-obraz <image.iso> <file.img> <MB> [mbr|gpt] [exfat]  ISO “burned” into an image file
-  sadic skontroluj <drive> [uplne]               fake capacity, bad spots, speed; then formats
+  orchidea-zapisovac skumaj <image.iso|.img> [subory] [sha256|sucet=…]  analysis: kind, system, BIOS/UEFI boot
+  orchidea-zapisovac napal <image.iso|.img|.zip> <drive> [mbr|gpt] [sucet=…]  burns an ISO (Linux, Windows …) and verifies it
+  orchidea-zapisovac formatuj <drive> [options]               clean format of a card or USB drive
+  orchidea-zapisovac formatuj-obraz <file.img> <MB> [options] formatted disk image (also for tests)
+  orchidea-zapisovac napal-obraz <image.iso> <file.img> <MB> [mbr|gpt] [exfat]  ISO “burned” into an image file
+  orchidea-zapisovac skontroluj <drive> [uplne]               fake capacity, bad spots, speed; then formats
 
   settings: meno=… wifi=… wifi_heslo=… jazyk=cs|sk|en meranie=ano/nie rola=zberac   (password not stored, only the WPA key)
   card writing: the old card's data are kept by default (backup in %APPDATA%\\ORCHIDEA\\ZALOHA-KARIET and back);
@@ -173,7 +173,7 @@ const POMOC_EN: &str = "ORCHIDEA Writer (Zapisovač, SADIČ) – writes ORCHIDEA
   format options: auto|fat32|exfat  mbr|gpt  menovka=… (label)  klaster=32K  uplne (zeroes the whole drive)
   sucet=…   SHA-256 checksum from the distribution's website – verified before burning
   --potvrdzujem <drive>   confirmation without a question (e.g. in scripts)
-  <drive> = drive number from `sadic zoznam`; the computer's system disk is never offered";
+  <drive> = drive number from `orchidea-zapisovac zoznam`; the computer's system disk is never offered";
 
 /// Pomoc v jazyku systému (H97): angličtina pre iný jazyk ako čeština a slovenčina.
 fn pomoc(j: texty::Jazyk) -> &'static str {
@@ -218,7 +218,7 @@ fn argumenty() -> Vysledok<Argumenty> {
 }
 
 fn cislo_disku(s: &str) -> Vysledok<u32> {
-    s.parse().map_err(|_| Chyba(1, format!("„{s}“ nie je číslo disku (pozri `sadic zoznam`)")))
+    s.parse().map_err(|_| Chyba(1, format!("„{s}“ nie je číslo disku (pozri `orchidea-zapisovac zoznam`)")))
 }
 
 fn nastavenie(zvysok: &[String]) -> Vysledok<Nastavenie> {
@@ -427,7 +427,11 @@ fn prikaz_nastavenia_pc(prikaz: &str) -> Vysledok<()> {
 /// ako text `API-TOKENY.TXT`. Bez zapamätaných nastavení chyba (nič sa nezapíše).
 fn nastavenia_z_pc(volby: &mut Vec<String>) -> Vysledok<Option<String>> {
     let h = nastavenia_pc::nacitaj().map_err(|e| Chyba(1, e))?.ok_or_else(|| {
-        Chyba(1, "na tomto PC nie sú zapamätané nastavenia krabičky (sadic nastavenia-pc uloz)".into())
+        Chyba(
+            1,
+            "na tomto PC nie sú zapamätané nastavenia krabičky (orchidea-zapisovac nastavenia-pc uloz)"
+                .into(),
+        )
     })?;
     if !volby.iter().any(|v| v.starts_with("wifi="))
         && let Some(w) = h.hodnota("wifi")
@@ -863,7 +867,7 @@ mod platforma {
         let d = windows::disky()
             .into_iter()
             .find(|d| d.cislo == cislo)
-            .ok_or(Chyba(1, format!("disk {cislo} neexistuje (pozri `sadic zoznam`)")))?;
+            .ok_or(Chyba(1, format!("disk {cislo} neexistuje (pozri `orchidea-zapisovac zoznam`)")))?;
         disk::posud(&d, dovol_virtualny)
             .map_err(|e| Chyba(2, format!("na disk {cislo} sa nezapisuje: {e}")))?;
         Ok(d)
@@ -1993,7 +1997,7 @@ mod skusky {
         assert_eq!(pomoc(texty::Jazyk::En), POMOC_EN);
         let prikazy = |t: &str| -> Vec<String> {
             t.lines()
-                .filter_map(|r| r.trim().strip_prefix("sadic "))
+                .filter_map(|r| r.trim().strip_prefix("orchidea-zapisovac "))
                 .map(|r| r.split("  ").next().unwrap_or(""))
                 .map(|r| {
                     r.split_whitespace()

@@ -120,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.meno == 'Linux x86-64'
         with:
-          name: domov-snimky-h394
+          name: orchidea-domov-snimky
           path: domov-snimky-h394
       # A12-W (4. 12. 2026): skúšky vektormi Wycheproof (C2SP) bežia v predchádzajúcich krokoch na každej platforme
       # (aj ARMv6/ARMv7 a WASI); tu sa len zapíšu počty vektorov po súboroch do súhrnu behu
@@ -238,7 +238,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.meno == 'Linux ARM64'
         with:
-          name: lyra-libmpv-linux-arm64
+          name: orchidea-lyra-libmpv-linux-arm64
           path: balik-lyra/
           retention-days: 30
       - name: Prehliadač a editor fotografií (Pohľad) pre Linux ARM64 – statický program (Raspberry Pi OS 64-bit, Wayland)
@@ -395,7 +395,7 @@ jobs:
   internet:
     # R268 (A9): vlastný klient DHCP, DNS a SNTP v správcovi systému (KLÍČ) proti nezávislým serverom –
     # dnsmasq (DHCP, DNS) a chrony (NTP) v oddelenom sieťovom priestore; cudzie programy sú len rozhodcovia
-    name: Internet – KLÍČ proti dnsmasq a chrony (R268)
+    name: Internet – správca systému (KLÍČ) proti dnsmasq a chrony (R268)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -521,7 +521,7 @@ jobs:
           bash nastroje/skuska_sadica.sh target/release/sadic /mnt/sadic
       - uses: actions/upload-artifact@v4
         with:
-          name: sadic-iso-skusky
+          name: orchidea-zapisovac-skusky-iso
           path: |
             /mnt/sadic/hybrid.iso
             /mnt/sadic/win.iso
@@ -536,7 +536,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
-          name: sadic-iso-skusky
+          name: orchidea-zapisovac-skusky-iso
           path: ${{ runner.temp }}/iso
       - name: Prekladač podľa rust-toolchain.toml
         run: rustup toolchain install && rustup show
@@ -551,7 +551,9 @@ jobs:
         run: |
           b=aktualizacia/zberac-windows-x86_64
           # R265: aj ORCHIDEA Zapisovač – zberač ho udrží aktuálny vedľa seba
-          mkdir -p "$b" && cp target/release/orchidea-zberac.exe target/release/sadic.exe "$b/"
+          # A H442: Zapisovač ide k ľuďom ako orchidea-zapisovac.exe (cieľ Cargo ostáva „sadic“); zberač na PC starý
+          # sadic.exe vedľa seba premenuje na sadic.stary (aktualizacia::ZASTARANE)
+          mkdir -p "$b" && cp target/release/orchidea-zberac.exe "$b/" && cp target/release/sadic.exe "$b/orchidea-zapisovac.exe"
           # zberač je program s oknom (podsystém GUI) – výstup príkazu presmerovaný do súboru musí ostať celý
           t="$(cygpath -u "$RUNNER_TEMP")"
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
@@ -1466,21 +1468,26 @@ jobs:
           "select vdisk file=`"$vhd`"`r`ndetach vdisk" | Out-File -Encoding ascii "$t\dp2.txt"
           diskpart /s "$t\dp2.txt" | Out-Null
           Write-Output "✅ H263: prepísanie karty so zachovaním nastavení (3 súbory po odtlačkoch, SKLENIK.TXT, chkdsk), bez zachovania údaje preč"
+      # A H442 (vlastník 25. 12. 2026: „nie sadič, ale zapisovač“): v artefakte používateľské mená súborov
+      - name: Balík ORCHIDEA Zapisovač (orchidea-zapisovac.exe, orchidea-zapis.exe, orchidea-zberac.exe)
+        shell: bash
+        run: |
+          rm -rf balik-zapisovac && mkdir balik-zapisovac
+          cp target/release/sadic.exe balik-zapisovac/orchidea-zapisovac.exe
+          cp target/release/orchidea-zapis.exe target/release/orchidea-zberac.exe balik-zapisovac/
+          ls -la balik-zapisovac
       - uses: actions/upload-artifact@v4
         with:
-          name: sadic-windows-x64
-          path: |
-            target/release/sadic.exe
-            target/release/orchidea-zberac.exe
-            target/release/orchidea-zapis.exe
+          name: orchidea-zapisovac-windows
+          path: balik-zapisovac/
       # H390: ORCHIDEA Zápis obrazu samostatne – to, čo vlastník dá používateľovi spolu s jeho obrazom
       - uses: actions/upload-artifact@v4
         with:
-          name: zapis-obrazu-windows-x64
+          name: orchidea-zapis-windows
           path: target/release/orchidea-zapis.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: aktualizacia-zberac-windows
+          name: orchidea-aktualizacia-zberac-windows
           path: aktualizacia
 
   # R264: predbežné vydanie „aktualizacia-zberac“ – zberač z behu, ktorý prešiel skúškami vo Windows
@@ -1494,7 +1501,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: aktualizacia-zberac-windows
+          name: orchidea-aktualizacia-zberac-windows
           path: aktualizacia
       - name: Predbežné vydanie (nahradí predošlé)
         env:
@@ -1518,7 +1525,7 @@ jobs:
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-zberac"; sleep $(( (pokus - 1) * 20 )); }
             gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz --prerelease --target "$GITHUB_SHA" \
               --title "Zberač meraní ORCHIDEA ${GITHUB_SHA::7}" \
-              --notes "R264 – zberač meraní pre Windows: priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia; vo Windows zberač len ohlási novú verziu, výmenu urobí človek (R269 – antivírus)." && break
+              --notes "Zberač meraní ORCHIDEA pre Windows spolu s programom ORCHIDEA Zapisovač (orchidea-zapisovac.exe): priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia; vo Windows zberač len ohlási novú verziu, výmenu urobí človek (R269 – antivírus)." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie aktualizacia-zberac: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1733,7 +1740,7 @@ jobs:
           python -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('nastavenia.png').convert('RGB')).astype(int); lan=np.all(o[:52]==[0xE4,0xDF,0xD7],axis=-1).sum(); noc=np.all(o[:52]==[0x1B,0x1D,0x21],axis=-1).sum(); t=open(r'$env:RUNNER_TEMP\nastavenia\ORCHIDEA\pohlad.txt',encoding='utf-8').read(); print('lišta Ľan', lan, 'Noc', noc, t.splitlines()); assert lan > 10000 and noc == 0 and 'tema=Ľan' in t.splitlines()"
       - uses: actions/upload-artifact@v4
         with:
-          name: pohlad-okno-snimka
+          name: orchidea-pohlad-snimka-windows
           path: |
             snimka.png
             prezentacia.png
@@ -1841,7 +1848,7 @@ jobs:
         run: tail -40 "$RUNNER_TEMP/weston.log" || true; tail -20 "$RUNNER_TEMP/sway.log" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
-          name: pohlad-okno-linux-snimka
+          name: orchidea-pohlad-snimka-linux
           path: |
             snimka.png
             snimka.png.okno.png

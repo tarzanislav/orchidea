@@ -353,13 +353,24 @@ pub fn polozky<R: Read + Seek>(f: &mut R) -> io::Result<Vec<Polozka>> {
     Ok(out)
 }
 
-/// Vyberie obraz: prvý súbor `.img` (prednosť má názov so „sklenik“).
+/// Vyberie obraz: prvý súbor `.img` (prednosť má názov s „orchidea“ alebo starším „sklenik“).
 pub fn vyber_obraz(p: &[Polozka]) -> Option<&Polozka> {
     let img = |x: &&Polozka| x.meno.to_ascii_lowercase().ends_with(".img");
     p.iter()
         .filter(img)
-        .find(|x| x.meno.to_ascii_lowercase().contains("sklenik"))
+        .find(|x| {
+            let m = x.meno.to_ascii_lowercase();
+            m.contains("orchidea") || m.contains("sklenik")
+        })
         .or_else(|| p.iter().find(img))
+}
+
+/// **A H442 (vlastník 25. 12. 2026: „dávaj už reálne názvy“):** je to meno stiahnutého obrazu ORCHIDEA OS z GitHubu?
+/// Od 25. 12. 2026 `orchidea-obraz.zip`, `orchidea-obraz.img`, `orchidea-obraz-hybrid.zip`; staršie `sklenik-rpi*`.
+/// `meno` malými písmenami. Iné súbory `orchidea-…` (napr. `orchidea-zapisovac-windows.zip`) obraz nie sú.
+pub fn je_meno_stiahnuteho_obrazu(meno: &str) -> bool {
+    (meno.starts_with("orchidea-obraz") || meno.starts_with("sklenik"))
+        && (meno.ends_with(".img") || meno.ends_with(".zip"))
 }
 
 /// Rozbalí položku do `ciel` a overí CRC-32.
@@ -949,6 +960,44 @@ mod skusky {
         zle.truncate(100);
         assert!(rozbal_deflate(&zle, &mut Vec::new()).is_err());
         assert!(rozbal_deflate(&[0xFF; 8], &mut Vec::new()).is_err());
+    }
+
+    /// **A H442:** nové mená obrazu z GitHubu (`orchidea-obraz…`) aj staré (`sklenik-rpi…`); iné ZIP-y ORCHIDEA nie.
+    #[test]
+    fn h442_mena_obrazu() {
+        for m in [
+            "orchidea-obraz.zip",
+            "orchidea-obraz.img",
+            "orchidea-obraz-hybrid.zip",
+            "orchidea-obraz-allwinner.img",
+            "sklenik-rpi.zip",
+            "sklenik-rpi.img",
+            "sklenik-rpi-hybrid.zip",
+        ] {
+            assert!(je_meno_stiahnuteho_obrazu(m), "{m}");
+        }
+        for m in [
+            "orchidea-zapisovac-windows.zip",
+            "orchidea-zapis-windows.zip",
+            "orchidea-pohlad-windows.zip",
+            "orchidea-aktualizacia-aarch64.zip",
+            "orchidea-obraz.txt",
+            "obraz.img",
+        ] {
+            assert!(!je_meno_stiahnuteho_obrazu(m), "{m}");
+        }
+        let polozka = |meno: &str| Polozka {
+            meno: meno.into(),
+            metoda: 0,
+            crc: 0,
+            zbalene: 0,
+            velkost: 0,
+            posun_hlavicky: 0,
+        };
+        for meno in ["obraz/orchidea-obraz.img", "obraz/sklenik-rpi.img"] {
+            let p = [polozka("x/skuska.img"), polozka(meno)];
+            assert_eq!(vyber_obraz(&p).unwrap().meno, meno);
+        }
     }
 
     const ZIP: &str = "504b03041400000000000000735dc5683f8f03000000030000000d00000071656d752d727069332e6c6f676c6f67504b03041400000008000000735d2a5d628f5d010000c01a0000150000006f6272617a2f736b6c656e696b2d7270692e696d67";

@@ -197,7 +197,7 @@ jobs:
           esac
       - uses: actions/upload-artifact@v4
         with:
-          name: jadro-${{ matrix.id }}
+          name: orchidea-jadro-${{ matrix.id }}
           path: jadro-vystup
 
   # A H286: 32-bitové jadrá Raspberry Pi – bežia len pri „zapnute“ v .github/orchidea-32bit.txt alebo ako týždenný
@@ -340,11 +340,11 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: moduly-${{ matrix.id }}
+          name: orchidea-moduly-${{ matrix.id }}
           path: moduly-vystup
 
   klic:
-    name: KLÍČ – ${{ matrix.meno }}
+    name: Správca systému (KLÍČ) – ${{ matrix.meno }}
     # H30: moduly jadra pre hybrid idú do balíka aktualizácie (úloha v8); bez nich (chyba úlohy modulov) sa KLÍČ
     # zostaví aj tak – hybrid na RPi 4/400/5 potom kreslí softvérovo
     needs: [moduly-rpi]
@@ -405,7 +405,7 @@ jobs:
               | grep -E "stiahnuté|zatiaľ|test result" | sed 's/^/- A11 (aarch64): /' | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           # H302: binárky pre krabičky bez symbolov (KLÍČ 19,2 MB, z toho 3,5 MB symboly) – menší balík aktualizácie
-          # a menej pamäte v systéme v RAM. Kópia so symbolmi ostáva artefaktom CI symboly-klic-<id> (rozbor pádov;
+          # a menej pamäte v systéme v RAM. Kópia so symbolmi ostáva artefaktom CI orchidea-symboly-<id> (rozbor pádov;
           # miesto paniky v denníku je v binárke aj bez symbolov)
           s=${{ matrix.linker && 'arm-linux-gnueabihf-strip' || 'strip' }}
           mkdir -p klic-symboly
@@ -747,7 +747,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: moduly-*
+          pattern: orchidea-moduly-*
           path: moduly
           merge-multiple: true
       - name: R264 – balík aktualizácie po sieti (zberač ho rozošle krabičkám bez napaľovania karty)
@@ -823,21 +823,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.id == 'v8'
         with:
-          name: aktualizacia-klic-aarch64
+          name: orchidea-aktualizacia-aarch64
           path: aktualizacia
       - uses: actions/upload-artifact@v4
         with:
-          name: klic-${{ matrix.id }}
+          name: orchidea-system-${{ matrix.id }}
           path: klic-vystup
       - uses: actions/upload-artifact@v4
         with:
-          name: symboly-klic-${{ matrix.id }}
+          name: orchidea-symboly-${{ matrix.id }}
           path: klic-symboly
 
   # A H286: 32-bitový KLÍČ (systém v pamäti pre RPi 1, Zero, Zero W a RPi 2) – len pri „zapnute“ alebo ako kanárik;
   # natrvalo nezastaví 64-bitovú kartu ani aktualizáciu (continue-on-error, obraz na tento výsledok nečaká)
   klic-32bit:
-    name: KLÍČ 32-bit – ${{ matrix.meno }}
+    name: Správca systému (KLÍČ) 32-bit – ${{ matrix.meno }}
     needs: [nastavenie]
     if: needs.nastavenie.outputs.bit32 == 'ano'
     continue-on-error: true
@@ -1016,7 +1016,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: jadro-s905x3
+          name: orchidea-jadro-s905x3
           path: jadro-vystup
 
   uboot-odroid:
@@ -1160,7 +1160,7 @@ jobs:
           echo "### H262 – skript jadro.scr $(stat -c %s $j) B, sha256 $(sha256sum $j | cut -c1-16)…; háčik v u-boot.ext ✅" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: uboot-c4
+          name: orchidea-zavadzac-c4
           path: uboot-vystup
 
   jadro-allwinner:
@@ -1214,7 +1214,7 @@ jobs:
           grep -qx "# CONFIG_MODULES is not set" "$k"
       - uses: actions/upload-artifact@v4
         with:
-          name: allwinner-jadro
+          name: orchidea-allwinner-jadro
           path: jadro-vystup
 
   uboot-allwinner:
@@ -1265,7 +1265,7 @@ jobs:
           grep -aq "allwinner/sun50i-h618-transpeed-8k618-t.dtb" $z
       - uses: actions/upload-artifact@v4
         with:
-          name: allwinner-uboot
+          name: orchidea-allwinner-zavadzac
           path: uboot-vystup
 
   obraz-allwinner:
@@ -1280,15 +1280,15 @@ jobs:
         run: sh nastroje/balicky.sh dosfstools mtools fdisk qemu-system-arm device-tree-compiler
       - uses: actions/download-artifact@v4
         with:
-          name: allwinner-jadro
+          name: orchidea-allwinner-jadro
           path: jadra
       - uses: actions/download-artifact@v4
         with:
-          name: allwinner-uboot
+          name: orchidea-allwinner-zavadzac
           path: uboot
       - uses: actions/download-artifact@v4
         with:
-          name: klic-v8
+          name: orchidea-system-v8
           path: klic
       - name: Zavádzací oddiel – jadro, systém v pamäti, nastavenie
         run: |
@@ -1313,19 +1313,19 @@ jobs:
           mkdir -p obraz
           mkfs.vfat -F 32 -n SKLENIK -C obraz/boot.img 262144 > /dev/null
           mcopy -s -i obraz/boot.img boot/* ::
-          truncate -s 260M obraz/sklenik-allwinner.img
-          printf 'label: dos\nstart=8192, type=c, bootable\n' | sfdisk -q obraz/sklenik-allwinner.img
-          dd if=obraz/boot.img of=obraz/sklenik-allwinner.img bs=512 seek=8192 conv=notrunc status=none
+          truncate -s 260M obraz/orchidea-obraz-allwinner.img
+          printf 'label: dos\nstart=8192, type=c, bootable\n' | sfdisk -q obraz/orchidea-obraz-allwinner.img
+          dd if=obraz/boot.img of=obraz/orchidea-obraz-allwinner.img bs=512 seek=8192 conv=notrunc status=none
           rm obraz/boot.img
           # zavádzač od 8 KiB (sektor 16) – tam ho hľadá zavádzací kód čipu Allwinner; tabuľka oddielov ostane
-          dd if=uboot/u-boot-sunxi-with-spl.bin of=obraz/sklenik-allwinner.img bs=1024 seek=8 conv=notrunc status=none
-          sfdisk -l obraz/sklenik-allwinner.img
+          dd if=uboot/u-boot-sunxi-with-spl.bin of=obraz/orchidea-obraz-allwinner.img bs=1024 seek=8 conv=notrunc status=none
+          sfdisk -l obraz/orchidea-obraz-allwinner.img
       - name: Kontrola – Tanix TX68 (zavádzač, tabuľka oddielov, jadro, popis hardvéru)
         run: |
           # H134: bez pipefail by „| tee“ zakryl chybu kontroly a chybná karta by prešla do vydania
           set -o pipefail
           echo "### Tanix TX68" >> "$GITHUB_STEP_SUMMARY"
-          python3 nastroje/kontrola_allwinner.py obraz/sklenik-allwinner.img uboot/u-boot-sunxi-with-spl.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/kontrola_allwinner.py obraz/orchidea-obraz-allwinner.img uboot/u-boot-sunxi-with-spl.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúška štartu jadra a KLÍČA v QEMU (procesor Cortex-A53 ako H618)
         run: |
           # Tanix TX68 QEMU nemá – jadro a systém sa skúšajú na všeobecnom stroji bez obrazovky (ako TX68 dnes)
@@ -1347,9 +1347,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sklenik-allwinner
+          name: orchidea-obraz-allwinner
           path: |
-            obraz/sklenik-allwinner.img
+            obraz/orchidea-obraz-allwinner.img
             qemu-h618.log
           if-no-files-found: warn
 
@@ -1368,22 +1368,22 @@ jobs:
           sh nastroje/balicky.sh dosfstools mtools fdisk qemu-system-arm device-tree-compiler
       - uses: actions/download-artifact@v4
         with:
-          pattern: jadro-*
+          pattern: orchidea-jadro-*
           path: jadra
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
-          pattern: klic-*
+          pattern: orchidea-system-*
           path: klic
       - uses: actions/download-artifact@v4
         with:
-          name: uboot-c4
+          name: orchidea-zavadzac-c4
           path: uboot
       # H30: moduly jadra pre hybrid (V3D – RPi 4, 400, 5); bez nich karta vznikne aj tak (hybrid kreslí softvérovo)
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          pattern: moduly-*
+          pattern: orchidea-moduly-*
           path: moduly
           merge-multiple: true
       - name: Firmvér Raspberry Pi
@@ -1408,13 +1408,13 @@ jobs:
           verzie="" bez=""
           for p in "6 kernel.img bcm2708-" "7 kernel7.img bcm2709-"; do
             set -- $p
-            if [ -f "jadra/$2" ] && [ -f "klic/klic-v$1/klic" ]; then
+            if [ -f "jadra/$2" ] && [ -f "klic/orchidea-system-v$1/klic" ]; then
               verzie="$verzie $1"
               echo "- A H286: ARMv$1 – jadro $2 aj KLÍČ z tohto behu → na karte" | tee -a "$GITHUB_STEP_SUMMARY"
             else
               # polovičný variant (napr. jadro z pamäte bez KLÍČA) by firmvér naštartoval bez systému – preč celý
               rm -f "jadra/$2" "jadra/jadro-v$1.config" jadra/$3*.dtb
-              rm -rf "klic/klic-v$1"
+              rm -rf "klic/orchidea-system-v$1"
               bez="$bez armv$1"
               echo "- ⏸ A H286: ARMv$1 – na karte nie je (32-bit zmrazený alebo jeho úloha neprešla)" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
@@ -1427,24 +1427,24 @@ jobs:
           # R223: v systéme v pamäti aj program merania HEVC a skúšobné toky (z úlohy v8)
           # A H286: 32-bitové systémy (6, 7) len ak je ich variant celý (krok b32)
           for v in ${{ steps.b32.outputs.verzie }}; do
-            dalsie="usr/bin/hevc_meranie=klic/klic-v$v/hevc_meranie"
-            for t in klic/klic-v8/hevc/*.hevc; do dalsie="$dalsie usr/share/orchidea/hevc/$(basename "$t")=$t"; done
+            dalsie="usr/bin/hevc_meranie=klic/orchidea-system-v$v/hevc_meranie"
+            for t in klic/orchidea-system-v8/hevc/*.hevc; do dalsie="$dalsie usr/share/orchidea/hevc/$(basename "$t")=$t"; done
             # A13, R6: samomeranie dekódovania zvuku (prúd D) – program pre procesor karty, súbory a odtlačky z úlohy v8
-            dalsie="$dalsie usr/bin/media_meranie=klic/klic-v$v/media_meranie"
-            for t in klic/klic-v8/zvuk/*; do dalsie="$dalsie usr/share/orchidea/zvuk/$(basename "$t")=$t"; done
+            dalsie="$dalsie usr/bin/media_meranie=klic/orchidea-system-v$v/media_meranie"
+            for t in klic/orchidea-system-v8/zvuk/*; do dalsie="$dalsie usr/share/orchidea/zvuk/$(basename "$t")=$t"; done
             # A13 (žiadosť B): toky x264 a odtlačky snímok pre skúšku hardvérového dekodéra H.264
-            for t in klic/klic-v8/h264/*; do dalsie="$dalsie usr/share/orchidea/h264/$(basename "$t")=$t"; done
+            for t in klic/orchidea-system-v8/h264/*; do dalsie="$dalsie usr/share/orchidea/h264/$(basename "$t")=$t"; done
             # A6: skúšobný film pre prehrávač (len 64-bitový systém – klient V4L2 a prehrávač sú len tam)
-            [ "$v" = 8 ] && for t in klic/klic-v8/film/*; do dalsie="$dalsie usr/share/orchidea/film/$(basename "$t")=$t"; done
+            [ "$v" = 8 ] && for t in klic/orchidea-system-v8/film/*; do dalsie="$dalsie usr/share/orchidea/film/$(basename "$t")=$t"; done
             # A11: server zberača len v 64-bitovom systéme (RPi 3 B+ č. 7)
-            [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/klic-v8/orchidea-zberac"
+            [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/orchidea-system-v8/orchidea-zberac"
             # H30: moduly jadra pre hybrid (V3D) – v systéme pre 64-bitové RPi, KLÍČ ich nahrá len počas hybridu
             if [ "$v" = 8 ]; then
               for t in moduly/kernel8/* moduly/kernel_2712/*; do
                 case "$t" in *.ko|*/poradie.txt) dalsie="$dalsie usr/lib/orchidea/moduly/$(basename "$(dirname "$t")")/$(basename "$t")=$t" ;; esac
               done
             fi
-            python3 nastroje/initramfs.py "klic/klic-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie
+            python3 nastroje/initramfs.py "klic/orchidea-system-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie
           done
           cp firmver/* jadra/*.dtb jadra/*.img jadra/*.config boot/
           cp sklenik/boot/config.txt sklenik/boot/cmdline.txt sklenik/boot/sklenik.txt sklenik/boot/sklenik-obraz.txt sklenik/boot/sklenik-pokoj.txt boot/
@@ -1596,7 +1596,7 @@ jobs:
           # zdroj jadra (GPL-2.0) a jeho nastavenie – ako na karte; krabička ich na kartu nezapisuje
           cp boot/ZDROJE.txt boot/jadro-v8.config boot/jadro-v8-2712.config "$z/"
           cp boot/bootcode.bin boot/start.elf boot/fixup.dat boot/start4.elf boot/fixup4.dat "$f/"
-          zb=klic/klic-v8/orchidea-zberac
+          zb=klic/orchidea-system-v8/orchidea-zberac
           chmod +x "$zb"
           cas="$(git show -s --format=%ct HEAD)"
           "$zb" --balik "$f" firmver aarch64 "${GITHUB_SHA::7}" "$cas" > /dev/null
@@ -1615,7 +1615,7 @@ jobs:
         if: steps.zavadzanie.outcome == 'success'
         continue-on-error: true
         with:
-          name: aktualizacia-zavadzanie-aarch64
+          name: orchidea-aktualizacia-zavadzanie-aarch64
           path: zavadzanie-vystup
       - name: H30 – moduly hybridu sedia na jadrá karty (nastavenie, verzia, vermagic)
         continue-on-error: true   # A: nezhoda modulov nesmie zastaviť kartu ani vydanie aktualizácie
@@ -1663,16 +1663,16 @@ jobs:
           mkfs.vfat -F 32 -n SKLENIK -s 8 -g 64/32 -C obraz/boot.img 4194304 > /dev/null
           mcopy -s -i obraz/boot.img boot/* ::
           # oddiel začína na 4 MiB – miesto pred ním zostane voľné (zavádzače iných dosiek, napr. Odroid)
-          truncate -s 4100M obraz/sklenik-rpi.img
-          printf 'label: dos\nstart=8192, size=8388608, type=c, bootable\n' | sfdisk -q obraz/sklenik-rpi.img
-          dd if=obraz/boot.img of=obraz/sklenik-rpi.img bs=4M seek=1 conv=notrunc,sparse status=none
+          truncate -s 4100M obraz/orchidea-obraz.img
+          printf 'label: dos\nstart=8192, size=8388608, type=c, bootable\n' | sfdisk -q obraz/orchidea-obraz.img
+          dd if=obraz/boot.img of=obraz/orchidea-obraz.img bs=4M seek=1 conv=notrunc,sparse status=none
           rm obraz/boot.img
           # zavádzač Odroidu C4 do voľného miesta pred oddielom: od 2. sektora a začiatok 1. sektora
           # (prvých 440 bajtov) – tabuľka oddielov zostane nedotknutá, Raspberry Pi si to nevšimne
           z=uboot/u-boot.bin.sd.bin
-          dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=512 skip=1 seek=1 status=none
-          dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=1 count=440 status=none
-          sfdisk -l obraz/sklenik-rpi.img
+          dd if="$z" of=obraz/orchidea-obraz.img conv=notrunc bs=512 skip=1 seek=1 status=none
+          dd if="$z" of=obraz/orchidea-obraz.img conv=notrunc bs=1 count=440 status=none
+          sfdisk -l obraz/orchidea-obraz.img
       - name: A19, H263 – obraz skrátený za posledný použitý klaster, kontrola a karta so starým obsahom (fsck.fat, jadro vfat)
         run: |
           set -o pipefail
@@ -1681,18 +1681,18 @@ jobs:
           # voľné klastre prvého oddielu (~3,9 GiB) sa nenosia v obraze ani nezapisujú na kartu – ORCHIDEA Zapisovač
           # zapíše a overí presne súbor obrazu; ich obsah súborový systém FAT nečíta
           echo "### A19, H263 – obraz karty s prvým oddielom 4 GiB" >> "$GITHUB_STEP_SUMMARY"
-          target/release/sadic skrat-obraz obraz/sklenik-rpi.img | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 nastroje/kontrola_obrazu_karty.py obraz/sklenik-rpi.img 8388608 > kontrola-obrazu.txt \
+          target/release/sadic skrat-obraz obraz/orchidea-obraz.img | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/kontrola_obrazu_karty.py obraz/orchidea-obraz.img 8388608 > kontrola-obrazu.txt \
             || { cat kontrola-obrazu.txt; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < kontrola-obrazu.txt
           # nezávislý rozhodca fsck.fat na celom prvom oddiele (voľná časť sú nuly)
-          dd if=obraz/sklenik-rpi.img of=oddiel1.img bs=4M skip=1 conv=sparse status=none
+          dd if=obraz/orchidea-obraz.img of=oddiel1.img bs=4M skip=1 conv=sparse status=none
           truncate -s 4G oddiel1.img
           fsck.fat -n oddiel1.img | tail -1 | sed 's/^/- fsck.fat: /' | tee -a "$GITHUB_STEP_SUMMARY"
           rm oddiel1.img
           # H263: záložné rozloženie 1 GiB z toho istého obrazu (Zapisovač: kratší oddiel a FAT32, nič sa nepresúva) –
           # fsck.fat a mtools ako nezávislí rozhodcovia (skúška sadic h263_ ukladá obraz so záplatami)
-          SADIC_H263_OBRAZ="$PWD/obraz/sklenik-rpi.img" SADIC_H263_VYSTUP="$PWD/zalozne-1gib.img" \
+          SADIC_H263_OBRAZ="$PWD/obraz/orchidea-obraz.img" SADIC_H263_VYSTUP="$PWD/zalozne-1gib.img" \
             cargo test --locked --release -p sklenik-sadic -- --ignored --nocapture h263_zalozne_rozlozenie_z_obrazu \
             | grep -E "^H263|test result: ok. 1"
           truncate -s 1028M zalozne-1gib.img
@@ -1707,7 +1707,7 @@ jobs:
           k="$PWD/stara-karta.img"
           head -c 1100M /dev/urandom > "$k"
           truncate -s 4100M "$k"
-          dd if=obraz/sklenik-rpi.img of="$k" bs=4M conv=notrunc status=none
+          dd if=obraz/orchidea-obraz.img of="$k" bs=4M conv=notrunc status=none
           l=$(sudo losetup -o $((8192 * 512)) --sizelimit $((8388608 * 512)) -f --show "$k")
           sudo fsck.fat -n "$l" | tail -1
           rm -rf von
@@ -1745,7 +1745,7 @@ jobs:
           # (config.txt s os_prefix). Samotný príznak tryboot QEMU nevie (nemá firmvér RPi) – ten len logikou.
           k="$PWD/h33-karta.img"
           o=$((8192 * 512))
-          cp obraz/sklenik-rpi.img "$k"
+          cp obraz/orchidea-obraz.img "$k"
           truncate -s 4100M "$k"
           l=$(sudo losetup -o "$o" --sizelimit $((8388608 * 512)) -f --show "$k")
           sudo mkdir -p /mnt/h33
@@ -1775,11 +1775,11 @@ jobs:
         run: |
           set -o pipefail
           echo "### Odroid C4 a X96 Max Plus" >> "$GITHUB_STEP_SUMMARY"
-          python3 nastroje/kontrola_odroid.py obraz/sklenik-rpi.img uboot/u-boot.bin.sd.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/kontrola_odroid.py obraz/orchidea-obraz.img uboot/u-boot.bin.sd.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Karta s nastavením od ORCHIDEA Zapisovača (meno a jazyk) pre skúšku
         run: |
           # ORCHIDEA Zapisovač (sadic) zostavil krok A19
-          cp obraz/sklenik-rpi.img karta.img
+          cp obraz/orchidea-obraz.img karta.img
           target/release/sadic priprav karta.img meno=skuska-qemu jazyk=sk
           # QEMU chce kartu s veľkosťou mocniny dvoch; H263: prvý oddiel siaha po 4100 MiB, skrátený obraz sa doplní
           # nulami (voľné klastre) – 8 GiB (SDHC ako skutočné karty „8 GB“, riedky súbor; KLÍČ za prvým oddielom
@@ -1980,16 +1980,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sklenik-rpi
+          name: orchidea-obraz
           path: |
-            obraz/sklenik-rpi.img
+            obraz/orchidea-obraz.img
             qemu-*.log
           if-no-files-found: warn
 
   # A272 (vlastník 15. 12. 2026 20:21 – „obrazy na disku a na GitHube“, `claude/obrazy-ulozisko-plan.md`): obraz
   # karty A (oficiálny: S3, bez S2) ako predbežné vydanie „obraz-skusobny“ – posledný zelený beh na main, prepisuje
   # sa. Artefakty CI sa bez prihlásenia stiahnuť nedajú a po 90 dňoch zmiznú; vydanie áno. Zip má tú istú stavbu
-  # ako artefakt (obraz/sklenik-rpi.img) – Zapisovač ho otvorí rovnako. Stabilné vydanie urobí pracovný postup
+  # ako artefakt (obraz/orchidea-obraz.img) – Zapisovač ho otvorí rovnako. Stabilné vydanie urobí pracovný postup
   # „Stabilný obraz“ (stabilny-obraz.yml) po overení na krabičkách.
   vydanie-obrazu:
     name: A272 – vydanie skúšobného obrazu (obraz-skusobny)
@@ -2001,19 +2001,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: sklenik-rpi
+          name: orchidea-obraz
           path: artefakt
       - name: Predbežné vydanie obrazu (nahradí predošlé)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          test -f artefakt/obraz/sklenik-rpi.img
+          test -f artefakt/obraz/orchidea-obraz.img
           # A272 – vlastník 15. 12. 2026 20:23: „do imagesu nedávaj moje osobné údaje – API kľúče“. Verejný obraz
           # nesmie mať nič osobné: len jeden oddiel (druhý s pamäťou krabičky vzniká až na karte), žiadny
           # API-TOKENY.TXT, SKLENIK.TXT len s komentármi (Wi-Fi, meno a pod. pridá až Zapisovač na PC vlastníka).
           sudo apt-get install -y -qq mtools > /dev/null
-          o=artefakt/obraz/sklenik-rpi.img
+          o=artefakt/obraz/orchidea-obraz.img
           [ "$(sfdisk -d "$o" | grep -c 'start=')" = 1 ] || { echo "❌ obraz nemá práve jeden oddiel"; sfdisk -d "$o"; exit 1; }
           zac=$(sfdisk -d "$o" | grep -o 'start= *[0-9]*' | grep -o '[0-9]*')
           mdir -/ -b -i "$o@@$((zac * 512))" :: > subory.txt
@@ -2022,8 +2022,8 @@ jobs:
             echo "❌ SKLENIK.TXT v obraze má nastavenia (nie len komentáre)"; exit 1; } || true
           if grep -aqE 'wifi_psk=[0-9a-f]{64}' "$o"; then echo "❌ kľúč Wi-Fi v obraze"; exit 1; fi
           echo "✅ obraz bez osobných údajov: 1 oddiel, $(wc -l < subory.txt) súborov, SKLENIK.TXT len komentáre" | tee -a "$GITHUB_STEP_SUMMARY"
-          mkdir -p balik/obraz && mv artefakt/obraz/sklenik-rpi.img balik/obraz/
-          (cd balik && zip -q -9 ../sklenik-rpi.zip obraz/sklenik-rpi.img)
+          mkdir -p balik/obraz && mv artefakt/obraz/orchidea-obraz.img balik/obraz/
+          (cd balik && zip -q -9 ../orchidea-obraz.zip obraz/orchidea-obraz.img)
           cas=$(git -c safe.directory='*' log -1 --format=%cI "$GITHUB_SHA" 2>/dev/null || date -u +%FT%TZ)
           cas=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.committer.date 2>/dev/null || echo "$cas")
           {
@@ -2033,8 +2033,8 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "cas_commitu=$cas"
             echo "beh=$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
-            echo "subor=sklenik-rpi.zip $(stat -c %s sklenik-rpi.zip) sha256:$(sha256sum sklenik-rpi.zip | cut -d' ' -f1)"
-            echo "obraz=obraz/sklenik-rpi.img $(stat -c %s balik/obraz/sklenik-rpi.img) sha256:$(sha256sum balik/obraz/sklenik-rpi.img | cut -d' ' -f1)"
+            echo "subor=orchidea-obraz.zip $(stat -c %s orchidea-obraz.zip) sha256:$(sha256sum orchidea-obraz.zip | cut -d' ' -f1)"
+            echo "obraz=obraz/orchidea-obraz.img $(stat -c %s balik/obraz/orchidea-obraz.img) sha256:$(sha256sum balik/obraz/orchidea-obraz.img | cut -d' ' -f1)"
           } > popis-obrazu.txt
           cat popis-obrazu.txt
           # tie isté poistky ako R264: novšie CI na main → vydá novší beh; terajšie vydanie novšie → nič
@@ -2055,9 +2055,9 @@ jobs:
           gh release delete obraz-skusobny --yes --cleanup-tag || true
           for pokus in 1 2 3 4; do
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie obraz-skusobny"; sleep $(( (pokus - 1) * 20 )); }
-            gh release create obraz-skusobny sklenik-rpi.zip popis-obrazu.txt --prerelease --target "$GITHUB_SHA" \
+            gh release create obraz-skusobny orchidea-obraz.zip popis-obrazu.txt --prerelease --target "$GITHUB_SHA" \
               --title "Obraz ORCHIDEA OS – skúšobný ${GITHUB_SHA::7}" \
-              --notes "Obraz karty ORCHIDEA OS (Raspberry Pi, Odroid C4, X96 Max Plus) z posledného zeleného behu na main – skúšobný, prepisuje sa. Zapisuje sa Zapisovačom (sadic.exe): Vybrať → sklenik-rpi.zip. Stabilné obrazy sú vo vydaniach obraz-RRRR-MM-DD-*. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256." && break
+              --notes "Obraz systému ORCHIDEA OS na kartu alebo USB kľúč (Raspberry Pi, Odroid C4, X96 Max Plus) z posledného zeleného behu na main – skúšobný, prepisuje sa. Zapíšte ho programom ORCHIDEA Zapisovač (orchidea-zapisovac.exe): Vybrať → orchidea-obraz.zip. Stabilné obrazy sú vo vydaniach obraz-RRRR-MM-DD-*. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie obraz-skusobny: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -2075,13 +2075,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: aktualizacia-klic-aarch64
+          name: orchidea-aktualizacia-aarch64
           path: aktualizacia
       # H33: zavádzacie súbory RPi – bez nich sa vydá aktualizácia ako doteraz
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: aktualizacia-zavadzanie-aarch64
+          name: orchidea-aktualizacia-zavadzanie-aarch64
           path: zavadzanie
       - name: Predbežné vydanie (nahradí predošlé)
         env:
@@ -2124,7 +2124,7 @@ jobs:
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-klic"; sleep $(( (pokus - 1) * 20 )); }
             gh release create aktualizacia-klic aktualizacia-klic-aarch64.tar.gz $media $zav --prerelease --target "$GITHUB_SHA" \
               --title "Aktualizácia krabičiek ORCHIDEA OS ${GITHUB_SHA::7}" \
-              --notes "R264 – systém v pamäti (KLÍČ, merania, knižnice LÝRA) pre zberač meraní: priečinok klic-aarch64 patrí do MERANIA\\_aktualizacia. A18: skúšobné médiá sú v skusobne-media.tar – server zberača si ich stiahne sám a krabičky si ich vezmú na 2. oddiel karty. H33: zavádzacie súbory RPi (jadrá, popisy hardvéru, prekrytia) sú v aktualizacia-zavadzanie-aarch64.tar.gz – krabička ich skúša jednorazovým štartom firmvéru (tryboot), predvolene vypnuté." && break
+              --notes "Aktualizácia systému ORCHIDEA OS pre krabičky (správca systému, merania, knižnice prehrávača LÝRA) – stiahne ju server zberača meraní a krabičky si ju vezmú po sieti, ručne netreba nič. Technické mená (značka aktualizacia-klic, súbory aktualizacia-*.tar.gz, priečinok klic-aarch64 do MERANIA\\_aktualizacia) sa nemenia – podľa nich ich sťahujú krabičky a zberač. A18: skúšobné médiá sú v skusobne-media.tar – server zberača si ich stiahne sám a krabičky si ich vezmú na 2. oddiel karty. H33: zavádzacie súbory RPi (jadrá, popisy hardvéru, prekrytia) sú v aktualizacia-zavadzanie-aarch64.tar.gz – krabička ich skúša jednorazovým štartom firmvéru (tryboot), predvolene vypnuté." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie aktualizacia-klic: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"

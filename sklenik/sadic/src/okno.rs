@@ -915,7 +915,7 @@ fn skaluj(v: i32, dpi: u32) -> i32 {
     (v as i64 * dpi as i64 / 96) as i32
 }
 
-/// Hľadá obraz SKLENÍKA: priečinok programu, aktuálny priečinok a Stiahnuté súbory; najnovší vyhráva.
+/// Hľadá obraz ORCHIDEA OS (`orchidea-obraz…`, staršie `sklenik…`): priečinok programu, aktuálny priečinok a Stiahnuté súbory; najnovší vyhráva.
 fn najdi_obraz() -> Option<PathBuf> {
     let mut miesta: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::current_exe()
@@ -933,7 +933,7 @@ fn najdi_obraz() -> Option<PathBuf> {
     for m in miesta {
         for z in std::fs::read_dir(&m).into_iter().flatten().flatten() {
             let meno = z.file_name().to_string_lossy().to_lowercase();
-            if !(meno.starts_with("sklenik") && (meno.ends_with(".img") || meno.ends_with(".zip"))) {
+            if !crate::zip::je_meno_stiahnuteho_obrazu(&meno) {
                 continue;
             }
             let cas = z.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);

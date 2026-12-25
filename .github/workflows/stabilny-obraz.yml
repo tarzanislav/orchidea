@@ -27,17 +27,21 @@ jobs:
           OVERENE: ${{ inputs.overene }}
         run: |
           case "$VERZIA" in *[!0-9a-f]*|"") echo "zlá verzia"; exit 1;; esac
-          gh release download obraz-skusobny -p sklenik-rpi.zip -p popis-obrazu.txt
+          gh release download obraz-skusobny -p popis-obrazu.txt
           grep -qx "verzia=$VERZIA" popis-obrazu.txt || { echo "❌ skúšobné vydanie nie je $VERZIA:"; cat popis-obrazu.txt; exit 1; }
+          # A H442: meno súboru z popisu (od 25. 12. 2026 orchidea-obraz.zip, predtým sklenik-rpi.zip)
+          zip=$(grep '^subor=' popis-obrazu.txt | cut -d= -f2 | cut -d' ' -f1)
+          case "$zip" in *[!A-Za-z0-9._-]*|"") echo "❌ zlé meno súboru v popise: $zip"; exit 1;; esac
+          gh release download obraz-skusobny -p "$zip"
           sha=$(grep '^subor=' popis-obrazu.txt | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2)
-          [ "$(sha256sum sklenik-rpi.zip | cut -d' ' -f1)" = "$sha" ] || { echo "❌ odtlačok nesedí"; exit 1; }
+          [ "$(sha256sum "$zip" | cut -d' ' -f1)" = "$sha" ] || { echo "❌ odtlačok nesedí"; exit 1; }
           commit=$(grep '^commit=' popis-obrazu.txt | cut -d= -f2)
           datum=$(grep '^cas_commitu=' popis-obrazu.txt | cut -d= -f2 | cut -c1-10)
           znacka="obraz-$datum-$VERZIA"
           sed -i 's/^kanal=skusobny$/kanal=stabilny/' popis-obrazu.txt
           printf 'overene=%s\n' "$OVERENE" >> popis-obrazu.txt
           gh release view "$znacka" > /dev/null 2>&1 && { echo "### ⏭ $znacka už je" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
-          gh release create "$znacka" sklenik-rpi.zip popis-obrazu.txt --target "$commit" --latest \
+          gh release create "$znacka" "$zip" popis-obrazu.txt --target "$commit" --latest \
             --title "Obraz ORCHIDEA OS $datum ($VERZIA) – stabilný" \
-            --notes "Stabilný obraz karty ORCHIDEA OS (Raspberry Pi, Odroid C4, X96 Max Plus) – overený: $OVERENE. Zapisuje sa Zapisovačom (sadic.exe): Vybrať → sklenik-rpi.zip. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256."
+            --notes "Stabilný obraz systému ORCHIDEA OS na kartu alebo USB kľúč (Raspberry Pi, Odroid C4, X96 Max Plus) – overený: $OVERENE. Zapíšte ho programom ORCHIDEA Zapisovač (orchidea-zapisovac.exe): Vybrať → $zip. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256."
           echo "### ✅ Stabilné vydanie $znacka ($OVERENE)" | tee -a "$GITHUB_STEP_SUMMARY"
