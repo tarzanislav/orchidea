@@ -18,10 +18,15 @@ pub mod api_tokeny;
 mod dlazdica;
 pub mod domov;
 pub mod doplnky;
+/// H429: Poslať fotky z telefónu do Albumu (fotorámik) – kód QR a jednorazový kód v domácej sieti.
+pub mod fotky_z_telefonu;
 pub mod ikony_pocasia;
 pub mod iptv;
+pub mod klavesnica;
 pub mod kreslenie;
 pub mod lave_menu;
+/// H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky).
+pub mod lyra;
 pub mod nastavenia;
 pub mod navigacia;
 /// H318: otázka s tlačidlami a pruhom priebehu (klon karty, potvrdenia KLÍČA na obrazovke).

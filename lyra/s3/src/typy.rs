@@ -472,6 +472,15 @@ pub struct SuhrnPolozky {
     /// (overené čítaním jeho kódu 9. 12. 2026 – ani pole, ani filter) → pri S3 vždy prázdne; krajinu dodá iný
     /// zdroj (register titulov KLÍČa)
     pub krajiny: Vec<String>,
+    /// **H411:** jazyk originálu (ISO 639-1, napr. `ko`) – pole `original_language` (TMDB), ak ho server posiela
+    /// **\[H\]**; inak ho hostiteľ doplní (zberač) alebo odhadne podľa písma pôvodného názvu
+    /// ([`crate::ziadosti::jazyk_originalu`])
+    pub jazyk_originalu: Option<String>,
+    /// **H411 (vlastník 24. 12.: „pod plagátom český názov, a keď nie je, anglický“):** anglický názov titulu –
+    /// server ho v súhrne zatiaľ neposiela (polia [`POLIA_ANGLICKEHO_NAZVU`] sú odhad **\[H\]**); doplní ho hostiteľ
+    /// z pamäte zberača (TMDB `title` v en-US, Wikidata `rdfs:label@en`) – obrazovka ho ukáže, keď názov servera
+    /// písmo nezobrazí (`orchidea_tv::s3::nazov_polozky`)
+    pub anglicky_nazov: Option<String>,
     /// **H217:** externé označenia titulu (TMDB, IMDb), ak ich súhrn nesie ([`rozober_oznacenia`]) – hostiteľ podľa
     /// nich doplní krajiny pôvodu zo zberača (server S3 krajinu neposiela)
     pub oznacenia: Oznacenia,
@@ -505,6 +514,10 @@ impl SuhrnPolozky {
 /// servera ich nemá, mená sú odhad podľa bežných knižníc filmov **\[H\]**.
 pub const POLIA_KRAJINY: [&str; 5] =
     ["origin_country", "origin_countries", "production_countries", "countries", "country"];
+
+/// **H411:** polia, v ktorých môže server poslať anglický názov (prvé neprázdne platí) – odhad **\[H\]**; zápis
+/// súhrnu na kartu používa prvé.
+pub const POLIA_ANGLICKEHO_NAZVU: [&str; 3] = ["english_title", "title_en", "en_title"];
 
 /// Najviac krajín jednej položky (obrana proti obrovskej odpovedi).
 const NAJVIAC_KRAJIN: usize = 12;
@@ -579,6 +592,12 @@ fn suhrn(j: &Json, predvolene_id: Option<&str>) -> Option<SuhrnPolozky> {
         dostupne: logicka(j, "available").unwrap_or(true),
         odznaky: texty(j, "badges"),
         krajiny: krajiny(j),
+        jazyk_originalu: ["original_language", "originalLanguage"]
+            .iter()
+            .find_map(|k| text(j, k))
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| (2..=3).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphabetic())),
+        anglicky_nazov: POLIA_ANGLICKEHO_NAZVU.iter().find_map(|k| text(j, k)),
         oznacenia: rozober_oznacenia(j),
         zamknute: logicka(j, "locked").unwrap_or(false),
         serial_id: text(j, "series_id"),
@@ -1845,6 +1864,8 @@ fn suhrn_na_ulozenie(s: &SuhrnPolozky, odkaz: &dyn Fn(&str) -> Option<String>) -
         }
     };
     text("original_title", &s.povodny_nazov);
+    text("original_language", &s.jazyk_originalu);
+    text("english_title", &s.anglicky_nazov);
     text("overview", &s.popis);
     text("series_id", &s.serial_id);
     text("series_title", &s.serial_nazov);

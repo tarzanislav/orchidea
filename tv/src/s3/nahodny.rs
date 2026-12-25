@@ -3,11 +3,11 @@
 //! a **Filtre:** so zhrnutím zvolených filtrov malým písmom („žiadny filter“), pod nimi mriežka N návrhov.
 //!
 //! Filtre: **Druh** (Všetko / Film / Seriál, predvolene Všetko – bod 9), **Žáner**, **Krajina pôvodu**, **Jazyk zvuku**,
-//! **Jazyk titulkov** – v každom **viac hodnôt** (bod 3d; v rámci filtra „alebo“, medzi filtrami „a“) – a **Počet
+//! **Jazyk titulkov** a **H411 Jazyk originálu** – v každom **viac hodnôt** (bod 3d; v rámci filtra „alebo“, medzi filtrami „a“) – a **Počet
 //! návrhov** 1–20 (predvolene 10, bod 3g). Dotazy na server skladá klient `lyra-s3` (`kandidati` – jedna hodnota
 //! na parameter); krajinu pôvodu server nemá – filtruje hostiteľ.
 //!
-//! Uložené nastavenie (slot `KNIZNICA`, riadok `nahodny …`): `v2;d=vsetko|film|serial;g=a,b;k=…;zv=…;ti=…;n=10` –
+//! Uložené nastavenie (slot `KNIZNICA`, riadok `nahodny …`): `v2;d=vsetko|film|serial;g=a,b;k=…;jo=…;zv=…;ti=…;n=10` –
 //! hodnoty s `%`, `;`, `=`, `,` a riadiacimi znakmi ako `%XX`. Starý riadok `v1;g=…;k=…;zv=…;ti=…` (H121 – jedna
 //! hodnota) sa prečíta ako zoznam s jednou hodnotou, druh Všetko, 10 návrhov.
 
@@ -72,6 +72,8 @@ pub struct FiltreNahodneho {
     pub jazyky_zvuku: Vec<String>,
     /// jazyky titulkov
     pub jazyky_titulkov: Vec<String>,
+    /// **H411:** jazyky originálu (ISO 639-1 – jazyk, v ktorom bol titul natočený; filtruje hostiteľ, server ho nevie)
+    pub jazyky_originalu: Vec<String>,
     /// počet návrhov 1–20
     pub pocet: u8,
 }
@@ -84,6 +86,7 @@ impl Default for FiltreNahodneho {
             krajiny: Vec::new(),
             jazyky_zvuku: Vec::new(),
             jazyky_titulkov: Vec::new(),
+            jazyky_originalu: Vec::new(),
             pocet: PREDVOLENE_NAVRHOV,
         }
     }
@@ -137,6 +140,89 @@ fn hodnoty(t: &str) -> Vec<String> {
     v
 }
 
+/// **H411:** jazyky v zozname filtra Jazyk originálu – najprv tie, v ktorých vlastník najčastejšie hľadá (kórejčina,
+/// japončina, čínština – ich tituly sa podľa krajiny hľadali zle; čeština, slovenčina, angličtina), potom ostatné
+/// bežné jazyky filmov. Mená v cs/sk/en dá tabuľka mien jazykov (`jazyky.rs`).
+pub const JAZYKY_ORIGINALU: [&str; 30] = [
+    "ko", "ja", "zh", "cs", "sk", "en", "fr", "de", "es", "it", "ru", "pl", "hu", "sv", "da", "no", "fi",
+    "is", "nl", "pt", "el", "tr", "uk", "hi", "th", "he", "ar", "fa", "id", "ro",
+];
+
+/// **H411 (vlastník 24. 12.: „jazyk originálu sa na 90 % zhoduje s krajinou“):** hlavný jazyk krajiny pôvodu
+/// (ISO 3166-1 → ISO 639-1) – záloha jazyka originálu, keď ho nedá server, zberač ani písmo pôvodného názvu.
+/// Len krajiny s jedným jasne prevládajúcim jazykom filmov (nie napr. Belgicko, Švajčiarsko, Kanada) **\[H\]**.
+pub fn jazyk_krajiny(kod: &str) -> Option<&'static str> {
+    const TABULKA: [(&str, &str); 46] = [
+        ("KR", "ko"),
+        ("KP", "ko"),
+        ("JP", "ja"),
+        ("CN", "zh"),
+        ("TW", "zh"),
+        ("HK", "zh"),
+        ("CZ", "cs"),
+        ("SK", "sk"),
+        ("US", "en"),
+        ("GB", "en"),
+        ("IE", "en"),
+        ("AU", "en"),
+        ("NZ", "en"),
+        ("FR", "fr"),
+        ("DE", "de"),
+        ("AT", "de"),
+        ("ES", "es"),
+        ("MX", "es"),
+        ("AR", "es"),
+        ("CO", "es"),
+        ("CL", "es"),
+        ("IT", "it"),
+        ("RU", "ru"),
+        ("PL", "pl"),
+        ("HU", "hu"),
+        ("SE", "sv"),
+        ("DK", "da"),
+        ("NO", "no"),
+        ("FI", "fi"),
+        ("IS", "is"),
+        ("NL", "nl"),
+        ("PT", "pt"),
+        ("BR", "pt"),
+        ("GR", "el"),
+        ("TR", "tr"),
+        ("UA", "uk"),
+        ("TH", "th"),
+        ("IL", "he"),
+        ("IR", "fa"),
+        ("ID", "id"),
+        ("RO", "ro"),
+        ("HR", "hr"),
+        ("RS", "sr"),
+        ("SI", "sl"),
+        ("BG", "bg"),
+        ("VN", "vi"),
+    ];
+    let kod = kod.trim();
+    TABULKA.iter().find(|(k, _)| k.eq_ignore_ascii_case(kod)).map(|(_, j)| *j)
+}
+
+/// **H411:** jazyk originálu z krajín pôvodu titulu – len keď všetky jeho krajiny majú ten istý jazyk
+/// ([`jazyk_krajiny`]; „US, GB“ → `en`, koprodukcia „FR, DE“ → nevedno).
+pub fn jazyk_z_krajin(krajiny: &[String]) -> Option<&'static str> {
+    let mut jazyk = None;
+    for k in krajiny {
+        let j = jazyk_krajiny(&super::kniznica::kod_krajiny(k))?;
+        if jazyk.is_some_and(|x| x != j) {
+            return None;
+        }
+        jazyk = Some(j);
+    }
+    jazyk
+}
+
+/// **H411:** platný kód jazyka originálu (ISO 639-1 z tabuľky mien jazykov).
+fn jazyk_originalu(h: &str) -> bool {
+    super::jazyky::kod_639_1(h).is_some_and(|k| k == h)
+}
+
 /// Je to jazyk zo zoznamu nastavení (obrana proti poškodenému riadku).
 fn jazyk(h: &str) -> bool {
     super::nastavenia::JAZYKY.contains(&h)
@@ -177,6 +263,8 @@ impl FiltreNahodneho {
                 }
                 "zv" => f.jazyky_zvuku = zoznam.into_iter().filter(|x| jazyk(x)).collect(),
                 "ti" => f.jazyky_titulkov = zoznam.into_iter().filter(|x| jazyk(x)).collect(),
+                // H411: jazyk originálu – kód ISO 639-1 z tabuľky mien jazykov
+                "jo" => f.jazyky_originalu = zoznam.into_iter().filter(|x| jazyk_originalu(x)).collect(),
                 "n" => f.pocet = h.parse::<u8>().unwrap_or(PREDVOLENE_NAVRHOV).clamp(1, NAJVIAC_NAVRHOV),
                 // staré H121 (rok, rozlíšenie, HDR, Atmos) a neznáme časti sa vynechajú
                 _ => {}
@@ -193,6 +281,7 @@ impl FiltreNahodneho {
             ("k", &self.krajiny),
             ("zv", &self.jazyky_zvuku),
             ("ti", &self.jazyky_titulkov),
+            ("jo", &self.jazyky_originalu),
         ] {
             if !h.is_empty() {
                 v.push(format!("{k}={}", h.iter().map(|x| zakoduj(x)).collect::<Vec<_>>().join(",")));
@@ -224,6 +313,7 @@ impl FiltreNahodneho {
             && self.krajiny.is_empty()
             && self.jazyky_zvuku.is_empty()
             && self.jazyky_titulkov.is_empty()
+            && self.jazyky_originalu.is_empty()
     }
 
     /// Počet zvolených hodnôt filtra `r` (riadok panela).
@@ -238,6 +328,7 @@ impl FiltreNahodneho {
             RiadokNahodneho::Krajina => Some(&self.krajiny),
             RiadokNahodneho::JazykZvuku => Some(&self.jazyky_zvuku),
             RiadokNahodneho::JazykTitulkov => Some(&self.jazyky_titulkov),
+            RiadokNahodneho::JazykOriginalu => Some(&self.jazyky_originalu),
             RiadokNahodneho::Druh | RiadokNahodneho::Pocet => None,
         }
     }
@@ -249,6 +340,7 @@ impl FiltreNahodneho {
             RiadokNahodneho::Krajina => Some(&mut self.krajiny),
             RiadokNahodneho::JazykZvuku => Some(&mut self.jazyky_zvuku),
             RiadokNahodneho::JazykTitulkov => Some(&mut self.jazyky_titulkov),
+            RiadokNahodneho::JazykOriginalu => Some(&mut self.jazyky_originalu),
             RiadokNahodneho::Druh | RiadokNahodneho::Pocet => None,
         }
     }
@@ -269,7 +361,9 @@ impl FiltreNahodneho {
     /// Meno hodnoty na obrazovke (jazyk menom, ostatné ako sú).
     pub fn meno_hodnoty(j: Jazyk, r: RiadokNahodneho, h: &str) -> String {
         match r {
-            RiadokNahodneho::JazykZvuku | RiadokNahodneho::JazykTitulkov => super::meno_jazyka(j, h),
+            RiadokNahodneho::JazykZvuku
+            | RiadokNahodneho::JazykTitulkov
+            | RiadokNahodneho::JazykOriginalu => super::meno_jazyka(j, h),
             // H207: krajina menom v jazyku rozhrania (ISO 3166-1)
             RiadokNahodneho::Krajina => super::kniznica::meno_krajiny(j, h),
             _ => h.to_string(),
@@ -313,6 +407,7 @@ impl FiltreNahodneho {
         for r in [
             RiadokNahodneho::Zaner,
             RiadokNahodneho::Krajina,
+            RiadokNahodneho::JazykOriginalu,
             RiadokNahodneho::JazykZvuku,
             RiadokNahodneho::JazykTitulkov,
         ] {
@@ -336,6 +431,8 @@ pub enum RiadokNahodneho {
     Druh,
     Zaner,
     Krajina,
+    /// **H411:** jazyk originálu (jazyk, v ktorom bol titul natočený – nie zvuková stopa)
+    JazykOriginalu,
     JazykZvuku,
     JazykTitulkov,
     Pocet,
@@ -350,6 +447,7 @@ impl RiadokNahodneho {
             RiadokNahodneho::Krajina => "s3.kniznica.f.krajina",
             RiadokNahodneho::JazykZvuku => "s3.kniznica.f.jazyk_zvuku",
             RiadokNahodneho::JazykTitulkov => "s3.kniznica.f.jazyk_titulkov",
+            RiadokNahodneho::JazykOriginalu => "s3.kniznica.f.jazyk_originalu",
             RiadokNahodneho::Pocet => "s3.nahodny.pocet",
         }
     }
@@ -416,12 +514,25 @@ impl FiltreNahodneho {
             + self.krajiny.len()
             + self.jazyky_zvuku.len()
             + self.jazyky_titulkov.len()
+            + self.jazyky_originalu.len()
     }
 }
 
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H411: jazyk originálu z krajín pôvodu – len keď majú všetky krajiny ten istý jazyk.
+    #[test]
+    fn jazyk_z_krajin_povodu() {
+        let k = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(jazyk_z_krajin(&k(&["KR"])), Some("ko"));
+        assert_eq!(jazyk_z_krajin(&k(&["US", "GB"])), Some("en"));
+        assert_eq!(jazyk_z_krajin(&k(&["FR", "DE"])), None);
+        assert_eq!(jazyk_z_krajin(&k(&["CH"])), None, "viacjazyčná krajina – nevedno");
+        assert_eq!(jazyk_z_krajin(&[]), None);
+        assert_eq!(jazyk_krajiny("kr"), Some("ko"));
+    }
 
     #[test]
     fn nastavenie_v2_tam_a_spat_a_v1() {
@@ -431,14 +542,19 @@ mod skusky {
             krajiny: vec!["CZ".into()],
             jazyky_zvuku: vec!["cs".into(), "sk".into()],
             jazyky_titulkov: Vec::new(),
+            jazyky_originalu: vec!["ko".into(), "ja".into()],
             pocet: 7,
         };
         let t = f.nastavenie();
         assert!(
-            t.starts_with("v2;d=serial;g=Horor,Akcia%2C dobrodružstvo,50%25%3B%3Dx;k=CZ;zv=cs,sk;n=7"),
+            t.starts_with(
+                "v2;d=serial;g=Horor,Akcia%2C dobrodružstvo,50%25%3B%3Dx;k=CZ;zv=cs,sk;jo=ko,ja;n=7"
+            ),
             "{t}"
         );
         assert_eq!(FiltreNahodneho::z_nastavenia(&t), f);
+        // H411: neplatný kód jazyka originálu sa vynechá
+        assert_eq!(FiltreNahodneho::z_nastavenia("v2;jo=ko,xx,KO").jazyky_originalu, ["ko"]);
         // starý riadok H121: jedna hodnota, neznáme časti preč, neplatný jazyk preč
         let s = FiltreNahodneho::z_nastavenia("v1;g=Dráma;k=FR;zv=cs;ti=xx;y=2020;h=1");
         assert_eq!(

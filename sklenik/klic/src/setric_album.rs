@@ -229,17 +229,43 @@ fn citaj_subor(p: &Path) -> io::Result<Vec<u8>> {
     Ok(v)
 }
 
-/// Album na 2. oddiele karty tohto procesu.
+/// **H429 – fotorámik:** fotky z `ORCHIDEA/ALBUM` (H89, H241) **a** `ORCHIDEA/FOTKY` (prenos z telefónu alebo PC –
+/// `albumy.rs`); albumy z `FOTKY/.skryte_vo_fotoramiku` sa vynechajú. Cesty vzhľadom na koreň oddielu `zaklad`
+/// (`ORCHIDEA/ALBUM/…`, `ORCHIDEA/FOTKY/…`), spolu najviac [`NAJVIAC_FOTIEK`].
+pub fn zoznam_fotoramiku(zaklad: &Path) -> ZoznamFotiek {
+    let mut z = ZoznamFotiek::default();
+    let fotky = crate::albumy::Druh::Fotky.koren();
+    let skryte = crate::albumy::skryte_vo_fotoramiku(&zaklad.join(fotky));
+    for koren in [PRIECINOK_ALBUMU, fotky] {
+        let c = zoznam_v(&zaklad.join(koren));
+        z.chyby += c.chyby;
+        for f in c.fotky {
+            let album = f.components().next().map(|k| k.as_os_str().to_string_lossy().into_owned());
+            if koren == fotky && f.components().count() > 1 && album.is_some_and(|a| skryte.contains(&a)) {
+                continue;
+            }
+            if z.fotky.len() >= NAJVIAC_FOTIEK {
+                z.nad_limit = true;
+                return z;
+            }
+            z.fotky.push(Path::new(koren).join(f));
+        }
+        z.nad_limit |= c.nad_limit;
+    }
+    z
+}
+
+/// Album na 2. oddiele karty tohto procesu (H429: `ORCHIDEA/ALBUM` aj `ORCHIDEA/FOTKY` – [`zoznam_fotoramiku`]).
 pub struct KartaAlbumu(pub crate::s3::OddielKarty);
 
 impl ZdrojAlbumu for KartaAlbumu {
     fn zoznam(&self) -> io::Result<ZoznamFotiek> {
-        let o = self.0.otvor_na_datovom_citanie(PRIECINOK_ALBUMU)?;
-        Ok(zoznam_v(o.priecinok()))
+        let o = self.0.otvor_na_datovom_citanie("")?;
+        Ok(zoznam_fotoramiku(o.priecinok()))
     }
 
     fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
-        let o = self.0.otvor_na_datovom_citanie(PRIECINOK_ALBUMU)?;
+        let o = self.0.otvor_na_datovom_citanie("")?;
         citaj_subor(&o.priecinok().join(cesta))
     }
 }
@@ -955,6 +981,28 @@ mod skusky {
         assert!(!z.nad_limit && z.chyby == 0);
         assert_eq!(z.odtlacok(), zoznam_v(&d).odtlacok());
         assert_eq!(zoznam_v(&d.join("nie-je")), ZoznamFotiek::default(), "bez priečinka prázdny");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H429 – fotorámik:** `ALBUM` aj `FOTKY`, skryté albumy z `FOTKY/.skryte_vo_fotoramiku` nie (voľné fotky
+    /// priamo vo `FOTKY` áno).
+    #[test]
+    fn h429_fotoramik_album_aj_fotky_bez_skrytych() {
+        let d = docasny("fotoramik");
+        for f in [
+            "ORCHIDEA/ALBUM/a.jpg",
+            "ORCHIDEA/FOTKY/z_telefonu/b.jpg",
+            "ORCHIDEA/FOTKY/sukromne/c.jpg",
+            "ORCHIDEA/FOTKY/d.jpg",
+        ] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        std::fs::write(d.join("ORCHIDEA/FOTKY/.skryte_vo_fotoramiku"), "sukromne\n").unwrap();
+        let mena: Vec<String> =
+            zoznam_fotoramiku(&d).fotky.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(mena, ["ORCHIDEA/ALBUM/a.jpg", "ORCHIDEA/FOTKY/d.jpg", "ORCHIDEA/FOTKY/z_telefonu/b.jpg"]);
+        assert_eq!(PriecinokAlbumu(d.clone()).citaj(Path::new(&mena[2])).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&d);
     }
 

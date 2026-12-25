@@ -23,17 +23,10 @@ fn main() {
     println!("cargo:rustc-env=LYRA_VERZIA={verzia}");
 }
 
-/// Dni od 1. 1. 1970 → (rok, mesiac, deň) – gregoriánsky kalendár (počítanie po 400-ročných cykloch).
+/// Dni od 1. 1. 1970 → (rok, mesiac, deň) – gregoriánsky kalendár (spoločný balík pomôcok, H423).
 fn den_na_datum(dni: i64) -> (i64, i64, i64) {
-    let z = dni + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+    let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(dni);
+    (r, i64::from(m), i64::from(d))
 }
 
 /// Deň v týždni (0 = nedeľa) pre dni od 1. 1. 1970 (štvrtok).
@@ -43,13 +36,7 @@ fn den_v_tyzdni(dni: i64) -> i64 {
 
 /// (rok, mesiac, deň) → dni od 1. 1. 1970 (opačný prevod k `den_na_datum`).
 fn datum_na_den(r: i64, m: i64, d: i64) -> i64 {
-    let r = if m <= 2 { r - 1 } else { r };
-    let era = r.div_euclid(400);
-    let yoe = r.rem_euclid(400);
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    orchidea_pomocky::datum::dni_z_datumu(r, m as u32, d as u32)
 }
 
 /// Posledná nedeľa mesiaca `m` (3 alebo 10) roka `r` ako dni od 1970.

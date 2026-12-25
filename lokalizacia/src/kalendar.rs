@@ -47,27 +47,19 @@ impl Den {
         Den { rok, mesiac, den }
     }
 
-    /// Deň z počtu dní od 1. 1. 1970 (algoritmus „civil from days“, H. Hinnant, 2013).
+    /// Deň z počtu dní od 1. 1. 1970 (algoritmus „civil from days“, H. Hinnant, 2013 – spoločný balík pomôcok).
     pub fn z_dni(dni: i64) -> Den {
-        let z = dni + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let den = (doy - (153 * mp + 2) / 5 + 1) as u8;
-        let mesiac = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-        Den { rok: (yoe + era * 400 + i64::from(mesiac <= 2)) as i32, mesiac, den }
+        let (rok, mesiac, den) = orchidea_pomocky::datum::datum_z_dni(dni);
+        Den { rok: rok as i32, mesiac: mesiac as u8, den: den as u8 }
     }
 
-    /// Počet dní od 1. 1. 1970 („days from civil“, H. Hinnant).
+    /// Počet dní od 1. 1. 1970 („days from civil“, H. Hinnant – spoločný balík pomôcok).
     pub fn dni(self) -> i64 {
-        let r = i64::from(self.rok) - i64::from(self.mesiac <= 2);
-        let era = r.div_euclid(400);
-        let yoe = r.rem_euclid(400);
-        let mp = (i64::from(self.mesiac) + 9) % 12;
-        let doy = (153 * mp + 2) / 5 + i64::from(self.den) - 1;
-        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+        orchidea_pomocky::datum::dni_z_datumu(
+            i64::from(self.rok),
+            u32::from(self.mesiac),
+            u32::from(self.den),
+        )
     }
 
     /// Deň o `n` dní neskôr (záporné = skôr).

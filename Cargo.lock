@@ -18,6 +18,7 @@ dependencies = [
  "orchidea-formaty",
  "orchidea-jadro",
  "orchidea-media",
+ "orchidea-pomocky",
  "orchidea-siet",
 ]
 
@@ -34,6 +35,7 @@ dependencies = [
  "orchidea-jadro",
  "orchidea-media",
  "orchidea-pismo",
+ "orchidea-pomocky",
  "orchidea-siet",
  "sklenik-kreslenie",
  "sklenik-v4l2",
@@ -44,6 +46,7 @@ name = "lyra-pozrete"
 version = "0.1.0"
 dependencies = [
  "orchidea-media",
+ "orchidea-pomocky",
  "orchidea-siet",
 ]
 
@@ -107,6 +110,7 @@ dependencies = [
  "orchidea-dlazdice",
  "orchidea-farba",
  "orchidea-jadro",
+ "orchidea-pomocky",
  "orchidea-zariadenie",
 ]
 
@@ -163,6 +167,9 @@ dependencies = [
 [[package]]
 name = "orchidea-lokalizacia"
 version = "0.1.0"
+dependencies = [
+ "orchidea-pomocky",
+]
 
 [[package]]
 name = "orchidea-lupen"
@@ -179,6 +186,7 @@ dependencies = [
  "orchidea-aac-dekoder",
  "orchidea-hevc",
  "orchidea-jadro",
+ "orchidea-pomocky",
  "orchidea-zariadenie",
 ]
 
@@ -193,6 +201,9 @@ dependencies = [
 [[package]]
 name = "orchidea-pismo"
 version = "0.1.0"
+dependencies = [
+ "orchidea-pomocky",
+]
 
 [[package]]
 name = "orchidea-pohlad"
@@ -204,8 +215,13 @@ dependencies = [
  "orchidea-jadro",
  "orchidea-lupen",
  "orchidea-pismo",
+ "orchidea-pomocky",
  "orchidea-vzhlad",
 ]
+
+[[package]]
+name = "orchidea-pomocky"
+version = "0.1.0"
 
 [[package]]
 name = "orchidea-siet"
@@ -213,6 +229,7 @@ version = "0.1.0"
 dependencies = [
  "orchidea-kryptografia",
  "orchidea-media",
+ "orchidea-pomocky",
  "sklenik-korene",
 ]
 
@@ -266,6 +283,7 @@ dependencies = [
  "orchidea-lokalizacia",
  "orchidea-media",
  "orchidea-pismo",
+ "orchidea-pomocky",
  "orchidea-siet",
  "orchidea-teplo",
  "orchidea-tv",
@@ -283,6 +301,7 @@ dependencies = [
  "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-media",
+ "orchidea-pomocky",
 ]
 
 [[package]]
@@ -294,8 +313,10 @@ name = "sklenik-sadic"
 version = "0.1.0"
 dependencies = [
  "orchidea-jadro",
+ "orchidea-kryptografia",
  "orchidea-lokalizacia",
  "orchidea-pismo",
+ "orchidea-pomocky",
  "sklenik-karta",
  "sklenik-korene",
 ]
@@ -313,6 +334,7 @@ dependencies = [
  "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-pismo",
+ "orchidea-pomocky",
  "orchidea-siet",
  "orchidea-vzhlad",
  "sklenik-korene",

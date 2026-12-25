@@ -36,5 +36,9 @@ orchidea-hevc.workspace = true
 orchidea-hevc-dekoder.workspace = true
 orchidea-h264-dekoder.workspace = true
 
+# H423: prepočet dátumu značky verzie v build.rs zo spoločného balíka pomôcok
+[build-dependencies]
+orchidea-pomocky.workspace = true
+
 [lints]
 workspace = true

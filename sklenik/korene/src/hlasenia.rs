@@ -93,49 +93,9 @@ fn z_hex(t: &str) -> Option<Vec<u8>> {
     (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()
 }
 
-const ABECEDA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Base64 (RFC 4648 4, s doplnením `=`).
-pub fn base64(d: &[u8]) -> String {
-    let mut v = String::with_capacity(d.len().div_ceil(3) * 4);
-    for k in d.chunks(3) {
-        let b = [k[0], *k.get(1).unwrap_or(&0), *k.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= k.len() {
-                v.push(ABECEDA[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                v.push('=');
-            }
-        }
-    }
-    v
-}
-
-/// Base64 späť (RFC 4648 4) – presne, bez medzier; zlý znak alebo dĺžka = `None`.
-pub fn z_base64(t: &str) -> Option<Vec<u8>> {
-    let b = t.as_bytes();
-    if !b.len().is_multiple_of(4) {
-        return None;
-    }
-    let hodnota = |c: u8| ABECEDA.iter().position(|&x| x == c).map(|p| p as u32);
-    let mut v = Vec::with_capacity(b.len() / 4 * 3);
-    for (i, k) in b.chunks(4).enumerate() {
-        let posledny = i == b.len() / 4 - 1;
-        let doplnenie = k.iter().rev().take_while(|&&c| c == b'=').count();
-        if doplnenie > 2 || (doplnenie > 0 && !posledny) {
-            return None;
-        }
-        let mut n = 0u32;
-        for &c in &k[..4 - doplnenie] {
-            n = (n << 6) | hodnota(c)?;
-        }
-        n <<= 6 * doplnenie as u32;
-        let bajty = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-        v.extend_from_slice(&bajty[..3 - doplnenie]);
-    }
-    Some(v)
-}
+/// Base64 (RFC 4648 4, s doplnením `=`) a presne späť (bez medzier; zlý znak alebo dĺžka = `None`) – zo spoločného
+/// balíka `orchidea-pomocky` (H423).
+pub use orchidea_pomocky::base64::{dekoduj as z_base64, zakoduj as base64};
 
 // ---------------------------------------------------------------------------------------------------------------
 // šifrovanie

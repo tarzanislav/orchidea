@@ -328,25 +328,12 @@ pub fn den_z_datumu(t: &str) -> Option<u32> {
     if p.next().is_some() || !(1970..=9999).contains(&r) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    // dni od 1. 1. 1970 (posun roka na marec – priestupný deň na konci)
-    let (r2, m2) = if m <= 2 { (r - 1, m + 9) } else { (r, m - 3) };
-    let era = r2.div_euclid(400);
-    let roe = r2 - era * 400;
-    let doy = (153 * m2 + 2) / 5 + d - 1;
-    let doe = roe * 365 + roe / 4 - roe / 100 + doy;
-    u32::try_from(era * 146_097 + doe - 719_468).ok()
+    // dni od 1. 1. 1970 (spoločný balík pomôcok, H423; mesiac a deň overené vyššie)
+    u32::try_from(orchidea_pomocky::datum::dni_z_datumu(r, m as u32, d as u32)).ok()
 }
 
-fn z_dna(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+fn z_dna(z: i64) -> (i64, u32, u32) {
+    orchidea_pomocky::datum::datum_z_dni(z)
 }
 
 /// Dnešný deň (dni od 1970, UTC) podľa hodín systému.

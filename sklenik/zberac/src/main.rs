@@ -72,6 +72,8 @@ mod synchronizacia;
 mod tematicke;
 // H217: krajina pôvodu titulov – pamäť `_krajiny`, hľadanie vo Wikidata a TMDB (len server zberača)
 mod krajiny;
+// H428: jazyk originálu a anglický názov titulov – pamäť `_krajiny\JAZYKY.TXT` (tá istá žiadosť a vlákno ako krajiny)
+mod jazyky;
 // H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
 mod oznacenia_s3;
 // A272: obrazy kariet z vydaní GitHub do OBRAZY\ (len zberač na PC – vlastník 16. 12. 2026 07:54)
@@ -128,13 +130,7 @@ fn stredoeuropsky_posun_s(s: u64) -> u64 {
 /// Počet dní od 1. 1. 1970 (algoritmus H. Hinnanta „days from civil“).
 #[cfg_attr(windows, allow(dead_code))]
 fn dni_od_1970(r: i32, m: u32, d: u32) -> i64 {
-    let r = i64::from(r) - i64::from(m <= 2);
-    let era = r.div_euclid(400);
-    let yoe = r - era * 400;
-    let mp = (i64::from(m) + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    orchidea_pomocky::datum::dni_z_datumu(i64::from(r), m, d)
 }
 
 /// Čas UTC zo systémových hodín (skúšky).
@@ -147,16 +143,9 @@ fn utc() -> sklad::Cas {
 #[cfg_attr(windows, allow(dead_code))]
 fn z_unix(s: u64) -> sklad::Cas {
     let (dni, sek) = ((s / 86_400) as i64, s % 86_400);
-    // občiansky dátum z počtu dní (algoritmus H. Hinnanta, „days from civil“ naopak)
-    let z = dni + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let r = (yoe + era * 400 + i64::from(m <= 2)) as i32;
+    // občiansky dátum z počtu dní (spoločný balík pomôcok, H423)
+    let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(dni);
+    let r = r as i32;
     (r, m, d, (sek / 3600) as u32, (sek / 60 % 60) as u32, (sek % 60) as u32)
 }
 

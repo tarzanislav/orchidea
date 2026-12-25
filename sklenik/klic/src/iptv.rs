@@ -3102,9 +3102,40 @@ pub struct RelaciaIptv {
     /// **H253 (vlastník 12. 12.: voľba IPTV „Spustiť stanicu automaticky“):** prvý zoznam staníc tejto relácie
     /// hneď spustí stanicu – poslednú pozeranú, inak prvú v poradí (najnižšie číslo); raz za otvorenie Živej TV
     spustit_automaticky: bool,
+    /// **H421:** predošlá a terajšia prehrávaná stanica podľa čísla (tlačidlo Predošlá stanica – prepínanie medzi
+    /// dvoma; číslo, nie index – nový zoznam staníc môže mať iné poradie)
+    stanica_pred: Option<u32>,
+    stanica_teraz: Option<u32>,
 }
 
 impl RelaciaIptv {
+    /// **H421:** zapamätá zmenu prehrávanej stanice (CH±, číslo, výber zo zoznamu) – hostiteľ volá pri štarte
+    /// vysielania a pred každým tlačidlom; predošlá je stanica pred poslednou zmenou.
+    pub fn sleduj_stanicu(&mut self) {
+        let teraz = self.prehravana.and_then(|i| self.cisla.get(i).copied());
+        if teraz.is_some() && teraz != self.stanica_teraz {
+            if self.stanica_teraz.is_some() {
+                self.stanica_pred = self.stanica_teraz;
+            }
+            self.stanica_teraz = teraz;
+        }
+    }
+
+    /// **H421:** tlačidlo Predošlá stanica (CEC Previous Channel, `KEY_LAST`) – index poslednej pozeranej stanice,
+    /// ktorá sa stane prehrávanou (opätovné stlačenie vráti terajšiu); `None` = žiadna iná ešte nehrala alebo už nie je
+    /// v zozname.
+    pub fn predosla_stanica(&mut self) -> Option<usize> {
+        self.sleduj_stanicu();
+        let c = self.stanica_pred?;
+        let i = self.cisla.iter().position(|&x| x == c)?;
+        if self.prehravana == Some(i) {
+            return None;
+        }
+        self.prehravana = Some(i);
+        self.sleduj_stanicu();
+        Some(i)
+    }
+
     /// **H253:** voľba „Spustiť stanicu automaticky“ pre túto reláciu (otvorenie Živej TV z Domova).
     pub fn nastav_automaticky(&mut self, zapnute: bool) {
         self.spustit_automaticky = zapnute;
@@ -3118,6 +3149,8 @@ impl RelaciaIptv {
             mierka,
             cas: None,
             prehravana: None,
+            stanica_pred: None,
+            stanica_teraz: None,
             detail_vod: None,
             hra: false,
             cisla: Vec::new(),
@@ -5195,6 +5228,29 @@ mod testy {
         assert_eq!(r.ziadost_loga_panela(), None, "logo už je");
         r.prehravana = Some(6);
         assert_eq!(r.ziadost_loga_panela(), None, "stanica 7 logo nemá");
+    }
+
+    /// **H421:** tlačidlo Predošlá stanica – posledná pozeraná stanica (po CH± aj po čísle), opätovné stlačenie späť;
+    /// bez inej stanice nič; podľa čísla, nie indexu.
+    #[test]
+    fn h421_predosla_stanica() {
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.sprava(SpravaIptv::Stanice(Box::new(udaje(12))));
+        assert_eq!(r.predosla_stanica(), None, "nič nehrá");
+        r.prehravana = Some(2);
+        r.sleduj_stanicu();
+        assert_eq!(r.predosla_stanica(), None, "iná ešte nehrala");
+        // CH+ dvakrát (2 → 3 → 4): predošlá je 3
+        r.prehravana = Some(3);
+        r.sleduj_stanicu();
+        r.prehravana = Some(4);
+        assert_eq!(r.predosla_stanica(), Some(3));
+        assert_eq!(r.prehravana, Some(3));
+        assert_eq!(r.predosla_stanica(), Some(4), "znova = späť (prepínanie medzi dvoma)");
+        assert_eq!(r.predosla_stanica(), Some(3));
+        // nový zoznam bez tejto stanice – nič
+        r.stanica_pred = Some(9999);
+        assert_eq!(r.predosla_stanica(), None);
     }
 
     /// **H205 d8:** ☰ počas vysielania odoberie prehrávanú stanicu z Obľúbených – CH± potom ide na susednú podľa čísla

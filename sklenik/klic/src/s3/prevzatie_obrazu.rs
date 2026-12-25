@@ -11,6 +11,9 @@
 //!    ešte nemá; označenia aj krajinám pôvodu (ako pri načítaní párovania);
 //! 3. po zápise oboch slotov sa súbory z 1. oddielu **zmažú** (inventár súkromnej knižnice nemá ostať na kľúči).
 //!
+//! **H428:** tretí súbor [`SUBOR_JAZYKOV`] (jazyk originálu a anglický názov, Zapisovač `pribalenie::SUBOR_JAZYKOV`)
+//! – do pamäte jazykov (slot `jazyky`) len tituly, ktoré ešte nemá; zmaže sa spolu s ostatnými.
+//!
 //! Karta sa otvára vždy len raz naraz (H372 – zámok karty nie je vnorený). Chyba karty → znova najskôr po
 //! [`ZNOVA_PO`], najviac [`NAJVIAC_POKUSOV`] raz za adresu. Do záznamu len počty.
 
@@ -22,6 +25,8 @@ use sklenik_korene::krajiny as kk;
 pub const SUBOR_OZNACENI: &str = "S3OZNAC.TXT";
 /// Krajiny pôvodu z obrazu pre používateľa (koreň 1. oddielu; Zapisovač `pribalenie::SUBOR_KRAJIN`).
 pub const SUBOR_KRAJIN: &str = "S3KRAJIN.TXT";
+/// **H428:** jazyk originálu a anglický názov z obrazu pre používateľa (Zapisovač `pribalenie::SUBOR_JAZYKOV`).
+pub const SUBOR_JAZYKOV: &str = "S3JAZYK.TXT";
 /// Najviac bajtov jedného súboru.
 const NAJVIAC_BAJTOV: u64 = 4 << 20;
 /// Odstup ďalšieho pokusu po chybe karty.
@@ -44,11 +49,13 @@ pub(super) struct Stav {
 pub(super) struct Subory {
     pub oznacenia: Option<String>,
     pub krajiny: Option<String>,
+    /// **H428**
+    pub jazyky: Option<String>,
 }
 
 impl Subory {
     fn ziadne(&self) -> bool {
-        self.oznacenia.is_none() && self.krajiny.is_none()
+        self.oznacenia.is_none() && self.krajiny.is_none() && self.jazyky.is_none()
     }
 }
 
@@ -57,8 +64,16 @@ impl Subory {
 pub(super) enum Prevzate {
     /// súbory sú pre iný server – nič neprevzaté
     InyServer,
-    /// (označení v súbore, nových v pamäti párovania, titulov krajín v súbore, nových v pamäti krajín)
-    Prevzate { oznaceni: usize, novych: usize, krajin: usize, novych_krajin: usize },
+    /// (označení v súbore, nových v pamäti párovania, titulov krajín v súbore, nových v pamäti krajín, **H428:**
+    /// titulov jazykov v súbore, nových v pamäti jazykov)
+    Prevzate {
+        oznaceni: usize,
+        novych: usize,
+        krajin: usize,
+        novych_krajin: usize,
+        jazykov: usize,
+        novych_jazykov: usize,
+    },
 }
 
 /// Oba súbory z priečinka `d` (koreň 1. oddielu).
@@ -66,12 +81,13 @@ pub(super) fn citaj(d: &Path) -> io::Result<Subory> {
     Ok(Subory {
         oznacenia: citaj_subor_karty(d, SUBOR_OZNACENI, NAJVIAC_BAJTOV)?,
         krajiny: citaj_subor_karty(d, SUBOR_KRAJIN, NAJVIAC_BAJTOV)?,
+        jazyky: citaj_subor_karty(d, SUBOR_JAZYKOV, NAJVIAC_BAJTOV)?,
     })
 }
 
 /// Zmaže oba súbory z priečinka `d` (aj `….txt`, ktorý by `citaj_subor_karty` prečítal); chýbajúci nevadí.
 pub(super) fn zmaz(d: &Path) -> io::Result<()> {
-    for m in [SUBOR_OZNACENI, SUBOR_KRAJIN] {
+    for m in [SUBOR_OZNACENI, SUBOR_KRAJIN, SUBOR_JAZYKOV] {
         for n in [m.to_string(), format!("{m}.txt")] {
             match fs::remove_file(d.join(n)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -127,6 +143,17 @@ pub(super) fn zluc(
         Some(_) => return Prevzate::InyServer,
         None => Vec::new(),
     };
+    // H428: jazyky – pred krajinami (nacitaj nižšie vyradí z radu tituly, ktoré pamäť pozná aj s jazykom)
+    let (mut jazykov, mut novych_jazykov) = (0, 0);
+    if let Some(t) = &s.jazyky {
+        for z in t.lines().filter_map(sklenik_korene::jazyky::ZaznamJazyka::z_riadku) {
+            jazykov += 1;
+            if krajiny.jazyky.najdi(&z.titul).is_none() {
+                krajiny.jazyky.pridaj(z);
+                novych_jazykov += 1;
+            }
+        }
+    }
     // krajiny – najprv, aby označenia nižšie nepýtali tituly, ktoré už súbor pozná
     let (mut krajin, mut novych_krajin) = (0, 0);
     if let Some(t) = &s.krajiny {
@@ -137,7 +164,7 @@ pub(super) fn zluc(
                 novych_krajin += 1;
             }
         }
-        if novych_krajin > 0 {
+        if novych_krajin > 0 || novych_jazykov > 0 {
             // tituly na opýtanie, ktoré už pamäť pozná, preč (ako po načítaní z karty)
             let t = krajiny.pamat.riadky();
             krajiny.nacitaj(Some(&t));
@@ -170,7 +197,14 @@ pub(super) fn zluc(
             krajiny.pridaj_oznacenia(id, None, oz.clone(), dnes, teraz);
         }
     }
-    Prevzate::Prevzate { oznaceni: oznacenia.len(), novych: nove.len(), krajin, novych_krajin }
+    Prevzate::Prevzate {
+        oznaceni: oznacenia.len(),
+        novych: nove.len(),
+        krajin,
+        novych_krajin,
+        jazykov,
+        novych_jazykov,
+    }
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
@@ -215,7 +249,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let mut g = crate::posledna_sanca::zamkni(&self.krajiny);
             zluc(&adresa, &subory, &mut self.parovanie, &mut g, dnes, teraz)
         };
-        let Prevzate::Prevzate { oznaceni, novych, krajin, novych_krajin } = vysledok else {
+        let Prevzate::Prevzate { oznaceni, novych, krajin, novych_krajin, jazykov, novych_jazykov } =
+            vysledok
+        else {
             (self.posli)(SpravaS3::Zaznam(
                 "S3: údaje z obrazu pre používateľa sú pre iný server S3 – nič neprevzaté (súbory ostávajú)"
                     .into(),
@@ -228,10 +264,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let r1 = self.m.otvor_pamat().and_then(|o| {
             zapis_slot_najviac(o.priecinok(), sp::SLOT, t.as_bytes(), sp::NAJVIAC_BAJTOV_SLOTU).map(|_| ())
         });
-        let k = {
+        let (k, j) = {
             let g = crate::posledna_sanca::zamkni(&self.krajiny);
             sk::nastav_zname_kody(g.pamat.vsetky_kody());
-            g.pamat.riadky()
+            (g.pamat.riadky(), (novych_jazykov > 0).then(|| g.jazyky.riadky()))
         };
         let r2 = r1.and_then(|()| {
             self.m.otvor_pamat().and_then(|o| {
@@ -239,13 +275,27 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     .map(|_| ())
             })
         });
-        let r = r2.and_then(|()| self.m.otvor_koren().and_then(|o| zmaz(o.priecinok())));
+        // H428: slot jazykov len pri nových tituloch
+        let r3 = r2.and_then(|()| match &j {
+            Some(j) => self.m.otvor_pamat().and_then(|o| {
+                zapis_slot_najviac(
+                    o.priecinok(),
+                    sk::SLOT_JAZYKOV,
+                    j.as_bytes(),
+                    sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV,
+                )
+                .map(|_| ())
+            }),
+            None => Ok(()),
+        });
+        let r = r3.and_then(|()| self.m.otvor_koren().and_then(|o| zmaz(o.priecinok())));
         match r {
             Ok(()) => {
                 self.prevzatie_obrazu.hotove = true;
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: údaje z obrazu pre používateľa prevzaté – označení {oznaceni} (nových {novych}), krajín \
-                     {krajin} (nových {novych_krajin}); súbory z 1. oddielu zmazané"
+                     {krajin} (nových {novych_krajin}), jazykov {jazykov} (nových {novych_jazykov}); súbory z 1. \
+                     oddielu zmazané"
                 )));
             }
             Err(e) => (self.posli)(SpravaS3::Zaznam(format!(
@@ -273,6 +323,8 @@ mod skusky {
                 "# hlavička\ntt0133093|603-film|US|2026-12-01|wikidata\ntt0000009|-film|FR|2026-12-02|wikidata\n"
                     .into(),
             ),
+            // H428: vymyslené názvy
+            jazyky: Some("# hlavička\n-|11-film|ko|Invented Title|2026-12-25|wikidata\n".into()),
         }
     }
 
@@ -293,7 +345,20 @@ mod skusky {
         assert_eq!(k.pamat.pocet(), (1, 0));
         // správny server (adresa s lomkou a veľkými písmenami – ten istý kľúč)
         let r = zluc("HTTP://server.example:8096/", &subory(ADRESA), &mut p, &mut k, 20_810, teraz);
-        assert_eq!(r, Prevzate::Prevzate { oznaceni: 3, novych: 2, krajin: 2, novych_krajin: 1 });
+        assert_eq!(
+            r,
+            Prevzate::Prevzate {
+                oznaceni: 3,
+                novych: 2,
+                krajin: 2,
+                novych_krajin: 1,
+                jazykov: 1,
+                novych_jazykov: 1
+            }
+        );
+        // H428: jazyk a anglický názov titulu c3 (TMDB 11) v pamäti jazykov
+        let t11 = kk::Titul::novy(kk::Druh::Film, None, Some(11)).unwrap();
+        assert_eq!(k.jazyky.udaje(&t11), (Some("ko".into()), Some("Invented Title".into())));
         let z: std::collections::HashMap<&String, &lyra_s3::Oznacenia> = p.zapamatane().collect();
         assert_eq!(z.len(), 3);
         assert_eq!(z[&"a1".to_string()].tmdb, Some(999), "známe id sa neprepíše");
@@ -310,9 +375,19 @@ mod skusky {
         assert_eq!(q.zapamatane().count(), 3);
         // druhé zlúčenie nič nepridá
         let r = zluc(ADRESA, &subory(ADRESA), &mut p, &mut k, 20_810, teraz);
-        assert_eq!(r, Prevzate::Prevzate { oznaceni: 3, novych: 0, krajin: 2, novych_krajin: 0 });
+        assert_eq!(
+            r,
+            Prevzate::Prevzate {
+                oznaceni: 3,
+                novych: 0,
+                krajin: 2,
+                novych_krajin: 0,
+                jazykov: 1,
+                novych_jazykov: 0
+            }
+        );
         // poškodený súbor (iná verzia) – ako iný server, nič
-        let zly = Subory { oznacenia: Some("v9\nserver=x\n".into()), krajiny: None };
+        let zly = Subory { oznacenia: Some("v9\nserver=x\n".into()), krajiny: None, jazyky: None };
         assert_eq!(zluc(ADRESA, &zly, &mut p, &mut k, 20_810, teraz), Prevzate::InyServer);
     }
 
@@ -330,6 +405,9 @@ mod skusky {
         let c = citaj(&d).unwrap();
         assert_eq!(c.oznacenia, s.oznacenia);
         assert_eq!(c.krajiny, s.krajiny);
+        assert_eq!(c.jazyky, None);
+        fs::write(d.join(SUBOR_JAZYKOV), s.jazyky.as_ref().unwrap()).unwrap();
+        assert_eq!(citaj(&d).unwrap().jazyky, s.jazyky);
         zmaz(&d).unwrap();
         assert!(citaj(&d).unwrap().ziadne());
         assert!(d.join("SKLENIK.TXT").exists(), "iné súbory ostanú");
@@ -360,6 +438,7 @@ mod skusky {
         let s = subory(ADRESA);
         fs::write(d.join(SUBOR_OZNACENI), s.oznacenia.as_ref().unwrap()).unwrap();
         fs::write(d.join(SUBOR_KRAJIN), s.krajiny.as_ref().unwrap()).unwrap();
+        fs::write(d.join(SUBOR_JAZYKOV), s.jazyky.as_ref().unwrap()).unwrap();
         let zaznamy = || {
             spravy
                 .lock()
@@ -381,9 +460,25 @@ mod skusky {
         v.adresa_klienta = Some(ADRESA.into());
         v.prevezmi_z_obrazu();
         assert!(!d.join(SUBOR_OZNACENI).exists() && !d.join(SUBOR_KRAJIN).exists());
+        assert!(!d.join(SUBOR_JAZYKOV).exists());
         let z = zaznamy();
         let posledny = z.last().unwrap();
-        assert!(posledny.contains("prevzaté – označení 3 (nových 3), krajín 2 (nových 2)"), "{z:?}");
+        assert!(
+            posledny.contains("prevzaté – označení 3 (nových 3), krajín 2 (nových 2), jazykov 1 (nových 1)"),
+            "{z:?}"
+        );
+        assert!(!posledny.contains("Invented"), "len počty");
+        let j = String::from_utf8(
+            citaj_slot_najviac(
+                &d,
+                crate::s3_krajiny::SLOT_JAZYKOV,
+                crate::s3_krajiny::NAJVIAC_BAJTOV_SLOTU_JAZYKOV,
+            )
+            .unwrap()
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(j.contains("-|11-film|ko|Invented Title|2026-12-25|wikidata"), "{j}");
         assert!(!posledny.contains("tt0") && !posledny.contains("example"), "len počty");
         let p =
             String::from_utf8(citaj_slot_najviac(&d, sp::SLOT, sp::NAJVIAC_BAJTOV_SLOTU).unwrap().unwrap())

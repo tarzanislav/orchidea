@@ -17,6 +17,7 @@ name = "orchidea-zberac"
 path = "src/main.rs"
 
 [dependencies]
+orchidea-pomocky.workspace = true
 sklenik-korene.workspace = true
 orchidea-siet.workspace = true
 # A272: SHA-256 obrazov kariet z vydaní GitHub (vlastný kód)

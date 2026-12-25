@@ -283,16 +283,21 @@ fn obrazovky_pri_720p_1080p_a_4k() {
                         .any(|j| mm.co == orchidea_tv::texty::text(*j, "pocasie.zdroj_kratko"));
                     // H404 (vlastník 24. 12.): na Domove názvy a rok či diel pod malými plagátmi Kinovne rezmi
                     // mriežky Kinovne (tests/domov.rs overuje, že len v rozsahu plagátu)
-                    let pod_plagatom = meno == "Domov" && {
-                        let u = ukazka::udaje(Jazyk::Sk, true, 1.0);
-                        let cast = mm.co.trim().trim_end_matches('…');
-                        // prázdny zvyšok („…“) nie je časť názvu – inak by výnimka platila pre každý text
-                        !cast.is_empty()
-                            && u.pokracovanie.iter().chain(&u.novinky).any(|t| {
-                                t.nazov.contains(cast)
-                                    || t.podnazov.as_deref().is_some_and(|p| p.contains(cast))
-                            })
-                    };
+                    // H410: aj štítky na plagáte (zamknuté, chýba) – plagát je väčší, štítky sa už zmestia (rez podnázvu)
+                    let stitok = ["s3.polozka.zamknute", "s3.polozka.chyba"]
+                        .iter()
+                        .any(|k| Jazyk::VSETKY.iter().any(|j| mm.co == orchidea_tv::texty::text(*j, k)));
+                    let pod_plagatom = meno == "Domov" && stitok
+                        || meno == "Domov" && {
+                            let u = ukazka::udaje(Jazyk::Sk, true, 1.0);
+                            let cast = mm.co.trim().trim_end_matches('…');
+                            // prázdny zvyšok („…“) nie je časť názvu – inak by výnimka platila pre každý text
+                            !cast.is_empty()
+                                && u.pokracovanie.iter().chain(&u.novinky).any(|t| {
+                                    t.nazov.contains(cast)
+                                        || t.podnazov.as_deref().is_some_and(|p| p.contains(cast))
+                                })
+                        };
                     let najmenej =
                         if zdroj || pod_plagatom { stupnica(vp).rok_karty().velkost } else { popis };
                     if mm.velkost + 1e-3 < najmenej {
@@ -384,12 +389,12 @@ fn cas_kreslenia() {
 /// 1920 × 1080 všetko, v 1280 × 720 a 3840 × 2160 najväčšia mierka Mozaiky pri každej veľkosti písma (najhorší
 /// prípad – texty sú v bodoch, mierka mení len ich kreslenie).
 ///
-/// **Zistená výnimka (H409, samostatná úloha):** panel Počasie (H383) pri orezaní televízora (okraje 36 × 16) a mierke
-/// od 1,16 (väčšie písmo 105–110 cm, najväčšie 140 cm) – rozloženie sa zmenší po najmenšie ikony a teploty dní („1°“)
-/// siahajú ~5 bodov pod okraj textu panela; pri orezaní sa Počasie preto nekontroluje.
+/// **H412:** bez výnimky aj pre panel Počasie pri orezaní televízora (okraje 36 × 16) a mierke od 1,16 (väčšie písmo
+/// 105–110 cm, najväčšie 140 cm) – H409 tam zistil teploty dní („1°“) ~5 bodov pod okrajom textu panela; rozloženie
+/// Počasia má odvtedy úspornejší variant (`kreslenie::rozlozenie_pocasia`).
 #[test]
 fn h409_texty_vnutri_panelov_mozaiky() {
-    use orchidea_tv::domov::{OKRAJ_TEXTU_PANELA, Usporiadanie, panely};
+    use orchidea_tv::domov::{OKRAJ_TEXTU_PANELA, Usporiadanie};
     use orchidea_vzhlad::miery::OkrajeTv;
     if !cfg!(target_arch = "x86_64") {
         return;
@@ -421,23 +426,25 @@ fn h409_texty_vnutri_panelov_mozaiky() {
                         merat_kontrast(false);
                         kresieb += 1;
                         let merania = k.merania.take().unwrap_or_default();
-                        // na 02 (95 cm, bežné písmo) ostáva celé meno „Stav krabičky“ v Aplikáciách aj v Systéme
+                        // na 02 (95 cm, bežné písmo) ostáva celé meno „Stav krabičky“ v Aplikáciách – H410: panel
+                        // Systém je preč (1×), pri piatich stĺpcoch smie byť v dvoch riadkoch („Stav“ / „krabičky“)
                         if vp == VelkostPisma::Bezne && *sw == 95 && okraje == OkrajeTv::ZIADNE {
                             let cele = orchidea_tv::texty::aplikacia(
                                 j,
                                 orchidea_vzhlad::ikony_aplikacii::Aplikacia::StavKrabicky,
                             );
                             let n = merania.iter().filter(|t| t.co == cele).count();
-                            if n != 2 {
-                                chyby.push(format!("02 {j:?} {rezim}: celé „{cele}“ {n}× (treba 2×)"));
+                            let (prve, zvysok) = cele.split_once(' ').unwrap_or((cele, ""));
+                            let dva = merania.iter().any(|t| t.co == prve)
+                                && merania.iter().any(|t| t.co == zvysok);
+                            if n != 1 && !(n == 0 && dva) {
+                                chyby.push(format!("02 {j:?} {rezim}: celé „{cele}“ {n}× (treba 1×)"));
                             }
                         }
                         for t in merania.iter().filter(|t| !t.ikona && !t.co.trim().is_empty()) {
-                            for (pi, p) in panely(st).into_iter().enumerate() {
-                                // zistená výnimka – Počasie pri orezaní televízora (pozri popis skúšky)
-                                if pi == 2 && okraje != OkrajeTv::ZIADNE {
-                                    continue;
-                                }
+                            // H410: panely podľa údajov (`Domov::panely`); výnimka Počasia pri orezaní (H409) zrušená
+                            // – H412 úsporný variant a H410 zhustenie (dni v jednom riadku, bez riadku obce)
+                            for p in d.panely() {
                                 let zasahuje =
                                     t.x < p.x + p.w && t.x + t.w > p.x && t.y < p.y + p.h && t.y + t.h > p.y;
                                 let o = OKRAJ_TEXTU_PANELA;

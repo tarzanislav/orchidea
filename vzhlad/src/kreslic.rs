@@ -1325,6 +1325,7 @@ impl Kreslic {
     }
 
     /// Obraz (body 0xRRGGBB, `ow × oh`) zmenšený do obdĺžnika so zaoblenými rohmi `r` (priemer 2 × 2 vzoriek).
+    /// **H411:** pomer strán ostáva – iný pomer ako cieľ sa oreže od stredu ([`vyrez_bez_skreslenia`]).
     ///
     /// H36: polohy vzoriek sa počítajú raz pre stĺpec a riadok a vnútro tvaru bez vzdialenosti – tie isté výpočty,
     /// výsledok bod po bode rovnaký (karta Pokračovať kreslí obraz dvakrát – odozva Domova).
@@ -1344,10 +1345,13 @@ impl Kreslic {
         let (ox0, oy0, ox1, oy1) = (ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize);
         let (px0, px1) = ((x.floor().max(0.0) as usize).max(ox0), ((x + w).ceil() as usize).min(ox1));
         let (py0, py1) = ((y.floor().max(0.0) as usize).max(oy0), ((y + h).ceil() as usize).min(oy1));
+        // H411 (vlastník 24. 12.: plagáty stlačené len vodorovne): mierka rovnaká na osi X aj Y – obraz s iným
+        // pomerom strán ako cieľ sa oreže od stredu (vyplnenie bez skreslenia, „cover“), nikdy sa nenaťahuje
+        let (kx0, ky0, kw, kh) = vyrez_bez_skreslenia(ow, oh, w, h);
         let sx =
-            |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+            |px: usize, dx: f32| (kx0 + (px as f32 + dx - x) / w * kw).clamp(0.0, ow as f32 - 1.0) as usize;
         let sy =
-            |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+            |py: usize, dy: f32| (ky0 + (py as f32 + dy - y) / h * kh).clamp(0.0, oh as f32 - 1.0) as usize;
         // 1 : 1 (obraz pripravený na rozmer cieľa, cieľ na celých bodoch): obe vzorky stĺpca aj riadka sú ten istý
         // bod obrazu a priemer `zmiesaj(a, a, 128)` = a – vnútro sa len skopíruje, bod po bode rovnako
         if ow as f32 == w && oh as f32 == h && x.fract() == 0.0 && y.fract() == 0.0 && x >= 0.0 && y >= 0.0 {
@@ -1616,6 +1620,34 @@ impl Kreslic {
 }
 
 /// Základná čiara textu, ktorý má byť opticky v strede výšky `h` od `y` (stred veľkých písmen).
+/// Rozdiel pomerov strán, pod ktorým sa obraz neoreže (zaokrúhlenie rozmerov na celé body – 0,5 %).
+const TOLERANCIA_POMERU: f32 = 0.005;
+
+/// **H411 (vlastník 24. 12. 23:06 – „žiadna deformácia“):** výrez obrazu `ow × oh` (ľavý horný roh a rozmer v bodoch
+/// obrazu), ktorý má **rovnaký pomer strán ako cieľ** `w × h` – v strede obrazu, čo najväčší (vyplnenie cieľa
+/// bez skreslenia, „cover“). Mierka je potom rovnaká na osi X aj Y. Prečo orezanie, nie vpísanie s okrajmi: mriežka
+/// plagátov ostane pravidelná (rovnaké karty, žiadne pásy), plagáty zo zdrojov mimo 2 : 3 (obal DVD 0,7, sken)
+/// prídu len o niekoľko percent na okraji – tak to robia bežné knižnice filmov na TV. Pomer v tolerancii
+/// [`TOLERANCIA_POMERU`] = celý obraz (žiadny posun o zlomok bodu).
+pub fn vyrez_bez_skreslenia(ow: usize, oh: usize, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let (owf, ohf) = (ow as f32, oh as f32);
+    if ow == 0 || oh == 0 || w <= 0.0 || h <= 0.0 {
+        return (0.0, 0.0, owf, ohf);
+    }
+    let (pomer_obrazu, pomer_ciela) = (owf / ohf, w / h);
+    if (pomer_obrazu / pomer_ciela - 1.0).abs() <= TOLERANCIA_POMERU {
+        (0.0, 0.0, owf, ohf)
+    } else if pomer_obrazu > pomer_ciela {
+        // širší obraz – oreže sa vľavo a vpravo
+        let kw = ohf * pomer_ciela;
+        ((owf - kw) / 2.0, 0.0, kw, ohf)
+    } else {
+        // vyšší obraz – oreže sa hore a dole
+        let kh = owf / pomer_ciela;
+        (0.0, (ohf - kh) / 2.0, owf, kh)
+    }
+}
+
 pub fn zakladna_v_strede(y: f32, h: f32, rez: Rez) -> f32 {
     y + (h + rez.velkost) / 2.0
 }
@@ -1782,10 +1814,12 @@ mod skusky {
         let (ox0, oy0, ox1, oy1) = (ox0 as usize, oy0 as usize, ox1 as usize, oy1 as usize);
         let (px0, px1) = ((x.floor().max(0.0) as usize).max(ox0), ((x + w).ceil() as usize).min(ox1));
         let (py0, py1) = ((y.floor().max(0.0) as usize).max(oy0), ((y + h).ceil() as usize).min(oy1));
+        // H411: výrez bez skreslenia ako `Kreslic::obraz`
+        let (kx0, ky0, kw, kh) = vyrez_bez_skreslenia(ow, oh, w, h);
         let sx =
-            |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+            |px: usize, dx: f32| (kx0 + (px as f32 + dx - x) / w * kw).clamp(0.0, ow as f32 - 1.0) as usize;
         let sy =
-            |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+            |py: usize, dy: f32| (ky0 + (py as f32 + dy - y) / h * kh).clamp(0.0, oh as f32 - 1.0) as usize;
         let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
         // 1 : 1 (obraz pripravený na rozmer cieľa, cieľ na celých bodoch): obe vzorky stĺpca aj riadka sú ten istý
         // bod obrazu a priemer `zmiesaj(a, a, 128)` = a – vnútro sa len skopíruje, bod po bode rovnako
@@ -2541,9 +2575,11 @@ mod skusky {
                     if kr <= 0.0 {
                         continue;
                     }
+                    // H411: výrez bez skreslenia (rovnaká mierka na osi X aj Y)
+                    let (kx0, ky0, kw, kh) = vyrez_bez_skreslenia(ow, oh, w, h);
                     let vzorka = |dx: f32, dy: f32| {
-                        let sx = ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
-                        let sy = ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+                        let sx = (kx0 + (px as f32 + dx - x) / w * kw).clamp(0.0, ow as f32 - 1.0) as usize;
+                        let sy = (ky0 + (py as f32 + dy - y) / h * kh).clamp(0.0, oh as f32 - 1.0) as usize;
                         o[sy * ow + sx]
                     };
                     let a = zmiesaj(vzorka(0.25, 0.25), vzorka(0.75, 0.25), 128);

@@ -156,10 +156,12 @@ pub fn na_rozmer(p: &Plagat, w: usize, h: usize) -> Plagat {
         return p.clone();
     }
     let (ow, oh) = (p.w, p.h);
+    // H411: rovnaká mierka na osi X aj Y – iný pomer strán sa oreže od stredu ako v `Kreslic::obraz`
+    let (kx0, ky0, kw, kh) = orchidea_vzhlad::kreslic::vyrez_bez_skreslenia(ow, oh, w as f32, h as f32);
     let sx =
-        |px: usize, dx: f32| ((px as f32 + dx) / w as f32 * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+        |px: usize, dx: f32| (kx0 + (px as f32 + dx) / w as f32 * kw).clamp(0.0, ow as f32 - 1.0) as usize;
     let sy =
-        |py: usize, dy: f32| ((py as f32 + dy) / h as f32 * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+        |py: usize, dy: f32| (ky0 + (py as f32 + dy) / h as f32 * kh).clamp(0.0, oh as f32 - 1.0) as usize;
     let stlpce: Vec<(usize, usize)> = (0..w).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
     let mut body = Vec::with_capacity(w * h);
     for py in 0..h {
@@ -325,6 +327,43 @@ mod skusky {
         let rozdiel = |q: &Plagat| (0..q.w - 8).map(|x| (modra(q, x) - modra(q, x + 8)).abs()).max().unwrap();
         assert!(rozdiel(&p) > 120, "{}", rozdiel(&p));
         assert!(rozdiel(&r) < 20, "{}", rozdiel(&r));
+    }
+
+    /// **H411 (vlastník 24. 12.: plagáty stlačené len vodorovne):** obrázok 2 : 3, 16 : 9 aj 1 : 1 do karty 2 : 3 –
+    /// mierka je rovnaká na osi X aj Y (žiadny bod natiahnutý): v pripravenom plagáte sa súradnica X obrázka mení
+    /// po stĺpcoch rovnako rýchlo ako Y po riadkoch; iný pomer sa oreže od stredu. Bod obrázka nesie svoje súradnice
+    /// (červená = x, zelená = y).
+    #[test]
+    fn plagat_bez_skreslenia_v_kazdom_pomere() {
+        let (kw, kh) = (40usize, 60usize);
+        for (ow, oh) in [(160usize, 240usize), (240, 135), (200, 200), (120, 250)] {
+            let p = Plagat {
+                body: (0..ow * oh)
+                    .map(|i| (((i % ow) as u32 & 0xFF) << 16) | (((i / ow) as u32 & 0xFF) << 8))
+                    .collect(),
+                w: ow,
+                h: oh,
+            };
+            let q = na_rozmer(&p, kw, kh);
+            let x = |px: usize, py: usize| ((q.body[py * kw + px] >> 16) & 0xFF) as f32;
+            let y = |px: usize, py: usize| ((q.body[py * kw + px] >> 8) & 0xFF) as f32;
+            let mx = (x(kw - 2, kh / 2) - x(1, kh / 2)) / (kw - 3) as f32;
+            let my = (y(kw / 2, kh - 2) - y(kw / 2, 1)) / (kh - 3) as f32;
+            assert!((mx / my - 1.0).abs() < 0.04, "{ow}×{oh}: mierka X {mx} ≠ Y {my}");
+            // orezanie od stredu: stred karty = stred obrázka
+            let (sx, sy) = (x(kw / 2, kh / 2), y(kw / 2, kh / 2));
+            assert!((sx - ow as f32 / 2.0).abs() <= mx * 1.5 + 1.0, "{ow}×{oh}: stred x {sx}");
+            assert!((sy - oh as f32 / 2.0).abs() <= my * 1.5 + 1.0, "{ow}×{oh}: stred y {sy}");
+            // kreslič (bez prípravy) – rovnaká mierka na oboch osiach
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(100.0, 100.0, 1.0, 0);
+            k.obraz(&p.body, ow, oh, 10.0, 10.0, kw as f32, kh as f32, 0.0);
+            let b = |px: usize, py: usize| k.p.body[(10 + py) * k.p.sirka + 10 + px];
+            let bx = |px, py| ((b(px, py) >> 16) & 0xFF) as f32;
+            let by = |px, py| ((b(px, py) >> 8) & 0xFF) as f32;
+            let kx = (bx(kw - 2, kh / 2) - bx(1, kh / 2)) / (kw - 3) as f32;
+            let ky = (by(kw / 2, kh - 2) - by(kw / 2, 1)) / (kh - 3) as f32;
+            assert!((kx / ky - 1.0).abs() < 0.04, "kreslič {ow}×{oh}: X {kx} ≠ Y {ky}");
+        }
     }
 
     /// Plagát pripravený na rozmer karty a nakreslený 1 : 1 = pôvodný plagát nakreslený so vzorkovaním (bod po

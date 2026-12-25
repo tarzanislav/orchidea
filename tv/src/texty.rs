@@ -75,6 +75,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.karta", "Karta", "Karta", "SD card"),
     ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
     ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),
+    // H410: ikona Zdroje v Aplikáciách Domova (podmenu so zdrojmi)
+    ("aplikacia.zdroje", "Zdroje", "Zdroje", "Sources"),
     ("aplikacia.vypnut", "Vypnout", "Vypnúť", "Power off"),
     ("aplikacia.vsetky", "Všechny", "Všetky", "All apps"),
     // počasie
@@ -459,6 +461,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
     ("s3.osd.kapitoly", "Kapitoly", "Kapitoly", "Chapters"),
+    // H421: nápoveda okna Zvuk a titulky – ako sa doň dostať rýchlo (pred textom žltá bodka)
+    (
+        "s3.osd.napoveda_zt",
+        "Rychle sem: šipka nahoru nebo žluté tlačítko · OK – vybrat · Zpět – zavřít",
+        "Rýchlo sem: šípka hore alebo žlté tlačidlo · OK – vybrať · Späť – zavrieť",
+        "Quick access: Up arrow or yellow button · OK – select · Back – close",
+    ),
     ("zadanie.napoveda_adresy", "http://…", "http://…", "http://…"),
     ("zadanie.medzera", "Mezera", "Medzera", "Space"),
     ("iptv.zdroj.nadpis", "Přidat zdroj IPTV", "Pridať zdroj IPTV", "Add IPTV source"),
@@ -770,6 +779,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.kalendar.sk", "Slovenská + česká", "Slovenské + české", "Slovak + Czech"),
     ("nastavenia.kalendar.ziadny", "Nezobrazovat", "Nezobrazovať", "Do not show"),
     ("nastavenia.format", "Formát", "Formát", "Format"),
+    // H420: rozloženie klávesnice (USB aj obrazovková) – zoznam povolených, prepína Alt + Shift a kláves 🌐
+    ("nastavenia.klavesnica", "Rozložení klávesnice", "Rozloženie klávesnice", "Keyboard layout"),
+    ("nastavenia.klavesnica.sk", "slovenské", "slovenské", "Slovak"),
+    ("nastavenia.klavesnica.cz", "české", "české", "Czech"),
+    ("nastavenia.klavesnica.en", "anglické", "anglické", "English"),
     ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
     ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
     // H49: ostrosť rozhrania pri 4K
@@ -853,6 +867,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.iptv_kvalita.uhd", "4K, pokud je k dispozici", "4K, ak je k dispozícii", "4K, if available"),
     ("nastavenia.iptv_kvalita.fhd_kratko", "Full HD", "Full HD", "Full HD"),
     ("nastavenia.iptv_kvalita.uhd_kratko", "4K", "4K", "4K"),
+    // H422: Základné a Rozšírené nastavenia – posledný riadok Základných a nadpis Rozšírených, skupina Filmy
+    // a televízia, voľby riadka „Vždy AC-3 do TV“ v Rozšírených
+    ("nastavenia.rozsirene", "Rozšířená nastavení", "Rozšírené nastavenia", "Advanced settings"),
+    ("nastavenia.skupina.filmy", "Filmy a televize", "Filmy a televízia", "Films and TV"),
+    ("nastavenia.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    ("nastavenia.zapnute", "Zapnuto", "Zapnuté", "On"),
     // H357, H364: hlášení chyb (obraz u uživatele) – autor ví, čí krabička je, proto nikde „anonymní“
     ("nastavenia.hlasenia_von", "Hlášení chyb", "Hlásenia chýb", "Error reports"),
     ("nastavenia.hlasenia_von.vypnute", "vypnuto", "vypnuté", "off"),
@@ -1000,6 +1020,62 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Importovat soukromý balíček do Alba",
         "Import súkromného balíka do Albumu",
         "Import private package into Album",
+    ),
+    // H429: fotorámik z mobilu – fotky z telefónu v domácej sieti rovno do Albumu (úkon riadka Súkromné fotky)
+    (
+        "nastavenia.album.telefon",
+        "Poslat fotky a hudbu z telefonu nebo PC",
+        "Poslať fotky a hudbu z telefónu alebo PC",
+        "Send photos and music from phone or PC",
+    ),
+    (
+        "fotky_tel.nadpis",
+        "Poslat fotky, hudbu a videa z telefonu nebo PC",
+        "Poslať fotky, hudbu a videá z telefónu alebo PC",
+        "Send photos, music and videos from phone or PC",
+    ),
+    (
+        "fotky_tel.krok1",
+        "1. Telefon nebo PC připojte do stejné domácí sítě (Wi-Fi) jako krabičku.",
+        "1. Telefón alebo PC pripojte do tej istej domácej siete (Wi-Fi) ako krabičku.",
+        "1. Connect your phone or PC to the same home network (Wi-Fi) as the box.",
+    ),
+    (
+        "fotky_tel.krok2",
+        "2. Fotoaparátem telefonu načtěte kód QR vpravo. Nebo otevřete adresu níže a zadejte kód:",
+        "2. Fotoaparátom telefónu načítajte kód QR vpravo. Alebo otvorte adresu nižšie a zadajte kód:",
+        "2. Scan the QR code on the right with your phone camera. Or open the address below and enter the code:",
+    ),
+    (
+        "fotky_tel.krok3",
+        "3. Vyberte soubory nebo celé složky a zvolte Přenést. Fotky uvidíte ve spořiči Album – vše zůstane jen v krabičce.",
+        "3. Vyberte súbory alebo celé priečinky a zvoľte Preniesť. Fotky uvidíte v šetriči Album – všetko ostane len v krabičke.",
+        "3. Pick files or whole folders and choose Transfer. Photos appear in the Album screen saver – everything stays in the box.",
+    ),
+    (
+        "fotky_tel.prijate",
+        "Přijato: {n} ({velkost})",
+        "Prijaté: {n} ({velkost})",
+        "Received: {n} ({velkost})",
+    ),
+    ("fotky_tel.rovnake", "už na kartě: {n}", "už na karte: {n}", "already on the card: {n}"),
+    ("fotky_tel.zmazane", "smazáno: {n} ({velkost})", "zmazané: {n} ({velkost})", "deleted: {n} ({velkost})"),
+    (
+        "fotky_tel.vybrane",
+        "Vybráno: {n} souborů, {velkost}",
+        "Vybrané: {n} súborov, {velkost}",
+        "Selected: {n} files, {velkost}",
+    ),
+    ("fotky_tel.preskoci", "přeskočí se: {n}", "preskočí sa: {n}", "skipped: {n}"),
+    ("fotky_tel.volne", "volné {velkost}", "voľné {velkost}", "free {velkost}"),
+    ("fotky_tel.ostane", "zbude {velkost}", "ostane {velkost}", "left {velkost}"),
+    ("fotky_tel.nezmesti", "nevejde se celé", "nezmestí sa celé", "does not fit entirely"),
+    ("fotky_tel.odmietnute", "nepřijaté: {n}", "neprijaté: {n}", "not accepted: {n}"),
+    (
+        "fotky_tel.bez_karty",
+        "Album na kartě se nedá otevřít pro zápis. Je karta v krabičce a má 2. oddíl? OK – zkusit znovu.",
+        "Album na karte sa nedá otvoriť na zápis. Je karta v krabičke a má 2. oddiel? OK – skúsiť znova.",
+        "The Album on the card cannot be opened for writing. Is the card in the box with a 2nd partition? OK – try again.",
     ),
     ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
     (
@@ -1648,6 +1724,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.kniznica.f.krajina", "Země původu", "Krajina pôvodu", "Country of origin"),
     ("s3.kniznica.f.jazyk_zvuku", "Jazyk zvuku", "Jazyk zvuku", "Audio language"),
     ("s3.kniznica.f.jazyk_titulkov", "Jazyk titulků", "Jazyk titulkov", "Subtitle language"),
+    // H411: jazyk, v ktorom bol titul natočený (TMDB original_language, Wikidata P364) – nie zvuková stopa
+    ("s3.kniznica.f.jazyk_originalu", "Jazyk originálu", "Jazyk originálu", "Original language"),
     ("s3.kniznica.f.vsetky", "Vše", "Všetky", "All"),
     ("s3.kniznica.filmy", "Filmy", "Filmy", "Movies"),
     ("s3.kniznica.serialy", "Seriály", "Seriály", "TV shows"),
@@ -1785,12 +1863,38 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "The app on this tile is not on the box's card yet. When writing the card, choose Prepare hybrid in the \
          Writer – after the box restarts, the tile will open it.",
     ),
+    // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú, nie sú tiché – krátky oznam
+    ("oznam.lyra.nadpis", "LÝRA – připravujeme", "LÝRA – pripravujeme", "LÝRA – coming soon"),
+    (
+        "oznam.lyra.text",
+        "Přehrávač LÝRA se dokončuje. Zatím pouštějte filmy a seriály přes Server médií, televizi přes Živou TV \
+         a soubory z USB přes Zdroje.",
+        "Prehrávač LÝRA sa dokončuje. Zatiaľ púšťajte filmy a seriály cez Server médií, televíziu cez Živú TV \
+         a súbory z USB cez Zdroje.",
+        "The LÝRA player is being finished. For now, play films and series through Media server, television \
+         through Live TV and files from USB through Sources.",
+    ),
+    ("oznam.vsetky.nadpis", "Všechny aplikace", "Všetky aplikácie", "All apps"),
+    (
+        "oznam.vsetky.text",
+        "Na Domově jsou teď všechny aplikace, které krabička má. Seznam dalších aplikací přibude spolu s nimi.",
+        "Na Domove sú teraz všetky aplikácie, ktoré krabička má. Zoznam ďalších aplikácií pribudne spolu s nimi.",
+        "Home now shows every app the box has. A list of more apps will come together with them.",
+    ),
+    ("oznam.modul.nadpis", "Přidat modul", "Pridať modul", "Add module"),
+    (
+        "oznam.modul.text",
+        "Moduly – další aplikace pro krabičku – půjde přidat v některé z dalších verzí systému.",
+        "Moduly – ďalšie aplikácie pre krabičku – sa budú dať pridať v niektorej z ďalších verzií systému.",
+        "Modules – more apps for the box – can be added in a future version of the system.",
+    ),
     ("oznam.ok", "OK", "OK", "OK"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
 pub fn text(j: Jazyk, kluc: &str) -> &'static str {
-    match KATALOG.iter().find(|(k, ..)| *k == kluc) {
+    // H424: texty aplikácie LÝRA – Moje médiá sú vo vlastnom súbore (`lyra/texty.rs`)
+    match KATALOG.iter().chain(crate::lyra::texty::KATALOG).find(|(k, ..)| *k == kluc) {
         Some((_, cs, sk, en)) => match j {
             Jazyk::Cs => cs,
             Jazyk::Sk => sk,
@@ -1830,6 +1934,7 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
         Aplikacia::Karta => "aplikacia.karta",
         Aplikacia::DomacaSiet => "aplikacia.domaca_siet",
         Aplikacia::Stiahnute => "aplikacia.stiahnute",
+        Aplikacia::Zdroje => "aplikacia.zdroje",
         Aplikacia::Vypnut => "aplikacia.vypnut",
         Aplikacia::VsetkyAplikacie => "aplikacia.vsetky",
     }

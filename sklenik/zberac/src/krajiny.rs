@@ -204,14 +204,23 @@ pub struct Pocty {
     pub s_kodmi: usize,
     pub nenajdenych: usize,
     pub nezistenych: usize,
+    /// **H428:** počty jazykov (len pri žiadosti s jazykmi)
+    pub jazyky: Option<crate::jazyky::PoctyJazykov>,
 }
 
 impl Pocty {
     pub fn popis(&self) -> String {
-        format!(
+        let mut t = format!(
             "titulov {}, s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
             self.titulov, self.s_kodmi, self.nenajdenych, self.nezistenych
-        )
+        );
+        if let Some(j) = self.jazyky {
+            t += &format!(
+                "; jazyk originálu: s jazykom {}, nenájdených {}, zatiaľ nezistených {}",
+                j.s_jazykom, j.nenajdenych, j.nezistenych
+            );
+        }
+        t
     }
 }
 
@@ -501,14 +510,15 @@ pub enum Krok {
 /// Stav hľadania (tempo, odklad po chybe). Jedno vlákno = jedno spojenie naraz.
 #[derive(Debug, Default)]
 pub struct Hladanie {
-    wikidata_po: Option<Instant>,
-    tmdb_po: Option<Instant>,
-    odklad_do: Option<Instant>,
-    chyb: u32,
+    // H428: polia aj pre hľadanie jazykov (`crate::jazyky`) – spoločné tempo, odklad a odmietnutý token
+    pub(crate) wikidata_po: Option<Instant>,
+    pub(crate) tmdb_po: Option<Instant>,
+    pub(crate) odklad_do: Option<Instant>,
+    pub(crate) chyb: u32,
     /// TMDB odmietlo token (401) – do ďalšieho nastavenia sa TMDB nepoužije
-    tmdb_odmietnute: bool,
+    pub(crate) tmdb_odmietnute: bool,
     /// odtlačok tokenu, pri ktorom TMDB odmietlo
-    odmietnuty: Option<String>,
+    pub(crate) odmietnuty: Option<String>,
 }
 
 impl Hladanie {
@@ -612,7 +622,12 @@ impl Hladanie {
     }
 
     /// Chyba siete alebo preťaženie – odklad (Retry-After, inak 60 s × 2^chýb, najviac 30 min).
-    fn odklad(&mut self, teraz: Instant, retry_after: Option<&str>, najmenej: Duration) -> Duration {
+    pub(crate) fn odklad(
+        &mut self,
+        teraz: Instant,
+        retry_after: Option<&str>,
+        najmenej: Duration,
+    ) -> Duration {
         self.chyb = self.chyb.saturating_add(1);
         let d = match retry_after {
             Some(_) => cakanie_po(retry_after, najmenej),
@@ -785,7 +800,7 @@ impl Hladanie {
 }
 
 /// Ďalšia fáza po neúspechu vo fáze `f`: IMDb → Wikidata podľa TMDB (titul má TMDB) → API TMDB (je token).
-fn dalsia_faza(t: &Titul, f: Faza, tmdb: bool) -> Option<Faza> {
+pub(crate) fn dalsia_faza(t: &Titul, f: Faza, tmdb: bool) -> Option<Faza> {
     match f {
         Faza::Imdb if t.tmdb.is_some() => Some(Faza::TmdbWikidata),
         Faza::Imdb | Faza::TmdbWikidata if t.tmdb.is_some() && tmdb => Some(Faza::TmdbApi),
@@ -833,6 +848,8 @@ pub(crate) fn teplota() -> Option<i64> {
 /// Spoločný stav: pamäť a fronta, nastavenie servera.
 struct Spolocne {
     krajiny: Option<Krajiny>,
+    /// H428: pamäť a fronta jazykov
+    jazyky: Option<crate::jazyky::Jazyky>,
     nastavenie: Nastavenie,
     /// odtlačok nastavenia od PC (alebo zo súboru servera) – `None` = žiadne
     od_pc: Option<String>,
@@ -840,37 +857,60 @@ struct Spolocne {
 
 static STAV: Mutex<Spolocne> = Mutex::new(Spolocne {
     krajiny: None,
+    jazyky: None,
     nastavenie: Nastavenie { wikidata: true, tmdb: None },
     od_pc: None,
 });
 static BUDIK: Condvar = Condvar::new();
 
-fn s_krajinami<T>(koren: &Path, f: impl FnOnce(&mut Krajiny, &Nastavenie) -> T) -> T {
+fn s_krajinami<T>(
+    koren: &Path,
+    f: impl FnOnce(&mut Krajiny, &mut crate::jazyky::Jazyky, &Nastavenie) -> T,
+) -> T {
     let mut g = STAV.lock().unwrap_or_else(|e| e.into_inner());
     let s = &mut *g;
     if s.krajiny.as_ref().is_none_or(|k| k.koren != koren) {
         s.krajiny = Some(Krajiny::novy(koren));
     }
-    f(s.krajiny.as_mut().expect("pamäť krajín práve vznikla"), &s.nastavenie)
+    if s.jazyky.as_ref().is_none_or(|j| j.koren != koren) {
+        s.jazyky = Some(crate::jazyky::Jazyky::novy(koren));
+    }
+    let (Some(k), Some(j)) = (s.krajiny.as_mut(), s.jazyky.as_mut()) else {
+        unreachable!("pamäť krajín a jazykov práve vznikla")
+    };
+    f(k, j, &s.nastavenie)
 }
 
 /// **Odpoveď krabičke** (`ziadost=krajiny`): riadky s kódmi a riadok do okna (len počty). Server s hľadaním
-/// (`hladat`) dá neznáme tituly do fronty a zobudí vlákno hľadania.
+/// (`hladat`) dá neznáme tituly do fronty a zobudí vlákno hľadania. **H428:** `s_jazykmi` (pole
+/// [`sklenik_korene::jazyky::POLE_ZIADOSTI`] v žiadosti) – riadky aj s jazykom originálu a anglickým názvom
+/// ([`sklenik_korene::jazyky::odpoved_do_bajtov`]); bez neho odpoveď po starom.
 pub fn odpoved_krabicke(
     koren: &Path,
     obsah: &[u8],
     server: bool,
     sledovanie: Option<&Path>,
+    s_jazykmi: bool,
 ) -> Result<(Vec<u8>, Pocty), String> {
     let tituly = kk::ziadost_z_bajtov(obsah).map_err(str::to_string)?;
-    let (v, p) = s_krajinami(koren, |k, n| {
+    let (v, mut p, jazyky) = s_krajinami(koren, |k, j, n| {
         let hladat = server && (n.wikidata || s_tokenom_z_okna(n.clone(), sledovanie).tmdb.is_some());
-        k.odpovedz(&tituly, kk::dnes(), hladat)
+        let dnes = kk::dnes();
+        let (v, p) = k.odpovedz(&tituly, dnes, hladat);
+        (v, p, s_jazykmi.then(|| j.odpovedz(&tituly, dnes, hladat)))
     });
-    if server && p.nezistenych > 0 {
+    let Some((vj, pj)) = jazyky else {
+        if server && p.nezistenych > 0 {
+            BUDIK.notify_all();
+        }
+        return Ok((kk::odpoved_do_bajtov(&v), p));
+    };
+    p.jazyky = Some(pj);
+    if server && (p.nezistenych > 0 || pj.nezistenych > 0) {
         BUDIK.notify_all();
     }
-    Ok((kk::odpoved_do_bajtov(&v), p))
+    let s: Vec<_> = v.into_iter().zip(vj).map(|((t, k), j)| (t, k, j)).collect();
+    Ok((sklenik_korene::jazyky::odpoved_do_bajtov(&s), p))
 }
 
 /// Server: odtlačok nastavenia, ktoré má (`-` = žiadne).
@@ -963,7 +1003,8 @@ pub fn spusti(koren: PathBuf, sledovanie: Option<PathBuf>, hlas: std::sync::Arc<
         let mut v_teple = false;
         loop {
             let g = STAV.lock().unwrap_or_else(|e| e.into_inner());
-            let prazdna = g.krajiny.as_ref().is_none_or(|k| k.fronta.is_empty());
+            let prazdna = g.krajiny.as_ref().is_none_or(|k| k.fronta.is_empty())
+                && g.jazyky.as_ref().is_none_or(|j| j.fronta.is_empty());
             if prazdna {
                 // bez práce spí (žiadne kolo naprázdno) – zobudí ho žiadosť krabičky
                 let _ = BUDIK.wait_timeout(g, Duration::from_secs(3600));
@@ -988,9 +1029,16 @@ pub fn spusti(koren: PathBuf, sledovanie: Option<PathBuf>, hlas: std::sync::Arc<
                 let mut g = STAV.lock().unwrap_or_else(|e| e.into_inner());
                 let s = &mut *g;
                 let n = s_tokenom_z_okna(s.nastavenie.clone(), sledovanie.as_deref());
-                match s.krajiny.as_mut() {
+                let krok = match s.krajiny.as_mut() {
                     Some(k) if k.koren == koren => h.krok(k, &mut siet, &n, Instant::now(), kk::dnes()),
                     _ => Krok::Nic,
+                };
+                // H428: jazyky až pri prázdnej fronte krajín – to isté tempo a odklad (najviac 1 dotaz naraz)
+                match (krok, s.jazyky.as_mut()) {
+                    (Krok::Nic, Some(j)) if j.koren == koren => {
+                        h.krok_jazykov(j, &mut siet, &n, Instant::now(), kk::dnes())
+                    }
+                    (k, _) => k,
                 }
             };
             match krok {
@@ -1159,7 +1207,7 @@ mod skusky {
         tituly.push(t(Druh::Film, Some("tt0167331"), Some(12_345)));
         tituly.push(t(Druh::Serial, None, Some(1399)));
         let (o, p) = k.odpovedz(&tituly, d, true);
-        assert_eq!(p, Pocty { titulov: 62, s_kodmi: 0, nenajdenych: 0, nezistenych: 62 });
+        assert_eq!(p, Pocty { titulov: 62, s_kodmi: 0, nenajdenych: 0, nezistenych: 62, jazyky: None });
         assert!(o.iter().all(|(_, r)| *r == Vysledok::Nezistene));
         assert_eq!(k.vo_fronte(), 62);
         let n =

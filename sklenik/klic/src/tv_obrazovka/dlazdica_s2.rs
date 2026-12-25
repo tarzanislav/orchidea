@@ -72,10 +72,27 @@ pub(super) fn relacia_oznamu(
         println!("TV aplikácia hybridu: balík na karte sa ešte číta – OK bez oznamu");
         return false;
     }
-    o.meno = "Oznam S2";
-    let mut z = Oznam::novy(st, DruhOznamu::S2NieJeNaKarte);
-    o.prenes(&z.kresli(v, o.mierka));
     println!("TV aplikácia hybridu: na karte nie je – oznam");
+    relacia_oznamu_druhu(o, st, vstup, v, ine, DruhOznamu::S2NieJeNaKarte)
+}
+
+/// **H410:** oznam `druh` nad Domovom (OK, Späť aj Domov ho zavrú) – S2 bez aplikácie na karte (H242) a dlaždice,
+/// ktoré ešte nič neotvárajú (LÝRA, Všetky, Pridať modul – posudok Fable 25. 12.: po OK boli tiché). Vráti `true`,
+/// keď správca systému zavrel vstup.
+pub(super) fn relacia_oznamu_druhu(
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    v: &Vzhlad,
+    ine: &mut Vec<Vstup>,
+    druh: DruhOznamu,
+) -> bool {
+    o.meno = match druh {
+        DruhOznamu::S2NieJeNaKarte => "Oznam S2",
+        _ => "Oznam dlaždice",
+    };
+    let mut z = Oznam::novy(st, druh);
+    o.prenes(&z.kresli(v, o.mierka));
     let meno = o.meno;
     loop {
         let prijate = prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected);
@@ -84,11 +101,11 @@ pub(super) fn relacia_oznamu(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&z.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
-                match setric_nad_relaciou(o, st, v, vstup, "oznam S2", false) {
+                match setric_nad_relaciou(o, st, v, vstup, meno, false) {
                     KoniecSetrica::Prebud { klaves } => {
                         o.meno = meno;
                         o.prenes(&z.kresli(v, o.mierka));
@@ -100,14 +117,14 @@ pub(super) fn relacia_oznamu(
                 continue;
             }
             KrokObrazu::Zhasni(s) => {
-                zhasni_relaciu(o, s, "oznam S2");
+                zhasni_relaciu(o, s, meno);
                 continue;
             }
         }
         match prijate {
             Err(_) | Ok(Vstup::Koniec) => return true,
             Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 if let Some(&k) = kluce_vstupu(&x, false, None).first()
                     && z.kluc(k)
                 {

@@ -12,7 +12,7 @@ pub const PRVY_DEN_TYZDNA: u8 = 1;
 
 /// Priestupný rok gregoriánskeho kalendára.
 pub fn je_priestupny(rok: i32) -> bool {
-    rok.rem_euclid(4) == 0 && (rok.rem_euclid(100) != 0 || rok.rem_euclid(400) == 0)
+    orchidea_pomocky::datum::je_prestupny(i64::from(rok))
 }
 
 /// Počet dní v mesiaci (1–12); neplatný mesiac = 0.

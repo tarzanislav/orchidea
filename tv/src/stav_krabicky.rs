@@ -13,6 +13,11 @@
 //! sa nezmestia na výšku, sa vynechajú od konca – poradie je podľa dôležitosti), vpravo panel s grafmi. Pri úzkej
 //! ploche (veľké písmo) idú grafy pod štatistiky, keď je miesto; inak sa nekreslia.
 //!
+//! **H410 (vlastník 24. 12. 22:39 – „časť Aktualizácie by som vložil dovnútra Stavu krabičky hneď hore“):** panel
+//! Systém na Domove je preč (Stav krabičky je ikona v Aplikáciách); **Aktualizácie** sú hore na obrazovke vlastným
+//! panelom cez celú šírku – verzia systému a posledná aktualizácia ([`StavKrabicky::riadky_aktualizacii`]); zo
+//! štatistík tieto dva riadky odišli (žiadna duplicita).
+//!
 //! Do grafu ide najviac [`NAJVIAC_VZORIEK`] minútových vzoriek (24 h); hodnoty mimo rozsahu snímača sú medzera,
 //! body sa zlúčia na šírku grafu (priemer stĺpca – kreslenie je rovnako drahé pri 1 aj 24 hodinách).
 
@@ -139,6 +144,8 @@ pub enum OdozvaStavu {
 struct Rozlozenie {
     /// účarie nadpisu obrazovky
     nadpis: f32,
+    /// **H410:** panel Aktualizácie hore cez celú šírku
+    aktualizacie: Obdlznik,
     statistiky: Obdlznik,
     /// panel grafov (`None` = nezmestí sa)
     grafy: Option<Obdlznik>,
@@ -277,9 +284,9 @@ impl StavKrabicky {
             && bity(&u.vytazenia) == bity(&self.udaje.vytazenia)
             && platna_teplota(u.ciel_c).map(f32::to_bits)
                 == platna_teplota(self.udaje.ciel_c).map(f32::to_bits);
-        let pred = self.riadky(Jazyk::Sk);
+        let pred = (self.riadky(Jazyk::Sk), self.riadky_aktualizacii(Jazyk::Sk));
         self.udaje = u;
-        !(grafy && pred == self.riadky(Jazyk::Sk))
+        !(grafy && pred == (self.riadky(Jazyk::Sk), self.riadky_aktualizacii(Jazyk::Sk)))
     }
 
     /// Kláves ovládača.
@@ -300,9 +307,6 @@ impl StavKrabicky {
         }
         if !u.doska.trim().is_empty() {
             v.push(("stav.doska", u.doska.trim().to_string()));
-        }
-        if !u.verzia.trim().is_empty() {
-            v.push(("stav.verzia", u.verzia.trim().to_string()));
         }
         if let Some(s) = u.od_startu_s {
             v.push(("stav.od_startu", trvanie(s)));
@@ -378,6 +382,17 @@ impl StavKrabicky {
             };
             v.push(("stav.zvuk", texty::text(j, kl).to_string()));
         }
+        v
+    }
+
+    /// **H410:** riadky panela Aktualizácie hore na obrazovke (kľúč názvu, hodnota) – verzia systému (ak ju hostiteľ
+    /// dal) a posledná aktualizácia (vždy); do H410 posledné riadky štatistík.
+    pub fn riadky_aktualizacii(&self, j: Jazyk) -> Vec<(&'static str, String)> {
+        let u = &self.udaje;
+        let mut v: Vec<(&'static str, String)> = Vec::new();
+        if !u.verzia.trim().is_empty() {
+            v.push(("stav.verzia", u.verzia.trim().to_string()));
+        }
         let a = match &u.aktualizacia {
             Aktualizacia::ZKarty => texty::text(j, "stav.aktualizacia.ziadna").to_string(),
             Aktualizacia::Potvrdena(x) => texty::text_s(j, "stav.aktualizacia.potvrdena", &[("v", x)]),
@@ -392,10 +407,15 @@ impl StavKrabicky {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let nadpis = st.okraj_y() + HORE * st.nadpis.velkost;
-        let hore = nadpis - DOLE * st.nadpis.velkost + r(24.0);
         let (x0, x1) = (st.akcia_x(), W - st.akcia_x());
         let dole = H - st.akcia_y();
         let p = r(28.0).max(TV_P_MIN);
+        // H410: Aktualizácie hore – nadpis panela (rezom textu) a riadky, rovnaký riadok ako štatistiky
+        let zaklad_riadku = rozstup_riadkov(st.text) + r(12.0);
+        let horny = nadpis - DOLE * st.nadpis.velkost + r(24.0);
+        let n_akt = self.riadky_aktualizacii(j).len() as f32 + 1.0;
+        let aktualizacie = Obdlznik::novy(x0, horny, x1 - x0, 2.0 * p + n_akt * zaklad_riadku);
+        let hore = aktualizacie.y + aktualizacie.h + r(24.0);
         let n = self.riadky(j).len().max(1) as f32;
         // riadky sa roztiahnu na výšku plochy (najviac o polovicu) – panel štatistík tak nie je krátky pod nadpisom
         let zaklad = rozstup_riadkov(st.text) + r(12.0);
@@ -417,6 +437,7 @@ impl StavKrabicky {
             let h_stat = vyska_stat.min(dole - hore);
             return Rozlozenie {
                 nadpis,
+                aktualizacie,
                 statistiky: Obdlznik::novy(x0, hore, sirka_stat, h_stat),
                 grafy: Some(Obdlznik::novy(
                     x0 + sirka_stat + medzera,
@@ -434,6 +455,7 @@ impl StavKrabicky {
         let pod = hore + h_stat + medzera;
         Rozlozenie {
             nadpis,
+            aktualizacie,
             statistiky: Obdlznik::novy(x0, hore, plocha, h_stat),
             grafy: Some(Obdlznik::novy(x0, pod, plocha, dole - pod)).filter(|g| g.h >= min_graf_h),
             p,
@@ -443,7 +465,8 @@ impl StavKrabicky {
 
     /// Kreslí sa graf teploty a pod ním aj vyťaženia? (Skúšky.)
     pub fn grafy(&self, j: Jazyk) -> (bool, bool) {
-        let n = self.panely(j).len();
+        // H410: prvé dva panely sú Aktualizácie a štatistiky
+        let n = self.panely(j).len().saturating_sub(1);
         (n >= 2, n >= 3)
     }
 
@@ -452,7 +475,7 @@ impl StavKrabicky {
     pub fn panely(&self, j: Jazyk) -> Vec<Obdlznik> {
         let k = Kreslic::novy(16.0, 16.0, 1.0, 0);
         let ro = self.rozlozenie(&k, j);
-        let mut v = vec![ro.statistiky];
+        let mut v = vec![ro.aktualizacie, ro.statistiky];
         if let Some(g) = ro.grafy {
             v.extend(self.obdlzniky_grafov(g));
         }
@@ -488,6 +511,35 @@ impl StavKrabicky {
             st.nadpis,
             t.text,
         );
+        // H410: Aktualizácie hore – nadpis a riadky (názov vľavo, hodnota vpravo)
+        let a = ro.aktualizacie;
+        prvky_tv::panel(&mut k, t, a.x, a.y, a.w, a.h, None, st.text);
+        let riadok_akt = rozstup_riadkov(st.text) + r(12.0);
+        let z_riadku =
+            |y: f32| y + (riadok_akt - (HORE - DOLE) * st.text.velkost) / 2.0 + HORE * st.text.velkost;
+        let vnutri_akt = a.w - 2.0 * ro.p;
+        let nadpis_akt = texty::text(j, "aplikacia.aktualizacie");
+        k.text(
+            &skrat(&k, nadpis_akt, vnutri_akt, st.text),
+            a.x + ro.p,
+            z_riadku(a.y + ro.p),
+            st.text,
+            t.text,
+        );
+        let mut y = a.y + ro.p + riadok_akt;
+        for (kl, h) in self.riadky_aktualizacii(j) {
+            let z = z_riadku(y);
+            let nazov_cely = texty::text(j, kl);
+            let miesto = (vnutri_akt - k.sirka(nazov_cely, st.text) - r(24.0)).max(vnutri_akt * 0.5);
+            let hodnota = skrat(&k, &h, miesto, st.text);
+            let nazov =
+                skrat(&k, nazov_cely, (vnutri_akt - k.sirka(&hodnota, st.text) - r(24.0)).max(0.0), st.text);
+            if !nazov.is_empty() {
+                k.text(&nazov, a.x + ro.p, z, st.text, t.text_druhy);
+            }
+            k.text_vpravo(&hodnota, a.x + a.w - ro.p, z, st.text, t.text);
+            y += riadok_akt;
+        }
         // štatistiky
         let s = ro.statistiky;
         prvky_tv::panel(&mut k, t, s.x, s.y, s.w, s.h, None, st.text);

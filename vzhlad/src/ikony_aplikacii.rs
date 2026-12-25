@@ -31,13 +31,16 @@ pub enum Aplikacia {
     Karta,
     DomacaSiet,
     Stiahnute,
+    /// **H410:** zdroje (USB zariadenie, karta, stiahnuté) – ikona v Aplikáciách Domova pod Živou TV, otvorí podmenu
+    /// zdrojov (vlastník 24. 12. 22:39: „Blok Zdroje dajme ako ikonu pod Živá TV, vymysli mu ikonu“)
+    Zdroje,
     Vypnut,
     /// všetky aplikácie – posledná dlaždica, keď sa aplikácie nezmestia
     VsetkyAplikacie,
 }
 
 /// Všetky položky (list ikon a skúšky).
-pub const VSETKY: [Aplikacia; 17] = [
+pub const VSETKY: [Aplikacia; 18] = [
     Aplikacia::Lyra,
     Aplikacia::ZivaTv,
     Aplikacia::Fotografie,
@@ -53,6 +56,7 @@ pub const VSETKY: [Aplikacia; 17] = [
     Aplikacia::Karta,
     Aplikacia::DomacaSiet,
     Aplikacia::Stiahnute,
+    Aplikacia::Zdroje,
     Aplikacia::Vypnut,
     Aplikacia::VsetkyAplikacie,
 ];
@@ -97,6 +101,7 @@ impl Aplikacia {
             Aplikacia::Karta => "Karta",
             Aplikacia::DomacaSiet => "Domáca sieť",
             Aplikacia::Stiahnute => "Stiahnuté",
+            Aplikacia::Zdroje => "Zdroje",
             Aplikacia::Vypnut => "Vypnúť",
             Aplikacia::VsetkyAplikacie => "Všetky",
         }
@@ -124,6 +129,8 @@ impl Aplikacia {
             Aplikacia::Karta => (0x7A2E12, 0xA34A0B),
             Aplikacia::DomacaSiet => (0x13566B, 0x0F6E87),
             Aplikacia::Stiahnute => (0x1E3A86, 0x2759D6),
+            // H410: hlboká modrozelená – v druhom rade mriežky medzi červeným Vypnúť a fialovosivým Všetky
+            Aplikacia::Zdroje => (0x0C5560, 0x157A86),
             Aplikacia::Vypnut => (0x7A1D1D, 0xA61B1B),
             Aplikacia::VsetkyAplikacie => (0x3A3550, 0x575078),
         }
@@ -179,6 +186,18 @@ impl Symbol<'_> {
     fn kruh(&mut self, cx: f32, cy: f32, r: f32) {
         let c = self.b((cx, cy));
         self.k.kruh(c.0, c.1, r * self.q, self.biela);
+    }
+    /// H410: kruh inou farbou (výrez farbou dlaždice).
+    fn kruh_farbou(&mut self, cx: f32, cy: f32, r: f32, f: Farba) {
+        let c = self.b((cx, cy));
+        self.k.kruh(c.0, c.1, r * self.q, f);
+    }
+    /// H410: ťah inou farbou (delenie tvaru farbou dlaždice).
+    fn tah_farbou(&mut self, body: &[(f32, f32)], hrubka: f32, f: Farba) {
+        for w in body.windows(2) {
+            let (a, b) = (self.b(w[0]), self.b(w[1]));
+            self.k.ciara(a, b, hrubka * self.q, f);
+        }
     }
     fn obdlznik(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, f: Farba) {
         let p = self.b((x, y));
@@ -480,6 +499,28 @@ fn symbol(sy: &mut Symbol, a: Aplikacia, stred: Farba) {
             sy.tah(&[(50.0, 20.0), (50.0, 58.0)], 6.0);
             sy.tah(&[(37.0, 46.0), (50.0, 59.0), (63.0, 46.0)], 6.0);
             sy.tah(&[(23.0, 62.0), (23.0, 77.0), (77.0, 77.0), (77.0, 62.0)], 6.0);
+        }
+        // H410: vlastný symbol Zdrojov – tri úložiská na sebe (valec rozdelený na tri kotúče, ako disky v stĺpci)
+        // a vpravo dole v krúžku šípka von (zdroj sa otvorí); jednoduché plné tvary, čitateľné aj pri 44 bodoch
+        Aplikacia::Zdroje => {
+            let (cx, rx, ry) = (44.0, 22.0, 7.5);
+            let oval = |cy: f32, od: f32, po: f32| -> Vec<(f32, f32)> {
+                obluk(0.0, 0.0, 1.0, od, po).into_iter().map(|(x, y)| (cx + rx * x, cy + ry * y)).collect()
+            };
+            // telo: horná polovica hornej elipsy (zľava cez vrch doprava), dolná polovica dolnej (sprava cez spodok)
+            let mut telo = oval(28.0, 180.0, 360.0);
+            telo.extend(oval(72.0, 0.0, 180.0));
+            sy.plocha(&telo, false);
+            // delenie na tri kotúče a vrchný lem farbou dlaždice
+            for cy in [42.5, 57.0] {
+                sy.tah_farbou(&oval(cy, 0.0, 180.0), 3.5, stred);
+            }
+            sy.tah_farbou(&oval(28.0, 0.0, 360.0), 3.0, stred);
+            // šípka von vpravo dole v krúžku
+            sy.kruh(72.0, 72.0, 16.0);
+            sy.kruh_farbou(72.0, 72.0, 12.5, stred);
+            sy.tah(&[(66.0, 78.0), (78.0, 66.0)], 4.5);
+            sy.tah(&[(70.0, 66.0), (78.0, 66.0), (78.0, 74.0)], 4.5);
         }
         Aplikacia::Vypnut => {
             sy.tah(&obluk(50.0, 53.0, 24.0, -50.0, 230.0), 6.5);

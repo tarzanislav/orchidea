@@ -137,7 +137,7 @@ fn dynamicke_rozlozenie_pre_kazdy_televizor() {
                 let druh_menu = (rozbalene, menu.sirka() < menu.sirka_s_nazvami());
                 let p = predtym.insert(druh_menu, m.stlpcov).unwrap_or(0);
                 assert!(m.stlpcov >= p, "{co}: {} stĺpcov, menší televízor {p}", m.stlpcov);
-                // domov S3: rovnaký plagát (pamäť plagátov 1 : 1)
+                // domov S3: plagát rozmeru H116; H411 – mriežka knižnice ho zväčší na šírku stĺpca (nikdy nezmenší)
                 let mut d = DomovS3::novy(ukazka::domov_s3(), st);
                 d.nastav_lavy_okraj(menu.sirka());
                 let karty = d.karty_na_obrazovke();
@@ -146,7 +146,12 @@ fn dynamicke_rozlozenie_pre_kazdy_televizor() {
                     .map(|(_, o)| o)
                     .find(|o| (o.h - (o.w * 1.5).floor()).abs() < 0.5)
                     .expect("plagát na domove");
-                assert_eq!(plagat.w, m.plagat.0, "{co}: plagát domova S3 ≠ knižnice");
+                assert!(
+                    plagat.w <= m.plagat.0 && plagat.w >= m.plagat.0 * 0.6,
+                    "{co}: plagát domova S3 {} – knižnice {}",
+                    plagat.w,
+                    m.plagat.0
+                );
             }
             if (sw, sh) == (95, 54) && vp == VelkostPisma::Bezne {
                 let menu = menu_s3(st, PolozkaNavigacie::Filmy, true);
@@ -1056,7 +1061,10 @@ fn h208_okraje_tv_kazda_obrazovka_a_pismo() {
                 println!("H208|okraje {}|{meno}|vľavo {l}|vpravo {p}|hore {hore}", o.kod());
                 // pri okraji 0 obsah po plochu grafiky (hore + 8 bodov: nadpis má nad písmenami voľné miesto);
                 // nastavenia S3 sú úzky zoznam vľavo (výber hodnoty sa otvára vpravo) – pás vpravo nemeria
-                let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8);
+                // H422: Nastavenia systému (Základné) majú nadpis v bežnej stupnici (38 bodov ako nastavenia S3 –
+                // tie 47) – nad dĺžňom „é“ ostáva 10 bodov voľného miesta písma, nie 8
+                let navyse = if meno == "Nastavenia systému" { 4 } else { 0 };
+                let (gx, gy) = (st.okraj_x() as usize, st.okraj_y() as usize + 8 + navyse);
                 let p = if meno == "nastavenia S3" { 0 } else { p };
                 // H207: Hľadať sa tu kreslí bez ľavého menu a okno Pridať do zoznamu leží v strede nad stmaveným
                 // detailom – pásy sa nemerajú (texty áno)

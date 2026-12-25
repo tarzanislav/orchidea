@@ -127,6 +127,9 @@ pub struct UlozeneNastavenia {
     pub hlasenia_von: Option<bool>,
     /// **H383:** počet dní počasia na Domove (`dni_pocasia=3|5|7`); `None` = 3 (predvolené)
     pub dni_pocasia: Option<u8>,
+    /// **H420:** povolené rozloženia klávesnice (`klavesnica=sk,en` – prvé platí po štarte, ďalšie prepína ľavý
+    /// Alt + Shift a kláves 🌐); `None` = predvolené podľa jazyka (`Rozlozenie::predvolene`)
+    pub klavesnica: Option<Vec<orchidea_lokalizacia::klavesnica::Rozlozenie>>,
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -221,6 +224,9 @@ impl UlozeneNastavenia {
         if let Some(n) = self.dni_pocasia {
             t += &format!("dni_pocasia={n}\n");
         }
+        if let Some(z) = self.klavesnica.as_deref().filter(|z| !z.is_empty()) {
+            t += &format!("klavesnica={}\n", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z));
+        }
         t
     }
 
@@ -249,6 +255,10 @@ impl UlozeneNastavenia {
                 "dni_pocasia" => {
                     n.dni_pocasia =
                         h.trim().parse::<u8>().ok().filter(|d| orchidea_tv::domov::DNI_POCASIA.contains(d))
+                }
+                // H420: neznáme kódy sa vynechajú; nič platné = neuložené (predvolené podľa jazyka)
+                "klavesnica" => {
+                    n.klavesnica = orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_z_textu(h)
                 }
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
@@ -299,6 +309,9 @@ impl UlozeneNastavenia {
         }
         if let Some(n) = self.dni_pocasia {
             v.push(format!("počasie {n} dní"));
+        }
+        if let Some(z) = self.klavesnica.as_deref() {
+            v.push(format!("klávesnica {}", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z)));
         }
         if let Some(b) = self.hlasenia_von {
             v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
@@ -1091,6 +1104,8 @@ mod skusky {
             s3_po_starte: Some(false),
             hlasenia_von: Some(false),
             dni_pocasia: Some(5),
+            // H420: rozloženia klávesnice
+            klavesnica: Some(vec![orchidea_lokalizacia::klavesnica::Rozlozenie::Sk]),
         };
         let t = n.text();
         // H208: okraje TV
@@ -1869,5 +1884,40 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=4\njazyk=sk\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=x\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::default().dni_pocasia, None);
+    }
+
+    /// **H420:** „Rozloženie klávesnice“ – na karte `klavesnica=sk,en` (poradie = poradie prepínania), uloží sa do
+    /// slotu nastavení (dva sloty s CRC – výpadok počas zápisu nechá predošlé) a načíta späť; neznáme kódy sa
+    /// vynechajú, nič platné = neuložené (predvolené podľa jazyka).
+    #[test]
+    fn h420_klavesnica_na_karte() {
+        use orchidea_lokalizacia::klavesnica::Rozlozenie as R;
+        let n =
+            UlozeneNastavenia { klavesnica: Some(vec![R::Cz, R::Sk, R::En]), ..UlozeneNastavenia::default() };
+        let t = n.text();
+        assert!(t.contains("klavesnica=cz,sk,en\n"), "{t}");
+        assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+        assert!(n.popis().contains("klávesnica cz,sk,en"));
+        assert_eq!(
+            UlozeneNastavenia::z_textu("klavesnica=xx, en ,sk\n").klavesnica,
+            Some(vec![R::En, R::Sk])
+        );
+        assert_eq!(UlozeneNastavenia::z_textu("klavesnica=xx\njazyk=sk\n").klavesnica, None);
+        assert!(!UlozeneNastavenia::default().text().contains("klavesnica"));
+        // uloží sa a načíta zo slotu karty
+        let d = std::env::temp_dir().join(format!("orchidea-h420-klavesnica-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let k = crate::s3::Priecinok(d.clone());
+        let n = UlozeneNastavenia {
+            jazyk: Some(Jazyk::Sk),
+            klavesnica: Some(vec![R::Sk, R::En]),
+            ..Default::default()
+        };
+        uloz(&k, &n).unwrap();
+        assert_eq!(citaj(&k).unwrap(), n);
+        let n2 = UlozeneNastavenia { klavesnica: Some(vec![R::En]), ..n.clone() };
+        uloz(&k, &n2).unwrap();
+        assert_eq!(citaj(&k).unwrap().klavesnica, Some(vec![R::En]), "druhý zápis platí");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

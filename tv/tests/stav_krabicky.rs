@@ -65,10 +65,12 @@ fn udaje_plne() -> UdajeStavu {
 fn model_riadky_zatvorenie_a_zmena_udajov() {
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
     let mut s = StavKrabicky::nova(st, UdajeStavu::default());
-    // bez údajov len posledná aktualizácia (riadok je vždy)
+    // bez údajov žiadne štatistiky; H410: posledná aktualizácia (riadok je vždy) hore v paneli Aktualizácie
     let r = s.riadky(Jazyk::Sk);
-    assert_eq!(r.len(), 1, "{r:?}");
-    assert_eq!(r[0].0, "stav.aktualizacia");
+    assert!(r.is_empty(), "{r:?}");
+    let a = s.riadky_aktualizacii(Jazyk::Sk);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!(a[0].0, "stav.aktualizacia");
     assert!(s.nastav_udaje(udaje_plne()));
     assert!(!s.nastav_udaje(udaje_plne()), "rovnaké údaje – bez prekreslenia");
     let r = s.riadky(Jazyk::Sk);
@@ -82,7 +84,12 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     assert_eq!(hodnota("stav.od_startu"), "2\u{a0}d 3\u{a0}h");
     assert_eq!(hodnota("stav.siet"), "kábel · 1\u{a0}000\u{a0}Mb/s · pripojené · 192.168.100.200");
     assert_eq!(hodnota("stav.obraz"), "3840\u{a0}×\u{a0}2160 · 59,94\u{a0}Hz · TV 55 palcov");
-    assert_eq!(hodnota("stav.aktualizacia"), "abcdef1 (na skúške)");
+    // H410: verzia a aktualizácia v paneli Aktualizácie, nie v štatistikách (bez duplicity)
+    assert_eq!(hodnota("stav.aktualizacia"), "");
+    assert_eq!(hodnota("stav.verzia"), "");
+    let a = s.riadky_aktualizacii(Jazyk::Sk);
+    assert_eq!(a[0], ("stav.verzia", "12. 12. 2026 11:07 · abcdef1".to_string()));
+    assert_eq!(a[1], ("stav.aktualizacia", "abcdef1 (na skúške)".to_string()));
     // nepripojená sieť bez adresy; teplota mimo rozsahu snímača sa vynechá
     let mut u = udaje_plne();
     u.siet =
@@ -246,11 +253,12 @@ fn kreslenie_pri_kazdej_velkosti_pisma_a_rezime() {
 #[test]
 fn oznam_s2_pri_kazdej_velkosti_pisma() {
     let mut chyby = Vec::new();
-    for vp in VelkostPisma::VSETKY {
+    // H410: aj oznamy dlaždíc LÝRA, Všetky, Pridať modul
+    for (vp, druh) in VelkostPisma::VSETKY.iter().flat_map(|v| DruhOznamu::VSETKY.map(|d| (*v, d))) {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
-        let mut o = Oznam::novy(st, DruhOznamu::S2NieJeNaKarte);
+        let mut o = Oznam::novy(st, druh);
         for j in Jazyk::VSETKY {
-            let n = format!("oznam {} {}", vp.text(), j.kod());
+            let n = format!("oznam {druh:?} {} {}", vp.text(), j.kod());
             let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
             merat_kontrast(true);
             let mut k = o.kresli(&v, 1.0);

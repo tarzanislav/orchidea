@@ -9,8 +9,9 @@ use orchidea_tv::api_tokeny::DruhApi;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::nastavenia::{
     DruhVystupu, NastaveniaSystemu, OknoSystemu, OstrostRozhrania, PrikazSystemu, Pripojenie, RezimObrazu,
-    RiadokSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku, nazov_s3_po_starte,
+    RiadokSystemu, StrankaSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku, nazov_s3_po_starte,
 };
+use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
@@ -100,6 +101,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vypnut_krabicku: false,
         // H409: kvalita filmov IPTV (karta je) – pri plných údajoch predvolené Full HD
         iptv_kvalita_4k: plne.then_some(false),
+        // H420: rozloženie klávesnice – predvolené podľa jazyka
+        klavesnica: Vec::new(),
     }
 }
 
@@ -107,15 +110,48 @@ fn k(n: &mut NastaveniaSystemu, kl: Kluc) -> Option<PrikazSystemu> {
     n.udalost(UdalostSystemu::Kluc(kl)).prikaz
 }
 
-/// Posunie zameranie na riadok `r` (len dole od začiatku).
+/// Posunie zameranie na riadok `r` šípkami – **H422:** hľadá od začiatku otvorenej stránky (Dole po koniec), potom
+/// na druhej stránke (zo Základných „Rozšírené nastavenia ›“ – Koniec a OK, z Rozšírených Späť).
 fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
-    for _ in 0..40 {
-        if n.zameranie() == Some(r) {
-            return;
+    for _ in 0..3 {
+        k(n, Kluc::Zaciatok);
+        loop {
+            if n.zameranie() == Some(r) {
+                return;
+            }
+            let pred = n.zameranie();
+            k(n, Kluc::Dole);
+            if n.zameranie() == pred {
+                break;
+            }
         }
-        k(n, Kluc::Dole);
+        prepni(n);
     }
     panic!("riadok {r:?} nie je");
+}
+
+/// **H422:** druhá stránka ovládačom – zo Základných posledný riadok „Rozšírené nastavenia ›“ a OK, z Rozšírených
+/// Späť.
+fn prepni(n: &mut NastaveniaSystemu) {
+    match n.stranka() {
+        StrankaSystemu::Zakladne => {
+            k(n, Kluc::Koniec);
+            assert_eq!(n.zameranie(), Some(RiadokSystemu::Rozsirene), "posledný riadok Základných");
+            assert_eq!(k(n, Kluc::Ok), None);
+            assert_eq!(n.stranka(), StrankaSystemu::Rozsirene);
+        }
+        StrankaSystemu::Rozsirene => {
+            assert_eq!(k(n, Kluc::Spat), None);
+            assert_eq!(n.stranka(), StrankaSystemu::Zakladne);
+        }
+    }
+}
+
+/// **H422:** nové Nastavenia otvorené na stránke Rozšírené (ovládačom).
+fn rozsirene(st: StupnicaTv, u: UdajeSystemu) -> NastaveniaSystemu {
+    let mut n = NastaveniaSystemu::nove(st, u);
+    prepni(&mut n);
+    n
 }
 
 /// H41 (vlastník 6. 12.): Home / End = prvý / posledný riadok, Page Up / Page Down (CH±) o stranu – nie o 1;
@@ -125,7 +161,8 @@ fn zaciatok_koniec_strana() {
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
     assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli.is_some());
-    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    // H422: posledný riadok Základných – „Rozšírené nastavenia ›“
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Rozsirene));
     assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli, None, "na konci nič");
     assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::StranaDole)).prekresli, None);
     k(&mut n, Kluc::Zaciatok);
@@ -135,7 +172,7 @@ fn zaciatok_koniec_strana() {
     k(&mut n, Kluc::StranaDole);
     let z = n.zameranie().unwrap();
     assert!(
-        !matches!(z, RiadokSystemu::Jazyk | RiadokSystemu::KalendarMien | RiadokSystemu::Format),
+        !matches!(z, RiadokSystemu::Jazyk | RiadokSystemu::KalendarMien | RiadokSystemu::VelkostPisma),
         "strana = viac riadkov: {z:?}"
     );
     k(&mut n, Kluc::StranaHore);
@@ -168,8 +205,9 @@ fn skok_na_pismeno() {
     assert_eq!(n.zameranie(), Some(RiadokSystemu::SetricUkazka));
     k(&mut n, Kluc::Znak('v'));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::Verzia));
-    k(&mut n, Kluc::Znak('t'));
-    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    // H422: „Rozšírené nastavenia“
+    k(&mut n, Kluc::Znak('r'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Rozsirene));
     k(&mut n, Kluc::Cislica(5));
     assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk), "5 = j k l");
     // výber veľkosti písma: N → Najväčšie
@@ -184,17 +222,17 @@ fn skok_na_pismeno() {
 fn pohyb_vyber_a_prikazy() {
     use RiadokSystemu as R;
     let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    // H422: Základné – to, čo potrebuje rodina; na konci „Rozšírené nastavenia ›“
+    assert_eq!(n.stranka(), StrankaSystemu::Zakladne);
     assert_eq!(
         n.riadky(),
         [
             R::Jazyk,
             R::KalendarMien,
-            R::Format,
-            R::Rezim,
-            R::Ostrost4k,
+            // H420: rozloženie klávesnice
+            R::Klavesnica,
             R::VelkostPisma,
             R::OkrajeTv,
-            R::Televizor,
             R::VzhladObdobia,
             // H383: počet dní počasia na Domove
             R::DniPocasia,
@@ -204,23 +242,14 @@ fn pohyb_vyber_a_prikazy() {
             R::SetricInterval,
             // H191: hodiny a prelínanie v jednom riadku
             R::SetricNaObrazku,
-            // H173: „Vyskúšať šetrič“
             R::AlbumSukromne,
+            // H173: „Vyskúšať šetrič“
             R::SetricUkazka,
-            R::Pripojenie,
-            R::ServerMedii,
-            // H340: server médií hneď po štarte
-            R::S3PoStarte,
-            R::Doplnky,
-            R::ZdrojeIptv,
-            // H409: kvalita filmov IPTV
+            // H409: kvalita filmov IPTV; H340: server médií hneď po štarte
             R::IptvKvalita,
-            R::ApiTelefon,
-            R::ApiTmdb,
-            R::ApiSledovanie,
+            R::S3PoStarte,
             R::Verzia,
-            R::Krabicka,
-            R::Teplota
+            R::Rozsirene,
         ]
     );
     assert_eq!(n.zameranie(), Some(R::Jazyk));
@@ -237,35 +266,21 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::KalendarMien(KalendarMien::Ziadny)));
-    // formát je len informácia
-    k(&mut n, Kluc::Dole);
-    assert_eq!(k(&mut n, Kluc::Ok), None);
-    assert_eq!(n.okno(), OknoSystemu::Ziadne);
-    // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
+    // H420: rozloženie klávesnice – bez voľby podľa jazyka (teraz čeština → České + anglické), ◀ zavrie bez zmeny
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
-    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Rezim, 1));
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Klavesnica, 1));
     assert_eq!(k(&mut n, Kluc::Vlavo), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
-    k(&mut n, Kluc::Ok);
-    k(&mut n, Kluc::Hore);
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Rezim(0)));
-    // H49: ostrosť rozhrania pri 4K – vybraná Úsporná, dole Ostrá
-    k(&mut n, Kluc::Dole);
-    assert_eq!(n.zameranie(), Some(R::Ostrost4k));
-    k(&mut n, Kluc::Ok);
-    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Ostrost4k, 0));
-    k(&mut n, Kluc::Dole);
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Ostrost4k(OstrostRozhrania::Ostra)));
-    assert_eq!(n.udaje().ostrost_4k, Some(OstrostRozhrania::Ostra));
     // veľkosť písma
     k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::VelkostPisma));
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VelkostPisma(VelkostPisma::Najvacsie)));
-    // výstup zvuku (dva)
+    // výstup zvuku (dva – v Základných)
     na(&mut n, R::VystupZvuku);
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
@@ -299,20 +314,69 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Hore);
     let Some(PrikazSystemu::Setric(s)) = k(&mut n, Kluc::Ok) else { panic!("šetrič") };
     assert!(!s.prelinanie && s.hodiny && s.po_min == 15);
+    // H409 kvalita filmov IPTV a pod ňou H340 „Spustiť … hneď po štarte“, potom O systéme
+    na(&mut n, R::IptvKvalita);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::S3PoStarte));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Verzia));
+    assert_eq!(k(&mut n, Kluc::Ok), None, "verzia je len informácia");
+    // H422: Rozšírené nastavenia – OK otvorí stránku Rozšírené na prvom riadku
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Rozsirene));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Dole)).prekresli, None, "na konci Základných");
+    assert_eq!(
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok)).prekresli,
+        Some(Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0))
+    );
+    assert_eq!(n.stranka(), StrankaSystemu::Rozsirene);
+    assert_eq!(
+        n.riadky(),
+        [
+            R::Format,
+            R::Rezim,
+            R::Ostrost4k,
+            R::Televizor,
+            R::Pripojenie,
+            R::ServerMedii,
+            R::Doplnky,
+            R::ZdrojeIptv,
+            R::ApiTelefon,
+            R::ApiTmdb,
+            R::ApiSledovanie,
+            R::Krabicka,
+            R::Teplota
+        ]
+    );
+    // formát je len informácia
+    assert_eq!(n.zameranie(), Some(R::Format));
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Rezim, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Rezim(0)));
+    // H49: ostrosť rozhrania pri 4K – vybraná Úsporná, dole Ostrá
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Ostrost4k));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Ostrost4k, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Ostrost4k(OstrostRozhrania::Ostra)));
+    assert_eq!(n.udaje().ostrost_4k, Some(OstrostRozhrania::Ostra));
     // odkazy na zdroje (server médií – F 7456956623)
     na(&mut n, R::ServerMedii);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));
-    // H340: pod Serverom médií „Spustiť … hneď po štarte“
-    k(&mut n, Kluc::Dole);
-    assert_eq!(n.zameranie(), Some(R::S3PoStarte));
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::Doplnky));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));
-    // H409: pod Zdrojmi IPTV kvalita filmov IPTV
-    k(&mut n, Kluc::Dole);
-    assert_eq!(n.zameranie(), Some(R::IptvKvalita));
     // H68: API tokeny – telefón alebo PC; TMDB zadaný (Zmeniť, Odobrať); služba nezadaná (len Zadať)
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::ApiTelefon));
@@ -333,10 +397,20 @@ fn pohyb_vyber_a_prikazy() {
     na(&mut n, R::Teplota);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(k(&mut n, Kluc::Dole), None, "na konci zoznamu");
+    // H422: Späť z Rozšírených – Základné so zameraním na „Rozšírené nastavenia“; Späť zo Základných zavrie
+    assert_eq!(k(&mut n, Kluc::Spat), None);
+    assert_eq!((n.stranka(), n.zameranie()), (StrankaSystemu::Zakladne, Some(R::Rozsirene)));
+    // znova otvorené Rozšírené – na riadku, z ktorého sa odišlo
+    k(&mut n, Kluc::Ok);
+    assert_eq!((n.stranka(), n.zameranie()), (StrankaSystemu::Rozsirene, Some(R::Teplota)));
+    k(&mut n, Kluc::Spat);
     assert_eq!(k(&mut n, Kluc::Spat), Some(PrikazSystemu::Zavriet));
-    // nové údaje bez teploty: zameranie na prvý riadok; s jedným výstupom zvuku bez výberu
+    // nové údaje bez teploty a 4K: zameranie ostane; s jedným výstupom zvuku je výstup len informácia v Rozšírených
     n.udalost(UdalostSystemu::Udaje(Box::new(udaje(false))));
-    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert_eq!(n.zameranie(), Some(R::Rozsirene));
+    assert!(!n.riadky().contains(&R::VystupZvuku), "jeden výstup – nie je na výber");
+    prepni(&mut n);
+    assert_eq!(n.zameranie(), Some(R::Format), "Teplota už nie je – prvý riadok");
     assert!(!n.riadky().contains(&R::Rezim) && !n.riadky().contains(&R::Teplota));
     assert!(!n.riadky().contains(&R::Ostrost4k), "bez 4K (doska alebo televízor) riadok ostrosti nie je");
     na(&mut n, R::VystupZvuku);
@@ -362,13 +436,15 @@ fn pohyb_vyber_a_prikazy() {
     assert!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli.is_some());
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     assert_eq!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli, None, "zatvorené už bolo");
-    // nová stupnica (väčšie písmo): zameranie ostane; H170 (K1 kontroly H179) – obrazovka ostane v hustej
-    // stupnici a v dvoch stĺpcoch (veľkosť písma sa mení práve touto udalosťou)
+    // nová stupnica (väčšie písmo): zameranie a stránka ostanú; H170 (K1 kontroly H179) – Rozšírené ostanú
+    // v hustej stupnici a v dvoch stĺpcoch, Základné v bežnej (veľkosť písma sa mení práve touto udalosťou)
     let nova = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
     n.udalost(UdalostSystemu::Stupnica(nova));
-    assert_eq!(n.zameranie(), Some(R::VystupZvuku));
+    assert_eq!((n.stranka(), n.zameranie()), (StrankaSystemu::Rozsirene, Some(R::VystupZvuku)));
     assert_eq!(*n.stupnica(), nova.husta());
     assert_eq!(n.stlpcov(), 2);
+    k(&mut n, Kluc::Spat);
+    assert_eq!(*n.stupnica(), nova, "Základné v bežnej stupnici");
 }
 
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
@@ -416,9 +492,19 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         };
         let mut stavy: Vec<(&str, NastaveniaSystemu)> = Vec::new();
         stavy.push(("začiatok", NastaveniaSystemu::nove(st, udaje(true))));
+        // H422: koniec Základných (posun, „Rozšírené nastavenia ›“), začiatok a koniec Rozšírených, výber veľkosti
+        // písma (Základné, bežná stupnica)
+        let mut z = NastaveniaSystemu::nove(st, udaje(true));
+        k(&mut z, Kluc::Koniec);
+        stavy.push(("koniec Základných", z));
+        stavy.push(("Rozšírené", rozsirene(st, udaje(true))));
         let mut a = NastaveniaSystemu::nove(st, udaje(true));
         na(&mut a, RiadokSystemu::Teplota);
         stavy.push(("koniec", a));
+        let mut vp_ = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut vp_, RiadokSystemu::VelkostPisma);
+        k(&mut vp_, Kluc::Ok);
+        stavy.push(("výber veľkosti písma", vp_));
         let mut b = NastaveniaSystemu::nove(st, udaje(true));
         na(&mut b, RiadokSystemu::Rezim);
         k(&mut b, Kluc::Ok);
@@ -510,6 +596,9 @@ fn prekreslenie_len_zmien() {
             vec![Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Ok];
         kroky.extend([Kluc::Dole; 14]);
         kroky.extend([Kluc::Hore; 14]);
+        kroky.push(Kluc::Spat);
+        // H422: do Rozšírených a späť (celé prekreslenie), pohyb v nich
+        kroky.extend([Kluc::Koniec, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Spat, Kluc::Hore]);
         let mut udalosti: Vec<UdalostSystemu> = kroky.into_iter().map(UdalostSystemu::Kluc).collect();
         // potvrdenie rozlíšenia: otvorenie, odpočet (len okno), prepnutie, zatvorenie hostiteľom
         udalosti.extend([
@@ -544,14 +633,15 @@ fn prekreslenie_len_zmien() {
     }
 }
 
-/// H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania je v skupine O systéme pod posledným riadkom
+/// H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania je v skupine O systéme (H422: Rozšírených) pod posledným riadkom
 /// a pri jeho zameraní je celá na obrazovke (každá veľkosť písma, každý jazyk; anglická veta vždy).
 #[test]
 fn veta_tmdb_v_o_systeme() {
     for vp in VelkostPisma::VSETKY {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         for j in Jazyk::VSETKY {
-            let mut n = NastaveniaSystemu::nove(st, udaje(true));
+            // H422: v Rozšírených (O systéme) pod posledným riadkom
+            let mut n = rozsirene(st, udaje(true));
             k(&mut n, Kluc::Koniec);
             let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
             merat_kontrast(true);
@@ -601,17 +691,13 @@ fn h164_poznamka_albumu_kam_dat_fotky() {
     }
 }
 
-/// **H170** (vlastník 9. 12. na 02, bod 38): vlastná hustá stupnica (písmo o 1/3 menšie ako ostatné obrazovky pri
-/// tej istej voľbe), skupiny v dvoch stĺpcoch po bezpečnú plochu akcie; ◀ ▶ do susedného stĺpca na najbližší
-/// riadok; výber hodnoty na mieste druhého stĺpca; pri bežnom písme na 43″ všetky nastavenia na jednej obrazovke.
-/// **H174 (D2 kontroly H183):** na 02 (43″, bežné písmo) sú **všetky riadky oboch stĺpcov** nad spodkom plochy bez
-/// posunu – pri každom druhu šetriča (aj album s ďalšími riadkami), s voľbou ostrosti 4K aj bez nej. Skúška berie
-/// všetky riadky obrazovky, nie zoznam z dnešného dňa (pribudnú ďalšie voľby – musia sa zmestiť alebo zmeniť
-/// rozloženie).
+/// **H170** (vlastník 9. 12. na 02, bod 38) a **H174 (D2 kontroly H183):** odborné nastavenia (**H422: stránka
+/// Rozšírené**) sú na 02 (43″, bežné písmo) **všetky nad spodkom plochy bez posunu** – s voľbou ostrosti 4K aj bez
+/// nej, s riadkom „Vždy AC-3 do TV“, každý jazyk, okraje TV. **H422:** Základné (bežná stupnica, väčšie písmo) sa
+/// smú posúvať, ale **každý riadok pri zameraní leží celý v ploche pod nadpisom** – pri každom druhu šetriča.
 ///
-/// **H191 (krok 1 návrhu H185 §4.4):** pre **každý druh šetriča** ([`DruhSetrica::VSETKY`] – pribudnú ďalšie) a každý
-/// jazyk (poznámka albumu sa zalomí inak); skupina Šetrič má najviac 5 riadkov (album: Šetrič, Zapnúť po, Fotka
-/// každých, Na obrázku, Vyskúšať + poznámka; ostatné 3) – nikdy viac ako pred H191 (6 + poznámka).
+/// **H191 (krok 1 návrhu H185 §4.4):** skupina Šetrič má najviac [`NAJVIAC_RIADKOV_SETRICA`] riadkov pri každom
+/// druhu ([`DruhSetrica::VSETKY`]).
 #[test]
 fn h174_vsetky_riadky_nad_spodkom_na_02() {
     use RiadokSystemu as R;
@@ -620,47 +706,65 @@ fn h174_vsetky_riadky_nad_spodkom_na_02() {
     // H208: televízor bez orezania (02) aj s orezaním podľa EDID „vždy“ (bezpečná plocha ako do H208)
     for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne)).s_okrajmi(okraje);
-        for druh in DruhSetrica::VSETKY {
-            for jazyk in Jazyk::VSETKY {
-                for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
-                    let mut u = UdajeSystemu { jazyk, ..udaje(true) };
+        for jazyk in Jazyk::VSETKY {
+            for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                let mut u = UdajeSystemu { jazyk, ..udaje(true) };
+                u.ostrost_4k = ostrost;
+                // H239: aj s riadkom „Priestorový zvuk do TV“ (a v Rozšírených „Vždy AC-3 do TV“)
+                u.priestorovy_zvuk = Some(true);
+                u.hlasenia_von = Some(true);
+                u.kopia_systemu = true;
+                for z in pod_spodkom_na_02(&u, VelkostPisma::Bezne, okraje) {
+                    zle.push(format!("Rozšírené okraje {} {jazyk:?} ostrosť {ostrost:?}: {z}", okraje.kod()));
+                }
+                for druh in DruhSetrica::VSETKY {
                     u.setric.druh = druh;
-                    u.ostrost_4k = ostrost;
-                    // H239: aj s riadkom „Priestorový zvuk do TV“ a jeho poznámkou (televízor vlastníka)
-                    u.priestorovy_zvuk = Some(true);
-                    let mut n = NastaveniaSystemu::nove(st, u);
-                    let mut najnizsi: f32 = 0.0;
-                    for r in n.riadky() {
-                        let o = n.obdlznik_riadku(r).unwrap();
-                        najnizsi = najnizsi.max(o.y + o.h);
-                        if o.y + o.h > 1080.0 - st.okraj_y() + 0.01 {
-                            zle.push(format!(
-                                "okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: {r:?} {o:?}",
-                                okraje.kod()
-                            ));
-                        }
+                    let mut n = NastaveniaSystemu::nove(st, u.clone());
+                    for z in mimo_pri_zamerani(&mut n) {
+                        zle.push(format!("Základné okraje {} {druh:?} {jazyk:?}: {z}", okraje.kod()));
                     }
                     let setric = n.riadky().into_iter().filter(|r| r.je_setric()).count();
                     if setric > NAJVIAC_RIADKOV_SETRICA {
                         zle.push(format!("{druh:?}: skupina Šetrič má {setric} riadkov"));
                     }
-                    // ani prechod na posledný riadok (Koniec) obrazovku neposunie
-                    let prvy = n.obdlznik_riadku(R::Jazyk);
-                    k(&mut n, Kluc::Koniec);
-                    if n.obdlznik_riadku(R::Jazyk) != prvy {
-                        zle.push(format!("{druh:?} {jazyk:?} ostrosť {ostrost:?}: Koniec posunie obrazovku"));
-                    }
-                    eprintln!(
-                        "H174/H216 okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: najnižší riadok končí na \
-                     {najnizsi:.1} (spodok {})",
-                        okraje.kod(),
-                        1080.0 - st.okraj_y()
-                    );
+                    assert_eq!(n.riadky().last(), Some(&R::Rozsirene));
                 }
             }
         }
     }
-    assert!(zle.is_empty(), "riadky pod spodkom plochy na 02:\n{}", zle.join("\n"));
+    assert!(zle.is_empty(), "riadky mimo plochy na 02:\n{}", zle.join("\n"));
+}
+
+/// **H422:** riadky otvorenej stránky, ktoré pri zameraní (šípka Dole od začiatku) nie sú celé v ploche zoznamu
+/// (pod nadpisom obrazovky, nad spodkom plochy grafiky, vodorovne v ploche akcie) – a riadky, na ktoré sa šípkami
+/// nedá dostať.
+fn mimo_pri_zamerani(n: &mut NastaveniaSystemu) -> Vec<String> {
+    let st = *n.stupnica();
+    let hore = st.okraj_y() + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost;
+    let mut zle = Vec::new();
+    let mut videne = Vec::new();
+    k(n, Kluc::Zaciatok);
+    loop {
+        let r = n.zameranie().expect("zameraný riadok");
+        videne.push(r);
+        let o = n.obdlznik_riadku(r).unwrap();
+        if o.y < hore - 0.01
+            || o.y + o.h > 1080.0 - st.okraj_y() + 0.01
+            || o.x < st.akcia_x() - 0.01
+            || o.x + o.w > 1920.0 - st.akcia_x() + 0.01
+        {
+            zle.push(format!("{r:?} pri zameraní {o:?}"));
+        }
+        let pred = n.zameranie();
+        k(n, Kluc::Dole);
+        if n.zameranie() == pred {
+            break;
+        }
+    }
+    if videne != n.riadky() {
+        zle.push(format!("šípkami {videne:?}, na stránke {:?}", n.riadky()));
+    }
+    zle
 }
 
 /// **H191 (krok 1 návrhu H185 §4.4):** riadok **„Na obrázku“** namiesto dvoch (Prelínanie, Hodiny) – spätne
@@ -744,7 +848,9 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     use RiadokSystemu as R;
     for vp in VelkostPisma::VSETKY {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
-        let n = NastaveniaSystemu::nove(st, udaje(true));
+        // H422: Základné v bežnej stupnici obrazoviek TV, Rozšírené v hustej
+        assert_eq!(*NastaveniaSystemu::nove(st, udaje(true)).stupnica(), st, "{vp:?}");
+        let n = rozsirene(st, udaje(true));
         let h = n.stupnica();
         assert_eq!(*h, st.husta(), "{vp:?}");
         assert!(
@@ -753,11 +859,10 @@ fn h170_husta_stupnica_a_dva_stlpce() {
             h.text.velkost,
             st.text.velkost
         );
-        // H174 (D2 kontroly H183): dva stĺpce, keď sa obsah nezmestí, tri (album, ostrosť 4K)
         assert!(n.stlpcov() >= 2, "{vp:?}: aspoň dva stĺpce");
-        let (a, b) = (n.obdlznik_riadku(R::Jazyk).unwrap(), n.obdlznik_riadku(R::Teplota).unwrap());
+        let (a, b) = (n.obdlznik_riadku(R::Format).unwrap(), n.obdlznik_riadku(R::Teplota).unwrap());
         assert_eq!(
-            (n.stlpec_riadku(R::Jazyk), n.stlpec_riadku(R::Teplota)),
+            (n.stlpec_riadku(R::Format), n.stlpec_riadku(R::Teplota)),
             (Some(0), Some(n.stlpcov() - 1)),
             "{vp:?}"
         );
@@ -765,26 +870,19 @@ fn h170_husta_stupnica_a_dva_stlpce() {
         let vpravo = 1920.0 - TV_AKCIA_BEZ_OREZANIA_X - (b.x + b.w);
         assert!(vpravo <= h.rozmer(32.0) + 1.0, "{vp:?}: vpravo ostáva {vpravo} (posuvník)");
     }
-    // bežné písmo na 43″ ako na 02 (šetrič Nočná orchidea, televízor bez 4K): všetky riadky na jednej obrazovke
-    // (bez posunu) – aj posledný bez posunu
+    // bežné písmo na 43″ ako na 02 (televízor bez 4K): všetky riadky Rozšírených na jednej obrazovke (bez posunu)
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
-    // H238: predvolený šetrič sú Filmy – tu výslovne Nočná orchidea (bez riadkov obrázkového šetriča)
-    let nocna = orchidea_tv::nastavenia::NastaveniaSetrica {
-        druh: orchidea_tv::nastavenia::DruhSetrica::NocnaOrchidea,
-        ..Default::default()
-    };
-    let u02 = UdajeSystemu { setric: nocna, ostrost_4k: None, ..udaje(true) };
-    let mut n = NastaveniaSystemu::nove(st, u02.clone());
-    // H383: s riadkom „Počasie na Domove“ tri stĺpce – všetko ostáva na jednej obrazovke bez posunu
+    let u02 = UdajeSystemu { ostrost_4k: None, ..udaje(true) };
+    let mut n = rozsirene(st, u02.clone());
     let posledny = n.stlpcov() - 1;
     assert!((2..=3).contains(&n.stlpcov()), "02: dva alebo tri stĺpce, nie {}", n.stlpcov());
-    let jazyk = n.obdlznik_riadku(R::Jazyk).unwrap();
+    let prvy = n.obdlznik_riadku(R::Format).unwrap();
     k(&mut n, Kluc::Koniec);
     assert_eq!(n.zameranie(), Some(R::Teplota));
-    assert_eq!(n.obdlznik_riadku(R::Jazyk), Some(jazyk), "bez posunu – všetko na obrazovke");
-    // ◀ ▶: do druhého stĺpca na najbližší riadok a späť
+    assert_eq!(n.obdlznik_riadku(R::Format), Some(prvy), "bez posunu – všetko na obrazovke");
+    // ◀ ▶: do susedných stĺpcov na najbližší riadok a späť
     k(&mut n, Kluc::Zaciatok);
-    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert_eq!(n.zameranie(), Some(R::Format));
     assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli.is_some());
     let z = n.zameranie().unwrap();
     assert_eq!(n.stlpec_riadku(z), Some(1), "{z:?}");
@@ -796,7 +894,7 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     for _ in 0..posledny {
         k(&mut n, Kluc::Vlavo);
     }
-    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert_eq!(n.zameranie(), Some(R::Format));
     assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
     // dole z posledného riadka prvého stĺpca na prvý riadok druhého
     let prvy_druheho = n.riadky().into_iter().find(|r| n.stlpec_riadku(*r) == Some(1)).unwrap();
@@ -804,76 +902,59 @@ fn h170_husta_stupnica_a_dva_stlpce() {
     na(&mut n, posledny_prveho);
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(prvy_druheho));
-    // výber hodnoty (riadok v prvom stĺpci) na mieste druhého stĺpca: druhý stĺpec sa nekreslí
-    let mut v = NastaveniaSystemu::nove(st, u02.clone());
-    na(&mut v, R::VelkostPisma);
+    // výber hodnoty (riadok Rozlíšenie v prvom stĺpci) na mieste druhého stĺpca: druhý stĺpec sa nekreslí
+    let mut v = rozsirene(st, u02.clone());
+    na(&mut v, R::Rezim);
+    assert_eq!(v.stlpec_riadku(R::Rezim), Some(0));
     k(&mut v, Kluc::Ok);
-    assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
+    assert_eq!(v.okno(), OknoSystemu::Vyber(R::Rezim, 1));
     let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
     merat_kontrast(true);
     let mut kr = v.kresli(&vz, 1.0);
     merat_kontrast(false);
     let m = kr.merania.take().unwrap_or_default();
     let druhy = n.obdlznik_riadku(prvy_druheho).unwrap();
-    assert!(
-        m.iter().any(|x| x.co.starts_with("Najväčšie") && x.x >= druhy.x - 8.0),
-        "voľby vo výbere vpravo"
-    );
-    // druhý stĺpec pod výberom sa nekreslí (pri dvoch stĺpcoch aj posledný riadok – Teplota procesora)
-    if posledny == 1 {
-        assert!(!m.iter().any(|x| x.co == "Teplota procesora"), "druhý stĺpec pod výberom sa nekreslí");
+    assert!(m.iter().any(|x| x.co.starts_with("3840") && x.x >= druhy.x - 8.0), "voľby vo výbere vpravo");
+    let nazov_druheho = orchidea_tv::texty::text(Jazyk::Sk, "nastavenia.pripojenie");
+    if posledny == 1 && n.stlpec_riadku(R::Pripojenie) == Some(1) {
+        assert!(!m.iter().any(|x| x.co == nazov_druheho), "druhý stĺpec pod výberom sa nekreslí");
     }
     // d2 kontroly H179: výber pri riadku v ľavom stĺpci (vpravo od neho) zatvára ◀, ▶ nič
     assert_eq!(v.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None);
-    assert_eq!(v.okno(), OknoSystemu::Vyber(R::VelkostPisma, 1));
+    assert_eq!(v.okno(), OknoSystemu::Vyber(R::Rezim, 1));
     k(&mut v, Kluc::Vlavo);
     assert_eq!(v.okno(), OknoSystemu::Ziadne);
-    // pri riadku v pravom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
-    let mut w = NastaveniaSystemu::nove(st, u02.clone());
-    na(&mut w, R::ApiTmdb);
-    assert_eq!(w.stlpec_riadku(R::ApiTmdb), Some(posledny));
+    // pri riadku v poslednom stĺpci (výber vľavo od neho) zatvára ▶, ◀ nič
+    let mut w = rozsirene(st, UdajeSystemu { hlasenia_von: Some(true), ..u02.clone() });
+    let s_vyberom = [R::ApiTmdb, R::ApiSledovanie, R::HlaseniaVon]
+        .into_iter()
+        .find(|r| w.stlpec_riadku(*r) == Some(w.stlpcov() - 1))
+        .expect("riadok s výberom v poslednom stĺpci");
+    na(&mut w, s_vyberom);
     k(&mut w, Kluc::Ok);
-    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    assert!(matches!(w.okno(), OknoSystemu::Vyber(r, _) if r == s_vyberom));
+    let okno = w.okno();
     assert_eq!(w.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None);
-    assert_eq!(w.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    assert_eq!(w.okno(), okno);
     k(&mut w, Kluc::Vpravo);
     assert_eq!(w.okno(), OknoSystemu::Ziadne);
-    // H174 (D2 kontroly H183): tri stĺpce (album a ostrosť 4K) – riadok v poslednom stĺpci má výber vľavo (zatvára
-    // ▶), v strednom vpravo (zatvára ◀); ◀ ▶ prechádzajú cez všetky tri stĺpce
-    let mut t3 = NastaveniaSystemu::nove(st, udaje(true));
-    assert_eq!(t3.stlpcov(), 3);
-    na(&mut t3, R::Teplota);
-    assert_eq!(t3.stlpec_riadku(R::Teplota), Some(2));
-    k(&mut t3, Kluc::Ok);
-    assert!(matches!(t3.okno(), OknoSystemu::Vyber(R::Teplota, _)) || t3.okno() == OknoSystemu::Ziadne);
-    let mut t3 = NastaveniaSystemu::nove(st, udaje(true));
-    na(&mut t3, R::Jazyk);
-    k(&mut t3, Kluc::Vpravo);
-    assert_eq!(t3.stlpec_riadku(t3.zameranie().unwrap()), Some(1));
-    k(&mut t3, Kluc::Vpravo);
-    assert_eq!(t3.stlpec_riadku(t3.zameranie().unwrap()), Some(2));
-    assert_eq!(t3.udalost(UdalostSystemu::Kluc(Kluc::Vpravo)).prekresli, None, "za tretím stĺpcom nič");
-    let z = t3.zameranie().unwrap();
-    k(&mut t3, Kluc::Ok);
-    if matches!(t3.okno(), OknoSystemu::Vyber(..)) {
-        assert_eq!(t3.udalost(UdalostSystemu::Kluc(Kluc::Vlavo)).prekresli, None, "{z:?}: výber vľavo");
-        k(&mut t3, Kluc::Vpravo);
-        assert_eq!(t3.okno(), OknoSystemu::Ziadne);
-    }
-    // d1: rámik zameraného riadka sa nedotkne susedného riadka v stĺpci (medzera väčšia ako rámik)
+    // d1: rámik zameraného riadka sa nedotkne susedného riadka v stĺpci (medzera väčšia ako rámik) – obe stránky
     let okolo = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA;
     for vp in VelkostPisma::VSETKY {
-        let n = NastaveniaSystemu::nove(StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)), udaje(true));
-        let riadky: Vec<_> =
-            n.riadky().into_iter().map(|r| (n.stlpec_riadku(r), n.obdlznik_riadku(r).unwrap())).collect();
-        for d in riadky.windows(2) {
-            let ((c1, a), (c2, b)) = (d[0], d[1]);
-            if c1 == c2 && b.y > a.y {
-                assert!(
-                    b.y - (a.y + a.h) > okolo + 0.5,
-                    "{vp:?}: medzera {} pri rámiku {okolo}",
-                    b.y - (a.y + a.h)
-                );
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for n in [NastaveniaSystemu::nove(st, udaje(true)), rozsirene(st, udaje(true))] {
+            let riadky: Vec<_> =
+                n.riadky().into_iter().map(|r| (n.stlpec_riadku(r), n.obdlznik_riadku(r).unwrap())).collect();
+            for d in riadky.windows(2) {
+                let ((c1, a), (c2, b)) = (d[0], d[1]);
+                if c1 == c2 && b.y > a.y {
+                    assert!(
+                        b.y - (a.y + a.h) > okolo + 0.5,
+                        "{vp:?} {:?}: medzera {} pri rámiku {okolo}",
+                        n.stranka(),
+                        b.y - (a.y + a.h)
+                    );
+                }
             }
         }
     }
@@ -1095,10 +1176,11 @@ fn h216_filmy_striedanie_a_dlhe_intervaly() {
     }
 }
 
-/// Riadky Nastavení na 02 (43″, `z_edid(95, 54)`), ktoré sú pod spodkom plochy, alebo ktoré Koniec posunie.
+/// Riadky Rozšírených nastavení (H422 – husté, na jednej obrazovke) na 02 (43″, `z_edid(95, 54)`), ktoré sú pod
+/// spodkom plochy, alebo ktoré Koniec posunie.
 fn pod_spodkom_na_02(u: &UdajeSystemu, vp: VelkostPisma, okraje: OkrajeTv) -> Vec<String> {
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)).s_okrajmi(okraje);
-    let mut n = NastaveniaSystemu::nove(st, u.clone());
+    let mut n = rozsirene(st, u.clone());
     let mut zle = Vec::new();
     for r in n.riadky() {
         let o = n.obdlznik_riadku(r).unwrap();
@@ -1106,9 +1188,9 @@ fn pod_spodkom_na_02(u: &UdajeSystemu, vp: VelkostPisma, okraje: OkrajeTv) -> Ve
             zle.push(format!("{r:?} končí na {:.1}", o.y + o.h));
         }
     }
-    let prvy = n.obdlznik_riadku(RiadokSystemu::Jazyk);
+    let prvy = n.obdlznik_riadku(RiadokSystemu::Format);
     k(&mut n, Kluc::Koniec);
-    if n.obdlznik_riadku(RiadokSystemu::Jazyk) != prvy {
+    if n.obdlznik_riadku(RiadokSystemu::Format) != prvy {
         zle.push("Koniec posunie obrazovku".into());
     }
     zle
@@ -1116,10 +1198,9 @@ fn pod_spodkom_na_02(u: &UdajeSystemu, vp: VelkostPisma, okraje: OkrajeTv) -> Ve
 
 /// **H239 – Priestorový zvuk do TV** (skupina Zvuk): riadok len keď hostiteľ ponúkne (televízor priechod podľa EDID
 /// vie), Automaticky / Len stereo → príkaz pre hostiteľa (`zvuk_vystup=`), hodnota v riadku, jednoriadková
-/// poznámka pod ním. **Na 02 sa Nastavenia s týmto riadkom neposúvajú pri menšom ani bežnom písme** – každý jazyk,
-/// okraje TV, každý druh šetriča, s voľbou ostrosti 4K aj bez nej. [F, H239 12. 12.] Pri väčšom a najväčšom písme
-/// sa Nastavenia na 02 posúvajú **už bez riadka H239** (Zvuk, Šetrič, Sieť, O systéme pod spodkom) – skúška to
-/// overí (posun nespôsobil tento riadok) a vypíše; rozloženie pre veľké písmo je samostatná úloha.
+/// poznámka pod ním. **H422:** v Základných Automaticky / Len stereo, „Vždy AC-3 do TV“ (H331) ako riadok
+/// Rozšírených (Vypnuté / Zapnuté – Vypnuté = Automaticky); Rozšírené sa na 02 pri menšom a bežnom písme
+/// neposúvajú, v Základných je každý riadok pri zameraní v ploche (každé písmo, jazyk, okraje TV, druh šetriča).
 #[test]
 fn h239_priestorovy_zvuk_do_tv() {
     use RiadokSystemu as R;
@@ -1164,28 +1245,53 @@ fn h239_priestorovy_zvuk_do_tv() {
             m.iter().map(|x| &x.co).collect::<Vec<_>>()
         );
     }
-    // Automaticky → Len stereo → Automaticky
+    // Automaticky → Len stereo → Automaticky (H422: v Základných len tieto dve voľby)
     na(&mut n, R::PriestorovyZvuk);
+    assert_eq!(n.stranka(), StrankaSystemu::Zakladne);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 0));
     k(&mut n, Kluc::Dole);
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Dole)).prekresli, None, "dve voľby");
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(false)));
     assert_eq!(n.udaje().priestorovy_zvuk, Some(false));
     k(&mut n, Kluc::Ok);
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 1), "výber začína na Len stereo");
     k(&mut n, Kluc::Hore);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(true)));
-    // H331: tretia voľba „Vždy AC-3 do TV“ – výslovný priechod; výber sa potom otvorí na nej
+    // H331, H422: „Vždy AC-3 do TV“ – riadok Rozšírených (Vypnuté / Zapnuté); Vypnuté pri vypnutom nič nemení
+    na(&mut n, R::PriechodVzdy);
+    assert_eq!(n.stranka(), StrankaSystemu::Rozsirene);
     k(&mut n, Kluc::Ok);
-    k(&mut n, Kluc::Dole);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriechodVzdy, 0));
+    assert_eq!(k(&mut n, Kluc::Ok), None, "platná voľba – nič");
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvukVzdy));
     assert_eq!((n.udaje().priestorovy_zvuk, n.udaje().priechod_vzdy), (Some(false), true));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriechodVzdy, 1), "výber začína na Zapnuté");
+    k(&mut n, Kluc::Spat);
+    // v Základných vidno, čo platí: tretia voľba „Vždy AC-3 do TV“ len teraz, výber začína na nej
+    na(&mut n, R::PriestorovyZvuk);
     k(&mut n, Kluc::Ok);
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::PriestorovyZvuk, 2), "výber začína na Vždy AC-3 do TV");
     k(&mut n, Kluc::Hore);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(false)));
     assert!(!n.udaje().priechod_vzdy);
+    // Vždy AC-3 → Vypnuté = Automaticky
+    n.udalost(UdalostSystemu::Udaje(Box::new(UdajeSystemu {
+        priestorovy_zvuk: Some(false),
+        priechod_vzdy: true,
+        ..u.clone()
+    })));
+    na(&mut n, R::PriechodVzdy);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(true)));
+    assert_eq!((n.udaje().priestorovy_zvuk, n.udaje().priechod_vzdy), (Some(true), false));
+    // bez priechodu (televízor ho nevie) riadok v Rozšírených nie je
+    assert!(!rozsirene(StupnicaTv::REFERENCNA, udaje(true)).riadky().contains(&R::PriechodVzdy));
     // Len stereo v riadku – každý jazyk
     for (j, t) in [(Jazyk::Sk, "Len stereo"), (Jazyk::Cs, "Jen stereo"), (Jazyk::En, "Stereo only")] {
         let n = NastaveniaSystemu::nove(
@@ -1199,37 +1305,32 @@ fn h239_priestorovy_zvuk_do_tv() {
         let m = kr.merania.take().unwrap_or_default();
         assert!(m.iter().any(|x| x.co == t), "{j:?}: {t}");
     }
-    // 02: bez posunu pri každom písme (aj bez riadka H239 – porovnanie, ak by sa nezmestilo už predtým)
+    // 02: Rozšírené bez posunu pri menšom a bežnom písme; Základné – každý riadok pri zameraní v ploche (každé písmo)
     let mut zle = Vec::new();
     for vp in VelkostPisma::VSETKY {
         for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
-            for druh in DruhSetrica::VSETKY {
-                for jazyk in Jazyk::VSETKY {
-                    for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
-                        let mut u = UdajeSystemu { jazyk, priestorovy_zvuk: Some(true), ..udaje(true) };
-                        u.setric.druh = druh;
-                        u.ostrost_4k = ostrost;
-                        let s = pod_spodkom_na_02(&u, vp, okraje);
-                        if s.is_empty() {
-                            continue;
+            for jazyk in Jazyk::VSETKY {
+                for ostrost in [None, Some(OstrostRozhrania::Usporna)] {
+                    let mut u = UdajeSystemu { jazyk, priestorovy_zvuk: Some(true), ..udaje(true) };
+                    u.ostrost_4k = ostrost;
+                    let popis = format!("{vp:?} okraje {} {jazyk:?} ostrosť {ostrost:?}", okraje.kod());
+                    if matches!(vp, VelkostPisma::Mensie | VelkostPisma::Bezne) {
+                        for z in pod_spodkom_na_02(&u, vp, okraje) {
+                            zle.push(format!("Rozšírené {popis}: {z}"));
                         }
-                        let bez =
-                            pod_spodkom_na_02(&UdajeSystemu { priestorovy_zvuk: None, ..u }, vp, okraje);
-                        let popis = format!(
-                            "{vp:?} okraje {} {druh:?} {jazyk:?} ostrosť {ostrost:?}: {s:?} (bez riadka H239: {bez:?})",
-                            okraje.kod()
-                        );
-                        if matches!(vp, VelkostPisma::Mensie | VelkostPisma::Bezne) || bez.is_empty() {
-                            zle.push(popis);
-                        } else {
-                            eprintln!("H239 – posun už pred H239: {popis}");
+                    }
+                    for druh in DruhSetrica::VSETKY {
+                        u.setric.druh = druh;
+                        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)).s_okrajmi(okraje);
+                        for z in mimo_pri_zamerani(&mut NastaveniaSystemu::nove(st, u.clone())) {
+                            zle.push(format!("Základné {popis} {druh:?}: {z}"));
                         }
                     }
                 }
             }
         }
     }
-    assert!(zle.is_empty(), "Nastavenia na 02 sa posúvajú:\n{}", zle.join("\n"));
+    assert!(zle.is_empty(), "Nastavenia na 02:\n{}", zle.join("\n"));
 }
 
 /// **H240 (vlastník 12. 12. 09:09):** šetriče s fotkami – „Fotky – Slovensko“ a „Fotky – Zem z vesmíru“ v riadku
@@ -1335,6 +1436,12 @@ fn h241_umenie_a_sukromny_album() {
     k(&mut m, Kluc::Ok);
     assert!(matches!(m.okno(), OknoSystemu::Vyber(R::AlbumSukromne, 0)));
     assert_eq!(k(&mut m, Kluc::Ok), Some(PrikazSystemu::AlbumImport));
+    // H429: druhý úkon – Poslať fotky z telefónu (fotorámik z mobilu)
+    let mut m = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    na(&mut m, R::AlbumSukromne);
+    k(&mut m, Kluc::Ok);
+    k(&mut m, Kluc::Dole);
+    assert_eq!(k(&mut m, Kluc::Ok), Some(PrikazSystemu::AlbumZTelefonu));
     // ostatné druhy riadok Súkromné fotky nemajú
     for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::FotkySlovensko, DruhSetrica::SvetoveMaliarstvo] {
         let u = UdajeSystemu { setric: NastaveniaSetrica { druh, ..Default::default() }, ..udaje(true) };
@@ -1353,11 +1460,12 @@ fn h327_kopia_systemu_len_na_ziadost() {
     use orchidea_tv::nastavenia::DruhSetrica;
     let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
     // hostiteľ kópiu nevie: riadok nie je
-    let n = NastaveniaSystemu::nove(st, udaje(true));
+    let n = rozsirene(st, udaje(true));
     assert!(!n.riadky().contains(&R::KopiaSystemu));
-    // vie: riadok je za Krabičkou a OK vráti príkaz (nie výber, nie zmenu nastavení)
+    // vie: riadok je (H422: v Rozšírených) za Krabičkou a OK vráti príkaz (nie výber, nie zmenu nastavení)
     let u = UdajeSystemu { kopia_systemu: true, ..udaje(true) };
-    let mut n = NastaveniaSystemu::nove(st, u.clone());
+    assert!(!NastaveniaSystemu::nove(st, u.clone()).riadky().contains(&R::KopiaSystemu), "nie v Základných");
+    let mut n = rozsirene(st, u.clone());
     let r = n.riadky();
     let i = r.iter().position(|x| *x == R::KopiaSystemu).expect("riadok Kópia systému");
     assert!(r[..i].contains(&R::Krabicka), "v skupine O systéme za Krabičkou: {r:?}");
@@ -1390,7 +1498,7 @@ fn h327_kopia_systemu_len_na_ziadost() {
 }
 
 /// **H376 – „Vypnúť krabičku“** (rodina – nie len obraz): riadok len keď to hostiteľ vie (správca systému je proces
-/// 1), na konci skupiny O systéme (za Kópiou systému); OK → príkaz pre hostiteľa – ponuka vypnutia (H382: Vypnúť =
+/// 1), H422: v Základných v skupine O systéme za Verziou (pred „Rozšírené nastavenia ›“); OK → príkaz pre hostiteľa – ponuka vypnutia (H382: Vypnúť =
 /// pohotovosť · Reštartovať · Vypnúť obraz · Späť) je správcu systému, obrazovka sama nič nevypína. Hodnota „Vypnúť“ (sk/cs/en). **Na 02 sa
 /// Nastavenia s týmto riadkom (aj s Kópiou systému) neposúvajú** pri menšom ani bežnom písme.
 #[test]
@@ -1403,9 +1511,10 @@ fn h376_vypnut_krabicku_v_nastaveniach() {
     let u = UdajeSystemu { kopia_systemu: true, vypnut_krabicku: true, ..udaje(true) };
     let mut n = NastaveniaSystemu::nove(st, u);
     let r = n.riadky();
+    // H422: v Základných (O systéme) za Verziou, pred „Rozšírené nastavenia ›“
     let i = r.iter().position(|x| *x == R::VypnutKrabicku).expect("riadok Vypnúť krabičku");
-    assert_eq!(r[i - 1], R::KopiaSystemu, "za Kópiou systému: {r:?}");
-    assert_eq!(i, r.len() - 1, "posledný riadok");
+    assert_eq!((r[i - 1], r[i + 1]), (R::Verzia, R::Rozsirene), "{r:?}");
+    assert_eq!(i, r.len() - 2, "predposledný riadok");
     na(&mut n, R::VypnutKrabicku);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VypnutKrabicku));
     assert_eq!(n.zameranie(), Some(R::VypnutKrabicku), "obrazovka nič nevypla ani nezmenila");
@@ -1442,7 +1551,7 @@ fn h376_vypnut_krabicku_v_nastaveniach() {
     assert!(zle.is_empty(), "riadok Vypnúť krabičku posunul Nastavenia na 02:\n{}", zle.join("\n"));
 }
 
-/// **H340:** riadok „Spustiť … hneď po štarte“ v skupine Zdroje pod Serverom médií – s menom dlaždice S3, bez neho
+/// **H340:** riadok „Spustiť … hneď po štarte“ (H422: v Základných, skupina Filmy a televízia) – s menom dlaždice S3, bez neho
 /// „server médií“; Vypnuté / Zapnuté a príkaz pre hostiteľa.
 #[test]
 fn h340_s3_po_starte() {
@@ -1450,8 +1559,12 @@ fn h340_s3_po_starte() {
     let mut n =
         NastaveniaSystemu::nove(st, UdajeSystemu { s3_po_starte: false, meno_s3: None, ..udaje(false) });
     let r = n.riadky();
+    // H422: v Základných v skupine Filmy a televízia (bez karty bez Kvality filmov IPTV) – nad O systéme
     let i = r.iter().position(|x| *x == RiadokSystemu::S3PoStarte).expect("riadok");
-    assert_eq!(r[i - 1], RiadokSystemu::ServerMedii);
+    assert_eq!((r[i - 1], r[i + 1]), (RiadokSystemu::SetricUkazka, RiadokSystemu::Verzia));
+    let r = NastaveniaSystemu::nove(st, udaje(true)).riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::S3PoStarte).expect("riadok");
+    assert_eq!(r[i - 1], RiadokSystemu::IptvKvalita);
     assert_eq!(nazov_s3_po_starte(Jazyk::Sk, None), "Spustiť server médií hneď po štarte");
     assert_eq!(nazov_s3_po_starte(Jazyk::Sk, Some("Kino")), "Spustiť Kino hneď po štarte");
     assert_eq!(nazov_s3_po_starte(Jazyk::En, Some(" ")), "Start media server right after start-up");
@@ -1472,8 +1585,9 @@ fn h340_s3_po_starte() {
 #[test]
 fn h357_hlasenia_chyb() {
     let st = StupnicaTv::REFERENCNA;
-    assert!(!NastaveniaSystemu::nove(st, udaje(true)).riadky().contains(&RiadokSystemu::HlaseniaVon));
-    let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { hlasenia_von: Some(true), ..udaje(true) });
+    assert!(!rozsirene(st, udaje(true)).riadky().contains(&RiadokSystemu::HlaseniaVon));
+    // H422: v Rozšírených (O systéme) za Krabičkou
+    let mut n = rozsirene(st, UdajeSystemu { hlasenia_von: Some(true), ..udaje(true) });
     let r = n.riadky();
     let i = r.iter().position(|x| *x == RiadokSystemu::HlaseniaVon).expect("riadok");
     assert_eq!(r[i - 1], RiadokSystemu::Krabicka);
@@ -1547,8 +1661,59 @@ fn h383_dni_pocasia() {
     }
 }
 
+/// **H420:** „Rozloženie klávesnice“ v skupine Jazyk a oblasť (H422: Základné, za Kalendárom mien) – predvolené podľa jazyka (sk → SK + EN,
+/// cs → CZ + EN, en → EN), výber → príkaz pre hostiteľa so zoznamom; zoznam z karty, ktorý medzi voľbami nie je, sa
+/// ukáže ako posledná voľba a nestratí sa. Nakreslí sa v každom jazyku.
+#[test]
+fn h420_rozlozenie_klavesnice() {
+    use orchidea_lokalizacia::klavesnica::Rozlozenie as Rz;
+    use orchidea_tv::klavesnica::ZoznamRozlozeni;
+    let st = StupnicaTv::REFERENCNA;
+    let mut n = NastaveniaSystemu::nove(st, udaje(true));
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::Klavesnica).expect("riadok Rozloženie klávesnice");
+    assert_eq!(r[i - 1], RiadokSystemu::KalendarMien);
+    for (j, nazov) in [
+        (Jazyk::Sk, "Rozloženie klávesnice"),
+        (Jazyk::Cs, "Rozložení klávesnice"),
+        (Jazyk::En, "Keyboard layout"),
+    ] {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.klavesnica"), nazov);
+    }
+    // predvolené SK + EN (prvá voľba) → Dole → CZ + EN
+    na(&mut n, RiadokSystemu::Klavesnica);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&[Rz::Cz, Rz::En]))));
+    assert_eq!(n.udaje().klavesnica, vec![Rz::Cz, Rz::En]);
+    // čeština bez voľby → CZ + EN vybrané; angličtina → EN
+    for (j, cakane) in [(Jazyk::Cs, vec![Rz::Cz, Rz::En]), (Jazyk::En, vec![Rz::En])] {
+        let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        na(&mut m, RiadokSystemu::Klavesnica);
+        m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        let o = m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&cakane))), "{j:?}");
+    }
+    // zoznam z karty, ktorý medzi voľbami nie je (EN, SK) – posledná voľba, OK ho ponechá
+    let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { klavesnica: vec![Rz::En, Rz::Sk], ..udaje(true) });
+    na(&mut m, RiadokSystemu::Klavesnica);
+    m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    let o = m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::Klavesnica(ZoznamRozlozeni::novy(&[Rz::En, Rz::Sk]))));
+    // nakreslí sa vo všetkých jazykoch, s výberom aj bez
+    for j in Jazyk::VSETKY {
+        let mut m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        na(&mut m, RiadokSystemu::Klavesnica);
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let _ = m.kresli(&v, 1.0);
+        m.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        let _ = m.kresli(&v, 1.0);
+    }
+}
+
 /// **H409 (vlastník 24. 12.: „predvolene najviac FHD, voľbu 4K si zapne používateľ“):** riadok „Kvalita filmov
-/// IPTV“ v skupine Zdroje pod Zdrojmi IPTV – Full HD (predvolené) / 4K, ak je k dispozícii; výber → príkaz pre
+/// IPTV“ (H422: v Základných, skupina Filmy a televízia) – Full HD (predvolené) / 4K, ak je k dispozícii; výber → príkaz pre
 /// hostiteľa (zapíše slot karty), hodnota v riadku krátko; bez karty (`None`) riadok nie je. Nakreslí sa v každom
 /// jazyku, pri každej veľkosti písma a v režimoch 720p, 1080p a 4K bez presahu textu z riadka; obe voľby výberu celé.
 #[test]
@@ -1557,8 +1722,9 @@ fn h409_kvalita_filmov_iptv() {
     let st = StupnicaTv::REFERENCNA;
     let mut n = NastaveniaSystemu::nove(st, udaje(true));
     let r = n.riadky();
+    // H422: v Základných – skupina Filmy a televízia (za šetričom, nad Serverom médií po štarte)
     let i = r.iter().position(|x| *x == R::IptvKvalita).expect("riadok Kvalita filmov IPTV");
-    assert_eq!((r[i - 1], r[i + 1]), (R::ZdrojeIptv, R::ApiTelefon));
+    assert_eq!((r[i - 1], r[i + 1]), (R::SetricUkazka, R::S3PoStarte));
     assert_eq!(n.udaje().iptv_kvalita_4k, Some(false), "predvolené Full HD");
     // bez karty riadok nie je
     let bez = NastaveniaSystemu::nove(st, UdajeSystemu { iptv_kvalita_4k: None, ..udaje(true) });
@@ -1657,4 +1823,284 @@ fn h409_kvalita_filmov_iptv() {
         }
     }
     assert!(zle.is_empty(), "{}", zle.join("\n"));
+}
+
+/// Údaje so všetkými voliteľnými riadkami (H239, H327, H357, H376, H409 …) – zaradenie H422.
+fn udaje_vsetky() -> UdajeSystemu {
+    UdajeSystemu {
+        priestorovy_zvuk: Some(true),
+        kopia_systemu: true,
+        hlasenia_von: Some(true),
+        vypnut_krabicku: true,
+        ..udaje(true)
+    }
+}
+
+/// **H422 (bod 7 posudku Fable 25. 12.):** zaradenie riadkov – **Základné** (rodina) a **Rozšírené** (odborné
+/// voľby); každý riadok je práve na jednej stránke (pri každom druhu šetriča spolu všetky riadky obrazovky – nič sa
+/// neodstránilo), „Rozšírené nastavenia ›“ je posledný riadok Základných. Výstup zvuku: pri viacerých výstupoch
+/// (voľba) v Základných, pri jednom (len informácia) v Rozšírených.
+#[test]
+fn h422_zaradenie_zakladne_a_rozsirene() {
+    use RiadokSystemu as R;
+    use orchidea_tv::nastavenia::DruhSetrica;
+    let st = StupnicaTv::REFERENCNA;
+    let zakladne = NastaveniaSystemu::nove(st, udaje_vsetky()).riadky();
+    assert_eq!(
+        zakladne,
+        [
+            R::Jazyk,
+            R::KalendarMien,
+            // H420: rozloženie klávesnice
+            R::Klavesnica,
+            R::VelkostPisma,
+            R::OkrajeTv,
+            R::VzhladObdobia,
+            R::DniPocasia,
+            R::VystupZvuku,
+            R::PriestorovyZvuk,
+            R::SetricDruh,
+            R::SetricPo,
+            R::SetricInterval,
+            R::SetricNaObrazku,
+            R::AlbumSukromne,
+            R::SetricUkazka,
+            R::IptvKvalita,
+            R::S3PoStarte,
+            R::Verzia,
+            R::VypnutKrabicku,
+            R::Rozsirene,
+        ]
+    );
+    let rozsir = rozsirene(st, udaje_vsetky()).riadky();
+    assert_eq!(
+        rozsir,
+        [
+            R::Format,
+            R::Rezim,
+            R::Ostrost4k,
+            R::Televizor,
+            R::PriechodVzdy,
+            R::Pripojenie,
+            R::ServerMedii,
+            R::Doplnky,
+            R::ZdrojeIptv,
+            R::ApiTelefon,
+            R::ApiTmdb,
+            R::ApiSledovanie,
+            R::Krabicka,
+            R::HlaseniaVon,
+            R::Teplota,
+            R::KopiaSystemu,
+        ]
+    );
+    // všetky riadky obrazovky (aj podľa druhu šetriča) – každý práve na jednej stránke
+    let vsetky = [
+        R::Jazyk,
+        R::KalendarMien,
+        R::Format,
+        R::Rezim,
+        R::Ostrost4k,
+        R::VelkostPisma,
+        R::Televizor,
+        R::VystupZvuku,
+        R::PriestorovyZvuk,
+        R::Pripojenie,
+        R::Doplnky,
+        R::ZdrojeIptv,
+        R::ServerMedii,
+        R::Verzia,
+        R::Krabicka,
+        R::Teplota,
+        R::ApiTelefon,
+        R::ApiTmdb,
+        R::ApiSledovanie,
+        R::VzhladObdobia,
+        R::OkrajeTv,
+        R::SetricDruh,
+        R::SetricPo,
+        R::SetricInterval,
+        R::SetricNaObrazku,
+        R::SetricUkazka,
+        R::SetricStriedat,
+        R::SetricBaliky,
+        R::AlbumSukromne,
+        R::KopiaSystemu,
+        R::S3PoStarte,
+        R::DniPocasia,
+        R::HlaseniaVon,
+        R::VypnutKrabicku,
+        R::IptvKvalita,
+        R::Rozsirene,
+        R::PriechodVzdy,
+        R::Klavesnica,
+    ];
+    let mut videne = Vec::new();
+    for druh in DruhSetrica::VSETKY {
+        let mut u = udaje_vsetky();
+        u.setric.druh = druh;
+        let z = NastaveniaSystemu::nove(st, u.clone()).riadky();
+        let r = rozsirene(st, u).riadky();
+        for x in &z {
+            assert!(!r.contains(x), "{druh:?}: {x:?} na oboch stránkach");
+        }
+        assert_eq!(z.last(), Some(&R::Rozsirene));
+        videne.extend(z.into_iter().chain(r));
+    }
+    for r in vsetky {
+        assert!(videne.contains(&r), "riadok {r:?} nie je na žiadnej stránke");
+    }
+    // jeden výstup zvuku: len informácia v Rozšírených (Základné bez skupiny Zvuk, keď priechod televízor nevie)
+    let u = UdajeSystemu { priestorovy_zvuk: None, ..udaje(false) };
+    assert!(!NastaveniaSystemu::nove(st, u.clone()).riadky().contains(&R::VystupZvuku));
+    assert!(rozsirene(st, u).riadky().contains(&R::VystupZvuku));
+}
+
+/// **H422:** Základné v bežnej stupnici obrazoviek TV – text pri referenčnom televízore (50″, 3 m) aspoň 16′
+/// (hranica čitateľnosti) a popis (nadpisy skupín, poznámky) aspoň [`UHOL_NAJMENEJ`] projektu; Rozšírené v hustej
+/// stupnici (menšie). Pri každej veľkosti písma je text Základných väčší ako text Rozšírených a na obrazovke nie je
+/// nič menšie ako popis stupnice stránky.
+#[test]
+fn h422_pismo_zakladnych() {
+    use orchidea_vzhlad::miery::{
+        TV_RIADKY, TV_UHLOPRIECKA_PALCE, TV_VZDIALENOST_M, UHOL_NAJMENEJ, uhol_znaku,
+    };
+    let uhol = |b: f32| uhol_znaku(b, TV_RIADKY, TV_UHLOPRIECKA_PALCE, TV_VZDIALENOST_M);
+    let z = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    let r = rozsirene(StupnicaTv::REFERENCNA, udaje(true));
+    let (tz, pz) = (z.stupnica().text.velkost, z.stupnica().popis.velkost);
+    eprintln!(
+        "H422: Základné text {tz} b ({:.1}′), popis {pz} b ({:.1}′); Rozšírené text {} b ({:.1}′), popis {} b ({:.1}′)",
+        uhol(tz),
+        uhol(pz),
+        r.stupnica().text.velkost,
+        uhol(r.stupnica().text.velkost),
+        r.stupnica().popis.velkost,
+        uhol(r.stupnica().popis.velkost)
+    );
+    assert!(uhol(tz) >= 16.0, "text Základných {:.1}′", uhol(tz));
+    assert!(uhol(pz) >= UHOL_NAJMENEJ, "popis Základných {:.1}′", uhol(pz));
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        let z = NastaveniaSystemu::nove(st, udaje(true));
+        let r = rozsirene(st, udaje(true));
+        assert!(z.stupnica().text.velkost > r.stupnica().text.velkost, "{vp:?}");
+        for n in [&z, &r] {
+            let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+            merat_kontrast(true);
+            let mut kr = n.kresli(&v, 1.0);
+            merat_kontrast(false);
+            for m in kr.merania.take().unwrap_or_default() {
+                assert!(
+                    m.velkost + 1e-3 >= n.stupnica().popis.velkost,
+                    "{vp:?} {:?}: „{}“ {} b",
+                    n.stranka(),
+                    m.co,
+                    m.velkost
+                );
+            }
+        }
+    }
+}
+
+/// **H422:** na každom televízore (32″, 43″, 55″, 65″, neznámy rozmer), pri každej veľkosti písma a okrajoch TV sa
+/// na každý riadok oboch stránok dá dostať šípkami a pri zameraní je celý v ploche zoznamu; texty nakreslenej
+/// obrazovky (začiatok a koniec každej stránky, tri jazyky) ležia v bezpečnej ploche grafiky stupnice a sa
+/// neprekrývajú; nadpis obrazovky podľa stránky.
+#[test]
+fn h422_kazdy_riadok_dosiahnutelny_a_v_ploche() {
+    let televizory: &[(u8, u8)] = if cfg!(target_arch = "x86_64") {
+        &[(71, 40), (95, 54), (121, 68), (144, 81), (0, 0)]
+    } else {
+        &[(95, 54)]
+    };
+    let mut zle = Vec::new();
+    for &(sirka, vyska) in televizory {
+        for vp in VelkostPisma::VSETKY {
+            for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sirka, vyska, vp)).s_okrajmi(okraje);
+                let tv = format!("{sirka}×{vyska} {} okraje {}", vp.text(), okraje.kod());
+                let mut z = NastaveniaSystemu::nove(st, udaje_vsetky());
+                let mut r = rozsirene(st, udaje_vsetky());
+                for n in [&mut z, &mut r] {
+                    for chyba in mimo_pri_zamerani(n) {
+                        zle.push(format!("{tv} {:?}: {chyba}", n.stranka()));
+                    }
+                }
+                if okraje == OkrajeTv::ZIADNE {
+                    continue;
+                }
+                for n in [&mut z, &mut r] {
+                    for kl in [Kluc::Zaciatok, Kluc::Koniec] {
+                        k(n, kl);
+                        for j in Jazyk::VSETKY {
+                            let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                            merat_kontrast(true);
+                            let mut kr = n.kresli(&v, 1.0);
+                            merat_kontrast(false);
+                            let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                            let nadpis = orchidea_tv::texty::text(
+                                j,
+                                match n.stranka() {
+                                    StrankaSystemu::Zakladne => "nastavenia.nadpis",
+                                    StrankaSystemu::Rozsirene => "nastavenia.rozsirene",
+                                },
+                            );
+                            if !m.iter().any(|x| x.co == nadpis) {
+                                zle.push(format!("{tv} {:?} {j:?}: nadpis „{nadpis}“ chýba", n.stranka()));
+                            }
+                            for x in &m {
+                                let v_ploche = x.x >= st.okraj_x() - 0.5
+                                    && x.x + x.w <= 1920.0 - st.okraj_x() + 0.5
+                                    && x.y >= st.okraj_y() - 0.5
+                                    && x.y + x.h <= 1080.0 - st.okraj_y() + 0.5;
+                                if !v_ploche {
+                                    zle.push(format!(
+                                        "{tv} {:?} {j:?} {kl:?}: „{}“ mimo plochy",
+                                        n.stranka(),
+                                        x.co
+                                    ));
+                                }
+                            }
+                            for (i, a) in m.iter().enumerate() {
+                                for b in &m[i + 1..] {
+                                    if a.x < b.x + b.w
+                                        && a.x + a.w > b.x
+                                        && a.y < b.y + b.h
+                                        && a.y + a.h > b.y
+                                    {
+                                        zle.push(format!("{tv} {j:?}: „{}“ prekrýva „{}“", a.co, b.co));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    zle.sort();
+    zle.dedup();
+    assert!(zle.is_empty(), "{}", zle.join("\n"));
+}
+
+/// **H422:** texty nových položiek v troch jazykoch.
+#[test]
+fn h422_texty() {
+    use orchidea_tv::texty::text;
+    for (j, rozsirene, filmy, vypnute, zapnute) in [
+        (Jazyk::Cs, "Rozšířená nastavení", "Filmy a televize", "Vypnuto", "Zapnuto"),
+        (Jazyk::Sk, "Rozšírené nastavenia", "Filmy a televízia", "Vypnuté", "Zapnuté"),
+        (Jazyk::En, "Advanced settings", "Films and TV", "Off", "On"),
+    ] {
+        assert_eq!(
+            [
+                text(j, "nastavenia.rozsirene"),
+                text(j, "nastavenia.skupina.filmy"),
+                text(j, "nastavenia.vypnute"),
+                text(j, "nastavenia.zapnute")
+            ],
+            [rozsirene, filmy, vypnute, zapnute]
+        );
+    }
 }

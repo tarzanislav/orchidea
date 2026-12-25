@@ -48,6 +48,25 @@
 //! len keď ho hostiteľ ponúkne ([`UdajeSystemu::iptv_kvalita_4k`] – karta je); hostiteľ voľbu zapíše do slotu karty
 //! `IPTV/kvalita`, z ktorého číta prehrávač filmov IPTV aj webová stránka nastavení. Voľba „Spustiť stanicu
 //! automaticky“ (H253) sem nepribudla: ďalší riadok by sa na 02 pri bežnom písme nezmestil bez posunu (H174).
+//!
+//! **H422 – Základné a Rozšírené nastavenia** (bod 7 posudku Fable 25. 12.: husté dve kolóny písmom 16–18 bodov,
+//! bežné voľby pomiešané s odbornými): obrazovka má dve stránky ([`StrankaSystemu`]).
+//! - **Základné** (to, čo potrebuje rodina) – v **bežnej stupnici obrazoviek TV** (text [`StupnicaTv::text`] – pri
+//!   referenčnom televízore 18,5′, nad hranicou čitateľnosti 16′; nadpisy skupín a poznámky popis 15,9′), nie
+//!   v hustej: Jazyk a oblasť (jazyk, kalendár mien), Obraz (veľkosť písma, okraje TV, vzhľad obdobia, počasie na
+//!   Domove), Zvuk (výstup, keď je na výber, a priestorový zvuk v jednoduchej podobe Automaticky / Len stereo),
+//!   Šetrič obrazovky, Filmy a televízia (kvalita filmov IPTV, server médií po štarte), O systéme stručne (verzia,
+//!   vypnúť krabičku) a na konci jedna položka **„Rozšírené nastavenia ›“**. Keď sa riadky nezmestia, obrazovka
+//!   sa posúva (menej riadkov, väčšie písmo).
+//! - **Rozšírené** (odborné voľby) – v hustej stupnici a stĺpcoch ako doteraz (H170, H174): formát, rozlíšenie,
+//!   ostrosť pri 4K, televízor, výstup zvuku (len informácia pri jednom), **„Vždy AC-3 do TV“** (tretia voľba
+//!   priestorového zvuku H331 ako samostatný riadok Vypnuté / Zapnuté), sieť, zdroje (server médií, doplnky, zdroje
+//!   IPTV), API tokeny, O systéme (krabička, hlásenia chýb, teplota, kópia systému, vety TMDB a Wikidata).
+//!
+//! OK na „Rozšírené nastavenia“ otvorí Rozšírené (zameraný riadok, ktorý tam bol zameraný naposledy, inak prvý);
+//! **Späť** z Rozšírených vráti Základné so zameraním na „Rozšírené nastavenia“, Späť zo Základných zavrie
+//! Nastavenia. Nič sa neodstránilo a príkazy pre hostiteľa ([`PrikazSystemu`]) aj uložené kľúče ostávajú – hostiteľ
+//! o stránkach nevie.
 
 use crate::api_tokeny::DruhApi;
 use crate::kreslenie::Vzhlad;
@@ -56,6 +75,7 @@ use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use crate::vzhlad_obdobia::VolbaVzhladu;
+use orchidea_lokalizacia::klavesnica::Rozlozenie;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -477,6 +497,10 @@ pub struct UdajeSystemu {
     /// karty `IPTV/kvalita` – `Some(true)` 4K, ak je k dispozícii, `Some(false)` Full HD (predvolené); `None` =
     /// riadok sa neukáže (hostiteľ kartu nemá, voľbu by neuložil)
     pub iptv_kvalita_4k: Option<bool>,
+    /// **H420:** povolené rozloženia klávesnice (USB aj obrazovková; prvé platí po štarte, ďalšie prepína ľavý
+    /// Alt + Shift a kláves 🌐) – voľba z karty (`klavesnica=sk,en`); prázdne = predvolené podľa jazyka
+    /// (`Rozlozenie::predvolene`)
+    pub klavesnica: Vec<Rozlozenie>,
 }
 
 impl Default for UdajeSystemu {
@@ -514,6 +538,7 @@ impl Default for UdajeSystemu {
             hlasenia_von: None,
             vypnut_krabicku: false,
             iptv_kvalita_4k: None,
+            klavesnica: Vec::new(),
         }
     }
 }
@@ -553,6 +578,9 @@ pub enum PrikazSystemu {
     /// **H409:** IPTV „Kvalita filmov“ – `true` 4K, ak je k dispozícii, `false` Full HD; hostiteľ voľbu zapíše do
     /// slotu karty `IPTV/kvalita` (ten istý, ktorý číta prehrávač filmov IPTV – H408)
     IptvKvalita4k(bool),
+    /// **H420:** povolené rozloženia klávesnice (voľba z [`crate::klavesnica::VOLBY`] alebo zoznam z karty);
+    /// hostiteľ ich uloží (`klavesnica=sk,en`) a nastaví spoločný stav klávesníc
+    Klavesnica(crate::klavesnica::ZoznamRozlozeni),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -572,6 +600,9 @@ pub enum PrikazSystemu {
     /// **H241 (vlastník 12. 12. 09:33):** import súkromného balíka zip do Albumu (`ORCHIDEA/ALBUM/sukromne/`) – len
     /// na kartu, nikdy do exportu ani na server zberača
     AlbumImport,
+    /// **H429 (vlastník 25. 12. 4:14 – fotorámik z mobilu):** otvoriť „Poslať fotky z telefónu“ – hostiteľ zavrie
+    /// Nastavenia, spustí server v domácej sieti (len kým je obrazovka otvorená) a potom sa vráti do Nastavení
+    AlbumZTelefonu,
     /// H174, H201: vzhľad podľa obdobia – hostiteľ uloží voľbu a hneď vymení tému (rámik, ozdoby)
     VzhladObdobia(VolbaVzhladu),
     /// **H208:** okraje TV z kalibrácie (`Some`) alebo automaticky podľa EDID (`None`) – hostiteľ uloží voľbu
@@ -652,18 +683,34 @@ pub enum RiadokSystemu {
     AlbumSukromne,
     /// **H327:** „Kópia systému“ – úkon (kópia karty na disk USB, len keď to hostiteľ vie)
     KopiaSystemu,
-    /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – v skupine Zdroje pod Serverom médií
+    /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – H422: Základné, skupina Filmy a televízia
     S3PoStarte,
     /// **H383:** „Počasie na Domove“ (3 dni / 5 dní / 7 dní) – v skupine Obraz pod vzhľadom obdobia
     DniPocasia,
     /// **H357:** „Hlásenia chýb“ (vypnuté / zapnuté – technické údaje o krabičke, H364) – v skupine O systéme, len
     /// v obraze u používateľa
     HlaseniaVon,
-    /// **H376:** „Vypnúť krabičku“ – úkon na konci skupiny O systéme (len keď to hostiteľ vie)
+    /// **H376:** „Vypnúť krabičku“ – úkon v skupine O systéme Základných (len keď to hostiteľ vie)
     VypnutKrabicku,
-    /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – v skupine Zdroje pod
-    /// Zdrojmi IPTV
+    /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – H422: Základné, skupina
+    /// Filmy a televízia
     IptvKvalita,
+    /// **H420:** „Rozloženie klávesnice“ (slovenské + anglické …) – H422: Základné, skupina Jazyk a oblasť za
+    /// Kalendárom mien
+    Klavesnica,
+    /// **H422:** „Rozšírené nastavenia ›“ – posledný riadok Základných; OK otvorí stránku Rozšírené
+    Rozsirene,
+    /// **H422:** „Vždy AC-3 do TV“ (Vypnuté / Zapnuté) v Rozšírených – tretia voľba priestorového zvuku (H331,
+    /// `zvuk_vystup=priechod`) oddelená od jednoduchej voľby v Základných; len keď televízor priechod vie
+    PriechodVzdy,
+}
+
+/// **H422:** stránka Nastavení – Základné (rodina, bežná stupnica) alebo Rozšírené (odborné voľby, hustá stupnica).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrankaSystemu {
+    #[default]
+    Zakladne,
+    Rozsirene,
 }
 
 impl RiadokSystemu {
@@ -704,8 +751,26 @@ impl RiadokSystemu {
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
+            RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
+            RiadokSystemu::Rozsirene => "nastavenia.rozsirene",
+            RiadokSystemu::PriechodVzdy => "nastavenia.priestorovy_zvuk.vzdy",
         }
     }
+}
+
+/// **H420:** voľby riadka „Rozloženie klávesnice“ a vybraná: [`crate::klavesnica::VOLBY`], zoznam z karty, ktorý
+/// medzi nimi nie je, navyše na konci (výber ho nezmení); bez voľby predvolený podľa jazyka.
+fn volby_klavesnice(u: &UdajeSystemu) -> (Vec<Vec<Rozlozenie>>, usize) {
+    let platny = if u.klavesnica.is_empty() { Rozlozenie::predvolene(u.jazyk) } else { u.klavesnica.clone() };
+    let mut volby: Vec<Vec<Rozlozenie>> = crate::klavesnica::VOLBY.iter().map(|v| v.to_vec()).collect();
+    let i = match volby.iter().position(|v| *v == platny) {
+        Some(i) => i,
+        None => {
+            volby.push(platny);
+            volby.len() - 1
+        }
+    };
+    (volby, i)
 }
 
 /// H170: rámik zamerania presahuje prvok o odstup a hrúbku (body – nemení sa so stupnicou).
@@ -752,7 +817,14 @@ pub enum OknoSystemu {
 /// Obrazovka Nastavenia systému.
 #[derive(Debug, Clone)]
 pub struct NastaveniaSystemu {
+    /// stupnica, v ktorej sa práve kreslí – Základné bežná ([`Self::zaklad`]), Rozšírené hustá (H170)
     stupnica: StupnicaTv,
+    /// **H422:** stupnica obrazoviek TV od hostiteľa (veľkosť písma, televízor, okraje)
+    zaklad: StupnicaTv,
+    /// **H422:** otvorená stránka
+    stranka: StrankaSystemu,
+    /// **H422:** riadok Rozšírených zameraný pri poslednom odchode z nich (Späť) – pri ďalšom otvorení zameraný
+    zamerany_rozsirene: Option<RiadokSystemu>,
     udaje: UdajeSystemu,
     prvky: Vec<Prvok>,
     /// index zameraného prvku (vždy riadok)
@@ -821,11 +893,14 @@ fn text_vystupu(j: Jazyk, v: &VystupZvuku) -> String {
 }
 
 impl NastaveniaSystemu {
-    /// Obrazovka pre stupnicu obrazoviek TV `st` – H170: kreslí sa vo vlastnej hustej stupnici
-    /// ([`StupnicaTv::husta`]).
+    /// Obrazovka pre stupnicu obrazoviek TV `st` – **H422:** otvorí sa na stránke Základné v bežnej stupnici `st`;
+    /// Rozšírené sa kreslia vo vlastnej hustej stupnici (H170 – [`StupnicaTv::husta`]).
     pub fn nove(st: StupnicaTv, u: UdajeSystemu) -> NastaveniaSystemu {
         let mut n = NastaveniaSystemu {
-            stupnica: st.husta(),
+            stupnica: st,
+            zaklad: st,
+            stranka: StrankaSystemu::Zakladne,
+            zamerany_rozsirene: None,
             udaje: u,
             prvky: Vec::new(),
             zamerany: 0,
@@ -840,9 +915,27 @@ impl NastaveniaSystemu {
         n
     }
 
-    /// H170: stupnica, v ktorej sa obrazovka kreslí (hustá – [`StupnicaTv::husta`]).
+    /// H170: stupnica, v ktorej sa obrazovka kreslí – **H422:** na Základných bežná stupnica obrazoviek TV, na
+    /// Rozšírených hustá ([`StupnicaTv::husta`]).
     pub fn stupnica(&self) -> &StupnicaTv {
         &self.stupnica
+    }
+
+    /// **H422:** otvorená stránka (Základné / Rozšírené).
+    pub fn stranka(&self) -> StrankaSystemu {
+        self.stranka
+    }
+
+    /// **H422:** prepne stránku – stupnica podľa stránky, posun od začiatku, zameranie `na` (inak prvý riadok).
+    fn prepni(&mut self, s: StrankaSystemu, na: Option<RiadokSystemu>) {
+        self.stranka = s;
+        self.stupnica = match s {
+            StrankaSystemu::Zakladne => self.zaklad,
+            StrankaSystemu::Rozsirene => self.zaklad.husta(),
+        };
+        self.okno = OknoSystemu::Ziadne;
+        self.posun_y = 0.0;
+        self.zostav(na);
     }
 
     /// H170: počet stĺpcov skupín (1 alebo 2).
@@ -887,40 +980,57 @@ impl NastaveniaSystemu {
     }
 
     fn zostav(&mut self, predtym: Option<RiadokSystemu>) {
-        use RiadokSystemu as R;
         self.nazov_s3_po_starte = Jazyk::VSETKY.map(|j| nazov_s3_po_starte(j, self.udaje.meno_s3.as_deref()));
+        let p = match self.stranka {
+            StrankaSystemu::Zakladne => self.prvky_zakladne(),
+            StrankaSystemu::Rozsirene => self.prvky_rozsirene(),
+        };
+        self.prvky = p;
+        self.rozloz();
+        self.zamerany = predtym
+            .and_then(|r| self.prvky.iter().position(|x| *x == Prvok::Riadok(r)))
+            .or_else(|| self.prvky.iter().position(|x| matches!(x, Prvok::Riadok(_))))
+            .unwrap_or(0);
+        if let OknoSystemu::Vyber(r, _) = self.okno
+            && !self.prvky.contains(&Prvok::Riadok(r))
+        {
+            self.okno = OknoSystemu::Ziadne;
+        }
+        self.posun();
+    }
+
+    /// Výstup zvuku sa dá vybrať (viac výstupov) – vtedy je riadok v Základných, inak (jeden – len informácia)
+    /// v Rozšírených.
+    fn vystup_na_vyber(&self) -> bool {
+        self.udaje.vystupy_zvuku.len() > 1
+    }
+
+    /// **H422: Základné nastavenia** – to, čo potrebuje rodina; na konci „Rozšírené nastavenia ›“.
+    fn prvky_zakladne(&self) -> Vec<Prvok> {
+        use RiadokSystemu as R;
         let u = &self.udaje;
+        // H420: riadok „Rozloženie klávesnice“ patrí sem – do skupiny Jazyk a oblasť za Kalendár mien
         let mut p = vec![
             Prvok::Nadpis("nastavenia.skupina.jazyk"),
             Prvok::Riadok(R::Jazyk),
             Prvok::Riadok(R::KalendarMien),
-            Prvok::Riadok(R::Format),
+            // H420: rozloženie klávesnice (USB aj obrazovková) – Alt + Shift a 🌐 prepínajú
+            Prvok::Riadok(R::Klavesnica),
+            // H208: kalibrácia okrajov obrazu; H174, H201: vzhľad podľa obdobia; H383: počet dní počasia na Domove
             Prvok::Nadpis("nastavenia.skupina.obraz"),
+            Prvok::Riadok(R::VelkostPisma),
+            Prvok::Riadok(R::OkrajeTv),
+            Prvok::Riadok(R::VzhladObdobia),
+            Prvok::Riadok(R::DniPocasia),
         ];
-        if !u.rezimy.is_empty() {
-            p.push(Prvok::Riadok(R::Rezim));
-        }
-        if u.ostrost_4k.is_some() {
-            p.push(Prvok::Riadok(R::Ostrost4k));
-        }
-        p.push(Prvok::Riadok(R::VelkostPisma));
-        // H208: kalibrácia okrajov obrazu (televízor, ktorý obraz oreže alebo neoreže)
-        p.push(Prvok::Riadok(R::OkrajeTv));
-        if u.televizor.is_some() {
-            p.push(Prvok::Riadok(R::Televizor));
-        }
-        // H174, H201: vzhľad podľa obdobia (Automaticky / pevne zvolený / Bežný) – v skupine Obraz, bez vlastného
-        // nadpisu: všetky nastavenia ostanú na jednej obrazovke (H170, 02 pri bežnom písme)
-        p.push(Prvok::Riadok(R::VzhladObdobia));
-        // H383: počet dní počasia na Domove – v skupine Obraz bez vlastného nadpisu (všetko na jednej obrazovke 02)
-        p.push(Prvok::Riadok(R::DniPocasia));
-        if !u.vystupy_zvuku.is_empty() || u.priestorovy_zvuk.is_some() {
+        if self.vystup_na_vyber() || u.priestorovy_zvuk.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
         }
-        if !u.vystupy_zvuku.is_empty() {
+        if self.vystup_na_vyber() {
             p.push(Prvok::Riadok(R::VystupZvuku));
         }
-        // H239: priestorový zvuk do TV – len keď televízor priechod vie; jeden riadok popisu
+        // H239: priestorový zvuk do TV – len keď televízor priechod vie; H422: tu Automaticky / Len stereo (Vždy
+        // AC-3 do TV je v Rozšírených); jeden riadok popisu
         if u.priestorovy_zvuk.is_some() {
             p.push(Prvok::Riadok(R::PriestorovyZvuk));
             p.push(Prvok::Poznamka("nastavenia.priestorovy_zvuk.poznamka"));
@@ -952,7 +1062,7 @@ impl NastaveniaSystemu {
                 Prvok::Riadok(R::SetricNaObrazku),
             ]),
             // H240: fotky z voľných zdrojov – aj „Balíky šetriča“ (import a export zip); spolu 6 riadkov
-            // (NAJVIAC_RIADKOV_SETRICA), bez poznámky – na 02 sa nič neposúva
+            // (NAJVIAC_RIADKOV_SETRICA), bez poznámky
             // H241: aj umenie (Svetové maliarstvo, Slovenské umenie)
             DruhSetrica::FotkySlovensko
             | DruhSetrica::FotkyZem
@@ -966,22 +1076,60 @@ impl NastaveniaSystemu {
         }
         // H173: šetrič hneď – bez čakania na „Zapnúť po“
         p.push(Prvok::Riadok(R::SetricUkazka));
-        p.push(Prvok::Nadpis("nastavenia.skupina.siet"));
-        // H174 (D2 kontroly H183): pripojenie aj adresa IP v jednom riadku – všetky nastavenia na jednej obrazovke
-        p.push(Prvok::Riadok(R::Pripojenie));
-        p.extend([
-            Prvok::Nadpis("nastavenia.skupina.zdroje"),
-            Prvok::Riadok(R::ServerMedii),
-            // H340: server médií hneď po štarte (predvolene vypnuté)
-            Prvok::Riadok(R::S3PoStarte),
-            Prvok::Riadok(R::Doplnky),
-            Prvok::Riadok(R::ZdrojeIptv),
-        ]);
-        // H409: kvalita filmov IPTV pod zdrojmi IPTV – len keď ju hostiteľ vie uložiť (karta)
+        // H422: Filmy a televízia – H409 kvalita filmov IPTV (len keď ju hostiteľ vie uložiť – karta), H340 server
+        // médií hneď po štarte (predvolene vypnuté)
+        p.push(Prvok::Nadpis("nastavenia.skupina.filmy"));
         if u.iptv_kvalita_4k.is_some() {
             p.push(Prvok::Riadok(R::IptvKvalita));
         }
+        p.push(Prvok::Riadok(R::S3PoStarte));
+        // O systéme stručne: verzia (podrobnosti v Rozšírených a v Stave krabičky); H376, H382: vypnutie krabičky
+        p.push(Prvok::Nadpis("nastavenia.skupina.o_systeme"));
+        p.push(Prvok::Riadok(R::Verzia));
+        if u.vypnut_krabicku {
+            p.push(Prvok::Riadok(R::VypnutKrabicku));
+        }
+        p.push(Prvok::Riadok(R::Rozsirene));
+        p
+    }
+
+    /// **H422: Rozšírené nastavenia** – odborné voľby (hustá stupnica, stĺpce – H170, H174).
+    fn prvky_rozsirene(&self) -> Vec<Prvok> {
+        use RiadokSystemu as R;
+        let u = &self.udaje;
+        let mut p = vec![Prvok::Nadpis("nastavenia.skupina.jazyk"), Prvok::Riadok(R::Format)];
+        if !u.rezimy.is_empty() || u.ostrost_4k.is_some() || u.televizor.is_some() {
+            p.push(Prvok::Nadpis("nastavenia.skupina.obraz"));
+        }
+        if !u.rezimy.is_empty() {
+            p.push(Prvok::Riadok(R::Rezim));
+        }
+        // H49: ostrosť rozhrania pri 4K
+        if u.ostrost_4k.is_some() {
+            p.push(Prvok::Riadok(R::Ostrost4k));
+        }
+        if u.televizor.is_some() {
+            p.push(Prvok::Riadok(R::Televizor));
+        }
+        let vystup_info = !u.vystupy_zvuku.is_empty() && !self.vystup_na_vyber();
+        if vystup_info || u.priestorovy_zvuk.is_some() {
+            p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
+        }
+        if vystup_info {
+            p.push(Prvok::Riadok(R::VystupZvuku));
+        }
+        // H331: výslovný priechod AC-3 aj do televízora s 2 reproduktormi
+        if u.priestorovy_zvuk.is_some() {
+            p.push(Prvok::Riadok(R::PriechodVzdy));
+        }
         p.extend([
+            // H174 (D2 kontroly H183): pripojenie aj adresa IP v jednom riadku
+            Prvok::Nadpis("nastavenia.skupina.siet"),
+            Prvok::Riadok(R::Pripojenie),
+            Prvok::Nadpis("nastavenia.skupina.zdroje"),
+            Prvok::Riadok(R::ServerMedii),
+            Prvok::Riadok(R::Doplnky),
+            Prvok::Riadok(R::ZdrojeIptv),
             // H68: API tokeny – zadanie z telefónu alebo PC, TMDB, služba sledovania; poznámka o troch spôsoboch
             Prvok::Nadpis("nastavenia.skupina.api"),
             Prvok::Riadok(R::ApiTelefon),
@@ -989,11 +1137,10 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::ApiSledovanie),
             Prvok::Poznamka("nastavenia.api.poznamka"),
             Prvok::Nadpis("nastavenia.skupina.o_systeme"),
-            Prvok::Riadok(R::Verzia),
             Prvok::Riadok(R::Krabicka),
         ]);
         // H357: hlásenia chýb – len v obraze u používateľa
-        if self.udaje.hlasenia_von.is_some() {
+        if u.hlasenia_von.is_some() {
             p.push(Prvok::Riadok(R::HlaseniaVon));
         }
         if u.teplota_c.is_some() {
@@ -1003,26 +1150,11 @@ impl NastaveniaSystemu {
         if u.kopia_systemu {
             p.push(Prvok::Riadok(R::KopiaSystemu));
         }
-        // H376, H382: vypnutie krabičky (rodina – nie len obraz); ponuku vypnutia ukáže správca systému
-        if u.vypnut_krabicku {
-            p.push(Prvok::Riadok(R::VypnutKrabicku));
-        }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
         // H217: zdroje krajiny pôvodu (Náhodný výber – filter Krajina): Wikidata (CC0) a TMDB
         p.push(Prvok::Poznamka("nastavenia.zdroj_krajin"));
-        self.prvky = p;
-        self.rozloz();
-        self.zamerany = predtym
-            .and_then(|r| self.prvky.iter().position(|x| *x == Prvok::Riadok(r)))
-            .or_else(|| self.prvky.iter().position(|x| matches!(x, Prvok::Riadok(_))))
-            .unwrap_or(0);
-        if let OknoSystemu::Vyber(r, _) = self.okno
-            && !self.prvky.contains(&Prvok::Riadok(r))
-        {
-            self.okno = OknoSystemu::Ziadne;
-        }
-        self.posun();
+        p
     }
 
     // ------------------------------------------------------------------------------------------ rozloženie
@@ -1292,6 +1424,11 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H420: zoznamy rozložení; zoznam z karty, ktorý medzi voľbami nie je, ako posledná voľba
+            RiadokSystemu::Klavesnica => {
+                let (volby, i) = volby_klavesnice(u);
+                (volby.iter().map(|v| crate::klavesnica::text_zoznamu(j, v)).collect(), i)
+            }
             // H383: 3 dni / 5 dní / 7 dní
             RiadokSystemu::DniPocasia => (
                 ["nastavenia.dni_pocasia.3", "nastavenia.dni_pocasia.5", "nastavenia.dni_pocasia.7"]
@@ -1330,17 +1467,31 @@ impl NastaveniaSystemu {
                 ),
                 None => (Vec::new(), 0),
             },
+            // H422: v Základných jednoducho Automaticky / Len stereo; tretia voľba „Vždy AC-3 do TV“ (H331) je
+            // v Rozšírených – tu len keď platí (aby bolo vidieť, čo je nastavené)
             RiadokSystemu::PriestorovyZvuk => match u.priestorovy_zvuk {
+                Some(a) => {
+                    let vzdy = !a && u.priechod_vzdy;
+                    let mut kluce =
+                        vec!["nastavenia.priestorovy_zvuk.automaticky", "nastavenia.priestorovy_zvuk.stereo"];
+                    if vzdy {
+                        kluce.push("nastavenia.priestorovy_zvuk.vzdy");
+                    }
+                    (
+                        kluce.iter().map(|k| texty::text(j, k).to_string()).collect(),
+                        if vzdy { 2 } else { usize::from(!a) },
+                    )
+                }
+                None => (Vec::new(), 0),
+            },
+            // H422: „Vždy AC-3 do TV“ – Vypnuté / Zapnuté
+            RiadokSystemu::PriechodVzdy => match u.priestorovy_zvuk {
                 Some(a) => (
-                    [
-                        "nastavenia.priestorovy_zvuk.automaticky",
-                        "nastavenia.priestorovy_zvuk.stereo",
-                        "nastavenia.priestorovy_zvuk.vzdy",
-                    ]
-                    .iter()
-                    .map(|k| texty::text(j, k).to_string())
-                    .collect(),
-                    if !a && u.priechod_vzdy { 2 } else { usize::from(!a) },
+                    ["nastavenia.vypnute", "nastavenia.zapnute"]
+                        .iter()
+                        .map(|k| texty::text(j, k).to_string())
+                        .collect(),
+                    usize::from(!a && u.priechod_vzdy),
                 ),
                 None => (Vec::new(), 0),
             },
@@ -1383,9 +1534,14 @@ impl NastaveniaSystemu {
                 u.setric.na_obrazku(),
             ),
             // H241: úkon súkromného balíka – žiadna vybraná
-            RiadokSystemu::AlbumSukromne => {
-                (vec![texty::text(j, "nastavenia.album.sukromne.import").to_string()], usize::MAX)
-            }
+            // H429: aj Poslať fotky z telefónu (server v domácej sieti len kým je okno otvorené)
+            RiadokSystemu::AlbumSukromne => (
+                vec![
+                    texty::text(j, "nastavenia.album.sukromne.import").to_string(),
+                    texty::text(j, "nastavenia.album.telefon").to_string(),
+                ],
+                usize::MAX,
+            ),
             // H240: úkony balíkov šetriča – žiadna vybraná
             RiadokSystemu::SetricBaliky => (
                 vec![
@@ -1532,7 +1688,11 @@ impl NastaveniaSystemu {
             );
         }
         let x = self.stupnica.akcia_x() + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
-        let w = (W - self.stupnica.akcia_x() - x).max(self.stupnica.rozmer(400.0));
+        // H422: aspoň na najdlhšiu voľbu (Základné vo väčšom písme majú jeden široký stĺpec – výber ho prekryje)
+        let w = (W - self.stupnica.akcia_x() - x)
+            .max(self.stupnica.rozmer(400.0))
+            .max(self.sirka_volieb())
+            .min(W - 2.0 * self.stupnica.akcia_x());
         let x = (W - self.stupnica.akcia_x() - w).min(x);
         Obdlznik::novy(
             x - 8.0,
@@ -1540,6 +1700,22 @@ impl NastaveniaSystemu {
             w + 16.0,
             H - 2.0 * self.stupnica.okraj_y() + 16.0,
         )
+    }
+
+    /// **H422:** šírka výberu (bez okraja 8 bodov), do ktorej sa zmestí najdlhšia voľba otvoreného výberu v každom
+    /// jazyku – rovnaké miery ako [`Self::kresli_vyber`] (odsadenie, krúžok voľby, medzera); bez výberu 0.
+    fn sirka_volieb(&self) -> f32 {
+        let OknoSystemu::Vyber(r, _) = self.okno else { return 0.0 };
+        let st = &self.stupnica;
+        let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let text = Jazyk::VSETKY
+            .iter()
+            .flat_map(|&j| self.moznosti(j, r).0)
+            .map(|m| k.sirka(&m, st.text))
+            .fold(0.0, f32::max);
+        let rk = (st.text.velkost * 0.42).round();
+        // + 16 bodov rezerva: text ostane aj pri výbere na okraji plochy akcie v ploche grafiky (o 28 bodov ďalej)
+        (text + 2.0 * st.rozmer(24.0) + 2.0 * rk + st.rozmer(16.0) + 16.0).ceil()
     }
 
     /// H170 (d2 kontroly H179): výber hodnoty leží vľavo od riadka (riadok v pravom stĺpci) – zatvára ho ▶ (späť
@@ -1573,8 +1749,13 @@ impl NastaveniaSystemu {
             }
             UdalostSystemu::Stupnica(st) => {
                 let predtym = self.zameranie();
-                // H170 (K1 kontroly H179): aj po zmene veľkosti písma v Nastaveniach hustá stupnica
-                self.stupnica = st.husta();
+                // H170 (K1 kontroly H179): aj po zmene veľkosti písma v Nastaveniach hustá stupnica (H422: na
+                // Rozšírených; Základné v bežnej stupnici)
+                self.zaklad = st;
+                self.stupnica = match self.stranka {
+                    StrankaSystemu::Zakladne => st,
+                    StrankaSystemu::Rozsirene => st.husta(),
+                };
                 self.posun_y = 0.0;
                 self.zostav(predtym);
                 OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
@@ -1701,6 +1882,8 @@ impl NastaveniaSystemu {
                 }
             }
             // H241: import súkromného balíka do Albumu
+            // H429: druhý úkon – fotky z telefónu v domácej sieti
+            RiadokSystemu::AlbumSukromne if i == 1 => PrikazSystemu::AlbumZTelefonu,
             RiadokSystemu::AlbumSukromne => PrikazSystemu::AlbumImport,
             // H357: vypnuté (0) / zapnuté (1)
             RiadokSystemu::HlaseniaVon => {
@@ -1711,6 +1894,13 @@ impl NastaveniaSystemu {
             RiadokSystemu::IptvKvalita => {
                 u.iptv_kvalita_4k = Some(i == 1);
                 PrikazSystemu::IptvKvalita4k(i == 1)
+            }
+            // H420: voľba zoznamu rozložení (posledná môže byť zoznam z karty – ten sa nemení)
+            RiadokSystemu::Klavesnica => {
+                let (volby, _) = volby_klavesnice(u);
+                let z = crate::klavesnica::ZoznamRozlozeni::novy(&volby[i.min(volby.len() - 1)]);
+                u.klavesnica = z.ako_zoznam().to_vec();
+                PrikazSystemu::Klavesnica(z)
             }
             // H383: 3 / 5 / 7 dní
             RiadokSystemu::DniPocasia => {
@@ -1735,6 +1925,13 @@ impl NastaveniaSystemu {
             RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
                 let d = if r == RiadokSystemu::ApiTmdb { DruhApi::Tmdb } else { DruhApi::Sledovanie };
                 if i == 0 { PrikazSystemu::ApiZadaj(d) } else { PrikazSystemu::ApiOdober(d) }
+            }
+            // H422: Vždy AC-3 do TV – Zapnuté (1) = `zvuk_vystup=priechod`; Vypnuté (0) = Automaticky (predvolené;
+            // volá sa len pri zmene – OK na platnej voľbe výber len zavrie)
+            RiadokSystemu::PriechodVzdy => {
+                u.priestorovy_zvuk = Some(i == 0);
+                u.priechod_vzdy = i == 1;
+                if i == 1 { PrikazSystemu::PriestorovyZvukVzdy } else { PrikazSystemu::PriestorovyZvuk(true) }
             }
             _ => {
                 u.vystup_zvuku = i;
@@ -1785,6 +1982,12 @@ impl NastaveniaSystemu {
                     Some(n) if n != i => self.okno = OknoSystemu::Vyber(r, n),
                     _ => return nic,
                 },
+                // H422: „Vždy AC-3 do TV“ – platná voľba nič nemení (Vypnuté by inak prepísalo Len stereo na
+                // Automaticky)
+                Kluc::Ok if r == RiadokSystemu::PriechodVzdy && i == self.moznosti(Jazyk::Sk, r).1 => {
+                    self.okno = OknoSystemu::Ziadne;
+                    return OdozvaSystemu { prikaz: None, prekresli: Self::cela() };
+                }
                 Kluc::Ok => {
                     let prikaz = self.vyber(r, i);
                     self.okno = OknoSystemu::Ziadne;
@@ -1837,6 +2040,11 @@ impl NastaveniaSystemu {
                     RiadokSystemu::VypnutKrabicku => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::VypnutKrabicku), prekresli: None }
                     }
+                    // H422: Rozšírené nastavenia – riadok zameraný pri poslednom odchode, inak prvý
+                    RiadokSystemu::Rozsirene => {
+                        self.prepni(StrankaSystemu::Rozsirene, self.zamerany_rozsirene);
+                        OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
+                    }
                     // H208: kalibrácia okrajov – od orezania, ktoré platí
                     RiadokSystemu::OkrajeTv => {
                         self.okno = OknoSystemu::OkrajeTv(self.udaje.okraje_tv);
@@ -1873,6 +2081,12 @@ impl NastaveniaSystemu {
                 let Some(i) = najblizsi else { return nic };
                 self.zamerany = i;
                 self.posun();
+            }
+            // H422: Späť z Rozšírených do Základných na „Rozšírené nastavenia“; zo Základných zavrie Nastavenia
+            Kluc::Spat if self.stranka == StrankaSystemu::Rozsirene => {
+                self.zamerany_rozsirene = self.zameranie();
+                self.prepni(StrankaSystemu::Zakladne, Some(RiadokSystemu::Rozsirene));
+                return OdozvaSystemu { prikaz: None, prekresli: Self::cela() };
             }
             Kluc::Spat => return OdozvaSystemu { prikaz: Some(PrikazSystemu::Zavriet), prekresli: None },
             // H41: o stranu (CH±, Page Up / Page Down) a prvý / posledný riadok (Home / End) – nadpisy skupín sa
@@ -1935,8 +2149,12 @@ impl NastaveniaSystemu {
         }
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
         // H170 (D2): texty v bezpečnej ploche grafiky 5 %
+        let nadpis = match self.stranka {
+            StrankaSystemu::Zakladne => "nastavenia.nadpis",
+            StrankaSystemu::Rozsirene => "nastavenia.rozsirene",
+        };
         k.text(
-            texty::text(j, "nastavenia.nadpis"),
+            texty::text(j, nadpis),
             st.okraj_x(),
             st.okraj_y() + HORE * st.nadpis.velkost,
             st.nadpis,
@@ -2007,6 +2225,8 @@ impl NastaveniaSystemu {
                         RiadokSystemu::VypnutKrabicku => {
                             Some(texty::text(j, "nastavenia.vypnut_krabicku.akcia").to_string())
                         }
+                        // H422: ďalšia stránka
+                        RiadokSystemu::Rozsirene => Some("›".to_string()),
                         // H174 (D2 kontroly H183): pripojenie s adresou IP – najúplnejšia hodnota, ktorá sa zmestí
                         RiadokSystemu::Pripojenie => {
                             let sirka = (o.w - 2.0 * p) * 0.6;

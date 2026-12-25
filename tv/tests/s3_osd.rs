@@ -126,8 +126,12 @@ fn h119_zameranie_osi_a_pretacanie() {
     assert_eq!(o.zameranie().0, ZonaOsd::Os, "▲ späť na os");
     k(&mut o, Kluc::Spat);
     assert!(!o.viditelne());
+    // H421: ▲ pri skrytom OSD = okno Zvuk a titulky; panel s časovou osou bez akcie ukáže Info
     let mut o = osd(StupnicaTv::REFERENCNA);
     k(&mut o, Kluc::Hore);
+    assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::ZvukTitulky));
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    o.udalost(UdalostOsd::Info);
     assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os));
     // pretáčanie hostiteľa: skryté OSD sa ukáže na osi s cieľom
     let mut o = osd(StupnicaTv::REFERENCNA);
@@ -352,6 +356,14 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
     // H222: otázka „Pozeráš ešte?“ namiesto odpočtu (5. diel bez klávesu)
     let mut otazka = s_otazkou(st);
     stav(&mut otazka, 2_703_000, false);
+    // H421: okno Zvuk a titulky – zameraný stĺpec zvuku (▲) a titulkov (▲ ▶ ▼)
+    let mut zt_zvuk = osd(st);
+    k(&mut zt_zvuk, Kluc::Hore);
+    k(&mut zt_zvuk, Kluc::Dole);
+    let mut zt_titulky = osd(st);
+    for kl in [Kluc::Hore, Kluc::Vpravo, Kluc::Dole] {
+        k(&mut zt_titulky, kl);
+    }
     vec![
         ("panel", panel),
         ("os", os),
@@ -360,6 +372,8 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
         ("kapitoly", kapitoly),
         ("odpočet", odpocet),
         ("otázka", otazka),
+        ("zvuk a titulky", zt_zvuk),
+        ("zvuk a titulky – titulky", zt_titulky),
     ]
 }
 
@@ -495,7 +509,7 @@ fn h215_odpocet_dalsieho_dielu() {
     // nová sekunda – prekreslí sa panel s tlačidlom (nie len riadok času); samo sa neskryje ani po 60 s bez klávesu
     let cas = {
         let mut x = osd(st);
-        k(&mut x, Kluc::Hore);
+        x.udalost(UdalostOsd::Info);
         stav(&mut x, 1_000_000, false);
         stav(&mut x, 1_001_000, false).prekresli.expect("riadok času")
     };
@@ -588,7 +602,9 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                             "zvuk" => 4,     // nadpis a tri stopy
                             "kapitoly" => 5, // nadpis a štyri kapitoly
                             "otázka" => 4,   // H222: otázka, diel, Pokračovať a Skončiť
-                            _ => 5,          // nadpis, Vypnuté a troje titulky
+                            // H421: dva nadpisy, tri stopy, Vypnuté, troje titulky a nápoveda
+                            m if m.starts_with("zvuk a titulky") => 10,
+                            _ => 5, // nadpis, Vypnuté a troje titulky
                         };
                         if texty.len() < najmenej {
                             chyby.push(format!("{meno}: málo textov ({})", texty.len()));
@@ -909,10 +925,14 @@ fn kapitoly() {
 #[test]
 fn h194_dole_raz_na_pas_tlacidiel() {
     for st in [StupnicaTv::REFERENCNA, stupnica(VelkostPisma::Najvacsie)] {
-        for prvy in [None, Some(Kluc::Ok), Some(Kluc::Hore), Some(Kluc::Vpravo), Some(Kluc::Zaciatok)] {
+        // H421: ▲ pri skrytom OSD otvorí okno Zvuk a titulky – časovú os bez akcie ukáže Info (tu Koniec)
+        for prvy in [None, Some(Kluc::Ok), Some(Kluc::Koniec), Some(Kluc::Vpravo), Some(Kluc::Zaciatok)] {
             let mut o = s_kapitolami(st);
             stav(&mut o, 1_600_000, false);
             match prvy {
+                Some(Kluc::Koniec) => {
+                    o.udalost(UdalostOsd::Info);
+                }
                 // pretáčanie hostiteľa (◀ ▶ držané): os s cieľom
                 Some(Kluc::Zaciatok) => {
                     o.pretacanie(Some(1_700_000));
@@ -1037,4 +1057,217 @@ fn h449_zvuk_doplneny_po_vzniku_osd() {
     // prázdny zoznam sa nedopĺňa
     let mut p = OsdS3::z_udajov(st, UdajeOsd::default());
     assert!(!p.dopln_zvuk(Vec::new(), None));
+}
+
+/// Počet stlačení, kým OSD pošle príkaz prehrávaču (a ktorý).
+fn stlacenia(o: &mut OsdS3, kroky: &[UdalostOsd]) -> (usize, Option<PrikazOsd>) {
+    for (i, u) in kroky.iter().enumerate() {
+        if let Some(p) = o.udalost(u.clone()).prikaz {
+            return (i + 1, Some(p));
+        }
+    }
+    (kroky.len(), None)
+}
+
+/// **H421 (posudok Fable 25. 12., bod 4):** zmena zvuku vo filme bola 6 stlačení (▼ ▶ ▶ OK ▼ OK), titulkov 7.
+/// Okno Zvuk a titulky: zvuk ▲ ▼ OK = 3, titulky ▲ ▶ ▼ OK = 4; žlté tlačidlo namiesto ▲ rovnako; tlačidlo Titulky
+/// rovno do stĺpca titulkov (3); tlačidlo zvuku = ďalšia stopa hneď (1). Cesta cez pás tlačidiel ostáva (6).
+#[test]
+fn h421_pocet_stlaceni_zvuk_a_titulky() {
+    let kl = UdalostOsd::Kluc;
+    let st = StupnicaTv::REFERENCNA;
+    // stopy: 1 (vybraná), 2, 4; titulky: Vypnuté, slovenské (vybrané), anglické SDH, české vynútené
+    let pred = osd(st);
+    let mut o = pred.clone();
+    let (n, p) = stlacenia(&mut o, &[kl(Kluc::Hore), kl(Kluc::Dole), kl(Kluc::Ok)]);
+    assert_eq!((n, p), (3, Some(PrikazOsd::Zvuk(Some(2)))), "zvuk ≤ 3");
+    assert!(!o.viditelne(), "okno otvorené pri skrytom OSD sa zavrie celé");
+    let mut o = pred.clone();
+    let (n, p) = stlacenia(&mut o, &[kl(Kluc::Hore), kl(Kluc::Vpravo), kl(Kluc::Dole), kl(Kluc::Ok)]);
+    assert_eq!((n, p), (4, Some(PrikazOsd::Titulky(Some("emb_1_4".into())))), "titulky ≤ 4");
+    let mut o = pred.clone();
+    let (n, p) = stlacenia(&mut o, &[kl(Kluc::Hore), kl(Kluc::Vpravo), kl(Kluc::Hore), kl(Kluc::Ok)]);
+    assert_eq!((n, p), (4, Some(PrikazOsd::Titulky(None))), "vypnúť titulky ≤ 4");
+    let mut o = pred.clone();
+    let (n, p) = stlacenia(&mut o, &[UdalostOsd::ZvukATitulky, kl(Kluc::Dole), kl(Kluc::Ok)]);
+    assert_eq!((n, p), (3, Some(PrikazOsd::Zvuk(Some(2)))), "žlté tlačidlo");
+    let mut o = pred.clone();
+    let (n, p) = stlacenia(&mut o, &[UdalostOsd::Titulky, kl(Kluc::Dole), kl(Kluc::Ok)]);
+    assert_eq!((n, p), (3, Some(PrikazOsd::Titulky(Some("emb_1_4".into())))), "tlačidlo Titulky");
+    let mut o = pred.clone();
+    assert_eq!(stlacenia(&mut o, &[UdalostOsd::DalsiZvuk]), (1, Some(PrikazOsd::Zvuk(Some(2)))));
+    // doterajšia cesta cez pás tlačidiel ostáva
+    let mut o = pred.clone();
+    let cesta = [Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok, Kluc::Dole, Kluc::Ok].map(kl);
+    assert_eq!(stlacenia(&mut o, &cesta), (6, Some(PrikazOsd::Zvuk(Some(2)))));
+}
+
+/// **H421:** klávesy v okne Zvuk a titulky – ▲ ▼ v stĺpci (na kraji nič), ◀ ▶ medzi stĺpcami, ◀ v stĺpci zvuku a Späť
+/// zavrú bez zmeny; otvorené z časovej osi sa vráti na os, z pása tlačidiel ▲ najprv na os; okno sa samo neskryje.
+#[test]
+fn h421_okno_zvuk_a_titulky_klavesy() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = osd(st);
+    o.udalost(UdalostOsd::Cas(1_000));
+    k(&mut o, Kluc::Hore);
+    assert_eq!((o.zameranie().0, o.zameranie_zt()), (ZonaOsd::ZvukTitulky, (false, 0)), "na vybranej stope");
+    assert_eq!(k(&mut o, Kluc::Hore), None);
+    assert_eq!(o.zameranie_zt(), (false, 0), "na kraji nič");
+    for _ in 0..5 {
+        k(&mut o, Kluc::Dole);
+    }
+    assert_eq!(o.zameranie_zt(), (false, 2), "tri stopy");
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie_zt(), (true, 1), "titulky na vybraných (slovenské)");
+    assert_eq!(k(&mut o, Kluc::Vpravo), None);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(o.zameranie_zt(), (false, 2), "stĺpec zvuku si pamätá riadok");
+    o.udalost(UdalostOsd::Cas(100_000));
+    assert!(o.viditelne(), "okno sa samo neskryje");
+    assert_eq!(k(&mut o, Kluc::Vlavo), None);
+    assert!(!o.viditelne(), "◀ v stĺpci zvuku zavrie (ako v zoznamoch)");
+    // z časovej osi: ▲ otvorí, Späť vráti na os
+    let mut o = osd(st);
+    o.udalost(UdalostOsd::Info);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().0, ZonaOsd::ZvukTitulky);
+    assert_eq!(k(&mut o, Kluc::Spat), None);
+    assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os));
+    // z pása tlačidiel ▲ na os, ďalšia ▲ okno; OK vyberie a vráti na os
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().0, ZonaOsd::Os);
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Titulky(Some("emb_1_3".into()))));
+    assert_eq!(o.zameranie().0, ZonaOsd::Os);
+    // znova otvorené začína na novej voľbe
+    let mut o = osd(st);
+    stlacenia(&mut o, &[Kluc::Hore, Kluc::Dole, Kluc::Dole, Kluc::Ok].map(UdalostOsd::Kluc));
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie_zt(), (false, 2));
+}
+
+/// **H421:** tlačidlá ovládača v OSD – žlté otvorí a zavrie okno, Titulky otvorí stĺpec titulkov (na titulkoch
+/// zavrie), zvuk prepne na ďalšiu stopu dookola a okno sa samo skryje po 5 s (šípka v ňom samoskrytie zruší), Info
+/// ukáže a skryje panel; pri otázke „Pozeráš ešte?“ nič; film s jednou stopou bez titulkov – ▲ časová os ako doteraz.
+#[test]
+fn h421_tlacidla_ovladaca_v_osd() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut o = osd(st);
+    o.udalost(UdalostOsd::ZvukATitulky);
+    assert_eq!((o.viditelne(), o.zameranie().0, o.zameranie_zt()), (true, ZonaOsd::ZvukTitulky, (false, 0)));
+    o.udalost(UdalostOsd::ZvukATitulky);
+    assert!(!o.viditelne(), "žlté znova zavrie");
+    o.udalost(UdalostOsd::Titulky);
+    assert_eq!(o.zameranie_zt(), (true, 1));
+    o.udalost(UdalostOsd::ZvukATitulky);
+    assert!(!o.viditelne());
+    o.udalost(UdalostOsd::Titulky);
+    k(&mut o, Kluc::Vlavo);
+    o.udalost(UdalostOsd::Titulky);
+    assert_eq!((o.viditelne(), o.zameranie_zt()), (true, (true, 1)), "zo stĺpca zvuku na titulky");
+    o.udalost(UdalostOsd::Titulky);
+    assert!(!o.viditelne(), "na titulkoch Titulky zavrie");
+    // zvuk: ďalšia stopa dookola (1 → 2 → 4 → 1), okno ukáže, ktorá hrá, a samo sa skryje
+    let mut o = osd(st);
+    o.udalost(UdalostOsd::Cas(1_000));
+    let mut prudy = Vec::new();
+    for t in [1_000, 2_000, 3_000] {
+        o.udalost(UdalostOsd::Cas(t));
+        let z = o.udalost(UdalostOsd::DalsiZvuk);
+        assert!(z.prekresli.is_some(), "okno sa prekreslí");
+        prudy.push(z.prikaz);
+        assert_eq!(o.zameranie().0, ZonaOsd::ZvukTitulky);
+    }
+    assert_eq!(prudy, [Some(2), Some(4), Some(1)].map(|p| Some(PrikazOsd::Zvuk(p))));
+    assert_eq!(o.zameranie_zt(), (false, 0), "zameraná hrajúca stopa");
+    o.udalost(UdalostOsd::Cas(7_900));
+    assert!(o.viditelne());
+    assert!(o.udalost(UdalostOsd::Cas(8_000)).prekresli.is_some());
+    assert!(!o.viditelne(), "5 s po poslednom stlačení sa skryje");
+    o.udalost(UdalostOsd::DalsiZvuk);
+    k(&mut o, Kluc::Dole);
+    o.udalost(UdalostOsd::Cas(60_000));
+    assert!(o.viditelne(), "po šípke ostane – používateľ vyberá");
+    // Info: ukáže panel na časovej osi, znova skryje (aj okno)
+    let mut o = osd(st);
+    o.udalost(UdalostOsd::Info);
+    assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os));
+    o.udalost(UdalostOsd::Info);
+    assert!(!o.viditelne());
+    k(&mut o, Kluc::Hore);
+    assert!(o.udalost(UdalostOsd::Info).prekresli.is_some());
+    assert!(!o.viditelne());
+    // otázka „Pozeráš ešte?“ – tlačidlá okna nič
+    let mut q = s_otazkou(st);
+    stav(&mut q, 2_703_000, false);
+    for u in [UdalostOsd::ZvukATitulky, UdalostOsd::DalsiZvuk, UdalostOsd::Titulky, UdalostOsd::Info] {
+        assert_eq!(q.udalost(u.clone()), Default::default(), "{u:?}");
+    }
+    assert_eq!(q.odpocet(), Some(OdpocetOsd::Otazka));
+    // jedna stopa, bez titulkov: ▲ časová os ako doteraz, žlté a Titulky nič, zvuk okno nie
+    let p = rozober_plan(
+        br#"{"method":"direct","duration_ms":5400000,
+        "audio_options":[{"stream":1,"playable":"direct","codec":"aac","channels":2}]}"#,
+    )
+    .unwrap();
+    let mut o = OsdS3::nove(st, "Film".into(), None, &p);
+    assert!(!o.ma_zvuk_a_titulky());
+    for u in [UdalostOsd::ZvukATitulky, UdalostOsd::Titulky] {
+        assert_eq!(o.udalost(u), Default::default());
+    }
+    k(&mut o, Kluc::Hore);
+    assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os));
+    // jedna stopa s titulkami: okno s oboma stĺpcami, tlačidlo zvuku len okno (stopu nemení)
+    let mut u = udaje_bez_planu();
+    u.zvuk.truncate(1);
+    let mut o = OsdS3::z_udajov(st, u);
+    let z = o.udalost(UdalostOsd::DalsiZvuk);
+    assert_eq!((z.prikaz, o.zameranie().0), (None, ZonaOsd::ZvukTitulky));
+}
+
+/// **H421:** okno Zvuk a titulky – jeden rámik zamerania a zmenené body len v ohlásenej oblasti (otvorenie, pohyb,
+/// prechod medzi stĺpcami, výber, zatvorenie, tlačidlo zvuku so samoskrytím, otvorenie z časovej osi a návrat).
+#[test]
+fn h421_okno_jeden_ramik_a_prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    let mut pred = o.kresli(&v, 1.0, 0).p;
+    let kl = UdalostOsd::Kluc;
+    let kroky = [
+        UdalostOsd::Cas(1_000),
+        kl(Kluc::Hore),
+        kl(Kluc::Dole),
+        kl(Kluc::Vpravo),
+        kl(Kluc::Dole),
+        kl(Kluc::Vlavo),
+        kl(Kluc::Ok),
+        UdalostOsd::DalsiZvuk,
+        UdalostOsd::DalsiZvuk,
+        UdalostOsd::Cas(9_000),
+        UdalostOsd::Info,
+        kl(Kluc::Hore),
+        kl(Kluc::Vpravo),
+        kl(Kluc::Spat),
+        UdalostOsd::Titulky,
+        kl(Kluc::Hore),
+        kl(Kluc::Ok),
+        UdalostOsd::ZvukATitulky,
+        UdalostOsd::ZvukATitulky,
+        UdalostOsd::Info,
+    ];
+    for (n, u) in kroky.into_iter().enumerate() {
+        let popis = format!("krok {n} {u:?}");
+        let odozva = o.udalost(u);
+        let po = o.kresli(&v, 1.0, 0).p;
+        let oblast = odozva.prekresli.map(|r| [r.x, r.y, r.w, r.h]);
+        if let Err(e) = zmeny_v_oblasti(&pred, &po, oblast) {
+            panic!("{popis}: {e}");
+        }
+        let r = ramiky(&po, NOC.zameranie);
+        assert_eq!(r, usize::from(o.viditelne()), "{popis}: rámikov {r}");
+        pred = po;
+    }
+    assert!(!o.viditelne());
 }

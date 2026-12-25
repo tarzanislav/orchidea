@@ -114,7 +114,9 @@ fn miesto_usb(zariadenie: &str) -> Option<(u64, u64)> {
     let _ = std::fs::create_dir_all(BOD_USB);
     for typ in ["vfat", "exfat", "ntfs3", "ext4"] {
         let priznaky = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC;
-        if sys::pripoj(zariadenie, BOD_USB, typ, priznaky).is_ok() {
+        // H432 (vedľajší nález): cudzí ext4 len na čítanie s `noload` – jadro inak môže prehrať žurnál a zapísať na disk (H327).
+        let volby = if typ == "ext4" { super::VOLBY_EXT4_CITANIE } else { "" };
+        if sys::pripoj_s_volbami(zariadenie, BOD_USB, typ, priznaky, volby).is_ok() {
             let r = sys::velkost_a_volne(BOD_USB).ok();
             let _ = sys::odpoj(BOD_USB);
             return r;
@@ -321,7 +323,7 @@ pub(super) fn relacia_stavu(
                 s.nastav_udaje(udaje(&pevne, volby));
                 dalsia = Instant::now() + OBNOVA;
                 o.prenes(&s.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -357,7 +359,7 @@ pub(super) fn relacia_stavu(
             Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => return true,
             // vybavené vyššie (H70 – `krok_obrazu`)
             Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, false, None);
                 if let Some(&k) = k.first()
                     && s.kluc(k) == OdozvaStavu::Zavriet

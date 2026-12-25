@@ -12,37 +12,10 @@ fn chyba(text: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, text.into())
 }
 
-// ---- CRC-32 (IEEE 802.3, obrátený polynóm 0xEDB88320) ----
-
-fn tabulka_crc() -> [u32; 256] {
-    std::array::from_fn(|i| {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-        c
-    })
-}
+// ---- CRC-32 (IEEE 802.3, obrátený polynóm 0xEDB88320) – od H423 zo spoločného balíka `orchidea-pomocky` ----
 
 /// Priebežný výpočet CRC-32.
-pub struct Crc32 {
-    t: [u32; 256],
-    c: u32,
-}
-
-impl Crc32 {
-    pub fn novy() -> Crc32 {
-        Crc32 { t: tabulka_crc(), c: 0xFFFF_FFFF }
-    }
-    pub fn pridaj(&mut self, data: &[u8]) {
-        for &b in data {
-            self.c = self.t[((self.c ^ b as u32) & 0xFF) as usize] ^ (self.c >> 8);
-        }
-    }
-    pub fn hodnota(&self) -> u32 {
-        !self.c
-    }
-}
+pub use orchidea_pomocky::crc32::Crc32;
 
 // ---- rozbalenie DEFLATE (RFC 1951) ----
 

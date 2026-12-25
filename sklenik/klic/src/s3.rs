@@ -151,6 +151,8 @@ use std::time::{Duration, Instant};
 
 use lyra_s3::typy::{rozober_json, tokeny_json, tokeny_z_json};
 use lyra_s3::{Tokeny, UlozenieTokenov};
+// CRC-32 slotov (ISO 3309 – ten istý ako v PNG) zo spoločného balíka pomôcok (H423)
+use orchidea_pomocky::crc32::crc32;
 
 use crate::sys;
 
@@ -205,11 +207,6 @@ pub const PRIECINOK_PAMATE_S3: &str = "ORCHIDEA/PAMAT/S3";
 // ---------------------------------------------------------------------------------------------------------------
 // R429: dva sloty s poradovým číslom a CRC-32
 // ---------------------------------------------------------------------------------------------------------------
-
-/// Kontrolný súčet CRC-32 (ISO 3309 – ten istý ako v PNG; `orchidea-pismo`).
-fn crc32(d: &[u8]) -> u32 {
-    orchidea_pismo::png::crc32(d)
-}
 
 /// Obsah slotu na zápis: hlavička, údaje, CRC-32.
 fn zakoduj_slot(poradie: u64, udaje: &[u8]) -> Vec<u8> {
@@ -2798,7 +2795,8 @@ fn nazov_pre_osd(s: &lyra_s3::SuhrnPolozky) -> (Option<String>, Option<String>) 
         let t = t.trim();
         (!t.is_empty()).then(|| t.chars().take(NAJVIAC_ZNAKOV_NAZVU).collect())
     };
-    let nazov = skrat(&s.nazov);
+    // H411: názov, ktorý písmo zobrazí (anglický či pôvodný v latinke namiesto nezobraziteľného)
+    let nazov = skrat(orchidea_tv::s3::nazov_polozky(s));
     if s.serial_nazov.is_none() && s.cislo_dielu.is_none() {
         return (nazov, s.rok.map(|r| r.to_string()));
     }
@@ -4741,6 +4739,50 @@ fn pripocitaj_krajiny(nastavenie: &str, krajiny: &[String]) -> Option<String> {
     Some(format!("{KLUC_KRAJIN} {}", t.join(",")))
 }
 
+/// **H411:** filter náhodného výberu má časť, ktorú server nevie a filtruje krabička – krajinu pôvodu alebo jazyk
+/// originálu.
+fn filter_v_krabicke(f: &orchidea_tv::s3::FiltreNahodneho) -> bool {
+    !f.krajiny.is_empty() || !f.jazyky_originalu.is_empty()
+}
+
+/// **H411:** jazyk originálu titulu – zo súhrnu (server, zberač), **H428:** inak z pamäte jazykov zberača (súhrn
+/// zozbieraný pred odpoveďou zberača), z písma pôvodného názvu ([`lyra_s3::ziadosti::jazyk_originalu`]), inak
+/// z krajín pôvodu (pamäť krajín – [`orchidea_tv::s3::jazyk_z_krajin`]). Jazyk zvukovej stopy sa nepoužíva (dabing
+/// by ho skreslil).
+fn jazyk_originalu_titulu(
+    p: &lyra_s3::SuhrnPolozky,
+    g: &crate::s3_krajiny::Stav,
+    dnes: u32,
+) -> Option<String> {
+    let zo_suhrnu = p.jazyk_originalu.as_deref().is_some_and(|j| !j.trim().is_empty());
+    (if zo_suhrnu { None } else { g.jazyk_titulu(p) })
+        .or_else(|| lyra_s3::ziadosti::jazyk_originalu(p))
+        .or_else(|| orchidea_tv::s3::jazyk_z_krajin(&g.krajiny_titulu(p, dnes)).map(String::from))
+}
+
+/// **H411:** titul vyhovuje častiam filtra, ktoré filtruje krabička (krajina pôvodu – kódy z pamäte krajín, jazyk
+/// originálu – [`jazyk_originalu_titulu`]); v rámci filtra „alebo“, medzi filtrami „a“.
+fn vyhovuje_v_krabicke(
+    f: &orchidea_tv::s3::FiltreNahodneho,
+    p: &lyra_s3::SuhrnPolozky,
+    g: &crate::s3_krajiny::Stav,
+    dnes: u32,
+) -> bool {
+    let krajina = f.krajiny.is_empty()
+        || {
+            let k = g.krajiny_titulu(p, dnes);
+            f.krajiny.iter().any(|x| krajina_v_zozname(&k, x))
+            // titul, o ktorom pamäť krajín nič nevie – krajina podľa písma pôvodného názvu (hangul → KR …)
+            || (k.is_empty()
+                && lyra_s3::ziadosti::krajina_podla_pisma(p)
+                    .is_some_and(|kp| f.krajiny.iter().any(|x| orchidea_tv::s3::kod_krajiny(x).eq_ignore_ascii_case(kp))))
+        };
+    krajina
+        && (f.jazyky_originalu.is_empty()
+            || jazyk_originalu_titulu(p, g, dnes)
+                .is_some_and(|j| f.jazyky_originalu.iter().any(|x| x.eq_ignore_ascii_case(&j))))
+}
+
 /// Jednoduchý náhodný výber = filter len s druhom a krajinou pôvodu (H121 – krajinu filtruje krabička, index ju
 /// pozná zo súhrnov); zoradenie, strana a kurzor sa nerátajú.
 fn jednoduchy_nahodny(f: &lyra_s3::FilterPoloziek) -> bool {
@@ -5021,22 +5063,43 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         z: &'a ZasobnikNahodneho,
         kr: &crate::s3_krajiny::Zdielane,
     ) -> Vec<&'a lyra_s3::SuhrnPolozky> {
-        if z.filtre.krajiny.is_empty() {
+        if !filter_v_krabicke(&z.filtre) {
             return z.zber.kandidati().iter().collect();
         }
-        let g = Some(crate::posledna_sanca::zamkni(kr));
+        let g = crate::posledna_sanca::zamkni(kr);
         let dnes = sklenik_korene::krajiny::dnes();
-        z.zber
-            .kandidati()
-            .iter()
-            .filter(|p| {
-                let k = match &g {
-                    Some(g) => g.krajiny_titulu(p, dnes),
-                    None => p.krajiny.clone(),
-                };
-                z.filtre.krajiny.iter().any(|f| krajina_v_zozname(&k, f))
-            })
-            .collect()
+        z.zber.kandidati().iter().filter(|p| vyhovuje_v_krabicke(&z.filtre, p, &g, dnes)).collect()
+    }
+
+    /// **H411 (vlastník 24. 12.: „Južná Kórea – najprv 1, potom 3 tituly, hoci ich je veľa“):** kandidáti filtra
+    /// v krabičke (krajina pôvodu, jazyk originálu) z **indexu knižnice** – celá knižnica je v RAM (Moje zoznamy),
+    /// netreba čakať na strany zberu. Len keď filter nemá nič, čo filtruje server (žáner, jazyk zvuku či titulkov) –
+    /// index tieto údaje nemá. `None` = index nie je alebo ho filter nemôže použiť.
+    fn kandidati_z_indexu(&self, f: &orchidea_tv::s3::FiltreNahodneho) -> Option<Vec<lyra_s3::SuhrnPolozky>> {
+        if !filter_v_krabicke(f)
+            || !f.zanre.is_empty()
+            || !f.jazyky_zvuku.is_empty()
+            || !f.jazyky_titulkov.is_empty()
+        {
+            return None;
+        }
+        let (_, _, i) = self.index_kniznice.as_ref()?;
+        let druh = f.druh.druh_servera();
+        let g = crate::posledna_sanca::zamkni(&self.krajiny);
+        let dnes = sklenik_korene::krajiny::dnes();
+        let mut videne = std::collections::HashSet::new();
+        let mut v: Vec<lyra_s3::SuhrnPolozky> = i
+            .tituly
+            .values()
+            .flatten()
+            .filter(|p| p.dostupne && druh.is_none_or(|d| p.druh.text() == d))
+            .filter(|p| vyhovuje_v_krabicke(f, p, &g, dnes))
+            .filter(|p| videne.insert(p.id.clone()))
+            .cloned()
+            .collect();
+        // poradie nezávislé od mapy (výber návrhov je náhodný sám)
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        Some(v)
     }
 
     /// **H224:** koľko kandidátov zásobníka už má krajinu pôvodu (zo súhrnu alebo z pamäte krajín) a koľko ich je.
@@ -5068,9 +5131,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         let stran_pred = z.zber.stran();
         let mut chyba = None;
+        // H411: filter v krabičke (krajina, jazyk originálu) – index knižnice dá celú knižnicu hneď; bez indexu zber
+        // neodpovie po prvej strane s jediným titulom (príčina „1, potom 3 tituly“), ale až keď má aspoň toľko
+        // kandidátov, koľko návrhov treba (alebo prejde `NAJVIAC_KROKOV_PRED_ODPOVEDOU` strán)
+        let z_indexu = self.kandidati_z_indexu(f);
+        let treba = if filter_v_krabicke(f) { usize::from(f.pocet).max(1) } else { 1 };
         for _ in 0..NAJVIAC_KROKOV_PRED_ODPOVEDOU {
-            if z.zber.hotovo()
-                || (z.zber.stran() > 0 && !Self::kandidati_nahodneho(&z, &self.krajiny).is_empty())
+            if z_indexu.as_ref().is_some_and(|v| v.len() >= treba)
+                || z.zber.hotovo()
+                || (z.zber.stran() > 0 && Self::kandidati_nahodneho(&z, &self.krajiny).len() >= treba)
                 || Self::krajina_bez_udajov(&z, &self.krajiny)
             {
                 break;
@@ -5109,8 +5178,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let dnes_kr = sklenik_korene::krajiny::dnes();
         let kandidati: Vec<lyra_s3::SuhrnPolozky> = {
             // najprv výber (zamyká pamäť krajín sám), potom krajiny do kópií
-            let vybrane: Vec<lyra_s3::SuhrnPolozky> =
+            let mut vybrane: Vec<lyra_s3::SuhrnPolozky> =
                 Self::kandidati_nahodneho(&z, &self.krajiny).into_iter().cloned().collect();
+            // H411: a kandidáti z indexu knižnice (celá knižnica), bez opakovania
+            if let Some(ix) = z_indexu {
+                let zname: std::collections::HashSet<String> = vybrane.iter().map(|p| p.id.clone()).collect();
+                vybrane.extend(ix.into_iter().filter(|p| !zname.contains(&p.id)));
+            }
             let g = Some(crate::posledna_sanca::zamkni(&self.krajiny));
             vybrane
                 .into_iter()
@@ -6084,8 +6158,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 .ok()
                 .flatten()
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
+            // H428: pamäť jazyka originálu a anglického názvu (samostatný slot; karta otvorená znova – H372)
+            let tj = self
+                .m
+                .otvor_pamat()
+                .and_then(|o| {
+                    citaj_slot_najviac(o.priecinok(), sk::SLOT_JAZYKOV, sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV)
+                })
+                .ok()
+                .flatten()
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
             {
                 let mut s = crate::posledna_sanca::zamkni(&self.krajiny);
+                s.nacitaj_jazyky(tj.as_deref());
                 s.nacitaj(t.as_deref());
                 sk::nastav_zname_kody(s.pamat.vsetky_kody());
             }
@@ -6093,24 +6178,52 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H384: obraz pre používateľa – označenia S3 a krajiny z 1. oddielu do pamäte (raz za adresu servera)
         self.prevezmi_z_obrazu();
         if let Some(d) = sk::vezmi_odpoved(&self.krajiny_priecinok) {
-            let (n, zapis) = match self.krajiny.lock() {
+            let (n, zapis, nj, zapis_jazykov) = match self.krajiny.lock() {
                 Ok(mut s) => {
                     let n = s.prijmi(&d, dnes, teraz);
                     sk::nastav_zname_kody(s.pamat.vsetky_kody());
                     let zapis = std::mem::take(&mut s.zmenene).then(|| s.pamat.riadky());
-                    (n, zapis)
+                    // H428: jazyk originálu a anglický názov (len odpoveď novšieho zberača)
+                    let zj = std::mem::take(&mut s.jazyky_zmenene).then(|| s.jazyky.riadky());
+                    (n, zapis, s.pocty_jazykov, zj)
                 }
-                Err(_) => ((0, 0, 0), None),
+                Err(_) => ((0, 0, 0), None, None, None),
             };
             // H220: nové kódy – zásobníky Náhodného výberu s filtrom krajiny majú krajiny titulov spred odpovede
             // (platia 30 min) → preč; ďalší návrh ich zozbiera znova s doplnkom (inak „zisťuje sa“ až 30 min)
             if n.0 > 0 {
                 self.nahodne.zasobniky.retain(|z| z.filtre.krajiny.is_empty());
             }
+            // H428: to isté pre filter Jazyk originálu
+            if nj.is_some_and(|j| j.0 > 0) {
+                self.nahodne.zasobniky.retain(|z| z.filtre.jazyky_originalu.is_empty());
+            }
+            let jazyky = nj.map_or(String::new(), |j| {
+                format!(
+                    "; jazyk originálu – s jazykom {}, nenájdených {}, zatiaľ nezistených {}",
+                    j.0, j.1, j.2
+                )
+            });
             (self.posli)(SpravaS3::Zaznam(format!(
-                "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
+                "S3: krajiny pôvodu zo zberača – s krajinou {}, nenájdených {}, zatiaľ nezistených {}{jazyky}",
                 n.0, n.1, n.2
             )));
+            if let Some(t) = zapis_jazykov {
+                let r = self.m.otvor_pamat().and_then(|o| {
+                    zapis_slot_najviac(
+                        o.priecinok(),
+                        sk::SLOT_JAZYKOV,
+                        t.as_bytes(),
+                        sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV,
+                    )
+                });
+                if let Err(e) = r {
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: jazyk originálu – pamäť sa neuložila na kartu ({:?})",
+                        e.kind()
+                    )));
+                }
+            }
             if let Some(t) = zapis {
                 let r = self.m.otvor_pamat().and_then(|o| {
                     zapis_slot_najviac(o.priecinok(), sk::SLOT, t.as_bytes(), sk::NAJVIAC_BAJTOV_SLOTU)
@@ -6435,6 +6548,8 @@ fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyr
         dostupne: false,
         odznaky: Vec::new(),
         krajiny: Vec::new(),
+        jazyk_originalu: None,
+        anglicky_nazov: None,
         oznacenia: Default::default(),
         zamknute: false,
         serial_id: None,
@@ -14689,7 +14804,6 @@ const OKNO_ZNAKU: Duration = Duration::from_secs(1);
 pub struct VstupZnakov {
     posledna: Option<(u8, Instant)>,
     index: usize,
-    shift: bool,
 }
 
 impl VstupZnakov {
@@ -14711,38 +14825,59 @@ impl VstupZnakov {
         von
     }
 
-    /// Kláves USB klávesnice (kód Linuxu, len stlačenie) → kláves poľa. Shift (42, 54) platí pre najbližší
-    /// kláves – KLÍČ pustenia neposiela, ale Shift sa stláča tesne pred znakom.
-    pub fn klaves(&mut self, kod: u16) -> Option<orchidea_tv::Kluc> {
+    /// Kláves USB klávesnice (kód Linuxu, stlačenie) so stavom modifikátorov pred ním (`m` – bity
+    /// `orchidea_lokalizacia::klavesnica::Modifikatory`, posiela ho KLÍČ) → klávesy poľa; `None` = kláves pole
+    /// nepozná (tlačidlo ovládača IR – vybaví ho volajúci ako mimo písania).
+    ///
+    /// **H420:** znak podľa zvoleného rozloženia (SK, CZ, EN – spoločný stav s obrazovkovou klávesnicou
+    /// `orchidea_tv::klavesnica`): Shift, Caps Lock, AltGr, mŕtve klávesy (ˇ + c = č; znamienko čaká – `Some(vec![])`),
+    /// ľavý Alt + ľavý Shift prepne rozloženie ([`Kluc::Rozlozenie`](orchidea_tv::Kluc::Rozlozenie) – obrazovka
+    /// prekreslí klávesnicu). Desatinný kláves klávesnice čísel píše vždy bodku (adresy IP), Enter = OK, Esc = Späť,
+    /// Backspace = zmazať, šípky, Home / End, Page Up / Down ako doteraz.
+    pub fn klaves(&mut self, kod: u16, m: u8) -> Option<Vec<orchidea_tv::Kluc>> {
+        use orchidea_lokalizacia::klavesnica::{Akcia, Modifikatory, Udalost, kody};
         use orchidea_tv::Kluc;
         self.posledna = None;
-        if kod == 42 || kod == 54 {
-            self.shift = true;
-            return None;
+        let m = Modifikatory(m);
+        // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
+        if matches!(kod, 125 | 126 | 172) {
+            return Some(vec![Kluc::Domov]);
         }
-        let shift = std::mem::take(&mut self.shift);
-        Some(match kod {
-            14 => Kluc::Zmaz,                                           // KEY_BACKSPACE
-            28 | 96 => Kluc::Ok,                                        // KEY_ENTER, KEY_KPENTER
-            1 => Kluc::Spat,                                            // KEY_ESC
-            103 => Kluc::Hore,                                          // KEY_UP
-            108 => Kluc::Dole,                                          // KEY_DOWN
-            105 => Kluc::Vlavo,                                         // KEY_LEFT
-            106 => Kluc::Vpravo,                                        // KEY_RIGHT
-            71..=73 => Kluc::Znak(char::from(b'7' + (kod - 71) as u8)), // KEY_KP7 … KEY_KP9
-            75..=77 => Kluc::Znak(char::from(b'4' + (kod - 75) as u8)), // KEY_KP4 … KEY_KP6
-            79..=81 => Kluc::Znak(char::from(b'1' + (kod - 79) as u8)), // KEY_KP1 … KEY_KP3
-            82 => Kluc::Znak('0'),                                      // KEY_KP0
-            83 => Kluc::Znak('.'),                                      // KEY_KPDOT
-            74 => Kluc::Znak('-'),                                      // KEY_KPMINUS
-            98 => Kluc::Znak('/'),                                      // KEY_KPSLASH
-            // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE;
-            // KEY_HOME, KEY_END = prvá / posledná položka
-            125 | 126 | 172 => Kluc::Domov,
-            102 => Kluc::Zaciatok,
-            107 => Kluc::Koniec,
-            // rovnaká tabuľka ako R424 (rozloženie US), naopak
-            _ => Kluc::Znak((' '..='~').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, shift)))?),
+        // adresy servera a IP sa píšu s bodkou aj na slovenskej a českej klávesnici čísel
+        if kod == kody::KPDOT {
+            return Some(vec![Kluc::Znak('.')]);
+        }
+        let jazyk = orchidea_tv::texty::Jazyk::default();
+        Some(match orchidea_tv::klavesnica::stlac(kod, m, jazyk) {
+            Some(Udalost::Znak(c)) => vec![Kluc::Znak(c)],
+            Some(Udalost::DvaZnaky(a, b)) => vec![Kluc::Znak(a), Kluc::Znak(b)],
+            Some(Udalost::Mrtvy(_)) => Vec::new(),
+            Some(Udalost::PrepniRozlozenie(_)) => vec![Kluc::Rozlozenie],
+            Some(Udalost::Akcia(a)) => vec![match a {
+                Akcia::Backspace => Kluc::Zmaz,
+                Akcia::Enter => Kluc::Ok,
+                Akcia::Esc => Kluc::Spat,
+                Akcia::Hore => Kluc::Hore,
+                Akcia::Dole => Kluc::Dole,
+                Akcia::Vlavo => Kluc::Vlavo,
+                Akcia::Vpravo => Kluc::Vpravo,
+                Akcia::Home => Kluc::Zaciatok,
+                Akcia::End => Kluc::Koniec,
+                Akcia::StranaHore => Kluc::StranaHore,
+                Akcia::StranaDole => Kluc::StranaDole,
+                // Tab a Delete pole nepozná – ako doteraz nič
+                Akcia::Tab | Akcia::TabSpat | Akcia::Delete => return Some(Vec::new()),
+            }],
+            // modifikátor, Caps Lock, Ctrl + písmeno – nič; iný kód (tlačidlo ovládača IR) vybaví volajúci
+            None if Modifikatory::je_modifikator(kod)
+                || m.ma(Modifikatory::CTRL_L | Modifikatory::CTRL_R) =>
+            {
+                Vec::new()
+            }
+            None if (kody::K1..=kody::SLASH).contains(&kod) || kod == kody::SPACE || kod == kody::K102ND => {
+                Vec::new()
+            }
+            None => return None,
         })
     }
 }
@@ -15553,28 +15688,41 @@ mod skusky {
         assert_eq!(z.cislica(3, ms(2300)), vec![Znak('3')]);
         assert_eq!(z.cislica(0, ms(2400)), vec![Znak('0')]);
         assert_eq!(z.cislica(0, ms(2500)), vec![Znak('0')]);
-        // USB klávesnica: písmená, číslice, Shift + ; = ':', / . - ; Backspace, Enter; Shift len pre jeden kláves
+        // USB klávesnica (H420: anglické rozloženie; stav modifikátorov posiela KLÍČ s každým stlačením): písmená,
+        // číslice, Shift + ; = ':', / . - ; Backspace, Enter
+        orchidea_tv::klavesnica::nastav_povolene(
+            &[orchidea_lokalizacia::klavesnica::Rozlozenie::En],
+            orchidea_tv::texty::Jazyk::En,
+        );
         let mut z = VstupZnakov::default();
-        let napis = |z: &mut VstupZnakov, kody: &[u16]| -> Vec<Kluc> {
-            kody.iter().filter_map(|&k| z.klaves(k)).collect()
+        let napis = |z: &mut VstupZnakov, kody: &[(u16, u8)]| -> Vec<Kluc> {
+            kody.iter().filter_map(|&(k, m)| z.klaves(k, m)).flatten().collect()
         };
+        let bez = |k: &[u16]| k.iter().map(|&k| (k, 0)).collect::<Vec<_>>();
         // h t t p s Shift+; / / 1 0 . 0 KP. 5 Shift+; 8 0 9 6
-        let v =
-            napis(&mut z, &[35, 20, 20, 25, 31, 42, 39, 53, 53, 2, 11, 52, 11, 83, 6, 54, 39, 9, 11, 10, 7]);
+        let mut kody = bez(&[35, 20, 20, 25, 31]);
+        kody.extend([(42, 0), (39, 1)]);
+        kody.extend(bez(&[53, 53, 2, 11, 52, 11, 83, 6]));
+        kody.extend([(54, 0), (39, 2)]);
+        kody.extend(bez(&[9, 11, 10, 7]));
+        let v = napis(&mut z, &kody);
         let text: String = v.iter().map(|k| if let Znak(c) = k { *c } else { '?' }).collect();
         assert_eq!(text, "https://10.0.5:8096");
-        assert_eq!(napis(&mut z, &[39]), vec![], "bez Shift ';' adresa nepotrebuje – tabuľka R424 ho nemá");
-        assert_eq!(napis(&mut z, &[14, 28, 1]), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
+        assert_eq!(napis(&mut z, &[(39, 0)]), vec![Znak(';')]);
+        assert_eq!(napis(&mut z, &bez(&[14, 28, 1])), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
         // H41: Home / End ako v `ovladac::z_klavesu`; Domov = Windows a Home Page
         assert_eq!(
-            napis(&mut z, &[102, 107, 125, 126, 172]),
+            napis(&mut z, &bez(&[102, 107, 125, 126, 172])),
             vec![Kluc::Zaciatok, Kluc::Koniec, Kluc::Domov, Kluc::Domov, Kluc::Domov]
         );
         assert_eq!(
-            napis(&mut z, &[42, 30, 30]),
+            napis(&mut z, &[(42, 0), (30, 1), (30, 0)]),
             vec![Znak('A'), Znak('a')],
-            "Shift platí len pre jeden kláves"
+            "Shift platí, kým je držaný (stav od KLÍČA)"
         );
+        // kód, ktorý pole nepozná (tlačidlo ovládača IR), vybaví volajúci
+        assert_eq!(z.klaves(0x160, 0), None, "KEY_OK");
+        orchidea_tv::klavesnica::zabudni();
     }
 
     /// Telo, ktoré pri každom čítaní posunie umelé hodiny podľa toku (b/s).
@@ -18982,6 +19130,8 @@ mod skusky {
             dostupne: true,
             odznaky: Vec::new(),
             krajiny: Vec::new(),
+            jazyk_originalu: None,
+            anglicky_nazov: None,
             oznacenia: Default::default(),
             zamknute: false,
             serial_id: None,
@@ -22933,6 +23083,8 @@ mod skusky {
         v.krajiny_zapnute = true;
         v.krajiny_priecinok = run.clone();
         v.hra_film = || false;
+        // H428: zberač bez jazykov – skúška overuje krajiny samotné (pre samotný jazyk sa nepýta)
+        v.krajiny.lock().unwrap().bez_jazykov_do = Some(Instant::now() + Duration::from_secs(1 << 24));
         v.krajiny.lock().unwrap().nacitaj(Some(
             "-|1000-film|CZ|2026-12-11|zberac\n-|1002-film|FR|2026-12-11|zberac\n-|1001-serial|CZ,SK|2026-12-11|zberac\n",
         ));
@@ -22994,6 +23146,51 @@ mod skusky {
         let nezname = navrhy(&mut v, "ZZ");
         assert!(
             !nezname.is_empty() && !nezname.iter().any(|t| ["t0", "t1", "t2", "t4"].contains(&t.as_str()))
+        );
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// **H428:** odpoveď zberača s jazykmi (vymyslené názvy) – pamäť jazykov a slot `jazyky` na karte, záznam len
+    /// s počtami; po reštarte sa pamäť jazykov načíta z karty a doplnok vyplní jazyk originálu a anglický názov.
+    #[test]
+    fn h428_jazyky_zo_zberaca_na_kartu_a_spat() {
+        use crate::s3_krajiny as sk;
+        let (mut v, _log, spravy, _, d) = vlakno_h181("h428-jazyky", 4);
+        let run = d.join("run-krajiny");
+        v.krajiny_zapnute = true;
+        v.krajiny_priecinok = run.clone();
+        v.hra_film = || false;
+        v.krajiny.lock().unwrap().nacitaj(None);
+        sk::zapis_run(&run, sk::SUBOR_ODPOVEDE, b"film|-|1000|KR|ko|Invented%20Title\nfilm|-|1001|?|?|-\n")
+            .unwrap();
+        assert!(!v.krajiny_na_pozadi());
+        let slot =
+            v.m.otvor_pamat()
+                .and_then(|o| {
+                    citaj_slot_najviac(o.priecinok(), sk::SLOT_JAZYKOV, sk::NAJVIAC_BAJTOV_SLOTU_JAZYKOV)
+                })
+                .unwrap()
+                .unwrap();
+        assert!(String::from_utf8(slot).unwrap().contains("-|1000-film|ko|Invented Title|"));
+        let z = zaznamy_h181(&spravy);
+        assert!(
+            z.iter().any(|x| x
+                == "S3: krajiny pôvodu zo zberača – s krajinou 1, nenájdených 0, zatiaľ nezistených 1; jazyk \
+                    originálu – s jazykom 1, nenájdených 0, zatiaľ nezistených 1"),
+            "{z:?}"
+        );
+        assert!(!z.iter().any(|x| x.contains("Invented")), "len počty");
+        // reštart: nový stav, pamäť z karty
+        *v.krajiny.lock().unwrap() = sk::Stav::default();
+        assert!(!v.krajiny_na_pozadi());
+        let t = r#"{"id":"x","kind":"movie","title":"T","tmdb_id":1000}"#;
+        let mut p =
+            lyra_s3::typy::rozober_suhrn(&orchidea_media::json::rozober(t.as_bytes()).unwrap()).unwrap();
+        (sk::doplnok(v.krajiny.clone()))(&mut p);
+        assert_eq!(p.krajiny, ["KR"]);
+        assert_eq!(
+            (p.jazyk_originalu.as_deref(), p.anglicky_nazov.as_deref()),
+            (Some("ko"), Some("Invented Title"))
         );
         let _ = fs::remove_dir_all(d);
     }
@@ -24268,17 +24465,9 @@ mod skusky {
         cislo: u32,
     }
 
-    /// H151: base64url bez výplne (RFC 4648 5) – telo skúšobného JWT.
+    /// H151: base64url bez výplne (RFC 4648 5) – telo skúšobného JWT (spoločný balík pomôcok, H423).
     fn b64url_h151(d: &[u8]) -> String {
-        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut s = String::new();
-        for k in d.chunks(3) {
-            let x = k.iter().enumerate().fold(0u32, |x, (i, &b)| x | (b as u32) << (16 - 8 * i));
-            for i in 0..=k.len() {
-                s.push(A[(x >> (18 - 6 * i) & 63) as usize] as char);
-            }
-        }
-        s
+        orchidea_pomocky::base64::zakoduj_url(d)
     }
 
     /// H151: prístupový token JWT s platnosťou 5 s od skutočných hodín (podpis sa neoveruje).

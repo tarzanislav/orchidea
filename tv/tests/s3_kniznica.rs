@@ -210,7 +210,8 @@ fn hlavicka_filtre_zoradenie_a_filtre_h121() {
             VolbaKniznice::Filter(f) => format!("{f:?}"),
         })
         .collect();
-    assert_eq!(texty[4..8], ["Zaner", "Krajina", "JazykZvuku", "JazykTitulkov"]);
+    // H411: Jazyk originálu za Krajinou pôvodu
+    assert_eq!(texty[4..9], ["Zaner", "Krajina", "JazykOriginalu", "JazykZvuku", "JazykTitulkov"]);
     assert_eq!(
         VOLBY
             .iter()
@@ -230,7 +231,11 @@ fn hlavicka_filtre_zoradenie_a_filtre_h121() {
             (Triedenie::Hodnotenie, true),
         ]
     );
-    assert_eq!(Filter::VSETKY, [Filter::Zaner, Filter::Krajina, Filter::JazykZvuku, Filter::JazykTitulkov]);
+    // H411: Jazyk originálu za Krajinou pôvodu
+    assert_eq!(
+        Filter::VSETKY,
+        [Filter::Zaner, Filter::Krajina, Filter::JazykOriginalu, Filter::JazykZvuku, Filter::JazykTitulkov]
+    );
     for (kl, sk) in [
         ("s3.kniznica.t.pridane_nove", "Pridané – najnovšie"),
         ("s3.kniznica.t.pridane_stare", "Pridané – najstaršie"),
@@ -306,9 +311,9 @@ fn hlavicka_filtre_zoradenie_a_filtre_h121() {
         "filter aj zoradenie"
     );
     assert_eq!(s.text_filtrov(Jazyk::Sk), "Rok – najstaršie, Žáner – Akčný");
-    // jazyk zvuku: v zozname za Žánrom (bez krajiny)
+    // jazyk zvuku: v zozname za Žánrom (bez krajiny) a H411 Jazykom originálu
     k(&mut s, Kluc::Ok);
-    for _ in 0..2 {
+    for _ in 0..3 {
         k(&mut s, Kluc::Dole);
     }
     k(&mut s, Kluc::Ok);
@@ -447,8 +452,9 @@ fn nahodny_vyber_obrazovka_h172() {
     k(&mut s, Kluc::Dole);
     k(&mut s, Kluc::Ok);
     k(&mut s, Kluc::Spat);
-    // Počet návrhov (H207: Druh, Žáner, Krajina pôvodu – vždy, Jazyk zvuku, Jazyk titulkov, Počet) → 3
-    for _ in 0..4 {
+    // Počet návrhov (H207: Druh, Žáner, Krajina pôvodu – vždy, H411 Jazyk originálu, Jazyk zvuku, Jazyk titulkov,
+    // Počet) → 3
+    for _ in 0..5 {
         k(&mut s, Kluc::Dole);
     }
     k(&mut s, Kluc::Ok);
@@ -787,23 +793,31 @@ fn hladanie() {
         (f.hladaj.as_deref(), f.druh.as_deref(), f.triedenie.as_deref()),
         (Some("hory n"), None, None)
     );
-    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať – H209 D3: po šípke (Enter hneď po
-    // písaní z USB klávesnice by vyhľadal)
+    // klávesnica na obrazovke (H411: QWERTZ): OK na „q“ (rad 0, stĺpec 0), Medzera, ⌫ – H209 D3: po šípke (Enter
+    // hneď po písaní z USB klávesnice by vyhľadal)
     k(&mut s, Kluc::Vpravo);
     k(&mut s, Kluc::Vlavo);
     k(&mut s, Kluc::Ok);
-    assert_eq!(s.hladany_text(), "hory na");
+    assert_eq!(s.hladany_text(), "hory nq");
     for _ in 0..6 {
         k(&mut s, Kluc::Dole);
     }
-    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 0));
-    // H207: dolný rad Medzera, Zmazať, Hľadať
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 0));
+    // H411: dolný rad ?123, ◀, ▶, H420: 🌐, Medzera (2 stĺpce), -, :, Hľadať (2 stĺpce); ⌫ v treťom rade vpravo
+    for (n, st) in [(1, 1), (1, 2), (1, 3), (1, 4), (1, 6), (1, 7), (1, 8), (1, 8)] {
+        for _ in 0..n {
+            k(&mut s, Kluc::Vpravo);
+        }
+        assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, st));
+    }
+    k(&mut s, Kluc::Hore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(2, 8));
     k(&mut s, Kluc::Vpravo);
-    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 2));
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(2, 9));
     k(&mut s, Kluc::Ok);
     assert_eq!(s.hladany_text(), "hory n");
-    k(&mut s, Kluc::Vpravo);
-    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 4));
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 8), "z ⌫ dole na Hľadať");
     k(&mut s, Kluc::Vlavo);
     // novšia žiadosť nahradí staršiu; výsledky vpravo od klávesnice
     let f = s.potrebna_strana().unwrap();
@@ -825,7 +839,7 @@ fn hladanie() {
         k(&mut s, Kluc::Vlavo);
     }
     assert!(
-        matches!(s.zameranie(), ZonaKniznice::Klavesnica(_, 5) | ZonaKniznice::Klavesnica(6, 4)),
+        matches!(s.zameranie(), ZonaKniznice::Klavesnica(_, 9) | ZonaKniznice::Klavesnica(3, 8)),
         "{:?}",
         s.zameranie()
     );
@@ -903,12 +917,18 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
             }
         }
     }
-    for r in 0..6 {
-        for c in 0..6 {
+    for r in 0..3 {
+        for c in 0..10 {
             assert!(videne.contains(&format!("Klavesnica({r}, {c})")), "kláves {r},{c}");
         }
     }
-    for kl in ["Klavesnica(6, 0)", "Klavesnica(6, 2)", "Klavesnica(6, 4)", "Hlavicka(0)", "Hlavicka(1)"] {
+    // H411: dolný rad – každý kláves raz (v prvom stĺpci), stĺpce vnútri širokých klávesov nie
+    // (H420: 🌐 v stĺpci 3, medzera 4 – 5)
+    for c in [0, 1, 2, 3, 4, 6, 7, 8] {
+        assert!(videne.contains(&format!("Klavesnica(3, {c})")), "kláves 3,{c}");
+    }
+    assert!(!videne.contains("Klavesnica(3, 5)") && !videne.contains("Klavesnica(3, 9)"));
+    for kl in ["Hlavicka(0)", "Hlavicka(1)"] {
         assert!(videne.contains(kl), "{kl}");
     }
     assert_eq!(
@@ -975,9 +995,8 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     k(&mut hladanie, Kluc::Dole);
     // H207: kláves Hľadať – klávesnica zmizne, výsledky cez celú šírku
     let mut vyhladane = hladanie.clone();
-    for kl in
-        [Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok]
-    {
+    // H411: dolný rad ?123, ◀, ▶, H420: 🌐, medzera, -, :, Hľadať (stĺpec 8)
+    for kl in [Kluc::Dole; 5].into_iter().chain([Kluc::Vpravo; 7]).chain([Kluc::Ok]) {
         k(&mut vyhladane, kl);
     }
     assert!(!vyhladane.klavesnica_vidno());
@@ -1509,9 +1528,7 @@ fn h207_klavesnica_prekresli_len_dva_klavesy() {
         Kluc::Dole,
         Kluc::Dole,
         Kluc::Vlavo,
-        Kluc::Dole,
-        Kluc::Dole,
-        Kluc::Dole,
+        // H411: štyri rady – dolný rad (◀, široká medzera)
         Kluc::Dole,
         Kluc::Vpravo,
         Kluc::Vpravo,
@@ -1594,7 +1611,8 @@ fn h207_pole_tlacidlo_mys_a_enter() {
         s.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y }));
         assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(1, 2));
         s.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y }));
-        assert_eq!(s.hladany_text(), "i");
+        // H411: QWERTZ – druhý rad a s d …
+        assert_eq!(s.hladany_text(), "d");
         odpovedz(&mut s, 10, None);
         // klik na tlačidlo Hľadať – klávesnica preč, výsledky
         let (x, y) = stred(s.tlacidlo_hladania());
@@ -1731,7 +1749,8 @@ fn h209_usb_enter_a_poznamka_krajiny() {
     k(&mut s, Kluc::Znak('x'));
     k(&mut s, Kluc::Vpravo);
     k(&mut s, Kluc::Ok);
-    assert_eq!(s.hladany_text(), "xb");
+    // H411: QWERTZ – prvý rad q w e …
+    assert_eq!(s.hladany_text(), "xw");
     assert!(s.klavesnica_vidno());
     // D2: poznámka v zozname krajín
     use orchidea_tv::s3::FiltreNahodneho;
@@ -2044,4 +2063,186 @@ fn h392_obnova_zoznamu_bez_straty_zamerania() {
     // všetko preč – prázdna mriežka, zameranie mimo mriežky
     let (_, n) = krok(&mut s, &mut pred, Vec::new(), "prázdne");
     assert!(n > 0 && s.polozky().is_empty() && !matches!(s.zameranie(), ZonaKniznice::Mriezka(_)));
+}
+
+/// **H411:** klávesnica hľadania – strany „áč“ a „?123“ (zameranie ostáva na mieste), ◀ ▶ a písanie uprostred
+/// textu, ⌫ pred kurzorom, QWERTZ / QWERTY podľa jazyka, každý znak v písme obrazovky, žiadny kláves bez popisu či
+/// ikony; každá veľkosť písma, klávesy vnútri plochy a neprekrývajú sa.
+#[test]
+fn klavesnica_h411_strany_kurzor_rozlozenie() {
+    use orchidea_tv::s3::StranaKlavesnice;
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.strana_klavesnice(), StranaKlavesnice::Pismena);
+    // „áč“ (rad 2, stĺpec 0) → diakritika; prvý kláves „á“
+    for _ in 0..2 {
+        k(&mut s, Kluc::Dole);
+    }
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.strana_klavesnice(), StranaKlavesnice::Diakritika);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(2, 0), "zameranie ostáva");
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "áč");
+    // ?123 (rad 3, stĺpec 0) → číslice; „1“
+    for _ in 0..3 {
+        k(&mut s, Kluc::Dole);
+    }
+    k(&mut s, Kluc::Vlavo);
+    k(&mut s, Kluc::Vlavo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 0));
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.strana_klavesnice(), StranaKlavesnice::Znaky);
+    // ◀ – kurzor pred „č“, potom „1“ (rad 0, stĺpec 0) sa vloží medzi
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 1));
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.kurzor_textu(), 1);
+    for _ in 0..3 {
+        k(&mut s, Kluc::Hore);
+    }
+    k(&mut s, Kluc::Vlavo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
+    k(&mut s, Kluc::Ok);
+    assert_eq!((s.hladany_text(), s.kurzor_textu()), ("á1č", 2));
+    // ⌫ maže znak pred kurzorom; Zmazať z ovládača tiež
+    k(&mut s, Kluc::Zmaz);
+    assert_eq!((s.hladany_text(), s.kurzor_textu()), ("áč", 1));
+    // „abc“ (rad 3, stĺpec 0 na strane ?123) späť na písmená
+    for _ in 0..3 {
+        k(&mut s, Kluc::Dole);
+    }
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.strana_klavesnice(), StranaKlavesnice::Pismena);
+    // Späť nemaže – klávesnica zmizne, text ostáva
+    k(&mut s, Kluc::Spat);
+    assert!(!s.klavesnica_vidno());
+    assert_eq!(s.hladany_text(), "áč");
+
+    // QWERTZ (cs, sk) a QWERTY (en): šiesty kláves prvého radu – H420: bez nastaveného rozloženia klávesnice
+    // podľa jazyka rozhrania
+    for (j, c) in [(Jazyk::Sk, "z"), (Jazyk::Cs, "z"), (Jazyk::En, "y")] {
+        orchidea_tv::klavesnica::zabudni();
+        let mut u = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+        u.nastav_jazyk(j);
+        k(&mut u, Kluc::Ok);
+        for _ in 0..5 {
+            k(&mut u, Kluc::Vpravo);
+        }
+        k(&mut u, Kluc::Ok);
+        assert_eq!(u.hladany_text(), c, "{j:?}");
+    }
+
+    // každá veľkosť písma: klávesy vo vnútri plochy, neprekrývajú sa, kresba bez chyby na každej strane
+    let pismo = orchidea_pismo::Pismo::stonka();
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let mut u = KniznicaS3::nova(stupnica(vp), Zalozka::Hladat);
+        k(&mut u, Kluc::Ok);
+        for strana in 0..3 {
+            let mut klavesy = Vec::new();
+            for r in 0..4 {
+                for c in 0..10 {
+                    if let Some(o) = u.klaves(r, c)
+                        && !klavesy.contains(&o)
+                    {
+                        assert!(o.x >= 0.0 && o.x + o.w <= 1920.0 && o.y + o.h <= 1080.0, "{o:?}");
+                        assert!(o.w >= o.h * 0.6, "kláves nie je príliš úzky {o:?}");
+                        klavesy.push(o);
+                    }
+                }
+            }
+            assert_eq!(klavesy.len(), 30 + 8, "{}: 3 × 10 znakov a 8 klávesov dole (H420: 🌐)", vp.text());
+            for (i, a) in klavesy.iter().enumerate() {
+                for b in &klavesy[i + 1..] {
+                    let prekryv = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+                    assert!(!prekryv, "{a:?} {b:?}");
+                }
+            }
+            let _ = u.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+            // ďalšia strana: „áč“ (2. strana), potom „?123“ (3. strana)
+            let (r, c) = if strana == 0 { (2, 0) } else { (3, 0) };
+            while u.zameranie() != ZonaKniznice::Klavesnica(r, c) {
+                let ZonaKniznice::Klavesnica(rr, cc) = u.zameranie() else { panic!() };
+                k(
+                    &mut u,
+                    if rr < r {
+                        Kluc::Dole
+                    } else if cc > c {
+                        Kluc::Vlavo
+                    } else {
+                        Kluc::Hore
+                    },
+                );
+            }
+            k(&mut u, Kluc::Ok);
+        }
+    }
+    // každý znak klávesnice má písmo obrazovky (žiadny „?“)
+    for t in
+        ["qwertzuiopyasdfghjkl'xcvbnm.", "áäčďéěíĺľňóôŕřšťúůýžöüßñçàè,", "1234567890:/\\'\"!?&()@#%+=*;,-"]
+    {
+        for c in t.chars() {
+            assert!(pismo.ma(c), "písmo nemá {c}");
+        }
+    }
+}
+
+/// **H420:** kláves 🌐 v dolnom rade (stĺpec 3) prepne rozloženie klávesnice – spoločný stav s USB klávesnicou
+/// (`orchidea_tv::klavesnica`): QWERTZ pri SK a CZ, QWERTY pri EN, prekreslí sa len klávesnica; `Kluc::Rozlozenie`
+/// od hostiteľa (ľavý Alt + Shift na USB klávesnici) ju tiež prekreslí; mimo klávesnice nič. Kresba s každým
+/// rozložením a pri každej veľkosti písma bez chyby.
+#[test]
+fn h420_klaves_rozlozenia_a_spolocny_stav() {
+    use orchidea_lokalizacia::klavesnica::Rozlozenie as Rz;
+    orchidea_tv::klavesnica::nastav_povolene(&[Rz::Sk, Rz::Cz, Rz::En], Jazyk::Sk);
+    let mut u = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    u.nastav_jazyk(Jazyk::Sk);
+    // mimo klávesnice: Kluc::Rozlozenie nič neprekresľuje
+    assert_eq!(k(&mut u, Kluc::Rozlozenie), AkciaS3::Nic);
+    k(&mut u, Kluc::Ok);
+    assert!(u.klavesnica_vidno());
+    assert_eq!(u.rozlozenie_klavesnice(), Rz::Sk);
+    // na 🌐: rad 3, stĺpec 3
+    for _ in 0..3 {
+        k(&mut u, Kluc::Dole);
+    }
+    for _ in 0..3 {
+        k(&mut u, Kluc::Vpravo);
+    }
+    assert_eq!(u.zameranie(), ZonaKniznice::Klavesnica(3, 3));
+    let v = |j| Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+    for (cakane, qwerty) in [(Rz::Cz, false), (Rz::En, true), (Rz::Sk, false)] {
+        assert!(matches!(k(&mut u, Kluc::Ok), AkciaS3::Prekresli(_)), "prekreslí sa klávesnica");
+        assert_eq!(u.rozlozenie_klavesnice(), cakane);
+        assert_eq!(orchidea_tv::klavesnica::rozlozenie(Jazyk::Sk), cakane, "spoločný stav s USB klávesnicou");
+        assert_eq!(u.zameranie(), ZonaKniznice::Klavesnica(3, 3), "zameranie ostáva");
+        let _ = u.kresli(&v(Jazyk::Sk), 1.0);
+        // šiesty kláves prvého radu: Y pri QWERTY, Z pri QWERTZ (napíše sa a zmaže)
+        let mut w = u.clone();
+        for _ in 0..3 {
+            k(&mut w, Kluc::Hore);
+        }
+        while w.zameranie() != ZonaKniznice::Klavesnica(0, 5) {
+            let ZonaKniznice::Klavesnica(_, c) = w.zameranie() else { panic!() };
+            k(&mut w, if c < 5 { Kluc::Vpravo } else { Kluc::Vlavo });
+        }
+        k(&mut w, Kluc::Ok);
+        assert_eq!(w.hladany_text(), if qwerty { "y" } else { "z" }, "{cakane:?}");
+    }
+    // hostiteľ prepol (Alt + Shift na USB klávesnici) – klávesnica sa prekreslí s novým rozložením
+    orchidea_tv::klavesnica::dalsie_rozlozenie(Jazyk::Sk);
+    assert!(matches!(k(&mut u, Kluc::Rozlozenie), AkciaS3::Prekresli(_)));
+    assert_eq!(u.rozlozenie_klavesnice(), Rz::Cz);
+    // kresba pri najväčšom písme, každý jazyk
+    for j in Jazyk::VSETKY {
+        let mut w = KniznicaS3::nova(stupnica(VelkostPisma::Najvacsie), Zalozka::Hladat);
+        w.nastav_jazyk(j);
+        k(&mut w, Kluc::Ok);
+        let _ = w.kresli(&v(j), 1.0);
+    }
+    orchidea_tv::klavesnica::zabudni();
 }
