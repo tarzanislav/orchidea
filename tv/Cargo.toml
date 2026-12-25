@@ -18,6 +18,7 @@ orchidea-formaty.workspace = true
 orchidea-media.workspace = true
 orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
+lyra-klaviatura.workspace = true
 
 [lints]
 workspace = true

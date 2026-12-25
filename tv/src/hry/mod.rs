@@ -12,6 +12,7 @@
 //! Prvá hra na rámci je **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`).
 
 pub mod casovac;
+pub mod klaviatura;
 pub mod profil;
 pub mod ramec;
 pub mod skore;

@@ -18,6 +18,42 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("hry.pauza.text", "Opravdu skončit hru?", "Naozaj skončiť hru?", "Do you really want to end the game?"),
     ("hry.pauza.pokracovat", "Pokračovat", "Pokračovať", "Continue"),
     ("hry.pauza.skoncit", "Skončit", "Skončiť", "End game"),
+    // Klaviatúra (H435)
+    ("hry.klaviatura.nazov", "Klaviatura", "Klaviatúra", "Piano keys"),
+    (
+        "hry.klaviatura.pravidla",
+        "Zahraj melodii na klávesách. Svítí klávesa, která je na řadě, nad ní je její tvar. Hraje se klávesnicí USB nebo ovladačem.",
+        "Zahraj melódiu na klávesoch. Svieti kláves, ktorý je na rade, nad ním je jeho tvar. Hrá sa USB klávesnicou alebo ovládačom.",
+        "Play the melody on the keys. The key whose turn it is lights up, with its shape above it. Play with a USB keyboard or the remote.",
+    ),
+    (
+        "hry.klaviatura.napoveda_uvod",
+        "OK – začít · Zpět – odejít",
+        "OK – začať · Späť – odísť",
+        "OK – start · Back – leave",
+    ),
+    (
+        "hry.klaviatura.napoveda_kolo",
+        "šipky – klávesa · OK – zahrát · Zpět – pauza",
+        "šípky – kláves · OK – zahrať · Späť – pauza",
+        "arrows – key · OK – play · Back – pause",
+    ),
+    (
+        "hry.klaviatura.napoveda_vysledok",
+        "OK – znovu · Zpět – odejít",
+        "OK – znova · Späť – odísť",
+        "OK – play again · Back – leave",
+    ),
+    ("hry.klaviatura.body", "Body: {body}", "Body: {body}", "Score: {body}"),
+    ("hry.klaviatura.seria", "Nejdelší série: {n}", "Najdlhšia séria: {n}", "Longest streak: {n}"),
+    ("hry.klaviatura.zahrane", "Zahrané tóny: {n}", "Zahrané tóny: {n}", "Notes played: {n}"),
+    ("hry.klaviatura.perfektne", "Perfektně", "Perfektne", "Perfect"),
+    ("hry.klaviatura.dobre", "Dobře", "Dobre", "Good"),
+    ("hry.klaviatura.vedla", "Vedle", "Vedľa", "Miss"),
+    ("hry.klaviatura.pochvala3", "Výborně!", "Výborne!", "Excellent!"),
+    ("hry.klaviatura.pochvala2", "Velmi dobře!", "Veľmi dobre!", "Very good!"),
+    ("hry.klaviatura.pochvala1", "Dobře, jde ti to!", "Dobre, ide ti to!", "Good, you are getting it!"),
+    ("hry.klaviatura.pochvala0", "Skvělý začátek!", "Skvelý začiatok!", "A great start!"),
 ];
 
 #[cfg(test)]
@@ -38,7 +74,12 @@ mod skusky {
                 );
             }
         }
-        let zdroje = [include_str!("profil.rs"), include_str!("casovac.rs"), include_str!("ramec.rs")];
+        let zdroje = [
+            include_str!("profil.rs"),
+            include_str!("casovac.rs"),
+            include_str!("ramec.rs"),
+            include_str!("klaviatura.rs"),
+        ];
         for (k, ..) in KATALOG {
             assert!(zdroje.iter().any(|z| z.contains(&format!("\"{k}\""))), "kľúč {k} sa v kóde nepoužíva");
         }
