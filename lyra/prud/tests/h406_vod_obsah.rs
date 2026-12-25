@@ -26,7 +26,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lyra_prud::s3::{NEZNAMY_KONTAJNER, PokusVod, poistka_vod};
+use lyra_prud::s3::{
+    NEZNAMY_KONTAJNER, PokusVod, ZmenaCestyVod, poistka_vod, prva_uloha_vod, spatna_cesta_vod,
+};
 use lyra_prud::{DruhVyberu, KontajnerVoVlakne, VolbaZvuku, VolbyHls, VolbyVlakna, VyberZvuku};
 use orchidea_media::hls::{HranicaObrazu, HraniceFilmu};
 use orchidea_media::kontajner::{self, Kontajner};
@@ -488,6 +490,118 @@ fn h406_pripona_m3u8_hned_hls() {
     assert!(obsah(&vsetky(&mut k), i) == obraz_zo_suboru());
     let p = s.poziadavky.lock().unwrap().clone();
     assert_eq!(p.iter().filter(|x| x.contains("/3.")).count(), 1, "{p:?}");
+}
+
+// ------------------------------------------------------------------ H413: spätná cesta zapamätanej poistky
+
+/// Ako hostiteľ (`tv_obrazovka::prehraj_vod_s_poistkou`) so zapamätanou cestou servera: prvý beh ňou; keď skončí
+/// chybou, **jeden** priamy beh (bez poistky) a cesta sa zabudne. Bez zapamätanej cesty ako [`prehraj`].
+fn prehraj_so_zapamatanou(
+    priama: &lyra_prud::UlohaS3,
+    cesta: Option<PokusVod>,
+) -> (Beh, Option<ZmenaCestyVod>) {
+    let (prva, cesta) = prva_uloha_vod(priama, cesta);
+    let Some(c) = cesta else {
+        let b = prehraj(priama);
+        let z = b.pokus.filter(|_| b.kontajner.is_ok()).map(ZmenaCestyVod::Zapamataj);
+        return (b, z);
+    };
+    let mut riadky = vec![format!("FILM_POKUS pokus={} zapamatana=ano hls=ano", c.slovo())];
+    let mut o = lyra_prud::otvor_ulohu(&prva, None, VolbyVlakna::default(), VolbyHls::default()).unwrap();
+    let r = hotove(&mut o);
+    riadky.extend(o.riadok_zdroja());
+    let chyba = match r {
+        Ok(k) => return (Beh { kontajner: Ok(k), riadky, pokus: None }, None),
+        Err(e) => format!("FILM_CHYBA S3: S3: {e}"),
+    };
+    riadky.push(chyba.clone());
+    drop(o);
+    let u = spatna_cesta_vod(priama, Some(c), &chyba).expect("spätná cesta po chybe zapamätanej cesty");
+    riadky.push(format!("FILM_POKUS pokus=priamo zapamatana={} hls=nie", c.slovo()));
+    let mut o = lyra_prud::otvor_ulohu(&u, None, VolbyVlakna::default(), VolbyHls::default()).unwrap();
+    let r = hotove(&mut o);
+    riadky.extend(o.riadok_zdroja());
+    let kontajner = r.map_err(|e| format!("FILM_CHYBA S3: S3: {e}"));
+    if let Err(e) = &kontajner {
+        riadky.push(e.clone());
+        // priamy beh už poistku ani spätnú cestu nedostane (najviac dva behy na film)
+        assert_eq!(spatna_cesta_vod(&u, None, e), None);
+    }
+    riadky.push(format!(
+        "FILM_POKUS pokus=priamo vysledok={} cesta={}=zabudnuta",
+        if kontajner.is_ok() { "hra" } else { "chyba" },
+        c.slovo()
+    ));
+    (Beh { kontajner, riadky, pokus: None }, Some(ZmenaCestyVod::Zabudni))
+}
+
+/// **H413 (kontrola Fable 24. 12., nález 3):** server si zapamätal cestu `pripona_m3u8`, poskytovateľ ju potom zrušil
+/// (`.m3u8` → 404) a súbor posiela priamo (MPEG-TS). Zapamätaná cesta zlyhá → jeden priamy beh hrá → cesta
+/// zabudnutá; ďalší film už ide priamo (žiadna zapamätaná cesta, žiadny pokus navyše). Presne dve adresy na prvý
+/// film (nikdy viac ako jedno spojenie naraz), jedna na druhý; v denníku nič tajné.
+#[test]
+fn h413_zapamatana_cesta_zlyha_priamy_pokus_zabudne() {
+    let subor: Vec<u8> = (0..SEGMENTOV).flat_map(segment_obrazu).collect();
+    let s = server(HashMap::from([(
+        "/movie/tajne_meno/tajne_heslo/1.ts".to_string(),
+        Odpoved::Cele("video/mp2t", subor.clone()),
+    )]));
+    let mut zapamatana = Some(PokusVod::PriponaM3u8);
+    let (b, z) = prehraj_so_zapamatanou(&uloha(adresa(s.port, "movie", "1.ts")), zapamatana);
+    assert_eq!(z, Some(ZmenaCestyVod::Zabudni), "{:?}", b.riadky);
+    let r = &b.riadky;
+    assert_eq!(r[0], "FILM_POKUS pokus=pripona_m3u8 zapamatana=ano hls=ano");
+    assert!(r.iter().any(|x| x.starts_with("FILM_CHYBA") && x.contains("404")), "{r:?}");
+    assert!(r.contains(&"FILM_POKUS pokus=priamo zapamatana=pripona_m3u8 hls=nie".to_string()), "{r:?}");
+    assert_eq!(r.last().unwrap(), "FILM_POKUS pokus=priamo vysledok=hra cesta=pripona_m3u8=zabudnuta");
+    for x in r {
+        bez_tajomstiev(x, s.port);
+    }
+    let mut k = b.kontajner.unwrap_or_else(|e| panic!("priamy beh nehral: {e}"));
+    let i = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).expect("obraz");
+    assert!(obsah(&vsetky(&mut k), i) == obraz_zo_suboru(), "pakety obrazu ako súbor");
+    drop(k);
+    let p = s.poziadavky.lock().unwrap().clone();
+    assert_eq!(p, ["/movie/tajne_meno/tajne_heslo/1.m3u8", "/movie/tajne_meno/tajne_heslo/1.ts"], "{p:?}");
+    assert_eq!(s.najviac_naraz.load(Ordering::SeqCst), 1, "najviac jedno spojenie naraz: {p:?}");
+    // vlákno IPTV cestu zabudne – ďalší film priamo, bez pokusu navyše (vlastný server: u hostiteľa je prvý
+    // prehrávač samostatný proces, ktorého spojenia sa zavrú s ním)
+    if z == Some(ZmenaCestyVod::Zabudni) {
+        zapamatana = None;
+    }
+    let s2 = server(HashMap::from([(
+        "/movie/tajne_meno/tajne_heslo/2.ts".to_string(),
+        Odpoved::Cele("video/mp2t", subor),
+    )]));
+    let (b2, z2) = prehraj_so_zapamatanou(&uloha(adresa(s2.port, "movie", "2.ts")), zapamatana);
+    assert!(b2.kontajner.is_ok(), "{:?}", b2.riadky);
+    assert_eq!((b2.pokus, z2), (None, None));
+    assert!(b2.riadky.iter().all(|x| !x.starts_with("FILM_POKUS")), "{:?}", b2.riadky);
+    let p = s2.poziadavky.lock().unwrap().clone();
+    assert_eq!(p, ["/movie/tajne_meno/tajne_heslo/2.ts"], "{p:?}");
+}
+
+/// **H413:** zapamätaná cesta zlyhá aj priamy beh zlyhá (poskytovateľ nič nepošle) – po dvoch adresách jasná chyba,
+/// žiadny tretí pokus (ani poistka priameho behu), cesta zabudnutá.
+#[test]
+fn h413_zapamatana_aj_priama_zlyhaju_bez_tretieho_pokusu() {
+    let s = server(HashMap::from([(
+        "/series/tajne_meno/tajne_heslo/7.mkv".to_string(),
+        Odpoved::Kusky("text/html", b"Not here".to_vec()),
+    )]));
+    let zaciatok = Instant::now();
+    let (b, z) = prehraj_so_zapamatanou(&uloha(adresa(s.port, "series", "7.mkv")), Some(PokusVod::ObsahHls));
+    assert_eq!(z, Some(ZmenaCestyVod::Zabudni));
+    let Err(e) = &b.kontajner else { panic!("nemalo hrať") };
+    bez_tajomstiev(e, s.port);
+    assert_eq!(b.riadky.last().unwrap(), "FILM_POKUS pokus=priamo vysledok=chyba cesta=obsah_hls=zabudnuta");
+    let p = s.poziadavky.lock().unwrap().clone();
+    assert_eq!(p, ["/series/tajne_meno/tajne_heslo/7.mkv", "/series/tajne_meno/tajne_heslo/7.mkv"], "{p:?}");
+    assert!(
+        zaciatok.elapsed() < Duration::from_secs(5),
+        "spätná cesta bez zdržania: {:?}",
+        zaciatok.elapsed()
+    );
 }
 
 // ------------------------------------------------------------------ H408: zvuk a variant filmu bez servera
