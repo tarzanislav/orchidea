@@ -15,6 +15,7 @@
 pub mod abc;
 pub mod akordy;
 pub mod hra;
+pub mod kalibracia;
 pub mod klavesy;
 pub mod klavir;
 pub mod ladenie;
