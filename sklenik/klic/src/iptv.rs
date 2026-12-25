@@ -61,6 +61,8 @@ const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(2500);
 const HLASENIE_CISLA: std::time::Duration = std::time::Duration::from_millis(2000);
 /// **H171:** ako dlho ostane hlásenie „stanica nedostupná (server odmietol)“ v zozname staníc.
 const HLASENIE_STANICE: std::time::Duration = std::time::Duration::from_secs(4);
+/// **H418:** hlásenie o obsadenom účte IPTV je dlhšie – človek si ho musí stihnúť prečítať.
+const HLASENIE_UCTU: std::time::Duration = std::time::Duration::from_secs(12);
 /// Najviac číslic čísla stanice (po štvrtej sa vyberie hneď).
 const NAJVIAC_CISLIC: u8 = 4;
 /// Najviac výsledkov hľadania VOD (mriežka ich viac neukáže).
@@ -345,6 +347,9 @@ pub enum PrikazIptv {
     Oblubena(usize, bool),
     /// úloha prehrávača pre stanicu; stanica sa stane poslednou
     Prehraj(usize),
+    /// **H418:** stanica (index) sa nespustila – pri zdroji Xtream overiť účet (`user_info`): ak sú všetky spojenia
+    /// obsadené (`active_cons >= max_connections`), [`SpravaIptv::UcetObsadeny`]; vždy riadok `IPTV_UCET` do záznamu
+    OverUcet(usize),
     /// H80: vlastník prepol jazyk zvuku stanice (index) – zapamätať (zapíše sa s ostatným stavom pri odchode)
     JazykZvuku(usize, String),
     /// odchod z IPTV – zapísať stav, ak sa zmenil
@@ -435,6 +440,32 @@ pub enum SpravaIptv {
     UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
+    /// **H418:** stanica (index) sa nespustila a účet Xtream má obsadené všetky spojenia (povolené: `najviac`)
+    UcetObsadeny { stanica: usize, najviac: u32 },
+}
+
+/// **H418:** sú všetky spojenia účtu Xtream obsadené? Vráti povolený počet (`max_connections`), keď `active_cons`
+/// je aspoň toľko; neuvedené alebo 0 (neobmedzene) = `None`.
+pub fn ucet_obsadeny(aktivnych: Option<u32>, najviac: Option<u32>) -> Option<u32> {
+    match (aktivnych, najviac) {
+        (Some(a), Some(n)) if n > 0 && a >= n => Some(n),
+        _ => None,
+    }
+}
+
+/// **H418:** riadok účtu do záznamu – len počty spojení a stav účtu (slovo poskytovateľa, napr. `Active`),
+/// nikdy meno, heslo ani adresa.
+pub fn riadok_uctu(kedy: &str, u: &lyra_iptv::UcetXtream) -> String {
+    let c = |x: Option<u32>| x.map_or("-".to_string(), |v| v.to_string());
+    let stav: String =
+        u.stav.as_deref().unwrap_or("-").chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+    format!(
+        "IPTV_UCET {kedy} spojenia_aktivne={} spojenia_najviac={} stav={} obsadeny={} (H418)",
+        c(u.aktivnych_spojeni),
+        c(u.najviac_spojeni),
+        if stav.is_empty() { "-" } else { &stav },
+        if ucet_obsadeny(u.aktivnych_spojeni, u.najviac_spojeni).is_some() { "ano" } else { "nie" }
+    )
 }
 
 /// Zdroj v správe zdrojov: id, menovka, druh, otvorený teraz – adresa ani heslo nie.
@@ -1548,6 +1579,25 @@ impl VlaknoIptv {
         (self.posli)(SpravaIptv::Zaznam(t));
     }
 
+    /// **H418:** stanica `i` sa nespustila – účet Xtream znova (`player_api.php`, `user_info`): počty spojení do
+    /// záznamu (aj do čiernej skrinky – značka `IPTV_UCET`) a pri obsadenom účte hlásenie na obrazovku. Zdroj M3U
+    /// účet nemá – nič.
+    fn over_ucet(&mut self, i: usize) {
+        let Some(p) = self.zdroj.as_ref().and_then(|z| z.zdroj.prihlasenie()) else { return };
+        let mut k = (self.vytvor)();
+        match k.xtream_ucet(&p) {
+            Ok(u) => {
+                self.zaznam(riadok_uctu("po_chybe_stanice", &u));
+                if let Some(najviac) = ucet_obsadeny(u.aktivnych_spojeni, u.najviac_spojeni) {
+                    (self.posli)(SpravaIptv::UcetObsadeny { stanica: i, najviac });
+                }
+            }
+            Err(e) => {
+                self.zaznam(format!("IPTV_UCET po_chybe_stanice nenacitany ({}) (H418)", druh_chyby(&e)))
+            }
+        }
+    }
+
     fn prikaz(&mut self, p: PrikazIptv) {
         // H105 (nález 7 H103): čakajúce prehratie stanice (zoznam M3U z pamäte karty – adresa príde s obnovou zo
         // siete) platí, len kým vlastník nevybral nič iné: odchod, iná stanica, film VOD alebo iný zdroj ho zrušia
@@ -1625,6 +1675,7 @@ impl VlaknoIptv {
                 self.zaznam(format!("IPTV: stanica {cislo} ({})", if u.hls { "HLS" } else { "prúd" }));
                 (self.posli)(SpravaIptv::Uloha(Box::new(u)));
             }
+            PrikazIptv::OverUcet(i) => self.over_ucet(i),
             PrikazIptv::JazykZvuku(i, j) => {
                 let Some(s) = self.zoznam.as_ref().and_then(|z| z.stanice.get(i)) else { return };
                 let (k, cislo) = (s.kluc.clone(), s.cislo);
@@ -3022,6 +3073,8 @@ pub struct RelaciaIptv {
     cislo_hlasenie: Option<(u32, u8, std::time::Instant)>,
     /// **H171:** hlásenie „stanica nedostupná (server odmietol)“ v paneli čísla zoznamu – do kedy
     hlasenie_stanice: Option<std::time::Instant>,
+    /// **H418:** jazyk posledného hlásenia o stanici – pre hlásenie, ktoré príde neskôr z vlákna (obsadený účet)
+    jazyk_hlaseni: orchidea_tv::texty::Jazyk,
     /// **H171:** jednoznačné číslo stanice sa vyberie hneď, bez [`PAUZA_CISLA`] ([`jednoznacne_cislo`])
     cislo_hned: bool,
     /// **H131 (nález H129 D1):** zdroj (menovka) staníc v Živej TV – obnova toho istého zdroja vymení len údaje
@@ -3067,6 +3120,7 @@ impl RelaciaIptv {
             vod_predcitane: false,
             cislo_hlasenie: None,
             hlasenie_stanice: None,
+            jazyk_hlaseni: orchidea_tv::texty::Jazyk::default(),
             cislo_hned: true,
             zdroj_stanic: None,
             iny_zdroj: false,
@@ -3894,12 +3948,25 @@ impl RelaciaIptv {
         j: orchidea_tv::texty::Jazyk,
         teraz: std::time::Instant,
     ) -> VysledokIptv {
-        let mut v = VysledokIptv::nic();
-        let (Some(&n), Some(meno)) = (self.cisla.get(i), self.mena.get(i)) else { return v };
+        self.jazyk_hlaseni = j;
+        let Some(meno) = self.mena.get(i) else { return VysledokIptv::nic() };
         let text = format!("{meno} – {}", orchidea_tv::texty::text(j, kluc));
+        self.hlasenie_textom(i, text, HLASENIE_STANICE, teraz)
+    }
+
+    /// Hlásenie `text` o stanici `i` v paneli čísla na `trvanie`. Vráti krok (prekresliť).
+    fn hlasenie_textom(
+        &mut self,
+        i: usize,
+        text: String,
+        trvanie: std::time::Duration,
+        teraz: std::time::Instant,
+    ) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        let Some(&n) = self.cisla.get(i) else { return v };
         self.cislo = None;
         self.cislo_hlasenie = None;
-        self.hlasenie_stanice = Some(teraz + HLASENIE_STANICE);
+        self.hlasenie_stanice = Some(teraz + trvanie);
         if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
             && z.udalost(orchidea_tv::iptv::UdalostStanic::Hlasenie(Some((n, text)))).prekresli.is_some()
         {
@@ -3918,6 +3985,7 @@ impl RelaciaIptv {
         teraz: std::time::Instant,
     ) -> Option<orchidea_tv::navigacia::Obdlznik> {
         let (Some(&n), Some(meno)) = (self.cisla.get(i), self.mena.get(i)) else { return None };
+        self.jazyk_hlaseni = j;
         let text = format!("{meno} – {}", orchidea_tv::texty::text(j, "iptv.stanica.spusta"));
         self.cislo = None;
         self.cislo_hlasenie = None;
@@ -4097,6 +4165,20 @@ impl RelaciaIptv {
         let mut v = VysledokIptv::nic();
         match s {
             SpravaIptv::Zaznam(t) => v.zaznam.push(t),
+            // H418: obsadený účet – len kým zoznam ukazuje hlásenie o tej istej stanici (prehrávač nehrá)
+            SpravaIptv::UcetObsadeny { stanica, najviac } => {
+                if !self.hra && self.prehravana == Some(stanica) && self.hlasenie_stanice.is_some() {
+                    let text = orchidea_tv::texty::text_s(
+                        self.jazyk_hlaseni,
+                        "iptv.ucet.obsadeny",
+                        &[("n", &najviac.to_string())],
+                    );
+                    v = self.hlasenie_textom(stanica, text, HLASENIE_UCTU, std::time::Instant::now());
+                    v.zaznam.push(format!(
+                        "IPTV: účet obsadený (povolené {najviac}) – hlásenie v zozname (H418)"
+                    ));
+                }
+            }
             SpravaIptv::BezZdroja => {
                 self.obrazovka =
                     ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(self.stupnica)));
@@ -4367,6 +4449,34 @@ mod testy {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    /// **H418:** obsadený účet = `active_cons >= max_connections` (0 alebo neuvedené = neobmedzene); riadok účtu
+    /// bez mena, hesla a adresy, celý prejde filtrom čiernej skrinky a je dôležitý.
+    #[test]
+    fn h418_obsadeny_ucet() {
+        assert_eq!(ucet_obsadeny(Some(1), Some(1)), Some(1));
+        assert_eq!(ucet_obsadeny(Some(3), Some(2)), Some(2));
+        assert_eq!(ucet_obsadeny(Some(0), Some(1)), None);
+        assert_eq!(ucet_obsadeny(Some(5), Some(0)), None, "0 = neobmedzene");
+        assert_eq!(ucet_obsadeny(None, Some(1)), None);
+        assert_eq!(ucet_obsadeny(Some(1), None), None);
+        let u = orchidea_media::xtream::rozober_ucet(
+            br#"{"user_info":{"username":"tajne_meno","password":"tajne_heslo","auth":1,"status":"Active",
+            "active_cons":"1","max_connections":"1"},"server_info":{"url":"tajny.server.example","port":"8080"}}"#,
+        )
+        .unwrap();
+        let r = riadok_uctu("po_chybe_stanice", &u);
+        assert_eq!(
+            r,
+            "IPTV_UCET po_chybe_stanice spojenia_aktivne=1 spojenia_najviac=1 stav=Active obsadeny=ano (H418)"
+        );
+        assert!(crate::cierna_skrinka::je_dolezity(&r));
+        assert_eq!(crate::cierna_skrinka::cisti(&r), r);
+        for t in [orchidea_tv::texty::Jazyk::Cs, orchidea_tv::texty::Jazyk::Sk, orchidea_tv::texty::Jazyk::En]
+        {
+            assert!(orchidea_tv::texty::text_s(t, "iptv.ucet.obsadeny", &[("n", "2")]).contains('2'));
+        }
+    }
 
     /// **H406:** detail filmu bez prípony (`movie_data` bez `container_extension`) vezme príponu z položky zoznamu;
     /// prípona detailu má prednosť; bez oboch ostane `None` (adresa dostane `mp4`).
@@ -5933,6 +6043,32 @@ mod testy {
         assert!(meno(&r).is_some(), "pred lehotou ostáva");
         assert!(matches!(r.cas_vyprsal(t0 + HLASENIE_STANICE).krok, KrokIptv::Kresli), "hlásenie preč");
         assert_eq!((meno(&r), r.termin()), (None, None));
+        // H418: obsadený účet Xtream – presnejšie hlásenie (12 s), len kým zoznam ukazuje hlásenie o tej istej stanici
+        let predtym = (r.prehravana, r.hra);
+        (r.prehravana, r.hra) = (Some(1), false);
+        let obsadeny = || SpravaIptv::UcetObsadeny { stanica: 1, najviac: 2 };
+        assert!(r.sprava(obsadeny()).zaznam.is_empty(), "bez hlásenia o stanici nič");
+        assert_eq!(meno(&r), None);
+        r.stanica_nedostupna(1, orchidea_tv::texty::Jazyk::Cs, t0);
+        let v = r.sprava(obsadeny());
+        assert!(matches!(v.krok, KrokIptv::Kresli) && v.zaznam[0].contains("účet obsadený"), "{v:?}");
+        assert_eq!(
+            meno(&r).as_deref(),
+            Some(
+                "Účet IPTV se právě používá na jiném zařízení (povoleno: 2). Ukončete sledování jinde a zkuste znovu."
+            )
+        );
+        let koniec = r.termin().expect("termín hlásenia účtu");
+        assert!(koniec >= t0 + HLASENIE_UCTU);
+        assert!(matches!(r.cas_vyprsal(koniec).krok, KrokIptv::Kresli));
+        // iná stanica medzitým – staré hlásenie účtu sa neukáže
+        r.stanica_nedostupna(1, orchidea_tv::texty::Jazyk::Sk, t0);
+        r.prehravana = Some(2);
+        assert!(r.sprava(obsadeny()).zaznam.is_empty());
+        assert_eq!(meno(&r).as_deref(), Some("S1 – Stanica teraz nevysiela"));
+        let koniec = r.termin().unwrap();
+        r.cas_vyprsal(koniec);
+        (r.prehravana, r.hra) = predtym;
         // H120: OK počas písania čísla = stanica hneď; číslo hrajúcej stanice ju nespúšťa znova
         r.cislica(2, t0);
         assert!(r.pise_cislo());

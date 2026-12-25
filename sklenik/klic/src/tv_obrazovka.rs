@@ -4467,10 +4467,13 @@ fn prehraj_prud(
             if obraz_radia.is_some() { " (zoznam ostal na obrazovke)" } else { "" }
         );
         let _ = r.stanica_nedostupna(i, v.jazyk, std::time::Instant::now());
+        // H418: obsadený účet Xtream (iné zariadenie)? Vlákno overí účet a prípadne pošle presnejšie hlásenie
+        let _ = vlakno.send(crate::iptv::PrikazIptv::OverUcet(i));
     } else if let (true, Some(i)) = (bez_obrazovky, r.prehravana) {
         // H205 D1: prehrávač obrazovku nedostal (stanica sa nespustila) – hlásenie, nie ticho
         println!("TV IPTV: stanica sa nespustila – prehrávač nedostal obrazovku, hlásenie v zozname");
         let _ = r.hlasenie_o_stanici(i, "iptv.stanica.nespustila", v.jazyk, std::time::Instant::now());
+        let _ = vlakno.send(crate::iptv::PrikazIptv::OverUcet(i));
     }
     (koniec_vstupu, obraz_radia)
 }

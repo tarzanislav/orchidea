@@ -472,7 +472,8 @@ impl std::fmt::Display for ChybaPrekladu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ChybaPrekladu::ZleMeno(m) => write!(f, "neplatné meno „{m}“"),
-            ChybaPrekladu::Neexistuje(m) => write!(f, "meno {m} neexistuje alebo nemá adresu"),
+            // H418: meno v úvodzovkách – filter súkromia čiernej skrinky ho skryje celé
+            ChybaPrekladu::Neexistuje(m) => write!(f, "meno „{m}“ neexistuje alebo nemá adresu"),
             ChybaPrekladu::BezServera => write!(f, "nie je známy server DNS"),
             ChybaPrekladu::Zlyhanie(e) => write!(f, "preklad zlyhal: {e}"),
         }

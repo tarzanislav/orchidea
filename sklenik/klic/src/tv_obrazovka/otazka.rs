@@ -332,19 +332,25 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
         "oprava_karty" => {
             let oddiel = o.cislo("oddiel").unwrap_or(2);
             let zasahov = o.cislo("zasahov").unwrap_or(1).max(1);
+            // H418 (audit Fable): nosič podľa poľa `nosic` (karta, USB kľúč) – inak neutrálne „úložisko“
+            let n = TextyNosica::podla(o.pole("nosic"));
             Obsah {
-                nadpis: t(
-                    j,
-                    "Opraviť chyby na karte?",
-                    "Opravit chyby na kartě?",
-                    "Repair errors on the card?",
-                ),
+                nadpis: t(j, n.nadpis[0], n.nadpis[1], n.nadpis[2]),
                 odseky: vec![
                     t(
                         j,
-                        "Kontrola pri štarte našla chyby v zozname súborov dátovej časti karty (",
-                        "Kontrola při startu našla chyby v seznamu souborů datové části karty (",
-                        "The start-up check found errors in the file list of the card's data part (",
+                        &format!(
+                            "Kontrola pri štarte našla chyby v zozname súborov dátovej časti {} (",
+                            n.genitiv[0]
+                        ),
+                        &format!(
+                            "Kontrola při startu našla chyby v seznamu souborů datové části {} (",
+                            n.genitiv[1]
+                        ),
+                        &format!(
+                            "The start-up check found errors in the file list of {} data part (",
+                            n.genitiv[2]
+                        ),
                     ) + &t(
                         j,
                         &format!("{oddiel}. oddiel, počet opráv: {zasahov})."),
@@ -353,19 +359,17 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
                     ),
                     t(
                         j,
-                        "Krabička ich vie opatrne opraviť. Obsah súborov nemení a systémovú časť karty neopravuje.",
-                        "Krabička je umí opatrně opravit. Obsah souborů nemění a systémovou část karty neopravuje.",
+                        &format!(
+                            "Krabička ich vie opatrne opraviť. Obsah súborov nemení a systémovú časť {} neopravuje.",
+                            n.genitiv[0]
+                        ),
+                        &format!(
+                            "Krabička je umí opatrně opravit. Obsah souborů nemění a systémovou část {} neopravuje.",
+                            n.genitiv[1]
+                        ),
                         "The box can repair them carefully. File contents stay and the system part is not touched.",
                     ),
-                    t(
-                        j,
-                        "Bez opravy bude krabička fungovať ďalej. Chyby na zdravej karte nevznikajú samy – \
-                         zvážte novú kartu.",
-                        "Bez opravy bude krabička fungovat dál. Chyby na zdravé kartě nevznikají samy – \
-                         zvažte novou kartu.",
-                        "Without the repair the box keeps working. A healthy card does not get such errors by \
-                         itself – consider a new card.",
-                    ),
+                    t(j, n.rada[0], n.rada[1], n.rada[2]),
                 ],
                 tlacidla: vec![
                     tlacidlo("nie", "Neopravovať", "Neopravovat", "Don't repair"),
@@ -380,6 +384,66 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
     };
     x.odseky.retain(|o| !o.is_empty());
     Some(x)
+}
+
+/// **H418:** texty otázky opravy podľa nosiča (sk, cs, en) – karta, USB kľúč, alebo neutrálne úložisko.
+struct TextyNosica {
+    nadpis: [&'static str; 3],
+    /// „dátovej časti karty“ – druhý pád (v angličtine privlastňovací tvar)
+    genitiv: [&'static str; 3],
+    /// posledný odsek: chyby na zdravom nosiči nevznikajú samy
+    rada: [&'static str; 3],
+}
+
+impl TextyNosica {
+    fn podla(nosic: Option<&str>) -> TextyNosica {
+        match nosic {
+            Some("karta") => TextyNosica {
+                nadpis: ["Opraviť chyby na karte?", "Opravit chyby na kartě?", "Repair errors on the card?"],
+                genitiv: ["karty", "karty", "the card's"],
+                rada: [
+                    "Bez opravy bude krabička fungovať ďalej. Chyby na zdravej karte nevznikajú samy – zvážte novú \
+                     kartu.",
+                    "Bez opravy bude krabička fungovat dál. Chyby na zdravé kartě nevznikají samy – zvažte novou \
+                     kartu.",
+                    "Without the repair the box keeps working. A healthy card does not get such errors by itself – \
+                     consider a new card.",
+                ],
+            },
+            Some("kluc") => TextyNosica {
+                nadpis: [
+                    "Opraviť chyby na USB kľúči?",
+                    "Opravit chyby na USB klíči?",
+                    "Repair errors on the USB stick?",
+                ],
+                genitiv: ["USB kľúča", "USB klíče", "the USB stick's"],
+                rada: [
+                    "Bez opravy bude krabička fungovať ďalej. Chyby na zdravom USB kľúči nevznikajú samy – zvážte \
+                     nový kľúč.",
+                    "Bez opravy bude krabička fungovat dál. Chyby na zdravém USB klíči nevznikají samy – zvažte \
+                     nový klíč.",
+                    "Without the repair the box keeps working. A healthy USB stick does not get such errors by \
+                     itself – consider a new stick.",
+                ],
+            },
+            _ => TextyNosica {
+                nadpis: [
+                    "Opraviť chyby na úložisku?",
+                    "Opravit chyby na úložišti?",
+                    "Repair errors on the storage?",
+                ],
+                genitiv: ["úložiska", "úložiště", "the storage's"],
+                rada: [
+                    "Bez opravy bude krabička fungovať ďalej. Chyby na zdravom úložisku nevznikajú samy – zvážte \
+                     jeho výmenu.",
+                    "Bez opravy bude krabička fungovat dál. Chyby na zdravém úložišti nevznikají samy – zvažte \
+                     jeho výměnu.",
+                    "Without the repair the box keeps working. Healthy storage does not get such errors by itself – \
+                     consider replacing it.",
+                ],
+            },
+        }
+    }
 }
 
 fn vysledok(o: &PrijataOtazka, j: Jazyk, model: &str) -> Obsah {
@@ -817,15 +881,38 @@ mod skusky {
     /// `kontrola_karty::OtazkaOpravy`, a predvolené je „Neopravovať“ (zápis na kartu nie je predvolená voľba).
     #[test]
     fn h322_otazka_opravy_karty() {
-        let q = OtazkaKlica::nova(1_000_000_000, "oprava_karty").s("oddiel", 2).s("zasahov", 7);
-        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
-            let x = obsah(&prijata(q.clone()), j).unwrap();
-            assert!(!x.nadpis.is_empty() && x.odseky.len() == 3 && x.odseky.iter().all(|o| !o.is_empty()));
-            assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["nie", "opravit"]);
-            assert_eq!(x.zamerane, 0);
-            assert_eq!(x.priebeh, None);
-            assert!(x.odseky[0].contains('2') && x.odseky[0].contains('7'), "{:?}", x.odseky);
+        for nosic in [None, Some("karta"), Some("kluc")] {
+            let mut q = OtazkaKlica::nova(1_000_000_000, "oprava_karty").s("oddiel", 2).s("zasahov", 7);
+            if let Some(n) = nosic {
+                q = q.s("nosic", n);
+            }
+            for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+                let x = obsah(&prijata(q.clone()), j).unwrap();
+                assert!(
+                    !x.nadpis.is_empty() && x.odseky.len() == 3 && x.odseky.iter().all(|o| !o.is_empty())
+                );
+                assert_eq!(x.tlacidla.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["nie", "opravit"]);
+                assert_eq!(x.zamerane, 0);
+                assert_eq!(x.priebeh, None);
+                assert!(x.odseky[0].contains('2') && x.odseky[0].contains('7'), "{:?}", x.odseky);
+            }
         }
+        // H418: USB kľúč nie je „karta“; bez nosiča neutrálne
+        let s_nosicom = |n: Option<&str>, j| {
+            let mut q = OtazkaKlica::nova(1_000_000_000, "oprava_karty").s("oddiel", 2).s("zasahov", 1);
+            if let Some(n) = n {
+                q = q.s("nosic", n);
+            }
+            let x = obsah(&prijata(q), j).unwrap();
+            format!("{} {}", x.nadpis, x.odseky.join(" "))
+        };
+        let kluc_cs = s_nosicom(Some("kluc"), Jazyk::Cs);
+        assert!(kluc_cs.starts_with("Opravit chyby na USB klíči?") && !kluc_cs.contains("kart"), "{kluc_cs}");
+        let kluc_sk = s_nosicom(Some("kluc"), Jazyk::Sk);
+        assert!(kluc_sk.contains("USB kľúča") && !kluc_sk.contains("kart"), "{kluc_sk}");
+        assert!(s_nosicom(Some("karta"), Jazyk::Cs).starts_with("Opravit chyby na kartě?"));
+        let nic = s_nosicom(None, Jazyk::Cs);
+        assert!(nic.starts_with("Opravit chyby na úložišti?") && !nic.contains("kart"), "{nic}");
         #[cfg(target_os = "linux")]
         assert_eq!(
             (crate::kontrola_karty::DRUH_OTAZKY, crate::kontrola_karty::VOLBA_OPRAVIT),

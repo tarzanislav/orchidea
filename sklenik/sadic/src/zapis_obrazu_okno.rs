@@ -279,6 +279,7 @@ const CB_ADDSTRING: u32 = 0x143;
 const CB_GETCURSEL: u32 = 0x147;
 const CB_RESETCONTENT: u32 = 0x14B;
 const CB_SETCURSEL: u32 = 0x14E;
+const CBN_SELCHANGE: usize = 1;
 const PBM_SETPOS: u32 = 0x402;
 const PBM_SETRANGE32: u32 = 0x406;
 const PBM_SETSTATE: u32 = 0x410;
@@ -349,6 +350,12 @@ struct Stav {
     obraz: Option<PathBuf>,
     rozbor: Option<Result<zo::Obraz, zo::ChybaObrazu>>,
     disky: Vec<InfoDisku>,
+    /// **H418:** písmená jednotiek podľa čísla disku (popis v zozname a v potvrdení).
+    pismena: std::collections::BTreeMap<u32, Vec<char>>,
+    /// **H418:** disk, ktorý človek v zozname sám vybral (po obnovení zoznamu ostane, len ak je to ten istý disk).
+    vybral_clovek: Option<InfoDisku>,
+    /// **H418:** prečo sa nič neponúka (systémový disk sa nedá zistiť) – kľúč textu.
+    chyba_diskov: Option<&'static str>,
     pracuje: bool,
     /// Na obrazovke je výsledok zápisu – po opätovnom rozpoznaní kľúča Windowsom ostane čitateľný.
     vysledok: bool,
@@ -456,32 +463,40 @@ fn stav_pripravy(s: &Stav) {
     let j = s.jazyk;
     if !matches!(s.rozbor, Some(Ok(_))) {
         stav(s, t(j, "zapis.stav.vyberte_obraz"), FARBA_RADA);
+    } else if let Some(k) = s.chyba_diskov {
+        stav(s, t(j, k), FARBA_CHYBA);
     } else if s.disky.is_empty() {
         stav(s, t(j, "zapis.stav.vlozte"), FARBA_RADA);
+    } else if vybrany_disk(s).is_none() {
+        stav(s, t(j, "zapis.stav.vyberte_kluc"), FARBA_RADA);
     } else {
         stav(s, t(j, "zapis.stav.pripravene"), FARBA_BEZNA);
     }
 }
 
+/// **H418:** zoznam diskov podľa [`zo::ponuka`]: poistky Zapisovača a navyše žiadny veľký pevný USB disk; ak sa
+/// systémový disk nedá zistiť, nič; pri viacerých diskoch nič predvybraté (vyberie človek); písmená jednotiek.
 fn nacitaj_disky(s: &mut Stav) {
     let zoznam = prvok(s.hwnd, ID_KLUC);
-    let predtym = vybrany_disk(s).map(|d| d.cislo);
-    // poistky Zapisovača a navyše žiadny veľký pevný USB disk (zálohovací disk človeka)
-    s.disky = platforma::povolene_disky(s.dovol_virtualny)
-        .into_iter()
-        .filter(|d| zo::posud_kluca(d, s.dovol_virtualny).is_ok())
-        .collect();
+    let zisteny = crate::windows::systemovy_disk_zisteny();
+    let p = zo::ponuka(crate::windows::disky(), zisteny, s.dovol_virtualny, s.vybral_clovek.as_ref());
+    s.pismena = if p.disky.is_empty() { Default::default() } else { crate::windows::pismena_diskov() };
+    s.disky = p.disky;
+    s.chyba_diskov = p.chyba;
+    if p.vyber.is_none() {
+        // výber človeka už neplatí (disk vytiahnutý alebo vymenený)
+        s.vybral_clovek = None;
+    }
     // SAFETY: zoznam je náš prvok; reťazce žijú počas volania.
     unsafe {
         SendMessageW(zoznam, CB_RESETCONTENT, 0, 0);
         for d in &s.disky {
-            let t = w(&zo::popis_disku(s.jazyk, d));
+            let pismena = s.pismena.get(&d.cislo).map_or(&[][..], Vec::as_slice);
+            let t = w(&zo::riadok_zoznamu(s.jazyk, d, pismena));
             SendMessageW(zoznam, CB_ADDSTRING, 0, t.as_ptr() as isize);
         }
-        if !s.disky.is_empty() {
-            let vyber = s.disky.iter().position(|d| Some(d.cislo) == predtym).unwrap_or(0);
-            SendMessageW(zoznam, CB_SETCURSEL, vyber, 0);
-        }
+        // -1 = nič vybraté
+        SendMessageW(zoznam, CB_SETCURSEL, p.vyber.unwrap_or(usize::MAX), 0);
     }
     if !s.pracuje && !s.vysledok {
         stav_pripravy(s);
@@ -682,7 +697,15 @@ fn klik_zapis(hwnd: Hwnd) {
         (Some(_), Some(Err(e))) => Err(zo::popis_obrazu(j, &Err(*e))),
         (Some(p), Some(Ok(_))) => match vybrany_disk(s) {
             Some(d) => Ok((p.display().to_string(), d, s.dovol_virtualny, s.zrus.clone())),
-            None => Err(t(j, "zapis.chyba.ziadny_kluc").to_string()),
+            None => Err(t(
+                j,
+                match s.chyba_diskov {
+                    Some(k) => k,
+                    None if s.disky.is_empty() => "zapis.chyba.ziadny_kluc",
+                    None => "zapis.chyba.vyberte_kluc",
+                },
+            )
+            .to_string()),
         },
     });
     let Some(priprava) = priprava else { return };
@@ -915,6 +938,15 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     });
                 }
                 (ID_ZAPIS, 0) => klik_zapis(hwnd),
+                // H418: človek vybral disk v zozname – zapamätá sa (obnovenie zoznamu ho nezmení)
+                (ID_KLUC, CBN_SELCHANGE) => {
+                    s_stavom(|s| {
+                        s.vybral_clovek = vybrany_disk(s);
+                        if !s.pracuje && !s.vysledok {
+                            stav_pripravy(s);
+                        }
+                    });
+                }
                 _ => {}
             }
             0
@@ -969,8 +1001,11 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
         WM_POTVRD => {
             // SAFETY: lp ukazuje na InfoDisku vo vlákne zápisu, ktoré čaká na odpoveď (SendMessageW je synchrónne).
             let d = unsafe { &*(lp as *const InfoDisku) };
-            let (j, skuska) = s_stavom(|s| (s.jazyk, s.skuska.is_some())).unwrap_or((Jazyk::En, false));
-            let text = zo::potvrdenie(j, d);
+            let (j, skuska, pismena) = s_stavom(|s| {
+                (s.jazyk, s.skuska.is_some(), s.pismena.get(&d.cislo).cloned().unwrap_or_default())
+            })
+            .unwrap_or((Jazyk::En, false, Vec::new()));
+            let text = zo::potvrdenie(j, d, &pismena);
             if skuska {
                 println!("okno: potvrdenie – {}", text.replace('\n', " "));
                 return 1;
@@ -1134,6 +1169,9 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 obraz: None,
                 rozbor: None,
                 disky: Vec::new(),
+                pismena: Default::default(),
+                vybral_clovek: None,
+                chyba_diskov: None,
                 pracuje: false,
                 vysledok: false,
                 zrus: Arc::new(AtomicBool::new(false)),
