@@ -114,7 +114,9 @@ fn miesto_usb(zariadenie: &str) -> Option<(u64, u64)> {
     let _ = std::fs::create_dir_all(BOD_USB);
     for typ in ["vfat", "exfat", "ntfs3", "ext4"] {
         let priznaky = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC;
-        if sys::pripoj(zariadenie, BOD_USB, typ, priznaky).is_ok() {
+        // H432 (vedľajší nález): cudzí ext4 len na čítanie s `noload` – jadro inak môže prehrať žurnál a zapísať na disk (H327).
+        let volby = if typ == "ext4" { super::VOLBY_EXT4_CITANIE } else { "" };
+        if sys::pripoj_s_volbami(zariadenie, BOD_USB, typ, priznaky, volby).is_ok() {
             let r = sys::velkost_a_volne(BOD_USB).ok();
             let _ = sys::odpoj(BOD_USB);
             return r;
