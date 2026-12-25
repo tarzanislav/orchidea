@@ -1894,7 +1894,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
 pub fn text(j: Jazyk, kluc: &str) -> &'static str {
     // H424: texty aplikácie LÝRA – Moje médiá sú vo vlastnom súbore (`lyra/texty.rs`)
-    match KATALOG.iter().chain(crate::lyra::texty::KATALOG).find(|(k, ..)| *k == kluc) {
+    // H436: texty hier sú vo vlastnom súbore (`hry/texty.rs`)
+    match KATALOG
+        .iter()
+        .chain(crate::lyra::texty::KATALOG)
+        .chain(crate::hry::texty::KATALOG)
+        .find(|(k, ..)| *k == kluc)
+    {
         Some((_, cs, sk, en)) => match j {
             Jazyk::Cs => cs,
             Jazyk::Sk => sk,

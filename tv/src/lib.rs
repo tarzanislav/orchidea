@@ -20,6 +20,7 @@ pub mod domov;
 pub mod doplnky;
 /// H429: Poslať fotky z telefónu do Albumu (fotorámik) – kód QR a jednorazový kód v domácej sieti.
 pub mod fotky_z_telefonu;
+pub mod hry;
 pub mod ikony_pocasia;
 pub mod iptv;
 pub mod klavesnica;
