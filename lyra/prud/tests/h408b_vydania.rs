@@ -731,3 +731,640 @@ fn fable_dovod_povie_co_server_poslal() {
     );
     assert!(volba.neotvorene().unwrap().0.contains("druh=html"));
 }
+
+/// **A Fable 206 – HE-AAC vo fMP4 sa naozaj dekóduje** (X96 25. 12.: `FILM_VARIANT … kodeky=avc1.640028,mp4a.40.5,
+/// ec-3`): zvukové vydanie fMP4 so skutočnými blokmi HE-AAC (jadro AAC-LC 24 kHz, výplňový prvok s údajmi SBR;
+/// `orchidea_aac_dekoder::skusobne`) a `esds` s výslovnou signalizáciou SBR (typ objektu 5 = `mp4a.40.5`) aj PS (29 =
+/// `mp4a.40.29`) prejde cestou prehrávača filmu a **každý paket** dá 2048 vzoriek na 48 kHz v dvoch kanáloch – bez
+/// ohľadu na to, či záznam vzorky hlási výstup (48 kHz, 2 kanály) alebo jadro (24 kHz, 1 kanál). Ostatné skúšky tohto
+/// súboru pakety zvuku len počítajú (obsah nie je zvuk); rozhodca s FFmpeg skutočný kodér HE-AAC nemá.
+#[test]
+fn fable_he_aac_vo_fmp4_sa_dekoduje() {
+    use orchidea_media::prehravanie::vystup_zvuku;
+    use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+    use orchidea_media::{BlokZvuku, RozlozenieKanalov, VolbyZvuku};
+    let tv = SchopnostiHdmi {
+        formaty: vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le],
+        max_kanalov: 2,
+        frekvencie: vec![44_100, 48_000],
+        max_bitov: 24,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    };
+    // (PS, kanály a frekvencia záznamu vzorky)
+    for (ps, kanalov, frekvencia) in
+        [(false, 2u16, 48_000u32), (false, 1, 24_000), (true, 2, 48_000), (true, 1, 24_000)]
+    {
+        let (blok, k) = orchidea_aac_dekoder::skusobne::blok_he(ps, Some(6));
+        let asc = k.na_asc();
+        // výslovná signalizácia: typ objektu 5 (SBR) alebo 29 (PS) v prvých 5 bitoch
+        assert_eq!(asc[0] >> 3, if ps { 29 } else { 5 });
+        let (_, deti) = mp4a(&asc);
+        // deti záznamu `mp4a` z pomocníka (esds) so záznamom vzorky s inými kanálmi a frekvenciou
+        let esds = deti[28..].to_vec();
+        let (init, segmenty) =
+            fmp4_zvuk(mp4::zvuk(b"mp4a", kanalov, 16, frekvencia, &esds), 2048, 24, &|_| blok.clone());
+        let mut s = Arc::into_inner(film(true, Tvar::Fmp4HeAac)).unwrap();
+        for jazyk in ["cs", "en"] {
+            s.subory.insert(format!("{ZAKLAD}{jazyk}/init.mp4"), init.clone());
+            for (i, seg) in segmenty.iter().enumerate() {
+                s.subory.insert(format!("{ZAKLAD}{jazyk}/s{i}.m4s"), seg.clone());
+            }
+        }
+        let volby = VolbyHls { film: Some(hranice()), zivy_bez_konca: false, ..VolbyHls::default() };
+        let mut kont = hls::otvor(Arc::new(s), &format!("{ZAKLAD}7.m3u8"), volby).unwrap();
+        let stopy = kont.stopy().to_vec();
+        let i = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("zvuková stopa");
+        assert_eq!(stopy[i].kodek, Kodek::Aac);
+        let (prevodnik, dekoder) = vystup_zvuku(&stopy[i], &tv, VolbyZvuku::default(), None).unwrap();
+        let mut dekoder = dekoder.expect("vlastný dekodér (nie priechod)");
+        let pripad = (ps, kanalov, frekvencia);
+        assert_eq!((dekoder.parametre().frekvencia, dekoder.parametre().kanalov), (48_000, 2), "{pripad:?}");
+        let n = prevodnik.nastavenie();
+        assert_eq!((n.frekvencia, n.kanalov), (48_000, 2), "{pripad:?}: výstup HDMI");
+        let mut blok_pcm = BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO);
+        let (mut paketov, mut ramcov) = (0, 0);
+        while let Some(p) = kont.dalsi_paket().unwrap() {
+            if p.stopa == i {
+                dekoder
+                    .dekoduj(&p, &mut blok_pcm)
+                    .unwrap_or_else(|e| panic!("{pripad:?} paket {paketov}: {e}"));
+                assert_eq!((blok_pcm.ramcov, blok_pcm.kanalov(), blok_pcm.frekvencia), (2048, 2, 48_000));
+                paketov += 1;
+                ramcov += blok_pcm.ramcov;
+            }
+        }
+        assert_eq!((paketov, ramcov), (24 * SEGMENTOV, 24 * SEGMENTOV * 2048), "{pripad:?}");
+    }
+}
+
+// ------------------------------------------------------------------ H446, A Fable 206 (25. 12. 2026)
+
+/// **H446, A Fable 206 – server odpovedá 206 Partial Content aj na `GET` bez poľa `Range`** (X96 25. 12., obraz
+/// 87a2479: `HLS: zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal 206` pri všetkých štyroch
+/// vydaniach, film hral bez zvuku). Skutočný klient HTTP ([`lyra_prud::KlientHttp`]) proti skúšobnému serveru na
+/// `127.0.0.1` (trvalé spojenia HTTP/1.1), film tou istou cestou ako prehrávač filmu bez servera.
+///
+/// WebAssembly (WASI) nemá sokety ani vlákna – skúšky len mimo neho.
+#[cfg(not(target_family = "wasm"))]
+mod h446 {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use lyra_prud::KlientHttp;
+    use lyra_prud::http::pocty_206;
+
+    /// Odpoveď skúšobného servera: stav, polia navyše (riadky s `\r\n`, bez `Content-Length`) a telo.
+    type Odpoved = (u16, String, Vec<u8>);
+    /// Pole `Range` požiadavky: prvý bajt a posledný (`None` = po koniec).
+    type Rozsah = Option<(usize, Option<usize>)>;
+    type Obsluha = dyn Fn(&str, Rozsah) -> Odpoved + Send + Sync;
+    type Poziadavky = Arc<Mutex<Vec<(String, Rozsah)>>>;
+
+    /// Spojenia TCP, ktoré skúšobné servery tohto vlákna doteraz prijali (každá skúška má svoje vlákno).
+    fn spojeni(port: u16) -> usize {
+        SPOJENI.lock().unwrap().get(&port).copied().unwrap_or(0)
+    }
+
+    static SPOJENI: Mutex<std::collections::BTreeMap<u16, usize>> =
+        Mutex::new(std::collections::BTreeMap::new());
+
+    /// Server HTTP/1.1 s trvalými spojeniami: `obsluha(cesta, range)` dá odpoveď (s poľom `Transfer-Encoding:
+    /// chunked` ide telo po kúskoch, inak s `Content-Length`). Vráti port a záznam požiadaviek.
+    fn server(obsluha: Arc<Obsluha>) -> (u16, Poziadavky) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let poziadavky: Poziadavky = Arc::default();
+        let p2 = poziadavky.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                *SPOJENI.lock().unwrap().entry(port).or_default() += 1;
+                let (o, p) = (obsluha.clone(), p2.clone());
+                std::thread::spawn(move || {
+                    let _ = s.set_nodelay(true);
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    loop {
+                        let (mut prvy, mut rozsah) = (String::new(), None);
+                        if r.read_line(&mut prvy).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if h.trim_end().is_empty() {
+                                break;
+                            }
+                            if let Some(v) = h.trim_end().to_ascii_lowercase().strip_prefix("range: bytes=") {
+                                let (a, b) = v.split_once('-').unwrap();
+                                rozsah = Some((a.parse().unwrap(), b.parse().ok()));
+                            }
+                        }
+                        let cesta = prvy.split(' ').nth(1).unwrap_or("/").to_string();
+                        p.lock().unwrap().push((cesta.clone(), rozsah));
+                        let (stav, polia, telo) = o(&cesta, rozsah);
+                        let v = if polia.contains("Transfer-Encoding: chunked") {
+                            // dva kúsky a záverečný kúsok dĺžky 0 (RFC 9112 §7.1)
+                            let (a, b) = telo.split_at(telo.len() / 2);
+                            let mut v = format!("HTTP/1.1 {stav} Stav\r\n{polia}\r\n").into_bytes();
+                            for kus in [a, b].into_iter().filter(|k| !k.is_empty()) {
+                                v.extend(format!("{:x}\r\n", kus.len()).into_bytes());
+                                v.extend_from_slice(kus);
+                                v.extend(b"\r\n");
+                            }
+                            v.extend(b"0\r\n\r\n");
+                            v
+                        } else {
+                            let mut v = format!(
+                                "HTTP/1.1 {stav} Stav\r\n{polia}Content-Length: {}\r\n\r\n",
+                                telo.len()
+                            )
+                            .into_bytes();
+                            v.extend(telo);
+                            v
+                        };
+                        if s.write_all(&v).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, poziadavky)
+    }
+
+    fn klient() -> Arc<dyn Stahovac> {
+        Arc::new(KlientHttp::novy(None).s_prekladom(Box::new(|_| Ok(vec!["127.0.0.1".parse().unwrap()]))))
+    }
+
+    /// Ako server odpovie na `GET` bez poľa `Range`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ako {
+        /// 200 OK
+        Ok,
+        /// 206, `Content-Range: bytes 0-(n−1)/n`, celé telo
+        Cele,
+        /// 206 bez `Content-Range`, celé telo
+        BezPola,
+        /// 206, `Content-Range: bytes 0-(n−1)/*`
+        Hviezda,
+        /// 206, jednotka veľkým písmenom (`Bytes`) – mená jednotiek veľkosť písmen nerozlišujú (RFC 9110 §14.1)
+        Velke,
+        /// 206, úsek „odinakiaľ“ (`bytes 1000-(999+n)/(2000+n)`) s celým telom – server skladá odpoveď z väčšieho
+        /// súboru a hlási jeho rozsah
+        Od,
+        /// 206, len prvých `k` bajtov (`bytes 0-(k−1)/n`); aj na požiadavku s `Range` najviac `k` bajtov
+        Cast(usize),
+    }
+
+    /// Odpoveď servera na súbor `d` podľa [`Ako`] a poľa `Range` požiadavky.
+    fn odpoved(d: &[u8], ako: Ako, rozsah: Rozsah) -> Odpoved {
+        let n = d.len();
+        let strop = match ako {
+            Ako::Cast(k) => k,
+            _ => usize::MAX,
+        };
+        match (rozsah, ako) {
+            (Some((od, _)), _) if od >= n => (416, format!("Content-Range: bytes */{n}\r\n"), Vec::new()),
+            (Some((od, po)), _) => {
+                let po = po.unwrap_or(n - 1).min(n - 1).min(od.saturating_add(strop - 1));
+                (206, format!("Content-Range: bytes {od}-{po}/{n}\r\n"), d[od..=po].to_vec())
+            }
+            (None, Ako::Ok) => (200, String::new(), d.to_vec()),
+            (None, Ako::Cele) => (206, format!("Content-Range: bytes 0-{}/{n}\r\n", n - 1), d.to_vec()),
+            (None, Ako::BezPola) => (206, String::new(), d.to_vec()),
+            (None, Ako::Hviezda) => (206, format!("Content-Range: bytes 0-{}/*\r\n", n - 1), d.to_vec()),
+            (None, Ako::Velke) => (206, format!("Content-Range: Bytes 0-{}/{n}\r\n", n - 1), d.to_vec()),
+            (None, Ako::Od) => {
+                (206, format!("Content-Range: bytes 1000-{}/{}\r\n", 999 + n, 2000 + n), d.to_vec())
+            }
+            (None, Ako::Cast(k)) => {
+                let k = k.min(n);
+                (206, format!("Content-Range: bytes 0-{}/{n}\r\n", k - 1), d[..k].to_vec())
+            }
+        }
+    }
+
+    /// Ktorým súborom filmu platí [`Ako`].
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Komu {
+        /// inicializácia a segmenty zvukových vydaní (ako server z čiernej skrinky: obraz hral)
+        Zvuk,
+        /// všetko – zoznamy, obraz aj zvuk
+        Vsetko,
+    }
+
+    /// Film ([`film`]) na skúšobnom serveri; vráti adresu hlavného zoznamu a záznam požiadaviek.
+    fn film_na_serveri(obraz_fmp4: bool, tvar: Tvar, ako: Ako, komu: Komu) -> (String, Poziadavky) {
+        let subory = Arc::into_inner(film(obraz_fmp4, tvar)).unwrap().subory;
+        let (port, poziadavky) = server(Arc::new(move |cesta: &str, rozsah: Rozsah| {
+            let Some(d) = subory.get(&format!("http://iptv.test{cesta}")) else {
+                return (404, String::new(), Vec::new());
+            };
+            let zvuk = (cesta.contains("/cs/") || cesta.contains("/en/")) && !cesta.ends_with(".m3u8");
+            let plati = komu == Komu::Vsetko || zvuk;
+            odpoved(d, if plati { ako } else { Ako::Ok }, rozsah)
+        }));
+        (format!("http://iptv.test:{port}/movie/meno/heslo/7.m3u8"), poziadavky)
+    }
+
+    /// Čo film dal: zvukové stopy (kodek, jazyk), pakety zvuku a obrazu (dĺžky a súčet bajtov), riadky záznamu.
+    #[derive(Debug, PartialEq)]
+    struct Prehrany {
+        zvuk: Vec<(Kodek, Option<String>)>,
+        paketov_zvuku: usize,
+        paketov_obrazu: usize,
+        /// odtlačok paketov (stopa, čas, dĺžka, súčet bajtov) – ten istý film musí dať ten istý
+        odtlacok: u64,
+    }
+
+    /// Prehrá film ako prehrávač filmu bez servera ([`VolbyHls::film`]) – celý, všetky pakety.
+    fn prehraj_film(s: Arc<dyn Stahovac>, adresa: &str) -> (Prehrany, Vec<String>, Arc<VolbaZvuku>) {
+        let volba = VolbaZvuku::s_poradim(None, &["cs".to_string(), "povodny".to_string()]);
+        let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+        let r = riadky.clone();
+        let volby = VolbyHls {
+            hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+            volba_zvuku: Some(volba.clone()),
+            film: Some(hranice()),
+            zivy_bez_konca: false,
+            ..VolbyHls::default()
+        };
+        let mut k = hls::otvor(s, adresa, volby).unwrap();
+        let stopy = k.stopy().to_vec();
+        let mut p = Prehrany {
+            zvuk: stopy
+                .iter()
+                .filter(|t| t.druh == DruhStopy::Zvuk)
+                .map(|t| (t.kodek.clone(), t.jazyk.clone()))
+                .collect(),
+            paketov_zvuku: 0,
+            paketov_obrazu: 0,
+            odtlacok: 0,
+        };
+        while let Some(x) = k.dalsi_paket().unwrap() {
+            match stopy[x.stopa].druh {
+                DruhStopy::Zvuk => p.paketov_zvuku += 1,
+                DruhStopy::Video => p.paketov_obrazu += 1,
+                _ => {}
+            }
+            let sucet: u64 = x.data.iter().map(|&b| u64::from(b)).sum();
+            for c in [x.stopa as u64, x.pts.unwrap_or(-1) as u64, x.data.len() as u64, sucet] {
+                p.odtlacok = p.odtlacok.wrapping_mul(1_099_511_628_211).wrapping_add(c);
+            }
+        }
+        let riadky = riadky.lock().unwrap().clone();
+        (p, riadky, volba)
+    }
+
+    /// **H446 (prípad z čiernej skrinky):** inicializácia a segmenty zvukového vydania fMP4 prídu so stavom 206 na
+    /// `GET` bez `Range` – s celým telom a `Content-Range` od bajtu 0, bez `Content-Range`, s neznámou celkovou
+    /// dĺžkou (`/*`) aj s jednotkou `Bytes`. Zvuk hrá (HE-AAC aj E-AC-3 ako kodeky z `FILM_VARIANT`), pakety sú tie
+    /// isté ako zo servera, ktorý odpovedá 200, a do záznamu ide riadok s počtami (značka čiernej skrinky).
+    #[test]
+    fn h446_206_bez_range_od_zaciatku() {
+        for (tvar, kodek, paketov) in [
+            (Tvar::Fmp4Aac, Kodek::Aac, 144),
+            (Tvar::Fmp4HeAac, Kodek::Aac, 72),
+            (Tvar::Fmp4Eac3, Kodek::Eac3, 96),
+        ] {
+            let (adresa, _) = film_na_serveri(true, tvar, Ako::Ok, Komu::Zvuk);
+            let (vzor, riadky, _) = prehraj_film(klient(), &adresa);
+            assert_eq!((vzor.paketov_zvuku, vzor.paketov_obrazu), (paketov, 75), "{tvar:?}: {riadky:?}");
+            assert_eq!(vzor.zvuk, [(kodek, Some("cs".to_string()))], "{tvar:?}");
+            assert!(!riadky.iter().any(|r| r.contains("206")), "{riadky:?}");
+            for ako in [Ako::Cele, Ako::BezPola, Ako::Hviezda, Ako::Velke] {
+                let (adresa, poziadavky) = film_na_serveri(true, tvar, ako, Komu::Zvuk);
+                let (p, riadky, volba) = prehraj_film(klient(), &adresa);
+                assert_eq!(p, vzor, "{tvar:?} {ako:?}: {riadky:?}");
+                assert_eq!(volba.neotvorene(), None, "{tvar:?} {ako:?}");
+                assert_eq!(volba.vyber().map(|v| (v.poradie, v.neotvorenych)), Some((Some(1), 0)));
+                // inicializácia a prvý segment vydania pri otvorení: 2 odpovede 206 bez `Range`; obraz 200
+                let (cele, bez) = if ako == Ako::BezPola { (0, 2) } else { (2, 0) };
+                assert_eq!(
+                    riadky[2],
+                    format!(
+                        "HLS: zvukové vydanie 1/2 – server odpovedá 206 aj bez Range: zvuk 2×: celé {cele}, bez \
+                         Content-Range {bez}, po častiach 0, od iného bajtu 0, dočítaní 0; obraz 0×"
+                    ),
+                    "{tvar:?} {ako:?}"
+                );
+                assert_eq!(riadky.len(), 3, "{riadky:?}");
+                // nič sa nežiadalo dvakrát ani s `Range`; anglické vydanie sa nesťahovalo
+                let z = poziadavky.lock().unwrap().clone();
+                assert!(z.iter().all(|(c, r)| r.is_none() && !c.contains("/en/")), "{z:?}");
+                // hlavný zoznam, potom zoznam, inicializácia a segmenty obrazu a vybratého vydania – každé raz
+                assert_eq!(z.len(), 1 + 2 * (2 + SEGMENTOV), "{tvar:?} {ako:?}: {z:?}");
+            }
+        }
+    }
+
+    /// **A Fable 206 – server dal len začiatok** (`Content-Range: bytes 0-(k−1)/n`, k < n – napr. server s najväčšou
+    /// dĺžkou jednej odpovede): zvyšok sa dočíta ďalšími požiadavkami s `Range` (RFC 9110 §15.3.7 – klient podľa
+    /// `Content-Range` zistí, či treba ďalšie požiadavky). \[F\] Po H446 sa začiatok bral ako celé telo: skrátený
+    /// segment, čítačka fMP4 stratila hranice boxov a zvuk bol poškodený (93 z 282 paketov, chyby dekodéra). Platí
+    /// pre segmenty, inicializáciu aj zoznamy – a rovnako pre obraz.
+    #[test]
+    fn fable_206_len_zaciatok_sa_docita() {
+        for (obraz_fmp4, tvar) in
+            [(true, Tvar::Fmp4Aac), (true, Tvar::Fmp4Eac3), (false, Tvar::TsAacPoSiestich)]
+        {
+            let (adresa, _) = film_na_serveri(obraz_fmp4, tvar, Ako::Ok, Komu::Vsetko);
+            let (vzor, _, _) = prehraj_film(klient(), &adresa);
+            assert!(vzor.paketov_zvuku >= 96 && vzor.paketov_obrazu >= 75, "{vzor:?}");
+            for (k, komu) in [(4000, Komu::Zvuk), (1000, Komu::Zvuk), (700, Komu::Vsetko), (64, Komu::Vsetko)]
+            {
+                let pred = pocty_206();
+                let (adresa, poziadavky) = film_na_serveri(obraz_fmp4, tvar, Ako::Cast(k), komu);
+                let (p, riadky, volba) = prehraj_film(klient(), &adresa);
+                assert_eq!(p, vzor, "{tvar:?} po {k} B: {riadky:?}");
+                assert_eq!(volba.neotvorene(), None, "{tvar:?} po {k} B");
+                // každá ďalšia požiadavka pokračuje presne tam, kde predošlá časť skončila
+                let z = poziadavky.lock().unwrap().clone();
+                let s_range = z.iter().filter(|(_, r)| r.is_some()).count();
+                assert!(z.iter().all(|(_, r)| r.is_none_or(|(od, po)| od % k == 0 && po.is_some())), "{z:?}");
+                let d = pocty_206().od(&pred);
+                assert_eq!(d.docitani as usize, s_range, "{tvar:?} po {k} B");
+                // film sťahuje po jednom (A Fable zvuk) – aj stovky častí idú po jedinom spojení
+                let port: u16 = adresa.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
+                assert_eq!(spojeni(port), 1, "{tvar:?} po {k} B: požiadaviek {}", z.len());
+                // každý segment zvuku (≥ 8 kB) prišiel aspoň na tri časti
+                assert!(d.casti >= 3 && s_range >= 2 * SEGMENTOV, "{tvar:?} po {k} B: {d:?}");
+                assert!(
+                    riadky
+                        .iter()
+                        .any(|r| r.starts_with("HLS: zvukové vydanie 1/2 – server odpovedá 206 aj bez")),
+                    "{riadky:?}"
+                );
+            }
+        }
+    }
+
+    /// **A Fable 206 – úsek „odinakiaľ“ na požiadavku bez `Range`** (`Content-Range: bytes 1000-…`, telo celé): server
+    /// skladá odpoveď z väčšieho súboru a hlási jeho rozsah – iné telo pre adresu nemá. H446 to bralo ako chybu
+    /// (`server odpovedal 206`, film bez zvuku); bežné prehrávače telo prehrajú. Teraz hrá a záznam to povie.
+    #[test]
+    fn fable_206_usek_od_ineho_bajtu() {
+        let (adresa, _) = film_na_serveri(true, Tvar::Fmp4HeAac, Ako::Ok, Komu::Zvuk);
+        let (vzor, _, _) = prehraj_film(klient(), &adresa);
+        let (adresa, _) = film_na_serveri(true, Tvar::Fmp4HeAac, Ako::Od, Komu::Zvuk);
+        let (p, riadky, volba) = prehraj_film(klient(), &adresa);
+        assert_eq!(p, vzor, "{riadky:?}");
+        assert_eq!(volba.neotvorene(), None);
+        assert_eq!(
+            riadky[2],
+            "HLS: zvukové vydanie 1/2 – server odpovedá 206 aj bez Range: zvuk 2×: celé 0, bez Content-Range 0, po \
+             častiach 0, od iného bajtu 2, dočítaní 0; obraz 0×"
+        );
+    }
+
+    /// Jeden súbor na serveri s vlastnou obsluhou; vráti adresu a záznam požiadaviek.
+    fn subor(obsluha: Arc<Obsluha>) -> (String, Poziadavky) {
+        let (port, poziadavky) = server(obsluha);
+        (format!("http://iptv.test:{port}/movie/meno/heslo/zvuk.mp4"), poziadavky)
+    }
+
+    fn cele(mut t: Box<dyn Read + Send>) -> std::io::Result<Vec<u8>> {
+        let mut v = Vec::new();
+        t.read_to_end(&mut v).map(|_| v)
+    }
+
+    /// **A Fable 206 – žiadaný úsek (`EXT-X-BYTERANGE`) a odpoveď 206, ktorá nesedí so žiadosťou:** server pošle so
+    /// stavom 206 celý zdroj od 0 alebo viac, ako sa žiadalo → vezme sa presne žiadaný úsek (predtým by sa celé telo
+    /// bralo ako úsek); kratšiu časť dočíta; úsek, v ktorom žiadaný prvý bajt nie je, a viac úsekov v jednom tele sú
+    /// chyba so stavom 206 v texte (bez adries).
+    #[test]
+    fn fable_206_ziadany_usek() {
+        let d: Arc<Vec<u8>> = Arc::new((0..5000u32).map(|i| (i * 7 % 251) as u8).collect());
+        let n = d.len();
+        // žiadosť: 300 bajtov od 1000
+        let (dlzka, posun) = (300u64, 1000u64);
+        let vzor = d[1000..1300].to_vec();
+        type Tvar206 = (&'static str, fn(&[u8], usize) -> Odpoved);
+        let dobre: [Tvar206; 5] = [
+            ("presne", |d, n| {
+                (206, format!("Content-Range: bytes 1000-1299/{n}\r\n"), d[1000..1300].to_vec())
+            }),
+            ("celý zdroj so stavom 206", |d, n| {
+                (206, format!("Content-Range: bytes 0-{}/{n}\r\n", n - 1), d.to_vec())
+            }),
+            ("po koniec zdroja", |d, n| {
+                (206, format!("Content-Range: bytes 1000-{}/{n}\r\n", n - 1), d[1000..].to_vec())
+            }),
+            ("skorší začiatok", |d, n| {
+                (206, format!("Content-Range: bytes 900-1499/{n}\r\n"), d[900..1500].to_vec())
+            }),
+            ("bez Content-Range", |d, _| (206, String::new(), d[1000..1300].to_vec())),
+        ];
+        for (meno, f) in dobre {
+            let d2 = d.clone();
+            let (adresa, z) = subor(Arc::new(move |_: &str, _: Rozsah| f(&d2, n)));
+            let t = klient().stiahni(&adresa, Some((dlzka, posun))).unwrap();
+            assert_eq!(cele(t).unwrap(), vzor, "{meno}");
+            assert_eq!(
+                *z.lock().unwrap(),
+                [("/movie/meno/heslo/zvuk.mp4".to_string(), Some((1000, Some(1299))))]
+            );
+        }
+        // kratšia časť, ako sa žiadalo (server dáva najviac 128 B) → dočíta sa
+        let d2 = d.clone();
+        let (adresa, z) = subor(Arc::new(move |_: &str, r: Rozsah| odpoved(&d2, Ako::Cast(128), r)));
+        assert_eq!(cele(klient().stiahni(&adresa, Some((dlzka, posun))).unwrap()).unwrap(), vzor);
+        let z: Vec<Rozsah> = z.lock().unwrap().iter().map(|x| x.1).collect();
+        assert_eq!(z, [Some((1000, Some(1299))), Some((1128, Some(1299))), Some((1256, Some(1299)))]);
+        // žiadaný úsek siaha za koniec zdroja (zoznam s dĺžkou navyše) → po koniec zdroja, bez ďalšej požiadavky
+        let d2 = d.clone();
+        let (adresa, z) = subor(Arc::new(move |_: &str, r: Rozsah| odpoved(&d2, Ako::Ok, r)));
+        assert_eq!(cele(klient().stiahni(&adresa, Some((900, 4500))).unwrap()).unwrap(), d[4500..]);
+        assert_eq!(z.lock().unwrap().len(), 1);
+        // chyby: úsek bez žiadaného prvého bajtu, viac úsekov v jednom tele
+        let zle: [Tvar206; 3] = [
+            ("úsek za žiadaným začiatkom", |d, n| {
+                (206, format!("Content-Range: bytes 2000-2299/{n}\r\n"), d[2000..2300].to_vec())
+            }),
+            ("úsek pred žiadaným začiatkom", |d, n| {
+                (206, format!("Content-Range: bytes 0-499/{n}\r\n"), d[..500].to_vec())
+            }),
+            ("viac úsekov", |d, _| {
+                (206, "Content-Type: Multipart/ByteRanges; boundary=x\r\n".into(), d[..64].to_vec())
+            }),
+        ];
+        for (meno, f) in zle {
+            let d2 = d.clone();
+            let (adresa, _) = subor(Arc::new(move |_: &str, _: Rozsah| f(&d2, n)));
+            let e = klient().stiahni(&adresa, Some((dlzka, posun))).err().expect(meno).to_string();
+            assert!(e.contains("sieť: server odpovedal 206 s "), "{meno}: {e}");
+            assert!(!e.contains("iptv.test") && !e.contains("heslo") && !e.contains('/'), "{meno}: {e}");
+        }
+    }
+
+    /// **A Fable 206 – dočítanie zvyšku, keď server na ďalšie požiadavky neodpovie úsekom, ktorý sa žiadal:** 200
+    /// (server `Range` nevzal – celý zdroj, preskočí sa, čo už prešlo), 206 so skorším začiatkom (preskočí sa), 206
+    /// bez `Content-Range` (berie sa ako žiadaný úsek) a 416 (za koncom – koniec tela) sa prečítajú správne; iná
+    /// celková dĺžka, úsek bez žiadanej polohy a chybový stav sú chyba čítania tela (nie ticho skrátené telo); časť
+    /// kratšia, ako server ohlásil, je prerušené telo (`UnexpectedEof` – segment HLS sa stiahne znova).
+    #[test]
+    fn fable_206_docitanie_zvysku() {
+        let d: Arc<Vec<u8>> = Arc::new((0..3000u32).map(|i| (i * 13 % 251) as u8).collect());
+        let n = d.len();
+        // prvá odpoveď vždy: len prvých 1000 B z 3000
+        type Dalsia = fn(&[u8], usize, usize) -> Odpoved;
+        let prva =
+            |d: &[u8]| (206, format!("Content-Range: bytes 0-999/{}\r\n", d.len()), d[..1000].to_vec());
+        let dobre: [(&str, Dalsia, usize); 5] = [
+            ("200 – celý zdroj", |d, _, _| (200, String::new(), d.to_vec()), 2),
+            (
+                "206 po 1000 B, telo po kúskoch",
+                |d, od, n| {
+                    let po = (od + 999).min(n - 1);
+                    let polia =
+                        format!("Content-Range: bytes {od}-{po}/{n}\r\nTransfer-Encoding: chunked\r\n");
+                    (206, polia, d[od..=po].to_vec())
+                },
+                3,
+            ),
+            (
+                "206 so skorším začiatkom",
+                |d, od, n| {
+                    (
+                        206,
+                        format!("Content-Range: bytes {}-{}/{n}\r\n", od - 100, n - 1),
+                        d[od - 100..].to_vec(),
+                    )
+                },
+                2,
+            ),
+            ("206 bez Content-Range", |d, od, _| (206, String::new(), d[od..].to_vec()), 2),
+            (
+                "206 po 1000 B",
+                |d, od, n| {
+                    let po = (od + 999).min(n - 1);
+                    (206, format!("Content-Range: bytes {od}-{po}/{n}\r\n"), d[od..=po].to_vec())
+                },
+                3,
+            ),
+        ];
+        for (meno, f, poziadaviek) in dobre {
+            let d2 = d.clone();
+            let (adresa, z) = subor(Arc::new(move |_: &str, r: Rozsah| match r {
+                None => prva(&d2),
+                Some((od, _)) => f(&d2, od, n),
+            }));
+            assert_eq!(cele(klient().stiahni(&adresa, None).unwrap()).unwrap(), *d, "{meno}");
+            let z: Vec<Rozsah> = z.lock().unwrap().iter().map(|x| x.1).collect();
+            assert_eq!(z.len(), poziadaviek, "{meno}: {z:?}");
+            assert_eq!(z[..2], [None, Some((1000, Some(2999)))], "{meno}");
+            // všetky časti po jednom spojení (dočítaná časť ho vráti do bazéna – aj telo po kúskoch); len odpoveď 200
+            // so zvyškom tela navyše spojenie zavrie
+            let port: u16 = adresa.split(':').nth(2).unwrap().split('/').next().unwrap().parse().unwrap();
+            assert_eq!(spojeni(port), 1, "{meno}");
+        }
+        // 416 na ďalšiu požiadavku: server viac nemá – telo končí tým, čo prišlo
+        let d2 = d.clone();
+        let (adresa, _) = subor(Arc::new(move |_: &str, r: Rozsah| match r {
+            None => prva(&d2),
+            Some(_) => (416, "Content-Range: bytes */1000\r\n".into(), Vec::new()),
+        }));
+        assert_eq!(cele(klient().stiahni(&adresa, None).unwrap()).unwrap(), d[..1000]);
+        let zle: [(&str, Dalsia, std::io::ErrorKind); 4] = [
+            (
+                "iná celková dĺžka",
+                |d, od, n| {
+                    (206, format!("Content-Range: bytes {od}-{}/{}\r\n", n - 1, n + 5), d[od..].to_vec())
+                },
+                std::io::ErrorKind::InvalidData,
+            ),
+            (
+                "úsek bez žiadanej polohy",
+                |d, _, n| (206, format!("Content-Range: bytes 2000-{}/{n}\r\n", n - 1), d[2000..].to_vec()),
+                std::io::ErrorKind::InvalidData,
+            ),
+            (
+                "chybový stav",
+                |_, _, _| (404, String::new(), b"nie je".to_vec()),
+                std::io::ErrorKind::InvalidData,
+            ),
+            (
+                "časť kratšia, ako server ohlásil",
+                |d, od, n| {
+                    (206, format!("Content-Range: bytes {od}-{}/{n}\r\n", n - 1), d[od..n - 500].to_vec())
+                },
+                std::io::ErrorKind::UnexpectedEof,
+            ),
+        ];
+        for (meno, f, druh) in zle {
+            let d2 = d.clone();
+            let (adresa, _) = subor(Arc::new(move |_: &str, r: Rozsah| match r {
+                None => prva(&d2),
+                Some((od, _)) => f(&d2, od, n),
+            }));
+            let mut t = klient().stiahni(&adresa, None).unwrap();
+            let mut v = Vec::new();
+            let e = t.read_to_end(&mut v).expect_err(meno);
+            assert_eq!(e.kind(), druh, "{meno}: {e}");
+            assert!(v.len() >= 1000 && v[..] == d[..v.len()], "{meno}: prečítané bajty sú zo zdroja");
+            assert!(!e.to_string().contains("iptv.test") && !e.to_string().contains("heslo"), "{meno}: {e}");
+        }
+    }
+
+    /// **A Fable 206 – prerušená časť sa nestratí:** segment, ktorý server dáva po častiach a jednu časť pošle kratšiu,
+    /// ako ohlásil (spojenie sa prerušilo), prehrávač stiahne znova a preskočí, čo už prešlo (H52, `TeloSegmentu`) –
+    /// film dá tie isté pakety.
+    #[test]
+    fn fable_206_prerusena_cast_sa_stiahne_znova() {
+        let (adresa, _) = film_na_serveri(true, Tvar::Fmp4Aac, Ako::Ok, Komu::Zvuk);
+        let (vzor, _, _) = prehraj_film(klient(), &adresa);
+        let subory = Arc::into_inner(film(true, Tvar::Fmp4Aac)).unwrap().subory;
+        let skratene = Arc::new(Mutex::new(0u32));
+        let s2 = skratene.clone();
+        let (port, poziadavky) = server(Arc::new(move |cesta: &str, rozsah: Rozsah| {
+            let d = &subory[&format!("http://iptv.test{cesta}")];
+            if !cesta.ends_with("/cs/s1.m4s") {
+                return odpoved(d, Ako::Ok, rozsah);
+            }
+            let (stav, polia, mut telo) = odpoved(d, Ako::Cast(3000), rozsah);
+            // druhá časť segmentu (od 3000) raz príde kratšia, ako hlási `Content-Range` aj `Content-Length`
+            let mut s = s2.lock().unwrap();
+            if rozsah.is_some_and(|r| r.0 == 3000) && *s == 0 {
+                *s += 1;
+                telo.truncate(telo.len() - 1000);
+                // (dĺžku tela hlási server podľa skutočného tela – skrátenie je voči `Content-Range`)
+            }
+            (stav, polia, telo)
+        }));
+        let klient: Arc<dyn Stahovac> = Arc::new({
+            let mut k =
+                KlientHttp::novy(None).s_prekladom(Box::new(|_| Ok(vec!["127.0.0.1".parse().unwrap()])));
+            k.prvy_odstup = std::time::Duration::from_millis(1);
+            k
+        });
+        let volba = VolbaZvuku::s_poradim(None, &["cs".to_string(), "povodny".to_string()]);
+        let volby = VolbyHls {
+            volba_zvuku: Some(volba.clone()),
+            film: Some(hranice()),
+            zivy_bez_konca: false,
+            prvy_odstup: std::time::Duration::from_millis(1),
+            ..VolbyHls::default()
+        };
+        let mut k =
+            hls::otvor(klient, &format!("http://iptv.test:{port}/movie/meno/heslo/7.m3u8"), volby).unwrap();
+        let stopy = k.stopy().to_vec();
+        let (mut zvuku, mut obrazu) = (0, 0);
+        while let Some(x) = k.dalsi_paket().unwrap() {
+            match stopy[x.stopa].druh {
+                DruhStopy::Zvuk => zvuku += 1,
+                DruhStopy::Video => obrazu += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((zvuku, obrazu), (vzor.paketov_zvuku, vzor.paketov_obrazu));
+        assert_eq!(*skratene.lock().unwrap(), 1);
+        // segment sa po prerušení žiadal znova od začiatku (bez `Range`)
+        let z = poziadavky.lock().unwrap().clone();
+        assert_eq!(z.iter().filter(|(c, r)| c.ends_with("/cs/s1.m4s") && r.is_none()).count(), 2, "{z:?}");
+    }
+}

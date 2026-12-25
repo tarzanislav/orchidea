@@ -133,6 +133,13 @@ impl AacDekoder {
     }
 
     /// Parametre výstupu podľa konfigurácie dekodéra: frekvencia SBR, pri PS (mono HE-AAC) stereo.
+    ///
+    /// **A Fable 206 – počet kanálov dáva konfigurácia dekodéra, nie kontajner.** Záznam vzorky MP4 (`mp4a`) má pole
+    /// `channelcount` zo šablóny ISO/IEC 14496-12 (2) – viaceré zapisovače ho píšu 2 aj pri mono a 5.1; rozhoduje
+    /// `AudioSpecificConfig` (channelConfiguration alebo PCE). \[F\] Kým sa bral počet z kontajnera, každý paket
+    /// takej stopy končil chybou „AAC: 1 kanálov, stopa má 2“ (alebo 6 a 2) – jadro hlásilo, že zvuk hrá, a film bol
+    /// ticho. Bez počtu v konfigurácii (channelConfiguration 0 bez PCE, ADTS – tam je konfigurácia zo stopy) ostáva
+    /// počet kontajnera.
     fn s_dekoderom(dekoder: DekoderAac, mut parametre: ParametreZvuku, rezim: Rezim) -> Vysledok<AacDekoder> {
         let k = dekoder.konfiguracia();
         let poradie = poradie_kanalov(k.konfiguracia_kanalov);
@@ -142,6 +149,11 @@ impl AacDekoder {
             parametre.kanalov = 2;
             parametre.rozlozenie = crate::zvuk::RozlozenieKanalov::predvolene(2)
                 .ok_or_else(|| Chyba::MimoRozsahu("AAC: rozloženie 2 kanálov".into()))?;
+        } else if let Some(n) = k.kanalov().filter(|&n| n != parametre.kanalov)
+            && let Some(rozlozenie) = crate::zvuk::RozlozenieKanalov::predvolene(n)
+        {
+            parametre.kanalov = n;
+            parametre.rozlozenie = rozlozenie;
         }
         Ok(AacDekoder {
             dekoder,
@@ -408,6 +420,63 @@ mod skusky {
         dlhe.extend_from_slice(&[0x56, 0xE5, 0x00]);
         let kd = z_asc(&dlhe).unwrap();
         assert_eq!(implicitne_sbr(kd, &dlhe).sbr, None);
+    }
+
+    /// **A Fable 206:** počet kanálov dáva `AudioSpecificConfig`, nie kontajner – záznam vzorky MP4 so šablónou
+    /// `channelcount = 2` pri mono a 5.1 (\[F\] FFmpeg-om zapísané fMP4 s prepísaným poľom: každý paket „AAC: 1
+    /// kanálov, stopa má 2“, film ticho). Tichý rámec mono (SCE bez spektra) sa dekóduje ako 1 kanál; ADTS (bez
+    /// konfigurácie) ide ďalej podľa stopy a PS (mono HE-AAC) dáva 2 kanály.
+    #[test]
+    fn kanaly_z_konfiguracie_nie_z_kontajnera() {
+        let predvolene = |n: u8| RozlozenieKanalov::predvolene(n).unwrap();
+        // AAC-LC 48 kHz: mono 0x11 0x88, stereo 0x11 0x90, 5.1 0x11 0xB0; (konfigurácia, kanály kontajnera, výstup)
+        for (asc, kontajner, vystup) in [
+            ([0x11, 0x88], 2u8, 1u8),
+            ([0x11, 0x88], 1, 1),
+            ([0x11, 0xB0], 2, 6),
+            ([0x11, 0x90], 6, 2),
+            ([0x11, 0x90], 2, 2),
+        ] {
+            let d = AacDekoder::novy(&asc, parametre(kontajner)).unwrap();
+            assert_eq!(
+                (d.parametre().kanalov, d.parametre().rozlozenie),
+                (vystup, predvolene(vystup)),
+                "{asc:?}"
+            );
+            let d = AacDekoder::novy_latm(&asc, parametre(kontajner)).unwrap();
+            assert_eq!(d.parametre().kanalov, vystup, "LATM {asc:?}");
+        }
+        // mono so záznamom vzorky „2 kanály“: rámec SCE (značka 0, bez spektra) a ID_END sa dekóduje – 1024 vzoriek
+        let mut d = AacDekoder::novy(&[0x11, 0x88], parametre(2)).unwrap();
+        let p = Paket { data: vec![0x00, 0x00, 0x00, 0x07], ..Paket::default() };
+        let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO);
+        d.dekoduj(&p, &mut blok).unwrap();
+        assert_eq!((blok.ramcov, blok.rozlozenie, blok.frekvencia), (1024, predvolene(1), 48_000));
+        blok.over().unwrap();
+        // výstup HDMI sa otvára podľa dekodéra (mono → televízor dostane stereo ako pri každej mono stope)
+        use crate::prehravanie::vystup_zvuku;
+        use crate::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+        use crate::stopa::{Kodek, Stopa};
+        let mut s = Stopa::nova(1, Kodek::Aac, orchidea_jadro::Zlomok::novy(1, 48_000).unwrap());
+        s.zvuk = Some(parametre(2));
+        s.konfiguracia = vec![0x11, 0xB0];
+        let sch = SchopnostiHdmi {
+            formaty: vec![FormatVzoriekHdmi::S32Le],
+            max_kanalov: 2,
+            frekvencie: vec![48_000],
+            max_bitov: 24,
+            priechod_ac3: false,
+            priechod_eac3: false,
+            oneskorenie_tv_ns: None,
+        };
+        let (prevodnik, d) = vystup_zvuku(&s, &sch, crate::hdmi::VolbyZvuku::default(), None).unwrap();
+        assert_eq!(d.unwrap().parametre().kanalov, 6, "5.1 so záznamom vzorky „2 kanály“");
+        assert_eq!(prevodnik.cesta(), crate::hdmi::CestaZvuku::ZmiesanieNaStereo);
+        // ADTS (konfigurácia zo stopy) a mono HE-AAC s PS bez zmeny
+        assert_eq!(AacDekoder::novy(&[], parametre(6)).unwrap().parametre().kanalov, 6);
+        let he = [0x13, 0x08];
+        let d = AacDekoder::novy(&he, ParametreZvuku { frekvencia: 24_000, ..parametre(1) }).unwrap();
+        assert_eq!((d.parametre().frekvencia, d.parametre().kanalov), (48_000, 2));
     }
 
     /// A Fable zvuk: AAC-LC 24 kHz výslovne bez SBR a televízor len so 44,1 a 48 kHz – výstup 48 kHz bankou QMF

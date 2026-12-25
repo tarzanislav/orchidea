@@ -97,6 +97,12 @@
 //!     (bez adries – [`dovod_bez_adries`]) a prvý dôvod s typom segmentov ide do voľby zvuku
 //!     ([`VolbaZvuku::neotvorene`], [`VolbaZvuku::segmenty`]) pre `FILM_ZVUK … segmenty= chyba=`.
 //!
+//! - **H446, A Fable 206 (X96 25. 12.: `HLS: zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal
+//!   206`):** server poskytovateľa dáva segmenty zvuku so stavom 206 aj na požiadavku bez `Range` – klient ich číta
+//!   podľa `Content-Range` (celé telo, zvyšok po častiach dočíta; [`crate::http`]). Keď to server pri otváraní robí,
+//!   ide do záznamu riadok `HLS: server odpovedá 206 aj bez Range (…)` a pri zvukovom vydaní
+//!   `HLS: zvukové vydanie i/n – server odpovedá 206 aj bez Range: zvuk …; obraz …×` (len počty – [`riadok_206`]).
+//!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
 //! Hypotézy o S3 (\[H\], overí skúšobné pripojenie vlastníka): či adresy segmentov v zozname nesú podpis
@@ -1479,6 +1485,8 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     // nikdy dve otvorené telá naraz)
     let st: Arc<dyn Stahovac> = if volby.film.is_some() { Arc::new(PoJednom::novy(st)) } else { st };
     let povodna = adresa.to_string();
+    // A Fable 206: odpovede 206 na požiadavky bez `Range` počas otvárania (počty tohto vlákna)
+    let pocty_pred = crate::http::pocty_206();
     // H75, H408: zvukové vydania hlavného zoznamu pre vybraný variant
     let mut zvuk_zoznamu: Option<ZvukZoznamu> = None;
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
@@ -1537,6 +1545,11 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     let mut s = KontajnerHls::novy(st.clone(), adresa, otazka.clone(), zoznam, volby.clone())?;
     s.stopy = s.k.stopy().to_vec();
     s.zaciatok_ns = s.k.zaciatok_ns();
+    // A Fable 206: zoznamy a začiatok obrazu
+    let pocty_obrazu = crate::http::pocty_206().od(&pocty_pred);
+    if let Some(r) = riadok_206(&pocty_obrazu) {
+        hlas_text(&volby, &format!("HLS: server odpovedá 206 aj bez Range ({r})"));
+    }
     let variant_ma_zvuk = s.stopy.iter().any(|t| t.druh == DruhStopy::Zvuk);
     let pokusy = zvuk_zoznamu.as_ref().map(|zz| zz.pokusy(variant_ma_zvuk)).unwrap_or_default();
     if let Some(zz) = zvuk_zoznamu.as_ref().filter(|zz| !zz.z_variantu && !pokusy.is_empty()) {
@@ -1551,6 +1564,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
         if let Some(v) = &volby.volba_zvuku {
             v.nastav_segmenty(None);
         }
+        let pocty_pred = crate::http::pocty_206();
         // živý prúd vo vlastnom vlákne (prvý pokus už beží); vlákno sa nedá spustiť – v tomto vlákne
         let vlakno = match vo_vlakne.take() {
             Some(v) => Some(v),
@@ -1626,6 +1640,19 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 })
             }
         };
+        // A Fable 206: zoznam, inicializácia a prvý segment vydania so stavom 206 bez `Range` – do záznamu (značka
+        // „HLS: zvukové vydanie“ ide aj do čiernej skrinky), či sa vydanie otvorilo alebo nie
+        if let Some(r) = riadok_206(&crate::http::pocty_206().od(&pocty_pred)) {
+            hlas_text(
+                &volby,
+                &format!(
+                    "HLS: zvukové vydanie {}/{} – server odpovedá 206 aj bez Range: zvuk {r}; obraz {}×",
+                    n + 1,
+                    pokusy.len(),
+                    pocty_obrazu.spolu()
+                ),
+            );
+        }
         match r {
             Ok((z, stopy)) => {
                 // H408b: typ segmentov z otvoreného kontajnera, keď ho zoznam nepovedal (prípona, `EXT-X-MAP`)
@@ -1947,6 +1974,23 @@ fn zvukove_vydanie(v: &Vydanie) -> ZvukoveVydanie {
         kanalov: v.kanalov,
         predvolene: v.predvolene,
     }
+}
+
+/// **A Fable 206:** počty odpovedí 206 na požiadavky bez `Range` do riadka záznamu – `<n>×: celé <a>, bez
+/// Content-Range <b>, po častiach <c>, od iného bajtu <d>, dočítaní <e>` ([`crate::http::Pocty206`]); `None` = server
+/// to nerobil.
+pub fn riadok_206(p: &crate::http::Pocty206) -> Option<String> {
+    (p.spolu() > 0 || p.docitani > 0).then(|| {
+        format!(
+            "{}×: celé {}, bez Content-Range {}, po častiach {}, od iného bajtu {}, dočítaní {}",
+            p.spolu(),
+            p.cele,
+            p.bez_pola,
+            p.casti,
+            p.od_ineho,
+            p.docitani
+        )
+    })
 }
 
 fn hlas_text(volby: &VolbyHls, riadok: &str) {
@@ -2417,7 +2461,14 @@ impl Kontajner for KontajnerHls {
         match self.zvuk.as_mut().filter(|_| !zvuk_variantu) {
             Some(Zvuk::Priamo(z)) => {
                 // zvuk sa neposunul – obraz ide ďalej sám (alebo so zvukom vo variante)
-                neposunute = z.posun(t, sposob).is_err();
+                if let Err(e) = z.posun(t, sposob) {
+                    neposunute = true;
+                    // A Fable 206: prečo – do záznamu (bez adries; značka čiernej skrinky)
+                    hlas_text(
+                        &self.volby,
+                        &format!("HLS: zvukové vydanie sa neposunulo: {}", dovod_bez_adries(&e)),
+                    );
+                }
             }
             Some(Zvuk::Vlakno(v)) => {
                 // H106: nové vlákno zvuku od cieľa (staré sa zastaví – nič nečaká na jeho sieť)
@@ -2702,8 +2753,14 @@ impl KontajnerHls {
                         self.spoj_cakajuci[1] = Some(p);
                     }
                     Ok(None) => self.spoj_skonceny[1] = !caka,
-                    Err(_) => {
+                    Err(e) => {
                         // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
+                        // A Fable 206: prečo vydanie skončilo – do záznamu (bez adries; značka čiernej skrinky).
+                        // Dovtedy sa dôvod zahodil: zvuk uprostred filmu zmĺkol a záznam nepovedal prečo.
+                        hlas_text(
+                            &self.volby,
+                            &format!("HLS: zvukové vydanie skončilo chybou: {}", dovod_bez_adries(&e)),
+                        );
                         self.spoj_skonceny[1] = true;
                         self.zvuk_variantu_namiesto_vydania("skončilo chybou");
                     }

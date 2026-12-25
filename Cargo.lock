@@ -52,6 +52,7 @@ name = "lyra-prud"
 version = "0.1.0"
 dependencies = [
  "lyra-s3",
+ "orchidea-aac-dekoder",
  "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-media",

@@ -9,7 +9,16 @@
 //!
 //! Výstup: riadky záznamu HLS a jeden riadok `VYSLEDOK …` (len čísla a slová – bez adries).
 //!
-//! Použitie: `film_hls <priečinok> <hlavný zoznam> [--presmeruj] [--jazyky cs,sk,en]`
+//! Použitie: `film_hls <priečinok> <hlavný zoznam> [--presmeruj] [--jazyky cs,sk,en] [--206 <režim>[:<čo>]]`
+//!
+//! **A Fable 206 (H446, X96 25. 12.: `HLS: zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal
+//! 206`):** `--206` – server na GET **bez poľa `Range`** odpovie stavom 206 Partial Content (RFC 9110 §15.3.7), ako
+//! server poskytovateľa IPTV. Režimy: `cele` (`Content-Range: bytes 0-(n−1)/n`, celé telo), `bez` (bez
+//! `Content-Range`), `hviezda` (`bytes 0-(n−1)/*`), `velke` (jednotka `Bytes`), `cast<k>` (len prvých `k` bajtov,
+//! `bytes 0-(k−1)/n` – zvyšok dá až na požiadavky s `Range`, zakaždým najviac `k` bajtov), `od` (úsek „odinakiaľ“
+//! `bytes 1000-(999+n)/(2000+n)` s celým telom – server skladá odpoveď z väčšieho súboru a hlási jeho rozsah).
+//! `<čo>`: `zvuk` (predvolené – inicializácia a segmenty zvukových vydaní), `segmenty` (aj obraz), `vsetko` (aj
+//! zoznamy).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -28,7 +37,54 @@ use orchidea_media::{BlokZvuku, Kodek, RozlozenieKanalov, VolbyZvuku, VzorkyZvuk
 const KOREN: &str = "/movie/meno/heslo/";
 const PO_PRESMEROVANI: &str = "/cdn/token123/";
 
-fn odpovedz(mut s: TcpStream, priecinok: &Path, presmeruj: bool) {
+/// A Fable 206: ako server odpovie na GET bez poľa `Range`.
+#[derive(Clone, Copy, PartialEq)]
+enum Rezim206 {
+    Nie,
+    Cele,
+    Bez,
+    Hviezda,
+    Velke,
+    Cast(usize),
+    Od,
+}
+
+/// A Fable 206: ktorým súborom platí [`Rezim206`].
+#[derive(Clone, Copy, PartialEq)]
+enum Co206 {
+    Zvuk,
+    Segmenty,
+    Vsetko,
+}
+
+#[derive(Clone, Copy)]
+struct Server {
+    presmeruj: bool,
+    rezim: Rezim206,
+    co: Co206,
+}
+
+impl Server {
+    /// Platí režim 206 pre súbor `meno` (posledná časť cesty)? Zvukové vydania rozhodcu sú `i<n>.mp4`, `s<n>_….*`
+    /// a `p<n>.m4s|.ts` (jeden súbor s úsekmi) s `n` ≥ 1; obraz má `n` = 0.
+    fn plati(&self, meno: &str) -> bool {
+        let meno = meno.rsplit('/').next().unwrap_or(meno);
+        let zoznam = meno.ends_with(".m3u8");
+        let zvuk = !zoznam
+            && meno.len() > 1
+            && matches!(meno.as_bytes()[0], b'i' | b's' | b'p')
+            && matches!(meno.as_bytes()[1], b'1'..=b'9');
+        match self.co {
+            Co206::Zvuk => zvuk,
+            Co206::Segmenty => !zoznam,
+            Co206::Vsetko => true,
+        }
+    }
+}
+
+fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64; 3]>) {
+    // hlavička a telo idú dvoma zápismi – bez čakania na potvrdenie prvého (inak 40 ms na odpoveď)
+    let _ = s.set_nodelay(true);
     let Ok(c) = s.try_clone() else { return };
     let mut r = BufReader::new(c);
     loop {
@@ -52,7 +108,7 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, presmeruj: bool) {
             }
         }
         let cesta = prvy.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
-        let ok = if presmeruj && cesta.starts_with(KOREN) && cesta.ends_with(".m3u8") {
+        let ok = if srv.presmeruj && cesta.starts_with(KOREN) && cesta.ends_with(".m3u8") {
             let kam = format!("{PO_PRESMEROVANI}{}?token=tajny", &cesta[KOREN.len()..]);
             write!(s, "HTTP/1.1 302 Found\r\nLocation: {kam}\r\nContent-Length: 0\r\n\r\n")
         } else {
@@ -60,9 +116,16 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, presmeruj: bool) {
             let subor = meno
                 .filter(|m| !m.split('/').any(|c| c == ".."))
                 .and_then(|m| std::fs::read(priecinok.join(m)).ok());
+            let rezim = if meno.is_some_and(|m| srv.plati(m)) { srv.rezim } else { Rezim206::Nie };
+            // `cast<k>`: aj na požiadavku s `Range` najviac `k` bajtov
+            let strop = match rezim {
+                Rezim206::Cast(k) => k.max(1),
+                _ => usize::MAX,
+            };
             match (subor, rozsah) {
                 (Some(d), Some((od, po))) if od < d.len() => {
-                    let po = po.unwrap_or(d.len() - 1).min(d.len() - 1);
+                    let po = po.unwrap_or(d.len() - 1).min(d.len() - 1).min(od.saturating_add(strop - 1));
+                    pocty.lock().expect("počty")[2] += 1;
                     write!(
                         s,
                         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{po}/{}\r\nContent-Length: {}\r\n\r\n",
@@ -71,8 +134,30 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, presmeruj: bool) {
                     )
                     .and_then(|_| s.write_all(&d[od..=po]))
                 }
-                (Some(d), _) => write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len())
-                    .and_then(|_| s.write_all(&d)),
+                (Some(d), None) if rezim != Rezim206::Nie && !d.is_empty() => {
+                    let n = d.len();
+                    let (pole, telo) = match rezim {
+                        Rezim206::Cele => (format!("Content-Range: bytes 0-{}/{n}\r\n", n - 1), &d[..]),
+                        Rezim206::Hviezda => (format!("Content-Range: bytes 0-{}/*\r\n", n - 1), &d[..]),
+                        Rezim206::Velke => (format!("Content-Range: Bytes 0-{}/{n}\r\n", n - 1), &d[..]),
+                        Rezim206::Cast(_) => {
+                            let k = strop.min(n);
+                            (format!("Content-Range: bytes 0-{}/{n}\r\n", k - 1), &d[..k])
+                        }
+                        Rezim206::Od => {
+                            (format!("Content-Range: bytes 1000-{}/{}\r\n", 999 + n, 2000 + n), &d[..])
+                        }
+                        Rezim206::Bez | Rezim206::Nie => (String::new(), &d[..]),
+                    };
+                    pocty.lock().expect("počty")[1] += 1;
+                    write!(s, "HTTP/1.1 206 Partial Content\r\n{pole}Content-Length: {}\r\n\r\n", telo.len())
+                        .and_then(|_| s.write_all(telo))
+                }
+                (Some(d), _) => {
+                    pocty.lock().expect("počty")[0] += 1;
+                    write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len())
+                        .and_then(|_| s.write_all(&d))
+                }
                 (None, _) => write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
             }
         };
@@ -82,16 +167,19 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, presmeruj: bool) {
     }
 }
 
-fn server(priecinok: PathBuf, presmeruj: bool) -> u16 {
+/// Spustí server; vráti port a počty odpovedí [200, 206 bez `Range`, 206 s `Range`].
+fn server(priecinok: PathBuf, srv: Server) -> (u16, Arc<Mutex<[u64; 3]>>) {
     let l = TcpListener::bind("127.0.0.1:0").expect("server");
     let port = l.local_addr().expect("port").port();
+    let pocty = Arc::new(Mutex::new([0u64; 3]));
+    let p2 = pocty.clone();
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
-            let p = priecinok.clone();
-            std::thread::spawn(move || odpovedz(s, &p, presmeruj));
+            let (p, c) = (priecinok.clone(), p2.clone());
+            std::thread::spawn(move || odpovedz(s, &p, srv, &c));
         }
     });
-    port
+    (port, pocty)
 }
 
 fn tv_stereo() -> SchopnostiHdmi {
@@ -166,21 +254,46 @@ fn otvor(adresa: &str, jazyky: &[String]) -> Result<Otvoreny, String> {
 fn main() {
     let mut a = std::env::args().skip(1);
     let (Some(priecinok), Some(hlavny)) = (a.next(), a.next()) else {
-        eprintln!("použitie: film_hls <priečinok> <hlavný zoznam> [--presmeruj] [--jazyky cs,sk,en]");
+        eprintln!(
+            "použitie: film_hls <priečinok> <hlavný zoznam> [--presmeruj] [--jazyky cs,sk,en] [--206 <režim>[:<čo>]]"
+        );
         std::process::exit(2);
     };
-    let (mut presmeruj, mut jazyky) =
-        (false, vec!["cs".to_string(), "sk".into(), "en".into(), "povodny".into()]);
+    let mut jazyky = vec!["cs".to_string(), "sk".into(), "en".into(), "povodny".into()];
+    let mut srv = Server { presmeruj: false, rezim: Rezim206::Nie, co: Co206::Zvuk };
     while let Some(x) = a.next() {
         match x.as_str() {
-            "--presmeruj" => presmeruj = true,
+            "--presmeruj" => srv.presmeruj = true,
             "--jazyky" => {
                 jazyky = a.next().unwrap_or_default().split(',').map(str::to_string).collect();
+            }
+            "--206" => {
+                let h = a.next().unwrap_or_default();
+                let (rezim, co) = h.split_once(':').unwrap_or((&h, "zvuk"));
+                srv.rezim = match rezim {
+                    "cele" => Rezim206::Cele,
+                    "bez" => Rezim206::Bez,
+                    "hviezda" => Rezim206::Hviezda,
+                    "velke" => Rezim206::Velke,
+                    "od" => Rezim206::Od,
+                    r => match r.strip_prefix("cast").and_then(|k| k.parse().ok()) {
+                        Some(k) => Rezim206::Cast(k),
+                        None => {
+                            eprintln!("--206: neznámy režim {r}");
+                            std::process::exit(2);
+                        }
+                    },
+                };
+                srv.co = match co {
+                    "segmenty" => Co206::Segmenty,
+                    "vsetko" => Co206::Vsetko,
+                    _ => Co206::Zvuk,
+                };
             }
             _ => {}
         }
     }
-    let port = server(PathBuf::from(priecinok), presmeruj);
+    let (port, pocty) = server(PathBuf::from(priecinok), srv);
     let adresa = format!("http://127.0.0.1:{port}{KOREN}{hlavny}");
 
     // 1. jadro prehrávania: hrá zvuk?
@@ -258,6 +371,7 @@ fn main() {
         }
     }
     let z = zvuk.map(|i| &stopy[i]);
+    let pocty = *pocty.lock().expect("počty");
     let vyber = o.volba.vyber();
     let neotvorene = o.volba.neotvorene();
     let slovo = |t: Option<String>| t.map_or("-".to_string(), |t| t.replace(' ', "_"));
@@ -265,7 +379,7 @@ fn main() {
         "VYSLEDOK otvorene=ano hra={} vyber={} vybrate={} jazyk={} dovod={} neotvorenych={} segmenty={} kodek={} \
          frekvencia={} kanalov={} dekoder={} paketov_obrazu={paketov_obrazu} paketov_zvuku={paketov_zvuku} \
          ramcov={ramcov} chyb={chyb} spicka={spicka:.3} prvy_obraz_ms={} prvy_zvuk_ms={} chyba_jadra={} \
-         chyba_vydania={} chyba={}",
+         chyba_vydania={} chyba={} odpovedi_200={} odpovedi_206_bez_range={} odpovedi_206_s_range={}",
         if hra { "ano" } else { "nie" },
         vyber.as_ref().map_or("-", |v| v.druh.slovo()),
         vyber.as_ref().and_then(|v| v.poradie).map_or("-".to_string(), |i| (i + 1).to_string()),
@@ -286,5 +400,8 @@ fn main() {
         slovo(chyba_jadra),
         slovo(neotvorene.map(|x| x.0)),
         slovo(prva_chyba),
+        pocty[0],
+        pocty[1],
+        pocty[2],
     );
 }
