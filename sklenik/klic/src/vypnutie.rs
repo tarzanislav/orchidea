@@ -210,13 +210,21 @@ pub struct Vypnutie {
     dalsie_id: u64,
     /// televízor práve ukazuje krabičku (CEC – `cec::Cec::aktivny`), hlási hlavná slučka
     tv_ukazuje: bool,
+    /// **Fronta C bod 7:** časovač vypnutia (`crate::casovac_vypnutia` – voľba z Nastavení Domova)
+    casovac: crate::casovac_vypnutia::CasovacVypnutia,
     /// kedy sa krabička naposledy prebudila z pohotovosti (`PO_PREBUDENI`)
     prebudene: Option<Instant>,
 }
 
 impl Default for Vypnutie {
     fn default() -> Self {
-        Vypnutie { stav: Stav::Nic, dalsie_id: ID_OTAZKY, tv_ukazuje: false, prebudene: None }
+        Vypnutie {
+            stav: Stav::Nic,
+            dalsie_id: ID_OTAZKY,
+            tv_ukazuje: false,
+            casovac: crate::casovac_vypnutia::CasovacVypnutia::novy(Instant::now()),
+            prebudene: None,
+        }
     }
 }
 
@@ -267,11 +275,13 @@ impl Vypnutie {
     /// Kedy treba ďalší krok (lehota ponuky; počas reštartu často – panel načas). Pohotovosť nemá vlastný termín –
     /// prebúdza ju len stlačenie alebo správa televízora (chladný systém).
     pub fn termin(&self, teraz: Instant) -> Option<Instant> {
-        match self.stav {
+        let t = match self.stav {
             Stav::Nic | Stav::Pohotovost { .. } => None,
             Stav::Ponuka { od, .. } => Some(od + BEZ_ODPOVEDE),
             Stav::Restartuje { .. } => Some(teraz + Duration::from_millis(250)),
-        }
+        };
+        // fronta C bod 7: časovač vypnutia – začiatok poslednej minúty a koniec načas
+        [t, self.casovac.termin(teraz)].into_iter().flatten().min()
     }
 
     /// `na_domov` = najprv kláves Domov (tlačidlo napájania na ovládači – človek môže byť v IPTV, Kinovni alebo pri
@@ -309,6 +319,42 @@ impl Vypnutie {
                 ano_nie(tv_ukazoval)
             )),
         ]
+    }
+
+    /// **Fronta C bod 7:** krok časovača vypnutia – (príkazy Domova `CASOVAC …`, Domov prehráva, posledné stlačenie
+    /// od človeka – brána H318). Riadky Domovu ([`Vystup::Domovu`] – upozornenie, zrušený), denník; na konci
+    /// pohotovosť ako po „Vypnúť“. V pohotovosti sa časovač zruší (po prebudení by krabičku nečakane uspal).
+    pub fn casovac_krok(
+        &mut self,
+        (prikazy, prehrava, od_cloveka): (Vec<orchidea_tv::casovac::PrikazCasovaca>, bool, bool),
+        teraz: Instant,
+    ) -> Vec<Vystup> {
+        use crate::casovac_vypnutia::Vystup as C;
+        let mut c = Vec::new();
+        for p in prikazy {
+            c.extend(self.casovac.prikaz(p, od_cloveka, teraz));
+        }
+        self.casovac.film(prehrava, teraz);
+        c.extend(if self.v_pohotovosti() { self.casovac.zrus() } else { self.casovac.krok(teraz) });
+        let mut v = Vec::new();
+        for x in c {
+            match x {
+                C::Domovu(r) => v.push(Vystup::Domovu(r)),
+                C::Dennik(r) => v.push(Vystup::Dennik(r)),
+                C::Vypnut => v.extend(self.vypni_casovacom(teraz)),
+            }
+        }
+        v
+    }
+
+    /// Časovač vypršal → pohotovosť ako po „Vypnúť“. Pri otvorenej ponuke, reštarte alebo v pohotovosti nič.
+    fn vypni_casovacom(&mut self, teraz: Instant) -> Vec<Vystup> {
+        match self.stav {
+            Stav::Nic => self.zacni_pohotovost(teraz, "casovac"),
+            _ => vec![Vystup::Dennik(
+                "VYPNUTIE časovač – krabička nie je v pokoji (ponuka, reštart, pohotovosť), nič".into(),
+            )],
+        }
     }
 
     /// Tlačidlo napájania ovládača (stlačenie, nie podržanie). `obraz_zapnuty` = obraz bol pred stlačením zapnutý
@@ -855,5 +901,46 @@ mod skusky {
             let v = if z { b.tlacidlo_napajania(true, true, false, t0) } else { b.z_nastaveni(true, t0) };
             assert!(!riadok(&v).contains(POLE_PREDVOLENE), "{}", riadok(&v));
         }
+    }
+
+    /// **Fronta C bod 7:** časovač vypnutia vypršal → pohotovosť (čierna skrinka hneď, `ako=casovac`); pri otvorenej
+    /// ponuke ani v pohotovosti nič.
+    #[test]
+    fn c7_casovac_pohotovost() {
+        use orchidea_tv::casovac::{PrikazCasovaca as P, VolbaCasovaca as V};
+        let t0 = Instant::now();
+        let min = Duration::from_secs(60);
+        // hodiny časovača od t0 (inak by budenie posunul rozdiel Instant::now v default – menej ako 1 ms)
+        let novy = || Vypnutie {
+            casovac: crate::casovac_vypnutia::CasovacVypnutia::novy(t0),
+            ..Vypnutie::default()
+        };
+        let mut a = novy();
+        assert!(
+            a.casovac_krok((vec![P::Nastav(Some(V::Minuty(15)))], false, true), t0)
+                .iter()
+                .all(|x| matches!(x, Vystup::Dennik(_)))
+        );
+        assert_eq!(a.termin(t0 + min), Some(t0 + 14 * min), "budenie na poslednú minútu");
+        let v = a.casovac_krok((Vec::new(), false, false), t0 + 14 * min);
+        assert!(v.contains(&Vystup::Domovu("CASOVAC_UPOZORNENIE 60".into())), "{v:?}");
+        let v = a.casovac_krok((Vec::new(), false, false), t0 + 15 * min);
+        assert!(v.contains(&Vystup::Pohotovost) && a.v_pohotovosti(), "{v:?}");
+        assert!(dennik(&v).iter().any(|r| r.contains("ako=casovac")), "{:?}", dennik(&v));
+        assert!(v.iter().any(Vystup::zapisat_skrinku));
+        assert!(v.contains(&Vystup::Domovu(orchidea_tv::casovac::RIADOK_ZRUSENY.into())));
+        assert!(!a.vypni_casovacom(t0).contains(&Vystup::Pohotovost), "v pohotovosti nič");
+        // v pohotovosti (vypol človek) sa časovač zruší
+        let mut b = novy();
+        b.casovac_krok((vec![P::Nastav(Some(V::Minuty(30)))], false, true), t0);
+        b.zacni_pohotovost(t0, "test");
+        let v = b.casovac_krok((Vec::new(), false, false), t0 + min);
+        assert!(v.contains(&Vystup::Domovu(orchidea_tv::casovac::RIADOK_ZRUSENY.into())), "{v:?}");
+        assert_eq!(b.termin(t0 + min), None);
+        // pri otvorenej ponuke nič
+        let mut c = Vypnutie::default();
+        c.z_nastaveni(true, t0);
+        assert!(c.pyta_sa());
+        assert!(!c.vypni_casovacom(t0).contains(&Vystup::Pohotovost), "pri ponuke nič");
     }
 }

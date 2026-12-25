@@ -13,7 +13,8 @@ use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::napoveda::{KATALOG, Tlacidlo};
 use orchidea_tv::nastavenia::{
-    NastaveniaSystemu, OknoSystemu, RiadokSystemu, StrankaSystemu, UdajeSystemu, UdalostSystemu,
+    NastaveniaSystemu, OknoSystemu, PrikazSystemu, RiadokSystemu, StrankaSystemu, UdajeSystemu,
+    UdalostSystemu,
 };
 use orchidea_tv::s3::{AkciaS3, DomovS3, KniznicaS3, UdalostKniznice, Zalozka};
 use orchidea_tv::texty::{self, Jazyk};
@@ -428,4 +429,80 @@ fn c6_novinky_okno() {
         chyby.len(),
         chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
     );
+}
+
+/// Bod 7 v Nastaveniach: riadok „Časovač vypnutia“ v skupine Filmy a televízia len keď ho hostiteľ vie (údaj
+/// `casovac`); výber má všetky voľby, OK dá príkaz pre hostiteľa, hodnota v riadku = zvolená voľba; riadok aj okno
+/// výberu sa zmestia pri každej veľkosti písma, jazyku a televízore.
+#[test]
+fn c7_casovac_v_nastaveniach() {
+    use orchidea_tv::casovac::{VOLBY, VolbaCasovaca, meno_volby};
+    let st = StupnicaTv::REFERENCNA;
+    assert!(
+        !NastaveniaSystemu::nove(st, udaje(Jazyk::Sk)).riadky().contains(&RiadokSystemu::CasovacVypnutia)
+    );
+    let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { casovac: Some(None), ..udaje(Jazyk::Sk) });
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::CasovacVypnutia).expect("riadok časovača");
+    assert_eq!(r[i + 1], RiadokSystemu::S3PoStarte, "skupina Filmy a televízia");
+    let kl = |n: &mut NastaveniaSystemu, k: Kluc| n.udalost(UdalostSystemu::Kluc(k)).prikaz;
+    for _ in 0..r.len() {
+        if n.zameranie() == Some(RiadokSystemu::CasovacVypnutia) {
+            break;
+        }
+        kl(&mut n, Kluc::Dole);
+    }
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::CasovacVypnutia));
+    kl(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::CasovacVypnutia, 0), "vypnutý");
+    let t = texty_na_obrazovke(&n, Jazyk::Sk);
+    for v in VOLBY {
+        assert!(t.contains(&meno_volby(Jazyk::Sk, v)), "voľba {v:?} vo výbere: {t:?}");
+    }
+    kl(&mut n, Kluc::Dole);
+    kl(&mut n, Kluc::Dole);
+    assert_eq!(kl(&mut n, Kluc::Ok), Some(PrikazSystemu::CasovacVypnutia(Some(VolbaCasovaca::Minuty(30)))));
+    assert_eq!(n.udaje().casovac, Some(Some(VolbaCasovaca::Minuty(30))));
+    let t = texty_na_obrazovke(&n, Jazyk::Sk);
+    assert!(t.contains(&meno_volby(Jazyk::Sk, Some(VolbaCasovaca::Minuty(30)))), "hodnota v riadku: {t:?}");
+    kl(&mut n, Kluc::Ok);
+    kl(&mut n, Kluc::Koniec);
+    assert_eq!(kl(&mut n, Kluc::Ok), Some(PrikazSystemu::CasovacVypnutia(Some(VolbaCasovaca::PoFilme))));
+    // obraz: riadok a výber pri každom písme, jazyku a televízore (skúšky textov ako v c7)
+    for (w_cm, h_cm, vp) in [
+        (0, 0, VelkostPisma::Bezne),
+        (95, 54, VelkostPisma::Bezne),
+        (111, 62, VelkostPisma::Najvacsie),
+        (70, 39, VelkostPisma::Vacsie),
+    ] {
+        let st = if w_cm == 0 {
+            StupnicaTv::REFERENCNA
+        } else {
+            StupnicaTv::pre(&MeraniaObrazovky::z_edid(w_cm, h_cm, vp))
+        };
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let mut n = NastaveniaSystemu::nove(
+                st,
+                UdajeSystemu { casovac: Some(Some(VolbaCasovaca::Minuty(90))), ..udaje(j) },
+            );
+            for _ in 0..40 {
+                if n.zameranie() == Some(RiadokSystemu::CasovacVypnutia) {
+                    break;
+                }
+                kl(&mut n, Kluc::Dole);
+            }
+            assert!(
+                texty_na_obrazovke(&n, j).contains(&meno_volby(j, Some(VolbaCasovaca::Minuty(90)))),
+                "{j:?} {vp:?}"
+            );
+            kl(&mut n, Kluc::Ok);
+            // pri veľkom písme výber posúva – každá voľba je na obrazovke, keď je zameraná
+            kl(&mut n, Kluc::Zaciatok);
+            for v in VOLBY {
+                let t = texty_na_obrazovke(&n, j);
+                assert!(t.contains(&meno_volby(j, v)), "{j:?} {vp:?} {w_cm}: {v:?} vo výbere");
+                kl(&mut n, Kluc::Dole);
+            }
+        }
+    }
 }

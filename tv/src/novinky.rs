@@ -20,6 +20,19 @@ use orchidea_vzhlad::prvky_tv;
 /// Výška plochy obrazovky TV v bodoch návrhu.
 const H: f32 = 1080.0;
 
+/// **Zapojenie (Domov):** okno noviniek nad Domovom pod tmavou clonou – celý obraz (ako okno predpovede).
+pub fn kresli_nad_domovom(d: &crate::domov::Domov, v: &Vzhlad, mierka: f32, okno: &OknoNoviniek) -> Kreslic {
+    let mut k = crate::kreslenie::domov(d, v, mierka);
+    k.clona(0.0, 0.0, d.stupnica().sirka_plochy, H, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
+    // Domov pod tmavou clonou nie je na čítanie – meria sa len okno
+    if let Some(m) = k.merania.as_mut() {
+        m.clear();
+    }
+    let st = *d.stupnica();
+    okno.kresli(&mut k, v, &st, st.sirka_plochy);
+    k
+}
+
 /// Jedna novinka: ikona a veta v troch jazykoch (cs, sk, en).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Novinka {

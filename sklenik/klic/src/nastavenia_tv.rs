@@ -130,6 +130,16 @@ pub struct UlozeneNastavenia {
     /// **H420:** povolené rozloženia klávesnice (`klavesnica=sk,en` – prvé platí po štarte, ďalšie prepína ľavý
     /// Alt + Shift a kláves 🌐); `None` = predvolené podľa jazyka (`Rozlozenie::predvolene`)
     pub klavesnica: Option<Vec<orchidea_lokalizacia::klavesnica::Rozlozenie>>,
+    /// **Fronta C bod 6:** posledné vydanie, ktorého „Čo je nové“ už človek videl (`novinky=RRRR-MM-DD` – id vydania
+    /// `orchidea_tv::novinky`); `None` = ešte žiadne (prvý štart – okno sa neukáže, len sa zapíše najnovšie)
+    pub novinky: Option<String>,
+}
+
+/// **Fronta C bod 6:** id vydania „Čo je nové“ – `RRRR-MM-DD` (číslice a pomlčky na svojich miestach).
+fn platne_id_vydania(h: &str) -> bool {
+    let b = h.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -227,6 +237,9 @@ impl UlozeneNastavenia {
         if let Some(z) = self.klavesnica.as_deref().filter(|z| !z.is_empty()) {
             t += &format!("klavesnica={}\n", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z));
         }
+        if let Some(n) = self.novinky.as_deref() {
+            t += &format!("novinky={n}\n");
+        }
         t
     }
 
@@ -260,6 +273,8 @@ impl UlozeneNastavenia {
                 "klavesnica" => {
                     n.klavesnica = orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_z_textu(h)
                 }
+                // fronta C bod 6: id vydania `RRRR-MM-DD` – iné ako neuložené
+                "novinky" => n.novinky = Some(h.to_string()).filter(|h| platne_id_vydania(h)),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -315,6 +330,9 @@ impl UlozeneNastavenia {
         }
         if let Some(b) = self.hlasenia_von {
             v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
+        }
+        if let Some(n) = self.novinky.as_deref() {
+            v.push(format!("novinky videné {n}"));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -1106,8 +1124,11 @@ mod skusky {
             dni_pocasia: Some(5),
             // H420: rozloženia klávesnice
             klavesnica: Some(vec![orchidea_lokalizacia::klavesnica::Rozlozenie::Sk]),
+            // fronta C bod 6: posledné videné vydanie „Čo je nové“
+            novinky: Some("2026-12-25".into()),
         };
         let t = n.text();
+        assert!(t.contains("novinky=2026-12-25\n") && n.popis().contains("novinky videné 2026-12-25"), "{t}");
         // H208: okraje TV
         assert!(t.contains("okraje_tv=36,16\n") && n.popis().contains("okraje TV 36,16"), "{t}");
         // H174, H201: vzhľad podľa obdobia
@@ -1200,6 +1221,16 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu(" jazyk = EN \n").jazyk, Some(Jazyk::En));
         assert_eq!(UlozenyRezim::z_textu("0x1080@50000"), None);
         assert_eq!(UlozenyRezim::z_textu("1280x720@50000").map(|r| r.vyska), Some(720));
+    }
+
+    /// Fronta C bod 6: id vydania „Čo je nové“ len `RRRR-MM-DD`; iné ako neuložené (ostatné voľby ostanú).
+    #[test]
+    fn c6_novinky_na_karte() {
+        assert_eq!(UlozeneNastavenia::z_textu("novinky=2026-12-25\n").novinky.as_deref(), Some("2026-12-25"));
+        for zle in ["2026-1-25", "2026/12/25", "x", "", "2026-12-25x", "20261225--"] {
+            let n = UlozeneNastavenia::z_textu(&format!("novinky={zle}\ndni_pocasia=5\n"));
+            assert_eq!((n.novinky, n.dni_pocasia), (None, Some(5)), "{zle}");
+        }
     }
 
     /// H89: voľby šetriča – kódy na karte, texty z telefónu a súboru (cs, sk, en), len voľby obrazovky.

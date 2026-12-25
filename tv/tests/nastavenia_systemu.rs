@@ -103,6 +103,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         iptv_kvalita_4k: plne.then_some(false),
         // H420: rozloženie klávesnice – predvolené podľa jazyka
         klavesnica: Vec::new(),
+        // fronta C bod 7: časovač vypnutia (riadok v skupine Filmy a televízia)
+        casovac: plne.then_some(Some(orchidea_tv::casovac::VolbaCasovaca::Minuty(30))),
     }
 }
 
@@ -245,7 +247,8 @@ fn pohyb_vyber_a_prikazy() {
             R::AlbumSukromne,
             // H173: „Vyskúšať šetrič“
             R::SetricUkazka,
-            // H409: kvalita filmov IPTV; H340: server médií hneď po štarte
+            // fronta C bod 7: časovač vypnutia; H409: kvalita filmov IPTV; H340: server médií hneď po štarte
+            R::CasovacVypnutia,
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,
@@ -1725,9 +1728,10 @@ fn h409_kvalita_filmov_iptv() {
     let st = StupnicaTv::REFERENCNA;
     let mut n = NastaveniaSystemu::nove(st, udaje(true));
     let r = n.riadky();
-    // H422: v Základných – skupina Filmy a televízia (za šetričom, nad Serverom médií po štarte)
+    // H422: v Základných – skupina Filmy a televízia (za šetričom a časovačom vypnutia – fronta C bod 7, nad Serverom
+    // médií po štarte)
     let i = r.iter().position(|x| *x == R::IptvKvalita).expect("riadok Kvalita filmov IPTV");
-    assert_eq!((r[i - 1], r[i + 1]), (R::SetricUkazka, R::S3PoStarte));
+    assert_eq!((r[i - 1], r[i + 1]), (R::CasovacVypnutia, R::S3PoStarte));
     assert_eq!(n.udaje().iptv_kvalita_4k, Some(false), "predvolené Full HD");
     // bez karty riadok nie je
     let bez = NastaveniaSystemu::nove(st, UdajeSystemu { iptv_kvalita_4k: None, ..udaje(true) });
@@ -1868,6 +1872,7 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
             R::SetricNaObrazku,
             R::AlbumSukromne,
             R::SetricUkazka,
+            R::CasovacVypnutia,
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,

@@ -162,8 +162,8 @@ impl Casovac {
     /// Stav v čase `teraz_ms`.
     pub fn stav(&self, teraz_ms: u64) -> StavCasovaca {
         match (self.volba, self.koniec_ms) {
-            (Some(VolbaCasovaca::PoFilme), _) => StavCasovaca::PoFilme,
             (Some(_), Some(k)) => StavCasovaca::Zostava(k.saturating_sub(teraz_ms).div_ceil(1000)),
+            (Some(VolbaCasovaca::PoFilme), None) => StavCasovaca::PoFilme,
             _ => StavCasovaca::Vypnuty,
         }
     }
@@ -203,19 +203,63 @@ impl Casovac {
         }
     }
 
-    /// Film skončil: pri voľbe „po skončení filmu“ vypnúť, inak nič.
-    pub fn koniec_filmu(&mut self) -> KrokCasovaca {
-        if self.volba == Some(VolbaCasovaca::PoFilme) {
-            self.zrus();
-            KrokCasovaca::Vypnut
-        } else {
-            KrokCasovaca::Nic
+    /// Film skončil (akokoľvek): pri voľbe „po skončení filmu“ sa začne posledná minúta – [`Casovac::krok`] hneď
+    /// ukáže upozornenie (OK = ešte [`PREDLZENIE_MIN`] minút) a o [`UPOZORNIT_S`] s vypne; inak nič.
+    pub fn koniec_filmu(&mut self, teraz_ms: u64) {
+        if self.volba == Some(VolbaCasovaca::PoFilme) && self.koniec_ms.is_none() {
+            self.koniec_ms = Some(teraz_ms + UPOZORNIT_S * 1000);
+            self.upozornene = false;
         }
     }
 
     pub fn zrus(&mut self) {
         *self = Casovac::default();
     }
+}
+
+/// Riadok Domova hostiteľovi (správcovi systému – časovač beží tam, aj počas filmu a rádia): `CASOVAC 30`,
+/// `CASOVAC po_filme`, `CASOVAC zrus`.
+pub const RIADOK: &str = "CASOVAC";
+/// OK na upozornení – riadok Domova hostiteľovi.
+pub const RIADOK_PREDLZ: &str = "CASOVAC predlz";
+/// Hostiteľ Domovu: posledná minúta (`CASOVAC_UPOZORNENIE <sekundy>`).
+pub const RIADOK_UPOZORNENIE: &str = "CASOVAC_UPOZORNENIE";
+/// Hostiteľ Domovu: časovač skončil alebo sa zrušil (Domov zmaže svoj stav – riadok v Nastaveniach).
+pub const RIADOK_ZRUSENY: &str = "CASOVAC_ZRUSENY";
+
+/// Príkaz z riadku Domova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrikazCasovaca {
+    Nastav(Option<VolbaCasovaca>),
+    Predlz,
+}
+
+/// Riadok pre voľbu (`CASOVAC 30` …).
+pub fn riadok_volby(v: Option<VolbaCasovaca>) -> String {
+    match v {
+        None => format!("{RIADOK} zrus"),
+        Some(VolbaCasovaca::PoFilme) => format!("{RIADOK} po_filme"),
+        Some(VolbaCasovaca::Minuty(m)) => format!("{RIADOK} {m}"),
+    }
+}
+
+/// Riadok Domova → príkaz; iný riadok `None`. Minúty len z [`VOLBY`] (iné číslo sa zahodí).
+pub fn prikaz_z_riadku(r: &str) -> Option<PrikazCasovaca> {
+    let slovo = r.trim().strip_prefix(RIADOK)?.strip_prefix(' ')?;
+    match slovo {
+        "zrus" => Some(PrikazCasovaca::Nastav(None)),
+        "po_filme" => Some(PrikazCasovaca::Nastav(Some(VolbaCasovaca::PoFilme))),
+        "predlz" => Some(PrikazCasovaca::Predlz),
+        n => {
+            let v = Some(VolbaCasovaca::Minuty(n.parse().ok()?));
+            VOLBY.contains(&v).then_some(PrikazCasovaca::Nastav(v))
+        }
+    }
+}
+
+/// `CASOVAC_UPOZORNENIE <s>` → sekundy; iný riadok `None`.
+pub fn upozornenie_z_riadku(r: &str) -> Option<u64> {
+    r.trim().strip_prefix(RIADOK_UPOZORNENIE)?.strip_prefix(' ')?.parse().ok()
 }
 
 /// Výsledok klávesu v okne časovača.
@@ -489,15 +533,43 @@ mod skusky {
         c.predlz(14 * MIN + 20_000);
         assert_eq!(c.stav(14 * MIN + 20_000), StavCasovaca::Zostava(15 * 60));
         assert!(matches!(c.krok(28 * MIN + 30_000), KrokCasovaca::Upozornit { .. }), "nové upozornenie");
-        assert_eq!(c.koniec_filmu(), KrokCasovaca::Nic, "pri minútach koniec filmu nič");
+        let pred = c;
+        c.koniec_filmu(28 * MIN + 40_000);
+        assert_eq!(c, pred, "pri minútach koniec filmu nič");
         c.nastav(Some(VolbaCasovaca::PoFilme), 0);
         assert_eq!(c.stav(5 * MIN), StavCasovaca::PoFilme);
         assert_eq!(c.krok(500 * MIN), KrokCasovaca::Nic, "po filme len koncom filmu");
         assert_eq!(c.dalsie_zobudenie_ms(0), None);
-        assert_eq!(c.koniec_filmu(), KrokCasovaca::Vypnut);
+        // koniec filmu: posledná minúta – upozornenie hneď, vypnutie o minútu, OK predĺži
+        c.koniec_filmu(600 * MIN);
+        assert_eq!(c.stav(600 * MIN), StavCasovaca::Zostava(60));
+        assert_eq!(c.krok(600 * MIN), KrokCasovaca::Upozornit { zostava_s: 60 });
+        c.koniec_filmu(600 * MIN + 5_000);
+        assert_eq!(c.stav(600 * MIN + 5_000), StavCasovaca::Zostava(55), "druhý koniec filmu termín nemení");
+        assert_eq!(c.krok(601 * MIN), KrokCasovaca::Vypnut);
+        c.nastav(Some(VolbaCasovaca::PoFilme), 0);
+        c.koniec_filmu(0);
+        c.predlz(10_000);
+        assert_eq!(c.stav(10_000), StavCasovaca::Zostava(15 * 60));
         c.nastav(Some(VolbaCasovaca::Minuty(30)), 0);
         c.nastav(None, 0);
         assert_eq!(c.krok(31 * MIN), KrokCasovaca::Nic, "zrušený");
+    }
+
+    #[test]
+    fn casovac_riadky_protokolu() {
+        for v in VOLBY {
+            assert_eq!(prikaz_z_riadku(&riadok_volby(v)), Some(PrikazCasovaca::Nastav(v)), "{v:?}");
+        }
+        assert_eq!(prikaz_z_riadku(RIADOK_PREDLZ), Some(PrikazCasovaca::Predlz));
+        for r in
+            ["CASOVAC 7", "CASOVAC", "CASOVAC x", "CASOVACE 30", "CASOVAC 30 navyse", "CASOVAC 99999999999"]
+        {
+            assert_eq!(prikaz_z_riadku(r), None, "{r}");
+        }
+        assert_eq!(upozornenie_z_riadku("CASOVAC_UPOZORNENIE 60"), Some(60));
+        assert_eq!(upozornenie_z_riadku("CASOVAC_UPOZORNENIE"), None);
+        assert_eq!(upozornenie_z_riadku(RIADOK_ZRUSENY), None);
     }
 
     #[test]

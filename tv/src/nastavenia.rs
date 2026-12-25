@@ -502,6 +502,10 @@ pub struct UdajeSystemu {
     /// Alt + Shift a kláves 🌐) – voľba z karty (`klavesnica=sk,en`); prázdne = predvolené podľa jazyka
     /// (`Rozlozenie::predvolene`)
     pub klavesnica: Vec<Rozlozenie>,
+    /// **Fronta C bod 7 (posudok Fable 25. 12.):** časovač vypnutia – časovač beží u hostiteľa (správca systému,
+    /// aj počas filmu); `Some(voľba)` = riadok „Časovač vypnutia“ v skupine Filmy a televízia (`Some(None)` =
+    /// vypnutý), `None` = riadok sa neukáže (hostiteľ krabičku uspať nevie)
+    pub casovac: Option<Option<crate::casovac::VolbaCasovaca>>,
 }
 
 impl Default for UdajeSystemu {
@@ -540,6 +544,7 @@ impl Default for UdajeSystemu {
             vypnut_krabicku: false,
             iptv_kvalita_4k: None,
             klavesnica: Vec::new(),
+            casovac: None,
         }
     }
 }
@@ -582,6 +587,9 @@ pub enum PrikazSystemu {
     /// **H420:** povolené rozloženia klávesnice (voľba z [`crate::klavesnica::VOLBY`] alebo zoznam z karty);
     /// hostiteľ ich uloží (`klavesnica=sk,en`) a nastaví spoločný stav klávesníc
     Klavesnica(crate::klavesnica::ZoznamRozlozeni),
+    /// **Fronta C bod 7:** časovač vypnutia (voľba z [`crate::casovac::VOLBY`]; `None` = zrušiť) – hostiteľ pošle
+    /// riadok [`crate::casovac::riadok_volby`] správcovi systému
+    CasovacVypnutia(Option<crate::casovac::VolbaCasovaca>),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -699,6 +707,9 @@ pub enum RiadokSystemu {
     /// **H420:** „Rozloženie klávesnice“ (slovenské + anglické …) – H422: Základné, skupina Jazyk a oblasť za
     /// Kalendárom mien
     Klavesnica,
+    /// **Fronta C bod 7:** „Časovač vypnutia“ (Vypnutý · 15 … 120 minút · Po skončení filmu) – Základné, skupina
+    /// Filmy a televízia
+    CasovacVypnutia,
     /// **H422:** „Rozšírené nastavenia ›“ – posledný riadok Základných; OK otvorí stránku Rozšírené
     Rozsirene,
     /// **H422:** „Vždy AC-3 do TV“ (Vypnuté / Zapnuté) v Rozšírených – tretia voľba priestorového zvuku (H331,
@@ -753,6 +764,7 @@ impl RiadokSystemu {
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
             RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
+            RiadokSystemu::CasovacVypnutia => "casovac.nadpis",
             RiadokSystemu::Rozsirene => "nastavenia.rozsirene",
             RiadokSystemu::PriechodVzdy => "nastavenia.priestorovy_zvuk.vzdy",
         }
@@ -1080,6 +1092,10 @@ impl NastaveniaSystemu {
         // H422: Filmy a televízia – H409 kvalita filmov IPTV (len keď ju hostiteľ vie uložiť – karta), H340 server
         // médií hneď po štarte (predvolene vypnuté)
         p.push(Prvok::Nadpis("nastavenia.skupina.filmy"));
+        // fronta C bod 7: časovač vypnutia (len keď hostiteľ krabičku uspať vie)
+        if u.casovac.is_some() {
+            p.push(Prvok::Riadok(R::CasovacVypnutia));
+        }
         if u.iptv_kvalita_4k.is_some() {
             p.push(Prvok::Riadok(R::IptvKvalita));
         }
@@ -1487,6 +1503,14 @@ impl NastaveniaSystemu {
                     .collect(),
                 usize::from(u.s3_po_starte),
             ),
+            // fronta C bod 7: Vypnutý · 15 … 120 minút · Po skončení filmu
+            RiadokSystemu::CasovacVypnutia => match u.casovac {
+                Some(c) => (
+                    crate::casovac::VOLBY.iter().map(|v| crate::casovac::meno_volby(j, *v)).collect(),
+                    crate::casovac::VOLBY.iter().position(|v| *v == c).unwrap_or(0),
+                ),
+                None => (Vec::new(), 0),
+            },
             // H409: Full HD (predvolené) / 4K, ak je k dispozícii
             RiadokSystemu::IptvKvalita => match u.iptv_kvalita_4k {
                 Some(b) => (
@@ -1926,6 +1950,12 @@ impl NastaveniaSystemu {
             RiadokSystemu::IptvKvalita => {
                 u.iptv_kvalita_4k = Some(i == 1);
                 PrikazSystemu::IptvKvalita4k(i == 1)
+            }
+            // fronta C bod 7: voľba časovača (hostiteľ ju pošle správcovi systému)
+            RiadokSystemu::CasovacVypnutia => {
+                let v = crate::casovac::VOLBY.get(i).copied().flatten();
+                u.casovac = Some(v);
+                PrikazSystemu::CasovacVypnutia(v)
             }
             // H420: voľba zoznamu rozložení (posledná môže byť zoznam z karty – ten sa nemení)
             RiadokSystemu::Klavesnica => {
