@@ -134,6 +134,8 @@ use std::time::Duration;
 
 // H242 (vlastník 12. 12. 11:07): dlaždica S2 podľa `_domov/S2` a oznam bez aplikácie na karte; obrazovka Stav krabičky
 mod dlazdica_s2;
+// H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky)
+mod lyra_media;
 // H318: otázka správcu systému (klon karty) – panel s tlačidlami, odpoveď KLÍČU
 mod otazka;
 // H429: prenos fotiek, hudby a videí z telefónu alebo PC (server v domácej sieti len kým je okno otvorené)
@@ -9091,11 +9093,10 @@ fn beh(
                             let _ = odosli.send(x);
                         }
                     }
-                    // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú (LÝRA, Všetky, Pridať modul),
-                    // nie sú tiché – krátky oznam, potom Domov späť
-                    a @ (Akcia::Spusti(Aplikacia::Lyra) | Akcia::VsetkyAplikacie | Akcia::PridatModul) => {
+                    // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú (Všetky, Pridať modul), nie sú
+                    // tiché – krátky oznam, potom Domov späť; H439: LÝRA už otvára Moje médiá (H424, vetva nižšie)
+                    a @ (Akcia::VsetkyAplikacie | Akcia::PridatModul) => {
                         let druh = match a {
-                            Akcia::Spusti(_) => orchidea_tv::oznam::DruhOznamu::Lyra,
                             Akcia::VsetkyAplikacie => orchidea_tv::oznam::DruhOznamu::VsetkyAplikacie,
                             _ => orchidea_tv::oznam::DruhOznamu::PridatModul,
                         };
@@ -9119,6 +9120,19 @@ fn beh(
                         for x in ine {
                             let _ = odosli.send(x);
                         }
+                    }
+                    // H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky), potom Domov späť
+                    Akcia::Spusti(Aplikacia::Lyra) => {
+                        let mut ine = Vec::new();
+                        let (o2, koniec) = lyra_media::relacia_lyry(o, st, vstup, odosli, &v, &mut ine)?;
+                        o = o2;
+                        if koniec == KoniecRelacie::KoniecVstupu {
+                            return Ok(());
+                        }
+                        for x in ine {
+                            let _ = odosli.send(x);
+                        }
+                        kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                     a => {
                         println!("TV akcia {a:?} – zatiaľ nie je (A8 ďalej)");

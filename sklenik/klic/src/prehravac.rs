@@ -1064,7 +1064,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx_stanice, rx_stanice) = std::sync::mpsc::channel();
     // H202: hostiteľ (zoznam staníc IPTV) drží obrazovku, kým si ju prehrávač nevypýta
     let (tx_obrazovky, rx_obrazovky) = std::sync::mpsc::channel();
-    if subor == "--prud" && std::env::var_os(crate::prehravac_prud::PREMENNA_OBRAZOVKY).is_some() {
+    // H424: aj `--s3` – hudba LÝRY zo súboru hrá bez obrazovky (drží ju relácia LÝRY, ako zoznam staníc pri rádiu)
+    if (subor == "--prud" || s3) && std::env::var_os(crate::prehravac_prud::PREMENNA_OBRAZOVKY).is_some() {
         crate::prehravac_prud::obrazovka_hostitela(rx_obrazovky);
     }
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {

@@ -159,6 +159,21 @@ pub fn otvor_ulohu_so_zvukom(
     if let Some(v) = &volba {
         v.nove_otvorenie();
     }
+    // H424: miestny súbor (LÝRA – Moje médiá: USB zariadenie, karta) – adresa `subor:<cesta>`, bez siete
+    if let Some(cesta) = crate::subor::cesta_z_adresy(&u.adresa) {
+        let kontajner: Arc<std::sync::OnceLock<&'static str>> = Arc::default();
+        let pripona = crate::subor::pripona(&cesta);
+        let otvaranie = crate::subor::otvor(cesta, volby, volba, kontajner.clone())?;
+        return Ok(OtvorenyPlan {
+            otvaranie,
+            hls: false,
+            ovladanie: None,
+            prijimac: None,
+            kontajner,
+            bez_zdroja: Arc::default(),
+            pripona,
+        });
+    }
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(KlientHttp::novy(overenie));
         // H408: bez servera – voľba zvuku platí aj pri HLS (vydania zoznamu, stopy v segmentoch)
@@ -301,6 +316,28 @@ pub fn otvor_ulohu_so_zvukom(
         bez_zdroja,
         pripona: pripona_adresy(&u.adresa),
     })
+}
+
+/// **H424:** úloha prehrávača pre miestny súbor `cesta` so všetkým predvoleným (skúšky).
+#[cfg(test)]
+pub(crate) fn skusobna_uloha_suboru(cesta: &std::path::Path) -> UlohaS3 {
+    UlohaS3 {
+        adresa: crate::subor::adresa_suboru(cesta).expect("absolútna cesta"),
+        hls: false,
+        dlzka_ms: None,
+        pokracovat_ms: None,
+        posun_prudu_ms: None,
+        useky: Vec::new(),
+        dalsi_diel: false,
+        popis: PopisUlohy::default(),
+        velkost_titulkov: 1,
+        inteligentne_titulky: true,
+        dalsi_automaticky: true,
+        pozeras_este: false,
+        adresa_suboru: None,
+        bez_servera: true,
+        vyber: VyberBezServera::default(),
+    }
 }
 
 // ------------------------------------------------------------------ H406: filmy a diely IPTV (Xtream VOD) – HLS
