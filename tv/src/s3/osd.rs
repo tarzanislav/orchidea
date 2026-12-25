@@ -4,6 +4,14 @@
 //! Prehrať/Pozastaviť, O 10 s dopredu, prípadne Preskočiť úvod (zhrnutie) a Ďalší diel podľa plánu servera, Zvuk
 //! a Titulky so zoznamom stôp vpravo nad panelom.
 //!
+//! **H421 (posudok Fable 25. 12., bod 4 – zmena zvuku 6 stlačení, titulkov 7):** okno **Zvuk a titulky** – dva
+//! stĺpce vedľa seba (zvukové stopy, titulky), otvorí ho ▲ (pri skrytom OSD aj na časovej osi), žlté tlačidlo
+//! ([`UdalostOsd::ZvukATitulky`]), tlačidlo Titulky ([`UdalostOsd::Titulky`] – stĺpec titulkov) a tlačidlo zvuku
+//! ([`UdalostOsd::DalsiZvuk`] – rovno ďalšia stopa ako pri živej stanici, okno na chvíľu ukáže, ktorá hrá). Zvuk =
+//! ▲ ▼ OK (3 stlačenia), titulky = ▲ ▶ ▼ OK (4). ◀ ▶ prechádzajú medzi stĺpcami, OK vyberie a zavrie, Späť zavrie;
+//! okno otvorené pri skrytom OSD sa zavrie celé (film bez panela). Info ([`UdalostOsd::Info`]) ukáže alebo skryje
+//! panel s názvom a časom – to robil ▲ pri skrytom OSD predtým.
+//!
 //! **Chladný systém:** OSD nemá vlastný časovač. Hostiteľ posiela stav prehrávača ([`UdalostOsd::Stav`]) a čas
 //! ([`UdalostOsd::Cas`]); OSD sa samo skryje 5 s po poslednom klávese (nie pri pauze ani pri otvorenom zozname)
 //! a pri behu prekreslí len riadok času, keď sa zmení zobrazená sekunda.
@@ -92,6 +100,16 @@ pub enum UdalostOsd {
     },
     /// monotónny čas v ms (pre samoskrytie)
     Cas(u64),
+    /// **H421:** žlté tlačidlo – okno Zvuk a titulky (otvorí, otvorené zavrie)
+    ZvukATitulky,
+    /// **H421:** tlačidlo zvuku (CEC Sound Select, `KEY_SOUND`, `KEY_LANGUAGE`) – ďalšia zvuková stopa hneď (ako pri
+    /// živej stanici); okno Zvuk a titulky ju na chvíľu ukáže (samo sa skryje). Pri jednej stope len okno.
+    DalsiZvuk,
+    /// **H421:** tlačidlo Titulky (CEC Sub Picture, `KEY_SUBTITLE`) – okno Zvuk a titulky so zameraním na titulky
+    /// (otvorené na titulkoch zavrie)
+    Titulky,
+    /// **H421:** tlačidlo Info (CEC Display Information, `KEY_INFO`) – panel s názvom a časom ukáže, ukázané OSD skryje
+    Info,
 }
 
 /// Tlačidlá panelu v poradí zľava.
@@ -115,6 +133,8 @@ pub enum ZonaOsd {
     Kapitoly,
     Zvuk,
     Titulky,
+    /// **H421:** okno Zvuk a titulky (dva stĺpce)
+    ZvukTitulky,
 }
 
 /// Kapitola filmu (z kontajnera MKV/MP4 alebo zo servera).
@@ -292,7 +312,31 @@ pub struct OsdS3 {
     obraz: Option<String>,
     /// H194: rozmer, z ktorého je `obraz` (hostiteľ volá v každom kole – bez novej pamäte, kým sa nezmení)
     obraz_rozmer: Option<(u32, u32)>,
+    /// **H421:** okno Zvuk a titulky – zameraný stĺpec (`true` = titulky), zameraný riadok v stĺpci zvuku
+    /// a titulkov (0 = Vypnuté), kam po zatvorení (`None` = skryť OSD – otvorené pri skrytom) a či sa samo skryje
+    /// (otvorené tlačidlom zvuku, kým sa v ňom nestlačí šípka)
+    zt_titulky: bool,
+    zt_zvuk: usize,
+    zt_tit: usize,
+    zt_navrat: Option<ZonaOsd>,
+    zt_kratko: bool,
 }
+
+/// **H421:** rozloženie okna Zvuk a titulky (body): panel, okraj, účarie nadpisov stĺpcov, horný okraj prvého
+/// riadku, výška riadku, počet viditeľných riadkov, stĺpce (titulky?, x, šírka) a účarie nápovedy.
+struct OknoZt {
+    o: Obdlznik,
+    p: f32,
+    zn: f32,
+    hore: f32,
+    vyska_riadku: f32,
+    vidno: usize,
+    stlpce: Vec<(bool, f32, f32)>,
+    napoveda: f32,
+}
+
+/// **H421:** farba bodky pred nápovedou okna Zvuk a titulky – žlté tlačidlo ovládača.
+const ZLTA: u32 = 0xF2C230;
 
 /// **H194 (vlastník 10. 12. 17:35, 17:50 na 02):** rozlíšenie videa ako sa píše v rozhraní – trieda podľa šírky
 /// alebo výšky obrazu s rezervou 10 % (film 1920 × 1072 alebo širokouhlý 1920 × 800 je „1080p“, 3840 × 1600
@@ -406,6 +450,11 @@ impl OsdS3 {
             aktivita_ms: 0,
             obraz: None,
             obraz_rozmer: None,
+            zt_titulky: false,
+            zt_zvuk: 0,
+            zt_tit: 0,
+            zt_navrat: None,
+            zt_kratko: false,
         };
         o.rozloz();
         o
@@ -550,7 +599,7 @@ impl OsdS3 {
             return None;
         }
         self.obraz = novy;
-        (self.viditelne && !self.je_zoznam()).then(|| self.oblast_panelu())
+        (self.viditelne && !self.je_okno()).then(|| self.oblast_panelu())
     }
 
     /// Rozlíšenie hrajúceho videa v OSD („1080p“), ak je známe.
@@ -566,10 +615,10 @@ impl OsdS3 {
     pub fn pretacanie(&mut self, ciel_ms: Option<u64>) -> Option<Obdlznik> {
         let Some(c) = ciel_ms else {
             let bol = self.ciel_ms.take().is_some();
-            return (bol && self.viditelne && !self.je_zoznam()).then(|| self.oblast_panelu());
+            return (bol && self.viditelne && !self.je_okno()).then(|| self.oblast_panelu());
         };
         self.aktivita_ms = self.cas_ms;
-        if self.je_zoznam() {
+        if self.je_okno() {
             return None;
         }
         if !self.viditelne {
@@ -586,6 +635,125 @@ impl OsdS3 {
     /// Je otvorený zoznam (kapitoly, zvuk, titulky)?
     fn je_zoznam(&self) -> bool {
         matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly)
+    }
+
+    /// **H421:** je otvorený zoznam alebo okno Zvuk a titulky (namiesto dolného panela)?
+    fn je_okno(&self) -> bool {
+        self.je_zoznam() || self.zona == ZonaOsd::ZvukTitulky
+    }
+
+    /// **H421:** má film čo vyberať v okne Zvuk a titulky (aspoň dve zvukové stopy alebo titulky)?
+    pub fn ma_zvuk_a_titulky(&self) -> bool {
+        self.zvuk.len() >= 2 || !self.titulky.is_empty()
+    }
+
+    /// **H421:** riadok zameraný v otvorenom zozname (zvuk, titulky, kapitoly) – riadok denníka `FILM_OSD`.
+    pub fn riadok_zoznamu(&self) -> usize {
+        self.riadok
+    }
+
+    /// **H421:** zameranie v okne Zvuk a titulky – stĺpec (`true` = titulky) a riadok v ňom (titulky: 0 = Vypnuté).
+    pub fn zameranie_zt(&self) -> (bool, usize) {
+        (self.zt_titulky, if self.zt_titulky { self.zt_tit } else { self.zt_zvuk })
+    }
+
+    /// **H421:** oblasť toho, čo OSD práve ukazuje (dolný panel s clonou, zoznam alebo okno); `None` = skryté.
+    fn oblast_obrazu(&self) -> Option<Obdlznik> {
+        if !self.viditelne {
+            return None;
+        }
+        match self.zona {
+            ZonaOsd::ZvukTitulky => Some(self.oblast_okna_zt()),
+            _ if self.je_zoznam() => Some(self.oblast_panela_zoznamu()),
+            _ => self.oblast_pozadia(),
+        }
+    }
+
+    /// **H421:** spojenie oblasti `pred` (čo zmizlo) s tým, čo OSD ukazuje teraz.
+    fn prechod(&self, pred: Option<Obdlznik>) -> Option<Obdlznik> {
+        match (pred, self.oblast_obrazu()) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// **H421:** otvorí okno Zvuk a titulky so zameraním na stĺpec titulkov (`titulky`) alebo zvuku – pri prvom
+    /// otvorení na vybranej stope; `kratko` = samo sa skryje ako panel (tlačidlo zvuku). Vráti oblasť na prekreslenie.
+    fn otvor_zt(&mut self, titulky: bool, kratko: bool) -> Option<Obdlznik> {
+        let pred = self.oblast_obrazu();
+        self.aktivita_ms = self.cas_ms;
+        if !self.viditelne || self.zona != ZonaOsd::ZvukTitulky {
+            self.zt_navrat = self.viditelne.then_some(self.zona);
+            self.zt_zvuk = self.zvuk_vybrany.unwrap_or(0);
+            self.zt_tit = self.titulky_vybrane;
+            self.zt_kratko = kratko;
+        } else {
+            // už otvorené: tlačidlo zvuku ho neskracuje, šípky v ňom áno (zt_kratko = false)
+            self.zt_kratko &= kratko;
+        }
+        self.viditelne = true;
+        self.zona = ZonaOsd::ZvukTitulky;
+        self.zt_titulky = (titulky && !self.titulky.is_empty()) || self.zvuk.is_empty();
+        self.prechod(pred)
+    }
+
+    /// **H421:** zavrie okno Zvuk a titulky – späť tam, odkiaľ sa otvorilo (časová os, pás tlačidiel, zoznam), alebo
+    /// skryje OSD (otvorené pri skrytom).
+    fn zavri_zt(&mut self) -> Option<Obdlznik> {
+        let pred = self.oblast_obrazu();
+        match self.zt_navrat.take() {
+            Some(z) => self.zona = z,
+            None => {
+                self.viditelne = false;
+                self.zona = ZonaOsd::Os;
+                self.ciel_ms = None;
+            }
+        }
+        self.zt_kratko = false;
+        self.prechod(pred)
+    }
+
+    /// **H421:** udalosť tlačidla okna Zvuk a titulky (žlté, zvuk, Titulky, Info).
+    fn tlacidlo_zt(&mut self, u: UdalostOsd) -> OdozvaOsd {
+        let nic = OdozvaOsd::default();
+        // H222: otázka „Pozeráš ešte?“ – odpovedá sa OK či Späť
+        if self.odpocet == Some(OdpocetOsd::Otazka) {
+            return nic;
+        }
+        let otvorene = self.viditelne && self.zona == ZonaOsd::ZvukTitulky;
+        let zavri = |o: &mut Self| OdozvaOsd { prikaz: None, prekresli: o.zavri_zt() };
+        match u {
+            UdalostOsd::ZvukATitulky if otvorene => zavri(self),
+            UdalostOsd::ZvukATitulky if self.ma_zvuk_a_titulky() => {
+                OdozvaOsd { prikaz: None, prekresli: self.otvor_zt(false, false) }
+            }
+            UdalostOsd::Titulky if otvorene && self.zt_titulky && !self.titulky.is_empty() => zavri(self),
+            UdalostOsd::Titulky if !self.titulky.is_empty() => {
+                OdozvaOsd { prikaz: None, prekresli: self.otvor_zt(true, false) }
+            }
+            UdalostOsd::DalsiZvuk if self.zvuk.len() >= 2 => {
+                let i = self.zvuk_vybrany.map_or(0, |i| (i + 1) % self.zvuk.len());
+                self.zvuk_vybrany = Some(i);
+                let mut prekresli = self.otvor_zt(false, true);
+                self.zt_zvuk = i;
+                // nová značka a zameranie v okne (aj keď už bolo otvorené)
+                prekresli = Some(prekresli.map_or(self.oblast_okna_zt(), |o| o.spoj(&self.oblast_okna_zt())));
+                OdozvaOsd { prikaz: Some(PrikazOsd::Zvuk(self.zvuk[i].prud)), prekresli }
+            }
+            UdalostOsd::DalsiZvuk if self.ma_zvuk_a_titulky() || !self.zvuk.is_empty() => {
+                OdozvaOsd { prikaz: None, prekresli: self.otvor_zt(false, true) }
+            }
+            UdalostOsd::Info if self.viditelne => {
+                let pred = self.oblast_obrazu();
+                self.viditelne = false;
+                self.zona = ZonaOsd::Os;
+                self.ciel_ms = None;
+                self.zt_kratko = false;
+                OdozvaOsd { prikaz: None, prekresli: pred.or_else(Self::cela) }
+            }
+            UdalostOsd::Info => OdozvaOsd { prikaz: None, prekresli: self.zobraz(ZonaOsd::Os) },
+            _ => nic,
+        }
     }
 
     fn pocet_v_zozname(&self) -> usize {
@@ -857,7 +1025,7 @@ impl OsdS3 {
     /// H87: otvorenie alebo zatvorenie zoznamu – oblasť toho, čo zmizne (`pred`), spojená s tým, čo sa ukáže
     /// (dolný panel s clonou alebo panel zoznamu).
     fn oblast_prechodu(&self, pred: Option<Obdlznik>) -> Option<Obdlznik> {
-        let po = if self.je_zoznam() { Some(self.oblast_panela_zoznamu()) } else { self.oblast_pozadia() };
+        let po = self.oblast_obrazu();
         match (pred, po) {
             (Some(a), Some(b)) => Some(a.spoj(&b)),
             _ => Self::cela(),
@@ -865,6 +1033,9 @@ impl OsdS3 {
     }
 
     /// Ukáže skryté OSD so zameraním na `zona` (časová os alebo pás tlačidiel na Prehrať/Pozastaviť).
+    ///
+    /// **H421:** ▲ pri skrytom OSD otvorí okno Zvuk a titulky (film bez stôp na výber – časovú os ako doteraz);
+    /// panel bez akcie ukáže ▼, Ponuka a Info.
     ///
     /// **H119 (vlastník 8. 12. na 02, bod 10: „◀ ▶ hneď na časovú os a pretáčať, OK = pauza/prehrať, ▼ = pás
     /// nástrojov“):** OSD otvorené klávesom OK, ▲, ◀ ▶ má zameranie na **časovej osi** (◀ ▶ potom pretáča, OK =
@@ -887,7 +1058,12 @@ impl OsdS3 {
         if !self.viditelne {
             return None;
         }
-        let oblast = self.oblast_pozadia().or_else(Self::cela);
+        let oblast = self.oblast_obrazu().or_else(Self::cela);
+        if self.zona == ZonaOsd::ZvukTitulky {
+            // H421: okno Zvuk a titulky (tlačidlo zvuku) sa skrylo samo – nabudúce OSD od časovej osi
+            self.zona = ZonaOsd::Os;
+            self.zt_kratko = false;
+        }
         self.viditelne = false;
         self.ciel_ms = None;
         oblast
@@ -898,9 +1074,10 @@ impl OsdS3 {
         match u {
             UdalostOsd::Cas(t) => {
                 self.cas_ms = t;
+                // H421: okno Zvuk a titulky z tlačidla zvuku sa skryje samo (kým sa v ňom nestlačí šípka)
                 let caka = self.pauza
                     || self.ciel_ms.is_some()
-                    || self.je_zoznam()
+                    || (self.je_okno() && !(self.zona == ZonaOsd::ZvukTitulky && self.zt_kratko))
                     || matches!(self.odpocet, Some(OdpocetOsd::Bezi | OdpocetOsd::Otazka));
                 if self.viditelne && !caka && t.saturating_sub(self.aktivita_ms) >= SKRYTIE_MS {
                     return OdozvaOsd { prikaz: None, prekresli: self.skry() };
@@ -926,10 +1103,10 @@ impl OsdS3 {
                     return OdozvaOsd::default();
                 }
                 // H215: iná sekunda odpočtu – tlačidlo Ďalší diel (text) v paneli
-                if self.odpocet_s() != odpocet_pred && !self.je_zoznam() {
+                if self.odpocet_s() != odpocet_pred && !self.je_okno() {
                     return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_panelu()) };
                 }
-                if self.je_zoznam() {
+                if self.je_okno() {
                     // H87: v otvorenom zozname kapitol ide plný kruh s polohou filmu a zápis času s dĺžkou – len
                     // riadky (doteraz ostal starý stav na obrazovke až do ďalšieho klávesu)
                     let kapitoly = (self.aktualna_kapitola(), self.dlzka_ms >= 3_600_000);
@@ -951,6 +1128,10 @@ impl OsdS3 {
                 OdozvaOsd::default()
             }
             UdalostOsd::Kluc(k) => self.kluc(k),
+            u @ (UdalostOsd::ZvukATitulky
+            | UdalostOsd::DalsiZvuk
+            | UdalostOsd::Titulky
+            | UdalostOsd::Info) => self.tlacidlo_zt(u),
         }
     }
 
@@ -995,6 +1176,10 @@ impl OsdS3 {
                     let ciel = self.posun_o(k == Kluc::Vpravo);
                     OdozvaOsd { prikaz: Some(PrikazOsd::Posun(ciel)), prekresli: self.zobraz(ZonaOsd::Os) }
                 }
+                // H421: ▲ = okno Zvuk a titulky (bez stôp na výber časová os ako doteraz)
+                Kluc::Hore if self.ma_zvuk_a_titulky() => {
+                    OdozvaOsd { prikaz: None, prekresli: self.otvor_zt(false, false) }
+                }
                 Kluc::Hore => OdozvaOsd { prikaz: None, prekresli: self.zobraz(ZonaOsd::Os) },
                 Kluc::Dole | Kluc::Ponuka => {
                     OdozvaOsd { prikaz: None, prekresli: self.zobraz(ZonaOsd::Tlacidla) }
@@ -1005,6 +1190,7 @@ impl OsdS3 {
         self.aktivita_ms = self.cas_ms;
         let nic = OdozvaOsd::default();
         match self.zona {
+            ZonaOsd::ZvukTitulky => self.kluc_zt(k),
             ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly => {
                 let n = self.pocet_v_zozname();
                 // H87: pred zmenou – prvý viditeľný riadok, zameraný riadok a panel zoznamu
@@ -1061,6 +1247,11 @@ impl OsdS3 {
                     Kluc::Dole => {
                         self.ciel_ms = None;
                         self.zona = ZonaOsd::Tlacidla;
+                    }
+                    // H421: ▲ nad časovou osou = okno Zvuk a titulky (zatvorenie sa vráti na os)
+                    Kluc::Hore if self.ma_zvuk_a_titulky() => {
+                        self.ciel_ms = None;
+                        return OdozvaOsd { prikaz: None, prekresli: self.otvor_zt(false, false) };
                     }
                     Kluc::Spat => {
                         if self.ciel_ms.take().is_none() {
@@ -1127,6 +1318,181 @@ impl OsdS3 {
                 }
                 OdozvaOsd { prikaz: None, prekresli: panel }
             }
+        }
+    }
+
+    /// **H421:** kláves v okne Zvuk a titulky: ▲ ▼ v stĺpci, ◀ ▶ medzi stĺpcami (◀ v prvom zavrie ako v zoznamoch),
+    /// OK vyberie a zavrie, Späť zavrie. Šípka zruší samoskrytie (okno z tlačidla zvuku ostane).
+    fn kluc_zt(&mut self, k: Kluc) -> OdozvaOsd {
+        let nic = OdozvaOsd::default();
+        let okno = Some(self.oblast_okna_zt());
+        let (n_zvuk, n_tit) =
+            (self.zvuk.len(), if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 });
+        match k {
+            Kluc::Hore | Kluc::Dole => {
+                self.zt_kratko = false;
+                let (r, n) =
+                    if self.zt_titulky { (&mut self.zt_tit, n_tit) } else { (&mut self.zt_zvuk, n_zvuk) };
+                match k {
+                    Kluc::Hore if *r > 0 => *r -= 1,
+                    Kluc::Dole if *r + 1 < n => *r += 1,
+                    _ => return nic,
+                }
+            }
+            Kluc::Vpravo if !self.zt_titulky && n_tit > 0 => {
+                self.zt_kratko = false;
+                self.zt_titulky = true;
+            }
+            Kluc::Vlavo if self.zt_titulky && n_zvuk > 0 => {
+                self.zt_kratko = false;
+                self.zt_titulky = false;
+            }
+            Kluc::Vlavo | Kluc::Spat => return OdozvaOsd { prikaz: None, prekresli: self.zavri_zt() },
+            Kluc::Ok => {
+                let prikaz = if self.zt_titulky {
+                    self.titulky_vybrane = self.zt_tit;
+                    PrikazOsd::Titulky(self.zt_tit.checked_sub(1).map(|i| self.titulky[i].id.clone()))
+                } else {
+                    self.zvuk_vybrany = Some(self.zt_zvuk);
+                    PrikazOsd::Zvuk(self.zvuk[self.zt_zvuk].prud)
+                };
+                return OdozvaOsd { prikaz: Some(prikaz), prekresli: self.zavri_zt() };
+            }
+            _ => return nic,
+        }
+        OdozvaOsd { prikaz: None, prekresli: okno }
+    }
+
+    /// **H421:** rozloženie okna Zvuk a titulky – vpravo dole ako zoznam stôp, stĺpec zvuku (ak sú stopy) a titulkov
+    /// (ak sú); výška podľa dlhšieho stĺpca, najviac výška bezpečnej plochy (dlhý stĺpec sa posúva).
+    fn okno_zt(&self) -> OknoZt {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let p = r(24.0);
+        let mut druhy = Vec::new();
+        if !self.zvuk.is_empty() {
+            druhy.push(false);
+        }
+        if !self.titulky.is_empty() {
+            druhy.push(true);
+        }
+        let c = druhy.len().max(1) as f32;
+        let w = (c * r(640.0) + (c + 1.0) * p).min(W - 2.0 * st.okraj_x());
+        let sirka_stlpca = (w - (c + 1.0) * p) / c;
+        let n = self.zvuk.len().max(if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 }).max(1);
+        let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
+        let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
+        let napoveda_h = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost + r(16.0);
+        let h = (hlavicka + n as f32 * vyska_riadku + napoveda_h + p).min(H - 2.0 * st.okraj_y());
+        let o = Obdlznik::novy(W - st.okraj_x() - w, H - st.okraj_y() - h, w, h);
+        let zn = o.y + p + orchidea_pismo::HORE * st.nadpis.velkost;
+        let hore = zn - orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0);
+        let napoveda = o.y + o.h - p + orchidea_pismo::DOLE * st.popis.velkost;
+        let dno_riadkov = napoveda - orchidea_pismo::HORE * st.popis.velkost - r(16.0);
+        let vidno = (((dno_riadkov - hore) / vyska_riadku + 1e-3).floor() as usize).max(1);
+        let stlpce = druhy
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| (t, o.x + p + i as f32 * (sirka_stlpca + p), sirka_stlpca))
+            .collect();
+        OknoZt { o, p, zn, hore, vyska_riadku, vidno, stlpce, napoveda }
+    }
+
+    /// **H421:** oblasť okna Zvuk a titulky s okrajom (vyhladený tvar a rámik zamerania).
+    fn oblast_okna_zt(&self) -> Obdlznik {
+        let o = self.okno_zt().o;
+        Obdlznik::novy(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0)
+    }
+
+    /// **H421:** nakreslí okno Zvuk a titulky: nadpisy stĺpcov, riadky stôp (prepínač pri vybranej, zameranie len
+    /// v zameranom stĺpci) a riadok nápovedy so žltou bodkou.
+    fn kresli_okno_zt(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let z = self.okno_zt();
+        k.obdlznik_a(z.o.x, z.o.y, z.o.w, z.o.h, R_VELKE, t.okolie, krytie_panelu(t));
+        for &(tit, x, w) in &z.stlpce {
+            let nadpis = texty::text(j, if tit { "s3.osd.titulky" } else { "s3.osd.zvuk" });
+            k.text(&skrat(k, nadpis, w, st.nadpis), x, z.zn, st.nadpis, t.text);
+            let (n, zamerany, vybrany) = if tit {
+                (self.titulky.len() + 1, self.zt_tit, self.titulky_vybrane)
+            } else {
+                (self.zvuk.len(), self.zt_zvuk, self.zvuk_vybrany.unwrap_or(usize::MAX))
+            };
+            let pocet = n.min(z.vidno);
+            let od = zamerany.saturating_sub(pocet.saturating_sub(1)).min(n - pocet);
+            for i in od..od + pocet {
+                let ry = z.hore + (i - od) as f32 * z.vyska_riadku;
+                let rh = z.vyska_riadku - r(8.0);
+                let (text, druh) = if tit {
+                    (self.text_titulkov(j, i), None)
+                } else {
+                    (self.text_zvuku(j, i), self.druh_zvuku(i))
+                };
+                let ma_zameranie = tit == self.zt_titulky && i == zamerany;
+                self.kresli_riadok(k, v, (x, ry, w, rh), &text, druh, vybrany == i, ma_zameranie);
+            }
+        }
+        // nápoveda: žltá bodka (žlté tlačidlo) a text
+        let rb = (st.popis.velkost * 0.3).round();
+        let stred = z.napoveda - orchidea_pismo::HORE * st.popis.velkost * 0.4;
+        let x0 = z.o.x + z.p;
+        k.kruh(x0 + rb, stred, rb, ZLTA);
+        let tx = x0 + 2.0 * rb + r(12.0);
+        let napoveda = texty::text(j, "s3.osd.napoveda_zt");
+        let w = z.o.x + z.o.w - z.p - tx;
+        k.text(&skrat(k, napoveda, w, st.popis), tx, z.napoveda, st.popis, t.text_druhy);
+    }
+
+    /// Riadok zoznamu stôp (zoznam aj okno Zvuk a titulky): zvýraznenie a rámik zameraného, prepínač (plný kruh pri
+    /// vybranej stope, obrys pri ostatných), text skrátený na šírku a druh zvuku malým písmom za ním (H194).
+    #[allow(clippy::too_many_arguments)]
+    fn kresli_riadok(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        (rx, ry, rw, rh): (f32, f32, f32, f32),
+        text: &str,
+        druh: Option<String>,
+        vybrany: bool,
+        zamerany: bool,
+    ) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let p = r(24.0);
+        if zamerany {
+            k.obdlznik(rx, ry, rw, rh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+        }
+        let rk = (st.text.velkost * 0.42).round();
+        let (cx, cy) = (rx + p / 2.0 + rk, ry + rh / 2.0);
+        if vybrany {
+            k.kruh(cx, cy, rk, t.text);
+        } else {
+            let hr = r(4.0).max(3.0);
+            k.ram(
+                cx - rk + hr / 2.0,
+                cy - rk + hr / 2.0,
+                2.0 * rk - hr,
+                2.0 * rk - hr,
+                rk - hr / 2.0,
+                hr,
+                t.text,
+            );
+        }
+        let tx = cx + rk + r(16.0);
+        let zt = zakladna_v_strede(ry, rh, st.text);
+        let koniec = rx + rw - p / 2.0;
+        let wd = druh.as_ref().map_or(0.0, |d| r(16.0) + k.sirka(d, st.popis));
+        let skrateny = skrat(k, text, (koniec - tx - wd).max(0.0), st.text);
+        k.text(&skrateny, tx, zt, st.text, t.text);
+        if let Some(d) = druh {
+            let x = tx + k.sirka(&skrateny, st.text) + r(16.0);
+            if x + k.sirka(&d, st.popis) <= koniec + 0.5 {
+                k.text(&d, x, zt, st.popis, if zamerany { t.text } else { t.text_druhy });
+            }
+        }
+        if zamerany {
+            prvky_tv::zameranie(k, t, rx, ry, rw, rh, r(12.0));
         }
     }
 
@@ -1201,6 +1567,7 @@ impl OsdS3 {
         }
         Some(match self.zona {
             ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly => self.obdlznik_zoznamu().y,
+            ZonaOsd::ZvukTitulky => self.okno_zt().o.y,
             _ => self.roz.panel.y,
         })
     }
@@ -1215,7 +1582,7 @@ impl OsdS3 {
     /// držať nakreslené a prekresľovať len popredie ([`RovinaArgb::prekresli_s_pozadim`]). `None` = OSD bez pozadia
     /// (skryté alebo zoznam stôp).
     pub fn oblast_pozadia(&self) -> Option<Obdlznik> {
-        if !self.viditelne || self.je_zoznam() {
+        if !self.viditelne || self.je_okno() {
             return None;
         }
         // clona siaha od panela nahor o prechod; +2 body – vyhladený okraj tvaru siaha bod za obdĺžnik
@@ -1241,6 +1608,10 @@ impl OsdS3 {
             return;
         }
         let (t, st) = (v.tema, &self.stupnica);
+        if self.zona == ZonaOsd::ZvukTitulky {
+            self.kresli_okno_zt(k, v);
+            return;
+        }
         if self.je_zoznam() {
             self.kresli_zoznam(k, v);
             return;
@@ -1529,49 +1900,13 @@ impl OsdS3 {
             },
         );
         k.text(&skrat(k, nadpis, w - 2.0 * p, st.nadpis), x + p, zn, st.nadpis, t.text);
-        let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
         for (i, text) in polozky.iter().enumerate().skip(od).take(pocet) {
             let ry = hore + (i - od) as f32 * vyska_riadku;
             let rh = vyska_riadku - r(8.0);
-            let zamerany = self.riadok == i;
-            let (rx, rw) = (x + p / 2.0, w - p);
-            if zamerany {
-                k.obdlznik(rx, ry, rw, rh, r(12.0), vyber);
-            }
-            // prepínač: plný kruh pri vybranej stope, obrys pri ostatných
-            let rk = (st.text.velkost * 0.42).round();
-            let (cx, cy) = (rx + p / 2.0 + rk, ry + rh / 2.0);
-            if vybrany == Some(i) {
-                k.kruh(cx, cy, rk, t.text);
-            } else {
-                let hr = r(4.0).max(3.0);
-                k.ram(
-                    cx - rk + hr / 2.0,
-                    cy - rk + hr / 2.0,
-                    2.0 * rk - hr,
-                    2.0 * rk - hr,
-                    rk - hr / 2.0,
-                    hr,
-                    t.text,
-                );
-            }
-            let tx = cx + rk + r(16.0);
-            let zt = zakladna_v_strede(ry, rh, st.text);
-            let koniec = rx + rw - p / 2.0;
             // H194: druh zvuku („AAC 2.0“) malým písmom za menom stopy – meno sa skráti skôr ako on
             let druh = (self.zona == ZonaOsd::Zvuk).then(|| self.druh_zvuku(i)).flatten();
-            let wd = druh.as_ref().map_or(0.0, |d| r(16.0) + k.sirka(d, st.popis));
-            let skrateny = skrat(k, text, (koniec - tx - wd).max(0.0), st.text);
-            k.text(&skrateny, tx, zt, st.text, t.text);
-            if let Some(d) = druh {
-                let x = tx + k.sirka(&skrateny, st.text) + r(16.0);
-                if x + k.sirka(&d, st.popis) <= koniec + 0.5 {
-                    k.text(&d, x, zt, st.popis, if zamerany { t.text } else { t.text_druhy });
-                }
-            }
-            if zamerany {
-                prvky_tv::zameranie(k, t, rx, ry, rw, rh, r(12.0));
-            }
+            let riadok = (x + p / 2.0, ry, w - p, rh);
+            self.kresli_riadok(k, v, riadok, text, druh, vybrany == Some(i), self.riadok == i);
         }
     }
 }

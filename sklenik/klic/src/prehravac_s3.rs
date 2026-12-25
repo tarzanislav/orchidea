@@ -56,7 +56,12 @@
 //!   200 ms ako ⏪ ⏩) a posun (`PosunNa`) ide raz, [`crate::pretacanie::POKOJ`] po poslednom stlačení. OK počas
 //!   zbierania = posun hneď a po pauze aj Prehrať; Späť zbieranie zruší. Predtým ◀ ▶ pri skrytom OSD = hneď celý posun pri
 //!   každom stlačení (reštart dekodéra, nová požiadavka HLS – film „stál“, zvuk „cvakal“). OSD otvorené klávesom OK,
-//!   ▲, ◀ ▶ má zameranie na časovej osi (OK = Prehrať/Pozastaviť), ▼ = pás tlačidiel (Zvuk, Titulky, Kapitoly).
+//!   ◀ ▶ má zameranie na časovej osi (OK = Prehrať/Pozastaviť), ▼ = pás tlačidiel (Zvuk, Titulky, Kapitoly).
+//! - **H421 – rýchla zmena zvuku a titulkov** (posudok Fable 25. 12., bod 4: zvuk 6 stlačení, titulky 7, tlačidlo
+//!   zvuku vo filme nič): ▲ a žlté tlačidlo otvoria okno **Zvuk a titulky** (`OsdS3`, zvuk ▲ ▼ OK, titulky ▲ ▶ ▼ OK),
+//!   tlačidlo Titulky rovno stĺpec titulkov, tlačidlo zvuku prepne na ďalšiu stopu (ako pri živej stanici – okno ju
+//!   na chvíľu ukáže), Info ukáže či skryje panel ([`udalost_tlacidla`]). Červené, zelené a modré zatiaľ nič.
+//!   Riadok `FILM_OSD` píše aj tieto tlačidlá a zoznam s riadkom (`po=zvuk:1`, `po=zvuk_titulky:titulky2`).
 //! - **H119 – strážca posunu** ([`StrazPosunu`]): keď po posune do 3 s (H126: HLS 6 s; čas do prvých údajov ide do
 //!   denníka – `FILM_POSUN_UDAJE`) z prúdu neprišiel ani jeden paket obrazu,
 //!   riadok `FILM_POSUN_ZLYHAL` a jeden ďalší pokus – HLS: `S3_NOVA_ADRESA poloha_ms=<cieľ>` (hostiteľ vypýta nový
@@ -502,8 +507,26 @@ fn popis_zamerania(osd: &OsdS3) -> String {
     match osd.zameranie() {
         (ZonaOsd::Os, _) => "os".into(),
         (ZonaOsd::Tlacidla, t) => format!("tlacidla:{}", format!("{t:?}").to_lowercase()),
-        (z, _) => format!("{z:?}").to_lowercase(),
+        // H421: okno Zvuk a titulky – stĺpec a riadok (`zvuk_titulky:titulky2`)
+        (ZonaOsd::ZvukTitulky, _) => {
+            let (tit, r) = osd.zameranie_zt();
+            format!("zvuk_titulky:{}{r}", if tit { "titulky" } else { "zvuk" })
+        }
+        // H421: zoznam s riadkom (`zvuk:1`) – ako píše H194 a čaká HYFA (krok zvuku); predtým bez riadku
+        (z, _) => format!("{}:{}", format!("{z:?}").to_lowercase(), osd.riadok_zoznamu()),
     }
+}
+
+/// **H421:** tlačidlo ovládača → udalosť okna Zvuk a titulky v OSD: zvuk (ďalšia stopa), Titulky, Info a žlté.
+/// Červené, zelené a modré zatiaľ nič.
+fn udalost_tlacidla(t: Tlacidlo) -> Option<UdalostOsd> {
+    Some(match t {
+        Tlacidlo::Zvuk => UdalostOsd::DalsiZvuk,
+        Tlacidlo::Titulky => UdalostOsd::Titulky,
+        Tlacidlo::Info => UdalostOsd::Info,
+        Tlacidlo::Farba(crate::ovladac::Farba::Zlta) => UdalostOsd::ZvukATitulky,
+        _ => return None,
+    })
 }
 
 /// Kláves ovládača → kláves OSD (navigácia); tlačidlá prehrávania idú rovno do prehrávača.
@@ -1686,9 +1709,11 @@ impl FilmS3 {
             if matches!(tl, Tlacidlo::Stop | Tlacidlo::Domov) {
                 s.osd.zrus_odpocet();
             }
-            match kluc_osd(tl) {
-                Some(k) => udalosti.push(UdalostOsd::Kluc(k)),
-                None => self.prikazy.borrow_mut().extend(crate::ovladac::prikaz_filmu(tl)),
+            match (kluc_osd(tl), udalost_tlacidla(tl)) {
+                (Some(k), _) => udalosti.push(UdalostOsd::Kluc(k)),
+                // H421: zvuk, Titulky, Info, žlté – okno Zvuk a titulky (panel) v OSD
+                (None, Some(u)) => udalosti.push(u),
+                (None, None) => self.prikazy.borrow_mut().extend(crate::ovladac::prikaz_filmu(tl)),
             }
         }
         for u in udalosti {
@@ -1761,20 +1786,18 @@ impl FilmS3 {
     ) {
         // H194 (vlastník 10. 12. 17:52 na 02: „spodná časť sa ukáže až po 2× šípka dole“): každý kláves OSD do
         // denníka – zameranie pred ním a po ňom (`FILM_OSD kluc=dole pred=skryte po=tlacidla:prehratpauza`)
+        // H421: aj tlačidlá okna Zvuk a titulky (`kluc=zvukatitulky`, `dalsizvuk`, `titulky`, `info`)
         let kluc = match &u {
-            UdalostOsd::Kluc(k) => Some((*k, popis_zamerania(&s.osd))),
-            _ => None,
+            UdalostOsd::Kluc(k) => Some((format!("{k:?}").to_lowercase(), popis_zamerania(&s.osd))),
+            UdalostOsd::Stav { .. } | UdalostOsd::Cas(_) => None,
+            u => Some((format!("{u:?}").to_lowercase(), popis_zamerania(&s.osd))),
         };
         let o = s.osd.udalost(u);
         if let Some(r) = o.prekresli {
             zjednot(zmena, r);
         }
         if let Some((k, pred)) = kluc {
-            println!(
-                "FILM_OSD kluc={} pred={pred} po={}",
-                format!("{k:?}").to_lowercase(),
-                popis_zamerania(&s.osd)
-            );
+            println!("FILM_OSD kluc={k} pred={pred} po={}", popis_zamerania(&s.osd));
             if pred == "skryte" && s.osd.viditelne() {
                 s.zobrazenie_od = Some(Instant::now());
             }

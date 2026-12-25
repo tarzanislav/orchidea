@@ -414,6 +414,10 @@ enum KrokZivej {
     Zvuk(isize),
     /// **H202:** ☰ – prehrávaná stanica do Obľúbených staníc alebo z nich (panel stanice to povie)
     Oblubena,
+    /// **H421:** Info – panel stanice (číslo, meno, logo, relácia) znova na chvíľu
+    Panel,
+    /// **H421:** Predošlá stanica – posledná pozeraná stanica
+    PoslednaStanica,
     Nic,
 }
 
@@ -425,9 +429,16 @@ enum KrokZivej {
 ///
 /// H80: **jazyk zvuku** – tlačidlo výberu zvuku (CEC Sound Select, `KEY_SOUND`, `KEY_LANGUAGE`) a ▶ = ďalší jazyk,
 /// ◀ = predošlý. Ovládač X96 (mapa jadra `rc-x96max`) tlačidlo zvuku nemá a ◀ ▶ nechal H70 voľné.
+///
+/// **H421 (posudok Fable 25. 12., bod 4):** žlté tlačidlo = ďalší jazyk zvuku (ako vo filme Zvuk a titulky), Info =
+/// panel stanice, Predošlá stanica = posledná pozeraná stanica. Titulky živá stanica nemá – tlačidlo Titulky, červené,
+/// zelené a modré nič. ◀ ▶ ostávajú jazykom zvuku (rozhodne vlastník).
 fn krok_zivej(t: Tlacidlo) -> KrokZivej {
     match t {
-        Tlacidlo::Zvuk | Tlacidlo::Vpravo => KrokZivej::Zvuk(1),
+        Tlacidlo::Zvuk | Tlacidlo::Vpravo | Tlacidlo::Farba(ovladac::Farba::Zlta) => KrokZivej::Zvuk(1),
+        Tlacidlo::Info => KrokZivej::Panel,
+        Tlacidlo::PredoslaStanica => KrokZivej::PoslednaStanica,
+        Tlacidlo::Titulky | Tlacidlo::Farba(_) => KrokZivej::Nic,
         Tlacidlo::Vlavo => KrokZivej::Zvuk(-1),
         Tlacidlo::Cislo(c) => KrokZivej::Cislica(c),
         Tlacidlo::Dalsi | Tlacidlo::Hore | Tlacidlo::StranaHore => KrokZivej::Stanica(1),
@@ -4180,6 +4191,8 @@ fn prehraj_prud(
     // H202: číslo, meno, logo a relácia stanice na chvíľu nad obrazom; H237: logo, ktoré zoznam ešte nemá, sa vypýta
     posli_panel_stanice(&mut vstup_prehravaca, r);
     let mut logo_panela = vypytaj_logo_panela(vlakno, r);
+    // H421: nová stanica zo zoznamu – predošlá je tá, ktorá hrala pred ňou
+    r.sleduj_stanicu();
     // H196 D1: čítanie s príznakom opustenia – oneskorený koniec opusteného prehrávača neukončí ďalšiu stanicu
     let Ok(citanie_opustene) = citaj_vystup_prehravaca(vystup, odosli.clone(), "prehravac-prud") else {
         let _ = dieta.kill();
@@ -4394,6 +4407,8 @@ fn prehraj_prud(
                 continue;
             }
         };
+        // H421: predošlá stanica – zmena prehrávanej (CH±, číslo) od posledného tlačidla
+        r.sleduj_stanicu();
         // H120 (bod 23): OK počas písania čísla stanice = stanica s týmto číslom hneď (nie zoznam staníc)
         let krok = match krok_zivej(tlacidlo) {
             KrokZivej::Zoznam if tlacidlo == Tlacidlo::Ok && r.pise_cislo() => {
@@ -4479,6 +4494,26 @@ fn prehraj_prud(
                     if obraz_radia.is_some() {
                         odlozene.pridaj(&crate::iptv::KrokIptv::Kresli);
                     }
+                }
+                continue;
+            }
+            KrokZivej::Panel => {
+                // H421: Info – panel stanice znova (číslo, meno, logo, relácia)
+                println!("TV IPTV: Info počas vysielania – panel stanice");
+                posli_panel_stanice(&mut vstup_prehravaca, r);
+                continue;
+            }
+            KrokZivej::PoslednaStanica => {
+                // H421: Predošlá stanica – posledná pozeraná (prehrávač tej istej relácie, ako CH±)
+                match r.predosla_stanica() {
+                    Some(i) => {
+                        println!(
+                            "TV IPTV: prepnutie stanice – predošlá stanica ({})",
+                            if z_klavesu { "ovládač IR / klávesnica" } else { "ovládač TV (CEC)" }
+                        );
+                        let _ = vlakno.send(crate::iptv::PrikazIptv::Prehraj(i));
+                    }
+                    None => println!("TV IPTV: predošlá stanica – iná ešte nehrala"),
                 }
                 continue;
             }
@@ -4844,6 +4879,14 @@ fn riadok_tlacidla_pre_prehravac(t: Tlacidlo) -> String {
         Tlacidlo::StranaHore => 0x30,
         Tlacidlo::StranaDole => 0x31,
         Tlacidlo::Zvuk => 0x33,
+        // H421: Titulky, Info, Predošlá stanica, farebné (HDMI 1.4b, tabuľka 27)
+        Tlacidlo::PredoslaStanica => 0x32,
+        Tlacidlo::Info => 0x35,
+        Tlacidlo::Titulky => 0x51,
+        Tlacidlo::Farba(ovladac::Farba::Modra) => 0x71,
+        Tlacidlo::Farba(ovladac::Farba::Cervena) => 0x72,
+        Tlacidlo::Farba(ovladac::Farba::Zelena) => 0x73,
+        Tlacidlo::Farba(ovladac::Farba::Zlta) => 0x74,
     };
     format!("CEC {kod}")
 }
@@ -10516,8 +10559,15 @@ mod skusky {
             Zaciatok,
             Koniec,
             Zvuk,
+            Titulky,
+            Info,
+            PredoslaStanica,
         ];
         vsetky.extend((0..=9).map(Cislo));
+        vsetky.extend(
+            [ovladac::Farba::Cervena, ovladac::Farba::Zelena, ovladac::Farba::Zlta, ovladac::Farba::Modra]
+                .map(Farba),
+        );
         for t in vsetky {
             let r = riadok_tlacidla_pre_prehravac(t);
             assert_eq!(tlacidlo_z_riadku(&r), Some(t), "{r}");
@@ -13007,6 +13057,14 @@ mod skusky {
             ("KLAVES 407", "CEC 48", KrokZivej::Stanica(1)),
             ("KLAVES 412", "CEC 49", KrokZivej::Stanica(-1)),
             ("KLAVES 517", "CEC 37", KrokZivej::Cislica(5)),
+            // H421: žltá = ďalší jazyk zvuku, Info = panel stanice, Predošlá stanica; Titulky a ostatné farby nič
+            ("KLAVES 400", "CEC 116", KrokZivej::Zvuk(1)),
+            ("KLAVES 358", "CEC 53", KrokZivej::Panel),
+            ("KLAVES 405", "CEC 50", KrokZivej::PoslednaStanica),
+            ("KLAVES 370", "CEC 81", KrokZivej::Nic),
+            ("KLAVES 398", "CEC 114", KrokZivej::Nic),
+            ("KLAVES 399", "CEC 115", KrokZivej::Nic),
+            ("KLAVES 401", "CEC 113", KrokZivej::Nic),
         ] {
             assert_eq!(z_riadku(x96), krok, "{x96}");
             assert_eq!(z_riadku(cec), krok, "{cec}");
@@ -13045,7 +13103,9 @@ mod skusky {
         // záznam kódov CEC: Domov a Ponuka áno, šípky nie, neznámy kód „nič“
         assert_eq!(popis_kodu_cec("CEC 9").as_deref(), Some("TV vstup (CEC): kód 0x09 → Domov"));
         assert_eq!(popis_kodu_cec("CEC 11").as_deref(), Some("TV vstup (CEC): kód 0x0B → Ponuka"));
-        assert_eq!(popis_kodu_cec("CEC 114").as_deref(), Some("TV vstup (CEC): kód 0x72 → nič"));
+        // H421: červené tlačidlo (F2) rozpoznané; F5 nie
+        assert_eq!(popis_kodu_cec("CEC 114").as_deref(), Some("TV vstup (CEC): kód 0x72 → Farba(Cervena)"));
+        assert_eq!(popis_kodu_cec("CEC 117").as_deref(), Some("TV vstup (CEC): kód 0x75 → nič"));
         assert_eq!(popis_kodu_cec("CEC 1"), None);
         assert_eq!(popis_kodu_cec("KLAVES 9"), None);
     }

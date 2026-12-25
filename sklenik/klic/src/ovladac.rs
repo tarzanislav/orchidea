@@ -9,6 +9,11 @@
 //! ([`Tlacidlo::StranaHore`], [`Tlacidlo::StranaDole`]); Home / End = prvá / posledná položka
 //! ([`Tlacidlo::Zaciatok`], [`Tlacidlo::Koniec`]). Domov z klávesnice je preto kláves Windows (a Home Page
 //! multimediálnych klávesníc); na ovládači TV (CEC Root Menu) a IR (`KEY_HOMEPAGE`) ostáva.
+//!
+//! **H421 (posudok Fable 25. 12., bod 4 – rýchla zmena zvuku a titulkov):** KLÍČ pozná aj tlačidlá Titulky (CEC
+//! Sub Picture 0x51, `KEY_SUBTITLE`), Info (Display Information 0x35, `KEY_INFO`), Predošlá stanica (Previous
+//! Channel 0x32, `KEY_LAST`) a štyri farebné (CEC F1–F4 0x71–0x74: modrá, červená, zelená, žltá; IR `KEY_RED` …
+//! `KEY_BLUE`). Predtým ich zahodil – vo filme ani pri živej stanici nerobili nič.
 
 /// Tlačidlo ovládača (spoločné pre CEC aj IR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,8 +45,31 @@ pub enum Tlacidlo {
     Zaciatok,
     Koniec,
     /// H80: voľba zvuku (jazyka) – CEC „Sound Select“ 0x33 (HDMI 1.4b, tabuľka 27), `KEY_SOUND`, `KEY_LANGUAGE`;
-    /// pri živej stanici IPTV ďalší jazyk zvuku
+    /// pri živej stanici IPTV ďalší jazyk zvuku; **H421:** vo filme ďalšia zvuková stopa (OSD ukáže okno Zvuk
+    /// a titulky na chvíľu)
     Zvuk,
+    /// **H421:** titulky – CEC „Sub Picture“ 0x51 (HDMI 1.4b, tabuľka 27), `KEY_SUBTITLE`; vo filme okno Zvuk a titulky
+    /// so zameraním na titulky
+    Titulky,
+    /// **H421:** informácia – CEC „Display Information“ 0x35, `KEY_INFO`; vo filme panel OSD (názov, čas), pri živej
+    /// stanici panel stanice
+    Info,
+    /// **H421:** predošlá stanica – CEC „Previous Channel“ 0x32, `KEY_LAST`; pri živej stanici IPTV posledná pozeraná
+    /// stanica (prepínanie medzi dvoma)
+    PredoslaStanica,
+    /// **H421:** farebné tlačidlá ovládača TV – CEC F1 (modrá) 0x71, F2 (červená) 0x72, F3 (zelená) 0x73, F4 (žltá)
+    /// 0x74; IR `KEY_RED`, `KEY_GREEN`, `KEY_YELLOW`, `KEY_BLUE`. Žltá = Zvuk a titulky (film), ďalší jazyk zvuku (živá
+    /// stanica); červená, zelená a modrá zatiaľ nič (rozpoznané, pripravené na neskoršie priradenie).
+    Farba(Farba),
+}
+
+/// **H421:** farebné tlačidlo ovládača (v poradí na ovládači: červená, zelená, žltá, modrá).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Farba {
+    Cervena,
+    Zelena,
+    Zlta,
+    Modra,
 }
 
 /// CEC `<User Control Pressed>` → tlačidlo (HDMI 1.4b CEC, tabuľka 27).
@@ -57,9 +85,16 @@ pub fn z_cec(kod: u8) -> Option<Tlacidlo> {
         0x0A | 0x0B | 0x11 => Ponuka,
         0x0D => Spat,
         0x20..=0x29 => Cislo(kod - 0x20),
-        0x30 => StranaHore, // Channel Up
-        0x31 => StranaDole, // Channel Down
-        0x33 => Zvuk,       // Sound Select (H80)
+        0x30 => StranaHore,                  // Channel Up
+        0x31 => StranaDole,                  // Channel Down
+        0x32 => PredoslaStanica,             // Previous Channel (H421)
+        0x33 => Zvuk,                        // Sound Select (H80)
+        0x35 => Info,                        // Display Information (H421)
+        0x51 => Titulky,                     // Sub Picture (H421)
+        0x71 => Farba(self::Farba::Modra),   // F1 (Blue)
+        0x72 => Farba(self::Farba::Cervena), // F2 (Red)
+        0x73 => Farba(self::Farba::Zelena),  // F3 (Green)
+        0x74 => Farba(self::Farba::Zlta),    // F4 (Yellow)
         0x41 => HlasitostHore,
         0x42 => HlasitostDole,
         0x43 | 0x65 | 0x66 => Ticho,
@@ -104,7 +139,14 @@ pub fn z_klavesu(kod: u16) -> Option<Tlacidlo> {
         115 => HlasitostHore,                        // KEY_VOLUMEUP
         114 => HlasitostDole,                        // KEY_VOLUMEDOWN
         113 => Ticho,                                // KEY_MUTE
-        213 | 0x170 => Zvuk,    // KEY_SOUND (CEC Sound Select v jadre), KEY_LANGUAGE (H80)
+        213 | 0x170 => Zvuk, // KEY_SOUND (CEC Sound Select v jadre), KEY_LANGUAGE (H80)
+        0x172 => Titulky,    // KEY_SUBTITLE (H421)
+        0x166 => Info,       // KEY_INFO (H421)
+        0x195 => PredoslaStanica, // KEY_LAST (H421)
+        0x18E => Farba(self::Farba::Cervena), // KEY_RED (H421)
+        0x18F => Farba(self::Farba::Zelena), // KEY_GREEN
+        0x190 => Farba(self::Farba::Zlta), // KEY_YELLOW
+        0x191 => Farba(self::Farba::Modra), // KEY_BLUE
         11 | 0x200 => Cislo(0), // KEY_0, KEY_NUMERIC_0
         2..=10 => Cislo((kod - 1) as u8), // KEY_1 … KEY_9
         0x201..=0x209 => Cislo((kod - 0x200) as u8), // KEY_NUMERIC_1 … 9
@@ -346,6 +388,31 @@ mod skusky {
         // H80: Sound Select (výber zvuku); 0x4C je Backward, nie zvuk
         assert_eq!(z_cec(0x33), Some(Tlacidlo::Zvuk));
         assert_eq!(z_cec(0x4C), Some(Tlacidlo::Predosly));
+    }
+
+    /// **H421:** Titulky, Info, Predošlá stanica a farebné tlačidlá z ovládača TV (CEC, HDMI 1.4b tabuľka 27: Sub
+    /// Picture 0x51, Display Information 0x35, Previous Channel 0x32, F1–F4 0x71–0x74 = modrá, červená, zelená,
+    /// žltá) aj z IR (`KEY_SUBTITLE`, `KEY_INFO`, `KEY_LAST`, `KEY_RED` … `KEY_BLUE`); vo filme nie sú príkazom
+    /// prehrávača (idú do OSD), neopakujú sa pri podržaní.
+    #[test]
+    fn h421_titulky_info_predosla_farby() {
+        use Farba::*;
+        for (cec, ir, t) in [
+            (0x51u8, 0x172u16, Tlacidlo::Titulky),
+            (0x35, 0x166, Tlacidlo::Info),
+            (0x32, 0x195, Tlacidlo::PredoslaStanica),
+            (0x72, 0x18E, Tlacidlo::Farba(Cervena)),
+            (0x73, 0x18F, Tlacidlo::Farba(Zelena)),
+            (0x74, 0x190, Tlacidlo::Farba(Zlta)),
+            (0x71, 0x191, Tlacidlo::Farba(Modra)),
+        ] {
+            assert_eq!(z_cec(cec), Some(t), "CEC {cec:#x}");
+            assert_eq!(z_klavesu(ir), Some(t), "kláves {ir:#x}");
+            assert_eq!(prikaz_filmu(t), None, "{t:?}");
+            assert!(!opakuje_sa_klaves(ir) && !opakuje_sa_cec(cec));
+        }
+        assert_eq!(z_cec(0x75), None, "F5 nie");
+        assert_eq!(z_cec(0x34), None, "Input Select nie");
     }
 
     #[test]
