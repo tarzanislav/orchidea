@@ -10,7 +10,7 @@
 //! | `SKLENIK.TXT` | riadok `rezim=pouzivatel` (bez `zberac=`) – [`sklenik_karta::REZIM_POUZIVATEL`] | KLÍČ: bez zberača, meraní, aktualizácií a S2, Hýfa len sleduje, predvolené časy šetriča |
 //! | `API-TOKENY.TXT` | IPTV (Xtream Codes alebo M3U – hlavná záložka H370 = polia karty Setup H69/H79) a adresa servera S3, bez Wi-Fi a obce | KLÍČ pri štarte (ako zo Zapisovača H182) |
 //! | [`SUBOR_DOMOVA`] | meno a ikona dlaždice S3 z `_domov\S3` (H165) – **len S3**, S2 nikdy | Zapisovač pri zápise obrazu (na 2. oddiel) – **H389:** má prednosť pred `_domov` priečinka meraní ([`domov_na_zapis`]) |
-//! | **H384** `S3OZNAC.TXT`, `S3KRAJIN.TXT` | označenia S3 a krajiny pôvodu zo zberača tohto PC ([`crate::pribalenie`], pole „Pribaliť údaje z tohto PC“) | KLÍČ pri prvom štarte – prevezme a zmaže |
+//! | **H384** `S3OZNAC.TXT`, `S3KRAJIN.TXT`, **H428** `S3JAZYK.TXT` | označenia S3, krajiny pôvodu a jazyk originálu s anglickým názvom zo zberača tohto PC ([`crate::pribalenie`], pole „Pribaliť údaje z tohto PC“) | KLÍČ pri prvom štarte – prevezme a zmaže |
 //!
 //! **H384:** šetriče (výber pre krabičku z `_setrice`) idú na **2. oddiel obrazu** (`ORCHIDEA/PAMAT/SETRICE/`, zoznam
 //! [`crate::obraz_s2::OBSAH`]) – Zapisovač ich pri zápise kľúča skopíruje na nový 2. oddiel ako súbory obrazu

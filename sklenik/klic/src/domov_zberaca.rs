@@ -759,7 +759,12 @@ pub fn posli_krajiny(
     };
     // H220: zberaču len overené riadky titulov (druh, IMDb, TMDB) zostavené znova – nie surový súbor, v ktorom by
     // neplatné riadky (vynechané pri rozbore) išli ďalej
-    match poziadaj(identita.s("ziadost", kk::ZIADOST).s_obsahom(kk::ziadost_do_bajtov(&tituly))) {
+    // H428: pole `jazyky=1` – novší zberač odpovie aj jazykom originálu a anglickým názvom (starší ho prehliadne)
+    let sprava = identita
+        .s("ziadost", kk::ZIADOST)
+        .s(sklenik_korene::jazyky::POLE_ZIADOSTI, "1")
+        .s_obsahom(kk::ziadost_do_bajtov(&tituly));
+    match poziadaj(sprava) {
         Ok(b) => {
             if let Err(e) = crate::s3_krajiny::zapis_run(priecinok, crate::s3_krajiny::SUBOR_ODPOVEDE, &b) {
                 return otazka(
@@ -770,12 +775,25 @@ pub fn posli_krajiny(
             if citaj().is_ok_and(|x| x == d) {
                 let _ = std::fs::remove_file(&subor);
             }
-            let v = kk::odpoved_z_bajtov(&b);
-            let pocet = |f: fn(&kk::Vysledok) -> bool| v.iter().filter(|(_, r)| f(r)).count();
+            let v = sklenik_korene::jazyky::odpoved_z_bajtov(&b);
+            let pocet = |f: fn(&kk::Vysledok) -> bool| v.iter().filter(|(_, r, _)| f(r)).count();
+            // H428: počty jazykov len pri odpovedi s jazykmi
+            let jazyky = if v.iter().any(|(_, _, j)| j.is_some()) {
+                use sklenik_korene::jazyky::VysledokJazyka as J;
+                let n = |f: fn(&J) -> bool| v.iter().filter(|(_, _, j)| j.as_ref().is_some_and(f)).count();
+                format!(
+                    "; jazyk originálu: s jazykom {}, nenájdených {}, zatiaľ nezistených {}",
+                    n(|j| matches!(j, J::Zistene { jazyky, .. } if !jazyky.is_empty())),
+                    n(|j| matches!(j, J::Zistene { jazyky, .. } if jazyky.is_empty())),
+                    n(|j| *j == J::Nezistene)
+                )
+            } else {
+                String::new()
+            };
             otazka(
                 KRAJINY_KAZDYCH,
                 Some(format!(
-                    "krajiny pôvodu od zberača: titulov {}, s krajinou {}, nenájdených {}, zatiaľ nezistených {}",
+                    "krajiny pôvodu od zberača: titulov {}, s krajinou {}, nenájdených {}, zatiaľ nezistených {}{jazyky}",
                     v.len(),
                     pocet(|r| matches!(r, kk::Vysledok::Kody(_))),
                     pocet(|r| *r == kk::Vysledok::Nenajdene),
@@ -1373,12 +1391,23 @@ mod skusky {
             "krajiny pôvodu od zberača: titulov 2, s krajinou 1, nenájdených 0, zatiaľ nezistených 1"
         );
         assert_eq!((poslane.pole("ziadost"), poslane.pole("meno")), (Some(kk::ZIADOST), Some("x96")));
+        assert_eq!(poslane.pole(sklenik_korene::jazyky::POLE_ZIADOSTI), Some("1"), "H428: aj jazyky");
         assert_eq!(poslane.obsah, z);
         assert!(!subor.exists());
         assert_eq!(
             crate::s3_krajiny::vezmi_odpoved(&run).unwrap(),
             b"film|tt0099785|771|US\nserial|-|1399|?\n"
         );
+        // H428: novší zberač odpovie aj jazykmi – riadok s ich počtami, odpoveď vláknu S3 nezmenená
+        crate::s3_krajiny::zapis_run(&run, crate::s3_krajiny::SUBOR_ZIADOSTI, &z).unwrap();
+        let s_jazykmi = b"film|tt0099785|771|US|en|Invented%20Title\nserial|-|1399|?|?|-\n".to_vec();
+        let o = posli_krajiny(&mut |_| Ok(s_jazykmi.clone()), Sprava::nova(), &run);
+        assert_eq!(
+            o.riadok.unwrap(),
+            "krajiny pôvodu od zberača: titulov 2, s krajinou 1, nenájdených 0, zatiaľ nezistených 1; jazyk \
+             originálu: s jazykom 1, nenájdených 0, zatiaľ nezistených 1"
+        );
+        assert_eq!(crate::s3_krajiny::vezmi_odpoved(&run).unwrap(), s_jazykmi);
         // H220: neplatné riadky (napr. meno titulu a cesta) zberaču nejdú – len overené riadky titulov
         std::fs::write(&subor, "film|tt0099785|771\nTitul X|/media/titul x.mkv\n").unwrap();
         let mut obsah = Vec::new();
