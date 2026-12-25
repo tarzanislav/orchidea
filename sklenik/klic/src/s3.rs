@@ -151,6 +151,8 @@ use std::time::{Duration, Instant};
 
 use lyra_s3::typy::{rozober_json, tokeny_json, tokeny_z_json};
 use lyra_s3::{Tokeny, UlozenieTokenov};
+// CRC-32 slotov (ISO 3309 – ten istý ako v PNG) zo spoločného balíka pomôcok (H423)
+use orchidea_pomocky::crc32::crc32;
 
 use crate::sys;
 
@@ -205,11 +207,6 @@ pub const PRIECINOK_PAMATE_S3: &str = "ORCHIDEA/PAMAT/S3";
 // ---------------------------------------------------------------------------------------------------------------
 // R429: dva sloty s poradovým číslom a CRC-32
 // ---------------------------------------------------------------------------------------------------------------
-
-/// Kontrolný súčet CRC-32 (ISO 3309 – ten istý ako v PNG; `orchidea-pismo`).
-fn crc32(d: &[u8]) -> u32 {
-    orchidea_pismo::png::crc32(d)
-}
 
 /// Obsah slotu na zápis: hlavička, údaje, CRC-32.
 fn zakoduj_slot(poradie: u64, udaje: &[u8]) -> Vec<u8> {
@@ -24346,17 +24343,9 @@ mod skusky {
         cislo: u32,
     }
 
-    /// H151: base64url bez výplne (RFC 4648 5) – telo skúšobného JWT.
+    /// H151: base64url bez výplne (RFC 4648 5) – telo skúšobného JWT (spoločný balík pomôcok, H423).
     fn b64url_h151(d: &[u8]) -> String {
-        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut s = String::new();
-        for k in d.chunks(3) {
-            let x = k.iter().enumerate().fold(0u32, |x, (i, &b)| x | (b as u32) << (16 - 8 * i));
-            for i in 0..=k.len() {
-                s.push(A[(x >> (18 - 6 * i) & 63) as usize] as char);
-            }
-        }
-        s
+        orchidea_pomocky::base64::zakoduj_url(d)
     }
 
     /// H151: prístupový token JWT s platnosťou 5 s od skutočných hodín (podpis sa neoveruje).

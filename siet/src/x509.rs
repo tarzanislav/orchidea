@@ -171,14 +171,8 @@ fn cas(znacka: u8, obsah: &[u8]) -> Result<i64, String> {
     if !(1..=12).contains(&mesiac) || !(1..=31).contains(&den) || h > 23 || m > 59 || s > 59 {
         return Err(format!("čas: neplatná hodnota {}", String::from_utf8_lossy(obsah)));
     }
-    // dni od 1. 1. 1970 (občiansky kalendár, H. Hinnant: chrono-Compatible Low-Level Date Algorithms)
-    let y = if mesiac <= 2 { rok - 1 } else { rok };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (mesiac + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + den - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let dni = era * 146_097 + doe - 719_468;
+    // dni od 1. 1. 1970 (občiansky kalendár – spoločný balík pomôcok, H423; mesiac a deň overené vyššie)
+    let dni = orchidea_pomocky::datum::dni_z_datumu(rok, mesiac as u32, den as u32);
     Ok(dni * 86_400 + h * 3600 + m * 60 + s)
 }
 

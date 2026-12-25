@@ -49,15 +49,9 @@ pub struct F2fs {
     menovka: Vec<u16>,
 }
 
-/// CRC-32 (polynóm 0xEDB88320) bez záverečnej negácie, ako f2fs_cal_crc32.
-fn crc32(mut c: u32, d: &[u8]) -> u32 {
-    for &b in d {
-        c ^= b as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-        }
-    }
-    c
+/// CRC-32 (polynóm 0xEDB88320) bez záverečnej negácie, ako f2fs_cal_crc32 – surový krok spoločného CRC-32 (H423).
+fn crc32(c: u32, d: &[u8]) -> u32 {
+    orchidea_pomocky::crc32::pokracuj(c, d)
 }
 
 fn le16(d: &mut [u8], o: usize, v: u16) {

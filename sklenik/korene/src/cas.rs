@@ -2,27 +2,15 @@
 //! od poslednej nedele v marci 1:00 UTC do poslednej nedele v októbri 1:00 UTC. Kalendár: gregoriánsky (algoritmy
 //! „days from civil“ a „civil from days“, H. Hinnant). Spoločné pre správcu systému aj zberač (R277).
 
-/// Dni od 1. 1. 1970 → (rok, mesiac, deň).
+/// Dni od 1. 1. 1970 → (rok, mesiac, deň) – spoločný balík pomôcok (H423), rok ako `i32`.
 pub fn datum_z_dni(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    ((yoe + era * 400 + i64::from(m <= 2)) as i32, m, d)
+    let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(z);
+    (r as i32, m, d)
 }
 
-/// (rok, mesiac, deň) → dni od 1. 1. 1970.
+/// (rok, mesiac, deň) → dni od 1. 1. 1970 – spoločný balík pomôcok (H423).
 pub fn dni_z_datumu(r: i32, m: u32, d: u32) -> i64 {
-    let r = i64::from(r) - i64::from(m <= 2);
-    let era = r.div_euclid(400);
-    let yoe = r - era * 400;
-    let mp = (i64::from(m) + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+    orchidea_pomocky::datum::dni_z_datumu(i64::from(r), m, d)
 }
 
 /// Platí v danom okamihu letný čas (SELČ)?

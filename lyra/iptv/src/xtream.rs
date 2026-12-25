@@ -545,13 +545,9 @@ pub fn text_programu(t: &str) -> String {
 }
 
 /// Dni od 1. 1. 1970 pre dátum gregoriánskeho kalendára.
+/// Spoločný balík pomôcok (H423); mesiac 1–12 a deň 1–31 overí volajúci.
 pub(crate) fn dni_od_1970(rok: i64, mesiac: i64, den: i64) -> i64 {
-    let r = if mesiac <= 2 { rok - 1 } else { rok };
-    let era = r.div_euclid(400);
-    let roku_ery = r - era * 400;
-    let den_roka = (153 * (mesiac + if mesiac > 2 { -3 } else { 9 }) + 2) / 5 + den - 1;
-    let den_ery = roku_ery * 365 + roku_ery / 4 - roku_ery / 100 + den_roka;
-    era * 146_097 + den_ery - 719_468
+    orchidea_pomocky::datum::dni_z_datumu(rok, mesiac as u32, den as u32)
 }
 
 /// `RRRR-MM-DD hh:mm:ss` ako UTC (pole `start`/`end` bez časového pásma). **\[H\]** Služba ho píše v pásme

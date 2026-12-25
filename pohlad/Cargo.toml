@@ -12,6 +12,7 @@ authors.workspace = true
 vrstva = 3
 
 [dependencies]
+orchidea-pomocky.workspace = true
 orchidea-jadro.workspace = true
 orchidea-formaty.workspace = true
 orchidea-farba.workspace = true

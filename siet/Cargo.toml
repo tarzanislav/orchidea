@@ -12,6 +12,7 @@ authors.workspace = true
 vrstva = 2
 
 [dependencies]
+orchidea-pomocky.workspace = true
 orchidea-kryptografia.workspace = true
 sklenik-korene.workspace = true
 

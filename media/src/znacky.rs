@@ -279,28 +279,8 @@ fn base64(d: &[u8]) -> Option<Vec<u8>> {
     if d.len() / 4 * 3 > NAJVIAC_OBAL + (1 << 20) {
         return None;
     }
-    let mut vysl = Vec::with_capacity(d.len() / 4 * 3);
-    let (mut zasobnik, mut bitov) = (0u32, 0u32);
-    for &b in d {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b' ' | b'\t' | b'\r' | b'\n' => continue,
-            _ => return None,
-        };
-        zasobnik = (zasobnik << 6) | v as u32;
-        bitov += 6;
-        if bitov >= 8 {
-            bitov -= 8;
-            vysl.push((zasobnik >> bitov) as u8);
-            zasobnik &= (1 << bitov) - 1;
-        }
-    }
-    Some(vysl)
+    // zhovievavé čítanie zo spoločného balíka pomôcok (H423)
+    orchidea_pomocky::base64::dekoduj_volne(d)
 }
 
 /// Odstránenie nesynchronizácie (ID3v2.4 §6.1): každá dvojica `FF 00` sa zmení na `FF`.
