@@ -465,9 +465,16 @@ fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<H
 /// požiadavkou **dočíta rozpracované telo do pamäte** (najviac [`NAJVIAC_DOCITANIA`]; zvyšok jedného segmentu) –
 /// spojenie sa vráti do bazéna a ďalšia požiadavka ide po ňom. Naraz je teda otvorené najviac jedno telo
 /// a spravidla jedno spojenie TCP. Väčší zvyšok sa nedočíta (ostáva súbežné – ako doteraz).
+///
+/// **H456 (posudok Fable N3):** titulky HLS sťahuje iné vlákno („lyra-tit-hls“) tým istým obalom. Medzi
+/// dočítaním a novou požiadavkou nebol spoločný zámok – požiadavka na titulky a na segment filmu mohli bežať
+/// súčasne (dve spojenia naraz; účet IPTV často dovolí len jedno). Teraz zámok poradia ([`PoJednom::poradie`])
+/// drží dočítanie, požiadavku aj obalenie tela – dve požiadavky HTTP na ten istý zdroj nikdy nebežia naraz.
 struct PoJednom {
     st: Arc<dyn Stahovac>,
     otvorene: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Rozpracovane>>>,
+    /// H456: zámok poradia – dočítanie + požiadavka + obal jednej požiadavky naraz (aj z viacerých vlákien)
+    poradie: std::sync::Mutex<()>,
 }
 
 /// Najviac bajtov rozpracovaného tela, ktoré [`PoJednom`] dočíta do pamäte (segment 4K ≈ 20–40 MB).
@@ -509,7 +516,12 @@ impl Read for TeloPoJednom {
 
 impl PoJednom {
     fn novy(st: Arc<dyn Stahovac>) -> PoJednom {
-        PoJednom { st, otvorene: std::sync::Mutex::default() }
+        PoJednom { st, otvorene: std::sync::Mutex::default(), poradie: std::sync::Mutex::default() }
+    }
+
+    /// H456: zámok poradia (otrávený zámok nevadí – chráni len poradie).
+    fn v_poradi(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.poradie.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Dočíta rozpracované telo (ak je) do pamäte – jeho spojenie je potom voľné.
@@ -554,11 +566,13 @@ impl PoJednom {
 
 impl Stahovac for PoJednom {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni(adresa, rozsah).map(|t| self.obal(t))
     }
 
     fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_raz(adresa, rozsah).map(|t| self.obal(t))
     }
@@ -569,6 +583,7 @@ impl Stahovac for PoJednom {
         rozsah: Option<(u64, u64)>,
         raz: bool,
     ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_s_adresou(adresa, rozsah, raz).map(|(t, kde)| (self.obal(t), kde))
     }
@@ -1697,6 +1712,11 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     // H450: titulky HLS – vydania, sťahovač filmu (po jednom) a začiatok osi; sťahuje sa až na voľbu
     if let Some(t) = &volby.titulky {
         t.nastav(titulky_variantu, st.clone(), s.zaciatok_ns.unwrap_or(0), volby.hlasenie.clone());
+        // H456 (Fable N3): titulky idú tým istým spojením ako film – požiadavka len so zásobou fronty filmu (fronta
+        // vlákna z voľby zvuku; bez nej – skúšky, nástroje – ako doteraz)
+        t.nastav_zasobu(volby.volba_zvuku.clone().map(|v| -> crate::titulky_hls::SmieSietovat {
+            Arc::new(move || v.fronta().is_none_or(|f| f.ma_zasobu(crate::titulky_hls::ZASOBA_NS)))
+        }));
     }
     // A Fable 206: zoznamy a začiatok obrazu
     let pocty_obrazu = crate::http::pocty_206().od(&pocty_pred);

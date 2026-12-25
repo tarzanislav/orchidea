@@ -15,6 +15,10 @@
 //!   ([`SPAT`] dozadu, [`DOPREDU`] dopredu); potom spí, kým sa poloha nepohne (chladná krabička). Sťahovač je ten
 //!   istý ako pre film (`PoJednom` – účet IPTV má jedno spojenie, H446 A Fable zvuk); segment titulkov má jednotky
 //!   kB. Klient neopakuje (jeden pokus – opakovanie by zdržalo segmenty obrazu v tom istom spojení).
+//!   **H456 (posudok Fable N3):** `PoJednom` drží zámok poradia cez dočítanie, požiadavku a obal – požiadavka na
+//!   titulky a na segment filmu nikdy nebežia naraz. Aby titulky nezdržali vlákno filmu, požiadavka ide len keď
+//!   fronta filmu má zásobu aspoň [`ZASOBA_NS`] (alebo je plná, prečítaná do konca) – [`SmieSietovat`]; inak sa
+//!   čaká [`CAKANIE_NA_ZASOBU`].
 //! - **Chyba titulkov je len riadok** (`HLS: titulky – …`, bez adries) a počítadlo `chyby` riadku
 //!   `FILM_TITULKY_HLS`; film hrá ďalej. Zoznam sa skúsi najviac [`POKUSOV_ZOZNAMU`]-krát, po
 //!   [`NAJVIAC_CHYB_ZA_SEBOU`] zlyhaných segmentoch za sebou sa sťahovanie titulkov zastaví.
@@ -53,6 +57,12 @@ pub const POKOJ: Duration = Duration::from_millis(250);
 pub const POKUSOV_ZOZNAMU: u32 = 3;
 /// Po toľkých zlyhaných segmentoch za sebou sa sťahovanie titulkov zastaví.
 pub const NAJVIAC_CHYB_ZA_SEBOU: u32 = 5;
+/// **H456:** požiadavka na titulky len so zásobou fronty filmu aspoň toľko (ns) – ako zoznamy zvuku vopred.
+pub const ZASOBA_NS: i64 = 30_000_000_000;
+/// H456: fronta filmu ešte nemá zásobu – ďalší pohľad o toľko.
+pub const CAKANIE_NA_ZASOBU: Duration = Duration::from_secs(1);
+/// **H456:** smie vlákno titulkov teraz poslať požiadavku (fronta filmu má zásobu)? `None` = vždy (bez fronty).
+pub type SmieSietovat = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Odstup medzi pokusmi o zoznam.
 const ODSTUP_ZOZNAMU: Duration = Duration::from_secs(10);
 /// Najviac riadkov o chybe segmentu za film (ďalšie len počítadlo).
@@ -215,6 +225,8 @@ impl Budik {
 struct Stav {
     vydania: Vec<TitulkoveVydanie>,
     st: Option<Arc<dyn Stahovac>>,
+    /// H456: zásoba fronty filmu ([`SmieSietovat`])
+    smie: Option<SmieSietovat>,
     hlasenie: Option<Hlasenie>,
     /// začiatok osi kontajnera (ns) – čas kontajnera začiatku zoznamu
     zaciatok_ns: i64,
@@ -363,6 +375,11 @@ impl VolbaTitulkovHls {
         self.budik.zobud();
     }
 
+    /// **H456:** požiadavky na titulky len keď `smie()` (fronta filmu má zásobu); `None` = vždy.
+    pub fn nastav_zasobu(&self, smie: Option<SmieSietovat>) {
+        self.s().smie = smie;
+    }
+
     /// Vydania titulkov na výber (prázdne = film titulky HLS nemá alebo sa ešte neotvoril).
     pub fn vydania(&self) -> Vec<TitulkoveVydanie> {
         self.s().vydania.clone()
@@ -459,11 +476,20 @@ impl VolbaTitulkovHls {
 
     /// Jeden krok vlákna (sieť bez zámku stavu).
     fn krok(&self, plan: &mut Option<Plan>) -> Option<Duration> {
-        let (generacia, adresa, st, zaciatok, otvorene) = {
+        let (generacia, adresa, st, zaciatok, otvorene, smie) = {
             let s = self.s();
             let i = s.vybrate?;
-            (s.generacia, s.vydania.get(i)?.adresa.clone(), s.st.clone()?, s.zaciatok_ns, s.otvorene)
+            (
+                s.generacia,
+                s.vydania.get(i)?.adresa.clone(),
+                s.st.clone()?,
+                s.zaciatok_ns,
+                s.otvorene,
+                s.smie.clone(),
+            )
         };
+        // H456: požiadavka len so zásobou fronty filmu (spojenie je spoločné – film má prednosť)
+        let smie = || smie.as_ref().is_none_or(|f| f());
         if plan.as_ref().is_none_or(|p| p.generacia != generacia) {
             *plan = Some(Plan { generacia, druh: DruhPlanu::Nenacitany(None), pokusov: 0, za_sebou: 0 });
         }
@@ -476,6 +502,7 @@ impl VolbaTitulkovHls {
         match &mut p.druh {
             DruhPlanu::Hotovy => None,
             DruhPlanu::Nenacitany(Some(kedy)) if *kedy > Instant::now() => Some(*kedy - Instant::now()),
+            DruhPlanu::Nenacitany(_) if !smie() => Some(CAKANIE_NA_ZASOBU),
             DruhPlanu::Nenacitany(_) => {
                 p.pokusov += 1;
                 match self.nacitaj(&*st, &adresa, generacia, zaciatok) {
@@ -509,12 +536,18 @@ impl VolbaTitulkovHls {
                     if seg.nacitany.elapsed() < ciel {
                         return Some(ciel - seg.nacitany.elapsed());
                     }
+                    if !smie() {
+                        return Some(CAKANIE_NA_ZASOBU);
+                    }
                     seg.nacitany = Instant::now();
                     if let Ok((Hls::Medialny(z), _)) = nacitaj_zoznam(&*st, &seg.adresa) {
                         seg.nastav(z);
                     }
                     return Some(Duration::ZERO);
                 };
+                if !smie() {
+                    return Some(CAKANIE_NA_ZASOBU);
+                }
                 let s = seg.zoznam.segmenty[i].clone();
                 seg.hotove.insert(s.cislo);
                 let r = if s.sifrovanie.is_some() {

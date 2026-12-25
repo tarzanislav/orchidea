@@ -270,3 +270,114 @@ fn h450_bez_titulkov() {
         "FILM_TITULKY_HLS ponuknutych=0 vybrate=- jazyk=- segmenty=0 chyby=0 vynutene=nie druh=- udalosti=0"
     );
 }
+
+/// H456: sťahovač, ktorý počíta súčasne otvorené spojenia (od požiadavky po koniec alebo zahodenie tela) – pomalá
+/// odpoveď (20 ms) a pomalé telo (512 B za 4 ms) ako skutočný server.
+struct Spojenia {
+    s: Arc<Server>,
+    aktivne: Arc<std::sync::atomic::AtomicUsize>,
+    najviac: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct PomaleTelo {
+    d: Cursor<Vec<u8>>,
+    aktivne: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl PomaleTelo {
+    fn zatvor(&mut self) {
+        if let Some(a) = self.aktivne.take() {
+            a.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl Read for PomaleTelo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(4));
+        let n = buf.len().min(512);
+        let n = self.d.read(&mut buf[..n])?;
+        if n == 0 {
+            self.zatvor();
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for PomaleTelo {
+    fn drop(&mut self) {
+        self.zatvor();
+    }
+}
+
+impl Stahovac for Spojenia {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.aktivne.fetch_add(1, SeqCst) + 1;
+        self.najviac.fetch_max(n, SeqCst);
+        std::thread::sleep(Duration::from_millis(20));
+        let r = self.s.stiahni(adresa, rozsah).and_then(|t| {
+            let mut d = Vec::new();
+            Box::new(t).read_to_end(&mut d).map_err(|e| Chyba::VstupVystup(e.to_string()))?;
+            Ok(d)
+        });
+        match r {
+            Ok(d) => Ok(Box::new(PomaleTelo { d: Cursor::new(d), aktivne: Some(self.aktivne.clone()) })),
+            Err(e) => {
+                self.aktivne.fetch_sub(1, SeqCst);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// **H456 (posudok Fable N3):** titulky HLS idú z iného vlákna tým istým obalom „po jednom“ ako film – požiadavka na
+/// titulky a na segment filmu nesmú bežať naraz (účet IPTV často dovolí jedno spojenie). Predtým medzi dočítaním
+/// a obalením tela nebol spoločný zámok – dve spojenia naraz. Film sa pritom prečíta celý a titulky prídu všetky.
+#[test]
+fn h456_titulky_a_film_nikdy_dve_spojenia_naraz() {
+    for _ in 0..2 {
+        let s = film(&[]);
+        let aktivne = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let najviac = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let st = Arc::new(Spojenia { s: s.clone(), aktivne: aktivne.clone(), najviac: najviac.clone() });
+        let t = VolbaTitulkovHls::s_odkladom(Duration::ZERO);
+        let volby = VolbyHls {
+            film: Some(hranice()),
+            zivy_bez_konca: false,
+            titulky: Some(t.clone()),
+            ..VolbyHls::default()
+        };
+        let mut k = hls::otvor(st, &format!("{ZAKLAD}7.m3u8"), volby).unwrap();
+        // titulky od začiatku – sťahujú sa počas čítania filmu
+        t.vyber(Some(0));
+        t.poloha(k.zaciatok_ns().unwrap());
+        let mut n = 0;
+        while k.dalsi_paket().unwrap().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, 25 * SEGMENTOV as usize, "film hrá celý");
+        let u = udalosti(&t, 5);
+        assert_eq!(u.len(), 5, "titulky všetky");
+        assert!(s.titulkovych() >= 5);
+        assert_eq!(najviac.load(std::sync::atomic::Ordering::SeqCst), 1, "dve spojenia naraz");
+    }
+}
+
+/// **H456:** bez zásoby vo fronte filmu ([`lyra_prud::titulky_hls::SmieSietovat`]) vlákno titulkov nič nesťahuje
+/// (vlákno filmu nečaká na spojenie); keď zásoba príde, titulky sa stiahnu.
+#[test]
+fn h456_titulky_len_so_zasobou_fronty() {
+    let s = film(&[]);
+    let t = VolbaTitulkovHls::s_odkladom(Duration::ZERO);
+    let (k, _) = otvor(s.clone(), &t);
+    let zasoba = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let z = zasoba.clone();
+    t.nastav_zasobu(Some(Arc::new(move || z.load(std::sync::atomic::Ordering::SeqCst))));
+    t.vyber(Some(0));
+    t.poloha(k.zaciatok_ns().unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.titulkovych(), 0, "bez zásoby nič");
+    zasoba.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(udalosti(&t, 5).len(), 5);
+}
