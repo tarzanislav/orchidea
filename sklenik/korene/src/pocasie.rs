@@ -142,7 +142,8 @@ pub struct Odpoved {
 /// Odpoveď Open-Meteo → neutrálne údaje. Chyba je text pre človeka (môže obsahovať text služby – programy, ktorých
 /// výstup ide do záznamu, ho nevypisujú: služba v ňom môže zopakovať súradnice).
 pub fn rozober_odpoved(text: &str) -> Result<Odpoved, String> {
-    let j = json(text).ok_or("odpoveď nie je platný JSON")?;
+    // H452: značka poradia bajtov (BOM) na začiatku nevadí (RFC 8259 8.1 ju dovoľuje ignorovať)
+    let j = json(text.trim_start_matches('\u{feff}')).ok_or("odpoveď nie je platný JSON")?;
     if let Some(Json::Bool(true)) = j.kluc("error") {
         return Err(format!("Open-Meteo: {}", j.kluc("reason").and_then(Json::text).unwrap_or("chyba")));
     }
@@ -401,6 +402,14 @@ mod skusky {
         "daily":{"time":["2026-11-30","2026-12-01"],"weather_code":[3,71],"temperature_2m_max":[3.1,0.0],
         "temperature_2m_min":[-2.0,-4.6],"precipitation_sum":[0.4,2.0],
         "sunrise":["2026-11-30T07:00","2026-12-01T07:01"],"sunset":["2026-11-30T16:00","2026-12-01T15:59"]}}"#;
+
+    /// **H452:** BOM na začiatku odpovede nevadí; iný text pred JSON áno.
+    #[test]
+    fn h452_odpoved_s_bom() {
+        let s_bom = format!("\u{feff}{ODPOVED}");
+        assert_eq!(rozober_odpoved(&s_bom).unwrap(), rozober_odpoved(ODPOVED).unwrap());
+        assert!(rozober_odpoved(&format!("x{ODPOVED}")).is_err());
+    }
 
     #[test]
     fn odpoved_na_neutralne_udaje() {

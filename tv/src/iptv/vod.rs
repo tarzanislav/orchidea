@@ -958,7 +958,10 @@ impl KniznicaVod {
         let posledna = zal.last().map_or(self.stupnica.akcia_x(), |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
         let kat = self.nadpis_kategorie(j);
-        let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
+        // H452: zdroj bez menovky (adresa servera sa na TV neukazuje) – len kat, bez „ · “ na začiatku
+        let so_zdrojom =
+            if self.u.zdroj.is_empty() { String::new() } else { format!("{} · {kat}", self.u.zdroj) };
+        let vpravo = [so_zdrojom, kat, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
         if let Some(s) = vpravo.filter(|_| v_zalozkach) {

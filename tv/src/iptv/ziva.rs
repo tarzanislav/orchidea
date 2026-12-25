@@ -5,6 +5,11 @@
 //! a obľúbenej, pod ním **názov práve vysielanej relácie** (EPG) a tenký priebeh; Riadky jeden stĺpec aj s časom
 //! a ďalšou reláciou (relácia a ďalšia relácia zameranej stanice sú aj v riadku pod mriežkou). Hore nadpis kategórie
 //! s počtom, vpravo meno zdroja. V ľavom menu **Obľúbené stanice** a **Obľúbené filmy a seriály** zvlášť (H202).
+//! **H452** (vlastník 25. 12., 02 X96: „stredný pruh s podkategóriami orezáva názvy“): v ľavom menu jedna položka
+//! **Obľúbené**; stĺpec kategórií pri nej ukáže záložky **Filmy · Seriály · TV** ([`ZalozkaOblubenych`] – Filmy
+//! a Seriály len pri zdroji s VOD). Najdlhší názov menu („Obľúbené filmy a seriály“) zmizol – menu s názvami je užšie
+//! a uvoľnenú šírku dostane stĺpec kategórií ([`ZivaTv::sirka_stlpca`]); zameraný dlhý názov kategórie sa zmenší,
+//! aby sa zmestil celý (`StlpecKategorii`).
 //!
 //! Rozhranie je rovnaké ako pri [`super::stanice::ZoznamStanic`] – údaje [`UdajeStanic`], udalosti
 //! [`UdalostStanic`], príkazy [`PrikazStanic`]; hostiteľ obrazovku len vymení. Navyše príkazy menu
@@ -54,10 +59,9 @@ fn rez_mena(st: &StupnicaTv) -> Rez {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastIptv {
     Hladat,
-    /// Obľúbené stanice (živé TV)
+    /// **H452:** Obľúbené – záložky Filmy · Seriály · TV v stĺpci kategórií (do H452 zvlášť Obľúbené stanice
+    /// a Obľúbené filmy a seriály – H202)
     Oblubene,
-    /// **H202:** Obľúbené filmy a seriály (VOD) – zvlášť od staníc
-    OblubeneVod,
     Historia,
     ZivaTv,
     Filmy,
@@ -68,7 +72,7 @@ pub enum CastIptv {
 /// Položky ľavého menu IPTV. **H170** (vlastník 9. 12. na 02): blok Živá TV · Filmy · Seriály hore, pod ním
 /// Hľadať · Obľúbené · História (bod 30), dole Zdroje; písmo o 1/3 menšie, tučné ostáva (bod 29). **H202** (10. 12.
 /// 19:59: „živé stanice zvlášť, filmy a seriály zvlášť – nemiešať“): v strednom bloku Obľúbené stanice a Obľúbené
-/// filmy a seriály.
+/// filmy a seriály. **H452:** jedna položka Obľúbené (stanice, filmy a seriály ostávajú oddelené – záložky v stĺpci).
 pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu<CastIptv> {
     let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
     LaveMenu::nove(
@@ -78,8 +82,7 @@ pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu
             p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
             p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
             p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
-            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene_stanice", 1, false),
-            p(CastIptv::OblubeneVod, Ikona::ZalozkaPlna, "menu.oblubene_vod", 1, false),
+            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
             p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
             p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true),
         ],
@@ -87,6 +90,33 @@ pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu
         rozbalene,
     )
     .s_pismom(crate::lave_menu::PismoMenu::MensieTucne)
+}
+
+/// **H452:** záložka stĺpca kategórií pri položke menu Obľúbené (poradie podľa vlastníka: Filmy · Seriály · TV).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZalozkaOblubenych {
+    Filmy,
+    Serialy,
+    /// obľúbené stanice (živé TV)
+    Tv,
+}
+
+impl ZalozkaOblubenych {
+    fn kluc(self) -> &'static str {
+        match self {
+            ZalozkaOblubenych::Filmy => "iptv.vod.filmy",
+            ZalozkaOblubenych::Serialy => "iptv.vod.serialy",
+            ZalozkaOblubenych::Tv => "iptv.oblubene.tv",
+        }
+    }
+
+    fn druh(self) -> Option<DruhVod> {
+        match self {
+            ZalozkaOblubenych::Filmy => Some(DruhVod::Filmy),
+            ZalozkaOblubenych::Serialy => Some(DruhVod::Serialy),
+            ZalozkaOblubenych::Tv => None,
+        }
+    }
 }
 
 /// Kategória stĺpca.
@@ -129,6 +159,9 @@ const POLE_HLADANIA: Pole = Pole {
 /// stĺpcoch s názvom práve vysielanej relácie – karta (číslo, logo 2 : 1, meno a relácia) aspoň takto široká, inak
 /// jeden stĺpec.
 const KARTA_MIN: f32 = 400.0;
+/// **H452:** o toľko bodov (× mierka) je stĺpec kategórií širší – približne o toľko je užšie menu s názvami bez
+/// položky „Obľúbené filmy a seriály“ (najdlhší text menu; teraz „Zobraziť názvy“ / „Favourites“).
+const SIRKA_NAVYSE_STLPCA: f32 = 80.0;
 /// Medzera medzi kartami (bodov × mierka); medzi stĺpcami Mriežky dvojnásobná.
 const MEDZERA_KARIET: f32 = 10.0;
 
@@ -194,6 +227,10 @@ pub struct ZivaTv {
     vod_kategorie: Vec<PolozkaKategorii>,
     /// **H202:** obľúbené filmy a seriály (druh, id) – pre knižnicu VOD, aj keď ešte nie je
     oblubene_vod: Vec<(DruhVod, u64)>,
+    /// **H452:** na obrazovke je časť Obľúbené – stĺpec so záložkami Filmy · Seriály · TV
+    oblubene_spolu: bool,
+    /// **H452:** naposledy vybraná záložka Obľúbených (v tomto behu obrazovky) – Obľúbené sa otvoria na nej
+    posledna_zalozka: Option<ZalozkaOblubenych>,
 }
 
 impl ZivaTv {
@@ -203,7 +240,8 @@ impl ZivaTv {
         self.verzia
     }
 
-    /// Nová obrazovka: aktívne Obľúbené (ak nejaké sú), inak Všetky; zameraná posledná pozeraná stanica.
+    /// Nová obrazovka: aktívne Obľúbené (ak nejaké sú; H452: kategória v stĺpci Živej TV), inak Všetky; zameraná
+    /// posledná pozeraná stanica.
     pub fn nova(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
         let n = u.stanice.len();
         let oblubene: Vec<usize> = u.oblubene.iter().copied().filter(|&i| i < n).collect();
@@ -217,8 +255,7 @@ impl ZivaTv {
         let oblubene_vod = u.oblubene_vod.clone();
         let mut menu = menu_iptv(st, CastIptv::ZivaTv, u.menu_rozbalene);
         menu.nastav_uzke(Self::malo_miesta(&st, &menu));
-        let stlpec =
-            StlpecKategorii::novy(st, menu.sirka(), StlpecKategorii::odporucana_sirka(&st), "", Vec::new());
+        let stlpec = StlpecKategorii::novy(st, menu.sirka(), Self::sirka_stlpca(&st), "", Vec::new());
         let mut z = ZivaTv {
             verzia: crate::domov::nova_verzia(),
             stupnica: st,
@@ -250,6 +287,8 @@ impl ZivaTv {
             vod_polozky_v_menu: false,
             vod_kategorie: Vec::new(),
             oblubene_vod,
+            oblubene_spolu: false,
+            posledna_zalozka: None,
         };
         z.obnov_kategorie();
         z.obnov_filter();
@@ -291,7 +330,11 @@ impl ZivaTv {
         let vyziadany_program: BTreeSet<usize> =
             self.vyziadany_program.iter().filter_map(|&i| prevod(i)).collect();
         let (aktivna, zona, pozicia, prvy_rad) = (self.aktivna, self.zona, self.stanica_i, self.prvy_rad);
+        // H452: Obľúbené (záložky) ostanú – aj prázdne obľúbené stanice na záložke TV
+        let (spolu, posledna) = (self.oblubene_spolu, self.posledna_zalozka);
         let mut z = ZivaTv::nova(self.stupnica, u);
+        z.oblubene_spolu = spolu;
+        z.posledna_zalozka = posledna;
         z.riadky = self.riadky;
         z.menu = self.menu.clone();
         // H120: Filmy a Seriály (vložená knižnica) ostanú; H202: obľúbené tituly z nových údajov
@@ -312,7 +355,7 @@ impl ZivaTv {
             KategoriaStanic::Skupina(_) => skupina
                 .and_then(|m| z.u.skupiny.iter().position(|s| s.meno == m))
                 .map_or(KategoriaStanic::Vsetky, KategoriaStanic::Skupina),
-            KategoriaStanic::Oblubene if z.oblubene.is_empty() => KategoriaStanic::Vsetky,
+            KategoriaStanic::Oblubene if z.oblubene.is_empty() && !spolu => KategoriaStanic::Vsetky,
             KategoriaStanic::Historia if z.historia.is_empty() => KategoriaStanic::Vsetky,
             KategoriaStanic::Vysledky => KategoriaStanic::Vsetky,
             a => a,
@@ -452,6 +495,12 @@ impl ZivaTv {
 
     /// Kategórie stĺpca (jazyk stĺpca: mená skupín sú zo zdroja, ostatné texty sa prekreslia pri kreslení).
     fn obnov_kategorie(&mut self) {
+        // H452: Obľúbené – záložky Filmy · Seriály · TV (stanice aj VOD)
+        if self.oblubene_spolu {
+            self.vod_kategorie.clear();
+            self.nastav_stlpec(texty::Jazyk::Sk);
+            return;
+        }
         // H120: pri Filmoch a Seriáloch kategórie VOD
         if let Some(kn) = &self.vod {
             self.vod_kategorie = kn.polozky_kategorii();
@@ -476,7 +525,11 @@ impl ZivaTv {
     /// Položky stĺpca v jazyku `j` (vybraná = aktívna kategória; zameranie a posun ostanú).
     fn nastav_stlpec(&mut self, j: texty::Jazyk) {
         let polozky = self.polozky_stlpca(j);
+        let zalozka = self.zalozka_oblubenych();
         let vybrana = match &self.vod {
+            _ if self.oblubene_spolu => {
+                self.zalozky_oblubenych().iter().position(|&z| Some(z) == zalozka).unwrap_or(0)
+            }
             Some(kn) => {
                 let a = kn.aktivna_kategoria();
                 self.vod_kategorie.iter().position(|&p| p == a).unwrap_or(0)
@@ -699,17 +752,25 @@ impl ZivaTv {
         self.stlpec.zameraj(z == ZonaZivej::Kategorie);
     }
 
+    /// **H452:** šírka stĺpca kategórií – odporúčaná ([`StlpecKategorii::odporucana_sirka`]) a k nej šírka, o ktorú
+    /// je menu s názvami užšie, odkedy v ňom nie je „Obľúbené filmy a seriály“ ([`SIRKA_NAVYSE_STLPCA`]); najviac
+    /// 24 % obrazovky.
+    pub fn sirka_stlpca(st: &StupnicaTv) -> f32 {
+        (StlpecKategorii::odporucana_sirka(st) + st.rozmer(SIRKA_NAVYSE_STLPCA))
+            .min((1920.0 * 0.24f32).round())
+    }
+
     /// Menu s názvami by mriežke nechalo menej ako dva stĺpce (H202; predtým tri) – názvy len pri zameranom menu.
     fn malo_miesta(st: &StupnicaTv, menu: &LaveMenu<CastIptv>) -> bool {
         let r = |b: f32| st.rozmer(b);
-        let x = menu.sirka_s_nazvami() + StlpecKategorii::odporucana_sirka(st) + r(28.0);
+        let x = menu.sirka_s_nazvami() + Self::sirka_stlpca(st) + r(28.0);
         let w = pravy(st) - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
         w < 2.0 * r(KARTA_MIN) + 2.0 * r(MEDZERA_KARIET)
     }
 
     /// Po prepnutí menu (ikony / názvy) sa stĺpec a mriežka posunú.
     fn po_zmene_menu(&mut self) {
-        let w = StlpecKategorii::odporucana_sirka(&self.stupnica);
+        let w = Self::sirka_stlpca(&self.stupnica);
         self.stlpec.umiestni(self.menu.sirka(), w);
         self.posun_do_pohladu();
         // H120: mriežka plagátov vloženej knižnice za stĺpcom
@@ -734,6 +795,10 @@ impl ZivaTv {
                 // H225: kategória Filmov a Seriálov zameraná šípkou – obsah hneď (bez OK)
                 if let Some(p) = self.kategoria_vod_na_nahlad() {
                     return self.nahlad_kategorie_vod(p);
+                }
+                // H452: záložka Obľúbených zameraná šípkou – obsah hneď (zameranie ostane v stĺpci)
+                if let Some(z) = self.zalozka_na_nahlad() {
+                    return self.ukaz_zalozku(z, false);
                 }
                 // H237: druhý pokoj na Filmoch či Seriáloch v menu – položky (Všetky) smie hostiteľ vypýtať
                 if self.caka_polozky_v_menu() && self.menu.potrebny_pokoj().is_none() {
@@ -879,6 +944,13 @@ impl ZivaTv {
     fn prikaz_menu(&mut self, p: PrikazMenu<CastIptv>, prekresli: Option<Obdlznik>) -> OdozvaStanic {
         match p {
             PrikazMenu::Otvor(c) => {
+                // H452: Obľúbené – záložky v stĺpci, zameranie do stĺpca
+                if c == CastIptv::Oblubene {
+                    return self.otvor_oblubene(true);
+                }
+                if c != CastIptv::Zdroje {
+                    self.zrus_oblubene_spolu();
+                }
                 let prikaz = match c {
                     CastIptv::Hladat => {
                         self.zatvor_vod();
@@ -895,8 +967,6 @@ impl ZivaTv {
                     }
                     // H120: Filmy a Seriály v tej istej obrazovke – zameranie do stĺpca kategórií VOD
                     CastIptv::Filmy | CastIptv::Serialy => return self.otvor_vod(Self::druh_casti(c), true),
-                    // H202: Obľúbené filmy a seriály – tá istá knižnica, v stĺpci len obľúbené
-                    CastIptv::OblubeneVod => return self.otvor_oblubene_vod(true),
                     CastIptv::Zdroje => PrikazStanic::Zdroje,
                 };
                 self.menu.nastav_aktivnu(self.cast_obsahu());
@@ -915,11 +985,13 @@ impl ZivaTv {
             // vzala klávesy) len cez OK. H120: Filmy a Seriály tiež – v stĺpci kategórie VOD, vpravo plagáty
             PrikazMenu::Nahlad(c) => match c {
                 CastIptv::Filmy | CastIptv::Serialy => {
+                    self.zrus_oblubene_spolu();
                     let o = self.otvor_vod(Self::druh_casti(c), false);
                     OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
                 }
-                CastIptv::OblubeneVod => {
-                    let o = self.otvor_oblubene_vod(false);
+                // H452: Obľúbené so záložkami (zameranie ostane v menu)
+                CastIptv::Oblubene => {
+                    let o = self.otvor_oblubene(false);
                     OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
                 }
                 CastIptv::Hladat | CastIptv::Zdroje => {
@@ -927,6 +999,7 @@ impl ZivaTv {
                     OdozvaStanic { prikaz: None, prekresli }
                 }
                 c => {
+                    self.zrus_oblubene_spolu();
                     self.zatvor_vod();
                     let p = self.otvor_kategoriu(Self::kategoria_casti(c), false);
                     self.menu.nastav_aktivnu(self.cast_obsahu());
@@ -940,7 +1013,7 @@ impl ZivaTv {
     /// ([`LaveMenu::potrebny_pokoj`]).
     pub fn potrebny_pokoj(&self) -> Option<u32> {
         // H225 (skúška 11. 12.: „keď zájdem šípkou nižšie na inú kategóriu, musím kliknúť OK – zobraziť ihneď“)
-        if self.kategoria_vod_na_nahlad().is_some() {
+        if self.kategoria_vod_na_nahlad().is_some() || self.zalozka_na_nahlad().is_some() {
             return Some(POKOJ_KATEGORIE_VOD_MS);
         }
         if self.zona != ZonaZivej::Menu || self.hladanie.is_some() {
@@ -998,6 +1071,13 @@ impl ZivaTv {
 
     /// Príkaz stĺpca kategórií.
     fn prikaz_stlpca(&mut self, p: PrikazStlpca, prekresli: Option<Obdlznik>) -> OdozvaStanic {
+        // H452: Obľúbené – výber záložky Filmy · Seriály · TV
+        if self.oblubene_spolu
+            && let PrikazStlpca::Vyber(i) = p
+        {
+            let Some(&z) = self.zalozky_oblubenych().get(i) else { return OdozvaStanic::default() };
+            return self.ukaz_zalozku(z, true);
+        }
         if self.vod.is_some() {
             return self.prikaz_stlpca_vod(p, prekresli);
         }
@@ -1774,6 +1854,7 @@ impl ZivaTv {
     pub fn ukaz_vod(&mut self, druh: DruhVod, do_stlpca: bool) -> OdozvaStanic {
         self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
+        self.zrus_oblubene_spolu();
         self.otvor_vod(druh, do_stlpca)
     }
 
@@ -1858,10 +1939,11 @@ impl ZivaTv {
     /// Časť menu, ktorú obsah ukazuje.
     fn cast_obsahu(&self) -> CastIptv {
         match (&self.vod, self.aktivna) {
-            (Some(kn), _) if kn.len_oblubene() => CastIptv::OblubeneVod,
+            _ if self.oblubene_spolu => CastIptv::Oblubene,
             (Some(kn), _) if kn.druh() == DruhVod::Filmy => CastIptv::Filmy,
             (Some(_), _) => CastIptv::Serialy,
-            (None, KategoriaStanic::Oblubene) => CastIptv::Oblubene,
+            // H452: kategória Obľúbené v stĺpci Živej TV patrí Živej TV (časť Obľúbené má záložky)
+            (None, KategoriaStanic::Oblubene) => CastIptv::ZivaTv,
             (None, KategoriaStanic::Historia) => CastIptv::Historia,
             (None, _) => CastIptv::ZivaTv,
         }
@@ -1888,6 +1970,16 @@ impl ZivaTv {
 
     /// Položky stĺpca kategórií v jazyku `j` (stanice alebo VOD).
     fn polozky_stlpca(&self, j: texty::Jazyk) -> Vec<Kategoria> {
+        if self.oblubene_spolu {
+            return self
+                .zalozky_oblubenych()
+                .into_iter()
+                .map(|z| Kategoria {
+                    nazov: texty::text(j, z.kluc()).to_string(),
+                    pocet: u32::try_from(self.pocet_zalozky(z)).ok(),
+                })
+                .collect();
+        }
         match &self.vod {
             Some(kn) => self
                 .vod_kategorie
@@ -1908,13 +2000,109 @@ impl ZivaTv {
         self.otvor_vod_s(druh, do_stlpca, false)
     }
 
-    /// **H202:** Obľúbené filmy a seriály – vložená knižnica so stĺpcom Obľúbené filmy · Obľúbené seriály (najprv
-    /// filmy; seriály, keď obľúbené filmy nie sú a seriály áno).
-    fn otvor_oblubene_vod(&mut self, do_stlpca: bool) -> OdozvaStanic {
-        let ma = |d: DruhVod| self.oblubene_vod.iter().any(|&(x, _)| x == d);
-        let druh =
-            if !ma(DruhVod::Filmy) && ma(DruhVod::Serialy) { DruhVod::Serialy } else { DruhVod::Filmy };
-        self.otvor_vod_s(druh, do_stlpca, true)
+    /// **H452:** záložky Obľúbených v poradí Filmy · Seriály · TV – Filmy a Seriály len pri zdroji s VOD (Xtream).
+    pub fn zalozky_oblubenych(&self) -> Vec<ZalozkaOblubenych> {
+        let mut v = Vec::with_capacity(3);
+        if self.u.vod {
+            v.extend([ZalozkaOblubenych::Filmy, ZalozkaOblubenych::Serialy]);
+        }
+        v.push(ZalozkaOblubenych::Tv);
+        v
+    }
+
+    /// **H452:** záložka Obľúbených na obrazovke (`None` = Obľúbené nie sú otvorené).
+    pub fn zalozka_oblubenych(&self) -> Option<ZalozkaOblubenych> {
+        if !self.oblubene_spolu {
+            return None;
+        }
+        Some(match self.vod.as_ref().map(|kn| kn.druh()) {
+            Some(DruhVod::Filmy) => ZalozkaOblubenych::Filmy,
+            Some(DruhVod::Serialy) => ZalozkaOblubenych::Serialy,
+            None => ZalozkaOblubenych::Tv,
+        })
+    }
+
+    /// **H452:** počet obľúbených v záložke `z`.
+    fn pocet_zalozky(&self, z: ZalozkaOblubenych) -> usize {
+        match z.druh() {
+            Some(d) => self.oblubene_vod.iter().filter(|&&(x, _)| x == d).count(),
+            None => self.oblubene.len(),
+        }
+    }
+
+    /// **H452:** Obľúbené z ľavého menu – naposledy vybraná záložka, inak prvá neprázdna v poradí Filmy · Seriály ·
+    /// TV (všetky prázdne = prvá). `do_stlpca` (OK) – zameranie do stĺpca záložiek; náhľad ho nechá v menu.
+    fn otvor_oblubene(&mut self, do_stlpca: bool) -> OdozvaStanic {
+        let zalozky = self.zalozky_oblubenych();
+        let z = self
+            .posledna_zalozka
+            .filter(|z| zalozky.contains(z))
+            .or_else(|| zalozky.iter().copied().find(|&z| self.pocet_zalozky(z) > 0))
+            .unwrap_or(zalozky[0]);
+        self.oblubene_spolu = true;
+        let o = self.ukaz_zalozku(z, false);
+        if do_stlpca {
+            self.do_zony(ZonaZivej::Kategorie);
+        }
+        if let Some(i) = self.zalozky_oblubenych().iter().position(|&x| x == z) {
+            self.stlpec.vyber(i);
+        }
+        OdozvaStanic { prikaz: o.prikaz, prekresli: self.cela() }
+    }
+
+    /// **H452:** záložka `z` Obľúbených na obrazovke – Filmy či Seriály = knižnica VOD len s obľúbenými (H202),
+    /// TV = obľúbené stanice. `do_obsahu` (OK v stĺpci) – zameranie do mriežky, keď nie je prázdna.
+    fn ukaz_zalozku(&mut self, z: ZalozkaOblubenych, do_obsahu: bool) -> OdozvaStanic {
+        self.oblubene_spolu = true;
+        self.posledna_zalozka = Some(z);
+        let prikaz = match z.druh() {
+            Some(d) => {
+                let o = self.otvor_vod_s(d, false, true);
+                if do_obsahu
+                    && let Some(kn) = self.vod.as_mut()
+                    && kn.zameraj_mriezku(true)
+                {
+                    self.do_zony(ZonaZivej::Mriezka);
+                }
+                o.prikaz
+            }
+            None => {
+                self.zatvor_vod();
+                if self.aktivna != KategoriaStanic::Oblubene {
+                    self.aktivna = KategoriaStanic::Oblubene;
+                    self.stanica_i = 0;
+                    self.prvy_rad = 0;
+                    self.obnov_filter();
+                }
+                if do_obsahu && !self.filter.is_empty() {
+                    self.do_zony(ZonaZivej::Mriezka);
+                }
+                self.posun_do_pohladu();
+                None
+            }
+        };
+        self.obnov_kategorie();
+        self.menu.nastav_aktivnu(CastIptv::Oblubene);
+        OdozvaStanic { prikaz, prekresli: self.cela() }
+    }
+
+    /// **H452:** zameraná záložka Obľúbených v stĺpci, ktorej obsah ešte nie je na obrazovke (náhľad po pokoji).
+    fn zalozka_na_nahlad(&self) -> Option<ZalozkaOblubenych> {
+        if !self.oblubene_spolu || self.zona != ZonaZivej::Kategorie || self.pise_text() {
+            return None;
+        }
+        let z = *self.zalozky_oblubenych().get(self.stlpec.zamerana()?)?;
+        (Some(z) != self.zalozka_oblubenych()).then_some(z)
+    }
+
+    /// **H452:** iná časť ako Obľúbené – stĺpec znova so skupinami staníc alebo kategóriami VOD.
+    fn zrus_oblubene_spolu(&mut self) {
+        if std::mem::take(&mut self.oblubene_spolu) {
+            if let Some(kn) = self.vod.as_mut() {
+                kn.nastav_len_oblubene(false);
+            }
+            self.obnov_kategorie();
+        }
     }
 
     /// **H202:** obľúbené filmy a seriály od hostiteľa (z karty) – ★ na plagátoch a zobrazenie obľúbených. Vráti
@@ -1985,6 +2173,14 @@ impl ZivaTv {
 
     /// Späť vo Filmoch a Seriáloch – späť na stanice, zameranie v menu na aktívnej časti.
     fn spat_z_vod(&mut self) -> OdozvaStanic {
+        // H452: v Obľúbených Späť len do menu – obsah (záložka Filmy či Seriály) ostane
+        if self.oblubene_spolu {
+            if let Some(kn) = self.vod.as_mut() {
+                kn.zameraj_mriezku(false);
+            }
+            self.do_zony(ZonaZivej::Menu);
+            return OdozvaStanic { prikaz: None, prekresli: self.cela() };
+        }
         self.zatvor_vod();
         self.menu.nastav_aktivnu(self.cast_obsahu());
         self.do_zony(ZonaZivej::Menu);

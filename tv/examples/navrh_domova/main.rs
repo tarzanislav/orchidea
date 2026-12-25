@@ -3,6 +3,7 @@
 //!
 //! `cargo run --release -p orchidea-tv --example navrh_domova [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
+mod h452;
 #[path = "../../../vzhlad/examples/navrh/obrazky.rs"]
 #[allow(dead_code)]
 mod obrazky;
@@ -38,6 +39,11 @@ fn novy(u: orchidea_tv::UdajeDomova) -> Domov {
 /// **H394:** Domov s radmi Kinovne – Pokračovať v sledovaní a Novo pridané (Mozaika, zameraný plagát, posunutý rad,
 /// prázdny panel, väčšie a najväčšie písmo, tri jazyky).
 fn kinovna(var: &Path) {
+    // H452: `H452_LEN=1` – len obrázky IPTV Obľúbených so záložkami (na kontrolu, do repozitára nie)
+    if std::env::var_os("H452_LEN").is_some() {
+        h452::obrazky(var);
+        std::process::exit(0);
+    }
     use orchidea_tv::PrvokDomova as P;
     let vzhlad = |j| Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
     for (j, meno) in
@@ -626,7 +632,7 @@ fn main() {
                 o.udalost(UdalostStanic::Kluc(Kluc::Vlavo));
             }
             o.udalost(UdalostStanic::Kluc(Kluc::Zaciatok));
-            while o.menu().zamerana() != Some(CastIptv::OblubeneVod) {
+            while o.menu().zamerana() != Some(CastIptv::Oblubene) {
                 o.udalost(UdalostStanic::Kluc(Kluc::Dole));
             }
             o.udalost(UdalostStanic::Kluc(Kluc::Ok));

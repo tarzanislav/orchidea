@@ -946,7 +946,13 @@ impl ZoznamStanic {
             k.cisla(&text, mx - r(24.0) - cw, z, st.nadpis, t.akcent_v_texte);
         } else {
             let skupina = self.text_skupiny(j, self.aktivna);
-            let vpravo = [format!("{} · {skupina}", self.u.zdroj), skupina, self.u.zdroj.clone()]
+            // H452: zdroj bez menovky (adresa servera sa na TV neukazuje) – len skupina, bez „ · “ na začiatku
+            let so_zdrojom = if self.u.zdroj.is_empty() {
+                String::new()
+            } else {
+                format!("{} · {skupina}", self.u.zdroj)
+            };
+            let vpravo = [so_zdrojom, skupina, self.u.zdroj.clone()]
                 .into_iter()
                 .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
             if let Some(s) = vpravo {

@@ -744,6 +744,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.sprava.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U station list"),
     ("iptv.sprava.xtream", "Xtream Codes", "Xtream Codes", "Xtream Codes"),
     ("iptv.sprava.pridat", "Přidat zdroj", "Pridať zdroj", "Add source"),
+    // H452: zdroj bez menovky – adresa servera sa na TV neukazuje
+    ("iptv.sprava.bez_mena", "Server IPTV", "Server IPTV", "IPTV server"),
     (
         "iptv.sprava.ziadny",
         "Zatím není přidán žádný zdroj. Přidejte seznam stanic M3U nebo server Xtream Codes.",
@@ -1747,9 +1749,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Server médií neodpovedá. Skúste to znova.",
         "The media server is not responding. Try again.",
     ),
-    // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť
-    ("menu.oblubene_stanice", "Oblíbené stanice", "Obľúbené stanice", "Favourite channels"),
-    ("menu.oblubene_vod", "Oblíbené filmy a seriály", "Obľúbené filmy a seriály", "Favourite movies & shows"),
+    // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť; H452 (25. 12.): v menu
+    // jedna položka Obľúbené (`menu.oblubene`), v stĺpci záložky Filmy · Seriály · TV
+    ("iptv.oblubene.tv", "TV", "TV", "TV"),
     ("iptv.vod.oblubene_filmy", "Oblíbené filmy", "Obľúbené filmy", "Favourite movies"),
     ("iptv.vod.oblubene_serialy", "Oblíbené seriály", "Obľúbené seriály", "Favourite shows"),
     (

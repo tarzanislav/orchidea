@@ -6,7 +6,7 @@ subor sklenik/klic/src/hybrid.rs 5462
 subor sklenik/klic/src/iptv.rs 7207
 subor sklenik/klic/src/linux.rs 9493
 subor sklenik/klic/src/plagaty.rs 10268
-subor sklenik/klic/src/prehravac_s3.rs 5127
+subor sklenik/klic/src/prehravac_s3.rs 5143
 subor sklenik/klic/src/s3.rs 27972
 subor sklenik/klic/src/tv_obrazovka.rs 14540
 subor sklenik/zberac/src/okno.rs 5018

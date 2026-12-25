@@ -265,6 +265,9 @@ mod krajiny_wikidata;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;
+// H452: menovka zdroja IPTV na obrazovku TV bez adresy servera
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod iptv_menovka;
 // D-DOPLNKY (A, 5. 12. 2026): doplnky médií (verejný protokol, manifest.json) – zbierka na karte (`DOPLNKY/`, dva
 // sloty ako S3), klient cez sieť KLÍČA a skúška `klic --doplnky …`; obrazovky urobí C
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

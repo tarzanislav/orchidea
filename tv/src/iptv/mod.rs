@@ -32,4 +32,4 @@ pub use zdroj::{
     ChybaZdroja, DruhZdroja, OdozvaZdroja, PoleZdroja, PridanieZdroja, PrikazZdroja, StavZdroja,
     UdalostZdroja, ZadanyZdroj,
 };
-pub use ziva::{CastIptv, KategoriaStanic, ZivaTv, ZonaZivej, menu_iptv};
+pub use ziva::{CastIptv, KategoriaStanic, ZalozkaOblubenych, ZivaTv, ZonaZivej, menu_iptv};

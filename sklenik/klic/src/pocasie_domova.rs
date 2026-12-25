@@ -568,20 +568,32 @@ pub enum PrikazPocasia {
     Domacnost(MiestoPocasia, String),
 }
 
-/// Druh chyby – jediné, čo o neúspechu ide do záznamu.
+/// Druh chyby – jediné, čo o neúspechu ide do záznamu. **H452** (čierna skrinka 25. 12., obraz pre používateľa:
+/// „počasie: chyba (odpoveď)“ bez ďalšieho – príčina sa nedala určiť): „odpoveď“ rozlíšená na stav HTTP, nečitateľný
+/// JSON, chýbajúce údaje a poškodenú odpoveď HTTP. Stále bez textu služby (môže zopakovať súradnice).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DruhChyby {
     Siet,
     Tls,
-    Odpoved,
+    /// stav HTTP iný ako 200 (a nie presmerovanie s `Location`)
+    Stav(u16),
+    /// telo nie je JSON v tvare odpovede (alebo `{"error": true}`)
+    Json,
+    /// odpoveď bez teploty alebo stavu teraz
+    BezUdajov,
+    /// poškodená odpoveď HTTP, kódovanie, adresa presmerovania, priveľa presmerovaní
+    Http,
 }
 
 impl DruhChyby {
-    fn slovo(self) -> &'static str {
+    fn slovo(self) -> String {
         match self {
-            DruhChyby::Siet => "sieť",
-            DruhChyby::Tls => "tls",
-            DruhChyby::Odpoved => "odpoveď",
+            DruhChyby::Siet => "sieť".into(),
+            DruhChyby::Tls => "tls".into(),
+            DruhChyby::Stav(s) => format!("odpoveď HTTP {s}"),
+            DruhChyby::Json => "odpoveď – nečitateľný JSON".into(),
+            DruhChyby::BezUdajov => "odpoveď bez teploty alebo stavu".into(),
+            DruhChyby::Http => "odpoveď – poškodená HTTP".into(),
         }
     }
 }
@@ -592,7 +604,7 @@ fn druh(e: &orchidea_siet::http::Chyba) -> DruhChyby {
         Chyba::Tls(_) | Chyba::Zabezpecene(_) => DruhChyby::Tls,
         Chyba::Preklad(_) | Chyba::Spojenie(_) => DruhChyby::Siet,
         // poškodená odpoveď HTTP, kódovanie, presmerovania
-        _ => DruhChyby::Odpoved,
+        _ => DruhChyby::Http,
     }
 }
 
@@ -626,7 +638,7 @@ fn stiahni(m: &MiestoPocasia, teraz_s: i64) -> Result<om::Odpoved, DruhChyby> {
         match (odp.hlavicka.stav, odp.hlavicka.pole("location")) {
             (200, _) => {
                 let telo = odp.telo.cele(1 << 20).map_err(|_| DruhChyby::Siet)?;
-                return om::rozober_odpoved(&String::from_utf8_lossy(&telo)).map_err(|_| DruhChyby::Odpoved);
+                return om::rozober_odpoved(&String::from_utf8_lossy(&telo)).map_err(|_| DruhChyby::Json);
             }
             // nikdy zo zabezpečeného na nezabezpečené (`Url::spoj`)
             (301 | 302 | 303 | 307 | 308, Some(kam)) => {
@@ -634,9 +646,9 @@ fn stiahni(m: &MiestoPocasia, teraz_s: i64) -> Result<om::Odpoved, DruhChyby> {
                 odp.telo.zahod_zvysok(ZVYSOK_TELA);
                 url = novy;
             }
-            _ => {
+            (stav, _) => {
                 odp.telo.zahod_zvysok(ZVYSOK_TELA);
-                return Err(DruhChyby::Odpoved);
+                return Err(DruhChyby::Stav(stav));
             }
         }
     }
@@ -757,7 +769,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Send + 'static>(
                             let druh_chyby = match vysledok {
                                 Err(x) => x,
                                 // odpoveď bez teploty alebo stavu teraz
-                                Ok(_) => DruhChyby::Odpoved,
+                                Ok(_) => DruhChyby::BezUdajov,
                             };
                             if chyba.map(|c| c.1) != Some(druh_chyby) {
                                 println!(
@@ -781,6 +793,20 @@ mod skusky {
 
     fn miesto() -> MiestoPocasia {
         MiestoPocasia::nove("Kraj Skúšobný", "Obec Skúšobná nad Riekou", 12.3456, 45.6789).unwrap()
+    }
+
+    /// **H452:** druh chyby do čiernej skrinky rozlíši stav HTTP, JSON, chýbajúce údaje a poškodenú HTTP (namiesto
+    /// jedného „odpoveď“); bez obce ani prázdnej obce sa miesto nevytvorí – vlákno sa nepýta, Domov ukáže výzvu.
+    #[test]
+    fn h452_druh_chyby_a_miesto_bez_obce() {
+        assert_eq!(DruhChyby::Stav(429).slovo(), "odpoveď HTTP 429");
+        assert_eq!(DruhChyby::Json.slovo(), "odpoveď – nečitateľný JSON");
+        assert_eq!(DruhChyby::BezUdajov.slovo(), "odpoveď bez teploty alebo stavu");
+        assert_eq!(druh(&orchidea_siet::http::Chyba::Poskodena("x")), DruhChyby::Http);
+        assert_eq!(druh(&orchidea_siet::http::Chyba::PrilisVelaPresmerovani), DruhChyby::Http);
+        assert!(MiestoPocasia::nove("Kraj", "", 48.1, 17.1).is_none());
+        assert!(MiestoPocasia::nove("Kraj", "  ", 48.1, 17.1).is_none());
+        assert_eq!(VolbaPocasia::z_textu("kraj=Kraj\nobec=\nsirka=48.1\ndlzka=17.1\n"), None);
     }
 
     #[test]

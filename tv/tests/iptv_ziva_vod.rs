@@ -180,7 +180,8 @@ fn h120_nahlad_spat_na_zivu_tv_po_oblubenych() {
     do_menu_na(&mut o, CastIptv::Oblubene);
     assert!(o.potrebny_pokoj().is_some());
     o.udalost(UdalostStanic::Pokoj);
-    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    // H452: Obľúbené so záložkami – nič obľúbené, prvá záložka (Filmy)
+    assert_eq!(o.zalozka_oblubenych(), Some(orchidea_tv::iptv::ZalozkaOblubenych::Filmy));
     assert_eq!(o.menu().aktivna(), CastIptv::Oblubene);
     // H170 (bod 30): Živá TV je prvá položka (blok Živá TV · Filmy · Seriály nad Hľadať · Obľúbené · História)
     k(&mut o, Kluc::Zaciatok);
@@ -194,7 +195,8 @@ fn h120_nahlad_spat_na_zivu_tv_po_oblubenych() {
     k(&mut o, Kluc::Zaciatok);
     k(&mut o, Kluc::Ok);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
-    assert_eq!(o.menu().aktivna(), CastIptv::Oblubene);
+    // H452: kategória Obľúbené v stĺpci patrí Živej TV
+    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv);
 }
 
 /// Bez kategórií VOD v pamäti: Filmy sa ukážu hneď (Hľadať, Všetky), hostiteľ dostane príkaz na kategórie;
@@ -266,7 +268,11 @@ fn h120_mriezka_plagatov_v_zivej_tv() {
     k(&mut o, Kluc::Spat);
     assert!(o.vod().is_none());
     assert_eq!(o.zameranie().0, ZonaZivej::Menu);
-    assert_eq!(o.menu().aktivna(), CastIptv::Oblubene, "obsah – Obľúbené ako pred Filmami");
+    assert_eq!(
+        o.menu().aktivna(),
+        CastIptv::ZivaTv,
+        "obsah – kategória Obľúbené Živej TV ako pred Filmami (H452)"
+    );
     assert!(o.kategorie().contains(&KategoriaStanic::Vsetky));
 }
 
