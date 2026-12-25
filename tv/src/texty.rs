@@ -1648,6 +1648,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.kniznica.f.krajina", "Země původu", "Krajina pôvodu", "Country of origin"),
     ("s3.kniznica.f.jazyk_zvuku", "Jazyk zvuku", "Jazyk zvuku", "Audio language"),
     ("s3.kniznica.f.jazyk_titulkov", "Jazyk titulků", "Jazyk titulkov", "Subtitle language"),
+    // H411: jazyk, v ktorom bol titul natočený (TMDB original_language, Wikidata P364) – nie zvuková stopa
+    ("s3.kniznica.f.jazyk_originalu", "Jazyk originálu", "Jazyk originálu", "Original language"),
     ("s3.kniznica.f.vsetky", "Vše", "Všetky", "All"),
     ("s3.kniznica.filmy", "Filmy", "Filmy", "Movies"),
     ("s3.kniznica.serialy", "Seriály", "Seriály", "TV shows"),

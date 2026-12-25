@@ -339,6 +339,9 @@ pub struct FilterPoloziek {
     /// **H121: krajina pôvodu – len v krabičke**, server ju nevie (`claude/lyra-s3.md` 2.7): neposiela sa,
     /// [`crate::Klient::polozky`] stranu prefiltruje podľa [`crate::SuhrnPolozky::krajiny`] ([`ma_krajinu`])
     pub krajina: Option<String>,
+    /// **H411: jazyk originálu – len v krabičke** (ISO 639-1), server ho nevie: neposiela sa, [`crate::Klient::polozky`]
+    /// stranu prefiltruje ([`ma_jazyk_originalu`])
+    pub jazyk_originalu: Option<String>,
     /// `sort` – `title`, `year`, `added`, `rating`
     pub triedenie: Option<String>,
     /// `order` – `asc`, `desc`
@@ -357,7 +360,90 @@ pub fn ma_krajinu(p: &crate::SuhrnPolozky, k: &str) -> bool {
     if k.eq_ignore_ascii_case("ZZ") {
         return p.krajiny.is_empty();
     }
+    // H411: titul bez krajiny pôvodu – odhad podľa písma pôvodného názvu ([`krajina_podla_pisma`])
+    if p.krajiny.is_empty() {
+        return krajina_podla_pisma(p).is_some_and(|x| x.eq_ignore_ascii_case(k));
+    }
     p.krajiny.iter().any(|x| x.trim().eq_ignore_ascii_case(k) || x.trim().to_lowercase() == k.to_lowercase())
+}
+
+/// **H411 (vlastník 24. 12.: „vyhľadávanie nájde kórejský film, ktorý filter Krajina nenájde“):** krajina pôvodu
+/// titulu, o ktorom pamäť krajín nič nevie (server S3 krajinu neposiela, zberač ju ešte nezistil), **odhadnutá
+/// podľa písma** pôvodného názvu – len písma jedinej krajiny: hangul → `KR`, kana → `JP`, thajské → `TH`,
+/// gréčtina → `GR`, hebrejské → `IL` **\[H\]** (čínske znaky a azbuku majú viaceré krajiny – nie). Len na filter;
+/// krajinu titulu (detail, štatistika) to nemení.
+pub fn krajina_podla_pisma(p: &crate::SuhrnPolozky) -> Option<&'static str> {
+    let j = p.povodny_nazov.as_deref().and_then(jazyk_podla_pisma).or_else(|| jazyk_podla_pisma(&p.nazov))?;
+    [("ko", "KR"), ("ja", "JP"), ("th", "TH"), ("el", "GR"), ("he", "IL")]
+        .iter()
+        .find(|(x, _)| *x == j)
+        .map(|(_, k)| *k)
+}
+
+/// **H411 (vlastník 24. 12.: filter „Jazyk originálu“ – jazyk, v ktorom bol film natočený, nie jazyk zvukovej
+/// stopy):** jazyk originálu titulu (ISO 639-1). Zdroj v tomto poradí:
+/// 1. [`crate::SuhrnPolozky::jazyk_originalu`] – od servera (`original_language`) alebo doplnený hostiteľom
+///    (zberač – TMDB `original_language`, Wikidata P364);
+/// 2. **odhad podľa písma** pôvodného názvu (inak názvu): hangul → `ko`, kana → `ja`, čínske znaky bez kany → `zh`,
+///    azbuka → `ru` (`uk` pri і ї є ґ, `sr` pri ђ ћ џ љ њ ј, `bg` pri ъ bez ы), gréčtina → `el`, thajské písmo → `th`,
+///    hebrejské → `he`, arabské → `ar`, dévanágarí → `hi`. Z latinky sa jazyk spoľahlivo neodhadne (rovnaké písmená
+///    má veľa jazykov) – len písmená, ktoré má jediný bežný jazyk: ř ů ě → `cs`, ő ű → `hu`, ł → `pl`,
+///    ğ ı ş → `tr`, ã õ → `pt` **\[H\]**. Inak `None` – hostiteľ môže skúsiť krajinu pôvodu (KLÍČ).
+///
+/// Jazyk zvukovej stopy sa **nepoužíva** – dabing (český, slovenský) by jazyk originálu skreslil.
+pub fn jazyk_originalu(p: &crate::SuhrnPolozky) -> Option<String> {
+    if let Some(j) = p.jazyk_originalu.as_deref().map(str::trim).filter(|j| !j.is_empty()) {
+        return Some(j.to_ascii_lowercase());
+    }
+    p.povodny_nazov
+        .as_deref()
+        .and_then(jazyk_podla_pisma)
+        .or_else(|| jazyk_podla_pisma(&p.nazov))
+        .map(String::from)
+}
+
+/// **H411:** jazyk textu podľa písma ([`jazyk_originalu`], bod 2).
+pub fn jazyk_podla_pisma(t: &str) -> Option<&'static str> {
+    let ma = |od: u32, po: u32| t.chars().any(|c| (od..=po).contains(&(c as u32)));
+    if ma(0xAC00, 0xD7A3) || ma(0x1100, 0x11FF) || ma(0x3131, 0x318E) {
+        return Some("ko");
+    }
+    if ma(0x3040, 0x30FF) {
+        return Some("ja");
+    }
+    if ma(0x4E00, 0x9FFF) || ma(0x3400, 0x4DBF) {
+        return Some("zh");
+    }
+    let m = t.to_lowercase();
+    let je = |z: &str| m.chars().any(|c| z.contains(c));
+    if ma(0x0400, 0x04FF) {
+        return Some(if je("іїєґ") {
+            "uk"
+        } else if je("ђћџљњј") {
+            "sr"
+        } else if je("ъ") && !je("ыэё") {
+            "bg"
+        } else {
+            "ru"
+        });
+    }
+    let pisma: [(u32, u32, &str); 5] = [
+        (0x0370, 0x03FF, "el"),
+        (0x0E00, 0x0E7F, "th"),
+        (0x0590, 0x05FF, "he"),
+        (0x0600, 0x06FF, "ar"),
+        (0x0900, 0x097F, "hi"),
+    ];
+    if let Some(&(_, _, j)) = pisma.iter().find(|(od, po, _)| ma(*od, *po)) {
+        return Some(j);
+    }
+    let latinka: [(&str, &str); 5] = [("řůě", "cs"), ("őű", "hu"), ("ł", "pl"), ("ğış", "tr"), ("ãõ", "pt")];
+    latinka.iter().find(|(z, _)| je(z)).map(|(_, j)| *j)
+}
+
+/// **H411:** má položka jazyk originálu `j` (ISO 639-1, bez ohľadu na veľkosť písmen)? Filter v krabičke.
+pub fn ma_jazyk_originalu(p: &crate::SuhrnPolozky, j: &str) -> bool {
+    jazyk_originalu(p).is_some_and(|x| x.eq_ignore_ascii_case(j.trim()))
 }
 
 /// `GET /genres` – žánre knižnice (filter Filmov, dohoda C/F 7. 12.).
@@ -493,6 +579,25 @@ pub fn udalosti() -> Ziadost {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H411:** jazyk originálu podľa písma (vymyslené názvy) – latinka bez jednoznačných písmen nevedno.
+    #[test]
+    fn jazyk_originalu_podla_pisma() {
+        for (t, j) in [
+            ("고요한 밤", Some("ko")),
+            ("しずかな よる", Some("ja")),
+            ("静夜", Some("zh")),
+            ("Тихая ночь", Some("ru")),
+            ("Тиха ніч", Some("uk")),
+            ("Ήσυχη νύχτα", Some("el")),
+            ("Tichá noc ve dvoře", Some("cs")),
+            ("Csendes éjszakő", Some("hu")),
+            ("Silent Night", None),
+            ("Tichá noc", None),
+        ] {
+            assert_eq!(jazyk_podla_pisma(t), j, "{t}");
+        }
+    }
 
     #[test]
     fn tvar_poziadaviek() {

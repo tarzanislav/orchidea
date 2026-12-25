@@ -10,7 +10,9 @@
 //! číslice, interpunkcia, typografické úvodzovky a pomlčky a niekoľko značiek (°, ×, ✓, €, ©, …). Diakritika
 //! sa skladá zo základného písmena a znamienka – rovnaký tvar znamienka na všetkých písmenách (nad písmenom
 //! dĺžeň, mäkčeň, vokáň, dve bodky, krúžok, gravis, tilda, makrón, breve, bodka, dvojitý akút; pod ním cédila,
-//! čiarka a ogonek). Neznámy znak (napr. azbuka) sa nakreslí ako „?“.
+//! čiarka a ogonek). **H411:** text v kórejčine (hangul), japonskej kane, azbuke a gréčtine sa pred kreslením
+//! a meraním prepíše do latinky ([`prepis`], [`Pismo::do_pisma`]); iný neznámy znak (napr. čínsky) sa nakreslí
+//! ako „?“.
 //!
 //! Súradnice: základná čiara 0, výška malého písmena 0,7, výška veľkého písmena 1, spodný dotiahnutý ťah
 //! −0,3; os y smeruje nahor. Celé písmo je pôvodný kód projektu, nevychádza zo žiadneho cudzieho písma.
@@ -21,6 +23,8 @@ use std::rc::Rc;
 
 /// Uloženie plátna do obrázka PNG (vlastný kód, R122).
 pub mod png;
+/// **H411:** prepis hangulu, kany, azbuky a gréčtiny do latinky (písmo tieto znaky nemá).
+pub mod prepis;
 
 /// Výška malého písmena (k výške veľkého písmena 1).
 pub const VYSKA_MALEHO: f32 = 0.7;
@@ -124,6 +128,8 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('\u{2212}', 0.56, "M 0 0.4 L 0.56 0.4"),
     ('=', 0.56, "M 0 0.28 L 0.56 0.28 M 0 0.52 L 0.56 0.52"),
     ('/', 0.44, "M 0 -0.1 L 0.44 1.05"),
+    // H411: spätná lomka (klávesnica hľadania – skupina ?123) – zrkadlo lomky
+    ('\\', 0.44, "M 0 1.05 L 0.44 -0.1"),
     ('(', 0.22, "O 0.5 0.4 0.5 0.7 125 235"),
     (')', 0.22, "O -0.28 0.4 0.5 0.7 55 -55"),
     ('[', 0.2, "M 0.2 1.02 L 0 1.02 L 0 -0.18 L 0.2 -0.18"),
@@ -544,6 +550,21 @@ impl Pismo {
         self.znaky.get(&c).unwrap_or(&self.znaky[&'?'])
     }
 
+    /// **H411:** text, ako sa nakreslí – znaky, ktoré písmo nemá, prepísané do latinky ([`prepis::prepis`]: hangul,
+    /// kana, azbuka, gréčtina). Bežný text (len znaky písma) sa nekopíruje; latinka (pod U+0370) sa ani nehľadá
+    /// v tabuľke – rýchla cesta pri každom meraní.
+    pub fn do_pisma<'a>(&self, t: &'a str) -> std::borrow::Cow<'a, str> {
+        if t.chars().all(|c| (c as u32) < 0x0370 || self.ma(c)) {
+            return std::borrow::Cow::Borrowed(t);
+        }
+        std::borrow::Cow::Owned(prepis::prepis(t, |c| self.ma(c)))
+    }
+
+    /// **H411:** každý znak textu má písmo – bez prepisu (medzery sa nerátajú).
+    pub fn zobrazi(&self, t: &str) -> bool {
+        t.chars().all(|c| c.is_whitespace() || self.ma(c))
+    }
+
     /// Posun pera za znakom (v bodoch obrazu) pri výške veľkého písmena `velkost` a hrúbke ťahu `hrubka`.
     pub fn posun(&self, c: char, velkost: f32, hrubka: f32) -> f32 {
         self.znak(c).sirka * velkost + hrubka + 0.14 * velkost
@@ -551,12 +572,14 @@ impl Pismo {
 
     /// Šírka textu v bodoch obrazu.
     pub fn sirka(&self, text: &str, velkost: f32, hrubka: f32) -> f32 {
+        let text = self.do_pisma(text);
         let s: f32 = text.chars().map(|c| self.posun(c, velkost, hrubka)).sum();
         if text.is_empty() { 0.0 } else { s - 0.14 * velkost }
     }
 
     /// Skráti text tak, aby sa zmestil do šírky `max` (na konci pridá „…“).
     pub fn skrat(&self, text: &str, max: f32, velkost: f32, hrubka: f32) -> String {
+        let text = &*self.do_pisma(text);
         if self.sirka(text, velkost, hrubka) <= max {
             return text.to_string();
         }
@@ -811,6 +834,8 @@ impl Platno {
         let (ox1, oy1) = (orez.2.min(self.sirka as i32), orez.3.min(self.vyska as i32));
         let mut pero = x;
         let y = zakladna.round() as i32;
+        // H411: hangul, kana, azbuka, gréčtina prepísané do latinky (ako pri meraní – `Pismo::sirka`)
+        let text = pismo.do_pisma(text);
         for c in text.chars() {
             if c != ' ' && c != '\u{a0}' {
                 let m = pismo.maska(c, velkost, hrubka, sklon);
@@ -935,9 +960,10 @@ mod skusky {
 
     #[test]
     fn tlacitelne_ascii_okrem_piatich_znakov() {
-        // chýbajú len \ ^ ` { } (zatiaľ nepotrebné); @ & $ ~ | pre mená, e-maily a adresy (IPTV)
+        // chýbajú len ^ ` { } (zatiaľ nepotrebné; H411 doplnil \); @ & $ ~ | pre mená, e-maily a adresy (IPTV)
         let pismo = Pismo::stonka();
-        for c in (33u8..127).map(char::from).filter(|c| !"\\^`{}".contains(*c)) {
+        // H411: aj spätná lomka
+        for c in (33u8..127).map(char::from).filter(|c| !"^`{}".contains(*c)) {
             assert!(pismo.ma(c), "chýba znak {c}");
             let mut p = Platno::nove(80, 80, 0);
             p.text(&pismo, &c.to_string(), 20.0, 55.0, 30.0, 3.0, 0xFFFFFF);

@@ -1358,6 +1358,10 @@ impl Klient {
         if let Some(k) = f.krajina.as_deref() {
             s.polozky.retain(|p| ziadosti::ma_krajinu(p, k));
         }
+        // H411: jazyk originálu – tiež len v krabičke
+        if let Some(j) = f.jazyk_originalu.as_deref() {
+            s.polozky.retain(|p| ziadosti::ma_jazyk_originalu(p, j));
+        }
         Ok(s)
     }
 

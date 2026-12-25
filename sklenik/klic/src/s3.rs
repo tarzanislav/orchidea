@@ -2798,7 +2798,8 @@ fn nazov_pre_osd(s: &lyra_s3::SuhrnPolozky) -> (Option<String>, Option<String>) 
         let t = t.trim();
         (!t.is_empty()).then(|| t.chars().take(NAJVIAC_ZNAKOV_NAZVU).collect())
     };
-    let nazov = skrat(&s.nazov);
+    // H411: názov, ktorý písmo zobrazí (anglický či pôvodný v latinke namiesto nezobraziteľného)
+    let nazov = skrat(orchidea_tv::s3::nazov_polozky(s));
     if s.serial_nazov.is_none() && s.cislo_dielu.is_none() {
         return (nazov, s.rok.map(|r| r.to_string()));
     }
@@ -4741,6 +4742,47 @@ fn pripocitaj_krajiny(nastavenie: &str, krajiny: &[String]) -> Option<String> {
     Some(format!("{KLUC_KRAJIN} {}", t.join(",")))
 }
 
+/// **H411:** filter náhodného výberu má časť, ktorú server nevie a filtruje krabička – krajinu pôvodu alebo jazyk
+/// originálu.
+fn filter_v_krabicke(f: &orchidea_tv::s3::FiltreNahodneho) -> bool {
+    !f.krajiny.is_empty() || !f.jazyky_originalu.is_empty()
+}
+
+/// **H411:** jazyk originálu titulu – zo súhrnu (server, zberač), z písma pôvodného názvu
+/// ([`lyra_s3::ziadosti::jazyk_originalu`]), inak z krajín pôvodu (pamäť krajín – [`orchidea_tv::s3::jazyk_z_krajin`]).
+/// Jazyk zvukovej stopy sa nepoužíva (dabing by ho skreslil).
+fn jazyk_originalu_titulu(
+    p: &lyra_s3::SuhrnPolozky,
+    g: &crate::s3_krajiny::Stav,
+    dnes: u32,
+) -> Option<String> {
+    lyra_s3::ziadosti::jazyk_originalu(p)
+        .or_else(|| orchidea_tv::s3::jazyk_z_krajin(&g.krajiny_titulu(p, dnes)).map(String::from))
+}
+
+/// **H411:** titul vyhovuje častiam filtra, ktoré filtruje krabička (krajina pôvodu – kódy z pamäte krajín, jazyk
+/// originálu – [`jazyk_originalu_titulu`]); v rámci filtra „alebo“, medzi filtrami „a“.
+fn vyhovuje_v_krabicke(
+    f: &orchidea_tv::s3::FiltreNahodneho,
+    p: &lyra_s3::SuhrnPolozky,
+    g: &crate::s3_krajiny::Stav,
+    dnes: u32,
+) -> bool {
+    let krajina = f.krajiny.is_empty()
+        || {
+            let k = g.krajiny_titulu(p, dnes);
+            f.krajiny.iter().any(|x| krajina_v_zozname(&k, x))
+            // titul, o ktorom pamäť krajín nič nevie – krajina podľa písma pôvodného názvu (hangul → KR …)
+            || (k.is_empty()
+                && lyra_s3::ziadosti::krajina_podla_pisma(p)
+                    .is_some_and(|kp| f.krajiny.iter().any(|x| orchidea_tv::s3::kod_krajiny(x).eq_ignore_ascii_case(kp))))
+        };
+    krajina
+        && (f.jazyky_originalu.is_empty()
+            || jazyk_originalu_titulu(p, g, dnes)
+                .is_some_and(|j| f.jazyky_originalu.iter().any(|x| x.eq_ignore_ascii_case(&j))))
+}
+
 /// Jednoduchý náhodný výber = filter len s druhom a krajinou pôvodu (H121 – krajinu filtruje krabička, index ju
 /// pozná zo súhrnov); zoradenie, strana a kurzor sa nerátajú.
 fn jednoduchy_nahodny(f: &lyra_s3::FilterPoloziek) -> bool {
@@ -5021,22 +5063,43 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         z: &'a ZasobnikNahodneho,
         kr: &crate::s3_krajiny::Zdielane,
     ) -> Vec<&'a lyra_s3::SuhrnPolozky> {
-        if z.filtre.krajiny.is_empty() {
+        if !filter_v_krabicke(&z.filtre) {
             return z.zber.kandidati().iter().collect();
         }
-        let g = Some(crate::posledna_sanca::zamkni(kr));
+        let g = crate::posledna_sanca::zamkni(kr);
         let dnes = sklenik_korene::krajiny::dnes();
-        z.zber
-            .kandidati()
-            .iter()
-            .filter(|p| {
-                let k = match &g {
-                    Some(g) => g.krajiny_titulu(p, dnes),
-                    None => p.krajiny.clone(),
-                };
-                z.filtre.krajiny.iter().any(|f| krajina_v_zozname(&k, f))
-            })
-            .collect()
+        z.zber.kandidati().iter().filter(|p| vyhovuje_v_krabicke(&z.filtre, p, &g, dnes)).collect()
+    }
+
+    /// **H411 (vlastník 24. 12.: „Južná Kórea – najprv 1, potom 3 tituly, hoci ich je veľa“):** kandidáti filtra
+    /// v krabičke (krajina pôvodu, jazyk originálu) z **indexu knižnice** – celá knižnica je v RAM (Moje zoznamy),
+    /// netreba čakať na strany zberu. Len keď filter nemá nič, čo filtruje server (žáner, jazyk zvuku či titulkov) –
+    /// index tieto údaje nemá. `None` = index nie je alebo ho filter nemôže použiť.
+    fn kandidati_z_indexu(&self, f: &orchidea_tv::s3::FiltreNahodneho) -> Option<Vec<lyra_s3::SuhrnPolozky>> {
+        if !filter_v_krabicke(f)
+            || !f.zanre.is_empty()
+            || !f.jazyky_zvuku.is_empty()
+            || !f.jazyky_titulkov.is_empty()
+        {
+            return None;
+        }
+        let (_, _, i) = self.index_kniznice.as_ref()?;
+        let druh = f.druh.druh_servera();
+        let g = crate::posledna_sanca::zamkni(&self.krajiny);
+        let dnes = sklenik_korene::krajiny::dnes();
+        let mut videne = std::collections::HashSet::new();
+        let mut v: Vec<lyra_s3::SuhrnPolozky> = i
+            .tituly
+            .values()
+            .flatten()
+            .filter(|p| p.dostupne && druh.is_none_or(|d| p.druh.text() == d))
+            .filter(|p| vyhovuje_v_krabicke(f, p, &g, dnes))
+            .filter(|p| videne.insert(p.id.clone()))
+            .cloned()
+            .collect();
+        // poradie nezávislé od mapy (výber návrhov je náhodný sám)
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        Some(v)
     }
 
     /// **H224:** koľko kandidátov zásobníka už má krajinu pôvodu (zo súhrnu alebo z pamäte krajín) a koľko ich je.
@@ -5068,9 +5131,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         };
         let stran_pred = z.zber.stran();
         let mut chyba = None;
+        // H411: filter v krabičke (krajina, jazyk originálu) – index knižnice dá celú knižnicu hneď; bez indexu zber
+        // neodpovie po prvej strane s jediným titulom (príčina „1, potom 3 tituly“), ale až keď má aspoň toľko
+        // kandidátov, koľko návrhov treba (alebo prejde `NAJVIAC_KROKOV_PRED_ODPOVEDOU` strán)
+        let z_indexu = self.kandidati_z_indexu(f);
+        let treba = if filter_v_krabicke(f) { usize::from(f.pocet).max(1) } else { 1 };
         for _ in 0..NAJVIAC_KROKOV_PRED_ODPOVEDOU {
-            if z.zber.hotovo()
-                || (z.zber.stran() > 0 && !Self::kandidati_nahodneho(&z, &self.krajiny).is_empty())
+            if z_indexu.as_ref().is_some_and(|v| v.len() >= treba)
+                || z.zber.hotovo()
+                || (z.zber.stran() > 0 && Self::kandidati_nahodneho(&z, &self.krajiny).len() >= treba)
                 || Self::krajina_bez_udajov(&z, &self.krajiny)
             {
                 break;
@@ -5109,8 +5178,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let dnes_kr = sklenik_korene::krajiny::dnes();
         let kandidati: Vec<lyra_s3::SuhrnPolozky> = {
             // najprv výber (zamyká pamäť krajín sám), potom krajiny do kópií
-            let vybrane: Vec<lyra_s3::SuhrnPolozky> =
+            let mut vybrane: Vec<lyra_s3::SuhrnPolozky> =
                 Self::kandidati_nahodneho(&z, &self.krajiny).into_iter().cloned().collect();
+            // H411: a kandidáti z indexu knižnice (celá knižnica), bez opakovania
+            if let Some(ix) = z_indexu {
+                let zname: std::collections::HashSet<String> = vybrane.iter().map(|p| p.id.clone()).collect();
+                vybrane.extend(ix.into_iter().filter(|p| !zname.contains(&p.id)));
+            }
             let g = Some(crate::posledna_sanca::zamkni(&self.krajiny));
             vybrane
                 .into_iter()
@@ -6435,6 +6509,8 @@ fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyr
         dostupne: false,
         odznaky: Vec::new(),
         krajiny: Vec::new(),
+        jazyk_originalu: None,
+        anglicky_nazov: None,
         oznacenia: Default::default(),
         zamknute: false,
         serial_id: None,
@@ -18982,6 +19058,8 @@ mod skusky {
             dostupne: true,
             odznaky: Vec::new(),
             krajiny: Vec::new(),
+            jazyk_originalu: None,
+            anglicky_nazov: None,
             oznacenia: Default::default(),
             zamknute: false,
             serial_id: None,

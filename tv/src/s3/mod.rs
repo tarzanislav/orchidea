@@ -38,12 +38,12 @@ pub use domov::{
 };
 pub use kniznica::{
     Filter, FiltreKniznice, KniznicaS3, NAJVIAC_POZERANYCH_KRAJIN, OknoMazania, PEVNE_KRAJINY,
-    PriebehMazania, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka, ZonaKniznice, kod_krajiny,
-    meno_krajiny,
+    PriebehMazania, StranaKlavesnice, Triedenie, UdalostKniznice, VOLBY, VolbaKniznice, Zalozka,
+    ZonaKniznice, kod_krajiny, meno_krajiny,
 };
 pub use nahodny::{
-    DruhNahodneho, FiltreNahodneho, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON, RiadokNahodneho, SablonaFiltrov,
-    StavNahodneho,
+    DruhNahodneho, FiltreNahodneho, JAZYKY_ORIGINALU, NAJDLHSIE_MENO_SABLONY, NAJVIAC_SABLON,
+    RiadokNahodneho, SablonaFiltrov, StavNahodneho, jazyk_krajiny, jazyk_z_krajin,
 };
 pub use nastavenia::{DIELOV_DO_OTAZKY, PocitadloDielov};
 pub use nastavenia::{
@@ -72,6 +72,51 @@ pub use zoznamy::{
 };
 
 use crate::navigacia::Obdlznik;
+
+thread_local! {
+    /// **H411:** písmo obrazovky raz na vlákno – len otázka, či znak má (`Pismo` nie je `Sync`).
+    static PISMO_NAZVOV: orchidea_pismo::Pismo = orchidea_pismo::Pismo::stonka();
+}
+
+/// **H411:** text má písmo obrazovky celý – bez prepisu do latinky (medzery sa nerátajú).
+pub fn zobrazitelny(t: &str) -> bool {
+    PISMO_NAZVOV.with(|p| p.zobrazi(t))
+}
+
+/// **H411 (vlastník 24. 12.: kórejské názvy ako „????“ – „vtedy nech tam dáva anglický názov“):** názov titulu na
+/// obrazovku. Server S3 posiela názov v jazyku svojich metadát (`title`) a pôvodný názov (`original_title`); keď
+/// metadáta prekladu nemajú, je aj `title` v pôvodnom písme. Poradie:
+/// 1. názov servera (jazyk rozhrania), ak ho písmo má celý;
+/// 2. anglický názov (`anglicky` – `SuhrnPolozky::anglicky_nazov`; dodá ho zberač v dátovom vydaní);
+/// 3. pôvodný názov, ak ho písmo má (latinka);
+/// 4. inak názov servera – písmo ho pri kreslení **prepíše do latinky** (`orchidea_pismo::prepis`: hangul, kana,
+///    azbuka, gréčtina; „Goyohan Bam“ namiesto „??? ?“).
+pub fn nazov_na_obrazovku<'a>(
+    nazov: &'a str,
+    povodny: Option<&'a str>,
+    anglicky: Option<&'a str>,
+) -> &'a str {
+    let dobry = |t: &&str| !t.trim().is_empty() && zobrazitelny(t);
+    if dobry(&nazov) {
+        return nazov;
+    }
+    anglicky.filter(dobry).or_else(|| povodny.filter(dobry)).unwrap_or(nazov)
+}
+
+/// **H411:** názov položky servera na obrazovku ([`nazov_na_obrazovku`]).
+pub fn nazov_polozky(p: &lyra_s3::typy::SuhrnPolozky) -> &str {
+    nazov_na_obrazovku(&p.nazov, p.povodny_nazov.as_deref(), p.anglicky_nazov.as_deref())
+}
+
+/// **H411:** pôvodný názov do riadku detailu – len keď sa líši od názvu na obrazovke a písmo ho má celý (text, ktorý
+/// by bol len prepisom či otáznikmi, sa vynechá – vlastník 24. 12.: „· ??? ?? ????“).
+pub fn povodny_nazov_riadku(p: &lyra_s3::typy::SuhrnPolozky) -> Option<&str> {
+    let ukazany = nazov_polozky(p);
+    p.povodny_nazov
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != ukazany && *t != p.nazov && zobrazitelny(t))
+}
 
 /// **H253 (vlastník 12. 12. skúška 16:22–17:40):** označenie dielu všade rovnako ako na obaloch a v zoznamoch dielov –
 /// „S01E01“ (sezóna a diel vždy aspoň dve číslice, E = epizóda, bez medzery a bodky); dvojdiel „S01E05–E06“.
@@ -191,3 +236,53 @@ pub struct ZiadostObrazka {
 
 // H168: mená jazykov v jazyku rozhrania (bod 12 vlastníka 9. 12.) – `jazyky.rs`
 pub(crate) use jazyky::{meno_jazyka, meno_stopy};
+
+#[cfg(test)]
+mod skusky_nazvov {
+    use super::*;
+
+    /// **H411:** názov na obrazovku – názov servera, keď ho písmo zobrazí; inak anglický, inak pôvodný v latinke,
+    /// inak názov servera (písmo ho prepíše do latinky, nikdy „????“). Vymyslené údaje.
+    #[test]
+    fn nazov_zobrazitelny_a_zalohy() {
+        assert_eq!(nazov_na_obrazovku("Tichá noc", Some("고요한 밤"), None), "Tichá noc");
+        assert_eq!(nazov_na_obrazovku("고요한 밤", Some("Silent Night"), None), "Silent Night");
+        assert_eq!(nazov_na_obrazovku("고요한 밤", Some("고요한 밤"), Some("Quiet Night")), "Quiet Night");
+        assert_eq!(
+            nazov_na_obrazovku("고요한 밤", None, Some("  ")),
+            "고요한 밤",
+            "prázdny anglický sa nepočíta"
+        );
+        assert!(zobrazitelny("Ďaleko, ďaleko – 2!") && !zobrazitelny("밤"));
+        // písmo pri kreslení prepíše hangul do latinky – žiadny „?“
+        let p = orchidea_pismo::Pismo::stonka();
+        let t = p.do_pisma("고요한 밤");
+        assert!(t.chars().all(|c| p.ma(c) || c == ' ') && !t.contains('?'), "{t}");
+    }
+
+    /// **H411:** riadok pôvodného názvu v detaile – len zobraziteľný a iný ako názov na obrazovke.
+    #[test]
+    fn povodny_nazov_len_zobrazitelny() {
+        let j = |t: &str, p: Option<&str>| {
+            let mut v =
+                vec![("id".to_string(), orchidea_media::json::Json::from("x")), ("title".into(), t.into())];
+            if let Some(p) = p {
+                v.push(("original_title".into(), p.into()));
+            }
+            orchidea_media::json::Json::Objekt(v)
+        };
+        let s = |t: &str, p: Option<&str>| lyra_s3::typy::rozober_suhrn(&j(t, p)).expect("súhrn");
+        assert_eq!(povodny_nazov_riadku(&s("Tichá noc", Some("Silent Night"))), Some("Silent Night"));
+        assert_eq!(
+            povodny_nazov_riadku(&s("Tichá noc", Some("고요한 밤"))),
+            None,
+            "nezobraziteľný – vynechať"
+        );
+        assert_eq!(
+            povodny_nazov_riadku(&s("고요한 밤", Some("Silent Night"))),
+            None,
+            "už je názvom na obrazovke"
+        );
+        assert_eq!(nazov_polozky(&s("고요한 밤", Some("Silent Night"))), "Silent Night");
+    }
+}
