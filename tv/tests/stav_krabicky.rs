@@ -36,6 +36,7 @@ fn udaje_plne() -> UdajeStavu {
     UdajeStavu {
         krabicka: "02 X96 Max Plus".into(),
         doska: "Amlogic S905X3 · 4 jadrá".into(),
+        wifi_cip: Some("024c:c822 (Realtek RTL8822CS)".into()),
         verzia: "12. 12. 2026 11:07 · abcdef1".into(),
         od_startu_s: Some(2 * 86_400 + 3 * 3600 + 60),
         teplota_c: Some(52.4),
@@ -74,6 +75,9 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     let r = s.riadky(Jazyk::Sk);
     let hodnota = |k: &str| r.iter().find(|(x, _)| *x == k).map(|(_, h)| h.clone()).unwrap_or_default();
     assert_eq!(hodnota("stav.krabicka"), "02 X96 Max Plus");
+    // H419: čip Wi-Fi hneď pod doskou
+    assert_eq!(hodnota("stav.wifi_cip"), "024c:c822 (Realtek RTL8822CS)");
+    assert_eq!(r[2].0, "stav.wifi_cip", "{r:?}");
     assert_eq!(hodnota("stav.teplota"), "52\u{a0}°C · cieľ 55\u{a0}°C");
     assert_eq!(hodnota("stav.procesor"), "23\u{a0}% · 1\u{a0}200\u{a0}MHz");
     assert_eq!(hodnota("stav.pamat"), "1,2\u{a0}GB z 3,8\u{a0}GB");

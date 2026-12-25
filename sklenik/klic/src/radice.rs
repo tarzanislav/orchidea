@@ -109,6 +109,118 @@ pub fn pripoj(r: &Radic) -> io::Result<()> {
     fs::write(r.ovladac.join("bind"), &r.zariadenie)
 }
 
+/// **H419 (diagnostika, vetva a-h419-wifi-diag):** radič slotu SDIO Wi-Fi na S905X3 (SD_EMMC_A, `mmc@ffe03000`).
+pub const SLOT_SDIO: &str = "ffe03000.mmc";
+
+/// H419: čo jadro našlo v slote SDIO (pred odpojením R178).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiSdio {
+    /// Čip odpovedal – výrobca a čip z CIS karty (`vendor`, `device` v /sys, 4 hex. číslice).
+    Cip { vyrobca: String, cip: String },
+    /// Radič beží, ale žiadna karta SDIO sa neozvala.
+    ZiadneZariadenie,
+    /// Uzol je v popise hardvéru, ale ovládač radiča sa nespustil (napr. čaká na takt 32 kHz alebo pwrseq).
+    RadicNespusteny,
+}
+
+/// H419: známe mená čipov podľa identifikátorov SDIO (tabuľka `include/linux/mmc/sdio_ids.h`, Linux 6.18 – len
+/// čísla, nie kód). Neznáme dvojice vrátia `None`.
+pub fn meno_cipu(vyrobca: &str, cip: &str) -> Option<&'static str> {
+    let v = vyrobca.to_ascii_lowercase();
+    let c = cip.to_ascii_lowercase();
+    Some(match (v.as_str(), c.as_str()) {
+        ("024c", "c822") => "Realtek RTL8822CS",
+        ("024c", "b822") => "Realtek RTL8822BS",
+        ("024c", "c821") => "Realtek RTL8821CS",
+        ("024c", "b821") => "Realtek RTL8821BS",
+        ("024c", "d821") => "Realtek RTL8821DS",
+        ("024c", "b723") => "Realtek RTL8723BS",
+        ("024c", "b703") => "Realtek RTL8723CS",
+        ("024c", "d723" | "d724") => "Realtek RTL8723DS",
+        ("02d0", "a9bf") => "Broadcom BCM43455/43456 (Ampak AP6255/AP6256)",
+        ("02d0", "4345") => "Broadcom BCM4345",
+        ("02d0", "4359") => "Broadcom BCM4359 (Ampak AP6398S)",
+        ("02d0", "4356") => "Broadcom BCM4356",
+        ("02d0", "4354") => "Broadcom BCM4354",
+        ("02d0", "4339") => "Broadcom BCM4339",
+        ("02d0", "a9a6") => "Broadcom BCM43430",
+        ("0271", "050a") => "Qualcomm Atheros AR6005/QCA",
+        ("0271", "0701") => "Qualcomm Atheros QCA9377",
+        _ => return None,
+    })
+}
+
+impl WifiSdio {
+    /// Krátky text pre obrazovku Stav krabičky („024c:c822 (Realtek RTL8822CS)“).
+    pub fn kratko(&self) -> String {
+        match self {
+            WifiSdio::Cip { vyrobca, cip } => match meno_cipu(vyrobca, cip) {
+                Some(m) => format!("{vyrobca}:{cip} ({m})"),
+                None => format!("{vyrobca}:{cip} (neznáme meno)"),
+            },
+            WifiSdio::ZiadneZariadenie => "SDIO: žiadne zariadenie".into(),
+            WifiSdio::RadicNespusteny => "SDIO: radič sa nespustil".into(),
+        }
+    }
+
+    /// Riadok denníka a čiernej skrinky (značka `WIFI_SDIO` – `cierna_skrinka::DOLEZITE`).
+    pub fn riadok(&self) -> String {
+        match self {
+            WifiSdio::Cip { .. } => format!("WIFI_SDIO (H419) Wi-Fi SDIO výrobca:čip {}", self.kratko()),
+            _ => format!("WIFI_SDIO (H419) {}", self.kratko()),
+        }
+    }
+}
+
+/// 4 hex. číslice z `0x024c` (sysfs).
+fn hex4(t: &str) -> Option<String> {
+    let h = t.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
+    (!h.is_empty() && h.len() <= 4 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{h:0>4}"))
+}
+
+/// **H419:** čo je v slote SDIO Wi-Fi (S905X3). `None` = uzol radiča v popise hardvéru nie je zapnutý (Raspberry Pi,
+/// Odroid C4, X96 s bežným popisom – R117). Výrobca a čip sa čítajú z karty (`mmcN:RRRR/vendor`, `device`), inak
+/// z jej prvej funkcie (`/sys/bus/sdio/devices/mmcN:RRRR:1`).
+pub fn wifi_sdio(koren: &Path) -> Option<WifiSdio> {
+    let radic = koren.join("sys/bus/platform/devices").join(SLOT_SDIO);
+    if !radic.exists() {
+        return None;
+    }
+    if !radic.join("driver").exists() {
+        return Some(WifiSdio::RadicNespusteny);
+    }
+    let mut hosty: Vec<_> = fs::read_dir(radic.join("mmc_host")).into_iter().flatten().flatten().collect();
+    hosty.sort_by_key(|z| z.file_name());
+    for h in hosty {
+        let host = h.file_name().to_string_lossy().to_string();
+        let predpona = format!("{host}:");
+        let mut karty: Vec<_> = fs::read_dir(h.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|z| z.file_name().to_string_lossy().starts_with(&predpona))
+            .collect();
+        karty.sort_by_key(|z| z.file_name());
+        for k in karty {
+            let karta = k.path();
+            let z_karty =
+                || Some((hex4(&citaj(karta.join("vendor"))?)?, hex4(&citaj(karta.join("device"))?)?));
+            let z_funkcie = || {
+                let meno = k.file_name().to_string_lossy().to_string();
+                let f = karta.join(format!("{meno}:1"));
+                Some((hex4(&citaj(f.join("vendor"))?)?, hex4(&citaj(f.join("device"))?)?))
+            };
+            if let Some((vyrobca, cip)) = z_karty().or_else(z_funkcie) {
+                return Some(WifiSdio::Cip { vyrobca, cip });
+            }
+        }
+    }
+    Some(WifiSdio::ZiadneZariadenie)
+}
+
+/// H419: súbor s výsledkom pre obrazovku Stav krabičky (proces 1 ho zapíše pred odpojením slotu R178).
+pub const SUBOR_WIFI_SDIO: &str = "run/sklenik/wifi-sdio";
+
 /// R189: z textu hlásenia jadra „mmc0: error -84 whilst initialising SD card“ vráti meno radiča (`mmc0`).
 pub fn zlyhanie_sd(sprava: &str) -> Option<String> {
     let (host, zvysok) = sprava.split_once(": ")?;
@@ -577,5 +689,56 @@ mod skusky {
             assert_eq!(s.chyba("mmc0"), None);
         }
         assert_eq!(s.strop("mmc1"), None);
+    }
+
+    /// H419: výrobca:čip zo slotu SDIO (karta, prípadne prvá funkcia), žiadne zariadenie, radič nespustený.
+    #[test]
+    fn h419_wifi_sdio_vyrobca_cip() {
+        let plat = "sys/devices/platform/soc";
+        // bez uzla radiča (RPi, Odroid C4, bežný popis X96) – nič
+        let s = Strom::novy("h419-ziadny");
+        assert_eq!(wifi_sdio(&s.0), None);
+        // X96 so zapnutým slotom: čip RTL8822CS
+        let s = Strom::novy("h419-cip");
+        x96(&s, false, false);
+        s.odkaz(&format!("sys/bus/platform/devices/{SLOT_SDIO}"), &format!("{plat}/{SLOT_SDIO}"));
+        let w = wifi_sdio(&s.0).unwrap();
+        assert_eq!(w, WifiSdio::Cip { vyrobca: "024c".into(), cip: "c822".into() });
+        assert_eq!(w.kratko(), "024c:c822 (Realtek RTL8822CS)");
+        assert_eq!(w.riadok(), "WIFI_SDIO (H419) Wi-Fi SDIO výrobca:čip 024c:c822 (Realtek RTL8822CS)");
+        assert!(crate::cierna_skrinka::je_dolezity(&w.riadok()));
+        assert!(crate::cierna_skrinka::je_naliehavy(&w.riadok()));
+        // filter súkromia čiernej skrinky riadok nemení (výrobca:čip nie je adresa MAC ani IPv6)
+        assert_eq!(crate::cierna_skrinka::cisti(&w.riadok()), w.riadok());
+        // karta bez vendor/device (staršie jadro) – z prvej funkcie; neznámy čip
+        let s = Strom::novy("h419-funkcia");
+        let karta = format!("{plat}/{SLOT_SDIO}/mmc_host/mmc0/mmc0:0001");
+        s.subor(&format!("{karta}/type"), "SDIO\n")
+            .subor(&format!("{karta}/mmc0:0001:1/vendor"), "0x271\n")
+            .subor(&format!("{karta}/mmc0:0001:1/device"), "0x50A\n")
+            .subor("sys/bus/platform/drivers/meson-gx-mmc/bind", "");
+        s.odkaz(&format!("{plat}/{SLOT_SDIO}/driver"), "sys/bus/platform/drivers/meson-gx-mmc")
+            .odkaz(&format!("sys/bus/platform/devices/{SLOT_SDIO}"), &format!("{plat}/{SLOT_SDIO}"));
+        let w = wifi_sdio(&s.0).unwrap();
+        assert_eq!(w.kratko(), "0271:050a (Qualcomm Atheros AR6005/QCA)");
+        assert_eq!(meno_cipu("1234", "5678"), None);
+        assert_eq!(
+            WifiSdio::Cip { vyrobca: "1234".into(), cip: "5678".into() }.kratko(),
+            "1234:5678 (neznáme meno)"
+        );
+        // radič beží, karta sa neozvala
+        let s = Strom::novy("h419-prazdny");
+        s.subor(&format!("{plat}/{SLOT_SDIO}/mmc_host/mmc0/uevent"), "")
+            .subor("sys/bus/platform/drivers/meson-gx-mmc/bind", "");
+        s.odkaz(&format!("{plat}/{SLOT_SDIO}/driver"), "sys/bus/platform/drivers/meson-gx-mmc")
+            .odkaz(&format!("sys/bus/platform/devices/{SLOT_SDIO}"), &format!("{plat}/{SLOT_SDIO}"));
+        let w = wifi_sdio(&s.0).unwrap();
+        assert_eq!(w, WifiSdio::ZiadneZariadenie);
+        assert_eq!(w.riadok(), "WIFI_SDIO (H419) SDIO: žiadne zariadenie");
+        // uzol je, ovládač radiča nie (čaká na takt 32 kHz / pwrseq)
+        let s = Strom::novy("h419-nespusteny");
+        s.subor(&format!("{plat}/{SLOT_SDIO}/uevent"), "");
+        s.odkaz(&format!("sys/bus/platform/devices/{SLOT_SDIO}"), &format!("{plat}/{SLOT_SDIO}"));
+        assert_eq!(wifi_sdio(&s.0), Some(WifiSdio::RadicNespusteny));
     }
 }

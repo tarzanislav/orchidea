@@ -104,6 +104,9 @@ pub struct UdajeStavu {
     pub krabicka: String,
     /// doska a procesor (napr. „Amlogic S905X3 · 4 jadrá“ – text od hostiteľa)
     pub doska: String,
+    /// H419 (diagnostická vetva): čip Wi-Fi v slote SDIO („024c:c822 (Realtek RTL8822CS)“, „SDIO: žiadne
+    /// zariadenie“) – text od hostiteľa; `None` = riadok sa vynechá
+    pub wifi_cip: Option<String>,
     /// verzia systému (dátum a čas zostavenia · odtlačok)
     pub verzia: String,
     pub od_startu_s: Option<u64>,
@@ -300,6 +303,9 @@ impl StavKrabicky {
         }
         if !u.doska.trim().is_empty() {
             v.push(("stav.doska", u.doska.trim().to_string()));
+        }
+        if let Some(w) = u.wifi_cip.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            v.push(("stav.wifi_cip", w.to_string()));
         }
         if !u.verzia.trim().is_empty() {
             v.push(("stav.verzia", u.verzia.trim().to_string()));

@@ -1008,6 +1008,9 @@ jobs:
           for riadok in $HYBRID_JADRO; do
             grep -qxF "$riadok" "$k" || { echo "::error::$riadok chýba v jadre S905X3 (hybridný obraz – H173)"; exit 1; }
           done
+          # H419 (diagnostická vetva): slot SDIO sa len rozpozná – žiadny ovládač Wi-Fi ani Bluetooth v jadre
+          grep -qx "# CONFIG_WLAN is not set" "$k" || { echo "::error::H419: jadro S905X3 má ovládače Wi-Fi"; exit 1; }
+          grep -qx "# CONFIG_BT is not set" "$k" || { echo "::error::H419: jadro S905X3 má Bluetooth"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: jadro-s905x3
@@ -1474,11 +1477,18 @@ jobs:
           fdtget "$f" /soc/mmc@ffe05000 non-removable >/dev/null && echo "$f: karta SD nevymeniteľná (R240)"
           # R117: X96 Max Plus – popis referenčnej dosky krabičiek S905X3 (X96 Air) s menom krabičky; Wi-Fi
           # (mmc@ffe03000) bez napájania – zatiaľ ju nepodporujeme a v plastovej krabičke by len hriala (R112)
+          # H419 (DIAGNOSTICKÁ VETVA a-h419-wifi-diag – NEZLUČOVAŤ): slot SDIO ostáva ZAPNUTÝ v Linuxovom popise
+          # hardvéru, aby jadro (bez ovládača Wi-Fi) prečítalo z čipu výrobca:čip; KLÍČ ho 45 s po štarte zapíše
+          # (WIFI_SDIO) a slot ako doteraz odpojí (R178, teplo). Popis U-Bootu sa NEMENÍ (H402/H407: mmc 0 = SDIO).
           for d in meson-sm1-x96-air-gbit:"Amediatech X96 Max Plus" meson-sm1-x96-air:"Amediatech X96 Max Plus (Ethernet 100 Mb/s)"; do
             f="boot/dtb/amlogic/${d%%:*}.dtb"
             fdtput -t s "$f" / model "${d#*:}"
-            fdtput -t s "$f" /soc/mmc@ffe03000 status disabled
-            echo "$f: $(fdtget "$f" / model) – Wi-Fi $(fdtget "$f" /soc/mmc@ffe03000 status)"
+            # H419: bez „fdtput … status disabled“ – slot musí byť zapnutý a mať pwrseq (reset GPIOX_6 + takt 32 kHz)
+            [ "$(fdtget "$f" /soc/mmc@ffe03000 status)" = okay ] || { echo "H419: slot SDIO nie je zapnutý"; exit 1; }
+            fdtget "$f" /soc/mmc@ffe03000 mmc-pwrseq >/dev/null || { echo "H419: slot SDIO bez mmc-pwrseq"; exit 1; }
+            fdtget "$f" /sdio-pwrseq compatible | grep -qx mmc-pwrseq-simple || { echo "H419: chýba sdio-pwrseq"; exit 1; }
+            fdtget "$f" /wifi32k compatible | grep -qx pwm-clock || { echo "H419: chýba takt wifi32k (pwm-clock)"; exit 1; }
+            echo "$f: $(fdtget "$f" / model) – Wi-Fi SDIO $(fdtget "$f" /soc/mmc@ffe03000 status) (H419 diagnostika)"
             # H407: karta microSD najviac 25 MHz ako Odroid C4 (R238) – popis X96 Air dáva 35 MHz; ten istý radič
             # a čip, na X96 sa karta zatiaľ nenačítala (hypotéza H407: časovanie radiča pri vyššom takte)
             fdtput -t u "$f" /soc/mmc@ffe05000 max-frequency 25000000

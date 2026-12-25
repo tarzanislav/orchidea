@@ -1726,6 +1726,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("stav.nadpis", "Stav krabičky", "Stav krabičky", "Box status"),
     ("stav.krabicka", "Krabička", "Krabička", "Box"),
     ("stav.doska", "Deska", "Doska", "Board"),
+    // H419 (diagnostická vetva): čip Wi-Fi v slote SDIO
+    ("stav.wifi_cip", "Čip Wi-Fi", "Čip Wi-Fi", "Wi-Fi chip"),
     ("stav.verzia", "Verze systému", "Verzia systému", "System version"),
     ("stav.od_startu", "Od spuštění", "Od štartu", "Uptime"),
     ("stav.teplota", "Teplota", "Teplota", "Temperature"),

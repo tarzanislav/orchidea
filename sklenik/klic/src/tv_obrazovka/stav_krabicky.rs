@@ -40,6 +40,8 @@ static MIESTO_BEZI: AtomicBool = AtomicBool::new(false);
 struct Pevne {
     krabicka: String,
     doska: String,
+    /// H419: čip Wi-Fi v slote SDIO (len keď je slot v popise hardvéru zapnutý)
+    wifi_cip: Option<String>,
     obraz: Option<ObrazStavu>,
     zvuk: Option<CestaZvuku>,
     aktualizacia: Aktualizacia,
@@ -188,8 +190,19 @@ impl Pevne {
             crate::aktualizacia::Rezim::Potvrdena(v) => Aktualizacia::Potvrdena(v),
             crate::aktualizacia::Rezim::NaSkuske { verzia, .. } => Aktualizacia::NaSkuske(verzia),
         };
-        Pevne { krabicka, doska, obraz, zvuk, aktualizacia, uloziska: Vec::new() }
+        let wifi_cip = wifi_cip(Path::new("/"));
+        Pevne { krabicka, doska, wifi_cip, obraz, zvuk, aktualizacia, uloziska: Vec::new() }
     }
+}
+
+/// **H419 (diagnostická vetva):** čip Wi-Fi v slote SDIO – najprv výsledok procesu 1 (`/run/sklenik/wifi-sdio`,
+/// zapísaný pred odpojením slotu R178; po odpojení by /sys ukazoval len nespustený radič), inak priamo z /sys.
+pub(super) fn wifi_cip(koren: &Path) -> Option<String> {
+    std::fs::read_to_string(koren.join(crate::radice::SUBOR_WIFI_SDIO))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| crate::radice::wifi_sdio(koren).map(|w| w.kratko()))
 }
 
 /// Najdlhšie čakanie na voľné miesto pred prvým kreslením (USB disk sa môže práve roztáčať) – potom sa obrazovka
@@ -247,6 +260,7 @@ fn udaje(p: &Pevne, volby: &VolbyTv) -> UdajeStavu {
     UdajeStavu {
         krabicka: p.krabicka.clone(),
         doska: p.doska.clone(),
+        wifi_cip: p.wifi_cip.clone(),
         verzia: crate::VERZIA.to_string(),
         od_startu_s,
         // celé stupne – obrazovka ukazuje celé (desatiny by prekresľovali bez zmeny obrazu)

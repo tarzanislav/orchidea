@@ -290,11 +290,13 @@ def main() -> int:
                 f"{subor}: SD karta až {hz} Hz – pri vyššom takte chyby CRC (R238, H407)",
             )
         if bez_wifi:
+            # H419 (DIAGNOSTICKÁ VETVA a-h419-wifi-diag – NEZLUČOVAŤ): slot SDIO ostáva v popise zapnutý, aby jadro
+            # prečítalo výrobca:čip; KLÍČ ho po zápise odpojí (R178). Na bežných vetvách platí R112 (disabled).
             stav = uzol_vlastnost(dtb, "mmc@ffe03000", "status")
             over(
-                stav == b"disabled\0",
-                f"{subor}: Wi-Fi bez napájania (R112)",
-                f"{subor}: Wi-Fi nie je vypnutá ({stav!r})",
+                stav in (None, b"okay\0"),
+                f"{subor}: slot Wi-Fi SDIO zapnutý – diagnostika čipu (H419)",
+                f"{subor}: slot Wi-Fi SDIO vypnutý ({stav!r}) – diagnostika H419 by nič nenašla",
             )
 
     # H266: X96 Max Plus číta vlastné nastavenie štartu x96.conf (náš u-boot.ext ho hľadá pred extlinux.conf)

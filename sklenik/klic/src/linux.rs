@@ -3456,6 +3456,8 @@ pub fn spusti() {
     // R178: nepoužité radiče kariet odpojené od ovládača; R167: hlboký spánok jadier
     let mut radice_odpojene: Vec<radice::Radic> = Vec::new();
     let mut radice_stav: Option<bool> = None;
+    // H419 (diagnostická vetva): čo jadro našlo v slote SDIO Wi-Fi X96 – zistí sa raz, pred odpojením R178
+    let mut wifi_sdio: Option<Option<radice::WifiSdio>> = None;
     // R239: Odroid C4 – jadro z hlbokého spánku nevstane: 24., 26. a 27. 11. zakaždým zamrzol do minúty po
     // zapnutí; 27. 11. detektor jadra: „Watchdog detected hard LOCKUP on cpu 3“ 22 s po zapnutí (firmvér BL31
     // Odroidu jadro nezobudí).
@@ -5965,6 +5967,18 @@ pub fn spusti() {
             // perifériách; až minútu po štarte, keď dobehne meranie úložiska
             let chce_odpojit =
                 pid1 && !skuska && r.periferie && r.radice && hore >= 60.0 && novinka(&nastavenie, "radice");
+            // H419: výrobca:čip v slote SDIO Wi-Fi (X96 s diagnostickým popisom hardvéru – slot zapnutý) – raz,
+            // 45 s po štarte (jadro kartu SDIO rozpozná za pár sekúnd), vždy pred odpojením slotu R178; do denníka,
+            // zberaču a čiernej skrinky (značka WIFI_SDIO) a pre obrazovku Stav krabičky do /run/sklenik/wifi-sdio
+            if pid1 && wifi_sdio.is_none() && (hore >= 45.0 || chce_odpojit) {
+                let w = radice::wifi_sdio(Path::new("/"));
+                if let Some(w) = w.as_ref() {
+                    hlas_aj_zberacu(&w.riadok());
+                    let _ = fs::create_dir_all("/run/sklenik");
+                    let _ = fs::write(Path::new("/").join(radice::SUBOR_WIFI_SDIO), w.kratko());
+                }
+                wifi_sdio = Some(w);
+            }
             // R215: nosiče záznamov sa zisťujú na pozadí – kým nie sú známe, nič sa neodpája
             if chce_odpojit
                 && radice_stav != Some(true)
@@ -7678,6 +7692,10 @@ pub fn spusti() {
                             },
                             spanok_jadier.popis()
                         );
+                        // H419: čip Wi-Fi v slote SDIO (len keď je slot v popise hardvéru zapnutý)
+                        if let Some(Some(w)) = wifi_sdio.as_ref() {
+                            text += &format!("  čip Wi-Fi (H419): {}{NL}", w.kratko());
+                        }
                         if let Some(h) = straz_sd.hlasenie.as_ref() {
                             text += &format!("  {h}{NL}");
                         }

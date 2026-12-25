@@ -669,6 +669,8 @@ const DOLEZITE: &[&str] = &[
     "SIET_LINKA",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
+    // H419 (diagnostická vetva a-h419-wifi-diag): výrobca:čip v slote SDIO Wi-Fi X96 alebo „žiadne zariadenie“
+    "WIFI_SDIO",
     "aktualizácie (H350)",
     "panic",
     "Oops",
@@ -697,6 +699,8 @@ const NALIEHAVE: &[&str] = &[
     "Oops",
     "neodpovedá",
     "NEVYKONAN",
+    // H419: diagnostika Wi-Fi X96 – vlastník krabičku po 2–3 min vypne, riadok sa musí zapísať do minúty
+    "WIFI_SDIO",
 ];
 
 /// **H405:** je riadok denníka naliehavý (dôležitý a chyba – zapíše sa do minúty, [`smie_zapisat`])?
