@@ -35,6 +35,8 @@ pub mod http;
 pub mod rozpocet;
 pub mod rozsah;
 pub mod s3;
+/// H424: miestny súbor v prehrávači S3 (LÝRA – Moje médiá) – adresa úlohy `subor:<cesta>`.
+pub mod subor;
 pub mod titulky_suboru;
 pub mod uloha;
 pub mod vlakno;
