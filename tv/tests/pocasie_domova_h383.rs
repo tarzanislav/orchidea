@@ -11,7 +11,7 @@ use orchidea_tv::{Domov, PocasieDomova};
 use orchidea_vzhlad::ikony_pocasia::IkonaPocasia;
 use orchidea_vzhlad::kontrast::pomer;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, OkrajeTv, StupnicaTv, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::TEMY;
 
@@ -55,6 +55,48 @@ fn vnutri(a: Obdlznik, b: Obdlznik) -> bool {
     a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5
 }
 
+/// Časti rozloženia sú vo vnútri panela (s okrajom textu 12 bodov), neprekrývajú sa, dni sú pod deliacou čiarou
+/// a ich ikony majú aspoň 36 bodov, dnešok je nad čiarou.
+fn skontroluj(ro: &kreslenie::RozlozeniePocasia, po: Obdlznik, meno: &str, chyby: &mut Vec<String>) {
+    let mut casti: Vec<(String, Obdlznik)> = vec![
+        ("obec".into(), ro.obec),
+        ("ikona dnes".into(), ro.ikona_dnes),
+        ("teplota".into(), ro.teplota),
+        ("text dnes".into(), ro.text_dnes),
+        ("zdroj".into(), ro.zdroj),
+    ];
+    if let Some(s) = ro.slnko {
+        casti.push(("slnko".into(), s));
+    }
+    for (i, (_, ik, tep)) in ro.dni.iter().enumerate() {
+        casti.push((format!("ikona dňa {i}"), *ik));
+        casti.push((format!("teploty dňa {i}"), *tep));
+        if ik.y < ro.ciara_y || tep.y < ro.ciara_y {
+            chyby.push(format!("{meno}: deň {i} nad deliacou čiarou"));
+        }
+        if ik.w < 35.9 {
+            chyby.push(format!("{meno}: ikona dňa {i} {:.0} bodov", ik.w));
+        }
+    }
+    if ro.ikona_dnes.y + ro.ikona_dnes.h > ro.ciara_y || ro.text_dnes.y + ro.text_dnes.h > ro.ciara_y {
+        chyby.push(format!("{meno}: dnes zasahuje pod deliacu čiaru"));
+    }
+    // ikona dnes smie siahať o 8 bodov do ľavého okraja (opticky – priehľadný okraj ikony)
+    let panel = Obdlznik::novy(po.x + 12.0, po.y + 12.0, po.w - 24.0, po.h - 24.0);
+    for (m, o) in &casti {
+        if !vnutri(*o, panel) {
+            chyby.push(format!("{meno}: {m} mimo panela {o:?}"));
+        }
+    }
+    for (i, (ma, a)) in casti.iter().enumerate() {
+        for (mb, b) in &casti[i + 1..] {
+            if prekryva(*a, *b) {
+                chyby.push(format!("{meno}: {ma} a {mb} sa prekrývajú"));
+            }
+        }
+    }
+}
+
 /// Rozloženie 3 / 5 / 7 dní pri každom písme Mozaiky, v 1080p aj 720p a v troch jazykoch: všetko vo vnútri panela,
 /// nič sa neprekrýva, dni pod deliacou čiarou a nad riadkom zdroja, ikony nie menšie ako 36 bodov (pri 3 dňoch
 /// väčšie ako pri 7).
@@ -78,45 +120,7 @@ fn h383_rozlozenie_bez_prekrytia() {
                     if ro.dni.len() != usize::from(n) {
                         chyby.push(format!("{meno}: {} dní", ro.dni.len()));
                     }
-                    let mut casti: Vec<(String, Obdlznik)> = vec![
-                        ("obec".into(), ro.obec),
-                        ("ikona dnes".into(), ro.ikona_dnes),
-                        ("teplota".into(), ro.teplota),
-                        ("text dnes".into(), ro.text_dnes),
-                        ("zdroj".into(), ro.zdroj),
-                    ];
-                    if let Some(s) = ro.slnko {
-                        casti.push(("slnko".into(), s));
-                    }
-                    for (i, (_, ik, tep)) in ro.dni.iter().enumerate() {
-                        casti.push((format!("ikona dňa {i}"), *ik));
-                        casti.push((format!("teploty dňa {i}"), *tep));
-                        if ik.y < ro.ciara_y || tep.y < ro.ciara_y {
-                            chyby.push(format!("{meno}: deň {i} nad deliacou čiarou"));
-                        }
-                        if ik.w < 35.9 {
-                            chyby.push(format!("{meno}: ikona dňa {i} {:.0} bodov", ik.w));
-                        }
-                    }
-                    if ro.ikona_dnes.y + ro.ikona_dnes.h > ro.ciara_y
-                        || ro.text_dnes.y + ro.text_dnes.h > ro.ciara_y
-                    {
-                        chyby.push(format!("{meno}: dnes zasahuje pod deliacu čiaru"));
-                    }
-                    // ikona dnes smie siahať o 8 bodov do ľavého okraja (opticky – priehľadný okraj ikony)
-                    let panel = Obdlznik::novy(po.x + 12.0, po.y + 12.0, po.w - 24.0, po.h - 24.0);
-                    for (m, o) in &casti {
-                        if !vnutri(*o, panel) {
-                            chyby.push(format!("{meno}: {m} mimo panela {o:?}"));
-                        }
-                    }
-                    for (i, (ma, a)) in casti.iter().enumerate() {
-                        for (mb, b) in &casti[i + 1..] {
-                            if prekryva(*a, *b) {
-                                chyby.push(format!("{meno}: {ma} a {mb} sa prekrývajú"));
-                            }
-                        }
-                    }
+                    skontroluj(&ro, po, &meno, &mut chyby);
                     ikona_dna.push(ro.dni.first().map_or(0.0, |d| d.1.w));
                 }
                 if ikona_dna[0] <= ikona_dna[2] {
@@ -128,6 +132,48 @@ fn h383_rozlozenie_bez_prekrytia() {
             }
         }
     }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H412 (meranie H409):** rozloženie aj pri orezaní televízora (okraje 36 × 16) – každé písmo, každý televízor
+/// od 50 po 200 cm, pri ktorom je Domov v Mozaike, 3, 5 aj 7 dní, 1080p aj 720p: všetko vo vnútri panela, nad
+/// riadkom zdroja a bez prekrytia (pri väčšom písme a orezaní úsporný variant, prípadne menej dní). Pred H412 tu
+/// pri písme Väčšie 105 cm a Najväčšie 140 cm siahali teploty dní cez riadok zdroja pod okraj panela.
+#[test]
+fn h412_rozlozenie_pri_orezani() {
+    let mut chyby = Vec::new();
+    let mut rozlozeni = 0;
+    for vp in VelkostPisma::VSETKY {
+        for okraje in [OkrajeTv::ZIADNE, OkrajeTv::standardne(1920.0)] {
+            for sw in (50u8..=200).step_by(5) {
+                let sh = (u32::from(sw) * 9 / 16) as u8;
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp)).s_okrajmi(okraje);
+                if Usporiadanie::pre(&st) != Usporiadanie::Mozaika {
+                    continue;
+                }
+                let po = panely(&st)[2];
+                for mierka in [1.0, 2.0 / 3.0] {
+                    let k = Kreslic::novy(1920.0, 1080.0, mierka, 0);
+                    for obec in ["Bratislava", "Nová Ves nad Žitavou pri Vrábľoch"] {
+                        let p = pocasie(obec);
+                        for n in DNI_POCASIA {
+                            let ro = rozlozenie_pocasia(&k, &st, &p, po, usize::from(n));
+                            rozlozeni += 1;
+                            let meno = format!(
+                                "{vp:?} {sw} cm okraje {} mierka {mierka:.2} {n} dní {obec}",
+                                okraje.kod()
+                            );
+                            if ro.dni.is_empty() || ro.dni.len() > usize::from(n) {
+                                chyby.push(format!("{meno}: {} dní", ro.dni.len()));
+                            }
+                            skontroluj(&ro, po, &meno, &mut chyby);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rozlozeni > 100, "len {rozlozeni} rozložení");
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 

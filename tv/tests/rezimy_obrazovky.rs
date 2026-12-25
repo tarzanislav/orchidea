@@ -384,9 +384,9 @@ fn cas_kreslenia() {
 /// 1920 × 1080 všetko, v 1280 × 720 a 3840 × 2160 najväčšia mierka Mozaiky pri každej veľkosti písma (najhorší
 /// prípad – texty sú v bodoch, mierka mení len ich kreslenie).
 ///
-/// **Zistená výnimka (H409, samostatná úloha):** panel Počasie (H383) pri orezaní televízora (okraje 36 × 16) a mierke
-/// od 1,16 (väčšie písmo 105–110 cm, najväčšie 140 cm) – rozloženie sa zmenší po najmenšie ikony a teploty dní („1°“)
-/// siahajú ~5 bodov pod okraj textu panela; pri orezaní sa Počasie preto nekontroluje.
+/// **H412:** bez výnimky aj pre panel Počasie pri orezaní televízora (okraje 36 × 16) a mierke od 1,16 (väčšie písmo
+/// 105–110 cm, najväčšie 140 cm) – H409 tam zistil teploty dní („1°“) ~5 bodov pod okrajom textu panela; rozloženie
+/// Počasia má odvtedy úspornejší variant (`kreslenie::rozlozenie_pocasia`).
 #[test]
 fn h409_texty_vnutri_panelov_mozaiky() {
     use orchidea_tv::domov::{OKRAJ_TEXTU_PANELA, Usporiadanie, panely};
@@ -433,11 +433,7 @@ fn h409_texty_vnutri_panelov_mozaiky() {
                             }
                         }
                         for t in merania.iter().filter(|t| !t.ikona && !t.co.trim().is_empty()) {
-                            for (pi, p) in panely(st).into_iter().enumerate() {
-                                // zistená výnimka – Počasie pri orezaní televízora (pozri popis skúšky)
-                                if pi == 2 && okraje != OkrajeTv::ZIADNE {
-                                    continue;
-                                }
+                            for p in panely(st) {
                                 let zasahuje =
                                     t.x < p.x + p.w && t.x + t.w > p.x && t.y < p.y + p.h && t.y + t.h > p.y;
                                 let o = OKRAJ_TEXTU_PANELA;
