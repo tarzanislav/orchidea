@@ -1348,13 +1348,30 @@ pub const VOLBA_ANO: &str = "ano";
 /// Slovo odpovede „Nie, ďakujem“ (predvolene zamerané).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const VOLBA_NIE: &str = "nie";
-/// Otázka najskôr toľko sekúnd po štarte hlavnej slučky (Domov sa medzitým spustí).
+/// Poistka: otázka najneskôr toľko sekúnd po štarte hlavnej slučky, aj keď riadok prvého obrazu Domova
+/// ([`prvy_obraz_domova`]) neprišiel (Domov ho nevypísal, riadok sa stratil). Bežne príde skôr – [`OTAZKA_PO_OBRAZE_S`].
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const OTAZKA_PO_S: f64 = 20.0;
+/// **H443** (vlastník 25. 12., 02 X96, obraz pre používateľa: otázka prišla až 10–15 s po nabehnutí Domova): otázka
+/// toľko sekúnd po prvom obraze Domova – skôr, než človek začne niečo robiť (vlastník: 2–3 s).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const OTAZKA_PO_OBRAZE_S: f64 = 2.0;
+/// **H443:** kým otázka čaká a Domov ešte nenakreslil prvý obraz, hlavná slučka sa prebúdza aspoň takto často (inak
+/// v pokoji až po 4 s – riadok prvého obrazu by sa prečítal neskoro). Len pri čakajúcej otázke a najviac do
+/// [`OTAZKA_PO_S`] – bežný štart bez otázky sa nemení (chladný systém).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const OTAZKA_DOZOR_S: f64 = 0.25;
 /// Kým nikto neodpovedal, otázka sa Domovu posiela znova po toľkých sekundách (panel, ktorý Domov stratil – reštart
 /// Domova, iný panel – sa vráti; ten istý panel sa nemení).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const OTAZKA_ZNOVA_S: f64 = 60.0;
+
+/// **H443:** riadok Domova o prvom obraze nového procesu Domova – `TV štart Domova: …` (štart) alebo `TV návrat (Domov)
+/// …` (po hybride či meraní). Nový proces Domova panel otázky nemá – otázka sa ukáže [`OTAZKA_PO_OBRAZE_S`] po ňom.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn prvy_obraz_domova(riadok: &str) -> bool {
+    riadok.contains("TV štart Domova") || riadok.contains("TV návrat (Domov)")
+}
 
 /// **H364:** odpoveď na otázku → voľba na uloženie (`Some(true)` áno, `Some(false)` nie); Späť a iný druh `None`
 /// (nič sa neukladá – otázka príde pri ďalšom štarte).
@@ -1402,6 +1419,9 @@ pub struct AkcieOtazky {
 ///   ([`crate::nastavenia_tv::opytat_sa_na_hlasenia`]); inak nič;
 /// - ukáže sa len mimo filmu, keď Domov môže, a nie cez iný panel (horúčava, bez siete, klon, oprava karty) – keď ju
 ///   iný panel prekryje, vráti sa po ňom;
+/// - **H443:** ukáže sa [`OTAZKA_PO_OBRAZE_S`] (2 s) po prvom obraze Domova – predtým najskôr 20 s po štarte, t. j.
+///   10–15 s po nabehnutí Domova; 20 s po štarte ostáva ako poistka, keď riadok prvého obrazu nepríde. Odpoveď nepotrebuje
+///   sieť (Domov ju uloží na kartu, posiela sa až keď sieť je);
 /// - **áno/nie** uloží Domov na kartu (slot `DOMOV/nastavenia`, ako Nastavenia) – pri ďalšom štarte sa už nepýta;
 ///   pamäť súhlasu sa zruší hneď;
 /// - **Späť** nič neuloží – otázka príde pri ďalšom štarte; v tomto behu už nie.
@@ -1410,13 +1430,78 @@ pub struct AkcieOtazky {
 pub struct OtazkaSuhlasu {
     stav: StavOtazky,
     id: u64,
+    /// H443: kedy (s od štartu) Domov naposledy nakreslil prvý obraz nového procesu ([`OtazkaSuhlasu::domov_nakresleny`])
+    obraz_s: Option<f64>,
 }
 
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 impl OtazkaSuhlasu {
     /// `pytat` = [`crate::nastavenia_tv::opytat_sa_na_hlasenia`] v režime používateľa; `id` otázky pre Domov.
     pub fn nova(pytat: bool, id: u64) -> OtazkaSuhlasu {
-        OtazkaSuhlasu { stav: if pytat { StavOtazky::Caka } else { StavOtazky::Nie }, id }
+        OtazkaSuhlasu { stav: if pytat { StavOtazky::Caka } else { StavOtazky::Nie }, id, obraz_s: None }
+    }
+
+    /// **H364:** otázka pri štarte KLÍČA – `pouzivatel` = PID 1 s televízorom v režime používateľa, `zapisovac` =
+    /// `hlasenia_von` zo SKLENIK.TXT, `disk` = spúšťací disk – voľba na krabičke sa z karty číta len keď treba (Zapisovač
+    /// otázku zapol).
+    /// Vráti otázku a riadok `HLASENIA_SUHLAS …` do denníka (len v režime používateľa). Rozhodnutie bez zmeny (H443 ho
+    /// len presunul z `linux.rs`).
+    #[cfg(target_pointer_width = "64")] // nastavenia_tv je len 64-bitový (Domov)
+    pub fn pri_starte(
+        pouzivatel: bool,
+        zapisovac: Option<bool>,
+        disk: Option<&str>,
+        id: u64,
+    ) -> (OtazkaSuhlasu, Option<String>) {
+        let na_krabicke = if pouzivatel && zapisovac == Some(true) { volba_na_krabicke(disk) } else { None };
+        let pytat = pouzivatel && crate::nastavenia_tv::opytat_sa_na_hlasenia(na_krabicke, zapisovac);
+        let an = |b: Option<bool>| b.map_or("-", |b| if b { "ano" } else { "nie" });
+        let riadok = pouzivatel.then(|| {
+            format!(
+                "HLASENIA_SUHLAS zapisovac={} na_krabicke={} otazka={} (H364)",
+                an(zapisovac),
+                an(na_krabicke),
+                if pytat { "ano" } else { "nie" }
+            )
+        });
+        (OtazkaSuhlasu::nova(pytat, id), riadok)
+    }
+
+    /// **H443:** Domov (nový proces) nakreslil prvý obraz v čase `teraz_s` – otázka príde o [`OTAZKA_PO_OBRAZE_S`]
+    /// (nie až [`OTAZKA_PO_S`] po štarte). Panel, ktorý sme poslali starému procesu Domova, nový proces nemá – ukáže sa
+    /// znova o rovnaký čas (predtým až po [`OTAZKA_ZNOVA_S`]). Odpovedaná alebo vypnutá otázka nič.
+    pub fn domov_nakresleny(&mut self, teraz_s: f64) {
+        if matches!(self.stav, StavOtazky::Nie | StavOtazky::Hotovo) {
+            return;
+        }
+        self.obraz_s = Some(teraz_s);
+        if self.ukazana() {
+            self.stav = StavOtazky::Caka;
+        }
+    }
+
+    /// Je čas ukázať čakajúcu otázku? [`OTAZKA_PO_OBRAZE_S`] po (poslednom) prvom obraze Domova; kým riadok prvého
+    /// obrazu neprišiel, poistka [`OTAZKA_PO_S`] po štarte.
+    fn je_cas(&self, teraz_s: f64) -> bool {
+        match self.obraz_s {
+            Some(t) => teraz_s - t >= OTAZKA_PO_OBRAZE_S,
+            None => teraz_s >= OTAZKA_PO_S,
+        }
+    }
+
+    /// **H443:** o koľko sekúnd sa má hlavná slučka najneskôr prebudiť kvôli otázke (`None` = nie je dôvod). Len kým
+    /// otázka čaká na prvé ukázanie: do času po prvom obraze Domova, a kým obraz nie je, dozor po [`OTAZKA_DOZOR_S`]
+    /// najviac do [`OTAZKA_PO_S`]. Termín, ktorý už prešiel (otázka čaká na film, iný panel), nič – slučka sa netočí
+    /// naprázdno.
+    pub fn cakat_najviac_s(&self, teraz_s: f64) -> Option<f64> {
+        if self.stav != StavOtazky::Caka {
+            return None;
+        }
+        let termin = match self.obraz_s {
+            Some(t) => t + OTAZKA_PO_OBRAZE_S,
+            None => (teraz_s + OTAZKA_DOZOR_S).min(OTAZKA_PO_S),
+        };
+        (termin > teraz_s).then_some(termin - teraz_s)
     }
 
     /// Je panel otázky (podľa nás) na obrazovke?
@@ -1481,10 +1566,12 @@ impl OtazkaSuhlasu {
             return a;
         }
         match self.stav {
-            StavOtazky::Caka if teraz_s >= OTAZKA_PO_S => {
+            StavOtazky::Caka if self.je_cas(teraz_s) => {
+                let po_obraze = self.obraz_s.map_or("-".to_string(), |t| format!("{:.1}", teraz_s - t));
                 a.dennik.push(format!(
-                    "HLASENIA_SUHLAS id={} otázka na TV: Posielať hlásenia o poruchách? (predvolene nie) (H364)",
-                    self.id
+                    "HLASENIA_SUHLAS id={} otázka na TV: Posielať hlásenia o poruchách? (predvolene nie) po_s={:.1} \
+                     po_obraze_domova_s={po_obraze} (H364, H443)",
+                    self.id, teraz_s
                 ));
                 a.ukaz = Some(self.riadok());
                 self.stav = StavOtazky::Ukazana(teraz_s);
@@ -2255,6 +2342,98 @@ mod skusky {
             }
             assert!(!crate::nastavenia_tv::hlasenia_von(None), "nič sa neposiela");
         }
+    }
+
+    /// **H443:** poradie pri prvom štarte – KLÍČ štartuje (0 s), Domov nakreslí prvý obraz (napr. 7,4 s), otázka príde
+    /// 2 s po ňom (9,4 s), nie až 20 s po štarte; počas čakania sa slučka budí načas a bez otázky vôbec nie.
+    #[test]
+    fn h443_otazka_2_s_po_prvom_obraze_domova() {
+        let id = 2_200_000_001;
+        let mut o = OtazkaSuhlasu::nova(true, id);
+        // Domov sa ešte spúšťa: nič, dozor po 0,25 s (riadok prvého obrazu sa prečíta načas)
+        assert_eq!(o.krok(3.0, false, false, &[]), AkcieOtazky::default());
+        assert_eq!(o.cakat_najviac_s(3.0), Some(OTAZKA_DOZOR_S));
+        assert_eq!(
+            o.cakat_najviac_s(19.9).map(|s| (s * 10.0).round()),
+            Some(1.0),
+            "dozor najviac do poistky"
+        );
+        // Domov beží, ale prvý obraz ešte nie – nič (bez riadku prvého obrazu by to bolo až po 20 s)
+        assert_eq!(o.krok(6.0, true, false, &[]), AkcieOtazky::default());
+        o.domov_nakresleny(7.4);
+        assert_eq!(o.cakat_najviac_s(7.4).map(|s| (s * 10.0).round()), Some(20.0), "prebudiť sa o 2 s");
+        assert_eq!(
+            o.krok(8.0, true, false, &[]),
+            AkcieOtazky::default(),
+            "1. a 2. sekunda po obraze – ešte nie"
+        );
+        assert_eq!(o.krok(9.3, true, false, &[]), AkcieOtazky::default());
+        let a = o.krok(9.4, true, false, &[]);
+        assert_eq!(a.ukaz.as_deref(), Some(format!("OTAZKA id={id} druh={DRUH_OTAZKY}").as_str()));
+        assert!(a.dennik[0].contains("po_s=9.4 po_obraze_domova_s=2.0"), "{:?}", a.dennik);
+        assert_eq!(o.cakat_najviac_s(9.4), None, "ukázaná – slučka sa kvôli nej nebudí");
+        // význam súhlasu bez zmeny: predvolené nie, odpoveď nie zavrie panel a uloží sa (Domov)
+        let a = o.krok(12.0, true, false, &odpoved(id, VOLBA_NIE));
+        assert!(a.zavri.is_some() && a.zabudni_suhlas && a.dennik[0].contains("odpoved=nie"));
+        o.domov_nakresleny(50.0);
+        assert_eq!(o.krok(60.0, true, false, &[]), AkcieOtazky::default(), "odpovedaná – nový Domov nič");
+        assert_eq!(o.cakat_najviac_s(60.0), None);
+    }
+
+    /// **H443:** rozhodnutie pri štarte (presunuté z `linux.rs`) bez zmeny: len režim používateľa so zapnutou otázkou
+    /// zo Zapisovača; riadok `HLASENIA_SUHLAS` len v režime používateľa.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn h443_pri_starte_rovnako_ako_h364() {
+        let (o, r) = OtazkaSuhlasu::pri_starte(true, Some(true), None, 1);
+        assert_eq!(o, OtazkaSuhlasu::nova(true, 1));
+        assert_eq!(r.as_deref(), Some("HLASENIA_SUHLAS zapisovac=ano na_krabicke=- otazka=ano (H364)"));
+        let (o, r) = OtazkaSuhlasu::pri_starte(true, Some(false), None, 1);
+        assert_eq!(o, OtazkaSuhlasu::nova(false, 1));
+        assert_eq!(r.as_deref(), Some("HLASENIA_SUHLAS zapisovac=nie na_krabicke=- otazka=nie (H364)"));
+        let (o, r) = OtazkaSuhlasu::pri_starte(false, Some(true), None, 1);
+        assert_eq!((o, r), (OtazkaSuhlasu::nova(false, 1), None), "vývojová krabička – nič");
+    }
+
+    /// **H443:** bez otázky (Zapisovač ju nezapol, už odpovedané) sa nič nemení – žiadne prebúdzanie, žiadny panel.
+    #[test]
+    fn h443_bez_otazky_ziadne_prebudzanie() {
+        let mut o = OtazkaSuhlasu::nova(false, 1);
+        o.domov_nakresleny(5.0);
+        for t in [0.0, 5.0, 7.0, 20.0, 100.0] {
+            assert_eq!(o.cakat_najviac_s(t), None);
+            assert_eq!(o.krok(t, true, false, &[]), AkcieOtazky::default());
+        }
+    }
+
+    /// **H443:** prvý obraz Domova počas filmu alebo pod iným panelom – otázka čaká; termín, ktorý prešiel, slučku
+    /// neprebúdza naprázdno; po filme či inom paneli príde hneď.
+    #[test]
+    fn h443_cez_film_a_iny_panel_caka() {
+        let mut o = OtazkaSuhlasu::nova(true, 5);
+        o.domov_nakresleny(6.0);
+        assert_eq!(o.krok(8.5, false, false, &[]), AkcieOtazky::default(), "film – nie");
+        assert_eq!(o.cakat_najviac_s(8.5), None, "termín prešiel – slučka sa netočí naprázdno");
+        assert_eq!(o.krok(9.0, true, true, &[]), AkcieOtazky::default(), "iný panel – nie");
+        assert!(o.krok(9.5, true, false, &[]).ukaz.is_some(), "po ňom hneď");
+    }
+
+    /// **H443:** nový proces Domova (návrat po hybride, reštart) panel nemá – otázka znova 2 s po jeho prvom obraze,
+    /// nie až po 60 s; riadky prvého obrazu Domova.
+    #[test]
+    fn h443_novy_domov_otazka_znova_o_2_s() {
+        let mut o = OtazkaSuhlasu::nova(true, 5);
+        o.domov_nakresleny(6.0);
+        assert!(o.krok(8.0, true, false, &[]).ukaz.is_some());
+        o.domov_nakresleny(40.0);
+        assert!(!o.ukazana());
+        assert_eq!(o.krok(41.0, true, false, &[]), AkcieOtazky::default());
+        assert!(o.krok(42.0, true, false, &[]).ukaz.is_some(), "2 s po novom obraze, nie až v 68. s");
+        assert!(prvy_obraz_domova("TV štart Domova: obrazovka 410 ms, prvý obraz 1630 ms · KMS"));
+        assert!(prvy_obraz_domova(
+            "TV návrat (Domov): obraz z pamäte 12 ms, dokreslenie 80 ms · po hybride (štart → obrazovka 300 ms) · KMS"
+        ));
+        assert!(!prvy_obraz_domova("TV obrazovka: HDMI – ten istý televízor (EDID bez zmeny)"));
     }
 
     /// **H364:** nie cez iný panel – kým je iný panel (horúčava, bez siete, klon, oprava karty), otázka čaká;

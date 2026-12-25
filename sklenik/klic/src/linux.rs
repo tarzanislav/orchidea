@@ -3658,26 +3658,14 @@ pub fn spusti() {
     // používateľa, keď Zapisovač otázku zapol (`hlasenia_von=ano` v SKLENIK.TXT) a na krabičke ešte nikto neodpovedal
     #[cfg(target_pointer_width = "64")]
     let mut otazka_hlaseni = {
-        let pouzivatel = tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
-        let zapisovac = nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von);
-        let na_krabicke = if pouzivatel && zapisovac == Some(true) {
-            crate::hlasenia_von::volba_na_krabicke(
-                nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/")),
-            )
-        } else {
-            None
-        };
-        let pytat = pouzivatel && crate::nastavenia_tv::opytat_sa_na_hlasenia(na_krabicke, zapisovac);
-        if pouzivatel {
-            let an = |b: Option<bool>| b.map_or("-", |b| if b { "ano" } else { "nie" });
-            hlas_aj_zberacu(&format!(
-                "HLASENIA_SUHLAS zapisovac={} na_krabicke={} otazka={} (H364)",
-                an(zapisovac),
-                an(na_krabicke),
-                if pytat { "ano" } else { "nie" }
-            ));
-        }
-        crate::hlasenia_von::OtazkaSuhlasu::nova(pytat, ID_OTAZKY_HLASENI)
+        let (o, r) = crate::hlasenia_von::OtazkaSuhlasu::pri_starte(
+            tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von),
+            nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/")),
+            ID_OTAZKY_HLASENI,
+        );
+        r.iter().for_each(|r| hlas_aj_zberacu(r));
+        o
     };
     // H359: automatická voľba sieťového popisu hardvéru X96 (gbit / 100 Mb/s) – raz za štart, v každom režime
     #[cfg(target_pointer_width = "64")]
@@ -6497,6 +6485,11 @@ pub fn spusti() {
                     hlas(&r);
                 }
                 let domov_nakresleny = pid1 && hlasenia.iter().any(|t| t.contains("TV štart Domova"));
+                // H443: nový proces Domova nakreslil prvý obraz (štart, návrat po hybride či meraní) – otázka hlásení
+                // chýb pri prvom štarte o 2 s, nie až 20 s po štarte KLÍČA
+                if hlasenia.iter().any(|t| crate::hlasenia_von::prvy_obraz_domova(t)) {
+                    otazka_hlaseni.domov_nakresleny(start.elapsed().as_secs_f64());
+                }
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
@@ -8116,6 +8109,11 @@ pub fn spusti() {
         #[cfg(target_pointer_width = "64")]
         let cakat =
             otazka_karty.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H443: otázka hlásení chýb pri prvom štarte – 2 s po prvom obraze Domova načas (v pokoji by slučka spala 4 s)
+        #[cfg(target_pointer_width = "64")]
+        let cakat = otazka_hlaseni
+            .cakat_najviac_s(start.elapsed().as_secs_f64())
+            .map_or(cakat, |s| cakat.min(Duration::from_secs_f64(s)));
         // H376: lehota otázok vypnutia a panely počas vypínania (CEC načas)
         #[cfg(target_pointer_width = "64")]
         let cakat = vypnutie
