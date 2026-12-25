@@ -235,6 +235,13 @@ struct StavVolby {
     neuspech: Option<usize>,
     /// riadky do záznamu prehrávača (len jazyky a počty)
     hlasenia: Vec<String>,
+    /// **H451:** kontajner HLS otvoril vydanie s iným kodekom – prehrávač má vymeniť dekodér zvuku pre túto stopu
+    /// ([`VolbaZvuku::treba_dekoder`])
+    dekoder: Option<(usize, Stopa)>,
+    /// H451: odpoveď prehrávača na výmenu dekodéra ([`VolbaZvuku::dekoder_vymeneny`])
+    odpoved_dekodera: Option<(usize, Result<(), String>)>,
+    /// H451: posledné hlásenie neúspešného prepnutia (`nepodarilo`, `nejde`) – dôvod do riadka `FILM_ZVUK_PREPNUTIE`
+    dovod_neuspechu: Option<String>,
     /// **H349:** prehrávač vie vymeniť dekodér zvuku za behu (`Prehravanie::vymen_zvuk`) – [`JedenZvuk`] prepne aj na
     /// stopu s iným kodekom či parametrami (prehrávač ju pred žiadosťou overil a dekodér už vymenil)
     vymena_dekodera: bool,
@@ -355,6 +362,23 @@ impl VolbaZvuku {
         self.zamkni().vymena_dekodera
     }
 
+    /// **H451 (vlastník 25. 12.: film so stopami „čeština AAC“ a „čeština E-AC-3“ – na E-AC-3 sa prepnúť nedalo):**
+    /// kontajner HLS otvoril vydanie `i` s iným kodekom či parametrami a čaká, kým prehrávač vymení dekodér zvuku
+    /// pre stopu `Stopa` (`Prehravanie::vymen_zvuk`) – zoberie žiadosť. Prehrávač odpovie
+    /// [`VolbaZvuku::dekoder_vymeneny`]; starý zvuk hrá, kým odpoveď nepríde.
+    pub fn treba_dekoder(&self) -> Option<(usize, Stopa)> {
+        self.zamkni().dekoder.take()
+    }
+
+    /// **H451:** odpoveď prehrávača na [`VolbaZvuku::treba_dekoder`] – `Ok` = jadro už dekóduje novú stopu (pakety
+    /// zvuku zahadzuje, kým kontajner nepovie [`VolbaZvuku::aktualne`] = `i`, potom ich má prijímať), `Err` = dekodér
+    /// nejde (dôvod bez adries) – kontajner nové vydanie zahodí a hrá doterajšie. Zobudí vlákno kontajnera.
+    pub fn dekoder_vymeneny(&self, i: usize, r: Result<(), String>) {
+        let mut s = self.zamkni();
+        s.odpoved_dekodera = Some((i, r));
+        zobud(s);
+    }
+
     /// Prepnutie bez prerušenia nešlo (iný kodek) – vydanie, s ktorým treba stanicu otvoriť znova (raz).
     pub fn znova(&self) -> Option<usize> {
         self.zamkni().znova.take()
@@ -364,6 +388,11 @@ impl VolbaZvuku {
     /// [`VolbaZvuku::aktualne`]; prehrávač vráti OSD na skutočný jazyk.
     pub fn neuspech(&self) -> Option<usize> {
         self.zamkni().neuspech.take()
+    }
+
+    /// **H451:** dôvod posledného neúspešného prepnutia (text kontajnera bez adries; zoberie ho).
+    pub fn dovod_neuspechu(&self) -> Option<String> {
+        self.zamkni().dovod_neuspechu.take()
     }
 
     /// Riadky do záznamu od posledného volania.
@@ -433,6 +462,8 @@ impl VolbaZvuku {
         s.prebieha = None;
         s.znova = None;
         s.neuspech = None;
+        s.dekoder = None;
+        s.odpoved_dekodera = None;
         self.ziadost.store(false, Ordering::Release);
     }
 
@@ -472,6 +503,26 @@ impl VolbaZvuku {
         Some(Ziadost::Prepni(i))
     }
 
+    /// H451: kontajner čaká na výmenu dekodéra pre vydanie `i` so stopou `s` ([`VolbaZvuku::treba_dekoder`]).
+    pub(crate) fn ziadaj_dekoder(&self, i: usize, s: Stopa, riadok: String) {
+        let mut st = self.zamkni();
+        st.odpoved_dekodera = None;
+        st.dekoder = Some((i, s));
+        st.hlasenia.push(riadok);
+    }
+
+    /// H451: odpoveď prehrávača na výmenu dekodéra (zoberie ju).
+    pub(crate) fn odpoved_dekodera(&self) -> Option<(usize, Result<(), String>)> {
+        self.zamkni().odpoved_dekodera.take()
+    }
+
+    /// H451: výmena dekodéra sa ruší (iná žiadosť, posun) – nevybavená žiadosť aj odpoveď preč.
+    pub(crate) fn zrus_dekoder(&self) {
+        let mut s = self.zamkni();
+        s.dekoder = None;
+        s.odpoved_dekodera = None;
+    }
+
     pub(crate) fn fronta(&self) -> Option<Arc<dyn FrontaZvuku>> {
         self.zamkni().fronta.clone()
     }
@@ -487,6 +538,7 @@ impl VolbaZvuku {
         let mut s = self.zamkni();
         s.znova = Some(i);
         s.dokoncene(i);
+        s.dovod_neuspechu = Some(riadok.clone());
         s.hlasenia.push(riadok);
     }
 
@@ -495,6 +547,7 @@ impl VolbaZvuku {
         let mut s = self.zamkni();
         s.neuspech = Some(i);
         s.dokoncene(i);
+        s.dovod_neuspechu = Some(riadok.clone());
         s.hlasenia.push(riadok);
     }
 }

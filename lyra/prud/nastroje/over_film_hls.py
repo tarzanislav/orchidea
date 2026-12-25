@@ -31,6 +31,12 @@ Kanály AAC: vydanie fMP4 s AAC mono a 5.1, v ktorého zázname vzorky `mp4a` je
 Zvuk „cs“ je AAC-LC s jadrom 24 kHz (v ADTS a v dvojbajtovej konfigurácii nerozoznateľné od HE-AAC s implicitnou
 signalizáciou – dekodér ho otvára ako HE-AAC, výstup 48 kHz); skutočný kodér HE-AAC bežná zostava FFmpeg nemá.
 
+H451 (vlastník 25. 12.: prvé prepnutie jazyka filmu 15–60 s, niekedy vôbec; na „čeština E-AC-3“ sa prepnúť nedalo):
+dlhší film (fMP4 a MPEG-TS; AAC cs, AAC en, E-AC-3 cs 5.1) sa „prehráva“ v reálnom čase s frontou vlákna 4 MiB, ktorá
+je plná (`film_hls --prepni`), zo servera s oneskorením 150 ms na odpoveď a linkou 20 Mb/s; počas prehrávania sa
+prepína medzi vydaniami (aj AAC ↔ E-AC-3 výmenou dekodéra a raz po prečítaní celého filmu). Každé prepnutie musí
+skončiť `hotovo` do 2 s, zvuk po ňom dekódovať bez chyby a obraz sa nesmie zaseknúť.
+
 Použitie: over_film_hls.py <program film_hls> <pracovný priečinok>
 """
 
@@ -221,6 +227,46 @@ def skus(meno, kde, hlavny="master.m3u8", navyse=(), kodek="AAC", dekoder="48000
                 print("      " + x)
 
 
+def film_prepnutie(kde, typ, segment=6):
+    """H451: 75 s film s tokom ~1,3 Mb/s a vydaniami AAC cs, AAC en a E-AC-3 cs 5.1 po `segment` s (fMP4 alebo TS)."""
+    zdroj = [x for x in ZDROJ]
+    zdroj[zdroj.index("testsrc2=size=320x180:rate=25")] = "testsrc2=size=640x360:rate=25,noise=alls=20:allf=t"
+    zdroj[zdroj.index(str(SEKUND))] = "75"
+    zdroj[zdroj.index("-ar:a:0") + 1] = "48000"
+    zdroj[zdroj.index("-b:a:0") + 1] = "128k"
+    hls = [x for x in HLS]
+    hls[hls.index("-hls_time") + 1] = str(segment)
+    if segment < 2:
+        zdroj[zdroj.index("-g") + 1] = "25"
+    tvar = ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "i%v.mp4", "-hls_segment_filename",
+            "s%v_%03d.m4s"] if typ == "fmp4" else ["-hls_segment_filename", "s%v_%03d.ts"]
+    ffmpeg(kde, zdroj + ["-b:v", "1200k", "-maxrate", "1200k", "-bufsize", "1200k"] + hls + tvar + ["p%v.m3u8"])
+
+
+def skus_prepnutie(meno, kde, fronta="4096"):
+    """H451: prepínanie vydaní počas prehrávania s plnou frontou (aj na E-AC-3 a po prečítaní celého filmu)."""
+    plan = "20:2,28:3,36:1,44:3,52:2,62:1"
+    r = subprocess.run([PROGRAM, kde, "master.m3u8", "--siet", "150:20000", "--fronta", fronta, "--prepni", plan],
+                       capture_output=True, text=True, timeout=600)
+    vysledok = next((x for x in r.stdout.split("\n") if x.startswith("VYSLEDOK_PREPNUTI ")), "")
+    p = dict(x.split("=", 1) for x in vysledok.split()[1:] if "=" in x)
+    zle = []
+    if p.get("vysledky") != ",".join(["hotovo"] * 6):
+        zle.append(f"prepnutia {p.get('vysledky')}")
+    if int(p.get("najviac_ms", "99999")) > 2000:
+        zle.append(f"najdlhšie prepnutie {p.get('najviac_ms')} ms")
+    if p.get("chyb") != "0" or int(p.get("ramcov", "0")) < 60 * 48000:
+        zle.append(f"dekódovanie: chýb {p.get('chyb')}, rámcov {p.get('ramcov')}")
+    if int(p.get("zasek_ms", "1")) > 0:
+        zle.append(f"obraz stál {p.get('zasek_ms')} ms")
+    print(f"{'ZLE' if zle else 'OK '} {meno:28s} {vysledok or r.stderr.strip()[-200:]}")
+    for x in r.stdout.split("\n"):
+        if x.startswith("PREPNUTIE na="):
+            print("      " + x)
+    if zle:
+        CHYBY.append(f"{meno}: {', '.join(zle)}")
+
+
 def main():
     c = lambda m: os.path.join(PRIECINOK, m)
     shutil.rmtree(PRIECINOK, ignore_errors=True)
@@ -282,6 +328,15 @@ def main():
         kanaly_aac(c(f"kanaly{pocet}"), pocet)
         skus(f"fmp4 AAC {pocet} k. (záznam vzorky 2 k.)", c(f"kanaly{pocet}"), dekoder=f"48000Hz/{pocet}k",
              segmenty="fmp4")
+
+    # H451: prepnutie jazyka počas prehrávania (plná fronta, sieť s oneskorením)
+    for typ in ["fmp4", "ts"]:
+        film_prepnutie(c(f"prepnutie_{typ}"), typ)
+        skus_prepnutie(f"prepnutie {typ}", c(f"prepnutie_{typ}"))
+    # segmenty po 1 s a fronta 64 MiB – celý film dopredu, poloha prehrávania pred najstarším zapamätaným začiatkom
+    # segmentu (pred H451 nový zvuk začal desiatky sekúnd za polohou – ticho a vynechané snímky)
+    film_prepnutie(c("prepnutie_1s"), "fmp4", segment=1)
+    skus_prepnutie("prepnutie fmp4 1 s, fronta 64 MiB", c("prepnutie_1s"), fronta="65536")
 
     print()
     if CHYBY:

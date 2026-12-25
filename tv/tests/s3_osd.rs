@@ -1271,3 +1271,50 @@ fn h421_okno_jeden_ramik_a_prekreslenie_len_zmien() {
     }
     assert!(!o.viditelne());
 }
+
+/// **H451 (vlastník 25. 12.: „prehrávač by mohol ukazovať nielen Zvuk, ale aj jazyk audiostopy, ktorá hrá“):**
+/// tlačidlo zvuku ukazuje jazyk a druh hrajúcej stopy („Zvuk: Čeština · stereo“, po prepnutí na E-AC-3
+/// „… · E-AC-3 5.1“); neúspešné prepnutie povie OSD jednou vetou namiesto názvu a po chvíli je názov späť.
+#[test]
+fn h451_tlacidlo_zvuku_s_jazykom_a_hlaska() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let u = UdajeOsd { nazov: "Film".into(), dlzka_ms: 5_400_000, ..UdajeOsd::default() };
+    let mut o = OsdS3::z_udajov(st, u);
+    let z = |prud: u32, jazyk: &str, kanaly: u32| StopaZvukuOsd {
+        prud: Some(prud),
+        jazyk: Some(jazyk.into()),
+        kodek: (prud == 0).then(|| "aac".into()),
+        kanaly: Some(kanaly),
+        ..StopaZvukuOsd::default()
+    };
+    assert!(o.dopln_zvuk(vec![z(0, "cs", 2), z(1, "en", 2), z(2, "cs", 6)], Some(0)));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let texty = |o: &OsdS3| -> Vec<String> {
+        merat_kontrast(true);
+        let mut kr = o.kresli(&v, 1.0, 0x000000);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect()
+    };
+    k(&mut o, Kluc::Dole);
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk: Čeština · stereo"), "{t:?}");
+    // po prepnutí na vydanie E-AC-3 5.1 (prehrávač opraví druh hrajúcej stopy)
+    o.nastav_zvuk(Some(2));
+    assert!(o.oprav_zvuk(Some(2), Some("eac3".into()), Some(6)).is_some(), "viditeľné OSD sa prekreslí");
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk: Čeština · E-AC-3 5.1"), "{t:?}");
+    // hláška o neúspechu namiesto názvu, po 5 s názov späť
+    o.udalost(UdalostOsd::Cas(1_000));
+    assert!(o.ukaz_hlasku("s3.osd.zvuk_neprepnuty").is_some());
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk sa nepodarilo prepnúť – hrá pôvodný."), "{t:?}");
+    assert!(!t.iter().any(|x| x == "Film"), "{t:?}");
+    let r = o.udalost(UdalostOsd::Cas(6_100));
+    assert!(o.hlaska().is_none());
+    assert!(r.prekresli.is_some() || !o.viditelne());
+    // skryté OSD sa pri hláške ukáže
+    let mut p = OsdS3::z_udajov(st, UdajeOsd { nazov: "Film".into(), ..UdajeOsd::default() });
+    assert!(!p.viditelne());
+    assert!(p.ukaz_hlasku("s3.osd.zvuk_neprepnuty").is_some());
+    assert!(p.viditelne());
+}

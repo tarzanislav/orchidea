@@ -437,7 +437,14 @@ fn h104_neuspesne_prepnutie_ohlasi_volbe() {
     assert_eq!(volba.neuspech(), Some(2));
     assert_eq!(volba.neuspech(), None, "ohlási sa raz");
     assert_eq!(volba.aktualne(), Some(1), "hrá čeština");
-    assert_eq!(volba.hlasenia(), ["HLS: zvuk de (3/3) sa neotvoril – hrá doterajší"]);
+    // H451: s dôvodom (bez adries) – do denníka a čiernej skrinky
+    let h = volba.hlasenia();
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert!(
+        h[0].starts_with("HLS: zvuk de (3/3) sa neotvoril (") && h[0].ends_with(") – hrá doterajší"),
+        "{h:?}"
+    );
+    assert!(!h[0].contains("http"), "{h:?}");
     assert!(p.iter().filter(|x| x.stopa == zvuk).all(|x| x.data[199] == 0xC5));
     assert_eq!(p.iter().filter(|x| x.stopa == zvuk).count() as u64, RAMCOV, "zvuk bez prerušenia");
 }
