@@ -156,6 +156,8 @@ use orchidea_pomocky::crc32::crc32;
 
 use crate::sys;
 
+/// **H394, H440:** plagát Kinovne na Domove TV – detail titulu a hneď prehrávanie (`RelaciaS3::prehraj_z_domova_tv`).
+mod domov_tv;
 /// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
 mod prevzatie_obrazu;
 
@@ -11539,40 +11541,6 @@ impl RelaciaS3 {
         Some(OdlozenyDomovS3 { domov: d, obraz, tematicke, stupnica: self.stupnica, mierka: self.mierka })
     }
 
-    /// **H394 (vlastník 23. 12. 20:04 – plagáty Kinovne na Domove TV):** OK na plagáte Domova TV – detail titulu `id`
-    /// hneď (súhrn `suhrn` z domova servera v pamäti do pamäte detailov – bez čakania na sieť), tlačidlo Prehrať
-    /// zamerané (rozpozeraný titul: „Pokračovať (zostáva N min)“). Pod detailom je domov Kinovne z pamäte, ale Späť
-    /// z detailu zavrie reláciu – návrat na Domov TV. Relácia vznikla [`RelaciaS3::nova_z_pamate`].
-    pub fn otvor_z_domova_tv(&mut self, id: String, suhrn: Option<lyra_s3::SuhrnPolozky>) -> VysledokS3 {
-        let mut v = VysledokS3::nic();
-        if let Some(s) = suhrn.filter(|s| s.id == id) {
-            crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz(&s);
-        }
-        // detail nemá ľavé menu – zameranie v obsahu (nova_z_pamate zameria menu); obraz domova Kinovne z pamäte
-        // (H62 – `navrat`) neplatí, na obrazovku ide detail
-        if self.menu.v_menu() {
-            let _ = self.menu.zameraj(false);
-        }
-        self.navrat = None;
-        self.domov_tv = Some(id.clone());
-        v.zaznam.push("S3: detail z Domova TV (plagát Kinovne)".into());
-        self.akcia(orchidea_tv::s3::AkciaS3::Otvor(id), &mut v);
-        if v.krok == KrokS3::Nic {
-            v.krok = KrokS3::Kresli;
-        }
-        v
-    }
-
-    /// **H394:** Späť má zavrieť reláciu – na obrazovke je detail otvorený z Domova TV (nie detail otvorený z neho).
-    fn spat_na_domov_tv(&self) -> bool {
-        match (&self.domov_tv, &self.obrazovka) {
-            (Some(id), ObrazovkaS3::Detail(d)) => {
-                d.id() == id && !self.spat.iter().any(|o| matches!(o, ObrazovkaS3::Detail(_)))
-            }
-            _ => false,
-        }
-    }
-
     /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
     /// párovania párovanie (ako dlaždica), potom rovno nastavenia S3; Späť z nich zavrie reláciu.
     pub fn nova_na_nastaveniach(
@@ -15213,6 +15181,7 @@ fn citaj_jeden(p: &Path) -> Option<u64> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+    mod domov_tv; // H440: plagát Domova TV – prehrať hneď
 
     fn docasny(meno: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("s3-{meno}-{}", std::process::id()));

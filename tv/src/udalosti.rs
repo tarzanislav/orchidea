@@ -34,6 +34,12 @@ pub enum Kluc {
     /// **H420:** hostiteľ prepol rozloženie klávesnice (ľavý Alt + ľavý Shift na USB klávesnici – spoločný stav
     /// [`crate::klavesnica`]); pole s obrazovkovou klávesnicou ju prekreslí (skratka na medzerníku, QWERTZ/QWERTY)
     Rozlozenie,
+    /// **H440:** ▶ Prehrať (aj ⏯) – len Domov: na plagáte Kinovne prehrávanie hneď (Pokračovať v sledovaní od uloženej
+    /// polohy, Novo pridané od začiatku), inde ako OK. Ostatné obrazovky dostávajú ▶ ako [`Kluc::Ok`] (hostiteľ –
+    /// `kluc_domova`)
+    Prehraj,
+    /// **H440:** tlačidlo Info – len Domov: na plagáte Kinovne detail titulu (ako ☰), inde nič
+    Info,
 }
 
 /// Udalosť myši na obrazovke TV (súradnice v bodoch 1920 × 1080, pri 4K prepočíta hostiteľ) – KLÍČ ju prepošle
@@ -231,10 +237,24 @@ pub enum Akcia {
     /// spustiť aplikáciu (LÝRA, živá TV, fotografie, … aj Nastavenia, Stav krabičky, Aktualizácie)
     Spusti(Aplikacia),
     /// **H394:** plagát `i` z `UdajeDomova::pokracovanie` – hostiteľ otvorí detail titulu v Kinovni (zameraný
-    /// „Pokračovať“; Späť → Domov)
+    /// „Pokračovať“; Späť → Domov). **H440:** len ☰ a Info na plagáte (OK a ▶ = [`Akcia::PokracujHned`])
     Pokracuj(usize),
+    /// **H440 (posudok Fable 25. 12., bod 1 – pokračovanie na 1 stlačenie):** plagát `i` z
+    /// `UdajeDomova::pokracovanie`, OK alebo ▶ – hostiteľ hneď pokračuje v prehrávaní od uloženej polohy (detail
+    /// Kinovne je pod filmom; po filme detail, Späť → Domov). Zamknutý či chýbajúci titul – len detail
+    PokracujHned(usize),
     /// **H394:** plagát `i` z `UdajeDomova::novinky` – detail filmu či seriálu v Kinovni (Späť → Domov)
     OtvorNovinku(usize),
+    /// **H440:** plagát `i` z `UdajeDomova::novinky`, ▶ – prehrať od začiatku (seriál: diel vyberie server ako
+    /// Prehrať v detaile seriálu); zamknutý či chýbajúci titul – len detail
+    PrehrajNovinku(usize),
+    /// **H440 (posudok Fable 25. 12., bod 3):** číslica na Domove – Živá TV so stanicou: 1–9 = 1.–9. obľúbená stanica
+    /// (bez obľúbených, či keď ich je menej, stanica s tým číslom), 0 = posledná pozeraná stanica
+    ZivaStanica(u8),
+    /// **H440 (posudok Fable 25. 12., bod 4 – jedno okno vypnutia):** dlaždica Vypnúť pod správcom systému –
+    /// hostiteľ požiada správcu o tú istú ponuku ako tlačidlo napájania a Nastavenia → Vypnúť krabičku (Vypnúť =
+    /// pohotovosť · Reštartovať · Vypnúť obraz · Späť); bez správcu systému okno Domova ako doteraz
+    PonukaVypnutia,
     OtvorZdroj(DruhZdroja),
     /// zoznam všetkých aplikácií
     VsetkyAplikacie,

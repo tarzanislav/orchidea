@@ -6753,8 +6753,8 @@ pub fn spusti() {
                             teraz,
                         ));
                     }
-                    if tv_domov.vezmi_vypnut_krabicku() {
-                        v.extend(vypnutie.z_nastaveni(moze, teraz));
+                    if let Some(odkial) = tv_domov.vezmi_vypnut_krabicku() {
+                        v.extend(vypnutie.ziadost_domova(odkial, moze, teraz));
                     }
                     v.extend(vypnutie.odpovede(&odpovede_domova, klon.brana.od_cloveka(teraz), teraz));
                     v.extend(vypnutie.krok(crate::vypnutie::faza(), teraz));

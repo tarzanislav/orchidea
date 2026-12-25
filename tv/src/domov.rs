@@ -10,6 +10,11 @@
 //! Kinovňou (server médií), Nastavenia a Stav krabičky už ikony boli, Aktualizácie sú hore v Stave krabičky. Dolná
 //! časť Mozaiky sú dva rovnako široké bloky – **Pokračovať v sledovaní** a **Novo pridané** – s veľkými plagátmi
 //! a celými názvami ([`rady_mozaiky`]); blok Dnes má pri dlhých meninách tri či štyri riadky ([`riadky_dnes`]).
+//!
+//! **H440 (posudok Fable 25. 12., body 1–4 – menej stlačení):** OK aj ▶ na plagáte Pokračovať v sledovaní hneď
+//! pokračuje v prehrávaní ([`Akcia::PokracujHned`]; detail cez ☰ či Info), ▶ na Novo pridané prehrá od začiatku;
+//! ▼ z Aplikácií ide na prvý plagát; číslice spúšťajú stanice Živej TV ([`Akcia::ZivaStanica`]); dlaždica Vypnúť pod
+//! správcom systému ukáže jeho ponuku vypnutia ([`Akcia::PonukaVypnutia`]).
 
 use crate::navigacia::{self, Obdlznik, Smer};
 use crate::s3::plagat::{Plagat, na_rozmer, rozmaz};
@@ -45,7 +50,8 @@ pub enum PrvokDomova {
     /// do H410 panel Zdroje s položkami `Zdroj(DruhZdroja)`
     Zdroje,
     /// **H410:** ikona Vypnúť v Aplikáciách (pod Kinovňou) – jediná systémová položka (do H410 panel Systém:
-    /// Nastavenia, Stav krabičky, Aktualizácie, Vypnúť); OK otvorí okno „Vypnúť?“ ako doteraz
+    /// Nastavenia, Stav krabičky, Aktualizácie, Vypnúť); OK otvorí okno „Vypnúť?“ ako doteraz – **H440:** pod
+    /// správcom systému jeho ponuku vypnutia ([`Akcia::PonukaVypnutia`], tá istá ako tlačidlo napájania)
     System(Aplikacia),
 }
 
@@ -1054,6 +1060,9 @@ pub struct Domov {
     zameranie: usize,
     /// otvorené okno „Vypnúť?“; `true` = zameraný Vypnúť (predvolene Zrušiť)
     potvrdenie: Option<bool>,
+    /// **H440:** vypnutie má správca systému (proces 1) – dlaždica Vypnúť ukáže jeho ponuku
+    /// ([`Akcia::PonukaVypnutia`]), nie okno Domova
+    vypnutie_spravcom: bool,
     /// **H410:** otvorené podmenu Zdrojov – index zameraného zdroja v `DruhZdroja::VSETKY` (pri žiadnom
     /// pripojenom `VSETKY.len()` – nič zamerané)
     podmenu: Option<usize>,
@@ -1115,6 +1124,7 @@ impl Domov {
             posun: 0.0,
             zameranie: 0,
             potvrdenie: None,
+            vypnutie_spravcom: false,
             podmenu: None,
             rozmery: RozmeryMozaiky::ZAKLADNE,
             verzia: nova_verzia(),
@@ -1781,7 +1791,49 @@ impl Domov {
         self.potvrdenie
     }
 
+    /// **H440 (posudok Fable 25. 12., bod 4 – jedno okno vypnutia):** hostiteľ beží pod správcom systému (proces 1),
+    /// ktorý ukazuje ponuku vypnutia tlačidla napájania a Nastavení – dlaždica Vypnúť potom vráti
+    /// [`Akcia::PonukaVypnutia`] (tá istá ponuka všade); inak (bez správcu) okno Domova „Vypnúť televízor?“.
+    pub fn nastav_vypnutie_spravcom(&mut self, ano: bool) {
+        self.vypnutie_spravcom = ano;
+    }
+
+    /// **H440 (posudok Fable 25. 12., bod 2):** ▼ z mriežky Aplikácií do radov plagátov – zameria sa **prvý celý
+    /// plagát prvého radu** (Pokračovať v sledovaní, bez neho Novo pridané), nie geometricky najbližší (z pravých
+    /// stĺpcov Aplikácií by to bol plagát uprostred radu či v bloku Novo pridané). Inak `None` (pohyb podľa polohy).
+    fn do_prveho_plagatu(&self, obdlzniky: &[Obdlznik], s: Smer) -> Option<usize> {
+        if s != Smer::Dole {
+            return None;
+        }
+        let z_aplikacii = matches!(
+            self.zamerany(),
+            PrvokDomova::Aplikacia(_)
+                | PrvokDomova::PridatModul
+                | PrvokDomova::Zdroje
+                | PrvokDomova::System(_)
+        );
+        let ciel = navigacia::dalsi(obdlzniky, self.zameranie, s)?;
+        if !z_aplikacii || !self.prvky[ciel].0.je_plagat() {
+            return None;
+        }
+        let rad = self.rady.first()?;
+        let prvy = (0..rad.polozky.len()).find(|&i| rad.cela(i)).map(|i| rad.polozky[i])?;
+        self.prvky.iter().position(|(p, _)| *p == prvy)
+    }
+
+    /// **H440:** Živá TV je na Domove (číslice spúšťajú jej stanice).
+    fn ma_zivu_tv(&self) -> bool {
+        self.udaje.aplikacie.contains(&Aplikacia::ZivaTv)
+    }
+
     fn kluc(&mut self, k: Kluc) -> Akcia {
+        // H440: ▶ prehrá len plagát Kinovne (bez okna), inde ako OK; Info len na plagáte
+        let okno = self.podmenu.is_some() || self.potvrdenie.is_some();
+        let k = match k {
+            Kluc::Prehraj if okno || !self.zamerany().je_plagat() => Kluc::Ok,
+            Kluc::Info if okno => return Akcia::Nic,
+            k => k,
+        };
         if self.podmenu.is_some() {
             return self.kluc_podmenu(k);
         }
@@ -1821,6 +1873,10 @@ impl Domov {
             if let Some(i) = self.do_susedneho_radu(s) {
                 return self.zamer_index(i);
             }
+            // H440: ▼ z Aplikácií na prvý plagát (nie na geometricky najbližší)
+            if let Some(i) = self.do_prveho_plagatu(&obdlzniky, s) {
+                return self.zamer_index(i);
+            }
             return match self.dalsi_bez_inych_radov(&obdlzniky, s) {
                 Some(i) => self.zamer_index(i),
                 None => Akcia::Nic,
@@ -1832,7 +1888,8 @@ impl Domov {
                 PrvokDomova::Aplikacia(a) => Akcia::Spusti(a),
                 PrvokDomova::PridatModul => Akcia::PridatModul,
                 PrvokDomova::Pocasie => Akcia::Pocasie,
-                PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
+                // H440: Pokračovať v sledovaní – OK hneď pokračuje (detail cez ☰ či Info); Novo pridané – detail
+                PrvokDomova::Pokracovat(i) => Akcia::PokracujHned(i),
                 PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
                 // H410: ikona Zdroje – podmenu so zdrojmi, zameraný prvý pripojený
                 PrvokDomova::Zdroje => {
@@ -1840,12 +1897,28 @@ impl Domov {
                     self.podmenu = Some((0..n).find(|&i| self.pripojeny(DruhZdroja::VSETKY[i])).unwrap_or(n));
                     Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
                 }
+                // H440: pod správcom systému jeho ponuka (tá istá ako tlačidlo napájania a Nastavenia)
+                PrvokDomova::System(Aplikacia::Vypnut) if self.vypnutie_spravcom => Akcia::PonukaVypnutia,
                 PrvokDomova::System(Aplikacia::Vypnut) => {
                     self.potvrdenie = Some(false);
                     Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
                 }
                 PrvokDomova::System(a) => Akcia::Spusti(a),
             },
+            // H440: ▶ na plagáte – Pokračovať od uloženej polohy, Novo pridané od začiatku (inde je ▶ už OK)
+            Kluc::Prehraj => match self.zamerany() {
+                PrvokDomova::Pokracovat(i) => Akcia::PokracujHned(i),
+                PrvokDomova::Novinka(i) => Akcia::PrehrajNovinku(i),
+                _ => Akcia::Nic,
+            },
+            // H440: ☰ a Info na plagáte – detail titulu (Pokračovať v sledovaní ho na OK už neotvára)
+            Kluc::Ponuka | Kluc::Info => match self.zamerany() {
+                PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
+                PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
+                _ => Akcia::Nic,
+            },
+            // H440: číslica – stanica Živej TV (1–9 obľúbená, 0 posledná)
+            Kluc::Cislica(c) if self.ma_zivu_tv() => Akcia::ZivaStanica(c.min(9)),
             Kluc::Domov => {
                 // H394: rady plagátov späť na začiatok (Domov = od začiatku)
                 if !self.posuny.is_empty() {
@@ -2051,7 +2124,8 @@ mod skusky {
     fn ok_vrati_akciu_a_domov_vrati_zameranie() {
         let mut d = Domov::novy(udaje());
         d.zamer(PrvokDomova::Pokracovat(0));
-        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pokracuj(0));
+        // H440: OK na Pokračovať v sledovaní hneď pokračuje (detail cez ☰)
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::PokracujHned(0));
         d.zamer(PrvokDomova::Novinka(0));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::OtvorNovinku(0));
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
@@ -2264,5 +2338,206 @@ mod skusky {
             assert!(o.x >= ax && o.x + o.w <= W - ax, "{p:?} {o:?}");
             assert!(o.y >= ay && o.y + o.h <= H - ay, "{p:?} {o:?}");
         }
+    }
+
+    /// H440 (posudok Fable 25. 12., bod 1): Pokračovať v sledovaní na 1 stlačenie – OK aj ▶ hneď pokračujú, ☰ a Info
+    /// otvoria detail; Novo pridané: OK detail, ▶ od začiatku, ☰ a Info detail. Mimo plagátu ▶ = OK, Info nič;
+    /// v okne „Vypnúť?“ a v podmenu Zdrojov ▶ ako OK, Info nič.
+    #[test]
+    fn plagaty_ok_prehraj_info_h440() {
+        let mut d = Domov::novy(udaje());
+        for i in 0..2 {
+            d.zamer(PrvokDomova::Pokracovat(i));
+            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::PokracujHned(i));
+            assert_eq!(stlac(&mut d, Kluc::Prehraj), Akcia::PokracujHned(i));
+            assert_eq!(stlac(&mut d, Kluc::Ponuka), Akcia::Pokracuj(i));
+            assert_eq!(stlac(&mut d, Kluc::Info), Akcia::Pokracuj(i));
+            d.zamer(PrvokDomova::Novinka(i));
+            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::OtvorNovinku(i));
+            assert_eq!(stlac(&mut d, Kluc::Prehraj), Akcia::PrehrajNovinku(i));
+            assert_eq!(stlac(&mut d, Kluc::Ponuka), Akcia::OtvorNovinku(i));
+            assert_eq!(stlac(&mut d, Kluc::Info), Akcia::OtvorNovinku(i));
+        }
+        d.zamer(PrvokDomova::Aplikacia(Aplikacia::Lyra));
+        assert_eq!(stlac(&mut d, Kluc::Prehraj), Akcia::Spusti(Aplikacia::Lyra), "▶ mimo plagátu = OK");
+        assert_eq!(stlac(&mut d, Kluc::Info), Akcia::Nic);
+        assert_eq!(stlac(&mut d, Kluc::Ponuka), Akcia::Nic);
+        // okno „Vypnúť?“ (bez správcu systému): ▶ = OK (Zrušiť), Info nič
+        d.zamer(PrvokDomova::System(Aplikacia::Vypnut));
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Info), Akcia::Nic);
+        assert_eq!(d.potvrdenie_vypnutia(), Some(false));
+        assert!(matches!(stlac(&mut d, Kluc::Prehraj), Akcia::Prekresli(_)));
+        assert_eq!(d.potvrdenie_vypnutia(), None, "▶ v okne = OK na Zrušiť");
+    }
+
+    /// H440: počet stlačení k pokračovaniu z Domova – na plagáte 1 (OK), z dolného radu Aplikácií 2 (▼ OK), po štarte
+    /// v Mozaike (zameraná prvá aplikácia) najviac 3, po radoch najviac 5; pri každej veľkosti písma. Najkratšia cesta hľadaním do šírky cez
+    /// skutočné klávesy Domova (▲▼◀▶ a OK).
+    #[test]
+    fn pokracovanie_na_malo_stlaceni_h440() {
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        for v in VelkostPisma::VSETKY {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v));
+            let d = Domov::so_stupnicou(udaje(), st);
+            // Mozaika: ▼ ▼ OK (prvá aplikácia → dolný rad → prvý plagát); po radoch zameranie po štarte na Počasí
+            // v hlavičke a Aplikácie majú pri väčšom písme viac radov – o rad či dva viac
+            let n = stlacenia_k_pokracovaniu(&d);
+            let najviac = if d.usporiadanie() == Usporiadanie::Mozaika { 3 } else { 5 };
+            println!("H440 {}: od štartu {n} stlačení", v.text());
+            assert!(n <= najviac, "{}: od štartu {n} stlačení", v.text());
+            let mut na_plagate = d.clone();
+            na_plagate.zamer(PrvokDomova::Pokracovat(0));
+            assert_eq!(stlacenia_k_pokracovaniu(&na_plagate), 1, "{}", v.text());
+            if d.usporiadanie() == Usporiadanie::Mozaika {
+                // z ľubovoľnej ikony dolného radu Aplikácií ▼ a OK
+                for (p, _) in d.prvky().iter().filter(|(p, o)| {
+                    !p.je_plagat()
+                        && *p != PrvokDomova::Pocasie
+                        && o.y > panely(&st)[PANEL_APLIKACII].y + 200.0
+                }) {
+                    let mut e = d.clone();
+                    e.zamer(*p);
+                    assert_eq!(stlacenia_k_pokracovaniu(&e), 2, "{}: z {p:?}", v.text());
+                }
+            }
+        }
+    }
+
+    /// Najmenší počet klávesov, po ktorom Domov vráti `Akcia::PokracujHned` (hľadanie do šírky po stavoch zamerania).
+    fn stlacenia_k_pokracovaniu(d: &Domov) -> usize {
+        let mut videne = vec![d.zamerany()];
+        let mut front = vec![d.clone()];
+        for hlbka in 1..=8 {
+            let mut dalsi = Vec::new();
+            for s in &front {
+                for k in [Kluc::Ok, Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                    let mut e = s.clone();
+                    if matches!(stlac(&mut e, k), Akcia::PokracujHned(_)) {
+                        return hlbka;
+                    }
+                    if e.potvrdenie_vypnutia().is_none()
+                        && e.podmenu_zdrojov().is_none()
+                        && !videne.contains(&e.zamerany())
+                    {
+                        videne.push(e.zamerany());
+                        dalsi.push(e);
+                    }
+                }
+            }
+            front = dalsi;
+        }
+        usize::MAX
+    }
+
+    /// H440 (posudok Fable 25. 12., bod 2): ▼ z mriežky Aplikácií ide na prvý celý plagát prvého radu (Pokračovať
+    /// v sledovaní; bez neho Novo pridané) – z každej ikony, ktorej ▼ vedie do plagátov, pri každej veľkosti písma;
+    /// po posune radu prvý viditeľný. Každý prvok ostáva dosiahnuteľný skutočnými klávesmi Domova.
+    #[test]
+    fn dole_z_aplikacii_na_prvy_plagat_h440() {
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        for bez_pokracovania in [false, true] {
+            let mut u = udaje();
+            if bez_pokracovania {
+                u.pokracovanie.clear();
+            }
+            let prvy = if bez_pokracovania { PrvokDomova::Novinka(0) } else { PrvokDomova::Pokracovat(0) };
+            for v in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v));
+                let d = Domov::so_stupnicou(u.clone(), st);
+                let meno = format!("{} bez Pokračovať={bez_pokracovania}", v.text());
+                let mut do_plagatov = 0;
+                for (p, _) in d.prvky().iter().filter(|(p, _)| {
+                    matches!(
+                        p,
+                        PrvokDomova::Aplikacia(_)
+                            | PrvokDomova::PridatModul
+                            | PrvokDomova::Zdroje
+                            | PrvokDomova::System(_)
+                    )
+                }) {
+                    let mut e = d.clone();
+                    e.zamer(*p);
+                    stlac(&mut e, Kluc::Dole);
+                    if e.zamerany().je_plagat() {
+                        do_plagatov += 1;
+                        assert_eq!(e.zamerany(), prvy, "{meno}: ▼ z {p:?}");
+                    }
+                }
+                assert!(do_plagatov > 0, "{meno}: žiadna ikona nevedie ▼ do plagátov");
+                // dosiahnuteľnosť skutočnými klávesmi (s posunom radov a obrazovky)
+                let mut videne = vec![d.zamerany()];
+                let mut front = vec![d.clone()];
+                while let Some(s) = front.pop() {
+                    for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                        let mut e = s.clone();
+                        stlac(&mut e, k);
+                        if !videne.contains(&e.zamerany()) {
+                            videne.push(e.zamerany());
+                            front.push(e);
+                        }
+                    }
+                }
+                let vsetky = skupiny_kinovne(&u)
+                    .into_iter()
+                    .flat_map(|(_, p)| p)
+                    .chain(d.prvky().iter().map(|(p, _)| *p).filter(|p| !p.je_plagat()));
+                for p in vsetky {
+                    assert!(videne.contains(&p), "{meno}: nedosiahnuteľné {p:?}");
+                }
+            }
+        }
+        // po posune radu Pokračovať (Mozaika, veľa titulov): prvý viditeľný plagát
+        let mut u = udaje();
+        u.pokracovanie = (1..=12).map(|i| t(&format!("p{i}"), &format!("Film {i}"), Some(0.4))).collect();
+        let mut d = Domov::novy(u);
+        d.zamer(PrvokDomova::Pokracovat(0));
+        for _ in 0..8 {
+            stlac(&mut d, Kluc::Vpravo);
+        }
+        let rad = &d.rady_plagatov()[0];
+        assert!(rad.posun > 0, "rad sa neposunul");
+        let prvy = rad.polozky[rad.posun];
+        d.zamer(PrvokDomova::System(Aplikacia::Vypnut));
+        stlac(&mut d, Kluc::Dole);
+        assert_eq!(d.zamerany(), prvy);
+    }
+
+    /// H440 (posudok Fable 25. 12., bod 3): číslice na Domove spúšťajú stanice Živej TV (1–9 obľúbená, 0 posledná);
+    /// bez Živej TV na Domove nič; v okne a podmenu nič.
+    #[test]
+    fn cislice_spustia_stanicu_h440() {
+        let mut d = Domov::novy(udaje());
+        for c in 0..=9 {
+            assert_eq!(stlac(&mut d, Kluc::Cislica(c)), Akcia::ZivaStanica(c));
+        }
+        d.zamer(PrvokDomova::Pokracovat(1));
+        assert_eq!(stlac(&mut d, Kluc::Cislica(3)), Akcia::ZivaStanica(3), "aj na plagáte");
+        d.zamer(PrvokDomova::Zdroje);
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Cislica(1)), Akcia::Nic, "podmenu Zdrojov");
+        stlac(&mut d, Kluc::Spat);
+        d.zamer(PrvokDomova::System(Aplikacia::Vypnut));
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Cislica(1)), Akcia::Nic, "okno Vypnúť?");
+        let mut u = udaje();
+        u.aplikacie.retain(|a| *a != Aplikacia::ZivaTv);
+        let mut d = Domov::novy(u);
+        assert_eq!(stlac(&mut d, Kluc::Cislica(1)), Akcia::Nic, "bez Živej TV");
+    }
+
+    /// H440 (posudok Fable 25. 12., bod 4): pod správcom systému dlaždica Vypnúť vráti jeho ponuku (okno Domova sa
+    /// neotvorí); bez neho okno Domova s predvoleným Zrušiť ako doteraz.
+    #[test]
+    fn vypnutie_spravcom_h440() {
+        let mut d = Domov::novy(udaje());
+        d.nastav_vypnutie_spravcom(true);
+        d.zamer(PrvokDomova::System(Aplikacia::Vypnut));
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::PonukaVypnutia);
+        assert_eq!(d.potvrdenie_vypnutia(), None);
+        assert_eq!(stlac(&mut d, Kluc::Prehraj), Akcia::PonukaVypnutia, "▶ = OK");
+        d.nastav_vypnutie_spravcom(false);
+        assert!(matches!(stlac(&mut d, Kluc::Ok), Akcia::Prekresli(_)));
+        assert_eq!(d.potvrdenie_vypnutia(), Some(false));
     }
 }

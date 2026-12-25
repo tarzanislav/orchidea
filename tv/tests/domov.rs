@@ -1464,3 +1464,69 @@ fn h247_pocasie_s_novou_hodinou() {
     };
     assert!(o.h > dnes.h + 100.0 && o.y <= dnes.y, "{o:?}");
 }
+
+/// **H440:** prekreslenie po krokoch nových ciest Domova je bod po bode to isté ako celé kreslenie (ako H410) – ▼ z
+/// Aplikácií na prvý plagát, ▶ a Info na plagáte (nekreslia – akcia pre hostiteľa), posun po plagátoch, ▲ späť,
+/// číslica (akcia pre hostiteľa) – pri Mozaike aj po radoch. Zmenené body ležia v prekreslenej oblasti a výrez je
+/// ten istý kus celej obrazovky.
+#[test]
+fn h440_prekreslenie_novych_ciest_bod_po_bode() {
+    use orchidea_tv::Akcia;
+    let velkosti =
+        if PLNE { vec![VelkostPisma::Bezne, VelkostPisma::Najvacsie] } else { vec![VelkostPisma::Bezne] };
+    for vp in velkosti {
+        let mut d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), stupnica(vp));
+        let v = vzhlad(&NOC, PozadieDomova::Farebne, Jazyk::Sk);
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let mut pred = kreslenie::domov(&d, &v, 1.0).p;
+        let mut na_plagate = false;
+        for (n, k) in [
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Prehraj,
+            Kluc::Info,
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Hore,
+            Kluc::Cislica(1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let a = d.udalost(Udalost::Kluc(k));
+            na_plagate |= d.zamerany().je_plagat();
+            let po = kreslenie::domov(&d, &v, 1.0).p;
+            let meno = format!("{} krok {n} {k:?} → {:?} ({a:?})", vp.text(), d.zamerany());
+            match a {
+                Akcia::Prekresli(o) => {
+                    let (r, vyrez) = kreslenie::oblast(&d, &v, &mut p, o);
+                    for (i, (a, b)) in pred.body.iter().zip(&po.body).enumerate() {
+                        if a != b {
+                            let (x, y) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+                            assert!(
+                                x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h,
+                                "{meno}: zmenený bod ({x}, {y}) mimo oblasti {r:?}"
+                            );
+                        }
+                    }
+                    let (x0, y0) = (r.x as usize, r.y as usize);
+                    for yy in 0..vyrez.vyska {
+                        let riadok =
+                            &po.body[(y0 + yy) * po.sirka + x0..(y0 + yy) * po.sirka + x0 + vyrez.sirka];
+                        assert!(
+                            riadok == &vyrez.body[yy * vyrez.sirka..(yy + 1) * vyrez.sirka],
+                            "{meno}: výrez sa líši v riadku {}",
+                            y0 + yy
+                        );
+                    }
+                }
+                // akcia pre hostiteľa (pokračovať, detail, stanica) a nič – obraz Domova sa nemení
+                _ => assert!(pred == po, "{meno}: bez prekreslenia, ale obraz sa zmenil"),
+            }
+            pred = po;
+        }
+        assert!(na_plagate, "{}: ▼ sa na plagát nedostal", vp.text());
+    }
+}

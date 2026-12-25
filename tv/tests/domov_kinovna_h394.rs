@@ -445,7 +445,8 @@ fn je_nadpis(t: &[String], n: &str) -> bool {
     t.iter().any(|x| x.chars().count() >= 3 && n.starts_with(x.trim_end_matches('…')))
 }
 
-/// OK na plagáte vráti akciu otvorenia detailu (Pokračovať – rozpozeraný, Novo pridané – nový film) s indexom titulu.
+/// OK na plagáte vráti akciu s indexom titulu – **H440:** Pokračovať hneď pokračuje v prehrávaní, Novo pridané otvorí
+/// detail.
 #[test]
 fn ok_otvori_detail() {
     for (meno, st) in stupnice() {
@@ -454,7 +455,8 @@ fn ok_otvori_detail() {
             d.zamer(p);
             let a = d.udalost(Udalost::Kluc(Kluc::Ok));
             let cakana = match p {
-                PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
+                // H440: Pokračovať v sledovaní – OK hneď pokračuje (detail cez ☰ či Info)
+                PrvokDomova::Pokracovat(i) => Akcia::PokracujHned(i),
                 PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
                 _ => unreachable!(),
             };
