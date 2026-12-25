@@ -10,13 +10,15 @@
 //! - [`retaz`] – preladenie: verné (len prevzorkovanie) alebo so zachovaním tempa (vokodér + prevzorkovač);
 //! - [`hlasitost`] – merač hlasitosti M, S, I (ITU-R BS.1770-5, EBU Tech 3341) a skutočnej špičky (L4);
 //! - [`obmedzovac`] – obmedzovač skutočnej špičky so stropom −1 dBTP a plynulé prechody (L4);
-//! - [`vyrovnanie`] – vyrovnanie hlasitosti na −18 LUFS, najviac 1 dB/s, nahor len po rezervu špičky (L4).
+//! - [`vyrovnanie`] – vyrovnanie hlasitosti na −18 LUFS, najviac 1 dB/s, nahor len po rezervu špičky (L4);
+//! - [`merac_ladenia`] – merač ladenia (kruhový priemer a histogram odchýlok vrcholov, spoľahlivosť) (L5).
 //!
 //! Všetko v plávajúcej čiarke `f32`, sínusy a kosínusy z [`orchidea_jadro::matematika`] – výsledok rovnaký na
 //! všetkých strojoch. Žiadne vlákna, žiadna pamäť počas spracovania (tabuľky sa pripravia vopred).
 
 pub mod fft;
 pub mod hlasitost;
+pub mod merac_ladenia;
 pub mod obmedzovac;
 pub mod prevzorkovanie;
 pub mod retaz;
