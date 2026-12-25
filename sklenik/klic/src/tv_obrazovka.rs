@@ -1382,7 +1382,7 @@ fn start_od_klica() -> Option<(crate::start_obraz::TextStartu, usize, Option<Str
 }
 
 /// **H378:** obrazovka štartu do buffra XRGB8888 (`w × h`, `riadok` bajtov) – pred ukázaním; iný formát nič.
-fn kresli_start_do(
+pub(crate) fn kresli_start_do(
     pamat: &mut [u8],
     riadok: usize,
     w: u32,
@@ -1525,18 +1525,12 @@ impl Obrazovka {
         };
         let r = rezimy[ri];
         // H378: prevzatie obrazu od KLÍČA – zmena režimu áno/nie a či bol obrázok v buffri pred ukázaním
+        // (H445: aj snímka rozhrania – musí byť tá istá ako snímka KLÍČA, súhrn `zmien_snimky`)
         if start.is_some() {
-            println!(
-                "TV {}",
-                crate::start_obraz::riadok_obrazu(
-                    "domov",
-                    pred.as_ref(),
-                    &r,
-                    kms.posledne_nastavenie(),
-                    predkreslene,
-                    zaciatok.elapsed()
-                )
-            );
+            let (p, n, kr, cas) =
+                (pred.as_ref(), kms.posledne_nastavenie(), Some(rozhranie.kreslenie), zaciatok.elapsed());
+            let riadok = crate::start_obraz::riadok_obrazu("domov", p, &r, n, kr, predkreslene, cas);
+            println!("TV {riadok}");
             // obrázok štartu (až 8 MB) späť systému – Domov ho už nekreslí
             crate::start_obraz::uvolni();
         }

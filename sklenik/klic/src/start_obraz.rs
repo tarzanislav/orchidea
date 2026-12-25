@@ -334,13 +334,15 @@ pub fn z_premennej(v: &str) -> Option<(TextStartu, usize, Option<String>)> {
 /// **H378:** riadok `START_OBRAZ krok=<krok> pred=<režim> po=<režim> modeset=ano|nie … predkreslene=ano|nie
 /// bez_obrazka_ms=…` – prevzatie obrazu (KLÍČ od jadra, Domov od KLÍČA). `bez_obrazka_ms` = 0, keď bol obrázok
 /// v buffri pred ukázaním (inak `-` – kreslil sa až po ukázaní, z čierneho); pri zmene režimu sa televízor znova
-/// synchronizuje (čierna 1–3 s – [H], krabička to nezmeria).
+/// synchronizuje (čierna 1–3 s – [H], krabička to nezmeria). **H445:** `kreslenie=ŠxVxBb` – snímka, do ktorej sa
+/// obrázok kreslil (KLÍČ aj Domov musia mať rovnakú, inak sa obrázok pri prevzatí zmení – rozmazanie).
 #[cfg(target_os = "linux")]
 pub fn riadok_obrazu(
     krok: &str,
     pred: Option<&crate::kms::Rezim>,
     po: &crate::kms::Rezim,
     nastavenie: Option<crate::kms::NastavenieObrazu>,
+    kreslenie: Option<crate::kms::Kreslenie>,
     predkreslene: bool,
     trvanie: Duration,
 ) -> String {
@@ -350,9 +352,10 @@ pub fn riadok_obrazu(
     };
     let tv = if nastavenie.is_some_and(|n| n.modeset.is_some()) { " tv_synchronizacia=ano" } else { "" };
     format!(
-        "START_OBRAZ krok={krok} pred={} po={} {modeset}{tv} predkreslene={} bez_obrazka_ms={} trvanie_ms={} (H378)",
+        "START_OBRAZ krok={krok} pred={} po={} {modeset}{tv}{} predkreslene={} bez_obrazka_ms={} trvanie_ms={} (H378)",
         pred.map_or("-".to_string(), |r| r.kratko()),
         po.kratko(),
+        kreslenie.map_or(String::new(), |k| format!(" kreslenie={}x{}x{}b", k.sirka, k.vyska, k.bitov)),
         if predkreslene { "ano" } else { "nie" },
         if predkreslene { "0" } else { "-" },
         trvanie.as_millis()
@@ -366,6 +369,18 @@ pub struct SuhrnObrazu {
     pub prevzati: u32,
     pub zmien_rezimu: u32,
     pub ciernych: u32,
+    /// **H445:** koľkokrát sa pri prevzatí zmenila snímka (`kreslenie=ŠxVxBb` – iný rozmer alebo bity → obrázok sa
+    /// viditeľne zmení, napr. rozmazaný stredný snímok); 0 = všetky kroky kreslia ten istý obraz bod po bode
+    pub zmien_snimky: u32,
+    /// posledná snímka (šírka, výška, bity) z riadkov `START_OBRAZ`
+    snimka: Option<(u32, u32, u32)>,
+}
+
+/// **H445:** `kreslenie=1920x1080x32b` → (1920, 1080, 32).
+fn snimka_z_riadku(r: &str) -> Option<(u32, u32, u32)> {
+    let v = r.split_whitespace().find_map(|p| p.strip_prefix("kreslenie="))?;
+    let mut c = v.strip_suffix('b')?.split('x').map(|x| x.parse::<u32>().ok());
+    Some((c.next()??, c.next()??, c.next()??))
 }
 
 impl SuhrnObrazu {
@@ -384,23 +399,35 @@ impl SuhrnObrazu {
         if r.contains("predkreslene=") {
             self.prevzati += 1;
         }
+        if let Some(n) = snimka_z_riadku(r) {
+            if self.snimka.is_some_and(|p| p != n) {
+                self.zmien_snimky += 1;
+            }
+            self.snimka = Some(n);
+        }
     }
 
-    /// `START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 (H378)`.
+    /// `START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 zmien_snimky=0 (H378)`.
     pub fn riadok(&self) -> String {
         format!(
-            "START_OBRAZ suhrn prevzati={} zmien_rezimu={} ciernych={} preblikov={} (H378)",
+            "START_OBRAZ suhrn prevzati={} zmien_rezimu={} ciernych={} preblikov={} zmien_snimky={} (H378)",
             self.prevzati,
             self.zmien_rezimu,
             self.ciernych,
-            self.zmien_rezimu + self.ciernych
+            self.zmien_rezimu + self.ciernych,
+            self.zmien_snimky
         )
     }
 }
 
 /// H378: súhrn tohto štartu (KLÍČ – proces 1).
-static SUHRN: std::sync::Mutex<SuhrnObrazu> =
-    std::sync::Mutex::new(SuhrnObrazu { prevzati: 0, zmien_rezimu: 0, ciernych: 0 });
+static SUHRN: std::sync::Mutex<SuhrnObrazu> = std::sync::Mutex::new(SuhrnObrazu {
+    prevzati: 0,
+    zmien_rezimu: 0,
+    ciernych: 0,
+    zmien_snimky: 0,
+    snimka: None,
+});
 
 /// **H378:** riadok denníka do súhrnu štartu (volá `hlas` pri každom riadku `START_OBRAZ krok=…`).
 pub fn zaznamenaj(r: &str) {
@@ -455,7 +482,8 @@ fn obrazok_z_png(data: &[u8]) -> Option<(Vec<Farba>, usize, usize)> {
 
 /// Obrázok štartu v pamäti: dekódovaný súbor (raz za proces, kým sa neuvoľní) a obrázok pripravený pre jeden
 /// rozmer obrazovky (body, šírka, výška) – zmenšený vlastným kódom (`orchidea_formaty::zmensenie::vmesti`) raz za
-/// rozmer (obrazovka jadra 1080p, potom vlastný ovládač 960 × 540).
+/// rozmer. **H445:** pri štarte s Domovom majú jadro, KLÍČ aj Domov ten istý rozmer (`kms::poradie_kreslenia`) – jedna
+/// príprava, jeden obraz bod po bode (predtým KLÍČ 960 × 540 × 16 b – rozmazaný stredný snímok).
 #[derive(Default)]
 struct Pamat {
     /// `None` = ešte nečítaný, `Some(None)` = súbor sa nedá použiť
@@ -755,13 +783,13 @@ mod skusky {
         let so = Some(NastavenieObrazu { modeset: Some(DovodModesetu::InyRezim), commit_us: 140_000 });
         let bez = Some(NastavenieObrazu { modeset: None, commit_us: 21_000 });
         let ms = Duration::from_millis;
-        let klic = riadok_obrazu("klic_kms", Some(&r(60.0)), &r(50.0), so, true, ms(180));
+        let klic = riadok_obrazu("klic_kms", Some(&r(60.0)), &r(50.0), so, None, true, ms(180));
         assert_eq!(
             klic,
             "START_OBRAZ krok=klic_kms pred=1920x1080@60 po=1920x1080@50 modeset=ano dovod=iny_rezim commit_ms=140 \
              tv_synchronizacia=ano predkreslene=ano bez_obrazka_ms=0 trvanie_ms=180 (H378)"
         );
-        let domov = riadok_obrazu("domov", Some(&r(50.0)), &r(50.0), bez, true, ms(90));
+        let domov = riadok_obrazu("domov", Some(&r(50.0)), &r(50.0), bez, None, true, ms(90));
         assert!(
             domov.contains("modeset=nie") && domov.contains("bez_obrazka_ms=0") && !domov.contains("tv_")
         );
@@ -773,14 +801,135 @@ mod skusky {
         s.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=ano cierna=nie – … (H378)");
         s.zapis(&format!("TV {domov}"));
         s.zapis("START_FAZA faza=domov ms=1 od_jadra_ms=2 (H373)");
-        assert_eq!(s, SuhrnObrazu { prevzati: 2, zmien_rezimu: 1, ciernych: 0 });
-        assert_eq!(s.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 (H378)");
+        assert_eq!((s.prevzati, s.zmien_rezimu, s.ciernych, s.zmien_snimky), (2, 1, 0, 0));
+        assert_eq!(
+            s.riadok(),
+            "START_OBRAZ suhrn prevzati=2 zmien_rezimu=1 ciernych=0 preblikov=1 zmien_snimky=0 (H378)"
+        );
         // doterajší štart: čierny buffer KLÍČA, čierna pri odovzdaní, čierny buffer Domova, dve zmeny režimu
         let mut d = SuhrnObrazu::default();
-        d.zapis(&riadok_obrazu("klic_kms", Some(&r(60.0)), &r(24.0), so, false, ms(1)));
+        d.zapis(&riadok_obrazu("klic_kms", Some(&r(60.0)), &r(24.0), so, None, false, ms(1)));
         d.zapis("START_OBRAZ krok=odovzdanie_domovu obraz_ostava=nie cierna=ano – x (H378)");
-        d.zapis(&riadok_obrazu("domov", Some(&r(24.0)), &r(50.0), so, false, ms(1)));
-        assert_eq!(d.riadok(), "START_OBRAZ suhrn prevzati=2 zmien_rezimu=2 ciernych=3 preblikov=5 (H378)");
+        d.zapis(&riadok_obrazu("domov", Some(&r(24.0)), &r(50.0), so, None, false, ms(1)));
+        assert_eq!(
+            d.riadok(),
+            "START_OBRAZ suhrn prevzati=2 zmien_rezimu=2 ciernych=3 preblikov=5 zmien_snimky=0 (H378)"
+        );
+    }
+
+    /// **H445:** `kreslenie=` v riadkoch `START_OBRAZ` a súhrn `zmien_snimky` – štart 25. 12. (jadro 1080p × 32 b,
+    /// KLÍČ chladne 960 × 540 × 16 b, Domov 1080p × 32 b: dve zmeny snímky – rozmazaný stredný obraz) a po oprave
+    /// (všetky tri rovnaké).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn h445_suhrn_zmien_snimky() {
+        use crate::kms::{Kreslenie, NastavenieObrazu, Rezim};
+        let r = Rezim {
+            sirka: 1920,
+            vyska: 1080,
+            obnova: 60.0,
+            takt_khz: 148_500,
+            prekladany: false,
+            preferovany: false,
+        };
+        let bez = Some(NastavenieObrazu { modeset: None, commit_us: 12_000 });
+        let ms = Duration::from_millis;
+        let plne = Kreslenie { sirka: 1920, vyska: 1080, bitov: 32 };
+        let chladne = Kreslenie { sirka: 960, vyska: 540, bitov: 16 };
+        let jadro =
+            "START_OBRAZ krok=jadro_fbdev rozmer=1920x1080 kreslenie=1920x1080x32b kreslenie_ms=226 (H378)";
+        let klic = |k| riadok_obrazu("klic_kms", Some(&r), &r, bez, Some(k), true, ms(12));
+        let domov = format!("TV {}", riadok_obrazu("domov", Some(&r), &r, bez, Some(plne), true, ms(30)));
+        assert!(klic(chladne).contains(" kreslenie=960x540x16b predkreslene=ano"), "{}", klic(chladne));
+        assert!(
+            crate::cierna_skrinka::cisti(&domov).contains("kreslenie=1920x1080x32b"),
+            "čierna skrinka: {domov}"
+        );
+        let suhrn = |k| {
+            let mut s = SuhrnObrazu::default();
+            for x in [jadro.to_string(), klic(k), domov.clone()] {
+                s.zapis(&x);
+            }
+            s
+        };
+        assert_eq!(suhrn(chladne).zmien_snimky, 2, "pred opravou: jadro → KLÍČ → Domov");
+        assert_eq!(suhrn(plne).zmien_snimky, 0, "po oprave: jedna snímka");
+        assert!(suhrn(plne).riadok().contains(" zmien_snimky=0 "));
+        assert_eq!(snimka_z_riadku("kreslenie=1920x1080x32"), None);
+        assert_eq!(snimka_z_riadku("START_OBRAZ krok=jadro_fbdev rozmer=1920x1080 kreslenie_ms=40"), None);
+    }
+
+    /// **H445 – tri snímky obrazovky štartu bod po bode.** Obraz jadra (fbdev, `Displej::ukaz` → `FormatBodu::preved`),
+    /// KLÍČ (buffer KMS pred Domovom – snímka z `kms::poradie_kreslenia`, `linux::zapis_platno`) a Domov (snímka
+    /// rozhrania `nastavenia_tv::rozhranie`, `tv_obrazovka::kresli_start_do`) pri 1920 × 1080, 1280 × 720 a 3840 × 2160
+    /// (4K: úsporné rozhranie 1920 × 1080 – zväčší ho obvod obrazu). Všetky tri musia byť rovnaké (KLÍČ a Domov bajt
+    /// po bajte, jadro v zložkách RGB – bajt priehľadnosti fbdev obvod obrazu nečíta). Pri inom počte hotových fáz sa
+    /// smie líšiť len pás priebehu – obrázok orchidey nikdy.
+    #[test]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn h445_tri_snimky_startu_bod_po_bode() {
+        use crate::chlad::Ciel;
+        use crate::kms::{Kreslenie, Rezim, XRGB8888, poradie_kreslenia};
+        use crate::obrazovka::FormatBodu;
+        use orchidea_tv::nastavenia::OstrostRozhrania;
+        // fbdev jadra 32 b (A8R8G8B8 – priehľadnosť 8 bitov)
+        let fbdev = FormatBodu { bajtov: 4, r: (16, 8), g: (8, 8), b: (0, 8), a: (24, 8) };
+        let start = (TextStartu::Startuje, 3, None::<String>);
+        for (w, h) in [(1920u16, 1080u16), (1280, 720), (3840, 2160)] {
+            let r = Rezim {
+                sirka: w,
+                vyska: h,
+                obnova: 60.0,
+                takt_khz: 148_500,
+                prekladany: false,
+                preferovany: false,
+            };
+            let domov = crate::nastavenia_tv::rozhranie(&r, OstrostRozhrania::Usporna).kreslenie;
+            assert_eq!(domov.bitov, 32);
+            assert_eq!(domov.vyska, u32::from(h).min(1080), "{w}×{h}");
+            // KLÍČ pred Domovom: snímka Domova pri každom cieli (chladný – predvolený aj v režime používateľa, ostrý,
+            // pôvodný); bez obrazovky štartu ostáva chladné kreslenie ako doteraz
+            for (ciel, ostre) in [(Ciel::Chladny, false), (Ciel::Chladny, true), (Ciel::Povodny, false)] {
+                let p = poradie_kreslenia(&r, ciel, ostre, true);
+                assert_eq!(p[0], domov, "{w}×{h} {ciel:?} ostre={ostre}");
+                assert!(p.iter().enumerate().all(|(i, k)| !p[..i].contains(k)), "bez opakovaní: {p:?}");
+            }
+            assert_eq!(poradie_kreslenia(&r, Ciel::Chladny, false, false)[0], Kreslenie::chladne(&r));
+            let (sw, sh) = (domov.sirka as usize, domov.vyska as usize);
+            let riadok = sw * 4 + 256; // rozostup riadkov KMS väčší ako šírka (zarovnanie ovládača)
+            let p = nakresli(sw, sh, start.0, None, start.1, FAZY.len(), 0);
+            let mut klic = vec![0u8; riadok * sh];
+            assert_eq!(
+                crate::linux::zapis_platno(&p, &crate::linux::format_kms(XRGB8888), &mut klic, riadok),
+                sh
+            );
+            let mut dom = vec![0u8; riadok * sh];
+            assert!(crate::tv_obrazovka::kresli_start_do(
+                &mut dom, riadok, sw as u32, sh as u32, XRGB8888, &start
+            ));
+            let prvy_rozdiel = klic.iter().zip(&dom).position(|(a, b)| a != b);
+            assert_eq!(prvy_rozdiel, None, "{w}×{h}: KLÍČ ≠ Domov");
+            let mut fb = Vec::new();
+            for y in 0..sh {
+                fbdev.preved(&p.body[y * sw..(y + 1) * sw], &mut fb);
+                for (x, (j, k)) in fb.chunks_exact(4).zip(dom[y * riadok..].chunks_exact(4)).enumerate() {
+                    assert!(j[..3] == k[..3], "{w}×{h}: jadro ≠ Domov v bode {x},{y}");
+                }
+            }
+            // obrázok sa nemení s priebehom – len pás (y = 932 pri 1080p, výška 6, so zaokrúhlením ±2 body)
+            let q = nakresli(sw, sh, start.0, None, FAZY.len() - 1, FAZY.len(), 1);
+            let j = sh as f32 / 1080.0;
+            let (od, po) = (((932.0 - 2.0) * j) as usize, ((932.0 + 6.0 + 2.0) * j).ceil() as usize + 1);
+            for (i, (a, b)) in p.body.iter().zip(&q.body).enumerate() {
+                assert!(
+                    a == b || (od..=po).contains(&(i / sw)),
+                    "{w}×{h}: mimo pásu sa zmenil bod {},{}",
+                    i % sw,
+                    i / sw
+                );
+            }
+            assert_ne!(p.body, q.body, "pás priebehu sa posunul");
+        }
     }
 
     /// H378: mená fáz štartu ostanú v čiernej skrinke (kľúč `faza=`, nie citlivé `meno=`).
