@@ -13,9 +13,12 @@
 //! Všetko deterministické (rovnaký vstup = rovnaký zvuk), bez vlákien a bez pamäte počas hrania.
 
 pub mod abc;
+pub mod akordy;
+pub mod hra;
 pub mod klavesy;
 pub mod klavir;
 pub mod ladenie;
+pub mod sprievod;
 
 /// Vzorkovacia frekvencia výstupu (ako HDMI).
 pub const FS: f64 = 48_000.0;
