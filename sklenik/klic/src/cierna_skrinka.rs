@@ -271,6 +271,23 @@ impl Skrinka {
         self.zmena = true;
     }
 
+    /// **H444 (25. 12.):** zápis na kartu zlyhal – príznaky zmeny sa vrátia (ďalší krok, Vypnúť alebo reštart to
+    /// skúsi znova; doteraz sa vynulovali **pred** zápisom a po chybe sa už nič neopakovalo, kým nepribudla nová
+    /// zmena), počítadlo dňa `zapisy_zlyhane` a riadok s dôvodom (bez ciest), aby ho prvý úspešný zápis ukázal.
+    /// Opakovanie tej istej chyby pridá riadok najviac raz za beh na druh chyby (kruh nezaplní).
+    pub fn zapis_zlyhal(&mut self, datum: &str, cas: &str, chyba: &str, naliehava_od: Option<Instant>) {
+        self.den(datum).pridaj("zapisy_zlyhane", 1);
+        let dovod = cisti(&jednoriadkovy(chyba));
+        let znacka = format!("SKRINKA_ZAPIS zlyhal chyba={dovod}");
+        if !self.riadky.iter().any(|r| r.contains(&znacka)) {
+            self.pridaj_riadok(format!("{cas} {znacka} (H444)"));
+        }
+        self.zmena = true;
+        if self.naliehava_od.is_none() {
+            self.naliehava_od = naliehava_od;
+        }
+    }
+
     /// Udalosť do počítadiel dňa `datum`.
     pub fn udalost(&mut self, u: &Udalost, datum: &str, cas: &str) {
         match u {
@@ -1319,8 +1336,8 @@ pub fn zapis_hned() {
     let _poradie =
         if drzi_kartu() { None } else { Some(ZAPIS_PORADIE.lock().unwrap_or_else(|e| e.into_inner())) };
     let (phy, linka) = phy_a_linka();
-    let (_, cas) = teraz();
-    let Some(text) = s_stavom(|s| {
+    let (datum, cas) = teraz();
+    let Some((text, naliehava_od)) = s_stavom(|s| {
         s.phy = phy;
         s.linka_mbs = linka;
         if !je_pseudonym(&s.pseudonym) {
@@ -1328,15 +1345,39 @@ pub fn zapis_hned() {
         }
         s.zmena = false;
         s.zmena_teploty = false;
-        s.naliehava_od = None;
-        s.text(&format!("{cas} UTC"))
+        (s.text(&format!("{cas} UTC")), s.naliehava_od.take())
     }) else {
         return;
     };
     ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).posledny = Some(Instant::now());
     if let Err(e) = zapis(&disk, &text) {
-        // len na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
+        // H444: príznaky zmeny späť (ďalší krok, Vypnúť či reštart skúsi znova) a dôvod do skrinky – ukáže ho prvý
+        // úspešný zápis (doteraz len konzola, ktorú pri obraze pre používateľa nik nevidí)
+        s_stavom(|s| s.zapis_zlyhal(&datum, &cas, &e.to_string(), naliehava_od));
+        // na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
         println!("KLÍČ: čierna skrinka (H357): zápis zlyhal ({e})");
+        if let Ok(mut k) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+            let _ = std::io::Write::write_all(
+                &mut k,
+                format!("<4>KLÍČ: čierna skrinka (H357, H444): zápis zlyhal ({e})\n").as_bytes(),
+            );
+        }
+        // H444: aj do záznamníka pádov (pstore prežije reštart) – po reštarte z ponuky ho ďalší štart prečíta ako
+        // „predošlý štart“ a riadok (značka `zlyhal`, bez slov „čierna skrinka“) príde do skrinky
+        if let Ok(mut p) = std::fs::OpenOptions::new().write(true).open("/dev/pmsg0") {
+            let s = std::fs::read_to_string("/proc/uptime")
+                .ok()
+                .and_then(|t| t.split_whitespace().next().and_then(|x| x.parse::<f64>().ok()))
+                .unwrap_or(0.0) as u64;
+            let r = format!(
+                "[{}:{:02}:{:02}] SKRINKA_ZAPIS zlyhal chyba={} (H444)\n",
+                s / 3600,
+                s / 60 % 60,
+                s % 60,
+                cisti(&jednoriadkovy(&e.to_string()))
+            );
+            let _ = std::io::Write::write_all(&mut p, r.as_bytes());
+        }
         // H360: chyba úložiska – kritické hlásenie (len so súhlasom, limity)
         crate::hlasenia_von::kriticka("chyba_uloziska", &format!("zápis čiernej skrinky zlyhal ({e})"));
     }
@@ -1739,6 +1780,38 @@ mod skusky {
         for po_zapise in 60..600 {
             assert_eq!(smie_zapisat(&p(s(po_zapise), s(15), false, 0)), Zapisat::Naliehavo, "{po_zapise}");
         }
+    }
+
+    /// **H444 (X96 25. 12.: v skrinke len prvých 6 s, nič z filmu ani z Vypnúť):** zlyhaný zápis vráti príznak zmeny
+    /// (krok o 10 min, Vypnúť a reštart skúsia znova – doteraz po chybe nič, kým nepribudla nová zmena), pripočíta
+    /// `zapisy_zlyhane`, nechá dôvod bez ciest a adries a opakovanú chybu nezapisuje stále dookola.
+    #[test]
+    fn h444_zlyhany_zapis_sa_zopakuje() {
+        let mut s = Skrinka::default();
+        s.pridaj_riadok("1970-01-01 00:00:06 START_OBRAZ suhrn".into());
+        let n = Instant::now();
+        // zapis_hned: príznaky preč pred zápisom
+        s.zmena = false;
+        s.naliehava_od = None;
+        let chyba = std::io::Error::from_raw_os_error(19).to_string();
+        s.zapis_zlyhal("1970-01-01", "1970-01-01 00:01:10", &chyba, Some(n));
+        assert!(s.zmena, "zlyhaný zápis musí ostať na zopakovanie");
+        assert_eq!(s.naliehava_od, Some(n), "naliehavý riadok ostáva naliehavý");
+        let pod = Podklad { zmena: s.zmena, od_posledneho: Some(ZAPIS_NAJSKOR_PO), ..Podklad::default() };
+        assert_eq!(smie_zapisat(&pod), Zapisat::Bezne, "krok o 10 min skúsi znova");
+        s.zapis_zlyhal("1970-01-01", "1970-01-01 00:11:10", &chyba, None);
+        let r: Vec<_> = s.riadky.iter().filter(|r| r.contains("SKRINKA_ZAPIS zlyhal")).collect();
+        assert_eq!(r.len(), 1, "tá istá chyba len raz: {r:?}");
+        assert!(r[0].contains("os error 19") && r[0].ends_with("(H444)"), "{r:?}");
+        assert!(s.text("x").contains("zapisy_zlyhane=2"), "{}", s.text("x"));
+        // cesta v texte chyby sa neuloží
+        s.zapis_zlyhal(
+            "1970-01-01",
+            "1970-01-01 00:12:00",
+            "otvorenie /run/sklenik/s3/ORCHIDEA zlyhalo",
+            None,
+        );
+        assert!(!s.riadky.iter().any(|r| r.contains("/run/")), "{:?}", s.riadky);
     }
 
     /// **H405:** ktoré riadky a udalosti sú naliehavé; prvý naliehavý čas ostáva do zápisu.
