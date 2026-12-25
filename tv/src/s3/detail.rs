@@ -1439,8 +1439,9 @@ impl DetailS3 {
     fn nazov_s_rokom(&self) -> String {
         let s = &self.detail.suhrn;
         match s.rok {
-            Some(r) if s.druh == DruhPolozky::Film => format!("{} ({r})", s.nazov),
-            _ => s.nazov.clone(),
+            // H411: názov, ktorý písmo zobrazí ([`super::nazov_polozky`])
+            Some(r) if s.druh == DruhPolozky::Film => format!("{} ({r})", super::nazov_polozky(s)),
+            _ => super::nazov_polozky(s).to_string(),
         }
     }
 
@@ -3019,7 +3020,8 @@ impl DetailS3 {
             if !self.detail.zanre.is_empty() {
                 c.push(self.detail.zanre.join(", "));
             }
-            if let Some(p) = s.povodny_nazov.as_deref().filter(|p| *p != s.nazov && !p.trim().is_empty()) {
+            // H411: pôvodný názov len zobraziteľný (nie „??? ??“) a iný ako názov na obrazovke
+            if let Some(p) = super::povodny_nazov_riadku(s) {
                 c.push(p.to_string());
             }
             let txt = skrat(&k, &c.join(" · "), sw, st.popis);
@@ -3343,7 +3345,8 @@ impl DetailS3 {
             dalsie.push(d.zanre.join(", "));
         }
         let s = &d.suhrn;
-        if let Some(p) = s.povodny_nazov.as_deref().filter(|p| *p != s.nazov && !p.trim().is_empty()) {
+        // H411: pôvodný názov len zobraziteľný (nie „??? ??“) a iný ako názov na obrazovke
+        if let Some(p) = super::povodny_nazov_riadku(s) {
             dalsie.push(p.to_string());
         }
         for (i, c) in dalsie.into_iter().enumerate() {

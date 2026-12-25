@@ -133,10 +133,11 @@ pub const NAJVIAC_NA_DOMOVE_TV: usize = lyra_s3::typy::NAJVIAC_V_RADE_KLICA;
 pub fn titul_domova_tv(p: &SuhrnPolozky) -> crate::udalosti::TitulDomova {
     let (nazov, podnazov) = match (p.cislo_sezony, p.cislo_dielu) {
         (Some(s), Some(d)) if p.druh == DruhPolozky::Diel => (
-            p.serial_nazov.clone().unwrap_or_else(|| p.nazov.clone()),
+            p.serial_nazov.clone().unwrap_or_else(|| super::nazov_polozky(p).to_string()),
             Some(super::kod_dielu(s, d, p.cislo_dielu_do)),
         ),
-        _ => (p.nazov.clone(), p.rok.map(|r| r.to_string())),
+        // H411: názov, ktorý písmo zobrazí (pôvodný v latinke namiesto nezobraziteľného)
+        _ => (super::nazov_polozky(p).to_string(), p.rok.map(|r| r.to_string())),
     };
     crate::udalosti::TitulDomova {
         id: p.id.clone(),
@@ -1475,14 +1476,15 @@ pub(crate) fn nazov_a_podnazov(
             let diel = super::kod_dielu(s, d, p.cislo_dielu_do);
             match &p.serial_nazov {
                 Some(serial) => {
-                    let s_nazvom = format!("{diel} · {}", p.nazov);
+                    let s_nazvom = format!("{diel} · {}", super::nazov_polozky(p));
                     let pn = if k.sirka(&s_nazvom, rez) <= w { s_nazvom } else { diel };
                     (serial.clone(), Some(pn))
                 }
-                None => (p.nazov.clone(), Some(diel)),
+                None => (super::nazov_polozky(p).to_string(), Some(diel)),
             }
         }
-        _ => (p.nazov.clone(), p.rok.map(|r| r.to_string())),
+        // H411: názov, ktorý písmo zobrazí ([`super::nazov_polozky`])
+        _ => (super::nazov_polozky(p).to_string(), p.rok.map(|r| r.to_string())),
     }
 }
 
