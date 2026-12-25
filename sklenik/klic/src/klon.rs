@@ -23,10 +23,11 @@
 //!   [`PAUZA_NAD_CIELOM`] °C nad cieľom strážcu pauza do [`POKRACUJ_NAD_CIELOM`]; kľúč teplotu nehlási – keď jeho
 //!   zápis spadne pod tretinu počiatočnej rýchlosti (typické prehriatie radiča), pauza [`PAUZA_KLUCA`] (hypotéza).
 //!
-//! **Rozloženie kópie** ([`naplanuj`]): prvé 4 MiB (zavádzač – na Odroide U-Boot od sektora 1, na RPi nič) sa
+//! **Rozloženie kópie** ([`naplanuj_pre`]): prvé 4 MiB (zavádzač – na Odroide U-Boot od sektora 1, na RPi nič) sa
 //! skopírujú bajt po bajte, kód zavádzača a podpis disku v sektore 0 tiež; oddiel 1 FAT32 od sektora 8192 vždy
 //! 4 GiB (generácia H263, `korene::oddiel::NOVA` – aj zo starej karty s 1 GiB alebo 256 MiB), oddiel 2 FAT32 od
-//! sektora 8 396 800 po koniec disku (zarovnané na 4 MiB). Oba súborové systémy sa vytvoria nanovo (vlastný FAT32 –
+//! sektora 8 396 800 po koniec disku (zarovnané na 4 MiB; **H434:** najviac 8 GiB, ak údaje nepotrebujú viac – za ním
+//! nepridelené miesto pre budúci `MEDIA`, H432). Oba súborové systémy sa vytvoria nanovo (vlastný FAT32 –
 //! `korene::oddiel`) s **rovnakou menovkou a číslom zväzku** ako originál a súbory sa skopírujú po jednom
 //! (`korene::zaloha_karty::Zvazok` → `korene::oddiel::zapis_subory`) – obsah je rovnaký ako dnes, len oddiel 2 je
 //! väčší. Každý súbor má **CRC-32** zo zdroja (počítaný pri čítaní); po zápise a vyprázdnení vyrovnávacej pamäte sa
@@ -335,8 +336,17 @@ pub struct Plan {
 }
 
 /// Plán pre cieľ so `sektorov` sektormi: oddiel 1 FAT32 od sektora 8192 vždy 4 GiB (typ ako zdroj), oddiel 2 FAT32 od
-/// 4100 MiB po koniec (zarovnané na 4 MiB, MBR najviac 2 TiB); musí mať aspoň 2 GiB.
+/// 4100 MiB po koniec (zarovnané na 4 MiB, MBR najviac 2 TiB); musí mať aspoň 2 GiB. **H434:** oddiel 2 najviac
+/// 8 GiB a za ním nepridelené miesto pre budúci `MEDIA` (`oddiel::dlzka_druheho`) – [`naplanuj_pre`] (klon ho volá
+/// s miestom na údaje zdroja; táto podoba bez údajov je pre skúšky).
+#[cfg(test)]
 pub fn naplanuj(typ1: u8, sektorov: u64) -> Result<Plan, String> {
+    naplanuj_pre(typ1, sektorov, 0)
+}
+
+/// **H434:** ako `naplanuj`, ale súbory 2. oddielu zdroja potrebujú `najmenej` sektorov
+/// (`oddiel::sektorov_pre_subory`) – oddiel 2 kópie bude aspoň taký, aj keď je to viac ako 8 GiB.
+pub fn naplanuj_pre(typ1: u8, sektorov: u64, najmenej: u64) -> Result<Plan, String> {
     let p1 = Zaznam { typ: typ1, zaciatok: PRVY_OD, dlzka: NOVA.prvy_sektorov };
     let od = u64::from(NOVA.druhy_od());
     let koniec = sektorov.min(1 << 32) / 8192 * 8192;
@@ -347,7 +357,8 @@ pub fn naplanuj(typ1: u8, sektorov: u64) -> Result<Plan, String> {
             najmensi_ciel() / MIB
         ));
     }
-    Ok(Plan { p1, p2: Zaznam { typ: 0x0C, zaciatok: od as u32, dlzka: (koniec - od) as u32 } })
+    let dlzka = oddiel::dlzka_druheho(koniec - od, najmenej);
+    Ok(Plan { p1, p2: Zaznam { typ: 0x0C, zaciatok: od as u32, dlzka: dlzka as u32 } })
 }
 
 /// Miesto, ktoré súbory zaberú na oddiele s klastrom `klaster_b`.
@@ -614,7 +625,8 @@ pub fn klonuj<Z: Read + Seek, C: Read + Write + Seek>(
     unix_s: i64,
     po_davke: &mut dyn FnMut(Faza, u64) -> io::Result<()>,
 ) -> Result<Vysledok, String> {
-    let plan = naplanuj(z.p1.typ, sektorov_ciela)?;
+    let najmenej = oddiel::sektorov_pre_subory(z.subory2.iter().map(|p| p.dlzka));
+    let plan = naplanuj_pre(z.p1.typ, sektorov_ciela, najmenej)?;
     zmesti_sa(z, &plan)?;
     let r = klonuj_podla_planu(zdroj, z, ciel, &plan, unix_s, po_davke);
     if r.is_err() {

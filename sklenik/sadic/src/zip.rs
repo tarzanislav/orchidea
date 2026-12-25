@@ -825,10 +825,20 @@ pub fn druhy_oddiel_s_hybridom<D: Read + Write + Seek>(
     use sklenik_korene::oddiel;
     let (zo_zdroja, s2) = zdroj_druheho(obraz);
     let mut na_druhom = NaDruhom::default();
+    // H434: 2. oddiel najviac 8 GiB (zvyšok kľúča nepridelený pre budúci MEDIA), ale vždy dosť na súbory zdroja,
+    // pamäť `_domov` a zálohu starej karty (H263) – rovnaký výpočet ako `zachovaj::over_miesto_karty`
+    let najmenej = oddiel::sektorov_pre_subory(
+        subory_zdroja_druheho(obraz)
+            .into_iter()
+            .map(|(_, n)| n)
+            .chain(dalsie.iter().map(|(_, b)| b.len() as u64))
+            .chain(zaloha.into_iter().flat_map(|z| z.subory.iter().map(|s| s.dlzka))),
+    );
     // H182 (H188 D3): súbory sa nezapísali celé → záznam oddielu sa do tabuľky nezapíše (kartu treba zapísať znova)
-    let vysledok = oddiel::vytvor_s(
+    let vysledok = oddiel::vytvor_najmenej(
         disk,
         sektorov,
+        najmenej,
         cislo,
         oddiel::MENOVKA_KARTY,
         &mut |d, z| {

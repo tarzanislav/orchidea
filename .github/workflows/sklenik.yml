@@ -622,6 +622,12 @@ jobs:
               cargo test --locked --release -p sklenik-korene -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|^SUBORY|test result"
             sfdisk -l "$o" | tail -3
             sfdisk -d "$o" | grep -q "start= *$p2, .*type=c" || { echo "druhý oddiel nie je od $p2"; exit 1; }
+            # H434: na karte 64 GB má 2. oddiel ORCHIDEA 8 GiB (16777216 sektorov) a za ním je nepridelené miesto pre
+            # budúci MEDIA (H432) – práve dva oddiely; malé karty celý zvyšok ako doteraz
+            [ "$(sfdisk -d "$o" | grep -c 'start=')" = 2 ] || { echo "H434: obraz nemá práve dva oddiely"; exit 1; }
+            if [ "$s" = 124735488 ]; then
+              sfdisk -d "$o" | grep -q "start= *$p2, size= *16777216, type=c" || { echo "H434: 2. oddiel nemá 8 GiB"; exit 1; }
+            fi
             l=$(sudo losetup -o $((p2 * 512)) -f --show "$o")
             sudo fsck.fat -n "$l"
             minfo -i "$o@@$((p2 * 512))" :: | grep -E 'disk label="ORCHIDEA   "'
