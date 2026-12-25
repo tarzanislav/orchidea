@@ -307,6 +307,14 @@ pub fn s_iptv(setup: &Hodnoty, iptv: &[String; 3]) -> Hodnoty {
     h
 }
 
+/// **H457 – „Bez IPTV“:** hodnoty bez polí IPTV – [`POLIA_IPTV`] aj ostatné `iptv_…` (XMLTV – adresa môže niesť
+/// prihlásenie účtu, skryté skupiny, automatika); S3 a ostatné ostanú.
+pub fn bez_iptv(h: &Hodnoty) -> Hodnoty {
+    let mut h = h.clone();
+    h.0.retain(|(k, _)| !crate::obraz_pouzivatela::je_kluc_iptv(k));
+    h
+}
+
 /// **H370 – IPTV z obrazu u používateľa:** `ponechat` = obraz má IPTV a používateľ ho v okne nezmenil → hodnoty
 /// bez polí IPTV (na kľúči ostane IPTV z obrazu – [`zapis_na_kluc`] súbor obrazu doplní); inak bez zmeny.
 pub fn iptv_z_obrazu(h: &Hodnoty, ponechat: bool) -> Hodnoty {
@@ -893,8 +901,12 @@ mod skusky {
         let h = hodnoty_obrazu_pouzivatela(&setup, "https://example.org").unwrap();
         let t = crate::nastavenie_krabicky::text_tokenov(&h).unwrap().unwrap();
         let obec = vyber_obce(OBCE, "Žilina (Žilinský kraj)").unwrap();
-        let volby =
-            op::Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
+        let volby = op::Volby {
+            hlasenia_von: true,
+            jazyk: Some("cs".into()),
+            poloha: obec.poloha(),
+            ..Default::default()
+        };
         op::uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         let z = op::nacitaj_z_obrazu(&mut f).expect("obraz u používateľa");
         (f, z)

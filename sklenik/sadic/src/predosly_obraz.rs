@@ -144,6 +144,32 @@ pub fn dopln_iptv(okno: &[String; 3], predosly: &Hodnoty) -> [String; 3] {
     std::array::from_fn(|i| if o[i].is_empty() { p[i].clone() } else { okno[i].clone() })
 }
 
+/// **H457 – IPTV hlavnej záložky na prípravu obrazu:** `bez_iptv` („Bez IPTV“ zaškrtnuté) → nič (ani z okna, ani
+/// z predošlého obrazu); inak pri predvyplnení z predošlého obrazu ([`dopln_iptv`]) doplnené prázdne polia, bez neho
+/// okno.
+pub fn iptv_na_pripravu(okno: &[String; 3], predosly: Option<&Hodnoty>, bez_iptv: bool) -> [String; 3] {
+    if bez_iptv {
+        return Default::default();
+    }
+    match predosly {
+        Some(p) => dopln_iptv(okno, p),
+        None => okno.clone(),
+    }
+}
+
+/// **H457 – hodnoty karty Setup pre „Pre používateľa“:** `setup` = polia karty Setup (aj vyplnené z PC – DPAPI),
+/// IPTV z hlavnej záložky ([`iptv_na_pripravu`], [`crate::kluc_pouzivatela::s_iptv`]); pri `bez_iptv` navyše bez
+/// všetkých polí `iptv_…` ([`crate::kluc_pouzivatela::bez_iptv`]). S3 a ostatné ostanú.
+pub fn hodnoty_pre_pouzivatela(
+    setup: &Hodnoty,
+    okno: &[String; 3],
+    predosly: Option<&Hodnoty>,
+    bez_iptv: bool,
+) -> Hodnoty {
+    let h = crate::kluc_pouzivatela::s_iptv(setup, &iptv_na_pripravu(okno, predosly, bez_iptv));
+    if bez_iptv { crate::kluc_pouzivatela::bez_iptv(&h) } else { h }
+}
+
 /// Text pre stavový riadok – len meno priečinka a súboru (`SKUSKA 20-12\sklenik-rpi-pouzivatel.img`), nikdy hodnoty.
 pub fn popis(cesta: &Path) -> String {
     let subor = cesta.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
@@ -214,6 +240,57 @@ mod skusky {
         // zoznam M3U bez používateľa a hesla
         let m3u = h(&[("iptv_adresa", "http://iptv.example/zoznam.m3u")]);
         assert_eq!(dopln_iptv(&s("", "", ""), &m3u), s("http://iptv.example/zoznam.m3u", "", ""));
+    }
+
+    /// **H457 – „Bez IPTV“:** predošlý obraz aj nastavenia z PC (DPAPI v poliach karty Setup) majú IPTV, okno tiež
+    /// (predvyplnené) – výsledné hodnoty aj text `API-TOKENY.TXT` sú bez IPTV (server, používateľ, heslo, XMLTV),
+    /// adresa S3 (Kinovňa) a ostatné tokeny ostanú. Bez voľby sa IPTV doplní ako doteraz (H447).
+    #[test]
+    fn h457_bez_iptv_nic_nedoplni() {
+        let predosly = h(&[
+            ("iptv_adresa", "http://iptv.example:8080"),
+            ("iptv_meno", "m"),
+            ("iptv_heslo", "tajne"),
+            ("s3_adresa", "http://kinovna.example:8096"),
+        ]);
+        let dpapi = h(&[
+            ("iptv_adresa", "http://iptv.example:8080"),
+            ("iptv_meno", "m"),
+            ("iptv_heslo", "tajne"),
+            ("iptv_xmltv", "http://iptv.example:8080/xmltv.php?username=m&password=tajne"),
+            ("tmdb", "token"),
+        ]);
+        let okno = s("http://iptv.example:8080", "m", "");
+        assert_eq!(iptv_na_pripravu(&okno, Some(&predosly), true), s("", "", ""));
+        assert_eq!(iptv_na_pripravu(&s("", "", ""), Some(&predosly), true), s("", "", ""));
+        assert_eq!(iptv_na_pripravu(&okno, None, true), s("", "", ""));
+        assert_eq!(iptv_na_pripravu(&okno, Some(&predosly), false)[2], "tajne", "bez voľby ako H447");
+        assert_eq!(iptv_na_pripravu(&okno, None, false), okno);
+        for (okno, pred) in
+            [(okno.clone(), Some(&predosly)), (s("", "", ""), Some(&predosly)), (okno.clone(), None)]
+        {
+            let hod = hodnoty_pre_pouzivatela(&dpapi, &okno, pred, true);
+            let obraz =
+                crate::kluc_pouzivatela::hodnoty_obrazu_pouzivatela(&hod, "http://kinovna.example:8096")
+                    .unwrap();
+            let t = crate::nastavenie_krabicky::text_tokenov(&obraz).unwrap().unwrap();
+            // riadky IPTV bez hodnoty (prázdna šablóna `iptv_adresa=`) môžu byť, hodnota nie
+            let s_hodnotou: Vec<&str> = t
+                .lines()
+                .filter(|r| !r.starts_with('#'))
+                .filter_map(|r| r.split_once('='))
+                .filter(|(k, v)| crate::obraz_pouzivatela::je_kluc_iptv(k) && !v.trim().is_empty())
+                .map(|(k, _)| k)
+                .collect();
+            assert!(s_hodnotou.is_empty(), "{s_hodnotou:?}");
+            assert!(!t.contains("tajne") && !t.contains("iptv.example"));
+            assert!(t.contains("s3_adresa=http://kinovna.example:8096"));
+            assert!(t.contains("tmdb=token"));
+        }
+        // bez voľby – IPTV z okna a heslo z predošlého obrazu (H447)
+        let hod = hodnoty_pre_pouzivatela(&dpapi, &okno, Some(&predosly), false);
+        assert_eq!(hod.hodnota("iptv_heslo"), Some("tajne"));
+        assert_eq!(hod.hodnota("iptv_adresa"), Some("http://iptv.example:8080"));
     }
 
     #[test]

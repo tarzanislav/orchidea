@@ -77,17 +77,22 @@ pub struct Volby {
     /// **H384:** pribaliť súkromné údaje z priečinka meraní (zoznamy, krajiny, šetriče – [`crate::pribalenie`]);
     /// `None` = nie (súbory z predošlej prípravy sa z 1. oddielu zmažú)
     pub pribalit: Option<PathBuf>,
+    /// **H457 – „Bez IPTV“** (vlastník 25. 12.: obraz pre inú rodinu bez jeho účtu): do `API-TOKENY.TXT` nového
+    /// obrazu nejde server, používateľ ani heslo IPTV – ani z tokenov okna, ani zo základného obrazu (obraz
+    /// u používateľa ako základ – [`text_bez_iptv`]). S3 a ostatné polia ostanú.
+    pub bez_iptv: bool,
 }
 
 impl std::fmt::Debug for Volby {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Volby(hlasenia_von {}, jazyk {:?}, obec {}, pribaliť {})",
+            "Volby(hlasenia_von {}, jazyk {:?}, obec {}, pribaliť {}, bez IPTV {})",
             self.hlasenia_von,
             self.jazyk,
             self.poloha.is_some(),
-            self.pribalit.is_some()
+            self.pribalit.is_some(),
+            self.bez_iptv
         )
     }
 }
@@ -334,6 +339,23 @@ pub fn over_miesto_kluca(koniec_prveho: u64, velkost_kluca: u64, obsah_druheho_b
     Ok(())
 }
 
+/// **H457:** je kľúč riadku `API-TOKENY.TXT` nastavenie IPTV (`iptv_adresa`, `iptv_meno`, `iptv_heslo`, aj starší
+/// `iptv_server` a pod. – všetko s predponou `iptv`)?
+pub fn je_kluc_iptv(k: &str) -> bool {
+    k.trim().trim_start_matches('\u{feff}').to_ascii_lowercase().starts_with("iptv")
+}
+
+/// **H457 – text `API-TOKENY.TXT` bez IPTV:** riadky `iptv…=` preč, ostatné (poznámky, S3, tokeny) bez zmeny.
+pub fn text_bez_iptv(t: &str) -> String {
+    t.lines()
+        .filter(|r| {
+            let r = r.trim();
+            r.starts_with('#') || !r.split_once('=').is_some_and(|(k, _)| je_kluc_iptv(k))
+        })
+        .map(|r| format!("{r}\n"))
+        .collect()
+}
+
 /// **API-TOKENY.TXT z obrazu + nové hodnoty z okna:** riadky `id=hodnota` z obrazu (len známe polia karty Setup),
 /// nad nimi vyplnené hodnoty `h`. Kamarát pri zápise kľúča zadá napr. len adresu S3 – IPTV z obrazu ostane.
 pub fn zluc_tokeny(z_obrazu: &str, h: &Hodnoty) -> Hodnoty {
@@ -561,11 +583,40 @@ pub fn uprav<F: Read + Write + Seek>(
         if hlasenia_von { "ano" } else { "nie" }
     ));
     let zaklad = zaciatok_prveho(f)?;
+    // H457: „Bez IPTV“ – riadky IPTV preč z nových tokenov; bez nových tokenov aj zo súboru základného obrazu
+    let bez_iptv_tokeny = tokeny.filter(|_| volby.bez_iptv).map(text_bez_iptv);
+    let tokeny = bez_iptv_tokeny.as_deref().or(tokeny).filter(|t| !t.trim().is_empty());
     if let Some(t) = tokeny {
         oddiel::zapis_do_korena(f, zaklad, nk::SUBOR_TOKENOV, Some(t.as_bytes()), unix_s)?;
         riadky.push(format!("{}: zapísané, skontrolované čítaním", nk::SUBOR_TOKENOV));
+    } else if volby.bez_iptv
+        && let Ok(b) = sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83)
+    {
+        let povodny = String::from_utf8_lossy(&b).into_owned();
+        let bez = text_bez_iptv(&povodny);
+        if bez != povodny {
+            let obsah = (!bez.trim().is_empty()).then_some(bez.as_bytes());
+            oddiel::zapis_do_korena(f, zaklad, nk::SUBOR_TOKENOV, obsah, unix_s)?;
+            riadky.push(format!("{}: IPTV zo základného obrazu odstránené (Bez IPTV)", nk::SUBOR_TOKENOV));
+        } else {
+            riadky.push(format!("{}: nič vyplnené – nezapísané", nk::SUBOR_TOKENOV));
+        }
     } else {
         riadky.push(format!("{}: nič vyplnené – nezapísané", nk::SUBOR_TOKENOV));
+    }
+    if volby.bez_iptv {
+        // kontrola čítaním: v API-TOKENY.TXT nového obrazu nesmie ostať IPTV
+        let ostalo = sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83).is_ok_and(|b| {
+            let t = String::from_utf8_lossy(&b);
+            text_bez_iptv(&t).lines().count() != t.lines().count()
+        });
+        if ostalo {
+            return Err("kontrola: v API-TOKENY.TXT ostalo IPTV (Bez IPTV)".into());
+        }
+        riadky.push(format!(
+            "{}: bez IPTV (server, používateľ, heslo) – skontrolované čítaním",
+            nk::SUBOR_TOKENOV
+        ));
     }
     match domov.map(|d| len_s3(&d.balik)).filter(|b| !b.prazdny()) {
         Some(b) => {
@@ -730,6 +781,57 @@ mod skusky {
         assert!(r[2].contains("nezapísané"), "{r:?}");
         // H372: bez `_domov` predvolená dlaždica S3
         assert_eq!(domov_z_obrazu(&mut g).map(|d| d.balik), Some(predvoleny_balik_s3()));
+    }
+
+    /// **H457 – „Bez IPTV“ na základnom obraze u používateľa s IPTV:** nové tokeny s IPTV aj bez nových tokenov –
+    /// v `API-TOKENY.TXT` nového obrazu nie je server, používateľ ani heslo IPTV; S3 ostane. Základ len s IPTV →
+    /// súbor sa zmaže. Bez voľby ostane IPTV ako doteraz.
+    #[test]
+    fn h457_uprav_bez_iptv() {
+        let s_iptv = "iptv_adresa=http://iptv.example:8080\niptv_meno=m\niptv_heslo=tajne\n\
+                      iptv_xmltv=http://iptv.example:8080/xmltv\ns3_adresa=http://kinovna.example:8096\n";
+        let tok = |f: &mut Cursor<Vec<u8>>| {
+            sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83).map(|b| String::from_utf8(b).unwrap()).ok()
+        };
+        let bez = Volby { bez_iptv: true, ..Default::default() };
+        // základ: obraz u používateľa s IPTV a S3
+        let zaklad = || {
+            let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
+            uprav(&mut f, Some(s_iptv), None, &Volby::default(), 1).unwrap();
+            assert!(tok(&mut f).unwrap().contains("iptv_heslo=tajne"));
+            f
+        };
+        // 1. nové tokeny s IPTV (z okna) → bez IPTV
+        let mut f = zaklad();
+        let r = uprav(&mut f, Some(s_iptv), None, &bez, 2).unwrap();
+        let t = tok(&mut f).unwrap();
+        assert!(!t.contains("iptv") && !t.contains("tajne"), "{r:?}");
+        assert!(t.contains("s3_adresa=http://kinovna.example:8096"));
+        assert!(r.iter().any(|r| r.contains("bez IPTV")) && r.iter().all(|r| !r.contains("tajne")));
+        // 2. bez nových tokenov → IPTV zo základného obrazu preč, S3 ostane
+        let mut f = zaklad();
+        uprav(&mut f, None, None, &bez, 2).unwrap();
+        let t = tok(&mut f).unwrap();
+        assert!(!t.contains("iptv") && t.contains("s3_adresa=http://kinovna.example:8096"));
+        assert_eq!(tokeny_z_obrazu(&mut f).hodnota("s3_adresa"), Some("http://kinovna.example:8096"));
+        // 3. základ len s IPTV, nové tokeny len IPTV → súbor zmazaný
+        let mut f = Cursor::new(sklenik_karta::skusobny_obraz(80));
+        uprav(&mut f, Some("iptv_adresa=http://iptv.example/z.m3u\n"), None, &Volby::default(), 1).unwrap();
+        uprav(&mut f, Some("iptv_adresa=http://iptv.example/z.m3u\n"), None, &bez, 2).unwrap();
+        assert_eq!(tok(&mut f), None);
+        assert!(nacitaj_z_obrazu(&mut f).is_some_and(|z| !z.iptv));
+        // bez voľby – IPTV ostane
+        let mut f = zaklad();
+        uprav(&mut f, None, None, &Volby::default(), 2).unwrap();
+        assert!(tok(&mut f).unwrap().contains("iptv_heslo=tajne"));
+    }
+
+    #[test]
+    fn h457_text_bez_iptv() {
+        let t = "# poznámka\r\n\u{feff}iptv_adresa=x\nIPTV_MENO=m\niptv_server=s\ns3_adresa=http://s3.example\ntmdb=t\n";
+        assert_eq!(text_bez_iptv(t), "# poznámka\ns3_adresa=http://s3.example\ntmdb=t\n");
+        assert!(je_kluc_iptv("iptv_heslo") && je_kluc_iptv(" iptv_xmltv") && !je_kluc_iptv("s3_adresa"));
+        assert_eq!(text_bez_iptv(""), "");
     }
 
     /// **H372 – predvolená dlaždica S3:** obraz u používateľa bez `_domov` vedľa Zapisovača má na 1. oddiele balík
@@ -1074,8 +1176,12 @@ mod skusky {
         )
         .unwrap();
         let t = nk::text_tokenov(&h).unwrap().unwrap();
-        let volby =
-            Volby { hlasenia_von: true, jazyk: Some("cs".into()), poloha: obec.poloha(), pribalit: None };
+        let volby = Volby {
+            hlasenia_von: true,
+            jazyk: Some("cs".into()),
+            poloha: obec.poloha(),
+            ..Default::default()
+        };
         let r = uprav(&mut f, Some(&t), None, &volby, 1_797_000_000).unwrap();
         assert!(
             r.iter().any(|r| r.contains("jazyk=cs")) && r.iter().any(|r| r.contains("POLOHA.TXT")),

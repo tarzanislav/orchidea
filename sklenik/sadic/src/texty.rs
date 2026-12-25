@@ -195,6 +195,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H370: IPTV na hlavnej záložke (to isté nastavenie ako na karte Setup) a nápoveda pod obcou
     ("okno.iptv", "IPTV – server", "IPTV – server", "IPTV server"),
     ("okno.iptv_prihlasenie", "Jméno a heslo", "Meno a heslo", "User, password"),
+    // H457: obraz pro uživatele bez IPTV (jiná rodina bez účtu vlastníka) – nic se nedoplní ani nezapíše
+    ("okno.bez_iptv", "Bez IPTV", "Bez IPTV", "Without IPTV"),
+    (
+        "okno.stav.bez_iptv",
+        "Bez IPTV: do obrazu ani na kartu nepůjde žádné IPTV (server, jméno, heslo) – ani z předchozího obrazu, ani z tohoto PC.",
+        "Bez IPTV: do obrazu ani na kartu nepôjde žiadne IPTV (server, meno, heslo) – ani z predošlého obrazu, ani z tohto PC.",
+        "Without IPTV: no IPTV (server, user, password) goes to the image or the card – neither from the previous image nor from this PC.",
+    ),
     (
         "okno.napoveda.iptv_adresa",
         "adresa serveru Xtream nebo seznamu M3U (nepovinné)",
@@ -1730,6 +1738,17 @@ mod skusky {
             for j in Jazyk::VSETKY {
                 assert!(text_s(j, k, &[("disk", "X")]).contains('X'), "{k} {j:?}: chýba disk");
             }
+        }
+    }
+
+    /// **H457:** voľba „Bez IPTV“ vo všetkých jazykoch (cs, sk „Bez IPTV“, en „Without IPTV“).
+    #[test]
+    fn h457_bez_iptv_v_katalogu() {
+        assert_eq!(text(Jazyk::Cs, "okno.bez_iptv"), "Bez IPTV");
+        assert_eq!(text(Jazyk::Sk, "okno.bez_iptv"), "Bez IPTV");
+        assert_eq!(text(Jazyk::En, "okno.bez_iptv"), "Without IPTV");
+        for j in Jazyk::VSETKY {
+            assert!(text(j, "okno.stav.bez_iptv").contains("IPTV"), "{j:?}");
         }
     }
 

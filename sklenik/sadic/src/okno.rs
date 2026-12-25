@@ -441,6 +441,9 @@ const ID_POUZIVATEL: i32 = 137;
 const ID_IPTV_ADRESA: i32 = 142;
 const ID_IPTV_MENO: i32 = 143;
 const ID_IPTV_HESLO: i32 = 144;
+/// **H457:** „Bez IPTV“ vedľa servera IPTV – polia IPTV prázdne a zablokované, nič sa nedoplní (predošlý obraz,
+/// DPAPI, obraz u používateľa) ani nezapíše (obraz pre používateľa, kľúč).
+const ID_BEZ_IPTV: i32 = 145;
 
 /// H69: záložky „Zápis karty“ | „Nastavenie krabičky (Setup)“ pod hlavičkou.
 const ID_ZALOZKY: i32 = 140;
@@ -510,6 +513,7 @@ const VSETKY: &[i32] = &[
     ID_IPTV_ADRESA,
     ID_IPTV_MENO,
     ID_IPTV_HESLO,
+    ID_BEZ_IPTV,
     ID_OBEC,
     ID_OBEC_VYBER,
     ID_JAZYK,
@@ -560,7 +564,8 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (215, 24, 306, 120, 24),
     (ID_S3, 150, 302, 426, 28),
     (217, 24, 338, 120, 24),
-    (ID_IPTV_ADRESA, 150, 334, 426, 28),
+    (ID_IPTV_ADRESA, 150, 334, 300, 28),
+    (ID_BEZ_IPTV, 458, 337, 118, 22),
     (218, 24, 370, 120, 24),
     (ID_IPTV_MENO, 150, 366, 210, 28),
     (ID_IPTV_HESLO, 366, 366, 210, 28),
@@ -836,6 +841,11 @@ struct Stav {
     /// prázdne) – okno z neho predvyplnilo server a používateľa IPTV, S3, obec a jazyk; heslo IPTV sa použije pri
     /// príprave (`iptv_s_predoslym`), do poľa nikdy
     predosly: Option<pp::Predosly>,
+    /// **H457:** „Bez IPTV“ zaškrtnuté – IPTV sa nikde nedoplní ani nezapíše
+    bez_iptv: bool,
+    /// **H457:** polia IPTV hlavnej záložky pred zaškrtnutím „Bez IPTV“ (texty, `iptv_predvyplnene`, `IPTV_ZMENENE`)
+    /// – po odškrtnutí sa vrátia. Nikdy do denníka.
+    iptv_pred_bez: Option<([String; 3], bool, bool)>,
     /// **H389:** voľby okna „Pre používateľa“ (ostanú do zatvorenia; pri výbere obrazu u používateľa z obrazu) –
     /// otázka na hlásenia chýb (predvolene áno – krabička sa raz opýta, H364), pribaliť údaje z PC (áno)
     hlasenia: bool,
@@ -1161,7 +1171,8 @@ fn nastav_obraz(s: &mut Stav, p: Option<PathBuf>) {
 fn predvypln_z_predosleho(s: &mut Stav) {
     let Some(obraz) = s.obraz.clone().filter(|_| s.z_obrazu.is_none()) else { return };
     let h = s.hwnd;
-    let iptv_prazdne = iptv_hlavnej(s).iter().all(|t| t.trim().is_empty());
+    // H457: pri „Bez IPTV“ sa IPTV z predošlého obrazu neberie (S3, obec a jazyk áno)
+    let iptv_prazdne = !s.bez_iptv && iptv_hlavnej(s).iter().all(|t| t.trim().is_empty());
     let s3_prazdne = text(prvok(h, ID_S3)).trim().is_empty();
     if !iptv_prazdne && !s3_prazdne {
         return;
@@ -1208,23 +1219,66 @@ fn riadok_predosleho(s: &Stav) -> Option<String> {
 
 /// **H447:** heslo z predošlého obrazu sa použije – IPTV predvyplnil predošlý obraz (nie obraz u používateľa).
 fn heslo_z_predosleho(s: &Stav) -> bool {
-    s.z_obrazu.is_none() && s.iptv_predvyplnene && s.predosly.as_ref().is_some_and(pp::Predosly::ma_heslo)
+    !s.bez_iptv
+        && s.z_obrazu.is_none()
+        && s.iptv_predvyplnene
+        && s.predosly.as_ref().is_some_and(pp::Predosly::ma_heslo)
 }
 
 /// **H447:** IPTV hlavnej záložky na prípravu – pri predvyplnení z predošlého obrazu doplnené aj heslo
 /// ([`pp::dopln_iptv`]; zmenené polia okna majú prednosť), inak [`iptv_pre_obraz`].
 fn iptv_s_predoslym(s: &Stav) -> [String; 3] {
-    let okno = iptv_pre_obraz(s);
-    match &s.predosly {
-        Some(p) if s.z_obrazu.is_none() && s.iptv_predvyplnene => pp::dopln_iptv(&okno, &p.tokeny),
-        _ => okno,
+    pp::iptv_na_pripravu(&iptv_pre_obraz(s), predosle_tokeny(s), s.bez_iptv)
+}
+
+/// **H447:** tokeny predošlého obrazu, keď z neho okno predvyplnilo IPTV (nový obraz z CI), inak `None`.
+fn predosle_tokeny(s: &Stav) -> Option<&nk::Hodnoty> {
+    s.predosly.as_ref().filter(|_| s.z_obrazu.is_none() && s.iptv_predvyplnene).map(|p| &p.tokeny)
+}
+
+/// **H457 – „Bez IPTV“** zaškrtnuté: texty polí IPTV sa odložia ([`Stav::iptv_pred_bez`]), polia sa vyprázdnia
+/// (zrkadlením aj na karte Setup) a zablokujú; odškrtnuté: polia sa odblokujú a vrátia. Uložené na PC (DPAPI) sa
+/// nemení – pri „Bez IPTV“ sa na PC neukladá ([`zapamataj`]).
+fn klik_bez_iptv(s: &mut Stav) {
+    let h = s.hwnd;
+    let zap = zaskrtnute(s, ID_BEZ_IPTV);
+    if zap == s.bez_iptv {
+        return;
+    }
+    let polia = [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO];
+    if zap {
+        s.iptv_pred_bez = Some((iptv_hlavnej(s), s.iptv_predvyplnene, IPTV_ZMENENE.load(Ordering::Relaxed)));
+    }
+    let (texty, predvyplnene, zmenene) =
+        if zap { (Default::default(), false, false) } else { s.iptv_pred_bez.take().unwrap_or_default() };
+    s.bez_iptv = zap;
+    PROGRAM_PISE.store(true, Ordering::Relaxed);
+    for (id, t) in polia.into_iter().zip::<[String; 3]>(texty) {
+        nastav_text(prvok(h, id), &t);
+    }
+    PROGRAM_PISE.store(false, Ordering::Relaxed);
+    s.iptv_predvyplnene = predvyplnene;
+    IPTV_ZMENENE.store(zmenene, Ordering::Relaxed);
+    for id in polia {
+        // SAFETY: naše prvky.
+        unsafe { EnableWindow(prvok(h, id), (!zap && !s.pracuje) as i32) };
+    }
+    napoveda_iptv(s);
+    if zap {
+        FARBA_STAVU.store(FARBA_BEZNA, Ordering::Relaxed);
+        nastav_text(prvok(h, ID_STAV), tx(s.jazyk, "okno.stav.bez_iptv"));
+    } else {
+        nacitaj_disky(s);
     }
 }
 
 /// **H447:** hodnoty karty Setup s IPTV z predošlého obrazu (aj heslo) pri zápise nového obrazu z CI – inak by na
 /// kľúč išiel server a používateľ bez hesla.
 fn setup_s_predoslym(s: &Stav, setup: nk::Hodnoty) -> nk::Hodnoty {
-    if s.z_obrazu.is_none() && s.iptv_predvyplnene && s.predosly.is_some() {
+    // H457: „Bez IPTV“ – na kľúč žiadne IPTV z okna, karty Setup (DPAPI) ani z predošlého obrazu
+    if s.bez_iptv {
+        kl::bez_iptv(&setup)
+    } else if s.z_obrazu.is_none() && s.iptv_predvyplnene && s.predosly.is_some() {
         kl::s_iptv(&setup, &iptv_s_predoslym(s))
     } else {
         setup
@@ -1266,7 +1320,10 @@ fn predvypln_z_obrazu(s: &mut Stav) {
         nastav_text(prvok(h, ID_S3), a);
     }
     // H377: IPTV z obrazu viditeľne – server a používateľ do polí, heslo pole prázdne (nápoveda „●●●●●● (v obraze)“)
-    if let Some([adresa, meno]) = op::iptv_do_okna(&z) {
+    // H457: pri „Bez IPTV“ nie
+    if !s.bez_iptv
+        && let Some([adresa, meno]) = op::iptv_do_okna(&z)
+    {
         nastav_text(prvok(h, ID_IPTV_ADRESA), &adresa);
         nastav_text(prvok(h, ID_IPTV_MENO), &meno);
         nastav_text(prvok(h, ID_IPTV_HESLO), "");
@@ -1366,9 +1423,12 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_HYBRID,
         ID_OBRAZY,
         ID_POUZIVATEL,
+        ID_BEZ_IPTV,
     ] {
+        // H457: pri „Bez IPTV“ ostanú polia IPTV zablokované aj po práci
+        let iptv = [ID_IPTV_ADRESA, ID_IPTV_MENO, ID_IPTV_HESLO].contains(&id);
         // SAFETY: naše prvky.
-        unsafe { EnableWindow(prvok(s.hwnd, id), (!pracuje) as i32) };
+        unsafe { EnableWindow(prvok(s.hwnd, id), (!pracuje && !(iptv && s.bez_iptv)) as i32) };
     }
     nastav_text(prvok(s.hwnd, ID_ZAPIS), if pracuje { tx(s.jazyk, "okno.zrusit") } else { text_tlacidla(s) });
 }
@@ -1523,6 +1583,7 @@ fn nastav_texty_jazyka(s: &mut Stav) {
         (216, "okno.obec"),
         (217, "okno.iptv"),
         (218, "okno.iptv_prihlasenie"),
+        (ID_BEZ_IPTV, "okno.bez_iptv"),
         (219, "okno.obec_nevyplnena"),
         (ID_VYBER, "okno.vybrat"),
         (ID_OBNOV, "okno.obnovit"),
@@ -2184,19 +2245,28 @@ static VYSLEDOK_POUZIVATELA: Mutex<Option<(bool, String, Option<PathBuf>)>> = Mu
 /// ([`okno_volieb`]) – čo pôjde do obrazu, otázka na hlásenia chýb, pribalenie údajov z PC, odkiaľ je priečinok
 /// meraní a upozornenie, že súbor s heslom IPTV je súkromný. Vo vlákne, výsledok ako WM_POUZIVATEL.
 fn klik_pouzivatel(hwnd: Hwnd) {
-    let Some((obraz, j, pracuje, setup, s3, jk, obec, (hlasenia, pribalit), (dpi, skuska))) = s_stavom(|s| {
-        (
-            s.obraz.clone(),
-            s.jazyk,
-            s.pracuje,
-            kl::s_iptv(&hodnoty_setup(s), &iptv_s_predoslym(s)),
-            text(prvok(s.hwnd, ID_S3)),
-            vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
-            obec_okna(s),
-            (s.hlasenia, s.pribalit),
-            (s.dpi, s.skuska_volby),
-        )
-    }) else {
+    let Some((obraz, j, pracuje, setup, s3, jk, obec, (hlasenia, pribalit), (dpi, skuska), bez_iptv)) =
+        s_stavom(|s| {
+            (
+                s.obraz.clone(),
+                s.jazyk,
+                s.pracuje,
+                // H457: pri „Bez IPTV“ bez IPTV (ani z karty Setup – DPAPI, ani z predošlého obrazu)
+                pp::hodnoty_pre_pouzivatela(
+                    &hodnoty_setup(s),
+                    &iptv_pre_obraz(s),
+                    predosle_tokeny(s),
+                    s.bez_iptv,
+                ),
+                text(prvok(s.hwnd, ID_S3)),
+                vyber_combo(s, ID_JAZYK).min(JAZYKY.len() - 1),
+                obec_okna(s),
+                (s.hlasenia, s.pribalit),
+                (s.dpi, s.skuska_volby),
+                s.bez_iptv,
+            )
+        })
+    else {
         return;
     };
     if pracuje {
@@ -2227,7 +2297,7 @@ fn klik_pouzivatel(hwnd: Hwnd) {
     let (merania, odkial) = crate::pribalenie::priecinok_merani_na_pc();
     let domov = merania.as_deref().and_then(crate::domov_karta::DomovZPc::z_adresara);
     let vstup = VolbyOkna {
-        text: text_volieb(j, &ciel, &h, domov.as_ref(), JAZYKY[jk].0, obec.as_ref()),
+        text: text_volieb(j, &ciel, &h, domov.as_ref(), JAZYKY[jk].0, obec.as_ref(), bez_iptv),
         merania: tx(j, odkial.kluc_textu()).into(),
         hlasenia,
         pribalit,
@@ -2256,6 +2326,8 @@ fn klik_pouzivatel(hwnd: Hwnd) {
         poloha: obec.as_ref().and_then(kl::ObecZoznamu::poloha),
         // H384: zoznamy, krajiny a šetriče z priečinka meraní (len čítanie)
         pribalit: if v.pribalit { merania } else { None },
+        // H457: IPTV ani zo základného obrazu (obraz u používateľa ako základ)
+        bez_iptv,
     };
     s_stavom(|s| {
         s.pracuje = true;
@@ -2303,13 +2375,17 @@ fn text_volieb(
     domov: Option<&crate::domov_karta::DomovZPc>,
     jazyk: &str,
     obec: Option<&kl::ObecZoznamu>,
+    bez_iptv: bool,
 ) -> String {
     let polia = nk::popis_karty(j, h);
     let s3_z_domova = domov.is_some_and(|x| !op::len_s3(&x.balik).prazdny());
     let dlazdica = tx(j, if s3_z_domova { "okno.volby.dlazdica_s3" } else { "okno.volby.dlazdica_kinovna" });
-    let iptv = kl::POLIA_IPTV.iter().any(|id| h.hodnota(id).is_some());
+    // H457: „Bez IPTV“ je voľba – bez výstrahy, že IPTV chýba; v texte povedané
+    let iptv = bez_iptv || kl::POLIA_IPTV.iter().any(|id| h.hodnota(id).is_some());
     let nic = tx(j, "okno.pouzivatel.nic");
+    let bez = if bez_iptv { format!("{}\n\n", tx(j, "okno.stav.bez_iptv")) } else { String::new() };
     kl::vystraha_chyba(j, h.hodnota("s3_adresa").is_some(), iptv)
+        + &bez
         + &txs(
             j,
             "okno.volby.text",
@@ -2717,6 +2793,10 @@ fn nacitaj_zapamatane(hwnd: Hwnd) {
             // H370: vyplnenie z PC nie je zmena IPTV v okne (obraz u používateľa si svoje IPTV nechá)
             PROGRAM_PISE.store(true, Ordering::Relaxed);
             for (i, p) in nk::POLIA.iter().enumerate() {
+                // H457: pri „Bez IPTV“ sa IPTV z PC nevyplní
+                if s.bez_iptv && op::je_kluc_iptv(p.id) {
+                    continue;
+                }
                 if let Some(v) = h.hodnota(p.id) {
                     nastav_text(prvok(s.hwnd, ID_S_POLE + i as i32), v);
                 }
@@ -2748,6 +2828,10 @@ fn nacitaj_zapamatane(hwnd: Hwnd) {
 /// zapamätané sa zmažú. Vráti riadok stavu (prázdny = nič sa nestalo); nikdy hodnoty.
 fn zapamataj(s: &Stav, aj_zabudni: bool) -> String {
     let j = s.jazyk;
+    // H457: pri „Bez IPTV“ sú polia IPTV len dočasne prázdne – uložené na PC (aj IPTV) sa nemení
+    if s.bez_iptv {
+        return String::new();
+    }
     if zaskrtnute(s, ID_S_ZAPAMATAJ) {
         match crate::nastavenia_pc::uloz(&hodnoty_setup(s)) {
             Ok(p) => txs(j, "okno.setup.zapamatane", &[("polia", &mena_poli(j, &p))]),
@@ -3862,6 +3946,9 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 (ID_HYBRID, 0) => klik_hybrid(hwnd),
                 (ID_OBRAZY, 0) => klik_obrazy(hwnd),
                 (ID_POUZIVATEL, 0) => klik_pouzivatel(hwnd),
+                (ID_BEZ_IPTV, 0) => {
+                    s_stavom(klik_bez_iptv);
+                }
                 (ID_S_ZAPAMATAJ, 0) => klik_zapamataj(hwnd),
                 // H69: karta Setup
                 (ID_S_KARTA | ID_S_SIET, 0) => {
@@ -4250,6 +4337,8 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             SendMessageW(e, EM_LIMITTEXT, if id == ID_HESLO { 63 } else { 32 }, 0);
         }
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
+        // H457: „Bez IPTV“ – predvolene nie
+        prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_BEZ_IPTV);
         // H263: záložné rozloženie 1 GiB – predvolene nie; zachovať nastavenia – predvolene áno
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_PRVY_1GIB);
         let zachovat = prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZACHOVAT);
@@ -4383,6 +4472,8 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
                 z_obrazu: None,
                 iptv_predvyplnene: false,
                 predosly: None,
+                bez_iptv: false,
+                iptv_pred_bez: None,
                 // H389: predvolené voľby „Pre používateľa“ – opýtať sa na hlásenia (áno), pribaliť údaje (áno)
                 hlasenia: true,
                 pribalit: true,
