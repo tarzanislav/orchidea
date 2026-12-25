@@ -18,6 +18,64 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("hry.pauza.text", "Opravdu skončit hru?", "Naozaj skončiť hru?", "Do you really want to end the game?"),
     ("hry.pauza.pokracovat", "Pokračovat", "Pokračovať", "Continue"),
     ("hry.pauza.skoncit", "Skončit", "Skončiť", "End game"),
+    // kvíz (spoločné kolo)
+    (
+        "hry.kviz.napoveda_uvod",
+        "OK – začít · Zpět – odejít",
+        "OK – začať · Späť – odísť",
+        "OK – start · Back – leave",
+    ),
+    (
+        "hry.kviz.napoveda_kolo",
+        "šipky nebo 1–4 – odpověď · OK – vybrat · Zpět – pauza",
+        "šípky alebo 1–4 – odpoveď · OK – vybrať · Späť – pauza",
+        "arrows or 1–4 – answer · OK – choose · Back – pause",
+    ),
+    ("hry.kviz.napoveda_vyhodnotenie", "OK – další", "OK – ďalej", "OK – next"),
+    (
+        "hry.kviz.napoveda_vysledok",
+        "OK – znovu · Zpět – odejít",
+        "OK – znova · Späť – odísť",
+        "OK – play again · Back – leave",
+    ),
+    ("hry.kviz.body", "Body: {body}", "Body: {body}", "Score: {body}"),
+    ("hry.kviz.spravne", "Správně: {n} z {spolu}", "Správne: {n} z {spolu}", "Correct: {n} of {spolu}"),
+    ("hry.kviz.pochvala3", "Výborně!", "Výborne!", "Excellent!"),
+    ("hry.kviz.pochvala2", "Velmi dobře!", "Veľmi dobre!", "Very good!"),
+    ("hry.kviz.pochvala1", "Dobře, jde ti to!", "Dobre, ide ti to!", "Good, you are getting it!"),
+    (
+        "hry.kviz.pochvala0",
+        "Dobrý začátek – zkus to znovu!",
+        "Dobrý začiatok – skús to znova!",
+        "A good start – try again!",
+    ),
+    // Rýchlopočty (H436, kap. 2.4)
+    ("hry.rychlopocty.nazov", "Rychlopočty", "Rýchlopočty", "Quick maths"),
+    (
+        "hry.rychlopocty.pravidla",
+        "Spočítej příklad a vyber správný výsledek. Odpověď vybereš šipkami a OK, nebo číslicí 1 až 4. Po každé odpovědi uvidíš, jak se to počítá.",
+        "Vypočítaj príklad a vyber správny výsledok. Odpoveď vyberieš šípkami a OK, alebo číslicou 1 až 4. Po každej odpovedi uvidíš, ako sa to počíta.",
+        "Work out the sum and choose the right result. Choose with the arrows and OK, or with the digits 1 to 4. After each answer you will see how it is worked out.",
+    ),
+    (
+        "hry.rychlopocty.poradie",
+        "Nejdřív násobení: {nasobenie}, potom sčítání: {scitanie}.",
+        "Najprv násobenie: {nasobenie}, potom sčítanie: {scitanie}.",
+        "Multiplication first: {nasobenie}, then addition: {scitanie}.",
+    ),
+    (
+        "hry.rychlopocty.zatvorky",
+        "Nejdřív závorka: {zatvorka}, potom násobení: {nasobenie}.",
+        "Najprv zátvorka: {zatvorka}, potom násobenie: {nasobenie}.",
+        "Brackets first: {zatvorka}, then multiplication: {nasobenie}.",
+    ),
+    (
+        "hry.rychlopocty.stvorec",
+        "Druhá mocnina čísla {a} = ?",
+        "Druhá mocnina čísla {a} = ?",
+        "{a} squared = ?",
+    ),
+    ("hry.rychlopocty.mocnina2", "2 na {e} = ?", "2 na {e} = ?", "2 to the power of {e} = ?"),
     // Klaviatúra (H435)
     ("hry.klaviatura.nazov", "Klaviatura", "Klaviatúra", "Piano keys"),
     (
@@ -89,6 +147,8 @@ mod skusky {
             include_str!("casovac.rs"),
             include_str!("ramec.rs"),
             include_str!("klaviatura.rs"),
+            include_str!("kviz.rs"),
+            include_str!("rychlopocty.rs"),
         ];
         for (k, ..) in KATALOG {
             assert!(zdroje.iter().any(|z| z.contains(&format!("\"{k}\""))), "kľúč {k} sa v kóde nepoužíva");

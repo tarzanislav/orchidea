@@ -13,7 +13,9 @@
 
 pub mod casovac;
 pub mod klaviatura;
+pub mod kviz;
 pub mod profil;
 pub mod ramec;
+pub mod rychlopocty;
 pub mod skore;
 pub(crate) mod texty;
