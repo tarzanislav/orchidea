@@ -18,6 +18,15 @@ Tvary:
   velky      prvý segment obrazu väčší ako 1 MiB (obraz sa ešte sťahuje, keď sa otvára zvuk)
 Každý tvar aj cez presmerovanie 302 na cestu s tokenom (ako Xtream) a zvlášť len s vydaním E-AC-3 a len AAC 48 kHz.
 
+A Fable 206 (H446, X96 25. 12.: „zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal 206“): tie
+isté filmy zo servera, ktorý na GET bez poľa Range odpovie 206 Partial Content (`film_hls --206 <režim>`): s celým
+telom (`Content-Range` od 0, bez poľa, s `/*`, s jednotkou `Bytes`), s úsekom „odinakiaľ“ a len so začiatkom tela
+(zvyšok dá až na požiadavky s Range) – zvuk musí hrať rovnako ako zo servera, ktorý odpovedá 200.
+
+Kanály AAC: vydanie fMP4 s AAC mono a 5.1, v ktorého zázname vzorky `mp4a` je pole `channelcount` prepísané na 2
+(šablóna ISO/IEC 14496-12 – tak ho píšu viaceré zapisovače; rozhoduje `AudioSpecificConfig`) – dekodér musí dať
+1 a 6 kanálov bez chyby (predtým každý paket „AAC: 1 kanálov, stopa má 2“ a film ticho).
+
 Zvuk „cs“ je AAC-LC s jadrom 24 kHz (v ADTS a v dvojbajtovej konfigurácii nerozoznateľné od HE-AAC s implicitnou
 signalizáciou – dekodér ho otvára ako HE-AAC, výstup 48 kHz); skutočný kodér HE-AAC bežná zostava FFmpeg nemá.
 
@@ -151,11 +160,38 @@ def priecinky(zdroj, kde):
     pis(os.path.join(kde, "hlavny", "master.m3u8"), t)
 
 
-def skus(meno, kde, hlavny="master.m3u8", navyse=(), kodek="AAC", dekoder="48000Hz/2k", segmenty=None):
+def kanaly_aac(kde, pocet):
+    """Film s jedným vydaním AAC 48 kHz s `pocet` kanálmi vo fMP4; `channelcount` záznamu vzorky prepísaný na 2."""
+    ffmpeg(kde, ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                 "-t", str(SEKUND), "-map", "0:v", "-map", "1:a",
+                 "-c:v", "libx264", "-preset", "veryfast", "-g", "50", "-sc_threshold", "0",
+                 "-c:a:0", "aac", "-b:a:0", str(64 * pocet) + "k", "-ac:a:0", str(pocet),
+                 "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod", "-master_pl_name", "master.m3u8",
+                 "-var_stream_map", "v:0,agroup:aud a:0,agroup:aud,language:cze,default:yes",
+                 "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "i%v.mp4",
+                 "-hls_segment_filename", "s%v_%03d.m4s", "p%v.m3u8"])
+    with open(os.path.join(kde, "i1.mp4"), "rb") as f:
+        d = bytearray(f.read())
+    # záznam vzorky zvuku (ISO/IEC 14496-12 §12.2.3): za typom 6 B vyhradených, 2 B index, 8 B vyhradených, 2 B kanály
+    o = d.find(b"mp4a") + 4 + 6 + 2 + 8
+    assert struct.unpack(">H", d[o:o + 2])[0] == pocet, "FFmpeg píše skutočný počet kanálov"
+    d[o:o + 2] = struct.pack(">H", 2)
+    with open(os.path.join(kde, "i1.mp4"), "wb") as f:
+        f.write(d)
+
+
+def skus(meno, kde, hlavny="master.m3u8", navyse=(), kodek="AAC", dekoder="48000Hz/2k", segmenty=None,
+         s_206=False):
     r = subprocess.run([PROGRAM, kde, hlavny, *navyse], capture_output=True, text=True, timeout=300)
     vysledok = next((x for x in r.stdout.split("\n") if x.startswith("VYSLEDOK ")), "")
     p = dict(x.split("=", 1) for x in vysledok.split()[1:] if "=" in x)
     zle = []
+    # A Fable 206: server naozaj odpovedal 206 na požiadavky bez Range a prehrávač to zapísal (riadok s počtami)
+    if s_206 and (int(p.get("odpovedi_206_bez_range", "0")) < 2
+                  or not any(x.startswith("HLS: zvukové vydanie 1/") and "206 aj bez Range" in x
+                             for x in r.stdout.split("\n"))):
+        zle.append("server neodpovedal 206 bez Range alebo chýba riadok záznamu")
     if p.get("otvorene") != "ano" or p.get("hra") != "ano":
         zle.append("zvuk nehrá")
     if p.get("vyber") != "vydanie" or p.get("neotvorenych") != "0":
@@ -225,6 +261,25 @@ def main():
         skus(tvar + " len E-AC-3 5.1", c(tvar + "_ec3"), kodek="E-AC-3", segmenty=seg_ec3)
     priecinky(c("ts_ec3"), c("priecinky_ec3"))
     skus("priecinky E-AC-3 (?x=…)", c("priecinky_ec3"), hlavny="hlavny/master.m3u8", kodek="E-AC-3", segmenty="ts")
+
+    # A Fable 206 (H446): server odpovedá 206 Partial Content aj na GET bez poľa Range
+    for rezim in ["cele", "bez", "hviezda", "velke", "od", "cast20000", "cast1000"]:
+        skus(f"fmp4 206 {rezim}", c("fmp4"), navyse=["--206", rezim], segmenty="fmp4", s_206=True)
+        skus(f"fmp4 206 {rezim} E-AC-3", c("fmp4_ec3"), navyse=["--206", rezim], kodek="E-AC-3", segmenty="fmp4",
+             s_206=True)
+    for tvar, seg in [("fmp4", "fmp4"), ("ts", "ts"), ("rozsahy", "ts"), ("baleny", "aac"), ("aes", "ts")]:
+        for rezim in ["cele:vsetko", "cast1500:vsetko", "od:segmenty"]:
+            # jeden súbor s úsekmi sa žiada s Range – 206 bez Range tam dostanú len zoznamy
+            if tvar == "rozsahy" and rezim.startswith("od"):
+                continue
+            skus(f"{tvar} 206 {rezim} +302", c(tvar), navyse=["--206", rezim, "--presmeruj"], segmenty=seg,
+                 s_206=True)
+
+    # kanály AAC podľa konfigurácie dekodéra, nie podľa záznamu vzorky MP4 (`channelcount` = 2)
+    for pocet in [1, 6]:
+        kanaly_aac(c(f"kanaly{pocet}"), pocet)
+        skus(f"fmp4 AAC {pocet} k. (záznam vzorky 2 k.)", c(f"kanaly{pocet}"), dekoder=f"48000Hz/{pocet}k",
+             segmenty="fmp4")
 
     print()
     if CHYBY:

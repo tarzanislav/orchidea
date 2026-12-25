@@ -23,6 +23,15 @@
 //! `UnexpectedEof`) aj do zatvorenia spojenia (HTTP/1.0 alebo 1.1 bez dĺžky; spojenie sa potom do bazéna nevráti).
 //! Či telo išlo po kúskoch, nesie [`OdpovedRozsahu::po_kuskoch`] (denník `chunked=ano`).
 //!
+//! **H446, A Fable 206 – odpoveď 206 Partial Content na zdroj HLS** ([`Stahovac::stiahni`]; X96 25. 12.: server
+//! poskytovateľa IPTV dáva segmenty zvuku fMP4 so stavom 206 aj na `GET` bez poľa `Range`). Odpoveď 206 sa opisuje
+//! sama (RFC 9110 §15.3.7: klient podľa `Content-Type` a `Content-Range` zistí, ktorý úsek dostal a či treba ďalšie
+//! požiadavky) – [`KlientHttp`] ju preto číta podľa `Content-Range` (§14.4), nie podľa toho, či `Range` poslal:
+//! celý zdroj od bajtu 0 = telo ako pri 200; **len začiatok** (`bytes 0-k/n`, k + 1 < n) = zvyšok sa dočíta ďalšími
+//! požiadavkami s `Range` ([`Docitanie`]); pole chýba = telo tak, ako prišlo; úsek, v ktorom žiadaný prvý bajt nie
+//! je, je chyba (na požiadavku bez `Range` sa prijme tak, ako prišiel – server skladá odpoveď z väčšieho súboru
+//! a hlási jeho rozsah). Počty takých odpovedí: [`pocty_206`] (riadok záznamu v [`crate::hls`]).
+//!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
 use std::io::Read;
@@ -72,7 +81,8 @@ pub struct KlientHttp {
     /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
     pub prvy_odstup: Duration,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
-    preloz: Mutex<Prekladac>,
+    /// spoločný s kópiami klienta pre dočítanie tela po častiach ([`KlientHttp::kopia`])
+    preloz: Arc<Mutex<Prekladac>>,
     /// H54: bazén trvalých spojení (predvolený spoločný bazén procesu)
     bazen: &'static Bazen,
 }
@@ -103,7 +113,9 @@ impl KlientHttp {
             opakovani: 4,
             prvy_odstup: Duration::from_millis(500),
             overenie,
-            preloz: Mutex::new(Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie))),
+            preloz: Arc::new(Mutex::new(Box::new(|m: &str| {
+                http::preloz_systemom(m).map_err(http::Chyba::Spojenie)
+            }))),
             bazen: bazen::spolocny(),
         }
     }
@@ -121,7 +133,22 @@ impl KlientHttp {
 
     /// Iný prekladač mien.
     pub fn s_prekladom(self, preloz: Prekladac) -> KlientHttp {
-        KlientHttp { preloz: Mutex::new(preloz), ..self }
+        KlientHttp { preloz: Arc::new(Mutex::new(preloz)), ..self }
+    }
+
+    /// **A Fable 206:** klient s tým istým nastavením (polia hlavičky, čakania, overenie, prekladač, bazén) pre telo,
+    /// ktoré si zvyšok zdroja dočíta samo ([`Docitanie`]).
+    fn kopia(&self) -> KlientHttp {
+        KlientHttp {
+            hlavicky: self.hlavicky.clone(),
+            cakanie: self.cakanie,
+            necinnost: self.necinnost,
+            opakovani: self.opakovani,
+            prvy_odstup: self.prvy_odstup,
+            overenie: self.overenie.clone(),
+            preloz: self.preloz.clone(),
+            bazen: self.bazen,
+        }
     }
 
     /// Požiadavka GET s poliami navyše; presmerovania sa nasledujú.
@@ -261,54 +288,354 @@ impl KlientHttp {
         let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
         // EXT-X-BYTERANGE: (dĺžka, posun) → bajty posun až posun + dĺžka − 1
         let rozsah = rozsah.filter(|(d, _)| *d > 0);
-        let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p + d - 1));
+        let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p.saturating_add(d - 1)));
         let polia: Vec<(&str, &str)> = r.as_deref().map(|r| ("Range", r)).into_iter().collect();
         let (o, kde) = self.ziadaj_s_opakovanim(&url, &polia, opakovani)?;
         let kde = (kde != url).then(|| kde.to_string());
-        match (o.hlavicka.stav, rozsah) {
-            (200, None) | (206, Some(_)) => Ok((Box::new(o.telo), kde)),
-            // H446 (skúška 25. 12., 02 X96): server IPTV dáva segmenty zvuku fMP4 so stavom 206 aj bez `Range`.
-            // Ak úsek začína od bajtu 0 (alebo `Content-Range` chýba), je to celé telo – prijať ako 200.
-            (206, None) if rozsah_od_zaciatku(o.hlavicka.pole("content-range")) => {
-                Ok((Box::new(o.telo), kde))
-            }
-            // server nečíta od pozície: preskočiť začiatok a vziať len úsek
+        let telo: Box<dyn Read + Send> = match (o.hlavicka.stav, rozsah) {
+            (200, None) => Box::new(o.telo),
+            // server nečíta od pozície: preskočiť začiatok a vziať len úsek (telo kratšie ako začiatok úseku = prázdny
+            // úsek, ako doteraz)
             (200, Some((d, p))) => {
                 let mut telo = o.telo;
                 std::io::copy(&mut (&mut telo).take(p), &mut std::io::sink())
                     .map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
-                Ok((Box::new(telo.take(d)), kde))
+                Box::new(telo.take(d))
             }
-            (s, _) if odmietnuta(s) => Err(Chyba::VstupVystup(format!(
-                "sieť: server adresu odmietol ({s}) – podpísaná adresa vypršala, treba nový plán"
-            ))),
-            (s, _) => Err(Chyba::VstupVystup(format!("sieť: server odpovedal {s}"))),
+            // H446, A Fable 206: úsek – čo nesie, povie `Content-Range` (aj keď sa `Range` nežiadal)
+            (206, _) => self.telo_206(o, &url, rozsah, opakovani)?,
+            (s, _) if odmietnuta(s) => {
+                return Err(Chyba::VstupVystup(format!(
+                    "sieť: server adresu odmietol ({s}) – podpísaná adresa vypršala, treba nový plán"
+                )));
+            }
+            (s, _) => return Err(Chyba::VstupVystup(format!("sieť: server odpovedal {s}"))),
+        };
+        Ok((telo, kde))
+    }
+
+    /// **H446, A Fable 206 – telo odpovede 206 Partial Content** na zdroj HLS (zoznam, kľúč, inicializácia, segment).
+    ///
+    /// \[F\] X96 25. 12.: `HLS: zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal 206` – server
+    /// poskytovateľa IPTV dal 206 na `GET` bez poľa `Range` a klient to bral ako chybu (film bez zvuku). RFC 9110
+    /// §15.3.7 definuje 206 len ako odpoveď na požiadavku s `Range`, ale odpoveď sa opisuje sama: klient musí podľa
+    /// `Content-Type` a `Content-Range` (§14.4) zistiť, ktorý úsek dostal a či treba ďalšie požiadavky. Podľa toho:
+    ///
+    /// - `Content-Range` chýba alebo sa nedá prečítať → telo tak, ako prišlo (pri žiadanom úseku najviac jeho dĺžka);
+    /// - úsek od žiadaného prvého bajtu (bez `Range` od 0) po koniec toho, čo treba → telo ako pri 200;
+    /// - úsek začína skôr (server `Range` rozšíril alebo poslal celý zdroj so stavom 206) → začiatok sa preskočí;
+    /// - úsek **končí skôr**, ako treba (`bytes 0-k/n`, k + 1 < n – server dáva zdroj po častiach) → [`Docitanie`]
+    ///   dočíta zvyšok ďalšími požiadavkami s `Range` (predtým sa začiatok bral ako celé telo: skrátený segment,
+    ///   poškodený zvuk);
+    /// - bez `Range` a úsek nezačína bajtom 0 → telo tak, ako prišlo (server skladá odpoveď z väčšieho súboru
+    ///   a hlási jeho rozsah; iné telo pre túto adresu nemá – bežné prehrávače ho hrajú);
+    /// - s `Range` a žiadaný prvý bajt v úseku nie je, alebo viac úsekov v jednom tele (`multipart/byteranges`,
+    ///   §14.6 – nežiadalo sa) → chyba.
+    fn telo_206(
+        &self,
+        o: bazen::Odpoved,
+        url: &Url,
+        rozsah: Option<(u64, u64)>,
+        opakovani: u32,
+    ) -> Vysledok<Box<dyn Read + Send>> {
+        let h = &o.hlavicka;
+        let viac_usekov = h.pole("content-type").is_some_and(|t| {
+            t.trim_start().get(..20).is_some_and(|z| z.eq_ignore_ascii_case("multipart/byteranges"))
+        });
+        if viac_usekov {
+            return Err(Chyba::VstupVystup(
+                "sieť: server odpovedal 206 s viacerými úsekmi v jednom tele".into(),
+            ));
+        }
+        let usek = h.pole("content-range").and_then(rozober_rozsah);
+        // čo treba: prvý bajt a bajt za posledným (`None` = po koniec zdroja)
+        let (od, po) = match rozsah {
+            Some((d, p)) => (p, Some(p.saturating_add(d))),
+            None => (0, None),
+        };
+        let bez_range = rozsah.is_none();
+        let Some(u) = usek else {
+            if bez_range {
+                zapocitaj_206(|p| p.bez_pola += 1);
+            }
+            return Ok(match rozsah {
+                Some((d, _)) => Box::new(o.telo.take(d)),
+                None => Box::new(o.telo),
+            });
+        };
+        if bez_range && u.od > 0 {
+            zapocitaj_206(|p| p.od_ineho += 1);
+            return Ok(Box::new(o.telo));
+        }
+        if u.od > od || u.po < od {
+            return Err(Chyba::VstupVystup(format!(
+                "sieť: server odpovedal 206 s iným úsekom (od {} po {} namiesto od {od})",
+                u.od, u.po
+            )));
+        }
+        // koniec toho, čo treba (bajt za posledným): žiadaný koniec, najviac koniec zdroja
+        let koniec = match (po, u.celkom) {
+            (Some(p), Some(c)) => Some(p.min(c)),
+            (Some(p), None) => Some(p),
+            (None, c) => c,
+        };
+        let koniec_casti = u.po.saturating_add(1);
+        let mut telo = o.telo;
+        let po_kuskoch = telo.ramec() == http::Ramec::Kusy;
+        if u.od < od {
+            preskoc(&mut telo, od - u.od).map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
+        }
+        match koniec {
+            Some(k) if koniec_casti < k => {
+                if bez_range {
+                    zapocitaj_206(|p| p.casti += 1);
+                }
+                Ok(Box::new(Docitanie {
+                    klient: KlientHttp { opakovani, ..self.kopia() },
+                    url: url.clone(),
+                    telo: Some(Box::new(telo)),
+                    po_kuskoch,
+                    poz: od,
+                    koniec_casti,
+                    koniec: k,
+                    celkom: u.celkom,
+                    casti: 0,
+                }))
+            }
+            _ => {
+                if bez_range {
+                    zapocitaj_206(|p| p.cele += 1);
+                }
+                Ok(match po {
+                    // žiadaný úsek: najviac jeho dĺžka (server smie poslať aj viac)
+                    Some(p) => Box::new(telo.take(p - od)),
+                    None => Box::new(telo),
+                })
+            }
         }
     }
 }
 
-/// H446: `Content-Range` (RFC 9110 §14.4) začína od bajtu 0 alebo chýba – odpoveď 206 bez požiadavky `Range`
-/// potom nesie celé telo od začiatku a dá sa čítať ako 200. Iný začiatok (napr. `bytes 500-999/1000`) nie.
-fn rozsah_od_zaciatku(pole: Option<&str>) -> bool {
-    let Some(p) = pole else { return true };
-    let p = p.trim();
-    let Some(zvysok) = p.strip_prefix("bytes").map(str::trim_start) else { return false };
-    zvysok.split('-').next().is_some_and(|z| z.trim() == "0")
+/// Preskočí `n` bajtov tela (menej = telo skončilo skôr – chyba `UnexpectedEof`).
+fn preskoc(telo: &mut dyn Read, n: u64) -> std::io::Result<()> {
+    let k = std::io::copy(&mut telo.take(n), &mut std::io::sink())?;
+    if k == n {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "telo je kratšie ako žiadaný začiatok úseku",
+        ))
+    }
 }
 
-#[cfg(test)]
-mod h446_skusky {
-    use super::rozsah_od_zaciatku;
+/// **A Fable 206:** počty odpovedí 206 na požiadavky zdrojov HLS **bez poľa `Range`** v tomto vlákne (od jeho
+/// štartu) – [`pocty_206`]. Len čísla; z rozdielu pred otvorením a po ňom píše [`crate::hls`] riadok záznamu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pocty206 {
+    /// celý zdroj (`Content-Range` od bajtu 0 po koniec, alebo celková dĺžka `*`)
+    pub cele: u64,
+    /// odpoveď bez poľa `Content-Range` (alebo s nečitateľným) – telo tak, ako prišlo
+    pub bez_pola: u64,
+    /// len začiatok zdroja – zvyšok sa dočítava ďalšími požiadavkami s `Range`
+    pub casti: u64,
+    /// úsek, ktorý nezačína bajtom 0 – telo tak, ako prišlo
+    pub od_ineho: u64,
+    /// ďalšie požiadavky s `Range` na dočítanie zvyšku (aj pri žiadanom úseku `EXT-X-BYTERANGE`)
+    pub docitani: u64,
+}
 
-    #[test]
-    fn h446_206_bez_range_od_zaciatku() {
-        assert!(rozsah_od_zaciatku(None));
-        assert!(rozsah_od_zaciatku(Some("bytes 0-1023/1024")));
-        assert!(rozsah_od_zaciatku(Some("bytes 0-1023/*")));
-        assert!(rozsah_od_zaciatku(Some(" bytes  0-9/10 ")));
-        assert!(!rozsah_od_zaciatku(Some("bytes 500-999/1000")));
-        assert!(!rozsah_od_zaciatku(Some("bytes */1000")));
-        assert!(!rozsah_od_zaciatku(Some("items 0-9/10")));
+impl Pocty206 {
+    /// Odpovedí 206 bez `Range` spolu.
+    pub fn spolu(&self) -> u64 {
+        self.cele + self.bez_pola + self.casti + self.od_ineho
+    }
+
+    /// Rozdiel od skoršieho stavu `zaciatok`.
+    pub fn od(&self, zaciatok: &Pocty206) -> Pocty206 {
+        Pocty206 {
+            cele: self.cele.saturating_sub(zaciatok.cele),
+            bez_pola: self.bez_pola.saturating_sub(zaciatok.bez_pola),
+            casti: self.casti.saturating_sub(zaciatok.casti),
+            od_ineho: self.od_ineho.saturating_sub(zaciatok.od_ineho),
+            docitani: self.docitani.saturating_sub(zaciatok.docitani),
+        }
+    }
+}
+
+thread_local! {
+    static POCTY_206: std::cell::Cell<Pocty206> = const {
+        std::cell::Cell::new(Pocty206 { cele: 0, bez_pola: 0, casti: 0, od_ineho: 0, docitani: 0 })
+    };
+}
+
+/// **A Fable 206:** počty odpovedí 206 na požiadavky bez `Range` v tomto vlákne ([`Pocty206`]).
+pub fn pocty_206() -> Pocty206 {
+    POCTY_206.with(|p| p.get())
+}
+
+fn zapocitaj_206(f: impl FnOnce(&mut Pocty206)) {
+    POCTY_206.with(|p| {
+        let mut v = p.get();
+        f(&mut v);
+        p.set(v);
+    });
+}
+
+/// **A Fable 206:** najviac ďalších požiadaviek na jeden zdroj, ktorý server dáva po častiach (segment 40 MB po
+/// 64 kB = 640) – server, ktorý dáva po pár bajtoch, sa nečíta donekonečna.
+const NAJVIAC_CASTI: u32 = 16_384;
+
+/// **A Fable 206 – telo zdroja, ktorý server dal len sčasti** (206 s `Content-Range: bytes a-k/n`, kde k + 1 je
+/// menej, ako treba – napr. server s najväčšou dĺžkou jednej odpovede). Keď časť skončí, vyžiada si ďalšiu
+/// (`Range: bytes=<poloha>-<koniec>`, RFC 9110 §14.2) z tej istej adresy, kým nemá všetko – čitateľ dostane bajty
+/// zdroja bez medzery, ako pri odpovedi 200.
+///
+/// Ďalšia odpoveď: 206 s úsekom, v ktorom poloha je (začiatok pred ňou sa preskočí; celková dĺžka sa nesmie zmeniť),
+/// 206 bez `Content-Range` (berie sa ako žiadaný úsek), 200 (server `Range` nevzal – preskočí sa, čo už prešlo), 416
+/// (za koncom zdroja – koniec). Iné je chyba. Každá požiadavka má opakovanie klienta po dočasnej chybe (H52); po Stop
+/// ([`crate::vlakno::zastavene`]) sa už nežiada. Časť kratšia, ako server ohlásil = `UnexpectedEof` (prerušené telo
+/// – segment HLS sa stiahne znova, `hls::TeloSegmentu`).
+struct Docitanie {
+    klient: KlientHttp,
+    /// adresa zdroja (pôvodná – presmerovanie sa nasleduje znova; nikdy do výpisu)
+    url: Url,
+    /// práve čítaná časť
+    telo: Option<Box<dyn Read + Send>>,
+    /// telo práve čítanej časti ide po kúskoch (RFC 9112 §7.1) – za údajmi má ešte záverečný kúsok
+    po_kuskoch: bool,
+    /// poloha ďalšieho bajtu v zdroji
+    poz: u64,
+    /// koniec práve čítanej časti (bajt za posledným)
+    koniec_casti: u64,
+    /// koniec toho, čo treba (bajt za posledným)
+    koniec: u64,
+    /// celková dĺžka zdroja z prvej odpovede (`None` = `*`)
+    celkom: Option<u64>,
+    /// ďalších požiadaviek doteraz
+    casti: u32,
+}
+
+impl std::fmt::Debug for Docitanie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Docitanie({} z {} B, ďalších požiadaviek {})", self.poz, self.koniec, self.casti)
+    }
+}
+
+/// Konečná chyba dočítania (opakovanie by dopadlo rovnako – `InvalidData` volajúci neopakuje).
+fn chyba_docitania(t: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, t)
+}
+
+impl Docitanie {
+    /// Zahodí dočítanú časť. Telo po kúskoch má za údajmi ešte záverečný kúsok – prečíta sa, aby sa spojenie vrátilo
+    /// do bazéna (telo s dĺžkou je už celé; H54: neprečítané telo spojenie zavrie).
+    fn zavri_cast(&mut self) {
+        if let Some(mut t) = self.telo.take()
+            && self.po_kuskoch
+        {
+            let _ = t.read(&mut [0u8; 1]);
+        }
+    }
+
+    /// Vyžiada ďalšiu časť od [`Docitanie::poz`].
+    fn dalsia_cast(&mut self) -> std::io::Result<()> {
+        if crate::vlakno::zastavene() {
+            return Err(chyba_docitania("sieť: prehrávanie zastavené".into()));
+        }
+        if self.casti >= NAJVIAC_CASTI {
+            return Err(chyba_docitania(format!(
+                "sieť: server dáva zdroj po častiach – viac ako {NAJVIAC_CASTI} požiadaviek"
+            )));
+        }
+        self.casti += 1;
+        zapocitaj_206(|p| p.docitani += 1);
+        let r = format!("bytes={}-{}", self.poz, self.koniec - 1);
+        let (o, _) = self
+            .klient
+            .ziadaj_s_opakovanim(&self.url, &[("Range", r.as_str())], self.klient.opakovani)
+            .map_err(|e| chyba_docitania(e.to_string()))?;
+        let usek = o.hlavicka.pole("content-range").and_then(rozober_rozsah);
+        let mut telo = o.telo;
+        self.po_kuskoch = telo.ramec() == http::Ramec::Kusy;
+        match (o.hlavicka.stav, usek) {
+            (206, Some(u)) if u.od <= self.poz && self.poz <= u.po => {
+                if matches!((self.celkom, u.celkom), (Some(a), Some(b)) if a != b) {
+                    return Err(chyba_docitania("sieť: zdroj sa na serveri zmenil (iná dĺžka)".into()));
+                }
+                preskoc(&mut telo, self.poz - u.od)?;
+                self.koniec_casti = u.po.saturating_add(1);
+            }
+            (206, Some(u)) => {
+                return Err(chyba_docitania(format!(
+                    "sieť: server odpovedal 206 s iným úsekom (od {} po {} namiesto od {})",
+                    u.od, u.po, self.poz
+                )));
+            }
+            // bez `Content-Range`: žiadaný úsek
+            (206, None) => self.koniec_casti = self.koniec,
+            // server `Range` nevzal – celý zdroj od 0: preskočiť, čo už prešlo
+            (200, _) => {
+                preskoc(&mut telo, self.poz)?;
+                self.koniec_casti = self.koniec;
+            }
+            // za koncom zdroja – nič ďalšie nie je
+            (416, _) => {
+                self.koniec = self.poz;
+                return Ok(());
+            }
+            (s, _) if odmietnuta(s) => {
+                return Err(chyba_docitania(format!("sieť: server adresu odmietol ({s})")));
+            }
+            (s, _) => return Err(chyba_docitania(format!("sieť: server odpovedal {s}"))),
+        }
+        self.telo = Some(Box::new(telo));
+        Ok(())
+    }
+}
+
+impl Read for Docitanie {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.poz >= self.koniec {
+                // hotovo – dočítaná časť vráti spojenie do bazéna
+                self.zavri_cast();
+                return Ok(0);
+            }
+            let zostava = self.koniec_casti.min(self.koniec).saturating_sub(self.poz);
+            match self.telo.as_mut() {
+                Some(t) if zostava > 0 => {
+                    let n = buf.len().min(usize::try_from(zostava).unwrap_or(usize::MAX));
+                    return match t.read(&mut buf[..n]) {
+                        Ok(0) => {
+                            self.telo = None;
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "časť tela je kratšia, ako server ohlásil",
+                            ))
+                        }
+                        Ok(k) => {
+                            self.poz += k as u64;
+                            Ok(k)
+                        }
+                        Err(e) => {
+                            if e.kind() != std::io::ErrorKind::Interrupted {
+                                self.telo = None;
+                            }
+                            Err(e)
+                        }
+                    };
+                }
+                // časť je dočítaná (jej spojenie sa vráti do bazéna) – ďalšia
+                _ => {
+                    self.zavri_cast();
+                    self.dalsia_cast()?;
+                }
+            }
+        }
     }
 }
 
