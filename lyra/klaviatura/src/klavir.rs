@@ -139,7 +139,7 @@ impl Klavir {
         let sklon = 1.6 - 0.8 * v;
         // dozvuk: basy dlhšie (c¹ ≈ 6 s), výšky kratšie
         let dozvuk = 6.0 * matematika::mocnina(2.0, -(nota as f64 - 60.0) / 18.0);
-        let hlasitost = 0.25 * v * v.sqrt();
+        let hlasitost = 0.65 * v * v.sqrt();
         let mut ciastkove = Vec::with_capacity(NAJVIAC_CIASTKOVYCH);
         let mut suma = 0.0;
         for n in 1..=NAJVIAC_CIASTKOVYCH {

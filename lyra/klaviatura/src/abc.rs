@@ -41,6 +41,8 @@ pub struct Skladba {
     pub akordy: Vec<(u32, String)>,
     /// dĺžka skladby v tikoch
     pub dlzka: u32,
+    /// časy taktových čiar (po rozvinutí opakovaní) – kontrola úplných taktov
+    pub ciary: Vec<u32>,
     /// `%%orchidea-…` doplnky: (kľúč, hodnota)
     pub doplnky: Vec<(String, String)>,
     /// prehliadnuté neznáme znaky tela (pre kontrolu v CI)
@@ -50,6 +52,23 @@ pub struct Skladba {
 impl Skladba {
     pub fn doplnok(&self, kluc: &str) -> Option<&str> {
         self.doplnky.iter().find(|(k, _)| k == kluc).map(|(_, v)| v.as_str())
+    }
+
+    /// Dĺžka taktu v tikoch.
+    pub fn dlzka_taktu(&self) -> u32 {
+        4 * TIKOV_NA_STVRTOVU * self.takt.0 / self.takt.1
+    }
+
+    /// Takty, ktoré nemajú plnú dĺžku (okrem predtaktia na začiatku a posledného taktu): (čas čiary, dĺžka).
+    pub fn neuplne_takty(&self) -> Vec<(u32, u32)> {
+        let t = self.dlzka_taktu();
+        let mut zle = Vec::new();
+        for w in self.ciary.windows(2) {
+            if w[1] - w[0] != t {
+                zle.push((w[1], w[1] - w[0]));
+            }
+        }
+        zle
     }
 
     /// Najnižšia a najvyššia nota (rozsah pre profil).
@@ -561,7 +580,11 @@ fn rozvin(prvky: &[Prvok], s: &mut Skladba) {
                 cas += t;
             }
             Prvok::Akord(a) => s.akordy.push((cas, a.clone())),
-            Prvok::Ciara => {}
+            Prvok::Ciara => {
+                if s.ciary.last() != Some(&cas) {
+                    s.ciary.push(cas);
+                }
+            }
             Prvok::ZaciatokOpakovania => {
                 zaciatok = i + 1;
                 prechod = 1;
@@ -569,6 +592,9 @@ fn rozvin(prvky: &[Prvok], s: &mut Skladba) {
             Prvok::KoniecOpakovania => {
                 if prechod == 1 {
                     prechod = 2;
+                    if s.ciary.last() != Some(&cas) {
+                        s.ciary.push(cas);
+                    }
                     i = zaciatok;
                     continue;
                 }

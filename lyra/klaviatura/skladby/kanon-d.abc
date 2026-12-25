@@ -1,0 +1,15 @@
+X:3
+T:Kánon D
+%%orchidea-povod J. Pachelbel (†1706), postup akordov a téma Kánonu D dur; vlastná úprava ORCHIDEA (variácia B je vlastná)
+%%orchidea-volne autor zomrel pred viac než 70 rokmi
+%%orchidea-profil Z S
+%%orchidea-tema klasika
+%%orchidea-cast A B
+M:4/4
+L:1/4
+Q:1/4=60
+K:D
+|: "D"f2 "A"e2 | "Bm"d2 "F#m"c2 | "G"B2 "D"A2 | "G"B2 "A"c2 :|
+"D"a f "A"g e | "Bm"f d "F#m"e c | "G"d B "D"c A | "G"B d "A"c e |
+"D"f/e/d/c/ "A"B/c/d/e/ | "Bm"f/e/d/c/ "F#m"B/A/B/c/ | "G"d/c/B/A/ "D"G/F/E/F/ | "G"G/B/d/B/ "A"A/c/e/c/ |
+"D"d4 |]

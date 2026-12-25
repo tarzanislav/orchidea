@@ -1,0 +1,14 @@
+X:2
+T:Óda na radosť
+%%orchidea-povod L. van Beethoven (†1827), téma zo 4. časti 9. symfónie; vlastná úprava ORCHIDEA (tónina C, akordy)
+%%orchidea-volne autor zomrel pred viac než 70 rokmi; bez textu
+%%orchidea-profil Z S Š
+%%orchidea-tema klasika
+M:4/4
+L:1/4
+Q:1/4=100
+K:C
+"C"E E F G | "G"G F E D | "C"C C D E | "G"E>D D2 |
+"C"E E F G | "G"G F E D | "C"C C D E | "G"D>"C"C C2 |
+"G"D D E C | "G"D E/F/ "C"E C | "G"D E/F/ E D | "C"C "D"D "G"G,2 |
+"C"E E F G | "G"G F E D | "C"C C D E | "G"D>"C"C C2 |]

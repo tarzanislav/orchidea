@@ -19,3 +19,13 @@ pub mod ladenie;
 
 /// Vzorkovacia frekvencia výstupu (ako HDMI).
 pub const FS: f64 = 48_000.0;
+
+/// Vstavané skladby (meno súboru, zápis ABC) – len voľné diela vo vlastnej úprave.
+pub const SKLADBY: &[(&str, &str)] = &[
+    ("ticha-noc", include_str!("../skladby/ticha-noc.abc")),
+    ("oda-na-radost", include_str!("../skladby/oda-na-radost.abc")),
+    ("kanon-d", include_str!("../skladby/kanon-d.abc")),
+];
+
+#[cfg(test)]
+mod skusky_skladieb;
