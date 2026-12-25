@@ -632,6 +632,14 @@
       "posudenie_charty": "obrázok (dáta), nie kód; autor súhlasí, licencia MIT dovoľuje šírenie s uvedením autora a textu licencie – oboje je v repozitári aj na karte; logo sa nemení (pravidlá brand/README.md); ORCHIDEA nie je oficiálnou súčasťou Kinovny",
       "suhlas_vlastnika": "22. 12. 2026 21:53 – výnimka pre jediný cudzí obrázok (vlastník, vlákno A)",
       "odkaz": "https://github.com/Kinovna/kinovna-sdk"
+    },
+    {
+      "meno": "Radio Browser – adresár internetových rádií (mená staníc, adresy prúdov, krajina, kodek)",
+      "trieda": "B",
+      "licencia": "voľné dielo (public domain) – dáta podľa api.radio-browser.info",
+      "kde": "lyra/radia/STANICE.TXT (štartovací zoznam rádií LÝRY), vytvára nastroje/radia_zoznam.py v CI (.github/workflows/udaje-radia.yml) z kurátorského zoznamu lyra/radia/KURATOR.TXT; každú adresu overí sonda; dátum v hlavičke súboru",
+      "ucel": "H430: záložka Rádiá v LÝRE – stanice CZ/SK najprv, potom témy; krabička adresár nevolá, žiadne počítadlo kliknutí ani hlasy (rozhodnutie vlastníka 25. 12. 2026)",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz, sonda a spracovanie vlastným nástrojom; médiá zo sankčného zoznamu EÚ (nariadenie 833/2014, príloha XV) sa skryjú"
     }
   ],
   "triedy": {

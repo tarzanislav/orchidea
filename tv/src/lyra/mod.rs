@@ -5,7 +5,8 @@
 //!   Hry pridajú samostatné úlohy, obrazovka s nimi ráta), miesta v rade nad obsahom, fotky v mriežke s náhľadmi,
 //!   ostatné v zozname;
 //! - [`fotka`] – fotka na celej obrazovke a prezentácia;
-//! - [`hudba`] – stmavená obrazovka prehrávania hudby.
+//! - [`hudba`] – stmavená obrazovka prehrávania hudby (aj rádia – H430);
+//! - [`radia`] – texty záložky Rádiá (skupiny staníc a druhý údaj riadku stanice; stanice dodáva hostiteľ – H430).
 //!
 //! Obrazovky sú čisté modely ako inde v balíku: udalosť dnu, „čo prekresliť“ a príkaz pre hostiteľa von; nič
 //! nečítajú a nemajú časovač. Súbory, náhľady, prehrávač a pamäť polohy sú u hostiteľa (KLÍČ –
@@ -14,6 +15,7 @@
 pub mod fotka;
 pub mod hudba;
 pub mod media;
+pub mod radia;
 pub(crate) mod texty;
 
 pub use fotka::{ChybaFotky, OdozvaFotky, PopisFotky, PrehliadacFotiek, PrikazFotky, UdalostFotky};

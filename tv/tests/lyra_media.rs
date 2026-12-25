@@ -703,6 +703,7 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, MojeMedia, bool, Option<&'static 
         ("hlásenie veľký", Hlasenie::Privelky, "lyra.hlasenie.velky.nadpis"),
         ("hlásenie odpojené", Hlasenie::Odpojene, "lyra.hlasenie.odpojene.nadpis"),
         ("hlásenie teplo", Hlasenie::Teplo, "lyra.hlasenie.teplo.nadpis"),
+        ("hlásenie stanica", Hlasenie::StanicaNehra, "lyra.hlasenie.stanica.nadpis"),
     ] {
         let mut s = ukazka::obrazovka(st, Zalozka::Fotky);
         s.udalost(Udalost::Hlasenie(Some(h)));

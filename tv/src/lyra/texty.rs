@@ -103,6 +103,12 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "OK – pauza · šípky – ďalšia skladba · Späť – zastaviť",
         "OK – pause · arrows – next track · Back – stop",
     ),
+    (
+        "lyra.napoveda.radio",
+        "OK – pauza · šipky nebo CH – další stanice · 1–9 – oblíbené · Nabídka – oblíbená · Zpět – zastavit",
+        "OK – pauza · šípky alebo CH – ďalšia stanica · 1–9 – obľúbené · Ponuka – obľúbená · Späť – zastaviť",
+        "OK – pause · arrows or CH – next station · 1–9 – favourites · Menu – favourite · Back – stop",
+    ),
     // poradie zameranej položky v zozname a fotky na celej obrazovke
     ("lyra.poradie", "{i} / {n}", "{i} / {n}", "{i} / {n}"),
     // fotka na celej obrazovke
@@ -128,6 +134,27 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Obraz o chvíľu zhasne, hudba hrá ďalej.",
         "The picture goes dark in a moment; the music keeps playing.",
     ),
+    // rádiá (H430): skupiny staníc ako priečinky, druhý údaj riadku stanice, obrazovka prehrávania
+    ("lyra.radia.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
+    ("lyra.radia.temy", "Témata", "Témy", "Topics"),
+    ("lyra.radia.skupina.sk", "Slovensko", "Slovensko", "Slovakia"),
+    ("lyra.radia.skupina.cz", "Česko", "Česko", "Czechia"),
+    ("lyra.radia.skupina.vazna", "Vážná hudba", "Vážna hudba", "Classical"),
+    ("lyra.radia.skupina.jazz", "Jazz", "Jazz", "Jazz"),
+    ("lyra.radia.skupina.relax", "Relaxace", "Relax", "Chill-out"),
+    ("lyra.radia.skupina.detske", "Pro děti", "Pre deti", "For children"),
+    ("lyra.radia.skupina.spravy", "Zprávy a mluvené slovo", "Správy a hovorené slovo", "News and talk"),
+    ("lyra.radia.skupina.vesmir", "Vesmír", "Vesmír", "Space"),
+    ("lyra.radia.skupina.svet", "Hudba světa", "Hudba sveta", "World music"),
+    ("lyra.radia.skupina.pop", "Pop a rock", "Pop a rock", "Pop and rock"),
+    (
+        "lyra.radia.popis",
+        "{format} · kvalita {n} z 5",
+        "{format} · kvalita {n} z 5",
+        "{format} · quality {n} of 5",
+    ),
+    ("lyra.radia.naposledy", "naposledy", "naposledy", "last played"),
+    ("lyra.radia.oblubena", "oblíbená", "obľúbená", "favourite"),
     // hlásenia (okno s tlačidlom OK) – nikdy ticho
     ("lyra.hlasenie.ok", "OK", "OK", "OK"),
     (
@@ -221,6 +248,18 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Video 4K krabičku príliš zohrievalo, preto sa zastavilo. Nechajte ju chvíľu vychladnúť – miesto, kde ste skončili, si pamätá.",
         "The 4K video was heating the box too much, so it was stopped. Let the box cool down for a while – it remembers where you stopped.",
     ),
+    (
+        "lyra.hlasenie.stanica.nadpis",
+        "Stanice teď nehraje",
+        "Stanica teraz nehrá",
+        "The station is not playing",
+    ),
+    (
+        "lyra.hlasenie.stanica.text",
+        "Stanici se nepodařilo naladit. Možná právě nevysílá nebo změnila adresu, případně nefunguje připojení k internetu. Zkuste jinou stanici.",
+        "Stanicu sa nepodarilo naladiť. Možno práve nevysiela alebo zmenila adresu, prípadne nefunguje pripojenie na internet. Skúste inú stanicu.",
+        "The station could not be tuned. It may be off the air, it may have changed its address, or the internet connection is down. Try another station.",
+    ),
 ];
 
 #[cfg(test)]
@@ -278,7 +317,12 @@ mod skusky {
     /// Každý kľúč `lyra.…` napísaný v kóde aplikácie je v katalógu a každý kľúč katalógu sa v kóde používa.
     #[test]
     fn kazdy_kluc_z_kodu_lyry_je_v_katalogu() {
-        let zdroje = [include_str!("media.rs"), include_str!("fotka.rs"), include_str!("hudba.rs")];
+        let zdroje = [
+            include_str!("media.rs"),
+            include_str!("fotka.rs"),
+            include_str!("hudba.rs"),
+            include_str!("radia.rs"),
+        ];
         let mut pouzite = std::collections::BTreeSet::new();
         for z in zdroje {
             for cast in z.split('"').skip(1).step_by(2) {
