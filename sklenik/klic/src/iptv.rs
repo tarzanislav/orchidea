@@ -43,6 +43,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use lyra_iptv::{Chyba, KlucStanice, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, ZoznamIptv, ZoznamZdrojov};
 use orchidea_tv::iptv::{ChybaZdroja, SkupinaZoznamu, StanicaZoznamu, UdajeStanic, ZadanyZdroj};
 
+pub use crate::iptv_menovka::menovka_na_tv;
 use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_slot};
 
 /// Priečinok IPTV na oddiele karty (vedľa `S3/` a `DOMOV/`).
@@ -136,7 +137,7 @@ pub fn zdroj_zo_zadania(z: &ZadanyZdroj) -> Result<(String, Zdroj), ChybaZdroja>
 }
 
 /// Server z adresy zdroja (bez schémy, prihlasovacích údajov a cesty), najviac [`NAJDLHSIA_MENOVKA`] znakov.
-fn menovka_z_adresy(z: &Zdroj) -> String {
+pub(crate) fn menovka_z_adresy(z: &Zdroj) -> String {
     let t = z.na_zobrazenie();
     let adresa = t.split_once(' ').map_or(t.as_str(), |(_, a)| a);
     let bez_schemy = adresa.split_once("://").map_or(adresa, |(_, a)| a);
@@ -1872,7 +1873,7 @@ impl VlaknoIptv {
             }
             return;
         };
-        let Some((id, zdroj)) = self.zdroj.as_ref().map(|d| (d.id.clone(), d.menovka.clone())) else {
+        let Some((id, zdroj)) = self.zdroj.as_ref().map(|d| (d.id.clone(), menovka_na_tv(d))) else {
             return;
         };
         let t0 = std::time::Instant::now();
@@ -2482,7 +2483,7 @@ impl VlaknoIptv {
             .iter()
             .map(|d| ZdrojVyberu {
                 id: d.id.clone(),
-                menovka: d.menovka.clone(),
+                menovka: menovka_na_tv(d),
                 xtream: d.zdroj.prihlasenie().is_some(),
                 aktivny: aktivny == Some(d.id.as_str()),
             })
@@ -2540,7 +2541,7 @@ impl VlaknoIptv {
             && d.id == zdroj.id
         {
             let mut u = udaje_stanic(
-                &zdroj.menovka,
+                &menovka_na_tv(&zdroj),
                 z,
                 &self.stav,
                 &self.historia,
@@ -2662,7 +2663,7 @@ impl VlaknoIptv {
                 let Some(zdroj) = self.zdroj.clone() else { return };
                 let z = ZoznamIptv { zdroj: zdroj.id.clone(), skupiny, ..ZoznamIptv::default() };
                 self.zaznam(format!("IPTV: kategórie zo siete ({}) – stanice sa sťahujú", z.skupiny.len()));
-                let mut u = udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, true);
+                let mut u = udaje_stanic(&menovka_na_tv(&zdroj), &z, &self.stav, &self.historia, true);
                 skry_skupiny(&mut u, &self.skryte_skupiny());
                 self.zoznam = Some(std::sync::Arc::new(z));
                 self.len_kategorie = true;
@@ -2682,7 +2683,7 @@ impl VlaknoIptv {
                             self.zoznam = None;
                             self.len_kategorie = false;
                             let druh = orchidea_tv::iptv::DruhChybyIptv::Zoznam;
-                            (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: zdroj.menovka });
+                            (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: menovka_na_tv(&zdroj) });
                         }
                     }
                     Ok((z, pripona)) => {
@@ -2776,7 +2777,7 @@ impl VlaknoIptv {
                             self.len_kategorie = false;
                             (self.posli)(SpravaIptv::ChybaStanic {
                                 druh: druh_chyby_iptv(&e),
-                                zdroj: zdroj.menovka,
+                                zdroj: menovka_na_tv(&zdroj),
                             });
                         } else {
                             // obrazovka ostáva so zoznamom z pamäte; znova pri ďalšom otvorení
@@ -2874,8 +2875,8 @@ impl VlaknoIptv {
         text: Option<String>,
         z_pamate: bool,
     ) {
-        let mut u =
-            udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, zdroj.zdroj.prihlasenie().is_some());
+        let vod = zdroj.zdroj.prihlasenie().is_some();
+        let mut u = udaje_stanic(&menovka_na_tv(&zdroj), &z, &self.stav, &self.historia, vod);
         skry_skupiny(&mut u, &self.skryte_skupiny());
         // H202: obľúbené filmy a seriály tohto zdroja
         u.oblubene_vod =

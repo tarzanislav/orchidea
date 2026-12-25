@@ -731,6 +731,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.zive", "Živě", "Živé", "Live"),
     ("iptv.cislo.nie_je", "Není v seznamu", "Nie je v zozname", "Not in the list"),
     // správa zdrojov IPTV
+    // H452: zdroj bez menovky – adresa servera sa na TV neukazuje
+    ("iptv.sprava.bez_mena", "Server IPTV", "Server IPTV", "IPTV server"),
     ("iptv.sprava.nadpis", "Zdroje IPTV", "Zdroje IPTV", "IPTV sources"),
     ("iptv.sprava.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U station list"),
     ("iptv.sprava.xtream", "Xtream Codes", "Xtream Codes", "Xtream Codes"),
