@@ -206,9 +206,14 @@ pub fn over_miesto_karty(
     let do_ = (velkost.min(2 << 40) / zarovnanie) * zarovnanie;
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
     let treba_b: u64 = zachovat.iter().sum::<u64>() + zdroj.iter().sum::<u64>();
-    // KORENE vytvoria 2. oddiel len s aspoň 2 GiB (`oddiel::NAJMENEJ_SEKTOROV`)
+    // KORENE vytvoria 2. oddiel len s aspoň 2 GiB (`oddiel::NAJMENEJ_SEKTOROV`); H434: najviac 8 GiB, ale aspoň
+    // na zálohu a súbory zdroja (`oddiel::dlzka_druheho` – rovnako ako `zip::druhy_oddiel_s_hybridom`)
+    let najmenej = oddiel::sektorov_pre_subory(zachovat.iter().chain(zdroj).copied());
     let f = (do_ >= od + oddiel::NAJMENEJ_SEKTOROV * oddiel::SEKTOR)
-        .then(|| oddiel::rozvrh((do_ - od) / oddiel::SEKTOR, (od / oddiel::SEKTOR) as u32).ok())
+        .then(|| {
+            let dlzka = oddiel::dlzka_druheho((do_ - od) / oddiel::SEKTOR, najmenej);
+            oddiel::rozvrh(dlzka, (od / oddiel::SEKTOR) as u32).ok()
+        })
         .flatten();
     let Some(f) = f else {
         return Err(format!(
@@ -1133,6 +1138,10 @@ mod skusky {
         );
         let e = over_miesto_karty(&[5_000_000_000], &[], 4100 << 20, 15_523_840 * 512).unwrap_err();
         assert!(preloz(Jazyk::Cs, &e).starts_with("data staré karty (5.0 GB)"), "{}", preloz(Jazyk::Cs, &e));
+        // H434: kľúč 64 GB – 2. oddiel má 8 GiB, ale pri väčšej zálohe sa zväčší (ako `zip::druhy_oddiel_s_hybridom`)
+        over_miesto_karty(&[7_000_000_000, 5_000_000_000], &[1_500_000_000], 4100 << 20, 64_000_000_000)
+            .unwrap();
+        assert!(over_miesto_karty(&[60_000_000_000], &[], 4100 << 20, 64_000_000_000).is_err());
         assert_eq!(datum_cas(1_796_000_000), "2026-11-30_01-53-20", "SEČ = UTC + 1 h");
     }
 }
