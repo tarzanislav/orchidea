@@ -1,0 +1,19 @@
+[package]
+name = "orchidea-pomocky"
+description = "Spoločné drobné pomôcky bez závislostí (H423) – kontrolný súčet CRC-32, kódovanie Base64 (RFC 4648), prepočet dátumu gregoriánskeho kalendára (dni od 1. 1. 1970)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# H423 (25. 12. 2026): najnižšia vrstva ako jadro – balík nezávisí od žiadneho iného, takže ho smie použiť
+# každý balík (vrstvy 2–4); obsahuje len neutrálne výpočty podľa noriem (strážca neutrality ho prechádza tiež)
+[package.metadata.orchidea]
+vrstva = 1
+
+[dependencies]
+
+[lints]
+workspace = true

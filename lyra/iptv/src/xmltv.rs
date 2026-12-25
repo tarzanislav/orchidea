@@ -263,7 +263,7 @@ pub fn cas_xmltv(t: &str) -> Option<i64> {
     let dni_v_mesiaci = match mesiac {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 if (rok % 4 == 0 && rok % 100 != 0) || rok % 400 == 0 => 29,
+        2 if orchidea_pomocky::datum::je_prestupny(rok) => 29,
         2 => 28,
         _ => return None,
     };

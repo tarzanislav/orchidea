@@ -24,6 +24,9 @@ jobs:
       - name: Pojmy (ORCHIDEA/terminologia.md)
         run: python3 -I nastroje/kontrola_pojmov.py
 
+      - name: Veľkosť súborov a funkcií (strážca veľkosti – nesmú rásť)
+        run: python3 -I nastroje/kontrola_velkosti.py
+
       - name: Podpis príspevkov (DCO)
         if: github.event_name == 'pull_request'
         env:

@@ -14,6 +14,7 @@ authors.workspace = true
 vrstva = 2
 
 [dependencies]
+orchidea-pomocky.workspace = true
 orchidea-media.workspace = true
 orchidea-siet.workspace = true
 

@@ -18,31 +18,9 @@ pub struct Koren {
     pub povolene_dns: Vec<String>,
 }
 
-/// Base64 (RFC 4648, 4) bez medzier; `None` pri neplatnom znaku alebo výplni.
-pub fn z_base64(t: &str) -> Option<Vec<u8>> {
-    let hodnota = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let b = t.trim_end_matches('=').as_bytes();
-    if !t.len().is_multiple_of(4) || t.len() - b.len() > 2 {
-        return None;
-    }
-    let mut v = Vec::with_capacity(b.len() * 3 / 4);
-    for kus in b.chunks(4) {
-        let mut x = 0u32;
-        for (i, &c) in kus.iter().enumerate() {
-            x |= (hodnota(c)? as u32) << (18 - 6 * i);
-        }
-        let n = kus.len() * 6 / 8;
-        v.extend_from_slice(&x.to_be_bytes()[1..1 + n]);
-    }
-    Some(v)
-}
+/// Base64 (RFC 4648, 4) bez medzier; `None` pri neplatnom znaku alebo výplni – presné čítanie zo spoločného balíka
+/// `orchidea-pomocky` (H423).
+pub use orchidea_pomocky::base64::dekoduj as z_base64;
 
 /// Rozbor zoznamu (formát pozri `nastroje/korene_mozilla.py`).
 pub fn rozober(text: &str) -> Result<Vec<Koren>, String> {

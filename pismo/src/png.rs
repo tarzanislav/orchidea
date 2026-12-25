@@ -11,34 +11,8 @@ use crate::Platno;
 
 const PODPIS: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Tabuľka CRC-32 (mnohočlen 0xEDB88320), spočítaná pri preklade.
-const CRC: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        let mut c = n as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[n] = c;
-        n += 1;
-    }
-    t
-};
-
-/// Kontrolný súčet CRC-32 (ten istý ako v PNG, ZIP a Ethernete).
-pub fn crc32(data: &[u8]) -> u32 {
-    crc32_pokracuj(0xFFFF_FFFF, data) ^ 0xFFFF_FFFF
-}
-
-fn crc32_pokracuj(mut c: u32, data: &[u8]) -> u32 {
-    for &b in data {
-        c = CRC[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
-    }
-    c
-}
+/// Kontrolný súčet CRC-32 (ten istý ako v PNG, ZIP a Ethernete) – od H423 zo spoločného balíka `orchidea-pomocky`.
+pub use orchidea_pomocky::crc32::crc32;
 
 /// Kontrolný súčet Adler-32 (koniec údajov zlib).
 pub fn adler32(data: &[u8]) -> u32 {
@@ -217,15 +191,11 @@ fn kus(von: &mut Vec<u8>, typ: &[u8; 4], data: &[u8]) {
     von.extend((data.len() as u32).to_be_bytes());
     von.extend(typ);
     von.extend(data);
-    von.extend(crc32(&crc32_pokracuj_hotove(typ, data)).to_be_bytes());
-}
-
-/// Typ a údaje kusu za sebou – z nich sa počíta CRC kusu.
-fn crc32_pokracuj_hotove(typ: &[u8; 4], data: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(4 + data.len());
-    v.extend(typ);
-    v.extend(data);
-    v
+    // CRC kusu z typu a údajov za sebou – priebežne, bez kópie údajov (H423)
+    let mut c = orchidea_pomocky::crc32::Crc32::novy();
+    c.pridaj(typ);
+    c.pridaj(data);
+    von.extend(c.hodnota().to_be_bytes());
 }
 
 /// Riadky obrázka s filtrami PNG (pred každým riadkom bajt typu filtra).

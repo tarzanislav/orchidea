@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use orchidea_media::json::Json;
+// CRC-32 (IEEE 802.3) riadku fronty zo spoločného balíka pomôcok (H423)
+use orchidea_pomocky::crc32::crc32;
 
 use crate::chyba::Chyba;
 use crate::klient::Klient;
@@ -267,18 +269,6 @@ impl SuborFronty {
         let text = b[koniec + 1..].to_vec();
         (crc32(&text) == crc).then_some((poradie, text))
     }
-}
-
-/// CRC-32 (IEEE 802.3, polynóm 0x04C11DB7 v obrátenom poradí bitov 0xEDB88320, počiatok a záver 0xFFFFFFFF).
-fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-        }
-    }
-    !c
 }
 
 fn rozober_frontu(b: &[u8]) -> io::Result<Vec<ZaznamFronty>> {
