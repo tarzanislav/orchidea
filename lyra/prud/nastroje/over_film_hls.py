@@ -21,7 +21,8 @@ Každý tvar aj cez presmerovanie 302 na cestu s tokenom (ako Xtream) a zvláš�
 A Fable 206 (H446, X96 25. 12.: „zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal 206“): tie
 isté filmy zo servera, ktorý na GET bez poľa Range odpovie 206 Partial Content (`film_hls --206 <režim>`): s celým
 telom (`Content-Range` od 0, bez poľa, s `/*`, s jednotkou `Bytes`), s úsekom „odinakiaľ“ a len so začiatkom tela
-(zvyšok dá až na požiadavky s Range) – zvuk musí hrať rovnako ako zo servera, ktorý odpovedá 200.
+(zvyšok dá až na požiadavky s Range) a H448 „virtuálny súbor“ (`bytes 0-(n−1)/(n+1000000)` aj na Range – server
+Range ignoruje) – zvuk musí hrať rovnako ako zo servera, ktorý odpovedá 200.
 
 Kanály AAC: vydanie fMP4 s AAC mono a 5.1, v ktorého zázname vzorky `mp4a` je pole `channelcount` prepísané na 2
 (šablóna ISO/IEC 14496-12 – tak ho píšu viaceré zapisovače; rozhoduje `AudioSpecificConfig`) – dekodér musí dať
@@ -263,14 +264,15 @@ def main():
     skus("priecinky E-AC-3 (?x=…)", c("priecinky_ec3"), hlavny="hlavny/master.m3u8", kodek="E-AC-3", segmenty="ts")
 
     # A Fable 206 (H446): server odpovedá 206 Partial Content aj na GET bez poľa Range
-    for rezim in ["cele", "bez", "hviezda", "velke", "od", "cast20000", "cast1000"]:
+    for rezim in ["cele", "bez", "hviezda", "velke", "od", "cast20000", "cast1000", "virtualny"]:
         skus(f"fmp4 206 {rezim}", c("fmp4"), navyse=["--206", rezim], segmenty="fmp4", s_206=True)
         skus(f"fmp4 206 {rezim} E-AC-3", c("fmp4_ec3"), navyse=["--206", rezim], kodek="E-AC-3", segmenty="fmp4",
              s_206=True)
     for tvar, seg in [("fmp4", "fmp4"), ("ts", "ts"), ("rozsahy", "ts"), ("baleny", "aac"), ("aes", "ts")]:
-        for rezim in ["cele:vsetko", "cast1500:vsetko", "od:segmenty"]:
-            # jeden súbor s úsekmi sa žiada s Range – 206 bez Range tam dostanú len zoznamy
-            if tvar == "rozsahy" and rezim.startswith("od"):
+        for rezim in ["cele:vsetko", "cast1500:vsetko", "od:segmenty", "virtualny:segmenty"]:
+            # jeden súbor s úsekmi sa žiada s Range – 206 bez Range tam dostanú len zoznamy; virtuálny súbor (H448)
+            # na Range dá vždy začiatok, súbor s úsekmi s ním hrať nemôže
+            if tvar == "rozsahy" and (rezim.startswith("od") or rezim.startswith("virtualny")):
                 continue
             skus(f"{tvar} 206 {rezim} +302", c(tvar), navyse=["--206", rezim, "--presmeruj"], segmenty=seg,
                  s_206=True)
