@@ -179,7 +179,8 @@ Krabička 02 (X96) s obrazom u používateľa si sama stiahne novú verziu zo sk
 
 1. Raz: USB kľúč krabičky 02 do počítača, v `SKLENIK.TXT` pridaj na koniec nový riadok `kanal_pouzivatel=skuska`,
    ulož, kľúč bezpečne odober a vráť do krabičky. (Kľúč musí byť obraz u používateľa – riadok `rezim=pouzivatel`.)
-2. Zapni krabičku a počkaj na Domov (asi minútu).
+2. Zapni krabičku a počkaj na Domov (asi minútu). **Ak už beží, reštartuj ju** (tlačidlo napájania → Reštartovať):
+   na GitHub sa pozrie 10 minút po štarte, inak až o deň od posledného pohľadu.
 3. Na ovládači krabičky stlač tlačidlo napájania – na obrazovke je ponuka s označeným **Vypnúť** – potvrď OK.
    Obraz zhasne (pohotovosť). Ovládača sa už nedotýkaj.
 4. **Čakaj asi 25 minút.** Krabička sa na GitHub pozrie 10 minút po zapnutí; na kľúč zapisuje až keď je obraz
