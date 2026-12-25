@@ -112,7 +112,7 @@ pub(super) fn relacia_prenosu(
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
                 o.prenes(&s.kresli(v, o.mierka));
-                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))));
+                o.zapni(matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..))));
                 continue;
             }
             KrokObrazu::Setric => {
@@ -181,7 +181,7 @@ pub(super) fn relacia_prenosu(
             }
             Ok(Vstup::Api(_)) => continue,
             Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
-            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, false, None);
                 match k.first() {
                     Some(Kluc::Domov) => {
