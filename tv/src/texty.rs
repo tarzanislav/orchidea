@@ -1954,12 +1954,24 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Modules – more apps for the box – can be added in a future version of the system.",
     ),
     ("oznam.ok", "OK", "OK", "OK"),
+    // fronta C bod 4: ukazovateľ hlasitosti (`vzhlad::hlasitost`) – stlmené
+    ("hlasitost.ticho", "ztlumeno", "stlmené", "muted"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
 pub fn text(j: Jazyk, kluc: &str) -> &'static str {
     // H424: texty aplikácie LÝRA – Moje médiá sú vo vlastnom súbore (`lyra/texty.rs`)
-    match KATALOG.iter().chain(crate::lyra::texty::KATALOG).find(|(k, ..)| *k == kluc) {
+    // fronta C bod 1: texty riadku nápovedy (`napoveda.rs`); bod 5: okno predpovede počasia (`predpoved.rs`); bod 7:
+    // časovač vypnutia (`casovac.rs`); bod 6: Čo je nové (`novinky.rs`)
+    match KATALOG
+        .iter()
+        .chain(crate::lyra::texty::KATALOG)
+        .chain(crate::napoveda::KATALOG)
+        .chain(crate::predpoved::KATALOG)
+        .chain(crate::casovac::KATALOG)
+        .chain(crate::novinky::KATALOG)
+        .find(|(k, ..)| *k == kluc)
+    {
         Some((_, cs, sk, en)) => match j {
             Jazyk::Cs => cs,
             Jazyk::Sk => sk,

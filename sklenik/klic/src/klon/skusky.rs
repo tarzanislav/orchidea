@@ -305,6 +305,19 @@ fn plan_a_najmensia_karta() {
     assert!(u64::from(velky.p2.zaciatok) + u64::from(velky.p2.dlzka) <= 1 << 32);
 }
 
+/// H434: kópia na kľúč 64 GB – oddiel 2 má 8 GiB a za ním ostane nepridelené miesto pre budúci MEDIA (H432); keď
+/// údaje 2. oddielu zdroja potrebujú viac, oddiel 2 kópie je aspoň taký; karta „8 GB“ celý zvyšok ako doteraz.
+#[test]
+fn h434_plan_s_rezervou() {
+    let p = naplanuj(0x0C, 64_000_000_000 / SEKTOR).unwrap();
+    assert_eq!(u64::from(p.p2.dlzka), oddiel::STROP_DRUHEHO);
+    let n = oddiel::sektorov_pre_subory([12 * GIB]);
+    let v = naplanuj_pre(0x0C, 64_000_000_000 / SEKTOR, n).unwrap();
+    assert!(u64::from(v.p2.dlzka) >= n && v.p2.dlzka.is_multiple_of(8192));
+    let maly = naplanuj(0x0C, 15_523_840).unwrap();
+    assert_eq!(u64::from(maly.p2.zaciatok) + u64::from(maly.p2.dlzka), 15_523_840 / 8192 * 8192);
+}
+
 /// Vymyslený strom `/sys`: disk `meno` s cestou zariadenia `cesta` (pod `sys/devices`).
 #[cfg(unix)]
 fn disk_sys(koren: &Path, meno: &str, cesta: &str, sektorov: u64, ro: bool, druh: &str, model: &str) {

@@ -18,6 +18,19 @@
 //! Oddiel sa dá prečítať aj vo Windows (FAT32). Tu je len čistá logika nad diskom `Read + Write + Seek`; ohlásenie
 //! jadru (BLKPG) robí správca systému, Windows Zapisovač.
 //!
+//! **H434 (25. 12. 2026):** druhý oddiel karty `ORCHIDEA` už nejde cez celý zvyšok – najviac [`STROP_DRUHEHO`]
+//! (8 GiB, viac len pre zachovávané údaje), za ním ostane nepridelené miesto pre budúci 3. oddiel ext4 `MEDIA`
+//! (H432 variant C). Karty s menej ako 8 GiB rezervy (napr. kľúč „16 GB“) a server zberača sa nemenia.
+//!
+//! | kľúč/karta (nominálne N × 10⁹ B) | 2. oddiel | nepridelené za ním |
+//! |---|---|---|
+//! | „8 GB“ (7,45 GiB) | 3,4 GiB (celý zvyšok, bez zmeny) | 0 |
+//! | „16 GB“ (14,9 GiB) | 10,9 GiB (celý zvyšok, bez zmeny) | 0 |
+//! | „32 GB“ (29,8 GiB) | 8 GiB (klaster 4 KiB) | 17,8 GiB |
+//! | „64 GB“ (59,6 GiB) | 8 GiB | 47,6 GiB |
+//! | „128 GB“ (119,2 GiB) | 8 GiB | 107,2 GiB |
+//! | „256 GB“ (238,4 GiB) | 8 GiB | 226,4 GiB |
+//!
 //! ## A19, H263 – generácie prvého oddielu (rozhodnutia 4. 12. a 14. 12. 2026) – [`GENERACIE`]
 //!
 //! | generácia | prvý oddiel FAT32 od 4 MiB (sektor 8192) | druhý oddiel od | karty |
@@ -55,6 +68,49 @@ pub const SEKTOR: u64 = 512;
 const ZAROVNANIE: u64 = 8192;
 /// Najmenší druhý oddiel, ktorý má zmysel (2 GiB) – na menšej karte sa nič nerobí.
 pub const NAJMENEJ_SEKTOROV: u64 = 4 * 1024 * 1024;
+
+/// **H434 (25. 12. 2026) – rezerva pre budúci 3. oddiel ext4 `MEDIA`** (H432, variant C – schválil vlastník 25. 12.
+/// 4:52; `docs/datovy-oddiel-suborovy-system.md` na vetve `a-h432-oddiel`). Druhý oddiel FAT32 karty `ORCHIDEA`
+/// (Zapisovač R274, obraz pre používateľa, KLÍČ R279) má najviac **8 GiB** (16 777 216 sektorov, násobok 4 MiB);
+/// zvyšok kľúča/karty ostane **nepridelený** – budúca aktualizácia KLÍČA tam len vytvorí ext4 `MEDIA` a nemusí
+/// zmenšovať FAT32 (najrizikovejší krok prevodu H432 9.3). Existujúce kľúče a karty sa nemenia (nič tu oddiel
+/// nezväčšuje ani nezmenšuje). Server zberača (vlastný oddiel `MERANIA`, R271) rezervu nedostane – [`s_rezervou`].
+///
+/// Prečo 8 GiB (rozbor H434, hodnoty z kódu): hybrid `HYBRID/debian13-arm64.sqfs` ≈ 1,4 GB + `data.img` 1 GiB
+/// (`hybrid.rs` `DATA_MB`) + sady jadra H262 2 × ≈ 40 MB + 64 MiB rezerva (`jadro_amlogic.rs`) + pamäť plagátov a log
+/// 5 % oddielu, aspoň 256 MiB (`plagaty.rs` H63) + pozadia ≤ 512 MiB (`setric_filmy.rs` H225) + skúšobné médiá A18
+/// ≈ 22 MB + čierna skrinka ≤ 512 KiB ≈ **3,4 GB**, a plagáty vždy nechajú voľných aspoň 10 % / 1 GiB → na Album,
+/// nastavenia a rast ostáva ≈ 3 GB. 4 GiB by nestačili ani na to pevné; filmy, hudba a fotky pôjdu na `MEDIA`.
+/// Väčšie zachovávané údaje (H263, klon H318) oddiel zväčšia podľa potreby – [`dlzka_druheho`].
+pub const STROP_DRUHEHO: u64 = 16 * 1024 * 1024;
+
+/// **H434:** za druhým oddielom sa rezerva nechá len vtedy, keď by mala aspoň 8 GiB (menší `MEDIA` nemá zmysel –
+/// film nad 4 GB by sa zmestil jeden); inak druhý oddiel dostane celý zvyšok ako doteraz. Kľúč „16 GB“ (14,4 až
+/// 14,9 GiB) tak ostáva bez zmeny (za 1. oddielom ≈ 10,3 až 10,9 GiB), kľúč „32 GB“ (≈ 29,8 GiB) dostane 8 GiB
+/// a ≈ 17,8 GiB rezervy.
+pub const NAJMENEJ_REZERVY: u64 = 16 * 1024 * 1024;
+
+/// **H434:** dĺžka druhého oddielu (sektory, násobok 4 MiB), keď je za prvým oddielom `volne` sektorov (násobok
+/// 4 MiB) a súbory, ktoré naň pôjdu hneď, potrebujú `najmenej` sektorov ([`sektorov_pre_subory`], 0 = prázdny):
+/// `max(STROP_DRUHEHO, najmenej)`, ale celý zvyšok, ak by za ním ostalo menej ako [`NAJMENEJ_REZERVY`].
+pub fn dlzka_druheho(volne: u64, najmenej: u64) -> u64 {
+    let d = STROP_DRUHEHO.max(najmenej.div_ceil(ZAROVNANIE) * ZAROVNANIE);
+    if d >= volne || volne - d < NAJMENEJ_REZERVY { volne } else { d }
+}
+
+/// **H434:** koľko sektorov druhého oddielu treba na súbory s dĺžkami `dlzky` – zhora: každý súbor po klastroch 32 KiB
+/// (najväčší klaster oddielu do 2 TiB, [`rozvrh`]), 64 MiB na priečinky a voľné miesto, 1 % na tabuľky FAT.
+pub fn sektorov_pre_subory(dlzky: impl IntoIterator<Item = u64>) -> u64 {
+    let klaster: u64 = 32 << 10;
+    let b: u64 = dlzky.into_iter().map(|d| d.div_ceil(klaster) * klaster).sum::<u64>() + (64 << 20);
+    (b + b / 100).div_ceil(SEKTOR)
+}
+
+/// **H434:** dostane druhý oddiel s menovkou `menovka` rezervu ([`STROP_DRUHEHO`])? Áno oddiel karty `ORCHIDEA`
+/// (Zapisovač, KLÍČ R279 na krabičkách), nie server zberača (`MERANIA`, R271 – merania a balíky, `MEDIA` nedostane).
+pub fn s_rezervou(menovka: &[u8; 11]) -> bool {
+    menovka == MENOVKA_KARTY
+}
 /// Menovka zväzku, ktorý si vytvorí server zberača (11 znakov, doplnené medzerami).
 pub const MENOVKA: &[u8; 11] = b"MERANIA    ";
 /// Menovka zväzku od Zapisovača (R274).
@@ -148,8 +204,19 @@ pub fn zaznamy(mbr: &[u8; 512]) -> Option<[Zaznam; 4]> {
 }
 
 /// Druhý oddiel pre disk so `sektorov` sektormi: za prvým oddielom (zarovnané na 4 MiB) až po koniec karty.
-/// Chyba = nič nerobiť (iná tabuľka, druhý oddiel už je, malá karta).
+/// Chyba = nič nerobiť (iná tabuľka, druhý oddiel už je, malá karta). S rezervou H434: [`novy_oddiel_s_rezervou`].
 pub fn novy_oddiel(mbr: &[u8; 512], sektorov: u64) -> Result<Zaznam, String> {
+    novy_oddiel_do(mbr, sektorov, None)
+}
+
+/// **H434:** ako [`novy_oddiel`], ale dĺžka podľa [`dlzka_druheho`] (najviac [`STROP_DRUHEHO`], ak súbory nepotrebujú
+/// viac – `najmenej` sektorov) a za oddielom ostane nepridelené miesto pre budúci `MEDIA`.
+pub fn novy_oddiel_s_rezervou(mbr: &[u8; 512], sektorov: u64, najmenej: u64) -> Result<Zaznam, String> {
+    novy_oddiel_do(mbr, sektorov, Some(najmenej))
+}
+
+/// Spoločné pre [`novy_oddiel`] (`rezerva = None` – celý zvyšok) a [`novy_oddiel_s_rezervou`].
+fn novy_oddiel_do(mbr: &[u8; 512], sektorov: u64, rezerva: Option<u64>) -> Result<Zaznam, String> {
     let z = zaznamy(mbr).ok_or("sektor 0 nemá tabuľku oddielov MBR")?;
     if !matches!(z[0].typ, 0x0B | 0x0C) || z[0].dlzka == 0 {
         return Err(format!("prvý oddiel nie je FAT32 (typ 0x{:02X})", z[0].typ));
@@ -167,7 +234,8 @@ pub fn novy_oddiel(mbr: &[u8; 512], sektorov: u64) -> Result<Zaznam, String> {
             (koniec.saturating_sub(zaciatok) * SEKTOR) >> 20
         ));
     }
-    Ok(Zaznam { typ: TYP_FAT32_LBA, zaciatok: zaciatok as u32, dlzka: (koniec - zaciatok) as u32 })
+    let dlzka = rezerva.map_or(koniec - zaciatok, |najmenej| dlzka_druheho(koniec - zaciatok, najmenej));
+    Ok(Zaznam { typ: TYP_FAT32_LBA, zaciatok: zaciatok as u32, dlzka: dlzka as u32 })
 }
 
 /// Sektor 0 s doplneným záznamom č. 2; všetky ostatné bajty ostávajú.
@@ -340,6 +408,9 @@ pub fn vytvor<D: Read + Write + Seek>(
 /// **H182:** keď `pred_tabulkou` vráti chybu (súbory sa nezapísali celé), záznam do tabuľky sa **nezapíše** – na
 /// karte neostane oddiel s neúplným obsahom (napr. hybrid, ktorého dlaždicu by KLÍČ ukázal); chyba povie, že
 /// kartu treba zapísať znova.
+///
+/// **H434:** oddiel karty `ORCHIDEA` ([`s_rezervou`]) má najviac [`STROP_DRUHEHO`] a za ním ostane nepridelené
+/// miesto pre budúci `MEDIA`; server zberača (`MERANIA`) dostane celý zvyšok ako doteraz.
 pub fn vytvor_s<D: Read + Write + Seek>(
     disk: &mut D,
     sektorov: u64,
@@ -348,8 +419,26 @@ pub fn vytvor_s<D: Read + Write + Seek>(
     pred_tabulkou: &mut dyn FnMut(&mut D, &Zaznam) -> Result<(), String>,
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
 ) -> Result<Zaznam, String> {
+    vytvor_najmenej(disk, sektorov, 0, cislo_zvazku, menovka, pred_tabulkou, synchronizuj)
+}
+
+/// **H434:** ako [`vytvor_s`], ale súbory, ktoré `pred_tabulkou` zapíše, potrebujú `najmenej` sektorov
+/// ([`sektorov_pre_subory`]) – oddiel s rezervou bude aspoň taký (Zapisovač so zálohou starej karty H263).
+pub fn vytvor_najmenej<D: Read + Write + Seek>(
+    disk: &mut D,
+    sektorov: u64,
+    najmenej: u64,
+    cislo_zvazku: u32,
+    menovka: &[u8; 11],
+    pred_tabulkou: &mut dyn FnMut(&mut D, &Zaznam) -> Result<(), String>,
+    synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
+) -> Result<Zaznam, String> {
     let mbr = citaj_sektor(disk, 0).map_err(|e| format!("čítanie sektora 0: {e}"))?;
-    let z = novy_oddiel(&mbr, sektorov)?;
+    let z = if s_rezervou(menovka) {
+        novy_oddiel_s_rezervou(&mbr, sektorov, najmenej)?
+    } else {
+        novy_oddiel(&mbr, sektorov)?
+    };
     let f = rozvrh(u64::from(z.dlzka), z.zaciatok)?;
     naformatuj(disk, u64::from(z.zaciatok) * SEKTOR, &f, cislo_zvazku, menovka)
         .and_then(|()| synchronizuj(disk))
@@ -1298,6 +1387,108 @@ mod tests {
         // A19 pre porovnanie: 1 GiB – 2044 sektorov FAT, 261 628 klastrov (mkfs.vfat dá 2048, karta ho číta)
         let a19 = rozvrh(u64::from(PRVY_1_GIB), PRVY_OD).unwrap();
         assert_eq!((a19.na_klaster, a19.klastrov() > 65_525), (8, true));
+    }
+
+    /// H434: rozvrh pre kľúče 8 až 256 GB (nominálne N × 10⁹ B) s 1. oddielom 4 GiB (H263): 2. oddiel najviac 8 GiB,
+    /// za ním nepridelené miesto (≥ 8 GiB) zarovnané na 4 MiB; malé kľúče bez zmeny (celý zvyšok).
+    #[test]
+    fn h434_rozvrh_8_az_256_gb() {
+        let m = mbr_karty_s(NOVA.prvy_sektorov);
+        let gib = |s: u64| s as f64 * 512.0 / f64::from(1u32 << 30);
+        let mut riadky = Vec::new();
+        for gb in [8u64, 16, 32, 64, 128, 256] {
+            let sektorov = gb * 1_000_000_000 / SEKTOR;
+            let cely = novy_oddiel(&m, sektorov).unwrap();
+            let z = novy_oddiel_s_rezervou(&m, sektorov, 0).unwrap();
+            assert_eq!(z.zaciatok, 8_396_800, "{gb} GB: začiatok sa nemení");
+            assert_eq!(z.typ, 0x0C);
+            assert_eq!(u64::from(z.dlzka) % ZAROVNANIE, 0);
+            let koniec = u64::from(z.zaciatok) + u64::from(z.dlzka);
+            let volne = u64::from(cely.zaciatok) + u64::from(cely.dlzka) - koniec;
+            assert_eq!(volne % ZAROVNANIE, 0, "{gb} GB: rezerva zarovnaná na 4 MiB");
+            if gb <= 16 {
+                assert_eq!(z, cely, "{gb} GB: bez zmeny – celý zvyšok");
+            } else {
+                assert_eq!(u64::from(z.dlzka), STROP_DRUHEHO, "{gb} GB: 8 GiB");
+                assert!(volne >= NAJMENEJ_REZERVY, "{gb} GB: rezerva aspoň 8 GiB");
+            }
+            // FAT32 sa dá rozvrhnúť: 8 GiB = 16 777 216 sektorov = klaster 4 KiB (fatgen103 – do 8 GB vrátane)
+            let f = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
+            if gb > 16 {
+                assert_eq!(f.na_klaster, 8);
+            }
+            riadky.push(format!(
+                "{gb} GB: 2. oddiel {:.1} GiB, nepridelené {:.1} GiB",
+                gib(z.dlzka.into()),
+                gib(volne)
+            ));
+        }
+        println!("{}", riadky.join("\n"));
+        // Kingston 64 GB (124 735 488 sektorov): 8 GiB + ≈ 47,4 GiB rezervy
+        let z = novy_oddiel_s_rezervou(&m, 124_735_488, 0).unwrap();
+        assert_eq!(u64::from(z.dlzka), STROP_DRUHEHO);
+        // MBR najviac 2 TiB: rezerva po hranicu MBR, nie za ňou
+        let z = novy_oddiel_s_rezervou(&m, 8 << 32, 0).unwrap();
+        assert_eq!(u64::from(z.dlzka), STROP_DRUHEHO);
+    }
+
+    /// H434: veľa zachovávaných údajov (H263) – oddiel sa zväčší podľa potreby; ak by rezerva bola < 8 GiB, celý zvyšok.
+    #[test]
+    fn h434_dlzka_podla_udajov_a_mala_rezerva() {
+        assert_eq!(dlzka_druheho(100 * 2_097_152, 0), STROP_DRUHEHO);
+        let gib: u64 = 2_097_152;
+        // 12 GiB údajov → 12 GiB + réžia, zarovnané na 4 MiB
+        let n = sektorov_pre_subory([12 << 30]);
+        let d = dlzka_druheho(100 * gib, n);
+        assert!(d >= n && d.is_multiple_of(ZAROVNANIE) && d < 13 * gib);
+        // za 2. oddielom by ostalo < 8 GiB → celý zvyšok
+        assert_eq!(dlzka_druheho(15 * gib, 0), 15 * gib);
+        assert_eq!(dlzka_druheho(16 * gib - ZAROVNANIE, 0), 16 * gib - ZAROVNANIE);
+        assert_eq!(dlzka_druheho(16 * gib, 0), STROP_DRUHEHO);
+        assert_eq!(dlzka_druheho(30 * gib, 25 * gib), 30 * gib, "údaje 25 GiB, zvyšok 5 GiB – celý");
+        // výpočet miesta zhora: súbor po klastroch 32 KiB, 64 MiB + 1 %
+        assert_eq!(sektorov_pre_subory([]), ((64u64 << 20) + (64 << 20) / 100).div_ceil(512));
+        assert_eq!(sektorov_pre_subory([1]), sektorov_pre_subory([32 << 10]));
+        // menovky: karta ORCHIDEA rezervu, server MERANIA nie
+        assert!(s_rezervou(MENOVKA_KARTY));
+        assert!(!s_rezervou(MENOVKA));
+    }
+
+    /// H434: celý postup na riedkom kľúči 64 GB – zapíše sa len FAT32 vo vnútri 2. oddielu a záznam č. 2; záznamy 3 a 4
+    /// ostanú prázdne, za 2. oddielom sa nič nezapíše (nepridelené). Server zberača (`MERANIA`) dostane celý zvyšok.
+    #[test]
+    fn h434_cely_postup_s_rezervou() {
+        let sektorov: u64 = 64_000_000_000 / SEKTOR;
+        let mut disk = Riedky::default();
+        disk.zapis(0, &mbr_karty_s(NOVA.prvy_sektorov));
+        let z = vytvor(&mut disk, sektorov, 7, MENOVKA_KARTY, &mut |_| Ok(())).unwrap();
+        assert_eq!((z.zaciatok, u64::from(z.dlzka)), (8_396_800, STROP_DRUHEHO));
+        let od = u64::from(z.zaciatok) * SEKTOR;
+        let po = od + u64::from(z.dlzka) * SEKTOR;
+        assert!(disk.zmenene_mimo(od, po).is_empty(), "nič mimo 2. oddielu (okrem sektora 0)");
+        let t = zaznamy(&disk.citaj(0, 512).try_into().unwrap()).unwrap();
+        assert_eq!(t[1], z);
+        assert_eq!((t[2], t[3]), (Zaznam::default(), Zaznam::default()), "3. a 4. záznam prázdne");
+        // zväzok vo vnútri: BPB_TotSec32 = dĺžka oddielu (nie disku)
+        let bs = disk.citaj(od, 512);
+        assert_eq!(u32::from_le_bytes([bs[32], bs[33], bs[34], bs[35]]), z.dlzka);
+        // ďalší pokus nič nerobí – 2. oddiel už je (nepridelené miesto za ním nie je „chýbajúci oddiel“)
+        assert!(
+            vytvor(&mut disk, sektorov, 8, MENOVKA_KARTY, &mut |_| Ok(())).unwrap_err().contains("už je")
+        );
+        // server zberača: celý zvyšok ako doteraz
+        let mut server = Riedky::default();
+        server.zapis(0, &mbr_karty_s(NOVA.prvy_sektorov));
+        let s = vytvor(&mut server, sektorov, 9, MENOVKA, &mut |_| Ok(())).unwrap();
+        assert_eq!(u64::from(s.zaciatok) + u64::from(s.dlzka), sektorov / ZAROVNANIE * ZAROVNANIE);
+        // so súbormi nad 8 GiB (napr. záloha starej karty) – oddiel aspoň na ne
+        let mut velky = Riedky::default();
+        velky.zapis(0, &mbr_karty_s(NOVA.prvy_sektorov));
+        let n = sektorov_pre_subory([9 << 30]);
+        let v =
+            vytvor_najmenej(&mut velky, sektorov, n, 10, MENOVKA_KARTY, &mut |_, _| Ok(()), &mut |_| Ok(()))
+                .unwrap();
+        assert!(u64::from(v.dlzka) >= n && u64::from(v.dlzka) < STROP_DRUHEHO + n);
     }
 
     #[test]

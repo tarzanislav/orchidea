@@ -1,0 +1,136 @@
+//! **Fronta C, bod 1:** náhľady obrazoviek s riadkom nápovedy (Nastavenia, Kinovňa …) – referenčný televízor,
+//! 02 X96 Max Plus (43″, bežné písmo) a najväčšie písmo. Obrázky sa do repozitára neukladajú.
+//!
+//! `cargo run --release -p orchidea-tv --example navrh_napovedy [priečinok]` (predvolený `/tmp/nahlad_napovedy`).
+
+#[path = "../../vzhlad/examples/navrh/obrazky.rs"]
+#[allow(dead_code)]
+mod obrazky;
+#[path = "navrh_domova/ukazka.rs"]
+mod ukazka;
+
+use orchidea_pismo::Platno;
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::nastavenia::{
+    DruhVystupu, NastaveniaSystemu, RiadokSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku,
+};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::NOC;
+use std::path::Path;
+
+fn uloz(p: &Platno, priecinok: &Path, meno: &str) {
+    let cesta = priecinok.join(meno);
+    std::fs::write(&cesta, p.png()).expect("zápis obrázka");
+    println!("{}", cesta.display());
+}
+
+fn main() {
+    let var =
+        std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "/tmp/nahlad_napovedy".into()));
+    std::fs::create_dir_all(&var).expect("priečinok");
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let system = UdajeSystemu {
+        jazyk: Jazyk::Sk,
+        vystupy_zvuku: vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: "Televízor".into() }],
+        priestorovy_zvuk: Some(true),
+        verzia: "25. 12. 2026 15:50".into(),
+        krabicka: "02 X96 Max Plus".into(),
+        teplota_c: Some(52.0),
+        ..UdajeSystemu::default()
+    };
+    let st02 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
+    let male = StupnicaTv::pre(&MeraniaObrazovky::z_edid(70, 39, VelkostPisma::Vacsie));
+    for (st, pripona) in
+        [(StupnicaTv::REFERENCNA, "ref"), (st02, "02"), (najvacsie, "najvacsie"), (male, "male_vacsie")]
+    {
+        let mut n = NastaveniaSystemu::nove(st, system.clone());
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_{pripona}.png"));
+        while n.zameranie() != Some(RiadokSystemu::Jazyk) {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_vyber_{pripona}.png"));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Spat));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Koniec));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_rozsirene_{pripona}.png"));
+        kinovna(&var, st, pripona, &v);
+        // fronta C bod 5: okno predpovede počasia (OK na Počasí na Domove)
+        for j in [Jazyk::Sk, Jazyk::En] {
+            let vj = Vzhlad { jazyk: j, ..v };
+            let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+            ukazka::plagaty(&mut d, 1.0);
+            let okno = orchidea_tv::predpoved::OknoPredpovede::nove();
+            let kod = if j == Jazyk::Sk { "sk" } else { "en" };
+            uloz(
+                &orchidea_tv::predpoved::kresli(&d, &vj, 1.0, &okno).p,
+                &var,
+                &format!("predpoved_{pripona}_{kod}.png"),
+            );
+        }
+        // fronta C bod 4: ukazovateľ hlasitosti nad Domovom (35 % a stlmené)
+        let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+        ukazka::plagaty(&mut d, 1.0);
+        for (uroven, ticho, meno) in [(35u8, false, "35"), (35, true, "ticho")] {
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            let txt = orchidea_tv::texty::text(Jazyk::Sk, "hlasitost.ticho");
+            orchidea_vzhlad::hlasitost::kresli(&mut k, v.tema, &st, 1920.0, uroven, ticho, txt);
+            uloz(&k.p, &var, &format!("hlasitost_{pripona}_{meno}.png"));
+        }
+        // fronta C bod 7: časovač vypnutia – okno nad Domovom pod clonou a upozornenie
+        {
+            use orchidea_tv::casovac::{OknoCasovaca, StavCasovaca, VolbaCasovaca};
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            k.clona(0.0, 0.0, 1920.0, 1080.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
+            let mut okno = OknoCasovaca::nove(Some(VolbaCasovaca::Minuty(30)), &st, 1920.0);
+            okno.kluc(Kluc::Dole);
+            okno.kresli(&mut k, &v, &st, 1920.0, StavCasovaca::Zostava(28 * 60));
+            uloz(&k.p, &var, &format!("casovac_{pripona}.png"));
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            orchidea_tv::casovac::kresli_upozornenie(&mut k, &v, &st, 1920.0, 45);
+            uloz(&k.p, &var, &format!("casovac_upozornenie_{pripona}.png"));
+        }
+        // fronta C bod 6: Čo je nové – okno nad Domovom pod clonou
+        {
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            k.clona(0.0, 0.0, 1920.0, 1080.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
+            let okno = orchidea_tv::novinky::OknoNoviniek::nove(orchidea_tv::novinky::nevidene(None));
+            okno.kresli(&mut k, &v, &st, 1920.0);
+            uloz(&k.p, &var, &format!("novinky_{pripona}.png"));
+        }
+        for t in [&orchidea_vzhlad::tema::LAN, &orchidea_vzhlad::tema::POLNOC] {
+            let vt = Vzhlad { tema: t, ..v };
+            let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+            ukazka::plagaty(&mut d, 1.0);
+            let okno = orchidea_tv::predpoved::OknoPredpovede::nove();
+            uloz(
+                &orchidea_tv::predpoved::kresli(&d, &vt, 1.0, &okno).p,
+                &var,
+                &format!("predpoved_{pripona}_{}.png", t.meno),
+            );
+        }
+    }
+}
+
+/// Kinovňa: knižnica Filmy (zameraná karta v druhom rade) a Hľadať.
+fn kinovna(var: &Path, st: StupnicaTv, pripona: &str, v: &Vzhlad) {
+    use orchidea_tv::s3::{KniznicaS3, UdalostKniznice, Zalozka};
+    let s_obrazkami = |s: &mut KniznicaS3| {
+        for z in s.potrebne_obrazky() {
+            let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+            s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+        }
+    };
+    let mut s = KniznicaS3::nova(st, Zalozka::Filmy);
+    let f = s.potrebna_strana().expect("strana");
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("m", 0, 60, Some("k2")))));
+    for k in [Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo] {
+        s.udalost(UdalostKniznice::Kluc(k));
+    }
+    s_obrazkami(&mut s);
+    uloz(&s.kresli(v, 1.0).p, var, &format!("kinovna_filmy_{pripona}.png"));
+}

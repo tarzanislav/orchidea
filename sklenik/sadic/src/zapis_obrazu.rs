@@ -8,7 +8,8 @@
 //!   s tou istou `main.rs`); podľa mena cieľa ([`JE_TENTO_PROGRAM`]) otvorí len jednoduché okno. Zápis, poistky
 //!   a overenie sú **to isté jadro** ako v Zapisovači – `platforma::vykonaj_presne` (main.rs): v zozname len SD karty
 //!   a USB disky (disk so systémom nikdy), príprava kľúča (H371, H377), zápis s overením čítaním (BLAKE3), 2. oddiel
-//!   cez zvyšok kľúča so súbormi zo zoznamu obrazu (H182) a s pamäťou Domova z obrazu (H340).
+//!   cez zvyšok kľúča (H434: najviac 8 GiB, za ním nepridelené miesto pre budúci MEDIA) so súbormi zo zoznamu
+//!   obrazu (H182) a s pamäťou Domova z obrazu (H340).
 //! - **Obraz presne tak, ako je:** žiadne nastavenia z okna (SKLENIK.TXT, API-TOKENY.TXT, POLOHA.TXT ostanú z obrazu),
 //!   žiadny kľúč domácnosti pre zberač, žiadny `_domov` z PC, žiadna záloha starej karty, žiadny zoznam zapísaných
 //!   kariet. Na PC ostane len denník prípravy kľúča (H371, `%APPDATA%\ORCHIDEA`) – pre prípad chyby.

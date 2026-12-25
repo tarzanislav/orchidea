@@ -6,9 +6,11 @@
 //! - [`kontrast`] – kontrastný pomer podľa WCAG 2.2, meraný kódom pre každý pár text/pozadie každej témy,
 //! - [`miery`] – mriežka 4 bodov, rozostupy, zaoblenia, výšky, typografická stupnica písma STONKA, čitateľnosť
 //!   obrazovky na diaľku,
+//! - [`hlasitost`] – ukazovateľ hlasitosti na TV, keď hlasitosť mení krabička (bez CEC),
 //! - [`ikony`] – vlastné vektorové ikony na jednej mriežke s jednou hrúbkou ťahu,
 //! - [`ikony_aplikacii`] – veľké ikony aplikácií, zdrojov a systému pre domovskú obrazovku TV krabičky,
 //! - [`kreslic`] – kreslenie s vyhladením v mierke 100 % aj 200 % (HiDPI),
+//! - [`napoveda`] – riadok nápovedy na TV: tlačidlá diaľkového ovládača nakreslené ako klávesy a krátky popis,
 //! - [`prvky`] – ovládacie prvky a ich stavy (bežný, pod myšou, stlačený, zameraný, vypnutý),
 //! - [`znak`] – znak ORCHIDEE (logo), tri návrhy kvetu orchidey na výber vlastníkom,
 //! - [`ozdoby`] – H174: vianočné ozdoby (snehový rám, vetvička, sneh šetriča) pre vianočné varianty tém.
@@ -18,12 +20,14 @@
 
 #![deny(unsafe_code)]
 
+pub mod hlasitost;
 pub mod ikony;
 pub mod ikony_aplikacii;
 pub mod ikony_pocasia;
 pub mod kontrast;
 pub mod kreslic;
 pub mod miery;
+pub mod napoveda;
 pub mod ozdoby;
 pub mod prvky;
 pub mod prvky_tv;

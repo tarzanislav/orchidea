@@ -70,6 +70,7 @@
 
 use crate::api_tokeny::DruhApi;
 use crate::kreslenie::Vzhlad;
+use crate::napoveda::{self, Tlacidlo};
 use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
@@ -1215,6 +1216,47 @@ impl NastaveniaSystemu {
         H - self.stupnica.okraj_y()
     }
 
+    /// **Fronta C bod 1:** riadok nápovedy – stály pre stav (zoznam, okno výberu, potvrdenie), nie pre zameraný riadok.
+    fn napoveda(&self) -> Vec<(Tlacidlo, &'static str)> {
+        match self.okno {
+            OknoSystemu::Vyber(..) => {
+                vec![(Tlacidlo::Ok, "napoveda.vybrat"), (Tlacidlo::Spat, "napoveda.zrusit")]
+            }
+            OknoSystemu::PotvrdenieRezimu(..) => {
+                vec![(Tlacidlo::VlavoVpravo, "napoveda.volba"), (Tlacidlo::Ok, "napoveda.potvrdit")]
+            }
+            OknoSystemu::OkrajeTv(_) => Vec::new(),
+            OknoSystemu::Ziadne => {
+                let spat = match self.stranka {
+                    StrankaSystemu::Rozsirene => "napoveda.spat",
+                    StrankaSystemu::Zakladne => "napoveda.zavriet",
+                };
+                vec![
+                    (Tlacidlo::Ok, "napoveda.otvorit"),
+                    (Tlacidlo::Spat, spat),
+                    (Tlacidlo::Strana, "napoveda.strana"),
+                    (Tlacidlo::Cislice, "napoveda.pismeno"),
+                ]
+            }
+        }
+    }
+
+    /// **Fronta C bod 1:** oblasť riadku nápovedy vpravo v riadku nadpisu (prekreslenie pri otvorení výberu).
+    fn oblast_napovedy(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        napoveda::oblast_pri_nadpise(st, W / 3.0, W - st.okraj_x(), self.zakladna_nadpisu(), st.nadpis)
+    }
+
+    /// Účarie nadpisu obrazovky.
+    fn zakladna_nadpisu(&self) -> f32 {
+        self.stupnica.okraj_y() + HORE * self.stupnica.nadpis.velkost
+    }
+
+    /// **Fronta C bod 1:** riadok nápovedy (skúšky – obsah podľa stavu obrazovky).
+    pub fn riadok_napovedy(&self) -> Vec<(Tlacidlo, &'static str)> {
+        self.napoveda()
+    }
+
     /// H170: šírka textov nadpisov skupín a poznámok (stĺpec bez vnútorných okrajov).
     fn sirka_textu(&self) -> f32 {
         self.sirka() - 2.0 * self.vnutri()
@@ -1680,12 +1722,7 @@ impl NastaveniaSystemu {
         if self.stlpcov() >= 2 {
             let x = self.x_stlpca(self.stlpec_vyberu());
             let w = self.sirka();
-            return Obdlznik::novy(
-                x - 8.0,
-                self.stupnica.okraj_y() - 8.0,
-                w + 16.0,
-                H - 2.0 * self.stupnica.okraj_y() + 16.0,
-            );
+            return Obdlznik::novy(x - 8.0, self.hore() - 8.0, w + 16.0, self.dole() - self.hore() + 16.0);
         }
         let x = self.stupnica.akcia_x() + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
         // H422: aspoň na najdlhšiu voľbu (Základné vo väčšom písme majú jeden široký stĺpec – výber ho prekryje)
@@ -1694,12 +1731,7 @@ impl NastaveniaSystemu {
             .max(self.sirka_volieb())
             .min(W - 2.0 * self.stupnica.akcia_x());
         let x = (W - self.stupnica.akcia_x() - w).min(x);
-        Obdlznik::novy(
-            x - 8.0,
-            self.stupnica.okraj_y() - 8.0,
-            w + 16.0,
-            H - 2.0 * self.stupnica.okraj_y() + 16.0,
-        )
+        Obdlznik::novy(x - 8.0, self.hore() - 8.0, w + 16.0, self.dole() - self.hore() + 16.0)
     }
 
     /// **H422:** šírka výberu (bez okraja 8 bodov), do ktorej sa zmestí najdlhšia voľba otvoreného výberu v každom
@@ -2058,7 +2090,12 @@ impl NastaveniaSystemu {
                         // riadok stratí rámik a dostane zvýraznenie, vpravo sa otvorí výber
                         let o = self.na_obrazovke(self.zamerany);
                         let riadok = Obdlznik::novy(o.x - 12.0, o.y - 12.0, o.w + 24.0, o.h + 24.0);
-                        OdozvaSystemu { prikaz: None, prekresli: Some(riadok.spoj(&self.oblast_vyberu())) }
+                        // fronta C bod 1: aj riadok nápovedy (OK vybrať · Späť zrušiť)
+                        let napoveda = self.oblast_napovedy();
+                        OdozvaSystemu {
+                            prikaz: None,
+                            prekresli: Some(riadok.spoj(&self.oblast_vyberu()).spoj(&napoveda)),
+                        }
                     }
                     _ => nic,
                 };
@@ -2153,12 +2190,19 @@ impl NastaveniaSystemu {
             StrankaSystemu::Zakladne => "nastavenia.nadpis",
             StrankaSystemu::Rozsirene => "nastavenia.rozsirene",
         };
-        k.text(
-            texty::text(j, nadpis),
-            st.okraj_x(),
-            st.okraj_y() + HORE * st.nadpis.velkost,
+        k.text(texty::text(j, nadpis), st.okraj_x(), self.zakladna_nadpisu(), st.nadpis, t.text);
+        let w_nadpisu = k.sirka(texty::text(j, nadpis), st.nadpis);
+        // fronta C bod 1: riadok nápovedy vpravo v riadku nadpisu (pás dole by na 02 vzal riadky a poznámky);
+        // okná výberu a potvrdenia sa ho nedotknú (výber začína pod nadpisom)
+        napoveda::kresli_pri_nadpise(
+            &mut k,
+            v,
+            st,
+            (st.okraj_x() + w_nadpisu + st.rozmer(48.0)).max(W / 3.0),
+            W - st.okraj_x(),
+            self.zakladna_nadpisu(),
             st.nadpis,
-            t.text,
+            &self.napoveda(),
         );
         let hore = self.hore();
         let p = self.vnutri();

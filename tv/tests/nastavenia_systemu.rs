@@ -1220,6 +1220,9 @@ fn h239_priestorovy_zvuk_do_tv() {
     let r = n.riadky();
     let i = r.iter().position(|x| *x == R::VystupZvuku).unwrap();
     assert_eq!(r[i + 1], R::PriestorovyZvuk);
+    // fronta C bod 1: pod zoznamom je riadok nápovedy – pri plných údajoch je skupina Zvuk až po posune; poznámka
+    // je pod zameraným riadkom
+    na(&mut n, R::PriestorovyZvuk);
     merat_kontrast(true);
     let mut kr = n.kresli(&vz, 1.0);
     merat_kontrast(false);
