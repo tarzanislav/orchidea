@@ -213,7 +213,7 @@ fn h84_titulky() {
 #[test]
 fn h84_priebeh_s_odlozenym_pozadim() {
     type Krok = fn(&mut Scena) -> Vec<Obdlznik>;
-    let kroky: [(&str, Krok); 10] = [
+    let kroky: [(&str, Krok); 12] = [
         ("titulky", |s| s.cas_titulkov(1_000)),
         ("zobraz OSD", |s| s.osd(UdalostOsd::Kluc(Kluc::Dole))),
         ("sekunda", |s| s.stav(62_000, false)),
@@ -226,8 +226,15 @@ fn h84_priebeh_s_odlozenym_pozadim() {
         ("titulky preč", |s| s.cas_titulkov(4_500)),
         ("zobraz znova", |s| s.osd(UdalostOsd::Kluc(Kluc::Ok))),
         ("pauza", |s| s.stav(63_000, true)),
-        ("os", |s| s.osd(UdalostOsd::Kluc(Kluc::Hore))),
+        // H421: ▲ na časovej osi otvorí okno Zvuk a titulky – na os ▼ a ▲ z pása tlačidiel
+        ("os", |s| {
+            let mut v = s.osd(UdalostOsd::Kluc(Kluc::Dole));
+            v.extend(s.osd(UdalostOsd::Kluc(Kluc::Hore)));
+            v
+        }),
         ("bublina", |s| s.osd(UdalostOsd::Kluc(Kluc::Vlavo))),
+        ("okno Zvuk a titulky", |s| s.osd(UdalostOsd::Kluc(Kluc::Hore))),
+        ("okno zavrieť", |s| s.osd(UdalostOsd::Kluc(Kluc::Spat))),
     ];
     for m in MIERKY {
         let mut s = Scena::nova();

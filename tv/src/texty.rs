@@ -459,6 +459,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
     ("s3.osd.kapitoly", "Kapitoly", "Kapitoly", "Chapters"),
+    // H421: nápoveda okna Zvuk a titulky – ako sa doň dostať rýchlo (pred textom žltá bodka)
+    (
+        "s3.osd.napoveda_zt",
+        "Rychle sem: šipka nahoru nebo žluté tlačítko · OK – vybrat · Zpět – zavřít",
+        "Rýchlo sem: šípka hore alebo žlté tlačidlo · OK – vybrať · Späť – zavrieť",
+        "Quick access: Up arrow or yellow button · OK – select · Back – close",
+    ),
     ("zadanie.napoveda_adresy", "http://…", "http://…", "http://…"),
     ("zadanie.medzera", "Mezera", "Medzera", "Space"),
     ("iptv.zdroj.nadpis", "Přidat zdroj IPTV", "Pridať zdroj IPTV", "Add IPTV source"),
