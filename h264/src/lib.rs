@@ -13,6 +13,7 @@ pub mod obrazy;
 pub mod parametre;
 pub mod rez;
 pub mod rozsah;
+pub mod vynechanie;
 
 pub use nal::HlavickaNal;
 pub use obrazy::{Odkaz, SpravaObrazov, Udalost};

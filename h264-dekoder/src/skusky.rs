@@ -484,3 +484,82 @@ fn h322_mimo_rozsahu() {
     let (_, n, chyba) = dekoduj(&tok);
     assert!(chyba && n == 0);
 }
+
+/// Prístupové jednotky toku Annex B: nová jednotka pri oddeľovači, SEI, SPS či PPS po reze alebo pri prvom reze
+/// obrazu (`first_mb_in_slice` = 0 – prvý bit ue(v) je 1; H.264, 7.4.1.2.3).
+fn pristupove_jednotky(tok: &[u8]) -> Vec<Vec<&[u8]>> {
+    let mut v: Vec<Vec<&[u8]>> = Vec::new();
+    let mut po_reze = false;
+    for j in jednotky_annex_b(tok) {
+        let t = j[0] & 0x1F;
+        let rez = matches!(t, 1 | 5);
+        let novy = if rez {
+            j.get(1).is_some_and(|b| b & 0x80 != 0) && po_reze
+        } else {
+            po_reze && matches!(t, 6..=9)
+        };
+        if novy || v.is_empty() {
+            v.push(Vec::new());
+            po_reze = false;
+        }
+        if rez {
+            po_reze = true;
+        }
+        v.last_mut().expect("jednotka").push(j);
+    }
+    v
+}
+
+/// Obrazy dekodéra po jednom (YUV) z tokov zložených z prístupových jednotiek.
+fn obrazy(jednotky: &[&Vec<&[u8]>]) -> Vec<Vec<u8>> {
+    let mut d = Dekoder::novy();
+    let mut von = Vec::new();
+    let vyber = |d: &mut Dekoder, von: &mut Vec<Vec<u8>>| {
+        while let Some(o) = d.obraz() {
+            let mut y = Vec::new();
+            o.zapis_yuv(&mut y);
+            von.push(y);
+        }
+    };
+    for au in jednotky {
+        for j in au.iter() {
+            d.spracuj(j).expect("dekódovanie");
+            vyber(&mut d, &mut von);
+        }
+    }
+    d.dokonci_tok().expect("koniec toku");
+    vyber(&mut d, &mut von);
+    von
+}
+
+/// **B 25. 12. 2026 – rýchlejšie pretáčanie (P3):** prístupové jednotky, ktoré `orchidea_h264::vynechanie`
+/// označí na vynechanie, sa z toku vyberú – ostatné obrazy sa dekódujú **bitovo rovnako** ako z celého toku
+/// (žiadny iný obraz sa na vynechané neodvoláva). Toky s B-snímkami (Main, High, CABAC, MBAFF, otvorená skupina).
+#[test]
+fn vynechanie_nereferencnych_obrazov_nemeni_ostatne() {
+    let mut spolu = 0;
+    for (meno, tok) in
+        [("mini_b", MINI_B), ("mini_h", MINI_H), ("mini_c", MINI_C), ("mini_mb", MINI_MB), ("mini_o", MINI_O)]
+    {
+        let au = pristupove_jednotky(tok);
+        let vsetky: Vec<&Vec<&[u8]>> = au.iter().collect();
+        let ostatne: Vec<&Vec<&[u8]>> =
+            au.iter().filter(|a| !orchidea_h264::vynechanie::vynechatelna(a)).collect();
+        let vynechanych = vsetky.len() - ostatne.len();
+        assert!(vynechanych > 0, "{meno}: tok má nereferenčné obrazy");
+        spolu += vynechanych;
+        let cele = obrazy(&vsetky);
+        let bez = obrazy(&ostatne);
+        assert_eq!(bez.len(), cele.len() - vynechanych, "{meno}");
+        // každý obraz z toku bez vynechaných je v poradí výstupu bitovo rovnaký ako niektorý z celého toku
+        let mut k = 0;
+        for (i, o) in bez.iter().enumerate() {
+            while k < cele.len() && &cele[k] != o {
+                k += 1;
+            }
+            assert!(k < cele.len(), "{meno}: obraz {i} bez vynechaných sa líši");
+            k += 1;
+        }
+    }
+    assert_eq!(spolu, 2 + 2 + 2 + 2 + 6);
+}
