@@ -782,6 +782,8 @@ const DOLEZITE: &[&str] = &[
     "FILM_ZDROJ prva_odpoved=200",
     // H406: pokus navyše pri filme IPTV (HLS podľa obsahu alebo prípona m3u8) a jeho výsledok
     "FILM_POKUS",
+    // B 25. 12.: súhrn posunov za film (časy do prvej novej snímky, smer, druh) – len čísla
+    "FILM_POSUN_SUHRN",
     // H408: čo sa pri filme vybralo za zvuk (vydanie alebo stopa, jazyk, kodek, hrá / nehrá) a ktorý variant HLS
     // (rozlíšenie, tok, počet variantov) – raz za film, bez adries a mien
     "FILM_ZVUK vyber=",

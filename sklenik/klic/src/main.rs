@@ -346,6 +346,9 @@ mod obchadzka_h264;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
+// B 25. 12. 2026: súhrn posunov za film (FILM_POSUN_SUHRN – aj do čiernej skrinky)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod suhrn_posunov;
 // H195 (A, 10. 12. 2026): strážny časovač slučky prehrávača – kolo, ktoré stojí 3 s, do denníka; po 8 s koniec
 // prehrávača (zaseknutie po posune 10. 12. 17:39 na 02)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

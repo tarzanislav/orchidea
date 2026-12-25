@@ -132,6 +132,8 @@ pub struct Vysledok {
     /// A8: príkazy ovládača počas filmu.
     pub pauz: u32,
     pub posunov: u32,
+    /// **B 25. 12.:** časy posunov za film (riadok `FILM_POSUN_SUHRN` – aj do čiernej skrinky u používateľa).
+    pub suhrn_posunov: crate::suhrn_posunov::SuhrnPosunov,
     /// Rozbor A6 (X96 29. 11.: zobrazených 526 z ~700): snímky zahodené hneď pri príchode z dekodéra (plná fronta,
     /// pred cieľom posunu), udalosti obnovenia displeja, obnovenia bez novej snímky, chyby zápisu na rovinu.
     pub zahodenych: u64,
@@ -2013,6 +2015,10 @@ fn prehraj_vnutro(
     if let Some(r) = obchadzka.as_ref().and_then(|o| o.riadok()) {
         hlas(&r);
     }
+    // B 25. 12.: súhrn posunov za film (časy do prvej novej snímky) – pred FILM_VYSLEDOK
+    if let Some(r) = v.suhrn_posunov.riadok() {
+        hlas(&r);
+    }
     koniec_merania(&mut meranie, &p, v, hlas);
     // H351: plynulosť filmu – režim a vynechané/odložené snímky (porovnanie 23,976 Hz a 60 Hz)
     hlas(&riadok_plynulosti(&rezim, dovod_rezimu, &p.stav(sys::monotonny_ns()).synchronizacia));
@@ -2622,6 +2628,8 @@ fn slucka(
         }
         let posunute = posun_na.is_some();
         if let Some((ciel_ns, stlaceni)) = posun_na {
+            // B 25. 12.: začiatok posunu pre súhrn (do prvej novej snímky)
+            let zaciatok_posunu = Instant::now();
             let od = p.stav(sys::monotonny_ns()).cas_ns;
             straz_slucky.etapa(Etapa::Posun);
             // H195: pretáčanie v súbore s indexom – na kľúčovú snímku do 1 s od cieľa (bez dekódovania naprázdno)
@@ -2691,6 +2699,13 @@ fn slucka(
                 od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
                 kopia.map_or("-".into(), |t| t.as_millis().to_string()),
                 pole_sposobu(sposob, ciel_ns, r.cas_ns),
+            );
+            v.suhrn_posunov.posun(
+                zaciatok_posunu,
+                od.map(|o| ciel_ns >= o),
+                matches!(sposob, Posun::KlucBlizko | Posun::KlucovyPred),
+                stlaceni > 0,
+                crate::pretacanie::POKOJ,
             );
             v_dekoderi.clear();
             cas_paketu.clear();
@@ -3018,6 +3033,8 @@ fn slucka(
                     println!("{}", v.riadok_startu(cisty.skrytych()));
                 }
                 straz.zobrazena();
+                // B 25. 12.: prvá nová snímka po posune – čas do súhrnu posunov
+                v.suhrn_posunov.snimka(Instant::now());
                 // H136: nová snímka nahradila kópiu z pauzy – kópia preč, čas obnovy po prebudení do denníka
                 if snimky.kopia.as_ref().is_some_and(|k| obrazovka.zobrazena_snimka() != Some(k.fb())) {
                     snimky.kopia = None;
