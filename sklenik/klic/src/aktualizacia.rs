@@ -1381,9 +1381,21 @@ fn stiahni_a_uloz_z(
     v: &str,
     stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, Chyba>,
 ) -> Result<bool, Chyba> {
+    stiahni_a_uloz_na(v, stiahni, &mut pripoj_nosic, &mut odpoj)
+}
+
+/// [`stiahni_a_uloz_z`] s nosičom od volajúceho: `pripoj` pripojí nosič a vráti priečinok aktualizácie, `odpoj` ho
+/// odpojí. V KLÍČI je to vždy spúšťací disk ([`pripoj_nosic`], [`odpoj`]); skúšky celej cesty kanála
+/// (`priprav_z_kanala_do`) dajú dočasný priečinok – sťahovanie, overenie balíka aj zápis sú tie isté.
+fn stiahni_a_uloz_na(
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, Chyba>,
+    pripoj: &mut dyn FnMut() -> Result<PathBuf, String>,
+    odpoj: &mut dyn FnMut(),
+) -> Result<bool, Chyba> {
     {
         let _z = KARTA_ZAMOK.lock();
-        let koren = pripoj_nosic()?;
+        let koren = pripoj()?;
         let stav = citaj_stav(&koren).unwrap_or_default();
         odpoj();
         if stav.zlyhane.iter().any(|z| z == v) {
@@ -1396,7 +1408,7 @@ fn stiahni_a_uloz_z(
     let st = stiahni()?;
     over_balik(&st.balik, v)?;
     let _z = KARTA_ZAMOK.lock();
-    let koren = pripoj_nosic()?;
+    let koren = pripoj()?;
     let r = uloz(&koren, &st);
     odpoj();
     r.map(|()| true)
@@ -1442,10 +1454,42 @@ pub fn priprav_z_kanala(
         }
         Err(e @ Chyba::Miesto { .. }) => {
             crate::posledna_sanca::zamkni(&NEZMESTI_SA).push(v.to_string());
-            Err(format!("verzia {v} sa nezmestí na kartu ({e})"))
+            Err(text_chyby_kanala(v, &e))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(text_chyby_kanala(v, &e)),
     }
+}
+
+/// Text chyby prípravy verzie z kanála pre [`crate::aktualizacia_pouzivatel::kolo`] – podľa neho kolo rozlíši
+/// odmietnutie (súbor alebo balík nesedí) od chyby siete alebo karty (skúsi sa o hodinu).
+fn text_chyby_kanala(v: &str, e: &Chyba) -> String {
+    match e {
+        Chyba::Miesto { .. } => format!("verzia {v} sa nezmestí na kartu ({e})"),
+        e => e.to_string(),
+    }
+}
+
+/// **Skúšky celej cesty kanála (kontrola 25. 12. 2026):** príprava verzie `v` ako [`priprav_z_kanala`], ale do
+/// priečinka aktualizácie `koren` (dočasný priečinok namiesto pripojeného spúšťacieho disku) a bez globálneho stavu
+/// klienta (režim bez zberača, „práve sa sťahuje“, pripravená verzia). Sťahovanie, overenie balíka aj zápis sú tá istá
+/// cesta ([`stiahni_a_uloz_na`]) a chyby majú ten istý text ([`text_chyby_kanala`]).
+#[cfg(test)]
+pub(crate) fn priprav_z_kanala_do(
+    koren: &Path,
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, String>,
+) -> Result<bool, String> {
+    stiahni_a_uloz_na(v, &mut || stiahni().map_err(Chyba::Ina), &mut || Ok(koren.to_path_buf()), &mut || {})
+        .map_err(|e| text_chyby_kanala(v, &e))
+}
+
+/// **Skúšky celej cesty kanála:** štartér nad priečinkom aktualizácie `koren` – vyberie verziu, overí jej súbory
+/// a skopíruje ich do „pamäte“ `pamat` ([`vyber_verziu`]). Vráti režim na spustenie (`skuska <verzia> <pokus>` alebo
+/// `dobra <verzia>`); `None` – nič na spustenie (beží systém z karty).
+#[cfg(test)]
+pub(crate) fn starter_v_priecinku(koren: &Path, pamat: &Path) -> Option<String> {
+    vyber_verziu(koren, pamat, PredoslyKoniec::Nezname, &mut |_| {})
+        .and_then(|(volba, _, _)| volba.map(|(rezim, _)| rezim))
 }
 
 /// **H356:** malý súbor klienta kanála používateľa (počítadlá dní – odklad teplom, čakanie na okno zápisu, zlyhané
