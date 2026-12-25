@@ -599,7 +599,8 @@ pub fn spusti(skuska: bool) {
                         }
                         break;
                     }
-                    rucna::odloz(rucna::TEPLO);
+                    // ručná žiadosť nemôže začať: nad prahom tepla „teplo“, inak (film, stav ešte nie je) prerušená
+                    rucna::odloz(if odklad_teplom(s, profil) { rucna::TEPLO } else { "prerusena" });
                 }
                 rucna::cakaj(Duration::from_secs(60));
             }

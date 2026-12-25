@@ -6,7 +6,8 @@
 //! - Domov pošle správcovi systému riadok [`RIADOK_ZIADOST`]; hlavná slučka zavolá [`krok`] – žiadosť sa zaradí
 //!   ([`RucnaKontrola::ziadost`]); kým kontrola beží, ďalšia žiadosť len počká na jej výsledok (žiadny druhý beh);
 //! - vlákno kanála pri čakaní žiadosť zbadá ([`cakaj`]), skontroluje tými istými bránami (bez filmu, pod prahom tepla
-//!   – inak hneď odpovie „teplo“, kontrola ostáva naplánovaná ako doteraz) a výsledok jedným slovom vráti
+//!   – inak hneď odpovie „teplo“, pri filme či ešte neznámom stave „prerusena“; kontrola ostáva naplánovaná ako
+//!   doteraz) a výsledok jedným slovom vráti
 //!   ([`RucnaKontrola::skonci`]); slová sú tie isté ako počítadlá čiernej skrinky (H357);
 //! - hlavná slučka výsledok pošle Domovu riadkom [`RIADOK_VYSLEDOK`] `<slovo>` (obrazovka ukáže jednu vetu) a riadok
 //!   do denníka. Bez vlákna kanála (krabička vlastníka so zberačom alebo `aktualizacie_pouzivatel=nie`) hneď slovo
@@ -213,6 +214,7 @@ mod skusky {
 
     /// Čakanie vlákna: bez žiadosti po čase `false`, so žiadosťou hneď `true` (bez čakania na čas).
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn h453_budik() {
         let t = Instant::now();
         assert!(!cakaj(Duration::from_millis(30)));
