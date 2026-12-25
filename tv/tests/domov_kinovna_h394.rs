@@ -575,7 +575,13 @@ fn rozlozenie_pri_kazdej_velkosti_pisma_televizore_a_jazyku() {
                         m.co.chars().count() >= 3 && texty::text(j, k).starts_with(m.co.trim_end_matches('…'))
                     });
                     if nadpis_radu {
-                        assert_eq!(m.velkost, st.text.velkost, "{meno}: nadpis „{}“ rezom textu", m.co);
+                        // H453: v Mozaike nadpis bloku 20 bodov pri referencii (`rez_nadpisu_bloku`)
+                        let rn = if mozaika {
+                            orchidea_tv::domov::rez_nadpisu_bloku(&st).velkost
+                        } else {
+                            st.text.velkost
+                        };
+                        assert_eq!(m.velkost, rn, "{meno}: nadpis „{}“ rezom nadpisu", m.co);
                     } else if !zdroj {
                         let najmenej = rez_podnazvu(&st).velkost;
                         assert!(m.velkost + 1e-3 >= najmenej, "{meno}: „{}“ menší ako rok v Kinovni", m.co);

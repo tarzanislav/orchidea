@@ -119,7 +119,22 @@ fn kontrast_na_domove_v_kazdej_tmavej_teme_a_jazyku() {
 /// plagátu, `Domov::rozsah`) majú rezy mriežky Kinovne (`StupnicaTv::nazov_karty`, `rok_karty`) namiesto popisu.
 fn najmensi_rez(co: &str, st: &StupnicaTv, pri_plagate: bool) -> f32 {
     let zdroj = Jazyk::VSETKY.iter().any(|j| co == orchidea_tv::texty::text(*j, "pocasie.zdroj_kratko"));
-    if zdroj || pri_plagate { st.rok_karty().velkost } else { st.popis.velkost }
+    // H453 (vlastník 25. 12. 15:07): nadpisy blokov Mozaiky 20 bodov pri referencii – menšie ako popis (24)
+    let nadpis_bloku = co.chars().count() >= 3
+        && ["domov.aplikacie", orchidea_tv::domov::NADPIS_POKRACOVANIA, orchidea_tv::domov::NADPIS_NOVINIEK]
+            .iter()
+            .any(|k| {
+                Jazyk::VSETKY
+                    .iter()
+                    .any(|j| orchidea_tv::texty::text(*j, k).starts_with(co.trim_end_matches('…')))
+            });
+    if zdroj || pri_plagate {
+        st.rok_karty().velkost
+    } else if nadpis_bloku {
+        orchidea_tv::domov::rez_nadpisu_bloku(st).velkost
+    } else {
+        st.popis.velkost
+    }
 }
 
 fn prekryva(a: (f32, f32, f32, f32), b: &Obdlznik) -> bool {

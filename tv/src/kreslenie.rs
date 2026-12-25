@@ -597,8 +597,9 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
             karta_pocasia(k, t, *p, st.text);
             continue;
         }
+        // H453: nadpis bloku rezom `rez_nadpisu_bloku` (20 bodov pri referencii; do H453 text stupnice)
         let n = (i == PANEL_APLIKACII).then(|| texty::text(j, "domov.aplikacie"));
-        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n, st.text);
+        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n, crate::domov::rez_nadpisu_bloku(st));
     }
     // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
     // Aplikácie (v podklade – kreslí sa raz)
@@ -682,7 +683,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     pridat_modul(k, t, st, j, (o, bunka_popisu), z, dva_riadky_popisu(st, dva, o))
                 }
                 PrvokDomova::Pocasie => {
-                    pocasie(k, t, st, j, &u.pocasie, po, usize::from(d.dni_pocasia()));
+                    pocasie(k, t, st, j, (&u.pocasie, z), po, usize::from(d.dni_pocasia()));
                     if z {
                         zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
                     }
@@ -774,11 +775,13 @@ fn riadky_pod_hodinami(
 fn nadpisy_plagatov(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let p = d.panely()[PRVY_BLOK];
-    let zaklad = p.y + 32.0 + st.text.velkost;
+    // H453: nadpisy blokov rezom `rez_nadpisu_bloku` (do H453 text stupnice)
+    let rn = crate::domov::rez_nadpisu_bloku(st);
+    let zaklad = p.y + 32.0 + rn.velkost;
     if d.rady_plagatov().is_empty() {
-        k.text(texty::text(j, crate::domov::NADPIS_POKRACOVANIA), p.x + 32.0, zaklad, st.text, t.text);
+        k.text(texty::text(j, crate::domov::NADPIS_POKRACOVANIA), p.x + 32.0, zaklad, rn, t.text);
         // výzva – čo sa tu ukáže (nič technické); dlhšia sa zalomí, riadky mimo panela sa vynechajú
-        let mut z = zaklad + st.text.velkost * 0.6 + prvky_tv::rozstup_riadkov(st.popis);
+        let mut z = zaklad + rn.velkost * 0.6 + prvky_tv::rozstup_riadkov(st.popis);
         for riadok in prvky_tv::zalom(k, texty::text(j, "domov.pokracovat_prazdne"), p.w - 64.0, st.popis) {
             if z > p.y + p.h - 16.0 {
                 break;
@@ -791,9 +794,9 @@ fn nadpisy_plagatov(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     for rad in d.rady_plagatov() {
         let (Some(zaklad), Some(&(kluc, _))) = (rad.zaklad_nadpisov, rad.skupiny.first()) else { continue };
         let miesto = rad.po - rad.od;
-        let text = prvky_tv::skrat_na(k, texty::text(j, kluc), miesto, st.text);
-        if k.sirka(&text, st.text) <= miesto && miesto >= 3.0 * st.text.velkost {
-            k.text(&text, rad.od, zaklad, st.text, t.text);
+        let text = prvky_tv::skrat_na(k, texty::text(j, kluc), miesto, rn);
+        if k.sirka(&text, rn) <= miesto && miesto >= 3.0 * rn.velkost {
+            k.text(&text, rad.od, zaklad, rn, t.text);
         }
     }
 }
@@ -894,7 +897,8 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             k.cisla(&cas(u.cas), st.okraj_x(), r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
             let po = r.pocasie;
             let dni = usize::from(d.dni_pocasia());
-            pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h), dni);
+            let pv = Obdlznik::novy(po.x, po.y - posun, po.w, po.h);
+            pocasie_v_hlavicke(k, t, st, j, (&u.pocasie, z), pv, dni);
             if z {
                 zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
             }
@@ -913,7 +917,11 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 ((st.popis, st.popis), r.riadkov_menin),
             );
             if let Some(p) = u.pocasie.udaje() {
-                let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
+                // H453: bez obce len zdroj
+                let zdroj = match p.obec.trim() {
+                    "" => texty::text(j, "pocasie.zdroj_kratko").to_string(),
+                    o => format!("{o} · {}", texty::text(j, "pocasie.zdroj_kratko")),
+                };
                 k.text(&zdroj, st.okraj_x(), r.zaklad_zdroja - posun, st.popis, t.text_druhy);
             }
         }
@@ -994,14 +1002,15 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
 }
 
 /// Počasie v hlavičke (po radoch): symbol, teplota, stav, potom dni predpovede, koľko sa zmestí do šírky bloku.
-/// **H383:** ikony z 29 druhov podľa kódu WMO; dní najviac `dni` (Nastavenia → Počasie na Domove).
+/// **H383:** ikony z 29 druhov podľa kódu WMO; dní najviac `dni` (Nastavenia → Počasie na Domove). **H453:** `z` –
+/// blok je zameraný (bez zadanej obce len vtedy riadok s výzvou – [`bez_obce`]).
 #[allow(clippy::too_many_arguments)]
 fn pocasie_v_hlavicke(
     k: &mut Kreslic,
     t: &Tema,
     st: &StupnicaTv,
     j: Jazyk,
-    p: &PocasieDomova,
+    (p, z): (&PocasieDomova, bool),
     po: Obdlznik,
     dni: usize,
 ) {
@@ -1009,12 +1018,15 @@ fn pocasie_v_hlavicke(
     let ik = r(80.0);
     let tz = po.y + r(8.0) + st.nadpis.velkost;
     let Some(p) = p.udaje() else {
-        prvky_tv::pocasie(k, StavPocasia::Zamracene, po.x, po.y + r(4.0), ik, t.text_druhy, t.text_druhy);
-        k.text(texty::text(j, "pocasie.nadpis"), po.x + ik + r(16.0), tz, st.nadpis, t.text);
-        let y = tz + st.popis.velkost + r(16.0);
-        let w = po.x + po.w - (po.x + ik + r(16.0));
-        let s = popis_bez_udajov(k, j, p, w, st.popis);
-        k.text(&s, po.x + ik + r(16.0), y, st.popis, t.text_druhy);
+        // H453: bez obce ani ikona (nepôsobí ako chyba či zamračené počasie)
+        let tx = if bez_obce(p) { po.x } else { po.x + ik + r(16.0) };
+        if !bez_obce(p) {
+            prvky_tv::pocasie(k, StavPocasia::Zamracene, po.x, po.y + r(4.0), ik, t.text_druhy, t.text_druhy);
+        }
+        k.text(texty::text(j, "pocasie.nadpis"), tx, tz, st.nadpis, t.text);
+        if let Some(s) = popis_bez_udajov(k, j, (p, z), po.x + po.w - tx, st.popis) {
+            k.text(&s, tx, tz + st.popis.velkost + r(16.0), st.popis, t.text_druhy);
+        }
         return;
     };
     // H238: farebné symboly ako v Mozaike; H383: ikona podľa kódu WMO a dňa či noci
@@ -1084,22 +1096,30 @@ fn pridat_modul(
 }
 
 /// Panel Počasie: teraz + 3 dni a zdroj, alebo výzva na zadanie miesta (nič sa neposiela).
-/// Riadok pod nadpisom Počasia bez údajov: výzva na zadanie miesta, alebo obec a čakanie na údaje.
+/// Riadok pod nadpisom Počasia bez údajov: obec a čakanie na údaje. **H453 (vlastník 25. 12. 15:07 – riadok s obcou
+/// sa skryje, keď obec nie je zadaná, a počasie sa vtedy nekreslí ako chyba):** bez obce riadok nie je – výzva
+/// „nastaví sa výberom miesta“ len pri zameranom bloku (`z`), aby bolo jasné, čo urobí OK.
 fn popis_bez_udajov(
     k: &Kreslic,
     j: Jazyk,
-    p: &PocasieDomova,
+    (p, z): (&PocasieDomova, bool),
     w: f32,
     rez: orchidea_vzhlad::miery::Rez,
-) -> String {
+) -> Option<String> {
     match p {
-        PocasieDomova::Caka(obec) => {
+        PocasieDomova::Caka(obec) if !obec.trim().is_empty() => {
             let caka = texty::text(j, "pocasie.caka");
-            let s = format!("{obec} · {caka}");
-            if k.sirka(&s, rez) <= w { s } else { caka.to_string() }
+            let s = format!("{} · {caka}", obec.trim());
+            Some(if k.sirka(&s, rez) <= w { s } else { caka.to_string() })
         }
-        _ => texty::text(j, "pocasie.nastavit").to_string(),
+        PocasieDomova::Caka(_) => Some(texty::text(j, "pocasie.caka").to_string()),
+        _ => z.then(|| prvky_tv::skrat_na(k, texty::text(j, "pocasie.nastavit"), w, rez)),
     }
+}
+
+/// **H453:** obec pre počasie nie je zadaná – blok Počasie bez ikony a bez riadku s obcou (nie ako chyba).
+pub fn bez_obce(p: &PocasieDomova) -> bool {
+    matches!(p, PocasieDomova::Bez)
 }
 
 /// **H383 (vlastník 23. 12. 2026 – „taký krásny názov a taká nepekná grafická verzia počasia“):** farby karty
@@ -1320,8 +1340,9 @@ fn rozlozenie_pocasia_pre(
     // dnes: ikona | teplota | stĺpec (popis, pocitová, vietor a zrážky)
     let h_stlpca = |treti: bool| vyska_riadku(rt) + if treti { 2.0 } else { 1.0 } * (vyska_riadku(rp) + 2.0);
     let mut treti_riadok = true;
-    // H410: v najnižšom paneli (veľké písmo, Dnes so štyrmi riadkami) bez riadku obce a slnka – dnes hneď hore
-    let mut bez_hlavicky = false;
+    // H410: v najnižšom paneli (veľké písmo, Dnes so štyrmi riadkami) bez riadku obce a slnka – dnes hneď hore;
+    // H453: bez mena obce aj bez východu a západu slnka riadok nie je vôbec
+    let mut bez_hlavicky = p.obec.trim().is_empty() && slnko.is_none();
     let y_hore = |bez: bool| if bez { vnutro.y } else { hlavicka.y + hlavicka.h + 4.0 };
     // výška dní pri ikone s
     let nazov = vyska_riadku(rp) + 4.0;
@@ -1478,13 +1499,14 @@ fn rozlozenie_pocasia_pre(
 /// a dňa či noci, teplota tenkými číslicami hodín, popis, pocitová teplota, vietor, zrážky); pod tenkou čiarou
 /// **3, 5 alebo 7 dní** (Nastavenia → Počasie na Domove) – pri 3 dňoch veľké ikony a teploty vedľa nich, pri 5 a 7
 /// menšie. Riadok zdroja Open-Meteo najmenším rezom (licencia CC BY 4.0). Rozloženie [`rozlozenie_pocasia`].
+/// **H453:** `z` – blok je zameraný; bez zadanej obce bez ikony a riadok s výzvou len pri zameraní ([`bez_obce`]).
 #[allow(clippy::too_many_arguments)]
 fn pocasie(
     k: &mut Kreslic,
     t: &Tema,
     st: &StupnicaTv,
     j: Jazyk,
-    pd: &PocasieDomova,
+    (pd, z): (&PocasieDomova, bool),
     po: Obdlznik,
     dni: usize,
 ) {
@@ -1493,21 +1515,26 @@ fn pocasie(
     let (rp, rt) = (st.popis, st.text);
     let Some(p) = pd.udaje() else {
         let s = 104.0;
-        crate::ikony_pocasia::kresli(k, t, I::Zamracene, po.x + 28.0, po.y + 24.0, s);
-        let tx = po.x + 28.0 + s + 20.0;
+        let tx = if bez_obce(pd) {
+            po.x + 28.0
+        } else {
+            crate::ikony_pocasia::kresli(k, t, I::Zamracene, po.x + 28.0, po.y + 24.0, s);
+            po.x + 28.0 + s + 20.0
+        };
         let z1 = po.y + 34.0 + HORE * st.nadpis.velkost;
         k.text(texty::text(j, "pocasie.nadpis"), tx, z1, st.nadpis, fk.text);
         let z2 = z1 - DOLE * st.nadpis.velkost + 10.0 + HORE * rp.velkost;
-        let s = popis_bez_udajov(k, j, pd, po.x + po.w - 28.0 - tx, rp);
-        k.text(&s, tx, z2, rp, fk.text_druhy);
+        if let Some(s) = popis_bez_udajov(k, j, (pd, z), po.x + po.w - 28.0 - tx, rp) {
+            k.text(&s, tx, z2, rp, fk.text_druhy);
+        }
         return;
     };
     let ro = rozlozenie_pocasia(k, st, p, po, dni);
     let v_strede = |o: Obdlznik, r: Rez| zakladna_v_strede(o.y, o.h, r);
     let ikm = mala_ikona(rp);
     // hlavička: obec mätovo, vpravo východ a západ slnka
-    // H410: v najnižšom paneli bez riadku obce (šírka 0)
-    if ro.obec.w > 0.0 {
+    // H410: v najnižšom paneli bez riadku obce (šírka 0); H453: ani bez mena obce
+    if ro.obec.w > 0.0 && !p.obec.trim().is_empty() {
         let obec = crate::s3::detail::skrat(k, &p.obec, ro.obec.w, rp);
         k.text(&obec, ro.obec.x, v_strede(ro.hlavicka, rp), rp, fk.akcent);
     }

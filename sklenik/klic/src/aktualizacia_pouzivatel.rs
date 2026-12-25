@@ -40,6 +40,8 @@
 //! cestou R264 a štartéra. Zmeny: súbor **väčší**, ako hovorí podpísaný stav, je odmietnutie, nie chyba siete, a
 //! nesťahuje sa ([`VACSI_AKO_SMIE`]); pri **chybe siete** sa súbor skúsi trikrát ([`ziskaj_s_opakovanim`]).
 
+pub mod rucna; // H453: ručná kontrola zo Stavu krabičky (tá istá cesta, bez dvojitého behu)
+
 use crate::linux::hlas;
 use crate::strazca::{BRZDENIE_POD_STROPOM, Profil};
 use sklenik_korene::aktualizacia::Stiahnuty;
@@ -123,6 +125,15 @@ fn posledny_stav() -> Option<Stav> {
 /// Ako dlho je obraz vypnutý (0 – zapnutý alebo nehlásený).
 fn obraz_vypnuty_dlho() -> Duration {
     crate::posledna_sanca::zamkni(&OBRAZ_VYPNUTY_OD).map_or(Duration::ZERO, |t| t.elapsed())
+}
+
+/// Miestny čas v sekundách (Unix + posun pásma) – len keď hodiny už majú čas zo siete (nie skôr ako čas zostavenia
+/// a [`crate::nocny_pokus::NAJSKORSI_CAS_S`]); pre noc 3–5 h. (Do H453 v hlavnej slučke `linux::spusti`.)
+pub fn miestny_cas() -> Option<i64> {
+    let unix =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    (unix >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
+        .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix))
 }
 
 /// Nepozerá sa – smie prísť reštart do pripravenej verzie: nikdy počas filmu, nikdy do 10 min od klávesu; televízor
@@ -536,6 +547,7 @@ pub fn ziskaj_z_adresy(
 /// Spustí klienta kanála (vlákno s nízkou prioritou) – KLÍČ v obraze u používateľa s `aktualizacie_pouzivatel` ≠ nie.
 /// **H356:** `skuska` – `kanal_pouzivatel=skuska` (vydanie [`kanal::ZNACKA_SKUSKA`]).
 pub fn spusti(skuska: bool) {
+    rucna::zapni_kanal();
     let r = std::thread::Builder::new().name("kanal-pouzivatel".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();
         let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
@@ -548,7 +560,8 @@ pub fn spusti(skuska: bool) {
             prah_stahovania(profil),
             profil.strop
         ));
-        std::thread::sleep(PRVA_KONTROLA_PO);
+        // H453: „Skontrolovať teraz“ v Stave krabičky zobudí vlákno skôr
+        rucna::cakaj(PRVA_KONTROLA_PO);
         let p = crate::aktualizacia::citaj_subor_kanala().map(|t| Pamat::z_textu(&t)).unwrap_or_default();
         let (mut teplo, mut okno, mut tls) = (Dni::z(p.teplo), Dni::z(p.okno), Dni::z(p.tls));
         let uloz = |teplo: &Dni, okno: &Dni, tls: &Dni| {
@@ -562,9 +575,11 @@ pub fn spusti(skuska: bool) {
         let mut caka_na_okno = false;
         loop {
             // čas kontroly, bez filmu, pod prahom tepla a – keď novšia verzia čaká – okno zápisu na kľúč
+            // H453: ručná žiadosť (Stav krabičky) – kontrola hneď tými istými bránami (okno zápisu stráži `kolo`)
             loop {
                 let teraz = Instant::now();
                 let s = posledny_stav();
+                let rucne = rucna::caka();
                 if teraz >= dalsia {
                     let mut zmena = odklad_teplom(s, profil) && teplo.zaznamenaj(teraz);
                     if caka_na_okno {
@@ -573,16 +588,22 @@ pub fn spusti(skuska: bool) {
                     if zmena {
                         uloz(&teplo, &okno, &tls);
                     }
-                    let v_okne = !caka_na_okno || s.is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno.pocet));
+                }
+                if teraz >= dalsia || rucne {
+                    let v_okne = rucne
+                        || !caka_na_okno
+                        || s.is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno.pocet));
                     if smie_stahovat(s, profil, teplo.pocet) && v_okne {
                         if !odklad_teplom(s, profil) && teplo.zrus() {
                             uloz(&teplo, &okno, &tls);
                         }
                         break;
                     }
+                    rucna::odloz(rucna::TEPLO);
                 }
-                std::thread::sleep(Duration::from_secs(60));
+                rucna::cakaj(Duration::from_secs(60));
             }
+            rucna::zacni();
             let (teplo_dni, okno_dni) = (teplo.pocet, okno.pocet);
             let (v, zmena) = kontrola_s_nudzou(&mut tls, Instant::now(), &mut |nudza| {
                 let mut gh = GitHub::novy(znacka, nudza);
@@ -644,22 +665,29 @@ pub fn spusti(skuska: bool) {
                 }
             };
             hlas(&format!("aktualizácie (H350): {riadok}"));
-            // H357: výsledok do počítadiel čiernej skrinky (len slovo – nič o obsahu)
-            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::Aktualizacia(match &v {
-                Vysledok::NieJe => "nie_je",
-                Vysledok::Nic(_) => "nic",
-                Vysledok::Odmietnute(_) => "odmietnuta",
-                Vysledok::Pripravena(_) => "pripravena",
-                Vysledok::Zlyhala(_) => "zlyhala",
-                Vysledok::Chyba(_) => "chyba_siete",
-                Vysledok::Prerusene => "prerusena",
-                Vysledok::CakaNaOkno(_) => "caka_na_okno",
-            }));
+            // H357: výsledok do počítadiel čiernej skrinky (len slovo – nič o obsahu); H453: aj ručnej kontrole
+            let slovo = slovo_vysledku(&v);
+            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::Aktualizacia(slovo));
+            rucna::skonci(slovo);
             dalsia = Instant::now() + po;
         }
     });
     if let Err(e) = r {
         hlas(&format!("aktualizácie (H350): vlákno kanála sa nespustilo ({e})"));
+    }
+}
+
+/// **H357:** slovo výsledku kontroly (počítadlá čiernej skrinky; H453 aj ručná kontrola na obrazovke).
+pub fn slovo_vysledku(v: &Vysledok) -> &'static str {
+    match v {
+        Vysledok::NieJe => "nie_je",
+        Vysledok::Nic(_) => "nic",
+        Vysledok::Odmietnute(_) => "odmietnuta",
+        Vysledok::Pripravena(_) => "pripravena",
+        Vysledok::Zlyhala(_) => "zlyhala",
+        Vysledok::Chyba(_) => "chyba_siete",
+        Vysledok::Prerusene => "prerusena",
+        Vysledok::CakaNaOkno(_) => "caka_na_okno",
     }
 }
 

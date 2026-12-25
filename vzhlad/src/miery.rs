@@ -664,6 +664,10 @@ pub fn na_mriezke(x: f32) -> bool {
 /// – oba stĺpce končia na tej istej čiare (Počasie sa prispôsobí). Dolná časť cez celú šírku: `bloky_dole` = 2 –
 /// **Pokračovať v sledovaní** a **Novo pridané** vedľa seba, rovnako široké; 1 – jeden blok cez celú šírku (druhá
 /// skupina je prázdna – plocha sa využije naplno). Poradie: Aplikácie, Dnes, Počasie, dolné bloky zľava.
+///
+/// **H453 (vlastník 25. 12. 15:07 – „bloky na Domove rovnako široké“):** horná časť má tie isté dva stĺpce ako dolné
+/// bloky – Aplikácie rovnako široké ako ľavý dolný blok, Dnes a Počasie ako pravý ([`stlpce_mozaiky`]; do H453
+/// pravý stĺpec pevne 640 bodov a Aplikácie zvyšok). Jeden dolný blok (druhá skupina prázdna) ostáva cez celú šírku.
 pub fn panely_mozaiky(
     st: &StupnicaTv,
     riadky_dnes: u8,
@@ -673,8 +677,7 @@ pub fn panely_mozaiky(
     let (ax, ay) = (st.akcia_x(), st.akcia_y());
     let (xl, xp, yh, yd) = (ax, 1920.0 - ax, ay, 1080.0 - ay);
     let g = MEDZERA_PANELOV;
-    let pravy_w = 640.0;
-    let lavy_w = xp - xl - g - pravy_w;
+    let (lavy_w, pravy_w) = stlpce_mozaiky(xp - xl);
     let px = xl + lavy_w + g;
     let ah = vyska_aplikacii.max(VYSKA_APLIKACII);
     let ky = yh + ah + g;
@@ -683,14 +686,20 @@ pub fn panely_mozaiky(
     let py = yh + dh + g;
     let mut v = vec![(xl, yh, lavy_w, ah), (px, yh, pravy_w, dh), (px, py, pravy_w, yh + ah - py)];
     if bloky_dole >= 2 {
-        // dva rovnako široké bloky (šírka na mriežke 4 bodov; nepárny zvyšok dostane pravý)
-        let bw = ((xp - xl - g) / 2.0 / MRIEZKA).floor() * MRIEZKA;
-        v.push((xl, ky, bw, kh));
-        v.push((xl + bw + g, ky, xp - xl - bw - g, kh));
+        // dva rovnako široké bloky – tie isté stĺpce ako hore
+        v.push((xl, ky, lavy_w, kh));
+        v.push((px, ky, pravy_w, kh));
     } else {
         v.push((xl, ky, xp - xl, kh));
     }
     v
+}
+
+/// **H453:** šírky dvoch stĺpcov Mozaiky v ploche širokej `sirka` bodov – (ľavý, pravý): rovnako široké, ľavý na
+/// mriežke 4 bodov, nepárny zvyšok dostane pravý; medzi nimi [`MEDZERA_PANELOV`].
+pub fn stlpce_mozaiky(sirka: f32) -> (f32, f32) {
+    let lavy = ((sirka - MEDZERA_PANELOV) / 2.0 / MRIEZKA).floor() * MRIEZKA;
+    (lavy, sirka - MEDZERA_PANELOV - lavy)
 }
 
 /// **H410:** medzera medzi panelmi Mozaiky (body) – všade rovnaká (vodorovne aj zvislo).

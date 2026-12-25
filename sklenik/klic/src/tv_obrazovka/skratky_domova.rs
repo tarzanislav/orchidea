@@ -12,8 +12,59 @@
 //! - **Jedno okno vypnutia:** dlaždica Vypnúť pod správcom systému pošle [`RIADOK_VYPNUT_KRABICKU_DOMOV`] – správca
 //!   ukáže tú istú ponuku ako tlačidlo napájania a Nastavenia (`vypnutie::Vypnutie::ziadost_domova`).
 
+//! - **H453 – zameranie po filme** (vlastník 25. 12. 15:07): po návrate z filmu Kinovne či filmu IPTV (VOD) prvý
+//!   plagát Pokračovať v sledovaní; bez neho dlaždica, z ktorej film vyšiel ([`zamer_po_filme`]). Bez filmu ostáva
+//!   H236 (dlaždica servera médií).
+
 use crate::ovladac::Tlacidlo;
-use orchidea_tv::{Akcia, Domov, Kluc};
+use orchidea_tv::{Akcia, Domov, Kluc, PrvokDomova};
+use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// **H453:** v otvorenej relácii Kinovne (S3) začal film – po jej zatvorení zameranie podľa [`zamer_po_filme`].
+static FILM_S3: AtomicBool = AtomicBool::new(false);
+/// **H453:** v relácii Živej TV začal film IPTV (VOD; živá stanica nie je film).
+static FILM_IPTV: AtomicBool = AtomicBool::new(false);
+
+/// **H453:** relácia Kinovne vrátila film na prehranie.
+pub(super) fn film_s3() {
+    FILM_S3.store(true, Ordering::Relaxed);
+}
+
+/// **H453:** začína film IPTV (VOD) – riadok `PREHRAVANIE 1` správcovi systému (A8) a značka pre návrat na Domov.
+pub(super) fn zacni_film_iptv() {
+    println!("PREHRAVANIE 1");
+    FILM_IPTV.store(true, Ordering::Relaxed);
+}
+
+/// **H453 (vlastník 25. 12. 15:07 – „po návrate z filmu zameranie na prvý plagát v Pokračovať“):** po filme sa
+/// zameria **prvý plagát Pokračovať v sledovaní**; keď rad Pokračovať nie je (alebo na Domove nie je plagát),
+/// dlaždica `dlazdica`, z ktorej film vyšiel (`None` = doterajšie zameranie – Kinovňa ho nastavila pri otvorení).
+/// Riadok do denníka.
+pub(super) fn zamer_po_filme(d: &mut Domov, dlazdica: Option<Aplikacia>) -> Akcia {
+    let prvy = PrvokDomova::Pokracovat(0);
+    if !d.udaje().pokracovanie.is_empty() && d.prvky().iter().any(|(p, _)| *p == prvy) {
+        println!("TV Domov: po filme zameraný prvý plagát Pokračovať v sledovaní (H453)");
+        return d.zamer(prvy);
+    }
+    println!("TV Domov: po filme bez radu Pokračovať – dlaždica, z ktorej film vyšiel (H453)");
+    dlazdica.map_or(Akcia::Nic, |a| d.zamer(PrvokDomova::Aplikacia(a)))
+}
+
+/// **H453:** Kinovňa (S3) sa zatvorila – ak v nej bol film, zameranie po filme (dlaždica S3 je už zameraná, H236).
+pub(super) fn po_zatvoreni_s3(d: &mut Domov) -> Akcia {
+    if FILM_S3.swap(false, Ordering::Relaxed) { zamer_po_filme(d, None) } else { Akcia::Nic }
+}
+
+/// **H453:** návrat zo Živej TV – po filme IPTV zameranie po filme (bez Pokračovať dlaždica Živá TV), inak H236
+/// (dlaždica servera médií).
+pub(super) fn po_iptv(d: &mut Domov) -> Akcia {
+    if FILM_IPTV.swap(false, Ordering::Relaxed) {
+        zamer_po_filme(d, Some(Aplikacia::ZivaTv))
+    } else {
+        super::zamer_s3(d)
+    }
+}
 
 /// Riadok Domova „človek zvolil dlaždicu Vypnúť“ – správca systému ukáže tú istú ponuku ako tlačidlo napájania
 /// a Nastavenia → Vypnúť krabičku (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť).
@@ -170,5 +221,60 @@ mod skusky {
         assert_eq!(titul_plagatu(&d, Akcia::PrehrajNovinku(1)), Some(("n1".into(), None)), "chýba");
         assert_eq!(titul_plagatu(&d, Akcia::PokracujHned(9)), None);
         assert_eq!(titul_plagatu(&d, Akcia::Nic), None);
+    }
+
+    /// **H453:** po filme Kinovne aj IPTV prvý plagát Pokračovať v sledovaní; bez neho dlaždica, z ktorej film vyšiel
+    /// (IPTV – Živá TV; Kinovňa – ostane dlaždica S3 z otvorenia); bez filmu Kinovňa nič a Živá TV dlaždica S3 (H236).
+    /// Značka filmu platí na jeden návrat. Zdroj: značky nastavuje relácia (film S3, film VOD) a berie návrat.
+    #[test]
+    fn h453_zameranie_po_filme() {
+        let t = |id: &str| orchidea_tv::udalosti::TitulDomova {
+            id: id.into(),
+            nazov: id.into(),
+            podnazov: None,
+            priebeh: Some(0.5),
+            zamknute: false,
+            dostupne: true,
+        };
+        let s3 = PrvokDomova::Aplikacia(Aplikacia::MedialnyServer);
+        let ziva = PrvokDomova::Aplikacia(Aplikacia::ZivaTv);
+        let mut u = super::super::udaje(orchidea_tv::PocasieDomova::Bez);
+        u.pokracovanie = vec![t("p0"), t("p1")];
+        u.novinky = vec![t("n0")];
+        let mut d = Domov::novy(u.clone());
+        let _ = super::super::zamer_s3(&mut d);
+        FILM_S3.store(false, Ordering::Relaxed);
+        // Kinovňa bez filmu – nič, s filmom prvý plagát (raz)
+        assert_eq!(po_zatvoreni_s3(&mut d), Akcia::Nic);
+        assert_eq!(d.zamerany(), s3);
+        film_s3();
+        assert_ne!(po_zatvoreni_s3(&mut d), Akcia::Nic);
+        assert_eq!(d.zamerany(), PrvokDomova::Pokracovat(0));
+        let _ = super::super::zamer_s3(&mut d);
+        assert_eq!(po_zatvoreni_s3(&mut d), Akcia::Nic, "značka platí raz");
+        // Živá TV bez filmu – dlaždica S3 (H236), s filmom VOD prvý plagát
+        d.zamer(ziva);
+        let _ = po_iptv(&mut d);
+        assert_eq!(d.zamerany(), s3);
+        FILM_IPTV.store(true, Ordering::Relaxed);
+        let _ = po_iptv(&mut d);
+        assert_eq!(d.zamerany(), PrvokDomova::Pokracovat(0));
+        // bez radu Pokračovať: IPTV – Živá TV, Kinovňa – ostáva dlaždica S3
+        u.pokracovanie.clear();
+        let mut d = Domov::novy(u);
+        let _ = super::super::zamer_s3(&mut d);
+        FILM_IPTV.store(true, Ordering::Relaxed);
+        let _ = po_iptv(&mut d);
+        assert_eq!(d.zamerany(), ziva);
+        let _ = super::super::zamer_s3(&mut d);
+        film_s3();
+        assert_eq!(po_zatvoreni_s3(&mut d), Akcia::Nic);
+        assert_eq!(d.zamerany(), s3);
+        // zdroj: film VOD značku nastaví, živá stanica nie; návrat zo Živej TV a zatvorenie Kinovne ju berú
+        let zdroj = include_str!("../tv_obrazovka.rs");
+        assert_eq!(zdroj.matches("skratky_domova::zacni_film_iptv();").count(), 1, "len film VOD");
+        assert_eq!(zdroj.matches("skratky_domova::film_s3();").count(), 1);
+        assert_eq!(zdroj.matches("skratky_domova::po_iptv(&mut d);").count(), 1);
+        assert_eq!(zdroj.matches("skratky_domova::po_zatvoreni_s3(d);").count(), 1);
     }
 }

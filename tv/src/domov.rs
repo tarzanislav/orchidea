@@ -102,6 +102,22 @@ pub fn rez_podnazvu(st: &StupnicaTv) -> Rez {
     st.nazov_karty()
 }
 
+/// **H453 (vlastník 25. 12. 15:07):** veľkosť nadpisov blokov Mozaiky (Aplikácie, Pokračovať v sledovaní, Novo
+/// pridané) v bodoch pri referenčnom televízore (bežné písmo, text stupnice 28) – do H453 text stupnice (28).
+pub const NADPIS_BLOKU: f32 = 20.0;
+
+/// **H453:** rez nadpisu bloku Mozaiky – [`NADPIS_BLOKU`] bodov pri referencii, s písmom rastie ako text stupnice
+/// (na celé 2 body), tučne (nadpis sa od textov pod ním odlíši hrúbkou, nie veľkosťou).
+pub fn rez_nadpisu_bloku(st: &StupnicaTv) -> Rez {
+    let pomer = NADPIS_BLOKU / miery::TV_TEXT.velkost;
+    let r = Rez {
+        velkost: (st.text.velkost * pomer / 2.0).round() * 2.0,
+        hrubka: st.text.hrubka * pomer,
+        ..st.text
+    };
+    miery::tucny(r)
+}
+
 /// **H394:** miesto nad plagátom a pod ním pre zväčšenie pri zameraní a rámik zamerania.
 fn rezerva_zamerania(kh: f32) -> f32 {
     kh * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA
@@ -244,7 +260,7 @@ impl RadPlagatov {
             rez_nazvu: rezy.0,
             rez_podnazvu: rezy.1,
             zaklad_nadpisov: None,
-            sirky_nadpisov: vec![if nadpis { sirka_nadpisu(kluc, st.text) } else { 0.0 }],
+            sirky_nadpisov: vec![if nadpis { sirka_nadpisu(kluc, rez_nadpisu_bloku(st)) } else { 0.0 }],
             posun: 0,
             rad: 0,
         }
@@ -714,9 +730,9 @@ pub fn bloky_kinovne(u: &UdajeDomova) -> u8 {
 /// – (základná čiara nadpisu, horná hrana plagátov) a dolný ťah textov pod plagátom. Nadpis rezom textu 32 bodov pod
 /// hornou hranou bloku (ako nadpisy ostatných panelov); plagát pod nadpisom tak, že sa zväčšenie a rámik zamerania
 /// nedotknú dolného ťahu nadpisu; voľné miesto pod textami (strop plagátu – menšie písmo) sa rozdelí rovnako nad
-/// plagáty a pod texty.
+/// plagáty a pod texty. **H453:** nadpis rezom [`rez_nadpisu_bloku`].
 fn rad_v_paneli(st: &StupnicaTv, p: Obdlznik, kh: f32, riadkov: u8, podnazov: bool) -> ((f32, f32), f32) {
-    let t = st.text.velkost;
+    let t = rez_nadpisu_bloku(st).velkost;
     let vyska = kh + vyska_pod_plagatom((rez_nazvu(st), rez_podnazvu(st)), kh, riadkov, podnazov);
     let z = p.y + 32.0 + t;
     let y = (z - orchidea_pismo::DOLE * t + 4.0 + rezerva_zamerania(kh)).ceil();

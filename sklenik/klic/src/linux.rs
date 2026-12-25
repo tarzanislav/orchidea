@@ -6724,6 +6724,12 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H453: Stav krabičky → Skontrolovať teraz – tá istá cesta ako automatická kontrola (H350)
+                if let Some(r) =
+                    crate::aktualizacia_pouzivatel::rucna::krok(tv_domov.vezmi_kontrolu_aktualizacie())
+                {
+                    tv_domov.vysledok_aktualizacie(&r);
+                }
                 // H327: žiadosť z Nastavení – jediná cesta ku kópii na disk, na ktorom sú údaje (sama sa ponúkne len
                 // pri úplne prázdnom disku); počas filmu, hybridu, sťahovania a reštartu sa zahodí
                 let mut vystupy_klonu = Vec::new();
@@ -7142,21 +7148,13 @@ pub fn spusti() {
                 ));
                 // H350: obraz u používateľa – kanál sťahuje mimo filmu a tepla, reštart do novej verzie len keď sa
                 // nepozerá (TV v pohotovosti alebo vypnutý obraz, noc 3–5 h); krabičiek vlastníka sa to netýka
-                {
-                    let unix = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs() as i64);
-                    let miestne = (unix
-                        >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
-                    .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
-                    crate::aktualizacia_pouzivatel::stav(crate::aktualizacia_pouzivatel::Stav {
-                        film: tv_domov.prehrava() || film.bezi() || hybrid.bezi(),
-                        obraz_vypnuty: tv_spi || stav_obrazu_tv == Some(StavObrazu::Vypnuty),
-                        necinnost: posledna_aktivita.elapsed(),
-                        miestne_s: miestne,
-                        teplota,
-                    });
-                }
+                crate::aktualizacia_pouzivatel::stav(crate::aktualizacia_pouzivatel::Stav {
+                    film: tv_domov.prehrava() || film.bezi() || hybrid.bezi(),
+                    obraz_vypnuty: tv_spi || stav_obrazu_tv == Some(StavObrazu::Vypnuty),
+                    necinnost: posledna_aktivita.elapsed(),
+                    miestne_s: crate::aktualizacia_pouzivatel::miestny_cas(),
+                    teplota,
+                });
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
                 // H196 D3, H198 N1: opustený prehrávač v stave D drží obrazovku a dekodér – rozhoduje správca (aj keď
                 // Domov medzitým skončil)

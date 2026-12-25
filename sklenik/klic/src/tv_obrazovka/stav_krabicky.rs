@@ -361,11 +361,27 @@ pub(super) fn relacia_stavu(
             Ok(Vstup::Obraz(_) | Vstup::Setric) => {}
             Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let k = kluce_vstupu(&x, false, None);
-                if let Some(&k) = k.first()
-                    && s.kluc(k) == OdozvaStavu::Zavriet
-                {
-                    println!("TV stav krabičky: zatvorené");
-                    return false;
+                match k.first().map(|&k| s.kluc(k)) {
+                    Some(OdozvaStavu::Zavriet) => {
+                        println!("TV stav krabičky: zatvorené");
+                        return false;
+                    }
+                    // H453: Skontrolovať teraz – žiadosť správcovi systému (tá istá cesta ako automatická
+                    // kontrola H350), na obrazovke „Kontrolujem…“
+                    Some(OdozvaStavu::Skontrolovat) => {
+                        println!("{}", crate::aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST);
+                        println!("TV stav krabičky: Skontrolovať teraz (H453)");
+                        o.prenes(&s.kresli(v, o.mierka));
+                    }
+                    _ => {}
+                }
+            }
+            // H453: výsledok ručnej kontroly – jedna veta (prekreslí sa len pri zmene); po zatvorení obrazovky sa
+            // zahodí (výsledok je aj v denníku)
+            Ok(Vstup::Aktualizacia(slovo)) => {
+                println!("TV stav krabičky: výsledok kontroly aktualizácie {slovo} (H453)");
+                if s.nastav_vysledok_kontroly(&slovo) {
+                    o.prenes(&s.kresli(v, o.mierka));
                 }
             }
             Ok(x) => ine.push(x),

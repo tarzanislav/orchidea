@@ -135,9 +135,52 @@ pub struct UdajeStavu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OdozvaStavu {
     Nic,
-    /// zavrieť (Späť, Domov, OK) – hostiteľ ukáže Domov
+    /// zavrieť (Späť, Domov) – hostiteľ ukáže Domov; do H453 aj OK
     Zavriet,
+    /// **H453:** OK na tlačidle „Skontrolovať teraz“ – hostiteľ požiada o kontrolu aktualizácie (obrazovka už ukazuje
+    /// „Kontrolujem…“ – prekresliť); výsledok vráti [`StavKrabicky::nastav_vysledok_kontroly`]
+    Skontrolovat,
 }
+
+/// **H453 (vlastník 25. 12. 15:07):** ručná kontrola aktualizácie na obrazovke – tlačidlo „Skontrolovať teraz“
+/// v paneli Aktualizácie, výsledok jednou vetou v riadku pod ním.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum KontrolaAktualizacie {
+    /// nič sa nežiadalo (riadok výsledku nie je)
+    #[default]
+    Nic,
+    /// žiadosť odišla, výsledok ešte nie je („Kontrolujem…“; ďalšie OK nič – žiadny druhý beh)
+    Bezi,
+    /// výsledok – slovo od hostiteľa (`nic`, `nie_je`, `pripravena`, `caka_na_okno`, `chyba_siete`, `teplo` …)
+    Vysledok(String),
+}
+
+/// **H453:** slová výsledku, ktoré majú vlastnú vetu (`stav.kontrola.<slovo>`); iné – všeobecná veta.
+pub const SLOVA_KONTROLY: [&str; 10] = [
+    "nic",
+    "nie_je",
+    "pripravena",
+    "caka_na_okno",
+    "odmietnuta",
+    "zlyhala",
+    "chyba_siete",
+    "prerusena",
+    "teplo",
+    "vypnute",
+];
+/// **H453:** kľúče viet k [`SLOVA_KONTROLY`] (v tom istom poradí).
+const KLUCE_KONTROLY: [&str; 10] = [
+    "stav.kontrola.nic",
+    "stav.kontrola.nie_je",
+    "stav.kontrola.pripravena",
+    "stav.kontrola.caka_na_okno",
+    "stav.kontrola.odmietnuta",
+    "stav.kontrola.zlyhala",
+    "stav.kontrola.chyba_siete",
+    "stav.kontrola.prerusena",
+    "stav.kontrola.teplo",
+    "stav.kontrola.vypnute",
+];
 
 /// Rozloženie (body 1920 × 1080).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,6 +203,8 @@ struct Rozlozenie {
 pub struct StavKrabicky {
     stupnica: StupnicaTv,
     udaje: UdajeStavu,
+    /// **H453:** ručná kontrola aktualizácie
+    kontrola: KontrolaAktualizacie,
 }
 
 /// Bajty na obrazovku: „512 MB“, „3,8 GB“, „1 863 GB“ (desiatkové jednotky ako výrobcovia diskov).
@@ -264,7 +309,37 @@ pub fn rozsah_teploty(hodnoty: &[Option<f32>], ciel: Option<f32>) -> (f32, f32) 
 impl StavKrabicky {
     /// Nová obrazovka – `st` je stupnica Domova (obrazovka si vezme hustú ako Nastavenia).
     pub fn nova(st: StupnicaTv, u: UdajeStavu) -> StavKrabicky {
-        StavKrabicky { stupnica: st.husta(), udaje: u }
+        StavKrabicky { stupnica: st.husta(), udaje: u, kontrola: KontrolaAktualizacie::Nic }
+    }
+
+    /// **H453:** stav ručnej kontroly aktualizácie.
+    pub fn kontrola(&self) -> &KontrolaAktualizacie {
+        &self.kontrola
+    }
+
+    /// **H453:** výsledok ručnej kontroly od hostiteľa (slovo); `true` = obraz sa zmenil (prekresliť).
+    pub fn nastav_vysledok_kontroly(&mut self, slovo: &str) -> bool {
+        let novy = KontrolaAktualizacie::Vysledok(slovo.trim().to_string());
+        if self.kontrola == novy {
+            return false;
+        }
+        self.kontrola = novy;
+        true
+    }
+
+    /// **H453:** veta ručnej kontroly na obrazovku (kľúč textu z katalógu) – `None`, kým sa nežiadalo.
+    pub fn veta_kontroly(&self) -> Option<&'static str> {
+        match &self.kontrola {
+            KontrolaAktualizacie::Nic => None,
+            KontrolaAktualizacie::Bezi => Some("stav.kontrola.bezi"),
+            KontrolaAktualizacie::Vysledok(s) => Some(
+                SLOVA_KONTROLY
+                    .iter()
+                    .zip(KLUCE_KONTROLY)
+                    .find(|(x, _)| **x == s.as_str())
+                    .map_or("stav.kontrola.ine", |(_, k)| k),
+            ),
+        }
     }
 
     pub fn stupnica(&self) -> &StupnicaTv {
@@ -289,10 +364,16 @@ impl StavKrabicky {
         !(grafy && pred == (self.riadky(Jazyk::Sk), self.riadky_aktualizacii(Jazyk::Sk)))
     }
 
-    /// Kláves ovládača.
+    /// Kláves ovládača. **H453:** OK = tlačidlo „Skontrolovať teraz“ (jediné na obrazovke, vždy zamerané) – počas
+    /// kontroly nič (žiadny druhý beh); Späť a Domov zavrú.
     pub fn kluc(&mut self, k: Kluc) -> OdozvaStavu {
         match k {
-            Kluc::Spat | Kluc::Domov | Kluc::Ok => OdozvaStavu::Zavriet,
+            Kluc::Spat | Kluc::Domov => OdozvaStavu::Zavriet,
+            Kluc::Ok if self.kontrola == KontrolaAktualizacie::Bezi => OdozvaStavu::Nic,
+            Kluc::Ok => {
+                self.kontrola = KontrolaAktualizacie::Bezi;
+                OdozvaStavu::Skontrolovat
+            }
             _ => OdozvaStavu::Nic,
         }
     }
@@ -399,7 +480,32 @@ impl StavKrabicky {
             Aktualizacia::NaSkuske(x) => texty::text_s(j, "stav.aktualizacia.skuska", &[("v", x)]),
         };
         v.push(("stav.aktualizacia", a));
+        // H453: výsledok ručnej kontroly jednou vetou
+        if let Some(k) = self.veta_kontroly() {
+            v.push(("stav.kontrola", texty::text(j, k).to_string()));
+        }
         v
+    }
+
+    /// **H453:** tlačidlo „Skontrolovať teraz“ (body) – vpravo v riadku nadpisu panela Aktualizácie (skúšky).
+    pub fn tlacidlo_kontroly(&self, j: Jazyk) -> Obdlznik {
+        let k = Kreslic::novy(16.0, 16.0, 1.0, 0);
+        let ro = self.rozlozenie(&k, j);
+        self.tlacidlo_v(&k, &ro)
+    }
+
+    fn tlacidlo_v(&self, k: &Kreslic, ro: &Rozlozenie) -> Obdlznik {
+        let st = &self.stupnica;
+        let a = ro.aktualizacie;
+        let h = rozstup_riadkov(st.text) + st.rozmer(12.0);
+        // najširší popis zo všetkých jazykov – tlačidlo sa s jazykom nehýbe; najviac polovica panela
+        let w = Jazyk::VSETKY
+            .iter()
+            .map(|j| k.sirka(texty::text(*j, "stav.kontrola.tlacidlo"), st.text))
+            .fold(0.0, f32::max)
+            + 2.0 * st.rozmer(24.0);
+        let w = w.min((a.w - 2.0 * ro.p) / 2.0);
+        Obdlznik::novy(a.x + a.w - ro.p - RAMIK_TLACIDLA - w, a.y + ro.p + RAMIK_TLACIDLA, w, h)
     }
 
     /// Rozloženie: štatistiky vľavo a grafy vpravo; pri úzkej ploche grafy pod štatistikami alebo vôbec.
@@ -414,7 +520,9 @@ impl StavKrabicky {
         let zaklad_riadku = rozstup_riadkov(st.text) + r(12.0);
         let horny = nadpis - DOLE * st.nadpis.velkost + r(24.0);
         let n_akt = self.riadky_aktualizacii(j).len() as f32 + 1.0;
-        let aktualizacie = Obdlznik::novy(x0, horny, x1 - x0, 2.0 * p + n_akt * zaklad_riadku);
+        // H453: riadok nadpisu s tlačidlom „Skontrolovať teraz“ je vyšší o rámik zamerania hore aj dole
+        let aktualizacie =
+            Obdlznik::novy(x0, horny, x1 - x0, 2.0 * p + n_akt * zaklad_riadku + 2.0 * RAMIK_TLACIDLA);
         let hore = aktualizacie.y + aktualizacie.h + r(24.0);
         let n = self.riadky(j).len().max(1) as f32;
         // riadky sa roztiahnu na výšku plochy (najviac o polovicu) – panel štatistík tak nie je krátky pod nadpisom
@@ -519,14 +627,20 @@ impl StavKrabicky {
             |y: f32| y + (riadok_akt - (HORE - DOLE) * st.text.velkost) / 2.0 + HORE * st.text.velkost;
         let vnutri_akt = a.w - 2.0 * ro.p;
         let nadpis_akt = texty::text(j, "aplikacia.aktualizacie");
+        // H453: tlačidlo „Skontrolovať teraz“ vpravo v riadku nadpisu – jediné, vždy zamerané (ako v API tokenoch)
+        let b = self.tlacidlo_v(&k, &ro);
+        k.obdlznik(b.x, b.y, b.w, b.h, b.h / 2.0, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+        let popis = skrat(&k, texty::text(j, "stav.kontrola.tlacidlo"), b.w - r(24.0), st.text);
+        k.text_v_strede(&popis, b.x, b.w, z_riadku(b.y), st.text, t.text);
+        prvky_tv::zameranie(&mut k, t, b.x, b.y, b.w, b.h, b.h / 2.0);
         k.text(
-            &skrat(&k, nadpis_akt, vnutri_akt, st.text),
+            &skrat(&k, nadpis_akt, (b.x - r(24.0) - a.x - ro.p).max(0.0), st.text),
             a.x + ro.p,
-            z_riadku(a.y + ro.p),
+            z_riadku(b.y),
             st.text,
             t.text,
         );
-        let mut y = a.y + ro.p + riadok_akt;
+        let mut y = b.y + b.h + RAMIK_TLACIDLA;
         for (kl, h) in self.riadky_aktualizacii(j) {
             let z = z_riadku(y);
             let nazov_cely = texty::text(j, kl);
@@ -678,3 +792,6 @@ impl StavKrabicky {
 
 /// Najmenší vnútorný okraj panelu (body) – texty ostanú v ploche grafiky aj pri najmenšej mierke.
 const TV_P_MIN: f32 = 28.0;
+/// **H453:** miesto okolo tlačidla „Skontrolovať teraz“ na rámik zamerania (odstup a hrúbka).
+const RAMIK_TLACIDLA: f32 =
+    orchidea_vzhlad::miery::TV_ZAMERANIE_ODSTUP + orchidea_vzhlad::miery::TV_ZAMERANIE_HRUBKA;
