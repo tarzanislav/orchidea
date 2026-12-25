@@ -394,7 +394,58 @@ fn prikaz_podpisu(prikaz: &str, arg: &[String]) -> Result<(), String> {
 ///   vydania. Výstupný priečinok sa celý nahrá do vydania `pouzivatel-stabilne` (`docs/kanal-pouzivatel.md`).
 ///   **H356:** voliteľný 4. argument `stabilny` (predvolené) alebo `skuska` – vydanie `pouzivatel-skuska` pre
 ///   krabičky s `kanal_pouzivatel=skuska`; obsah aj podpis sú rovnaké, mení sa len značka, kam sa nahrá.
+///   **Kontrola 25. 12. 2026:** hotový výstup sa ešte raz prečíta z disku a posúdi presne ako na krabičke
+///   ([`over_vydanie_kanala`]); dve cesty balíka s rovnakým menom súboru vydania sú chyba, prázdny súbor upozornenie;
+/// - `--kanal-over <priečinok>` posúdi priečinok so súbormi vydania (výstup `--kanal-vydanie`, alebo súbory stiahnuté
+///   z vydania na GitHube) tak ako krabička: podpis stavu, kanál, veľkosť a BLAKE3 každého súboru – nič nemení.
 fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
+    prikaz_kanala_s(prikaz, arg, sklenik_korene::kanal::VEREJNY_KLUC)
+}
+
+/// **Kontrola vydania kanála nanečisto:** priečinok `von` so súbormi vydania tak, ako ich po nahraní na GitHub
+/// uvidí krabička – podpis stavu kľúčom `verejny`, riadok kanála, druh `klic` a každý súbor balíka pod menom súboru
+/// vydania (veľkosť a BLAKE3 – tá istá funkcia, ktorou sťahuje krabička: `kanal::stiahni_subory`). Vráti balík zo
+/// stavu (`None` – stav nesie len nastavenia na diaľku, H360) a počet nastavení na diaľku.
+fn over_vydanie_kanala(
+    von: &std::path::Path,
+    verejny: &str,
+) -> Result<(Option<sklenik_korene::aktualizacia::Balik>, usize), String> {
+    use sklenik_korene::kanal;
+    let stav = std::fs::read(von.join(kanal::STAV)).map_err(|e| format!("{}: {e}", kanal::STAV))?;
+    let podpis =
+        std::fs::read_to_string(von.join(kanal::PODPIS)).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    // podpis a riadok kanála (aj pre stav len s nastaveniami)
+    let nastaveni = kanal::nastavenia_zo_stavu(&stav, Some(&podpis), verejny)?.map_or(0, |n| n.hodnoty.len());
+    let text = std::str::from_utf8(&stav).map_err(|_| "stav kanála nie je text".to_string())?;
+    if kanal::len_nastavenia(text) {
+        return if nastaveni > 0 {
+            Ok((None, nastaveni))
+        } else {
+            Err("stav kanála bez balíka aj nastavení".into())
+        };
+    }
+    let b = kanal::stav_z_textu(text).map_err(|e| format!("stav kanála: {e}"))?;
+    if b.druh != "klic" || b.cas == 0 {
+        return Err(format!(
+            "stav kanála nesie balík {} s časom {} (len klic so známym časom)",
+            b.druh, b.cas
+        ));
+    }
+    let mut ziskaj = |meno: &str, najviac: usize| -> Result<Vec<u8>, String> {
+        let d = std::fs::read(von.join(meno)).map_err(|e| format!("{meno}: {e}"))?;
+        if d.len() > najviac {
+            return Err(format!("{meno}: veľkosť {} B, stav hovorí {najviac} B", d.len()));
+        }
+        Ok(d)
+    };
+    kanal::stiahni_subory(&b, &mut ziskaj, &mut || true)?;
+    Ok((Some(b), nastaveni))
+}
+
+/// [`prikaz_kanala`] s verejným kľúčom `verejny`, ktorým sa hotové vydanie overí. Program dáva vždy kľúč kanála
+/// zostavený v programe (`kanal::VEREJNY_KLUC` – ten istý majú krabičky); skúšky dávajú verejný kľúč skúšobného
+/// páru, ktorý vznikne až za behu skúšky.
+fn prikaz_kanala_s(prikaz: &str, arg: &[String], verejny: &str) -> Result<(), String> {
     use sklenik_korene::{aktualizacia as balik, kanal};
     use std::path::Path;
     let v_repozitari = |p: &Path| {
@@ -422,6 +473,28 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", cesta.display()))?;
         println!("tajný kľúč: {}", cesta.display());
         println!("verejný kľúč (do sklenik/korene/src/kanal.rs, VEREJNY_KLUC): {verejny}");
+        return Ok(());
+    }
+    if prikaz == "--kanal-over" {
+        let [priecinok] = arg else {
+            return Err("použitie: orchidea-zberac --kanal-over <priečinok so súbormi vydania>".into());
+        };
+        match over_vydanie_kanala(Path::new(priecinok), verejny)? {
+            (Some(b), nastaveni) => println!(
+                "vydanie kanála v {priecinok} je v poriadku: verzia {} pre {} (čas zostavenia {}), podpis ✓, {} \
+                 súborov ({} B) – veľkosť a BLAKE3 ✓, nastavení na diaľku {nastaveni} – krabička so staršou verziou \
+                 ho prijme",
+                b.verzia,
+                b.arch,
+                b.cas,
+                b.subory.len(),
+                b.spolu()
+            ),
+            (None, nastaveni) => println!(
+                "vydanie kanála v {priecinok} je v poriadku: podpis ✓, len nastavenia na diaľku ({nastaveni}) – bez \
+                 novej verzie"
+            ),
+        }
         return Ok(());
     }
     let (tajny, priecinok, von, znacka) = match arg {
@@ -454,6 +527,8 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
     }
     std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
+    // meno súboru vydania nemá priečinky („/“ → „--“): dve rôzne cesty balíka nesmú dať to isté meno
+    let mut mena: Vec<String> = Vec::with_capacity(b.subory.len());
     for s in &b.subory {
         let data = std::fs::read(s.cesta.split('/').fold(d.to_path_buf(), |p, k| p.join(k)))
             .map_err(|e| format!("{}: {e}", s.cesta))?;
@@ -461,7 +536,21 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
             return Err(format!("{} nesedí s popisom balíka", s.cesta));
         }
         let meno = kanal::subor_vydania(&b.druh, &b.arch, &s.cesta);
+        if let Some(i) = mena.iter().position(|m| *m == meno) {
+            return Err(format!(
+                "{} a {} by mali vo vydaní rovnaké meno {meno} – jeden treba v balíku premenovať",
+                b.subory[i].cesta, s.cesta
+            ));
+        }
+        if data.is_empty() {
+            println!(
+                "POZOR: {} je prázdny súbor (0 B) – GitHub prázdny súbor do vydania nemusí prijať; po nahraní \
+                 skontroluj, že {meno} vo vydaní je",
+                s.cesta
+            );
+        }
         std::fs::write(von.join(&meno), data).map_err(|e| format!("{meno}: {e}"))?;
+        mena.push(meno);
     }
     // H360: nastavenia na diaľku zo staršieho stavu vo výstupnom priečinku ostávajú (nová verzia ich nezruší)
     let stav = kanal::stav_z_popisu(&b);
@@ -480,11 +569,17 @@ fn prikaz_kanala(prikaz: &str, arg: &[String]) -> Result<(), String> {
         None => stav,
     };
     let podpis = kanal::podpis(&tajny, stav.as_bytes()).ok_or("tajný kľúč nie je platný")?;
-    kanal::over(stav.as_bytes(), &podpis, kanal::VEREJNY_KLUC).map_err(|e| {
+    kanal::over(stav.as_bytes(), &podpis, verejny).map_err(|e| {
         format!("podpis nesedí s verejným kľúčom zostaveným v programe ({e}) – iný tajný kľúč?")
     })?;
     std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
     std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
+    // kontrola nanečisto: čo je teraz na disku, posúdi sa presne ako na krabičke (podpis, veľkosti, BLAKE3)
+    let (overeny, _) = over_vydanie_kanala(von, verejny)
+        .map_err(|e| format!("výstup {} neprešiel kontrolou ako na krabičke: {e}", von.display()))?;
+    if overeny.as_ref() != Some(&b) {
+        return Err(format!("výstup {} nesie iný balík ako {priecinok}", von.display()));
+    }
     println!(
         "vydanie kanála {znacka} pripravené v {}: verzia {} ({} súborov + {} + {}) – nahraj ho do vydania so \
          značkou {znacka}",
@@ -599,6 +694,7 @@ fn main() {
                 "--podpis-zapis",
                 "--kanal-kluce",
                 "--kanal-vydanie",
+                "--kanal-over",
                 "--kanal-nastavenia",
                 "--hlasenia-kluce",
             ]
@@ -642,7 +738,9 @@ fn main() {
         });
     }
     // H350: kanál obrazu u používateľa – pár kľúčov a príprava podpísaného vydania (len počítač vlastníka)
-    if let Some(prikaz @ ("--kanal-kluce" | "--kanal-vydanie")) = arg.first().map(String::as_str) {
+    if let Some(prikaz @ ("--kanal-kluce" | "--kanal-vydanie" | "--kanal-over")) =
+        arg.first().map(String::as_str)
+    {
         std::process::exit(match prikaz_kanala(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
@@ -2381,5 +2479,160 @@ mod skusky {
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 1))).unwrap(), "prvý");
         assert_eq!(std::fs::read_to_string(d.join(meno_stareho_dennika(c, 2))).unwrap(), "druhý");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **Kanál aktualizácií u používateľa (H350, kontrola 25. 12. 2026) – nástroj vydania na skutočnom kóde:**
+    /// `--kanal-vydanie` nad balíkom s menami ako skutočný `klic-aarch64` (hlboké priečinky, `_`, bodky, prázdny
+    /// súbor) zapíše súbory vydania, stav a podpis. Výstup prejde posudkom krabičky (podpis, novšia verzia, veľkosť
+    /// a BLAKE3 každého súboru pod menom súboru vydania); `--kanal-over` ho potvrdí a zmenený, skrátený alebo
+    /// chýbajúci súbor aj zmenený stav odhalí. Tajný kľúč, ktorý nepatrí ku kľúču v programe, a dve cesty balíka
+    /// s rovnakým menom súboru vydania sú chyba – nič sa nepodpíše. Skúšobný pár kľúčov vzniká až za behu.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá náhodu systému (/dev/urandom)")]
+    fn kanal_vydanie_a_kontrola_ako_na_krabicke() {
+        use sklenik_korene::{aktualizacia as balik, kanal};
+        let d = docasny("kanal-vydanie");
+        let (priecinok, von, kluce) = (d.join("klic-aarch64"), d.join("von"), d.join("kluce"));
+        let subory: [(&str, Vec<u8>); 6] = [
+            ("init", vec![7u8; 70_000]),
+            ("usr/bin/hevc_meranie", b"HEVC".to_vec()),
+            ("usr/lib/orchidea/lyra/libmpv.so.2", vec![1, 2, 3]),
+            ("usr/lib/orchidea/moduly/kernel_2712/poradie.txt", b"modul=v3d\n".to_vec()),
+            ("usr/share/orchidea/media.txt", b"# media\n".to_vec()),
+            ("usr/share/orchidea/prazdny.txt", Vec::new()),
+        ];
+        for (cesta, data) in &subory {
+            let p = cesta.split('/').fold(priecinok.clone(), |p, k| p.join(k));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        }
+        let popis = balik::zbal_priecinok(&priecinok, "klic", "aarch64", "bbb2222", 2000).unwrap();
+        let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40).unwrap().try_into().unwrap();
+        let (tajny, verejny) = kanal::par_klucov(&nahoda);
+        std::fs::create_dir_all(&kluce).unwrap();
+        let tajny_subor = kluce.join("kanal-pouzivatel-tajny.txt");
+        std::fs::write(&tajny_subor, kanal::tajny_do_textu(&tajny, &verejny)).unwrap();
+        let argumenty = |von: &std::path::Path, volba: &[&str]| -> Vec<String> {
+            [&tajny_subor, &priecinok]
+                .iter()
+                .map(|p| p.display().to_string())
+                .chain([von.display().to_string()])
+                .chain(volba.iter().map(|k| k.to_string()))
+                .collect()
+        };
+        prikaz_kanala_s("--kanal-vydanie", &argumenty(&von, &["skuska"]), &verejny).unwrap();
+        // vo výstupe sú presne súbory vydania: súbory balíka pod menami bez priečinkov, stav a podpis – mená len
+        // z písmen, číslic, bodky, pomlčky a podčiarkovníka (nič, čo by GitHub pri nahraní premenoval)
+        let mut mena: Vec<String> = std::fs::read_dir(&von)
+            .unwrap()
+            .map(|z| z.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        mena.sort();
+        assert_eq!(
+            mena,
+            [
+                "klic-aarch64--init",
+                "klic-aarch64--usr--bin--hevc_meranie",
+                "klic-aarch64--usr--lib--orchidea--lyra--libmpv.so.2",
+                "klic-aarch64--usr--lib--orchidea--moduly--kernel_2712--poradie.txt",
+                "klic-aarch64--usr--share--orchidea--media.txt",
+                "klic-aarch64--usr--share--orchidea--prazdny.txt",
+                "stav-pouzivatel.podpis",
+                "stav-pouzivatel.txt",
+            ]
+        );
+        assert!(mena.iter().all(|m| m.bytes().all(|z| z.is_ascii_alphanumeric() || b"._-".contains(&z))));
+        // krabička so staršou verziou vydanie prijme: podpis, novšia verzia, súbory pod menami súborov vydania
+        let stav = std::fs::read(von.join(kanal::STAV)).unwrap();
+        let podpis = std::fs::read_to_string(von.join(kanal::PODPIS)).unwrap();
+        let kanal::Posudok::Novsia(novy) =
+            kanal::posud(&stav, Some(&podpis), &verejny, "aarch64", "aaa1111", 1000, &[])
+        else {
+            panic!("krabička vydanie neprijala");
+        };
+        assert_eq!(novy, popis);
+        let mut z_vystupu = |meno: &str, _: usize| std::fs::read(von.join(meno)).map_err(|e| e.to_string());
+        let st = kanal::stiahni_subory(&novy, &mut z_vystupu, &mut || true).unwrap();
+        assert!(st.subory.iter().zip(&subory).all(|(stiahnuty, (_, data))| stiahnuty == data));
+        assert_eq!(st.subory.len(), subory.len());
+        // podpísaný stav je ten istý pre oba kanály (zo skúšky sa do stabilného len prenesie)
+        let von_stabilny = d.join("von-stabilny");
+        prikaz_kanala_s("--kanal-vydanie", &argumenty(&von_stabilny, &[]), &verejny).unwrap();
+        assert_eq!(std::fs::read(von_stabilny.join(kanal::STAV)).unwrap(), stav);
+        // kľúč vlastníka (v programe) skúšobné vydanie neprijme; nástroj s kľúčom programu skúšobný tajný kľúč odmietne
+        let vlastnik =
+            kanal::posud(&stav, Some(&podpis), kanal::VEREJNY_KLUC, "aarch64", "aaa1111", 1000, &[]);
+        assert!(matches!(vlastnik, kanal::Posudok::Odmietnuty(_)), "{vlastnik:?}");
+        let von_cudzi = d.join("von-cudzi");
+        let e = prikaz_kanala("--kanal-vydanie", &argumenty(&von_cudzi, &[])).unwrap_err();
+        assert!(e.contains("iný tajný kľúč"), "{e}");
+        assert!(!von_cudzi.join(kanal::STAV).exists() && !von_cudzi.join(kanal::PODPIS).exists());
+        // --kanal-over: v poriadku; zmenený, skrátený a chýbajúci súbor aj zmenený stav odhalí
+        let over =
+            |p: &std::path::Path| prikaz_kanala_s("--kanal-over", &[p.display().to_string()], &verejny);
+        over(&von).unwrap();
+        let init = von.join("klic-aarch64--init");
+        let dobry = std::fs::read(&init).unwrap();
+        let mut zly = dobry.clone();
+        zly[5] ^= 1;
+        std::fs::write(&init, &zly).unwrap();
+        assert!(over(&von).unwrap_err().contains("BLAKE3"));
+        std::fs::write(&init, &dobry[..100]).unwrap();
+        assert!(over(&von).unwrap_err().contains("veľkosť"));
+        std::fs::remove_file(&init).unwrap();
+        assert!(over(&von).unwrap_err().contains("klic-aarch64--init"));
+        std::fs::write(&init, &dobry).unwrap();
+        over(&von).unwrap();
+        let zmeneny = String::from_utf8(stav.clone()).unwrap().replace("cas=2000", "cas=2001");
+        std::fs::write(von.join(kanal::STAV), zmeneny).unwrap();
+        assert!(over(&von).unwrap_err().contains("✗"));
+        // stav len s nastaveniami na diaľku (H360): podpis sedí, balík nie je
+        let len_nastavenia = d.join("len-nastavenia");
+        std::fs::create_dir_all(&len_nastavenia).unwrap();
+        let mut n = kanal::NastaveniaKanala { cas: 1_797_900_000, ..Default::default() };
+        n.hodnoty.insert("hlasenia_suhrn_dni".into(), "2".into());
+        let s = kanal::stav_s_nastaveniami(None, &n);
+        std::fs::write(len_nastavenia.join(kanal::PODPIS), kanal::podpis(&tajny, s.as_bytes()).unwrap())
+            .unwrap();
+        std::fs::write(len_nastavenia.join(kanal::STAV), s).unwrap();
+        assert_eq!(over_vydanie_kanala(&len_nastavenia, &verejny), Ok((None, 1)));
+        // dve cesty balíka s rovnakým menom súboru vydania („/“ → „--“) → chyba, nič sa nepodpíše
+        std::fs::create_dir_all(priecinok.join("usr").join("x")).unwrap();
+        std::fs::write(priecinok.join("usr").join("x").join("y"), b"1").unwrap();
+        std::fs::write(priecinok.join("usr").join("x--y"), b"2").unwrap();
+        balik::zbal_priecinok(&priecinok, "klic", "aarch64", "ccc3333", 3000).unwrap();
+        let von_kolizia = d.join("von-kolizia");
+        let e = prikaz_kanala_s("--kanal-vydanie", &argumenty(&von_kolizia, &[]), &verejny).unwrap_err();
+        assert!(e.contains("rovnaké meno") && e.contains("klic-aarch64--usr--x--y"), "{e}");
+        assert!(!von_kolizia.join(kanal::STAV).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **Nácvik vydania kanála so skúšobným kľúčom** (ručne – celá cesta nanečisto bez tajného kľúča vlastníka):
+    /// ten istý kód ako `orchidea-zberac --kanal-vydanie`, len hotové vydanie sa overí verejným kľúčom skúšobného páru
+    /// (program sám berie vždy kľúč kanála zostavený v programe). Pár vytvorí `orchidea-zberac --kanal-kluce
+    /// <priečinok mimo repozitára>`; výstup obslúži `nastroje/kanal_github_rozhodca.py server` a stiahne skúška klienta
+    /// `kanal_proti_serveru` (`sklenik-klic`) s tým istým verejným kľúčom.
+    ///
+    /// Premenné prostredia: `ORCHIDEA_KANAL_TAJNY` (súbor tajného kľúča), `ORCHIDEA_KANAL_BALIK` (priečinok balíka
+    /// s `popis.txt`), `ORCHIDEA_KANAL_VYSTUP` (výstupný priečinok), `ORCHIDEA_KANAL_KLUC` (verejný kľúč skúšobného
+    /// páru šestnástkovo); bez nich sa skúška preskočí.
+    #[test]
+    #[ignore = "ručný nácvik: ORCHIDEA_KANAL_TAJNY, _BALIK, _VYSTUP, _KLUC – cargo test -p sklenik-zberac -- --ignored kanal_nacvik_vydania"]
+    fn kanal_nacvik_vydania() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let (Some(tajny), Some(balik), Some(von), Some(kluc)) = (
+            env("ORCHIDEA_KANAL_TAJNY"),
+            env("ORCHIDEA_KANAL_BALIK"),
+            env("ORCHIDEA_KANAL_VYSTUP"),
+            env("ORCHIDEA_KANAL_KLUC"),
+        ) else {
+            println!("KANAL_NACVIK preskočený – chýbajú premenné prostredia");
+            return;
+        };
+        assert_ne!(kluc.trim(), sklenik_korene::kanal::VEREJNY_KLUC, "nácvik je len so skúšobným kľúčom");
+        prikaz_kanala_s("--kanal-vydanie", &[tajny, balik, von.clone(), "skuska".into()], kluc.trim())
+            .unwrap();
+        prikaz_kanala_s("--kanal-over", &[von], kluc.trim()).unwrap();
     }
 }
