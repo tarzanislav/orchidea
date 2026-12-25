@@ -145,6 +145,34 @@ Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overen
   ukáže zoznam súborov vydania a `kanal_github_rozhodca.py stiahni`.
 - [H] Prázdny súbor (0 B) GitHub do vydania nemusí prijať – nástroj naň upozorní; balík 21. 12. žiadny nemá.
 
+## Vydanie jednym dvojklikom – `VYDAT-AKTUALIZACIU.bat` (od 25. 12. 2026, žiadosť vlastníka 18:52)
+
+Relácie Claude nesmú vytvárať vydania na GitHube (REST 403), preto nahráva počítač vlastníka cez oficiálny
+**GitHub CLI** (`gh`), prihlásený jeho účtom. Skript `nastroje/windows/VYDAT-AKTUALIZACIU.bat` patrí do priečinka
+`RPI\VYDANIE` (tajný kľúč hľadá len v `RPI\KLUCE\kanal-pouzivatel-tajny.txt`).
+
+**Jednorazová príprava (raz na PC, asi 5 minút):**
+
+1. Štart → napíš `cmd` → Enter. Do čierneho okna napíš `winget install --id GitHub.cli -e` a Enter; počkaj na
+   „Successfully installed“.
+2. Okno zatvor a otvor nové (`cmd`). Napíš `gh auth login` a Enter. Na otázky odpovedaj šípkami a Enterom:
+   **GitHub.com** → **HTTPS** → „Authenticate Git with your GitHub credentials?“ **Yes** → **Login with a web browser**.
+   Program ukáže 8-miestny kód a otvorí prehliadač – kód tam vlož a potvrď („Authorize“).
+3. Kontrola: `gh auth status` vypíše „Logged in to github.com account …“.
+
+**Každé vydanie:**
+
+1. Vlákno A zapíše do `RPI\VYDANIE\VYDANIE.TXT` riadok `commit=<hash>` (alebo `beh_karta=` a `beh_zostavenie=`).
+2. Vlastník **dvakrát klikne** na `VYDAT-AKTUALIZACIU.bat` (skúšobný kanál `pouzivatel-skuska`). Pre stabilný kanál:
+   v príkazovom riadku `VYDAT-AKTUALIZACIU.bat stabilny` – skript sa opýta A/N.
+3. Skript sám: nájde behy CI pre commit (karta – len úspešný; zostavenie – zberač), stiahne `aktualizacia-klic-aarch64`
+   a `aktualizacia-zberac-windows` (`gh run download`) do nového priečinka `vydanie-DÁTUM-ČAS`, podpíše stiahnutým
+   zberačom (`--kanal-vydanie … skuska|stabilny`), overí ako krabička (`--kanal-over`), staré vydanie so značkou zmaže
+   (`gh release delete … --cleanup-tag`), vytvorí nové (`gh release create`, pri skúške predbežné) a porovná mená
+   a veľkosti súborov na GitHube s diskom. Na konci **HOTOVO** + odkaz, inak **CHYBA** (pred nahratím = na GitHub
+   sa nič nedostalo). Na disku nič nemaže; výpis v `zaznam.txt`.
+4. Vlastník napíše vláknu A „vydané“.
+
 ## Vydanie s pomocou vlákna E – vlastník len podpíše (od 25. 12. 2026)
 
 Kratšia cesta k tomu istému výsledku ako ručný postup nižšie. Tajný kľúč ostáva len na PC vlastníka; na GitHub ide
