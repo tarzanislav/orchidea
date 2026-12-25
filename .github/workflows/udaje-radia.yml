@@ -35,7 +35,7 @@ jobs:
           echo "### Štartovací zoznam rádií (H430)" >> "$GITHUB_STEP_SUMMARY"
           python3 nastroje/radia_zoznam.py STANICE.TXT | tee -a "$GITHUB_STEP_SUMMARY"
           echo "- STANICE.TXT: $(grep -vc '^#' STANICE.TXT) staníc, $(stat -c %s STANICE.TXT) B" | tee -a "$GITHUB_STEP_SUMMARY"
-          cut -d'|' -f6 STANICE.TXT | grep -v '^#' | sort | uniq -c | sed 's/^/- kodek /' | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -v '^#' STANICE.TXT | cut -d'|' -f6 | sort | uniq -c | sed 's/^/- kodek /' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Vydanie udaje-radia (predbežné, len dáta)
         env:
           GH_TOKEN: ${{ github.token }}

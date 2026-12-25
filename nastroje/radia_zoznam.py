@@ -22,6 +22,7 @@ Len štandardná knižnica Pythonu. Návratový kód 0 = zapísané, 1 = priveľ
 
 import datetime
 import json
+import re
 import socket
 import sys
 import time
@@ -50,6 +51,17 @@ class Zastav(Exception):
 
 def bez_diakritiky(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn").casefold()
+
+
+def podpis_mena(meno: str) -> str:
+    """Rovnaká stanica pod iným zápisom („Rock Radio“ = „Radio ROCK“): slová bez diakritiky, bez slova rádio."""
+    slova = re.findall(r"[0-9a-z]+", re.sub(r"(.)\1{2,}", r"\1", bez_diakritiky(meno)))
+    return " ".join(sorted(set(slova) - {"radio", "radi", "fm"}))
+
+
+def latinkou(meno: str) -> bool:
+    """Štartovací zoznam SK a CZ len s menami latinkou (iné písmo = vysielanie pre inú krajinu)."""
+    return all(not c.isalpha() or bez_diakritiky(c).isascii() for c in meno)
 
 
 # ------------------------------------------------------------------------------------------------- kurátorský zoznam
@@ -265,8 +277,8 @@ def zostav(stanice, top, adresar, sonduj=sonda, zaznam=print):
         n, mena = 0, set()
         for s in kandidati(adresar.top(t["krajina"]), ""):
             meno = s["name"].strip()
-            nm = bez_diakritiky(meno)
-            if n >= t["pocet"] or any(w in nm for w in t["vylucit"]) or nm in mena:
+            nm = podpis_mena(meno)
+            if n >= t["pocet"] or any(w in bez_diakritiky(meno) for w in t["vylucit"]) or nm in mena or not latinkou(meno):
                 continue
             if (s.get("codec") or "").upper() not in ("MP3", "AAC", "AAC+") or s["url_resolved"] in adresy:
                 continue
@@ -289,6 +301,10 @@ def skusky():
     st, top = citaj_kurator(KURATOR.read_text(encoding="utf-8"))
     assert len(st) >= 40 and len(top) == 2, (len(st), len(top))
     assert all(s["adresa"] or s["hladaj"] for s in st)
+    assert podpis_mena("Rock Radio") == podpis_mena("Radio ROCK") == "rock"
+    assert podpis_mena("Impuls Ráááádio") == podpis_mena("Rádio Impuls")
+    assert podpis_mena("RÁDIO VLNA") != podpis_mena("RÁDIO VLNA Classic Rock")
+    assert latinkou("Rádio BLANÍK") and latinkou("ČRo D-dur") and not latinkou("Свобода")
     for zle in ("a | b", "x | X | SK | sk | | - | -", "x | m | SK | zle | | - | -"):
         try:
             citaj_kurator(zle)
