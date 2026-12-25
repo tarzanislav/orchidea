@@ -44,6 +44,12 @@ nich uvedené). Adresy prúdov uvedené nižšie sú **príklady zo zdrojov**, n
 8. **Súkromie:** krabička **nikomu neposiela, čo kto počúva**: počítadlo kliknutí a hlasovanie Radio Browser
    nevoláme; adresár sa sťahuje hromadne na serveri zberača raz za týždeň, krabičky sa pýtajú len zberača
    v domácej sieti.
+9. **Ladenie 432 Hz** (doplnok vlastníka 4:36, časť 10): stanice a hudba v ladení 432 Hz existujú (napr.
+   „432Hz Radio“, Francúzsko), ale **ladenie nahrávky nikto nezaručuje** → LÝRA ho zmeria sama. Navrhujem
+   voľbu **„Ladenie 432 Hz“**: prevod ľubovoľného rádia alebo hudby v reálnom čase (−31,77 centu), tempo sa
+   nemení (fázový vokodér), odhad pár percent výkonu jedného jadra. **Vedecky [F]:** norma ISO 16 (A = 440 Hz)
+   platí; pred 19. storočím nebolo jedno „historické“ ladenie; štúdie o účinkoch 432 Hz sú len malé
+   pilotné štúdie so **slabými dôkazmi**.
 
 ---
 
@@ -367,7 +373,7 @@ duplikát (rovnaká stanica v nižšej kvalite – necháme najlepší prúd a z
 | **Obľúbené** | stanice označené vlastníkom, očíslované 1–9 (číslica na ovládači = stanica) |
 | **Slovensko** | STVR (10) + súkromné podľa skóre |
 | **Česko** | ČRo celoštátne + regionálne (25) + súkromné |
-| **Témy** | Relax a spánok · Vážna hudba · Jazz · Príroda a ticho · Detské · Správy a slovo · Vesmír · Svetová hudba · Pop a rock · Staré hity |
+| **Témy** | Relax a spánok · Vážna hudba · Jazz · Príroda a ticho · Detské · Správy a slovo · Vesmír · Svetová hudba · Pop a rock · Staré hity · **Ladenie 432 Hz** (časť 10) |
 | **Svet** | Európa · Ázia · Blízky východ · Afrika · Amerika · Oceánia → krajina → stanice podľa skóre |
 | **Hľadať** | klávesnica na obrazovke (rozloženia H414, diakritika) – hľadá v `RADIA.TXT` lokálne; „hľadať na internete“ len cez zberač |
 
@@ -422,6 +428,7 @@ duplikát (rovnaká stanica v nižšej kvalite – necháme najlepší prúd a z
 | **R7** | Hudba z internetu: Jamendo (kľúč vlastníka), ccMixter, Internet Archive (len jasné licencie) | 3–4 dni |
 | **R8** | balík „Zvuky vesmíru“ (NASA WAV, space-audio.org, ESA) cez mechanizmus balíkov šetričov | 1 deň |
 | **R9** | dekodér Vorbis (Vorbis I, dôkaz proti rozhodcovi) – až keď bude treba | 4–6 dní |
+| **R10** | Ladenie 432 Hz: meranie ladenia, prevod v reálnom čase (fázový vokodér + prevzorkovanie 55 : 54), téma „432 Hz“ (časť 10) | 3–5 dní |
 
 **Spolu R1–R6 (rádiá): ~8–13 dní práce pomocníkov; s hudbou a vesmírom ~12–18 dní** [H].
 
@@ -458,6 +465,102 @@ Všetko **MP3 alebo AAC** (hráme dnes), FLAC až po R4. Stálosť adries overí
 4. **Ruské štátne médiá zo sankčného zoznamu EÚ:** do výberu nedávať a vo vyhľadávaní skryť. Návrh: **áno**.
 5. **Týždenné dátové vydanie rádií na GitHube** (verejne) alebo len v domácej sieti cez zberač?
    Návrh: **zatiaľ len domáca sieť**.
+6. **Ladenie 432 Hz:** má byť voľba v LÝRE **globálna** (všetko hrá v 432 Hz) alebo **na stanicu/tému**?
+   Návrh: **prepínač v Nastaveniach LÝRY + rýchla voľba v Menu počas hrania**, predvolene vypnuté.
+
+---
+
+## 10. Ladenie 432 Hz (doplnok vlastníka 4:36)
+
+### 10.1 Historický kontext (vecne)
+
+| Kedy | Čo | Zdroj |
+|---|---|---|
+| pred 19. stor. | ladenie sa medzi mestami líšilo **o niekoľko poltónov**; dnešné barokové súbory hrajú často **A = 415 Hz**, „Chorton“ (organy) ≈ 460–470 Hz | [F – [Concert pitch](https://en.wikipedia.org/wiki/Concert_pitch), [A440](https://en.wikipedia.org/wiki/A440_(pitch_standard))] |
+| 16. 2. 1859 | francúzska vláda zákonom určila **A = 435 Hz** („diapason normal“) po protestoch spevákov proti stúpajúcemu ladeniu | [F – Concert pitch] |
+| 1885 | konferencia vo Viedni rozšírila 435 Hz na Taliansko, Rakúsko, Uhorsko, Rusko a ďalšie | [F – Concert pitch] |
+| 19. stor. | **Verdi navrhoval mierne znížiť francúzske ladenie**; s jeho menom spája „Verdiho ladenie“ **432 Hz** Schillerov inštitút (pytagorejský pomer 27 : 16) | [F – Concert pitch] |
+| – | „vedecké ladenie“ C = 256 Hz → A ≈ 430–454 Hz podľa temperovania; nikdy sa široko nepoužívalo | [F – Concert pitch] |
+| máj 1939 | medzinárodná konferencia v Londýne (Broadcasting House) – **A = 440 Hz** | [F – A440] |
+| 1955 → 1975 | ISO odporúčanie R 16 (1955), norma **ISO 16:1975** „Acoustics – Standard tuning frequency“: A = **440 Hz**, ladiace nástroje s presnosťou **0,5 Hz**; naposledy potvrdená **2022** | [F – [ISO 16](https://www.iso.org/standard/3601.html), A440] |
+
+**Poctivé zhrnutie:** „historicky overené“ jedno ladenie 432 Hz neexistovalo – pred normami sa ladilo veľmi
+rôzne a prvá štátna norma (1859) bola 435 Hz. 432 Hz je jeden z návrhov 19. storočia, dnes ho propagujú
+hlavne nadšenci [F – Concert pitch: na internete sú pri 432 Hz aj nepodložené liečivé tvrdenia a konšpirácie
+o „nacistickom 440 Hz“]. **Ako osobná voľba** (mäkší, nižší zvuk) je to úplne legitímne a LÝRA ju môže ponúknuť.
+
+### 10.2 Čo hovoria vedecké zdroje
+
+| Štúdia | Návrh, vzorka | Zistenia | Sila dôkazov |
+|---|---|---|---|
+| **Calamassi a Pomponi 2019**, *Explore* 15(4):283–290 | dvojito zaslepená skrížená pilotná štúdia, filmová hudba 440 vs. 432 Hz v dvoch dňoch | po 432 Hz **mierne nižšia srdcová frekvencia** a tlak, vyššia spokojnosť | **nízka** – „veľmi malá vzorka a bez náhodného rozdelenia“ [F – [PsyPost](https://www.psypost.org/can-tuning-music-to-432hz-really-heal-you-scientists-explain-the-viral-trend/)] |
+| **Calamassi a kol. 2022**, *Acta Biomedica* 93(S2):e2022149 | náhodná trojramenná pilotná štúdia, 54 zdravotníkov (83 meraní), 10 min prestávka: 440 Hz / 432 Hz / bez hudby | úzkosť (STAI) **klesla vo všetkých troch skupinách**, najviac pri 432 Hz (34 → 29); len pri 432 Hz pokles dychovej frekvencie (−2,7/min) a systolického tlaku (−3,8 mmHg); **srdcová frekvencia sa nezmenila v žiadnej skupine**; produktivita a spokojnosť 440 vs. 432 **bez rozdielu** | **nízka** – autori sami: malá vzorka, jedno pracovisko, preferencie hudby nezisťované [F – [PMC9534204](https://pmc.ncbi.nlm.nih.gov/articles/PMC9534204), [PubMed](https://pubmed.ncbi.nlm.nih.gov/35545982/)]; ďalej [H – moje čítanie]: rozdiel **medzi** skupinami 432 a 440 nie je ukázaný, hudbu zložil spoluautor |
+| Calamassi a kol. 2020 (spánok pri poranení miechy), Aravena a kol. 2020 (stres a kortizol pri trhaní zubov) | pilotné / malé štúdie | priaznivé pre 432 Hz | [F – len citované v PMC9534204]; obsah som nečítal [H] |
+| Prehľad pre verejnosť (PsyPost) | – | „málo vedeckej podpory pre to, že konkrétne frekvencie majú magický účinok“; nižšie tóny pôsobia pokojnejšie, ale **na to netreba práve 432 Hz** | [F – PsyPost] |
+
+**Záver [H, opatrne]:** hudba ako taká preukázateľne pomáha (spánok – Cochrane, časť 5.3); špecifický prínos
+432 Hz oproti 440 Hz zatiaľ **nie je preukázaný** – dôkazy sú malé pilotné štúdie jednej výskumnej skupiny.
+V LÝRE preto **bez zdravotných tvrdení**: voľba sa bude volať „Ladenie 432 Hz“ s popisom „nižšie, mäkšie
+ladenie (A = 432 Hz namiesto 440 Hz)“.
+
+### 10.3 Rádiá a zdroje hudby v 432 Hz
+
+| Zdroj | Fakty | Formát / podmienky | Hodnotenie |
+|---|---|---|---|
+| **432Hz Radio** (Francúzsko, len online) | funk, inštrumentálna, jazz, lounge, world; zadarmo bez účtu [F – [Streema](https://streema.com/radios/432Hz_Radio), [Online Radio Box](https://onlineradiobox.com/fr/432hz/)] | formát neuvedený [F]; podmienky [H] | kandidát – overiť sondou a **zmerať ladenie** |
+| Ďalšie názvy v adresároch: „Radio Musicavera“, „Disco 432Hz“, „Sanfte Naturklänge mit 432Hz Musik“, „Musik und Klangtherapie“ | len výpisy v komerčných adresároch (myTuner, TuneIn) [F – existencia výpisu] | [H] | kandidáti, ak sú aj v Radio Browser |
+| **Radio Browser** – značka `432hz` / `432 hz` | [H] – dotaz `tag=432hz` v týždennom vydaní | MP3/AAC [H] | hlavný zdroj kandidátov |
+| **Jamendo** – značka `432hz` | [H] | CC licencie, nekomerčne (časť 5.1) | „Voľná hudba → 432 Hz“ |
+| **Internet Archive** – položky „432 Hz“ | [H] | **len jasné licencie** | opatrne |
+
+**Dôležité [H]:** veľa „432 Hz“ nahrávok na internete je len digitálne posunutá kópia nahrávky v 440 Hz
+(neraz bez práv). Preto: (1) z voľných zdrojov len s jasnou licenciou, (2) **LÝRA ladenie zmeria**
+(10.4) a v zozname ukáže „zmerané 432 Hz“ alebo „deklarované, nezmerané“ – to nikto iný nerobí.
+
+### 10.4 Návrh: voľba „Ladenie 432 Hz“ v LÝRE
+
+**Výpočet [F – aritmetika]:** posun výšky = 1200 · log₂(432/440) = **−31,77 centu**; pomer 440/432 = **55/54**
+(≈ 1,0185).
+
+**Dva prípady – podľa toho, či smie hudba spomaliť:**
+
+| Zdroj | Spôsob | Prečo |
+|---|---|---|
+| **Súbory** (Moja hudba, Jamendo) | **len prevzorkovanie** (pomer 54 : 55) – hudba hrá o 1,8 % pomalšie, 4-min. skladba trvá o 4,4 s dlhšie | najjednoduchšie, **bez artefaktov**, takmer nulová záťaž; tempo −1,8 % ucho bežne nepostrehne [H] |
+| **Živé rádio** (aj HLS) | **zmena výšky bez zmeny tempa**: časová zmena mierky (TSM) o 55/54 + prevzorkovanie 54 : 55 | pomalšie hranie by **pridávalo ~1,1 s oneskorenia za minútu** (66 s za hodinu) – server Icecast pomalého klienta odpojí, HLS segmenty zo zoznamu vypadnú [H] |
+
+**Metóda TSM podľa publikácií:**
+- **WSOLA** (Verhelst a Roelands 1993) – v časovej oblasti, lacná; rámec ~50 ms, tolerancia ~25 ms; pri
+  viachlasnej hudbe však „kolíše“ (warbling) [F – [Driedger a Müller 2016, *Applied Sciences* 6(2):57](https://mdpi.com/2076-3417/6/2/57)].
+- **Fázový vokodér** (STFT, šírenie fáz každej zložky) – zachová periodicitu všetkých zložiek, slabšie
+  na údery [F – tamže]; zlepšenie **zamknutím fáz** (Laroche a Dolson 1999, IEEE Trans. Speech Audio Process.)
+  [H – citácia z pamäti, overiť].
+- **Hybrid**: rozdelenie na harmonickú a úderovú zložku, každá svojou metódou → „podstatne menej
+  artefaktov“ [F – Driedger a Müller].
+- **Návrh [H]:** fázový vokodér so zamknutím fáz (hudba je väčšinou harmonická); pri pomere len 1,85 % sú
+  artefakty malé. Hybrid až podľa posluchu vlastníka. **Vlastný kód:** FFT už máme (`aac-dekoder/src/banka/fft.rs`),
+  polyfázový prevzorkovač s oknom Kaiser tiež (`media/src/opus/prevzorkovanie.rs` – zatiaľ len celočíselné
+  pomery, doplniť 54 : 55).
+
+**Náročnosť, teplo, oneskorenie [H – odhad, zmerať]:**
+
+| | X96 (S905X3, 4× Cortex-A55) | Raspberry Pi |
+|---|---|---|
+| Fázový vokodér, FFT 2048, krok 512, 48 kHz stereo | ≈ 94 rámcov/s/kanál × (FFT + spätná FFT) ≈ **45 MFLOP/s** + fázy ≈ **2–5 % jedného jadra** | menej (rýchlejšie jadrá) |
+| Prevzorkovanie 54 : 55 (FIR ~32 odbočiek/fázu) | ≈ 3 M násobení/s – **zanedbateľné** | zanedbateľné |
+| Teplo | v rámci šumu merania – rádio s **nekresliacou** obrazovkou ostáva najchladnejší režim | – |
+| Oneskorenie | okno 2048 vzoriek ≈ 43 ms + krok ≈ **50 ms** – pri rádiu nevadí | – |
+
+- **Videá zatiaľ nie** – pri filme by sa musel zvuk zosúladiť s obrazom (oneskorenie hodín) [H]; voľba platí
+  pre Rádiá a Hudbu.
+- **Meranie ladenia** (vlastný nápad [H]): spektrálne vrcholy → odchýlka od mriežky 440 Hz v centoch → histogram
+  mod 100 centov → najčastejšia hodnota (≈ −32 centov = 432 Hz, ≈ 0 = 440 Hz, ≈ −102 = 415 Hz…). Krabička
+  meria pár sekúnd pri hraní, výsledok len lokálne; zberač ním môže označiť stanice „naozaj 432 Hz“.
+  **Ochrana pred dvojitým posunom:** keď je zdroj už v 432 Hz, prevod sa vynechá (inak by vyšlo ≈ 424 Hz).
+- **Ovládanie:** prepínač v Nastaveniach LÝRY „Ladenie 432 Hz“ + rýchla voľba v Menu počas hrania (1 stlačenie
+  Menu + OK); na obrazovke hrania malý štítok „432 Hz“. Predvolene vypnuté (otázka 6).
+- **Dôkaz správnosti:** sínus 440 Hz → výstup 432,0 Hz ± 0,05 Hz (presnejšie ako tolerancia ISO 16 – 0,5 Hz);
+  dĺžka výstupu = dĺžka vstupu (tempo); posluch vlastníka.
 
 ---
 
@@ -475,4 +578,5 @@ Všetko **MP3 alebo AAC** (hráme dnes), FLAC až po R4. Stálosť adries overí
 - Hudba: [Jamendo podmienky](https://devportal.jamendo.com/api_terms_of_use), [Jamendo tracks](https://developer.jamendo.com/v3.0/tracks), [ccMixter](https://ccmixter.org/query-api), [Internet Archive](https://archive.org/help/aboutsearch.htm), [Musopen FAQ](https://musopen.org/faq/)
 - Vesmír: [NASA pravidlá](https://nasa.gov/nasa-brand-center/images-and-media), [Sounds from Beyond](https://www.nasa.gov/sounds-from-beyond/), [space-audio.org](https://space.physics.uiowa.edu/space-audio/citation.html), [ESA CC BY-SA 3.0 IGO](https://www.esa.int/Services/Creative_Commons_Attribution-ShareAlike_3.0_IGO_CC_BY-SA_3.0_IGO_licence), [Chandra](https://chandra.harvard.edu/sound/listen.html)
 - Veda: [Cochrane – hudba a nespavosť](https://pubmed.ncbi.nlm.nih.gov/36000763/), [de Witte 2020](https://pubmed.ncbi.nlm.nih.gov/31167611/), [Schedl 2018](https://arxiv.org/abs/1710.03208v1), [EBU R 128 s2](https://knowledgehub.ebu.ch/files/live/sites/tech/files/shared/r/r128s2.pdf)
+- Ladenie 432 Hz: [ISO 16:1975](https://www.iso.org/standard/3601.html), [Concert pitch](https://en.wikipedia.org/wiki/Concert_pitch), [A440](https://en.wikipedia.org/wiki/A440_(pitch_standard)), [Calamassi 2022 (PMC)](https://pmc.ncbi.nlm.nih.gov/articles/PMC9534204), [PsyPost](https://www.psypost.org/can-tuning-music-to-432hz-really-heal-you-scientists-explain-the-viral-trend/), [Driedger a Müller 2016](https://mdpi.com/2076-3417/6/2/57), [432Hz Radio](https://streema.com/radios/432Hz_Radio)
 - Sankcie EÚ: [EK 17. 5. 2024](https://finance.ec.europa.eu/news/eu-adopts-sanctions-against-russias-disinformation-and-war-propaganda-2024-05-17_en), [EEAS – 16. balík](https://www.eeas.europa.eu/delegations/ukraine/three-years-russia%E2%80%99s-full-scale-invasion-and-war-aggression-against-ukraine-eu-adopts-its-16th_en)
