@@ -668,7 +668,7 @@ fn graficka_konzola() -> Option<fs::File> {
     tty
 }
 
-fn format_kms(f: u32) -> FormatBodu {
+pub(crate) fn format_kms(f: u32) -> FormatBodu {
     if f == kms::RGB565 {
         FormatBodu { bajtov: 2, r: (11, 5), g: (5, 6), b: (0, 5), a: (0, 0) }
     } else {
@@ -686,7 +686,7 @@ type ObrazPredUkazanim<'a> = &'a dyn Fn(usize, usize) -> Platno;
 
 /// **H378:** plátno (0xRRGGBB) do pamäte buffra KMS vo formáte `f` (`riadok` bajtov na riadok) – celé, pred
 /// ukázaním; pri inom rozmere len prekryv. Vráti počet zapísaných riadkov.
-fn zapis_platno(p: &Platno, f: &FormatBodu, pamat: &mut [u8], riadok: usize) -> usize {
+pub(crate) fn zapis_platno(p: &Platno, f: &FormatBodu, pamat: &mut [u8], riadok: usize) -> usize {
     let mut bajty = Vec::with_capacity(p.sirka * f.bajtov);
     let mut zapisane = 0;
     for y in 0..p.vyska {
@@ -710,13 +710,8 @@ fn nastav_kms(
     let rezimy = k.rezimy();
     let i = kms::vyber_rezim_startu(&rezimy, ciel, REZIM_DOMOVA.load(Ordering::Relaxed), k.rezim_crtc())?;
     let r = rezimy[i];
-    let plne16 = kms::Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 16 };
-    let poradie = match ciel {
-        Ciel::Povodny => vec![kms::Kreslenie::povodne(&r)],
-        Ciel::Chladny if ostre => vec![plne16, kms::Kreslenie::povodne(&r)],
-        Ciel::Chladny => vec![kms::Kreslenie::chladne(&r), plne16, kms::Kreslenie::povodne(&r)],
-    };
-    for kr in poradie {
+    // H445: obrazovka štartu pred Domovom v snímke rozhrania Domova (nie chladne 960 × 540 × 16 b – rozmazaná)
+    for kr in kms::poradie_kreslenia(&r, ciel, ostre, obraz.is_some()) {
         let mut platno = None;
         let mut kresli = |pamat: &mut [u8], riadok: usize, w: u32, h: u32, f: u32| {
             if let Some(o) = obraz {
@@ -789,6 +784,7 @@ impl Displej {
                 pred.as_ref(),
                 &nastavenie.0,
                 k.posledne_nastavenie(),
+                Some(nastavenie.1),
                 platno.is_some(),
                 t.elapsed(),
             ));
@@ -2739,6 +2735,38 @@ fn rezim_merania(
     )
 }
 
+/// H373/H378: logo ORCHIDEA na obrazovke jadra (fbdev) hneď po štarte TV krabičky. **H445:** `kreslenie=ŠxVxBb`
+/// v riadku `START_OBRAZ` (KLÍČ a Domov kreslia tú istú snímku – súhrn `zmien_snimky`); presunuté zo `spusti` (H423).
+fn obrazovka_startu_jadra() -> Option<Displej> {
+    let mut d = Displej::otvor()?;
+    let t = Instant::now();
+    let p = crate::start_obraz::nakresli(
+        d.sirka,
+        d.vyska,
+        crate::start_obraz::TextStartu::Startuje,
+        None,
+        1,
+        crate::start_obraz::FAZY.len(),
+        0,
+    );
+    d.ukaz(p);
+    hlas(&format!(
+        "obrazovka štartu (H373): logo ORCHIDEA na obrazovke jadra {}×{} ({}) za {} ms",
+        d.sirka,
+        d.vyska,
+        if crate::start_obraz::ma_obrazok() { "obrázok štartu" } else { "kvet kódom" },
+        t.elapsed().as_millis()
+    ));
+    hlas(&format!(
+        "START_OBRAZ krok=jadro_fbdev rozmer={w}x{h} kreslenie={w}x{h}x{}b kreslenie_ms={} (H378)",
+        d.format.bajtov * 8,
+        t.elapsed().as_millis(),
+        w = d.sirka,
+        h = d.vyska
+    ));
+    Some(d)
+}
+
 pub fn spusti() {
     let start = Instant::now();
     let pid1 = std::process::id() == 1;
@@ -2766,35 +2794,7 @@ pub fn spusti() {
             cierna_konzola_pri_starte(&cmdline);
             // H373: logo ORCHIDEA a „Štartuje…“ namiesto čiernej obrazovky (len TV krabička – na RPi obraz firmvéru)
             if je_tv_krabicka(&citaj("/proc/device-tree/model").unwrap_or_default()) {
-                displej_startu = Displej::otvor();
-                if let Some(d) = displej_startu.as_mut() {
-                    let t = Instant::now();
-                    let p = crate::start_obraz::nakresli(
-                        d.sirka,
-                        d.vyska,
-                        crate::start_obraz::TextStartu::Startuje,
-                        None,
-                        1,
-                        crate::start_obraz::FAZY.len(),
-                        0,
-                    );
-                    d.ukaz(p);
-                    hlas(&format!(
-                        "obrazovka štartu (H373): logo ORCHIDEA na obrazovke jadra {}×{} ({}) za {} ms",
-                        d.sirka,
-                        d.vyska,
-                        if crate::start_obraz::ma_obrazok() { "obrázok štartu" } else { "kvet kódom" },
-                        t.elapsed().as_millis()
-                    ));
-                    // H378: obraz jadra (fbdev, režim z `video=` v nastavení zavádzača) – kreslí sa do zobrazovanej
-                    // pamäte po riadkoch; nasledujúce prevzatia (KLÍČ, Domov) už s obrázkom pred ukázaním
-                    hlas(&format!(
-                        "START_OBRAZ krok=jadro_fbdev rozmer={}x{} kreslenie_ms={} (H378)",
-                        d.sirka,
-                        d.vyska,
-                        t.elapsed().as_millis()
-                    ));
-                }
+                displej_startu = obrazovka_startu_jadra();
             }
         }
         if let Some(r) = fazy_startu.faza("systemove", hore_ms()) {

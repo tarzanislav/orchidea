@@ -434,6 +434,32 @@ impl Rezim {
 /// **H378 (2):** `beziaci` = režim, v ktorom CRTC už beží ([`Kms::rezim_crtc`] – konzola jadra fbdev, KLÍČ, iný
 /// proces): keď je to režim vhodný pre Domov ([`rezim_domova_bez_zmeny`]), ostáva – žiadna zmena režimu, televízor
 /// nestratí obraz ani na chvíľu.
+///
+/// **H445:** poradie pokusov o kreslenie obrazovky KLÍČA. Vlastník 25. 12. (X96): „pri nabiehaní je vidieť 3 snímky
+/// obrázku Orchidey, ako sa prepnú – stredný je rozmazanejší“. Z kódu [F]: obraz jadra (fbdev) aj Domov kreslia
+/// obrázok štartu v 1920 × 1080 × 32 b, ale KLÍČ v chladnom cieli (predvolený aj v režime používateľa) v 960 × 540
+/// × 16 b ([`Kreslenie::chladne`]) – obrázok sa zmenšil na polovicu, stratil farby (RGB565) a obvod obrazu ho
+/// zväčšil späť 2× (rozmazaný stredný snímok). Keď sa do nového buffra kreslí obrazovka štartu pred Domovom
+/// (`start_pred_domovom`), najprv **presne snímka rozhrania Domova** ([`Kreslenie::rozhrania_domova`]) – všetky tri
+/// snímky sú bod po bode rovnaké. Teplo: obrazovka štartu trvá len do Domova, ktorý potom číta z pamäte rovnako
+/// (1080p × 32 b). Ak ovládač snímku Domova neprijme, ďalej ako doteraz podľa cieľa.
+pub fn poradie_kreslenia(r: &Rezim, ciel: Ciel, ostre: bool, start_pred_domovom: bool) -> Vec<Kreslenie> {
+    let plne16 = Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 16 };
+    let podla_ciela = match ciel {
+        Ciel::Povodny => vec![Kreslenie::povodne(r)],
+        Ciel::Chladny if ostre => vec![plne16, Kreslenie::povodne(r)],
+        Ciel::Chladny => vec![Kreslenie::chladne(r), plne16, Kreslenie::povodne(r)],
+    };
+    let pred_domovom = [Kreslenie::rozhrania_domova(r), Kreslenie::povodne(r)];
+    let mut v = Vec::new();
+    for k in pred_domovom.into_iter().filter(|_| start_pred_domovom).chain(podla_ciela) {
+        if !v.contains(&k) {
+            v.push(k);
+        }
+    }
+    v
+}
+
 pub fn vyber_rezim_startu(
     rezimy: &[Rezim],
     ciel: Ciel,
@@ -584,6 +610,18 @@ impl Kreslenie {
 
     pub fn povodne(r: &Rezim) -> Kreslenie {
         Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 32 }
+    }
+
+    /// **H445:** snímka rozhrania Domova pri úspornej ostrosti (predvolené, H49) – **jediné miesto pravidla**
+    /// (`nastavenia_tv::rozhranie`, obrazovka štartu KLÍČA pred Domovom [`poradie_kreslenia`]): do 1080 riadkov
+    /// plné rozlíšenie režimu, nad 1080 (4K) výška 1080 s rovnakým pomerom strán (zväčší obvod obrazu); vždy 32 bitov.
+    pub fn rozhrania_domova(r: &Rezim) -> Kreslenie {
+        let (w, h) = (r.sirka as u32, r.vyska as u32);
+        if h > 1080 {
+            Kreslenie { sirka: (w * 1080).div_ceil(h), vyska: 1080, bitov: 32 }
+        } else {
+            Kreslenie { sirka: w, vyska: h, bitov: 32 }
+        }
     }
 
     pub fn format(&self) -> u32 {
@@ -4007,6 +4045,29 @@ mod skusky {
         let mut pomaly = vec![r(2560, 1080, 30.0, 99000), r(1920, 1080, 50.0, 148500)];
         pomaly[0].preferovany = true;
         assert_eq!(vyber_rezim_domov(&pomaly), Some(1));
+    }
+
+    /// **H445:** obrazovka štartu pred Domovom v snímke rozhrania Domova (32 b, plné rozlíšenie do 1080 riadkov,
+    /// 4K úsporne 1920 × 1080) – nikdy chladné 960 × 540 × 16 b (rozmazaný stredný obraz pri štarte 25. 12.).
+    #[test]
+    fn h445_kreslenie_startu_ako_domov() {
+        let fhd = r(1920, 1080, 60.0, 148500);
+        let plne = Kreslenie { sirka: 1920, vyska: 1080, bitov: 32 };
+        assert_eq!(Kreslenie::rozhrania_domova(&fhd), plne);
+        assert_eq!(Kreslenie::rozhrania_domova(&r(1280, 720, 60.0, 74250)).sirka, 1280);
+        assert_eq!(Kreslenie::rozhrania_domova(&r(3840, 2160, 60.0, 594000)), plne);
+        assert_eq!(Kreslenie::rozhrania_domova(&r(2560, 1080, 60.0, 185625)).sirka, 2560);
+        let chladne = Kreslenie::chladne(&fhd);
+        // pred opravou (bez obrazovky štartu) ako doteraz
+        assert_eq!(
+            poradie_kreslenia(&fhd, Ciel::Chladny, false, false),
+            vec![chladne, Kreslenie { bitov: 16, ..plne }, plne]
+        );
+        assert_eq!(
+            poradie_kreslenia(&fhd, Ciel::Chladny, false, true),
+            vec![plne, chladne, Kreslenie { bitov: 16, ..plne }]
+        );
+        assert_eq!(poradie_kreslenia(&fhd, Ciel::Povodny, false, true), vec![plne]);
     }
 
     #[test]
