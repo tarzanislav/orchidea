@@ -799,12 +799,30 @@ fn hladanie() {
     k(&mut s, Kluc::Vlavo);
     k(&mut s, Kluc::Ok);
     assert_eq!(s.hladany_text(), "hory nq");
-    for _ in 0..6 {
+    for _ in 0..3 {
         k(&mut s, Kluc::Dole);
     }
     assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 0));
+    // H437: ▼ z dolného radu dookola do prvého, ▲ späť
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
+    k(&mut s, Kluc::Hore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0), "z prvého radu ▲ do poľa");
+    k(&mut s, Kluc::Dole);
+    for _ in 0..3 {
+        k(&mut s, Kluc::Dole);
+    }
+    // H437: ▶ na konci radu bez výsledkov dookola na začiatok; ◀ na začiatku radu nič (H70: hostiteľ otvorí menu)
+    assert_eq!(k(&mut s, Kluc::Vlavo), AkciaS3::Nic);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 0));
+    for _ in 0..7 {
+        k(&mut s, Kluc::Vpravo);
+    }
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 8));
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(3, 0));
     // H411: dolný rad ?123, ◀, ▶, H420: 🌐, Medzera (2 stĺpce), -, :, Hľadať (2 stĺpce); ⌫ v treťom rade vpravo
-    for (n, st) in [(1, 1), (1, 2), (1, 3), (1, 4), (1, 6), (1, 7), (1, 8), (1, 8)] {
+    for (n, st) in [(1, 1), (1, 2), (1, 3), (1, 4), (1, 6), (1, 7), (1, 8)] {
         for _ in 0..n {
             k(&mut s, Kluc::Vpravo);
         }
@@ -996,7 +1014,8 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     // H207: kláves Hľadať – klávesnica zmizne, výsledky cez celú šírku
     let mut vyhladane = hladanie.clone();
     // H411: dolný rad ?123, ◀, ▶, H420: 🌐, medzera, -, :, Hľadať (stĺpec 8)
-    for kl in [Kluc::Dole; 5].into_iter().chain([Kluc::Vpravo; 7]).chain([Kluc::Ok]) {
+    // (H437: klávesnica ide dookola – z druhého radu dva razy ▼)
+    for kl in [Kluc::Dole; 2].into_iter().chain([Kluc::Vpravo; 7]).chain([Kluc::Ok]) {
         k(&mut vyhladane, kl);
     }
     assert!(!vyhladane.klavesnica_vidno());
@@ -2244,5 +2263,72 @@ fn h420_klaves_rozlozenia_a_spolocny_stav() {
         k(&mut w, Kluc::Ok);
         let _ = w.kresli(&v(j), 1.0);
     }
+    orchidea_tv::klavesnica::zabudni();
+}
+
+/// **H437:** číslice ovládača v Hľadať ako na telefóne – viacnásobné stlačenie so slovenskou diakritikou
+/// (4 4 4 4 = „í“), pri poli pás znakov čakajúcej číslice; voľba prediktívne – jedno stlačenie na písmeno podľa
+/// mien titulov (z načítaných strán aj od hostiteľa). Abecedná klávesnica (voľba): prvý rad a – j. Kresba bez chyby.
+#[test]
+fn h437_cislice_t9_a_abecedna() {
+    use orchidea_lokalizacia::klavesnica::Rozlozenie as Rz;
+    orchidea_tv::klavesnica::nastav_povolene(&[Rz::Sk], Jazyk::Sk);
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    s.nastav_jazyk(Jazyk::Sk);
+    k(&mut s, Kluc::Ok);
+    let pis = |s: &mut KniznicaS3, cislice: &[(u8, usize)]| {
+        for &(d, n) in cislice {
+            for _ in 0..n {
+                k(s, Kluc::Cislica(d));
+            }
+            // ďalšia rovnaká číslica začne nový znak až po šípke (inak by čakala na okno 1 s)
+            k(s, Kluc::Vpravo);
+            k(s, Kluc::Vlavo);
+        }
+    };
+    pis(&mut s, &[(6, 1), (2, 1), (7, 3), (5, 2), (4, 4), (9, 4), (2, 1)]);
+    assert_eq!(s.hladany_text(), "markíza");
+    // pás znakov pri poli sa nakreslí (aj pri najväčšom písme)
+    k(&mut s, Kluc::Cislica(2));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let _ = s.kresli(&v, 1.0);
+    k(&mut s, Kluc::Zmaz);
+    // 0 = medzera
+    k(&mut s, Kluc::Cislica(0));
+    assert_eq!(s.hladany_text(), "markíza ");
+
+    // prediktívne: slovník z mien od hostiteľa – 6 2 8 = „mat“ (Matrix), 6 2 7 = „mar“ (Markíza)
+    orchidea_tv::pisanie::nastav_prediktivne(true);
+    let mut u = KniznicaS3::nova(stupnica(VelkostPisma::Najvacsie), Zalozka::Hladat);
+    u.nastav_jazyk(Jazyk::Sk);
+    u.udalost(UdalostKniznice::Slovnik(vec!["Markíza".into(), "Matrix".into(), "Pán prsteňov".into()]));
+    assert!(u.slovnik().pocet() >= 4);
+    k(&mut u, Kluc::Ok);
+    for d in [6, 2, 8] {
+        k(&mut u, Kluc::Cislica(d));
+    }
+    assert_eq!(u.hladany_text(), "mat");
+    let _ = u.kresli(&v, 1.0);
+    for _ in 0..3 {
+        k(&mut u, Kluc::Zmaz);
+    }
+    for d in [7, 2, 6, 0, 7, 7, 7] {
+        k(&mut u, Kluc::Cislica(d));
+    }
+    assert_eq!(u.hladany_text(), "pán prs", "diakritika zo slovníka");
+    orchidea_tv::pisanie::nastav_prediktivne(false);
+
+    // abecedná klávesnica: šiesty kláves prvého radu je „f“
+    orchidea_tv::pisanie::nastav_abecednu(true);
+    let mut w = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    w.nastav_jazyk(Jazyk::Sk);
+    k(&mut w, Kluc::Ok);
+    for _ in 0..5 {
+        k(&mut w, Kluc::Vpravo);
+    }
+    k(&mut w, Kluc::Ok);
+    assert_eq!(w.hladany_text(), "f");
+    let _ = w.kresli(&v, 1.0);
+    orchidea_tv::pisanie::nastav_abecednu(false);
     orchidea_tv::klavesnica::zabudni();
 }

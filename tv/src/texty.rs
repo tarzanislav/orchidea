@@ -805,6 +805,21 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.klavesnica.sk", "slovenské", "slovenské", "Slovak"),
     ("nastavenia.klavesnica.cz", "české", "české", "Czech"),
     ("nastavenia.klavesnica.en", "anglické", "anglické", "English"),
+    // H437: obrazovková klávesnica A – Z a písanie číslicami ovládača (T9)
+    ("nastavenia.klavesnica_abecedna", "Abecední klávesnice", "Abecedná klávesnica", "Alphabetical keyboard"),
+    ("nastavenia.pisanie_cislicami", "Psaní číslicemi", "Písanie číslicami", "Typing with digits"),
+    (
+        "nastavenia.pisanie_cislicami.viacnasobne",
+        "Vícenásobné stisknutí (abc)",
+        "Viacnásobné stlačenie (abc)",
+        "Multi-tap (abc)",
+    ),
+    (
+        "nastavenia.pisanie_cislicami.prediktivne",
+        "Prediktivní podle názvů (T9)",
+        "Prediktívne podľa názvov (T9)",
+        "Predictive by titles (T9)",
+    ),
     ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
     ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
     // H49: ostrosť rozhrania pri 4K

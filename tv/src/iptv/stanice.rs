@@ -549,7 +549,10 @@ impl ZoznamStanic {
 
     fn otvor_skupinu(&mut self, p: PolozkaSkupin) -> OdozvaStanic {
         if p == PolozkaSkupin::Hladat {
-            let z = ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None);
+            // H437: slovník mien staníc – číslice ovládača píšu prediktívne (voľba Nastavení)
+            let slovnik = crate::pisanie::Slovnik::novy(self.u.stanice.iter().map(|s| s.meno.as_str()));
+            let z = ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)
+                .so_slovnikom(std::sync::Arc::new(slovnik));
             self.hladanie = Some(Box::new(z));
             return OdozvaStanic { prikaz: None, prekresli: Self::cela() };
         }

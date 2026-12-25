@@ -248,7 +248,8 @@ impl PrehladDoplnkov {
     /// zrušení je obrazovka ako predtým.
     pub fn otvor_hladanie(&mut self) -> OdozvaPrehladu {
         self.verzia = crate::domov::nova_verzia();
-        self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+        self.hladanie =
+            Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None).s_vychodom_vlavo()));
         OdozvaPrehladu { prikaz: None, prekresli: self.cela() }
     }
 
@@ -714,7 +715,9 @@ impl PrehladDoplnkov {
                     cela
                 }
                 Kluc::Ok if i == 0 => {
-                    self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+                    self.hladanie = Some(Box::new(
+                        ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None).s_vychodom_vlavo(),
+                    ));
                     cela
                 }
                 Kluc::Ok => OdozvaPrehladu { prikaz: Some(PrikazPrehladu::Sprava), prekresli: None },

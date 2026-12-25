@@ -6352,6 +6352,10 @@ pub(crate) fn kluc_nazvu(t: &str) -> String {
     v
 }
 
+/// **H437:** mená titulov z indexu knižnice (vlákno S3 ich zapíše po načítaní indexu) – slovník na prediktívne písanie
+/// číslicami v Hľadať Kinovne; len v pamäti procesu, nič nejde von.
+static MENA_TITULOV: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Knižnica servera S3 (filmy a seriály) na spárovanie titulov zo služby sledovania. Server S3 v zozname
 /// položiek externé id (TMDB, IMDb) nedáva, preto sa páruje **podľa názvu a roku** – aj pôvodného názvu, rok
 /// presne, inak ±1 (databázy sa v roku niekedy líšia) **\[H\]**. Keď záznam „S3: detail – polia“ ukáže externé
@@ -8108,6 +8112,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             },
         };
         (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – index knižnice {riadok}")));
+        // H437: mená titulov indexu – slovník prediktívneho písania v Hľadať (len v pamäti procesu)
+        if let Some((_, _, i)) = self.index_kniznice.as_ref() {
+            *crate::posledna_sanca::zamkni(&MENA_TITULOV) = i
+                .tituly
+                .values()
+                .flatten()
+                .flat_map(|p| std::iter::once(p.nazov.clone()).chain(p.povodny_nazov.clone()))
+                .collect();
+        }
     }
 
     /// Tituly zoznamu po stranách (`limit=500`, koniec podľa `item_count`) a spárovanie s knižnicou servera S3.
@@ -11680,10 +11693,19 @@ impl RelaciaS3 {
     /// **H95:** nová knižnica Filmy alebo Seriály s uloženým zoradením a filtrami ([`SpravaS3::NastavenieKniznice`]),
     /// inak predvolená (Hľadať vždy).
     fn nova_kniznica(&self, z: orchidea_tv::s3::Zalozka) -> orchidea_tv::s3::KniznicaS3 {
-        match kluc_zalozky(z).and_then(|k| nastavenie_zalozky(&self.nastavenie_kniznic, k)) {
+        let mut k = match kluc_zalozky(z).and_then(|k| nastavenie_zalozky(&self.nastavenie_kniznic, k)) {
             Some(t) => orchidea_tv::s3::KniznicaS3::s_nastavenim(self.stupnica, z, t),
             None => orchidea_tv::s3::KniznicaS3::nova(self.stupnica, z),
+        };
+        // H437: Hľadať – mená titulov z indexu knižnice ako slovník na prediktívne písanie číslicami (len v pamäti
+        // krabičky, nič nejde von); bez indexu sa slovník plní z načítaných strán
+        if z == orchidea_tv::s3::Zalozka::Hladat {
+            let mena = crate::posledna_sanca::zamkni(&MENA_TITULOV).clone();
+            if !mena.is_empty() {
+                let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Slovnik(mena));
+            }
         }
+        k
     }
 
     /// **H95:** (záložka, nastavenie C, otvorený panel) knižnice na obrazovke – len Filmy a Seriály (nie tituly
@@ -12892,7 +12914,7 @@ impl RelaciaS3 {
             self.otvor_panel(&mut v);
             return v;
         }
-        let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz) && self.pise_text();
+        let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz | Kluc::Cislica(_)) && self.pise_text();
         let a = match &mut self.obrazovka {
             // Späť bez obrazovky (čaká sa na server) zavrie
             ObrazovkaS3::Ziadna if k == Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
@@ -14793,36 +14815,16 @@ impl RelaciaS3 {
 // R436: znaky do poľa adresy – číslice ovládača ako v SMS a USB klávesnica
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Znaky číslic pri písaní adresy (číslica najprv – adresy sú najmä čísla; `0` len nula, medzera v adrese nie je).
-const ZNAKY_ADRESY: [&str; 10] =
-    ["0", "1.:/-_", "2abc", "3def", "4ghi", "5jkl", "6mno", "7pqrs", "8tuv", "9wxyz"];
-/// Rovnaká číslica do tohto času = ďalší znak jej cyklu (ako R424).
-const OKNO_ZNAKU: Duration = Duration::from_secs(1);
-
-/// R436: premena vstupu na znaky poľa adresy.
+/// R436: premena vstupu na znaky poľa adresy a textu.
 #[derive(Debug, Default)]
-pub struct VstupZnakov {
-    posledna: Option<(u8, Instant)>,
-    index: usize,
-}
+pub struct VstupZnakov {}
 
 impl VstupZnakov {
-    /// Číslica ovládača (CEC, IR) → klávesy poľa: prvé stlačenie číslica, ďalšie do 1 s zmaže a dá ďalší znak.
-    pub fn cislica(&mut self, d: u8, teraz: Instant) -> Vec<orchidea_tv::Kluc> {
-        use orchidea_tv::Kluc;
-        let Some(znaky) = ZNAKY_ADRESY.get(usize::from(d)) else { return Vec::new() };
-        let znaky: Vec<char> = znaky.chars().collect();
-        let opakovanie = self.posledna.is_some_and(|(p, t)| p == d && teraz.duration_since(t) < OKNO_ZNAKU);
-        let mut von = Vec::new();
-        if opakovanie && znaky.len() > 1 {
-            self.index = (self.index + 1) % znaky.len();
-            von.push(Kluc::Zmaz);
-        } else {
-            self.index = 0;
-        }
-        self.posledna = Some((d, teraz));
-        von.push(Kluc::Znak(znaky[self.index]));
-        von
+    /// Číslica ovládača (CEC, IR) → kláves poľa. **H437:** písanie číslicami (viacnásobné stlačenie 2 = a b c á ä č
+    /// 2 …, prediktívne podľa mien) robí pole samo (`orchidea_tv::pisanie` – pozná druh poľa, rozloženie a slovník),
+    /// hostiteľ mu posiela číslicu; predtým tu bola SMS len s písmenami bez diakritiky (`2abc`).
+    pub fn cislica(&mut self, d: u8, _teraz: Instant) -> Vec<orchidea_tv::Kluc> {
+        if d <= 9 { vec![orchidea_tv::Kluc::Cislica(d)] } else { Vec::new() }
     }
 
     /// Kláves USB klávesnice (kód Linuxu, stlačenie) so stavom modifikátorov pred ním (`m` – bity
@@ -14837,7 +14839,6 @@ impl VstupZnakov {
     pub fn klaves(&mut self, kod: u16, m: u8) -> Option<Vec<orchidea_tv::Kluc>> {
         use orchidea_lokalizacia::klavesnica::{Akcia, Modifikatory, Udalost, kody};
         use orchidea_tv::Kluc;
-        self.posledna = None;
         let m = Modifikatory(m);
         // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
         if matches!(kod, 125 | 126 | 172) {
@@ -15677,17 +15678,11 @@ mod skusky {
         let t0 = Instant::now();
         let ms = |x: u64| t0 + Duration::from_millis(x);
         let mut z = VstupZnakov::default();
-        // 1 → '1', znova do 1 s → zmaž a '.', potom ':' ; po 1 s nová '1'
-        assert_eq!(z.cislica(1, ms(0)), vec![Znak('1')]);
-        assert_eq!(z.cislica(1, ms(400)), vec![Zmaz, Znak('.')]);
-        assert_eq!(z.cislica(1, ms(800)), vec![Zmaz, Znak(':')]);
-        assert_eq!(z.cislica(1, ms(2000)), vec![Znak('1')]);
-        // 2 2 → 'a'; iná číslica hneď → nový znak; 0 vždy nula (bez zmazania)
-        assert_eq!(z.cislica(2, ms(2100)), vec![Znak('2')]);
-        assert_eq!(z.cislica(2, ms(2200)), vec![Zmaz, Znak('a')]);
-        assert_eq!(z.cislica(3, ms(2300)), vec![Znak('3')]);
-        assert_eq!(z.cislica(0, ms(2400)), vec![Znak('0')]);
-        assert_eq!(z.cislica(0, ms(2500)), vec![Znak('0')]);
+        // H437: číslica ide do poľa ako číslica – písanie číslicami (T9) robí pole (`orchidea_tv::pisanie`)
+        assert_eq!(z.cislica(1, ms(0)), vec![Kluc::Cislica(1)]);
+        assert_eq!(z.cislica(1, ms(400)), vec![Kluc::Cislica(1)]);
+        assert_eq!(z.cislica(0, ms(2500)), vec![Kluc::Cislica(0)]);
+        assert!(z.cislica(10, ms(2600)).is_empty());
         // USB klávesnica (H420: anglické rozloženie; stav modifikátorov posiela KLÍČ s každým stlačením): písmená,
         // číslice, Shift + ; = ':', / . - ; Backspace, Enter
         orchidea_tv::klavesnica::nastav_povolene(

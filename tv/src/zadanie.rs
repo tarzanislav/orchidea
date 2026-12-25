@@ -1,18 +1,22 @@
 //! Zadanie textu ovládačom: pole s textom a klávesnica na obrazovke – stačí ovládač so šípkami a OK. Hostiteľ môže
-//! posielať aj znaky priamo (`Kluc::Znak` z USB klávesnice alebo z číslic ovládača písaných ako v SMS)
+//! posielať aj znaky priamo (`Kluc::Znak` z USB klávesnice), **H437:** číslice ovládača (`Kluc::Cislica` – písanie ako na
+//! telefóne, `crate::pisanie::T9`, v hľadaní voliteľne prediktívne)
 //! a `Kluc::Zmaz`. Používa ho zadanie adresy servera médií S3 aj pridanie zdroja IPTV.
 //!
-//! Dve klávesnice: **adresa** (číslice, malé písmená, `: . / -`, „http://“, „https://“) a **text** (malé a veľké
-//! písmená, znaky, medzera – pre mená a heslá). **Skryté pole** (heslo) ukáže body a len naposledy napísaný znak
+//! Dve klávesnice (**H437:** spoločná klávesnica `crate::pisanie` – dookola na okrajoch, ▲ ▼ drží stĺpec):
+//! **adresa** (číslice, malé písmená, `: . / -`, „http://“, „https://“) a **text** (QWERTZ/QWERTY alebo abecedná,
+//! ⇧ veľké písmená, „áč“ diakritika, „?123“ znaky, 🌐 rozloženie, medzera – pre mená, hľadanie a heslá). **Skryté pole** (heslo) ukáže body a len naposledy napísaný znak
 //! (do ďalšieho stlačenia – bez časovača, chladný systém).
 //!
 //! **Text poľa sa nikde nezapisuje do záznamu:** `Debug` ho nevypíše.
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
+use crate::pisanie::{
+    self, Druh, Klavesa, Okraje, Predikcia, Rad, Shift, Slovnik, Strana, T9, Zameranie, ZnakT9,
+};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
-use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{Rez, StupnicaTv};
 use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
@@ -81,79 +85,22 @@ impl fmt::Debug for OdozvaZadania {
     }
 }
 
-/// Strana textovej klávesnice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Strana {
-    Male,
-    Velke,
-    Znaky,
-}
-
-/// Kláves klávesnice na obrazovke.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Klavesa {
-    Znak(char),
-    Vloz(&'static str),
-    Medzera,
-    Strana(Strana),
-    Zmaz,
-    Hotovo,
-}
-
-/// Rady klávesnice: kláves a jeho šírka v jednotkách (rad má 10 jednotiek). Spodný rad má vždy 4 klávesy, aby
-/// zameranie pri zmene strany ostalo na mieste.
-///
-/// **H420:** textová klávesnica je QWERTZ pri slovenskom a českom rozložení klávesnice (`qwertz`), QWERTY pri
-/// anglickom – rovnako ako USB klávesnica (`crate::klavesnica`); adresa ostáva QWERTY (adresy sú latinkou bez
-/// diakritiky, rad „http://“).
-fn rady(druh: DruhKlavesnice, strana: Strana, qwertz: bool) -> Vec<Vec<(Klavesa, usize)>> {
-    let znaky = |s: &str| s.chars().map(|c| (Klavesa::Znak(c), 1)).collect::<Vec<_>>();
-    let velke = |s: &str| s.chars().map(|c| (Klavesa::Znak(c.to_ascii_uppercase()), 1)).collect::<Vec<_>>();
-    let pismena = |s: &str| if strana == Strana::Velke { velke(s) } else { znaky(s) };
-    match druh {
-        DruhKlavesnice::Adresa => vec![
-            znaky("1234567890"),
-            znaky("qwertyuiop"),
-            znaky("asdfghjkl:"),
-            znaky("zxcvbnm./-"),
-            vec![
-                (Klavesa::Vloz("http://"), 3),
-                (Klavesa::Vloz("https://"), 3),
-                (Klavesa::Zmaz, 2),
-                (Klavesa::Hotovo, 2),
-            ],
-        ],
-        DruhKlavesnice::Text => {
-            let spodny = |a: Strana, b: Strana| {
-                vec![
-                    (Klavesa::Strana(a), 2),
-                    (Klavesa::Strana(b), 2),
-                    (Klavesa::Zmaz, 3),
-                    (Klavesa::Hotovo, 3),
-                ]
-            };
-            match strana {
-                Strana::Znaky => vec![
-                    znaky("1234567890"),
-                    znaky("!#%*+=?:()"),
-                    znaky("[]<>;,'\"/_"),
-                    {
-                        let mut r = znaky(".-@&$~|");
-                        r.push((Klavesa::Medzera, 3));
-                        r
-                    },
-                    spodny(Strana::Male, Strana::Velke),
-                ],
-                _ => vec![
-                    znaky("1234567890"),
-                    pismena(if qwertz { "qwertzuiop" } else { "qwertyuiop" }),
-                    pismena("asdfghjkl_"),
-                    pismena(if qwertz { "yxcvbnm.-/" } else { "zxcvbnm.-/" }),
-                    spodny(if strana == Strana::Velke { Strana::Male } else { Strana::Velke }, Strana::Znaky),
-                ],
-            }
+impl DruhKlavesnice {
+    /// **H437:** druh spoločnej klávesnice (`crate::pisanie`).
+    pub fn druh_pisania(self) -> Druh {
+        match self {
+            DruhKlavesnice::Adresa => Druh::Adresa,
+            DruhKlavesnice::Text => Druh::Text,
         }
     }
+}
+
+/// Rady klávesnice – **H437:** spoločná klávesnica `crate::pisanie` (rad má 10 stĺpcov, šírky klávesov sú na
+/// všetkých stranách rovnaké, aby zameranie pri zmene strany ostalo na mieste). Text: číslice, QWERTZ/QWERTY
+/// podľa rozloženia klávesnice alebo abecedná (voľba Nastavení), „áč“ a ⌫ v treťom rade písmen, dole ?123, ⇧, 🌐,
+/// medzerník a potvrdenie. Adresa ostáva QWERTY (adresy sú latinkou bez diakritiky, rad „http://“).
+fn rady(druh: DruhKlavesnice, strana: Strana, velke: bool) -> Vec<Rad> {
+    pisanie::rady(druh.druh_pisania(), strana, velke, pisanie::usporiadanie(Jazyk::default()))
 }
 
 /// Rozloženie (závisí len od stupnice, nie od jazyka ani od klávesnice – obe majú 5 radov po 10 jednotiek).
@@ -241,18 +188,40 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     }
 }
 
+/// **H437:** stav písania číslicami poľa.
+#[derive(Clone, Default)]
+struct PisanieCislicami {
+    /// viacnásobné stlačenie (2 = a b c á ä č 2 …)
+    t9: T9,
+    /// T9: znak čakajúcej číslice bol veľký (ďalšie stlačenie ho nahradí tiež veľkým)
+    t9_velke: bool,
+    /// prediktívne písanie (hľadanie staníc a filmov) – slovník mien a rozpísané slovo
+    slovnik: Option<std::sync::Arc<Slovnik>>,
+    predikcia: Predikcia,
+}
+
 /// Zadanie jedného textu (pole a klávesnica).
 #[derive(Clone)]
 pub struct ZadanieTextu {
     stupnica: StupnicaTv,
     pole_def: Pole,
-    roz: Rozlozenie,
+    /// rozloženie (v krabici – H437: obrazovky s poľom ostanú malé)
+    roz: Box<Rozlozenie>,
     text: String,
     /// kľúč hlásenia chyby
     chyba: Option<&'static str>,
-    /// zameraný rad a kláves v ňom
-    zameranie: (usize, usize),
+    /// zameraný kláves (rad, stĺpec, cieľový stĺpec – H437 drží ho ▲ ▼)
+    zameranie: Zameranie,
     strana: Strana,
+    /// **H437:** ⇧ veľké písmená (raz / stále)
+    shift: Shift,
+    /// **H437:** písanie číslicami ovládača (viacnásobné stlačenie, prediktívne) – v krabici, aby obrazovky s poľom
+    /// ostali malé
+    cislice: Box<PisanieCislicami>,
+    /// **H437:** posledný kláves bola číslica – pri poli je pás jej znakov (do ďalšieho klávesu, bez časovača)
+    ukaz_t9: bool,
+    /// **H437:** okraje klávesnice, ktoré vedú dookola (predvolene všetky; vľavo od poľa môže byť menu – H70)
+    okraje: Okraje,
     /// skryté pole: posledný znak je vidno do ďalšieho stlačenia
     posledny_viditelny: bool,
     /// „krok N z M“ vpravo od nadpisu
@@ -273,7 +242,8 @@ impl fmt::Debug for ZadanieTextu {
 }
 
 impl ZadanieTextu {
-    /// Nové zadanie; `povodny` = text na úpravu (inak prázdne pole). Zameraný je kláves „1“.
+    /// Nové zadanie; `povodny` = text na úpravu (inak prázdne pole). Zameraný je kláves „1“ (adresa), pri texte
+    /// prvé písmeno (H437 – písmená sú bližšie).
     pub fn nove(st: StupnicaTv, pole: Pole, povodny: Option<&str>) -> ZadanieTextu {
         let text: String = povodny
             .unwrap_or_default()
@@ -284,11 +254,15 @@ impl ZadanieTextu {
         ZadanieTextu {
             stupnica: st,
             pole_def: pole,
-            roz: rozloz(&st),
+            roz: Box::new(rozloz(&st)),
             text,
             chyba: None,
-            zameranie: (0, 0),
-            strana: Strana::Male,
+            zameranie: Zameranie::na(usize::from(pole.klavesnica == DruhKlavesnice::Text), 0),
+            strana: Strana::Pismena,
+            shift: Shift::Nie,
+            cislice: Box::default(),
+            ukaz_t9: false,
+            okraje: Okraje::VSETKY,
             posledny_viditelny: false,
             krok: None,
             najdlhsia: NAJDLHSIA,
@@ -300,6 +274,27 @@ impl ZadanieTextu {
         self.najdlhsia = n.max(1);
         self.text = self.text.chars().take(self.najdlhsia).collect();
         self
+    }
+
+    /// **H437:** slovník mien (stanice, filmy) – pri voľbe „Písanie číslicami: prediktívne“ píšu číslice ovládača
+    /// jedným stlačením na písmeno podľa neho (lokálne, nič nejde von).
+    pub fn so_slovnikom(mut self, s: std::sync::Arc<Slovnik>) -> ZadanieTextu {
+        self.cislice.slovnik = Some(s).filter(|s| !s.je_prazdny());
+        self
+    }
+
+    /// **H437 + H70:** ◀ na ľavom okraji klávesnice nejde dookola, ale vráti `Nic` – obrazovka s ľavým menu (Živá
+    /// TV, filmy IPTV) tak hľadanie zavrie a zameria menu (vlastník 7. 12.); ostatné okraje ostávajú dookola.
+    pub fn s_vychodom_vlavo(mut self) -> ZadanieTextu {
+        self.okraje.vlavo = false;
+        self
+    }
+
+    /// Píšu číslice prediktívne (voľba a slovník)?
+    pub fn prediktivne(&self) -> bool {
+        self.cislice.slovnik.is_some()
+            && pisanie::prediktivne()
+            && self.pole_def.klavesnica == DruhKlavesnice::Text
     }
 
     /// Ukáže „N / M“ vpravo od nadpisu (keď sa zmestí).
@@ -330,9 +325,14 @@ impl ZadanieTextu {
         &self.text
     }
 
-    /// Sú na klávesnici veľké písmená?
+    /// Sú na klávesnici veľké písmená (⇧ raz alebo stále)?
     pub fn velke_pismena(&self) -> bool {
-        self.strana == Strana::Velke
+        self.shift.velke()
+    }
+
+    /// Je na klávesnici strana diakritiky („áč“)?
+    pub fn strana_diakritiky(&self) -> bool {
+        self.strana == Strana::Diakritika
     }
 
     /// Je na klávesnici strana znakov?
@@ -355,20 +355,17 @@ impl ZadanieTextu {
         s
     }
 
-    fn rady(&self) -> Vec<Vec<(Klavesa, usize)>> {
+    fn rady(&self) -> Vec<Rad> {
         // H420: zvolené rozloženie klávesnice (hostiteľ ho nastaví pri štarte – jazyk je len náhradný)
-        let r = crate::klavesnica::rozlozenie(Jazyk::default());
-        rady(self.pole_def.klavesnica, self.strana, !crate::klavesnica::qwerty(r))
+        rady(self.pole_def.klavesnica, self.strana, self.shift.velke())
     }
 
     /// Obdĺžnik klávesu `(rad, poradie)` na obrazovke.
     pub fn klaves(&self, rad: usize, i: usize) -> Option<Obdlznik> {
         let rady = self.rady();
-        let r = rady.get(rad)?;
-        r.get(i)?;
+        let (od, s) = pisanie::stlpce_klavesu(rady.get(rad)?, i)?;
         let ro = &self.roz;
-        let od: usize = r[..i].iter().map(|(_, s)| s).sum();
-        let s = r[i].1 as f32;
+        let s = s as f32;
         let x = ro.klavesnica.x + od as f32 * (ro.jednotka + ro.medzera);
         let y = ro.klavesnica.y + rad as f32 * (ro.klaves_h + ro.medzera);
         Some(Obdlznik::novy(x, y, s * ro.jednotka + (s - 1.0) * ro.medzera, ro.klaves_h))
@@ -376,7 +373,14 @@ impl ZadanieTextu {
 
     /// Zameraný kláves (rad, poradie).
     pub fn zameranie(&self) -> (usize, usize) {
-        self.zameranie
+        (self.zameranie.rad, self.zameranie.poradie(&self.rady()))
+    }
+
+    /// Popis zameraného klávesu (skúšky: znak, „áč“, „?123“ …).
+    pub fn zamerany_klaves(&self) -> Option<Klavesa> {
+        let rady = self.rady();
+        let (r, i) = self.zameranie();
+        rady.get(r)?.get(i).map(|k| k.0)
     }
 
     /// Počet klávesov v radoch (na práve ukázanej strane).
@@ -395,8 +399,8 @@ impl ZadanieTextu {
         )
     }
 
-    fn oblast_klavesu(&self, z: (usize, usize)) -> Obdlznik {
-        let o = self.klaves(z.0, z.1).unwrap_or(self.roz.klavesnica);
+    fn oblast_klavesu(&self, z: Zameranie) -> Obdlznik {
+        let o = self.klaves(z.rad, z.poradie(&self.rady())).unwrap_or(self.roz.klavesnica);
         let d = 16.0;
         Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d)
     }
@@ -418,11 +422,18 @@ impl ZadanieTextu {
                 OdozvaZadania::Prekresli(self.oblast_pola())
             }
             UdalostZadania::Kluc(k) => {
-                // skrytý posledný znak sa skryje pri ďalšom stlačení
-                let skry = self.posledny_viditelny;
+                // skrytý posledný znak sa skryje pri ďalšom stlačení; H437: aj pás znakov číslice
+                let skry = self.posledny_viditelny || self.ukaz_t9;
                 self.posledny_viditelny = false;
+                self.ukaz_t9 = false;
+                if !matches!(k, Kluc::Cislica(_)) {
+                    self.cislice.t9.zabudni();
+                    self.cislice.predikcia.koniec();
+                }
                 let o = self.kluc(k);
-                if skry { spoj(o, OdozvaZadania::Prekresli(self.oblast_pola())) } else { o }
+                // H70: ◀ na ľavom okraji ostáva Nic – obrazovka s ľavým menu podľa toho zavrie hľadanie
+                let do_menu = o == OdozvaZadania::Nic && k == Kluc::Vlavo && !self.okraje.vlavo;
+                if skry && !do_menu { spoj(o, OdozvaZadania::Prekresli(self.oblast_pola())) } else { o }
             }
         }
     }
@@ -454,7 +465,83 @@ impl ZadanieTextu {
         self.zmen(|t| t.pop().is_some())
     }
 
-    fn presun(&mut self, nove: (usize, usize)) -> OdozvaZadania {
+    /// **H437:** zmaže `n` posledných znakov a pridá `s` (T9: nahradenie znaku, prediktívne slovo).
+    fn nahrad(&mut self, n: usize, s: &str) -> OdozvaZadania {
+        let druh = self.pole_def.klavesnica;
+        let najdlhsia = self.najdlhsia;
+        let o = self.zmen(|t| {
+            let pred = t.clone();
+            for _ in 0..n {
+                t.pop();
+            }
+            let dlzka = t.chars().count();
+            t.extend(s.chars().filter(|&c| povolene(druh, c)).take(najdlhsia.saturating_sub(dlzka)));
+            *t != pred
+        });
+        if o != OdozvaZadania::Nic && self.pole_def.skryte {
+            self.posledny_viditelny = true;
+        }
+        o
+    }
+
+    /// Prekreslí celú klávesnicu (strana, ⇧, rozloženie).
+    fn prekresli_klavesnicu(&self) -> OdozvaZadania {
+        OdozvaZadania::Prekresli(self.oblast_klavesnice())
+    }
+
+    /// **H437:** číslica ovládača – prediktívne (slovník) alebo viacnásobné stlačenie; pri poli pás znakov.
+    fn cislica(&mut self, d: u8) -> OdozvaZadania {
+        self.ukaz_t9 = true;
+        let pole = OdozvaZadania::Prekresli(self.oblast_pola());
+        if self.prediktivne()
+            && let Some(s) = self.cislice.slovnik.clone()
+        {
+            let uprava = match d {
+                2..=9 => {
+                    let slovo: String = self
+                        .text
+                        .rsplit(' ')
+                        .next()
+                        .filter(|_| self.cislice.predikcia.pise_slovo())
+                        .unwrap_or_default()
+                        .to_string();
+                    self.cislice.predikcia.cislica(d, &s, Some(&slovo))
+                }
+                1 => self.cislice.predikcia.dalsi(&s),
+                _ => None,
+            };
+            if let Some(u) = uprava {
+                self.cislice.t9.zabudni();
+                let o = self.nahrad(u.zmaz, &u.vloz);
+                return spoj(o, pole);
+            }
+            self.cislice.predikcia.koniec();
+        }
+        let druh = self.pole_def.klavesnica.druh_pisania();
+        let r = crate::klavesnica::rozlozenie(Jazyk::default());
+        let znaky = pisanie::znaky_cislice(d, druh, r);
+        let o = match self.cislice.t9.stlac(d, znaky, std::time::Instant::now()) {
+            Some(ZnakT9::Pridaj(c)) => {
+                self.cislice.t9_velke = self.shift.velke() && c.is_alphabetic();
+                let c = if self.cislice.t9_velke { c.to_uppercase().next().unwrap_or(c) } else { c };
+                let o = self.pridaj(&c.to_string());
+                if c.is_alphabetic() && self.shift != self.shift.po_pismene() {
+                    self.shift = self.shift.po_pismene();
+                    spoj(o, self.prekresli_klavesnicu())
+                } else {
+                    o
+                }
+            }
+            Some(ZnakT9::Nahrad(c)) => {
+                let c = if self.cislice.t9_velke { c.to_uppercase().next().unwrap_or(c) } else { c };
+                self.nahrad(1, &c.to_string())
+            }
+            None => OdozvaZadania::Nic,
+        };
+        spoj(o, pole)
+    }
+
+    fn presun(&mut self, nove: Zameranie) -> OdozvaZadania {
         let stara = self.oblast_klavesu(self.zameranie);
         self.zameranie = nove;
         OdozvaZadania::Prekresli(stara.spoj(&self.oblast_klavesu(nove)))
@@ -473,58 +560,87 @@ impl ZadanieTextu {
 
     fn kluc(&mut self, k: Kluc) -> OdozvaZadania {
         let rady = self.rady();
-        let (r, i) = self.zameranie;
+        let z = self.zameranie;
+        if let Some(smer) = pisanie::Smer::z_klucu(k) {
+            // H437: dookola na všetkých okrajoch, ▲ ▼ drží stĺpec
+            return match pisanie::pohyb(&rady, z, smer, self.okraje) {
+                Some(n) if n != z => self.presun(n),
+                Some(n) => {
+                    self.zameranie = n;
+                    OdozvaZadania::Nic
+                }
+                None => OdozvaZadania::Nic,
+            };
+        }
+        let kl =
+            rady.get(z.rad).and_then(|r| pisanie::klaves_v_stlpci(r, z.stlpec)).map(|x| rady[z.rad][x.0].0);
         match k {
             // H420: ľavý Alt + Shift na USB klávesnici – textová klávesnica prekreslí QWERTZ/QWERTY
             Kluc::Rozlozenie if self.pole_def.klavesnica == DruhKlavesnice::Text => {
-                OdozvaZadania::Prekresli(self.oblast_klavesnice())
+                self.prekresli_klavesnicu()
             }
-            Kluc::Vlavo if i > 0 => self.presun((r, i - 1)),
-            Kluc::Vpravo if i + 1 < rady[r].len() => self.presun((r, i + 1)),
-            Kluc::Hore | Kluc::Dole => {
-                let nr =
-                    if k == Kluc::Hore { r.checked_sub(1) } else { Some(r + 1).filter(|&x| x < rady.len()) };
-                let Some(nr) = nr else { return OdozvaZadania::Nic };
-                // kláves najbližší stredu zameraného
-                let stred = self.klaves(r, i).map_or(0.0, |o| o.x + o.w / 2.0);
-                let ni = (0..rady[nr].len())
-                    .min_by(|&a, &b| {
-                        let d = |j: usize| {
-                            self.klaves(nr, j).map_or(f32::MAX, |o| (o.x + o.w / 2.0 - stred).abs())
-                        };
-                        d(a).total_cmp(&d(b))
-                    })
-                    .unwrap_or(0);
-                self.presun((nr, ni))
-            }
-            Kluc::Ok => match rady[r][i].0 {
-                Klavesa::Znak(c) => self.pridaj(&c.to_string()),
-                Klavesa::Vloz(s) => self.pridaj(s),
-                Klavesa::Medzera => self.pridaj(" "),
-                Klavesa::Zmaz => self.zmaz(),
-                Klavesa::Hotovo => self.hotovo(),
-                Klavesa::Strana(s) => {
-                    self.strana = s;
-                    // zameranie ostane (spodný rad má na každej strane 4 klávesy)
-                    let n = self.rady()[r].len();
-                    self.zameranie = (r, i.min(n - 1));
-                    OdozvaZadania::Prekresli(self.oblast_klavesnice())
+            // H437: Home / End – prvý kláves, potvrdenie
+            Kluc::Zaciatok => self.presun(Zameranie::na(0, 0)),
+            Kluc::Koniec => match pisanie::najdi(&rady, Klavesa::Potvrd) {
+                Some(n) => self.presun(n),
+                None => OdozvaZadania::Nic,
+            },
+            Kluc::Ok => match kl {
+                Some(Klavesa::Znak(c)) => {
+                    let o = self.pridaj(&c.to_string());
+                    // ⇧ raz platí na jedno písmeno
+                    if c.is_alphabetic() && self.shift != self.shift.po_pismene() {
+                        self.shift = self.shift.po_pismene();
+                        return spoj(o, self.prekresli_klavesnicu());
+                    }
+                    o
                 }
+                Some(Klavesa::Vloz(s)) => self.pridaj(s),
+                Some(Klavesa::Medzera) => self.pridaj(" "),
+                Some(Klavesa::Zmaz) => self.zmaz(),
+                Some(Klavesa::Potvrd) => self.hotovo(),
+                Some(Klavesa::Velke) => {
+                    self.shift = self.shift.dalsi();
+                    self.prekresli_klavesnicu()
+                }
+                // H420: 🌐 – ďalšie povolené rozloženie (spoločné s USB klávesnicou)
+                Some(Klavesa::Rozlozenie) => {
+                    crate::klavesnica::dalsie_rozlozenie(Jazyk::default());
+                    self.prekresli_klavesnicu()
+                }
+                Some(Klavesa::Strana(s)) => {
+                    // zameranie ostane (šírky klávesov sú na každej strane rovnaké)
+                    self.strana = s;
+                    self.prekresli_klavesnicu()
+                }
+                Some(Klavesa::KurzorVlavo | Klavesa::KurzorVpravo) | None => OdozvaZadania::Nic,
             },
             Kluc::Znak(c) => {
-                // písanie z klávesnice alebo číslic ovládača: zameranie skočí na potvrdenie (Enter = OK potvrdí)
+                // písanie z klávesnice: zameranie skočí na potvrdenie (Enter = OK potvrdí)
                 let a = self.pridaj(&c.to_string());
                 if a == OdozvaZadania::Nic {
                     return a;
                 }
-                let hotovo = (rady.len() - 1, rady[rady.len() - 1].len() - 1);
-                if self.zameranie != hotovo {
-                    let b = self.presun(hotovo);
-                    return spoj(a, b);
+                match pisanie::najdi(&rady, Klavesa::Potvrd) {
+                    Some(h) if h != self.zameranie => {
+                        let b = self.presun(h);
+                        spoj(a, b)
+                    }
+                    _ => a,
                 }
-                a
             }
-            Kluc::Cislica(d) if d <= 9 => self.pridaj(&char::from(b'0' + d).to_string()),
+            // H437: číslice ovládača ako na telefóne (T9) – viacnásobné stlačenie, v hľadaní voliteľne prediktívne
+            // (zameranie skočí na potvrdenie ako pri písaní z klávesnice – OK potom potvrdí)
+            Kluc::Cislica(d) if d <= 9 => {
+                let a = self.cislica(d);
+                match pisanie::najdi(&rady, Klavesa::Potvrd) {
+                    Some(h) if h != self.zameranie && a != OdozvaZadania::Nic => {
+                        let b = self.presun(h);
+                        spoj(a, b)
+                    }
+                    _ => a,
+                }
+            }
             Kluc::Zmaz => self.zmaz(),
             Kluc::Spat => OdozvaZadania::Spat,
             _ => OdozvaZadania::Nic,
@@ -593,35 +709,25 @@ impl ZadanieTextu {
                 k.text(h, x, ro.chyba, rez, t.chyba);
             }
         }
-        // klávesnica
-        for (ri, rad) in self.rady().iter().enumerate() {
+        if self.chyba.is_none() && self.ukaz_t9 {
+            self.kresli_pas_t9(&mut k, v, x, sirka);
+        }
+        // klávesnica (H437: spoločná kresba klávesu – ikony ⌫ ⇧ 🌐, medzerník so skratkou rozloženia)
+        let rady = self.rady();
+        let skratka = crate::klavesnica::rozlozenie(Jazyk::default()).skratka();
+        let potvrd = texty::text(j, pd.potvrdit);
+        let zamerane = self.zameranie();
+        for (ri, rad) in rady.iter().enumerate() {
             for (i, (kl, _)) in rad.iter().enumerate() {
                 let Some(o) = self.klaves(ri, i) else { continue };
-                let zamerany = self.zameranie == (ri, i);
-                let hlavny = *kl == Klavesa::Hotovo;
-                let fill = if zamerany {
-                    zmiesaj(t.plocha_vyssia, t.akcent, 70)
-                } else if hlavny {
-                    zmiesaj(t.plocha_vyssia, t.akcent, 30)
-                } else {
-                    t.plocha_vyssia
+                let vk = pisanie::VzhladKlavesu {
+                    zamerany: zamerane == (ri, i),
+                    potvrd: Some(potvrd),
+                    skratka,
+                    shift: self.shift,
+                    ovladaci: pisanie::ovladaci(&rady, ri, *kl),
                 };
-                let rk = r(12.0);
-                k.obdlznik(o.x, o.y, o.w, o.h, rk, fill);
-                let popis = popis_klavesu(*kl, j, pd);
-                // popis klávesu: text, keď sa nezmestí (na šírku, alebo dolný ťah písmena na výšku), menším písmom
-                let vyska_ok = |rz: Rez| rz.velkost * (1.0 - 2.0 * orchidea_pismo::DOLE) <= o.h - r(8.0);
-                let rez = if k.sirka(&popis, st.text) <= o.w - r(16.0) && vyska_ok(st.text) {
-                    st.text
-                } else {
-                    st.popis
-                };
-                if k.sirka(&popis, rez) <= o.w - r(8.0) {
-                    k.text_v_strede(&popis, o.x, o.w, zakladna_v_strede(o.y, o.h, rez), rez, t.text);
-                }
-                if zamerany {
-                    prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, rk);
-                }
+                pisanie::kresli_klaves(&mut k, t, st, o, *kl, vk);
             }
         }
         if let Some(z) = ro.spat {
@@ -631,22 +737,52 @@ impl ZadanieTextu {
     }
 }
 
-/// Počet klávesov v radoch klávesnice (prvá strana).
-pub(crate) fn pocty_klaves(druh: DruhKlavesnice) -> Vec<usize> {
-    rady(druh, Strana::Male, false).iter().map(|r| r.len()).collect()
+impl ZadanieTextu {
+    /// **H437:** pod poľom (riadok hlásenia) znaky čakajúcej číslice „a b c á ä č 2“ so zvoleným v rámiku, pri
+    /// prediktívnom písaní celé navrhované slovo.
+    fn kresli_pas_t9(&self, k: &mut Kreslic, v: &Vzhlad, x: f32, sirka: f32) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let y = self.roz.chyba;
+        let rez = st.text;
+        if let Some(n) = self.cislice.slovnik.as_deref().and_then(|s| self.cislice.predikcia.navrh(s)) {
+            let txt = format!("T9: {n}");
+            if k.sirka(&txt, rez) <= sirka {
+                k.text(&txt, x, y, rez, t.text_druhy);
+            }
+            return;
+        }
+        let Some((d, i)) = self.cislice.t9.caka() else { return };
+        let druh = self.pole_def.klavesnica.druh_pisania();
+        let (znaky, zvoleny) = pisanie::pas_t9(d, druh, crate::klavesnica::rozlozenie(Jazyk::default()), i);
+        let mut cx = x;
+        let medzera = r(14.0);
+        let celkom: f32 = znaky.iter().map(|c| k.sirka(&c.to_string(), rez) + medzera).sum::<f32>()
+            + k.sirka(&format!("{d}: "), rez);
+        if celkom > sirka {
+            return;
+        }
+        let uvod = format!("{d}: ");
+        k.text(&uvod, cx, y, rez, t.text_druhy);
+        cx += k.sirka(&uvod, rez);
+        for (j, c) in znaky.iter().enumerate() {
+            let c = c.to_string();
+            let w = k.sirka(&c, rez);
+            if j == zvoleny {
+                let (px, h) = (r(6.0), rez.velkost * 1.25);
+                k.obdlznik(cx - px, y - rez.velkost * 0.95, w + 2.0 * px, h, r(6.0), t.akcent);
+                k.text(&c, cx, y, rez, t.plocha);
+            } else {
+                k.text(&c, cx, y, rez, t.text);
+            }
+            cx += w + medzera;
+        }
+    }
 }
 
-fn popis_klavesu(kl: Klavesa, j: Jazyk, pd: &Pole) -> String {
-    match kl {
-        Klavesa::Znak(c) => c.to_string(),
-        Klavesa::Vloz(s) => s.to_string(),
-        Klavesa::Medzera => texty::text(j, "zadanie.medzera").to_string(),
-        Klavesa::Strana(Strana::Male) => "abc".into(),
-        Klavesa::Strana(Strana::Velke) => "ABC".into(),
-        Klavesa::Strana(Strana::Znaky) => "!#%".into(),
-        Klavesa::Zmaz => texty::text(j, "s3.adresa.zmazat").to_string(),
-        Klavesa::Hotovo => texty::text(j, pd.potvrdit).to_string(),
-    }
+/// Počet klávesov v radoch klávesnice (prvá strana).
+pub(crate) fn pocty_klaves(druh: DruhKlavesnice) -> Vec<usize> {
+    rady(druh, Strana::Pismena, false).iter().map(|r| r.len()).collect()
 }
 
 /// Povolený znak: adresa – tlačiteľný ASCII bez medzery; text – všetko okrem riadiacich znakov.

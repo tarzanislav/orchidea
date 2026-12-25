@@ -509,6 +509,12 @@ pub struct UdajeSystemu {
     /// Alt + Shift a kláves 🌐) – voľba z karty (`klavesnica=sk,en`); prázdne = predvolené podľa jazyka
     /// (`Rozlozenie::predvolene`)
     pub klavesnica: Vec<Rozlozenie>,
+    /// **H437:** „Abecedná klávesnica“ – obrazovková klávesnica A – Z namiesto QWERTZ/QWERTY (karta
+    /// `klavesnica_abecedna=ano|nie`, predvolene nie)
+    pub klavesnica_abecedna: bool,
+    /// **H437:** „Písanie číslicami“ – `true` prediktívne (v hľadaní jedno stlačenie na písmeno podľa mien titulov
+    /// a staníc), `false` viacnásobné stlačenie (predvolené; karta `pisanie_cislicami=prediktivne|viacnasobne`)
+    pub pisanie_prediktivne: bool,
 }
 
 impl Default for UdajeSystemu {
@@ -548,6 +554,8 @@ impl Default for UdajeSystemu {
             iptv_pamatat_polohu: None,
             iptv_kvalita_4k: None,
             klavesnica: Vec::new(),
+            klavesnica_abecedna: false,
+            pisanie_prediktivne: false,
         }
     }
 }
@@ -595,6 +603,10 @@ pub enum PrikazSystemu {
     /// **H420:** povolené rozloženia klávesnice (voľba z [`crate::klavesnica::VOLBY`] alebo zoznam z karty);
     /// hostiteľ ich uloží (`klavesnica=sk,en`) a nastaví spoločný stav klávesníc
     Klavesnica(crate::klavesnica::ZoznamRozlozeni),
+    /// **H437:** „Abecedná klávesnica“ – `true` A – Z; hostiteľ voľbu uloží a nastaví `crate::pisanie`
+    KlavesnicaAbecedna(bool),
+    /// **H437:** „Písanie číslicami“ – `true` prediktívne; hostiteľ voľbu uloží a nastaví `crate::pisanie`
+    PisanieCislicami(bool),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -720,6 +732,11 @@ pub enum RiadokSystemu {
     /// **H422:** „Vždy AC-3 do TV“ (Vypnuté / Zapnuté) v Rozšírených – tretia voľba priestorového zvuku (H331,
     /// `zvuk_vystup=priechod`) oddelená od jednoduchej voľby v Základných; len keď televízor priechod vie
     PriechodVzdy,
+    /// **H437:** „Abecedná klávesnica“ (Vypnuté / Zapnuté) – H422: Rozšírené, skupina Jazyk a oblasť za Formátom
+    KlavesnicaAbecedna,
+    /// **H437:** „Písanie číslicami“ (Viacnásobné stlačenie / Prediktívne – T9) – H422: Rozšírené, pod Abecednou
+    /// klávesnicou
+    PisanieCislicami,
 }
 
 /// **H422:** stránka Nastavení – Základné (rodina, bežná stupnica) alebo Rozšírené (odborné voľby, hustá stupnica).
@@ -772,6 +789,8 @@ impl RiadokSystemu {
             RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
             RiadokSystemu::Rozsirene => "nastavenia.rozsirene",
             RiadokSystemu::PriechodVzdy => "nastavenia.priestorovy_zvuk.vzdy",
+            RiadokSystemu::KlavesnicaAbecedna => "nastavenia.klavesnica_abecedna",
+            RiadokSystemu::PisanieCislicami => "nastavenia.pisanie_cislicami",
         }
     }
 }
@@ -1119,7 +1138,15 @@ impl NastaveniaSystemu {
     fn prvky_rozsirene(&self) -> Vec<Prvok> {
         use RiadokSystemu as R;
         let u = &self.udaje;
-        let mut p = vec![Prvok::Nadpis("nastavenia.skupina.jazyk"), Prvok::Riadok(R::Format)];
+        // H437: obrazovková klávesnica – „Abecedná klávesnica“ a „Písanie číslicami“ (viacnásobné stlačenie /
+        // prediktívne – T9) v skupine Jazyk a oblasť za Formátom. H454: v Základných by riadok navyše na 02 vytlačil
+        // poznámku priestorového zvuku z obrazovky (skúška H239) – Základné ostávajú ako v H422
+        let mut p = vec![
+            Prvok::Nadpis("nastavenia.skupina.jazyk"),
+            Prvok::Riadok(R::Format),
+            Prvok::Riadok(R::KlavesnicaAbecedna),
+            Prvok::Riadok(R::PisanieCislicami),
+        ];
         if !u.rezimy.is_empty() || u.ostrost_4k.is_some() || u.televizor.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.obraz"));
         }
@@ -1451,6 +1478,21 @@ impl NastaveniaSystemu {
                 let (volby, i) = volby_klavesnice(u);
                 (volby.iter().map(|v| crate::klavesnica::text_zoznamu(j, v)).collect(), i)
             }
+            // H437: Vypnuté / Zapnuté; Viacnásobné stlačenie / Prediktívne
+            RiadokSystemu::KlavesnicaAbecedna => (
+                ["nastavenia.s3_po_starte.vypnute", "nastavenia.s3_po_starte.zapnute"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                usize::from(u.klavesnica_abecedna),
+            ),
+            RiadokSystemu::PisanieCislicami => (
+                ["nastavenia.pisanie_cislicami.viacnasobne", "nastavenia.pisanie_cislicami.prediktivne"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                usize::from(u.pisanie_prediktivne),
+            ),
             // H383: 3 dni / 5 dní / 7 dní
             RiadokSystemu::DniPocasia => (
                 ["nastavenia.dni_pocasia.3", "nastavenia.dni_pocasia.5", "nastavenia.dni_pocasia.7"]
@@ -1949,6 +1991,15 @@ impl NastaveniaSystemu {
                 let z = crate::klavesnica::ZoznamRozlozeni::novy(&volby[i.min(volby.len() - 1)]);
                 u.klavesnica = z.ako_zoznam().to_vec();
                 PrikazSystemu::Klavesnica(z)
+            }
+            // H437: abecedná klávesnica, písanie číslicami
+            RiadokSystemu::KlavesnicaAbecedna => {
+                u.klavesnica_abecedna = i == 1;
+                PrikazSystemu::KlavesnicaAbecedna(u.klavesnica_abecedna)
+            }
+            RiadokSystemu::PisanieCislicami => {
+                u.pisanie_prediktivne = i == 1;
+                PrikazSystemu::PisanieCislicami(u.pisanie_prediktivne)
             }
             // H383: 3 / 5 / 7 dní
             RiadokSystemu::DniPocasia => {

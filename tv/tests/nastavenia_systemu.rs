@@ -105,6 +105,9 @@ fn udaje(plne: bool) -> UdajeSystemu {
         iptv_pamatat_polohu: None,
         // H420: rozloženie klávesnice – predvolené podľa jazyka
         klavesnica: Vec::new(),
+        // H437: abecedná klávesnica, písanie číslicami
+        klavesnica_abecedna: plne,
+        pisanie_prediktivne: false,
     }
 }
 
@@ -336,6 +339,9 @@ fn pohyb_vyber_a_prikazy() {
         n.riadky(),
         [
             R::Format,
+            // H437: abecedná klávesnica, písanie číslicami (T9)
+            R::KlavesnicaAbecedna,
+            R::PisanieCislicami,
             R::Rezim,
             R::Ostrost4k,
             R::Televizor,
@@ -353,6 +359,19 @@ fn pohyb_vyber_a_prikazy() {
     // formát je len informácia
     assert_eq!(n.zameranie(), Some(R::Format));
     assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // H437: abecedná klávesnica (údaje skúšky: zapnutá), ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::KlavesnicaAbecedna));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::KlavesnicaAbecedna, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
+    // H437: písanie číslicami – vybrané Viacnásobné stlačenie, ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::PisanieCislicami));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PisanieCislicami, 0));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
     k(&mut n, Kluc::Dole);
@@ -1879,6 +1898,9 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         rozsir,
         [
             R::Format,
+            // H437: abecedná klávesnica, písanie číslicami (T9)
+            R::KlavesnicaAbecedna,
+            R::PisanieCislicami,
             R::Rezim,
             R::Ostrost4k,
             R::Televizor,
@@ -1936,6 +1958,8 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         R::Rozsirene,
         R::PriechodVzdy,
         R::Klavesnica,
+        R::KlavesnicaAbecedna,
+        R::PisanieCislicami,
     ];
     let mut videne = Vec::new();
     for druh in DruhSetrica::VSETKY {
@@ -2104,5 +2128,44 @@ fn h422_texty() {
             ],
             [rozsirene, filmy, vypnute, zapnute]
         );
+    }
+}
+
+/// **H437:** „Abecedná klávesnica“ (Vypnuté / Zapnuté) a „Písanie číslicami“ – výber → príkaz pre hostiteľa.
+/// H454 (zlúčenie s H422): oba riadky v Rozšírených za Formátom (Základné ostávajú ako v H422).
+#[test]
+fn h437_abecedna_klavesnica() {
+    let st = StupnicaTv::REFERENCNA;
+    let r = NastaveniaSystemu::nove(st, udaje(true)).riadky();
+    assert!(!r.contains(&RiadokSystemu::KlavesnicaAbecedna));
+    assert!(!r.contains(&RiadokSystemu::PisanieCislicami));
+    let mut n = rozsirene(st, UdajeSystemu { klavesnica_abecedna: false, ..udaje(true) });
+    let rr = n.riadky();
+    let f = rr.iter().position(|x| *x == RiadokSystemu::Format).expect("Formát");
+    assert_eq!(rr[f + 1..f + 3], [RiadokSystemu::KlavesnicaAbecedna, RiadokSystemu::PisanieCislicami]);
+    let mut roz = rozsirene(st, udaje(true));
+    na(&mut roz, RiadokSystemu::PisanieCislicami);
+    roz.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    roz.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = roz.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::PisanieCislicami(true)));
+    assert!(roz.udaje().pisanie_prediktivne);
+    for (j, nazov) in [
+        (Jazyk::Sk, "Abecedná klávesnica"),
+        (Jazyk::Cs, "Abecední klávesnice"),
+        (Jazyk::En, "Alphabetical keyboard"),
+    ] {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.klavesnica_abecedna"), nazov);
+    }
+    na(&mut n, RiadokSystemu::KlavesnicaAbecedna);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::KlavesnicaAbecedna(true)));
+    assert!(n.udaje().klavesnica_abecedna);
+    for j in Jazyk::VSETKY {
+        let m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let _ = m.kresli(&v, 1.0);
     }
 }

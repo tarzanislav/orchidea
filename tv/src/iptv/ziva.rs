@@ -955,8 +955,14 @@ impl ZivaTv {
                     CastIptv::Hladat => {
                         self.zatvor_vod();
                         self.menu.nastav_aktivnu(self.cast_obsahu());
-                        self.hladanie =
-                            Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+                        // H437: slovník mien staníc – číslice ovládača píšu prediktívne (voľba Nastavení)
+                        let slovnik =
+                            crate::pisanie::Slovnik::novy(self.u.stanice.iter().map(|s| s.meno.as_str()));
+                        self.hladanie = Some(Box::new(
+                            ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)
+                                .so_slovnikom(std::sync::Arc::new(slovnik))
+                                .s_vychodom_vlavo(),
+                        ));
                         return OdozvaStanic { prikaz: None, prekresli: self.cela() };
                     }
                     CastIptv::Oblubene | CastIptv::Historia | CastIptv::ZivaTv => {

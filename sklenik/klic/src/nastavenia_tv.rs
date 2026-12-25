@@ -130,6 +130,11 @@ pub struct UlozeneNastavenia {
     /// **H420:** povolené rozloženia klávesnice (`klavesnica=sk,en` – prvé platí po štarte, ďalšie prepína ľavý
     /// Alt + Shift a kláves 🌐); `None` = predvolené podľa jazyka (`Rozlozenie::predvolene`)
     pub klavesnica: Option<Vec<orchidea_lokalizacia::klavesnica::Rozlozenie>>,
+    /// **H437:** obrazovková klávesnica A – Z (`klavesnica_abecedna=ano|nie`); `None` = nie (QWERTZ/QWERTY)
+    pub klavesnica_abecedna: Option<bool>,
+    /// **H437:** písanie číslicami ovládača (`pisanie_cislicami=prediktivne|viacnasobne`); `None` = viacnásobné
+    /// stlačenie. `Some(true)` = prediktívne
+    pub pisanie_prediktivne: Option<bool>,
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -227,6 +232,12 @@ impl UlozeneNastavenia {
         if let Some(z) = self.klavesnica.as_deref().filter(|z| !z.is_empty()) {
             t += &format!("klavesnica={}\n", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z));
         }
+        if let Some(b) = self.klavesnica_abecedna {
+            t += &format!("klavesnica_abecedna={}\n", kod_ano_nie(b));
+        }
+        if let Some(b) = self.pisanie_prediktivne {
+            t += &format!("pisanie_cislicami={}\n", if b { "prediktivne" } else { "viacnasobne" });
+        }
         t
     }
 
@@ -259,6 +270,15 @@ impl UlozeneNastavenia {
                 // H420: neznáme kódy sa vynechajú; nič platné = neuložené (predvolené podľa jazyka)
                 "klavesnica" => {
                     n.klavesnica = orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_z_textu(h)
+                }
+                // H437: abecedná klávesnica, písanie číslicami (iná hodnota = neuložené)
+                "klavesnica_abecedna" => n.klavesnica_abecedna = sklenik_karta::ano_nie(h),
+                "pisanie_cislicami" => {
+                    n.pisanie_prediktivne = match h.to_ascii_lowercase().as_str() {
+                        "prediktivne" => Some(true),
+                        "viacnasobne" => Some(false),
+                        _ => None,
+                    }
                 }
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
@@ -312,6 +332,12 @@ impl UlozeneNastavenia {
         }
         if let Some(z) = self.klavesnica.as_deref() {
             v.push(format!("klávesnica {}", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z)));
+        }
+        if let Some(b) = self.klavesnica_abecedna {
+            v.push(format!("abecedná klávesnica {}", kod_ano_nie(b)));
+        }
+        if let Some(b) = self.pisanie_prediktivne {
+            v.push(format!("písanie číslicami {}", if b { "prediktívne" } else { "viacnásobné" }));
         }
         if let Some(b) = self.hlasenia_von {
             v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
@@ -1100,6 +1126,9 @@ mod skusky {
             dni_pocasia: Some(5),
             // H420: rozloženia klávesnice
             klavesnica: Some(vec![orchidea_lokalizacia::klavesnica::Rozlozenie::Sk]),
+            // H437: abecedná klávesnica, písanie číslicami
+            klavesnica_abecedna: Some(true),
+            pisanie_prediktivne: Some(true),
         };
         let t = n.text();
         // H208: okraje TV
@@ -1878,6 +1907,28 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=4\njazyk=sk\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=x\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::default().dni_pocasia, None);
+    }
+
+    /// **H437:** „Abecedná klávesnica“ a „Písanie číslicami“ – na karte `klavesnica_abecedna=ano|nie`,
+    /// `pisanie_cislicami=prediktivne|viacnasobne`; iná hodnota = neuložené (predvolené: QWERTZ, viacnásobné).
+    #[test]
+    fn h437_klavesnica_abecedna_a_pisanie_na_karte() {
+        let n = UlozeneNastavenia {
+            klavesnica_abecedna: Some(true),
+            pisanie_prediktivne: Some(false),
+            ..UlozeneNastavenia::default()
+        };
+        let t = n.text();
+        assert!(
+            t.contains("klavesnica_abecedna=ano\n") && t.contains("pisanie_cislicami=viacnasobne\n"),
+            "{t}"
+        );
+        assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+        let m = UlozeneNastavenia::z_textu("pisanie_cislicami=prediktivne\nklavesnica_abecedna=xx\n");
+        assert_eq!((m.pisanie_prediktivne, m.klavesnica_abecedna), (Some(true), None));
+        assert_eq!(UlozeneNastavenia::z_textu("pisanie_cislicami=t9\n").pisanie_prediktivne, None);
+        assert!(!UlozeneNastavenia::default().text().contains("pisanie"));
+        assert!(n.popis().contains("abecedná klávesnica"));
     }
 
     /// **H420:** „Rozloženie klávesnice“ – na karte `klavesnica=sk,en` (poradie = poradie prepínania), uloží sa do

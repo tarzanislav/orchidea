@@ -34,12 +34,8 @@ fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
 
 /// Presunie zameranie na kláves `(rad, i)` šípkami (vľavo hore je „1“).
 fn na(o: &mut ObrazovkaAdresy, rad: usize, i: usize) {
-    for _ in 0..6 {
-        k(o, Kluc::Hore);
-    }
-    for _ in 0..12 {
-        k(o, Kluc::Vlavo);
-    }
+    // H437: klávesnica ide dookola – na prvý kláves Home (Kluc::Zaciatok)
+    k(o, Kluc::Zaciatok);
     for _ in 0..rad {
         k(o, Kluc::Dole);
     }
@@ -152,8 +148,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                     }
                     let texty: Vec<&Meranie> =
                         merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
-                    // nadpis, pole a 44 klávesov
-                    assert!(texty.len() >= 46, "{meno}: málo textov ({})", texty.len());
+                    // nadpis, pole a 44 klávesov (H437: ⌫ je kreslená ikona bez textu)
+                    assert!(texty.len() >= 45, "{meno}: málo textov ({})", texty.len());
                     for m in &texty {
                         assert!(
                             v_bezpecnej_ploche(m.x, m.y, m.w, m.h),

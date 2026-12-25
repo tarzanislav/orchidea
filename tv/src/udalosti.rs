@@ -26,7 +26,8 @@ pub enum Kluc {
     Koniec,
     /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
     Cislica(u8),
-    /// napísaný znak (USB klávesnica, číslice ovládača písané ako v SMS – prevod robí hostiteľ); len v poliach
+    /// napísaný znak (USB klávesnica; H437: číslice ovládača prídu ako `Cislica` – písanie ako na telefóne robí pole,
+    /// `crate::pisanie`); len v poliach
     /// s textom
     Znak(char),
     /// zmazať posledný znak (Backspace)
