@@ -259,6 +259,9 @@ mod s3_parovanie;
 // H217 (A, 11. 12. 2026): krajina pôvodu titulov S3 zo zberača (čísla IMDb a TMDB) – filter Krajina (H207)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_krajiny;
+// H431 K0 (B, 25. 12. 2026): sonda sťahovania z Kinovne – len mená polí a čísla, nič nesťahuje
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_sonda_k0;
 // H385 (D, 23. 12. 2026): krajiny pôvodu titulov z Wikidata (CC0) zabudované v systéme – aj bez zberača
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod krajiny_wikidata;

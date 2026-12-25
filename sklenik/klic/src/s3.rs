@@ -2289,6 +2289,13 @@ fn profil_plati(overeny: &Option<(Instant, String, u64)>, zariadenie: Option<&st
     }
 }
 
+/// **H431 K0 (B):** sonda sťahovania – pokoj po poslednom príkaze S3 a klávese pred krokom.
+const SONDA_K0_POKOJ: Duration = Duration::from_secs(30);
+/// **H431 K0:** odstup krokov sondy (jedna požiadavka na krok).
+const SONDA_K0_ODSTUP: Duration = Duration::from_secs(2);
+/// **H431 K0:** film, teplo alebo otvorený detail – znova o toľko.
+const SONDA_K0_ZNOVA: Duration = Duration::from_secs(60);
+
 /// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
 pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
 /// **H224:** súhrn seriálu dielu domova (obrázok seriálu ako záloha) platí v pamäti vlákna (podpísané adresy).
@@ -6140,6 +6147,60 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H431 K0 (vlákno B):** kedy smie ďalší krok sondy sťahovania – `Ok` = teraz, `Err(Some(d))` = o `d`,
+    /// `Err(None)` = sonda nemá prácu. Nie pri filme, v teple ani pri otvorenom detaile (človek môže stlačiť
+    /// Prehrať); [`SONDA_K0_POKOJ`] po poslednom príkaze a klávese, medzi krokmi [`SONDA_K0_ODSTUP`].
+    fn podmienky_sondy(&self) -> Result<(), Option<Duration>> {
+        if !self.sonda_k0.caka() {
+            return Err(None);
+        }
+        if self.film.is_some() || (self.hra_film)() || (self.teplo)() || (self.detail_otvoreny)() {
+            return Err(Some(SONDA_K0_ZNOVA));
+        }
+        let teraz = Instant::now();
+        if let Some(t) = self.sonda_k0_dalsi.filter(|&t| teraz < t) {
+            return Err(Some(t - teraz));
+        }
+        let od_prikazu = self.posledny_prikaz.map(|t| teraz.saturating_duration_since(t));
+        let pokoj = match (od_prikazu, (self.pokoj_klaves)()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match pokoj {
+            Some(p) if p < SONDA_K0_POKOJ => Err(Some(SONDA_K0_POKOJ - p)),
+            _ => Ok(()),
+        }
+    }
+
+    /// **H431 K0:** budenie vlákna pre ďalší krok sondy.
+    fn budenie_sondy(&self) -> Option<Duration> {
+        match self.podmienky_sondy() {
+            Ok(()) => Some(Duration::from_millis(50)),
+            Err(d) => d,
+        }
+    }
+
+    /// **H431 K0:** jeden krok sondy (najviac jedna požiadavka) – riadok `S3_K0` do záznamu; `true` = krok bol.
+    fn sonda_na_pozadi(&mut self) -> bool {
+        if self.podmienky_sondy().is_err() {
+            return false;
+        }
+        self.sonda_k0_dalsi = Some(Instant::now() + SONDA_K0_ODSTUP);
+        if self.klient().is_none() {
+            return false;
+        }
+        let teraz_s =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(k) = self.klient.as_mut() else { return false };
+        match self.sonda_k0.krok(k, teraz_s) {
+            Some(r) => {
+                (self.posli)(SpravaS3::Zaznam(r));
+                true
+            }
+            None => false,
+        }
+    }
+
     /// **H217:** krok krajín bez siete – pamäť z karty (raz), odpoveď zberača od procesu 1 do pamäte a na kartu,
     /// žiadosť pre proces 1, keď nehrá film. Vždy `false` (slučka potom čaká na príkaz). Do záznamu len počty.
     fn krajiny_na_pozadi(&mut self) -> bool {
@@ -6795,6 +6856,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                         None if !v.mazanie_bezi() && v.parovanie_na_pozadi() => continue,
                         // H217: krajiny pôvodu – odpoveď zberača do pamäte, žiadosť pre proces 1 (bez siete)
                         None if !v.mazanie_bezi() && v.krajiny_na_pozadi() => continue,
+                        // H431 K0 (B): sonda sťahovania – krok v pokoji a chlade, raz za beh
+                        None if !v.mazanie_bezi() && v.sonda_na_pozadi() => continue,
                         // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
                         None => match v.cakaj_na_prikaz(&rx) {
                             Some(p) => (p, false),
@@ -6892,6 +6955,10 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
+    /// **H431 K0 (B):** sonda sťahovania – prvý otvorený detail s verziami, kroky v pokoji a chlade
+    sonda_k0: crate::s3_sonda_k0::SondaK0,
+    /// **H431 K0:** najskôr vtedy ďalší krok sondy (odstup krokov)
+    sonda_k0_dalsi: Option<Instant>,
     /// **H309:** (položka, verzia) 4K HDR, ktorú vlastník pustil „aj tak“ na TV bez HDR – kontrola EDID sa nezopakuje
     sdr_potvrdene: Option<(String, String)>,
     /// **H322:** verzie (id súboru), ktoré prehrávač odmietol – H.264 mimo rozsahu dekodéra ITU-T H.264 (03/2005);
@@ -7137,6 +7204,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             detail_opisany: false,
+            sonda_k0: Default::default(),
+            sonda_k0_dalsi: None,
             sdr_potvrdene: None,
             mimo_rozsahu: Vec::new(),
             krajiny_opisane: false,
@@ -8267,10 +8336,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let zber = if self.mazanie_bezi() {
                 self.budenie_mazania()
             } else {
-                [self.budenie_zberu(), self.budenie_vytahu(), self.budenie_parovania(), self.budenie_krajin()]
-                    .into_iter()
-                    .flatten()
-                    .min()
+                [
+                    self.budenie_zberu(),
+                    self.budenie_vytahu(),
+                    self.budenie_parovania(),
+                    self.budenie_krajin(),
+                    self.budenie_sondy(),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             };
             let cakaj = match [token, priebeh, zber].into_iter().flatten().min() {
                 Some(d) => d,
@@ -9202,6 +9277,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 };
                 match r {
                     Ok((d, tvar)) => {
+                        // H431 K0: prvý detail s verziami (film, diel) – sonda sťahovania neskôr v pokoji
+                        if !d.verzie.is_empty() {
+                            self.sonda_k0.polozka_otvorena(&id);
+                        }
                         if let Some(t) = tvar {
                             self.detail_opisany = true;
                             // H121: mená všetkých polí (32 polí detailu ≈ 600 znakov) – či server posiela krajinu
