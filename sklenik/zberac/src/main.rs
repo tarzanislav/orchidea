@@ -72,6 +72,8 @@ mod synchronizacia;
 mod tematicke;
 // H217: krajina pôvodu titulov – pamäť `_krajiny`, hľadanie vo Wikidata a TMDB (len server zberača)
 mod krajiny;
+// H430 (D): týždenný zoznam rádií LÝRY – len server, len domáca sieť (krok R6)
+mod radia;
 // H428: jazyk originálu a anglický názov titulov – pamäť `_krajiny\JAZYKY.TXT` (tá istá žiadosť a vlákno ako krajiny)
 mod jazyky;
 // H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
@@ -1285,6 +1287,9 @@ fn main() {
         // titulov; zberač na PC von nič neposiela
         if server && !cfg!(windows) {
             krajiny::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone());
+            // H430 (D): týždenný zoznam rádií LÝRY – raz týždenne v pokoji (Radio Browser bez kliknutí a hlasov,
+            // sonda staníc), krabičky ho dostanú len v domácej sieti
+            radia::spusti(priecinok.clone(), hlas_sieti.clone());
             // H240: fotky šetričov z Wikimedia Commons – sťahuje len server (zdieľaný priečinok vlastníka ich
             // dostane synchronizáciou; nič sa nemaže)
             // H335: čas (mimo okna domácnosti a meraní internetu), zdroje a mesačný strop zbierky podľa ROZVRH.TXT

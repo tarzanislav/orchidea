@@ -13,6 +13,9 @@
 //!   Ponuka alebo žltá = pridať k obľúbeným / odobrať, Späť a ⏹ zoznam, Domov Domov.
 //! - **Pamäť:** posledná stanica a obľúbené na karte (`ORCHIDEA/NASTAVENIA/LYRA/radia-1`, `-2`), nikdy vo vnútornej
 //!   pamäti; zapíše sa len zmena.
+//! - **Týždenný zoznam (R6):** zoznam od zberača v domácej sieti ([`crate::radia_zberaca`], `/run/sklenik/radia`)
+//!   má prednosť; prejde overením ([`zoznam_ak_je_dobry`]) a uloží sa na kartu (`LYRA/stanice-1|2`), aby platil aj
+//!   po reštarte bez zberača. Bez neho posledný z karty, inak zabudovaný.
 //!
 //! **Súkromie:** do denníka len počty a časy – nie mená staníc ani skladieb (riadky `PRUD_SKLADBA` sa nezapisujú).
 
@@ -44,6 +47,10 @@ pub(super) const ZALOZKY: [orchidea_tv::lyra::Zalozka; 5] = {
 
 /// Slot pamäte rádií v priečinku nastavení LÝRY.
 const SLOT: &str = "radia";
+/// Slot týždenného zoznamu staníc od zberača v priečinku nastavení LÝRY.
+const SLOT_ZOZNAMU: &str = "stanice";
+/// Najviac zamietnutých riadkov týždenného zoznamu (percent) – viac = zoznam sa nepoužije.
+const NAJVIAC_ZAMIETNUTYCH_PERCENT: usize = 10;
 /// Bit identifikátora skupiny (priečinka); stanica má identifikátor poradie v zozname + 1.
 const BIT_SKUPINY: u32 = 1 << 30;
 const ID_OBLUBENE: u32 = BIT_SKUPINY | 0x100;
@@ -59,14 +66,34 @@ pub(super) struct Radia {
 }
 
 impl Radia {
-    /// Zabudovaný zoznam a pamäť z karty (bez karty prázdna – nič sa nepamätá).
+    /// Zoznam (týždenný od zberača, z karty, alebo zabudovaný) a pamäť z karty (bez karty prázdna).
     pub(super) fn otvor(karta: Option<&KartaLyry>, jazyk: Jazyk) -> Radia {
         let pamat = karta.and_then(|k| nacitaj(k).ok()).unwrap_or_default();
-        let r = Radia::nove(Zoznam::zabudovany(), pamat, jazyk);
-        if !r.zoznam.zamietnute().is_empty() {
-            println!("TV {MENO}: rádiá – zamietnutých riadkov zoznamu {}", r.zoznam.zamietnute().len());
-        }
-        r
+        let zo_zberaca =
+            crate::radia_zberaca::prijaty_text(std::path::Path::new(crate::radia_zberaca::PRIJATE));
+        let na_karte = karta.and_then(nacitaj_zoznam);
+        let (zoznam, odkial) = match vyber_zoznam(zo_zberaca.as_deref(), na_karte.as_deref()) {
+            Some((z, Odkial::Zberac)) => {
+                // novší od zberača na kartu (zapíše sa len iný text)
+                if let (Some(k), Some(t)) = (karta, zo_zberaca.as_deref())
+                    && na_karte.as_deref() != Some(t)
+                    && let Err(e) = k
+                        .otvor()
+                        .and_then(|o| crate::s3::zapis_slot(o.priecinok(), SLOT_ZOZNAMU, t.as_bytes()))
+                {
+                    println!("TV {MENO}: rádiá – týždenný zoznam sa na kartu nezapísal: {e}");
+                }
+                (z, "týždenný od zberača")
+            }
+            Some((z, Odkial::Karta)) => (z, "týždenný z karty"),
+            None => (Zoznam::zabudovany(), "zabudovaný"),
+        };
+        println!(
+            "TV {MENO}: rádiá – zoznam {odkial}, staníc {}, zamietnutých riadkov {}",
+            zoznam.stanice().len(),
+            zoznam.zamietnute().len()
+        );
+        Radia::nove(zoznam, pamat, jazyk)
     }
 
     fn nove(zoznam: Zoznam, pamat: Pamat, jazyk: Jazyk) -> Radia {
@@ -224,6 +251,37 @@ impl Radia {
             Err(e) => println!("TV {MENO}: pamäť rádií sa nezapísala: {e}"),
         }
     }
+}
+
+/// Odkiaľ je týždenný zoznam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Odkial {
+    Zberac,
+    Karta,
+}
+
+/// Zoznam staníc z textu, ak je dobrý: aspoň [`lyra_radia::zostavenie::NAJMENEJ_STANIC`] staníc a najviac
+/// [`NAJVIAC_ZAMIETNUTYCH_PERCENT`] % zamietnutých riadkov (poškodený či cudzí súbor neprepíše zabudovaný zoznam).
+fn zoznam_ak_je_dobry(text: &str) -> Option<Zoznam> {
+    let z = Zoznam::citaj(text);
+    let (prijate, zamietnute) = (z.stanice().len(), z.zamietnute().len());
+    (prijate >= lyra_radia::zostavenie::NAJMENEJ_STANIC
+        && zamietnute * 100 <= (prijate + zamietnute) * NAJVIAC_ZAMIETNUTYCH_PERCENT)
+        .then_some(z)
+}
+
+/// Prednosť: zoznam od zberača, potom z karty (každý len ak je dobrý); nič = zabudovaný.
+fn vyber_zoznam(zo_zberaca: Option<&str>, na_karte: Option<&str>) -> Option<(Zoznam, Odkial)> {
+    zo_zberaca
+        .and_then(zoznam_ak_je_dobry)
+        .map(|z| (z, Odkial::Zberac))
+        .or_else(|| na_karte.and_then(zoznam_ak_je_dobry).map(|z| (z, Odkial::Karta)))
+}
+
+fn nacitaj_zoznam(k: &KartaLyry) -> Option<String> {
+    let o = k.otvor().ok()?;
+    let b = crate::s3::citaj_slot(o.priecinok(), SLOT_ZOZNAMU).ok()??;
+    (b.len() <= sklenik_korene::radia::NAJVIAC).then(|| String::from_utf8(b).ok()).flatten()
 }
 
 fn nacitaj(k: &KartaLyry) -> std::io::Result<Pamat> {
@@ -801,6 +859,27 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
         );
         assert_eq!(k(None, Some(Kluc::Spat), false), Some(PrikazRadia::Zastav));
         assert_eq!(k(Some(Tlacidlo::Stop), None, true), Some(PrikazRadia::Zastav));
+    }
+
+    #[test]
+    fn h430_prednost_tyzdenneho_zoznamu() {
+        let zabudovany = lyra_radia::ZABUDOVANY;
+        // dobrý od zberača má prednosť pred kartou
+        let mensi: String = zabudovany.lines().take(45).map(|r| format!("{r}\n")).collect();
+        let (z, o) = vyber_zoznam(Some(zabudovany), Some(&mensi)).unwrap();
+        assert_eq!((o, z.stanice().len()), (Odkial::Zberac, Zoznam::zabudovany().stanice().len()));
+        // zlý od zberača (málo staníc) → karta
+        let malo: String = zabudovany.lines().take(10).map(|r| format!("{r}\n")).collect();
+        let (_, o) = vyber_zoznam(Some(&malo), Some(zabudovany)).unwrap();
+        assert_eq!(o, Odkial::Karta);
+        // priveľa zamietnutých riadkov → nič (zabudovaný)
+        let zle: String = zabudovany
+            .lines()
+            .map(|r| if r.starts_with('#') { format!("{r}\n") } else { format!("{r}\nzly riadok\n") })
+            .collect();
+        assert!(zoznam_ak_je_dobry(&zle).is_none());
+        assert!(vyber_zoznam(None, None).is_none());
+        assert!(vyber_zoznam(Some(""), Some("x")).is_none());
     }
 
     #[test]

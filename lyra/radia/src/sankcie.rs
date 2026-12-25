@@ -118,7 +118,7 @@ fn obsahuje(slova: &[String], fraza: &str) -> bool {
 }
 
 /// Latinské písmená s diakritikou (stredoeurópske a bežné západné) na základné písmeno.
-fn bez_diakritiky(c: char) -> char {
+pub(crate) fn bez_diakritiky(c: char) -> char {
     match c {
         'á' | 'ä' | 'à' | 'â' | 'ã' | 'å' | 'ą' => 'a',
         'č' | 'ć' | 'ç' => 'c',

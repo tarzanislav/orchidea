@@ -450,6 +450,20 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     });
                 (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
             }
+            // H430 (D): krabička sa pýta na týždenný zoznam rádií so svojím odtlačkom – rovnaký = prázdna odpoveď,
+            // inak najnovší `_radia\RADIA-*.TXT`; do okna raz na krabičku a odtlačok, len počet staníc a veľkosť
+            Some(sklenik_korene::radia::ZIADOST) => {
+                let (d, poslane) = crate::radia::odpoved_krabicke(&z.sklad.koren, &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis =
+                    poslane.filter(|(o, _)| z.ponuky.prvy_raz(&kto, &format!("radia {o}"))).map(|(o, p)| {
+                        format!(
+                            "{kto}: rádiá – týždenný zoznam odovzdaný ({p}, odtlačok {})",
+                            sklenik_korene::domov::kratky(&o)
+                        )
+                    });
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+            }
             // H337: TV krabička sa pýta na miesto domácnosti pre počasie Domova so svojím odtlačkom – rovnaký =
             // prázdna odpoveď, inak miesto z `_poloha.txt` tohto zberača (aj „nič“); do okna raz na krabičku
             // a odtlačok – nikdy obec ani súradnice

@@ -9,6 +9,7 @@
 //! Tento balík len číta text – sieť, súbory a obrazovku má správca systému KLÍČ.
 
 mod sankcie;
+pub mod zostavenie;
 
 pub use sankcie::je_sankcionovana;
 
@@ -93,6 +94,17 @@ pub enum Kodek {
 }
 
 impl Kodek {
+    /// Kód v zozname staníc.
+    pub fn kod(self) -> &'static str {
+        match self {
+            Kodek::Mp3 => "mp3",
+            Kodek::Aac => "aac",
+            Kodek::Opus => "opus",
+            Kodek::OggFlac => "oggflac",
+            Kodek::Hls => "hls",
+        }
+    }
+
     pub fn z_kodu(kod: &str) -> Option<Kodek> {
         Some(match kod {
             "mp3" => Kodek::Mp3,
@@ -129,6 +141,26 @@ impl Vlajky {
 
     pub fn ma(self, vlajka: Vlajky) -> bool {
         self.0 & vlajka.0 == vlajka.0
+    }
+
+    /// Vlajky spolu s ďalšou.
+    pub fn s(self, vlajka: Vlajky) -> Vlajky {
+        Vlajky(self.0 | vlajka.0)
+    }
+
+    /// Kódy vlajok oddelené čiarkou (poradie ako v zozname).
+    pub fn kody(self) -> String {
+        [
+            (Vlajky::VEREJNOPRAVNE, "verejnopravne"),
+            (Vlajky::BEZ_REKLAMY, "bez-reklamy"),
+            (Vlajky::CISTA_HUDBA, "cista-hudba"),
+            (Vlajky::POSLUCHACI, "posluchaci"),
+        ]
+        .iter()
+        .filter(|(v, _)| self.ma(*v))
+        .map(|(_, k)| *k)
+        .collect::<Vec<_>>()
+        .join(",")
     }
 
     fn z_kodu(kod: &str) -> Option<Vlajky> {
@@ -193,6 +225,23 @@ impl Stanica {
                 _ => 2,
             },
         }
+    }
+
+    /// Riadok zoznamu staníc (`id|meno|krajina|skupiny|vlajky|kodek|tok|hls|adresa`) – opak [`Zoznam::citaj`].
+    pub fn riadok(&self) -> String {
+        let skupiny: Vec<&str> = self.skupiny.iter().map(|s| s.kod()).collect();
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.id,
+            self.meno.replace('|', "/"),
+            self.krajina,
+            skupiny.join(","),
+            self.vlajky.kody(),
+            self.kodek.kod(),
+            self.tok,
+            u8::from(self.hls()),
+            self.adresa
+        )
     }
 
     /// Popis pod menom: formát a tok („AAC 192 kb/s“).
@@ -455,3 +504,5 @@ impl Pamat {
 
 #[cfg(test)]
 mod skusky;
+#[cfg(test)]
+mod skusky_zostavenia;

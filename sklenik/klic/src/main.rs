@@ -402,6 +402,9 @@ mod api_tokeny;
 // otázka procesu 1, `/run`, karta `DOMOV/zberac-1|2`, prednosť po poliach
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod domov_zberaca;
+// H430 (D): týždenný zoznam rádií LÝRY zo zberača – otázka procesu 1, prijatý zoznam v /run (krok R6)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod radia_zberaca;
 // H76 (A, 7. 12. 2026): nastavenia aplikácií (S3, Domov, IPTV, doplnky, služba sledovania) na 2. oddiele karty
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

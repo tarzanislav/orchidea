@@ -37,7 +37,7 @@ KURATOR = KOREN / "lyra" / "radia" / "KURATOR.TXT"
 AGENT = "ORCHIDEA-LYRA/1.0 (https://github.com/tarzanislav/orchidea; nastroje/radia_zoznam.py)"
 ZALOZNE_SERVERY = ["de1.api.radio-browser.info", "fi1.api.radio-browser.info", "at1.api.radio-browser.info",
                    "nl1.api.radio-browser.info"]
-HRATELNE = {"mp3", "aac", "opus", "oggflac", "hls"}
+HRATELNE = {"mp3", "aac", "hls"}  # Opus a FLAC v Ogg až po kroku R4 (prehrávač živého prúdu)
 SONDA_BAJTOV = 32 * 1024
 SONDA_S = 8.0
 NAJMENEJ_STANIC = 35

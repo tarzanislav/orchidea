@@ -334,6 +334,7 @@ name = "sklenik-zberac"
 version = "0.1.0"
 dependencies = [
  "lyra-pozrete",
+ "lyra-radia",
  "orchidea-formaty",
  "orchidea-kryptografia",
  "orchidea-media",

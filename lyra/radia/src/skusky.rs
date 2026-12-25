@@ -145,3 +145,15 @@ fn nazov_skladby_z_riadku() {
     let dlhy = format!("PRUD_SKLADBA nazov={}", "x".repeat(500));
     assert_eq!(nazov_skladby(&dlhy).map(|n| n.chars().count()), Some(120));
 }
+
+#[test]
+fn riadok_tam_a_spat() {
+    let z = Zoznam::citaj(VZOR);
+    let text: String = z.stanice().iter().map(|s| s.riadok() + "\n").collect();
+    let z2 = Zoznam::citaj(&text);
+    assert!(z2.zamietnute().is_empty());
+    assert_eq!(z2.stanice(), z.stanice());
+    let zab = Zoznam::zabudovany();
+    let text: String = zab.stanice().iter().map(|s| s.riadok() + "\n").collect();
+    assert_eq!(Zoznam::citaj(&text).stanice(), zab.stanice());
+}
