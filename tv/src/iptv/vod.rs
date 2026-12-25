@@ -558,7 +558,15 @@ impl KniznicaVod {
 
     fn otvor_kategoriu(&mut self, p: PolozkaKategorii) -> OdozvaVod {
         if p == PolozkaKategorii::Hladat {
-            self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)));
+            // H437: slovník mien načítaných filmov a seriálov – číslice ovládača píšu prediktívne (voľba)
+            let slovnik = crate::pisanie::Slovnik::novy(
+                self.nacitane.values().filter_map(|n| n.as_ref().ok()).flatten().map(|p| p.meno.as_str()),
+            );
+            self.hladanie = Some(Box::new(
+                ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)
+                    .so_slovnikom(std::sync::Arc::new(slovnik))
+                    .s_vychodom_vlavo(),
+            ));
             return OdozvaVod { prikaz: None, prekresli: self.cela() };
         }
         // chyba: znova otvorená kategória sa načíta znova

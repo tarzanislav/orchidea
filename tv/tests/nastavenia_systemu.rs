@@ -102,6 +102,9 @@ fn udaje(plne: bool) -> UdajeSystemu {
         iptv_kvalita_4k: plne.then_some(false),
         // H420: rozloženie klávesnice – predvolené podľa jazyka
         klavesnica: Vec::new(),
+        // H437: abecedná klávesnica, písanie číslicami
+        klavesnica_abecedna: plne,
+        pisanie_prediktivne: false,
     }
 }
 
@@ -194,6 +197,7 @@ fn pohyb_vyber_a_prikazy() {
             R::Format,
             // H420: rozloženie klávesnice
             R::Klavesnica,
+            R::KlavesnicaAbecedna,
             R::Rezim,
             R::Ostrost4k,
             R::VelkostPisma,
@@ -249,6 +253,11 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
     assert_eq!(n.okno(), OknoSystemu::Vyber(R::Klavesnica, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
+    // H437: abecedná klávesnica (údaje skúšky: zapnutá), ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::KlavesnicaAbecedna, 1));
     assert_eq!(k(&mut n, Kluc::Vlavo), None);
     // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
     k(&mut n, Kluc::Dole);
@@ -1717,4 +1726,35 @@ fn h409_kvalita_filmov_iptv() {
         }
     }
     assert!(zle.is_empty(), "{}", zle.join("\n"));
+}
+
+/// **H437:** „Abecedná klávesnica“ pod Rozložením klávesnice (Vypnuté / Zapnuté) – výber → príkaz pre hostiteľa;
+/// riadok „Písanie číslicami“ zatiaľ nie je (na 02 by posunul Nastavenia – pridá ho H422).
+#[test]
+fn h437_abecedna_klavesnica() {
+    let st = StupnicaTv::REFERENCNA;
+    let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { klavesnica_abecedna: false, ..udaje(true) });
+    let r = n.riadky();
+    let i =
+        r.iter().position(|x| *x == RiadokSystemu::KlavesnicaAbecedna).expect("riadok Abecedná klávesnica");
+    assert_eq!(r[i - 1], RiadokSystemu::Klavesnica);
+    assert!(!r.contains(&RiadokSystemu::PisanieCislicami));
+    for (j, nazov) in [
+        (Jazyk::Sk, "Abecedná klávesnica"),
+        (Jazyk::Cs, "Abecední klávesnice"),
+        (Jazyk::En, "Alphabetical keyboard"),
+    ] {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.klavesnica_abecedna"), nazov);
+    }
+    na(&mut n, RiadokSystemu::KlavesnicaAbecedna);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::KlavesnicaAbecedna(true)));
+    assert!(n.udaje().klavesnica_abecedna);
+    for j in Jazyk::VSETKY {
+        let m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let _ = m.kresli(&v, 1.0);
+    }
 }

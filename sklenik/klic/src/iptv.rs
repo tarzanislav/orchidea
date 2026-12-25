@@ -3350,7 +3350,7 @@ impl RelaciaIptv {
         }
     }
 
-    /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ako v SMS.
+    /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ide do poľa (H437 – písanie ako na telefóne robí pole).
     pub fn pise_text(&self) -> bool {
         match &self.obrazovka {
             ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),

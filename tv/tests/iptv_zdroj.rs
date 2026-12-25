@@ -42,12 +42,8 @@ fn zadaj(o: &mut PridanieZdroja, s: &str) -> OdozvaZdroja {
 
 /// Presunie zameranie klávesnice na `(rad, i)` šípkami.
 fn na(o: &mut PridanieZdroja, rad: usize, i: usize) {
-    for _ in 0..6 {
-        k(o, Kluc::Hore);
-    }
-    for _ in 0..12 {
-        k(o, Kluc::Vlavo);
-    }
+    // H437: klávesnica ide dookola – na prvý kláves Home (Kluc::Zaciatok)
+    k(o, Kluc::Zaciatok);
     for _ in 0..rad {
         k(o, Kluc::Dole);
     }
@@ -85,7 +81,7 @@ fn xtream_po_krokoch_chyba_prihlasenia_a_sukromie() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Nazov));
     // názov je nepovinný – prázdne pole sa dá potvrdiť
-    na(&mut o, 4, 3);
+    k(&mut o, Kluc::Koniec); // H437: End = kláves potvrdenia
     let od = k(&mut o, Kluc::Ok);
     let Some(PrikazZdroja::Uloz(z)) = od.prikaz else { panic!("čakal som Uloz, prišlo {od:?}") };
     assert_eq!(
@@ -126,7 +122,7 @@ fn m3u_povinna_adresa_chyba_zoznamu_a_zrusenie_overenia() {
     k(&mut o, Kluc::Ok);
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Adresa));
     // prázdna adresa sa nedá potvrdiť
-    na(&mut o, 4, 3);
+    k(&mut o, Kluc::Koniec); // H437: End = kláves potvrdenia
     assert_eq!(k(&mut o, Kluc::Ok), OdozvaZdroja::default());
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Adresa));
     zadaj(&mut o, "http://iptv.local/Zoznam.m3u?typ=plus");
@@ -144,7 +140,7 @@ fn m3u_povinna_adresa_chyba_zoznamu_a_zrusenie_overenia() {
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Nazov));
     // chyba mimo overovania sa nevšíma
     assert_eq!(o.udalost(UdalostZdroja::Chyba(ChybaZdroja::Adresa)), OdozvaZdroja::default());
-    na(&mut o, 4, 3);
+    k(&mut o, Kluc::Koniec); // H437: End = kláves potvrdenia
     k(&mut o, Kluc::Ok);
     o.udalost(UdalostZdroja::Chyba(ChybaZdroja::Zoznam));
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Adresa));
@@ -164,41 +160,86 @@ fn klavesnica_textu_velke_pismena_znaky_a_medzera() {
     k(&mut o, Kluc::Ok);
     zadaj(&mut o, "http://s");
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Meno));
-    assert_eq!(o.zadanie().unwrap().pocty_klaves(), vec![10, 10, 10, 10, 4]);
-    // „ABC“ → veľké písmená; „q“ (rad 1, kláves 0) napíše „Q“
-    na(&mut o, 4, 0);
+    // H437: číslice, tri rady písmen („áč“ a ⌫ v treťom), dole ?123 (2 stĺpce), ⇧, 🌐, medzera, potvrdenie
+    assert_eq!(o.zadanie().unwrap().pocty_klaves(), vec![10, 10, 10, 10, 5]);
+    // ⇧ → jedno veľké písmeno; „q“ (rad 1, kláves 0) napíše „Q“ a ⇧ sa vypne
+    na(&mut o, 4, 1);
     k(&mut o, Kluc::Ok);
     assert!(o.zadanie().unwrap().velke_pismena());
     na(&mut o, 1, 0);
     k(&mut o, Kluc::Ok);
-    // „!#%“ → znaky: rad 3 má `. - @ & $ ~ |` a medzeru
-    na(&mut o, 4, 1);
+    assert!(!o.zadanie().unwrap().velke_pismena(), "⇧ raz platí na jedno písmeno");
+    // „?123“ → znaky: rad 1 `: / \ ' " ! ? & ( )`, rad 2 `@ # % …`
+    na(&mut o, 4, 0);
     k(&mut o, Kluc::Ok);
     let z = o.zadanie().unwrap();
     assert!(z.strana_znakov() && !z.velke_pismena());
-    assert_eq!(z.pocty_klaves(), vec![10, 10, 10, 8, 4]);
-    na(&mut o, 1, 0);
+    assert_eq!(z.pocty_klaves(), vec![10, 10, 10, 10, 5]);
+    na(&mut o, 1, 5);
     k(&mut o, Kluc::Ok); // „!“
-    na(&mut o, 3, 2);
+    na(&mut o, 2, 0);
     k(&mut o, Kluc::Ok); // „@“
-    na(&mut o, 3, 7);
+    na(&mut o, 4, 3);
     k(&mut o, Kluc::Ok); // medzera
-    // z medzery (široký kláves) nahor na kláves najbližší stredu
+    // z medzery (stĺpce 4 – 6, cieľ v strede) nahor do stĺpca 5 – drží stĺpec
     k(&mut o, Kluc::Hore);
-    assert_eq!(o.zadanie().unwrap().zameranie().0, 2);
-    // „abc“ späť na malé, „q“ → „q“
+    assert_eq!(o.zadanie().unwrap().zameranie(), (3, 5));
+    // dookola: ▲ z prvého radu do dolného, ◀ zo začiatku radu na koniec
+    na(&mut o, 0, 0);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zadanie().unwrap().zameranie().0, 4);
+    na(&mut o, 1, 0);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(o.zadanie().unwrap().zameranie(), (1, 9));
+    // „abc“ späť na písmená, „q“ → „q“
     na(&mut o, 4, 0);
     k(&mut o, Kluc::Ok);
     let z = o.zadanie().unwrap();
     assert!(!z.strana_znakov() && !z.velke_pismena());
     na(&mut o, 1, 0);
     k(&mut o, Kluc::Ok);
-    na(&mut o, 4, 3);
+    // „áč“ → diakritika: „á“, potom ⇧ a „š“ → „Š“
+    na(&mut o, 3, 0);
+    k(&mut o, Kluc::Ok);
+    assert!(o.zadanie().unwrap().strana_diakritiky());
+    na(&mut o, 1, 0);
+    k(&mut o, Kluc::Ok);
+    na(&mut o, 4, 1);
+    k(&mut o, Kluc::Ok);
+    na(&mut o, 2, 4);
+    k(&mut o, Kluc::Ok);
+    na(&mut o, 4, 4);
     k(&mut o, Kluc::Ok);
     k(&mut o, Kluc::Spat); // z hesla späť na meno – meno ostalo
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Meno));
-    assert_eq!(o.zadanie().unwrap().dlzka(), 5);
-    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "Q!@ q");
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "Q!@ qáŠ");
+}
+
+/// **H437:** číslice ovládača ako na telefóne – 2 2 = „b“, 2 2 2 2 = „á“ (slovenské rozloženie), 0 = medzera;
+/// v poli adresy číslica najprv (2 = „2“, 2 2 = „a“).
+#[test]
+fn h437_cislice_ako_na_telefone() {
+    orchidea_tv::klavesnica::nastav_povolene(
+        &[orchidea_lokalizacia::klavesnica::Rozlozenie::Sk],
+        orchidea_tv::texty::Jazyk::Sk,
+    );
+    let mut o = PridanieZdroja::nova(StupnicaTv::REFERENCNA);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    // adresa servera: 2 = „2“, 2 2 = „a“
+    k(&mut o, Kluc::Cislica(2));
+    k(&mut o, Kluc::Cislica(2));
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "a");
+    k(&mut o, Kluc::Zmaz);
+    zadaj(&mut o, "http://s");
+    assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Meno));
+    for d in [2, 2, 0, 2, 2, 2, 2] {
+        k(&mut o, Kluc::Cislica(d));
+    }
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "b á");
+    // po číslici je zameraný kláves potvrdenia – OK potvrdí
+    assert_eq!(o.zadanie().unwrap().zameranie(), (4, 4));
+    orchidea_tv::klavesnica::zabudni();
 }
 
 /// Stavy na meranie obrazu: výber druhu (oba zamerané), server s chybou, heslo s posledným znakom, meno na strane
@@ -323,11 +364,12 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         assert!(texty.iter().any(|m| m.co == "Xtream Codes"), "{meno}: voľba Xtream");
                         assert!(texty.len() >= 6, "{meno}: chýba popis voľby ({})", texty.len());
                     } else if *n != "overujem" {
-                        // popisy všetkých klávesov sa zmestili (5 radov)
+                        // popisy všetkých klávesov sa zmestili (5 radov); H437: ⌫ ⇧ 🌐 sú kreslené ikony (bez
+                        // textu) – ostatné klávesy a nadpis majú text
                         let klavesov: usize = o.zadanie().unwrap().pocty_klaves().iter().sum();
                         assert!(
-                            texty.len() > klavesov,
-                            "{meno}: popisy klávesov {} ≤ {klavesov}",
+                            texty.len() > klavesov - 3,
+                            "{meno}: popisy klávesov {} ≤ {klavesov} − 3",
                             texty.len()
                         );
                     }

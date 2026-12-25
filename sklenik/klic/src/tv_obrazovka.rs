@@ -337,7 +337,7 @@ fn klavesy_pri_pisani(
     m: u8,
     teraz: std::time::Instant,
 ) -> Vec<Kluc> {
-    // KEY_NUMERIC_0 … KEY_NUMERIC_9 (ovládač IR) ako v SMS – pred `klaves`, ktorý zabudne predošlú číslicu (opakované
+    // KEY_NUMERIC_0 … KEY_NUMERIC_9 (ovládač IR) – H437: číslica do poľa (T9 robí pole) – pred `klaves`, ktorý zabudne predošlú číslicu (opakované
     // stlačenie do 1 s by inak nedalo ďalší znak); číslice klávesnice (KEY_1 …) sú znaky
     if (0x200..=0x209).contains(&kod)
         && let Some(Tlacidlo::Cislo(c)) = ovladac::z_klavesu(kod)
@@ -5484,6 +5484,9 @@ impl VolbyTv {
             self.ulozene.klavesnica.as_deref().unwrap_or(&[]),
             self.jazyk(),
         );
+        // H437: abecedná obrazovková klávesnica a písanie číslicami (prediktívne / viacnásobné stlačenie)
+        orchidea_tv::pisanie::nastav_abecednu(self.ulozene.klavesnica_abecedna.unwrap_or(false));
+        orchidea_tv::pisanie::nastav_prediktivne(self.ulozene.pisanie_prediktivne.unwrap_or(false));
     }
 
     /// Uloží voľby na kartu (oddiel pripojený len na čas zápisu); výsledok do záznamu.
@@ -5583,6 +5586,9 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         iptv_kvalita_4k: crate::nastavenia_krabicky::kvalita_iptv_domova(),
         // H420: povolené rozloženia klávesnice (prázdne = podľa jazyka)
         klavesnica: volby.ulozene.klavesnica.clone().unwrap_or_default(),
+        // H437: abecedná klávesnica, písanie číslicami
+        klavesnica_abecedna: volby.ulozene.klavesnica_abecedna.unwrap_or(false),
+        pisanie_prediktivne: volby.ulozene.pisanie_prediktivne.unwrap_or(false),
         ..UdajeSystemu::default()
     };
     // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
@@ -5933,6 +5939,22 @@ fn relacia_nastaveni(
                     orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(&zoznam)
                 );
                 volby.ulozene.klavesnica = Some(zoznam).filter(|z| !z.is_empty());
+                volby.uloz();
+                volby.uplatni();
+            }
+            // H437: abecedná klávesnica a písanie číslicami – uložia sa a platia hneď
+            PrikazSystemu::KlavesnicaAbecedna(b) => {
+                println!("TV nastavenia: abecedná klávesnica {}", nt::kod_ano_nie(b));
+                volby.ulozene.klavesnica_abecedna = Some(b);
+                volby.uloz();
+                volby.uplatni();
+            }
+            PrikazSystemu::PisanieCislicami(b) => {
+                println!(
+                    "TV nastavenia: písanie číslicami {}",
+                    if b { "prediktívne" } else { "viacnásobné" }
+                );
+                volby.ulozene.pisanie_prediktivne = Some(b);
                 volby.uloz();
                 volby.uplatni();
             }
@@ -12912,10 +12934,10 @@ mod skusky {
         assert_eq!(k(30), vec![Kluc::Znak('a')]);
         assert_eq!(k(2), vec![Kluc::Znak('1')], "číslica klávesnice je znak");
         assert_eq!(k(113), Vec::<Kluc>::new(), "Ticho pri písaní nič");
-        // číslice ovládača IR ako v SMS: 5 = „5“, znova do 1 s = zmazať a „j“
-        assert_eq!(k(0x205), vec![Kluc::Znak('5')]);
-        assert_eq!(k(0x205), vec![Kluc::Zmaz, Kluc::Znak('j')]);
-        assert_eq!(k(0x200), vec![Kluc::Znak('0')]);
+        // číslice ovládača IR: H437 – pole dostane číslicu (písanie ako na telefóne robí pole – T9)
+        assert_eq!(k(0x205), vec![Kluc::Cislica(5)]);
+        assert_eq!(k(0x205), vec![Kluc::Cislica(5)]);
+        assert_eq!(k(0x200), vec![Kluc::Cislica(0)]);
         orchidea_tv::klavesnica::zabudni();
     }
 
