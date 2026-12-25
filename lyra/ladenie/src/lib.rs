@@ -7,15 +7,21 @@
 //!   odbočiek, lineárna interpolácia medzi fázami (L1). Samotné prevzorkovanie 55 : 54 je **verné preladenie
 //!   súborov** (tón × 54/55, skladba o 1,8 % dlhšia);
 //! - [`vokoder`] – fázový vokodér so zamknutím fáz, prechodovým režimom a spoločným otočením kanálov (L3);
-//! - [`retaz`] – preladenie: verné (len prevzorkovanie) alebo so zachovaním tempa (vokodér + prevzorkovač).
+//! - [`retaz`] – preladenie: verné (len prevzorkovanie) alebo so zachovaním tempa (vokodér + prevzorkovač);
+//! - [`hlasitost`] – merač hlasitosti M, S, I (ITU-R BS.1770-5, EBU Tech 3341) a skutočnej špičky (L4);
+//! - [`obmedzovac`] – obmedzovač skutočnej špičky so stropom −1 dBTP a plynulé prechody (L4);
+//! - [`vyrovnanie`] – vyrovnanie hlasitosti na −18 LUFS, najviac 1 dB/s, nahor len po rezervu špičky (L4).
 //!
 //! Všetko v plávajúcej čiarke `f32`, sínusy a kosínusy z [`orchidea_jadro::matematika`] – výsledok rovnaký na
 //! všetkých strojoch. Žiadne vlákna, žiadna pamäť počas spracovania (tabuľky sa pripravia vopred).
 
 pub mod fft;
+pub mod hlasitost;
+pub mod obmedzovac;
 pub mod prevzorkovanie;
 pub mod retaz;
 pub mod vokoder;
+pub mod vyrovnanie;
 
 #[cfg(test)]
 mod skusky_vokodera;
