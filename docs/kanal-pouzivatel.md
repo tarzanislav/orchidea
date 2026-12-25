@@ -168,8 +168,8 @@ nahraj“. Skript nič nemaže ani neprepisuje (ak `podpisane` už je, skončí)
 **Vlákno E po súhlase:** súbory z `podpisane` prenesie z PC, nahrá ich do vydania `pouzivatel-skuska`
 (predbežné vydanie) alebo `pouzivatel-stabilne` (`gh release create|upload`), overí zvonku
 (`kanal_github_rozhodca.py stiahni …` a `orchidea-zberac --kanal-over …`) a výsledok pošle do #20. Prenos overenej
-verzie zo skúšky do `pouzivatel-stabilne` = tie isté súbory, nový podpis netreba (riadok kanála je v podpísanom
-stave – ak sa líši, pripraví sa nové vydanie s `kanal=stabilny`).
+verzie zo skúšky do `pouzivatel-stabilne` = nahrať tie isté súbory, nový podpis netreba (časť „Skúšobný kanál“
+vyššie) – vlákno E to urobí tiež až po súhlase vlastníka.
 
 ## Prvá skúška naostro – postup pre vlastníka (Windows)
 
