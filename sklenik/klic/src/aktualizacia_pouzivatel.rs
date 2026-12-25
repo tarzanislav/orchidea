@@ -33,6 +33,12 @@
 //!   autority), sťahuje sa bez overenia certifikátu ([`BezAutority`]) – obsah chráni podpis ECDSA a BLAKE3, staršiu
 //!   verziu nepustí čas zostavenia (tá istá cesta [`kolo`]); riadok `AKTUALIZACIA_NUDZA tls=…`;
 //! - počítadlá dní ([`Dni`]) prežijú reštart – súbor `aktualizacia/kanal.txt` (zapisuje sa len pri zmene).
+//!
+//! **Kontrola celej cesty 25. 12. 2026** (vydania kanála dovtedy na GitHube nikdy neboli, skúšky bežali len zo zdroja
+//! v pamäti): sieťová cesta je vo funkcii [`ziskaj_z_adresy`] – GitHub odpovie 302 na úložisko na inom hostiteľovi,
+//! to 200 s dĺžkou – a skúša sa celá na skutočnom kóde proti miestnemu serveru (`skusky::cela_cesta`), vrátane zápisu
+//! cestou R264 a štartéra. Zmeny: súbor **väčší**, ako hovorí podpísaný stav, je odmietnutie, nie chyba siete, a
+//! nesťahuje sa ([`VACSI_AKO_SMIE`]); pri **chybe siete** sa súbor skúsi trikrát ([`ziskaj_s_opakovanim`]).
 
 use crate::linux::hlas;
 use crate::strazca::{BRZDENIE_POD_STROPOM, Profil};
@@ -318,6 +324,11 @@ pub fn kolo(
         let mut ziskaj = |m: &str, n: usize| match zdroj.ziskaj(m, n.min(NAJVIAC_SUBOR_B)) {
             Ok(Some(d)) => Ok(d),
             Ok(None) => Err(format!("{m}: vo vydaní chýba (404)")),
+            // súbor väčší, ako hovorí podpísaný stav (napr. súbor inej verzie): nesedí so stavom ako menší súbor –
+            // nie chyba siete (tá by sa skúšala znova každú hodinu a zakaždým by sťahovala celý súbor)
+            Err(e) if e.starts_with(VACSI_AKO_SMIE) => {
+                Err(format!("{m}: veľkosť nesedí so stavom kanála – {e}"))
+            }
             Err(e) => {
                 chyba_suboru = Some(Vysledok::Chyba(format!("{m}: {e}")));
                 Err(format!("{m}: {e}"))
@@ -332,7 +343,10 @@ pub fn kolo(
         Err(e) if e.starts_with("prerušené") => Vysledok::Prerusene,
         // chýbajúci súbor, nesediaci BLAKE3 alebo veľkosť, nepovolený obsah balíka – nič sa nenainštalovalo
         Err(e)
-            if e.contains("BLAKE3") || e.contains("404") || e.contains("veľkosť") || e.contains("balík") =>
+            if e.contains("BLAKE3")
+                || e.contains("(404)")
+                || e.contains("veľkosť")
+                || e.contains("balík") =>
         {
             Vysledok::Odmietnute(format!("verzia {}: {e}; nič sa neinštaluje", b.verzia))
         }
@@ -413,26 +427,109 @@ impl Zdroj for GitHub {
         let (mozilla, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
         let nudzove = BezAutority::nove();
         let overenie: &dyn orchidea_siet::tls::Overovac = if self.nudza { &nudzove } else { &mozilla };
-        let nastavenie = http::Nastavenie {
-            cakanie: Duration::from_secs(15),
-            necinnost: Duration::from_secs(30),
-            presmerovani: 3,
-            overenie: Some(overenie),
-        };
         let mut preloz = |meno: &str| http::preloz_systemom(meno).map_err(http::Chyba::Spojenie);
-        let mut odp = http::stiahni_s(&kanal::adresa_v(self.znacka, subor), &[], &mut preloz, nastavenie)
-            .map_err(|e| {
-                if je_chyba_certifikatu(&e) {
-                    self.tls_chyba = Some(e.to_string());
-                }
-                e.to_string()
-            })?;
-        self.odpoved = true;
-        match odp.hlavicka.stav {
-            200 => odp.telo.cele(najviac).map(Some).map_err(|e| format!("telo: {e}")),
-            404 => Ok(None),
-            s => Err(format!("GitHub odpovedal {s}")),
+        ziskaj_s_opakovanim(
+            &kanal::adresa_v(self.znacka, subor),
+            najviac,
+            overenie,
+            &mut preloz,
+            &mut self.tls_chyba,
+            &mut self.odpoved,
+            &PRESTAVKY_POKUSOV,
+        )
+    }
+}
+
+/// **Prestávky pred ďalším pokusom o ten istý súbor vydania pri chybe siete** (spolu teda najviac 3 pokusy). Jedno
+/// kolo je 2 + počet súborov balíka požiadaviek (balík 21. 12. 2026: 18) a každá ide cez dve spojenia – github.com
+/// a úložisko. Bez opakovania by jediný výpadok (spojenie, čas vypršal, useknuté telo, odpoveď 5xx) zahodil celé kolo:
+/// ďalšie je až o hodinu a sťahuje všetko odznova – na slabšej linke by sa verzia nemusela stiahnuť nikdy.
+pub const PRESTAVKY_POKUSOV: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
+
+/// [`ziskaj_z_adresy`] s opakovaním pri chybe siete: po chybe sa po prestávke `prestavky[i]` skúsi znova, spolu
+/// najviac `prestavky.len() + 1`-krát. Každý pokus sa pýta od začiatku (github.com dá novú podpísanú adresu
+/// úložiska). **Neopakuje sa** zlyhané overenie certifikátu (rieši ho núdzová cesta H356), 404 ani príliš veľký súbor
+/// ([`VACSI_AKO_SMIE`]) – to nie sú chyby siete.
+pub fn ziskaj_s_opakovanim(
+    adresa: &str,
+    najviac: usize,
+    overenie: &dyn orchidea_siet::tls::Overovac,
+    preloz: &mut Preloz<'_>,
+    tls_chyba: &mut Option<String>,
+    odpoved: &mut bool,
+    prestavky: &[Duration],
+) -> Result<Option<Vec<u8>>, String> {
+    let mut pokus = 0;
+    loop {
+        match ziskaj_z_adresy(adresa, najviac, overenie, preloz, tls_chyba, odpoved) {
+            Err(e) if pokus < prestavky.len() && tls_chyba.is_none() && !e.starts_with(VACSI_AKO_SMIE) => {
+                std::thread::sleep(prestavky[pokus]);
+                pokus += 1;
+            }
+            r => return r,
         }
+    }
+}
+
+/// Text chyby zdroja, keď je súbor vydania **väčší, ako smie byť** (`najviac` – pri súbore balíka presne veľkosť
+/// z podpísaného stavu). Nie je to chyba siete: súbor nesedí so stavom kanála rovnako ako menší súbor – [`kolo`] ho
+/// odmietne ([`Vysledok::Odmietnute`]) a neskúša ho znova každú hodinu.
+pub const VACSI_AKO_SMIE: &str = "súbor je väčší, ako smie byť";
+
+/// Preklad mena hostiteľa pre [`ziskaj_z_adresy`] (v KLÍČI prekladač systému, v skúškach miestny server).
+pub type Preloz<'a> = dyn FnMut(&str) -> Result<Vec<std::net::IpAddr>, orchidea_siet::http::Chyba> + 'a;
+
+/// **Jeden súbor vydania z adresy `adresa`** – celá sieťová cesta kanála (kontrola 25. 12. 2026): vlastné HTTP(S),
+/// len GET, bez polí navyše. GitHub na `…/releases/download/<značka>/<súbor>` odpovie **302** s adresou úložiska na
+/// **inom hostiteľovi** (`release-assets.githubusercontent.com` alebo `objects.githubusercontent.com`, iný certifikát,
+/// podpísané parametre s krátkou platnosťou – preto sa adresa pýta pri každom súbore znova) a úložisko **200**
+/// s `Content-Length`; chýbajúci súbor aj chýbajúce vydanie sú **404** (`Ok(None)`). Najviac 3 presmerovania,
+/// spojenie do 15 s, nečinnosť najviac 30 s (celkový čas sťahovania sa neobmedzuje – pomalá linka smie).
+///
+/// `tls_chyba` – overenie certifikátu zlyhalo (núdzová cesta H356); `odpoved` – server odpovedal. Súbor väčší ako
+/// `najviac` je chyba [`VACSI_AKO_SMIE`]: pri známej dĺžke (`Content-Length`) sa z tela nesťahuje nič.
+///
+/// Spoločné pre [`GitHub`] a skúšky proti miestnemu serveru – tie volajú presne túto funkciu, len s inou adresou.
+pub fn ziskaj_z_adresy(
+    adresa: &str,
+    najviac: usize,
+    overenie: &dyn orchidea_siet::tls::Overovac,
+    preloz: &mut Preloz<'_>,
+    tls_chyba: &mut Option<String>,
+    odpoved: &mut bool,
+) -> Result<Option<Vec<u8>>, String> {
+    use orchidea_siet::http;
+    use std::io::Read;
+    let nastavenie = http::Nastavenie {
+        cakanie: Duration::from_secs(15),
+        necinnost: Duration::from_secs(30),
+        presmerovani: 3,
+        overenie: Some(overenie),
+    };
+    let mut odp = http::stiahni_s(adresa, &[], preloz, nastavenie).map_err(|e| {
+        if je_chyba_certifikatu(&e) {
+            *tls_chyba = Some(e.to_string());
+        }
+        e.to_string()
+    })?;
+    *odpoved = true;
+    match odp.hlavicka.stav {
+        200 => {
+            if let http::Ramec::Dlzka(n) = odp.telo.ramec()
+                && n > najviac as u64
+            {
+                return Err(format!("{VACSI_AKO_SMIE} ({n} B, najviac {najviac} B)"));
+            }
+            // telo bez dĺžky (kúsky, do konca spojenia): číta sa najviac o bajt viac, ako smie byť
+            let mut d = Vec::new();
+            (&mut odp.telo).take(najviac as u64 + 1).read_to_end(&mut d).map_err(|e| format!("telo: {e}"))?;
+            if d.len() > najviac {
+                return Err(format!("{VACSI_AKO_SMIE} (viac ako {najviac} B)"));
+            }
+            Ok(Some(d))
+        }
+        404 => Ok(None),
+        s => Err(format!("GitHub odpovedal {s}")),
     }
 }
 
@@ -622,7 +719,13 @@ mod skusky {
             if self.chyba_siete {
                 return Err("spojenie".into());
             }
-            Ok(self.subory.get(subor).cloned().filter(|d| d.len() <= najviac))
+            // väčší súbor, ako smie byť: ako skutočný zdroj ([`ziskaj_z_adresy`]) – nie „chýba“
+            match self.subory.get(subor) {
+                Some(d) if d.len() > najviac => {
+                    Err(format!("{VACSI_AKO_SMIE} ({} B, najviac {najviac} B)", d.len()))
+                }
+                d => Ok(d.cloned()),
+            }
         }
     }
 
@@ -790,6 +893,14 @@ mod skusky {
                 Ok(false)
             });
         assert_eq!(r, Vysledok::Zlyhala("bbb2222".into()));
+        // plný kľúč pri verzii, ktorej meno obsahuje „404“: chyba karty (o hodinu znova) – odmietnutím je len súbor,
+        // ktorý vo vydaní chýba („(404)“)
+        let mut z = vydanie("c404abc", 2000, b"K", true);
+        let r =
+            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |v, _| {
+                Err(format!("verzia {v} sa nezmestí na kartu (treba 35.5 MB, voľných 3.0 MB)"))
+            });
+        assert!(matches!(&r, Vysledok::Chyba(e) if e.contains("c404abc") && e.contains("nezmestí")), "{r:?}");
     }
 
     #[test]
@@ -804,6 +915,20 @@ mod skusky {
         z.subory.remove("klic-aarch64--init");
         assert!(matches!(kolo_s(&mut z, &mut p, false), Vysledok::Odmietnute(e) if e.contains("404")));
         assert!(p.is_empty());
+        // súbor vydania väčší alebo menší, ako hovorí podpísaný stav (napr. súbor inej verzie) → odmietnuté, nie
+        // „chyba siete“ (tá by sa skúšala znova každú hodinu)
+        for iny in [&b"NOVY KLIC A NIECO NAVYSE"[..], &b"NOVY"[..]] {
+            let mut z = vydanie("bbb2222", 2000, b"NOVY KLIC", true);
+            z.subory.insert("klic-aarch64--init".into(), iny.to_vec());
+            let r = kolo_s(&mut z, &mut p, false);
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("veľkosť")), "{r:?}");
+            assert!(p.is_empty());
+        }
+        // stav väčší ako 64 kB nie je stav kanála – chyba (nič sa neposudzuje ani nesťahuje)
+        let mut z = vydanie("bbb2222", 2000, b"NOVY KLIC", true);
+        z.subory.insert(kanal::STAV.into(), vec![b'#'; kanal::NAJVIAC_STAV_B + 1]);
+        assert!(matches!(kolo_s(&mut z, &mut p, false), Vysledok::Chyba(e) if e.contains(VACSI_AKO_SMIE)));
+        assert_eq!(z.ziadosti, [kanal::STAV]);
     }
 
     /// Nikdy počas filmu: nesťahuje sa, sťahovanie sa preruší a reštart nepríde (ani v noci, ani pri vypnutom obraze).
@@ -1047,5 +1172,895 @@ mod skusky {
         assert!(!je_chyba_certifikatu(&http::Chyba::Spojenie(std::io::Error::other("x"))));
         assert_eq!(GitHub::novy(kanal::znacka(true), false).znacka, "pouzivatel-skuska");
         assert_eq!(GitHub::novy(kanal::znacka(false), true).znacka, kanal::ZNACKA);
+    }
+
+    /// **Celá cesta kanála na skutočnom kóde proti miestnemu serveru, ktorý sa správa ako GitHub** (kontrola
+    /// 25. 12. 2026 – vydania `pouzivatel-stabilne` a `pouzivatel-skuska` dovtedy na GitHube nikdy neboli a skúšky
+    /// bežali len zo zdroja v pamäti).
+    ///
+    /// Skúšobný server má dva pôvody ako GitHub [F, `curl` 25. 12. 2026]: „github.com“ odpovie na súbor vydania
+    /// **302** (hlavička s riadkom `Content-Security-Policy` 4,2 kB, cookies) s adresou **úložiska na inom
+    /// hostiteľovi** s podpísanými parametrami; úložisko vydá súbor len na presne tú adresu (inak 403) – s
+    /// `Content-Length` (tak odpovedá GitHub), po kúskoch, pomaly alebo useknuto. Chýbajúci súbor aj vydanie sú 404.
+    ///
+    /// Klient je skutočný: [`kolo`] so zdrojom [`ziskaj_z_adresy`] (tá istá funkcia ako [`GitHub`], len adresa
+    /// vedie na miestny server), posudok a podpis [`kanal`], zápis cestou R264
+    /// ([`crate::aktualizacia::priprav_z_kanala_do`] – ako [`crate::aktualizacia::priprav_z_kanala`], len do dočasného
+    /// priečinka namiesto spúšťacieho disku) a štartér. Skúšobný pár kľúčov vzniká až za behu.
+    mod cela_cesta {
+        use super::super::*;
+        use sklenik_korene::aktualizacia::{self as balik, Balik, Subor};
+        use std::collections::HashMap;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{IpAddr, TcpListener, TcpStream};
+        use std::path::{Path, PathBuf};
+        use std::sync::Arc;
+
+        /// Cesta súborov vydaní na „github.com“ (za ňou `<značka>/<súbor>`).
+        const CESTA_VYDANI: &str = "/tarzanislav/orchidea/releases/download/";
+
+        /// Ako úložisko vydá telo súboru.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Ako {
+            /// s `Content-Length` naraz – tak odpovedá úložisko GitHubu
+            Dlzka,
+            /// po kúskoch (`Transfer-Encoding: chunked` – sprostredkovateľ po ceste)
+            Kusy,
+            /// s `Content-Length`, ale po malých častiach s prestávkami (pomalá linka)
+            Pomaly,
+            /// s `Content-Length`, spojenie sa zavrie v polovici tela (výpadok)
+            Useknute,
+            /// úložisko podpísanú adresu odmietne (403 – napr. po vypršaní jej platnosti)
+            Odmietnute,
+        }
+
+        struct SuborVydania {
+            data: Vec<u8>,
+            ako: Ako,
+            /// toľko najbližších požiadaviek na tento súbor úložisko usekne v polovici (výpadok, ktorý prejde)
+            vypadkov: u32,
+        }
+
+        #[derive(Default)]
+        struct StavServera {
+            /// značka vydania → meno súboru → súbor
+            vydania: HashMap<String, HashMap<String, SuborVydania>>,
+            /// platné podpísané adresy úložiska (cesta s otázkou) → (značka, meno súboru)
+            podpisane: HashMap<String, (String, String)>,
+            /// požiadavky v poradí (prvý riadok a hlavičky, bez prázdneho riadku na konci)
+            ziadosti_web: Vec<String>,
+            ziadosti_uloziska: Vec<String>,
+            cislo: u64,
+        }
+
+        /// Skúšobný „GitHub“: `web` = github.com, `ulozisko` = úložisko súborov vydaní (iný port – iný pôvod).
+        struct MiestnyGitHub {
+            web: u16,
+            ulozisko: u16,
+            stav: Arc<Mutex<StavServera>>,
+        }
+
+        /// Prečíta požiadavku po prázdny riadok (bez neho).
+        fn citaj_ziadost(s: &TcpStream) -> Option<String> {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut r = BufReader::new(s);
+            let mut text = String::new();
+            loop {
+                let mut riadok = String::new();
+                if !matches!(r.read_line(&mut riadok), Ok(n) if n > 0) {
+                    return None;
+                }
+                if riadok == "\r\n" {
+                    return Some(text);
+                }
+                text += &riadok;
+            }
+        }
+
+        /// „github.com“: súbor vydania → 302 na podpísanú adresu úložiska, inak 404 (aj keď vydanie nie je).
+        fn obsluz_web(mut s: TcpStream, stav: &Mutex<StavServera>, ulozisko: u16) {
+            let Some(z) = citaj_ziadost(&s) else { return };
+            let ciel = z.split(' ').nth(1).unwrap_or("").to_string();
+            let odpoved = {
+                let mut st = stav.lock().unwrap();
+                st.ziadosti_web.push(z);
+                match ciel.strip_prefix(CESTA_VYDANI).and_then(|c| c.split_once('/')) {
+                    // značka „slucka“: presmerovanie stále na seba – klient má po 3 presmerovaniach prestať
+                    Some(("slucka", _)) => {
+                        format!("HTTP/1.1 302 Found\r\nLocation: {ciel}\r\nContent-Length: 0\r\n\r\n")
+                    }
+                    Some((znacka, meno)) if st.vydania.get(znacka).is_some_and(|v| v.contains_key(meno)) => {
+                        st.cislo += 1;
+                        let c = st.cislo;
+                        // podoba adresy úložiska GitHubu (Azure SAS s `jwt`), hodnoty vymyslené
+                        let adresa = format!(
+                            "/github-production-release-asset/1463407986/87d3f215-726c-4fb2-bcbc-{c:012x}?sp=r&\
+                             sv=2018-11-09&sr=b&spr=https&se=2026-12-25T00%3A43%3A07Z&\
+                             rscd=attachment%3B+filename%3D{meno}&rsct=application%2Foctet-stream&\
+                             skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&\
+                             skt=2026-12-24T23%3A35%3A00Z&ske=2026-12-25T00%3A36%3A00Z&sks=b&skv=2018-11-09&\
+                             sig=Sk%2BUs0bny%2FPodpis{c}%3D&jwt=eyJ0eXAi.eyJpc3MiOiJza3VzYmEifQ.c2t1c29ibnk_LXBvZHBpcw&\
+                             response-content-disposition=attachment%3B%20filename%3D{meno}&\
+                             response-content-type=application%2Foctet-stream"
+                        );
+                        st.podpisane.insert(adresa.clone(), (znacka.to_string(), meno.to_string()));
+                        // riadok CSP dlhý ako pri GitHube (4 204 B)
+                        let csp = " uploads.github.com".repeat(219);
+                        format!(
+                            "HTTP/1.1 302 Found\r\nServer: github.com\r\nContent-Type: text/html; charset=utf-8\r\n\
+                             Content-Security-Policy: default-src 'none'; connect-src 'self'{csp}\r\n\
+                             Location: http://ulozisko.skuska:{ulozisko}{adresa}\r\nCache-Control: no-cache\r\n\
+                             Set-Cookie: _gh_sess=skusobna; path=/; secure; httponly; SameSite=Lax\r\n\
+                             Set-Cookie: logged_in=no; domain=github.com; path=/; secure; HttpOnly; SameSite=Lax\r\n\
+                             Vary: X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, Accept-Encoding, Accept\r\n\
+                             X-Frame-Options: deny\r\nContent-Length: 0\r\n\r\n"
+                        )
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nServer: github.com\r\nContent-Type: text/plain; charset=utf-8\r\n\
+                          Cache-Control: no-cache\r\nContent-Length: 9\r\n\r\nNot Found"
+                        .to_string(),
+                }
+            };
+            let _ = s.write_all(odpoved.as_bytes());
+        }
+
+        /// Pošle odpoveď úložiska so súborom podľa `ako`.
+        fn posli_subor(s: &mut TcpStream, data: &[u8], ako: Ako) -> std::io::Result<()> {
+            let hlavicka = |ramec: &str| {
+                format!(
+                    "HTTP/1.1 200 OK\r\n{ramec}\r\nContent-Type: application/octet-stream\r\n\
+                     Content-Disposition: attachment; filename=subor-vydania\r\nAccept-Ranges: bytes\r\n\
+                     ETag: \"0x8DF5F8339E642BD\"\r\nServer: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0\r\n\
+                     Via: 1.1 varnish\r\nX-Cache: HIT\r\nX-Ms-Blob-Type: BlockBlob\r\n\r\n"
+                )
+                .into_bytes()
+            };
+            let dlzka = format!("Content-Length: {}", data.len());
+            match ako {
+                Ako::Dlzka => {
+                    s.write_all(&hlavicka(&dlzka))?;
+                    s.write_all(data)
+                }
+                Ako::Kusy => {
+                    s.write_all(&hlavicka("Transfer-Encoding: chunked"))?;
+                    for (i, kus) in data.chunks(16_391).enumerate() {
+                        // prvý kúsok s rozšírením (RFC 9112 7.1.1) – klient ho má preskočiť
+                        let rozsirenie = if i == 0 { ";skuska=1" } else { "" };
+                        s.write_all(format!("{:x}{rozsirenie}\r\n", kus.len()).as_bytes())?;
+                        s.write_all(kus)?;
+                        s.write_all(b"\r\n")?;
+                    }
+                    s.write_all(b"0\r\n\r\n")
+                }
+                Ako::Pomaly => {
+                    s.write_all(&hlavicka(&dlzka))?;
+                    for kus in data.chunks(data.len().div_ceil(40).max(1)) {
+                        s.write_all(kus)?;
+                        s.flush()?;
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    Ok(())
+                }
+                Ako::Useknute => {
+                    s.write_all(&hlavicka(&dlzka))?;
+                    s.write_all(&data[..data.len() / 2])
+                }
+                Ako::Odmietnute => Ok(()),
+            }
+        }
+
+        /// Úložisko: súbor len na presnú podpísanú adresu, ktorú vydal „github.com“ – inak 403 (ako skutočné).
+        fn obsluz_ulozisko(mut s: TcpStream, stav: &Mutex<StavServera>) {
+            let Some(z) = citaj_ziadost(&s) else { return };
+            let ciel = z.split(' ').nth(1).unwrap_or("").to_string();
+            let subor = {
+                let mut st = stav.lock().unwrap();
+                st.ziadosti_uloziska.push(z);
+                let StavServera { podpisane, vydania, .. } = &mut *st;
+                podpisane
+                    .get(&ciel)
+                    .and_then(|(znacka, meno)| vydania.get_mut(znacka)?.get_mut(meno))
+                    .filter(|f| f.ako != Ako::Odmietnute)
+                    .map(|f| {
+                        let vypadok = f.vypadkov > 0;
+                        f.vypadkov = f.vypadkov.saturating_sub(1);
+                        (f.data.clone(), if vypadok { Ako::Useknute } else { f.ako })
+                    })
+            };
+            let _ = match subor {
+                Some((data, ako)) => posli_subor(&mut s, &data, ako),
+                None => {
+                    let telo = "<Error><Code>AuthenticationFailed</Code></Error>";
+                    s.write_all(
+                        format!(
+                            "HTTP/1.1 403 Server failed to authenticate the request.\r\n\
+                             Content-Type: application/xml\r\nContent-Length: {}\r\n\r\n{telo}",
+                            telo.len()
+                        )
+                        .as_bytes(),
+                    )
+                }
+            };
+        }
+
+        impl MiestnyGitHub {
+            /// Spustí oba servery (vlákna bežia do konca procesu skúšok).
+            fn spusti() -> MiestnyGitHub {
+                let web = TcpListener::bind("127.0.0.1:0").unwrap();
+                let ulozisko = TcpListener::bind("127.0.0.1:0").unwrap();
+                let g = MiestnyGitHub {
+                    web: web.local_addr().unwrap().port(),
+                    ulozisko: ulozisko.local_addr().unwrap().port(),
+                    stav: Arc::new(Mutex::new(StavServera::default())),
+                };
+                let (stav, port) = (g.stav.clone(), g.ulozisko);
+                std::thread::spawn(move || {
+                    for s in web.incoming().flatten() {
+                        obsluz_web(s, &stav, port);
+                    }
+                });
+                let stav = g.stav.clone();
+                std::thread::spawn(move || {
+                    for s in ulozisko.incoming().flatten() {
+                        obsluz_ulozisko(s, &stav);
+                    }
+                });
+                g
+            }
+
+            /// Adresa súboru vydania: cesta presne ako [`kanal::adresa_v`], len hostiteľ je skúšobný „github.com“.
+            fn adresa(&self, znacka: &str, subor: &str) -> String {
+                let skutocna = kanal::adresa_v(znacka, subor);
+                assert!(skutocna.starts_with("https://github.com/tarzanislav/orchidea/releases/download/"));
+                skutocna.replacen("https://github.com", &format!("http://github.skuska:{}", self.web), 1)
+            }
+
+            fn nahraj(&self, znacka: &str, meno: &str, data: Vec<u8>, ako: Ako) {
+                let mut st = self.stav.lock().unwrap();
+                let subor = SuborVydania { data, ako, vypadkov: 0 };
+                st.vydania.entry(znacka.into()).or_default().insert(meno.into(), subor);
+            }
+
+            fn zmen(&self, znacka: &str, meno: &str, zmena: impl FnOnce(&mut SuborVydania)) {
+                let mut st = self.stav.lock().unwrap();
+                zmena(st.vydania.get_mut(znacka).unwrap().get_mut(meno).unwrap());
+            }
+
+            fn zmaz(&self, znacka: &str, meno: &str) {
+                self.stav.lock().unwrap().vydania.get_mut(znacka).unwrap().remove(meno).unwrap();
+            }
+
+            /// Požiadavky od posledného volania: (na „github.com“, na úložisko).
+            fn vezmi_ziadosti(&self) -> (Vec<String>, Vec<String>) {
+                let mut st = self.stav.lock().unwrap();
+                (std::mem::take(&mut st.ziadosti_web), std::mem::take(&mut st.ziadosti_uloziska))
+            }
+
+            /// Mená súborov, na ktoré sa klient od posledného volania pýtal „github.com“.
+            fn vezmi_mena(&self) -> Vec<String> {
+                let (web, _) = self.vezmi_ziadosti();
+                web.iter()
+                    .map(|z| z.split(' ').nth(1).unwrap_or("").rsplit('/').next().unwrap_or("").to_string())
+                    .collect()
+            }
+        }
+
+        /// Zdroj klienta proti miestnemu serveru – **tá istá funkcia ako [`GitHub`]** ([`ziskaj_z_adresy`]: požiadavka,
+        /// presmerovania, limity, čítanie tela); mená skúšobných hostiteľov vedú na 127.0.0.1.
+        struct Miestny<'a> {
+            g: &'a MiestnyGitHub,
+            znacka: &'a str,
+            /// prestávky pred ďalším pokusom ([`ziskaj_s_opakovanim`]); prázdne = jeden pokus
+            prestavky: &'a [Duration],
+            tls_chyba: Option<String>,
+            odpoved: bool,
+        }
+
+        impl Zdroj for Miestny<'_> {
+            fn ziskaj(&mut self, subor: &str, najviac: usize) -> Result<Option<Vec<u8>>, String> {
+                // HTTP bez šifrovania – overenie servera sa nepoužije
+                let overenie = BezAutority::nove();
+                let mut preloz = |_: &str| -> Result<Vec<IpAddr>, orchidea_siet::http::Chyba> {
+                    Ok(vec![IpAddr::from([127, 0, 0, 1])])
+                };
+                ziskaj_s_opakovanim(
+                    &self.g.adresa(self.znacka, subor),
+                    najviac,
+                    &overenie,
+                    &mut preloz,
+                    &mut self.tls_chyba,
+                    &mut self.odpoved,
+                    self.prestavky,
+                )
+            }
+        }
+
+        /// Skúšobný pár kľúčov vzniká až za behu z náhody systému – v repozitári nie je ani skúšobný kľúč.
+        fn par_klucov() -> ([u8; 32], String) {
+            let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40).unwrap().try_into().unwrap();
+            kanal::par_klucov(&nahoda)
+        }
+
+        fn docasny(meno: &str) -> PathBuf {
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            std::env::temp_dir().join(format!("orchidea-kanal-{meno}-{}-{n}", std::process::id()))
+        }
+
+        /// Vymyslený obsah súboru (rovnaký pri každom behu).
+        fn obsah(semienko: u64, n: usize) -> Vec<u8> {
+            let mut x = semienko.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect()
+        }
+
+        /// Súbory balíka s menami zo skutočného balíka `klic-aarch64` (CI 21. 12. 2026: hlboké priečinky, `_`,
+        /// bodky, pomlčky), obsah vymyslený; `init` má `init_b` bajtov.
+        fn subory_balika(semienko: u64, init_b: usize) -> Vec<(&'static str, Vec<u8>)> {
+            vec![
+                ("init", obsah(semienko, init_b)),
+                ("usr/bin/hevc_meranie", obsah(semienko + 1, 300_001)),
+                ("usr/lib/orchidea/lyra/libmpv.so.2", obsah(semienko + 2, 250_000)),
+                ("usr/lib/orchidea/moduly/kernel8/gpu-sched.ko", obsah(semienko + 3, 83_952)),
+                ("usr/lib/orchidea/moduly/kernel_2712/poradie.txt", obsah(semienko + 4, 205)),
+                ("usr/share/orchidea/media.txt", obsah(semienko + 5, 3_111)),
+            ]
+        }
+
+        /// Vydá verziu do značky tak, ako ju pripraví nástroj `orchidea-zberac --kanal-vydanie`: súbory balíka pod
+        /// menami súborov vydania ([`kanal::subor_vydania`]), stav z popisu balíka a jeho podpis. `ako(i)` – ako
+        /// úložisko vydá i-ty súbor balíka.
+        fn vydaj(
+            g: &MiestnyGitHub,
+            znacka: &str,
+            tajny: &[u8; 32],
+            (verzia, cas): (&str, u64),
+            subory: &[(&'static str, Vec<u8>)],
+            ako: &dyn Fn(usize) -> Ako,
+        ) -> Balik {
+            let b = Balik {
+                druh: "klic".into(),
+                arch: crate::aktualizacia::arch().into(),
+                verzia: verzia.into(),
+                cas,
+                subory: subory
+                    .iter()
+                    .map(|(c, d)| Subor {
+                        cesta: c.to_string(),
+                        velkost: d.len() as u64,
+                        odtlacok: balik::odtlacok(d),
+                    })
+                    .collect(),
+            };
+            for (i, (cesta, data)) in subory.iter().enumerate() {
+                g.nahraj(znacka, &kanal::subor_vydania(&b.druh, &b.arch, cesta), data.clone(), ako(i));
+            }
+            let stav = kanal::stav_z_popisu(&b);
+            let podpis = kanal::podpis(tajny, stav.as_bytes()).unwrap();
+            g.nahraj(znacka, kanal::PODPIS, podpis.into_bytes(), Ako::Dlzka);
+            g.nahraj(znacka, kanal::STAV, stav.into_bytes(), Ako::Dlzka);
+            b
+        }
+
+        /// Jedno kolo klienta proti značke `znacka`: bežiaca verzia aaa1111 (čas 1000), zápis do priečinka `karta`;
+        /// každý súbor jedným pokusom (opakovanie pri chybe siete skúša [`kolo_s_opakovanim`]).
+        fn kolo_proti(
+            g: &MiestnyGitHub,
+            znacka: &str,
+            kluc: &str,
+            karta: &Path,
+            pokracuj: &mut dyn FnMut() -> bool,
+            okno: bool,
+        ) -> Vysledok {
+            kolo_s_opakovanim(g, znacka, kluc, karta, pokracuj, okno, &[])
+        }
+
+        /// [`kolo_proti`] s prestávkami pred ďalším pokusom o súbor (v KLÍČI [`PRESTAVKY_POKUSOV`]).
+        fn kolo_s_opakovanim(
+            g: &MiestnyGitHub,
+            znacka: &str,
+            kluc: &str,
+            karta: &Path,
+            pokracuj: &mut dyn FnMut() -> bool,
+            okno: bool,
+            prestavky: &[Duration],
+        ) -> Vysledok {
+            let mut zdroj = Miestny { g, znacka, prestavky, tls_chyba: None, odpoved: false };
+            kolo(
+                &mut zdroj,
+                kluc,
+                crate::aktualizacia::arch(),
+                "aaa1111",
+                1000,
+                &[],
+                pokracuj,
+                &mut || okno,
+                &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala_do(karta, v, stiahni),
+            )
+        }
+
+        fn na_karte(koren: &Path, cesta: &str) -> PathBuf {
+            cesta.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
+        }
+
+        fn stav_karty(karta: &Path) -> crate::aktualizacia::Stav {
+            crate::aktualizacia::Stav::z_textu(&std::fs::read_to_string(karta.join("stav.txt")).unwrap())
+        }
+
+        /// Dobrá verzia: klient ju cez presmerovanie na iného hostiteľa stiahne (súbory s `Content-Length`, po
+        /// kúskoch aj pomaly), overí podpis a BLAKE3, zapíše do priečinka aktualizácie a štartér ju spustí na
+        /// skúšku. Na server ide len GET bez čohokoľvek navyše (žiadne cookies, žiadne identifikátory).
+        #[test]
+        fn kanal_cela_cesta_dobra_verzia() {
+            let g = MiestnyGitHub::spusti();
+            let (tajny, kluc) = par_klucov();
+            let (karta, pamat) = (docasny("karta"), docasny("pamat"));
+            let subory = subory_balika(1, 3 * 1024 * 1024 + 17);
+            let ako = |i: usize| [Ako::Dlzka, Ako::Kusy, Ako::Pomaly][i % 3];
+            let b = vydaj(&g, kanal::ZNACKA_SKUSKA, &tajny, ("bbb2222", 2000), &subory, &ako);
+            let r = kolo_proti(&g, kanal::ZNACKA_SKUSKA, &kluc, &karta, &mut || true, true);
+            assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
+            // na „karte“: priečinok verzie so súbormi a popisom; stav – verzia na skúške, zatiaľ bez pokusu
+            let d = karta.join("bbb2222");
+            for (cesta, data) in &subory {
+                assert!(std::fs::read(na_karte(&d, cesta)).unwrap() == *data, "{cesta}: obsah na karte");
+            }
+            assert_eq!(Balik::z_textu(&std::fs::read_to_string(d.join(balik::POPIS)).unwrap()).unwrap(), b);
+            let s = stav_karty(&karta);
+            assert_eq!((s.skusana.as_deref(), s.pokusov, s.dobra.as_deref()), (Some("bbb2222"), 0, None));
+            // požiadavky: stav, podpis a súbory v poradí stavu – každý raz na „github.com“ a raz na úložisko, na
+            // presne tú podpísanú adresu, ktorú dalo presmerovanie; okrem týchto riadkov klient nepošle nič
+            let (web, ulozisko) = g.vezmi_ziadosti();
+            let mena: Vec<String> = [kanal::STAV.to_string(), kanal::PODPIS.to_string()]
+                .into_iter()
+                .chain(subory.iter().map(|(c, _)| kanal::subor_vydania("klic", &b.arch, c)))
+                .collect();
+            assert_eq!((web.len(), ulozisko.len()), (mena.len(), mena.len()));
+            let polia = "User-Agent: ORCHIDEA/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
+            for ((w, u), meno) in web.iter().zip(&ulozisko).zip(&mena) {
+                assert_eq!(
+                    *w,
+                    format!(
+                        "GET {CESTA_VYDANI}{}/{meno} HTTP/1.1\r\nHost: github.skuska:{}\r\n{polia}",
+                        kanal::ZNACKA_SKUSKA,
+                        g.web
+                    )
+                );
+                let ciel = u.split(' ').nth(1).unwrap();
+                assert!(ciel.starts_with("/github-production-release-asset/1463407986/87d3f215-"), "{ciel}");
+                assert!(ciel.contains(&format!("rscd=attachment%3B+filename%3D{meno}&rsct=")), "{ciel}");
+                assert!(
+                    ciel.contains("&sig=Sk%2BUs0bny%2FPodpis") && ciel.contains("&jwt=eyJ0eXAi."),
+                    "{ciel}"
+                );
+                assert_eq!(
+                    *u,
+                    format!("GET {ciel} HTTP/1.1\r\nHost: ulozisko.skuska:{}\r\n{polia}", g.ulozisko)
+                );
+            }
+            assert!(
+                mena[2].ends_with("--init")
+                    && mena[6].ends_with("--usr--lib--orchidea--moduly--kernel_2712--poradie.txt")
+            );
+            // štartér po reštarte: verzia zo súborov na „karte“ ide na skúšku (pokus 1)
+            let rezim = crate::aktualizacia::starter_v_priecinku(&karta, &pamat);
+            assert_eq!(rezim.as_deref(), Some("skuska bbb2222 1"));
+            assert!(
+                std::fs::read(pamat.join("run").join("orchidea-klic")).unwrap() == subory[0].1,
+                "KLÍČ v pamäti"
+            );
+            assert_eq!(std::fs::read(na_karte(&pamat, subory[4].0)).unwrap(), subory[4].1);
+            assert_eq!(stav_karty(&karta).pokusov, 1);
+            // ďalšia kontrola toho istého vydania: verzia už na karte je – súbory sa nesťahujú znova
+            let r = kolo_proti(&g, kanal::ZNACKA_SKUSKA, &kluc, &karta, &mut || true, true);
+            assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
+            assert_eq!(g.vezmi_mena(), [kanal::STAV, kanal::PODPIS]);
+            // novšie vydanie v tej istej značke (rovnaké mená súborov, iný obsah): stiahne sa a nahradí skúšanú
+            let novsie = subory_balika(7, 500_000);
+            vydaj(&g, kanal::ZNACKA_SKUSKA, &tajny, ("ccc3333", 3000), &novsie, &|_| Ako::Dlzka);
+            let r = kolo_proti(&g, kanal::ZNACKA_SKUSKA, &kluc, &karta, &mut || true, true);
+            assert_eq!(r, Vysledok::Pripravena("ccc3333".into()));
+            assert!(std::fs::read(karta.join("ccc3333").join("init")).unwrap() == novsie[0].1);
+            assert_eq!(stav_karty(&karta).skusana.as_deref(), Some("ccc3333"));
+            assert!(!d.exists(), "predošlá skúšaná verzia sa z karty zmaže");
+            let _ = std::fs::remove_dir_all(&karta);
+            let _ = std::fs::remove_dir_all(&pamat);
+        }
+
+        /// Čo nesedí, sa neinštaluje a na „kartu“ sa nezapíše nič: vydanie nie je (404), zlý alebo chýbajúci podpis,
+        /// cudzí kľúč, zlý BLAKE3, väčší aj menší súbor, chýbajúci súbor, staršia alebo rovnaká verzia.
+        #[test]
+        fn kanal_cela_cesta_odmietne_a_nic_nezapise() {
+            let g = MiestnyGitHub::spusti();
+            let (tajny, kluc) = par_klucov();
+            let karta = docasny("karta-odmietne");
+            let subory = subory_balika(2, 200_000);
+            let init = kanal::subor_vydania("klic", crate::aktualizacia::arch(), "init");
+            let dlzka = |_: usize| Ako::Dlzka;
+            let kolo_v = |znacka: &str| {
+                let r = kolo_proti(&g, znacka, &kluc, &karta, &mut || true, true);
+                assert!(!karta.exists(), "{znacka}: na karte nesmie byť nič ({r:?})");
+                (r, g.vezmi_mena())
+            };
+            // vydanie zatiaľ nie je (stav dnes – 404): jedna malá požiadavka, nič sa nemení
+            assert_eq!(kolo_v(kanal::ZNACKA), (Vysledok::NieJe, vec![kanal::STAV.to_string()]));
+            let len_stav_a_podpis = vec![kanal::STAV.to_string(), kanal::PODPIS.to_string()];
+            // stav zmenený po podpise (jeden znak)
+            vydaj(&g, "zly-podpis", &tajny, ("bbb2222", 2000), &subory, &dlzka);
+            g.zmen("zly-podpis", kanal::STAV, |f| {
+                let t = String::from_utf8(f.data.clone()).unwrap();
+                assert!(t.contains("cas=2000"));
+                f.data = t.replace("cas=2000", "cas=2001").into_bytes();
+            });
+            let (r, mena) = kolo_v("zly-podpis");
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("✗")), "{r:?}");
+            assert_eq!(mena, len_stav_a_podpis, "súbory balíka sa ani nesťahujú");
+            // vydanie podpísané iným kľúčom
+            let (cudzi, _) = par_klucov();
+            vydaj(&g, "cudzi-kluc", &cudzi, ("bbb2222", 2000), &subory, &dlzka);
+            let (r, mena) = kolo_v("cudzi-kluc");
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("✗")), "{r:?}");
+            assert_eq!(mena, len_stav_a_podpis);
+            // podpis vo vydaní chýba
+            vydaj(&g, "bez-podpisu", &tajny, ("bbb2222", 2000), &subory, &dlzka);
+            g.zmaz("bez-podpisu", kanal::PODPIS);
+            let (r, mena) = kolo_v("bez-podpisu");
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("nemá podpis")), "{r:?}");
+            assert_eq!(mena, len_stav_a_podpis);
+            // súbor rovnakej veľkosti s iným obsahom (jeden bajt)
+            vydaj(&g, "zly-blake3", &tajny, ("bbb2222", 2000), &subory, &dlzka);
+            g.zmen("zly-blake3", &init, |f| f.data[100_000] ^= 1);
+            let (r, mena) = kolo_v("zly-blake3");
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("BLAKE3")), "{r:?}");
+            assert_eq!(
+                mena,
+                [kanal::STAV, kanal::PODPIS, init.as_str()],
+                "po zlom súbore sa ďalšie nesťahujú"
+            );
+            // súbor väčší, ako hovorí stav (napr. z inej verzie) – s dĺžkou aj po kúskoch; a menší
+            for (znacka, ako, zmena) in
+                [("vacsi", Ako::Dlzka, 1i64), ("vacsi-kusy", Ako::Kusy, 70_000), ("mensi", Ako::Dlzka, -1)]
+            {
+                vydaj(&g, znacka, &tajny, ("bbb2222", 2000), &subory, &dlzka);
+                g.zmen(znacka, &init, |f| {
+                    f.data.resize((f.data.len() as i64 + zmena) as usize, 7);
+                    f.ako = ako;
+                });
+                let (r, mena) = kolo_v(znacka);
+                assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("veľkosť")), "{znacka}: {r:?}");
+                assert_eq!(mena.len(), 3, "{znacka}");
+            }
+            // súbor balíka vo vydaní chýba
+            vydaj(&g, "chyba-subor", &tajny, ("bbb2222", 2000), &subory, &dlzka);
+            g.zmaz("chyba-subor", &init);
+            let (r, _) = kolo_v("chyba-subor");
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("404")), "{r:?}");
+            // rovnaká verzia, starší a rovnaký čas zostavenia – nič nové, súbory sa nesťahujú
+            for (znacka, verzia, cas) in
+                [("rovnaka", "aaa1111", 3000), ("starsia", "ccc3333", 999), ("cas", "ccc3333", 1000)]
+            {
+                vydaj(&g, znacka, &tajny, (verzia, cas), &subory, &dlzka);
+                let (r, mena) = kolo_v(znacka);
+                assert!(matches!(&r, Vysledok::Nic(_)), "{znacka}: {r:?}");
+                assert_eq!(mena, len_stav_a_podpis, "{znacka}");
+            }
+        }
+
+        /// Chyby po ceste nič nepokazia a ďalšia kontrola verziu stiahne: useknuté telo, úložisko odmietne adresu
+        /// (403), presmerovanie v slučke, server neodpovedá; film uprostred sťahovania; mimo okna zápisu sa súbory
+        /// nesťahujú; verzia, ktorá tu zlyhala, sa nestiahne.
+        #[test]
+        fn kanal_cela_cesta_chyby_a_prerusenia() {
+            let g = MiestnyGitHub::spusti();
+            let (tajny, kluc) = par_klucov();
+            let karta = docasny("karta-chyby");
+            let subory = subory_balika(3, 400_000);
+            let arch = crate::aktualizacia::arch();
+            let init = kanal::subor_vydania("klic", arch, "init");
+            let z = kanal::ZNACKA_SKUSKA;
+            vydaj(&g, z, &tajny, ("bbb2222", 2000), &subory, &|_| Ako::Dlzka);
+            // spojenie sa zavrie v polovici súboru → chyba siete (skúsi sa o hodinu), na karte nič
+            g.zmen(z, &init, |f| f.ako = Ako::Useknute);
+            let r = kolo_proti(&g, z, &kluc, &karta, &mut || true, true);
+            assert!(
+                matches!(&r, Vysledok::Chyba(e) if e.contains(&init) && e.contains("Content-Length")),
+                "{r:?}"
+            );
+            assert!(!karta.exists());
+            // úložisko podpísanú adresu odmietne (403)
+            g.zmen(z, &init, |f| f.ako = Ako::Odmietnute);
+            let r = kolo_proti(&g, z, &kluc, &karta, &mut || true, true);
+            assert!(matches!(&r, Vysledok::Chyba(e) if e.contains("403")), "{r:?}");
+            assert!(!karta.exists());
+            g.zmen(z, &init, |f| f.ako = Ako::Dlzka);
+            let _ = g.vezmi_ziadosti();
+            // film začal uprostred sťahovania (pred 3. súborom) → prerušené, na karte nič
+            let mut volani = 0;
+            let r = kolo_proti(
+                &g,
+                z,
+                &kluc,
+                &karta,
+                &mut || {
+                    volani += 1;
+                    volani <= 3
+                },
+                true,
+            );
+            assert_eq!(r, Vysledok::Prerusene);
+            assert_eq!(g.vezmi_mena().len(), 4, "stav, podpis a dva súbory");
+            assert!(!karta.exists());
+            // mimo okna zápisu na kľúč sa novšia verzia ani nesťahuje (len malý stav a podpis)
+            let r = kolo_proti(&g, z, &kluc, &karta, &mut || true, false);
+            assert_eq!(r, Vysledok::CakaNaOkno("bbb2222".into()));
+            assert_eq!(g.vezmi_mena(), [kanal::STAV, kanal::PODPIS]);
+            assert!(!karta.exists());
+            // presmerovanie v slučke: klient po 3 presmerovaniach prestane (4 požiadavky)
+            let r = kolo_proti(&g, "slucka", &kluc, &karta, &mut || true, true);
+            assert!(matches!(&r, Vysledok::Chyba(e) if e.contains("presmerovaní")), "{r:?}");
+            assert_eq!(g.vezmi_mena().len(), 4);
+            // server spojenie prijme a hneď zavrie (bez odpovede) → chyba siete
+            let nemy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mrtvy =
+                MiestnyGitHub { web: nemy.local_addr().unwrap().port(), ulozisko: 0, stav: Arc::default() };
+            std::thread::spawn(move || nemy.incoming().flatten().for_each(drop));
+            let r = kolo_proti(&mrtvy, z, &kluc, &karta, &mut || true, true);
+            assert!(matches!(&r, Vysledok::Chyba(e) if e.contains(kanal::STAV)), "{r:?}");
+            assert!(!karta.exists());
+            // opakovanie pri chybe siete (v KLÍČI po 3 s a 10 s, tu po 1 ms): tri výpadky toho istého súboru po sebe
+            // kolo zahodia (tri pokusy), dva prejdú – súbor sa stiahne na tretí pokus a verzia sa zapíše
+            let _ = g.vezmi_ziadosti();
+            let ms = [Duration::from_millis(1); 2];
+            assert_eq!(ms.len(), PRESTAVKY_POKUSOV.len());
+            g.zmen(z, &init, |f| f.vypadkov = 3);
+            let r = kolo_s_opakovanim(&g, z, &kluc, &karta, &mut || true, true, &ms);
+            assert!(matches!(&r, Vysledok::Chyba(e) if e.contains(&init)), "{r:?}");
+            assert_eq!(g.vezmi_mena().iter().filter(|m| **m == init).count(), 3, "tri pokusy o súbor");
+            assert!(!karta.exists());
+            // príliš veľký súbor a 404 sa neopakujú (nie sú to chyby siete)
+            g.zmen(z, &init, |f| f.data.push(0));
+            let r = kolo_s_opakovanim(&g, z, &kluc, &karta, &mut || true, true, &ms);
+            assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("veľkosť")), "{r:?}");
+            assert_eq!(g.vezmi_mena().iter().filter(|m| **m == init).count(), 1, "bez opakovania");
+            g.zmen(z, &init, |f| {
+                f.data.pop();
+                f.vypadkov = 2;
+            });
+            let r = kolo_s_opakovanim(&g, z, &kluc, &karta, &mut || true, true, &ms);
+            assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
+            assert_eq!(g.vezmi_mena().iter().filter(|m| **m == init).count(), 3, "stiahnutý na tretí pokus");
+            // súbor na karte je celý (nie useknutý z prvých pokusov)
+            assert!(std::fs::read(karta.join("bbb2222").join("init")).unwrap() == subory[0].1);
+            // verzia, ktorá na tejto krabičke zlyhala (stav na karte), sa už nestiahne
+            let mut s = stav_karty(&karta);
+            s.skusana = None;
+            s.zlyhane = vec!["ddd4444".into()];
+            std::fs::write(karta.join("stav.txt"), s.do_textu()).unwrap();
+            vydaj(&g, z, &tajny, ("ddd4444", 4000), &subory, &|_| Ako::Dlzka);
+            let _ = g.vezmi_ziadosti();
+            let r = kolo_proti(&g, z, &kluc, &karta, &mut || true, true);
+            assert_eq!(r, Vysledok::Zlyhala("ddd4444".into()));
+            assert_eq!(g.vezmi_mena(), [kanal::STAV, kanal::PODPIS]);
+            assert!(!karta.join("ddd4444").exists());
+            let _ = std::fs::remove_dir_all(&karta);
+        }
+
+        /// **Skutočný GitHub zdrojom krabičky** ([`GitHub`] – adresa, autority Mozilla, preklad mien systémom; aj
+        /// núdzová cesta bez overenia certifikátu) na existujúcom verejnom vydaní `aktualizacia-klic`: súbor cez
+        /// presmerovanie na úložisko, chýbajúci súbor a chýbajúce vydanie 404, príliš veľký súbor sa odmietne podľa
+        /// `Content-Length` bez sťahovania. Potrebuje priamy internet (počítač vývojára alebo CI).
+        #[test]
+        #[ignore = "verejný internet: cargo test -p sklenik-klic -- --ignored --nocapture kanal_skutocny_github"]
+        fn kanal_skutocny_github() {
+            for nudza in [false, true] {
+                let mut gh = GitHub::novy("aktualizacia-klic", nudza);
+                let t = Instant::now();
+                let d =
+                    gh.ziskaj("aktualizacia-klic-aarch64.tar.gz", 64 << 20).unwrap().expect("súbor vydania");
+                println!(
+                    "KANAL_GITHUB nudza={nudza} subor={} B za {:.1} s",
+                    d.len(),
+                    t.elapsed().as_secs_f64()
+                );
+                assert!(d.len() > 1 << 20 && d.starts_with(&[0x1f, 0x8b]), "gzip, {} B", d.len());
+                assert!(gh.odpoved && gh.tls_chyba.is_none());
+                let e = gh.ziskaj("aktualizacia-klic-aarch64.tar.gz", 1000).unwrap_err();
+                assert!(e.starts_with(VACSI_AKO_SMIE) && e.contains(&format!("({} B", d.len())), "{e}");
+                assert_eq!(gh.ziskaj("taky-subor-vo-vydani-nie-je.txt", 1000), Ok(None));
+                let mut nie_je = GitHub::novy("znacka-ktora-na-githube-nie-je", nudza);
+                assert_eq!(nie_je.ziskaj(kanal::STAV, kanal::NAJVIAC_STAV_B), Ok(None));
+            }
+        }
+
+        /// **Ručná skúška celej cesty proti ľubovoľnému serveru** – skutočný klient ([`kolo`], [`ziskaj_z_adresy`],
+        /// zápis cestou R264 do priečinka, štartér) proti vydaniu na adrese z prostredia: miestny server, ktorý
+        /// napodobňuje GitHub (`nastroje/kanal_github_rozhodca.py` – nezávislý rozhodca), alebo skutočné vydanie na
+        /// GitHube (skúška nanečisto skôr, ako sa naň pozrie krabička).
+        ///
+        /// - `ORCHIDEA_KANAL_ADRESA` – adresa vydania (`https://github.com/tarzanislav/orchidea/releases/download/<značka>`
+        ///   alebo `http://127.0.0.1:<port>/tarzanislav/orchidea/releases/download/<značka>`); bez nej sa skúška
+        ///   preskočí;
+        /// - `ORCHIDEA_KANAL_KLUC` – verejný kľúč vydavateľa šestnástkovo (bez neho kľúč kanála v programe);
+        /// - `ORCHIDEA_KANAL_ARCH` – procesor krabičky (bez neho procesor tohto počítača). Balík pre iný procesor, ako
+        ///   má tento počítač, sa stiahne a overí (podpis, veľkosti, BLAKE3), ale nezapíše – zápis je cesta R264 len
+        ///   pre vlastný procesor;
+        /// - `ORCHIDEA_KANAL_VERZIA`, `ORCHIDEA_KANAL_CAS` – bežiaca verzia a čas jej zostavenia (bez nich `aaa1111`
+        ///   a 1 – novšie je každé vydanie);
+        /// - `ORCHIDEA_KANAL_KARTA` – priečinok aktualizácie „na karte“ (bez neho dočasný, po skúške sa zmaže);
+        /// - `ORCHIDEA_KANAL_KOREN` – koreňová autorita namiesto zoznamu Mozilla (súbor DER) a
+        ///   `ORCHIDEA_KANAL_PREKLAD` – `meno=adresa,meno=adresa` (preklad mien bez DNS): HTTPS cez sprostredkovateľa
+        ///   skúšobného prostredia;
+        /// - `ORCHIDEA_KANAL_OCAKAVANE` – slovo výsledku, ktoré má vyjsť (`pripravena`, `odmietnute`, `nic`, `nie_je`,
+        ///   `chyba`, `zlyhala`); bez neho skúška výsledok len vypíše;
+        /// - `ORCHIDEA_KANAL_SUBOR` – súbor, ktorý sa z adresy stiahne navyše sám (veľkosť a SHA-256 do výpisu).
+        #[test]
+        #[ignore = "ručná skúška: ORCHIDEA_KANAL_ADRESA=… cargo test -p sklenik-klic -- --ignored --nocapture kanal_proti_serveru"]
+        fn kanal_proti_serveru() {
+            struct Server<'a> {
+                zaklad: &'a str,
+                overenie: &'a dyn orchidea_siet::tls::Overovac,
+                preklad: &'a [(String, IpAddr)],
+                tls_chyba: Option<String>,
+                odpoved: bool,
+                /// súbor, jeho veľkosť (`None` = 404) alebo chyba, čas
+                stiahnute: Vec<(String, Result<Option<usize>, String>, Duration)>,
+            }
+            impl Zdroj for Server<'_> {
+                fn ziskaj(&mut self, subor: &str, najviac: usize) -> Result<Option<Vec<u8>>, String> {
+                    use orchidea_siet::http;
+                    let preklad = self.preklad;
+                    let mut preloz = |meno: &str| -> Result<Vec<IpAddr>, http::Chyba> {
+                        match preklad.iter().find(|(m, _)| m == meno) {
+                            Some((_, adresa)) => Ok(vec![*adresa]),
+                            None => http::preloz_systemom(meno).map_err(http::Chyba::Spojenie),
+                        }
+                    };
+                    let t = Instant::now();
+                    let r = ziskaj_z_adresy(
+                        &format!("{}/{subor}", self.zaklad),
+                        najviac,
+                        self.overenie,
+                        &mut preloz,
+                        &mut self.tls_chyba,
+                        &mut self.odpoved,
+                    );
+                    let velkost = r.as_ref().map(|d| d.as_ref().map(Vec::len)).map_err(String::clone);
+                    self.stiahnute.push((subor.to_string(), velkost, t.elapsed()));
+                    r
+                }
+            }
+            let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let Some(zaklad) = env("ORCHIDEA_KANAL_ADRESA") else {
+                println!("KANAL_SKUSKA preskočená – chýba ORCHIDEA_KANAL_ADRESA");
+                return;
+            };
+            let kluc = env("ORCHIDEA_KANAL_KLUC").unwrap_or_else(|| kanal::VEREJNY_KLUC.to_string());
+            let nas_arch = crate::aktualizacia::arch();
+            let arch = env("ORCHIDEA_KANAL_ARCH").unwrap_or_else(|| nas_arch.to_string());
+            let verzia = env("ORCHIDEA_KANAL_VERZIA").unwrap_or_else(|| "aaa1111".into());
+            let cas = env("ORCHIDEA_KANAL_CAS").and_then(|c| c.parse().ok()).unwrap_or(1u64);
+            let (karta, docasna) = match env("ORCHIDEA_KANAL_KARTA") {
+                Some(k) => (PathBuf::from(k), false),
+                None => (docasny("rucna"), true),
+            };
+            let preklad: Vec<(String, IpAddr)> = env("ORCHIDEA_KANAL_PREKLAD")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|p| {
+                    let (meno, adresa) = p.split_once('=')?;
+                    Some((meno.trim().to_ascii_lowercase(), adresa.trim().parse().ok()?))
+                })
+                .collect();
+            let teraz = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let overenie = match env("ORCHIDEA_KANAL_KOREN") {
+                Some(c) => {
+                    let der = std::fs::read(&c).unwrap_or_else(|e| panic!("{c}: {e}"));
+                    orchidea_siet::x509::Overenie::nove(std::slice::from_ref(&der), teraz).0
+                }
+                None => orchidea_siet::x509::Overenie::mozilla(teraz).0,
+            };
+            let mut zdroj = Server {
+                zaklad: zaklad.trim_end_matches('/'),
+                overenie: &overenie,
+                preklad: &preklad,
+                tls_chyba: None,
+                odpoved: false,
+                stiahnute: Vec::new(),
+            };
+            // jeden súbor z adresy sám (napr. veľký súbor existujúceho vydania): veľkosť a SHA-256 na porovnanie
+            // s údajom GitHubu; príliš veľký súbor sa odmietne podľa Content-Length bez sťahovania
+            if let Some(subor) = env("ORCHIDEA_KANAL_SUBOR") {
+                use orchidea_kryptografia::Odtlacok as _;
+                let t = Instant::now();
+                let d = zdroj.ziskaj(&subor, 256 << 20).unwrap().expect("súbor na adrese nie je (404)");
+                let sha: String =
+                    orchidea_kryptografia::sha2::Sha256::z(&d).iter().map(|b| format!("{b:02x}")).collect();
+                println!(
+                    "KANAL_SKUSKA sam subor={subor} {} B za {:.1} s sha256={sha}",
+                    d.len(),
+                    t.elapsed().as_secs_f64()
+                );
+                let e = zdroj.ziskaj(&subor, 1000).unwrap_err();
+                assert!(e.starts_with(VACSI_AKO_SMIE), "{e}");
+            }
+            let zapis = arch == nas_arch;
+            let mut overene = None;
+            let t = Instant::now();
+            let v = kolo(
+                &mut zdroj,
+                &kluc,
+                &arch,
+                &verzia,
+                cas,
+                &[],
+                &mut || true,
+                &mut || true,
+                &mut |v, stiahni| {
+                    if zapis {
+                        return crate::aktualizacia::priprav_z_kanala_do(&karta, v, stiahni);
+                    }
+                    // balík pre iný procesor: len stiahnuť a overiť (podpis už sedí; veľkosti a BLAKE3 overí sťahovanie)
+                    let st = stiahni()?;
+                    overene = Some((st.subory.len(), st.balik.spolu()));
+                    Ok(true)
+                },
+            );
+            for (subor, r, trvanie) in &zdroj.stiahnute {
+                println!("KANAL_SKUSKA subor={subor} {r:?} {:.2} s", trvanie.as_secs_f64());
+            }
+            let slovo = match &v {
+                Vysledok::NieJe => "nie_je",
+                Vysledok::Nic(_) => "nic",
+                Vysledok::Odmietnute(_) => "odmietnute",
+                Vysledok::Pripravena(_) => "pripravena",
+                Vysledok::Zlyhala(_) => "zlyhala",
+                Vysledok::Chyba(_) => "chyba",
+                Vysledok::Prerusene => "prerusene",
+                Vysledok::CakaNaOkno(_) => "caka_na_okno",
+            };
+            println!(
+                "KANAL_SKUSKA vysledok={slovo} {v:?} za {:.1} s (procesor {arch}, bežiaca verzia {verzia}, čas {cas}, \
+                 chyba certifikátu {:?})",
+                t.elapsed().as_secs_f64(),
+                zdroj.tls_chyba
+            );
+            if let Vysledok::Pripravena(nova) = &v {
+                if zapis {
+                    let s = stav_karty(&karta);
+                    let pamat = docasny("rucna-pamat");
+                    let rezim = crate::aktualizacia::starter_v_priecinku(&karta, &pamat);
+                    println!(
+                        "KANAL_SKUSKA karta={} skusana={:?} štartér={rezim:?}",
+                        karta.display(),
+                        s.skusana
+                    );
+                    assert_eq!(s.skusana.as_deref(), Some(nova.as_str()));
+                    if s.pokusov == 0 {
+                        assert_eq!(rezim, Some(format!("skuska {nova} 1")));
+                    }
+                    let _ = std::fs::remove_dir_all(&pamat);
+                } else if let Some((pocet, bajtov)) = overene {
+                    println!(
+                        "KANAL_SKUSKA overené bez zápisu: {pocet} súborov, {bajtov} B (balík pre {arch}, tento počítač \
+                         {nas_arch})"
+                    );
+                }
+            }
+            if let Some(ocakavane) = env("ORCHIDEA_KANAL_OCAKAVANE") {
+                assert_eq!(slovo, ocakavane, "{v:?}");
+            }
+            if docasna {
+                let _ = std::fs::remove_dir_all(&karta);
+            }
+        }
     }
 }

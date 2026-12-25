@@ -26,7 +26,12 @@ use crate::dns;
 
 /// Najdlhšia hlavička odpovede (všetky riadky spolu) a jeden riadok.
 const NAJDLHSIA_HLAVICKA: usize = 64 * 1024;
-const NAJDLHSI_RIADOK: usize = 8 * 1024;
+/// **Kanál aktualizácií (H350, kontrola 25. 12. 2026):** presmerovanie GitHubu na súbor vydania (302) nesie riadok
+/// `Content-Security-Policy` dlhý 4 204 B [F, `curl` 25. 12. 2026] – polovica doterajšieho limitu 8 kB. Prehliadače
+/// berú riadky oveľa dlhšie, takže GitHub ho môže predĺžiť bez toho, aby si to všimol; krabička u používateľa by
+/// potom nestiahla žiadnu aktualizáciu (a zberač žiadne vydanie). Pamäť stráži ďalej [`NAJDLHSIA_HLAVICKA`] (všetky
+/// riadky spolu) – jeden riadok smie mať polovicu z nej.
+const NAJDLHSI_RIADOK: usize = 32 * 1024;
 const NAJVIAC_POLI: usize = 128;
 /// Najviac presmerovaní (RFC 9110 15.4 – klient má zistiť slučku; 5 ako bežné prehliadače odporúčali v RFC 2068).
 pub const NAJVIAC_PRESMEROVANI: usize = 5;
@@ -1301,6 +1306,67 @@ mod testy {
         assert!(matches!(hlavicka("HTTP/1.1 +20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))), "H115: znamienko");
         let dlha = format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(NAJDLHSI_RIADOK));
         assert!(matches!(hlavicka(&dlha), Err(Chyba::Poskodena(_))));
+    }
+
+    /// **Kanál aktualizácií (H350) – presmerovanie GitHubu na súbor vydania** [F, `curl` 25. 12. 2026: 302 má 23
+    /// riadkov, spolu 6 452 B; najdlhší `Content-Security-Policy` 4 204 B, `Location` 956 B]. Hlavička sa prečíta aj
+    /// s riadkom CSP päťkrát dlhším (rezerva na rast – predtým limit 8 kB); adresa úložiska na inom hostiteľovi
+    /// s podpísanými parametrami (obe podoby, ktoré GitHub dáva: Azure SAS s `jwt` a S3 `X-Amz-…`) ostane po spojení
+    /// **bajt po bajte** – zmenený znak by úložisko odmietlo (403).
+    #[test]
+    fn presmerovanie_githubu_na_subor_vydania() {
+        let csp = format!("default-src 'none'; connect-src 'self'{}", " uploads.github.com".repeat(1100));
+        assert!(csp.len() > 20_000 && csp.len() < NAJDLHSI_RIADOK);
+        let azure = "https://release-assets.githubusercontent.com/github-production-release-asset/1463407986/\
+                     87d3f215-726c-4fb2-bcbc-9198ade13a9a?sp=r&sv=2018-11-09&sr=b&spr=https&\
+                     se=2026-12-25T00%3A43%3A07Z&rscd=attachment%3B+filename%3Dklic-aarch64--usr--bin--hevc_meranie&\
+                     rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&\
+                     sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-24T23%3A35%3A00Z&\
+                     ske=2026-12-25T00%3A36%3A00Z&sks=b&skv=2018-11-09&sig=Sk%2BUs0bny%2FPodpis%3D&\
+                     jwt=eyJ0eXAi.eyJpc3MiOiJza3VzYmEifQ.c2t1c29ibnk_LXBvZHBpcw&\
+                     response-content-disposition=attachment%3B%20filename%3Dklic-aarch64--usr--bin--hevc_meranie&\
+                     response-content-type=application%2Foctet-stream";
+        let s3 = "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1463407986/\
+                  87d3f215-726c-4fb2-bcbc-9198ade13a9a?X-Amz-Algorithm=AWS4-HMAC-SHA256&\
+                  X-Amz-Credential=SKUSOBNY%2F20261224%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261224T235952Z&\
+                  X-Amz-Expires=1800&X-Amz-Signature=0123456789abcdef&X-Amz-SignedHeaders=host&\
+                  response-content-disposition=attachment%3B%20filename%3Dklic-aarch64--init&\
+                  response-content-type=application%2Foctet-stream";
+        let zdroj = Url::rozober(
+            "https://github.com/tarzanislav/orchidea/releases/download/pouzivatel-skuska/\
+             klic-aarch64--usr--lib--orchidea--moduly--kernel_2712--poradie.txt",
+        )
+        .unwrap();
+        assert!(zdroj.cesta.ends_with("/klic-aarch64--usr--lib--orchidea--moduly--kernel_2712--poradie.txt"));
+        for kam in [azure, s3] {
+            let t = format!(
+                "HTTP/1.1 302 Found\r\nServer: github.com\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 Content-Security-Policy: {csp}\r\nLocation: {kam}\r\nCache-Control: no-cache\r\n\
+                 Set-Cookie: _gh_sess=skusobna; path=/; secure; httponly; SameSite=Lax\r\n\
+                 Set-Cookie: logged_in=no; domain=github.com; path=/; secure; HttpOnly; SameSite=Lax\r\n\
+                 Vary: X-PJAX, X-PJAX-Container, Turbo-Visit, Turbo-Frame, Accept-Encoding, Accept\r\n\
+                 Content-Length: 0\r\n\r\n"
+            );
+            let h = hlavicka(&t).unwrap();
+            assert_eq!((h.stav, h.pole("location")), (302, Some(kam)));
+            assert_eq!(ramec(&h).unwrap(), Ramec::Dlzka(0));
+            let u = zdroj.spoj(h.pole("location").unwrap()).unwrap();
+            assert_eq!(u.to_string(), kam, "adresa úložiska bez zmeny");
+            assert!(u.zabezpecene && u.port == 443 && !zdroj.rovnaky_povod(&u), "iný hostiteľ, stále HTTPS");
+            assert_eq!(
+                u.host(),
+                kam["https://".len()..].split('/').next().unwrap(),
+                "pole Host = meno úložiska"
+            );
+            let z = String::from_utf8(ziadost(&u, &[])).unwrap();
+            assert!(z.starts_with(&format!("GET {} HTTP/1.1\r\nHost: {}\r\n", u.cesta, u.host())), "{z}");
+            assert!(!z.to_ascii_lowercase().contains("cookie"), "cookies GitHubu sa úložisku neposielajú");
+        }
+        // úložisko po HTTP (bez šifrovania) sa z HTTPS neprijme
+        assert!(matches!(
+            zdroj.spoj("http://release-assets.githubusercontent.com/x"),
+            Err(Chyba::Zabezpecene(_))
+        ));
     }
 
     fn odpoved(t: &[u8]) -> (Hlavicka, Telo<Cursor<Vec<u8>>>) {
