@@ -101,6 +101,19 @@ impl AacDekoder {
         }
     }
 
+    /// **A Fable zvuk:** AAC-LC s jadrom do 24 kHz, ktorého konfigurácia SBR výslovne nemá (napr. zvukové vydanie
+    /// filmu vo fMP4 s 22,05 alebo 24 kHz) a televízor takú frekvenciu neprijme (HDMI berie spravidla 32, 44,1
+    /// a 48 kHz) – dekodér s bankou QMF dá výstup na dvojnásobnej frekvencii (ako pri implicitnom SBR bez údajov
+    /// SBR), namiesto filmu bez zvuku. `None` = konfigurácia taká nie je.
+    pub fn novy_s_dvojnasobkom(konfiguracia: &[u8], parametre: ParametreZvuku) -> Option<AacDekoder> {
+        let mut k = z_asc(konfiguracia).ok()?;
+        if !SBR_OVERENE || k.sbr.is_some() || k.typ_objektu != AOT_LC || k.frekvencia > 24_000 {
+            return None;
+        }
+        k.sbr = Some(2 * k.frekvencia);
+        AacDekoder::s_konfiguraciou(k, parametre, Rezim::Surovy).ok()
+    }
+
     /// `Kodek::AacLatm`: pakety sú rámce LOAS; `konfiguracia` (ak je) je `AudioSpecificConfig` z toku.
     pub fn novy_latm(konfiguracia: &[u8], parametre: ParametreZvuku) -> Vysledok<AacDekoder> {
         let k = if konfiguracia.is_empty() {
@@ -395,6 +408,37 @@ mod skusky {
         dlhe.extend_from_slice(&[0x56, 0xE5, 0x00]);
         let kd = z_asc(&dlhe).unwrap();
         assert_eq!(implicitne_sbr(kd, &dlhe).sbr, None);
+    }
+
+    /// A Fable zvuk: AAC-LC 24 kHz výslovne bez SBR a televízor len so 44,1 a 48 kHz – výstup 48 kHz bankou QMF
+    /// (predtým „televízor neprijme 24000 Hz“ a film bez zvuku); televízor, ktorý 24 kHz berie, dostane 24 kHz.
+    #[test]
+    fn lc_24_khz_na_tv_bez_24_khz() {
+        use crate::prehravanie::vystup_zvuku;
+        use crate::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
+        use crate::stopa::{Kodek, Stopa};
+        let asc = [0x13, 0x10, 0x56, 0xE5, 0x00];
+        assert_eq!(z_asc(&asc).unwrap().sbr, None);
+        let mut s = Stopa::nova(1, Kodek::Aac, orchidea_jadro::Zlomok::novy(1, 24_000).unwrap());
+        s.zvuk = Some(ParametreZvuku { frekvencia: 24_000, ..parametre(2) });
+        s.konfiguracia = asc.to_vec();
+        for (frekvencie, vystup) in
+            [(vec![44_100, 48_000], 48_000), (vec![24_000, 48_000], 24_000), (vec![], 24_000)]
+        {
+            let sch = SchopnostiHdmi {
+                formaty: vec![FormatVzoriekHdmi::S32Le],
+                max_kanalov: 2,
+                frekvencie,
+                max_bitov: 24,
+                priechod_ac3: false,
+                priechod_eac3: false,
+                oneskorenie_tv_ns: None,
+            };
+            let (_, d) = vystup_zvuku(&s, &sch, crate::hdmi::VolbyZvuku::default(), None).unwrap();
+            assert_eq!(d.unwrap().parametre().frekvencia, vystup);
+        }
+        // 44,1 kHz jadro alebo už s SBR: nie
+        assert!(AacDekoder::novy_s_dvojnasobkom(&[0x12, 0x10], parametre(2)).is_none());
     }
 
     #[test]

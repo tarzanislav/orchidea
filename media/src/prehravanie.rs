@@ -137,6 +137,18 @@ pub fn vystup_zvuku(
         return Ok((p, None));
     }
     let mut d = dekoder_stopy(s, vonkajsi)?;
+    // A Fable zvuk: AAC-LC do 24 kHz bez SBR a televízor takú frekvenciu neprijme, dvojnásobnú áno → výstup na
+    // dvojnásobku bankou QMF dekodéra (inak „televízor neprijme 24000 Hz“ a film bez zvuku)
+    let f = d.parametre().frekvencia;
+    let prijme = |f: u32| schopnosti.frekvencie.is_empty() || schopnosti.frekvencie.contains(&f);
+    if s.kodek == Kodek::Aac
+        && !prijme(f)
+        && prijme(2 * f)
+        && let Some(p) = s.zvuk
+        && let Some(n) = crate::aac::AacDekoder::novy_s_dvojnasobkom(&s.konfiguracia, p)
+    {
+        d = Box::new(n);
+    }
     // H332: kompresia dynamiky z toku (AC-3, E-AC-3 dynrng) podľa voľby – predvolene plná dynamika
     d.kompresia_dynamiky(volby.kompresia_dynamiky);
     // H229: výstup prijme menej kanálov ako stopa (E-AC-3 7.1 a televízor 5.1) – dekodér smie dekódovať menej

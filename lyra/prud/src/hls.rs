@@ -435,7 +435,133 @@ fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<H
     let text = orchidea_media::m3u::dekoduj(&b)?.text;
     let zaklad = kde.as_deref().unwrap_or(adresa);
     // H408b: film bez servera a zvukové vydania – formálna chyba zoznamu nesmie znamenať film bez zvuku
-    if op.zhovievavo { hls::rozober_zhovievavo(&text, zaklad) } else { hls::rozober(&text, zaklad) }
+    let r = if op.zhovievavo { hls::rozober_zhovievavo(&text, zaklad) } else { hls::rozober(&text, zaklad) };
+    // A Fable zvuk: server namiesto zoznamu poslal niečo iné (stránku chyby, JSON, prázdne telo) – do dôvodu
+    // hrubý druh a najviac 8 B tela (nič o človeku; bez adries)
+    r.map_err(|e| match e {
+        Chyba::PoskodeneData(t) if t.contains("#EXTM3U") => Chyba::PoskodeneData(format!(
+            "HLS: namiesto zoznamu prišlo iné telo ({} bajtov={})",
+            crate::s3::podpis_zaciatku(&b),
+            b.len()
+        )),
+        e => e,
+    })
+}
+
+/// **A Fable zvuk – film bez servera sťahuje po jednom** (poskytovatelia IPTV dovoľujú účtu jedno súbežné
+/// sledovanie; druhé súbežné spojenie niektoré panely berú ako druhé zariadenie a odmietnu ho alebo pošlú náhradný
+/// obsah). Obraz a samostatné zvukové vydanie mali doteraz každý svoje otvorené telo segmentu naraz – \[F\] dve
+/// spojenia súčasne od prvej sekundy filmu (skúška `fable_film_stahuje_po_jednom`). Tento obal pred každou novou
+/// požiadavkou **dočíta rozpracované telo do pamäte** (najviac [`NAJVIAC_DOCITANIA`]; zvyšok jedného segmentu) –
+/// spojenie sa vráti do bazéna a ďalšia požiadavka ide po ňom. Naraz je teda otvorené najviac jedno telo
+/// a spravidla jedno spojenie TCP. Väčší zvyšok sa nedočíta (ostáva súbežné – ako doteraz).
+struct PoJednom {
+    st: Arc<dyn Stahovac>,
+    otvorene: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Rozpracovane>>>,
+}
+
+/// Najviac bajtov rozpracovaného tela, ktoré [`PoJednom`] dočíta do pamäte (segment 4K ≈ 20–40 MB).
+const NAJVIAC_DOCITANIA: usize = 96 << 20;
+
+struct Rozpracovane {
+    vnutri: Option<Box<dyn Read + Send>>,
+    zasoba: Vec<u8>,
+    od: usize,
+    chyba: Option<std::io::Error>,
+}
+
+struct TeloPoJednom(Arc<std::sync::Mutex<Rozpracovane>>);
+
+impl Read for TeloPoJednom {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if r.od < r.zasoba.len() {
+            let n = buf.len().min(r.zasoba.len() - r.od);
+            buf[..n].copy_from_slice(&r.zasoba[r.od..r.od + n]);
+            r.od += n;
+            if r.od == r.zasoba.len() {
+                r.zasoba = Vec::new();
+                r.od = 0;
+            }
+            return Ok(n);
+        }
+        if let Some(e) = r.chyba.take() {
+            return Err(e);
+        }
+        let Some(v) = r.vnutri.as_mut() else { return Ok(0) };
+        let n = v.read(buf)?;
+        if n == 0 && !buf.is_empty() {
+            r.vnutri = None;
+        }
+        Ok(n)
+    }
+}
+
+impl PoJednom {
+    fn novy(st: Arc<dyn Stahovac>) -> PoJednom {
+        PoJednom { st, otvorene: std::sync::Mutex::default() }
+    }
+
+    /// Dočíta rozpracované telo (ak je) do pamäte – jeho spojenie je potom voľné.
+    fn docitaj(&self) {
+        let Some(r) = self.otvorene.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else { return };
+        let mut r = r.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut v) = r.vnutri.take() else { return };
+        let od = r.od;
+        r.zasoba.drain(..od);
+        r.od = 0;
+        let mut kus = vec![0u8; KUS];
+        loop {
+            if r.zasoba.len() > NAJVIAC_DOCITANIA {
+                // priveľký zvyšok – ostáva otvorené (súbežne ako doteraz)
+                r.vnutri = Some(v);
+                return;
+            }
+            match v.read(&mut kus) {
+                Ok(0) => return,
+                Ok(n) => r.zasoba.extend_from_slice(&kus[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => {
+                    // chybu dostane čitateľ tela po zásobe (opakovanie rieši [`TeloSegmentu`])
+                    r.chyba = Some(e);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn obal(&self, telo: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
+        let r = Arc::new(std::sync::Mutex::new(Rozpracovane {
+            vnutri: Some(telo),
+            zasoba: Vec::new(),
+            od: 0,
+            chyba: None,
+        }));
+        *self.otvorene.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&r);
+        Box::new(TeloPoJednom(r))
+    }
+}
+
+impl Stahovac for PoJednom {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.docitaj();
+        self.st.stiahni(adresa, rozsah).map(|t| self.obal(t))
+    }
+
+    fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.docitaj();
+        self.st.stiahni_raz(adresa, rozsah).map(|t| self.obal(t))
+    }
+
+    fn stiahni_s_adresou(
+        &self,
+        adresa: &str,
+        rozsah: Option<(u64, u64)>,
+        raz: bool,
+    ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        self.docitaj();
+        self.st.stiahni_s_adresou(adresa, rozsah, raz).map(|(t, kde)| (self.obal(t), kde))
+    }
 }
 
 /// H52: telo segmentu, ktoré po prerušení spojenia (reset, čas vypršal, telo kratšie ako `Content-Length`)
@@ -649,14 +775,27 @@ struct ZvukZoznamu {
 /// obmedzenie účtu ([`odmietnute`]) – až potom ďalšie vydanie.
 const ODSTUPY_ODMIETNUTIA: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
-/// **H408b:** server požiadavku odmietol stavom 403, 429, 458, 509 alebo 551 (panely Xtream nimi hlásia prekročený
-/// počet spojení účtu alebo dočasné odmietnutie) – o chvíľu to môže prejsť.
-fn odmietnute(e: &Chyba) -> bool {
+/// **A Fable zvuk:** stav HTTP z textu chyby klienta – „server odpovedal N“ aj „server adresu odmietol (N)“
+/// (tak hlási 401, 403 a 410 skutočný klient [`crate::http::KlientHttp`]).
+fn stav_chyby(e: &Chyba) -> Option<u16> {
     let t = e.to_string();
-    t.split("server odpovedal ").nth(1).is_some_and(|z| {
-        let stav: String = z.chars().take_while(char::is_ascii_digit).collect();
-        matches!(stav.as_str(), "403" | "429" | "458" | "509" | "551")
+    ["server odpovedal ", "server adresu odmietol ("].iter().find_map(|z| {
+        let stav: String = t.split(z).nth(1)?.chars().take_while(char::is_ascii_digit).collect();
+        stav.parse().ok()
     })
+}
+
+/// **H408b:** server požiadavku odmietol stavom 403, 429, 458, 509 alebo 551 (panely Xtream nimi hlásia prekročený
+/// počet spojení účtu alebo dočasné odmietnutie) – o chvíľu to môže prejsť. **A Fable zvuk:** stav 403 skutočný
+/// klient hlási textom „server adresu odmietol (403)“ – predtým sa nerozpoznal a opakovanie pri ňom nikdy nebolo
+/// (skúšobný server H408b hlásil „server odpovedal 458“).
+fn odmietnute(e: &Chyba) -> bool {
+    matches!(stav_chyby(e), Some(403 | 429 | 458 | 509 | 551))
+}
+
+/// **A Fable zvuk:** otázka adresy (`?…` bez fragmentu), ak ju má.
+fn otazka_adresy(a: &str) -> Option<&str> {
+    a.split('#').next()?.split_once('?').map(|(_, q)| q).filter(|q| !q.is_empty())
 }
 
 /// **H408:** koľko ďalších vydaní sa skúsi, keď sa vybraté neotvorí (každý pokus = zoznam a prvý segment).
@@ -1336,6 +1475,10 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
         None
     };
     let op = Opakovanie::z(&volby);
+    // A Fable zvuk: film bez servera sťahuje po jednom (účet IPTV = jedno sledovanie; obraz a zvukové vydanie
+    // nikdy dve otvorené telá naraz)
+    let st: Arc<dyn Stahovac> = if volby.film.is_some() { Arc::new(PoJednom::novy(st)) } else { st };
+    let povodna = adresa.to_string();
     // H75, H408: zvukové vydania hlavného zoznamu pre vybraný variant
     let mut zvuk_zoznamu: Option<ZvukZoznamu> = None;
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
@@ -1447,6 +1590,35 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                         ),
                     );
                     r = otvor_zvuk(st.clone(), a.clone(), otazka.clone(), &volby);
+                }
+                // A Fable zvuk: server vydanie odmieta (4xx) a jeho adresa nemá otázku, hoci adresa variantu alebo
+                // filmu ju má (token relácie – zoznam ho dal riadkom s adresou, nie atribútu `URI="…"`) → to isté
+                // vydanie s touto otázkou, aj pre jeho segmenty bez otázky
+                if r.as_ref().is_err_and(|e| stav_chyby(e).is_some_and(|s| (400..500).contains(&s)))
+                    && otazka_adresy(&a).is_none()
+                {
+                    let mut skusene: Vec<&str> = Vec::new();
+                    for q in [otazka_adresy(&s.adresa), otazka_adresy(&povodna)].into_iter().flatten() {
+                        if skusene.contains(&q) {
+                            continue;
+                        }
+                        skusene.push(q);
+                        if let Ok(z) = otvor_zvuk(st.clone(), format!("{a}?{q}"), Some(q.to_string()), &volby)
+                        {
+                            hlas_text(
+                                &volby,
+                                &format!(
+                                    "HLS: zvukové vydanie {}/{} otvorené s otázkou adresy {} (server ho bez nej \
+                                     odmietol)",
+                                    n + 1,
+                                    pokusy.len(),
+                                    if skusene.len() == 1 { "variantu" } else { "filmu" }
+                                ),
+                            );
+                            r = Ok(z);
+                            break;
+                        }
+                    }
                 }
                 r.map(|z| {
                     let stopy = z.stopy.clone();
@@ -2141,7 +2313,20 @@ fn otvor_od(
         if p.prvy_hotovy() && z.koniec && Podavac::segment(z, p.dalsi).is_none() {
             p.zivy.ukonci();
         }
-        let k = kontajner::otvor_zivy(p.zivy.clone(), Limity::default())?;
+        let k = kontajner::otvor_zivy(p.zivy.clone(), Limity::default()).map_err(|e| match e {
+            // A Fable zvuk: čo server namiesto segmentu poslal (hrubý druh a najviac 8 B – bez adries)
+            Chyba::PoskodeneData(t) if t.contains("neznámy formát") => {
+                let mut d = [0u8; 64];
+                let od = orchidea_media::ZdrojBajtov::dlzka(&p.zivy).saturating_sub(p.zivy.v_okne() as u64);
+                let n = orchidea_media::ZdrojBajtov::citaj_na(&p.zivy, od, &mut d).unwrap_or(0);
+                Chyba::PoskodeneData(format!(
+                    "HLS: segment má neznámy formát ({} bajtov={})",
+                    crate::s3::podpis_zaciatku(&d[..n]),
+                    p.zivy.v_okne()
+                ))
+            }
+            e => e,
+        })?;
         let strop = NA_OTVORENIE_ZVUKU.min(volby.okno);
         let znova = matches!(k.format(), FormatKontajnera::MpegTs { .. })
             && zvuk_bez_parametrov(k.stopy())
