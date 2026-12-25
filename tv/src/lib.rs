@@ -22,6 +22,8 @@ pub mod ikony_pocasia;
 pub mod iptv;
 pub mod kreslenie;
 pub mod lave_menu;
+/// H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky).
+pub mod lyra;
 pub mod nastavenia;
 pub mod navigacia;
 /// H318: otázka s tlačidlami a pruhom priebehu (klon karty, potvrdenia KLÍČA na obrazovke).
