@@ -115,6 +115,10 @@ Jediné miesto v kóde: tabuľka `KNIZNICA_KRABICKY` v `sklenik/klic/src/tv_obra
   Rozhodnutie patrí časti kódu, ktorá kartu spravuje – pozri „Čo ostáva“. **Dovtedy video nahraté z telefónu v LÝRE
   nevidno**; z USB kľúča a z karty v otvore videá hrajú.
 - Keď H429 umiestnenie zmení, stačí upraviť tabuľku (cesta, druh, meno albumu priamych súborov).
+- **Spojenie s H429 po zlúčení vetiev:** LÝRA číta ten istý formát vlastnou čítačkou (vetva H429 v čase tejto práce
+  nebola v základe). Po zlúčení sa dajú mená `.nazov` a `.nazvy` a korene vziať z `sklenik/klic/src/albumy.rs`
+  (`SUBOR_NAZVU`, `SUBOR_NAZVOV`) namiesto vlastných konštánt v `zdroje.rs`; mazanie z LÝRY by volalo
+  `albumy::suhrn_mazania` a `albumy::zmaz` (dnes LÝRA nič nemaže). `ORCHIDEA/STIAHNUTE/` LÝRA nečíta (vyhradené).
 
 ### Čo si LÝRA pamätá
 

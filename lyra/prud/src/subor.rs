@@ -76,9 +76,11 @@ pub(crate) fn otvor(
 mod skusky {
     use super::*;
 
-    /// Úplná cesta platná na každom systéme (na Windows s písmenom jednotky) – súbor nemusí byť.
+    /// Úplná cesta platná na každom systéme (na Windows s písmenom jednotky) – súbor nemusí byť; bez dočasného
+    /// priečinka systému (WASI ho nemá).
     fn uplna(meno: &str) -> PathBuf {
-        std::env::temp_dir().join("lyra").join("sda1").join("Dovolenka 2026").join(meno)
+        let koren = if cfg!(windows) { r"C:\lyra" } else { "/run/lyra" };
+        Path::new(koren).join("sda1").join("Dovolenka 2026").join(meno)
     }
 
     #[test]
@@ -143,6 +145,7 @@ mod skusky {
     /// Miestny súbor sa otvorí vo vlákne ako kontajner (medzery a diakritika v mene); súbor, ktorý nie je, dá
     /// chybu bez cesty.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn otvorenie_miestneho_suboru() {
         use orchidea_media::DruhStopy;
         let d = std::env::temp_dir().join(format!("lyra-prud-subor-{}", std::process::id()));
