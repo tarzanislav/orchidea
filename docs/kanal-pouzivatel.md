@@ -275,3 +275,5 @@ Kľúče, medze a postup: `docs/hlasenia-pouzivatel.md`.
   novší čas zostavenia) – oprava = nové zostavenie (napr. revert v `main`) a nové vydanie podľa bodov 1–3.
 - **Na krabičke ručne:** zmazanie priečinka `aktualizacia` na spúšťacom USB kľúči = beží KLÍČ zapísaný Zapisovačom.
 - **Vypnúť na jednej krabičke:** riadok `aktualizacie_pouzivatel=nie` v `SKLENIK.TXT` (Zapisovač ho nemení).
+
+<!-- Skúška kanála 25. 12. 2026 večer: malá aktualizácia nad obrazom A3 (H445, H443, H452 menovka). -->
