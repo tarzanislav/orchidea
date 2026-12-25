@@ -529,6 +529,20 @@ struct Displej {
 static STRAZCA_KARTY: Mutex<Option<fs::File>> = Mutex::new(None);
 /// H38: pamäť konzoly fbdev už je čierna (raz za beh – v grafickom režime do nej jadro nepíše).
 static FB_VYMAZANE: AtomicBool = AtomicBool::new(false);
+/// **H459:** na obrazovke jadra (fbdev) je logo ORCHIDEA – od štartéra (KLÍČ z karty pred `exec` novej verzie) alebo
+/// z [`obrazovka_startu_jadra`]; kým ho nevymení vlastný ovládač (KMS), pamäť fbdev sa nemaže (čierna na TV) a na
+/// konzolu sa nepíše `ESC[2J`.
+static LOGO_NA_FB: AtomicBool = AtomicBool::new(false);
+/// **H459:** kedy (ms od štartu jadra) sa pamäť fbdev vymazala, 0 = v tomto procese nie – meranie čiernej medzi logom
+/// štartéra a logom novej verzie (riadok `START_OBRAZ krok=novy_klic`).
+static FB_VYMAZANE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// **H459:** po aktualizácii (KLÍČ spustený štartérom) na TV krabičke je na obrazovke jadra logo štartéra – nová
+/// verzia ho nesmie zmazať, kým ho neprekreslí (na obraze bez aktualizácie štartér nie je – vymaže sa text jadra ako
+/// doteraz, H236).
+fn logo_startera_na_fb(spusteny_starterom: bool, tv_krabicka: bool, skuska: bool) -> bool {
+    spusteny_starterom && tv_krabicka && !skuska
+}
 
 /// H38: strážcu otvorí raz (pri obraze cez KMS – karta patrí správcovi systému, strážca vlastníkom nie je).
 fn drz_strazcu(k: &kms::Kms) {
@@ -561,13 +575,15 @@ fn velkost_fb(v: &[u32; 40], riadok: Option<u64>) -> u64 {
 /// H38: pamäť konzoly fbdev načierno (raz) – keby ju jadro predsa obnovilo (zapojenie HDMI medzi procesmi, chyba
 /// strážcu), ukáže čiernu, nie text zo štartu. Volá sa až v grafickom režime konzoly (jadro do nej nepíše).
 fn vymaz_fb_konzoly() {
-    if FB_VYMAZANE.load(Ordering::Relaxed) {
+    // H459: logo na obrazovke jadra – mazanie by ukázalo čiernu (štartér → nová verzia: čierna medzi dvoma logami)
+    if FB_VYMAZANE.load(Ordering::Relaxed) || LOGO_NA_FB.load(Ordering::Relaxed) {
         return;
     }
     // bez /dev/fb0 (konzola fbdev sa ešte nevytvorila) sa skúsi pri ďalšom otvorení obrazu
     let Ok(fb) = fs::OpenOptions::new().read(true).write(true).open("/dev/fb0") else { return };
     let Ok(v) = sys::fb_vlastnosti(&fb) else { return };
     FB_VYMAZANE.store(true, Ordering::Relaxed);
+    FB_VYMAZANE_MS.store(hore_ms().max(1), Ordering::Relaxed);
     let riadok = citaj("/sys/class/graphics/fb0/stride").and_then(|s| s.trim().parse().ok());
     // najviac 64 MB (8K × 2 obrazovky × 32 b) – pri nezmyselnom popise sa nezapisuje donekonečna
     let spolu = velkost_fb(&v, riadok).min(64 << 20);
@@ -593,9 +609,14 @@ static CIERNA_KONZOLA: AtomicBool = AtomicBool::new(false);
 /// odpojilo.
 fn cierna_konzola() -> usize {
     let _ = zapis("/proc/sys/kernel/printk", "1");
-    // kurzor preč a obrazovka zmazaná, kým konzolu ešte kreslí fbcon (potom už nie je čo kresliť)
+    // kurzor preč a obrazovka zmazaná, kým konzolu ešte kreslí fbcon (potom už nie je čo kresliť); H459: s logom na
+    // obrazovke jadra len kurzor (konzolu odpojil už ten, kto logo kreslil)
     if let Ok(mut t) = fs::OpenOptions::new().write(true).open("/dev/tty1") {
-        let _ = t.write_all(b"\x1b[?25l\x1b[2J\x1b[H");
+        let _ = t.write_all(if LOGO_NA_FB.load(Ordering::Relaxed) {
+            b"\x1b[?25l".as_slice()
+        } else {
+            b"\x1b[?25l\x1b[2J\x1b[H".as_slice()
+        });
     }
     let _ = zapis("/sys/class/graphics/fbcon/cursor_blink", "0");
     let (mut odpojene, mut viazana) = (0, false);
@@ -789,7 +810,9 @@ impl Displej {
                 t.elapsed(),
             ));
         }
-        // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev
+        // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev; H459:
+        // obraz už ukazuje vlastný buffer (KMS) – logo v pamäti fbdev sa smie zmazať
+        LOGO_NA_FB.store(false, Ordering::Relaxed);
         drz_strazcu(&k);
         let tty = graficka_konzola();
         vymaz_fb_konzoly();
@@ -2737,7 +2760,10 @@ fn rezim_merania(
 
 /// H373/H378: logo ORCHIDEA na obrazovke jadra (fbdev) hneď po štarte TV krabičky. **H445:** `kreslenie=ŠxVxBb`
 /// v riadku `START_OBRAZ` (KLÍČ a Domov kreslia tú istú snímku – súhrn `zmien_snimky`); presunuté zo `spusti` (H423).
-fn obrazovka_startu_jadra() -> Option<Displej> {
+///
+/// **H459:** `po_starteri` – KLÍČ spustil štartér (aktualizácia) a jeho logo je na obrazovke: kreslí sa ten istý obraz
+/// bod po bode na miesto loga štartéra (pamäť fbdev sa predtým nemaže); riadok `START_OBRAZ krok=novy_klic`.
+fn obrazovka_startu_jadra(po_starteri: bool) -> Option<Displej> {
     let mut d = Displej::otvor()?;
     let t = Instant::now();
     let p = crate::start_obraz::nakresli(
@@ -2764,6 +2790,13 @@ fn obrazovka_startu_jadra() -> Option<Displej> {
         w = d.sirka,
         h = d.vyska
     ));
+    // H459: prevzatie od štartéra – čierna, ak sa pamäť fbdev s jeho logom v tomto procese vymazala
+    if po_starteri {
+        let vymazane = FB_VYMAZANE_MS.load(Ordering::Relaxed);
+        let cierna = (vymazane > 0).then(|| hore_ms().saturating_sub(vymazane));
+        hlas(&crate::start_obraz::riadok_noveho_klica(cierna, t.elapsed().as_millis() as u64));
+    }
+    LOGO_NA_FB.store(true, Ordering::Relaxed);
     Some(d)
 }
 
@@ -2790,11 +2823,18 @@ pub fn spusti() {
         }
         // H236: čierna obrazovka namiesto textu Linuxu hneď po štarte (nie pri skúške v emulátore – CI číta konzolu)
         let cmdline = citaj("/proc/cmdline").unwrap_or_default();
-        if !cmdline.split_whitespace().any(|x| x == "sklenik.skuska=1") {
+        let skuska_ci = cmdline.split_whitespace().any(|x| x == "sklenik.skuska=1");
+        let tv_krabicka = je_tv_krabicka(&citaj("/proc/device-tree/model").unwrap_or_default());
+        // H459: po aktualizácii je na obrazovke logo štartéra (KLÍČ z karty) – čierna konzola ho nesmie zmazať
+        let po_starteri = logo_startera_na_fb(nova_verzia, tv_krabicka, skuska_ci);
+        if po_starteri {
+            LOGO_NA_FB.store(true, Ordering::Relaxed);
+        }
+        if !skuska_ci {
             cierna_konzola_pri_starte(&cmdline);
             // H373: logo ORCHIDEA a „Štartuje…“ namiesto čiernej obrazovky (len TV krabička – na RPi obraz firmvéru)
-            if je_tv_krabicka(&citaj("/proc/device-tree/model").unwrap_or_default()) {
-                displej_startu = obrazovka_startu_jadra();
+            if tv_krabicka {
+                displej_startu = obrazovka_startu_jadra(po_starteri);
             }
         }
         if let Some(r) = fazy_startu.faza("systemove", hore_ms()) {
@@ -9092,6 +9132,19 @@ fn dolezite_hlasenie(zaznam: &str, najvyssia_uroven: u32) -> Option<String> {
 
 #[cfg(test)]
 mod skusky {
+    /// **H459:** logo štartéra sa zachová len po aktualizácii (KLÍČ spustený štartérom) na TV krabičke mimo skúšky
+    /// v emulátore; bez aktualizácie sa pamäť fbdev s textom jadra vymaže ako doteraz (H236).
+    #[test]
+    fn h459_logo_startera_na_fb() {
+        assert!(super::logo_startera_na_fb(true, true, false), "po aktualizácii na TV krabičke");
+        assert!(!super::logo_startera_na_fb(false, true, false), "obraz bez aktualizácie – štartér nie je");
+        assert!(
+            !super::logo_startera_na_fb(true, false, false),
+            "RPi – obraz firmvéru, logo štartér nekreslí"
+        );
+        assert!(!super::logo_startera_na_fb(true, true, true), "skúška v emulátore");
+    }
+
     /// **H418:** nastavenie nájdené až v slučke – riadok ide do čiernej skrinky (dôležitý) a prejde filtrom celý.
     #[test]
     fn h418_neskore_nastavenie() {
