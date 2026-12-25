@@ -245,6 +245,9 @@ struct Rozlozenie {
     /// Preskočiť a Ďalší diel v samostatnom rade nad ostatnými (pri veľkom písme sa jeden rad nezmestí)
     dva_rady: bool,
     rad_a_y: f32,
+    /// **H451:** tlačidlo zvuku ukazuje jazyk a druh hrajúcej stopy („Zvuk: Čeština · stereo“) – len keď sa rad
+    /// s takým textom zmestí; inak „Zvuk“ ako doteraz
+    zvuk_s_popisom: bool,
 }
 
 /// H87: rozloženie riadkov zoznamu stôp (body): panel, okraj, účarie nadpisu, horný okraj prvého riadku, výška
@@ -292,7 +295,13 @@ pub struct OsdS3 {
     obraz: Option<String>,
     /// H194: rozmer, z ktorého je `obraz` (hostiteľ volá v každom kole – bez novej pamäte, kým sa nezmení)
     obraz_rozmer: Option<(u32, u32)>,
+    /// **H451:** krátka hláška namiesto názvu (kľúč textu a monotónny čas v ms, do ktorého platí) – napr. prepnutie
+    /// zvuku sa nepodarilo
+    hlaska: Option<(&'static str, u64)>,
 }
+
+/// **H451:** ako dlho je hláška namiesto názvu ([`OsdS3::ukaz_hlasku`]).
+const HLASKA_MS: u64 = 5_000;
 
 /// **H194 (vlastník 10. 12. 17:35, 17:50 na 02):** rozlíšenie videa ako sa píše v rozhraní – trieda podľa šírky
 /// alebo výšky obrazu s rezervou 10 % (film 1920 × 1072 alebo širokouhlý 1920 × 800 je „1080p“, 3840 × 1600
@@ -349,6 +358,25 @@ fn kanaly_text(n: u32) -> String {
     }
 }
 
+/// **H451:** krátky druh zvuku pre tlačidlo – kanály ako sa hovorí („mono“, „stereo“, „5.1“) a kodek len pri
+/// priestorových formátoch (AC-3, E-AC-3, DTS, TrueHD): „stereo“, „E-AC-3 5.1“. `None` = nevedno nič.
+fn kratky_druh_zvuku(z: &StopaZvukuOsd) -> Option<String> {
+    let kanaly = z.kanaly.map(|n| match n {
+        1 => "mono".to_string(),
+        2 => "stereo".to_string(),
+        n => kanaly_text(n),
+    });
+    let kodek = z
+        .kodek
+        .as_deref()
+        .map(meno_kodeku)
+        .filter(|k| matches!(k.as_str(), "AC-3" | "E-AC-3" | "DTS" | "TrueHD"));
+    match (kodek, kanaly) {
+        (Some(k), Some(c)) => Some(format!("{k} {c}")),
+        (k, c) => k.or(c),
+    }
+}
+
 impl OsdS3 {
     /// Nové OSD (skryté) pre plán servera; `nazov` a `podnazov` (napr. „S2 · D3 · Prvý sneh“) dodá hostiteľ.
     pub fn nove(st: StupnicaTv, nazov: String, podnazov: Option<String>, plan: &Plan) -> OsdS3 {
@@ -375,6 +403,7 @@ impl OsdS3 {
                 tlacidla_y: 0.0,
                 tlacidla_h: 0.0,
                 text_len_vlavo: false,
+                zvuk_s_popisom: false,
                 dva_rady: false,
                 rad_a_y: 0.0,
             },
@@ -406,6 +435,7 @@ impl OsdS3 {
             aktivita_ms: 0,
             obraz: None,
             obraz_rozmer: None,
+            hlaska: None,
         };
         o.rozloz();
         o
@@ -541,6 +571,51 @@ impl OsdS3 {
         }
     }
 
+    /// **H451:** skutočný kodek a kanály hrajúcej stopy `prud` (napr. po prepnutí na vydanie HLS s iným kodekom –
+    /// zoznam vydaní kodek neuvádza); vráti oblasť na prekreslenie, keď sa niečo zmenilo a OSD je vidieť.
+    pub fn oprav_zvuk(
+        &mut self,
+        prud: Option<u32>,
+        kodek: Option<String>,
+        kanaly: Option<u32>,
+    ) -> Option<Obdlznik> {
+        let z = self.zvuk.iter_mut().find(|z| z.prud.is_some() && z.prud == prud)?;
+        if z.kodek == kodek && z.kanaly == kanaly {
+            return None;
+        }
+        z.kodek = kodek;
+        z.kanaly = kanaly;
+        self.rozloz();
+        (self.viditelne && !self.je_zoznam()).then(|| self.oblast_panelu())
+    }
+
+    /// **H451 (vlastník 25. 12.: prepnutie jazyka niekedy nič neurobilo a nebolo vidieť prečo):** krátka hláška
+    /// (kľúč katalógu textov, napr. `s3.osd.zvuk_neprepnuty`) na [`HLASKA_MS`] namiesto názvu; skryté OSD sa ukáže.
+    /// Vráti oblasť na prekreslenie.
+    pub fn ukaz_hlasku(&mut self, kluc: &'static str) -> Option<Obdlznik> {
+        self.hlaska = Some((kluc, self.cas_ms.saturating_add(HLASKA_MS)));
+        if self.je_zoznam() {
+            return None;
+        }
+        self.zobraz(ZonaOsd::Tlacidla).or_else(|| self.viditelne.then(|| self.oblast_panelu()))
+    }
+
+    /// H451: hláška, ktorá práve platí (kľúč textu).
+    pub fn hlaska(&self) -> Option<&'static str> {
+        self.hlaska.filter(|(_, do_ms)| self.cas_ms < *do_ms).map(|(k, _)| k)
+    }
+
+    /// **H451:** text tlačidla zvuku s jazykom a druhom stopy `i` – „Zvuk: Čeština · stereo“, „Zvuk: Čeština ·
+    /// E-AC-3 5.1“, bez druhu „Zvuk: Čeština“; `None` = jazyk nevedno.
+    fn popis_tlacidla_zvuku(&self, j: Jazyk, i: usize) -> Option<String> {
+        let z = self.zvuk.get(i)?;
+        let jazyk = meno_stopy(j, z.jazyk.as_deref(), None)?;
+        Some(match kratky_druh_zvuku(z) {
+            Some(d) => texty::text_s(j, "s3.osd.zvuk_hra", &[("jazyk", &jazyk), ("druh", &d)]),
+            None => texty::text_s(j, "s3.osd.zvuk_hra_jazyk", &[("jazyk", &jazyk)]),
+        })
+    }
+
     pub fn zameranie(&self) -> (ZonaOsd, TlacidloOsd) {
         (self.zona, self.tlacidlo)
     }
@@ -632,10 +707,13 @@ impl OsdS3 {
         // rad tlačidiel (všetky, ktoré plán môže ukázať) – rozhodne najdlhší text z troch jazykov, aby ovládanie
         // nezáviselo od jazyka
         let vsetky = self.mozne_tlacidla();
-        let sirka = |text: &dyn Fn(TlacidloOsd) -> bool| -> f32 {
-            vsetky.iter().map(|&t| self.sirka_tlacidla(t, text(t)) + r(20.0)).sum::<f32>() - r(20.0)
+        let sirka_s = |popis: bool, text: &dyn Fn(TlacidloOsd) -> bool| -> f32 {
+            vsetky.iter().map(|&t| self.sirka_tlacidla(t, text(t), popis) + r(20.0)).sum::<f32>() - r(20.0)
         };
         let miesto = W - 2.0 * st.okraj_x() - 2.0 * p;
+        // H451: tlačidlo zvuku s jazykom a druhom stopy, len keď sa celý rad s textami zmestí
+        let zvuk_s_popisom = vsetky.contains(&TlacidloOsd::Zvuk) && sirka_s(true, &|_| true) <= miesto;
+        let sirka = |text: &dyn Fn(TlacidloOsd) -> bool| sirka_s(zvuk_s_popisom, text);
         let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
         let (text_len_vlavo, dva_rady) = if sirka(&|_| true) <= miesto {
             (false, false)
@@ -660,6 +738,7 @@ impl OsdS3 {
             text_len_vlavo,
             dva_rady,
             rad_a_y: y0 + rad_a_y,
+            zvuk_s_popisom,
         };
     }
 
@@ -701,8 +780,9 @@ impl OsdS3 {
         }
     }
 
-    /// Šírka tlačidla s najdlhším textom v ktoromkoľvek jazyku (alebo len ikony).
-    fn sirka_tlacidla(&self, tl: TlacidloOsd, s_textom: bool) -> f32 {
+    /// Šírka tlačidla s najdlhším textom v ktoromkoľvek jazyku (alebo len ikony). **H451:** `popis_zvuku` – tlačidlo
+    /// zvuku s jazykom a druhom stopy (najdlhší zo všetkých stôp a jazykov – rozloženie sa pri zmene stopy nemení).
+    fn sirka_tlacidla(&self, tl: TlacidloOsd, s_textom: bool, popis_zvuku: bool) -> f32 {
         let st = &self.stupnica;
         let h = st.rozmer(72.0);
         let kluce = Self::kluce_textu(tl);
@@ -714,6 +794,15 @@ impl OsdS3 {
             .iter()
             .flat_map(|kl| Jazyk::VSETKY.map(|j| m.sirka(texty::text(j, kl), st.text)))
             .fold(0.0, f32::max);
+        if tl == TlacidloOsd::Zvuk && popis_zvuku {
+            for j in Jazyk::VSETKY {
+                for i in 0..self.zvuk.len() {
+                    if let Some(p) = self.popis_tlacidla_zvuku(j, i) {
+                        text = text.max(m.sirka(&p, st.text));
+                    }
+                }
+            }
+        }
         // H215: tlačidlo s odpočtom („Ďalší diel o 10 s“)
         if tl == TlacidloOsd::DalsiDiel && self.odpocet.is_some() {
             text = Jazyk::VSETKY
@@ -911,6 +1000,13 @@ impl OsdS3 {
         match u {
             UdalostOsd::Cas(t) => {
                 self.cas_ms = t;
+                // H451: hláška vypršala – názov späť
+                if self.hlaska.is_some_and(|(_, do_ms)| t >= do_ms) {
+                    self.hlaska = None;
+                    if self.viditelne && !self.je_zoznam() {
+                        return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_panelu()) };
+                    }
+                }
                 let caka = self.pauza
                     || self.ciel_ms.is_some()
                     || self.je_zoznam()
@@ -1267,7 +1363,9 @@ impl OsdS3 {
         }
         // názov (pri posune na osi ho nahradí bublina s časom)
         if self.ciel_ms.is_none() {
-            k.text(&skrat(k, &self.nazov, x1 - x0, st.text), x0, ro.nazov, st.text, t.text);
+            // H451: hláška (napr. prepnutie zvuku sa nepodarilo) na chvíľu namiesto názvu
+            let nazov = self.hlaska().map_or(self.nazov.as_str(), |kl| texty::text(v.jazyk, kl));
+            k.text(&skrat(k, nazov, x1 - x0, st.text), x0, ro.nazov, st.text, t.text);
             if let (Some(z), Some(pn_)) = (ro.podnazov, &self.podnazov) {
                 k.text(&skrat(k, pn_, x1 - x0, st.popis), x0, z, st.popis, t.text_druhy);
             }
@@ -1405,10 +1503,13 @@ impl OsdS3 {
                 };
                 match kluc.filter(|_| !ro.text_len_vlavo || vlavo(tl)) {
                     Some(kl) => {
-                        // H215: počas odpočtu „Ďalší diel o N s“
+                        // H215: počas odpočtu „Ďalší diel o N s“; H451: zvuk s jazykom a druhom hrajúcej stopy
+                        let zvuk = (tl == TlacidloOsd::Zvuk && ro.zvuk_s_popisom)
+                            .then(|| self.zvuk_vybrany.and_then(|i| self.popis_tlacidla_zvuku(j, i)))
+                            .flatten();
                         let p = match self.odpocet_s().filter(|_| tl == TlacidloOsd::DalsiDiel) {
                             Some(n) => texty::text_s(j, "s3.osd.dalsi_diel_o", &[("s", &n.to_string())]),
-                            None => texty::text(j, kl).to_string(),
+                            None => zvuk.unwrap_or_else(|| texty::text(j, kl).to_string()),
                         };
                         (tl, r(24.0) + s_ikony + r(12.0) + k.sirka(&p, st.text) + r(28.0), Some(p))
                     }

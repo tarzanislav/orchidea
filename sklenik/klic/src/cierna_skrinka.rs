@@ -785,9 +785,12 @@ const DOLEZITE: &[&str] = &[
     // H408: čo sa pri filme vybralo za zvuk (vydanie alebo stopa, jazyk, kodek, hrá / nehrá) a ktorý variant HLS
     // (rozlíšenie, tok, počet variantov) – raz za film, bez adries a mien
     "FILM_ZVUK vyber=",
+    // H451: prepnutie jazyka zvuku filmu – z ktorého na ktorý vydanie, trvanie a výsledok (bez adries a mien)
+    "FILM_ZVUK_PREPNUTIE",
     "FILM_VARIANT",
     // H449: zoznam zvuku OSD doplnený, keď sa zvuk vydania HLS rozbehol až po vzniku OSD
-    "FILM_OSD",
+    // (H451: len riadok H449 – predpona „FILM_OSD“ brala aj každý kláves OSD)
+    "FILM_OSD zvuk=",
     // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
     "HLS: zvukové vydanie",
     "SIET_LINKA",
@@ -1642,6 +1645,18 @@ mod skusky {
              vystup=- segmenty=- hra=nie",
             "TV FILM_VARIANT variantov=4 vybraty=3 rozlisenie=1920x1080 tok_kbs=5500 kodeky=avc1.640028,mp4a.40.2 \
              strop=1920x1080 dovod=v_hraniciach zvuk_skupina=ano (H408)",
+        ] {
+            assert!(je_dolezity(r), "{r}");
+            assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
+        }
+        // H449/H451: doplnený zoznam zvuku áno, kláves OSD nie
+        assert!(je_dolezity("TV FILM_OSD zvuk=4 doplnene=ano (H449)"));
+        assert!(!je_dolezity("TV FILM_OSD kluc=dole pred=skryte po=tlacidla:prehratpauza"));
+        // H451: prepnutie jazyka zvuku – áno, celé
+        for r in [
+            "TV FILM_ZVUK_PREPNUTIE z=1/3:cs na=3/3:cs ms=412 vysledok=hotovo kodek=E-AC-3 kanaly=6",
+            "TV FILM_ZVUK_PREPNUTIE z=1/3:cs na=2/3:en ms=10023 vysledok=nepodarilo kodek=- kanaly=- \
+             dovod=HLS:_zvuk_en_(2/3)_–_dekodér_nejde_(iny_vystup)_–_hrá_doterajší",
         ] {
             assert!(je_dolezity(r), "{r}");
             assert_eq!(cisti(r), r, "riadok bez adries ostane celý");

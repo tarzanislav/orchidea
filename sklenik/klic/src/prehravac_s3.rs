@@ -665,6 +665,16 @@ fn hranice_filmu(u: &UlohaS3) -> orchidea_media::hls::HraniceFilmu {
     )
 }
 
+/// **H451:** vydanie do riadka `FILM_ZVUK_PREPNUTIE` – `<poradie>/<počet>:<jazyk>` (bez mien a adries), `-` = nevedno.
+fn popis_vydania(v: &[lyra_prud::ZvukoveVydanie], i: Option<usize>) -> String {
+    match i {
+        Some(i) => {
+            format!("{}/{}:{}", i + 1, v.len(), v.get(i).and_then(|x| x.jazyk.as_deref()).unwrap_or("-"))
+        }
+        None => "-".into(),
+    }
+}
+
 /// **H408:** meno kodeku zvuku pre OSD (ako ho píše plán servera – `aac`, `ac3`, `eac3` …); `None` = OSD kodek
 /// neukáže.
 fn meno_kodeku_zvuku(k: &orchidea_media::Kodek) -> Option<&'static str> {
@@ -856,6 +866,27 @@ pub struct FilmS3 {
     kontrola_vymeny: RefCell<Option<(KontrolaVymeny, String, Option<u64>)>>,
     /// **H408:** riadok `FILM_ZVUK vyber=…` tohto filmu je v denníku (raz za film, v prvom kole slučky)
     zvuk_ohlaseny: Cell<bool>,
+    /// **H451:** prebiehajúce prepnutie vydania HLS: (kedy, z ktorého, na ktoré) – riadok `FILM_ZVUK_PREPNUTIE`
+    prepnutie_zvuku: Cell<Option<(Instant, Option<usize>, usize)>>,
+    /// **H451:** výmena dekodéra pre vydanie HLS s iným kodekom – čaká sa, kým kontajner nové vydanie pustí
+    vymena_hls: RefCell<Option<VymenaHls>>,
+    /// H451: stopa, ktorú jadro práve dekóduje (po výmene dekodéra; `None` = stopa z otvorenia)
+    stopa_zvuku: RefCell<Option<orchidea_media::Stopa>>,
+    /// H451: hláška pre OSD (kľúč textu) a skutočný kodek a kanály hrajúceho vydania – OSD ich prevezme v kole OSD
+    hlaska_osd: Cell<Option<&'static str>>,
+    oprava_osd: RefCell<Option<OpravaZvukuOsd>>,
+}
+
+/// **H451:** skutočný druh hrajúceho vydania pre OSD – (prúd = poradie vydania, kodek, kanály).
+type OpravaZvukuOsd = (u32, Option<String>, Option<u32>);
+
+/// **H451:** výmena dekodéra jadra pre zvukové vydanie HLS s iným kodekom (AAC ↔ E-AC-3) – vydanie `i`, doterajšia
+/// stopa (návrat, keď prepnutie neprejde) a nová.
+#[derive(Debug, Clone)]
+struct VymenaHls {
+    i: usize,
+    stara: orchidea_media::Stopa,
+    nova: orchidea_media::Stopa,
 }
 
 impl FilmS3 {
@@ -925,6 +956,11 @@ impl FilmS3 {
             siet_zapis: Cell::new(None),
             kontrola_vymeny: RefCell::new(None),
             zvuk_ohlaseny: Cell::new(false),
+            prepnutie_zvuku: Cell::new(None),
+            vymena_hls: RefCell::new(None),
+            stopa_zvuku: RefCell::new(None),
+            hlaska_osd: Cell::new(None),
+            oprava_osd: RefCell::new(None),
             uloha,
         })
     }
@@ -1087,6 +1123,7 @@ impl FilmS3 {
         self.kolo_hlasenia(p, posunov);
         self.kolo_vymeny(p);
         self.kolo_siete();
+        self.kolo_dekodera_hls(p);
         self.kolo_volby_zvuku(p);
     }
 
@@ -1132,17 +1169,31 @@ impl FilmS3 {
             };
             return Some((vec![z], Some(0)));
         }
+        // H451: vydania HLS – kodek a kanály hrajúceho zo stopy jadra, ostatné len kanály zo zoznamu (kodek vydania
+        // zoznam neuvádza; predtým mali všetky kodek hrajúceho)
+        let aktualne = v.aktualne();
+        let hrajuca = self.stopa_zvuku.borrow().clone().or_else(|| stopa.cloned());
         let zvuk = vydania
             .iter()
             .enumerate()
             .map(|(i, x)| {
-                let kodek = stopy.get(i).map_or(&hra.kodek, |s| &s.1.kodek);
+                let hra_toto = stopy.is_empty() && Some(i) == aktualne;
+                let kodek = match stopy.get(i) {
+                    Some(s) => Some(&s.1.kodek),
+                    None => hra_toto.then_some(&hra.kodek),
+                };
+                let kanaly = hrajuca
+                    .as_ref()
+                    .filter(|_| hra_toto)
+                    .and_then(|s| s.zvuk)
+                    .map(|z| u32::from(z.kanalov))
+                    .or(x.kanalov);
                 StopaZvukuOsd {
                     prud: Some(i as u32),
                     nazov: x.meno.clone(),
                     jazyk: x.jazyk.clone(),
-                    kodek: meno_kodeku_zvuku(kodek).map(str::to_string),
-                    kanaly: x.kanalov,
+                    kodek: kodek.and_then(meno_kodeku_zvuku).map(str::to_string),
+                    kanaly,
                     komentar: false,
                 }
             })
@@ -1178,9 +1229,12 @@ impl FilmS3 {
         for r in v.hlasenia() {
             println!("FILM_ZVUK_VOLBA udalost=kontajner {r}");
         }
+        if !self.bez_planu_zvuku() {
+            return;
+        }
         // H408: prepnutie vydania HLS sa nepodarilo (zoznam sa neotvoril, iný kodek) – OSD označí vydanie, ktoré hrá
-        if self.bez_planu_zvuku()
-            && (v.neuspech().is_some() | v.znova().is_some())
+        let (neuspech, znova) = (v.neuspech(), v.znova());
+        if (neuspech.is_some() || znova.is_some())
             && let Some(a) = v.aktualne()
         {
             println!("FILM_ZVUK_VOLBA udalost=ostava vydanie={}/{}", a + 1, v.vydania().len());
@@ -1189,6 +1243,111 @@ impl FilmS3 {
                 s.osd.nastav_zvuk(s.zvuk);
             }
         }
+        // H451: výsledok prepnutia do denníka a čiernej skrinky; neúspech povie OSD jednou vetou (hrá pôvodný)
+        let Some((od, z, na)) = self.prepnutie_zvuku.get() else { return };
+        let vysledok = if neuspech == Some(na) {
+            "nepodarilo"
+        } else if znova == Some(na) {
+            "nejde"
+        } else if v.aktualne() == Some(na) && v.prebieha().is_none() {
+            "hotovo"
+        } else if v.prebieha().is_some_and(|x| x != na) {
+            "nahradene"
+        } else if v.prebieha().is_none() && v.ciel() != Some(na) {
+            // späť na hrajúce počas otvárania (H114 `Zrus`)
+            "zrusene"
+        } else {
+            return;
+        };
+        self.prepnutie_zvuku.set(None);
+        let vydania = v.vydania();
+        let kodek =
+            (vysledok == "hotovo").then(|| self.stopa_zvuku.borrow().as_ref().map(|s| s.kodek.clone()));
+        let kodek = kodek.map(|k| k.or_else(|| p.info().zvuk.as_ref().map(|z| z.kodek.clone())));
+        let kanaly = (vysledok == "hotovo")
+            .then(|| self.stopa_zvuku.borrow().as_ref().and_then(|s| s.zvuk).map(|z| z.kanalov))
+            .flatten();
+        // dôvod neúspechu (text kontajnera bez adries) – len pri nepodarilo/nejde
+        let dovod = v.dovod_neuspechu().filter(|_| matches!(vysledok, "nepodarilo" | "nejde"));
+        println!(
+            "FILM_ZVUK_PREPNUTIE z={} na={} ms={} vysledok={vysledok} kodek={} kanaly={}{}",
+            popis_vydania(&vydania, z),
+            popis_vydania(&vydania, Some(na)),
+            od.elapsed().as_millis(),
+            kodek.flatten().map_or_else(|| "-".to_string(), |k| k.meno().replace(' ', "_")),
+            kanaly.map_or_else(|| "-".to_string(), |k| k.to_string()),
+            dovod.map(|d| format!(" dovod={}", d.replace(' ', "_"))).unwrap_or_default()
+        );
+        match vysledok {
+            "nepodarilo" | "nejde" => self.hlaska_osd.set(Some("s3.osd.zvuk_neprepnuty")),
+            "hotovo" => {
+                // skutočný kodek a kanály hrajúceho vydania do OSD (tlačidlo „Zvuk: … · E-AC-3 5.1“)
+                let s = self.stopa_zvuku.borrow().clone();
+                let kodek = s.as_ref().map(|s| &s.kodek).or_else(|| p.info().zvuk.as_ref().map(|z| &z.kodek));
+                let kanaly =
+                    s.as_ref().and_then(|s| s.zvuk).map(|z| u32::from(z.kanalov)).or(vydania[na].kanalov);
+                *self.oprava_osd.borrow_mut() =
+                    Some((na as u32, kodek.and_then(meno_kodeku_zvuku).map(str::to_string), kanaly));
+            }
+            _ => {}
+        }
+    }
+
+    /// **H451 – výmena dekodéra pre zvukové vydanie HLS s iným kodekom** (vlastník 25. 12.: „čeština AAC“ →
+    /// „čeština E-AC-3“ sa neprepla – kontajner hlásil „iný kodek“ a prepnutie zahodil). Kontajner nové vydanie
+    /// otvorí a požiada o dekodér ([`VolbaZvuku::treba_dekoder`]); jadro vymení dekodér
+    /// (`Prehravanie::vymen_zvuk_s` – výstup zvuku sa nemení, E-AC-3 sa dekóduje a zmieša do doterajšieho výstupu)
+    /// a pakety zvuku zahadzuje, kým kontajner nevyhodí starý zvuk z fronty a nepovie „hotovo“ – potom ich znova
+    /// prijíma. Prepnutie, ktoré neprejde (zlyhanie, iná žiadosť, posun), vráti doterajší dekodér.
+    fn kolo_dekodera_hls(&self, p: &mut Prehravanie) {
+        let Some(v) = &self.volba_zvuku else { return };
+        let cakajuca = self.vymena_hls.borrow().clone();
+        if let Some(x) = cakajuca {
+            if v.aktualne() == Some(x.i) && v.prebieha() != Some(x.i) {
+                p.prijimaj_zvuk();
+                println!(
+                    "FILM_ZVUK_VOLBA udalost=dekoder_hotovo vydanie={}/{} kodek={}",
+                    x.i + 1,
+                    v.vydania().len(),
+                    x.nova.kodek.meno().replace(' ', "_")
+                );
+                *self.stopa_zvuku.borrow_mut() = Some(x.nova);
+                *self.vymena_hls.borrow_mut() = None;
+            } else if v.prebieha() != Some(x.i) {
+                let r = p.vymen_zvuk_s(&x.stara, true);
+                p.prijimaj_zvuk();
+                println!(
+                    "FILM_ZVUK_VOLBA udalost=dekoder_spat vydanie={}/{} ok={}",
+                    x.i + 1,
+                    v.vydania().len(),
+                    if r.is_ok() { "ano" } else { "nie" }
+                );
+                *self.vymena_hls.borrow_mut() = None;
+            }
+        }
+        let Some((i, nova)) = v.treba_dekoder() else { return };
+        let stara = self
+            .stopa_zvuku
+            .borrow()
+            .clone()
+            .or_else(|| p.info().zvuk.as_ref().and_then(|z| p.stopy().get(z.stopa).cloned()));
+        let r = match &stara {
+            Some(_) => p.vymen_zvuk_s(&nova, true),
+            None => Err("bez_zvuku".to_string()),
+        };
+        println!(
+            "FILM_ZVUK_VOLBA udalost=dekoder vydanie={}/{} kodek={} kanaly={} ok={}{}",
+            i + 1,
+            v.vydania().len(),
+            nova.kodek.meno().replace(' ', "_"),
+            nova.zvuk.map_or(0, |z| z.kanalov),
+            if r.is_ok() { "ano" } else { "nie" },
+            r.as_ref().err().map(|e| format!(" dovod={}", e.replace(' ', "_"))).unwrap_or_default()
+        );
+        if let (Ok(()), Some(stara)) = (&r, stara) {
+            *self.vymena_hls.borrow_mut() = Some(VymenaHls { i, stara, nova });
+        }
+        v.dekoder_vymeneny(i, r);
     }
 
     /// **H408:** film bez servera cez HLS so samostatnými zvukovými vydaniami – vydanie `i` prepne kontajner sám
@@ -1209,6 +1368,16 @@ impl FilmS3 {
             vydania.len(),
             vydania[i].jazyk.as_deref().unwrap_or("-")
         );
+        // H451: predošlé prepnutie, ktoré ešte nedobehlo, nahradí toto (riadok `vysledok=nahradene`)
+        if let Some((od, z, na)) = self.prepnutie_zvuku.take() {
+            println!(
+                "FILM_ZVUK_PREPNUTIE z={} na={} ms={} vysledok=nahradene kodek=-",
+                popis_vydania(&vydania, z),
+                popis_vydania(&vydania, Some(na)),
+                od.elapsed().as_millis()
+            );
+        }
+        self.prepnutie_zvuku.set(Some((Instant::now(), v.aktualne(), i)));
         v.prepni(i)
     }
 
@@ -1583,7 +1752,18 @@ impl FilmS3 {
             s.osd.klaves_pouzivatela();
         }
         let otazka_pred = s.osd.odpocet() == Some(OdpocetOsd::Otazka);
-        let (zmena, pauza) = self.klavesy_osd(p, posunov, s, tlacidla, Instant::now());
+        let (mut zmena, pauza) = self.klavesy_osd(p, posunov, s, tlacidla, Instant::now());
+        // H451: skutočný druh hrajúceho vydania a hláška o neúspešnom prepnutí zvuku
+        if let Some((prud, kodek, kanaly)) = self.oprava_osd.borrow_mut().take()
+            && let Some(o) = s.osd.oprav_zvuk(Some(prud), kodek, kanaly)
+        {
+            zjednot(&mut zmena, o);
+        }
+        if let Some(kl) = self.hlaska_osd.take()
+            && let Some(o) = s.osd.ukaz_hlasku(kl)
+        {
+            zjednot(&mut zmena, o);
+        }
         // H222: otázka na obrazovke (do denníka) – ďalší diel sám nepôjde, kým nepríde OK; Späť = Skončiť
         if !otazka_pred && s.osd.odpocet() == Some(OdpocetOsd::Otazka) {
             println!("FILM_OSD otazka=pozeras_este dielov_bez_klavesu={}", orchidea_tv::s3::DIELOV_DO_OTAZKY);
@@ -4884,9 +5064,10 @@ mod skusky {
         let (zvuk, vybrany) = film.zvuk_bez_planu(&p).expect("zvuk pre OSD");
         let riadky: Vec<_> =
             zvuk.iter().map(|z| (z.prud, z.jazyk.as_deref(), z.kodek.as_deref(), z.kanaly)).collect();
+        // H451: kodek len hrajúceho vydania (zoznam kodek vydania neuvádza – predtým mali všetky kodek hrajúceho)
         assert_eq!(
             riadky,
-            [(Some(0), Some("en"), Some("aac"), Some(2)), (Some(1), Some("cs"), Some("aac"), Some(2))]
+            [(Some(0), Some("en"), None, Some(2)), (Some(1), Some("cs"), Some("aac"), Some(2))]
         );
         assert_eq!(vybrany, Some(1));
         assert_eq!(

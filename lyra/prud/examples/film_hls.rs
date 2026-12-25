@@ -66,6 +66,33 @@ struct Server {
     presmeruj: bool,
     rezim: Rezim206,
     co: Co206,
+    /// **H451:** oneskorenie každej odpovede (ms) a tok linky (kb/s, 0 = bez obmedzenia) – `--siet <ms>:<kb/s>`
+    oneskorenie_ms: u64,
+    tok_kbps: u64,
+}
+
+/// **H451:** spoločná linka všetkých spojení – kedy bude voľná (každý kus tela si zaberie svoj čas pri toku linky).
+static LINKA: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// H451: zapíše `d` pri toku `kbps` po kúskoch 4 KiB (spoločná linka – súbežné spojenia sa delia o tok).
+fn pis_obmedzene(s: &mut TcpStream, d: &[u8], kbps: u64) -> std::io::Result<()> {
+    if kbps == 0 {
+        return s.write_all(d);
+    }
+    for kus in d.chunks(4096) {
+        let trvanie = Duration::from_micros(kus.len() as u64 * 8 * 1000 / kbps);
+        let kedy = {
+            let mut l = LINKA.lock().expect("linka");
+            let od = l.map_or_else(Instant::now, |t| t.max(Instant::now()));
+            *l = Some(od + trvanie);
+            od + trvanie
+        };
+        if let Some(d) = kedy.checked_duration_since(Instant::now()) {
+            std::thread::sleep(d);
+        }
+        s.write_all(kus)?;
+    }
+    Ok(())
 }
 
 impl Server {
@@ -112,6 +139,10 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
             }
         }
         let cesta = prvy.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
+        if srv.oneskorenie_ms > 0 {
+            std::thread::sleep(Duration::from_millis(srv.oneskorenie_ms));
+        }
+        let kbps = srv.tok_kbps;
         let ok = if srv.presmeruj && cesta.starts_with(KOREN) && cesta.ends_with(".m3u8") {
             let kam = format!("{PO_PRESMEROVANI}{}?token=tajny", &cesta[KOREN.len()..]);
             write!(s, "HTTP/1.1 302 Found\r\nLocation: {kam}\r\nContent-Length: 0\r\n\r\n")
@@ -137,7 +168,7 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
                         n - 1,
                         n + 1_000_000
                     )
-                    .and_then(|_| s.write_all(&d))
+                    .and_then(|_| pis_obmedzene(&mut s, &d, kbps))
                 }
                 (Some(d), Some((od, po))) if od < d.len() => {
                     let po = po.unwrap_or(d.len() - 1).min(d.len() - 1).min(od.saturating_add(strop - 1));
@@ -148,7 +179,7 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
                         d.len(),
                         po + 1 - od
                     )
-                    .and_then(|_| s.write_all(&d[od..=po]))
+                    .and_then(|_| pis_obmedzene(&mut s, &d[od..=po], kbps))
                 }
                 (Some(d), None) if rezim != Rezim206::Nie && !d.is_empty() => {
                     let n = d.len();
@@ -167,12 +198,12 @@ fn odpovedz(mut s: TcpStream, priecinok: &Path, srv: Server, pocty: &Mutex<[u64;
                     };
                     pocty.lock().expect("počty")[1] += 1;
                     write!(s, "HTTP/1.1 206 Partial Content\r\n{pole}Content-Length: {}\r\n\r\n", telo.len())
-                        .and_then(|_| s.write_all(telo))
+                        .and_then(|_| pis_obmedzene(&mut s, telo, kbps))
                 }
                 (Some(d), _) => {
                     pocty.lock().expect("počty")[0] += 1;
                     write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len())
-                        .and_then(|_| s.write_all(&d))
+                        .and_then(|_| pis_obmedzene(&mut s, &d, kbps))
                 }
                 (None, _) => write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
             }
@@ -214,9 +245,11 @@ struct Otvoreny {
     k: KontajnerVoVlakne,
     volba: Arc<VolbaZvuku>,
     riadky: Vec<String>,
+    /// H451: všetky riadky záznamu HLS aj po otvorení
+    vsetky: Arc<Mutex<Vec<String>>>,
 }
 
-fn otvor(adresa: &str, jazyky: &[String]) -> Result<Otvoreny, String> {
+fn otvor(adresa: &str, jazyky: &[String], vlakno: VolbyVlakna) -> Result<Otvoreny, String> {
     let mut u = lyra_prud::UlohaS3 {
         hls: true,
         adresa: adresa.to_string(),
@@ -250,9 +283,8 @@ fn otvor(adresa: &str, jazyky: &[String]) -> Result<Otvoreny, String> {
         }),
         ..VolbyHls::default()
     };
-    let mut o =
-        lyra_prud::s3::otvor_ulohu_so_zvukom(&u, None, VolbyVlakna::default(), volby, Some(volba.clone()))
-            .map_err(|e| e.to_string())?;
+    let mut o = lyra_prud::s3::otvor_ulohu_so_zvukom(&u, None, vlakno, volby, Some(volba.clone()))
+        .map_err(|e| e.to_string())?;
     let od = Instant::now();
     let k = loop {
         if let Some(k) = o.otvaranie.hotove() {
@@ -263,8 +295,9 @@ fn otvor(adresa: &str, jazyky: &[String]) -> Result<Otvoreny, String> {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    let vsetky = riadky.clone();
     let riadky = riadky.lock().expect("riadky").clone();
-    Ok(Otvoreny { k, volba, riadky })
+    Ok(Otvoreny { k, volba, riadky, vsetky })
 }
 
 fn main() {
@@ -276,10 +309,46 @@ fn main() {
         std::process::exit(2);
     };
     let mut jazyky = vec!["cs".to_string(), "sk".into(), "en".into(), "povodny".into()];
-    let mut srv = Server { presmeruj: false, rezim: Rezim206::Nie, co: Co206::Zvuk };
+    let mut srv =
+        Server { presmeruj: false, rezim: Rezim206::Nie, co: Co206::Zvuk, oneskorenie_ms: 0, tok_kbps: 0 };
+    let mut plan: Vec<(u64, usize)> = Vec::new();
+    let mut posuny: Vec<(u64, u64)> = Vec::new();
+    let mut fronta_kib = 4096usize;
     while let Some(x) = a.next() {
         match x.as_str() {
             "--presmeruj" => srv.presmeruj = true,
+            // H451: `--siet <ms>:<kb/s>` – oneskorenie odpovede a tok linky
+            "--siet" => {
+                let h = a.next().unwrap_or_default();
+                let (ms, kbps) = h.split_once(':').unwrap_or((&h, "0"));
+                srv.oneskorenie_ms = ms.parse().unwrap_or(0);
+                srv.tok_kbps = kbps.parse().unwrap_or(0);
+            }
+            // H451: `--prepni <s>:<vydanie>,…` – v sekunde filmu prepnúť na vydanie (od 1)
+            "--prepni" => {
+                plan = a
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|x| {
+                        let (t, i) = x.split_once(':')?;
+                        Some((t.parse().ok()?, i.parse::<usize>().ok()?.checked_sub(1)?))
+                    })
+                    .collect();
+            }
+            "--fronta" => fronta_kib = a.next().and_then(|x| x.parse().ok()).unwrap_or(fronta_kib),
+            // H451: `--posun <s>:<cieľ s>,…` – v sekunde filmu posun (pretáčanie) na cieľ
+            "--posun" => {
+                posuny = a
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|x| {
+                        let (t, c) = x.split_once(':')?;
+                        Some((t.parse().ok()?, c.parse().ok()?))
+                    })
+                    .collect();
+            }
             "--jazyky" => {
                 jazyky = a.next().unwrap_or_default().split(',').map(str::to_string).collect();
             }
@@ -312,9 +381,13 @@ fn main() {
     }
     let (port, pocty) = server(PathBuf::from(priecinok), srv);
     let adresa = format!("http://127.0.0.1:{port}{KOREN}{hlavny}");
+    if !plan.is_empty() || !posuny.is_empty() {
+        prepinanie(&adresa, &jazyky, &plan, &posuny, fronta_kib << 10);
+        return;
+    }
 
     // 1. jadro prehrávania: hrá zvuk?
-    let (hra, chyba_jadra) = match otvor(&adresa, &jazyky) {
+    let (hra, chyba_jadra) = match otvor(&adresa, &jazyky, VolbyVlakna::default()) {
         Ok(o) => match Prehravanie::otvor(Box::new(o.k), &tv_stereo(), &VolbyPrehravania::default()) {
             Ok(p) => (p.info().zvuk.is_some(), p.info().chyba_zvuku.clone()),
             Err(e) => (false, Some(e.to_string())),
@@ -323,7 +396,7 @@ fn main() {
     };
 
     // 2. všetky pakety a dekódovanie zvuku
-    let mut o = match otvor(&adresa, &jazyky) {
+    let mut o = match otvor(&adresa, &jazyky, VolbyVlakna::default()) {
         Ok(o) => o,
         Err(e) => {
             println!("VYSLEDOK otvorene=nie hra=nie chyba={}", e.replace(' ', "_"));
@@ -421,4 +494,266 @@ fn main() {
         pocty[1],
         pocty[2],
     );
+}
+
+/// **H451 – prepnutie zvuku počas prehrávania (meranie):** film sa „prehráva“ v reálnom čase ako v jadre (pakety sa
+/// berú z fronty vlákna, keď ich čas príde – najviac [`PREDSTIH_MS`] dopredu) s frontou vlákna `fronta` bajtov. V
+/// sekundách plánu sa požiada o iné vydanie (ako OSD) a zmeria sa:
+/// - `ms` – od žiadosti po prvý paket nového zvuku, ktorý prišiel včas (čas ≥ hodiny − 100 ms),
+/// - `ticho_ms` – od posledného paketu starého zvuku po ten paket (to, čo by bolo počuť ako ticho),
+/// - `vysledok` – `hotovo`, `nepodarilo`, `nejde` (iný kodek bez výmeny dekodéra), `nic` (do 90 s nič).
+///
+/// Žiadosť o výmenu dekodéra (iný kodek – H451) vybaví ako prehrávač: nový dekodér pre stopu vydania (výstup stereo)
+/// a odpoveď kontajneru. Riadky `PREPNUTIE …` a na konci `VYSLEDOK_PREPNUTI …` (len čísla a slová).
+fn prepinanie(adresa: &str, jazyky: &[String], plan: &[(u64, usize)], posuny: &[(u64, u64)], fronta: usize) {
+    const PREDSTIH_MS: i64 = 300;
+    let vlakno = VolbyVlakna { najviac_bajtov: fronta, ..VolbyVlakna::default() };
+    let od_otvorenia = Instant::now();
+    let mut o = match otvor(adresa, jazyky, vlakno) {
+        Ok(o) => o,
+        Err(e) => {
+            println!("VYSLEDOK_PREPNUTI otvorene=nie chyba={}", e.replace(' ', "_"));
+            return;
+        }
+    };
+    let otvorenie_ms = od_otvorenia.elapsed().as_millis();
+    o.volba.povol_vymenu_dekodera();
+    o.volba.nastav_frontu(Arc::new(o.k.zasah_fronty()));
+    let stopy = o.k.stopy().to_vec();
+    let zvuk = stopy.iter().position(|s| s.druh == DruhStopy::Zvuk);
+    let obraz = stopy.iter().position(|s| s.druh == DruhStopy::Video);
+    let cas_ms = |p: &orchidea_media::Paket| {
+        p.pts
+            .or(p.dts)
+            .and_then(|t| orchidea_media::cas::na_ns(t, stopy[p.stopa].zakladna))
+            .map(|t| t / 1_000_000)
+    };
+    // hodiny: (stena, čas filmu ms) pri prvom pakete obrazu
+    let mut hodiny: Option<(Instant, i64)> = None;
+    let mut drzany: Option<orchidea_media::Paket> = None;
+    let mut dalsi = 0usize;
+    // prebiehajúca žiadosť: (vydanie, kedy, posledný starý zvuk – stena, hotovo pozorované)
+    let mut ziadost: Option<(usize, Instant, Option<Instant>, bool)> = None;
+    let mut posledny_zvuk: Option<Instant> = None;
+    let mut prvy_zvuk_ms: Option<i64> = None;
+    let mut prvy_obraz_ms: Option<i64> = None;
+    let (mut hotovych, mut najviac_ms, mut zasek_ms) = (0usize, 0u128, 0u128);
+    let mut prazdna_od: Option<Instant> = None;
+    // dekodér hrajúceho zvuku (ako jadro): po výmene sa pakety zahadzujú, kým kontajner nepovie „hotovo“
+    let novy_dekoder = |s: &orchidea_media::Stopa| {
+        vystup_zvuku(s, &tv_stereo(), VolbyZvuku::default(), None).map_err(|e| e.to_string()).map(|x| x.1)
+    };
+    let mut dekoder = zvuk.and_then(|i| novy_dekoder(&stopy[i]).ok().flatten());
+    let mut cakajuci_dekoder: Option<(usize, Option<Box<dyn orchidea_media::DekoderZvuku>>)> = None;
+    let mut blok = BlokZvuku::f32(48_000, RozlozenieKanalov::STEREO);
+    let (mut ramcov, mut chyb, mut zahodenych) = (0u64, 0u64, 0u64);
+    let mut prva_chyba: Option<String> = None;
+    let mut vysledky = Vec::new();
+    let koniec_planu = plan.iter().map(|x| x.0).max().unwrap_or(0) as i64 * 1000 + 15_000;
+    // posuny: (kedy, cieľ ms, prvý obraz ms, prvý zvuk ms)
+    let mut dalsi_posun = 0usize;
+    let mut posun: Option<(Instant, i64, Option<u128>, Option<u128>)> = None;
+    let mut casy_posunov: Vec<(u128, u128)> = Vec::new();
+    let mut posunov_hotovych = 0usize;
+    let mut vypisanych = o.riadky.len();
+    loop {
+        {
+            let v = o.vsetky.lock().expect("riadky");
+            for r in &v[vypisanych..] {
+                if r.contains("vopred") || r.contains("dekod") {
+                    println!("{r}");
+                }
+            }
+            vypisanych = v.len();
+        }
+        let teraz_ms = hodiny.map(|(w, m)| m + w.elapsed().as_millis() as i64);
+        // plán: žiadosť ako z OSD
+        if ziadost.is_none()
+            && let (Some(t), Some(&(s, i))) = (teraz_ms, plan.get(dalsi))
+            && t >= s as i64 * 1000
+        {
+            dalsi += 1;
+            let f = o.k.stav_fronty();
+            println!(
+                "PREPNUTIE_ZIADOST na={} cas_s={} fronta_kib={} dopredu_ms={}",
+                i + 1,
+                t / 1000,
+                f.bajtov >> 10,
+                f.dopredu_ns.map_or(-1, |d| d / 1_000_000)
+            );
+            o.volba.prepni(i);
+            ziadost = Some((i, Instant::now(), posledny_zvuk, false));
+        }
+        // H451: výmena dekodéra – ako prehrávač (nový dekodér pre stopu vydania, výstup stereo)
+        if let Some((i, s)) = o.volba.treba_dekoder() {
+            let r = novy_dekoder(&s);
+            println!(
+                "PREPNUTIE_DEKODER vydanie={} kodek={} ok={}",
+                i + 1,
+                s.kodek.meno().replace(' ', "_"),
+                r.is_ok()
+            );
+            o.volba.dekoder_vymeneny(i, r.as_ref().map(|_| ()).map_err(Clone::clone));
+            if let Ok(d) = r {
+                cakajuci_dekoder = Some((i, d));
+                // jadro pri výmene zahodí svoju frontu zvuku – aj držaný paket starého zvuku
+                if drzany.as_ref().is_some_and(|p| Some(p.stopa) == zvuk) {
+                    drzany = None;
+                    zahodenych += 1;
+                }
+            }
+        }
+        // výmena dekodéra: kontajner nové vydanie pustil (hotovo) alebo prepnutie neprešlo (starý dekodér ostáva)
+        if let Some((i, _)) = &cakajuci_dekoder {
+            let i = *i;
+            if o.volba.aktualne() == Some(i) && o.volba.prebieha().is_none() {
+                dekoder = cakajuci_dekoder.take().and_then(|x| x.1);
+            } else if o.volba.prebieha() != Some(i) {
+                cakajuci_dekoder = None;
+            }
+        }
+        if let Some((i, kedy, _, hotovo)) = ziadost.as_mut() {
+            let vysledok = if o.volba.neuspech().is_some() {
+                Some("nepodarilo")
+            } else if o.volba.znova().is_some() {
+                Some("nejde")
+            } else if kedy.elapsed() > Duration::from_secs(90) {
+                Some("nic")
+            } else {
+                None
+            };
+            if !*hotovo && o.volba.aktualne() == Some(*i) && o.volba.prebieha().is_none() {
+                *hotovo = true;
+            }
+            if let Some(v) = vysledok {
+                println!("PREPNUTIE na={} vysledok={v} ms={}", *i + 1, kedy.elapsed().as_millis());
+                vysledky.push(v);
+                ziadost = None;
+            }
+        }
+        // H451: posun (pretáčanie) – čas po prvý paket obrazu a zvuku od cieľa
+        if posun.is_none()
+            && let (Some(t), Some(&(s, c))) = (teraz_ms, posuny.get(dalsi_posun))
+            && t >= s as i64 * 1000
+        {
+            dalsi_posun += 1;
+            let ciel = c as i64 * 1000;
+            let od = Instant::now();
+            match o.k.posun(ciel * 1_000_000, orchidea_media::kontajner::Posun::KlucBlizko) {
+                Ok(_) => {
+                    posun = Some((od, ciel, None, None));
+                    hodiny = None;
+                    drzany = None;
+                }
+                Err(e) => println!("POSUN ciel_s={c} chyba={}", e.to_string().replace(' ', "_")),
+            }
+        }
+        if let Some((_, ciel, Some(a), Some(b))) = posun {
+            println!("POSUN ciel_s={} obraz_ms={a} zvuk_ms={b}", ciel / 1000);
+            casy_posunov.push((a, b));
+            posunov_hotovych += 1;
+            posun = None;
+        }
+        let koniec_posunov = posuny.iter().map(|x| x.1.max(x.0)).max().unwrap_or(0) as i64 * 1000 + 10_000;
+        if teraz_ms.is_some_and(|t| t > koniec_planu.max(koniec_posunov))
+            && ziadost.is_none()
+            && dalsi >= plan.len()
+            && posun.is_none()
+            && dalsi_posun >= posuny.len()
+        {
+            break;
+        }
+        let p = match drzany.take() {
+            Some(p) => p,
+            None => match o.k.dalsi_paket() {
+                Ok(Some(p)) => {
+                    if let Some(t) = prazdna_od.take()
+                        && hodiny.is_some()
+                    {
+                        zasek_ms += t.elapsed().as_millis();
+                    }
+                    // ako jadro: po výmene dekodéra sa zvuk zahadzuje už pri vybratí z fronty, kým nepríde „hotovo“
+                    if cakajuci_dekoder.is_some() && Some(p.stopa) == zvuk {
+                        zahodenych += 1;
+                        continue;
+                    }
+                    p
+                }
+                Ok(None) if o.k.caka_na_udaje() => {
+                    prazdna_od.get_or_insert_with(Instant::now);
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                _ => break,
+            },
+        };
+        let t = cas_ms(&p);
+        if let (Some(t), Some(h)) = (t, teraz_ms)
+            && t > h + PREDSTIH_MS
+        {
+            drzany = Some(p);
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        if let Some((od, ciel, a, b)) = posun.as_mut() {
+            let po_cieli = t.is_some_and(|t| t >= *ciel - 6_000);
+            if Some(p.stopa) == obraz && a.is_none() && po_cieli {
+                *a = Some(od.elapsed().as_millis());
+            } else if Some(p.stopa) == zvuk && b.is_none() && po_cieli {
+                *b = Some(od.elapsed().as_millis());
+            }
+        }
+        if Some(p.stopa) == obraz {
+            prvy_obraz_ms = prvy_obraz_ms.or(t);
+            if hodiny.is_none() {
+                hodiny = t.map(|t| (Instant::now(), t));
+            }
+        } else if Some(p.stopa) == zvuk {
+            prvy_zvuk_ms = prvy_zvuk_ms.or(t);
+            let vcas = match (t, teraz_ms) {
+                (Some(t), Some(h)) => t >= h - 100,
+                _ => true,
+            };
+            if let Some((i, kedy, stary, true)) = ziadost
+                && vcas
+            {
+                let ms = kedy.elapsed().as_millis();
+                let ticho = stary.or(posledny_zvuk).map_or(0, |s| s.elapsed().as_millis());
+                println!("PREPNUTIE na={} vysledok=hotovo ms={ms} ticho_ms={ticho}", i + 1);
+                vysledky.push("hotovo");
+                hotovych += 1;
+                najviac_ms = najviac_ms.max(ms);
+                ziadost = None;
+            } else if let Some((_, _, stary, false)) = ziadost.as_mut() {
+                *stary = Some(Instant::now());
+            }
+            if vcas {
+                posledny_zvuk = Some(Instant::now());
+            }
+            if let Some(d) = dekoder.as_mut() {
+                match d.dekoduj(&p, &mut blok) {
+                    Ok(()) => ramcov += blok.ramcov as u64,
+                    Err(e) => {
+                        chyb += 1;
+                        prva_chyba.get_or_insert(e.to_string());
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "VYSLEDOK_PREPNUTI otvorene=ano otvorenie_ms={otvorenie_ms} ziadosti={} hotovych={hotovych} najviac_ms={najviac_ms} \
+         zasek_ms={zasek_ms} ramcov={ramcov} chyb={chyb} zahodenych={zahodenych} chyba={} prvy_obraz_ms={} \
+         prvy_zvuk_ms={} vysledky={} posunov={posunov_hotovych} posun_obraz_najviac_ms={} posun_zvuk_najviac_ms={}",
+        plan.len(),
+        prva_chyba.map_or("-".into(), |e| e.replace(' ', "_")),
+        prvy_obraz_ms.map_or("-".into(), |t| t.to_string()),
+        prvy_zvuk_ms.map_or("-".into(), |t| t.to_string()),
+        vysledky.join(","),
+        casy_posunov.iter().map(|x| x.0).max().unwrap_or(0),
+        casy_posunov.iter().map(|x| x.1).max().unwrap_or(0),
+    );
+    for r in o.volba.hlasenia() {
+        println!("{r}");
+    }
 }

@@ -453,6 +453,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.pokracovat", "Pokračovat (OK)", "Pokračovať (OK)", "Continue (OK)"),
     ("s3.osd.skoncit", "Skončit (Zpět)", "Skončiť (Späť)", "Stop (Back)"),
     ("s3.osd.zvuk", "Zvuk", "Zvuk", "Audio"),
+    // H451: tlačidlo zvuku s jazykom a druhom hrajúcej stopy; hláška, keď sa prepnutie nepodarí
+    ("s3.osd.zvuk_hra", "Zvuk: {jazyk} · {druh}", "Zvuk: {jazyk} · {druh}", "Audio: {jazyk} · {druh}"),
+    ("s3.osd.zvuk_hra_jazyk", "Zvuk: {jazyk}", "Zvuk: {jazyk}", "Audio: {jazyk}"),
+    (
+        "s3.osd.zvuk_neprepnuty",
+        "Zvuk se nepodařilo přepnout – hraje původní.",
+        "Zvuk sa nepodarilo prepnúť – hrá pôvodný.",
+        "Could not switch the audio – the original is playing.",
+    ),
     ("s3.osd.titulky", "Titulky", "Titulky", "Subtitles"),
     ("s3.osd.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),

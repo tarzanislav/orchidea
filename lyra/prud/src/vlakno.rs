@@ -116,6 +116,9 @@ struct Stav {
     caka_do: Option<Instant>,
     /// H104: zobudiť vlákno hneď (žiadosť o iný zvuk – [`FrontaZvuku::zobud`])
     budenie: bool,
+    /// **H451:** žiadosť o iný zvuk ([`FrontaZvuku::zobud`]) – vlákno zavolá kontajner aj pri plnej fronte a po
+    /// konci súboru (inak sa žiadosť vybavila až po poklese fronty pod 3/4 – pri rozpočte 128 MiB desiatky sekúnd)
+    ziadost_zvuku: bool,
     /// posledné [`Kontajner::dalsi_paket`] volajúceho vrátilo `None` (fronta bola prázdna)
     naposledy_nic: bool,
     zastav: bool,
@@ -397,6 +400,12 @@ where
                 if st.prikaz.is_some() {
                     break;
                 }
+                // H451: žiadosť o iný zvuk – kontajner ju vybaví v najbližšom `dalsi_paket` (jeden paket nad
+                // rozpočet nevadí; po prepnutí sa starý zvuk z fronty zahodí)
+                if std::mem::take(&mut st.ziadost_zvuku) {
+                    st.budenie = false;
+                    break;
+                }
                 if st.nasytene || st.koniec {
                     st = sp.vlakno.wait(st).unwrap_or_else(|e| e.into_inner());
                     continue;
@@ -460,6 +469,10 @@ where
                         }
                     }
                     budit = st.fronta.is_empty();
+                    // H451: po konci súboru prišiel paket (nový zvuk po prepnutí) – vlákno pokračuje
+                    if st.chyba.is_none() {
+                        st.koniec = false;
+                    }
                     st.bajtov += p.data.len();
                     vloz(&mut st, &stopy, p);
                     if naplnene(&st, &v) {
@@ -536,7 +549,10 @@ impl std::fmt::Debug for ZasahFronty {
 impl FrontaZvuku for ZasahFronty {
     fn zobud(&self) {
         // príznak pod zámkom – zobudenie sa nestratí, ani keď vlákno práve číta
-        self.0.zamkni().budenie = true;
+        let mut st = self.0.zamkni();
+        st.budenie = true;
+        st.ziadost_zvuku = true;
+        drop(st);
         self.0.vlakno.notify_all();
     }
 
@@ -890,6 +906,55 @@ mod skusky {
         let citani = pr.citani.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(pr.citani.load(Ordering::Relaxed), citani, "plná fronta – vlákno nečíta");
+    }
+
+    /// **H451 (vlastník 25. 12.: prvé prepnutie jazyka filmu 15–60 s, niekedy vôbec):** žiadosť o iný zvuk
+    /// ([`FrontaZvuku::zobud`]) zavolá kontajner aj pri plnej fronte a po konci súboru – predtým vlákno spalo, kým
+    /// fronta neklesla pod 3/4 rozpočtu (pri 128 MiB desiatky sekúnd), a po prečítaní celého súboru navždy.
+    /// Obyčajné budenie (vlákno zvuku – [`Rodic::zobud`]) plnú frontu nezobudí (žiadne čítanie nad rozpočet).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn h451_ziadost_o_zvuk_zobudi_plnu_frontu_aj_po_konci() {
+        let (k, pr) = skusobny(100_000, 1000);
+        let kv = spusti(k, VolbyVlakna { najviac_bajtov: 64_000, ..VolbyVlakna::default() });
+        let zaciatok = Instant::now();
+        while kv.stav_fronty().bajtov < 64_000 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let c0 = pr.citani.load(Ordering::Relaxed);
+        // budenie bez žiadosti o zvuk – nič
+        kv.sp.zamkni().budenie = true;
+        kv.sp.vlakno.notify_all();
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(pr.citani.load(Ordering::Relaxed), c0, "plná fronta – budenie bez žiadosti nečíta");
+        // žiadosť o iný zvuk – jedno volanie kontajnera (tam sa žiadosť vybaví), potom zase spí
+        kv.zasah_fronty().zobud();
+        let zaciatok = Instant::now();
+        while pr.citani.load(Ordering::Relaxed) == c0 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(5), "žiadosť o zvuk vlákno nezobudila");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(pr.citani.load(Ordering::Relaxed), c0 + 1, "jedno volanie navyše");
+
+        // po konci súboru (všetko prečítané) – žiadosť kontajner zavolá tiež
+        let (k, pr) = skusobny(10, 100);
+        let mut kv = spusti(k, VolbyVlakna::default());
+        let zaciatok = Instant::now();
+        while !kv.stav_fronty().koniec {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let c0 = pr.citani.load(Ordering::Relaxed);
+        kv.zasah_fronty().zobud();
+        let zaciatok = Instant::now();
+        while pr.citani.load(Ordering::Relaxed) == c0 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(5), "žiadosť o zvuk po konci vlákno nezobudila");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(vsetky(&mut kv).unwrap().len(), 10, "pakety ostali, koniec ostal");
     }
 
     #[test]
