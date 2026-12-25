@@ -2,8 +2,14 @@
 //!
 //! Dve usporiadania podľa stupnice TV: **mozaika dlaždíc (Mozaika)** pri menšom a bežnom písme (mierka do 1,2;
 //! rozloženie ako v návrhu `varianty/domov_2.png`) a **po radoch** pri väčšom a najväčšom písme – hlavička (hodiny,
-//! dátum, meniny, počasie) a skupiny Aplikácie, Pokračovať, Zdroje, Systém v mriežke so zalomením; obrazovka sa
-//! posunie nadol, keď zameraný rad nie je celý v bezpečnej ploche.
+//! dátum, meniny, počasie) a skupiny Aplikácie, Pokračovať v sledovaní, Novo pridané v mriežke so zalomením;
+//! obrazovka sa posunie nadol, keď zameraný rad nie je celý v bezpečnej ploche.
+//!
+//! **H410 (vlastník 24. 12. 22:39 – prestavba Domova):** panely Zdroje a Systém sú preč – **Zdroje** sú ikona
+//! v Aplikáciách pod Živou TV (OK otvorí podmenu so zdrojmi, [`Domov::podmenu_zdrojov`]), **Vypnúť** ikona pod
+//! Kinovňou (server médií), Nastavenia a Stav krabičky už ikony boli, Aktualizácie sú hore v Stave krabičky. Dolná
+//! časť Mozaiky sú dva rovnako široké bloky – **Pokračovať v sledovaní** a **Novo pridané** – s veľkými plagátmi
+//! a celými názvami ([`rady_mozaiky`]); blok Dnes má pri dlhých meninách tri či štyri riadky ([`riadky_dnes`]).
 
 use crate::navigacia::{self, Obdlznik, Smer};
 use crate::s3::plagat::{Plagat, na_rozmer, rozmaz};
@@ -35,8 +41,11 @@ pub enum PrvokDomova {
     Pokracovat(usize),
     /// **H394:** plagát `i` radu „Novo pridané“ – film alebo celý seriál (`UdajeDomova::novinky`)
     Novinka(usize),
-    Zdroj(DruhZdroja),
-    /// Nastavenia, Stav krabičky, Aktualizácie, Vypnúť
+    /// **H410:** ikona Zdroje v Aplikáciách – OK otvorí podmenu so zdrojmi (USB zariadenie, Karta, Stiahnuté);
+    /// do H410 panel Zdroje s položkami `Zdroj(DruhZdroja)`
+    Zdroje,
+    /// **H410:** ikona Vypnúť v Aplikáciách (pod Kinovňou) – jediná systémová položka (do H410 panel Systém:
+    /// Nastavenia, Stav krabičky, Aktualizácie, Vypnúť); OK otvorí okno „Vypnúť?“ ako doteraz
     System(Aplikacia),
 }
 
@@ -56,30 +65,35 @@ pub fn titul(u: &UdajeDomova, p: PrvokDomova) -> Option<&TitulDomova> {
     }
 }
 
-/// **H404 (vlastník 24. 12. 10:24–10:30, skúška na X96 pri písme Bežné: „zmenšiť ikony na 1/3 alebo 2/4 alebo na
-/// polovicu a texty s názvom a 2 rady pod sebou“):** plagát na Domove najviac polovica plagátu mriežky Kinovne…
-pub const POMER_PLAGATU: f32 = 0.5;
-/// …a najmenej tretina (dolná hranica vlastníka – plagát ešte čitateľný z gauča na 3 m). Medzi nimi taký, aby sa
-/// v paneli Mozaiky oba rady s nadpismi a názvami zmestili naraz ([`rady_mozaiky`]).
+/// **H410 (vlastník 24. 12. 22:39: „postery sú príliš malé – to je moja chyba, trval som na tom“; H404 ich
+/// zmenšil na polovicu Kinovne):** plagát na Domove po radoch (väčšie písmo) ako v mriežke Kinovne…
+pub const POMER_PLAGATU: f32 = 1.0;
+/// …v Mozaike taký veľký, aby rad plagátov s celými názvami vyplnil výšku bloku ([`plagat_mozaiky`]), najviac
+/// [`NAJVACSI_PLAGAT_MOZAIKY`] bodov široký a najmenej tretina Kinovne (dolná hranica vlastníka z H404 – plagát
+/// ešte čitateľný z gauča na 3 m).
 pub const NAJMENSI_POMER_PLAGATU: f32 = 1.0 / 3.0;
+/// **H410:** najširší plagát v Mozaike (body) – pri bežnom písme vyplní blok (174 bodov, 1,46 × Kinovňa); pri
+/// menšom písme (menšie texty – viac miesta na výšku) by plagát rástol a v rade by ich bolo menej, preto strop;
+/// zvyšok výšky sa rozdelí nad rad a pod rad.
+pub const NAJVACSI_PLAGAT_MOZAIKY: f32 = 176.0;
 
 /// **H394:** nadpisy skupín plagátov – „Pokračovať v sledovaní“ ako rad Kinovne, „Novo pridané“ (filmy aj
 /// seriály – vlastník 23. 12. 21:40).
 pub const NADPIS_POKRACOVANIA: &str = "s3.domov.pokracovat";
 pub const NADPIS_NOVINIEK: &str = "domov.novinky";
 
-/// **H404:** rez názvu pod plagátom v Mozaike – ako pod plagátom v mriežke Kinovne (`StupnicaTv::nazov_karty`, pri
-/// bežnom písme 16 bodov – do H404 popis 24). Vlastník 24. 12.: názvy „primerane menšie, približne polovica, ale
-/// čitateľné“ – 16 bodov je najmenší názov, ktorý vlastník pri Kinovni schválil (H116, „zmenšiť o 1/3“); polovica
-/// (12) by na 3 m čitateľná nebola. Po radoch (väčšie písmo) ostáva popis ([`RadPlagatov::rez_nazvu`]).
+/// **H410 (vlastník 24. 12.: „zväčšili by sa postery aj názvy“, názov „celý, čitateľný“; 23:10: menšie medzery medzi
+/// plagátmi):** rez názvu pod plagátom v Mozaike – v strede medzi názvom karty Kinovne (H404, pri bežnom písme 16)
+/// a popisom (24), teda 20 bodov, dva riadky: popisom by sa pod plagát bez širokých medzier nezmestili ani bežné
+/// slová („Svetlo nad“ má pri 95 cm 175 bodov, plagát 150). Po radoch popis ([`RadPlagatov::rez_nazvu`]).
 pub fn rez_nazvu(st: &StupnicaTv) -> Rez {
-    st.nazov_karty()
+    Rez { velkost: ((st.popis.velkost + st.nazov_karty().velkost) / 2.0).round(), ..st.popis }
 }
 
-/// **H404:** rez roku či dielu pod názvom v Mozaike – ako v Kinovni (`StupnicaTv::rok_karty`, pri bežnom písme 14
-/// bodov).
+/// **H410:** rez roku či dielu pod názvom v Mozaike – rez názvu karty Kinovne (`StupnicaTv::nazov_karty`, pri
+/// bežnom písme 16 bodov – najmenší text, ktorý vlastník pri Kinovni schválil; H404 rok Kinovne 14).
 pub fn rez_podnazvu(st: &StupnicaTv) -> Rez {
-    st.rok_karty()
+    st.nazov_karty()
 }
 
 /// **H394:** miesto nad plagátom a pod ním pre zväčšenie pri zameraní a rámik zamerania.
@@ -109,13 +123,25 @@ fn karta_domova(kw: f32, nazov: Rez, nasobok: f32) -> (f32, f32, f32) {
     (kw, kh, kw.max((nasobok * nazov.velkost).round()))
 }
 
-/// **H404:** šírka stĺpca v Mozaike – 7 × rez názvu (asi 9 znakov v jednom riadku: „Ohnivá kr…“); pri bežnom písme
-/// 112 bodov, celých plagátov v rade 8.
-const STLPEC_MOZAIKY: f32 = 7.0;
+/// **H404:** šírka stĺpca v Mozaike – najmenej 7 × rez názvu; **H410 (vlastník 24. 12. 23:10 – „medzi plagátmi je
+/// stále dosť veľká medzera“):** 6 × rez názvu (dva riadky názvu) – pri bežnom písme stĺpec má šírku plagátu (144 <
+/// 159 bodov), medzera medzi plagátmi je len [`medzera_plagatov`]; pri menšom plagáte (orezanie, väčšie písmo) je
+/// stĺpec o kúsok širší, aby sa celé názvy zmestili do dvoch riadkov („Svetlo nad“ / „jazerom“).
+const STLPEC_MOZAIKY: f32 = 6.0;
 /// **H404:** šírka stĺpca po radoch – 5 × rez názvu (dva riadky názvu).
 const STLPEC_RIADKOV: f32 = 5.0;
 
-/// **H404:** najväčšia a najmenšia šírka plagátu Domova (body) – polovica a tretina plagátu Kinovne.
+/// **H410 (vlastník 24. 12. 23:10):** medzera medzi stĺpcami plagátov Domova (body) – zameraný plagát (zväčšenie
+/// o 5 %, odstup a hrúbka rámika) sa nedotkne suseda a ostanú 4 body voľna; na mriežke 4 bodov (pri bežnom písme 16;
+/// do H410 medzera Kinovne `rozmer(18)` a stĺpec širší ako plagát – spolu 25).
+pub fn medzera_plagatov(kw: f32) -> f32 {
+    ((kw * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA + 4.0) / 4.0)
+        .ceil()
+        * 4.0
+}
+
+/// **H404:** najväčšia a najmenšia šírka plagátu Domova (body) – **H410:** po radoch plagát Kinovne, najmenej
+/// tretina.
 fn hranice_plagatu(st: &StupnicaTv) -> (f32, f32) {
     let kw = crate::s3::kniznica::plagat_kinovne(st).0;
     ((kw * POMER_PLAGATU).floor(), (kw * NAJMENSI_POMER_PLAGATU).ceil())
@@ -141,6 +167,10 @@ fn sirka_nadpisu(kluc: &str, rez: Rez) -> f32 {
 /// Pokračovať v sledovaní, pod ním Novo pridané – oba vidno naraz), po radoch (väčšie písmo) rad pod nadpisom
 /// skupiny. Plagát najviac polovica plagátu Kinovne ([`POMER_PLAGATU`], najmenej tretina), názov a rok či diel pod
 /// ním v Mozaike rezmi mriežky Kinovne ([`rez_nazvu`], [`rez_podnazvu`]), po radoch popisom.
+///
+/// **H410 (vlastník 24. 12. 22:39 a 23:10):** v Mozaike každý rad vo vlastnom dolnom bloku vedľa seba
+/// ([`rady_mozaiky`]), plagát vyplní výšku bloku, názov popisom v dvoch riadkoch, medzera medzi plagátmi len na
+/// rámik zamerania ([`medzera_plagatov`]); po radoch plagát Kinovne.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadPlagatov {
     /// skupina radu: kľúč nadpisu (R9) a index prvej položky v `polozky` (H404: v každom rade práve jedna)
@@ -189,7 +219,8 @@ impl RadPlagatov {
         od: f32,
         nadpis: bool,
     ) -> Self {
-        let krok = sw + crate::s3::kniznica::medzera(st);
+        // H410: medzera len na rámik zameraného plagátu (do H410 medzera Kinovne)
+        let krok = sw + medzera_plagatov(kw);
         let x: Vec<f32> = (0..prvky.len()).map(|i| od + i as f32 * krok).collect();
         RadPlagatov {
             skupiny: vec![(kluc, 0)],
@@ -285,49 +316,374 @@ impl RadPlagatov {
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// Panely Mozaiky: Aplikácie, Dnes, Počasie, Pokračovať, Zdroje, Systém (`vzhlad::miery::panely_mozaiky`) –
-/// H208: na hranici plochy akcie stupnice `st` (orezanie televízora).
-pub fn panely(st: &StupnicaTv) -> [Obdlznik; 6] {
-    miery::panely_mozaiky(st).map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
+
+/// **H410:** index panela Aplikácie, Dnes, Počasie a prvého dolného bloku (Pokračovať v sledovaní; druhý blok –
+/// Novo pridané – je za ním) v [`panely`].
+pub const PANEL_APLIKACII: usize = 0;
+pub const PANEL_DNES: usize = 1;
+pub const PANEL_POCASIA: usize = 2;
+pub const PRVY_BLOK: usize = 3;
+
+/// **H410:** rozmery Mozaiky, ktoré závisia od údajov Domova (nie od jazyka ani témy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RozmeryMozaiky {
+    /// riadky panela Dnes (2–4, [`riadky_dnes`]); po radoch riadky hlavičky ([`riadky_hlavicky`])
+    pub riadky_dnes: u8,
+    /// popisy ikon Aplikácií v dvoch riadkoch – vyšší panel Aplikácie ([`popisy_v_dvoch_riadkoch`])
+    pub dva_riadky_popisov: bool,
+    /// dolné bloky (1 alebo 2, [`bloky_kinovne`])
+    pub bloky: u8,
+}
+
+impl RozmeryMozaiky {
+    /// dva riadky Dnes, jednoriadkové popisy, dva dolné bloky
+    pub const ZAKLADNE: RozmeryMozaiky =
+        RozmeryMozaiky { riadky_dnes: 2, dva_riadky_popisov: false, bloky: 2 };
+
+    /// Rozmery pre údaje `u` a stupnicu `st`.
+    pub fn pre(u: &UdajeDomova, st: &StupnicaTv) -> RozmeryMozaiky {
+        RozmeryMozaiky {
+            riadky_dnes: riadky_dnes(u, st),
+            dva_riadky_popisov: popisy_v_dvoch_riadkoch(u, st),
+            bloky: bloky_kinovne(u),
+        }
+    }
+}
+
+/// Panely Mozaiky pri základných rozmeroch ([`RozmeryMozaiky::ZAKLADNE`]): Aplikácie, Dnes, Počasie, Pokračovať
+/// v sledovaní, Novo pridané (`vzhlad::miery::panely_mozaiky`) – H208: na hranici plochy akcie stupnice `st`
+/// (orezanie televízora). **H410:** panely podľa údajov Domova dáva [`Domov::panely`].
+pub fn panely(st: &StupnicaTv) -> Vec<Obdlznik> {
+    panely_s(st, RozmeryMozaiky::ZAKLADNE)
+}
+
+/// **H410:** panely Mozaiky pri rozmeroch `r`.
+pub fn panely_s(st: &StupnicaTv, r: RozmeryMozaiky) -> Vec<Obdlznik> {
+    miery::panely_mozaiky(st, r.riadky_dnes, vyska_aplikacii(st, r.dva_riadky_popisov), r.bloky)
+        .into_iter()
+        .map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
+        .collect()
+}
+
+/// **H410:** miesto nad a pod zameranou ikonou Aplikácií (zväčšenie o 5 %, odstup a hrúbka rámika) a 4 body voľna.
+fn rezerva_ikony() -> f32 {
+    IKONA_APLIKACIE * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA + 4.0
+}
+
+/// **H410:** výška dvoch riadkov popisu pod zameranou ikonou Aplikácií – od spodku ikony po dolný ťah druhého
+/// riadku (`prvky_tv::zakladna_popisu`).
+fn dva_riadky_pod_ikonou(st: &StupnicaTv) -> f32 {
+    let p = st.popis.velkost;
+    28.0 + p + p + 12.0 - orchidea_pismo::DOLE * p
+}
+
+/// **H410:** zvislá medzera medzi radmi ikon Aplikácií (od spodku ikony po vrch ďalšej) – 100 bodov (H161); pri
+/// dvojriadkových popisoch toľko, aby sa druhý riadok pod zameranou ikonou nedotkol zameranej ikony pod ňou.
+pub fn medzera_ikon(st: &StupnicaTv, dva_riadky: bool) -> f32 {
+    if !dva_riadky {
+        return 100.0;
+    }
+    (((dva_riadky_pod_ikonou(st) + rezerva_ikony()) / 4.0).ceil() * 4.0).max(100.0)
+}
+
+/// **H410 (H409: „Stav krabičky“ pod okrajom panela pri písme Väčšie; pri piatich stĺpcoch sa pri väčšom písme
+/// nezmestí ani „Nastavenia“):** výška panela Aplikácie – 528 bodov (dva rady s jednoriadkovými popismi); pri
+/// dvojriadkových popisoch nadpis, dva rady ikon, medzera [`medzera_ikon`], dva riadky popisu a okraj textu panela.
+pub fn vyska_aplikacii(st: &StupnicaTv, dva_riadky: bool) -> f32 {
+    if !dva_riadky {
+        return miery::VYSKA_APLIKACII;
+    }
+    let h = 92.0
+        + 2.0 * IKONA_APLIKACIE
+        + medzera_ikon(st, true)
+        + dva_riadky_pod_ikonou(st)
+        + OKRAJ_TEXTU_PANELA;
+    ((h / 4.0).ceil() * 4.0).max(miery::VYSKA_APLIKACII)
+}
+
+/// **H410:** vodorovný okraj mriežky Aplikácií v paneli (body) – popis krajnej bunky ostane od okraja panela ďalej
+/// ako [`OKRAJ_TEXTU_PANELA`].
+const OKRAJ_MRIEZKY: f32 = 16.0;
+
+/// **H410:** šírka bunky pre popis ikony Aplikácií (Mozaika) – šírka bunky + 4, popis teda smie mať šírku bunky − 4
+/// (kreslenie odpočíta 8): pri piatich stĺpcoch sa pri väčšom písme zmestí „Nastavenia“; medzi popismi susedných
+/// buniek ostanú aspoň 4 body.
+pub fn sirka_bunky_popisu(st: &StupnicaTv) -> f32 {
+    bunka_aplikacie(st, 0, false).1 + 4.0
+}
+
+/// **H410:** popis prvku mriežky Aplikácií v jazyku `j` (naše meno; vlastné mená z karty sú vždy v jednom riadku).
+pub fn popis_bunky(j: crate::texty::Jazyk, p: PrvokDomova) -> &'static str {
+    match p {
+        PrvokDomova::Aplikacia(a) | PrvokDomova::System(a) => crate::texty::aplikacia(j, a),
+        PrvokDomova::Zdroje => crate::texty::aplikacia(j, Aplikacia::Zdroje),
+        PrvokDomova::PridatModul => crate::texty::text(j, "domov.pridat_modul"),
+        _ => "",
+    }
+}
+
+/// **H410:** potrebujú popisy ikon Aplikácií dva riadky? Áno, keď sa niektorý popis v niektorom jazyku rezom popisu
+/// nezmestí do šírky bunky (pri piatich stĺpcoch a väčšom písme – „Nastavenia“, „Server médií“, „Stav krabičky“).
+pub fn popisy_v_dvoch_riadkoch(u: &UdajeDomova, st: &StupnicaTv) -> bool {
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    let w = sirka_bunky_popisu(st) - 8.0;
+    bunky_aplikacii(u, STLPCE_APLIKACII)
+        .into_iter()
+        .flatten()
+        .any(|p| crate::texty::Jazyk::VSETKY.iter().any(|j| k.sirka(popis_bunky(*j, p), st.popis) > w))
+}
+
+/// **H410:** šírka riadku pod hodinami v paneli Dnes (body) – od ľavého okraja textu (32) po 20 bodov pred pravým
+/// okrajom panela (kreslenie `Kus::Dnes`).
+pub fn sirka_riadku_dnes(st: &StupnicaTv) -> f32 {
+    panely(st)[PANEL_DNES].w - 32.0 - 20.0
+}
+
+/// **H410:** riadok pod hodinami – pozdrav sviatku (kreslí sa farbou pozdravu) a za ním text (meniny).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RiadokMenin {
+    pub pozdrav: Option<String>,
+    pub text: Option<String>,
+    /// riadok menším rezom (všetky meniny sa tak zmestia do jedného riadku – o riadok menej)
+    pub mensi: bool,
+}
+
+/// **H410 (vlastník 24. 12. 22:39 – „Veselé Vianoce · Meniny: Ada…“: „nevojdú sa celé mená, to je chyba; ak sa
+/// tak stane, nech sa rozšíri ten blok vpravo hore na 3 riadky a tam nech sa vypíšu všetky meniny“):** riadky pod
+/// hodinami v jazyku `j` do šírky `sirka` rezom `rez` – **všetky meniny celé**:
+///
+/// - pozdrav `pozdrav` a všetky meniny v jednom riadku, ak sa zmestia (ako do H410);
+/// - inak pozdrav vo vlastnom riadku a pod ním meniny – v jednom riadku, ak sa zmestia (aj menším rezom `mensi`),
+///   inak po skupinách („Meniny: Adam, Eva“ / „CZ Adam a Eva“), skupina dlhšia ako riadok sa zalomí.
+pub fn riadky_menin(
+    k: &Kreslic,
+    j: crate::texty::Jazyk,
+    pozdrav: Option<&str>,
+    m: &[crate::udalosti::Meniny],
+    sirka: f32,
+    (rez, mensi): (Rez, Rez),
+) -> Vec<RiadokMenin> {
+    let cele = crate::texty::meniny(j, m);
+    let jeden = match (pozdrav, &cele) {
+        (Some(p), Some(c)) => format!("{p} · {c}"),
+        (Some(p), None) => p.to_string(),
+        (None, Some(c)) => c.clone(),
+        (None, None) => return Vec::new(),
+    };
+    if k.sirka(&jeden, rez) <= sirka {
+        return vec![RiadokMenin {
+            pozdrav: pozdrav.map(str::to_string),
+            text: match pozdrav {
+                Some(_) => cele.map(|c| format!(" · {c}")),
+                None => cele,
+            },
+            mensi: false,
+        }];
+    }
+    let mut v: Vec<RiadokMenin> = pozdrav
+        .map(|p| RiadokMenin { pozdrav: Some(p.to_string()), text: None, mensi: false })
+        .into_iter()
+        .collect();
+    let Some(cele) = cele else { return v };
+    let text = |s: String| RiadokMenin { pozdrav: None, text: Some(s), mensi: false };
+    if k.sirka(&cele, rez) <= sirka {
+        v.push(text(cele));
+        return v;
+    }
+    if k.sirka(&cele, mensi) <= sirka {
+        v.push(RiadokMenin { mensi: true, ..text(cele) });
+        return v;
+    }
+    // po skupinách: prvá s návestím („Meniny: …“), ďalšie s kódom krajiny; do riadku toľko skupín, koľko sa zmestí
+    let skupiny: Vec<&crate::udalosti::Meniny> = m.iter().filter(|s| !s.mena.is_empty()).collect();
+    let casti: Vec<String> = skupiny
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match i {
+            0 => crate::texty::meniny(j, &[(*s).clone()]).unwrap_or_default(),
+            _ => format!("{} {}", s.krajina, s.mena.join(", ")),
+        })
+        .collect();
+    v.extend(po_skupinach(k, &casti, None, sirka, rez));
+    // s pozdravom aj druhá možnosť – pozdrav a prvé skupiny v jednom riadku („Merry Christmas · Name day: Adam
+    // a Eva“ / „SK Adam, Eva“); platí, keď má menej riadkov
+    if let Some(p) = pozdrav {
+        let spolu = po_skupinach(k, &casti, Some(p), sirka, rez);
+        if spolu.len() < v.len() {
+            return spolu;
+        }
+    }
+    v
+}
+
+/// **H410:** časti menín (s pozdravom `pozdrav` na začiatku prvého riadku) do riadkov šírky `sirka` – do riadku
+/// toľko častí, koľko sa zmestí (oddelené „ · “); časť dlhšia ako riadok sa zalomí.
+fn po_skupinach(
+    k: &Kreslic,
+    casti: &[String],
+    pozdrav: Option<&str>,
+    sirka: f32,
+    rez: Rez,
+) -> Vec<RiadokMenin> {
+    let mut v: Vec<RiadokMenin> = Vec::new();
+    let mut prvy_pozdrav = pozdrav.map(str::to_string);
+    let mut riadok = String::new();
+    let sirka_riadku =
+        |pz: &Option<String>, t: &str| k.sirka(pz.as_deref().unwrap_or(""), rez) + k.sirka(t, rez);
+    let uzavri = |v: &mut Vec<RiadokMenin>, pz: &mut Option<String>, t: String| {
+        v.push(RiadokMenin { pozdrav: pz.take(), text: (!t.is_empty()).then_some(t), mensi: false });
+    };
+    for c in casti {
+        let spolu =
+            if riadok.is_empty() && prvy_pozdrav.is_none() { c.clone() } else { format!("{riadok} · {c}") };
+        if sirka_riadku(&prvy_pozdrav, &spolu) <= sirka {
+            riadok = spolu;
+            continue;
+        }
+        if !riadok.is_empty() || prvy_pozdrav.is_some() {
+            uzavri(&mut v, &mut prvy_pozdrav, std::mem::take(&mut riadok));
+        }
+        if k.sirka(c, rez) <= sirka {
+            riadok = c.clone();
+        } else {
+            let mut z = orchidea_vzhlad::prvky_tv::zalom(k, c, sirka, rez);
+            riadok = z.pop().unwrap_or_default();
+            for r in z {
+                uzavri(&mut v, &mut None, r);
+            }
+        }
+    }
+    if !riadok.is_empty() || prvy_pozdrav.is_some() {
+        uzavri(&mut v, &mut prvy_pozdrav, riadok);
+    }
+    v
+}
+
+/// **H410:** najviac riadkov panela Dnes (hodiny s dátumom a tri riadky pozdravu a menín).
+pub const NAJVIAC_RIADKOV_DNES: u8 = 4;
+
+/// **H410:** počet riadkov panela Dnes (2–4) pre údaje `u` – hodiny s dátumom a riadky z [`riadky_menin`]
+/// najdlhšie zo všetkých jazykov, pozdrav sviatku dňa vždy, keď ho deň má (rozloženie nezávisí od jazyka ani témy –
+/// téma bez pozdravu ukáže meniny v strede voľných riadkov).
+pub fn riadky_dnes(u: &UdajeDomova, st: &StupnicaTv) -> u8 {
+    pocet_riadkov(u, (miery::rez_dnes(st), st.popis), sirka_riadku_dnes(st))
+}
+
+/// **H410:** to isté po radoch (väčšie písmo) – riadky menín v hlavičke rezom popisu cez celú šírku bezpečnej plochy
+/// (počet riadkov pod dátumom = výsledok − 1).
+pub fn riadky_hlavicky(u: &UdajeDomova, st: &StupnicaTv) -> u8 {
+    pocet_riadkov(u, (st.popis, st.popis), W - 2.0 * st.okraj_x())
+}
+
+fn pocet_riadkov(u: &UdajeDomova, rez: (Rez, Rez), sirka: f32) -> u8 {
+    let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+    let n = crate::texty::Jazyk::VSETKY
+        .iter()
+        .map(|j| {
+            let p = crate::vianoce::pozdrav(u.datum).map(|p| crate::texty::text(*j, p));
+            riadky_menin(&k, *j, p, &u.meniny, sirka, rez).len()
+        })
+        .max()
+        .unwrap_or(0);
+    (n as u8 + 1).clamp(2, NAJVIAC_RIADKOV_DNES)
 }
 
 /// **H208:** roh ozdoby Domova (výzdoba témy – `vzhlad::ozdoby::ozdoba_domova`): pravý horný roh panela
 /// Aplikácie; ozdoby siahajú najviac 20 bodov nad roh (rozsah kreslenia 40) – pri malom okraji (televízor bez
 /// orezania) je roh o 4 body nižšie, aby bola ozdoba celá v obraze s odstupom 8 bodov od okraja viditeľného obrazu
-/// (nižšie nie – zasiahla by do ikony Živej TV pod ňou).
+/// (nižšie nie – zasiahla by do ikony pod ňou).
 pub fn roh_ozdoby(st: &StupnicaTv) -> (f32, f32) {
-    let ap = panely(st)[0];
+    let ap = panely(st)[PANEL_APLIKACII];
     (ap.x + ap.w, ap.y.max(st.okraje.y as f32 + 28.0))
 }
 
 /// Veľkosť ikony aplikácie na Domove (body).
 pub const IKONA_APLIKACIE: f32 = 128.0;
 
-/// Ikona aplikácie č. `i` (0–7, dva rady po štyroch) v paneli Aplikácie a šírka jej bunky (pre popis). Rozostup
-/// radov 100 bodov (pôvodne 88): pod menom sa zmestí podnázov „IPTV“ Živej TV aj na TV 43″ pri bežnom písme
-/// (vlastník 9. 12., H161) bez dotyku rámika zameranej dlaždice pod ňou.
-pub fn bunka_aplikacie(st: &StupnicaTv, i: usize) -> (Obdlznik, f32) {
-    let ap = panely(st)[0];
-    let bunka = (ap.w - 64.0) / 4.0;
-    let (r, c) = (i / 4, i % 4);
-    let x = ap.x + 32.0 + c as f32 * bunka + (bunka - IKONA_APLIKACIE) / 2.0;
-    let y = ap.y + 92.0 + r as f32 * (IKONA_APLIKACIE + 100.0);
+/// **H410:** stĺpce mriežky Aplikácií (dva rady) – päť: v prvom rade aplikácie (LÝRA, Kinovňa, Živá TV, …), v druhom
+/// Vypnúť pod Kinovňou, Zdroje pod Živou TV, ostatné aplikácie, Všetky a Pridať modul (do H410 štyri stĺpce, osem
+/// buniek; Zdroje a Systém boli samostatné panely).
+pub const STLPCE_APLIKACII: usize = 5;
+
+/// Ikona v bunke č. `i` mriežky Aplikácií (rad `i / 5`, stĺpec `i % 5`) a šírka bunky (pre popis). Rozostup radov
+/// 100 bodov (pôvodne 88): pod menom sa zmestí podnázov „IPTV“ Živej TV aj na TV 43″ pri bežnom písme (vlastník
+/// 9. 12., H161) bez dotyku rámika zameranej dlaždice pod ňou; **H410:** pri dvojriadkových popisoch
+/// (`dva_riadky`) [`medzera_ikon`].
+pub fn bunka_aplikacie(st: &StupnicaTv, i: usize, dva_riadky: bool) -> (Obdlznik, f32) {
+    let ap = panely(st)[PANEL_APLIKACII];
+    // H410: bunky od 16 bodov od okraja panela (do H410 32) – pri piatich stĺpcoch širšie popisy
+    let bunka = (ap.w - 2.0 * OKRAJ_MRIEZKY) / STLPCE_APLIKACII as f32;
+    let (r, c) = (i / STLPCE_APLIKACII, i % STLPCE_APLIKACII);
+    let x = ap.x + OKRAJ_MRIEZKY + c as f32 * bunka + (bunka - IKONA_APLIKACIE) / 2.0;
+    let y = ap.y + 92.0 + r as f32 * (IKONA_APLIKACIE + medzera_ikon(st, dva_riadky));
     (Obdlznik::novy(x, y, IKONA_APLIKACIE, IKONA_APLIKACIE), bunka)
+}
+
+/// **H410 (vlastník 24. 12. 22:39 – „Zdroje dajme ako ikonu pod Živá TV“, „ikonu Vypnúť pod ikonu Kinovňa“):**
+/// prvky mriežky Aplikácií po bunkách (`stlpcov` v rade, dva rady; `None` = prázdna bunka). Prvý rad – aplikácie
+/// v poradí Domova; v druhom rade **Vypnúť pod Kinovňou** (server médií) a **Zdroje pod Živou TV** (bez nich
+/// v prvom rade druhý a tretí stĺpec), voľné bunky zľava ďalšie aplikácie, **Všetky** a **Pridať modul**. Aplikácií
+/// najviac `2 × stlpcov − 4` (ostatné sú vo Všetkých). Pri menej ako troch stĺpcoch (len po radoch na veľmi malej
+/// ploche) prvky za sebou: aplikácie, Zdroje, Vypnúť, Všetky, Pridať modul.
+pub fn bunky_aplikacii(u: &UdajeDomova, stlpcov: usize) -> Vec<Option<PrvokDomova>> {
+    let stlpcov = stlpcov.max(1);
+    let aplikacie: Vec<Aplikacia> = u
+        .aplikacie
+        .iter()
+        .copied()
+        .filter(|a| !matches!(a, Aplikacia::VsetkyAplikacie | Aplikacia::Vypnut))
+        .take((2 * stlpcov).saturating_sub(4).max(1))
+        .collect();
+    let pevne = [PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie), PrvokDomova::PridatModul];
+    if stlpcov < 3 {
+        return aplikacie
+            .iter()
+            .map(|a| PrvokDomova::Aplikacia(*a))
+            .chain([PrvokDomova::Zdroje, PrvokDomova::System(Aplikacia::Vypnut)])
+            .chain(pevne)
+            .map(Some)
+            .collect();
+    }
+    let mut v: Vec<Option<PrvokDomova>> = vec![None; 2 * stlpcov];
+    let prvy_rad = &aplikacie[..aplikacie.len().min(stlpcov)];
+    for (i, a) in prvy_rad.iter().enumerate() {
+        v[i] = Some(PrvokDomova::Aplikacia(*a));
+    }
+    let stlpec = |a: Aplikacia| prvy_rad.iter().position(|b| *b == a);
+    let zdroje = stlpec(Aplikacia::ZivaTv).unwrap_or(2);
+    let vypnut =
+        stlpec(Aplikacia::MedialnyServer).filter(|c| *c != zdroje).unwrap_or(if zdroje == 1 { 0 } else { 1 });
+    v[stlpcov + zdroje] = Some(PrvokDomova::Zdroje);
+    v[stlpcov + vypnut] = Some(PrvokDomova::System(Aplikacia::Vypnut));
+    let ostatne = aplikacie[prvy_rad.len()..].iter().map(|a| PrvokDomova::Aplikacia(*a)).chain(pevne);
+    for p in ostatne {
+        if let Some(b) = v[stlpcov..].iter_mut().find(|b| b.is_none()) {
+            *b = Some(p);
+        }
+    }
+    v
 }
 
 /// **H409:** voľný okraj textov vnútri panela Mozaiky (body) – text nesmie siahať bližšie k okraju panela.
 pub const OKRAJ_TEXTU_PANELA: f32 = 12.0;
 
 /// **H409 (H404 na náhľade pri písme Väčšie: „Stav krabičky“ pod okrajom panela Aplikácie):** popis ikony
-/// aplikácie č. `i` v Mozaike smie mať dva riadky, len keď je aj druhý riadok (pod zameranou ikonou – nižšie, aj
-/// s dolnými ťahmi písma) v paneli Aplikácie s okrajom [`OKRAJ_TEXTU_PANELA`]; inak jeden riadok (kreslenie
-/// skráti meno – `kreslenie::popis_aplikacie`).
-pub fn dva_riadky_popisu(st: &StupnicaTv, i: usize) -> bool {
-    let ap = panely(st)[0];
-    let (o, _) = bunka_aplikacie(st, i);
+/// v Mozaike (ikona `o`) smie mať dva riadky, len keď je aj druhý riadok (pod zameranou ikonou – nižšie, aj s dolnými
+/// ťahmi písma) v paneli Aplikácie s okrajom [`OKRAJ_TEXTU_PANELA`]; inak jeden riadok (kreslenie skráti meno –
+/// `kreslenie::popis_aplikacie`). **H410:** podľa polohy ikony `o` (bunky už nejdú po poradí aplikácií) pri
+/// dvojriadkových popisoch `dva_riadky`; v prvom rade aj nad zameranou ikonou druhého radu (zväčšenie a rámik).
+pub fn dva_riadky_popisu(st: &StupnicaTv, dva_riadky: bool, o: Obdlznik) -> bool {
+    let ap = panely(st)[PANEL_APLIKACII];
     let rez = st.popis;
     let zakladna = orchidea_vzhlad::prvky_tv::zakladna_popisu(o.y, o.w, rez, true, 1);
-    zakladna - orchidea_pismo::DOLE * rez.velkost <= ap.y + ap.h - OKRAJ_TEXTU_PANELA
+    let dno = zakladna - orchidea_pismo::DOLE * rez.velkost;
+    let prvy_rad = o.y < ap.y + 92.0 + IKONA_APLIKACIE;
+    let hranica = if prvy_rad {
+        o.y + o.h + medzera_ikon(st, dva_riadky) - rezerva_ikony()
+    } else {
+        ap.y + vyska_aplikacii(st, dva_riadky) - OKRAJ_TEXTU_PANELA
+    };
+    dno <= hranica + 0.01
 }
 
 /// **H394:** skupiny plagátov Kinovne z údajov – Pokračovať v sledovaní, Novo pridané (prázdne sa vynechajú).
@@ -341,47 +697,43 @@ fn skupiny_kinovne(u: &UdajeDomova) -> Vec<(&'static str, Vec<PrvokDomova>)> {
     .collect()
 }
 
-/// **H404:** medzera medzi dolným ťahom textov horného radu a nadpisom dolného radu v Mozaike (body pri mierke
-/// rozloženia; `StupnicaTv::rozmer`).
-const MEDZERA_RADOV: f32 = 16.0;
-
-/// **H404:** dva rady v paneli `p` (Mozaika) pri plagáte výšky `kh` a textoch pod ním (`riadkov`, `podnazov`) –
-/// pre každý rad (základná čiara nadpisu, horná hrana plagátov) a dolný ťah textov dolného radu. Nadpis rezom textu
-/// 32 bodov pod hornou hranou panela (ako nadpisy ostatných panelov); plagát pod nadpisom tak, že sa zväčšenie
-/// a rámik zamerania nedotknú dolného ťahu nadpisu; nadpis dolného radu [`MEDZERA_RADOV`] pod textami horného
-/// (zameraného – texty o 8 bodov nižšie).
-fn rady_v_paneli(
-    st: &StupnicaTv,
-    p: Obdlznik,
-    kh: f32,
-    riadkov: u8,
-    podnazov: bool,
-) -> ([(f32, f32); 2], f32) {
-    let t = st.text.velkost;
-    let pod_nadpisom = |zaklad: f32| (zaklad - orchidea_pismo::DOLE * t + 4.0 + rezerva_zamerania(kh)).ceil();
-    let vyska = kh + vyska_pod_plagatom((rez_nazvu(st), rez_podnazvu(st)), kh, riadkov, podnazov);
-    let z1 = p.y + 32.0 + t;
-    let y1 = pod_nadpisom(z1);
-    let z2 = y1 + vyska + st.rozmer(MEDZERA_RADOV) + t;
-    let y2 = pod_nadpisom(z2);
-    ([(z1, y1), (z2, y2)], y2 + vyska)
+/// **H410:** dolné bloky Mozaiky pre údaje `u` – dva (Pokračovať v sledovaní a Novo pridané vedľa seba), keď sú obe
+/// skupiny; jeden cez celú šírku, keď je len jedna alebo žiadna (prázdny blok by bral plochu – „plochu využiť
+/// naplno“).
+pub fn bloky_kinovne(u: &UdajeDomova) -> u8 {
+    if skupiny_kinovne(u).len() >= 2 { 2 } else { 1 }
 }
 
-/// **H404:** plagát a texty pod ním v paneli Pokračovať (Mozaika) – (šírka plagátu, riadkov názvu, podnázov). Panel
-/// má pevnú výšku a oba rady sa v ňom majú zmestiť naraz (vlastník 24. 12.): dva riadky názvu len pri plagáte na
-/// polovicu Kinovne; inak jeden riadok názvu s rokom či dielom a plagát najväčší, aký sa zmestí (polovica až
-/// tretina Kinovne); potom bez roku; nakoniec bez textov (veľké orezanie televízora).
+/// **H410:** rad plagátov v bloku `p` (Mozaika) pri plagáte výšky `kh` a textoch pod ním (`riadkov`, `podnazov`)
+/// – (základná čiara nadpisu, horná hrana plagátov) a dolný ťah textov pod plagátom. Nadpis rezom textu 32 bodov pod
+/// hornou hranou bloku (ako nadpisy ostatných panelov); plagát pod nadpisom tak, že sa zväčšenie a rámik zamerania
+/// nedotknú dolného ťahu nadpisu; voľné miesto pod textami (strop plagátu – menšie písmo) sa rozdelí rovnako nad
+/// plagáty a pod texty.
+fn rad_v_paneli(st: &StupnicaTv, p: Obdlznik, kh: f32, riadkov: u8, podnazov: bool) -> ((f32, f32), f32) {
+    let t = st.text.velkost;
+    let vyska = kh + vyska_pod_plagatom((rez_nazvu(st), rez_podnazvu(st)), kh, riadkov, podnazov);
+    let z = p.y + 32.0 + t;
+    let y = (z - orchidea_pismo::DOLE * t + 4.0 + rezerva_zamerania(kh)).ceil();
+    let volne = (p.y + p.h - ODSTUP_POD_RADOM - (y + vyska)).max(0.0);
+    let y = y + (volne / 2.0).floor();
+    ((z, y), y + vyska)
+}
+
+/// **H410:** voľné miesto pod textami radu plagátov po dolný okraj bloku (body).
+const ODSTUP_POD_RADOM: f32 = 16.0;
+
+/// **H410:** plagát a texty pod ním v bloku `p` (Mozaika) – (šírka plagátu, riadkov názvu, podnázov). Blok má pevnú
+/// výšku; plagát čo najväčší (najviac [`NAJVACSI_PLAGAT_MOZAIKY`]), aby sa pod ním zmestili dva riadky názvu a rok či
+/// diel; ak by bol menší ako 0,6 Kinovne, dva riadky bez roku; potom jeden riadok názvu (plagát najmenej tretina
+/// Kinovne) s rokom a bez neho; nakoniec bez textov (veľké orezanie televízora).
 fn plagat_mozaiky(st: &StupnicaTv, p: Obdlznik) -> (f32, u8, bool) {
-    let (najviac, najmenej) = hranice_plagatu(st);
-    let dno = p.y + p.h - 16.0;
+    let najmenej = hranice_plagatu(st).1;
+    let dno = p.y + p.h - ODSTUP_POD_RADOM;
     let zmesti = |kw: f32, n: u8, s: bool| {
-        rady_v_paneli(st, p, karta_domova(kw, rez_nazvu(st), STLPEC_MOZAIKY).1, n, s).1 <= dno
+        rad_v_paneli(st, p, karta_domova(kw, rez_nazvu(st), STLPEC_MOZAIKY).1, n, s).1 <= dno + 0.01
     };
-    if zmesti(najviac, 2, true) {
-        return (najviac, 2, true);
-    }
     let najvacsi = |n: u8, s: bool, od: f32| {
-        let mut kw = najviac;
+        let mut kw = NAJVACSI_PLAGAT_MOZAIKY;
         while kw >= od.max(1.0) {
             if zmesti(kw, n, s) {
                 return Some(kw);
@@ -390,31 +742,35 @@ fn plagat_mozaiky(st: &StupnicaTv, p: Obdlznik) -> (f32, u8, bool) {
         }
         None
     };
-    for (n, s) in [(1, true), (1, false)] {
-        if let Some(kw) = najvacsi(n, s, najmenej) {
+    // dva riadky názvu (s rokom, potom bez neho) len pri plagáte aspoň 0,6 Kinovne – pri väčšom písme by inak veľké
+    // názvy stáli pod drobným plagátom; potom jeden riadok
+    let dva_od = (crate::s3::kniznica::plagat_kinovne(st).0 * 0.6).ceil();
+    for (n, s, od) in [(2, true, dva_od), (2, false, dva_od), (1, true, najmenej), (1, false, najmenej)] {
+        if let Some(kw) = najvacsi(n, s, od) {
             return (kw, n, s);
         }
     }
     (najvacsi(0, false, 1.0).unwrap_or(najmenej), 0, false)
 }
 
-/// **H404:** rady plagátov v paneli Pokračovať (Mozaika) – hore „Pokračovať v sledovaní“, pod ním „Novo pridané“,
-/// každý s nadpisom nad plagátmi a vlastným posunom (pri Domov::rozloz). Prázdna skupina sa vynechá – druhá ostane
-/// hore v tom istom (menšom) rozmere, aby sa plagáty pri zmene titulov nezväčšovali a nepreskakovali. Bez
-/// rozpozeraných aj novo pridaných prázdny zoznam (panel ukáže len nadpis a výzvu).
-pub fn rady_mozaiky(u: &UdajeDomova, st: &StupnicaTv) -> Vec<RadPlagatov> {
+/// **H410:** rady plagátov Mozaiky – každá neprázdna skupina vo vlastnom dolnom bloku `panely[PRVY_BLOK..]`
+/// (Pokračovať v sledovaní vľavo, Novo pridané vpravo; jedna skupina – blok cez celú šírku), nadpis vľavo hore,
+/// plagáty pod ním s vlastným posunom (pri Domov::rozloz). Oba bloky majú rovnaký plagát (rovnaká výška bloku).
+/// Bez rozpozeraných aj novo pridaných prázdny zoznam (blok ukáže len nadpis a výzvu). H404: dva rady pod sebou
+/// v jednom paneli.
+pub fn rady_mozaiky(u: &UdajeDomova, st: &StupnicaTv, panely: &[Obdlznik]) -> Vec<RadPlagatov> {
     let skupiny = skupiny_kinovne(u);
+    let Some(&prvy) = panely.get(PRVY_BLOK) else { return Vec::new() };
     if skupiny.is_empty() {
         return Vec::new();
     }
-    let p = panely(st)[3];
-    let (kw, n, s) = plagat_mozaiky(st, p);
+    let (kw, n, s) = plagat_mozaiky(st, prvy);
     let karta = karta_domova(kw, rez_nazvu(st), STLPEC_MOZAIKY);
-    let (polohy, _) = rady_v_paneli(st, p, karta.1, n, s);
     skupiny
         .into_iter()
-        .zip(polohy)
-        .map(|(skupina, (zaklad, y))| {
+        .zip(panely[PRVY_BLOK..].iter())
+        .map(|(skupina, p)| {
+            let ((zaklad, y), _) = rad_v_paneli(st, *p, karta.1, n, s);
             let rezy = (rez_nazvu(st), rez_podnazvu(st));
             let mut r = RadPlagatov::novy(skupina, karta, rezy, st, p.x + 32.0, true);
             r.po = p.x + p.w - 32.0;
@@ -427,96 +783,49 @@ pub fn rady_mozaiky(u: &UdajeDomova, st: &StupnicaTv) -> Vec<RadPlagatov> {
         .collect()
 }
 
-/// Položka č. `i` (mriežka 2 × 2, ikona 44 bodov s popisom vpravo) v paneli `panel` (Zdroje, Systém).
-/// Položka `i` v paneli (dva stĺpce, druhý `stlpec` bodov od prvého). Rozostup radov 60 bodov: rámik zameranej
-/// položky (odstup a hrúbka) sa nedotkne položky pod ňou (vlastník 6. 12. na 02).
-fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
-    let (r, c) = (i / 2, i % 2);
-    Obdlznik::novy(panel.x + 32.0 + c as f32 * stlpec, panel.y + 76.0 + r as f32 * 60.0, 260.0, 44.0)
-}
-
-/// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
-pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
-
-/// **H409:** najväčšia šírka popisu položky s ikonou vľavo (Zdroje, Systém) `o` v paneli `panel`, keď v jej rade
-/// vpravo začína ďalšia položka na `dalsia_x` (ľavý okraj ikony). Popis začína 14 bodov za ikonou; rámik zameranej
-/// položky siaha 12 bodov za popis (`prvky_tv::polozka_vedla`). Platí najmenšie z: rozsah položky (H242 –
-/// [`SIRKA_POLOZKY_VEDLA`] bez rámika), okraj panela s okrajom textu [`OKRAJ_TEXTU_PANELA`] (H404: „Stav krabičky“
-/// pri písme Väčšie siahal za panel Systém) a rámik susednej položky (jej rámik začína 6 bodov pred ikonou; medzi
-/// rámikmi 4 body).
-pub fn sirka_popisu_vedla(panel: Obdlznik, o: Obdlznik, dalsia_x: Option<f32>) -> f32 {
-    let zaciatok = o.x + o.h + 14.0;
-    let rozsah = SIRKA_POLOZKY_VEDLA - 16.0 - o.h - 14.0 - 20.0;
-    let do_panela = panel.x + panel.w - OKRAJ_TEXTU_PANELA - zaciatok;
-    let po_susedu = dalsia_x.map_or(f32::INFINITY, |x| x - 6.0 - 4.0 - 12.0 - zaciatok);
-    rozsah.min(do_panela).min(po_susedu).max(0.0)
-}
-
-/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB zariadenie, Karta / Stiahnuté). Druhý stĺpec je ďalej
-/// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
-pub fn polozka_zdroja(st: &StupnicaTv, i: usize) -> Obdlznik {
-    polozka_v_paneli(panely(st)[4], i, 340.0)
-}
-
-/// Položky Systému: Nastavenia, Stav krabičky, Aktualizácie.
-pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
-    [Aplikacia::Nastavenia, Aplikacia::StavKrabicky, Aplikacia::Aktualizacie];
-
-/// Položka Systému č. `i`.
-pub fn polozka_systemu(st: &StupnicaTv, i: usize) -> Obdlznik {
-    polozka_v_paneli(panely(st)[5], i, 292.0)
-}
-
-/// **H409:** najväčšia šírka popisu položky Systému č. `i` – v paneli a pred susednou položkou vpravo
-/// ([`sirka_popisu_vedla`]); dlhší popis kreslenie skráti.
-pub fn sirka_popisu_systemu(st: &StupnicaTv, i: usize) -> f32 {
-    let dalsia = (i.is_multiple_of(2) && i + 1 < POLOZKY_SYSTEMU.len()).then(|| polozka_systemu(st, i + 1).x);
-    sirka_popisu_vedla(panely(st)[5], polozka_systemu(st, i), dalsia)
-}
-
-/// **H409:** najväčšia šírka popisu zdroja č. `i` (USB zariadenie, Karta / Stiahnuté) – v paneli Zdroje a pred
-/// susednou položkou vpravo ([`sirka_popisu_vedla`]).
-pub fn sirka_popisu_zdroja(st: &StupnicaTv, i: usize) -> f32 {
-    let dalsia =
-        (i.is_multiple_of(2) && i + 1 < DruhZdroja::VSETKY.len()).then(|| polozka_zdroja(st, i + 1).x);
-    sirka_popisu_vedla(panely(st)[4], polozka_zdroja(st, i), dalsia)
-}
-
-/// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.
-pub fn tlacidlo_vypnut(st: &StupnicaTv) -> Obdlznik {
-    let sy = panely(st)[5];
-    Obdlznik::novy(sy.x + sy.w - 32.0 - 200.0, sy.y + 26.0, 200.0, 40.0)
+/// **H410:** podmenu Zdrojov (ikona Zdroje v Aplikáciách) – okno v strede obrazovky nad stmaveným Domovom ako okno
+/// „Vypnúť?“: nadpis a pod ním zdroje `DruhZdroja::VSETKY` (USB zariadenie, Karta, Stiahnuté), nepripojené tlmené
+/// (nedajú sa zamerať). Vráti (okno, položky) v bodoch 1920 × 1080 pri stupnici `st`; položka = ikona s popisom
+/// vpravo (`prvky_tv::polozka_vedla`, výška ikony).
+pub fn podmenu_zdrojov_rozlozenie(st: &StupnicaTv) -> (Obdlznik, Vec<Obdlznik>) {
+    let r = |b: f32| st.rozmer(b);
+    let w = r(720.0).min(W - 2.0 * st.okraj_x());
+    let p = r(48.0);
+    let ikona = r(56.0).max((orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost);
+    let krok = ikona + r(28.0);
+    let n = DruhZdroja::VSETKY.len() as f32;
+    let nadpis = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost;
+    let h = 2.0 * p + nadpis + r(32.0) + n * krok - r(28.0);
+    let (x, y) = (((W - w) / 2.0).round(), ((H - h) / 2.0).max(st.okraj_y()).round());
+    let y0 = y + p + nadpis + r(32.0);
+    let polozky = (0..DruhZdroja::VSETKY.len())
+        .map(|i| Obdlznik::novy(x + p, y0 + i as f32 * krok, w - 2.0 * p, ikona))
+        .collect();
+    (Obdlznik::novy(x, y, w, h), polozky)
 }
 
 /// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma) a stupnicu `st` (H208: orezanie televízora);
-/// **H394:** z radov plagátov `rady` len celé plagáty (vykukujúci sa nezameriava – rad sa posunie šípkou); H404:
-/// v Mozaike dva rady pod sebou ([`rady_mozaiky`]).
-pub fn rozlozenie(u: &UdajeDomova, st: &StupnicaTv, rady: &[RadPlagatov]) -> Vec<(PrvokDomova, Obdlznik)> {
+/// **H394:** z radov plagátov `rady` len celé plagáty (vykukujúci sa nezameriava – rad sa posunie šípkou).
+/// **H410:** mriežka Aplikácií 5 × 2 so Zdrojmi a Vypnúť ([`bunky_aplikacii`]), Počasie v paneli `panely`.
+pub fn rozlozenie(
+    u: &UdajeDomova,
+    st: &StupnicaTv,
+    rady: &[RadPlagatov],
+    panely: &[Obdlznik],
+    dva_riadky: bool,
+) -> Vec<(PrvokDomova, Obdlznik)> {
     let mut v = Vec::new();
-    // Aplikácie: 2 rady po 4 bunkách – najviac 6 aplikácií, potom „Všetky“ a „Pridať modul“
-    let mut bunky: Vec<PrvokDomova> =
-        u.aplikacie.iter().take(6).map(|a| PrvokDomova::Aplikacia(*a)).collect();
-    bunky.push(PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie));
-    bunky.push(PrvokDomova::PridatModul);
-    for (i, p) in bunky.into_iter().enumerate() {
-        v.push((p, bunka_aplikacie(st, i).0));
+    for (i, p) in bunky_aplikacii(u, STLPCE_APLIKACII).into_iter().enumerate() {
+        if let Some(p) = p {
+            v.push((p, bunka_aplikacie(st, i, dva_riadky).0));
+        }
     }
-    v.push((PrvokDomova::Pocasie, panely(st)[2]));
+    v.push((PrvokDomova::Pocasie, panely[PANEL_POCASIA]));
     for r in rady {
         for (i, p) in r.polozky.iter().enumerate().filter(|(i, _)| r.cela(*i)) {
             v.push((*p, r.karta(i)));
         }
     }
-    // Zdroje 2 + 1 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
-    for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
-        if u.zdroje.iter().any(|(z, pripojeny)| z == d && *pripojeny) {
-            v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(st, i)));
-        }
-    }
-    for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
-        v.push((PrvokDomova::System(*a), polozka_systemu(st, i)));
-    }
-    v.push((PrvokDomova::System(Aplikacia::Vypnut), tlacidlo_vypnut(st)));
     v
 }
 
@@ -554,7 +863,10 @@ pub struct RozlozenieRiadkov {
     /// základné čiary hodín, dátumu, menín a riadku s obcou a zdrojom počasia
     pub zaklad_hodin: f32,
     pub zaklad_datumu: f32,
+    /// prvý riadok pozdravu a menín pod dátumom; **H410:** `riadkov_menin` riadkov ([`riadky_hlavicky`] − 1),
+    /// ďalší vždy o rozostup popisu nižšie – všetky meniny celé
     pub zaklad_menin: f32,
+    pub riadkov_menin: u8,
     pub zaklad_zdroja: f32,
     /// blok počasia v hlavičke (prvok Počasie)
     pub pocasie: Obdlznik,
@@ -566,8 +878,6 @@ pub struct RozlozenieRiadkov {
     pub riadky: Vec<(f32, f32)>,
     /// prvky na zameranie: prvok, poloha, rad
     pub prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
-    /// všetky zdroje vrátane nepripojených (kreslia sa tlmene): druh, poloha, rad
-    pub zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
     /// **H394:** rady plagátov Kinovne (Pokračovať v sledovaní, Novo pridané) – každý pod nadpisom svojej
     /// skupiny, polohy na stránke
     pub plagaty: Vec<RadPlagatov>,
@@ -579,7 +889,6 @@ struct Stavba {
     nadpisy: Vec<(&'static str, f32, usize)>,
     riadky: Vec<(f32, f32)>,
     prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
-    zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
     y: f32,
 }
 
@@ -610,9 +919,6 @@ impl Stavba {
             for (p, zameratelny, o) in rad {
                 let o = Obdlznik::novy(o.x, iy, o.w, o.h);
                 vyska = vyska.max(o.h);
-                if let PrvokDomova::Zdroj(d) = p {
-                    self.zdroje.push((d, o, cislo));
-                }
                 if zameratelny {
                     self.prvky.push((p, o, cislo));
                 }
@@ -642,43 +948,43 @@ pub fn rozlozenie_riadkov(
     let ph = (hodiny.velkost + r(16.0)).max(st.nadpis.velkost + st.popis.velkost + r(40.0));
     let pocasie = Obdlznik::novy(px, yh, xp - px, ph);
     let zaklad_datumu = (yh + ph).max(zaklad_hodin) + r(24.0) + st.text.velkost;
-    let zaklad_menin = zaklad_datumu + r(16.0) + st.popis.velkost;
-    let zaklad_zdroja = zaklad_menin + r(16.0) + st.popis.velkost;
+    // H410: pozdrav a všetky meniny sa nezmestia do riadku – viac riadkov (pozdrav nad meninami, meniny celé)
+    let riadkov_menin = riadky_hlavicky(u, st) - 1;
+    let krok = r(16.0) + st.popis.velkost;
+    let zaklad_menin = zaklad_datumu + krok;
+    let zaklad_zdroja = zaklad_menin + f32::from(riadkov_menin) * krok;
     let mut z = Stavba {
         st: *st,
         nadpisy: Vec::new(),
         riadky: vec![(yh, zaklad_zdroja + r(12.0))],
         prvky: vec![(PrvokDomova::Pocasie, pocasie, 0)],
-        zdroje: Vec::new(),
         y: zaklad_zdroja + r(12.0) + r(40.0),
     };
     let bunka = r(208.0);
     let v_rade = (((xp - xl) / bunka).floor() as usize).max(1);
-    // Aplikácie: najviac 6, potom „Všetky“ a „Pridať modul“
-    let mut aplikacie: Vec<(PrvokDomova, bool)> =
-        u.aplikacie.iter().take(6).map(|a| (PrvokDomova::Aplikacia(*a), true)).collect();
-    aplikacie.push((PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie), true));
-    aplikacie.push((PrvokDomova::PridatModul, true));
-    let ikony = |polozky: &[(PrvokDomova, bool)], s: f32| -> Vec<Vec<(PrvokDomova, bool, Obdlznik)>> {
-        polozky
-            .chunks(v_rade)
-            .map(|rad| {
-                rad.iter()
-                    .enumerate()
-                    .map(|(c, (p, ok))| {
-                        (*p, *ok, Obdlznik::novy(xl + c as f32 * bunka + (bunka - s) / 2.0, 0.0, s, s))
-                    })
-                    .collect()
-            })
-            .collect()
-    };
+    // H410: Aplikácie ako v Mozaike – päť v rade (ak sa zmestí), Vypnúť pod Kinovňou, Zdroje pod Živou TV
+    // (`bunky_aplikacii`); do H410 najviac 6 aplikácií, „Všetky“, „Pridať modul“ a skupiny Zdroje a Systém
+    let stlpcov = v_rade.min(STLPCE_APLIKACII);
+    let s = r(144.0);
+    let aplikacie: Vec<Vec<(PrvokDomova, bool, Obdlznik)>> = bunky_aplikacii(u, stlpcov)
+        .chunks(stlpcov)
+        .map(|rad| {
+            rad.iter()
+                .enumerate()
+                .filter_map(|(c, p)| {
+                    p.map(|p| (p, true, Obdlznik::novy(xl + c as f32 * bunka + (bunka - s) / 2.0, 0.0, s, s)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|rad| !rad.is_empty())
+        .collect();
     // pod ikonou dva riadky popisu (zameraná ikona má popis nižšie – pod rámikom)
     let popisy = 28.0 + 2.0 * st.popis.velkost + 12.0 + 0.4 * st.popis.velkost;
-    z.skupina("domov.aplikacie", ikony(&aplikacie, r(144.0)), 8.0, popisy);
+    z.skupina("domov.aplikacie", aplikacie, 8.0, popisy);
     // H394: Pokračovať v sledovaní a Novo pridané – každá skupina jeden rad malých plagátov (do H394 karty 16 : 9
     // Pokračovať, ktoré KLÍČ nikdy nenaplnil); rad sa posúva vodorovne, ďalší plagát vykukuje
-    // H404 (vlastník 24. 12.): aj po radoch plagát na polovicu Kinovne ako v Mozaike – rad je nižší, menej
-    // posúvania obrazovky, oba rady skôr naraz na obrazovke; s väčším písmom rastie (mierka) ako Kinovňa. Názov
+    // H404 (vlastník 24. 12.): aj po radoch plagát na polovicu Kinovne ako v Mozaike; H410 (vlastník 24. 12.
+    // 22:39 – „postery sú príliš malé“): plagát Kinovne – s väčším písmom rastie (mierka) ako Kinovňa. Názov
     // a rok ostávajú rezom popisu – kto zvolil väčšie písmo, chce väčšie texty, a texty tu ležia priamo na pozadí
     // (bez panela; skúšky kontrastu). Výška tu nie je obmedzená – vždy dva riadky názvu a rok či diel.
     let mut plagaty = Vec::new();
@@ -698,27 +1004,19 @@ pub fn rozlozenie_riadkov(
         rp.y = z.skupina(kluc, vec![rad], rezerva, pod);
         plagaty.push(rp);
     }
-    let zdroje: Vec<(PrvokDomova, bool)> = DruhZdroja::VSETKY
-        .iter()
-        .map(|d| (PrvokDomova::Zdroj(*d), u.zdroje.iter().any(|(q, p)| q == d && *p)))
-        .collect();
-    z.skupina("domov.zdroje", ikony(&zdroje, r(96.0)), 8.0, popisy);
-    let mut system: Vec<(PrvokDomova, bool)> =
-        POLOZKY_SYSTEMU.iter().map(|a| (PrvokDomova::System(*a), true)).collect();
-    system.push((PrvokDomova::System(Aplikacia::Vypnut), true));
-    z.skupina("domov.system", ikony(&system, r(96.0)), 8.0, popisy);
-    let Stavba { nadpisy, riadky, prvky, zdroje, .. } = z;
+    // H410: skupiny Zdroje a Systém sú preč (Zdroje a Vypnúť sú ikony v Aplikáciách)
+    let Stavba { nadpisy, riadky, prvky, .. } = z;
     RozlozenieRiadkov {
         zaklad_hodin,
         zaklad_datumu,
         zaklad_menin,
+        riadkov_menin,
         zaklad_zdroja,
         pocasie,
         nadpisy,
         bunka,
         riadky,
         prvky,
-        zdroje,
         plagaty,
     }
 }
@@ -756,6 +1054,11 @@ pub struct Domov {
     zameranie: usize,
     /// otvorené okno „Vypnúť?“; `true` = zameraný Vypnúť (predvolene Zrušiť)
     potvrdenie: Option<bool>,
+    /// **H410:** otvorené podmenu Zdrojov – index zameraného zdroja v `DruhZdroja::VSETKY` (pri žiadnom
+    /// pripojenom `VSETKY.len()` – nič zamerané)
+    podmenu: Option<usize>,
+    /// **H410:** rozmery Mozaiky v terajšom rozložení (riadky Dnes, dvojriadkové popisy, dolné bloky)
+    rozmery: RozmeryMozaiky,
     /// H36: verzia obsahu – nová pri každej zmene údajov (okrem času, dátumu a počasia) alebo stupnice
     /// ([`Domov::verzia`]); verzia počasia zvlášť ([`Domov::verzia_pocasia`])
     verzia: u64,
@@ -812,6 +1115,8 @@ impl Domov {
             posun: 0.0,
             zameranie: 0,
             potvrdenie: None,
+            podmenu: None,
+            rozmery: RozmeryMozaiky::ZAKLADNE,
             verzia: nova_verzia(),
             verzia_pocasia: nova_verzia(),
             dni_pocasia: DNI_POCASIA[0],
@@ -847,19 +1152,31 @@ impl Domov {
     /// plagátov vodorovne nemení výšky radov). Plagát `predtym`, ktorý by po zmene údajov bol mimo viditeľnej šírky,
     /// rad posunie k sebe – zameranie ostane na ňom.
     fn rozloz_s(&mut self, predtym: Option<PrvokDomova>, zachovaj_posun: bool) {
+        // H410: riadky Dnes, dvojriadkové popisy a počet dolných blokov – iné = iné panely (podklad, uložené kusy
+        // neplatia); po radoch riadky hlavičky
+        let mut rozmery = RozmeryMozaiky::pre(&self.udaje, &self.stupnica);
+        if Usporiadanie::pre(&self.stupnica) == Usporiadanie::Riadky {
+            rozmery.riadky_dnes = riadky_hlavicky(&self.udaje, &self.stupnica);
+        }
+        if rozmery != self.rozmery {
+            self.rozmery = rozmery;
+            self.verzia = nova_verzia();
+        }
         for _ in 0..2 {
             let polozky: Vec<(PrvokDomova, Obdlznik, usize)> = match Usporiadanie::pre(&self.stupnica) {
                 Usporiadanie::Mozaika => {
                     self.riadky = None;
+                    let panely = self.panely();
                     // H404: každý rad má vlastný posun (kľúč jeho skupiny)
-                    let rady: Vec<RadPlagatov> = rady_mozaiky(&self.udaje, &self.stupnica)
+                    let rady: Vec<RadPlagatov> = rady_mozaiky(&self.udaje, &self.stupnica, &panely)
                         .into_iter()
                         .map(|mut r| {
                             r.posun = self.posun_radu(r.kluc()).min(r.najvacsi_posun());
                             r
                         })
                         .collect();
-                    let v = rozlozenie(&self.udaje, &self.stupnica, &rady)
+                    let dva = self.rozmery.dva_riadky_popisov;
+                    let v = rozlozenie(&self.udaje, &self.stupnica, &rady, &panely, dva)
                         .into_iter()
                         .map(|(p, o)| (p, o, 0))
                         .collect();
@@ -987,6 +1304,28 @@ impl Domov {
         }
     }
 
+    /// **H410:** panely Mozaiky v terajšom rozložení – Aplikácie, Dnes (2 alebo 3 riadky), Počasie, dolné bloky
+    /// (Pokračovať v sledovaní a Novo pridané, alebo jeden cez celú šírku).
+    pub fn panely(&self) -> Vec<Obdlznik> {
+        panely_s(&self.stupnica, self.rozmery)
+    }
+
+    /// **H410:** rozmery Mozaiky (riadky Dnes – po radoch riadky hlavičky, dvojriadkové popisy, dolné bloky).
+    pub fn rozmery(&self) -> RozmeryMozaiky {
+        self.rozmery
+    }
+
+    /// **H410:** otvorené podmenu Zdrojov – index zameraného zdroja v `DruhZdroja::VSETKY` (rovný ich počtu, keď
+    /// nie je pripojený žiadny).
+    pub fn podmenu_zdrojov(&self) -> Option<usize> {
+        self.podmenu
+    }
+
+    /// **H410:** je zdroj `d` pripojený (dá sa otvoriť)?
+    pub fn pripojeny(&self, d: DruhZdroja) -> bool {
+        self.udaje.zdroje.iter().any(|(z, p)| *z == d && *p)
+    }
+
     /// Usporiadanie (Mozaika alebo po radoch).
     pub fn usporiadanie(&self) -> Usporiadanie {
         Usporiadanie::pre(&self.stupnica)
@@ -1027,8 +1366,13 @@ impl Domov {
     /// **H404:** Domov kreslí plagát menší ([`POMER_PLAGATU`]) a zmenší si ho sám raz ([`Self::s_plagatom`]); žiada
     /// sa ďalej šírka Kinovne – tá istá položka pamäte plagátov ako v Kinovni (Kinovňa po Domove nedostane malý
     /// plagát, ktorý by musela zväčšiť).
+    ///
+    /// **H410:** plagát Domova je teraz väčší ako v Kinovni (Mozaika: blok vyplní rad s celými názvami) – žiada sa
+    /// šírka, v akej ho Domov kreslí, najmenej šírka Kinovne (zväčšený malý plagát by bol rozmazaný; Kinovňa väčší
+    /// plagát z pamäte len zmenší).
     pub fn sirka_plagatu(&self) -> f32 {
-        crate::s3::kniznica::plagat_kinovne(&self.stupnica).0
+        let kinovna = crate::s3::kniznica::plagat_kinovne(&self.stupnica).0;
+        self.rady.iter().map(|r| r.karta_w).fold(kinovna, f32::max)
     }
 
     /// **H394:** rozsah plagátu položky `i` radu `r` na obrazovke – zväčšenie, rámik, tieň zameraného a texty pod
@@ -1190,10 +1534,11 @@ impl Domov {
         Some(Akcia::Prekresli(pas))
     }
 
-    /// **H394:** pás radu plagátov `r` na obrazovke – Mozaika celý panel Pokračovať, po radoch pás radu cez celú šírku.
+    /// **H394:** pás radu plagátov `r` na obrazovke – Mozaika celý blok radu (H410), po radoch pás radu cez celú
+    /// šírku.
     fn pas_radu(&self, r: usize) -> Obdlznik {
         match &self.riadky {
-            None => panely(&self.stupnica)[3],
+            None => self.panely().get(PRVY_BLOK + r).copied().unwrap_or(Obdlznik::novy(0.0, 0.0, W, H)),
             Some(rr) => {
                 let (h, d) = rr.riadky[self.rady[r].rad];
                 Obdlznik::novy(0.0, h - self.posun - 16.0, W, d - h + 32.0)
@@ -1204,8 +1549,11 @@ impl Domov {
     /// **H404:** šípka ▲ či ▼ na plagáte, keď je nad ním či pod ním hneď ďalší rad plagátov (Mozaika: Pokračovať
     /// v sledovaní a Novo pridané pod sebou; po radoch rady idúce po sebe) – plagát toho radu, ktorého stred je
     /// najbližšie stredu zameraného (pri rovnosti ľavejší). Podľa polohy by sa z konca krátkeho radu dalo
-    /// preskočiť do panela Systém vpravo. Inak `None` (pohyb podľa polohy – z horného radu nahor do Aplikácií).
+    /// preskočiť do iného prvku vpravo. Inak `None` (pohyb podľa polohy – z horného radu nahor do Aplikácií).
+    ///
+    /// **H410:** v Mozaike sú rady vedľa seba (dva bloky) – ▲▼ ide podľa polohy (nahor do Aplikácií či Počasia).
     fn do_susedneho_radu(&self, s: Smer) -> Option<usize> {
+        self.riadky.as_ref()?;
         let (r, _) = self.plagat_v_rade(self.zamerany())?;
         let ciel = match s {
             Smer::Hore => r.checked_sub(1)?,
@@ -1228,9 +1576,12 @@ impl Domov {
     }
 
     /// **H404:** ďalší prvok v smere `s` podľa polohy (`navigacia::dalsi`); ◀▶ z plagátu nikdy do iného radu
-    /// plagátov (na konci radu ďalej podľa polohy – napr. do panela Zdroje či Systém), aby sa rady nemiešali.
+    /// plagátov (na konci radu ďalej podľa polohy), aby sa rady nemiešali.
+    ///
+    /// **H410:** v Mozaike sú rady vedľa seba – ◀▶ z konca radu do susedného bloku podľa polohy (obmedzenie len po
+    /// radoch, kde sú rady pod sebou).
     fn dalsi_bez_inych_radov(&self, obdlzniky: &[Obdlznik], s: Smer) -> Option<usize> {
-        let vodorovne = matches!(s, Smer::Vlavo | Smer::Vpravo);
+        let vodorovne = matches!(s, Smer::Vlavo | Smer::Vpravo) && self.riadky.is_some();
         let rad = self.plagat_v_rade(self.zamerany()).map(|(r, _)| r).filter(|_| vodorovne);
         let Some(r) = rad else { return navigacia::dalsi(obdlzniky, self.zameranie, s) };
         let kandidati: Vec<usize> = (0..obdlzniky.len())
@@ -1307,19 +1658,14 @@ impl Domov {
             },
             // po radoch má každá ikona popis pod sebou
             (_, Some(r)) => rozsah_ikony(o, r.bunka, popis),
-            (PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul, None) => {
-                rozsah_ikony(o, bunka_aplikacie(&self.stupnica, 0).1, popis)
-            }
-            // Vypnúť – obsah zarovnaný vpravo, dlhší preklad siaha doľava
-            // H394 (CI 24. 12.): rámik zamerania siaha až po koniec textu + 12 a jeho okraj ďalšie body – vpravo 16
-            // chýbali 4 stĺpce (188 bodov starého obrazu pri zameraní Vypnúť), preto vpravo 32
-            (PrvokDomova::System(Aplikacia::Vypnut), None) => {
-                Obdlznik::novy(o.x - 140.0, o.y - 16.0, o.w + 172.0, o.h + 32.0)
-            }
-            // ikona s popisom vpravo (Zdroje, Systém) – po susednú bunku a rámik okolo popisu
-            (PrvokDomova::Zdroj(_) | PrvokDomova::System(_), None) => {
-                Obdlznik::novy(o.x - 16.0, o.y - 16.0, SIRKA_POLOZKY_VEDLA, o.h + 32.0)
-            }
+            // H410: aj Zdroje a Vypnúť sú ikony v mriežke Aplikácií (do H410 položky s popisom vpravo v paneloch)
+            (
+                PrvokDomova::Aplikacia(_)
+                | PrvokDomova::PridatModul
+                | PrvokDomova::Zdroje
+                | PrvokDomova::System(_),
+                None,
+            ) => rozsah_ikony(o, sirka_bunky_popisu(&self.stupnica), popis),
         }
     }
 
@@ -1358,14 +1704,25 @@ impl Domov {
                 }
                 // H247: nová hodina – Počasie (H238) ukazuje najbližšie hodiny od terajšej, prekreslí sa s Dnes
                 let nova_hodina = (cas.hodina, datum) != (self.udaje.cas.hodina, self.udaje.datum);
+                let novy_den = datum != self.udaje.datum;
                 self.udaje.cas = cas;
                 self.udaje.datum = datum;
+                // H410: nový deň môže mať pozdrav sviatku – iný počet riadkov Dnes = iné panely, celá obrazovka
+                if novy_den {
+                    let verzia = self.verzia;
+                    let predtym = self.zamerany();
+                    self.rozloz_s(Some(predtym), true);
+                    if self.verzia != verzia {
+                        return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+                    }
+                }
                 let hodiny = self.udaje.pocasie.udaje().is_some_and(|p| !p.hodiny.is_empty());
                 let pocasie = self.prvky.iter().position(|(p, _)| *p == PrvokDomova::Pocasie);
+                let dnes = self.panely()[PANEL_DNES];
                 match &self.riadky {
                     None => match pocasie.filter(|_| nova_hodina && hodiny) {
-                        Some(i) => Akcia::Prekresli(panely(&self.stupnica)[1].spoj(&self.rozsah(i))),
-                        None => Akcia::Prekresli(panely(&self.stupnica)[1]),
+                        Some(i) => Akcia::Prekresli(dnes.spoj(&self.rozsah(i))),
+                        None => Akcia::Prekresli(dnes),
                     },
                     // po radoch: hlavička, len keď je na obrazovke
                     Some(r) if self.posun == 0.0 => {
@@ -1425,6 +1782,9 @@ impl Domov {
     }
 
     fn kluc(&mut self, k: Kluc) -> Akcia {
+        if self.podmenu.is_some() {
+            return self.kluc_podmenu(k);
+        }
         // okno „Vypnúť?“: vľavo a vpravo medzi Vypnúť a Zrušiť, OK, Späť alebo Domov zavrie
         if let Some(ano) = self.potvrdenie {
             let cela = Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
@@ -1474,7 +1834,12 @@ impl Domov {
                 PrvokDomova::Pocasie => Akcia::Pocasie,
                 PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
                 PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
-                PrvokDomova::Zdroj(d) => Akcia::OtvorZdroj(d),
+                // H410: ikona Zdroje – podmenu so zdrojmi, zameraný prvý pripojený
+                PrvokDomova::Zdroje => {
+                    let n = DruhZdroja::VSETKY.len();
+                    self.podmenu = Some((0..n).find(|&i| self.pripojeny(DruhZdroja::VSETKY[i])).unwrap_or(n));
+                    Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+                }
                 PrvokDomova::System(Aplikacia::Vypnut) => {
                     self.potvrdenie = Some(false);
                     Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
@@ -1490,6 +1855,47 @@ impl Domov {
                 }
                 let p = self.predvolene();
                 self.zamer_index(p)
+            }
+            _ => Akcia::Nic,
+        }
+    }
+
+    /// **H410:** kláves v podmenu Zdrojov – ▲▼ medzi pripojenými zdrojmi (nepripojené sa preskočia; na konci nič),
+    /// OK otvorí zameraný zdroj (`Akcia::OtvorZdroj` – hostiteľ ako do H410 z panela Zdroje) a podmenu zavrie, Späť
+    /// a Domov zavrú. Pohyb prekreslí len okno podmenu, otvorenie a zatvorenie celú obrazovku (stmavenie).
+    fn kluc_podmenu(&mut self, k: Kluc) -> Akcia {
+        let Some(i) = self.podmenu else { return Akcia::Nic };
+        let cela = Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+        let n = DruhZdroja::VSETKY.len();
+        let pripojeny = |j: usize| self.pripojeny(DruhZdroja::VSETKY[j]);
+        match k {
+            Kluc::Hore | Kluc::Dole => {
+                let dalsi = if k == Kluc::Hore {
+                    (0..i.min(n)).rev().find(|&j| pripojeny(j))
+                } else {
+                    (i + 1..n).find(|&j| pripojeny(j))
+                };
+                match dalsi {
+                    Some(j) => {
+                        self.podmenu = Some(j);
+                        let (okno, _) = podmenu_zdrojov_rozlozenie(&self.stupnica);
+                        Akcia::Prekresli(Obdlznik::novy(
+                            okno.x - 16.0,
+                            okno.y - 16.0,
+                            okno.w + 32.0,
+                            okno.h + 32.0,
+                        ))
+                    }
+                    None => Akcia::Nic,
+                }
+            }
+            Kluc::Ok if i < n && pripojeny(i) => {
+                self.podmenu = None;
+                Akcia::OtvorZdroj(DruhZdroja::VSETKY[i])
+            }
+            Kluc::Spat | Kluc::Domov => {
+                self.podmenu = None;
+                cela
             }
             _ => Akcia::Nic,
         }
@@ -1595,7 +2001,8 @@ mod skusky {
             videne.push(d.zamerany());
         }
         assert!(d.posun() > 0.0, "obrazovka sa neposunula");
-        assert!(videne.iter().any(|p| matches!(p, PrvokDomova::System(_))), "{videne:?}");
+        // H410: posledný rad sú plagáty Novo pridané (skupiny Zdroje a Systém sú preč)
+        assert!(videne.iter().any(|p| matches!(p, PrvokDomova::Novinka(_))), "{videne:?}");
         // nahor späť na Počasie v hlavičke – posun 0
         for _ in 0..40 {
             if stlac(&mut d, Kluc::Hore) == Akcia::Nic {
@@ -1624,16 +2031,20 @@ mod skusky {
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
         stlac(&mut d, Kluc::Vpravo);
         assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
+        // H410: pod Kinovňou (server médií) Vypnúť, pod Živou TV Zdroje
         stlac(&mut d, Kluc::Dole);
-        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Subory));
+        assert_eq!(d.zamerany(), PrvokDomova::System(Aplikacia::Vypnut));
+        d.zamer(PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+        stlac(&mut d, Kluc::Dole);
+        assert_eq!(d.zamerany(), PrvokDomova::Zdroje);
         // z poslednej aplikácie v rade doprava na Počasie (pravý stĺpec; H161: Web pred Fotografiami)
-        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::WebovyPrehliadac));
+        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Fotografie));
         stlac(&mut d, Kluc::Vpravo);
         assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
-        // Vypnúť nie je susedom Aktualizácií (kritika A) – z Aktualizácií doprava ide na Stav krabičky alebo nič
-        d.zameranie = index(&d, PrvokDomova::System(Aplikacia::Aktualizacie));
+        // H410: z posledného plagátu Pokračovať v sledovaní doprava do bloku Novo pridané (vedľa seba)
+        d.zamer(PrvokDomova::Pokracovat(2));
         stlac(&mut d, Kluc::Vpravo);
-        assert_ne!(d.zamerany(), PrvokDomova::System(Aplikacia::Vypnut));
+        assert!(matches!(d.zamerany(), PrvokDomova::Novinka(_)), "{:?}", d.zamerany());
     }
 
     #[test]
@@ -1748,13 +2159,103 @@ mod skusky {
         assert_eq!(aplikacia(Jazyk::Sk, Aplikacia::FilmySerialy), "Filmy a seriály");
     }
 
+    /// H410: podmenu Zdrojov – OK na ikone Zdroje ho otvorí, nepripojený zdroj sa preskočí, OK otvorí zdroj
+    /// a podmenu zavrie, Späť ho zavrie; bez pripojeného zdroja OK nič neotvorí.
+    #[test]
+    fn podmenu_zdrojov_h410() {
+        let cela = Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+        let mut u = udaje();
+        u.zdroje = DruhZdroja::VSETKY.iter().map(|d| (*d, *d != DruhZdroja::Karta)).collect();
+        let mut d = Domov::novy(u.clone());
+        d.zamer(PrvokDomova::Zdroje);
+        assert_eq!(stlac(&mut d, Kluc::Ok), cela);
+        assert_eq!(d.podmenu_zdrojov(), Some(0));
+        assert!(matches!(stlac(&mut d, Kluc::Dole), Akcia::Prekresli(_)));
+        assert_eq!(d.podmenu_zdrojov(), Some(2), "Karta nie je pripojená – preskočí sa");
+        assert_eq!(stlac(&mut d, Kluc::Dole), Akcia::Nic);
+        assert_eq!(stlac(&mut d, Kluc::Vlavo), Akcia::Nic);
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::OtvorZdroj(DruhZdroja::Stiahnute));
+        assert_eq!(d.podmenu_zdrojov(), None);
+        assert_eq!(d.zamerany(), PrvokDomova::Zdroje);
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Spat), cela);
+        assert_eq!(d.podmenu_zdrojov(), None);
+        u.zdroje.iter_mut().for_each(|z| z.1 = false);
+        let mut d = Domov::novy(u);
+        d.zamer(PrvokDomova::Zdroje);
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(d.podmenu_zdrojov(), Some(DruhZdroja::VSETKY.len()));
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Nic);
+        assert_eq!(stlac(&mut d, Kluc::Domov), cela);
+    }
+
+    /// H410: mriežka Aplikácií – Vypnúť pod Kinovňou, Zdroje pod Živou TV, Všetky a Pridať modul v druhom rade.
+    #[test]
+    fn bunky_aplikacii_h410() {
+        use PrvokDomova as P;
+        let mut u = udaje();
+        u.aplikacie = vec![
+            Aplikacia::Lyra,
+            Aplikacia::MedialnyServer,
+            Aplikacia::ZivaTv,
+            Aplikacia::Doplnok,
+            Aplikacia::StavKrabicky,
+            Aplikacia::Nastavenia,
+        ];
+        let b = bunky_aplikacii(&u, 5);
+        let a = |x| Some(P::Aplikacia(x));
+        assert_eq!(
+            b,
+            vec![
+                a(Aplikacia::Lyra),
+                a(Aplikacia::MedialnyServer),
+                a(Aplikacia::ZivaTv),
+                a(Aplikacia::Doplnok),
+                a(Aplikacia::StavKrabicky),
+                a(Aplikacia::Nastavenia),
+                Some(P::System(Aplikacia::Vypnut)),
+                Some(P::Zdroje),
+                a(Aplikacia::VsetkyAplikacie),
+                Some(P::PridatModul),
+            ]
+        );
+        // bez doplnku: prázdna posledná bunka
+        u.aplikacie.retain(|x| *x != Aplikacia::Doplnok);
+        let b = bunky_aplikacii(&u, 5);
+        assert_eq!(b[6], Some(P::System(Aplikacia::Vypnut)));
+        assert_eq!(b[7], Some(P::Zdroje));
+        assert_eq!(b[5], a(Aplikacia::VsetkyAplikacie));
+        assert_eq!(b[8], Some(P::PridatModul));
+        assert_eq!(b[9], None);
+        // každý prvok práve raz aj pri dvoch aplikáciách a pri úzkej ploche
+        for (n, stlpcov) in [(2, 5), (6, 2), (9, 5)] {
+            let mut u = udaje();
+            u.aplikacie = [
+                Aplikacia::Lyra,
+                Aplikacia::ZivaTv,
+                Aplikacia::MedialnyServer,
+                Aplikacia::Fotografie,
+                Aplikacia::Subory,
+                Aplikacia::WebovyPrehliadac,
+                Aplikacia::Doplnok,
+                Aplikacia::Nastavenia,
+                Aplikacia::StavKrabicky,
+            ][..n]
+                .to_vec();
+            let b: Vec<P> = bunky_aplikacii(&u, stlpcov).into_iter().flatten().collect();
+            for p in [P::Zdroje, P::System(Aplikacia::Vypnut), P::PridatModul] {
+                assert_eq!(b.iter().filter(|q| **q == p).count(), 1, "{n} {stlpcov}: {p:?} {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn nepripojeny_zdroj_a_menej_aplikacii() {
         let mut u = udaje();
         u.zdroje[1].1 = false;
         u.aplikacie.truncate(2);
         let d = Domov::novy(u);
-        assert!(!d.prvky().iter().any(|(p, _)| *p == PrvokDomova::Zdroj(DruhZdroja::Karta)));
+        assert!(d.prvky().iter().any(|(p, _)| *p == PrvokDomova::Zdroje));
         assert!(d.prvky().iter().any(|(p, _)| *p == PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie)));
         // prvky sú v panely a v bezpečnej ploche
         // H208: v Mozaike na ploche akcie stupnice (bez orezania televízora 32 × 24 bodov)

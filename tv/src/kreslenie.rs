@@ -7,9 +7,8 @@
 //! Usporiadanie podľa stupnice v modeli: Mozaika pri menšom a bežnom písme, po radoch pri väčšom a najväčšom.
 
 use crate::domov::{
-    Domov, IKONA_APLIKACIE, POLOZKY_SYSTEMU, PrvokDomova, SIRKA_POLOZKY_VEDLA, Usporiadanie, bunka_aplikacie,
-    dva_riadky_popisu, panely, polozka_systemu, polozka_zdroja, sirka_popisu_systemu, sirka_popisu_zdroja,
-    tlacidlo_vypnut,
+    Domov, IKONA_APLIKACIE, PANEL_APLIKACII, PANEL_DNES, PANEL_POCASIA, PRVY_BLOK, PrvokDomova, Usporiadanie,
+    dva_riadky_popisu, podmenu_zdrojov_rozlozenie,
 };
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
@@ -93,10 +92,7 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
     let rez = d.stupnica().popis;
     let bunka = match d.rozlozenie_riadkov() {
         Some(r) => r.bunka,
-        None => {
-            let n = d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
-            bunka_aplikacie(d.stupnica(), n).1
-        }
+        None => crate::domov::sirka_bunky_popisu(d.stupnica()),
     };
     let w = k.sirka(text, rez);
     let meno = popis_aplikacie(k, d, j, a, bunka, rez, true);
@@ -112,7 +108,7 @@ pub fn podnazov_dlazdice(k: &Kreslic, d: &Domov, j: Jazyk, i: usize) -> Option<(
             (h - d.posun(), dn - d.posun(), d.stupnica().okraj_x(), W - d.stupnica().okraj_x())
         }
         None => {
-            let p = panely(d.stupnica())[0];
+            let p = d.panely()[PANEL_APLIKACII];
             (p.y + 12.0, p.y + p.h - 12.0, p.x + 12.0, p.x + p.w - 12.0)
         }
     };
@@ -195,6 +191,8 @@ struct KlucPodkladu {
     /// H208: okraje obrazoviek a ozdoby rámu podľa orezania televízora
     okraje: orchidea_vzhlad::miery::OkrajeTv,
     riadky: bool,
+    /// **H410:** panely Mozaiky podľa údajov – riadky Dnes, dvojriadkové popisy, počet dolných blokov
+    panely: crate::domov::RozmeryMozaiky,
 }
 
 /// Film pre pozadie 2 (atmosféra): zameraná karta, inak prvá.
@@ -216,6 +214,7 @@ fn kluc_podkladu(d: &Domov, v: &Vzhlad, mierka: f32) -> KlucPodkladu {
         stupnica: d.stupnica().mierka,
         okraje: d.stupnica().okraje,
         riadky: d.usporiadanie() == Usporiadanie::Riadky,
+        panely: d.rozmery(),
     }
 }
 
@@ -279,8 +278,8 @@ pub fn oblast(d: &Domov, v: &Vzhlad, p: &mut Podklad, o: Obdlznik) -> (Obdlznik,
     let y0 = ((o.y * mierka).floor().max(0.0) as usize).min(ph);
     let x1 = (((o.x + o.w) * mierka).ceil().max(0.0) as usize).min(pw);
     let y1 = (((o.y + o.h) * mierka).ceil().max(0.0) as usize).min(ph);
-    let vyrez = if d.potvrdenie_vypnutia().is_some() {
-        // okno „Vypnúť?“ stmaví celý Domov – kreslí sa všetko ako doteraz
+    let vyrez = if d.potvrdenie_vypnutia().is_some() || d.podmenu_zdrojov().is_some() {
+        // okno „Vypnúť?“ a H410 podmenu Zdrojov stmavia celý Domov – kreslí sa všetko ako doteraz
         p.k.p.body.copy_from_slice(&p.zaklad);
         p.kusy.platno_zmenene();
         kresli_obsah_v(&mut p.k, d, v, &|r: Obdlznik| {
@@ -327,18 +326,14 @@ fn odhad(r: Obdlznik, mierka: f32) -> Rozsah {
 /// Kus obsahu Domova – kreslí sa samostatne, v poradí z [`kusy`]; z uložených kusov sa skladá výrez (H36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kus {
-    /// Mozaika: prvok `i` z `Domov::prvky` (aplikácia, Pridať modul, Počasie, karta, položka Systému, Vypnúť)
+    /// Mozaika: prvok `i` z `Domov::prvky` (aplikácia, Zdroje, Vypnúť, Pridať modul, Počasie)
     Prvok { i: usize, z: bool },
     /// Mozaika: panel Dnes (hodiny, dátum, meniny)
     Dnes,
-    /// Mozaika: zdroj č. `i` z `DruhZdroja::VSETKY` (nepripojený tlmene)
-    Zdroj { i: usize, z: bool },
     /// po radoch: hlavička (hodiny, počasie, dátum, meniny); `z` – zamerané Počasie
     Hlavicka { z: bool },
     /// po radoch: nadpis skupiny č. `i`
     Nadpis(usize),
-    /// po radoch: nepripojený zdroj č. `i` z rozloženia (tlmene)
-    TlmenyZdroj(usize),
     /// po radoch: prvok `i` z rozloženia – celý rad je na obrazovke
     Rad { i: usize, z: bool },
     /// po radoch: prvok `i` z rozloženia – rad len naznačený (ikona či obrázok bez textu, stlmené)
@@ -369,7 +364,7 @@ fn kluc_kusu(d: &Domov, kus: Kus) -> KlucKusu {
         Kus::Hlavicka { .. } => (kus, cas, posun, pocasie),
         // H247: Počasie s hodinou (H238 – najbližšie hodiny od terajšej), bez minúty
         Kus::Prvok { i, .. } if d.prvky()[i].0 == PrvokDomova::Pocasie => (kus, cas >> 8, 0, pocasie),
-        Kus::Prvok { .. } | Kus::Zdroj { .. } => (kus, 0, 0, 0),
+        Kus::Prvok { .. } => (kus, 0, 0, 0),
         // H394: plagáty sa posúvajú s radom (vodorovne) a po radoch s obrazovkou (zvislo); H404: nadpisy radov
         // v Mozaike stoja vľavo nad radom (s radom sa neposúvajú – do H404 boli v hlavičke panela nad skupinou)
         Kus::NadpisyPlagatov => (kus, 0, 0, 0),
@@ -398,49 +393,41 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
     let zamerany = d.zamerany();
     let index = |p: PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p);
     if d.usporiadanie() == Usporiadanie::Mozaika {
-        let [_, dn, _, _, _, _] = panely(d.stupnica());
+        let panely = d.panely();
         let prvok = |v: &mut Vec<(Kus, Obdlznik)>, i: usize| {
             v.push((Kus::Prvok { i, z: d.prvky()[i].0 == zamerany }, d.rozsah(i)))
         };
+        // H410: ikony mriežky Aplikácií – aplikácie, Zdroje, Vypnúť, Pridať modul
         for (i, (p, _)) in d.prvky().iter().enumerate() {
-            if matches!(p, PrvokDomova::Aplikacia(_)) {
+            if matches!(
+                p,
+                PrvokDomova::Aplikacia(_)
+                    | PrvokDomova::Zdroje
+                    | PrvokDomova::System(_)
+                    | PrvokDomova::PridatModul
+            ) {
                 prvok(&mut v, i);
             }
         }
-        if let Some(i) = index(PrvokDomova::PridatModul) {
-            prvok(&mut v, i);
-        }
-        v.push((Kus::Dnes, dn));
+        v.push((Kus::Dnes, panely[PANEL_DNES]));
         if let Some(i) = index(PrvokDomova::Pocasie) {
             prvok(&mut v, i);
         }
-        // H394: nadpisy panela Pokračovať a plagáty Kinovne (celé aj vykukujúci); H404: nadpis každého radu nad jeho
-        // plagátmi – rozsah od hornej hrany panela po plagáty posledného radu (nadpis dolného radu leží pod textami
-        // horného)
-        let pk = panely(d.stupnica())[3];
-        let hlavicka = match d.rady_plagatov().last() {
-            Some(rad) => Obdlznik::novy(pk.x, pk.y, pk.w, rad.y - pk.y - 8.0),
-            None => pk,
-        };
+        // H394: nadpisy dolných blokov a plagáty Kinovne (celé aj vykukujúci); H410: každý rad vo vlastnom bloku –
+        // rozsah nadpisov od hornej hrany blokov po plagáty (bez plagátov celý prvý blok s výzvou)
+        let hlavicka = d
+            .rady_plagatov()
+            .iter()
+            .zip(&panely[PRVY_BLOK..])
+            .map(|(rad, pk)| Obdlznik::novy(pk.x, pk.y, pk.w, rad.y - pk.y - 8.0))
+            .reduce(|a, b| a.spoj(&b))
+            .unwrap_or(panely[PRVY_BLOK]);
         v.push((Kus::NadpisyPlagatov, hlavicka));
         plagaty(d, &mut v, &|_| true, &|_| false);
-        for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
-            let o = polozka_zdroja(d.stupnica(), i);
-            let z = zamerany == PrvokDomova::Zdroj(*dz);
-            v.push((
-                Kus::Zdroj { i, z },
-                Obdlznik::novy(o.x - 16.0, o.y - 16.0, SIRKA_POLOZKY_VEDLA, o.h + 32.0),
-            ));
-        }
-        for a in POLOZKY_SYSTEMU.iter().chain([&Aplikacia::Vypnut]) {
-            if let Some(i) = index(PrvokDomova::System(*a)) {
-                prvok(&mut v, i);
-            }
-        }
         return v;
     }
     let Some(r) = d.rozlozenie_riadkov() else { return v };
-    let (u, posun) = (d.udaje(), d.posun());
+    let posun = d.posun();
     let (yh, yd) = (d.stupnica().okraj_y(), H - d.stupnica().okraj_y());
     let cely = |rad: usize| {
         let (h, dn) = r.riadky[rad];
@@ -461,12 +448,6 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
     for (i, (_, _, rad)) in r.nadpisy.iter().enumerate() {
         if cely(*rad) {
             v.push((Kus::Nadpis(i), pas(*rad)));
-        }
-    }
-    for (i, (dz, _, rad)) in r.zdroje.iter().enumerate() {
-        let pripojeny = u.zdroje.iter().any(|(q, p)| q == dz && *p);
-        if !pripojeny && cely(*rad) {
-            v.push((Kus::TlmenyZdroj(i), pas(*rad)));
         }
     }
     for (i, (p, _, rad)) in r.prvky.iter().enumerate() {
@@ -529,6 +510,37 @@ fn kresli_obsah_v(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlzni
     if let Some(ano) = d.potvrdenie_vypnutia() {
         potvrdenie_vypnutia(k, d, v, ano);
     }
+    if let Some(i) = d.podmenu_zdrojov() {
+        podmenu_zdrojov(k, d, v, i);
+    }
+}
+
+/// **H410 (vlastník 24. 12. 22:39 – „keď kliknem na ikonu Zdroje, dostanem sa do podmenu, kde budú USB
+/// zariadenia …“):** podmenu Zdrojov nad stmaveným Domovom – nepriehľadný panel v strede (ako okno „Vypnúť?“),
+/// nadpis „Zdroje“ a zdroje pod sebou (ikona s popisom vpravo, rezom textu); nepripojené tlmené ako do H410
+/// v paneli Zdroje, zameraný zdroj `i` s rámikom. Rozloženie `domov::podmenu_zdrojov_rozlozenie`.
+fn podmenu_zdrojov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, i: usize) {
+    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let (okno, polozky) = podmenu_zdrojov_rozlozenie(st);
+    k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 150.0);
+    k.obdlznik(okno.x, okno.y, okno.w, okno.h, R_VELKE, t.plocha);
+    k.ram_dnu(okno.x, okno.y, okno.w, okno.h, R_VELKE, 2.0, t.okraj_silny);
+    let p = st.rozmer(48.0);
+    let nadpis = texty::text(j, "domov.zdroje");
+    let zn = okno.y + p + HORE * st.nadpis.velkost;
+    k.text(
+        &crate::s3::detail::skrat(k, nadpis, okno.w - 2.0 * p, st.nadpis),
+        okno.x + p,
+        zn,
+        st.nadpis,
+        t.text,
+    );
+    for (n, (dz, o)) in DruhZdroja::VSETKY.iter().zip(polozky).enumerate() {
+        let pripojeny = d.pripojeny(*dz);
+        let najviac = o.w - o.h - 14.0 - 16.0;
+        let popis = prvky_tv::skrat_na(k, texty::aplikacia(j, dz.ikona()), najviac, st.text);
+        prvky_tv::polozka_vedla(k, t, dz.ikona(), &popis, o.x, o.y, o.h, st.text, n == i, !pripojeny);
+    }
 }
 
 /// Okno „Vypnúť televízor?“ nad stmaveným Domovom: otázka, vysvetlenie a tlačidlá Vypnúť a Zrušiť (predvolene
@@ -577,15 +589,16 @@ fn potvrdenie_vypnutia(k: &mut Kreslic, d: &Domov, v: &Vzhlad, ano: bool) {
 /// Podklad Mozaiky: sklenené panely s nadpismi.
 fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
-    // H394: nadpis panela Pokračovať kreslí `Kus::NadpisyPlagatov` (nadpisy skupín sa posúvajú s radom)
-    let nadpisy = [Some("domov.aplikacie"), None, None, None, Some("domov.zdroje"), Some("domov.system")];
-    for (i, (p, n)) in panely(d.stupnica()).iter().zip(nadpisy).enumerate() {
+    // H394: nadpisy dolných blokov kreslí `Kus::NadpisyPlagatov` (podľa skupín Kinovne); H410: panely Zdroje
+    // a Systém sú preč
+    for (i, p) in d.panely().iter().enumerate() {
         // H383: Počasie má vlastnú kartu v štýle ORCHIDEA (hlboká modrá, perlový lem)
-        if i == 2 {
+        if i == PANEL_POCASIA {
             karta_pocasia(k, t, *p, st.text);
             continue;
         }
-        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
+        let n = (i == PANEL_APLIKACII).then(|| texty::text(j, "domov.aplikacie"));
+        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n, st.text);
     }
     // H174, H201: ozdoba výzdoby (vianočná vetvička, kvitnúca halúzka, slnko …) cez pravý horný roh panela
     // Aplikácie (v podklade – kreslí sa raz)
@@ -607,28 +620,66 @@ fn kresli_kus(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
 fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let u = d.udaje();
-    let [_, dn, po, _, _, _] = panely(d.stupnica());
+    let panely = d.panely();
+    let (dn, po) = (panely[PANEL_DNES], panely[PANEL_POCASIA]);
+    let bunka_popisu = crate::domov::sirka_bunky_popisu(d.stupnica());
+    let dva = d.rozmery().dva_riadky_popisov;
     match kus {
         Kus::Prvok { i, z } => {
             let (p, o) = d.prvky()[i];
             match p {
                 PrvokDomova::Aplikacia(a) => {
-                    // bunka podľa poradia medzi aplikáciami
-                    let n =
-                        d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
-                    let (_, bunka) = bunka_aplikacie(d.stupnica(), n);
                     // vlastné meno a ikona z karty vlastníka (`Domov::nastav_dlazdicu`), inak naše; H409: dva riadky
                     // len keď sa druhý zmestí do panela Aplikácie
+                    // H410: pri piatich stĺpcoch smie popis siahať po 2 body od susednej bunky (šírka bunky − 4;
+                    // „Nastavenia“ pri väčšom písme) – `bunka_popisu`
                     let popis =
-                        popis_aplikacie(k, d, j, a, bunka, st.popis, dva_riadky_popisu(d.stupnica(), n));
+                        popis_aplikacie(k, d, j, a, bunka_popisu, st.popis, dva_riadky_popisu(st, dva, o));
                     let ikona = d.ikona_aplikacie(a);
                     prvky_tv::aplikacia_s_ikonou(
-                        k, t, a, ikona, &popis, o.x, o.y, o.w, bunka, st.popis, z, None,
+                        k,
+                        t,
+                        a,
+                        ikona,
+                        &popis,
+                        o.x,
+                        o.y,
+                        o.w,
+                        bunka_popisu,
+                        st.popis,
+                        z,
+                        None,
                     );
                     podnazov(k, d, t, j, i, z);
                 }
+                // H410: Zdroje a Vypnúť – ikony ako aplikácie (do H410 položky v paneloch Zdroje a Systém)
+                PrvokDomova::Zdroje | PrvokDomova::System(_) => {
+                    let a = match p {
+                        PrvokDomova::System(a) => a,
+                        _ => Aplikacia::Zdroje,
+                    };
+                    let popis = if dva_riadky_popisu(st, dva, o) {
+                        texty::aplikacia(j, a).to_string()
+                    } else {
+                        kratky_popis(k, j, a, bunka_popisu - 8.0, st.popis)
+                    };
+                    prvky_tv::aplikacia_s_ikonou(
+                        k,
+                        t,
+                        a,
+                        None,
+                        &popis,
+                        o.x,
+                        o.y,
+                        o.w,
+                        bunka_popisu,
+                        st.popis,
+                        z,
+                        None,
+                    );
+                }
                 PrvokDomova::PridatModul => {
-                    pridat_modul(k, t, st, j, o, bunka_aplikacie(d.stupnica(), 7).1, z)
+                    pridat_modul(k, t, st, j, (o, bunka_popisu), z, dva_riadky_popisu(st, dva, o))
                 }
                 PrvokDomova::Pocasie => {
                     pocasie(k, t, st, j, &u.pocasie, po, usize::from(d.dni_pocasia()));
@@ -638,23 +689,6 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 }
                 // H394: plagáty Kinovne kreslí `Kus::Plagat`
                 PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_) => {}
-                // Vypnúť vpravo hore, obsah zarovnaný vpravo
-                PrvokDomova::System(Aplikacia::Vypnut) => {
-                    let o = tlacidlo_vypnut(d.stupnica());
-                    let popis = texty::aplikacia(j, Aplikacia::Vypnut);
-                    let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
-                    prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
-                }
-                PrvokDomova::System(a) => {
-                    let n = POLOZKY_SYSTEMU.iter().position(|b| *b == a).unwrap_or(0);
-                    let o = polozka_systemu(d.stupnica(), n);
-                    // H409 (H404: „Stav krabičky“ pri písme Väčšie za okrajom panela Systém): popis najviac po okraj
-                    // panela a pred susednú položku – inak krátke meno („Stav“) alebo skrátené „…“
-                    let popis = kratky_popis(k, j, a, sirka_popisu_systemu(d.stupnica(), n), st.popis);
-                    prvky_tv::polozka_vedla(k, t, a, &popis, o.x, o.y, o.h, st.popis, z, false);
-                }
-                // zdroje kreslí `Kus::Zdroj` (aj nepripojené)
-                PrvokDomova::Zdroj(_) => {}
             }
         }
         // Dnes (prekreslí sa raz za minútu). H238 (vlastník 12. 12. 11:14): hodiny na ~1/3, dátum v tom istom riadku,
@@ -676,41 +710,61 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             let rdat = if k.sirka(&datum, rd) <= wd { rd } else { st.popis };
             let datum = crate::s3::detail::skrat(k, &datum, wd, rdat);
             k.text(&datum, x1, zb, rdat, t.text);
-            // pozdrav sviatku, ktorý sa rezom textu do panela nezmestí (en „Merry Christmas“ s meninami) – riadok
-            // rezom popisu ako do H253 (pozdrav má prednosť pred väčším písmom)
-            let sirka = dn.w - 32.0 - 20.0;
-            let mut rm = rd;
-            let mut riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, rm);
-            if riadok.0.is_none() && crate::vianoce::pozdrav_v_teme(t, u.datum).is_some() {
-                rm = st.popis;
-                riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, rm);
-            }
-            let zm = zm - DOLE * rd.velkost + DOLE * rm.velkost;
-            kresli_pozdrav_a_meniny(k, &riadok, dn.x + 32.0, zm, rm, farba_pozdravu(t), t.text_druhy);
-        }
-        // Zdroje – nepripojené tlmene (nedajú sa zamerať)
-        Kus::Zdroj { i, z } => {
-            let dz = DruhZdroja::VSETKY[i];
-            let o = polozka_zdroja(d.stupnica(), i);
-            let pripojeny = u.zdroje.iter().any(|(q, p)| *q == dz && *p);
-            // H242: „USB zariadenie“ je dlhšie ako „USB kľúč“ – popis najviac po koniec rozsahu položky (rámik
-            // zameranej siaha 18 bodov za popis; nesmie prečnievať mimo prekreslenej oblasti ani k susednej ikone);
-            // keď sa nezmestí (veľké písmo, malý televízor), len „USB“ (ikona hovorí zvyšok)
-            // H409: aj po okraj panela Zdroje a pred susednú položku (`domov::sirka_popisu_vedla`)
-            let najviac = sirka_popisu_zdroja(d.stupnica(), i);
-            let cely = texty::aplikacia(j, dz.ikona());
-            let popis = if k.sirka(cely, st.popis) <= najviac {
-                cely.to_string()
-            } else if dz == DruhZdroja::UsbKluc {
-                prvky_tv::skrat_na(k, texty::text(j, "aplikacia.usb_kluc_kratko"), najviac, st.popis)
-            } else {
-                prvky_tv::skrat_na(k, cely, najviac, st.popis)
-            };
-            prvky_tv::polozka_vedla(k, t, dz.ikona(), &popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
+            let sirka = crate::domov::sirka_riadku_dnes(st);
+            let riadkov = d.rozmery().riadky_dnes;
+            riadky_pod_hodinami(k, d, v, (dn.x + 32.0, zm, sirka), ((rd, st.popis), riadkov - 1));
         }
         Kus::NadpisyPlagatov => nadpisy_plagatov(k, d, v),
         Kus::Plagat { r, i, z } => kresli_plagat(k, d, v, r, i, z, false),
         _ => {}
+    }
+}
+
+/// **H410 (vlastník 24. 12. 22:39 – „Veselé Vianoce · Meniny: Ada…“ je chyba: blok sa rozšíri na 3 riadky
+/// a v treťom budú všetky meniny):** riadky pod hodinami panela Dnes (Mozaika) či pod dátumom (po radoch) –
+/// `(x, zakladna_posledneho, sirka)`, rez a počet riadkov z rozloženia. Riadky z `domov::riadky_menin` s pozdravom
+/// vzhľadu (téma ho má v ten deň) – pozdrav farbou pozdravu, meniny tlmene. Menej riadkov ako miesta (iná téma
+/// bez pozdravu) – v strede voľných riadkov; viac (nemalo by sa stať – rozloženie počíta s pozdravom vždy) –
+/// posledný riadok skrátený „…“.
+fn riadky_pod_hodinami(
+    k: &mut Kreslic,
+    d: &Domov,
+    v: &Vzhlad,
+    (x, z_posledny, sirka): (f32, f32, f32),
+    ((rez, mensi), miesta): ((Rez, Rez), u8),
+) {
+    let (t, j) = (v.tema, v.jazyk);
+    let u = d.udaje();
+    let krok = match d.rozlozenie_riadkov() {
+        Some(_) => d.stupnica().rozmer(16.0) + rez.velkost,
+        None => (HORE - DOLE) * rez.velkost + 6.0,
+    };
+    let miesta = usize::from(miesta.max(1));
+    let pozdrav = crate::vianoce::pozdrav_v_teme(t, u.datum).map(|p| texty::text(j, p));
+    let mut riadky = crate::domov::riadky_menin(k, j, pozdrav, &u.meniny, sirka, (rez, mensi));
+    if riadky.len() > miesta {
+        let zvysok: Vec<String> = riadky
+            .drain(miesta - 1..)
+            .filter_map(|r| r.text.or(r.pozdrav))
+            .map(|s| s.trim().to_string())
+            .collect();
+        let text = prvky_tv::skrat_na(k, &zvysok.join(" · "), sirka, rez);
+        riadky.push(crate::domov::RiadokMenin { pozdrav: None, text: Some(text), mensi: false });
+    }
+    let z_prvy = z_posledny - (miesta - 1) as f32 * krok + (miesta - riadky.len()) as f32 * krok / 2.0;
+    for (i, r) in riadky.iter().enumerate() {
+        let z = z_prvy + i as f32 * krok;
+        let mut xx = x;
+        if let Some(p) = &r.pozdrav {
+            let p = prvky_tv::skrat_na(k, p, sirka, rez);
+            xx = k.text(&p, xx, z, rez, farba_pozdravu(t));
+        }
+        if let Some(m) = &r.text {
+            // menší rez na tej istej základnej čiare (dolné ťahy ostanú v riadku)
+            let rr = if r.mensi { mensi } else { rez };
+            let m = prvky_tv::skrat_na(k, m, (x + sirka - xx).max(0.0), rr);
+            k.text(&m, xx, z, rr, t.text_druhy);
+        }
     }
 }
 
@@ -719,7 +773,7 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
 /// plagátmi – pri posune radu stojí; dlhší ako rad sa skráti „…“ (aspoň tri znaky), inak sa nekreslí.
 fn nadpisy_plagatov(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
-    let p = panely(st)[3];
+    let p = d.panely()[PRVY_BLOK];
     let zaklad = p.y + 32.0 + st.text.velkost;
     if d.rady_plagatov().is_empty() {
         k.text(texty::text(j, crate::domov::NADPIS_POKRACOVANIA), p.x + 32.0, zaklad, st.text, t.text);
@@ -792,8 +846,16 @@ fn kresli_plagat(k: &mut Kreslic, d: &Domov, v: &Vzhlad, r: usize, i: usize, z: 
         let sx = rad.stlpec_x(i);
         let (rn, rp) = (rad.rez_nazvu, rad.rez_podnazvu);
         // jeden riadok názvu – dlhší skrátený „…“ (dva riadky by sa do panela nezmestili)
+        // H410 (vlastník 23:10 – menšie medzery, názvy celé): v Mozaike text siaha aj do medzery k susedom (medzi
+        // textami susedných stĺpcov ostane 12 bodov – texty sa nečítajú ako jeden riadok); po radoch nie (stĺpec je
+        // širší ako plagát a krajný text by siahal za plochu grafiky)
+        let rozsir = if d.usporiadanie() == Usporiadanie::Mozaika {
+            ((crate::domov::medzera_plagatov(rad.karta_w) - 12.0) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
         let nazov = if rad.riadkov_nazvu == 1 {
-            prvky_tv::skrat_na(k, &ti.nazov, rad.stlpec_w, rn)
+            prvky_tv::skrat_na(k, &ti.nazov, rad.stlpec_w + 2.0 * rozsir, rn)
         } else {
             ti.nazov.clone()
         };
@@ -805,7 +867,8 @@ fn kresli_plagat(k: &mut Kreslic, d: &Domov, v: &Vzhlad, r: usize, i: usize, z: 
             stitky: [stitky.first().copied(), stitky.get(1).copied()],
             tlmena: !ti.dostupne,
         };
-        let texty = prvky_tv::TextyKarty { nazov: rn, podnazov: rp, x: sx, w: rad.stlpec_w };
+        let (tx, tw) = (sx - rozsir, rad.stlpec_w + 2.0 * rozsir);
+        let texty = prvky_tv::TextyKarty { nazov: rn, podnazov: rp, x: tx, w: tw };
         prvky_tv::karta_plagatu_v_stlpci(
             k,
             t,
@@ -836,15 +899,19 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                 zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
             }
             k.text(&texty::datum(j, u.datum), st.okraj_x(), r.zaklad_datumu - posun, st.text, t.text);
-            // H174: s pozdravom celá šírka bezpečnej plochy (riadok menín je vždy pod blokom počasia), inak ako doteraz
-            let sirka = if crate::vianoce::pozdrav_v_teme(t, u.datum).is_some() {
-                W - 2.0 * st.okraj_x()
-            } else {
-                r.pocasie.x - 24.0 - st.okraj_x()
-            };
-            let riadok = riadok_pozdravu_a_menin(k, j, t, u.datum, &u.meniny, sirka, st.popis);
-            let z = r.zaklad_menin - posun;
-            kresli_pozdrav_a_meniny(k, &riadok, st.okraj_x(), z, st.popis, farba_pozdravu(t), t.text_druhy);
+            // H174: s pozdravom celá šírka bezpečnej plochy (riadok menín je vždy pod blokom počasia); H410: aj bez
+            // pozdravu (riadky sú pod blokom počasia – celá šírka je voľná; skôr len po blok počasia) a všetky meniny
+            // celé v `riadkov_menin` riadkoch
+            let sirka = W - 2.0 * st.okraj_x();
+            let posledny = r.zaklad_menin - posun
+                + f32::from(r.riadkov_menin.max(1) - 1) * (st.rozmer(16.0) + st.popis.velkost);
+            riadky_pod_hodinami(
+                k,
+                d,
+                v,
+                (st.okraj_x(), posledny, sirka),
+                ((st.popis, st.popis), r.riadkov_menin),
+            );
             if let Some(p) = u.pocasie.udaje() {
                 let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
                 k.text(&zdroj, st.okraj_x(), r.zaklad_zdroja - posun, st.popis, t.text_druhy);
@@ -853,26 +920,6 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
         Kus::Nadpis(i) => {
             let (tx, z, _) = r.nadpisy[i];
             k.text(texty::text(j, tx), st.okraj_x(), z - posun, st.text, t.text);
-        }
-        // nepripojené zdroje – tlmene, nedajú sa zamerať
-        Kus::TlmenyZdroj(i) => {
-            let (dz, o, _) = r.zdroje[i];
-            let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
-            let popis = texty::aplikacia(j, dz.ikona());
-            prvky_tv::aplikacia(
-                k,
-                t,
-                dz.ikona(),
-                popis,
-                o.x,
-                o.y,
-                o.w,
-                r.bunka,
-                st.popis,
-                false,
-                Some(t.text_vypnuty),
-            );
-            k.obdlznik_a(o.x - 2.0, o.y - 2.0, o.w + 4.0, o.h + 4.0, o.w * 0.24, 0x000000, 150.0);
         }
         Kus::Rad { i, z } => {
             let (p, o, _) = r.prvky[i];
@@ -895,11 +942,24 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                         podnazov(k, d, t, j, i, z);
                     }
                 }
-                PrvokDomova::Zdroj(dz) => {
-                    let popis = texty::aplikacia(j, dz.ikona());
-                    prvky_tv::aplikacia(k, t, dz.ikona(), popis, o.x, o.y, o.w, r.bunka, st.popis, z, None);
+                // H410: ikona Zdroje (podmenu so zdrojmi)
+                PrvokDomova::Zdroje => {
+                    let popis = texty::aplikacia(j, Aplikacia::Zdroje);
+                    prvky_tv::aplikacia(
+                        k,
+                        t,
+                        Aplikacia::Zdroje,
+                        popis,
+                        o.x,
+                        o.y,
+                        o.w,
+                        r.bunka,
+                        st.popis,
+                        z,
+                        None,
+                    );
                 }
-                PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, r.bunka, z),
+                PrvokDomova::PridatModul => pridat_modul(k, t, st, j, (o, r.bunka), z, true),
                 // H394: plagáty Kinovne kreslí `Kus::Plagat`
                 PrvokDomova::Pokracovat(_) | PrvokDomova::Novinka(_) => {}
             }
@@ -913,7 +973,7 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     None => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),
                 },
                 PrvokDomova::System(a) => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),
-                PrvokDomova::Zdroj(dz) => ikony_aplikacii::kresli(k, dz.ikona(), o.x, o.y, o.w, false),
+                PrvokDomova::Zdroje => ikony_aplikacii::kresli(k, Aplikacia::Zdroje, o.x, o.y, o.w, false),
                 PrvokDomova::Pokracovat(_)
                 | PrvokDomova::Novinka(_)
                 | PrvokDomova::PridatModul
@@ -985,7 +1045,17 @@ fn pocasie_v_hlavicke(
 
 /// Miesto na ďalší modul (prerušovaný rámik s plusom).
 #[allow(clippy::too_many_arguments)]
-fn pridat_modul(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, o: Obdlznik, bunka: f32, z: bool) {
+/// H410: `dva` – smie mať popis dva riadky (Mozaika: druhý riadok v paneli Aplikácie, `domov::dva_riadky_popisu`);
+/// inak jeden riadok, dlhší skrátený „…“.
+fn pridat_modul(
+    k: &mut Kreslic,
+    t: &Tema,
+    st: &StupnicaTv,
+    j: Jazyk,
+    (o, bunka): (Obdlznik, f32),
+    z: bool,
+    dva: bool,
+) {
     let (x, y, s, okraj) = (o.x, o.y, o.w, 8.0 * o.w / IKONA_APLIKACIE);
     k.ram_dnu(x + okraj, y + okraj, s - 2.0 * okraj, s - 2.0 * okraj, s * 0.22, 3.0, t.okraj_silny);
     let plus = 48.0 * s / IKONA_APLIKACIE;
@@ -1000,7 +1070,12 @@ fn pridat_modul(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, o: Obdlzni
         zameranie(k, t, x, y, s, s, s * 0.24);
     }
     let popis = texty::text(j, "domov.pridat_modul");
-    for (i, r) in prvky_tv::dva_riadky(k, popis, bunka - 8.0, st.popis).iter().enumerate() {
+    let riadky = if dva {
+        prvky_tv::dva_riadky(k, popis, bunka - 8.0, st.popis)
+    } else {
+        vec![prvky_tv::skrat_na(k, popis, bunka - 8.0, st.popis)]
+    };
+    for (i, r) in riadky.iter().enumerate() {
         let sw = k.sirka(r, st.popis);
         let zakladna =
             y + s + st.popis.velkost + if z { 28.0 } else { 20.0 } + i as f32 * (st.popis.velkost + 12.0);
@@ -1125,6 +1200,8 @@ pub struct RozlozeniePocasia {
     pub dni: Vec<(Obdlznik, Obdlznik, Obdlznik)>,
     /// teploty dňa v dvoch riadkoch (najvyššia nad najnižšou)
     pub teploty_pod_sebou: bool,
+    /// **H410:** názov dňa vľavo od ikony v tom istom riadku (`dni[i].0` je miesto názvu) – nízky panel Počasie
+    pub dni_v_riadku: bool,
     /// riadok zdroja (licencia CC BY 4.0)
     pub zdroj: Obdlznik,
 }
@@ -1213,18 +1290,28 @@ fn rozlozenie_pocasia_pre(
     // dni: šírka stĺpca
     let cw = if n > 0 { w / n as f32 } else { w };
     let jeden_riadok = n > 0 && p.predpoved.iter().take(n).all(|d| sirka_teplot(k, d, rp) <= cw - 12.0);
-    // pri 3 dňoch (široký stĺpec) teploty vedľa ikony, pod sebou
+    // pri 3 dňoch (široký stĺpec) teploty vedľa ikony, pod sebou; H410: pri nízkom paneli (Dnes s troma riadkami)
+    // vedľa ikony v jednom riadku („4° 1°“) – ikony dní nemusia byť drobné
     let vedla = n > 0 && n <= 3;
+    let sirka_jedna = p.predpoved.iter().take(n).map(|d| sirka_teplot(k, d, rp)).fold(0.0f32, f32::max);
+    // H412: úsporne hneď vedľa ikony v jednom riadku, ak popri ňom ostane ikona aspoň 36 bodov (H410 to inak skúsi
+    // až pri zmenšovaní)
+    let mut vedla_jeden = usporne && vedla && cw - sirka_jedna - 24.0 >= 36.0;
+    // H410: ešte nižší panel – názov dňa vľavo od ikony v tom istom riadku (najširší názov zo všetkých jazykov)
+    let mut v_riadku = false;
+    let sirka_dna = p
+        .predpoved
+        .iter()
+        .take(n)
+        .flat_map(|d| Jazyk::VSETKY.iter().map(move |j| texty::den_kratko(*j, d.den_v_tyzdni)))
+        .map(|t| k.sirka(t, rp))
+        .fold(0.0f32, f32::max);
     let max_teplot = p
         .predpoved
         .iter()
         .take(n)
         .map(|d| k.sirka_cisel(&texty::stupne(d.max_c), rp).max(k.sirka_cisel(&texty::stupne(d.min_c), rp)))
         .fold(0.0f32, f32::max);
-    // H412: úsporne vedľa ikony v jednom riadku, ak popri ňom ostane ikona aspoň 36 bodov
-    let max_riadku = p.predpoved.iter().take(n).map(|d| sirka_teplot(k, d, rp)).fold(0.0f32, f32::max);
-    let v_riadku = usporne && vedla && cw - max_riadku - 24.0 >= 36.0;
-    let teploty_pod_sebou = if vedla { !v_riadku } else { !jeden_riadok };
     let s_den_pref: f32 = match n {
         0..=3 => 104.0,
         4..=5 => 80.0,
@@ -1233,15 +1320,20 @@ fn rozlozenie_pocasia_pre(
     // dnes: ikona | teplota | stĺpec (popis, pocitová, vietor a zrážky)
     let h_stlpca = |treti: bool| vyska_riadku(rt) + if treti { 2.0 } else { 1.0 } * (vyska_riadku(rp) + 2.0);
     let mut treti_riadok = true;
-    let y_dnes = hlavicka.y + hlavicka.h + 4.0;
+    // H410: v najnižšom paneli (veľké písmo, Dnes so štyrmi riadkami) bez riadku obce a slnka – dnes hneď hore
+    let mut bez_hlavicky = false;
+    let y_hore = |bez: bool| if bez { vnutro.y } else { hlavicka.y + hlavicka.h + 4.0 };
     // výška dní pri ikone s
     let nazov = vyska_riadku(rp) + 4.0;
-    let vyska_dni = |s: f32| {
-        if v_riadku {
+    let teploty_pod_sebou = |vedla_jeden: bool| (vedla && !vedla_jeden) || (!vedla && !jeden_riadok);
+    let vyska_dni = |s: f32, vedla_jeden: bool, v_riadku: bool| {
+        if vedla && v_riadku {
+            s.max(vyska_riadku(rp))
+        } else if vedla && vedla_jeden {
             nazov + s.max(vyska_riadku(rp))
         } else if vedla {
             nazov + s.max(2.0 * vyska_riadku(rp))
-        } else if teploty_pod_sebou {
+        } else if teploty_pod_sebou(false) {
             nazov + s + 4.0 + 2.0 * vyska_riadku(rp)
         } else {
             nazov + s + 4.0 + vyska_riadku(rp)
@@ -1249,8 +1341,8 @@ fn rozlozenie_pocasia_pre(
     };
     let dole = zdroj.y - 6.0;
     let medzera = if usporne { 14.0 } else { 22.0 };
-    let s_max_sirka = if v_riadku {
-        cw - max_riadku - 24.0
+    let s_max_sirka = if vedla_jeden {
+        cw - sirka_jedna - 24.0
     } else if vedla {
         cw - max_teplot - 24.0
     } else {
@@ -1260,21 +1352,56 @@ fn rozlozenie_pocasia_pre(
     let mut s_dnes = 128.0f32;
     let h_dnes = |s: f32, treti: bool| s.max(h_stlpca(treti)).max(rtd.velkost * 1.3);
     // zmenšovanie, kým sa nezmestí: najprv ikona dnes (do 104), potom vietor a zrážky za pocitovú teplotu, potom
-    // dni (do 36), potom dnes (do 72)
-    while y_dnes + h_dnes(s_dnes, treti_riadok) + medzera + vyska_dni(s_den) > dole {
+    // dni (do 52), H410: pri 3 dňoch teploty vedľa ikony v jednom riadku, potom dni (do 36), potom dnes (do 72)
+    while y_hore(bez_hlavicky)
+        + h_dnes(s_dnes, treti_riadok)
+        + medzera
+        + vyska_dni(s_den, vedla_jeden, v_riadku)
+        > dole
+    {
+        // H410: menšia ikona dňa má zmysel, len keď zníži riadok dní (pri teplotách pod sebou vedľa ikony je riadok
+        // vysoký ako dve teploty – ikona do tej výšky ho nezvyšuje)
+        let pomaha = vyska_dni(s_den - 2.0, vedla_jeden, v_riadku) < vyska_dni(s_den, vedla_jeden, v_riadku);
         if s_dnes > 104.0 {
             s_dnes -= 4.0;
         } else if treti_riadok {
             treti_riadok = false;
-        } else if s_den > 36.0 {
-            s_den -= 2.0;
+        } else if s_den > 52.0 && pomaha {
+            // H410: najmenej na hranicu stupňa (šírka stĺpca nemusí byť násobok 2 – 36,4 → 34,4)
+            s_den = (s_den - 2.0).max(52.0);
+        } else if vedla && !vedla_jeden && cw - sirka_jedna - 24.0 >= 36.0 {
+            // len keď sa ikona aspoň 36 bodov s teplotami v jednom riadku zmestí do stĺpca
+            vedla_jeden = true;
+            s_den = s_den.min(cw - sirka_jedna - 24.0);
+        } else if s_den > 36.0 && pomaha {
+            s_den = (s_den - 2.0).max(36.0);
         } else if s_dnes > 72.0 {
             s_dnes -= 4.0;
+        } else if vedla && !v_riadku && cw - 20.0 - sirka_dna - 16.0 - sirka_jedna >= 36.0 {
+            // medzi skupinami dní aspoň 20 bodov, vnútri 6 (názov – ikona) a 10 (ikona – teploty); H439: ikona aj tu
+            // aspoň 36 bodov (H412) – inak radšej úsporný variant a menej dní
+            v_riadku = true;
+            s_den = s_den.min(cw - 20.0 - sirka_dna - 16.0 - sirka_jedna);
+        } else if !bez_hlavicky {
+            bez_hlavicky = true;
+        } else if usporne && n == 1 && !v_riadku && cw - 20.0 - sirka_dna - 10.0 - sirka_jedna >= 0.0 {
+            // posledná možnosť (H439: až po úspornom variante H412 s jediným dňom): názov dňa a teploty bez ikony
+            v_riadku = true;
+            s_den = 0.0;
         } else {
             break;
         }
     }
-    let zmesti = y_dnes + h_dnes(s_dnes, treti_riadok) + medzera + vyska_dni(s_den) <= dole + 0.01;
+    let y_dnes = y_hore(bez_hlavicky);
+    // H412: či sa všetko zmestilo nad riadok zdroja (inak úsporne, prípadne menej dní)
+    let zmesti = y_dnes + h_dnes(s_dnes, treti_riadok) + medzera + vyska_dni(s_den, vedla_jeden, v_riadku)
+        <= dole + 0.01;
+    let (hlavicka, obec, slnko) = if bez_hlavicky {
+        let h = Obdlznik::novy(x0, vnutro.y, w, 0.0);
+        (h, Obdlznik::novy(x0, vnutro.y, 0.0, 0.0), None)
+    } else {
+        (hlavicka, obec, slnko)
+    };
     let hd = h_dnes(s_dnes, treti_riadok);
     let ikona_dnes = Obdlznik::novy(x0 - 8.0, y_dnes + (hd - s_dnes) / 2.0, s_dnes, s_dnes);
     let tx = ikona_dnes.x + s_dnes + 14.0;
@@ -1285,18 +1412,30 @@ fn rozlozenie_pocasia_pre(
     let text_dnes = Obdlznik::novy(sx, y_dnes + (hd - hs) / 2.0, (x0 + w - sx).max(0.0), hs);
     let ciara_y = y_dnes + hd + medzera / 2.0;
     let y_dni = ciara_y + medzera / 2.0;
-    let vd = vyska_dni(s_den);
+    let vd = vyska_dni(s_den, vedla_jeden, v_riadku);
+    let teploty_pod_sebou = teploty_pod_sebou(vedla_jeden);
     let dni_v: Vec<(Obdlznik, Obdlznik, Obdlznik)> = (0..n)
         .map(|i| {
             let stlpec = Obdlznik::novy(x0 + i as f32 * cw, y_dni, cw, vd);
             let y_ik = y_dni + nazov;
-            if v_riadku {
-                // H412: ikona a vedľa nej „max°  min°“ v jednom riadku – spolu na stred stĺpca, zvisle na stred
-                let sw = s_den + 12.0 + max_riadku;
+            if vedla && v_riadku {
+                // H410: názov dňa, ikona a teploty v jednom riadku – spolu na stred stĺpca (názov kreslenie podľa
+                // `RozlozeniePocasia::dni_v_riadku` vľavo od ikony); bez ikony (`s_den` 0) len názov a teploty
+                let medzi = if s_den > 0.0 { 6.0 + s_den + 10.0 } else { 10.0 };
+                let sw = sirka_dna + medzi + sirka_jedna;
+                let x0 = stlpec.x + (cw - sw) / 2.0;
+                let xi = x0 + sirka_dna + 6.0;
+                let ik = Obdlznik::novy(xi, y_dni + (vd - s_den) / 2.0, s_den, s_den);
+                let h1 = vyska_riadku(rp);
+                let tep = Obdlznik::novy(x0 + sirka_dna + medzi, y_dni + (vd - h1) / 2.0, sirka_jedna, h1);
+                (Obdlznik::novy(x0, y_dni, sirka_dna, vd), ik, tep)
+            } else if vedla && vedla_jeden {
+                // H410, H412: ikona a vedľa nej „max°  min°“ v jednom riadku – spolu na stred stĺpca, zvisle na stred
+                let sw = s_den + 12.0 + sirka_jedna;
                 let xi = stlpec.x + (cw - sw) / 2.0;
                 let (h1, hr) = (s_den.max(vyska_riadku(rp)), vyska_riadku(rp));
                 let ik = Obdlznik::novy(xi, y_ik + (h1 - s_den) / 2.0, s_den, s_den);
-                let tep = Obdlznik::novy(xi + s_den + 12.0, y_ik + (h1 - hr) / 2.0, max_riadku, hr);
+                let tep = Obdlznik::novy(xi + s_den + 12.0, y_ik + (h1 - hr) / 2.0, sirka_jedna, hr);
                 (stlpec, ik, tep)
             } else if vedla {
                 // ikona a vedľa nej teploty pod sebou – spolu na stred stĺpca
@@ -1327,6 +1466,7 @@ fn rozlozenie_pocasia_pre(
         text_dnes,
         ciara_y,
         dni: dni_v,
+        dni_v_riadku: vedla && v_riadku,
         teploty_pod_sebou,
         zdroj,
     };
@@ -1366,8 +1506,11 @@ fn pocasie(
     let v_strede = |o: Obdlznik, r: Rez| zakladna_v_strede(o.y, o.h, r);
     let ikm = mala_ikona(rp);
     // hlavička: obec mätovo, vpravo východ a západ slnka
-    let obec = crate::s3::detail::skrat(k, &p.obec, ro.obec.w, rp);
-    k.text(&obec, ro.obec.x, v_strede(ro.hlavicka, rp), rp, fk.akcent);
+    // H410: v najnižšom paneli bez riadku obce (šírka 0)
+    if ro.obec.w > 0.0 {
+        let obec = crate::s3::detail::skrat(k, &p.obec, ro.obec.w, rp);
+        k.text(&obec, ro.obec.x, v_strede(ro.hlavicka, rp), rp, fk.akcent);
+    }
     if let (Some(s), Some(v), Some(z)) = (ro.slnko, &p.vychod, &p.zapad) {
         let yi = s.y + (s.h - ikm) / 2.0;
         let mut x = s.x;
@@ -1443,9 +1586,17 @@ fn pocasie(
     // dni
     for ((stlpec, ik_o, tep), d) in ro.dni.iter().zip(&p.predpoved) {
         let den = texty::den_kratko(j, d.den_v_tyzdni);
-        k.text_v_strede(den, stlpec.x, stlpec.w, stlpec.y + HORE * rp.velkost, rp, fk.text_druhy);
+        if ro.dni_v_riadku {
+            // H410: názov vľavo od ikony, zarovnaný vpravo k ikone, na strede riadku teplôt
+            let z = tep.y + HORE * rp.velkost;
+            k.text(den, stlpec.x + stlpec.w - k.sirka(den, rp), z, rp, fk.text_druhy);
+        } else {
+            k.text_v_strede(den, stlpec.x, stlpec.w, stlpec.y + HORE * rp.velkost, rp, fk.text_druhy);
+        }
         let ic = crate::ikony_pocasia::ikona(d.kod, d.stav, Some(true));
-        crate::ikony_pocasia::kresli(k, t, ic, ik_o.x, ik_o.y, ik_o.w);
+        if ik_o.w > 0.0 {
+            crate::ikony_pocasia::kresli(k, t, ic, ik_o.x, ik_o.y, ik_o.w);
+        }
         let (tmax, tmin) = (texty::stupne(d.max_c), texty::stupne(d.min_c));
         let fmax = prvky_tv::farba_teploty(t, d.max_c, fk.plocha);
         if ro.teploty_pod_sebou {

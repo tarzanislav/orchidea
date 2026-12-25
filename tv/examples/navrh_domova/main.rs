@@ -81,10 +81,82 @@ fn kinovna(var: &Path) {
     uloz(&kreslenie::domov(&d, &vzhlad(sk), 1.0).p, var, "h394_domov_mierka_1_2.png");
 }
 
+/// **H410:** prestavba Domova (vlastník 24. 12. 22:39) – 4 veľkosti písma, orezanie televízora, Štedrý deň
+/// s vianočným vzhľadom (meniny v treťom riadku Dnes), podmenu Zdrojov, jeden dolný blok, tri jazyky.
+fn h410(var: &Path) {
+    use orchidea_tv::PrvokDomova as P;
+    use orchidea_tv::udalosti::{Datum, Meniny};
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
+    use orchidea_vzhlad::tema::NOC_VIANOCE;
+    let sk = Jazyk::Sk;
+    let vz = |t, j| Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+    let vianoce = |j: Jazyk| {
+        let mut u = ukazka::udaje(j, true, 1.0);
+        u.datum = Datum { rok: 2026, mesiac: 12, den: 24, den_v_tyzdni: 4 };
+        let m = |k: &str, v: &[&str]| Meniny {
+            krajina: k.into(),
+            mena: v.iter().map(|s| s.to_string()).collect(),
+        };
+        u.meniny = vec![m("CZ", &["Adam a Eva"]), m("SK", &["Adam", "Eva"])];
+        u
+    };
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(111u8, 62u8), (95, 54), (79, 0)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let mut d = so_stupnicou(ukazka::udaje(sk, true, 1.0), st);
+            d.zamer(P::Pokracovat(0));
+            uloz(&kreslenie::domov(&d, &vz(&NOC, sk), 1.0).p, var, &format!("h410_{}_{sw}.png", vp.text()));
+            let mut d = so_stupnicou(vianoce(sk), st);
+            d.zamer(P::Zdroje);
+            uloz(
+                &kreslenie::domov(&d, &vz(&NOC_VIANOCE, sk), 1.0).p,
+                var,
+                &format!("h410_{}_{sw}_vianoce.png", vp.text()),
+            );
+        }
+    }
+    for j in [Jazyk::Cs, Jazyk::En] {
+        let d = novy(vianoce(j));
+        uloz(
+            &kreslenie::domov(&d, &vz(&NOC_VIANOCE, j), 1.0).p,
+            var,
+            &format!("h410_vianoce_{}.png", j.kod()),
+        );
+    }
+    let d = novy(vianoce(sk));
+    uloz(&kreslenie::domov(&d, &vz(&NOC, sk), 1.0).p, var, "h410_vianoce_bez_temy.png");
+    let mut d = novy(ukazka::udaje(sk, true, 1.0));
+    d.zamer(P::Zdroje);
+    d.udalost(Udalost::Kluc(Kluc::Ok));
+    uloz(&kreslenie::domov(&d, &vz(&NOC, sk), 1.0).p, var, "h410_podmenu_zdrojov.png");
+    d.udalost(Udalost::Kluc(Kluc::Spat));
+    d.zamer(P::System(Aplikacia::Vypnut));
+    uloz(&kreslenie::domov(&d, &vz(&NOC, sk), 1.0).p, var, "h410_zamerany_vypnut.png");
+    for (st, meno) in [
+        (StupnicaTv::REFERENCNA.s_okrajmi(OkrajeTv { x: 32, y: 32 }), "h410_orez_32.png"),
+        (StupnicaTv::REFERENCNA.s_okrajmi(OkrajeTv { x: 48, y: 48 }), "h410_orez_48.png"),
+    ] {
+        let d = so_stupnicou(vianoce(sk), st);
+        uloz(&kreslenie::domov(&d, &vz(&NOC_VIANOCE, sk), 1.0).p, var, meno);
+    }
+    let mut u = ukazka::udaje(sk, true, 1.0);
+    u.pokracovanie.clear();
+    uloz(&kreslenie::domov(&novy(u), &vz(&NOC, sk), 1.0).p, var, "h410_jeden_blok.png");
+    let mut u = ukazka::udaje(sk, true, 1.0);
+    u.pokracovanie.clear();
+    u.novinky.clear();
+    uloz(&kreslenie::domov(&novy(u), &vz(&NOC, sk), 1.0).p, var, "h410_bez_kinovne.png");
+}
+
 fn main() {
     let var =
         std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "vzhlad/navrh/varianty".into()));
     std::fs::create_dir_all(&var).expect("priečinok");
+    // H410: `H410_LEN=1` – len obrázky prestavby Domova (na kontrolu, do repozitára nie)
+    if std::env::var_os("H410_LEN").is_some() {
+        h410(&var);
+        return;
+    }
     kinovna(&var);
     // H394: `H394_LEN=1` – len obrázky Domova s radmi Kinovne (snímky CI)
     if std::env::var_os("H394_LEN").is_some() {
@@ -138,7 +210,8 @@ fn main() {
     let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
     uloz(&k.p, &var, "domov_pocasie_najvacsie_pismo_2.png");
     let mut d = so_stupnicou(ukazka::udaje(sk, true, 1.0), najvacsie);
-    d.zamer(orchidea_tv::PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Nastavenia));
+    // H410: posun na posledný rad (Novo pridané) – skupiny Zdroje a Systém sú preč
+    d.zamer(orchidea_tv::PrvokDomova::Novinka(0));
     uloz(
         &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
         &var,

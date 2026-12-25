@@ -1004,8 +1004,14 @@ fn plagaty_kinovne(
         let titul = crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz);
         match crate::plagaty::plagat_z_ram(&cesta, titul.as_deref()) {
             Some(p) => {
+                // H410: plagát Domova je väčší ako v Kinovni – užší plagát z RAM (napr. z mriežky Kinovne) sa ukáže
+                // hneď a vypýta sa aj v šírke Domova (príde neskôr, prekreslí sa len plagát)
+                let maly = (p.w as f32) < (sirka * mierka).floor() * 0.9;
                 if let Akcia::Prekresli(o) = d.nastav_plagat(&id, p) {
                     oblast = Some(oblast.map_or(o, |a| zjednot(a, o)));
+                }
+                if maly {
+                    ziadosti.push(z);
                 }
             }
             None => ziadosti.push(z),
@@ -2191,7 +2197,7 @@ impl KlucObrazu {
 
 /// H62: stav Domova v obraze – čo sa môže zmeniť, kým je na obrazovke iná obrazovka. Verzia obsahu (C, H36) sa mení
 /// s každou zmenou údajov okrem času, dátumu a počasia (tie majú vlastné položky) aj so stupnicou.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct StavDomova {
     verzia: u64,
     verzia_pocasia: u64,
@@ -2202,6 +2208,11 @@ struct StavDomova {
     zamerany: orchidea_tv::PrvokDomova,
     posun: f32,
     potvrdenie: Option<bool>,
+    /// H410: podmenu Zdrojov (zameraný zdroj) – ako okno „Vypnúť?“ celá obrazovka
+    podmenu: Option<usize>,
+    /// H410: posun radov plagátov (prvá viditeľná položka) – iný posun (napr. kláves Domov vráti rady na začiatok)
+    /// = celá obrazovka; pri väčších plagátoch sa rady posúvajú častejšie
+    posuny_radov: Vec<usize>,
 }
 
 impl StavDomova {
@@ -2215,6 +2226,8 @@ impl StavDomova {
             zamerany: d.zamerany(),
             posun: d.posun(),
             potvrdenie: d.potvrdenie_vypnutia(),
+            podmenu: d.podmenu_zdrojov(),
+            posuny_radov: d.rady_plagatov().iter().map(|r| r.posun).collect(),
         }
     }
 }
@@ -2258,7 +2271,12 @@ fn oblast_zmeny(stary: &StavDomova, d: &Domov) -> Vec<orchidea_tv::navigacia::Ob
         return Vec::new();
     }
     let cela = vec![Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1)];
-    if novy.verzia != stary.verzia || novy.posun != stary.posun || novy.potvrdenie != stary.potvrdenie {
+    if novy.verzia != stary.verzia
+        || novy.posun != stary.posun
+        || novy.potvrdenie != stary.potvrdenie
+        || novy.podmenu != stary.podmenu
+        || novy.posuny_radov != stary.posuny_radov
+    {
         return cela;
     }
     // po radoch: hlavička (hodiny, dátum, meniny, počasie) – kreslí sa len celá na obrazovke (posun 0)
@@ -2273,14 +2291,15 @@ fn oblast_zmeny(stary: &StavDomova, d: &Domov) -> Vec<orchidea_tv::navigacia::Ob
     let mut oblasti = Vec::new();
     if (novy.cas, novy.datum) != (stary.cas, stary.datum) {
         match d.rozlozenie_riadkov() {
-            None => oblasti.push(orchidea_tv::domov::panely(d.stupnica())[1]),
+            None => oblasti.push(d.panely()[orchidea_tv::domov::PANEL_DNES]),
             Some(_) => oblasti.extend(hlavicka(d)),
         }
     }
-    // H394: nový plagát Kinovne – Mozaika panel Pokračovať, po radoch celá obrazovka (kusy z pamäte, nový len plagát)
+    // H394: nový plagát Kinovne – Mozaika dolné bloky (H410: Pokračovať v sledovaní a Novo pridané), po radoch celá
+    // obrazovka (kusy z pamäte, nový len plagát)
     if novy.verzia_plagatov != stary.verzia_plagatov {
         match d.rozlozenie_riadkov() {
-            None => oblasti.push(orchidea_tv::domov::panely(d.stupnica())[3]),
+            None => oblasti.extend(d.panely()[orchidea_tv::domov::PRVY_BLOK..].iter().copied()),
             Some(_) => return cela,
         }
     }
@@ -9072,6 +9091,24 @@ fn beh(
                             let _ = odosli.send(x);
                         }
                     }
+                    // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú (LÝRA, Všetky, Pridať modul),
+                    // nie sú tiché – krátky oznam, potom Domov späť
+                    a @ (Akcia::Spusti(Aplikacia::Lyra) | Akcia::VsetkyAplikacie | Akcia::PridatModul) => {
+                        let druh = match a {
+                            Akcia::Spusti(_) => orchidea_tv::oznam::DruhOznamu::Lyra,
+                            Akcia::VsetkyAplikacie => orchidea_tv::oznam::DruhOznamu::VsetkyAplikacie,
+                            _ => orchidea_tv::oznam::DruhOznamu::PridatModul,
+                        };
+                        println!("TV Domov: dlaždica {a:?} – oznam (H410)");
+                        let mut ine = Vec::new();
+                        if dlazdica_s2::relacia_oznamu_druhu(&mut o, st, vstup, &v, &mut ine, druh) {
+                            return Ok(());
+                        }
+                        kresli_domov_s_temou(&mut o, &d, &mut v);
+                        for x in ine {
+                            let _ = odosli.send(x);
+                        }
+                    }
                     // H242: Domov → Systém → Stav krabičky (štatistiky a graf teploty)
                     Akcia::Spusti(Aplikacia::StavKrabicky) => {
                         let mut ine = Vec::new();
@@ -12467,9 +12504,11 @@ mod skusky {
                                     "{meno}: {k:?} z {pred:?} na {:?}",
                                     d.zamerany()
                                 );
-                                // ▲▼ z plagátu: do susedného radu plagátov, ak je (Mozaika: oba v paneli)
+                                // ▲▼ z plagátu: po radoch do susedného radu plagátov, ak je (H410: v Mozaike sú rady
+                                // vedľa seba v dvoch blokoch – ▲▼ podľa polohy)
+                                let po_radoch = d.rozlozenie_riadkov().is_some();
                                 if let (Some((r, _)), Kluc::Hore | Kluc::Dole) =
-                                    (d.plagat_v_rade(pred).filter(|_| rady == 2), k)
+                                    (d.plagat_v_rade(pred).filter(|_| rady == 2 && po_radoch), k)
                                 {
                                     let ciel = if k == Kluc::Dole { r + 1 } else { r.wrapping_sub(1) };
                                     if ciel < 2 {
@@ -12480,8 +12519,10 @@ mod skusky {
                                         );
                                     }
                                 }
-                                // ◀▶ z plagátu nikdy do iného radu plagátov
-                                if let (Some((r, _)), Kluc::Vlavo | Kluc::Vpravo) = (d.plagat_v_rade(pred), k)
+                                // ◀▶ z plagátu po radoch nikdy do iného radu plagátov (H410: v Mozaike z konca radu do
+                                // bloku vedľa)
+                                if let (Some((r, _)), Kluc::Vlavo | Kluc::Vpravo) =
+                                    (d.plagat_v_rade(pred).filter(|_| po_radoch), k)
                                     && let Some((q, _)) = d.plagat_v_rade(d.zamerany())
                                 {
                                     assert_eq!(q, r, "{meno}: {k:?} z {pred:?} do iného radu");
@@ -12507,6 +12548,118 @@ mod skusky {
             }
         }
         assert!(krokov >= 4 * 2 * 3 * 2 * 4 * 2, "málo krokov: {krokov}");
+    }
+
+    /// **H410 (vlastník 24. 12. 22:39 – prestavba Domova):** prechody medzi všetkými prvkami Domova – Aplikácie
+    /// s ikonami Zdroje a Vypnúť, Počasie, plagáty oboch dolných blokov – a podmenu Zdrojov (otvorenie, pohyb,
+    /// zatvorenie Späť aj otvorením zdroja), okno „Vypnúť?“; 4 veľkosti písma, orezanie televízora 0, 32 a 48 bodov,
+    /// s plagátmi oboch skupín, len jednej (jeden blok cez celú šírku) aj bez nich, Štedrý deň (Dnes so štyrmi
+    /// riadkami pri vianočnej téme). Obraz na „obrazovke“ je po každom kroku bod po bode celé kreslenie.
+    #[test]
+    fn h410_prechody_prvkov_a_podmenu_bod_po_bode() {
+        use orchidea_tv::PrvokDomova;
+        use orchidea_tv::udalosti::{Meniny, TitulDomova};
+        use orchidea_vzhlad::miery::OkrajeTv;
+        let t = |id: String| TitulDomova {
+            id: id.clone(),
+            nazov: format!("Titul s dlhším názvom {id}"),
+            podnazov: Some("2026".into()),
+            priebeh: id.starts_with('p').then_some(0.4),
+            zamknute: false,
+            dostupne: true,
+        };
+        // orezanie 48 bodov = po radoch – to isté ako väčšie písmo (skúška H404 ho má); Štedrý deň (štyri riadky Dnes)
+        // pri bežnom písme – skúška kreslí celý Domov po každom kroku, nech je v CI rozumne rýchla
+        let okraje: &[OkrajeTv] = if cfg!(target_arch = "x86_64") {
+            &[OkrajeTv::ZIADNE, OkrajeTv { x: 32, y: 32 }]
+        } else {
+            &[OkrajeTv::ZIADNE]
+        };
+        let mut krokov = 0;
+        let pisma = [
+            (VelkostPisma::Bezne, false),
+            (VelkostPisma::Bezne, true),
+            (VelkostPisma::Mensie, false),
+            (VelkostPisma::Vacsie, false),
+            (VelkostPisma::Najvacsie, false),
+        ];
+        for (vp, vianoce) in pisma {
+            let v = Vzhlad {
+                tema: if vianoce {
+                    &orchidea_vzhlad::tema::NOC_VIANOCE
+                } else {
+                    orchidea_vzhlad::tema::TEMY[0]
+                },
+                ..vzhlad_h62(orchidea_tv::texty::Jazyk::En)
+            };
+            for &ok in okraje {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp)).s_okrajmi(ok);
+                for (pokracovanie, novinky) in [(3, 9), (0, 9), (0, 0)] {
+                    let meno = format!("{vp:?} {ok:?} {pokracovanie}+{novinky} vianoce {vianoce}");
+                    let mut u = udaje(PocasieDomova::Bez);
+                    u.zdroje = vec![
+                        (DruhZdroja::UsbKluc, true),
+                        (DruhZdroja::Karta, false),
+                        (DruhZdroja::Stiahnute, true),
+                    ];
+                    if vianoce {
+                        u.datum = Datum { rok: 2026, mesiac: 12, den: 24, den_v_tyzdni: 4 };
+                        let m = |k: &str, v: &[&str]| Meniny {
+                            krajina: k.into(),
+                            mena: v.iter().map(|s| s.to_string()).collect(),
+                        };
+                        u.meniny = vec![m("CZ", &["Adam a Eva"]), m("SK", &["Adam", "Eva"])];
+                    }
+                    let mut d = Domov::so_stupnicou(u, st);
+                    let p: Vec<_> = (1..=pokracovanie).map(|i| t(format!("p{i}"))).collect();
+                    let n: Vec<_> = (1..=novinky).map(|i| t(format!("n{i}"))).collect();
+                    let _ = d.nastav_kinovnu(p, n);
+                    let mut pamat = PamatDomova::nova(1.0);
+                    let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{meno}: začiatok");
+                    let mut krok =
+                        |d: &mut Domov, tv: &mut Vec<u8>, pamat: &mut PamatDomova, a: Akcia, co: &str| {
+                            if let Akcia::Prekresli(o) = a {
+                                kresli_na_tv_h62(tv, pamat, d, &v, Some(o), true);
+                            }
+                            krokov += 1;
+                            assert_eq!(rozdiel_h62(tv, d, &v, 1.0), 0, "{meno}: {co} na {:?}", d.zamerany());
+                        };
+                    let prvky: Vec<PrvokDomova> = d.prvky().iter().map(|(p, _)| *p).collect();
+                    // z každého prvku každou šípkou (a späť na prvok)
+                    for p in &prvky {
+                        for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                            let a = d.zamer(*p);
+                            krok(&mut d, &mut tv, &mut pamat, a, &format!("na {p:?}"));
+                            let a = d.udalost(Udalost::Kluc(k));
+                            krok(&mut d, &mut tv, &mut pamat, a, &format!("{k:?} z {p:?}"));
+                        }
+                    }
+                    // podmenu Zdrojov: otvoriť, ▼▲ (nepripojená Karta sa preskočí), Späť; znova a OK na zdroji
+                    let a = d.zamer(PrvokDomova::Zdroje);
+                    krok(&mut d, &mut tv, &mut pamat, a, "na Zdroje");
+                    for k in [Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Hore, Kluc::Vlavo, Kluc::Spat, Kluc::Ok]
+                    {
+                        let a = d.udalost(Udalost::Kluc(k));
+                        krok(&mut d, &mut tv, &mut pamat, a, &format!("podmenu {k:?}"));
+                    }
+                    assert_eq!(d.podmenu_zdrojov(), Some(0), "{meno}: podmenu otvorené na USB");
+                    assert_eq!(d.udalost(Udalost::Kluc(Kluc::Ok)), Akcia::OtvorZdroj(DruhZdroja::UsbKluc));
+                    // hostiteľ po zdroji kreslí Domov celý (návrat z obrazu v pamäti neplatí – iná obrazovka)
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "{meno}: po zdroji");
+                    // Vypnúť: okno a zrušenie
+                    let a = d.zamer(PrvokDomova::System(Aplikacia::Vypnut));
+                    krok(&mut d, &mut tv, &mut pamat, a, "na Vypnúť");
+                    for k in [Kluc::Ok, Kluc::Vlavo, Kluc::Spat] {
+                        let a = d.udalost(Udalost::Kluc(k));
+                        krok(&mut d, &mut tv, &mut pamat, a, &format!("Vypnúť {k:?}"));
+                    }
+                }
+            }
+        }
+        assert!(krokov > 500, "málo krokov: {krokov}");
     }
 
     /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
@@ -13631,7 +13784,7 @@ mod skusky {
         let u = udaje(PocasieDomova::Bez);
         assert!(u.aplikacie.contains(&Aplikacia::MedialnyServer), "S3 je medzi aplikáciami Domova");
         let mut d = Domov::so_stupnicou(u.clone(), st);
-        for ine in [P::Pocasie, P::System(Aplikacia::Nastavenia), P::Aplikacia(Aplikacia::ZivaTv)] {
+        for ine in [P::Pocasie, P::System(Aplikacia::Vypnut), P::Zdroje, P::Aplikacia(Aplikacia::ZivaTv)] {
             d.zamer(ine);
             zamer_s3(&mut d);
             assert_eq!(d.zamerany(), s3, "z {ine:?}");

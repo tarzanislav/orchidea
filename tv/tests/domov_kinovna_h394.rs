@@ -26,8 +26,8 @@ mod obrazky;
 mod ukazka;
 
 use orchidea_tv::domov::{
-    NADPIS_NOVINIEK, NADPIS_POKRACOVANIA, NAJMENSI_POMER_PLAGATU, POMER_PLAGATU, Usporiadanie, panely,
-    rez_nazvu, rez_podnazvu,
+    NADPIS_NOVINIEK, NADPIS_POKRACOVANIA, NAJMENSI_POMER_PLAGATU, POMER_PLAGATU, Usporiadanie, rez_nazvu,
+    rez_podnazvu,
 };
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::navigacia::Obdlznik;
@@ -273,12 +273,17 @@ fn plagat_polovica_az_tretina_kinovne_h404() {
         let d = domov(st);
         let plagaty = plagaty_na_domove(&d);
         assert!(!plagaty.is_empty(), "{meno}: žiadny plagát");
-        let (najviac, najmenej) =
-            ((karta.w * POMER_PLAGATU).floor(), (karta.w * NAJMENSI_POMER_PLAGATU).ceil());
+        // H410: v Mozaike plagát vyplní blok (najviac NAJVACSI_PLAGAT_MOZAIKY), po radoch plagát Kinovne
+        let najviac = if Usporiadanie::pre(&st) == Usporiadanie::Mozaika {
+            orchidea_tv::domov::NAJVACSI_PLAGAT_MOZAIKY
+        } else {
+            (karta.w * POMER_PLAGATU).floor()
+        };
+        let najmenej = (karta.w * NAJMENSI_POMER_PLAGATU).ceil();
         let w0 = plagaty[0].1.w;
         // názvy: v Mozaike rezmi mriežky Kinovne, po radoch (väčšie písmo, texty na pozadí) popisom ako do H404
         let rezy = if d.usporiadanie() == Usporiadanie::Riadky {
-            assert_eq!(w0, najviac, "{meno}: po radoch polovica Kinovne");
+            assert_eq!(w0, najviac, "{meno}: po radoch plagát Kinovne");
             (st.popis, st.popis)
         } else {
             (rez_nazvu(&st), rez_podnazvu(&st))
@@ -301,7 +306,8 @@ fn plagat_polovica_az_tretina_kinovne_h404() {
                 && plagaty.iter().any(|(p, _)| matches!(p, PrvokDomova::Novinka(_))),
             "{meno}: oba rady majú celé plagáty"
         );
-        assert_eq!(d.sirka_plagatu(), karta.w, "{meno}: šírka pre žiadosti o plagát (Kinovňa)");
+        // H410: žiada sa šírka, v akej Domov plagát kreslí, najmenej šírka Kinovne
+        assert_eq!(d.sirka_plagatu(), karta.w.max(w0), "{meno}: šírka pre žiadosti o plagát");
         if meno.starts_with("111×62") {
             // rad Novo pridané (dlhší) – koľko celých plagátov vidno
             let r = d.rady_plagatov().last().expect("rad");
@@ -361,15 +367,20 @@ fn rady_s_udajmi_a_bez() {
             [vec![NADPIS_POKRACOVANIA], vec![NADPIS_NOVINIEK]],
             "{meno}: rad pre každú skupinu"
         );
-        assert!(rady[1].y > rady[0].y + rady[0].karta_h, "{meno}: Novo pridané pod Pokračovať");
+        // H410: v Mozaike Novo pridané v bloku vpravo od Pokračovať v sledovaní, po radoch pod ním
+        if mozaika {
+            assert!(rady[1].od > rady[0].orez_po, "{meno}: Novo pridané vpravo od Pokračovať");
+            assert_eq!(rady[1].y, rady[0].y, "{meno}: rady v blokoch na rovnakej výške");
+        } else {
+            assert!(rady[1].y > rady[0].y + rady[0].karta_h, "{meno}: Novo pridané pod Pokračovať");
+        }
         if mozaika {
             // oba nadpisy celé hneď po štarte (zameraná aplikácia) a oba rady s celými plagátmi v paneli
             let t = texty_obrazu(&d);
             for k in [NADPIS_POKRACOVANIA, NADPIS_NOVINIEK] {
                 assert!(t.contains(&nadpis(j, k)), "{meno}: nadpis „{}“ po štarte", nadpis(j, k));
             }
-            let p = panely(&st)[3];
-            for r in &rady {
+            for (r, p) in rady.iter().zip(&d.panely()[3..]) {
                 assert!(r.y >= p.y && r.y + r.karta_h <= p.y + p.h, "{meno}: rad mimo panela");
                 assert!(r.zaklad_nadpisov.is_some(), "{meno}: nadpis radu");
             }
@@ -394,10 +405,16 @@ fn rady_s_udajmi_a_bez() {
                 "{meno}: nadpis Novo pridané"
             );
         }
-        // nadpisy na obraze aj so zameraným plagátom; ▼ z Pokračovať do Novo pridaných, ▲ späť
+        // nadpisy na obraze aj so zameraným plagátom; po radoch ▼ z Pokračovať do Novo pridaných (H410: v Mozaike
+        // z posledného plagátu Pokračovať ▶ do bloku Novo pridané vedľa)
         d.zamer(PrvokDomova::Pokracovat(0));
         assert!(je_nadpis(&texty_obrazu(&d), &nadpis(j, NADPIS_POKRACOVANIA)), "{meno}: nadpis Pokračovať");
-        d.udalost(Udalost::Kluc(Kluc::Dole));
+        if d.usporiadanie() == Usporiadanie::Mozaika {
+            d.zamer(PrvokDomova::Pokracovat(d.udaje().pokracovanie.len() - 1));
+            d.udalost(Udalost::Kluc(Kluc::Vpravo));
+        } else {
+            d.udalost(Udalost::Kluc(Kluc::Dole));
+        }
         assert!(
             matches!(d.zamerany(), PrvokDomova::Novinka(_)),
             "{meno}: ▼ do Novo pridaných: {:?}",
@@ -405,12 +422,18 @@ fn rady_s_udajmi_a_bez() {
         );
         assert!(je_nadpis(&texty_obrazu(&d), &nadpis(j, NADPIS_NOVINIEK)), "{meno}: nadpis Novo pridané");
         d.udalost(Udalost::Kluc(Kluc::Hore));
-        assert!(matches!(d.zamerany(), PrvokDomova::Pokracovat(_)), "{meno}: ▲ späť: {:?}", d.zamerany());
-        // ◀▶ z konca radu nikdy do iného radu plagátov
+        // H410: v Mozaike ▲ z bloku Novo pridané do Aplikácií či Počasia (bloky sú vedľa seba)
+        if d.usporiadanie() == Usporiadanie::Mozaika {
+            assert!(!d.zamerany().je_plagat(), "{meno}: ▲ z Novo pridaných: {:?}", d.zamerany());
+            d.zamer(PrvokDomova::Pokracovat(0));
+        } else {
+            assert!(matches!(d.zamerany(), PrvokDomova::Pokracovat(_)), "{meno}: ▲ späť: {:?}", d.zamerany());
+        }
+        // ◀▶ z konca radu po radoch nikdy do iného radu plagátov (H410: v Mozaike do bloku vedľa)
         d.zamer(PrvokDomova::Pokracovat(d.udaje().pokracovanie.len() - 1));
         d.udalost(Udalost::Kluc(Kluc::Vpravo));
         assert!(
-            !matches!(d.zamerany(), PrvokDomova::Novinka(_)),
+            d.usporiadanie() == Usporiadanie::Mozaika || !matches!(d.zamerany(), PrvokDomova::Novinka(_)),
             "{meno}: ▶ z konca Pokračovať: {:?}",
             d.zamerany()
         );
@@ -485,8 +508,13 @@ fn rozlozenie_pri_kazdej_velkosti_pisma_televizore_a_jazyku() {
             let mut stavy: Vec<(String, Domov)> = vec![("štart".into(), d.clone())];
             d.zamer(PrvokDomova::Pokracovat(0));
             stavy.push(("prvý plagát".into(), d.clone()));
-            // H404: ▼ do radu Novo pridané (Mozaika aj po radoch), potom šípkou doprava na posledný – rad posunutý
-            d.udalost(Udalost::Kluc(Kluc::Dole));
+            // H404: ▼ do radu Novo pridané po radoch (H410: v Mozaike je blok vedľa – zameranie priamo), potom šípkou
+            // doprava na posledný – rad posunutý
+            if mozaika {
+                d.zamer(PrvokDomova::Novinka(0));
+            } else {
+                d.udalost(Udalost::Kluc(Kluc::Dole));
+            }
             assert_eq!(d.zamerany(), PrvokDomova::Novinka(0), "{meno}: ▼ z prvého plagátu Pokračovať");
             stavy.push(("dolný rad".into(), d.clone()));
             let posledny = PrvokDomova::Novinka(d.udaje().novinky.len() - 1);
@@ -507,7 +535,7 @@ fn rozlozenie_pri_kazdej_velkosti_pisma_televizore_a_jazyku() {
                 // texty radov Kinovne: Mozaika panel Pokračovať, po radoch pásy radov plagátov (ostatné časti Domova
                 // overujú skúšky `tests/domov.rs`)
                 let oblast_radov: Vec<Obdlznik> = match d.rozlozenie_riadkov() {
-                    None => vec![panely(&st)[3]],
+                    None => d.panely()[3..].to_vec(),
                     Some(rr) => d
                         .rady_plagatov()
                         .iter()
@@ -551,7 +579,7 @@ fn rozlozenie_pri_kazdej_velkosti_pisma_televizore_a_jazyku() {
                         assert!(m.velkost + 1e-3 >= najmenej, "{meno}: „{}“ menší ako rok v Kinovni", m.co);
                     }
                     if mozaika {
-                        for p in panely(&st) {
+                        for p in d.panely() {
                             if prekryva(r, &p) {
                                 assert!(
                                     m.x >= p.x + 12.0
@@ -586,7 +614,7 @@ fn rozlozenie_pri_kazdej_velkosti_pisma_televizore_a_jazyku() {
                                 && o.x + o.w <= q.x + q.w + 0.5
                                 && o.y + o.h <= q.y + q.h + 0.5
                         };
-                        assert!(panely(&st).iter().any(v), "{meno}: {p:?} {o:?} mimo panelov");
+                        assert!(d.panely().iter().any(v), "{meno}: {p:?} {o:?} mimo panelov");
                     }
                 }
                 if d.zamerany().je_plagat() {
@@ -691,10 +719,16 @@ fn posun_radu_a_prekreslenie_len_zmeny() {
             (PrvokDomova::Pokracovat(0), PrvokDomova::Pokracovat(d.udaje().pokracovanie.len() - 1)),
             (PrvokDomova::Novinka(0), PrvokDomova::Novinka(d.udaje().novinky.len() - 1)),
         ] {
-            if prvy == PrvokDomova::Novinka(0) {
-                // H404: ▼ z prvého plagátu Pokračovať do Novo pridaných
+            let mozaika = d.usporiadanie() == Usporiadanie::Mozaika;
+            if prvy == PrvokDomova::Novinka(0) && !mozaika {
+                // H404: ▼ z prvého plagátu Pokračovať do Novo pridaných (po radoch)
                 krok(&mut d, &mut p, &mut pred, Kluc::Dole);
                 assert_eq!(d.zamerany(), prvy, "{}: ▼ do Novo pridaných", vp.text());
+            } else if prvy == PrvokDomova::Novinka(0) {
+                // H410: v Mozaike je blok Novo pridané vedľa – zameranie priamo (▶ z konca Pokračovať overené nižšie)
+                d.zamer(prvy);
+                pred = kreslenie::domov(&d, &v, 1.0).p;
+                let _ = kreslenie::oblast(&d, &v, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0));
             }
             for _ in 0..40 {
                 if d.zamerany() == posledny {
@@ -703,9 +737,19 @@ fn posun_radu_a_prekreslenie_len_zmeny() {
                 krok(&mut d, &mut p, &mut pred, Kluc::Vpravo);
             }
             assert_eq!(d.zamerany(), posledny, "{}: šípkou doprava na posledný titul radu", vp.text());
-            // ďalej doprava – nikdy do iného radu plagátov
+            // ďalej doprava – po radoch nikdy do iného radu plagátov (H410: v Mozaike z Pokračovať do bloku Novo
+            // pridané vedľa – ďalší krok radu ho tam očakáva)
             krok(&mut d, &mut p, &mut pred, Kluc::Vpravo);
-            if d.zamerany() != posledny {
+            if mozaika && prvy == PrvokDomova::Pokracovat(0) {
+                assert!(
+                    matches!(d.zamerany(), PrvokDomova::Novinka(_)),
+                    "{}: ▶ do Novo pridaných",
+                    vp.text()
+                );
+                d.zamer(posledny);
+                pred = kreslenie::domov(&d, &v, 1.0).p;
+                let _ = kreslenie::oblast(&d, &v, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0));
+            } else if d.zamerany() != posledny {
                 assert!(
                     d.plagat_v_rade(d.zamerany()).is_none(),
                     "{}: ▶ z konca radu do iného radu",
@@ -740,7 +784,12 @@ fn posun_radu_a_prekreslenie_len_zmeny() {
         let posun = d.rady_plagatov()[1].posun;
         assert!(posun > 0, "{}: dolný rad sa neposunul", vp.text());
         krok(&mut d, &mut p, &mut pred, Kluc::Hore);
-        assert!(matches!(d.zamerany(), PrvokDomova::Pokracovat(_)), "{}: ▲ do Pokračovať", vp.text());
+        // H410: v Mozaike sú rady vedľa seba – ▲ z Novo pridaných nad blok (Počasie, Aplikácie)
+        if d.usporiadanie() == Usporiadanie::Mozaika {
+            assert!(!d.zamerany().je_plagat(), "{}: ▲ nad blok Novo pridané", vp.text());
+        } else {
+            assert!(matches!(d.zamerany(), PrvokDomova::Pokracovat(_)), "{}: ▲ do Pokračovať", vp.text());
+        }
         assert_eq!((d.rady_plagatov()[0].posun, d.rady_plagatov()[1].posun), (0, posun), "{}", vp.text());
         krok(&mut d, &mut p, &mut pred, Kluc::Dole);
         assert!(matches!(d.zamerany(), PrvokDomova::Novinka(_)), "{}: ▼ späť", vp.text());
