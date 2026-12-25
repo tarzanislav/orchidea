@@ -294,10 +294,12 @@ impl KlientHttp {
         let kde = (kde != url).then(|| kde.to_string());
         let telo: Box<dyn Read + Send> = match (o.hlavicka.stav, rozsah) {
             (200, None) => Box::new(o.telo),
-            // server nečíta od pozície: preskočiť začiatok a vziať len úsek
+            // server nečíta od pozície: preskočiť začiatok a vziať len úsek (telo kratšie ako začiatok úseku = prázdny
+            // úsek, ako doteraz)
             (200, Some((d, p))) => {
                 let mut telo = o.telo;
-                preskoc(&mut telo, p).map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
+                std::io::copy(&mut (&mut telo).take(p), &mut std::io::sink())
+                    .map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
                 Box::new(telo.take(d))
             }
             // H446, A Fable 206: úsek – čo nesie, povie `Content-Range` (aj keď sa `Range` nežiadal)

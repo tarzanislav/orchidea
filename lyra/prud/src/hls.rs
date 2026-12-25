@@ -1066,6 +1066,12 @@ struct Podavac {
     /// **H152 (nález H150 D1):** hľadanie kľúča pri posune – segment za týmto číslom sa nezačne sťahovať; koniec
     /// segmentu zistí čítačka (dôjdu jej údaje), nie prvý paket ďalšieho segmentu
     zastav_za: Option<u64>,
+    /// **A Fable 206:** číslo segmentu, ktorého požiadavka zlyhala (telo sa nezačalo čítať; [`Podavac::dalsi`] naň
+    /// stále ukazuje) – obnova zvuku filmu ho vynechá ([`KontajnerHls::obnov_zvuk_filmu`])
+    nestiahnuty: Option<u64>,
+    /// **A Fable 206:** inicializácia (`EXT-X-MAP`) je ISO BMFF (začína boxom) – každý segment potom musí začínať
+    /// boxom ([`zacina_boxom`]); iné telo (stránka chyby so stavom 200) do okna nejde
+    fmp4: bool,
 }
 
 /// H80: koľko začiatkov segmentov si podávač pamätá.
@@ -1087,6 +1093,8 @@ impl Podavac {
             hlava: None,
             casy_id3: std::collections::VecDeque::new(),
             zastav_za: None,
+            nestiahnuty: None,
+            fmp4: false,
         }
     }
 
@@ -1140,7 +1148,7 @@ impl Podavac {
             }
             // H122: začiatok segmentu – značka ID3 Packed Audio (čas prvej vzorky) von z toku
             if self.hlava.is_some() {
-                self.hlava_segmentu(n == 0);
+                self.hlava_segmentu(n == 0)?;
             }
             return Ok(Podanie::Pokrok);
         }
@@ -1189,6 +1197,8 @@ impl Podavac {
                 let a = s_otazkou(otazka, &i.adresa);
                 self.kus = stiahni_cele(&**st, &a, i.rozsah, NAJVIAC_INICIALIZACIA, self.op)?;
                 self.kus_od = 0;
+                // A Fable 206: inicializácia fMP4 (nie PAT/PMT MPEG-TS) – segmenty sa kontrolujú na začiatok boxom
+                self.fmp4 = zacina_boxom(&self.kus);
             }
             self.init = seg.inicializacia.clone();
             return Ok(Podanie::Pokrok);
@@ -1197,7 +1207,13 @@ impl Podavac {
             self.zivy.nespojitost();
         }
         let adresa = s_otazkou(otazka, &seg.adresa);
-        let telo = st.stiahni(&adresa, seg.rozsah)?;
+        let telo = match st.stiahni(&adresa, seg.rozsah) {
+            Ok(t) => t,
+            Err(e) => {
+                self.nestiahnuty = Some(seg.cislo);
+                return Err(e);
+            }
+        };
         let telo: Box<dyn Read + Send> = Box::new(TeloSegmentu {
             st: st.clone(),
             adresa,
@@ -1227,13 +1243,23 @@ impl Podavac {
     /// Prvé bajty segmentu sa zbierajú, kým sa nezistí, či značka je a aká je dlhá; čas sa zapamätá pre segment
     /// a **značka nejde do okna** – čítačka ADTS by ju brala ako poškodenie (nespojitosť a reset dekodéra zvuku pri
     /// každom segmente). Bez značky (MPEG-TS, fMP4) idú bajty ďalej bez zmeny.
-    fn hlava_segmentu(&mut self, koniec_segmentu: bool) {
-        let Some((cislo, mut h)) = self.hlava.take() else { return };
+    ///
+    /// **A Fable 206 – segment fMP4, ktorý nezačína boxom, je chyba.** \[F\] Server namiesto segmentu poslal so stavom
+    /// 200 stránku chyby (HTML, JSON, text): čítačka fMP4 prvé 4 bajty vzala ako veľkosť boxu (≈ 1 GB), „preskočila“
+    /// doň všetky ďalšie segmenty a prúd **potichu skončil** – zvuk zmĺkol do konca filmu bez riadka v zázname
+    /// (MPEG-TS a balený zvuk také telo preskočia samy). Po inicializácii ISO BMFF ([`Podavac::fmp4`]) sa preto prvých
+    /// 8 bajtov segmentu overí ([`zacina_boxom`]); iné telo do okna nejde a je chybou s hrubým druhom tela (bez
+    /// adries) – živý prúd pokračuje ďalším segmentom (obnova H75), zvuk filmu tiež
+    /// ([`KontajnerHls::obnov_zvuk_filmu`]), obraz filmu skončí chybou so zrozumiteľným dôvodom.
+    fn hlava_segmentu(&mut self, koniec_segmentu: bool) -> Vysledok<()> {
+        let Some((cislo, mut h)) = self.hlava.take() else { return Ok(()) };
         h.extend_from_slice(&self.kus);
         self.kus.clear();
         let rozhodnute = match dlzka_id3(&h) {
             // ešte nevedno (málo bajtov)
             None if h.len() < 10 && h.starts_with(&b"ID3"[..h.len().min(3)]) && !koniec_segmentu => None,
+            // A Fable 206: na posúdenie prvého boxu fMP4 treba 8 bajtov
+            None if self.fmp4 && h.len() < 8 && !koniec_segmentu => None,
             None => Some(0),
             Some(d) if d > NAJVIAC_ID3 => Some(0),
             Some(d) if h.len() >= d => {
@@ -1248,6 +1274,13 @@ impl Podavac {
             Some(_) if koniec_segmentu => Some(0),
             Some(_) => None,
         };
+        if self.fmp4 && rozhodnute == Some(0) && h.len() >= 8 && !zacina_boxom(&h) {
+            return Err(Chyba::PoskodeneData(format!(
+                "HLS: segment fMP4 nezačína boxom ({} bajtov≥{})",
+                crate::s3::podpis_zaciatku(&h[..h.len().min(64)]),
+                h.len()
+            )));
+        }
         match rozhodnute {
             Some(od) => {
                 self.kus = h.split_off(od.min(h.len()));
@@ -1255,12 +1288,24 @@ impl Podavac {
             }
             None => self.hlava = Some((cislo, h)),
         }
+        Ok(())
     }
 
     /// H122: čas prvej vzorky segmentu `cislo` zo značky ID3 (tiky 90 kHz, 33 bitov).
     fn cas_id3(&self, cislo: u64) -> Option<u64> {
         self.casy_id3.iter().rev().find(|(c, _)| *c == cislo).map(|(_, t)| *t)
     }
+}
+
+/// **A Fable 206:** začína `h` hlavičkou boxu ISO BMFF (ISO/IEC 14496-12 §4.2)? Veľkosť 1 (64-bitová za typom) alebo
+/// 8 B až 512 MiB a typ zo štyroch písmen, číslic alebo medzier ASCII (`styp`, `moof`, `sidx`, `emsg`, `prft`, `ftyp`,
+/// `mdat`, `free`, `uuid` …). Text (stránka chyby, JSON – každý tlačiteľný prvý bajt dáva „veľkosť“ ≥ 512 MiB),
+/// paket MPEG-TS (0x47…) ani nuly ním nie sú. Menej ako 8 bajtov = nie.
+fn zacina_boxom(h: &[u8]) -> bool {
+    let Some(&[a, b, c, d, t0, t1, t2, t3]) = h.first_chunk::<8>() else { return false };
+    let v = u32::from_be_bytes([a, b, c, d]);
+    (v == 1 || (8..512 << 20).contains(&v))
+        && [t0, t1, t2, t3].iter().all(|x| x.is_ascii_alphanumeric() || *x == b' ')
 }
 
 /// H122: najdlhšia značka ID3 na začiatku segmentu, ktorá sa ešte zbiera (dlhšia ide do okna bez zmeny).
@@ -1430,7 +1475,16 @@ pub struct KontajnerHls {
     /// paket obrazu (kľúče sa v prúde nerozoznávajú) – od [`POSUNOV_BEZ_KLUCA`] sa už nehľadá; **H158:** vynuluje
     /// ho aj kľúčový paket obrazu pri prehrávaní ([`Kontajner::dalsi_paket`])
     posunov_bez_kluca: u8,
+    /// **A Fable 206:** koľkokrát zvukové vydanie filmu po chybe segmentu pokračovalo ďalším segmentom
+    /// ([`KontajnerHls::obnov_zvuk_filmu`], najviac [`NAJVIAC_OBNOV_ZVUKU`])
+    obnov_zvuku: u8,
+    /// A Fable 206: prvý paket zvuku po obnove nesie `prerusenie` (dekodér sa vyprázdni – medzi segmentmi je diera)
+    zvuk_po_obnove: bool,
 }
+
+/// **A Fable 206:** koľkokrát za film smie zvukové vydanie po chybe segmentu pokračovať ďalším segmentom – potom
+/// končí ako doteraz (zvuk vo variante alebo len obraz).
+const NAJVIAC_OBNOV_ZVUKU: u8 = 6;
 
 /// H75/H106: samostatné zvukové vydanie.
 enum Zvuk {
@@ -2078,6 +2132,8 @@ impl KontajnerHls {
             zvuk_pred_obrazom: (0, None, None),
             vratene: std::collections::VecDeque::new(),
             posunov_bez_kluca: 0,
+            obnov_zvuku: 0,
+            zvuk_po_obnove: false,
         })
     }
 
@@ -2726,6 +2782,9 @@ impl KontajnerHls {
                             );
                         }
                         p.stopa += od;
+                        if std::mem::take(&mut self.zvuk_po_obnove) {
+                            p.prerusenie = true;
+                        }
                         if let Some((s, presne)) = self.zvuk_zladit_s.take() {
                             self.zlad_novy_zvuk(&p, s, presne);
                         }
@@ -2755,12 +2814,16 @@ impl KontajnerHls {
                     Ok(None) => self.spoj_skonceny[1] = !caka,
                     Err(e) => {
                         // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
-                        // A Fable 206: prečo vydanie skončilo – do záznamu (bez adries; značka čiernej skrinky).
-                        // Dovtedy sa dôvod zahodil: zvuk uprostred filmu zmĺkol a záznam nepovedal prečo.
+                        // A Fable 206: prečo – do záznamu (bez adries; značka čiernej skrinky). Dovtedy sa dôvod
+                        // zahodil: zvuk uprostred filmu zmĺkol a záznam nepovedal prečo.
                         hlas_text(
                             &self.volby,
-                            &format!("HLS: zvukové vydanie skončilo chybou: {}", dovod_bez_adries(&e)),
+                            &format!("HLS: zvukové vydanie – chyba segmentu: {}", dovod_bez_adries(&e)),
                         );
+                        // A Fable 206: film – chybný segment sa vynechá a zvuk pokračuje ďalším
+                        if self.obnov_zvuk_filmu() {
+                            continue;
+                        }
                         self.spoj_skonceny[1] = true;
                         self.zvuk_variantu_namiesto_vydania("skončilo chybou");
                     }
@@ -2846,6 +2909,55 @@ impl KontajnerHls {
         }
         self.spoj_caka = true;
         Ok(None)
+    }
+
+    /// **A Fable 206 – film: zvukové vydanie po chybe segmentu pokračuje ďalším segmentom.** \[F\] Jediný segment
+    /// zvuku, ktorý server nedal (404, chyba po opakovaniach klienta) alebo ktorého údaje čítačka odmietla, ukončil
+    /// zvuk do konca filmu – variant filmu IPTV vlastný zvuk nemá (H108 má náhradu len pre zvuk vo variante) a
+    /// pomohol až posun. Pri filme bez servera ([`VolbyHls::film`]) sa teraz otvorí nová čítačka vydania od
+    /// prvého segmentu, ktorý sa ešte nezačal sťahovať (segment, ktorého požiadavka zlyhala, sa vynechá); keď sa
+    /// neotvorí ani ten, skúsi sa ďalší. Najviac [`NAJVIAC_OBNOV_ZVUKU`] obnov za film – potom ako doteraz. Časy
+    /// paketov sú z kontajnera (fMP4 `tfdt`, MPEG-TS) alebo zo značky ID3 baleného zvuku, takže zvuk sedí s obrazom
+    /// aj po diere; balený zvuk bez značky (čítačka počíta od nuly) sa neobnovuje. Prvý paket po obnove nesie
+    /// `prerusenie`. `true` = zvuk pokračuje.
+    fn obnov_zvuk_filmu(&mut self) -> bool {
+        if self.volby.film.is_none() || crate::vlakno::zastavene() {
+            return false;
+        }
+        let Some(Zvuk::Priamo(z)) = self.zvuk.as_mut() else { return false };
+        if !z.zoznam.koniec || (baleny_zvuk(&z.k.format()) && z.id3_posun.is_none()) {
+            return false;
+        }
+        let mut dalsi = z.p.nestiahnuty.take().map_or(z.p.dalsi, |c| c.saturating_add(1));
+        while self.obnov_zvuku < NAJVIAC_OBNOV_ZVUKU {
+            // za posledným segmentom už nie je čím pokračovať
+            let Some(i) = z.zoznam.segmenty.iter().position(|s| s.cislo == dalsi) else { return false };
+            self.obnov_zvuku += 1;
+            match z.prestav(i) {
+                Ok(()) => {
+                    self.zvuk_po_obnove = true;
+                    hlas_text(
+                        &self.volby,
+                        &format!(
+                            "HLS: zvukové vydanie pokračuje od segmentu {} zo {} (obnova {} zo {})",
+                            i + 1,
+                            z.zoznam.segmenty.len(),
+                            self.obnov_zvuku,
+                            NAJVIAC_OBNOV_ZVUKU
+                        ),
+                    );
+                    return true;
+                }
+                Err(e) => {
+                    hlas_text(
+                        &self.volby,
+                        &format!("HLS: zvukové vydanie – chyba segmentu: {}", dovod_bez_adries(&e)),
+                    );
+                    dalsi = dalsi.saturating_add(1);
+                }
+            }
+        }
+        false
     }
 
     /// **H108 nález 2:** samostatné vydanie skončilo chybou alebo sa neposunulo – zvuk vo variante, ktorý sa pri ňom
@@ -3309,6 +3421,39 @@ mod skusky {
         assert!(Podavac::segment(&z, 10).is_none());
     }
 
+    /// A Fable 206: hlavička boxu ISO BMFF na začiatku segmentu fMP4 – skutočné boxy áno; stránka chyby, JSON, text,
+    /// paket MPEG-TS, nuly a krátky začiatok nie.
+    #[test]
+    fn fable_zacina_boxom() {
+        for (h, je) in [
+            (&b"\0\0\0\x18stypmsdh"[..], true),
+            (b"\0\0\x02\x9cmoof\0\0\0\x10", true),
+            (b"\0\0\0\x1cftypiso6", true),
+            (b"\0\0\0\x2csidx\0\0\0\0", true),
+            // 64-bitová veľkosť (1) a box `free`, `uuid`, `emsg`, `prft`
+            (b"\0\0\0\x01mdat\0\0\0\0", true),
+            (b"\0\0\0\x08free", true),
+            (b"\0\0\0\x30uuid\xa5\xd4", true),
+            (b"\0\0\0\x58emsg\x01", true),
+            (b"\0\0\0\x20prft\x01", true),
+            (b"<html><body>", false),
+            (b"<!DOCTYPE html>", false),
+            (b"{\"error\":\"x\"}", false),
+            (b"404 Not Found", false),
+            (b"Max connections reached", false),
+            (b"#EXTM3U\n#EXT-X", false),
+            (b"\x47\x40\x11\x10\0\x42\xf0\x25", false),
+            (b"ID3\x04\0\0\0\0\0\x3f", false),
+            (b"\xff\xf1\x4c\x80\x19\x1f\xfc\x21", false),
+            (&[0u8; 16], false),
+            (b"\0\0\0\x07styp", false),
+            (b"\0\0\0\x18sty", false),
+            (b"", false),
+        ] {
+            assert_eq!(zacina_boxom(h), je, "{h:02x?}");
+        }
+    }
+
     #[test]
     fn otazka_sa_doplni_len_adrese_bez_otazky() {
         assert_eq!(s_otazkou(Some("sig=1"), "https://a/b.m4s"), "https://a/b.m4s?sig=1");
@@ -3667,7 +3812,7 @@ mod skusky_h129 {
             p.kus_od = 0;
             i += n;
             if p.hlava.is_some() {
-                p.hlava_segmentu(n == 0);
+                p.hlava_segmentu(n == 0).unwrap();
             }
             von.extend_from_slice(&p.kus[p.kus_od..]);
             p.kus.clear();

@@ -799,6 +799,163 @@ fn fable_he_aac_vo_fmp4_sa_dekoduje() {
     }
 }
 
+/// **A Fable 206 – film: zvukové vydanie po chybe segmentu pokračuje ďalším.** \[F\] Jeden segment zvuku, ktorý server
+/// nemá (404), ukončil zvuk do konca filmu (variant filmu IPTV vlastný zvuk nemá) a záznam nepovedal prečo. Teraz
+/// prehrávač filmu bez servera ([`VolbyHls::film`]) chybný segment vynechá a pokračuje ďalším – zvuk chýba len
+/// v ňom; dôvod aj pokračovanie sú v zázname. Bez hraníc filmu (živé stanice, plán servera) ostáva správanie ako
+/// doteraz (H108: zvuk vo variante alebo len obraz).
+#[test]
+fn fable_zvuk_filmu_pokracuje_po_chybnom_segmente() {
+    use Tvar::*;
+    for (obraz_fmp4, tvar, pripona, v_segmente) in [
+        (true, Fmp4Aac, "m4s", 48),
+        (true, Fmp4Eac3, "m4s", 32),
+        (false, TsAacPoSiestich, "ts", 48),
+        (false, BalenyAac, "aac", 48),
+        (false, BalenyEac3, "ec3", 32),
+    ] {
+        let bez = |segmenty: &[usize]| {
+            let mut s = Arc::into_inner(film(obraz_fmp4, tvar)).unwrap();
+            for k in segmenty {
+                s.subory.remove(&format!("{ZAKLAD}cs/s{k}.{pripona}")).expect("segment");
+            }
+            Arc::new(s)
+        };
+        // segment 1 z troch chýba: film – zvuk zo segmentov 0 a 2
+        let s = bez(&[1]);
+        let (stopy, n, riadky, volba) = prehraj_s(s.clone(), &format!("{ZAKLAD}7.m3u8"), true);
+        assert_eq!(stopy.iter().filter(|t| t.druh == DruhStopy::Zvuk).count(), 1, "{tvar:?}");
+        // (čítačka MPEG-TS posledný paket segmentu odovzdá až so začiatkom ďalšieho)
+        assert!((2 * v_segmente - 1..=2 * v_segmente).contains(&n), "{tvar:?}: {n} paketov, {riadky:?}");
+        assert_eq!(volba.neotvorene(), None, "{tvar:?}");
+        let chyba = "HLS: zvukové vydanie – chyba segmentu: vstup a výstup: sieť: server odpovedal 404 (…";
+        assert_eq!(
+            riadky[riadky.len() - 2..],
+            [chyba, "HLS: zvukové vydanie pokračuje od segmentu 3 zo 3 (obnova 1 zo 6)"],
+            "{tvar:?}"
+        );
+        // časy: zvuk po diere sedí na osi obrazu – segment 2 začína o 2 segmenty (2 × 1,024 s; MPEG-TS 2 × 1 s) za
+        // prvým paketom, v segmente 1 zvuk nie je; prvý paket po diere nesie `prerusenie`
+        let volby = VolbyHls { film: Some(hranice()), zivy_bez_konca: false, ..VolbyHls::default() };
+        let mut k = hls::otvor(bez(&[1]), &format!("{ZAKLAD}7.m3u8"), volby).unwrap();
+        let st = k.stopy().to_vec();
+        let zvuk = st.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+        let mut casy = Vec::new();
+        while let Some(p) = k.dalsi_paket().unwrap() {
+            if p.stopa == zvuk {
+                let t = orchidea_media::cas::na_ns(p.pts.unwrap(), st[zvuk].zakladna).unwrap();
+                casy.push((t / 1_000_000, p.prerusenie));
+            }
+        }
+        let od = casy[0].0;
+        let segment = if pripona == "ts" { 1000 } else { 1024 };
+        // (hranice segmentov zvuku MPEG-TS nesedia na rámec – rezerva 150 ms)
+        let po_diere: Vec<_> = casy.iter().filter(|c| c.0 - od >= 2 * segment - 150).collect();
+        assert_eq!(po_diere.len(), v_segmente, "{tvar:?}: {casy:?}");
+        assert!(po_diere[0].1 && po_diere[1..].iter().all(|c| !c.1), "{tvar:?}: prerusenie len na prvom");
+        assert!(
+            casy.iter().all(|c| c.0 - od < segment + 150 || c.0 - od >= 2 * segment - 150),
+            "{tvar:?}: v chýbajúcom segmente zvuk nie je: {casy:?}"
+        );
+        assert!(casy.windows(2).all(|w| w[0].0 <= w[1].0), "{tvar:?}: časy rastú");
+        // segment 2 sa žiadal raz, chýbajúci segment 1 tiež len raz; anglické vydanie sa nesťahovalo
+        let z = s.poziadavky.lock().unwrap().clone();
+        for k in [1, 2] {
+            let a = format!("{ZAKLAD}cs/s{k}.{pripona}");
+            assert_eq!(z.iter().filter(|x| **x == a).count(), 1, "{tvar:?}: segment {k}: {z:?}");
+        }
+        assert!(!z.iter().any(|a| a.contains("/en/")), "{tvar:?}");
+        // bez hraníc filmu (živé stanice, plán servera): ako doteraz – zvuk po chybe končí
+        let (_, n, riadky, _) = prehraj_s(bez(&[1]), &format!("{ZAKLAD}7.m3u8"), false);
+        assert!((v_segmente - 1..=v_segmente).contains(&n), "{tvar:?}: {n} paketov, {riadky:?}");
+        assert_eq!(
+            riadky[riadky.len() - 2..],
+            [chyba, "HLS: zvukové vydanie skončilo chybou – len obraz"],
+            "{tvar:?}"
+        );
+        // chýbajú segmenty 1 aj 2: po segmente 1 sa neotvorí ani segment 2 a ďalší už nie je – zvuk končí
+        let (_, n, riadky, _) = prehraj_s(bez(&[1, 2]), &format!("{ZAKLAD}7.m3u8"), true);
+        assert!((v_segmente - 1..=v_segmente).contains(&n), "{tvar:?}: {n} paketov, {riadky:?}");
+        assert_eq!(
+            riadky[riadky.len() - 3..],
+            [chyba, chyba, "HLS: zvukové vydanie skončilo chybou – len obraz"],
+            "{tvar:?}"
+        );
+        for r in &riadky {
+            assert!(!r.contains("iptv.test") && !r.contains("heslo") && !r.contains("http"), "{r}");
+        }
+    }
+}
+
+/// **A Fable 206 – stránka chyby namiesto segmentu fMP4 (stav 200):** \[F\] čítačka fMP4 vzala začiatok HTML ako
+/// veľkosť boxu (≈ 1 GB), všetky ďalšie segmenty „preskočila“ a zvuk **potichu skončil** – 48 paketov zo 144, žiadny
+/// riadok v zázname; pri chybnom prvom segmente sa vydanie „otvorilo“ a nedalo ani jeden paket. Teraz segment fMP4,
+/// ktorý nezačína boxom, do čítačky nejde: uprostred filmu sa vynechá a zvuk pokračuje ďalším, pri otvorení sa vydanie
+/// neotvorí (s dôvodom) a hrá záložné; obraz skončí chybou so zrozumiteľným dôvodom. MPEG-TS a balený zvuk také telo
+/// preskočia samy (ako doteraz).
+#[test]
+fn fable_segment_fmp4_so_strankou_chyby() {
+    let stranka = b"<html><body>404 Not Found</body></html>".repeat(40);
+    let dovod =
+        "poškodené dáta: HLS: segment fMP4 nezačína boxom (druh=html zaciatok=3c68746d6c3e3c62 bajtov≥1560)";
+    let so_strankou = |tvar: Tvar, co: &str| {
+        let mut s =
+            Arc::into_inner(film(tvar != Tvar::TsAacPoSiestich && tvar != Tvar::BalenyAac, tvar)).unwrap();
+        assert!(s.subory.insert(format!("{ZAKLAD}{co}"), stranka.clone()).is_some(), "{co}");
+        Arc::new(s)
+    };
+    for tvar in [Tvar::Fmp4Aac, Tvar::Fmp4HeAac, Tvar::Fmp4Eac3] {
+        let v_segmente = if tvar == Tvar::Fmp4Aac {
+            48
+        } else if tvar == Tvar::Fmp4HeAac {
+            24
+        } else {
+            32
+        };
+        // uprostred filmu: segment 1 je stránka chyby – zvuk zo segmentov 0 a 2
+        let (_, n, riadky, volba) =
+            prehraj_s(so_strankou(tvar, "cs/s1.m4s"), &format!("{ZAKLAD}7.m3u8"), true);
+        assert_eq!(n, 2 * v_segmente, "{tvar:?}: {riadky:?}");
+        assert_eq!(
+            riadky[riadky.len() - 2..],
+            [
+                format!("HLS: zvukové vydanie – chyba segmentu: {dovod}"),
+                "HLS: zvukové vydanie pokračuje od segmentu 3 zo 3 (obnova 1 zo 6)".to_string()
+            ],
+            "{tvar:?}"
+        );
+        assert_eq!(volba.neotvorene(), None);
+        // pri otvorení: prvý segment českého vydania je stránka chyby – vydanie sa neotvorí, hrá anglické celé
+        let s = so_strankou(tvar, "cs/s0.m4s");
+        let (stopy, n, riadky, volba) = prehraj_s(s, &format!("{ZAKLAD}7.m3u8"), true);
+        assert_eq!(n, 3 * v_segmente, "{tvar:?}: {riadky:?}");
+        assert_eq!(stopy.iter().find(|t| t.druh == DruhStopy::Zvuk).unwrap().jazyk.as_deref(), Some("en"));
+        assert_eq!(volba.neotvorene(), Some((dovod.to_string(), "fmp4")), "{tvar:?}");
+        assert!(
+            riadky.contains(&format!("HLS: zvukové vydanie 1/2 sa neotvorilo (segmenty fmp4): {dovod}")),
+            "{tvar:?}: {riadky:?}"
+        );
+    }
+    // obraz fMP4: chyba so zrozumiteľným dôvodom (predtým obraz potichu skončil a zvuk hral do konca sám)
+    let volby = VolbyHls { film: Some(hranice()), zivy_bez_konca: false, ..VolbyHls::default() };
+    let mut k =
+        hls::otvor(so_strankou(Tvar::Fmp4Aac, "obraz/o1.m4s"), &format!("{ZAKLAD}7.m3u8"), volby).unwrap();
+    let e = loop {
+        match k.dalsi_paket() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("obraz skončil bez chyby"),
+            Err(e) => break e.to_string(),
+        }
+    };
+    assert_eq!(e, dovod);
+    // MPEG-TS a balený zvuk: čítačka stránku preskočí sama – zvuk zo segmentov 0 a 2 bez chyby
+    for (tvar, co) in [(Tvar::TsAacPoSiestich, "cs/s1.ts"), (Tvar::BalenyAac, "cs/s1.aac")] {
+        let (_, n, riadky, _) = prehraj_s(so_strankou(tvar, co), &format!("{ZAKLAD}7.m3u8"), true);
+        assert_eq!(n, 96, "{tvar:?}: {riadky:?}");
+        assert!(!riadky.iter().any(|r| r.contains("chyba segmentu")), "{tvar:?}: {riadky:?}");
+    }
+}
+
 // ------------------------------------------------------------------ H446, A Fable 206 (25. 12. 2026)
 
 /// **H446, A Fable 206 – server odpovedá 206 Partial Content aj na `GET` bez poľa `Range`** (X96 25. 12., obraz
