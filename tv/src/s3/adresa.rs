@@ -53,6 +53,7 @@ const POLE: Pole = Pole {
     klavesnica: DruhKlavesnice::Adresa,
     skryte: false,
     povinne: true,
+    udaje: true,
     potvrdit: "s3.adresa.hotovo",
     spat: "s3.spat_zrusit",
 };

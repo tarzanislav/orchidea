@@ -8865,7 +8865,24 @@ fn beh(
                                     let _ = odosli.send(x);
                                 }
                             }
-                            Err(e) => println!("TV USB kľúč: {e}"),
+                            Err(e) => {
+                                // H455 (posudok Fable 25. 12.): bez filmu oznam namiesto ticha
+                                println!("TV USB kľúč: {e} – oznam (H455)");
+                                let mut ine = Vec::new();
+                                if dlazdica_s2::relacia_oznamu_druhu(
+                                    &mut o,
+                                    st,
+                                    vstup,
+                                    &v,
+                                    &mut ine,
+                                    orchidea_tv::oznam::DruhOznamu::UsbBezFilmu,
+                                ) {
+                                    return Ok(());
+                                }
+                                for x in ine {
+                                    let _ = odosli.send(x);
+                                }
+                            }
                         }
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                         // H236: návrat z filmu – zameranie na dlaždicu S3

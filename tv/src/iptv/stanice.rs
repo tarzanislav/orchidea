@@ -262,6 +262,7 @@ const POLE_HLADANIA: Pole = Pole {
     klavesnica: DruhKlavesnice::Text,
     skryte: false,
     povinne: true,
+    udaje: false,
     potvrdit: "iptv.stanice.hladat",
     spat: "s3.spat_zrusit",
 };

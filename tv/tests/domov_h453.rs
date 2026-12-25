@@ -161,6 +161,51 @@ fn h453_pocasie_bez_obce() {
     assert!(texty_obrazu(&d).iter().any(|(c, _)| c.starts_with("Skúšobná Lehota")), "riadok s obcou");
 }
 
+/// **H455 (posudok Fable 25. 12.):** Počasie bez obce v oboch rozloženiach Domova – Mozaika aj Riadky: v bloku
+/// Počasie žiadna ikona, žiadna obec ani výzva bez zamerania (nadpis ostáva). Ukážkové údaje navrh_domova majú obec
+/// „Bratislava“ len ako zadanú obec – skúška ju prepíše na `Bez`.
+#[test]
+fn h455_pocasie_bez_obce_oba_rozlozenia() {
+    let v = vzhlad(Jazyk::Sk);
+    let vyzva = texty::text(Jazyk::Sk, "pocasie.nastavit");
+    let mut rozlozenia = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        let st = stupnica(vp);
+        let mut u = ukazka::udaje(Jazyk::Sk, true, 1.0);
+        u.pocasie = PocasieDomova::Bez;
+        let mut d = Domov::so_stupnicou(u, st);
+        // po radoch je na začiatku zameraná hlavička (Počasie) – vtedy výzva patrí; zameranie preč
+        if d.zamerany() == PrvokDomova::Pocasie {
+            d.udalost(Udalost::Kluc(Kluc::Dole));
+        }
+        assert_ne!(d.zamerany(), PrvokDomova::Pocasie, "{}", vp.text());
+        let Some(pocasie) = d.prvky().iter().find(|(p, _)| *p == PrvokDomova::Pocasie).map(|x| x.1) else {
+            continue;
+        };
+        merat_kontrast(true);
+        let mut k = kreslenie::domov(&d, &v, 1.0);
+        merat_kontrast(false);
+        let v_bloku = |m: &orchidea_vzhlad::kreslic::Meranie| {
+            m.x >= pocasie.x && m.x < pocasie.x + pocasie.w && m.y >= pocasie.y && m.y < pocasie.y + pocasie.h
+        };
+        let merania: Vec<_> = k.merania.take().expect("meranie").into_iter().filter(v_bloku).collect();
+        let meno = format!("{} {:?} zameraný {:?}", vp.text(), Usporiadanie::pre(&st), d.zamerany());
+        assert!(!merania.iter().any(|m| m.ikona), "{meno}: ikona v bloku Počasie bez obce");
+        assert!(
+            !merania.iter().any(|m| m.co.starts_with(&vyzva[..10])),
+            "{meno}: výzva bez zamerania {merania:?}"
+        );
+        assert!(!merania.iter().any(|m| m.co.contains("Bratislava")), "{meno}: obec");
+        assert!(
+            merania.iter().any(|m| m.co == texty::text(Jazyk::Sk, "pocasie.nadpis")),
+            "{meno}: nadpis ostáva"
+        );
+        rozlozenia.push(Usporiadanie::pre(&st));
+    }
+    assert!(rozlozenia.contains(&Usporiadanie::Mozaika), "Mozaika skúšaná: {rozlozenia:?}");
+    assert!(rozlozenia.contains(&Usporiadanie::Riadky), "Riadky skúšané: {rozlozenia:?}");
+}
+
 /// Stav krabičky: OK = „Skontrolovať teraz“ (žiadosť raz – počas kontroly OK nič), Späť a Domov zavrú; výsledok
 /// sa ukáže jednou vetou v paneli Aktualizácie (rovnaký výsledok sa neprekreslí); každé slovo má vetu vo všetkých
 /// jazykoch; tlačidlo leží v paneli Aktualizácie pri každej veľkosti písma.

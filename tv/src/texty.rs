@@ -1118,9 +1118,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("fotky_tel.odmietnute", "nepřijaté: {n}", "neprijaté: {n}", "not accepted: {n}"),
     (
         "fotky_tel.bez_karty",
-        "Album na kartě se nedá otevřít pro zápis. Je karta v krabičce a má 2. oddíl? OK – zkusit znovu.",
-        "Album na karte sa nedá otvoriť na zápis. Je karta v krabičke a má 2. oddiel? OK – skúsiť znova.",
-        "The Album on the card cannot be opened for writing. Is the card in the box with a 2nd partition? OK – try again.",
+        // H455 (posudok Fable 25. 12.): bez „2. oddielu“ – technický pojem
+        "Na kartě není místo na fotky. Je karta v krabičce? OK – zkusit znovu.",
+        "Na karte nie je miesto na fotky. Je karta v krabičke? OK – skúsiť znova.",
+        "There is no room for photos on the card. Is the card in the box? OK – try again.",
     ),
     ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
     (
@@ -1904,13 +1905,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "stav.kontrola.pripravena",
         "Nová verze je připravená – nainstaluje se, až se nebude nic sledovat.",
-        "Nová verzia je pripravená – nainštaluje sa, keď sa nebude pozerať.",
+        "Nová verzia je pripravená – nainštaluje sa, keď sa nebude nič pozerať.",
         "A new version is ready – it installs when nobody is watching.",
     ),
     (
         "stav.kontrola.caka_na_okno",
         "Je nová verze – stáhne se, až se nebude nic sledovat.",
-        "Je nová verzia – stiahne sa, keď sa nebude pozerať.",
+        "Je nová verzia – stiahne sa, keď sa nebude nič pozerať.",
         "A new version is available – it downloads when nobody is watching.",
     ),
     (
@@ -1951,9 +1952,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "stav.kontrola.ine",
-        "Kontrola skončila – podrobnosti jsou v deníku.",
-        "Kontrola skončila – podrobnosti sú v denníku.",
-        "The check finished – details are in the log.",
+        // H455 (posudok Fable 25. 12.): bez „denníka“ – rodina ho nevidí
+        "Kontrola skončila. Zkuste to později.",
+        "Kontrola skončila. Skúste to neskôr.",
+        "The check finished. Try again later.",
     ),
     ("stav.aktualizacia.skuska", "{v} (na zkoušku)", "{v} (na skúške)", "{v} (on trial)"),
     ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
@@ -1974,16 +1976,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
          Writer – after the box restarts, the tile will open it.",
     ),
     // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú, nie sú tiché – krátky oznam
-    ("oznam.lyra.nadpis", "LÝRA – připravujeme", "LÝRA – pripravujeme", "LÝRA – coming soon"),
-    (
-        "oznam.lyra.text",
-        "Přehrávač LÝRA se dokončuje. Zatím pouštějte filmy a seriály přes Server médií, televizi přes Živou TV \
-         a soubory z USB přes Zdroje.",
-        "Prehrávač LÝRA sa dokončuje. Zatiaľ púšťajte filmy a seriály cez Server médií, televíziu cez Živú TV \
-         a súbory z USB cez Zdroje.",
-        "The LÝRA player is being finished. For now, play films and series through Media server, television \
-         through Live TV and files from USB through Sources.",
-    ),
     ("oznam.vsetky.nadpis", "Všechny aplikace", "Všetky aplikácie", "All apps"),
     (
         "oznam.vsetky.text",
@@ -1997,6 +1989,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Moduly – další aplikace pro krabičku – půjde přidat v některé z dalších verzí systému.",
         "Moduly – ďalšie aplikácie pre krabičku – sa budú dať pridať v niektorej z ďalších verzií systému.",
         "Modules – more apps for the box – can be added in a future version of the system.",
+    ),
+    // H455 (posudok Fable 25. 12.): Zdroje → USB bez filmu – oznam namiesto ticha
+    ("oznam.usb.nadpis", "Filmy z USB", "Filmy z USB", "Films from USB"),
+    (
+        "oznam.usb.text",
+        "Na USB zařízení nejsou filmy. Připojte USB klíč nebo disk s filmy (i ve složce Filmy) a zkuste to znovu.",
+        "Na USB zariadení nie sú filmy. Pripojte USB kľúč alebo disk s filmami (aj v priečinku Filmy) a skúste znova.",
+        "There are no films on the USB device. Connect a USB stick or disk with films (also in the Filmy folder) \
+         and try again.",
     ),
     ("oznam.ok", "OK", "OK", "OK"),
 ];

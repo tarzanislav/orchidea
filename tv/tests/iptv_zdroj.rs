@@ -216,7 +216,8 @@ fn klavesnica_textu_velke_pismena_znaky_a_medzera() {
 }
 
 /// **H437:** číslice ovládača ako na telefóne – 2 2 = „b“, 2 2 2 2 = „á“ (slovenské rozloženie), 0 = medzera;
-/// v poli adresy číslica najprv (2 = „2“, 2 2 = „a“).
+/// v poli adresy číslica najprv (2 = „2“, 2 2 = „a“). **H455 (posudok Fable 25. 12.):** v poli mena a hesla tiež
+/// číslica najprv; T9 písmená prvé ostávajú v názve zdroja (voľný text).
 #[test]
 fn h437_cislice_ako_na_telefone() {
     orchidea_tv::klavesnica::nastav_povolene(
@@ -233,12 +234,31 @@ fn h437_cislice_ako_na_telefone() {
     k(&mut o, Kluc::Zmaz);
     zadaj(&mut o, "http://s");
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Meno));
+    // H455: meno – číslica najprv (1 2 3 = „123“), 2 2 = „a“
+    for d in [1, 2, 3] {
+        k(&mut o, Kluc::Cislica(d));
+    }
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "123");
+    k(&mut o, Kluc::Cislica(2));
+    k(&mut o, Kluc::Cislica(2));
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "123a");
+    // po číslici je zameraný kláves potvrdenia – OK potvrdí
+    assert_eq!(o.zadanie().unwrap().zameranie(), (4, 4));
+    k(&mut o, Kluc::Ok);
+    // heslo (skryté) – číslica najprv
+    assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Heslo));
+    assert!(o.zadanie().unwrap().pole().skryte);
+    for d in [4, 5] {
+        k(&mut o, Kluc::Cislica(d));
+    }
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "•5");
+    k(&mut o, Kluc::Ok);
+    // názov (voľný text) – T9 písmená prvé
+    assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Nazov));
     for d in [2, 2, 0, 2, 2, 2, 2] {
         k(&mut o, Kluc::Cislica(d));
     }
     assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "b á");
-    // po číslici je zameraný kláves potvrdenia – OK potvrdí
-    assert_eq!(o.zadanie().unwrap().zameranie(), (4, 4));
     orchidea_tv::klavesnica::zabudni();
 }
 

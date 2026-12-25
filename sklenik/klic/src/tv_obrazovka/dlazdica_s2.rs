@@ -89,6 +89,7 @@ pub(super) fn relacia_oznamu_druhu(
 ) -> bool {
     o.meno = match druh {
         DruhOznamu::S2NieJeNaKarte => "Oznam S2",
+        DruhOznamu::UsbBezFilmu => "Oznam USB",
         _ => "Oznam dlaždice",
     };
     let mut z = Oznam::novy(st, druh);
