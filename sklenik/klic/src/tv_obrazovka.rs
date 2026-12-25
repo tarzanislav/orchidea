@@ -136,6 +136,8 @@ use std::time::Duration;
 mod dlazdica_s2;
 // H318: otázka správcu systému (klon karty) – panel s tlačidlami, odpoveď KLÍČU
 mod otazka;
+// H429: prenos fotiek, hudby a videí z telefónu alebo PC (server v domácej sieti len kým je okno otvorené)
+mod prenos;
 mod stav_krabicky;
 
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
@@ -191,6 +193,8 @@ enum SpravaApi {
     Server(crate::api_tokeny::UdalostServera),
     /// výsledok overenia a uloženia zadaného ovládačom (číslo úlohy – po Späť sa starý výsledok zahodí)
     Ulozene(u64, Result<Vec<crate::api_tokeny::VysledokPola>, Vec<crate::api_tokeny::VysledokPola>>),
+    /// **H429:** udalosť servera prenosu z telefónu alebo PC (len čísla)
+    Prenos(crate::prenos_z_telefonu::UdalostPrenosu),
 }
 
 /// A8 (4. 12. 2026): stav obrazu v riadku `OBRAZ <slovo>` medzi správcom systému a Domovom.
@@ -5651,6 +5655,8 @@ enum KoniecNastaveni {
     ServerMedii,
     /// H68: API tokeny – zadanie z telefónu alebo PC (potom späť do Nastavení)
     ApiSparovanie,
+    /// **H429:** prenos fotiek, hudby a videí z telefónu alebo PC (potom späť do Nastavení)
+    Prenos,
     /// H68: API token ovládačom (potom späť do Nastavení)
     ApiZadaj(orchidea_tv::api_tokeny::DruhApi),
 }
@@ -5945,6 +5951,8 @@ fn relacia_nastaveni(
             PrikazSystemu::ServerMedii => return KoniecNastaveni::ServerMedii,
             // H68: API tokeny
             PrikazSystemu::ApiSparovanie => return KoniecNastaveni::ApiSparovanie,
+            // H429: okno prenosu z telefónu alebo PC
+            PrikazSystemu::AlbumZTelefonu => return KoniecNastaveni::Prenos,
             PrikazSystemu::ApiZadaj(d) => return KoniecNastaveni::ApiZadaj(d),
             PrikazSystemu::ApiOdober(d) => {
                 use orchidea_tv::api_tokeny::DruhApi;
@@ -8964,6 +8972,12 @@ fn beh(
                                         pocasie = PocasieDomova::Caka(m.obec.clone());
                                         let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Miesto(m)));
                                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                                    }
+                                }
+                                // H429: prenos z telefónu alebo PC; potom späť do Nastavení
+                                KoniecNastaveni::Prenos => {
+                                    if prenos::relacia_prenosu(&mut o, st, vstup, odosli, &v, &mut ine) {
+                                        return Ok(());
                                     }
                                 }
                                 KoniecNastaveni::ApiZadaj(druh) => {

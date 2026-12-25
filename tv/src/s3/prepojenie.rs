@@ -348,7 +348,7 @@ fn zalom_adresu(k: &Kreslic, adresa: &str, w: f32, rez: orchidea_vzhlad::miery::
 }
 
 /// Kód QR na bielom štvorci s tichou zónou; modul je celé číslo obrazových bodov (ostré hrany aj v 4K).
-fn kresli_qr(k: &mut Kreslic, q: &KodQr, o: Obdlznik, mierka: f32) {
+pub(crate) fn kresli_qr(k: &mut Kreslic, q: &KodQr, o: Obdlznik, mierka: f32) {
     let n = q.strana + 2 * TICHA_ZONA;
     let modul_px = ((o.w * mierka) / n as f32).floor().max(1.0);
     let modul = modul_px / mierka;
