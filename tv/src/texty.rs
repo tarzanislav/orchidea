@@ -587,6 +587,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
     ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
+    // H441: pamäť polohy IPTV – okno pokračovania v detaile filmu a dielu
+    ("iptv.detail.pokracovat_od", "Pokračovat od {cas}", "Pokračovať od {cas}", "Resume from {cas}"),
+    ("iptv.detail.od_zaciatku", "Od začátku", "Od začiatku", "From the beginning"),
+    ("iptv.detail.zastavene", "Zastaveno na {cas}", "Zastavené na {cas}", "Stopped at {cas}"),
+    (
+        "iptv.detail.zastavene_z",
+        "Zastaveno na {cas} z {dlzka}",
+        "Zastavené na {cas} z {dlzka}",
+        "Stopped at {cas} of {dlzka}",
+    ),
     ("doplnky.nadpis", "Doplňky", "Doplnky", "Add-ons"),
     (
         "doplnky.navod",
@@ -878,6 +888,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.iptv_kvalita.uhd", "4K, pokud je k dispozici", "4K, ak je k dispozícii", "4K, if available"),
     ("nastavenia.iptv_kvalita.fhd_kratko", "Full HD", "Full HD", "Full HD"),
     ("nastavenia.iptv_kvalita.uhd_kratko", "4K", "4K", "4K"),
+    // H441: „Pamätať polohu IPTV“ (vlastník 25. 12. 4:12) – predvolene zapnuté; tretia položka je úkon
+    ("nastavenia.iptv_poloha", "Pamatovat polohu IPTV", "Pamätať polohu IPTV", "Remember IPTV position"),
+    ("nastavenia.iptv_poloha.zapnute", "Zapnuto (výchozí)", "Zapnuté (predvolené)", "On (default)"),
+    (
+        "nastavenia.iptv_poloha.vymazat",
+        "Vymazat zapamatované polohy",
+        "Vymazať zapamätané polohy",
+        "Clear remembered positions",
+    ),
     // H422: Základné a Rozšírené nastavenia – posledný riadok Základných a nadpis Rozšírených, skupina Filmy
     // a televízia, voľby riadka „Vždy AC-3 do TV“ v Rozšírených
     ("nastavenia.rozsirene", "Rozšířená nastavení", "Rozšírené nastavenia", "Advanced settings"),

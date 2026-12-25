@@ -101,6 +101,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vypnut_krabicku: false,
         // H409: kvalita filmov IPTV (karta je) – pri plných údajoch predvolené Full HD
         iptv_kvalita_4k: plne.then_some(false),
+        // H441: pamätať polohu IPTV – v skúške H441 (`iptv_h441.rs`)
+        iptv_pamatat_polohu: None,
         // H420: rozloženie klávesnice – predvolené podľa jazyka
         klavesnica: Vec::new(),
     }

@@ -13,8 +13,8 @@ pub mod ziva;
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
 pub use cislo::{CisloStanice, LOGO_PANELA, PanelStanice, RozpisaneCislo, rez_relacie};
 pub use detail::{
-    DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, UdajeDetailuVod, UdalostDetailuVod,
-    ZonaDetailuVod,
+    DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, StavPozeraniaVod, UdajeDetailuVod,
+    UdalostDetailuVod, ZonaDetailuVod, text_casu,
 };
 pub use sprava::{
     OdozvaSpravyZdrojov, OknoSpravyZdrojov, PrikazSpravyZdrojov, SpravaZdrojov, UdalostSpravyZdrojov,
