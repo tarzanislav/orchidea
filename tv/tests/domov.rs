@@ -19,12 +19,12 @@ mod obrazky;
 mod ukazka;
 
 use orchidea_tv::Kluc;
-use orchidea_tv::domov::{Usporiadanie, panely};
+use orchidea_tv::domov::Usporiadanie;
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::pocasie::OknoPocasia;
 use orchidea_tv::texty::Jazyk;
-use orchidea_tv::{Domov, PrvokDomova};
+use orchidea_tv::{Domov, PrvokDomova, Udalost};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{
@@ -169,7 +169,7 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
                     "{meno}: „{}“ menší ako popis",
                     m.co
                 );
-                for p in panely(d.stupnica()).into_iter().filter(|_| mozaika) {
+                for p in d.panely().into_iter().filter(|_| mozaika) {
                     if prekryva(r, &p) {
                         let o = 12.0;
                         assert!(
@@ -921,12 +921,12 @@ fn vlastna_dlazdica_meno_a_ikona() {
     }
 }
 
-/// Rad Zdroje na Mozaike (vlastník 6. 12. na 02: rámik zameranej „Domáca sieť“ prekryl ikonu „Stiahnuté“): pri
-/// zameraní každého zdroja sa rámik nedotkne susednej ikony ani jej popisu – vo všetkých jazykoch, pri mierke
-/// 1,0–1,2 (väčšia už ide po radoch).
+/// Rad Zdroje na Mozaike (vlastník 6. 12. na 02: rámik zameranej „Domáca sieť“ prekryl ikonu „Stiahnuté“) – **H410:**
+/// zdroje sú v podmenu (ikona Zdroje v Aplikáciách): pri zameraní každého pripojeného zdroja sa rámik nedotkne
+/// susednej ikony ani jej popisu – vo všetkých jazykoch, pri každej veľkosti písma (Mozaika aj po radoch).
 #[test]
 fn ramik_zdroja_nezasahuje_do_suseda() {
-    use orchidea_tv::domov::polozka_zdroja;
+    use orchidea_tv::domov::podmenu_zdrojov_rozlozenie;
     use orchidea_tv::udalosti::DruhZdroja;
     let rozmery: &[(u8, u8, VelkostPisma)] = if PLNE {
         &[
@@ -934,27 +934,25 @@ fn ramik_zdroja_nezasahuje_do_suseda() {
             (100, 57, VelkostPisma::Bezne),
             (88, 50, VelkostPisma::Bezne),
             (70, 39, VelkostPisma::Mensie),
+            (95, 54, VelkostPisma::Najvacsie),
         ]
     } else {
-        &[(88, 50, VelkostPisma::Bezne)]
+        &[(88, 50, VelkostPisma::Bezne), (95, 54, VelkostPisma::Najvacsie)]
     };
     for &(sw, sh, vp) in rozmery {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
-        if Usporiadanie::pre(&st) != Usporiadanie::Mozaika {
-            continue;
-        }
         for j in jazyky() {
             let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
-            for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
-                let mut d = Domov::so_stupnicou(ukazka::udaje(j, false, 1.0), st);
-                if d.zamer(PrvokDomova::Zdroj(*dz)) == orchidea_tv::Akcia::Nic
-                    && d.zamerany() != PrvokDomova::Zdroj(*dz)
-                {
-                    continue;
-                }
+            let mut u = ukazka::udaje(j, false, 1.0);
+            u.zdroje = DruhZdroja::VSETKY.iter().map(|d| (*d, true)).collect();
+            let mut d = Domov::so_stupnicou(u, st);
+            d.zamer(PrvokDomova::Zdroje);
+            d.udalost(Udalost::Kluc(Kluc::Ok));
+            let (_, polozky) = podmenu_zdrojov_rozlozenie(d.stupnica());
+            for i in 0..DruhZdroja::VSETKY.len() {
+                assert_eq!(d.podmenu_zdrojov(), Some(i), "{sw}×{sh} {} {}", vp.text(), j.kod());
                 let (kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
-                for (n, _) in DruhZdroja::VSETKY.iter().enumerate().filter(|(n, _)| *n != i) {
-                    let o = polozka_zdroja(d.stupnica(), n);
+                for (n, o) in polozky.iter().enumerate().filter(|(n, _)| *n != i) {
                     // ikona suseda a jeho popis (meranie textu vpravo od ikony v tom istom riadku)
                     let mut oblasti = vec![(o.x, o.y, o.h, o.h)];
                     oblasti.extend(
@@ -965,7 +963,6 @@ fn ramik_zdroja_nezasahuje_do_suseda() {
                                     && t.y + t.h <= o.y + o.h + 4.0
                                     && t.x >= o.x + o.h
                             })
-                            .filter(|t| t.x < o.x + 300.0)
                             .map(|t| (t.x, t.y, t.w, t.h)),
                     );
                     for (x, y, w, h) in oblasti {
@@ -975,12 +972,13 @@ fn ramik_zdroja_nezasahuje_do_suseda() {
                         });
                         assert!(
                             !zasah,
-                            "{sw}×{sh} {} {}: rámik {dz:?} zasahuje do suseda č. {n}",
+                            "{sw}×{sh} {} {}: rámik zdroja č. {i} zasahuje do suseda č. {n}",
                             vp.text(),
                             j.kod()
                         );
                     }
                 }
+                d.udalost(Udalost::Kluc(Kluc::Dole));
             }
         }
     }
@@ -1157,12 +1155,12 @@ fn over_podnazov(meno: &str, d: &Domov, j: Jazyk, m: f32, i: usize, st: &Stupnic
         "{meno}: podnázov mimo bezpečnej plochy {r:?}"
     );
     let bunka =
-        d.rozlozenie_riadkov().map_or(orchidea_tv::domov::bunka_aplikacie(d.stupnica(), 0).1, |rr| rr.bunka);
+        d.rozlozenie_riadkov().map_or(orchidea_tv::domov::sirka_bunky_popisu(d.stupnica()), |rr| rr.bunka);
     assert!(t.w <= bunka - 8.0 + 0.5, "{meno}: podnázov širší ako bunka");
     assert!(((t.x + t.w / 2.0) - (o.x + o.w / 2.0)).abs() < 1.0, "{meno}: podnázov nie je pod stredom ikony");
     assert!(t.y > o.y + o.h, "{meno}: podnázov nie je pod ikonou");
     if usp == Usporiadanie::Mozaika {
-        let p = panely(d.stupnica())[0];
+        let p = d.panely()[0];
         assert!(
             t.x >= p.x + 12.0
                 && t.x + t.w <= p.x + p.w - 12.0
@@ -1411,7 +1409,7 @@ fn h208_kazde_orezanie_a_pismo() {
                 if mozaika {
                     let viditelny =
                         Obdlznik::novy(x as f32, y as f32, 1920.0 - 2.0 * x as f32, 1080.0 - 2.0 * y as f32);
-                    let p = panely(&st);
+                    let p = d.panely();
                     for q in &p {
                         if !vnutri(q, &viditelny) {
                             chyby.push(format!("{meno}: panel {q:?} mimo obrazu"));
@@ -1457,7 +1455,7 @@ fn h247_pocasie_s_novou_hodinou() {
     use orchidea_tv::Udalost;
     use orchidea_tv::udalosti::Cas;
     let mut d = Domov::novy(ukazka::udaje(Jazyk::Sk, true, 1.0));
-    let (dt, dnes) = (d.udaje().datum, panely(d.stupnica())[1]);
+    let (dt, dnes) = (d.udaje().datum, d.panely()[1]);
     let a = d.udalost(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, dt));
     assert_eq!(a, orchidea_tv::Akcia::Prekresli(dnes), "tá istá hodina");
     let orchidea_tv::Akcia::Prekresli(o) = d.udalost(Udalost::Minuta(Cas { hodina: 21, minuta: 0 }, dt))

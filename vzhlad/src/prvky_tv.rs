@@ -904,9 +904,12 @@ fn karta_plagatu_s(
         let riadky = dva_riadky(k, p.nazov, zw - 24.0, popis);
         let mut z =
             zy + zh / 2.0 - (riadky.len() as f32 - 1.0) * rozstup_riadkov(popis) / 2.0 + popis.velkost / 2.0;
+        // H410: na stlmenej karte (chýba súbor – stmavená) biely text na obraze; tmavý text svetlých tém by na
+        // stmavenom podklade mal kontrast len ~1,3 : 1 (na väčšom plagáte Domova sa názov v strede už kreslí)
+        let f = if p.tlmena { TEXT_NA_OBRAZE } else { t.text_druhy };
         for riadok in riadky {
             if k.sirka(&riadok, popis) <= zw - 24.0 {
-                k.text_v_strede(&riadok, zx, zw, z, popis, t.text_druhy);
+                k.text_v_strede(&riadok, zx, zw, z, popis, f);
             }
             z += rozstup_riadkov(popis);
         }

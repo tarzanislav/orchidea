@@ -18,7 +18,7 @@ mod obrazky;
 mod ukazka;
 
 use orchidea_lokalizacia::kalendar::{self, Den, UdalostSlnka};
-use orchidea_tv::domov::{Usporiadanie, panely};
+use orchidea_tv::domov::Usporiadanie;
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::nastavenia::{NastaveniaSystemu, UdajeSystemu};
 use orchidea_tv::navigacia::Obdlznik;
@@ -266,7 +266,7 @@ fn ozdoby_kazdej_vyzdoby_su_mimo_obsahu() {
                 let (bezny, _) = zmeraj(|| kreslenie::domov(&d, &vzhlad(zaklad, j), 1.0));
                 let (ozdobeny, merania) = zmeraj(|| kreslenie::domov(&d, &vzhlad(t, j), 1.0));
                 let pasy = PasyRamu::pre(1920.0, 1080.0, d.stupnica().okraje);
-                let dnes = panely(d.stupnica())[1];
+                let dnes = d.panely()[1];
                 let i_zam = d.prvky().iter().position(|(p, _)| *p == d.zamerany()).unwrap();
                 let zam = d.rozsah(i_zam);
                 let w = bezny.p.sirka;
@@ -295,7 +295,7 @@ fn ozdoby_kazdej_vyzdoby_su_mimo_obsahu() {
                 assert!(v_rame > 2000, "{meno}: rám má len {v_rame} bodov");
                 assert!(x1 > x0, "{meno}: ozdoba Domova nie je");
                 let ozdoba = (x0 - 0.5, y0 - 0.5, x1 - x0 + 1.0, y1 - y0 + 1.0);
-                let ap = panely(d.stupnica())[0];
+                let ap = d.panely()[0];
                 let roh = orchidea_tv::domov::roh_ozdoby(d.stupnica());
                 assert!(
                     ozdoba.0 >= ap.x + ap.w - 400.0
@@ -404,7 +404,14 @@ fn pozdrav_sviatku_len_v_jeho_vyzdobe() {
             let pozdrav = orchidea_tv::texty::text(j, kl);
             let (_, m) = zmeraj(|| kreslenie::domov(&d, &vzhlad(s_vyzdobou(&NOC, v), j), 1.0));
             assert!(m.iter().any(|m| m.co == pozdrav), "{v:?} {}: pozdrav", j.kod());
-            assert!(m.iter().any(|m| m.co.starts_with(" · ")), "{v:?} {}: meniny za pozdravom", j.kod());
+            // H410: za pozdravom, alebo v riadku pod ním s návestím (pozdrav a všetky meniny sa nezmestia)
+            let navestie = orchidea_tv::texty::text_s(j, "domov.meniny", &[("mena", "")]);
+            let navestie = navestie.trim_end();
+            assert!(
+                m.iter().any(|m| m.co.starts_with(" · ") || m.co.starts_with(navestie)),
+                "{v:?} {}: meniny za pozdravom",
+                j.kod()
+            );
             let (_, m) = zmeraj(|| kreslenie::domov(&d, &vzhlad(s_vyzdobou(&NOC, Vyzdoba::Zima), j), 1.0));
             assert!(!m.iter().any(|m| m.co == pozdrav), "{v:?} {}: v inej výzdobe bez pozdravu", j.kod());
         }

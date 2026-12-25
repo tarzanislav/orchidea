@@ -75,6 +75,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.karta", "Karta", "Karta", "SD card"),
     ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
     ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),
+    // H410: ikona Zdroje v Aplikáciách Domova (podmenu so zdrojmi)
+    ("aplikacia.zdroje", "Zdroje", "Zdroje", "Sources"),
     ("aplikacia.vypnut", "Vypnout", "Vypnúť", "Power off"),
     ("aplikacia.vsetky", "Všechny", "Všetky", "All apps"),
     // počasie
@@ -1778,6 +1780,31 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "The app on this tile is not on the box's card yet. When writing the card, choose Prepare hybrid in the \
          Writer – after the box restarts, the tile will open it.",
     ),
+    // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú, nie sú tiché – krátky oznam
+    ("oznam.lyra.nadpis", "LÝRA – připravujeme", "LÝRA – pripravujeme", "LÝRA – coming soon"),
+    (
+        "oznam.lyra.text",
+        "Přehrávač LÝRA se dokončuje. Zatím pouštějte filmy a seriály přes Server médií, televizi přes Živou TV \
+         a soubory z USB přes Zdroje.",
+        "Prehrávač LÝRA sa dokončuje. Zatiaľ púšťajte filmy a seriály cez Server médií, televíziu cez Živú TV \
+         a súbory z USB cez Zdroje.",
+        "The LÝRA player is being finished. For now, play films and series through Media server, television \
+         through Live TV and files from USB through Sources.",
+    ),
+    ("oznam.vsetky.nadpis", "Všechny aplikace", "Všetky aplikácie", "All apps"),
+    (
+        "oznam.vsetky.text",
+        "Na Domově jsou teď všechny aplikace, které krabička má. Seznam dalších aplikací přibude spolu s nimi.",
+        "Na Domove sú teraz všetky aplikácie, ktoré krabička má. Zoznam ďalších aplikácií pribudne spolu s nimi.",
+        "Home now shows every app the box has. A list of more apps will come together with them.",
+    ),
+    ("oznam.modul.nadpis", "Přidat modul", "Pridať modul", "Add module"),
+    (
+        "oznam.modul.text",
+        "Moduly – další aplikace pro krabičku – půjde přidat v některé z dalších verzí systému.",
+        "Moduly – ďalšie aplikácie pre krabičku – sa budú dať pridať v niektorej z ďalších verzií systému.",
+        "Modules – more apps for the box – can be added in a future version of the system.",
+    ),
     ("oznam.ok", "OK", "OK", "OK"),
 ];
 
@@ -1823,6 +1850,7 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
         Aplikacia::Karta => "aplikacia.karta",
         Aplikacia::DomacaSiet => "aplikacia.domaca_siet",
         Aplikacia::Stiahnute => "aplikacia.stiahnute",
+        Aplikacia::Zdroje => "aplikacia.zdroje",
         Aplikacia::Vypnut => "aplikacia.vypnut",
         Aplikacia::VsetkyAplikacie => "aplikacia.vsetky",
     }

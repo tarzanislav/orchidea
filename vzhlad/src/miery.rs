@@ -649,37 +649,55 @@ pub fn na_mriezke(x: f32) -> bool {
     (x / MRIEZKA - (x / MRIEZKA).round()).abs() < 1e-4
 }
 
-/// Domovská obrazovka TV (Domov), návrh 2 – mozaika dlaždíc (Mozaika): panely Aplikácie, Dnes, Počasie, Pokračovať,
-/// Zdroje, Systém ako (x, y, šírka, výška) v bodoch 1920 × 1080 pri bežnej veľkosti písma. Jeden zdroj pre návrh
-/// (`examples/navrh/domov.rs`) aj program obrazovky (balík `tv`). **H208:** panely (sklenené podložky) ležia na
-/// hranici plochy akcie stupnice `st` (orezanie televízora) – do H208 na hranici plochy grafiky 5 %.
+/// Domovská obrazovka TV (Domov), návrh 2 – mozaika dlaždíc (Mozaika): panely ako (x, y, šírka, výška) v bodoch
+/// 1920 × 1080 pri bežnej veľkosti písma. Jeden zdroj pre návrh (`examples/navrh/domov.rs`) aj program obrazovky
+/// (balík `tv`). **H208:** panely (sklenené podložky) ležia na hranici plochy akcie stupnice `st` (orezanie
+/// televízora) – do H208 na hranici plochy grafiky 5 %.
 ///
-/// **H238 (vlastník 12. 12. 11:14):** pravý stĺpec inak – **Dnes** nízky (hodiny na ~1/3, [`vyska_dnes`]), **Zdroje**
-/// a **Systém** nižšie ([`VYSKA_ZDROJOV`] – dva rady položiek bez prázdneho miesta pod nimi), uvoľnené miesto dostane
-/// **Počasie** (teraz, najbližšie hodiny, dni). Ľavý stĺpec (Aplikácie, Pokračovať) bez zmeny.
-pub fn panely_mozaiky(st: &StupnicaTv) -> [(f32, f32, f32, f32); 6] {
+/// **H238 (vlastník 12. 12. 11:14):** pravý stĺpec – **Dnes** nízky (hodiny na ~1/3, [`vyska_dnes`]), pod ním
+/// **Počasie**.
+///
+/// **H410 (vlastník 24. 12. 22:39 – „celý ten dolný priestor rozdeľ na 2 bloky“, „všetky bloky navzájom
+/// prispôsobte veľkosťou“):** panely Zdroje a Systém sú preč (Zdroje a Vypnúť sú ikony v Aplikáciách). Horná časť:
+/// **Aplikácie** vľavo (výška `vyska_aplikacii` – najmenej [`VYSKA_APLIKACII`], pri dvojriadkových popisoch vyššia),
+/// vpravo **Dnes** (`riadky_dnes` riadkov: 2, pri dlhých meninách 3 alebo 4 – [`vyska_dnes_riadkov`]) a **Počasie**
+/// – oba stĺpce končia na tej istej čiare (Počasie sa prispôsobí). Dolná časť cez celú šírku: `bloky_dole` = 2 –
+/// **Pokračovať v sledovaní** a **Novo pridané** vedľa seba, rovnako široké; 1 – jeden blok cez celú šírku (druhá
+/// skupina je prázdna – plocha sa využije naplno). Poradie: Aplikácie, Dnes, Počasie, dolné bloky zľava.
+pub fn panely_mozaiky(
+    st: &StupnicaTv,
+    riadky_dnes: u8,
+    vyska_aplikacii: f32,
+    bloky_dole: u8,
+) -> Vec<(f32, f32, f32, f32)> {
     let (ax, ay) = (st.akcia_x(), st.akcia_y());
     let (xl, xp, yh, yd) = (ax, 1920.0 - ax, ay, 1080.0 - ay);
-    let g = 24.0;
+    let g = MEDZERA_PANELOV;
     let pravy_w = 640.0;
     let lavy_w = xp - xl - g - pravy_w;
     let px = xl + lavy_w + g;
-    let ah = 528.0;
+    let ah = vyska_aplikacii.max(VYSKA_APLIKACII);
     let ky = yh + ah + g;
     let kh = yd - ky;
-    let (dh, zh) = (vyska_dnes(st), VYSKA_ZDROJOV);
-    let sy = yd - zh;
-    let zy = sy - g - zh;
+    let dh = vyska_dnes_riadkov(st, riadky_dnes);
     let py = yh + dh + g;
-    [
-        (xl, yh, lavy_w, ah),
-        (px, yh, pravy_w, dh),
-        (px, py, pravy_w, zy - g - py),
-        (xl, ky, lavy_w, kh),
-        (px, zy, pravy_w, zh),
-        (px, sy, pravy_w, zh),
-    ]
+    let mut v = vec![(xl, yh, lavy_w, ah), (px, yh, pravy_w, dh), (px, py, pravy_w, yh + ah - py)];
+    if bloky_dole >= 2 {
+        // dva rovnako široké bloky (šírka na mriežke 4 bodov; nepárny zvyšok dostane pravý)
+        let bw = ((xp - xl - g) / 2.0 / MRIEZKA).floor() * MRIEZKA;
+        v.push((xl, ky, bw, kh));
+        v.push((xl + bw + g, ky, xp - xl - bw - g, kh));
+    } else {
+        v.push((xl, ky, xp - xl, kh));
+    }
+    v
 }
+
+/// **H410:** medzera medzi panelmi Mozaiky (body) – všade rovnaká (vodorovne aj zvislo).
+pub const MEDZERA_PANELOV: f32 = 24.0;
+/// **H410:** najmenšia výška panela Aplikácie (dva rady ikon s jednoriadkovými popismi; do H410 pevne 528) – rovnaká
+/// ako pravý stĺpec Dnes + Počasie, dolné bloky začínajú pod oboma na tej istej čiare.
+pub const VYSKA_APLIKACII: f32 = 528.0;
 
 /// **H238:** násobok rezu hodín panela Dnes (`prvky_tv::rez_hodin`) – ~1/3 doterajších 1,4 (vlastník 12. 12.).
 /// **H253** (vlastník 12. 12. večer: „texty v ňom trochu väčšie“): 0,48 → 0,56.
@@ -689,16 +707,21 @@ pub const HODINY_DNES: f32 = 0.56;
 pub fn rez_dnes(st: &StupnicaTv) -> Rez {
     st.text
 }
-/// **H238:** výška panelov Zdroje a Systém (do H238 polovica spodnej časti pravého stĺpca – 228 pri okraji 0):
-/// nadpis a dva rady položiek (76 + 60 + 44 bodov) a 16 bodov pod nimi.
-pub const VYSKA_ZDROJOV: f32 = 196.0;
-
 /// **H238:** výška panela Dnes – hodiny s dátumom v jednom riadku a meniny pod nimi (do H238 248 bodov).
 pub fn vyska_dnes(st: &StupnicaTv) -> f32 {
+    vyska_dnes_riadkov(st, 2)
+}
+
+/// **H410 (vlastník 24. 12.: „ak sa to nevojde, nech sa blok vpravo hore rozšíri na 3 riadky a tam nech sa
+/// vypíšu všetky meniny“):** výška panela Dnes s `riadkov` riadkami (2–4: hodiny s dátumom a 1–3 riadky pozdravu
+/// a menín rezom [`rez_dnes`]), 6 bodov medzi riadkami.
+pub fn vyska_dnes_riadkov(st: &StupnicaTv, riadkov: u8) -> f32 {
     let hodiny = (st.titul.velkost * HODINY_DNES / 2.0).round() * 2.0;
-    // 16 nad hodinami, 14 pod menínami, 6 medzi nimi; výška riadku = (HORE − DOLE) × veľkosť
-    let riadky = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (hodiny + rez_dnes(st).velkost);
-    ((36.0 + riadky) / MRIEZKA).ceil() * MRIEZKA
+    let rd = rez_dnes(st).velkost;
+    let pod = f32::from(riadkov.clamp(2, 4) - 1);
+    // 16 nad hodinami, 14 pod menínami, 6 medzi riadkami; výška riadku = (HORE − DOLE) × veľkosť
+    let riadky = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (hodiny + pod * rd);
+    ((30.0 + 6.0 * pod + riadky) / MRIEZKA).ceil() * MRIEZKA
 }
 
 #[cfg(test)]
@@ -1104,10 +1127,16 @@ mod skusky {
         assert_eq!(k.na_plochu(2560.0).okraje, k.okraje);
         // panely mozaiky ležia na hranici plochy akcie
         for st in [st, k] {
-            let p = panely_mozaiky(&st);
-            assert_eq!((p[0].0, p[0].1), (st.akcia_x(), st.akcia_y()));
-            assert_eq!(p[1].0 + p[1].2, 1920.0 - st.akcia_x());
-            assert_eq!(p[3].1 + p[3].3, 1080.0 - st.akcia_y());
+            for (riadky, vyska, bloky) in [(2, 528.0, 2), (3, 600.0, 2), (2, 528.0, 1), (4, 612.0, 1)] {
+                let p = panely_mozaiky(&st, riadky, vyska, bloky);
+                assert_eq!((p[0].0, p[0].1), (st.akcia_x(), st.akcia_y()));
+                assert_eq!(p[1].0 + p[1].2, 1920.0 - st.akcia_x());
+                assert_eq!(p[3].1 + p[3].3, 1080.0 - st.akcia_y());
+                // H410: Aplikácie a Počasie končia na tej istej čiare, dolné bloky siahajú po pravý okraj
+                assert_eq!(p[0].1 + p[0].3, p[2].1 + p[2].3);
+                assert_eq!(p.last().map(|b| b.0 + b.2), Some(1920.0 - st.akcia_x()));
+                assert_eq!(p.len(), 3 + bloky as usize);
+            }
         }
     }
 }
