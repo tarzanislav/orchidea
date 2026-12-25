@@ -21,6 +21,16 @@ use std::time::{Duration, Instant};
 /// Bez riadku od správcu systému tak dlho sa panel zavrie sám (KLÍČ otázku opakuje každých 15 s).
 const BEZ_SPRAVY: Duration = Duration::from_secs(15 * 60);
 
+/// **H443:** otázka hlásení chýb pri prvom štarte sa ukáže sama 2 s po prvom obraze Domova – kláves, ktorý človek
+/// stlačil tesne pred ňou (práve niečo robil na Domove), ju nesmie odpovedať omylom (áno/nie sa ukladá natrvalo).
+/// Toľko po otvorení panelu sa klávesy neberú (len pre tento druh; panely, ktoré otvára človek, bez zmeny).
+const OCHRANA_KLAVESU: Duration = Duration::from_millis(800);
+
+/// **H443:** kláves `od_otvorenia` po otvorení panelu druhu `druh` sa nezoberie (ochrana pred omylom).
+fn klaves_v_ochrane(druh: &str, od_otvorenia: Duration) -> bool {
+    druh == crate::hlasenia_von::DRUH_OTAZKY && od_otvorenia < OCHRANA_KLAVESU
+}
+
 /// Obsah panelu: nadpis, odseky, tlačidlá (slovo odpovede, text), zameranie, priebeh (‰).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Obsah {
@@ -774,6 +784,9 @@ pub(super) fn relacia_otazky(
     println!("TV otázka {} (id {}): otvorená", aktualna.druh, aktualna.id);
     let meno = o.meno;
     let mut posledna_sprava = Instant::now();
+    // H443: kedy sa otvoril panel tejto otázky (ochrana klávesu) a či už bol ignorovaný kláves v denníku
+    let mut otvorena = Instant::now();
+    let mut ochrana_ohlasena = false;
     loop {
         let cakaj = (posledna_sprava + BEZ_SPRAVY).saturating_duration_since(Instant::now());
         if cakaj.is_zero() {
@@ -823,6 +836,8 @@ pub(super) fn relacia_otazky(
                     if n.id != aktualna.id {
                         println!("TV otázka {} (id {})", n.druh, n.id);
                         p = panel(st, &x);
+                        otvorena = Instant::now();
+                        ochrana_ohlasena = false;
                     } else if x != obsah_teraz {
                         // ten istý stav (priebeh, opakovanie): zameranie ostáva
                         p.nadpis = x.nadpis.clone();
@@ -842,6 +857,20 @@ pub(super) fn relacia_otazky(
             },
             Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let Some(&k) = kluce_vstupu(&x, false, None).first() else { continue };
+                if klaves_v_ochrane(&aktualna.druh, otvorena.elapsed()) {
+                    if !ochrana_ohlasena {
+                        ochrana_ohlasena = true;
+                        println!(
+                            "TV otázka {} (id {}): kláves {} ms po otvorení nezobratý – ochrana pred omylom {} ms \
+                             (H443)",
+                            aktualna.druh,
+                            aktualna.id,
+                            otvorena.elapsed().as_millis(),
+                            OCHRANA_KLAVESU.as_millis()
+                        );
+                    }
+                    continue;
+                }
                 match p.kluc(k) {
                     Volba::Pohyb => o.prenes(&p.kresli(v, o.mierka)),
                     Volba::Tlacidlo(i) => {
@@ -1049,6 +1078,19 @@ mod skusky {
     }
 
     /// Každý druh klonu má texty vo všetkých jazykoch, tlačidlá so slovami, ktoré KLÍČ pozná, a bez prázdnych odsekov.
+    #[test]
+    fn h443_ochrana_klavesu_len_pre_otazku_hlaseni() {
+        let hv = crate::hlasenia_von::DRUH_OTAZKY;
+        assert!(klaves_v_ochrane(hv, Duration::ZERO), "kláves hneď po otvorení – nezobratý");
+        assert!(klaves_v_ochrane(hv, Duration::from_millis(799)));
+        assert!(!klaves_v_ochrane(hv, OCHRANA_KLAVESU), "po ochrane sa odpovedá normálne");
+        assert!(!klaves_v_ochrane(hv, Duration::from_secs(5)));
+        // panely, ktoré otvára človek alebo ktoré nič natrvalo neukladajú – bez zmeny
+        for druh in [crate::kontrola_karty::DRUH_OTAZKY, crate::strazca::DRUH_OZNAMU_HORUCAVY] {
+            assert!(!klaves_v_ochrane(druh, Duration::ZERO), "{druh}");
+        }
+    }
+
     #[test]
     fn texty_klonu_vo_vsetkych_jazykoch() {
         let otazky = [
