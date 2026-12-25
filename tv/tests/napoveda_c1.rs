@@ -575,3 +575,76 @@ fn c2_sprievodca_obraz() {
     chyby.dedup();
     assert!(chyby.is_empty(), "{} chýb, prvé: {:#?}", chyby.len(), &chyby[..chyby.len().min(20)]);
 }
+
+/// **Fronta C bod 3 – Pomocník:** každá téma (v zozname aj v texte, na začiatku aj na konci posunu) pri každej
+/// veľkosti písma × televízore × jazyku × téme vzhľadu – nadpis, nápoveda a zvolená téma na obrazovke, texty v ploche,
+/// nie menšie ako popis, bez prekrytia, kontrast; celý text témy sa dá posunom prečítať; znaky v písme.
+#[test]
+fn c3_pomocnik_obraz() {
+    use orchidea_tv::pomocnik::{KATALOG as KP, Pomocnik, TEMY as TP};
+    use orchidea_vzhlad::tema::TEMY;
+    let pismo = orchidea_pismo::Pismo::stonka();
+    for (k, cs, sk, en) in KP {
+        for t in [cs, sk, en] {
+            for c in t.chars().filter(|c| !c.is_whitespace()) {
+                assert!(pismo.ma(c), "{k}: znak „{c}“ nie je v písme");
+            }
+        }
+    }
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                // všetky témy vzhľadu pri Bežnom písme, inak dve (tmavá, svetlá) – skúška je dlhá
+                let n = if vp == VelkostPisma::Bezne { TEMY.len() } else { 2 };
+                for t in TEMY.iter().take(n) {
+                    let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    let mut p = Pomocnik::default();
+                    for (i, tema_pomocnika) in TP.iter().enumerate() {
+                        // zoznam tém, potom text na začiatku a na konci posunu
+                        for krok in 0..3 {
+                            let meno = format!("{vp:?} {sw}×{sh} {j:?} {} téma {i} krok {krok}", t.meno);
+                            merat_kontrast(true);
+                            let mut k =
+                                orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                            p.kresli(&mut k, &vz, &st, 1920.0);
+                            merat_kontrast(false);
+                            let m = k.merania.take().unwrap_or_default();
+                            let nadpis_temy = texty::text(j, &format!("pomocnik.{tema_pomocnika}.nadpis"));
+                            let spojene = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
+                            if !spojene.contains(nadpis_temy) && krok == 0 {
+                                chyby.push(format!("{meno}: téma „{nadpis_temy}“ skrátená alebo chýba"));
+                            }
+                            for (_, kl) in p.riadok_napovedy() {
+                                if !m.iter().any(|x| x.co == texty::text(j, kl)) {
+                                    chyby.push(format!("{meno}: nápoveda „{kl}“ chýba"));
+                                }
+                            }
+                            skontroluj_texty(&meno, &m, Pomocnik::oblast(&st, 1920.0), &st, t, &mut chyby);
+                            match krok {
+                                0 => {
+                                    p.kluc(Kluc::Ok);
+                                }
+                                _ => {
+                                    let najviac = p.najviac_posun(&k, j, &st, 1920.0);
+                                    for _ in 0..najviac {
+                                        p.kluc(Kluc::Dole);
+                                    }
+                                }
+                            }
+                        }
+                        // posledný riadok textu je na obrazovke po najväčšom posune
+                        let k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                        let najviac = p.najviac_posun(&k, j, &st, 1920.0);
+                        p.obmedz_posun(najviac);
+                        p.kluc(Kluc::Spat);
+                        p.kluc(Kluc::Dole);
+                    }
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{} chýb, prvé: {:#?}", chyby.len(), &chyby[..chyby.len().min(20)]);
+}

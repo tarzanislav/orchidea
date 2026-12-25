@@ -37,6 +37,8 @@ pub mod otazka;
 /// H242: krátky oznam s tlačidlom OK (dlaždica S2 bez aplikácie na karte).
 pub mod oznam;
 pub mod pocasie;
+/// Fronta C bod 3: Pomocník na krabičke (skrátený návod pre domácnosť H415).
+pub mod pomocnik;
 pub mod predpoved;
 pub mod s3;
 pub mod skladanie;

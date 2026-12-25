@@ -107,6 +107,23 @@ fn main() {
                 s.kluc(Kluc::Ok);
             }
         }
+        // fronta C bod 3: Pomocník – zoznam tém a text témy „Nie je obraz“
+        {
+            let mut p = orchidea_tv::pomocnik::Pomocnik::default();
+            for (i, kl) in [(0, Kluc::Ok), (6, Kluc::Ok)] {
+                while p.tema() < i {
+                    p.kluc(Kluc::Dole);
+                }
+                let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+                p.kresli(&mut k, &v, &st, 1920.0);
+                uloz(&k.p, &var, &format!("pomocnik_{i}_temy_{pripona}.png"));
+                p.kluc(kl);
+                let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+                p.kresli(&mut k, &v, &st, 1920.0);
+                uloz(&k.p, &var, &format!("pomocnik_{i}_text_{pripona}.png"));
+                p.kluc(Kluc::Spat);
+            }
+        }
         // fronta C bod 6: Čo je nové – okno nad Domovom pod clonou
         {
             let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
