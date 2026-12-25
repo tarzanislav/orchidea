@@ -15,6 +15,7 @@
 
 pub mod album;
 pub mod api_tokeny;
+pub mod casovac;
 mod dlazdica;
 pub mod domov;
 pub mod doplnky;
@@ -30,6 +31,7 @@ pub mod lyra;
 pub mod napoveda;
 pub mod nastavenia;
 pub mod navigacia;
+pub mod novinky;
 /// H318: otázka s tlačidlami a pruhom priebehu (klon karty, potvrdenia KLÍČA na obrazovke).
 pub mod otazka;
 /// H242: krátky oznam s tlačidlom OK (dlaždica S2 bez aplikácie na karte).

@@ -81,6 +81,27 @@ fn main() {
             orchidea_vzhlad::hlasitost::kresli(&mut k, v.tema, &st, 1920.0, uroven, ticho, txt);
             uloz(&k.p, &var, &format!("hlasitost_{pripona}_{meno}.png"));
         }
+        // fronta C bod 7: časovač vypnutia – okno nad Domovom pod clonou a upozornenie
+        {
+            use orchidea_tv::casovac::{OknoCasovaca, StavCasovaca, VolbaCasovaca};
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            k.clona(0.0, 0.0, 1920.0, 1080.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
+            let mut okno = OknoCasovaca::nove(Some(VolbaCasovaca::Minuty(30)), &st, 1920.0);
+            okno.kluc(Kluc::Dole);
+            okno.kresli(&mut k, &v, &st, 1920.0, StavCasovaca::Zostava(28 * 60));
+            uloz(&k.p, &var, &format!("casovac_{pripona}.png"));
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            orchidea_tv::casovac::kresli_upozornenie(&mut k, &v, &st, 1920.0, 45);
+            uloz(&k.p, &var, &format!("casovac_upozornenie_{pripona}.png"));
+        }
+        // fronta C bod 6: Čo je nové – okno nad Domovom pod clonou
+        {
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            k.clona(0.0, 0.0, 1920.0, 1080.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
+            let okno = orchidea_tv::novinky::OknoNoviniek::nove(orchidea_tv::novinky::nevidene(None));
+            okno.kresli(&mut k, &v, &st, 1920.0);
+            uloz(&k.p, &var, &format!("novinky_{pripona}.png"));
+        }
         for t in [&orchidea_vzhlad::tema::LAN, &orchidea_vzhlad::tema::POLNOC] {
             let vt = Vzhlad { tema: t, ..v };
             let mut d = orchidea_tv::Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);

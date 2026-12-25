@@ -39,6 +39,8 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("napoveda.pisat", "psaní", "písanie", "typing"),
     ("napoveda.zmazat", "smazat", "zmazať", "delete"),
     ("napoveda.zmenit_obec", "změnit obec", "zmeniť obec", "change place"),
+    ("napoveda.predlzit", "ještě 15 minut", "ešte 15 minút", "15 more minutes"),
+    ("napoveda.posun", "posun", "posun", "scroll"),
 ];
 
 /// Výška pásu nápovedy dole na obrazovke (obrazovka o ňu zmenší svoj obsah).

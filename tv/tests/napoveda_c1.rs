@@ -284,3 +284,148 @@ fn c5_predpoved_klavesy_a_obraz() {
         chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
     );
 }
+
+/// Texty merania `m` v obdĺžniku `o`: nie menšie ako popis, vnútri, s kontrastom, bez prekrytia.
+fn skontroluj_texty(
+    meno: &str,
+    m: &[orchidea_vzhlad::kreslic::Meranie],
+    o: orchidea_tv::navigacia::Obdlznik,
+    st: &StupnicaTv,
+    t: &orchidea_vzhlad::tema::Tema,
+    chyby: &mut Vec<String>,
+) {
+    use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+    let texty_: Vec<_> = m.iter().filter(|x| !x.ikona).collect();
+    for x in &texty_ {
+        if x.velkost + 0.01 < st.popis.velkost {
+            chyby.push(format!("{meno}: „{}“ menší ako popis", x.co));
+        }
+        if x.x < o.x - 0.5 || x.x + x.w > o.x + o.w + 0.5 || x.y < o.y - 0.5 || x.y + x.h > o.y + o.h + 0.5 {
+            chyby.push(format!("{meno}: „{}“ mimo okna", x.co));
+        }
+        if let Some(treba) = pozadovany_kontrast(t, x, true)
+            && x.percentil_2 + 0.01 < treba
+        {
+            chyby.push(format!("{meno}: „{}“ kontrast {:.2} < {treba}", x.co, x.percentil_2));
+        }
+    }
+    for (a, x) in texty_.iter().enumerate() {
+        for y in &texty_[a + 1..] {
+            if x.x < y.x + y.w - 0.5
+                && y.x < x.x + x.w - 0.5
+                && x.y < y.y + y.h - 0.5
+                && y.y < x.y + x.h - 0.5
+            {
+                chyby.push(format!("{meno}: „{}“ prekrýva „{}“", x.co, y.co));
+            }
+        }
+    }
+}
+
+/// **Fronta C bod 7 – časovač vypnutia:** okno výberu a upozornenie pri každej veľkosti písma × televízore ×
+/// jazyku × téme – všetky voľby a nápoveda na obrazovke, texty v okne, nie menšie ako popis, bez prekrytia, kontrast.
+#[test]
+fn c7_casovac_okno_a_upozornenie() {
+    use orchidea_tv::casovac::{self, OknoCasovaca, StavCasovaca, VOLBY, VolbaCasovaca};
+    use orchidea_vzhlad::tema::TEMY;
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                for t in TEMY.iter() {
+                    let meno = format!("{vp:?} {sw}×{sh} {j:?} {}", t.meno);
+                    let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    // okno
+                    let okno = OknoCasovaca::nove(Some(VolbaCasovaca::Minuty(30)), &st, 1920.0);
+                    merat_kontrast(true);
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                    okno.kresli(&mut k, &vz, &st, 1920.0, StavCasovaca::Zostava(28 * 60));
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    for v in VOLBY {
+                        let n = casovac::meno_volby(j, v);
+                        if !m.iter().any(|x| x.co == n) {
+                            chyby.push(format!("{meno}: voľba „{n}“ chýba"));
+                        }
+                    }
+                    if !m.iter().any(|x| x.co == texty::text(j, "napoveda.vybrat")) {
+                        chyby.push(format!("{meno}: bez nápovedy"));
+                    }
+                    skontroluj_texty(&meno, &m, OknoCasovaca::oblast(&st, 1920.0), &st, t, &mut chyby);
+                    // upozornenie
+                    merat_kontrast(true);
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                    casovac::kresli_upozornenie(&mut k, &vz, &st, 1920.0, 45);
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    let text = texty::text_s(j, "casovac.upozornenie", &[("s", "45")]);
+                    if !m.iter().any(|x| x.co == text) {
+                        chyby.push(format!("{meno}: upozornenie bez textu"));
+                    }
+                    if !m.iter().any(|x| x.co == texty::text(j, "napoveda.predlzit")) {
+                        chyby.push(format!("{meno}: upozornenie bez nápovedy"));
+                    }
+                    let o = casovac::oblast_upozornenia(&st, 1920.0);
+                    skontroluj_texty(&format!("{meno} upozornenie"), &m, o, &st, t, &mut chyby);
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(
+        chyby.is_empty(),
+        "{} chýb:\n{}",
+        chyby.len(),
+        chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// **Fronta C bod 6 – Čo je nové:** okno pri každej veľkosti písma × televízore × jazyku × téme – nadpis, nápoveda,
+/// texty v okne, nie menšie ako popis, bez prekrytia, kontrast; na 02 pri bežnom písme všetky novinky bez posunu.
+#[test]
+fn c6_novinky_okno() {
+    use orchidea_tv::novinky::{OknoNoviniek, nevidene};
+    use orchidea_vzhlad::tema::TEMY;
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                for t in TEMY.iter() {
+                    let meno = format!("{vp:?} {sw}×{sh} {j:?} {}", t.meno);
+                    let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    let okno = OknoNoviniek::nove(nevidene(None));
+                    merat_kontrast(true);
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                    okno.kresli(&mut k, &vz, &st, 1920.0);
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    if !m.iter().any(|x| x.co == texty::text(j, "novinky.nadpis")) {
+                        chyby.push(format!("{meno}: bez nadpisu"));
+                    }
+                    if !m.iter().any(|x| x.co == texty::text(j, "napoveda.zavriet")) {
+                        chyby.push(format!("{meno}: bez nápovedy"));
+                    }
+                    if vp == VelkostPisma::Bezne && (sw, sh) == (95, 54) {
+                        let vsetko = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
+                        for n in nevidene(None)[0].novinky {
+                            let prve = n.text(j).split(' ').take(3).collect::<Vec<_>>().join(" ");
+                            if !vsetko.contains(&prve) {
+                                chyby.push(format!("{meno}: novinka „{prve}…“ nie je na obrazovke"));
+                            }
+                        }
+                    }
+                    skontroluj_texty(&meno, &m, OknoNoviniek::oblast(&st, 1920.0), &st, t, &mut chyby);
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(
+        chyby.is_empty(),
+        "{} chýb:\n{}",
+        chyby.len(),
+        chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
