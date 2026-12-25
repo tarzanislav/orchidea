@@ -191,21 +191,35 @@ fn rozober_text(text: &str) -> (String, Option<String>) {
     }
 }
 
+/// **H447:** od toľkých písmen hľadá ponuka obcí aj **časť mena** (nielen začiatok) – vlastník 25. 12.: „políčko
+/// vyhľadávania, aby sme sa iba nepreklikávali“.
+pub const PISMEN_PRE_CAST: usize = 3;
+
 /// **Ponuka obcí** pre text poľa (najviac `najviac`): najprv presná zhoda mena (bez diakritiky a veľkosti písmen),
-/// potom začiatok mena; v skupine abecedne podľa mena, pri rovnakom mene krajina `prednost` („SK“, „CZ“ – podľa
-/// jazyka okna) skôr, potom kraj. Text s krajom („Obec (kraj)“) zúži na ten kraj.
+/// potom začiatok mena, **H447:** potom (od [`PISMEN_PRE_CAST`] písmen) časť mena kdekoľvek („bystr“ → aj „Banská
+/// Bystrica“); v skupine abecedne podľa mena, pri rovnakom mene krajina `prednost` („SK“, „CZ“ – podľa jazyka okna)
+/// skôr, potom kraj. Text s krajom („Obec (kraj)“) zúži na ten kraj.
 pub fn hladaj_obce(zoznam: &str, text: &str, prednost: &str, najviac: usize) -> Vec<ObecZoznamu> {
     let (meno, kraj) = rozober_text(text);
     if meno.is_empty() {
         return Vec::new();
     }
-    let mut v: Vec<(bool, String, bool, ObecZoznamu)> = obce(zoznam)
+    let aj_cast = meno.chars().count() >= PISMEN_PRE_CAST;
+    let mut v: Vec<(u8, String, bool, ObecZoznamu)> = obce(zoznam)
         .filter_map(|o| {
             let z = zjednot(&o.obec);
-            let presne = z == meno;
-            let zhoda = (presne || z.starts_with(&meno))
-                && kraj.as_ref().is_none_or(|k| zjednot(&o.kraj).contains(k.as_str()));
-            zhoda.then(|| (!presne, z, o.krajina != prednost, o))
+            let skupina = if z == meno {
+                0
+            } else if z.starts_with(&meno) {
+                1
+            } else if aj_cast && z.contains(&meno) {
+                2
+            } else {
+                return None;
+            };
+            kraj.as_ref()
+                .is_none_or(|k| zjednot(&o.kraj).contains(k.as_str()))
+                .then(|| (skupina, z, o.krajina != prednost, o))
         })
         .collect();
     v.sort_by(|a, b| (a.0, &a.1, a.2, &a.3.kraj).cmp(&(b.0, &b.1, b.2, &b.3.kraj)));
@@ -217,6 +231,12 @@ pub fn hladaj_obce(zoznam: &str, text: &str, prednost: &str, najviac: usize) -> 
 pub fn jednoznacna_v_ponuke(ponuka: &[ObecZoznamu], text: &str) -> Option<usize> {
     let o = vyber_obce(OBCE, text).ok()?;
     ponuka.iter().position(|x| *x == o)
+}
+
+/// **H447 – okno:** položka, ktorá sa v ponuke vyberie sama: jednoznačná podľa textu ([`jednoznacna_v_ponuke`]) alebo
+/// jediná položka ponuky (napísaná časť mena „zilin“ → „Žilina (Žilinský kraj)“ bez klikania); inak nič.
+pub fn vyber_v_ponuke(ponuka: &[ObecZoznamu], text: &str) -> Option<usize> {
+    jednoznacna_v_ponuke(ponuka, text).or((ponuka.len() == 1).then_some(0))
 }
 
 /// **Okno:** obec pre kľúč – položka vybraná v ponuke, inak text poľa ([`vyber_obce`]); prázdne pole = bez obce.
@@ -597,6 +617,18 @@ mod skusky {
             "obec je vo viacerých krajoch – vyberte ju v ponuke"
         );
         assert_eq!(obec_z_okna(&ponuka, Some(1), "Trnava").unwrap(), Some(ponuka[1].clone()));
+        // H447: časť mena (od 3 písmen) aj bez diakritiky; jediná položka sa vyberie sama
+        let cast = hladaj_obce(ZOZNAM, "ilin", "SK", 10);
+        assert_eq!(cast.iter().map(ObecZoznamu::popis).collect::<Vec<_>>(), ["Žilina (Žilinský kraj)"]);
+        assert_eq!(vyber_v_ponuke(&cast, "ilin"), Some(0));
+        assert_eq!(hladaj_obce(ZOZNAM, "ŽILÍN", "SK", 10).len(), 1, "s diakritikou aj veľkými písmenami");
+        assert!(hladaj_obce(ZOZNAM, "il", "SK", 10).is_empty(), "2 písmená – len začiatok mena");
+        assert_eq!(vyber_v_ponuke(&ponuka, "Trnava"), None, "viacznačné sa samo nevyberie");
+        assert_eq!(vyber_v_ponuke(&ponuka, "Trnava (Trnavský kraj)"), Some(0));
+        let bystr = hladaj_obce(OBCE, "bystr", "SK", NAJVIAC_PONUKA);
+        let i = |m: &str| bystr.iter().position(|o| o.obec.starts_with(m));
+        assert!(i("Banská Bystrica").is_some(), "časť mena kdekoľvek");
+        assert!(i("Bystr").unwrap() < i("Banská Bystrica").unwrap(), "začiatok mena pred časťou");
         assert_eq!(
             obec_z_okna(&ponuka, Some(99), "Trnava (Trnavský kraj)").unwrap(),
             Some(ponuka[0].clone())

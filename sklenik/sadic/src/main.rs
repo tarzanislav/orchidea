@@ -59,6 +59,9 @@ mod obraz_s2;
 mod oddiely;
 #[cfg(windows)]
 mod okno;
+/// H447: IPTV, S3, obec a jazyk z predošlého obrazu u používateľa pri novom obraze z CI (nič sa nevypisuje znova).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod predosly_obraz;
 /// H384: súkromné údaje zo zberača (zoznamy, krajiny, šetriče) do obrazu pre používateľa.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pribalenie;
