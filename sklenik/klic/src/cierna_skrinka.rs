@@ -787,7 +787,7 @@ const DOLEZITE: &[&str] = &[
     "FILM_ZVUK vyber=",
     "FILM_VARIANT",
     // H449: zoznam zvuku OSD doplnený, keď sa zvuk vydania HLS rozbehol až po vzniku OSD
-    "FILM_OSD",
+    "FILM_OSD zvuk=",
     // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
     "HLS: zvukové vydanie",
     "SIET_LINKA",
