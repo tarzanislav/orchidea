@@ -35,7 +35,10 @@
 //!   [`DRUH_ZLYHALO`]. **H396:** samotný reštart s poistkou (`strazca_zivota::restartuj` – strážny časovač 3 s,
 //!   sysrq `b` po 2 s); X96 23. 12. predtým 24 s od volania po nové jadro (strážny časovač 15 s).
 //! - **Vypnúť obraz** = len obraz (ako Domov → Vypnúť, A8); krabička pracuje ďalej, prebudí ju ktorékoľvek tlačidlo.
-//! - **Nastavenia → Vypnúť krabičku** (riadok `VYPNUT_KRABICKU` od Domova) → tá istá ponuka.
+//! - **Nastavenia → Vypnúť krabičku** (riadok `VYPNUT_KRABICKU` od Domova) → tá istá ponuka. **H440 (posudok Fable
+//!   25. 12., bod 4 – jedno okno vypnutia všade):** aj **dlaždica Vypnúť na Domove** (riadok `VYPNUT_KRABICKU_DOMOV`)
+//!   → tá istá ponuka (do H440 vlastné okno Domova „Vypnúť televízor?“ s predvoleným Zrušiť; ostáva len bez správcu
+//!   systému).
 //! - **Brána H318:** Vypnúť, Reštartovať a Vypnúť obraz platia len od človeka (Hýfa krabičku nevypne, neuspí ani
 //!   nereštartuje); kláves robota z pohotovosti neprebudí.
 //! - Čierna skrinka: riadky `POHOTOVOST zacatok dovod=pouzivatel …` a `POHOTOVOST koniec dovod=ovladac|tv …`.
@@ -62,6 +65,11 @@ pub const VOLBA_VYPNUT: &str = "vypnut";
 pub const VOLBA_RESTART: &str = "restart";
 /// Slovo tlačidla: Vypnúť obraz.
 pub const VOLBA_OBRAZ: &str = "obraz";
+/// **H453 (vlastník 25. 12. 15:07 – ochrana pred omylom):** pole otázky ponuky s predvoleným tlačidlom – `spat`
+/// (Späť), keď ponuku otvorila dlaždica Vypnúť na Domove (leží na ceste k plagátom ▼ ▼, OK omylom nesmie uspať
+/// krabičku – do H440 tam bolo predvolené Zrušiť). Tlačidlo napájania a Nastavenia → Vypnúť krabičku bez poľa –
+/// kurzor na Vypnúť (rozhodnutie vlastníka H382).
+pub const POLE_PREDVOLENE: &str = "predvolene";
 /// Poradie tlačidiel ponuky (predvolené je prvé – Vypnúť); posledné je Späť (`otazka::SPAT`) – skúšky ho porovnávajú
 /// s panelom Domova (`tv_obrazovka/otazka.rs`).
 #[cfg(test)]
@@ -140,6 +148,25 @@ impl Prebudenie {
     }
 }
 
+/// **H440:** odkiaľ Domov žiada ponuku vypnutia (do denníka).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Odkial {
+    /// Nastavenia → Vypnúť krabičku (H376)
+    Nastavenia,
+    /// dlaždica Vypnúť na Domove (H440 – do H440 vlastné okno Domova „Vypnúť televízor?“)
+    Dlazdica,
+}
+
+impl Odkial {
+    /// Slová do denníka (`VYPNUTIE z Nastavení – ponuka …`).
+    pub fn popis(self) -> &'static str {
+        match self {
+            Odkial::Nastavenia => "z Nastavení",
+            Odkial::Dlazdica => "z dlaždice Domova",
+        }
+    }
+}
+
 /// Čo má hlavná slučka urobiť.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vystup {
@@ -197,6 +224,12 @@ fn otazka(id: u64, druh: &'static str) -> Vystup {
     Vystup::Domovu(crate::otazka::Otazka::nova(id, druh).riadok())
 }
 
+/// **H453:** ponuka vypnutia – s predvoleným Späť (`spat`, [`POLE_PREDVOLENE`]) alebo Vypnúť.
+fn otazka_ponuky(id: u64, spat: bool) -> Vystup {
+    let o = crate::otazka::Otazka::nova(id, DRUH_PONUKY);
+    Vystup::Domovu(if spat { o.s(POLE_PREDVOLENE, crate::otazka::SPAT) } else { o }.riadok())
+}
+
 fn zavri(id: u64) -> Vystup {
     Vystup::Domovu(crate::otazka::riadok_zavri(id))
 }
@@ -243,18 +276,25 @@ impl Vypnutie {
 
     /// `na_domov` = najprv kláves Domov (tlačidlo napájania na ovládači – človek môže byť v IPTV, Kinovni alebo pri
     /// filme; tieto obrazovky panel otázky neukážu a odložia ho až na Domov – skúška vlastníka 23. 12. 19:53).
-    fn ponuka(&mut self, na_domov: bool, film: bool, teraz: Instant, odkial: &str) -> Vec<Vystup> {
+    /// **H453:** `spat` – predvolené tlačidlo Späť (dlaždica Domova), inak Vypnúť.
+    fn ponuka(
+        &mut self,
+        (na_domov, film, spat): (bool, bool, bool),
+        teraz: Instant,
+        odkial: &str,
+    ) -> Vec<Vystup> {
         let id = self.nove_id();
         self.stav = Stav::Ponuka { id, od: teraz };
         let mut v = Vec::new();
         if na_domov {
             v.push(Vystup::KlavesDomov);
         }
-        v.push(otazka(id, DRUH_PONUKY));
+        v.push(otazka_ponuky(id, spat));
         v.push(Vystup::Dennik(format!(
-            "VYPNUTIE {odkial} – ponuka id={id}{}{} (H382)",
+            "VYPNUTIE {odkial} – ponuka id={id}{}{}{} (H382)",
             if na_domov { " na_domov=ano" } else { "" },
-            if film { " film=stop" } else { "" }
+            if film { " film=stop" } else { "" },
+            if spat { " predvolene=spat (H453)" } else { "" }
         )));
         v
     }
@@ -301,17 +341,30 @@ impl Vypnutie {
             Stav::Nic if !domov_moze => vec![Vystup::Dennik(
                 "TLACIDLO_NAPAJANIA – Domov teraz nemôže ukázať ponuku, nič (H382)".into(),
             )],
-            Stav::Nic => self.ponuka(true, film, teraz, "tlacidlo=napajanie"),
+            Stav::Nic => self.ponuka((true, film, false), teraz, "tlacidlo=napajanie"),
         }
     }
 
-    /// Nastavenia → Vypnúť krabičku: tá istá ponuka ako tlačidlo napájania.
+    /// Nastavenia → Vypnúť krabičku: tá istá ponuka ako tlačidlo napájania (skúšky; hlavná slučka volá
+    /// [`Self::ziadost_domova`]).
+    #[cfg(test)]
     pub fn z_nastaveni(&mut self, domov_moze: bool, teraz: Instant) -> Vec<Vystup> {
+        self.ziadost_domova(Odkial::Nastavenia, domov_moze, teraz)
+    }
+
+    /// **H440 (posudok Fable 25. 12., bod 4 – jedno okno vypnutia):** žiadosť Domova – Nastavenia → Vypnúť krabičku
+    /// alebo dlaždica Vypnúť na Domove: tá istá ponuka ako tlačidlo napájania (Domov je už na obrazovke – bez klávesu
+    /// Domov). Kurzor na Vypnúť (pohotovosť – vratná; rozhodnutie vlastníka H382), Reštartovať, Vypnúť obraz, Späť;
+    /// **H453:** z dlaždice Domova kurzor na Späť ([`POLE_PREDVOLENE`] – ochrana pred omylom).
+    pub fn ziadost_domova(&mut self, odkial: Odkial, domov_moze: bool, teraz: Instant) -> Vec<Vystup> {
         match self.stav {
-            Stav::Nic if domov_moze => self.ponuka(false, false, teraz, "z Nastavení"),
-            Stav::Nic => vec![Vystup::Dennik(
-                "VYPNUTIE z Nastavení – Domov teraz nemôže ukázať ponuku, nič (H382)".into(),
-            )],
+            Stav::Nic if domov_moze => {
+                self.ponuka((false, false, odkial == Odkial::Dlazdica), teraz, odkial.popis())
+            }
+            Stav::Nic => vec![Vystup::Dennik(format!(
+                "VYPNUTIE {} – Domov teraz nemôže ukázať ponuku, nič (H382)",
+                odkial.popis()
+            ))],
             // ponuka už je otvorená, krabička spí alebo sa reštartuje
             _ => Vec::new(),
         }
@@ -756,5 +809,51 @@ mod skusky {
         let v =
             a.odpovede(&odpoved(id_ponuky(&v, DRUH_PONUKY), VOLBA_VYPNUT), true, t0 + Duration::from_secs(2));
         assert!(a.v_pohotovosti() && v.iter().any(Vystup::zapisat_skrinku), "{v:?}");
+    }
+
+    /// **H440 (posudok Fable 25. 12., bod 4):** dlaždica Vypnúť na Domove – tá istá ponuka ako tlačidlo napájania
+    /// a Nastavenia (bez klávesu Domov – Domov je na obrazovke), Vypnúť = pohotovosť so zápisom čiernej skrinky (H405),
+    /// voľba len od človeka (H318), druhá žiadosť pri otvorenej ponuke nič; denník povie odkiaľ.
+    #[test]
+    fn h440_ponuka_z_dlazdice_domova() {
+        let t0 = Instant::now();
+        let mut a = Vypnutie::default();
+        let v = a.ziadost_domova(Odkial::Dlazdica, true, t0);
+        let id = id_ponuky(&v, DRUH_PONUKY);
+        assert!(!v.contains(&Vystup::KlavesDomov) && a.pyta_sa());
+        assert!(dennik(&v).iter().any(|r| r.contains("z dlaždice Domova")), "{:?}", dennik(&v));
+        assert!(a.ziadost_domova(Odkial::Dlazdica, true, t0).is_empty(), "druhá žiadosť – ponuka už je");
+        assert!(a.tlacidlo_napajania(true, true, false, t0).iter().all(|x| matches!(x, Vystup::Dennik(_))));
+        let v = a.odpovede(&odpoved(id, VOLBA_VYPNUT), false, t0);
+        assert!(!v.contains(&Vystup::Pohotovost) && a.pyta_sa(), "nie od človeka – nič");
+        let v = a.odpovede(&odpoved(id, VOLBA_VYPNUT), true, t0);
+        assert!(a.v_pohotovosti() && v.iter().any(Vystup::zapisat_skrinku), "{v:?}");
+        let mut b = Vypnutie::default();
+        assert!(
+            !b.ziadost_domova(Odkial::Dlazdica, false, t0).iter().any(|x| matches!(x, Vystup::Domovu(_)))
+        );
+    }
+
+    /// **H453 (vlastník 25. 12. 15:07 – ochrana pred omylom):** ponuka z dlaždice Domova má predvolené Späť (pole
+    /// `predvolene=spat`, denník to povie); tlačidlo napájania a Nastavenia bez poľa – kurzor na Vypnúť (H382).
+    #[test]
+    fn h453_dlazdica_predvolene_spat() {
+        let t0 = Instant::now();
+        let riadok = |v: &[Vystup]| {
+            v.iter()
+                .find_map(|x| match x {
+                    Vystup::Domovu(r) if r.contains(DRUH_PONUKY) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("ponuka")
+        };
+        let mut a = Vypnutie::default();
+        let v = a.ziadost_domova(Odkial::Dlazdica, true, t0);
+        assert!(riadok(&v).ends_with(" predvolene=spat"), "{}", riadok(&v));
+        assert!(dennik(&v).iter().any(|r| r.contains("predvolene=spat")), "{:?}", dennik(&v));
+        for (mut b, z) in [(Vypnutie::default(), true), (Vypnutie::default(), false)] {
+            let v = if z { b.tlacidlo_napajania(true, true, false, t0) } else { b.z_nastaveni(true, t0) };
+            assert!(!riadok(&v).contains(POLE_PREDVOLENE), "{}", riadok(&v));
+        }
     }
 }

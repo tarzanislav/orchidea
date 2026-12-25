@@ -103,8 +103,8 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     assert_eq!(siet, "Wi-Fi · not connected");
     let obraz = &r.iter().find(|(k, _)| *k == "stav.obraz").unwrap().1;
     assert_eq!(obraz, "1920\u{a0}×\u{a0}1080 · 60\u{a0}Hz");
-    // Späť, Domov, OK zavrú; šípky nič
-    for k in [Kluc::Spat, Kluc::Domov, Kluc::Ok] {
+    // Späť, Domov zavrú (H453: OK = Skontrolovať teraz – tests/domov_h453.rs); šípky nič
+    for k in [Kluc::Spat, Kluc::Domov] {
         assert_eq!(s.kluc(k), OdozvaStavu::Zavriet);
     }
     for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
@@ -219,8 +219,15 @@ fn kreslenie_pri_kazdej_velkosti_pisma_a_rezime() {
     for &(sw, sh) in televizory {
         for vp in VelkostPisma::VSETKY {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
-            for (druh, u) in [("plné", udaje_plne()), ("prázdne", UdajeStavu::default())] {
-                let s = StavKrabicky::nova(st, u);
+            // H453: aj s výsledkom ručnej kontroly aktualizácie (najdlhšia veta) pod tlačidlom Skontrolovať teraz
+            for (druh, u) in
+                [("plné", udaje_plne()), ("prázdne", UdajeStavu::default()), ("kontrola", udaje_plne())]
+            {
+                let mut s = StavKrabicky::nova(st, u);
+                if druh == "kontrola" {
+                    s.kluc(Kluc::Ok);
+                    s.nastav_vysledok_kontroly("pripravena");
+                }
                 let popis = s.stupnica().popis.velkost;
                 for (rezim, m) in &rezimy {
                     let jazyky: &[Jazyk] = if *m == 1.0 { &Jazyk::VSETKY } else { &[Jazyk::Sk] };

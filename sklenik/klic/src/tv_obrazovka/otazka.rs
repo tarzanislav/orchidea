@@ -264,7 +264,12 @@ pub(super) fn obsah(o: &PrijataOtazka, j: Jazyk) -> Option<Obsah> {
                 tlacidlo(crate::vypnutie::VOLBA_OBRAZ, "Vypnúť obraz", "Vypnout obraz", "Screen off"),
                 tlacidlo(crate::otazka::SPAT, "Späť", "Zpět", "Back"),
             ],
-            zamerane: 0,
+            // H453: z dlaždice Domova kurzor na Späť (ochrana pred omylom), inak na Vypnúť (H382)
+            zamerane: if o.pole(crate::vypnutie::POLE_PREDVOLENE) == Some(crate::otazka::SPAT) {
+                3
+            } else {
+                0
+            },
             priebeh: None,
         },
         crate::vypnutie::DRUH_RESTARTUJE => Obsah {
@@ -966,6 +971,10 @@ mod skusky {
             let ponuka = o(v::DRUH_PONUKY);
             assert_eq!(tlacidla(&ponuka), v::PORADIE_PONUKY, "{j:?}");
             assert_eq!(ponuka.zamerane, 0, "predvolené Vypnúť");
+            // H453: z dlaždice Domova predvolené Späť
+            let spat = OtazkaKlica::nova(v::ID_OTAZKY + 2, v::DRUH_PONUKY).s(v::POLE_PREDVOLENE, "spat");
+            let spat = obsah(&prijata(spat), j).unwrap();
+            assert_eq!(spat.tlacidla[spat.zamerane].0, crate::otazka::SPAT, "H453: dlaždica – Späť {j:?}");
             assert_eq!(ponuka.odseky.len(), 1, "jedna krátka veta – netreba čítať");
             assert!(o(v::DRUH_CAKA).tlacidla.is_empty() && o(v::DRUH_RESTARTUJE).tlacidla.is_empty());
             assert_eq!(tlacidla(&o(v::DRUH_ZLYHALO)), ["ok"]);

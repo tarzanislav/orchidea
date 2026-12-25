@@ -140,6 +140,7 @@ mod lyra_media;
 mod otazka;
 // H429: prenos fotiek, hudby a videí z telefónu alebo PC (server v domácej sieti len kým je okno otvorené)
 mod prenos;
+mod skratky_domova; // H440: skratky Domova (plagát hneď hrá, číslice = stanice, ponuka vypnutia)
 mod stav_krabicky;
 
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
@@ -186,6 +187,8 @@ enum Vstup {
     Hdmi,
     /// **H318:** otázka správcu systému (`OTAZKA …`, `OTAZKA_ZAVRI …` – celý riadok; klon karty)
     Otazka(String),
+    /// **H453:** výsledok ručnej kontroly aktualizácie (`AKTUALIZACIA_VYSLEDOK <slovo>` – slovo) pre Stav krabičky
+    Aktualizacia(String),
 }
 
 /// H68: správa pre obrazovky API tokenov.
@@ -466,6 +469,9 @@ pub const RIADOK_HDMI: &str = "HDMI hotplug";
 fn vstup_z_riadku(r: &str) -> Option<Vstup> {
     match r.trim().split_once(' ')? {
         ("HDMI", "hotplug") => Some(Vstup::Hdmi),
+        (crate::aktualizacia_pouzivatel::rucna::RIADOK_VYSLEDOK, s) => {
+            Some(Vstup::Aktualizacia(s.trim().into()))
+        }
         (crate::otazka::RIADOK_OTAZKY | crate::otazka::RIADOK_ZAVRI, _) => {
             Some(Vstup::Otazka(r.trim().to_string()))
         }
@@ -3470,6 +3476,7 @@ fn relacia_iptv(
     ine: &mut Vec<Vstup>,
     // H26: z Nastavení → Zdroje IPTV – správa zdrojov C (b804e59): otvoriť, odobrať, pridať
     sprava_zdrojov: bool,
+    mut cislica_domova: Option<u8>,
 ) -> Result<(Obrazovka, KoniecRelacie), String> {
     use crate::iptv::KrokIptv;
     o.meno = "IPTV";
@@ -3489,10 +3496,8 @@ fn relacia_iptv(
         for p in prikazy {
             let _ = vlakno.send(p);
         }
-        // H253: voľba IPTV „Spustiť stanicu automaticky“ (karta – predvolené áno)
-        let auto = crate::nastavenia_krabicky::iptv_automaticky_domova();
-        r.nastav_automaticky(auto);
-        println!("TV IPTV: otvorené (Živá TV{})", if auto { ", stanica automaticky" } else { "" });
+        // H253: voľba „Spustiť stanicu automaticky“ (karta – predvolené áno); H440: číslica z Domova 0 vždy, 1–9 nie
+        skratky_domova::automaticky(&mut r, cislica_domova);
         r
     };
     let mut minuta = i64::MIN;
@@ -3635,7 +3640,7 @@ fn relacia_iptv(
                         })
                         .collect()
                 }
-                Ok(Vstup::Iptv(sprava)) => vec![r.sprava(sprava)],
+                Ok(Vstup::Iptv(s)) => skratky_domova::sprava_iptv(&mut r, s, &mut cislica_domova),
                 // H70: pri písaní aj tlačidlá ovládača IR (Späť, OK, číslice) – `klavesy_pri_pisani`
                 Ok(Vstup::Klaves(kod, m)) if r.pise_text() => {
                     klavesy_pri_pisani(znaky, kod, m, std::time::Instant::now())
@@ -3732,7 +3737,7 @@ fn relacia_iptv(
                 // VOD: film alebo diel v prehrávači S3 bez servera (D b978ca5) – posun, OSD, časová os
                 KrokIptv::PrehrajVod(u, titul, cesta) => {
                     drop(o);
-                    println!("PREHRAVANIE 1");
+                    skratky_domova::zacni_film_iptv();
                     // pozreté (H17): štart hneď, koniec s percentami z poslednej polohy a dĺžky Xtream
                     let hlasit = titul.filter(|_| u.dlzka_ms.is_some_and(|d| d > 0));
                     if let Some(t) = &hlasit {
@@ -4572,7 +4577,7 @@ fn prehraj_prud(
 #[allow(clippy::too_many_arguments)]
 fn otvor_s3(
     na_nastavenia: bool,
-    titul: Option<String>,
+    titul: Option<(String, Option<bool>)>,
     odosli: &mpsc::Sender<Vstup>,
     s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
     s3: &mut Option<crate::s3::RelaciaS3>,
@@ -4612,9 +4617,12 @@ fn otvor_s3(
     r.pouzi_pamat_kniznic(pamat_s3().kniznice());
     // H394: plagát Kinovne na Domove – rovno detail titulu (súhrn z domova S3 v pamäti; jedno kreslenie – detail)
     let mut krok = krok;
-    if let Some(id) = titul {
+    if let Some((id, prehrat)) = titul {
         let suhrn = pamat_s3().citaj().and_then(|u| u.domov.polozky.get(&id).cloned());
-        let detail = r.otvor_z_domova_tv(id, suhrn);
+        let detail = match prehrat {
+            Some(od_zaciatku) => r.prehraj_z_domova_tv(id, od_zaciatku, suhrn), // H440: hneď prehrať
+            None => r.otvor_z_domova_tv(id, suhrn),
+        };
         krok.prikazy.extend(detail.prikazy);
         krok.zaznam.extend(detail.zaznam);
         krok.krok = detail.krok;
@@ -4810,10 +4818,15 @@ fn vykonaj_s3(
             d.zabudni_ziadosti_plagatov();
             let mut vlakno_plagatov = vlakno.cloned();
             let _ = plagaty_kinovne(d, &mut vlakno_plagatov, o.mierka);
+            // H453: po filme prvý plagát Pokračovať v sledovaní (bez neho ostáva dlaždica S3)
+            skratky_domova::po_zatvoreni_s3(d);
             o.kresli(d, vz);
         }
-        // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`)
-        crate::s3::KrokS3::Prehraj(u) => return Some(*u),
+        // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`); H453: značka pre návrat
+        crate::s3::KrokS3::Prehraj(u) => {
+            skratky_domova::film_s3();
+            return Some(*u);
+        }
     }
     None
 }
@@ -5116,7 +5129,8 @@ fn prehraj_s3(
                 | Vstup::Album(_)
                 | Vstup::DomovZberaca(_)
                 | Vstup::Hdmi
-                | Vstup::Otazka(_)),
+                | Vstup::Otazka(_)
+                | Vstup::Aktualizacia(_)),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -7918,6 +7932,7 @@ fn beh(
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
     // H383: počet dní počasia na Domove (Nastavenia, predvolené 3)
     d.nastav_dni_pocasia(dni_pocasia(&volby));
+    d.nastav_vypnutie_spravcom(std::os::unix::process::parent_id() == 1); // H440: ponuka správcu systému
     if dlazdica_s2::je_dlazdica() {
         let _ = nastav_dlazdicu_hybridu(&mut d);
     }
@@ -8382,8 +8397,8 @@ fn beh(
             }
             // H37: meno a ikona aplikácie hybridu z balíka – Domov sa prekreslí, keď je navrchu (dlaždica sa môže
             // aj objaviť alebo zmiznúť – nové údaje, potom meno a ikona ako pri dlaždici servera médií)
-            // H68: neskorá správa obrazovky API tokenov (obrazovka je už zatvorená) – nič
-            Ok(Vstup::Api(_)) => {}
+            // H68: neskorá správa obrazovky API tokenov (obrazovka je už zatvorená) – nič; H453: aj výsledok kontroly
+            Ok(Vstup::Api(_) | Vstup::Aktualizacia(_)) => {}
             // H89: fotka šetriča album; H94: bez fotky na karte šetrič Nočná orchidea (H191: to isté miesto ako
             // šetrič nad reláciami – `sprava_albumu`)
             Ok(Vstup::Album(sprava)) => sprava_albumu(
@@ -8694,7 +8709,9 @@ fn beh(
             // R437: výstup prehrávača mimo filmu (oneskorený riadok) – nič
             Ok(Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
             Ok(Vstup::Tlacidlo(t)) => {
-                let Some(k) = kluc_domova(t) else { continue };
+                // H440: ▶ a Info majú na samotnom Domove vlastný kláves (S3 a okno Počasia ▶ ako OK, Info nie)
+                let k_domova = skratky_domova::kluc_len_domova(t).filter(|_| s3.is_none() && okno.is_none());
+                let Some(k) = kluc_domova(t).or(k_domova) else { continue };
                 if let Some(r) = s3.as_mut() {
                     let mut krok = r.kluc(k);
                     // H57: čakajúce smerové klávesy do toho istého kreslenia – kým krok len kreslí
@@ -8795,7 +8812,7 @@ fn beh(
                     continue;
                 }
                 let zamerany_pred = d.zamerany();
-                let mut akcia = d.udalost(Udalost::Kluc(k));
+                let mut akcia = d.udalost(Udalost::Kluc(k_domova.unwrap_or(k)));
                 // H70 (vlastník 7. 12.: „občas musím dvakrát kliknúť“): kláves bez odozvy na Domove do záznamu –
                 // šípka na okraji, Späť, číslica … (pri ďalšej skúške je vidieť, či prišiel a na ktorom prvku)
                 if akcia == Akcia::Nic {
@@ -8855,12 +8872,13 @@ fn beh(
                         zamer_s3(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
-                    // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť
-                    Akcia::Spusti(Aplikacia::ZivaTv) => {
+                    // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť; H440: číslica
+                    a @ (Akcia::Spusti(Aplikacia::ZivaTv) | Akcia::ZivaStanica(_)) => {
+                        let c = skratky_domova::cislica_zivej(a);
                         if let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) {
                             let mut ine = Vec::new();
                             let (o2, koniec) =
-                                relacia_iptv(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, false)?;
+                                relacia_iptv(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, false, c)?;
                             o = o2;
                             if matches!(koniec, KoniecRelacie::KoniecVstupu) {
                                 return Ok(());
@@ -8869,8 +8887,8 @@ fn beh(
                                 let _ = odosli.send(x);
                             }
                         }
-                        // H236: návrat z podokna – zameranie na dlaždicu S3
-                        zamer_s3(&mut d);
+                        // H236: návrat z podokna – dlaždica S3; H453: po filme IPTV prvý plagát Pokračovať
+                        skratky_domova::po_iptv(&mut d);
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                     // H34 (A): Filmy a seriály = doplnky LÝRY (prehľad, pri prázdnej zbierke správa), potom Domov späť
@@ -8914,35 +8932,19 @@ fn beh(
                     }
                     // H394 (vlastník 23. 12. 20:04): plagát Kinovne na Domove (Pokračovať v sledovaní, Novo pridané)
                     // – detail titulu v Kinovni, „Pokračovať“ zamerané; Späť z detailu → Domov (H236: na dlaždicu S3)
-                    a @ (Akcia::Pokracuj(_) | Akcia::OtvorNovinku(_)) => {
-                        let titul = match a {
-                            Akcia::Pokracuj(i) => d.udaje().pokracovanie.get(i),
-                            Akcia::OtvorNovinku(i) => d.udaje().novinky.get(i),
-                            _ => None,
-                        };
-                        if let Some(id) = titul.map(|t| t.id.clone()) {
-                            println!(
-                                "TV Domov: plagát Kinovne ({}) – detail titulu",
-                                if matches!(a, Akcia::Pokracuj(_)) {
-                                    "Pokračovať"
-                                } else {
-                                    "Novo pridané"
-                                }
-                            );
+                    // H440: OK či ▶ na Pokračovať hneď pokračuje, ▶ na Novo pridané od začiatku (`skratky_domova`)
+                    a @ (Akcia::Pokracuj(_)
+                    | Akcia::OtvorNovinku(_)
+                    | Akcia::PokracujHned(_)
+                    | Akcia::PrehrajNovinku(_)) => {
+                        if let Some(titul) = skratky_domova::titul_plagatu(&d, a) {
                             zamer_s3(&mut d);
-                            otvor_s3(
-                                false,
-                                Some(id),
-                                odosli,
-                                &mut s3_vlakno,
-                                &mut s3,
-                                &mut o,
-                                &mut d,
-                                &v,
-                                st,
-                            );
+                            let (s3v, s3r) = (&mut s3_vlakno, &mut s3);
+                            otvor_s3(false, Some(titul), odosli, s3v, s3r, &mut o, &mut d, &v, st);
                         }
                     }
+                    // H440: dlaždica Vypnúť pod správcom systému – tá istá ponuka ako tlačidlo napájania a Nastavenia
+                    Akcia::PonukaVypnutia => println!("{}", skratky_domova::RIADOK_VYPNUT_KRABICKU_DOMOV),
                     // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
                     // pohotovosti cez CEC podľa `cec=`; prebudí ho ľubovoľné tlačidlo
                     Akcia::Vypnut => {
@@ -9015,7 +9017,7 @@ fn beh(
                                 KoniecNastaveni::ZdrojeIptv => {
                                     let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) else { continue };
                                     let (o2, koniec) = relacia_iptv(
-                                        o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, true,
+                                        o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, true, None,
                                     )?;
                                     o = o2;
                                     match koniec {
@@ -9217,7 +9219,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::Album(_)
                 | Vstup::DomovZberaca(_)
                 | Vstup::Hdmi
-                | Vstup::Otazka(_)),
+                | Vstup::Otazka(_)
+                | Vstup::Aktualizacia(_)),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
@@ -9634,8 +9637,10 @@ pub struct RiadenieTv {
     odpovede: Vec<String>,
     /// **H327:** Domov poslal žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     klon_ziadost: bool,
-    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`])
-    vypnut_krabicku: bool,
+    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`]); H440: aj dlaždica
+    vypnut_krabicku: Option<crate::vypnutie::Odkial>,
+    /// **H453:** Stav krabičky → Skontrolovať teraz (`aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST`)
+    kontrola_aktualizacie: bool,
     /// **H343:** obnovy Domova tepom v okne 10 min (stupňovanie na riadený reštart krabičky)
     eskalacia: crate::strazca_zivota::Eskalacia,
     /// **H343:** dôvod riadeného reštartu po opakovaných obnovách – vyberie ho hlavná slučka cez
@@ -9702,8 +9707,10 @@ enum RiadokDomova<'a> {
     Odpoved(&'a str),
     /// **H327:** žiadosť o kópiu systému z Nastavení ([`RIADOK_KLON_ZIADOST`])
     KlonZiadost,
-    /// **H376:** žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`])
-    VypnutKrabicku,
+    /// **H376:** žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`]); H440: aj dlaždica Vypnúť
+    VypnutKrabicku(crate::vypnutie::Odkial),
+    /// **H453:** Stav krabičky → Skontrolovať teraz
+    KontrolaAktualizacie,
     /// **H364:** voľba hlásení chýb v Nastaveniach uložená ([`RIADOK_HLASENIA_ZMENA`])
     ZmenaHlaseni,
     /// ostatné – do záznamu
@@ -9737,8 +9744,12 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
         RIADOK_KLON_ZIADOST => RiadokDomova::KlonZiadost,
-        RIADOK_VYPNUT_KRABICKU => RiadokDomova::VypnutKrabicku,
+        RIADOK_VYPNUT_KRABICKU => RiadokDomova::VypnutKrabicku(crate::vypnutie::Odkial::Nastavenia),
+        skratky_domova::RIADOK_VYPNUT_KRABICKU_DOMOV => {
+            RiadokDomova::VypnutKrabicku(crate::vypnutie::Odkial::Dlazdica)
+        }
         RIADOK_HLASENIA_ZMENA => RiadokDomova::ZmenaHlaseni,
+        crate::aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST => RiadokDomova::KontrolaAktualizacie,
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
@@ -9930,9 +9941,10 @@ impl RiadenieTv {
                                     h.push("TV (H327): žiadosť o kópiu systému z Nastavení".into());
                                     self.klon_ziadost = true;
                                 }
-                                RiadokDomova::VypnutKrabicku => {
-                                    h.push("TV (H376): žiadosť o vypnutie krabičky z Nastavení".into());
-                                    self.vypnut_krabicku = true;
+                                RiadokDomova::KontrolaAktualizacie => self.kontrola_aktualizacie = true,
+                                RiadokDomova::VypnutKrabicku(odkial) => {
+                                    h.push(format!("TV (H376): žiadosť o vypnutie {}", odkial.popis()));
+                                    self.vypnut_krabicku = Some(odkial);
                                 }
                                 RiadokDomova::ZmenaHlaseni => {
                                     h.push(
@@ -10288,9 +10300,19 @@ impl RiadenieTv {
         std::mem::take(&mut self.klon_ziadost)
     }
 
-    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení od posledného volania.
-    pub fn vezmi_vypnut_krabicku(&mut self) -> bool {
+    /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení od posledného volania (H440: aj dlaždica).
+    pub fn vezmi_vypnut_krabicku(&mut self) -> Option<crate::vypnutie::Odkial> {
         std::mem::take(&mut self.vypnut_krabicku)
+    }
+
+    /// **H453:** Domov poslal „Skontrolovať teraz“ od posledného volania; výsledok mu ide [`Self::vysledok_aktualizacie`].
+    pub fn vezmi_kontrolu_aktualizacie(&mut self) -> bool {
+        std::mem::take(&mut self.kontrola_aktualizacie)
+    }
+
+    /// **H453:** výsledok ručnej kontroly aktualizácie pre Domov (`AKTUALIZACIA_VYSLEDOK <slovo>`).
+    pub fn vysledok_aktualizacie(&mut self, riadok: &str) {
+        self.posli(riadok);
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -11488,7 +11510,9 @@ mod skusky {
         assert_eq!(riadok_domova("KLON_ZIADOST"), RiadokDomova::KlonZiadost);
         assert!(matches!(riadok_domova("KLON_ZIADOST x"), RiadokDomova::Zaznam(_)));
         // H376: žiadosť o vypnutie krabičky z Nastavení
-        assert_eq!(riadok_domova("VYPNUT_KRABICKU"), RiadokDomova::VypnutKrabicku);
+        use crate::vypnutie::Odkial;
+        assert_eq!(riadok_domova("VYPNUT_KRABICKU"), RiadokDomova::VypnutKrabicku(Odkial::Nastavenia));
+        assert_eq!(riadok_domova("VYPNUT_KRABICKU_DOMOV"), RiadokDomova::VypnutKrabicku(Odkial::Dlazdica));
         assert!(matches!(riadok_domova("VYPNUT_KRABICKU x"), RiadokDomova::Zaznam(_)));
         // H364: voľba hlásení v Nastaveniach – správca zruší pamäť súhlasu
         assert_eq!(riadok_domova("HLASENIA_VON_ZMENA"), RiadokDomova::ZmenaHlaseni);
@@ -13828,8 +13852,8 @@ mod skusky {
             &kod[z..k]
         };
         // H337: +1 – okno Počasia zatvorené samo po mieste domácnosti zo zberača; H394: +1 – plagát Kinovne na Domove
-        // (detail titulu – po Späť na dlaždicu S3)
-        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 12, "štart a návraty v slučke Domova");
+        // (detail titulu – po Späť na dlaždicu S3); H453: −1 – Živá TV cez `skratky_domova::po_iptv` (bez filmu S3)
+        assert_eq!(telo("beh").matches("zamer_s3(&mut d);").count(), 11, "štart a návraty v slučke Domova");
         assert!(
             telo("prebud").contains("Kluc::Domov));\n        // H236"),
             "po Vypnúť S3 po predvolenom prvku"
@@ -14440,105 +14464,4 @@ mod skusky_h174 {
 
 /// **H205** (kontrola H202): vstup prehrávača stanice bez čakania a zoznam staníc počas otvárania stanice.
 #[cfg(test)]
-mod skusky_h205 {
-    use super::*;
-
-    /// D2: prehrávač nečíta (zaseknutý v jadre) – tri panely stanice (~33 kB) a riadky: zápis nikdy nečaká, väčšia
-    /// správa sa pošle celá alebo vôbec; po Stop sa neposiela nič okrem odpovede na žiadosť o obrazovku.
-    #[test]
-    fn d2_zapis_bez_cakania_ked_prehravac_necita() {
-        let mut dieta = std::process::Command::new("sleep")
-            .arg("30")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .expect("sleep");
-        let mut w = RuraPrehravaca::nova(dieta.stdin.take().unwrap());
-        let panel = orchidea_tv::iptv::PanelStanice {
-            cislo: 61,
-            meno: "Lúka jedna".into(),
-            relacia: None,
-            logo: Some(orchidea_tv::s3::Plagat { body: vec![0xFF00_FF00; 128 * 64], w: 128, h: 64 }),
-        };
-        let od = std::time::Instant::now();
-        let mut poslane = Vec::new();
-        for _ in 0..3 {
-            crate::prehravac_prud::zapis_panel_stanice(&mut w, &panel).unwrap();
-            poslane.push(w.odosli("panel stanice"));
-        }
-        // malé riadky, kým sa rúra nenaplní – potom zahodené, nie čakanie
-        let mut riadkov = 0;
-        while w.riadok(&"PRUD_CISLO 1 1 -".repeat(100)) {
-            riadkov += 1;
-            assert!(riadkov < 100, "rúra sa nenaplnila");
-        }
-        let cas = od.elapsed();
-        let _ = dieta.kill();
-        let _ = dieta.wait();
-        assert_eq!(poslane, [true, false, false], "druhý panel sa do 64 kB nezmestí celý");
-        assert!(cas < std::time::Duration::from_millis(500), "zápis čakal {cas:?}");
-        w.stop();
-        assert!(!w.riadok("PRUD_CISLO -"), "po Stop sa nič neposiela");
-    }
-
-    /// D1: počas otvárania stanice (zoznam na obrazovke relácie) sa kreslí až pri prázdnom kanáli – desať log
-    /// a žiadosť o obrazovku: žiadosť sa vybaví bez jediného kreslenia; keď prehrávač žiada obrazovku, nekreslí sa.
-    #[test]
-    fn d1_ziadost_o_obrazovku_pred_kreslenim() {
-        let (tx, rx) = mpsc::channel();
-        for i in 0..10 {
-            let logo = orchidea_tv::s3::Plagat { body: vec![0; 4], w: 2, h: 2 };
-            tx.send(Vstup::Iptv(crate::iptv::SpravaIptv::Logo(i, logo))).unwrap();
-        }
-        tx.send(Vstup::Prehravac(crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY.into())).unwrap();
-        let mut odlozene = OdlozeneKreslenie::default();
-        let mut kresleni = 0;
-        let od = std::time::Instant::now();
-        let mut vybavena = None;
-        // ako slučka `prehraj_prud`: kreslenie (na 02 ~200 ms) len pri prázdnom kanáli
-        while vybavena.is_none() {
-            let x = match pred_prijatim(&rx, &odlozene, false) {
-                PredPrijatim::Sprava(x) => x,
-                PredPrijatim::Kreslit => {
-                    kresleni += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    odlozene = OdlozeneKreslenie::default();
-                    continue;
-                }
-                PredPrijatim::Cakat => rx.recv().unwrap(),
-            };
-            match x {
-                Vstup::Iptv(_) => odlozene.pridaj(&crate::iptv::KrokIptv::KresliOblast(vec![
-                    orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 10.0, 10.0),
-                ])),
-                Vstup::Prehravac(r) if r == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY => {
-                    vybavena = Some(od.elapsed())
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(kresleni, 0, "pred žiadosťou o obrazovku sa nekreslilo");
-        assert!(vybavena.unwrap() < std::time::Duration::from_millis(200), "{vybavena:?}");
-        assert!(odlozene.je(), "kreslenie čaká");
-        // prehrávač žiada obrazovku (príznak z čítania výstupu) – pri prázdnom kanáli sa nekreslí, čaká sa
-        assert!(matches!(pred_prijatim(&rx, &odlozene, true), PredPrijatim::Cakat));
-        assert!(matches!(pred_prijatim(&rx, &odlozene, false), PredPrijatim::Kreslit));
-        assert!(matches!(pred_prijatim(&rx, &OdlozeneKreslenie::default(), false), PredPrijatim::Cakat));
-    }
-
-    /// **H340:** server médií hneď po štarte – len zapnuté, raz za beh (značka), nie po hybride či meraní a nie nad
-    /// oknom Počasia.
-    #[test]
-    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
-    fn h340_s3_po_starte_raz_za_beh() {
-        let d = std::env::temp_dir().join(format!("klic-h340-{}", std::process::id()));
-        let z = d.join("s3-po-starte");
-        let _ = std::fs::remove_dir_all(&d);
-        assert!(!s3_po_starte_raz(false, false, false, &z), "vypnuté");
-        assert!(!s3_po_starte_raz(true, true, false, &z), "po hybride alebo meraní");
-        assert!(!s3_po_starte_raz(true, false, true, &z), "nad oknom Počasia");
-        assert!(!z.exists());
-        assert!(s3_po_starte_raz(true, false, false, &z), "prvý štart Domova");
-        assert!(!s3_po_starte_raz(true, false, false, &z), "druhý štart Domova v tom istom behu");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-}
+mod skusky_h205; // H453: v `tv_obrazovka/skusky_h205.rs` (strážca veľkosti H423)
