@@ -5,13 +5,20 @@
 //!   dĺžky N/2 (L2);
 //! - [`prevzorkovanie`] – prevzorkovač ľubovoľného pomeru: polyfázový filter sinc × okno Kaiser, 128 fáz × 64
 //!   odbočiek, lineárna interpolácia medzi fázami (L1). Samotné prevzorkovanie 55 : 54 je **verné preladenie
-//!   súborov** (tón × 54/55, skladba o 1,8 % dlhšia).
+//!   súborov** (tón × 54/55, skladba o 1,8 % dlhšia);
+//! - [`vokoder`] – fázový vokodér so zamknutím fáz, prechodovým režimom a spoločným otočením kanálov (L3);
+//! - [`retaz`] – preladenie: verné (len prevzorkovanie) alebo so zachovaním tempa (vokodér + prevzorkovač).
 //!
 //! Všetko v plávajúcej čiarke `f32`, sínusy a kosínusy z [`orchidea_jadro::matematika`] – výsledok rovnaký na
 //! všetkých strojoch. Žiadne vlákna, žiadna pamäť počas spracovania (tabuľky sa pripravia vopred).
 
 pub mod fft;
 pub mod prevzorkovanie;
+pub mod retaz;
+pub mod vokoder;
+
+#[cfg(test)]
+mod skusky_vokodera;
 
 /// Posun 440 → 432 Hz: pomer frekvencií 54/55 (−31,77 centu).
 pub const POMER_432: f64 = 54.0 / 55.0;
