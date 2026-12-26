@@ -151,6 +151,9 @@ pub const PRVE_ZA_DEN: usize = 150;
 pub const ROBOT_ZA_DEN: usize = 100;
 /// Robot Hýfa: najkratší odstup dvoch požiadaviek na `/items`.
 pub const ODSTUP_ROBOTA: Duration = Duration::from_secs(5);
+/// **Posudok D1:** požiadavky bez človeka (pozadie, prvé načítanie, robot) spolu najviac toľko za deň – zvyšok
+/// dennej poistky [`ITEMS_ZA_DEN`] ostáva človeku.
+pub const AUTO_ZA_DEN: usize = 200;
 /// Posledná poistka: všetky požiadavky na `/items` spolu za deň.
 pub const ITEMS_ZA_DEN: usize = 300;
 /// Akcia človeka smie na voľné miesto počkať najviac toľko (dlhšie → „odložené“).
@@ -200,6 +203,8 @@ pub struct Strazca {
     okna: [VecDeque<Instant>; 5],
     /// všetky `/items` za posledný deň
     den: VecDeque<Instant>,
+    /// požiadavky bez človeka za posledný deň (posudok D1)
+    auto: VecDeque<Instant>,
     /// odstup po 429/503 – nič na `/items` pred týmto časom
     odstup_do: Option<Instant>,
     /// ďalší odstup bez `Retry-After` (zdvojuje sa)
@@ -228,8 +233,10 @@ impl Strazca {
         while okno.front().is_some_and(|&x| teraz.saturating_duration_since(x) >= p.okno) {
             okno.pop_front();
         }
-        while self.den.front().is_some_and(|&x| teraz.saturating_duration_since(x) >= DEN) {
-            self.den.pop_front();
+        for d in [&mut self.den, &mut self.auto] {
+            while d.front().is_some_and(|&x| teraz.saturating_duration_since(x) >= DEN) {
+                d.pop_front();
+            }
         }
         let mut cakaj = Duration::ZERO;
         if let Some(o) = self.odstup_do.filter(|&o| o > teraz) {
@@ -240,6 +247,12 @@ impl Strazca {
             && let Some(&x) = okno.get(okno.len() - p.n)
         {
             cakaj = cakaj.max((x + p.okno).saturating_duration_since(teraz));
+        }
+        if u != Ucel::Clovek
+            && self.auto.len() >= AUTO_ZA_DEN
+            && let Some(&x) = self.auto.get(self.auto.len() - AUTO_ZA_DEN)
+        {
+            cakaj = cakaj.max((x + DEN).saturating_duration_since(teraz));
         }
         if self.den.len() >= ITEMS_ZA_DEN
             && let Some(&x) = self.den.get(self.den.len() - ITEMS_ZA_DEN)
@@ -256,6 +269,9 @@ impl Strazca {
         }
         okno.push_back(teraz + cakaj);
         self.den.push_back(teraz + cakaj);
+        if u != Ucel::Clovek {
+            self.auto.push_back(teraz + cakaj);
+        }
         self.pocty[d.index()] += 1;
         Ok(cakaj)
     }
@@ -301,10 +317,119 @@ impl Strazca {
     }
 }
 
-/// Spoločný strážca procesu.
+/// Značka zápisu stavu strážcu.
+const ZNACKA_STAVU: &str = "s3-strazca-1";
+/// **Posudok B1:** stav strážcu v RAM medzi procesmi (prežije reštart procesu TV, nie krabičky).
+pub const SUBOR_RUN: &str = "/run/sklenik/s3-strazca.txt";
+/// Slot stavu strážcu na karte (prežije reštart krabičky) a ako často sa zapíše.
+pub const SLOT_KARTY: &str = "strazca-s3";
+pub const NA_KARTU_KAZDYCH: Duration = Duration::from_secs(600);
+
+/// Sekundy UNIX, keď hodiny majú čas zo siete (inak `None` – stav sa neukladá ani nečíta).
+pub fn unix_teraz() -> Option<i64> {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    (s >= crate::nocny_pokus::NAJSKORSI_CAS_S).then_some(s)
+}
+
+impl Strazca {
+    /// **Posudok B1:** stav na uloženie – časy požiadaviek v oknách a odstup po 429/503 v sekundách UNIX (`unix` =
+    /// sekundy UNIX zodpovedajúce `teraz`).
+    pub fn na_text(&self, teraz: Instant, unix: i64) -> String {
+        let na_unix = |x: &Instant| match x.checked_duration_since(teraz) {
+            Some(d) => unix + d.as_secs() as i64,
+            None => unix - teraz.saturating_duration_since(*x).as_secs() as i64,
+        };
+        let riadok = |meno: &str, d: &VecDeque<Instant>| {
+            format!("{meno}={}\n", d.iter().map(|x| na_unix(x).to_string()).collect::<Vec<_>>().join(","))
+        };
+        let mut t = format!(
+            "{ZNACKA_STAVU}\nodstup_do={}\ndalsi_odstup={}\n",
+            self.odstup_do.map_or(0, |x| na_unix(&x)),
+            self.dalsi_odstup.map_or(0, |d| d.as_secs())
+        );
+        for (i, o) in self.okna.iter().enumerate() {
+            t += &riadok(&format!("t{i}"), o);
+        }
+        t += &riadok("den", &self.den);
+        t += &riadok("auto", &self.auto);
+        t
+    }
+
+    /// Stav z uloženia (iná značka alebo poškodené → nič); časy staršie ako okná vypadnú pri ďalšej požiadavke.
+    pub fn z_textu(t: &str, teraz: Instant, unix: i64) -> Option<Strazca> {
+        let mut r = t.lines();
+        if r.next()? != ZNACKA_STAVU {
+            return None;
+        }
+        let na_instant = |u: i64| {
+            if u >= unix {
+                teraz + Duration::from_secs((u - unix) as u64)
+            } else {
+                teraz.checked_sub(Duration::from_secs((unix - u) as u64)).unwrap_or(teraz)
+            }
+        };
+        let mut s = Strazca::default();
+        for l in r {
+            let (k, v) = l.split_once('=')?;
+            let casy = || -> VecDeque<Instant> {
+                v.split(',')
+                    .filter_map(|x| x.parse::<i64>().ok())
+                    .filter(|&u| u > unix - 86_400)
+                    .map(na_instant)
+                    .collect()
+            };
+            match k {
+                "odstup_do" => s.odstup_do = v.parse::<i64>().ok().filter(|&u| u > unix).map(na_instant),
+                "dalsi_odstup" => {
+                    s.dalsi_odstup = v.parse::<u64>().ok().filter(|&d| d > 0).map(Duration::from_secs)
+                }
+                "den" => s.den = casy(),
+                "auto" => s.auto = casy(),
+                _ => {
+                    let i: usize = k.strip_prefix('t')?.parse().ok()?;
+                    *s.okna.get_mut(i)? = casy();
+                }
+            }
+        }
+        Some(s)
+    }
+}
+
+/// Stav strážcu pri štarte procesu prišiel z `/run` (inak ho vlákno S3 načíta z karty).
+static Z_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Spoločný strážca procesu (pri prvom použití stav z [`SUBOR_RUN`] – reštart procesu strop nezruší).
 pub fn spolocny() -> Arc<Mutex<Strazca>> {
     static S: OnceLock<Arc<Mutex<Strazca>>> = OnceLock::new();
-    Arc::clone(S.get_or_init(Default::default))
+    Arc::clone(S.get_or_init(|| {
+        let s = if cfg!(test) {
+            None
+        } else {
+            let z_run = || Some((std::fs::read_to_string(SUBOR_RUN).ok()?, unix_teraz()?));
+            z_run().and_then(|(t, u)| Strazca::z_textu(&t, Instant::now(), u))
+        };
+        Z_RUN.store(s.is_some(), std::sync::atomic::Ordering::Relaxed);
+        Arc::new(Mutex::new(s.unwrap_or_default()))
+    }))
+}
+
+/// Stav spoločného strážcu na uloženie (`None` = bez času zo siete).
+pub fn text_spolocneho() -> Option<String> {
+    let u = unix_teraz()?;
+    Some(spolocny().lock().unwrap_or_else(|e| e.into_inner()).na_text(Instant::now(), u))
+}
+
+/// Vlákno S3 pri štarte: stav z karty, ak `/run` nič nemal (reštart krabičky). Vráti, či sa použil.
+pub fn nacitaj_z_karty(t: &str) -> bool {
+    let s = spolocny();
+    if Z_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let Some(st) = unix_teraz().and_then(|u| Strazca::z_textu(t, Instant::now(), u)) else { return false };
+    let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+    let (pocty, odlozene, odmietnute, riadok_od) = (g.pocty, g.odlozene, g.odmietnute, g.riadok_od);
+    *g = Strazca { pocty, odlozene, odmietnute, riadok_od, ..st };
+    true
 }
 
 /// Riadok `S3_POZIADAVKY` spoločného strážcu (raz za hodinu – inak `None`).
@@ -315,8 +440,8 @@ pub fn riadok_hodiny() -> Option<String> {
 /// Značka „KLÍČ práve púšťa klávesy robota Hýfa“ (proces 1 → proces TV, RAM).
 pub const ZNACKA_ROBOTA: &str = "/run/sklenik/s3-robot";
 /// Značka platí toľko po poslednom klávese robota.
-pub const ROBOT_PLATI: Duration = Duration::from_secs(10 * 60);
-const ZNACKA_ROBOTA_KAZDYCH: Duration = Duration::from_secs(30);
+pub const ROBOT_PLATI: Duration = Duration::from_secs(90);
+const ZNACKA_ROBOTA_KAZDYCH: Duration = Duration::from_secs(10);
 
 /// Proces 1 (KLÍČ) pustil kláves robota Hýfa – obnoví značku (najviac raz za 30 s; chyba sa ignoruje).
 pub fn znacka_robota() {
@@ -326,7 +451,16 @@ pub fn znacka_robota() {
         return;
     }
     *g = Some(Instant::now());
-    let _ = std::fs::write(ZNACKA_ROBOTA, b"1\n");
+    if !cfg!(test) {
+        let _ = std::fs::write(ZNACKA_ROBOTA, b"1\n");
+    }
+}
+
+/// Kláves človeka (KLÍČ): značka robota preč – ďalšie požiadavky sú znova akcia človeka.
+pub fn zrus_znacku_robota() {
+    if !cfg!(test) {
+        let _ = std::fs::remove_file(ZNACKA_ROBOTA);
+    }
 }
 
 /// Proces TV: je značka robota čerstvá? (súbor sa pozrie najviac raz za 30 s; v skúškach nie)
@@ -356,12 +490,14 @@ pub struct PrenosSoStrazcom<P> {
     pub strazca: Arc<Mutex<Strazca>>,
     /// spánok vlákna (skúšky – bez čakania)
     pub spi: fn(Duration),
+    /// stav po požiadavke na `/items` do [`SUBOR_RUN`] (len spoločný strážca v prevádzke)
+    pub do_run: bool,
 }
 
 impl<P> PrenosSoStrazcom<P> {
     /// So spoločným strážcom procesu.
     pub fn novy(vnutri: P) -> Self {
-        PrenosSoStrazcom { vnutri, strazca: spolocny(), spi: std::thread::sleep }
+        PrenosSoStrazcom { vnutri, strazca: spolocny(), spi: std::thread::sleep, do_run: !cfg!(test) }
     }
 }
 
@@ -383,6 +519,14 @@ impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSoStrazcom<P> {
             Err(za) => return Err(lyra_s3::Chyba::Odlozene(za)),
             Ok(c) if !c.is_zero() => (self.spi)(c),
             Ok(_) => {}
+        }
+        // posudok B1: stav do /run (tmpfs) – reštart procesu strop nezruší
+        if d.items()
+            && self.do_run
+            && let Some(u) = unix_teraz()
+        {
+            let t = self.strazca.lock().unwrap_or_else(|e| e.into_inner()).na_text(Instant::now(), u);
+            let _ = std::fs::write(SUBOR_RUN, t);
         }
         let r = self.vnutri.posli(metoda, url, polia, telo);
         if d.items()
@@ -482,6 +626,36 @@ mod skusky {
     }
 
     #[test]
+    fn rezerva_cloveka_a_strop_po_restarte() {
+        let mut s = Strazca::default();
+        let t0 = Instant::now();
+        let u0 = 1_800_000_000i64;
+        // celý deň pozadie, prvé načítanie a robot – spolu najviac AUTO_ZA_DEN
+        let mut auto = 0;
+        for i in 0..(24 * 3600u64) {
+            let u = [Ucel::Pozadie, Ucel::Prve, Ucel::Robot][(i % 3) as usize];
+            auto += usize::from(s.povol(Druh::Zoznam, u, t0 + Duration::from_secs(i)).is_ok());
+        }
+        assert!(auto <= AUTO_ZA_DEN, "{auto}");
+        // človeku ostáva rezerva
+        let t1 = t0 + Duration::from_secs(24 * 3600 - 1);
+        assert!(s.povol(Druh::Detail, Ucel::Clovek, t1).is_ok(), "rezerva človeka");
+        // reštart procesu: stav cez text – strop platí ďalej, odstup po 429 tiež
+        s.odpoved(429, None, t1);
+        let t = s.na_text(t1, u0);
+        let mut s2 = Strazca::z_textu(&t, t1, u0).unwrap();
+        assert!(s2.povol(Druh::Zoznam, Ucel::Pozadie, t1).is_err(), "odstup po 429 prežil reštart");
+        let t2 = t1 + Duration::from_secs(7 * 3600);
+        let mut s3 = Strazca::z_textu(&t, t2, u0 + 7 * 3600).unwrap();
+        let mut n = 0;
+        for i in 0..3600u64 {
+            n += usize::from(s3.povol(Druh::Zoznam, Ucel::Pozadie, t2 + Duration::from_secs(i)).is_ok());
+        }
+        assert!(n <= POZADIE_ZA_HODINU && auto + n <= AUTO_ZA_DEN + POZADIE_ZA_HODINU, "{n}");
+        assert!(Strazca::z_textu("iny\n", t1, u0).is_none());
+    }
+
+    #[test]
     fn robot_vlastny_denny_strop() {
         let mut s = Strazca::default();
         let t0 = Instant::now();
@@ -559,6 +733,7 @@ mod skusky {
             vnutri: Pocitadlo(Arc::clone(&n)),
             strazca: Arc::new(Mutex::new(Strazca::default())),
             spi: |_| {},
+            do_run: false,
         };
         let url = |c: &str| Url { zabezpecene: false, hostitel: "s".into(), port: 80, cesta: c.into() };
         use lyra_s3::Prenos as _;

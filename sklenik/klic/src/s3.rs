@@ -5821,6 +5821,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H380 (posudok B1/N2):** krabička sa práve spárovala so serverom S3 – párovanie zoznamov hneď: odklad a chyby
     /// z času pred spárovaním preč.
     fn parovanie_po_sparovani_s3(&mut self) {
+        self.kniznica.zabudni(); // H460: nové párovanie (možno iný účet) – knižnica nanovo
         self.parovanie.znova_hned();
         self.parovanie_dalsi = None;
         // H392: časy výsledkov v denníku od spárovania (meranie u vlastníka – názvy hneď, položky za X ms)
@@ -6886,10 +6887,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
         loop {
-            // H460: raz za hodinu počty požiadaviek podľa druhu (len čísla) do denníka a čiernej skrinky
-            if let Some(r) = crate::s3_strazca::riadok_hodiny() {
-                (v.posli)(SpravaS3::Zaznam(r));
-            }
+            // H460: počty požiadaviek raz za hodinu, stav stropu na kartu (s3/kniznica_vlakna.rs)
+            v.strazca_kazdu_chvilu();
             let (p, z_fronty) = match odlozeny.take() {
                 Some(p) => (p, false),
                 None => match rx.try_recv() {
@@ -7136,6 +7135,7 @@ struct VlaknoS3<M> {
     kniznica: crate::s3_kniznica::Kniznica,
     kniznica_zapnuta: bool,
     kniznica_index: Option<u64>,
+    strazca_na_karte: Option<Instant>,
     parovanie: crate::s3_parovanie::Parovanie,
     parovanie_dalsi: Option<Instant>,
     parovanie_volby: Option<orchidea_tv::s3::tematicke::VolbyTematickych>,
@@ -7339,6 +7339,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             kniznica: Default::default(),
             kniznica_zapnuta: !cfg!(test),
             kniznica_index: None,
+            strazca_na_karte: None,
             // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
             parovanie: {
                 let mut p = crate::s3_parovanie::Parovanie::default();
@@ -8881,6 +8882,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H99:** strana knižnice zo servera – najprv relácii, potom prvá strana Filmov či Seriálov (kľúč filtra) do
     /// pamäte a na kartu (len pri zmene).
     fn strana_kniznice(&mut self, f: Box<lyra_s3::FilterPoloziek>) {
+        if self.hladanie_z_kniznice(&f) {
+            return; // H460: hľadanie z uloženej knižnice (s3/kniznica_vlakna.rs)
+        }
         let kluc = crate::s3_pamat::kluc(&f);
         if kluc.is_some() {
             self.kniznice_z_karty();

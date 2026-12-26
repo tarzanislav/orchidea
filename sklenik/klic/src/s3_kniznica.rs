@@ -53,6 +53,12 @@ pub const PRVY_ODKLAD: Duration = Duration::from_secs(60);
 pub const NAJDLHSI_ODKLAD: Duration = Duration::from_secs(6 * 3600);
 /// Značka zápisu na karte.
 const ZNACKA: &str = "s3-kniznica-titulov-1";
+/// **Posudok B1:** rozpracované prvé načítanie sa na kartu zapíše po toľkých stranách (reštart pokračuje).
+pub const ZAPIS_PRECHODU_PO: usize = 10;
+/// **Posudok D4:** popis deja na karte najviac toľko znakov (celý je v detaile zo servera).
+pub const POPIS_NA_KARTE: usize = 200;
+/// Úplná kontrola aj cez deň (v pokoji), keď posledná je staršia ako toto.
+pub const CELA_CEZ_DEN_PO: Duration = Duration::from_secs(14 * 24 * 3600);
 /// Kľúč strany v zápise ([`crate::s3_pamat::na_ulozenie`]).
 const KLUC: &str = "#kniznica-titulov";
 
@@ -80,6 +86,7 @@ struct Prechod {
     kurzor: Option<String>,
     nove: Vec<lyra_s3::SuhrnPolozky>,
     prve: bool,
+    stran: usize,
 }
 
 /// Kontrola noviniek, ktorá potrebuje ďalšiu stranu.
@@ -112,6 +119,38 @@ pub struct Kniznica {
     /// najskôr vtedy ďalší krok (odklad po chybe, odstup strážcu, rozloženie kontroly)
     dalsi: Option<Instant>,
     chyb: u32,
+    /// prvé načítanie skončilo bez času zo siete – čas sa doplní, keď bude (nie úplná kontrola navyše)
+    cela_bez_casu: bool,
+    /// priveľa noviniek naraz – úplná kontrola najbližšiu noc
+    kontrola_nutna: bool,
+    /// vlákno: rozpracované čítanie či zápis karty mimo vlákna S3 (posudok D4) a odklad zápisu po chybe
+    pub citanie: Option<std::sync::Arc<std::sync::Mutex<Option<Kniznica>>>>,
+    pub zapis: Option<std::sync::Arc<std::sync::Mutex<Option<bool>>>>,
+    pub zapis_po: Option<Instant>,
+}
+
+/// Obsah na zápis (kópia – zapisuje sa mimo vlákna S3).
+pub struct Snimka {
+    polozky: Vec<lyra_s3::SuhrnPolozky>,
+    hlavicka: String,
+    novinky_s: u64,
+}
+
+impl Snimka {
+    /// Zápis na kartu: hlavička (značka, server, časy, rozpracovaný prechod) a strana v tvare servera bez podpisov
+    /// adries; popis deja skrátený ([`POPIS_NA_KARTE`]).
+    pub fn na_text(mut self) -> String {
+        for p in &mut self.polozky {
+            if let Some(t) = p.popis.as_mut()
+                && let Some((i, _)) = t.char_indices().nth(POPIS_NA_KARTE)
+            {
+                t.truncate(i);
+            }
+        }
+        let s = lyra_s3::StranaPoloziek { polozky: self.polozky, dalsi_kurzor: None };
+        let (r, _) = crate::s3_pamat::na_ulozenie(KLUC, &s, self.novinky_s);
+        format!("{}\n{r}\n", self.hlavicka)
+    }
 }
 
 impl std::fmt::Debug for Kniznica {
@@ -159,15 +198,63 @@ impl Kniznica {
         lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: dalsi }
     }
 
-    /// Iný server alebo odhlásenie – pamäť preč (aj na karte pri ďalšom zápise).
+    /// **Posudok D2:** hľadanie v názvoch uloženej knižnice (názov, pôvodný a anglický; bez diakritiky a veľkosti
+    /// písmen) – najprv tituly, ktorých názov hľadaným textom začína; strana od posunu `kurzor` (0 požiadaviek).
+    pub fn hladaj(
+        &self,
+        q: &str,
+        druh: Option<&str>,
+        kurzor: Option<&str>,
+        limit: usize,
+    ) -> lyra_s3::StranaPoloziek {
+        let q = crate::s3::kluc_nazvu(q);
+        let od: usize = kurzor.and_then(|k| k.parse().ok()).unwrap_or(0);
+        let mut zhody: Vec<(bool, &lyra_s3::SuhrnPolozky)> = Vec::new();
+        for p in self.polozky.iter().filter(|p| druh.is_none_or(|d| p.druh.text() == d)) {
+            let mena = [Some(&p.nazov), p.povodny_nazov.as_ref(), p.anglicky_nazov.as_ref()];
+            let kluce: Vec<String> = mena.into_iter().flatten().map(|m| crate::s3::kluc_nazvu(m)).collect();
+            if !q.is_empty() && kluce.iter().any(|k| k.contains(&q)) {
+                zhody.push((kluce.iter().any(|k| k.starts_with(&q)), p));
+            }
+        }
+        zhody.sort_by_key(|(zacina, _)| !*zacina);
+        let polozky: Vec<_> = zhody.into_iter().skip(od).take(limit.max(1)).map(|(_, p)| p.clone()).collect();
+        let dalsi = (polozky.len() == limit.max(1)).then(|| (od + polozky.len()).to_string());
+        lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: dalsi }
+    }
+
+    /// Iný server, iný účet alebo odhlásenie – pamäť preč; kľúč sa nastaví pri ďalšom načítaní (posudok D5), verzia
+    /// rastie ďalej (index sa postaví nanovo).
     pub fn zabudni(&mut self) {
-        let nacitane = self.nacitane;
-        *self = Kniznica { nacitane, na_kartu: true, ..Default::default() };
+        let verzia = self.verzia + 1;
+        *self = Kniznica { verzia, ..Default::default() };
+    }
+
+    /// Prevezme knižnicu načítanú z karty mimo vlákna (stav vlákna – odklady, zápis – ostáva).
+    pub fn prevezmi(&mut self, z: Kniznica) {
+        self.polozky = z.polozky;
+        self.server = z.server;
+        self.cela_s = z.cela_s;
+        self.novinky_s = z.novinky_s;
+        self.prechod = z.prechod;
+        self.cela_bez_casu = z.cela_bez_casu;
+        self.kontrola_nutna = z.kontrola_nutna;
+        self.nacitane = true;
+        self.verzia += 1;
+    }
+
+    /// Je úplná kontrola na rade (`noc`, alebo po [`CELA_CEZ_DEN_PO`] aj cez deň v `pokoj`)?
+    fn kontrola_na_rade(&self, teraz_s: u64, noc: bool, pokoj: bool) -> bool {
+        let vek = teraz_s.saturating_sub(self.cela_s);
+        teraz_s > 0
+            && !self.cela_bez_casu
+            && ((noc && (self.kontrola_nutna || vek >= CELA_KAZDYCH.as_secs()))
+                || (pokoj && vek >= CELA_CEZ_DEN_PO.as_secs()))
     }
 
     /// Treba teraz krok ([`Kniznica::krok`])? Prvé načítanie či prechod beží, novinky sú na rade, alebo noc
     /// a týždenná kontrola – a uplynul odklad.
-    pub fn treba_krok(&self, teraz: Instant, teraz_s: u64, noc: bool) -> bool {
+    pub fn treba_krok(&self, teraz: Instant, teraz_s: u64, noc: bool, pokoj: bool) -> bool {
         if self.dalsi.is_some_and(|t| t > teraz) {
             return false;
         }
@@ -175,7 +262,8 @@ impl Kniznica {
             || self.novinky.is_some()
             || !self.pripravena()
             || (teraz_s > 0 && teraz_s.saturating_sub(self.novinky_s) >= NOVINKY_KAZDYCH.as_secs())
-            || (teraz_s > 0 && noc && teraz_s.saturating_sub(self.cela_s) >= CELA_KAZDYCH.as_secs())
+            || (self.cela_bez_casu && teraz_s > 0)
+            || self.kontrola_na_rade(teraz_s, noc, pokoj)
     }
 
     /// O koľko zobudiť vlákno na ďalší krok (najmenej minúta, keď nič nebeží; týždenná kontrola na rade → pozrie sa
@@ -188,7 +276,7 @@ impl Kniznica {
             return Duration::ZERO;
         }
         let mut s = (self.novinky_s + NOVINKY_KAZDYCH.as_secs()).saturating_sub(teraz_s);
-        if teraz_s.saturating_sub(self.cela_s) >= CELA_KAZDYCH.as_secs() {
+        if self.kontrola_nutna || teraz_s.saturating_sub(self.cela_s) >= CELA_KAZDYCH.as_secs() {
             s = s.min(1800);
         }
         Duration::from_secs(s.max(60))
@@ -213,6 +301,7 @@ impl Kniznica {
         teraz: Instant,
         teraz_s: u64,
         noc: bool,
+        pokoj: bool,
         nacitaj: &mut dyn FnMut(
             &lyra_s3::FilterPoloziek,
             Ucel,
@@ -222,11 +311,18 @@ impl Kniznica {
         if self.dalsi.is_some_and(|t| t > teraz) {
             return po;
         }
+        // prvé načítanie bez času zo siete – čas sa doplní teraz (žiadna úplná kontrola navyše)
+        if self.cela_bez_casu && teraz_s > 0 {
+            self.cela_bez_casu = false;
+            self.cela_s = teraz_s;
+            self.novinky_s = teraz_s;
+            self.na_kartu = true;
+        }
         if self.prechod.is_none() && self.novinky.is_none() {
             if !self.pripravena() {
-                self.prechod = Some(Prechod { kurzor: None, nove: Vec::new(), prve: true });
-            } else if teraz_s > 0 && noc && teraz_s.saturating_sub(self.cela_s) >= CELA_KAZDYCH.as_secs() {
-                self.prechod = Some(Prechod { kurzor: None, nove: Vec::new(), prve: false });
+                self.prechod = Some(Prechod { kurzor: None, nove: Vec::new(), prve: true, stran: 0 });
+            } else if self.kontrola_na_rade(teraz_s, noc, pokoj) {
+                self.prechod = Some(Prechod { kurzor: None, nove: Vec::new(), prve: false, stran: 0 });
             } else if teraz_s > 0 && teraz_s.saturating_sub(self.novinky_s) >= NOVINKY_KAZDYCH.as_secs() {
                 self.novinky = Some(Novinky { kurzor: None, nove: Vec::new(), stran: 0 });
             } else {
@@ -271,11 +367,16 @@ impl Kniznica {
         };
         if let Some(mut p) = self.prechod.take() {
             p.nove.extend(titulov(s.polozky));
+            p.stran += 1;
             match s.dalsi_kurzor.filter(|k| !k.is_empty() && p.nove.len() < NAJVIAC_POLOZIEK) {
                 Some(k) => {
                     p.kurzor = Some(k);
                     let odstup = if p.prve { crate::s3_strazca::ODSTUP_PRVEHO } else { ODSTUP_KONTROLY };
                     self.dalsi = Some(teraz + odstup);
+                    // posudok B1: rozpracované prvé načítanie na kartu – reštart pokračuje, nezačína od nuly
+                    if p.prve && p.stran.is_multiple_of(ZAPIS_PRECHODU_PO) {
+                        self.na_kartu = true;
+                    }
                     self.prechod = Some(p);
                 }
                 None => {
@@ -289,6 +390,8 @@ impl Kniznica {
                     ));
                     self.polozky = p.nove;
                     self.cela_s = teraz_s.max(1);
+                    self.cela_bez_casu = teraz_s == 0;
+                    self.kontrola_nutna = false;
                     self.novinky_s = teraz_s;
                     self.zmena();
                 }
@@ -310,8 +413,10 @@ impl Kniznica {
             let novych = n.nove.iter().filter(|x| !self.polozky.iter().any(|y| y.id == x.id)).count();
             if !znama && dalsi.is_some() {
                 // priveľa noviniek naraz – úplná kontrola najbližšiu noc (dovtedy aspoň tieto)
-                self.cela_s = 1;
+                self.kontrola_nutna = true;
             }
+            // posudok D4: bez nového titulu a bez zmeny poradia sa karta neprepisuje
+            let rovnake = novych == 0 && self.polozky.iter().zip(&n.nove).all(|(a, b)| a.id == b.id);
             let ids: std::collections::HashSet<String> = n.nove.iter().map(|x| x.id.clone()).collect();
             let mut v = n.nove;
             v.extend(self.polozky.drain(..).filter(|x| !ids.contains(&x.id)));
@@ -320,7 +425,7 @@ impl Kniznica {
             self.novinky_s = teraz_s;
             if novych > 0 {
                 self.zmena();
-            } else {
+            } else if !rovnake {
                 // poradie sa mohlo zmeniť (nový diel seriálu) – na kartu, verzia (index) netreba
                 self.na_kartu = true;
             }
@@ -334,16 +439,28 @@ impl Kniznica {
         self.na_kartu = true;
     }
 
-    /// Zápis na kartu: hlavička (značka, server, časy) a strana v tvare servera bez podpisov adries.
-    pub fn na_text(&self) -> String {
-        let s = lyra_s3::StranaPoloziek { polozky: self.polozky.clone(), dalsi_kurzor: None };
-        let (r, _) = crate::s3_pamat::na_ulozenie(KLUC, &s, self.novinky_s);
-        format!(
-            "{ZNACKA}\tserver={}\tcela={}\tnovinky={}\n{r}\n",
+    /// Kópia na zápis mimo vlákna: celá knižnica, pri rozpracovanom prvom načítaní doterajšie strany a kurzor.
+    pub fn snimka(&self) -> Snimka {
+        let (polozky, prechod) = match &self.prechod {
+            Some(p) if p.prve && self.polozky.is_empty() => (p.nove.clone(), p.kurzor.clone()),
+            _ => (self.polozky.clone(), None),
+        };
+        let hlavicka = format!(
+            "{ZNACKA}\tserver={}\tcela={}\tnovinky={}\tbez_casu={}\tkontrola={}\tprechod={}",
             self.server.as_deref().unwrap_or(""),
             self.cela_s,
-            self.novinky_s
-        )
+            self.novinky_s,
+            u8::from(self.cela_bez_casu),
+            u8::from(self.kontrola_nutna),
+            prechod.unwrap_or_default()
+        );
+        Snimka { polozky, hlavicka, novinky_s: self.novinky_s }
+    }
+
+    /// Zápis na kartu ([`Snimka::na_text`]) – skúšky.
+    #[cfg(test)]
+    pub fn na_text(&self) -> String {
+        self.snimka().na_text()
     }
 
     /// Pamäť z karty pre server `server` (iný server alebo poškodený zápis → prázdna, načíta sa znova). Vráti počet
@@ -371,12 +488,21 @@ impl Kniznica {
         if kluc != KLUC || s.polozky.is_empty() {
             return 0;
         }
-        self.polozky = s.polozky;
         self.server = server.map(String::from);
         self.cela_s = pole("cela").and_then(|x| x.parse().ok()).unwrap_or(0);
         self.novinky_s = pole("novinky").and_then(|x| x.parse().ok()).unwrap_or(0);
+        self.cela_bez_casu = pole("bez_casu").as_deref() == Some("1");
+        self.kontrola_nutna = pole("kontrola").as_deref() == Some("1");
+        let n = s.polozky.len();
+        match pole("prechod").filter(|k| !k.is_empty() && self.cela_s == 0) {
+            // posudok B1: rozpracované prvé načítanie – pokračuje od kurzora
+            Some(k) => {
+                self.prechod = Some(Prechod { kurzor: Some(k), nove: s.polozky, prve: true, stran: 0 })
+            }
+            None => self.polozky = s.polozky,
+        }
         self.verzia += 1;
-        self.polozky.len()
+        n
     }
 }
 
@@ -417,7 +543,7 @@ mod skusky {
 
     fn dobehni(k: &mut Kniznica, s: &Server, t: &mut Instant, teraz_s: u64, noc: bool) {
         for _ in 0..1000 {
-            let po = k.krok(*t, teraz_s, noc, &mut |f, _| s.strana(f));
+            let po = k.krok(*t, teraz_s, noc, false, &mut |f, _| s.strana(f));
             *t += Duration::from_secs(31);
             if !po.poziadavka && k.prechod.is_none() && k.novinky.is_none() {
                 break;
@@ -438,7 +564,7 @@ mod skusky {
         assert_eq!(s.n(), 52, "10 200 titulov = 52 strán po 200, raz");
         // ďalšie kroky v ten istý deň – nič
         for _ in 0..100 {
-            assert!(!k.krok(t, DEN0 + 3600, false, &mut |f, _| s.strana(f)).poziadavka);
+            assert!(!k.krok(t, DEN0 + 3600, false, false, &mut |f, _| s.strana(f)).poziadavka);
         }
         assert_eq!(s.n(), 52);
         // reštart procesu: z karty, bez servera
@@ -446,7 +572,7 @@ mod skusky {
         let mut k2 = Kniznica::default();
         assert_eq!(k2.nacitaj(Some(text.as_bytes()), None), 10_200);
         assert!(k2.pripravena());
-        assert!(!k2.krok(t, DEN0 + 7200, false, &mut |f, _| s.strana(f)).poziadavka);
+        assert!(!k2.krok(t, DEN0 + 7200, false, false, &mut |f, _| s.strana(f)).poziadavka);
         assert_eq!(s.n(), 52, "reštart nestiahne nič");
         // iný server – pamäť sa nepoužije
         assert_eq!(Kniznica::default().nacitaj(Some(text.as_bytes()), Some("iny")), 0);
@@ -476,7 +602,7 @@ mod skusky {
         let t0 = t;
         for i in 0..200u64 {
             let ti = t0 + Duration::from_secs(i);
-            if k.krok(ti, DEN0 + 8 * 86_400 + 3600, true, &mut |f, _| s.strana(f)).poziadavka {
+            if k.krok(ti, DEN0 + 8 * 86_400 + 3600, true, false, &mut |f, _| s.strana(f)).poziadavka {
                 casy.push(i);
             }
         }
@@ -490,7 +616,7 @@ mod skusky {
         let t0 = Instant::now();
         let mut pokusov = 0;
         for i in 0..(24 * 3600u64) {
-            let po = k.krok(t0 + Duration::from_secs(i), DEN0, false, &mut |_, _| {
+            let po = k.krok(t0 + Duration::from_secs(i), DEN0, false, false, &mut |_, _| {
                 pokusov += 1;
                 Err(lyra_s3::Chyba::Odpoved("x".into()))
             });
@@ -501,13 +627,55 @@ mod skusky {
         let mut k = Kniznica::default();
         let mut n = 0;
         for i in 0..60u64 {
-            k.krok(t0 + Duration::from_secs(i), DEN0, false, &mut |_, _| {
+            k.krok(t0 + Duration::from_secs(i), DEN0, false, false, &mut |_, _| {
                 n += 1;
                 Err(lyra_s3::Chyba::Odlozene(Duration::from_secs(30)))
             });
         }
         assert_eq!(n, 2, "odložené strážcom – ďalší pokus až po odstupe");
         assert_eq!(k.chyb, 0);
+    }
+
+    #[test]
+    fn hladanie_v_pamati_a_restart_uprostred_prveho_nacitania() {
+        let s = Server::novy(2500);
+        let mut k = Kniznica::default();
+        let mut t = Instant::now();
+        // prvé načítanie preruší „reštart“ po 10 stranách – zápis na kartu, nové vlákno pokračuje od kurzora
+        for _ in 0..10 {
+            k.krok(t, DEN0, false, false, &mut |f, _| s.strana(f));
+            t += Duration::from_secs(31);
+        }
+        assert!(k.na_kartu && !k.pripravena());
+        let text = k.na_text();
+        let mut k2 = Kniznica::default();
+        assert_eq!(k2.nacitaj(Some(text.as_bytes()), None), 2000);
+        dobehni(&mut k2, &s, &mut t, DEN0, false);
+        assert!(k2.pripravena());
+        assert_eq!(k2.polozky().len(), 2500);
+        assert_eq!(s.n(), 13, "10 strán pred reštartom + 3 po ňom, nič dvakrát");
+        // hľadanie z pamäte: bez diakritiky, najprv začínajúce
+        let r = k2.hladaj("t24", None, None, 50);
+        assert_eq!(r.polozky.len(), 50);
+        assert!(r.polozky.iter().all(|p| p.nazov.to_lowercase().starts_with("t24")));
+        let r2 = k2.hladaj("T24", None, r.dalsi_kurzor.as_deref(), 100);
+        assert_eq!(r2.polozky.len(), 111 - 50, "T24, T240–249, T2400–2499");
+        assert_eq!(
+            k2.hladaj("t24", Some("series"), None, 50)
+                .polozky
+                .iter()
+                .filter(|p| p.druh != lyra_s3::DruhPolozky::Serial)
+                .count(),
+            0
+        );
+        assert_eq!(s.n(), 13, "hľadanie bez servera");
+        // popis deja na karte skrátený
+        let mut p = titul(1);
+        p.popis = Some("x".repeat(1000));
+        let k3 = Kniznica { polozky: vec![p], cela_s: DEN0, ..Default::default() };
+        let mut k4 = Kniznica::default();
+        k4.nacitaj(Some(k3.na_text().as_bytes()), None);
+        assert_eq!(k4.polozky()[0].popis.as_ref().map(|x| x.chars().count()), Some(POPIS_NA_KARTE));
     }
 
     #[test]
