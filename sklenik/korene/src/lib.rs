@@ -24,6 +24,8 @@ pub mod hyfa;
 pub mod jazyky;
 /// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).
 pub mod kanal;
+/// H460: uložená knižnica titulov S3 krabičiek cez zberač – zo servera S3 ju stiahne len jedna krabička.
+pub mod kniznica_s3;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
 /// H217: krajina pôvodu titulov – krabička → zberač (čísla IMDb a TMDB), pamäť `_krajiny` len pridávaním riadkov

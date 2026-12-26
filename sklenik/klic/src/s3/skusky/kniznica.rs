@@ -22,7 +22,7 @@ impl lyra_s3::Prenos for ServerKniznice {
         let telo = match url.cesta.as_str() {
             "/api/v1/auth/pair/start" => r#"{"code":"KOD-460","expires_in":600,"interval":1}"#.to_string(),
             "/api/v1/auth/pair/poll" => {
-                r#"{"access_token":"a1","expires_in":900,"refresh_token":"r1","device_id":"zar-460","token_type":"Bearer"}"#
+                r#"{"access_token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSIsInJvbGUiOiJ1c2VyIn0.podpis","expires_in":900,"refresh_token":"r1","device_id":"zar-460","token_type":"Bearer"}"#
                     .to_string()
             }
             c if c.starts_with("/api/v1/items?") => {
@@ -156,4 +156,51 @@ fn h460_kniznica_raz_potom_bez_stran_zo_servera() {
     v2.obnov_index();
     assert_eq!(strany_zoznamu(&log), 6, "reštart nestiahol nič");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **H460 2. fáza:** dve krabičky toho istého účtu a simulovaný zberač (aj proces 1): prvá stiahne knižnicu zo
+/// servera a nahrá ju zberaču, **druhá nepošle na server ani jednu stranu zoznamu**.
+#[test]
+fn h460_dve_krabicky_cez_zberac() {
+    use crate::kniznica_zberaca as kz;
+    let mut zb = kz::skusky::Zberac::default();
+    let sol = Some([9u8; 32]);
+    let krabicka = |meno: &str, zb: &mut kz::skusky::Zberac| {
+        let d = docasny(meno);
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "http://10.0.0.5:8096").unwrap();
+        let (log, spravy): (ZaznamH181, SpravyH181) = Default::default();
+        let mut v = vlakno(&m, &log, &spravy);
+        let run = d.join("run");
+        v.kniznica.zberac_run = Some(run.clone());
+        let (_tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
+        let mut odlozeny = None;
+        v.parovanie(MENO_ZARIADENIA, &rx, &mut odlozeny);
+        for _ in 0..600 {
+            v.kniznica.bez_odkladu();
+            v.kniznica_na_pozadi();
+            // proces 1 (po odpovedi zberača)
+            if kz::treba(&run) {
+                kz::vybav(&mut |s| zb.poziadaj(s), sklenik_korene::zber::Sprava::nova(), sol, &run);
+            }
+            if v.kniznica.pripravena()
+                && !kz::treba(&run)
+                && v.kniznica.zapis.is_none()
+                && !v.kniznica.poslat_zberacu
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let n = v.kniznica.polozky().len();
+        let _ = std::fs::remove_dir_all(&d);
+        (n, strany_zoznamu(&log), spravy)
+    };
+    let (n_a, strany_a, _) = krabicka("h460-zberac-a", &mut zb);
+    assert_eq!((n_a, strany_a), (1000, 6), "prvá krabička zo servera (zberač nemal nič)");
+    assert_eq!(zb.ulozene.len(), 1, "a nahrala ju zberaču");
+    let (n_b, strany_b, spravy_b) = krabicka("h460-zberac-b", &mut zb);
+    assert_eq!(n_b, 1000);
+    assert_eq!(strany_b, 0, "druhá krabička nepošle na server ani jednu stranu zoznamu");
+    assert!(zaznamy_h181(&spravy_b).iter().any(|z| z.contains("zo zberača")));
 }

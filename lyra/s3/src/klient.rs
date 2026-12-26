@@ -64,6 +64,25 @@ pub type Hodiny = Box<dyn Fn() -> Option<SystemTime> + Send>;
 /// overenia podpisu** – len na odhad, kedy token prestane platiť (o platnosti rozhoduje vždy server). Nepriehľadný
 /// token (nie JWT) → `None`.
 pub fn casy_jwt(token: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let j = telo_jwt(token)?;
+    let cas = |k: &str| {
+        let x = j.kluc(k)?;
+        x.cele().or_else(|| x.desatinne().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
+    };
+    Some((cas("exp"), cas("iat")))
+}
+
+/// **H460:** odtlačok účtu z prístupového tokenu JWT – `sub` (používateľ) a `role` (čo smie vidieť), bez overenia
+/// podpisu; kľúč pamäte knižnice titulov (krabičky toho istého účtu ju zdieľajú). Nič z tokenu sa nikam nepošle.
+pub fn ucet_jwt(token: &str) -> Option<String> {
+    let j = telo_jwt(token)?;
+    let sub = j.kluc("sub")?.text()?;
+    let rola = j.kluc("role").and_then(|r| r.text()).unwrap_or_default();
+    (!sub.is_empty()).then(|| format!("{sub}|{rola}"))
+}
+
+/// Telo JWT (JWS compact, base64url) ako objekt JSON; nepriehľadný token → `None`.
+fn telo_jwt(token: &str) -> Option<Json> {
     let mut casti = token.split('.');
     let (_, telo, _) = (casti.next()?, casti.next()?, casti.next()?);
     // base64url: bez `+` a `/`; výplň `=` sa toleruje (doplní sa nanovo)
@@ -83,11 +102,7 @@ pub fn casy_jwt(token: &str) -> Option<(Option<u64>, Option<u64>)> {
         b64.push('=');
     }
     let j = orchidea_media::json::rozober(&orchidea_siet::korene::z_base64(&b64)?).ok()?;
-    let cas = |k: &str| {
-        let x = j.kluc(k)?;
-        x.cele().or_else(|| x.desatinne().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
-    };
-    matches!(j, Json::Objekt(_)).then(|| (cas("exp"), cas("iat")))
+    matches!(j, Json::Objekt(_)).then_some(j)
 }
 
 /// **H93:** koľko ešte platí prístupový token a celá jeho platnosť (na rezervu); `None` = nevie sa (súčasné
@@ -862,6 +877,25 @@ impl Klient {
             Err(Chyba::Nesparovane | Chyba::Odhlasene(_)) => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// **H460:** pole `Authorization` pre obrázok servera **bez podpisu** (súhrn z uloženej knižnice na karte – podpis
+    /// sa neukladá); server obrázok dá aj s prístupovým tokenom. Len pre adresy tohto servera (volajúci). Bez siete.
+    pub fn hlavicka_obrazka(&mut self) -> Option<String> {
+        Some(format!("Bearer {}", self.platne_tokeny().ok()?.pristupovy))
+    }
+
+    /// **H460:** obrázok servera bez podpisu ([`Klient::hlavicka_obrazka`]); chybový stav → [`Chyba::Server`].
+    pub fn otvor_s_tokenom(&mut self, url: &Url) -> Result<Odpoved, Chyba> {
+        let b = self.hlavicka_obrazka().ok_or(Chyba::Nesparovane)?;
+        let o = self.prenos.posli(Metoda::Get, url, &[("Authorization", &b)], None)?;
+        if o.uspech() { Ok(o) } else { Err(Chyba::Server(o.problem())) }
+    }
+
+    /// **H460:** odtlačok účtu z uloženého prístupového tokenu ([`ucet_jwt`]) – bez siete; nespárované alebo
+    /// nepriehľadný token → `None`.
+    pub fn ucet(&mut self) -> Option<String> {
+        ucet_jwt(&self.platne_tokeny().ok()?.pristupovy)
     }
 
     /// Identifikátor zariadenia na serveri (`device_id` z párovania).
@@ -2001,6 +2035,19 @@ mod skusky {
             s_vyplnou.push('=');
         }
         assert_eq!(casy_jwt(&format!("{h}.{s_vyplnou}.{podpis}")), Some((Some(1800000900), None)));
+    }
+
+    /// H460: odtlačok účtu z JWT (`sub` a `role`); bez `sub` alebo nepriehľadný token → `None`.
+    #[test]
+    fn ucet_z_jwt() {
+        assert_eq!(ucet_jwt(&jwt(r#"{"sub":"u1","did":"d1","role":"user"}"#)).as_deref(), Some("u1|user"));
+        assert_eq!(
+            ucet_jwt(&jwt(r#"{"sub":"u1","did":"d2"}"#)).as_deref(),
+            Some("u1|"),
+            "iné zariadenie – ten istý"
+        );
+        assert_eq!(ucet_jwt(&jwt(r#"{"did":"d1"}"#)), None);
+        assert_eq!(ucet_jwt("nepriehladny"), None);
     }
 
     /// H93: platnosť – token prijatý v tomto behu podľa monotónnych hodín, z úložiska podľa `exp` a hodín.

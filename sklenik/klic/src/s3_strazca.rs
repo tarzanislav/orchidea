@@ -511,6 +511,47 @@ pub fn cudzia_po(cesta: &str, stav: u16, retry_after: Option<Duration>) {
     }
 }
 
+/// **H460:** prístupový token pre obrázky servera S3 bez podpisu (služba plagátov): hostiteľ, port a pole
+/// `Authorization`. Len v pamäti procesu – nikdy do denníka.
+static TOKEN_OBRAZKOV: Mutex<Option<(String, u16, String)>> = Mutex::new(None);
+
+/// Vlákno S3: server a pole `Authorization` pre obrázky bez podpisu (`None` = zabudnúť).
+pub fn nastav_token_obrazkov(hostitel: &str, port: u16, hlavicka: Option<String>) {
+    *TOKEN_OBRAZKOV.lock().unwrap_or_else(|e| e.into_inner()) =
+        hlavicka.map(|h| (hostitel.to_string(), port, h));
+}
+
+/// Vlákno S3: token pre obrázky bez podpisu podľa klienta (server a jeho prístupový token).
+pub fn obnov_token_obrazkov(k: &mut lyra_s3::Klient) {
+    if let Ok(u) = k.adresa_obrazka("/api/v1/images/x", None) {
+        nastav_token_obrazkov(&u.hostitel, u.port, k.hlavicka_obrazka());
+    }
+}
+
+/// Obrázok servera S3: bez podpisu (súhrn z uloženej knižnice – relatívna adresa bez `sig=`) s prístupovým
+/// tokenom, inak podpísaná adresa ako doteraz.
+pub fn otvor_obrazok(
+    k: &mut lyra_s3::Klient,
+    url: &Url,
+    odkaz: &str,
+) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+    if !odkaz.contains("sig=") && !odkaz.contains("://") {
+        k.otvor_s_tokenom(url)
+    } else {
+        k.otvor(url, Metoda::Get, None)
+    }
+}
+
+/// Pole `Authorization` pre obrázok – **len** server S3 (hostiteľ a port), cesta `/api/v1/images/` a adresa bez
+/// podpisu (`sig=`); inak `None` (TMDB, iné servery, podpísané adresy token nikdy nedostanú).
+pub fn token_obrazka(url: &Url) -> Option<String> {
+    if !url.cesta.starts_with("/api/v1/images/") || url.cesta.contains("sig=") {
+        return None;
+    }
+    let g = TOKEN_OBRAZKOV.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().filter(|(h, p, _)| *h == url.hostitel && *p == url.port).map(|(_, _, t)| t.clone())
+}
+
 /// Prenos S3 so strážcom (najbližšie k sieti).
 pub struct PrenosSoStrazcom<P> {
     pub vnutri: P,
@@ -686,6 +727,32 @@ mod skusky {
         }
         assert!(n <= POZADIE_ZA_HODINU && auto + n <= AUTO_ZA_DEN + POZADIE_ZA_HODINU, "{n}");
         assert!(Strazca::z_textu("iny\n", t1, u0).is_none());
+    }
+
+    #[test]
+    fn token_obrazka_len_pre_server_s3_bez_podpisu() {
+        let url = |h: &str, p: u16, c: &str| Url {
+            zabezpecene: false,
+            hostitel: h.into(),
+            port: p,
+            cesta: c.into(),
+        };
+        nastav_token_obrazkov("10.0.0.5", 8096, Some("Bearer t".into()));
+        assert_eq!(token_obrazka(&url("10.0.0.5", 8096, "/api/v1/images/abc")).as_deref(), Some("Bearer t"));
+        assert_eq!(
+            token_obrazka(&url("10.0.0.5", 8096, "/api/v1/images/abc?w=342")).as_deref(),
+            Some("Bearer t")
+        );
+        for (h, p, c) in [
+            ("10.0.0.5", 8096, "/api/v1/images/abc?uid=u&exp=1&sig=s"),
+            ("image.tmdb.org", 443, "/api/v1/images/abc"),
+            ("10.0.0.5", 9000, "/api/v1/images/abc"),
+            ("10.0.0.5", 8096, "/api/v1/items/abc"),
+        ] {
+            assert_eq!(token_obrazka(&url(h, p, c)), None, "{h}:{p}{c}");
+        }
+        nastav_token_obrazkov("10.0.0.5", 8096, None);
+        assert_eq!(token_obrazka(&url("10.0.0.5", 8096, "/api/v1/images/abc")), None);
     }
 
     #[test]

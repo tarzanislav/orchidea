@@ -532,9 +532,7 @@ fn je_logo_na_karte(meno: &str) -> bool {
     meno.ends_with(".png")
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Dekódovanie na veľkosť karty
-// ---------------------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------ Dekódovanie na veľkosť karty
 
 fn limity() -> Limity {
     Limity { pixelov: 50_000_000, bajtov: 256 << 20, metadat: 8 << 20 }
@@ -743,9 +741,7 @@ fn na_jpeg(p: &Plagat) -> Option<Vec<u8>> {
     orchidea_formaty::jpeg::zapis(&o, &n).ok()
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// H45: logá s priehľadnosťou
-// ---------------------------------------------------------------------------------------------------------------
+// -------------------------------------------------------------------------------- H45: logá s priehľadnosťou
 
 /// Rozmer loga `w × h`, ktoré sa zmestí do `sirka × vyska` (pomer strán, bez orezania; menšie sa nezväčšuje).
 fn rozmer_loga(w: usize, h: usize, sirka: usize, vyska: usize) -> (usize, usize) {
@@ -1242,7 +1238,9 @@ impl StahovacSiete {
             r
         };
         // H115: po presmerovaní na iný pôvod bez prihlasovacích polí (Authorization – API dnes presmerovania nemá)
+        let auth = crate::s3_strazca::token_obrazka(&url); // H460: obrázok S3 bez podpisu (súhrn z karty) – token
         let mut polia = polia.to_vec();
+        polia.extend(auth.as_deref().map(|a| ("Authorization", a)));
         for _ in 0..=presmerovani {
             if povolena.is_some_and(|f| !f(&url.to_string())) {
                 return Err("adresa");

@@ -49,17 +49,24 @@ fn teraz_s() -> u64 {
 const POKOJ_PRVEHO: Duration = Duration::from_secs(20);
 /// Pokoj pre úplnú kontrolu cez deň (po 14 dňoch bez nočnej).
 const POKOJ_KONTROLY: Duration = Duration::from_secs(10 * 60);
+/// **H460 2. fáza:** odpoveď zberača (cez proces 1) sa čaká najviac toľko – proces 1 sa pýta po odpovedi zberača
+/// (rytmus ~2 min); mimo domácej siete odpoveď nepríde a krabička ide na server sama.
+const CAKANIE_NA_ZBERAC: Duration = Duration::from_secs(4 * 60);
+/// Zberač sa po odpovedi (aj „nic“) či bez nej pýta znova najskôr o toľko.
+const ZBERAC_ZNOVA: Duration = Duration::from_secs(6 * 3600);
 /// Zápis knižnice na kartu zlyhal – znova najskôr o toľko.
 const ZAPIS_PO_CHYBE: Duration = Duration::from_secs(10 * 60);
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
-    /// **Posudok D5:** kľúč pamäte = server (odtlačok adresy) a účet (odtlačok id zariadenia z párovania – nové
-    /// párovanie, možno iný účet, knižnicu zahodí); bez tokenov.
+    /// **Posudok D5, H460 2. fáza:** kľúč pamäte = server (odtlačok adresy) a účet (používateľ a rola z prístupového
+    /// tokenu – `lyra_s3::Klient::ucet`; nepriehľadný token → id zariadenia) – krabičky toho istého účtu majú ten
+    /// istý kľúč (zdieľanie cez zberač), iný účet knižnicu nepoužije; bez tokenov.
     fn kluc_kniznice(&mut self) -> Option<String> {
         let server =
             adresa_servera(&self.m).ok().flatten().map(|a| sklenik_korene::oznacenia_s3::kluc_servera(&a))?;
-        let zariadenie = self.klient().and_then(|k| k.zariadenie().ok().flatten())?;
-        Some(format!("{server}-{:016x}", odtlacok_bajtov(zariadenie.as_bytes())))
+        let k = self.klient()?;
+        let ucet = k.ucet().or_else(|| k.zariadenie().ok().flatten())?;
+        Some(sklenik_korene::kniznica_s3::kluc(&server, &ucet))
     }
 
     /// O koľko zobudiť vlákno na krok obnovy knižnice (`None` = vypnuté).
@@ -118,23 +125,34 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn zapis_kniznice(&mut self) {
         use crate::s3_kniznica as sk;
         let teraz = Instant::now();
-        if !self.kniznica.na_kartu
+        let zberacu = self.kniznica.poslat_zberacu && self.kniznica.pripravena();
+        if !(self.kniznica.na_kartu || zberacu)
             || self.kniznica.zapis.is_some()
             || self.kniznica.zapis_po.is_some_and(|t| t > teraz)
         {
             return;
         }
-        self.kniznica.na_kartu = false;
+        let na_kartu = std::mem::take(&mut self.kniznica.na_kartu);
+        self.kniznica.poslat_zberacu = false;
+        // H460 2. fáza: knižnica zo servera aj zberaču (proces 1 ju nahrá) – priečinok výmeny a kľúč
+        let zberac = self.kniznica.zberac_run.clone().zip(self.kniznica.server.clone()).filter(|_| zberacu);
         let snimka = self.kniznica.snimka();
         let vysledok = std::sync::Arc::new(std::sync::Mutex::new(None));
         self.kniznica.zapis = Some(std::sync::Arc::clone(&vysledok));
         let m = self.m.clone();
         let r = std::thread::Builder::new().name("s3-kniznica".into()).spawn(move || {
+            let cas = snimka.cas();
             let t = snimka.na_text();
-            let ok = m
-                .otvor_pamat()
-                .and_then(|o| zapis_slot_najviac(o.priecinok(), sk::SLOT, t.as_bytes(), sk::NAJVIAC_BAJTOV))
-                .is_ok();
+            let ok = !na_kartu
+                || m.otvor_pamat()
+                    .and_then(|o| {
+                        zapis_slot_najviac(o.priecinok(), sk::SLOT, t.as_bytes(), sk::NAJVIAC_BAJTOV)
+                    })
+                    .is_ok();
+            if let Some((run, kluc)) = zberac {
+                let d = crate::kniznica_zberaca::na_poslanie(&kluc, cas, t.as_bytes());
+                let _ = crate::s3_krajiny::zapis_run(&run, crate::kniznica_zberaca::SUBOR_NA_POSLANIE, &d);
+            }
             *vysledok.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
         });
         if r.is_err() {
@@ -153,7 +171,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if !self.kniznica_zapnuta {
             return false;
         }
-        if self.kniznica.nacitane && (self.kniznica.zapis.is_some() || self.kniznica.na_kartu) {
+        if self.kniznica.nacitane
+            && (self.kniznica.zapis.is_some() || self.kniznica.na_kartu || self.kniznica.poslat_zberacu)
+        {
             let _ = self.karta_kniznice(None);
             self.zapis_kniznice();
         }
@@ -174,6 +194,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.kniznica.odloz(teraz, Duration::from_millis(200));
                 return false;
             }
+        }
+        // H460 2. fáza: pred požiadavkou na server S3 najprv zberač v domácej sieti (iná krabička ju už stiahla)
+        if self.kniznica.zacina() && self.kniznica_zo_zberaca() {
+            return false;
         }
         // prvé načítanie (aj pokračovanie) až v pokoji a v chlade – nie počas ovládania Domova po štarte
         if !self.kniznica.pripravena() && (pokoj.is_some_and(|p| p < POKOJ_PRVEHO) || (self.teplo)()) {
@@ -225,6 +249,67 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 .otvor_pamat()
                 .and_then(|o| zapis_slot_najviac(o.priecinok(), st::SLOT_KARTY, t.as_bytes(), 1 << 16));
         }
+    }
+
+    /// **H460 2. fáza:** knižnica zo zberača pred požiadavkou na server – žiadosť procesu 1 (`ziadost`) a čakanie na
+    /// odpoveď (`prijate`, najviac [`CAKANIE_NA_ZBERAC`]). Čerstvá (< 1 deň) a novšia ako vlastná → prevezme sa
+    /// (na server nič); „nic“, stará alebo bez odpovede (mimo domácej siete) → server, zberač znova o
+    /// [`ZBERAC_ZNOVA`]. `true` = teraz krok nie (čaká sa alebo prevzaté).
+    fn kniznica_zo_zberaca(&mut self) -> bool {
+        use crate::kniznica_zberaca as kz;
+        let (Some(run), Some(kluc)) = (self.kniznica.zberac_run.clone(), self.kniznica.server.clone()) else {
+            return false;
+        };
+        let teraz = Instant::now();
+        if let Some(od) = self.kniznica.zberac_od {
+            let prijate = run.join(kz::SUBOR_PRIJATE);
+            if let Ok(b) = std::fs::read(&prijate) {
+                let _ = std::fs::remove_file(&prijate);
+                self.kniznica.zberac_od = None;
+                self.kniznica.zberac_az = Some(teraz + ZBERAC_ZNOVA);
+                return self.prevezmi_zo_zberaca(&b, &kluc);
+            }
+            if teraz.saturating_duration_since(od) < CAKANIE_NA_ZBERAC {
+                self.kniznica.odloz(teraz, Duration::from_secs(2));
+                return true;
+            }
+            let _ = std::fs::remove_file(run.join(kz::SUBOR_ZIADOSTI));
+            self.kniznica.zberac_od = None;
+            self.kniznica.zberac_az = Some(teraz + ZBERAC_ZNOVA);
+            (self.posli)(SpravaS3::Zaznam("S3: knižnica titulov – zberač neodpovedal, zo servera".into()));
+            return false;
+        }
+        if self.kniznica.zberac_az.is_some_and(|t| t > teraz) {
+            return false;
+        }
+        let _ = std::fs::remove_file(run.join(kz::SUBOR_PRIJATE));
+        if crate::s3_krajiny::zapis_run(&run, kz::SUBOR_ZIADOSTI, kz::ziadost_text(&kluc).as_bytes()).is_err()
+        {
+            self.kniznica.zberac_az = Some(teraz + ZBERAC_ZNOVA);
+            return false;
+        }
+        self.kniznica.zberac_od = Some(teraz);
+        self.kniznica.odloz(teraz, Duration::from_secs(2));
+        true
+    }
+
+    /// Knižnica od zberača: prevezme sa, keď je pre ten istý kľúč, celá, čerstvá a novšia ako vlastná.
+    fn prevezmi_zo_zberaca(&mut self, b: &[u8], kluc: &str) -> bool {
+        let Some((_, obsah)) = sklenik_korene::kniznica_s3::subor_z_bajtov(b) else { return false };
+        let mut k = crate::s3_kniznica::Kniznica::default();
+        let n = k.nacitaj(Some(obsah), Some(kluc));
+        let cerstva = teraz_s().saturating_sub(k.novinky_s()) <= sklenik_korene::kniznica_s3::CERSTVA_S;
+        if n == 0 || !k.pripravena() || !cerstva || k.novinky_s() <= self.kniznica.novinky_s() {
+            return false;
+        }
+        k.server = Some(kluc.to_string());
+        self.kniznica.prevezmi(k);
+        self.kniznica.na_kartu = true;
+        self.zapis_kniznice();
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: knižnica titulov zo zberača: titulov {n} (zo servera nič)"
+        )));
+        true
     }
 
     /// **Posudok D2:** hľadanie (Hľadať) z uloženej knižnice – 0 požiadaviek; bez knižnice na server až od 3 znakov
