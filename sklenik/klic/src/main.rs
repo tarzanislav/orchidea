@@ -241,7 +241,10 @@ mod s3;
 // H99: knižnica S3 a Moje zoznamy z pamäte (RAM procesu TV a `ORCHIDEA/PAMAT/S3/`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_kniznica;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_pamat;
+// H460: strážca požiadaviek na server S3 (strop /items, odstup po 429/503)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_strazca;
 // H117: detail S3 hneď po OK – pamäť detailov a súhrnov, detail vopred, plagát z RAM
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
