@@ -132,6 +132,104 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "šípky – posun (naspäť = menší krok) · OK – tu · Späť – pauza",
         "arrows – move (back = smaller step) · OK – here · Back – pause",
     ),
+    // Robot na mriežke (kap. 2.11)
+    ("hry.robot.nazov", "Robot na mřížce", "Robot na mriežke", "Robot on a grid"),
+    (
+        "hry.robot.pravidla",
+        "Sestav robotovi program, aby došel do cíle a cestou sebral všechny hvězdy. Nahoru přidá krok, vlevo \
+         a vpravo otočení, číslice 2 až 9 opakování (příkazy za ní se opakují, dolů ho ukončí), 0 smaže příkaz. \
+         OK program spustí – robot jde krok za krokem a dalším OK ho popoženeš. Když narazí, oprav program.",
+        "Zostav robotovi program, aby došiel do cieľa a cestou zobral všetky hviezdy. Hore pridá krok, vľavo \
+         a vpravo otočenie, číslica 2 až 9 opakovanie (príkazy za ňou sa opakujú, dole ho ukončí), 0 zmaže \
+         príkaz. OK program spustí – robot ide krok za krokom a ďalším OK ho popoženieš. Keď narazí, oprav \
+         program.",
+        "Build a program that gets the robot to the goal and collects all the stars on the way. Up adds a step, \
+         left and right add a turn, a digit 2 to 9 adds a repeat (the commands after it repeat, down ends it), \
+         0 deletes a command. OK runs the program – the robot goes step by step and another OK speeds it up. If \
+         it crashes, fix the program.",
+    ),
+    (
+        "hry.robot.pravidla_pokojne",
+        "Sestav robotovi program, aby došel do cíle. Nahoru přidá krok, vlevo a vpravo otočení, 0 smaže příkaz. \
+         Tečky ukazují, kam robot půjde. OK program spustí.",
+        "Zostav robotovi program, aby došiel do cieľa. Hore pridá krok, vľavo a vpravo otočenie, 0 zmaže \
+         príkaz. Bodky ukazujú, kam robot pôjde. OK program spustí.",
+        "Build a program that gets the robot to the goal. Up adds a step, left and right add a turn, 0 deletes a \
+         command. The dots show where the robot will go. OK runs the program.",
+    ),
+    ("hry.robot.krok", "krok", "krok", "step"),
+    ("hry.robot.vlavo", "vlevo", "vľavo", "left"),
+    ("hry.robot.vpravo", "vpravo", "vpravo", "right"),
+    ("hry.robot.opakuj", "{n}× (", "{n}× (", "{n}× ("),
+    ("hry.robot.prikazov", "Příkazů: {n}", "Príkazov: {n}", "Commands: {n}"),
+    (
+        "hry.robot.prikazov_najviac",
+        "Příkazů: {n} · nejvýš {max}",
+        "Príkazov: {n} · najviac {max}",
+        "Commands: {n} · at most {max}",
+    ),
+    (
+        "hry.robot.najdi_chybu",
+        "V programu je chyba – najdi ji a oprav.",
+        "V programe je chyba – nájdi ju a oprav.",
+        "The program has a bug – find it and fix it.",
+    ),
+    (
+        "hry.robot.legenda",
+        "nahoru krok · vlevo, vpravo otoč · 2–9 opakuj · dolů konec opakování · 0 smaž · CH–, CH+ kurzor · \
+         Menu přeskočit",
+        "hore krok · vľavo, vpravo otoč · 2–9 opakuj · dole koniec opakovania · 0 zmaž · CH–, CH+ kurzor · \
+         Ponuka preskočiť",
+        "up step · left, right turn · 2–9 repeat · down end repeat · 0 delete · CH–, CH+ cursor · Menu skip",
+    ),
+    (
+        "hry.robot.legenda_pokojne",
+        "nahoru krok · vlevo, vpravo otoč · 0 smaž · Menu přeskočit",
+        "hore krok · vľavo, vpravo otoč · 0 zmaž · Ponuka preskočiť",
+        "up step · left, right turn · 0 delete · Menu skip",
+    ),
+    (
+        "hry.robot.napoveda_kolo",
+        "OK – spustit · Menu – přeskočit · Zpět – pauza",
+        "OK – spusti · Ponuka – preskočiť · Späť – pauza",
+        "OK – run · Menu – skip · Back – pause",
+    ),
+    (
+        "hry.robot.napoveda_beh",
+        "OK – další krok hned · Zpět – pauza",
+        "OK – ďalší krok hneď · Späť – pauza",
+        "OK – next step now · Back – pause",
+    ),
+    (
+        "hry.robot.naraz",
+        "Robot narazil – {n}. příkaz. Oprav program a spusť znovu.",
+        "Robot narazil – {n}. príkaz. Oprav program a spusti znova.",
+        "The robot crashed – command {n}. Fix the program and run it again.",
+    ),
+    (
+        "hry.robot.nedosiel",
+        "Program skončil, robot není v cíli. Přidej nebo oprav příkazy.",
+        "Program skončil, robot nie je v cieli. Pridaj alebo oprav príkazy.",
+        "The program ended and the robot is not at the goal. Add or fix commands.",
+    ),
+    (
+        "hry.robot.hviezdy",
+        "Robot je v cíli, ale nesebral všechny hvězdy.",
+        "Robot je v cieli, ale nezobral všetky hviezdy.",
+        "The robot reached the goal but did not collect all the stars.",
+    ),
+    (
+        "hry.robot.vela",
+        "Program má {n} příkazů, nejvýš smí mít {max}. Zkus opakování.",
+        "Program má {n} príkazov, najviac smie mať {max}. Skús opakovanie.",
+        "The program has {n} commands, at most {max} are allowed. Try a repeat.",
+    ),
+    (
+        "hry.robot.ciel",
+        "Robot je v cíli! Příkazů: {n} (nejkratší řešení: {min}) · +{body} bodů",
+        "Robot je v cieli! Príkazov: {n} (najkratšie riešenie: {min}) · +{body} bodov",
+        "The robot made it! Commands: {n} (shortest solution: {min}) · +{body} points",
+    ),
     ("hry.rychlopocty.nazov", "Rychlopočty", "Rýchlopočty", "Quick maths"),
     (
         "hry.rychlopocty.pravidla",
@@ -234,6 +332,7 @@ mod skusky {
             include_str!("obsah.rs"),
             include_str!("kviz_sady.rs"),
             include_str!("mapa.rs"),
+            include_str!("robot.rs"),
             include_str!("katalog.rs"),
         ];
         for (k, ..) in KATALOG {

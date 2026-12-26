@@ -15,6 +15,7 @@ use super::kviz_sady::KvizSady;
 use super::mapa::KdeLeziObec;
 use super::obsah::kyberbezpecnost;
 use super::profil::Profil;
+use super::robot::Robot;
 use super::rychlopocty::Rychlopocty;
 use crate::kreslenie::Vzhlad;
 use crate::lyra::{DruhPolozky, Polozka};
@@ -71,11 +72,12 @@ pub enum HraId {
     Rychlopocty,
     Kyberbezpecnost,
     KdeLeziObec,
+    Robot,
 }
 
 impl HraId {
-    pub const VSETKY: [HraId; 4] =
-        [HraId::Klaviatura, HraId::Rychlopocty, HraId::KdeLeziObec, HraId::Kyberbezpecnost];
+    pub const VSETKY: [HraId; 5] =
+        [HraId::Klaviatura, HraId::Rychlopocty, HraId::KdeLeziObec, HraId::Robot, HraId::Kyberbezpecnost];
 
     /// Stály identifikátor položky hry.
     pub fn id(self) -> u32 {
@@ -84,6 +86,7 @@ impl HraId {
             HraId::Rychlopocty => 2,
             HraId::Kyberbezpecnost => 3,
             HraId::KdeLeziObec => 4,
+            HraId::Robot => 5,
         }
     }
 
@@ -98,6 +101,7 @@ impl HraId {
             HraId::Rychlopocty => "rychlopocty",
             HraId::Kyberbezpecnost => "kyberbezpecnost",
             HraId::KdeLeziObec => "kde_lezi_obec",
+            HraId::Robot => "robot",
         }
     }
 
@@ -107,6 +111,7 @@ impl HraId {
             HraId::Rychlopocty => Kategoria::Matematika,
             HraId::Kyberbezpecnost => Kategoria::Informatika,
             HraId::KdeLeziObec => Kategoria::Zemepis,
+            HraId::Robot => Kategoria::Informatika,
         }
     }
 
@@ -116,6 +121,7 @@ impl HraId {
             HraId::Rychlopocty => "hry.rychlopocty.nazov",
             HraId::Kyberbezpecnost => "hry.kyberbezpecnost.nazov",
             HraId::KdeLeziObec => "hry.mapa.nazov",
+            HraId::Robot => "hry.robot.nazov",
         }
     }
 }
@@ -170,6 +176,7 @@ pub enum HraNaObrazovke {
     Rychlopocty(Box<Rychlopocty>),
     Kviz(Box<KvizSady>),
     Mapa(Box<KdeLeziObec>),
+    Robot(Box<Robot>),
 }
 
 /// Údaje hier, ktoré má hostiteľ (súbory systému, nie hry).
@@ -217,6 +224,7 @@ pub fn spusti(
             }
             HraNaObrazovke::Mapa(Box::new(KdeLeziObec::nova(st, udaje.obce, profil, semienko, volba_casu, j)))
         }
+        HraId::Robot => HraNaObrazovke::Robot(Box::new(Robot::nova(st, profil))),
     })
 }
 
@@ -234,6 +242,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Rychlopocty(h) => kviz(h.kluc(k, j)),
             HraNaObrazovke::Kviz(h) => kviz(h.kluc(k, j)),
             HraNaObrazovke::Mapa(h) => kviz(h.kluc(k, j)),
+            HraNaObrazovke::Robot(h) => kviz(h.kluc(k, j)),
         }
     }
 
@@ -263,6 +272,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Rychlopocty(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Kviz(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Mapa(h) => h.potrebuje_tiky(),
+            HraNaObrazovke::Robot(h) => h.potrebuje_tiky(),
         }
     }
 
@@ -279,6 +289,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Rychlopocty(h) => kviz(h.tik(ms)),
             HraNaObrazovke::Kviz(h) => kviz(h.tik(ms)),
             HraNaObrazovke::Mapa(h) => kviz(h.tik(ms)),
+            HraNaObrazovke::Robot(h) => kviz(h.tik(ms)),
         }
     }
 
@@ -288,6 +299,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Rychlopocty(h) => h.kresli(v, mierka),
             HraNaObrazovke::Kviz(h) => h.kresli(v, mierka),
             HraNaObrazovke::Mapa(h) => h.kresli(v, mierka),
+            HraNaObrazovke::Robot(h) => h.kresli(v, mierka),
         }
     }
 
@@ -297,6 +309,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Rychlopocty(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Kviz(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Mapa(h) => h.kresli_pauzu(v, mierka),
+            HraNaObrazovke::Robot(h) => h.kresli_pauzu(v, mierka),
         }
     }
 }
@@ -319,7 +332,9 @@ mod skusky {
         let koren = polozky(&[], Jazyk::Sk);
         let mena: Vec<&str> = koren.iter().map(|p| p.nazov.as_str()).collect();
         assert_eq!(mena, ["Hudba", "Matematika", "Zemepis", "Informatika"], "len kategórie s hrou, v poradí");
-        assert!(koren.iter().all(|p| p.druh == DruhPolozky::Priecinok && p.pocet == Some(1)));
+        assert!(koren.iter().all(|p| p.druh == DruhPolozky::Priecinok));
+        let pocty: Vec<Option<u32>> = koren.iter().map(|p| p.pocet).collect();
+        assert_eq!(pocty, [Some(1), Some(1), Some(1), Some(2)], "Informatika: Robot a Kyberbezpečnosť");
         let hudba = polozky(&[Kategoria::Hudba.id()], Jazyk::Sk);
         assert_eq!((hudba.len(), hudba[0].id, hudba[0].druh), (1, 1, DruhPolozky::Hra));
         assert_eq!(hudba[0].nazov, "Klaviatúra");
@@ -345,7 +360,8 @@ mod skusky {
             assert_eq!(hra.chce_klavesy(), h == HraId::Klaviatura);
             assert!(!hra.potrebuje_tiky(), "{h:?}: na úvode bez tikov");
             assert!(hra.kluc(Kluc::Ok, Jazyk::Sk).prekreslit, "{h:?}: OK začne");
-            assert!(hra.potrebuje_tiky(), "{h:?}: Základ má čas / rytmus");
+            // Robot nemá čas kola – tiky len počas behu programu
+            assert_eq!(hra.potrebuje_tiky(), h != HraId::Robot, "{h:?}: Základ má čas / rytmus");
             let k = hra.kresli(&v, 0.5);
             assert_eq!(k.p.sirka, (st.sirka_plochy * 0.5).round() as usize);
             hra.kluc(Kluc::Spat, Jazyk::Sk);

@@ -11,9 +11,10 @@
 //!
 //! - [`kviz`] – kvízové kolo A–D pre všetky kvízové hry, [`obsah`] – sady otázok zo súboru, [`kviz_sady`] – kvíz zo sady;
 //! - [`mapa`] – Kde leží obec? (mapa SK a CZ s krajmi odvodenými z bodov obcí);
+//! - [`robot`] – Robot na mriežke (program z príkazov, opakovanie, hľadanie chyby);
 //! - [`katalog`] – kategórie a hry záložky Hry v LÝRE a jedna obrazovka hry pre hostiteľa.
 //!
-//! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kde leží obec?**,
+//! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kde leží obec?**, **Robot na mriežke**,
 //! **Kyberbezpečnosť – Odhaľ podvod**.
 
 pub mod casovac;
@@ -25,6 +26,7 @@ pub mod mapa;
 pub mod obsah;
 pub mod profil;
 pub mod ramec;
+pub mod robot;
 pub mod rychlopocty;
 pub mod skore;
 pub(crate) mod texty;
