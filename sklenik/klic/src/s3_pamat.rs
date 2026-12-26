@@ -71,7 +71,7 @@ pub fn obsah(s: &lyra_s3::StranaPoloziek) -> u64 {
 
 /// Riadok zápisu strany: JSON so značkou, kľúčom, kurzorom a časom uloženia (sekundy UNIX – vek po reštarte);
 /// a odtlačok obsahu ([`obsah`]).
-fn na_ulozenie(kluc: &str, s: &lyra_s3::StranaPoloziek, cas_s: u64) -> (String, u64) {
+pub(crate) fn na_ulozenie(kluc: &str, s: &lyra_s3::StranaPoloziek, cas_s: u64) -> (String, u64) {
     use orchidea_media::json::Json;
     let mut j = lyra_s3::typy::domov_na_ulozenie(&ako_domov(s), &crate::s3::odkaz_na_ulozenie);
     let h = crate::s3::odtlacok_bajtov(j.zapis().as_bytes());
@@ -92,7 +92,7 @@ fn na_ulozenie(kluc: &str, s: &lyra_s3::StranaPoloziek, cas_s: u64) -> (String, 
 
 /// Strana z riadku zápisu: (kľúč, strana, odtlačok obsahu, čas uloženia v sekundách UNIX); iná značka alebo
 /// poškodený riadok → `None`.
-fn z_ulozenia(r: &[u8]) -> Option<(String, lyra_s3::StranaPoloziek, u64, u64)> {
+pub(crate) fn z_ulozenia(r: &[u8]) -> Option<(String, lyra_s3::StranaPoloziek, u64, u64)> {
     if !r.starts_with(format!("{{\"orchidea\":\"{ZNACKA}\"").as_bytes()) {
         return None;
     }

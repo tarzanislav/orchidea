@@ -152,7 +152,7 @@ pub const ROBOT_ZA_DEN: usize = 100;
 /// Robot Hýfa: najkratší odstup dvoch požiadaviek na `/items`.
 pub const ODSTUP_ROBOTA: Duration = Duration::from_secs(5);
 /// Posledná poistka: všetky požiadavky na `/items` spolu za deň.
-pub const ITEMS_ZA_DEN: usize = 600;
+pub const ITEMS_ZA_DEN: usize = 300;
 /// Akcia človeka smie na voľné miesto počkať najviac toľko (dlhšie → „odložené“).
 pub const NAJDLHSIE_CAKANIE: Duration = Duration::from_secs(2);
 /// Prvý odstup po 429/503 na `/items`.
