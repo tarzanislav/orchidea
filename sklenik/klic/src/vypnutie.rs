@@ -134,6 +134,8 @@ pub enum Prebudenie {
     /// televízor sa zapol a pýta sa na aktívny zdroj – `<Request Active Source>` 0x85 (len keď pred pohotovosťou
     /// ukazoval krabičku)
     TvZapnuty,
+    /// **H462:** robot na meranie (`robot_meranie=ano`) na začiatku bloku rozvrhu – bez televízora
+    Robot,
 }
 
 impl Prebudenie {
@@ -144,6 +146,7 @@ impl Prebudenie {
             Prebudenie::TlacidloTv => "dovod=tv cec=tlacidlo",
             Prebudenie::VstupTv => "dovod=tv cec=vstup",
             Prebudenie::TvZapnuty => "dovod=tv cec=zapnuty",
+            Prebudenie::Robot => "dovod=robot_meranie",
         }
     }
 }
@@ -165,6 +168,22 @@ impl Odkial {
             Odkial::Dlazdica => "z dlaždice Domova",
         }
     }
+}
+
+/// **H462:** odpoveď ponuky od robota na meranie platí (len 64-bitový Linux – inde robot nie je).
+fn robot_vypina() -> bool {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    return crate::robot_meranie::robot_vypina();
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    false
+}
+
+/// **H462:** robot na meranie žiada prebudenie z pohotovosti.
+fn robot_budi() -> bool {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    return crate::robot_meranie::vezmi_prebudenie();
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    false
 }
 
 /// Čo má hlavná slučka urobiť.
@@ -372,6 +391,8 @@ impl Vypnutie {
 
     /// Odpovede Domova (`ODPOVED id=… volba=…`); `od_cloveka` = brána človeka H318 (Hýfa nič nevypne).
     pub fn odpovede(&mut self, odpovede: &[String], od_cloveka: bool, teraz: Instant) -> Vec<Vystup> {
+        // H462: robot na meranie smie z ponuky uspať a reštartovať (ako človek – prestávky a reštart o 4:00)
+        let od_cloveka = od_cloveka || robot_vypina();
         let mut v = Vec::new();
         for (id, slovo) in odpovede.iter().filter_map(|r| crate::otazka::odpoved_z_riadku(r)) {
             match self.stav {
@@ -454,6 +475,12 @@ impl Vypnutie {
 
     /// Krok hlavnej slučky: lehota ponuky a panel podľa fázy vlákna reštartu.
     pub fn krok(&mut self, faza: Faza, teraz: Instant) -> Vec<Vystup> {
+        // H462: robot na meranie budí krabičku z pohotovosti na začiatku bloku (vlastná cesta, bez televízora)
+        if robot_budi()
+            && let Some(r) = self.prebud(Prebudenie::Robot, teraz)
+        {
+            return vec![Vystup::Dennik(r)];
+        }
         match self.stav {
             Stav::Ponuka { id, od } if teraz.saturating_duration_since(od) >= BEZ_ODPOVEDE => {
                 self.stav = Stav::Nic;

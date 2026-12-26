@@ -2494,6 +2494,24 @@ impl KniznicaS3 {
         }
     }
 
+    /// **H462 – stav panela pre robota na meranie:** (druh, zameraný riadok, riadkov). Druh `volby`, `moznosti`,
+    /// `nahodne` (riadky náhodného výberu a na konci Zobraziť návrhy), `moznosti_nahodne:<Riadok>` (napr. `Zaner`),
+    /// `moje_filtre`, `ine`.
+    pub fn panel_pre_robota(&self) -> Option<(String, usize, usize)> {
+        let p = self.panel?;
+        let (druh, z) = match p {
+            Panel::Volby(z) => ("volby".to_string(), z),
+            Panel::Moznosti(_, z) => ("moznosti".to_string(), z),
+            Panel::Nahodne(z) => ("nahodne".to_string(), z),
+            Panel::MoznostiNahodne(r, z) => (format!("moznosti_nahodne:{r:?}"), z),
+            Panel::MojeFiltre(z) => ("moje_filtre".to_string(), z),
+            Panel::UpravaSablon(z) | Panel::Sablona(_, z) | Panel::PotvrdZmazanie(_, z) => {
+                ("ine".to_string(), z)
+            }
+        };
+        Some((druh, z, self.riadkov_panela(p)))
+    }
+
     /// Riadkov panela (Filtre: [`Self::volby`]; náhodný výber: riadky a „Zobraziť návrhy“; možnosti filtra).
     fn riadkov_panela(&self, p: Panel) -> usize {
         match p {

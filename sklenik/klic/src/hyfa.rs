@@ -101,6 +101,10 @@ pub enum Kluc {
     Stop,
     /// **H462:** číslica ovládača (písanie v Hľadať ako SMS) – len robot na meranie
     Cislica(u8),
+    /// **H462:** tlačidlo napájania (ponuka vypnutia ako z Nastavení) – len robot na meranie, KLÍČ ho Domovu nepošle
+    Napajanie,
+    /// **H462:** prebudenie z pohotovosti – len robot na meranie, KLÍČ ho Domovu nepošle
+    Prebud,
 }
 
 /// **H462:** mená číslic pre riadok `KLUC c0` … `KLUC c9`.
@@ -121,13 +125,20 @@ impl Kluc {
             Kluc::Domov => "domov",
             Kluc::Stop => "stop",
             Kluc::Cislica(c) => MENA_CISLIC[usize::from(c.min(9))],
+            Kluc::Napajanie => "napajanie",
+            Kluc::Prebud => "prebud",
         }
     }
 
     pub fn z_mena(t: &str) -> Option<Kluc> {
         let t = t.trim();
         let c = MENA_CISLIC.iter().position(|m| *m == t).map(|c| Kluc::Cislica(c as u8));
-        c.or_else(|| Kluc::VSETKY.into_iter().find(|k| k.meno() == t))
+        let r = match t {
+            "napajanie" => Some(Kluc::Napajanie),
+            "prebud" => Some(Kluc::Prebud),
+            _ => None,
+        };
+        c.or(r).or_else(|| Kluc::VSETKY.into_iter().find(|k| k.meno() == t))
     }
 
     /// Kód CEC `<User Control Pressed>` – ten istý, aký pošle ovládač televízora (`ovladac::z_cec`).
@@ -142,6 +153,9 @@ impl Kluc {
             Kluc::Spat => 0x0D,
             Kluc::Stop => 0x45,
             Kluc::Cislica(c) => 0x20 + c.min(9),
+            // KLÍČ ich Domovu neposiela (H462 – [`crate::robot_meranie::kluc_klica`])
+            Kluc::Napajanie => 0x40,
+            Kluc::Prebud => 0x6D,
         }
     }
 
@@ -1722,6 +1736,8 @@ impl RiadenieHyfy {
         self.clovek = Some(t);
         // H460: kláves človeka ruší značku robota – požiadavky S3 znova ako akcia človeka
         crate::s3_strazca::zrus_znacku_robota();
+        // H462: človek – CEC televízoru znova ako doteraz, ponuka vypnutia len od neho
+        crate::robot_meranie::clovek();
     }
 
     /// Má KLÍČ hardvérový strážny časovač (R99)? Ak KLÍČ zamrzne, krabička sa sama reštartuje.
@@ -1875,8 +1891,15 @@ impl RiadenieHyfy {
             match p.riadky.try_recv() {
                 Ok(r) => {
                     if let Some(kl) = r.strip_prefix("KLUC ").and_then(Kluc::z_mena) {
+                        // H462: napájanie a prebudenie robota na meranie vybaví KLÍČ sám (nie Domov)
+                        if crate::robot_meranie::kluc_klica(kl, self.meranie.is_some(), smie) {
+                            continue;
+                        }
                         // kláves mimo brány sa zahodí (Hýfa to vie zo stavu – ustúpila)
                         if smie || (smie_stop && kl.zastavuje()) {
+                            if self.meranie.is_some() {
+                                crate::robot_meranie::robot_klaves();
+                            }
                             k.cec.push(kl.kod_cec());
                         }
                     } else if r.starts_with("HYFA ") {
