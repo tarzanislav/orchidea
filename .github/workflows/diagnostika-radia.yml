@@ -1,0 +1,53 @@
+# Oprava 26. 12. (D, skúška vlastníka na 02): sonda skutočných rádií vlastnou cestou krabičky – klient HTTP,
+# ZivyPrud, otvor_zivy a vlastný dekodér MP3 (lyra/prud/examples/radio_sonda.rs). Len tu v CI – prostredie vlákien
+# k staniciam prístup nemá. Výstup sú len čísla a slová (id stanice, čas otvorenia, kodek, hlasitosť prvej sekundy
+# a potom, prvý overený rámec v tele odpovede) – adresy sa nevypisujú. Spúšťa sa ručne alebo pushom vetvy sondy.
+name: Diagnostika – sonda rádií (oprava 26. 12.)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stanice:
+        description: "id staníc zo STANICE.TXT oddelené medzerou (prázdne = predvolené)"
+        required: false
+        default: ""
+  push:
+    branches: [d-radia-sonda]
+    paths:
+      - lyra/prud/examples/radio_sonda.rs
+      - .github/workflows/diagnostika-radia.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostika-radia
+  cancel-in-progress: true
+
+jobs:
+  sonda:
+    name: Rádiá – otvorenie, začiatok a hlasitosť (vlastná cesta)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Zostavenie sondy
+        run: cargo build --locked --release -p lyra-prud --example radio_sonda
+      - name: Sonda
+        shell: bash
+        env:
+          STANICE: ${{ inputs.stanice }}
+        run: |
+          ids="${STANICE:-rb-a39a5e6981 stvr-slovensko stvr-devin stvr-fm cro-radiozurnal cro-sport}"
+          args=()
+          for id in $ids; do
+            a=$(grep -v '^#' lyra/radia/STANICE.TXT | awk -F'|' -v i="$id" '$1==i {print $9; exit}')
+            [ -n "$a" ] && args+=("$id=$a") || echo "SONDA id=$id chyba=nie_je_v_zozname"
+          done
+          echo "### Sonda rádií (oprava 26. 12.)" >> "$GITHUB_STEP_SUMMARY"
+          for k in 1 2; do
+            echo "#### kolo $k" >> "$GITHUB_STEP_SUMMARY"
+            target/release/examples/radio_sonda --sekund 6 "${args[@]}" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          done
