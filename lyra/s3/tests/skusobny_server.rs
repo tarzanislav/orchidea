@@ -293,7 +293,9 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
     if let Some(id) = cesta.strip_prefix("/images/")
         && z.metoda == "GET"
     {
-        if z.parameter("sig").is_none() {
+        // H460: bez podpisu server obrázok dá aj s prístupovým tokenom (`Authorization: Bearer`)
+        let token = format!("Bearer {}", stav.lock().unwrap().pristupovy);
+        if z.parameter("sig").is_none() && z.pole("authorization") != Some(token.as_str()) {
             return problem(&mut s, 403, "invalid_signature");
         }
         if id != "p1" {
@@ -1365,6 +1367,18 @@ fn domov_podmienene_etag_h71() {
     assert_eq!(k.domov_podmienene(Some("\"iny\"")).unwrap().map(|x| x.1), Some(etag));
     let st = server.stav();
     assert_eq!(st.prijate_obnovovacie, ["R0"], "401 → jedna obnova");
+}
+
+/// **H460:** obrázok bez podpisu (súhrn z uloženej knižnice) – s prístupovým tokenom ide, bez neho 403.
+#[test]
+fn obrazok_bez_podpisu_s_tokenom_h460() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let url = k.adresa_obrazka("/api/v1/images/p1", None).unwrap();
+    assert!(k.otvor(&url, Metoda::Get, None).is_err(), "bez podpisu a tokenu 403");
+    let mut o = k.otvor_s_tokenom(&url).unwrap();
+    assert_eq!(o.cele(1 << 20).unwrap(), b"JPEG-original-plnej-velkosti");
+    assert_eq!(k.hlavicka_obrazka().as_deref(), Some("Bearer A0"));
 }
 
 /// **H93:** zmenšené obrázky – server berie ľubovoľnú šírku; len povolené (zoznam v odpovedi 422); len niektoré

@@ -879,6 +879,19 @@ impl Klient {
         }
     }
 
+    /// **H460:** pole `Authorization` pre obrázok servera **bez podpisu** (súhrn z uloženej knižnice na karte – podpis
+    /// sa neukladá); server obrázok dá aj s prístupovým tokenom. Len pre adresy tohto servera (volajúci). Bez siete.
+    pub fn hlavicka_obrazka(&mut self) -> Option<String> {
+        Some(format!("Bearer {}", self.platne_tokeny().ok()?.pristupovy))
+    }
+
+    /// **H460:** obrázok servera bez podpisu ([`Klient::hlavicka_obrazka`]); chybový stav → [`Chyba::Server`].
+    pub fn otvor_s_tokenom(&mut self, url: &Url) -> Result<Odpoved, Chyba> {
+        let b = self.hlavicka_obrazka().ok_or(Chyba::Nesparovane)?;
+        let o = self.prenos.posli(Metoda::Get, url, &[("Authorization", &b)], None)?;
+        if o.uspech() { Ok(o) } else { Err(Chyba::Server(o.problem())) }
+    }
+
     /// **H460:** odtlačok účtu z uloženého prístupového tokenu ([`ucet_jwt`]) – bez siete; nespárované alebo
     /// nepriehľadný token → `None`.
     pub fn ucet(&mut self) -> Option<String> {

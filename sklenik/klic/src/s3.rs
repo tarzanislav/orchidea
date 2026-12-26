@@ -2189,7 +2189,8 @@ fn sirka_zo_servera(sirka: usize, zmensene: bool) -> Option<u32> {
 /// Bajty obrázka zo servera (zmenšený `w`, alebo originál).
 fn stiahni_obrazok(klient: &mut lyra_s3::Klient, odkaz: &str, w: Option<u32>) -> Result<Vec<u8>, String> {
     let url = klient.adresa_obrazka(odkaz, w).map_err(|e| e.to_string())?;
-    let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
+    // H460: obrázok bez podpisu (súhrn z uloženej knižnice) s prístupovým tokenom
+    let mut o = crate::s3_strazca::otvor_obrazok(klient, &url, odkaz).map_err(|e| e.to_string())?;
     o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())
 }
 
@@ -7446,6 +7447,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H93: šírky, ktoré server berie (z karty, inak overené na prvom obrázku)
         let sirky = self.priprav_sirky(&ziadosti, mierka);
         let Some(k) = self.klient() else { return Vec::new() };
+        crate::s3_strazca::obnov_token_obrazkov(k); // H460: obrázky bez podpisu – token pre službu plagátov
         // H171 („jeden plagát sa nenačítal“ 9. 12. – denník bez chyby plagátu): obrázok bez platnej adresy sa nežiada
         // – počet do denníka (adresa nikdy)
         let mut bez_adresy = 0usize;
