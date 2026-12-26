@@ -23,6 +23,7 @@ const H: f32 = 1080.0;
 /// Texty riadku nápovedy – krátke slovesá malým písmenom („OK otvoriť“), ako doterajšie nápovedy IPTV.
 pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("napoveda.otvorit", "otevřít", "otvoriť", "open"),
+    ("napoveda.zbalit", "sbalit", "zbaliť", "collapse"),
     ("napoveda.vybrat", "vybrat", "vybrať", "select"),
     ("napoveda.zrusit", "zrušit", "zrušiť", "cancel"),
     ("napoveda.zavriet", "zavřít", "zavrieť", "close"),

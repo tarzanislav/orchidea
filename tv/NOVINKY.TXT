@@ -1,0 +1,48 @@
+# NOVINKY.TXT – „Čo je nové“ na TV (Stav krabičky › Čo je nové a oznam na Domove po aktualizácii).
+#
+# Píše vlákno A pri každom vydaní aktualizácie; do programu krabičky ide pri zostavení (orchidea_tv::novinky),
+# takže je vnútri podpísaného balíka. Krabička nič nesťahuje ani neposiela – história je tento súbor.
+#
+# Pravidlá:
+# - najnovšie vydanie hore, najviac 10 vydaní (staršie zmaž);
+# - hlavička vydania: [RRRR-MM-DD HH:MM] alebo [RRRR-MM-DD HH:MM verzia] – dátum a čas vydania, verzia nepovinná;
+# - bod: riadky „sk:“, „cs:“, „en:“ (chýbajúci jazyk = sk, potom cs, potom en), nepovinne „ikona:“
+#   (napoveda, info, casovac, hlasitost, film, serial, ziva_tv, hudba, fotka, titulky, hladat, nastavenia,
+#   domov, hviezda, zoznam, historia, usb; inak info);
+# - prázdny riadok oddeľuje body; 3 až 6 bodov na vydanie;
+# - obyčajné slová pre rodinu – čo človek uvidí, nie interné mená ani čísla úloh;
+# - riadky s # na začiatku sú poznámky.
+#
+# Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
+
+# A: pri vydaní prepíš dátum, čas (a verziu) a doplň novinky ostatných vlákien, ktoré v aktualizácii naozaj sú.
+[2026-12-26 10:00]
+ikona: napoveda
+sk: Na obrazovkách je riadok nápovedy – čo práve robia tlačidlá ovládača (OK, Späť, Ponuka, číslice).
+cs: Na obrazovkách je řádek nápovědy – co právě dělají tlačítka ovladače (OK, Zpět, Nabídka, číslice).
+en: Screens show a help line – what the remote buttons do right now (OK, Back, Menu, digits).
+
+ikona: info
+sk: OK na Počasí na Domove ukáže predpoveď na najbližšie hodiny a dni.
+cs: OK na Počasí na Domově ukáže předpověď na nejbližší hodiny a dny.
+en: OK on the Weather tile on Home shows the forecast for the next hours and days.
+
+ikona: casovac
+sk: Časovač vypnutia v Nastaveniach – krabička sa vypne o zvolený čas alebo po skončení filmu.
+cs: Časovač vypnutí v Nastaveních – krabička se vypne za zvolený čas nebo po skončení filmu.
+en: Sleep timer in Settings – the box turns off after the chosen time or when the film ends.
+
+ikona: hlasitost
+sk: Keď hlasitosť mení krabička, ukáže ju na obrazovke.
+cs: Když hlasitost mění krabička, ukáže ji na obrazovce.
+en: When the box changes the volume, it shows it on screen.
+
+ikona: napoveda
+sk: Pomocník v Nastaveniach (O systéme) – krátky návod k ovládaču, Živej TV, filmom a čo robiť, keď niečo nejde.
+cs: Pomocník v Nastaveních (O systému) – krátký návod k ovladači, Živé TV, filmům a co dělat, když něco nejde.
+en: Help in Settings (About): the remote, Live TV, films and what to do when something fails.
+
+ikona: historia
+sk: Stav krabičky › Čo je nové: novinky každej aktualizácie podľa dátumu.
+cs: Stav krabičky › Co je nového: novinky každé aktualizace podle data.
+en: Box status › What's new: the news of every update by date.

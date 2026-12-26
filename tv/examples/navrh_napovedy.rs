@@ -161,9 +161,24 @@ fn main() {
         {
             let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
             k.clona(0.0, 0.0, 1920.0, 1080.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200);
-            let okno = orchidea_tv::novinky::OknoNoviniek::nove(orchidea_tv::novinky::nevidene(None));
+            let okno = orchidea_tv::novinky::OknoNoviniek::vsetky(1);
             okno.kresli(&mut k, &v, &st, 1920.0);
             uloz(&k.p, &var, &format!("novinky_{pripona}.png"));
+            let mut k = orchidea_tv::kreslenie::domov(&d, &v, 1.0);
+            orchidea_tv::novinky::kresli_oznam(
+                &mut k,
+                &v,
+                &st,
+                1920.0,
+                orchidea_tv::novinky::vydania().first(),
+            );
+            uloz(&k.p, &var, &format!("novinky_oznam_{pripona}.png"));
+            // Stav krabičky – tlačidlo „Čo je nové“ zamerané a okno noviniek nad ním
+            let mut s = orchidea_tv::stav_krabicky::StavKrabicky::nova(st, Default::default());
+            s.kluc(orchidea_tv::Kluc::Vlavo);
+            uloz(&s.kresli(&v, 1.0).p, &var, &format!("stav_novinky_tlacidlo_{pripona}.png"));
+            s.kluc(orchidea_tv::Kluc::Ok);
+            uloz(&s.kresli(&v, 1.0).p, &var, &format!("stav_novinky_okno_{pripona}.png"));
         }
         for t in [&orchidea_vzhlad::tema::LAN, &orchidea_vzhlad::tema::POLNOC] {
             let vt = Vzhlad { tema: t, ..v };

@@ -8197,7 +8197,7 @@ fn beh(
             posledny_vstup = std::time::Instant::now();
             kluc_s3 = true;
         }
-        let prijate = fc.filtruj_kluc(prijate, (&mut o, &d, &mut v), &mut volby, (&mut okno, &mut okno_samo));
+        let prijate = fc.filtruj_kluc(prijate, (&mut o, &d, &mut v), (&mut okno, &mut okno_samo));
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
             Ok(Vstup::Klaves(kod, m)) => match s3.as_mut() {

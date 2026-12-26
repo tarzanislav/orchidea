@@ -382,12 +382,27 @@ fn c7_casovac_okno_a_upozornenie() {
     );
 }
 
-/// **Fronta C bod 6 – Čo je nové:** okno pri každej veľkosti písma × televízore × jazyku × téme – nadpis, nápoveda,
-/// texty v okne, nie menšie ako popis, bez prekrytia, kontrast; na 02 pri bežnom písme všetky novinky bez posunu.
+/// **Fronta C bod 6 – Čo je nové (novinky po aktualizácii):** okno pri každej veľkosti písma × televízore × jazyku ×
+/// téme – nadpis, nápoveda, texty v okne, nie menšie ako popis, bez prekrytia, kontrast; na 02 pri bežnom písme
+/// všetky body najnovšieho vydania bez posunu. Dlhý zoznam (10 vydaní, všetko rozbalené): zamerané vydanie je vždy
+/// na obrazovke. Oznam na Domove po aktualizácii: texty v paneli.
 #[test]
 fn c6_novinky_okno() {
-    use orchidea_tv::novinky::{OknoNoviniek, nevidene};
+    use orchidea_tv::novinky::{
+        OknoNoviniek, Vydanie, kresli_oznam, nevidene, oblast_oznamu, vydania, z_textu,
+    };
     use orchidea_vzhlad::tema::TEMY;
+    let mut dlhy = String::new();
+    for d in (10..20).rev() {
+        dlhy += &format!("[2026-12-{d} 07:57 a18a7{d}]\n");
+        for b in 0..6 {
+            dlhy += &format!(
+                "sk: Bod {b} – dlhšia veta o tom, čo je nové, aby sa zalomila aj pri najväčšom písme na malej TV.\n\n"
+            );
+        }
+    }
+    let dlhe: Vec<&'static Vydanie> =
+        Box::leak(Box::new(z_textu(&dlhy).expect("dlhý vzor"))).iter().collect();
     let mut chyby = Vec::new();
     for vp in VelkostPisma::VSETKY {
         for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
@@ -396,21 +411,29 @@ fn c6_novinky_okno() {
                 for t in TEMY.iter() {
                     let meno = format!("{vp:?} {sw}×{sh} {j:?} {}", t.meno);
                     let vz = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
-                    let okno = OknoNoviniek::nove(nevidene(None));
-                    merat_kontrast(true);
-                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
-                    okno.kresli(&mut k, &vz, &st, 1920.0);
-                    merat_kontrast(false);
-                    let m = k.merania.take().unwrap_or_default();
+                    let meraj = |okno: &OknoNoviniek| {
+                        merat_kontrast(true);
+                        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                        okno.kresli(&mut k, &vz, &st, 1920.0);
+                        merat_kontrast(false);
+                        k.merania.take().unwrap_or_default()
+                    };
+                    let okno = OknoNoviniek::vsetky(1);
+                    let m = meraj(&okno);
                     if !m.iter().any(|x| x.co == texty::text(j, "novinky.nadpis")) {
                         chyby.push(format!("{meno}: bez nadpisu"));
                     }
                     if !m.iter().any(|x| x.co == texty::text(j, "napoveda.zavriet")) {
                         chyby.push(format!("{meno}: bez nápovedy"));
                     }
+                    if !m.iter().any(|x| {
+                        x.co.starts_with(&vydania()[0].nadpis(j).chars().take(12).collect::<String>())
+                    }) {
+                        chyby.push(format!("{meno}: riadok najnovšieho vydania chýba"));
+                    }
                     if vp == VelkostPisma::Bezne && (sw, sh) == (95, 54) {
                         let vsetko = m.iter().map(|x| x.co.as_str()).collect::<Vec<_>>().join(" ");
-                        for n in nevidene(None)[0].novinky {
+                        for n in &nevidene(None)[0].novinky {
                             let prve = n.text(j).split(' ').take(3).collect::<Vec<_>>().join(" ");
                             if !vsetko.contains(&prve) {
                                 chyby.push(format!("{meno}: novinka „{prve}…“ nie je na obrazovke"));
@@ -418,7 +441,123 @@ fn c6_novinky_okno() {
                         }
                     }
                     skontroluj_texty(&meno, &m, OknoNoviniek::oblast(&st, 1920.0), &st, t, &mut chyby);
+                    // dlhý zoznam – všetko rozbalené; zamerané vydanie (prvé, piate, posledné) je na obrazovke
+                    if t.meno == TEMY[0].meno {
+                        let mut okno = OknoNoviniek::nove(dlhe.clone(), 10);
+                        for ciel in [0, 4, 9] {
+                            while okno.zamerane() < ciel {
+                                okno.kluc(Kluc::Dole);
+                            }
+                            let m = meraj(&okno);
+                            let hlava = dlhe[ciel].nadpis(j).chars().take(12).collect::<String>();
+                            if !m.iter().any(|x| x.co.starts_with(&hlava)) {
+                                chyby.push(format!("{meno}: zamerané vydanie {ciel} nie je na obrazovke"));
+                            }
+                            skontroluj_texty(
+                                &meno,
+                                &m,
+                                OknoNoviniek::oblast(&st, 1920.0),
+                                &st,
+                                t,
+                                &mut chyby,
+                            );
+                        }
+                    }
+                    // oznam na Domove po aktualizácii
+                    merat_kontrast(true);
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, t.okolie);
+                    kresli_oznam(&mut k, &vz, &st, 1920.0, vydania().first());
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    for kl in ["novinky.oznam", "napoveda.otvorit", "napoveda.zavriet"] {
+                        if !m.iter().any(|x| x.co == texty::text(j, kl)) {
+                            chyby.push(format!("{meno}: oznam bez „{kl}“"));
+                        }
+                    }
+                    skontroluj_texty(
+                        &format!("{meno} oznam"),
+                        &m,
+                        oblast_oznamu(&st, 1920.0),
+                        &st,
+                        t,
+                        &mut chyby,
+                    );
                 }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(
+        chyby.is_empty(),
+        "{} chýb:\n{}",
+        chyby.len(),
+        chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// **Novinky v Stave krabičky (C, vlastník 26. 12. 9:55):** tlačidlo „Čo je nové“ vľavo od „Skontrolovať teraz“ –
+/// po otvorení je zamerané Skontrolovať (OK ako doteraz); ◀ ▶ medzi nimi; OK otvorí okno noviniek, Späť ho zavrie
+/// späť do Stavu a až ďalšie Späť zavrie Stav. Obraz: tlačidlo v paneli Aktualizácie, nie cez nadpis ani cez
+/// Skontrolovať; okno noviniek nad Stavom čitateľné pri každom písme, televízore a jazyku.
+#[test]
+fn c6_novinky_v_stave_krabicky() {
+    use orchidea_tv::novinky::OknoNoviniek;
+    use orchidea_tv::stav_krabicky::{OdozvaStavu, StavKrabicky, TlacidloStavu, UdajeStavu};
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let mut s = StavKrabicky::nova(st, UdajeStavu::default());
+    assert_eq!(s.zamerane(), TlacidloStavu::Kontrola);
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Skontrolovat, "OK ako doteraz");
+    let mut s = StavKrabicky::nova(st, UdajeStavu::default());
+    assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Nic);
+    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Prekresli);
+    assert_eq!(s.zamerane(), TlacidloStavu::Novinky);
+    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Nic);
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekresli);
+    assert!(s.novinky().is_some(), "okno noviniek");
+    assert!(!s.nastav_udaje(UdajeStavu { krabicka: "iná".into(), ..UdajeStavu::default() }), "pod oknom nič");
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekresli, "OK zbalí najnovšie vydanie");
+    assert_eq!(s.kluc(Kluc::Spat), OdozvaStavu::Prekresli);
+    assert!(s.novinky().is_none(), "Späť zavrie okno, Stav ostane");
+    assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Prekresli);
+    assert_eq!(s.kluc(Kluc::Spat), OdozvaStavu::Zavriet);
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for j in Jazyk::VSETKY {
+                let meno = format!("{vp:?} {sw}×{sh} {j:?}");
+                let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                let mut s = StavKrabicky::nova(st, UdajeStavu::default());
+                s.kluc(Kluc::Vlavo);
+                let (bn, b) = (s.tlacidlo_noviniek(j), s.tlacidlo_kontroly(j));
+                let p = s.panely(j)[0];
+                if bn.x < p.x || bn.x + bn.w > b.x || bn.y != b.y {
+                    chyby.push(format!(
+                        "{meno}: „Čo je nové“ {bn:?} mimo panela alebo cez Skontrolovať {b:?}"
+                    ));
+                }
+                merat_kontrast(true);
+                let mut k = s.kresli(&vz, 1.0);
+                merat_kontrast(false);
+                let m = k.merania.take().unwrap_or_default();
+                if !m.iter().any(|x| x.co == texty::text(j, "novinky.nadpis")) {
+                    chyby.push(format!("{meno}: popis „Čo je nové“ sa nezmestil celý"));
+                }
+                let nadpis = m.iter().find(|x| !x.ikona && x.y >= p.y && x.y < bn.y + bn.h && x.x < bn.x);
+                if let Some(n) = nadpis
+                    && n.x + n.w > bn.x - 0.5
+                {
+                    chyby.push(format!("{meno}: nadpis „{}“ siaha na „Čo je nové“", n.co));
+                }
+                s.kluc(Kluc::Ok);
+                merat_kontrast(true);
+                let mut k = s.kresli(&vz, 1.0);
+                merat_kontrast(false);
+                let m = k.merania.take().unwrap_or_default();
+                if !m.iter().any(|x| x.co == texty::text(j, "novinky.nadpis")) {
+                    chyby.push(format!("{meno}: okno noviniek bez nadpisu"));
+                }
+                skontroluj_texty(&meno, &m, OknoNoviniek::oblast(&st, 1920.0), &st, &NOC, &mut chyby);
             }
         }
     }

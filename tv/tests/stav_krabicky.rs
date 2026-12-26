@@ -107,9 +107,11 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     for k in [Kluc::Spat, Kluc::Domov] {
         assert_eq!(s.kluc(k), OdozvaStavu::Zavriet);
     }
-    for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+    for k in [Kluc::Hore, Kluc::Dole, Kluc::Vpravo] {
         assert_eq!(s.kluc(k), OdozvaStavu::Nic);
     }
+    // Novinky (C): ◀ na „Čo je nové“ a ▶ späť na „Skontrolovať teraz“ (napoveda_c1 – c6_novinky_v_stave_krabicky)
+    assert_eq!((s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)), (OdozvaStavu::Prekresli, OdozvaStavu::Prekresli));
     assert_eq!(trvanie(59), "0\u{a0}min");
     assert_eq!(trvanie(3 * 3600 + 12 * 60), "3\u{a0}h 12\u{a0}min");
     assert_eq!(bajty(512_000_000, Jazyk::En), "512\u{a0}MB");

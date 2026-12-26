@@ -373,6 +373,8 @@ pub(super) fn relacia_stavu(
                         println!("TV stav krabičky: Skontrolovať teraz (H453)");
                         o.prenes(&s.kresli(v, o.mierka));
                     }
+                    // Novinky (C): tlačidlo „Čo je nové“ a okno noviniek v Stave krabičky
+                    Some(OdozvaStavu::Prekresli) => o.prenes(&s.kresli(v, o.mierka)),
                     _ => {}
                 }
             }
