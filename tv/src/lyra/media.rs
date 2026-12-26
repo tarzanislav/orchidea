@@ -1883,8 +1883,27 @@ impl MojeMedia {
 
     fn kresli_bez_zariadenia(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (nadpis, text, tlacidlo) = Self::texty_bez_zariadenia(v.jazyk);
-        let okno = self.rozloz_okno(k, self.oblast_obsahu(), nadpis, text, tlacidlo);
+        let mut oblast = self.oblast_obsahu();
+        // oprava 26. 12. (žiadosť A): Rádiá zariadenie nepotrebujú – nápoveda dole „vľavo – Rádiá“
+        if self.zalozky.contains(&Zalozka::Radia) {
+            let st = &self.stupnica;
+            let z = oblast.y + oblast.h + DOLE * st.popis.velkost;
+            let n = skrat(k, texty::text(v.jazyk, "lyra.napoveda.bez_zariadenia"), oblast.w, st.popis);
+            k.text_v_strede(&n, oblast.x, oblast.w, z, st.popis, v.tema.text_druhy);
+            oblast.h -= rozstup_riadkov(st.popis) + st.rozmer(16.0);
+        }
+        let okno = self.rozloz_okno(k, oblast, nadpis, text, tlacidlo);
         self.kresli_okno(k, v, &okno, false, self.zona == Zona::Obsah && self.hlasenie.is_none());
+    }
+
+    /// Oprava 26. 12. (žiadosť A): LÝRA bez zariadenia sa otvorí na záložke Rádiá (ak ju ponúka), nie na výzve
+    /// „Žiadne zariadenie“ – rádio hrá aj bez USB kľúča. `true` = záložka sa zmenila.
+    pub fn bez_zariadenia_na_radia(&mut self) -> bool {
+        if self.bez_zariadenia() && self.zalozky.contains(&Zalozka::Radia) && self.zalozka != Zalozka::Radia {
+            self.prepni_zalozku(Zalozka::Radia);
+            return true;
+        }
+        false
     }
 
     fn kresli_hlasenie(&self, k: &mut Kreslic, v: &Vzhlad, h: &Hlasenie) {

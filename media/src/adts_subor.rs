@@ -52,6 +52,22 @@ pub fn je_tok(zaciatok: &[u8]) -> bool {
     }
 }
 
+/// Koľko zhodných rámcov ADTS ide za sebou od začiatku `d` (najviac `najviac`).
+pub fn ramcov_za_sebou(d: &[u8], najviac: usize) -> usize {
+    let Some(prvy) = Ramec::z(d) else { return 0 };
+    let mut p = 0usize;
+    let mut n = 0;
+    while n < najviac {
+        let Some(r) = d.get(p..).and_then(Ramec::z) else { break };
+        if !prvy.rovnaky_tok(&r) {
+            break;
+        }
+        n += 1;
+        p += r.hl.dlzka;
+    }
+    n
+}
+
 /// Výsledok hľadania rámca.
 enum Najdeny {
     /// rámec overený ďalšou hlavičkou (alebo posledný v súbore)
@@ -127,10 +143,13 @@ impl<Z: ZdrojBajtov> SuborAdts<Z> {
             strata: None,
         };
         // pri otvorení aj živý prúd: rámec musí byť overený ďalšou hlavičkou v tom, čo už prišlo
-        let (q, h) = match s.hladaj_ramec(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)))? {
-            Najdeny::Ramec(q, h) => (q, h),
-            _ => return Err(Chyba::PoskodeneData("ADTS: súbor nemá ani jeden platný rámec".into())),
-        };
+        // živý prúd (rádio) môže začať uprostred rámca: prvý rámec overia dve ďalšie hlavičky (spolu tri)
+        let overit = if zivy { crate::kontajner::OVERENIE_ZIVEHO - 1 } else { 1 };
+        let (q, h) =
+            match s.hladaj_ramec_s(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)), overit)? {
+                Najdeny::Ramec(q, h) => (q, h),
+                _ => return Err(Chyba::PoskodeneData("ADTS: súbor nemá ani jeden platný rámec".into())),
+            };
         s.zivy = zivy;
         s.prvy = q;
         s.p = q;
@@ -163,6 +182,11 @@ impl<Z: ZdrojBajtov> SuborAdts<Z> {
 
     /// Najbližší rámec od `od`, za ktorým nasleduje ďalšia zhodná hlavička (alebo koniec súboru).
     fn hladaj_ramec(&mut self, od: u64, do_: u64) -> Vysledok<Najdeny> {
+        self.hladaj_ramec_s(od, do_, 1)
+    }
+
+    /// Ako [`Self::hladaj_ramec`], ale za rámcom musí ísť `overit` ďalších zhodných hlavičiek (živý štart).
+    fn hladaj_ramec_s(&mut self, od: u64, do_: u64, overit: usize) -> Vysledok<Najdeny> {
         const KUS: usize = 64 << 10;
         let rastie = self.zivy && self.c.zdroj().rastie();
         let mut p = od;
@@ -189,8 +213,31 @@ impl<Z: ZdrojBajtov> SuborAdts<Z> {
                     continue;
                 }
                 let hl2 = self.c.bajty(dalsi, ramce::NAJMENEJ_HLAVICKY)?.to_vec();
-                if Ramec::z(&hl2).is_some_and(|d| h.rovnaky_tok(&d)) {
-                    return Ok(Najdeny::Ramec(q, h));
+                if let Some(d2) = Ramec::z(&hl2).filter(|d| h.rovnaky_tok(d)) {
+                    if overit <= 1 {
+                        return Ok(Najdeny::Ramec(q, h));
+                    }
+                    let mut r = dalsi + d2.hl.dlzka as u64;
+                    let mut dobre = true;
+                    for _ in 1..overit {
+                        if r + ramce::NAJMENEJ_HLAVICKY as u64 > self.koniec {
+                            if rastie || self.c.zdroj().rastie() {
+                                return Ok(Najdeny::Cakat(q));
+                            }
+                            break;
+                        }
+                        let hl = self.c.bajty(r, ramce::NAJMENEJ_HLAVICKY)?.to_vec();
+                        match Ramec::z(&hl).filter(|d| h.rovnaky_tok(d)) {
+                            Some(dn) => r += dn.hl.dlzka as u64,
+                            None => {
+                                dobre = false;
+                                break;
+                            }
+                        }
+                    }
+                    if dobre {
+                        return Ok(Najdeny::Ramec(q, h));
+                    }
                 }
             }
             p += hranica as u64;

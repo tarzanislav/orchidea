@@ -435,3 +435,74 @@ fn zivy_mp4_s_tabulkami() {
     z.pridaj(&na_konci[..64 << 10]);
     assert!(kontajner::otvor_zivy(z, Limity::default()).is_err());
 }
+
+/// Otvorí živý prúd z `d` (všetko naraz v okne) a prečíta pakety.
+fn zivo_naraz(d: &[u8]) -> Vec<Paket> {
+    let z = ZivyZdroj::novy(256 << 10);
+    assert_eq!(z.pridaj(d), d.len());
+    z.ukonci();
+    let mut m = kontajner::otvor_zivy(z.clone(), Limity::default()).unwrap();
+    std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect()
+}
+
+/// Oprava 26. 12. (stanice STVR „nehrá“): rádio Icecast posiela prúd od ľubovoľného bajtu – začiatok uprostred
+/// rámca MP3 aj ADTS sa musí nájsť (overený tromi rámcami za sebou) a pakety sú tie isté ako od najbližšieho
+/// celého rámca; začiatok rozpozná aj `zivy_zvuk_pripraveny` (skoršie otvorenie rádia).
+#[test]
+fn zivy_zvuk_zacina_uprostred_ramca() {
+    let d = mp3_prud(200, false, &[], 5);
+    // hranice rámcov: 417/418 B podľa výplne
+    let mut hranice = vec![0usize];
+    while *hranice.last().unwrap() < 20_000 {
+        let p = *hranice.last().unwrap();
+        hranice.push(p + if d[p + 2] & 2 != 0 { 418 } else { 417 });
+    }
+    for posun in [1usize, 3, 200, 416, 417 + 5, 5_000] {
+        let dalsia = *hranice.iter().find(|&&h| h >= posun).unwrap();
+        let ocakavane = mp3_zo_suboru(&d[dalsia..]);
+        let z = ZivyZdroj::novy(256 << 10);
+        z.pridaj(&d[posun..]);
+        assert!(kontajner::zivy_zvuk_pripraveny(&z), "MP3 od bajtu {posun}");
+        let pakety = zivo_naraz(&d[posun..]);
+        assert_eq!(pakety.len(), ocakavane.len(), "MP3 od bajtu {posun}");
+        assert!(pakety.iter().zip(&ocakavane).all(|(a, b)| a.data == b.data), "MP3 od bajtu {posun}");
+    }
+    // ADTS od polovice rámca
+    let mut r = Lcg(31);
+    let mut a = Vec::new();
+    let mut hranice = Vec::new();
+    for _ in 0..300 {
+        hranice.push(a.len());
+        let dlzka = 300 + r.dalsi(200) as usize;
+        a.extend(adts_ramec(dlzka, &mut r));
+    }
+    for posun in [1usize, 150, hranice[3] + 7] {
+        let dalsia = *hranice.iter().find(|&&h| h >= posun).unwrap();
+        let ocakavane = mp3_zo_suboru(&a[dalsia..]);
+        let pakety = zivo_naraz(&a[posun..]);
+        assert_eq!(pakety.len(), ocakavane.len(), "ADTS od bajtu {posun}");
+        assert!(pakety.iter().zip(&ocakavane).all(|(x, y)| x.data == y.data), "ADTS od bajtu {posun}");
+    }
+}
+
+/// Oprava 26. 12. (šum na začiatku): falošná synchronizácia v zvyšku rámca, za ktorou ide ešte jedna platná
+/// hlavička, živý štart neoklame – dekódovať sa začne až od troch rámcov za sebou.
+#[test]
+fn zivy_start_neprijme_falosnu_synchronizaciu() {
+    let pravy = mp3_prud(100, false, &[], 9);
+    // dva „rámce“ 417 B s platnou hlavičkou rovnakého toku a za nimi náhodné bajty (bez tretej hlavičky)
+    let mut falosne = Vec::new();
+    for _ in 0..2 {
+        let mut f = vec![0xFF, 0xFB, 0x90, 0x44];
+        f.extend((4..417).map(|i| (i * 7 % 251) as u8 & 0x7F));
+        falosne.extend(f);
+    }
+    falosne.extend((0..123).map(|i| (i * 13 % 127) as u8));
+    let d = [falosne.clone(), pravy.clone()].concat();
+    let ocakavane = mp3_zo_suboru(&pravy);
+    let pakety = zivo_naraz(&d);
+    assert_eq!(pakety.len(), ocakavane.len());
+    assert!(pakety.iter().zip(&ocakavane).all(|(a, b)| a.data == b.data), "prvý paket je prvý pravý rámec");
+    // a samotné rozpoznanie: začiatok zvuku je až za falošnými rámcami
+    assert_eq!(kontajner::zaciatok_zvuku(&d).map(|(p, _)| p), Some(falosne.len()));
+}

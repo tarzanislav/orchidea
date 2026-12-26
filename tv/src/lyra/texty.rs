@@ -78,6 +78,8 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Plug a USB stick or drive with photos, videos or music into the box. It shows up here by itself within a few seconds.",
     ),
     ("lyra.bez_zdroja.znova", "Hledat znovu", "Hľadať znova", "Look again"),
+    // oprava 26. 12.: bez zariadenia ukázať cestu k Rádiám (zariadenie nepotrebujú)
+    ("lyra.napoveda.bez_zariadenia", "vlevo – Rádia · Zpět", "vľavo – Rádiá · Späť", "left – Radios · Back"),
     // nápoveda (jeden riadok dole)
     (
         "lyra.napoveda.zoznam",

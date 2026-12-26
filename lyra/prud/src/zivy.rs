@@ -33,6 +33,10 @@ use orchidea_media::zivy::ZivyZdroj;
 use crate::hls::{HlasenieObnovy, Obnova};
 use crate::http::KlientHttp;
 
+/// Rádio (surový zvuk MP3, AAC, AC-3): najmenej bajtov v okne pred otvorením, keď je začiatok overený
+/// (≈ 1 s pri 256 kb/s, 2 s pri 128 kb/s).
+pub const RADIO_NA_OTVORENIE: usize = 32 << 10;
+
 /// Nastavenie živého prúdu.
 #[derive(Clone)]
 pub struct VolbyZiveho {
@@ -147,7 +151,17 @@ impl ZivyPrud {
     /// Počká na začiatok prúdu a otvorí čítačku kontajnera.
     pub fn otvor_kontajner(&self, volby: &VolbyZiveho) -> Vysledok<Box<dyn Kontajner>> {
         let do_kedy = Instant::now() + volby.cakanie_na_otvorenie;
+        let mut kolo = 0u32;
         while self.zdroj.v_okne() < volby.na_otvorenie && !self.zdroj.skonceny() && Instant::now() < do_kedy {
+            // oprava 26. 12. (rádio AAC začínalo až po ~10 s): surový zvuk (rádio) sa otvorí, keď je v okne
+            // overený začiatok a aspoň RADIO_NA_OTVORENIE bajtov – plný predstih je pre MPEG-TS (IPTV)
+            kolo += 1;
+            if kolo.is_multiple_of(5)
+                && self.zdroj.v_okne() >= RADIO_NA_OTVORENIE
+                && kontajner::zivy_zvuk_pripraveny(&self.zdroj)
+            {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         if self.zdroj.v_okne() == 0 {

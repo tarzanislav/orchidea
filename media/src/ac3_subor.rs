@@ -61,6 +61,22 @@ pub fn je_tok(zaciatok: &[u8]) -> Option<bool> {
     }
 }
 
+/// Koľko zhodných rámcov AC-3 / E-AC-3 ide za sebou od začiatku `d` (najviac `najviac`) a či ide o E-AC-3.
+pub fn ramcov_za_sebou(d: &[u8], najviac: usize) -> (usize, bool) {
+    let Some(prvy) = Ramec::z(d) else { return (0, false) };
+    let mut p = 0usize;
+    let mut n = 0;
+    while n < najviac {
+        let Some(r) = d.get(p..).and_then(Ramec::z) else { break };
+        if !prvy.rovnaky_tok(&r) {
+            break;
+        }
+        n += 1;
+        p += r.hl.dlzka;
+    }
+    (n, prvy.eac3)
+}
+
 /// Čítačka surového toku AC-3 / E-AC-3.
 #[derive(Debug)]
 pub struct SuborAc3<Z> {
