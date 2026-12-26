@@ -1705,6 +1705,8 @@ impl RiadenieHyfy {
     /// Človek stlačil skutočný ovládač, klávesnicu alebo tlačidlo TV (CEC).
     pub fn clovek(&mut self, t: Instant) {
         self.clovek = Some(t);
+        // H460: kláves človeka ruší značku robota – požiadavky S3 znova ako akcia človeka
+        crate::s3_strazca::zrus_znacku_robota();
     }
 
     /// Má KLÍČ hardvérový strážny časovač (R99)? Ak KLÍČ zamrzne, krabička sa sama reštartuje.

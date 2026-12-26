@@ -97,9 +97,10 @@ fn h460_kniznica_raz_potom_bez_stran_zo_servera() {
     let mut odlozeny = None;
     v.parovanie(MENO_ZARIADENIA, &rx, &mut odlozeny);
     // prvé načítanie: 1000 titulov = 5 plných strán a prázdna, raz
-    for _ in 0..20 {
+    for _ in 0..200 {
         v.kniznica.bez_odkladu();
         v.kniznica_na_pozadi();
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(v.kniznica.pripravena());
     assert_eq!(v.kniznica.polozky().len(), 1000);
@@ -130,16 +131,25 @@ fn h460_kniznica_raz_potom_bez_stran_zo_servera() {
     let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| x.1.clone()).collect();
     assert_eq!(strany_zoznamu(&log), 6, "párovanie bez strán zo servera: {cesty:?}");
     assert!(!cesty.iter().any(|c| c.starts_with("/api/v1/items/")), "ani automatický detail: {cesty:?}");
-    // ďalšie kroky v ten istý deň – nič
+    // ďalšie kroky v ten istý deň – nič; hľadanie z pamäte bez servera
     for _ in 0..50 {
         v.kniznica_na_pozadi();
     }
+    let f =
+        lyra_s3::FilterPoloziek { hladaj: Some("titul 99".into()), limit: Some(60), ..Default::default() };
+    assert!(v.hladanie_z_kniznice(&f));
+    let n = spravy.lock().unwrap().iter().rev().find_map(|s| match s {
+        SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(_, st)) => Some(st.polozky.len()),
+        _ => None,
+    });
+    assert_eq!(n, Some(11), "Titul 99, 990–999");
     assert_eq!(strany_zoznamu(&log), 6);
     // reštart procesu: nové vlákno – knižnica z karty, žiadna strana zoznamu
     let mut v2 = vlakno(&m, &log, &spravy);
-    for _ in 0..20 {
+    for _ in 0..200 {
         v2.kniznica.bez_odkladu();
         v2.kniznica_na_pozadi();
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(v2.kniznica.pripravena());
     assert_eq!(v2.kniznica.polozky().len(), 1000);

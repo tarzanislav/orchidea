@@ -5320,7 +5320,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// [`crate::s3_nahodny::POKOJ_ZBERU`].
     fn podmienky_zberu(&self) -> Result<(), BrzdaZberu> {
         use crate::s3_nahodny::PLATNOST_ZASOBNIKA;
-        if self.film.is_some() || (self.hra_film)() {
+        // H460 (minimum): zásobník Náhodného výberu na pozadí nič nesťahuje (strany len na akciu človeka)
+        if self.kniznica_zapnuta || self.film.is_some() || (self.hra_film)() {
             return Err(BrzdaZberu::Nic);
         }
         // H209 D2: zásobník s krajinou, ktorú tituly nemajú, nebudí vlákno (nič by nenašiel)
@@ -5821,6 +5822,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H380 (posudok B1/N2):** krabička sa práve spárovala so serverom S3 – párovanie zoznamov hneď: odklad a chyby
     /// z času pred spárovaním preč.
     fn parovanie_po_sparovani_s3(&mut self) {
+        self.kniznica.zabudni(); // H460: nové párovanie (možno iný účet) – knižnica nanovo
         self.parovanie.znova_hned();
         self.parovanie_dalsi = None;
         // H392: časy výsledkov v denníku od spárovania (meranie u vlastníka – názvy hneď, položky za X ms)
@@ -6886,10 +6888,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
         loop {
-            // H460: raz za hodinu počty požiadaviek podľa druhu (len čísla) do denníka a čiernej skrinky
-            if let Some(r) = crate::s3_strazca::riadok_hodiny() {
-                (v.posli)(SpravaS3::Zaznam(r));
-            }
+            // H460: počty požiadaviek raz za hodinu, stav stropu na kartu (s3/kniznica_vlakna.rs)
+            v.strazca_kazdu_chvilu();
             let (p, z_fronty) = match odlozeny.take() {
                 Some(p) => (p, false),
                 None => match rx.try_recv() {
@@ -7136,6 +7136,7 @@ struct VlaknoS3<M> {
     kniznica: crate::s3_kniznica::Kniznica,
     kniznica_zapnuta: bool,
     kniznica_index: Option<u64>,
+    strazca_na_karte: Option<Instant>,
     parovanie: crate::s3_parovanie::Parovanie,
     parovanie_dalsi: Option<Instant>,
     parovanie_volby: Option<orchidea_tv::s3::tematicke::VolbyTematickych>,
@@ -7339,6 +7340,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             kniznica: Default::default(),
             kniznica_zapnuta: !cfg!(test),
             kniznica_index: None,
+            strazca_na_karte: None,
             // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
             parovanie: {
                 let mut p = crate::s3_parovanie::Parovanie::default();
@@ -7427,7 +7429,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let z = self.ziadosti_sluzby(ziadosti, mierka);
         let p = self.ziadosti_sluzby(predcitanie, mierka);
         sl.nastav("s3", d, z);
-        sl.predcitaj("s3", crate::plagaty::Druh::Plagat, p);
+        // H460 (minimum): bez predčítania mriežky – len viditeľné plagáty
+        sl.predcitaj("s3", crate::plagaty::Druh::Plagat, if self.kniznica_zapnuta { Vec::new() } else { p });
     }
 
     /// Žiadosti služby plagátov z obrázkov obrazovky (šírka × mierka).
@@ -8881,6 +8884,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H99:** strana knižnice zo servera – najprv relácii, potom prvá strana Filmov či Seriálov (kľúč filtra) do
     /// pamäte a na kartu (len pri zmene).
     fn strana_kniznice(&mut self, f: Box<lyra_s3::FilterPoloziek>) {
+        if self.hladanie_z_kniznice(&f) {
+            return; // H460: hľadanie z uloženej knižnice (s3/kniznica_vlakna.rs)
+        }
         let kluc = crate::s3_pamat::kluc(&f);
         if kluc.is_some() {
             self.kniznice_z_karty();
@@ -9282,7 +9288,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let _ = self.nastavenie_kniznice();
             // H99: aj strany knižnice (karta raz)
             self.kniznice_z_karty();
-            self.domov(true);
+            // H460 (minimum): /home až pri otvorení Kinovne a po filme, nie pri predohreve
+            if !self.kniznica_zapnuta {
+                self.domov(true);
+            }
         }
     }
 
@@ -9443,6 +9452,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             // H117: detail vopred – len do pamäte relácie; chyba len do záznamu (obrazovka nič nečaká)
+            // H460 (minimum): detail vopred pri zameraní karty vypnutý – detail až po OK
+            PrikazS3::DetailVopred(_) if self.kniznica_zapnuta => {}
             PrikazS3::DetailVopred(id) => {
                 // H154 (nález H151 d4): v teple nie – rovnaké pravidlo tepla ako predohrev a plagáty (čidlo jadra
                 // a cieľ strážcu); OK na karte ide na server ako pred H117

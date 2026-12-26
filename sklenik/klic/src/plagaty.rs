@@ -1100,9 +1100,7 @@ impl PamatVyberu for PamatRegistra {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Sťahovanie
-// ---------------------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------ Sťahovanie
 
 /// Sťahovač jedného vlákna služby. Chyba je len druh (bez adresy). `povolena` sa skúsi na každú adresu, aj po
 /// presmerovaní.
@@ -1264,6 +1262,7 @@ impl StahovacSiete {
             // H54: spojenie z bazéna procesu (ten istý server – bez nového TCP a výmeny TLS)
             let _ = http::casy_spojenia();
             let (t, dns_pred) = (Instant::now(), dns.get());
+            crate::s3_strazca::cudzia_pred(&url.cesta).map_err(|_| "sieť")?; // H460 D7: odstup S3 aj pre plagáty
             let r = orchidea_siet::bazen::ziadaj(
                 orchidea_siet::bazen::spolocny(),
                 http::Metoda::Get,
@@ -1282,6 +1281,8 @@ impl StahovacSiete {
             self.casy.server += t.elapsed().saturating_sub(dns_teraz + tcp + tls);
             let mut o = r.map_err(|_| "sieť")?;
             self.casy.stav = o.hlavicka.stav;
+            let ra = crate::tempo::retry_after(o.hlavicka.pole("retry-after"));
+            crate::s3_strazca::cudzia_po(&url.cesta, o.hlavicka.stav, ra);
             if o.znova {
                 self.spojenia.1 += 1;
             } else {
@@ -1374,9 +1375,7 @@ impl Stahovac for StahovacSiete {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Služba
-// ---------------------------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------------- Služba
 
 /// Úloha vo fronte.
 struct Uloha {
