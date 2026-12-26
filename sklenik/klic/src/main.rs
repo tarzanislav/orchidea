@@ -420,7 +420,7 @@ mod api_tokeny;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod domov_zberaca;
 // H460: uložená knižnica S3 cez zberač – proces 1 (relé) aj súbory výmeny pre vlákno S3
-#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod kniznica_zberaca;
 // H430 (D): týždenný zoznam rádií LÝRY zo zberača – otázka procesu 1, prijatý zoznam v /run (krok R6)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
