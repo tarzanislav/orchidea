@@ -161,6 +161,8 @@ mod domov_tv;
 mod kniznica_vlakna;
 /// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
 mod prevzatie_obrazu;
+/// **H462:** stav obrazovky Kinovne pre robota na meranie (`/run`, len počas jeho klávesov).
+pub(crate) mod robot_obrazovka;
 
 /// Priečinok S3 na oddiele karty.
 pub const PRIECINOK_NA_NOSICI: &str = "S3";

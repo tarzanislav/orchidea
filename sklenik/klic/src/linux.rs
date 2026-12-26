@@ -6754,6 +6754,9 @@ pub fn spusti() {
                                 }
                                 vypnute_z_domova = None;
                                 let tv_stav = match cec.as_mut() {
+                                    Some(_) if crate::robot_meranie::bez_cec_tv() => {
+                                        "nechaný – robot na meranie (H462)"
+                                    }
                                     Some(c)
                                         if c.rezim == crate::cec::Rezim::Vsetko && !iny_vstup.aktivny() =>
                                     {
@@ -6784,7 +6787,8 @@ pub fn spusti() {
                     if vypnutie.restartuje() {
                         posledna_aktivita = Instant::now();
                     }
-                    if vypnutie.restartuje() || vypnutie.v_pohotovosti() {
+                    if (vypnutie.restartuje() || vypnutie.v_pohotovosti()) && !crate::robot_meranie::zapnute()
+                    {
                         hyfa.clovek(Instant::now());
                     }
                 }

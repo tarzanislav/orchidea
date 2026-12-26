@@ -1,13 +1,13 @@
-//! **H462 – skúšky robota na meranie:** celý typický deň proti zjednodušenému Domovu a Kinovni (model ponuky
-//! z `tv/src/s3` – ľavé menu, náhľad, panel filtrov, detail, film) a simulovanému serveru, ktorý ráta požiadavky
-//! podľa druhu. Počty sú odhad **\[H\]** (model Kinovne, nie skutočná relácia) – skutočné čísla dá krabička
-//! (`S3_POZIADAVKY_DEN`).
+//! **H462 – skúšky robota na meranie:** celý typický deň (bloky, pohotovosti, reštart o 4:00, nočná pohotovosť)
+//! proti zjednodušenému Domovu a Kinovni a simulovanému serveru, ktorý ráta požiadavky podľa druhu. Model ponuky
+//! podľa `tv/src/s3` (ľavé menu s tematickými zoznamami, rady domova Kinovne podľa id, mriežka, panel filtrov
+//! náhodného výberu, detail s dĺžkou) a stav obrazovky v tom istom tvare, ako ho píše proces TV
+//! (`s3/robot_obrazovka.rs`). Počty sú odhad **\[H\]** – skutočné čísla dá krabička (`S3_POZIADAVKY_DEN`).
 
 use super::*;
 use crate::hyfa::Vystup;
 
-/// Položky ľavého menu S3 (ako `POLOZKY_MENU` + dva stále tematické zoznamy a prepínač).
-const MENU: [&str; 13] = [
+const MENU: [&str; 14] = [
     "Domov",
     "Filmy",
     "Serialy",
@@ -16,14 +16,20 @@ const MENU: [&str; 13] = [
     "NahodnyVyber",
     "FiltreNahodneho",
     "Hladat",
-    "Tematicky(0)",
-    "Tematicky(1)",
+    "Tematicky:vianocefilmy",
+    "Tematicky:zlatyfondczsk",
+    "Tematicky:rozpravkycspohadkyenfairytales",
     "Nastavenia",
     "Odhlasit",
     "prepinac",
 ];
-const S_NAHLADOM: [&str; 7] =
-    ["Domov", "Filmy", "Serialy", "MojeZoznamy", "Oblubene", "NahodnyVyber", "Tematicky(0)"];
+const S_NAHLADOM: [&str; 6] = ["Domov", "Filmy", "Serialy", "MojeZoznamy", "Oblubene", "NahodnyVyber"];
+const V_RADE: usize = 20;
+const VIDITELNYCH: usize = 7;
+const STLPCOV: usize = 7;
+const RADOV: usize = 2;
+const ZANROV: usize = 13;
+const DLZKA_FILMU: u64 = 100;
 
 /// Počty požiadaviek simulovaného servera.
 #[derive(Debug, Default, Clone, Copy)]
@@ -37,73 +43,280 @@ struct Server {
 }
 
 impl Server {
+    fn spolu(&self) -> u32 {
+        self.zoznam + self.hladanie + self.detail + self.plagat + self.prehravanie + self.ine
+    }
     fn items(&self) -> u32 {
         self.zoznam + self.hladanie + self.detail
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Obsah {
-    Domov,
-    Kniznica,
-    Nahodny,
-    Hladat,
-    Tematicky,
+#[derive(Debug, Clone, PartialEq)]
+enum Obr {
+    Domov { rad: usize, stlpec: usize },
+    Kniznica { zalozka: &'static str, nahodny: bool, zona: (char, usize), poloziek: usize },
+    Tematicky(usize),
 }
 
-/// Zjednodušený Domov a Kinovňa.
-struct Kinovna {
+/// Zjednodušený KLÍČ (ponuka vypnutia, pohotovosť), Domov a Kinovňa.
+struct Model {
+    pohotovost: bool,
+    ponuka: Option<usize>,
+    restartov: u32,
     s3: bool,
+    obr: Obr,
     menu: Option<usize>,
     aktivna: usize,
-    obsah: Obsah,
-    stlpec: usize,
     panel: Option<(usize, Option<usize>)>,
-    detail: bool,
-    /// film: koniec (ms) a či je to epizóda
+    detail: Option<Obr>,
     film: Option<(u64, bool)>,
-    pauza: bool,
     zaner: Vec<usize>,
+    rady: Vec<&'static str>,
     nebezpecne: Vec<String>,
+    otvorene_tematicke: Vec<&'static str>,
     server: Server,
-    /// odpovedá detail? (skúška zlyhania)
+    v_pohotovosti: Server,
     detail_ide: bool,
-    otvoreni_detailu: u32,
+    ok_na_kartu: u32,
 }
 
-impl Kinovna {
-    fn nova() -> Kinovna {
-        Kinovna {
+impl Model {
+    fn novy() -> Model {
+        Model {
+            pohotovost: false,
+            ponuka: None,
+            restartov: 0,
             s3: false,
+            obr: Obr::Domov { rad: 0, stlpec: 0 },
             menu: None,
             aktivna: 0,
-            obsah: Obsah::Domov,
-            stlpec: 0,
             panel: None,
-            detail: false,
+            detail: None,
             film: None,
-            pauza: false,
             zaner: Vec::new(),
+            rady: vec!["core.continue", "x.sezonne", "core.latest_movies"],
             nebezpecne: Vec::new(),
+            otvorene_tematicke: Vec::new(),
             server: Server::default(),
+            v_pohotovosti: Server::default(),
             detail_ide: true,
-            otvoreni_detailu: 0,
+            ok_na_kartu: 0,
         }
+    }
+
+    fn stav_obrazovky(&self) -> String {
+        let mut t = "s3-obrazovka-1\n".to_string();
+        if !self.s3 {
+            return t + "obrazovka=zatvorene\n";
+        }
+        t += &format!("menu={}\nmenu_polozky={}\n", u8::from(self.menu.is_some()), MENU.join(","));
+        t += &format!("menu_zamerana={}\n", self.menu.map_or("-".into(), |i| i.to_string()));
+        if self.detail.is_some() {
+            return t + &format!("obrazovka=detail\ndetail_min={DLZKA_FILMU}\nzostava_min=-\n");
+        }
+        match &self.obr {
+            Obr::Domov { rad, stlpec } => {
+                t += &format!(
+                    "obrazovka=domov\nrady={}\nrad={rad}\nstlpec={stlpec}\nv_rade={V_RADE}\nviditelnych={VIDITELNYCH}\n",
+                    self.rady.join(",")
+                );
+            }
+            Obr::Kniznica { zalozka, nahodny, zona, poloziek } => {
+                let z = match zona.0 {
+                    'h' => format!("hlavicka:{}", zona.1),
+                    _ => format!("mriezka:{}", zona.1),
+                };
+                let panel = match self.panel {
+                    None => "-".into(),
+                    Some((r, None)) => format!("nahodne:{r}:8"),
+                    Some((_, Some(i))) => format!("moznosti_nahodne:Zaner:{i}:{ZANROV}"),
+                };
+                t += &format!(
+                    "obrazovka={}\nzalozka={zalozka}\nzona={z}\npoloziek={poloziek}\nstlpcov={STLPCOV}\nradov={RADOV}\n\
+                     klavesnica=0\npanel={panel}\n",
+                    if *nahodny { "nahodny" } else { "kniznica" }
+                );
+            }
+            Obr::Tematicky(_) => {
+                t += "obrazovka=kniznica\nzalozka=Filmy\nzona=hlavicka:0\npoloziek=30\nstlpcov=7\n"
+            }
+        }
+        t
+    }
+
+    fn navrhy(&mut self, out: &mut Vec<String>) {
+        self.server.zoznam += 1;
+        self.server.plagat += 6;
+        self.obr = Obr::Kniznica { zalozka: "Filmy", nahodny: true, zona: ('h', 1), poloziek: 6 };
+        out.push("S3: náhodný výber – z 40 titulov".into());
     }
 
     fn zavri_s3(&mut self, out: &mut Vec<String>) {
         if self.s3 {
             self.s3 = false;
             self.menu = None;
-            self.detail = false;
+            self.detail = None;
             self.panel = None;
             out.push("TV S3: zatvorené".into());
         }
     }
 
-    fn koniec_filmu(&mut self, out: &mut Vec<String>) {
-        if self.film.take().is_some() {
-            out.push("PREHRAVANIE 0".into());
+    fn klaves_menu(&mut self, k: Kluc, out: &mut Vec<String>, pohyb: &mut bool) {
+        let i = self.menu.unwrap_or(0);
+        match k {
+            Kluc::Dole | Kluc::Hore => {
+                let n = if k == Kluc::Dole { (i + 1).min(MENU.len() - 1) } else { i.saturating_sub(1) };
+                self.menu = Some(n);
+                *pohyb = true;
+            }
+            Kluc::Vpravo => {
+                self.menu = None;
+                if let Obr::Kniznica { zona, poloziek, .. } = &mut self.obr
+                    && *poloziek > 0
+                {
+                    *zona = ('m', 0);
+                }
+            }
+            Kluc::Ok => match MENU[i] {
+                "Hladat" => {
+                    self.aktivna = i;
+                    self.menu = None;
+                    self.obr =
+                        Obr::Kniznica { zalozka: "Hladat", nahodny: false, zona: ('h', 0), poloziek: 0 };
+                    out.push("S3: panel – Hladat".into());
+                }
+                "NahodnyVyber" => self.navrhy(out),
+                "FiltreNahodneho" if matches!(self.obr, Obr::Kniznica { nahodny: true, .. }) => {
+                    self.menu = None;
+                    self.panel = Some((0, None));
+                }
+                m @ ("Nastavenia" | "Odhlasit" | "prepinac") => self.nebezpecne.push(m.into()),
+                _ => self.menu = None,
+            },
+            _ => {}
+        }
+    }
+
+    fn nahlad(&mut self, i: usize, out: &mut Vec<String>) {
+        let m = MENU[i];
+        if !(S_NAHLADOM.contains(&m) || m.starts_with("Tematicky")) {
+            return;
+        }
+        out.push(format!("S3: náhľad menu – {}", m.split(':').next().unwrap_or(m)));
+        self.aktivna = i;
+        match m {
+            "Filmy" | "Serialy" => {
+                self.obr = Obr::Kniznica {
+                    zalozka: if m == "Filmy" { "Filmy" } else { "Serialy" },
+                    nahodny: false,
+                    zona: ('h', 0),
+                    poloziek: 60,
+                };
+                self.server.zoznam += 1;
+                self.server.plagat += 14;
+            }
+            "NahodnyVyber" => {
+                self.obr = Obr::Kniznica { zalozka: "Filmy", nahodny: true, zona: ('h', 1), poloziek: 6 };
+                self.server.zoznam += 1;
+            }
+            t if t.starts_with("Tematicky") => {
+                self.obr = Obr::Tematicky(i);
+                self.otvorene_tematicke.push(MENU[i]);
+                self.server.ine += 1;
+                self.server.plagat += 14;
+            }
+            _ => self.obr = Obr::Domov { rad: 0, stlpec: 0 },
+        }
+    }
+
+    fn klaves_panela(&mut self, k: Kluc, out: &mut Vec<String>) {
+        let Some((r, o)) = self.panel else { return };
+        match (o, k) {
+            (None, Kluc::Dole) => self.panel = Some(((r + 1).min(7), None)),
+            (None, Kluc::Hore) => self.panel = Some((r.saturating_sub(1), None)),
+            (None, Kluc::Ok) if r == 7 => {
+                self.panel = None;
+                self.navrhy(out);
+            }
+            (None, Kluc::Ok) => {
+                self.server.ine += 1; // žánre
+                self.panel = Some((r, Some(self.zaner.first().copied().unwrap_or(0))));
+            }
+            (None, Kluc::Spat | Kluc::Vlavo) => self.panel = None,
+            (Some(i), Kluc::Dole) => self.panel = Some((r, Some((i + 1).min(ZANROV - 1)))),
+            (Some(i), Kluc::Hore) => self.panel = Some((r, Some(i.saturating_sub(1)))),
+            (Some(0), Kluc::Ok) => self.zaner.clear(),
+            (Some(i), Kluc::Ok) => {
+                if let Some(p) = self.zaner.iter().position(|z| *z == i) {
+                    self.zaner.remove(p);
+                } else {
+                    self.zaner.push(i);
+                }
+            }
+            (Some(_), Kluc::Spat | Kluc::Vlavo) => self.panel = Some((r, None)),
+            _ => {}
+        }
+    }
+
+    fn klaves_obsahu(&mut self, k: Kluc, out: &mut Vec<String>) {
+        let aktivna = self.aktivna;
+        let detail_ide = self.detail_ide;
+        let mut otvor_detail = false;
+        let mut menu = false;
+        match &mut self.obr {
+            Obr::Domov { rad, stlpec } => match k {
+                Kluc::Vlavo if *stlpec == 0 => menu = true,
+                Kluc::Vlavo => *stlpec -= 1,
+                Kluc::Vpravo => {
+                    *stlpec = (*stlpec + 1).min(V_RADE - 1);
+                    if *stlpec >= VIDITELNYCH {
+                        self.server.plagat += 1;
+                    }
+                }
+                Kluc::Dole => *rad = (*rad + 1).min(self.rady.len() - 1),
+                Kluc::Hore => *rad = rad.saturating_sub(1),
+                Kluc::Ok => otvor_detail = true,
+                _ => {}
+            },
+            Obr::Kniznica { zona, poloziek, .. } => match (zona.0, k) {
+                ('h', Kluc::Dole) if *poloziek > 0 => *zona = ('m', 0),
+                ('h', Kluc::Vlavo) if zona.1 == 0 => menu = true,
+                ('h', Kluc::Vlavo) => zona.1 -= 1,
+                ('m', Kluc::Dole) => {
+                    zona.1 = (zona.1 + STLPCOV).min(*poloziek - 1);
+                    self.server.plagat += 7;
+                }
+                ('m', Kluc::Hore) if zona.1 < STLPCOV => *zona = ('h', 0),
+                ('m', Kluc::Hore) => zona.1 -= STLPCOV,
+                ('m', Kluc::Vpravo) => zona.1 = (zona.1 + 1).min(*poloziek - 1),
+                ('m', Kluc::Vlavo) if zona.1 % STLPCOV == 0 => menu = true,
+                ('m', Kluc::Vlavo) => zona.1 -= 1,
+                ('m', Kluc::Ok) => otvor_detail = true,
+                ('m', Kluc::Spat) => *zona = ('h', 0),
+                _ => {}
+            },
+            Obr::Tematicky(_) => match k {
+                Kluc::Vlavo => menu = true,
+                _ => {
+                    self.obr =
+                        Obr::Kniznica { zalozka: "Filmy", nahodny: false, zona: ('m', 0), poloziek: 30 };
+                    if k == Kluc::Ok {
+                        otvor_detail = true;
+                    }
+                }
+            },
+        }
+        if menu {
+            self.menu = Some(aktivna);
+        }
+        if otvor_detail {
+            self.ok_na_kartu += 1;
+            if detail_ide {
+                self.detail = Some(self.obr.clone());
+                self.server.detail += 1;
+                self.server.plagat += 1;
+                out.push("S3: detail z pamäte (vek 5 s) · 3 ms".into());
+            }
         }
     }
 
@@ -111,19 +324,49 @@ impl Kinovna {
     fn klavesy(&mut self, kl: &[Kluc], teraz: u64) -> Vec<String> {
         let mut out = Vec::new();
         let mut pohyb_menu = false;
-        let mut cislice: Vec<u8> = Vec::new();
+        let mut cislice = false;
         for &k in kl {
-            if let Some((koniec, _)) = self.film {
+            // KLÍČ: napájanie, prebudenie, ponuka vypnutia
+            match k {
+                Kluc::Prebud => {
+                    self.pohotovost = false;
+                    continue;
+                }
+                Kluc::Napajanie => {
+                    self.zavri_s3(&mut out);
+                    self.ponuka = Some(0);
+                    continue;
+                }
+                _ if self.pohotovost => continue,
+                _ => {}
+            }
+            if let Some(v) = self.ponuka {
+                match k {
+                    Kluc::Dole => self.ponuka = Some((v + 1).min(3)),
+                    Kluc::Hore => self.ponuka = Some(v.saturating_sub(1)),
+                    Kluc::Ok => {
+                        self.ponuka = None;
+                        match v {
+                            0 => self.pohotovost = true,
+                            1 => self.restartov += 1,
+                            _ => {}
+                        }
+                    }
+                    _ => self.ponuka = None,
+                }
+                continue;
+            }
+            if self.film.is_some() {
                 match k {
                     Kluc::Stop => {
-                        self.film = Some((teraz.min(koniec), false));
-                        self.koniec_filmu(&mut out);
+                        self.film = None;
+                        out.push("PREHRAVANIE 0".into());
                     }
                     Kluc::Domov => {
-                        self.koniec_filmu(&mut out);
+                        self.film = None;
+                        out.push("PREHRAVANIE 0".into());
                         self.zavri_s3(&mut out);
                     }
-                    Kluc::Ok => self.pauza = !self.pauza,
                     Kluc::Vpravo | Kluc::Vlavo => self.server.prehravanie += 1,
                     _ => {}
                 }
@@ -134,10 +377,9 @@ impl Kinovna {
                     Kluc::Spat => out.push("TV Domov: kláves Späť na MedialnyServer(1) – bez pohybu".into()),
                     Kluc::Ok => {
                         self.s3 = true;
-                        self.obsah = Obsah::Domov;
+                        self.obr = Obr::Domov { rad: 0, stlpec: 0 };
                         self.aktivna = 0;
-                        self.stlpec = 0;
-                        self.server.ine += 1; // /home
+                        self.server.ine += 1;
                         self.server.plagat += 14;
                         out.push("TV S3: otvorenie z pamäte 12 ms".into());
                     }
@@ -147,132 +389,33 @@ impl Kinovna {
             }
             match k {
                 Kluc::Domov => self.zavri_s3(&mut out),
-                Kluc::Cislica(d) => cislice.push(d),
-                _ if self.detail => match k {
-                    Kluc::Spat => self.detail = false,
+                Kluc::Cislica(_) => cislice = true,
+                _ if self.detail.is_some() => match k {
+                    Kluc::Spat => self.obr = self.detail.take().unwrap_or(Obr::Domov { rad: 0, stlpec: 0 }),
                     Kluc::Ok => {
-                        self.server.prehravanie += 1; // plán
+                        self.server.prehravanie += 1;
                         out.push("TV S3: prehrať – žiadam plán".into());
                         out.push("PREHRAVANIE 1".into());
-                        let epizoda = self.obsah == Obsah::Kniznica && self.aktivna == 2;
-                        let dlzka = if epizoda { 45 } else { 100 };
+                        let epizoda = MENU[self.aktivna] == "Serialy";
+                        let dlzka = if epizoda { 45 } else { DLZKA_FILMU };
                         self.film = Some((teraz + dlzka * 60_000, epizoda));
                     }
                     _ => {}
                 },
-                _ if self.panel.is_some() => {
-                    let Some((r, o)) = self.panel else { continue };
-                    match (o, k) {
-                        (None, Kluc::Dole) => self.panel = Some(((r + 1).min(7), None)),
-                        (None, Kluc::Hore) => self.panel = Some((r.saturating_sub(1), None)),
-                        (None, Kluc::Ok) if r == 7 => {
-                            self.panel = None;
-                            self.navrhy(&mut out);
-                        }
-                        (None, Kluc::Ok) => {
-                            self.server.ine += 1; // žánre
-                            self.panel = Some((r, Some(0)));
-                        }
-                        (None, Kluc::Spat | Kluc::Vlavo) => self.panel = None,
-                        (Some(i), Kluc::Dole) => self.panel = Some((r, Some((i + 1).min(20)))),
-                        (Some(i), Kluc::Hore) => self.panel = Some((r, Some(i.saturating_sub(1)))),
-                        (Some(0), Kluc::Ok) => self.zaner.clear(),
-                        (Some(i), Kluc::Ok) => self.zaner.push(i),
-                        (Some(_), Kluc::Spat | Kluc::Vlavo) => self.panel = Some((r, None)),
-                        _ => {}
-                    }
-                }
-                _ if self.menu.is_some() => {
-                    let i = self.menu.unwrap_or(0);
-                    match k {
-                        Kluc::Dole => {
-                            self.menu = Some((i + 1).min(MENU.len() - 1));
-                            pohyb_menu = true;
-                        }
-                        Kluc::Hore => {
-                            self.menu = Some(i.saturating_sub(1));
-                            pohyb_menu = true;
-                        }
-                        Kluc::Vpravo => {
-                            self.menu = None;
-                            self.stlpec = 0;
-                        }
-                        Kluc::Ok => match MENU[i] {
-                            "Hladat" => {
-                                self.aktivna = i;
-                                self.obsah = Obsah::Hladat;
-                                self.menu = None;
-                                out.push("S3: panel – Hladat".into());
-                            }
-                            "NahodnyVyber" => self.navrhy(&mut out),
-                            "FiltreNahodneho" if self.obsah == Obsah::Nahodny => {
-                                self.menu = None;
-                                self.panel = Some((0, None));
-                            }
-                            m @ ("Nastavenia" | "Odhlasit" | "prepinac") => self.nebezpecne.push(m.into()),
-                            _ => self.menu = None,
-                        },
-                        _ => {}
-                    }
-                }
-                Kluc::Vlavo if self.stlpec == 0 => self.menu = Some(self.aktivna),
-                Kluc::Vlavo => self.stlpec -= 1,
-                Kluc::Vpravo => {
-                    self.stlpec += 1;
-                    if self.stlpec >= 7 {
-                        self.server.plagat += 1;
-                    }
-                }
-                Kluc::Dole => self.server.plagat += 7,
-                Kluc::Ok => {
-                    self.otvoreni_detailu += 1;
-                    if self.detail_ide {
-                        self.detail = true;
-                        self.server.detail += 1;
-                        self.server.plagat += 1;
-                        out.push("S3: detail z pamäte (vek 5 s) · 3 ms".into());
-                    }
-                }
-                _ => {}
+                _ if self.panel.is_some() => self.klaves_panela(k, &mut out),
+                _ if self.menu.is_some() => self.klaves_menu(k, &mut out, &mut pohyb_menu),
+                _ => self.klaves_obsahu(k, &mut out),
             }
         }
-        if !cislice.is_empty() && self.obsah == Obsah::Hladat {
-            // hľadanie po pauze písania (každé písmeno robota je samostatná dávka)
+        if cislice && let Obr::Kniznica { zalozka: "Hladat", poloziek, .. } = &mut self.obr {
             self.server.hladanie += 1;
             self.server.plagat += 6;
+            *poloziek = 20;
         }
-        if pohyb_menu
-            && let Some(i) = self.menu
-            && (S_NAHLADOM.contains(&MENU[i]) || MENU[i].starts_with("Tematicky"))
-        {
-            out.push(format!("S3: náhľad menu – {}", MENU[i]));
-            self.aktivna = i;
-            match MENU[i] {
-                "Filmy" | "Serialy" => {
-                    self.obsah = Obsah::Kniznica;
-                    self.server.zoznam += 1; // overenie prvej strany zo servera na pozadí
-                    self.server.plagat += 14;
-                }
-                "NahodnyVyber" => {
-                    self.obsah = Obsah::Nahodny;
-                    self.server.zoznam += 1;
-                }
-                m if m.starts_with("Tematicky") => {
-                    self.obsah = Obsah::Tematicky;
-                    self.server.ine += 1;
-                    self.server.plagat += 14;
-                }
-                _ => self.obsah = Obsah::Domov,
-            }
+        if pohyb_menu && let Some(i) = self.menu {
+            self.nahlad(i, &mut out);
         }
         out
-    }
-
-    fn navrhy(&mut self, out: &mut Vec<String>) {
-        self.obsah = Obsah::Nahodny;
-        self.server.zoznam += 1;
-        self.server.plagat += 6;
-        out.push("S3: náhodný výber – z 40 titulov".into());
     }
 
     /// Čas: film dobehol (epizóda → ďalší diel o 5 s).
@@ -281,9 +424,10 @@ impl Kinovna {
         if let Some((koniec, epizoda)) = self.film
             && teraz >= koniec
         {
-            self.koniec_filmu(&mut out);
+            self.film = None;
+            out.push("PREHRAVANIE 0".into());
             if epizoda {
-                self.server.detail += 1; // /children
+                self.server.detail += 1;
                 self.server.prehravanie += 1;
                 out.push("PREHRAVANIE 1".into());
                 self.film = Some((teraz + 45 * 60_000, true));
@@ -293,21 +437,30 @@ impl Kinovna {
     }
 }
 
-/// Celý deň: robot + model; vráti (riadky robota, model, klávesy robota).
+/// Celý deň od polnoci: robot + model; reštart krabičky (OK na Reštartovať) = nový proces robota, beh od nuly.
 fn den(
     rozvrh_text: &str,
     zasah: impl Fn(u64) -> Option<(&'static str, bool)>,
-    kinovna: Kinovna,
-) -> (Vec<String>, Kinovna, Vec<Kluc>) {
-    const DEN: i64 = 20_448; // 26. 12. 2025 (len číslo dňa – striedanie pojmov)
+    mut m: Model,
+    beh_od_s: u64,
+) -> (Vec<String>, Model, Vec<Kluc>) {
+    const DEN: i64 = 20_448;
     let mut s = Stroj::novy(rozvrh(rozvrh_text));
-    let mut k = kinovna;
     let mut riadky = Vec::new();
     let mut klavesy = Vec::new();
     let mut teraz: u64 = 0;
     let mut dalsi_stav = 0;
-    let koniec = 24 * 3_600_000;
-    while teraz < koniec {
+    let mut start_behu: i64 = -(beh_od_s as i64) * 1000;
+    let mut restartov = 0;
+    while teraz < 24 * 3_600_000 {
+        if m.restartov > restartov {
+            restartov = m.restartov;
+            s = Stroj::novy(rozvrh(rozvrh_text));
+            m.s3 = false;
+            m.pohotovost = false;
+            start_behu = teraz as i64;
+        }
+        s.nastav_beh_s(Some(((teraz as i64 - start_behu) / 1000) as u64));
         if teraz >= dalsi_stav {
             dalsi_stav = teraz + 4_000;
             let (smie, dovod) = match zasah(teraz) {
@@ -318,15 +471,15 @@ fn den(
                 smie,
                 dovod: dovod.into(),
                 teplota: Some(55.0),
-                film: k.film.is_some(),
-                obraz: true,
+                film: m.film.is_some(),
+                obraz: !m.pohotovost,
                 minuta_dna: Some((teraz / 60_000) as u32 % 1440),
                 okno: None,
                 okno_druh: "domacnosti".into(),
             };
             s.vstup(&st.riadok(), teraz);
         }
-        for r in k.tik(teraz) {
+        for r in m.tik(teraz) {
             s.vstup(&format!("DOMOV {r}"), teraz);
         }
         s.tik(teraz, Some(DEN));
@@ -334,9 +487,9 @@ fn den(
         for v in s.vezmi() {
             match v {
                 Vystup::Kluc(kl) => {
-                    // brána KLÍČA: pri zatvorenej pustí len Stop a Domov (nie pri človeku)
                     let smie_stop = zasah(teraz).is_none_or(|(_, stop)| stop);
-                    if zasah(teraz).is_none() || (smie_stop && kl.zastavuje()) {
+                    let klicovy = matches!(kl, Kluc::Prebud);
+                    if klicovy || zasah(teraz).is_none() || (smie_stop && kl.zastavuje()) {
                         davka.push(kl);
                     }
                 }
@@ -347,14 +500,18 @@ fn den(
         }
         if !davka.is_empty() {
             klavesy.extend(davka.iter().copied());
-            for r in k.klavesy(&davka, teraz) {
+            let (pred, v_pohotovosti) = (m.server.spolu(), m.pohotovost);
+            for r in m.klavesy(&davka, teraz) {
                 s.vstup(&format!("DOMOV {r}"), teraz + 50);
             }
+            if v_pohotovosti && m.pohotovost {
+                m.v_pohotovosti.zoznam += m.server.spolu() - pred;
+            }
+            s.obrazovka(&m.stav_obrazovky(), teraz + 100);
         }
-        let t = s.termin(teraz).min(dalsi_stav).max(teraz + 50);
-        teraz = t;
+        teraz = s.termin(teraz).min(dalsi_stav).max(teraz + 50);
     }
-    (riadky, k, klavesy)
+    (riadky, m, klavesy)
 }
 
 fn pocet(riadky: &[String], co: &str) -> usize {
@@ -365,7 +522,11 @@ fn pocet(riadky: &[String], co: &str) -> usize {
 fn rozvrh_zo_suboru() {
     assert_eq!(rozvrh(""), PREDVOLENY_ROZVRH);
     assert_eq!(rozvrh("7:30,10:00,15:00,18:30"), PREDVOLENY_ROZVRH);
-    assert_eq!(rozvrh("8:00,-,16:15,25:00"), [Some(480), None, Some(975), None]);
+    assert_eq!(
+        rozvrh("7:30,10:00,15:00,18:30,3:30"),
+        [Some(450), Some(600), Some(900), Some(1110), Some(210), Some(220)]
+    );
+    assert_eq!(rozvrh("8:00,-,16:15,25:00,-"), [Some(480), None, Some(975), None, None, None]);
 }
 
 #[test]
@@ -380,67 +541,93 @@ fn t9_pojmy_bez_rovnakej_cislice_za_sebou() {
     }
 }
 
-/// Celý typický deň: všetky bloky a úkony prejdú, nikdy nebezpečná položka ani Ponuka, počty v rozumnom rozmedzí.
+/// Celý typický deň: reštart o 4:00, nočná pohotovosť, štyri bloky s prebudením a pohotovosťou; všetky úkony
+/// prejdú, tematické zoznamy menom, štvrtina z dĺžky detailu, nič nebezpečné, v pohotovosti nič na server.
 #[test]
 fn cely_typicky_den_proti_simulovanemu_serveru() {
-    let (r, k, klavesy) = den("", |_| None, Kinovna::nova());
-    for b in BLOKY {
+    let (r, m, klavesy) = den("", |_| None, Model::novy(), 10_000);
+    for b in ["restart", "noc", "rano", "dopoludnie", "popoludnie", "vecer"] {
         assert_eq!(pocet(&r, &format!("ROBOT_MERANIE blok={b} zaciatok")), 1, "{b}: {r:#?}");
-        assert_eq!(pocet(&r, &format!("ROBOT_MERANIE blok={b} koniec")), 1, "{b}: {r:#?}");
     }
-    let ok = pocet(&r, "vysledok=ok min=");
+    for b in ["noc", "rano", "dopoludnie", "popoludnie", "vecer"] {
+        assert_eq!(pocet(&r, &format!("blok={b} uspesnych=")), 1, "{b}: {r:#?}");
+    }
+    assert_eq!(m.restartov, 1, "reštart o 4:00");
     assert_eq!(pocet(&r, "vysledok=vynechane"), 0, "{r:#?}");
-    assert_eq!(ok, 10, "{r:#?}");
-    assert!(k.nebezpecne.is_empty(), "{:?}", k.nebezpecne);
-    assert!(k.zaner.is_empty(), "žáner späť na Všetky: {:?}", k.zaner);
-    assert!(!k.s3, "deň končí na Domove");
-    // filmy: pokračovať 1, epizóda + ďalší diel 1, rozprávka 1, večer 3 + 1 + 1 + 1
-    assert_eq!(pocet(&r, "HYFA film zaciatok"), 9, "{r:#?}");
-    assert!(pocet(&r, "posun_vpred") >= 3 && pocet(&r, "pauza t=") == 1, "{r:#?}");
-    // ľudské tempo: kláves robota najviac ~600 za deň (menu po dávkach)
-    assert!(klavesy.len() < 700, "{}", klavesy.len());
-    let s = k.server;
+    assert!(pocet(&r, "vynechanych=0 filmov=") >= 5 && pocet(&r, "dovody=-") >= 5, "{r:#?}");
+    // deň: prebudenie 4×, 10 úkonov, pohotovosť 4×
+    assert_eq!(pocet(&r, "ROBOT_MERANIE den=2025-12-26 blok=den uspesnych=18 vynechanych=0"), 1, "{r:#?}");
+    assert_eq!(pocet(&r, "ukon=pohotovost krok=7 vysledok=ok"), 5, "{r:#?}");
+    assert!(m.pohotovost, "noc v pohotovosti");
+    assert_eq!(m.otvorene_tematicke, vec![MENU[9], MENU[10]], "ZLATÝ FOND a ROZPRÁVKY menom");
+    assert!(r.iter().any(|x| x.contains("film zaciatok volba=hladanie plan_min=25")), "štvrtina zo 100 min");
+    assert!(m.nebezpecne.is_empty(), "{:?}", m.nebezpecne);
+    assert!(m.zaner.is_empty(), "žáner späť na Všetky: {:?}", m.zaner);
+    assert_eq!(m.v_pohotovosti.items(), 0);
+    assert!(klavesy.len() < 900, "{}", klavesy.len());
+    let s = m.server;
     eprintln!("[H] simulovaný typický deň: {s:?}, /items spolu {}", s.items());
     assert!((10..=80).contains(&s.items()), "{s:?}");
-    assert!(s.hladanie >= 4 && s.detail >= 10, "{s:?}");
+}
+
+/// Prázdny rad Pokračovať (prvý deň) – úkon sa vynechá s dôvodom, ostatné idú.
+#[test]
+fn rad_nenajdeny_vynecha_a_zapise() {
+    let mut m = Model::novy();
+    m.rady = vec!["x.sezonne", "core.latest_movies"];
+    let (r, _, _) = den("7:30,-,-,-,-", |_| None, m, 10_000);
+    assert_eq!(pocet(&r, "ukon=pokracovat krok=10 vysledok=vynechane dovod=rad_nenajdeny"), 1, "{r:#?}");
+    assert!(pocet(&r, "blok=rano uspesnych=2 vynechanych=1 filmov=0 min=") == 1, "{r:#?}");
+    assert!(pocet(&r, "dovody=rad_nenajdeny:1") == 1, "{r:#?}");
 }
 
 /// Teplo: núdza uprostred filmu – robot film zastaví (Stop, Domov) a úkon vynechá; ďalší úkon po chladnutí.
 #[test]
 fn nudza_zastavi_film_a_ukon_vynecha() {
-    // 19:30–19:50 núdza (večer, tretí film prvého úkonu)
     let nudza = |t: u64| (70_200_000..71_400_000).contains(&t).then_some(("nudza", true));
-    let (r, k, _) = den("-,-,-,18:30", nudza, Kinovna::nova());
-    assert!(pocet(&r, "vysledok=prerusene dovod=nudza") == 1, "{r:#?}");
-    assert!(pocet(&r, "film vysledok=prerusene_nudza") == 1, "{r:#?}");
-    assert!(pocet(&r, "ukon=hladanie krok=0 vysledok=zaciatok") == 1, "ďalší úkon po chladnutí: {r:#?}");
-    assert!(k.nebezpecne.is_empty());
+    let (r, m, _) = den("-,-,-,18:30,-", nudza, Model::novy(), 10_000);
+    assert_eq!(pocet(&r, "vysledok=prerusene dovod=nudza"), 1, "{r:#?}");
+    assert_eq!(pocet(&r, "film vysledok=prerusene_nudza"), 1, "{r:#?}");
+    assert_eq!(pocet(&r, "ukon=hladanie krok=0 vysledok=zaciatok"), 1, "{r:#?}");
+    assert!(pocet(&r, "dovody=prerusene_nudza:1") >= 1, "{r:#?}");
+    assert!(m.nebezpecne.is_empty());
 }
 
-/// Človek: brána zatvorená (30 min) – robot nič nestlačí, úkon vynechá, potom pokračuje ďalším.
+/// Človek: brána zatvorená – robot nič nestlačí, úkon vynechá, potom pokračuje.
 #[test]
 fn clovek_ma_prednost() {
     let clovek = |t: u64| (36_600_000..38_000_000).contains(&t).then_some(("clovek", false));
-    let (r, _, _) = den("-,10:00,-,-", clovek, Kinovna::nova());
+    let (r, _, _) = den("-,10:00,-,-,-", clovek, Model::novy(), 10_000);
     assert_eq!(pocet(&r, "vysledok=prerusene dovod=clovek"), 1, "{r:#?}");
-    assert!(pocet(&r, "ROBOT_MERANIE blok=dopoludnie koniec") == 1, "{r:#?}");
+    assert_eq!(pocet(&r, "blok=dopoludnie uspesnych="), 1, "{r:#?}");
 }
 
-/// Detail neodpovedá – úkon sa vynechá bez opakovania (žiadne OK v slučke), deň ide ďalej.
+/// Detail sa neotvorí – úkon sa vynechá bez opakovania (každý najviac jedno OK na kartu), deň ide ďalej.
 #[test]
 fn chyba_bez_opakovania() {
-    let mut k = Kinovna::nova();
-    k.detail_ide = false;
-    let (r, k, _) = den("", |_| None, k);
-    // úkony s detailom sa vynechajú hneď pri prvom detaile (každý najviac 1 pokus)
-    assert!(pocet(&r, "dovod=bez_odozvy_Detail") >= 5, "{r:#?}");
-    assert!(k.otvoreni_detailu <= 9, "bez opakovania: {}", k.otvoreni_detailu);
-    assert_eq!(k.server.detail, 0);
+    let mut m = Model::novy();
+    m.detail_ide = false;
+    let (r, m, _) = den("", |_| None, m, 10_000);
+    assert!(pocet(&r, "dovod=stav_Obrazovka_detail") >= 6, "{r:#?}");
+    assert!(m.ok_na_kartu <= 8, "bez opakovania: {}", m.ok_na_kartu);
+    assert_eq!(m.server.detail, 0);
+    assert!(m.zaner.is_empty(), "filtre späť aj po chybe");
+}
+
+/// Reštart len po hodine behu (po reštarte sa nezopakuje); nočná pohotovosť len krátko po štarte krabičky.
+#[test]
+fn restart_len_po_hodine_behu() {
+    let (r, m, _) = den("-,-,-,-,0:05", |_| None, Model::novy(), 600);
+    assert_eq!(m.restartov, 0);
+    assert_eq!(pocet(&r, "blok=restart vynechany beh_s="), 1, "{r:#?}");
+    // krabička beží krátko (ako po reštarte) – na noc pohotovosť
+    assert_eq!(pocet(&r, "blok=noc zaciatok"), 1, "{r:#?}");
+    assert!(m.pohotovost);
 }
 
 /// Reštart procesu: hotové bloky z `/run` – blok sa v ten deň nezopakuje.
 #[test]
-fn restart_nezopakuje_blok() {
+fn restart_procesu_nezopakuje_blok() {
     let mut s = Stroj::novy(PREDVOLENY_ROZVRH);
     s.nacitaj_hotove("20448 0\n20448 3\n");
     assert_eq!(s.hotove_text(), "20448 0\n20448 3\n");
@@ -448,7 +635,6 @@ fn restart_nezopakuje_blok() {
     s.vstup(&st.riadok(), 1);
     s.tik(2, Some(20_448));
     assert!(!s.vezmi().iter().any(|v| matches!(v, Vystup::Riadok(r) if r.contains("zaciatok"))));
-    // ďalší deň áno
     s.tik(3, Some(20_449));
     assert!(s.vezmi().iter().any(|v| matches!(v, Vystup::Riadok(r) if r.contains("blok=vecer zaciatok"))));
 }
@@ -474,19 +660,29 @@ fn brana_merania_ako_clovek() {
     assert_eq!(brana(&StavKlica { domov_bezi: false, ..s }, None).1, "domov");
 }
 
-/// Režim: `robot_meranie=ano` = plná Hýfa aj bez obrazu; pri obraze u používateľa nikdy.
+/// Režim, napájanie, prebudenie a CEC: robot na meranie – plná Hýfa aj bez obrazu; napájanie len pri otvorenej
+/// bráne, prebudenie vždy; kým riadi robot, žiadne CEC televízoru; človek to vráti. Pri obraze u používateľa nikdy.
 #[test]
-fn rezim_merania() {
+fn rezim_napajanie_prebudenie_a_cec() {
     use sklenik_korene::hyfa::RezimHyfy as R;
     let mut n = sklenik_karta::NastavenieZariadenia { robot_meranie: Some(true), ..Default::default() };
     assert_eq!(rezim(Some(&n), None, true, false), (R::Plna, "robot_meranie"));
     assert!(argument().is_some_and(|a| a == "--meranie=predvolene"));
+    assert!(
+        kluc_klica(Kluc::Napajanie, true, false) && !vezmi_napajanie(),
+        "napájanie len pri otvorenej bráne"
+    );
+    assert!(kluc_klica(Kluc::Napajanie, true, true) && vezmi_napajanie() && !vezmi_napajanie());
+    assert!(kluc_klica(Kluc::Prebud, true, false) && vezmi_prebudenie());
+    assert!(!kluc_klica(Kluc::Ok, true, true));
+    assert!(bez_cec_tv() && robot_vypina(), "riadi robot");
+    clovek();
+    assert!(!bez_cec_tv() && !robot_vypina(), "človek vráti CEC aj ponuku");
     n.robot_rozvrh = Some("8:00".into());
     rezim(Some(&n), None, true, false);
     assert_eq!(argument().as_deref(), Some("--meranie=8:00"));
-    n.uplatni_rezim_pouzivatela();
     n.pouzivatel = true;
     n.uplatni_rezim_pouzivatela();
     assert_ne!(rezim(Some(&n), None, true, true).1, "robot_meranie");
-    assert!(argument().is_none());
+    assert!(argument().is_none() && !bez_cec_tv());
 }

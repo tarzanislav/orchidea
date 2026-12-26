@@ -308,13 +308,19 @@ impl Strazca {
 
     /// Riadok `S3_POZIADAVKY` (len čísla), ak od posledného prešla [`RIADOK_KAZDYCH`] a niečo sa poslalo; počty sa
     /// potom nulujú. Prvé volanie len začne meranie.
+    #[cfg(test)]
     pub fn riadok(&mut self, teraz: Instant) -> Option<String> {
+        self.riadok_s(teraz, || false)
+    }
+
+    /// Ako [`Self::riadok`]; `aj_nuly` = riadok aj bez požiadaviek (**H462:** robot na meranie – prestávky vidno).
+    pub fn riadok_s(&mut self, teraz: Instant, aj_nuly: impl FnOnce() -> bool) -> Option<String> {
         let od = *self.riadok_od.get_or_insert(teraz);
         if teraz.saturating_duration_since(od) < RIADOK_KAZDYCH {
             return None;
         }
         self.riadok_od = Some(teraz);
-        if self.pocty.iter().all(|&n| n == 0) && self.odlozene == 0 && self.odmietnute == 0 {
+        if self.pocty.iter().all(|&n| n == 0) && self.odlozene == 0 && self.odmietnute == 0 && !aj_nuly() {
             return None;
         }
         let robot = std::mem::take(&mut self.robot);
@@ -468,7 +474,11 @@ pub fn nacitaj_z_karty(t: &str) -> bool {
 
 /// Riadok `S3_POZIADAVKY` spoločného strážcu (raz za hodinu – inak `None`).
 pub fn riadok_hodiny() -> Option<String> {
-    spolocny().lock().unwrap_or_else(|e| e.into_inner()).riadok(Instant::now())
+    // H462: pri robotovi na meranie aj nulový riadok (pohotovosť, prestávky)
+    spolocny()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .riadok_s(Instant::now(), crate::robot_meranie::zapnute_v_tv)
 }
 
 /// Značka „KLÍČ práve púšťa klávesy robota Hýfa“ (proces 1 → proces TV, RAM).
@@ -501,6 +511,12 @@ pub fn zrus_znacku_robota() {
 
 /// **H462:** obsah značky robota pri meraní (robot „typický deň“ sa ráta ako človek).
 pub const ZNACKA_MERANIA: &[u8] = b"meranie\n";
+
+/// **H462:** proces TV – posledné klávesy sú od robota na meranie (značka bez ohľadu na vek, bez pamäte – stav
+/// obrazovky pre robota sa zapisuje len vtedy).
+pub fn robot_merania() -> bool {
+    !cfg!(test) && std::fs::read(ZNACKA_ROBOTA).is_ok_and(|b| b == ZNACKA_MERANIA)
+}
 
 /// Proces TV: je značka robota čerstvá? `Some(true)` = robot na meranie (strop človeka), `Some(false)` = robot
 /// Hýfy (vlastný strop), `None` = nie (súbor sa pozrie najviac raz za 10 s; v skúškach nie).

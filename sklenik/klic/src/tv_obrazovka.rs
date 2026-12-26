@@ -4623,6 +4623,8 @@ fn vykonaj_s3(
     for z in v.zaznam {
         println!("TV {z}");
     }
+    // H462: stav obrazovky pre robota na meranie (len keď klávesy dáva on)
+    crate::s3::robot_obrazovka::po_kroku(relacia.as_ref());
     o.meno = "S3";
     if let Some(t) = vlakno {
         for p in v.prikazy {
@@ -10185,7 +10187,10 @@ impl RiadenieTv {
 
     /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení od posledného volania (H440: aj dlaždica).
     pub fn vezmi_vypnut_krabicku(&mut self) -> Option<crate::vypnutie::Odkial> {
-        std::mem::take(&mut self.vypnut_krabicku)
+        // H462: robot na meranie „stlačil napájanie“ – tá istá ponuka ako z Nastavení (kurzor na Vypnúť)
+        std::mem::take(&mut self.vypnut_krabicku).or_else(|| {
+            crate::robot_meranie::vezmi_napajanie().then_some(crate::vypnutie::Odkial::Nastavenia)
+        })
     }
 
     /// **H453:** Domov poslal „Skontrolovať teraz“ od posledného volania; výsledok mu ide [`Self::vysledok_aktualizacie`].

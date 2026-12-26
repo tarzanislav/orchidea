@@ -1174,6 +1174,27 @@ impl DomovS3 {
         v
     }
 
+    /// **H462 – stav pre robota na meranie:** id radov (blok servera alebo KLÍČa – napr. `core.continue`,
+    /// `orchidea:novo-filmy`; banner a oznam `-`), zameraný rad a stĺpec, kariet v zameranom rade a koľko z nich je
+    /// celých na obrazovke (vodorovne).
+    pub fn stav_pre_robota(&self) -> (Vec<String>, Option<(usize, usize)>, usize, usize) {
+        let idy = self.rady.iter().map(|r| r.vsetko.clone().unwrap_or_else(|| "-".into())).collect();
+        let (v_rade, viditelnych) = match self.zameranie {
+            Some((r, _)) => {
+                let n = self.rady[r].polozky.len();
+                let vid = (0..n)
+                    .filter(|&c| {
+                        let o = self.na_obrazovke(self.karta(r, c));
+                        o.x >= 0.0 && o.x + o.w <= crate::s3::kniznica::pravy(&self.stupnica) + 1.0
+                    })
+                    .count();
+                (n, vid)
+            }
+            None => (0, 0),
+        };
+        (idy, self.zameranie, v_rade, viditelnych)
+    }
+
     /// Zameraný rad a stĺpec.
     pub fn zameranie(&self) -> Option<(usize, usize)> {
         self.zameranie
