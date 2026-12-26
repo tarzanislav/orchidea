@@ -507,6 +507,56 @@ fn c7_casovac_v_nastaveniach() {
     }
 }
 
+/// **Fronta C bod 3 – Pomocník v Nastaveniach:** riadok „Pomocník“ v Základných, skupina O systéme hneď za Verziou;
+/// OK = príkaz pre hostiteľa (obrazovku Pomocníka otvorí on), zameranie ostane. Názov a hodnota „Otvoriť“ na
+/// obrazovke pri každom písme, televízore a jazyku, keď je riadok zameraný.
+#[test]
+fn c3_pomocnik_v_nastaveniach() {
+    let kl = |n: &mut NastaveniaSystemu, k: Kluc| n.udalost(UdalostSystemu::Kluc(k)).prikaz;
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(Jazyk::Sk));
+    let r = n.riadky();
+    let i = r.iter().position(|x| *x == RiadokSystemu::Pomocnik).expect("riadok Pomocník");
+    assert_eq!(r[i - 1], RiadokSystemu::Verzia, "skupina O systéme za Verziou: {r:?}");
+    for _ in 0..r.len() {
+        if n.zameranie() == Some(RiadokSystemu::Pomocnik) {
+            break;
+        }
+        kl(&mut n, Kluc::Dole);
+    }
+    assert_eq!(kl(&mut n, Kluc::Ok), Some(PrikazSystemu::Pomocnik));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Pomocnik), "Nastavenia ostanú, Pomocník je hostiteľa");
+    for (w_cm, h_cm, vp) in [
+        (0, 0, VelkostPisma::Bezne),
+        (95, 54, VelkostPisma::Mensie),
+        (95, 54, VelkostPisma::Bezne),
+        (111, 62, VelkostPisma::Najvacsie),
+        (70, 39, VelkostPisma::Vacsie),
+    ] {
+        let st = if w_cm == 0 {
+            StupnicaTv::REFERENCNA
+        } else {
+            StupnicaTv::pre(&MeraniaObrazovky::z_edid(w_cm, h_cm, vp))
+        };
+        for j in [Jazyk::Sk, Jazyk::Cs, Jazyk::En] {
+            let mut n = NastaveniaSystemu::nove(st, udaje(j));
+            for _ in 0..60 {
+                if n.zameranie() == Some(RiadokSystemu::Pomocnik) {
+                    break;
+                }
+                kl(&mut n, Kluc::Dole);
+            }
+            assert_eq!(n.zameranie(), Some(RiadokSystemu::Pomocnik), "{j:?} {vp:?} {w_cm}");
+            let t = texty_na_obrazovke(&n, j);
+            for kluc in ["pomocnik.nadpis", "nastavenia.otvorit"] {
+                assert!(
+                    t.contains(&texty::text(j, kluc).to_string()),
+                    "{j:?} {vp:?} {w_cm}: „{kluc}“ v {t:?}"
+                );
+            }
+        }
+    }
+}
+
 /// **Fronta C bod 2 – sprievodca prvým štartom:** každý krok pri každej veľkosti písma × televízore × jazyku × téme
 /// (aj pri najväčšom orezaní okrajov) – nadpis, krok a nápoveda na obrazovke, voľby veľkosti a klávesy ovládača,
 /// texty v karte, nie menšie ako popis, bez prekrytia, kontrast.

@@ -88,6 +88,12 @@ pub const VYDANIA: &[Vydanie] = &[Vydanie {
             sk: "Keď hlasitosť mení krabička, ukáže ju na obrazovke.",
             en: "When the box changes the volume, it shows it on screen.",
         },
+        Novinka {
+            ikona: Ikona::Napoveda,
+            cs: "Pomocník v Nastaveních (O systému) – krátký návod k ovladači, Živé TV, filmům a co dělat, když něco nejde.",
+            sk: "Pomocník v Nastaveniach (O systéme) – krátky návod k ovládaču, Živej TV, filmom a čo robiť, keď niečo nejde.",
+            en: "Help in Settings (About) – a short guide to the remote, Live TV, films and what to do when something fails.",
+        },
     ],
 }];
 
