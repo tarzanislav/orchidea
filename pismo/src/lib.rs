@@ -86,7 +86,7 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('ı', 0.0, "M 0 0 L 0 0.7"),
     ('j', 0.12, "M 0.12 0.7 L 0.12 -0.1 O -0.06 -0.1 0.18 0.2 0 -125 M 0.12 0.93 L 0.12 0.935"),
     ('k', 0.54, "M 0 1 L 0 0 M 0.5 0.7 L 0 0.26 M 0.17 0.41 L 0.54 0"),
-    ('l', 0.0, "M 0 1 L 0 0"),
+    ('l', 0.12, "M 0 1 L 0 0.12 O 0.12 0.12 0.12 0.12 180 270"),
     (
         'm',
         0.86,
@@ -110,7 +110,7 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('1', 0.56, "M 0.1 0.78 L 0.34 1 L 0.34 0"),
     ('2', 0.56, "O 0.28 0.72 0.27 0.28 160 -40 M 0.487 0.54 L 0 0 L 0.56 0"),
     ('3', 0.56, "O 0.27 0.75 0.25 0.25 150 -90 O 0.27 0.27 0.28 0.27 90 -150"),
-    ('4', 0.58, "M 0.42 0 L 0.42 1 L 0 0.3 L 0.58 0.3"),
+    ('4', 0.56, "M 0.41 0 L 0.41 1 L 0 0.3 L 0.56 0.3"),
     ('5', 0.56, "M 0.52 1 L 0.08 1 L 0.06 0.57 O 0.27 0.33 0.29 0.33 135 -150"),
     ('6', 0.56, "M 0.46 1 L 0.07 0.42 O 0.29 0.31 0.27 0.31 0 360"),
     ('7', 0.56, "M 0 1 L 0.56 1 L 0.2 0"),
@@ -241,6 +241,47 @@ const ZNAKY: &[(char, f32, &str)] = &[
         1.0,
         "O 0.5 0.5 0.5 0.5 0 360 M 0.36 0.24 L 0.36 0.76 L 0.52 0.76 O 0.52 0.65 0.12 0.11 90 -90 L 0.36 0.54 M 0.5 0.54 L 0.66 0.24",
     ),
+    // návrh z Večernice: šípky, hviezdy, nota a znaky z popisov programu a z titulkov
+    ('^', 0.4, "M 0 0.72 L 0.2 1 L 0.4 0.72"),
+    ('`', 0.14, "M 0 1 L 0.14 0.83"),
+    (
+        '{',
+        0.26,
+        "M 0.26 1.04 L 0.17 1.0 L 0.13 0.9 L 0.13 0.55 L 0 0.42 L 0.13 0.29 L 0.13 -0.06 L 0.17 -0.16 L 0.26 -0.2",
+    ),
+    (
+        '}',
+        0.26,
+        "M 0 1.04 L 0.09 1.0 L 0.13 0.9 L 0.13 0.55 L 0.26 0.42 L 0.13 0.29 L 0.13 -0.06 L 0.09 -0.16 L 0 -0.2",
+    ),
+    ('→', 0.72, "M 0 0.4 L 0.72 0.4 M 0.47 0.65 L 0.72 0.4 L 0.47 0.15"),
+    ('←', 0.72, "M 0.72 0.4 L 0 0.4 M 0.25 0.65 L 0 0.4 L 0.25 0.15"),
+    ('↑', 0.5, "M 0.25 0 L 0.25 0.8 M 0 0.55 L 0.25 0.8 L 0.5 0.55"),
+    ('↓', 0.5, "M 0.25 0.8 L 0.25 0 M 0 0.25 L 0.25 0 L 0.5 0.25"),
+    (
+        '☆',
+        0.76,
+        "M 0.380 0.840 L 0.280 0.578 L -0.000 0.564 L 0.218 0.387 L 0.145 0.116 L 0.380 0.270 L 0.615 0.116 L 0.542 0.387 L 0.760 0.564 L 0.480 0.578 L 0.380 0.840",
+    ),
+    (
+        '★',
+        0.76,
+        "M 0.380 0.840 L 0.280 0.578 L -0.000 0.564 L 0.218 0.387 L 0.145 0.116 L 0.380 0.270 L 0.615 0.116 L 0.542 0.387 L 0.760 0.564 L 0.480 0.578 L 0.380 0.840 M 0.380 0.728 L 0.308 0.539 L 0.106 0.529 L 0.264 0.402 L 0.211 0.207 L 0.380 0.318 L 0.549 0.207 L 0.496 0.402 L 0.654 0.529 L 0.452 0.539 L 0.380 0.728 M 0.380 0.616 L 0.336 0.501 L 0.213 0.494 L 0.309 0.417 L 0.277 0.298 L 0.380 0.365 L 0.483 0.298 L 0.451 0.417 L 0.547 0.494 L 0.424 0.501 L 0.380 0.616 M 0.38 0.44 L 0.38 0.445",
+    ),
+    ('♪', 0.5, "M 0.24 0.12 L 0.24 1 L 0.5 0.72 O 0.12 0.12 0.12 0.1 0 360 O 0.12 0.12 0.05 0.04 0 360"),
+    (
+        '½',
+        0.8,
+        "M 0.02 0.9 L 0.12 1 L 0.12 0.56 M 0.1 0 L 0.68 1 O 0.65 0.31 0.13 0.13 160 -40 M 0.75 0.226 L 0.52 0 L 0.8 0",
+    ),
+    ('²', 0.32, "O 0.16 0.87 0.14 0.13 160 -40 M 0.267 0.786 L 0.01 0.54 L 0.32 0.54"),
+    ('³', 0.32, "O 0.15 0.885 0.13 0.115 150 -90 O 0.15 0.655 0.15 0.115 90 -150"),
+    ('±', 0.56, "M 0 0.5 L 0.56 0.5 M 0.28 0.24 L 0.28 0.76 M 0 0.06 L 0.56 0.06"),
+    (
+        '§',
+        0.44,
+        "O 0.22 0.84 0.18 0.16 25 270 O 0.22 0.42 0.2 0.26 90 270 O 0.22 0.42 0.2 0.26 -90 90 O 0.22 0 0.18 0.16 90 -155",
+    ),
     ('™', 0.78, "M 0 1 L 0.36 1 M 0.18 1 L 0.18 0.6 M 0.46 0.6 L 0.46 1 L 0.62 0.76 L 0.78 1 L 0.78 0.6"),
 ];
 
@@ -283,8 +324,8 @@ const SKLADANE: &[Skladane] = &[
     ('é', 'e', AKUT, None, NAD_MALYM, 0.0),
     ('ě', 'e', MAKCEN, None, NAD_MALYM, 0.0),
     ('í', 'ı', AKUT, Some(0.0), NAD_MALYM, 0.0),
-    ('ĺ', 'l', AKUT, Some(0.04), NAD_VYSOKYM, 0.04),
-    ('ľ', 'l', APOSTROF, Some(0.16), 0.8, 0.16),
+    ('ĺ', 'l', AKUT, Some(0.04), NAD_VYSOKYM, 0.0),
+    ('ľ', 'l', APOSTROF, Some(0.16), 0.8, 0.07),
     ('ň', 'n', MAKCEN, None, NAD_MALYM, 0.0),
     ('ó', 'o', AKUT, None, NAD_MALYM, 0.0),
     ('ô', 'o', VOKAN, None, NAD_MALYM, 0.0),
@@ -446,7 +487,7 @@ const SKLADANE: &[Skladane] = &[
     ('đ', 'd', PRIECKA, Some(0.56), 0.86, 0.1),
     ('ŧ', 't', PRIECKA, Some(0.12), 0.42, 0.0),
     ('Ŧ', 'T', PRIECKA, Some(0.33), 0.5, 0.0),
-    ('ŀ', 'l', BODKA, Some(0.18), 0.42, 0.18),
+    ('ŀ', 'l', BODKA, Some(0.2), 0.42, 0.08),
     ('Ŀ', 'L', BODKA, Some(0.3), 0.42, 0.0),
 ];
 
@@ -554,10 +595,38 @@ impl Pismo {
     /// kana, azbuka, gréčtina). Bežný text (len znaky písma) sa nekopíruje; latinka (pod U+0370) sa ani nehľadá
     /// v tabuľke – rýchla cesta pri každom meraní.
     pub fn do_pisma<'a>(&self, t: &'a str) -> std::borrow::Cow<'a, str> {
-        if t.chars().all(|c| (c as u32) < 0x0370 || self.ma(c)) {
+        if t.chars().all(|c| ((c as u32) < 0x0300 && c != '\u{ad}') || self.ma(c)) {
             return std::borrow::Cow::Borrowed(t);
         }
-        std::borrow::Cow::Owned(prepis::prepis(t, |c| self.ma(c)))
+        let mut z = String::with_capacity(t.len());
+        for c in t.chars() {
+            match c {
+                // neviditeľné: voliteľný spojovník, nulové medzery, smer textu, BOM, voľba podoby znaku
+                '\u{ad}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+                | '\u{fe00}'..='\u{fe0f}' => {}
+                '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => z.push('\u{a0}'),
+                '\u{2010}' | '\u{2011}' => z.push('-'),
+                '\u{2032}' => z.push('\''),
+                '\u{2033}' => z.push('"'),
+                '\u{300}'..='\u{36f}' => {
+                    let hotovy = z.chars().next_back().and_then(|p| zloz(p, c));
+                    if let Some(h) = hotovy {
+                        z.pop();
+                        z.push(h);
+                    }
+                }
+                _ => z.push(c),
+            }
+        }
+        std::borrow::Cow::Owned(if z.chars().all(|c| (c as u32) < 0x0370 || self.ma(c)) {
+            z
+        } else {
+            prepis::prepis(&z, |c| self.ma(c))
+        })
     }
 
     /// **H411:** každý znak textu má písmo – bez prepisu (medzery sa nerátajú).
@@ -679,6 +748,33 @@ impl Pismo {
     }
 }
 
+/// Písmeno + samostatné znamienko (rozložený zápis Unicode, napr. názvy súborov z Macu) → jeden znak z tabuľky.
+fn zloz(zaklad: char, znamienko: char) -> Option<char> {
+    let podoby: &[&str] = match znamienko {
+        '\u{300}' => &[GRAVIS],
+        '\u{301}' => &[AKUT],
+        '\u{302}' => &[VOKAN],
+        '\u{303}' => &[TILDA],
+        '\u{304}' => &[MAKRON],
+        '\u{306}' => &[BREVE],
+        '\u{307}' => &[BODKA],
+        '\u{308}' => &[BODKY],
+        '\u{30a}' => &[KRUZOK],
+        '\u{30b}' => &[DVOJITY_AKUT],
+        '\u{30c}' => &[MAKCEN, APOSTROF],
+        '\u{326}' => &[CIARKA_DOLE],
+        '\u{327}' => &[CEDILA, CIARKA_DOLE, APOSTROF],
+        '\u{328}' => &[OGONEK],
+        _ => return None,
+    };
+    let z = match zaklad {
+        'i' if znamienko != '\u{328}' => 'ı',
+        'j' => 'ȷ',
+        z => z,
+    };
+    podoby.iter().find_map(|p| SKLADANE.iter().find(|s| s.1 == z && s.2 == *p).map(|s| s.0))
+}
+
 /// Vzdialenosť bodu od úsečky.
 fn vzdialenost(p: Bod, a: Bod, b: Bod) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -700,22 +796,33 @@ fn vykresli(z: &Znak, velkost: f32, hrubka: f32, sklon: f32) -> Maska {
         y0 = y0.min(b[1]);
         y1 = y1.max(b[1]);
     }
-    let ox = (-x0 * velkost + r + 1.0).ceil() as i32;
-    let oy = (y1 * velkost + r + 1.0).ceil() as i32;
-    let sirka = (ox as f32 + x1 * velkost + r + 1.0).ceil() as usize;
-    let vyska = (oy as f32 - y0 * velkost + r + 1.0).ceil() as usize;
+    // okraj masky: bodky o štvrtinu hrubšie (r · 1,25), vľavo a hore aj posadenie na mriežku (pol bodu)
+    let ox = (-x0 * velkost + r * 1.25 + 1.5).ceil() as i32;
+    let oy = (y1 * velkost + r * 1.25 + 1.5).ceil() as i32;
+    let sirka = (ox as f32 + x1 * velkost + r * 1.25 + 1.0).ceil() as usize;
+    let vyska = (oy as f32 - y0 * velkost + r * 1.25 + 1.0).ceil() as usize;
     // úsečky v bodoch masky (os y nadol)
-    let mut usecky: Vec<(Bod, Bod)> = Vec::new();
+    // posadenie na mriežku: ťah nepárnej hrúbky (≈ 1, 3, 5 bodov) má stred v strede bodu, nie na jeho hrane.
+    // H461: posun doľava a hore – vpravo ostane kresba v nameranej šírke (ďalší kus textu za ňou sa nedotkne;
+    // pri posune doprava presahoval pri 720p vyhladený ťah do ďalšieho kusu – skúška kontrastu S3 detailu)
+    let m0 = if (hrubka.round().max(1.0) as i32) % 2 == 1 { 0.5 } else { 0.0 };
+    let mut usecky: Vec<(Bod, Bod, f32)> = Vec::new();
     for tah in &z.tahy {
-        let m: Vec<Bod> =
-            tah.iter().map(skos).map(|b| [ox as f32 + b[0] * velkost, oy as f32 - b[1] * velkost]).collect();
+        let m: Vec<Bod> = tah
+            .iter()
+            .map(skos)
+            .map(|b| [ox as f32 - m0 + b[0] * velkost, oy as f32 - m0 - b[1] * velkost])
+            .collect();
+        // bodka (veľmi krátky ťah) je o štvrtinu hrubšia ako ťah, inak pôsobí menšia
+        let bodka = tah.iter().all(|b| (b[0] - tah[0][0]).abs() + (b[1] - tah[0][1]).abs() < 0.02);
+        let r = if bodka { r * 1.25 } else { r };
         if m.len() == 1 {
-            usecky.push((m[0], m[0]));
+            usecky.push((m[0], m[0], r));
         }
-        usecky.extend(m.windows(2).map(|w| (w[0], w[1])));
+        usecky.extend(m.windows(2).map(|w| (w[0], w[1], r)));
     }
     let mut kryt = vec![0u8; sirka * vyska];
-    for (a, b) in &usecky {
+    for &(a, b, r) in &usecky {
         // len body v okolí úsečky
         let bx0 = (a[0].min(b[0]) - r - 1.0).floor().max(0.0) as usize;
         let bx1 = ((a[0].max(b[0]) + r + 1.0).ceil() as usize).min(sirka);
@@ -723,7 +830,7 @@ fn vykresli(z: &Znak, velkost: f32, hrubka: f32, sklon: f32) -> Maska {
         let by1 = ((a[1].max(b[1]) + r + 1.0).ceil() as usize).min(vyska);
         for y in by0..by1 {
             for x in bx0..bx1 {
-                let d = vzdialenost([x as f32 + 0.5, y as f32 + 0.5], *a, *b);
+                let d = vzdialenost([x as f32 + 0.5, y as f32 + 0.5], a, b);
                 let k = ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0).round() as u8;
                 let bunka = &mut kryt[y * sirka + x];
                 *bunka = (*bunka).max(k);
@@ -732,6 +839,22 @@ fn vykresli(z: &Znak, velkost: f32, hrubka: f32, sklon: f32) -> Maska {
     }
     Maska { sirka, vyska, ox, oy, kryt }
 }
+
+/// Krytie svetlého textu: krytie^0,7 – čiastočne zakryté body svetlého písma na tmavom by inak pohasli.
+const SVETLE: [u8; 256] = [
+    0, 5, 9, 11, 14, 16, 18, 21, 23, 25, 26, 28, 30, 32, 33, 35, 37, 38, 40, 41, 43, 44, 46, 47, 49, 50, 52,
+    53, 54, 56, 57, 58, 60, 61, 62, 64, 65, 66, 67, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 82, 83, 84,
+    85, 86, 87, 88, 89, 90, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+    131, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 142, 143, 144, 145, 146, 147, 148, 149,
+    150, 150, 151, 152, 153, 154, 155, 156, 157, 157, 158, 159, 160, 161, 162, 163, 163, 164, 165, 166, 167,
+    168, 168, 169, 170, 171, 172, 173, 173, 174, 175, 176, 177, 178, 178, 179, 180, 181, 182, 182, 183, 184,
+    185, 186, 186, 187, 188, 189, 190, 190, 191, 192, 193, 194, 194, 195, 196, 197, 197, 198, 199, 200, 201,
+    201, 202, 203, 204, 204, 205, 206, 207, 208, 208, 209, 210, 211, 211, 212, 213, 214, 214, 215, 216, 217,
+    217, 218, 219, 220, 220, 221, 222, 223, 223, 224, 225, 226, 226, 227, 228, 228, 229, 230, 231, 231, 232,
+    233, 234, 234, 235, 236, 237, 237, 238, 239, 239, 240, 241, 242, 242, 243, 244, 244, 245, 246, 247, 247,
+    248, 249, 249, 250, 251, 251, 252, 253, 254, 254, 255,
+];
 
 /// Farba 0xRRGGBB.
 pub type Farba = u32;
@@ -836,6 +959,7 @@ impl Platno {
         let y = zakladna.round() as i32;
         // H411: hangul, kana, azbuka, gréčtina prepísané do latinky (ako pri meraní – `Pismo::sirka`)
         let text = pismo.do_pisma(text);
+        let svetly = (farba >> 16 & 0xFF) * 3 + (farba >> 8 & 0xFF) * 6 + (farba & 0xFF) > 1400;
         for c in text.chars() {
             if c != ' ' && c != '\u{a0}' {
                 let m = pismo.maska(c, velkost, hrubka, sklon);
@@ -852,6 +976,7 @@ impl Platno {
                     let i0 = py as usize * self.sirka + (dx + mx0 as i32) as usize;
                     for (b, &a) in self.body[i0..i0 + kryt.len()].iter_mut().zip(kryt) {
                         if a != 0 {
+                            let a = if svetly { SVETLE[a as usize] } else { a };
                             *b = zmiesaj(*b, farba, a);
                         }
                     }
@@ -937,6 +1062,28 @@ mod skusky {
         assert!((posun - SKLON_KURZIVY * 32.0).abs() < 2.0, "posun {posun}");
     }
 
+    /// Návrh z Večernice: rozdielne I a l, číslice rovnakej šírky, rozložená diakritika, neviditeľné znaky.
+    #[test]
+    fn navrh_vecernice() {
+        let pismo = Pismo::stonka();
+        let obraz = |t: &str| {
+            let mut p = Platno::nove(40, 60, 0);
+            p.text(&pismo, t, 10.0, 40.0, 28.0, 2.35, 0xFFFFFF);
+            p
+        };
+        assert!(obraz("I") != obraz("l"), "I a l sa musia líšiť");
+        for c in '0'..='9' {
+            assert_eq!(pismo.posun(c, 20.0, 2.0), pismo.posun('0', 20.0, 2.0), "číslica {c}");
+        }
+        assert_eq!(pismo.do_pisma("C\u{30c}ernobyl\u{30c} i\u{301} u\u{30a} d\u{30c}"), "Černobyľ í ů ď");
+        assert_eq!(pismo.do_pisma("mäk\u{ad}ký\u{200b} 10\u{202f}000"), "mäkký 10\u{a0}000");
+        assert!(matches!(pismo.do_pisma("Žltý kôň – 20:15"), std::borrow::Cow::Borrowed(_)));
+        // zvislý ťah hrúbky okolo 1 bodu má jeden plný stĺpec bodov
+        let mut p = Platno::nove(40, 40, 0);
+        p.text(&pismo, "I", 10.0, 30.0, 12.0, 1.1, 0xFFFFFF);
+        assert!(p.body[24 * 40..25 * 40].contains(&0xFFFFFF), "ťah nie je ostrý");
+    }
+
     fn a_koniec(pismo: &Pismo, t: &str) -> f32 {
         let mut p = Platno::nove(80, 80, 0);
         p.text(pismo, t, 20.0, 60.0, 40.0, 4.0, 0xFFFFFF)
@@ -959,11 +1106,11 @@ mod skusky {
     }
 
     #[test]
-    fn tlacitelne_ascii_okrem_piatich_znakov() {
-        // chýbajú len ^ ` { } (zatiaľ nepotrebné; H411 doplnil \); @ & $ ~ | pre mená, e-maily a adresy (IPTV)
+    fn tlacitelne_ascii() {
+        // všetky tlačiteľné znaky ASCII
         let pismo = Pismo::stonka();
         // H411: aj spätná lomka
-        for c in (33u8..127).map(char::from).filter(|c| !"^`{}".contains(*c)) {
+        for c in (33u8..127).map(char::from) {
             assert!(pismo.ma(c), "chýba znak {c}");
             let mut p = Platno::nove(80, 80, 0);
             p.text(&pismo, &c.to_string(), 20.0, 55.0, 30.0, 3.0, 0xFFFFFF);

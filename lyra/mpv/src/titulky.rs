@@ -457,12 +457,15 @@ fn kresli_riadok(
     velkost: f32,
     hrubka: f32,
     hrubka_kresby: f32,
+    farba: u32,
 ) {
     let mut pero = x;
     let mut b = [0u8; 4];
+    // rovnaký text ako pri meraní (`Pismo::sirka`): zložená diakritika, bez neviditeľných znakov, prepis
+    let t = p.do_pisma(t);
     for c in t.chars() {
         if c != ' ' && c != '\u{a0}' {
-            pl.text(p, c.encode_utf8(&mut b), pero, zakladna, velkost, hrubka_kresby, 0xFFFFFF);
+            pl.text(p, c.encode_utf8(&mut b), pero, zakladna, velkost, hrubka_kresby, farba);
         }
         pero += p.posun(c, velkost, hrubka);
     }
@@ -505,8 +508,10 @@ fn rastruj_text(riadky: &[String], v: (f64, f64, f64, f64), w: usize, h: usize, 
         for (i, (r, sw)) in zalomene.iter().zip(&sirky).enumerate() {
             let x = (bw as f32 - sw) / 2.0;
             let zakladna = pad + i as f32 * lh + HORE * velkost * 0.92;
-            kresli_riadok(&mut obrysova, p, r, x, zakladna, velkost, hrubka, hrubka + 2.0 * obrys);
-            kresli_riadok(&mut vypln, p, r, x, zakladna, velkost, hrubka, hrubka);
+            // krytie sa číta z modrej zložky: obrys modrou (krytie bez zmeny – leží na ľubovoľnom videu),
+            // výplň bielou (svetlé písmo na tmavom obryse – `Platno` zosilní čiastočné krytie, hrany nepohasnú)
+            kresli_riadok(&mut obrysova, p, r, x, zakladna, velkost, hrubka, hrubka + 2.0 * obrys, 0x0000FF);
+            kresli_riadok(&mut vypln, p, r, x, zakladna, velkost, hrubka, hrubka, 0xFFFFFF);
         }
         let mut rgba = vec![0u8; bw * bh * 4];
         for (i, (o, f)) in obrysova.body.iter().zip(&vypln.body).enumerate() {

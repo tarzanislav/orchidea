@@ -14214,7 +14214,10 @@ mod skusky {
         let (sr, xr, yr) = tazisko(&referencia);
         assert!(sm > 0.0 && sr > 0.0, "kvet a hodiny");
         assert!((sm / sr - 1.0).abs() < 0.10, "jas {sm} proti {sr}");
-        assert!((xm - xr).abs() < 2.0 && (ym - yr).abs() < 2.0, "ťažisko ({xm}, {ym}) proti ({xr}, {yr})");
+        // H461 (písmo STONKA, návrh Večernice): svetlé písmo má krytie^0,7 – tenké ťahy textu v mierke 0,5 vydajú
+        // viac svetla ako zmenšená referencia (jas +1 %), ťažisko sa posunie k textu vľavo (merané 26. 12.:
+        // x −3,8 až −4,6 podľa času na hodinách; bez zosilnenia −0,3) – rozloženie je rovnaké
+        assert!((xm - xr).abs() < 6.0 && (ym - yr).abs() < 2.0, "ťažisko ({xm}, {ym}) proti ({xr}, {yr})");
         // prenos do buffra šetriča 960 × 540 RGB565 (riadok ako hlúpy buffer meson – 1920 B): priemerný jas ostáva
         let (w, h, riadok) = (960usize, 540usize, 1920usize);
         let mut pamat = vec![0u8; riadok * h];
