@@ -6,8 +6,8 @@
 //! overuje pred každou požiadavkou a počas čítania.
 
 use super::rozbor::{self, Obsah, RozborHls};
+use lyra_iptv::xtream::adresy_archivu;
 use orchidea_media::json::{self, Json};
-use orchidea_media::odkaz::zakoduj;
 use orchidea_media::xtream::PrihlasenieXtream;
 use orchidea_siet::http::Url;
 use std::collections::BTreeMap;
@@ -487,27 +487,6 @@ fn vyber_relaciu(v: &[Relacia], teraz: i64) -> Option<Relacia> {
         .copied()
 }
 
-/// Štandardné adresy archívu Xtream: `timeshift/…/.ts`, `streaming/timeshift.php`, `timeshift/…/.m3u8`.
-pub fn adresy_archivu(
-    p: &PrihlasenieXtream,
-    id: u64,
-    start: &str,
-    dlzka_min: i64,
-) -> [(&'static str, String); 3] {
-    let (m, h) = (zakoduj(&p.meno), zakoduj(&p.heslo));
-    let s = &p.server;
-    [
-        ("ts", format!("{s}/timeshift/{m}/{h}/{dlzka_min}/{start}/{id}.ts")),
-        (
-            "php",
-            format!(
-                "{s}/streaming/timeshift.php?username={m}&password={h}&stream={id}&start={start}&duration={dlzka_min}"
-            ),
-        ),
-        ("m3u8", format!("{s}/timeshift/{m}/{h}/{dlzka_min}/{start}/{id}.m3u8")),
-    ]
-}
-
 /// Skúška štandardných adries archívu pre reláciu.
 fn archiv<S: SietSondy>(
     b: &mut Beh<'_, S>,
@@ -521,12 +500,16 @@ fn archiv<S: SietSondy>(
     let dlzka_min = (r.koniec - r.zaciatok + 59) / 60;
     let mut presnost_zmerana = false;
     for (forma, a) in adresy_archivu(p, id, &rozbor::text_archivu(miestny), dlzka_min) {
-        let zac = skusaj(b, forma, &a, 0, 0)?;
+        let zac = skusaj(b, forma, a.odkaz(), 0, 0)?;
         if let (Some(z0), false) = (zac, presnost_zmerana) {
             presnost_zmerana = true;
             let neskor =
                 adresy_archivu(p, id, &rozbor::text_archivu(miestny + POSUN_S), dlzka_min - POSUN_S / 60);
-            let a2 = neskor.into_iter().find(|(f, _)| *f == forma).map(|(_, a)| a).unwrap_or_default();
+            let a2 = neskor
+                .into_iter()
+                .find(|(f, _)| *f == forma)
+                .map(|(_, a)| a.odkaz().to_string())
+                .unwrap_or_default();
             if let Some(z1) = skusaj(b, forma, &a2, POSUN_S, 0)? {
                 presnost(b, forma, POSUN_S, z0, z1);
             }

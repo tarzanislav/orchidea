@@ -44,7 +44,7 @@ pub use xmltv::{
 };
 pub use xtream::{
     DetailFilmu, DetailSerialu, DielXtream, DruhObsahu, FilmXtream, SerialXtream, SezonaXtream, adresa_dielu,
-    adresa_filmu, adresa_xmltv, adresa_zivej,
+    adresa_filmu, adresa_xmltv, adresa_zivej, adresy_archivu, cas_archivu,
 };
 pub use zdroje::{PametZdrojov, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, ZdrojIptv, ZoznamZdrojov};
 

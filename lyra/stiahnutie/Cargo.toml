@@ -1,6 +1,6 @@
 [package]
 name = "lyra-stiahnutie"
-description = "Sťahovač IPTV pre LÝRU (H465) – jadro pre krabičku aj Windows: vlastný zapisovač Matroska (MKV, RFC 8794 a RFC 9559) a prebalenie MPEG-TS → MKV so všetkými zvukovými stopami a titulkami DVB; vlastný kód podľa noriem, bez cudzích knižníc"
+description = "Sťahovač IPTV pre LÝRU (H465) – jadro pre krabičku aj Windows: vlastný zapisovač Matroska (MKV, RFC 8794 a RFC 9559) a prebalenie MPEG-TS → MKV so všetkými zvukovými stopami a titulkami DVB; plán sťahovania (VOD, archív podľa EPG) a sťahovanie s pokračovaním (H467); vlastný kód podľa noriem, bez cudzích knižníc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,9 @@ vrstva = 2
 [dependencies]
 orchidea-jadro.workspace = true
 orchidea-media.workspace = true
+# H467: plán sťahovania (adresy Xtream ako TajnaAdresa, relácie EPG) a dátumy
+lyra-iptv.workspace = true
+orchidea-pomocky.workspace = true
 
 [lints]
 workspace = true

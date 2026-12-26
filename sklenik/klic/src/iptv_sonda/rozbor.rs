@@ -273,7 +273,9 @@ pub fn dni_z_datumu(r: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + den_ery - 719_468
 }
 
-/// Občiansky dátum pre dni od 1. 1. 1970 (opak [`dni_z_datumu`]).
+/// Občiansky dátum pre dni od 1. 1. 1970 (opak [`dni_z_datumu`]) – po H467 len pre skúšky (čas archívu
+/// je v `lyra_iptv::xtream::cas_archivu`).
+#[cfg(test)]
 pub fn datum_z_dni(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -303,9 +305,7 @@ pub fn cas_z_textu(t: &str) -> Option<i64> {
 
 /// Čas archívu Xtream `RRRR-MM-DD:HH-MM` (miestny čas servera – volajúci pripočíta posun pásma).
 pub fn text_archivu(t: i64) -> String {
-    let (r, m, d) = datum_z_dni(t.div_euclid(86_400));
-    let s = t.rem_euclid(86_400);
-    format!("{r:04}-{m:02}-{d:02}:{:02}-{:02}", s / 3600, s / 60 % 60)
+    lyra_iptv::xtream::cas_archivu(t)
 }
 
 /// Rozdiel dvoch začiatkov PTS (ns) s ohľadom na pretečenie 33-bitových hodín 90 kHz.
