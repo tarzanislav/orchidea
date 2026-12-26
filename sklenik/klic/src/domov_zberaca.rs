@@ -264,7 +264,19 @@ pub fn po_odpovedi_zberaca() {
     let poloha = je_cas(&DALSIA_POLOHA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
     // H430 (D): týždenný zoznam rádií LÝRY – raz za 6 h, len TV krabička
     let radia = je_cas(&crate::radia_zberaca::DALSIA) && crate::hyfa::KRABICKA_TV.load(Ordering::Relaxed);
-    if !(domov || tematicke || verejne || krajiny || oznacenia || obrazok || hyfa || poloha || radia)
+    // H460: uložená knižnica S3 – vlákno S3 chce stiahnuť alebo nahrať (jeden `stat` v pamäti)
+    let kniznica = je_cas(&crate::kniznica_zberaca::DALSIA)
+        && crate::kniznica_zberaca::treba(Path::new(crate::kniznica_zberaca::PRIECINOK_RUN));
+    if !(domov
+        || tematicke
+        || verejne
+        || krajiny
+        || oznacenia
+        || obrazok
+        || hyfa
+        || poloha
+        || radia
+        || kniznica)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;
@@ -319,6 +331,16 @@ pub fn po_odpovedi_zberaca() {
                 Path::new(crate::radia_zberaca::PRIJATE),
             );
             vybav(o, &crate::radia_zberaca::DALSIA, &crate::radia_zberaca::POSLEDNY_RIADOK);
+        }
+        if kniznica {
+            let o = crate::kniznica_zberaca::vybav(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                crate::zber::kluc_domacnosti(),
+                Path::new(crate::kniznica_zberaca::PRIECINOK_RUN),
+            );
+            let o = Otazka { dalej: o.dalej, riadok: o.riadok, novy: false };
+            vybav(o, &crate::kniznica_zberaca::DALSIA, &crate::kniznica_zberaca::POSLEDNY_RIADOK);
         }
         if verejne {
             let o = posli_verejne(

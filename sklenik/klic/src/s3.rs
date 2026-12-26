@@ -7337,7 +7337,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
             verejne_v_teple: false,
             parovanie_zapnute: !cfg!(test),
-            kniznica: Default::default(),
+            kniznica: crate::s3_kniznica::Kniznica::s_zberacom(),
             kniznica_zapnuta: !cfg!(test),
             kniznica_index: None,
             strazca_na_karte: None,

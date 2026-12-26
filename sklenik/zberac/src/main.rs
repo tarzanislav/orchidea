@@ -76,6 +76,8 @@ mod krajiny;
 mod radia;
 // H428: jazyk originálu a anglický názov titulov – pamäť `_krajiny\JAZYKY.TXT` (tá istá žiadosť a vlákno ako krajiny)
 mod jazyky;
+/// H460: uložená knižnica titulov S3 krabičiek (nahrá jedna, ostatné stiahnu).
+mod kniznica_s3;
 // H252: spoločná pamäť označení S3 krabičiek (id položky → TMDB, IMDb)
 mod oznacenia_s3;
 // A272: obrazy kariet z vydaní GitHub do OBRAZY\ (len zberač na PC – vlastník 16. 12. 2026 07:54)

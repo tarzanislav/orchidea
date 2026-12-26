@@ -127,6 +127,12 @@ pub struct Kniznica {
     pub citanie: Option<std::sync::Arc<std::sync::Mutex<Option<Kniznica>>>>,
     pub zapis: Option<std::sync::Arc<std::sync::Mutex<Option<bool>>>>,
     pub zapis_po: Option<Instant>,
+    /// **H460 2. fáza:** priečinok výmeny s procesom 1 pre zberač (`None` = bez zberača), od kedy sa čaká na odpoveď,
+    /// kedy sa smie pýtať znova a knižnicu zo servera treba nahrať zberaču
+    pub zberac_run: Option<std::path::PathBuf>,
+    pub zberac_od: Option<Instant>,
+    pub zberac_az: Option<Instant>,
+    pub poslat_zberacu: bool,
 }
 
 /// Obsah na zápis (kópia – zapisuje sa mimo vlákna S3).
@@ -137,6 +143,11 @@ pub struct Snimka {
 }
 
 impl Snimka {
+    /// Čas knižnice (posledná kontrola noviniek) – pre zberač.
+    pub fn cas(&self) -> u64 {
+        self.novinky_s
+    }
+
     /// Zápis na kartu: hlavička (značka, server, časy, rozpracovaný prechod) a strana v tvare servera bez podpisov
     /// adries; popis deja skrátený ([`POPIS_NA_KARTE`]).
     pub fn na_text(mut self) -> String {
@@ -169,9 +180,26 @@ pub struct PoKroku {
 }
 
 impl Kniznica {
+    /// V prevádzke so zberačom v domácej sieti (priečinok výmeny s procesom 1); v skúškach bez neho.
+    pub fn s_zberacom() -> Kniznica {
+        let zberac_run =
+            (!cfg!(test)).then(|| std::path::PathBuf::from(crate::kniznica_zberaca::PRIECINOK_RUN));
+        Kniznica { zberac_run, ..Default::default() }
+    }
+
     /// Knižnica je celá (aspoň raz načítaná) – čitatelia ju smú použiť.
     pub fn pripravena(&self) -> bool {
         self.cela_s > 0 && !self.polozky.is_empty()
+    }
+
+    /// Čas poslednej kontroly noviniek (sekundy UNIX) – čerstvosť knižnice zo zberača.
+    pub fn novinky_s(&self) -> u64 {
+        self.novinky_s
+    }
+
+    /// Nič rozpracované zo servera (zberač sa smie spýtať – nie uprostred prechodu či noviniek).
+    pub fn zacina(&self) -> bool {
+        self.novinky.is_none() && self.prechod.as_ref().is_none_or(|p| p.stran == 0)
     }
 
     /// Verzia obsahu (zmena = nové tituly).
@@ -292,10 +320,11 @@ impl Kniznica {
     }
 
     /// Iný server, iný účet alebo odhlásenie – pamäť preč; kľúč sa nastaví pri ďalšom načítaní (posudok D5), verzia
-    /// rastie ďalej (index sa postaví nanovo).
+    /// rastie ďalej (index sa postaví nanovo); priečinok zberača ostáva.
     pub fn zabudni(&mut self) {
         let verzia = self.verzia + 1;
-        *self = Kniznica { verzia, ..Default::default() };
+        let zberac_run = self.zberac_run.take();
+        *self = Kniznica { verzia, zberac_run, ..Default::default() };
     }
 
     /// Prevezme knižnicu načítanú z karty mimo vlákna (stav vlákna – odklady, zápis – ostáva).
@@ -461,6 +490,7 @@ impl Kniznica {
                     self.cela_bez_casu = teraz_s == 0;
                     self.kontrola_nutna = false;
                     self.novinky_s = teraz_s;
+                    self.poslat_zberacu = true;
                     self.zmena();
                 }
             }
@@ -491,6 +521,7 @@ impl Kniznica {
             v.truncate(NAJVIAC_POLOZIEK);
             self.polozky = v;
             self.novinky_s = teraz_s;
+            self.poslat_zberacu = true;
             if novych > 0 {
                 self.zmena();
             } else if !rovnake {

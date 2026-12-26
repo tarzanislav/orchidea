@@ -251,6 +251,40 @@ fn media_bajty(z: &Zberac, s: &Sprava) -> Result<Vec<u8>, String> {
     z.ponuky.kus_media(odtlacok, od, kolko)
 }
 
+/// H430 (D): krabička sa pýta na týždenný zoznam rádií so svojím odtlačkom – rovnaký = prázdna odpoveď, inak
+/// najnovší `_radia\RADIA-*.TXT`; do okna raz na krabičku a odtlačok, len počet staníc a veľkosť.
+fn obsluz_radia(z: &Zberac, kluc: &[u8; 32], nonce: &[u8; 12], sprava: &Sprava) -> (Vec<u8>, Option<String>) {
+    let (d, poslane) = crate::radia::odpoved_krabicke(&z.sklad.koren, sprava);
+    let kto = z.sklad.kto(sprava);
+    let popis = poslane.filter(|(o, _)| z.ponuky.prvy_raz(&kto, &format!("radia {o}"))).map(|(o, p)| {
+        format!(
+            "{kto}: rádiá – týždenný zoznam odovzdaný ({p}, odtlačok {})",
+            sklenik_korene::domov::kratky(&o)
+        )
+    });
+    (zber::odpoved_bajty(kluc, nonce, Ok(&d)), popis)
+}
+
+/// **H460:** uložená knižnica titulov S3 ([`crate::kniznica_s3`]) – do okna len veľkosť, raz na krabičku a popis.
+fn obsluz_kniznice(
+    z: &Zberac,
+    kluc: &[u8; 32],
+    nonce: &[u8; 12],
+    sprava: &Sprava,
+) -> (Vec<u8>, Option<String>) {
+    let kto = z.sklad.kto(sprava);
+    match crate::kniznica_s3::odpoved_krabicke(&z.sklad.koren, &sprava.obsah, z.server) {
+        Ok((d, popis)) => {
+            let popis = popis.map(|p| format!("{kto}: {p}")).filter(|t| z.ponuky.prvy_raz(&kto, t));
+            (zber::odpoved_bajty(kluc, nonce, Ok(&d)), popis)
+        }
+        Err(e) => (
+            zber::odpoved_bajty(kluc, nonce, Err(&e)),
+            Some(format!("{kto}: knižnica S3 – odmietnuté ({e})")),
+        ),
+    }
+}
+
 fn obsluz(z: &Zberac, mut t: TcpStream) {
     let od = t.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = t.set_read_timeout(Some(Duration::from_secs(30)));
@@ -452,18 +486,9 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             }
             // H430 (D): krabička sa pýta na týždenný zoznam rádií so svojím odtlačkom – rovnaký = prázdna odpoveď,
             // inak najnovší `_radia\RADIA-*.TXT`; do okna raz na krabičku a odtlačok, len počet staníc a veľkosť
-            Some(sklenik_korene::radia::ZIADOST) => {
-                let (d, poslane) = crate::radia::odpoved_krabicke(&z.sklad.koren, &sprava);
-                let kto = z.sklad.kto(&sprava);
-                let popis =
-                    poslane.filter(|(o, _)| z.ponuky.prvy_raz(&kto, &format!("radia {o}"))).map(|(o, p)| {
-                        format!(
-                            "{kto}: rádiá – týždenný zoznam odovzdaný ({p}, odtlačok {})",
-                            sklenik_korene::domov::kratky(&o)
-                        )
-                    });
-                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
-            }
+            Some(sklenik_korene::radia::ZIADOST) => obsluz_radia(z, &kluc, &nonce, &sprava),
+            // H460: uložená knižnica titulov S3 – nahrá jedna krabička, ostatné stiahnu (do okna len veľkosť)
+            Some(sklenik_korene::kniznica_s3::ZIADOST) => obsluz_kniznice(z, &kluc, &nonce, &sprava),
             // H337: TV krabička sa pýta na miesto domácnosti pre počasie Domova so svojím odtlačkom – rovnaký =
             // prázdna odpoveď, inak miesto z `_poloha.txt` tohto zberača (aj „nič“); do okna raz na krabičku
             // a odtlačok – nikdy obec ani súradnice
