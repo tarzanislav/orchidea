@@ -3759,7 +3759,7 @@ pub fn spusti() {
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie = crate::zdravie_verzie::Posudzovatel::novy();
     #[cfg(target_pointer_width = "64")]
-    let mut sonda_a = crate::iptv_sonda::Riadenie::default();
+    let mut sonda_a = crate::iptv_sonda::Riadenie::default(); // H464: sonda archívu IPTV, nie počas pozerania
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie_krok = Instant::now();
     // H328: odkedy Domov beží súvisle (stav „pred“ pre najbližšiu aktualizáciu)
@@ -6414,7 +6414,6 @@ pub fn spusti() {
             // A8: Domov – až keď je za nami skúška prehrávania aj hybrid (HYBRID.TXT má prednosť)
             #[cfg(target_pointer_width = "64")]
             {
-                // H464: sonda archívu IPTV – po 2 min pokoja, nikdy počas pozerania (účet má 1 spojenie)
                 sonda_a.film = tv_domov.prehrava() || film.bezi();
                 sonda_a.krok(&nastavenie, posledna_aktivita, hlas_aj_zberacu);
                 let domov = nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
