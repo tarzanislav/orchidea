@@ -715,6 +715,10 @@ pub struct NastavenieZariadenia {
     /// filmu zistí, čo server dovoľuje (do denníka a čiernej skrinky len mená polí a čísla, nič nesťahuje). Chýba aj
     /// `nie` = vypnutá. Zapína ju vlastník na skúšku; do šablóny sa nepíše (4 KB).
     pub sonda_k0: bool,
+    /// **H464 (A, 26. 12. 2026)** – jednorazová sonda archívu IPTV (`iptv_sonda=ano`): KLÍČ po 2 min pokoja (nie
+    /// počas pozerania) zistí, čo dovoľuje archív Xtream (dni archívu, EPG, štandardné adresy archívu, stopy
+    /// a jazyky) – do denníka a čiernej skrinky len čísla a štruktúra. Chýba aj `nie` = vypnutá. Do šablóny sa nepíše.
+    pub iptv_sonda: bool,
     /// **H356** – kanál aktualizácií obrazu u používateľa (`kanal_pouzivatel=stabilny|skuska`): chýba aj `stabilny` =
     /// vydanie `pouzivatel-stabilne`; `skuska` (`Some(true)`) = vydanie `pouzivatel-skuska` (skúška vlastníka na 02
     /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
@@ -1188,6 +1192,12 @@ impl NastavenieZariadenia {
                     Some(a) => n.sonda_k0 = a,
                     None if v.is_empty() => n.sonda_k0 = false,
                     None => upozornenia.push(format!("riadok {}: sonda_k0 má byť ano alebo nie", i + 1)),
+                },
+                // H464: sonda archívu IPTV (skúška vlastníka)
+                "iptv_sonda" => match ano_nie(v) {
+                    Some(a) => n.iptv_sonda = a,
+                    None if v.is_empty() => n.iptv_sonda = false,
+                    None => upozornenia.push(format!("riadok {}: iptv_sonda má byť ano alebo nie", i + 1)),
                 },
                 // H350: kanál aktualizácií obrazu u používateľa
                 "aktualizacie_pouzivatel" => match ano_nie(v) {
@@ -2024,6 +2034,11 @@ mod skusky {
         assert!(u.is_empty() && z.sonda_k0 && z.pouzivatel);
         assert_eq!(NastavenieZariadenia::z_textu("sonda_k0=mozno\n").1.len(), 1);
         assert!(!blok_prepinacov().contains("sonda_k0"));
+        // H464: sonda archívu IPTV – predvolene vypnutá; do šablóny sa nepíše
+        assert!(!z.iptv_sonda);
+        assert!(NastavenieZariadenia::z_textu("iptv_sonda=ano\n").0.iptv_sonda);
+        assert_eq!(NastavenieZariadenia::z_textu("iptv_sonda=asi\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("iptv_sonda"));
         // H356: kanál – predvolený stabilný (riadok chýba), `skuska` = skúšobné vydanie; do šablóny sa nepíše
         assert_eq!(z.kanal_pouzivatel_skuska, None);
         for (t, v) in [("stabilny", Some(false)), ("skuska", Some(true)), ("Skúška", Some(true)), ("", None)]
