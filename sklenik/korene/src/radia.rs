@@ -126,7 +126,10 @@ mod skusky {
     fn najnovsi_podla_datumu() {
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let d = std::env::temp_dir().join(format!("orchidea-radia-{n}"));
+        // vo WebAssembly (WASI) v pracovnom priečinku – temp_dir tam nie je
+        let zaklad =
+            if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() };
+        let d = zaklad.join(format!("orchidea-radia-{n}"));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(najnovsi(&d), None);
         for m in [
