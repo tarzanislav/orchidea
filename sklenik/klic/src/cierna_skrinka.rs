@@ -797,6 +797,8 @@ const DOLEZITE: &[&str] = &[
     "STRAZCA_SIETE",
     // H460: počty požiadaviek na server S3 podľa druhu raz za hodinu (len čísla)
     "S3_POZIADAVKY",
+    // H462: robot „typický deň“ – začiatok a koniec bloku (ok, vynechané, filmov – len čísla)
+    "ROBOT_MERANIE",
     // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
     "FILM_ZDROJ prva_odpoved=200",
     // H406: pokus navyše pri filme IPTV (HLS podľa obsahu alebo prípona m3u8) a jeho výsledok

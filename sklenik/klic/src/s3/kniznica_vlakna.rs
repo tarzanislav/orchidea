@@ -226,6 +226,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if cfg!(test) {
             return;
         }
+        // H462: denný súhrn `S3_POZIADAVKY_DEN` (počty dňa v /run a na karte – prežijú reštart)
+        {
+            use crate::s3_poziadavky_den as pd;
+            let m = &self.m;
+            let citaj = || {
+                let b =
+                    m.otvor_pamat().and_then(|o| citaj_slot_najviac(o.priecinok(), pd::SLOT_KARTY, 1 << 12));
+                b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
+            };
+            let zapis = |t: &str| {
+                let _ = m
+                    .otvor_pamat()
+                    .and_then(|o| zapis_slot_najviac(o.priecinok(), pd::SLOT_KARTY, t.as_bytes(), 1 << 12));
+            };
+            if let Some(r) = pd::krok_spolocny(citaj, zapis) {
+                (self.posli)(SpravaS3::Zaznam(r));
+            }
+        }
         let teraz = Instant::now();
         if self.strazca_na_karte.is_some_and(|t| teraz.saturating_duration_since(t) < st::NA_KARTU_KAZDYCH) {
             return;

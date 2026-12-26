@@ -681,6 +681,14 @@ pub struct NastavenieZariadenia {
     /// nikdy nezapnú. **H334:** chýba = rozhoduje `hyfa_krabicky=` v HYFA.TXT vlastníka (zberač v domácej sieti);
     /// `nie` = miestne veto (má prednosť aj pred diaľkou); `ano` platí vždy.
     pub robot: Option<bool>,
+    /// **H462 – robot „typický deň“ na meranie požiadaviek na server S3** (`robot_meranie=ano`): Hýfa raz denne
+    /// prejde Kinovňu ako bežná domácnosť (rozvrh [`Self::robot_rozvrh`]) a jej požiadavky sa rátajú ako človek
+    /// (pole `robot=` v `S3_POZIADAVKY`). Predvolené (chýba) aj `nie` = vypnutý; pri `rezim=pouzivatel` vždy vypnutý.
+    /// Do šablóny SKLENIK.TXT sa nepíše.
+    pub robot_meranie: Option<bool>,
+    /// **H462** – časy blokov robota (`robot_rozvrh=7:30,10:00,15:00,18:30` – ráno, dopoludnie, popoludnie,
+    /// večer; `-` blok vynechá). Karta overí len tvar, význam určí KLÍČ. Chýba = predvolený rozvrh.
+    pub robot_rozvrh: Option<String>,
     /// **H317** – Hýfa smie odomykať zdroje pri zmerane lepšom chladení (`hyfa_odomykanie=ano`: gigabit, strop
     /// 1908 MHz, 4 jadrá pri filme, rýchlejšie plagáty – vždy o jeden stupeň so štítom). Predvolené (chýba) aj `nie`
     /// = len v tieni (zapisuje, čo by urobila). Do šablóny SKLENIK.TXT sa nepíše (4 KB).
@@ -1101,6 +1109,18 @@ impl NastavenieZariadenia {
                     Some(m) => n.robot = Some(m),
                     None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
                 },
+                // H462: robot „typický deň“ (meranie požiadaviek na server S3) a jeho rozvrh
+                "robot_meranie" => match ano_nie(v) {
+                    Some(m) => n.robot_meranie = Some(m),
+                    None => upozornenia.push(format!("riadok {}: robot_meranie má byť ano alebo nie", i + 1)),
+                },
+                "robot_rozvrh"
+                    if v.len() <= 64 && v.chars().all(|c| c.is_ascii_digit() || ":,-".contains(c)) =>
+                {
+                    n.robot_rozvrh = Some(v.to_string())
+                }
+                "robot_rozvrh" => upozornenia
+                    .push(format!("riadok {}: robot_rozvrh má byť napr. 7:30,10:00,15:00,18:30", i + 1)),
                 // H317: servis Hýfy – odomykanie zdrojov a oprava dátovej časti (predvolene len tieň a správa)
                 "hyfa_odomykanie" | "hyfa_oprava" => match ano_nie(v) {
                     Some(m) if k == "hyfa_odomykanie" => n.hyfa_odomykanie = Some(m),
@@ -1255,6 +1275,8 @@ impl NastavenieZariadenia {
         self.vytah_verejnych = Some(false);
         self.hyfa_odomykanie = Some(false);
         self.hyfa_oprava = Some(false);
+        // H462: robot na meranie nikdy na krabičke používateľa
+        self.robot_meranie = Some(false);
         self.film_bez_zvuku = Some(false);
         self.domov.get_or_insert(true);
         self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
@@ -1498,6 +1520,19 @@ pub fn skusobny_obraz_skrateny(start: u64, oddiel: u64, na_klaster: u64) -> Vec<
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H462: robot na meranie – voľba a rozvrh; pri obraze u používateľa vždy vypnutý.
+    #[test]
+    fn robot_meranie_a_rozvrh() {
+        let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=ano\nrobot_rozvrh=7:30,10:00,-,18:30\n");
+        assert!(u.is_empty(), "{u:?}");
+        assert_eq!(n.robot_meranie, Some(true));
+        assert_eq!(n.robot_rozvrh.as_deref(), Some("7:30,10:00,-,18:30"));
+        let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=mozno\nrobot_rozvrh=rano\n");
+        assert_eq!((n.robot_meranie, n.robot_rozvrh, u.len()), (None, None, 2));
+        let (n, _) = NastavenieZariadenia::z_textu("rezim=pouzivatel\nrobot_meranie=ano\n");
+        assert_eq!(n.robot_meranie, Some(false));
+    }
     use std::io::Cursor;
 
     fn hex(b: &[u8]) -> String {

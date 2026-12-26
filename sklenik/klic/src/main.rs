@@ -246,6 +246,9 @@ mod s3_pamat;
 // H460: strážca požiadaviek na server S3 (strop /items, odstup po 429/503)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_strazca;
+// H462: denný súhrn požiadaviek na server S3 (`S3_POZIADAVKY_DEN`, počty v /run a na karte)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_poziadavky_den;
 // H117: detail S3 hneď po OK – pamäť detailov a súhrnov, detail vopred, plagát z RAM
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_detail;
@@ -374,6 +377,9 @@ mod odozva_klavesov;
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod hyfa;
+// H462: robot „typický deň“ – meranie požiadaviek na server S3 (`robot_meranie=ano`), časť Hýfy
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod robot_meranie;
 // H317 (A, 18. 12. 2026): servis Hýfy – tepelná rezerva a odomykanie zdrojov so štítom (najprv v tieni)
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod hyfa_teplo;
