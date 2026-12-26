@@ -2902,12 +2902,13 @@ impl KniznicaS3 {
         if c == ' ' && (k == 0 || znaky[k - 1] == ' ' || znaky.get(k) == Some(&' ')) {
             return AkciaS3::Nic;
         }
+        let pred = self.stav_mriezky_hladania();
         let bajt = self.hladaj.char_indices().nth(k).map_or(self.hladaj.len(), |(i, _)| i);
         self.hladaj.insert(bajt, c);
         self.kurzor_textu = k + 1;
         self.upravene = true;
         self.nova_ziadost();
-        self.cela()
+        self.po_zmene_textu(pred)
     }
 
     fn zmaz(&mut self) -> AkciaS3 {
@@ -2916,12 +2917,13 @@ impl KniznicaS3 {
         if self.zalozka != Zalozka::Hladat || k == 0 {
             return AkciaS3::Nic;
         }
+        let pred = self.stav_mriezky_hladania();
         let bajt = self.hladaj.char_indices().nth(k - 1).map_or(0, |(i, _)| i);
         self.hladaj.remove(bajt);
         self.kurzor_textu = k - 1;
         self.upravene = true;
         self.nova_ziadost();
-        self.cela()
+        self.po_zmene_textu(pred)
     }
 
     /// **H437:** zmaže `zmaz` znakov pred kurzorom a vloží `vloz` (T9 – nahradenie znaku, prediktívne slovo).
@@ -2940,11 +2942,36 @@ impl KniznicaS3 {
         if novy == self.hladaj {
             return AkciaS3::Nic;
         }
+        let pred = self.stav_mriezky_hladania();
         self.hladaj = novy;
         self.kurzor_textu = od + vloz.len();
         self.upravene = true;
         self.nova_ziadost();
-        self.cela()
+        self.po_zmene_textu(pred)
+    }
+
+    /// **H458:** čo ukazuje mriežka hľadania (počet titulov, chyba, výzva „Napíšte…“, „Načítavam…“).
+    fn stav_mriezky_hladania(&self) -> (usize, bool, bool, bool) {
+        (
+            self.polozky.len(),
+            self.chyba,
+            self.hladaj.trim().is_empty(),
+            self.caka.is_some() || self.pripravena.is_some(),
+        )
+    }
+
+    /// **H458 (vlastník 25. 12. na 02: „v hľadaní, keď klikám na písmenká, niečo strašne zdržiava písanie“):** po
+    /// zmene textu sa prekreslí len pole; mriežka (a posuvník) len keď sa zmenilo, čo ukazuje (výsledky zmizli,
+    /// výzva ↔ „Načítavam…“) – predtým celá obrazovka s klávesnicou pri každom písmene. Hľadanie pošle hostiteľ až
+    /// po pauze v písaní.
+    fn po_zmene_textu(&mut self, pred: (usize, bool, bool, bool)) -> AkciaS3 {
+        self.verzia = crate::domov::nova_verzia();
+        if self.stav_mriezky_hladania() == pred {
+            return AkciaS3::Prekresli(self.roz.pole);
+        }
+        let m = self.oblast_mriezky();
+        self.casti = vec![self.roz.pole, m];
+        AkciaS3::Prekresli(self.roz.pole.spoj(&m))
     }
 
     /// **H437:** číslica ovládača v Hľadať: prediktívne podľa slovníka titulov (voľba), inak viacnásobné stlačenie

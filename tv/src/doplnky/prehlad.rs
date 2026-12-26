@@ -1001,7 +1001,7 @@ impl PrehladDoplnkov {
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         if let Some(z) = &self.hladanie {
-            *k = z.kresli(v, k.mierka);
+            z.kresli_namiesto(k, v, oblast);
             return;
         }
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));

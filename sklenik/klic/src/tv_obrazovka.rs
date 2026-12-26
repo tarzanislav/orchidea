@@ -113,6 +113,9 @@
 use crate::chlad::StavObrazu;
 use crate::kms::Kms;
 use crate::nastavenia_tv as nt;
+#[cfg(test)]
+use crate::odozva_klavesov::SledovanieOdozvy;
+use crate::odozva_klavesov::odozva;
 use crate::ovladac::{self, Tlacidlo};
 use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
@@ -2673,129 +2676,9 @@ fn prenes_do(
     }
 }
 
-/// H27: meranie odozvy ovládača – od prijatia klávesu (riadok od správcu systému) po obraz v buffri. Len časy.
-#[derive(Debug, Default)]
-struct SledovanieOdozvy {
-    /// časy prijatia klávesov, ktoré slučka ešte nevybrala (v poradí kanála)
-    prijate: std::collections::VecDeque<std::time::Instant>,
-    /// kláves, ktorý slučka vybrala a ešte naň neodpovedala obrazom: (prijatý, vybraný)
-    vybrany: Option<(std::time::Instant, std::time::Instant)>,
-    /// H57: klávesov, na ktoré odpovie najbližší obraz (čakajúce smerové klávesy zlúčené do jedného kreslenia)
-    klavesov: u32,
-    /// H57: po vybranom klávese slučka vybrala správu (sieť, vlákno) – obraz čakal na údaje (čas poslednej)
-    udaje: Option<std::time::Instant>,
-    /// obrazov po klávese od štartu
-    obrazov: u64,
-}
-
-/// Riadok merania pri každom `KAZDY_ODOZVY`. obraze po klávese a pri každom pomalšom ako `POMALA_ODOZVA_MS`.
-const KAZDY_ODOZVY: u64 = 10;
-const POMALA_ODOZVA_MS: u128 = 150;
-
-impl SledovanieOdozvy {
-    /// Vlákno vstupu prijalo kláves (pred odoslaním do kanála slučky).
-    fn prijaty(&mut self, t: std::time::Instant) {
-        // ochrana pred rastom, ak by kláves z kanála nikto nevybral
-        if self.prijate.len() >= 64 {
-            self.prijate.pop_front();
-        }
-        self.prijate.push_back(t);
-    }
-
-    /// Slučka obrazovky vybrala kláves z kanála; predošlý kláves bez obrazu (napr. na okraji zoznamu) sa nemeria.
-    fn vybrany(&mut self, t: std::time::Instant) {
-        if let Some(p) = self.prijate.pop_front() {
-            self.vybrany = Some((p, t));
-            self.klavesov = 1;
-            self.udaje = None;
-        }
-    }
-
-    /// H57: slučka zlúčila ďalší čakajúci kláves do kreslenia, ktoré ešte nebolo – meria sa od **najstaršieho**
-    /// klávesu bez obrazu (najdlhšia odozva v rade), počet klávesov ide do riadku.
-    fn zluceny(&mut self, t: std::time::Instant) {
-        let Some(p) = self.prijate.pop_front() else { return };
-        match self.vybrany {
-            Some(_) => self.klavesov += 1,
-            None => {
-                self.vybrany = Some((p, t));
-                self.klavesov = 1;
-                self.udaje = None;
-            }
-        }
-    }
-
-    /// H57: slučka vybrala inú správu ako kláves (sieť, vlákno) – ak ešte čaká kláves na obraz, obraz bude až po
-    /// údajoch (napr. otvorenie domova servera); riadok to povie, aby sa čakanie na sieť nepočítalo ako kreslenie.
-    fn sprava(&mut self, t: std::time::Instant) {
-        if self.vybrany.is_some() {
-            self.udaje = Some(t);
-        }
-    }
-
-    /// H70: čakanie slučky skončilo **časovačom** (minúta, termín, plagáty) – kláves, ktorý ešte nemá obraz a nečaká
-    /// na údaje, obraz nemal (napr. šípka na okraji, Späť na Domove) a meranie sa zahodí. Predtým ho uzavrel až obraz
-    /// časovača: denník 7. 12. 20:35:00 „TV vstup (Domov, v rade): kláves → obraz 4270 ms“ bolo prekreslenie hodín
-    /// o celej minúte po klávese bez obrazu o 4,27 s skôr, nie 4 s kreslenia (aj 20:31:00 650 ms po OK na „Všetky
-    /// aplikácie“; v denníku 6.–7. 12. je 15 z 55 pomalých riadkov bez údajov presne na :00–:01 s).
-    fn casovac(&mut self) {
-        if self.udaje.is_none() {
-            self.vybrany = None;
-            self.klavesov = 0;
-        }
-    }
-
-    /// Obraz je v buffri (prenos od `zaciatok` po `koniec`): prvý obraz po vybranom klávese uzavrie meranie; riadok
-    /// do záznamu pri každom 10. alebo pomalom. H57: za zátvorkou počet zlúčených klávesov a čakanie na údaje
-    /// (začiatok riadku ostáva rovnaký ako v H27 – rozbor denníka ho číta rovnako).
-    fn obraz(
-        &mut self,
-        obrazovka: &str,
-        zaciatok: std::time::Instant,
-        koniec: std::time::Instant,
-    ) -> Option<String> {
-        let (prijaty, vybrany) = self.vybrany.take()?;
-        let (klavesov, udaje) = (std::mem::take(&mut self.klavesov), self.udaje.take());
-        // kláves bez obrazu a neskorší obraz z iného dôvodu (minúta, správa siete) – nemeria sa
-        if koniec.saturating_duration_since(vybrany) > Duration::from_secs(5) {
-            return None;
-        }
-        self.obrazov += 1;
-        let ms = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_millis();
-        let spolu = ms(prijaty, koniec);
-        (spolu > POMALA_ODOZVA_MS || self.obrazov.is_multiple_of(KAZDY_ODOZVY)).then(|| {
-            let mut r = format!(
-                "TV vstup ({obrazovka}): kláves → obraz {spolu} ms (čítanie {} ms, kreslenie {} ms, prenos {} ms)",
-                ms(prijaty, vybrany),
-                ms(vybrany, zaciatok),
-                ms(zaciatok, koniec)
-            );
-            if klavesov > 1 {
-                r += &format!(" · zlúčených klávesov {klavesov}");
-            }
-            if let Some(u) = udaje {
-                r += &format!(" · údaje po {} ms", ms(vybrany, u));
-            }
-            r
-        })
-    }
-}
-
-static ODOZVA: Mutex<SledovanieOdozvy> = Mutex::new(SledovanieOdozvy {
-    prijate: std::collections::VecDeque::new(),
-    vybrany: None,
-    klavesov: 0,
-    udaje: None,
-    obrazov: 0,
-});
-
-fn odozva() -> std::sync::MutexGuard<'static, SledovanieOdozvy> {
-    ODOZVA.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// H96: kláves prijatý vláknom vstupu, ktorý slučka ešte nespracovala (v kanáli alebo odložený pri zlučovaní).
 fn kluc_caka() -> bool {
-    !odozva().prijate.is_empty()
+    odozva().kluc_caka()
 }
 
 /// H27: slučka obrazovky vybrala z kanála správu – pri klávese začína meranie odozvy. H57: iná správa (sieť,

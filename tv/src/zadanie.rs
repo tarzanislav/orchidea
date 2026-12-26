@@ -374,7 +374,11 @@ impl ZadanieTextu {
 
     /// Obdĺžnik klávesu `(rad, poradie)` na obrazovke.
     pub fn klaves(&self, rad: usize, i: usize) -> Option<Obdlznik> {
-        let rady = self.rady();
+        self.klaves_v(&self.rady(), rad, i)
+    }
+
+    /// Obdĺžnik klávesu `(rad, poradie)` v radoch `rady` (H458: rady sa pri kreslení tvoria raz, nie pri každom klávese).
+    fn klaves_v(&self, rady: &[Rad], rad: usize, i: usize) -> Option<Obdlznik> {
         let (od, s) = pisanie::stlpce_klavesu(rady.get(rad)?, i)?;
         let ro = &self.roz;
         let s = s as f32;
@@ -661,14 +665,40 @@ impl ZadanieTextu {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_do(&mut k, v, None);
+        k
+    }
+
+    /// Rozmer plátna obrazovky v bodoch (1920 × 1080) – kreslič pre [`Self::kresli_do`] musí mať tento rozmer.
+    pub const ROZMER: (f32, f32) = (W, H);
+
+    /// **H458:** obrazovka hľadania v obrazovke, ktorá ju ukazuje namiesto seba (Živá TV, filmy IPTV, Doplnky) –
+    /// do kresliča rozmeru [`Self::ROZMER`] kreslí priamo ([`Self::kresli_do`] – len `oblast`), iný rozmer (iná
+    /// šírka plochy) dostane nový kreslič ako doteraz.
+    pub fn kresli_namiesto(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
+        let (pw, ph) = ((W * k.mierka).round() as usize, (H * k.mierka).round() as usize);
+        if (k.p.sirka, k.p.vyska) == (pw, ph) {
+            self.kresli_do(k, v, oblast);
+        } else {
+            *k = self.kresli(v, k.mierka);
+        }
+    }
+
+    /// **H458 (vlastník 25. 12. na 02: „v IPTV to zamŕza už počas cesty k písmenku“):** nakreslí obrazovku do
+    /// kresliča `k` (rozmer [`Self::ROZMER`] v jeho mierke – plátno a pamäť znakov sa znova použijú, predtým sa pri
+    /// každom klávese tvoril nový kreslič s novým písmom). `oblast` = kreslia sa len klávesy, ktoré do nej
+    /// zasahujú (pozadie, panel a pole kreslí kreslič len v orezaní – `Kreslic::nastav_orez`); body vnútri oblasti
+    /// sú bod po bode rovnaké ako z [`Self::kresli`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
+        let dnu = |o: Obdlznik| oblast.is_none_or(|x| x.iter().any(|x| x.prekryva(&o)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let pd = &self.pole_def;
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None, st.okraje);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None, st.okraje);
         let pn = ro.panel;
-        prvky_tv::panel(&mut k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
+        prvky_tv::panel(k, t, pn.x, pn.y, pn.w, pn.h, None, st.text);
         let x = pn.x + ro.p;
         let sirka = ro.pole.w;
         let nadpis = texty::text(j, pd.nadpis);
@@ -684,7 +714,7 @@ impl ZadanieTextu {
             // návod: dva riadky textu, inak menším písmom; keď sa nezmestí ani tak, vynechá sa
             let navod = texty::text(j, navod);
             for rez in [st.text, st.popis] {
-                let riadky = prvky_tv::zalom(&k, navod, sirka, rez);
+                let riadky = prvky_tv::zalom(k, navod, sirka, rez);
                 if riadky.len() <= 2 {
                     let mut y = z;
                     for riadok in riadky {
@@ -709,7 +739,7 @@ impl ZadanieTextu {
                 k.text(texty::text(j, n), tx + r(10.0), z, st.text, t.text_druhy);
             }
         } else {
-            let zobraz = koniec_textu(&k, &self.zobrazeny_text(), vnutri, st.text);
+            let zobraz = koniec_textu(k, &self.zobrazeny_text(), vnutri, st.text);
             let w = k.sirka(&zobraz, st.text);
             k.text(&zobraz, tx, z, st.text, t.text);
             k.obdlznik(tx + w + r(4.0), z - st.text.velkost * 1.1, 3.0, st.text.velkost * 1.3, 0.0, t.akcent);
@@ -722,16 +752,21 @@ impl ZadanieTextu {
             }
         }
         if self.chyba.is_none() && self.ukaz_t9 {
-            self.kresli_pas_t9(&mut k, v, x, sirka);
+            self.kresli_pas_t9(k, v, x, sirka);
         }
         // klávesnica (H437: spoločná kresba klávesu – ikony ⌫ ⇧ 🌐, medzerník so skratkou rozloženia)
         let rady = self.rady();
         let skratka = crate::klavesnica::rozlozenie(Jazyk::default()).skratka();
         let potvrd = texty::text(j, pd.potvrdit);
-        let zamerane = self.zameranie();
+        let zamerane = (self.zameranie.rad, self.zameranie.poradie(&rady));
         for (ri, rad) in rady.iter().enumerate() {
             for (i, (kl, _)) in rad.iter().enumerate() {
-                let Some(o) = self.klaves(ri, i) else { continue };
+                let Some(o) = self.klaves_v(&rady, ri, i) else { continue };
+                // H458: kláves mimo oblasti sa nekreslí (zameraný kreslí najviac 16 bodov za svoj obdĺžnik –
+                // ako oblasť jeho prekreslenia `oblast_klavesu`)
+                if !dnu(Obdlznik::novy(o.x - 16.0, o.y - 16.0, o.w + 32.0, o.h + 32.0)) {
+                    continue;
+                }
                 let vk = pisanie::VzhladKlavesu {
                     zamerany: zamerane == (ri, i),
                     potvrd: Some(potvrd),
@@ -739,13 +774,12 @@ impl ZadanieTextu {
                     shift: self.shift,
                     ovladaci: pisanie::ovladaci(&rady, ri, *kl),
                 };
-                pisanie::kresli_klaves(&mut k, t, st, o, *kl, vk);
+                pisanie::kresli_klaves(k, t, st, o, *kl, vk);
             }
         }
         if let Some(z) = ro.spat {
             k.text_v_strede(texty::text(j, pd.spat), x, sirka, z, st.popis, t.text_druhy);
         }
-        k
     }
 }
 
