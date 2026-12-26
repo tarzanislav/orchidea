@@ -149,6 +149,7 @@ fn udalosti(t: &VolbaTitulkovHls, n: usize) -> Vec<Titulok> {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI bez vlákien – titulky sa na pozadí nesťahujú")]
 fn h450_ponuka_vyber_a_casovanie() {
     let s = film(&[]);
     let t = VolbaTitulkovHls::s_odkladom(Duration::from_millis(50));
@@ -336,6 +337,7 @@ impl Stahovac for Spojenia {
 /// titulky a na segment filmu nesmú bežať naraz (účet IPTV často dovolí jedno spojenie). Predtým medzi dočítaním
 /// a obalením tela nebol spoločný zámok – dve spojenia naraz. Film sa pritom prečíta celý a titulky prídu všetky.
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI bez vlákien – titulky sa na pozadí nesťahujú")]
 fn h456_titulky_a_film_nikdy_dve_spojenia_naraz() {
     for _ in 0..2 {
         let s = film(&[]);
@@ -368,6 +370,7 @@ fn h456_titulky_a_film_nikdy_dve_spojenia_naraz() {
 /// **H456:** bez zásoby vo fronte filmu ([`lyra_prud::titulky_hls::SmieSietovat`]) vlákno titulkov nič nesťahuje
 /// (vlákno filmu nečaká na spojenie); keď zásoba príde, titulky sa stiahnu.
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI bez vlákien – titulky sa na pozadí nesťahujú")]
 fn h456_titulky_len_so_zasobou_fronty() {
     let s = film(&[]);
     let t = VolbaTitulkovHls::s_odkladom(Duration::ZERO);
