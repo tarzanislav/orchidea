@@ -230,7 +230,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **Posudok D2:** hľadanie (Hľadať) z uloženej knižnice – 0 požiadaviek; bez knižnice na server až od 3 znakov
     /// (kratší text = prázdny výsledok). `true` = vybavené (relácia dostala stranu).
     pub(super) fn hladanie_z_kniznice(&mut self, f: &lyra_s3::FilterPoloziek) -> bool {
-        let Some(q) = f.hladaj.as_deref().filter(|_| self.kniznica_zapnuta) else { return false };
+        if !self.kniznica_zapnuta {
+            return false;
+        }
+        // H460 (minimum): mriežka Filmy či Seriály z pamäte, keď zoradenie a filtre pamäť vie
+        if f.hladaj.is_none()
+            && let Some(strana) = self.kniznica.mriezka(f)
+        {
+            let u = orchidea_tv::s3::UdalostKniznice::Strana(Box::new(f.clone()), Box::new(strana));
+            (self.posli)(SpravaS3::Kniznica(u));
+            return true;
+        }
+        let Some(q) = f.hladaj.as_deref() else { return false };
         let len_nazov = f.zaner.is_none() && f.osoba.is_none() && f.rok.is_none() && f.rozlisenie.is_none();
         let strana = if self.kniznica.pripravena() && len_nazov {
             self.kniznica.hladaj(q, f.druh.as_deref(), f.kurzor.as_deref(), f.limit.unwrap_or(60) as usize)

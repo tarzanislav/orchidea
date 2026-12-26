@@ -223,6 +223,74 @@ impl Kniznica {
         lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: dalsi }
     }
 
+    /// **H460 (minimum):** strana mriežky Filmy či Seriály z pamäte, keď ju pamäť vie – druh, zoradenie (názov, rok,
+    /// pridané, hodnotenie; bez roku či hodnotenia na konci ako na serveri), krajina a jazyk originálu (filtruje aj tak
+    /// krabička); iný filter (žáner, osoba, rok, rozlíšenie, zvuk …) → `None` (server).
+    pub fn mriezka(&self, f: &lyra_s3::FilterPoloziek) -> Option<lyra_s3::StranaPoloziek> {
+        let druh = f.druh.as_deref().filter(|d| matches!(*d, "movie" | "series"))?;
+        let zakladny = lyra_s3::FilterPoloziek {
+            druh: None,
+            triedenie: None,
+            poradie: None,
+            limit: None,
+            kurzor: None,
+            krajina: None,
+            jazyk_originalu: None,
+            ..f.clone()
+        };
+        if !self.pripravena() || zakladny != lyra_s3::FilterPoloziek::default() {
+            return None;
+        }
+        let mut v: Vec<&lyra_s3::SuhrnPolozky> = self
+            .polozky
+            .iter()
+            .filter(|p| p.druh.text() == druh)
+            .filter(|p| f.krajina.as_deref().is_none_or(|k| lyra_s3::ziadosti::ma_krajinu(p, k)))
+            .filter(|p| {
+                f.jazyk_originalu.as_deref().is_none_or(|j| lyra_s3::ziadosti::ma_jazyk_originalu(p, j))
+            })
+            .collect();
+        let zostupne = |predvolene: bool| match f.poradie.as_deref() {
+            Some("asc") => false,
+            Some("desc") => true,
+            _ => predvolene,
+        };
+        let cislo = |x: Option<f64>, z: bool| x.map(|x| if z { -x } else { x });
+        match f.triedenie.as_deref() {
+            None | Some("title") => {
+                v.sort_by_cached_key(|p| crate::s3::kluc_nazvu(&p.nazov));
+                if zostupne(false) {
+                    v.reverse();
+                }
+            }
+            Some("added") => {
+                if !zostupne(true) {
+                    v.reverse();
+                }
+            }
+            Some("year") => {
+                let z = zostupne(true);
+                v.sort_by(|a, b| {
+                    let (x, y) = (cislo(a.rok.map(f64::from), z), cislo(b.rok.map(f64::from), z));
+                    x.is_none().cmp(&y.is_none()).then(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                });
+            }
+            Some("rating") => {
+                let z = zostupne(true);
+                v.sort_by(|a, b| {
+                    let (x, y) = (cislo(a.hodnotenie, z), cislo(b.hodnotenie, z));
+                    x.is_none().cmp(&y.is_none()).then(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                });
+            }
+            Some(_) => return None,
+        }
+        let od: usize = f.kurzor.as_deref().and_then(|k| k.parse().ok()).unwrap_or(0);
+        let limit = f.limit.unwrap_or(50).max(1) as usize;
+        let polozky: Vec<_> = v.into_iter().skip(od).take(limit).cloned().collect();
+        let dalsi = (polozky.len() == limit).then(|| (od + limit).to_string());
+        Some(lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: dalsi })
+    }
+
     /// Iný server, iný účet alebo odhlásenie – pamäť preč; kľúč sa nastaví pri ďalšom načítaní (posudok D5), verzia
     /// rastie ďalej (index sa postaví nanovo).
     pub fn zabudni(&mut self) {
@@ -676,6 +744,46 @@ mod skusky {
         let mut k4 = Kniznica::default();
         k4.nacitaj(Some(k3.na_text().as_bytes()), None);
         assert_eq!(k4.polozky()[0].popis.as_ref().map(|x| x.chars().count()), Some(POPIS_NA_KARTE));
+    }
+
+    #[test]
+    fn mriezka_z_pamate() {
+        let s = Server::novy(300);
+        let mut k = Kniznica::default();
+        let mut t = Instant::now();
+        dobehni(&mut k, &s, &mut t, DEN0, false);
+        let n = s.n();
+        let f = |tr: Option<&str>, po: Option<&str>| lyra_s3::FilterPoloziek {
+            druh: Some("movie".into()),
+            triedenie: tr.map(String::from),
+            poradie: po.map(String::from),
+            limit: Some(60),
+            ..Default::default()
+        };
+        let a = k.mriezka(&f(None, None)).unwrap();
+        assert_eq!(a.polozky.len(), 60);
+        assert!(a.polozky.iter().all(|p| p.druh == lyra_s3::DruhPolozky::Film));
+        let kl: Vec<String> = a.polozky.iter().map(|p| crate::s3::kluc_nazvu(&p.nazov)).collect();
+        assert!(kl.windows(2).all(|w| w[0] <= w[1]), "podľa názvu");
+        let b = k.mriezka(&f(Some("added"), None)).unwrap();
+        assert_eq!(b.polozky[0].id, "t299", "najnovší prvý");
+        let mut vsetky = 0;
+        let mut kurzor = None;
+        loop {
+            let st = k
+                .mriezka(&lyra_s3::FilterPoloziek { kurzor: kurzor.clone(), ..f(Some("year"), Some("asc")) })
+                .unwrap();
+            vsetky += st.polozky.len();
+            match st.dalsi_kurzor {
+                Some(c) => kurzor = Some(c),
+                None => break,
+            }
+        }
+        assert_eq!(vsetky, k.druhu(false).count());
+        assert!(
+            k.mriezka(&lyra_s3::FilterPoloziek { zaner: Some("Drama".into()), ..f(None, None) }).is_none()
+        );
+        assert_eq!(s.n(), n, "mriežka bez servera");
     }
 
     #[test]

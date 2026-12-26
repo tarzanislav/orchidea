@@ -148,12 +148,12 @@ pub const ODSTUP_PRVEHO: Duration = Duration::from_secs(3);
 /// Najviac strán prvého načítania za deň (knižnica ~20 000 titulov = 100 strán po 200).
 pub const PRVE_ZA_DEN: usize = 150;
 /// Robot Hýfa: najviac toľko požiadaviek na `/items` za deň (Knižnicu ani Hľadať neprechádza – domov, detail, film).
-pub const ROBOT_ZA_DEN: usize = 100;
+pub const ROBOT_ZA_DEN: usize = 30;
 /// Robot Hýfa: najkratší odstup dvoch požiadaviek na `/items`.
 pub const ODSTUP_ROBOTA: Duration = Duration::from_secs(5);
-/// **Posudok D1:** požiadavky bez človeka (pozadie, prvé načítanie, robot) spolu najviac toľko za deň – zvyšok
-/// dennej poistky [`ITEMS_ZA_DEN`] ostáva človeku.
-pub const AUTO_ZA_DEN: usize = 200;
+/// **Posudok D1, H460 minimum:** požiadavky bez človeka (pozadie a robot; prvé načítanie má vlastný strop
+/// [`PRVE_ZA_DEN`]) spolu najviac toľko za deň – zvyšok dennej poistky [`ITEMS_ZA_DEN`] ostáva človeku.
+pub const AUTO_ZA_DEN: usize = 50;
 /// Posledná poistka: všetky požiadavky na `/items` spolu za deň.
 pub const ITEMS_ZA_DEN: usize = 300;
 /// Akcia človeka smie na voľné miesto počkať najviac toľko (dlhšie → „odložené“).
@@ -224,6 +224,13 @@ impl Strazca {
     /// znova najskôr o `d`. Požiadavky mimo `/items` idú vždy (len sa rátajú).
     pub fn povol(&mut self, d: Druh, u: Ucel, teraz: Instant) -> Result<Duration, Duration> {
         if !d.items() {
+            // H460 D7: odstup po 429/503 platí pre všetky požiadavky na server (film, ktorý už hrá, sa nepreruší)
+            if d != Druh::Prehravanie
+                && let Some(o) = self.odstup_do.filter(|&o| o > teraz)
+            {
+                self.odlozene += 1;
+                return Err(o - teraz);
+            }
             self.pocty[d.index()] += 1;
             return Ok(Duration::ZERO);
         }
@@ -248,7 +255,7 @@ impl Strazca {
         {
             cakaj = cakaj.max((x + p.okno).saturating_duration_since(teraz));
         }
-        if u != Ucel::Clovek
+        if matches!(u, Ucel::Pozadie | Ucel::Robot)
             && self.auto.len() >= AUTO_ZA_DEN
             && let Some(&x) = self.auto.get(self.auto.len() - AUTO_ZA_DEN)
         {
@@ -269,7 +276,7 @@ impl Strazca {
         }
         okno.push_back(teraz + cakaj);
         self.den.push_back(teraz + cakaj);
-        if u != Ucel::Clovek {
+        if matches!(u, Ucel::Pozadie | Ucel::Robot) {
             self.auto.push_back(teraz + cakaj);
         }
         self.pocty[d.index()] += 1;
@@ -484,6 +491,26 @@ fn robot_aktivny() -> bool {
     a
 }
 
+/// **H460 D7:** služba plagátov (vlastná sieť) pred požiadavkou na obrázok servera S3 (`/api/v1/images/`): počas
+/// odstupu po 429/503 nič (`Err`), inak sa zaráta. Iné adresy (TMDB …) sa netýka.
+pub fn cudzia_pred(cesta: &str) -> Result<(), Duration> {
+    if !cesta.starts_with("/api/v1/images/") {
+        return Ok(());
+    }
+    spolocny()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .povol(Druh::Plagat, ucel(), Instant::now())
+        .map(|_| ())
+}
+
+/// **H460 D7:** odpoveď servera S3 službe plagátov – 429/503 nastaví odstup pre všetky požiadavky.
+pub fn cudzia_po(cesta: &str, stav: u16, retry_after: Option<Duration>) {
+    if cesta.starts_with("/api/v1/images/") {
+        spolocny().lock().unwrap_or_else(|e| e.into_inner()).odpoved(stav, retry_after, Instant::now());
+    }
+}
+
 /// Prenos S3 so strážcom (najbližšie k sieti).
 pub struct PrenosSoStrazcom<P> {
     pub vnutri: P,
@@ -514,7 +541,14 @@ impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSoStrazcom<P> {
             Ucel::Clovek if d.items() && robot_aktivny() => Ucel::Robot,
             u => u,
         };
-        let povolene = self.strazca.lock().unwrap_or_else(|e| e.into_inner()).povol(d, u, Instant::now());
+        // obnova a párovanie tokenov (`/auth/…`) nikdy neodložiť – klient by odmietnutie bral ako stratenú odpoveď
+        // a zabudol tokeny (odstup po 429 rieši sám)
+        let povolene = if url.cesta.contains("/auth/") {
+            self.strazca.lock().unwrap_or_else(|e| e.into_inner()).pocty[Druh::Ine.index()] += 1;
+            Ok(Duration::ZERO)
+        } else {
+            self.strazca.lock().unwrap_or_else(|e| e.into_inner()).povol(d, u, Instant::now())
+        };
         match povolene {
             Err(za) => return Err(lyra_s3::Chyba::Odlozene(za)),
             Ok(c) if !c.is_zero() => (self.spi)(c),
@@ -529,9 +563,8 @@ impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSoStrazcom<P> {
             let _ = std::fs::write(SUBOR_RUN, t);
         }
         let r = self.vnutri.posli(metoda, url, polia, telo);
-        if d.items()
-            && let Ok(o) = &r
-        {
+        // H460 D7: 429/503 na čokoľvek → odstup pre všetko
+        if let Ok(o) = &r {
             let ra = o.hlavicka.pole("retry-after").and_then(lyra_s3::typy::rozober_retry_after);
             self.strazca.lock().unwrap_or_else(|e| e.into_inner()).odpoved(
                 o.stav(),
@@ -633,7 +666,7 @@ mod skusky {
         // celý deň pozadie, prvé načítanie a robot – spolu najviac AUTO_ZA_DEN
         let mut auto = 0;
         for i in 0..(24 * 3600u64) {
-            let u = [Ucel::Pozadie, Ucel::Prve, Ucel::Robot][(i % 3) as usize];
+            let u = [Ucel::Pozadie, Ucel::Robot][(i % 2) as usize];
             auto += usize::from(s.povol(Druh::Zoznam, u, t0 + Duration::from_secs(i)).is_ok());
         }
         assert!(auto <= AUTO_ZA_DEN, "{auto}");
@@ -677,7 +710,9 @@ mod skusky {
         assert_eq!(*d.last().unwrap(), NAJDLHSI_ODSTUP.as_secs());
         // počas odstupu nejde nič na /items – ani akcia človeka; iné požiadavky áno
         assert!(s.povol(Druh::Detail, Ucel::Clovek, t0 + Duration::from_secs(10)).is_err());
-        assert!(s.povol(Druh::Prehravanie, Ucel::Clovek, t0 + Duration::from_secs(10)).is_ok());
+        assert!(s.povol(Druh::Ine, Ucel::Clovek, t0 + Duration::from_secs(10)).is_err(), "D7: aj /home");
+        assert!(s.povol(Druh::Plagat, Ucel::Clovek, t0 + Duration::from_secs(10)).is_err(), "D7: aj plagát");
+        assert!(s.povol(Druh::Prehravanie, Ucel::Clovek, t0 + Duration::from_secs(10)).is_ok(), "film nie");
         // Retry-After dlhší ako zdvojovanie platí; úspech zdvojovanie nuluje
         let mut s = Strazca::default();
         assert_eq!(s.odpoved(503, Some(Duration::from_secs(900)), t0), Some(Duration::from_secs(900)));
@@ -746,6 +781,18 @@ mod skusky {
         }
         assert_eq!(*n.lock().unwrap(), 1, "na pozadí naraz len jedna strana (odstup 5 s)");
         assert_eq!(odlozene, 999);
+        // po 429 sa nič nepošle – okrem obnovy tokenov
+        p.strazca.lock().unwrap().odpoved(429, None, Instant::now());
+        assert!(matches!(
+            p.posli(Metoda::Get, &url("/api/v1/home"), &[], None),
+            Err(lyra_s3::Chyba::Odlozene(_))
+        ));
+        assert!(
+            p.posli(Metoda::Post, &url("/api/v1/auth/refresh"), &[], None).is_ok(),
+            "tokeny nikdy neodložiť"
+        );
+        *p.strazca.lock().unwrap() = Strazca::default();
+        *n.lock().unwrap() = 1;
         // plagáty a prehrávanie strop nemajú
         for _ in 0..10 {
             p.posli(Metoda::Get, &url("/api/v1/images/x?w=342"), &[], None).unwrap();
