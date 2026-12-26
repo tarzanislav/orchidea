@@ -87,7 +87,11 @@ fn tahy_textu(p: &Pismo, t: &str, x: f64, y: f64, s: f64, tucne: bool, kurziva: 
     let (v, h) = rozmer(s, tucne);
     let mut o = String::new();
     let mut pero = x + h / 2.0;
-    for znak in pre_stonku(p, t).chars() {
+    // rovnaký text ako pri meraní (`sirka_textu` → `Pismo::sirka`): zložená diakritika, bez neviditeľných znakov
+    let t = pre_stonku(p, t);
+    let t = p.do_pisma(&t);
+    let mut znaky = t.chars().peekable();
+    while let Some(znak) = znaky.next() {
         if !znak.is_whitespace() {
             let bod = |gx: f32, gy: f32| {
                 let (gx, gy) = (f64::from(gx) * v, f64::from(gy) * v);
@@ -145,7 +149,8 @@ fn tahy_textu(p: &Pismo, t: &str, x: f64, y: f64, s: f64, tucne: bool, kurziva: 
             }
             o.push('\n');
         }
-        pero += f64::from(p.posun(znak, v as f32, h as f32));
+        // H461: aj úprava medzery podľa tvaru dvojice (`Pismo::dvojica`) – ako pri meraní v `sirka_textu`
+        pero += f64::from(p.posun_v_texte(znak, znaky.peek().copied(), v as f32, h as f32));
     }
     o
 }
@@ -665,6 +670,27 @@ pub(crate) mod skusky {
         assert_eq!(kontrola_pdf(&p).unwrap(), 1);
     }
 
+    /// H461: posun pera pri kreslení textu do PDF sedí so `sirka_textu` aj s medzerami podľa tvaru dvojíc – pravý
+    /// ťah posledného písmena (H, len úsečky) leží pol hrúbky pred koncom nameranej šírky.
+    #[test]
+    fn text_stonka_sirka_sedi_s_kreslenim() {
+        let p = Pismo::stonka();
+        for (t, tucne) in [("TAVA LT H", false), ("Tvoj VLAK H", true), ("C\u{30c}ATA\u{ad}VA H", false)] {
+            let (s, x) = (12.0, 50.0);
+            let o = tahy_textu(&p, t, x, 100.0, s, tucne, false);
+            let cisla: Vec<&str> = o.split_whitespace().collect();
+            let mut najviac = f64::MIN;
+            for (i, op) in cisla.iter().enumerate() {
+                if (*op == "m" || *op == "l") && i >= 2 {
+                    najviac = najviac.max(cisla[i - 2].parse::<f64>().unwrap());
+                }
+            }
+            let (_, h) = rozmer(s, tucne);
+            let ocakavane = x + sirka_textu(&p, t, s, tucne) - h / 2.0;
+            assert!((najviac - ocakavane).abs() < 0.02, "{t}: koniec kresby {najviac}, čakám {ocakavane}");
+        }
+    }
+
     #[test]
     fn text_stonka_ako_cesty() {
         let p = Pismo::stonka();
@@ -685,10 +711,10 @@ pub(crate) mod skusky {
         let sikmo = tahy_textu(&p, "l", 0.0, 0.0, 10.0, false, true);
         assert_ne!(rovne, sikmo);
         assert_eq!(text_ops(&p, "  ", 0.0, 0.0, 10.0, TEXT, false, false), "");
-        // náhradné znaky: šípka, ±, dvojitá čiarka (″); „&“ má STONKA od 4. 12. 2026 a úvodzovky „ “ od 13. 12. 2026
-        // (C – celá latinka) – ostanú, náhrada len bez znaku v písme
-        assert_eq!(pre_stonku(&p, "„a“ → b & c ± 1 ″"), "„a“ -> b & c +- 1 \"");
-        assert!(p.ma('&') && p.ma('„') && !p.ma('″'));
+        // náhradné znaky: dvojitá šípka, dvojitá čiarka (″); „&“ má STONKA od 4. 12. 2026, úvodzovky „ “ od 13. 12. 2026
+        // (C – celá latinka), šípka → a ± od H461 (návrh Večernice) – ostanú, náhrada len bez znaku v písme
+        assert_eq!(pre_stonku(&p, "„a“ → b ⇒ c & d ± 1 ″"), "„a“ → b -> c & d ± 1 \"");
+        assert!(p.ma('&') && p.ma('„') && p.ma('→') && p.ma('±') && !p.ma('″') && !p.ma('⇒'));
         assert_eq!(sirka_textu(&p, "″x″", 10.0, false), sirka_textu(&p, "\"x\"", 10.0, false));
         assert_eq!(
             (c(1.0), c(0.126), c(-0.001), c(595.276)),
