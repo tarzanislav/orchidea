@@ -1169,7 +1169,7 @@ pub fn farby_karty_pocasia(t: &Tema) -> FarbyKartyPocasia {
 
 /// **H383:** podklad karty Počasie (kreslí sa raz v podklade Mozaiky – mení sa len s témou): tieň, prechod hlbokej
 /// modrej, jemná žiara vľavo hore a perlový lem; žiadny „okienkový“ rám.
-fn karta_pocasia(k: &mut Kreslic, t: &Tema, p: Obdlznik, rez: Rez) {
+pub(crate) fn karta_pocasia(k: &mut Kreslic, t: &Tema, p: Obdlznik, rez: Rez) {
     let f = farby_karty_pocasia(t);
     let Some((f1, f2)) = f.podklad else {
         prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, None, rez);

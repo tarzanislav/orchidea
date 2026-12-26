@@ -10,6 +10,7 @@
 use super::plagat::{Plagat, na_cele_body, na_rozmer, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
+use crate::napoveda::{self, Tlacidlo};
 use crate::navigacia::Obdlznik;
 use crate::s3::kniznica::{pravy, texty_karty};
 use crate::texty::{self, Jazyk};
@@ -1186,6 +1187,12 @@ impl DomovS3 {
     }
 
     /// Nakreslí obrazovku v mierke `mierka`.
+    /// **Fronta C bod 1:** riadok nápovedy domova Kinovne – skrytá skratka ☰ obľúbené na karte (KLÍČ H190 D2)
+    /// a Späť (predošlá obrazovka, inak zavrie Kinovňu – KLÍČ R440). Stály (nadpis je len pri obrazovke bez posunu).
+    pub fn riadok_napovedy(&self) -> Vec<(Tlacidlo, &'static str)> {
+        vec![(Tlacidlo::Ponuka, "napoveda.oblubene"), (Tlacidlo::Spat, "napoveda.spat")]
+    }
+
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
         self.kresli_s(v, mierka, None)
     }
@@ -1224,7 +1231,21 @@ impl DomovS3 {
         if self.posun_y == 0.0
             && dnu(Obdlznik::novy(0.0, 0.0, self.stupnica.sirka_plochy, yh + st.nadpis.velkost * 1.6))
         {
-            k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
+            let nadpis = texty::text(j, "s3.domov.nadpis");
+            k.text(nadpis, self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
+            // fronta C bod 1: riadok nápovedy vpravo v riadku nadpisu (stály – pri pohybe po kartách sa nemení)
+            let x0 = self.lavy + k.sirka(nadpis, st.nadpis) + st.rozmer(48.0);
+            let polozky = self.riadok_napovedy();
+            napoveda::kresli_pri_nadpise(
+                k,
+                v,
+                st,
+                x0,
+                pravy(st),
+                yh + st.nadpis.velkost,
+                st.nadpis,
+                &polozky,
+            );
         }
         // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
         let zameranie = if self.aktivny { self.zameranie } else { None };

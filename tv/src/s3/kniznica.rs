@@ -36,6 +36,7 @@ use super::nahodny::{
 use super::plagat::{Plagat, karta_na_body, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
+use crate::napoveda::{self, Tlacidlo};
 use crate::navigacia::Obdlznik;
 use crate::pisanie::Klavesa;
 use crate::texty;
@@ -1058,6 +1059,35 @@ impl KniznicaS3 {
     /// do hlavného menu na položku, z ktorej som sa dostal do obrazovky, jedným kliknutím“): Späť v tomto stave patrí
     /// hostiteľovi – zameranie do ľavého menu na časť tejto knižnice. Nie pri otvorenom paneli, okne mazania
     /// a v Hľadať, kým je zameraná klávesnica alebo výsledky (tam Späť vedie najprv na pole hľadania).
+    /// **Fronta C bod 1:** riadok nápovedy v hlavičke (Filmy, Seriály, tituly zoznamu a Obľúbené) podľa zóny
+    /// zamerania: na karte skryté skratky (☰ obľúbené – KLÍČ H172, číslice skok na písmeno), na Filtroch OK. Pri
+    /// paneli, Hľadaní a Náhodnom výbere (plná hlavička) riadok nie je.
+    pub fn riadok_napovedy(&self) -> Vec<(Tlacidlo, &'static str)> {
+        if self.panel.is_some()
+            || self.okno_mazania.is_some()
+            || self.rezim_nahodny
+            || (self.zalozka == Zalozka::Hladat && self.zoznam.is_none())
+        {
+            return Vec::new();
+        }
+        // tituly vlastného zoznamu (Moje zoznamy) idú Späť na zoznamy, ostatné do ľavého menu (KLÍČ, 13. 12.)
+        let spat = if self.zoznam.is_some() && !self.prvky_hlavicky().contains(&PrvokHlavicky::VymazatVsetko)
+        {
+            "napoveda.spat"
+        } else {
+            "napoveda.menu"
+        };
+        match self.zona {
+            ZonaKniznice::Mriezka(_) => vec![
+                (Tlacidlo::Ponuka, "napoveda.oblubene"),
+                (Tlacidlo::Cislice, "napoveda.pismeno"),
+                (Tlacidlo::Spat, spat),
+            ],
+            ZonaKniznice::Hlavicka(_) => vec![(Tlacidlo::Ok, "napoveda.otvorit"), (Tlacidlo::Spat, spat)],
+            ZonaKniznice::Klavesnica(..) => Vec::new(),
+        }
+    }
+
     pub fn spat_do_menu(&self) -> bool {
         if self.panel.is_some() || self.okno_mazania.is_some() {
             return false;
@@ -3806,7 +3836,11 @@ impl KniznicaS3 {
             }
             // tituly zoznamu: meno zoznamu ako nadpis (H116: názov zameranej karty je pod plagátom – celá šírka)
             let meno = skrat(k, meno, koniec - self.lavy, st.nadpis);
-            k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            let zn = zakladna_v_strede(y, h, st.nadpis);
+            k.text(&meno, self.lavy, zn, st.nadpis, t.text);
+            // fronta C bod 1: riadok nápovedy medzi menom zoznamu a tlačidlom Vymazať všetko (čo sa zmestí)
+            let x0 = self.lavy + k.sirka(&meno, st.nadpis) + r(48.0);
+            napoveda::kresli_pri_nadpise(k, v, st, x0, koniec, zn, st.nadpis, &self.riadok_napovedy());
             return;
         }
         if self.rezim_nahodny {
@@ -3877,6 +3911,19 @@ impl KniznicaS3 {
             if txt.chars().any(|c| c != '…') && k.sirka(&txt, st.text) <= x1 - x_nazov {
                 k.text(&txt, x_nazov, zakladna_v_strede(y, h, st.text), st.text, t.text);
             }
+        } else {
+            // fronta C bod 1: riadok nápovedy medzi nadpisom a Filtrami (na mieste hlásenia; čo sa zmestí)
+            let zn = zakladna_v_strede(y, h, st.nadpis);
+            napoveda::kresli_pri_nadpise(
+                k,
+                v,
+                st,
+                x_nazov + r(16.0),
+                x1,
+                zn,
+                st.nadpis,
+                &self.riadok_napovedy(),
+            );
         }
     }
 

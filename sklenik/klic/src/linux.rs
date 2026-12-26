@@ -6724,6 +6724,8 @@ pub fn spusti() {
                     if let Some(odkial) = tv_domov.vezmi_vypnut_krabicku() {
                         v.extend(vypnutie.ziadost_domova(odkial, moze, teraz));
                     }
+                    let c = (tv_domov.vezmi_casovac(), tv_domov.prehrava(), klon.brana.od_cloveka(teraz));
+                    v.extend(vypnutie.casovac_krok(c, teraz)); // fronta C bod 7: časovač vypnutia
                     v.extend(vypnutie.odpovede(&odpovede_domova, klon.brana.od_cloveka(teraz), teraz));
                     v.extend(vypnutie.krok(crate::vypnutie::faza(), teraz));
                     // H405: po pohotovosti alebo „len obraz“ čierna skrinka hneď (po spracovaní – riadky POHOTOVOST
