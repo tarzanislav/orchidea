@@ -1,0 +1,21 @@
+[package]
+name = "lyra-stiahnutie"
+description = "Sťahovač IPTV pre LÝRU (H465) – jadro pre krabičku aj Windows: vlastný zapisovač Matroska (MKV, RFC 8794 a RFC 9559) a prebalenie MPEG-TS → MKV so všetkými zvukovými stopami a titulkami DVB; vlastný kód podľa noriem, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako lyra-iptv a orchidea-media, z ktorej berie demultiplexer MPEG-TS – nad ňou správca
+# systému KLÍČ (krabička) a program pre Windows; bez siete, bez súborov systému a bez kódu len pre Linux
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-media.workspace = true
+
+[lints]
+workspace = true
