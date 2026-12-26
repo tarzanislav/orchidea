@@ -7562,6 +7562,36 @@ fn cakanie_setrica(album: Option<&AlbumDomova>, nocna: bool) -> Option<Duration>
     }
 }
 
+/// **H466 (vlastník 26. 12.: „do šetiča, kde sa striedajú plagáty filmov, dať aktívny prvok – zájde na ten
+/// film/seriál“):** OK na šetriči Filmy – id ukázaného titulu (iný kláves šetrič len zavrie, H70); len nad samotným
+/// Domovom (`len_domov` – pod šetričom nie je Kinovňa ani okno Počasia).
+fn titul_setrica(
+    album: Option<&AlbumDomova>,
+    prijate: &Result<Vstup, impl Sized>,
+    len_domov: bool,
+) -> Option<String> {
+    let ok = matches!(prijate, Ok(Vstup::Tlacidlo(Tlacidlo::Ok)));
+    album.filter(|_| ok && len_domov).and_then(|a| a.setric.id_titulu().map(str::to_owned))
+}
+
+/// **H466:** detail titulu zo šetriča Filmy po prebudení – ako plagát Kinovne na Domove (H394: Späť z detailu →
+/// Domov). Id titulu nikdy do denníka (súkromie).
+#[allow(clippy::too_many_arguments)]
+fn otvor_titul_setrica(
+    titul: Option<String>,
+    odosli: &mpsc::Sender<Vstup>,
+    s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
+    s3: &mut Option<crate::s3::RelaciaS3>,
+    o: &mut Obrazovka,
+    d: &mut Domov,
+    v: &Vzhlad,
+    st: StupnicaTv,
+) {
+    let Some(id) = titul else { return };
+    println!("TV šetrič: OK na obrázku filmu – detail titulu v Kinovni (H466)");
+    otvor_s3(false, Some((id, None)), odosli, s3_vlakno, s3, o, d, v, st);
+}
+
 /// **H89, H94:** bežiaci šetrič (album alebo Nočná orchidea) končí – kláves (nevykoná sa, H70), `OBRAZ zapnuty` alebo
 /// vypnutý obraz; riadok do denníka. V buffri potom nie je Domov (nakreslí sa celý).
 fn skonci_setric(
@@ -8131,8 +8161,8 @@ fn beh(
             KrokObrazu::Spracuj => {}
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
-                let po = std::mem::take(&mut po_vypnuti);
                 let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(..)));
+                let titul_setrica = titul_setrica(album.as_ref(), &prijate, s3.is_none() && okno.is_none()); // H466
                 // H89, H94: šetrič (album, Nočná orchidea) končí – kláves sa nevykoná (H70), Domov sa nakreslí celý
                 skonci_setric(
                     &mut album,
@@ -8157,9 +8187,10 @@ fn beh(
                     &mut s3,
                     s3_vlakno.as_ref(),
                     &pocasie,
-                    po,
+                    std::mem::take(&mut po_vypnuti),
                     klaves,
                 );
+                otvor_titul_setrica(titul_setrica, odosli, &mut s3_vlakno, &mut s3, &mut o, &mut d, &v, st);
                 continue;
             }
             k @ (KrokObrazu::Zhasni(_) | KrokObrazu::Setric) => {

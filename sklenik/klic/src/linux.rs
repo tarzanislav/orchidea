@@ -6717,13 +6717,8 @@ pub fn spusti() {
                     let moze = tv && domov && tv_domov.bezi() && !film.bezi() && !hybrid.bezi();
                     vypnutie.tv_ukazuje(cec.as_ref().is_some_and(|c| c.aktivny));
                     let mut v = Vec::new();
-                    if let Some(obraz_zapnuty) = napajanie_stlacene.take() {
-                        v.extend(vypnutie.tlacidlo_napajania(
-                            obraz_zapnuty,
-                            moze,
-                            tv_domov.prehrava(),
-                            teraz,
-                        ));
+                    if let Some(zap) = napajanie_stlacene.take() {
+                        v.extend(vypnutie.tlacidlo_napajania(zap, moze, tv_domov.prehrava(), teraz));
                     }
                     if let Some(odkial) = tv_domov.vezmi_vypnut_krabicku() {
                         v.extend(vypnutie.ziadost_domova(odkial, moze, teraz));

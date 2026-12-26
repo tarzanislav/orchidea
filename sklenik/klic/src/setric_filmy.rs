@@ -86,6 +86,8 @@ pub fn nazov_filmu(k: &Kandidat) -> orchidea_tv::album::NazovFilmu {
         nazov: kratky(&k.nazov),
         povodny: k.povodny_nazov.as_deref().map(kratky).filter(|t| !t.is_empty()),
         rok: k.rok,
+        // H466: OK na šetriči otvorí detail tohto titulu
+        id: Some(k.ziadost.kluc.clone()).filter(|i| !i.is_empty()),
     }
 }
 

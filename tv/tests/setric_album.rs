@@ -390,6 +390,7 @@ fn h238_setric_filmy_hodiny_vpravo_hore_nazov_vlavo_dole() {
     use orchidea_tv::udalosti::Datum;
     let film = |jas: u32| FotkaAlbumu {
         film: Some(NazovFilmu {
+            id: None,
             nazov: "Vymyšlený film".into(),
             povodny: Some("Imaginary Film".into()),
             rok: Some(2024),
@@ -486,4 +487,27 @@ fn h238_setric_filmy_hodiny_vpravo_hore_nazov_vlavo_dole() {
     let (x, y, _, _) = a.obdlznik_hodin(&k, &v(Jazyk::Sk)).unwrap();
     assert!(x < 300.0 && y > 700.0, "album: hodiny vľavo dole ({x}, {y})");
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// **H466 (vlastník 26. 12.):** šetrič Filmy pozná id ukázaného titulu (OK na šetriči otvorí jeho detail); album bez
+/// filmu ani film bez id nič; po ďalšom obrázku id nového titulu.
+#[test]
+fn h466_setric_filmy_id_ukazaneho_titulu() {
+    use orchidea_tv::album::NazovFilmu;
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::VSETKY[0]));
+    let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..Default::default() };
+    let mut s = SetricAlbum::novy(st, filmy);
+    assert_eq!(s.id_titulu(), None, "bez obrázka nič");
+    s.udalost(UdalostAlbumu::Fotka(Box::new(fotka(1920, 1080, 128))));
+    assert_eq!(s.id_titulu(), None, "obrázok bez filmu (album) – OK len zavrie");
+    let film = |id: Option<&str>| FotkaAlbumu {
+        film: Some(NazovFilmu { id: id.map(str::to_owned), nazov: "Film".into(), ..Default::default() }),
+        ..fotka(1920, 1080, 128)
+    };
+    s.udalost(UdalostAlbumu::Fotka(Box::new(film(None))));
+    assert_eq!(s.id_titulu(), None, "film bez id – OK len zavrie");
+    s.udalost(UdalostAlbumu::Fotka(Box::new(film(Some("t1")))));
+    assert_eq!(s.id_titulu(), Some("t1"));
+    s.udalost(UdalostAlbumu::Fotka(Box::new(film(Some("t2")))));
+    assert_eq!(s.id_titulu(), Some("t2"), "id nového obrázka (aj počas prelínania)");
 }

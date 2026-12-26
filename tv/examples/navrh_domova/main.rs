@@ -1381,13 +1381,13 @@ fn main() {
         // H216: šetrič Filmy zo servera médií (pozadie na celú plochu – KLÍČ ho oreže na pomer obrazovky, vymyslený
         // názov) a Nastavenia pri Filmoch a pri striedaní šetričov
         let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..NastaveniaSetrica::default() };
-        // H238: hodiny a dnešný dátum vpravo hore, názov vľavo dole podľa jazyka (cs a sk názov servera, en pôvodný)
-        let mut s = SetricAlbum::novy(st, filmy);
+        let mut s = SetricAlbum::novy(st, filmy); // H238: hodiny vpravo hore, názov vľavo dole podľa jazyka
         s.udalost(UdalostAlbumu::Fotka(Box::new(FotkaAlbumu {
             obraz: ukazka::obrazok_s3(7, 1920, 1080),
             datum: None,
             popis: Vec::new(),
             film: Some(orchidea_tv::album::NazovFilmu {
+                id: None,
                 nazov: "Vymyšlený film".into(),
                 povodny: Some("Imaginary Film".into()),
                 rok: Some(2024),
