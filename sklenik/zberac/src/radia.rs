@@ -309,7 +309,9 @@ mod skusky {
     fn docasny(meno: &str) -> PathBuf {
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let d = std::env::temp_dir().join(format!("orchidea-zberac-radia-{meno}-{n}"));
+        // vo WebAssembly (WASI) v pracovnom priečinku – temp_dir tam nie je
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
+        let d = zaklad.join(format!("orchidea-zberac-radia-{meno}-{n}"));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
