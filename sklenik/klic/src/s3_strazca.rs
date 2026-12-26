@@ -217,6 +217,10 @@ pub struct Strazca {
     odmietnute: u64,
     /// posledný riadok `S3_POZIADAVKY`
     riadok_od: Option<Instant>,
+    /// **H462:** požiadavky počas klávesov robota Hýfy od posledného riadku (pole `robot=`)
+    robot: u64,
+    /// **H462:** počty dňa pre riadok `S3_POZIADAVKY_DEN`
+    pub za_den: crate::s3_poziadavky_den::PoctyDna,
 }
 
 impl Strazca {
@@ -228,10 +232,10 @@ impl Strazca {
             if d != Druh::Prehravanie
                 && let Some(o) = self.odstup_do.filter(|&o| o > teraz)
             {
-                self.odlozene += 1;
+                self.odloz();
                 return Err(o - teraz);
             }
-            self.pocty[d.index()] += 1;
+            self.zarataj(d);
             return Ok(Duration::ZERO);
         }
         let t = trieda(d, u);
@@ -271,7 +275,7 @@ impl Strazca {
         }
         let smie_cakat = if u == Ucel::Clovek { NAJDLHSIE_CAKANIE } else { Duration::ZERO };
         if cakaj > smie_cakat {
-            self.odlozene += 1;
+            self.odloz();
             return Err(cakaj);
         }
         okno.push_back(teraz + cakaj);
@@ -279,7 +283,7 @@ impl Strazca {
         if matches!(u, Ucel::Pozadie | Ucel::Robot) {
             self.auto.push_back(teraz + cakaj);
         }
-        self.pocty[d.index()] += 1;
+        self.zarataj(d);
         Ok(cakaj)
     }
 
@@ -293,6 +297,7 @@ impl Strazca {
             return None;
         }
         self.odmietnute += 1;
+        self.za_den.pridaj(crate::s3_poziadavky_den::ODMIETNUTE);
         let zaklad = self.dalsi_odstup.unwrap_or(PRVY_ODSTUP);
         self.dalsi_odstup = Some((zaklad * 2).min(NAJDLHSI_ODSTUP));
         let d = zaklad.max(retry_after.unwrap_or_default()).min(NAJDLHSI_ODSTUP);
@@ -312,15 +317,35 @@ impl Strazca {
         if self.pocty.iter().all(|&n| n == 0) && self.odlozene == 0 && self.odmietnute == 0 {
             return None;
         }
+        let robot = std::mem::take(&mut self.robot);
         let mut r = format!("S3_POZIADAVKY za_min={}", teraz.saturating_duration_since(od).as_secs() / 60);
         for (d, meno) in DRUHY {
             r += &format!(" {meno}={}", self.pocty[d.index()]);
         }
-        r += &format!(" odlozene={} odmietnute_429={}", self.odlozene, self.odmietnute);
+        r += &format!(" odlozene={} odmietnute_429={} robot={robot}", self.odlozene, self.odmietnute);
         self.pocty = [0; 6];
         self.odlozene = 0;
         self.odmietnute = 0;
         Some(r)
+    }
+}
+
+impl Strazca {
+    /// Odoslaná požiadavka – do počtov hodiny aj dňa (H462).
+    fn zarataj(&mut self, d: Druh) {
+        self.pocty[d.index()] += 1;
+        self.za_den.pridaj(d.index());
+    }
+
+    fn odloz(&mut self) {
+        self.odlozene += 1;
+        self.za_den.pridaj(crate::s3_poziadavky_den::ODLOZENE);
+    }
+
+    /// **H462:** požiadavka počas klávesov robota (pole `robot=` hodiny aj dňa).
+    pub fn robota(&mut self) {
+        self.robot += 1;
+        self.za_den.pridaj(crate::s3_poziadavky_den::ROBOT);
     }
 }
 
@@ -434,8 +459,10 @@ pub fn nacitaj_z_karty(t: &str) -> bool {
     }
     let Some(st) = unix_teraz().and_then(|u| Strazca::z_textu(t, Instant::now(), u)) else { return false };
     let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
-    let (pocty, odlozene, odmietnute, riadok_od) = (g.pocty, g.odlozene, g.odmietnute, g.riadok_od);
-    *g = Strazca { pocty, odlozene, odmietnute, riadok_od, ..st };
+    let (pocty, odlozene, odmietnute, riadok_od, robot) =
+        (g.pocty, g.odlozene, g.odmietnute, g.riadok_od, g.robot);
+    let za_den = std::mem::take(&mut g.za_den);
+    *g = Strazca { pocty, odlozene, odmietnute, riadok_od, robot, za_den, ..st };
     true
 }
 
@@ -459,7 +486,9 @@ pub fn znacka_robota() {
     }
     *g = Some(Instant::now());
     if !cfg!(test) {
-        let _ = std::fs::write(ZNACKA_ROBOTA, b"1\n");
+        // H462: robot na meranie (`robot_meranie=ano`) – požiadavky pod stropom človeka
+        let obsah: &[u8] = if crate::robot_meranie::zapnute() { ZNACKA_MERANIA } else { b"1\n" };
+        let _ = std::fs::write(ZNACKA_ROBOTA, obsah);
     }
 }
 
@@ -470,11 +499,15 @@ pub fn zrus_znacku_robota() {
     }
 }
 
-/// Proces TV: je značka robota čerstvá? (súbor sa pozrie najviac raz za 30 s; v skúškach nie)
-fn robot_aktivny() -> bool {
-    static STAV: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+/// **H462:** obsah značky robota pri meraní (robot „typický deň“ sa ráta ako človek).
+pub const ZNACKA_MERANIA: &[u8] = b"meranie\n";
+
+/// Proces TV: je značka robota čerstvá? `Some(true)` = robot na meranie (strop človeka), `Some(false)` = robot
+/// Hýfy (vlastný strop), `None` = nie (súbor sa pozrie najviac raz za 10 s; v skúškach nie).
+fn robot_aktivny() -> Option<bool> {
+    static STAV: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
     if cfg!(test) {
-        return false;
+        return None;
     }
     let mut g = STAV.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, a)) = *g
@@ -482,11 +515,12 @@ fn robot_aktivny() -> bool {
     {
         return a;
     }
-    let a = std::fs::metadata(ZNACKA_ROBOTA)
+    let cerstva = std::fs::metadata(ZNACKA_ROBOTA)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|m| m.elapsed().ok())
         .is_some_and(|v| v < ROBOT_PLATI);
+    let a = cerstva.then(|| std::fs::read(ZNACKA_ROBOTA).is_ok_and(|b| b == ZNACKA_MERANIA));
     *g = Some((Instant::now(), a));
     a
 }
@@ -497,11 +531,14 @@ pub fn cudzia_pred(cesta: &str) -> Result<(), Duration> {
     if !cesta.starts_with("/api/v1/images/") {
         return Ok(());
     }
-    spolocny()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .povol(Druh::Plagat, ucel(), Instant::now())
-        .map(|_| ())
+    let s = spolocny();
+    let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+    let r = g.povol(Druh::Plagat, ucel(), Instant::now()).map(|_| ());
+    // H462: plagát počas klávesov robota – pole `robot=`
+    if r.is_ok() && robot_aktivny().is_some() {
+        g.robota();
+    }
+    r
 }
 
 /// **H460 D7:** odpoveď servera S3 službe plagátov – 429/503 nastaví odstup pre všetky požiadavky.
@@ -578,18 +615,23 @@ impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSoStrazcom<P> {
         telo: Option<&[u8]>,
     ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
         let d = druh(metoda, &url.cesta);
+        // H462: klávesy robota – pri meraní (`robot_meranie=ano`) strop človeka, inak vlastný strop robota
+        let robot = ucel() == Ucel::Clovek && robot_aktivny().is_some();
         let u = match ucel() {
-            Ucel::Clovek if d.items() && robot_aktivny() => Ucel::Robot,
+            Ucel::Clovek if d.items() && robot_aktivny() == Some(false) => Ucel::Robot,
             u => u,
         };
         // obnova a párovanie tokenov (`/auth/…`) nikdy neodložiť – klient by odmietnutie bral ako stratenú odpoveď
         // a zabudol tokeny (odstup po 429 rieši sám)
         let povolene = if url.cesta.contains("/auth/") {
-            self.strazca.lock().unwrap_or_else(|e| e.into_inner()).pocty[Druh::Ine.index()] += 1;
+            self.strazca.lock().unwrap_or_else(|e| e.into_inner()).zarataj(Druh::Ine);
             Ok(Duration::ZERO)
         } else {
             self.strazca.lock().unwrap_or_else(|e| e.into_inner()).povol(d, u, Instant::now())
         };
+        if robot && povolene.is_ok() {
+            self.strazca.lock().unwrap_or_else(|e| e.into_inner()).robota();
+        }
         match povolene {
             Err(za) => return Err(lyra_s3::Chyba::Odlozene(za)),
             Ok(c) if !c.is_zero() => (self.spi)(c),
@@ -801,8 +843,17 @@ mod skusky {
         assert_eq!(
             r,
             "S3_POZIADAVKY za_min=60 zoznam=2 hladanie=0 detail=0 plagat=1 prehravanie=0 ine=0 odlozene=1 \
-             odmietnute_429=0"
+             odmietnute_429=0 robot=0"
         );
+        // H462: požiadavky robota – pole robot= hodiny aj dňa
+        s.robota();
+        s.povol(Druh::Detail, Ucel::Clovek, t0 + RIADOK_KAZDYCH).unwrap();
+        let r = s.riadok(t0 + RIADOK_KAZDYCH * 2).unwrap();
+        assert!(
+            r.ends_with("detail=1 plagat=0 prehravanie=0 ine=0 odlozene=0 odmietnute_429=0 robot=1"),
+            "{r}"
+        );
+        assert_eq!(s.za_den.pocty, [2, 0, 1, 1, 0, 0, 1, 0, 1]);
         assert_eq!(s.riadok(t0 + RIADOK_KAZDYCH * 2), None, "nič nové – bez riadku");
     }
 
