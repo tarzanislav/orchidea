@@ -76,7 +76,10 @@ mod skusky {
 
     #[test]
     fn h460_nahraj_po_castiach_a_stiahni() {
-        let koren = std::env::temp_dir().join(format!("zberac-kniznica-s3-{}", std::process::id()));
+        // vo WebAssembly (WASI) v pracovnom priečinku – temp_dir tam nie je
+        let zaklad =
+            if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() };
+        let koren = zaklad.join(format!("zberac-kniznica-s3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&koren);
         let kluc = "0123456789abcdef".to_string();
         let obsah: Vec<u8> = (0..kk::CAST + 100).map(|i| (i % 251) as u8).collect();
