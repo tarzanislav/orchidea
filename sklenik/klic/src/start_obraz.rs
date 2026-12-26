@@ -362,6 +362,26 @@ pub fn riadok_obrazu(
     )
 }
 
+/// **H459 (vlastník 26. 12. 00:01, 02 X96 po aktualizácii e9692d8):** prevzatie obrazu **štartér → nový KLÍČ**.
+/// Po aktualizácii KLÍČ z karty (štartér, R264) nakreslí logo na obrazovku jadra (fbdev), počká na spúšťací nosič
+/// a `exec` spustí novú verziu z pamäte – tá je nový proces a doteraz pri čiernej konzole (H236) **vymazala pamäť
+/// fbdev** (čierna na televízore) a logo kreslila znova až po dekódovaní obrázka (~0,2–0,5 s čiernej). Tento krok
+/// meranie H378 nepoznalo (bez aktualizácie ho niet). `cierna_ms` = `Some(ms)`, keď sa pamäť fbdev s logom
+/// štartéra vymazala (čas od vymazania po nové logo), `None` = logo štartéra ostalo, kým ho nové neprekreslilo.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn riadok_noveho_klica(cierna_ms: Option<u64>, kreslenie_ms: u64) -> String {
+    match cierna_ms {
+        None => format!(
+            "START_OBRAZ krok=novy_klic obraz_startera=ostava predkreslene=ano cierna=nie bez_obrazka_ms=0 \
+             kreslenie_ms={kreslenie_ms} (H459)"
+        ),
+        Some(ms) => format!(
+            "START_OBRAZ krok=novy_klic obraz_startera=vymazany predkreslene=nie cierna=ano bez_obrazka_ms={ms} \
+             kreslenie_ms={kreslenie_ms} (H459)"
+        ),
+    }
+}
+
 /// **H378:** súhrn prevzatí obrazu od jadra po Domov z riadkov `START_OBRAZ` – koľkokrát sa menil režim (televízor
 /// sa synchronizuje) a koľko čiernych medzisnímok (obraz bez obrázka pred ukázaním, čierna pri odovzdaní).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -815,6 +835,42 @@ mod skusky {
             d.riadok(),
             "START_OBRAZ suhrn prevzati=2 zmien_rezimu=2 ciernych=3 preblikov=5 zmien_snimky=0 (H378)"
         );
+    }
+
+    /// **H459:** štart po aktualizácii (štartér → nový KLÍČ cez `exec`): logo štartéra vymazané (čierna medzi dvoma
+    /// logami – postreh vlastníka 26. 12.) sa v súhrne ráta ako čierna medzisnímka a prebliknutie; logo, ktoré ostalo,
+    /// nie.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn h459_novy_klic_cierna_v_suhrne() {
+        let cierna = riadok_noveho_klica(Some(420), 218);
+        assert_eq!(
+            cierna,
+            "START_OBRAZ krok=novy_klic obraz_startera=vymazany predkreslene=nie cierna=ano bez_obrazka_ms=420 \
+             kreslenie_ms=218 (H459)"
+        );
+        assert!(crate::cierna_skrinka::je_dolezity(&cierna), "do čiernej skrinky");
+        let ostava = riadok_noveho_klica(None, 218);
+        assert!(ostava.contains("cierna=nie") && ostava.contains("bez_obrazka_ms=0"), "{ostava}");
+        // štart 26. 12. po aktualizácii (pred opravou): fakty z čiernej skrinky + chýbajúci krok štartéra
+        let zvysok = [
+            "START_OBRAZ krok=jadro_fbdev rozmer=1920x1080 kreslenie=1920x1080x32b kreslenie_ms=218 (H378)",
+            "START_OBRAZ krok=klic_kms pred=1920x1080@60 po=1920x1080@60 modeset=nie commit_ms=20 \
+             kreslenie=1920x1080x32b predkreslene=ano bez_obrazka_ms=0 trvanie_ms=300 (H378)",
+            "START_OBRAZ krok=odovzdanie_domovu obraz_ostava=ano cierna=nie – … (H378)",
+            "TV START_OBRAZ krok=domov pred=1920x1080@60 po=1920x1080@60 modeset=nie commit_ms=20 \
+             kreslenie=1920x1080x32b predkreslene=ano bez_obrazka_ms=0 trvanie_ms=601 (H378)",
+        ];
+        let mut pred = SuhrnObrazu::default();
+        pred.zapis(&cierna);
+        zvysok.iter().for_each(|r| pred.zapis(r));
+        assert_eq!((pred.prevzati, pred.ciernych, pred.zmien_snimky), (3, 1, 0));
+        assert!(pred.riadok().contains("ciernych=1 preblikov=1"), "{}", pred.riadok());
+        let mut po = SuhrnObrazu::default();
+        po.zapis(&ostava);
+        zvysok.iter().for_each(|r| po.zapis(r));
+        assert_eq!((po.prevzati, po.ciernych), (3, 0));
+        assert!(po.riadok().contains("ciernych=0 preblikov=0"), "{}", po.riadok());
     }
 
     /// **H445:** `kreslenie=` v riadkoch `START_OBRAZ` a súhrn `zmien_snimky` – štart 25. 12. (jadro 1080p × 32 b,
