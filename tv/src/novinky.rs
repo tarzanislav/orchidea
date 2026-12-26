@@ -441,8 +441,7 @@ impl OknoNoviniek {
                     let pozadie = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
                     k.obdlznik(x0, yr, w, hr, hr / 2.0, pozadie);
                     let zr = yr + (hr - (HORE - DOLE) * st.text.velkost) / 2.0 + HORE * st.text.velkost;
-                    let ik_r = if *rozbalene { Ikona::Zbalit } else { Ikona::Rozbalit };
-                    k.ikona(ik_r, x0 + r(20.0), yr + (hr - ik) / 2.0, ik, t.akcent_v_texte);
+                    sipka(k, (x0 + r(20.0), yr + (hr - ik) / 2.0), ik, *rozbalene, t.akcent_v_texte);
                     let xs = x0 + r(20.0) + ik + r(16.0);
                     k.text(
                         &prvky_tv::skrat_na(k, s, x0 + w - r(24.0) - xs, st.text),
@@ -488,6 +487,19 @@ impl OknoNoviniek {
 
 fn ikona(st: &StupnicaTv) -> f32 {
     (st.text.velkost * 1.4).round()
+}
+
+/// Šípka riadku vydania v štvorci `s` na `(x, y)`: zbalené ›, rozbalené ⌄.
+fn sipka(k: &mut Kreslic, (x, y): (f32, f32), s: f32, rozbalene: bool, f: orchidea_pismo::Farba) {
+    let (cx, cy, d) = (x + s / 2.0, y + s / 2.0, s * 0.22);
+    let hrubka = (s * 0.11).max(2.0);
+    let body = if rozbalene {
+        [(cx - d, cy - d * 0.55), (cx, cy + d * 0.55), (cx + d, cy - d * 0.55)]
+    } else {
+        [(cx - d * 0.55, cy - d), (cx + d * 0.55, cy), (cx - d * 0.55, cy + d)]
+    };
+    k.ciara(body[0], body[1], hrubka, f);
+    k.ciara(body[1], body[2], hrubka, f);
 }
 
 /// **Oznam na Domove po aktualizácii** (raz): nepriehľadný panel dolu v strede nad Domovom.
