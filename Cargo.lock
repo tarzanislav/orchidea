@@ -82,8 +82,10 @@ version = "0.1.0"
 name = "lyra-stiahnutie"
 version = "0.1.0"
 dependencies = [
+ "lyra-iptv",
  "orchidea-jadro",
  "orchidea-media",
+ "orchidea-pomocky",
 ]
 
 [[package]]
