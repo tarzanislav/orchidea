@@ -1396,6 +1396,19 @@ impl Prehravanie {
         Ok(Posunute { cas_ns: cas, uvolni })
     }
 
+    /// **B 26. 12. 2026 (pretáčanie zo siete):** od akého času sa po poslednom posune zobrazujú snímky (a hrá zvuk)
+    /// – `None` = od prvej snímky ([`Posun::KlucovyPred`]).
+    pub fn prah_posunu(&self) -> Option<i64> {
+        self.ciel_ns
+    }
+
+    /// **B 26. 12. 2026 (pretáčanie zo siete):** zmena prahu posledného posunu – volá sa hneď po
+    /// [`Prehravanie::posun`] (pred ďalším paketom a blokom zvuku), alebo pri prvom kľúčovom pakete obrazu po posune
+    /// len **zvýšenie** na čas kľúča (vedúce snímky otvorenej skupiny pred kľúčom sa nezobrazia – H196 D4).
+    pub fn nastav_prah_posunu(&mut self, prah: Option<i64>) {
+        self.ciel_ns = prah;
+    }
+
     /// H74 (A, 7. 12. 2026): obraz odznova **bez posunu kontajnera** – systém reštartuje dekodér videa (živý prúd
     /// bez obrazu niekoľko sekúnd po štarte). Čakajúce snímky sa zahodia (vráti ich `id` – systém ich vráti
     /// dekodéru), odoslané pakety sa zabudnú, prvá ďalšia snímka sa ukáže ako po štarte. Zobrazená snímka ostáva,
@@ -2125,6 +2138,34 @@ mod skusky {
         let po: Vec<u32> = s.zobrazene[pred..].iter().map(|id| s.obsah[id]).collect();
         assert_eq!(po[0], 120, "{po:?}");
         assert!(po.windows(2).all(|w| w[1] == w[0] + 1), "{po:?}");
+    }
+
+    /// **B 26. 12. (pretáčanie zo siete):** `Presny` na 6 s, prah hneď znížený na 4 s – zobrazí sa hneď kľúč 120
+    /// (5,005 s) a zvuk ide od neho; zvýšenie prahu (čas kľúča 130) – od snímky 130.
+    #[test]
+    fn b_prah_posunu_znizeny_a_zvyseny() {
+        for (prah, prva) in [(4_000_000_000, 120), (ns_snimky(130), 130)] {
+            let p =
+                Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())
+                    .unwrap();
+            let mut s = Simulacia::nova(p);
+            s.bez(2.0, None);
+            let r = s.p.posun(6_000_000_000, Posun::Presny).unwrap();
+            assert_eq!(s.p.prah_posunu(), Some(6_000_000_000));
+            s.p.nastav_prah_posunu(Some(prah));
+            assert_eq!(s.p.prah_posunu(), Some(prah));
+            s.drzane -= r.uvolni.len();
+            s.v_dekoderi.clear();
+            s.odovzdanych = 0;
+            s.zahranych = 0.0;
+            s.prvy_ramec_zvuku.clear();
+            s.koniec_zvuku = false;
+            let pred = s.zobrazene.len();
+            s.bez(2.0, None);
+            let po: Vec<u32> = s.zobrazene[pred..].iter().map(|id| s.obsah[id]).collect();
+            assert_eq!(po[0], prva, "{po:?}");
+            assert!(po.windows(2).all(|w| w[1] == w[0] + 1), "{po:?}");
+        }
     }
 
     /// **H118:** posun počas pauzy – hodiny z prvého bloku zvuku po posune stoja až do pokračovania (prehrávač berie

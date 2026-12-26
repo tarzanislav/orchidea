@@ -1273,6 +1273,9 @@ def vypis(r, krabicka, den, zac, kon, verzia, n_krabicky, n_okna):
                       f" ({'do 1 s od cieľa' if p.get('blizko') == 'ano' else 'ďalej ako 1 s – od 1 s pred cieľom'})")
             elif p.get("sposob") == "presny":
                 d += ", presný"
+            # B 26. 12.: pretáčanie filmu zo siete – snímky od kľúča, najviac 10 s pred cieľom
+            if p.get("prah_siete_ms") not in (None, "-"):
+                d += f", zo siete od {p.get('prah_siete_ms')} ms (kľúč, nie presne)"
         elif tag == "FILM_BRANA":
             d = (f"čakanie na IDR {p.get('cakanie_na_idr_ms', '?')} ms, "
                  f"reštart dekodéra {p.get('restart_dekodera', '?')}")
