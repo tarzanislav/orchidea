@@ -12842,8 +12842,22 @@ impl RelaciaS3 {
         }
     }
 
-    /// Kláves ovládača.
+    /// Kláves ovládača. **H458:** v Hľadať Kinovne čas a krok klávesu do merania odozvy
+    /// (`crate::odozva_klavesov` – riadok `HLADANIE_KLAVES_POMALY`).
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
+        let v_hladani = |r: &Self| matches!(&r.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.zalozka() == orchidea_tv::s3::Zalozka::Hladat);
+        let pred = v_hladani(self);
+        let v = self.kluc_bez_merania(k);
+        let (casti, cela) = match &v.krok {
+            KrokS3::KresliOblast { casti } => (casti.len(), false),
+            KrokS3::Kresli | KrokS3::KresliMenu => (0, true),
+            _ => (0, false),
+        };
+        crate::odozva_klavesov::kluc_v_hladani("s3", k, pred, v_hladani(self), casti, cela);
+        v
+    }
+
+    fn kluc_bez_merania(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
         // H62: návrat platí len pre kreslenie hneď po ňom
         self.navrat = None;
         let pred = self.verzia_obrazovky();

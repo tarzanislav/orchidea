@@ -821,6 +821,8 @@ const DOLEZITE: &[&str] = &[
     "IPTV_UCET",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
+    // H458: kláves pri otvorenom hľadaní (IPTV, Kinovňa) nad 300 ms – rozpis času (bez textu hľadania)
+    "HLADANIE_KLAVES_POMALY",
     // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
     "S3_K0",
     "aktualizácie (H350)",

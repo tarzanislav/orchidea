@@ -362,6 +362,9 @@ mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
+// H27 / H458: meranie odozvy ovládača a pomalý kláves v hľadaní (`HLADANIE_KLAVES_POMALY`)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod odozva_klavesov;
 // H301 (A, 17. 12. 2026), H308: AI agent v krabičke Hýfa (z robota používateľa H301) – samostatný proces `hyfa`
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

@@ -3358,8 +3358,22 @@ impl RelaciaIptv {
         }
     }
 
-    /// Kláves ovládača alebo klávesnice.
+    /// Kláves ovládača alebo klávesnice. **H458:** pri otvorenom hľadaní (Živá TV, filmy) čas a krok klávesu do
+    /// merania odozvy (`crate::odozva_klavesov` – riadok `HLADANIE_KLAVES_POMALY`).
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
+        let v_hladani = |r: &Self| matches!(&r.obrazovka, ObrazovkaIptv::Stanice(z) if z.pise_text());
+        let pred = v_hladani(self);
+        let v = self.kluc_bez_merania(k);
+        let (casti, cela) = match &v.krok {
+            KrokIptv::KresliOblast(c) => (c.len(), false),
+            KrokIptv::Kresli | KrokIptv::KresliMenu => (0, true),
+            _ => (0, false),
+        };
+        crate::odozva_klavesov::kluc_v_hladani("iptv", k, pred, v_hladani(self), casti, cela);
+        v
+    }
+
+    fn kluc_bez_merania(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
         // H62: návrat platí len pre kreslenie hneď po ňom
         self.navrat = None;
         let pred = self.verzia_obrazovky();
