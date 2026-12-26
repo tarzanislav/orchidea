@@ -105,6 +105,10 @@ pub const NAJVIAC_SERIALOV: usize = 20_000;
 /// pôvodu celej knižnice trvali 7 dní; tempo ostáva 1 žiadosť za sekundu len v pokoji (2 min bez klávesu), pod stropom
 /// strážcu a bez filmu – celá knižnica za ~3 h nečinnosti, ďalšie dni len nové položky.
 pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 12_000;
+/// **H460 (autor servera 26. 12.: z krabičky 18 528 požiadaviek na `/items` za 24 h):** v prevádzke sa na detaily
+/// automaticky **nepýta vôbec** – párovanie len podľa názvu a roku a pamäte označení (karta, spoločná pamäť cez
+/// zberač); detail ide na server len na akciu človeka. [`NAJVIAC_DETAILOV_ZA_DEN`] ostáva pre skúšky tempa.
+pub const AUTOMATICKYCH_DETAILOV_ZA_DEN: usize = 0;
 /// Odklad po prvej chybe servera (krátky výpadok – napr. jedna odpoveď po čase).
 pub const ODKLAD_PO_CHYBE: Duration = Duration::from_secs(60);
 /// **H237 (denník 02 X96 Max Plus 12. 12. 01:54 – „párovanie vzdané po 5 chybách servera (sieť nedostupná), znova
@@ -309,6 +313,8 @@ pub struct Parovanie {
     /// **H392:** čas od spárovania so serverom S3 (`true`) či od štartu vlákna S3 (`false`) do riadkov denníka
     /// s výsledkom – nastaví ho vlákno pred krokom (táto časť hodiny nemá)
     pub(crate) cas: Option<(Duration, bool)>,
+    /// **H460:** najviac automatických detailov za deň (v prevádzke [`AUTOMATICKYCH_DETAILOV_ZA_DEN`] = 0)
+    pub(crate) limit_detailov: usize,
 }
 
 /// **H252 – spoločná pamäť označení S3 cez zberač** ([`sklenik_korene::oznacenia_s3`]): výsledky vlastných detailov
@@ -376,6 +382,7 @@ impl Default for Parovanie {
             stran: 0,
             pamat_zmenena: false,
             cas: None,
+            limit_detailov: if cfg!(test) { NAJVIAC_DETAILOV_ZA_DEN } else { AUTOMATICKYCH_DETAILOV_ZA_DEN },
         }
     }
 }
@@ -630,7 +637,7 @@ impl Parovanie {
                 r
             }
             Faza::Detaily(j) => match self.rad.get(j).copied() {
-                Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
+                Some(i) if self.detailov < self.limit_detailov => {
                     let id = self.kniznica[i].suhrn.id.clone();
                     match zdroj.detail(&id) {
                         Ok((_, o)) => {
@@ -680,7 +687,7 @@ impl Parovanie {
                 }
                 self.faza = Faza::Doplnenie(j);
                 match self.rad_doplnenia.get(j).copied() {
-                    Some(i) if self.detailov < NAJVIAC_DETAILOV_ZA_DEN => {
+                    Some(i) if self.detailov < self.limit_detailov => {
                         let id = self.kniznica[i].suhrn.id.clone();
                         match zdroj.detail(&id) {
                             Ok((_, o)) => {
@@ -1113,9 +1120,9 @@ impl Parovanie {
                 "S3: knižnica – označenia TMDB a IMDb: známe {}, na doplnenie {} (najviac {} detailov za deň, v pokoji)",
                 self.kniznica.len() - self.rad_doplnenia.len(),
                 self.rad_doplnenia.len(),
-                NAJVIAC_DETAILOV_ZA_DEN
+                self.limit_detailov
             ));
-            if !self.rad_doplnenia.is_empty() && self.detailov < NAJVIAC_DETAILOV_ZA_DEN {
+            if !self.rad_doplnenia.is_empty() && self.detailov < self.limit_detailov {
                 self.faza = Faza::Doplnenie(0);
                 po.pamat = Some(self.pamat_na_text());
                 return;
