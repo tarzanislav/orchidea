@@ -79,6 +79,14 @@ name = "lyra-sledovanie"
 version = "0.1.0"
 
 [[package]]
+name = "lyra-stiahnutie"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+ "orchidea-media",
+]
+
+[[package]]
 name = "lyra-zvuk"
 version = "0.1.0"
 dependencies = [
