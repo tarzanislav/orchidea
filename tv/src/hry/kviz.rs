@@ -67,6 +67,22 @@ pub enum ZvukKvizu {
     Koniec,
 }
 
+/// Najviac tímov v tímovom režime.
+pub const NAJVIAC_TIMOV: usize = 4;
+/// Farby tímov podľa farebných tlačidiel ovládača (červená = tím 1, zelená, žltá, modrá – H421); na obrazovke
+/// vždy aj s číslom tímu (farba nikdy sama, WCAG 1.4.1).
+pub const FARBY_TIMOV: [u32; NAJVIAC_TIMOV] = [0xE0605A, 0x4FB06E, 0xE0C04F, 0x5A8AE0];
+
+/// **Tímový režim bez telefónov** (kap. 3.3, bod 4): tímy odpovedajú nahlas alebo kartičkou A–D, učiteľ OK ukáže
+/// správnu odpoveď a číslicami 1–4 dá bod tímom, ktoré mali pravdu. Nič sa neukladá.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Timy {
+    pocet: usize,
+    body: [u32; NAJVIAC_TIMOV],
+    /// body v tejto otázke (pripočítajú sa pri prechode na ďalšiu)
+    teraz: [bool; NAJVIAC_TIMOV],
+}
+
 /// Kvíz s pevným počtom úloh.
 #[derive(Clone, Debug)]
 pub struct Kviz {
@@ -83,6 +99,7 @@ pub struct Kviz {
     casovac: Casovac,
     cas_kola_ms: u32,
     volba_casu: VolbaCasu,
+    timy: Option<Timy>,
 }
 
 impl Kviz {
@@ -111,7 +128,20 @@ impl Kviz {
             casovac: Casovac::novy(cas_kola_ms, volba_casu, profil.cas_povoleny()),
             cas_kola_ms,
             volba_casu,
+            timy: None,
         }
+    }
+
+    /// Tímový kvíz bez telefónov: bez času (tempo dáva učiteľ), 2 tímy (na úvode vľavo/vpravo 2–4).
+    pub fn timovy(st: StupnicaTv, nazov: String, pravidla: String, ulohy: Vec<Uloha>) -> Kviz {
+        let mut k = Kviz::novy(st, nazov, pravidla, ulohy, Profil::Zaklad, 0, VolbaCasu::Vypnuty);
+        k.timy = Some(Timy { pocet: 2, body: [0; NAJVIAC_TIMOV], teraz: [false; NAJVIAC_TIMOV] });
+        k
+    }
+
+    /// Body tímov (tímový režim), inak prázdne.
+    pub fn body_timov(&self) -> Vec<u32> {
+        self.timy.as_ref().map_or(Vec::new(), |t| t.body[..t.pocet].to_vec())
     }
 
     pub fn faza(&self) -> Faza {
@@ -206,6 +236,7 @@ impl Kviz {
             }
             Odozva::Pohyb => o.prekreslit = true,
             Odozva::Nic => {}
+            Odozva::Hra(k) if self.timy.is_some() => self.kluc_timov(k, &mut o),
             Odozva::Hra(k) => match (self.ramec.faza(), k) {
                 (Faza::Uvod, Kluc::Ok) => {
                     self.nove_kolo();
@@ -250,6 +281,60 @@ impl Kviz {
         o
     }
 
+    /// Kláves tímového režimu: úvod vľavo/vpravo počet tímov, kolo OK = ukázať správnu odpoveď, vyhodnotenie
+    /// 1–4 = bod tímu (znova = späť), OK = ďalšia otázka; výsledok OK = znova od nuly.
+    fn kluc_timov(&mut self, k: Kluc, o: &mut OdozvaKvizu) {
+        let faza = self.ramec.faza();
+        let n = self.ulohy.len();
+        let Some(t) = self.timy.as_mut() else { return };
+        match (faza, k) {
+            (Faza::Uvod, Kluc::Vlavo) if t.pocet > 2 => {
+                t.pocet -= 1;
+                o.prekreslit = true;
+            }
+            (Faza::Uvod, Kluc::Vpravo) if t.pocet < NAJVIAC_TIMOV => {
+                t.pocet += 1;
+                o.prekreslit = true;
+            }
+            (Faza::Uvod, Kluc::Ok) if n > 0 => {
+                self.nove_kolo();
+                o.prekreslit = true;
+            }
+            (Faza::Kolo, Kluc::Ok) => {
+                self.zvolena = None;
+                self.ramec.nastav_fazu(Faza::Vyhodnotenie);
+                o.prekreslit = true;
+            }
+            (Faza::Vyhodnotenie, Kluc::Cislica(c)) if (1..=t.pocet as u8).contains(&c) => {
+                let i = usize::from(c - 1);
+                t.teraz[i] = !t.teraz[i];
+                o.zvuk = t.teraz[i].then_some(ZvukKvizu::Spravne);
+                o.prekreslit = true;
+            }
+            (Faza::Vyhodnotenie, Kluc::Ok) => {
+                for (b, &z) in t.body.iter_mut().zip(&t.teraz) {
+                    *b += u32::from(z);
+                }
+                t.teraz = [false; NAJVIAC_TIMOV];
+                self.poradie += 1;
+                if self.poradie >= n {
+                    self.ramec.nastav_fazu(Faza::Vysledok);
+                    o.zvuk = Some(ZvukKvizu::Koniec);
+                } else {
+                    self.nove_kolo();
+                }
+                o.prekreslit = true;
+            }
+            (Faza::Vysledok, Kluc::Ok) => {
+                t.body = [0; NAJVIAC_TIMOV];
+                self.poradie = 0;
+                self.nove_kolo();
+                o.prekreslit = true;
+            }
+            _ => {}
+        }
+    }
+
     /// Nové úlohy (napr. nový výber z generátora pre „znova“); kvíz začne od prvej úlohy.
     pub fn nastav_ulohy(&mut self, ulohy: Vec<Uloha>) {
         self.ulohy = ulohy;
@@ -292,19 +377,51 @@ impl Kviz {
         let zakladna = |y: f32, rez: Rez| y + HORE * rez.velkost;
         let faza = self.ramec.faza();
         let z_napovedy = H - st.okraj_y() + DOLE * st.popis.velkost;
-        let napoveda_kluc = match faza {
-            Faza::Uvod => "hry.kviz.napoveda_uvod",
-            Faza::Kolo => "hry.kviz.napoveda_kolo",
-            Faza::Vyhodnotenie => "hry.kviz.napoveda_vyhodnotenie",
-            Faza::Vysledok => "hry.kviz.napoveda_vysledok",
+        let napoveda_kluc = match (faza, self.timy.is_some()) {
+            (Faza::Uvod, false) => "hry.kviz.napoveda_uvod",
+            (Faza::Kolo, false) => "hry.kviz.napoveda_kolo",
+            (Faza::Vyhodnotenie, false) => "hry.kviz.napoveda_vyhodnotenie",
+            (Faza::Vysledok, _) => "hry.kviz.napoveda_vysledok",
+            (Faza::Uvod, true) => "hry.timy.napoveda_uvod",
+            (Faza::Kolo, true) => "hry.timy.napoveda_kolo",
+            (Faza::Vyhodnotenie, true) => "hry.timy.napoveda_vyhodnotenie",
         };
         let napoveda = skrat(&k, texty::text(j, napoveda_kluc), sirka, st.popis);
         k.text_v_strede(&napoveda, x, sirka, z_napovedy, st.popis, druhy);
-        let dole = z_napovedy - HORE * st.popis.velkost - r(24.0);
+        let mut dole = z_napovedy - HORE * st.popis.velkost - r(24.0);
+        // pás tímov nad nápovedou (tímový režim, mimo úvodu a výsledku)
+        if let Some(tm) = &self.timy
+            && matches!(faza, Faza::Kolo | Faza::Vyhodnotenie)
+        {
+            let h_pasu = rozstup_riadkov(st.text) + r(16.0);
+            let y_pasu = dole - h_pasu;
+            let medzera = r(16.0);
+            let w_bunky = (sirka - (tm.pocet as f32 - 1.0) * medzera) / tm.pocet as f32;
+            for (i, &f) in FARBY_TIMOV.iter().enumerate().take(tm.pocet) {
+                let xb = x + i as f32 * (w_bunky + medzera);
+                k.obdlznik(xb, y_pasu, w_bunky, h_pasu, r(12.0), zmiesaj(pozadie, f, 70));
+                if tm.teraz[i] {
+                    k.ram(xb, y_pasu, w_bunky, h_pasu, r(12.0), r(4.0), f);
+                }
+                let mut popis = texty::text(j, "hry.timy.tim")
+                    .replace("{n}", &(i + 1).to_string())
+                    .replace("{body}", &tm.body[i].to_string());
+                if tm.teraz[i] {
+                    popis.push_str(" +1");
+                }
+                let s = skrat(&k, &popis, w_bunky - r(24.0), st.text);
+                k.text_v_strede(&s, xb, w_bunky, y_pasu + r(8.0) + HORE * st.text.velkost, st.text, text);
+            }
+            dole = y_pasu - r(16.0);
+        }
         // hlavička: názov hry, vpravo poradie a body
         let mut y = st.okraj_y();
         let (i, n) = self.pozicia();
         let vpravo = match faza {
+            Faza::Kolo | Faza::Vyhodnotenie if self.timy.is_some() => format!("{} / {n}", (i + 1).min(n)),
+            Faza::Uvod | Faza::Vysledok if self.timy.is_some() => {
+                texty::text(j, "hry.timy.rezim").to_string()
+            }
             Faza::Kolo | Faza::Vyhodnotenie => {
                 format!(
                     "{} / {n} · {}",
@@ -337,6 +454,61 @@ impl Kviz {
                     }
                     k.text(&riadok, x, zakladna(y, st.text), st.text, text);
                     y += rozstup_riadkov(st.text);
+                }
+                if let Some(tm) = &self.timy
+                    && y + rozstup_riadkov(st.text) + r(16.0) <= dole
+                {
+                    y += r(16.0);
+                    let s = texty::text(j, "hry.timy.pocet").replace("{n}", &tm.pocet.to_string());
+                    let s = skrat(&k, &s, sirka, st.text);
+                    k.text(&s, x, zakladna(y, st.text), st.text, zmiesaj(pozadie, t.akcent_v_texte, 230));
+                }
+            }
+            Faza::Vysledok if self.timy.is_some() => {
+                let tm = self.timy.as_ref().expect("tímy");
+                let mut poradie: Vec<usize> = (0..tm.pocet).collect();
+                poradie.sort_by(|&a, &b| tm.body[b].cmp(&tm.body[a]).then(a.cmp(&b)));
+                let najviac = tm.body[poradie[0]];
+                let vitazi: Vec<String> =
+                    poradie.iter().filter(|&&i| tm.body[i] == najviac).map(|i| (i + 1).to_string()).collect();
+                let nadpis = if vitazi.len() == tm.pocet {
+                    texty::text(j, "hry.timy.remiza").to_string()
+                } else {
+                    texty::text(j, "hry.timy.vitaz").replace("{n}", &vitazi.join(", "))
+                };
+                let p = skrat(&k, &nadpis, sirka, st.nadpis);
+                k.text(&p, x, zakladna(y, st.nadpis), st.nadpis, text);
+                y += rozstup_riadkov(st.nadpis) + r(16.0);
+                // stĺpce bodov (trvalé, bez animácie), farba + číslo tímu
+                let h_riadku = rozstup_riadkov(st.text) + r(12.0);
+                let w_popisu = k.sirka("4. 00", st.text) + k.sirka(texty::text(j, "hry.timy.tim"), st.text);
+                for (miesto, &i) in poradie.iter().enumerate() {
+                    if y + h_riadku > dole {
+                        break;
+                    }
+                    let popis = format!(
+                        "{}. {}",
+                        miesto + 1,
+                        texty::text(j, "hry.timy.tim")
+                            .replace("{n}", &(i + 1).to_string())
+                            .replace("{body}", &tm.body[i].to_string())
+                    );
+                    k.text(&popis, x, zakladna(y + r(6.0), st.text), st.text, text);
+                    let xs = x + w_popisu + r(24.0);
+                    let w_max = (x + sirka - xs).max(0.0);
+                    let w = if najviac == 0 { 0.0 } else { w_max * tm.body[i] as f32 / najviac as f32 };
+                    k.obdlznik(
+                        xs,
+                        y + r(6.0),
+                        w_max,
+                        h_riadku - r(12.0),
+                        r(8.0),
+                        zmiesaj(pozadie, 0xFFFFFF, 22),
+                    );
+                    if w > 0.5 {
+                        k.obdlznik(xs, y + r(6.0), w, h_riadku - r(12.0), r(8.0), FARBY_TIMOV[i]);
+                    }
+                    y += h_riadku + r(8.0);
                 }
             }
             Faza::Vysledok => {
@@ -572,7 +744,7 @@ impl Kviz {
             let plocha =
                 if spravna { zmiesaj(pozadie, t.uspech, 70) } else { zmiesaj(pozadie, 0xFFFFFF, 22) };
             k.obdlznik(xo, yo, w_odp, v_radu, r(14.0), plocha);
-            if (!vyhodnotenie && i == self.zamerana) || spravna {
+            if (!vyhodnotenie && i == self.zamerana && self.timy.is_none()) || spravna {
                 k.ram(
                     xo,
                     yo,
@@ -616,5 +788,77 @@ impl Kviz {
 
     pub fn kresli_pauzu(&self, v: &Vzhlad, mierka: f32) -> Option<Kreslic> {
         self.ramec.kresli_pauzu(v, mierka)
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+
+    fn ulohy(n: usize) -> Vec<Uloha> {
+        (0..n)
+            .map(|i| Uloha {
+                zadanie: format!("Otázka {i}"),
+                moznosti: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+                spravna: i % 4,
+                preco: "Lebo.".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn timovy_rezim_bez_telefonov() {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let mut k = Kviz::timovy(st, "Tímy".into(), "Pravidlá".into(), ulohy(3));
+        let j = Jazyk::Sk;
+        // úvod: počet tímov 2–4
+        k.kluc(Kluc::Vlavo, j);
+        assert_eq!(k.body_timov().len(), 2, "najmenej 2");
+        for _ in 0..5 {
+            k.kluc(Kluc::Vpravo, j);
+        }
+        assert_eq!(k.body_timov(), [0, 0, 0, 0], "najviac 4");
+        k.kluc(Kluc::Vlavo, j);
+        k.kluc(Kluc::Ok, j);
+        assert_eq!(k.faza(), Faza::Kolo);
+        assert!(!k.potrebuje_tiky(), "bez času – tempo dáva učiteľ");
+        // číslica v kole nič nevyberie, OK ukáže správnu odpoveď
+        k.kluc(Kluc::Cislica(2), j);
+        assert_eq!(k.faza(), Faza::Kolo);
+        k.kluc(Kluc::Ok, j);
+        assert_eq!(k.faza(), Faza::Vyhodnotenie);
+        assert_eq!(k.skore().spravne + k.skore().nespravne, 0, "osobné skóre sa v tímoch nepočíta");
+        // body tímom 1 a 3, tím 2 dostane a stratí (oprava omylu), tím 4 neexistuje
+        k.kluc(Kluc::Cislica(1), j);
+        k.kluc(Kluc::Cislica(3), j);
+        k.kluc(Kluc::Cislica(2), j);
+        k.kluc(Kluc::Cislica(2), j);
+        k.kluc(Kluc::Cislica(4), j);
+        k.kluc(Kluc::Ok, j);
+        assert_eq!(k.body_timov(), [1, 0, 1]);
+        k.kluc(Kluc::Ok, j);
+        k.kluc(Kluc::Cislica(3), j);
+        k.kluc(Kluc::Ok, j);
+        k.kluc(Kluc::Ok, j);
+        k.kluc(Kluc::Ok, j);
+        assert_eq!(k.faza(), Faza::Vysledok);
+        assert_eq!(k.body_timov(), [1, 0, 2]);
+        // kreslenie všetkých fáz
+        let v = Vzhlad {
+            tema: &orchidea_vzhlad::tema::NOC,
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: j,
+        };
+        k.kresli(&v, 0.5);
+        k.kluc(Kluc::Ok, j);
+        assert_eq!((k.faza(), k.body_timov()), (Faza::Kolo, vec![0, 0, 0]), "znova od nuly");
+        k.kresli(&v, 0.5);
+        k.kluc(Kluc::Ok, j);
+        k.kluc(Kluc::Cislica(1), j);
+        k.kresli(&v, 0.5);
+        // pauza funguje ako v každej hre
+        assert!(k.kluc(Kluc::Spat, j).prekreslit);
+        assert!(k.kresli_pauzu(&v, 0.5).is_some());
     }
 }

@@ -10,7 +10,7 @@
 
 use super::casovac::VolbaCasu;
 use super::klaviatura::{Klaviatura, PrikazKlaviatury};
-use super::kviz::ZvukKvizu;
+use super::kviz::{Kviz, ZvukKvizu};
 use super::kviz_sady::KvizSady;
 use super::mapa::KdeLeziObec;
 use super::obsah::kyberbezpecnost;
@@ -73,11 +73,19 @@ pub enum HraId {
     Kyberbezpecnost,
     KdeLeziObec,
     Robot,
+    /// tímový režim bez telefónov (kap. 3.3) so sadou Kyberbezpečnosť
+    TimovyKviz,
 }
 
 impl HraId {
-    pub const VSETKY: [HraId; 5] =
-        [HraId::Klaviatura, HraId::Rychlopocty, HraId::KdeLeziObec, HraId::Robot, HraId::Kyberbezpecnost];
+    pub const VSETKY: [HraId; 6] = [
+        HraId::Klaviatura,
+        HraId::Rychlopocty,
+        HraId::KdeLeziObec,
+        HraId::Robot,
+        HraId::Kyberbezpecnost,
+        HraId::TimovyKviz,
+    ];
 
     /// Stály identifikátor položky hry.
     pub fn id(self) -> u32 {
@@ -87,6 +95,7 @@ impl HraId {
             HraId::Kyberbezpecnost => 3,
             HraId::KdeLeziObec => 4,
             HraId::Robot => 5,
+            HraId::TimovyKviz => 6,
         }
     }
 
@@ -102,6 +111,7 @@ impl HraId {
             HraId::Kyberbezpecnost => "kyberbezpecnost",
             HraId::KdeLeziObec => "kde_lezi_obec",
             HraId::Robot => "robot",
+            HraId::TimovyKviz => "timy_kyberbezpecnost",
         }
     }
 
@@ -111,7 +121,7 @@ impl HraId {
             HraId::Rychlopocty => Kategoria::Matematika,
             HraId::Kyberbezpecnost => Kategoria::Informatika,
             HraId::KdeLeziObec => Kategoria::Zemepis,
-            HraId::Robot => Kategoria::Informatika,
+            HraId::Robot | HraId::TimovyKviz => Kategoria::Informatika,
         }
     }
 
@@ -122,6 +132,7 @@ impl HraId {
             HraId::Kyberbezpecnost => "hry.kyberbezpecnost.nazov",
             HraId::KdeLeziObec => "hry.mapa.nazov",
             HraId::Robot => "hry.robot.nazov",
+            HraId::TimovyKviz => "hry.timy.nazov",
         }
     }
 }
@@ -177,6 +188,8 @@ pub enum HraNaObrazovke {
     Kviz(Box<KvizSady>),
     Mapa(Box<KdeLeziObec>),
     Robot(Box<Robot>),
+    /// tímový kvíz bez telefónov
+    Timy(Box<Kviz>),
 }
 
 /// Údaje hier, ktoré má hostiteľ (súbory systému, nie hry).
@@ -225,6 +238,16 @@ pub fn spusti(
             HraNaObrazovke::Mapa(Box::new(KdeLeziObec::nova(st, udaje.obce, profil, semienko, volba_casu, j)))
         }
         HraId::Robot => HraNaObrazovke::Robot(Box::new(Robot::nova(st, profil))),
+        HraId::TimovyKviz => {
+            // všetky štyri možnosti (tímy odpovedajú kartičkou A–D), profil hráča sa nepoužije
+            let ulohy = kyberbezpecnost(j).ulohy(semienko, super::kviz_sady::OTAZOK, 4, j);
+            HraNaObrazovke::Timy(Box::new(Kviz::timovy(
+                st,
+                texty::text(j, "hry.timy.nazov").to_string(),
+                texty::text(j, "hry.timy.pravidla").to_string(),
+                ulohy,
+            )))
+        }
     })
 }
 
@@ -243,6 +266,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Kviz(h) => kviz(h.kluc(k, j)),
             HraNaObrazovke::Mapa(h) => kviz(h.kluc(k, j)),
             HraNaObrazovke::Robot(h) => kviz(h.kluc(k, j)),
+            HraNaObrazovke::Timy(h) => kviz(h.kluc(k, j)),
         }
     }
 
@@ -273,6 +297,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Kviz(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Mapa(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Robot(h) => h.potrebuje_tiky(),
+            HraNaObrazovke::Timy(h) => h.potrebuje_tiky(),
         }
     }
 
@@ -290,6 +315,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Kviz(h) => kviz(h.tik(ms)),
             HraNaObrazovke::Mapa(h) => kviz(h.tik(ms)),
             HraNaObrazovke::Robot(h) => kviz(h.tik(ms)),
+            HraNaObrazovke::Timy(h) => kviz(h.tik(ms)),
         }
     }
 
@@ -300,6 +326,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Kviz(h) => h.kresli(v, mierka),
             HraNaObrazovke::Mapa(h) => h.kresli(v, mierka),
             HraNaObrazovke::Robot(h) => h.kresli(v, mierka),
+            HraNaObrazovke::Timy(h) => h.kresli(v, mierka),
         }
     }
 
@@ -310,6 +337,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Kviz(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Mapa(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Robot(h) => h.kresli_pauzu(v, mierka),
+            HraNaObrazovke::Timy(h) => h.kresli_pauzu(v, mierka),
         }
     }
 }
@@ -334,7 +362,7 @@ mod skusky {
         assert_eq!(mena, ["Hudba", "Matematika", "Zemepis", "Informatika"], "len kategórie s hrou, v poradí");
         assert!(koren.iter().all(|p| p.druh == DruhPolozky::Priecinok));
         let pocty: Vec<Option<u32>> = koren.iter().map(|p| p.pocet).collect();
-        assert_eq!(pocty, [Some(1), Some(1), Some(1), Some(2)], "Informatika: Robot a Kyberbezpečnosť");
+        assert_eq!(pocty, [Some(1), Some(1), Some(1), Some(3)], "Informatika: Robot, Kyberbezpečnosť, tímy");
         let hudba = polozky(&[Kategoria::Hudba.id()], Jazyk::Sk);
         assert_eq!((hudba.len(), hudba[0].id, hudba[0].druh), (1, 1, DruhPolozky::Hra));
         assert_eq!(hudba[0].nazov, "Klaviatúra");
@@ -360,8 +388,9 @@ mod skusky {
             assert_eq!(hra.chce_klavesy(), h == HraId::Klaviatura);
             assert!(!hra.potrebuje_tiky(), "{h:?}: na úvode bez tikov");
             assert!(hra.kluc(Kluc::Ok, Jazyk::Sk).prekreslit, "{h:?}: OK začne");
-            // Robot nemá čas kola – tiky len počas behu programu
-            assert_eq!(hra.potrebuje_tiky(), h != HraId::Robot, "{h:?}: Základ má čas / rytmus");
+            // Robot nemá čas kola (tiky len počas behu programu), tímy idú tempom učiteľa
+            let bez_casu = matches!(h, HraId::Robot | HraId::TimovyKviz);
+            assert_eq!(hra.potrebuje_tiky(), !bez_casu, "{h:?}: Základ má čas / rytmus");
             let k = hra.kresli(&v, 0.5);
             assert_eq!(k.p.sirka, (st.sirka_plochy * 0.5).round() as usize);
             hra.kluc(Kluc::Spat, Jazyk::Sk);

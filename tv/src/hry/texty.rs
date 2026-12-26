@@ -230,6 +230,45 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Robot je v cieli! Príkazov: {n} (najkratšie riešenie: {min}) · +{body} bodov",
         "The robot made it! Commands: {n} (shortest solution: {min}) · +{body} points",
     ),
+    // tímový režim bez telefónov (kap. 3.3, bod 4)
+    ("hry.timy.nazov", "Kyberbezpečnost – týmy", "Kyberbezpečnosť – tímy", "Cyber safety – teams"),
+    (
+        "hry.timy.pravidla",
+        "Hra pro třídu bez telefonů. Týmy odpovídají nahlas nebo kartičkou A–D. Učitel stiskne OK a ukáže \
+         správnou odpověď, potom číslicí 1–4 dá bod týmům, které měly pravdu. Nic se neukládá.",
+        "Hra pre triedu bez telefónov. Tímy odpovedajú nahlas alebo kartičkou A–D. Učiteľ stlačí OK a ukáže \
+         správnu odpoveď, potom číslicou 1–4 dá bod tímom, ktoré mali pravdu. Nič sa neukladá.",
+        "A class game without phones. Teams answer aloud or with an A–D card. The teacher presses OK to show the \
+         right answer, then gives a point with digits 1–4 to the teams that were right. Nothing is saved.",
+    ),
+    ("hry.timy.rezim", "Pro třídu", "Pre triedu", "For the class"),
+    ("hry.timy.pocet", "Počet týmů: {n}", "Počet tímov: {n}", "Number of teams: {n}"),
+    ("hry.timy.tim", "Tým {n}: {body}", "Tím {n}: {body}", "Team {n}: {body}"),
+    ("hry.timy.vitaz", "Vyhrává tým {n}!", "Vyhráva tím {n}!", "Team {n} wins!"),
+    (
+        "hry.timy.remiza",
+        "Nerozhodně – výborně všichni!",
+        "Nerozhodne – výborne všetci!",
+        "A draw – well done everyone!",
+    ),
+    (
+        "hry.timy.napoveda_uvod",
+        "vlevo, vpravo – počet týmů · OK – začít · Zpět – odejít",
+        "vľavo, vpravo – počet tímov · OK – začať · Späť – odísť",
+        "left, right – number of teams · OK – start · Back – leave",
+    ),
+    (
+        "hry.timy.napoveda_kolo",
+        "OK – ukázat správnou odpověď · Zpět – pauza",
+        "OK – ukázať správnu odpoveď · Späť – pauza",
+        "OK – show the right answer · Back – pause",
+    ),
+    (
+        "hry.timy.napoveda_vyhodnotenie",
+        "1–4 – bod týmu · OK – další otázka",
+        "1–4 – bod tímu · OK – ďalšia otázka",
+        "1–4 – point for a team · OK – next question",
+    ),
     ("hry.rychlopocty.nazov", "Rychlopočty", "Rýchlopočty", "Quick maths"),
     (
         "hry.rychlopocty.pravidla",

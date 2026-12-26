@@ -15,7 +15,7 @@
 //! - [`katalog`] – kategórie a hry záložky Hry v LÝRE a jedna obrazovka hry pre hostiteľa.
 //!
 //! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kde leží obec?**, **Robot na mriežke**,
-//! **Kyberbezpečnosť – Odhaľ podvod**.
+//! **Kyberbezpečnosť – Odhaľ podvod** (aj tímový režim bez telefónov – [`kviz::Kviz::timovy`]).
 
 pub mod casovac;
 pub mod katalog;
