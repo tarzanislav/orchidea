@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Uloženie plátna do obrázka PNG (vlastný kód, R122).
+mod dvojice;
 pub mod png;
 /// **H411:** prepis hangulu, kany, azbuky a gréčtiny do latinky (písmo tieto znaky nemá).
 pub mod prepis;
@@ -557,6 +558,8 @@ type KlucMasky = (char, u32, u32, u32);
 #[derive(Debug)]
 pub struct Pismo {
     znaky: HashMap<char, Znak>,
+    /// Už spočítané dvojice znakov – [`Pismo::dvojica`] (text sa meria často, tvary sa nemenia).
+    dvojice: RefCell<dvojice::PamatDvojic>,
     pamat: RefCell<HashMap<KlucMasky, Rc<Maska>>>,
 }
 
@@ -579,7 +582,7 @@ impl Pismo {
             let sirka = z.sirka + navyse;
             znaky.insert(c, Znak { sirka, tahy: tahy_znaku });
         }
-        Pismo { znaky, pamat: RefCell::new(HashMap::new()) }
+        Pismo { znaky, dvojice: RefCell::default(), pamat: RefCell::new(HashMap::new()) }
     }
 
     /// Má písmo tento znak? (Neznámy znak sa nakreslí ako „?“.)
@@ -639,10 +642,14 @@ impl Pismo {
         self.znak(c).sirka * velkost + hrubka + 0.14 * velkost
     }
 
-    /// Šírka textu v bodoch obrazu.
+    /// Šírka textu v bodoch obrazu (s medzerami podľa tvaru písmen – [`Pismo::dvojica`]).
     pub fn sirka(&self, text: &str, velkost: f32, hrubka: f32) -> f32 {
         let text = self.do_pisma(text);
-        let s: f32 = text.chars().map(|c| self.posun(c, velkost, hrubka)).sum();
+        let mut znaky = text.chars().peekable();
+        let mut s = 0.0;
+        while let Some(c) = znaky.next() {
+            s += self.posun_v_texte(c, znaky.peek().copied(), velkost, hrubka);
+        }
         if text.is_empty() { 0.0 } else { s - 0.14 * velkost }
     }
 
@@ -654,14 +661,17 @@ impl Pismo {
         }
         let tri_bodky = self.posun('…', velkost, hrubka);
         let mut s = String::new();
-        let mut w = 0.0;
+        // w = posun pera za ponechanými znakmi bez úpravy medzery za posledným (tá závisí od toho, čo nasleduje)
+        let (mut w, mut pred) = (0.0, None);
         for c in text.chars() {
+            let k = pred.map_or(0.0, |p| self.dvojica(p, Some(c)) * velkost);
             let p = self.posun(c, velkost, hrubka);
-            if w + p + tri_bodky > max {
+            if w + k + p + self.dvojica(c, Some('…')) * velkost + tri_bodky > max {
                 break;
             }
-            w += p;
+            w += k + p;
             s.push(c);
+            pred = Some(c);
         }
         s.trim_end().to_string() + "…"
     }
@@ -960,7 +970,8 @@ impl Platno {
         // H411: hangul, kana, azbuka, gréčtina prepísané do latinky (ako pri meraní – `Pismo::sirka`)
         let text = pismo.do_pisma(text);
         let svetly = (farba >> 16 & 0xFF) * 3 + (farba >> 8 & 0xFF) * 6 + (farba & 0xFF) > 1400;
-        for c in text.chars() {
+        let mut znaky = text.chars().peekable();
+        while let Some(c) = znaky.next() {
             if c != ' ' && c != '\u{a0}' {
                 let m = pismo.maska(c, velkost, hrubka, sklon);
                 let (dx, dy) = (pero.round() as i32 - m.ox, y - m.oy);
@@ -982,7 +993,7 @@ impl Platno {
                     }
                 }
             }
-            pero += pismo.posun(c, velkost, hrubka);
+            pero += pismo.posun_v_texte(c, znaky.peek().copied(), velkost, hrubka);
         }
         pero - 0.14 * velkost
     }
@@ -1062,7 +1073,7 @@ mod skusky {
         assert!((posun - SKLON_KURZIVY * 32.0).abs() < 2.0, "posun {posun}");
     }
 
-    /// Návrh z Večernice: rozdielne I a l, číslice rovnakej šírky, rozložená diakritika, neviditeľné znaky.
+    /// Návrh z Večernice: rozdielne I a l, číslice rovnakej šírky, rozložená diakritika, neviditeľné znaky, medzery.
     #[test]
     fn navrh_vecernice() {
         let pismo = Pismo::stonka();
@@ -1078,10 +1089,60 @@ mod skusky {
         assert_eq!(pismo.do_pisma("C\u{30c}ernobyl\u{30c} i\u{301} u\u{30a} d\u{30c}"), "Černobyľ í ů ď");
         assert_eq!(pismo.do_pisma("mäk\u{ad}ký\u{200b} 10\u{202f}000"), "mäkký 10\u{a0}000");
         assert!(matches!(pismo.do_pisma("Žltý kôň – 20:15"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(pismo.dvojica('n', Some('n')), 0.0);
+        assert_eq!(pismo.dvojica('1', Some('1')), 0.0);
+        assert!(pismo.dvojica('T', Some('o')) < -0.05 && pismo.dvojica('ľ', Some('a')) < -0.02);
+        for a in ABECEDA.chars() {
+            for b in ABECEDA.chars() {
+                assert!((-0.12..=0.0).contains(&pismo.dvojica(a, Some(b))), "{a}{b}");
+            }
+        }
         // zvislý ťah hrúbky okolo 1 bodu má jeden plný stĺpec bodov
         let mut p = Platno::nove(40, 40, 0);
         p.text(&pismo, "I", 10.0, 30.0, 12.0, 1.1, 0xFFFFFF);
         assert!(p.body[24 * 40..25 * 40].contains(&0xFFFFFF), "ťah nie je ostrý");
+    }
+
+    /// H461: nameraná šírka (`sirka`) = nakreslená (`Platno::text`) aj s medzerami podľa tvaru, aj s rozloženou
+    /// diakritikou; nezlomiteľná medzera sa nezužuje; skrátený text sa zmestí a nie je kratší, ako treba.
+    #[test]
+    fn dvojice_namerana_sirka_sedi_s_kreslenim() {
+        let pismo = Pismo::stonka();
+        for t in [
+            "To Va ry ľa",
+            "AVATAR – Toy Story",
+            "C\u{30c}ernobyl\u{30c}",
+            "Wolf «Ty» 12+",
+            "P.Y. f/j",
+            "★ 8,4",
+        ] {
+            for (v, h, sklon) in [(28.0, 2.35, 0.0), (16.0, 1.45, SKLON_KURZIVY), (12.0, 1.1, 0.0)] {
+                let mut p = Platno::nove(900, 80, 0);
+                let koniec = p.text_so_sklonom(&pismo, t, 10.0, 60.0, v, h, 0xFFFFFF, sklon);
+                let s = pismo.sirka(t, v, h);
+                assert!((koniec - 10.0 - s).abs() < 1e-3, "{t} {v}: nakreslené {} proti {s}", koniec - 10.0);
+            }
+        }
+        // medzery podľa tvaru text naozaj zúžia, nezlomiteľná medzera ostane celá
+        let bez: f32 = "To Va".chars().map(|c| pismo.posun(c, 28.0, 2.35)).sum::<f32>() - 0.14 * 28.0;
+        assert!(pismo.sirka("To Va", 28.0, 2.35) < bez - 4.0);
+        assert_eq!(pismo.dvojica('\u{a0}', Some('T')), 0.0);
+        assert_eq!(pismo.dvojica('o', Some('\u{a0}')), 0.0);
+        let dlhy = "Tom a Jerry: Veľký útek z Avatar Toy Story";
+        for max in [60.0, 120.0, 200.0, 300.0] {
+            let k = pismo.skrat(dlhy, max, 16.0, 1.45);
+            assert!(pismo.sirka(&k, 16.0, 1.45) <= max, "{k} {max}");
+            // o jeden znak dlhší by sa už nezmestil
+            let n = k.trim_end_matches('…').chars().count();
+            let dlhsi: String = dlhy.chars().take(n + 1).collect::<String>().trim_end().to_string() + "…";
+            if dlhsi.chars().count() > k.chars().count() {
+                assert!(pismo.sirka(&dlhsi, 16.0, 1.45) > max, "{dlhsi} {max}");
+            }
+        }
+        // pamäť dvojíc: opakované meranie nepridáva
+        let n = pismo.dvojic_v_pamati();
+        pismo.sirka("To Va ry ľa", 28.0, 2.35);
+        assert_eq!(pismo.dvojic_v_pamati(), n);
     }
 
     fn a_koniec(pismo: &Pismo, t: &str) -> f32 {

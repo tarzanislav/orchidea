@@ -446,7 +446,8 @@ fn zalom(p: &Pismo, riadok: &str, max: f32, velkost: f32, hrubka: f32) -> Vec<St
     v
 }
 
-/// Nakreslí riadok po znakoch (pero podľa hrúbky výplne, kresba hrúbkou `hrubka_kresby` – obrys aj výplň sedia).
+/// Nakreslí riadok po znakoch (pero podľa hrúbky výplne, kresba hrúbkou `hrubka_kresby` – obrys aj výplň sedia);
+/// vráti koniec textu (rovnako ako `Platno::text` – šírka sedí s `Pismo::sirka`, aj s medzerami podľa tvaru).
 #[allow(clippy::too_many_arguments)]
 fn kresli_riadok(
     pl: &mut Platno,
@@ -458,17 +459,20 @@ fn kresli_riadok(
     hrubka: f32,
     hrubka_kresby: f32,
     farba: u32,
-) {
+) -> f32 {
     let mut pero = x;
     let mut b = [0u8; 4];
     // rovnaký text ako pri meraní (`Pismo::sirka`): zložená diakritika, bez neviditeľných znakov, prepis
     let t = p.do_pisma(t);
-    for c in t.chars() {
+    let mut znaky = t.chars().peekable();
+    while let Some(c) = znaky.next() {
         if c != ' ' && c != '\u{a0}' {
             pl.text(p, c.encode_utf8(&mut b), pero, zakladna, velkost, hrubka_kresby, farba);
         }
-        pero += p.posun(c, velkost, hrubka);
+        // H461: aj úprava medzery podľa tvaru dvojice (`Pismo::dvojica`) – ako pri meraní
+        pero += p.posun_v_texte(c, znaky.peek().copied(), velkost, hrubka);
     }
+    pero - 0.14 * velkost
 }
 
 /// Textové titulky do bitmapy: rámec `w`×`h`, obdĺžnik videa `v` (x, y, šírka, výška).
@@ -725,6 +729,20 @@ mod skusky {
         let svetle_dole = ciel[180 * 640 * 4..].chunks(4).filter(|p| p[0] > 200).count();
         let svetle_hore = ciel[..180 * 640 * 4].chunks(4).filter(|p| p[0] > 200).count();
         assert!(svetle_dole > 100 && svetle_hore == 0);
+    }
+
+    /// H461: riadok titulkov kreslený po znakoch končí presne na šírke z `Pismo::sirka` (medzery podľa tvaru dvojíc,
+    /// rozložená diakritika, voliteľný spojovník) – stred riadku sedí a obrys s výplňou sa kryjú.
+    #[test]
+    fn riadok_po_znakoch_sedi_so_sirkou() {
+        let p = Pismo::stonka();
+        for t in ["To Va – ľavý Wolf", "C\u{30c}ernobyl\u{30c} ma\u{301}k\u{ad}ky", "AVATAR 12+ ♪"] {
+            let (velkost, hrubka) = (36.0, 3.96);
+            let mut pl = Platno::nove(1200, 80, 0);
+            let koniec = kresli_riadok(&mut pl, &p, t, 10.0, 60.0, velkost, hrubka, hrubka + 2.0, 0x0000FF);
+            let s = p.sirka(t, velkost, hrubka);
+            assert!((koniec - 10.0 - s).abs() < 1e-3, "{t}: nakreslené {} proti {s}", koniec - 10.0);
+        }
     }
 
     /// Blok PGS (segmenty: druh, dĺžka 16 b, údaje – ako v bloku Matrosky) so skupinou zobrazenia: obdĺžnik
