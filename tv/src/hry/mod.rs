@@ -10,15 +10,18 @@
 //! - [`ramec`] – fázy hry Úvod → Kolo → Vyhodnotenie → Výsledok, pauza tlačidlom Späť s otázkou „Naozaj skončiť?“.
 //!
 //! - [`kviz`] – kvízové kolo A–D pre všetky kvízové hry, [`obsah`] – sady otázok zo súboru, [`kviz_sady`] – kvíz zo sady;
+//! - [`mapa`] – Kde leží obec? (mapa SK a CZ s krajmi odvodenými z bodov obcí);
 //! - [`katalog`] – kategórie a hry záložky Hry v LÝRE a jedna obrazovka hry pre hostiteľa.
 //!
-//! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kyberbezpečnosť – Odhaľ podvod**.
+//! Hry: **Klaviatúra** (H435, hudobný stroj `lyra-klaviatura`), **Rýchlopočty**, **Kde leží obec?**,
+//! **Kyberbezpečnosť – Odhaľ podvod**.
 
 pub mod casovac;
 pub mod katalog;
 pub mod klaviatura;
 pub mod kviz;
 pub mod kviz_sady;
+pub mod mapa;
 pub mod obsah;
 pub mod profil;
 pub mod ramec;

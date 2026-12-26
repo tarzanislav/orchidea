@@ -25,14 +25,14 @@ pub const PRIKLADOV: usize = 10;
 pub const CAS_PRIKLADU_MS: u32 = 15_000;
 
 /// Vlastný generátor xorshift64* (Marsaglia 2003, Vigna 2016).
-struct Nahoda(u64);
+pub(super) struct Nahoda(u64);
 
 impl Nahoda {
-    fn nova(semienko: u64) -> Nahoda {
+    pub(super) fn nova(semienko: u64) -> Nahoda {
         Nahoda(semienko.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    fn dalsie(&mut self) -> u64 {
+    pub(super) fn dalsie(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;

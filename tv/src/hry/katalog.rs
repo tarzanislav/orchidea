@@ -12,6 +12,7 @@ use super::casovac::VolbaCasu;
 use super::klaviatura::{Klaviatura, PrikazKlaviatury};
 use super::kviz::ZvukKvizu;
 use super::kviz_sady::KvizSady;
+use super::mapa::KdeLeziObec;
 use super::obsah::kyberbezpecnost;
 use super::profil::Profil;
 use super::rychlopocty::Rychlopocty;
@@ -69,10 +70,12 @@ pub enum HraId {
     Klaviatura,
     Rychlopocty,
     Kyberbezpecnost,
+    KdeLeziObec,
 }
 
 impl HraId {
-    pub const VSETKY: [HraId; 3] = [HraId::Klaviatura, HraId::Rychlopocty, HraId::Kyberbezpecnost];
+    pub const VSETKY: [HraId; 4] =
+        [HraId::Klaviatura, HraId::Rychlopocty, HraId::KdeLeziObec, HraId::Kyberbezpecnost];
 
     /// Stály identifikátor položky hry.
     pub fn id(self) -> u32 {
@@ -80,6 +83,7 @@ impl HraId {
             HraId::Klaviatura => 1,
             HraId::Rychlopocty => 2,
             HraId::Kyberbezpecnost => 3,
+            HraId::KdeLeziObec => 4,
         }
     }
 
@@ -93,6 +97,7 @@ impl HraId {
             HraId::Klaviatura => "klaviatura",
             HraId::Rychlopocty => "rychlopocty",
             HraId::Kyberbezpecnost => "kyberbezpecnost",
+            HraId::KdeLeziObec => "kde_lezi_obec",
         }
     }
 
@@ -101,6 +106,7 @@ impl HraId {
             HraId::Klaviatura => Kategoria::Hudba,
             HraId::Rychlopocty => Kategoria::Matematika,
             HraId::Kyberbezpecnost => Kategoria::Informatika,
+            HraId::KdeLeziObec => Kategoria::Zemepis,
         }
     }
 
@@ -109,6 +115,7 @@ impl HraId {
             HraId::Klaviatura => "hry.klaviatura.nazov",
             HraId::Rychlopocty => "hry.rychlopocty.nazov",
             HraId::Kyberbezpecnost => "hry.kyberbezpecnost.nazov",
+            HraId::KdeLeziObec => "hry.mapa.nazov",
         }
     }
 }
@@ -162,10 +169,20 @@ pub enum HraNaObrazovke {
     Klaviatura(Box<Klaviatura>),
     Rychlopocty(Box<Rychlopocty>),
     Kviz(Box<KvizSady>),
+    Mapa(Box<KdeLeziObec>),
+}
+
+/// Údaje hier, ktoré má hostiteľ (súbory systému, nie hry).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UdajeHier<'a> {
+    /// zoznam obcí a krajov SK a CZ (`krajina<TAB>kraj<TAB>obec<TAB>šírka<TAB>dĺžka` – súbor okna Počasia);
+    /// bez neho hra Kde leží obec? nemá mapu
+    pub obce: &'a str,
 }
 
 /// Spustí hru `id` (z [`crate::lyra::Prikaz::Otvor`]); `semienko` dáva hostiteľ (napr. čas), aby boli príklady
-/// a poradie otázok zakaždým iné.
+/// a poradie otázok zakaždým iné; `udaje` – súbory systému (zoznam obcí pre mapu).
+#[allow(clippy::too_many_arguments)]
 pub fn spusti(
     id: u32,
     st: StupnicaTv,
@@ -173,6 +190,7 @@ pub fn spusti(
     semienko: u64,
     volba_casu: VolbaCasu,
     j: Jazyk,
+    udaje: &UdajeHier,
 ) -> Option<HraNaObrazovke> {
     Some(match HraId::z_id(id)? {
         HraId::Klaviatura => {
@@ -193,6 +211,12 @@ pub fn spusti(
             volba_casu,
             j,
         ))),
+        HraId::KdeLeziObec => {
+            if udaje.obce.is_empty() {
+                return None;
+            }
+            HraNaObrazovke::Mapa(Box::new(KdeLeziObec::nova(st, udaje.obce, profil, semienko, volba_casu, j)))
+        }
     })
 }
 
@@ -209,6 +233,7 @@ impl HraNaObrazovke {
             }
             HraNaObrazovke::Rychlopocty(h) => kviz(h.kluc(k, j)),
             HraNaObrazovke::Kviz(h) => kviz(h.kluc(k, j)),
+            HraNaObrazovke::Mapa(h) => kviz(h.kluc(k, j)),
         }
     }
 
@@ -237,6 +262,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Klaviatura(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Rychlopocty(h) => h.potrebuje_tiky(),
             HraNaObrazovke::Kviz(h) => h.potrebuje_tiky(),
+            HraNaObrazovke::Mapa(h) => h.potrebuje_tiky(),
         }
     }
 
@@ -252,6 +278,7 @@ impl HraNaObrazovke {
             }
             HraNaObrazovke::Rychlopocty(h) => kviz(h.tik(ms)),
             HraNaObrazovke::Kviz(h) => kviz(h.tik(ms)),
+            HraNaObrazovke::Mapa(h) => kviz(h.tik(ms)),
         }
     }
 
@@ -260,6 +287,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Klaviatura(h) => h.kresli(v, mierka),
             HraNaObrazovke::Rychlopocty(h) => h.kresli(v, mierka),
             HraNaObrazovke::Kviz(h) => h.kresli(v, mierka),
+            HraNaObrazovke::Mapa(h) => h.kresli(v, mierka),
         }
     }
 
@@ -268,6 +296,7 @@ impl HraNaObrazovke {
             HraNaObrazovke::Klaviatura(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Rychlopocty(h) => h.kresli_pauzu(v, mierka),
             HraNaObrazovke::Kviz(h) => h.kresli_pauzu(v, mierka),
+            HraNaObrazovke::Mapa(h) => h.kresli_pauzu(v, mierka),
         }
     }
 }
@@ -289,7 +318,7 @@ mod skusky {
     fn katalog_kategorie_a_hry() {
         let koren = polozky(&[], Jazyk::Sk);
         let mena: Vec<&str> = koren.iter().map(|p| p.nazov.as_str()).collect();
-        assert_eq!(mena, ["Hudba", "Matematika", "Informatika"], "len kategórie s hrou, v poradí");
+        assert_eq!(mena, ["Hudba", "Matematika", "Zemepis", "Informatika"], "len kategórie s hrou, v poradí");
         assert!(koren.iter().all(|p| p.druh == DruhPolozky::Priecinok && p.pocet == Some(1)));
         let hudba = polozky(&[Kategoria::Hudba.id()], Jazyk::Sk);
         assert_eq!((hudba.len(), hudba[0].id, hudba[0].druh), (1, 1, DruhPolozky::Hra));
@@ -303,6 +332,7 @@ mod skusky {
 
     #[test]
     fn spustenie_kazdej_hry_a_jednotne_ovladanie() {
+        let udaje = UdajeHier { obce: include_str!("../../../sklenik/klic/data/obce-sk-cz.tsv") };
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
         let v = Vzhlad {
             tema: &orchidea_vzhlad::tema::NOC,
@@ -310,7 +340,8 @@ mod skusky {
             jazyk: Jazyk::Sk,
         };
         for h in HraId::VSETKY {
-            let mut hra = spusti(h.id(), st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk).expect("hra");
+            let mut hra =
+                spusti(h.id(), st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk, &udaje).expect("hra");
             assert_eq!(hra.chce_klavesy(), h == HraId::Klaviatura);
             assert!(!hra.potrebuje_tiky(), "{h:?}: na úvode bez tikov");
             assert!(hra.kluc(Kluc::Ok, Jazyk::Sk).prekreslit, "{h:?}: OK začne");
@@ -323,10 +354,15 @@ mod skusky {
             assert!(hra.kluc(Kluc::Ok, Jazyk::Sk).odchod, "{h:?}: Skončiť");
         }
         assert!(
-            spusti(Kategoria::Hudba.id(), st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk).is_none()
+            spusti(Kategoria::Hudba.id(), st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk, &udaje)
+                .is_none()
+        );
+        // bez zoznamu obcí sa mapa nespustí (hostiteľ ju potom neponúkne)
+        assert!(
+            spusti(4, st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk, &UdajeHier::default()).is_none()
         );
         // Klaviatúra: USB klávesnica dáva tón
-        let mut k = spusti(1, st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk).unwrap();
+        let mut k = spusti(1, st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk, &udaje).unwrap();
         assert_eq!(
             k.klaves(30, true).zvuk,
             [ZvukHry::Ton(PrikazKlaviatury::Stlac { nota: 60, sila: super::super::klaviatura::SILA })]

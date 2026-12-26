@@ -69,6 +69,69 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Read the question and choose the right answer with the arrows and OK, or with a digit. After each answer you will see why.",
     ),
     // Rýchlopočty (H436, kap. 2.4)
+    // Kde leží obec? (kap. 2.3)
+    ("hry.mapa.nazov", "Kde leží obec?", "Kde leží obec?", "Where is the town?"),
+    (
+        "hry.mapa.pravidla",
+        "Objeví se jméno obce. Šipkami posuň zaměřovač na mapě tam, kde podle tebe leží, a potvrď OK. Když se \
+         šipkou vrátíš opačným směrem, krok se zmenší – tak se dá mířit přesně. Čím blíž, tím víc bodů.",
+        "Ukáže sa meno obce. Šípkami posuň zameriavač na mape tam, kde podľa teba leží, a potvrď OK. Keď sa \
+         šípkou vrátiš opačným smerom, krok sa zmenší – tak sa dá mieriť presne. Čím bližšie, tým viac bodov.",
+        "A town name appears. Use the arrows to move the crosshair on the map to where you think it is and press \
+         OK. Going back in the opposite direction makes the step smaller, so you can aim precisely. The closer, \
+         the more points.",
+    ),
+    (
+        "hry.mapa.pravidla_kraj",
+        "Objeví se jméno krajského města. Šipkami posuň zaměřovač do kraje, ve kterém leží, a potvrď OK. Dole \
+         vidíš, ve kterém kraji zaměřovač je.",
+        "Ukáže sa meno krajského mesta. Šípkami posuň zameriavač do kraja, v ktorom leží, a potvrď OK. Dole \
+         vidíš, v ktorom kraji zameriavač je.",
+        "The name of a regional capital appears. Use the arrows to move the crosshair into its region and press \
+         OK. The region under the crosshair is shown at the bottom.",
+    ),
+    ("hry.mapa.slovensko", "Slovensko", "Slovensko", "Slovakia"),
+    ("hry.mapa.cesko", "Česko", "Česko", "Czechia"),
+    ("hry.mapa.mapa", "Mapa: {krajina}", "Mapa: {krajina}", "Map: {krajina}"),
+    ("hry.mapa.otazka", "Kde leží {obec}?", "Kde leží {obec}?", "Where is {obec}?"),
+    ("hry.mapa.zameriavac", "Zaměřovač: {kraj}", "Zameriavač: {kraj}", "Crosshair: {kraj}"),
+    ("hry.mapa.mimo", "mimo mapu", "mimo mapy", "off the map"),
+    (
+        "hry.mapa.vzdialenost",
+        "Vzdálenost {km} km · +{body} bodů",
+        "Vzdialenosť {km} km · +{body} bodov",
+        "Distance {km} km · +{body} points",
+    ),
+    (
+        "hry.mapa.spravny_kraj",
+        "Správně – je to v tomto kraji.",
+        "Správne – je to v tomto kraji.",
+        "Correct – it is in this region.",
+    ),
+    (
+        "hry.mapa.iny_kraj",
+        "Leží v jiném kraji – správné místo má značku ✓.",
+        "Leží v inom kraji – správne miesto má značku ✓.",
+        "It is in another region – the right place is marked ✓.",
+    ),
+    (
+        "hry.mapa.priemer",
+        "Průměrná vzdálenost: {km} km",
+        "Priemerná vzdialenosť: {km} km",
+        "Average distance: {km} km",
+    ),
+    (
+        "hry.mapa.napoveda_uvod",
+        "vlevo, vpravo – mapa · OK – začít · Zpět – odejít",
+        "vľavo, vpravo – mapa · OK – začať · Späť – odísť",
+        "left, right – map · OK – start · Back – leave",
+    ),
+    (
+        "hry.mapa.napoveda_kolo",
+        "šipky – posun (zpět = menší krok) · OK – tady · Zpět – pauza",
+        "šípky – posun (naspäť = menší krok) · OK – tu · Späť – pauza",
+        "arrows – move (back = smaller step) · OK – here · Back – pause",
+    ),
     ("hry.rychlopocty.nazov", "Rychlopočty", "Rýchlopočty", "Quick maths"),
     (
         "hry.rychlopocty.pravidla",
@@ -170,6 +233,7 @@ mod skusky {
             include_str!("rychlopocty.rs"),
             include_str!("obsah.rs"),
             include_str!("kviz_sady.rs"),
+            include_str!("mapa.rs"),
             include_str!("katalog.rs"),
         ];
         for (k, ..) in KATALOG {
