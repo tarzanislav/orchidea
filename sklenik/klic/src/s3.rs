@@ -3896,7 +3896,9 @@ pub fn klient_siete(
         DNS_S3.with(|d| d.set(d.get() + t.elapsed()));
         r
     });
-    let prenos = lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz);
+    // H460: spoločný strážca požiadaviek procesu najbližšie k sieti (strop /items, odstup po 429/503)
+    let prenos =
+        crate::s3_strazca::PrenosSoStrazcom::novy(lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz));
     // H52: plán, titulky, obrázky a priebeh s opakovaním po dočasnej chybe siete
     let prenos = PrenosSOpakovanim { vnutri: prenos, spi: std::thread::sleep };
     // H71: rozpis času (druh cesty, DNS, TCP, TLS, server, prenos) – len čísla
@@ -5825,6 +5827,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// relácii a pamäť na kartu. Do záznamu len počty.
     fn parovanie_na_pozadi(&mut self) -> bool {
         use crate::s3_parovanie as sp;
+        use crate::s3_strazca::Ucel;
         let Ok((dnes, ciele)) = self.podmienky_parovania() else { return false };
         if !self.parovanie.nacitane {
             self.nacitaj_parovanie();
@@ -5872,7 +5875,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H392: čas od spárovania (štartu) do riadkov denníka s výsledkom
         self.parovanie.cas = Some((self.parovanie_od.0.elapsed(), self.parovanie_od.1));
         let Some(k) = self.klient.as_mut() else { return false };
-        let po = self.parovanie.krok(k, &ciele, dnes);
+        // H460: prvé načítanie knižnice (ešte nijaký výsledok) pomaly s denným stropom, inak strop pozadia
+        let u = if self.parovanie.vysledok().is_none() { Ucel::Prve } else { Ucel::Pozadie };
+        let po = crate::s3_strazca::s_ucelom(u, || self.parovanie.krok(k, &ciele, dnes));
         // H380: prvé párovanie (zoznamy ešte nie sú v menu – ani predbežný výsledok) rýchlejším tempom, **len strany
         // knižnice** (kontrola H380 K4) – zoznamy do ~1 min po spárovaní; detaily vždy tempom TEMPO (1/s) v pokoji.
         // H392: kým sa niektorý zoznam hľadá (aj po rýchlom výsledku z označení)
@@ -6870,6 +6875,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
         loop {
+            // H460: raz za hodinu počty požiadaviek podľa druhu (len čísla) do denníka a čiernej skrinky
+            if let Some(r) = crate::s3_strazca::riadok_hodiny() {
+                (v.posli)(SpravaS3::Zaznam(r));
+            }
             let (p, z_fronty) = match odlozeny.take() {
                 Some(p) => (p, false),
                 None => match rx.try_recv() {
@@ -6964,13 +6973,16 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     odlozeny = Some(dalsi);
                 }
             }
-            if let PrikazS3::Parovanie { meno } = &p {
-                v.parovanie(meno, &rx, &mut odlozeny);
-            } else if let PrikazS3::Prepoj(skupina) = &p {
-                v.prepojenie(skupina, &rx, &mut odlozeny);
-            } else {
-                v.prikaz(p);
-            }
+            // H460: príkaz relácie = akcia človeka (strop /items), príprava vopred a práca vlákna = pozadie
+            crate::s3_strazca::s_ucelom(crate::s3_strazca::ucel_prikazu(&p), || {
+                if let PrikazS3::Parovanie { meno } = &p {
+                    v.parovanie(meno, &rx, &mut odlozeny);
+                } else if let PrikazS3::Prepoj(skupina) = &p {
+                    v.prepojenie(skupina, &rx, &mut odlozeny);
+                } else {
+                    v.prikaz(p);
+                }
+            });
             // H181 D1: pokoj pre zber na pozadí sa počíta od konca príkazu relácie (párovanie, plán trvajú)
             if !z_fronty {
                 v.nahodne.prikaz_hotovy = Some(Instant::now());

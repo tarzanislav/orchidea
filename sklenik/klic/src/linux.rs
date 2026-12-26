@@ -7028,6 +7028,8 @@ pub fn spusti() {
                     for kod in k.cec {
                         // H318: kláves robota – brána potvrdení klonu ho nepustí
                         klon.brana.robot(Instant::now());
+                        // H460: proces TV dá požiadavkám S3 robota vlastný denný strop
+                        crate::s3_strazca::znacka_robota();
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
                         tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(kod), false);

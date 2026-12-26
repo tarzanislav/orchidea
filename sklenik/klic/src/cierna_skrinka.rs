@@ -795,6 +795,8 @@ const DOLEZITE: &[&str] = &[
     // H396: reštart s poistkou – volanie, núdzový sysrq, po štarte plánovaný reštart (nie pád) a jeho trvanie
     "RESTART_",
     "STRAZCA_SIETE",
+    // H460: počty požiadaviek na server S3 podľa druhu raz za hodinu (len čísla)
+    "S3_POZIADAVKY",
     // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
     "FILM_ZDROJ prva_odpoved=200",
     // H406: pokus navyše pri filme IPTV (HLS podľa obsahu alebo prípona m3u8) a jeho výsledok
