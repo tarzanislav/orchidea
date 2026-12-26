@@ -125,6 +125,9 @@ mod otazka;
 // v `aktualizacia::restart_pouzivatelom`
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod vypnutie;
+// fronta C bod 7: časovač vypnutia u správcu systému (Domov pošle voľbu z Nastavení; pohotovosť ako po Vypnúť)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod casovac_vypnutia;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]

@@ -628,6 +628,12 @@ mod domov {
         true
     }
 
+    /// **Fronta C bod 4:** úroveň Domova po poslednom kroku (pre ukazovateľ hlasitosti na obrazovke); `None` = ešte
+    /// žiadny krok (alebo zvuk ide priechodom do TV – tam softvérová hlasitosť neplatí).
+    pub fn uroven_domova() -> Option<Hlasitost> {
+        *STAV_DOMOVA.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Domov pri štarte: vlákno `hlasitost` prečíta úroveň z karty (mimo štartu Domova) – keď spoločný súbor ešte
     /// nie je (prvý Domov po zapnutí krabičky), dá ju prehrávačom – a potom ukladá zmeny na kartu 5 s po
     /// poslednej.
