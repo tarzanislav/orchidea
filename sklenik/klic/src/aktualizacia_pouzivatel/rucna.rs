@@ -16,6 +16,10 @@
 //! **H455 (posudok bezpečnosti N4):** medzi ručnými kontrolami odstup [`ODSTUP`] – každá kontrola sú dve žiadosti na
 //! GitHub; žiadosť počas odstupu hneď dostane posledný výsledok a nič sa nesťahuje.
 //!
+//! **H470:** „Nainštalovať teraz“ ([`Ziadost::Instalacia`], riadok `hned::RIADOK_INSTALUJ`) ide tou istou cestou –
+//! zobudí vlákno ako ručná kontrola, len bez odstupu H455 (človek potvrdil otázku; nič navyše sa nesťahuje, keď je
+//! verzia už stiahnutá) a vlákno ho vybaví v `hned::krok` / `hned::po_kole`.
+//!
 //! Chladný systém: vlákno čaká na podmienke (žiadne krátke budenie), Domov nič nemeria ani nečaká.
 
 #![cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
@@ -34,6 +38,15 @@ pub const TEPLO: &str = "teplo";
 /// **H455 (posudok bezpečnosti N4):** najmenší odstup medzi dvoma kontrolami, ktoré šli na GitHub – ručná žiadosť
 /// počas neho dostane posledný výsledok (nič sa nesťahuje).
 pub const ODSTUP: Duration = Duration::from_secs(60);
+
+/// Žiadosť Domova od posledného kroku hlavnej slučky (poradie: inštalácia má prednosť pred kontrolou).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ziadost {
+    /// Skontrolovať teraz (H453)
+    Kontrola,
+    /// **H470:** Nainštalovať teraz / Stiahnuť a nainštalovať (po potvrdení otázky na obrazovke)
+    Instalacia,
+}
 
 /// Stav ručnej kontroly (čistá logika – skúša sa bez vlákna).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -75,6 +88,20 @@ impl RucnaKontrola {
             return (Some(slovo.clone()), false);
         }
         self.pyta_sa = true;
+        self.caka = true;
+        (None, true)
+    }
+
+    /// **H470:** človek potvrdil Nainštalovať teraz – ako [`Self::ziadost`], ale bez odstupu [`ODSTUP`] (človek
+    /// potvrdil otázku; inštalácia stiahnutej verzie nejde na server).
+    pub fn instalacia(&mut self) -> (Option<String>, bool) {
+        if !self.kanal {
+            return (Some(VYPNUTE.to_string()), false);
+        }
+        self.pyta_sa = true;
+        if self.bezi || self.caka {
+            return (None, false);
+        }
         self.caka = true;
         (None, true)
     }
@@ -180,11 +207,28 @@ pub fn riadok(slovo: &str) -> String {
     format!("{RIADOK_VYSLEDOK} {slovo}")
 }
 
-/// **Krok hlavnej slučky:** `ziadost` = Domov poslal [`RIADOK_ZIADOST`] od posledného kroku. Vráti riadok pre Domov
-/// (výsledok), ak je; riadky do denníka.
-pub fn krok(ziadost: bool) -> Option<String> {
+/// **Krok hlavnej slučky:** `ziadost` = Domov poslal [`RIADOK_ZIADOST`] (H470: alebo `hned::RIADOK_INSTALUJ`) od
+/// posledného kroku. Vráti riadok pre Domov (výsledok), ak je; riadky do denníka.
+pub fn krok(ziadost: Option<Ziadost>) -> Option<String> {
     let mut s = stav();
-    if ziadost {
+    if ziadost == Some(Ziadost::Instalacia) {
+        super::hned::ziadost_instalacie();
+        let (hned, zobud) = s.instalacia();
+        crate::linux::hlas(&format!(
+            "aktualizácie (H470): Nainštalovať teraz zo Stavu krabičky – {}",
+            if hned.is_some() {
+                "kanál nebeží"
+            } else {
+                "vlákno kanála zapíše verziu a krabička sa reštartuje"
+            }
+        ));
+        if zobud {
+            BUDIK.notify_all();
+        }
+        if let Some(v) = hned {
+            return Some(riadok(&v));
+        }
+    } else if ziadost.is_some() {
         let (hned, zobud) = s.ziadost(Instant::now());
         crate::linux::hlas(&format!(
             "aktualizácie (H453): ručná kontrola zo Stavu krabičky – {}",
@@ -209,6 +253,27 @@ pub fn krok(ziadost: bool) -> Option<String> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **H470:** Nainštalovať teraz – bez kanála hneď „vypnuté“; bez odstupu H455 (hneď po kontrole sa zaradí);
+    /// počas behu sa nezaradí druhý beh, výsledok príde z toho behu.
+    #[test]
+    fn h470_instalacia_bez_odstupu() {
+        let mut r = RucnaKontrola::default();
+        assert_eq!(r.instalacia(), (Some(VYPNUTE.to_string()), false));
+        r.zapni_kanal();
+        let t0 = Instant::now();
+        assert_eq!(r.ziadost(t0), (None, true));
+        r.zacni();
+        assert_eq!(r.instalacia(), (None, false), "beží – žiadny druhý beh");
+        r.skonci("stiahnuta", t0);
+        assert_eq!(r.vezmi().as_deref(), Some("stiahnuta"));
+        assert_eq!(r.ziadost(t0), (Some("stiahnuta".to_string()), false), "kontrola má odstup");
+        assert_eq!(r.instalacia(), (None, true), "inštalácia odstup nemá");
+        assert!(r.caka());
+        r.zacni();
+        r.skonci("instaluje", t0);
+        assert_eq!(r.vezmi().as_deref(), Some("instaluje"));
+    }
 
     /// Bez kanála hneď „vypnuté“; žiadosť sa zaradí raz – počas behu ani druhá žiadosť nespustí druhý beh, obe
     /// dostanú výsledok toho istého behu; automatická kontrola bez žiadosti nič nehlási; teplo odpovie hneď.

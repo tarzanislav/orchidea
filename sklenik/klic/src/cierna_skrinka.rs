@@ -832,6 +832,10 @@ const DOLEZITE: &[&str] = &[
     // H464: sonda archívu IPTV (iptv_sonda=ano) – stopy, jazyky, dni archívu, stavy HTTP; bez adries a mien
     "IPTV_SONDA",
     "aktualizácie (H350)",
+    // H470: verzia stiahnutá do pamäte, zápis na kľúč s dôvodom (tlačidlo, reštart, pohotovosť …), tichý štart
+    "AKTUALIZACIA_STIAHNUTA",
+    "AKTUALIZACIA_INSTALACIA",
+    "START_V_POHOTOVOSTI",
     "panic",
     "Oops",
     "nepodaril",

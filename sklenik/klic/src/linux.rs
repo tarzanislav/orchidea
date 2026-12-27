@@ -531,6 +531,7 @@ static STRAZCA_KARTY: Mutex<Option<fs::File>> = Mutex::new(None);
 static FB_VYMAZANE: AtomicBool = AtomicBool::new(false);
 // H459: logo štartéra na obrazovke jadra po aktualizácii (bez čiernej medzi dvoma logami)
 mod logo_fb;
+use crate::tichy_start::drz_tv;
 use logo_fb::LOGO_NA_FB;
 
 /// H38: strážcu otvorí raz (pri obraze cez KMS – karta patrí správcovi systému, strážca vlastníkom nie je).
@@ -5754,9 +5755,9 @@ pub fn spusti() {
                     // počas pokusu (aj v noci) krabička televízor sama nezapína – len keď ju človek zobudí
                     StavObrazu::Zapnuty if r.faza.is_some() && !r.rusi && necinnost >= 60 => false,
                     // dlhý test (aj po nečakanom reštarte v noci) zapne televízor len pre človeka; H382: aj štart po
-                    // aktualizácii v obraze u používateľa
+                    // aktualizácii v obraze u používateľa; H470: tichý štart (aj so zberačom) a kým sa značka číta
                     StavObrazu::Zapnuty
-                        if (dlhy || (po_aktualizacii && n.is_none_or(|n| n.pouzivatel))) && !clovek_bol =>
+                        if drz_tv(dlhy, po_aktualizacii, n.map(|n| n.pouzivatel)) && !clovek_bol =>
                     {
                         false
                     }
