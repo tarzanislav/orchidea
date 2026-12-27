@@ -1883,8 +1883,36 @@ impl MojeMedia {
 
     fn kresli_bez_zariadenia(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (nadpis, text, tlacidlo) = Self::texty_bez_zariadenia(v.jazyk);
-        let okno = self.rozloz_okno(k, self.oblast_obsahu(), nadpis, text, tlacidlo);
+        let mut oblast = self.oblast_obsahu();
+        // oprava 26. 12. (žiadosť A): Rádiá zariadenie nepotrebujú – nápoveda dole „◀ Rádiá · Späť“; písmo znak ◀
+        // nemá, preto je to nakreslený trojuholník pred textom (smer záložky Rádiá vľavo)
+        if self.zalozky.contains(&Zalozka::Radia) {
+            let st = &self.stupnica;
+            let rez = st.popis;
+            let z = oblast.y + oblast.h + DOLE * rez.velkost;
+            let (a, medzera) = (rez.velkost * 0.6, rez.velkost * 0.4);
+            let n =
+                skrat(k, texty::text(v.jazyk, "lyra.napoveda.bez_zariadenia"), oblast.w - a - medzera, rez);
+            let w = a + medzera + k.sirka(&n, rez);
+            let x0 = oblast.x + (oblast.w - w).max(0.0) / 2.0;
+            let yc = z - rez.velkost * 0.42;
+            let f = v.tema.text_druhy;
+            k.mnohouholnik(&[(x0, yc), (x0 + a, yc - a * 0.58), (x0 + a, yc + a * 0.58)], f);
+            k.text(&n, x0 + a + medzera, z, rez, f);
+            oblast.h -= rozstup_riadkov(rez) + st.rozmer(16.0);
+        }
+        let okno = self.rozloz_okno(k, oblast, nadpis, text, tlacidlo);
         self.kresli_okno(k, v, &okno, false, self.zona == Zona::Obsah && self.hlasenie.is_none());
+    }
+
+    /// Oprava 26. 12. (žiadosť A): LÝRA bez zariadenia sa otvorí na záložke Rádiá (ak ju ponúka), nie na výzve
+    /// „Žiadne zariadenie“ – rádio hrá aj bez USB kľúča. `true` = záložka sa zmenila.
+    pub fn bez_zariadenia_na_radia(&mut self) -> bool {
+        if self.bez_zariadenia() && self.zalozky.contains(&Zalozka::Radia) && self.zalozka != Zalozka::Radia {
+            self.prepni_zalozku(Zalozka::Radia);
+            return true;
+        }
+        false
     }
 
     fn kresli_hlasenie(&self, k: &mut Kreslic, v: &Vzhlad, h: &Hlasenie) {

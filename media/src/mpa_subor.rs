@@ -50,6 +50,25 @@ fn rovnaky_tok(a: &[u8], b: &[u8]) -> bool {
     a[1] & 0xFE == b[1] & 0xFE && (a[2] >> 2) & 3 == (b[2] >> 2) & 3
 }
 
+/// Koľko zhodných rámcov MPEG audio ide za sebou od začiatku `d` (najviac `najviac`; posledný sa ráta, len ak
+/// sa celá jeho hlavička zmestí). Živý prúd (rádio) začína často uprostred rámca – začiatok sa hľadá tak, aby
+/// za sebou išlo viac rámcov ([`crate::kontajner::OVERENIE_ZIVEHO`]), nie náhodné bajty 0xFF.
+pub fn ramcov_za_sebou(d: &[u8], najviac: usize) -> usize {
+    let Some(prva) = d.get(..4) else { return 0 };
+    let mut p = 0usize;
+    let mut n = 0;
+    while n < najviac {
+        let Some(hl) = d.get(p..p + 4) else { break };
+        let Some(h) = mpeg_audio(hl) else { break };
+        if !rovnaky_tok(prva, hl) {
+            break;
+        }
+        n += 1;
+        p += h.dlzka;
+    }
+    n
+}
+
 /// Rozpozná začiatok toku MPEG audio (pre `kontajner::rozpoznaj`): platná hlavička a, ak sa zmestí, aj ďalšia.
 pub fn je_tok(zaciatok: &[u8]) -> bool {
     let Some(h) = mpeg_audio(zaciatok) else { return false };
@@ -230,9 +249,13 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
             overit: false,
             strata: None,
         };
+        // živý prúd (rádio) môže začať uprostred rámca: prvý rámec overia dve ďalšie hlavičky (spolu tri)
+        let overit = if zivy { crate::kontajner::OVERENIE_ZIVEHO - 1 } else { 1 };
         let (q, h) = s
-            .hladaj_ramec(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)))?
-            .ok_or_else(|| Chyba::PoskodeneData("MPEG audio: súbor nemá ani jeden platný rámec".into()))?;
+            .hladaj_ramec_s(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)), overit)?
+            .ok_or_else(|| {
+            Chyba::PoskodeneData("MPEG audio: súbor nemá ani jeden platný rámec".into())
+        })?;
         s.zaciatok_toku = q;
         s.prvy = q;
         s.vzoriek_ramca = h.vzoriek as u64;
@@ -295,6 +318,12 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
     }
 
     fn hladaj_ramec(&mut self, od: u64, do_: u64) -> Vysledok<Option<(u64, HlavickaRamca)>> {
+        self.hladaj_ramec_s(od, do_, 1)
+    }
+
+    /// Ako [`Self::hladaj_ramec`], ale za rámcom musí ísť `overit` ďalších zhodných hlavičiek (živý štart: 2 –
+    /// spolu tri rámce za sebou, aby sa dekodér nechytil falošnej synchronizácie v zvyšku rámca → šum).
+    fn hladaj_ramec_s(&mut self, od: u64, do_: u64, overit: usize) -> Vysledok<Option<(u64, HlavickaRamca)>> {
         const KUS: usize = 64 << 10;
         let mut p = od;
         while p < do_ {
@@ -323,7 +352,35 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
                 }
                 let hl2 = self.c.bajty(dalsi, 4)?.to_vec();
                 if mpeg_audio(&hl2).is_some() && rovnaky_tok(&kus[i..i + 4], &hl2) {
-                    return Ok(Some((q, h)));
+                    if overit <= 1 {
+                        return Ok(Some((q, h)));
+                    }
+                    // ďalšie hlavičky za sebou (živý štart)
+                    let mut r = dalsi;
+                    let mut hl = hl2;
+                    let mut dobre = true;
+                    for _ in 1..overit {
+                        let Some(hr) = mpeg_audio(&hl) else {
+                            dobre = false;
+                            break;
+                        };
+                        r += hr.dlzka as u64;
+                        if r + 4 > self.koniec {
+                            if self.zivy && self.c.zdroj().rastie() {
+                                self.cakat_na = Some(q);
+                                return Ok(None);
+                            }
+                            break;
+                        }
+                        hl = self.c.bajty(r, 4)?.to_vec();
+                        if mpeg_audio(&hl).is_none() || !rovnaky_tok(&kus[i..i + 4], &hl) {
+                            dobre = false;
+                            break;
+                        }
+                    }
+                    if dobre {
+                        return Ok(Some((q, h)));
+                    }
                 }
             }
             p += hranica as u64;
