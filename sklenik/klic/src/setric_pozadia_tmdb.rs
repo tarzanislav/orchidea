@@ -1092,8 +1092,8 @@ impl ZdrojPozadia {
 // vlákno na krabičke
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Deň (UNIX dni), keď hodiny majú čas zo siete.
-fn den_zo_siete() -> Option<u32> {
+/// Deň (UNIX dni), keď hodiny majú čas zo siete (aj pre klienta zberača H485).
+pub(crate) fn den_zo_siete() -> Option<u32> {
     crate::aktualizacia_pouzivatel::miestny_cas()?;
     let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     u32::try_from(s / 86_400).ok()

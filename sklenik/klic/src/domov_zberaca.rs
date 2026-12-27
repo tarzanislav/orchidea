@@ -267,6 +267,9 @@ pub fn po_odpovedi_zberaca() {
     // H460: uložená knižnica S3 – vlákno S3 chce stiahnuť alebo nahrať (jeden `stat` v pamäti)
     let kniznica = je_cas(&crate::kniznica_zberaca::DALSIA)
         && crate::kniznica_zberaca::treba(Path::new(crate::kniznica_zberaca::PRIECINOK_RUN));
+    // H485: pozadia šetriča Filmy – žiadosť procesu TV (index alebo jeden obrázok) – jeden `stat` v pamäti
+    let pozadia = je_cas(&crate::pozadia_zo_zberaca::DALSIA)
+        && crate::pozadia_zo_zberaca::treba(Path::new(crate::pozadia_zo_zberaca::PRIECINOK_RUN));
     if !(domov
         || tematicke
         || verejne
@@ -276,7 +279,8 @@ pub fn po_odpovedi_zberaca() {
         || hyfa
         || poloha
         || radia
-        || kniznica)
+        || kniznica
+        || pozadia)
         || OTAZKA_BEZI.swap(true, Ordering::SeqCst)
     {
         return;
@@ -341,6 +345,15 @@ pub fn po_odpovedi_zberaca() {
             );
             let o = Otazka { dalej: o.dalej, riadok: o.riadok, novy: false };
             vybav(o, &crate::kniznica_zberaca::DALSIA, &crate::kniznica_zberaca::POSLEDNY_RIADOK);
+        }
+        if pozadia {
+            let (dalej, riadok) = crate::pozadia_zo_zberaca::vybav(
+                &mut crate::zber::poziadaj,
+                crate::zber::identita_spravy(),
+                Path::new(crate::pozadia_zo_zberaca::PRIECINOK_RUN),
+            );
+            let o = Otazka { dalej, riadok, novy: false };
+            vybav(o, &crate::pozadia_zo_zberaca::DALSIA, &crate::pozadia_zo_zberaca::POSLEDNY_RIADOK);
         }
         if verejne {
             let o = posli_verejne(

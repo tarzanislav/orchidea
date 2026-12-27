@@ -6830,14 +6830,23 @@ const POKOJ_ORIGINALOV: Duration = Duration::from_secs(120);
 /// Kinovňu; ja pribalím všetko“):** originály pozadí z Kinovne v pokoji (H225) **vypnuté**; šetrič Filmy berie
 /// pribalené pozadia a pozadia od zberača. Zberač z TMDB v krabičke len pri `setric_pozadia_sama=ano` v SKLENIK.TXT
 /// (predvolené nie) – raz za minútu v Domove ho zapne (potom beží sám, aj v pohotovosti).
+/// **H485:** krabička so zberačom (nie `rezim=pouzivatel`) si pozadia kopíruje zo zberača v domácej sieti – vlákno
+/// klienta ([`crate::pozadia_zo_zberaca::zapni`]) raz za minútu, len v pokoji; bez zberača nič.
 fn pozadia_v_pokoji() {
-    static SAMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let sama = *SAMA.get_or_init(|| nastavenie_karty().setric_pozadia_sama == Some(true));
+    static NASTAVENIE: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (sama, zberac) = *NASTAVENIE.get_or_init(|| {
+        let n = nastavenie_karty();
+        (n.setric_pozadia_sama == Some(true), crate::pozadia_zo_zberaca::ma_zberac(&n))
+    });
+    fn smie() -> bool {
+        let t = crate::plagaty::Teplo::krabicky();
+        pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel)
+    }
     if crate::setric_pozadia_tmdb::ZdrojPozadia::Tmdb.povoleny(sama) {
-        crate::setric_pozadia_tmdb::zapni(katalog_pozadi, || {
-            let t = crate::plagaty::Teplo::krabicky();
-            pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel)
-        });
+        crate::setric_pozadia_tmdb::zapni(katalog_pozadi, smie);
+    }
+    if crate::setric_pozadia_tmdb::ZdrojPozadia::Zberac.povoleny(sama) && zberac {
+        crate::pozadia_zo_zberaca::zapni(katalog_pozadi, smie);
     }
 }
 
@@ -8070,7 +8079,8 @@ fn beh(
                     (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
                     (a, b) => a.or(b),
                 };
-                // H483: pozadia šetriča Filmy z TMDB len pri `setric_pozadia_sama=ano` (z Kinovne nikdy)
+                // H483: pozadia šetriča Filmy z TMDB len pri `setric_pozadia_sama=ano` (z Kinovne nikdy); H485:
+                // zo zberača v domácej sieti
                 pozadia_v_pokoji();
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {

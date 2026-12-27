@@ -121,6 +121,7 @@ fn zberac(volne: u64) -> Zberac {
 
 /// **Tempo:** najviac jeden titul za 90 s, najviac 100 obrázkov za deň (nový deň od nuly); všetky požiadavky len
 /// na TMDB (API a obrázkový server) – **na Kinovňu nič**; `User-Agent` ORCHIDEA a kľúč len v otázke API.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_tempo_a_len_tmdb() {
     let dir = priecinok("tempo");
@@ -178,6 +179,7 @@ fn h483_tempo_a_len_tmdb() {
 
 /// **Bez kľúča nič, 401 → stop až do iného kľúča, pauza pri prehrávaní, klávese a teple (smie = false) aj pri
 /// predchladení.**
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_brana_kluc_prehravanie_teplo() {
     assert!(brana(None, None, true, false).is_err(), "bez kľúča nič");
@@ -247,6 +249,7 @@ fn h483_vyber_bez_textu_a_velkost() {
 
 /// **Hľadanie:** bez TMDB id jedno hľadanie podľa názvu a roka; výsledok sa zapamätá (prežije reštart – súbor
 /// priebehu); „nenašlo sa“ sa nehľadá znova skôr ako o 30 dní.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_hladanie_raz_a_zapamatat() {
     let dir = priecinok("hladanie");
@@ -280,6 +283,7 @@ fn h483_hladanie_raz_a_zapamatat() {
 
 /// **429:** `Retry-After` (inak 15 min); 3× za hodinu → pauza 6 h; chyba siete 5 min → 1 h; po ústupe bez
 /// požiadavky.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_ustup_pri_429_a_chybe() {
     let dir = priecinok("429");
@@ -321,6 +325,7 @@ fn h483_ustup_pri_429_a_chybe() {
 
 /// **Úložisko:** obrázok starší ako 120 dní (podmienky TMDB) preč a titul znova na rad; súbor bez záznamu preč;
 /// málo voľného miesta (menej ako 2 GB) – najstaršie preč, titul odložený (nie sťahovanie dookola); plné = nič nové.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_limit_miesta_a_120_dni() {
     let dir = priecinok("miesto");
@@ -394,6 +399,7 @@ fn h483_vrecko_bez_opakovania() {
 }
 
 /// **Riadok čiernej skrinky** len čísla – nikdy názov titulu, id, adresa ani kľúč.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_riadok_bez_mien() {
     let dir = priecinok("riadok");
@@ -412,6 +418,7 @@ fn h483_riadok_bez_mien() {
 
 /// **Šetrič:** pozadia z TMDB (len tituly z katalógu – OK otvorí detail podľa id Kinovne), poradie z vrecka – každý
 /// raz, kým neprejdú všetky; vrecko na karte; zberač prijme pozadie zo zberača (H484) cez [`prijmi`].
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_setric_berie_pozadia_tmdb_vreckom() {
     use crate::setric_album::ZdrojAlbumu;
@@ -489,6 +496,7 @@ fn h483_zdroje_predvolene_nic_samo() {
 /// opakovaním, bez jedinej požiadavky na sieť (Kinovňa ani TMDB – obrázky len z karty); OK otvorí detail, ak je id
 /// položky známe; titul z katalógu má prednosť (názov servera), inak z riadku; obrázok starší ako 120 dní sa neukáže;
 /// súbor, ktorý na karte nie je, a neplatný riadok sa vynechajú.
+#[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
 #[test]
 fn h483_pribalene_vsetky_bez_opakovania() {
     use crate::setric_album::ZdrojAlbumu;

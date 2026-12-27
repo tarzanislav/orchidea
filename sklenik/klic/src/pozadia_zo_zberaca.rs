@@ -15,14 +15,10 @@
 //!   kanálom zberača (kľúč domácnosti) cez proces 1 ([`vybav`]); von nič, kľúč TMDB krabička kvôli tomu nedostane.
 //! - **Do denníka len počty.**
 //!
-//! **Zapojenie (H483 alebo A):** proces 1 – v `domov_zberaca::po_odpovedi_zberaca` podmienka
-//! `je_cas(&pozadia_zo_zberaca::DALSIA) && pozadia_zo_zberaca::treba(Path::new(PRIECINOK_RUN))` a vo vlákne
-//! `pozadia_zo_zberaca::vybav(&mut crate::zber::poziadaj, crate::zber::identita_spravy(), Path::new(PRIECINOK_RUN))`
-//! (výsledok ako ostatné `Otazka`); proces TV – vo vlákne šetriča Filmy (H483) raz za minútu `Klient::krok` a raz za
-//! deň [`uprac`].
-
-// zapojí H483 alebo A (rozhranie hore) – dovtedy časť rozhrania (proces 1, /run) nevolá nik ani v skúškach
-#![allow(dead_code)]
+//! **Zapojenie (H485):** proces 1 – `domov_zberaca::po_odpovedi_zberaca` ([`treba`], [`DALSIA`], [`vybav`]); proces
+//! TV – vlastné vlákno s najnižšou prioritou ([`zapni`] z minútového kroku Domova): raz za minútu [`Klient::krok`],
+//! raz za deň [`uprac`]. Kartu otvára len keď ju krok naozaj potrebuje (odpoveď s obrázkom, výber ďalšieho).
+//! **Krabička bez zberača** (`rezim=pouzivatel` – [`ma_zberac`]) vlákno nespustí: pozadia na kľúči stačia.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -31,6 +27,8 @@ use std::time::{Duration, Instant};
 
 use sklenik_korene::pozadia_tmdb as kp;
 use sklenik_korene::zber::Sprava;
+
+use crate::setric_filmy::Priecinok;
 
 /// Žiadosť procesu TV pre proces 1 a odpoveď zberača (v pamäti RAM).
 pub const PRIECINOK_RUN: &str = "/run/sklenik/pozadia";
@@ -49,6 +47,19 @@ pub const PROCES1_KAZDYCH: Duration = Duration::from_secs(20);
 
 /// Proces 1: čas ďalšej otázky (rytmus ako šetriče H252).
 pub static DALSIA: Mutex<Option<Instant>> = Mutex::new(None);
+/// Proces 1: posledný riadok záznamu (rovnaký sa neopakuje).
+pub static POSLEDNY_RIADOK: Mutex<String> = Mutex::new(String::new());
+/// Proces TV: krok klienta raz za toľko.
+pub const KROK_KAZDYCH: Duration = Duration::from_secs(60);
+
+/// Otvorenie priečinka pozadí na karte (na krabičke 2. oddiel len na čas volania).
+pub type Otvor<'a> = &'a mut dyn FnMut() -> Option<Box<dyn Priecinok>>;
+
+/// **Má krabička zberač?** Krabička používateľa (`rezim=pouzivatel`) ho nemá (`uplatni_rezim_pouzivatela` dá
+/// `zberac = None`) – vtedy klient nič nerobí, šetrič berie len pozadia pribalené na kľúči.
+pub fn ma_zberac(n: &sklenik_karta::NastavenieZariadenia) -> bool {
+    n.zberac.is_some()
+}
 
 /// Chce proces TV niečo od zberača? (jeden `stat` v pamäti)
 pub fn treba(run: &Path) -> bool {
@@ -82,6 +93,14 @@ pub fn vybav(
         }
         Err(_) => (BEZ_ZBERACA, None),
     }
+}
+
+/// Obrázky vlastného zberu H483 (`stav.txt`) – ten istý obrázok má rovnaké meno, kopírovať ho netreba; súbor
+/// bez riadka v ZOZNAM.TXT aj v `stav.txt` (prerušený zápis) sa prepíše a zapíše.
+fn vlastny_zber(dir: &Path) -> HashSet<String> {
+    std::fs::read_to_string(dir.join(crate::setric_pozadia_tmdb::SUBOR_STAVU))
+        .map(|t| crate::setric_pozadia_tmdb::Stav::z_textu(&t).obrazky().into_keys().collect())
+        .unwrap_or_default()
 }
 
 /// Bajty pozadí v priečinku podľa ZOZNAM.TXT.
@@ -123,7 +142,9 @@ pub fn uprac(dir: &Path, dnes: u32) -> usize {
 }
 
 /// **Pre šetrič (H483):** pozadia na karte – (cesta k súboru, id položky S3), v poradí ZOZNAM.TXT (najnovšie tituly
-/// najprv), len existujúce a nie staršie ako 120 dní.
+/// najprv), len existujúce a nie staršie ako 120 dní. (Šetrič číta priečinok cez
+/// [`crate::setric_pozadia_tmdb::obrazky_pre_setric`]; toto je rovnaké pravidlo pre skúšky súladu.)
+#[cfg(test)]
 pub fn pozadia_pre_setric(dir: &Path, dnes: u32) -> Vec<(std::path::PathBuf, String)> {
     kp::citaj_zoznam(dir)
         .into_iter()
@@ -154,13 +175,13 @@ pub struct Klient {
 }
 
 impl Klient {
-    /// **Jeden krok:** odpoveď na čakajúcu žiadosť (index alebo obrázok do `dir`), potom nová žiadosť – len keď
-    /// `smie`. `moje` = id položiek S3 knižnice krabičky. Vráti riadok do denníka (len počty) pri novom indexe alebo
-    /// chybe zápisu.
+    /// **Jeden krok:** odpoveď na čakajúcu žiadosť (index alebo obrázok do priečinka karty), potom nová žiadosť –
+    /// len keď `smie`. `moje` = id položiek S3 knižnice krabičky. Kartu otvorí (`otvor`) len pri obrázku a pri výbere
+    /// ďalšieho. Vráti riadok do denníka (len počty) pri novom indexe alebo chybe zápisu.
     pub fn krok(
         &mut self,
         run: &Path,
-        dir: &Path,
+        otvor: Otvor<'_>,
         moje: &HashSet<String>,
         teraz: Instant,
         dnes: u32,
@@ -173,7 +194,7 @@ impl Klient {
                 Ok(d) => {
                     let _ = std::fs::remove_file(&p);
                     self.caka = None;
-                    riadok = self.odpoved(c, &d, dir, teraz, dnes);
+                    riadok = self.odpoved(c, &d, otvor, teraz, dnes);
                 }
                 Err(_) if teraz.saturating_duration_since(od) >= CAKAT_NA_ZBERAC => {
                     let _ = std::fs::remove_file(run.join(SUBOR_ZIADOSTI));
@@ -190,17 +211,9 @@ impl Klient {
         let ziadost = if self.index_az.is_none_or(|t| teraz >= t) {
             self.index_az = Some(teraz + Duration::from_secs(kp::INDEX_KAZDYCH_S));
             Some((Caka::Index, kp::Ziadost::Zoznam { mam: self.odtlacok.clone(), kniznica: None }))
-        } else if self.obrazok_az.is_none_or(|t| teraz >= t) {
-            let zoznam = kp::citaj_zoznam(dir);
-            let mam: HashSet<&str> = zoznam.iter().map(|z| z.subor.as_str()).collect();
-            let plne = bajtov(&zoznam) + kp::NAJVIAC_BAJTOV_OBRAZKA as u64 > NAJVIAC_BAJTOV;
-            let p = (!plne)
-                .then(|| {
-                    kp::dalsi_na_kopirovanie(&self.index, moje, &|p| mam.contains(p.subor.as_str()), dnes)
-                })
-                .flatten()
-                .cloned();
-            p.map(|p| (Caka::Obrazok(p.clone()), kp::Ziadost::Obrazok { subor: p.subor }))
+        } else if self.obrazok_az.is_none_or(|t| teraz >= t) && !self.index.is_empty() {
+            self.dalsi_obrazok(otvor, moje, teraz, dnes)
+                .map(|p| (Caka::Obrazok(p.clone()), kp::Ziadost::Obrazok { subor: p.subor }))
         } else {
             None
         };
@@ -212,7 +225,37 @@ impl Klient {
         riadok
     }
 
-    fn odpoved(&mut self, c: Caka, d: &[u8], dir: &Path, teraz: Instant, dnes: u32) -> Option<String> {
+    /// Ďalší obrázok na kopírovanie (karta otvorená len na čas výberu): nie ten, čo už na karte je – zo ZOZNAM.TXT
+    /// ani z vlastného zberu H483 (rovnaké meno = rovnaký obrázok, nekopíruje sa); plná karta → nič.
+    fn dalsi_obrazok(
+        &mut self,
+        otvor: Otvor<'_>,
+        moje: &HashSet<String>,
+        teraz: Instant,
+        dnes: u32,
+    ) -> Option<kp::Polozka> {
+        let Some(o) = otvor() else {
+            self.obrazok_az = Some(teraz + BEZ_ZBERACA);
+            return None;
+        };
+        let dir = o.cesta();
+        let zoznam = kp::citaj_zoznam(dir);
+        if bajtov(&zoznam) + kp::NAJVIAC_BAJTOV_OBRAZKA as u64 > NAJVIAC_BAJTOV {
+            self.obrazok_az = Some(teraz + Duration::from_secs(kp::INDEX_KAZDYCH_S));
+            return None;
+        }
+        let mam: HashSet<&str> = zoznam.iter().map(|z| z.subor.as_str()).collect();
+        let vlastne = vlastny_zber(dir);
+        let uz = |p: &kp::Polozka| mam.contains(p.subor.as_str()) || vlastne.contains(&p.subor);
+        let p = kp::dalsi_na_kopirovanie(&self.index, moje, &uz, dnes).cloned();
+        if p.is_none() {
+            // všetko skopírované – znova až s novým indexom
+            self.obrazok_az = self.index_az;
+        }
+        p
+    }
+
+    fn odpoved(&mut self, c: Caka, d: &[u8], otvor: Otvor<'_>, teraz: Instant, dnes: u32) -> Option<String> {
         if d == STARY_ZBERAC {
             self.bez_zberaca_do = Some(teraz + BEZ_ZBERACA);
             return None;
@@ -231,7 +274,10 @@ impl Klient {
                     self.index.retain(|x| x.subor != p.subor);
                     return Some("pozadia šetriča: obrázok zo zberača nesedí s indexom – vynechaný".into());
                 }
-                match uloz(dir, &p, &data, dnes) {
+                let r = otvor()
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                    .and_then(|o| uloz(o.cesta(), &p, &data, dnes));
+                match r {
                     Ok(()) => {
                         self.skopirovane += 1;
                         None
@@ -252,6 +298,59 @@ impl Klient {
                 self.bez_zberaca_do = Some(teraz + BEZ_ZBERACA);
                 None
             }
+        }
+    }
+}
+
+/// Id položiek S3 knižnice krabičky (uložená knižnica, inak `nahradny`).
+fn moje_tituly(nahradny: fn() -> Vec<crate::setric_pozadia_tmdb::Titul>) -> HashSet<String> {
+    let k = crate::setric_pozadia_tmdb::katalog_kniznice();
+    let id = |t: &crate::setric_pozadia_tmdb::Titul| t.id.clone();
+    if k.is_empty() { nahradny().iter().map(id).collect() } else { k.iter().map(id).collect() }
+}
+
+static SPUSTENY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **Hostiteľ (Domov, minútový krok; proces TV):** raz za proces spustí vlákno klienta – len keď krabička má zberač
+/// ([`ma_zberac`] – rozhodne volajúci). `nahradny` – tituly, kým vlákno S3 nezverejní uloženú knižnicu; `smie` – nič
+/// nehrá, pokoj, teplo pod stropom (rovnaká brána ako sťahovanie šetričov H240/H483).
+pub fn zapni(nahradny: fn() -> Vec<crate::setric_pozadia_tmdb::Titul>, smie: fn() -> bool) {
+    use std::sync::atomic::Ordering;
+    if SPUSTENY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let r = std::thread::Builder::new().name("pozadia-zberac".into()).spawn(move || vlakno(nahradny, smie));
+    if r.is_err() {
+        SPUSTENY.store(false, Ordering::SeqCst);
+    }
+}
+
+fn vlakno(nahradny: fn() -> Vec<crate::setric_pozadia_tmdb::Titul>, smie: fn() -> bool) {
+    let _ = crate::sys::nizka_priorita();
+    let run = Path::new(PRIECINOK_RUN);
+    let mut k = Klient::default();
+    let mut upratane: Option<u32> = None;
+    let mut otvor = || {
+        crate::pocasie_domova::karta()
+            .and_then(|karta| karta.0.otvor_na_datovom(kp::PRIECINOK_KARTY).ok())
+            .map(|o| Box::new(o) as Box<dyn Priecinok>)
+    };
+    loop {
+        std::thread::sleep(KROK_KAZDYCH);
+        let Some(dnes) = crate::setric_pozadia_tmdb::den_zo_siete() else { continue };
+        if upratane != Some(dnes) {
+            upratane = Some(dnes);
+            if let Some(o) = otvor() {
+                let n = uprac(o.cesta(), dnes);
+                if n > 0 {
+                    println!("SETRIC_POZADIA_ZBERAC zmazane_120_dni={n}");
+                }
+            }
+        }
+        let moze = smie() && !crate::predchladenie::drzi();
+        let moje = if moze { moje_tituly(nahradny) } else { HashSet::new() };
+        if let Some(r) = k.krok(run, &mut otvor, &moje, Instant::now(), dnes, moze && !moje.is_empty()) {
+            println!("{r} (skopírované od štartu {})", k.skopirovane);
         }
     }
 }
@@ -294,6 +393,11 @@ mod skusky {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Priečinok karty pre [`Klient::krok`] (v skúškach obyčajný priečinok).
+    fn ot(p: &Path) -> impl FnMut() -> Option<Box<dyn Priecinok>> + '_ {
+        move || Some(Box::new(p.to_path_buf()) as Box<dyn Priecinok>)
     }
 
     fn obrazok(i: u8) -> Vec<u8> {
@@ -352,11 +456,11 @@ mod skusky {
         let t0 = Instant::now();
         let s = |sek: u64| t0 + Duration::from_secs(sek);
         // nesmie (film) – žiadna žiadosť
-        assert_eq!(k.krok(&run, &karta, &moje, t0, 1010, false), None);
+        assert_eq!(k.krok(&run, &mut ot(&karta), &moje, t0, 1010, false), None);
         assert!(!treba(&run));
         let kolo =
             |k: &mut Klient, t: Instant, poziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>| {
-                let r = k.krok(&run, &karta, &moje, t, 1010, true);
+                let r = k.krok(&run, &mut ot(&karta), &moje, t, 1010, true);
                 if treba(&run) {
                     vybav(poziadaj, Sprava::nova(), &run);
                 }
@@ -381,21 +485,21 @@ mod skusky {
         // bez odpovede (mimo domácej siete): 3 min čaká, potom 15 min nič
         let mut k2 = Klient::default();
         let run2 = koren.join("run2");
-        k2.krok(&run2, &karta, &moje, s(0), 1010, true);
+        k2.krok(&run2, &mut ot(&karta), &moje, s(0), 1010, true);
         assert!(treba(&run2));
-        k2.krok(&run2, &karta, &moje, s(181), 1010, true);
+        k2.krok(&run2, &mut ot(&karta), &moje, s(181), 1010, true);
         assert!(!treba(&run2), "žiadosť preč");
-        k2.krok(&run2, &karta, &moje, s(300), 1010, true);
+        k2.krok(&run2, &mut ot(&karta), &moje, s(300), 1010, true);
         assert!(!treba(&run2), "15 min nič");
         // starý zberač
         let mut stary = |_s: Sprava| Err::<Vec<u8>, String>(sklenik_korene::zber::BEZ_ZNACKY.to_string());
         let mut k3 = Klient::default();
         let run3 = koren.join("run3");
-        k3.krok(&run3, &karta, &moje, s(0), 1010, true);
+        k3.krok(&run3, &mut ot(&karta), &moje, s(0), 1010, true);
         let (_, r) = vybav(&mut stary, Sprava::nova(), &run3);
         assert!(r.unwrap().contains("starší zberač"));
-        k3.krok(&run3, &karta, &moje, s(1), 1010, true);
-        k3.krok(&run3, &karta, &moje, s(30), 1010, true);
+        k3.krok(&run3, &mut ot(&karta), &moje, s(1), 1010, true);
+        k3.krok(&run3, &mut ot(&karta), &moje, s(30), 1010, true);
         assert!(!treba(&run3), "po starom zberači 15 min nič");
         let _ = std::fs::remove_dir_all(&koren);
     }
@@ -418,6 +522,83 @@ mod skusky {
         assert_eq!(uprac(&dir, 1120), 2);
         assert!(kp::citaj_zoznam(&dir).is_empty());
         assert!(dir.join("tmdb-f-9-vlastny-zber-h483.jpg").exists() && dir.join("stav.txt").exists());
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    /// **H485 – krabička používateľa bez zberača:** `rezim=pouzivatel` zabudne kľúč zberača → klient sa nespustí
+    /// (pribalené pozadia stačia); krabička vlastníka s kľúčom zberača ho spustí.
+    #[test]
+    fn h485_bez_zberaca_u_pouzivatela_nic() {
+        let kluc = "zberac=".to_string() + &"ab".repeat(32) + "\n";
+        let (vlastnik, u) = sklenik_karta::NastavenieZariadenia::z_textu(&kluc);
+        assert!(u.is_empty(), "{u:?}");
+        assert!(ma_zberac(&vlastnik));
+        let (pouzivatel, _) = sklenik_karta::NastavenieZariadenia::z_textu(&(kluc + "rezim=pouzivatel\n"));
+        assert!(!ma_zberac(&pouzivatel), "u používateľa zberač nie je – klient nič nerobí");
+        assert!(!ma_zberac(&sklenik_karta::NastavenieZariadenia::default()));
+    }
+
+    /// **H485 – súlad H483 ↔ H484:** obrázok skopírovaný zo zberača aj riadok pribalený Zapisovačom (12 polí,
+    /// s názvami) šetrič Filmy prečíta (titul z katalógu Kinovne podľa id položky); obrázok vlastného zberu H483
+    /// (`stav.txt`) klient nekopíruje a `uprac` ho nezmaže; dočasné súbory atomického zápisu šetrič neukáže.
+    #[cfg_attr(target_family = "wasm", ignore = "dočasný priečinok")]
+    #[test]
+    fn h485_sulad_so_setricom_filmy() {
+        use crate::setric_pozadia_tmdb as sp;
+        let koren = docasny("sulad");
+        let zdir = zberac(&koren, 1000);
+        let karta = koren.join("karta");
+        std::fs::create_dir_all(&karta).unwrap();
+        // pribalené Zapisovačom: riadok t1 s názvami (ako `sadic::pribalenie::pozadia`)
+        let zoznam = kp::citaj_zoznam(&zdir);
+        std::fs::copy(zdir.join(&zoznam[0].subor), karta.join(&zoznam[0].subor)).unwrap();
+        std::fs::write(karta.join(kp::ZOZNAM), kp::zoznam_do_textu(&zoznam[..1])).unwrap();
+        // vlastný zber H483: ten istý obrázok ako t2 u zberača
+        std::fs::copy(zdir.join(&zoznam[1].subor), karta.join(&zoznam[1].subor)).unwrap();
+        let mut stav = sp::Stav::default();
+        let mut z = sp::ZaznamTitulu::default();
+        z.obrazky.push((zoznam[1].subor.clone(), 1005));
+        stav.tituly.insert("t2".into(), z);
+        std::fs::write(karta.join(sp::SUBOR_STAVU), stav.na_text()).unwrap();
+        std::fs::write(karta.join("ZOZNAM.tmp"), b"x").unwrap();
+        // klient: t1 (pribalený) ani t2 (vlastný zber) nekopíruje, len t3
+        let (run, moje) = (koren.join("run"), ["t1", "t2", "t3"].map(String::from).into());
+        let mut poziadaj = |s: Sprava| kp::odpoved_zberaca(&zdir, &s.obsah).map(|x| x.0);
+        let mut k = Klient::default();
+        let t0 = Instant::now();
+        for i in 0..100 {
+            k.krok(&run, &mut ot(&karta), &moje, t0 + Duration::from_secs(i), 1010, true);
+            if treba(&run) {
+                vybav(&mut poziadaj, Sprava::nova(), &run);
+            }
+        }
+        assert_eq!(k.skopirovane, 1, "len t3");
+        let na_karte = kp::citaj_zoznam(&karta);
+        assert_eq!(na_karte.iter().map(|z| z.id_s3.as_str()).collect::<Vec<_>>(), ["t1", "t3"]);
+        assert_eq!(na_karte[0].nazov, "Vymyslený 1", "pribalený riadok s názvom ostal");
+        // šetrič Filmy: 12 polí prečíta, titul z katalógu (skopírovaný riadok je bez názvu)
+        let text = std::fs::read_to_string(karta.join(kp::ZOZNAM)).unwrap();
+        let pribalene = sp::zoznam_pribalenych(&text);
+        assert_eq!(pribalene.len(), 2);
+        assert_eq!(pribalene[1].1.id, "t3");
+        assert_eq!(pribalene[1].2, Some(1000), "deň stiahnutia z TMDB podľa zberača");
+        let titul = |id: &str| sp::Titul {
+            id: id.into(),
+            serial: false,
+            nazov: format!("Katalóg {id}"),
+            povodny: None,
+            rok: None,
+            tmdb: None,
+        };
+        let setric =
+            sp::PozadiaPreSetric::v_priecinku(karta.clone(), vec![titul("t1"), titul("t2"), titul("t3")]);
+        let obrazky = (setric.zoznam)();
+        assert_eq!(obrazky.len(), 3, "pribalený, vlastný zber a zo zberača – každý raz: {obrazky:?}");
+        assert!(obrazky.iter().any(|(m, t)| *m == na_karte[1].subor && t.nazov == "Katalóg t3"));
+        assert!(obrazky.iter().all(|(m, _)| m.ends_with(".jpg")));
+        // 120 dní: pribalený aj skopírovaný preč, vlastný zber H483 a jeho stav nie
+        assert_eq!(uprac(&karta, 1120), 2);
+        assert!(karta.join(&zoznam[1].subor).exists() && karta.join(sp::SUBOR_STAVU).exists());
         let _ = std::fs::remove_dir_all(&koren);
     }
 }

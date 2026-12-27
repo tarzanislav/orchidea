@@ -15,6 +15,22 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
+[2026-12-28 08:00]
+ikona: film
+sk: Šetrič Filmy ukazuje stále nové obrázky filmov – žiadny sa nezopakuje, kým neprídu na rad všetky.
+cs: Spořič Filmy ukazuje stále nové obrázky filmů – žádný se nezopakuje, dokud nepřijdou na řadu všechny.
+en: The Films screen saver shows every picture once before repeating.
+
+ikona: hviezda
+sk: Obrázky do šetriča sú priamo na kľúči a doma ich krabička dopĺňa z domácej siete.
+cs: Obrázky pro spořič jsou přímo na klíči a doma je krabička doplňuje z domácí sítě.
+en: Pictures come on the USB key, and more from your home network.
+
+ikona: info
+sk: Šetrič nič nesťahuje z Kinovne, takže ju nezaťažuje.
+cs: Spořič nic nestahuje z Kinovny, takže ji nezatěžuje.
+en: The screen saver downloads nothing from Kinovňa.
+
 [2026-12-27 22:00]
 ikona: nastavenia
 sk: Krabička sa aktualizuje sama, aj v noci bez zapnutia televízora. Hneď sa dá nainštalovať v Stave krabičky › Nainštalovať teraz.
