@@ -67,6 +67,8 @@ pub struct UpravaLyry {
     medzi2: Vec<f32>,
     podtecenie: u64,
     pretecenie: u64,
+    /// zisk zo značky ReplayGain súboru (dB) – vyrovnanie od neho začne (ReplayGain 2.0 má cieľ −18 LUFS ako LÝRA)
+    zisk_znacky: Option<f64>,
 }
 
 impl UpravaLyry {
@@ -84,6 +86,7 @@ impl UpravaLyry {
             medzi2: Vec::new(),
             podtecenie: 0,
             pretecenie: 0,
+            zisk_znacky: None,
         }
     }
 
@@ -113,7 +116,7 @@ impl UpravaLyry {
 
     /// Reťaz pre `kanaly` a `fs`; vyrovnanie si pamätá zisk (pri posune v tej istej skladbe nezačína od nuly).
     fn priprav(&mut self, kanaly: usize, fs: u32) {
-        let zisk = self.zisk_db().filter(|_| kanaly == self.kanaly && fs == self.fs);
+        let zisk = self.zisk_db().filter(|_| kanaly == self.kanaly && fs == self.fs).or(self.zisk_znacky);
         self.kanaly = kanaly;
         self.fs = fs;
         let f = f64::from(fs);
@@ -180,6 +183,14 @@ impl UpravaZvuku for UpravaLyry {
             let (k, f) = (self.kanaly, self.fs);
             self.priprav(k, f);
         }
+    }
+
+    /// Zisk stopy (inak albumu) zo značky; ohraničený ako vyrovnanie (nahor najviac [`NAJVIAC_NAHOR_DB`]).
+    fn replaygain(&mut self, rg: Option<&orchidea_media::znacky::ReplayGain>) {
+        self.zisk_znacky = rg
+            .and_then(|r| r.stopa_db.or(r.album_db))
+            .filter(|z| z.is_finite())
+            .map(|z| f64::from(z).clamp(-30.0, NAJVIAC_NAHOR_DB));
     }
 }
 
@@ -277,6 +288,37 @@ mod skusky {
         let hz = m.ladenie().map(|o| o.a_hz).expect("odhad ladenia");
         assert!((hz - 440.0).abs() < 0.5, "{hz} Hz");
         assert!(u.zisk_db().is_some());
+    }
+
+    #[test]
+    fn replaygain_suboru_je_zaciatok_vyrovnania() {
+        let mut u = UpravaLyry::nova(VolbyUpravy { preladit_432: false, vyrovnat: true });
+        let rg = orchidea_media::znacky::ReplayGain {
+            stopa_db: Some(-6.5),
+            stopa_vrchol: None,
+            album_db: Some(-3.0),
+            album_vrchol: None,
+        };
+        u.replaygain(Some(&rg));
+        let mut b = blok(sinus(440.0, 0.25, 0, 480), 0);
+        u.uprav(&mut b);
+        let z = u.zisk_db().expect("zisk");
+        assert!((z - -6.5).abs() < 0.5, "vyrovnanie začne od značky stopy: {z} dB");
+        // bez stopy album, nahor ohraničené, bez značky od nuly
+        let mut u = UpravaLyry::nova(VolbyUpravy { preladit_432: false, vyrovnat: true });
+        u.replaygain(Some(&orchidea_media::znacky::ReplayGain {
+            stopa_db: None,
+            album_db: Some(40.0),
+            ..rg
+        }));
+        let mut b = blok(sinus(440.0, 0.25, 0, 480), 0);
+        u.uprav(&mut b);
+        assert!(u.zisk_db().unwrap() <= NAJVIAC_NAHOR_DB + 0.01);
+        let mut u = UpravaLyry::nova(VolbyUpravy { preladit_432: false, vyrovnat: true });
+        u.replaygain(None);
+        let mut b = blok(sinus(440.0, 0.25, 0, 480), 0);
+        u.uprav(&mut b);
+        assert!(u.zisk_db().unwrap().abs() < 0.5);
     }
 
     #[test]

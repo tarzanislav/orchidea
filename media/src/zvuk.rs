@@ -99,6 +99,9 @@ pub trait UpravaZvuku: Send + std::fmt::Debug {
     fn uprav(&mut self, blok: &mut BlokZvuku);
     /// Posun alebo prerušenie: zabudnúť rozpracované vzorky (nový začiatok bez dozvuku starého miesta).
     fn prerusenie(&mut self);
+    /// ReplayGain súboru (značky ID3 TXXX, Vorbis, iTunes, Matroska – [`crate::znacky::Znacky::replaygain`]) pri
+    /// zapnutí úpravy; `None` = súbor ich nemá (živý prúd, rádio). Predvolene nič.
+    fn replaygain(&mut self, _rg: Option<&crate::znacky::ReplayGain>) {}
 }
 
 /// Celé vzorky bloku na plávajúce (±1,0) – pred [`UpravaZvuku`]; plávajúce ostanú.

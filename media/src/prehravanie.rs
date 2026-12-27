@@ -936,7 +936,10 @@ impl Prehravanie {
 
     /// **H433:** úprava zvuku pred prevodom na HDMI (preladenie LÝRY na 432 Hz – `lyra-ladenie`); `None` = žiadna.
     /// Platí pre zvuk PCM (pri priechode nespracovaného prúdu do TV sa nepoužije); blok ostane rovnako dlhý.
-    pub fn nastav_upravu_zvuku(&mut self, u: Option<Box<dyn crate::zvuk::UpravaZvuku>>) {
+    pub fn nastav_upravu_zvuku(&mut self, mut u: Option<Box<dyn crate::zvuk::UpravaZvuku>>) {
+        if let Some(x) = u.as_mut() {
+            x.replaygain(self.k.znacky().and_then(|z| z.replaygain()).as_ref());
+        }
         self.uprava_zvuku = u;
     }
 

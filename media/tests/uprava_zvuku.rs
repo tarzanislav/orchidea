@@ -17,6 +17,7 @@ struct Ticho {
     ramcov: Arc<AtomicUsize>,
     preruseni: Arc<AtomicUsize>,
     plavajuce: Arc<Mutex<bool>>,
+    replaygain: Arc<Mutex<Option<Option<f32>>>>,
 }
 
 impl UpravaZvuku for Ticho {
@@ -31,6 +32,10 @@ impl UpravaZvuku for Ticho {
 
     fn prerusenie(&mut self) {
         self.preruseni.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn replaygain(&mut self, rg: Option<&orchidea_media::znacky::ReplayGain>) {
+        *self.replaygain.lock().unwrap() = Some(rg.and_then(|r| r.stopa_db));
     }
 }
 
@@ -68,11 +73,13 @@ fn uprava_dostane_kazdy_blok_a_blok_ostane_rovnako_dlhy() {
     assert!(povodne.iter().any(|(d, _)| d.iter().any(|&b| b != 0)), "skúšobný súbor nie je ticho");
 
     let t = Ticho::default();
-    let (blokov, ramcov, preruseni, plavajuce) =
-        (t.blokov.clone(), t.ramcov.clone(), t.preruseni.clone(), t.plavajuce.clone());
+    let (blokov, ramcov, preruseni, plavajuce, replaygain) =
+        (t.blokov.clone(), t.ramcov.clone(), t.preruseni.clone(), t.plavajuce.clone(), t.replaygain.clone());
     let mut p = otvor();
     p.nastav_upravu_zvuku(Some(Box::new(t)));
     assert!(p.ma_upravu_zvuku());
+    // pri zapnutí úprava dostane ReplayGain súboru (skúšobný FLAC ho nemá)
+    assert_eq!(*replaygain.lock().unwrap(), Some(None));
     let upravene = bloky(&mut p, 50);
     assert_eq!(upravene.len(), povodne.len());
     for ((d0, n0), (d1, n1)) in povodne.iter().zip(&upravene) {
