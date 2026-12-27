@@ -29,6 +29,7 @@ Klávesnica: Tab, šípky, Enter, Esc = späť, Ctrl+F = hľadať, F5 = obnoviť
   --verzia            vypíše verziu
   --pomoc             tento text
   --snimka <s.png>    prvá obrazovka do súboru PNG (skúška)
+  --samotest <s.png>  okno sa otvorí, klikne a píše samo, snímka do PNG (skúška)
   --konzola           konzolová verzia (skúška)
 
 Súbory: %APPDATA%\\ORCHIDEA\\STAHOVAC (účet zašifrovaný, nastavenia, denník, zoznamy).
@@ -51,6 +52,13 @@ fn main() {
             std::process::exit(2);
         };
         std::process::exit(snimka(Path::new(cesta)));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--samotest") {
+        let Some(cesta) = args.get(i + 1) else {
+            eprintln!("--samotest: chýba meno súboru PNG");
+            std::process::exit(2);
+        };
+        std::process::exit(samotest(Path::new(cesta)));
     }
     if cfg!(windows) && !args.iter().any(|a| a == "--konzola") {
         std::process::exit(okno());
@@ -98,6 +106,19 @@ fn okno() -> i32 {
     {
         drop(p);
         1
+    }
+}
+
+/// Samotest okna vo Windows (CI): skutočné okno, klik a písanie správami Windows, snímka do PNG.
+fn samotest(cesta: &Path) -> i32 {
+    let Some(p) = prostredie() else { return 1 };
+    #[cfg(windows)]
+    return orchidea_stahovac::okno_win::samotest(p, cesta);
+    #[cfg(not(windows))]
+    {
+        drop(p);
+        eprintln!("--samotest {}: len vo Windows", cesta.display());
+        2
     }
 }
 

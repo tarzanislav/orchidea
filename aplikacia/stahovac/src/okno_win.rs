@@ -17,7 +17,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::riadenie::pc::{KurzorPc, MysPc, geometria, vk};
+use crate::riadenie::pc::{Akcia, Fokus, KurzorPc, MysPc, geometria, vk};
 use crate::riadenie::{Prostredie, Riadenie, ZiadostOkna};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -287,6 +287,8 @@ const IDC_ARROW: usize = 32512;
 const CF_UNICODETEXT: u32 = 13;
 const VK_CONTROL: i32 = 0x11;
 const CASOVAC_POKOJA: usize = 1;
+/// samotest v CI: kroky po 500 ms (klik do poľa, písanie, Tab, snímka)
+const CASOVAC_SAMOTESTU: usize = 2;
 const BIF_RETURNONLYFSDIRS: u32 = 0x1;
 const BIF_NEWDIALOGSTYLE: u32 = 0x40;
 const BFFM_INITIALIZED: u32 = 1;
@@ -313,6 +315,83 @@ struct Stav {
     pokoj: Option<u32>,
     /// odchod myši z okna sa sleduje (TrackMouseEvent – jednorazovo, obnoví sa pri ďalšom pohybe)
     sledujem: bool,
+    samotest: Option<Samotest>,
+}
+
+/// Samotest okna v CI (`--samotest <snímka.png>`): skutočné správy Windows cez slučku okna.
+struct Samotest {
+    snimka: PathBuf,
+    krok: u32,
+    kod: i32,
+}
+
+fn lparam_bodu(x: f32, y: f32) -> isize {
+    (((y as i32 as isize) & 0xFFFF) << 16) | ((x as i32 as isize) & 0xFFFF)
+}
+
+/// Krok samotestu: 1 = klik myšou do poľa Server (prvé spustenie – formulár prihlásenia), 2 = písanie, Tab
+/// a písanie do poľa Meno, 3 = kontrola polí, snímka do PNG a zatvorenie okna (heslo sa nepíše ani nevypisuje).
+fn samotest_krok(hwnd: Hwnd) {
+    let krok = s_stavom(|s| {
+        s.samotest.as_mut().map(|t| {
+            t.krok += 1;
+            t.krok
+        })
+    });
+    let Some(krok) = krok.flatten() else { return };
+    let mierka = mierka_okna(hwnd);
+    match krok {
+        1 => {
+            let pole =
+                s_stavom(|s| s.riadenie.pc().and_then(|p| p.snimka().najdi(&Akcia::Pole(0)).map(|c| c.obd)));
+            if let Some(o) = pole.flatten() {
+                let lp = lparam_bodu((o.x + 20.0) * mierka, (o.y + o.h / 2.0) * mierka);
+                // SAFETY: správy pre okno tohto vlákna (spracuje ich slučka správ)
+                unsafe {
+                    PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
+                    PostMessageW(hwnd, WM_LBUTTONDOWN, 1, lp);
+                    PostMessageW(hwnd, WM_LBUTTONUP, 0, lp);
+                }
+            }
+        }
+        2 => {
+            // SAFETY: správy pre okno tohto vlákna
+            unsafe {
+                for c in "http://a.b".chars() {
+                    PostMessageW(hwnd, WM_CHAR, c as usize, 0);
+                }
+                PostMessageW(hwnd, WM_KEYDOWN, vk::TAB as usize, 0);
+                for c in "meno".chars() {
+                    PostMessageW(hwnd, WM_CHAR, c as usize, 0);
+                }
+            }
+        }
+        _ => {
+            let mut r = Rect::default();
+            // SAFETY: platné okno tohto vlákna
+            unsafe { GetClientRect(hwnd, &mut r) };
+            let (w, h) = ((r.r - r.l).max(1) as f32 / mierka, (r.b - r.t).max(1) as f32 / mierka);
+            s_stavom(|s| {
+                let polia = s.riadenie.pc().map(|p| p.polia_formulara()).unwrap_or_default();
+                let fokus = s.riadenie.pc().map(|p| p.fokus());
+                let server = polia.first().cloned().unwrap_or_default();
+                let meno = polia.get(1).cloned().unwrap_or_default();
+                println!("samotest: mierka {mierka}, server „{server}“, meno „{meno}“, fokus {fokus:?}");
+                let ok = server == "http://a.b" && meno == "meno" && fokus == Some(Fokus::Formular(1));
+                let snimka = s.samotest.as_ref().map(|t| t.snimka.clone());
+                let png = snimka.is_some_and(|c| s.riadenie.pc_kresli(w, h, mierka).uloz_png(&c).is_ok());
+                println!("samotest: {}", if ok && png { "ok" } else { "CHYBA" });
+                if let Some(t) = s.samotest.as_mut() {
+                    t.kod = if ok && png { 0 } else { 3 };
+                }
+            });
+            // SAFETY: časovač a okno tohto vlákna
+            unsafe {
+                KillTimer(hwnd, CASOVAC_SAMOTESTU);
+                DestroyWindow(hwnd);
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -604,6 +683,10 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
             kreslenie(hwnd);
             0
         }
+        WM_TIMER if wp == CASOVAC_SAMOTESTU => {
+            samotest_krok(hwnd);
+            0
+        }
         WM_TIMER if wp == CASOVAC_POKOJA => {
             // SAFETY: časovač tohto okna
             unsafe { KillTimer(hwnd, CASOVAC_POKOJA) };
@@ -790,7 +873,16 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
 }
 
 /// Spustí okno nad prostredím (účet, priečinky); vráti kód ukončenia.
-pub fn spusti(mut p: Prostredie) -> i32 {
+pub fn spusti(p: Prostredie) -> i32 {
+    spusti_s(p, None)
+}
+
+/// Samotest okna (CI): otvorí okno, myšou klikne do poľa, napíše text, uloží snímku a zavrie sa; kód 0 = v poriadku.
+pub fn samotest(p: Prostredie, snimka: &Path) -> i32 {
+    spusti_s(p, Some(snimka.to_path_buf()))
+}
+
+fn spusti_s(mut p: Prostredie, samotest: Option<PathBuf>) -> i32 {
     // SAFETY: vytvorenie triedy a okna, slučka správ v tomto vlákne; všetky reťazce žijú počas volaní
     unsafe {
         SetProcessDpiAwarenessContext(-4);
@@ -854,17 +946,21 @@ pub fn spusti(mut p: Prostredie) -> i32 {
                 cela_obrazovka: None,
                 pokoj: None,
                 sledujem: false,
+                samotest: samotest.map(|snimka| Samotest { snimka, krok: 0, kod: 4 }),
             })
         });
         s_stavom(po_zmene);
         ShowWindow(hwnd, 5);
         UpdateWindow(hwnd);
+        if s_stavom(|s| s.samotest.is_some()).unwrap_or(false) {
+            SetTimer(hwnd, CASOVAC_SAMOTESTU, 500, std::ptr::null());
+        }
         let mut msg = Msg::default();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        STAV.with(|s| s.borrow_mut().take());
-        0
+        let stav = STAV.with(|s| s.borrow_mut().take());
+        stav.and_then(|s| s.samotest).map_or(0, |t| t.kod)
     }
 }
