@@ -126,6 +126,8 @@ pub enum Poziadavka {
     KatalogStanic,
     /// **H473:** sonda stôp položky návrhu (kľúč položky, plán) – krátka požiadavka na začiatok súboru
     Sonda(String, Box<lyra_stiahnutie::PlanStiahnutia>),
+    /// **H476:** overiť účet na sťahovanie pred uložením (jedno krátke volanie `player_api.php` tým účtom)
+    OverStahovanie(Ucet),
 }
 
 /// Odpoveď pracovníka.
@@ -153,6 +155,8 @@ pub enum Odpoved {
     KatalogStanic(Option<Box<orchidea_tvprogram::KatalogStanic>>),
     /// H473: výsledok sondy stôp (kľúč položky; chyba bez adresy)
     Sonda(String, Result<lyra_stiahnutie::SondaStop, String>),
+    /// H476: výsledok overenia účtu na sťahovanie
+    OverenieStahovania(Ucet, Result<StavUctu, Chyba>),
 }
 
 #[derive(Default)]
@@ -334,6 +338,14 @@ impl Stav {
             Poziadavka::Sonda(kluc, plan) => {
                 let siet = self.siet.get_or_insert_with(crate::siet::SietOrchidea::nova);
                 vec![Odpoved::Sonda(kluc, crate::sonda::sonda_planu(siet, &plan))]
+            }
+            Poziadavka::OverStahovanie(u) => {
+                // vlastná pamäť účtu (ako pri prevode položiek) – nič sa neukladá, overenie je vždy zo servera
+                let p = self.pamat.join("ucty").join(format!("{:016x}", u.odtlacok()));
+                let mut k = Katalog::novy(&u, &p);
+                k.hodiny = self.hodiny;
+                let r = k.over_ucet();
+                vec![Odpoved::OverenieStahovania(u, r)]
             }
             Poziadavka::ObnovVsetko => {
                 if let Some(k) = self.katalog.as_mut() {

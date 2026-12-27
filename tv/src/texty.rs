@@ -880,11 +880,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.verzia", "Verze systému", "Verzia systému", "System version"),
     ("nastavenia.krabicka", "Krabička", "Krabička", "Box"),
     (
+        // H477: tlačidlo je jediná cesta k novému kľúču (nič sa neponúka samo pri zasunutí disku)
         "nastavenia.kopia_systemu",
-        "Kopie systému na disk USB",
-        "Kópia systému na disk USB",
-        "Copy system to USB drive",
+        "Vyrobit nový klíč ORCHIDEA",
+        "Vyrobiť nový kľúč ORCHIDEA",
+        "Make a new ORCHIDEA key",
     ),
+    // H477: hlásenie problému autorovi (kategória, text, fotka z mobilu) – len do zberača vlastníka
+    ("nastavenia.nahlasit_problem", "Nahlásit problém", "Nahlásiť problém", "Report a problem"),
     // H376, H382: vypnutí celé krabičky (ne jen obrazu) – nabídku vypnutí ukáže správce systému
     ("nastavenia.vypnut_krabicku", "Vypnout krabičku", "Vypnúť krabičku", "Turn off the box"),
     ("nastavenia.vypnut_krabicku.akcia", "Vypnout", "Vypnúť", "Turn off"),

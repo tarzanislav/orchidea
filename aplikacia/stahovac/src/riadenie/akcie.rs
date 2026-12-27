@@ -33,7 +33,7 @@ impl Riadenie {
         if self.v_navrhu_alebo_rade(&plan.kluc) {
             return false;
         }
-        let zaznam = Rozpracovane { zdroj, priecinok: self.nastavenia.priecinok.clone() };
+        let zaznam = Rozpracovane::novy(zdroj, self.nastavenia.priecinok.clone());
         self.navrh.push(udaje::PolozkaNavrhu { nazov: nazov.to_string(), zaznam, stopy: None });
         self.uloz_navrh();
         true
@@ -69,7 +69,9 @@ impl Riadenie {
                         kapitoly: matches!(x.zaznam.zdroj, Zdroj::Diel { .. }).then_some(false),
                     };
                     let kluc = x.zaznam.kluc();
-                    if self.rad.pridaj_s(&x.nazov, plan, x.zaznam, false, volby).is_some() {
+                    // H476: podklad na prevod na účet na sťahovanie (stanica archívu)
+                    let zaznam = self.s_podkladom(x.zaznam);
+                    if self.rad.pridaj_s(&x.nazov, plan, zaznam, false, volby).is_some() {
                         pridane += 1;
                         self.odznac_kluc(&kluc);
                     }
@@ -82,7 +84,12 @@ impl Riadenie {
         self.uloz_stopy();
         if pridane > 0 {
             self.hlas(format!(
-                "Do sťahovania pridaných {pridane} – priebeh v časti Sťahovanie (sťahujú sa po jednom)."
+                "Do sťahovania pridaných {pridane} – priebeh v časti Sťahovanie ({}).",
+                if self.rad.ma_ucty() {
+                    "účty na sťahovanie, každý po jednom"
+                } else {
+                    "sťahujú sa po jednom"
+                }
             ));
         }
     }
@@ -219,6 +226,8 @@ impl Riadenie {
                 return;
             }
             Volba::Ucet => return self.zmen_ucet(),
+            Volba::UctyStahovania | Volba::MenoUctu => return self.otvor_ucty(),
+            Volba::NaStiahnutie => n.na_stiahnutie.display().to_string(),
             Volba::InePrihlasenie => {
                 self.hlas("Zoznam M3U a ďalšie spôsoby prihlásenia pribudnú čoskoro – teraz Xtream Codes.");
                 return;
@@ -315,6 +324,17 @@ impl Riadenie {
                     Some("stiahnutie.nastavenie.chyba_adresy")
                 }
             }
+            Volba::NaStiahnutie => match std::fs::create_dir_all(t) {
+                Ok(()) if !t.is_empty() => {
+                    self.nastavenia.na_stiahnutie = PathBuf::from(t);
+                    None
+                }
+                _ => Some("stiahnutie.nastavenie.chyba_priecinka"),
+            },
+            Volba::MenoUctu => match self.uloz_meno_uctu(t) {
+                Some(ch) => Some(ch),
+                None => return self.po_mene_uctu(),
+            },
             Volba::SluzbaToken | Volba::TmdbToken => {
                 let (meno, nazov) = if v == Volba::SluzbaToken {
                     (crate::tajne::TOKEN_SLUZBY, "Token služby sledovania")

@@ -49,11 +49,42 @@ pub enum Zdroj {
     },
 }
 
+/// **H476:** ktorým účtom sa sťahovanie začalo – len číslo účtu (0 = účet na pozeranie, inak účet na sťahovanie)
+/// a odtlačok bez hesla ([`crate::ucet::Ucet::odtlacok`]); rozpracované pokračuje len tým istým účtom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OznacenieUctu {
+    pub id: u32,
+    pub odtlacok: u64,
+}
+
+impl OznacenieUctu {
+    fn do_textu(self) -> String {
+        format!("{}:{:016x}", self.id, self.odtlacok)
+    }
+
+    fn z_textu(t: &str) -> Option<OznacenieUctu> {
+        let (id, o) = t.split_once(':')?;
+        Some(OznacenieUctu { id: id.parse().ok()?, odtlacok: u64::from_str_radix(o, 16).ok()? })
+    }
+}
+
+/// **H476:** podklad na prevod relácie archívu na iný server – meno a `epg_channel_id` stanice z katalógu účtu na
+/// pozeranie (trvalé označenie stanice z katalógu Večernice sa z nich zistí pri prevode).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Podklad {
+    pub stanica: Option<String>,
+    pub epg: Option<String>,
+}
+
 /// Jedno rozpracované sťahovanie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rozpracovane {
     pub zdroj: Zdroj,
     pub priecinok: PathBuf,
+    /// H476: účet, ktorým sa sťahovanie začalo (`None` = ešte nezačalo)
+    pub ucet: Option<OznacenieUctu>,
+    /// H476: podklad na prevod na iný server (archív)
+    pub podklad: Podklad,
 }
 
 fn opt<T: ToString>(o: &Option<T>) -> String {
@@ -70,6 +101,11 @@ fn volitelne<T: std::str::FromStr>(r: &[String], i: usize) -> Option<Option<T>> 
 }
 
 impl Rozpracovane {
+    /// Nový záznam (bez účtu a podkladu).
+    pub fn novy(zdroj: Zdroj, priecinok: PathBuf) -> Rozpracovane {
+        Rozpracovane { zdroj, priecinok, ucet: None, podklad: Podklad::default() }
+    }
+
     /// Plán sťahovania z aktuálneho účtu.
     pub fn plan(&self, p: &PrihlasenieXtream) -> Result<PlanStiahnutia, ChybaPlanu> {
         match &self.zdroj {
@@ -168,6 +204,11 @@ impl Rozpracovane {
                 pasmo_mena_min.to_string(),
             ],
         };
+        // H476: účet a podklad na konci (staršie riadky ich nemajú)
+        let mut r = r;
+        r.push(self.ucet.map(OznacenieUctu::do_textu).unwrap_or_default());
+        r.push(opt(&self.podklad.stanica));
+        r.push(opt(&self.podklad.epg));
         riadok_textom(&r)
     }
 
@@ -203,7 +244,18 @@ impl Rozpracovane {
             },
             _ => return None,
         };
-        Some(Rozpracovane { zdroj, priecinok })
+        let n = match zdroj {
+            Zdroj::Film { .. } => 6,
+            Zdroj::Diel { .. } => 8,
+            Zdroj::Archiv { .. } => 12,
+        };
+        let text = |i: usize| r.get(i).filter(|t| !t.is_empty()).cloned();
+        Some(Rozpracovane {
+            zdroj,
+            priecinok,
+            ucet: r.get(n).and_then(|t| OznacenieUctu::z_textu(t)),
+            podklad: Podklad { stanica: text(n + 1), epg: text(n + 2) },
+        })
     }
 }
 
@@ -287,16 +339,19 @@ mod skusky {
         let d = std::env::temp_dir().join(format!("orchidea-stahovac-rozp-{}", std::process::id()));
         let v = vec![
             Rozpracovane {
-                zdroj: Zdroj::Film {
-                    id: 501,
-                    meno: "Skúšobný\tfilm".into(),
-                    rok: Some(2001),
-                    pripona: Some("ts".into()),
-                },
-                priecinok: PathBuf::from("/tmp/a"),
+                ucet: Some(OznacenieUctu { id: 2, odtlacok: 0xabc }),
+                ..Rozpracovane::novy(
+                    Zdroj::Film {
+                        id: 501,
+                        meno: "Skúšobný\tfilm".into(),
+                        rok: Some(2001),
+                        pripona: Some("ts".into()),
+                    },
+                    PathBuf::from("/tmp/a"),
+                )
             },
-            Rozpracovane {
-                zdroj: Zdroj::Diel {
+            Rozpracovane::novy(
+                Zdroj::Diel {
                     serial: "Seriál".into(),
                     id: "9001".into(),
                     sezona: 1,
@@ -304,9 +359,11 @@ mod skusky {
                     meno: "Pilot".into(),
                     pripona: None,
                 },
-                priecinok: PathBuf::from("/tmp/b"),
-            },
+                PathBuf::from("/tmp/b"),
+            ),
             Rozpracovane {
+                ucet: Some(OznacenieUctu { id: 0, odtlacok: u64::MAX }),
+                podklad: Podklad { stanica: Some("Javor".into()), epg: Some("javor.sk".into()) },
                 zdroj: Zdroj::Archiv {
                     stream_id: 42,
                     archiv_dni: 3,
@@ -332,6 +389,9 @@ mod skusky {
             assert_eq!(plan.kluc, r.kluc());
             assert_eq!(plan.kontrolny_sucet(), r.plan(&p()).unwrap().kontrolny_sucet());
         }
+        // H476: starší riadok (bez účtu a podkladu) sa prečíta
+        let stary = Rozpracovane::z_riadka("film\t/tmp/a\t7\tStarý\t\tts").unwrap();
+        assert_eq!((stary.ucet, stary.podklad), (None, Podklad::default()));
         odober(&d, "vod:diel:9001").unwrap();
         assert_eq!(nacitaj(&d).len(), 2);
         pridaj(&d, &v[0]).unwrap();

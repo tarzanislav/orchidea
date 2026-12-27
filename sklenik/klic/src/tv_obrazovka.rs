@@ -146,6 +146,7 @@ mod lyra_media;
 // H318: otázka správcu systému (klon karty) – panel s tlačidlami, odpoveď KLÍČU
 mod otazka;
 // H429: prenos fotiek, hudby a videí z telefónu alebo PC (server v domácej sieti len kým je okno otvorené)
+mod nahlasit; // H477: Nahlásiť problém (obrazovka, stránka pre mobil, uloženie na kľúč)
 mod prenos;
 mod skratky_domova; // H440: skratky Domova (plagát hneď hrá, číslice = stanice, ponuka vypnutia)
 mod stav_krabicky;
@@ -209,6 +210,8 @@ enum SpravaApi {
     Ulozene(u64, Result<Vec<crate::api_tokeny::VysledokPola>, Vec<crate::api_tokeny::VysledokPola>>),
     /// **H429:** udalosť servera prenosu z telefónu alebo PC (len čísla)
     Prenos(crate::prenos_z_telefonu::UdalostPrenosu),
+    /// **H477:** udalosť stránky Nahlásiť problém v mobile (text a fotka len pre obrazovku – nikdy do denníka)
+    Problem(crate::nahlasenie_z_telefonu::UdalostHlasenia),
 }
 
 /// A8 (4. 12. 2026): stav obrazu v riadku `OBRAZ <slovo>` medzi správcom systému a Domovom.
@@ -5577,8 +5580,8 @@ enum KoniecNastaveni {
     ServerMedii,
     /// H68: API tokeny – zadanie z telefónu alebo PC (potom späť do Nastavení)
     ApiSparovanie,
-    /// **H429:** prenos fotiek, hudby a videí z telefónu alebo PC (potom späť do Nastavení)
-    Prenos,
+    /// **H429:** prenos fotiek, hudby a videí z telefónu alebo PC; **H477:** aj Nahlásiť problém (potom späť do Nastavení)
+    Prenos(prenos::ZTelefonu),
     /// H68: API token ovládačom (potom späť do Nastavení)
     ApiZadaj(orchidea_tv::api_tokeny::DruhApi),
 }
@@ -5874,7 +5877,8 @@ fn relacia_nastaveni(
             // H68: API tokeny
             PrikazSystemu::ApiSparovanie => return KoniecNastaveni::ApiSparovanie,
             // H429: okno prenosu z telefónu alebo PC
-            PrikazSystemu::AlbumZTelefonu => return KoniecNastaveni::Prenos,
+            PrikazSystemu::AlbumZTelefonu => return KoniecNastaveni::Prenos(prenos::ZTelefonu::Fotky),
+            PrikazSystemu::NahlasitProblem => return KoniecNastaveni::Prenos(prenos::ZTelefonu::Problem),
             PrikazSystemu::ApiZadaj(d) => return KoniecNastaveni::ApiZadaj(d),
             PrikazSystemu::ApiOdober(d) => {
                 use orchidea_tv::api_tokeny::DruhApi;
@@ -8931,8 +8935,8 @@ fn beh(
                                     }
                                 }
                                 // H429: prenos z telefónu alebo PC; potom späť do Nastavení
-                                KoniecNastaveni::Prenos => {
-                                    if prenos::relacia_prenosu(&mut o, st, vstup, odosli, &v, &mut ine) {
+                                KoniecNastaveni::Prenos(druh) => {
+                                    if prenos::relacia(druh, &mut o, st, vstup, odosli, &v, &mut ine) {
                                         return Ok(());
                                     }
                                 }
@@ -9643,6 +9647,8 @@ enum RiadokDomova<'a> {
     Casovac(orchidea_tv::casovac::PrikazCasovaca),
     /// **H364:** voľba hlásení chýb v Nastaveniach uložená ([`RIADOK_HLASENIA_ZMENA`])
     ZmenaHlaseni,
+    /// **H477:** na kľúči je nové hlásenie problému (`problem_hlasenie::RIADOK_NOVE`) – správca ho doručí
+    Problem,
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -9679,6 +9685,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
             RiadokDomova::VypnutKrabicku(crate::vypnutie::Odkial::Dlazdica)
         }
         RIADOK_HLASENIA_ZMENA => RiadokDomova::ZmenaHlaseni,
+        crate::problem_hlasenie::RIADOK_NOVE => RiadokDomova::Problem,
         crate::aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST => {
             RiadokDomova::KontrolaAktualizacie(Ziadost::Kontrola)
         }
@@ -9891,6 +9898,7 @@ impl RiadenieTv {
                                     );
                                     crate::hlasenia_von::zabudni_suhlas();
                                 }
+                                RiadokDomova::Problem => crate::problem_hlasenie::dorucit_na_pozadi(),
                                 RiadokDomova::Odpoved(r) => {
                                     h.push(format!("TV (H318): {r}"));
                                     if self.odpovede.len() < NAJVIAC_ODPOVEDI {

@@ -125,9 +125,49 @@ V menu **Nastavenia** → **Enter** (alebo v Sťahovaní šípkou ▲ na zálož
 | Archív – začať skôr o | o koľko minút skôr začať nahrávať reláciu (0–120) |
 | Archív – nahrávať dlhšie o | o koľko minút dlhšie (0–240) |
 | Preferované jazyky zvuku | ktorá zvuková stopa bude v súbore prvá, napr. `slk,ces,eng` |
+| Sťahovanie – účty na sťahovanie | ďalšie účty IPTV len na sťahovanie – pozri časť **10a** |
+| Priečinok výberov z Večernice | kam Večernica ukladá výbery na stiahnutie – predvolene **Videá\ORCHIDEA\Na stiahnutie** (časť **10b**) |
 | Obnoviť zoznamy zo servera | zoznamy si program pamätá 12 hodín; toto ich stiahne hneď znova |
 
 Token sa na obrazovke nikdy neukáže (len „uložený (zašifrovaný)“). Prázdne pole token zmaže.
+
+## 10a. Účty na sťahovanie
+
+Služba IPTV väčšinou dovolí **len jedno spojenie naraz**. Keď sťahuješ tým istým účtom, ktorým pozeráš (na
+televízore alebo v krabičke), jedno z toho služba preruší. Preto si môžeš pridať **ďalší účet len na sťahovanie**
+(aj od iného poskytovateľa, aj viac účtov).
+
+1. **Nastavenia** → riadok **Sťahovanie – účty na sťahovanie** → **Enter**.
+2. **Pridať účet na sťahovanie** → **Enter** → **Xtream Codes** → adresa servera, meno, heslo (ako pri prvom
+   spustení). Program účet **overí** a uloží **zašifrovaný** (len pre teba, na tomto počítači). Na obrazovke uvidíš
+   len meno účtu (**Účet A**, **Účet B** …) a **„aktívny do …“** – nikdy heslo.
+3. **Enter** na účte → **Zmeniť údaje** · **Premenovať** · **Posunúť vyššie / nižšie** (poradie) · **Odstrániť**
+   (program sa ešte opýta).
+4. **Súbežné sťahovania – najviac** (Enter mení 1 až 5, predvolene 2): pri viacerých účtoch sa sťahuje naraz toľko
+   súborov, koľko je účtov (každý iným účtom, **každý účet vždy len jedno spojenie**).
+
+Ako to funguje:
+
+- **Bez účtov na sťahovanie** sa sťahuje účtom na pozeranie, po jednom – ako doteraz.
+- **S účtami** sa položka sťahuje **prvým účtom v poradí, na ktorom sa nájde**. Účet na tom istom serveri použije
+  položku priamo; pri inom poskytovateľovi ju program nájde sám (film podľa názvu a roka, diel podľa seriálu, série
+  a čísla, relácia podľa stanice s archívom). Keď sa položka na účte nenájde alebo účet súbor nedá, skúsi sa
+  ďalší účet. Keď sa nenájde nikde, v Sťahovaní je pri nej dôvod (napr. „na účte na sťahovanie sa nenašiel“).
+- Zoznamy na prezeranie (Živá TV, Filmy, Seriály) sú stále z účtu na pozeranie.
+- V Sťahovaní je pri položke napísané, **ktorým účtom** ide (napr. „Účet B“).
+- Rozpracované sťahovanie pokračuje **tým istým účtom**. Keď si ho medzitým odstránil alebo zmenil, program ponúkne
+  **Pokračovať = začať znova** iným účtom.
+
+## 10b. Výbery z Večernice (Na stiahnutie)
+
+Večernica (TV program) vie relácie označiť **na stiahnutie**. Každý taký výber uloží ako nový súbor do priečinka
+**Videá\ORCHIDEA\Na stiahnutie** – ORCHIDEA si ho vytvorí pri prvom spustení. Keď je v priečinku Videá jediný
+taký priečinok, Večernica ho ponúkne sama – stačí potvrdiť.
+
+- ORCHIDEA priečinok pozrie **pri spustení**, keď sa vrátiš do jej okna a keď otvoríš **Na stiahnutie**.
+- Nové relácie pribudnú do **Na stiahnutie** (ako označené v TV programe): odvysielané hneď, budúce po odvysielaní.
+- Tá istá relácia vo viacerých výberoch sa pridá **raz**. Súbory Večernice ORCHIDEA **nemení ani nemaže** – ak ich
+  chceš upratať, zmaž ich sám.
 
 ## 11. Kde sú súbory
 
@@ -135,12 +175,14 @@ Token sa na obrazovke nikdy neukáže (len „uložený (zašifrovaný)“). Pr�
   sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami; súbory, ktoré server dáva ako MKV alebo MP4, sa
   uložia **bez zmeny**.
 - Nastavenia programu, denník, obľúbené, zoznamy a obrázky: `%APPDATA%\ORCHIDEA\STAHOVAC` (do Prieskumníka napíš
-  `%APPDATA%\ORCHIDEA\STAHOVAC` a Enter). Súbory `ucet.bin` a `token-*.bin` sú zašifrované (účet, tokeny); `navrh.txt` je návrh k stiahnutiu.
+  `%APPDATA%\ORCHIDEA\STAHOVAC` a Enter). Súbory `ucet.bin`, `ucty-stahovanie\*.bin` a `token-*.bin` sú zašifrované (účty, tokeny); `ucty-stahovanie.txt` má len
+  poradie a mená účtov na sťahovanie; `navrh.txt` je návrh k stiahnutiu.
 
 ## 12. Šetrnosť k serveru
 
-- Sťahuje sa **vždy len jeden súbor naraz** (jedno spojenie) – počas sťahovania nepozeraj tú istú službu na
-  televízore (služba by jedno z nich odmietla).
+- Každý účet má **vždy len jedno spojenie**. Bez účtov na sťahovanie sa sťahuje jeden súbor naraz účtom na
+  pozeranie – počas sťahovania nepozeraj tú istú službu na televízore (služba by jedno z nich odmietla), alebo si
+  pridaj **účet na sťahovanie** (časť 10a).
 - Zoznamy (kategórie, filmy, seriály, stanice, program) a obrázky si program pamätá na disku – druhé otvorenie je
   rýchle a bez zbytočných požiadaviek.
 
