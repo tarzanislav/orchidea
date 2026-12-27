@@ -261,6 +261,8 @@ pub struct Polozka {
     pub datum: Option<(u16, u8, u8)>,
     /// video: pozretá časť 0–1 (pásik v riadku); `None` = nezačaté alebo dopozerané
     pub priebeh: Option<f32>,
+    /// druhý údaj riadku od hostiteľa (stanica: formát a kvalita – H430); má prednosť pred dátumom a veľkosťou
+    pub popis: Option<String>,
 }
 
 /// Čo hostiteľ o obsahu miesta zistil.
@@ -299,6 +301,8 @@ pub enum Hlasenie {
     Odpojene,
     /// video 4K krabičku príliš zohrievalo – zastavilo sa (miesto si pamätá)
     Teplo,
+    /// stanica rádia sa nedá naladiť (nevysiela, zmenila adresu, sieť) – H430
+    StanicaNehra,
 }
 
 impl Hlasenie {
@@ -311,6 +315,7 @@ impl Hlasenie {
             Hlasenie::Privelky => "lyra.hlasenie.velky.nadpis",
             Hlasenie::Odpojene => "lyra.hlasenie.odpojene.nadpis",
             Hlasenie::Teplo => "lyra.hlasenie.teplo.nadpis",
+            Hlasenie::StanicaNehra => "lyra.hlasenie.stanica.nadpis",
         }
     }
 
@@ -331,6 +336,7 @@ impl Hlasenie {
             Hlasenie::Privelky => texty::text(j, "lyra.hlasenie.velky.text").to_string(),
             Hlasenie::Odpojene => texty::text(j, "lyra.hlasenie.odpojene.text").to_string(),
             Hlasenie::Teplo => texty::text(j, "lyra.hlasenie.teplo.text").to_string(),
+            Hlasenie::StanicaNehra => texty::text(j, "lyra.hlasenie.stanica.text").to_string(),
         }
     }
 }
@@ -1640,6 +1646,9 @@ impl MojeMedia {
 
     /// Druhý údaj riadku: priečinok počet, súbor dátum a veľkosť (čo sa zmestí – `plny` = oba).
     fn udaj_polozky(&self, p: &Polozka, j: Jazyk, plny: bool) -> String {
+        if let Some(popis) = &p.popis {
+            return popis.clone();
+        }
         if p.druh == DruhPolozky::Priecinok {
             return p.pocet.map(|n| n.to_string()).unwrap_or_default();
         }

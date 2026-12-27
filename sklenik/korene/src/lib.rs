@@ -24,6 +24,8 @@ pub mod hyfa;
 pub mod jazyky;
 /// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).
 pub mod kanal;
+/// H460: uložená knižnica titulov S3 krabičiek cez zberač – zo servera S3 ju stiahne len jedna krabička.
+pub mod kniznica_s3;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
 /// H217: krajina pôvodu titulov – krabička → zberač (čísla IMDb a TMDB), pamäť `_krajiny` len pridávaním riadkov
@@ -41,6 +43,10 @@ pub mod pocasie;
 mod pole;
 /// H337: miesto domácnosti (`_poloha.txt`) pre počasie Domova – samostatná cesta zberač → krabička, odtlačok BLAKE3.
 pub mod poloha;
+/// H477: „Nahlásiť problém“ z krabičky – zostavenie, uloženie v zberači (domáca sieť), zloženie fotky na PC (relé).
+pub mod problem;
+/// H430: týždenný zoznam rádií LÝRY zo zberača (len domáca sieť).
+pub mod radia;
 /// H335: `ROZVRH.TXT` – rozvrh práce krabičiek (jeden zdroj – jeden pracovník) a stratégia obrázkov šetriča.
 pub mod rozvrh;
 /// H240: šetriče s obrázkami z voľných zdrojov – balíky, zdroje (Commons), sťahovanie, ZOZNAM.TXT, zip a import.

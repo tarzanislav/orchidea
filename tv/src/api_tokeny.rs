@@ -452,6 +452,8 @@ fn pole_api(druh: DruhApi, i: usize) -> Pole {
         klavesnica,
         skryte,
         povinne: true,
+        // H455: kľúče a adresy – číslica píše číslicu prvú
+        udaje: true,
         potvrdit,
         spat: if i == 0 { "s3.spat_zrusit" } else { "iptv.zdroj.spat_krok" },
     }

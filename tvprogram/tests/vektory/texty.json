@@ -1,0 +1,507 @@
+{
+ "poznamka": "Čo jadro vyčíta zo slov v programe: krajinu a rok z opisu, druh a žánre z kategórií, tri témy z úvodu opisu.",
+ "opisy": [
+  {
+   "opis": "Československý film (1976)",
+   "krajiny": [
+    "CS"
+   ],
+   "rok": 1976
+  },
+  {
+   "opis": "Československý film z roku 1976 o láske.",
+   "krajiny": [
+    "CS"
+   ],
+   "rok": 1976
+  },
+  {
+   "opis": "Slovenský film, 1995.",
+   "krajiny": [
+    "SK"
+   ],
+   "rok": 1995
+  },
+  {
+   "opis": "ČR 2004. Komédia.",
+   "krajiny": [
+    "CZ"
+   ],
+   "rok": 2004
+  },
+  {
+   "opis": "USA, 1999",
+   "krajiny": [
+    "US"
+   ],
+   "rok": 1999
+  },
+  {
+   "opis": "1999, USA",
+   "krajiny": [
+    "US"
+   ],
+   "rok": 1999
+  },
+  {
+   "opis": "Film (ČSSR, 1968). Príbeh.",
+   "krajiny": [
+    "CS"
+   ],
+   "rok": 1968
+  },
+  {
+   "opis": "Britsko-americký triler (2011) o špiónoch.",
+   "krajiny": [
+    "GB",
+    "US"
+   ],
+   "rok": 2011
+  },
+  {
+   "opis": "Francúzska komédia (1974).",
+   "krajiny": [
+    "FR"
+   ],
+   "rok": 1974
+  },
+  {
+   "opis": "Príbeh z roku 1945 o vojakovi.",
+   "krajiny": []
+  },
+  {
+   "opis": "Český dokument o rieke.",
+   "krajiny": [
+    "CZ"
+   ]
+  },
+  {
+   "opis": "Česká televízna rozprávka z roku 1983.",
+   "krajiny": [
+    "CZ"
+   ],
+   "rok": 1983
+  },
+  {
+   "opis": "Francúzska kuchyňa v našich domácnostiach.",
+   "krajiny": []
+  },
+  {
+   "opis": "Slovenský seriál",
+   "krajiny": [
+    "SK"
+   ]
+  },
+  {
+   "opis": "Německý seriál (2019)",
+   "krajiny": [
+    "DE"
+   ],
+   "rok": 2019
+  },
+  {
+   "opis": "Hrajú: Ján Vymyslený.",
+   "krajiny": []
+  },
+  {
+   "opis": "Nič.",
+   "krajiny": []
+  },
+  {
+   "opis": "",
+   "krajiny": []
+  },
+  {
+   "opis": "x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x (1999)",
+   "krajiny": []
+  },
+  {
+   "opis": "x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x (1999)",
+   "krajiny": []
+  },
+  {
+   "opis": "dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod dlhý úvod  Československý film (1976)",
+   "krajiny": []
+  }
+ ],
+ "krajiny": [
+  {
+   "zapis": "Slovensko",
+   "kody": [
+    "SK"
+   ]
+  },
+  {
+   "zapis": "SK",
+   "kody": [
+    "SK"
+   ]
+  },
+  {
+   "zapis": "svk",
+   "kody": [
+    "SK"
+   ]
+  },
+  {
+   "zapis": "Česko",
+   "kody": [
+    "CZ"
+   ]
+  },
+  {
+   "zapis": "Česká republika",
+   "kody": [
+    "CZ"
+   ]
+  },
+  {
+   "zapis": "ČSSR",
+   "kody": [
+    "CS"
+   ]
+  },
+  {
+   "zapis": "Československo",
+   "kody": [
+    "CS"
+   ]
+  },
+  {
+   "zapis": "ČSR",
+   "kody": [
+    "CS"
+   ]
+  },
+  {
+   "zapis": "USA",
+   "kody": [
+    "US"
+   ]
+  },
+  {
+   "zapis": "Veľká Británia",
+   "kody": [
+    "GB"
+   ]
+  },
+  {
+   "zapis": "UK",
+   "kody": [
+    "GB"
+   ]
+  },
+  {
+   "zapis": "Nemecko",
+   "kody": [
+    "DE"
+   ]
+  },
+  {
+   "zapis": "SRN",
+   "kody": [
+    "DE"
+   ]
+  },
+  {
+   "zapis": "Francie",
+   "kody": [
+    "FR"
+   ]
+  },
+  {
+   "zapis": "Polska",
+   "kody": [
+    "PL"
+   ]
+  },
+  {
+   "zapis": "Magyarország",
+   "kody": [
+    "HU"
+   ]
+  },
+  {
+   "zapis": "XY",
+   "kody": [
+    "XY"
+   ]
+  },
+  {
+   "zapis": "neznáma",
+   "kody": []
+  },
+  {
+   "zapis": "",
+   "kody": []
+  }
+ ],
+ "kategorie": [
+  {
+   "kategorie": [
+    "film"
+   ],
+   "minuty": 90,
+   "maCast": false,
+   "druh": "film",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Pohádka",
+    "film"
+   ],
+   "minuty": 80,
+   "maCast": false,
+   "druh": "deti",
+   "zanre": [
+    "rozpravka"
+   ]
+  },
+  {
+   "kategorie": [
+    "Detská"
+   ],
+   "minuty": 30,
+   "maCast": false,
+   "druh": "deti",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "seriál",
+    "krimi"
+   ],
+   "minuty": 50,
+   "maCast": true,
+   "druh": "serial",
+   "zanre": [
+    "krimi"
+   ]
+  },
+  {
+   "kategorie": [
+    "krimi"
+   ],
+   "minuty": 50,
+   "maCast": false,
+   "druh": "serial",
+   "zanre": [
+    "krimi"
+   ]
+  },
+  {
+   "kategorie": [
+    "krimi"
+   ],
+   "minuty": 75,
+   "maCast": false,
+   "druh": "film",
+   "zanre": [
+    "krimi"
+   ]
+  },
+  {
+   "kategorie": [
+    "krimi"
+   ],
+   "minuty": 74,
+   "maCast": false,
+   "druh": "serial",
+   "zanre": [
+    "krimi"
+   ]
+  },
+  {
+   "kategorie": [
+    "Dokument",
+    "příroda"
+   ],
+   "minuty": 50,
+   "maCast": false,
+   "druh": "dokument",
+   "zanre": [
+    "priroda"
+   ]
+  },
+  {
+   "kategorie": [
+    "Dokumentární film"
+   ],
+   "minuty": 90,
+   "maCast": false,
+   "druh": "dokument",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Hudba"
+   ],
+   "minuty": 60,
+   "maCast": false,
+   "druh": "kultura",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Umenie"
+   ],
+   "minuty": 60,
+   "maCast": false,
+   "druh": "kultura",
+   "zanre": [
+    "umenie"
+   ]
+  },
+  {
+   "kategorie": [
+    "Sci-Fi"
+   ],
+   "minuty": 100,
+   "maCast": false,
+   "druh": "film",
+   "zanre": [
+    "scifi"
+   ]
+  },
+  {
+   "kategorie": [
+    "Movie / Drama"
+   ],
+   "minuty": 100,
+   "maCast": false,
+   "druh": "film",
+   "zanre": [
+    "drama"
+   ]
+  },
+  {
+   "kategorie": [
+    "Sorozat",
+    "vígjáték"
+   ],
+   "minuty": 40,
+   "maCast": false,
+   "druh": "serial",
+   "zanre": [
+    "komedia"
+   ]
+  },
+  {
+   "kategorie": [
+    "Serial kryminalny"
+   ],
+   "minuty": 50,
+   "maCast": false,
+   "druh": "serial",
+   "zanre": [
+    "krimi"
+   ]
+  },
+  {
+   "kategorie": [
+    "Zprávy"
+   ],
+   "minuty": 25,
+   "maCast": false,
+   "druh": "spravy",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Zábava"
+   ],
+   "minuty": 60,
+   "maCast": true,
+   "druh": "zabava",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Reality show"
+   ],
+   "minuty": 45,
+   "maCast": false,
+   "druh": "zabava",
+   "zanre": []
+  },
+  {
+   "kategorie": [
+    "Životopisný"
+   ],
+   "minuty": 110,
+   "maCast": false,
+   "druh": "film",
+   "zanre": [
+    "biografia"
+   ]
+  },
+  {
+   "kategorie": [],
+   "minuty": 30,
+   "maCast": true,
+   "druh": "serial",
+   "zanre": []
+  },
+  {
+   "kategorie": [],
+   "minuty": 90,
+   "maCast": false,
+   "druh": "zabava",
+   "zanre": []
+  }
+ ],
+ "temyZUvodu": [
+  {
+   "nazov": "Popoluška",
+   "druh": "film",
+   "opis": "Klasická rozprávka o dievčine.",
+   "zanre": [
+    "rozpravka"
+   ]
+  },
+  {
+   "nazov": "Rozprávka na dobrú noc",
+   "druh": "deti",
+   "zanre": [
+    "rozpravka"
+   ]
+  },
+  {
+   "nazov": "Skladateľ",
+   "druh": "film",
+   "opis": "Životopisný film o skladateľovi.",
+   "zanre": [
+    "biografia"
+   ]
+  },
+  {
+   "nazov": "Filmový klub: Tieň",
+   "druh": "film",
+   "opis": "Klubový film z festivalu.",
+   "zanre": [
+    "umenie"
+   ]
+  },
+  {
+   "nazov": "Večer",
+   "druh": "film",
+   "opis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa biografia",
+   "zanre": []
+  },
+  {
+   "nazov": "Večer",
+   "druh": "film",
+   "opis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa biografia",
+   "zanre": [
+    "biografia"
+   ]
+  },
+  {
+   "nazov": "Kuchyňa",
+   "druh": "zabava",
+   "opis": "Pohádka o cibuli.",
+   "zanre": []
+  }
+ ]
+}

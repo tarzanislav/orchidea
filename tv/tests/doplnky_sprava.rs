@@ -146,13 +146,8 @@ fn pridanie_chyba_a_sukromie_poskodeny_zoznam() {
     let z = o.zadanie().unwrap();
     assert!(z.ukazuje_chybu());
     assert_eq!(z.dlzka(), adresa.len());
-    // úspech: zoznam od hostiteľa, zameraný pridaný (posledný)
-    for _ in 0..4 {
-        k(&mut o, Kluc::Dole);
-    }
-    k(&mut o, Kluc::Vpravo);
-    k(&mut o, Kluc::Vpravo);
-    k(&mut o, Kluc::Vpravo);
+    // úspech: zoznam od hostiteľa, zameraný pridaný (posledný); H437: End = kláves potvrdenia
+    k(&mut o, Kluc::Koniec);
     k(&mut o, Kluc::Ok);
     assert_eq!(o.stav(), StavDoplnkov::Pridavam);
     o.udalost(UdalostDoplnkov::Zoznam(doplnky()));

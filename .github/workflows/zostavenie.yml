@@ -287,11 +287,32 @@ jobs:
           cargo build --locked --workspace --release --examples
           cat binarky.txt
       - name: Skúšky v obmedzenom kontajneri
+        # E 25. 12. 2026: binárka skúšok KLÍČa padala potichu (OOM – kontajner 1 GB, docker vráti 137, výpis skončí bez
+        # „test result“). [F] x86-64 release, 1519 skúšok: 4 vlákna 1384 MB špička; s MALLOC_ARENA_MAX=1 852 MB (pamäť
+        # držali voľné arény glibc pre každé vlákno skúšok); bez tv_obrazovka:: 394 MB, tv_obrazovka:: po jednej 373 MB.
+        # Preto: jedna aréna glibc pre všetky skúšky a ťažké skúšky obrazoviek TV (každá 230–380 MB plátien) po jednej.
+        # Kód návratu docker sa vypíše (137 = pamäť).
+        shell: bash
         run: |
+          spusti() {
+            k=0
+            docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 -e MALLOC_ARENA_MAX=1 \
+              -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$@" || k=$?
+            if [ "$k" -ne 0 ]; then
+              [ "$k" -eq 137 ] && echo "::error::$1: kontajner ukončený pre pamäť (OOM, limit 1 GB) – kód 137" \
+                || echo "::error::$1: skúšky skončili s kódom $k"
+              exit 1
+            fi
+          }
           for b in $(cat binarky.txt); do
             echo "== $b"
-            docker run --rm --memory=1g --memory-swap=1g --cpus=4 -e ORCHIDEA_BEZ_GPU=1 \
-              -v "$PWD:$PWD" -w "$PWD" ubuntu:24.04 "$b" || exit 1
+            case "$(basename "$b")" in
+              klic-*)
+                spusti "$b" --skip tv_obrazovka::
+                echo "== $b (tv_obrazovka:: po jednej)"
+                spusti "$b" tv_obrazovka:: --test-threads=1 ;;
+              *) spusti "$b" ;;
+            esac
           done
       # H135 (nález H134 d8): `shell: bash` = pipefail – pád meracieho programu v kontajneri (panika 101, pamäť 1 GB
       # → OOM 137) za `| tee` už neprejde (beh 9. 12. na main: všetkých 6 programov celý výstup, bez paniky)
@@ -545,7 +566,8 @@ jobs:
         run: |
           # R264: čas commitu – zberač sa nikdy neaktualizuje na starší
           export ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)"
-          cargo build --locked --release -p sklenik-sadic -p sklenik-zberac
+          # H468: aj sťahovač IPTV pre Windows; H469: aplikácia s oknom orchidea.exe (balík orchidea-stahovac)
+          cargo build --locked --release -p sklenik-sadic -p sklenik-zberac -p orchidea-stahovac
       - name: R264 – balík samoaktualizácie zberača (zberac-windows-x86_64)
         shell: bash
         run: |
@@ -557,6 +579,24 @@ jobs:
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
           cmp "$t/balik-popis.txt" "$b/popis.txt" || { echo "::error::--balik: výstup sa nezhoduje s popis.txt (podsystém GUI)"; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
+      # H468: sťahovač IPTV ide do vydania rovnako ako zberač – priečinok baliky/stahovac-windows-x86_64 (exe a návod)
+      # H469: aplikácia ORCHIDEA s oknom – orchidea.exe (podsystém GUI – výstup volieb ide do súboru); --snimka nakreslí
+      # prvú obrazovku (pridanie zdroja) bez okna do PNG – skúška, že obrazovky TV bežia vo Windows
+      - name: H469 – balík ORCHIDEA pre Windows (stahovac-windows-x86_64)
+        shell: bash
+        run: |
+          b=baliky/stahovac-windows-x86_64
+          mkdir -p "$b" && cp target/release/orchidea.exe "$b/" && cp docs/stahovac-navod.md "$b/NAVOD.md"
+          t="$(cygpath -u "$RUNNER_TEMP")"
+          target/release/orchidea.exe --verzia > "$t/iptv-verzia.txt"
+          v="$(tr -d '\r' < "$t/iptv-verzia.txt")"
+          case "$v" in "orchidea "*) ;; *) echo "::error::ORCHIDEA: --verzia nevypísal verziu"; exit 1;; esac
+          export ORCHIDEA_STAHOVAC_PRIECINOK="$RUNNER_TEMP\\iptv-snimka"
+          target/release/orchidea.exe --snimka "$RUNNER_TEMP\\iptv-snimka.png" > "$t/iptv-snimka.txt"
+          grep -q "pridanie" "$t/iptv-snimka.txt" || { echo "::error::ORCHIDEA: --snimka nenakreslila pridanie zdroja"; exit 1; }
+          test -s "$t/iptv-snimka.png" || { echo "::error::ORCHIDEA: snímka PNG chýba"; exit 1; }
+          printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
+          echo "### ORCHIDEA pre Windows (H469): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
@@ -1482,6 +1522,11 @@ jobs:
         with:
           name: aktualizacia-zberac-windows
           path: aktualizacia
+      # H468: sťahovač IPTV pre Windows (exe, návod, verzia); H469: orchidea.exe (okno)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stahovac-windows-x64
+          path: baliky
 
   # R264: predbežné vydanie „aktualizacia-zberac“ – zberač z behu, ktorý prešiel skúškami vo Windows
   vydanie-zberaca:
@@ -1496,12 +1541,18 @@ jobs:
         with:
           name: aktualizacia-zberac-windows
           path: aktualizacia
+      - uses: actions/download-artifact@v4
+        with:
+          name: stahovac-windows-x64
+          path: baliky
       - name: Predbežné vydanie (nahradí predošlé)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           tar -czf aktualizacia-zberac-windows.tar.gz -C aktualizacia zberac-windows-x86_64
+          # H468: sťahovač IPTV ako ďalší súbor toho istého vydania (zberač si berie len svoj súbor podľa mena)
+          (cd baliky && zip -q -r ../orchidea-stahovac-windows.zip stahovac-windows-x86_64)
           # Príčina HTTP 403 pri tvorbe (28. 11. 2026, behy d82cc2b a ae1f1ed): GITHUB_TOKEN nesmie vytvoriť značku na
           # commite, ktorého pracovné postupy CI (.github/workflows) sa líšia od main – stalo sa vždy, keď medzitým
           # prišiel push so zmenou CI. Vtedy sa staré vydanie NEZMAŽE a vydá ho novší beh (ten už má rovnaké CI ako main).
@@ -1516,7 +1567,7 @@ jobs:
           # Pre istotu (napr. push so zmenou CI práve teraz) sa tvorba skúsi až 4× s pauzou 20, 40, 60 s.
           for pokus in 1 2 3 4; do
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-zberac"; sleep $(( (pokus - 1) * 20 )); }
-            gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz --prerelease --target "$GITHUB_SHA" \
+            gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz orchidea-stahovac-windows.zip --prerelease --target "$GITHUB_SHA" \
               --title "Zberač meraní ORCHIDEA ${GITHUB_SHA::7}" \
               --notes "R264 – zberač meraní pre Windows: priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia; vo Windows zberač len ohlási novú verziu, výmenu urobí človek (R269 – antivírus)." && break
             [ "$pokus" -eq 4 ] && exit 1
@@ -1943,7 +1994,8 @@ jobs:
       - name: Skúšky vo WebAssembly
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime run --dir=."
-        run: cargo test --locked --workspace --target wasm32-wasip1
+        # sťahovač IPTV (H468) je aplikácia pre Windows – jeho skúšky potrebujú sieť a dočasný priečinok, WASI ich nemá
+        run: cargo test --locked --workspace --target wasm32-wasip1 --exclude orchidea-stahovac
       - name: Zostavenie pre prehliadač
         run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
 

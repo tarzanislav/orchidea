@@ -62,11 +62,16 @@ name = "lyra-prud"
 version = "0.1.0"
 dependencies = [
  "lyra-s3",
+ "orchidea-aac-dekoder",
  "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-siet",
 ]
+
+[[package]]
+name = "lyra-radia"
+version = "0.1.0"
 
 [[package]]
 name = "lyra-s3"
@@ -79,6 +84,16 @@ dependencies = [
 [[package]]
 name = "lyra-sledovanie"
 version = "0.1.0"
+
+[[package]]
+name = "lyra-stiahnutie"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "orchidea-jadro",
+ "orchidea-media",
+ "orchidea-pomocky",
+]
 
 [[package]]
 name = "lyra-zvuk"
@@ -240,6 +255,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-stahovac"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "lyra-pozrete",
+ "lyra-stiahnutie",
+ "orchidea-media",
+ "orchidea-pismo",
+ "orchidea-pomocky",
+ "orchidea-siet",
+ "orchidea-tv",
+ "orchidea-tvprogram",
+ "orchidea-vzhlad",
+]
+
+[[package]]
 name = "orchidea-teplo"
 version = "0.1.0"
 
@@ -253,7 +284,19 @@ dependencies = [
  "orchidea-lokalizacia",
  "orchidea-media",
  "orchidea-pismo",
+ "orchidea-tvprogram",
  "orchidea-vzhlad",
+]
+
+[[package]]
+name = "orchidea-tvprogram"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "lyra-stiahnutie",
+ "orchidea-lokalizacia",
+ "orchidea-media",
+ "orchidea-pomocky",
 ]
 
 [[package]]
@@ -279,6 +322,7 @@ dependencies = [
  "lyra-iptv",
  "lyra-pozrete",
  "lyra-prud",
+ "lyra-radia",
  "lyra-s3",
  "orchidea-formaty",
  "orchidea-h264",
@@ -337,6 +381,7 @@ name = "sklenik-zberac"
 version = "0.1.0"
 dependencies = [
  "lyra-pozrete",
+ "lyra-radia",
  "orchidea-formaty",
  "orchidea-kryptografia",
  "orchidea-media",

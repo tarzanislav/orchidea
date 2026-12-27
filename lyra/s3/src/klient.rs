@@ -64,6 +64,25 @@ pub type Hodiny = Box<dyn Fn() -> Option<SystemTime> + Send>;
 /// overenia podpisu** – len na odhad, kedy token prestane platiť (o platnosti rozhoduje vždy server). Nepriehľadný
 /// token (nie JWT) → `None`.
 pub fn casy_jwt(token: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let j = telo_jwt(token)?;
+    let cas = |k: &str| {
+        let x = j.kluc(k)?;
+        x.cele().or_else(|| x.desatinne().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
+    };
+    Some((cas("exp"), cas("iat")))
+}
+
+/// **H460:** odtlačok účtu z prístupového tokenu JWT – `sub` (používateľ) a `role` (čo smie vidieť), bez overenia
+/// podpisu; kľúč pamäte knižnice titulov (krabičky toho istého účtu ju zdieľajú). Nič z tokenu sa nikam nepošle.
+pub fn ucet_jwt(token: &str) -> Option<String> {
+    let j = telo_jwt(token)?;
+    let sub = j.kluc("sub")?.text()?;
+    let rola = j.kluc("role").and_then(|r| r.text()).unwrap_or_default();
+    (!sub.is_empty()).then(|| format!("{sub}|{rola}"))
+}
+
+/// Telo JWT (JWS compact, base64url) ako objekt JSON; nepriehľadný token → `None`.
+fn telo_jwt(token: &str) -> Option<Json> {
     let mut casti = token.split('.');
     let (_, telo, _) = (casti.next()?, casti.next()?, casti.next()?);
     // base64url: bez `+` a `/`; výplň `=` sa toleruje (doplní sa nanovo)
@@ -83,11 +102,7 @@ pub fn casy_jwt(token: &str) -> Option<(Option<u64>, Option<u64>)> {
         b64.push('=');
     }
     let j = orchidea_media::json::rozober(&orchidea_siet::korene::z_base64(&b64)?).ok()?;
-    let cas = |k: &str| {
-        let x = j.kluc(k)?;
-        x.cele().or_else(|| x.desatinne().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
-    };
-    matches!(j, Json::Objekt(_)).then(|| (cas("exp"), cas("iat")))
+    matches!(j, Json::Objekt(_)).then_some(j)
 }
 
 /// **H93:** koľko ešte platí prístupový token a celá jeho platnosť (na rezervu); `None` = nevie sa (súčasné
@@ -864,6 +879,25 @@ impl Klient {
         }
     }
 
+    /// **H460:** pole `Authorization` pre obrázok servera **bez podpisu** (súhrn z uloženej knižnice na karte – podpis
+    /// sa neukladá); server obrázok dá aj s prístupovým tokenom. Len pre adresy tohto servera (volajúci). Bez siete.
+    pub fn hlavicka_obrazka(&mut self) -> Option<String> {
+        Some(format!("Bearer {}", self.platne_tokeny().ok()?.pristupovy))
+    }
+
+    /// **H460:** obrázok servera bez podpisu ([`Klient::hlavicka_obrazka`]); chybový stav → [`Chyba::Server`].
+    pub fn otvor_s_tokenom(&mut self, url: &Url) -> Result<Odpoved, Chyba> {
+        let b = self.hlavicka_obrazka().ok_or(Chyba::Nesparovane)?;
+        let o = self.prenos.posli(Metoda::Get, url, &[("Authorization", &b)], None)?;
+        if o.uspech() { Ok(o) } else { Err(Chyba::Server(o.problem())) }
+    }
+
+    /// **H460:** odtlačok účtu z uloženého prístupového tokenu ([`ucet_jwt`]) – bez siete; nespárované alebo
+    /// nepriehľadný token → `None`.
+    pub fn ucet(&mut self) -> Option<String> {
+        ucet_jwt(&self.platne_tokeny().ok()?.pristupovy)
+    }
+
     /// Identifikátor zariadenia na serveri (`device_id` z párovania).
     pub fn zariadenie(&mut self) -> Result<Option<String>, Chyba> {
         Ok(self.platne_tokeny()?.zariadenie)
@@ -1398,6 +1432,29 @@ impl Klient {
         let b = self.telo(&ziadosti::polozka(id))?;
         let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::mena_poli(&j)).unwrap_or_default();
         Ok((self.doplnene(rozober_detail(&b)?), tvar))
+    }
+
+    /// **H431 K0 (sonda sťahovania, vlákno B 25. 12. 2026):** surové telo `GET /me` ako JSON – sonda z neho dá do
+    /// denníka **len mená polí** (či server oznamuje oprávnenie na sťahovanie), nikdy hodnoty.
+    pub fn ja_json(&mut self) -> Result<Json, Chyba> {
+        let b = self.telo(&ziadosti::ja())?;
+        rozober_json(&b)
+    }
+
+    /// **H431 K0:** surový detail položky (`GET /items/{id}`) – sonda z neho berie identifikátory a veľkosti verzií
+    /// (`versions[]`) a mená polí; do denníka nikdy identifikátor ani názov.
+    pub fn polozka_json(&mut self, id: &str) -> Result<Json, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        rozober_json(&b)
+    }
+
+    /// **H431 K0:** plán prehrávania a jeho surový JSON (mená polí plánu – napr. pole oprávnenia vedľa
+    /// `download_url`).
+    pub fn plan_s_json(&mut self, z: &PlanZiadost) -> Result<(Plan, Json), Chyba> {
+        neprazdne(&z.polozka)?;
+        let b = self.telo(&ziadosti::plan(z))?;
+        Ok((rozober_plan(&b)?, rozober_json(&b)?))
     }
 
     /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).
@@ -1978,6 +2035,19 @@ mod skusky {
             s_vyplnou.push('=');
         }
         assert_eq!(casy_jwt(&format!("{h}.{s_vyplnou}.{podpis}")), Some((Some(1800000900), None)));
+    }
+
+    /// H460: odtlačok účtu z JWT (`sub` a `role`); bez `sub` alebo nepriehľadný token → `None`.
+    #[test]
+    fn ucet_z_jwt() {
+        assert_eq!(ucet_jwt(&jwt(r#"{"sub":"u1","did":"d1","role":"user"}"#)).as_deref(), Some("u1|user"));
+        assert_eq!(
+            ucet_jwt(&jwt(r#"{"sub":"u1","did":"d2"}"#)).as_deref(),
+            Some("u1|"),
+            "iné zariadenie – ten istý"
+        );
+        assert_eq!(ucet_jwt(&jwt(r#"{"did":"d1"}"#)), None);
+        assert_eq!(ucet_jwt("nepriehladny"), None);
     }
 
     /// H93: platnosť – token prijatý v tomto behu podľa monotónnych hodín, z úložiska podľa `exp` a hodín.

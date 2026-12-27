@@ -18,6 +18,8 @@ orchidea-formaty.workspace = true
 orchidea-media.workspace = true
 orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
+# H473: jadro TV programu (Večernica) – model, označovanie, pohyb šípkami, nastavenia
+orchidea-tvprogram.workspace = true
 
 [dev-dependencies]
 lyra-ladenie.workspace = true

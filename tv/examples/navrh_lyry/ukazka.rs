@@ -25,6 +25,7 @@ fn subor(id: u32, druh: DruhPolozky, nazov: &str) -> Polozka {
         velkost: Some(1_200_000 + u64::from(id) * 987_654),
         datum: Some((2026, 1 + (id % 12) as u8, 1 + (id % 28) as u8)),
         priebeh: None,
+        popis: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn priecinok(id: u32, nazov: &str, pocet: u32) -> Polozka {
         velkost: None,
         datum: None,
         priebeh: None,
+        popis: None,
     }
 }
 
@@ -116,6 +118,7 @@ pub fn stanice(n: u32) -> Vec<Polozka> {
             velkost: None,
             datum: None,
             priebeh: None,
+            popis: None,
         })
         .collect()
 }
@@ -133,6 +136,7 @@ pub fn hry() -> Vec<Polozka> {
             velkost: None,
             datum: None,
             priebeh: None,
+            popis: None,
         })
         .collect()
 }

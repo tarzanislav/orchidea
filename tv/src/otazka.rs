@@ -99,18 +99,19 @@ impl Otazka {
         self.tlacidla = tlacidla;
     }
 
-    /// Kláves ovládača.
+    /// Kláves ovládača. **H455 (posudok Fable 25. 12. – pohyb dookola):** ▶ ▼ z posledného tlačidla idú na prvé,
+    /// ◀ ▲ z prvého na posledné – z predvoleného Späť (posledné, H453) vedie jedno ▶ na Vypnúť (prvé).
     pub fn kluc(&mut self, k: Kluc) -> Volba {
         let n = self.tlacidla.len();
         match k {
             Kluc::Spat | Kluc::Domov => Volba::Spat,
             Kluc::Ok if n > 0 => Volba::Tlacidlo(self.zamerane),
-            Kluc::Vlavo | Kluc::Hore if self.zamerane > 0 => {
-                self.zamerane -= 1;
+            Kluc::Vlavo | Kluc::Hore if n > 1 => {
+                self.zamerane = (self.zamerane + n - 1) % n;
                 Volba::Pohyb
             }
-            Kluc::Vpravo | Kluc::Dole if self.zamerane + 1 < n => {
-                self.zamerane += 1;
+            Kluc::Vpravo | Kluc::Dole if n > 1 => {
+                self.zamerane = (self.zamerane + 1) % n;
                 Volba::Pohyb
             }
             _ => Volba::Nic,
@@ -358,10 +359,13 @@ mod skusky {
         assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
         assert_eq!(o.kluc(Kluc::Vpravo), Volba::Pohyb);
         assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
-        assert_eq!(o.kluc(Kluc::Dole), Volba::Nic);
         assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(3));
         assert_eq!(o.kluc(Kluc::Hore), Volba::Pohyb);
         assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(2));
+        // H455: dookola – ▼ z posledného (Späť) na prvé (Vypnúť)
+        assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Dole), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(0));
         // tri a menej ostávajú vedľa seba
         let o3 = otazka(st, 3);
         let k = Kreslic::novy(W, H, 1.0, 0x000000);
@@ -372,14 +376,16 @@ mod skusky {
         assert!(o.tlacidla().is_empty() && o.kluc(Kluc::Ok) == Volba::Nic);
     }
 
-    /// ◀ ▶ menia zameranie v hraniciach, OK vyberie zamerané, Späť a Domov vrátia Spat.
+    /// ◀ ▶ menia zameranie dookola (H455), OK vyberie zamerané, Späť a Domov vrátia Spat.
     #[test]
     fn klavesy() {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::VSETKY[0]));
         let mut o = otazka(st, 2);
-        assert_eq!(o.kluc(Kluc::Vlavo), Volba::Nic);
+        assert_eq!(o.kluc(Kluc::Vlavo), Volba::Pohyb);
+        assert_eq!(o.zamerane(), 1, "◀ z prvého na posledné");
         assert_eq!(o.kluc(Kluc::Vpravo), Volba::Pohyb);
-        assert_eq!(o.kluc(Kluc::Vpravo), Volba::Nic);
+        assert_eq!(o.zamerane(), 0, "▶ z posledného na prvé");
+        assert_eq!(o.kluc(Kluc::Vpravo), Volba::Pohyb);
         assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(1));
         assert_eq!(o.kluc(Kluc::Hore), Volba::Pohyb);
         assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(0));
@@ -391,8 +397,28 @@ mod skusky {
         assert_eq!(o.zamerane(), 1);
         o.nastav_tlacidla(vec!["OK".into()], 0);
         assert_eq!(o.zamerane(), 0);
-        // bez tlačidiel OK nič nerobí
+        // bez tlačidiel OK nič nerobí; jedno tlačidlo – pohyb nič
         let mut bez = Otazka::nova(o.stupnica, "x".into(), vec![], vec![], 0);
         assert_eq!(bez.kluc(Kluc::Ok), Volba::Nic);
+        assert_eq!(bez.kluc(Kluc::Vpravo), Volba::Nic);
+        let mut jedno = Otazka::nova(o.stupnica, "x".into(), vec![], vec!["OK".into()], 0);
+        assert_eq!((jedno.kluc(Kluc::Vpravo), jedno.kluc(Kluc::Vlavo)), (Volba::Nic, Volba::Nic));
+        assert_eq!(jedno.kluc(Kluc::Ok), Volba::Tlacidlo(0));
+    }
+
+    /// **H455 (posudok Fable 25. 12.):** okno Vypnúť z dlaždice Domova – predvolené Späť (posledné, H453), jedno ▶
+    /// dookola na Vypnúť (prvé): Domov → Vypnúť → OK → ▶ → OK = 3 stlačenia (predtým ◀◀◀ = 5). ◀ zo Späť ide na
+    /// Vypnúť obraz.
+    #[test]
+    fn h455_spat_dookola_na_vypnut() {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::VSETKY[0]));
+        let tlacidla = ["Vypnúť", "Reštartovať", "Vypnúť obraz", "Späť"].map(String::from).to_vec();
+        let mut o = Otazka::nova(st, "Vypnúť krabičku?".into(), vec![], tlacidla.clone(), 3);
+        assert_eq!(o.zamerane(), 3, "predvolené Späť");
+        assert_eq!(o.kluc(Kluc::Vpravo), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(0), "▶ zo Späť = Vypnúť");
+        let mut o = Otazka::nova(st, "Vypnúť krabičku?".into(), vec![], tlacidla, 3);
+        assert_eq!(o.kluc(Kluc::Vlavo), Volba::Pohyb);
+        assert_eq!(o.kluc(Kluc::Ok), Volba::Tlacidlo(2));
     }
 }

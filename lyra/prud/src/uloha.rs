@@ -333,7 +333,7 @@ mod skusky {
                 ("Zlé meno".into(), "x".into()),
             ],
         );
-        u.nazov = Some("Jednotka HD".into());
+        u.nazov = Some("Lipka HD".into());
         assert!(!u.hls && UlohaPrudu::nova("https://x/a/index.M3U8?t=1", Vec::new()).hls);
         let mut v = Vec::new();
         u.zapis(&mut v).unwrap();

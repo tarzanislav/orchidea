@@ -385,8 +385,13 @@ impl StlpecKategorii {
                 );
                 koniec_textu = px - r(10.0);
             }
-            let txt = skrat(k, &p.nazov, koniec_textu - (o.x + r(10.0)), rez);
-            k.text(&txt, o.x + r(10.0), z, rez, farba);
+            // H452 (vlastník 25. 12.: „stredný pruh orezáva názvy“): zameraný dlhý názov v dvoch riadkoch menším rezom
+            // (rez roku pod názvom karty) – bez časovača (posúvanie textu by budilo kreslenie)
+            let miesto = koniec_textu - (o.x + r(10.0));
+            for (riadok, rez_t, z_t) in riadky_nazvu(k, st, &p.nazov, miesto, zamerana, (rez, z), o) {
+                let txt = skrat(k, &riadok, miesto, rez_t);
+                k.text(&txt, o.x + r(10.0), z_t, rez_t, farba);
+            }
             if zamerana {
                 prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, R_VELKE);
             }
@@ -407,4 +412,29 @@ impl StlpecKategorii {
             );
         }
     }
+}
+
+/// **H452:** riadky názvu v riadku stĺpca `o` (text, rez, účarie) – zameraný názov, ktorý sa do `miesto` nezmestí,
+/// v dvoch riadkoch menším rezom ([`StupnicaTv::rok_karty`], tučnosť ostáva; delí sa pri medzere najbližšie stredu,
+/// druhý riadok sa prípadne skráti); inak jeden riadok bez zmeny.
+fn riadky_nazvu(
+    k: &Kreslic,
+    st: &StupnicaTv,
+    nazov: &str,
+    miesto: f32,
+    zamerana: bool,
+    (rez, z): (orchidea_vzhlad::miery::Rez, f32),
+    o: Obdlznik,
+) -> Vec<(String, orchidea_vzhlad::miery::Rez, f32)> {
+    let mensi = orchidea_vzhlad::miery::Rez { velkost: st.rok_karty().velkost, ..rez };
+    if !zamerana || mensi.velkost >= rez.velkost || k.sirka(nazov, rez) <= miesto {
+        return vec![(nazov.to_string(), rez, z)];
+    }
+    let stred = zakladna_v_strede(o.y, o.h, mensi);
+    let riadky = prvky_tv::dva_riadky_v_sirke(k, nazov, miesto, mensi);
+    if riadky.len() < 2 {
+        return vec![(nazov.to_string(), mensi, stred)];
+    }
+    let pol = prvky_tv::rozstup_riadkov(mensi) / 2.0;
+    riadky.into_iter().zip([stred - pol, stred + pol]).map(|(t, zz)| (t, mensi, zz)).collect()
 }

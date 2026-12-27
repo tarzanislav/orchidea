@@ -271,6 +271,23 @@ impl Skrinka {
         self.zmena = true;
     }
 
+    /// **H444 (25. 12.):** zápis na kartu zlyhal – príznaky zmeny sa vrátia (ďalší krok, Vypnúť alebo reštart to
+    /// skúsi znova; doteraz sa vynulovali **pred** zápisom a po chybe sa už nič neopakovalo, kým nepribudla nová
+    /// zmena), počítadlo dňa `zapisy_zlyhane` a riadok s dôvodom (bez ciest), aby ho prvý úspešný zápis ukázal.
+    /// Opakovanie tej istej chyby pridá riadok najviac raz za beh na druh chyby (kruh nezaplní).
+    pub fn zapis_zlyhal(&mut self, datum: &str, cas: &str, chyba: &str, naliehava_od: Option<Instant>) {
+        self.den(datum).pridaj("zapisy_zlyhane", 1);
+        let dovod = cisti(&jednoriadkovy(chyba));
+        let znacka = format!("SKRINKA_ZAPIS zlyhal chyba={dovod}");
+        if !self.riadky.iter().any(|r| r.contains(&znacka)) {
+            self.pridaj_riadok(format!("{cas} {znacka} (H444)"));
+        }
+        self.zmena = true;
+        if self.naliehava_od.is_none() {
+            self.naliehava_od = naliehava_od;
+        }
+    }
+
     /// Udalosť do počítadiel dňa `datum`.
     pub fn udalost(&mut self, u: &Udalost, datum: &str, cas: &str) {
         match u {
@@ -778,16 +795,29 @@ const DOLEZITE: &[&str] = &[
     // H396: reštart s poistkou – volanie, núdzový sysrq, po štarte plánovaný reštart (nie pád) a jeho trvanie
     "RESTART_",
     "STRAZCA_SIETE",
+    // H460: počty požiadaviek na server S3 podľa druhu raz za hodinu (len čísla)
+    "S3_POZIADAVKY",
+    // H462: robot „typický deň“ – začiatok a koniec bloku (ok, vynechané, filmov – len čísla)
+    "ROBOT_MERANIE",
     // H381: priamy prúd filmu (IPTV VOD), ktorého server na prvú požiadavku s Range poslal 200 – ako číta od pozície
     "FILM_ZDROJ prva_odpoved=200",
     // H406: pokus navyše pri filme IPTV (HLS podľa obsahu alebo prípona m3u8) a jeho výsledok
     "FILM_POKUS",
+    // B 25. 12.: súhrn posunov za film (časy do prvej novej snímky, smer, druh) – len čísla
+    "FILM_POSUN_SUHRN",
     // H408: čo sa pri filme vybralo za zvuk (vydanie alebo stopa, jazyk, kodek, hrá / nehrá) a ktorý variant HLS
     // (rozlíšenie, tok, počet variantov) – raz za film, bez adries a mien
     "FILM_ZVUK vyber=",
+    // H451: prepnutie jazyka zvuku filmu – z ktorého na ktorý vydanie, trvanie a výsledok (bez adries a mien)
+    "FILM_ZVUK_PREPNUTIE",
     "FILM_VARIANT",
+    // H449: zoznam zvuku OSD doplnený, keď sa zvuk vydania HLS rozbehol až po vzniku OSD
+    // (H451: len riadok H449 – predpona „FILM_OSD“ brala aj každý kláves OSD)
+    "FILM_OSD zvuk=",
     // H408b: zvukové vydanie HLS sa neotvorilo – ktoré, typ segmentov a dôvod (bez adries)
     "HLS: zvukové vydanie",
+    // H450: titulky filmu IPTV z vydaní HLS – ponuknuté, vybraté, jazyk, segmenty, chyby (raz za film, bez adries)
+    "FILM_TITULKY_HLS",
     "SIET_LINKA",
     // H418: nastavenie (rezim=pouzivatel) nájdené až v slučke – štart sa rozhodol bez neho
     "NASTAVENIE_NESKORO",
@@ -795,7 +825,17 @@ const DOLEZITE: &[&str] = &[
     "IPTV_UCET",
     // H359: prepnutie sieťového popisu hardvéru X96 (gbit / 100 Mb/s)
     "SIET_POPIS",
+    // H458: kláves pri otvorenom hľadaní (IPTV, Kinovňa) nad 300 ms – rozpis času (bez textu hľadania)
+    "HLADANIE_KLAVES_POMALY",
+    // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
+    "S3_K0",
+    // H464: sonda archívu IPTV (iptv_sonda=ano) – stopy, jazyky, dni archívu, stavy HTTP; bez adries a mien
+    "IPTV_SONDA",
     "aktualizácie (H350)",
+    // H470: verzia stiahnutá do pamäte, zápis na kľúč s dôvodom (tlačidlo, reštart, pohotovosť …), tichý štart
+    "AKTUALIZACIA_STIAHNUTA",
+    "AKTUALIZACIA_INSTALACIA",
+    "START_V_POHOTOVOSTI",
     "panic",
     "Oops",
     "nepodaril",
@@ -1312,8 +1352,8 @@ pub fn zapis_hned() {
     let _poradie =
         if drzi_kartu() { None } else { Some(ZAPIS_PORADIE.lock().unwrap_or_else(|e| e.into_inner())) };
     let (phy, linka) = phy_a_linka();
-    let (_, cas) = teraz();
-    let Some(text) = s_stavom(|s| {
+    let (datum, cas) = teraz();
+    let Some((text, naliehava_od)) = s_stavom(|s| {
         s.phy = phy;
         s.linka_mbs = linka;
         if !je_pseudonym(&s.pseudonym) {
@@ -1321,15 +1361,39 @@ pub fn zapis_hned() {
         }
         s.zmena = false;
         s.zmena_teploty = false;
-        s.naliehava_od = None;
-        s.text(&format!("{cas} UTC"))
+        (s.text(&format!("{cas} UTC")), s.naliehava_od.take())
     }) else {
         return;
     };
     ZAPIS.lock().unwrap_or_else(|e| e.into_inner()).posledny = Some(Instant::now());
     if let Err(e) = zapis(&disk, &text) {
-        // len na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
+        // H444: príznaky zmeny späť (ďalší krok, Vypnúť či reštart skúsi znova) a dôvod do skrinky – ukáže ho prvý
+        // úspešný zápis (doteraz len konzola, ktorú pri obraze pre používateľa nik nevidí)
+        s_stavom(|s| s.zapis_zlyhal(&datum, &cas, &e.to_string(), naliehava_od));
+        // na konzolu a do kmsg – nie cez `hlas` (riadok by sa vrátil do skrinky)
         println!("KLÍČ: čierna skrinka (H357): zápis zlyhal ({e})");
+        if let Ok(mut k) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+            let _ = std::io::Write::write_all(
+                &mut k,
+                format!("<4>KLÍČ: čierna skrinka (H357, H444): zápis zlyhal ({e})\n").as_bytes(),
+            );
+        }
+        // H444: aj do záznamníka pádov (pstore prežije reštart) – po reštarte z ponuky ho ďalší štart prečíta ako
+        // „predošlý štart“ a riadok (značka `zlyhal`, bez slov „čierna skrinka“) príde do skrinky
+        if let Ok(mut p) = std::fs::OpenOptions::new().write(true).open("/dev/pmsg0") {
+            let s = std::fs::read_to_string("/proc/uptime")
+                .ok()
+                .and_then(|t| t.split_whitespace().next().and_then(|x| x.parse::<f64>().ok()))
+                .unwrap_or(0.0) as u64;
+            let r = format!(
+                "[{}:{:02}:{:02}] SKRINKA_ZAPIS zlyhal chyba={} (H444)\n",
+                s / 3600,
+                s / 60 % 60,
+                s % 60,
+                cisti(&jednoriadkovy(&e.to_string()))
+            );
+            let _ = std::io::Write::write_all(&mut p, r.as_bytes());
+        }
         // H360: chyba úložiska – kritické hlásenie (len so súhlasom, limity)
         crate::hlasenia_von::kriticka("chyba_uloziska", &format!("zápis čiernej skrinky zlyhal ({e})"));
     }
@@ -1589,7 +1653,7 @@ mod skusky {
         assert_eq!(cisti("S3 nazov=Leto, chyba=404"), "S3 nazov=‹skryté› chyba=404");
         // prázdna hodnota a text za ňou
         assert_eq!(
-            cisti("IPTV stanica= Dvojka HD rozlisenie=1920x1080"),
+            cisti("IPTV stanica= Čajka HD rozlisenie=1920x1080"),
             "IPTV stanica=‹skryté› rozlisenie=1920x1080"
         );
         // hodnota do konca riadku
@@ -1629,6 +1693,18 @@ mod skusky {
              vystup=- segmenty=- hra=nie",
             "TV FILM_VARIANT variantov=4 vybraty=3 rozlisenie=1920x1080 tok_kbs=5500 kodeky=avc1.640028,mp4a.40.2 \
              strop=1920x1080 dovod=v_hraniciach zvuk_skupina=ano (H408)",
+        ] {
+            assert!(je_dolezity(r), "{r}");
+            assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
+        }
+        // H449/H451: doplnený zoznam zvuku áno, kláves OSD nie
+        assert!(je_dolezity("TV FILM_OSD zvuk=4 doplnene=ano (H449)"));
+        assert!(!je_dolezity("TV FILM_OSD kluc=dole pred=skryte po=tlacidla:prehratpauza"));
+        // H451: prepnutie jazyka zvuku – áno, celé
+        for r in [
+            "TV FILM_ZVUK_PREPNUTIE z=1/3:cs na=3/3:cs ms=412 vysledok=hotovo kodek=E-AC-3 kanaly=6",
+            "TV FILM_ZVUK_PREPNUTIE z=1/3:cs na=2/3:en ms=10023 vysledok=nepodarilo kodek=- kanaly=- \
+             dovod=HLS:_zvuk_en_(2/3)_–_dekodér_nejde_(iny_vystup)_–_hrá_doterajší",
         ] {
             assert!(je_dolezity(r), "{r}");
             assert_eq!(cisti(r), r, "riadok bez adries ostane celý");
@@ -1720,6 +1796,38 @@ mod skusky {
         for po_zapise in 60..600 {
             assert_eq!(smie_zapisat(&p(s(po_zapise), s(15), false, 0)), Zapisat::Naliehavo, "{po_zapise}");
         }
+    }
+
+    /// **H444 (X96 25. 12.: v skrinke len prvých 6 s, nič z filmu ani z Vypnúť):** zlyhaný zápis vráti príznak zmeny
+    /// (krok o 10 min, Vypnúť a reštart skúsia znova – doteraz po chybe nič, kým nepribudla nová zmena), pripočíta
+    /// `zapisy_zlyhane`, nechá dôvod bez ciest a adries a opakovanú chybu nezapisuje stále dookola.
+    #[test]
+    fn h444_zlyhany_zapis_sa_zopakuje() {
+        let mut s = Skrinka::default();
+        s.pridaj_riadok("1970-01-01 00:00:06 START_OBRAZ suhrn".into());
+        let n = Instant::now();
+        // zapis_hned: príznaky preč pred zápisom
+        s.zmena = false;
+        s.naliehava_od = None;
+        let chyba = std::io::Error::from_raw_os_error(19).to_string();
+        s.zapis_zlyhal("1970-01-01", "1970-01-01 00:01:10", &chyba, Some(n));
+        assert!(s.zmena, "zlyhaný zápis musí ostať na zopakovanie");
+        assert_eq!(s.naliehava_od, Some(n), "naliehavý riadok ostáva naliehavý");
+        let pod = Podklad { zmena: s.zmena, od_posledneho: Some(ZAPIS_NAJSKOR_PO), ..Podklad::default() };
+        assert_eq!(smie_zapisat(&pod), Zapisat::Bezne, "krok o 10 min skúsi znova");
+        s.zapis_zlyhal("1970-01-01", "1970-01-01 00:11:10", &chyba, None);
+        let r: Vec<_> = s.riadky.iter().filter(|r| r.contains("SKRINKA_ZAPIS zlyhal")).collect();
+        assert_eq!(r.len(), 1, "tá istá chyba len raz: {r:?}");
+        assert!(r[0].contains("os error 19") && r[0].ends_with("(H444)"), "{r:?}");
+        assert!(s.text("x").contains("zapisy_zlyhane=2"), "{}", s.text("x"));
+        // cesta v texte chyby sa neuloží
+        s.zapis_zlyhal(
+            "1970-01-01",
+            "1970-01-01 00:12:00",
+            "otvorenie /run/sklenik/s3/ORCHIDEA zlyhalo",
+            None,
+        );
+        assert!(!s.riadky.iter().any(|r| r.contains("/run/")), "{:?}", s.riadky);
     }
 
     /// **H405:** ktoré riadky a udalosti sú naliehavé; prvý naliehavý čas ostáva do zápisu.
@@ -1860,5 +1968,24 @@ mod skusky {
         assert!(je_pseudonym("0123456789abcdef") && !je_pseudonym("0123456789ABCDEF") && !je_pseudonym("12"));
         let (a, b) = (novy_pseudonym(), novy_pseudonym());
         assert!(je_pseudonym(&a) && je_pseudonym(&b) && a != b);
+    }
+
+    /// **H431 K0 (B):** riadky sondy sťahovania idú do kruhu a filter súkromia ich nemení (len mená polí a čísla).
+    #[test]
+    fn h431_k0_riadky_sondy_cez_filter() {
+        for r in [
+            "S3_K0 zapnuta",
+            "S3_K0 krok=ja polia={id:t,display_name:t,role:t,can_download:b}",
+            "S3_K0 krok=detail verzii=4 skusim=3 polia_stiahnutia=download_allowed casti=2",
+            "S3_K0 krok=detail cast=1/2 polia_verzie={id:t,label:t,size:n,container:t,video_codec:t,",
+            "S3_K0 krok=plan verzia=0 metoda=direct stiahnutie=ano parametre=dl,exp,sig platnost_s=600 \
+             polia={method:t,url:t,download_url:t,expires_at:t}",
+            "S3_K0 krok=hlavicka verzia=0 sposob=head stav=200 rozsahy=bytes dlzka=40000000000 \
+             velkost_verzie=40000000000 zhoda=ano etag=ano zmenene=ano typ=video/x-matroska",
+            "S3_K0 koniec krokov=6 chyb=1",
+        ] {
+            assert!(je_dolezity(r), "{r}");
+            assert_eq!(cisti(r), r);
+        }
     }
 }

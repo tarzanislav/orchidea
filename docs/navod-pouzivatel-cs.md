@@ -232,8 +232,8 @@ Na Domově najdete:
    - **Zpět** – nic se nestane.
 3. Stiskněte **OK**.
 
-Totéž najdete v **Nastavení → Vypnout krabičku**. Na Domově v části **Systém → Vypnout** se vypne obraz a
-televizor přejde do pohotovosti.
+Totéž najdete v **Nastavení → Vypnout krabičku** a na Domově pod ikonou **Vypnout** (pod Kinovnou). Z Domova je
+předem vybrané **Zpět** – kdo cestou k plakátům omylem stiskne OK, nic nevypne.
 
 **Zapnutí:** stiskněte **kterékoli tlačítko** ovladače krabičky, nebo prostě **zapněte televizor**.
 
@@ -250,6 +250,8 @@ televizor přejde do pohotovosti.
 - Krabička se aktualizuje, **když se nedíváte** – v pohotovosti, se zhasnutým obrazem nebo v noci. Přitom se
   může sama restartovat.
 - Když nová verze nefunguje, krabička se sama vrátí k předchozí.
+- Chcete-li to zkontrolovat hned: **Stav krabičky → Zkontrolovat teď** (OK). Výsledek se ukáže jednou větou,
+  např. **„Systém je aktuální.“**
 - **Nikdy nevytahujte USB klíč**, když je krabička zapojená – ani v pohotovosti. Na klíči je celý systém.
 - Když uvidíte **„Dokončuji aktualizaci…“**, nevytahujte napájecí kabel. Krabička se pak restartuje sama.
 

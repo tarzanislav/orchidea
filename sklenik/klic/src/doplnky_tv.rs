@@ -1200,6 +1200,7 @@ impl VlaknoDoplnkov {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             // H406: bez servera S3 – nevydarený posun HLS sa skúsi znova v prúde (nový plán nikto nedá)
             bez_servera: true,
@@ -1456,7 +1457,7 @@ impl RelaciaDoplnkov {
         self.mapa.iter().position(|&i| i == riadok)
     }
 
-    /// Píše sa text (adresa doplnku, hľadanie) – kláves je znak, číslica ako v SMS.
+    /// Píše sa text (adresa doplnku, hľadanie) – kláves je znak, číslica ide do poľa (H437 – písanie ako na telefóne robí pole).
     pub fn pise_text(&self) -> bool {
         match &self.obrazovka {
             ObrazovkaDoplnkov::Sprava(s) => s.zadanie().is_some(),
@@ -2671,6 +2672,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: lyra_prud::VyberBezServera::default(),
@@ -2960,6 +2962,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: lyra_prud::VyberBezServera::default(),

@@ -241,7 +241,13 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
             0x7A => kodek_deskriptora = Some(Kodek::Eac3),
             0x7B => kodek_deskriptora = Some(Kodek::Dts),
             0x7C => kodek_deskriptora = Some(Kodek::Aac),
-            0x56 => kodek_deskriptora = Some(Kodek::Neznamy("teletext".into())),
+            0x56 => {
+                kodek_deskriptora = Some(Kodek::Neznamy("teletext".into()));
+                // H464: deskriptor teletextu (EN 300 468 6.2.43) začína kódom jazyka ISO 639 prvej stránky
+                if jazyk.is_none() && n >= 3 && obsah[..3].iter().all(|c| c.is_ascii_alphabetic()) {
+                    jazyk = Some(String::from_utf8_lossy(&obsah[..3]).to_ascii_lowercase());
+                }
+            }
             0x7F if n >= 2 && obsah[0] == 0x80 => kanalov_opus = Some(obsah[1]),
             _ => {}
         }

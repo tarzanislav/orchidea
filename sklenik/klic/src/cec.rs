@@ -723,6 +723,10 @@ impl Cec {
 
     /// Krabička zobudila obraz: zapni televízor a prepni ho na krabičku.
     pub fn obraz_zapnuty(&mut self) {
+        // H462: robot na meranie televízor nikdy neovláda (kým nestlačí človek)
+        if robot_bez_cec() {
+            return;
+        }
         let Some((ja, pa)) = self.adresy() else {
             // R203: televízor spí a nemá HPD – zobudiť ho bez adresy, Active Source pošle, keď adresa príde
             if !self.zapnutie_caka {
@@ -817,6 +821,9 @@ impl Cec {
 
     /// Krabička vypla obraz: uspi televízor, ak ukazuje krabičku (inak len oznám, že vstup nič neukazuje).
     pub fn obraz_vypnuty(&mut self) {
+        if robot_bez_cec() {
+            return;
+        }
         self.zapnutie_caka = false;
         let Some((ja, pa)) = self.adresy() else { return };
         if !self.aktivny {
@@ -834,6 +841,9 @@ impl Cec {
 
     /// Uspi televízor hneď (koniec dlhého testu v noci) – aj keď práve neukazuje krabičku.
     pub fn uspi_tv_hned(&mut self) {
+        if robot_bez_cec() {
+            return;
+        }
         if let Some((ja, _)) = self.adresy()
             && self.posli(&uspi_tv(ja))
         {
@@ -1043,6 +1053,15 @@ impl InyVstup {
             (stav, setric)
         }
     }
+}
+
+/// **H462:** robot na meranie riadi krabičku (posledná činnosť je jeho, nie človeka) – žiadna správa CEC televízoru
+/// (zapnutie, pohotovosť, aktívny zdroj).
+fn robot_bez_cec() -> bool {
+    #[cfg(target_pointer_width = "64")]
+    return crate::robot_meranie::bez_cec_tv();
+    #[cfg(not(target_pointer_width = "64"))]
+    false
 }
 
 #[cfg(test)]

@@ -156,8 +156,15 @@ use orchidea_pomocky::crc32::crc32;
 
 use crate::sys;
 
+/// **H394, H440:** plagát Kinovne na Domove TV – detail titulu a hneď prehrávanie (`RelaciaS3::prehraj_z_domova_tv`).
+mod domov_tv;
+mod kniznica_vlakna;
+/// **H478:** Predchádzajúci diel v prehrávači – z pamäte detailu seriálu, bez požiadavky na server.
+mod predosly_diel;
 /// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
 mod prevzatie_obrazu;
+/// **H462:** stav obrazovky Kinovne pre robota na meranie (`/run`, len počas jeho klávesov).
+pub(crate) mod robot_obrazovka;
 
 /// Priečinok S3 na oddiele karty.
 pub const PRIECINOK_NA_NOSICI: &str = "S3";
@@ -2186,7 +2193,8 @@ fn sirka_zo_servera(sirka: usize, zmensene: bool) -> Option<u32> {
 /// Bajty obrázka zo servera (zmenšený `w`, alebo originál).
 fn stiahni_obrazok(klient: &mut lyra_s3::Klient, odkaz: &str, w: Option<u32>) -> Result<Vec<u8>, String> {
     let url = klient.adresa_obrazka(odkaz, w).map_err(|e| e.to_string())?;
-    let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
+    // H460: obrázok bez podpisu (súhrn z uloženej knižnice) s prístupovým tokenom
+    let mut o = crate::s3_strazca::otvor_obrazok(klient, &url, odkaz).map_err(|e| e.to_string())?;
     o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())
 }
 
@@ -2288,6 +2296,13 @@ fn profil_plati(overeny: &Option<(Instant, String, u64)>, zariadenie: Option<&st
         _ => false,
     }
 }
+
+/// **H431 K0 (B):** sonda sťahovania – pokoj po poslednom príkaze S3 a klávese pred krokom.
+const SONDA_K0_POKOJ: Duration = Duration::from_secs(30);
+/// **H431 K0:** odstup krokov sondy (jedna požiadavka na krok).
+const SONDA_K0_ODSTUP: Duration = Duration::from_secs(2);
+/// **H431 K0:** film, teplo alebo otvorený detail – znova o toľko.
+const SONDA_K0_ZNOVA: Duration = Duration::from_secs(60);
 
 /// H71: predohrev sa zo servera pýta najviac raz za tento čas (inak len karta → RAM).
 pub const PREDOHREV_PO: Duration = Duration::from_secs(5 * 60);
@@ -3887,7 +3902,9 @@ pub fn klient_siete(
         DNS_S3.with(|d| d.set(d.get() + t.elapsed()));
         r
     });
-    let prenos = lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz);
+    // H460: spoločný strážca požiadaviek procesu najbližšie k sieti (strop /items, odstup po 429/503)
+    let prenos =
+        crate::s3_strazca::PrenosSoStrazcom::novy(lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz));
     // H52: plán, titulky, obrázky a priebeh s opakovaním po dočasnej chybe siete
     let prenos = PrenosSOpakovanim { vnutri: prenos, spi: std::thread::sleep };
     // H71: rozpis času (druh cesty, DNS, TCP, TLS, server, prenos) – len čísla
@@ -5308,7 +5325,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// [`crate::s3_nahodny::POKOJ_ZBERU`].
     fn podmienky_zberu(&self) -> Result<(), BrzdaZberu> {
         use crate::s3_nahodny::PLATNOST_ZASOBNIKA;
-        if self.film.is_some() || (self.hra_film)() {
+        // H460 (minimum): zásobník Náhodného výberu na pozadí nič nesťahuje (strany len na akciu človeka)
+        if self.kniznica_zapnuta || self.film.is_some() || (self.hra_film)() {
             return Err(BrzdaZberu::Nic);
         }
         // H209 D2: zásobník s krajinou, ktorú tituly nemajú, nebudí vlákno (nič by nenašiel)
@@ -5727,6 +5745,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if let Some(t) = self.parovanie_dalsi.filter(|&t| teraz < t) {
             return Err(Some(t - teraz));
         }
+        // H460: párovanie čaká na uloženú knižnicu (vlastné strany zo servera už nesťahuje)
+        if self.kniznica_zapnuta && !self.kniznica.pripravena() {
+            return Err(Some(sp::BEZ_KLIENTA_ZNOVA));
+        }
         let detaily = self.parovanie.pri_detailoch();
         if detaily && (self.detail_otvoreny)() {
             return Err(Some(sv::POKOJ));
@@ -5805,6 +5827,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H380 (posudok B1/N2):** krabička sa práve spárovala so serverom S3 – párovanie zoznamov hneď: odklad a chyby
     /// z času pred spárovaním preč.
     fn parovanie_po_sparovani_s3(&mut self) {
+        self.kniznica.zabudni(); // H460: nové párovanie (možno iný účet) – knižnica nanovo
         self.parovanie.znova_hned();
         self.parovanie_dalsi = None;
         // H392: časy výsledkov v denníku od spárovania (meranie u vlastníka – názvy hneď, položky za X ms)
@@ -5816,6 +5839,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// relácii a pamäť na kartu. Do záznamu len počty.
     fn parovanie_na_pozadi(&mut self) -> bool {
         use crate::s3_parovanie as sp;
+        use crate::s3_strazca::Ucel;
         let Ok((dnes, ciele)) = self.podmienky_parovania() else { return false };
         if !self.parovanie.nacitane {
             self.nacitaj_parovanie();
@@ -5863,7 +5887,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H392: čas od spárovania (štartu) do riadkov denníka s výsledkom
         self.parovanie.cas = Some((self.parovanie_od.0.elapsed(), self.parovanie_od.1));
         let Some(k) = self.klient.as_mut() else { return false };
-        let po = self.parovanie.krok(k, &ciele, dnes);
+        // H460: prvé načítanie knižnice (ešte nijaký výsledok) pomaly s denným stropom, inak strop pozadia
+        let u = if self.parovanie.vysledok().is_none() { Ucel::Prve } else { Ucel::Pozadie };
+        let po = if self.kniznica_zapnuta {
+            // H460: strany knižnice z uloženej pamäte (bez siete)
+            let mut z = kniznica_vlakna::ZdrojZPamate { kniznica: &self.kniznica, klient: k };
+            crate::s3_strazca::s_ucelom(u, || self.parovanie.krok(&mut z, &ciele, dnes))
+        } else {
+            crate::s3_strazca::s_ucelom(u, || self.parovanie.krok(k, &ciele, dnes))
+        };
         // H380: prvé párovanie (zoznamy ešte nie sú v menu – ani predbežný výsledok) rýchlejším tempom, **len strany
         // knižnice** (kontrola H380 K4) – zoznamy do ~1 min po spárovaní; detaily vždy tempom TEMPO (1/s) v pokoji.
         // H392: kým sa niektorý zoznam hľadá (aj po rýchlom výsledku z označení)
@@ -6140,6 +6172,84 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// **H431 K0 (vlákno B):** kedy smie ďalší krok sondy sťahovania – `Ok` = teraz, `Err(Some(d))` = o `d`,
+    /// `Err(None)` = sonda nemá prácu. Nie pri filme, v teple ani pri otvorenom detaile (človek môže stlačiť
+    /// Prehrať); [`SONDA_K0_POKOJ`] po poslednom príkaze a klávese, medzi krokmi [`SONDA_K0_ODSTUP`].
+    fn podmienky_sondy(&self) -> Result<(), Option<Duration>> {
+        if !self.sonda_k0.caka() {
+            return Err(None);
+        }
+        if self.film.is_some() || (self.hra_film)() || (self.teplo)() || (self.detail_otvoreny)() {
+            return Err(Some(SONDA_K0_ZNOVA));
+        }
+        let teraz = Instant::now();
+        if let Some(t) = self.sonda_k0_dalsi.filter(|&t| teraz < t) {
+            return Err(Some(t - teraz));
+        }
+        let od_prikazu = self.posledny_prikaz.map(|t| teraz.saturating_duration_since(t));
+        let pokoj = match (od_prikazu, (self.pokoj_klaves)()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match pokoj {
+            Some(p) if p < SONDA_K0_POKOJ => Err(Some(SONDA_K0_POKOJ - p)),
+            _ => Ok(()),
+        }
+    }
+
+    /// **H431 K0:** je sonda zapnutá voľbou `sonda_k0=ano` v SKLENIK.TXT? Súbor sa číta raz za beh (prvý detail
+    /// s verziami); zapnutá sonda dá do záznamu riadok `S3_K0 zapnuta`.
+    fn sonda_k0_zapnuta(&mut self) -> bool {
+        if let Some(z) = self.sonda_k0_zapnuta {
+            return z;
+        }
+        let z = self
+            .m
+            .otvor_koren()
+            .and_then(|o| {
+                citaj_subor_karty(o.priecinok(), crate::nastavenia_krabicky::SUBOR_NASTAVENIA, 64 * 1024)
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.sonda_k0);
+        self.sonda_k0_zapnuta = Some(z);
+        if z {
+            (self.posli)(SpravaS3::Zaznam("S3_K0 zapnuta".into()));
+        }
+        z
+    }
+
+    /// **H431 K0:** budenie vlákna pre ďalší krok sondy.
+    fn budenie_sondy(&self) -> Option<Duration> {
+        match self.podmienky_sondy() {
+            Ok(()) => Some(Duration::from_millis(50)),
+            Err(d) => d,
+        }
+    }
+
+    /// **H431 K0:** jeden krok sondy (najviac jedna požiadavka) – riadok `S3_K0` do záznamu; `true` = krok bol.
+    fn sonda_na_pozadi(&mut self) -> bool {
+        if self.podmienky_sondy().is_err() {
+            return false;
+        }
+        self.sonda_k0_dalsi = Some(Instant::now() + SONDA_K0_ODSTUP);
+        if self.klient().is_none() {
+            return false;
+        }
+        let teraz_s =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(k) = self.klient.as_mut() else { return false };
+        match self.sonda_k0.krok(k, teraz_s) {
+            Some(riadky) => {
+                for r in riadky {
+                    (self.posli)(SpravaS3::Zaznam(r));
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// **H217:** krok krajín bez siete – pamäť z karty (raz), odpoveď zberača od procesu 1 do pamäte a na kartu,
     /// žiadosť pre proces 1, keď nehrá film. Vždy `false` (slučka potom čaká na príkaz). Do záznamu len počty.
     fn krajiny_na_pozadi(&mut self) -> bool {
@@ -6351,6 +6461,10 @@ pub(crate) fn kluc_nazvu(t: &str) -> String {
     }
     v
 }
+
+/// **H437:** mená titulov z indexu knižnice (vlákno S3 ich zapíše po načítaní indexu) – slovník na prediktívne písanie
+/// číslicami v Hľadať Kinovne; len v pamäti procesu, nič nejde von.
+static MENA_TITULOV: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Knižnica servera S3 (filmy a seriály) na spárovanie titulov zo služby sledovania. Server S3 v zozname
 /// položiek externé id (TMDB, IMDb) nedáva, preto sa páruje **podľa názvu a roku** – aj pôvodného názvu, rok
@@ -6779,6 +6893,8 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
         let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
         loop {
+            // H460: počty požiadaviek raz za hodinu, stav stropu na kartu (s3/kniznica_vlakna.rs)
+            v.strazca_kazdu_chvilu();
             let (p, z_fronty) = match odlozeny.take() {
                 Some(p) => (p, false),
                 None => match rx.try_recv() {
@@ -6789,12 +6905,16 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                         None if v.mazanie_na_pozadi() => continue,
                         // H172: zásobník Náhodného výberu na pozadí – po strane, keď nič iné nečaká a nehrá film
                         None if !v.mazanie_bezi() && v.zber_na_pozadi() => continue,
+                        // H460: uložená knižnica titulov – prvé načítanie raz, novinky raz za deň
+                        None if !v.mazanie_bezi() && v.kniznica_na_pozadi() => continue,
                         // H212: výťah verejných tematických zoznamov – krok v pokoji, raz za deň
                         None if !v.mazanie_bezi() && v.vytah_na_pozadi() => continue,
                         // H214: párovanie verejných tematických zoznamov s knižnicou – krok v pokoji, raz za deň
                         None if !v.mazanie_bezi() && v.parovanie_na_pozadi() => continue,
                         // H217: krajiny pôvodu – odpoveď zberača do pamäte, žiadosť pre proces 1 (bez siete)
                         None if !v.mazanie_bezi() && v.krajiny_na_pozadi() => continue,
+                        // H431 K0 (B): sonda sťahovania – krok v pokoji a chlade, raz za beh
+                        None if !v.mazanie_bezi() && v.sonda_na_pozadi() => continue,
                         // H117: kým je S3 činné, vlákno sa zobudí pri 80 % platnosti tokenu a obnoví ho vopred
                         None => match v.cakaj_na_prikaz(&rx) {
                             Some(p) => (p, false),
@@ -6854,13 +6974,33 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
                     odlozeny = Some(dalsi);
                 }
             }
-            if let PrikazS3::Parovanie { meno } = &p {
-                v.parovanie(meno, &rx, &mut odlozeny);
-            } else if let PrikazS3::Prepoj(skupina) = &p {
-                v.prepojenie(skupina, &rx, &mut odlozeny);
-            } else {
-                v.prikaz(p);
+            // H458: hľadanie je staré, keď už čaká novšie (písalo sa ďalej) – preskočiť; knižnica by jeho výsledok aj
+            // tak zahodila (čaká na novší filter) a server by zdržal novšie hľadanie
+            let je_hladanie =
+                |p: &PrikazS3| matches!(p, PrikazS3::Polozky(f) if f.hladaj.is_some() && f.kurzor.is_none());
+            if je_hladanie(&p)
+                && let Ok(dalsi) = rx.try_recv()
+            {
+                if je_hladanie(&dalsi) {
+                    odlozeny = Some(dalsi);
+                    continue;
+                }
+                if !z_fronty && matches!(dalsi, PrikazS3::Obrazok { .. }) {
+                    obrazky.push_back(dalsi);
+                } else {
+                    odlozeny = Some(dalsi);
+                }
             }
+            // H460: príkaz relácie = akcia človeka (strop /items), príprava vopred a práca vlákna = pozadie
+            crate::s3_strazca::s_ucelom(crate::s3_strazca::ucel_prikazu(&p), || {
+                if let PrikazS3::Parovanie { meno } = &p {
+                    v.parovanie(meno, &rx, &mut odlozeny);
+                } else if let PrikazS3::Prepoj(skupina) = &p {
+                    v.prepojenie(skupina, &rx, &mut odlozeny);
+                } else {
+                    v.prikaz(p);
+                }
+            });
             // H181 D1: pokoj pre zber na pozadí sa počíta od konca príkazu relácie (párovanie, plán trvajú)
             if !z_fronty {
                 v.nahodne.prikaz_hotovy = Some(Instant::now());
@@ -6892,6 +7032,12 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
+    /// **H431 K0 (B):** sonda sťahovania – prvý otvorený detail s verziami, kroky v pokoji a chlade
+    sonda_k0: crate::s3_sonda_k0::SondaK0,
+    /// **H431 K0:** najskôr vtedy ďalší krok sondy (odstup krokov)
+    sonda_k0_dalsi: Option<Instant>,
+    /// **H431 K0:** voľba `sonda_k0=ano` v SKLENIK.TXT (prečítaná raz pri prvom detaile s verziami)
+    sonda_k0_zapnuta: Option<bool>,
     /// **H309:** (položka, verzia) 4K HDR, ktorú vlastník pustil „aj tak“ na TV bez HDR – kontrola EDID sa nezopakuje
     sdr_potvrdene: Option<(String, String)>,
     /// **H322:** verzie (id súboru), ktoré prehrávač odmietol – H.264 mimo rozsahu dekodéra ITU-T H.264 (03/2005);
@@ -6991,6 +7137,11 @@ struct VlaknoS3<M> {
     /// nie), stav, ďalší krok najskôr vtedy (tempo, odklad po chybe), voľby tematických zoznamov (z karty),
     /// zoznamy v období (v skúškach iné)
     parovanie_zapnute: bool,
+    /// **H460:** uložená knižnica titulov (jediný zdroj zoznamu titulov) a verzia, z ktorej je index Moje zoznamy
+    kniznica: crate::s3_kniznica::Kniznica,
+    kniznica_zapnuta: bool,
+    kniznica_index: Option<u64>,
+    strazca_na_karte: Option<Instant>,
     parovanie: crate::s3_parovanie::Parovanie,
     parovanie_dalsi: Option<Instant>,
     parovanie_volby: Option<orchidea_tv::s3::tematicke::VolbyTematickych>,
@@ -7137,6 +7288,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             detail_opisany: false,
+            sonda_k0: Default::default(),
+            sonda_k0_dalsi: None,
+            sonda_k0_zapnuta: None,
             sdr_potvrdene: None,
             mimo_rozsahu: Vec::new(),
             krajiny_opisane: false,
@@ -7188,6 +7342,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             verejne_priecinok: PathBuf::from(crate::s3_verejne::PRIECINOK_BALIKA),
             verejne_v_teple: false,
             parovanie_zapnute: !cfg!(test),
+            kniznica: crate::s3_kniznica::Kniznica::s_zberacom(),
+            kniznica_zapnuta: !cfg!(test),
+            kniznica_index: None,
+            strazca_na_karte: None,
             // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
             parovanie: {
                 let mut p = crate::s3_parovanie::Parovanie::default();
@@ -7276,7 +7434,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let z = self.ziadosti_sluzby(ziadosti, mierka);
         let p = self.ziadosti_sluzby(predcitanie, mierka);
         sl.nastav("s3", d, z);
-        sl.predcitaj("s3", crate::plagaty::Druh::Plagat, p);
+        // H460 (minimum): bez predčítania mriežky – len viditeľné plagáty
+        sl.predcitaj("s3", crate::plagaty::Druh::Plagat, if self.kniznica_zapnuta { Vec::new() } else { p });
     }
 
     /// Žiadosti služby plagátov z obrázkov obrazovky (šírka × mierka).
@@ -7292,6 +7451,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         // H93: šírky, ktoré server berie (z karty, inak overené na prvom obrázku)
         let sirky = self.priprav_sirky(&ziadosti, mierka);
         let Some(k) = self.klient() else { return Vec::new() };
+        crate::s3_strazca::obnov_token_obrazkov(k); // H460: obrázky bez podpisu – token pre službu plagátov
         // H171 („jeden plagát sa nenačítal“ 9. 12. – denník bez chyby plagátu): obrázok bez platnej adresy sa nežiada
         // – počet do denníka (adresa nikdy)
         let mut bez_adresy = 0usize;
@@ -8082,11 +8242,37 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// Do záznamu len počty.
     fn obnov_index(&mut self) {
         let teraz = Instant::now();
-        let riadok = match self.index_kniznice.take() {
+        // H460: index z uloženej knižnice (bez siete)
+        let riadok = if self.kniznica_zapnuta {
+            match self.index_z_kniznice() {
+                Some(r) => r,
+                None => return,
+            }
+        } else {
+            match self.obnov_index_zo_servera(teraz) {
+                Some(r) => r,
+                None => return,
+            }
+        };
+        (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – index knižnice {riadok}")));
+        // H437: mená titulov indexu – slovník prediktívneho písania v Hľadať (len v pamäti procesu)
+        if let Some((_, _, i)) = self.index_kniznice.as_ref() {
+            *crate::posledna_sanca::zamkni(&MENA_TITULOV) = i
+                .tituly
+                .values()
+                .flatten()
+                .flat_map(|p| std::iter::once(p.nazov.clone()).chain(p.povodny_nazov.clone()))
+                .collect();
+        }
+    }
+
+    /// Index knižnice priamo zo servera (skúšky bez uloženej knižnice) – riadok denníka.
+    fn obnov_index_zo_servera(&mut self, teraz: Instant) -> Option<String> {
+        match self.index_kniznice.take() {
             Some((doplneny, cely, mut i)) if cely.elapsed() < PLATNOST_CELEHO_INDEXU => {
                 if doplneny.elapsed() < PLATNOST_INDEXU {
                     self.index_kniznice = Some((doplneny, cely, i));
-                    return;
+                    return None;
                 }
                 let novych = self.klient().and_then(|k| i.doplni(k));
                 // zlyhanie: starý index ostane, skúsi sa pri ďalšom otvorení
@@ -8096,18 +8282,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     None => "doplnenie zlyhalo – ostáva starý".into(),
                 };
                 self.index_kniznice = Some((kedy, cely, i));
-                r
+                Some(r)
             }
             _ => match self.klient().and_then(IndexKniznice::zo_servera) {
                 Some(i) => {
                     let r = format!("celý, položiek {}", i.zname.len());
                     self.index_kniznice = Some((teraz, teraz, i));
-                    r
+                    Some(r)
                 }
-                None => "nenačítaný (server)".into(),
+                None => Some("nenačítaný (server)".into()),
             },
-        };
-        (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – index knižnice {riadok}")));
+        }
     }
 
     /// Tituly zoznamu po stranách (`limit=500`, koniec podľa `item_count`) a spárovanie s knižnicou servera S3.
@@ -8267,10 +8452,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let zber = if self.mazanie_bezi() {
                 self.budenie_mazania()
             } else {
-                [self.budenie_zberu(), self.budenie_vytahu(), self.budenie_parovania(), self.budenie_krajin()]
-                    .into_iter()
-                    .flatten()
-                    .min()
+                [
+                    self.budenie_zberu(),
+                    self.budenie_kniznice(),
+                    self.budenie_vytahu(),
+                    self.budenie_parovania(),
+                    self.budenie_krajin(),
+                    self.budenie_sondy(),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             };
             let cakaj = match [token, priebeh, zber].into_iter().flatten().min() {
                 Some(d) => d,
@@ -8501,6 +8693,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.pamat_obrazkov = PamatObrazkov::default();
             self.originaly_obrazkov = false;
             self.index_kniznice = None;
+            self.kniznica.zabudni();
             self.pamat_zoznamov.clear();
             self.verzie_zoznamov.clear();
             self.zoznamy_v_pamati = None;
@@ -8697,6 +8890,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **H99:** strana knižnice zo servera – najprv relácii, potom prvá strana Filmov či Seriálov (kľúč filtra) do
     /// pamäte a na kartu (len pri zmene).
     fn strana_kniznice(&mut self, f: Box<lyra_s3::FilterPoloziek>) {
+        if self.hladanie_z_kniznice(&f) {
+            return; // H460: hľadanie z uloženej knižnice (s3/kniznica_vlakna.rs)
+        }
         let kluc = crate::s3_pamat::kluc(&f);
         if kluc.is_some() {
             self.kniznice_z_karty();
@@ -8874,9 +9070,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 };
                 k.polozky(&f).map(|s| s.polozky).unwrap_or_default()
             };
-            let (filmy, serialy) = match self.klient() {
-                Some(k) => (novo(k, "movie"), novo(k, "series")),
-                None => (Vec::new(), Vec::new()),
+            use lyra_s3::DruhPolozky as D;
+            let z_kniznice = self
+                .novo_pridane_z_kniznice(Some(D::Film), 20)
+                .zip(self.novo_pridane_z_kniznice(Some(D::Serial), 20));
+            let (filmy, serialy) = match (z_kniznice, self.klient()) {
+                (Some(x), _) => x,
+                (None, Some(k)) => (novo(k, "movie"), novo(k, "series")),
+                (None, None) => (Vec::new(), Vec::new()),
             };
             let pred = d.bloky.len();
             d.pridaj_rady_klica(filmy, serialy);
@@ -8894,7 +9095,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             limit: Some(lyra_s3::typy::NAJVIAC_V_RADE_KLICA as u32),
             ..Default::default()
         };
-        match self.klient().map(|k| k.polozky(&f).map(|s| s.polozky)) {
+        let z_kniznice = self.novo_pridane_z_kniznice(None, lyra_s3::typy::NAJVIAC_V_RADE_KLICA).map(Ok);
+        match z_kniznice.or_else(|| self.klient().map(|k| k.polozky(&f).map(|s| s.polozky))) {
             Some(Ok(v)) => d.nastav_novo_pridane(v),
             Some(Err(e)) => (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: domov – novo pridané pre Domov TV nie ({})",
@@ -8927,7 +9129,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.serialy_domova.retain(|_, (t, _)| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
         self.serialy_domova_chybne.retain(|_, t| t.elapsed() < PLATNOST_SERIALU_DOMOVA);
         // H273: chýba viac seriálov, než dá detail po jednom za obnovu → súhrny všetkých seriálov po stranách
-        let strany = self.serialy_vsetkych(&chybajuce);
+        // H460: z uloženej knižnice, nie 10 strán zo servera každú hodinu
+        let strany = if self.kniznica_zapnuta {
+            self.serialy_z_kniznice(&chybajuce)
+        } else {
+            self.serialy_vsetkych(&chybajuce)
+        };
         let (mut z_pamate, mut zo_servera, mut chyb, mut odlozene) = (0usize, 0usize, 0usize, 0usize);
         let (mut siet, mut chybne_z_pamate) = (false, 0usize);
         for id in chybajuce {
@@ -9087,7 +9294,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let _ = self.nastavenie_kniznice();
             // H99: aj strany knižnice (karta raz)
             self.kniznice_z_karty();
-            self.domov(true);
+            // H460 (minimum): /home až pri otvorení Kinovne a po filme, nie pri predohreve
+            if !self.kniznica_zapnuta {
+                self.domov(true);
+            }
         }
     }
 
@@ -9202,6 +9412,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 };
                 match r {
                     Ok((d, tvar)) => {
+                        // H431 K0: prvý detail s verziami (film, diel) – sonda sťahovania neskôr v pokoji
+                        if !d.verzie.is_empty() && self.sonda_k0_zapnuta() {
+                            self.sonda_k0.polozka_otvorena(&id);
+                        }
                         if let Some(t) = tvar {
                             self.detail_opisany = true;
                             // H121: mená všetkých polí (32 polí detailu ≈ 600 znakov) – či server posiela krajinu
@@ -9244,6 +9458,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             // H117: detail vopred – len do pamäte relácie; chyba len do záznamu (obrazovka nič nečaká)
+            // H460 (minimum): detail vopred pri zameraní karty vypnutý – detail až po OK
+            PrikazS3::DetailVopred(_) if self.kniznica_zapnuta => {}
             PrikazS3::DetailVopred(id) => {
                 // H154 (nález H151 d4): v teple nie – rovnaké pravidlo tepla ako predohrev a plagáty (čidlo jadra
                 // a cieľ strážcu); OK na karte ide na server ako pred H117
@@ -9497,28 +9713,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     self.prikaz(PrikazS3::Polozka(polozka));
                 }
             }
-            PrikazS3::Nahodny(f) => {
-                let nahoda = nahodne_cislo();
-                let z_indexu = self.index_kniznice.as_ref().and_then(|(_, cely, i)| {
-                    (jednoduchy_nahodny(&f) && cely.elapsed() < PLATNOST_CELEHO_INDEXU)
-                        .then(|| nahodny_z_indexu(i, f.druh.as_deref(), f.krajina.as_deref(), nahoda))
-                });
-                let (id, riadok) = match z_indexu {
-                    Some(id) => (id, "S3: náhodný výber – z indexu knižnice".to_string()),
-                    None => {
-                        // H154: pomer filmov a seriálov z indexu (aj staršieho) – z ľavého menu potom len jeden
-                        // druh; H158 (nález H157 d6): počíta sa len keď index nevybral (zoradenie celého indexu)
-                        let pomer = self.index_kniznice.as_ref().map(|(_, _, i)| pocty_druhov(i));
-                        match self.klient().map(|k| nahodny_titul(k, &f, nahoda, pomer)) {
-                            Some(Ok((id, n))) => (id, format!("S3: náhodný výber – z {n} titulov")),
-                            Some(Err(e)) => (None, format!("S3: náhodný výber – chyba ({})", druh_chyby(&e))),
-                            None => (None, "S3: náhodný výber – bez spojenia".into()),
-                        }
-                    }
-                };
-                (self.posli)(SpravaS3::Zaznam(riadok));
-                (self.posli)(SpravaS3::Nahodny(id));
-            }
+            // H460: z indexu uloženej knižnice (s3/kniznica_vlakna.rs)
+            PrikazS3::Nahodny(f) => self.nahodny_prikaz(&f),
             PrikazS3::UlozKniznicu(t) => {
                 // H95: riadok záložky do uložených (ostatné záložky ostanú), na kartu len pri zmene; H109: nezapísaná
                 // zmena (chyba karty) sa skúsi znova aj pri rovnakom texte (predtým skončil skoro – na kartu nikdy)
@@ -10278,8 +10474,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
                 u.inteligentne_titulky = self.inteligentny_vyber().1;
-                // H215 (bod 3): ďalší diel sám po odpočte 10 s (Seriály: Inteligentne)
+                // H215 (bod 3): ďalší diel sám po odpočte 10 s (Seriály: Inteligentne); H478: predchádzajúci z pamäte
                 u.dalsi_automaticky = volby_s3.serialy().zapnute();
+                u.predosly_diel = predosly_diel::predosly_z_pamate(&polozka).is_some();
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -10468,12 +10665,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .partition(|d| d.druh == D::Sezona);
         sezony.sort_by_key(poradie_sezony);
         zorad_diely(&mut diely);
+        predosly_diel::do_pamate(sezony.iter().chain(&diely)); // H478: aj pre Predchádzajúci diel
         let diely_sezony =
             |k: &mut lyra_s3::Klient, s: &lyra_s3::SuhrnPolozky, preskocene: &mut Vec<String>| {
                 match k.deti(&s.id) {
                     Ok(mut d) => {
                         d.retain(|d| d.druh == D::Diel);
                         zorad_diely(&mut d);
+                        predosly_diel::do_pamate(&d);
                         Some(d)
                     }
                     // H175 d2: chybná sezóna nezruší Prehrať – preskočí sa
@@ -10609,20 +10808,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let subor = film.volby.subor.clone();
             self.film = Some(film);
             self.mimo_rozsahu_h264(&polozka, subor, &dovod);
-        } else if r.trim() == "S3_DALSI" {
-            // R439: ďalší diel – stará relácia HLS preč, plán ďalšej položky od začiatku → nová úloha
-            let Some(dalsia) = film.plan.dalsia_polozka.clone() else {
-                (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – server žiadny neponúka".into()));
-                self.film = Some(film);
-                return;
-            };
-            if let Some(rel) = film.plan.relacia.as_deref()
-                && let Some(k) = self.klient()
-            {
-                let _ = k.hls_koniec(rel);
-            }
-            (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – žiadam plán".into()));
-            self.plan(dalsia, true, VolbyFilmu::default());
+        } else if let Some(predosly) = predosly_diel::smer_dielu(r) {
+            // R439: ďalší diel (plán servera), H478: predchádzajúci (pamäť detailu seriálu)
+            self.iny_diel(film, predosly);
         } else {
             self.film = Some(film);
         }
@@ -10808,6 +10996,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         u.inteligentne_titulky = self.inteligentny_vyber().1;
         // H215: ďalší diel sám aj v novom prehrávači toho istého dielu (zmena stopy, nová relácia HLS)
         u.dalsi_automaticky = volby_s3_procesu().serialy().zapnute();
+        u.predosly_diel = predosly_diel::predosly_z_pamate(&f.polozka).is_some(); // H478
         if !f.plan.je_hls() {
             uplatni_zvuk(&mut u.popis.zvuk, f.zvuk_prehravaca);
         }
@@ -11090,8 +11279,10 @@ pub(crate) fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
 /// H99: najviac kópií plagátov knižnice čakajúcej na overenie (≈ dve obrazovky kariet).
 const NAJVIAC_PLAGATOV_OVERENIA: usize = 64;
 
-/// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“).
-const PAUZA_HLADANIA: Duration = Duration::from_millis(600);
+/// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“). **H458:** 0,4 s – pauza
+/// počíta aj písmená z klávesnice na obrazovke a pohyb po nej (predtým len znaky USB klávesnice a číslice), kratšia
+/// pauza tak neposiela hľadanie počas písania a výsledky prídu skôr.
+const PAUZA_HLADANIA: Duration = Duration::from_millis(400);
 
 /// R434: relácia S3 – obrazovky C a príkazy pre vlákno S3. Každý krok vráti, čo nakresliť, príkazy pre vlákno a
 /// riadky do záznamu (bez adries a tokenov).
@@ -11539,40 +11730,6 @@ impl RelaciaS3 {
         Some(OdlozenyDomovS3 { domov: d, obraz, tematicke, stupnica: self.stupnica, mierka: self.mierka })
     }
 
-    /// **H394 (vlastník 23. 12. 20:04 – plagáty Kinovne na Domove TV):** OK na plagáte Domova TV – detail titulu `id`
-    /// hneď (súhrn `suhrn` z domova servera v pamäti do pamäte detailov – bez čakania na sieť), tlačidlo Prehrať
-    /// zamerané (rozpozeraný titul: „Pokračovať (zostáva N min)“). Pod detailom je domov Kinovne z pamäte, ale Späť
-    /// z detailu zavrie reláciu – návrat na Domov TV. Relácia vznikla [`RelaciaS3::nova_z_pamate`].
-    pub fn otvor_z_domova_tv(&mut self, id: String, suhrn: Option<lyra_s3::SuhrnPolozky>) -> VysledokS3 {
-        let mut v = VysledokS3::nic();
-        if let Some(s) = suhrn.filter(|s| s.id == id) {
-            crate::s3_detail::zamkni(&self.detail_hned.pamat).suhrny.vloz(&s);
-        }
-        // detail nemá ľavé menu – zameranie v obsahu (nova_z_pamate zameria menu); obraz domova Kinovne z pamäte
-        // (H62 – `navrat`) neplatí, na obrazovku ide detail
-        if self.menu.v_menu() {
-            let _ = self.menu.zameraj(false);
-        }
-        self.navrat = None;
-        self.domov_tv = Some(id.clone());
-        v.zaznam.push("S3: detail z Domova TV (plagát Kinovne)".into());
-        self.akcia(orchidea_tv::s3::AkciaS3::Otvor(id), &mut v);
-        if v.krok == KrokS3::Nic {
-            v.krok = KrokS3::Kresli;
-        }
-        v
-    }
-
-    /// **H394:** Späť má zavrieť reláciu – na obrazovke je detail otvorený z Domova TV (nie detail otvorený z neho).
-    fn spat_na_domov_tv(&self) -> bool {
-        match (&self.domov_tv, &self.obrazovka) {
-            (Some(id), ObrazovkaS3::Detail(d)) => {
-                d.id() == id && !self.spat.iter().any(|o| matches!(o, ObrazovkaS3::Detail(_)))
-            }
-            _ => false,
-        }
-    }
-
     /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
     /// párovania párovanie (ako dlaždica), potom rovno nastavenia S3; Späť z nich zavrie reláciu.
     pub fn nova_na_nastaveniach(
@@ -11680,10 +11837,19 @@ impl RelaciaS3 {
     /// **H95:** nová knižnica Filmy alebo Seriály s uloženým zoradením a filtrami ([`SpravaS3::NastavenieKniznice`]),
     /// inak predvolená (Hľadať vždy).
     fn nova_kniznica(&self, z: orchidea_tv::s3::Zalozka) -> orchidea_tv::s3::KniznicaS3 {
-        match kluc_zalozky(z).and_then(|k| nastavenie_zalozky(&self.nastavenie_kniznic, k)) {
+        let mut k = match kluc_zalozky(z).and_then(|k| nastavenie_zalozky(&self.nastavenie_kniznic, k)) {
             Some(t) => orchidea_tv::s3::KniznicaS3::s_nastavenim(self.stupnica, z, t),
             None => orchidea_tv::s3::KniznicaS3::nova(self.stupnica, z),
+        };
+        // H437: Hľadať – mená titulov z indexu knižnice ako slovník na prediktívne písanie číslicami (len v pamäti
+        // krabičky, nič nejde von); bez indexu sa slovník plní z načítaných strán
+        if z == orchidea_tv::s3::Zalozka::Hladat {
+            let mena = crate::posledna_sanca::zamkni(&MENA_TITULOV).clone();
+            if !mena.is_empty() {
+                let _ = k.udalost(orchidea_tv::s3::UdalostKniznice::Slovnik(mena));
+            }
         }
+        k
     }
 
     /// **H95:** (záložka, nastavenie C, otvorený panel) knižnice na obrazovke – len Filmy a Seriály (nie tituly
@@ -12727,8 +12893,22 @@ impl RelaciaS3 {
         }
     }
 
-    /// Kláves ovládača.
+    /// Kláves ovládača. **H458:** v Hľadať Kinovne čas a krok klávesu do merania odozvy
+    /// (`crate::odozva_klavesov` – riadok `HLADANIE_KLAVES_POMALY`).
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
+        let v_hladani = |r: &Self| matches!(&r.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.zalozka() == orchidea_tv::s3::Zalozka::Hladat);
+        let pred = v_hladani(self);
+        let v = self.kluc_bez_merania(k);
+        let (casti, cela) = match &v.krok {
+            KrokS3::KresliOblast { casti } => (casti.len(), false),
+            KrokS3::Kresli | KrokS3::KresliMenu => (0, true),
+            _ => (0, false),
+        };
+        crate::odozva_klavesov::kluc_v_hladani("s3", k, pred, v_hladani(self), casti, cela);
+        v
+    }
+
+    fn kluc_bez_merania(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
         // H62: návrat platí len pre kreslenie hneď po ňom
         self.navrat = None;
         let pred = self.verzia_obrazovky();
@@ -12892,7 +13072,16 @@ impl RelaciaS3 {
             self.otvor_panel(&mut v);
             return v;
         }
-        let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz) && self.pise_text();
+        let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz | Kluc::Cislica(_)) && self.pise_text();
+        // H458 (vlastník 25. 12. na 02: „v hľadaní, keď klikám na písmenká, niečo strašne zdržiava písanie“): aj
+        // písmeno z klávesnice na obrazovke (OK na klávese) čaká na pauzu v písaní – predtým išlo hľadanie na server
+        // pri každom písmene (a výsledky každého prekresľovali obrazovku počas písania)
+        let text_pred = match &self.obrazovka {
+            ObrazovkaS3::Kniznica(kn) if kn.zalozka() == orchidea_tv::s3::Zalozka::Hladat => {
+                Some(kn.hladany_text().to_string())
+            }
+            _ => None,
+        };
         let a = match &mut self.obrazovka {
             // Späť bez obrazovky (čaká sa na server) zavrie
             ObrazovkaS3::Ziadna if k == Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
@@ -12994,6 +13183,18 @@ impl RelaciaS3 {
                 return v;
             }
         };
+        // H458: text hľadania sa zmenil (aj OK na klávese klávesnice na obrazovke) – hľadanie až po pauze v písaní
+        let zmena_textu = text_pred
+            .is_some_and(|t| matches!(&self.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.hladany_text() != t));
+        let pauza = pauza || zmena_textu;
+        // H458: pohyb po klávesnici na obrazovke je písanie (cesta k ďalšiemu písmenu) – čakajúce hľadanie sa odloží;
+        // bez časovača navyše (termín len posunie, keď hľadanie čaká)
+        if matches!(k, Kluc::Hore | Kluc::Dole | Kluc::Vlavo | Kluc::Vpravo)
+            && let Some((_, termin)) = self.hladanie.as_mut()
+            && matches!(&self.obrazovka, ObrazovkaS3::Kniznica(kn) if kn.klavesnica_vidno())
+        {
+            *termin = Instant::now() + PAUZA_HLADANIA;
+        }
         // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel; H70 (vlastník 7. 12. 21:01
         // na 02: „aby sa dalo šípkou doľava presunúť späť do ľavého menu“): aj v Hľadať – z prvého stĺpca klávesnice
         // alebo zo záložiek (pri písaní sa ◀ inak nikam nepohne)
@@ -13012,11 +13213,13 @@ impl RelaciaS3 {
                 // časti platia len do ďalšej udalosti – hneď do kroku; prázdne = celá oblasť
                 let casti = if c.is_empty() { vec![oblast] } else { c.to_vec() };
                 self.ziadosti(&mut v, pauza);
-                // nová strana knižnice (iná záložka, hľadanie) mení mriežku mimo častí – celé kreslenie
-                let strana = self.hladanie.is_some()
-                    || v.prikazy
-                        .iter()
-                        .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
+                // nová strana knižnice (iná záložka) mení mriežku mimo častí – celé kreslenie. H458: čakajúce
+                // hľadanie (pauza v písaní) nie – písmeno mení len pole (a mriežku, keď výsledky zmizli – je
+                // v častiach knižnice); predtým každý kláves počas pauzy (aj pohyb po klávesnici) kreslil celú obrazovku
+                let strana = v
+                    .prikazy
+                    .iter()
+                    .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
                 // H71: posun radov (oblasť cez celú obrazovku) – rovno celé kreslenie: výrez celej obrazovky by sa
                 // nakreslil a pri inom obsahu pod pásom menu zahodil (na 02 tak dvakrát celé kreslenie)
                 let cela = casti.iter().any(|c| c.x <= 0.0 && c.y <= 0.0 && c.w >= 1920.0 && c.h >= 1080.0);
@@ -14793,36 +14996,16 @@ impl RelaciaS3 {
 // R436: znaky do poľa adresy – číslice ovládača ako v SMS a USB klávesnica
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Znaky číslic pri písaní adresy (číslica najprv – adresy sú najmä čísla; `0` len nula, medzera v adrese nie je).
-const ZNAKY_ADRESY: [&str; 10] =
-    ["0", "1.:/-_", "2abc", "3def", "4ghi", "5jkl", "6mno", "7pqrs", "8tuv", "9wxyz"];
-/// Rovnaká číslica do tohto času = ďalší znak jej cyklu (ako R424).
-const OKNO_ZNAKU: Duration = Duration::from_secs(1);
-
-/// R436: premena vstupu na znaky poľa adresy.
+/// R436: premena vstupu na znaky poľa adresy a textu.
 #[derive(Debug, Default)]
-pub struct VstupZnakov {
-    posledna: Option<(u8, Instant)>,
-    index: usize,
-}
+pub struct VstupZnakov {}
 
 impl VstupZnakov {
-    /// Číslica ovládača (CEC, IR) → klávesy poľa: prvé stlačenie číslica, ďalšie do 1 s zmaže a dá ďalší znak.
-    pub fn cislica(&mut self, d: u8, teraz: Instant) -> Vec<orchidea_tv::Kluc> {
-        use orchidea_tv::Kluc;
-        let Some(znaky) = ZNAKY_ADRESY.get(usize::from(d)) else { return Vec::new() };
-        let znaky: Vec<char> = znaky.chars().collect();
-        let opakovanie = self.posledna.is_some_and(|(p, t)| p == d && teraz.duration_since(t) < OKNO_ZNAKU);
-        let mut von = Vec::new();
-        if opakovanie && znaky.len() > 1 {
-            self.index = (self.index + 1) % znaky.len();
-            von.push(Kluc::Zmaz);
-        } else {
-            self.index = 0;
-        }
-        self.posledna = Some((d, teraz));
-        von.push(Kluc::Znak(znaky[self.index]));
-        von
+    /// Číslica ovládača (CEC, IR) → kláves poľa. **H437:** písanie číslicami (viacnásobné stlačenie 2 = a b c á ä č
+    /// 2 …, prediktívne podľa mien) robí pole samo (`orchidea_tv::pisanie` – pozná druh poľa, rozloženie a slovník),
+    /// hostiteľ mu posiela číslicu; predtým tu bola SMS len s písmenami bez diakritiky (`2abc`).
+    pub fn cislica(&mut self, d: u8, _teraz: Instant) -> Vec<orchidea_tv::Kluc> {
+        if d <= 9 { vec![orchidea_tv::Kluc::Cislica(d)] } else { Vec::new() }
     }
 
     /// Kláves USB klávesnice (kód Linuxu, stlačenie) so stavom modifikátorov pred ním (`m` – bity
@@ -14837,7 +15020,6 @@ impl VstupZnakov {
     pub fn klaves(&mut self, kod: u16, m: u8) -> Option<Vec<orchidea_tv::Kluc>> {
         use orchidea_lokalizacia::klavesnica::{Akcia, Modifikatory, Udalost, kody};
         use orchidea_tv::Kluc;
-        self.posledna = None;
         let m = Modifikatory(m);
         // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE
         if matches!(kod, 125 | 126 | 172) {
@@ -15213,6 +15395,9 @@ fn citaj_jeden(p: &Path) -> Option<u64> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+    mod domov_tv; // H440: plagát Domova TV – prehrať hneď
+    mod hladanie; // H458: knižnica a hľadanie – pauza v písaní
+    mod kniznica; // H460: uložená knižnica titulov – zoznam zo servera raz
 
     fn docasny(meno: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("s3-{meno}-{}", std::process::id()));
@@ -15677,17 +15862,11 @@ mod skusky {
         let t0 = Instant::now();
         let ms = |x: u64| t0 + Duration::from_millis(x);
         let mut z = VstupZnakov::default();
-        // 1 → '1', znova do 1 s → zmaž a '.', potom ':' ; po 1 s nová '1'
-        assert_eq!(z.cislica(1, ms(0)), vec![Znak('1')]);
-        assert_eq!(z.cislica(1, ms(400)), vec![Zmaz, Znak('.')]);
-        assert_eq!(z.cislica(1, ms(800)), vec![Zmaz, Znak(':')]);
-        assert_eq!(z.cislica(1, ms(2000)), vec![Znak('1')]);
-        // 2 2 → 'a'; iná číslica hneď → nový znak; 0 vždy nula (bez zmazania)
-        assert_eq!(z.cislica(2, ms(2100)), vec![Znak('2')]);
-        assert_eq!(z.cislica(2, ms(2200)), vec![Zmaz, Znak('a')]);
-        assert_eq!(z.cislica(3, ms(2300)), vec![Znak('3')]);
-        assert_eq!(z.cislica(0, ms(2400)), vec![Znak('0')]);
-        assert_eq!(z.cislica(0, ms(2500)), vec![Znak('0')]);
+        // H437: číslica ide do poľa ako číslica – písanie číslicami (T9) robí pole (`orchidea_tv::pisanie`)
+        assert_eq!(z.cislica(1, ms(0)), vec![Kluc::Cislica(1)]);
+        assert_eq!(z.cislica(1, ms(400)), vec![Kluc::Cislica(1)]);
+        assert_eq!(z.cislica(0, ms(2500)), vec![Kluc::Cislica(0)]);
+        assert!(z.cislica(10, ms(2600)).is_empty());
         // USB klávesnica (H420: anglické rozloženie; stav modifikátorov posiela KLÍČ s každým stlačením): písmená,
         // číslice, Shift + ; = ':', / . - ; Backspace, Enter
         orchidea_tv::klavesnica::nastav_povolene(
@@ -17989,6 +18168,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: lyra_prud::VyberBezServera::default(),
@@ -18132,6 +18312,8 @@ mod skusky {
         // priamy film bez ďalšieho dielu
         tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("žiadny neponúka")));
+        tx.send(PrikazS3::Prehravac("S3_PREDOSLY".into())).unwrap(); // H478: diel v pamäti nie je
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: predchádzajúci diel – v pamäti nie je"));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // HLS od začiatku; po filme koniec relácie na serveri
@@ -19021,100 +19203,6 @@ mod skusky {
         r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
         assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
-    }
-
-    #[test]
-    fn relacia_kniznica_a_hladanie() {
-        use orchidea_tv::Kluc;
-        use orchidea_tv::s3::{UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice, Zalozka};
-        let st = stupnica();
-        let (mut r, _) = RelaciaS3::nova(st, 1.0);
-        let domov = lyra_s3::typy::rozober_domov(
-            br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
-                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
-        )
-        .unwrap();
-        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        // ◀ na domove → bočný panel (H190: Ponuka na karte = Obľúbené); ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
-        let v = r.kluc(Kluc::Vlavo);
-        assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(r.menu.v_menu() && v.prikazy.is_empty());
-        // H57: pohyb v menu = len pás menu
-        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::KresliMenu);
-        let v = r.kluc(Kluc::Ok);
-        assert!(!r.menu.v_menu());
-        assert_eq!(v.krok, KrokS3::Kresli);
-        // (H42: plagáty domova, ktoré ešte neprišli, sa zrušia – prázdny zoznam; H95: najprv žánre pre filtre)
-        let f = match v.prikazy.as_slice() {
-            [PrikazS3::Zanre, PrikazS3::Polozky(f), PrikazS3::Obrazky { ziadosti, .. }]
-                if ziadosti.is_empty() =>
-            {
-                f.clone()
-            }
-            x => panic!("{x:?}"),
-        };
-        assert_eq!(f.druh.as_deref(), Some("movie"));
-        assert!(!r.pise_text() && r.najblizsi_termin().is_none());
-        // strana prišla → plagáty
-        let strana = lyra_s3::typy::rozober_stranu(
-            br#"{"items":[{"id":"k1","kind":"movie","title":"K","images":{"poster":"/i/k1"}}],"next_cursor":null}"#,
-        )
-        .unwrap();
-        let v = r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
-        assert!(
-            v.prikazy.iter().any(
-                |p| matches!(p, PrikazS3::Obrazky { ziadosti, .. } if ziadosti.iter().any(|z| z.id == "k1"))
-            ),
-            "{:?}",
-            v.prikazy
-        );
-        // OK na karte → detail nad knižnicou; Späť → knižnica; Späť → domov servera (relácia ostáva)
-        // zameranie začína na záložkách – dole do mriežky
-        r.kluc(Kluc::Dole);
-        // H117: detail hneď zo súhrnu karty knižnice, server ho doplní
-        let v = r.kluc(Kluc::Ok);
-        assert!(v.prikazy.contains(&PrikazS3::Polozka("k1".into())), "{:?}", v.prikazy);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
-        let d = lyra_s3::typy::rozober_detail(br#"{"id":"k1","kind":"movie","title":"K"}"#).unwrap();
-        assert_eq!(r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d)))).krok, KrokS3::Kresli);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)) && r.spat.len() == 2);
-        // (H42: knižnica znova vypýta plagát, ktorý ešte nemá – zoznam pre službu plagátov)
-        let v = r.kluc(Kluc::Spat);
-        assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(v.prikazy.iter().all(|p| matches!(p, PrikazS3::Obrazky { .. })), "{:?}", v.prikazy);
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
-        // 13. 12.: Späť z mriežky ide do ľavého menu na časť knižnice, Späť v menu na Domov S3
-        for _ in 0..3 {
-            if matches!(r.obrazovka, ObrazovkaS3::Domov(_)) {
-                break;
-            }
-            // H57-3: na záložky len oblasť, zatvorenie knižnice celé
-            assert!(matches!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli | KrokS3::KresliOblast { .. }));
-        }
-        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty());
-        // hľadanie: písanie čaká na pauzu 0,6 s, potom jedna žiadosť s posledným textom
-        r.otvor(
-            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Hladat))),
-            &mut VysledokS3::nic(),
-        );
-        assert!(r.pise_text());
-        r.ziadosti(&mut VysledokS3::nic(), false);
-        for c in ['m', 'a', 't'] {
-            let v = r.kluc(Kluc::Znak(c));
-            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))), "{:?}", v.prikazy);
-        }
-        let t = r.najblizsi_termin().expect("čakajúce hľadanie");
-        assert!(r.termin(t - Duration::from_millis(1)).prikazy.is_empty());
-        let v = r.termin(t);
-        match v.prikazy.as_slice() {
-            [PrikazS3::Polozky(f)] => assert_eq!(f.hladaj.as_deref(), Some("mat")),
-            x => panic!("{x:?}"),
-        }
-        assert!(r.najblizsi_termin().is_none());
-        // Domov zavrie celú reláciu
-        let v = r.kluc(Kluc::Domov);
-        assert_eq!(v.krok, KrokS3::Zavriet);
-        assert!(r.spat.is_empty() && !r.kresli_sa());
     }
 
     fn suhrn(nazov: &str) -> lyra_s3::SuhrnPolozky {
@@ -27158,31 +27246,6 @@ mod skusky {
         assert_eq!(v.krok, KrokS3::Nic);
         let ObrazovkaS3::Detail(det) = &r.obrazovka else { panic!("detail") };
         assert!(det.oblubene());
-    }
-
-    /// **H209 d10:** Hľadať – Enter (OK na poli) po písaní z USB klávesnice pošle čakajúcu žiadosť hneď, nie až po
-    /// pauze písania.
-    #[test]
-    fn h209_hladat_enter_posle_hned() {
-        use orchidea_tv::Kluc;
-        use orchidea_tv::s3::Zalozka;
-        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
-        r.otvor(
-            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(stupnica(), Zalozka::Hladat))),
-            &mut VysledokS3::nic(),
-        );
-        for c in ['m', 'a', 't'] {
-            let v = r.kluc(Kluc::Znak(c));
-            assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Polozky(_))));
-        }
-        assert!(r.najblizsi_termin().is_some(), "čaká na pauzu");
-        let v = r.kluc(Kluc::Ok);
-        let f = v.prikazy.iter().find_map(|p| match p {
-            PrikazS3::Polozky(f) => Some(f.hladaj.clone()),
-            _ => None,
-        });
-        assert_eq!(f, Some(Some("mat".to_string())), "{:?}", v.prikazy);
-        assert!(r.najblizsi_termin().is_none());
     }
 
     /// **H207 (vlastník 10. 12. 18:40):** krajina pôvodu – porovnanie kódov ISO 3166-1 (meno aj kód), štatistika

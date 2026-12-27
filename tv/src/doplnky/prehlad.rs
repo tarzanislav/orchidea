@@ -190,6 +190,7 @@ const POLE_HLADANIA: Pole = Pole {
     klavesnica: DruhKlavesnice::Text,
     skryte: false,
     povinne: true,
+    udaje: false,
     potvrdit: "iptv.stanice.hladat",
     spat: "s3.spat_zrusit",
 };
@@ -248,7 +249,8 @@ impl PrehladDoplnkov {
     /// zrušení je obrazovka ako predtým.
     pub fn otvor_hladanie(&mut self) -> OdozvaPrehladu {
         self.verzia = crate::domov::nova_verzia();
-        self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+        self.hladanie =
+            Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None).s_vychodom_vlavo()));
         OdozvaPrehladu { prikaz: None, prekresli: self.cela() }
     }
 
@@ -714,7 +716,9 @@ impl PrehladDoplnkov {
                     cela
                 }
                 Kluc::Ok if i == 0 => {
-                    self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+                    self.hladanie = Some(Box::new(
+                        ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None).s_vychodom_vlavo(),
+                    ));
                     cela
                 }
                 Kluc::Ok => OdozvaPrehladu { prikaz: Some(PrikazPrehladu::Sprava), prekresli: None },
@@ -997,7 +1001,7 @@ impl PrehladDoplnkov {
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         if let Some(z) = &self.hladanie {
-            *k = z.kresli(v, k.mierka);
+            z.kresli_namiesto(k, v, oblast);
             return;
         }
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));

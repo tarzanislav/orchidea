@@ -1,0 +1,564 @@
+//! **Fronta C (C, 25. 12. 2026) – zapojenie do Domova:** časovač vypnutia (bod 7), ukazovateľ hlasitosti (bod 4),
+//! predpoveď počasia (bod 5) a „Čo je nové“ (bod 6). Modely, okná a texty sú v `orchidea_tv` (`casovac`,
+//! `predpoved`, `novinky`) a `orchidea_vzhlad::hlasitost`; tu je len to, čo potrebuje obrazovka Domova.
+//!
+//! **Prekrytie (panel nad tým, čo je na obrazovke):** upozornenie časovača a ukazovateľ hlasitosti sú nepriehľadné
+//! panely – pod nimi sa nič nekreslí znova. Pred nakreslením sa obdĺžnik panelu z pamäte obrazovky uloží a po
+//! skrytí sa vráti (bod po bode to, čo tam bolo). Keď obrazovka medzitým niečo preniesla (počet prenosov sa zmenil –
+//! hodiny, plagát, kláves), obdĺžnik sa uloží znova a panel sa nakreslí znova navrch.
+//!
+//! **Časovač:** beží u správcu systému (`crate::casovac_vypnutia` – aj počas filmu); Domov drží len voľbu pre riadok
+//! v Nastaveniach a ukazuje upozornenie poslednej minúty (OK = ešte 15 minút).
+
+use super::{
+    Obrazovka, PLOCHA, VolbyTv, Vstup, kluc_domova, kraje_obce, kresli_domov_s_temou, obdlznik_bodov,
+};
+use crate::chlad::StavObrazu;
+use orchidea_tv::Kluc;
+use orchidea_tv::casovac::{self, VolbaCasovaca};
+use orchidea_tv::domov::Domov;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::novinky::{AkciaNoviniek, OknoNoviniek};
+use orchidea_tv::predpoved::{AkciaPredpovede, OknoPredpovede};
+use orchidea_vzhlad::kreslic::Kreslic;
+use orchidea_vzhlad::miery::StupnicaTv;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Ukazovateľ hlasitosti zmizne po toľkom čase od posledného stlačenia.
+pub(super) const HLASITOST_NA: Duration = Duration::from_millis(2000);
+
+/// Voľba časovača, ako ju Domov naposledy poslal správcovi (riadok v Nastaveniach); `CASOVAC_ZRUSENY` ju zmaže.
+static VOLBA_CASOVACA: Mutex<Option<VolbaCasovaca>> = Mutex::new(None);
+
+/// Voľba časovača pre riadok v Nastaveniach.
+pub(super) fn volba_casovaca() -> Option<VolbaCasovaca> {
+    *VOLBA_CASOVACA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Voľba z Nastavení: zapamätať a poslať správcovi systému (časovač beží tam, aj počas filmu; neukladá sa).
+pub(super) fn nastav_casovac(v: Option<VolbaCasovaca>) {
+    println!("TV nastavenia: časovač vypnutia {v:?}");
+    *VOLBA_CASOVACA.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    println!("{}", casovac::riadok_volby(v));
+}
+
+/// Vlákno vstupu Domova: riadok od správcu systému → správa slučke Domova. `HLASITOST …` sa tu aj vybaví (úroveň
+/// pre prehrávač hneď – H73) a slučka dostane [`SpravaC::Hlasitost`] pre ukazovateľ; riadky časovača
+/// [`SpravaC::Upozornenie`], [`SpravaC::Zruseny`]. Iný riadok `None`.
+pub(super) fn vstup_z_riadku(r: &str) -> Option<Vstup> {
+    if crate::hlasitost::riadok_domova(r) {
+        return Some(Vstup::FrontaC(SpravaC::Hlasitost));
+    }
+    sprava_z_riadku(r).map(Vstup::FrontaC)
+}
+
+/// H383 (C): „Počasie na Domove“ – počet dní z Nastavení na kartu.
+pub(super) fn dni_pocasia(volby: &mut VolbyTv, n: u8) {
+    volby.ulozene.dni_pocasia = Some(orchidea_tv::domov::platne_dni_pocasia(n));
+    println!("TV nastavenia: počasie {n} dní");
+    volby.uloz();
+}
+
+/// Okno výberu miesta Počasia a „otvorilo sa samo“ (H337) zo slučky Domova.
+pub(super) type OknoMiesta<'a> = (&'a mut Option<orchidea_tv::pocasie::OknoPocasia>, &'a mut bool);
+
+/// Okno výberu miesta ako po OK na Počasí bez údajov (A14); otvoril ho človek (H337: nie samo).
+fn vyber_miesta(o: &mut Obrazovka, d: &Domov, v: &Vzhlad, (okno, samo): OknoMiesta) {
+    let dva_kroky = d.usporiadanie() == orchidea_tv::domov::Usporiadanie::Riadky;
+    let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
+    o.kresli_pocasie(d, v, &w);
+    *okno = Some(w);
+    *samo = false;
+}
+
+/// Správa fronty C pre slučku Domova ([`Vstup::FrontaC`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpravaC {
+    /// hlasitosť sa zmenila (riadok `HLASITOST` vybavilo vlákno vstupu) – ukazovateľ
+    Hlasitost,
+    /// časovač vypnutia: posledná minúta – sekundy do vypnutia (od správcu systému)
+    Upozornenie(u64),
+    /// časovač vypnutia skončil alebo sa zrušil (od správcu systému)
+    Zruseny,
+    /// kláves vybavilo okno alebo upozornenie fronty C ([`FrontaDomova::filtruj_kluc`]) – Domov nerobí nič
+    Vybavene,
+}
+
+/// Riadok od správcu → správa časovača; iný riadok `None`.
+pub(super) fn sprava_z_riadku(r: &str) -> Option<SpravaC> {
+    if r.trim() == casovac::RIADOK_ZRUSENY {
+        return Some(SpravaC::Zruseny);
+    }
+    casovac::upozornenie_z_riadku(r).map(SpravaC::Upozornenie)
+}
+
+/// Druh panelu prekrytia.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DruhPrekryvu {
+    /// upozornenie časovača – koniec (hodiny Domova), sekundy sa počítajú z neho
+    Upozornenie { koniec: Instant },
+    /// ukazovateľ hlasitosti (percentá, stlmené) – zmizne v čase `do_`
+    Hlasitost { percent: u32, ticho: bool, do_: Instant },
+}
+
+/// Panel nad obrazovkou s uloženým obdĺžnikom pod ním.
+pub(super) struct Prekryv {
+    druh: DruhPrekryvu,
+    /// obdĺžnik v bodoch plátna (bez posunu H130)
+    r: (usize, usize, usize, usize),
+    /// bajty pamäte obrazovky pod panelom (riadok po riadku)
+    pod: Vec<u8>,
+    /// počet prenosov obrazovky po nakreslení panelu
+    prenosov: u64,
+    /// sekundy na paneli upozornenia (prekreslí sa len pri zmene)
+    sekundy: u64,
+}
+
+impl Prekryv {
+    /// Kedy sa má slučka Domova zobudiť (sekundy upozornenia, skrytie hlasitosti); `None` = nič.
+    pub(super) fn termin(&self, teraz: Instant) -> Option<Instant> {
+        match self.druh {
+            DruhPrekryvu::Hlasitost { do_, .. } => Some(do_),
+            DruhPrekryvu::Upozornenie { koniec } => {
+                // ďalšia celá sekunda odpočtu (do konca; potom už nič – vypne správca)
+                let zostava = koniec.saturating_duration_since(teraz);
+                (!zostava.is_zero()).then(|| teraz + Duration::from_nanos(u64::from(zostava.subsec_nanos())))
+            }
+        }
+    }
+}
+
+/// Sekundy do konca (nahor, ako na paneli).
+fn sekundy(koniec: Instant, teraz: Instant) -> u64 {
+    koniec.saturating_duration_since(teraz).as_millis().div_ceil(1000) as u64
+}
+
+impl Obrazovka {
+    /// Panel `druh` na plátne (len panel; zvyšok plátna sa neprenáša) – plátno, obdĺžnik v bodoch, sekundy.
+    fn nakresli_panel(
+        &self,
+        druh: DruhPrekryvu,
+        v: &Vzhlad,
+        st: &StupnicaTv,
+    ) -> (Kreslic, (usize, usize, usize, usize), u64) {
+        let mut k = Kreslic::novy(PLOCHA.0, PLOCHA.1, self.mierka, 0);
+        let sirka = st.sirka_plochy;
+        let (oblast, sek) = match druh {
+            DruhPrekryvu::Upozornenie { koniec } => {
+                let s = sekundy(koniec, Instant::now());
+                casovac::kresli_upozornenie(&mut k, v, st, sirka, s);
+                (casovac::oblast_upozornenia(st, sirka), s)
+            }
+            DruhPrekryvu::Hlasitost { percent, ticho, .. } => {
+                let text = orchidea_tv::texty::text(v.jazyk, "hlasitost.ticho");
+                let p = percent.min(100) as u8;
+                orchidea_vzhlad::hlasitost::kresli(&mut k, v.tema, st, sirka, p, ticho, text);
+                let (x, y, w, h) = orchidea_vzhlad::hlasitost::oblast(st, sirka);
+                (orchidea_tv::navigacia::Obdlznik { x, y, w, h }, 0)
+            }
+        };
+        let r = obdlznik_bodov(oblast, self.mierka, k.p.sirka, k.p.vyska);
+        (k, r, sek)
+    }
+
+    /// Nakreslí panel `druh` nad tým, čo je na obrazovke (obdĺžnik pod ním sa uloží). `None` = obrazovka nie je
+    /// otvorená alebo je šetrič (nič sa nenakreslí).
+    pub(super) fn ukaz_prekryv(
+        &mut self,
+        druh: DruhPrekryvu,
+        v: &Vzhlad,
+        st: &StupnicaTv,
+    ) -> Option<Prekryv> {
+        if self.setric {
+            return None;
+        }
+        let (k, r, sekundy) = self.nakresli_panel(druh, v, st);
+        let pod = self.citaj_obdlznik(r)?;
+        self.prenes_obdlznik(&k.p, r);
+        Some(Prekryv { druh, r, pod, prenosov: self.prenosov, sekundy })
+    }
+
+    /// Ten istý panel s novým obsahom (sekundy, úroveň hlasitosti) – obdĺžnik pod ním ostáva uložený.
+    pub(super) fn zmen_prekryv(&mut self, p: &mut Prekryv, druh: DruhPrekryvu, v: &Vzhlad, st: &StupnicaTv) {
+        let (k, r, sekundy) = self.nakresli_panel(druh, v, st);
+        if r != p.r || p.prenosov != self.prenosov {
+            // iný obdĺžnik (stupnica) alebo nový obraz pod panelom – panel celý znova
+            self.skry_prekryv(p);
+            p.druh = druh;
+            if let Some(n) = self.ukaz_prekryv(druh, v, st) {
+                *p = n;
+            }
+            return;
+        }
+        self.prenes_obdlznik(&k.p, r);
+        p.druh = druh;
+        p.sekundy = sekundy;
+        p.prenosov = self.prenosov;
+    }
+
+    /// Po kroku slučky: obrazovka medzitým preniesla iný obraz → obdĺžnik pod panelom znova uložiť a panel znova
+    /// nakresliť; upozornenie pri zmene sekúnd znova. Hlasitosť po čase skryje (`false` = prekrytie skončilo).
+    pub(super) fn obnov_prekryv(&mut self, p: &mut Prekryv, v: &Vzhlad, st: &StupnicaTv) -> bool {
+        let teraz = Instant::now();
+        if let DruhPrekryvu::Hlasitost { do_, .. } = p.druh
+            && teraz >= do_
+        {
+            self.skry_prekryv(p);
+            return false;
+        }
+        if p.prenosov == self.prenosov {
+            if let DruhPrekryvu::Upozornenie { koniec } = p.druh
+                && sekundy(koniec, teraz) != p.sekundy
+            {
+                self.zmen_prekryv(p, p.druh, v, st);
+            }
+            return true;
+        }
+        // obraz pod panelom sa zmenil – nový podklad
+        match self.ukaz_prekryv(p.druh, v, st) {
+            Some(n) => {
+                *p = n;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Panel preč – pod ním to, čo tam bolo (len keď obrazovka odvtedy nič nepreniesla; inak je obraz nový).
+    pub(super) fn skry_prekryv(&mut self, p: &Prekryv) {
+        if p.prenosov == self.prenosov {
+            self.zapis_obdlznik(p.r, &p.pod);
+        }
+    }
+
+    /// Bajty pamäte obrazovky v obdĺžniku `r` (body plátna, posun H130 sa pripočíta).
+    fn citaj_obdlznik(&mut self, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> Option<Vec<u8>> {
+        let posun = self.posun_x;
+        let (pamat, riadok, w, h, _) = self.kms.pamat()?;
+        let x1 = x1.min((w as usize).saturating_sub(posun));
+        let y1 = y1.min(h as usize);
+        let mut v = Vec::with_capacity(x1.saturating_sub(x0) * y1.saturating_sub(y0) * 4);
+        for y in y0..y1 {
+            let zac = y * riadok + (x0 + posun) * 4;
+            v.extend_from_slice(pamat.get(zac..zac + x1.saturating_sub(x0) * 4)?);
+        }
+        Some(v)
+    }
+
+    /// Zapíše bajty uložené [`Obrazovka::citaj_obdlznik`] späť (ten istý obdĺžnik).
+    fn zapis_obdlznik(&mut self, (x0, y0, x1, y1): (usize, usize, usize, usize), pod: &[u8]) {
+        let posun = self.posun_x;
+        let Some((pamat, riadok, w, h, _)) = self.kms.pamat() else { return };
+        let x1 = x1.min((w as usize).saturating_sub(posun));
+        let y1 = y1.min(h as usize);
+        let dlzka = x1.saturating_sub(x0) * 4;
+        if dlzka == 0 {
+            return;
+        }
+        for (i, y) in (y0..y1).enumerate() {
+            let zac = y * riadok + (x0 + posun) * 4;
+            let (Some(ciel), Some(z)) =
+                (pamat.get_mut(zac..zac + dlzka), pod.get(i * dlzka..(i + 1) * dlzka))
+            else {
+                return;
+            };
+            ciel.copy_from_slice(z);
+        }
+    }
+}
+
+/// Okno nad Domovom (dostáva všetky klávesy, kým je otvorené).
+pub(super) enum OknoC {
+    /// bod 5: predpoveď počasia (OK na Počasí na Domove)
+    Predpoved(OknoPredpovede),
+    /// bod 6: „Čo je nové“ po aktualizácii
+    Novinky(OknoNoviniek),
+}
+
+/// Čo má slučka Domova urobiť po klávese.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoKluci {
+    /// kláves nie je pre frontu C – spracuje ho Domov
+    Dalej,
+    /// vybavené
+    Hotovo,
+    /// okno zavreté – nakresliť Domov
+    Domov,
+    /// predpoveď → Zmeniť obec: otvoriť okno výberu miesta (`OknoPocasia`)
+    Pocasie,
+    /// „Čo je nové“ zavreté – zapamätať najnovšie vydanie na karte a nakresliť Domov
+    NovinkyVidene,
+}
+
+/// Stav fronty C v slučke Domova: panel prekrytia a okno nad Domovom.
+#[derive(Default)]
+pub(super) struct FrontaDomova {
+    prekryv: Option<Prekryv>,
+    okno: Option<OknoC>,
+    /// počet prenosov obrazovky po nakreslení okna – iný = Domov sa medzitým prekreslil (hodiny, plagáty) a okno
+    /// treba nakresliť znova navrch
+    prenosov_okna: u64,
+}
+
+impl FrontaDomova {
+    /// Kláves zo vstupu slučky Domova pre okno alebo upozornenie fronty C: vybavený sa zmení na
+    /// [`SpravaC::Vybavene`] (Domov ho už nespracuje), inak ostane. Predpoveď → Zmeniť obec otvorí výber miesta.
+    pub(super) fn filtruj_kluc(
+        &mut self,
+        x: Result<Vstup, std::sync::mpsc::RecvTimeoutError>,
+        (o, d, v): (&mut Obrazovka, &Domov, &mut Vzhlad),
+        volby: &mut VolbyTv,
+        miesto: OknoMiesta,
+    ) -> Result<Vstup, std::sync::mpsc::RecvTimeoutError> {
+        let Some(k) = kluc_vstupu(&x).filter(|_| self.chce_kluc()) else { return x };
+        match self.kluc(k, o, d, v) {
+            PoKluci::Dalej => return x,
+            PoKluci::Hotovo => {}
+            PoKluci::Pocasie => vyber_miesta(o, d, v, miesto),
+            PoKluci::Domov => kresli_domov_s_temou(o, d, v),
+            PoKluci::NovinkyVidene => {
+                volby.ulozene.novinky = orchidea_tv::novinky::najnovsie().map(str::to_string);
+                volby.uloz();
+                kresli_domov_s_temou(o, d, v);
+            }
+        }
+        Ok(Vstup::FrontaC(SpravaC::Vybavene))
+    }
+
+    /// Bod 5: OK na Počasí – s údajmi predpoveď, bez nich výber miesta (A14).
+    pub(super) fn pocasie(&mut self, o: &mut Obrazovka, d: &Domov, v: &Vzhlad, miesto: OknoMiesta) {
+        if orchidea_tv::predpoved::ma_udaje(d) {
+            self.otvor_predpoved(o, d, v);
+        } else {
+            vyber_miesta(o, d, v, miesto);
+        }
+    }
+
+    /// Správa fronty C v slučke Domova.
+    pub(super) fn sprava(&mut self, s: SpravaC, o: &mut Obrazovka, v: &Vzhlad, st: &StupnicaTv) {
+        match s {
+            SpravaC::Hlasitost => self.hlasitost(o, v, st),
+            SpravaC::Vybavene => {}
+            c => self.casovac(c, o, v, st),
+        }
+    }
+
+    /// Kláves pôjde najprv sem (okno alebo upozornenie časovača).
+    fn chce_kluc(&self) -> bool {
+        self.okno.is_some()
+            || self.prekryv.as_ref().is_some_and(|p| matches!(p.druh, DruhPrekryvu::Upozornenie { .. }))
+    }
+
+    fn kresli_okno(&mut self, o: &mut Obrazovka, d: &Domov, v: &Vzhlad) {
+        let k = match &self.okno {
+            Some(OknoC::Predpoved(w)) => orchidea_tv::predpoved::kresli(d, v, o.mierka, w),
+            Some(OknoC::Novinky(w)) => orchidea_tv::novinky::kresli_nad_domovom(d, v, o.mierka, w),
+            None => return,
+        };
+        o.meno = "Fronta C";
+        o.prenes(&k);
+        self.prenosov_okna = o.prenosov;
+    }
+
+    /// Bod 5: okno predpovede (len s údajmi – [`FrontaDomova::pocasie`]).
+    fn otvor_predpoved(&mut self, o: &mut Obrazovka, d: &Domov, v: &Vzhlad) {
+        println!("TV počasie: predpoveď (fronta C bod 5)");
+        self.okno = Some(OknoC::Predpoved(OknoPredpovede::nove()));
+        self.kresli_okno(o, d, v);
+    }
+
+    /// Bod 6: „Čo je nové“ – vydania, ktoré človek ešte nevidel (prázdne = nič).
+    fn otvor_novinky(
+        &mut self,
+        vydania: Vec<&'static orchidea_tv::novinky::Vydanie>,
+        o: &mut Obrazovka,
+        d: &Domov,
+        v: &Vzhlad,
+    ) {
+        if vydania.is_empty() {
+            return;
+        }
+        println!("TV Čo je nové: {} vydanie(a) od poslednej návštevy (fronta C bod 6)", vydania.len());
+        self.okno = Some(OknoC::Novinky(OknoNoviniek::nove(vydania)));
+        self.kresli_okno(o, d, v);
+    }
+
+    /// Kláves (len keď [`FrontaDomova::chce_kluc`]): upozornenie časovača – OK = ešte 15 minút, iný kláves panel
+    /// skryje a pôjde ďalej; okno dostane každý kláves.
+    fn kluc(&mut self, k: Kluc, o: &mut Obrazovka, d: &Domov, v: &Vzhlad) -> PoKluci {
+        if let Some(p) = self.prekryv.take_if(|p| matches!(p.druh, DruhPrekryvu::Upozornenie { .. })) {
+            o.skry_prekryv(&p);
+            if k == Kluc::Ok {
+                println!("{}", casovac::RIADOK_PREDLZ);
+                println!("TV časovač: OK na upozornení – ešte {} minút", casovac::PREDLZENIE_MIN);
+                return PoKluci::Hotovo;
+            }
+        }
+        let po = match self.okno.as_mut() {
+            None => return PoKluci::Dalej,
+            Some(OknoC::Predpoved(w)) => match w.kluc(k) {
+                AkciaPredpovede::Nic => PoKluci::Hotovo,
+                AkciaPredpovede::Zavriet => PoKluci::Domov,
+                AkciaPredpovede::ZmenitObec => PoKluci::Pocasie,
+            },
+            Some(OknoC::Novinky(w)) => match w.kluc(k) {
+                AkciaNoviniek::Nic => PoKluci::Hotovo,
+                AkciaNoviniek::Prekresli => {
+                    self.kresli_okno(o, d, v);
+                    return PoKluci::Hotovo;
+                }
+                AkciaNoviniek::Zavriet => PoKluci::NovinkyVidene,
+            },
+        };
+        if po != PoKluci::Hotovo {
+            self.okno = None;
+        }
+        po
+    }
+
+    /// Správa časovača od správcu systému: posledná minúta – panel (pri zapnutom obraze); zrušený – voľba preč.
+    fn casovac(&mut self, s: SpravaC, o: &mut Obrazovka, v: &Vzhlad, st: &StupnicaTv) {
+        let obraz = o.obraz() == StavObrazu::Zapnuty;
+        match s {
+            SpravaC::Upozornenie(sek) => {
+                println!(
+                    "TV časovač: upozornenie – vypnutie o {sek} s{}",
+                    if obraz { "" } else { " (obraz zhasnutý)" }
+                );
+                if obraz {
+                    let druh =
+                        DruhPrekryvu::Upozornenie { koniec: Instant::now() + Duration::from_secs(sek) };
+                    self.ukaz(druh, o, v, st);
+                }
+            }
+            SpravaC::Zruseny => {
+                *VOLBA_CASOVACA.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(p) = self.prekryv.take_if(|p| matches!(p.druh, DruhPrekryvu::Upozornenie { .. }))
+                {
+                    o.skry_prekryv(&p);
+                }
+            }
+            SpravaC::Hlasitost | SpravaC::Vybavene => {}
+        }
+    }
+
+    /// Bod 4: hlasitosť sa zmenila (riadok `HLASITOST` od správcu) – ukazovateľ na [`HLASITOST_NA`].
+    fn hlasitost(&mut self, o: &mut Obrazovka, v: &Vzhlad, st: &StupnicaTv) {
+        if o.obraz() != StavObrazu::Zapnuty {
+            return;
+        }
+        let Some((percent, ticho)) = hlasitost_domova() else { return };
+        let druh = DruhPrekryvu::Hlasitost { percent, ticho, do_: Instant::now() + HLASITOST_NA };
+        self.ukaz(druh, o, v, st);
+    }
+
+    /// Panel `druh`: iný panel sa najprv skryje (naraz len jeden); ten istý druh sa len zmení.
+    fn ukaz(&mut self, druh: DruhPrekryvu, o: &mut Obrazovka, v: &Vzhlad, st: &StupnicaTv) {
+        match self.prekryv.as_mut() {
+            Some(p) if std::mem::discriminant(&p.druh) == std::mem::discriminant(&druh) => {
+                o.zmen_prekryv(p, druh, v, st);
+            }
+            Some(p) => {
+                // upozornenie časovača má prednosť pred hlasitosťou
+                if matches!(p.druh, DruhPrekryvu::Upozornenie { .. }) {
+                    return;
+                }
+                o.skry_prekryv(p);
+                self.prekryv = o.ukaz_prekryv(druh, v, st);
+            }
+            None => self.prekryv = o.ukaz_prekryv(druh, v, st),
+        }
+    }
+
+    /// Na začiatku kroku slučky: okno znova navrch, keď sa Domov pod ním prekreslil; panel prekrytia obnoviť.
+    pub(super) fn po_kroku(&mut self, o: &mut Obrazovka, d: &Domov, v: &Vzhlad) {
+        if o.obraz() != StavObrazu::Zapnuty {
+            return;
+        }
+        if self.okno.is_some() && o.prenosov != self.prenosov_okna {
+            self.kresli_okno(o, d, v);
+        }
+        if let Some(p) = self.prekryv.as_mut()
+            && !o.obnov_prekryv(p, v, d.stupnica())
+        {
+            self.prekryv = None;
+        }
+    }
+
+    /// Najdlhšie čakanie slučky (sekundy upozornenia, skrytie hlasitosti).
+    pub(super) fn cakaj(&self, cakaj: Duration) -> Duration {
+        let teraz = Instant::now();
+        self.prekryv
+            .as_ref()
+            .and_then(|p| p.termin(teraz))
+            .map_or(cakaj, |t| cakaj.min(t.saturating_duration_since(teraz)))
+    }
+}
+
+/// Pri štarte Domova – bod 6: „Čo je nové“ raz po aktualizácii (vydania, ktoré človek ešte nevidel); na úplne novej
+/// krabičke (prvý štart – otvorí sa výber miesta Počasia) sa len zapíše najnovšie vydanie. `mozno` = Domov je
+/// navrchu (nie S3 hneď po štarte ani okno Počasia).
+pub(super) fn na_starte(
+    prve_spustenie: bool,
+    mozno: bool,
+    volby: &mut VolbyTv,
+    o: &mut Obrazovka,
+    d: &Domov,
+    v: &Vzhlad,
+) -> FrontaDomova {
+    let mut fc = FrontaDomova::default();
+    if prve_spustenie && volby.ulozene.novinky.is_none() {
+        volby.ulozene.novinky = orchidea_tv::novinky::najnovsie().map(str::to_string);
+        volby.uloz();
+    } else if mozno {
+        fc.otvor_novinky(orchidea_tv::novinky::nevidene(volby.ulozene.novinky.as_deref()), o, d, v);
+    }
+    fc
+}
+
+/// Kláves zo vstupu (ovládač CEC alebo kláves vstupného zariadenia) ako kláves obrazovky.
+fn kluc_vstupu(x: &Result<Vstup, std::sync::mpsc::RecvTimeoutError>) -> Option<Kluc> {
+    match x {
+        Ok(Vstup::Tlacidlo(t)) => kluc_domova(*t),
+        Ok(Vstup::Klaves(kod, _)) => crate::ovladac::z_klavesu(*kod).and_then(kluc_domova),
+        _ => None,
+    }
+}
+
+/// Bod 4: úroveň softvérovej hlasitosti po stlačení (percentá, stlmené) – `None` = úroveň Domov nepozná.
+pub(super) fn hlasitost_domova() -> Option<(u32, bool)> {
+    crate::hlasitost::uroven_domova().map(|h| (h.percent(), h.ticho))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c7_spravy_casovaca_z_riadkov() {
+        assert_eq!(sprava_z_riadku("CASOVAC_UPOZORNENIE 60"), Some(SpravaC::Upozornenie(60)));
+        assert_eq!(sprava_z_riadku("CASOVAC_ZRUSENY"), Some(SpravaC::Zruseny));
+        assert_eq!(sprava_z_riadku("CASOVAC 30"), None, "riadok Domova správcovi nie je správa pre Domov");
+        assert_eq!(sprava_z_riadku("OBRAZ zapnuty"), None);
+    }
+
+    #[test]
+    fn c7_termin_prekryvu() {
+        let t0 = Instant::now();
+        let p = Prekryv {
+            druh: DruhPrekryvu::Upozornenie { koniec: t0 + Duration::from_millis(59_300) },
+            r: (0, 0, 0, 0),
+            pod: Vec::new(),
+            prenosov: 0,
+            sekundy: 60,
+        };
+        assert_eq!(p.termin(t0), Some(t0 + Duration::from_millis(300)), "na ďalšiu celú sekundu");
+        assert_eq!(sekundy(t0 + Duration::from_millis(59_300), t0), 60);
+        let p = Prekryv {
+            druh: DruhPrekryvu::Hlasitost { percent: 50, ticho: false, do_: t0 + HLASITOST_NA },
+            ..p
+        };
+        assert_eq!(p.termin(t0), Some(t0 + HLASITOST_NA));
+    }
+}

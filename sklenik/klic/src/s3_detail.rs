@@ -151,6 +151,11 @@ impl PamatSuhrnov {
         self.mapa.get(id)
     }
 
+    /// **H478:** všetky súhrny (predchádzajúci diel seriálu – `s3::predosly_diel`).
+    pub fn vsetky(&self) -> impl Iterator<Item = &SuhrnPolozky> {
+        self.mapa.values()
+    }
+
     /// **H190 D1:** stav Obľúbených titulu `id` potvrdený serverom.
     pub fn nastav_oblubene(&mut self, id: &str, oblubene: bool) {
         if let Some(s) = self.mapa.get_mut(id) {

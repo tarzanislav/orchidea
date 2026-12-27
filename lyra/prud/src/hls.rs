@@ -97,6 +97,12 @@
 //!     (bez adries – [`dovod_bez_adries`]) a prvý dôvod s typom segmentov ide do voľby zvuku
 //!     ([`VolbaZvuku::neotvorene`], [`VolbaZvuku::segmenty`]) pre `FILM_ZVUK … segmenty= chyba=`.
 //!
+//! - **H446, A Fable 206 (X96 25. 12.: `HLS: zvukové vydanie i/4 sa neotvorilo (segmenty fmp4): … server odpovedal
+//!   206`):** server poskytovateľa dáva segmenty zvuku so stavom 206 aj na požiadavku bez `Range` – klient ich číta
+//!   podľa `Content-Range` (celé telo, zvyšok po častiach dočíta; [`crate::http`]). Keď to server pri otváraní robí,
+//!   ide do záznamu riadok `HLS: server odpovedá 206 aj bez Range (…)` a pri zvukovom vydaní
+//!   `HLS: zvukové vydanie i/n – server odpovedá 206 aj bez Range: zvuk …; obraz …×` (len počty – [`riadok_206`]).
+//!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
 //! Hypotézy o S3 (\[H\], overí skúšobné pripojenie vlastníka): či adresy segmentov v zozname nesú podpis
@@ -210,6 +216,9 @@ pub struct VolbyHls {
     /// s ktorou bežné prehrávače hrajú, ho nezhodí. Vždy pri filme bez servera ([`VolbyHls::film`]) a pri zoznamoch
     /// zvukových vydaní; inak (živé stanice, plán S3) prísne ako doteraz.
     pub zhovievavy_rozbor: bool,
+    /// **H450:** titulky z vydaní HLS (`EXT-X-MEDIA:TYPE=SUBTITLES`) – po otvorení dostane vydania vybraného variantu,
+    /// sťahovač a začiatok osi ([`crate::titulky_hls`]); sťahuje až na voľbu prehrávača, vo vlastnom vlákne.
+    pub titulky: Option<Arc<crate::titulky_hls::VolbaTitulkovHls>>,
 }
 
 /// H75: riadok do záznamu prehrávača.
@@ -320,6 +329,7 @@ impl Default for VolbyHls {
             cakanie_na_zvuk: Duration::from_secs(6),
             film: None,
             zhovievavy_rozbor: false,
+            titulky: None,
         }
     }
 }
@@ -455,9 +465,16 @@ fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<H
 /// požiadavkou **dočíta rozpracované telo do pamäte** (najviac [`NAJVIAC_DOCITANIA`]; zvyšok jedného segmentu) –
 /// spojenie sa vráti do bazéna a ďalšia požiadavka ide po ňom. Naraz je teda otvorené najviac jedno telo
 /// a spravidla jedno spojenie TCP. Väčší zvyšok sa nedočíta (ostáva súbežné – ako doteraz).
+///
+/// **H456 (posudok Fable N3):** titulky HLS sťahuje iné vlákno („lyra-tit-hls“) tým istým obalom. Medzi
+/// dočítaním a novou požiadavkou nebol spoločný zámok – požiadavka na titulky a na segment filmu mohli bežať
+/// súčasne (dve spojenia naraz; účet IPTV často dovolí len jedno). Teraz zámok poradia ([`PoJednom::poradie`])
+/// drží dočítanie, požiadavku aj obalenie tela – dve požiadavky HTTP na ten istý zdroj nikdy nebežia naraz.
 struct PoJednom {
     st: Arc<dyn Stahovac>,
     otvorene: std::sync::Mutex<std::sync::Weak<std::sync::Mutex<Rozpracovane>>>,
+    /// H456: zámok poradia – dočítanie + požiadavka + obal jednej požiadavky naraz (aj z viacerých vlákien)
+    poradie: std::sync::Mutex<()>,
 }
 
 /// Najviac bajtov rozpracovaného tela, ktoré [`PoJednom`] dočíta do pamäte (segment 4K ≈ 20–40 MB).
@@ -499,7 +516,12 @@ impl Read for TeloPoJednom {
 
 impl PoJednom {
     fn novy(st: Arc<dyn Stahovac>) -> PoJednom {
-        PoJednom { st, otvorene: std::sync::Mutex::default() }
+        PoJednom { st, otvorene: std::sync::Mutex::default(), poradie: std::sync::Mutex::default() }
+    }
+
+    /// H456: zámok poradia (otrávený zámok nevadí – chráni len poradie).
+    fn v_poradi(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.poradie.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Dočíta rozpracované telo (ak je) do pamäte – jeho spojenie je potom voľné.
@@ -544,11 +566,13 @@ impl PoJednom {
 
 impl Stahovac for PoJednom {
     fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni(adresa, rozsah).map(|t| self.obal(t))
     }
 
     fn stiahni_raz(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_raz(adresa, rozsah).map(|t| self.obal(t))
     }
@@ -559,6 +583,7 @@ impl Stahovac for PoJednom {
         rozsah: Option<(u64, u64)>,
         raz: bool,
     ) -> Vysledok<(Box<dyn Read + Send>, Option<String>)> {
+        let _g = self.v_poradi();
         self.docitaj();
         self.st.stiahni_s_adresou(adresa, rozsah, raz).map(|(t, kde)| (self.obal(t), kde))
     }
@@ -1060,6 +1085,17 @@ struct Podavac {
     /// **H152 (nález H150 D1):** hľadanie kľúča pri posune – segment za týmto číslom sa nezačne sťahovať; koniec
     /// segmentu zistí čítačka (dôjdu jej údaje), nie prvý paket ďalšieho segmentu
     zastav_za: Option<u64>,
+    /// **A Fable 206:** číslo segmentu, ktorého požiadavka zlyhala (telo sa nezačalo čítať; [`Podavac::dalsi`] naň
+    /// stále ukazuje) – obnova zvuku filmu ho vynechá ([`KontajnerHls::obnov_zvuk_filmu`])
+    nestiahnuty: Option<u64>,
+    /// **A Fable 206:** inicializácia (`EXT-X-MAP`) je ISO BMFF (začína boxom) – každý segment potom musí začínať
+    /// boxom ([`zacina_boxom`]); iné telo (stránka chyby so stavom 200) do okna nejde
+    fmp4: bool,
+    /// **H451:** inicializácia vydania stiahnutá vopred ([`ZvukVopred`]) – použije sa namiesto sťahovania
+    init_vopred: Option<(Inicializacia, Vec<u8>)>,
+    /// H451: bajty poslednej inicializácie (len malej – do [`NAJVIAC_INIT_VOPRED`]) – pri prepnutí na iné vydanie
+    /// ostanú v [`KontajnerHls::vopred_zvuku`] na návrat
+    init_bajty: Option<Vec<u8>>,
 }
 
 /// H80: koľko začiatkov segmentov si podávač pamätá.
@@ -1081,6 +1117,10 @@ impl Podavac {
             hlava: None,
             casy_id3: std::collections::VecDeque::new(),
             zastav_za: None,
+            nestiahnuty: None,
+            fmp4: false,
+            init_vopred: None,
+            init_bajty: None,
         }
     }
 
@@ -1134,7 +1174,7 @@ impl Podavac {
             }
             // H122: začiatok segmentu – značka ID3 Packed Audio (čas prvej vzorky) von z toku
             if self.hlava.is_some() {
-                self.hlava_segmentu(n == 0);
+                self.hlava_segmentu(n == 0)?;
             }
             return Ok(Podanie::Pokrok);
         }
@@ -1180,9 +1220,21 @@ impl Podavac {
                 return Ok(Podanie::NovaInicializacia);
             }
             if let Some(i) = &seg.inicializacia {
-                let a = s_otazkou(otazka, &i.adresa);
-                self.kus = stiahni_cele(&**st, &a, i.rozsah, NAJVIAC_INICIALIZACIA, self.op)?;
+                // H451: inicializácia stiahnutá vopred (prepnutie zvuku bez požiadavky navyše)
+                self.kus = match self.init_vopred.take() {
+                    Some((x, b)) if x == *i => b,
+                    _ => stiahni_cele(
+                        &**st,
+                        &s_otazkou(otazka, &i.adresa),
+                        i.rozsah,
+                        NAJVIAC_INICIALIZACIA,
+                        self.op,
+                    )?,
+                };
+                self.init_bajty = (self.kus.len() <= NAJVIAC_INIT_VOPRED).then(|| self.kus.clone());
                 self.kus_od = 0;
+                // A Fable 206: inicializácia fMP4 (nie PAT/PMT MPEG-TS) – segmenty sa kontrolujú na začiatok boxom
+                self.fmp4 = zacina_boxom(&self.kus);
             }
             self.init = seg.inicializacia.clone();
             return Ok(Podanie::Pokrok);
@@ -1191,7 +1243,13 @@ impl Podavac {
             self.zivy.nespojitost();
         }
         let adresa = s_otazkou(otazka, &seg.adresa);
-        let telo = st.stiahni(&adresa, seg.rozsah)?;
+        let telo = match st.stiahni(&adresa, seg.rozsah) {
+            Ok(t) => t,
+            Err(e) => {
+                self.nestiahnuty = Some(seg.cislo);
+                return Err(e);
+            }
+        };
         let telo: Box<dyn Read + Send> = Box::new(TeloSegmentu {
             st: st.clone(),
             adresa,
@@ -1221,13 +1279,23 @@ impl Podavac {
     /// Prvé bajty segmentu sa zbierajú, kým sa nezistí, či značka je a aká je dlhá; čas sa zapamätá pre segment
     /// a **značka nejde do okna** – čítačka ADTS by ju brala ako poškodenie (nespojitosť a reset dekodéra zvuku pri
     /// každom segmente). Bez značky (MPEG-TS, fMP4) idú bajty ďalej bez zmeny.
-    fn hlava_segmentu(&mut self, koniec_segmentu: bool) {
-        let Some((cislo, mut h)) = self.hlava.take() else { return };
+    ///
+    /// **A Fable 206 – segment fMP4, ktorý nezačína boxom, je chyba.** \[F\] Server namiesto segmentu poslal so stavom
+    /// 200 stránku chyby (HTML, JSON, text): čítačka fMP4 prvé 4 bajty vzala ako veľkosť boxu (≈ 1 GB), „preskočila“
+    /// doň všetky ďalšie segmenty a prúd **potichu skončil** – zvuk zmĺkol do konca filmu bez riadka v zázname
+    /// (MPEG-TS a balený zvuk také telo preskočia samy). Po inicializácii ISO BMFF ([`Podavac::fmp4`]) sa preto prvých
+    /// 8 bajtov segmentu overí ([`zacina_boxom`]); iné telo do okna nejde a je chybou s hrubým druhom tela (bez
+    /// adries) – živý prúd pokračuje ďalším segmentom (obnova H75), zvuk filmu tiež
+    /// ([`KontajnerHls::obnov_zvuk_filmu`]), obraz filmu skončí chybou so zrozumiteľným dôvodom.
+    fn hlava_segmentu(&mut self, koniec_segmentu: bool) -> Vysledok<()> {
+        let Some((cislo, mut h)) = self.hlava.take() else { return Ok(()) };
         h.extend_from_slice(&self.kus);
         self.kus.clear();
         let rozhodnute = match dlzka_id3(&h) {
             // ešte nevedno (málo bajtov)
             None if h.len() < 10 && h.starts_with(&b"ID3"[..h.len().min(3)]) && !koniec_segmentu => None,
+            // A Fable 206: na posúdenie prvého boxu fMP4 treba 8 bajtov
+            None if self.fmp4 && h.len() < 8 && !koniec_segmentu => None,
             None => Some(0),
             Some(d) if d > NAJVIAC_ID3 => Some(0),
             Some(d) if h.len() >= d => {
@@ -1242,6 +1310,13 @@ impl Podavac {
             Some(_) if koniec_segmentu => Some(0),
             Some(_) => None,
         };
+        if self.fmp4 && rozhodnute == Some(0) && h.len() >= 8 && !zacina_boxom(&h) {
+            return Err(Chyba::PoskodeneData(format!(
+                "HLS: segment fMP4 nezačína boxom ({} bajtov≥{})",
+                crate::s3::podpis_zaciatku(&h[..h.len().min(64)]),
+                h.len()
+            )));
+        }
         match rozhodnute {
             Some(od) => {
                 self.kus = h.split_off(od.min(h.len()));
@@ -1249,12 +1324,24 @@ impl Podavac {
             }
             None => self.hlava = Some((cislo, h)),
         }
+        Ok(())
     }
 
     /// H122: čas prvej vzorky segmentu `cislo` zo značky ID3 (tiky 90 kHz, 33 bitov).
     fn cas_id3(&self, cislo: u64) -> Option<u64> {
         self.casy_id3.iter().rev().find(|(c, _)| *c == cislo).map(|(_, t)| *t)
     }
+}
+
+/// **A Fable 206:** začína `h` hlavičkou boxu ISO BMFF (ISO/IEC 14496-12 §4.2)? Veľkosť 1 (64-bitová za typom) alebo
+/// 8 B až 512 MiB a typ zo štyroch písmen, číslic alebo medzier ASCII (`styp`, `moof`, `sidx`, `emsg`, `prft`, `ftyp`,
+/// `mdat`, `free`, `uuid` …). Text (stránka chyby, JSON – každý tlačiteľný prvý bajt dáva „veľkosť“ ≥ 512 MiB),
+/// paket MPEG-TS (0x47…) ani nuly ním nie sú. Menej ako 8 bajtov = nie.
+fn zacina_boxom(h: &[u8]) -> bool {
+    let Some(&[a, b, c, d, t0, t1, t2, t3]) = h.first_chunk::<8>() else { return false };
+    let v = u32::from_be_bytes([a, b, c, d]);
+    (v == 1 || (8..512 << 20).contains(&v))
+        && [t0, t1, t2, t3].iter().all(|x| x.is_ascii_alphanumeric() || *x == b' ')
 }
 
 /// H122: najdlhšia značka ID3 na začiatku segmentu, ktorá sa ešte zbiera (dlhšia ide do okna bez zmeny).
@@ -1424,6 +1511,66 @@ pub struct KontajnerHls {
     /// paket obrazu (kľúče sa v prúde nerozoznávajú) – od [`POSUNOV_BEZ_KLUCA`] sa už nehľadá; **H158:** vynuluje
     /// ho aj kľúčový paket obrazu pri prehrávaní ([`Kontajner::dalsi_paket`])
     posunov_bez_kluca: u8,
+    /// **A Fable 206:** koľkokrát zvukové vydanie filmu po chybe segmentu pokračovalo ďalším segmentom
+    /// ([`KontajnerHls::obnov_zvuk_filmu`], najviac [`NAJVIAC_OBNOV_ZVUKU`])
+    obnov_zvuku: u8,
+    /// A Fable 206: prvý paket zvuku po obnove nesie `prerusenie` (dekodér sa vyprázdni – medzi segmentmi je diera)
+    zvuk_po_obnove: bool,
+    /// **H451:** zoznamy a inicializácie zvukových vydaní stiahnuté vopred (index = [`KontajnerHls::vydania_zvuku`])
+    vopred_zvuku: Vec<Option<ZvukVopred>>,
+    /// H451: vydania, ktorých zoznam sa už skúsil stiahnuť vopred (raz za film)
+    vopred_skusene: Vec<bool>,
+    /// A Fable D zvuk: koniec posledného sťahovania vopred (odstup [`VOPRED_ODSTUP`])
+    vopred_naposledy: Option<Instant>,
+    /// H451: nové vydanie s iným kodekom čaká na výmenu dekodéra v prehrávači
+    cakajuci_zvuk: Option<CakajuciZvuk>,
+    /// **H451:** hrajúce vydanie má inú časovú základňu ako stopa z otvorenia (jadro a fronta vlákna rátajú podľa
+    /// nej) – časy jeho paketov sa prepočítajú z tejto (vlastnej) na základňu stopy
+    zvuk_mierka: Option<orchidea_jadro::Zlomok>,
+}
+
+/// **A Fable 206:** koľkokrát za film smie zvukové vydanie po chybe segmentu pokračovať ďalším segmentom – potom
+/// končí ako doteraz (zvuk vo variante alebo len obraz).
+const NAJVIAC_OBNOV_ZVUKU: u8 = 6;
+
+/// **H451 (vlastník 25. 12.: prvé prepnutie jazyka filmu 15–60 s):** zoznam zvukového vydania a jeho inicializácia
+/// stiahnuté vopred – prepnutie jazyka potom stiahne len prvý segment nového zvuku (o dve požiadavky menej).
+#[derive(Clone)]
+struct ZvukVopred {
+    zoznam: MedialnyZoznam,
+    init: Option<(Inicializacia, Vec<u8>)>,
+}
+
+/// H451: zoznamy ostatných zvukových vydaní filmu sa sťahujú (po jednom, raz za film), až keď obraz prečítal toľko
+/// od začiatku (ns) – štart filmu má prednosť. Zoznam a inicializácia sú malé (kB); nič sa nesťahuje trvalo.
+const VOPRED_PO_NS: i64 = 8_000_000_000;
+/// **A Fable D zvuk:** sťahovanie vopred beží vo vlákne, ktoré číta obraz aj zvuk – kým trvá, do fronty nič
+/// nepribúda. Film s 12 vydaniami = 22 požiadaviek za sebou hneď po prvých 8 s obrazu (pri pokračovaní od polohy
+/// hneď po prvom pakete); pomalý server alebo jedno visiace vydanie by zastavili film, ktorý človek ani neprepína.
+/// Preto vopred len so zásobou vo fronte vlákna aspoň toľko (ns pred polohou prehrávania), …
+const VOPRED_ZASOBA_NS: i64 = 30_000_000_000;
+/// … najviac jedno vydanie za toľko, a po prvej chybe alebo pomalom vydaní (nad [`VOPRED_NAJDLHSIE`]) už žiadne
+/// (ostatné sa stiahnu až pri prepnutí, ako pred H451).
+const VOPRED_ODSTUP: Duration = Duration::from_secs(2);
+const VOPRED_NAJDLHSIE: Duration = Duration::from_secs(3);
+/// H451: najväčšia inicializácia, ktorá sa drží v pamäti na prepnutie zvuku a na posun.
+const NAJVIAC_INIT_VOPRED: usize = 64 << 10;
+/// H451: najdlhšie čakanie na výmenu dekodéra prehrávačom – potom hrá doterajší zvuk.
+const CAKANIE_NA_DEKODER: Duration = Duration::from_secs(10);
+/// H451: toľko sa na odpoveď prehrávača čaká hneď pri prepnutí (vo vlákne sťahovania); potom pri každom pakete.
+const CAKANIE_NA_DEKODER_HNED: Duration = Duration::from_millis(750);
+
+/// **H451:** nové vydanie s iným kodekom (AAC → E-AC-3) je otvorené a čaká, kým prehrávač vymení dekodér zvuku
+/// ([`VolbaZvuku::treba_dekoder`]); dovtedy hrá doterajší zvuk.
+struct CakajuciZvuk {
+    i: usize,
+    novy: Box<KontajnerHls>,
+    /// stopa nového zvuku pre jadro (číslo stopy doterajšej, jazyk z vydania)
+    stopa: Stopa,
+    seg: Option<(u64, i64)>,
+    t: Option<i64>,
+    popis: String,
+    od: Instant,
 }
 
 /// H75/H106: samostatné zvukové vydanie.
@@ -1479,8 +1626,12 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     // nikdy dve otvorené telá naraz)
     let st: Arc<dyn Stahovac> = if volby.film.is_some() { Arc::new(PoJednom::novy(st)) } else { st };
     let povodna = adresa.to_string();
+    // A Fable 206: odpovede 206 na požiadavky bez `Range` počas otvárania (počty tohto vlákna)
+    let pocty_pred = crate::http::pocty_206();
     // H75, H408: zvukové vydania hlavného zoznamu pre vybraný variant
     let mut zvuk_zoznamu: Option<ZvukZoznamu> = None;
+    // H450: vydania titulkov vybraného variantu
+    let mut titulky_variantu = Vec::new();
     let pref = volby.volba_zvuku.as_ref().and_then(|v| v.preferovany().map(str::to_string));
     // H83: poradie jazykov z nastavení Domova (bez voľby predvolené)
     let poradie =
@@ -1498,6 +1649,27 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 }
                 None => hls::vyber_variant(&h, &volby.moznosti).ok_or_else(bez_variantu)?,
             };
+            titulky_variantu =
+                crate::titulky_hls::vydania_variantu(&h.vydania, h.varianty[i].titulky.as_deref());
+            if !titulky_variantu.is_empty() {
+                let jazyky: Vec<String> = titulky_variantu
+                    .iter()
+                    .map(|t| {
+                        let j = t.jazyk.as_deref().map(zakladny_jazyk).unwrap_or_default();
+                        let j: String = j.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+                        let j = if j.is_empty() { "-".to_string() } else { j };
+                        if t.vynutene { format!("{j}:vynutene") } else { j }
+                    })
+                    .collect();
+                hlas_text(
+                    &volby,
+                    &format!(
+                        "HLS: titulkových vydaní {} (jazyky {})",
+                        titulky_variantu.len(),
+                        jazyky.join(",")
+                    ),
+                );
+            }
             let skupina_variantu = h.varianty[i].zvuk.as_deref();
             if let Some(g) = skupina_variantu {
                 let z = vyber_zvuk_poradie(&h.vydania, g, pref.as_deref(), &poradie);
@@ -1537,6 +1709,20 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     let mut s = KontajnerHls::novy(st.clone(), adresa, otazka.clone(), zoznam, volby.clone())?;
     s.stopy = s.k.stopy().to_vec();
     s.zaciatok_ns = s.k.zaciatok_ns();
+    // H450: titulky HLS – vydania, sťahovač filmu (po jednom) a začiatok osi; sťahuje sa až na voľbu
+    if let Some(t) = &volby.titulky {
+        t.nastav(titulky_variantu, st.clone(), s.zaciatok_ns.unwrap_or(0), volby.hlasenie.clone());
+        // H456 (Fable N3): titulky idú tým istým spojením ako film – požiadavka len so zásobou fronty filmu (fronta
+        // vlákna z voľby zvuku; bez nej – skúšky, nástroje – ako doteraz)
+        t.nastav_zasobu(volby.volba_zvuku.clone().map(|v| -> crate::titulky_hls::SmieSietovat {
+            Arc::new(move || v.fronta().is_none_or(|f| f.ma_zasobu(crate::titulky_hls::ZASOBA_NS)))
+        }));
+    }
+    // A Fable 206: zoznamy a začiatok obrazu
+    let pocty_obrazu = crate::http::pocty_206().od(&pocty_pred);
+    if let Some(r) = riadok_206(&pocty_obrazu) {
+        hlas_text(&volby, &format!("HLS: server odpovedá 206 aj bez Range ({r})"));
+    }
     let variant_ma_zvuk = s.stopy.iter().any(|t| t.druh == DruhStopy::Zvuk);
     let pokusy = zvuk_zoznamu.as_ref().map(|zz| zz.pokusy(variant_ma_zvuk)).unwrap_or_default();
     if let Some(zz) = zvuk_zoznamu.as_ref().filter(|zz| !zz.z_variantu && !pokusy.is_empty()) {
@@ -1551,6 +1737,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
         if let Some(v) = &volby.volba_zvuku {
             v.nastav_segmenty(None);
         }
+        let pocty_pred = crate::http::pocty_206();
         // živý prúd vo vlastnom vlákne (prvý pokus už beží); vlákno sa nedá spustiť – v tomto vlákne
         let vlakno = match vo_vlakne.take() {
             Some(v) => Some(v),
@@ -1626,6 +1813,19 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 })
             }
         };
+        // A Fable 206: zoznam, inicializácia a prvý segment vydania so stavom 206 bez `Range` – do záznamu (značka
+        // „HLS: zvukové vydanie“ ide aj do čiernej skrinky), či sa vydanie otvorilo alebo nie
+        if let Some(r) = riadok_206(&crate::http::pocty_206().od(&pocty_pred)) {
+            hlas_text(
+                &volby,
+                &format!(
+                    "HLS: zvukové vydanie {}/{} – server odpovedá 206 aj bez Range: zvuk {r}; obraz {}×",
+                    n + 1,
+                    pokusy.len(),
+                    pocty_obrazu.spolu()
+                ),
+            );
+        }
         match r {
             Ok((z, stopy)) => {
                 // H408b: typ segmentov z otvoreného kontajnera, keď ho zoznam nepovedal (prípona, `EXT-X-MAP`)
@@ -1848,11 +2048,30 @@ fn otvor_zvuk_od(
     volby: &VolbyHls,
     od: impl FnOnce(&MedialnyZoznam) -> Option<u64>,
 ) -> Vysledok<KontajnerHls> {
-    // H408b: zoznam zvukového vydania sa rozoberá zhovievavo (odmietnutý zoznam = film či stanica bez zvuku)
+    otvor_zvuk_vopred(st, adresa, otazka, volby, None, od)
+}
+
+/// **H451:** zoznam zvukového vydania (zhovievavo – odmietnutý zoznam = film či stanica bez zvuku).
+fn zoznam_zvuku(st: &dyn Stahovac, adresa: &str, volby: &VolbyHls) -> Vysledok<MedialnyZoznam> {
     let op = Opakovanie { zhovievavo: true, ..Opakovanie::z(volby) };
-    let m = match nacitaj_zoznam(&*st, &adresa, op)? {
-        Hls::Medialny(m) => m,
-        Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
+    match nacitaj_zoznam(st, adresa, op)? {
+        Hls::Medialny(m) => Ok(m),
+        Hls::Hlavny(_) => Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
+    }
+}
+
+/// **H451:** ako [`otvor_zvuk_od`], so zoznamom a inicializáciou stiahnutými vopred (`vopred`; `None` = stiahnuť).
+fn otvor_zvuk_vopred(
+    st: Arc<dyn Stahovac>,
+    adresa: String,
+    otazka: Option<String>,
+    volby: &VolbyHls,
+    vopred: Option<ZvukVopred>,
+    od: impl FnOnce(&MedialnyZoznam) -> Option<u64>,
+) -> Vysledok<KontajnerHls> {
+    let (m, init) = match vopred {
+        Some(v) => (v.zoznam, v.init),
+        None => (zoznam_zvuku(&*st, &adresa, volby)?, None),
     };
     // H408b: typ segmentov vydania pre riadok `FILM_ZVUK` (aj keď sa vydanie potom neotvorí)
     if let Some(v) = &volby.volba_zvuku {
@@ -1875,7 +2094,7 @@ fn otvor_zvuk_od(
     // H108 nález 1: otvorenie (prvý segment, kľúč AES, inicializácia, čakanie na prázdny zoznam) s opakovaním
     // klienta – jedna 503 na prvý segment inak nechala stanicu celú reláciu bez zvuku. H106: živý zvuk sa otvára
     // vo vlastnom vlákne, opakovanie obraz nezastaví.
-    let mut z = KontajnerHls::novy_od(st.clone(), adresa, otazka, m, volby, cislo)?;
+    let mut z = KontajnerHls::novy_od(st.clone(), adresa, otazka, m, volby, cislo, init)?;
     z.stopy = z.k.stopy().to_vec();
     z.zaciatok_ns = z.k.zaciatok_ns();
     // H122: Packed Audio – začiatok na osi zo značky ID3 prvého segmentu (čítačka počíta od nuly)
@@ -1949,6 +2168,36 @@ fn zvukove_vydanie(v: &Vydanie) -> ZvukoveVydanie {
     }
 }
 
+/// **A Fable 206:** počty odpovedí 206 na požiadavky bez `Range` do riadka záznamu – `<n>×: celé <a>, bez
+/// Content-Range <b>, po častiach <c>, od iného bajtu <d>, dočítaní <e>` ([`crate::http::Pocty206`]); `None` = server
+/// to nerobil. H448: na konci `, celé podľa obsahu <f>` a `, ignoruje Range <g>`, len keď nie sú 0.
+pub fn riadok_206(p: &crate::http::Pocty206) -> Option<String> {
+    (p.spolu() > 0 || p.docitani > 0).then(|| {
+        format!(
+            "{}×: celé {}, bez Content-Range {}, po častiach {}, od iného bajtu {}, dočítaní {}",
+            p.spolu(),
+            p.cele,
+            p.bez_pola,
+            p.casti,
+            p.od_ineho,
+            p.docitani
+        ) + &navyse_206(p)
+    })
+}
+
+/// H448: počty prijatia celého tela podľa obsahu a serverov, ktoré `Range` ignorujú (len nenulové – riadok bez nich
+/// ostáva ako pred H448).
+fn navyse_206(p: &crate::http::Pocty206) -> String {
+    let mut r = String::new();
+    if p.obsah > 0 {
+        r += &format!(", celé podľa obsahu {}", p.obsah);
+    }
+    if p.ignoruje > 0 {
+        r += &format!(", ignoruje Range {}", p.ignoruje);
+    }
+    r
+}
+
 fn hlas_text(volby: &VolbyHls, riadok: &str) {
     if let Some(h) = &volby.hlasenie {
         h(riadok);
@@ -1963,10 +2212,11 @@ impl KontajnerHls {
         zoznam: MedialnyZoznam,
         volby: VolbyHls,
     ) -> Vysledok<KontajnerHls> {
-        Self::novy_od(st, adresa, otazka, zoznam, volby, None)
+        Self::novy_od(st, adresa, otazka, zoznam, volby, None, None)
     }
 
-    /// Ako [`KontajnerHls::novy`], od segmentu s číslom `od` (H80 – prepnutie zvuku), ak ho zoznam má.
+    /// Ako [`KontajnerHls::novy`], od segmentu s číslom `od` (H80 – prepnutie zvuku), ak ho zoznam má; H451: `init` =
+    /// inicializácia stiahnutá vopred.
     fn novy_od(
         st: Arc<dyn Stahovac>,
         adresa: String,
@@ -1974,6 +2224,7 @@ impl KontajnerHls {
         zoznam: MedialnyZoznam,
         volby: VolbyHls,
         od: Option<u64>,
+        init: Option<(Inicializacia, Vec<u8>)>,
     ) -> Vysledok<KontajnerHls> {
         let mut zoznam = zoznam;
         // rastúci zoznam ešte bez segmentov: počkať, kým server prvý vygeneruje
@@ -1991,7 +2242,7 @@ impl KontajnerHls {
             .filter(|&c| Podavac::segment(&zoznam, c).is_some())
             .or_else(|| zoznam.segmenty.get(zoznam.prvy_segment()).map(|s| s.cislo))
             .ok_or_else(|| Chyba::Chybajuce("HLS: zoznam nemá segmenty".into()))?;
-        let (p, k) = otvor_od(&st, &zoznam, otazka.as_deref(), &volby, prvy)?;
+        let (p, k) = otvor_od(&st, &zoznam, otazka.as_deref(), &volby, prvy, init)?;
         Ok(KontajnerHls {
             st,
             adresa,
@@ -2034,6 +2285,13 @@ impl KontajnerHls {
             zvuk_pred_obrazom: (0, None, None),
             vratene: std::collections::VecDeque::new(),
             posunov_bez_kluca: 0,
+            obnov_zvuku: 0,
+            zvuk_po_obnove: false,
+            vopred_zvuku: Vec::new(),
+            vopred_skusene: Vec::new(),
+            vopred_naposledy: None,
+            cakajuci_zvuk: None,
+            zvuk_mierka: None,
         })
     }
 
@@ -2118,7 +2376,12 @@ impl KontajnerHls {
         let cislo = self.zoznam.segmenty.get(i).map(|s| s.cislo).ok_or_else(|| {
             Chyba::MimoRozsahu(format!("HLS: segment {i} nie je v zozname ({})", self.zoznam.segmenty.len()))
         })?;
-        let (p, k) = otvor_od(&self.st, &self.zoznam, self.otazka.as_deref(), &self.volby, cislo)?;
+        // H451: inicializácia sa pri posune nesťahuje znova (tá istá `EXT-X-MAP`) – o jednu požiadavku menej za prúd
+        let init = self.p.init.clone().zip(self.p.init_bajty.clone());
+        // H451: rozpracované telo starého segmentu preč ešte pred novou požiadavkou – inak by ho obal po jednom
+        // ([`PoJednom`]) najprv celé dočítal (pri posune zbytočné MB); spojenie sa zavrie a nové sa otvorí
+        self.p.citany = None;
+        let (p, k) = otvor_od(&self.st, &self.zoznam, self.otazka.as_deref(), &self.volby, cislo, init)?;
         self.p = p;
         self.k = k;
         self.caka = false;
@@ -2292,8 +2555,10 @@ fn otvor_od(
     otazka: Option<&str>,
     volby: &VolbyHls,
     cislo: u64,
+    init: Option<(Inicializacia, Vec<u8>)>,
 ) -> Vysledok<(Podavac, Box<dyn Kontajner>)> {
     let mut p = Podavac::novy(volby.okno, cislo, Opakovanie::z(volby));
+    p.init_vopred = init;
     let mut ciel = NA_OTVORENIE.min(volby.okno);
     loop {
         // viac sa podať nedá (okno je plné, zoznam nemá ďalší segment, iná inicializácia)
@@ -2393,6 +2658,18 @@ impl Kontajner for KontajnerHls {
     }
 
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        // **H451 (vlastník 25. 12.: pretáčanie filmu IPTV ide, ale pomaly):** film (VOD) so samostatným zvukom –
+        // zvuk sa posunie **pred** obrazom (na segment s cieľom). Sťahuje sa po jednom ([`PoJednom`]): pri poradí
+        // obraz → zvuk sa pred požiadavkou na zvuk musel dočítať celý segment obrazu (MB) a až potom prišiel prvý
+        // paket zvuku; teraz malý segment zvuku a hneď obraz, ktorého pakety idú, kým sa segment ešte sťahuje.
+        let zvuk_vopred = self.volby.film.is_some()
+            && self.zoznam.koniec
+            && self.zvuk_variantu.is_none()
+            && matches!(&self.zvuk, Some(Zvuk::Priamo(z)) if z.zoznam.koniec);
+        let mut zvuk_vopred_chyba = None;
+        if zvuk_vopred && let Some(Zvuk::Priamo(z)) = self.zvuk.as_mut() {
+            zvuk_vopred_chyba = z.posun(ciel_ns, sposob).err();
+        }
         let t = self.posun_vlastny(ciel_ns, sposob)?;
         self.zvuk_segmenty.clear();
         self.zvuk_prah = None;
@@ -2413,11 +2690,29 @@ impl Kontajner for KontajnerHls {
         {
             v.nepodarilo(p.i, format!("HLS: prepnutie na {} zrušené posunom – hrá doterajší", p.popis));
         }
+        // H451: vydanie s iným kodekom, ktoré čakalo na výmenu dekodéra – tiež
+        if let Some(c) = self.cakajuci_zvuk.take()
+            && let Some(v) = &self.volby.volba_zvuku
+        {
+            v.zrus_dekoder();
+            v.nepodarilo(c.i, format!("HLS: prepnutie na {} zrušené posunom – hrá doterajší", c.popis));
+        }
         let mut neposunute = false;
         match self.zvuk.as_mut().filter(|_| !zvuk_variantu) {
             Some(Zvuk::Priamo(z)) => {
                 // zvuk sa neposunul – obraz ide ďalej sám (alebo so zvukom vo variante)
-                neposunute = z.posun(t, sposob).is_err();
+                let r = match zvuk_vopred {
+                    true => zvuk_vopred_chyba.map_or(Ok(t), Err),
+                    false => z.posun(t, sposob),
+                };
+                if let Err(e) = r {
+                    neposunute = true;
+                    // A Fable 206: prečo – do záznamu (bez adries; značka čiernej skrinky)
+                    hlas_text(
+                        &self.volby,
+                        &format!("HLS: zvukové vydanie sa neposunulo: {}", dovod_bez_adries(&e)),
+                    );
+                }
             }
             Some(Zvuk::Vlakno(v)) => {
                 // H106: nové vlákno zvuku od cieľa (staré sa zastaví – nič nečaká na jeho sieť)
@@ -2595,10 +2890,22 @@ impl KontajnerHls {
                     self.zacni_prepnutie(&v, i)
                 }
                 Ziadost::Prepni(i) => self.prepni_zvuk(&v, i),
-                // H114: späť na hrajúci jazyk počas otvárania iného – otváranie preč (jeho vlákno sa zastaví)
-                Ziadost::Zrus => self.prepinanie = None,
+                // H114: späť na hrajúci jazyk počas otvárania iného – otváranie preč (jeho vlákno sa zastaví);
+                // H451: aj vydanie, ktoré čakalo na výmenu dekodéra
+                Ziadost::Zrus => {
+                    self.prepinanie = None;
+                    self.zrus_cakajuci(&v);
+                }
             }
         }
+        // H451: prehrávač vymenil dekodér (alebo nie) – dokončiť prepnutie na vydanie s iným kodekom
+        if self.cakajuci_zvuk.is_some()
+            && let Some(v) = self.volby.volba_zvuku.clone()
+        {
+            self.dokonci_vymenu(&v);
+        }
+        // H451: zoznamy ostatných vydaní vopred (film, raz, po jednom)
+        self.nacitaj_vopred();
         // H106: nové vydanie sa otvorilo (alebo nie) – dokončiť prepnutie
         if self.prepinanie.is_some()
             && let Some(v) = self.volby.volba_zvuku.clone()
@@ -2675,6 +2982,19 @@ impl KontajnerHls {
                             );
                         }
                         p.stopa += od;
+                        // H451: vydanie s inou časovou základňou – časy na základňu stopy pre jadro
+                        if let (Some(vlastna), Some(ciel)) =
+                            (self.zvuk_mierka, self.stopy.get(p.stopa).map(|s| s.zakladna))
+                        {
+                            let prepocet =
+                                |t: i64| na_ns(t, vlastna).and_then(|n| z_ns(n, ciel)).unwrap_or(t);
+                            p.pts = p.pts.map(prepocet);
+                            p.dts = p.dts.map(prepocet);
+                            p.trvanie = p.trvanie.map(prepocet);
+                        }
+                        if std::mem::take(&mut self.zvuk_po_obnove) {
+                            p.prerusenie = true;
+                        }
                         if let Some((s, presne)) = self.zvuk_zladit_s.take() {
                             self.zlad_novy_zvuk(&p, s, presne);
                         }
@@ -2702,8 +3022,18 @@ impl KontajnerHls {
                         self.spoj_cakajuci[1] = Some(p);
                     }
                     Ok(None) => self.spoj_skonceny[1] = !caka,
-                    Err(_) => {
+                    Err(e) => {
                         // chyba zvuku (VOD, poškodené údaje) obraz nezastaví
+                        // A Fable 206: prečo – do záznamu (bez adries; značka čiernej skrinky). Dovtedy sa dôvod
+                        // zahodil: zvuk uprostred filmu zmĺkol a záznam nepovedal prečo.
+                        hlas_text(
+                            &self.volby,
+                            &format!("HLS: zvukové vydanie – chyba segmentu: {}", dovod_bez_adries(&e)),
+                        );
+                        // A Fable 206: film – chybný segment sa vynechá a zvuk pokračuje ďalším
+                        if self.obnov_zvuk_filmu() {
+                            continue;
+                        }
                         self.spoj_skonceny[1] = true;
                         self.zvuk_variantu_namiesto_vydania("skončilo chybou");
                     }
@@ -2791,6 +3121,55 @@ impl KontajnerHls {
         Ok(None)
     }
 
+    /// **A Fable 206 – film: zvukové vydanie po chybe segmentu pokračuje ďalším segmentom.** \[F\] Jediný segment
+    /// zvuku, ktorý server nedal (404, chyba po opakovaniach klienta) alebo ktorého údaje čítačka odmietla, ukončil
+    /// zvuk do konca filmu – variant filmu IPTV vlastný zvuk nemá (H108 má náhradu len pre zvuk vo variante) a
+    /// pomohol až posun. Pri filme bez servera ([`VolbyHls::film`]) sa teraz otvorí nová čítačka vydania od
+    /// prvého segmentu, ktorý sa ešte nezačal sťahovať (segment, ktorého požiadavka zlyhala, sa vynechá); keď sa
+    /// neotvorí ani ten, skúsi sa ďalší. Najviac [`NAJVIAC_OBNOV_ZVUKU`] obnov za film – potom ako doteraz. Časy
+    /// paketov sú z kontajnera (fMP4 `tfdt`, MPEG-TS) alebo zo značky ID3 baleného zvuku, takže zvuk sedí s obrazom
+    /// aj po diere; balený zvuk bez značky (čítačka počíta od nuly) sa neobnovuje. Prvý paket po obnove nesie
+    /// `prerusenie`. `true` = zvuk pokračuje.
+    fn obnov_zvuk_filmu(&mut self) -> bool {
+        if self.volby.film.is_none() || crate::vlakno::zastavene() {
+            return false;
+        }
+        let Some(Zvuk::Priamo(z)) = self.zvuk.as_mut() else { return false };
+        if !z.zoznam.koniec || (baleny_zvuk(&z.k.format()) && z.id3_posun.is_none()) {
+            return false;
+        }
+        let mut dalsi = z.p.nestiahnuty.take().map_or(z.p.dalsi, |c| c.saturating_add(1));
+        while self.obnov_zvuku < NAJVIAC_OBNOV_ZVUKU {
+            // za posledným segmentom už nie je čím pokračovať
+            let Some(i) = z.zoznam.segmenty.iter().position(|s| s.cislo == dalsi) else { return false };
+            self.obnov_zvuku += 1;
+            match z.prestav(i) {
+                Ok(()) => {
+                    self.zvuk_po_obnove = true;
+                    hlas_text(
+                        &self.volby,
+                        &format!(
+                            "HLS: zvukové vydanie pokračuje od segmentu {} zo {} (obnova {} zo {})",
+                            i + 1,
+                            z.zoznam.segmenty.len(),
+                            self.obnov_zvuku,
+                            NAJVIAC_OBNOV_ZVUKU
+                        ),
+                    );
+                    return true;
+                }
+                Err(e) => {
+                    hlas_text(
+                        &self.volby,
+                        &format!("HLS: zvukové vydanie – chyba segmentu: {}", dovod_bez_adries(&e)),
+                    );
+                    dalsi = dalsi.saturating_add(1);
+                }
+            }
+        }
+        false
+    }
+
     /// **H108 nález 2:** samostatné vydanie skončilo chybou alebo sa neposunulo – zvuk vo variante, ktorý sa pri ňom
     /// vynechal (H104), sa vráti na stopu vydania, ak má rovnaký kodek a parametre (jadro má jeden dekodér); inak len
     /// obraz. Do záznamu riadok `HLS: zvukové vydanie <co> – …`.
@@ -2865,6 +3244,8 @@ impl KontajnerHls {
     /// podľa času, živý s iným číslovaním: rovnaká vzdialenosť od konca zoznamu, inak živý okraj). Nový zvuk s iným kodekom alebo parametrami sa nepoužije (jadro má jeden
     /// dekodér) – prehrávač stanicu otvorí znova ([`VolbaZvuku::znova`]). Chyba otvorenia: hrá doterajší zvuk.
     fn prepni_zvuk(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
+        // H451: iné vydanie, ktoré čakalo na výmenu dekodéra, preč
+        self.zrus_cakajuci(v);
         let popisy = v.vydania();
         let popis = volba_zvuku::popis(&popisy, i);
         // H104: každý neúspech ohlásiť voľbe – prehrávač vráti OSD na skutočný jazyk
@@ -2877,9 +3258,15 @@ impl KontajnerHls {
         let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
         let fronta = v.fronta();
         let t = fronta.as_ref().and_then(|f| f.poloha(&stopy_zvuku)).or(self.spoj_posledny[1]);
-        let seg = t
-            .and_then(|t| self.zvuk_segmenty.iter().rev().find(|(_, z)| *z <= t).copied())
-            .or_else(|| self.zvuk_segmenty.front().copied());
+        // **H451 (vlastník 25. 12.: po prepnutí jazyka ~30 s ticho, potom zvuk už vôbec; 25 % vynechaných snímok):**
+        // segment so začiatkom pred polohou prehrávania – len zo zapamätaných začiatkov ([`NAJVIAC_HRANIC`]). Pri
+        // veľkej fronte (128–256 MiB = minúty filmu dopredu) je poloha pred najstarším zapamätaným začiatkom; predtým
+        // sa vtedy vzal ten najstarší – nový zvuk začal desiatky sekúnd až minúty za polohou (ticho, obraz bez zvuku
+        // vynechával snímky) a každé ďalšie prepnutie ešte ďalej. Teraz nič – film (VOD) nájde segment podľa času.
+        let seg = match t {
+            Some(t) => self.zvuk_segmenty.iter().rev().find(|(_, z)| *z <= t).copied(),
+            None => self.zvuk_segmenty.front().copied(),
+        };
         let zaciatok = self.zaciatok_ns.unwrap_or(0);
         // živý zoznam s iným číslovaním segmentov: rovnaká vzdialenosť od konca zoznamu
         let od_konca = seg.and_then(|(c, _)| {
@@ -2888,13 +3275,34 @@ impl KontajnerHls {
             let i = z.segmenty.iter().position(|s| s.cislo == c)?;
             Some(z.segmenty[i..].iter().map(|s| s.trvanie_ns).sum::<u64>())
         });
-        let novy = otvor_zvuk_od(self.st.clone(), adresa, self.otazka.clone(), &self.volby, |m| {
-            segment_prepnutia(m, seg, t, zaciatok, od_konca)
-        });
+        let od = move |m: &MedialnyZoznam| segment_prepnutia(m, seg, t, zaciatok, od_konca);
+        // H451: zoznam a inicializácia stiahnuté vopred – ak s nimi vydanie nejde (zastaraný podpis), ešte raz načisto
+        let vopred = self.vopred_zvuku.get_mut(i).and_then(Option::take);
+        let s_vopred = vopred.is_some();
+        // H451: odpovede 206 bez Range pri otváraní nového vydania – do záznamu (značka čiernej skrinky)
+        let pocty_pred = crate::http::pocty_206();
+        let mut novy =
+            otvor_zvuk_vopred(self.st.clone(), adresa.clone(), self.otazka.clone(), &self.volby, vopred, od);
+        if s_vopred && novy.is_err() {
+            novy = otvor_zvuk_od(self.st.clone(), adresa, self.otazka.clone(), &self.volby, od);
+        }
+        if let Some(r) = riadok_206(&crate::http::pocty_206().od(&pocty_pred)) {
+            hlas_text(
+                &self.volby,
+                &format!(
+                    "HLS: zvukové vydanie {}/{} (prepnutie) – server odpovedá 206 aj bez Range: {r}",
+                    i + 1,
+                    popisy.len()
+                ),
+            );
+        }
         let novy = match novy {
             Ok(z) => z,
-            Err(_) => {
-                v.nepodarilo(i, format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší"));
+            Err(e) => {
+                v.nepodarilo(
+                    i,
+                    format!("HLS: zvuk {popis} sa neotvoril ({}) – hrá doterajší", dovod_bez_adries(&e)),
+                );
                 return;
             }
         };
@@ -2902,13 +3310,129 @@ impl KontajnerHls {
         if novy.stopy.len() != stare.len()
             || !novy.stopy.iter().zip(stare).all(|(a, b)| volba_zvuku::zhodny_zvuk(a, b))
         {
+            // H451: film – prehrávač vymení dekodér zvuku (AAC → E-AC-3), doterajší zvuk hrá, kým neodpovie
+            if let Some(stopa) = self.stopa_na_vymenu(v, &novy, i) {
+                v.ziadaj_dekoder(
+                    i,
+                    stopa.clone(),
+                    format!(
+                        "HLS: zvuk {popis} má iný kodek ({} → {}) – čaká sa na výmenu dekodéra",
+                        stare.first().map_or_else(|| "?".to_string(), |s| s.kodek.meno()),
+                        stopa.kodek.meno()
+                    ),
+                );
+                self.cakajuci_zvuk =
+                    Some(CakajuciZvuk { i, novy: Box::new(novy), stopa, seg, t, popis, od: Instant::now() });
+                // prehrávač odpovedá v najbližšom kole slučky – chvíľu počkať tu, inak by odpoveď čakala, kým
+                // vlákno dočíta ďalší segment obrazu (fronta má zásobu na desiatky sekúnd)
+                let do_kedy = Instant::now() + CAKANIE_NA_DEKODER_HNED;
+                while self.cakajuci_zvuk.is_some() && Instant::now() < do_kedy {
+                    if !crate::vlakno::spi(Duration::from_millis(5)) {
+                        break;
+                    }
+                    self.dokonci_vymenu(v);
+                }
+                return;
+            }
             v.nejde(i, format!("HLS: zvuk {popis} má iný kodek alebo parametre – stanica sa otvorí znova"));
             return;
         }
+        self.nastav_novy_zvuk(v, i, novy, seg, t, &popis, None);
+    }
+
+    /// **H451:** stopa nového vydania pre výmenu dekodéra v prehrávači – len film bez servera s povolenou výmenou
+    /// ([`VolbaZvuku::vymena_dekodera`]), jedna zvuková stopa, ktorú vlastný dekodér zahrá; číslo stopy ostáva
+    /// doterajšie, jazyk a predvolenosť z vydania. `None` = ako doteraz (`nejde`).
+    fn stopa_na_vymenu(&self, v: &VolbaZvuku, novy: &KontajnerHls, i: usize) -> Option<Stopa> {
+        if self.volby.film.is_none() || !v.vymena_dekodera() {
+            return None;
+        }
+        let ([n], [stara]) = (&novy.stopy[..], &self.stopy[self.zvuk_od..]) else { return None };
+        if !volba_zvuku::hratelny_zvuk(n) {
+            return None;
+        }
+        let mut s = n.clone();
+        s.cislo = stara.cislo;
+        // časy paketov sa prepočítajú na základňu doterajšej stopy ([`KontajnerHls::zvuk_mierka`])
+        s.zakladna = stara.zakladna;
+        let vydanie = self.vydania_zvuku.get(i);
+        if let Some(j) = vydanie.and_then(|x| x.jazyk.as_deref()).map(str::trim).filter(|j| !j.is_empty()) {
+            s.jazyk = Some(j.to_string());
+        }
+        s.predvolena = vydanie.is_some_and(|x| x.predvolene);
+        Some(s)
+    }
+
+    /// **H451:** odpoveď prehrávača na výmenu dekodéra – `Ok` = nové vydanie začne hrať (ako pri rovnakom kodeku),
+    /// `Err` alebo nič do [`CAKANIE_NA_DEKODER`] = nové vydanie preč, hrá doterajšie (`nepodarilo` – OSD to povie).
+    fn dokonci_vymenu(&mut self, v: &Arc<VolbaZvuku>) {
+        let Some(c) = &self.cakajuci_zvuk else { return };
+        let r = match v.odpoved_dekodera() {
+            Some((i, r)) if i == c.i => r,
+            _ if c.od.elapsed() < CAKANIE_NA_DEKODER => {
+                crate::vlakno::budik(c.od + CAKANIE_NA_DEKODER);
+                return;
+            }
+            _ => Err("prehrávač neodpovedal".into()),
+        };
+        let Some(c) = self.cakajuci_zvuk.take() else { return };
+        match r {
+            Ok(()) => self.nastav_novy_zvuk(v, c.i, *c.novy, c.seg, c.t, &c.popis, Some(c.stopa)),
+            Err(e) => {
+                v.zrus_dekoder();
+                v.nepodarilo(c.i, format!("HLS: zvuk {} – dekodér nejde ({e}) – hrá doterajší", c.popis));
+            }
+        }
+    }
+
+    /// H451: vydanie, ktoré čakalo na výmenu dekodéra, sa zahodí (iná žiadosť, návrat na hrajúce).
+    fn zrus_cakajuci(&mut self, v: &VolbaZvuku) {
+        if let Some(c) = self.cakajuci_zvuk.take() {
+            v.zrus_dekoder();
+            hlas_text(&self.volby, &format!("HLS: výmena dekodéra pre zvuk {} zrušená", c.popis));
+        }
+    }
+
+    /// H80: nové vydanie `i` (otvorené od segmentu polohy prehrávania) hrá – starý zvuk z fronty preč, nový od
+    /// polohy prehrávania. **H451:** `stopa` = nová stopa zvuku po výmene dekodéra (iný kodek); zoznam
+    /// a inicializácia doterajšieho vydania ostanú na návrat ([`KontajnerHls::vopred_zvuku`]).
+    #[allow(clippy::too_many_arguments)]
+    fn nastav_novy_zvuk(
+        &mut self,
+        v: &Arc<VolbaZvuku>,
+        i: usize,
+        novy: KontajnerHls,
+        seg: Option<(u64, i64)>,
+        t: Option<i64>,
+        popis: &str,
+        stopa: Option<Stopa>,
+    ) {
+        if let (Some(a), Some(Zvuk::Priamo(z))) = (self.zvuk_index, &self.zvuk)
+            && a != i
+            && a < self.vydania_zvuku.len()
+        {
+            self.vopred_zvuku.resize(self.vydania_zvuku.len(), None);
+            if self.vopred_zvuku[a].is_none() {
+                let init = z.p.init.clone().zip(z.p.init_bajty.clone());
+                self.vopred_zvuku[a] = Some(ZvukVopred { zoznam: z.zoznam.clone(), init });
+            }
+        }
         // až teraz: starý zvuk z fronty preč (poloha sa medzitým mohla posunúť – berie sa nová)
-        let t = fronta.as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(t);
+        let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
+        let t = v.fronta().as_ref().and_then(|f| f.vymen_stopy(&stopy_zvuku)).or(t);
         let cislo = novy.p.prvy;
         let zladit = seg.filter(|(c, _)| *c == cislo).map(|(_, z)| (z, true)).or(t.map(|t| (t, false)));
+        let kodek = stopa.as_ref().map(|s| format!(", kodek {}", s.kodek.meno())).unwrap_or_default();
+        // H451: vlastná časová základňa nového vydania, ak je iná ako základňa stopy pre jadro
+        let vlastna = novy.stopy.first().map(|s| s.zakladna);
+        let ciel =
+            stopa.as_ref().map(|s| s.zakladna).or_else(|| self.stopy.get(self.zvuk_od).map(|s| s.zakladna));
+        self.zvuk_mierka = vlastna.filter(|v| Some(*v) != ciel);
+        if let Some(s) = stopa
+            && let Some(x) = self.stopy.get_mut(self.zvuk_od)
+        {
+            *x = s;
+        }
         self.zvuk = Some(Zvuk::Priamo(Box::new(novy)));
         self.bez_zvuku_variantu();
         self.zvuk_index = Some(i);
@@ -2918,13 +3442,96 @@ impl KontajnerHls {
         self.zvuk_prah = t;
         self.zvuk_zladit_s = zladit;
         self.zvuk_segmenty.clear();
+        let zaciatok = self.zaciatok_ns.unwrap_or(0);
         v.hotovo(
             i,
             format!(
-                "HLS: zvuk prepnutý na {popis}, segment {cislo}, od {} ms",
+                "HLS: zvuk prepnutý na {popis}, segment {cislo}, od {} ms{kodek}",
                 t.map_or(-1, |t| t.saturating_sub(zaciatok) / 1_000_000)
             ),
         );
+    }
+
+    /// **H451:** film so samostatnými zvukovými vydaniami – zoznam a inicializáciu jedného ďalšieho vydania stiahnuť
+    /// vopred (raz za film, po jednom na volanie, až po [`VOPRED_PO_NS`] obrazu; počas prepínania nie). Sťahuje sa
+    /// tým istým obalom po jednom ([`PoJednom`]) – žiadne spojenie navyše; chyba = vydanie sa pri prepnutí stiahne
+    /// ako doteraz.
+    fn nacitaj_vopred(&mut self) {
+        let n = self.vydania_zvuku.len();
+        if self.volby.film.is_none()
+            || n < 2
+            || self.cakajuci_zvuk.is_some()
+            || !matches!(self.zvuk, Some(Zvuk::Priamo(_)))
+            || self.vopred_skusene.len() == n && self.vopred_skusene.iter().all(|&x| x)
+        {
+            return;
+        }
+        let zaciatok = self.zaciatok_ns.unwrap_or(0);
+        if self.spoj_posledny[0].is_none_or(|t| t.saturating_sub(zaciatok) < VOPRED_PO_NS) {
+            return;
+        }
+        // A Fable D zvuk: len so zásobou pred polohou prehrávania a s odstupom (fronta vlákna „lyra-prud“; bez nej –
+        // kontajner bez vlákna v skúškach a nástrojoch – ako doteraz)
+        let fronta = self.volby.volba_zvuku.as_ref().and_then(|v| v.fronta());
+        if let Some(f) = &fronta {
+            if self.vopred_naposledy.is_some_and(|t| t.elapsed() < VOPRED_ODSTUP) {
+                return;
+            }
+            let vsetky: Vec<usize> = (0..self.stopy.len()).collect();
+            let zasoba = f.poloha(&vsetky).zip(self.spoj_posledny[0]).map(|(p, t)| t.saturating_sub(p));
+            if zasoba.is_none_or(|z| z < VOPRED_ZASOBA_NS) {
+                return;
+            }
+        }
+        self.vopred_skusene.resize(n, false);
+        self.vopred_zvuku.resize(n, None);
+        let Some(j) = (0..n).find(|&j| !self.vopred_skusene[j] && Some(j) != self.zvuk_index) else {
+            self.vopred_skusene.iter_mut().for_each(|x| *x = true);
+            return;
+        };
+        self.vopred_skusene[j] = true;
+        if self.vopred_zvuku[j].is_some() {
+            return;
+        }
+        let Some(a) = self.vydania_zvuku[j].adresa.as_deref().map(|a| s_otazkou(self.otazka.as_deref(), a))
+        else {
+            return;
+        };
+        let op = Opakovanie::z(&self.volby);
+        let od = Instant::now();
+        let r = zoznam_zvuku(&*self.st, &a, &self.volby).map(|zoznam| {
+            let init = zoznam.segmenty.first().and_then(|s| s.inicializacia.clone()).and_then(|i| {
+                let b = stiahni_cele(
+                    &*self.st,
+                    &s_otazkou(self.otazka.as_deref(), &i.adresa),
+                    i.rozsah,
+                    NAJVIAC_INIT_VOPRED,
+                    op,
+                );
+                b.ok().map(|b| (i, b))
+            });
+            ZvukVopred { zoznam, init }
+        });
+        let riadok = match &r {
+            Ok(x) => format!(
+                "HLS: vopred zvuk {}/{n}: zoznam {} segmentov, inicializácia {} B",
+                j + 1,
+                x.zoznam.segmenty.len(),
+                x.init.as_ref().map_or(0, |i| i.1.len())
+            ),
+            Err(e) => format!("HLS: vopred zvuk {}/{n} nejde: {}", j + 1, dovod_bez_adries(e)),
+        };
+        hlas_text(&self.volby, &riadok);
+        // A Fable D zvuk: chyba alebo pomalé vydanie – ďalšie vopred už nie (film má prednosť)
+        if fronta.is_some() && (r.is_err() || od.elapsed() > VOPRED_NAJDLHSIE) {
+            self.vopred_skusene.iter_mut().for_each(|x| *x = true);
+            hlas_text(
+                &self.volby,
+                "HLS: vopred zvuk – ďalšie vydania až pri prepnutí (chyba alebo pomalý server)",
+            );
+        }
+        self.vopred_naposledy = Some(Instant::now());
+        self.vopred_zvuku[j] = r.ok();
     }
 
     /// **H106:** zmena jazyka živého zvuku z vlákna – nové vydanie `i` sa začne otvárať vo vlastnom vlákne od
@@ -3250,6 +3857,39 @@ mod skusky {
         );
         assert!(Podavac::segment(&z, 6).is_none());
         assert!(Podavac::segment(&z, 10).is_none());
+    }
+
+    /// A Fable 206: hlavička boxu ISO BMFF na začiatku segmentu fMP4 – skutočné boxy áno; stránka chyby, JSON, text,
+    /// paket MPEG-TS, nuly a krátky začiatok nie.
+    #[test]
+    fn fable_zacina_boxom() {
+        for (h, je) in [
+            (&b"\0\0\0\x18stypmsdh"[..], true),
+            (b"\0\0\x02\x9cmoof\0\0\0\x10", true),
+            (b"\0\0\0\x1cftypiso6", true),
+            (b"\0\0\0\x2csidx\0\0\0\0", true),
+            // 64-bitová veľkosť (1) a box `free`, `uuid`, `emsg`, `prft`
+            (b"\0\0\0\x01mdat\0\0\0\0", true),
+            (b"\0\0\0\x08free", true),
+            (b"\0\0\0\x30uuid\xa5\xd4", true),
+            (b"\0\0\0\x58emsg\x01", true),
+            (b"\0\0\0\x20prft\x01", true),
+            (b"<html><body>", false),
+            (b"<!DOCTYPE html>", false),
+            (b"{\"error\":\"x\"}", false),
+            (b"404 Not Found", false),
+            (b"Max connections reached", false),
+            (b"#EXTM3U\n#EXT-X", false),
+            (b"\x47\x40\x11\x10\0\x42\xf0\x25", false),
+            (b"ID3\x04\0\0\0\0\0\x3f", false),
+            (b"\xff\xf1\x4c\x80\x19\x1f\xfc\x21", false),
+            (&[0u8; 16], false),
+            (b"\0\0\0\x07styp", false),
+            (b"\0\0\0\x18sty", false),
+            (b"", false),
+        ] {
+            assert_eq!(zacina_boxom(h), je, "{h:02x?}");
+        }
     }
 
     #[test]
@@ -3610,7 +4250,7 @@ mod skusky_h129 {
             p.kus_od = 0;
             i += n;
             if p.hlava.is_some() {
-                p.hlava_segmentu(n == 0);
+                p.hlava_segmentu(n == 0).unwrap();
             }
             von.extend_from_slice(&p.kus[p.kus_od..]);
             p.kus.clear();

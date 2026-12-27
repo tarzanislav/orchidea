@@ -20,5 +20,10 @@ orchidea-siet.workspace = true
 orchidea-kryptografia.workspace = true
 lyra-s3.workspace = true
 
+[dev-dependencies]
+# len skúšobný tok HE-AAC (jadro + SBR/PS) pre skúšku zvukového vydania fMP4 (tests/h408b_vydania.rs) – knižnica
+# od balíka priamo nezávisí
+orchidea-aac-dekoder.workspace = true
+
 [lints]
 workspace = true

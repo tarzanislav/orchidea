@@ -1,0 +1,15 @@
+{
+  "popis": "Rozloženie TV programu z vlastníkovho projektu Večernica (03-data/zobrazenie/rozlozenie.json) – úloha H473, 27. 12. 2026. Len dáta (namerané miery šiestich zobrazení a troch okien pri 1280 × 720 a 1920 × 1080, stavy prvkov), žiadny kód; súbor je nezmenený originál (overí nastroje/kontrola_zdrojov.py podľa SHA-256). Farby z tokeny.json toho istého balíka sú prepísané do tabuľky tv/src/tvprogram/tokeny.rs (len hodnoty).",
+  "repozitar": "https://github.com/tarzanislav/vecernica",
+  "verzia": "pracovná verzia balíka podkladov z 27. 12. 2026 (ešte nie na GitHube)",
+  "priecinok": "03-data/zobrazenie",
+  "licencia": "Apache-2.0",
+  "autorske_pravo": "projekt Večernica (vlastník projektu ORCHIDEA), Apache License 2.0 – text v súbore LICENSE v koreni repozitára ORCHIDEA",
+  "zmeny": "žiadne – súbor je prevzatý bajt po bajte",
+  "skusky": {
+    "tv/tests/tvprogram_h473.rs": "polohy prvých prvkov zobrazení Teraz, Prehľad, Stĺpce, Témy, Zoznam a okien pri 1280 × 720 a 1920 × 1080 (× 1,5)"
+  },
+  "subory_sha256": {
+    "rozlozenie.json": "17e6b910ad264e593413b637b7063b0023c898207e989516046c5b7c516cc7af"
+  }
+}

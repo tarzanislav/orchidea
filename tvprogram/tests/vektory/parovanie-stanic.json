@@ -1,0 +1,651 @@
+{
+ "poznamka": "Vymyslený katalóg a vymyslení dodávatelia, pravidlá sú v 03-data/STANICE.md. id je trvalé označenie, null = neznáma alebo nejasná stanica. Číslo je iba dočasný odkaz dodávateľa a do porovnania nevstupuje.",
+ "katalog": [
+  {
+   "id": "sk.javor",
+   "nazov": "Javor",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "aliasy": [
+    "JVR 1",
+    "Javor Jeden"
+   ],
+   "dvb": [
+    "8442.12.501"
+   ]
+  },
+  {
+   "id": "sk.javorplus",
+   "nazov": "Javor Plus",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "sk.javorsport",
+   "nazov": "Javor Šport",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "aliasyDoma": [
+    "Šport"
+   ]
+  },
+  {
+   "id": "cz.lipka1",
+   "nazov": "Lipka1",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ],
+   "dvb": [
+    "8395.2.701"
+   ]
+  },
+  {
+   "id": "cz.lipka2",
+   "nazov": "Lipka2",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ]
+  },
+  {
+   "id": "cz.lipka24",
+   "nazov": "Lipka24",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ],
+   "aliasy": [
+    "LPK 24"
+   ]
+  },
+  {
+   "id": "cz.lipka1sever",
+   "nazov": "Lipka1 Sever",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ]
+  },
+  {
+   "id": "cz.lipkadeti",
+   "nazov": "Lipka :D",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ],
+   "aliasy": [
+    "Lipka Deti",
+    "Lipka :D / Lipka Umenie"
+   ]
+  },
+  {
+   "id": "sk.breza",
+   "nazov": "Breza SK",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cz.breza",
+   "nazov": "Breza",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ]
+  },
+  {
+   "id": "cz.brezavir",
+   "nazov": "Breza VIR",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ",
+    "SK"
+   ],
+   "aliasyDoma": [
+    "Vir"
+   ]
+  },
+  {
+   "id": "hu.vir",
+   "nazov": "Vir",
+   "krajina": "HU",
+   "poradie": 2,
+   "plati": [
+    "HU",
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cs.orol",
+   "nazov": "Orol",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cs.orolgeografia",
+   "nazov": "Orol Geografia",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cs.orolgeografiadivocina",
+   "nazov": "Orol Geografia Divočina",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cs.orolkinematografia",
+   "nazov": "Orol Kinematografia",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "cs.sovaplus",
+   "nazov": "Sova+",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "tvgId": [
+    "owl-one"
+   ]
+  },
+  {
+   "id": "at.kamzik2",
+   "nazov": "Kamzík 2",
+   "krajina": "AT",
+   "poradie": 3,
+   "plati": [
+    "AT",
+    "SK",
+    "CZ"
+   ]
+  },
+  {
+   "id": "sk.lesna",
+   "nazov": "Lesná",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK"
+   ],
+   "dvb": [
+    "8442.12.502"
+   ]
+  },
+  {
+   "id": "cz.lesna",
+   "nazov": "Lesná",
+   "krajina": "CZ",
+   "poradie": 1,
+   "plati": [
+    "CZ"
+   ],
+   "dvb": [
+    "8395.2.702"
+   ]
+  },
+  {
+   "id": "sk.horska",
+   "nazov": "Horská",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "zaniknuta": true
+  },
+  {
+   "id": "sk.horskanova",
+   "nazov": "Horská",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "aliasy": [
+    "Horská TV"
+   ]
+  },
+  {
+   "id": "sk.jazerna",
+   "nazov": "Jazerná",
+   "krajina": "SK",
+   "poradie": 1,
+   "plati": [
+    "SK",
+    "CZ"
+   ],
+   "zaniknuta": true
+  }
+ ],
+ "zoznamy": [
+  {
+   "dodavatel": "A",
+   "popis": "názvy s kvalitou a krajinou, tvg-id v tvare názov.krajina",
+   "stanice": [
+    {
+     "cislo": "101",
+     "nazov": "SK: Javor HD",
+     "tvgId": "Javor.sk",
+     "id": "sk.javor",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "102",
+     "nazov": "SK: Javor SD",
+     "tvgId": "Javor.sk",
+     "id": "sk.javor",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "103",
+     "nazov": "SK| Javor FHD",
+     "tvgId": "JAVOR.sk",
+     "id": "sk.javor",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "104",
+     "nazov": "SK| Javor +1",
+     "tvgId": "Javor.sk",
+     "id": "sk.javor.plus1",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "105",
+     "nazov": "CZ: Lipka24 HD",
+     "tvgId": "Lipka24.cz",
+     "id": "cz.lipka24",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "106",
+     "nazov": "CZ: Breza 4K",
+     "tvgId": "Breza.cz",
+     "id": "cz.breza",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "107",
+     "nazov": "PL: Orol HD",
+     "tvgId": "Orol.pl",
+     "id": null
+    },
+    {
+     "cislo": "108",
+     "nazov": "[SK] Breza (SK) UHD",
+     "tvgId": "Breza.sk",
+     "id": "sk.breza",
+     "podla": "tvgId"
+    }
+   ]
+  },
+  {
+   "dodavatel": "A",
+   "popis": "ten istý dodávateľ po zmene: iné čísla, premenovaná, pridaná a odobratá stanica",
+   "stanice": [
+    {
+     "cislo": "7",
+     "nazov": "JVR 1 HD",
+     "tvgId": "Javor.sk",
+     "id": "sk.javor",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "8",
+     "nazov": "Lipka 24",
+     "tvgId": "Lipka24.cz",
+     "id": "cz.lipka24",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "9",
+     "nazov": "Breza",
+     "tvgId": "Breza.cz",
+     "id": "cz.breza",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "10",
+     "nazov": "Breza VIR HD",
+     "tvgId": "BrezaVir.cz",
+     "id": "cz.brezavir",
+     "podla": "tvgId"
+    }
+   ]
+  },
+  {
+   "dodavatel": "B",
+   "popis": "tvg-id sú iba čísla, rozhoduje názov; bez krajiny nejasný názov označenie nedostane",
+   "stanice": [
+    {
+     "cislo": "1",
+     "nazov": "Javor Jeden",
+     "tvgId": "4411",
+     "id": "sk.javor",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "2",
+     "nazov": "lipka1 hd",
+     "tvgId": "4412",
+     "id": "cz.lipka1",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "3",
+     "nazov": "Lipka Deti",
+     "tvgId": "4413",
+     "id": "cz.lipkadeti",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "4",
+     "nazov": "Šport",
+     "tvgId": "4414",
+     "id": null
+    },
+    {
+     "cislo": "5",
+     "nazov": "SK Šport",
+     "tvgId": "4415",
+     "id": "sk.javorsport",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "6",
+     "nazov": "Vir",
+     "tvgId": "4416",
+     "id": null
+    },
+    {
+     "cislo": "7",
+     "nazov": "CZ | Vir",
+     "tvgId": "4417",
+     "id": "cz.brezavir",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "8",
+     "nazov": "Morská",
+     "tvgId": "4418",
+     "id": null
+    },
+    {
+     "cislo": "9",
+     "nazov": "",
+     "tvgId": "4419",
+     "id": null
+    },
+    {
+     "cislo": "10",
+     "nazov": "Lesná",
+     "tvgId": "4420",
+     "id": null
+    },
+    {
+     "cislo": "11",
+     "nazov": "TV Javor",
+     "tvgId": "4421",
+     "id": "sk.javor",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "12",
+     "nazov": "Lipka :D / Lipka Umenie HD",
+     "tvgId": "4422",
+     "id": "cz.lipkadeti",
+     "podla": "nazov"
+    }
+   ]
+  },
+  {
+   "dodavatel": "B",
+   "popis": "krajinu uvádza celý zoznam",
+   "krajina": "CZ",
+   "stanice": [
+    {
+     "cislo": "1",
+     "nazov": "Vir",
+     "tvgId": "5501",
+     "id": "cz.brezavir",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "2",
+     "nazov": "Breza",
+     "tvgId": "5502",
+     "id": "cz.breza",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "3",
+     "nazov": "Šport",
+     "tvgId": "5503",
+     "id": null
+    },
+    {
+     "cislo": "4",
+     "nazov": "Lesná",
+     "tvgId": "5504",
+     "id": "cz.lesna",
+     "podla": "nazov"
+    }
+   ]
+  },
+  {
+   "dodavatel": "C",
+   "popis": "tvg-id je pri niektorých staniciach nesprávne, pri iných je názov neznámy",
+   "stanice": [
+    {
+     "cislo": "1",
+     "nazov": "Javor Plus",
+     "tvgId": "Javor.sk",
+     "id": "sk.javorplus",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "2",
+     "nazov": "Program 3",
+     "tvgId": "Lipka2.cz",
+     "id": "cz.lipka2",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "3",
+     "nazov": "Breza",
+     "tvgId": "Breza.bg",
+     "id": null
+    },
+    {
+     "cislo": "4",
+     "nazov": "Breza",
+     "id": "cz.breza",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "5",
+     "nazov": "Breza",
+     "tvgId": "Breza.sk",
+     "id": "sk.breza",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "6",
+     "nazov": "Javor+1 HD",
+     "id": "sk.javor.plus1",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "7",
+     "nazov": "Kamzík 2 +2h",
+     "tvgId": "Kamzik2.at",
+     "id": "at.kamzik2.plus2",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "8",
+     "nazov": "Sova+",
+     "id": "cs.sovaplus",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "9",
+     "nazov": "SOVA+ HD",
+     "id": "cs.sovaplus",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "10",
+     "nazov": "Program 5",
+     "tvgId": "OWL-ONE",
+     "id": "cs.sovaplus",
+     "podla": "tvgId"
+    },
+    {
+     "cislo": "11",
+     "nazov": "Orol Kinematogr HD",
+     "id": "cs.orolkinematografia",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "12",
+     "nazov": "Orol Geogra",
+     "id": null
+    },
+    {
+     "cislo": "13",
+     "nazov": "Orol Kin",
+     "id": null
+    },
+    {
+     "cislo": "14",
+     "nazov": "Lipka1 Sever HD",
+     "tvgId": "Lipka1.cz",
+     "id": "cz.lipka1sever",
+     "podla": "nazov"
+    }
+   ]
+  },
+  {
+   "dodavatel": "C",
+   "popis": "anténa a zaniknuté stanice",
+   "stanice": [
+    {
+     "cislo": "1",
+     "nazov": "Program 1",
+     "dvb": "8442.12.501",
+     "id": "sk.javor",
+     "podla": "dvb"
+    },
+    {
+     "cislo": "2",
+     "nazov": "Program 2",
+     "dvb": "1.1.1",
+     "id": null
+    },
+    {
+     "cislo": "3",
+     "nazov": "Lesná",
+     "dvb": "8395.2.702",
+     "id": "cz.lesna",
+     "podla": "dvb"
+    },
+    {
+     "cislo": "4",
+     "nazov": "Lesná",
+     "dvb": "8442.12.502",
+     "id": "sk.lesna",
+     "podla": "dvb"
+    },
+    {
+     "cislo": "5",
+     "nazov": "CZ: Lesná HD",
+     "dvb": "8442.12.502",
+     "id": "cz.lesna",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "6",
+     "nazov": "Horská",
+     "tvgId": "owl-one",
+     "dvb": "8442.12.501",
+     "id": "sk.horskanova",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "7",
+     "nazov": "Horská HD",
+     "id": "sk.horskanova",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "8",
+     "nazov": "Horská TV +1",
+     "id": "sk.horskanova.plus1",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "9",
+     "nazov": "Jazerná",
+     "id": "sk.jazerna",
+     "podla": "nazov"
+    },
+    {
+     "cislo": "10",
+     "nazov": "Program 4",
+     "tvgId": "owl-one",
+     "dvb": "8442.12.501",
+     "id": "cs.sovaplus",
+     "podla": "tvgId"
+    }
+   ]
+  }
+ ]
+}

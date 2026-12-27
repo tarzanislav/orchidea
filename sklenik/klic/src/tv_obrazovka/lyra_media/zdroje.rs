@@ -608,6 +608,7 @@ impl Index {
                     velkost: None,
                     datum: None,
                     priebeh: None,
+                    popis: None,
                 }
             })
             .collect();
@@ -621,6 +622,7 @@ impl Index {
                 velkost: Some(s.velkost),
                 datum: datum(s.zmeneny),
                 priebeh: if s.druh == Druh::Video { priebeh(s) } else { None },
+                popis: None,
             }
         }));
         v

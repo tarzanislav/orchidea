@@ -1,0 +1,154 @@
+//! **Nastavenia** – `nastavenia.txt` v priečinku aplikácie, riadky `kľúč=hodnota`:
+//! `priecinok=` (kam sa sťahuje), `predstih_min=`, `presah_min=` (archív: o koľko skôr začať a dlhšie nahrávať –
+//! program EPG nie je presný), `jazyky=` (preferované jazyky zvuku, napr. `slk,ces,eng`) a pre pokročilých
+//! `posun_servera_min=` (ručný posun času servera, keď ho služba neuvádza). H469: `sluzba_sledovania=` (adresa služby
+//! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). H473: `kapitoly=` (1/0 –
+//! automatické kapitoly) a `kapitoly_min=` (kapitola každých N minút). H476: `subezne_stahovania=` (strop súbežných
+//! sťahovaní pri viacerých účtoch na sťahovanie, 1 – 5, predvolene 2); H476b: `na_stiahnutie=` (priečinok výberov
+//! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). Neznáme riadky sa ignorujú.
+
+use crate::system::predvoleny_priecinok_stahovania;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Meno súboru nastavení.
+pub const SUBOR: &str = "nastavenia.txt";
+
+/// Nastavenia aplikácie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nastavenia {
+    pub priecinok: PathBuf,
+    pub predstih_min: u32,
+    pub presah_min: u32,
+    /// kódy ISO 639 v poradí
+    pub jazyky: Vec<String>,
+    pub posun_servera_min: Option<i32>,
+    /// H469: adresa služby sledovania pozretého (`https://…`)
+    pub sluzba_sledovania: Option<String>,
+    /// H473: automatické kapitoly v stiahnutom súbore (pravidlo Universum; diely seriálov nikdy)
+    pub kapitoly: bool,
+    /// H473: kapitola každých N minút (1 – 240, predvolene 5)
+    pub kapitoly_min: u32,
+    /// H476: najviac súbežných sťahovaní (každé iným účtom na sťahovanie)
+    pub subezne: u32,
+    /// H476b: priečinok výberov z Večernice
+    pub na_stiahnutie: PathBuf,
+}
+
+impl Default for Nastavenia {
+    fn default() -> Self {
+        Nastavenia {
+            priecinok: predvoleny_priecinok_stahovania(),
+            predstih_min: 5,
+            presah_min: 10,
+            jazyky: vec!["slk".into(), "ces".into()],
+            posun_servera_min: None,
+            sluzba_sledovania: None,
+            kapitoly: true,
+            kapitoly_min: 5,
+            subezne: 2,
+            na_stiahnutie: crate::na_stiahnutie::predvoleny_priecinok(),
+        }
+    }
+}
+
+/// Jazyky z textu `slk, ces eng` → `["slk", "ces", "eng"]` (len písmená, najviac 8).
+pub fn jazyky_z_textu(t: &str) -> Vec<String> {
+    t.split([',', ' ', ';'])
+        .map(|j| j.trim().to_ascii_lowercase())
+        .filter(|j| (2..=3).contains(&j.len()) && j.bytes().all(|b| b.is_ascii_alphabetic()))
+        .take(8)
+        .collect()
+}
+
+impl Nastavenia {
+    /// Text súboru.
+    pub fn text(&self) -> String {
+        let mut t = format!(
+            "# ORCHIDEA – sťahovač IPTV: nastavenia\npriecinok={}\npredstih_min={}\npresah_min={}\njazyky={}\n",
+            self.priecinok.display(),
+            self.predstih_min,
+            self.presah_min,
+            self.jazyky.join(",")
+        );
+        if let Some(p) = self.posun_servera_min {
+            t.push_str(&format!("posun_servera_min={p}\n"));
+        }
+        if let Some(a) = &self.sluzba_sledovania {
+            t.push_str(&format!("sluzba_sledovania={a}\n"));
+        }
+        t.push_str(&format!("kapitoly={}\nkapitoly_min={}\n", u8::from(self.kapitoly), self.kapitoly_min));
+        t.push_str(&format!(
+            "subezne_stahovania={}\nna_stiahnutie={}\n",
+            self.subezne,
+            self.na_stiahnutie.display()
+        ));
+        t
+    }
+
+    /// Nastavenia z textu (chýbajúce kľúče predvolené).
+    pub fn z_textu(t: &str) -> Nastavenia {
+        let mut n = Nastavenia::default();
+        for r in t.lines() {
+            let Some((k, v)) = r.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim() {
+                "priecinok" if !v.is_empty() => n.priecinok = PathBuf::from(v),
+                "predstih_min" => n.predstih_min = v.parse().unwrap_or(n.predstih_min).min(120),
+                "presah_min" => n.presah_min = v.parse().unwrap_or(n.presah_min).min(240),
+                "jazyky" => n.jazyky = jazyky_z_textu(v),
+                "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
+                "kapitoly" => n.kapitoly = v != "0",
+                "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
+                "subezne_stahovania" => {
+                    n.subezne =
+                        v.parse().unwrap_or(n.subezne).clamp(1, crate::ucty_stahovania::NAJVIAC_SUBEZNE)
+                }
+                "na_stiahnutie" if !v.is_empty() => n.na_stiahnutie = PathBuf::from(v),
+                "posun_servera_min" => {
+                    n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
+                }
+                _ => {}
+            }
+        }
+        n
+    }
+
+    pub fn nacitaj(priecinok_aplikacie: &Path) -> Nastavenia {
+        fs::read_to_string(priecinok_aplikacie.join(SUBOR))
+            .map(|t| Nastavenia::z_textu(&t))
+            .unwrap_or_default()
+    }
+
+    pub fn uloz(&self, priecinok_aplikacie: &Path) -> io::Result<()> {
+        fs::create_dir_all(priecinok_aplikacie)?;
+        fs::write(priecinok_aplikacie.join(SUBOR), self.text())
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn tam_a_spat() {
+        let n = Nastavenia {
+            priecinok: PathBuf::from("D:\\Filmy"),
+            predstih_min: 3,
+            presah_min: 20,
+            jazyky: vec!["slk".into(), "eng".into()],
+            posun_servera_min: Some(60),
+            sluzba_sledovania: Some("https://sledovanie.example".into()),
+            kapitoly: false,
+            kapitoly_min: 12,
+            subezne: 3,
+            na_stiahnutie: PathBuf::from("D:\\Na stiahnutie"),
+        };
+        assert_eq!(Nastavenia::z_textu(&n.text()), n);
+        assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);
+        let z = Nastavenia::z_textu("predstih_min=9999\nnezname=1\n");
+        assert_eq!(z.predstih_min, 120);
+        assert_eq!(z.presah_min, 10);
+    }
+}

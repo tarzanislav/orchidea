@@ -213,6 +213,18 @@ fn prepnutie_vo_vlakne_zahodi_stary_zvuk_z_fronty() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(volba.prepni(0), "angličtina");
+    // H478 (CI raz zlyhala na „pakety podľa času“): skúška čítala frontu bez pauzy súbežne s prepínaním – keď
+    // plánovač vlákno „lyra-prud“ hneď po zahodení starého zvuku (`vymen_stopy`) na chvíľu zastavil, čítanie
+    // vybralo obraz fronty skôr, ako doň vlákno vložilo nový zvuk, a ten prišiel za ním (čas späť). Prehrávač na
+    // krabičke vyberá frontu tempom prehrávania (fronta má sekundy dopredu), takže nový zvuk je vložený dávno
+    // predtým. Skúška preto počká, kým je prepnutie hotové a nový zvuk dobehol koniec fronty (fronta znova nasýtená
+    // – kým zvuk dobieha, nasýtená nie je, H456), a až potom číta ďalej – výsledok nezávisí od plánovača.
+    let zasah = k.zasah_fronty();
+    let zaciatok = Instant::now();
+    while volba.aktualne() != Some(0) || !lyra_prud::FrontaZvuku::ma_zasobu(&zasah, i64::MAX) {
+        assert!(zaciatok.elapsed() < Duration::from_secs(10), "prepnutie nedobehlo");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     citaj(&mut k, obraz, usize::MAX, &mut p);
     // každý rámec raz: český do polohy prehrávania, potom anglický – starý zvuk z fronty sa zahodil, nový sa
     // vložil podľa času medzi obraz vo fronte
@@ -437,7 +449,14 @@ fn h104_neuspesne_prepnutie_ohlasi_volbe() {
     assert_eq!(volba.neuspech(), Some(2));
     assert_eq!(volba.neuspech(), None, "ohlási sa raz");
     assert_eq!(volba.aktualne(), Some(1), "hrá čeština");
-    assert_eq!(volba.hlasenia(), ["HLS: zvuk de (3/3) sa neotvoril – hrá doterajší"]);
+    // H451: s dôvodom (bez adries) – do denníka a čiernej skrinky
+    let h = volba.hlasenia();
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert!(
+        h[0].starts_with("HLS: zvuk de (3/3) sa neotvoril (") && h[0].ends_with(") – hrá doterajší"),
+        "{h:?}"
+    );
+    assert!(!h[0].contains("http"), "{h:?}");
     assert!(p.iter().filter(|x| x.stopa == zvuk).all(|x| x.data[199] == 0xC5));
     assert_eq!(p.iter().filter(|x| x.stopa == zvuk).count() as u64, RAMCOV, "zvuk bez prerušenia");
 }
@@ -487,4 +506,115 @@ fn h168_priamy_prud_zacne_zvolenou_stopou() {
     let volba = VolbaZvuku::nova(None);
     let _k = lyra_prud::volba_zvuku::obal_so_stopou(otvor(), &volba, Some(obraz));
     assert_eq!(volba.aktualne(), Some(0));
+}
+
+/// Fronta na skúšku: poloha prehrávania sa nastavuje zvonka (`i64::MIN` = ešte nič).
+struct FrontaSkusky(std::sync::atomic::AtomicI64);
+
+impl lyra_prud::FrontaZvuku for FrontaSkusky {
+    fn vymen_stopy(&self, stopy: &[usize]) -> Option<i64> {
+        self.poloha(stopy)
+    }
+
+    fn poloha(&self, _stopy: &[usize]) -> Option<i64> {
+        let t = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (t != i64::MIN).then_some(t)
+    }
+}
+
+/// **A Fable D zvuk (posudok aktualizácie D):** zoznamy ostatných zvukových vydaní filmu vopred (H451) sťahuje to
+/// isté vlákno, ktoré číta obraz a zvuk – kým sťahuje, do fronty nič nepribúda. Predtým všetky vydania za sebou hneď
+/// po 8 s prečítaného obrazu (film s 12 vydaniami = 22 požiadaviek pri štarte, s takmer prázdnou frontou). Teraz len
+/// so zásobou 30 s pred polohou prehrávania a najviac jedno vydanie za 2 s; bez fronty (nástroje) ako doteraz.
+#[test]
+fn fable_d_zvuk_vopred_len_so_zasobou_a_s_odstupom() {
+    const N: u64 = 12;
+    let film = || {
+        let zoznam = |p: &str| {
+            let mut t =
+                String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n");
+            for k in 0..N {
+                t += &format!("#EXTINF:1.000,\n{p}{k}.ts\n");
+            }
+            t + "#EXT-X-ENDLIST\n"
+        };
+        let mut m = HashMap::from([
+            (format!("{ZAKLAD}hlavny.m3u8"), hlavny().into_bytes()),
+            (format!("{ZAKLAD}obraz/index.m3u8"), zoznam("o").into_bytes()),
+        ]);
+        for (j, v) in JAZYKY {
+            m.insert(format!("{ZAKLAD}{j}/zvuk.m3u8"), zoznam("z").into_bytes());
+            for k in 0..N {
+                let mut z = ts::Zapisovac::novy(188);
+                z.pat(&[(1, 0x1000)]);
+                z.pmt(0x1000, 1, &[], &[(0x0F, 0x100, vec![])]);
+                for f in (k * 48_000).div_ceil(1024)..((k + 1) * 48_000).div_ceil(1024) {
+                    z.pes(
+                        0x100,
+                        0xC0,
+                        Some(ZACIATOK + f * RAMEC as u64),
+                        None,
+                        true,
+                        &ts::adts(200, v),
+                        true,
+                    );
+                }
+                m.insert(format!("{ZAKLAD}{j}/z{k}.ts"), z.data);
+            }
+        }
+        for k in 0..N {
+            m.insert(format!("{ZAKLAD}obraz/o{k}.ts"), segment_obrazu(k));
+        }
+        Arc::new(Server { subory: m, poziadavky: Mutex::new(Vec::new()) })
+    };
+    let hranice = orchidea_media::hls::HraniceFilmu {
+        obraz: vec![orchidea_media::hls::HranicaObrazu {
+            kodek: orchidea_media::stopa::Kodek::H264,
+            sirka: 1920,
+            vyska: 1080,
+            bitov: 8,
+        }],
+        zvuk: vec![orchidea_media::stopa::Kodek::Aac],
+        strop: (1920, 1080),
+    };
+    // zoznamy zvukových vydaní, ktoré si kontajner vypýtal (hrajúce vydanie pri otvorení = 1)
+    let zoznamov =
+        |s: &Server| s.poziadavky.lock().unwrap().iter().filter(|a| a.ends_with("/zvuk.m3u8")).count();
+    let otvor = |s: &Arc<Server>, volba: &Arc<VolbaZvuku>| {
+        let volby = VolbyHls {
+            volba_zvuku: Some(volba.clone()),
+            film: Some(hranice.clone()),
+            zivy_bez_konca: false,
+            ..VolbyHls::default()
+        };
+        let st: Arc<dyn Stahovac> = s.clone();
+        hls::otvor(st, &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap()
+    };
+
+    // s frontou: poloha tesne za čítaním (zásoba 0) – ani po 9 s obrazu sa vopred nič nesťahuje
+    let s = film();
+    let volba = VolbaZvuku::nova(None);
+    let fronta = Arc::new(FrontaSkusky(std::sync::atomic::AtomicI64::new(i64::MAX / 2)));
+    volba.nastav_frontu(fronta.clone());
+    let mut k = otvor(&s, &volba);
+    let obraz = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 9 * 25, &mut p);
+    assert_eq!(zoznamov(&s), 1, "bez zásoby vo fronte sa vopred nesťahuje");
+    // zásoba 40 s – jedno vydanie, ďalšie až po odstupe (nie hneď za sebou)
+    fronta.0.store(-40_000_000_000, std::sync::atomic::Ordering::Relaxed);
+    citaj(&mut k, obraz, 9 * 25 + 1, &mut p);
+    assert_eq!(zoznamov(&s), 2, "so zásobou jedno vydanie vopred");
+    citaj(&mut k, obraz, 9 * 25 + 20, &mut p);
+    assert_eq!(zoznamov(&s), 2, "druhé vydanie nie hneď za prvým");
+    // film dohrá celý, zvuk aj obraz
+    citaj(&mut k, obraz, usize::MAX, &mut p);
+    assert_eq!(p.iter().filter(|x| x.stopa == obraz).count() as u64, N * 25);
+
+    // bez fronty (kontajner bez vlákna – nástroje a skúšky) ako doteraz: po 8 s obrazu všetky vydania
+    let s = film();
+    let mut k = otvor(&s, &VolbaZvuku::nova(None));
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 9 * 25, &mut p);
+    assert_eq!(zoznamov(&s), JAZYKY.len(), "bez fronty všetky vydania vopred");
 }

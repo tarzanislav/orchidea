@@ -217,9 +217,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.napoveda.obec",
-        "napište obec a vyberte vpravo (nepovinné)",
-        "napíšte obec a vyberte vpravo (nepovinné)",
-        "type the town and pick it on the right (optional)",
+        "hledat obec: napište část jména (nepovinné)",
+        "hľadať obec: napíšte časť mena (nepovinné)",
+        "find town: type part of the name (optional)",
     ),
     ("okno.kluc.s3", "adresa serveru S3", "adresa servera S3", "S3 server address"),
     ("okno.kluc.obec", "obec pro počasí", "obec pre počasie", "town for the weather"),
@@ -875,6 +875,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // H377: heslo IPTV v obraze sa nikdy neukazuje – len viditeľné potvrdenie, že tam je
     ("okno.napoveda.iptv_heslo_v_obraze", "●●●●●● (v obrazu)", "●●●●●● (v obraze)", "●●●●●● (in the image)"),
+    // H447: IPTV a S3 z predošlého obrazu u používateľa pri novom obraze z CI – heslo len potvrdenie, nikdy hodnota
+    (
+        "okno.napoveda.iptv_heslo_z_predosleho",
+        "●●●●●● (z předchozího obrazu)",
+        "●●●●●● (z predošlého obrazu)",
+        "●●●●●● (from the previous image)",
+    ),
+    (
+        "okno.predosly.prevzate",
+        "IPTV, S3, obec a jazyk převzaty z předchozího obrazu: {subor}",
+        "IPTV, S3, obec a jazyk prevzaté z predošlého obrazu: {subor}",
+        "IPTV, S3, town and language taken from the previous image: {subor}",
+    ),
     (
         "okno.pouzivatel.chybajuce",
         "⚠ CHYBÍ: {polia} – u kamaráda se krabička zeptá na adresu S3 a IPTV nebude. Doplňte je, nebo pokračujte \

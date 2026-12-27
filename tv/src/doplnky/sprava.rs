@@ -156,6 +156,8 @@ const POLE_ADRESY: Pole = Pole {
     klavesnica: DruhKlavesnice::Text,
     skryte: false,
     povinne: true,
+    // H455: adresa doplnku – číslica píše číslicu prvú
+    udaje: true,
     potvrdit: "doplnky.pridat_kratko",
     spat: "s3.spat_zrusit",
 };

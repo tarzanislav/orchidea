@@ -874,7 +874,9 @@ pub fn domov_stabilny(bezi: bool) {
 /// **H328:** Domov pred aktualizáciou na skúšanú verziu preukázateľne bežal – len vtedy ho posudok zdravia vyžaduje.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn domov_bezal_pred() -> bool {
-    DOMOV_PRED.load(Ordering::Relaxed) == 1
+    // H470: tichý štart (krabička bola pred reštartom v pohotovosti a nabehla do nej) – obraz nikto nevidí, Domov sa
+    // pri posudku zdravia nevyžaduje (inak by sa dobrá verzia v pohotovosti mohla vrátiť); rozhodne beh hlavnej slučky
+    DOMOV_PRED.load(Ordering::Relaxed) == 1 && !crate::tichy_start::tichy()
 }
 
 fn text_pred(verzia: &str, domov: bool) -> String {
@@ -896,25 +898,51 @@ fn z_textu_pred(t: &str, verzia: &str) -> Option<bool> {
 }
 
 /// **H328:** pred reštartom do verzie `v` zapíše stav „pred“ na spúšťací disk (keď sa nepodarí, posudok Domov
-/// nevyžaduje – nič sa nevracia naslepo).
-fn zapis_stav_pred(v: &str) {
+/// nevyžaduje – nič sa nevracia naslepo). **H470:** pri vypnutom obraze aj značku tichého štartu
+/// ([`crate::tichy_start`] – nová verzia nabehne v pohotovosti bez zapnutia televízora); vráti ju.
+fn zapis_stav_pred(v: &str) -> Option<bool> {
+    let tichy = crate::tichy_start::pred_restartom();
     let _z = KARTA_ZAMOK.lock();
-    let Ok(koren) = pripoj_nosic() else { return };
-    let _ = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
-        f.write_all(text_pred(v, DOMOV_STABILNY.load(Ordering::Relaxed)).as_bytes())?;
+    let Ok(koren) = pripoj_nosic() else { return None };
+    let text =
+        text_pred(v, DOMOV_STABILNY.load(Ordering::Relaxed)) + &crate::tichy_start::riadky_znacky(tichy);
+    let r = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
         f.sync_all()
     });
     odpoj();
+    r.ok().and(tichy)
 }
 
 /// **H328:** skúšaná verzia prečíta stav „pred“ zo spúšťacieho disku (vo vlastnom vlákne – karta nezdrží štart).
+/// **H470:** v tom istom čítaní značka tichého štartu – prečíta sa, hneď zmaže (súbor sa prepíše bez nej) a odovzdá
+/// [`crate::tichy_start::rozhodnute`] (aj keď súbor nie je – televízor potom nečaká).
 fn nacitaj_stav_pred() {
-    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    let Rezim::NaSkuske { verzia, .. } = rezim() else {
+        let _ = crate::tichy_start::rozhodnute(None);
+        return;
+    };
     let _ = std::thread::Builder::new().name("zdravie-pred".into()).spawn(move || {
         let _z = KARTA_ZAMOK.lock();
-        let Ok(koren) = pripoj_nosic() else { return };
+        let Ok(koren) = pripoj_nosic() else {
+            let _ = crate::tichy_start::rozhodnute(None);
+            return;
+        };
         let t = fs::read_to_string(koren.join(SUBOR_PRED)).ok();
+        let tichy = t
+            .as_deref()
+            .filter(|t| z_textu_pred(t, &verzia).is_some())
+            .and_then(crate::tichy_start::znacka_z_textu);
+        if let (Some(_), Some(t)) = (tichy, &t) {
+            let _ = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
+                f.write_all(crate::tichy_start::bez_znacky(t).as_bytes())?;
+                f.sync_all()
+            });
+        }
         odpoj();
+        if let Some(r) = crate::tichy_start::rozhodnute(tichy) {
+            hlas(&r);
+        }
         let stav = t.and_then(|t| z_textu_pred(&t, &verzia));
         DOMOV_PRED.store(stav.map_or(0, |d| if d { 1 } else { 2 }), Ordering::Relaxed);
         hlas(&format!(
@@ -1393,25 +1421,59 @@ fn stiahni_a_uloz_na(
     pripoj: &mut dyn FnMut() -> Result<PathBuf, String>,
     odpoj: &mut dyn FnMut(),
 ) -> Result<bool, Chyba> {
+    match stiahni_overene_na(v, stiahni, pripoj, odpoj)? {
+        Stiahnute::Zlyhala => Ok(false),
+        Stiahnute::UzNaKarte => Ok(true),
+        Stiahnute::Nove(st) => uloz_na(&st, pripoj, odpoj).map(|()| true),
+    }
+}
+
+/// **H470:** výsledok sťahovania bez zápisu ([`stiahni_overene_na`]).
+enum Stiahnute {
+    /// verzia tu predtým zlyhala – nič sa nesťahovalo
+    Zlyhala,
+    /// verzia už je na karte ako skúšaná – nič sa nesťahovalo
+    UzNaKarte,
+    /// stiahnutá a overená (BLAKE3 súborov, obsah balíka), zatiaľ len v pamäti
+    Nove(balik::Stiahnuty),
+}
+
+/// **H470:** prvá polovica [`stiahni_a_uloz_na`] – stav karty sa len prečíta (zlyhaná verzia sa nesťahuje, skúšaná
+/// už je), verzia sa stiahne a overí; na kartu sa nič nepíše.
+fn stiahni_overene_na(
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, Chyba>,
+    pripoj: &mut dyn FnMut() -> Result<PathBuf, String>,
+    odpoj: &mut dyn FnMut(),
+) -> Result<Stiahnute, Chyba> {
     {
         let _z = KARTA_ZAMOK.lock();
         let koren = pripoj()?;
         let stav = citaj_stav(&koren).unwrap_or_default();
         odpoj();
         if stav.zlyhane.iter().any(|z| z == v) {
-            return Ok(false);
+            return Ok(Stiahnute::Zlyhala);
         }
         if stav.skusana.as_deref() == Some(v) {
-            return Ok(true);
+            return Ok(Stiahnute::UzNaKarte);
         }
     }
     let st = stiahni()?;
     over_balik(&st.balik, v)?;
+    Ok(Stiahnute::Nove(st))
+}
+
+/// **H470:** druhá polovica [`stiahni_a_uloz_na`] – zápis overenej verzie na kartu ako skúšanej ([`uloz`]).
+fn uloz_na(
+    st: &balik::Stiahnuty,
+    pripoj: &mut dyn FnMut() -> Result<PathBuf, String>,
+    odpoj: &mut dyn FnMut(),
+) -> Result<(), Chyba> {
     let _z = KARTA_ZAMOK.lock();
     let koren = pripoj()?;
-    let r = uloz(&koren, &st);
+    let r = uloz(&koren, st);
     odpoj();
-    r.map(|()| true)
+    r
 }
 
 /// **H350:** verzia `v` z podpísaného kanála obrazu u používateľa ([`crate::aktualizacia_pouzivatel`]): `stiahni`
@@ -1467,6 +1529,123 @@ fn text_chyby_kanala(v: &str, e: &Chyba) -> String {
         Chyba::Miesto { .. } => format!("verzia {v} sa nezmestí na kartu ({e})"),
         e => e.to_string(),
     }
+}
+
+/// **H470 (vlastník 27. 12.: „ak je update, nech to skontroluje hneď pri štartovaní a hneď nech to sťahuje
+/// v pozadí“):** verzia z kanála stiahnutá a overená, ktorá ešte nie je na kľúči – drží sa **v pamäti RAM** (balík
+/// má desiatky MB, X96 má 2–4 GB) do najbližšej bezpečnej chvíle zápisu na 1. oddiel kľúča
+/// ([`crate::aktualizacia_pouzivatel::hned`]). Po vypnutí prúdu sa stratí a po štarte sa stiahne znova (kontrola je
+/// hneď po štarte); zapísaná verzia prežije každý reštart (stav karty – štartér ju spustí na skúšku).
+static V_PAMATI: Mutex<Option<balik::Stiahnuty>> = Mutex::new(None);
+
+/// **H470:** verzia v pamäti, ktorá čaká na zápis (`None` – žiadna).
+pub fn v_pamati() -> Option<String> {
+    crate::posledna_sanca::zamkni(&V_PAMATI).as_ref().map(|s| s.balik.verzia.clone())
+}
+
+/// **H470:** verzia pripravená na kľúči, ktorá čaká na reštart (`None` – žiadna).
+pub fn pripravena() -> Option<String> {
+    crate::posledna_sanca::zamkni(&PRIPRAVENA).clone()
+}
+
+/// **H470:** ako [`priprav_z_kanala`], ale verzia sa po stiahnutí a overení **nezapisuje** – ostane v pamäti
+/// ([`V_PAMATI`]), kým [`zapis_z_pamate`]. `Ok(true)` – v pamäti (alebo už na kľúči), `Ok(false)` – predtým zlyhala.
+/// Tá istá verzia sa druhý raz nesťahuje.
+pub fn stiahni_do_pamate(
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, String>,
+) -> Result<bool, String> {
+    if !BEZ_ZBERACA.load(Ordering::SeqCst) {
+        return Err("kanál používateľa len v obraze u používateľa (bez zberača)".into());
+    }
+    if zaneprazdnena() {
+        return Err("beží hybrid alebo klon karty – skúsi sa neskôr".into());
+    }
+    if crate::posledna_sanca::zamkni(&PRIPRAVENA).as_deref() == Some(v) || v_pamati().as_deref() == Some(v) {
+        return Ok(true);
+    }
+    if crate::posledna_sanca::zamkni(&NEZMESTI_SA).iter().any(|x| x == v) {
+        return Err(format!("verzia {v} sa nezmestí na kartu – znova až po reštarte"));
+    }
+    if STAHUJE.swap(true, Ordering::Relaxed) {
+        return Err("práve sa sťahuje iná verzia".into());
+    }
+    let r = stiahni_overene_na(v, &mut || stiahni().map_err(Chyba::Ina), &mut pripoj_nosic, &mut odpoj);
+    STAHUJE.store(false, Ordering::Relaxed);
+    match r {
+        Ok(Stiahnute::Nove(st)) => {
+            *crate::posledna_sanca::zamkni(&V_PAMATI) = Some(st);
+            Ok(true)
+        }
+        Ok(Stiahnute::UzNaKarte) => {
+            *crate::posledna_sanca::zamkni(&PRIPRAVENA) = Some(v.to_string());
+            restartuj_ak_mozno();
+            Ok(true)
+        }
+        Ok(Stiahnute::Zlyhala) => {
+            crate::posledna_sanca::zamkni(&ODMIETNUTE).push(v.to_string());
+            Ok(false)
+        }
+        Err(e) => Err(text_chyby_kanala(v, &e)),
+    }
+}
+
+/// **H470:** zapíše verziu z pamäte na kľúč ako skúšanú (ten istý zápis ako [`priprav_z_kanala`]) a reštart príde,
+/// keď sa nepozerá. `Ok(None)` – v pamäti nič nie je; `Ok(Some(v))` – zapísaná. Pri chybe karty verzia ostane
+/// v pamäti (skúsi sa pri ďalšej bezpečnej chvíli), keď sa nezmestí, zahodí sa (ako pri zberači – až po reštarte).
+pub fn zapis_z_pamate() -> Result<Option<String>, String> {
+    let Some(st) = crate::posledna_sanca::zamkni(&V_PAMATI).take() else { return Ok(None) };
+    let v = st.balik.verzia.clone();
+    let t = Instant::now();
+    match uloz_na(&st, &mut pripoj_nosic, &mut odpoj) {
+        Ok(()) => {
+            *crate::posledna_sanca::zamkni(&PRIPRAVENA) = Some(v.clone());
+            hlas(&format!(
+                "aktualizácia (H470): verzia {v} z pamäte zapísaná na kľúč ({:.0} s) – reštart, keď sa nepozerá",
+                t.elapsed().as_secs_f64()
+            ));
+            restartuj_ak_mozno();
+            Ok(Some(v))
+        }
+        Err(e @ Chyba::Miesto { .. }) => {
+            crate::posledna_sanca::zamkni(&NEZMESTI_SA).push(v.clone());
+            Err(text_chyby_kanala(&v, &e))
+        }
+        Err(e) => {
+            let mut p = crate::posledna_sanca::zamkni(&V_PAMATI);
+            if p.is_none() {
+                *p = Some(st);
+            }
+            Err(text_chyby_kanala(&v, &e))
+        }
+    }
+}
+
+/// **Skúšky celej cesty kanála (H470):** stiahnutie do pamäte ([`stiahni_overene_na`] nad priečinkom `koren`) –
+/// `Ok(Some)` verzia v pamäti, `Ok(None)` predtým zlyhala alebo už je na karte.
+#[cfg(test)]
+pub(crate) fn stiahni_do_pamate_z(
+    koren: &Path,
+    v: &str,
+    stiahni: &mut dyn FnMut() -> Result<balik::Stiahnuty, String>,
+) -> Result<Option<balik::Stiahnuty>, String> {
+    match stiahni_overene_na(
+        v,
+        &mut || stiahni().map_err(Chyba::Ina),
+        &mut || Ok(koren.to_path_buf()),
+        &mut || {},
+    ) {
+        Ok(Stiahnute::Nove(st)) => Ok(Some(st)),
+        Ok(_) => Ok(None),
+        Err(e) => Err(text_chyby_kanala(v, &e)),
+    }
+}
+
+/// **Skúšky celej cesty kanála (H470):** neskorší zápis verzie z pamäte do priečinka `koren` ([`uloz_na`]).
+#[cfg(test)]
+pub(crate) fn zapis_do(koren: &Path, st: &balik::Stiahnuty) -> Result<(), String> {
+    uloz_na(st, &mut || Ok(koren.to_path_buf()), &mut || {})
+        .map_err(|e| text_chyby_kanala(&st.balik.verzia, &e))
 }
 
 /// **Skúšky celej cesty kanála (kontrola 25. 12. 2026):** príprava verzie `v` ako [`priprav_z_kanala`], ale do
@@ -1704,8 +1883,14 @@ pub fn restartuj_ak_mozno() {
         crate::cierna_skrinka::zapis_hned();
         // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
         crate::media::pred_restartom();
-        // H328: stav „pred“ (bežal Domov?) na kartu – nová verzia podľa neho posúdi svoje zdravie
-        zapis_stav_pred(&v);
+        // H328: stav „pred“ (bežal Domov?) na kartu – nová verzia podľa neho posúdi svoje zdravie; H470: pri vypnutom
+        // obraze aj značka tichého štartu (nová verzia nabehne v pohotovosti bez zapnutia televízora)
+        if let Some(tv) = zapis_stav_pred(&v) {
+            hlas(&format!(
+                "aktualizácia (H470): reštart je tichý – {v} nabehne v pohotovosti bez zapnutia televízora (tv={})",
+                u8::from(tv)
+            ));
+        }
         // H51: hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)
         let od = Instant::now();
         while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
@@ -1951,6 +2136,8 @@ pub fn restart_pouzivatelom() -> bool {
     let vlakno = std::thread::Builder::new().name("restart-cloveka".into()).spawn(|| {
         hlas(&format!("{} – bezpečný reštart krabičky (H382)", vy::RIADOK_SKRINKY));
         crate::cierna_skrinka::zapis_hned();
+        // H470: stiahnutá verzia z pamäte na kľúč – po reštarte nabehne rovno v nej (na TV „Dokončujem aktualizáciu…“)
+        crate::aktualizacia_pouzivatel::hned::zapis_pred_restartom();
         let zamok_aktualizacie = zamkni_pred_restartom(&KARTA_ZAMOK, "aktualizácia");
         let zamok_karty = zamkni_pred_restartom(&crate::kontrola_karty::ZAPIS, "karta");
         vy::nastav_fazu(Faza::Restartuje);

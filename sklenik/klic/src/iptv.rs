@@ -43,7 +43,10 @@ use std::sync::mpsc::{Receiver, Sender};
 use lyra_iptv::{Chyba, KlucStanice, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, ZoznamIptv, ZoznamZdrojov};
 use orchidea_tv::iptv::{ChybaZdroja, SkupinaZoznamu, StanicaZoznamu, UdajeStanic, ZadanyZdroj};
 
+pub use crate::iptv_menovka::menovka_na_tv;
 use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_slot};
+/// **H441:** pamäť polohy filmov a dielov VOD, úloha prehrávača filmu (vlastná pamäť IPTV, nie Kinovne)
+pub(crate) mod vod_poloha;
 
 /// Priečinok IPTV na oddiele karty (vedľa `S3/` a `DOMOV/`).
 pub const PRIECINOK_IPTV: &str = "IPTV";
@@ -136,7 +139,7 @@ pub fn zdroj_zo_zadania(z: &ZadanyZdroj) -> Result<(String, Zdroj), ChybaZdroja>
 }
 
 /// Server z adresy zdroja (bez schémy, prihlasovacích údajov a cesty), najviac [`NAJDLHSIA_MENOVKA`] znakov.
-fn menovka_z_adresy(z: &Zdroj) -> String {
+pub(crate) fn menovka_z_adresy(z: &Zdroj) -> String {
     let t = z.na_zobrazenie();
     let adresa = t.split_once(' ').map_or(t.as_str(), |(_, a)| a);
     let bez_schemy = adresa.split_once("://").map_or(adresa, |(_, a)| a);
@@ -390,9 +393,15 @@ pub enum PrikazIptv {
     VodPlagatDetailu { sirka: usize },
     /// VOD: úloha prehrávača pre otvorený film (`None`) alebo diel seriálu (id dielu)
     VodPrehraj(Option<String>),
+    /// **H441:** ako `VodPrehraj`, ale od zapamätanej polohy (pamäť polohy IPTV – [`vod_poloha`])
+    VodPokracuj(Option<String>),
+    /// **H441:** po filme alebo dieli VOD posledná poloha prehrávača (`None` = nehralo) – pamäť polohy
+    VodPoloha(Option<u64>),
     /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu;
     /// **H413:** zapamätaná cesta zlyhala – zabudnúť
     VodCesta(lyra_prud::s3::ZmenaCestyVod),
+    /// **H478:** po dieli VOD tlačidlo Predchádzajúci diel – prehrať diel pred ním (detail seriálu v pamäti)
+    VodPredosly,
     /// H82 (vnútorný): výsledok obnovy staníc zo siete na pozadí, koniec hostiteľa
     #[doc(hidden)]
     Obnova(Obnova),
@@ -440,6 +449,8 @@ pub enum SpravaIptv {
     /// VOD: priama úloha prehrávača S3 bez servera (adresa skrytá v `Debug`), titul pre hlásenie pozretého a
     /// zapamätaná cesta servera zdroja (H406/H413 – hostiteľ ju uplatní a pri jej chybe skúsi priamu úlohu)
     UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>, Option<lyra_prud::s3::PokusVod>),
+    /// **H441:** stav pozerania otvoreného detailu (pamäť polohy IPTV) – rozpozerané, dopozerané, ďalší diel
+    VodStav(Box<vod_poloha::StavDetailuVod>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
     /// **H418:** stanica (index) sa nespustila a účet Xtream má obsadené všetky spojenia (povolené: `najviac`)
@@ -1380,6 +1391,8 @@ struct VlaknoIptv {
     /// **H406:** úspešný pokus navyše pri filme alebo dieli (HLS podľa obsahu alebo prípona `.m3u8`) podľa servera
     /// Xtream – ďalšie filmy toho servera idú touto cestou hneď, do konca behu (len v pamäti RAM, nikam sa nezapisuje)
     cesta_vod: HashMap<String, lyra_prud::s3::PokusVod>,
+    /// **H441:** pamäť polohy filmov a dielov VOD (voľba, záznam karty, práve hraný titul)
+    polohy: vod_poloha::PolohyVlakna,
 }
 
 /// Najviac staníc v Histórii Živej TV.
@@ -1544,6 +1557,7 @@ impl VlaknoIptv {
             pripona: None,
             cakajuci_prehraj: None,
             cesta_vod: HashMap::new(),
+            polohy: Default::default(),
             zdroje: ZoznamZdrojov::default(),
             stav: StavIptv::default(),
             zmeneny: false,
@@ -1607,7 +1621,7 @@ impl VlaknoIptv {
         let dovod = match &p {
             PrikazIptv::Odchod => Some("odchod z IPTV"),
             PrikazIptv::Prehraj(_) => Some("iná stanica"),
-            PrikazIptv::VodPrehraj(_) => Some("film VOD"),
+            PrikazIptv::VodPrehraj(_) | PrikazIptv::VodPokracuj(_) => Some("film VOD"),
             PrikazIptv::Pridaj(_) | PrikazIptv::OtvorZdroj(_) | PrikazIptv::OdoberZdroj(_) => {
                 Some("iný zdroj")
             }
@@ -1809,16 +1823,11 @@ impl VlaknoIptv {
                     }
                 }
             }
-            PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
-                Some((u, titul)) => {
-                    self.zaznam(format!("IPTV: VOD – {u:?}"));
-                    // H413: zapamätaná cesta servera ide hostiteľovi zvlášť – uplatní ju a pri jej chybe skúsi
-                    // priamu úlohu
-                    let cesta = self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied());
-                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul, cesta));
-                }
-                None => self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into()),
-            },
+            // H441: od začiatku / od zapamätanej polohy; poloha po filme do pamäte polohy (`vod_poloha`)
+            PrikazIptv::VodPrehraj(diel) => self.prehraj_vod(diel, false),
+            PrikazIptv::VodPokracuj(diel) => self.prehraj_vod(diel, true),
+            PrikazIptv::VodPoloha(ms) => self.poloha_vod(ms),
+            PrikazIptv::VodPredosly => self.prehraj_predosly_vod(),
             PrikazIptv::VodPlagatDetailu { sirka } => {
                 let (adresa, titul) = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
                     (Some(f), _) => (
@@ -1872,7 +1881,7 @@ impl VlaknoIptv {
             }
             return;
         };
-        let Some((id, zdroj)) = self.zdroj.as_ref().map(|d| (d.id.clone(), d.menovka.clone())) else {
+        let Some((id, zdroj)) = self.zdroj.as_ref().map(|d| (d.id.clone(), menovka_na_tv(d))) else {
             return;
         };
         let t0 = std::time::Instant::now();
@@ -2235,66 +2244,6 @@ impl VlaknoIptv {
         }
     }
 
-    /// VOD: úloha prehrávača S3 bez servera (D b978ca5) pre film alebo diel otvoreného detailu a titul pre
-    /// hlásenie pozretého (podľa `tmdb`).
-    fn uloha_vod(&self, diel: Option<&str>) -> Option<(lyra_prud::UlohaS3, Option<crate::pozrete::Titul>)> {
-        let p = self.prihlasenie()?;
-        let (adresa, nazov, podnazov, trvanie_s, titul) =
-            match (diel, &self.vod.detail_filmu, &self.vod.detail_serialu) {
-                (None, Some(f), _) => (
-                    lyra_iptv::adresa_filmu(&p, &f.film),
-                    Some(f.film.meno.clone()),
-                    f.film.rok.map(|r| r.to_string()),
-                    f.trvanie_s,
-                    f.film.tmdb.as_deref().and_then(crate::pozrete::Titul::film_tmdb),
-                ),
-                (Some(id), _, Some(s)) => {
-                    let d = s.diely.iter().find(|d| d.id == id)?;
-                    let oznacenie = match d.cislo {
-                        Some(c) => format!("S{} E{c} · {}", d.sezona, d.meno),
-                        None => format!("S{} · {}", d.sezona, d.meno),
-                    };
-                    let titul = match (s.serial.tmdb.as_deref(), d.cislo) {
-                        (Some(t), Some(c)) => crate::pozrete::Titul::diel_tmdb(t, d.sezona, c),
-                        _ => None,
-                    };
-                    (
-                        lyra_iptv::adresa_dielu(&p, d),
-                        Some(s.serial.meno.clone()),
-                        Some(oznacenie),
-                        d.trvanie_s,
-                        titul,
-                    )
-                }
-                _ => return None,
-            };
-        let u = lyra_prud::UlohaS3 {
-            adresa: adresa.odkaz().to_string(),
-            // H406: prípona `.m3u8`/`.m3u` (cesta bez query) = zoznam HLS – film aj diel hneď ako HLS
-            hls: lyra_prud::s3::je_adresa_hls(adresa.odkaz()),
-            // bez dĺžky ju prehrávač vezme z kontajnera (D b978ca5)
-            dlzka_ms: trvanie_s.map(|s| u64::from(s) * 1000),
-            pokracovat_ms: None,
-            posun_prudu_ms: None,
-            useky: Vec::new(),
-            dalsi_diel: false,
-            popis: lyra_prud::PopisUlohy { nazov, podnazov, ..Default::default() },
-            velkost_titulkov: 1,
-            inteligentne_titulky: true,
-            dalsi_automaticky: true,
-            pozeras_este: false,
-            adresa_suboru: None,
-            // H406: bez servera S3 – nevydarený posun HLS sa nepýta nový plán; hostiteľ smie skúsiť poistku HLS
-            bez_servera: true,
-            // H408: zvuk a variant HLS vyberá prehrávač sám – poradie jazykov zvuku krabičky (ako živá stanica)
-            // a voľba „Kvalita filmov“ (predvolene Full HD)
-            vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),
-        };
-        // H406/H413: zapamätanú cestu servera zdroja uplatní hostiteľ (`lyra_prud::s3::prva_uloha_vod`) – tu priama
-        // úloha, na ktorú sa pri chybe zapamätanej cesty vráti
-        Some((u, titul))
-    }
-
     /// VOD: detail filmu alebo seriálu → údaje obrazovky C; detail ostáva v pamäti (plagát, spustenie).
     fn vod_detail(&mut self, druh: orchidea_tv::iptv::DruhVod, id: u64) {
         use orchidea_tv::iptv::{DielVod, DruhVod, UdajeDetailuVod};
@@ -2355,7 +2304,10 @@ impl VlaknoIptv {
             }),
         };
         match u {
-            Ok(u) => (self.posli)(SpravaIptv::VodDetail(Some(Box::new(u)))),
+            Ok(u) => {
+                (self.posli)(SpravaIptv::VodDetail(Some(Box::new(u))));
+                self.stav_po_detaile();
+            }
             Err(e) => {
                 self.zaznam(format!("IPTV: VOD detail – chyba ({})", druh_chyby(&e)));
                 (self.posli)(SpravaIptv::VodDetail(None));
@@ -2449,6 +2401,7 @@ impl VlaknoIptv {
             Err(_) => self.zaznam("IPTV: obľúbené filmy a seriály z karty – chyba (karta)".into()),
         }
         self.zmenene_oblubene_vod = false;
+        self.nacitaj_polohy();
         match self.u.citaj(Zaznam::JazykyZvuku) {
             Ok(b) => {
                 self.jazyky_zvuku =
@@ -2482,7 +2435,7 @@ impl VlaknoIptv {
             .iter()
             .map(|d| ZdrojVyberu {
                 id: d.id.clone(),
-                menovka: d.menovka.clone(),
+                menovka: menovka_na_tv(d),
                 xtream: d.zdroj.prihlasenie().is_some(),
                 aktivny: aktivny == Some(d.id.as_str()),
             })
@@ -2540,7 +2493,7 @@ impl VlaknoIptv {
             && d.id == zdroj.id
         {
             let mut u = udaje_stanic(
-                &zdroj.menovka,
+                &menovka_na_tv(&zdroj),
                 z,
                 &self.stav,
                 &self.historia,
@@ -2662,7 +2615,7 @@ impl VlaknoIptv {
                 let Some(zdroj) = self.zdroj.clone() else { return };
                 let z = ZoznamIptv { zdroj: zdroj.id.clone(), skupiny, ..ZoznamIptv::default() };
                 self.zaznam(format!("IPTV: kategórie zo siete ({}) – stanice sa sťahujú", z.skupiny.len()));
-                let mut u = udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, true);
+                let mut u = udaje_stanic(&menovka_na_tv(&zdroj), &z, &self.stav, &self.historia, true);
                 skry_skupiny(&mut u, &self.skryte_skupiny());
                 self.zoznam = Some(std::sync::Arc::new(z));
                 self.len_kategorie = true;
@@ -2682,7 +2635,7 @@ impl VlaknoIptv {
                             self.zoznam = None;
                             self.len_kategorie = false;
                             let druh = orchidea_tv::iptv::DruhChybyIptv::Zoznam;
-                            (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: zdroj.menovka });
+                            (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: menovka_na_tv(&zdroj) });
                         }
                     }
                     Ok((z, pripona)) => {
@@ -2776,7 +2729,7 @@ impl VlaknoIptv {
                             self.len_kategorie = false;
                             (self.posli)(SpravaIptv::ChybaStanic {
                                 druh: druh_chyby_iptv(&e),
-                                zdroj: zdroj.menovka,
+                                zdroj: menovka_na_tv(&zdroj),
                             });
                         } else {
                             // obrazovka ostáva so zoznamom z pamäte; znova pri ďalšom otvorení
@@ -2874,8 +2827,8 @@ impl VlaknoIptv {
         text: Option<String>,
         z_pamate: bool,
     ) {
-        let mut u =
-            udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, zdroj.zdroj.prihlasenie().is_some());
+        let vod = zdroj.zdroj.prihlasenie().is_some();
+        let mut u = udaje_stanic(&menovka_na_tv(&zdroj), &z, &self.stav, &self.historia, vod);
         skry_skupiny(&mut u, &self.skryte_skupiny());
         // H202: obľúbené filmy a seriály tohto zdroja
         u.oblubene_vod =
@@ -3370,10 +3323,23 @@ impl RelaciaIptv {
                 // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: `sirka() + 40`; `oblast()` je
                 // pri ikonách široká kvôli bubline zameraného menu); menu nad obsahom (celá obrazovka) → celé
                 let menu = z.menu();
-                if menu.v_menu() || menu.oblast().w >= 1920.0 {
+                // H458: pri hľadaní je menu zamerané (◀ z klávesnice doň vedie), obrazovka hľadania sa ale mení len
+                // v klávesnici a poli – časti mimo nakresleného menu (aj s bublinou) idú výrezom
+                let hladanie = z.pise_text();
+                if (menu.v_menu() && !hladanie) || menu.oblast().w >= 1920.0 {
                     return None;
                 }
-                let pas = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, menu.sirka() + TIEN_MENU, 1080.0);
+                let mut pas =
+                    orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, menu.sirka() + TIEN_MENU, 1080.0);
+                if menu.v_menu() {
+                    let o = menu.oblast();
+                    pas = pas.spoj(&orchidea_tv::navigacia::Obdlznik::novy(
+                        0.0,
+                        0.0,
+                        o.x + o.w + TIEN_MENU,
+                        1080.0,
+                    ));
+                }
                 if casti.iter().any(|c| c.prekryva(&pas)) {
                     return None;
                 }
@@ -3383,7 +3349,7 @@ impl RelaciaIptv {
         }
     }
 
-    /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ako v SMS.
+    /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ide do poľa (H437 – písanie ako na telefóne robí pole).
     pub fn pise_text(&self) -> bool {
         match &self.obrazovka {
             ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),
@@ -3395,8 +3361,22 @@ impl RelaciaIptv {
         }
     }
 
-    /// Kláves ovládača alebo klávesnice.
+    /// Kláves ovládača alebo klávesnice. **H458:** pri otvorenom hľadaní (Živá TV, filmy) čas a krok klávesu do
+    /// merania odozvy (`crate::odozva_klavesov` – riadok `HLADANIE_KLAVES_POMALY`).
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
+        let v_hladani = |r: &Self| matches!(&r.obrazovka, ObrazovkaIptv::Stanice(z) if z.pise_text());
+        let pred = v_hladani(self);
+        let v = self.kluc_bez_merania(k);
+        let (casti, cela) = match &v.krok {
+            KrokIptv::KresliOblast(c) => (c.len(), false),
+            KrokIptv::Kresli | KrokIptv::KresliMenu => (0, true),
+            _ => (0, false),
+        };
+        crate::odozva_klavesov::kluc_v_hladani("iptv", k, pred, v_hladani(self), casti, cela);
+        v
+    }
+
+    fn kluc_bez_merania(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
         // H62: návrat platí len pre kreslenie hneď po ňom
         self.navrat = None;
         let pred = self.verzia_obrazovky();
@@ -3459,7 +3439,15 @@ impl RelaciaIptv {
                     Some(orchidea_tv::iptv::PrikazDetailuVod::PrehrajDiel(id)) => {
                         v.prikazy.push(PrikazIptv::VodPrehraj(Some(id)))
                     }
+                    Some(orchidea_tv::iptv::PrikazDetailuVod::Pokracuj(diel)) => {
+                        v.prikazy.push(PrikazIptv::VodPokracuj(diel))
+                    }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
+                    // H469: Stiahnuť je len v aplikácii pre Windows (`DetailVod::so_stiahnutim`)
+                    Some(
+                        orchidea_tv::iptv::PrikazDetailuVod::Stiahni(_)
+                        | orchidea_tv::iptv::PrikazDetailuVod::StiahniSeriu(_),
+                    ) => {}
                     // H202: ☰ v detaile – titul do Obľúbených filmov a seriálov (Živá TV pod detailom aj karta)
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Oblubeny(ano)) => {
                         if let Some((druh, id)) = self.detail_vod {
@@ -3562,6 +3550,11 @@ impl RelaciaIptv {
                 // H57-4: ▲/▼ v zameranom menu mení len menu (výber položky OK, ◀/▶ a ostatné kreslia celé)
                 let menu_pred = z.menu().v_menu();
                 let len_menu = menu_pred && matches!(k, orchidea_tv::Kluc::Hore | orchidea_tv::Kluc::Dole);
+                // H458 (vlastník 25. 12. na 02: „v IPTV to zamŕza už počas cesty k písmenku, ešte pred OK“): klávesnica
+                // hľadania – zameranie ostáva v menu (◀ na okraji doň vedie, H70), ale kláves mení len klávesnicu
+                // a pole; predtým ▲ ▼ dali „len menu“ (zameraný kláves sa na televízore nepohol, kým ◀ ▶ neprekreslili
+                // celú obrazovku) a ◀ ▶ celé kreslenie s prenosom celej obrazovky
+                let hladanie_pred = z.pise_text();
                 let o = z.udalost(UdalostStanic::Kluc(k));
                 if nahlad {
                     v.krok = KrokIptv::Kresli;
@@ -3569,6 +3562,8 @@ impl RelaciaIptv {
                 if let Some(p) = o.prekresli {
                     v.krok = if nahlad {
                         KrokIptv::Kresli
+                    } else if hladanie_pred && z.pise_text() && o.prikaz.is_none() {
+                        krok_casti(z, p)
                     } else if len_menu && o.prikaz.is_none() && z.menu().v_menu() {
                         KrokIptv::KresliMenu
                     } else if o.prikaz.is_none() && !menu_pred && !z.menu().v_menu() {
@@ -3607,7 +3602,14 @@ impl RelaciaIptv {
                     }
                     // C 52af06a: príkazy ľavého menu Živej TV
                     // História otvára obrazovka sama (C b5dc64f) – príkaz už nechodí
-                    Some(PrikazStanic::Historia) => {}
+                    // H469: Návrh, Sťahovanie a Nastavenia sú len v aplikácii pre Windows (`ZivaTv::so_stahovanim`)
+                    Some(
+                        PrikazStanic::Historia
+                        | PrikazStanic::Navrh
+                        | PrikazStanic::Stahovanie
+                        | PrikazStanic::Nastavenia
+                        | PrikazStanic::TvProgram,
+                    ) => {}
                     Some(PrikazStanic::Zdroje) => {
                         let o = self.otvor_spravu_zdrojov();
                         v.zaznam.extend(o.zaznam);
@@ -4480,6 +4482,7 @@ impl RelaciaIptv {
             }
             SpravaIptv::VodDetail(None) => v.zaznam.push("IPTV: VOD detail sa nenačítal".into()),
             SpravaIptv::UlohaVod(u, titul, cesta) => v.krok = KrokIptv::PrehrajVod(u, titul, cesta),
+            SpravaIptv::VodStav(s) => self.stav_vod(*s, &mut v),
             SpravaIptv::VodPlagatDetailu(p) => {
                 if let ObrazovkaIptv::DetailVod(d) = &mut self.obrazovka
                     && d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Plagat(p)).prekresli.is_some()
@@ -4494,6 +4497,7 @@ impl RelaciaIptv {
 
 #[cfg(test)]
 mod testy {
+    mod kreslenie_casti; // H458: výrezy Živej TV (mriežka, klávesnica hľadania) ako celé kreslenie
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -4579,14 +4583,14 @@ mod testy {
                 "/j.png" => (200, &png),
                 "/epg.xml" => (
                     200,
-                    br#"<?xml version="1.0"?><tv><channel id="j1"><display-name>Jednotka</display-name></channel>
+                    br#"<?xml version="1.0"?><tv><channel id="j1"><display-name>Javor</display-name></channel>
 <programme start="20261205110000 +0000" stop="20261205120000 +0000" channel="j1"><title>Spravy</title></programme>
 <programme start="20261205120000 +0000" stop="20261205130000 +0000" channel="j1"><title>Pocasie</title></programme>
 </tv>"#,
                 ),
                 "/zoznam.m3u" => (
                     200,
-                    b"#EXTM3U url-tvg=\"http://iptv.test/epg.xml\"\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
+                    b"#EXTM3U url-tvg=\"http://iptv.test/epg.xml\"\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Javor\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
                 ),
                 _ => (404, b""),
             };
@@ -4617,7 +4621,7 @@ mod testy {
                     "" => br#"{"user_info":{"auth":1,"status":"Active"},"server_info":{}}"#.to_vec(),
                     "get_live_categories" => br#"[{"category_id":"1","category_name":"Spravy"}]"#.to_vec(),
                     "get_live_streams" => {
-                        br#"[{"stream_id":11,"num":1,"name":"Jednotka","category_id":"1"}]"#.to_vec()
+                        br#"[{"stream_id":11,"num":1,"name":"Javor","category_id":"1"}]"#.to_vec()
                     }
                     "get_vod_categories" => br#"[{"category_id":"5","category_name":"Akcia"}]"#.to_vec(),
                     "get_series_categories" => br#"[{"category_id":"7","category_name":"Drama"}]"#.to_vec(),
@@ -5201,7 +5205,7 @@ mod testy {
         assert!(!r.prepni_oblubenu_prehravanej().unwrap().1);
     }
 
-    /// **H237** (vlastník 12. 12.: „logo stanice zobraz pri každej stanici – dnes ho má napr. ČT1“): panel po
+    /// **H237** (vlastník 12. 12.: „logo stanice zobraz pri každej stanici – dnes ho má napr. stanica A“): panel po
     /// prepnutí na stanicu, ktorej logo zoznam ešte nemá (mimo viditeľnej časti) – žiadosť o logo len tejto stanice
     /// v rozmere log zoznamu; po príchode loga ho panel má a ďalšia žiadosť nie je; stanica bez loga nič.
     #[test]
@@ -5296,7 +5300,7 @@ mod testy {
     #[test]
     fn jazyky_zvuku_stanic() {
         let k = |z: &str, s: &str| KlucStanice { zdroj: z.into(), stanica: s.into() };
-        let j = vec![(k("z1", "hbo"), "en".to_string()), (k("z1", "cinemax"), "en".to_string())];
+        let j = vec![(k("z1", "kinosal"), "en".to_string()), (k("z1", "klen"), "en".to_string())];
         assert_eq!(jazyky_z_textu(&jazyky_na_text(&j)), j);
         assert_eq!(jazyky_z_textu("v1\nz\ts\tces\nzle\nz\t\tcs\nz\tt\t"), [(k("z", "s"), "cs".to_string())]);
         assert!(jazyky_z_textu("v2\nz\ts\tcs").is_empty());
@@ -5338,7 +5342,7 @@ mod testy {
             (11, 2, false), // 110–119
             (35, 2, false), // 350–356
             (36, 2, true),  // 360+ nie je
-            (64, 2, true),  // „HBO“ – 640+ nie je
+            (64, 2, true),  // 640+ nie je
             (99, 2, true),
             (120, 3, true),
             (356, 3, true),
@@ -5823,8 +5827,7 @@ mod testy {
         );
         assert_eq!(r.potrebny_pokoj(), None, "raz po pohybe");
         assert!(matches!(r.pokoj().krok, KrokIptv::Nic));
-        // ▶ pred uplynutím pokoja: najprv Obľúbené, potom do obsahu (H202: nad Históriou Obľúbené filmy a seriály)
-        r.kluc(Kluc::Hore);
+        // ▶ pred pokojom: najprv Obľúbené (H452: jedna položka nad Históriou, záložka TV), potom do obsahu
         r.kluc(Kluc::Hore);
         assert_eq!(ziva_tv(&r).2, K::Historia, "pohyb bez pokoja kategóriu nemení");
         assert!(matches!(r.kluc(Kluc::Vpravo).krok, KrokIptv::Kresli));
@@ -5844,88 +5847,13 @@ mod testy {
             let (c, ..) = ziva_tv(&r);
             let ma = r.potrebny_pokoj().is_some();
             // H120: aktívne sú Obľúbené (obsah) – náhľad aj na Živú TV, Filmy a Seriály
-            assert_eq!(
-                ma,
-                matches!(c, Some(C::Historia | C::ZivaTv | C::Filmy | C::Serialy | C::OblubeneVod)),
-                "{c:?}"
-            );
+            assert_eq!(ma, matches!(c, Some(C::Historia | C::ZivaTv | C::Filmy | C::Serialy)), "{c:?}");
             if c == Some(C::Filmy) {
                 // Filmy bez OK v tej istej obrazovke – kategórie VOD sa vypýtajú, zameranie ostáva v menu
                 let v = r.pokoj();
                 assert!(matches!(v.krok, KrokIptv::Kresli) && ziva_tv(&r).1, "{v:?}");
                 assert!(v.prikazy.contains(&PrikazIptv::VodOtvor), "{:?}", v.prikazy);
             }
-        }
-    }
-
-    /// H57-3 (C 1f9de5d): pohyb v mriežke a kategóriách Živej TV prenesie len zmenené časti – obraz po nich je bod
-    /// po bode rovnaký ako celé kreslenie; aj dva kroky naraz (spoločný obdĺžnik).
-    #[test]
-    fn h57_3_casti_zivej_tv_ako_cele_kreslenie() {
-        use orchidea_tv::Kluc;
-        let v = vzhlad();
-        for (mierka, rozbalene) in [(2.0 / 3.0, false), (1.0, false), (1.0, true)] {
-            let nova = || {
-                let (mut r, _) = RelaciaIptv::nova(stupnica(), mierka);
-                r.minuta(1_800_000_000, 3600);
-                r.sprava(SpravaIptv::Stanice(Box::new(UdajeStanic {
-                    menu_rozbalene: rozbalene,
-                    ..udaje(40)
-                })));
-                r
-            };
-            let (mut r, mut vzor) = (nova(), nova());
-            let k = r.kresli(&v).unwrap();
-            let (sirka, vyska) = (k.p.sirka, k.p.vyska);
-            let mut tv = k.p.body;
-            let prenes =
-                |tv: &mut Vec<u32>, casti: &[(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)]| {
-                    for (c, p) in casti {
-                        let x0 = (c.x * mierka).round() as usize;
-                        let y0 = (c.y * mierka).round() as usize;
-                        assert!(x0 + p.sirka <= sirka && y0 + p.vyska <= vyska);
-                        for y in 0..p.vyska {
-                            let i = (y0 + y) * sirka + x0;
-                            tv[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
-                        }
-                    }
-                };
-            let mut casti_spolu = 0;
-            // jednotlivé kroky
-            for kl in
-                [Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vlavo, Kluc::Dole, Kluc::Dole, Kluc::Hore]
-            {
-                let krok = r.kluc(kl).krok;
-                vzor.kluc(kl);
-                match krok {
-                    KrokIptv::Nic => continue,
-                    KrokIptv::KresliOblast(c) => match r.kresli_casti(&v, &c) {
-                        Some(c) => {
-                            casti_spolu += 1;
-                            prenes(&mut tv, &c);
-                        }
-                        None => tv = r.kresli(&v).unwrap().p.body,
-                    },
-                    KrokIptv::Kresli => tv = r.kresli(&v).unwrap().p.body,
-                    x => panic!("{mierka} {kl:?}: {x:?}"),
-                }
-                let cele = vzor.kresli(&v).unwrap().p.body;
-                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
-                assert_eq!(rozdiel, 0, "{mierka} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
-            }
-            assert!(casti_spolu >= 4, "{mierka}: krokov len s časťami {casti_spolu}");
-            // dva kroky naraz (podržaná šípka) – spoločný obdĺžnik
-            let (a, b) = (r.kluc(Kluc::Vpravo).krok, r.kluc(Kluc::Dole).krok);
-            vzor.kluc(Kluc::Vpravo);
-            vzor.kluc(Kluc::Dole);
-            let (KrokIptv::KresliOblast(mut pa), KrokIptv::KresliOblast(pb)) = (a, b) else {
-                panic!("dva kroky")
-            };
-            pa.extend(pb);
-            let c = r.kresli_casti(&v, &pa).expect("časti oboch klávesov");
-            prenes(&mut tv, &c);
-            let cele = vzor.kresli(&v).unwrap().p.body;
-            assert_eq!(tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count(), 0, "{mierka}: dva kroky");
         }
     }
 
@@ -6844,7 +6772,7 @@ mod testy {
                 "/zoznam.m3u" => {
                     let ms = self.0.load(std::sync::atomic::Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(ms));
-                    (200, b"#EXTM3U\n#EXTINF:-1,Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1,Dvojka\nhttp://iptv.test/p/2.ts\n")
+                    (200, b"#EXTM3U\n#EXTINF:-1,Javor\nhttp://iptv.test/p/1.ts\n#EXTINF:-1,Cajka\nhttp://iptv.test/p/2.ts\n")
                 }
                 _ => (404, b""),
             };

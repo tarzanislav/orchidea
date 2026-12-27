@@ -101,8 +101,15 @@ fn udaje(plne: bool) -> UdajeSystemu {
         vypnut_krabicku: false,
         // H409: kvalita filmov IPTV (karta je) – pri plných údajoch predvolené Full HD
         iptv_kvalita_4k: plne.then_some(false),
+        // H441: pamätať polohu IPTV – v skúške H441 (`iptv_h441.rs`)
+        iptv_pamatat_polohu: None,
         // H420: rozloženie klávesnice – predvolené podľa jazyka
         klavesnica: Vec::new(),
+        // H437: abecedná klávesnica, písanie číslicami
+        klavesnica_abecedna: plne,
+        pisanie_prediktivne: false,
+        // fronta C bod 7: časovač vypnutia (riadok v skupine Filmy a televízia)
+        casovac: plne.then_some(Some(orchidea_tv::casovac::VolbaCasovaca::Minuty(30))),
     }
 }
 
@@ -245,7 +252,8 @@ fn pohyb_vyber_a_prikazy() {
             R::AlbumSukromne,
             // H173: „Vyskúšať šetrič“
             R::SetricUkazka,
-            // H409: kvalita filmov IPTV; H340: server médií hneď po štarte
+            // fronta C bod 7: časovač vypnutia; H409: kvalita filmov IPTV; H340: server médií hneď po štarte
+            R::CasovacVypnutia,
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,
@@ -334,6 +342,9 @@ fn pohyb_vyber_a_prikazy() {
         n.riadky(),
         [
             R::Format,
+            // H437: abecedná klávesnica, písanie číslicami (T9)
+            R::KlavesnicaAbecedna,
+            R::PisanieCislicami,
             R::Rezim,
             R::Ostrost4k,
             R::Televizor,
@@ -351,6 +362,19 @@ fn pohyb_vyber_a_prikazy() {
     // formát je len informácia
     assert_eq!(n.zameranie(), Some(R::Format));
     assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // H437: abecedná klávesnica (údaje skúšky: zapnutá), ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::KlavesnicaAbecedna));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::KlavesnicaAbecedna, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
+    // H437: písanie číslicami – vybrané Viacnásobné stlačenie, ◀ zavrie bez zmeny
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::PisanieCislicami));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::PisanieCislicami, 0));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
     k(&mut n, Kluc::Dole);
@@ -1220,6 +1244,9 @@ fn h239_priestorovy_zvuk_do_tv() {
     let r = n.riadky();
     let i = r.iter().position(|x| *x == R::VystupZvuku).unwrap();
     assert_eq!(r[i + 1], R::PriestorovyZvuk);
+    // fronta C bod 1: pod zoznamom je riadok nápovedy – pri plných údajoch je skupina Zvuk až po posune; poznámka
+    // je pod zameraným riadkom
+    na(&mut n, R::PriestorovyZvuk);
     merat_kontrast(true);
     let mut kr = n.kresli(&vz, 1.0);
     merat_kontrast(false);
@@ -1472,6 +1499,10 @@ fn h327_kopia_systemu_len_na_ziadost() {
     na(&mut n, R::KopiaSystemu);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::KopiaSystemu));
     assert_eq!(n.zameranie(), Some(R::KopiaSystemu), "Nastavenia ostali, ako boli");
+    // H477: Nahlásiť problém hneď za ním – OK vráti príkaz (obrazovku otvorí hostiteľ)
+    assert_eq!(r.get(i + 1), Some(&R::NahlasitProblem));
+    na(&mut n, R::NahlasitProblem);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::NahlasitProblem));
     // na 02 sa nič neposúva
     let mut zle = Vec::new();
     for vp in [VelkostPisma::Mensie, VelkostPisma::Bezne] {
@@ -1722,9 +1753,10 @@ fn h409_kvalita_filmov_iptv() {
     let st = StupnicaTv::REFERENCNA;
     let mut n = NastaveniaSystemu::nove(st, udaje(true));
     let r = n.riadky();
-    // H422: v Základných – skupina Filmy a televízia (za šetričom, nad Serverom médií po štarte)
+    // H422: v Základných – skupina Filmy a televízia (za šetričom a časovačom vypnutia – fronta C bod 7, nad Serverom
+    // médií po štarte)
     let i = r.iter().position(|x| *x == R::IptvKvalita).expect("riadok Kvalita filmov IPTV");
-    assert_eq!((r[i - 1], r[i + 1]), (R::SetricUkazka, R::S3PoStarte));
+    assert_eq!((r[i - 1], r[i + 1]), (R::CasovacVypnutia, R::S3PoStarte));
     assert_eq!(n.udaje().iptv_kvalita_4k, Some(false), "predvolené Full HD");
     // bez karty riadok nie je
     let bez = NastaveniaSystemu::nove(st, UdajeSystemu { iptv_kvalita_4k: None, ..udaje(true) });
@@ -1865,6 +1897,7 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
             R::SetricNaObrazku,
             R::AlbumSukromne,
             R::SetricUkazka,
+            R::CasovacVypnutia,
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,
@@ -1877,6 +1910,9 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         rozsir,
         [
             R::Format,
+            // H437: abecedná klávesnica, písanie číslicami (T9)
+            R::KlavesnicaAbecedna,
+            R::PisanieCislicami,
             R::Rezim,
             R::Ostrost4k,
             R::Televizor,
@@ -1892,6 +1928,8 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
             R::HlaseniaVon,
             R::Teplota,
             R::KopiaSystemu,
+            // H477: Nahlásiť problém za Vyrobiť nový kľúč ORCHIDEA
+            R::NahlasitProblem,
         ]
     );
     // všetky riadky obrazovky (aj podľa druhu šetriča) – každý práve na jednej stránke
@@ -1926,6 +1964,7 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         R::SetricBaliky,
         R::AlbumSukromne,
         R::KopiaSystemu,
+        R::NahlasitProblem,
         R::S3PoStarte,
         R::DniPocasia,
         R::HlaseniaVon,
@@ -1934,6 +1973,8 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         R::Rozsirene,
         R::PriechodVzdy,
         R::Klavesnica,
+        R::KlavesnicaAbecedna,
+        R::PisanieCislicami,
     ];
     let mut videne = Vec::new();
     for druh in DruhSetrica::VSETKY {
@@ -2102,5 +2143,44 @@ fn h422_texty() {
             ],
             [rozsirene, filmy, vypnute, zapnute]
         );
+    }
+}
+
+/// **H437:** „Abecedná klávesnica“ (Vypnuté / Zapnuté) a „Písanie číslicami“ – výber → príkaz pre hostiteľa.
+/// H454 (zlúčenie s H422): oba riadky v Rozšírených za Formátom (Základné ostávajú ako v H422).
+#[test]
+fn h437_abecedna_klavesnica() {
+    let st = StupnicaTv::REFERENCNA;
+    let r = NastaveniaSystemu::nove(st, udaje(true)).riadky();
+    assert!(!r.contains(&RiadokSystemu::KlavesnicaAbecedna));
+    assert!(!r.contains(&RiadokSystemu::PisanieCislicami));
+    let mut n = rozsirene(st, UdajeSystemu { klavesnica_abecedna: false, ..udaje(true) });
+    let rr = n.riadky();
+    let f = rr.iter().position(|x| *x == RiadokSystemu::Format).expect("Formát");
+    assert_eq!(rr[f + 1..f + 3], [RiadokSystemu::KlavesnicaAbecedna, RiadokSystemu::PisanieCislicami]);
+    let mut roz = rozsirene(st, udaje(true));
+    na(&mut roz, RiadokSystemu::PisanieCislicami);
+    roz.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    roz.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = roz.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::PisanieCislicami(true)));
+    assert!(roz.udaje().pisanie_prediktivne);
+    for (j, nazov) in [
+        (Jazyk::Sk, "Abecedná klávesnica"),
+        (Jazyk::Cs, "Abecední klávesnice"),
+        (Jazyk::En, "Alphabetical keyboard"),
+    ] {
+        assert_eq!(orchidea_tv::texty::text(j, "nastavenia.klavesnica_abecedna"), nazov);
+    }
+    na(&mut n, RiadokSystemu::KlavesnicaAbecedna);
+    n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+    let o = n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+    assert_eq!(o.prikaz, Some(PrikazSystemu::KlavesnicaAbecedna(true)));
+    assert!(n.udaje().klavesnica_abecedna);
+    for j in Jazyk::VSETKY {
+        let m = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk: j, ..udaje(true) });
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let _ = m.kresli(&v, 1.0);
     }
 }

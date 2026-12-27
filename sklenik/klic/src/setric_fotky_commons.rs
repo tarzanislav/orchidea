@@ -866,6 +866,11 @@ pub fn stav_balikov(jazyk: &str) -> Option<String> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Čakanie na správu vlákna šetriča v skúškach. Vlákno beží s najnižšou prioritou (nice 19, `sys::nizka_priorita`)
+    /// – pri súbežných skúškach na slabom stroji (CI ARM64 1 GB, 4 vlákna skúšok) dostane len zlomok procesora a 20 s
+    /// nestačilo (25. 12. 2026). Úspešná skúška nečaká dlhšie – `recv_timeout` sa vráti hneď po správe.
+    const CAKANIE_POZADIA: Duration = Duration::from_secs(120);
     use crate::setric_album::{PrikazAlbumu, SluzbaAlbumu, SpravaAlbumu};
     use std::sync::Arc;
 
@@ -1199,7 +1204,7 @@ mod skusky {
         )
         .unwrap();
         sl.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540, obdobie: None });
-        match rx.recv_timeout(Duration::from_secs(20)) {
+        match rx.recv_timeout(CAKANIE_POZADIA) {
             Ok(SpravaAlbumu::Fotka(f)) => {
                 assert_eq!((f.obraz.w, f.obraz.h), (960, 540));
                 assert_eq!(f.popis, ["Hrad (2021)", "Foto: Eva · CC BY-SA 4.0 · Wikimedia Commons"]);

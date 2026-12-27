@@ -467,6 +467,26 @@
       "odtlacky": "kryptografia/tests/wycheproof/zdroj.json"
     },
     {
+      "meno": "skúšobné vzory TV programu Večernica (tarzanislav/vecernica, 03-data/vektory) – H472, H473 (vzory v2)",
+      "trieda": "B",
+      "licencia": "Apache-2.0 (projekt Večernica vlastníka ORCHIDEE)",
+      "kde": "len skúšky – 16 súborov JSON v tvprogram/tests/vektory/ (vzory verzie 2 z pracovnej verzie podkladov z 27. 12. 2026 – len vymyslené stanice, aj veľké velky-program.json a velky-vysledky.json; nezmenené originály, SHA-256 každého v zdroj.json zhodné so zoznam.json Večernice – overuje tento nástroj); zahrnuté do skúšok cez include_str!, nie sú v programe; skutočný katalóg staníc stanice.json v repozitári nie je",
+      "ucel": "TV program v ORCHIDEI (H472) spôsobom „vlastný kód podľa vzorov“ (03-data/ROZHRANIE.md Večernice): vzory sú vstupy a presné výsledky jadra Večernice s vymyslenými stanicami – časová os, témy, krajina a rok z textov, párovanie, reklamy, filter s letným časom, večer a jedálniček, pohyb šípkami, trvalé označenie staníc (parovanie-stanic.json s vymysleným katalógom) a výber relácií (vyber.json); len dáta, kód TypeScript sa neprekladá ani nekopíruje",
+      "posudenie_charty": "vlastníkov projekt bez vojenského účelu; vymyslené stanice a relácie, žiadne skutočné mená ani súkromné údaje; použité len ako rozhodca správnosti",
+      "verzia": "vzory verzia 2, doplnok 0 – pracovná verzia balíka podkladov z 27. 12. 2026 (pôvodne commit 6865a1ba7ee0828d6b78e8fbc7e5f37234c8d017, 26. 12. 2026)",
+      "odtlacky": "tvprogram/tests/vektory/zdroj.json"
+    },
+    {
+      "meno": "podklady na vlastné vykreslenie TV programu Večernica (tarzanislav/vecernica, 03-data/zobrazenie) – H473",
+      "trieda": "B",
+      "licencia": "Apache-2.0 (projekt Večernica vlastníka ORCHIDEE)",
+      "kde": "rozlozenie.json nezmenený len v skúškach (tv/tests/vecernica/, SHA-256 v zdroj.json – overuje tento nástroj); hodnoty farieb z tokeny.json (7 tém pre deň a noc, 8 druhov relácií) prepísané skriptom do tabuľky tv/src/tvprogram/tokeny.rs a miery z rozlozenie.json do konštánt tv/src/tvprogram/rozlozenie.rs; ovladanie.json a nastavenia.json len prečítané (pravidlá vlastnými slovami v orchidea-tvprogram: ovladac, pohyb, nastavenia); obrázky zobrazení (obrazovky/*.png) len prezreté ako predloha, do repozitára nepatria; písmo Sofia Sans sa nepoužíva (ORCHIDEA kreslí písmom STONKA); katalóg staníc stanice.json do repozitára nepatrí – zariadenie ho načíta za behu z verejnej adresy",
+      "ucel": "obrazovky TV programu v ORCHIDEI (H473) s dizajnom a správaním podľa Večernice: farby, miery šiestich zobrazení a okien, stavy prvkov, ovládanie a nastavenia – len dáta, kód TypeScript sa neprekladá ani nekopíruje",
+      "posudenie_charty": "vlastníkov projekt bez vojenského účelu; len dizajnové hodnoty a miery, žiadne mená staníc ani súkromné údaje",
+      "verzia": "pracovná verzia balíka podkladov z 27. 12. 2026",
+      "odtlacky": "tv/tests/vecernica/zdroj.json"
+    },
+    {
       "meno": "popis verejného protokolu doplnkov médií (manifest.json) – len dokumentácia Markdown verejného repozitára SDK protokolu",
       "trieda": "B",
       "licencia": "MIT – text dokumentácie (nič sa neprevzalo)",
@@ -632,6 +652,14 @@
       "posudenie_charty": "obrázok (dáta), nie kód; autor súhlasí, licencia MIT dovoľuje šírenie s uvedením autora a textu licencie – oboje je v repozitári aj na karte; logo sa nemení (pravidlá brand/README.md); ORCHIDEA nie je oficiálnou súčasťou Kinovny",
       "suhlas_vlastnika": "22. 12. 2026 21:53 – výnimka pre jediný cudzí obrázok (vlastník, vlákno A)",
       "odkaz": "https://github.com/Kinovna/kinovna-sdk"
+    },
+    {
+      "meno": "Radio Browser – adresár internetových rádií (mená staníc, adresy prúdov, krajina, kodek)",
+      "trieda": "B",
+      "licencia": "voľné dielo (public domain) – dáta podľa api.radio-browser.info",
+      "kde": "lyra/radia/STANICE.TXT (štartovací zoznam rádií LÝRY), vytvára nastroje/radia_zoznam.py v CI (.github/workflows/udaje-radia.yml) z kurátorského zoznamu lyra/radia/KURATOR.TXT; každú adresu overí sonda; dátum v hlavičke súboru",
+      "ucel": "H430: záložka Rádiá v LÝRE – stanice CZ/SK najprv, potom témy; krabička adresár nevolá, žiadne počítadlo kliknutí ani hlasy (rozhodnutie vlastníka 25. 12. 2026)",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz, sonda a spracovanie vlastným nástrojom; médiá zo sankčného zoznamu EÚ (nariadenie 833/2014, príloha XV) sa skryjú"
     }
   ],
   "triedy": {

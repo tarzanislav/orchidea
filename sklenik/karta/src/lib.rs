@@ -681,6 +681,14 @@ pub struct NastavenieZariadenia {
     /// nikdy nezapnú. **H334:** chýba = rozhoduje `hyfa_krabicky=` v HYFA.TXT vlastníka (zberač v domácej sieti);
     /// `nie` = miestne veto (má prednosť aj pred diaľkou); `ano` platí vždy.
     pub robot: Option<bool>,
+    /// **H462 – robot „typický deň“ na meranie požiadaviek na server S3** (`robot_meranie=ano`): Hýfa raz denne
+    /// prejde Kinovňu ako bežná domácnosť (rozvrh [`Self::robot_rozvrh`]) a jej požiadavky sa rátajú ako človek
+    /// (pole `robot=` v `S3_POZIADAVKY`). Predvolené (chýba) aj `nie` = vypnutý; pri `rezim=pouzivatel` vždy vypnutý.
+    /// Do šablóny SKLENIK.TXT sa nepíše.
+    pub robot_meranie: Option<bool>,
+    /// **H462** – časy blokov robota (`robot_rozvrh=7:30,10:00,15:00,18:30` – ráno, dopoludnie, popoludnie,
+    /// večer; `-` blok vynechá). Karta overí len tvar, význam určí KLÍČ. Chýba = predvolený rozvrh.
+    pub robot_rozvrh: Option<String>,
     /// **H317** – Hýfa smie odomykať zdroje pri zmerane lepšom chladení (`hyfa_odomykanie=ano`: gigabit, strop
     /// 1908 MHz, 4 jadrá pri filme, rýchlejšie plagáty – vždy o jeden stupeň so štítom). Predvolené (chýba) aj `nie`
     /// = len v tieni (zapisuje, čo by urobila). Do šablóny SKLENIK.TXT sa nepíše (4 KB).
@@ -703,6 +711,14 @@ pub struct NastavenieZariadenia {
     /// chýba aj `ano` = zapnuté (podpísaný kanál, skúška a návrat R264), `nie` = vypnuté. Platí len pri
     /// `rezim=pouzivatel`; Zapisovač ho nepíše ani nemení. Do šablóny sa nepíše (4 KB).
     pub aktualizacie_pouzivatel: Option<bool>,
+    /// **H431 K0 (B, 25. 12. 2026)** – sonda sťahovania z Kinovne (`sonda_k0=ano`): KLÍČ pri prvom otvorenom detaile
+    /// filmu zistí, čo server dovoľuje (do denníka a čiernej skrinky len mená polí a čísla, nič nesťahuje). Chýba aj
+    /// `nie` = vypnutá. Zapína ju vlastník na skúšku; do šablóny sa nepíše (4 KB).
+    pub sonda_k0: bool,
+    /// **H464 (A, 26. 12. 2026)** – jednorazová sonda archívu IPTV (`iptv_sonda=ano`): KLÍČ po 2 min pokoja (nie
+    /// počas pozerania) zistí, čo dovoľuje archív Xtream (dni archívu, EPG, štandardné adresy archívu, stopy
+    /// a jazyky) – do denníka a čiernej skrinky len čísla a štruktúra. Chýba aj `nie` = vypnutá. Do šablóny sa nepíše.
+    pub iptv_sonda: bool,
     /// **H356** – kanál aktualizácií obrazu u používateľa (`kanal_pouzivatel=stabilny|skuska`): chýba aj `stabilny` =
     /// vydanie `pouzivatel-stabilne`; `skuska` (`Some(true)`) = vydanie `pouzivatel-skuska` (skúška vlastníka na 02
     /// pred vydaním rodine). Podpis aj overenie sú rovnaké. Do šablóny sa nepíše (4 KB).
@@ -1097,6 +1113,18 @@ impl NastavenieZariadenia {
                     Some(m) => n.robot = Some(m),
                     None => upozornenia.push(format!("riadok {}: {k} má byť ano alebo nie", i + 1)),
                 },
+                // H462: robot „typický deň“ (meranie požiadaviek na server S3) a jeho rozvrh
+                "robot_meranie" => match ano_nie(v) {
+                    Some(m) => n.robot_meranie = Some(m),
+                    None => upozornenia.push(format!("riadok {}: robot_meranie má byť ano alebo nie", i + 1)),
+                },
+                "robot_rozvrh"
+                    if v.len() <= 64 && v.chars().all(|c| c.is_ascii_digit() || ":,-".contains(c)) =>
+                {
+                    n.robot_rozvrh = Some(v.to_string())
+                }
+                "robot_rozvrh" => upozornenia
+                    .push(format!("riadok {}: robot_rozvrh má byť napr. 7:30,10:00,15:00,18:30", i + 1)),
                 // H317: servis Hýfy – odomykanie zdrojov a oprava dátovej časti (predvolene len tieň a správa)
                 "hyfa_odomykanie" | "hyfa_oprava" => match ano_nie(v) {
                     Some(m) if k == "hyfa_odomykanie" => n.hyfa_odomykanie = Some(m),
@@ -1158,6 +1186,18 @@ impl NastavenieZariadenia {
                     "vyvoj" | "vývoj" | "" => n.aktualizacie_bezne = None,
                     "bezne" | "bežne" | "bezny" | "bežný" => n.aktualizacie_bezne = Some(true),
                     _ => upozornenia.push(format!("riadok {}: aktualizacie má byť vyvoj alebo bezne", i + 1)),
+                },
+                // H431 K0: sonda sťahovania z Kinovne (skúška vlastníka)
+                "sonda_k0" => match ano_nie(v) {
+                    Some(a) => n.sonda_k0 = a,
+                    None if v.is_empty() => n.sonda_k0 = false,
+                    None => upozornenia.push(format!("riadok {}: sonda_k0 má byť ano alebo nie", i + 1)),
+                },
+                // H464: sonda archívu IPTV (skúška vlastníka)
+                "iptv_sonda" => match ano_nie(v) {
+                    Some(a) => n.iptv_sonda = a,
+                    None if v.is_empty() => n.iptv_sonda = false,
+                    None => upozornenia.push(format!("riadok {}: iptv_sonda má byť ano alebo nie", i + 1)),
                 },
                 // H350: kanál aktualizácií obrazu u používateľa
                 "aktualizacie_pouzivatel" => match ano_nie(v) {
@@ -1245,6 +1285,10 @@ impl NastavenieZariadenia {
         self.vytah_verejnych = Some(false);
         self.hyfa_odomykanie = Some(false);
         self.hyfa_oprava = Some(false);
+        // H462: robot na meranie nikdy na krabičke používateľa – H474: okrem skúšobného kanála (kľúč vlastníka 02)
+        if self.kanal_pouzivatel_skuska != Some(true) {
+            self.robot_meranie = Some(false);
+        }
         self.film_bez_zvuku = Some(false);
         self.domov.get_or_insert(true);
         self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
@@ -1488,6 +1532,19 @@ pub fn skusobny_obraz_skrateny(start: u64, oddiel: u64, na_klaster: u64) -> Vec<
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H462: robot na meranie – voľba a rozvrh; pri obraze u používateľa vždy vypnutý.
+    #[test]
+    fn robot_meranie_a_rozvrh() {
+        let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=ano\nrobot_rozvrh=7:30,10:00,-,18:30\n");
+        assert!(u.is_empty(), "{u:?}");
+        assert_eq!(n.robot_meranie, Some(true));
+        assert_eq!(n.robot_rozvrh.as_deref(), Some("7:30,10:00,-,18:30"));
+        let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=mozno\nrobot_rozvrh=rano\n");
+        assert_eq!((n.robot_meranie, n.robot_rozvrh, u.len()), (None, None, 2));
+        let (n, _) = NastavenieZariadenia::z_textu("rezim=pouzivatel\nrobot_meranie=ano\n");
+        assert_eq!(n.robot_meranie, Some(false));
+    }
     use std::io::Cursor;
 
     fn hex(b: &[u8]) -> String {
@@ -1973,6 +2030,17 @@ mod skusky {
         );
         assert_eq!(NastavenieZariadenia::z_textu("aktualizacie_pouzivatel=hej\n").1.len(), 1);
         assert!(!blok_prepinacov().contains("aktualizacie_pouzivatel"));
+        // H431 K0: sonda sťahovania – predvolene vypnutá, `ano` zapne aj u používateľa; do šablóny sa nepíše
+        assert!(!z.sonda_k0);
+        let (z, u) = NastavenieZariadenia::z_textu("rezim=pouzivatel\nsonda_k0=ano\n");
+        assert!(u.is_empty() && z.sonda_k0 && z.pouzivatel);
+        assert_eq!(NastavenieZariadenia::z_textu("sonda_k0=mozno\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("sonda_k0"));
+        // H464: sonda archívu IPTV – predvolene vypnutá; do šablóny sa nepíše
+        assert!(!z.iptv_sonda);
+        assert!(NastavenieZariadenia::z_textu("iptv_sonda=ano\n").0.iptv_sonda);
+        assert_eq!(NastavenieZariadenia::z_textu("iptv_sonda=asi\n").1.len(), 1);
+        assert!(!blok_prepinacov().contains("iptv_sonda"));
         // H356: kanál – predvolený stabilný (riadok chýba), `skuska` = skúšobné vydanie; do šablóny sa nepíše
         assert_eq!(z.kanal_pouzivatel_skuska, None);
         for (t, v) in [("stabilny", Some(false)), ("skuska", Some(true)), ("Skúška", Some(true)), ("", None)]

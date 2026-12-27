@@ -4,6 +4,9 @@
 //!
 //! Ovládanie: **OK** pauza a pokračovanie, **◀ ▶** (aj ▲ ▼ a tlačidlá ⏮ ⏭) predošlá a ďalšia skladba, **Späť**
 //! zastaví a vráti zoznam. Tlačidlá ⏯ ⏭ ⏮ ⏹ ovládača spracuje hostiteľ priamo (aj pri zhasnutom obraze).
+//!
+//! **Rádio (H430):** tá istá obrazovka ([`PrehravaHudbu::radio`]) – meno stanice namiesto skladby, pod ním práve
+//! hraná skladba (ICY) alebo formát stanice, ikona živého vysielania a nápoveda rádia; poradie = stanica v zozname.
 
 use crate::kreslenie::Vzhlad;
 use crate::s3::detail::skrat;
@@ -54,11 +57,27 @@ pub struct PrehravaHudbu {
     stupnica: StupnicaTv,
     skladba: PopisSkladby,
     stav: StavHudby,
+    /// rádio (H430): `skladba.nazov` = stanica, `skladba.album` = práve hraná skladba alebo formát stanice
+    radio: bool,
 }
 
 impl PrehravaHudbu {
     pub fn nova(st: StupnicaTv, skladba: PopisSkladby) -> PrehravaHudbu {
-        PrehravaHudbu { stupnica: st, skladba, stav: StavHudby::Otvara }
+        PrehravaHudbu { stupnica: st, skladba, stav: StavHudby::Otvara, radio: false }
+    }
+
+    /// Obrazovka rádia (H430): `stanica.nazov` = meno stanice, `stanica.album` = skladba (ICY) alebo popis stanice.
+    pub fn radio(st: StupnicaTv, stanica: PopisSkladby) -> PrehravaHudbu {
+        PrehravaHudbu { radio: true, ..PrehravaHudbu::nova(st, stanica) }
+    }
+
+    /// Nový druhý riadok (skladba z ICY) bez zmeny stavu; `true` = obraz sa zmenil.
+    pub fn nastav_album(&mut self, album: &str) -> bool {
+        if self.skladba.album == album {
+            return false;
+        }
+        self.skladba.album = album.to_string();
+        true
     }
 
     pub fn skladba(&self) -> &PopisSkladby {
@@ -131,7 +150,8 @@ impl PrehravaHudbu {
         let z_napovedy = H - st.okraj_y() + DOLE * st.popis.velkost;
         let z_zhasne = z_napovedy - rozstup_riadkov(st.popis);
         let dole = z_zhasne - HORE * st.popis.velkost - r(24.0);
-        let napoveda = skrat(&k, texty::text(j, "lyra.napoveda.hudba"), sirka, st.popis);
+        let kluc_napovedy = if self.radio { "lyra.napoveda.radio" } else { "lyra.napoveda.hudba" };
+        let napoveda = skrat(&k, texty::text(j, kluc_napovedy), sirka, st.popis);
         k.text_v_strede(&napoveda, x, sirka, z_napovedy, st.popis, druhy);
         let zhasne = skrat(&k, texty::text(j, "lyra.hudba.obraz_zhasne"), sirka, st.popis);
         k.text_v_strede(&zhasne, x, sirka, z_zhasne, st.popis, druhy);
@@ -161,7 +181,11 @@ impl PrehravaHudbu {
         if s_ikonou {
             let farba =
                 if self.stav == StavHudby::Pauza { druhy } else { zmiesaj(pozadie, t.akcent_v_texte, 230) };
-            let symbol = if self.stav == StavHudby::Pauza { Ikona::Pauza } else { Ikona::Hudba };
+            let symbol = match (self.stav, self.radio) {
+                (StavHudby::Pauza, _) => Ikona::Pauza,
+                (_, true) => Ikona::ZivaTv,
+                (_, false) => Ikona::Hudba,
+            };
             k.ikona(symbol, (w_plochy - ikona) / 2.0, y, ikona, farba);
             y += ikona + r(32.0);
         }

@@ -9,15 +9,20 @@
 //!   spúšťací disk (podľa mena ani podľa totožnosti – podpis MBR a číslo zväzku 1. oddielu, [`Totoznost`]), žiadny jeho
 //!   oddiel nie je pripojený, nie je len na čítanie. **Vstavaná pamäť (eMMC – `mmcblk…`, napr. X96) ani karta v slote
 //!   krabičky nikdy** – zapisovač ich ani neotvorí ([`linux::otvor_ciel`] znova overí meno a cestu USB a otvára výlučne,
-//!   `O_EXCL` – pripojený disk jadro nepustí). Disky, ktoré boli pripojené už pri štarte, sa neponúkajú.
-//! - **Nič sa nemaže bez potvrdenia:** ponuka → (1. potvrdenie) šetrné overenie, ktoré obsah disku nemení → výsledok →
-//!   (2. potvrdenie s veľkosťou a modelom, zameranie na „Zrušiť“) → klon. Potvrdenie platí len od človeka
-//!   ([`crate::otazka::BranaCloveka`] – Hýfa nič nepotvrdí).
+//!   `O_EXCL` – pripojený disk jadro nepustí). **H477:** len USB 8–256 GB ([`NAJVACSI_CIEL`]).
+//! - **H477 – nič sa nemaže bez potvrdenia a nič sa neponúka samo:** len tlačidlo „Vyrobiť nový kľúč ORCHIDEA“
+//!   v Nastaveniach → Systém → výpis obsahu cieľa **len čítaním** ([`vypis`]) → potvrdenie **4 náhodnými číslicami**
+//!   na ovládači (predvolené Zrušiť) → **odpočet 10 s** → až potom prvý zápis (šetrné overenie a hneď klon) –
+//!   [`automat`]. Potvrdenie platí len od človeka ([`crate::otazka::BranaCloveka`] – Hýfa nič nepotvrdí).
+//!   **Kópia obsahuje všetky nastavenia** (celý 2. oddiel: `ORCHIDEA/NASTAVENIA` – IPTV, Kinovňa, počasie,
+//!   obľúbené –, `PAMAT`, albumy …) súbor po súbore bajt po bajte – aj tajné údaje presne v tvare, v akom ich
+//!   krabička na karte uchováva (nič sa nedešifruje ani neprepisuje); nič z karty nie je viazané na sériové číslo
+//!   média (menovka, číslo zväzku a podpis MBR sa prenesú), takže nový kľúč v tej istej krabičke funguje hneď.
 //! - **Polovičný klon sa nikdy nepoužije:** prvý zápis klonu vynuluje sektor 0 (bez tabuľky oddielov sa z disku
 //!   nedá naštartovať a nič ho nepovažuje za kartu ORCHIDEA); tabuľka oddielov sa zapíše **úplne nakoniec**, až keď
 //!   sú všetky súbory, zavádzač a súborové systémy overené čítaním z média. Prerušenie, chyba alebo výpadok prúdu
 //!   = sektor 0 ostane nulový (pri chybe sa vynuluje ešte raz) – disk je neplatný.
-//! - **Počas klonu nebeží film ani aktualizácia:** ponuka len bez filmu a hybridu, otázka je v Domove modálna,
+//! - **Počas klonu nebeží film ani aktualizácia:** žiadosť len bez filmu a hybridu, otázka je v Domove modálna,
 //!   aktualizácia sa nesťahuje ani nereštartuje ([`crate::aktualizacia::klon_bezi`]).
 //! - **Teplo:** zápis po dávkach [`DAVKA`] (zápis na médium, potom rozhodnutie [`Tempo`]): pri teplote krabičky
 //!   [`PAUZA_NAD_CIELOM`] °C nad cieľom strážcu pauza do [`POKRACUJ_NAD_CIELOM`]; kľúč teplotu nehlási – keď jeho
@@ -38,7 +43,6 @@
 //! v súbore. `Write::flush` cieľa musí zapísať na médium a zahodiť vyrovnávaciu pamäť (inak by overenie čítalo
 //! z RAM) – [`linux::Zariadenie`].
 
-use crate::otazka::Otazka;
 use sklenik_korene::oddiel::{self, NAJMENEJ_SEKTOROV, NOVA, PRVY_OD, SEKTOR, Zaznam};
 use sklenik_korene::skuska_uloziska as skuska;
 use sklenik_korene::zaloha_karty::{Polozka, Zvazok};
@@ -60,14 +64,9 @@ pub const PAUZA_KLUCA: Duration = Duration::from_secs(60);
 const ODSTUP_PAUZY_KLUCA: Duration = Duration::from_secs(300);
 /// Najdlhšia súvislá pauza pre teplo – potom sa klon zastaví (disk ostane neplatný).
 pub const NAJDLHSIA_PAUZA: Duration = Duration::from_secs(15 * 60);
-/// Otázka bez odpovede sa po tomto čase zavrie.
-pub const LEHOTA_OTAZKY: Duration = Duration::from_secs(10 * 60);
-/// Výsledok (hotovo, chyba) ostane na obrazovke najviac toľko.
-pub const LEHOTA_VYSLEDKU: Duration = Duration::from_secs(30 * 60);
-/// Otázka sa Domovu zopakuje (napr. po obnove Domova poistkou) …
-const OPAKOVANIE: Duration = Duration::from_secs(15);
-/// … priebeh najčastejšie raz za.
-const PRIEBEH_KAZDYCH: Duration = Duration::from_secs(2);
+/// **H477:** najväčší cieľ – kľúč „256 GB“ (s rezervou na kľúče, ktoré hlásia o pár percent viac). Väčší disk
+/// (napr. externý pevný disk s filmami) nikdy nie je cieľ.
+pub const NAJVACSI_CIEL: u64 = 270_000_000_000;
 /// Rezerva miesta na priečinky a zaokrúhlenie (bajty) pri odhade, či sa údaje zmestia.
 const REZERVA: u64 = 64 << 20;
 /// Blok šetrnej skúšky (násobok 4096 – zarovnanie O_DIRECT).
@@ -92,10 +91,9 @@ pub struct Disk {
     pub len_citanie: bool,
     /// druh pamäťovej karty podľa jadra (`MMC` = eMMC, `SD`), pri USB prázdny
     pub druh: String,
-    /// **H327:** disk je úplne prázdny (bez oddielov, alebo len FAT32 bez súborov –
-    /// [`oddiel::obsah_disku`]). Len taký disk sa po zasunutí ponúkne sám; disk s údajmi používateľa len na
-    /// žiadosť z Nastavení. Kým sa obsah neprečítal, `false` (zatvorené pri neistote).
-    pub prazdny: bool,
+    /// **H477:** odtlačok výpisu obsahu ([`vypis::odtlacok`]) – zapisovač ho pred prvým zápisom overí znova (iný
+    /// kľúč rovnakého modelu a veľkosti = nezapíše sa nič). `None` = výpis ešte nebol.
+    pub odtlacok: Option<u32>,
 }
 
 /// Prečo disk nemôže byť cieľom.
@@ -114,6 +112,8 @@ pub enum Vylucenie {
     Prazdny,
     /// menší ako najmenšia karta (bajty)
     Maly,
+    /// **H477:** väčší ako kľúč 256 GB ([`NAJVACSI_CIEL`])
+    Velky,
 }
 
 impl Vylucenie {
@@ -126,6 +126,7 @@ impl Vylucenie {
             Vylucenie::LenCitanie => "len_citanie",
             Vylucenie::Prazdny => "prazdny",
             Vylucenie::Maly => "maly",
+            Vylucenie::Velky => "velky",
         }
     }
 }
@@ -172,7 +173,7 @@ pub fn disky(koren: &Path) -> Vec<Disk> {
                 usb: cesta.split('/').any(|c| c.starts_with("usb")),
                 len_citanie: citaj(&b.join("ro")).as_deref() == Some("1"),
                 druh: citaj(&b.join("device/type")).unwrap_or_default(),
-                prazdny: false,
+                odtlacok: None,
                 meno,
             }
         })
@@ -197,7 +198,8 @@ pub fn pripojeny(meno: &str, pripojenia: &str) -> bool {
     })
 }
 
-/// Smie byť disk cieľom klonu? `spustaci` = disk, z ktorého krabička beží (`sda`, `mmcblk0`).
+/// Smie byť disk cieľom klonu? `spustaci` = disk, z ktorého krabička beží (`sda`, `mmcblk0`). **H477:** len USB
+/// 8–256 GB.
 pub fn posud(d: &Disk, spustaci: Option<&str>, pripojenia: &str) -> Result<(), Vylucenie> {
     if d.meno.starts_with("mmcblk") || d.druh == "MMC" || d.druh == "SD" {
         return Err(Vylucenie::Vstavana);
@@ -219,6 +221,9 @@ pub fn posud(d: &Disk, spustaci: Option<&str>, pripojenia: &str) -> Result<(), V
     }
     if d.bajtov < najmensi_ciel() {
         return Err(Vylucenie::Maly);
+    }
+    if d.bajtov > NAJVACSI_CIEL {
+        return Err(Vylucenie::Velky);
     }
     Ok(())
 }
@@ -895,535 +900,9 @@ pub fn z_rozpoctu(t: &str, k: &str) -> Option<f64> {
 
 // ---------------------------------------------------------------- stavový automat (proces 1)
 
-/// Správa vlákna klonu.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Sprava {
-    Priebeh {
-        faza: Faza,
-        promile: u16,
-        teplota: Option<f64>,
-        pauza: Option<Pauza>,
-    },
-    /// šetrné overenie hotové: (overenie, bajtov údajov zdroja) alebo chyba
-    Overene(Result<(Overenie, u64), String>),
-    /// klon hotový (trvanie s) alebo chyba
-    Hotovo(Result<(Vysledok, u64), String>),
-}
-
-/// Príkaz pre vlákno klonu (vykoná ho proces 1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Prikaz {
-    Overit(Disk),
-    Klonovat(Disk),
-    Zrus,
-}
-
-/// Výstup automatu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Vystup {
-    /// riadok pre Domov (`OTAZKA …`, `OTAZKA_ZAVRI …`)
-    Domovu(String),
-    /// riadok denníka a zberaču (`KLON …`)
-    Dennik(String),
-    Prikaz(Prikaz),
-}
-
-/// Na čo krabička spúšťa: karta (01, RPi) alebo USB kľúč (02) – text „vymeňte kartu / USB kľúč“.
-pub fn nosic(spustaci: Option<&str>) -> &'static str {
-    if spustaci.is_some_and(|s| s.trim_start_matches("/dev/").starts_with("sd")) { "kluc" } else { "karta" }
-}
-
-#[derive(Debug, Clone)]
-enum Stav {
-    Nic,
-    Ponuka { disk: Disk },
-    Overuje { disk: Disk, promile: u16 },
-    Vysledok { disk: Disk, dovod: Option<&'static str> },
-    Potvrdenie { disk: Disk },
-    Kopiruje { disk: Disk, promile: u16, faza: Faza, teplota: Option<f64>, pauza: Option<Pauza>, od: Instant },
-    Koniec,
-}
-
-/// Automat klonu v procese 1 – čistý, čas zvonka (skúšky bez vlákien).
-#[derive(Debug)]
-pub struct Automat {
-    stav: Stav,
-    id: u64,
-    /// otázka na obrazovke a kedy odišla
-    otazka: Option<(Otazka, Instant)>,
-    /// od kedy čaká otázka alebo výsledok
-    od: Instant,
-    /// mená diskov z posledného prehľadu (`None` = ešte nebol – disky pri štarte sa neponúkajú)
-    zname: Option<Vec<String>>,
-    /// disky, ktoré človek odmietol (do odpojenia)
-    odmietnute: Vec<String>,
-    /// nový vhodný disk čaká, kým Domov bude môcť ukázať otázku
-    caka: Option<(Disk, Instant)>,
-    spustaci: Option<String>,
-}
-
-impl Automat {
-    pub fn novy(spustaci: Option<&str>, teraz: Instant) -> Automat {
-        Automat {
-            stav: Stav::Nic,
-            id: 0,
-            otazka: None,
-            od: teraz,
-            zname: None,
-            odmietnute: Vec::new(),
-            caka: None,
-            spustaci: spustaci.map(|s| s.trim_start_matches("/dev/").to_string()),
-        }
-    }
-
-    /// Je klon v behu (otázka, overenie, kopírovanie, výsledok na obrazovke)? Vtedy je to činnosť človeka (obraz
-    /// nezhasne, meranie pri nečinnosti a Hýfa počkajú).
-    pub fn aktivny(&self) -> bool {
-        !matches!(self.stav, Stav::Nic)
-    }
-
-    /// Zapisuje sa / overuje sa disk – aktualizácia nesmie sťahovať ani reštartovať.
-    pub fn pracuje(&self) -> bool {
-        matches!(self.stav, Stav::Overuje { .. } | Stav::Kopiruje { .. })
-    }
-
-    pub fn spustaci(&self) -> Option<&str> {
-        self.spustaci.as_deref()
-    }
-
-    fn otazka(&mut self, o: Otazka, teraz: Instant, v: &mut Vec<Vystup>) {
-        v.push(Vystup::Domovu(o.riadok()));
-        self.otazka = Some((o, teraz));
-    }
-
-    fn nova_otazka(&mut self, druh: &'static str) -> Otazka {
-        self.id += 1;
-        Otazka::nova(self.id, druh)
-    }
-
-    fn zavri(&mut self, teraz: Instant, v: &mut Vec<Vystup>) {
-        if let Some((o, _)) = self.otazka.take() {
-            v.push(Vystup::Domovu(crate::otazka::riadok_zavri(o.id)));
-        }
-        self.stav = Stav::Nic;
-        self.od = teraz;
-    }
-
-    fn koniec(&mut self, o: Otazka, teraz: Instant, v: &mut Vec<Vystup>) {
-        self.stav = Stav::Koniec;
-        self.od = teraz;
-        self.otazka(o, teraz, v);
-    }
-
-    /// Prehľad diskov po udalosti jadra (pripojenie, odpojenie). `posudok` = [`posud`] a totožnosť každého disku.
-    pub fn disky(&mut self, d: Vec<(Disk, Result<(), Vylucenie>)>, teraz: Instant) -> Vec<Vystup> {
-        let mut v = Vec::new();
-        let mena: Vec<String> = d.iter().map(|(x, _)| x.meno.clone()).collect();
-        let Some(zname) = self.zname.replace(mena.clone()) else {
-            // prvý prehľad (štart): tieto disky sa neponúkajú
-            return v;
-        };
-        // odpojené
-        self.odmietnute.retain(|m| mena.contains(m));
-        if self.caka.as_ref().is_some_and(|(c, _)| !mena.contains(&c.meno)) {
-            self.caka = None;
-        }
-        let aktualny = match &self.stav {
-            Stav::Ponuka { disk }
-            | Stav::Overuje { disk, .. }
-            | Stav::Vysledok { disk, .. }
-            | Stav::Potvrdenie { disk }
-            | Stav::Kopiruje { disk, .. } => Some(disk.clone()),
-            _ => None,
-        };
-        if let Some(disk) = aktualny
-            && !d.iter().any(|(x, _)| x.meno == disk.meno && x.bajtov == disk.bajtov)
-        {
-            let pracoval = self.pracuje();
-            v.push(Vystup::Dennik(format!(
-                "KLON odpojený disk {} – {}",
-                disk.meno,
-                if pracoval { "klon zastavený, disk je neplatný" } else { "otázka zavretá" }
-            )));
-            if pracoval {
-                v.push(Vystup::Prikaz(Prikaz::Zrus));
-                let o = self.nova_otazka("klon_chyba").s("dovod", "odpojeny");
-                self.koniec(o, teraz, &mut v);
-            } else {
-                self.zavri(teraz, &mut v);
-            }
-        }
-        // nové
-        for (disk, posudok) in d {
-            if zname.contains(&disk.meno) {
-                continue;
-            }
-            match posudok {
-                Ok(()) if self.spustaci.is_none() => v.push(Vystup::Dennik(format!(
-                    "KLON nový disk {} – nevie sa, z ktorého disku krabička beží (SKLENIK.TXT) – klon sa neponúka",
-                    disk.meno
-                ))),
-                // H327: na disku sú (alebo môžu byť) údaje človeka – nič sa neponúka samo
-                Ok(()) if !disk.prazdny => v.push(Vystup::Dennik(format!(
-                    "KLON nový disk {} {} – nie je prázdny, kópia systému sa neponúka (len z Nastavení)",
-                    disk.meno,
-                    gb(disk.bajtov)
-                ))),
-                Ok(()) => {
-                    v.push(Vystup::Dennik(format!(
-                        "KLON nový disk {} {} ({}) – prázdny, vhodný cieľ, ponuka na TV",
-                        disk.meno,
-                        gb(disk.bajtov),
-                        if disk.popis.is_empty() { "bez mena" } else { &disk.popis }
-                    )));
-                    self.caka = Some((disk, teraz));
-                }
-                Err(e) => v.push(Vystup::Dennik(format!(
-                    "KLON nový disk {} {} – nie je cieľ ({})",
-                    disk.meno,
-                    gb(disk.bajtov),
-                    e.slovo()
-                ))),
-            }
-        }
-        v
-    }
-
-    /// **H327 – žiadosť z Nastavení („Kópia systému“).** `d` = čerstvý prehľad diskov s posudkom ([`posud`],
-    /// totožnosť). Ponuka vznikne, len keď je vhodný **práve jeden** disk – pri viacerých sa nevyberá (človek
-    /// nevie, ktorý by sa zmazal). `od_cloveka` = žiadosť prešla bránou človeka (Hýfa kópiu nezačne). Disk s údajmi
-    /// dostane v otázke `udaje=1` – Domov povie hneď v prvom kroku, že sa celý zmaže.
-    pub fn z_nastaveni(
-        &mut self,
-        d: Vec<(Disk, Result<(), Vylucenie>)>,
-        od_cloveka: bool,
-        teraz: Instant,
-    ) -> Vec<Vystup> {
-        let mut v = Vec::new();
-        if !od_cloveka {
-            v.push(Vystup::Dennik("KLON žiadosť z Nastavení bez klávesu človeka (robot?) – zahodená".into()));
-            return v;
-        }
-        if !matches!(self.stav, Stav::Nic) {
-            v.push(Vystup::Dennik(
-                "KLON žiadosť z Nastavení – kópia systému už beží alebo čaká na odpoveď".into(),
-            ));
-            return v;
-        }
-        self.zname = Some(d.iter().map(|(x, _)| x.meno.clone()).collect());
-        self.caka = None;
-        let mut vhodne: Vec<Disk> = d.into_iter().filter(|(_, p)| p.is_ok()).map(|(x, _)| x).collect();
-        let dovod = match (self.spustaci.is_some(), vhodne.len()) {
-            (false, _) => Some("spustaci"),
-            (true, 0) => Some("ziadny"),
-            (true, 1) => None,
-            (true, _) => Some("viac"),
-        };
-        if let Some(dovod) = dovod {
-            v.push(Vystup::Dennik(format!(
-                "KLON žiadosť z Nastavení – nič sa neponúka ({dovod}, vhodných diskov {})",
-                vhodne.len()
-            )));
-            let o = self.nova_otazka("klon_ziadny").s("dovod", dovod);
-            self.koniec(o, teraz, &mut v);
-            return v;
-        }
-        let Some(disk) = vhodne.pop() else { return v };
-        v.push(Vystup::Dennik(format!(
-            "KLON žiadosť z Nastavení – disk {} {} ({}), {}",
-            disk.meno,
-            gb(disk.bajtov),
-            if disk.popis.is_empty() { "bez mena" } else { &disk.popis },
-            if disk.prazdny { "prázdny" } else { "sú na ňom údaje – otázka na to upozorní" }
-        )));
-        self.odmietnute.retain(|m| *m != disk.meno);
-        let o = self
-            .nova_otazka("klon_najdeny")
-            .s("model", &disk.popis)
-            .s("bajtov", disk.bajtov)
-            .s("nosic", nosic(self.spustaci.as_deref()))
-            .s("zdroj", "nastavenia")
-            .s("udaje", u8::from(!disk.prazdny));
-        self.stav = Stav::Ponuka { disk };
-        self.od = teraz;
-        self.otazka(o, teraz, &mut v);
-        v
-    }
-
-    /// Odpoveď Domova. `od_cloveka` = prešla bránou človeka (Hýfa nič nespustí).
-    pub fn odpoved(&mut self, id: u64, volba: &str, od_cloveka: bool, teraz: Instant) -> Vec<Vystup> {
-        let mut v = Vec::new();
-        if self.otazka.as_ref().is_none_or(|(o, _)| o.id != id) {
-            return v;
-        }
-        let zrusit = matches!(volba, "nie" | "zrusit" | "zastavit" | "ok" | "zavri" | crate::otazka::SPAT);
-        if !zrusit && !od_cloveka {
-            v.push(Vystup::Dennik(format!("KLON odpoveď „{volba}“ bez klávesu človeka (robot?) – zahodená")));
-            return v;
-        }
-        match (self.stav.clone(), volba) {
-            (Stav::Ponuka { disk }, "overit") => {
-                v.push(Vystup::Dennik(format!("KLON 1. potvrdenie – šetrné overenie disku {}", disk.meno)));
-                v.push(Vystup::Prikaz(Prikaz::Overit(disk.clone())));
-                let o = self
-                    .nova_otazka("klon_overuje")
-                    .s("model", &disk.popis)
-                    .s("bajtov", disk.bajtov)
-                    .s("priebeh", 0);
-                self.stav = Stav::Overuje { disk, promile: 0 };
-                self.od = teraz;
-                self.otazka(o, teraz, &mut v);
-            }
-            (Stav::Ponuka { disk }, _) => {
-                v.push(Vystup::Dennik(format!("KLON ponuka odmietnutá ({volba}) – disk {}", disk.meno)));
-                self.odmietnute.push(disk.meno);
-                self.zavri(teraz, &mut v);
-            }
-            (Stav::Overuje { disk, .. }, "zrusit" | crate::otazka::SPAT) => {
-                v.push(Vystup::Prikaz(Prikaz::Zrus));
-                v.push(Vystup::Dennik("KLON overenie zrušené človekom".into()));
-                self.odmietnute.push(disk.meno);
-                self.zavri(teraz, &mut v);
-            }
-            (Stav::Vysledok { disk, dovod: None, .. }, "pokracovat") => {
-                let o = self.nova_otazka("klon_potvrd").s("model", &disk.popis).s("bajtov", disk.bajtov);
-                self.stav = Stav::Potvrdenie { disk };
-                self.od = teraz;
-                self.otazka(o, teraz, &mut v);
-            }
-            (Stav::Vysledok { disk, .. } | Stav::Potvrdenie { disk }, _) if volba != "potvrdzujem" => {
-                v.push(Vystup::Dennik(format!(
-                    "KLON zrušené pred zápisom ({volba}) – disk {} sa nezmenil",
-                    disk.meno
-                )));
-                self.odmietnute.push(disk.meno);
-                self.zavri(teraz, &mut v);
-            }
-            (Stav::Potvrdenie { disk }, "potvrdzujem") => {
-                v.push(Vystup::Dennik(format!(
-                    "KLON 2. potvrdenie – klon na {} {} ({}) začína",
-                    disk.meno,
-                    gb(disk.bajtov),
-                    disk.popis
-                )));
-                v.push(Vystup::Prikaz(Prikaz::Klonovat(disk.clone())));
-                let o = self.nova_otazka("klon_kopiruje").s("faza", Faza::Priprava.slovo()).s("priebeh", 0);
-                self.stav = Stav::Kopiruje {
-                    disk,
-                    promile: 0,
-                    faza: Faza::Priprava,
-                    teplota: None,
-                    pauza: None,
-                    od: teraz,
-                };
-                self.od = teraz;
-                self.otazka(o, teraz, &mut v);
-            }
-            (Stav::Kopiruje { .. }, "zastavit") => {
-                v.push(Vystup::Prikaz(Prikaz::Zrus));
-                v.push(Vystup::Dennik("KLON zastavený človekom – disk ostane neplatný".into()));
-            }
-            (Stav::Koniec, _) => self.zavri(teraz, &mut v),
-            _ => {}
-        }
-        v
-    }
-
-    /// Správa vlákna.
-    pub fn sprava(&mut self, s: Sprava, teraz: Instant) -> Vec<Vystup> {
-        let mut v = Vec::new();
-        match (self.stav.clone(), s) {
-            (Stav::Overuje { disk, .. }, Sprava::Priebeh { promile, .. }) => {
-                self.stav = Stav::Overuje { disk, promile };
-            }
-            (Stav::Overuje { disk, .. }, Sprava::Overene(Ok((o, potrebne)))) => {
-                let dovod = nevhodny(&o, potrebne);
-                v.push(Vystup::Dennik(format!(
-                    "KLON overenie {}: kapacita {} (skutočná {}{}) zápis {:.1} MB/s čítanie {:.1} MB/s \
-                     zapisovatelny={} zlych={} údajov {} – {}",
-                    disk.meno,
-                    gb(o.hlasena),
-                    gb(o.skutocna),
-                    if o.falosna { ", FALOŠNÁ" } else { "" },
-                    o.zapis_mbs,
-                    o.citanie_mbs,
-                    o.zapis,
-                    o.zlych,
-                    gb(potrebne),
-                    dovod.unwrap_or("vhodný")
-                )));
-                let ot = self
-                    .nova_otazka("klon_vysledok")
-                    .s("model", &disk.popis)
-                    .s("bajtov", o.hlasena)
-                    .s("skutocne", o.skutocna)
-                    .s("falosna", u8::from(o.falosna))
-                    .s("zapis", (o.zapis_mbs * 10.0).round() as u64)
-                    .s("citanie", (o.citanie_mbs * 10.0).round() as u64)
-                    .s("zapisovatelny", o.zapis)
-                    .s("potrebne", potrebne)
-                    .s("odhad_s", odhad_s(&o, potrebne))
-                    .s("dovod", dovod.unwrap_or("-"));
-                self.stav = Stav::Vysledok { disk, dovod };
-                self.od = teraz;
-                self.otazka(ot, teraz, &mut v);
-            }
-            (Stav::Overuje { disk, .. }, Sprava::Overene(Err(e))) => {
-                v.push(Vystup::Dennik(format!("KLON overenie {} zlyhalo: {e}", disk.meno)));
-                self.odmietnute.push(disk.meno);
-                let o = self.nova_otazka("klon_chyba").s("dovod", "overenie").s("sprava", e);
-                self.koniec(o, teraz, &mut v);
-            }
-            (Stav::Kopiruje { disk, od, .. }, Sprava::Priebeh { faza, promile, teplota, pauza }) => {
-                let predtym = match &self.stav {
-                    Stav::Kopiruje { pauza, .. } => *pauza,
-                    _ => None,
-                };
-                if pauza != predtym {
-                    v.push(Vystup::Dennik(match pauza {
-                        Some(p) => format!(
-                            "KLON pauza ({}) pri {:.0} %, teplota {}",
-                            p.slovo(),
-                            f64::from(promile) / 10.0,
-                            teplota.map_or("?".into(), |t| format!("{t:.1} °C"))
-                        ),
-                        None => "KLON pokračuje po pauze".into(),
-                    }));
-                }
-                self.stav = Stav::Kopiruje { disk, promile, faza, teplota, pauza, od };
-            }
-            (Stav::Kopiruje { disk, od, .. }, Sprava::Hotovo(Ok((r, trvanie_s)))) => {
-                v.push(Vystup::Dennik(format!(
-                    "KLON hotovo na {} ({}): {} súborov, {}, CRC-32 overené (súčet {:08X}), oddiel 2 = {}, {} s{}",
-                    disk.meno,
-                    disk.popis,
-                    r.suborov,
-                    gb(r.bajtov),
-                    r.sucet,
-                    gb(u64::from(r.plan.p2.dlzka) * SEKTOR),
-                    trvanie_s.max(teraz.duration_since(od).as_secs()),
-                    if r.vynechane.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", vynechané poškodené: {}", r.vynechane.len())
-                    }
-                )));
-                let o = self
-                    .nova_otazka("klon_hotovo")
-                    .s("suborov", r.suborov)
-                    .s("bajtov", r.bajtov)
-                    .s("vynechane", r.vynechane.len())
-                    .s("nosic", nosic(self.spustaci.as_deref()));
-                self.koniec(o, teraz, &mut v);
-            }
-            (Stav::Kopiruje { disk, .. }, Sprava::Hotovo(Err(e))) => {
-                v.push(Vystup::Dennik(format!(
-                    "KLON na {} sa nedokončil: {e} – disk je neplatný",
-                    disk.meno
-                )));
-                let dovod =
-                    if e.contains("prerušené") || e.contains("zrušené") { "zastaveny" } else { "zapis" };
-                let o = self.nova_otazka("klon_chyba").s("dovod", dovod).s("sprava", e);
-                self.koniec(o, teraz, &mut v);
-            }
-            _ => {}
-        }
-        v
-    }
-
-    /// Krok hlavnej slučky: odložená ponuka (keď `domov_moze` – Domov beží, nehrá film ani hybrid), lehoty,
-    /// opakovanie otázky a priebeh pre Domov.
-    pub fn krok(&mut self, teraz: Instant, domov_moze: bool) -> Vec<Vystup> {
-        let mut v = Vec::new();
-        if matches!(self.stav, Stav::Nic)
-            && let Some((disk, kedy)) = self.caka.take()
-        {
-            if self.odmietnute.contains(&disk.meno) {
-            } else if domov_moze {
-                let o = self
-                    .nova_otazka("klon_najdeny")
-                    .s("model", &disk.popis)
-                    .s("bajtov", disk.bajtov)
-                    .s("nosic", nosic(self.spustaci.as_deref()));
-                self.stav = Stav::Ponuka { disk };
-                self.od = teraz;
-                self.otazka(o, teraz, &mut v);
-                return v;
-            } else if teraz.duration_since(kedy) < LEHOTA_OTAZKY {
-                self.caka = Some((disk, kedy));
-            } else {
-                v.push(Vystup::Dennik(format!(
-                    "KLON ponuka pre {} neodišla – Domov nebol voľný 10 min",
-                    disk.meno
-                )));
-            }
-        }
-        let caka_na_cloveka =
-            matches!(self.stav, Stav::Ponuka { .. } | Stav::Vysledok { .. } | Stav::Potvrdenie { .. });
-        if caka_na_cloveka && teraz.duration_since(self.od) >= LEHOTA_OTAZKY {
-            v.push(Vystup::Dennik("KLON otázka bez odpovede 10 min – zavretá, disk sa nezmenil".into()));
-            if let Stav::Ponuka { disk } | Stav::Vysledok { disk, .. } | Stav::Potvrdenie { disk } =
-                &self.stav
-            {
-                self.odmietnute.push(disk.meno.clone());
-            }
-            self.zavri(teraz, &mut v);
-            return v;
-        }
-        if matches!(self.stav, Stav::Koniec) && teraz.duration_since(self.od) >= LEHOTA_VYSLEDKU {
-            self.zavri(teraz, &mut v);
-            return v;
-        }
-        // priebeh a opakovanie
-        if let Some((stara, kedy)) = self.otazka.clone() {
-            let nova = self.otazka_priebehu(&stara, teraz);
-            match nova {
-                Some(n) if n != stara && teraz.duration_since(kedy) >= PRIEBEH_KAZDYCH => {
-                    self.otazka(n, teraz, &mut v)
-                }
-                _ if teraz.duration_since(kedy) >= OPAKOVANIE => {
-                    let o = nova.unwrap_or(stara);
-                    self.otazka(o, teraz, &mut v);
-                }
-                _ => {}
-            }
-        }
-        v
-    }
-
-    /// Otázka s aktuálnym priebehom (overenie, kopírovanie) – to isté `id` a druh; inak `None`.
-    fn otazka_priebehu(&self, stara: &Otazka, teraz: Instant) -> Option<Otazka> {
-        let o = Otazka::nova(stara.id, stara.druh);
-        match &self.stav {
-            Stav::Overuje { disk, promile } => {
-                Some(o.s("model", &disk.popis).s("bajtov", disk.bajtov).s("priebeh", promile))
-            }
-            Stav::Kopiruje { promile, faza, teplota, pauza, od, .. } => {
-                let ubehlo = teraz.duration_since(*od).as_secs();
-                let p = u64::from((*promile).min(1000));
-                let zostava = if p >= 20 { ubehlo * (1000 - p) / p } else { 0 };
-                Some(
-                    o.s("faza", faza.slovo())
-                        .s("priebeh", p)
-                        .s("zostava_s", zostava)
-                        .s("teplota", teplota.map_or("-".into(), |t| format!("{t:.0}")))
-                        .s("pauza", pauza.map_or("-", Pauza::slovo)),
-                )
-            }
-            _ => None,
-        }
-    }
-
-    /// Kedy sa má hlavná slučka prebudiť (priebeh, opakovanie, lehoty).
-    pub fn termin(&self, teraz: Instant) -> Option<Instant> {
-        match self.stav {
-            Stav::Nic if self.caka.is_some() => Some(teraz + Duration::from_secs(1)),
-            Stav::Nic => None,
-            Stav::Overuje { .. } | Stav::Kopiruje { .. } => Some(teraz + PRIEBEH_KAZDYCH),
-            _ => Some(teraz + OPAKOVANIE),
-        }
-    }
-}
+mod automat;
+pub mod vypis;
+pub use automat::*;
 
 /// Veľkosť v GB (10⁹, ako na obale karty) s jedným desatinným miestom.
 pub fn gb(b: u64) -> String {
@@ -1436,6 +915,7 @@ pub fn gb(b: u64) -> String {
 pub mod linux {
     //! Otváranie diskov a vlákno klonu v procese 1.
 
+    use super::vypis::Vypis;
     use super::*;
     use std::fs::{File, OpenOptions};
     use std::os::unix::fs::OpenOptionsExt;
@@ -1507,6 +987,11 @@ pub mod linux {
                 "disk má totožnosť spúšťacieho disku (je to on alebo jeho kópia) – nič sa nezapísalo".into(),
             );
         }
+        // H477: ten istý kľúč, ktorého obsah človek videl vo výpise (nie iný rovnakého modelu a veľkosti)
+        let odtlacok = d.odtlacok.ok_or("obsah disku nebol vypísaný – nič sa nezapísalo")?;
+        if vypis::odtlacok(&mut f) != Some(odtlacok) {
+            return Err("obsah disku sa od výpisu zmenil (iný kľúč?) – nič sa nezapísalo".into());
+        }
         Ok(Zariadenie(f))
     }
 
@@ -1538,9 +1023,11 @@ pub mod linux {
         t ^ 0x9E37_79B9_7F4A_7C15
     }
 
-    /// H327: najdlhšie čakanie hlavnej slučky na prečítanie obsahu jedného nového disku (zdravý disk odpovie do
-    /// desatín sekundy; kratšie ako strážny časovač).
+    /// H327, H477: najdlhšie čakanie hlavnej slučky na totožnosť a rýchly výpis (tabuľka, druhy) jedného disku
+    /// (zdravý disk odpovie do desatín sekundy; kratšie ako strážny časovač 15 s).
     const LEHOTA_OBSAHU: Duration = Duration::from_secs(3);
+    /// H477: najdlhšie čakanie na úplný výpis (aj súbory FAT32) – inak sa ukáže rýchly výpis bez súborov.
+    const LEHOTA_VYPISU: Duration = Duration::from_secs(6);
 
     /// Klon v procese 1: automat, vlákno a brána človeka.
     #[derive(Debug)]
@@ -1555,7 +1042,8 @@ pub mod linux {
     impl KlonVKlici {
         pub fn novy(spustaci: Option<&str>) -> KlonVKlici {
             let mut k = KlonVKlici {
-                automat: Automat::novy(spustaci, Instant::now()),
+                automat: Automat::novy(spustaci, Instant::now())
+                    .so_semenom(semeno() ^ u64::from(std::process::id())),
                 brana: Default::default(),
                 rx: None,
                 zrus: Arc::new(AtomicBool::new(false)),
@@ -1582,12 +1070,21 @@ pub mod linux {
             self.prehlad = false;
             let teraz = Instant::now();
             let od_cloveka = self.brana.od_cloveka(teraz);
+            if !od_cloveka {
+                return self.automat.z_nastaveni(Vec::new(), None, false, teraz);
+            }
             let d = self.posudene();
-            self.automat.z_nastaveni(d, od_cloveka, teraz)
+            // H477: výpis obsahu len pri jedinom vhodnom disku – len čítanie, vo vlastnom vlákne s lehotou
+            let vhodne: Vec<&Disk> = d.iter().filter(|(_, p)| p.is_ok()).map(|(x, _)| x).collect();
+            let vypis = match vhodne[..] {
+                [x] => vypis_disku(x),
+                _ => None,
+            };
+            self.automat.z_nastaveni(d, vypis, od_cloveka, teraz)
         }
 
-        /// Disky s posudkom ([`posud`]), totožnosťou a – pri vhodných – obsahom (H327, len čítanie).
-        /// Obsah jedného disku sa číta najviac [`LEHOTA_OBSAHU`].
+        /// Disky s posudkom ([`posud`]) a totožnosťou (tá istá karta pod iným menom = spúšťacia). **H477:** obsah sa
+        /// pri udalostiach jadra nečíta (nič sa neponúka samo) – výpis až po tlačidle ([`vypis_disku`]).
         fn posudene(&mut self) -> Vec<(Disk, Result<(), Vylucenie>)> {
             let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
             let spustaci = self.automat.spustaci().map(str::to_string);
@@ -1598,10 +1095,17 @@ pub mod linux {
                     (d, p)
                 })
                 .collect();
-            // tá istá karta pod iným menom (reset USB) alebo jej kópia – nikdy cieľ (číta sa len pri vhodnom disku)
+            // tá istá karta pod iným menom (reset USB) alebo jej kópia – nikdy cieľ (číta sa len pri vhodnom disku,
+            // vo vlastnom vlákne s lehotou – chorý disk nezastaví hlavnú slučku)
             if d.iter().any(|(_, p)| p.is_ok()) {
-                let ident =
-                    |m: &str| File::open(format!("/dev/{m}")).ok().and_then(|mut f| totoznost(&mut f));
+                let ident = |m: &str| {
+                    let cesta = format!("/dev/{m}");
+                    crate::uloziska::na_pozadi("klon-totoznost", move || {
+                        File::open(cesta).ok().and_then(|mut f| totoznost(&mut f))
+                    })
+                    .pockaj(LEHOTA_OBSAHU)
+                    .flatten()
+                };
                 if let Some(z) = spustaci.as_deref().and_then(ident) {
                     for (x, p) in d.iter_mut().filter(|(_, p)| p.is_ok()) {
                         if ident(&x.meno) == Some(z) {
@@ -1609,17 +1113,6 @@ pub mod linux {
                         }
                     }
                 }
-            }
-            // H327: obsah vhodných diskov – sama sa ponúkne len kópia na úplne prázdny disk. Číta sa najviac pár MiB,
-            // vo vlastnom vlákne s lehotou (R215): chorý disk, ktorý neodpovedá, nezastaví hlavnú slučku (strážny
-            // časovač 15 s) – bez odpovede v lehote sa berie ako disk s údajmi
-            for (x, _) in d.iter_mut().filter(|(_, p)| p.is_ok()) {
-                let (cesta, sektorov) = (format!("/dev/{}", x.meno), x.bajtov / SEKTOR);
-                x.prazdny = crate::uloziska::na_pozadi("klon-obsah", move || {
-                    File::open(cesta).is_ok_and(|mut f| oddiel::obsah_disku(&mut f, sektorov).je_prazdny())
-                })
-                .pockaj(LEHOTA_OBSAHU)
-                .unwrap_or(false);
             }
             d
         }
@@ -1707,6 +1200,27 @@ pub mod linux {
                 }
             }
         }
+    }
+
+    /// **H477:** výpis obsahu disku **len čítaním** (súbor otvorený bez práva zápisu) vo vlastnom vlákne s lehotou:
+    /// najprv úplný (aj súbory FAT32, [`LEHOTA_VYPISU`]), pri neúspechu rýchly (tabuľka a druhy, [`LEHOTA_OBSAHU`]).
+    /// `None` = disk sa nedá prečítať vôbec.
+    fn vypis_disku(d: &Disk) -> Option<Vypis> {
+        let sektorov = d.bajtov / SEKTOR;
+        let cesta = format!("/dev/{}", d.meno);
+        let c2 = cesta.clone();
+        let uplny = crate::uloziska::na_pozadi("klon-vypis", move || {
+            File::open(c2).ok().map(|mut f| vypis::vypis(&mut f, sektorov, true))
+        })
+        .pockaj(LEHOTA_VYPISU)
+        .flatten();
+        uplny.or_else(|| {
+            crate::uloziska::na_pozadi("klon-vypis", move || {
+                File::open(cesta).ok().map(|mut f| vypis::vypis(&mut f, sektorov, false))
+            })
+            .pockaj(LEHOTA_OBSAHU)
+            .flatten()
+        })
     }
 
     fn vlakno_overenia(

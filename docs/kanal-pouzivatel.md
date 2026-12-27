@@ -145,6 +145,32 @@ Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overen
   ukáže zoznam súborov vydania a `kanal_github_rozhodca.py stiahni`.
 - [H] Prázdny súbor (0 B) GitHub do vydania nemusí prijať – nástroj naň upozorní; balík 21. 12. žiadny nemá.
 
+## Vydanie s pomocou vlákna E – vlastník len podpíše (od 25. 12. 2026)
+
+Kratšia cesta k tomu istému výsledku ako ručný postup nižšie. Tajný kľúč ostáva len na PC vlastníka; na GitHub ide
+len podpísaný stav a súbory balíka, a to **až po súhlase vlastníka**.
+
+**Vlákno E pripraví** (keď vlákno A určí verziu, ktorá beží bez chýb na krabičkách vlastníka):
+
+1. stiahne balík `klic-aarch64` z verejného vydania tejto verzie, overí ho (`orchidea-zberac --balik …`, porovnanie
+   s `popis.txt`) a cez prepojenie s PC vlastníka ho uloží do nového priečinka
+   `ZBER_MERANI\_vydanie\<RRRR-MM-DD verzia kanál>\klic-aarch64`;
+2. vedľa neho `VYDANIE.TXT` (riadky `kanal=skuska` alebo `kanal=stabilny`, `verzia=…`) a skript
+   `PODPISAT-VYDANIE.bat` (z repozitára `nastroje/windows/`);
+3. vlastníkovi (cez vlákno A) pošle meno priečinka a „čo je nové“.
+
+**Vlastník – jeden krok:** v Prieskumníkovi otvorí ten priečinok a na `PODPISAT-VYDANIE.bat` **pretiahne súbor
+kľúča** `kanal-pouzivatel-tajny.txt` (alebo dvakrát klikne na skript a kľúč vyberie v okne). Skript nájde
+`orchidea-zberac.exe` v priečinku meraní, podpíše (`--kanal-vydanie … <kanál>`), hotový priečinok `podpisane`
+skontroluje ako krabička (`--kanal-over`) a ukáže **HOTOVO** alebo **CHYBA**. Potom vlastník napíše „podpísané,
+nahraj“. Skript nič nemaže ani neprepisuje (ak `podpisane` už je, skončí); výpis zapíše do `podpis-vystup.txt`.
+
+**Vlákno E po súhlase:** súbory z `podpisane` prenesie z PC, nahrá ich do vydania `pouzivatel-skuska`
+(predbežné vydanie) alebo `pouzivatel-stabilne` (`gh release create|upload`), overí zvonku
+(`kanal_github_rozhodca.py stiahni …` a `orchidea-zberac --kanal-over …`) a výsledok pošle do #20. Prenos overenej
+verzie zo skúšky do `pouzivatel-stabilne` = nahrať tie isté súbory, nový podpis netreba (časť „Skúšobný kanál“
+vyššie) – vlákno E to urobí tiež až po súhlase vlastníka.
+
 ## Prvá skúška naostro – postup pre vlastníka (Windows)
 
 Krabička 02 (X96) s obrazom u používateľa si sama stiahne novú verziu zo skúšobného vydania. Poradie je dôležité:

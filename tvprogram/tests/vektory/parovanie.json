@@ -1,0 +1,101 @@
+{
+ "tituly": [
+  {
+   "druh": "movie",
+   "cislo": 1,
+   "nazov": "Oceľové nebo",
+   "povodny": "Steel Sky",
+   "rok": 1999,
+   "tmdb": 900001,
+   "dlzka": 136
+  },
+  {
+   "druh": "movie",
+   "cislo": 2,
+   "nazov": "Púšť",
+   "povodny": "Desert",
+   "rok": 1984,
+   "tmdb": 900002,
+   "dlzka": 137
+  },
+  {
+   "druh": "movie",
+   "cislo": 3,
+   "nazov": "Púšť",
+   "povodny": "Desert",
+   "rok": 2021,
+   "tmdb": 900003,
+   "dlzka": 155
+  },
+  {
+   "druh": "show",
+   "cislo": 4,
+   "nazov": "Doktor Hrach",
+   "povodny": "Doctor Pea",
+   "rok": 2004,
+   "tmdb": 900004
+  }
+ ],
+ "hladane": [
+  {
+   "nazov": "Oceľové nebo",
+   "druh": "film",
+   "rok": 1999,
+   "minuty": 170,
+   "najdene": 1
+  },
+  {
+   "nazov": "OCELOVE NEBO",
+   "druh": "film",
+   "minuty": 170,
+   "najdene": 1
+  },
+  {
+   "nazov": "Oceľové nebo",
+   "druh": "film",
+   "minuty": 50,
+   "najdene": null
+  },
+  {
+   "nazov": "Púšť",
+   "druh": "film",
+   "rok": 2021,
+   "minuty": 190,
+   "najdene": 3
+  },
+  {
+   "nazov": "Púšť",
+   "druh": "film",
+   "rok": 1985,
+   "minuty": 160,
+   "najdene": 2
+  },
+  {
+   "nazov": "Púšť",
+   "druh": "film",
+   "minuty": 190,
+   "najdene": null
+  },
+  {
+   "nazov": "Doktor Hrach IV (12)",
+   "druh": "serial",
+   "rok": 2007,
+   "minuty": 60,
+   "najdene": 4
+  },
+  {
+   "nazov": "Doktor Hrach",
+   "druh": "film",
+   "rok": 2004,
+   "minuty": 60,
+   "najdene": null
+  },
+  {
+   "nazov": "Čokoľvek",
+   "druh": "film",
+   "tmdb": "movie/900001",
+   "minuty": 60,
+   "najdene": 1
+  }
+ ]
+}

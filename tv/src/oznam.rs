@@ -21,26 +21,31 @@ const H: f32 = 1080.0;
 pub enum DruhOznamu {
     /// dlaždica S2 je na Domove (nastavená v `_domov/S2`), ale aplikácia na karte nie je (hybrid alebo balík)
     S2NieJeNaKarte,
-    /// **H410 (posudok Fable 25. 12.: dlaždice po OK nič nerobili – „tiché“):** dlaždica LÝRA – prehrávač sa
-    /// dokončuje, kde zatiaľ pustiť filmy, televíziu a USB
-    Lyra,
-    /// **H410:** dlaždica Všetky – na Domove sú všetky aplikácie, ktoré krabička má
+    /// **H410 (posudok Fable 25. 12.: dlaždice po OK nič nerobili – „tiché“):** dlaždica Všetky – na Domove sú všetky aplikácie, ktoré krabička má
     VsetkyAplikacie,
     /// **H410:** dlaždica Pridať modul – moduly pribudnú v niektorej z ďalších verzií
     PridatModul,
+    /// **H455 (posudok Fable 25. 12.):** Zdroje → USB – na USB zariadení nie je film (alebo zariadenie nie je
+    /// pripojené); predtým ticho
+    UsbBezFilmu,
 }
 
 impl DruhOznamu {
     /// Všetky druhy (skúšky).
-    pub const VSETKY: [DruhOznamu; 4] =
-        [DruhOznamu::S2NieJeNaKarte, DruhOznamu::Lyra, DruhOznamu::VsetkyAplikacie, DruhOznamu::PridatModul];
+    /// (H455: oznam LÝRA odstránený – nikde sa neotváral)
+    pub const VSETKY: [DruhOznamu; 4] = [
+        DruhOznamu::S2NieJeNaKarte,
+        DruhOznamu::VsetkyAplikacie,
+        DruhOznamu::PridatModul,
+        DruhOznamu::UsbBezFilmu,
+    ];
 
     fn kluce(self) -> (&'static str, &'static str) {
         match self {
             DruhOznamu::S2NieJeNaKarte => ("oznam.s2.nadpis", "oznam.s2.text"),
-            DruhOznamu::Lyra => ("oznam.lyra.nadpis", "oznam.lyra.text"),
             DruhOznamu::VsetkyAplikacie => ("oznam.vsetky.nadpis", "oznam.vsetky.text"),
             DruhOznamu::PridatModul => ("oznam.modul.nadpis", "oznam.modul.text"),
+            DruhOznamu::UsbBezFilmu => ("oznam.usb.nadpis", "oznam.usb.text"),
         }
     }
 }

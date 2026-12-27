@@ -49,6 +49,11 @@
 //! `IPTV/kvalita`, z ktorého číta prehrávač filmov IPTV aj webová stránka nastavení. Voľba „Spustiť stanicu
 //! automaticky“ (H253) sem nepribudla: ďalší riadok by sa na 02 pri bežnom písme nezmestil bez posunu (H174).
 //!
+//! **Pamätať polohu IPTV** (H441, vlastník 25. 12. 4:12: „daj nastavenie do IPTV nastavení, že sa to dá vypnúť, toto
+//! by teraz bolo zapnuté“): v Základných v skupine Filmy a televízia pod Kvalitou filmov IPTV – **Zapnuté
+//! (predvolené) / Vypnuté** a úkon **Vymazať zapamätané polohy** (voľba ostane). Len keď ho hostiteľ ponúkne
+//! ([`UdajeSystemu::iptv_pamatat_polohu`] – karta je); vlastná pamäť IPTV, nie Pokračovať servera médií.
+//!
 //! **H422 – Základné a Rozšírené nastavenia** (bod 7 posudku Fable 25. 12.: husté dve kolóny písmom 16–18 bodov,
 //! bežné voľby pomiešané s odbornými): obrazovka má dve stránky ([`StrankaSystemu`]).
 //! - **Základné** (to, čo potrebuje rodina) – v **bežnej stupnici obrazoviek TV** (text [`StupnicaTv::text`] – pri
@@ -70,6 +75,7 @@
 
 use crate::api_tokeny::DruhApi;
 use crate::kreslenie::Vzhlad;
+use crate::napoveda::{self, Tlacidlo};
 use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
@@ -493,6 +499,9 @@ pub struct UdajeSystemu {
     /// **H376, H382:** hostiteľ vie uspať krabičku (správca systému je proces 1) – riadok „Vypnúť krabičku“ na konci
     /// skupiny O systéme; `false` = riadok sa neukáže
     pub vypnut_krabicku: bool,
+    /// **H441:** voľba „Pamätať polohu IPTV“ zo slotu karty `IPTV/pamatat_polohu` – `Some(true)` zapnuté
+    /// (predvolené, aj neuložená), `Some(false)` vypnuté; `None` = riadok sa neukáže (hostiteľ kartu nemá)
+    pub iptv_pamatat_polohu: Option<bool>,
     /// **H409 (vlastník 24. 12.: „voľbu 4K si zapne používateľ“):** voľba IPTV „Kvalita filmov“ (H408) zo slotu
     /// karty `IPTV/kvalita` – `Some(true)` 4K, ak je k dispozícii, `Some(false)` Full HD (predvolené); `None` =
     /// riadok sa neukáže (hostiteľ kartu nemá, voľbu by neuložil)
@@ -501,6 +510,16 @@ pub struct UdajeSystemu {
     /// Alt + Shift a kláves 🌐) – voľba z karty (`klavesnica=sk,en`); prázdne = predvolené podľa jazyka
     /// (`Rozlozenie::predvolene`)
     pub klavesnica: Vec<Rozlozenie>,
+    /// **H437:** „Abecedná klávesnica“ – obrazovková klávesnica A – Z namiesto QWERTZ/QWERTY (karta
+    /// `klavesnica_abecedna=ano|nie`, predvolene nie)
+    pub klavesnica_abecedna: bool,
+    /// **H437:** „Písanie číslicami“ – `true` prediktívne (v hľadaní jedno stlačenie na písmeno podľa mien titulov
+    /// a staníc), `false` viacnásobné stlačenie (predvolené; karta `pisanie_cislicami=prediktivne|viacnasobne`)
+    pub pisanie_prediktivne: bool,
+    /// **Fronta C bod 7 (posudok Fable 25. 12.):** časovač vypnutia – časovač beží u hostiteľa (správca systému,
+    /// aj počas filmu); `Some(voľba)` = riadok „Časovač vypnutia“ v skupine Filmy a televízia (`Some(None)` =
+    /// vypnutý), `None` = riadok sa neukáže (hostiteľ krabičku uspať nevie)
+    pub casovac: Option<Option<crate::casovac::VolbaCasovaca>>,
 }
 
 impl Default for UdajeSystemu {
@@ -537,8 +556,12 @@ impl Default for UdajeSystemu {
             dni_pocasia: crate::domov::DNI_POCASIA[0],
             hlasenia_von: None,
             vypnut_krabicku: false,
+            iptv_pamatat_polohu: None,
             iptv_kvalita_4k: None,
             klavesnica: Vec::new(),
+            klavesnica_abecedna: false,
+            pisanie_prediktivne: false,
+            casovac: None,
         }
     }
 }
@@ -575,12 +598,24 @@ pub enum PrikazSystemu {
     DniPocasia(u8),
     /// **H357:** hlásenia chýb – `true` zapnuté; hostiteľ voľbu uloží
     HlaseniaVon(bool),
+    /// **H441:** „Pamätať polohu IPTV“ – `true` zapnuté; hostiteľ voľbu zapíše do slotu karty `IPTV/pamatat_polohu`
+    /// (ten istý číta vlákno IPTV pri otvorení Živej TV a pri uložení polohy)
+    IptvPamatatPolohu(bool),
+    /// **H441:** vymazať zapamätané polohy filmov a dielov IPTV (úkon; voľba ostane)
+    IptvVymazatPolohy,
     /// **H409:** IPTV „Kvalita filmov“ – `true` 4K, ak je k dispozícii, `false` Full HD; hostiteľ voľbu zapíše do
     /// slotu karty `IPTV/kvalita` (ten istý, ktorý číta prehrávač filmov IPTV – H408)
     IptvKvalita4k(bool),
     /// **H420:** povolené rozloženia klávesnice (voľba z [`crate::klavesnica::VOLBY`] alebo zoznam z karty);
     /// hostiteľ ich uloží (`klavesnica=sk,en`) a nastaví spoločný stav klávesníc
     Klavesnica(crate::klavesnica::ZoznamRozlozeni),
+    /// **H437:** „Abecedná klávesnica“ – `true` A – Z; hostiteľ voľbu uloží a nastaví `crate::pisanie`
+    KlavesnicaAbecedna(bool),
+    /// **H437:** „Písanie číslicami“ – `true` prediktívne; hostiteľ voľbu uloží a nastaví `crate::pisanie`
+    PisanieCislicami(bool),
+    /// **Fronta C bod 7:** časovač vypnutia (voľba z [`crate::casovac::VOLBY`]; `None` = zrušiť) – hostiteľ pošle
+    /// riadok [`crate::casovac::riadok_volby`] správcovi systému
+    CasovacVypnutia(Option<crate::casovac::VolbaCasovaca>),
     /// H68: zadať (zmeniť) token ovládačom
     ApiZadaj(DruhApi),
     /// H68: odobrať token
@@ -611,6 +646,8 @@ pub enum PrikazSystemu {
     /// **H327:** „Kópia systému“ – hostiteľ zavrie Nastavenia a požiada správcu systému o ponuku kópie na disk USB
     /// (otázky, overenie disku a dve potvrdenia sú jeho – H318); nič sa tým ešte nezapisuje
     KopiaSystemu,
+    /// **H477:** „Nahlásiť problém“ – hostiteľ zavrie Nastavenia a otvorí obrazovku `crate::nahlasit_problem`
+    NahlasitProblem,
     /// **H376, H382:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; ponuka
     /// (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť) a pohotovosť sú jeho
     VypnutKrabicku,
@@ -683,6 +720,8 @@ pub enum RiadokSystemu {
     AlbumSukromne,
     /// **H327:** „Kópia systému“ – úkon (kópia karty na disk USB, len keď to hostiteľ vie)
     KopiaSystemu,
+    /// **H477:** „Nahlásiť problém“ – úkon (obrazovka hlásenia; len keď to hostiteľ vie – ako kópia systému)
+    NahlasitProblem,
     /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – H422: Základné, skupina Filmy a televízia
     S3PoStarte,
     /// **H383:** „Počasie na Domove“ (3 dni / 5 dní / 7 dní) – v skupine Obraz pod vzhľadom obdobia
@@ -692,17 +731,28 @@ pub enum RiadokSystemu {
     HlaseniaVon,
     /// **H376:** „Vypnúť krabičku“ – úkon v skupine O systéme Základných (len keď to hostiteľ vie)
     VypnutKrabicku,
+    /// **H441:** „Pamätať polohu IPTV“ (Zapnuté – predvolené / Vypnuté / úkon Vymazať zapamätané polohy) –
+    /// Základné, skupina Filmy a televízia pod Kvalitou filmov IPTV
+    IptvPoloha,
     /// **H409:** „Kvalita filmov IPTV“ (Full HD – predvolené / 4K, ak je k dispozícii) – H422: Základné, skupina
     /// Filmy a televízia
     IptvKvalita,
     /// **H420:** „Rozloženie klávesnice“ (slovenské + anglické …) – H422: Základné, skupina Jazyk a oblasť za
     /// Kalendárom mien
     Klavesnica,
+    /// **Fronta C bod 7:** „Časovač vypnutia“ (Vypnutý · 15 … 120 minút · Po skončení filmu) – Základné, skupina
+    /// Filmy a televízia
+    CasovacVypnutia,
     /// **H422:** „Rozšírené nastavenia ›“ – posledný riadok Základných; OK otvorí stránku Rozšírené
     Rozsirene,
     /// **H422:** „Vždy AC-3 do TV“ (Vypnuté / Zapnuté) v Rozšírených – tretia voľba priestorového zvuku (H331,
     /// `zvuk_vystup=priechod`) oddelená od jednoduchej voľby v Základných; len keď televízor priechod vie
     PriechodVzdy,
+    /// **H437:** „Abecedná klávesnica“ (Vypnuté / Zapnuté) – H422: Rozšírené, skupina Jazyk a oblasť za Formátom
+    KlavesnicaAbecedna,
+    /// **H437:** „Písanie číslicami“ (Viacnásobné stlačenie / Prediktívne – T9) – H422: Rozšírené, pod Abecednou
+    /// klávesnicou
+    PisanieCislicami,
 }
 
 /// **H422:** stránka Nastavení – Základné (rodina, bežná stupnica) alebo Rozšírené (odborné voľby, hustá stupnica).
@@ -746,14 +796,19 @@ impl RiadokSystemu {
             RiadokSystemu::SetricBaliky => "nastavenia.setric.baliky",
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
+            RiadokSystemu::NahlasitProblem => "nastavenia.nahlasit_problem",
             RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
             RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
+            RiadokSystemu::IptvPoloha => "nastavenia.iptv_poloha",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
             RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
+            RiadokSystemu::CasovacVypnutia => "casovac.nadpis",
             RiadokSystemu::Rozsirene => "nastavenia.rozsirene",
             RiadokSystemu::PriechodVzdy => "nastavenia.priestorovy_zvuk.vzdy",
+            RiadokSystemu::KlavesnicaAbecedna => "nastavenia.klavesnica_abecedna",
+            RiadokSystemu::PisanieCislicami => "nastavenia.pisanie_cislicami",
         }
     }
 }
@@ -1079,8 +1134,16 @@ impl NastaveniaSystemu {
         // H422: Filmy a televízia – H409 kvalita filmov IPTV (len keď ju hostiteľ vie uložiť – karta), H340 server
         // médií hneď po štarte (predvolene vypnuté)
         p.push(Prvok::Nadpis("nastavenia.skupina.filmy"));
+        // fronta C bod 7: časovač vypnutia (len keď hostiteľ krabičku uspať vie)
+        if u.casovac.is_some() {
+            p.push(Prvok::Riadok(R::CasovacVypnutia));
+        }
         if u.iptv_kvalita_4k.is_some() {
             p.push(Prvok::Riadok(R::IptvKvalita));
+        }
+        // H441: pamäť polohy filmov a dielov IPTV (len keď ju hostiteľ vie uložiť – karta)
+        if u.iptv_pamatat_polohu.is_some() {
+            p.push(Prvok::Riadok(R::IptvPoloha));
         }
         p.push(Prvok::Riadok(R::S3PoStarte));
         // O systéme stručne: verzia (podrobnosti v Rozšírených a v Stave krabičky); H376, H382: vypnutie krabičky
@@ -1097,7 +1160,15 @@ impl NastaveniaSystemu {
     fn prvky_rozsirene(&self) -> Vec<Prvok> {
         use RiadokSystemu as R;
         let u = &self.udaje;
-        let mut p = vec![Prvok::Nadpis("nastavenia.skupina.jazyk"), Prvok::Riadok(R::Format)];
+        // H437: obrazovková klávesnica – „Abecedná klávesnica“ a „Písanie číslicami“ (viacnásobné stlačenie /
+        // prediktívne – T9) v skupine Jazyk a oblasť za Formátom. H454: v Základných by riadok navyše na 02 vytlačil
+        // poznámku priestorového zvuku z obrazovky (skúška H239) – Základné ostávajú ako v H422
+        let mut p = vec![
+            Prvok::Nadpis("nastavenia.skupina.jazyk"),
+            Prvok::Riadok(R::Format),
+            Prvok::Riadok(R::KlavesnicaAbecedna),
+            Prvok::Riadok(R::PisanieCislicami),
+        ];
         if !u.rezimy.is_empty() || u.ostrost_4k.is_some() || u.televizor.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.obraz"));
         }
@@ -1146,9 +1217,10 @@ impl NastaveniaSystemu {
         if u.teplota_c.is_some() {
             p.push(Prvok::Riadok(R::Teplota));
         }
-        // H327: kópia systému na disk USB len na žiadosť odtiaľto (sama sa ponúkne iba pri úplne prázdnom disku)
+        // H327, H477: „Vyrobiť nový kľúč ORCHIDEA“ len na žiadosť odtiaľto (nikdy sa neponúka sám)
         if u.kopia_systemu {
             p.push(Prvok::Riadok(R::KopiaSystemu));
+            p.push(Prvok::Riadok(R::NahlasitProblem));
         }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
@@ -1213,6 +1285,47 @@ impl NastaveniaSystemu {
     /// Dolný okraj zoznamu.
     fn dole(&self) -> f32 {
         H - self.stupnica.okraj_y()
+    }
+
+    /// **Fronta C bod 1:** riadok nápovedy – stály pre stav (zoznam, okno výberu, potvrdenie), nie pre zameraný riadok.
+    fn napoveda(&self) -> Vec<(Tlacidlo, &'static str)> {
+        match self.okno {
+            OknoSystemu::Vyber(..) => {
+                vec![(Tlacidlo::Ok, "napoveda.vybrat"), (Tlacidlo::Spat, "napoveda.zrusit")]
+            }
+            OknoSystemu::PotvrdenieRezimu(..) => {
+                vec![(Tlacidlo::VlavoVpravo, "napoveda.volba"), (Tlacidlo::Ok, "napoveda.potvrdit")]
+            }
+            OknoSystemu::OkrajeTv(_) => Vec::new(),
+            OknoSystemu::Ziadne => {
+                let spat = match self.stranka {
+                    StrankaSystemu::Rozsirene => "napoveda.spat",
+                    StrankaSystemu::Zakladne => "napoveda.zavriet",
+                };
+                vec![
+                    (Tlacidlo::Ok, "napoveda.otvorit"),
+                    (Tlacidlo::Spat, spat),
+                    (Tlacidlo::Strana, "napoveda.strana"),
+                    (Tlacidlo::Cislice, "napoveda.pismeno"),
+                ]
+            }
+        }
+    }
+
+    /// **Fronta C bod 1:** oblasť riadku nápovedy vpravo v riadku nadpisu (prekreslenie pri otvorení výberu).
+    fn oblast_napovedy(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        napoveda::oblast_pri_nadpise(st, W / 3.0, W - st.okraj_x(), self.zakladna_nadpisu(), st.nadpis)
+    }
+
+    /// Účarie nadpisu obrazovky.
+    fn zakladna_nadpisu(&self) -> f32 {
+        self.stupnica.okraj_y() + HORE * self.stupnica.nadpis.velkost
+    }
+
+    /// **Fronta C bod 1:** riadok nápovedy (skúšky – obsah podľa stavu obrazovky).
+    pub fn riadok_napovedy(&self) -> Vec<(Tlacidlo, &'static str)> {
+        self.napoveda()
     }
 
     /// H170: šírka textov nadpisov skupín a poznámok (stĺpec bez vnútorných okrajov).
@@ -1429,6 +1542,21 @@ impl NastaveniaSystemu {
                 let (volby, i) = volby_klavesnice(u);
                 (volby.iter().map(|v| crate::klavesnica::text_zoznamu(j, v)).collect(), i)
             }
+            // H437: Vypnuté / Zapnuté; Viacnásobné stlačenie / Prediktívne
+            RiadokSystemu::KlavesnicaAbecedna => (
+                ["nastavenia.s3_po_starte.vypnute", "nastavenia.s3_po_starte.zapnute"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                usize::from(u.klavesnica_abecedna),
+            ),
+            RiadokSystemu::PisanieCislicami => (
+                ["nastavenia.pisanie_cislicami.viacnasobne", "nastavenia.pisanie_cislicami.prediktivne"]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                usize::from(u.pisanie_prediktivne),
+            ),
             // H383: 3 dni / 5 dní / 7 dní
             RiadokSystemu::DniPocasia => (
                 ["nastavenia.dni_pocasia.3", "nastavenia.dni_pocasia.5", "nastavenia.dni_pocasia.7"]
@@ -1445,6 +1573,14 @@ impl NastaveniaSystemu {
                     .collect(),
                 usize::from(u.s3_po_starte),
             ),
+            // fronta C bod 7: Vypnutý · 15 … 120 minút · Po skončení filmu
+            RiadokSystemu::CasovacVypnutia => match u.casovac {
+                Some(c) => (
+                    crate::casovac::VOLBY.iter().map(|v| crate::casovac::meno_volby(j, *v)).collect(),
+                    crate::casovac::VOLBY.iter().position(|v| *v == c).unwrap_or(0),
+                ),
+                None => (Vec::new(), 0),
+            },
             // H409: Full HD (predvolené) / 4K, ak je k dispozícii
             RiadokSystemu::IptvKvalita => match u.iptv_kvalita_4k {
                 Some(b) => (
@@ -1453,6 +1589,21 @@ impl NastaveniaSystemu {
                         .map(|k| texty::text(j, k).to_string())
                         .collect(),
                     usize::from(b),
+                ),
+                None => (Vec::new(), 0),
+            },
+            // H441: Zapnuté (predvolené) / Vypnuté / úkon Vymazať zapamätané polohy
+            RiadokSystemu::IptvPoloha => match u.iptv_pamatat_polohu {
+                Some(b) => (
+                    [
+                        "nastavenia.iptv_poloha.zapnute",
+                        "nastavenia.vypnute",
+                        "nastavenia.iptv_poloha.vymazat",
+                    ]
+                    .iter()
+                    .map(|k| texty::text(j, k).to_string())
+                    .collect(),
+                    usize::from(!b),
                 ),
                 None => (Vec::new(), 0),
             },
@@ -1593,6 +1744,11 @@ impl NastaveniaSystemu {
             };
             return Some(texty::text(j, kluc).to_string());
         }
+        // H441: v riadku krátko „Zapnuté“ / „Vypnuté“
+        if r == RiadokSystemu::IptvPoloha {
+            let kluc = if u.iptv_pamatat_polohu? { "nastavenia.zapnute" } else { "nastavenia.vypnute" };
+            return Some(texty::text(j, kluc).to_string());
+        }
         // H208: okraje automaticky podľa televízora, inak orezanie v bodoch
         if r == RiadokSystemu::OkrajeTv {
             return Some(text_okrajov(j, u.okraje_tv, u.okraje_vlastne));
@@ -1680,12 +1836,7 @@ impl NastaveniaSystemu {
         if self.stlpcov() >= 2 {
             let x = self.x_stlpca(self.stlpec_vyberu());
             let w = self.sirka();
-            return Obdlznik::novy(
-                x - 8.0,
-                self.stupnica.okraj_y() - 8.0,
-                w + 16.0,
-                H - 2.0 * self.stupnica.okraj_y() + 16.0,
-            );
+            return Obdlznik::novy(x - 8.0, self.hore() - 8.0, w + 16.0, self.dole() - self.hore() + 16.0);
         }
         let x = self.stupnica.akcia_x() + self.sirka() + self.miesto_posuvnika() + self.stupnica.rozmer(16.0);
         // H422: aspoň na najdlhšiu voľbu (Základné vo väčšom písme majú jeden široký stĺpec – výber ho prekryje)
@@ -1694,12 +1845,7 @@ impl NastaveniaSystemu {
             .max(self.sirka_volieb())
             .min(W - 2.0 * self.stupnica.akcia_x());
         let x = (W - self.stupnica.akcia_x() - w).min(x);
-        Obdlznik::novy(
-            x - 8.0,
-            self.stupnica.okraj_y() - 8.0,
-            w + 16.0,
-            H - 2.0 * self.stupnica.okraj_y() + 16.0,
-        )
+        Obdlznik::novy(x - 8.0, self.hore() - 8.0, w + 16.0, self.dole() - self.hore() + 16.0)
     }
 
     /// **H422:** šírka výberu (bez okraja 8 bodov), do ktorej sa zmestí najdlhšia voľba otvoreného výberu v každom
@@ -1890,10 +2036,22 @@ impl NastaveniaSystemu {
                 u.hlasenia_von = Some(i == 1);
                 PrikazSystemu::HlaseniaVon(i == 1)
             }
+            // H441: Zapnuté (0) / Vypnuté (1); Vymazať zapamätané polohy (2) je úkon – voľba ostane
+            RiadokSystemu::IptvPoloha if i == 2 => PrikazSystemu::IptvVymazatPolohy,
+            RiadokSystemu::IptvPoloha => {
+                u.iptv_pamatat_polohu = Some(i == 0);
+                PrikazSystemu::IptvPamatatPolohu(i == 0)
+            }
             // H409: Full HD (0) / 4K, ak je k dispozícii (1)
             RiadokSystemu::IptvKvalita => {
                 u.iptv_kvalita_4k = Some(i == 1);
                 PrikazSystemu::IptvKvalita4k(i == 1)
+            }
+            // fronta C bod 7: voľba časovača (hostiteľ ju pošle správcovi systému)
+            RiadokSystemu::CasovacVypnutia => {
+                let v = crate::casovac::VOLBY.get(i).copied().flatten();
+                u.casovac = Some(v);
+                PrikazSystemu::CasovacVypnutia(v)
             }
             // H420: voľba zoznamu rozložení (posledná môže byť zoznam z karty – ten sa nemení)
             RiadokSystemu::Klavesnica => {
@@ -1901,6 +2059,15 @@ impl NastaveniaSystemu {
                 let z = crate::klavesnica::ZoznamRozlozeni::novy(&volby[i.min(volby.len() - 1)]);
                 u.klavesnica = z.ako_zoznam().to_vec();
                 PrikazSystemu::Klavesnica(z)
+            }
+            // H437: abecedná klávesnica, písanie číslicami
+            RiadokSystemu::KlavesnicaAbecedna => {
+                u.klavesnica_abecedna = i == 1;
+                PrikazSystemu::KlavesnicaAbecedna(u.klavesnica_abecedna)
+            }
+            RiadokSystemu::PisanieCislicami => {
+                u.pisanie_prediktivne = i == 1;
+                PrikazSystemu::PisanieCislicami(u.pisanie_prediktivne)
             }
             // H383: 3 / 5 / 7 dní
             RiadokSystemu::DniPocasia => {
@@ -2037,6 +2204,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::KopiaSystemu => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::KopiaSystemu), prekresli: None }
                     }
+                    RiadokSystemu::NahlasitProblem => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::NahlasitProblem), prekresli: None }
+                    }
                     RiadokSystemu::VypnutKrabicku => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::VypnutKrabicku), prekresli: None }
                     }
@@ -2058,7 +2228,12 @@ impl NastaveniaSystemu {
                         // riadok stratí rámik a dostane zvýraznenie, vpravo sa otvorí výber
                         let o = self.na_obrazovke(self.zamerany);
                         let riadok = Obdlznik::novy(o.x - 12.0, o.y - 12.0, o.w + 24.0, o.h + 24.0);
-                        OdozvaSystemu { prikaz: None, prekresli: Some(riadok.spoj(&self.oblast_vyberu())) }
+                        // fronta C bod 1: aj riadok nápovedy (OK vybrať · Späť zrušiť)
+                        let napoveda = self.oblast_napovedy();
+                        OdozvaSystemu {
+                            prikaz: None,
+                            prekresli: Some(riadok.spoj(&self.oblast_vyberu()).spoj(&napoveda)),
+                        }
                     }
                     _ => nic,
                 };
@@ -2153,12 +2328,19 @@ impl NastaveniaSystemu {
             StrankaSystemu::Zakladne => "nastavenia.nadpis",
             StrankaSystemu::Rozsirene => "nastavenia.rozsirene",
         };
-        k.text(
-            texty::text(j, nadpis),
-            st.okraj_x(),
-            st.okraj_y() + HORE * st.nadpis.velkost,
+        k.text(texty::text(j, nadpis), st.okraj_x(), self.zakladna_nadpisu(), st.nadpis, t.text);
+        let w_nadpisu = k.sirka(texty::text(j, nadpis), st.nadpis);
+        // fronta C bod 1: riadok nápovedy vpravo v riadku nadpisu (pás dole by na 02 vzal riadky a poznámky);
+        // okná výberu a potvrdenia sa ho nedotknú (výber začína pod nadpisom)
+        napoveda::kresli_pri_nadpise(
+            &mut k,
+            v,
+            st,
+            (st.okraj_x() + w_nadpisu + st.rozmer(48.0)).max(W / 3.0),
+            W - st.okraj_x(),
+            self.zakladna_nadpisu(),
             st.nadpis,
-            t.text,
+            &self.napoveda(),
         );
         let hore = self.hore();
         let p = self.vnutri();
@@ -2218,6 +2400,7 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ZdrojeIptv
                         | RiadokSystemu::ServerMedii
                         | RiadokSystemu::KopiaSystemu
+                        | RiadokSystemu::NahlasitProblem
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())

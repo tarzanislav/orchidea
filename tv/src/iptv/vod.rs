@@ -551,6 +551,7 @@ impl KniznicaVod {
             klavesnica: DruhKlavesnice::Text,
             skryte: false,
             povinne: true,
+            udaje: false,
             potvrdit: "iptv.stanice.hladat",
             spat: "s3.spat_zrusit",
         }
@@ -558,7 +559,15 @@ impl KniznicaVod {
 
     fn otvor_kategoriu(&mut self, p: PolozkaKategorii) -> OdozvaVod {
         if p == PolozkaKategorii::Hladat {
-            self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)));
+            // H437: slovník mien načítaných filmov a seriálov – číslice ovládača píšu prediktívne (voľba)
+            let slovnik = crate::pisanie::Slovnik::novy(
+                self.nacitane.values().filter_map(|n| n.as_ref().ok()).flatten().map(|p| p.meno.as_str()),
+            );
+            self.hladanie = Some(Box::new(
+                ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)
+                    .so_slovnikom(std::sync::Arc::new(slovnik))
+                    .s_vychodom_vlavo(),
+            ));
             return OdozvaVod { prikaz: None, prekresli: self.cela() };
         }
         // chyba: znova otvorená kategória sa načíta znova
@@ -926,7 +935,7 @@ impl KniznicaVod {
     /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         if let Some(z) = &self.hladanie {
-            *k = z.kresli(v, k.mierka);
+            z.kresli_namiesto(k, v, oblast);
             return;
         }
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
@@ -958,7 +967,10 @@ impl KniznicaVod {
         let posledna = zal.last().map_or(self.stupnica.akcia_x(), |(_, o)| o.x + o.w);
         let volne = x1 - posledna - r(48.0);
         let kat = self.nadpis_kategorie(j);
-        let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
+        // H452: zdroj bez menovky (adresa servera sa na TV neukazuje) – len kat, bez „ · “ na začiatku
+        let so_zdrojom =
+            if self.u.zdroj.is_empty() { String::new() } else { format!("{} · {kat}", self.u.zdroj) };
+        let vpravo = [so_zdrojom, kat, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
         if let Some(s) = vpravo.filter(|_| v_zalozkach) {

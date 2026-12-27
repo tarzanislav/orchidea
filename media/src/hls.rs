@@ -270,6 +270,11 @@ pub struct Vydanie {
     pub adresa: Option<String>,
     /// `CHANNELS` – počet kanálov zvuku (prvá časť hodnoty).
     pub kanalov: Option<u32>,
+    /// **H450:** `FORCED=YES` – vynútené titulky (len `TYPE=SUBTITLES`, §4.3.4.1: preklad cudzej reči a nápisov).
+    pub vynutene: bool,
+    /// **H450:** `CHARACTERISTICS` (UTI oddelené čiarkou, napr. `public.accessibility.describes-music-and-sound` =
+    /// titulky pre nepočujúcich), surová hodnota.
+    pub charakteristiky: Option<String>,
 }
 
 /// Variant prúdu (`EXT-X-STREAM-INF` alebo `EXT-X-I-FRAME-STREAM-INF`, §4.3.4.2–3).
@@ -512,6 +517,9 @@ fn rozober_s(text: &str, adresa_zoznamu: &str, zhovievavo: bool) -> Vysledok<Hls
                         automaticky: najdi(&a, "AUTOSELECT").is_some_and(|v| v == "YES"),
                         adresa: najdi(&a, "URI").map(uplna),
                         kanalov: najdi(&a, "CHANNELS").and_then(|v| v.split('/').next()?.parse().ok()),
+                        vynutene: druh == DruhVydania::Titulky
+                            && najdi(&a, "FORCED").is_some_and(|v| v == "YES"),
+                        charakteristiky: najdi(&a, "CHARACTERISTICS").map(|v| v.to_string()),
                     });
                 }
                 "EXT-X-STREAM-INF" | "EXT-X-I-FRAME-STREAM-INF" => {
@@ -1095,6 +1103,33 @@ mod skusky {
         assert!(h.vydania[0].predvolene && h.vydania[0].automaticky && !h.vydania[2].automaticky);
         assert_eq!(h.vydania[2].adresa.as_deref(), Some("http://example.com/commentary/audio-only.m3u8"));
         assert_eq!(h.varianty[0].zvuk.as_deref(), Some("aac"));
+    }
+
+    /// **H450:** titulky (`TYPE=SUBTITLES`) – `FORCED=YES`, `CHARACTERISTICS`, skupina variantu; `FORCED` pri zvuku
+    /// sa nepočíta (atribút patrí len titulkom, §4.3.4.1).
+    #[test]
+    fn h450_titulky_forced() {
+        let h = hlavny(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Čeština\",LANGUAGE=\"cs\",DEFAULT=NO,\
+             AUTOSELECT=YES,URI=\"tit/cs.m3u8\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Čeština (vynútené)\",\
+             LANGUAGE=\"cs\",FORCED=YES,AUTOSELECT=YES,URI=\"tit/csf.m3u8\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",\
+             NAME=\"English SDH\",LANGUAGE=\"en\",CHARACTERISTICS=\"public.accessibility.describes-music-and-sound\",\
+             URI=\"tit/en.vtt\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",FORCED=YES,URI=\"a.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO=\"a\",SUBTITLES=\"t\"\nv.m3u8\n",
+        );
+        assert_eq!(h.vydania.len(), 4);
+        assert!(h.vydania.iter().take(3).all(|v| v.druh == DruhVydania::Titulky && v.skupina == "t"));
+        assert_eq!(
+            (h.vydania[0].vynutene, h.vydania[1].vynutene, h.vydania[2].vynutene),
+            (false, true, false)
+        );
+        assert!(!h.vydania[3].vynutene, "FORCED pri zvuku neplatí");
+        assert_eq!(
+            h.vydania[2].charakteristiky.as_deref(),
+            Some("public.accessibility.describes-music-and-sound")
+        );
+        assert_eq!(h.vydania[2].adresa.as_deref(), Some("http://example.com/tit/en.vtt"));
+        assert_eq!(h.varianty[0].titulky.as_deref(), Some("t"));
     }
 
     #[test]

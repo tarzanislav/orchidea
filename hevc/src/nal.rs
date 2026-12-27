@@ -93,6 +93,29 @@ pub fn jednotky_annex_b(tok: &[u8]) -> Vec<&[u8]> {
     jednotky
 }
 
+/// **B 25. 12. 2026:** jednotky NAL prístupovej jednotky s poľom dĺžky pred každou (MP4 a Matroska – `avcC`,
+/// `hvcC`; `dlzka_pola` 1, 2 alebo 4 bajty, big-endian). `None` pri inej dĺžke poľa, jednotke za koncom dát
+/// alebo prázdnej jednotke.
+pub fn jednotky_s_dlzkou(au: &[u8], dlzka_pola: usize) -> Option<Vec<&[u8]>> {
+    if !matches!(dlzka_pola, 1 | 2 | 4) {
+        return None;
+    }
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < au.len() {
+        let pole = au.get(i..i + dlzka_pola)?;
+        let n = pole.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b));
+        i += dlzka_pola;
+        let j = au.get(i..i.checked_add(n)?)?;
+        if j.is_empty() {
+            return None;
+        }
+        v.push(j);
+        i += n;
+    }
+    Some(v)
+}
+
 /// RBSP z obsahu jednotky NAL za hlavičkou: odstráni bajty emulation_prevention_three_byte (00 00 03).
 pub fn rbsp(telo: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(telo.len());
@@ -148,6 +171,20 @@ pub fn zaciatky_podprudov(zaciatok_dat: usize, vstupne_body: &[u32], ochranne: &
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// **B 25. 12.:** jednotky s poľom dĺžky 1, 2 a 4 bajty; zlá dĺžka, jednotka za koncom a prázdna = `None`.
+    #[test]
+    fn jednotky_s_dlzkou_pola() {
+        let au = [0, 0, 0, 2, 0x40, 0x01, 0, 0, 0, 3, 0x02, 0x01, 0xAA];
+        assert_eq!(jednotky_s_dlzkou(&au, 4).unwrap(), [&[0x40, 0x01][..], &[0x02, 0x01, 0xAA][..]]);
+        assert_eq!(jednotky_s_dlzkou(&[0, 2, 9, 9, 0, 1, 7], 2).unwrap(), [&[9, 9][..], &[7][..]]);
+        assert_eq!(jednotky_s_dlzkou(&[1, 5], 1).unwrap(), [&[5][..]]);
+        assert!(jednotky_s_dlzkou(&[], 4).unwrap().is_empty());
+        assert_eq!(jednotky_s_dlzkou(&au, 3), None);
+        assert_eq!(jednotky_s_dlzkou(&[0, 0, 0, 9, 1], 4), None);
+        assert_eq!(jednotky_s_dlzkou(&[0, 0, 0], 4), None);
+        assert_eq!(jednotky_s_dlzkou(&[0, 0, 0, 0], 4), None);
+    }
 
     /// Začiatky podprúdov v RBSP sa zhodujú s polohou bajtov po odstránení ochranných bajtov.
     #[test]

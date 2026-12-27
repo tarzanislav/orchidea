@@ -42,8 +42,9 @@ pub const ODKLAD_PO_CHYBE: Duration = Duration::from_secs(60);
 pub const NAJVIAC_CHYB: u32 = 5;
 /// **A256:** po [`NAJVIAC_CHYB`] chybách servera za sebou ďalší pokus o 2 h (nie až zajtra – denník 02 12. 12. 19:59).
 pub const ODKLAD_PO_VZDANI: Duration = Duration::from_secs(2 * 3600);
-/// Najviac detailov (otázok na označenia) za deň.
-pub const NAJVIAC_DETAILOV_ZA_DEN: usize = 3000;
+/// Najviac detailov (otázok na označenia) za deň. **H460 (posudok D1):** 3000 → 20 – automatické otázky na server
+/// S3 len v malom množstve (autor servera 26. 12.: minimum požiadaviek); v prevádzke 0 (párovanie podľa názvu).
+pub static NAJVIAC_DETAILOV_ZA_DEN: usize = if cfg!(test) { 20 } else { 0 };
 /// Titul, ktorý v detaile označenia nemal, sa skúsi znova najskôr po toľkých dňoch.
 pub const ZNOVA_BEZ_ID_DNI: i64 = 7;
 /// **H254 N1:** chyba siete (nie servera) – sieť nedostupná, čas vypršal; nepočíta sa do vzdania.

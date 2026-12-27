@@ -26,6 +26,7 @@ pub mod rez;
 pub mod sady;
 pub mod sei;
 pub mod v4l2;
+pub mod vynechanie;
 
 pub use nal::{HlavickaNal, jednotky_annex_b, ochranne_bajty, rbsp, zaciatky_podprudov};
 pub use obrazy::{SpravaObrazov, Udalost};

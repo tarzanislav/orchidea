@@ -448,6 +448,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.preskocit_uvod", "Přeskočit úvod", "Preskočiť úvod", "Skip intro"),
     ("s3.osd.preskocit_zhrnutie", "Přeskočit shrnutí", "Preskočiť zhrnutie", "Skip recap"),
     ("s3.osd.dalsi_diel", "Další díl", "Ďalší diel", "Next episode"),
+    ("s3.osd.predosly_diel", "Předchozí díl", "Predchádzajúci diel", "Previous episode"),
     // H215: odpočet ďalšieho dielu (Seriály: Inteligentne) – pevne 10 s
     ("s3.osd.dalsi_diel_o", "Další díl za {s} s", "Ďalší diel o {s} s", "Next episode in {s} s"),
     // H222: po 5 dieloch za sebou bez klávesu namiesto odpočtu otázka (Seriály: Inteligentne)
@@ -455,6 +456,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.pokracovat", "Pokračovat (OK)", "Pokračovať (OK)", "Continue (OK)"),
     ("s3.osd.skoncit", "Skončit (Zpět)", "Skončiť (Späť)", "Stop (Back)"),
     ("s3.osd.zvuk", "Zvuk", "Zvuk", "Audio"),
+    // H451: tlačidlo zvuku s jazykom a druhom hrajúcej stopy; hláška, keď sa prepnutie nepodarí
+    ("s3.osd.zvuk_hra", "Zvuk: {jazyk} · {druh}", "Zvuk: {jazyk} · {druh}", "Audio: {jazyk} · {druh}"),
+    ("s3.osd.zvuk_hra_jazyk", "Zvuk: {jazyk}", "Zvuk: {jazyk}", "Audio: {jazyk}"),
+    (
+        "s3.osd.zvuk_neprepnuty",
+        "Zvuk se nepodařilo přepnout – hraje původní.",
+        "Zvuk sa nepodarilo prepnúť – hrá pôvodný.",
+        "Could not switch the audio – the original is playing.",
+    ),
     ("s3.osd.titulky", "Titulky", "Titulky", "Subtitles"),
     ("s3.osd.vypnute", "Vypnuto", "Vypnuté", "Off"),
     ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),
@@ -578,6 +588,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
     ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
+    // H469: Stiahnuť v detaile filmu a seriálu (aplikácia ORCHIDEA IPTV pre Windows)
+    ("iptv.detail.stiahnut", "Stáhnout", "Stiahnuť", "Download"),
+    ("iptv.detail.stiahnut_seriu", "Stáhnout sezónu {n}", "Stiahnuť sezónu {n}", "Download season {n}"),
+    // H441: pamäť polohy IPTV – okno pokračovania v detaile filmu a dielu
+    ("iptv.detail.pokracovat_od", "Pokračovat od {cas}", "Pokračovať od {cas}", "Resume from {cas}"),
+    ("iptv.detail.od_zaciatku", "Od začátku", "Od začiatku", "From the beginning"),
+    ("iptv.detail.zastavene", "Zastaveno na {cas}", "Zastavené na {cas}", "Stopped at {cas}"),
+    (
+        "iptv.detail.zastavene_z",
+        "Zastaveno na {cas} z {dlzka}",
+        "Zastavené na {cas} z {dlzka}",
+        "Stopped at {cas} of {dlzka}",
+    ),
     ("doplnky.nadpis", "Doplňky", "Doplnky", "Add-ons"),
     (
         "doplnky.navod",
@@ -744,6 +767,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.sprava.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U station list"),
     ("iptv.sprava.xtream", "Xtream Codes", "Xtream Codes", "Xtream Codes"),
     ("iptv.sprava.pridat", "Přidat zdroj", "Pridať zdroj", "Add source"),
+    // H452: zdroj bez menovky – adresa servera sa na TV neukazuje
+    ("iptv.sprava.bez_mena", "Server IPTV", "Server IPTV", "IPTV server"),
     (
         "iptv.sprava.ziadny",
         "Zatím není přidán žádný zdroj. Přidejte seznam stanic M3U nebo server Xtream Codes.",
@@ -784,6 +809,21 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.klavesnica.sk", "slovenské", "slovenské", "Slovak"),
     ("nastavenia.klavesnica.cz", "české", "české", "Czech"),
     ("nastavenia.klavesnica.en", "anglické", "anglické", "English"),
+    // H437: obrazovková klávesnica A – Z a písanie číslicami ovládača (T9)
+    ("nastavenia.klavesnica_abecedna", "Abecední klávesnice", "Abecedná klávesnica", "Alphabetical keyboard"),
+    ("nastavenia.pisanie_cislicami", "Psaní číslicemi", "Písanie číslicami", "Typing with digits"),
+    (
+        "nastavenia.pisanie_cislicami.viacnasobne",
+        "Vícenásobné stisknutí (abc)",
+        "Viacnásobné stlačenie (abc)",
+        "Multi-tap (abc)",
+    ),
+    (
+        "nastavenia.pisanie_cislicami.prediktivne",
+        "Prediktivní podle názvů (T9)",
+        "Prediktívne podľa názvov (T9)",
+        "Predictive by titles (T9)",
+    ),
     ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
     ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
     // H49: ostrosť rozhrania pri 4K
@@ -838,11 +878,14 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.verzia", "Verze systému", "Verzia systému", "System version"),
     ("nastavenia.krabicka", "Krabička", "Krabička", "Box"),
     (
+        // H477: tlačidlo je jediná cesta k novému kľúču (nič sa neponúka samo pri zasunutí disku)
         "nastavenia.kopia_systemu",
-        "Kopie systému na disk USB",
-        "Kópia systému na disk USB",
-        "Copy system to USB drive",
+        "Vyrobit nový klíč ORCHIDEA",
+        "Vyrobiť nový kľúč ORCHIDEA",
+        "Make a new ORCHIDEA key",
     ),
+    // H477: hlásenie problému autorovi (kategória, text, fotka z mobilu) – len do zberača vlastníka
+    ("nastavenia.nahlasit_problem", "Nahlásit problém", "Nahlásiť problém", "Report a problem"),
     // H376, H382: vypnutí celé krabičky (ne jen obrazu) – nabídku vypnutí ukáže správce systému
     ("nastavenia.vypnut_krabicku", "Vypnout krabičku", "Vypnúť krabičku", "Turn off the box"),
     ("nastavenia.vypnut_krabicku.akcia", "Vypnout", "Vypnúť", "Turn off"),
@@ -867,6 +910,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.iptv_kvalita.uhd", "4K, pokud je k dispozici", "4K, ak je k dispozícii", "4K, if available"),
     ("nastavenia.iptv_kvalita.fhd_kratko", "Full HD", "Full HD", "Full HD"),
     ("nastavenia.iptv_kvalita.uhd_kratko", "4K", "4K", "4K"),
+    // H441: „Pamätať polohu IPTV“ (vlastník 25. 12. 4:12) – predvolene zapnuté; tretia položka je úkon
+    ("nastavenia.iptv_poloha", "Pamatovat polohu IPTV", "Pamätať polohu IPTV", "Remember IPTV position"),
+    ("nastavenia.iptv_poloha.zapnute", "Zapnuto (výchozí)", "Zapnuté (predvolené)", "On (default)"),
+    (
+        "nastavenia.iptv_poloha.vymazat",
+        "Vymazat zapamatované polohy",
+        "Vymazať zapamätané polohy",
+        "Clear remembered positions",
+    ),
     // H422: Základné a Rozšírené nastavenia – posledný riadok Základných a nadpis Rozšírených, skupina Filmy
     // a televízia, voľby riadka „Vždy AC-3 do TV“ v Rozšírených
     ("nastavenia.rozsirene", "Rozšířená nastavení", "Rozšírené nastavenia", "Advanced settings"),
@@ -1073,9 +1125,10 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("fotky_tel.odmietnute", "nepřijaté: {n}", "neprijaté: {n}", "not accepted: {n}"),
     (
         "fotky_tel.bez_karty",
-        "Album na kartě se nedá otevřít pro zápis. Je karta v krabičce a má 2. oddíl? OK – zkusit znovu.",
-        "Album na karte sa nedá otvoriť na zápis. Je karta v krabičke a má 2. oddiel? OK – skúsiť znova.",
-        "The Album on the card cannot be opened for writing. Is the card in the box with a 2nd partition? OK – try again.",
+        // H455 (posudok Fable 25. 12.): bez „2. oddielu“ – technický pojem
+        "Na kartě není místo na fotky. Je karta v krabičce? OK – zkusit znovu.",
+        "Na karte nie je miesto na fotky. Je karta v krabičke? OK – skúsiť znova.",
+        "There is no room for photos on the card. Is the card in the box? OK – try again.",
     ),
     ("nastavenia.setric.baliky", "Balíčky spořiče", "Balíky šetriča", "Screen saver packages"),
     (
@@ -1747,9 +1800,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Server médií neodpovedá. Skúste to znova.",
         "The media server is not responding. Try again.",
     ),
-    // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť
-    ("menu.oblubene_stanice", "Oblíbené stanice", "Obľúbené stanice", "Favourite channels"),
-    ("menu.oblubene_vod", "Oblíbené filmy a seriály", "Obľúbené filmy a seriály", "Favourite movies & shows"),
+    // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť; H452 (25. 12.): v menu
+    // jedna položka Obľúbené (`menu.oblubene`), v stĺpci záložky Filmy · Seriály · TV
+    ("iptv.oblubene.tv", "TV", "TV", "TV"),
     ("iptv.vod.oblubene_filmy", "Oblíbené filmy", "Obľúbené filmy", "Favourite movies"),
     ("iptv.vod.oblubene_serialy", "Oblíbené seriály", "Obľúbené seriály", "Favourite shows"),
     (
@@ -1845,7 +1898,113 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "none yet (system from card)",
     ),
     ("stav.aktualizacia.potvrdena", "{v} (potvrzená)", "{v} (potvrdená)", "{v} (confirmed)"),
+    // H453 (vlastník 25. 12. 15:07): ručná kontrola aktualizácie – tlačidlo a výsledok jednou vetou
+    ("stav.kontrola.tlacidlo", "Zkontrolovat teď", "Skontrolovať teraz", "Check now"),
+    ("stav.kontrola", "Kontrola", "Kontrola", "Check"),
+    ("stav.kontrola.bezi", "Kontroluji…", "Kontrolujem…", "Checking…"),
+    ("stav.kontrola.nic", "Systém je aktuální.", "Systém je aktuálny.", "The system is up to date."),
+    (
+        "stav.kontrola.nie_je",
+        "Nová verze zatím není – systém je aktuální.",
+        "Nová verzia zatiaľ nie je – systém je aktuálny.",
+        "No new version yet – the system is up to date.",
+    ),
+    (
+        "stav.kontrola.pripravena",
+        "Nová verze je připravená – nainstaluje se, až se nebude nic sledovat.",
+        "Nová verzia je pripravená – nainštaluje sa, keď sa nebude nič pozerať.",
+        "A new version is ready – it installs when nobody is watching.",
+    ),
+    (
+        "stav.kontrola.caka_na_okno",
+        "Je nová verze – stáhne se, až se nebude nic sledovat.",
+        "Je nová verzia – stiahne sa, keď sa nebude nič pozerať.",
+        "A new version is available – it downloads when nobody is watching.",
+    ),
+    (
+        "stav.kontrola.odmietnuta",
+        "Nabízená verze neprošla kontrolou – nic se nemění.",
+        "Ponúknutá verzia neprešla kontrolou – nič sa nemení.",
+        "The offered version failed the check – nothing changes.",
+    ),
+    (
+        "stav.kontrola.zlyhala",
+        "Nová verze zde dříve nefungovala – zůstává tato.",
+        "Nová verzia tu predtým nefungovala – ostáva táto.",
+        "The new version failed here before – this one stays.",
+    ),
+    (
+        "stav.kontrola.chyba_siete",
+        "Server se nepodařilo zastihnout – zkuste to později.",
+        "Server sa nepodarilo zastihnúť – skúste to neskôr.",
+        "The server could not be reached – try again later.",
+    ),
+    (
+        "stav.kontrola.prerusena",
+        "Kontrola se přerušila – krabička to zkusí sama později.",
+        "Kontrola sa prerušila – krabička to skúsi sama neskôr.",
+        "The check was interrupted – the box will try again later.",
+    ),
+    (
+        "stav.kontrola.teplo",
+        "Krabička je teď teplá – zkontroluje to sama později.",
+        "Krabička je teraz teplá – skontroluje to sama neskôr.",
+        "The box is warm right now – it will check later by itself.",
+    ),
+    (
+        "stav.kontrola.vypnute",
+        "Kontrola aktualizací není na této krabičce zapnutá.",
+        "Kontrola aktualizácií nie je na tejto krabičke zapnutá.",
+        "Update checks are not switched on for this box.",
+    ),
+    (
+        "stav.kontrola.ine",
+        // H455 (posudok Fable 25. 12.): bez „denníka“ – rodina ho nevidí
+        "Kontrola skončila. Zkuste to později.",
+        "Kontrola skončila. Skúste to neskôr.",
+        "The check finished. Try again later.",
+    ),
     ("stav.aktualizacia.skuska", "{v} (na zkoušku)", "{v} (na skúške)", "{v} (on trial)"),
+    // H470 (vlastník 27. 12. 9:33: „treba tam doplniť tlačidlo nainštalovať, a nie čakať ako čakateľ na dôchodok“)
+    ("stav.instalacia.tlacidlo", "Nainstalovat teď", "Nainštalovať teraz", "Install now"),
+    (
+        "stav.instalacia.stiahnut",
+        "Stáhnout a nainstalovat",
+        "Stiahnuť a nainštalovať",
+        "Download and install",
+    ),
+    (
+        "stav.instalacia.nadpis",
+        "Nainstalovat novou verzi?",
+        "Nainštalovať novú verziu?",
+        "Install the new version?",
+    ),
+    (
+        "stav.instalacia.text",
+        "Krabička se restartuje a naběhne v nové verzi (asi 1 min). Pokračovat?",
+        "Krabička sa reštartuje a nabehne v novej verzii (asi 1 min). Pokračovať?",
+        "The box restarts and comes back in the new version (about 1 min). Continue?",
+    ),
+    ("stav.instalacia.ano", "Ano", "Áno", "Yes"),
+    ("stav.instalacia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
+    (
+        "stav.instalacia.bezi",
+        "Připravuji instalaci…",
+        "Pripravujem inštaláciu…",
+        "Preparing the installation…",
+    ),
+    (
+        "stav.kontrola.stiahnuta",
+        "Nová verze je stažená – nainstaluje se při nejbližší příležitosti nebo hned tlačítkem Nainstalovat teď.",
+        "Nová verzia je stiahnutá – nainštaluje sa pri najbližšej príležitosti alebo hneď tlačidlom Nainštalovať teraz.",
+        "A new version is downloaded – it installs at the next opportunity or right away with Install now.",
+    ),
+    (
+        "stav.kontrola.instaluje",
+        "Instaluji – krabička se za chvíli restartuje a naběhne v nové verzi.",
+        "Inštalujem – krabička sa o chvíľu reštartuje a nabehne v novej verzii.",
+        "Installing – the box restarts in a moment and comes back in the new version.",
+    ),
     ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     ("stav.graf.vytazenie", "Vytížení procesoru", "Vyťaženie procesora", "Processor load"),
     ("stav.graf.teraz", "teď", "teraz", "now"),
@@ -1864,16 +2023,6 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
          Writer – after the box restarts, the tile will open it.",
     ),
     // H410 (posudok Fable 25. 12.): dlaždice, ktoré ešte nič neotvárajú, nie sú tiché – krátky oznam
-    ("oznam.lyra.nadpis", "LÝRA – připravujeme", "LÝRA – pripravujeme", "LÝRA – coming soon"),
-    (
-        "oznam.lyra.text",
-        "Přehrávač LÝRA se dokončuje. Zatím pouštějte filmy a seriály přes Server médií, televizi přes Živou TV \
-         a soubory z USB přes Zdroje.",
-        "Prehrávač LÝRA sa dokončuje. Zatiaľ púšťajte filmy a seriály cez Server médií, televíziu cez Živú TV \
-         a súbory z USB cez Zdroje.",
-        "The LÝRA player is being finished. For now, play films and series through Media server, television \
-         through Live TV and files from USB through Sources.",
-    ),
     ("oznam.vsetky.nadpis", "Všechny aplikace", "Všetky aplikácie", "All apps"),
     (
         "oznam.vsetky.text",
@@ -1888,13 +2037,37 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Moduly – ďalšie aplikácie pre krabičku – sa budú dať pridať v niektorej z ďalších verzií systému.",
         "Modules – more apps for the box – can be added in a future version of the system.",
     ),
+    // H455 (posudok Fable 25. 12.): Zdroje → USB bez filmu – oznam namiesto ticha
+    ("oznam.usb.nadpis", "Filmy z USB", "Filmy z USB", "Films from USB"),
+    (
+        "oznam.usb.text",
+        "Na USB zařízení nejsou filmy. Připojte USB klíč nebo disk s filmy (i ve složce Filmy) a zkuste to znovu.",
+        "Na USB zariadení nie sú filmy. Pripojte USB kľúč alebo disk s filmami (aj v priečinku Filmy) a skúste znova.",
+        "There are no films on the USB device. Connect a USB stick or disk with films (also in the Filmy folder) \
+         and try again.",
+    ),
     ("oznam.ok", "OK", "OK", "OK"),
+    // fronta C bod 4: ukazovateľ hlasitosti (`vzhlad::hlasitost`) – stlmené
+    ("hlasitost.ticho", "ztlumeno", "stlmené", "muted"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
 pub fn text(j: Jazyk, kluc: &str) -> &'static str {
     // H424: texty aplikácie LÝRA – Moje médiá sú vo vlastnom súbore (`lyra/texty.rs`)
-    match KATALOG.iter().chain(crate::lyra::texty::KATALOG).find(|(k, ..)| *k == kluc) {
+    // fronta C bod 1: texty riadku nápovedy (`napoveda.rs`); bod 5: okno predpovede počasia (`predpoved.rs`); bod 7:
+    // časovač vypnutia (`casovac.rs`); bod 6: Čo je nové (`novinky.rs`)
+    match KATALOG
+        .iter()
+        .chain(crate::lyra::texty::KATALOG)
+        .chain(crate::napoveda::KATALOG)
+        .chain(crate::predpoved::KATALOG)
+        .chain(crate::casovac::KATALOG)
+        .chain(crate::novinky::KATALOG)
+        // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
+        .chain(crate::iptv::stahovanie::KATALOG)
+        .chain(crate::tvprogram::KATALOG)
+        .find(|(k, ..)| *k == kluc)
+    {
         Some((_, cs, sk, en)) => match j {
             Jazyk::Cs => cs,
             Jazyk::Sk => sk,

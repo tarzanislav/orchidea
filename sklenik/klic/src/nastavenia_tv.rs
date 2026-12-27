@@ -130,6 +130,21 @@ pub struct UlozeneNastavenia {
     /// **H420:** povolené rozloženia klávesnice (`klavesnica=sk,en` – prvé platí po štarte, ďalšie prepína ľavý
     /// Alt + Shift a kláves 🌐); `None` = predvolené podľa jazyka (`Rozlozenie::predvolene`)
     pub klavesnica: Option<Vec<orchidea_lokalizacia::klavesnica::Rozlozenie>>,
+    /// **H437:** obrazovková klávesnica A – Z (`klavesnica_abecedna=ano|nie`); `None` = nie (QWERTZ/QWERTY)
+    pub klavesnica_abecedna: Option<bool>,
+    /// **H437:** písanie číslicami ovládača (`pisanie_cislicami=prediktivne|viacnasobne`); `None` = viacnásobné
+    /// stlačenie. `Some(true)` = prediktívne
+    pub pisanie_prediktivne: Option<bool>,
+    /// **Fronta C bod 6:** posledné vydanie, ktorého „Čo je nové“ už človek videl (`novinky=RRRR-MM-DD` – id vydania
+    /// `orchidea_tv::novinky`); `None` = ešte žiadne (prvý štart – okno sa neukáže, len sa zapíše najnovšie)
+    pub novinky: Option<String>,
+}
+
+/// **Fronta C bod 6:** id vydania „Čo je nové“ – `RRRR-MM-DD` (číslice a pomlčky na svojich miestach).
+fn platne_id_vydania(h: &str) -> bool {
+    let b = h.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -227,6 +242,15 @@ impl UlozeneNastavenia {
         if let Some(z) = self.klavesnica.as_deref().filter(|z| !z.is_empty()) {
             t += &format!("klavesnica={}\n", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z));
         }
+        if let Some(b) = self.klavesnica_abecedna {
+            t += &format!("klavesnica_abecedna={}\n", kod_ano_nie(b));
+        }
+        if let Some(b) = self.pisanie_prediktivne {
+            t += &format!("pisanie_cislicami={}\n", if b { "prediktivne" } else { "viacnasobne" });
+        }
+        if let Some(n) = self.novinky.as_deref() {
+            t += &format!("novinky={n}\n");
+        }
         t
     }
 
@@ -260,6 +284,17 @@ impl UlozeneNastavenia {
                 "klavesnica" => {
                     n.klavesnica = orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_z_textu(h)
                 }
+                // H437: abecedná klávesnica, písanie číslicami (iná hodnota = neuložené)
+                "klavesnica_abecedna" => n.klavesnica_abecedna = sklenik_karta::ano_nie(h),
+                "pisanie_cislicami" => {
+                    n.pisanie_prediktivne = match h.to_ascii_lowercase().as_str() {
+                        "prediktivne" => Some(true),
+                        "viacnasobne" => Some(false),
+                        _ => None,
+                    }
+                }
+                // fronta C bod 6: id vydania `RRRR-MM-DD` – iné ako neuložené
+                "novinky" => n.novinky = Some(h.to_string()).filter(|h| platne_id_vydania(h)),
                 k if k.starts_with("setric_") => {
                     // H89: neplatná hodnota platí ako neuložená – ostatné voľby šetriča ostanú
                     let mut s = n.setric.unwrap_or_default();
@@ -313,8 +348,17 @@ impl UlozeneNastavenia {
         if let Some(z) = self.klavesnica.as_deref() {
             v.push(format!("klávesnica {}", orchidea_lokalizacia::klavesnica::Rozlozenie::zoznam_na_text(z)));
         }
+        if let Some(b) = self.klavesnica_abecedna {
+            v.push(format!("abecedná klávesnica {}", kod_ano_nie(b)));
+        }
+        if let Some(b) = self.pisanie_prediktivne {
+            v.push(format!("písanie číslicami {}", if b { "prediktívne" } else { "viacnásobné" }));
+        }
         if let Some(b) = self.hlasenia_von {
             v.push(format!("hlásenia chýb {}", kod_ano_nie(b)));
+        }
+        if let Some(n) = self.novinky.as_deref() {
+            v.push(format!("novinky videné {n}"));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -792,21 +836,15 @@ impl Rozhranie {
 /// H49: rozhranie pre režim `r` a voľbu ostrosti. Nad 1080 riadkov (4K) a pri voľbe Úsporná snímka s výškou 1080
 /// a rovnakým pomerom strán (3840 × 2160 → 1920 × 1080, mierka 1) – zväčší ju obvod obrazu; inak snímka v plnom
 /// rozlíšení režimu a mierka výška / 1080. Vždy 32 bitov (obrazovky C kreslia XRGB8888).
+/// **H445:** úsporná snímka z jediného miesta ([`Kreslenie::rozhrania_domova`]) – tú istú kreslí KLÍČ pre obrazovku
+/// štartu pred Domovom (`kms::poradie_kreslenia`), aby sa obraz pri prevzatí nezmenil.
 pub fn rozhranie(r: &Rezim, ostrost: OstrostRozhrania) -> Rozhranie {
-    let (w, h) = (r.sirka as u32, r.vyska as u32);
-    if h > 1080 && ostrost == OstrostRozhrania::Usporna {
-        let sirka = (w * 1080).div_ceil(h);
-        return Rozhranie {
-            kreslenie: Kreslenie { sirka, vyska: 1080, bitov: 32 },
-            mierka: 1.0,
-            zvacsene: true,
-        };
-    }
-    Rozhranie {
-        kreslenie: Kreslenie { sirka: w, vyska: h, bitov: 32 },
-        mierka: h as f32 / 1080.0,
-        zvacsene: false,
-    }
+    let kreslenie = match ostrost {
+        OstrostRozhrania::Usporna => Kreslenie::rozhrania_domova(r),
+        OstrostRozhrania::Ostra => Kreslenie::povodne(r),
+    };
+    let zvacsene = kreslenie.vyska < r.vyska as u32;
+    Rozhranie { kreslenie, mierka: if zvacsene { 1.0 } else { kreslenie.vyska as f32 / 1080.0 }, zvacsene }
 }
 
 /// H49: poradie pokusov o nastavenie režimu – najprv podľa voľby; keď je rozhranie zväčšené a ovládač zväčšenie
@@ -1106,8 +1144,14 @@ mod skusky {
             dni_pocasia: Some(5),
             // H420: rozloženia klávesnice
             klavesnica: Some(vec![orchidea_lokalizacia::klavesnica::Rozlozenie::Sk]),
+            // H437: abecedná klávesnica, písanie číslicami
+            klavesnica_abecedna: Some(true),
+            pisanie_prediktivne: Some(true),
+            // fronta C bod 6: posledné videné vydanie „Čo je nové“
+            novinky: Some("2026-12-25".into()),
         };
         let t = n.text();
+        assert!(t.contains("novinky=2026-12-25\n") && n.popis().contains("novinky videné 2026-12-25"), "{t}");
         // H208: okraje TV
         assert!(t.contains("okraje_tv=36,16\n") && n.popis().contains("okraje TV 36,16"), "{t}");
         // H174, H201: vzhľad podľa obdobia
@@ -1200,6 +1244,16 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu(" jazyk = EN \n").jazyk, Some(Jazyk::En));
         assert_eq!(UlozenyRezim::z_textu("0x1080@50000"), None);
         assert_eq!(UlozenyRezim::z_textu("1280x720@50000").map(|r| r.vyska), Some(720));
+    }
+
+    /// Fronta C bod 6: id vydania „Čo je nové“ len `RRRR-MM-DD`; iné ako neuložené (ostatné voľby ostanú).
+    #[test]
+    fn c6_novinky_na_karte() {
+        assert_eq!(UlozeneNastavenia::z_textu("novinky=2026-12-25\n").novinky.as_deref(), Some("2026-12-25"));
+        for zle in ["2026-1-25", "2026/12/25", "x", "", "2026-12-25x", "20261225--"] {
+            let n = UlozeneNastavenia::z_textu(&format!("novinky={zle}\ndni_pocasia=5\n"));
+            assert_eq!((n.novinky, n.dni_pocasia), (None, Some(5)), "{zle}");
+        }
     }
 
     /// H89: voľby šetriča – kódy na karte, texty z telefónu a súboru (cs, sk, en), len voľby obrazovky.
@@ -1884,6 +1938,28 @@ mod skusky {
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=4\njazyk=sk\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::z_textu("dni_pocasia=x\n").dni_pocasia, None);
         assert_eq!(UlozeneNastavenia::default().dni_pocasia, None);
+    }
+
+    /// **H437:** „Abecedná klávesnica“ a „Písanie číslicami“ – na karte `klavesnica_abecedna=ano|nie`,
+    /// `pisanie_cislicami=prediktivne|viacnasobne`; iná hodnota = neuložené (predvolené: QWERTZ, viacnásobné).
+    #[test]
+    fn h437_klavesnica_abecedna_a_pisanie_na_karte() {
+        let n = UlozeneNastavenia {
+            klavesnica_abecedna: Some(true),
+            pisanie_prediktivne: Some(false),
+            ..UlozeneNastavenia::default()
+        };
+        let t = n.text();
+        assert!(
+            t.contains("klavesnica_abecedna=ano\n") && t.contains("pisanie_cislicami=viacnasobne\n"),
+            "{t}"
+        );
+        assert_eq!(UlozeneNastavenia::z_textu(&t), n);
+        let m = UlozeneNastavenia::z_textu("pisanie_cislicami=prediktivne\nklavesnica_abecedna=xx\n");
+        assert_eq!((m.pisanie_prediktivne, m.klavesnica_abecedna), (Some(true), None));
+        assert_eq!(UlozeneNastavenia::z_textu("pisanie_cislicami=t9\n").pisanie_prediktivne, None);
+        assert!(!UlozeneNastavenia::default().text().contains("pisanie"));
+        assert!(n.popis().contains("abecedná klávesnica"));
     }
 
     /// **H420:** „Rozloženie klávesnice“ – na karte `klavesnica=sk,en` (poradie = poradie prepínania), uloží sa do

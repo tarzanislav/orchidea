@@ -150,8 +150,8 @@ fn kategorie_mriezka_prehratie_a_oblubene() {
 fn prikazy_menu_a_prepinac() {
     let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
     do_zony(&mut o, ZonaZivej::Menu);
-    // H120: aktívna časť menu = obsah (Obľúbené) – zameranie v menu na nej
-    assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
+    // H120: aktívna časť menu = obsah – H452: kategória Obľúbené v stĺpci patrí Živej TV, zameranie v menu na nej
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
     // H170 (vlastník 9. 12., bod 30): blok Živá TV · Filmy · Seriály hore, Hľadať · Obľúbené · História pod ním
     k(&mut o, Kluc::Zaciatok);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
@@ -166,8 +166,8 @@ fn prikazy_menu_a_prepinac() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
     k(&mut o, Kluc::Vlavo);
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Serialy));
-    // H202: Hľadať · Obľúbené stanice · Obľúbené filmy a seriály · História
-    for _ in 0..4 {
+    // H452: Hľadať · Obľúbené · História
+    for _ in 0..3 {
         k(&mut o, Kluc::Dole);
     }
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Historia));
@@ -184,13 +184,17 @@ fn prikazy_menu_a_prepinac() {
     k(&mut o, Kluc::Dole);
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::MenuRozbalene(true)));
     assert!(o.menu().sirka() > pred);
-    // Obľúbené v menu = kategória Obľúbené
+    // Obľúbené v menu = záložky Filmy · Seriály · TV (obľúbené sú len stanice – TV), zameranie do stĺpca záložiek;
+    // OK na záložke do mriežky
     k(&mut o, Kluc::Zaciatok);
     while o.menu().zamerana() != Some(CastIptv::Oblubene) {
         k(&mut o, Kluc::Dole);
     }
     k(&mut o, Kluc::Ok);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    assert_eq!(o.zalozka_oblubenych(), Some(orchidea_tv::iptv::ZalozkaOblubenych::Tv));
+    assert_eq!(o.zameranie().0, ZonaZivej::Kategorie);
+    k(&mut o, Kluc::Ok);
     assert_eq!(o.zameranie().0, ZonaZivej::Mriezka);
 }
 
@@ -239,8 +243,8 @@ fn h70_hladanie_vlavo_do_menu() {
     assert_eq!(o.zameranie().0, ZonaZivej::Menu);
     assert!(o.menu().v_menu());
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Hladat));
-    // H120: aktívna časť menu = obsah (Obľúbené)
-    assert_eq!(o.menu().aktivna(), CastIptv::Oblubene);
+    // H120: aktívna časť menu = obsah (H452: kategória Obľúbené v stĺpci Živej TV)
+    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv);
     k(&mut o, Kluc::Ok);
     assert!(o.hladanie().is_some(), "OK v menu = hľadanie znova");
     k(&mut o, Kluc::Spat);
@@ -751,9 +755,7 @@ fn menu_bez_ok_v_zivej_tv() {
     assert_eq!(o.zameranie().0, ZonaZivej::Menu, "zameranie ostáva v menu");
     assert_eq!(o.potrebny_pokoj(), None);
     k(&mut o, Kluc::Hore);
-    // H202: nad Históriou Obľúbené filmy a seriály, nad nimi Obľúbené stanice
-    assert_eq!(o.menu().zamerana(), Some(CastIptv::OblubeneVod));
-    k(&mut o, Kluc::Hore);
+    // H452: nad Históriou jedna položka Obľúbené (záložky Filmy · Seriály · TV – obľúbené sú len stanice)
     assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
     o.udalost(UdalostStanic::Pokoj);
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);

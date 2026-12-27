@@ -1,4 +1,6 @@
 * text=auto eol=lf
+# skripty cmd.exe potrebujú CRLF (inak sa môžu pokaziť skoky na návestia)
+*.bat text eol=crlf
 *.png binary
 *.jpg binary
 *.wav binary

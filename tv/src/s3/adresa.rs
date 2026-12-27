@@ -1,6 +1,6 @@
 //! Zadanie adresy servera médií S3 (pred párovaním). Pole s textom a klávesnica na obrazovke (číslice, písmená,
 //! `: . / -`, „http://“, „https://“, Zmazať, Hotovo) – stačí ovládač so šípkami a OK. Hostiteľ môže posielať aj
-//! znaky priamo (`Kluc::Znak` z USB klávesnice alebo z číslic ovládača písaných ako v SMS) a `Kluc::Zmaz`.
+//! znaky priamo (`Kluc::Znak` z USB klávesnice), číslice ovládača (`Kluc::Cislica` – H437: 2 = 2 a b c …) a `Kluc::Zmaz`.
 //!
 //! **Text poľa sa nikde nezapisuje do záznamu:** `Debug` obrazovky aj [`AdresaServera`] ho nevypíše.
 //! Platnosť adresy overuje hostiteľ; neplatnú vráti udalosťou [`UdalostAdresy::Neplatna`].
@@ -53,6 +53,7 @@ const POLE: Pole = Pole {
     klavesnica: DruhKlavesnice::Adresa,
     skryte: false,
     povinne: true,
+    udaje: true,
     potvrdit: "s3.adresa.hotovo",
     spat: "s3.spat_zrusit",
 };

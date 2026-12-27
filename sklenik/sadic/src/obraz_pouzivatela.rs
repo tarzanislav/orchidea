@@ -169,9 +169,7 @@ pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
         return None;
     }
     let z = sklenik_karta::NastavenieZariadenia::z_textu(&t).0;
-    let tokeny = sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83)
-        .map(|b| zluc_tokeny(&String::from_utf8_lossy(&b), &Hodnoty::default()))
-        .unwrap_or_default();
+    let tokeny = tokeny_z_obrazu(f);
     let poloha = sklenik_karta::citaj_subor(f, crate::kluc_pouzivatela::SUBOR_POLOHY)
         .ok()
         .and_then(|b| kp::z_textu(&String::from_utf8_lossy(&b)));
@@ -186,6 +184,14 @@ pub fn nacitaj_z_obrazu<R: Read + Seek>(f: &mut R) -> Option<ZObrazu> {
         iptv_heslo: tokeny.hodnota("iptv_heslo").is_some(),
         polia: tokeny.vyplnene(),
     })
+}
+
+/// **H447:** hodnoty `API-TOKENY.TXT` z 1. oddielu obrazu (len známe polia karty Setup, [`zluc_tokeny`]); bez súboru
+/// prázdne. Obsahuje aj heslo IPTV – len na zápis do nového obrazu ([`crate::predosly_obraz`]), nikdy do okna ani denníka.
+pub fn tokeny_z_obrazu<R: Read + Seek>(f: &mut R) -> Hodnoty {
+    sklenik_karta::citaj_subor(f, SUBOR_TOKENOV_83)
+        .map(|b| zluc_tokeny(&String::from_utf8_lossy(&b), &Hodnoty::default()))
+        .unwrap_or_default()
 }
 
 /// **H377 – IPTV z obrazu viditeľne v okne:** text polí „IPTV – server“ a „používateľ“ hlavnej záložky pri obraze
@@ -912,6 +918,87 @@ mod skusky {
         assert_eq!(std::fs::read(&zdroj).unwrap(), obsah, "pôvodný obraz sa nemení");
         assert!(priprav(&ciel, &ciel, &iptv, "", None, &Volby::default(), 0).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H447 – vlastník 25. 12.:** nový obraz z CI (`SKUSKA 25-12\sklenik-rpi.img`) vedľa predošlých obrazov
+    /// u používateľa – Zapisovač nájde **najnovší** (`SKUSKA 22-12`, nie starší `SKUSKA 19-12`) a nový obraz pre
+    /// používateľa má po príprave **rovnaké IPTV (aj heslo), S3, obec a jazyk** ako predošlý, hoci okno heslo nikdy
+    /// neukázalo (predvyplnený server a používateľ alebo prázdne polia – rovnaký výsledok). Skúšobné hodnoty, nie skutočné.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h447_novy_obraz_ako_predosly() {
+        use crate::kluc_pouzivatela as kl;
+        use crate::predosly_obraz as pp;
+        let koren = std::env::temp_dir().join(format!("sadic-h447-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&koren);
+        let obrazy = koren.join("OBRAZY");
+        let mut ci = sklenik_karta::skusobny_obraz(80);
+        pridaj_hacik_jadra(&mut ci);
+        let pouzivatel =
+            |priecinok: &str, iptv: &[(&'static str, &str)], s3: &str, obec: (&str, f64, f64), cas: u64| {
+                let d = obrazy.join(priecinok);
+                std::fs::create_dir_all(&d).unwrap();
+                let zdroj = d.join("sklenik-rpi.img");
+                std::fs::write(&zdroj, &ci).unwrap();
+                let h = kl::hodnoty_obrazu_pouzivatela(&hodnoty(iptv), s3).unwrap();
+                let volby = Volby {
+                    jazyk: Some("cs".into()),
+                    poloha: kp::Poloha::nova(obec.0, obec.1, obec.2),
+                    ..Default::default()
+                };
+                let p = priprav(&zdroj, &ciel_pre(&zdroj), &h, "", None, &volby, 0).unwrap().obraz;
+                let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(cas);
+                File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+                p
+            };
+        let _stary = pouzivatel(
+            "SKUSKA 19-12",
+            &[("iptv_adresa", "http://stary.example:80"), ("iptv_meno", "s"), ("iptv_heslo", "stare")],
+            "https://stary.example:8096",
+            ("Žilina", 49.22, 18.74),
+            1_766_000_000,
+        );
+        let predosly = pouzivatel(
+            "SKUSKA 22-12",
+            &[
+                ("iptv_adresa", "http://iptv.example:8080"),
+                ("iptv_meno", "m"),
+                ("iptv_heslo", "skuska-heslo"),
+            ],
+            "https://server.example:8096",
+            ("Trnava", 48.38, 17.59),
+            1_766_400_000,
+        );
+        let nova = obrazy.join("SKUSKA 25-12");
+        std::fs::create_dir_all(&nova).unwrap();
+        let novy = nova.join("sklenik-rpi.img");
+        std::fs::write(&novy, &ci).unwrap();
+        assert!(nacitaj_zo_suboru(&novy).is_none(), "obraz z CI nie je obraz u používateľa");
+        let p = pp::najdi(&novy).expect("predošlý obraz u používateľa");
+        assert_eq!(p.cesta, predosly, "najnovší podľa času zmeny");
+        assert!(p.ma_heslo() && p.z.iptv && p.z.s3_adresa.is_some() && p.z.poloha.is_some());
+        assert!(
+            !format!("{p:?}").contains("example") && !format!("{p:?}").contains("skuska-heslo"),
+            "Debug bez hodnôt"
+        );
+        // okno: server a používateľ predvyplnené (heslo nie) alebo polia prázdne – rovnaké IPTV na prípravu
+        let [a, m] = iptv_do_okna(&p.z).unwrap();
+        let iptv = pp::dopln_iptv(&[a, m, String::new()], &p.tokeny);
+        assert_eq!(iptv, pp::dopln_iptv(&Default::default(), &p.tokeny));
+        let setup = kl::s_iptv(&Hodnoty::default(), &iptv);
+        let h = kl::hodnoty_obrazu_pouzivatela(&setup, p.z.s3_adresa.as_deref().unwrap()).unwrap();
+        let volby =
+            Volby { jazyk: Some(p.z.jazyk.clone()), poloha: p.z.poloha.clone(), ..Default::default() };
+        let ciel = priprav(&novy, &ciel_pre(&novy), &h, "", None, &volby, 0).unwrap().obraz;
+        let tokeny = |c: &Path| tokeny_z_obrazu(&mut File::open(c).unwrap());
+        let (pred, nov) = (tokeny(&predosly), tokeny(&ciel));
+        for id in ["iptv_adresa", "iptv_meno", "iptv_heslo", "s3_adresa"] {
+            assert!(pred.hodnota(id).is_some(), "{id}");
+            assert_eq!(nov.hodnota(id), pred.hodnota(id), "{id} ako v predošlom obraze");
+        }
+        let z = nacitaj_zo_suboru(&ciel).unwrap();
+        assert_eq!((z.jazyk.as_str(), &z.poloha), ("cs", &p.z.poloha));
+        let _ = std::fs::remove_dir_all(&koren);
     }
 
     /// **H370:** výber súboru sa otvorí v priečinku vybraného obrazu – tam, kde „Pre používateľa“ vytvorí nový

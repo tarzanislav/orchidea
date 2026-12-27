@@ -4,7 +4,9 @@
 //!
 //! Obrazovka nič neukladá ani neodoberá: vráti príkaz ([`PrikazSpravyZdrojov`]) a hostiteľ (KLÍČ – F) ho vykoná
 //! a pošle nový zoznam ([`UdalostSpravyZdrojov::Zdroje`]). Adresa, meno ani heslo zdroja sem nechodia – len
-//! menovka, ktorú zdroju dal používateľ alebo hostiteľ.
+//! menovka, ktorú zdroju dal používateľ. **H452** (vlastník 25. 12.: adresa servera na TV mýli a je súkromná):
+//! zdroj bez menovky (hostiteľ menovku odvodenú z adresy nepošle) sa ukáže všeobecne „Server IPTV“, pri viacerých
+//! takých s poradovým číslom.
 
 use super::zdroj::DruhZdroja;
 use crate::kreslenie::Vzhlad;
@@ -23,7 +25,7 @@ const H: f32 = 1080.0;
 /// Zdroj v zozname.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZdrojZoznamu {
-    /// meno zdroja (napríklad „Doma“) – nie adresa
+    /// meno zdroja (napríklad „Doma“) – nie adresa; prázdne = všeobecný text „Server IPTV“ (H452)
     pub menovka: String,
     pub druh: DruhZdroja,
     /// práve otvorený zdroj
@@ -84,6 +86,22 @@ fn text_druhu(j: Jazyk, d: DruhZdroja) -> &'static str {
             DruhZdroja::Xtream => "iptv.sprava.xtream",
         },
     )
+}
+
+/// **H452:** menovka zdroja `i` na obrazovku – prázdna = „Server IPTV“, pri viacerých zdrojoch bez menovky
+/// s poradovým číslom medzi nimi („Server IPTV 2“).
+pub fn menovka_zdroja(j: Jazyk, zdroje: &[ZdrojZoznamu], i: usize) -> String {
+    let Some(z) = zdroje.get(i) else { return String::new() };
+    if !z.menovka.trim().is_empty() {
+        return z.menovka.clone();
+    }
+    let vseobecny = texty::text(j, "iptv.sprava.bez_mena");
+    let bez_mena = zdroje.iter().filter(|z| z.menovka.trim().is_empty()).count();
+    if bez_mena < 2 {
+        return vseobecny.to_string();
+    }
+    let poradie = zdroje[..i].iter().filter(|z| z.menovka.trim().is_empty()).count() + 1;
+    format!("{vseobecny} {poradie}")
 }
 
 impl SpravaZdrojov {
@@ -303,7 +321,7 @@ impl SpravaZdrojov {
                     let druh = skrat(&k, text_druhu(j, zdroj.druh), (o.w - 2.0 * p) * 0.4, st.text);
                     let w_d = k.sirka(&druh, st.text) + r(24.0);
                     k.text(
-                        &skrat(&k, &zdroj.menovka, o.x + o.w - p - w_d - tx, st.text),
+                        &skrat(&k, &menovka_zdroja(j, &self.zdroje, i), o.x + o.w - p - w_d - tx, st.text),
                         tx,
                         z,
                         st.text,
@@ -373,8 +391,8 @@ impl SpravaZdrojov {
         k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 140.0);
         let w = r(1000.0).min(W - 2.0 * st.okraj_x());
         let p = r(48.0);
-        let menovka = self.zdroje.get(i).map_or("", |z| z.menovka.as_str());
-        let otazka = texty::text_s(j, "iptv.sprava.odobrat_otazka", &[("meno", menovka)]);
+        let menovka = menovka_zdroja(j, &self.zdroje, i);
+        let otazka = texty::text_s(j, "iptv.sprava.odobrat_otazka", &[("meno", &menovka)]);
         let mut riadky = prvky_tv::zalom(k, &otazka, w - 2.0 * p, st.text);
         riadky.truncate(3);
         let popis = prvky_tv::zalom(k, texty::text(j, "iptv.sprava.odobrat_popis"), w - 2.0 * p, st.text);
@@ -410,5 +428,23 @@ impl SpravaZdrojov {
             }
             tx += tw + r(24.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// **H452:** zdroj bez menovky = „Server IPTV“, viac takých s poradím medzi nimi; vlastné meno ostáva.
+    #[test]
+    fn h452_menovka_bez_adresy() {
+        let z = |m: &str| ZdrojZoznamu { menovka: m.into(), druh: DruhZdroja::M3u, aktivny: false };
+        let j = Jazyk::Sk;
+        assert_eq!(menovka_zdroja(j, &[z("")], 0), "Server IPTV");
+        assert_eq!(menovka_zdroja(Jazyk::En, &[z("")], 0), "IPTV server");
+        let zdroje = [z(""), z("Doma"), z("")];
+        let mena: Vec<String> = (0..3).map(|i| menovka_zdroja(j, &zdroje, i)).collect();
+        assert_eq!(mena, ["Server IPTV 1", "Doma", "Server IPTV 2"]);
+        assert_eq!(menovka_zdroja(j, &zdroje, 7), "");
     }
 }

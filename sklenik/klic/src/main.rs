@@ -125,6 +125,9 @@ mod otazka;
 // v `aktualizacia::restart_pouzivatelom`
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod vypnutie;
+// fronta C bod 7: časovač vypnutia u správcu systému (Domov pošle voľbu z Nastavení; pohotovosť ako po Vypnúť)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod casovac_vypnutia;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]
@@ -169,6 +172,9 @@ mod aktualizacia;
 // H350: obraz u používateľa – aktualizácie z podpísaného kanála GitHubu (bez zberača), reštart len keď sa nepozerá
 #[cfg(target_os = "linux")]
 mod aktualizacia_pouzivatel;
+// H470: tichý reštart do novej verzie v pohotovosti (značka v súbore „pred“, štart bez zapnutia televízora)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod tichy_start;
 // H357: čierna skrinka – trvalý zber chýb na kľúči v režime používateľa (2. oddiel, nič neodosiela)
 #[cfg(target_os = "linux")]
 mod cierna_skrinka;
@@ -240,7 +246,15 @@ mod moduly_jadra;
 mod s3;
 // H99: knižnica S3 a Moje zoznamy z pamäte (RAM procesu TV a `ORCHIDEA/PAMAT/S3/`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_kniznica;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_pamat;
+// H460: strážca požiadaviek na server S3 (strop /items, odstup po 429/503)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_strazca;
+// H462: denný súhrn požiadaviek na server S3 (`S3_POZIADAVKY_DEN`, počty v /run a na karte)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_poziadavky_den;
 // H117: detail S3 hneď po OK – pamäť detailov a súhrnov, detail vopred, plagát z RAM
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_detail;
@@ -259,12 +273,21 @@ mod s3_parovanie;
 // H217 (A, 11. 12. 2026): krajina pôvodu titulov S3 zo zberača (čísla IMDb a TMDB) – filter Krajina (H207)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3_krajiny;
+// H431 K0 (B, 25. 12. 2026): sonda sťahovania z Kinovne – len mená polí a čísla, nič nesťahuje
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod s3_sonda_k0;
 // H385 (D, 23. 12. 2026): krajiny pôvodu titulov z Wikidata (CC0) zabudované v systéme – aj bez zberača
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod krajiny_wikidata;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;
+// H452: menovka zdroja IPTV na obrazovku TV bez adresy servera
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod iptv_menovka;
+// H464: jednorazová sonda archívu IPTV (`iptv_sonda=ano` alebo IPTV_VZORKY.TXT) – len čísla a štruktúra
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod iptv_sonda;
 // D-DOPLNKY (A, 5. 12. 2026): doplnky médií (verejný protokol, manifest.json) – zbierka na karte (`DOPLNKY/`, dva
 // sloty ako S3), klient cez sieť KLÍČA a skúška `klic --doplnky …`; obrazovky urobí C
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -346,6 +369,9 @@ mod obchadzka_h264;
 // H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pretacanie;
+// B 25. 12. 2026: súhrn posunov za film (FILM_POSUN_SUHRN – aj do čiernej skrinky)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod suhrn_posunov;
 // H195 (A, 10. 12. 2026): strážny časovač slučky prehrávača – kolo, ktoré stojí 3 s, do denníka; po 8 s koniec
 // prehrávača (zaseknutie po posune 10. 12. 17:39 na 02)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -353,10 +379,16 @@ mod strazca_slucky;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
+// H27 / H458: meranie odozvy ovládača a pomalý kláves v hľadaní (`HLADANIE_KLAVES_POMALY`)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod odozva_klavesov;
 // H301 (A, 17. 12. 2026), H308: AI agent v krabičke Hýfa (z robota používateľa H301) – samostatný proces `hyfa`
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod hyfa;
+// H462: robot „typický deň“ – meranie požiadaviek na server S3 (`robot_meranie=ano`), časť Hýfy
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod robot_meranie;
 // H317 (A, 18. 12. 2026): servis Hýfy – tepelná rezerva a odomykanie zdrojov so štítom (najprv v tieni)
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod hyfa_teplo;
@@ -402,6 +434,12 @@ mod api_tokeny;
 // otázka procesu 1, `/run`, karta `DOMOV/zberac-1|2`, prednosť po poliach
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod domov_zberaca;
+// H460: uložená knižnica S3 cez zberač – proces 1 (relé) aj súbory výmeny pre vlákno S3
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod kniznica_zberaca;
+// H430 (D): týždenný zoznam rádií LÝRY zo zberača – otázka procesu 1, prijatý zoznam v /run (krok R6)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod radia_zberaca;
 // H76 (A, 7. 12. 2026): nastavenia aplikácií (S3, Domov, IPTV, doplnky, služba sledovania) na 2. oddiele karty
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -426,6 +464,11 @@ mod album_sukromne;
 mod albumy;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prenos_z_telefonu;
+// H477: Nahlásiť problém – stránka pre mobil v domácej sieti, fotka, uloženie na kľúč a doručenie zberaču vlastníka
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod nahlasenie_z_telefonu;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod problem_hlasenie;
 // H216 (A, 11. 12. 2026): šetrič „Filmy zo servera médií“ – pozadia filmov S3 z pamäte plagátov na karte (bez siete)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_filmy;

@@ -928,6 +928,11 @@ impl SluzbaAlbumu {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Čakanie na správu vlákna šetriča v skúškach. Vlákno beží s najnižšou prioritou (nice 19, `sys::nizka_priorita`)
+    /// – pri súbežných skúškach na slabom stroji (CI ARM64 1 GB, 4 vlákna skúšok) dostane len zlomok procesora a 20 s
+    /// nestačilo (25. 12. 2026). Úspešná skúška nečaká dlhšie – `recv_timeout` sa vráti hneď po správe.
+    const CAKANIE_POZADIA: Duration = Duration::from_secs(120);
     use orchidea_formaty::exif::{Exif, Polozka};
     use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
 
@@ -1173,7 +1178,7 @@ mod skusky {
             .unwrap();
             (s, rx, denn)
         };
-        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(CAKANIE_POZADIA) {
             Ok(SpravaAlbumu::Fotka(f)) => Some(f),
             Ok(SpravaAlbumu::Ziadna) => None,
             Err(e) => panic!("bez odpovede ({e})"),
@@ -1257,7 +1262,7 @@ mod skusky {
         )
         .unwrap();
         s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080, obdobie: None });
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        assert!(matches!(rx.recv_timeout(CAKANIE_POZADIA), Ok(SpravaAlbumu::Ziadna)));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1293,7 +1298,7 @@ mod skusky {
             Box::new(|_| {}),
         )
         .unwrap();
-        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(CAKANIE_POZADIA) {
             Ok(SpravaAlbumu::Fotka(f)) => (f.obraz.w, f.obraz.h),
             Ok(SpravaAlbumu::Ziadna) => panic!("Ziadna"),
             Err(e) => panic!("bez odpovede ({e})"),
@@ -1348,7 +1353,7 @@ mod skusky {
             Box::new(|_| {}),
         )
         .unwrap();
-        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(Duration::from_secs(20)) {
+        let fotka = |rx: &mpsc::Receiver<SpravaAlbumu>| match rx.recv_timeout(CAKANIE_POZADIA) {
             Ok(SpravaAlbumu::Fotka(f)) => (f.obraz.w, f.obraz.h),
             _ => panic!("fotka"),
         };
@@ -1405,7 +1410,7 @@ mod skusky {
             )
             .unwrap();
             s.posli(PrikazAlbumu::Zacni { sirka: 960, vyska: 540, obdobie: None });
-            let f = match rx.recv_timeout(Duration::from_secs(20)) {
+            let f = match rx.recv_timeout(CAKANIE_POZADIA) {
                 Ok(SpravaAlbumu::Fotka(f)) => f,
                 _ => panic!("fotka"),
             };
@@ -1488,7 +1493,7 @@ mod skusky {
         )
         .unwrap();
         s.posli(PrikazAlbumu::Zacni { sirka: 1920, vyska: 1080, obdobie: None });
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(SpravaAlbumu::Ziadna)));
+        assert!(matches!(rx.recv_timeout(CAKANIE_POZADIA), Ok(SpravaAlbumu::Ziadna)));
         drop(s);
         std::thread::sleep(Duration::from_millis(100));
         let riadky = denn.lock().unwrap().clone();

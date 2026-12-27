@@ -298,8 +298,18 @@ fn obrazovky_pri_720p_1080p_a_4k() {
                                         || t.podnazov.as_deref().is_some_and(|p| p.contains(cast))
                                 })
                         };
-                    let najmenej =
-                        if zdroj || pod_plagatom { stupnica(vp).rok_karty().velkost } else { popis };
+                    // H453 (vlastník 25. 12. 15:07): nadpisy blokov Mozaiky 20 bodov pri referencii (menšie ako popis)
+                    let nadpis_bloku = meno == "Domov"
+                        && ["domov.aplikacie", "s3.domov.pokracovat", "domov.novinky"]
+                            .iter()
+                            .any(|k| Jazyk::VSETKY.iter().any(|j| mm.co == orchidea_tv::texty::text(*j, k)));
+                    let najmenej = if zdroj || pod_plagatom {
+                        stupnica(vp).rok_karty().velkost
+                    } else if nadpis_bloku {
+                        orchidea_tv::domov::rez_nadpisu_bloku(&stupnica(vp)).velkost
+                    } else {
+                        popis
+                    };
                     if mm.velkost + 1e-3 < najmenej {
                         chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
                     }

@@ -1,0 +1,61 @@
+# Kurátorský zoznam rádií LÝRY (H430, vlákno D, 25. 12. 2026) – podklad pre zabudovaný štartovací zoznam STANICE.TXT.
+# Z neho ho vytvára nastroje/radia_zoznam.py v CI (.github/workflows/udaje-radia.yml): známu adresu prúdu overí sondou,
+# inak ju nájde v adresári Radio Browser (údaje sú voľné dielo; bez kľúča; počítadlo kliknutí ani hlasy sa nevolajú)
+# a overí sondou. Krabička adresár nevolá – zoznam je zabudovaný (týždenné obnovenie cez zberač je krok R6).
+#
+# Riadok: id | meno | krajina | skupiny | vlajky | adresa (alebo -) | hľadanie v Radio Browser (meno@KRAJINA alebo -)
+#   skupiny: sk, cz, vazna, jazz, relax, detske, spravy, vesmir, svet, pop (téma = skupina; stanica môže byť vo viacerých)
+#   vlajky:  verejnopravne, bez-reklamy, cista-hudba, posluchaci (podporované poslucháčmi)
+# Riadok `top | KRAJINA | počet | skupiny | vylucit-slova` = najobľúbenejšie súkromné stanice krajiny podľa hlasov.
+#
+# Slovensko – STVR (verejnoprávny rozhlas)
+stvr-slovensko | Rádio Slovensko | SK | sk,spravy | verejnopravne | - | Rádio Slovensko@SK
+stvr-devin | Rádio Devín | SK | sk,vazna | verejnopravne | - | Rádio Devín@SK
+stvr-fm | Rádio FM | SK | sk,pop | verejnopravne | - | Rádio FM@SK
+stvr-regina-zapad | Rádio Regina Západ | SK | sk | verejnopravne | - | Regina Západ@SK
+stvr-regina-stred | Rádio Regina Stred | SK | sk | verejnopravne | - | Regina Stred@SK
+stvr-regina-vychod | Rádio Regina Východ | SK | sk | verejnopravne | - | Regina Východ@SK
+stvr-patria | Rádio Patria | SK | sk | verejnopravne | - | Patria@SK
+stvr-junior | Rádio Junior | SK | sk,detske | verejnopravne | - | Rádio Junior@SK
+stvr-litera | Rádio Litera | SK | sk,spravy | verejnopravne | - | Litera@SK
+stvr-rsi | Radio Slovakia International | SK | sk,spravy | verejnopravne | - | Slovakia International@SK
+top | SK | 6 | sk | stvr,slovensko,devín,regina,patria,junior,litera,international,rádio fm
+# Česko – Český rozhlas (AAC 160 kb/s; FLAC až po živom FLAC – krok R4)
+cro-radiozurnal | ČRo Radiožurnál | CZ | cz,spravy | verejnopravne | https://rozhlas.stream/radiozurnal_high.aac | Radiožurnál@CZ
+cro-dvojka | ČRo Dvojka | CZ | cz | verejnopravne | https://rozhlas.stream/dvojka_high.aac | Dvojka@CZ
+cro-vltava | ČRo Vltava | CZ | cz,vazna | verejnopravne | https://rozhlas.stream/vltava_high.aac | Vltava@CZ
+cro-plus | ČRo Plus | CZ | cz,spravy | verejnopravne | https://rozhlas.stream/plus_high.aac | Plus@CZ
+cro-ddur | ČRo D-dur | CZ | cz,vazna | verejnopravne,cista-hudba | https://rozhlas.stream/ddur_high.aac | D-dur@CZ
+cro-jazz | ČRo Jazz | CZ | cz,jazz | verejnopravne,cista-hudba | https://rozhlas.stream/jazz_high.aac | Jazz@CZ
+cro-wave | ČRo Radio Wave | CZ | cz,pop | verejnopravne | https://rozhlas.stream/radio_wave_high.aac | Radio Wave@CZ
+cro-pohoda | ČRo Pohoda | CZ | cz | verejnopravne | https://rozhlas.stream/pohoda_high.aac | Pohoda@CZ
+cro-junior | ČRo Junior | CZ | cz,detske | verejnopravne | https://rozhlas.stream/radio_junior_high.aac | Rádio Junior@CZ
+cro-sport | ČRo Radiožurnál Sport | CZ | cz | verejnopravne | https://rozhlas.stream/radiozurnal_sport_high.aac | Radiožurnál Sport@CZ
+top | CZ | 6 | cz | rozhlas,čro,radiožurnál,dvojka,vltava,d-dur,pohoda,junior,wave
+# Vážna hudba
+srg-classic | Radio Swiss Classic | CH | vazna,relax | verejnopravne,bez-reklamy,cista-hudba | - | Radio Swiss Classic@CH
+fm-baroque | France Musique Baroque | FR | vazna | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/francemusiquebaroque-hifi.aac?id=radiofrance | France Musique Baroque@FR
+fm-easy | France Musique Easy Classique | FR | vazna,relax | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/francemusiqueeasyclassique-hifi.aac?id=radiofrance | France Musique Easy Classique@FR
+fm-opera | France Musique Opéra | FR | vazna | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/francemusiqueopera-hifi.aac?id=radiofrance | France Musique Opera@FR
+kan-musica | Kan Kol HaMusica | IL | vazna | verejnopravne | - | Kol HaMusica@IL
+nacional-clasica | Nacional Clásica | AR | vazna | verejnopravne | - | Nacional Clásica@AR
+# Jazz
+srg-jazz | Radio Swiss Jazz | CH | jazz | verejnopravne,bez-reklamy,cista-hudba | - | Radio Swiss Jazz@CH
+fip-jazz | FIP Jazz | FR | jazz | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/fipjazz-hifi.aac?id=radiofrance | FIP Jazz@FR
+fm-lajazz | France Musique La Jazz | FR | jazz | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/francemusiquelajazz-hifi.aac?id=radiofrance | France Musique La Jazz@FR
+# Relax a spánok
+soma-groovesalad | SomaFM Groove Salad | US | relax | bez-reklamy,cista-hudba,posluchaci | https://ice2.somafm.com/groovesalad-128-aac | Groove Salad@US
+soma-dronezone | SomaFM Drone Zone | US | relax | bez-reklamy,cista-hudba,posluchaci | https://ice2.somafm.com/dronezone-128-aac | Drone Zone@US
+# Správy a slovo
+bbc-world | BBC World Service | GB | spravy | verejnopravne | - | BBC World Service@GB
+# Vesmír
+soma-missioncontrol | SomaFM Mission Control | US | vesmir | bez-reklamy,posluchaci | https://ice2.somafm.com/missioncontrol-128-mp3 | Mission Control@US
+soma-deepspace | SomaFM Deep Space One | US | vesmir,relax | bez-reklamy,cista-hudba,posluchaci | https://ice2.somafm.com/deepspaceone-128-aac | Deep Space One@US
+# Svetová hudba
+fip | FIP | FR | svet,pop | verejnopravne,bez-reklamy | https://icecast.radiofrance.fr/fip-hifi.aac?id=radiofrance | FIP@FR
+fip-monde | FIP Monde | FR | svet | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/fipworld-hifi.aac?id=radiofrance | FIP Monde@FR
+fm-ocora | France Musique Ocora Monde | FR | svet | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/francemusiqueocoramonde-hifi.aac?id=radiofrance | Ocora@FR
+# Pop a rock
+srg-pop | Radio Swiss Pop | CH | pop | verejnopravne,bez-reklamy,cista-hudba | - | Radio Swiss Pop@CH
+fip-pop | FIP Pop | FR | pop | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/fippop-hifi.aac?id=radiofrance | FIP Pop@FR
+fip-rock | FIP Rock | FR | pop | verejnopravne,bez-reklamy,cista-hudba | https://icecast.radiofrance.fr/fiprock-hifi.aac?id=radiofrance | FIP Rock@FR

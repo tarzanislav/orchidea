@@ -70,6 +70,9 @@ pub struct NazovFilmu {
     pub nazov: String,
     pub povodny: Option<String>,
     pub rok: Option<u32>,
+    /// **H466 (vlastník 26. 12.: „do šetiča, kde sa striedajú plagáty filmov, dať aktívny prvok – zájde na ten
+    /// film/seriál“):** id titulu na serveri médií – OK na šetriči otvorí jeho detail; `None` = nič (len zavrie)
+    pub id: Option<String>,
 }
 
 impl std::fmt::Debug for NazovFilmu {
@@ -175,6 +178,11 @@ impl SetricAlbum {
     /// Je nejaká fotka (bez fotky hostiteľ ukáže šetrič „Nočná orchidea“).
     pub fn ma_fotku(&self) -> bool {
         self.fotka.is_some()
+    }
+
+    /// **H466:** id titulu práve ukázaného obrázka šetriča Filmy (OK otvorí detail); album a tematické obrázky `None`.
+    pub fn id_titulu(&self) -> Option<&str> {
+        self.fotka.as_ref()?.fotka.film.as_ref()?.id.as_deref()
     }
 
     /// Za koľko ms pýta ďalší snímok prelínania; `None` = nič (kreslí sa až pri udalosti).

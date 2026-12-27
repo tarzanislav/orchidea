@@ -8,8 +8,8 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::oznam::{DruhOznamu, Oznam};
 use orchidea_tv::stav_krabicky::{
-    Aktualizacia, CestaZvuku, DruhUloziska, NAJKRATSI_USEK_MIN, NAJVIAC_VZORIEK, ObrazStavu, OdozvaStavu,
-    SietStavu, StavKrabicky, UdajeStavu, Ulozisko, bajty, body_grafu, rozsah_teploty, trvanie,
+    Aktualizacia, CestaZvuku, DruhUloziska, InstalaciaStavu, NAJKRATSI_USEK_MIN, NAJVIAC_VZORIEK, ObrazStavu,
+    OdozvaStavu, SietStavu, StavKrabicky, UdajeStavu, Ulozisko, bajty, body_grafu, rozsah_teploty, trvanie,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -56,6 +56,7 @@ fn udaje_plne() -> UdajeStavu {
         obraz: Some(ObrazStavu { sirka: 3840, vyska: 2160, mhz: 59_940, palcov: Some(55) }),
         zvuk: Some(CestaZvuku::Automaticky),
         aktualizacia: Aktualizacia::NaSkuske("abcdef1".into()),
+        instalacia: None,
         teploty,
         vytazenia,
     }
@@ -103,8 +104,8 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     assert_eq!(siet, "Wi-Fi · not connected");
     let obraz = &r.iter().find(|(k, _)| *k == "stav.obraz").unwrap().1;
     assert_eq!(obraz, "1920\u{a0}×\u{a0}1080 · 60\u{a0}Hz");
-    // Späť, Domov, OK zavrú; šípky nič
-    for k in [Kluc::Spat, Kluc::Domov, Kluc::Ok] {
+    // Späť, Domov zavrú (H453: OK = Skontrolovať teraz – tests/domov_h453.rs); šípky nič
+    for k in [Kluc::Spat, Kluc::Domov] {
         assert_eq!(s.kluc(k), OdozvaStavu::Zavriet);
     }
     for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
@@ -219,8 +220,22 @@ fn kreslenie_pri_kazdej_velkosti_pisma_a_rezime() {
     for &(sw, sh) in televizory {
         for vp in VelkostPisma::VSETKY {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
-            for (druh, u) in [("plné", udaje_plne()), ("prázdne", UdajeStavu::default())] {
-                let s = StavKrabicky::nova(st, u);
+            // H453: aj s výsledkom ručnej kontroly aktualizácie (najdlhšia veta) pod tlačidlom Skontrolovať teraz
+            // H470: aj s tlačidlom Nainštalovať teraz (Stiahnuť a nainštalovať je dlhší popis) a otázkou pred inštaláciou
+            let s_instalaciou = |i| UdajeStavu { instalacia: Some(i), ..udaje_plne() };
+            for (druh, u) in [
+                ("plné", udaje_plne()),
+                ("prázdne", UdajeStavu::default()),
+                ("kontrola", udaje_plne()),
+                ("inštalácia", s_instalaciou(InstalaciaStavu::Nainstalovat)),
+                ("stiahnuť", s_instalaciou(InstalaciaStavu::Stiahnut)),
+            ] {
+                let mut s = StavKrabicky::nova(st, u);
+                if druh == "kontrola" || druh == "stiahnuť" {
+                    s.kluc(Kluc::Vpravo);
+                    s.kluc(Kluc::Ok);
+                    s.nastav_vysledok_kontroly("stiahnuta");
+                }
                 let popis = s.stupnica().popis.velkost;
                 for (rezim, m) in &rezimy {
                     let jazyky: &[Jazyk] = if *m == 1.0 { &Jazyk::VSETKY } else { &[Jazyk::Sk] };

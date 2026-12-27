@@ -529,6 +529,10 @@ struct Displej {
 static STRAZCA_KARTY: Mutex<Option<fs::File>> = Mutex::new(None);
 /// H38: pamäť konzoly fbdev už je čierna (raz za beh – v grafickom režime do nej jadro nepíše).
 static FB_VYMAZANE: AtomicBool = AtomicBool::new(false);
+// H459: logo štartéra na obrazovke jadra po aktualizácii (bez čiernej medzi dvoma logami)
+mod logo_fb;
+use crate::tichy_start::drz_tv;
+use logo_fb::LOGO_NA_FB;
 
 /// H38: strážcu otvorí raz (pri obraze cez KMS – karta patrí správcovi systému, strážca vlastníkom nie je).
 fn drz_strazcu(k: &kms::Kms) {
@@ -561,13 +565,15 @@ fn velkost_fb(v: &[u32; 40], riadok: Option<u64>) -> u64 {
 /// H38: pamäť konzoly fbdev načierno (raz) – keby ju jadro predsa obnovilo (zapojenie HDMI medzi procesmi, chyba
 /// strážcu), ukáže čiernu, nie text zo štartu. Volá sa až v grafickom režime konzoly (jadro do nej nepíše).
 fn vymaz_fb_konzoly() {
-    if FB_VYMAZANE.load(Ordering::Relaxed) {
+    // H459: logo na obrazovke jadra – mazanie by ukázalo čiernu (štartér → nová verzia: čierna medzi dvoma logami)
+    if FB_VYMAZANE.load(Ordering::Relaxed) || LOGO_NA_FB.load(Ordering::Relaxed) {
         return;
     }
     // bez /dev/fb0 (konzola fbdev sa ešte nevytvorila) sa skúsi pri ďalšom otvorení obrazu
     let Ok(fb) = fs::OpenOptions::new().read(true).write(true).open("/dev/fb0") else { return };
     let Ok(v) = sys::fb_vlastnosti(&fb) else { return };
     FB_VYMAZANE.store(true, Ordering::Relaxed);
+    logo_fb::vymazane(hore_ms());
     let riadok = citaj("/sys/class/graphics/fb0/stride").and_then(|s| s.trim().parse().ok());
     // najviac 64 MB (8K × 2 obrazovky × 32 b) – pri nezmyselnom popise sa nezapisuje donekonečna
     let spolu = velkost_fb(&v, riadok).min(64 << 20);
@@ -593,9 +599,10 @@ static CIERNA_KONZOLA: AtomicBool = AtomicBool::new(false);
 /// odpojilo.
 fn cierna_konzola() -> usize {
     let _ = zapis("/proc/sys/kernel/printk", "1");
-    // kurzor preč a obrazovka zmazaná, kým konzolu ešte kreslí fbcon (potom už nie je čo kresliť)
+    // kurzor preč a obrazovka zmazaná, kým konzolu ešte kreslí fbcon (potom už nie je čo kresliť); H459: s logom na
+    // obrazovke jadra len kurzor (konzolu odpojil už ten, kto logo kreslil)
     if let Ok(mut t) = fs::OpenOptions::new().write(true).open("/dev/tty1") {
-        let _ = t.write_all(b"\x1b[?25l\x1b[2J\x1b[H");
+        let _ = t.write_all(logo_fb::povel_konzoly());
     }
     let _ = zapis("/sys/class/graphics/fbcon/cursor_blink", "0");
     let (mut odpojene, mut viazana) = (0, false);
@@ -668,7 +675,7 @@ fn graficka_konzola() -> Option<fs::File> {
     tty
 }
 
-fn format_kms(f: u32) -> FormatBodu {
+pub(crate) fn format_kms(f: u32) -> FormatBodu {
     if f == kms::RGB565 {
         FormatBodu { bajtov: 2, r: (11, 5), g: (5, 6), b: (0, 5), a: (0, 0) }
     } else {
@@ -686,7 +693,7 @@ type ObrazPredUkazanim<'a> = &'a dyn Fn(usize, usize) -> Platno;
 
 /// **H378:** plátno (0xRRGGBB) do pamäte buffra KMS vo formáte `f` (`riadok` bajtov na riadok) – celé, pred
 /// ukázaním; pri inom rozmere len prekryv. Vráti počet zapísaných riadkov.
-fn zapis_platno(p: &Platno, f: &FormatBodu, pamat: &mut [u8], riadok: usize) -> usize {
+pub(crate) fn zapis_platno(p: &Platno, f: &FormatBodu, pamat: &mut [u8], riadok: usize) -> usize {
     let mut bajty = Vec::with_capacity(p.sirka * f.bajtov);
     let mut zapisane = 0;
     for y in 0..p.vyska {
@@ -710,13 +717,8 @@ fn nastav_kms(
     let rezimy = k.rezimy();
     let i = kms::vyber_rezim_startu(&rezimy, ciel, REZIM_DOMOVA.load(Ordering::Relaxed), k.rezim_crtc())?;
     let r = rezimy[i];
-    let plne16 = kms::Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 16 };
-    let poradie = match ciel {
-        Ciel::Povodny => vec![kms::Kreslenie::povodne(&r)],
-        Ciel::Chladny if ostre => vec![plne16, kms::Kreslenie::povodne(&r)],
-        Ciel::Chladny => vec![kms::Kreslenie::chladne(&r), plne16, kms::Kreslenie::povodne(&r)],
-    };
-    for kr in poradie {
+    // H445: obrazovka štartu pred Domovom v snímke rozhrania Domova (nie chladne 960 × 540 × 16 b – rozmazaná)
+    for kr in kms::poradie_kreslenia(&r, ciel, ostre, obraz.is_some()) {
         let mut platno = None;
         let mut kresli = |pamat: &mut [u8], riadok: usize, w: u32, h: u32, f: u32| {
             if let Some(o) = obraz {
@@ -789,11 +791,14 @@ impl Displej {
                 pred.as_ref(),
                 &nastavenie.0,
                 k.posledne_nastavenie(),
+                Some(nastavenie.1),
                 platno.is_some(),
                 t.elapsed(),
             ));
         }
-        // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev
+        // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev; H459:
+        // obraz už ukazuje vlastný buffer (KMS) – logo v pamäti fbdev sa smie zmazať
+        LOGO_NA_FB.store(false, Ordering::Relaxed);
         drz_strazcu(&k);
         let tty = graficka_konzola();
         vymaz_fb_konzoly();
@@ -2760,43 +2765,8 @@ pub fn spusti() {
         if let Some(r) = fazy_startu.faza("jadro", hore_ms()) {
             hlas(&r);
         }
-        // H236: čierna obrazovka namiesto textu Linuxu hneď po štarte (nie pri skúške v emulátore – CI číta konzolu)
-        let cmdline = citaj("/proc/cmdline").unwrap_or_default();
-        if !cmdline.split_whitespace().any(|x| x == "sklenik.skuska=1") {
-            cierna_konzola_pri_starte(&cmdline);
-            // H373: logo ORCHIDEA a „Štartuje…“ namiesto čiernej obrazovky (len TV krabička – na RPi obraz firmvéru)
-            if je_tv_krabicka(&citaj("/proc/device-tree/model").unwrap_or_default()) {
-                displej_startu = Displej::otvor();
-                if let Some(d) = displej_startu.as_mut() {
-                    let t = Instant::now();
-                    let p = crate::start_obraz::nakresli(
-                        d.sirka,
-                        d.vyska,
-                        crate::start_obraz::TextStartu::Startuje,
-                        None,
-                        1,
-                        crate::start_obraz::FAZY.len(),
-                        0,
-                    );
-                    d.ukaz(p);
-                    hlas(&format!(
-                        "obrazovka štartu (H373): logo ORCHIDEA na obrazovke jadra {}×{} ({}) za {} ms",
-                        d.sirka,
-                        d.vyska,
-                        if crate::start_obraz::ma_obrazok() { "obrázok štartu" } else { "kvet kódom" },
-                        t.elapsed().as_millis()
-                    ));
-                    // H378: obraz jadra (fbdev, režim z `video=` v nastavení zavádzača) – kreslí sa do zobrazovanej
-                    // pamäte po riadkoch; nasledujúce prevzatia (KLÍČ, Domov) už s obrázkom pred ukázaním
-                    hlas(&format!(
-                        "START_OBRAZ krok=jadro_fbdev rozmer={}x{} kreslenie_ms={} (H378)",
-                        d.sirka,
-                        d.vyska,
-                        t.elapsed().as_millis()
-                    ));
-                }
-            }
-        }
+        // H236/H373/H459: čierna konzola a logo ORCHIDEA hneď po štarte (po aktualizácii logo štartéra ostáva)
+        displej_startu = logo_fb::obraz_pri_starte(nova_verzia);
         if let Some(r) = fazy_startu.faza("systemove", hore_ms()) {
             hlas(&r);
         }
@@ -3658,26 +3628,14 @@ pub fn spusti() {
     // používateľa, keď Zapisovač otázku zapol (`hlasenia_von=ano` v SKLENIK.TXT) a na krabičke ešte nikto neodpovedal
     #[cfg(target_pointer_width = "64")]
     let mut otazka_hlaseni = {
-        let pouzivatel = tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel);
-        let zapisovac = nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von);
-        let na_krabicke = if pouzivatel && zapisovac == Some(true) {
-            crate::hlasenia_von::volba_na_krabicke(
-                nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/")),
-            )
-        } else {
-            None
-        };
-        let pytat = pouzivatel && crate::nastavenia_tv::opytat_sa_na_hlasenia(na_krabicke, zapisovac);
-        if pouzivatel {
-            let an = |b: Option<bool>| b.map_or("-", |b| if b { "ano" } else { "nie" });
-            hlas_aj_zberacu(&format!(
-                "HLASENIA_SUHLAS zapisovac={} na_krabicke={} otazka={} (H364)",
-                an(zapisovac),
-                an(na_krabicke),
-                if pytat { "ano" } else { "nie" }
-            ));
-        }
-        crate::hlasenia_von::OtazkaSuhlasu::nova(pytat, ID_OTAZKY_HLASENI)
+        let (o, r) = crate::hlasenia_von::OtazkaSuhlasu::pri_starte(
+            tv && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
+            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_von),
+            nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/")),
+            ID_OTAZKY_HLASENI,
+        );
+        r.iter().for_each(|r| hlas_aj_zberacu(r));
+        o
     };
     // H359: automatická voľba sieťového popisu hardvéru X96 (gbit / 100 Mb/s) – raz za štart, v každom režime
     #[cfg(target_pointer_width = "64")]
@@ -3801,6 +3759,8 @@ pub fn spusti() {
     // H328: posudok zdravia skúšanej verzie (Domov beží, obraz, bez pádu) – potvrdenie R264 naň čaká
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie = crate::zdravie_verzie::Posudzovatel::novy();
+    #[cfg(target_pointer_width = "64")]
+    let mut sonda_a = crate::iptv_sonda::Riadenie::default(); // H464: sonda archívu IPTV, nie počas pozerania
     #[cfg(target_pointer_width = "64")]
     let mut zdravie_verzie_krok = Instant::now();
     // H328: odkedy Domov beží súvisle (stav „pred“ pre najbližšiu aktualizáciu)
@@ -5795,9 +5755,9 @@ pub fn spusti() {
                     // počas pokusu (aj v noci) krabička televízor sama nezapína – len keď ju človek zobudí
                     StavObrazu::Zapnuty if r.faza.is_some() && !r.rusi && necinnost >= 60 => false,
                     // dlhý test (aj po nečakanom reštarte v noci) zapne televízor len pre človeka; H382: aj štart po
-                    // aktualizácii v obraze u používateľa
+                    // aktualizácii v obraze u používateľa; H470: tichý štart (aj so zberačom) a kým sa značka číta
                     StavObrazu::Zapnuty
-                        if (dlhy || (po_aktualizacii && n.is_none_or(|n| n.pouzivatel))) && !clovek_bol =>
+                        if drz_tv(dlhy, po_aktualizacii, n.map(|n| n.pouzivatel)) && !clovek_bol =>
                     {
                         false
                     }
@@ -6455,6 +6415,8 @@ pub fn spusti() {
             // A8: Domov – až keď je za nami skúška prehrávania aj hybrid (HYBRID.TXT má prednosť)
             #[cfg(target_pointer_width = "64")]
             {
+                sonda_a.film = tv_domov.prehrava() || film.bezi();
+                sonda_a.krok(&nastavenie, posledna_aktivita, hlas_aj_zberacu);
                 let domov = nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
                 // H173 (S4 kontroly H180): tepelný pokus pri nečinnosti počas šetriča počká ako skúška A6
                 if drzi_pokus && setric_na_tv {
@@ -6497,6 +6459,11 @@ pub fn spusti() {
                     hlas(&r);
                 }
                 let domov_nakresleny = pid1 && hlasenia.iter().any(|t| t.contains("TV štart Domova"));
+                // H443: nový proces Domova nakreslil prvý obraz (štart, návrat po hybride či meraní) – otázka hlásení
+                // chýb pri prvom štarte o 2 s, nie až 20 s po štarte KLÍČA
+                if hlasenia.iter().any(|t| crate::hlasenia_von::prvy_obraz_domova(t)) {
+                    otazka_hlaseni.domov_nakresleny(start.elapsed().as_secs_f64());
+                }
                 for t in hlasenia {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
@@ -6724,6 +6691,12 @@ pub fn spusti() {
                         }
                     }
                 }
+                // H453: Stav krabičky → Skontrolovať teraz – tá istá cesta ako automatická kontrola (H350)
+                if let Some(r) =
+                    crate::aktualizacia_pouzivatel::rucna::krok(tv_domov.vezmi_kontrolu_aktualizacie())
+                {
+                    tv_domov.vysledok_aktualizacie(&r);
+                }
                 // H327: žiadosť z Nastavení – jediná cesta ku kópii na disk, na ktorom sú údaje (sama sa ponúkne len
                 // pri úplne prázdnom disku); počas filmu, hybridu, sťahovania a reštartu sa zahodí
                 let mut vystupy_klonu = Vec::new();
@@ -6745,17 +6718,14 @@ pub fn spusti() {
                     let moze = tv && domov && tv_domov.bezi() && !film.bezi() && !hybrid.bezi();
                     vypnutie.tv_ukazuje(cec.as_ref().is_some_and(|c| c.aktivny));
                     let mut v = Vec::new();
-                    if let Some(obraz_zapnuty) = napajanie_stlacene.take() {
-                        v.extend(vypnutie.tlacidlo_napajania(
-                            obraz_zapnuty,
-                            moze,
-                            tv_domov.prehrava(),
-                            teraz,
-                        ));
+                    if let Some(zap) = napajanie_stlacene.take() {
+                        v.extend(vypnutie.tlacidlo_napajania(zap, moze, tv_domov.prehrava(), teraz));
                     }
-                    if tv_domov.vezmi_vypnut_krabicku() {
-                        v.extend(vypnutie.z_nastaveni(moze, teraz));
+                    if let Some(odkial) = tv_domov.vezmi_vypnut_krabicku() {
+                        v.extend(vypnutie.ziadost_domova(odkial, moze, teraz));
                     }
+                    let c = (tv_domov.vezmi_casovac(), tv_domov.prehrava(), klon.brana.od_cloveka(teraz));
+                    v.extend(vypnutie.casovac_krok(c, teraz)); // fronta C bod 7: časovač vypnutia
                     v.extend(vypnutie.odpovede(&odpovede_domova, klon.brana.od_cloveka(teraz), teraz));
                     v.extend(vypnutie.krok(crate::vypnutie::faza(), teraz));
                     // H405: po pohotovosti alebo „len obraz“ čierna skrinka hneď (po spracovaní – riadky POHOTOVOST
@@ -6786,6 +6756,9 @@ pub fn spusti() {
                                 }
                                 vypnute_z_domova = None;
                                 let tv_stav = match cec.as_mut() {
+                                    Some(_) if crate::robot_meranie::bez_cec_tv() => {
+                                        "nechaný – robot na meranie (H462)"
+                                    }
                                     Some(c)
                                         if c.rezim == crate::cec::Rezim::Vsetko && !iny_vstup.aktivny() =>
                                     {
@@ -6816,7 +6789,8 @@ pub fn spusti() {
                     if vypnutie.restartuje() {
                         posledna_aktivita = Instant::now();
                     }
-                    if vypnutie.restartuje() || vypnutie.v_pohotovosti() {
+                    if (vypnutie.restartuje() || vypnutie.v_pohotovosti()) && !crate::robot_meranie::zapnute()
+                    {
                         hyfa.clovek(Instant::now());
                     }
                 }
@@ -6847,12 +6821,9 @@ pub fn spusti() {
                     let n_hyfy = crate::hyfa::nastavenie();
                     crate::hyfa::KRABICKA_TV.store(tv, std::sync::atomic::Ordering::Relaxed);
                     let obraz = straz_obrazu.krok(Instant::now(), domov);
-                    // H340: obraz u používateľa – Hýfa len sleduje (bez zberača, bez pokynu)
-                    let rezim_hyfy = if nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel) {
-                        crate::hyfa::ucinny_rezim_pouzivatela(karta_hyfa, tv)
-                    } else {
-                        crate::hyfa::ucinny_rezim(karta_hyfa, n_hyfy.dialka, tv, obraz)
-                    };
+                    // H340: obraz u používateľa – Hýfa len sleduje; H462: `robot_meranie=ano` – robot na meranie
+                    let n_karty = nastavenie.as_ref().map(|(_, n)| n);
+                    let rezim_hyfy = crate::robot_meranie::rezim(n_karty, n_hyfy.dialka, tv, obraz);
                     let riadok_rezimu = zmena_rezimu.krok(rezim_hyfy, karta_hyfa, n_hyfy.dialka, obraz);
                     if riadok_rezimu.is_some() {
                         // nový režim – zberač sa dozvie hneď (plná Hýfa do poradia koordinácie)
@@ -7060,6 +7031,8 @@ pub fn spusti() {
                     for kod in k.cec {
                         // H318: kláves robota – brána potvrdení klonu ho nepustí
                         klon.brana.robot(Instant::now());
+                        // H460: proces TV dá požiadavkám S3 robota vlastný denný strop
+                        crate::s3_strazca::znacka_robota();
                         tv_domov.tlacidlo_cec(kod);
                         // ako tlačidlo Domov ovládača TV aj pre poistku Domova (H43)
                         tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(kod), false);
@@ -7142,21 +7115,13 @@ pub fn spusti() {
                 ));
                 // H350: obraz u používateľa – kanál sťahuje mimo filmu a tepla, reštart do novej verzie len keď sa
                 // nepozerá (TV v pohotovosti alebo vypnutý obraz, noc 3–5 h); krabičiek vlastníka sa to netýka
-                {
-                    let unix = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs() as i64);
-                    let miestne = (unix
-                        >= (crate::aktualizacia::cas() as i64).max(crate::nocny_pokus::NAJSKORSI_CAS_S))
-                    .then(|| unix + orchidea_lokalizacia::kalendar::posun_miestneho_casu(unix));
-                    crate::aktualizacia_pouzivatel::stav(crate::aktualizacia_pouzivatel::Stav {
-                        film: tv_domov.prehrava() || film.bezi() || hybrid.bezi(),
-                        obraz_vypnuty: tv_spi || stav_obrazu_tv == Some(StavObrazu::Vypnuty),
-                        necinnost: posledna_aktivita.elapsed(),
-                        miestne_s: miestne,
-                        teplota,
-                    });
-                }
+                crate::aktualizacia_pouzivatel::stav(crate::aktualizacia_pouzivatel::Stav {
+                    film: tv_domov.prehrava() || film.bezi() || hybrid.bezi(),
+                    obraz_vypnuty: tv_spi || stav_obrazu_tv == Some(StavObrazu::Vypnuty),
+                    necinnost: posledna_aktivita.elapsed(),
+                    miestne_s: crate::aktualizacia_pouzivatel::miestny_cas(),
+                    teplota,
+                });
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
                 // H196 D3, H198 N1: opustený prehrávač v stave D drží obrazovku a dekodér – rozhoduje správca (aj keď
                 // Domov medzitým skončil)
@@ -8116,6 +8081,11 @@ pub fn spusti() {
         #[cfg(target_pointer_width = "64")]
         let cakat =
             otazka_karty.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        // H443: otázka hlásení chýb pri prvom štarte – 2 s po prvom obraze Domova načas (v pokoji by slučka spala 4 s)
+        #[cfg(target_pointer_width = "64")]
+        let cakat = otazka_hlaseni
+            .cakat_najviac_s(start.elapsed().as_secs_f64())
+            .map_or(cakat, |s| cakat.min(Duration::from_secs_f64(s)));
         // H376: lehota otázok vypnutia a panely počas vypínania (CEC načas)
         #[cfg(target_pointer_width = "64")]
         let cakat = vypnutie

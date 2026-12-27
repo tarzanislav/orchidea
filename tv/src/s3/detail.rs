@@ -1004,7 +1004,7 @@ impl DetailS3 {
     }
 
     /// Zostávajúce minúty (zaokrúhlené nahor), ak sa dajú zistiť.
-    fn zostava_min(&self) -> Option<u64> {
+    pub fn zostava_min(&self) -> Option<u64> {
         let d = &self.detail;
         let u = &d.suhrn.pouzivatel;
         let dlzka_ms =
@@ -1017,7 +1017,8 @@ impl DetailS3 {
         Some(zostava.div_ceil(60_000)).filter(|&m| m > 0)
     }
 
-    fn dlzka_min(&self) -> Option<u32> {
+    /// Dĺžka titulu v minútach (server alebo verzia) – aj pre robota na meranie (H462: štvrtina filmu).
+    pub fn dlzka_min(&self) -> Option<u32> {
         let d = &self.detail;
         d.dlzka_min
             .or_else(|| {

@@ -99,7 +99,16 @@ pub enum Kluc {
     Spat,
     Domov,
     Stop,
+    /// **H462:** číslica ovládača (písanie v Hľadať ako SMS) – len robot na meranie
+    Cislica(u8),
+    /// **H462:** tlačidlo napájania (ponuka vypnutia ako z Nastavení) – len robot na meranie, KLÍČ ho Domovu nepošle
+    Napajanie,
+    /// **H462:** prebudenie z pohotovosti – len robot na meranie, KLÍČ ho Domovu nepošle
+    Prebud,
 }
+
+/// **H462:** mená číslic pre riadok `KLUC c0` … `KLUC c9`.
+const MENA_CISLIC: [&str; 10] = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"];
 
 impl Kluc {
     const VSETKY: [Kluc; 8] =
@@ -115,11 +124,21 @@ impl Kluc {
             Kluc::Spat => "spat",
             Kluc::Domov => "domov",
             Kluc::Stop => "stop",
+            Kluc::Cislica(c) => MENA_CISLIC[usize::from(c.min(9))],
+            Kluc::Napajanie => "napajanie",
+            Kluc::Prebud => "prebud",
         }
     }
 
     pub fn z_mena(t: &str) -> Option<Kluc> {
-        Kluc::VSETKY.into_iter().find(|k| k.meno() == t.trim())
+        let t = t.trim();
+        let c = MENA_CISLIC.iter().position(|m| *m == t).map(|c| Kluc::Cislica(c as u8));
+        let r = match t {
+            "napajanie" => Some(Kluc::Napajanie),
+            "prebud" => Some(Kluc::Prebud),
+            _ => None,
+        };
+        c.or(r).or_else(|| Kluc::VSETKY.into_iter().find(|k| k.meno() == t))
     }
 
     /// Kód CEC `<User Control Pressed>` – ten istý, aký pošle ovládač televízora (`ovladac::z_cec`).
@@ -133,6 +152,10 @@ impl Kluc {
             Kluc::Domov => 0x09,
             Kluc::Spat => 0x0D,
             Kluc::Stop => 0x45,
+            Kluc::Cislica(c) => 0x20 + c.min(9),
+            // KLÍČ ich Domovu neposiela (H462 – [`crate::robot_meranie::kluc_klica`])
+            Kluc::Napajanie => 0x40,
+            Kluc::Prebud => 0x6D,
         }
     }
 
@@ -1529,6 +1552,10 @@ fn opakovanie_vypadku_min(pokus: u32) -> u64 {
 /// klávesy a riadky `HYFA` na výstupe. Koniec vstupu = koniec Hýfy.
 pub fn prikaz() -> i32 {
     crate::sys::nastav_meno_procesu("hyfa");
+    // H462: robot „typický deň“ (meranie požiadaviek) – ten istý proces, iný scenár
+    if let Some(r) = std::env::args().nth(2).and_then(|a| a.strip_prefix("--meranie=").map(String::from)) {
+        return crate::robot_meranie::prikaz(&r);
+    }
     let (tx, rx) = mpsc::channel::<String>();
     let _ = std::thread::Builder::new().name("hyfa-vstup".into()).spawn(move || {
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -1682,6 +1709,8 @@ pub struct RiadenieHyfy {
     zahodenych: u32,
     /// **H334:** beží film Hýfy (`HYFA film zaciatok` … `HYFA film vysledok=`) – iný film je film človeka
     film_hyfy: bool,
+    /// **H462:** bežiaci proces je robot na meranie (rozvrh) – zmena voľby proces vymení
+    meranie: Option<String>,
 }
 
 /// Najviac riadkov Hýfy za jeden krok KLÍČA (obrana proti zaplaveniu denníka).
@@ -1705,6 +1734,10 @@ impl RiadenieHyfy {
     /// Človek stlačil skutočný ovládač, klávesnicu alebo tlačidlo TV (CEC).
     pub fn clovek(&mut self, t: Instant) {
         self.clovek = Some(t);
+        // H460: kláves človeka ruší značku robota – požiadavky S3 znova ako akcia človeka
+        crate::s3_strazca::zrus_znacku_robota();
+        // H462: človek – CEC televízoru znova ako doteraz, ponuka vypnutia len od neho
+        crate::robot_meranie::clovek();
     }
 
     /// Má KLÍČ hardvérový strážny časovač (R99)? Ak KLÍČ zamrzne, krabička sa sama reštartuje.
@@ -1715,9 +1748,12 @@ impl RiadenieHyfy {
     fn spusti(&mut self, teraz: Instant) -> std::io::Result<u32> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
+        // H462: robot na meranie dostane rozvrh v argumente (proces sa vymení pri zmene voľby)
+        self.meranie = crate::robot_meranie::argument();
         let mut dieta = Command::new("/proc/self/exe")
             .arg0("hyfa")
             .arg("--hyfa")
+            .args(self.meranie.iter())
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1759,16 +1795,19 @@ impl RiadenieHyfy {
         }
         FILM_BEZI.store(s.film, std::sync::atomic::Ordering::Relaxed);
         FILM_CLOVEK.store(s.film && !self.film_hyfy, std::sync::atomic::Ordering::Relaxed);
-        if !zapnuty {
+        let iny_rezim = self.proces.is_some() && self.meranie != crate::robot_meranie::argument();
+        if !zapnuty || iny_rezim {
             if let Some(mut p) = self.proces.take() {
                 let _ = p.dieta.kill();
                 let _ = p.dieta.wait();
                 self.film_hyfy = false;
-                k.riadky.push(
+                k.riadky.push(if iny_rezim {
+                    "HYFA stav_hyfy udalost=vypnuta dovod=robot_meranie_zmena (H462) – proces sa vymení".into()
+                } else {
                     "HYFA stav_hyfy udalost=vypnuta dovod=rezim_vypnuta (karta hyfa=/robot= alebo hyfa_krabicky= \
                      v HYFA.TXT – riadok HYFA rezim) – proces ukončený"
-                        .into(),
-                );
+                        .into()
+                });
             }
             return k;
         }
@@ -1803,7 +1842,10 @@ impl RiadenieHyfy {
             }
         }
         let od_cloveka = self.clovek.map(|t| teraz.saturating_duration_since(t));
-        let (smie, dovod, smie_stop) = brana(s, od_cloveka, n);
+        let (smie, dovod, smie_stop) = match self.meranie {
+            Some(_) => crate::robot_meranie::brana(s, od_cloveka),
+            None => brana(s, od_cloveka, n),
+        };
         let stav = Stav {
             smie,
             dovod: dovod.into(),
@@ -1849,8 +1891,15 @@ impl RiadenieHyfy {
             match p.riadky.try_recv() {
                 Ok(r) => {
                     if let Some(kl) = r.strip_prefix("KLUC ").and_then(Kluc::z_mena) {
+                        // H462: napájanie a prebudenie robota na meranie vybaví KLÍČ sám (nie Domov)
+                        if crate::robot_meranie::kluc_klica(kl, self.meranie.is_some(), smie) {
+                            continue;
+                        }
                         // kláves mimo brány sa zahodí (Hýfa to vie zo stavu – ustúpila)
                         if smie || (smie_stop && kl.zastavuje()) {
+                            if self.meranie.is_some() {
+                                crate::robot_meranie::robot_klaves();
+                            }
                             k.cec.push(kl.kod_cec());
                         }
                     } else if r.starts_with("HYFA ") {

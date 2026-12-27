@@ -1,0 +1,42 @@
+[package]
+name = "orchidea-stahovac"
+description = "ORCHIDEA pre Windows (H468, H469) – okno s obrazovkami IPTV z krabičky ORCHIDEA (Živá TV, filmy a seriály, archív) a sťahovaním do MKV: účet Xtream Codes (zašifrovaný cez Windows DPAPI), jedno spojenie prúdu naraz, zoznamy vo vyrovnávacej pamäti; vlastný kód, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# H468: aplikácia (profil) ako správca systému KLÍČ – skladá schopnosti (vrstva 2): katalóg Xtream (lyra-iptv),
+# jadro sťahovania (lyra-stiahnutie) a vlastné HTTP/TLS (orchidea-siet); neskôr z nej vyrastie aplikácia ORCHIDEA
+# pre Windows (Kinovňa a IPTV). H469: okno s obrazovkami IPTV z krabičky (ateliér orchidea-tv, vrstva 3)
+vrstva = 4
+
+[lib]
+name = "orchidea_stahovac"
+path = "src/lib.rs"
+
+# H469: aplikácia s oknom – orchidea.exe (celý softvér sa volá ORCHIDEA)
+[[bin]]
+name = "orchidea"
+path = "src/main.rs"
+
+[dependencies]
+orchidea-pomocky.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+lyra-iptv.workspace = true
+lyra-stiahnutie.workspace = true
+# H469: obrazovky IPTV z krabičky (vlákno C) a ich kreslenie
+orchidea-tv.workspace = true
+orchidea-vzhlad.workspace = true
+orchidea-pismo.workspace = true
+# H469: služba sledovania pozretého – overenie osobného tokenu v Nastaveniach (zoznamy a pozreté neskôr)
+lyra-pozrete.workspace = true
+# H473: TV program (Večernica) – model, označovanie, katalóg trvalých označení staníc
+orchidea-tvprogram.workspace = true
+
+[lints]
+workspace = true

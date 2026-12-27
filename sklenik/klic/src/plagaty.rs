@@ -532,9 +532,7 @@ fn je_logo_na_karte(meno: &str) -> bool {
     meno.ends_with(".png")
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Dekódovanie na veľkosť karty
-// ---------------------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------ Dekódovanie na veľkosť karty
 
 fn limity() -> Limity {
     Limity { pixelov: 50_000_000, bajtov: 256 << 20, metadat: 8 << 20 }
@@ -743,9 +741,7 @@ fn na_jpeg(p: &Plagat) -> Option<Vec<u8>> {
     orchidea_formaty::jpeg::zapis(&o, &n).ok()
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// H45: logá s priehľadnosťou
-// ---------------------------------------------------------------------------------------------------------------
+// -------------------------------------------------------------------------------- H45: logá s priehľadnosťou
 
 /// Rozmer loga `w × h`, ktoré sa zmestí do `sirka × vyska` (pomer strán, bez orezania; menšie sa nezväčšuje).
 fn rozmer_loga(w: usize, h: usize, sirka: usize, vyska: usize) -> (usize, usize) {
@@ -1100,9 +1096,7 @@ impl PamatVyberu for PamatRegistra {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Sťahovanie
-// ---------------------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------ Sťahovanie
 
 /// Sťahovač jedného vlákna služby. Chyba je len druh (bez adresy). `povolena` sa skúsi na každú adresu, aj po
 /// presmerovaní.
@@ -1244,7 +1238,9 @@ impl StahovacSiete {
             r
         };
         // H115: po presmerovaní na iný pôvod bez prihlasovacích polí (Authorization – API dnes presmerovania nemá)
+        let auth = crate::s3_strazca::token_obrazka(&url); // H460: obrázok S3 bez podpisu (súhrn z karty) – token
         let mut polia = polia.to_vec();
+        polia.extend(auth.as_deref().map(|a| ("Authorization", a)));
         for _ in 0..=presmerovani {
             if povolena.is_some_and(|f| !f(&url.to_string())) {
                 return Err("adresa");
@@ -1264,6 +1260,7 @@ impl StahovacSiete {
             // H54: spojenie z bazéna procesu (ten istý server – bez nového TCP a výmeny TLS)
             let _ = http::casy_spojenia();
             let (t, dns_pred) = (Instant::now(), dns.get());
+            crate::s3_strazca::cudzia_pred(&url.cesta).map_err(|_| "sieť")?; // H460 D7: odstup S3 aj pre plagáty
             let r = orchidea_siet::bazen::ziadaj(
                 orchidea_siet::bazen::spolocny(),
                 http::Metoda::Get,
@@ -1282,6 +1279,8 @@ impl StahovacSiete {
             self.casy.server += t.elapsed().saturating_sub(dns_teraz + tcp + tls);
             let mut o = r.map_err(|_| "sieť")?;
             self.casy.stav = o.hlavicka.stav;
+            let ra = crate::tempo::retry_after(o.hlavicka.pole("retry-after"));
+            crate::s3_strazca::cudzia_po(&url.cesta, o.hlavicka.stav, ra);
             if o.znova {
                 self.spojenia.1 += 1;
             } else {
@@ -1374,9 +1373,7 @@ impl Stahovac for StahovacSiete {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Služba
-// ---------------------------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------------- Služba
 
 /// Úloha vo fronte.
 struct Uloha {

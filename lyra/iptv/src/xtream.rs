@@ -89,6 +89,37 @@ pub fn adresa_dielu(p: &PrihlasenieXtream, d: &DielXtream) -> TajnaAdresa {
     adresa_prudu(p, "series", &d.id, bezpecna_pripona(d.pripona.as_deref(), PRIPONA_VOD))
 }
 
+/// Čas `start` adresy archívu Xtream: `RRRR-MM-DD:HH-MM`. `t` sú sekundy „UTC“ už posunuté o pásmo servera
+/// (služby čítajú `start` v miestnom čase servera **\[H\]**); sekundy sa zahodia.
+pub fn cas_archivu(t: i64) -> String {
+    let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(t.div_euclid(86_400));
+    let s = t.rem_euclid(86_400);
+    format!("{r:04}-{m:02}-{d:02}:{:02}-{:02}", s / 3600, s / 60 % 60)
+}
+
+/// **H467** (presunuté zo sondy archívu H464): štandardné adresy archívu Xtream v poradí skúšania –
+/// `timeshift/…/.ts`, `streaming/timeshift.php`, `timeshift/…/.m3u8`; `start` z [`cas_archivu`], `dlzka_min`
+/// v minútach. Prvá časť dvojice je krátke slovo formy (`ts`, `php`, `m3u8`) do denníka.
+pub fn adresy_archivu(
+    p: &PrihlasenieXtream,
+    id: u64,
+    start: &str,
+    dlzka_min: i64,
+) -> [(&'static str, TajnaAdresa); 3] {
+    let (m, h) = (odkaz::zakoduj(&p.meno), odkaz::zakoduj(&p.heslo));
+    let s = &p.server;
+    [
+        ("ts", TajnaAdresa::nova(format!("{s}/timeshift/{m}/{h}/{dlzka_min}/{start}/{id}.ts"))),
+        (
+            "php",
+            TajnaAdresa::nova(format!(
+                "{s}/streaming/timeshift.php?username={m}&password={h}&stream={id}&start={start}&duration={dlzka_min}"
+            )),
+        ),
+        ("m3u8", TajnaAdresa::nova(format!("{s}/timeshift/{m}/{h}/{dlzka_min}/{start}/{id}.m3u8"))),
+    ]
+}
+
 /// Program XMLTV celej služby: `{server}/xmltv.php?username=…&password=…`.
 pub fn adresa_xmltv(p: &PrihlasenieXtream) -> String {
     format!(
@@ -629,6 +660,30 @@ mod skusky {
     }
 
     #[test]
+    fn archiv_cas_a_adresy() {
+        // 26. 12. 2026 20:05:59 UTC → sekundy sa zahodia
+        assert_eq!(cas_archivu(1_798_315_559), "2026-12-26:20-05");
+        assert_eq!(cas_archivu(0), "1970-01-01:00-00");
+        let p = PrihlasenieXtream::nove("http://127.0.0.1:8080", "ján", "Tajne/1");
+        let a = adresy_archivu(&p, 42, "2026-12-26:20-05", 75);
+        let formy: Vec<&str> = a.iter().map(|(f, _)| *f).collect();
+        assert_eq!(formy, ["ts", "php", "m3u8"]);
+        assert_eq!(
+            a[0].1.odkaz(),
+            "http://127.0.0.1:8080/timeshift/j%C3%A1n/Tajne%2F1/75/2026-12-26:20-05/42.ts"
+        );
+        assert_eq!(
+            a[1].1.odkaz(),
+            "http://127.0.0.1:8080/streaming/timeshift.php?username=j%C3%A1n&password=Tajne%2F1&stream=42&start=2026-12-26:20-05&duration=75"
+        );
+        assert!(a[2].1.odkaz().ends_with("/75/2026-12-26:20-05/42.m3u8"));
+        for (_, x) in &a {
+            let d = format!("{x:?}");
+            assert!(!d.contains("Tajne") && !d.contains("j%C3%A1n"), "heslo v Debug: {d}");
+        }
+    }
+
+    #[test]
     fn detail_filmu() {
         let d = rozober_detail_filmu(
             br#"{"info":{"movie_image":"http://iptv.example/m.jpg","tmdb_id":"603","backdrop_path":["http://iptv.example/b1.jpg"],
@@ -701,9 +756,9 @@ mod skusky {
         let r = rozober_kratke_epg(
             r#"{"epg_listings":[
             {"id":"1","epg_id":"5","title":"VsOhIHRleHQ=","lang":"","start":"2026-12-04 20:00:00","end":"2026-12-04 20:30:00",
-             "description":"VmXEjWVybsOpIHNwcsOhdnkgbyAxOTowMA==","channel_id":"jednotka.sk","start_timestamp":"1796410800",
+             "description":"VmXEjWVybsOpIHNwcsOhdnkgbyAxOTowMA==","channel_id":"lipka.sk","start_timestamp":"1796410800",
              "stop_timestamp":"1796412600","has_archive":1},
-            {"id":"0","title":"U3By\nw6F2eQ","start":"2026-12-04 18:00:00","end":"2026-12-04 19:00:00","channel_id":"jednotka.sk"},
+            {"id":"0","title":"U3By\nw6F2eQ","start":"2026-12-04 18:00:00","end":"2026-12-04 19:00:00","channel_id":"lipka.sk"},
             {"title":"Obyčajný text!","start_timestamp":"1796412600"},
             {"title":"bez času"}]}"#.as_bytes(),
         )
@@ -719,7 +774,7 @@ mod skusky {
             "časová pečiatka má prednosť"
         );
         assert_eq!(r[1].popis.as_deref(), Some("Večerné správy o 19:00"));
-        assert_eq!(r[1].kanal, "jednotka.sk");
+        assert_eq!(r[1].kanal, "lipka.sk");
         assert!(r[1].archiv && !r[0].archiv);
         assert_eq!(r[2].nazov, "Obyčajný text!", "obyčajný text ostane");
         assert_eq!(text_programu("News"), "News", "krátky text, ktorý je náhodou Base64");

@@ -23,7 +23,8 @@ pub enum Chyba {
     Odhlasene(Option<Box<Problem>>),
     /// tokeny sa nepodarilo uložiť – nové tokeny sa nepoužijú, kým sa neuložia (ďalšie volanie to skúsi znova)
     Ulozenie(std::io::Error),
-    /// obnova tokenov je odložená – server bol preťažený (429, 503); skúsiť znova o uvedený čas
+    /// požiadavka je odložená – server bol preťažený (429, 503) alebo by prekročila strop požiadaviek klienta
+    /// (H460); skúsiť znova o uvedený čas
     Odlozene(std::time::Duration),
 }
 
@@ -68,7 +69,11 @@ impl std::fmt::Display for Chyba {
             Chyba::Odhlasene(None) => write!(f, "S3: zariadenie je odhlásené, treba nové párovanie"),
             Chyba::Ulozenie(e) => write!(f, "S3: tokeny sa nepodarilo uložiť – {e}"),
             Chyba::Odlozene(d) => {
-                write!(f, "S3: server je preťažený, obnova tokenov o {} s", d.as_secs().max(1))
+                write!(
+                    f,
+                    "S3: odložené (preťažený server alebo strop požiadaviek) – znova o {} s",
+                    d.as_secs().max(1)
+                )
             }
         }
     }

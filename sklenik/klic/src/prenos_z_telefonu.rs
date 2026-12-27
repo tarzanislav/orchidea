@@ -303,14 +303,40 @@ pub(crate) enum Potom {
     Koniec,
 }
 
+/// **A Fable D (bezpečnosť, 25. 12.):** ako často telo dlhého súboru ohlási hostiteľovi činnosť (platnosť kódu na TV).
+pub const TIK_TELA: Duration = Duration::from_secs(60);
+
+/// **A Fable D:** stráž tela súboru – (1) okno na TV zatvorené (`stop`) = čítanie tela skončí chybou (prenos sa
+/// preruší, dočasný súbor sa zmaže – predtým rozbehnutý súbor dobiehal až hodinu po zatvorení okna, aj popri filme);
+/// (2) raz za [`TIK_TELA`] ohlási súčty, aby TV počas jedného dlhého súboru (video cez pomalú Wi-Fi > 10 min)
+/// nevyhlásila kód za vypršaný a server nevypla uprostred prenosu.
+struct Straz<'a> {
+    stop: &'a AtomicBool,
+    posli: &'a (dyn Fn(UdalostPrenosu) + Send),
+    pocty: PoctyFotiek,
+    dalsi: Instant,
+}
+
 /// Telo žiadosti: najprv bajty, ktoré prišli s hlavičkou, potom spojenie.
 struct Telo<'a> {
     zaciatok: &'a [u8],
     r: &'a mut dyn Vstup,
+    /// len telo súboru (`/api/subor`); JSON je krátky
+    straz: Option<Straz<'a>>,
 }
 
 impl Read for Telo<'_> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        if let Some(s) = &mut self.straz {
+            if s.stop.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "okno prenosu zatvorené"));
+            }
+            let teraz = Instant::now();
+            if teraz >= s.dalsi {
+                s.dalsi = teraz + TIK_TELA;
+                (s.posli)(UdalostPrenosu::Pocty(s.pocty));
+            }
+        }
         if !self.zaciatok.is_empty() {
             let n = self.zaciatok.len().min(b.len());
             b[..n].copy_from_slice(&self.zaciatok[..n]);
@@ -396,7 +422,7 @@ impl Obsluha {
             return Err(Odpoved::chyba(413, "velke"));
         }
         let mut b = Vec::with_capacity(n as usize);
-        Telo { zaciatok: &z.zaciatok_tela[..z.zaciatok_tela.len().min(n as usize)], r }
+        Telo { zaciatok: &z.zaciatok_tela[..z.zaciatok_tela.len().min(n as usize)], r, straz: None }
             .take(n)
             .read_to_end(&mut b)
             .map_err(|e| Odpoved::chyba(at::stav_chyby_citania(&e), "ziadost"))?;
@@ -543,7 +569,15 @@ impl Obsluha {
         let navyse = Duration::from_secs(dlzka / NAJMENSIA_RYCHLOST);
         r.lehota_do(Instant::now() + (self.ns.lehota + navyse).min(NAJDLHSIE_TELO));
         let zac = &z.zaciatok_tela[..z.zaciatok_tela.len().min(dlzka as usize)];
-        let vysledok = albumy::prijmi(o.zaklad(), &c, &meno, &mut Telo { zaciatok: zac, r }, dlzka);
+        // A Fable D: zatvorené okno preruší aj rozbehnutý súbor; dlhý súbor drží platnosť kódu na TV
+        let straz = Straz {
+            stop: &self.stop,
+            posli: &*self.posli,
+            pocty: self.pocty,
+            dalsi: Instant::now() + TIK_TELA,
+        };
+        let mut telo = Telo { zaciatok: zac, r, straz: Some(straz) };
+        let vysledok = albumy::prijmi(o.zaklad(), &c, &meno, &mut telo, dlzka);
         let volne = volne_po_rezerve(o.as_ref());
         drop(o);
         match vysledok {
@@ -1038,6 +1072,35 @@ pub fn stranka(j: Jazyk) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// **A Fable D (bezpečnosť):** telo súboru – zatvorené okno (`stop`) čítanie preruší chybou (súbor nedobieha po
+    /// zatvorení okna); dlhé telo raz za [`TIK_TELA`] ohlási súčty (TV nevyhlási kód za vypršaný uprostred súboru);
+    /// telo bez stráže (JSON) sa číta ako doteraz.
+    #[test]
+    fn fable_d_telo_stop_a_tik() {
+        use std::sync::atomic::AtomicU32;
+        let stop = AtomicBool::new(false);
+        let tikov = AtomicU32::new(0);
+        let posli = |u: UdalostPrenosu| {
+            assert!(matches!(u, UdalostPrenosu::Pocty(_)));
+            tikov.fetch_add(1, Ordering::SeqCst);
+        };
+        let mut zdroj = io::Cursor::new(vec![7u8; 64]);
+        let straz =
+            Straz { stop: &stop, posli: &posli, pocty: PoctyFotiek::default(), dalsi: Instant::now() };
+        let mut t = Telo { zaciatok: &[1, 2], r: &mut zdroj, straz: Some(straz) };
+        let mut b = [0u8; 8];
+        assert_eq!(t.read(&mut b).unwrap(), 2, "najprv bajty z hlavičky");
+        assert_eq!(tikov.load(Ordering::SeqCst), 1, "čas tiku prešiel – súčty hostiteľovi");
+        assert_eq!(t.read(&mut b).unwrap(), 8);
+        assert_eq!(tikov.load(Ordering::SeqCst), 1, "ďalší tik až o TIK_TELA");
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(t.read(&mut b).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        // prerušené telo = odmietnutie Prerusene (dočasný súbor zmaže `albumy::prijmi`)
+        let mut zdroj = io::Cursor::new(vec![7u8; 64]);
+        let mut bez = Telo { zaciatok: &[], r: &mut zdroj, straz: None };
+        assert_eq!(bez.read(&mut b).unwrap(), 8, "bez stráže ako doteraz");
+    }
     use crate::albumy::skusky::{flac, jpeg, priecinok_skusky};
     use std::sync::Mutex;
 

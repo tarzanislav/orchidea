@@ -841,6 +841,7 @@ fn udaje_bez_planu() -> UdajeOsd {
         dalsi_diel: true,
         dalsi_automaticky: false,
         pozeras_este: false,
+        predosly_diel: false,
         zvuk: vec![
             StopaZvukuOsd { nazov: Some(String::new()), ..stopa(1, "eac3", 6, "eng") },
             stopa(2, "ac3", 2, "ces"),
@@ -1033,6 +1034,30 @@ fn h194_druh_zvuku_v_zozname() {
             .unwrap_or_else(|| panic!("{druh}: meno stopy naľavo v tom istom riadku"));
         assert!(!meno.co.contains("5.1") && !meno.co.contains("2.0"), "{}", meno.co);
     }
+}
+
+/// **H449:** film IPTV – OSD vzniklo bez zvuku (vydanie HLS sa ešte nerozbehlo); zoznam doplnený neskôr ukáže
+/// tlačidlo zvuku a vybraný riadok; plný zoznam sa už neprepíše.
+#[test]
+fn h449_zvuk_doplneny_po_vzniku_osd() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let u = UdajeOsd { nazov: "Film".into(), dlzka_ms: 5_400_000, ..UdajeOsd::default() };
+    let mut o = OsdS3::z_udajov(st, u);
+    assert!(!o.tlacidla().contains(&TlacidloOsd::Zvuk));
+    let z = |prud: u32, jazyk: &str| StopaZvukuOsd {
+        prud: Some(prud),
+        jazyk: Some(jazyk.into()),
+        kodek: Some("AAC".into()),
+        kanaly: Some(2),
+        ..StopaZvukuOsd::default()
+    };
+    assert!(o.dopln_zvuk(vec![z(0, "en"), z(1, "cs"), z(2, "sk")], Some(0)));
+    assert!(o.tlacidla().contains(&TlacidloOsd::Zvuk));
+    // druhé doplnenie nič nemení (zoznam už je)
+    assert!(!o.dopln_zvuk(vec![z(5, "de"), z(6, "fr")], Some(1)));
+    // prázdny zoznam sa nedopĺňa
+    let mut p = OsdS3::z_udajov(st, UdajeOsd::default());
+    assert!(!p.dopln_zvuk(Vec::new(), None));
 }
 
 /// Počet stlačení, kým OSD pošle príkaz prehrávaču (a ktorý).
@@ -1246,4 +1271,118 @@ fn h421_okno_jeden_ramik_a_prekreslenie_len_zmien() {
         pred = po;
     }
     assert!(!o.viditelne());
+}
+
+/// **H451 (vlastník 25. 12.: „prehrávač by mohol ukazovať nielen Zvuk, ale aj jazyk audiostopy, ktorá hrá“):**
+/// tlačidlo zvuku ukazuje jazyk a druh hrajúcej stopy („Zvuk: Čeština · stereo“, po prepnutí na E-AC-3
+/// „… · E-AC-3 5.1“); neúspešné prepnutie povie OSD jednou vetou namiesto názvu a po chvíli je názov späť.
+#[test]
+fn h451_tlacidlo_zvuku_s_jazykom_a_hlaska() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let u = UdajeOsd { nazov: "Film".into(), dlzka_ms: 5_400_000, ..UdajeOsd::default() };
+    let mut o = OsdS3::z_udajov(st, u);
+    let z = |prud: u32, jazyk: &str, kanaly: u32| StopaZvukuOsd {
+        prud: Some(prud),
+        jazyk: Some(jazyk.into()),
+        kodek: (prud == 0).then(|| "aac".into()),
+        kanaly: Some(kanaly),
+        ..StopaZvukuOsd::default()
+    };
+    assert!(o.dopln_zvuk(vec![z(0, "cs", 2), z(1, "en", 2), z(2, "cs", 6)], Some(0)));
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let texty = |o: &OsdS3| -> Vec<String> {
+        merat_kontrast(true);
+        let mut kr = o.kresli(&v, 1.0, 0x000000);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect()
+    };
+    k(&mut o, Kluc::Dole);
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk: Čeština · stereo"), "{t:?}");
+    // po prepnutí na vydanie E-AC-3 5.1 (prehrávač opraví druh hrajúcej stopy)
+    o.nastav_zvuk(Some(2));
+    assert!(o.oprav_zvuk(Some(2), Some("eac3".into()), Some(6)).is_some(), "viditeľné OSD sa prekreslí");
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk: Čeština · E-AC-3 5.1"), "{t:?}");
+    // hláška o neúspechu namiesto názvu, po 5 s názov späť
+    o.udalost(UdalostOsd::Cas(1_000));
+    assert!(o.ukaz_hlasku("s3.osd.zvuk_neprepnuty").is_some());
+    let t = texty(&o);
+    assert!(t.iter().any(|x| x == "Zvuk sa nepodarilo prepnúť – hrá pôvodný."), "{t:?}");
+    assert!(!t.iter().any(|x| x == "Film"), "{t:?}");
+    let r = o.udalost(UdalostOsd::Cas(6_100));
+    assert!(o.hlaska().is_none());
+    assert!(r.prekresli.is_some() || !o.viditelne());
+    // skryté OSD sa pri hláške ukáže
+    let mut p = OsdS3::z_udajov(st, UdajeOsd { nazov: "Film".into(), ..UdajeOsd::default() });
+    assert!(!p.viditelne());
+    assert!(p.ukaz_hlasku("s3.osd.zvuk_neprepnuty").is_some());
+    assert!(p.viditelne());
+}
+
+/// **H450:** film IPTV – titulky z vydaní HLS doplnené po vzniku OSD: tlačidlo Titulky sa objaví, stopa s tým istým
+/// id sa nepridá druhýkrát, vybraný riadok ostane.
+#[test]
+fn h450_titulky_doplnene_po_vzniku_osd() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut o = OsdS3::z_udajov(st, UdajeOsd { nazov: "Film".into(), ..UdajeOsd::default() });
+    assert!(!o.tlacidla().contains(&TlacidloOsd::Titulky));
+    let t = |id: &str, jazyk: &str, vynutene: bool| StopaTitulkovOsd {
+        id: id.into(),
+        nazov: Some(String::new()),
+        jazyk: Some(jazyk.into()),
+        sdh: false,
+        vynutene,
+    };
+    assert!(o.dopln_titulky(vec![t("hls_titulky:0", "cs", false), t("hls_titulky:1", "cs", true)]));
+    assert!(o.tlacidla().contains(&TlacidloOsd::Titulky));
+    assert_eq!(o.stopy_titulkov().len(), 2);
+    assert_eq!(o.stopy_titulkov()[0].nazov, None, "prázdne meno = bez mena");
+    o.nastav_titulky(Some("hls_titulky:1"));
+    assert!(!o.dopln_titulky(vec![t("hls_titulky:1", "cs", true)]), "to isté id sa nepridá");
+    assert!(o.dopln_titulky(vec![t("hls_titulky:2", "en", false)]));
+    assert_eq!(o.stopy_titulkov().len(), 3);
+    assert!(!o.dopln_titulky(Vec::new()));
+}
+
+/// **H478:** pri dieli seriálu s predchádzajúcim dielom, ktorý hostiteľ pozná, pribudne „Predchádzajúci diel“
+/// vľavo pred „Ďalší diel“ (aj v hornom rade pri veľkom písme); OK → `PrikazOsd::PredoslyDiel`. Bez neho sa rad
+/// tlačidiel nemení; text v troch jazykoch sa zmestí do panelu bez prekrytia.
+#[test]
+fn h478_predchadzajuci_diel() {
+    let mut u = udaje_bez_planu();
+    u.predosly_diel = true;
+    let mut o = OsdS3::z_udajov(StupnicaTv::REFERENCNA, u);
+    stav(&mut o, 30_000, false);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(&o.tlacidla()[..3], [TlacidloOsd::PredoslyDiel, TlacidloOsd::DalsiDiel, TlacidloOsd::Spat10]);
+    for _ in 0..10 {
+        k(&mut o, Kluc::Vlavo);
+    }
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PredoslyDiel));
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PredoslyDiel));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::DalsiDiel));
+    // bez predchádzajúceho dielu: ako doteraz
+    let mut bez = OsdS3::z_udajov(StupnicaTv::REFERENCNA, udaje_bez_planu());
+    stav(&mut bez, 30_000, false);
+    assert!(!bez.tlacidla().contains(&TlacidloOsd::PredoslyDiel));
+    assert_eq!(bez.tlacidla()[0], TlacidloOsd::DalsiDiel);
+    // veľké písmo: Predchádzajúci aj Ďalší diel v hornom rade
+    let mut u = udaje_bez_planu();
+    u.predosly_diel = true;
+    let mut o = OsdS3::z_udajov(stupnica(VelkostPisma::Najvacsie), u);
+    assert!(o.dva_rady());
+    stav(&mut o, 30_000, false);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PredoslyDiel));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+    // obraz sa nakreslí v každom jazyku (text tlačidla je v katalógu)
+    for j in Jazyk::VSETKY {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        assert!(o.kresli(&v, 1.0, 0).p.body.iter().any(|&b| b != 0));
+        assert_ne!(orchidea_tv::texty::text(j, "s3.osd.predosly_diel"), "s3.osd.predosly_diel");
+    }
 }
