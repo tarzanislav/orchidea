@@ -66,7 +66,19 @@ pub const KAZDYCH: Duration = Duration::from_secs(24 * 3600);
 /// Po chybe siete (bez internetu, zlý čas, GitHub nedostupný) a chybe zápisu na kartu.
 pub const PO_CHYBE_SIETE: Duration = Duration::from_secs(3600);
 /// Po prerušení filmom alebo teplom (H470: 1 min namiesto 10 – brána filmu a tepla aj tak čaká, kým smie).
+/// **H482 (audit Fable):** prvý odstup; po opakovaných prerušeniach teplom rastie ([`PO_PRERUSENI_TEPLOM`]).
 const PO_PRERUSENI: Duration = Duration::from_secs(60);
+/// **H482 (audit Fable – 1 min na hrane tepla):** odstup po 1., 2., 3. a ďalšom prerušení teplom po sebe
+/// (1 → 2 → 5 → 10 min); prerušenie filmom ostáva 1 min.
+pub const PO_PRERUSENI_TEPLOM: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(10 * 60),
+];
+/// **H482:** po prerušení teplom sa pokračuje, až keď je teplota aspoň toľko pod prahom (hysteréza – inak sa
+/// krabička na hrane prahu prebúdzala sťahovať každú minútu a hneď sa znova prerušila).
+pub const HYSTEREZA_PO_PRERUSENI_C: f64 = 3.0;
 /// **H356:** brána tepla pre sťahovanie a zápis – začiatok brzdenia strážcu (S905X3 v režime používateľa 82 − 4 =
 /// 78 °C; H353 dal používateľovi cieľ 65 °C, takže predošlá pevná hranica 65 °C by aktualizáciu mohla odkladať
 /// navždy). Berie sa z profilu strážcu, nie konštantou.
@@ -166,6 +178,102 @@ pub fn smie_stahovat(s: Option<Stav>, p: Profil, teplo_dni: u32) -> bool {
             })
     })
 }
+
+/// **H482:** smie sa sťahovať po `prerusenia` prerušeniach teplom po sebe? Ako [`smie_stahovat`], ale po prerušení
+/// teplom až [`HYSTEREZA_PO_PRERUSENI_C`] pod prahom (aj pod stropom pri dňoch odkladu).
+pub fn smie_stahovat_po_preruseni(s: Option<Stav>, p: Profil, teplo_dni: u32, prerusenia: u32) -> bool {
+    if prerusenia == 0 {
+        return smie_stahovat(s, p, teplo_dni);
+    }
+    let h = HYSTEREZA_PO_PRERUSENI_C;
+    s.is_some_and(|s| {
+        !s.film
+            && s.teplota.is_none_or(|t| {
+                t < prah_stahovania(p) - h || (teplo_dni >= TEPLO_DNI && s.obraz_vypnuty && t < p.strop - h)
+            })
+    })
+}
+
+/// **H482:** odstup ďalšieho pokusu po `prerusenia` prerušeniach teplom po sebe (0 = prerušil film – 1 min).
+pub fn odstup_po_preruseni(prerusenia: u32) -> Duration {
+    match prerusenia {
+        0 => PO_PRERUSENI,
+        n => PO_PRERUSENI_TEPLOM[(n as usize - 1).min(PO_PRERUSENI_TEPLOM.len() - 1)],
+    }
+}
+
+/// **H482 (audit Fable):** súbory vydania stiahnuté pri prerušenom alebo chybnom pokuse – ďalší pokus ich nesťahuje
+/// znova. Drží sa v pamäti RAM, platí len pre ten istý stav kanála (bajt po bajte – iný stav = nová verzia, všetko
+/// preč) a každý súbor sa pred vrátením overí odtlačkom BLAKE3 z času uloženia (poškodený sa stiahne znova; obsah
+/// voči podpísanému stavu overí aj tak `kanal::stiahni_subory`).
+#[derive(Debug, Default)]
+pub struct ZachovaneSubory {
+    stav: Option<Vec<u8>>,
+    subory: Vec<(String, [u8; 32], Vec<u8>)>,
+}
+
+impl ZachovaneSubory {
+    /// Zahodiť všetko (verzia je stiahnutá celá alebo kolo skončilo inak než prerušením či chybou).
+    pub fn zahod(&mut self) {
+        self.stav = None;
+        self.subory = Vec::new();
+    }
+
+    /// Koľko bajtov sa drží.
+    pub fn bajtov(&self) -> usize {
+        self.subory.iter().map(|(_, _, d)| d.len()).sum()
+    }
+}
+
+/// **H482:** zdroj, ktorý súbory vydania drží v [`ZachovaneSubory`] medzi pokusmi (stav a podpis vždy zo siete).
+pub struct Zachovavac<'a> {
+    vnutorny: &'a mut dyn Zdroj,
+    z: &'a mut ZachovaneSubory,
+    /// koľko súborov sa vzalo zo zachovaných (do denníka)
+    pub z_pamate: usize,
+}
+
+impl<'a> Zachovavac<'a> {
+    pub fn novy(vnutorny: &'a mut dyn Zdroj, z: &'a mut ZachovaneSubory) -> Zachovavac<'a> {
+        Zachovavac { vnutorny, z, z_pamate: 0 }
+    }
+}
+
+impl Zdroj for Zachovavac<'_> {
+    fn ziskaj(&mut self, subor: &str, najviac: usize) -> Result<Option<Vec<u8>>, String> {
+        if subor == kanal::STAV {
+            let r = self.vnutorny.ziskaj(subor, najviac);
+            if let Ok(Some(d)) = &r
+                && self.z.stav.as_ref() != Some(d)
+            {
+                self.z.subory = Vec::new();
+                self.z.stav = Some(d.clone());
+            }
+            return r;
+        }
+        if subor == kanal::PODPIS {
+            return self.vnutorny.ziskaj(subor, najviac);
+        }
+        if let Some(i) = self.z.subory.iter().position(|(m, _, _)| m == subor) {
+            let (_, odtlacok, d) = &self.z.subory[i];
+            if d.len() <= najviac && sklenik_korene::aktualizacia::odtlacok(d) == *odtlacok {
+                self.z_pamate += 1;
+                return Ok(Some(d.clone()));
+            }
+            self.z.subory.remove(i);
+        }
+        let r = self.vnutorny.ziskaj(subor, najviac);
+        if let Ok(Some(d)) = &r
+            && self.z.stav.is_some()
+        {
+            self.z.subory.push((subor.to_string(), sklenik_korene::aktualizacia::odtlacok(d), d.clone()));
+        }
+        r
+    }
+}
+
+/// **H482:** zachované súbory vlákna kanála (jedno vlákno – zámok len pre `static`).
+static ZACHOVANE: Mutex<ZachovaneSubory> = Mutex::new(ZachovaneSubory { stav: None, subory: Vec::new() });
 
 /// **H356:** je krabička nad prahom tepla (a inak by sťahovala)? – deň odkladu teplom.
 pub fn odklad_teplom(s: Option<Stav>, p: Profil) -> bool {
@@ -587,6 +695,8 @@ pub fn spusti(skuska: bool) {
         };
         let mut dalsia = Instant::now();
         let mut odmietnute: Vec<String> = Vec::new();
+        // H482: prerušenia teplom po sebe (hysteréza a rastúci odstup)
+        let mut prerusenia_teplom: u32 = 0;
         loop {
             // čas kontroly, bez filmu, pod prahom tepla; H453: ručná žiadosť (Stav krabičky) – kontrola hneď tými
             // istými bránami. H470: verzia stiahnutá do pamäte sa zapíše na kľúč pri prvej bezpečnej chvíli
@@ -607,7 +717,7 @@ pub fn spusti(skuska: bool) {
                     }
                 }
                 if teraz >= dalsia || rucne {
-                    if smie_stahovat(s, profil, teplo.pocet) {
+                    if smie_stahovat_po_preruseni(s, profil, teplo.pocet, prerusenia_teplom) {
                         if !odklad_teplom(s, profil) && teplo.zrus() {
                             uloz(&teplo, &okno, &tls);
                         }
@@ -621,10 +731,14 @@ pub fn spusti(skuska: bool) {
             }
             rucna::zacni();
             let (teplo_dni, okno_dni) = (teplo.pocet, okno.pocet);
+            let mut zachovane = crate::posledna_sanca::zamkni(&ZACHOVANE);
+            let mut z_pamate = 0;
             let (v, zmena) = kontrola_s_nudzou(&mut tls, Instant::now(), &mut |nudza| {
                 let mut gh = GitHub::novy(znacka, nudza);
+                // H482: súbory z prerušeného pokusu sa znova nesťahujú (overené odtlačkom)
+                let mut zach = Zachovavac::novy(&mut gh, &mut zachovane);
                 // H360: stav a podpis si zapamätá – nastavenia na diaľku platia aj bez novej verzie
-                let mut z = Zachytavac::novy(&mut gh);
+                let mut z = Zachytavac::novy(&mut zach);
                 let v = kolo(
                     &mut z,
                     kanal::VEREJNY_KLUC,
@@ -643,8 +757,21 @@ pub fn spusti(skuska: bool) {
                 if let Some(stav) = z.stav.take() {
                     crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
                 }
+                z_pamate += zach.z_pamate;
                 (v, gh.tls_chyba, gh.odpoved)
             });
+            // H482: zachovať len pri prerušení alebo chybe (ďalší pokus pokračuje), inak pamäť uvoľniť
+            if !matches!(v, Vysledok::Prerusene | Vysledok::Chyba(_)) {
+                zachovane.zahod();
+            }
+            let zachovane_b = zachovane.bajtov();
+            drop(zachovane);
+            if z_pamate > 0 || zachovane_b > 0 {
+                hlas(&format!(
+                    "aktualizácie (H482): súborov zo zachovaných {z_pamate}, zachovaných {} kB",
+                    zachovane_b / 1024
+                ));
+            }
             if zmena {
                 uloz(&teplo, &okno, &tls);
             }
@@ -652,6 +779,9 @@ pub fn spusti(skuska: bool) {
             let v = hned::po_kole(v);
             if !matches!(v, Vysledok::Stiahnuta(_) | Vysledok::Chyba(_) | Vysledok::Prerusene) && okno.zrus() {
                 uloz(&teplo, &okno, &tls);
+            }
+            if !matches!(v, Vysledok::Prerusene) {
+                prerusenia_teplom = 0;
             }
             let (riadok, po) = match &v {
                 Vysledok::NieJe => {
@@ -681,7 +811,27 @@ pub fn spusti(skuska: bool) {
                     (format!("verzia {v} tu predtým zlyhala – nenainštaluje sa"), KAZDYCH)
                 }
                 Vysledok::Chyba(e) => (format!("{e} – znova o 1 h"), PO_CHYBE_SIETE),
-                Vysledok::Prerusene => ("prerušené (film alebo teplo) – znova o 1 min".into(), PO_PRERUSENI),
+                Vysledok::Prerusene => {
+                    // H482: prerušenie teplom – rastúci odstup a hysteréza; filmom – 1 min
+                    prerusenia_teplom = if odklad_teplom(posledny_stav(), profil) {
+                        prerusenia_teplom.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    let po = odstup_po_preruseni(prerusenia_teplom);
+                    (
+                        format!(
+                            "prerušené ({}) – znova o {} min",
+                            if prerusenia_teplom > 0 {
+                                format!("teplo, {}. raz po sebe", prerusenia_teplom)
+                            } else {
+                                "film".into()
+                            },
+                            po.as_secs() / 60
+                        ),
+                        po,
+                    )
+                }
                 Vysledok::CakaNaOkno(v) => (format!("verzia {v} čaká na okno zápisu na kľúč"), KAZDYCH),
             };
             hlas(&format!("aktualizácie (H350): {riadok}"));
@@ -1050,6 +1200,113 @@ mod skusky {
         assert!(smie_stahovat(Some(Stav { teplota: None, ..s(0.0, false) }), x96(), 0));
         let vyvoj = Profil::pre_model_v_rezime("Amediatech X96 Max Plus", false);
         assert!(!smie_stahovat(Some(s(70.0, false)), vyvoj, 0));
+    }
+
+    /// **H482 (audit Fable – 1 min na hrane tepla):** po prerušení teplom sa pokračuje až 3 °C pod prahom, odstup
+    /// rastie 1 → 2 → 5 → 10 min (a ďalej 10); prerušenie filmom 1 min; bez prerušenia brána ako doteraz.
+    #[test]
+    fn h482_hystereza_a_odstup_po_preruseni_teplom() {
+        let s = |t: f64| Stav {
+            film: false,
+            obraz_vypnuty: false,
+            necinnost: Duration::from_secs(3600),
+            miestne_s: Some(20 * 3600),
+            teplota: Some(t),
+        };
+        let prah = prah_stahovania(x96());
+        assert!(smie_stahovat_po_preruseni(Some(s(prah - 0.5)), x96(), 0, 0), "bez prerušenia ako doteraz");
+        for n in [1, 2, 7] {
+            assert!(!smie_stahovat_po_preruseni(Some(s(prah - 0.5)), x96(), 0, n), "na hrane prahu nie");
+            assert!(!smie_stahovat_po_preruseni(Some(s(prah - 2.9)), x96(), 0, n));
+            assert!(
+                smie_stahovat_po_preruseni(Some(s(prah - 3.0 - 0.1)), x96(), 0, n),
+                "3 °C pod prahom áno"
+            );
+        }
+        let vyp = Stav { obraz_vypnuty: true, ..s(x96().strop - 1.0) };
+        assert!(smie_stahovat(Some(vyp), x96(), TEPLO_DNI));
+        assert!(!smie_stahovat_po_preruseni(Some(vyp), x96(), TEPLO_DNI, 1), "aj pod stropom s hysterézou");
+        assert!(!smie_stahovat_po_preruseni(Some(Stav { film: true, ..s(50.0) }), x96(), 0, 1));
+        let m = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(odstup_po_preruseni(0), m(1), "film");
+        let odstupy: Vec<Duration> = (1..=6).map(odstup_po_preruseni).collect();
+        assert_eq!(odstupy, [m(1), m(2), m(5), m(10), m(10), m(10)]);
+        // za hodinu na hrane tepla najviac 9 pokusov (predtým 60)
+        let (mut t, mut n) = (Duration::ZERO, 0u32);
+        while t < m(60) {
+            n += 1;
+            t += odstup_po_preruseni(n);
+        }
+        assert!(n <= 9, "{n}");
+    }
+
+    /// **H482 (audit Fable):** súbory stiahnuté pred prerušením sa pri ďalšom pokuse nesťahujú znova (overené
+    /// odtlačkom); iný stav kanála (nová verzia) ich zahodí; poškodený zachovaný súbor sa stiahne znova.
+    #[test]
+    fn h482_zachovane_subory_medzi_pokusmi() {
+        let (t, kluc) = par();
+        let (a, b) = (vec![1u8; 3000], vec![2u8; 5000]);
+        let vydaj = |verzia: &str, cas: u64| {
+            let bal = Balik {
+                druh: "klic".into(),
+                arch: "aarch64".into(),
+                verzia: verzia.into(),
+                cas,
+                subory: vec![
+                    Subor { cesta: "a".into(), velkost: a.len() as u64, odtlacok: balik::odtlacok(&a) },
+                    Subor { cesta: "b".into(), velkost: b.len() as u64, odtlacok: balik::odtlacok(&b) },
+                ],
+            };
+            let stav = kanal::stav_z_popisu(&bal);
+            let mut v = Vydanie::default();
+            v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, stav.as_bytes()).unwrap().into_bytes());
+            v.subory.insert(kanal::STAV.into(), stav.into_bytes());
+            v.subory.insert("klic-aarch64--a".into(), a.clone());
+            v.subory.insert("klic-aarch64--b".into(), b.clone());
+            v
+        };
+        let mut zach = ZachovaneSubory::default();
+        let pokus = |z: &mut Vydanie, zach: &mut ZachovaneSubory, prerusit_po: usize| {
+            let mut volani = 0;
+            let mut zz = Zachovavac::novy(z, zach);
+            let r = kolo(
+                &mut zz,
+                &kluc,
+                "aarch64",
+                "aaa1111",
+                1000,
+                &[],
+                &mut || {
+                    volani += 1;
+                    volani <= prerusit_po
+                },
+                &mut || true,
+                &mut |_, stiahni| stiahni().map(|st| st.subory.len() == 2),
+            );
+            (r, zz.z_pamate)
+        };
+        // 1. pokus: prerušené teplom po prvom súbore (pokračuj: kolo, súbor a, súbor b)
+        let mut z = vydaj("bbb2222", 2000);
+        assert_eq!(pokus(&mut z, &mut zach, 2), (Vysledok::Prerusene, 0));
+        assert_eq!(zach.bajtov(), a.len(), "súbor a ostal v pamäti");
+        // 2. pokus: a sa nesťahuje, b áno
+        z.ziadosti.clear();
+        assert_eq!(pokus(&mut z, &mut zach, 99), (Vysledok::Pripravena("bbb2222".into()), 1));
+        assert!(!z.ziadosti.contains(&"klic-aarch64--a".to_string()), "{:?}", z.ziadosti);
+        assert!(z.ziadosti.contains(&"klic-aarch64--b".to_string()));
+        // nová verzia (iný stav kanála) – zachované sa zahodia
+        let mut z2 = vydaj("ccc3333", 3000);
+        assert_eq!(pokus(&mut z2, &mut zach, 99), (Vysledok::Pripravena("ccc3333".into()), 0));
+        // poškodený zachovaný súbor (bit v pamäti) – stiahne sa znova, verzia sa nezahodí
+        zach.zahod();
+        let mut z = vydaj("bbb2222", 2000);
+        let _ = pokus(&mut z, &mut zach, 2);
+        zach.subory[0].2[0] ^= 1;
+        z.ziadosti.clear();
+        assert_eq!(pokus(&mut z, &mut zach, 99), (Vysledok::Pripravena("bbb2222".into()), 0));
+        assert!(z.ziadosti.contains(&"klic-aarch64--a".to_string()));
+        zach.zahod();
+        assert_eq!(zach.bajtov(), 0);
     }
 
     /// **H356:** počítadlo dní – prvý výskyt po štarte = deň, ďalší až o 24 h; nový štart (zo súboru) = nový deň;

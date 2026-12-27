@@ -2005,6 +2005,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Inštalujem – krabička sa o chvíľu reštartuje a nabehne v novej verzii.",
         "Installing – the box restarts in a moment and comes back in the new version.",
     ),
+    (
+        "stav.kontrola.caka_na_restart",
+        "Krabička teď dokončuje jiný restart – novou verzi nainstaluje hned potom.",
+        "Krabička teraz dokončuje iný reštart – novú verziu nainštaluje hneď potom.",
+        "The box is finishing another restart – it installs the new version right after.",
+    ),
     ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     ("stav.graf.vytazenie", "Vytížení procesoru", "Vyťaženie procesora", "Processor load"),
     ("stav.graf.teraz", "teď", "teraz", "now"),

@@ -61,35 +61,86 @@ pub struct Vydanie {
 
 /// Vydania od najnovšieho. **Pri zlúčení do aktualizácie pre používateľa doplní A** novinky ostatných vlákien
 /// (Rádiá, Moje médiá, klávesnica Kinovne, zvuk a titulky IPTV …) – len tie, ktoré v aktualizácii naozaj sú.
-pub const VYDANIA: &[Vydanie] = &[Vydanie {
-    id: "2026-12-25",
-    novinky: &[
-        Novinka {
-            ikona: Ikona::Napoveda,
-            cs: "Na obrazovkách je nápověda – co dělají tlačítka ovladače (OK, Zpět, Nabídka, číslice).",
-            sk: "Na obrazovkách je nápoveda – čo robia tlačidlá ovládača (OK, Späť, Ponuka, číslice).",
-            en: "Screens show a help line – what the remote buttons do (OK, Back, Menu, digits).",
-        },
-        Novinka {
-            ikona: Ikona::Info,
-            cs: "OK na Počasí na Domově ukáže předpověď na nejbližší hodiny a dny.",
-            sk: "OK na Počasí na Domove ukáže predpoveď na najbližšie hodiny a dni.",
-            en: "OK on the Weather tile on Home shows the forecast for the next hours and days.",
-        },
-        Novinka {
-            ikona: Ikona::Pauza,
-            cs: "Časovač vypnutí – krabička se vypne za zvolený čas nebo po skončení filmu.",
-            sk: "Časovač vypnutia – krabička sa vypne o zvolený čas alebo po skončení filmu.",
-            en: "Sleep timer – the box turns off after the chosen time or when the film ends.",
-        },
-        Novinka {
-            ikona: Ikona::Hlasitost,
-            cs: "Když hlasitost mění krabička, ukáže ji na obrazovce.",
-            sk: "Keď hlasitosť mení krabička, ukáže ju na obrazovke.",
-            en: "When the box changes the volume, it shows it on screen.",
-        },
-    ],
-}];
+pub const VYDANIA: &[Vydanie] = &[
+    // H482: aktualizácia H (27. 12. 2026) – vety pre rodinu (časovač vypnutia a predpoveď počasia sú už vo vydaní
+    // 2026-12-25); poslednú (rádiá) A zmaže, ak vetva rádií nie je zlúčená. Najviac 7 – na prvú obrazovku okna.
+    Vydanie {
+        id: "2026-12-27",
+        novinky: &[
+            Novinka {
+                ikona: Ikona::Znova,
+                cs: "Krabička se aktualizuje sama. Novou verzi lze nainstalovat hned tlačítkem Nainstalovat teď ve Stavu krabičky.",
+                sk: "Krabička sa aktualizuje sama. Novú verziu možno nainštalovať hneď tlačidlom Nainštalovať teraz v Stave krabičky.",
+                en: "The box updates itself. A new version can be installed right away with Install now in Box status.",
+            },
+            Novinka {
+                ikona: Ikona::Info,
+                cs: "Nahlásit problém – krátký popis, i s fotkou z mobilu.",
+                sk: "Nahlásiť problém – krátky popis, aj s fotkou z mobilu.",
+                en: "Report a problem – a short description, even with a photo from your phone.",
+            },
+            Novinka {
+                ikona: Ikona::UsbKluc,
+                cs: "Vyrobit nový klíč – kopie systému na další USB klíč.",
+                sk: "Vyrobiť nový kľúč – kópia systému na ďalší USB kľúč.",
+                en: "Make a new key – a copy of the system on another USB key.",
+            },
+            Novinka {
+                ikona: Ikona::Predosla,
+                cs: "U seriálů je tlačítko Předchozí díl.",
+                sk: "Pri seriáloch je tlačidlo Predchádzajúci diel.",
+                en: "Series have a Previous episode button.",
+            },
+            Novinka {
+                ikona: Ikona::Titulky,
+                cs: "Když změníte jazyk zvuku, titulky se zapnou samy.",
+                sk: "Keď zmeníte jazyk zvuku, titulky sa zapnú samy.",
+                en: "When you change the audio language, subtitles turn on by themselves.",
+            },
+            Novinka {
+                ikona: Ikona::Film,
+                cs: "OK na spořiči obrazovky otevře film, který se právě ukazuje.",
+                sk: "OK na šetriči obrazovky otvorí film, ktorý sa práve ukazuje.",
+                en: "OK on the screensaver opens the film it is showing.",
+            },
+            Novinka {
+                ikona: Ikona::Hudba,
+                cs: "Rádia znovu hrají.",
+                sk: "Rádiá opäť hrajú.",
+                en: "Radio stations play again.",
+            },
+        ],
+    },
+    Vydanie {
+        id: "2026-12-25",
+        novinky: &[
+            Novinka {
+                ikona: Ikona::Napoveda,
+                cs: "Na obrazovkách je nápověda – co dělají tlačítka ovladače (OK, Zpět, Nabídka, číslice).",
+                sk: "Na obrazovkách je nápoveda – čo robia tlačidlá ovládača (OK, Späť, Ponuka, číslice).",
+                en: "Screens show a help line – what the remote buttons do (OK, Back, Menu, digits).",
+            },
+            Novinka {
+                ikona: Ikona::Info,
+                cs: "OK na Počasí na Domově ukáže předpověď na nejbližší hodiny a dny.",
+                sk: "OK na Počasí na Domove ukáže predpoveď na najbližšie hodiny a dni.",
+                en: "OK on the Weather tile on Home shows the forecast for the next hours and days.",
+            },
+            Novinka {
+                ikona: Ikona::Pauza,
+                cs: "Časovač vypnutí – krabička se vypne za zvolený čas nebo po skončení filmu.",
+                sk: "Časovač vypnutia – krabička sa vypne o zvolený čas alebo po skončení filmu.",
+                en: "Sleep timer – the box turns off after the chosen time or when the film ends.",
+            },
+            Novinka {
+                ikona: Ikona::Hlasitost,
+                cs: "Když hlasitost mění krabička, ukáže ji na obrazovce.",
+                sk: "Keď hlasitosť mení krabička, ukáže ju na obrazovke.",
+                en: "When the box changes the volume, it shows it on screen.",
+            },
+        ],
+    },
+];
 
 /// Texty okna noviniek (cs/sk/en).
 pub const KATALOG: &[(&str, &str, &str, &str)] = &[

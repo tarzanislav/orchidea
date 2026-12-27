@@ -24,6 +24,13 @@
 //! sa práve prenáša z náhradného adaptéra HDMI k televízoru, Domov bez obrazovky skončí), nie je chybou novej verzie.
 //! Bez toho by stačilo zasunúť kábel HDMI počas posudku a dobrá verzia by sa vrátila pre pády spred zasunutia.
 //!
+//! **H482 (audit Fable aktualizácie H) – tichý štart** (`crate::tichy_start` – nová verzia nabehla v pohotovosti
+//! alebo s vypnutým obrazom): H470 tu Domov nevyžadoval vôbec, takže sa po tichom reštarte potvrdila každá verzia
+//! a návrat na predošlú nemohol prísť. Teraz sa pri tichom štarte ([`Vstup::tichy`]) Domov vyžaduje **bez podmienky
+//! HDMI a obrazu** – proces Domova beží aj v pohotovosti: musí bežať súvisle [`DOMOV_STABILNE_S`] a nespadnúť
+//! [`NAJVIAC_PADOV_DOMOVA_TICHY`]-krát (pred reštartom bežal v tej istej pohotovosti – stav „pred“). Keď tichý štart
+//! zruší človek, platí bežný posudok (s HDMI).
+//!
 //! Paniky vlákien verziu nevracajú (staršia chyba by tak zastavila každú ďalšiu verziu vrátane svojej opravy) –
 //! idú do riadku potvrdenia a zberač ich na skúšobnej krabičke ráta ako chybu postupného nasadenia.
 
@@ -39,6 +46,8 @@ pub const DOMOV_STABILNE_S: f64 = 120.0;
 pub const DOMOV_NEBEZI_S: f64 = 240.0;
 /// Toľko pádov Domova počas posudku → nezdravá.
 pub const NAJVIAC_PADOV_DOMOVA: u32 = 2;
+/// **H482:** pri tichom štarte (bez podmienky HDMI) toľko pádov Domova → nezdravá.
+pub const NAJVIAC_PADOV_DOMOVA_TICHY: u32 = 3;
 
 /// Vstup jedného kroku hlavnej slučky.
 #[derive(Debug, Clone, Default)]
@@ -54,6 +63,16 @@ pub struct Vstup {
     pub pady_domova: u32,
     /// paniky vlákien KLÍČA od štartu
     pub paniky: u32,
+    /// **H482:** tichý štart (`tichy_start::tichy_pre_posudok`) – Domov sa vyžaduje bez HDMI, pádov smie byť menej
+    /// ako [`NAJVIAC_PADOV_DOMOVA_TICHY`]
+    pub tichy: bool,
+}
+
+/// **H482:** vyžaduje sa Domov? Krabička s TV (`tv`) a Domovom (`domov`), Domov pred aktualizáciou bežal
+/// (`bezal_pred`) a televízor je pripojený (`hdmi`) – **pri tichom štarte (`tichy`) bez podmienky HDMI** (proces Domova
+/// beží aj v pohotovosti).
+pub fn ocakavany_domov(tv: bool, domov: bool, bezal_pred: bool, hdmi: bool, tichy: bool) -> bool {
+    tv && domov && bezal_pred && (hdmi || tichy)
 }
 
 /// Výsledok posudku.
@@ -131,7 +150,8 @@ impl Posudzovatel {
             },
             v.paniky
         );
-        let nezdrava = if v.domov_ocakavany && pady >= NAJVIAC_PADOV_DOMOVA {
+        let najviac_padov = if v.tichy { NAJVIAC_PADOV_DOMOVA_TICHY } else { NAJVIAC_PADOV_DOMOVA };
+        let nezdrava = if v.domov_ocakavany && pady >= najviac_padov {
             Some("domov_pada")
         } else if v.domov_ocakavany && !self.bezal && self.smel_s >= DOMOV_NEBEZI_S {
             Some("domov_nebezi")
@@ -271,6 +291,48 @@ mod skusky {
         });
         assert!(matches!(&p, Posudok::Zdrava(u) if u.contains("domov:nema")), "{p:?}");
         assert_eq!(t, NAJSKOR_S);
+    }
+
+    /// **H482 (audit Fable):** tichý štart – Domov sa vyžaduje (bez HDMI): beží súvisle 2 min → zdravá; nenabehne →
+    /// nezdravá (návrat); spadne 3× → nezdravá, 2× a potom beží → zdravá. Bez Domova pred reštartom rozhoduje beh.
+    #[test]
+    fn h482_tichy_start_vyzaduje_domov() {
+        let tichy = || Vstup { tichy: true, ..tv() };
+        let (p, t) = az_do_konca(&mut Posudzovatel::novy(), &|_| tichy());
+        assert!(matches!(&p, Posudok::Zdrava(u) if u.contains("domov:bezi")), "{p:?}");
+        assert_eq!(t, NAJSKOR_S);
+        // Domov v pohotovosti nenabehol – nezdravá (H470 by verziu potvrdil)
+        let (p, t) = az_do_konca(&mut Posudzovatel::novy(), &|_| Vstup { domov_bezi: false, ..tichy() });
+        assert!(matches!(&p, Posudok::Nezdrava(d) if d.starts_with("domov_nebezi")), "{p:?}");
+        assert_eq!(t, DOMOV_NEBEZI_S);
+        let pady = |t: f64| (t / 40.0) as u32;
+        // 3 pády – nezdravá
+        let (p, t) = az_do_konca(&mut Posudzovatel::novy(), &|t| Vstup {
+            domov_bezi: t % 40.0 != 0.0,
+            pady_domova: pady(t),
+            ..tichy()
+        });
+        assert!(matches!(&p, Posudok::Nezdrava(d) if d.starts_with("domov_pada")), "{p:?}");
+        assert_eq!(t, 120.0);
+        // 2 pády a potom beží súvisle – pri tichom štarte zdravá (bežný štart by pri 2 pádoch vrátil)
+        let dva =
+            |t: f64| Vstup { domov_bezi: !(t == 40.0 || t == 80.0), pady_domova: pady(t).min(2), ..tichy() };
+        let (p, _) = az_do_konca(&mut Posudzovatel::novy(), &dva);
+        assert!(matches!(&p, Posudok::Zdrava(u) if u.contains("pady_domova:2")), "{p:?}");
+        let (p, _) = az_do_konca(&mut Posudzovatel::novy(), &|t| Vstup { tichy: false, ..dva(t) });
+        assert!(matches!(&p, Posudok::Nezdrava(_)), "bežný štart: 2 pády = návrat {p:?}");
+        // pred reštartom Domov nebežal (domov_ocakavany = nie) – rozhoduje beh hlavnej slučky
+        let (p, _) = az_do_konca(&mut Posudzovatel::novy(), &|_| Vstup {
+            domov_ocakavany: false,
+            domov_bezi: false,
+            ..tichy()
+        });
+        assert!(matches!(&p, Posudok::Zdrava(u) if u.contains("domov:nema")), "{p:?}");
+        assert!(ocakavany_domov(true, true, true, false, true), "tichý štart bez HDMI – Domov sa vyžaduje");
+        assert!(!ocakavany_domov(true, true, true, false, false), "bežný štart bez HDMI – nie");
+        assert!(ocakavany_domov(true, true, true, true, false));
+        assert!(!ocakavany_domov(true, true, false, true, true), "Domov pred reštartom nebežal");
+        assert!(!ocakavany_domov(false, true, true, true, true), "krabička bez TV");
     }
 
     #[test]

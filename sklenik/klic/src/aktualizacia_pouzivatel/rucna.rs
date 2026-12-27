@@ -207,9 +207,22 @@ pub fn riadok(slovo: &str) -> String {
     format!("{RIADOK_VYSLEDOK} {slovo}")
 }
 
+/// **H482 (audit Fable):** smie žiadosť `ziadost` niečo spustiť? Nainštalovať teraz (reštart krabičky) len od človeka
+/// – brána H318 (`otazka::BranaCloveka`, tá istá ako klon karty a časovač vypnutia: Hýfa nič nereštartuje).
+pub fn smie_ziadost(ziadost: Option<Ziadost>, od_cloveka: bool) -> bool {
+    ziadost != Some(Ziadost::Instalacia) || od_cloveka
+}
+
 /// **Krok hlavnej slučky:** `ziadost` = Domov poslal [`RIADOK_ZIADOST`] (H470: alebo `hned::RIADOK_INSTALUJ`) od
-/// posledného kroku. Vráti riadok pre Domov (výsledok), ak je; riadky do denníka.
-pub fn krok(ziadost: Option<Ziadost>) -> Option<String> {
+/// posledného kroku; `od_cloveka` – brána človeka H318 v tejto chvíli (**H482:** inštaláciu robot nespustí – žiadosť
+/// sa zahodí a Domov dostane „prerušená“). Vráti riadok pre Domov (výsledok), ak je; riadky do denníka.
+pub fn krok(ziadost: Option<Ziadost>, od_cloveka: bool) -> Option<String> {
+    if !smie_ziadost(ziadost, od_cloveka) {
+        crate::linux::hlas(
+            "aktualizácie (H482): Nainštalovať teraz zahodené – posledný kláves nebol od človeka (brána H318)",
+        );
+        return Some(riadok("prerusena"));
+    }
     let mut s = stav();
     if ziadost == Some(Ziadost::Instalacia) {
         super::hned::ziadost_instalacie();
@@ -338,6 +351,22 @@ mod skusky {
         r.skonci("nic", t1 + Duration::from_secs(2));
         let _ = r.vezmi();
         assert_eq!(r.ziadost(t1 + Duration::from_secs(10)), (Some("nic".to_string()), false));
+    }
+
+    /// **H482 (audit Fable):** Nainštalovať teraz len od človeka (brána H318) – robot (Hýfa) inštaláciu nespustí;
+    /// Skontrolovať teraz brána nestráži (nič nereštartuje).
+    #[test]
+    fn h482_instalacia_len_od_cloveka() {
+        assert!(smie_ziadost(Some(Ziadost::Instalacia), true));
+        assert!(!smie_ziadost(Some(Ziadost::Instalacia), false), "robot nesmie");
+        assert!(smie_ziadost(Some(Ziadost::Kontrola), false));
+        assert!(smie_ziadost(None, false));
+        // žiadosť robota: hneď slovo pre Domov, nič sa nezaradí a vlákno sa nebudí
+        let caka_pred = caka();
+        assert_eq!(krok(Some(Ziadost::Instalacia), false), Some(riadok("prerusena")));
+        assert_eq!(caka(), caka_pred);
+        let brana = crate::otazka::BranaCloveka::default();
+        assert!(!brana.od_cloveka(Instant::now()), "bez klávesu človeka brána nepustí");
     }
 
     /// Čakanie vlákna: bez žiadosti po čase `false`, so žiadosťou hneď `true` (bez čakania na čas).
