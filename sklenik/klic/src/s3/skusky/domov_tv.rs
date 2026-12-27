@@ -39,6 +39,7 @@ fn h440_prehraj_z_domova_tv() {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: lyra_prud::VyberBezServera::default(),

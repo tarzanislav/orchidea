@@ -407,6 +407,7 @@ fn uloha_prehravaca_riadok_a_chyba() {
         inteligentne_titulky: true,
         dalsi_automaticky: true,
         pozeras_este: false,
+        predosly_diel: false,
         adresa_suboru: None,
         bez_servera: false,
         vyber: lyra_prud::s3::VyberBezServera::default(),

@@ -400,6 +400,8 @@ pub enum PrikazIptv {
     /// **H406:** pokus navyše (HLS) pri filme alebo dieli prehral – zapamätať pre server zdroja do konca behu;
     /// **H413:** zapamätaná cesta zlyhala – zabudnúť
     VodCesta(lyra_prud::s3::ZmenaCestyVod),
+    /// **H478:** po dieli VOD tlačidlo Predchádzajúci diel – prehrať diel pred ním (detail seriálu v pamäti)
+    VodPredosly,
     /// H82 (vnútorný): výsledok obnovy staníc zo siete na pozadí, koniec hostiteľa
     #[doc(hidden)]
     Obnova(Obnova),
@@ -1825,6 +1827,7 @@ impl VlaknoIptv {
             PrikazIptv::VodPrehraj(diel) => self.prehraj_vod(diel, false),
             PrikazIptv::VodPokracuj(diel) => self.prehraj_vod(diel, true),
             PrikazIptv::VodPoloha(ms) => self.poloha_vod(ms),
+            PrikazIptv::VodPredosly => self.prehraj_predosly_vod(),
             PrikazIptv::VodPlagatDetailu { sirka } => {
                 let (adresa, titul) = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
                     (Some(f), _) => (

@@ -208,6 +208,7 @@ fn uloha_suboru(
         inteligentne_titulky: true,
         dalsi_automaticky: false,
         pozeras_este: false,
+        predosly_diel: false,
         adresa_suboru: None,
         bez_servera: true,
         vyber: crate::nastavenia_krabicky::vyber_bez_servera_domova(),

@@ -60,8 +60,8 @@ pub use rozsah::{
     opis_odpovede, rozober_rozsah,
 };
 pub use s3::{
-    HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, VyberBezServera, otvor_plan,
-    otvor_ulohu, riadok_zmeny,
+    HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, RIADOK_PREDOSLY, StopaUlohy, UlohaS3,
+    VyberBezServera, otvor_plan, otvor_ulohu, riadok_zmeny,
 };
 pub use titulky_hls::{StatistikaTitulkovHls, TitulkoveVydanie, VolbaTitulkovHls};
 pub use titulky_suboru::{CitanieTitulkov, SpravaTitulkov, VolbyTitulkovSuboru};

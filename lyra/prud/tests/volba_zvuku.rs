@@ -213,6 +213,18 @@ fn prepnutie_vo_vlakne_zahodi_stary_zvuk_z_fronty() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(volba.prepni(0), "angličtina");
+    // H478 (CI raz zlyhala na „pakety podľa času“): skúška čítala frontu bez pauzy súbežne s prepínaním – keď
+    // plánovač vlákno „lyra-prud“ hneď po zahodení starého zvuku (`vymen_stopy`) na chvíľu zastavil, čítanie
+    // vybralo obraz fronty skôr, ako doň vlákno vložilo nový zvuk, a ten prišiel za ním (čas späť). Prehrávač na
+    // krabičke vyberá frontu tempom prehrávania (fronta má sekundy dopredu), takže nový zvuk je vložený dávno
+    // predtým. Skúška preto počká, kým je prepnutie hotové a nový zvuk dobehol koniec fronty (fronta znova nasýtená
+    // – kým zvuk dobieha, nasýtená nie je, H456), a až potom číta ďalej – výsledok nezávisí od plánovača.
+    let zasah = k.zasah_fronty();
+    let zaciatok = Instant::now();
+    while volba.aktualne() != Some(0) || !lyra_prud::FrontaZvuku::ma_zasobu(&zasah, i64::MAX) {
+        assert!(zaciatok.elapsed() < Duration::from_secs(10), "prepnutie nedobehlo");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     citaj(&mut k, obraz, usize::MAX, &mut p);
     // každý rámec raz: český do polohy prehrávania, potom anglický – starý zvuk z fronty sa zahodil, nový sa
     // vložil podľa času medzi obraz vo fronte

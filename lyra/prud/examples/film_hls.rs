@@ -364,6 +364,7 @@ fn otvor(adresa: &str, jazyky: &[String], vlakno: VolbyVlakna) -> Result<Otvoren
         inteligentne_titulky: true,
         dalsi_automaticky: true,
         pozeras_este: false,
+        predosly_diel: false,
         adresa_suboru: None,
         bez_servera: true,
         vyber: lyra_prud::s3::VyberBezServera::default(),

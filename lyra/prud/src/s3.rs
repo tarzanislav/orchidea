@@ -334,6 +334,7 @@ pub(crate) fn skusobna_uloha_suboru(cesta: &std::path::Path) -> UlohaS3 {
         inteligentne_titulky: true,
         dalsi_automaticky: true,
         pozeras_este: false,
+        predosly_diel: false,
         adresa_suboru: None,
         bez_servera: true,
         vyber: VyberBezServera::default(),
@@ -495,11 +496,12 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_BEZ_SERVERA 1                                                (nepovinné, H406 – IPTV a doplnky)
 /// S3_PORADIE_JAZYKOV jazyky=<cs,sk,en,povodny>                    (nepovinné, H408 – zvuk bez servera)
 /// S3_KVALITA_4K 1                                                 (nepovinné, H408 – variant HLS do 4K)
+/// S3_PREDOSLY 1                                                   (nepovinné, H478 – predchádzajúci diel)
 /// S3_KONIEC
 /// ```
 /// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …), pri obnove adresy
 /// [`riadok_adresy`] a súbor vybraných titulkov [`zapis_titulky`]. Prehrávač hlási na štandardný výstup len čísla: [`riadok_priebehu`],
-/// [`riadok_novej_adresy`], [`riadok_zmeny`] (iná stopa zvuku alebo titulkov) a [`RIADOK_DALSI`].
+/// [`riadok_novej_adresy`], [`riadok_zmeny`] (iná stopa zvuku alebo titulkov), [`RIADOK_DALSI`] a [`RIADOK_PREDOSLY`].
 ///
 /// Texty (`<text>`) sú zakódované ako v odkaze (RFC 3986 §2.1, [`orchidea_media::odkaz::zakoduj`]); `-` = nie je.
 /// `znaky`: `v` vybraná, `k` komentár, `s` titulky pre nepočujúcich (SDH), `n` vynútené, `u` (H223) vložené textové
@@ -529,6 +531,10 @@ pub struct UlohaS3 {
     /// **H222 (Seriály: Inteligentne):** namiesto odpočtu otázka „Pozeráš ešte?“ – 5. diel za sebou bez klávesu
     /// (počítadlo drží hostiteľ); kláves počas dielu ju zruší. Riadok `S3_OTAZKA 1` len pri `true`.
     pub pozeras_este: bool,
+    /// **H478:** hostiteľ pozná predchádzajúci diel (z detailu seriálu v pamäti krabičky, bez novej požiadavky na
+    /// server) – OSD ukáže „Predchádzajúci diel“, voľba → [`RIADOK_PREDOSLY`]. Riadok `S3_PREDOSLY 1` len pri `true`
+    /// (starý prehrávač ho preskočí).
+    pub predosly_diel: bool,
     /// **H223:** plán HLS – podpísaná adresa **pôvodného súboru** (`download_url` plánu, čítanie po rozsahoch):
     /// vložené titulky z neho číta prehrávač sám ([`crate::titulky_suboru`]), nie server. Riadok `S3_SUBOR`; ako
     /// `adresa` nikdy do výpisu.
@@ -920,6 +926,8 @@ pub fn titulky_z_riadku(r: &str) -> Option<(String, usize)> {
 
 /// Riadok prehrávača pre hostiteľa: prehrať ďalší diel (hostiteľ spustí nový proces prehrávača).
 pub const RIADOK_DALSI: &str = "S3_DALSI";
+/// **H478:** riadok prehrávača pre hostiteľa: prehrať predchádzajúci diel (ako [`RIADOK_DALSI`]).
+pub const RIADOK_PREDOSLY: &str = "S3_PREDOSLY";
 
 impl std::fmt::Debug for UlohaS3 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -998,6 +1006,7 @@ impl UlohaS3 {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: VyberBezServera::default(),
@@ -1027,6 +1036,10 @@ impl UlohaS3 {
         // H222: len otázka po 5 dieloch (chýbajúci riadok = bez otázky; starý prehrávač riadok preskočí)
         if self.pozeras_este {
             writeln!(w, "S3_OTAZKA 1")?;
+        }
+        // H478: len známy predchádzajúci diel (chýbajúci riadok = nie je; starý prehrávač riadok preskočí)
+        if self.predosly_diel {
+            writeln!(w, "S3_PREDOSLY 1")?;
         }
         for u in &self.useky {
             let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
@@ -1076,6 +1089,7 @@ impl UlohaS3 {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: VyberBezServera::default(),
@@ -1134,6 +1148,9 @@ impl UlohaS3 {
                 }
                 "S3_OTAZKA" => {
                     u.pozeras_este = riadok.split_ascii_whitespace().nth(1) == Some("1");
+                }
+                "S3_PREDOSLY" => {
+                    u.predosly_diel = riadok.split_ascii_whitespace().nth(1) == Some("1");
                 }
                 "S3_BEZ_SERVERA" => {
                     u.bez_servera = riadok.split_ascii_whitespace().nth(1) == Some("1");
@@ -1457,6 +1474,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: true,
             vyber: VyberBezServera::default(),
@@ -1938,6 +1956,15 @@ mod skusky {
         s_otazkou.zapis(&mut v).unwrap();
         assert!(String::from_utf8_lossy(&v).contains("S3_OTAZKA 1\n"));
         assert!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().pozeras_este);
+        // H478: predchádzajúci diel – predvolene nie, riadok S3_PREDOSLY 1
+        assert!(!precitana.predosly_diel && !t.contains("S3_PREDOSLY"));
+        let mut s_predoslym = u.clone();
+        s_predoslym.predosly_diel = true;
+        let mut v = Vec::new();
+        s_predoslym.zapis(&mut v).unwrap();
+        assert!(String::from_utf8_lossy(&v).contains("S3_PREDOSLY 1\n"));
+        assert!(UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap().predosly_diel);
+        assert_eq!(RIADOK_PREDOSLY, "S3_PREDOSLY");
         assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)

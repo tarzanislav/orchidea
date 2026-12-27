@@ -208,12 +208,23 @@ pub(super) struct PolohyVlakna {
     pamat: PamatPolohy,
     zapnute: bool,
     hrany: Option<HranyTitul>,
+    /// **H478:** predchádzajúci diel práve hraného dielu (id) – OSD „Predchádzajúci diel“ ([`predosly_dielu`])
+    predosly: Option<String>,
 }
 
 impl Default for PolohyVlakna {
     fn default() -> Self {
-        PolohyVlakna { pamat: PamatPolohy::default(), zapnute: true, hrany: None }
+        PolohyVlakna { pamat: PamatPolohy::default(), zapnute: true, hrany: None, predosly: None }
     }
+}
+
+/// **H478:** predchádzajúci diel k dielu `id` z detailu seriálu (`get_series_info` – diely zoradené podľa sezóny
+/// a čísla, ako ďalší diel po dopozeranom): diel pred ním, aj posledný diel predošlej sezóny; špeciály (sezóna 0)
+/// pred prvou sezónou nie. `None` = prvý diel alebo `id` v detaile nie je.
+pub(crate) fn predosly_dielu(diely: &[lyra_iptv::DielXtream], id: &str) -> Option<String> {
+    let i = diely.iter().position(|d| d.id == id)?;
+    let p = diely.get(i.checked_sub(1)?)?;
+    ((p.sezona == 0) == (diely[i].sezona == 0)).then(|| p.id.clone())
 }
 
 impl VlaknoIptv {
@@ -247,6 +258,10 @@ impl VlaknoIptv {
         let Some((mut u, titul)) = self.uloha_vod(diel.as_deref()) else {
             return self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into());
         };
+        // H478: predchádzajúci diel z detailu seriálu v pamäti (bez požiadavky na službu)
+        self.polohy.predosly = (diel.as_deref().zip(self.vod.detail_serialu.as_ref()))
+            .and_then(|(d, s)| predosly_dielu(&s.diely, d));
+        u.predosly_diel = self.polohy.predosly.is_some();
         let hrany = self.hrany_titul(diel, u.dlzka_ms);
         let stav = hrany.as_ref().and_then(|h| self.polohy.pamat.stav(&h.kluc));
         if let (true, true, Some(StavPozeraniaVod::Rozpozerane { ms, .. })) =
@@ -260,6 +275,14 @@ impl VlaknoIptv {
         // H413: zapamätaná cesta servera ide hostiteľovi zvlášť – uplatní ju a pri jej chybe skúsi priamu úlohu
         let cesta = self.prihlasenie().and_then(|p| self.cesta_vod.get(&p.server).copied());
         (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul, cesta));
+    }
+
+    /// **H478:** „Predchádzajúci diel“ v prehrávači – diel pred práve hraným od začiatku (ako Prehrať v detaile).
+    pub(super) fn prehraj_predosly_vod(&mut self) {
+        match self.polohy.predosly.take() {
+            Some(d) => self.prehraj_vod(Some(d), false),
+            None => self.zaznam("IPTV: VOD – predchádzajúci diel nie je známy".into()),
+        }
     }
 
     /// Posledná poloha prehrávača po filme (`None` = nehralo): voľba a pamäť znova z karty, uplatniť, zapísať
@@ -388,6 +411,7 @@ impl VlaknoIptv {
             inteligentne_titulky: crate::nastavenia_krabicky::poradie_jazykov_domova().inteligentny().1,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             // H406: bez servera S3 – nevydarený posun HLS sa nepýta nový plán; hostiteľ smie skúsiť poistku HLS
             bez_servera: true,
@@ -426,14 +450,19 @@ pub(crate) fn po_filme(
     dlzka_ms: Option<u64>,
     vlakno: &std::sync::mpsc::Sender<PrikazIptv>,
 ) {
-    let poloha = riadky
+    let riadky: Vec<String> = riadky
         .try_iter()
         .filter_map(|p| match p {
-            crate::s3::PrikazS3::Prehravac(r) => crate::tv_obrazovka::poloha_z_priebehu(&r),
+            crate::s3::PrikazS3::Prehravac(r) => Some(r),
             _ => None,
         })
-        .last();
+        .collect();
+    let poloha = riadky.iter().rev().find_map(|r| crate::tv_obrazovka::poloha_z_priebehu(r));
     let _ = vlakno.send(PrikazIptv::VodPoloha(poloha));
+    // H478: tlačidlo Predchádzajúci diel v OSD – vlákno spustí diel pred práve hraným (po uložení polohy)
+    if riadky.iter().any(|r| r.trim() == lyra_prud::s3::RIADOK_PREDOSLY) {
+        let _ = vlakno.send(PrikazIptv::VodPredosly);
+    }
     if let (Some(t), Some(d), Some(ms)) = (hlasit, dlzka_ms.filter(|&d| d > 0), poloha) {
         let percenta = (ms as f64 * 100.0 / d as f64).clamp(0.0, 100.0);
         crate::pozrete::nahlas(t, lyra_pozrete::Akcia::Stop, percenta);
@@ -739,5 +768,56 @@ mod testy {
         v.prikaz(PrikazIptv::VodPoloha(Some(2_700_000)));
         let st = uloha_a_stav(vyber(&s)).1.unwrap();
         assert_eq!((st.diely.len(), st.zamer_diel), (2, None));
+    }
+
+    /// **H478:** diel seriálu IPTV – úloha nesie Predchádzajúci diel, keď je v detaile diel pred ním (aj posledný
+    /// diel predošlej sezóny, špeciál pred 1. sezónou nie); riadok `S3_PREDOSLY` po filme → vlákno spustí ten diel
+    /// od začiatku (po uložení polohy), bez požiadavky na službu.
+    #[test]
+    fn h478_predchadzajuci_diel_iptv() {
+        let (mut v, s) = vlakno(PametZdrojov::default());
+        v.nacitaj_polohy();
+        v.vod.detail_serialu = Some(
+            lyra_iptv::xtream::rozober_detail_serialu(
+                br#"{"info":{"name":"Serial"},"episodes":{"0":[
+                {"id":"9000","episode_num":1,"title":"Special","info":{"duration_secs":600},"season":0}],"1":[
+                {"id":"9001","episode_num":1,"title":"Pilot","info":{"duration_secs":2700},"season":1},
+                {"id":"9002","episode_num":2,"title":"Druhy","info":{"duration_secs":2700},"season":1}],"2":[
+                {"id":"9003","episode_num":1,"title":"Treti","info":{"duration_secs":2700},"season":2}]}}"#,
+                77,
+            )
+            .unwrap(),
+        );
+        let diely = v.vod.detail_serialu.as_ref().unwrap().diely.clone();
+        assert_eq!(predosly_dielu(&diely, "9003").as_deref(), Some("9002"), "cez hranicu sezóny");
+        assert_eq!(predosly_dielu(&diely, "9002").as_deref(), Some("9001"));
+        assert_eq!(predosly_dielu(&diely, "9001"), None, "špeciál pred 1. sezónou nie");
+        assert_eq!(predosly_dielu(&diely, "9000"), None, "prvý");
+        assert_eq!(predosly_dielu(&diely, "x"), None);
+        v.prikaz(PrikazIptv::VodPrehraj(Some("9003".into())));
+        let u = uloha_a_stav(vyber(&s)).0.unwrap();
+        assert!(u.predosly_diel && u.popis.podnazov.as_deref().is_some_and(|p| p.contains("S2 E1")));
+        // po filme: poloha, potom Predchádzajúci diel → úloha dielu 9002 od začiatku, opäť s predchádzajúcim
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(crate::s3::PrikazS3::Prehravac("S3_PRIEBEH udalost=stop poloha_ms=60000".into())).unwrap();
+        tx.send(crate::s3::PrikazS3::Prehravac("S3_PREDOSLY".into())).unwrap();
+        let (vt, vr) = std::sync::mpsc::channel();
+        po_filme(&rx, None, None, &vt);
+        let prikazy: Vec<PrikazIptv> = vr.try_iter().collect();
+        assert!(matches!(&prikazy[..], [PrikazIptv::VodPoloha(Some(60_000)), PrikazIptv::VodPredosly]));
+        for p in prikazy {
+            v.prikaz(p);
+        }
+        let u = uloha_a_stav(vyber(&s)).0.expect("úloha predchádzajúceho dielu");
+        assert!(
+            u.predosly_diel
+                && u.pokracovat_ms.is_none()
+                && u.popis.podnazov.as_deref().is_some_and(|p| p.contains("S1 E2"))
+        );
+        // prvý diel sezóny 1: bez predchádzajúceho (špeciál nie); tlačidlo by nebolo – vlákno nič nespustí
+        v.prikaz(PrikazIptv::VodPrehraj(Some("9001".into())));
+        assert!(!uloha_a_stav(vyber(&s)).0.unwrap().predosly_diel);
+        v.prikaz(PrikazIptv::VodPredosly);
+        assert!(uloha_a_stav(vyber(&s)).0.is_none());
     }
 }

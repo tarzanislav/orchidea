@@ -77,6 +77,8 @@ pub enum PrikazOsd {
     /// titulky – identifikátor pre nový plán (`PlanZiadost::titulky`); `None` = vypnuté
     Titulky(Option<String>),
     DalsiDiel,
+    /// **H478:** predchádzajúci diel seriálu (hostiteľ ho pozná z detailu v pamäti)
+    PredoslyDiel,
     /// ukončiť prehrávanie (Späť pri skrytom OSD)
     Koniec,
 }
@@ -116,6 +118,8 @@ pub enum UdalostOsd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlacidloOsd {
     Preskocit,
+    /// **H478:** „Predchádzajúci diel“ – len keď ho úloha pozná ([`UdajeOsd::predosly_diel`])
+    PredoslyDiel,
     DalsiDiel,
     Spat10,
     PrehratPauza,
@@ -187,6 +191,8 @@ pub struct UdajeOsd {
     pub dalsi_automaticky: bool,
     /// **H222:** namiesto odpočtu otázka „Pozeráš ešte?“ (5. diel za sebou bez klávesu); kláves počas dielu ju zruší
     pub pozeras_este: bool,
+    /// **H478:** hostiteľ pozná predchádzajúci diel – tlačidlo „Predchádzajúci diel“ vedľa „Ďalší diel“
+    pub predosly_diel: bool,
     pub zvuk: Vec<StopaZvukuOsd>,
     /// index v `zvuk`
     pub zvuk_vybrany: Option<usize>,
@@ -224,6 +230,7 @@ impl UdajeOsd {
             dalsi_diel: plan.dalsia_polozka.is_some(),
             dalsi_automaticky: false,
             pozeras_este: false,
+            predosly_diel: false,
             zvuk,
             zvuk_vybrany,
             titulky: plan
@@ -297,6 +304,8 @@ pub struct OsdS3 {
     useky: Vec<Usek>,
     kapitoly: Vec<KapitolaOsd>,
     dalsi: bool,
+    /// H478: tlačidlo Predchádzajúci diel
+    predosly: bool,
     /// **H215:** odpočet ďalšieho dielu – `None` = vypnutý (Seriály: Vypnuté alebo bez ďalšieho dielu)
     odpocet: Option<OdpocetOsd>,
     /// **H222:** na začiatku odpočtu otázka „Pozeráš ešte?“ namiesto neho ([`OsdS3::klaves_pouzivatela`] ju zruší)
@@ -465,6 +474,7 @@ impl OsdS3 {
                 k
             },
             dalsi: u.dalsi_diel,
+            predosly: u.predosly_diel,
             odpocet: (u.dalsi_diel && u.dalsi_automaticky).then_some(OdpocetOsd::Caka),
             otazka: u.pozeras_este,
             poloha_ms: u.poloha_ms,
@@ -899,7 +909,9 @@ impl OsdS3 {
         // H451: tlačidlo zvuku s jazykom a druhom stopy, len keď sa celý rad s textami zmestí
         let zvuk_s_popisom = vsetky.contains(&TlacidloOsd::Zvuk) && sirka_s(true, &|_| true) <= miesto;
         let sirka = |text: &dyn Fn(TlacidloOsd) -> bool| sirka_s(zvuk_s_popisom, text);
-        let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
+        let vlavo = |t: TlacidloOsd| {
+            matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::PredoslyDiel | TlacidloOsd::DalsiDiel)
+        };
         let (text_len_vlavo, dva_rady) = if sirka(&|_| true) <= miesto {
             (false, false)
         } else if sirka(&|t| vlavo(t)) <= miesto || !vsetky.iter().any(|&t| vlavo(t)) {
@@ -937,6 +949,9 @@ impl OsdS3 {
         {
             v.push(TlacidloOsd::Preskocit);
         }
+        if self.predosly {
+            v.push(TlacidloOsd::PredoslyDiel);
+        }
         if self.dalsi {
             v.push(TlacidloOsd::DalsiDiel);
         }
@@ -958,6 +973,7 @@ impl OsdS3 {
         match tl {
             TlacidloOsd::Preskocit => &["s3.osd.preskocit_uvod", "s3.osd.preskocit_zhrnutie"],
             TlacidloOsd::DalsiDiel => &["s3.osd.dalsi_diel"],
+            TlacidloOsd::PredoslyDiel => &["s3.osd.predosly_diel"],
             TlacidloOsd::Kapitoly => &["s3.osd.kapitoly"],
             TlacidloOsd::Zvuk => &["s3.osd.zvuk"],
             TlacidloOsd::Titulky => &["s3.osd.titulky"],
@@ -1000,7 +1016,10 @@ impl OsdS3 {
 
     /// Tlačidlá v dvoch radoch: Preskočiť a Ďalší diel sú v hornom (0), ostatné v dolnom (1).
     fn rad(&self, tl: TlacidloOsd) -> usize {
-        usize::from(!(self.roz.dva_rady && matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel)))
+        usize::from(
+            !(self.roz.dva_rady
+                && matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::PredoslyDiel | TlacidloOsd::DalsiDiel)),
+        )
     }
 
     /// Sú tlačidlá v dvoch radoch (veľké písmo)?
@@ -1021,6 +1040,9 @@ impl OsdS3 {
         let mut v = Vec::new();
         if self.usek_na_preskocenie().is_some() {
             v.push(TlacidloOsd::Preskocit);
+        }
+        if self.predosly {
+            v.push(TlacidloOsd::PredoslyDiel);
         }
         if self.dalsi {
             v.push(TlacidloOsd::DalsiDiel);
@@ -1414,6 +1436,7 @@ impl OsdS3 {
                                 }
                                 Some(PrikazOsd::DalsiDiel)
                             }
+                            TlacidloOsd::PredoslyDiel => Some(PrikazOsd::PredoslyDiel),
                             TlacidloOsd::Spat10 => Some(PrikazOsd::Posun(self.posun_o(false))),
                             TlacidloOsd::Dopredu10 => Some(PrikazOsd::Posun(self.posun_o(true))),
                             TlacidloOsd::PrehratPauza => Some(PrikazOsd::PauzaPrepni),
@@ -1877,7 +1900,9 @@ impl OsdS3 {
         let h = ro.tlacidla_h;
         let s_ikony = h * 0.45;
         let g = r(20.0);
-        let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
+        let vlavo = |t: TlacidloOsd| {
+            matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::PredoslyDiel | TlacidloOsd::DalsiDiel)
+        };
         let rozmery: Vec<(TlacidloOsd, f32, Option<String>)> = self
             .tlacidla()
             .into_iter()
@@ -1951,7 +1976,8 @@ impl OsdS3 {
         let vlavo = polohy
             .iter()
             .filter(|(tl, o, _)| {
-                matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel) && (o.y - prvy.y).abs() < 0.5
+                matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::PredoslyDiel | TlacidloOsd::DalsiDiel)
+                    && (o.y - prvy.y).abs() < 0.5
             })
             .map(|(_, o, _)| o.x + o.w)
             .fold(x0, f32::max);
@@ -1976,6 +2002,7 @@ impl OsdS3 {
             k.obdlznik(x, y, w, h, h / 2.0, fill);
             let ikona = match tl {
                 TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel => Ikona::Dalsia,
+                TlacidloOsd::PredoslyDiel => Ikona::Predosla,
                 TlacidloOsd::Spat10 => Ikona::Spat10,
                 TlacidloOsd::Dopredu10 => Ikona::Dopredu10,
                 TlacidloOsd::PrehratPauza if self.pauza => Ikona::Prehrat,
