@@ -349,7 +349,9 @@ mod skusky {
         );
         assert_eq!(z_textu_suboru("kategoria=zle\n").0, "ine");
         assert_eq!(meno_suboru("2026-12-27 10:11:12"), "P20261227101112");
-        let d = std::env::temp_dir().join(format!("klic-h477-{}", std::process::id()));
+        let d =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("klic-h477-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let a = uloz_do(&d, "obraz", "x", Some(b"jpg"), "2026-12-27 10:11:12").unwrap();
         let b = uloz_do(&d, "obraz", "y", None, "2026-12-27 10:11:12").unwrap();
@@ -363,7 +365,9 @@ mod skusky {
     /// **H482:** neodoslaných hlásení na kľúči najviac 20 – najstaršie (aj fotky) preč, iné súbory ostanú.
     #[test]
     fn h482_najviac_hlaseni_na_kluci() {
-        let koren = std::env::temp_dir().join(format!("h482-hlasenia-{}", std::process::id()));
+        let koren =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("h482-hlasenia-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&koren);
         for i in 0..23u32 {
             let cas = format!("2026-12-27 10:{:02}:{:02}", i / 60, i % 60);

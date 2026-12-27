@@ -221,7 +221,9 @@ mod skusky {
     use super::*;
 
     fn priecinok(meno: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("korene-h477-{meno}-{}", std::process::id()));
+        let d =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("korene-h477-{meno}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

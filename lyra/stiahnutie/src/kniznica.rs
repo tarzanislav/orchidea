@@ -636,8 +636,11 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI bez dočasného priečinka")]
     fn duplicita_a_presun() {
-        let d = std::env::temp_dir().join(format!("orchidea-h480-{}", std::process::id()));
+        let d =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("orchidea-h480-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let film = TitulKniznice {
@@ -664,6 +667,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI bez dočasného priečinka")]
     fn meno_zo_stop_hotoveho_mkv() {
         use crate::mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
         let mut v = PopisStopy::novy(DruhMkv::Video, "V_MPEGH/ISO/HEVC");
@@ -676,7 +680,9 @@ mod skusky {
             ZapisovacMkv::novy(std::io::Cursor::new(Vec::new()), VolbyMkv::default(), vec![v, a, t]).unwrap();
         z.zapis_blok(0, 0, Some(40), true, &[0u8; 8]).unwrap();
         let data = z.dokonci().unwrap().into_inner();
-        let d = std::env::temp_dir().join(format!("orchidea-h480-mkv-{}", std::process::id()));
+        let d =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("orchidea-h480-mkv-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let s = d.join("Lipka a Javor S01E02.mkv");

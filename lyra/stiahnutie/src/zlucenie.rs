@@ -504,8 +504,11 @@ mod skusky {
     use super::*;
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI bez dočasného priečinka")]
     fn ramce_a_mapa_vtt() {
-        let p = std::env::temp_dir().join(format!("orchidea-h479-vtt-{}", std::process::id()));
+        let p =
+            (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })
+                .join(format!("orchidea-h479-vtt-{}", std::process::id()));
         let t1 =
             "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:00:01.000 --> 00:00:02.000\nA\n";
         let t2 = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:00:01.000 --> 00:00:02.000\nA\n\n\
