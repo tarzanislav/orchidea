@@ -205,6 +205,7 @@ unsafe extern "system" {
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
+const WM_ACTIVATE: u32 = 0x0006;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -469,6 +470,17 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
                 po_zmene(s);
             });
             0
+        }
+        WM_ACTIVATE => {
+            // H476b: okno je aktívne – nové výbery z Večernice (bez časovača naprázdno)
+            if wp & 0xFFFF != 0 {
+                s_stavom(|s| {
+                    s.riadenie.aktivovane();
+                    po_zmene(s);
+                });
+            }
+            // SAFETY: rovnaké parametre ako od systému (predvolené spracovanie – zameranie klávesnice)
+            unsafe { DefWindowProcW(hwnd, m, wp, lp) }
         }
         WM_SIZE => {
             // SAFETY: platné okno

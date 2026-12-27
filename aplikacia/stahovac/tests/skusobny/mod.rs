@@ -167,6 +167,35 @@ fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, o: &Obs
     n.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// **H476:** zašifrované účty na sťahovanie v skúške – len v pamäti (DPAPI je len vo Windows), heslo nikdy
+/// v súbore.
+static UCTY: Mutex<Vec<(std::path::PathBuf, orchidea_stahovac::Ucet)>> = Mutex::new(Vec::new());
+
+fn uloz_ucet_s(c: &std::path::Path, u: &orchidea_stahovac::Ucet) -> std::io::Result<()> {
+    let mut v = UCTY.lock().unwrap();
+    v.retain(|x| x.0 != c);
+    v.push((c.to_path_buf(), u.clone()));
+    Ok(())
+}
+
+fn nacitaj_ucet_s(c: &std::path::Path) -> std::io::Result<Option<orchidea_stahovac::Ucet>> {
+    Ok(UCTY.lock().unwrap().iter().find(|x| x.0 == c).map(|x| x.1.clone()))
+}
+
+fn zmaz_ucet_s(c: &std::path::Path) -> std::io::Result<()> {
+    UCTY.lock().unwrap().retain(|x| x.0 != c);
+    Ok(())
+}
+
+/// Úložisko účtov na sťahovanie v pamäti skúšky.
+pub fn ulozisko_uctov() -> orchidea_stahovac::ucty_stahovania::UloziskoUctov {
+    orchidea_stahovac::ucty_stahovania::UloziskoUctov {
+        uloz: uloz_ucet_s,
+        nacitaj: nacitaj_ucet_s,
+        zmaz: zmaz_ucet_s,
+    }
+}
+
 /// Začiatok dňa (UTC) pre dátum.
 pub fn den(r: i64, m: u32, d: u32) -> i64 {
     orchidea_pomocky::datum::dni_z_datumu(r, m, d) * 86_400

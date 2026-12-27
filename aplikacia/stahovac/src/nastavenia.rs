@@ -3,7 +3,9 @@
 //! program EPG nie je presný), `jazyky=` (preferované jazyky zvuku, napr. `slk,ces,eng`) a pre pokročilých
 //! `posun_servera_min=` (ručný posun času servera, keď ho služba neuvádza). H469: `sluzba_sledovania=` (adresa služby
 //! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). H473: `kapitoly=` (1/0 –
-//! automatické kapitoly) a `kapitoly_min=` (kapitola každých N minút). Neznáme riadky sa ignorujú.
+//! automatické kapitoly) a `kapitoly_min=` (kapitola každých N minút). H476: `subezne_stahovania=` (strop súbežných
+//! sťahovaní pri viacerých účtoch na sťahovanie, 1 – 5, predvolene 2); H476b: `na_stiahnutie=` (priečinok výberov
+//! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
 use std::fs;
@@ -28,6 +30,10 @@ pub struct Nastavenia {
     pub kapitoly: bool,
     /// H473: kapitola každých N minút (1 – 240, predvolene 5)
     pub kapitoly_min: u32,
+    /// H476: najviac súbežných sťahovaní (každé iným účtom na sťahovanie)
+    pub subezne: u32,
+    /// H476b: priečinok výberov z Večernice
+    pub na_stiahnutie: PathBuf,
 }
 
 impl Default for Nastavenia {
@@ -41,6 +47,8 @@ impl Default for Nastavenia {
             sluzba_sledovania: None,
             kapitoly: true,
             kapitoly_min: 5,
+            subezne: 2,
+            na_stiahnutie: crate::na_stiahnutie::predvoleny_priecinok(),
         }
     }
 }
@@ -71,6 +79,11 @@ impl Nastavenia {
             t.push_str(&format!("sluzba_sledovania={a}\n"));
         }
         t.push_str(&format!("kapitoly={}\nkapitoly_min={}\n", u8::from(self.kapitoly), self.kapitoly_min));
+        t.push_str(&format!(
+            "subezne_stahovania={}\nna_stiahnutie={}\n",
+            self.subezne,
+            self.na_stiahnutie.display()
+        ));
         t
     }
 
@@ -88,6 +101,11 @@ impl Nastavenia {
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
+                "subezne_stahovania" => {
+                    n.subezne =
+                        v.parse().unwrap_or(n.subezne).clamp(1, crate::ucty_stahovania::NAJVIAC_SUBEZNE)
+                }
+                "na_stiahnutie" if !v.is_empty() => n.na_stiahnutie = PathBuf::from(v),
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -124,6 +142,8 @@ mod skusky {
             sluzba_sledovania: Some("https://sledovanie.example".into()),
             kapitoly: false,
             kapitoly_min: 12,
+            subezne: 3,
+            na_stiahnutie: PathBuf::from("D:\\Na stiahnutie"),
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);

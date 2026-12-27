@@ -71,6 +71,7 @@ fn prostredie(app: &Path, ucet: Option<Ucet>, stahovac: Stahovac) -> Prostredie 
         stahovac,
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: uloz_tajne, nacitaj: nacitaj_tajne, zmaz: zmaz_tajne },
+        ucty: skusobny::ulozisko_uctov(),
     }
 }
 
@@ -265,12 +266,10 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     let s = Server::spusti(sluzba);
     let (app, videa) = priecinky("archiv");
     // rozpracované z minula: film 501
-    let z = Rozpracovane {
-        zdroj: Zdroj::Film {
-            id: 501, meno: "Prvý film".into(), rok: Some(2001), pripona: Some("ts".into())
-        },
-        priecinok: videa.clone(),
-    };
+    let z = Rozpracovane::novy(
+        Zdroj::Film { id: 501, meno: "Prvý film".into(), rok: Some(2001), pripona: Some("ts".into()) },
+        videa.clone(),
+    );
     rozpracovane::pridaj(&app, &z).unwrap();
     let plany = Arc::new(Mutex::new(Vec::new()));
     let u = Ucet::novy(&s.adresa(), MENO, HESLO).unwrap();
@@ -314,7 +313,7 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     menu(&mut r, 9);
     assert_eq!(r.meno_obrazovky(), "stahovanie");
     assert_eq!(r.sekcia(), Sekcia::Nastavenia);
-    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 13);
+    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 15);
     for _ in 0..7 {
         r.kluc(Kluc::Dole);
     }

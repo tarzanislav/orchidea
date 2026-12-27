@@ -18,6 +18,7 @@
 
 mod akcie;
 mod tvprogram;
+mod ucty;
 pub mod udaje;
 
 use crate::katalog::StanicaKatalogu;
@@ -84,6 +85,8 @@ pub struct Prostredie {
     pub vyber_priecinka: bool,
     /// tajné údaje nastavení – tokeny (Windows: DPAPI, [`crate::tajne::DPAPI`])
     pub tajne: crate::tajne::UloziskoTajnych,
+    /// H476: účty na sťahovanie (Windows: DPAPI, [`crate::ucty_stahovania::DPAPI`])
+    pub ucty: crate::ucty_stahovania::UloziskoUctov,
 }
 
 impl std::fmt::Debug for Prostredie {
@@ -132,6 +135,11 @@ enum Obrazovka {
     TvProgram(Box<orchidea_tv::tvprogram::ObrazovkaTvProgramu>),
     Stopy(Box<orchidea_tv::tvprogram::ObrazovkaStop>, String),
     VolbyTv(Box<orchidea_tv::tvprogram::ObrazovkaVolieb>),
+    /// H476: účty na sťahovanie (`None` = zoznam, `Some(i)` = voľby účtu i), potvrdenie odstránenia, pridanie účtu
+    /// (`Some(i)` = zmena údajov účtu i)
+    Ucty(Box<orchidea_tv::tvprogram::ObrazovkaVolieb>, Option<usize>),
+    Odstranit(Box<orchidea_tv::otazka::Otazka>, usize),
+    PridanieStahovania(Box<PridanieZdroja>, Option<usize>),
 }
 
 /// Riadenie aplikácie.
@@ -179,6 +187,14 @@ pub struct Riadenie {
     token_sluzby: Option<String>,
     token_tmdb: Option<String>,
     sluzba_overena: Option<Result<(), String>>,
+    /// H476: účty na sťahovanie, ich úložisko, overovaný účet (kam uložiť) a účet, ktorému sa mení meno
+    ucty: crate::ucty_stahovania::UctyStahovania,
+    ulozisko_uctov: crate::ucty_stahovania::UloziskoUctov,
+    overovany_stahovania: Option<Option<usize>>,
+    ucet_v_uprave: Option<usize>,
+    /// H476b: spracované výbery z Večernice a odmietnuté súbory, ktoré už boli ohlásené
+    vecernica: crate::na_stiahnutie::Spracovane,
+    vecernica_hlasene: std::collections::HashSet<String>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
     /// hlásenie v paneli čísla Živej TV
@@ -232,6 +248,14 @@ fn pole_volby(v: Volba) -> Pole {
         Volba::TmdbToken => {
             ("stiahnutie.nastavenie.tmdb_token", "stiahnutie.nastavenie.token_navod", DruhKlavesnice::Text)
         }
+        Volba::MenoUctu => {
+            ("stiahnutie.nastavenie.meno_uctu", "stiahnutie.nastavenie.meno_uctu_navod", DruhKlavesnice::Text)
+        }
+        Volba::NaStiahnutie => (
+            "stiahnutie.nastavenie.na_stiahnutie",
+            "stiahnutie.nastavenie.priecinok_navod",
+            DruhKlavesnice::Text,
+        ),
         _ => ("stiahnutie.nastavenie.jazyky", "stiahnutie.nastavenie.jazyky_navod", DruhKlavesnice::Text),
     };
     let token = matches!(v, Volba::SluzbaToken | Volba::TmdbToken);
@@ -280,6 +304,9 @@ impl Riadenie {
             let _ = nastavenia.uloz(&p.priecinok);
         }
         let _ = std::fs::create_dir_all(&nastavenia.priecinok);
+        // H476b: priečinok výberov z Večernice (Videá\ORCHIDEA\Na stiahnutie) – ORCHIDEA z neho len číta
+        let _ = std::fs::create_dir_all(&nastavenia.na_stiahnutie);
+        let (ucty, chybnych_uctov) = crate::ucty_stahovania::UctyStahovania::nacitaj(&p.priecinok, &p.ucty);
         let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
             .into_iter()
@@ -330,6 +357,12 @@ impl Riadenie {
             token_sluzby,
             token_tmdb,
             sluzba_overena: None,
+            ucty,
+            ulozisko_uctov: p.ucty,
+            overovany_stahovania: None,
+            ucet_v_uprave: None,
+            vecernica: crate::na_stiahnutie::Spracovane::nacitaj(&pamat),
+            vecernica_hlasene: std::collections::HashSet::new(),
             priecinok: p.priecinok,
             nastavenia,
             hodiny: p.hodiny,
@@ -357,7 +390,13 @@ impl Riadenie {
             plocha_v_okne: (0.0, 0.0, 1.0),
             zmena: true,
         };
+        r.nastav_ucty_radu();
         r.nacitaj_rozpracovane();
+        if chybnych_uctov > 0 {
+            r.hlas(format!(
+                "{chybnych_uctov} účtov na sťahovanie sa nedalo načítať – zadaj ich znova v Nastaveniach."
+            ));
+        }
         r
     }
 
@@ -378,7 +417,7 @@ impl Riadenie {
     /// Píše sa text (Backspace maže, písmená idú do poľa)?
     pub fn pise(&self) -> bool {
         match &self.obrazovka {
-            Obrazovka::Pridanie(z, _) => z.zadanie().is_some(),
+            Obrazovka::Pridanie(z, _) | Obrazovka::PridanieStahovania(z, _) => z.zadanie().is_some(),
             Obrazovka::Ziva(z) => z.pise_text(),
             Obrazovka::Zadanie(..) => true,
             _ => false,
@@ -437,7 +476,11 @@ impl Riadenie {
                 ZalozkaStahovania::Stahovanie => Sekcia::Stahovanie,
                 ZalozkaStahovania::Nastavenia => Sekcia::Nastavenia,
             },
-            Obrazovka::Zadanie(..) | Obrazovka::VolbyTv(_) => Sekcia::Nastavenia,
+            Obrazovka::Zadanie(..)
+            | Obrazovka::VolbyTv(_)
+            | Obrazovka::Ucty(..)
+            | Obrazovka::Odstranit(..)
+            | Obrazovka::PridanieStahovania(..) => Sekcia::Nastavenia,
             Obrazovka::Stopy(..) => Sekcia::NavrhKStiahnutiu,
             Obrazovka::TvProgram(_) => Sekcia::TvProgram,
             _ => Sekcia::Iptv,
@@ -463,6 +506,10 @@ impl Riadenie {
             Obrazovka::TvProgram(_) => "tvprogram",
             Obrazovka::Stopy(..) => "stopy",
             Obrazovka::VolbyTv(_) => "volby_tv",
+            Obrazovka::Ucty(_, None) => "ucty",
+            Obrazovka::Ucty(_, Some(_)) => "ucet",
+            Obrazovka::Odstranit(..) => "odstranit",
+            Obrazovka::PridanieStahovania(..) => "pridanie_stahovania",
         }
     }
 
@@ -574,6 +621,11 @@ impl Riadenie {
         while let Ok(o) = self.pracovnik.odpovede.try_recv() {
             self.odpoved(o);
         }
+        // H476: sondy stôp účtami na sťahovanie (rad)
+        for (k, r) in self.rad.vezmi_sondy() {
+            self.zmena = true;
+            self.sonda_prisla(k, r);
+        }
         self.obnov_stahovanie();
         self.cas();
         self.zmena
@@ -602,6 +654,9 @@ impl Riadenie {
             Odpoved::Stanice(Ok((kat, stanice))) => {
                 let u = udaje::udaje_stanic(&self.menovka, &kat, &stanice, &self.oblubene);
                 self.stanice = stanice;
+                // H476: podklad na prevod rozpracovaných; H476b: výbery z Večernice (stanice sú známe)
+                self.dopln_podklady();
+                self.skontroluj_vecernicu();
                 match self.ziva_mut() {
                     Some(z) => z.vymen_udaje(u),
                     None => {
@@ -691,6 +746,7 @@ impl Riadenie {
             }
             Odpoved::KatalogStanic(k) => self.katalog_stanic_prisiel(k.map(|k| *k)),
             Odpoved::Sonda(k, r) => self.sonda_prisla(k, r),
+            Odpoved::OverenieStahovania(u, r) => self.overenie_stahovania(u, r),
             Odpoved::Obrazok(k, p) => match k {
                 KlucObrazka::Logo(i) => {
                     if let Some(z) = self.ziva_mut() {
@@ -748,6 +804,7 @@ impl Riadenie {
                 self.menovka = udaje::menovka(&u.server);
                 let prvy = self.ucet.is_none();
                 self.ucet = Some(u);
+                self.nastav_ucty_radu();
                 if prvy {
                     self.nacitaj_rozpracovane();
                 }
@@ -772,6 +829,7 @@ impl Riadenie {
                 // sieť nejde – zoznamy z minula (pamäť) sa dajú prezerať
                 self.menovka = udaje::menovka(&u.server);
                 self.ucet = Some(u);
+                self.nastav_ucty_radu();
                 self.hlas(crate::rozhranie::text_chyby(&e));
                 self.pracovnik.poziadaj(Poziadavka::Stanice);
             }
@@ -909,6 +967,9 @@ impl Riadenie {
                     | Obrazovka::TvProgram(_)
                     | Obrazovka::Stopy(..)
                     | Obrazovka::VolbyTv(_)
+                    | Obrazovka::Ucty(..)
+                    | Obrazovka::Odstranit(..)
+                    | Obrazovka::PridanieStahovania(..)
             ) {
                 while !matches!(self.obrazovka, Obrazovka::Ziva(_)) && !self.spat.is_empty() {
                     self.spat_obrazovka();
@@ -1017,6 +1078,9 @@ impl Riadenie {
                     self.prikaz_volieb_tv(p);
                 }
             }
+            Obrazovka::Ucty(..) | Obrazovka::Odstranit(..) | Obrazovka::PridanieStahovania(..) => {
+                self.kluc_uctov(k)
+            }
         }
         self.zmena
     }
@@ -1093,6 +1157,7 @@ impl Riadenie {
                 }
                 return self.zmena;
             }
+            Obrazovka::Ucty(..) => return self.mys_uctov(m_tv),
             _ => {}
         }
         if let MysOkna::Koliesko(n) = m {
@@ -1226,6 +1291,10 @@ impl Riadenie {
     }
 
     fn otvor_stahovanie(&mut self, z: ZalozkaStahovania) {
+        if z == ZalozkaStahovania::Navrh {
+            // H476b: nové výbery z Večernice
+            self.skontroluj_vecernicu();
+        }
         // už otvorená obrazovka Sťahovanie – len iná záložka (nie ďalšia do zásobníka)
         if matches!(self.obrazovka, Obrazovka::Stahovanie(_)) {
             self.spat_obrazovka();
@@ -1247,6 +1316,7 @@ impl Riadenie {
             token_sluzby: self.token_sluzby.is_some(),
             sluzba_overena: self.sluzba_overena.clone(),
             token_tmdb: self.token_tmdb.is_some(),
+            ucty: self.suhrn_uctov(),
         }
     }
 
@@ -1355,7 +1425,9 @@ impl Riadenie {
             Obrazovka::Zadanie(z, _) => z.kresli(&v, mierka),
             Obrazovka::TvProgram(t) => t.kresli(&v, mierka),
             Obrazovka::Stopy(s, _) => s.kresli(&v, mierka),
-            Obrazovka::VolbyTv(o) => o.kresli(&v, mierka),
+            Obrazovka::VolbyTv(o) | Obrazovka::Ucty(o, _) => o.kresli(&v, mierka),
+            Obrazovka::Odstranit(o, _) => o.kresli(&v, mierka),
+            Obrazovka::PridanieStahovania(z, _) => z.kresli(&v, mierka),
         };
         if let Some(t) = &self.hlasenie {
             kresli_hlasenie(&mut k, &v, &self.st, t);
