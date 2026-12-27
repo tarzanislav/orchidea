@@ -150,6 +150,27 @@ fn polozka(id: u32, druh: DruhPolozky, nazov: &str, pocet: Option<u32>) -> Poloz
     }
 }
 
+/// Identifikátor riadku voľby profilu hráča na konci koreňa záložky Hry (OK ho prepne – hostiteľ).
+pub const ID_PROFILU: u32 = 900;
+
+/// Riadok voľby profilu hráča (koreň záložky Hry): „Profil: Základ“, OK prepne na ďalší ([`dalsi_profil`]).
+pub fn polozka_profilu(profil: Profil, j: Jazyk) -> Polozka {
+    let mut p = polozka(
+        ID_PROFILU,
+        DruhPolozky::Nastavenie,
+        &texty::text(j, "hry.profil.riadok").replace("{profil}", texty::text(j, profil.kluc_textu())),
+        None,
+    );
+    p.popis = Some(texty::text(j, "hry.profil.popis").to_string());
+    p
+}
+
+/// Ďalší profil v poradí Pokojné tempo → Základ → Pokročilé → Expert → Pokojné tempo.
+pub fn dalsi_profil(p: Profil) -> Profil {
+    let i = Profil::VSETKY.iter().position(|&x| x == p).unwrap_or(0);
+    Profil::VSETKY[(i + 1) % Profil::VSETKY.len()]
+}
+
 /// Obsah záložky Hry pre cestu (prázdna = koreň s kategóriami, `[id kategórie]` = hry v nej).
 pub fn polozky(cesta: &[u32], j: Jazyk) -> Vec<Polozka> {
     match cesta {

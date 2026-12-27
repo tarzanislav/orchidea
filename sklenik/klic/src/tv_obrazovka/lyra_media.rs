@@ -570,7 +570,7 @@ impl Lyra {
     fn odpovedz(&mut self, z: Ziadost) {
         // H436: Hry nepotrebujú zariadenie – katalóg je v systéme
         if z.zalozka == Zalozka::Hry {
-            let polozky = hry::obsah(&z, self.radia.jazyk());
+            let polozky = hry::obsah(&z, self.radia.jazyk(), self.stav.profil_hier);
             let o =
                 self.s.udalost(Udalost::Obsah { ziadost: z, obsah: Obsah::Polozky(polozky), zamerat: None });
             self.zluc(o.prekresli);
@@ -1739,6 +1739,13 @@ impl Lyra {
         if ziadost.zalozka == Zalozka::Radia && id == radia::ID_LADENIE {
             let z = self.radia.prepni_ladenie();
             println!("TV {MENO}: LYRA_LADENIE 432={}", if z { "ano" } else { "nie" });
+            self.odpovedz(ziadost);
+            return Ok((o, None));
+        }
+        // H436: riadok profilu hráča – prepne na ďalší profil, obsah sa obnoví, nič nespúšťa
+        if ziadost.zalozka == Zalozka::Hry && id == orchidea_tv::hry::katalog::ID_PROFILU {
+            self.stav.profil_hier = orchidea_tv::hry::katalog::dalsi_profil(self.stav.profil_hier);
+            println!("TV {MENO}: HRY_PROFIL {}", self.stav.profil_hier.kod());
             self.odpovedz(ziadost);
             return Ok((o, None));
         }

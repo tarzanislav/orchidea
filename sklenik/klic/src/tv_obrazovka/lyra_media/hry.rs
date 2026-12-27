@@ -7,7 +7,8 @@
 //! - Domov ukončí LÝRU, odchod z hry (Späť na úvode, Ukončiť v pauze) vráti do zoznamu hier.
 //!
 //! **Zatiaľ bez zvuku hier** (tóny Klaviatúry, krátke zvuky kvízu): zvuk ide cez prehrávač, ktorý drží vlákno A –
-//! hra sa dá hrať aj potichu, zvuky pribudnú s ním. Profil hráča je zatiaľ Základ (voľba profilu – ďalší krok).
+//! hra sa dá hrať aj potichu, zvuky pribudnú s ním. Profil hráča (Pokojné tempo · Základ · Pokročilé · Expert)
+//! sa volí riadkom na konci koreňa záložky Hry a pamätá sa v stave LÝRY (predvolene Základ).
 //! Nič sa neukladá a nič neodchádza von (rebríček je len v pamäti počas hry).
 
 use std::sync::mpsc;
@@ -26,10 +27,15 @@ use super::{
 /// Perióda tiku, keď ho hra chce (časovač kola, rytmus Klaviatúry, krok robota) – 20 snímok za sekundu stačí.
 pub(super) const PERIODA_TIKU: Duration = Duration::from_millis(50);
 
-/// Obsah záložky Hry pre žiadosť obrazovky (koreň = kategórie, priečinok = hry kategórie).
-pub(super) fn obsah(z: &Ziadost, j: orchidea_tv::texty::Jazyk) -> Vec<Polozka> {
+/// Obsah záložky Hry pre žiadosť obrazovky (koreň = kategórie a na konci riadok profilu hráča, priečinok = hry
+/// kategórie).
+pub(super) fn obsah(z: &Ziadost, j: orchidea_tv::texty::Jazyk, profil: Profil) -> Vec<Polozka> {
     let cesta: Vec<u32> = z.priecinok.into_iter().collect();
-    katalog::polozky(&cesta, j)
+    let mut v = katalog::polozky(&cesta, j);
+    if cesta.is_empty() {
+        v.push(katalog::polozka_profilu(profil, j));
+    }
+    v
 }
 
 /// Semienko pre poradie otázok (pri každom spustení iné, nie je to tajomstvo).
@@ -69,9 +75,9 @@ impl Lyra {
         id: u32,
     ) -> Option<KoniecRelacie> {
         let udaje = UdajeHier { obce: crate::tv_obrazovka::OBCE };
-        let mut h =
-            katalog::spusti(id, self.st, Profil::Zaklad, semienko(), VolbaCasu::Normalny, v.jazyk, &udaje)?;
-        println!("TV {MENO}: HRA_START id={id}");
+        let profil = self.stav.profil_hier;
+        let mut h = katalog::spusti(id, self.st, profil, semienko(), VolbaCasu::Normalny, v.jazyk, &udaje)?;
+        println!("TV {MENO}: HRA_START id={id} profil={}", profil.kod());
         kresli(o, &h, v);
         let mut tik_od = Instant::now();
         let koniec = loop {
@@ -154,12 +160,25 @@ mod skusky {
 
     #[test]
     fn h436_obsah_zalozky_hry_z_katalogu() {
-        let koren = obsah(&ziadost(None), Jazyk::Sk);
+        let mut koren = obsah(&ziadost(None), Jazyk::Sk, Profil::Zaklad);
+        // na konci koreňa riadok profilu hráča
+        let p = koren.pop().expect("riadok profilu");
+        assert_eq!(
+            (p.id, p.druh, p.nazov.as_str()),
+            (katalog::ID_PROFILU, DruhPolozky::Nastavenie, "Profil: Základ")
+        );
+        assert_eq!(p.popis.as_deref(), Some("OK – zmeniť · platí pre všetky hry"));
+        assert_eq!(
+            obsah(&ziadost(None), Jazyk::Sk, Profil::PokojneTempo).pop().unwrap().nazov,
+            "Profil: Pokojné tempo"
+        );
         assert!(!koren.is_empty());
         assert!(koren.iter().all(|p| p.druh == DruhPolozky::Priecinok));
+        assert!(koren.iter().all(|p| p.id != katalog::ID_PROFILU), "id profilu sa nebije s kategóriami");
+        assert!(katalog::HraId::VSETKY.iter().all(|h| h.id() != katalog::ID_PROFILU), "ani s hrami");
         let mut hier = 0;
         for k in &koren {
-            let hry = obsah(&ziadost(Some(k.id)), Jazyk::Sk);
+            let hry = obsah(&ziadost(Some(k.id)), Jazyk::Sk, Profil::Zaklad);
             assert_eq!(hry.len() as u32, k.pocet.unwrap_or(0), "{}", k.nazov);
             assert!(hry.iter().all(|p| p.druh == DruhPolozky::Hra));
             hier += hry.len();
@@ -172,6 +191,18 @@ mod skusky {
             orchidea_vzhlad::miery::VelkostPisma::Bezne,
         ));
         let udaje = UdajeHier { obce: crate::tv_obrazovka::OBCE };
+        // profil dookola a uložený v stave LÝRY
+        let mut pr = Profil::Zaklad;
+        for _ in 0..4 {
+            pr = katalog::dalsi_profil(pr);
+        }
+        assert_eq!(pr, Profil::Zaklad);
+        let stav = super::super::stav::StavLyry { profil_hier: Profil::Expert, ..Default::default() };
+        assert_eq!(super::super::stav::StavLyry::z_textu(&stav.text()).unwrap().profil_hier, Profil::Expert);
+        assert!(
+            !super::super::stav::StavLyry::default().text().contains("profil_hier"),
+            "predvolený sa nezapisuje"
+        );
         for hra in katalog::HraId::VSETKY {
             assert!(
                 katalog::spusti(hra.id(), st, Profil::Zaklad, 1, VolbaCasu::Normalny, Jazyk::Sk, &udaje)

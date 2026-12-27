@@ -17,6 +17,14 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("hry.profil.zaklad", "Základ", "Základ", "Basic"),
     ("hry.profil.pokrocile", "Pokročilé", "Pokročilé", "Advanced"),
     ("hry.profil.expert", "Expert", "Expert", "Expert"),
+    // riadok voľby profilu v koreni záložky Hry (LÝRA)
+    ("hry.profil.riadok", "Profil: {profil}", "Profil: {profil}", "Profile: {profil}"),
+    (
+        "hry.profil.popis",
+        "OK – změnit · platí pro všechny hry",
+        "OK – zmeniť · platí pre všetky hry",
+        "OK – change · applies to all games",
+    ),
     // čas kola
     ("hry.cas.vypnuty", "Bez času", "Bez času", "No time limit"),
     ("hry.cas.normalny", "Běžný čas", "Bežný čas", "Normal time"),
