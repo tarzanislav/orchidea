@@ -205,6 +205,10 @@ pub enum Akcia {
     TvStanica(usize),
     TvDen(i64),
     TvRelacia(usize),
+    /// mriežka TV programu: relácia (index stanice, začiatok) – začiarknutie na stiahnutie
+    TvBunka(usize, i64),
+    /// TV program: mriežka (stanice × čas) alebo zoznam jednej stanice
+    TvRezim(bool),
 }
 
 impl Akcia {
@@ -219,6 +223,7 @@ impl Akcia {
                 | Akcia::Den(_)
                 | Akcia::TvStanica(_)
                 | Akcia::TvDen(_)
+                | Akcia::TvRezim(_)
                 | Akcia::Riadok(_)
                 | Akcia::Relacia(_)
                 | Akcia::Clona
@@ -283,6 +288,8 @@ pub struct Snimka {
     pub plagaty: Vec<ZiadostObrazka>,
     pub program: Vec<(usize, u64)>,
     pub rozmiestnenie: Option<Rozmiestnenie>,
+    /// stanice v mriežke TV programu (kľúč, stream_id) – program sa vyžiada po kreslení
+    pub tv_program: Vec<(String, u64)>,
     pub w: f32,
     pub h: f32,
 }
@@ -428,6 +435,7 @@ pub struct Pc {
     poslane_obrazky: Vec<ZiadostObrazka>,
     tv_stanica: usize,
     tv_den: i64,
+    tv_mriezka: bool,
     tv_vyziadane: HashSet<String>,
     volne_miesto: Option<fn(&Path) -> Option<u64>>,
     volne: Option<(i64, Option<u64>)>,
@@ -478,6 +486,7 @@ impl Pc {
             poslane_obrazky: Vec::new(),
             tv_stanica: 0,
             tv_den: 0,
+            tv_mriezka: true,
             tv_vyziadane: HashSet::new(),
             volne_miesto,
             volne: None,
@@ -839,8 +848,19 @@ impl Riadenie {
         if let Some(o) = nove_obrazky {
             self.pracovnik.nastav_obrazky(o);
         }
-        // TV program: program vybranej stanice
-        if sekcia == SekciaPc::TvProgram {
+        // TV program: mriežka – viditeľné stanice bez programu (po dávkach), zoznam – vybraná stanica
+        if sekcia == SekciaPc::TvProgram && self.pr().tv_mriezka {
+            let v: Vec<(String, u64)> = self.pr().snimka.tv_program.clone();
+            let mut chybaju: Vec<(String, u64)> = Vec::new();
+            for (k, id) in v {
+                if !self.program_tv.contains_key(&k) && self.p().tv_vyziadane.insert(k.clone()) {
+                    chybaju.push((k, id));
+                }
+            }
+            for d in chybaju.chunks(8) {
+                self.pracovnik.poziadaj(Poziadavka::ProgramTv(d.to_vec()));
+            }
+        } else if sekcia == SekciaPc::TvProgram {
             let i = self.pr().tv_stanica;
             if let Some(s) = self.stanice.get(i) {
                 let kluc = format!("x{}", s.id);

@@ -540,19 +540,54 @@ impl Riadenie {
                 p.rol.insert(Rol::TvProgram, 0.0);
             }
             Akcia::TvDen(d) => {
-                let p = self.p();
-                p.tv_den = d;
-                p.rol.insert(Rol::TvProgram, 0.0);
+                self.p().tv_den = d;
+                self.pc_tv_cas_na_zaciatok();
             }
             Akcia::TvRelacia(j) => {
                 let Some(r) = self.pc_relacie_tv().into_iter().nth(j) else { return };
-                let meno = self.stanice.get(self.pr().tv_stanica).map(|s| s.meno.clone());
-                let pred = self.oznacene.clone();
-                self.oznacene.prepni(&r, meno.as_deref());
-                self.po_zmene_oznacenych(&pred);
+                let st = self.pr().tv_stanica;
+                self.pc_prepni_relaciu(st, &r);
+            }
+            Akcia::TvBunka(st, od) => {
+                let Some(s) = self.stanice.get(st) else { return };
+                let r = self
+                    .program_tv
+                    .get(&format!("x{}", s.id))
+                    .and_then(|v| v.iter().find(|r| r.od == od))
+                    .cloned();
+                if let Some(r) = r {
+                    self.pc_prepni_relaciu(st, &r);
+                }
+            }
+            Akcia::TvRezim(m) => {
+                self.p().tv_mriezka = m;
+                self.pc_tv_cas_na_zaciatok();
             }
             Akcia::Posuvnik(_) | Akcia::StopaPosuvnika(_) => {}
         }
+    }
+
+    /// Relácia TV programu: začiarknuť / odčiarknuť na stiahnutie po odvysielaní (stanica s archívom).
+    fn pc_prepni_relaciu(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+        let Some(s) = self.stanice.get(st) else { return };
+        if s.archiv_dni == 0 {
+            return self.hlas(format!("{} nemá archív – reláciu sa nedá stiahnuť.", s.meno));
+        }
+        let meno = s.meno.clone();
+        let pred = self.oznacene.clone();
+        self.oznacene.prepni(r, Some(&meno));
+        self.po_zmene_oznacenych(&pred);
+    }
+
+    /// TV program: zoznam na začiatok, mriežka na teraz − 1 h (dnes) alebo na 17:00 (iný deň).
+    pub(super) fn pc_tv_cas_na_zaciatok(&mut self) {
+        let minuta = (self.teraz() + i64::from(self.pasmo_min) * 60).rem_euclid(86_400) / 60;
+        let p = self.p();
+        let od = if p.tv_den == 0 { (minuta - 60).max(0) } else { 17 * 60 };
+        p.rol.insert(
+            Rol::TvProgram,
+            if p.tv_mriezka { od as f32 * super::kreslenie::BODY_NA_MINUTU } else { 0.0 },
+        );
     }
 
     fn pc_sekcia(&mut self, s: SekciaPc) {
@@ -573,6 +608,9 @@ impl Riadenie {
         if s == SekciaPc::Navrh {
             // H476b: nové výbery z Večernice
             self.skontroluj_vecernicu();
+        }
+        if s == SekciaPc::TvProgram && !ista {
+            self.pc_tv_cas_na_zaciatok();
         }
     }
 

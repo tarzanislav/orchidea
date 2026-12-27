@@ -580,8 +580,54 @@ fn nastavenia_formularom_a_tv_program() {
     assert_eq!(o.r.meno_obrazovky(), "ucty");
     o.klaves(vk::ESC, false, false);
     assert_eq!(o.r.meno_obrazovky(), "uvod");
-    // TV program: stanica s archívom, relácie dňa so začiarknutím
+    // TV program – mriežka (stanice × čas): Shift+koliesko vodorovne, klik na reláciu = začiarknuť
     o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
+    let bunka = |o: &Okno| {
+        o.pc()
+            .snimka()
+            .ciele
+            .iter()
+            .find(|c| matches!(c.akcia, Akcia::TvBunka(0, _)))
+            .map(|c| c.akcia.clone())
+    };
+    let od = Instant::now();
+    while bunka(&o).is_none() {
+        assert!(od.elapsed() < Duration::from_secs(20), "mriežka TV programu");
+        o.r.spracuj();
+        for d in [0, -1] {
+            o.klik(&Akcia::TvDen(d));
+            // Shift+koliesko: na začiatok dňa, potom na 9:00 (relácia je o 10:00)
+            let ob = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::TvProgram).unwrap();
+            let (x, y) = ((ob.obd.x + 50.0) * o.m, (ob.obd.y + 20.0) * o.m);
+            for _ in 0..60 {
+                o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -1.0, vodorovne: true });
+            }
+            o.kresli();
+            assert_eq!(o.pc().posun(Rol::TvProgram), 0.0, "Shift+koliesko nezájde pred začiatok dňa");
+            o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 15.0, vodorovne: true });
+            o.kresli();
+            if bunka(&o).is_some() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ob = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::TvProgram).unwrap();
+    assert!(ob.vodorovne && ob.obsah > ob.obd.w);
+    let (x, y) = ((ob.obd.x + 50.0) * o.m, (ob.obd.y + 20.0) * o.m);
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 2.0, vodorovne: true });
+    o.kresli();
+    assert!(o.pc().posun(Rol::TvProgram) > 0.0);
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -2.0, vodorovne: true });
+    o.kresli();
+    let b = bunka(&o).unwrap();
+    o.klik(&b);
+    assert_eq!(o.r.oznacene().relacie().len(), 1);
+    o.snimka("13-tv-mriezka");
+    o.klik(&b);
+    assert!(o.r.oznacene().relacie().is_empty());
+    // jedna stanica: zoznam relácií dňa so začiarknutím
+    o.klik(&Akcia::TvRezim(false));
     assert!(o.ma(&Akcia::TvStanica(1)));
     let od = Instant::now();
     let mut den = None;
@@ -597,7 +643,6 @@ fn nastavenia_formularom_a_tv_program() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    o.snimka("13-tv-program");
     o.klik(&Akcia::TvRelacia(0));
     assert_eq!(o.r.oznacene().relacie().len(), 1, "deň {den:?}");
     o.snimka("14-tv-program-oznacene");
