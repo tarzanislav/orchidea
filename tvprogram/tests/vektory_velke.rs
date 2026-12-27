@@ -3,10 +3,8 @@
 //! požiadaviek (filter → sito), témy, produkcia, večer, 255 skladieb staníc pre večer a jedálniček. Výsledky sú
 //! zapísané ako počet, prvé poradové čísla a odtlačok FNV-1a.
 //!
-//! **Súbory nie sú v repozitári ORCHIDEA:** vymyslené stanice v nich majú mená zhodné so skutočnými stanicami
-//! a tie do repozitára nepatria (pravidlo ORCHIDEA). Skúška ich číta z priečinka v premennej `VECERNICA_VEKTORY`
-//! (napr. klon Večernice `03-data/vektory`); bez nej sa preskočí.
-#![cfg(not(target_family = "wasm"))]
+//! H473: vzory verzie 2 (pracovná verzia podkladov z 27. 12. 2026) majú len vymyslené mená staníc – súbory sú
+//! v `tests/vektory/` a do skúšky idú cez `include_str!` (predtým ich skúška čítala z premennej prostredia).
 
 mod spolocne;
 
@@ -26,13 +24,15 @@ struct Velky {
 }
 
 fn subor(meno: &str) -> Option<String> {
-    let d = std::env::var_os("VECERNICA_VEKTORY")?;
-    std::fs::read_to_string(std::path::Path::new(&d).join(meno)).ok()
+    match meno {
+        "velky-program.json" => Some(include_str!("vektory/velky-program.json").to_string()),
+        "velky-vysledky.json" => Some(include_str!("vektory/velky-vysledky.json").to_string()),
+        _ => None,
+    }
 }
 
 fn velky() -> Option<Velky> {
     let (Some(program), Some(vysledky)) = (subor("velky-program.json"), subor("velky-vysledky.json")) else {
-        eprintln!("veľké vzory Večernice: VECERNICA_VEKTORY nie je nastavená – preskočené");
         return None;
     };
     let j = rozober(&program);

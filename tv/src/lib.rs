@@ -45,6 +45,8 @@ pub mod skladanie;
 pub mod stav_krabicky;
 pub mod stlpec_kategorii;
 pub mod texty;
+/// H473: TV program podľa Večernice (obrazovky, výber stôp návrhu, nastavenia).
+pub mod tvprogram;
 pub mod udalosti;
 /// H174: vianočné obdobie a pozdravy (od H201 súčasť vzhľadu podľa obdobia).
 pub mod vianoce;

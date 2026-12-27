@@ -120,6 +120,12 @@ pub enum Poziadavka {
         adresa: String,
         token: String,
     },
+    /// **H473:** program staníc pre TV program (kľúč stanice, stream_id) – po staniciach, s pamäťou 12 h
+    ProgramTv(Vec<(String, u64)>),
+    /// **H473:** katalóg trvalých označení staníc (pamäť 7 dní, inak verejná adresa)
+    KatalogStanic,
+    /// **H473:** sonda stôp položky návrhu (kľúč položky, plán) – krátka požiadavka na začiatok súboru
+    Sonda(String, Box<lyra_stiahnutie::PlanStiahnutia>),
 }
 
 /// Odpoveď pracovníka.
@@ -141,6 +147,12 @@ pub enum Odpoved {
     Obrazok(KlucObrazka, Plagat),
     /// výsledok overenia služby sledovania (`Err` = text bez adresy a tokenu)
     Sluzba(Result<(), String>),
+    /// H473: program stanice pre TV program (kľúč stanice)
+    ProgramTv(String, Vec<Relacia>),
+    /// H473: katalóg staníc (`None` = nie je ani v pamäti, ani zo siete)
+    KatalogStanic(Option<Box<orchidea_tvprogram::KatalogStanic>>),
+    /// H473: výsledok sondy stôp (kľúč položky; chyba bez adresy)
+    Sonda(String, Result<lyra_stiahnutie::SondaStop, String>),
 }
 
 #[derive(Default)]
@@ -199,6 +211,8 @@ struct Stav {
     serialy: HashMap<u64, Serial>,
     /// krátky program v RAM: stream_id → (kedy, relácie)
     program: HashMap<u64, (i64, Vec<Relacia>)>,
+    /// H473: sieť pre sondu stôp a verejný katalóg staníc (mimo účtu)
+    siet: Option<crate::siet::SietOrchidea>,
 }
 
 impl Stav {
@@ -301,6 +315,26 @@ impl Stav {
             Poziadavka::OverSluzbu { adresa, token } => {
                 vec![Odpoved::Sluzba(over_sluzbu(&adresa, &token, teraz))]
             }
+            Poziadavka::ProgramTv(stanice) => {
+                let mut v = Vec::new();
+                for (kluc, id) in stanice {
+                    let Some(k) = self.katalog.as_mut() else { break };
+                    // pamäť na disku 12 h (Katalog::program); jedna stanica bez programu nezastaví ostatné
+                    v.push(Odpoved::ProgramTv(kluc, k.program(id).unwrap_or_default()));
+                }
+                v
+            }
+            Poziadavka::KatalogStanic => {
+                let siet = self.siet.get_or_insert_with(crate::siet::SietOrchidea::nova);
+                let k = crate::katalog_stanic::nacitaj_katalog(&self.pamat, teraz, &mut |a| {
+                    crate::katalog_stanic::stiahni_verejne(siet, a)
+                });
+                vec![Odpoved::KatalogStanic(k.map(Box::new))]
+            }
+            Poziadavka::Sonda(kluc, plan) => {
+                let siet = self.siet.get_or_insert_with(crate::siet::SietOrchidea::nova);
+                vec![Odpoved::Sonda(kluc, crate::sonda::sonda_planu(siet, &plan))]
+            }
             Poziadavka::ObnovVsetko => {
                 if let Some(k) = self.katalog.as_mut() {
                     k.obnov_vsetko();
@@ -381,6 +415,7 @@ impl Pracovnik {
             filmy: HashMap::new(),
             serialy: HashMap::new(),
             program: HashMap::new(),
+            siet: None,
         };
         let f = fronta.clone();
         let vlakno = std::thread::Builder::new()

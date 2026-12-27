@@ -329,11 +329,14 @@ pub enum Volba {
     Predstih,
     Presah,
     Jazyky,
+    /// H473: automatické kapitoly zapnuté / vypnuté (OK prepne) a každých N minút
+    Kapitoly,
+    KapitolyMin,
     Obnovit,
 }
 
 /// Poradie volieb.
-pub const VOLBY: [Volba; 11] = [
+pub const VOLBY: [Volba; 13] = [
     Volba::Priecinok,
     Volba::Ucet,
     Volba::InePrihlasenie,
@@ -344,6 +347,8 @@ pub const VOLBY: [Volba; 11] = [
     Volba::Predstih,
     Volba::Presah,
     Volba::Jazyky,
+    Volba::Kapitoly,
+    Volba::KapitolyMin,
     Volba::Obnovit,
 ];
 
@@ -382,10 +387,15 @@ pub fn riadky_nastaveni(n: &Nastavenia, s: &StavNastaveni) -> Vec<VolbaNastaveni
                 v("Služba sledovania – osobný token", t)
             }
             Volba::TmdbToken => v("Token TMDB", token(s.token_tmdb)),
-            Volba::TvProgram => v("TV program", "nastavenia pribudnú s TV programom".into()),
+            Volba::TvProgram => v("TV program", "zobrazenie, režim, farby, plagáty, … (OK – zmeniť)".into()),
             Volba::Predstih => v("Archív – začať skôr o", format!("{} min", n.predstih_min)),
             Volba::Presah => v("Archív – nahrávať dlhšie o", format!("{} min", n.presah_min)),
-            Volba::Jazyky => v("Preferované jazyky zvuku", n.jazyky.join(", ")),
+            Volba::Jazyky => v("Sťahovanie – preferované jazyky dabingu", n.jazyky.join(", ")),
+            Volba::Kapitoly => v(
+                "Sťahovanie – automatické kapitoly",
+                if n.kapitoly { "zapnuté (diely seriálov bez kapitol)" } else { "vypnuté" }.into(),
+            ),
+            Volba::KapitolyMin => v("Sťahovanie – kapitola každých", format!("{} min", n.kapitoly_min)),
             Volba::Obnovit => v("Obnoviť zoznamy zo servera", "stanice, filmy, seriály, program".into()),
         })
         .collect()
@@ -401,17 +411,38 @@ pub struct PolozkaNavrhu {
     pub stopy: Option<Vec<VyberStopy>>,
 }
 
-/// Stopa vo výbere (zvuk, titulky) – miesto pre výber stôp z H471.
+/// Stopa vo výbere (H473: zo sondy stôp – `id` je kľúč výberu `VyberStop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VyberStopy {
+    pub id: u64,
     pub popis: String,
     pub jazyk: Option<String>,
     pub oznacena: bool,
 }
 
-/// Riadky záložky Na stiahnutie: prvý Stiahnuť všetko, potom položky.
-pub fn riadky_navrhu(navrh: &[PolozkaNavrhu]) -> Vec<PolozkaStahovania> {
-    if navrh.is_empty() {
+impl PolozkaNavrhu {
+    /// Výber stôp pre prebalenie: odznačené stopy sa vynechajú (stopa, ktorá v sonde nebola, sa zapíše).
+    pub fn vyber(&self) -> lyra_stiahnutie::VyberStop {
+        match &self.stopy {
+            Some(v) if v.iter().any(|s| !s.oznacena) => {
+                lyra_stiahnutie::VyberStop::Okrem(v.iter().filter(|s| !s.oznacena).map(|s| s.id).collect())
+            }
+            _ => lyra_stiahnutie::VyberStop::Vsetky,
+        }
+    }
+}
+
+/// **H473:** označená relácia z TV programu, ktorá sa ešte nedá stiahnuť (beží alebo ešte nebola) – v návrhu
+/// riadok s akciou Odobrať; po odvysielaní ju riadenie samo presunie medzi položky návrhu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CakajucaRelacia {
+    pub nazov: String,
+    pub kedy: String,
+}
+
+/// Riadky záložky Na stiahnutie: prvý Stiahnuť všetko, potom položky a čakajúce relácie z TV programu.
+pub fn riadky_navrhu(navrh: &[PolozkaNavrhu], cakajuce: &[CakajucaRelacia]) -> Vec<PolozkaStahovania> {
+    if navrh.is_empty() && cakajuce.is_empty() {
         return Vec::new();
     }
     let mut v = vec![PolozkaStahovania {
@@ -429,9 +460,18 @@ pub fn riadky_navrhu(navrh: &[PolozkaNavrhu]) -> Vec<PolozkaStahovania> {
         v.push(PolozkaStahovania {
             nazov: p.nazov.clone(),
             stav: StavStahovania::Navrh,
-            riadok: format!("{stopy} · do {}", p.zaznam.priecinok.display()),
+            riadok: format!("{stopy} · do {} · OK – stopy a titulky", p.zaznam.priecinok.display()),
             podiel: None,
-            akcie: vec![AkciaStahovania::Stiahnut, AkciaStahovania::Odobrat],
+            akcie: vec![AkciaStahovania::Stopy, AkciaStahovania::Stiahnut, AkciaStahovania::Odobrat],
+        });
+    }
+    for c in cakajuce {
+        v.push(PolozkaStahovania {
+            nazov: c.nazov.clone(),
+            stav: StavStahovania::Navrh,
+            riadok: format!("označené v TV programe · {} · stiahne sa po odvysielaní", c.kedy),
+            podiel: None,
+            akcie: vec![AkciaStahovania::Odobrat],
         });
     }
     v
@@ -440,12 +480,13 @@ pub fn riadky_navrhu(navrh: &[PolozkaNavrhu]) -> Vec<PolozkaStahovania> {
 /// Údaje obrazovky Sťahovanie: návrh, rad a nastavenia.
 pub fn udaje_stahovania(
     navrh: &[PolozkaNavrhu],
+    cakajuce: &[CakajucaRelacia],
     ulohy: &[Uloha],
     n: &Nastavenia,
     s: &StavNastaveni,
 ) -> UdajeStahovania {
     UdajeStahovania {
-        navrh: riadky_navrhu(navrh),
+        navrh: riadky_navrhu(navrh, cakajuce),
         polozky: ulohy.iter().map(polozka_stahovania).collect(),
         nastavenia: riadky_nastaveni(n, s),
     }

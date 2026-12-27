@@ -135,6 +135,8 @@ pub enum PrikazStanic {
     Navrh,
     Stahovanie,
     Nastavenia,
+    /// **H473:** Živá TV – ľavé menu: TV program (len [`super::ZivaTv::so_stahovanim`])
+    TvProgram,
     /// Živá TV – prepínač ľavého menu: `true` = ikony s názvami; hostiteľ voľbu uloží
     MenuRozbalene(bool),
     Zavriet,

@@ -52,6 +52,7 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("stiahnutie.stav.hotove", "Hotovo", "Hotovo", "Done"),
     ("stiahnutie.stav.chyba", "Chyba", "Chyba", "Error"),
     ("stiahnutie.akcia.stiahnut", "Stáhnout teď", "Stiahnuť teraz", "Download now"),
+    ("stiahnutie.akcia.stopy", "Stopy a titulky", "Stopy a titulky", "Tracks and subtitles"),
     ("stiahnutie.akcia.stiahnut_vsetko", "Stáhnout vše", "Stiahnuť všetko", "Download all"),
     ("stiahnutie.akcia.pozastavit", "Pozastavit", "Pozastaviť", "Pause"),
     ("stiahnutie.akcia.pokracovat", "Pokračovat", "Pokračovať", "Resume"),
@@ -102,6 +103,25 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Language codes separated by commas, e.g. slk,ces,eng",
     ),
     ("stiahnutie.nastavenie.ulozit", "Uložit", "Uložiť", "Save"),
+    // H473: kapitoly v stiahnutom súbore
+    (
+        "stiahnutie.nastavenie.kapitoly",
+        "Kapitola každých (min)",
+        "Kapitola každých (min)",
+        "Chapter every (min)",
+    ),
+    (
+        "stiahnutie.nastavenie.kapitoly_navod",
+        "Počet minut 1–240 (výchozí 5); díly seriálů jsou bez automatických kapitol.",
+        "Počet minút 1–240 (predvolene 5); diely seriálov sú bez automatických kapitol.",
+        "Minutes 1–240 (default 5); series episodes get no automatic chapters.",
+    ),
+    (
+        "stiahnutie.nastavenie.chyba_kapitol",
+        "Zadejte číslo 1–240.",
+        "Zadaj číslo 1–240.",
+        "Enter a number 1–240.",
+    ),
     (
         "stiahnutie.nastavenie.sluzba_adresa",
         "Služba sledování – adresa",
@@ -186,6 +206,8 @@ pub enum StavStahovania {
 pub enum AkciaStahovania {
     /// návrh: stiahnuť túto položku
     Stiahnut,
+    /// **H473:** návrh: výber stôp a titulkov (OK na položke ho otvorí hneď)
+    Stopy,
     /// návrh: stiahnuť všetky (riadok Stiahnuť všetko – OK ho vykoná hneď)
     StiahnutVsetko,
     Pozastavit,
@@ -199,6 +221,7 @@ impl AkciaStahovania {
     fn kluc(self) -> &'static str {
         match self {
             AkciaStahovania::Stiahnut => "stiahnutie.akcia.stiahnut",
+            AkciaStahovania::Stopy => "stiahnutie.akcia.stopy",
             AkciaStahovania::StiahnutVsetko => "stiahnutie.akcia.stiahnut_vsetko",
             AkciaStahovania::Pozastavit => "stiahnutie.akcia.pozastavit",
             AkciaStahovania::Pokracovat => "stiahnutie.akcia.pokracovat",
@@ -304,7 +327,10 @@ fn index(z: ZalozkaStahovania) -> usize {
 
 /// Akcia, ktorú OK na riadku vykoná hneď (bez okna).
 fn priama(a: Option<&AkciaStahovania>) -> bool {
-    matches!(a, Some(AkciaStahovania::OtvoritPriecinok | AkciaStahovania::StiahnutVsetko))
+    matches!(
+        a,
+        Some(AkciaStahovania::OtvoritPriecinok | AkciaStahovania::StiahnutVsetko | AkciaStahovania::Stopy)
+    )
 }
 
 impl ObrazovkaStahovania {

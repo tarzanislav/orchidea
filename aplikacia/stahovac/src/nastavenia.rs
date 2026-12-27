@@ -2,7 +2,8 @@
 //! `priecinok=` (kam sa sťahuje), `predstih_min=`, `presah_min=` (archív: o koľko skôr začať a dlhšie nahrávať –
 //! program EPG nie je presný), `jazyky=` (preferované jazyky zvuku, napr. `slk,ces,eng`) a pre pokročilých
 //! `posun_servera_min=` (ručný posun času servera, keď ho služba neuvádza). H469: `sluzba_sledovania=` (adresa služby
-//! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). Neznáme riadky sa ignorujú.
+//! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). H473: `kapitoly=` (1/0 –
+//! automatické kapitoly) a `kapitoly_min=` (kapitola každých N minút). Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
 use std::fs;
@@ -23,6 +24,10 @@ pub struct Nastavenia {
     pub posun_servera_min: Option<i32>,
     /// H469: adresa služby sledovania pozretého (`https://…`)
     pub sluzba_sledovania: Option<String>,
+    /// H473: automatické kapitoly v stiahnutom súbore (pravidlo Universum; diely seriálov nikdy)
+    pub kapitoly: bool,
+    /// H473: kapitola každých N minút (1 – 240, predvolene 5)
+    pub kapitoly_min: u32,
 }
 
 impl Default for Nastavenia {
@@ -34,6 +39,8 @@ impl Default for Nastavenia {
             jazyky: vec!["slk".into(), "ces".into()],
             posun_servera_min: None,
             sluzba_sledovania: None,
+            kapitoly: true,
+            kapitoly_min: 5,
         }
     }
 }
@@ -63,6 +70,7 @@ impl Nastavenia {
         if let Some(a) = &self.sluzba_sledovania {
             t.push_str(&format!("sluzba_sledovania={a}\n"));
         }
+        t.push_str(&format!("kapitoly={}\nkapitoly_min={}\n", u8::from(self.kapitoly), self.kapitoly_min));
         t
     }
 
@@ -78,6 +86,8 @@ impl Nastavenia {
                 "presah_min" => n.presah_min = v.parse().unwrap_or(n.presah_min).min(240),
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
+                "kapitoly" => n.kapitoly = v != "0",
+                "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -112,6 +122,8 @@ mod skusky {
             jazyky: vec!["slk".into(), "eng".into()],
             posun_servera_min: Some(60),
             sluzba_sledovania: Some("https://sledovanie.example".into()),
+            kapitoly: false,
+            kapitoly_min: 12,
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);

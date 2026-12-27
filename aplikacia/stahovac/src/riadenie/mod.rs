@@ -17,6 +17,7 @@
 //! Heslo je len v [`Ucet`] (v pamäti) – nikdy na obrazovke ani v denníku.
 
 mod akcie;
+mod tvprogram;
 pub mod udaje;
 
 use crate::katalog::StanicaKatalogu;
@@ -57,6 +58,8 @@ pub const SUBOR_NAVRHU: &str = "navrh.txt";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sekcia {
     Iptv,
+    /// H473: TV program (Večernica)
+    TvProgram,
     NavrhKStiahnutiu,
     Stahovanie,
     Nastavenia,
@@ -125,6 +128,10 @@ enum Obrazovka {
     Archiv(Box<ArchivStanice>, usize),
     Stahovanie(Box<ObrazovkaStahovania>),
     Zadanie(Box<ZadanieTextu>, Volba),
+    /// H473: TV program, výber stôp položky návrhu (kľúč položky), nastavenia TV programu
+    TvProgram(Box<orchidea_tv::tvprogram::ObrazovkaTvProgramu>),
+    Stopy(Box<orchidea_tv::tvprogram::ObrazovkaStop>, String),
+    VolbyTv(Box<orchidea_tv::tvprogram::ObrazovkaVolieb>),
 }
 
 /// Riadenie aplikácie.
@@ -155,6 +162,19 @@ pub struct Riadenie {
     oblubene: Oblubene,
     /// návrh k stiahnutiu (súbor `navrh.txt`, bez adries)
     navrh: Vec<udaje::PolozkaNavrhu>,
+    /// H473: označené relácie TV programu (`vyber-relacii.json`), nastavenia TV programu, program po staniciach,
+    /// katalóg trvalých označení staníc a trvalé označenie staníc služby (kľúč → označenie)
+    oznacene: orchidea_tvprogram::Oznacene,
+    nastavenia_tv: orchidea_tvprogram::NastaveniaTvProgramu,
+    program_tv: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    katalog_stanic: Option<orchidea_tvprogram::KatalogStanic>,
+    katalog_vyziadany: bool,
+    trvale: Vec<(String, String)>,
+    /// kľúče položiek návrhu, ktoré vznikli z označenia v TV programe
+    z_tv_programu: std::collections::HashSet<String>,
+    /// H473: výsledky sondy stôp (kľúč položky) a posledná chyba sondy
+    sondy: std::collections::HashMap<String, lyra_stiahnutie::SondaStop>,
+    sonda_chyba: Option<(String, String)>,
     tajne: crate::tajne::UloziskoTajnych,
     token_sluzby: Option<String>,
     token_tmdb: Option<String>,
@@ -197,6 +217,9 @@ fn pole_volby(v: Volba) -> Pole {
         }
         Volba::Presah => {
             ("stiahnutie.nastavenie.presah", "stiahnutie.nastavenie.minuty_navod", DruhKlavesnice::Adresa)
+        }
+        Volba::KapitolyMin => {
+            ("stiahnutie.nastavenie.kapitoly", "stiahnutie.nastavenie.kapitoly_navod", DruhKlavesnice::Adresa)
         }
         Volba::SluzbaAdresa => (
             "stiahnutie.nastavenie.sluzba_adresa",
@@ -251,15 +274,28 @@ impl Riadenie {
         let pracovnik = Pracovnik::spusti(p.ucet.as_ref(), &pamat, p.hodiny, zobud.clone());
         let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud);
         let nastavenia = Nastavenia::nacitaj(&p.priecinok);
-        rad.nastav_jazyky(&nastavenia.jazyky);
+        rad.nastav_prebalenie(&nastavenia.jazyky, nastavenia.kapitoly, nastavenia.kapitoly_min);
         // prvé spustenie: priečinok sťahovania (Videá\ORCHIDEA) a nastavenia si ORCHIDEA vytvorí sama
         if !p.priecinok.join(crate::nastavenia::SUBOR).exists() {
             let _ = nastavenia.uloz(&p.priecinok);
         }
         let _ = std::fs::create_dir_all(&nastavenia.priecinok);
+        let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
             .into_iter()
-            .map(|z| udaje::PolozkaNavrhu { nazov: z.nazov(), zaznam: z, stopy: None })
+            .map(|z| {
+                let s = stopy.iter().find(|x| x.0 == z.kluc()).map(|x| {
+                    x.1.iter()
+                        .map(|&(id, o)| udaje::VyberStopy {
+                            id,
+                            popis: String::new(),
+                            jazyk: None,
+                            oznacena: o,
+                        })
+                        .collect()
+                });
+                udaje::PolozkaNavrhu { nazov: z.nazov(), zaznam: z, stopy: s }
+            })
             .collect();
         let token_sluzby = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_SLUZBY);
         let token_tmdb = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_TMDB);
@@ -281,6 +317,15 @@ impl Riadenie {
             overovany: false,
             oblubene: Oblubene::nacitaj(&p.priecinok),
             navrh,
+            oznacene: tvprogram::nacitaj_oznacene(&p.priecinok),
+            nastavenia_tv: tvprogram::nacitaj_nastavenia_tv(&p.priecinok),
+            program_tv: std::collections::HashMap::new(),
+            katalog_stanic: None,
+            katalog_vyziadany: false,
+            trvale: Vec::new(),
+            z_tv_programu: std::collections::HashSet::new(),
+            sondy: std::collections::HashMap::new(),
+            sonda_chyba: None,
             tajne: p.tajne,
             token_sluzby,
             token_tmdb,
@@ -392,7 +437,9 @@ impl Riadenie {
                 ZalozkaStahovania::Stahovanie => Sekcia::Stahovanie,
                 ZalozkaStahovania::Nastavenia => Sekcia::Nastavenia,
             },
-            Obrazovka::Zadanie(..) => Sekcia::Nastavenia,
+            Obrazovka::Zadanie(..) | Obrazovka::VolbyTv(_) => Sekcia::Nastavenia,
+            Obrazovka::Stopy(..) => Sekcia::NavrhKStiahnutiu,
+            Obrazovka::TvProgram(_) => Sekcia::TvProgram,
             _ => Sekcia::Iptv,
         }
     }
@@ -413,6 +460,9 @@ impl Riadenie {
             Obrazovka::Archiv(..) => "archiv",
             Obrazovka::Stahovanie(_) => "stahovanie",
             Obrazovka::Zadanie(..) => "zadanie",
+            Obrazovka::TvProgram(_) => "tvprogram",
+            Obrazovka::Stopy(..) => "stopy",
+            Obrazovka::VolbyTv(_) => "volby_tv",
         }
     }
 
@@ -448,6 +498,37 @@ impl Riadenie {
         }
     }
 
+    /// TV program (skúšky).
+    pub fn tv_program(&self) -> Option<&orchidea_tv::tvprogram::ObrazovkaTvProgramu> {
+        match &self.obrazovka {
+            Obrazovka::TvProgram(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Výber stôp (skúšky).
+    pub fn stopy(&self) -> Option<&orchidea_tv::tvprogram::ObrazovkaStop> {
+        match &self.obrazovka {
+            Obrazovka::Stopy(s, _) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Označené relácie TV programu (skúšky).
+    pub fn oznacene(&self) -> &orchidea_tvprogram::Oznacene {
+        &self.oznacene
+    }
+
+    /// Nastavenia TV programu (skúšky).
+    pub fn nastavenia_tv(&self) -> &orchidea_tvprogram::NastaveniaTvProgramu {
+        &self.nastavenia_tv
+    }
+
+    /// Trvalé označenie staníc služby (skúšky).
+    pub fn trvale_stanice(&self) -> &[(String, String)] {
+        &self.trvale
+    }
+
     fn ziva_mut(&mut self) -> Option<&mut ZivaTv> {
         std::iter::once(&mut self.obrazovka).chain(self.spat.iter_mut()).find_map(|o| match o {
             Obrazovka::Ziva(z) => Some(&mut **z),
@@ -477,6 +558,13 @@ impl Riadenie {
         {
             self.zmena = true;
         }
+        // H473: TV program (čas teraz) a označené relácie, ktoré medzitým skončili → návrh
+        if let Some(t) = self.tv_mut()
+            && t.nastav_cas(teraz)
+        {
+            self.zmena = true;
+        }
+        self.synchronizuj_navrh();
     }
 
     // -------------------------------------------------------------------------------- odpovede
@@ -496,8 +584,10 @@ impl Riadenie {
             return;
         }
         let stav = self.stav_nastaveni();
+        let cakajuce = self.cakajuce().0;
         if let Obrazovka::Stahovanie(s) = &mut self.obrazovka {
-            let u = udaje::udaje_stahovania(&self.navrh, &self.rad.snimka(), &self.nastavenia, &stav);
+            let u =
+                udaje::udaje_stahovania(&self.navrh, &cakajuce, &self.rad.snimka(), &self.nastavenia, &stav);
             if &u != s.udaje() {
                 s.vymen_udaje(u);
                 self.zmena = true;
@@ -595,6 +685,12 @@ impl Riadenie {
                 self.archiv = Some((i, program));
                 self.obnov_archiv();
             }
+            Odpoved::ProgramTv(k, v) => {
+                self.program_tv_prisiel(k, v);
+                self.ziadaj_program_tv();
+            }
+            Odpoved::KatalogStanic(k) => self.katalog_stanic_prisiel(k.map(|k| *k)),
+            Odpoved::Sonda(k, r) => self.sonda_prisla(k, r),
             Odpoved::Obrazok(k, p) => match k {
                 KlucObrazka::Logo(i) => {
                     if let Some(z) = self.ziva_mut() {
@@ -810,6 +906,9 @@ impl Riadenie {
                     | Obrazovka::Archiv(..)
                     | Obrazovka::Stahovanie(_)
                     | Obrazovka::Zadanie(..)
+                    | Obrazovka::TvProgram(_)
+                    | Obrazovka::Stopy(..)
+                    | Obrazovka::VolbyTv(_)
             ) {
                 while !matches!(self.obrazovka, Obrazovka::Ziva(_)) && !self.spat.is_empty() {
                     self.spat_obrazovka();
@@ -895,6 +994,29 @@ impl Riadenie {
                     OdozvaZadania::Spat => self.spat_obrazovka(),
                 }
             }
+            Obrazovka::TvProgram(t) => {
+                let o = t.kluc(k);
+                self.zmena |= o.prekresli;
+                if let Some(p) = o.prikaz {
+                    self.prikaz_tv(p);
+                }
+                self.ziadaj_program_tv();
+            }
+            Obrazovka::Stopy(s, kluc) => {
+                let kluc = kluc.clone();
+                let o = s.kluc(k);
+                self.zmena |= o.prekresli;
+                if let Some(p) = o.prikaz {
+                    self.prikaz_stop(p, &kluc);
+                }
+            }
+            Obrazovka::VolbyTv(v) => {
+                let (p, prekresli) = v.kluc(k);
+                self.zmena |= prekresli;
+                if let Some(p) = p {
+                    self.prikaz_volieb_tv(p);
+                }
+            }
         }
         self.zmena
     }
@@ -942,6 +1064,36 @@ impl Riadenie {
                 z_pustenie(self, x, y);
             }
             return self.zmena;
+        }
+        // H473: TV program, výber stôp a nastavenia TV programu vedia myš (klik na relácie a stopy)
+        match &mut self.obrazovka {
+            Obrazovka::TvProgram(t) => {
+                let o = t.mys(m_tv);
+                self.zmena |= o.prekresli;
+                if let Some(p) = o.prikaz {
+                    self.prikaz_tv(p);
+                }
+                self.ziadaj_program_tv();
+                return self.zmena;
+            }
+            Obrazovka::Stopy(s, kluc) => {
+                let kluc = kluc.clone();
+                let o = s.mys(m_tv);
+                self.zmena |= o.prekresli;
+                if let Some(p) = o.prikaz {
+                    self.prikaz_stop(p, &kluc);
+                }
+                return self.zmena;
+            }
+            Obrazovka::VolbyTv(v) => {
+                let (p, prekresli) = v.mys(m_tv);
+                self.zmena |= prekresli;
+                if let Some(p) = p {
+                    self.prikaz_volieb_tv(p);
+                }
+                return self.zmena;
+            }
+            _ => {}
         }
         if let MysOkna::Koliesko(n) = m {
             let k = if n > 0 { Kluc::Dole } else { Kluc::Hore };
@@ -1064,6 +1216,7 @@ impl Riadenie {
                 let _ = self.oblubene.uloz(&self.priecinok);
             }
             PrikazStanic::Navrh => self.otvor_stahovanie(ZalozkaStahovania::Navrh),
+            PrikazStanic::TvProgram => self.otvor_tv_program(),
             PrikazStanic::Stahovanie => self.otvor_stahovanie(ZalozkaStahovania::Stahovanie),
             PrikazStanic::Nastavenia | PrikazStanic::Zdroje => {
                 self.otvor_stahovanie(ZalozkaStahovania::Nastavenia)
@@ -1077,8 +1230,10 @@ impl Riadenie {
         if matches!(self.obrazovka, Obrazovka::Stahovanie(_)) {
             self.spat_obrazovka();
         }
+        let cakajuce = self.cakajuce().0;
         let u = udaje::udaje_stahovania(
             &self.navrh,
+            &cakajuce,
             &self.rad.snimka(),
             &self.nastavenia,
             &self.stav_nastaveni(),
@@ -1198,6 +1353,9 @@ impl Riadenie {
             Obrazovka::Archiv(a, _) => a.kresli(&v, mierka),
             Obrazovka::Stahovanie(s) => s.kresli(&v, mierka),
             Obrazovka::Zadanie(z, _) => z.kresli(&v, mierka),
+            Obrazovka::TvProgram(t) => t.kresli(&v, mierka),
+            Obrazovka::Stopy(s, _) => s.kresli(&v, mierka),
+            Obrazovka::VolbyTv(o) => o.kresli(&v, mierka),
         };
         if let Some(t) = &self.hlasenie {
             kresli_hlasenie(&mut k, &v, &self.st, t);

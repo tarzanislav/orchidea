@@ -3604,7 +3604,8 @@ impl RelaciaIptv {
                         PrikazStanic::Historia
                         | PrikazStanic::Navrh
                         | PrikazStanic::Stahovanie
-                        | PrikazStanic::Nastavenia,
+                        | PrikazStanic::Nastavenia
+                        | PrikazStanic::TvProgram,
                     ) => {}
                     Some(PrikazStanic::Zdroje) => {
                         let o = self.otvor_spravu_zdrojov();
@@ -4579,14 +4580,14 @@ mod testy {
                 "/j.png" => (200, &png),
                 "/epg.xml" => (
                     200,
-                    br#"<?xml version="1.0"?><tv><channel id="j1"><display-name>Jednotka</display-name></channel>
+                    br#"<?xml version="1.0"?><tv><channel id="j1"><display-name>Javor</display-name></channel>
 <programme start="20261205110000 +0000" stop="20261205120000 +0000" channel="j1"><title>Spravy</title></programme>
 <programme start="20261205120000 +0000" stop="20261205130000 +0000" channel="j1"><title>Pocasie</title></programme>
 </tv>"#,
                 ),
                 "/zoznam.m3u" => (
                     200,
-                    b"#EXTM3U url-tvg=\"http://iptv.test/epg.xml\"\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
+                    b"#EXTM3U url-tvg=\"http://iptv.test/epg.xml\"\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Javor\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
                 ),
                 _ => (404, b""),
             };
@@ -4617,7 +4618,7 @@ mod testy {
                     "" => br#"{"user_info":{"auth":1,"status":"Active"},"server_info":{}}"#.to_vec(),
                     "get_live_categories" => br#"[{"category_id":"1","category_name":"Spravy"}]"#.to_vec(),
                     "get_live_streams" => {
-                        br#"[{"stream_id":11,"num":1,"name":"Jednotka","category_id":"1"}]"#.to_vec()
+                        br#"[{"stream_id":11,"num":1,"name":"Javor","category_id":"1"}]"#.to_vec()
                     }
                     "get_vod_categories" => br#"[{"category_id":"5","category_name":"Akcia"}]"#.to_vec(),
                     "get_series_categories" => br#"[{"category_id":"7","category_name":"Drama"}]"#.to_vec(),
@@ -6768,7 +6769,7 @@ mod testy {
                 "/zoznam.m3u" => {
                     let ms = self.0.load(std::sync::atomic::Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(ms));
-                    (200, b"#EXTM3U\n#EXTINF:-1,Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1,Dvojka\nhttp://iptv.test/p/2.ts\n")
+                    (200, b"#EXTM3U\n#EXTINF:-1,Javor\nhttp://iptv.test/p/1.ts\n#EXTINF:-1,Cajka\nhttp://iptv.test/p/2.ts\n")
                 }
                 _ => (404, b""),
             };

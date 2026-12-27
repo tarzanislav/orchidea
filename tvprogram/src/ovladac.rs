@@ -8,8 +8,8 @@
 //! | 1 – 6 | prepne zobrazenie (Teraz, Prehľad, Stĺpce, Témy, Zoznam, Jedálniček) |
 //! | žlté (klávesnica O) | označí / odznačí reláciu na stiahnutie ([`crate::oznacene::Oznacene::prepni`]) |
 //!
-//! Tu sú len typy a prevod kláves; obrazovky (iný pomocník) z nich robia pohyb. Mapa ovládania ako súbor od
-//! Večernice ešte nie je – keď príde, doplní sa jej čítanie.
+//! Tu sú len typy a prevod kláves podľa `03-data/zobrazenie/ovladanie.json` Večernice (OK aj medzera, označiť
+//! aj `o`); pohyb šípkami je v [`crate::pohyb`], obrazovky sú v balíku `orchidea-tv` (`tvprogram`).
 
 /// Zobrazenie TV programu (číslo = tlačidlo 1 – 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +45,18 @@ impl Zobrazenie {
 
     pub fn z_cisla(c: u8) -> Option<Zobrazenie> {
         Zobrazenie::VSETKY.get(usize::from(c).checked_sub(1)?).copied()
+    }
+
+    /// Identifikátor Večernice (`teraz`, `sosovka`, `stlpce`, `temy`, `zoznam`, `vecer`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Zobrazenie::Teraz => "teraz",
+            Zobrazenie::Prehlad => "sosovka",
+            Zobrazenie::Stlpce => "stlpce",
+            Zobrazenie::Temy => "temy",
+            Zobrazenie::Zoznam => "zoznam",
+            Zobrazenie::Jedalnicek => "vecer",
+        }
     }
 
     /// Názov na obrazovku.
@@ -105,6 +117,7 @@ pub fn povel(k: Klaves) -> Option<Povel> {
         Klaves::Farebne(2) => Some(Povel::Oznac),
         Klaves::Farebne(_) => None,
         Klaves::Znak('o' | 'O') => Some(Povel::Oznac),
+        Klaves::Znak(' ') => Some(Povel::Ok),
         Klaves::Znak(c) => c.to_digit(10).and_then(|d| Zobrazenie::z_cisla(d as u8)).map(Povel::Zobraz),
     }
 }
