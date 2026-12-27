@@ -1232,6 +1232,8 @@ impl Riadenie {
             (k, true) if k == u32::from(b'C') => kopia = pole.kopiruj(),
             (k, true) if k == u32::from(b'X') => kopia = pole.vystrihni(),
             (vk::ENTER, _) => enter = true,
+            // medzera príde ako znak (WM_CHAR) – nie je to stlačenie zameraného prvku
+            (vk::MEDZERA, false) => return true,
             (vk::ESC, _) if f == Fokus::Hladat => {
                 if pole.je_prazdne() {
                     self.p().fokus = Fokus::Nic;
