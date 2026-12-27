@@ -285,6 +285,28 @@ fn obsluz_kniznice(
     }
 }
 
+/// **H484:** pozadia šetriča Filmy pre krabičku v domácej sieti ([`sklenik_korene::pozadia_tmdb::odpoved_zberaca`]) –
+/// do okna len počet pri novom indexe, raz na krabičku.
+fn obsluz_pozadia(
+    z: &Zberac,
+    kluc: &[u8; 32],
+    nonce: &[u8; 12],
+    sprava: &Sprava,
+) -> (Vec<u8>, Option<String>) {
+    let kto = z.sklad.kto(sprava);
+    let dir = crate::pozadia_tmdb::priecinok(&z.sklad.koren);
+    match sklenik_korene::pozadia_tmdb::odpoved_zberaca(&dir, &sprava.obsah) {
+        Ok((d, popis)) => {
+            let popis = popis.map(|p| format!("{kto}: {p}")).filter(|t| z.ponuky.prvy_raz(&kto, t));
+            (zber::odpoved_bajty(kluc, nonce, Ok(&d)), popis)
+        }
+        Err(e) => (
+            zber::odpoved_bajty(kluc, nonce, Err(&e)),
+            Some(format!("{kto}: pozadia šetriča – žiadosť odmietnutá ({e})")),
+        ),
+    }
+}
+
 fn obsluz(z: &Zberac, mut t: TcpStream) {
     let od = t.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = t.set_read_timeout(Some(Duration::from_secs(30)));
@@ -647,6 +669,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     }
                 }
             }
+            // H484: pozadia šetriča Filmy zo `_setric-pozadia` – index bez názvov, potom po jednom obrázku
+            Some(sklenik_korene::pozadia_tmdb::ZIADOST) => obsluz_pozadia(z, &kluc, &nonce, &sprava),
             // H252: krabička posiela výsledky detailov S3 (id → TMDB, IMDb; kľúč servera bez adresy) a dostane
             // výsledky ostatných krabičiek – do okna len počty, raz na krabičku a počty
             Some(sklenik_korene::oznacenia_s3::ZIADOST) => {

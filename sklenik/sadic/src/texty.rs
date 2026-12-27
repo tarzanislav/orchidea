@@ -263,9 +263,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "okno.pribalit",
-        "Přibalit údaje z tohoto PC (seznamy, země, spořiče) – obraz je soukromý",
-        "Pribaliť údaje z tohto PC (zoznamy, krajiny, šetriče) – obraz je súkromný",
-        "Include data from this PC (lists, countries, screensavers) – the image is private",
+        "Přibalit údaje z PC (seznamy, země, spořiče, pozadí filmů) – soukromý obraz",
+        "Pribaliť údaje z PC (zoznamy, krajiny, šetriče, pozadia filmov) – súkromný obraz",
+        "Include data from this PC (lists, countries, screensavers, movie backdrops) – private image",
     ),
     ("okno.prvy_1gib", "1. oddíl jen 1 GiB", "1. oddiel len 1 GiB", "1st partition 1 GiB only"),
     ("okno.zapisat", "Zapsat", "Zapísať", "Write"),

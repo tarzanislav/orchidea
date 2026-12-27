@@ -86,6 +86,9 @@ mod oznacenia_s3;
 mod obrazy;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
+// H484: pozadia šetriča Filmy z TMDB – zber na serveri do `_setric-pozadia`, zdroje so strážcom tempa
+mod pozadia_tmdb;
+mod pozadia_zdroje;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
 mod setrice;
 // H335: ROZVRH.TXT – rozvrh práce krabičiek a stratégia obrázkov šetriča (PC → server)
@@ -677,6 +680,32 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// **H335/H484 – brána sťahovania obrázkov servera** (šetriče H240, pozadia H484): čas, okno prednosti domácnosti
+/// z `HYFA.TXT` a okná meraní internetu (s pauzou pred a po).
+fn brana_obrazkov(z: &Arc<siet::Zberac>) -> Arc<dyn Fn() -> setrice::Brana + Send + Sync> {
+    let z = z.clone();
+    Arc::new(move || {
+        let (n, _) = z.internet.hyfa.nastavenie(&z.sklad.koren, z.server);
+        let c = (z.cas)();
+        setrice::Brana {
+            rok: c.0,
+            mesiac: c.1,
+            minuta_dna: c.3 * 60 + c.4,
+            prednost: n.internet_prednost,
+            okna_merani: n
+                .merania
+                .iter()
+                .map(|m| {
+                    (
+                        (m + 1440 - sklenik_korene::hyfa::PAUZA_PRED_MIN) % 1440,
+                        (m + sklenik_korene::hyfa::PAUZA_PO_MIN) % 1440,
+                    )
+                })
+                .collect(),
+        }
+    })
+}
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
@@ -1048,6 +1077,8 @@ fn main() {
                                 Ok(_) => {}
                                 Err(e) => hlas(&format!("synchronizácia so serverom zlyhala: {e}")),
                             }
+                            // H484: pozadia šetriča – čo server zmazal, zmaže aj PC; riadok s počtom a veľkosťou
+                            pozadia_tmdb::po_synchronizacii(&z.sklad.koren, &*hlas);
                             // H17: nastavenie služby sledovania pozretého z okna – serveru len novšia verzia (do
                             // denníka len verzia a stav, rovnaká chyba len raz)
                             if let Some(p) = z.sledovanie.as_deref() {
@@ -1297,30 +1328,10 @@ fn main() {
             // H240: fotky šetričov z Wikimedia Commons – sťahuje len server (zdieľaný priečinok vlastníka ich
             // dostane synchronizáciou; nič sa nemaže)
             // H335: čas (mimo okna domácnosti a meraní internetu), zdroje a mesačný strop zbierky podľa ROZVRH.TXT
-            let brana = {
-                let z = z.clone();
-                std::sync::Arc::new(move || {
-                    let (n, _) = z.internet.hyfa.nastavenie(&z.sklad.koren, z.server);
-                    let c = (z.cas)();
-                    setrice::Brana {
-                        rok: c.0,
-                        mesiac: c.1,
-                        minuta_dna: c.3 * 60 + c.4,
-                        prednost: n.internet_prednost,
-                        okna_merani: n
-                            .merania
-                            .iter()
-                            .map(|m| {
-                                (
-                                    (m + 1440 - sklenik_korene::hyfa::PAUZA_PRED_MIN) % 1440,
-                                    (m + sklenik_korene::hyfa::PAUZA_PO_MIN) % 1440,
-                                )
-                            })
-                            .collect(),
-                    }
-                })
-            };
-            setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone(), brana);
+            let brana = brana_obrazkov(&z);
+            setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone(), brana.clone());
+            // H484: pozadia šetriča Filmy z TMDB – len server, najnovšie tituly najprv, šetrne; PC synchronizáciou
+            pozadia_tmdb::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone(), brana);
         }
     }
     // H240: balíky zip šetričov – každý zberač zo svojich obrázkov (na PC v zdieľanom priečinku `_setrice\balicky\`)

@@ -9,6 +9,7 @@
 //! | [`SUBOR_KRAJIN`] (koreň 1. oddielu) | `_krajiny\KRAJINY.TXT` | riadky pamäte krajín len pre tituly z vybraných označení a **len zdroja `wikidata`** – riadky zdroja `tmdb` nie (podmienky TMDB) ([`text_krajin`]) |
 //! | [`SUBOR_JAZYKOV`] (koreň 1. oddielu) | `_krajiny\JAZYKY.TXT` | **H428:** jazyk originálu a anglický názov – tie isté tituly a tiež **len zdroj `wikidata`** ([`text_jazykov`]) |
 //! | `ORCHIDEA/PAMAT/SETRICE/<balík>/` (2. oddiel) | `_setrice\<balík>\` | výber pre krabičku tento mesiac ako od zberača (`setrice::vyber`, stratégia z `ROZVRH.TXT`), len celé obrázky (veľkosť a odtlačok), `ZOZNAM.TXT` len s nimi ([`setrice`]) |
+//! | `ORCHIDEA/PAMAT/POZADIA-TMDB/` (2. oddiel – číta ho šetrič Filmy H483) | `_setric-pozadia\` | **H484:** pozadia šetriča Filmy zo servera zberača – **najnovšie tituly najprv**, všetky, ktoré sa zmestia do [`NAJVIAC_POZADI_B`] a [`NAJVIAC_POZADI`], len celé (veľkosť, začiatok JPEG) a čerstvé (podmienky TMDB – nie tie, ktorým o týždeň vyprší 120 dní); `ZOZNAM.TXT` len s nimi ([`pozadia`]) |
 //!
 //! KLÍČ súbory z 1. oddielu pri prvom štarte prevezme do pamäte párovania a krajín (overí `server=` proti svojej
 //! adrese S3) a zmaže ich (`klic/src/s3/prevzatie_obrazu.rs`); šetriče na 2. oddiele už sú tam, kde ich krabička má.
@@ -21,7 +22,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sklenik_korene::{krajiny as kk, oddiel, oznacenia_s3 as os3, setrice as st};
+use sklenik_korene::{krajiny as kk, oddiel, oznacenia_s3 as os3, pozadia_tmdb as kp, setrice as st};
 
 use crate::obraz_s2::NovySubor;
 
@@ -33,6 +34,10 @@ pub const SUBOR_KRAJIN: &str = "S3KRAJIN.TXT";
 pub const SUBOR_JAZYKOV: &str = "S3JAZYK.TXT";
 /// Najviac označení (ako pamäť párovania KLÍČA `s3_parovanie::NAJVIAC_V_PAMATI`).
 pub const NAJVIAC_OZNACENI: usize = 40_000;
+/// **H484:** najviac bajtov pozadí šetriča v obraze (kľúč 8 GB: systém, pozadia a viac ako 2 GB voľných).
+pub const NAJVIAC_POZADI_B: u64 = 3 << 30;
+/// **H484:** najviac pozadí (dlhé mená – položky priečinka FAT32 nesmú presiahnuť 65 536).
+pub const NAJVIAC_POZADI: usize = 10_000;
 /// Najviac bajtov prečítaného súboru zberača.
 const NAJVIAC_CITAT: u64 = 64 << 20;
 
@@ -47,6 +52,8 @@ pub struct Pribalenie {
     pub jazyky: Option<String>,
     /// súbory šetričov na 2. oddiel (cesta, dĺžka, zdroj)
     pub setrice: Vec<(String, u64, NovySubor)>,
+    /// **H484:** pozadia šetriča Filmy na 2. oddiel (cesta, dĺžka, zdroj)
+    pub pozadia: Vec<(String, u64, NovySubor)>,
     /// riadky do okna (len počty)
     pub riadky: Vec<String>,
 }
@@ -55,11 +62,12 @@ impl std::fmt::Debug for Pribalenie {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Pribalenie(označenia {}, krajiny {}, jazyky {}, súborov šetričov {})",
+            "Pribalenie(označenia {}, krajiny {}, jazyky {}, súborov šetričov {}, pozadí {})",
             self.oznacenia.is_some(),
             self.krajiny.is_some(),
             self.jazyky.is_some(),
-            self.setrice.len()
+            self.setrice.len(),
+            self.pozadia.len()
         )
     }
 }
@@ -236,6 +244,66 @@ pub fn setrice(
     (subory, riadky)
 }
 
+/// **H484 – pozadia šetriča Filmy** z `_setric-pozadia` priečinka meraní (len čítanie): v poradí ZOZNAM.TXT zberača
+/// (najnovšie tituly najprv) všetky celé a čerstvé obrázky, kým sa zmestia do `najviac_b` a [`NAJVIAC_POZADI`];
+/// súbory a nový ZOZNAM.TXT (len pribalené riadky – s názvami: obraz je súkromný) do [`kp::PRIECINOK_KARTY`].
+/// Vráti súbory a riadky do okna (len počty).
+pub fn pozadia(dir: &Path, dnes: u32, najviac_b: u64) -> (Vec<(String, u64, NovySubor)>, Vec<String>) {
+    let zoznam = kp::citaj_zoznam(dir);
+    if zoznam.is_empty() {
+        return (
+            Vec::new(),
+            vec![format!("pozadia šetriča: v priečinku {} nič – nepribalené", kp::PRIECINOK_ZBERACA)],
+        );
+    }
+    let cely = |z: &kp::Zaznam| {
+        let mut hlava = [0u8; 3];
+        std::fs::metadata(dir.join(&z.subor)).is_ok_and(|m| m.is_file() && m.len() == z.bajtov)
+            && File::open(dir.join(&z.subor)).and_then(|mut f| f.read_exact(&mut hlava)).is_ok()
+            && hlava == [0xFF, 0xD8, 0xFF]
+    };
+    let (mut vybrane, mut bajtov, mut nezmestilo) = (Vec::new(), 0u64, 0usize);
+    for z in zoznam.iter().filter(|z| kp::cerstvy(z.den, dnes) && cely(z)) {
+        if vybrane.len() >= NAJVIAC_POZADI || bajtov + z.bajtov > najviac_b {
+            nezmestilo += 1;
+            continue;
+        }
+        bajtov += z.bajtov;
+        vybrane.push(z.clone());
+    }
+    let mut subory: Vec<(String, u64, NovySubor)> = vybrane
+        .iter()
+        .map(|z| {
+            (format!("{}/{}", kp::PRIECINOK_KARTY, z.subor), z.bajtov, NovySubor::Subor(dir.join(&z.subor)))
+        })
+        .collect();
+    let mut riadky = Vec::new();
+    if vybrane.is_empty() {
+        riadky.push("pozadia šetriča: nič celé a čerstvé – nepribalené".into());
+        return (Vec::new(), riadky);
+    }
+    let text = kp::zoznam_do_textu(&vybrane).into_bytes();
+    subory.push((
+        format!("{}/{}", kp::PRIECINOK_KARTY, kp::ZOZNAM),
+        text.len() as u64,
+        NovySubor::Pamat(text),
+    ));
+    riadky.push(format!(
+        "pozadia šetriča Filmy: {} obrázkov ({:.1} MB) na 2. oddiel – najnovšie tituly najprv{}",
+        vybrane.len(),
+        bajtov as f64 / 1e6,
+        if nezmestilo > 0 {
+            format!(
+                ", ďalších {nezmestilo} sa nezmestilo (najviac {:.1} GB)",
+                najviac_b as f64 / f64::from(1u32 << 30)
+            )
+        } else {
+            String::new()
+        }
+    ));
+    (subory, riadky)
+}
+
 /// **Čo pribaliť z priečinka meraní `meranie`** (len čítanie): označenia a krajiny pre server `adresa` (kľúč
 /// domácnosti `kluc`), šetriče. Bez adresy alebo kľúča – označenia a krajiny nie (riadok povie prečo).
 pub fn zber(meranie: &Path, kluc: Option<&[u8; 32]>, adresa: Option<&str>, unix_s: i64) -> Pribalenie {
@@ -294,6 +362,11 @@ pub fn zber(meranie: &Path, kluc: Option<&[u8; 32]>, adresa: Option<&str>, unix_
     let (s, r) = setrice(&meranie.join(st::PRIECINOK_ZBERACA), &strategia, unix_s);
     p.setrice = s;
     p.riadky.extend(r);
+    // H484: pozadia šetriča Filmy (krabička si ich sama nesťahuje – vlastník 27. 12. 17:50)
+    let dnes = u32::try_from(unix_s.max(0) / 86_400).unwrap_or(0);
+    let (s, r) = pozadia(&meranie.join(kp::PRIECINOK_ZBERACA), dnes, NAJVIAC_POZADI_B);
+    p.pozadia = s;
+    p.riadky.extend(r);
     p
 }
 
@@ -308,16 +381,19 @@ pub fn zapis(f: &mut File, zaklad: u64, p: Pribalenie, unix_s: i64) -> Result<Ve
         oddiel::zapis_do_korena(f, zaklad, meno, obsah.as_ref().map(|t| t.as_bytes()), unix_s)
             .map_err(|e| format!("{meno}: {e}"))?;
     }
-    if !p.setrice.is_empty() {
+    if !p.setrice.is_empty() || !p.pozadia.is_empty() {
+        // H484: šetriče aj pozadia z predošlej prípravy sa nahradia novými
+        let mut nove = p.setrice;
+        nove.extend(p.pozadia);
         let (n, b) = crate::obraz_s2::dopln_druhy(
             f,
-            p.setrice,
-            Some(st::PRIECINOK_KARTY),
+            nove,
+            &[st::PRIECINOK_KARTY, kp::PRIECINOK_KARTY],
             crate::obraz_pouzivatela::MIESTO_DRUHEHO_B,
             unix_s,
         )?;
         riadky.push(format!(
-            "2. oddiel obrazu: súborov {n}, šetriče {:.1} MB – skontrolované čítaním (CRC-32)",
+            "2. oddiel obrazu: súborov {n}, šetriče a pozadia {:.1} MB – skontrolované čítaním (CRC-32)",
             b as f64 / 1e6
         ));
     }
@@ -626,6 +702,7 @@ mod skusky {
             krajiny: Some("# k\n".into()),
             jazyky: Some("# j\n".into()),
             setrice: setric(1),
+            pozadia: vec![],
             riadky: vec!["x".into()],
         };
         let r = zapis(&mut f, zaklad, p, 1_797_000_000).unwrap();
@@ -646,7 +723,7 @@ mod skusky {
         crate::obraz_s2::dopln_druhy(
             &mut f,
             vec![("ORCHIDEA/PAMAT/DOMOV/meno".into(), 3, NovySubor::Pamat(b"abc".to_vec()))],
-            None,
+            &[],
             0,
             1_797_000_000,
         )
@@ -680,6 +757,84 @@ mod skusky {
         assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_KRAJIN).is_err());
         assert!(sklenik_karta::citaj_subor(&mut f, SUBOR_JAZYKOV).is_err());
         assert_eq!(crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap().subory.len(), 2);
+        drop(f);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H484 – pozadia šetriča Filmy v súkromnom obraze:** najnovšie tituly najprv (poradie ZOZNAM.TXT zberača), len
+    /// celé a čerstvé (podmienky TMDB), kým sa zmestia; ZOZNAM.TXT len s pribalenými; pri ďalšej príprave sa staré
+    /// pozadia nahradia; v priečinku meraní sa nič nezmení; do okna len počty.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h484_pozadia_najnovsie_najprv_do_obrazu() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("sadic-h484-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dir = d.join(kp::PRIECINOK_ZBERACA);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dnes = 20_600;
+        let mut zoznam = Vec::new();
+        for (i, den) in [(1u64, dnes - 10), (2, dnes - 116), (3, dnes - 5), (4, dnes - 3), (5, dnes - 1)] {
+            let cesta = format!("/vymysl{i}.jpg");
+            let mut data = vec![0xFF, 0xD8, 0xFF, 0xE0];
+            data.resize(1000 * i as usize, i as u8);
+            let subor = kp::meno_suboru(kk::Druh::Film, 100 + i, &cesta).unwrap();
+            // 4. obrázok je poškodený (iná dĺžka) – nepribalí sa
+            let na_disku = if i == 4 { &data[..10] } else { &data[..] };
+            std::fs::write(dir.join(&subor), na_disku).unwrap();
+            zoznam.push(kp::Zaznam {
+                subor,
+                druh: kk::Druh::Film,
+                tmdb: 100 + i,
+                id_s3: format!("t{i}"),
+                rok: Some(2030 - i as u32),
+                nazov: format!("Vymyslený {i}"),
+                povodny: String::new(),
+                den,
+                sha256: kp::sha256(&data),
+                cesta,
+                bajtov: data.len() as u64,
+                kniznica: "0123456789abcdef".into(),
+            });
+        }
+        std::fs::write(dir.join(kp::ZOZNAM), kp::zoznam_do_textu(&zoznam)).unwrap();
+        let pred = std::fs::read_dir(&dir).unwrap().count();
+        // miesto na 1. a 3. (2. – o týždeň 120 dní, 4. poškodený, 5. sa nezmestí)
+        let (s, r) = pozadia(&dir, dnes, 4500);
+        let mena: Vec<&str> = s.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(
+            mena,
+            [
+                format!("{}/tmdb-f-101-vymysl1.jpg", kp::PRIECINOK_KARTY),
+                format!("{}/tmdb-f-103-vymysl3.jpg", kp::PRIECINOK_KARTY),
+                format!("{}/{}", kp::PRIECINOK_KARTY, kp::ZOZNAM)
+            ]
+        );
+        assert!(r[0].contains("2 obrázkov") && r[0].contains("ďalších 1 sa nezmestilo"), "{r:?}");
+        assert!(!r.iter().any(|x| x.contains("Vymyslený")), "do okna bez mien");
+        let NovySubor::Pamat(z) = &s[2].2 else { panic!() };
+        assert_eq!(kp::zoznam_z_textu(&String::from_utf8_lossy(z)).len(), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), pred, "priečinok meraní bez zmeny");
+        // zápis do obrazu a ďalšia príprava – staré pozadia preč, nové na 2. oddiele
+        let cesta = d.join("obraz.img");
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&cesta)
+            .unwrap();
+        f.write_all(&sklenik_karta::skusobny_obraz(80)).unwrap();
+        let zaklad = 2048 * oddiel::SEKTOR;
+        zapis(&mut f, zaklad, Pribalenie { pozadia: s, ..Default::default() }, 1_797_000_000).unwrap();
+        let (s2, _) = pozadia(&dir, dnes, 100_000);
+        zapis(&mut f, zaklad, Pribalenie { pozadia: s2, ..Default::default() }, 1_797_000_100).unwrap();
+        let o = crate::obraz_s2::rozpoznaj(&mut f).unwrap().unwrap();
+        let mut na_oddiele: Vec<&str> = o.subory.iter().map(|p| p.cesta.as_str()).collect();
+        na_oddiele.sort();
+        assert_eq!(na_oddiele.len(), 4, "1, 3, 5 a ZOZNAM.TXT – nič dvakrát: {na_oddiele:?}");
+        assert!(na_oddiele.iter().all(|c| c.starts_with(kp::PRIECINOK_KARTY)));
+        crate::obraz_s2::skusky::bez_chyb(&mut f, 1);
         drop(f);
         let _ = std::fs::remove_dir_all(&d);
     }

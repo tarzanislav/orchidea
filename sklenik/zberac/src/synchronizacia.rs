@@ -118,6 +118,22 @@ pub fn denny_subor(meno: &str) -> bool {
 /// inak by pri každej zmene vznikla kópia `.zo-servera` a riadok konfliktu pri každej synchronizácii (H167 K1).
 pub fn prepisovany(cesta: &str) -> bool {
     cesta.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case(sklenik_korene::verejne::PRIECINOK))
+        // H484: ZOZNAM.TXT pozadí šetriča sa prepisuje (obrázky staršie ako 120 dní a nad limit preč)
+        || cesta == zoznam_pozadi()
+}
+
+/// H484: cesta ZOZNAM.TXT pozadí šetriča v priečinku meraní.
+fn zoznam_pozadi() -> String {
+    format!("{}/{}", sklenik_korene::pozadia_tmdb::PRIECINOK_ZBERACA, sklenik_korene::pozadia_tmdb::ZOZNAM)
+}
+
+/// **H484 – len server → PC:** priečinok pozadí šetriča (`_setric-pozadia/`) plní len server zberača; PC ho nikdy
+/// nenahráva (obrázok, ktorý server po 120 dňoch zmazal, by sa inak vrátil) a server nahratie odmietne.
+pub fn len_zo_servera(cesta: &str) -> bool {
+    cesta
+        .split('/')
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case(sklenik_korene::pozadia_tmdb::PRIECINOK_ZBERACA))
 }
 
 /// H212: pole žiadosti `zoznam` – zberač na PC vie prepisované súbory ([`prepisovany`]).
@@ -271,6 +287,7 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
     if !bezpecna(c)
         || vynechat(c)
         || prepisovany(c)
+        || len_zo_servera(c)
         || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c)
     {
         return Err(format!("cesta {c} sa nenahráva"));
@@ -580,6 +597,7 @@ fn synchronizuj_s<S: Server>(sv: &mut S, koren: &Path, bez_domova: bool) -> Resu
                 && !c.contains(".stary-")
                 && !kopia_zo_servera(c)
                 && !zdvojeny(c)
+                && !len_zo_servera(c)
         })
         .map(|(c, &d)| (c, d))
         .collect();

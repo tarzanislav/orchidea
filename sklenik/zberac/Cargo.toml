@@ -32,6 +32,9 @@ lyra-pozrete.workspace = true
 lyra-radia.workspace = true
 # H217: čítač JSON (odpovede Wikidata SPARQL a API TMDB – krajina pôvodu titulov)
 orchidea-media.workspace = true
+# H484: čítač uloženej knižnice titulov S3 (`typy::rozober_domov`) – zberač knižnicu len číta zo súboru, ktorý mu
+# nahrala krabička; klienta servera S3 nepoužíva (na server Kinovne zberač nikdy nechodí)
+lyra-s3.workspace = true
 
 [lints]
 workspace = true

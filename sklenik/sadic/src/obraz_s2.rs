@@ -676,13 +676,13 @@ pub const NAJVIAC_PRENESENYCH_B: u64 = 256 << 20;
 /// **H384 – doplnenie súborov na 2. oddiel obrazu** (obraz u používateľa – súkromné údaje z PC): 2. oddiel so
 /// zoznamom [`OBSAH`] sa zostaví znova od konca 1. oddielu (zarovnaný ako v [`zostav`]) – súbory, ktoré už mal (každý
 /// overený CRC-32, najviac [`NAJVIAC_PRENESENYCH_B`]), a `nove`; obraz bez 2. oddielu ho dostane. Na oddiele ostane
-/// voľných aspoň `volne_b` + [`REZERVA`]. Súbory pod priečinkom `nahrad` (napr. šetriče z predošlej prípravy) sa
-/// neprenesú. Obraz „so S2“ a cudzí 2. oddiel → chyba, obraz sa nezmení. Potom kontrola čítaním ([`rozpoznaj`],
+/// voľných aspoň `volne_b` + [`REZERVA`]. Súbory pod priečinkami `nahrad` (napr. šetriče a pozadia H484 z predošlej
+/// prípravy) sa neprenesú. Obraz „so S2“ a cudzí 2. oddiel → chyba, obraz sa nezmení. Potom kontrola čítaním ([`rozpoznaj`],
 /// CRC-32 každého súboru). Vráti (súborov spolu, bajtov nových). Do správ len počty.
 pub fn dopln_druhy(
     f: &mut File,
     nove: Vec<(String, u64, NovySubor)>,
-    nahrad: Option<&str>,
+    nahrad: &[&str],
     volne_b: u64,
     unix_s: i64,
 ) -> Result<(usize, u64), String> {
@@ -700,8 +700,10 @@ pub fn dopln_druhy(
                 return Err("2. oddiel obrazu má priveľa súborov na prenesenie".into());
             }
             let pod = |c: &str| {
-                nahrad.is_some_and(|n| {
-                    c.len() > n.len() && c[..n.len()].eq_ignore_ascii_case(n) && c.as_bytes()[n.len()] == b'/'
+                nahrad.iter().any(|n| {
+                    c.len() > n.len()
+                        && c.as_bytes()[..n.len()].eq_ignore_ascii_case(n.as_bytes())
+                        && c.as_bytes()[n.len()] == b'/'
                 })
             };
             for p in o.subory.iter().filter(|p| !pod(&p.cesta)) {
