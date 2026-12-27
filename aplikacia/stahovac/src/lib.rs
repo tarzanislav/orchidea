@@ -4,6 +4,10 @@
 //! s prehrávaním). Jadro sťahovania (plán, vykonávač, prebalenie MPEG-TS → MKV) je v `lyra-stiahnutie`, rozbor
 //! odpovedí Xtream v `lyra-iptv`, HTTP a TLS v `orchidea-siet`.
 //!
+//! **H486:** okno vo Windows je **klasická aplikácia ovládaná myšou** – vrstva [`riadenie::pc`] (panel sekcií,
+//! lišta s poľom Hľadať, mriežka plagátov, tabuľky, formuláre, ciele myši, rolovanie, polia na písanie) nad tým
+//! istým riadením; obrazovky TV (`orchidea-tv`) ostávajú pre krabičku a pre skúšky riadenia klávesmi.
+//!
 //! Moduly okna (H469):
 //! - [`riadenie`] – prenosná logika okna (obrazovky, klávesy, údaje, kreslenie) – skúšky bez okna na Linuxe,
 //! - [`pracovnik`] – katalóg na pozadí (okno nečaká na sieť), [`rad`] – rad sťahovaní po jednom,

@@ -1,5 +1,5 @@
-//! **orchidea** – ORCHIDEA pre Windows (H469): okno s obrazovkami IPTV z krabičky ORCHIDEA (Živá TV, filmy
-//! a seriály, archív), návrhom k stiahnutiu, sťahovaním a nastaveniami. Spustenie: dvojklik na `orchidea.exe` –
+//! **orchidea** – ORCHIDEA pre Windows (H469, H486): klasická aplikácia Windows ovládaná myšou vo vzhľade krabičky
+//! ORCHIDEA (Živá TV, filmy a seriály, archív, TV program), návrhom k stiahnutiu, sťahovaním a nastaveniami. Spustenie: dvojklik na `orchidea.exe` –
 //! otvorí sa okno (bez čierneho okna konzoly). Prvé spustenie ukáže pridanie zdroja (Xtream Codes: server, meno,
 //! heslo). Neskôr pribudne Kinovňa a LÝRA (komplexný prehrávač).
 //!
