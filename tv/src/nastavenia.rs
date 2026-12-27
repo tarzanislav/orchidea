@@ -649,6 +649,9 @@ pub enum PrikazSystemu {
     /// **H376, H382:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; ponuka
     /// (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť) a pohotovosť sú jeho
     VypnutKrabicku,
+    /// **Fronta C bod 3:** „Pomocník“ – hostiteľ otvorí Pomocníka (`crate::pomocnik`) nad Nastaveniami; Späť ho
+    /// zavrie späť do Nastavení, Domov až na Domov
+    Pomocnik,
     Zavriet,
 }
 
@@ -739,6 +742,8 @@ pub enum RiadokSystemu {
     /// **Fronta C bod 7:** „Časovač vypnutia“ (Vypnutý · 15 … 120 minút · Po skončení filmu) – Základné, skupina
     /// Filmy a televízia
     CasovacVypnutia,
+    /// **Fronta C bod 3:** „Pomocník“ – úkon (OK otvorí skrátený návod pre domácnosť) – Základné, skupina O systéme
+    Pomocnik,
     /// **H422:** „Rozšírené nastavenia ›“ – posledný riadok Základných; OK otvorí stránku Rozšírené
     Rozsirene,
     /// **H422:** „Vždy AC-3 do TV“ (Vypnuté / Zapnuté) v Rozšírených – tretia voľba priestorového zvuku (H331,
@@ -796,6 +801,7 @@ impl RiadokSystemu {
             RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
             RiadokSystemu::VypnutKrabicku => "nastavenia.vypnut_krabicku",
+            RiadokSystemu::Pomocnik => "pomocnik.nadpis",
             RiadokSystemu::IptvPoloha => "nastavenia.iptv_poloha",
             RiadokSystemu::IptvKvalita => "nastavenia.iptv_kvalita",
             RiadokSystemu::Klavesnica => "nastavenia.klavesnica",
@@ -1144,6 +1150,8 @@ impl NastaveniaSystemu {
         // O systéme stručne: verzia (podrobnosti v Rozšírených a v Stave krabičky); H376, H382: vypnutie krabičky
         p.push(Prvok::Nadpis("nastavenia.skupina.o_systeme"));
         p.push(Prvok::Riadok(R::Verzia));
+        // fronta C bod 3: skrátený návod pre domácnosť na TV
+        p.push(Prvok::Riadok(R::Pomocnik));
         if u.vypnut_krabicku {
             p.push(Prvok::Riadok(R::VypnutKrabicku));
         }
@@ -2201,6 +2209,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::VypnutKrabicku => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::VypnutKrabicku), prekresli: None }
                     }
+                    RiadokSystemu::Pomocnik => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::Pomocnik), prekresli: None }
+                    }
                     // H422: Rozšírené nastavenia – riadok zameraný pri poslednom odchode, inak prvý
                     RiadokSystemu::Rozsirene => {
                         self.prepni(StrankaSystemu::Rozsirene, self.zamerany_rozsirene);
@@ -2391,6 +2402,7 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ZdrojeIptv
                         | RiadokSystemu::ServerMedii
                         | RiadokSystemu::KopiaSystemu
+                        | RiadokSystemu::Pomocnik
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())

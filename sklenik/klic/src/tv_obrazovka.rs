@@ -5927,6 +5927,8 @@ fn relacia_nastaveni(
             // H383: počet dní počasia na Domove – uloží sa, Domov ho dostane po zatvorení Nastavení
             PrikazSystemu::DniPocasia(n) => fronta_c::dni_pocasia(volby, n),
             PrikazSystemu::CasovacVypnutia(c) => fronta_c::nastav_casovac(c), // fronta C bod 7 (u správcu)
+            PrikazSystemu::Pomocnik if fronta_c::pomocnik(o, (n, v, st), vstup, ine) => {} // fronta C bod 3
+            PrikazSystemu::Pomocnik => return KoniecNastaveni::Domov, // Domov v Pomocníkovi (koniec vstupu v `ine`)
             // H409, H441: voľby IPTV na karte (kvalita filmov, pamätať polohu, vymazať polohy) – `vod_poloha`; pri
             // chybe zápisu obnovené údaje ukážu voľbu, ktorá na karte je
             p @ (PrikazSystemu::IptvKvalita4k(_)
@@ -7959,10 +7961,8 @@ fn beh(
     // H337: okno sa otvorilo samo (nič uložené) – miesto domácnosti zo zberača ho zavrie; otvorené používateľom nie
     let mut okno_samo = prve_spustenie;
     if prve_spustenie {
-        let dva_kroky = d.usporiadanie() == orchidea_tv::domov::Usporiadanie::Riadky;
-        let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
-        o.kresli_pocasie(&d, &v, &w);
-        okno = Some(w);
+        // fronta C bod 2: najprv sprievodca prvým štartom (písmo, okraje TV, ovládač), potom okno výberu miesta
+        okno = Some(fronta_c::prvy_start((&mut o, &mut d, &v, &mut st), &mut volby, (vstup, odosli)));
     }
     // A8 (4. 12. 2026): stav obrazu Domova – zhasína ho správca systému (nečinnosť) alebo tlačidlo Vypnúť; H70: stav
     // drží obrazovka (`o.obraz()`) – aj obrazovky nad Domovom (IPTV, Doplnky, Nastavenia) ho menia na tom istom mieste
@@ -8230,7 +8230,7 @@ fn beh(
             posledny_vstup = std::time::Instant::now();
             kluc_s3 = true;
         }
-        let prijate = fc.filtruj_kluc(prijate, (&mut o, &d, &mut v), &mut volby, (&mut okno, &mut okno_samo));
+        let prijate = fc.filtruj_kluc(prijate, (&mut o, &d, &mut v), (&mut okno, &mut okno_samo));
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
             Ok(Vstup::Klaves(kod, m)) => match s3.as_mut() {

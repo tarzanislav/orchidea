@@ -18,11 +18,17 @@
 //! panelom cez celú šírku – verzia systému a posledná aktualizácia ([`StavKrabicky::riadky_aktualizacii`]); zo
 //! štatistík tieto dva riadky odišli (žiadna duplicita).
 //!
+//! **Novinky po aktualizácii (C, vlastník 26. 12. 9:55 cez A):** v paneli Aktualizácie vľavo od „Skontrolovať teraz“
+//! tlačidlo **„Čo je nové“** (◀ ▶ medzi nimi; po otvorení je zamerané Skontrolovať – OK robí to, čo doteraz). OK otvorí
+//! okno noviniek nad obrazovkou ([`crate::novinky::OknoNoviniek`] – to isté ako z oznamu na Domove): vydania od
+//! najnovšieho, OK rozbalí / zbalí, Späť zavrie späť do Stavu ([`OdozvaStavu::Prekresli`]).
+//!
 //! Do grafu ide najviac [`NAJVIAC_VZORIEK`] minútových vzoriek (24 h); hodnoty mimo rozsahu snímača sú medzera,
 //! body sa zlúčia na šírku grafu (priemer stĺpca – kreslenie je rovnako drahé pri 1 aj 24 hodinách).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
+use crate::novinky::{AkciaNoviniek, OknoNoviniek};
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
@@ -140,6 +146,18 @@ pub enum OdozvaStavu {
     /// **H453:** OK na tlačidle „Skontrolovať teraz“ – hostiteľ požiada o kontrolu aktualizácie (obrazovka už ukazuje
     /// „Kontrolujem…“ – prekresliť); výsledok vráti [`StavKrabicky::nastav_vysledok_kontroly`]
     Skontrolovat,
+    /// **Novinky (C):** iné zameranie tlačidla, okno noviniek otvorené, zavreté alebo v ňom kláves – prekresliť
+    Prekresli,
+}
+
+/// **Novinky (C):** zamerané tlačidlo v paneli Aktualizácie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TlacidloStavu {
+    /// „Skontrolovať teraz“ (H453) – zamerané po otvorení
+    #[default]
+    Kontrola,
+    /// „Čo je nové“ – okno noviniek
+    Novinky,
 }
 
 /// **H453 (vlastník 25. 12. 15:07):** ručná kontrola aktualizácie na obrazovke – tlačidlo „Skontrolovať teraz“
@@ -202,9 +220,14 @@ struct Rozlozenie {
 #[derive(Debug, Clone)]
 pub struct StavKrabicky {
     stupnica: StupnicaTv,
+    /// stupnica Domova (bežná) – pre okno noviniek, ako na Domove
+    stupnica_domova: StupnicaTv,
     udaje: UdajeStavu,
     /// **H453:** ručná kontrola aktualizácie
     kontrola: KontrolaAktualizacie,
+    /// **Novinky (C):** zamerané tlačidlo a okno noviniek (keď je otvorené)
+    zamerane: TlacidloStavu,
+    novinky: Option<OknoNoviniek>,
 }
 
 /// Bajty na obrazovku: „512 MB“, „3,8 GB“, „1 863 GB“ (desiatkové jednotky ako výrobcovia diskov).
@@ -309,7 +332,14 @@ pub fn rozsah_teploty(hodnoty: &[Option<f32>], ciel: Option<f32>) -> (f32, f32) 
 impl StavKrabicky {
     /// Nová obrazovka – `st` je stupnica Domova (obrazovka si vezme hustú ako Nastavenia).
     pub fn nova(st: StupnicaTv, u: UdajeStavu) -> StavKrabicky {
-        StavKrabicky { stupnica: st.husta(), udaje: u, kontrola: KontrolaAktualizacie::Nic }
+        StavKrabicky {
+            stupnica: st.husta(),
+            stupnica_domova: st,
+            udaje: u,
+            kontrola: KontrolaAktualizacie::Nic,
+            zamerane: TlacidloStavu::default(),
+            novinky: None,
+        }
     }
 
     /// **H453:** stav ručnej kontroly aktualizácie.
@@ -361,16 +391,51 @@ impl StavKrabicky {
                 == platna_teplota(self.udaje.ciel_c).map(f32::to_bits);
         let pred = (self.riadky(Jazyk::Sk), self.riadky_aktualizacii(Jazyk::Sk));
         self.udaje = u;
+        // pod oknom noviniek (clona) sa zmena nekreslí – Stav sa nakreslí celý po zavretí okna (chladný systém)
         !(grafy && pred == (self.riadky(Jazyk::Sk), self.riadky_aktualizacii(Jazyk::Sk)))
+            && self.novinky.is_none()
     }
 
-    /// Kláves ovládača. **H453:** OK = tlačidlo „Skontrolovať teraz“ (jediné na obrazovke, vždy zamerané) – počas
-    /// kontroly nič (žiadny druhý beh); Späť a Domov zavrú.
+    /// **Novinky (C):** zamerané tlačidlo v paneli Aktualizácie.
+    pub fn zamerane(&self) -> TlacidloStavu {
+        self.zamerane
+    }
+
+    /// **Novinky (C):** okno noviniek, keď je otvorené.
+    pub fn novinky(&self) -> Option<&OknoNoviniek> {
+        self.novinky.as_ref()
+    }
+
+    /// Kláves ovládača. **H453:** OK na „Skontrolovať teraz“ – počas kontroly nič (žiadny druhý beh); Späť a Domov
+    /// zavrú. **Novinky (C):** ◀ ▶ medzi „Čo je nové“ a „Skontrolovať teraz“; OK na „Čo je nové“ otvorí okno noviniek
+    /// – kým je otvorené, klávesy idú doň (Späť ho zavrie späť do Stavu).
     pub fn kluc(&mut self, k: Kluc) -> OdozvaStavu {
-        match k {
-            Kluc::Spat | Kluc::Domov => OdozvaStavu::Zavriet,
-            Kluc::Ok if self.kontrola == KontrolaAktualizacie::Bezi => OdozvaStavu::Nic,
-            Kluc::Ok => {
+        if let Some(okno) = self.novinky.as_mut() {
+            return match okno.kluc(k) {
+                AkciaNoviniek::Nic => OdozvaStavu::Nic,
+                AkciaNoviniek::Prekresli => OdozvaStavu::Prekresli,
+                AkciaNoviniek::Zavriet => {
+                    self.novinky = None;
+                    OdozvaStavu::Prekresli
+                }
+            };
+        }
+        match (k, self.zamerane) {
+            (Kluc::Spat | Kluc::Domov, _) => OdozvaStavu::Zavriet,
+            (Kluc::Vlavo, TlacidloStavu::Kontrola) => {
+                self.zamerane = TlacidloStavu::Novinky;
+                OdozvaStavu::Prekresli
+            }
+            (Kluc::Vpravo, TlacidloStavu::Novinky) => {
+                self.zamerane = TlacidloStavu::Kontrola;
+                OdozvaStavu::Prekresli
+            }
+            (Kluc::Ok, TlacidloStavu::Novinky) => {
+                self.novinky = Some(OknoNoviniek::vsetky(1));
+                OdozvaStavu::Prekresli
+            }
+            (Kluc::Ok, _) if self.kontrola == KontrolaAktualizacie::Bezi => OdozvaStavu::Nic,
+            (Kluc::Ok, _) => {
                 self.kontrola = KontrolaAktualizacie::Bezi;
                 OdozvaStavu::Skontrolovat
             }
@@ -494,6 +559,26 @@ impl StavKrabicky {
         self.tlacidlo_v(&k, &ro)
     }
 
+    /// **Novinky (C):** tlačidlo „Čo je nové“ (body) – vľavo od „Skontrolovať teraz“ (skúšky).
+    pub fn tlacidlo_noviniek(&self, j: Jazyk) -> Obdlznik {
+        let k = Kreslic::novy(16.0, 16.0, 1.0, 0);
+        let ro = self.rozlozenie(&k, j);
+        self.tlacidlo_noviniek_v(&k, &ro)
+    }
+
+    fn tlacidlo_noviniek_v(&self, k: &Kreslic, ro: &Rozlozenie) -> Obdlznik {
+        let st = &self.stupnica;
+        let b = self.tlacidlo_v(k, ro);
+        let w = Jazyk::VSETKY
+            .iter()
+            .map(|j| k.sirka(texty::text(*j, "novinky.nadpis"), st.text))
+            .fold(0.0, f32::max)
+            + 2.0 * st.rozmer(24.0);
+        let w = w.min((ro.aktualizacie.w - 2.0 * ro.p) / 4.0);
+        let medzera = st.rozmer(16.0) + 2.0 * RAMIK_TLACIDLA;
+        Obdlznik::novy(b.x - medzera - w, b.y, w, b.h)
+    }
+
     fn tlacidlo_v(&self, k: &Kreslic, ro: &Rozlozenie) -> Obdlznik {
         let st = &self.stupnica;
         let a = ro.aktualizacie;
@@ -504,7 +589,8 @@ impl StavKrabicky {
             .map(|j| k.sirka(texty::text(*j, "stav.kontrola.tlacidlo"), st.text))
             .fold(0.0, f32::max)
             + 2.0 * st.rozmer(24.0);
-        let w = w.min((a.w - 2.0 * ro.p) / 2.0);
+        // Novinky (C): vedľa je aj „Čo je nové“ – najviac tretina panela (nadpis Aktualizácie ostane)
+        let w = w.min((a.w - 2.0 * ro.p) / 3.0);
         Obdlznik::novy(a.x + a.w - ro.p - RAMIK_TLACIDLA - w, a.y + ro.p + RAMIK_TLACIDLA, w, h)
     }
 
@@ -627,14 +713,25 @@ impl StavKrabicky {
             |y: f32| y + (riadok_akt - (HORE - DOLE) * st.text.velkost) / 2.0 + HORE * st.text.velkost;
         let vnutri_akt = a.w - 2.0 * ro.p;
         let nadpis_akt = texty::text(j, "aplikacia.aktualizacie");
-        // H453: tlačidlo „Skontrolovať teraz“ vpravo v riadku nadpisu – jediné, vždy zamerané (ako v API tokenoch)
+        // H453: tlačidlo „Skontrolovať teraz“ vpravo v riadku nadpisu; Novinky (C): vľavo od neho „Čo je nové“,
+        // zamerané je jedno z nich
         let b = self.tlacidlo_v(&k, &ro);
-        k.obdlznik(b.x, b.y, b.w, b.h, b.h / 2.0, zmiesaj(t.plocha_vyssia, t.akcent, 70));
-        let popis = skrat(&k, texty::text(j, "stav.kontrola.tlacidlo"), b.w - r(24.0), st.text);
-        k.text_v_strede(&popis, b.x, b.w, z_riadku(b.y), st.text, t.text);
-        prvky_tv::zameranie(&mut k, t, b.x, b.y, b.w, b.h, b.h / 2.0);
+        let bn = self.tlacidlo_noviniek_v(&k, &ro);
+        for (o, kl, tl) in [
+            (b, "stav.kontrola.tlacidlo", TlacidloStavu::Kontrola),
+            (bn, "novinky.nadpis", TlacidloStavu::Novinky),
+        ] {
+            let zamerane = self.zamerane == tl;
+            let farba = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(o.x, o.y, o.w, o.h, o.h / 2.0, farba);
+            let popis = skrat(&k, texty::text(j, kl), o.w - r(24.0), st.text);
+            k.text_v_strede(&popis, o.x, o.w, z_riadku(o.y), st.text, t.text);
+            if zamerane {
+                prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, o.h / 2.0);
+            }
+        }
         k.text(
-            &skrat(&k, nadpis_akt, (b.x - r(24.0) - a.x - ro.p).max(0.0), st.text),
+            &skrat(&k, nadpis_akt, (bn.x - RAMIK_TLACIDLA - r(24.0) - a.x - ro.p).max(0.0), st.text),
             a.x + ro.p,
             z_riadku(b.y),
             st.text,
@@ -708,6 +805,11 @@ impl StavKrabicky {
                     t.uspech,
                 );
             }
+        }
+        // Novinky (C): okno noviniek nad obrazovkou – bežná stupnica ako na Domove, plocha Stavu (1920 bodov)
+        if let Some(okno) = &self.novinky {
+            let sd = StupnicaTv { sirka_plochy: W, ..self.stupnica_domova };
+            crate::novinky::kresli_nad(&mut k, v, &sd, okno);
         }
         k
     }

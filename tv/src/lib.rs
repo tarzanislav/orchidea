@@ -38,9 +38,15 @@ pub mod otazka;
 pub mod oznam;
 pub mod pisanie;
 pub mod pocasie;
+/// Fronta C bod 3: Pomocník na krabičke (skrátený návod pre domácnosť H415).
+pub mod pomocnik;
 pub mod predpoved;
+/// Fronta C bod 8: program staníc na celý večer a pripomienka relácie.
+pub mod program_vecer;
 pub mod s3;
 pub mod skladanie;
+/// Fronta C bod 2: sprievodca prvým štartom (veľkosť písma, okraje TV, ovládač v skratke).
+pub mod sprievodca;
 /// H242: obrazovka Stav krabičky (štatistiky, graf teploty a vyťaženia).
 pub mod stav_krabicky;
 pub mod stlpec_kategorii;

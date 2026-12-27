@@ -257,6 +257,8 @@ fn pohyb_vyber_a_prikazy() {
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,
+            // fronta C bod 3: Pomocník
+            R::Pomocnik,
             R::Rozsirene,
         ]
     );
@@ -329,6 +331,10 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::Verzia));
     assert_eq!(k(&mut n, Kluc::Ok), None, "verzia je len informácia");
+    // fronta C bod 3: Pomocník – OK je príkaz pre hostiteľa (obrazovku Pomocníka otvorí on)
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Pomocnik));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Pomocnik));
     // H422: Rozšírené nastavenia – OK otvorí stránku Rozšírené na prvom riadku
     k(&mut n, Kluc::Dole);
     assert_eq!(n.zameranie(), Some(R::Rozsirene));
@@ -1540,7 +1546,8 @@ fn h376_vypnut_krabicku_v_nastaveniach() {
     let r = n.riadky();
     // H422: v Základných (O systéme) za Verziou, pred „Rozšírené nastavenia ›“
     let i = r.iter().position(|x| *x == R::VypnutKrabicku).expect("riadok Vypnúť krabičku");
-    assert_eq!((r[i - 1], r[i + 1]), (R::Verzia, R::Rozsirene), "{r:?}");
+    // fronta C bod 3: medzi Verziou a Vypnúť krabičku je Pomocník
+    assert_eq!((r[i - 2], r[i - 1], r[i + 1]), (R::Verzia, R::Pomocnik, R::Rozsirene), "{r:?}");
     assert_eq!(i, r.len() - 2, "predposledný riadok");
     na(&mut n, R::VypnutKrabicku);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VypnutKrabicku));
@@ -1897,6 +1904,7 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
             R::IptvKvalita,
             R::S3PoStarte,
             R::Verzia,
+            R::Pomocnik,
             R::VypnutKrabicku,
             R::Rozsirene,
         ]
@@ -1963,6 +1971,8 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         R::HlaseniaVon,
         R::VypnutKrabicku,
         R::IptvKvalita,
+        R::CasovacVypnutia,
+        R::Pomocnik,
         R::Rozsirene,
         R::PriechodVzdy,
         R::Klavesnica,

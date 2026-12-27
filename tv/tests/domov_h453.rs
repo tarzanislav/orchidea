@@ -229,9 +229,11 @@ fn h453_skontrolovat_teraz() {
     for k in [Kluc::Spat, Kluc::Domov] {
         assert_eq!(s.kluc(k), OdozvaStavu::Zavriet);
     }
-    for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+    for k in [Kluc::Hore, Kluc::Dole, Kluc::Vpravo] {
         assert_eq!(s.kluc(k), OdozvaStavu::Nic);
     }
+    // Novinky (C): ◀ na „Čo je nové“, ▶ späť – OK potom znova Skontrolovať teraz
+    assert_eq!((s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)), (OdozvaStavu::Prekresli, OdozvaStavu::Prekresli));
     // každé slovo má vlastnú vetu (nie všeobecnú), neznáme všeobecnú; vety vo všetkých jazykoch, jedna veta
     for slovo in SLOVA_KONTROLY {
         s.nastav_vysledok_kontroly(slovo);
