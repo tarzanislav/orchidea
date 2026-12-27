@@ -6,7 +6,7 @@
 //! – [`bez_cec_tv`]) a **nepotrebuje obraz** (beží aj s vypnutým televízorom a na umelom monitore HDMI).
 //!
 //! **Zapína sa jednou voľbou** `robot_meranie=ano` v SKLENIK.TXT (predvolene vypnutý; pri `rezim=pouzivatel` – kľúč
-//! kamaráta – nikdy). Voliteľne `robot_rozvrh=7:30,10:00,15:00,18:30,4:00` (ráno, dopoludnie, popoludnie, večer,
+//! kamaráta – nikdy, okrem skúšobného kanála `kanal_pouzivatel=skuska`, H474). Voliteľne `robot_rozvrh=7:30,10:00,15:00,18:30,4:00` (ráno, dopoludnie, popoludnie, večer,
 //! reštart; `-` blok vynechá). Kým je zapnutý, nahrádza bežnú Hýfu (skúšobné filmy H308 nebežia).
 //!
 //! **Rozvrh dňa (vlastník 26. 12. 21:10–22:06)** – každý blok raz denne, ľudské tempo (1–3 s medzi klávesmi, pár
@@ -98,7 +98,10 @@ pub fn rezim(
 ) -> (sklenik_korene::hyfa::RezimHyfy, &'static str) {
     let karta = n.and_then(|n| n.robot);
     let pouzivatel = n.is_some_and(|n| n.pouzivatel);
-    let meranie = tv && !pouzivatel && n.and_then(|n| n.robot_meranie) == Some(true);
+    // H474: obraz u používateľa na skúšobnom kanáli (kľúč vlastníka 02, `kanal_pouzivatel=skuska`) robota smie –
+    // vlastník meria práve túto krabičku; kľúč kamaráta (stabilný kanál) nikdy
+    let skuska = n.is_some_and(|n| n.kanal_pouzivatel_skuska == Some(true));
+    let meranie = tv && (!pouzivatel || skuska) && n.and_then(|n| n.robot_meranie) == Some(true);
     ZAPNUTE.store(meranie, Ordering::Relaxed);
     znacka_zapnute(meranie);
     if meranie {

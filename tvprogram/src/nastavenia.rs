@@ -87,6 +87,62 @@ pub struct NastaveniaTvProgramu {
     pub krajina_vyroby: bool,
     /// v programe ukazovať značku označených relácií (Návrh k stiahnutiu)
     pub znacka_oznacenych: bool,
+    // ---- H473: ďalšie voľby Večernice (`03-data/zobrazenie/nastavenia.json`)
+    /// čo má v programe vyniknúť: filmy, spravy, sport, vsetko
+    pub vyniknut: String,
+    /// nad programom večerné plagáty
+    pub plagaty: bool,
+    /// kresby pri filmoch, v jedálničku a pri oznamoch
+    pub kresby: bool,
+    /// veľkosť písma: bezne, vacsie (× 1,14), velke (× 1,3)
+    pub pismo: String,
+    /// farby podľa druhu relácie
+    pub farby_druhov: bool,
+    /// Prehľad: koľko hodín naraz (0 = podľa šírky okna, 2, 4, 6)
+    pub hodin: u32,
+}
+
+/// Voľby, ktoré sa dajú meniť v Nastaveniach TV programu (poradie riadkov): identifikátor, názov.
+pub const VOLBY_TV: [(&str, &str); 16] = [
+    ("zobrazenie", "Zobrazenie po otvorení"),
+    ("svetlo", "Režim"),
+    ("tema", "Farebná téma"),
+    ("farby", "Farby podľa druhu relácie"),
+    ("vyniknut", "Čo má v programe vyniknúť"),
+    ("pismo", "Veľkosť písma"),
+    ("hodin", "Prehľad – koľko hodín naraz"),
+    ("podrobne", "Stĺpce – podrobne"),
+    ("lenZhody", "Len zhody"),
+    ("plagaty", "Večerné plagáty"),
+    ("kresby", "Kresby"),
+    ("povaha", "Povaha večera"),
+    ("archiv", "Uchovať program v zariadení"),
+    ("odhadReklam", "Odhad reklám pri filmoch"),
+    ("stlmitVidene", "Stlmiť videné"),
+    ("znackaOznacenych", "Značka označených relácií"),
+];
+
+const MOZNOSTI_VYNIKNUT: [(&str, &str); 4] = [
+    ("filmy", "Filmy a seriály"),
+    ("spravy", "Správy a dianie"),
+    ("sport", "Šport"),
+    ("vsetko", "Všetko rovnako"),
+];
+const MOZNOSTI_SVETLO: [(&str, &str); 3] = [("auto", "Podľa zariadenia"), ("den", "Deň"), ("noc", "Noc")];
+const MOZNOSTI_PISMO: [(&str, &str); 3] = [("bezne", "Bežné"), ("vacsie", "Väčšie"), ("velke", "Veľké")];
+const NAZVY_TEM: [&str; 7] = ["Večernica", "Žiara", "Súmrak", "Les", "More", "Levanduľa", "Grafit"];
+
+fn nazov_z<'a>(m: &[(&'a str, &'a str)], h: &str) -> &'a str {
+    m.iter().find(|x| x.0 == h).map_or("", |x| x.1)
+}
+
+fn dalsia(m: &[&str], h: &str) -> String {
+    let i = m.iter().position(|x| *x == h).map_or(0, |i| (i + 1) % m.len());
+    m[i].to_string()
+}
+
+fn ano_nie(b: bool) -> String {
+    if b { "zapnuté".into() } else { "vypnuté".into() }
 }
 
 impl Default for NastaveniaTvProgramu {
@@ -120,6 +176,12 @@ impl Default for NastaveniaTvProgramu {
             stlmit_videne: true,
             krajina_vyroby: true,
             znacka_oznacenych: true,
+            vyniknut: "filmy".into(),
+            plagaty: true,
+            kresby: true,
+            pismo: "bezne".into(),
+            farby_druhov: true,
+            hodin: 0,
         }
     }
 }
@@ -180,6 +242,9 @@ impl NastaveniaTvProgramu {
         b("stlmitVidene", &mut n.stlmit_videne);
         b("krajinaVyroby", &mut n.krajina_vyroby);
         b("znackaOznacenych", &mut n.znacka_oznacenych);
+        b("plagaty", &mut n.plagaty);
+        b("kresby", &mut n.kresby);
+        b("farbyDruhov", &mut n.farby_druhov);
         let t = |k: &str, moznosti: &[&str], v: &mut String| {
             if let Some(x) = jedna_z(&j, k, moznosti) {
                 *v = x;
@@ -196,6 +261,11 @@ impl NastaveniaTvProgramu {
         t("temyPodtema", &["", "priroda", "historicky", "cestopis", "veda"], &mut n.temy_podtema);
         t("temyZoradenie", &["cas", "hodnotenie"], &mut n.temy_zoradenie);
         t("jedalnicekRozsah", &["vecer", "den", "tyzden"], &mut n.jedalnicek_rozsah);
+        t("vyniknut", &["filmy", "spravy", "sport", "vsetko"], &mut n.vyniknut);
+        t("pismo", &["bezne", "vacsie", "velke"], &mut n.pismo);
+        if let Some(h) = cislo(&j, "hodin").filter(|h| [0.0, 2.0, 4.0, 6.0].contains(h)) {
+            n.hodin = h as u32;
+        }
         if let Some(s) = cislo(&j, "silaSosovky").filter(|s| (0.0..=1.0).contains(s)) {
             n.sila_sosovky = s;
         }
@@ -293,7 +363,178 @@ impl NastaveniaTvProgramu {
             ("stlmitVidene".into(), Json::Bool(self.stlmit_videne)),
             ("krajinaVyroby".into(), Json::Bool(self.krajina_vyroby)),
             ("znackaOznacenych".into(), Json::Bool(self.znacka_oznacenych)),
+            ("vyniknut".into(), s(&self.vyniknut)),
+            ("plagaty".into(), Json::Bool(self.plagaty)),
+            ("kresby".into(), Json::Bool(self.kresby)),
+            ("pismo".into(), s(&self.pismo)),
+            ("farbyDruhov".into(), Json::Bool(self.farby_druhov)),
+            ("hodin".into(), Json::from(u64::from(self.hodin))),
         ])
         .zapis()
+    }
+}
+
+impl NastaveniaTvProgramu {
+    /// **H473:** predvolené hodnoty z `nastavenia.json` Večernice (`"format": "nastavenia"`, verzia 1): každá voľba
+    /// s `id` a `predvolene` prepíše predvolenú hodnotu ORCHIDEE; neznáma voľba alebo hodnota mimo možností či
+    /// rozsahu sa preskočí. Merná jednotka rozsahu je v kľúči `mera` (od 27. 12. 2026), staršie súbory ju majú
+    /// v kľúči `jednotka` – berú sa oba (len opis, hodnota sa overuje rozsahom `od` – `do`).
+    pub fn z_vecernice(text: &str) -> Result<NastaveniaTvProgramu, ChybaSuboru> {
+        let j = crate::json::otvor(text, "nastavenia", 1)?;
+        let mut n = NastaveniaTvProgramu::default();
+        for v in j.kluc("nastavenia").map(Json::prvky).unwrap_or_default() {
+            let Some(id) = v.kluc("id").and_then(Json::text) else { continue };
+            let Some(p) = v.kluc("predvolene") else { continue };
+            // možnosti (ak sú) a rozsah (ak je) obmedzujú hodnotu
+            if let Some(Json::Pole(m)) = v.kluc("moznosti")
+                && !matches!(p, Json::Pole(_))
+                && !m.iter().any(|x| x.kluc("hodnota") == Some(p))
+            {
+                continue;
+            }
+            if let (Some(r), Some(c)) = (v.kluc("rozsah"), p.desatinne()) {
+                let od = r.kluc("od").and_then(Json::desatinne).unwrap_or(f64::MIN);
+                let do_ = r.kluc("do").and_then(Json::desatinne).unwrap_or(f64::MAX);
+                if !(od..=do_).contains(&c) {
+                    continue;
+                }
+            }
+            let t = || p.text().unwrap_or_default();
+            let b = || matches!(p, Json::Bool(true));
+            let c = || p.desatinne().unwrap_or(0.0);
+            match id.as_str() {
+                "vyniknut" => n.vyniknut = t(),
+                "plagaty" => n.plagaty = b(),
+                "kresby" => n.kresby = b(),
+                "pismo" => n.pismo = t(),
+                "farby" => n.farby_druhov = t() != "nie",
+                "tema" if TEMY_FARIEB.contains(&t().as_str()) => n.tema_farieb = t(),
+                "svetlo" => n.svetlo = t(),
+                "zoznamyHistry" => n.zoznamy_sledovania = b(),
+                "archiv" => n.archiv = b(),
+                "zobrazenie" => {
+                    let z = Zobrazenie::VSETKY.into_iter().find(|z| z.id() == t());
+                    n.zobrazenie = z.unwrap_or(n.zobrazenie);
+                }
+                "skupina" if SKUPINY.contains(&t().as_str()) => n.skupina = t(),
+                "lenZhody" => n.len_zhody = b(),
+                "hodin" => n.hodin = c() as u32,
+                "sila" => n.sila_sosovky = c(),
+                "podrobne" => n.podrobne = b(),
+                "temy.obdobie" => n.temy_obdobie = t(),
+                "temy.forma" => n.temy_forma = t(),
+                "temy.produkcia" => n.temy_produkcia = t(),
+                "temy.csDo" => n.temy_cs_do = c() as i32,
+                "temy.zoradenie" => n.temy_zoradenie = t(),
+                "jedalnicek.rozsah" => n.jedalnicek_rozsah = t(),
+                "jedalnicek.den" => n.jedalnicek_den = chody_z(p),
+                "jedalnicek.tyzden" => n.jedalnicek_tyzden = chody_z(p),
+                "vecerOd" => n.vecer_od = c() as i64,
+                "vecerDo" => n.vecer_do = c() as i64,
+                "povaha" => {
+                    if let Some(x) = Povaha::z_id(&t()) {
+                        n.povaha = x;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(n)
+    }
+
+    /// Hodnota voľby na obrazovku (riadok Nastavení TV programu – [`VOLBY_TV`]).
+    pub fn hodnota(&self, id: &str) -> String {
+        match id {
+            "zobrazenie" => self.zobrazenie.nazov().into(),
+            "svetlo" => nazov_z(&MOZNOSTI_SVETLO, &self.svetlo).into(),
+            "tema" => TEMY_FARIEB
+                .iter()
+                .position(|t| *t == self.tema_farieb)
+                .map_or(self.tema_farieb.clone(), |i| NAZVY_TEM[i].into()),
+            "farby" => ano_nie(self.farby_druhov),
+            "vyniknut" => nazov_z(&MOZNOSTI_VYNIKNUT, &self.vyniknut).into(),
+            "pismo" => nazov_z(&MOZNOSTI_PISMO, &self.pismo).into(),
+            "hodin" if self.hodin == 0 => "podľa šírky okna".into(),
+            "hodin" => format!("{} hodiny", self.hodin),
+            "podrobne" => ano_nie(self.podrobne),
+            "lenZhody" => ano_nie(self.len_zhody),
+            "plagaty" => ano_nie(self.plagaty),
+            "kresby" => ano_nie(self.kresby),
+            "povaha" => match self.povaha {
+                Povaha::Najlepsi => "Najlepšie hodnotené".into(),
+                Povaha::Pokojny => "Málo prepínania".into(),
+                Povaha::Pestry => "Pestrý mix".into(),
+            },
+            "archiv" => ano_nie(self.archiv),
+            "odhadReklam" => ano_nie(self.odhad_reklam),
+            "stlmitVidene" => ano_nie(self.stlmit_videne),
+            "znackaOznacenych" => ano_nie(self.znacka_oznacenych),
+            _ => String::new(),
+        }
+    }
+
+    /// Ďalšia hodnota voľby (OK v Nastaveniach TV programu – dookola cez možnosti).
+    pub fn prepni(&mut self, id: &str) {
+        let b = |v: &mut bool| *v = !*v;
+        match id {
+            "zobrazenie" => {
+                self.zobrazenie =
+                    Zobrazenie::z_cisla(self.zobrazenie.cislo() % 6 + 1).unwrap_or(self.zobrazenie)
+            }
+            "svetlo" => self.svetlo = dalsia(&["auto", "den", "noc"], &self.svetlo),
+            "tema" => self.tema_farieb = dalsia(&TEMY_FARIEB, &self.tema_farieb),
+            "farby" => b(&mut self.farby_druhov),
+            "vyniknut" => self.vyniknut = dalsia(&["filmy", "spravy", "sport", "vsetko"], &self.vyniknut),
+            "pismo" => self.pismo = dalsia(&["bezne", "vacsie", "velke"], &self.pismo),
+            "hodin" => {
+                self.hodin = match self.hodin {
+                    0 => 2,
+                    2 => 4,
+                    4 => 6,
+                    _ => 0,
+                }
+            }
+            "podrobne" => b(&mut self.podrobne),
+            "lenZhody" => b(&mut self.len_zhody),
+            "plagaty" => b(&mut self.plagaty),
+            "kresby" => b(&mut self.kresby),
+            "povaha" => {
+                self.povaha = match self.povaha {
+                    Povaha::Najlepsi => Povaha::Pokojny,
+                    Povaha::Pokojny => Povaha::Pestry,
+                    Povaha::Pestry => Povaha::Najlepsi,
+                }
+            }
+            "archiv" => b(&mut self.archiv),
+            "odhadReklam" => b(&mut self.odhad_reklam),
+            "stlmitVidene" => b(&mut self.stlmit_videne),
+            "znackaOznacenych" => b(&mut self.znacka_oznacenych),
+            _ => {}
+        }
+    }
+
+    /// Noc? (`svetlo` auto = podľa hodín: 20:00 – 6:00 noc; `minuta_dna` miestneho času)
+    pub fn noc(&self, minuta_dna: i64) -> bool {
+        match self.svetlo.as_str() {
+            "den" => false,
+            "noc" => true,
+            _ => !(360..1200).contains(&minuta_dna.rem_euclid(1440)),
+        }
+    }
+
+    /// Zväčšenie celej obrazovky podľa veľkosti písma (1; 1,14; 1,3).
+    pub fn zvacsenie(&self) -> f32 {
+        match self.pismo.as_str() {
+            "vacsie" => 1.14,
+            "velke" => 1.3,
+            _ => 1.0,
+        }
+    }
+}
+
+fn chody_z(p: &Json) -> Vec<Chod> {
+    match p {
+        Json::Pole(v) => v.iter().filter_map(|x| x.text().and_then(|t| Chod::z_id(&t))).collect(),
+        _ => Vec::new(),
     }
 }

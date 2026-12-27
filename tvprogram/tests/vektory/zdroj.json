@@ -1,5 +1,5 @@
 {
-  "popis": "Skúšobné vzory TV programu z vlastníkovho projektu Večernica (03-data/vektory) – úloha H472, 27. 12. 2026. Len dáta (JSON: vstupy a presné výsledky jadra Večernice s vymyslenými stanicami a reláciami), žiadny kód; súbory sú nezmenené originály (overí nastroje/kontrola_zdrojov.py podľa SHA-256).",
+  "popis": "Skúšobné vzory TV programu z vlastníkovho projektu Večernica (03-data/vektory) – úlohy H472 a H473 (27. 12. 2026). Len dáta (JSON: vstupy a presné výsledky jadra Večernice s vymyslenými stanicami a reláciami), žiadny kód; súbory sú nezmenené originály (overí nastroje/kontrola_zdrojov.py podľa SHA-256).",
   "repozitar": "https://github.com/tarzanislav/vecernica",
   "commit": "6865a1ba7ee0828d6b78e8fbc7e5f37234c8d017",
   "datum_commitu": "2026-12-26",
@@ -9,18 +9,28 @@
   "zmeny": "žiadne – súbory sú prevzaté bajt po bajte",
   "skusky": {
     "tvprogram/tests/vektory.rs": "časová os, odhad reklám, témy a produkcia, krajina a rok z textov, druh a žánre z kategórií, párovanie titulov, filter (30 požiadaviek), večer, jedálniček",
-    "tvprogram/tests/vektory_velke.rs": "539 relácií cez víkend so zmenou letného času: kľúče titulov, televízne dni, 89 požiadaviek (filter), témy, produkcia, večer, 255 skladieb staníc (večer, pripnuté, jedálniček)"
+    "tvprogram/tests/vektory_velke.rs": "539 relácií cez víkend so zmenou letného času (vzory v2, include_str!): kľúče titulov, televízne dni, 89 požiadaviek (filter), témy, produkcia, večer, 255 skladieb staníc (večer, pripnuté, jedálniček)",
+    "tvprogram/tests/pohyb_a_stanice.rs": "pohyb šípkami (pohyb.json), trvalé označenie staníc (parovanie-stanic.json – vymyslený katalóg a dodávatelia, všetky pravidlá STANICE.md; aj vlastný vymyslený katalóg v skúške), označené relácie a presný súbor vyber-relacii (vyber.json), nastavenia Večernice s kľúčom mera"
   },
   "neoverene": "stitky a filter z viet (modul veta – rozbor slovenskej a českej vety) zatiaľ nie sú v ORCHIDEI; skúšky berú hotový filter zo vzoru",
   "subory_sha256": {
     "casova-os.json": "96ef656e7a334693377b15e6efa17a7ce83a60607c13181b56af0dd6bba3f9bd",
     "jedalnicek.json": "9f70c6532585fc06273d6a285ac678cc6a3dec0f04be3be9c65152e0368391e7",
+    "parovanie-stanic.json": "f7bc7e2f480526941656d3c54e9e2ef4b04c0ab4aa38174e8d4798e0fe3d9687",
     "parovanie.json": "acac583046b7efdcb3751919ec106371b0429ae8a5904b84a86e017bb83e5aeb",
-    "poziadavky.json": "b9d32f7532170c38f9166b81da7fe6068dd4b9fdc9cde17fbc7e6912760d5014",
-    "program.json": "a945dfb35c1a7442d17989d158368d54c515f8a7735547e93099287b24bd1e53",
+    "plagaty.json": "7daa0bb5245e2d862c49948d48fda3a1b4292b1959e60581a39072bfc91e6650",
+    "pohyb.json": "10e8b2dff30169a8fdeae1ba6658c2fd6876a5816d90853d7f6c3387f79c9920",
+    "poziadavky.json": "7f99690ea03e8e14361585d20113fc508980d4fa2d974f53d3da4dd9cc47c4f9",
+    "program.json": "bd5b828cd82fdec93a89bc7d3fadee6ecc4b737b5eb5deccac9cb56974d0dc6c",
     "reklamy.json": "3357930b2b036cb1d585aa496299315261c5e16dc23de5e8e4915cb27d671066",
     "temy.json": "e21cb156569b8a7ddbb9c9fb3ae669cf7cd8c19540a7e8fd0d632f11189b0696",
     "texty.json": "81fcda1e3c702d12183378d814a261ddce5178f3cfda69cfbc22adb02638d728",
-    "vecer.json": "006c90f11cead4ed8a061df3a373f6350667fc0d324ec89f8a5c1cb0599a1f65"
-  }
+    "vahy.json": "7e366c5df934943f110fdbff1a3da2d330e624019f71d503044d1532c5297acc",
+    "vecer.json": "006c90f11cead4ed8a061df3a373f6350667fc0d324ec89f8a5c1cb0599a1f65",
+    "velky-program.json": "56f40b53e58002fea777195729d1638a1457161775f9a70cf86138630ee242ef",
+    "velky-vysledky.json": "b3ca9c3d2939f75ffc00ec3d6724452a921c86da951b909231f79d8b1c0deec0",
+    "vyber.json": "7a13bdce8127d42d64d9956a0e1e23d08820b97a0288c9cce493999afa9ea83d"
+  },
+  "verzia_vzorov": "2 (doplnok 0) – pracovná verzia balíka podkladov z 27. 12. 2026 (vecernica-podklady-vzory-2), mená skutočných staníc nahradené vymyslenými; na GitHube budú s prvým vydaním",
+  "poznamka_commit": "commit a dátum vyššie platia pre pôvodné vzory verzie 1 (H472); súbory teraz zodpovedajú vzorom verzie 2 z pracovného balíka"
 }

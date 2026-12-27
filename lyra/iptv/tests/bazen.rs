@@ -106,8 +106,8 @@ fn xtream(ciel: &str) -> Vec<u8> {
             r#"[{"category_id":"1","category_name":"Správy","parent_id":0}]"#
         }
         "get_live_streams" => {
-            r#"[{"num":1,"name":"Jednotka","stream_type":"live","stream_id":101,"category_id":"1"},
-               {"num":2,"name":"Dvojka","stream_type":"live","stream_id":102,"category_id":"1"}]"#
+            r#"[{"num":1,"name":"Lipka","stream_type":"live","stream_id":101,"category_id":"1"},
+               {"num":2,"name":"Čajka","stream_type":"live","stream_id":102,"category_id":"1"}]"#
         }
         "get_short_epg" => r#"{"epg_listings":[]}"#,
         _ => "[]",

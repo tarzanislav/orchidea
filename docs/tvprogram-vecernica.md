@@ -1,4 +1,4 @@
-# TV program z Večernice v ORCHIDEI (H472)
+# TV program z Večernice v ORCHIDEI (H472, H473)
 
 Stav k 27. 12. 2026. Balík **`orchidea-tvprogram`** (`tvprogram/`, vrstva 2, prenosný – krabička aj Windows) je
 vlastné jadro TV programu v Ruste podľa **skúšobných vzorov** vlastníkovho projektu Večernica (spôsob „vlastný kód
@@ -133,3 +133,31 @@ používa to, čo je v repozitári Večernice teraz (`tokeny.css`, `stav.ts`, `o
 11. **Vzory pre stanice a skupiny** (`zaradStanicu`, `skupinyStanice`) a pre `hodiny` časovej osi.
 12. **Texty na obrazovku** (názvy chodov, dôvody výberu v jedálničku, popisy štítkov) v jednom súbore, aby sa dali
     preložiť.
+
+## 6. H473 – obrazovky TV programu a Návrh k stiahnutiu (27. 12. 2026)
+
+Body 1–6 z časti 5 prišli (pracovná verzia podkladov z 27. 12. 2026, vzory verzie 2) a sú zapojené:
+
+| Čo | Kde v ORCHIDEI | Overenie |
+|---|---|---|
+| farby 7 tém (deň, noc) a 8 druhov z `tokeny.json` | `tv/src/tvprogram/tokeny.rs` (len hodnoty) | kreslenie deň/noc |
+| miery 6 zobrazení a okien z `rozlozenie.json` (1280 × 720, × 1,5 na 1920 × 1080) | `tv/src/tvprogram/rozlozenie.rs` | `tv/tests/tvprogram_h473.rs` – polohy prvých prvkov pri oboch rozlíšeniach |
+| obrazovky Teraz, Prehľad, Stĺpce, Témy, Zoznam; detail relácie, lišta označených | `tv/src/tvprogram/{obrazovka,kreslenie}.rs` | tamže (pohyb, označovanie, myš) |
+| pohyb šípkami (`ovladanie.json`, `pohyb.json`) | `tvprogram::pohyb::najblizsi` | `pohyb.json` – všetky smery |
+| trvalé označenie staníc (`STANICE.md`) | `tvprogram::stanice` (katalóg sa načíta za behu, pamäť 7 dní) | `parovanie-stanic.json` + vlastný vymyslený katalóg |
+| `vyber-relacii` (`idStanice`, `najviacNaraz`) | `tvprogram::oznacene` | `vyber.json` – presný súbor |
+| nastavenia (`nastavenia.json`, kľúč rozsahu `mera` aj starší `jednotka`) | `NastaveniaTvProgramu::z_vecernice`, `VOLBY_TV` | `pohyb_a_stanice.rs` |
+| veľké vzory (539 relácií) | `tests/vektory_velke.rs` cez `include_str!` | prechádza |
+
+**Aplikácia ORCHIDEA pre Windows:** ľavé menu Živá TV · **TV program** · Filmy · Seriály · … · Na stiahnutie ·
+Sťahovanie · Nastavenia. Program sa načíta po staniciach, ktoré sú na obrazovke (pamäť 12 h na disku), katalóg
+staníc z verejnej adresy Večernice raz za 7 dní (bez siete uložený). Žlté / O označí reláciu: skončená v archíve
+je hneď v návrhu, budúca čaká („stiahne sa po odvysielaní“). V **Návrhu k stiahnutiu** OK na položke spustí krátku
+sondu stôp a ukáže všetky stopy zaškrtnuté; odznačená stopa sa nezapíše (`VyberStop::Okrem`); diely seriálov bez
+automatických kapitol. Nastavenia: skupina TV program (16 volieb) a Sťahovanie (jazyky dabingu, kapitoly, každých
+N minút).
+
+**Ešte chýba:** Jedálniček na obrazovke (len oznam), požiadavka vetou (modul `veta`), skupiny staníc (len Všetky),
+kresby tém, váha relácií a plagáty podľa vzorov `vahy.json` a `plagaty.json` (súbory sú v repozitári, vlastné
+pravidlá zatiaľ neoverené), XMLTV z účtu (program ide po staniciach cez API), žlté tlačidlo ovládača na krabičke
+(KLÍČ ho pošle ako `O`, keď TV program zapne).

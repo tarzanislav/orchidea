@@ -333,7 +333,7 @@ mod skusky {
     use super::*;
 
     const ZOZNAM: &str = "\u{feff}#EXTM3U url-tvg=\"http://epg.priklad.sk/a.xml,http://epg.priklad.sk/b.xml\" x-tvg-url=\"http://epg.priklad.sk/a.xml\"\r\n\
-#EXTINF:-1 tvg-id=\"jednotka.sk\" tvg-name=\"Jednotka HD\" tvg-logo=\"logo/j.png\" group-title=\"Správy, šport\" tvg-chno=\"1\" catchup=\"default\" catchup-days=\"7\",Jednotka\r\n\
+#EXTINF:-1 tvg-id=\"lipka.sk\" tvg-name=\"Lipka HD\" tvg-logo=\"logo/j.png\" group-title=\"Správy, šport\" tvg-chno=\"1\" catchup=\"default\" catchup-days=\"7\",Lipka\r\n\
 http://iptv.priklad.sk:8080/live/u/p/101.ts\r\n\
 \r\n\
 #EXTGRP:Hudba\n\
@@ -355,16 +355,16 @@ udp://@239.1.1.1:1234\n\
         assert_eq!(z.program, ["http://epg.priklad.sk/a.xml", "http://epg.priklad.sk/b.xml"]);
         assert_eq!(z.stanice.len(), 4);
         let j = &z.stanice[0];
-        assert_eq!(j.meno, "Jednotka");
+        assert_eq!(j.meno, "Lipka");
         assert_eq!(j.adresa, "http://iptv.priklad.sk:8080/live/u/p/101.ts");
         assert_eq!(j.skupina.as_deref(), Some("Správy, šport"));
         assert_eq!(j.logo.as_deref(), Some("http://iptv.priklad.sk/zoznamy/logo/j.png"));
-        assert_eq!(j.tvg_id.as_deref(), Some("jednotka.sk"));
-        assert_eq!(j.tvg_meno.as_deref(), Some("Jednotka HD"));
+        assert_eq!(j.tvg_id.as_deref(), Some("lipka.sk"));
+        assert_eq!(j.tvg_meno.as_deref(), Some("Lipka HD"));
         assert_eq!(j.cislo, Some(1));
         assert_eq!(j.trvanie_s, None);
         assert_eq!(j.archiv, Some(Archiv { sposob: Some("default".into()), dni: Some(7), zdroj: None }));
-        assert_eq!(j.atribut("TVG-ID"), Some("jednotka.sk"));
+        assert_eq!(j.atribut("TVG-ID"), Some("lipka.sk"));
         let r = &z.stanice[1];
         assert_eq!(r.meno, "Rádio „Ž“");
         assert_eq!(r.adresa, "http://iptv.priklad.sk/zoznamy/radio/zet.m3u8");

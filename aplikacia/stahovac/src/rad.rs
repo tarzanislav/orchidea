@@ -12,7 +12,8 @@
 use crate::rozpracovane::{self, Rozpracovane};
 use crate::siet::SietOrchidea;
 use lyra_stiahnutie::{
-    ChybaStiahnutia, DruhChyby, Hotove, PlanStiahnutia, StavStopy, Udalost, VolbyPrebalenia, VolbyStahovania,
+    ChybaStiahnutia, DruhChyby, Hotove, PlanStiahnutia, StavStopy, Udalost, VolbyKapitol, VolbyPrebalenia,
+    VolbyStahovania, VyberStop,
 };
 use orchidea_media::DruhStopy;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,15 @@ pub struct HotovySubor {
     pub preskocenych: usize,
 }
 
+/// **H473:** voľby jednej úlohy – výber stôp z návrhu k stiahnutiu a kapitoly (diely seriálov bez automatických
+/// kapitol – pravidlo Universum).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VolbyUlohy {
+    pub vyber: VyberStop,
+    /// `Some(false)` = bez automatických kapitol, `None` = podľa nastavení
+    pub kapitoly: Option<bool>,
+}
+
 /// Úloha v rade.
 #[derive(Debug, Clone)]
 pub struct Uloha {
@@ -97,6 +107,8 @@ pub struct Uloha {
     pub stav: StavUlohy,
     pub pokrok: Pokrok,
     pub hotovy: Option<HotovySubor>,
+    /// H473: výber stôp a kapitoly
+    pub volby: VolbyUlohy,
 }
 
 impl Uloha {
@@ -184,7 +196,13 @@ impl Rad {
                                 q.ulohy[i].pokrok = Pokrok::default();
                                 q.bezi = Some(q.ulohy[i].id);
                                 q.po_zastaveni = None;
-                                break (q.ulohy[i].clone(), q.volby.clone());
+                                let mut v = q.volby.clone();
+                                // H473: výber stôp a kapitoly úlohy
+                                v.prebalenie.vyber = q.ulohy[i].volby.vyber.clone();
+                                if let Some(k) = q.ulohy[i].volby.kapitoly {
+                                    v.prebalenie.kapitoly.automaticke &= k;
+                                }
+                                break (q.ulohy[i].clone(), v);
                             }
                             q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                         }
@@ -267,8 +285,21 @@ impl Rad {
 
     /// Voľby sťahovania (preferované jazyky) pre ďalšie úlohy.
     pub fn nastav_jazyky(&self, jazyky: &[String]) {
+        self.nastav_prebalenie(jazyky, true, 5);
+    }
+
+    /// **H473:** preferované jazyky dabingu a automatické kapitoly (každých `kazdych_min` minút).
+    pub fn nastav_prebalenie(&self, jazyky: &[String], kapitoly: bool, kazdych_min: u32) {
         self.zamok().volby = VolbyStahovania {
-            prebalenie: VolbyPrebalenia { preferovane_jazyky: jazyky.to_vec(), ..VolbyPrebalenia::default() },
+            prebalenie: VolbyPrebalenia {
+                preferovane_jazyky: jazyky.to_vec(),
+                kapitoly: VolbyKapitol {
+                    automaticke: kapitoly,
+                    kazdych_min: kazdych_min.clamp(1, 240),
+                    ..VolbyKapitol::default()
+                },
+                ..VolbyPrebalenia::default()
+            },
             ..VolbyStahovania::default()
         };
     }
@@ -292,6 +323,18 @@ impl Rad {
         zaznam: Rozpracovane,
         pozastavena: bool,
     ) -> Option<u64> {
+        self.pridaj_s(nazov, plan, zaznam, pozastavena, VolbyUlohy::default())
+    }
+
+    /// **H473:** pridá úlohu s výberom stôp a kapitolami.
+    pub fn pridaj_s(
+        &self,
+        nazov: &str,
+        plan: PlanStiahnutia,
+        zaznam: Rozpracovane,
+        pozastavena: bool,
+        volby: VolbyUlohy,
+    ) -> Option<u64> {
         let mut q = self.zamok();
         if let Some(i) = q.ulohy.iter().position(|u| u.plan.kluc == plan.kluc) {
             // chybnú úlohu nahradí nová (znova), inak nič
@@ -313,6 +356,7 @@ impl Rad {
             stav: if pozastavena { StavUlohy::Pozastavena } else { StavUlohy::Caka },
             pokrok: Pokrok::default(),
             hotovy: None,
+            volby,
         });
         drop(q);
         self.spolocne.1.notify_all();

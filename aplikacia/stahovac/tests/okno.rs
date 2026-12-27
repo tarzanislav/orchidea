@@ -101,8 +101,8 @@ fn kluce(r: &mut Riadenie, k: &[Kluc]) {
     }
 }
 
-/// Ľavé menu Živej TV: položka `n` (0 Živá TV, 1 Filmy, 2 Seriály, 3 Hľadať, 4 Obľúbené, 5 História,
-/// 6 Na stiahnutie, 7 Sťahovanie, 8 Nastavenia) → OK.
+/// Ľavé menu Živej TV: položka `n` (0 Živá TV, 1 TV program, 2 Filmy, 3 Seriály, 4 Hľadať, 5 Obľúbené,
+/// 6 História, 7 Na stiahnutie, 8 Sťahovanie, 9 Nastavenia – H473 pridal TV program) → OK.
 fn menu(r: &mut Riadenie, n: usize) {
     if r.meno_obrazovky() != "ziva" {
         r.kluc(Kluc::Domov);
@@ -177,7 +177,7 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert!(obraz_zivej.iter().any(|&b| b != obraz_zivej[0]), "obraz nie je prázdny");
 
     // ľavé menu → Filmy → kategórie VOD a položky; mriežka: druhý film (MP4) → detail
-    menu(&mut r, 1);
+    menu(&mut r, 2);
     cakaj(&mut r, "položky filmov", |r| {
         r.ziva().unwrap().vod().is_some_and(|k| k.polozky().is_some_and(|p| p.len() == 2))
     });
@@ -197,7 +197,7 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert_eq!(r.navrh().len(), 1);
 
     // menu → Na stiahnutie → OK na Stiahnuť všetko → rad → hotové
-    menu(&mut r, 6);
+    menu(&mut r, 7);
     assert_eq!(r.sekcia(), Sekcia::NavrhKStiahnutiu);
     assert_eq!(r.stahovanie().unwrap().udaje().navrh.len(), 2, "Stiahnuť všetko a položka");
     r.kluc(Kluc::Ok);
@@ -303,7 +303,7 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     assert!(std::fs::read_to_string(app.join("navrh.txt")).unwrap().contains("archiv"), "návrh na disku");
 
     // Na stiahnutie → Stiahnuť všetko → plán archívu
-    menu(&mut r, 6);
+    menu(&mut r, 7);
     r.kluc(Kluc::Ok);
     cakaj(&mut r, "plán archívu", |_| !plany.lock().unwrap().is_empty());
     let p = plany.lock().unwrap()[0].clone();
@@ -311,10 +311,10 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     assert!(p.meno_suboru.contains("Ranná relácia"), "{}", p.meno_suboru);
 
     // menu → Nastavenia → archív skôr o 7 min (riadok 7)
-    menu(&mut r, 8);
+    menu(&mut r, 9);
     assert_eq!(r.meno_obrazovky(), "stahovanie");
     assert_eq!(r.sekcia(), Sekcia::Nastavenia);
-    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 11);
+    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 13);
     for _ in 0..7 {
         r.kluc(Kluc::Dole);
     }
@@ -418,7 +418,7 @@ fn serial_cela_seria_do_navrhu_a_po_dieloch() {
     let mut r = Riadenie::nova(prostredie(&app, Some(u), zapisovac(plany.clone())), Arc::new(|| {}));
     cakaj(&mut r, "Živá TV", |r| r.meno_obrazovky() == "ziva");
     // menu → Seriály → položky → detail
-    menu(&mut r, 2);
+    menu(&mut r, 3);
     cakaj(&mut r, "seriály", |r| {
         r.ziva().unwrap().vod().is_some_and(|k| k.polozky().is_some_and(|p| p.len() == 1))
     });
@@ -441,12 +441,16 @@ fn serial_cela_seria_do_navrhu_a_po_dieloch() {
     assert_eq!(n[0].zaznam.kluc(), "vod:diel:9003");
     assert_eq!(n[1].zaznam.kluc(), "vod:diel:9001");
     assert!(n[1].nazov.contains("S01E01 Pilot"), "{}", n[1].nazov);
-    assert!(n.iter().all(|p| p.stopy.is_none()), "všetky stopy (výber stôp neskôr)");
-    // Na stiahnutie → druhá položka: okno → Stiahnuť teraz; potom Stiahnuť všetko
-    menu(&mut r, 6);
-    kluce(&mut r, &[Kluc::Dole, Kluc::Dole, Kluc::Ok, Kluc::Ok]);
+    assert!(n.iter().all(|p| p.stopy.is_none()), "všetky stopy (výber stôp až v návrhu)");
+    // Na stiahnutie → druhá položka: ☰ okno (Stopy a titulky · Stiahnuť teraz · Odobrať) → Stiahnuť teraz;
+    // potom Stiahnuť všetko
+    menu(&mut r, 7);
+    kluce(&mut r, &[Kluc::Dole, Kluc::Dole, Kluc::Ponuka, Kluc::Dole, Kluc::Ok]);
     assert_eq!(r.navrh().len(), 1);
     assert_eq!(r.rad().snimka()[0].kluc(), "vod:diel:9001");
+    // H473: diel seriálu bez automatických kapitol (pravidlo Universum), všetky stopy
+    assert_eq!(r.rad().snimka()[0].volby.kapitoly, Some(false));
+    assert_eq!(r.rad().snimka()[0].volby.vyber, lyra_stiahnutie::VyberStop::Vsetky);
     kluce(&mut r, &[Kluc::Zaciatok, Kluc::Ok]);
     assert!(r.navrh().is_empty());
     assert_eq!(r.rad().snimka().len(), 2);

@@ -1,0 +1,386 @@
+{
+ "format": "rozlozenie",
+ "verzia": 1,
+ "poznamka": "Namerané v hotovom programe v televíznom režime pri úvodnej polohe, v bodoch obrazovky; x a y sú od ľavého horného rohu. Pri opakovaných prvkoch je tu prvý, krokX a krokY je rozostup k ďalšiemu a naObrazovke počet viditeľných. Mená písma a farieb sú z tokeny.json. Šírky a výšky textov závisia od obsahu, záväzné sú stĺpce, riadky a rozostupy.",
+ "zobrazenia": {
+  "teraz": "Teraz",
+  "sosovka": "Prehľad",
+  "stlpce": "Stĺpce",
+  "temy": "Témy",
+  "zoznam": "Zoznam",
+  "vecer": "Jedálniček"
+ },
+ "okna": {
+  "detail": "detail relácie",
+  "stanica": "program jednej stanice",
+  "oznacene": "označené relácie"
+ },
+ "velkosti": {
+  "1280x720": {
+   "zobrazenia": {
+    "teraz": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "skupiny", "x": 32, "y": 142.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 188.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "plagatyNadpis", "x": 32, "y": 318, "sirka": 112, "vyska": 45.3, "popis": "Dnes večer" },
+     { "cast": "plagat", "x": 144, "y": 236.2, "sirka": 212.8, "vyska": 209, "naObrazovke": 5, "krokX": 222.8, "popis": "najviac päť plagátov rovnakej šírky; pri menej ako troch sa celý pás vynechá" },
+     { "cast": "plagatKresba", "x": 249.8, "y": 243.2, "sirka": 98, "vyska": 98, "naObrazovke": 5, "popis": "kresba vpravo hore; majú ju všetky plagáty, alebo žiadny" },
+     { "cast": "karta", "x": 32, "y": 471.2, "sirka": 386.7, "vyska": 282, "naObrazovke": 3, "krokX": 414.7, "krokY": 308, "popis": "stanica: hlavička, čo beží, dve ďalšie relácie" },
+     { "cast": "kartaStanica", "x": 32, "y": 471.2, "sirka": 386.7, "vyska": 32, "naObrazovke": 3, "krokX": 414.7, "krokY": 308, "popis": "názov stanice a hviezda na zaradenie do Môjho programu" },
+     { "cast": "kartaBezi", "x": 32, "y": 508.2, "sirka": 386.7, "vyska": 108.8, "naObrazovke": 3, "krokX": 414.7, "krokY": 308, "popis": "práve beží: názov, údaje, priebeh, koľko ostáva" },
+     { "cast": "kartaDalej", "x": 32, "y": 622, "sirka": 386.7, "vyska": 62, "naObrazovke": 6, "krokY": 62, "popis": "ďalšie relácie, čas vľavo" }
+    ],
+    "sosovka": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 32, "y": 142.2, "sirka": 87, "vyska": 42, "naObrazovke": 7, "krokX": 95, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 32, "y": 190.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 236.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "skoky", "x": 32, "y": 272.2, "sirka": 66.8, "vyska": 42, "naObrazovke": 3, "krokX": 72.8, "popis": "rýchle skoky na čas" },
+     { "cast": "hodiny", "x": 874.8, "y": 272.2, "sirka": 89, "vyska": 42, "naObrazovke": 4, "krokX": 97, "popis": "koľko hodín naraz" },
+     { "cast": "plagatyNadpis", "x": 32, "y": 408, "sirka": 112, "vyska": 45.3, "popis": "Dnes večer" },
+     { "cast": "plagat", "x": 144, "y": 326.2, "sirka": 212.8, "vyska": 209, "naObrazovke": 5, "krokX": 222.8, "popis": "najviac päť plagátov rovnakej šírky; pri menej ako troch sa celý pás vynechá" },
+     { "cast": "plagatKresba", "x": 249.8, "y": 333.2, "sirka": 98, "vyska": 98, "naObrazovke": 5, "popis": "kresba vpravo hore; majú ju všetky plagáty, alebo žiadny" },
+     { "cast": "casovaOs", "x": 172, "y": 559.2, "sirka": 1076, "vyska": 30, "popis": "celé hodiny a čas teraz ako vyplnený štítok" },
+     { "cast": "riadokStanice", "x": 32, "y": 589.2, "sirka": 1216, "vyska": 55, "naObrazovke": 3, "krokY": 55, "popis": "jeden riadok na stanicu" },
+     { "cast": "menoStanice", "x": 32, "y": 604.2, "sirka": 140, "vyska": 24, "naObrazovke": 3, "krokY": 55, "popis": "názov a krajina" },
+     { "cast": "draha", "x": 172, "y": 589.2, "sirka": 1076, "vyska": 54, "naObrazovke": 3, "krokY": 55, "popis": "políčka relácií podľa času; medzera medzi políčkami je 2 body" },
+     { "cast": "policko", "x": 172, "y": 592.2, "sirka": 186.3, "vyska": 48, "naObrazovke": 19, "krokX": 188.3, "krokY": 55, "popis": "relácia" },
+     { "cast": "ciaraTeraz", "x": 494.8, "y": 589.2, "sirka": 2, "vyska": 715, "popis": "zvislá čiara cez všetky riadky" }
+    ],
+    "stlpce": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 32, "y": 142.2, "sirka": 87, "vyska": 42, "naObrazovke": 7, "krokX": 95, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 32, "y": 190.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 236.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "casti", "x": 32, "y": 272.2, "sirka": 100, "vyska": 42, "naObrazovke": 7, "krokX": 106, "popis": "skok na časť dňa" },
+     { "cast": "podrobnost", "x": 1058.3, "y": 272.2, "sirka": 96.3, "vyska": 42, "naObrazovke": 2, "krokX": 104.3, "popis": "Podrobne, Stručne" },
+     { "cast": "tabulka", "x": 32, "y": 320.2, "sirka": 1216, "vyska": 570, "popis": "posúva sa v oboch smeroch, hlavičky ostávajú" },
+     { "cast": "stanica", "x": 66, "y": 321.2, "sirka": 196, "vyska": 44, "naObrazovke": 7, "krokX": 196, "popis": "hlavička stĺpca" },
+     { "cast": "castDna", "x": 32, "y": 365.2, "sirka": 34, "vyska": 175.8, "naObrazovke": 2, "krokY": 175.8, "popis": "zvislý nápis vľavo" },
+     { "cast": "polozka", "x": 71, "y": 369.2, "sirka": 187, "vyska": 58.3, "naObrazovke": 20, "krokY": 175.8, "popis": "relácia" }
+    ],
+    "temy": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 32, "y": 142.2, "sirka": 87, "vyska": 42, "naObrazovke": 9, "krokX": 95, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 32, "y": 190.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 236.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "prepinace", "x": 32, "y": 272.2, "sirka": 292.1, "vyska": 40, "naObrazovke": 3, "krokX": 314.1, "popis": "forma, krajina, zoradenie" },
+     { "cast": "register", "x": 32, "y": 322.2, "sirka": 116.7, "vyska": 42, "naObrazovke": 13, "krokX": 122.7, "krokY": 48, "popis": "témy s počtom" },
+     { "cast": "tema", "x": 32, "y": 432.2, "sirka": 376, "vyska": 551.5, "naObrazovke": 3, "krokX": 420, "krokY": 581.5, "popis": "téma v stĺpci" },
+     { "cast": "titul", "x": 32, "y": 471.7, "sirka": 376, "vyska": 58.5, "naObrazovke": 15, "krokX": 420, "krokY": 58.5, "popis": "titul raz, pod ním kedy a kde" }
+    ],
+    "zoznam": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 32, "y": 142.2, "sirka": 87, "vyska": 42, "naObrazovke": 7, "krokX": 95, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 32, "y": 190.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 236.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "usek", "x": 32, "y": 272.2, "sirka": 1216, "vyska": 40.5, "naObrazovke": 1, "krokY": 559.5, "popis": "Práve beží, potom každá hodina" },
+     { "cast": "riadok", "x": 32, "y": 316.7, "sirka": 588, "vyska": 62, "naObrazovke": 12, "krokX": 628, "krokY": 85.3, "popis": "dva stĺpce, čas vľavo" }
+    ],
+    "vecer": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1280, "vyska": 130.2, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 32, "y": 20.3, "sirka": 124.8, "vyska": 31.5, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 178.8, "y": 14, "sirka": 62.8, "vyska": 44, "naObrazovke": 6, "krokX": 64.8, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 978.8, "y": 14, "sirka": 90.4, "vyska": 44, "naObrazovke": 3, "krokX": 94.4, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 32, "y": 68, "sirka": 1216, "vyska": 52.2, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 32, "y": 142.2, "sirka": 87, "vyska": 42, "naObrazovke": 7, "krokX": 95, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 32, "y": 190.2, "sirka": 170.4, "vyska": 40, "naObrazovke": 8, "krokX": 172.4, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 32, "y": 236.2, "sirka": 1216, "vyska": 24, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "rozsah", "x": 32, "y": 273.2, "sirka": 104.7, "vyska": 40, "naObrazovke": 3, "krokX": 106.7, "popis": "večer, deň, týždeň" },
+     { "cast": "chody", "x": 351.8, "y": 272.2, "sirka": 84.2, "vyska": 42, "naObrazovke": 7, "krokX": 92.2, "popis": "ktoré chody" },
+     { "cast": "jedlo", "x": 32, "y": 350.6, "sirka": 1100, "vyska": 137.3, "naObrazovke": 3, "krokY": 137.3, "popis": "chod, relácia, dôvod, výmena" },
+     { "cast": "chod", "x": 32, "y": 366.6, "sirka": 128, "vyska": 79.8, "naObrazovke": 3, "krokY": 137.3, "popis": "názov chodu" },
+     { "cast": "relacia", "x": 178, "y": 366.6, "sirka": 676, "vyska": 79.8, "naObrazovke": 3, "krokY": 137.3, "popis": "názov, kedy a kde, dĺžka" },
+     { "cast": "vymena", "x": 872, "y": 366.6, "sirka": 260, "vyska": 104.3, "naObrazovke": 3, "krokY": 137.3, "popis": "Iné a náhrady" }
+    ]
+   },
+   "okna": {
+    "detail": [
+     { "cast": "okno", "x": 330, "y": 43.2, "sirka": 620, "vyska": 633.6, "popis": "detail relácie" },
+     { "cast": "zahlavie", "x": 330, "y": 43.2, "sirka": 620, "vyska": 135, "popis": "plocha druhu, kresba vpravo" },
+     { "cast": "databazy", "x": 356, "y": 271.2, "sirka": 136, "vyska": 42, "naObrazovke": 4, "krokX": 144, "popis": "odkazy do databáz" },
+     { "cast": "akcie", "x": 356, "y": 328.2, "sirka": 121.7, "vyska": 42, "naObrazovke": 4, "krokX": 129.7, "popis": "Chcem vidieť, Videné, Označiť, Do jedálnička" }
+    ],
+    "stanica": [
+     { "cast": "okno", "x": 330, "y": 43.2, "sirka": 620, "vyska": 633.6, "popis": "program jednej stanice" },
+     { "cast": "dni", "x": 351.9, "y": 174.2, "sirka": 63.5, "vyska": 40, "naObrazovke": 13, "krokX": 65.5, "popis": "dni" },
+     { "cast": "bezi", "x": 356, "y": 277.2, "sirka": 568, "vyska": 118, "popis": "práve beží v ráme" },
+     { "cast": "riadok", "x": 369, "y": 314.2, "sirka": 542, "vyska": 62, "naObrazovke": 6, "popis": "relácie" }
+    ],
+    "oznacene": [
+     { "cast": "okno", "x": 330, "y": 144.5, "sirka": 620, "vyska": 431, "popis": "označené relácie" },
+     { "cast": "riadok", "x": 356, "y": 218.5, "sirka": 568, "vyska": 63.3, "naObrazovke": 2, "krokY": 63.3, "popis": "relácia a Odobrať" },
+     { "cast": "akcie", "x": 356, "y": 397.5, "sirka": 181.9, "vyska": 42, "naObrazovke": 4, "krokX": 189.9, "krokY": 50, "popis": "čo s nimi" },
+     { "cast": "lista", "x": 372.1, "y": 640, "sirka": 535.7, "vyska": 64, "popis": "lišta dole, kým je niečo označené" }
+    ]
+   }
+  },
+  "1920x1080": {
+   "zobrazenia": {
+    "teraz": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "skupiny", "x": 48, "y": 213.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 282.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "plagatyNadpis", "x": 48, "y": 477, "sirka": 168, "vyska": 68, "popis": "Dnes večer" },
+     { "cast": "plagat", "x": 216, "y": 354.3, "sirka": 319.2, "vyska": 313.5, "naObrazovke": 5, "krokX": 334.2, "popis": "najviac päť plagátov rovnakej šírky; pri menej ako troch sa celý pás vynechá" },
+     { "cast": "plagatKresba", "x": 374.7, "y": 364.8, "sirka": 147, "vyska": 147, "naObrazovke": 5, "popis": "kresba vpravo hore; majú ju všetky plagáty, alebo žiadny" },
+     { "cast": "karta", "x": 48, "y": 706.8, "sirka": 580, "vyska": 423.5, "naObrazovke": 3, "krokX": 622, "krokY": 462.5, "popis": "stanica: hlavička, čo beží, dve ďalšie relácie" },
+     { "cast": "kartaStanica", "x": 48, "y": 706.8, "sirka": 580, "vyska": 48, "naObrazovke": 3, "krokX": 622, "krokY": 462.5, "popis": "názov stanice a hviezda na zaradenie do Môjho programu" },
+     { "cast": "kartaBezi", "x": 48, "y": 762.3, "sirka": 580, "vyska": 163.3, "naObrazovke": 3, "krokX": 622, "krokY": 462.5, "popis": "práve beží: názov, údaje, priebeh, koľko ostáva" },
+     { "cast": "kartaDalej", "x": 48, "y": 933.1, "sirka": 580, "vyska": 93, "naObrazovke": 6, "krokY": 93, "popis": "ďalšie relácie, čas vľavo" }
+    ],
+    "sosovka": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 48, "y": 213.3, "sirka": 129.5, "vyska": 62, "naObrazovke": 7, "krokX": 141.5, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 48, "y": 284.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 353.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "skoky", "x": 48, "y": 407.3, "sirka": 99.3, "vyska": 63, "naObrazovke": 3, "krokX": 108.3, "popis": "rýchle skoky na čas" },
+     { "cast": "hodiny", "x": 1316.3, "y": 407.3, "sirka": 132.5, "vyska": 63, "naObrazovke": 4, "krokX": 144.5, "popis": "koľko hodín naraz" },
+     { "cast": "plagatyNadpis", "x": 48, "y": 611, "sirka": 168, "vyska": 68, "popis": "Dnes večer" },
+     { "cast": "plagat", "x": 216, "y": 488.3, "sirka": 319.2, "vyska": 313.5, "naObrazovke": 5, "krokX": 334.2, "popis": "najviac päť plagátov rovnakej šírky; pri menej ako troch sa celý pás vynechá" },
+     { "cast": "plagatKresba", "x": 374.7, "y": 498.8, "sirka": 147, "vyska": 147, "naObrazovke": 5, "popis": "kresba vpravo hore; majú ju všetky plagáty, alebo žiadny" },
+     { "cast": "casovaOs", "x": 258, "y": 837.8, "sirka": 1614, "vyska": 45, "popis": "celé hodiny a čas teraz ako vyplnený štítok" },
+     { "cast": "riadokStanice", "x": 48, "y": 882.8, "sirka": 1824, "vyska": 82, "naObrazovke": 3, "krokY": 82, "popis": "jeden riadok na stanicu" },
+     { "cast": "menoStanice", "x": 48, "y": 905.3, "sirka": 210, "vyska": 36, "naObrazovke": 3, "krokY": 82, "popis": "názov a krajina" },
+     { "cast": "draha", "x": 258, "y": 882.8, "sirka": 1614, "vyska": 81, "naObrazovke": 3, "krokY": 82, "popis": "políčka relácií podľa času; medzera medzi políčkami je 2 body" },
+     { "cast": "policko", "x": 258, "y": 887.3, "sirka": 279.4, "vyska": 72, "naObrazovke": 19, "krokX": 282.4, "krokY": 82, "popis": "relácia" },
+     { "cast": "ciaraTeraz", "x": 742.2, "y": 882.8, "sirka": 3, "vyska": 1066, "popis": "zvislá čiara cez všetky riadky" }
+    ],
+    "stlpce": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 48, "y": 213.3, "sirka": 129.5, "vyska": 62, "naObrazovke": 7, "krokX": 141.5, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 48, "y": 284.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 353.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "casti", "x": 48, "y": 407.3, "sirka": 149.1, "vyska": 63, "naObrazovke": 7, "krokX": 158.1, "popis": "skok na časť dňa" },
+     { "cast": "podrobnost", "x": 1589.5, "y": 407.3, "sirka": 143.4, "vyska": 63, "naObrazovke": 2, "krokX": 155.4, "popis": "Podrobne, Stručne" },
+     { "cast": "tabulka", "x": 48, "y": 479.3, "sirka": 1824, "vyska": 855, "popis": "posúva sa v oboch smeroch, hlavičky ostávajú" },
+     { "cast": "stanica", "x": 99, "y": 480.3, "sirka": 294, "vyska": 66, "naObrazovke": 7, "krokX": 294, "popis": "hlavička stĺpca" },
+     { "cast": "castDna", "x": 48, "y": 546.3, "sirka": 51, "vyska": 263.2, "naObrazovke": 2, "krokY": 263.2, "popis": "zvislý nápis vľavo" },
+     { "cast": "polozka", "x": 106, "y": 552.3, "sirka": 281, "vyska": 87.4, "naObrazovke": 20, "krokY": 263.2, "popis": "relácia" }
+    ],
+    "temy": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 48, "y": 213.3, "sirka": 129.5, "vyska": 62, "naObrazovke": 9, "krokX": 141.5, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 48, "y": 284.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 353.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "prepinace", "x": 48, "y": 407.3, "sirka": 438.2, "vyska": 60, "naObrazovke": 3, "krokX": 471.2, "popis": "forma, krajina, zoradenie" },
+     { "cast": "register", "x": 48, "y": 482.3, "sirka": 174, "vyska": 63, "naObrazovke": 13, "krokX": 183, "krokY": 72, "popis": "témy s počtom" },
+     { "cast": "tema", "x": 48, "y": 647.3, "sirka": 564, "vyska": 827.3, "naObrazovke": 3, "krokX": 630, "krokY": 872.3, "popis": "téma v stĺpci" },
+     { "cast": "titul", "x": 48, "y": 706.5, "sirka": 564, "vyska": 87.8, "naObrazovke": 15, "krokX": 630, "krokY": 87.8, "popis": "titul raz, pod ním kedy a kde" }
+    ],
+    "zoznam": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 48, "y": 213.3, "sirka": 129.5, "vyska": 62, "naObrazovke": 7, "krokX": 141.5, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 48, "y": 284.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 353.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "usek", "x": 48, "y": 407.3, "sirka": 1824, "vyska": 60.3, "naObrazovke": 1, "krokY": 840.8, "popis": "Práve beží, potom každá hodina" },
+     { "cast": "riadok", "x": 48, "y": 473.5, "sirka": 882, "vyska": 93, "naObrazovke": 12, "krokX": 942, "krokY": 128.4, "popis": "dva stĺpce, čas vľavo" }
+    ],
+    "vecer": [
+     { "cast": "hlavicka", "x": 0, "y": 0, "sirka": 1920, "vyska": 195.3, "popis": "pás cez celú šírku s ponukou a požiadavkou" },
+     { "cast": "znak", "x": 48, "y": 30.4, "sirka": 187.1, "vyska": 47.3, "popis": "hviezda a názov" },
+     { "cast": "ponuka", "x": 268.1, "y": 21, "sirka": 94.3, "vyska": 66, "naObrazovke": 6, "krokX": 97.3, "popis": "šesť kariet zobrazení, zvolená je vyplnená" },
+     { "cast": "nastroje", "x": 1468.2, "y": 21, "sirka": 135.6, "vyska": 66, "naObrazovke": 3, "krokX": 141.6, "popis": "Moje EPG, Histra, Nastavenia" },
+     { "cast": "poziadavka", "x": 48, "y": 102, "sirka": 1824, "vyska": 78.3, "popis": "jeden riadok s požiadavkou, vpravo počet zhôd" },
+     { "cast": "dni", "x": 48, "y": 213.3, "sirka": 129.5, "vyska": 62, "naObrazovke": 7, "krokX": 141.5, "popis": "kalendár a dni" },
+     { "cast": "skupiny", "x": 48, "y": 284.3, "sirka": 255.7, "vyska": 60, "naObrazovke": 8, "krokX": 258.7, "popis": "skupiny staníc" },
+     { "cast": "zMojhoZoznamu", "x": 48, "y": 353.3, "sirka": 1824, "vyska": 36, "popis": "čo ide z tvojho zoznamu; bez obsahu sa vynechá" },
+     { "cast": "rozsah", "x": 48, "y": 408.8, "sirka": 157.1, "vyska": 60, "naObrazovke": 3, "krokX": 160.1, "popis": "večer, deň, týždeň" },
+     { "cast": "chody", "x": 527.7, "y": 407.3, "sirka": 125.3, "vyska": 63, "naObrazovke": 7, "krokX": 137.3, "popis": "ktoré chody" },
+     { "cast": "jedlo", "x": 48, "y": 524.9, "sirka": 1650, "vyska": 205.4, "naObrazovke": 3, "krokY": 205.4, "popis": "chod, relácia, dôvod, výmena" },
+     { "cast": "chod", "x": 48, "y": 548.9, "sirka": 192, "vyska": 119.6, "naObrazovke": 3, "krokY": 205.4, "popis": "názov chodu" },
+     { "cast": "relacia", "x": 267, "y": 548.9, "sirka": 1014, "vyska": 119.6, "naObrazovke": 3, "krokY": 205.4, "popis": "názov, kedy a kde, dĺžka" },
+     { "cast": "vymena", "x": 1308, "y": 548.9, "sirka": 390, "vyska": 156.4, "naObrazovke": 3, "krokY": 205.4, "popis": "Iné a náhrady" }
+    ]
+   },
+   "okna": {
+    "detail": [
+     { "cast": "okno", "x": 495, "y": 64.8, "sirka": 930, "vyska": 950.4, "popis": "detail relácie" },
+     { "cast": "zahlavie", "x": 495, "y": 64.8, "sirka": 930, "vyska": 202.5, "popis": "plocha druhu, kresba vpravo" },
+     { "cast": "databazy", "x": 534, "y": 406.8, "sirka": 204, "vyska": 63, "naObrazovke": 4, "krokX": 216, "popis": "odkazy do databáz" },
+     { "cast": "akcie", "x": 534, "y": 492.3, "sirka": 181.5, "vyska": 63, "naObrazovke": 4, "krokX": 193.5, "popis": "Chcem vidieť, Videné, Označiť, Do jedálnička" }
+    ],
+    "stanica": [
+     { "cast": "okno", "x": 495, "y": 64.8, "sirka": 930, "vyska": 950.4, "popis": "program jednej stanice" },
+     { "cast": "dni", "x": 528.3, "y": 261.3, "sirka": 95.3, "vyska": 60, "naObrazovke": 13, "krokX": 98.3, "popis": "dni" },
+     { "cast": "bezi", "x": 534, "y": 415.8, "sirka": 852, "vyska": 176, "popis": "práve beží v ráme" },
+     { "cast": "riadok", "x": 553, "y": 470.8, "sirka": 814, "vyska": 93, "naObrazovke": 6, "popis": "relácie" }
+    ],
+    "oznacene": [
+     { "cast": "okno", "x": 495, "y": 216.8, "sirka": 930, "vyska": 646.5, "popis": "označené relácie" },
+     { "cast": "riadok", "x": 534, "y": 327.8, "sirka": 852, "vyska": 94.9, "naObrazovke": 2, "krokY": 94.9, "popis": "relácia a Odobrať" },
+     { "cast": "akcie", "x": 534, "y": 596.3, "sirka": 271.8, "vyska": 63, "naObrazovke": 4, "krokX": 283.8, "krokY": 75, "popis": "čo s nimi" },
+     { "cast": "lista", "x": 559.7, "y": 960, "sirka": 800.5, "vyska": 96, "popis": "lišta dole, kým je niečo označené" }
+    ]
+   }
+  }
+ },
+ "policko": {
+  "vahy": {
+   "0": "drobná: ako tichá, názov blokNazov0",
+   "1": "tichá: bez plochy, vľavo čiara 1 bod, názov blokNazov1, bez značky druhu",
+   "2": "bežná: tichá plocha druhu, vľavo pásik 4 body v sýtej farbe druhu, zaoblenie 3, názov blokNazov2",
+   "3": "výrazná: vyplnená plocha druhu, zaoblenie 8, názov blokNazov3"
+  },
+  "obsahPodlaSirky": [
+   {
+    "do": 26,
+    "obsah": "iba plocha alebo pásik"
+   },
+   {
+    "od": 26,
+    "do": 52,
+    "obsah": "iba značka druhu"
+   },
+   {
+    "od": 52,
+    "do": 104,
+    "obsah": "názov na dva riadky úzkym písmom, bez podtitulu"
+   },
+   {
+    "od": 104,
+    "do": 156,
+    "obsah": "názov úzkym písmom a čas"
+   },
+   {
+    "od": 156,
+    "obsah": "názov, čas, údaje"
+   }
+  ],
+  "spojiSusedneUzsieAko": {
+   "0": 104,
+   "1": 52,
+   "2": 40,
+   "3": 0
+  },
+  "uzkePismo": "aj v širšom políčku, keď by sa názov bežným písmom nezmestil"
+ },
+ "stavy": [
+  {
+   "stav": "zamerany",
+   "kedy": "prvok, na ktorom stojí ovládač",
+   "ako": {
+    "ram": 4,
+    "medzeraRamu": 2,
+    "farba": "akcent",
+    "vHlavicke": "hviezda"
+   },
+   "popis": "rám zvonka; v riadkoch Prehľadu je dnu, aby neprekryl susedné políčko"
+  },
+  {
+   "stav": "oznaceny",
+   "kedy": "relácia vo výbere pre iný program",
+   "ako": {
+    "ramDnu": 3,
+    "farba": "text",
+    "fajka": {
+     "priemer": 22,
+     "plocha": "text",
+     "znak": "pozadie",
+     "odPravehoOkraja": 5,
+     "odHornehoOkraja": 5
+    }
+   },
+   "popis": "na plagáte s kresbou je fajka vľavo hore; v políčku užšom ako 52 bodov iba bodka s priemerom 8 vpravo dole"
+  },
+  {
+   "stav": "zamerany a oznaceny",
+   "ako": {
+    "obidva": true
+   },
+   "popis": "rám zameraného zvonka, rám označeného dnu"
+  },
+  {
+   "stav": "videny",
+   "kedy": "titul alebo časť, ktorú divák videl",
+   "ako": {
+    "nazovPreciarknuty": 1,
+    "farba": "textTichy"
+   },
+   "popis": "a váha o stupeň nižšia"
+  },
+  {
+   "stav": "chceny",
+   "kedy": "titul v zozname Chcem vidieť",
+   "ako": {
+    "predNazvom": "★"
+   },
+   "popis": "a váha o stupeň vyššia; hviezda iba v Prehľade"
+  },
+  {
+   "stav": "prave-bezi",
+   "ako": {
+    "pasikPriebehu": {
+     "vyska": 4,
+     "farba": "akcent",
+     "podklad": "jemna"
+    }
+   },
+   "popis": "v Prehľade namiesto pásika ide cez riadky čiara teraz a na osi je štítok s časom; bežiaca relácia sa nikdy nespojí so susednou"
+  },
+  {
+   "stav": "skoncena",
+   "ako": {
+    "priehladnost": 0.78
+   },
+   "popis": "iba dnes"
+  },
+  {
+   "stav": "nevyhovuje",
+   "kedy": "zadaná požiadavka a relácia jej nevyhovuje",
+   "ako": {
+    "priehladnost": 0.56
+   },
+   "popis": "v Prehľade namiesto priehľadnosti bez plochy druhu a tichým písmom; so zapnutým Len zhody sa skryje"
+  },
+  {
+   "stav": "zvoleny",
+   "kedy": "zvolená karta, deň, skupina alebo prepínač",
+   "ako": {
+    "plocha": "zvolene",
+    "text": "naZvolenom"
+   },
+   "popis": "karta zobrazenia v hlavičke má plochu naHlavicke a text hlavicka"
+  }
+ ]
+}

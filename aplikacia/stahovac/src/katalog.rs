@@ -213,8 +213,18 @@ fn stanica_r(r: &Riadok) -> Option<StanicaArchivu> {
     Some(StanicaArchivu { id: cislo(r, 0)?, meno: r.get(1)?.clone(), archiv_dni: cislo(r, 2)? })
 }
 
+/// H473: riadok relácie – aj opis, podnázov, kategórie a epizóda (TV program); staršie riadky majú len 4 polia.
 fn r_relacia(x: &Relacia) -> Riadok {
-    vec![x.zaciatok.to_string(), t(x.koniec), x.nazov.clone(), u8::from(x.archiv).to_string()]
+    vec![
+        x.zaciatok.to_string(),
+        t(x.koniec),
+        x.nazov.clone(),
+        u8::from(x.archiv).to_string(),
+        t(x.popis.clone()),
+        t(x.podnazov.clone()),
+        x.kategorie.join("\u{1f}"),
+        t(x.epizoda.clone()),
+    ]
 }
 
 /// Relácia z poľa údajov (z programu aj z pamäte).
@@ -234,7 +244,12 @@ pub fn relacia(zaciatok: i64, koniec: Option<i64>, nazov: &str, archiv: bool) ->
 }
 
 fn relacia_r(r: &Riadok) -> Option<Relacia> {
-    Some(relacia(cislo(r, 0)?, cislo(r, 1), r.get(2)?, r.get(3).is_some_and(|v| v == "1")))
+    let mut x = relacia(cislo(r, 0)?, cislo(r, 1), r.get(2)?, r.get(3).is_some_and(|v| v == "1"));
+    x.popis = text(r, 4);
+    x.podnazov = text(r, 5);
+    x.kategorie = text(r, 6).map(|k| k.split('\u{1f}').map(str::to_string).collect()).unwrap_or_default();
+    x.epizoda = text(r, 7);
+    Some(x)
 }
 
 fn r_diel(d: &DielXtream) -> Riadok {

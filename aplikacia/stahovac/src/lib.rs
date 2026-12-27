@@ -9,6 +9,8 @@
 //! - [`pracovnik`] – katalóg na pozadí (okno nečaká na sieť), [`rad`] – rad sťahovaní po jednom,
 //! - [`klavesy`] – klávesnica PC → tlačidlá ovládača, `okno_win` – okno Windows (user32, gdi32, shell32),
 //! - [`tajne`] – tokeny nastavení zašifrované cez DPAPI.
+//! - H473: [`sonda`] – sonda stôp pre výber v Návrhu k stiahnutiu, [`katalog_stanic`] – katalóg trvalých
+//!   označení staníc Večernice (pamäť 7 dní); TV program je v [`riadenie`] (obrazovky v `orchidea-tv`).
 //!
 //! Moduly sťahovača (H468):
 //! - [`ucet`] – prihlasovacie údaje Xtream: vo Windows zašifrované cez DPAPI (len pre tohto používateľa),
@@ -29,6 +31,7 @@
 pub mod cas;
 pub mod dennik;
 pub mod katalog;
+pub mod katalog_stanic;
 pub mod klavesy;
 pub mod nastavenia;
 #[cfg(windows)]
@@ -40,6 +43,7 @@ pub mod riadenie;
 pub mod rozhranie;
 pub mod rozpracovane;
 pub mod siet;
+pub mod sonda;
 pub mod system;
 pub mod tajne;
 pub mod ucet;

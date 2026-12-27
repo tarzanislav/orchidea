@@ -100,7 +100,7 @@ pub enum UdalostStanic {
     Vysledky(Vec<usize>),
     /// rozpísané číslo stanice z ovládača (číslo, počet číslic) – zbiera a vyberá hostiteľ; `None` = skryť
     Cislo(Option<(u32, u8)>),
-    /// **H171 (A):** hlásenie o stanici v paneli čísla – číslo stanice a text (napr. „ČT1 – Nedostupná (server
+    /// **H171 (A):** hlásenie o stanici v paneli čísla – číslo stanice a text (napr. „Javor 1 – Nedostupná (server
     /// odmietol)“, jazyk pripraví hostiteľ); `None` = skryť. Skryje ho aj ďalšie [`UdalostStanic::Cislo`]
     Hlasenie(Option<(u32, String)>),
     /// menu bez OK: pokoj po pohybe v ľavom menu ([`super::ZivaTv::potrebny_pokoj`])
@@ -135,6 +135,8 @@ pub enum PrikazStanic {
     Navrh,
     Stahovanie,
     Nastavenia,
+    /// **H473:** Živá TV – ľavé menu: TV program (len [`super::ZivaTv::so_stahovanim`])
+    TvProgram,
     /// Živá TV – prepínač ľavého menu: `true` = ikony s názvami; hostiteľ voľbu uloží
     MenuRozbalene(bool),
     Zavriet,

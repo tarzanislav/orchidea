@@ -1,6 +1,7 @@
 //! **H464:** skúšky sondy archívu IPTV s falošným serverom – odpovede API v JSON, MPEG-TS s PMT a jazykmi,
 //! HLS s `EXT-X-MEDIA`, presmerovanie, vzorky, zrušenie a značka; navyše skutočné HTTP na 127.0.0.1 (spojenie sa
 //! po 256 KB zavrie). V žiadnom riadku nesmie byť meno, heslo, hostiteľ, adresa, token ani meno stanice.
+//! Mená staníc sú len vymyslené (Javor 1, Lipka – H475).
 
 use super::rozbor::{self, Obsah, RozborHls};
 use super::sonda::{self, Koniec, OdpovedSondy, SietSondy};
@@ -178,21 +179,55 @@ fn h464_casy_a_slova() {
     let t = rozbor::cas_z_textu("2026-12-26 20:05:00").unwrap();
     assert_eq!(rozbor::text_archivu(t), "2026-12-26:20-05");
     assert_eq!(rozbor::cas_z_textu("2026-02-29 25:00"), None);
-    assert!(
-        sonda::je_stanica("ČT 1 HD", 'A')
-            && sonda::je_stanica("CT1", 'A')
-            && sonda::je_stanica("[CZ] čt1 jm", 'A')
-    );
-    assert!(!sonda::je_stanica("ČT 10", 'A') && !sonda::je_stanica("ČT 2", 'A'));
-    assert!(sonda::je_stanica("JEDNOTKA HD", 'B') && sonda::je_stanica("STV1 Jednotka", 'B'));
     assert_eq!(sonda::druh_cesty("/timeshift/meno/heslo/90/2026-12-26:20-00/11.ts"), "timeshift_ts");
     assert_eq!(sonda::druh_cesty("/x8f/abc/index.m3u8?token=1"), "ine_m3u8");
     assert_eq!(sonda::druh_cesty("/hlsr/abc/"), "hlsr");
     assert_eq!(sonda::slovo("Europe/Bratislava; x\"", 40), "Europe/Bratislavax");
-    assert_eq!(
-        sonda::odkazy_vzoriek("# pozn\nhttps://a.example/play/x?utc=1&duration=2\nftp://b\n").len(),
-        1
-    );
+}
+
+/// **H475:** stanica podľa mena zo súboru vzoriek – bez diakritiky a veľkosti písmen, „X 1“ = „X1“, číslo celé.
+#[test]
+fn h475_je_stanica_podla_mena_zo_suboru() {
+    for meno in ["Javor 1 HD", "JAVOR1", "[SK] jávor1 jm", "Javor-1 FHD", "SK: Javor 1"] {
+        assert!(sonda::je_stanica(meno, "Javor 1"), "{meno}");
+        assert!(sonda::je_stanica(meno, "javor1"), "{meno}");
+    }
+    for meno in ["Javor 10", "Javor 2", "Javor", "Javorina 1", "Breza 1"] {
+        assert!(!sonda::je_stanica(meno, "Javor 1"), "{meno}");
+    }
+    assert!(!sonda::je_stanica("Javor 1", "Javor 1 HD"), "hľadané slovo navyše");
+    assert!(sonda::je_stanica("LIPKA HD", "Lipka") && sonda::je_stanica("Ľipka", "lipka"));
+    assert!(sonda::je_stanica("Breza 7 +2", "Breza 7") && !sonda::je_stanica("Breza 77", "Breza 7"));
+    assert!(!sonda::je_stanica("Lipka", "") && !sonda::je_stanica("Lipka", " – "));
+    assert!(!sonda::je_stanica("", "Lipka"));
+}
+
+/// **H475:** súbor vzoriek – bloky stanica, relácia, opis, čas, odkaz; zátvorka pri stanici sa vynechá.
+#[test]
+fn h475_subor_vzoriek_bloky() {
+    let t = "\u{feff}Javor 1 (z Lipky)\r\nRelácia jeden\r\nOpis relácie.\r\n25.12.2026 13:30 – 25.12.2026 15:00\r\n\
+             https://dl.example/play/a?utc=1&duration=2\r\n\r\n\
+             Lipka\nDruhá\nOpis s číslami 1.2 a 3:4\n31.12.2026 23:30 - 01.01.2027 00:45\nhttps://dl.example/play/b\n\
+             https://dl.example/play/c\n\n\
+             # poznámka\nhttps://dl.example/play/d\nftp://e\nhttp://zla adresa\n\n\
+             Breza 7\nTretia\nOpis\n32.12.2026 10:00 – 32.12.2026 11:00\nhttps://dl.example/play/f\n";
+    let v = rozbor::vzorky_suboru(t);
+    let mena: Vec<&str> = v.iter().map(|x| x.stanica.as_str()).collect();
+    assert_eq!(mena, ["Javor 1", "Lipka", "Lipka", "", "Breza 7"]);
+    let odkazy: Vec<&str> = v.iter().map(|x| x.odkaz.rsplit('/').next().unwrap()).collect();
+    assert_eq!(odkazy, ["a?utc=1&duration=2", "b", "c", "d", "f"]);
+    let zac = rozbor::dni_z_datumu(2026, 12, 25) * 86_400 + 13 * 3600 + 30 * 60;
+    assert_eq!(v[0].relacia, Some((zac, zac + 5400)));
+    let silvester = rozbor::dni_z_datumu(2026, 12, 31) * 86_400 + 23 * 3600 + 30 * 60;
+    assert_eq!(v[1].relacia, Some((silvester, silvester + 75 * 60)), "cez polnoc a rok");
+    assert_eq!(v[2].relacia, v[1].relacia, "druhý odkaz tej istej relácie");
+    assert_eq!((v[3].relacia, v[4].relacia), (None, None), "bez času / neplatný dátum");
+    assert_eq!(rozbor::cas_relacie("25.12.2026 15:00 – 25.12.2026 13:30"), None, "koniec pred začiatkom");
+    assert_eq!(rozbor::meno_stanice("  XYZ (z ABC) "), "XYZ");
+    assert_eq!(sonda::hladane_stanice(&v), ["Javor 1", "Lipka"]);
+    let rovnake =
+        rozbor::vzorky_suboru("JAVOR1\nhttps://a/1\n\nJavor 1 (HD)\nhttps://a/2\n\nLipka\nhttps://a/3\n");
+    assert_eq!(sonda::hladane_stanice(&rovnake), ["JAVOR1", "Lipka"], "rovnaká stanica inak zapísaná");
 }
 
 // ------------------------------------------------------------------------------------------- falošný server
@@ -261,11 +296,12 @@ fn falosny() -> Falosny {
         miestny(TERAZ)
     );
     f.pridaj(|a| a.ends_with("password=tajne1"), 200, "application/json", ucet.into_bytes());
-    let stanice = r#"[{"stream_id":11,"name":"ČT 1 HD","tv_archive":1,"tv_archive_duration":"7"},
-        {"stream_id":12,"name":"CT1 JM","tv_archive":0,"tv_archive_duration":"0"},
-        {"stream_id":21,"name":"JEDNOTKA HD","tv_archive":"1","tv_archive_duration":30},
-        {"stream_id":30,"name":"Iná","tv_archive":1,"tv_archive_duration":"7"},
-        {"stream_id":31,"name":"Bez archívu"}]"#;
+    // vymyslené mená (H475): „Javor 10“ a „Javor 2“ nie sú stanica A „Javor 1“
+    let stanice = r#"[{"stream_id":11,"name":"Javor 1 HD","tv_archive":1,"tv_archive_duration":"7"},
+        {"stream_id":12,"name":"[SK] javor1 JM","tv_archive":0,"tv_archive_duration":"0"},
+        {"stream_id":21,"name":"LIPKA HD","tv_archive":"1","tv_archive_duration":30},
+        {"stream_id":30,"name":"Javor 10","tv_archive":1,"tv_archive_duration":"7"},
+        {"stream_id":31,"name":"Javor 2"}]"#;
     f.pridaj(|a| a.contains("action=get_live_streams"), 200, "application/json", stanice.into());
     let mut epg = Vec::new();
     for i in 0..60i64 {
@@ -315,6 +351,20 @@ fn falosny() -> Falosny {
 
 const VZORKA: &str = "https://dl.example/play/abc.def_ghi01?utc=1798200000&duration=9000";
 
+/// Súbor vzoriek vlastníka s vymyslenými stanicami: A = Javor 1 (relácia 25. 12. 13:30–15:00 miestneho času,
+/// odkaz od 12:00 UTC = 13:00 miestneho – rezerva 30 min), B = Lipka (odkaz servera nepozná – 404).
+fn subor() -> String {
+    format!(
+        "Javor 1 (z Lipky)\r\nRelácia\r\nOpis.\r\n25.12.2026 13:30 – 25.12.2026 15:00\r\n{VZORKA}\r\n\r\n\
+         Lipka\r\nIná relácia\r\nOpis.\r\n25.12.2026 20:00 – 25.12.2026 21:00\r\n\
+         https://dl.example/play/xyz?utc=1798225200&duration=3600\r\n"
+    )
+}
+
+fn vzorky() -> Vec<rozbor::VzorkaSuboru> {
+    rozbor::vzorky_suboru(&subor())
+}
+
 fn bez_tajomstiev(riadky: &[String]) {
     for r in riadky {
         for t in [
@@ -323,10 +373,12 @@ fn bez_tajomstiev(riadky: &[String]) {
             "example",
             "http",
             "abc.def",
-            "ČT",
-            "CT1",
-            "JEDNOTKA",
-            "Jednotka",
+            "Javor",
+            "javor",
+            "JAVOR",
+            "LIPKA",
+            "Lipka",
+            "Relácia",
             "VGl0",
         ] {
             assert!(!r.contains(t), "tajomstvo „{t}“ v riadku: {r}");
@@ -344,7 +396,7 @@ fn najdi<'a>(riadky: &'a [String], zac: &str) -> &'a str {
 fn h464_sonda_s_falosnym_serverom() {
     let mut f = falosny();
     let mut riadky = Vec::new();
-    let k = sonda::spusti(&mut f, Some(&p()), &[VZORKA.into()], TERAZ, &|| false, &mut |r| riadky.push(r));
+    let k = sonda::spusti(&mut f, Some(&p()), &vzorky(), TERAZ, &|| false, &mut |r| riadky.push(r));
     assert_eq!(k, Koniec::Hotovo);
     bez_tajomstiev(&riadky);
     let r = |z: &str| najdi(&riadky, z).to_string();
@@ -356,11 +408,11 @@ fn h464_sonda_s_falosnym_serverom() {
     assert_eq!(r("IPTV_SONDA stanice"), "IPTV_SONDA stanice pocet=5 s_archivom=3 dni=7:2,30:1");
     assert_eq!(
         r("IPTV_SONDA vybrana st=A"),
-        "IPTV_SONDA vybrana st=A stream_id=11 archiv_dni=7 kandidatov=2"
+        "IPTV_SONDA vybrana st=A stream_id=11 archiv_dni=7 kandidatov=2 podla=meno"
     );
     assert_eq!(
         r("IPTV_SONDA vybrana st=B"),
-        "IPTV_SONDA vybrana st=B stream_id=21 archiv_dni=30 kandidatov=1"
+        "IPTV_SONDA vybrana st=B stream_id=21 archiv_dni=30 kandidatov=1 podla=meno"
     );
     let e = r("IPTV_SONDA epg st=A");
     assert!(e.contains("poloziek=60 s_archivom=56") && e.contains("casy=pasmo_servera posun_min=60"), "{e}");
@@ -387,15 +439,26 @@ fn h464_sonda_s_falosnym_serverom() {
     assert!(r("IPTV_SONDA hls forma=m3u8_variant druh=medialny").contains("segmentov=2 ciel_s=10"));
     assert!(r("IPTV_SONDA ts forma=m3u8_variant_segment").contains("zvukov=2"));
     let v = r("IPTV_SONDA vzorka i=1");
-    assert_eq!(v, "IPTV_SONDA vzorka i=1 kam=play parametre=duration,utc dlzka_min=150 pred_h=36");
+    assert_eq!(
+        v,
+        "IPTV_SONDA vzorka i=1 st=A kam=play parametre=duration,utc dlzka_min=150 pred_h=36 relacia_min=90 \
+         posun_zac_min=90"
+    );
+    assert_eq!(
+        r("IPTV_SONDA vzorka i=2"),
+        "IPTV_SONDA vzorka i=2 st=B kam=play parametre=duration,utc dlzka_min=60 pred_h=29 relacia_min=60 \
+         posun_zac_min=60"
+    );
+    assert!(r("IPTV_SONDA skuska forma=vzorka2 ").contains("stav=404"));
     assert!(r("IPTV_SONDA skuska forma=vzorka1_orez").contains("posun_s=1800 stav=200"));
     assert_eq!(
         r("IPTV_SONDA presnost forma=vzorka1_orez"),
         "IPTV_SONDA presnost forma=vzorka1_orez ziadane_s=1800 rozdiel_pts_s=1800.0 odchylka_s=0.0"
     );
     assert!(r("IPTV_SONDA hotovo").starts_with("IPTV_SONDA hotovo poziadaviek="));
-    // pauza pred každým ďalším prúdom (nie pred variantom a segmentom HLS): ts+5 min, php, m3u8, vzorka, orez
-    assert_eq!(f.pauz, 5);
+    // pauza pred každým ďalším prúdom (nie pred variantom a segmentom HLS): ts+5 min, php, m3u8, vzorka, orez,
+    // vzorka 2 (1 h – bez orezu)
+    assert_eq!(f.pauz, 6);
     // požiadavky na prúd – najviac 256 KB, tie isté štandardné adresy (meno a heslo len v adrese, nie v denníku)
     assert!(f.ziadosti.iter().any(|a| a.contains("/streaming/timeshift.php?username=pouzivatel7&password=tajne1&stream=11&start=2026-12-26:01-00&duration=90")));
 }
@@ -411,12 +474,29 @@ fn h464_obsadeny_ucet_bez_prudov() {
         br#"{"user_info":{"auth":1,"max_connections":1,"active_cons":1}}"#.to_vec(),
     );
     let mut riadky = Vec::new();
-    let k = sonda::spusti(&mut f, Some(&p()), &[VZORKA.into()], TERAZ, &|| false, &mut |r| riadky.push(r));
+    let k = sonda::spusti(&mut f, Some(&p()), &vzorky(), TERAZ, &|| false, &mut |r| riadky.push(r));
     assert_eq!(k, Koniec::Hotovo);
     bez_tajomstiev(&riadky);
     assert!(riadky.iter().any(|r| r == "IPTV_SONDA prud preskoceny dovod=ucet_obsadeny"));
     assert!(riadky.iter().any(|r| r == "IPTV_SONDA vzorky preskocene dovod=ucet_obsadeny"));
     assert!(!f.ziadosti.iter().any(|a| a.contains("/timeshift") || a.contains("/play/")), "žiadny prúd");
+}
+
+/// **H475:** bez mien v súbore vzoriek je stanica A tá s najdlhším archívom; B sa nehľadá.
+#[test]
+fn h475_bez_mien_stanica_s_najdlhsim_archivom() {
+    let mut f = falosny();
+    let mut riadky = Vec::new();
+    assert_eq!(
+        sonda::spusti(&mut f, Some(&p()), &[], TERAZ, &|| false, &mut |r| riadky.push(r)),
+        Koniec::Hotovo
+    );
+    bez_tajomstiev(&riadky);
+    assert_eq!(
+        najdi(&riadky, "IPTV_SONDA vybrana st=A"),
+        "IPTV_SONDA vybrana st=A stream_id=21 archiv_dni=30 kandidatov=3 podla=archiv"
+    );
+    assert!(!riadky.iter().any(|r| r.starts_with("IPTV_SONDA vybrana st=B")), "{riadky:#?}");
 }
 
 #[derive(Default)]
@@ -450,7 +530,7 @@ fn h464_raz_zrusenie_a_znacka() {
     assert!(beh(&mut k, &mut f, false, TERAZ, &|| false, &mut |r| riadky.push(r)));
     assert!(riadky.is_empty() && f.ziadosti.is_empty() && k.znacka.is_none());
     // len vzorky (bez voľby, bez zdroja Xtream) – zrušenie po 2. požiadavke: prerušená, bez značky
-    let mut k = KartaPamat { vzorky: Some(format!("{VZORKA}\r\n")), ..Default::default() };
+    let mut k = KartaPamat { vzorky: Some(subor()), ..Default::default() };
     let n = std::cell::Cell::new(0);
     let zrus = || {
         n.set(n.get() + 1);

@@ -356,10 +356,10 @@ mod skusky {
         assert_eq!(k[1], KategoriaXtream { id: "2".into(), meno: "Šport".into(), rodic: Some("1".into()) });
         assert!(rozober_kategorie(b"{}").unwrap().is_empty());
         let s = rozober_stanice(
-            br#"[{"num":1,"name":"Jednotka HD","stream_type":"live","stream_id":101,"stream_icon":"http://logo/j.png",
-            "epg_channel_id":"jednotka.sk","added":"1700000000","category_id":"1","category_ids":[1,2],"custom_sid":"",
+            br#"[{"num":1,"name":"Lipka HD","stream_type":"live","stream_id":101,"stream_icon":"http://logo/j.png",
+            "epg_channel_id":"lipka.sk","added":"1700000000","category_id":"1","category_ids":[1,2],"custom_sid":"",
             "tv_archive":1,"direct_source":"","tv_archive_duration":"7"},
-            {"num":"2","name":"Dvojka","stream_id":"102","stream_icon":"","epg_channel_id":null,"category_id":"9","tv_archive":0},
+            {"num":"2","name":"Breza","stream_id":"102","stream_icon":"","epg_channel_id":null,"category_id":"9","tv_archive":0},
             {"name":"bez id"}]"#,
         )
         .unwrap();

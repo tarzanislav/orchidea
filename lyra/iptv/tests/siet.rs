@@ -30,7 +30,7 @@ fn obsluz(s: TcpStream) -> std::io::Result<()> {
             s.write_all(b"HTTP/1.1 302 Found\r\nLocation: /z/zoznam.m3u\r\nContent-Length: 0\r\n\r\n")?
         }
         "/z/zoznam.m3u" => {
-            let telo = "#EXTM3U\n#EXTINF:-1 tvg-id=\"j.sk\" group-title=\"Správy\",Jednotka\nlive/j.ts\n";
+            let telo = "#EXTM3U\n#EXTINF:-1 tvg-id=\"j.sk\" group-title=\"Správy\",Lipka\nlive/j.ts\n";
             s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")?;
             for kus in telo.as_bytes().chunks(10) {
                 s.write_all(format!("{:x}\r\n", kus.len()).as_bytes())?;

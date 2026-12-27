@@ -76,8 +76,8 @@ fn panel_citatelny_v_bezpecnej_ploche() {
 fn zmena_a_skrytie() {
     let mut o = CisloStanice::nove(StupnicaTv::REFERENCNA);
     assert!(o.nastav(None).is_none());
-    assert!(o.nastav(Some(c(1, 1, Some("Jednotka")))).is_some());
-    assert!(o.nastav(Some(c(1, 1, Some("Jednotka")))).is_none());
+    assert!(o.nastav(Some(c(1, 1, Some("Lipka")))).is_some());
+    assert!(o.nastav(Some(c(1, 1, Some("Lipka")))).is_none());
     assert_eq!(o.cislo().unwrap().text(), "1_");
     assert!(o.nastav(Some(c(12, 2, None))).is_some());
     assert!(o.nastav(None).is_some());
@@ -91,7 +91,7 @@ fn zmena_a_skrytie() {
 /// podčiarkovníka (`cislic` 0 = hotové číslo); rozpísané číslo ako doteraz.
 #[test]
 fn h176_hotove_cislo_bez_nul() {
-    assert_eq!(c(23, 0, Some("ČT1 – Nedostupná (server odmietol)")).text(), "23");
+    assert_eq!(c(23, 0, Some("Javor 1 – Nedostupná (server odmietol)")).text(), "23");
     assert_eq!(c(356, 0, None).text(), "356");
     assert_eq!(c(23, 2, None).text(), "23_");
     assert_eq!(c(3, 3, None).text(), "003_");

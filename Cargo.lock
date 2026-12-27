@@ -259,6 +259,7 @@ dependencies = [
  "orchidea-pomocky",
  "orchidea-siet",
  "orchidea-tv",
+ "orchidea-tvprogram",
  "orchidea-vzhlad",
 ]
 
@@ -275,6 +276,7 @@ dependencies = [
  "orchidea-lokalizacia",
  "orchidea-media",
  "orchidea-pismo",
+ "orchidea-tvprogram",
  "orchidea-vzhlad",
 ]
 
