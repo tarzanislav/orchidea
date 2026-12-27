@@ -1,0 +1,73 @@
+[
+ {
+  "id": "1",
+  "temy": [
+   "spravy"
+  ],
+  "slovenska": false,
+  "ceska": false,
+  "ceskoslovenska": false,
+  "ceskoslovenskaDo1989": false
+ },
+ {
+  "id": "2",
+  "temy": [
+   "film"
+  ],
+  "slovenska": false,
+  "ceska": false,
+  "ceskoslovenska": false,
+  "ceskoslovenskaDo1989": false
+ },
+ {
+  "id": "3",
+  "temy": [
+   "serial"
+  ],
+  "slovenska": false,
+  "ceska": false,
+  "ceskoslovenska": false,
+  "ceskoslovenskaDo1989": false
+ },
+ {
+  "id": "4",
+  "temy": [
+   "komedia"
+  ],
+  "slovenska": false,
+  "ceska": true,
+  "ceskoslovenska": false,
+  "ceskoslovenskaDo1989": false
+ },
+ {
+  "id": "5",
+  "temy": [
+   "film",
+   "krimi"
+  ],
+  "slovenska": false,
+  "ceska": false,
+  "ceskoslovenska": true,
+  "ceskoslovenskaDo1989": true
+ },
+ {
+  "id": "6",
+  "temy": [
+   "film"
+  ],
+  "slovenska": true,
+  "ceska": false,
+  "ceskoslovenska": true,
+  "ceskoslovenskaDo1989": false
+ },
+ {
+  "id": "7",
+  "temy": [
+   "film"
+  ],
+  "slovenska": false,
+  "ceska": false,
+  "ceskoslovenska": false,
+  "ceskoslovenskaDo1989": false
+ }
+]
