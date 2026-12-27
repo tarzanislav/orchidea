@@ -1,4 +1,4 @@
-//! **H80 – voľba jazyka zvuku na živej stanici za behu** (HBO, Cinemax … majú viac jazykov).
+//! **H80 – voľba jazyka zvuku na živej stanici za behu** (napr. filmové stanice majú viac jazykov).
 //!
 //! ```text
 //! prehrávač (KLÍČ) ── VolbaZvuku::dalsie(±1) ──▶ žiadosť ──▶ kontajner vo vlákne „lyra-prud“

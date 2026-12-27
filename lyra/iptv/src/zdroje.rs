@@ -386,7 +386,7 @@ impl StavIptv {
     }
 
     /// Text na kartu (JSON, verzia [`VERZIA_FORMATU`]): `{"format":"orchidea-iptv-stav","verzia":1,
-    /// "oblubene":[["z1","x101"],["z2","n:Jednotka"]],"posledna":["z1","x101"]}`.
+    /// "oblubene":[["z1","x101"],["z2","n:Lipka"]],"posledna":["z1","x101"]}`.
     pub fn zapis(&self) -> String {
         let par =
             |k: &KlucStanice| Json::Pole(vec![Json::Text(k.zdroj.clone()), Json::Text(k.stanica.clone())]);
@@ -669,11 +669,11 @@ mod skusky {
         let k = |z: &str, s: &str| KlucStanice { zdroj: z.into(), stanica: s.into() };
         let mut s = StavIptv::default();
         assert!(s.prepni_oblubenu(&k("z1", "x101")).unwrap());
-        assert!(s.prepni_oblubenu(&k("z2", "n:Jednotka")).unwrap());
+        assert!(s.prepni_oblubenu(&k("z2", "n:Lipka")).unwrap());
         assert!(!s.prepni_oblubenu(&k("z1", "x101")).unwrap());
         assert!(s.prepni_oblubenu(&k("z1", "x101")).unwrap());
         assert!(s.prepni_oblubenu(&k("z1", &"x".repeat(NAJDLHSI_KLUC + 1))).is_err());
-        s.nastav_poslednu(&k("z2", "n:Jednotka")).unwrap();
+        s.nastav_poslednu(&k("z2", "n:Lipka")).unwrap();
         let mut u = PametZdrojov::default();
         let mut pohlad = u.clone();
         s.uloz(&mut u).unwrap();

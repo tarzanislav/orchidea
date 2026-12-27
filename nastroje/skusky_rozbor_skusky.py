@@ -961,7 +961,7 @@ class VzorovyDennik8dec(unittest.TestCase):
         nejde = [x for x in self.r.zvuk_hls if x[2] == "nejde"]
         prip = [x[3] for x in self.r.zvuk_hls if x[2] == "pripojil"]
         self.assertEqual(len(nejde), 34)
-        # „zvuk sa pripojil po 2,7–5,3 s“ v sérii po zmene jazyka (Cinemax)
+        # „zvuk sa pripojil po 2,7–5,3 s“ v sérii po zmene jazyka (filmová stanica)
         self.assertEqual(max(prip), 5280)
         self.assertIn("séria 21:28:46–21:30:50 (film 30): 23× zvuk nejde", self.text)
 

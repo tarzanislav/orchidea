@@ -172,6 +172,9 @@ mod aktualizacia;
 // H350: obraz u používateľa – aktualizácie z podpísaného kanála GitHubu (bez zberača), reštart len keď sa nepozerá
 #[cfg(target_os = "linux")]
 mod aktualizacia_pouzivatel;
+// H470: tichý reštart do novej verzie v pohotovosti (značka v súbore „pred“, štart bez zapnutia televízora)
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod tichy_start;
 // H357: čierna skrinka – trvalý zber chýb na kľúči v režime používateľa (2. oddiel, nič neodosiela)
 #[cfg(target_os = "linux")]
 mod cierna_skrinka;

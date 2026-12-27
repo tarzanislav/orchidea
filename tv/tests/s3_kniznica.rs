@@ -2286,8 +2286,8 @@ fn h437_cislice_t9_a_abecedna() {
             k(s, Kluc::Vlavo);
         }
     };
-    pis(&mut s, &[(6, 1), (2, 1), (7, 3), (5, 2), (4, 4), (9, 4), (2, 1)]);
-    assert_eq!(s.hladany_text(), "markíza");
+    pis(&mut s, &[(6, 1), (2, 1), (7, 3), (4, 4), (6, 2), (2, 1)]);
+    assert_eq!(s.hladany_text(), "marína");
     // pás znakov pri poli sa nakreslí (aj pri najväčšom písme)
     k(&mut s, Kluc::Cislica(2));
     let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
@@ -2295,13 +2295,13 @@ fn h437_cislice_t9_a_abecedna() {
     k(&mut s, Kluc::Zmaz);
     // 0 = medzera
     k(&mut s, Kluc::Cislica(0));
-    assert_eq!(s.hladany_text(), "markíza ");
+    assert_eq!(s.hladany_text(), "marína ");
 
-    // prediktívne: slovník z mien od hostiteľa – 6 2 8 = „mat“ (Matrix), 6 2 7 = „mar“ (Markíza)
+    // prediktívne: slovník z mien od hostiteľa – 6 2 8 = „mat“ (Matica), 6 2 7 = „mar“ (Marhuľa)
     orchidea_tv::pisanie::nastav_prediktivne(true);
     let mut u = KniznicaS3::nova(stupnica(VelkostPisma::Najvacsie), Zalozka::Hladat);
     u.nastav_jazyk(Jazyk::Sk);
-    u.udalost(UdalostKniznice::Slovnik(vec!["Markíza".into(), "Matrix".into(), "Pán prsteňov".into()]));
+    u.udalost(UdalostKniznice::Slovnik(vec!["Marhuľa".into(), "Matica".into(), "Pán prstov".into()]));
     assert!(u.slovnik().pocet() >= 4);
     k(&mut u, Kluc::Ok);
     for d in [6, 2, 8] {

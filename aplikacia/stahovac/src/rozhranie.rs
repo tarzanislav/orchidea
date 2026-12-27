@@ -883,7 +883,7 @@ impl Aplikacia<'_> {
 
     /// Záznam rozpracovaného sťahovania do priečinka z nastavení.
     fn zaznam(&self, zdroj: Zdroj) -> Rozpracovane {
-        Rozpracovane { zdroj, priecinok: self.nastavenia.priecinok.clone() }
+        Rozpracovane::novy(zdroj, self.nastavenia.priecinok.clone())
     }
 
     /// Stiahne plán do priečinka záznamu (zapíše ho medzi rozpracované, po úspechu odoberie); `poradie` = (n, z)

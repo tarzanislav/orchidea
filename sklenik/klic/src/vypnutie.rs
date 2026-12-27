@@ -42,6 +42,11 @@
 //! - **Brána H318:** Vypnúť, Reštartovať a Vypnúť obraz platia len od človeka (Hýfa krabičku nevypne, neuspí ani
 //!   nereštartuje); kláves robota z pohotovosti neprebudí.
 //! - Čierna skrinka: riadky `POHOTOVOST zacatok dovod=pouzivatel …` a `POHOTOVOST koniec dovod=ovladac|tv …`.
+//! - **H470 – tichý štart po aktualizácii** ([`Vypnutie::tichy_start`], `crate::tichy_start`): krabička sa
+//!   v pohotovosti reštartovala do novej verzie – po štarte je rovno v pohotovosti ako po „Vypnúť“ (obraz aj HDMI
+//!   vypnuté, televízor sa nezapína; riadok `START_V_POHOTOVOSTI dovod=aktualizacia`); prebudenie je bežné. Keď
+//!   človek stlačil kláves skôr, ako sa značka prečítala, pohotovosť sa nezačne. Krok automatu hlási pohotovosť
+//!   (`tichy_start::hlas_pohotovost`) – reštart pri nej je tichý.
 //!
 //! Skutočné vypnutie cez PSCI (`sys::vypni(false)`) ostáva len pre poistky správcu (tvrdá brzda teploty H357,
 //! `aktualizacia::riadene_vypnutie`) – pre rodinu nie.
@@ -233,6 +238,8 @@ pub struct Vypnutie {
     casovac: crate::casovac_vypnutia::CasovacVypnutia,
     /// kedy sa krabička naposledy prebudila z pohotovosti (`PO_PREBUDENI`)
     prebudene: Option<Instant>,
+    /// **H470:** od štartu prišlo stlačenie alebo správa televízora ([`Self::prebud`]) – tichý štart sa nezačne
+    bol_clovek: bool,
 }
 
 impl Default for Vypnutie {
@@ -243,6 +250,7 @@ impl Default for Vypnutie {
             tv_ukazuje: false,
             casovac: crate::casovac_vypnutia::CasovacVypnutia::novy(Instant::now()),
             prebudene: None,
+            bol_clovek: false,
         }
     }
 }
@@ -493,6 +501,8 @@ impl Vypnutie {
     /// pohotovosť skončila; inak `None` (nie je pohotovosť, prvá chvíľa po jej začiatku, alebo `<Request Active
     /// Source>` od televízora, ktorý pred pohotovosťou ukazoval iný vstup).
     pub fn prebud(&mut self, p: Prebudenie, teraz: Instant) -> Option<String> {
+        // H470: človek už je pri krabičke (TvZapnuty nie – televízor sa môže pýtať aj bez človeka)
+        self.bol_clovek |= p != Prebudenie::TvZapnuty;
         let Stav::Pohotovost { od, tv_ukazoval } = self.stav else { return None };
         let trvanie = teraz.saturating_duration_since(od);
         if trvanie < ODKLAD_PREBUDENIA || (p == Prebudenie::TvZapnuty && !tv_ukazoval) {
@@ -519,8 +529,32 @@ impl Vypnutie {
         }
     }
 
-    /// Krok hlavnej slučky: lehota ponuky a panel podľa fázy vlákna reštartu.
+    /// **H470 – tichý štart po aktualizácii:** pohotovosť ako po „Vypnúť“ bez CEC `<Standby>` (televízor už spí
+    /// alebo ukazuje iný vstup – krabička mu nič neposiela); `tv_ukazoval` – televízor pred reštartom ukazoval krabičku
+    /// (prebudenie `<Request Active Source>`). Len v pokoji a keď človek od štartu nič nestlačil.
+    pub fn tichy_start(&mut self, tv_ukazoval: bool, teraz: Instant) -> Vec<Vystup> {
+        if self.stav != Stav::Nic || self.bol_clovek {
+            return vec![Vystup::Dennik(
+                "START_V_POHOTOVOSTI zrušený – človek je pri krabičke (stlačenie od štartu) (H470)".into(),
+            )];
+        }
+        self.stav = Stav::Pohotovost { od: teraz, tv_ukazoval };
+        vec![Vystup::Dennik(format!(
+            "{RIADOK_POHOTOVOSTI} zacatok dovod=aktualizacia ako=tichy_start tv_ukazoval_krabicku={} (H470)",
+            ano_nie(tv_ukazoval)
+        ))]
+    }
+
+    /// Krok hlavnej slučky: lehota ponuky a panel podľa fázy vlákna reštartu. **H470:** hlási pohotovosť pre tichý
+    /// reštart a vezme tichý štart po aktualizácii.
     pub fn krok(&mut self, faza: Faza, teraz: Instant) -> Vec<Vystup> {
+        crate::tichy_start::hlas_pohotovost(match self.stav {
+            Stav::Pohotovost { tv_ukazoval, .. } => Some(tv_ukazoval),
+            _ => None,
+        });
+        if let Some(tv) = crate::tichy_start::vezmi_start() {
+            return self.tichy_start(tv, teraz);
+        }
         // H462: robot na meranie budí krabičku z pohotovosti na začiatku bloku (vlastná cesta, bez televízora)
         if robot_budi()
             && let Some(r) = self.prebud(Prebudenie::Robot, teraz)
@@ -605,6 +639,48 @@ mod skusky {
                 _ => None,
             })
             .collect()
+    }
+
+    /// **H470 – tichý štart po aktualizácii:** pohotovosť ako po „Vypnúť“, ale bez výstupu `Pohotovost` (žiadny CEC
+    /// `<Standby>`, televízor už spí) a bez zapnutia obrazu; prebudenie ovládačom je bežné; zapnutý televízor
+    /// (`<Request Active Source>`) prebudí len, keď pred reštartom ukazoval krabičku; keď človek stlačil kláves skôr,
+    /// pohotovosť sa nezačne.
+    #[test]
+    fn h470_tichy_start_v_pohotovosti() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let mut a = Vypnutie::default();
+        let v = a.tichy_start(false, t0);
+        assert!(a.v_pohotovosti() && a.termin(t0).is_none(), "pohotovosť bez časovača");
+        assert!(!v.iter().any(|x| matches!(x, Vystup::Pohotovost | Vystup::Domovu(_) | Vystup::KlavesDomov)));
+        let d = dennik(&v);
+        assert!(
+            d.iter().any(|r| r.starts_with("POHOTOVOST zacatok dovod=aktualizacia ako=tichy_start")),
+            "{d:?}"
+        );
+        // televízor sa zapol na anténe (pred reštartom neukazoval krabičku) – krabička ostane v pohotovosti
+        assert!(a.prebud(Prebudenie::TvZapnuty, s(30)).is_none() && a.v_pohotovosti());
+        // výber vstupu krabičky na televízore – bežné prebudenie
+        assert!(a.prebud(Prebudenie::VstupTv, s(40)).is_some() && !a.v_pohotovosti());
+        // televízor ukazoval krabičku – zapnutý televízor ju prebudí ako po „Vypnúť“
+        let mut b = Vypnutie::default();
+        b.tichy_start(true, t0);
+        assert!(b.prebud(Prebudenie::TvZapnuty, s(30)).is_some());
+        // ovládač krabičky
+        let mut c = Vypnutie::default();
+        c.tichy_start(false, t0);
+        let r = c.prebud(Prebudenie::Ovladac, s(60)).unwrap();
+        assert!(r.starts_with("POHOTOVOST koniec dovod=ovladac") && !c.v_pohotovosti());
+        // človek stlačil kláves skôr, ako sa značka prečítala – pohotovosť sa nezačne
+        let mut e = Vypnutie::default();
+        assert!(e.prebud(Prebudenie::Ovladac, t0).is_none());
+        let v = e.tichy_start(false, s(1));
+        assert!(!e.v_pohotovosti() && dennik(&v).iter().any(|r| r.contains("zrušený")));
+        // otvorená ponuka – nezačne sa
+        let mut f = Vypnutie::default();
+        f.tlacidlo_napajania(true, true, false, t0);
+        f.tichy_start(false, s(1));
+        assert!(f.pyta_sa() && !f.v_pohotovosti());
     }
 
     /// **H382:** tlačidlo napájania – pri vypnutom obraze len prebudí, bez Domova nič, inak jedna ponuka (počas filmu

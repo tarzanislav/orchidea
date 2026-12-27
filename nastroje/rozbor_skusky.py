@@ -2329,7 +2329,7 @@ def klucove_otazky(r, filmy):
     dek = [v for v in verdikty if v[3].startswith("DEKODÉR")]
     osd = [v for v in verdikty if "OSD nad videom" in v[3]]
     tv = [v for v in verdikty if "TELEVÍZOR" in v[3] or "skôr televízor" in v[3]]
-    # postup skúšky: A – S3 (Pokračovať od …), B – IPTV (ČT1) – verdikt aj podľa zdroja
+    # postup skúšky: A – S3 (Pokračovať od …), B – IPTV (stanica A) – verdikt aj podľa zdroja
     podla = {}
     for _, _, z, v in verdikty:
         druh = ("dekodér" if v.startswith("DEKODÉR") else "OSD" if "OSD nad videom" in v

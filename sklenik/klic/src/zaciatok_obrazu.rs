@@ -2,7 +2,7 @@
 //! je sivý obraz už v snímkach dekodéra, alebo až za nimi (rovina nad videom, televízor).
 //!
 //! Postreh vlastníka (02 X96, test 8. 12.): film S3 po Stop a „Pokračovať od minúty“ má prvé ~2 s „sivý nádych“,
-//! potom je obraz normálny (bod 13); IPTV ČT1 po prepnutí prvých 5–8 s „zosivený obraz“ (bod 22). Denník: brána
+//! potom je obraz normálny (bod 13); IPTV stanica A po prepnutí prvých 5–8 s „zosivený obraz“ (bod 22). Denník: brána
 //! dekodéra začala obrazom IDR (`FILM_BRANA dovod=start druh=idr cakanie_na_idr_ms=0–3`), film S3 bez zmeny režimu
 //! (`modeset=nie`) – nejde o čakanie na IDR ani o novú synchronizáciu televízora.
 //!

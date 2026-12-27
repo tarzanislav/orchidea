@@ -167,6 +167,35 @@ fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, o: &Obs
     n.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// **H476:** zašifrované účty na sťahovanie v skúške – len v pamäti (DPAPI je len vo Windows), heslo nikdy
+/// v súbore.
+static UCTY: Mutex<Vec<(std::path::PathBuf, orchidea_stahovac::Ucet)>> = Mutex::new(Vec::new());
+
+fn uloz_ucet_s(c: &std::path::Path, u: &orchidea_stahovac::Ucet) -> std::io::Result<()> {
+    let mut v = UCTY.lock().unwrap();
+    v.retain(|x| x.0 != c);
+    v.push((c.to_path_buf(), u.clone()));
+    Ok(())
+}
+
+fn nacitaj_ucet_s(c: &std::path::Path) -> std::io::Result<Option<orchidea_stahovac::Ucet>> {
+    Ok(UCTY.lock().unwrap().iter().find(|x| x.0 == c).map(|x| x.1.clone()))
+}
+
+fn zmaz_ucet_s(c: &std::path::Path) -> std::io::Result<()> {
+    UCTY.lock().unwrap().retain(|x| x.0 != c);
+    Ok(())
+}
+
+/// Úložisko účtov na sťahovanie v pamäti skúšky.
+pub fn ulozisko_uctov() -> orchidea_stahovac::ucty_stahovania::UloziskoUctov {
+    orchidea_stahovac::ucty_stahovania::UloziskoUctov {
+        uloz: uloz_ucet_s,
+        nacitaj: nacitaj_ucet_s,
+        zmaz: zmaz_ucet_s,
+    }
+}
+
 /// Začiatok dňa (UTC) pre dátum.
 pub fn den(r: i64, m: u32, d: u32) -> i64 {
     orchidea_pomocky::datum::dni_z_datumu(r, m, d) * 86_400
@@ -193,10 +222,10 @@ pub fn sluzba(p: &Poziadavka, _poradie: usize) -> Odpoved {
         ),
         Some("get_vod_streams") => Odpoved::json(&format!(
             r#"[{{"stream_id":501,"name":"Prvý film","year":"2001","container_extension":"ts","category_id":"10","direct_source":"http://127.0.0.1/movie/{MENO}/{HESLO}/501.ts"}},
-               {{"stream_id":502,"name":"Druhý film","container_extension":"mp4","category_id":"10"}}]"#
+               {{"stream_id":502,"name":"Druhý film","container_extension":"avi","category_id":"10"}}]"#
         )),
         Some("get_vod_info") if p.otazka.get("vod_id").map(String::as_str) == Some("502") => Odpoved::json(
-            r#"{"info":[],"movie_data":{"stream_id":502,"name":"Druhý film","container_extension":"mp4"}}"#,
+            r#"{"info":[],"movie_data":{"stream_id":502,"name":"Druhý film","container_extension":"avi"}}"#,
         ),
         Some("get_vod_info") => Odpoved::json(
             r#"{"info":{"duration_secs":5400,"genre":"Skúška","audio":{"tags":{"language":"slo"}}},"movie_data":{"stream_id":501,"name":"Prvý film","year":"2001","container_extension":"ts"}}"#,

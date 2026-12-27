@@ -4,8 +4,8 @@
 //! Človek, ktorý krabičku dostane, nič nenastaví ani neprepíše; obraz u používateľa nemá zberač, takže ponuku R264
 //! nikdy nedostane. Preto:
 //!
-//! 1. **Kedy sa pýta:** prvý raz [`PRVA_KONTROLA_PO`] (10 min) po zapnutí klienta, potom raz za [`KAZDYCH`] (24 h);
-//!    po chybe siete o [`PO_CHYBE_SIETE`] (1 h). Len **mimo filmu** a **pod prahom tepla** ([`smie_stahovat`]);
+//! 1. **Kedy sa pýta:** prvý raz hneď, ako je čas zo siete (H470; najneskôr [`PRVA_KONTROLA_PO`] – 10 min po zapnutí
+//!    klienta), potom raz za [`KAZDYCH`] (24 h); po chybe siete o [`PO_CHYBE_SIETE`] (1 h). Len **mimo filmu** a **pod prahom tepla** ([`smie_stahovat`]);
 //!    sťahovanie sa preruší, keď medzitým začne film.
 //! 2. **Čo pošle:** len požiadavky HTTPS GET na verejné vydanie `pouzivatel-stabilne` (vlastné HTTPS, autority
 //!    Mozilla) – **žiadne údaje, žiadne identifikátory, žiadna telemetria**.
@@ -20,6 +20,15 @@
 //!    popis hardvéru ani U-Boot sa touto cestou nemenia.
 //!
 //! Vypnutie: `aktualizacie_pouzivatel=nie` v SKLENIK.TXT (predvolené zapnuté; Zapisovač ho nemení).
+//!
+//! **H470 (vlastník 27. 12. 2026 9:33–9:37: „treba tam doplniť tlačidlo nainštalovať, a nie čakať ako čakateľ na
+//! dôchodok“; „ak je update, nech to skontroluje hneď pri štartovaní a hneď nech to sťahuje v pozadí, keď to stiahne,
+//! pri najbližšom reštarte nech to nainštaluje rovno“; „treba to urobiť absolútne automatickým“)** – [`hned`]:
+//! prvá kontrola hneď po čase zo siete; novšia verzia sa stiahne a overí **hneď** (do pamäte RAM, keď nie je okno
+//! zápisu); na kľúč ide pri prvej bezpečnej chvíli (okno zápisu H356 – 10 min po vypnutí obrazu alebo „Vypnúť“, noc
+//! 3–5 h, na druhý deň čakania kedykoľvek mimo filmu; navyše pri „Reštartovať“ a tlačidle **Nainštalovať teraz**
+//! v Stave krabičky); reštart pri vypnutom obraze je **tichý** ([`crate::tichy_start`] – nová verzia nabehne späť
+//! do pohotovosti bez zapnutia televízora).
 //!
 //! **H356 – spevnenie (posudok poradcu, kľúč ide 24. 12. do rodiny – X96 bez chladenia):**
 //!
@@ -40,6 +49,7 @@
 //! cestou R264 a štartéra. Zmeny: súbor **väčší**, ako hovorí podpísaný stav, je odmietnutie, nie chyba siete, a
 //! nesťahuje sa ([`VACSI_AKO_SMIE`]); pri **chybe siete** sa súbor skúsi trikrát ([`ziskaj_s_opakovanim`]).
 
+pub mod hned; // H470: kontrola hneď po štarte, sťahovanie do pamäte, zápis v bezpečnej chvíli, Nainštalovať teraz
 pub mod rucna; // H453: ručná kontrola zo Stavu krabičky (tá istá cesta, bez dvojitého behu)
 
 use crate::linux::hlas;
@@ -49,14 +59,14 @@ use sklenik_korene::kanal::{self, Posudok};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Prvá kontrola po zapnutí klienta (štart krabičky – sieť a čas zo siete sú už hore).
+/// Prvá kontrola po zapnutí klienta najneskôr (H470: inak hneď, ako je čas zo siete – `hned::prva_kontrola`).
 pub const PRVA_KONTROLA_PO: Duration = Duration::from_secs(10 * 60);
 /// Ďalšie kontroly.
 pub const KAZDYCH: Duration = Duration::from_secs(24 * 3600);
 /// Po chybe siete (bez internetu, zlý čas, GitHub nedostupný) a chybe zápisu na kartu.
 pub const PO_CHYBE_SIETE: Duration = Duration::from_secs(3600);
-/// Po prerušení filmom alebo teplom.
-const PO_PRERUSENI: Duration = Duration::from_secs(10 * 60);
+/// Po prerušení filmom alebo teplom (H470: 1 min namiesto 10 – brána filmu a tepla aj tak čaká, kým smie).
+const PO_PRERUSENI: Duration = Duration::from_secs(60);
 /// **H356:** brána tepla pre sťahovanie a zápis – začiatok brzdenia strážcu (S905X3 v režime používateľa 82 − 4 =
 /// 78 °C; H353 dal používateľovi cieľ 65 °C, takže predošlá pevná hranica 65 °C by aktualizáciu mohla odkladať
 /// navždy). Berie sa z profilu strážcu, nie konštantou.
@@ -66,16 +76,15 @@ pub fn prah_stahovania(p: Profil) -> f64 {
 /// **H356:** po toľkých dňoch odkladov teplom ([`Dni`]: 1 = prvý odklad, 2 = o 24 h behu alebo v ďalší deň/štart) sa
 /// sťahuje pri vypnutom obraze vždy, len pod stropom profilu.
 pub const TEPLO_DNI: u32 = 2;
-/// **H356:** zápis na kľúč kedykoľvek mimo filmu po toľkých dňoch čakania na okno (1. deň = 1 → po 3 dňoch 4).
-pub const OKNO_DNI: u32 = 4;
+/// **H356:** zápis na kľúč kedykoľvek mimo filmu po toľkých dňoch čakania na okno (1. deň = 1). **H470:** 2 – na druhý
+/// deň (alebo pri ďalšom štarte) čakania, nie až po 3 dňoch („aby sa chyba opravila čím skôr“).
+pub const OKNO_DNI: u32 = 2;
 /// **H356:** núdzová cesta bez overenia certifikátu po toľkých dňoch zlyhaného overenia po sebe.
 pub const TLS_DNI: u32 = 3;
 /// **H356:** zápis na kľúč najskôr toľko po vypnutí obrazu (človek už odišiel, krabička sa nevypína spolu s TV).
 pub const OBRAZ_VYPNUTY_PRED_ZAPISOM: Duration = Duration::from_secs(10 * 60);
 /// **H356:** jeden „deň“ počítadla [`Dni`] pri nepretržitom behu.
 const DEN: Duration = Duration::from_secs(24 * 3600);
-/// Po čakaní na okno zápisu (nová verzia je, ale nie je čas zapisovať) – stav kanála sa znova pozrie o toľko.
-const PO_CAKANI_NA_OKNO: Duration = Duration::from_secs(10 * 60);
 /// Bez klávesu aspoň toľko pred reštartom do novej verzie.
 const NECINNOST_PRED_RESTARTOM: Duration = Duration::from_secs(10 * 60);
 /// Noc, keď smie prísť reštart aj pri zapnutom obraze (miestny čas, hodiny od – do).
@@ -107,6 +116,8 @@ static OBRAZ_VYPNUTY_OD: Mutex<Option<Instant>> = Mutex::new(None);
 /// verzie; krabičky vlastníka (so zberačom) sa to netýka.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn stav(s: Stav) {
+    // H470: vypnutý obraz pre tichý reštart (oba režimy – aj krabičky vlastníka so zberačom)
+    crate::tichy_start::hlas_obraz(s.obraz_vypnuty);
     if !crate::aktualizacia::bez_zberaca() {
         return;
     }
@@ -285,8 +296,11 @@ pub enum Vysledok {
     Chyba(String),
     /// Prerušené (film, teplo) – skúsi sa o chvíľu.
     Prerusene,
-    /// **H356:** novšia verzia je, ale nie je okno zápisu na kľúč ([`okno_zapisu`]) – nič sa nestiahlo.
+    /// **H356:** novšia verzia je, ale nie je okno zápisu na kľúč ([`okno_zapisu`]) – nič sa nestiahlo. (H470: KLÍČ
+    /// už nečaká – sťahuje do pamäte; [`kolo`] ho vráti len s `okno` = nie.)
     CakaNaOkno(String),
+    /// **H470:** verzia stiahnutá a overená, drží sa v pamäti – na kľúč pri prvej bezpečnej chvíli ([`hned`]).
+    Stiahnuta(String),
 }
 
 /// Sťahovanie overenej verzie (volá ho cesta R264 až po kontrole, že verzia tu nezlyhala).
@@ -554,14 +568,15 @@ pub fn spusti(skuska: bool) {
         let profil = Profil::pre_model_v_rezime(model.trim_end_matches('\0'), true);
         let znacka = kanal::znacka(skuska);
         hlas(&format!(
-            "aktualizácie (H350, H356): obraz u používateľa – podpísaný kanál {znacka} (GitHub, len GET), prvá \
-             kontrola o 10 min, potom raz za 24 h; sťahovanie pod {:.0} °C (strop {:.0} °C), zápis na kľúč 10 min \
-             po vypnutí obrazu, v noci 3–5 h alebo po 3 dňoch čakania; reštart len keď sa nepozerá",
+            "aktualizácie (H350, H356, H470): obraz u používateľa – podpísaný kanál {znacka} (GitHub, len GET), \
+             prvá kontrola hneď po čase zo siete, potom raz za 24 h; sťahovanie hneď do pamäte pod {:.0} °C (strop \
+             {:.0} °C), zápis na kľúč 10 min po vypnutí obrazu, v noci 3–5 h, pri Reštartovať, tlačidlom \
+             Nainštalovať teraz alebo na druhý deň čakania; reštart len keď sa nepozerá (pri vypnutom obraze tichý)",
             prah_stahovania(profil),
             profil.strop
         ));
-        // H453: „Skontrolovať teraz“ v Stave krabičky zobudí vlákno skôr
-        rucna::cakaj(PRVA_KONTROLA_PO);
+        // H470: prvá kontrola hneď, ako je čas zo siete (nanajvýš o 10 min); H453: „Skontrolovať teraz“ zobudí skôr
+        hned::cakaj_na_prvu_kontrolu();
         let p = crate::aktualizacia::citaj_subor_kanala().map(|t| Pamat::z_textu(&t)).unwrap_or_default();
         let (mut teplo, mut okno, mut tls) = (Dni::z(p.teplo), Dni::z(p.okno), Dni::z(p.tls));
         let uloz = |teplo: &Dni, okno: &Dni, tls: &Dni| {
@@ -572,17 +587,19 @@ pub fn spusti(skuska: bool) {
         };
         let mut dalsia = Instant::now();
         let mut odmietnute: Vec<String> = Vec::new();
-        let mut caka_na_okno = false;
         loop {
-            // čas kontroly, bez filmu, pod prahom tepla a – keď novšia verzia čaká – okno zápisu na kľúč
-            // H453: ručná žiadosť (Stav krabičky) – kontrola hneď tými istými bránami (okno zápisu stráži `kolo`)
+            // čas kontroly, bez filmu, pod prahom tepla; H453: ručná žiadosť (Stav krabičky) – kontrola hneď tými
+            // istými bránami. H470: verzia stiahnutá do pamäte sa zapíše na kľúč pri prvej bezpečnej chvíli
+            // (`hned::krok` – každé zobudenie vlákna, žiadny časovač navyše); „Nainštalovať teraz“ tiež tu
             loop {
                 let teraz = Instant::now();
                 let s = posledny_stav();
+                hned::krok(s, obraz_vypnuty_dlho(), okno.pocet, smie_stahovat(s, profil, teplo.pocet));
                 let rucne = rucna::caka();
                 if teraz >= dalsia {
                     let mut zmena = odklad_teplom(s, profil) && teplo.zaznamenaj(teraz);
-                    if caka_na_okno {
+                    // H470: čakanie verzie v pamäti na okno zápisu (deň čakania – na druhý deň kedykoľvek mimo filmu)
+                    if crate::aktualizacia::v_pamati().is_some() {
                         zmena |= okno.zaznamenaj(teraz);
                     }
                     if zmena {
@@ -590,16 +607,14 @@ pub fn spusti(skuska: bool) {
                     }
                 }
                 if teraz >= dalsia || rucne {
-                    let v_okne = rucne
-                        || !caka_na_okno
-                        || s.is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno.pocet));
-                    if smie_stahovat(s, profil, teplo.pocet) && v_okne {
+                    if smie_stahovat(s, profil, teplo.pocet) {
                         if !odklad_teplom(s, profil) && teplo.zrus() {
                             uloz(&teplo, &okno, &tls);
                         }
                         break;
                     }
                     // ručná žiadosť nemôže začať: nad prahom tepla „teplo“, inak (film, stav ešte nie je) prerušená
+                    hned::odloz();
                     rucna::odloz(if odklad_teplom(s, profil) { rucna::TEPLO } else { "prerusena" });
                 }
                 rucna::cakaj(Duration::from_secs(60));
@@ -618,8 +633,12 @@ pub fn spusti(skuska: bool) {
                     crate::aktualizacia::cas(),
                     &odmietnute,
                     &mut || smie_stahovat(posledny_stav(), profil, teplo_dni),
-                    &mut || posledny_stav().is_some_and(|s| okno_zapisu(&s, obraz_vypnuty_dlho(), okno_dni)),
-                    &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala(v, stiahni),
+                    // H470: sťahuje sa vždy (do pamäte, keď nie je okno zápisu – `hned::priprav`)
+                    &mut || true,
+                    &mut |v, stiahni| {
+                        let d = hned::dovod_teraz(posledny_stav(), obraz_vypnuty_dlho(), okno_dni);
+                        hned::priprav(v, stiahni, d)
+                    },
                 );
                 if let Some(stav) = z.stav.take() {
                     crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
@@ -629,11 +648,10 @@ pub fn spusti(skuska: bool) {
             if zmena {
                 uloz(&teplo, &okno, &tls);
             }
-            if !matches!(v, Vysledok::CakaNaOkno(_) | Vysledok::Chyba(_) | Vysledok::Prerusene) {
-                caka_na_okno = false;
-                if okno.zrus() {
-                    uloz(&teplo, &okno, &tls);
-                }
+            // H470: verzia ostala v pamäti (nie je okno zápisu) → „stiahnutá“; „Nainštalovať teraz“ → reštart
+            let v = hned::po_kole(v);
+            if !matches!(v, Vysledok::Stiahnuta(_) | Vysledok::Chyba(_) | Vysledok::Prerusene) && okno.zrus() {
+                uloz(&teplo, &okno, &tls);
             }
             let (riadok, po) = match &v {
                 Vysledok::NieJe => {
@@ -644,32 +662,34 @@ pub fn spusti(skuska: bool) {
                 Vysledok::Pripravena(v) => {
                     (format!("verzia {v} pripravená – reštart, keď sa nepozerá (skúška, návrat R264)"), KAZDYCH)
                 }
-                Vysledok::Zlyhala(v) => {
-                    odmietnute.push(v.clone());
-                    (format!("verzia {v} tu predtým zlyhala – nenainštaluje sa"), KAZDYCH)
-                }
-                Vysledok::Chyba(e) => (format!("{e} – znova o 1 h"), PO_CHYBE_SIETE),
-                Vysledok::Prerusene => ("prerušené (film alebo teplo) – znova o 10 min".into(), PO_PRERUSENI),
-                Vysledok::CakaNaOkno(v) => {
-                    caka_na_okno = true;
+                Vysledok::Stiahnuta(v) => {
                     if okno.zaznamenaj(Instant::now()) {
                         uloz(&teplo, &okno, &tls);
                     }
                     (
                         format!(
-                            "verzia {v} čaká na okno zápisu na kľúč (10 min po vypnutí obrazu, noc 3–5 h; deň \
-                             čakania {} z {OKNO_DNI})",
+                            "verzia {v} stiahnutá a overená v pamäti – na kľúč pri prvej bezpečnej chvíli (10 min \
+                             po vypnutí obrazu, noc 3–5 h, Reštartovať, Nainštalovať teraz; deň čakania {} z \
+                             {OKNO_DNI})",
                             okno.pocet
                         ),
-                        PO_CAKANI_NA_OKNO,
+                        KAZDYCH,
                     )
                 }
+                Vysledok::Zlyhala(v) => {
+                    odmietnute.push(v.clone());
+                    (format!("verzia {v} tu predtým zlyhala – nenainštaluje sa"), KAZDYCH)
+                }
+                Vysledok::Chyba(e) => (format!("{e} – znova o 1 h"), PO_CHYBE_SIETE),
+                Vysledok::Prerusene => ("prerušené (film alebo teplo) – znova o 1 min".into(), PO_PRERUSENI),
+                Vysledok::CakaNaOkno(v) => (format!("verzia {v} čaká na okno zápisu na kľúč"), KAZDYCH),
             };
             hlas(&format!("aktualizácie (H350): {riadok}"));
             // H357: výsledok do počítadiel čiernej skrinky (len slovo – nič o obsahu); H453: aj ručnej kontrole
-            let slovo = slovo_vysledku(&v);
-            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::Aktualizacia(slovo));
+            let slovo = hned::slovo_pre_obrazovku(&v);
+            crate::cierna_skrinka::udalost(crate::cierna_skrinka::Udalost::Aktualizacia(slovo_vysledku(&v)));
             rucna::skonci(slovo);
+            hned::zverejni();
             dalsia = Instant::now() + po;
         }
     });
@@ -689,6 +709,7 @@ pub fn slovo_vysledku(v: &Vysledok) -> &'static str {
         Vysledok::Chyba(_) => "chyba_siete",
         Vysledok::Prerusene => "prerusena",
         Vysledok::CakaNaOkno(_) => "caka_na_okno",
+        Vysledok::Stiahnuta(_) => "stiahnuta",
     }
 }
 
@@ -1051,8 +1072,8 @@ mod skusky {
         assert_eq!(Pamat::z_textu("teplo=x\nokno=-1\ntls=99999\n"), Pamat { teplo: 0, okno: 0, tls: 1000 });
     }
 
-    /// **H356:** okno zápisu na kľúč – 10 min po vypnutí obrazu, noc 3–5 h, po 3 dňoch čakania kedykoľvek; nikdy
-    /// počas filmu.
+    /// **H356:** okno zápisu na kľúč – 10 min po vypnutí obrazu, noc 3–5 h, na druhý deň čakania kedykoľvek (H470;
+    /// predtým po 3 dňoch); nikdy počas filmu.
     #[test]
     fn h356_okno_zapisu() {
         let den = Stav {
@@ -1070,8 +1091,8 @@ mod skusky {
         assert!(okno_zapisu(&Stav { miestne_s: Some(3 * 3600 + 1800), ..den }, min(0), 0), "noc 3:30");
         assert!(!okno_zapisu(&Stav { miestne_s: Some(5 * 3600), ..den }, min(0), 0), "5:00 už nie");
         assert!(!okno_zapisu(&Stav { miestne_s: None, ..den }, min(0), 0), "bez času zo siete nie je noc");
-        assert!(!okno_zapisu(&den, min(0), OKNO_DNI - 1), "3. deň čakania ešte nie");
-        assert!(okno_zapisu(&den, min(0), OKNO_DNI), "po 3 dňoch čakania kedykoľvek");
+        assert!(!okno_zapisu(&den, min(0), OKNO_DNI - 1), "prvý deň čakania ešte nie");
+        assert!(okno_zapisu(&den, min(0), OKNO_DNI), "H470: na druhý deň čakania kedykoľvek");
         let film = Stav { film: true, ..vypnuty };
         assert!(!okno_zapisu(&film, min(60), 99), "film nikdy");
         assert!(!okno_zapisu(&Stav { miestne_s: Some(4 * 3600), ..film }, min(60), 99), "ani v noci");
@@ -1703,6 +1724,92 @@ mod skusky {
             let _ = std::fs::remove_dir_all(&pamat);
         }
 
+        /// **H470 – stiahnuť hneď, zapísať neskôr:** mimo okna zápisu sa verzia proti miestnemu serveru stiahne a overí
+        /// do pamäte (na „kartu“ nič), neskorší zápis (bezpečná chvíľa, Reštartovať, Nainštalovať teraz) ju dá na kartu
+        /// a štartér ju spustí na skúšku; ďalšie kolo s tou istou verziou v pamäti nič nesťahuje (len stav a podpis).
+        #[test]
+        fn kanal_cela_cesta_h470_stiahnut_hned_zapisat_neskor() {
+            let g = MiestnyGitHub::spusti();
+            let (tajny, kluc) = par_klucov();
+            let (karta, pamat) = (docasny("karta-h470"), docasny("pamat-h470"));
+            let subory = subory_balika(4, 300_000);
+            vydaj(&g, kanal::ZNACKA_SKUSKA, &tajny, ("bbb2222", 2000), &subory, &|_| Ako::Dlzka);
+            let mut v_pamati: Option<balik::Stiahnuty> = None;
+            let kolo_do_pamate = |v_pamati: &mut Option<balik::Stiahnuty>| {
+                let mut zdroj = Miestny {
+                    g: &g,
+                    znacka: kanal::ZNACKA_SKUSKA,
+                    prestavky: &[],
+                    tls_chyba: None,
+                    odpoved: false,
+                };
+                kolo(
+                    &mut zdroj,
+                    &kluc,
+                    crate::aktualizacia::arch(),
+                    "aaa1111",
+                    1000,
+                    &[],
+                    &mut || true,
+                    &mut || true,
+                    &mut |v, stiahni| {
+                        // ako `hned::priprav` bez okna: tá istá verzia v pamäti sa druhý raz nesťahuje
+                        if v_pamati.as_ref().is_some_and(|s| s.balik.verzia == v) {
+                            return Ok(true);
+                        }
+                        let st = crate::aktualizacia::stiahni_do_pamate_z(&karta, v, stiahni)?;
+                        let je = st.is_some();
+                        *v_pamati = st;
+                        Ok(je)
+                    },
+                )
+            };
+            assert_eq!(kolo_do_pamate(&mut v_pamati), Vysledok::Pripravena("bbb2222".into()));
+            let st = v_pamati.clone().expect("verzia v pamäti");
+            assert_eq!(st.balik.verzia, "bbb2222");
+            assert!(!karta.join("bbb2222").exists() && !karta.join("stav.txt").exists(), "na kartu nič");
+            assert_eq!(g.vezmi_mena().len(), 2 + subory.len(), "stav, podpis a súbory");
+            // ďalšie kolo – verzia už je v pamäti: len stav a podpis
+            assert_eq!(kolo_do_pamate(&mut v_pamati), Vysledok::Pripravena("bbb2222".into()));
+            assert_eq!(g.vezmi_mena(), [kanal::STAV, kanal::PODPIS]);
+            // bezpečná chvíľa: zápis z pamäte na kartu a štartér
+            crate::aktualizacia::zapis_do(&karta, &st).unwrap();
+            assert_eq!(stav_karty(&karta).skusana.as_deref(), Some("bbb2222"));
+            for (cesta, data) in &subory {
+                assert!(std::fs::read(na_karte(&karta.join("bbb2222"), cesta)).unwrap() == *data, "{cesta}");
+            }
+            let rezim = crate::aktualizacia::starter_v_priecinku(&karta, &pamat);
+            assert_eq!(rezim.as_deref(), Some("skuska bbb2222 1"), "po reštarte rovno nová verzia na skúške");
+            // verzia už je na karte – ďalšie stiahnutie do pamäte nič nesťahuje
+            v_pamati = None;
+            let mut zdroj = Miestny {
+                g: &g,
+                znacka: kanal::ZNACKA_SKUSKA,
+                prestavky: &[],
+                tls_chyba: None,
+                odpoved: false,
+            };
+            let _ = g.vezmi_mena();
+            let r = kolo(
+                &mut zdroj,
+                &kluc,
+                crate::aktualizacia::arch(),
+                "aaa1111",
+                1000,
+                &[],
+                &mut || true,
+                &mut || true,
+                &mut |v, stiahni| {
+                    crate::aktualizacia::stiahni_do_pamate_z(&karta, v, stiahni).map(|s| s.is_none())
+                },
+            );
+            assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
+            assert_eq!(g.vezmi_mena(), [kanal::STAV, kanal::PODPIS], "súbory sa nesťahujú");
+            assert!(v_pamati.is_none());
+            let _ = std::fs::remove_dir_all(&karta);
+            let _ = std::fs::remove_dir_all(&pamat);
+        }
+
         /// Čo nesedí, sa neinštaluje a na „kartu“ sa nezapíše nič: vydanie nie je (404), zlý alebo chýbajúci podpis,
         /// cudzí kľúč, zlý BLAKE3, väčší aj menší súbor, chýbajúci súbor, staršia alebo rovnaká verzia.
         #[test]
@@ -2055,6 +2162,7 @@ mod skusky {
                 Vysledok::Chyba(_) => "chyba",
                 Vysledok::Prerusene => "prerusene",
                 Vysledok::CakaNaOkno(_) => "caka_na_okno",
+                Vysledok::Stiahnuta(_) => "stiahnuta",
             };
             println!(
                 "KANAL_SKUSKA vysledok={slovo} {v:?} za {:.1} s (procesor {arch}, bežiaca verzia {verzia}, čas {cas}, \

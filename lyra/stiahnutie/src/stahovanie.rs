@@ -24,6 +24,7 @@
 //! z adresy (ani adresa segmentu – môže niesť token).
 
 use crate::http::{self, RozsahObsahu};
+use crate::kapitoly;
 use crate::plan::{DruhStiahnutia, Forma, Kandidat, Orezanie, PlanStiahnutia, Spracovanie};
 use crate::prebalenie::{Prebalovac, StavStopy, VolbyPrebalenia, ZaznamStopy};
 use crate::stav::StavPokracovania;
@@ -357,7 +358,10 @@ fn pridaj(p: &Path, pripona: &str) -> PathBuf {
 fn cesty(plan: &PlanStiahnutia, priecinok: &Path) -> Cesty {
     let vystup = priecinok.join(&plan.meno_suboru);
     let kmen = plan.meno_suboru.rsplit_once('.').map_or(plan.meno_suboru.as_str(), |(k, _)| k);
+    let subor = plan.kandidati.first().is_some_and(|k| k.forma == Forma::Subor);
     let surovy = match plan.spracovanie {
+        // H471: stiahnutý súbor MKV/MP4 pred prebalením (meno výstupu už má príponu .mkv)
+        Spracovanie::Prebalenie if subor => priecinok.join(format!("{kmen}.zdroj.cast")),
         Spracovanie::Prebalenie => priecinok.join(format!("{kmen}.ts.cast")),
         Spracovanie::PrebalenieNeskor => pridaj(&vystup, ".cast"),
     };
@@ -1041,6 +1045,16 @@ impl Kontext<'_> {
             volby.zaciatok_s = Some(o.zaciatok_s);
             volby.koniec_s = Some(o.koniec_s);
         }
+        // H471: archív nahraný s predstihom a presahom (bez orezania) – kapitoly na začiatku relácie a pri presahu
+        if !self.volby.orezat
+            && let Some(o) = self.plan.orezanie
+            && volby.kapitoly.znacky.is_empty()
+        {
+            volby.kapitoly.znacky = kapitoly::znacky_archivu(o);
+        }
+        if !je_ts(&self.cesty.surovy) {
+            return self.prebal_subor(volby);
+        }
         let mut vstup = File::open(&self.cesty.surovy).map_err(|e| disk(&e))?;
         let vystup = File::create(&self.cesty.mkv_docasny).map_err(|e| disk(&e))?;
         let mut p = Prebalovac::novy(BufWriter::new(vystup), volby);
@@ -1089,6 +1103,30 @@ impl Kontext<'_> {
         f.sync_all().map_err(|e| disk(&e))?;
         Ok((suhrn.trvanie_ms, suhrn.stopy))
     }
+}
+
+impl Kontext<'_> {
+    /// H471: stiahnutý súbor MKV alebo MP4 → MKV (výber stôp, mená, príznaky, kapitoly).
+    fn prebal_subor(&mut self, volby: VolbyPrebalenia) -> Result<(i64, Vec<ZaznamStopy>), Zlyhanie> {
+        let chyba_p = |e: orchidea_jadro::Chyba| zlyhanie(DruhChyby::Prebalenie, format!("prebalenie: {e}"));
+        let zdroj = orchidea_media::zdroj::SuborovyZdroj::otvor(&self.cesty.surovy).map_err(chyba_p)?;
+        let vystup = File::create(&self.cesty.mkv_docasny).map_err(|e| disk(&e))?;
+        let vysledok = crate::subory::prebal_subor(zdroj, BufWriter::new(vystup), &volby, Some(self.zrusit));
+        if self.zrusit.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&self.cesty.mkv_docasny);
+            return Err(zlyhanie(DruhChyby::Zrusene, "zrušené počas prebalenia"));
+        }
+        let (w, suhrn) = vysledok.map_err(chyba_p)?;
+        let f = w.into_inner().map_err(|e| disk(e.error()))?;
+        f.sync_all().map_err(|e| disk(&e))?;
+        Ok((suhrn.trvanie_ms, suhrn.stopy))
+    }
+}
+
+/// Súbor začína synchronizačným bajtom MPEG-TS (0x47) – inak ide o súbor MKV alebo MP4.
+fn je_ts(cesta: &Path) -> bool {
+    let mut b = [0u8; 1];
+    File::open(cesta).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b[0] == 0x47
 }
 
 /// Prvý PTS (tiky 90 kHz) zvuku alebo videa na začiatku súboru MPEG-TS (ISO/IEC 13818-1 §2.4.3.6–7) – pre háčik

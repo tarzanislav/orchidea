@@ -67,6 +67,13 @@ pub enum CastIptv {
     Filmy,
     Serialy,
     Zdroje,
+    /// **H469:** Návrh k stiahnutiu, Sťahovanie a Nastavenia – len v aplikácii ORCHIDEA pre Windows
+    /// ([`ZivaTv::so_stahovanim`]; namiesto Zdrojov)
+    Navrh,
+    Stahovanie,
+    Nastavenia,
+    /// **H473:** TV program (Večernica) – len v aplikácii ORCHIDEA pre Windows (pod Živou TV)
+    TvProgram,
 }
 
 /// Položky ľavého menu IPTV. **H170** (vlastník 9. 12. na 02): blok Živá TV · Filmy · Seriály hore, pod ním
@@ -74,22 +81,33 @@ pub enum CastIptv {
 /// 19:59: „živé stanice zvlášť, filmy a seriály zvlášť – nemiešať“): v strednom bloku Obľúbené stanice a Obľúbené
 /// filmy a seriály. **H452:** jedna položka Obľúbené (stanice, filmy a seriály ostávajú oddelené – záložky v stĺpci).
 pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu<CastIptv> {
+    menu_iptv_s(st, aktivna, rozbalene, false)
+}
+
+/// Menu IPTV; **H469:** `stahovanie` = dole Návrh k stiahnutiu, Sťahovanie a Nastavenia namiesto Zdrojov
+/// (aplikácia ORCHIDEA pre Windows).
+fn menu_iptv_s(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool, stahovanie: bool) -> LaveMenu<CastIptv> {
     let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
-    LaveMenu::nove(
-        st,
-        vec![
-            p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 0, false),
-            p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
-            p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
-            p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
-            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
-            p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
-            p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true),
-        ],
-        aktivna,
-        rozbalene,
-    )
-    .s_pismom(crate::lave_menu::PismoMenu::MensieTucne)
+    let mut polozky = vec![p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 0, false)];
+    // H473: TV program pod Živou TV (len aplikácia pre Windows – krabička bez zmeny, kým ho KLÍČ nezapne)
+    if stahovanie {
+        polozky.push(p(CastIptv::TvProgram, Ikona::Zoznam, "menu.tv_program", 0, false));
+    }
+    polozky.extend([
+        p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
+        p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
+        p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
+        p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
+        p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
+    ]);
+    if stahovanie {
+        polozky.push(p(CastIptv::Navrh, Ikona::Zoznam, "menu.navrh", 2, true));
+        polozky.push(p(CastIptv::Stahovanie, Ikona::Ulozit, "menu.stahovanie", 2, true));
+        polozky.push(p(CastIptv::Nastavenia, Ikona::Nastavenia, "menu.nastavenia", 2, true));
+    } else {
+        polozky.push(p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true));
+    }
+    LaveMenu::nove(st, polozky, aktivna, rozbalene).s_pismom(crate::lave_menu::PismoMenu::MensieTucne)
 }
 
 /// **H452:** záložka stĺpca kategórií pri položke menu Obľúbené (poradie podľa vlastníka: Filmy · Seriály · TV).
@@ -244,6 +262,17 @@ impl ZivaTv {
     /// Nová obrazovka: aktívne Obľúbené (ak nejaké sú; H452: kategória v stĺpci Živej TV), inak Všetky; zameraná
     /// posledná pozeraná stanica.
     pub fn nova(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
+        Self::nova_s(st, u, false)
+    }
+
+    /// **H469:** Živá TV s položkami menu Návrh k stiahnutiu, Sťahovanie a Nastavenia (aplikácia ORCHIDEA pre
+    /// Windows) – OK na nich pošle [`PrikazStanic::Navrh`], [`PrikazStanic::Stahovanie`],
+    /// [`PrikazStanic::Nastavenia`]. Krabička volá [`ZivaTv::nova`] (bez nich, so Zdrojmi).
+    pub fn so_stahovanim(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
+        Self::nova_s(st, u, true)
+    }
+
+    fn nova_s(st: StupnicaTv, u: UdajeStanic, stahovanie: bool) -> ZivaTv {
         let n = u.stanice.len();
         let oblubene: Vec<usize> = u.oblubene.iter().copied().filter(|&i| i < n).collect();
         let mut historia: Vec<usize> = Vec::new();
@@ -254,7 +283,7 @@ impl ZivaTv {
         }
         let aktivna = if oblubene.is_empty() { KategoriaStanic::Vsetky } else { KategoriaStanic::Oblubene };
         let oblubene_vod = u.oblubene_vod.clone();
-        let mut menu = menu_iptv(st, CastIptv::ZivaTv, u.menu_rozbalene);
+        let mut menu = menu_iptv_s(st, CastIptv::ZivaTv, u.menu_rozbalene, stahovanie);
         menu.nastav_uzke(Self::malo_miesta(&st, &menu));
         let stlpec = StlpecKategorii::novy(st, menu.sirka(), Self::sirka_stlpca(&st), "", Vec::new());
         let mut z = ZivaTv {
@@ -949,7 +978,14 @@ impl ZivaTv {
                 if c == CastIptv::Oblubene {
                     return self.otvor_oblubene(true);
                 }
-                if c != CastIptv::Zdroje {
+                if !matches!(
+                    c,
+                    CastIptv::Zdroje
+                        | CastIptv::Navrh
+                        | CastIptv::Stahovanie
+                        | CastIptv::Nastavenia
+                        | CastIptv::TvProgram
+                ) {
                     self.zrus_oblubene_spolu();
                 }
                 let prikaz = match c {
@@ -975,6 +1011,10 @@ impl ZivaTv {
                     // H120: Filmy a Seriály v tej istej obrazovke – zameranie do stĺpca kategórií VOD
                     CastIptv::Filmy | CastIptv::Serialy => return self.otvor_vod(Self::druh_casti(c), true),
                     CastIptv::Zdroje => PrikazStanic::Zdroje,
+                    CastIptv::Navrh => PrikazStanic::Navrh,
+                    CastIptv::Stahovanie => PrikazStanic::Stahovanie,
+                    CastIptv::Nastavenia => PrikazStanic::Nastavenia,
+                    CastIptv::TvProgram => PrikazStanic::TvProgram,
                 };
                 self.menu.nastav_aktivnu(self.cast_obsahu());
                 OdozvaStanic { prikaz: Some(prikaz), prekresli: self.cela() }
@@ -1001,7 +1041,12 @@ impl ZivaTv {
                     let o = self.otvor_oblubene(false);
                     OdozvaStanic { prikaz: o.prikaz, prekresli: Self::spoj(o.prekresli, prekresli) }
                 }
-                CastIptv::Hladat | CastIptv::Zdroje => {
+                CastIptv::Hladat
+                | CastIptv::Zdroje
+                | CastIptv::Navrh
+                | CastIptv::Stahovanie
+                | CastIptv::Nastavenia
+                | CastIptv::TvProgram => {
                     self.menu.nastav_aktivnu(self.cast_obsahu());
                     OdozvaStanic { prikaz: None, prekresli }
                 }

@@ -3,8 +3,9 @@
 //! podľa EPG, do MKV. Downloader poskytovateľa (odkazy `…/play/<token>?utc=&duration=`, rezerva ±30 min, jedna
 //! stopa bez jazyka) už nefunguje. Sonda zistí skôr, ako sa začne programovať sťahovač:
 //! - **účet** (`player_api.php`): pásmo servera, najviac a aktívne spojenia, formáty,
-//! - **stanice** (`get_live_streams`): koľko má archív a rozloženie `tv_archive_duration` (dni); stanice A (meno
-//!   s „ČT 1“) a B („Jednotka“) – do denníka len `stream_id` a dni,
+//! - **stanice** (`get_live_streams`): koľko má archív a rozloženie `tv_archive_duration` (dni); stanice A a B =
+//!   prvé dve rôzne stanice zo súboru vzoriek vlastníka (H475 – mená nie sú v kóde; bez nich A = stanica
+//!   s najdlhším archívom) – do denníka len písmeno, `stream_id` a dni,
 //! - **EPG** oboch (`get_simple_data_table`): položky, `has_archive`, rozsah dní, časy v UTC či v pásme servera,
 //! - **štandardné adresy archívu** pre reláciu spred ≈ 1 dňa (`timeshift/…/.ts`, `streaming/timeshift.php`,
 //!   `timeshift/…/.m3u8`) – prvých 256 KB: stav HTTP, presmerovanie (len druh cesty), typ, TS (stopy s jazykmi
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 
 pub use sonda::{Koniec, OdpovedSondy, SietSondy};
 
-/// Súbor vzoriek vlastníka (odkazy downloadera, každý na riadku).
+/// Súbor vzoriek vlastníka (súkromný, len na kľúči): bloky stanica – relácia – opis – čas – odkaz downloadera.
 pub const SUBOR_VZORIEK: &str = "IPTV_VZORKY.TXT";
 /// Značka dokončenej sondy v pamäti IPTV na 2. oddiele.
 pub const SUBOR_ZNACKY: &str = "SONDA_ARCHIVU.TXT";
@@ -85,7 +86,7 @@ pub fn beh<K: KartaSondy, S: SietSondy>(
         vypis("IPTV_SONDA preskocena dovod=uz_hotova (H464)".into());
         return true;
     }
-    let vzorky = text.as_deref().map(sonda::odkazy_vzoriek).unwrap_or_default();
+    let vzorky = text.as_deref().map(rozbor::vzorky_suboru).unwrap_or_default();
     let p = karta.prihlasenie();
     if p.is_none() && vzorky.is_empty() {
         vypis("IPTV_SONDA preskocena dovod=bez_zdroja_xtream_a_vzoriek (H464)".into());

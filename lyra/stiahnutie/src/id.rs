@@ -11,6 +11,7 @@ pub const DOC_TYPE: u32 = 0x4282;
 pub const DOC_TYPE_VERZIA: u32 = 0x4287;
 pub const DOC_TYPE_VERZIA_CITANIA: u32 = 0x4285;
 pub const VOID: u32 = 0xEC;
+pub const CRC32: u32 = 0xBF;
 
 // segment a jeho priame deti
 pub const SEGMENT: u32 = 0x1853_8067;
@@ -50,6 +51,14 @@ pub const FLAG_DEFAULT: u32 = 0x88;
 pub const FLAG_FORCED: u32 = 0x55AA;
 pub const FLAG_HEARING_IMPAIRED: u32 = 0x55AB;
 pub const FLAG_VISUAL_IMPAIRED: u32 = 0x55AC;
+pub const FLAG_TEXT_DESCRIPTIONS: u32 = 0x55AD;
+pub const FLAG_ORIGINAL: u32 = 0x55AE;
+pub const FLAG_COMMENTARY: u32 = 0x55AF;
+pub const CODEC_DELAY: u32 = 0x56AA;
+pub const SEEK_PRE_ROLL: u32 = 0x56BB;
+pub const MAX_BLOCK_ADDITION_ID: u32 = 0x55EE;
+pub const BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+pub const CONTENT_ENCODINGS: u32 = 0x6D80;
 pub const FLAG_LACING: u32 = 0x9C;
 pub const DEFAULT_DURATION: u32 = 0x23_E383;
 pub const NAME: u32 = 0x536E;
@@ -81,6 +90,22 @@ pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
 pub const CUE_TRACK: u32 = 0xF7;
 pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
 pub const CUE_RELATIVE_POSITION: u32 = 0xF0;
+
+// Chapters (RFC 9559 §5.1.7)
+pub const EDITION_ENTRY: u32 = 0x45B9;
+pub const EDITION_UID: u32 = 0x45BC;
+pub const EDITION_FLAG_HIDDEN: u32 = 0x45BD;
+pub const EDITION_FLAG_DEFAULT: u32 = 0x45DB;
+pub const CHAPTER_ATOM: u32 = 0xB6;
+pub const CHAPTER_UID: u32 = 0x73C4;
+pub const CHAPTER_TIME_START: u32 = 0x91;
+pub const CHAPTER_TIME_END: u32 = 0x92;
+pub const CHAPTER_FLAG_HIDDEN: u32 = 0x98;
+pub const CHAPTER_FLAG_ENABLED: u32 = 0x4598;
+pub const CHAPTER_DISPLAY: u32 = 0x80;
+pub const CHAP_STRING: u32 = 0x85;
+pub const CHAP_LANGUAGE: u32 = 0x437C;
+pub const CHAP_LANGUAGE_BCP47: u32 = 0x437D;
 
 /// Druh stopy – `TrackType` (RFC 9559 §5.1.4.1.3).
 pub const TYP_VIDEO: u64 = 1;

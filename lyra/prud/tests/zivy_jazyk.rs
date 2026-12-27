@@ -304,7 +304,7 @@ fn prehraj(
     (zmeny.into_iter().map(|(_, z)| z).collect(), r, posledna)
 }
 
-/// Tri zmeny jazyka za sebou (cs → hu → en → cs, ako vlastník na Cinemaxe 8. 12. 21:28–21:29) pri serveri, ktorý
+/// Tri zmeny jazyka za sebou (cs → hu → en → cs, ako vlastník na filmovej stanici 8. 12. 21:28–21:29) pri serveri, ktorý
 /// odpovedá po 150 ms: zvuk každého jazyka presne na osi obrazu, naskočí do 2 s, neskoré pakety nie sú a po
 /// poslednej zmene zvuk nehladuje.
 #[test]

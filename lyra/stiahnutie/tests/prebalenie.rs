@@ -145,25 +145,37 @@ fn seek_head_ukazuje_na_prvky() {
 #[test]
 fn preferovany_jazyk_urci_predvolenu_stopu() {
     let n = Nastavenie::default();
+    let jazyky = |r: &RozborMkv| -> Vec<String> {
+        r.stopy.iter().map(|s| s.jazyk.clone().unwrap_or_default()).collect()
+    };
+    // H471 (pravidlá UNIVERSUM): preferovaný jazyk ide prvý a je predvolený; zvuk v preferovanom jazyku (dabing) →
+    // úplné titulky nie sú predvolené
     let v = VolbyPrebalenia { preferovane_jazyky: vec!["en".into()], ..volby() };
     let (_, r, _) = prebal_prud(&n, v);
+    assert_eq!(jazyky(&r), ["und", "eng", "slo", "cze"]);
     let p: Vec<bool> = r.stopy.iter().map(|s| s.predvolena).collect();
-    assert_eq!(p, [true, false, true, false]);
-    // „cze“ zvuk nemá → druhá voľba „slo“ = „slk“; titulky „ces“ predvolené
-    let v = VolbyPrebalenia {
-        preferovane_jazyky: vec!["cze".into(), "slo".into()],
-        predvolene_titulky: true,
-        ..volby()
-    };
+    assert_eq!(p, [true, true, false, false]);
+    // „cze“ zvuk nemá → druhá voľba „slo“ = „slk“ je dabing, titulky nepredvolené
+    let v = VolbyPrebalenia { preferovane_jazyky: vec!["cze".into(), "slo".into()], ..volby() };
     let (_, r, _) = prebal_prud(&n, v);
+    assert_eq!(jazyky(&r), ["und", "slo", "eng", "cze"]);
+    let p: Vec<bool> = r.stopy.iter().map(|s| s.predvolena).collect();
+    assert_eq!(p, [true, true, false, false]);
+    // cudzí zvuk (len „cze“ preferovaná) → predvolené úplné české titulky; bez voľby predvolene_titulky nie
+    let v = VolbyPrebalenia { preferovane_jazyky: vec!["ces".into()], ..volby() };
+    let (_, r, _) = prebal_prud(&n, v.clone());
     let p: Vec<bool> = r.stopy.iter().map(|s| s.predvolena).collect();
     assert_eq!(p, [true, true, false, true]);
-    // komentár pre nevidiacich sa nepredvolí, kým je iná stopa
+    let (_, r, _) = prebal_prud(&n, VolbyPrebalenia { predvolene_titulky: false, ..v });
+    assert!(!r.stopy[3].predvolena);
+    // zvuk pre nevidiacich ide za bežný zvuk a nepredvolí sa, kým je iná stopa
     let mut n2 = Nastavenie::default();
     n2.zvuky[0].typ_zvuku = 3;
     let (_, r, _) = prebal_prud(&n2, volby());
-    assert!(r.stopy[1].pre_nevidiacich && !r.stopy[1].predvolena);
-    assert!(r.stopy[2].predvolena);
+    assert_eq!(jazyky(&r), ["und", "eng", "slo", "cze"]);
+    assert!(r.stopy[2].pre_nevidiacich && !r.stopy[2].predvolena);
+    assert!(r.stopy[1].predvolena);
+    assert_eq!(r.stopy[2].meno.as_deref(), Some("Slovenčina – AAC 2.0 – pre nevidiacich"));
 }
 
 #[test]
@@ -270,10 +282,11 @@ fn rozhodca_ffprobe() {
     let riadky: Vec<&str> = text.lines().filter(|r| r.contains("codec_name")).collect();
     assert_eq!(riadky.len(), 4, "{text}");
     assert!(riadky[0].contains("codec_name=h264") && riadky[0].contains("width=320"));
-    assert!(riadky[1].contains("codec_name=aac") && riadky[1].contains("language=slo"));
-    assert!(riadky[1].contains("disposition:default=0"));
-    assert!(riadky[2].contains("codec_name=aac") && riadky[2].contains("language=eng"));
-    assert!(riadky[2].contains("disposition:default=1"));
+    // H471: preferovaný jazyk (eng) ide prvý a je predvolený
+    assert!(riadky[1].contains("codec_name=aac") && riadky[1].contains("language=eng"));
+    assert!(riadky[1].contains("disposition:default=1"));
+    assert!(riadky[2].contains("codec_name=aac") && riadky[2].contains("language=slo"));
+    assert!(riadky[2].contains("disposition:default=0"));
     assert!(riadky[3].contains("codec_name=dvb_subtitle") && riadky[3].contains("language=cze"));
     assert!(text.contains("duration=4.01"), "{text}");
 }

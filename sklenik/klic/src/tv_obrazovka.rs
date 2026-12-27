@@ -110,6 +110,7 @@
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
+use crate::aktualizacia_pouzivatel::rucna::Ziadost;
 use crate::chlad::StavObrazu;
 use crate::kms::Kms;
 use crate::nastavenia_tv as nt;
@@ -9563,8 +9564,9 @@ pub struct RiadenieTv {
     klon_ziadost: bool,
     /// **H376:** Domov poslal žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`]); H440: aj dlaždica
     vypnut_krabicku: Option<crate::vypnutie::Odkial>,
-    /// **H453:** Stav krabičky → Skontrolovať teraz (`aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST`)
-    kontrola_aktualizacie: bool,
+    /// **H453:** Stav krabičky → Skontrolovať teraz (`aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST`); H470: aj
+    /// Nainštalovať teraz (`hned::RIADOK_INSTALUJ` – má prednosť)
+    kontrola_aktualizacie: Option<Ziadost>,
     /// **Fronta C bod 7:** príkazy časovača vypnutia od Domova (`CASOVAC …`) – [`RiadenieTv::vezmi_casovac`]
     casovac: Vec<orchidea_tv::casovac::PrikazCasovaca>,
     /// **H343:** obnovy Domova tepom v okne 10 min (stupňovanie na riadený reštart krabičky)
@@ -9635,8 +9637,8 @@ enum RiadokDomova<'a> {
     KlonZiadost,
     /// **H376:** žiadosť o vypnutie krabičky z Nastavení ([`RIADOK_VYPNUT_KRABICKU`]); H440: aj dlaždica Vypnúť
     VypnutKrabicku(crate::vypnutie::Odkial),
-    /// **H453:** Stav krabičky → Skontrolovať teraz
-    KontrolaAktualizacie,
+    /// **H453:** Stav krabičky → Skontrolovať teraz; H470: Nainštalovať teraz
+    KontrolaAktualizacie(Ziadost),
     /// **Fronta C bod 7:** časovač vypnutia – voľba z Nastavení alebo OK na upozornení (`orchidea_tv::casovac`)
     Casovac(orchidea_tv::casovac::PrikazCasovaca),
     /// **H364:** voľba hlásení chýb v Nastaveniach uložená ([`RIADOK_HLASENIA_ZMENA`])
@@ -9677,7 +9679,12 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
             RiadokDomova::VypnutKrabicku(crate::vypnutie::Odkial::Dlazdica)
         }
         RIADOK_HLASENIA_ZMENA => RiadokDomova::ZmenaHlaseni,
-        crate::aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST => RiadokDomova::KontrolaAktualizacie,
+        crate::aktualizacia_pouzivatel::rucna::RIADOK_ZIADOST => {
+            RiadokDomova::KontrolaAktualizacie(Ziadost::Kontrola)
+        }
+        crate::aktualizacia_pouzivatel::hned::RIADOK_INSTALUJ => {
+            RiadokDomova::KontrolaAktualizacie(Ziadost::Instalacia)
+        }
         t if let Some(p) = orchidea_tv::casovac::prikaz_z_riadku(t) => RiadokDomova::Casovac(p),
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
@@ -9870,7 +9877,9 @@ impl RiadenieTv {
                                     h.push("TV (H327): žiadosť o kópiu systému z Nastavení".into());
                                     self.klon_ziadost = true;
                                 }
-                                RiadokDomova::KontrolaAktualizacie => self.kontrola_aktualizacie = true,
+                                RiadokDomova::KontrolaAktualizacie(z) => {
+                                    self.kontrola_aktualizacie = self.kontrola_aktualizacie.max(Some(z))
+                                }
                                 RiadokDomova::Casovac(p) => self.casovac.push(p),
                                 RiadokDomova::VypnutKrabicku(odkial) => {
                                     h.push(format!("TV (H376): žiadosť o vypnutie {}", odkial.popis()));
@@ -10244,7 +10253,7 @@ impl RiadenieTv {
     }
 
     /// **H453:** Domov poslal „Skontrolovať teraz“ od posledného volania; výsledok mu ide [`Self::vysledok_aktualizacie`].
-    pub fn vezmi_kontrolu_aktualizacie(&mut self) -> bool {
+    pub fn vezmi_kontrolu_aktualizacie(&mut self) -> Option<Ziadost> {
         std::mem::take(&mut self.kontrola_aktualizacie)
     }
 

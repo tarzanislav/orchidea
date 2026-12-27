@@ -685,4 +685,12 @@ fn rezim_napajanie_prebudenie_a_cec() {
     n.uplatni_rezim_pouzivatela();
     assert_ne!(rezim(Some(&n), None, true, true).1, "robot_meranie");
     assert!(argument().is_none() && !bez_cec_tv());
+    // H474: kľúč vlastníka na skúšobnom kanáli robota smie, kľúč kamaráta (stabilný kanál) nie
+    n.kanal_pouzivatel_skuska = Some(true);
+    n.robot_meranie = Some(true);
+    n.uplatni_rezim_pouzivatela();
+    assert_eq!(rezim(Some(&n), None, true, true).1, "robot_meranie");
+    n.kanal_pouzivatel_skuska = Some(false);
+    n.uplatni_rezim_pouzivatela();
+    assert_ne!(rezim(Some(&n), None, true, true).1, "robot_meranie");
 }

@@ -8,7 +8,7 @@
 //!   titulkov DVB) a `CodecPrivate` (AVC, HEVC, AudioSpecificConfig, titulky DVB, MPEG-2),
 //! - [`prebalenie`] – MPEG-TS po kúskoch → MKV so všetkými zvukovými stopami a titulkami DVB, jazyk z PMT,
 //!   predvolená stopa podľa preferovaných jazykov, časy od 0 a voliteľné orezanie,
-//! - [`citanie`] – jednoduchý rozbor MKV (skúšky, pokračovanie prerušeného sťahovania),
+//! - [`citanie`] – jednoduchý rozbor MKV (skúšky, pokračovanie prerušeného sťahovania, zoznam stôp pre sondu),
 //! - [`jazyky`], [`psi`], [`id`] – kódy jazykov, sonda PAT/PMT a ID prvkov Matroska.
 //!
 //! Druhá časť (H467) – sťahovanie:
@@ -17,6 +17,13 @@
 //! - [`stahovanie`] – vykonávač nad abstraktnou sieťou ([`SietStiahnutia`]): jedno spojenie naraz, Range
 //!   a pokračovanie, HLS (RFC 8216), `Retry-After`, zrušenie a pauza, udalosti a riadok čiernej skrinky,
 //! - [`stav`] – súbor stavu pokračovania (bez adries), [`http`] – `Content-Range` a `Retry-After`.
+//!
+//! Tretia časť (H471) – hĺbková analýza a spracovanie podľa pravidiel z projektov Kometa a UNIVERSUM
+//! (`docs/stiahnutie-pravidla-stop.md`):
+//! - [`sonda`] – sonda stôp pred stiahnutím (MPEG-TS, MKV, MP4) pre Návrh k stiahnutiu,
+//! - [`pravidla`] – úloha, poradie, príznaky (`FlagDefault`, `FlagForced` …) a mená stôp,
+//! - [`kapitoly`] – automatické kapitoly (každých N minút, zarovnané na kľúčové snímky) a značky archívu,
+//! - [`subory`] – prebalenie MKV → MKV a MP4 → MKV s výberom stôp ([`VyberStop`]).
 //!
 //! Vlastný kód podľa noriem (RFC 8794, RFC 9559, ISO/IEC 13818-1, ISO/IEC 14496-15, ISO/IEC 14496-3,
 //! ETSI EN 300 743, ETSI EN 300 468), bez cudzích knižníc; demultiplexer MPEG-TS je z balíka orchidea-media.
@@ -27,21 +34,29 @@ pub mod ebml;
 pub mod http;
 pub mod id;
 pub mod jazyky;
+pub mod kapitoly;
 pub mod kodeky;
 pub mod mkv;
+pub mod mp4_udaje;
 pub mod plan;
+pub mod pravidla;
 pub mod prebalenie;
 pub mod psi;
+pub mod sonda;
 pub mod stahovanie;
 pub mod stav;
+pub mod subory;
 
+pub use kapitoly::{Kapitola, VolbyKapitol};
 pub use mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
 pub use plan::{
     ChybaPlanu, DruhStiahnutia, Forma, Kandidat, Orezanie, PlanStiahnutia, Spracovanie, VolbyArchivu,
     bezpecne_meno, plan_archivu, plan_dielu, plan_filmu, plan_vod,
 };
-pub use prebalenie::{Prebalovac, StavStopy, Suhrn, VolbyPrebalenia, ZaznamStopy, prebal};
+pub use prebalenie::{Prebalovac, StavStopy, Suhrn, VolbyPrebalenia, VyberStop, ZaznamStopy, prebal};
+pub use sonda::{ChybaSondy, FormatZdroja, SondaStop, StopaZdroja, sonda_stop, sonda_stop_casti};
 pub use stahovanie::{
     ChybaStiahnutia, DruhChyby, HlavickyOdpovede, Hotove, OdpovedSiete, Rozsah, SietStiahnutia, Udalost,
     VolbyStahovania, Zhrnutie, stiahni,
 };
+pub use subory::prebal_subor;

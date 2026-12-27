@@ -257,17 +257,17 @@ fn dpapi_volanie(vstup: &[u8], sifrovat: bool) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn sifruj(text: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn sifruj(text: &[u8]) -> io::Result<Vec<u8>> {
     dpapi_volanie(text, true)
 }
 
 #[cfg(windows)]
-fn rozsifruj(sifra: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn rozsifruj(sifra: &[u8]) -> io::Result<Vec<u8>> {
     dpapi_volanie(sifra, false)
 }
 
 #[cfg(not(windows))]
-fn sifruj(_text: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn sifruj(_text: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "heslo sa mimo Windows neukladá (len premenná prostredia)",
@@ -275,7 +275,7 @@ fn sifruj(_text: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-fn rozsifruj(_sifra: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn rozsifruj(_sifra: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "mimo Windows sa účet nečíta zo súboru"))
 }
 

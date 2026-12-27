@@ -314,3 +314,80 @@ pub fn rozdiel_pts_ns(a: i64, b: i64) -> i64 {
     let d = (b - a).rem_euclid(modul);
     if d > modul / 2 { d - modul } else { d }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Súbor vzoriek vlastníka
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Vzorka zo súboru vlastníka (`IPTV_VZORKY.TXT`, súkromný súbor na kľúči). Blok oddelený prázdnym riadkom má
+/// riadky: meno stanice (doplnok v zátvorke sa vynechá), názov relácie, opis, čas
+/// `DD.MM.RRRR HH:MM – DD.MM.RRRR HH:MM` (miestny čas) a odkaz `http(s)://…`. Názov ani opis sa nečítajú; meno
+/// stanice slúži len na hľadanie v zozname poskytovateľa – do denníka nikdy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VzorkaSuboru {
+    /// meno stanice bez doplnku v zátvorke (prázdne = blok bez mena)
+    pub stanica: String,
+    /// začiatok a koniec relácie – miestny čas ako sekundy „UTC“ (pásmo sa neodčíta)
+    pub relacia: Option<(i64, i64)>,
+    pub odkaz: String,
+}
+
+/// Riadok je odkaz vzorky: `http(s)://…` bez medzier.
+pub fn je_odkaz(t: &str) -> bool {
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace)
+}
+
+/// Meno stanice z 1. riadku bloku – bez doplnku v zátvorke („XYZ (z ABC)“ → „XYZ“).
+pub fn meno_stanice(t: &str) -> String {
+    t.split('(').next().unwrap_or("").trim().to_string()
+}
+
+/// Čas relácie `DD.MM.RRRR HH:MM – DD.MM.RRRR HH:MM` (pomlčka ľubovoľná) – miestny čas ako sekundy „UTC“.
+pub fn cas_relacie(t: &str) -> Option<(i64, i64)> {
+    if !t.starts_with(|c: char| c.is_ascii_digit()) || !t.contains('.') || !t.contains(':') {
+        return None;
+    }
+    let c: Vec<i64> = t
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|x| !x.is_empty())
+        .map_while(|x| x.parse().ok())
+        .collect();
+    let [d1, m1, r1, h1, n1, d2, m2, r2, h2, n2] = c[..] else { return None };
+    let cas = |d: i64, m: i64, r: i64, h: i64, n: i64| {
+        ((1..=31).contains(&d) && (1..=12).contains(&m) && (1970..=9999).contains(&r) && h < 24 && n < 60)
+            .then(|| dni_z_datumu(r, m as u32, d as u32) * 86_400 + h * 3600 + n * 60)
+    };
+    let (z, k) = (cas(d1, m1, r1, h1, n1)?, cas(d2, m2, r2, h2, n2)?);
+    (k > z).then_some((z, k))
+}
+
+/// Vzorky zo súboru vlastníka v poradí súboru. Riadok s odkazom uzavrie blok (ďalší odkaz hneď za ním patrí tej
+/// istej relácii); riadky pred prvým odkazom bloku sú hlavička. Riadok začínajúci `#` je poznámka, nie stanica.
+pub fn vzorky_suboru(t: &str) -> Vec<VzorkaSuboru> {
+    let mut v = Vec::new();
+    let mut hlavicka: Vec<&str> = Vec::new();
+    let mut po_odkaze = false;
+    for r in t.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if r.is_empty() {
+            hlavicka.clear();
+            po_odkaze = false;
+        } else if je_odkaz(r) {
+            v.push(VzorkaSuboru {
+                stanica: hlavicka
+                    .first()
+                    .filter(|s| !s.starts_with('#'))
+                    .map_or_else(String::new, |s| meno_stanice(s)),
+                relacia: hlavicka.iter().find_map(|s| cas_relacie(s)),
+                odkaz: r.to_string(),
+            });
+            po_odkaze = true;
+        } else {
+            if po_odkaze {
+                hlavicka.clear();
+                po_odkaze = false;
+            }
+            hlavicka.push(r);
+        }
+    }
+    v
+}

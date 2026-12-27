@@ -1,11 +1,19 @@
-//! **orchidea-stahovac** – sťahovač IPTV pre Windows (H468), konzolová verzia. Spustenie: dvojklik na
-//! `orchidea-stahovac.exe`. Prvé spustenie sa opýta na účet (adresa servera, meno, heslo), potom hlavná ponuka.
+//! **orchidea** – ORCHIDEA pre Windows (H469): okno s obrazovkami IPTV z krabičky ORCHIDEA (Živá TV, filmy
+//! a seriály, archív), návrhom k stiahnutiu, sťahovaním a nastaveniami. Spustenie: dvojklik na `orchidea.exe` –
+//! otvorí sa okno (bez čierneho okna konzoly). Prvé spustenie ukáže pridanie zdroja (Xtream Codes: server, meno,
+//! heslo). Neskôr pribudne Kinovňa a LÝRA (komplexný prehrávač).
 //!
-//! Voľby: `--verzia` (verzia a koniec – skúška v CI), `--pomoc`.
+//! Voľby (len pre skúšky, vlastník ich nepotrebuje): `--verzia` (verzia a koniec – skúška v CI), `--pomoc`,
+//! `--snimka <súbor.png>` (prvá obrazovka do PNG bez okna – skúška v CI), `--konzola` (pôvodná konzolová verzia
+//! sťahovača H468). Mimo Windows (vývoj) sa bez volieb spustí konzolová verzia.
+
+// aplikácia s oknom – vo Windows bez okna konzoly
+#![windows_subsystem = "windows"]
 
 use orchidea_stahovac::StavUctu;
 use orchidea_stahovac::katalog::Katalog;
 use orchidea_stahovac::nastavenia::Nastavenia;
+use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
 use orchidea_stahovac::rozhranie::{
     Aplikacia, Koniec, Konzola, KonzolaSystemu, VykonavacSiete, text_aktivny, text_chyby, zadaj_ucet,
 };
@@ -13,34 +21,102 @@ use orchidea_stahovac::system;
 use orchidea_stahovac::ucet::{self, Ucet};
 use std::path::Path;
 
-const POMOC: &str = "ORCHIDEA – sťahovač IPTV (Xtream Codes) pre Windows
+const POMOC: &str = "ORCHIDEA pre Windows – IPTV (Xtream Codes), sťahovanie
 
-Spusti bez volieb (dvojklik). Ovládanie: číslo a Enter.
-  --verzia   vypíše verziu
-  --pomoc    tento text
+Spusti bez volieb (dvojklik) – otvorí sa okno. Ovládanie ako diaľkovým ovládačom:
+šípky, Enter = OK, Esc = Späť, Home = Živá TV, Tab = ☰, F11 = celá obrazovka.
+  --verzia            vypíše verziu
+  --pomoc             tento text
+  --snimka <s.png>    prvá obrazovka do súboru PNG (skúška)
+  --konzola           konzolová verzia (skúška)
 
 Súbory: %APPDATA%\\ORCHIDEA\\STAHOVAC (účet zašifrovaný, nastavenia, denník, zoznamy).
-Sťahuje sa do %USERPROFILE%\\Videos\\ORCHIDEA (dá sa zmeniť v Nastaveniach).
+Sťahuje sa do priečinka Videá\\ORCHIDEA (vytvorí sa sám; zmeniť v Nastaveniach).
 Na Linuxe (vývoj) sa heslo neukladá: ORCHIDEA_STAHOVAC_SERVER, _MENO, _HESLO.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--verzia") {
-        println!("orchidea-stahovac {} (H468)", env!("CARGO_PKG_VERSION"));
+        println!("orchidea {} (H469)", env!("CARGO_PKG_VERSION"));
         return;
     }
     if args.iter().any(|a| a == "--pomoc" || a == "-h" || a == "--help") {
         println!("{POMOC}");
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--snimka") {
+        let Some(cesta) = args.get(i + 1) else {
+            eprintln!("--snimka: chýba meno súboru PNG");
+            std::process::exit(2);
+        };
+        std::process::exit(snimka(Path::new(cesta)));
+    }
+    if cfg!(windows) && !args.iter().any(|a| a == "--konzola") {
+        std::process::exit(okno());
+    }
+    if cfg!(windows) {
+        system::otvor_konzolu();
+    }
     let kod = beh();
     if cfg!(windows) {
-        // okno konzoly po dvojkliku by sa hneď zavrelo – nech si človek prečíta posledné riadky
+        // okno konzoly by sa hneď zavrelo – nech si človek prečíta posledné riadky
         println!();
         println!("Stlač Enter na zatvorenie okna.");
         let _ = system::citaj_riadok();
     }
     std::process::exit(kod);
+}
+
+/// Prostredie okna: priečinok aplikácie, uložený účet, hodiny, sťahovanie cez sieť.
+fn prostredie() -> Option<Prostredie> {
+    let priecinok = system::priecinok_aplikacie()?;
+    let ucet = if cfg!(windows) {
+        Ucet::nacitaj(&priecinok.join(ucet::SUBOR_UCTU)).ok().flatten()
+    } else {
+        Ucet::z_prostredia()
+    };
+    Some(Prostredie {
+        priecinok,
+        ucet,
+        hodiny: system::teraz,
+        pasmo_min: system::posun_miestneho_casu_min(),
+        uloz_ucet: |u, p| u.uloz(&p.join(ucet::SUBOR_UCTU)),
+        stahovac: orchidea_stahovac::rad::stahovac_siete(),
+        vyber_priecinka: false,
+        tajne: orchidea_stahovac::tajne::DPAPI,
+        ucty: orchidea_stahovac::ucty_stahovania::DPAPI,
+    })
+}
+
+/// Okno (Windows).
+fn okno() -> i32 {
+    let Some(p) = prostredie() else { return 1 };
+    #[cfg(windows)]
+    return orchidea_stahovac::okno_win::spusti(p);
+    #[cfg(not(windows))]
+    {
+        drop(p);
+        1
+    }
+}
+
+/// Prvá obrazovka (bez okna) do PNG v mierke 720p – skúška v CI.
+fn snimka(cesta: &Path) -> i32 {
+    let Some(p) = prostredie() else {
+        eprintln!("Nepoznám priečinok aplikácie.");
+        return 1;
+    };
+    let mut r = Riadenie::nova(p, std::sync::Arc::new(|| {}));
+    match r.uloz_snimku(cesta, 2.0 / 3.0) {
+        Ok(()) => {
+            println!("snímka: {} ({})", cesta.display(), r.meno_obrazovky());
+            0
+        }
+        Err(e) => {
+            eprintln!("snímka sa nedá uložiť: {e}");
+            1
+        }
+    }
 }
 
 /// Overí uložený účet; `Err(true)` = server účet odmietol (treba zadať nový).

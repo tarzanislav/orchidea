@@ -1,0 +1,104 @@
+{
+ "poznamka": "Označené relácie a presný súbor, ktorý z nich vznikne. Rovnaká stanica a začiatok sú vo výbere raz.",
+ "stanice": [
+  {
+   "id": "101",
+   "nazov": "Javor",
+   "krajina": "SK",
+   "poradie": 1,
+   "idStanice": "sk.javor"
+  },
+  {
+   "id": "x9",
+   "nazov": "Dolina",
+   "krajina": "CZ",
+   "poradie": 1
+  }
+ ],
+ "relacie": [
+  {
+   "id": "v3",
+   "stanica": "x9",
+   "od": 1798315200,
+   "do": 1798320900,
+   "nazov": "Smiech do tmy",
+   "druh": "film",
+   "zanre": [],
+   "rok": 2021,
+   "povodny": "Laughter",
+   "tmdb": "movie/900005"
+  },
+  {
+   "id": "v1",
+   "stanica": "101",
+   "od": 1798312500,
+   "do": 1798316100,
+   "nazov": "Doktor Hrach",
+   "druh": "serial",
+   "zanre": [],
+   "seria": 2,
+   "cast": 5,
+   "podnazov": "Nový začiatok",
+   "imdb": "tt9000001"
+  },
+  {
+   "id": "v2",
+   "stanica": "x9",
+   "od": 1798312500,
+   "do": 1798315200,
+   "nazov": "Správy",
+   "druh": "spravy",
+   "zanre": []
+  },
+  {
+   "id": "v1b",
+   "stanica": "101",
+   "od": 1798312500,
+   "do": 1798316100,
+   "nazov": "Doktor Hrach",
+   "druh": "serial",
+   "zanre": []
+  }
+ ],
+ "vystup": {
+  "format": "vyber-relacii",
+  "verzia": 1,
+  "relacie": [
+   {
+    "stanica": "101",
+    "idStanice": "sk.javor",
+    "nazovStanice": "Javor",
+    "od": 1798312500,
+    "do": 1798316100,
+    "nazov": "Doktor Hrach",
+    "epizoda": {
+     "seria": 2,
+     "cast": 5,
+     "nazov": "Nový začiatok"
+    },
+    "druh": "serial",
+    "imdb": "tt9000001"
+   },
+   {
+    "stanica": "x9",
+    "nazovStanice": "Dolina",
+    "od": 1798312500,
+    "do": 1798315200,
+    "nazov": "Správy",
+    "druh": "spravy"
+   },
+   {
+    "stanica": "x9",
+    "nazovStanice": "Dolina",
+    "od": 1798315200,
+    "do": 1798320900,
+    "nazov": "Smiech do tmy",
+    "povodny": "Laughter",
+    "rok": 2021,
+    "druh": "film",
+    "tmdb": "movie/900005"
+   }
+  ]
+ },
+ "najviacNaraz": 2
+}
