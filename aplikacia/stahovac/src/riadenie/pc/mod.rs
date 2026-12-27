@@ -40,7 +40,8 @@ pub const KAT_VYSLEDKY: &str = "?vysledky";
 /// Súbor naposledy otvorených staníc a titulov (len čísla zo služby).
 pub const SUBOR_HISTORIE: &str = "historia-pc.txt";
 const NAJVIAC_HISTORIE: usize = 60;
-const NAJVIAC_PLAGATOV: usize = 800;
+/// plagáty v pamäti (najstaršie preč – na disku ich má pracovník, druhé zobrazenie je bez siete)
+const NAJVIAC_PLAGATOV: usize = 200;
 /// Bublina sa ukáže po tomto čase nad prvkom (jednorazový časovač okna – nič nebeží naprázdno).
 const BUBLINA_MS: u32 = 600;
 
@@ -417,6 +418,7 @@ pub struct Pc {
     vyziadane: BTreeSet<(DruhVod, String)>,
     vysledky: BTreeMap<DruhVod, (String, Option<Vec<u64>>)>,
     plagaty: BTreeMap<(DruhVod, u64), Plagat>,
+    poradie_plagatov: std::collections::VecDeque<(DruhVod, u64)>,
     detail_plagat: Option<((DruhVod, u64), Plagat)>,
     detail_ziadost: Option<ZiadostObrazka>,
     loga: HashMap<usize, Plagat>,
@@ -469,6 +471,7 @@ impl Pc {
             vyziadane: BTreeSet::new(),
             vysledky: BTreeMap::new(),
             plagaty: BTreeMap::new(),
+            poradie_plagatov: std::collections::VecDeque::new(),
             detail_plagat: None,
             detail_ziadost: None,
             loga: HashMap::new(),
@@ -594,13 +597,20 @@ impl Pc {
     pub(super) fn obrazok_prisiel(&mut self, k: KlucObrazka, o: Plagat) {
         match k {
             KlucObrazka::Logo(i) => {
+                if self.loga.len() >= 4 * NAJVIAC_PLAGATOV {
+                    self.loga.clear();
+                }
                 self.loga.insert(i, o);
             }
             KlucObrazka::Plagat(d, id) => {
-                if self.plagaty.len() >= NAJVIAC_PLAGATOV {
-                    self.plagaty.clear();
+                if self.plagaty.insert((d, id), o).is_none() {
+                    self.poradie_plagatov.push_back((d, id));
                 }
-                self.plagaty.insert((d, id), o);
+                while self.poradie_plagatov.len() > NAJVIAC_PLAGATOV {
+                    if let Some(k) = self.poradie_plagatov.pop_front() {
+                        self.plagaty.remove(&k);
+                    }
+                }
             }
             KlucObrazka::Detail(d, id) => self.detail_plagat = Some(((d, id), o)),
         }
