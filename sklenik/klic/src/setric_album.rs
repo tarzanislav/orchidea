@@ -203,6 +203,13 @@ pub trait ZdrojAlbumu: Send {
     fn tmave_pozadie(&self) -> bool {
         false
     }
+    /// **H483:** vlastné poradie zdroja (šetrič Filmy – vrecko bez opakovania uložené na karte): index ďalšej fotky
+    /// zo `n` zoznamu; predvolene `None` = náhodné poradie albumu ([`Poradie`]).
+    fn dalsi_index(&self, _n: usize) -> Option<usize> {
+        None
+    }
+    /// **H483:** šetrič skončil – zdroj si uloží poradie; predvolene nič.
+    fn koniec(&self) {}
 }
 
 /// **H240:** obrázok v strede plátna `sw × sh` s tmavým pozadím (celé dielo – [`ZdrojAlbumu::tmave_pozadie`]).
@@ -663,7 +670,10 @@ impl Vlakno {
         for _ in 0..POKUSOV.min(2 * n + 1) {
             let i = match prvy.take() {
                 Some(i) => i,
-                None => self.poradie.dalsia(n, self.odtlacok)?,
+                None => match self.zdroj.dalsi_index(n) {
+                    Some(i) if i < n => i,
+                    _ => self.poradie.dalsia(n, self.odtlacok)?,
+                },
             };
             if n > 1 && Some(i) == self.posledna && obdobie.is_none() {
                 continue;
@@ -848,6 +858,7 @@ impl Vlakno {
     }
 
     fn koniec(&mut self) {
+        self.zdroj.koniec();
         self.pripravena = None;
         self.jedina = None;
         self.obdobie = None;

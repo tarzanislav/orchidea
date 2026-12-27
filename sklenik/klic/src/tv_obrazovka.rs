@@ -6823,38 +6823,21 @@ fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::Slu
     }
 }
 
-/// **H225:** pokoj na stiahnutie originálu pozadia: šetrič Filmy zvolený (aj v striedaní), film nehrá, aspoň
-/// [`POKOJ_ORIGINALOV`] bez klávesu a krabička pod stropom strážcu (cieľ + 10 °C – X96 je v Domove stále nad cieľom
-/// 55 °C: 61–70 °C 11. 12.; pod cieľom by sa nestiahlo nikdy).
-fn pokoj_pre_originaly(
-    n: &NastaveniaSetrica,
-    pokoj: Option<Duration>,
-    film: bool,
-    teplota: Option<f64>,
-    ciel: f64,
-) -> bool {
-    let filmy = n.druh == DruhSetrica::FilmyS3
-        || (n.druh == DruhSetrica::Striedat && n.striedat.obsahuje(DruhSetrica::FilmyS3));
-    filmy
-        && !film
-        && pokoj.is_some_and(|p| p >= POKOJ_ORIGINALOV)
-        && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
-}
-
-/// **H225:** koľko bez klávesu pred stiahnutím originálu pozadia.
+/// **H225:** koľko bez klávesu pred sťahovaním na pozadí (fotky šetriča H240, pozadia z TMDB H483).
 const POKOJ_ORIGINALOV: Duration = Duration::from_secs(120);
 
-/// **H225:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jedna žiadosť o originál pozadia.
-fn originaly_v_pokoji(sluzba: &mut Option<crate::setric_filmy::SluzbaOriginalov>) {
-    let t = crate::plagaty::Teplo::krabicky();
-    if !pokoj_pre_originaly(&nt::setric(), crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
-        return;
-    }
-    if sluzba.is_none() {
-        *sluzba = crate::setric_filmy::SluzbaOriginalov::spusti(katalog_filmov);
-    }
-    if let Some(s) = sluzba {
-        s.dopln();
+/// **H483 (vlastník 27. 12. 17:50: „krabička sama nesťahuje obrázky do šetričov, aby nebol príliš veľký nápor na
+/// Kinovňu; ja pribalím všetko“):** originály pozadí z Kinovne v pokoji (H225) **vypnuté**; šetrič Filmy berie
+/// pribalené pozadia a pozadia od zberača. Zberač z TMDB v krabičke len pri `setric_pozadia_sama=ano` v SKLENIK.TXT
+/// (predvolené nie) – raz za minútu v Domove ho zapne (potom beží sám, aj v pohotovosti).
+fn pozadia_v_pokoji() {
+    static SAMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let sama = *SAMA.get_or_init(|| nastavenie_karty().setric_pozadia_sama == Some(true));
+    if crate::setric_pozadia_tmdb::ZdrojPozadia::Tmdb.povoleny(sama) {
+        crate::setric_pozadia_tmdb::zapni(katalog_pozadi, || {
+            let t = crate::plagaty::Teplo::krabicky();
+            pokoj_na_stahovanie(crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel)
+        });
     }
 }
 
@@ -6869,9 +6852,17 @@ fn katalog_filmov() -> Vec<crate::setric_filmy::Kandidat> {
     crate::setric_filmy::kandidati(p, crate::s3::adresa_obrazka_bez_klienta)
 }
 
+/// **H483:** tituly pre pozadia z TMDB, kým vlákno S3 nezverejní uloženú knižnicu – domov a strany v pamäti.
+fn katalog_pozadi() -> Vec<crate::setric_pozadia_tmdb::Titul> {
+    let mut p = pamat_s3().kniznice().polozky();
+    p.extend(pamat_s3().citaj().map(|u| u.domov.polozky.into_values()).into_iter().flatten());
+    crate::setric_pozadia_tmdb::tituly(&p)
+}
+
 /// **H216:** vlákno šetriča Filmy zo servera médií (pri prvom použití) – obrázky len z pamäte plagátov na karte.
 fn spusti_filmy(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::SluzbaAlbumu> {
-    crate::setric_filmy::spusti_so_zdrojom(Box::new(katalog_filmov), odosli.clone(), Vstup::Album)
+    let n = Box::new(katalog_pozadi);
+    crate::setric_filmy::spusti_so_zdrojom(Box::new(katalog_filmov), n, odosli.clone(), Vstup::Album)
 }
 
 /// **H240:** vlákno šetriča s fotkami balíka `balik` (pri prvom použití) – obrázky len z karty.
@@ -7993,8 +7984,6 @@ fn beh(
     let mut sluzby_setrica = SluzbySetrica::default();
     // H94: šetrič „Nočná orchidea“ (C `kreslenie::setric`)
     let mut nocna: Option<NocnaOrchideaDomova> = None;
-    // H225: originály pozadí pre šetrič Filmy (vlákno sa spustí pri prvej žiadosti v pokoji)
-    let mut originaly: Option<crate::setric_filmy::SluzbaOriginalov> = None;
     // H236: výstup HDMI – čakanie na pripojenie po odpojení; vstup `Hdmi` vznikol z klávesu (kláves je v `navyse`)
     let mut hdmi = SledovanieHdmi::default();
     let mut hdmi_z_klavesu = false;
@@ -8081,8 +8070,8 @@ fn beh(
                     (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
                     (a, b) => a.or(b),
                 };
-                // H225: v pokoji jeden originál pozadia pre šetrič Filmy (najviac raz za minútu)
-                originaly_v_pokoji(&mut originaly);
+                // H483: pozadia šetriča Filmy z TMDB len pri `setric_pozadia_sama=ano` (z Kinovne nikdy)
+                pozadia_v_pokoji();
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
                 let zmena = match nova_tema {
                     Some(r) => {
@@ -13881,35 +13870,6 @@ mod skusky {
         assert!(baliky_setrica(&NastaveniaSetrica::default()).is_empty());
     }
 
-    /// **H225:** originál pozadia pre šetrič Filmy len v pokoji: Filmy zvolené (aj v striedaní), film nehrá, 2 min
-    /// bez klávesu, pod stropom strážcu (X96: cieľ 55 °C, strop 65 °C – v Domove 61–70 °C).
-    #[test]
-    fn h225_pokoj_pre_originaly() {
-        use orchidea_tv::nastavenia::SadaSetricov;
-        let filmy = NastaveniaSetrica { druh: DruhSetrica::FilmyS3, ..NastaveniaSetrica::default() };
-        let dve = Some(Duration::from_secs(120));
-        assert!(pokoj_pre_originaly(&filmy, dve, false, Some(62.0), 55.0));
-        assert!(!pokoj_pre_originaly(&filmy, dve, false, Some(65.0), 55.0), "nad stropom");
-        assert!(!pokoj_pre_originaly(&filmy, dve, true, Some(50.0), 55.0), "film");
-        assert!(
-            !pokoj_pre_originaly(&filmy, Some(Duration::from_secs(60)), false, Some(50.0), 55.0),
-            "kláves"
-        );
-        assert!(!pokoj_pre_originaly(&filmy, dve, false, None, 55.0), "teplota neznáma");
-        let nocna = NastaveniaSetrica { druh: DruhSetrica::NocnaOrchidea, ..NastaveniaSetrica::default() };
-        assert!(!pokoj_pre_originaly(&nocna, dve, false, Some(50.0), 55.0), "Filmy nie sú zvolené");
-        // H238: predvolený šetrič sú Filmy – originály pozadí sa sťahujú aj bez nastavenia
-        assert!(pokoj_pre_originaly(&NastaveniaSetrica::default(), dve, false, Some(50.0), 55.0));
-        let striedat = NastaveniaSetrica { druh: DruhSetrica::Striedat, ..NastaveniaSetrica::default() };
-        assert!(pokoj_pre_originaly(&striedat, dve, false, Some(50.0), 55.0), "striedanie so sadou všetkých");
-        let sada = SadaSetricov::z_druhov(&[DruhSetrica::NocnaOrchidea, DruhSetrica::Album]);
-        let bez = NastaveniaSetrica { striedat: sada, ..striedat };
-        assert!(!pokoj_pre_originaly(&bez, dve, false, Some(50.0), 55.0), "striedanie bez Filmov");
-    }
-
-    /// **H216 (vlastník 9. 12., bod 41c, d):** obdobia dlhého intervalu v miestnom čase (2/6/12 h od polnoci, deň od
-    /// 0:00, týždeň od pondelka 0:00) a striedanie – krátky interval: pri každom spustení ďalší zo sady; dlhý: to isté
-    /// obdobie = ten istý šetrič; vynechaný (album bez fotiek) sa preskočí, všetky vynechané → Nočná orchidea.
     #[test]
     fn h216_obdobia_a_striedanie() {
         use orchidea_tv::nastavenia::SadaSetricov;

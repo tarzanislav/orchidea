@@ -472,6 +472,10 @@ mod problem_hlasenie;
 // H216 (A, 11. 12. 2026): šetrič „Filmy zo servera médií“ – pozadia filmov S3 z pamäte plagátov na karte (bez siete)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_filmy;
+// H483 (A, 27. 12. 2026): pozadia šetriča Filmy – pribalené na kľúči a od zberača (ZOZNAM.TXT), vlastný zber z TMDB
+// len pri `setric_pozadia_sama=ano` (1 titul / 90 s, 100 / deň); zo servera Kinovne nič; vrecko bez opakovania
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod setric_pozadia_tmdb;
 // H240 (A, 12. 12. 2026): šetriče s fotkami z voľných zdrojov (Wikimedia Commons) – sťahovanie v pokoji na kartu,
 // balíky zip, import a export na USB
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

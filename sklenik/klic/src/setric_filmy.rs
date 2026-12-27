@@ -29,6 +29,12 @@
 //!   na 2. oddiele karty – najviac [`NAJVIAC_POZADI`] súborov a [`NAJVIAC_BAJTOV_POZADI`] (najstaršie preč);
 //!   šetrič berie originál pred náhľadom. Do denníka len počty a rozmery, nikdy názov ani adresa.
 //!
+//! **H483 – pozadia pribalené, od zberača a z TMDB, vrecko** (vlastník 27. 12.: „krabička sama nesťahuje obrázky do
+//! šetričov … ja pribalím všetko“): originály z Kinovne v pokoji (H225, [`dopln_jedno`]) sú v prevádzke vypnuté;
+//! šetrič berie aj pozadia z priečinka [`crate::setric_pozadia_tmdb::PRIECINOK`] (`ZOZNAM.TXT` pribalený na kľúči
+//! alebo od zberača, vlastný zber z TMDB len pri `setric_pozadia_sama=ano`) a poradie z **vrecka** – každý obrázok
+//! raz, až potom nové zamiešanie, ukazovateľ na karte.
+//!
 //! **H238 – názov podľa jazyka** (vlastník 11. 12.: „pri CZ aj SK nech je IBA český názov a pri EN jazyku nech je
 //! EN názov filmu/seriálu“): kandidát nesie názov servera (`title`) aj pôvodný (`original_title`) a obrazovka vyberie
 //! podľa jazyka rozhrania (C [`orchidea_tv::album::NazovFilmu::pre`]: cs, sk – názov servera, bez neho pôvodný; en –
@@ -141,7 +147,7 @@ fn meno_znacky(k: &Kandidat) -> String {
 /// Meno kandidáta v zozname služby – odtlačok kľúča pamäte (nikdy názov ani adresa; stabilné – poradie bez
 /// opakovania prežije ďalší šetrič, kým sa zoznam nezmení).
 fn meno(k: &Kandidat) -> PathBuf {
-    let h = crate::plagaty::kluc_obrazka(&k.ziadost.adresy[0])
+    let h = crate::plagaty::kluc_obrazka(k.ziadost.adresy.first().map_or("", String::as_str))
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3));
     PathBuf::from(format!("{h:016x}"))
@@ -199,8 +205,14 @@ pub struct ZdrojFilmov {
     pub na_karte: NaKarte,
     pub citaj: CitajZKarty,
     pub zaznam: Box<dyn Fn(String) + Send>,
-    /// zoznam posledného šetriča (meno → kandidát)
-    zoznam: Mutex<Vec<(PathBuf, Kandidat)>>,
+    /// zoznam posledného šetriča (meno → kandidát; **H483:** meno súboru pozadia z TMDB, inak obrázok Kinovne)
+    zoznam: Mutex<Vec<(PathBuf, Kandidat, Option<String>)>>,
+    /// **H483:** pozadia z TMDB na karte a uloženie vrecka
+    tmdb: Option<crate::setric_pozadia_tmdb::PozadiaPreSetric>,
+    /// **H483:** vrecko (poradie bez opakovania), index mena v zozname, obrázkov od uloženia ukazovateľa
+    vrecko: Mutex<Option<crate::setric_pozadia_tmdb::Vrecko>>,
+    indexy: Mutex<std::collections::HashMap<String, usize>>,
+    ukazanych: Mutex<usize>,
     /// **H225:** originály pozadí ([`PRIECINOK_POZADI`])
     originaly: Option<Originaly>,
     /// **H225:** mená originálov pri poslednom zozname
@@ -222,6 +234,52 @@ impl ZdrojFilmov {
             zoznam: Mutex::new(Vec::new()),
             originaly: None,
             v_plnej: Mutex::new(Default::default()),
+            tmdb: None,
+            vrecko: Mutex::new(None),
+            indexy: Mutex::new(Default::default()),
+            ukazanych: Mutex::new(0),
+        }
+    }
+
+    /// **H483:** s pozadiami z TMDB a vreckom uloženým na karte.
+    pub fn s_tmdb(mut self, p: crate::setric_pozadia_tmdb::PozadiaPreSetric) -> ZdrojFilmov {
+        self.tmdb = Some(p);
+        self
+    }
+
+    /// **H483:** vrecko zosúladené so zoznamom – prvý raz z karty; zmenené poradie na kartu.
+    fn zosulad_vrecko(&self, v: &[(PathBuf, Kandidat, Option<String>)]) {
+        use crate::setric_pozadia_tmdb::{SUBOR_UKAZOVATELA, SUBOR_VRECKA, Vrecko};
+        let mena: Vec<String> = v.iter().map(|x| x.0.to_string_lossy().into_owned()).collect();
+        *self.indexy.lock().unwrap_or_else(|e| e.into_inner()) =
+            mena.iter().enumerate().map(|(i, m)| (m.clone(), i)).collect();
+        let mut g = self.vrecko.lock().unwrap_or_else(|e| e.into_inner());
+        let semienko = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x5eed, |d| d.as_nanos() as u64);
+        let vrecko =
+            g.get_or_insert_with(|| match self.tmdb.as_ref().and_then(|t| (t.citaj_subor)(SUBOR_VRECKA)) {
+                Some(p) => {
+                    let u = self.tmdb.as_ref().and_then(|t| (t.citaj_subor)(SUBOR_UKAZOVATELA));
+                    Vrecko::z_textu(&p, u.as_deref(), semienko)
+                }
+                None => Vrecko::nove(semienko),
+            });
+        if vrecko.zosulad(&mena)
+            && let Some(t) = &self.tmdb
+        {
+            (t.zapis_subor)(SUBOR_VRECKA, &vrecko.na_text());
+            (t.zapis_subor)(SUBOR_UKAZOVATELA, &vrecko.ukazovatel_text());
+        }
+    }
+
+    /// **H483:** ukazovateľ vrecka na kartu.
+    fn uloz_ukazovatel(&self) {
+        *self.ukazanych.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        let text =
+            self.vrecko.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|v| v.ukazovatel_text());
+        if let (Some(t), Some(text)) = (&self.tmdb, text) {
+            (t.zapis_subor)(crate::setric_pozadia_tmdb::SUBOR_UKAZOVATELA, &text);
         }
     }
 
@@ -238,7 +296,13 @@ impl ZdrojFilmov {
 
     fn kandidat(&self, cesta: &Path) -> Option<Kandidat> {
         let z = self.zoznam.lock().unwrap_or_else(|e| e.into_inner());
-        z.iter().find(|(m, _)| m == cesta).map(|(_, k)| k.clone())
+        z.iter().find(|(m, _, _)| m == cesta).map(|(_, k, _)| k.clone())
+    }
+
+    /// H483: meno súboru pozadia z TMDB (inak obrázok Kinovne).
+    fn subor_tmdb(&self, cesta: &Path) -> Option<String> {
+        let z = self.zoznam.lock().unwrap_or_else(|e| e.into_inner());
+        z.iter().find(|(m, _, _)| m == cesta).and_then(|(_, _, s)| s.clone())
     }
 }
 
@@ -249,27 +313,46 @@ impl ZdrojAlbumu for ZdrojFilmov {
         let je = (self.na_karte)(&ziadosti);
         // H225: originál v plnej veľkosti (aj keď náhľad z pamäte plagátov už na karte nie je)
         let plne = self.mena_originalov();
-        let mut v: Vec<(PathBuf, Kandidat)> = k
+        let mut v: Vec<(PathBuf, Kandidat, Option<String>)> = k
             .into_iter()
             .zip(je)
             .filter(|(x, je)| *je || plne.contains(&meno_originalu(x)))
-            .map(|(x, _)| (meno(&x), x))
+            .map(|(x, _)| (meno(&x), x, None))
             .collect();
+        let v_plnej = v.iter().filter(|(_, x, _)| plne.contains(&meno_originalu(x))).count();
+        // H483: pozadia z TMDB (celý katalóg); titul s nimi bez obrázka Kinovne (býva to isté pozadie, menšie)
+        let tmdb = self.tmdb.as_ref().map(|t| (t.zoznam)()).unwrap_or_default();
+        let s_tmdb: std::collections::HashSet<&str> = tmdb.iter().map(|(_, t)| t.id.as_str()).collect();
+        v.retain(|(_, x, _)| !s_tmdb.contains(x.ziadost.kluc.as_str()));
+        let z_kinovne = v.len();
+        for (m, t) in &tmdb {
+            // meno súboru `tmdb-…` (obrázky Kinovne majú meno 16 šestnástkových číslic)
+            v.push((PathBuf::from(m), kandidat_z_titulu(t), Some(m.clone())));
+        }
         // poradie mien (zoznam nezávisí od poradia radov domova)
         v.sort_by(|a, b| a.0.cmp(&b.0));
-        let v_plnej = v.iter().filter(|(_, x)| plne.contains(&meno_originalu(x))).count();
         (self.zaznam)(format!(
-            "TV šetrič: filmy S3 – kandidátov {}, pozadí na karte {} (originál {v_plnej})",
+            "TV šetrič: filmy S3 – kandidátov {}, pozadí na karte {} (originál {v_plnej}), z TMDB {}",
             ziadosti.len(),
-            v.len()
+            z_kinovne,
+            tmdb.len()
         ));
         *self.v_plnej.lock().unwrap_or_else(|e| e.into_inner()) = plne;
-        let fotky = v.iter().map(|(m, _)| m.clone()).collect();
+        self.zosulad_vrecko(&v);
+        let fotky = v.iter().map(|(m, _, _)| m.clone()).collect();
         *self.zoznam.lock().unwrap_or_else(|e| e.into_inner()) = v;
         Ok(ZoznamFotiek { fotky, nad_limit: false, chyby: 0 })
     }
 
     fn citaj(&self, cesta: &Path) -> io::Result<Vec<u8>> {
+        // H483: pozadie z TMDB
+        if let Some(s) = self.subor_tmdb(cesta) {
+            return self
+                .tmdb
+                .as_ref()
+                .and_then(|t| (t.citaj)(&s))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
+        }
         let k = self.kandidat(cesta).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         // H225: originál pred náhľadom
         let m = meno_originalu(&k);
@@ -288,6 +371,51 @@ impl ZdrojAlbumu for ZdrojFilmov {
 
     fn vyplnit(&self) -> bool {
         true
+    }
+
+    /// **H483:** poradie z vrecka – každý obrázok raz, až potom nové zamiešanie (aj cez reštart – karta).
+    fn dalsi_index(&self, n: usize) -> Option<usize> {
+        let i = {
+            let mut g = self.vrecko.lock().unwrap_or_else(|e| e.into_inner());
+            let v = g.as_mut()?;
+            let indexy = self.indexy.lock().unwrap_or_else(|e| e.into_inner());
+            if indexy.len() != n {
+                return None;
+            }
+            (0..=n).find_map(|_| v.dalsie().and_then(|m| indexy.get(&m).copied()))?
+        };
+        let uloz = {
+            let mut u = self.ukazanych.lock().unwrap_or_else(|e| e.into_inner());
+            *u += 1;
+            *u >= crate::setric_pozadia_tmdb::UKAZOVATEL_PO
+        };
+        if uloz {
+            self.uloz_ukazovatel();
+        }
+        Some(i)
+    }
+
+    /// **H483:** koniec šetriča – ukazovateľ vrecka na kartu.
+    fn koniec(&self) {
+        if *self.ukazanych.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+            self.uloz_ukazovatel();
+        }
+    }
+}
+
+/// **H483:** kandidát šetriča z titulu katalógu (pozadie z TMDB – žiadosť bez adresy, id titulu pre OK → detail).
+fn kandidat_z_titulu(t: &crate::setric_pozadia_tmdb::Titul) -> Kandidat {
+    Kandidat {
+        nazov: t.nazov.clone(),
+        povodny_nazov: t.povodny.clone(),
+        rok: t.rok,
+        ziadost: Ziadost {
+            kluc: t.id.clone(),
+            adresy: Vec::new(),
+            sirka: SIRKA_POZADIA,
+            povolena: None,
+            titul: None,
+        },
     }
 }
 
@@ -332,6 +460,11 @@ fn subory(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
 /// formáty a priveľké = značka, neskúša sa znova); potom limity ([`NAJVIAC_POZADI`], [`NAJVIAC_BAJTOV_POZADI` ] –
 /// najstaršie preč, `ZBER_MERANI` ani nič iné mimo `dir` nikdy). `None` = všetko hotové alebo priečinok plný (nič na
 /// práci). Riadok do denníka – len počty a rozmery.
+///
+/// **H483 (vlastník 27. 12.):** v prevádzke vypnuté – krabička pre šetrič zo servera Kinovne nič nesťahuje (pozadia
+/// pribalené na kľúči a od zberača – [`crate::setric_pozadia_tmdb`]); funkcia ostáva so skúškou pre prípad, že by sa
+/// záloha z Kinovne niekedy vrátila.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn dopln_jedno(
     otvor: &mut dyn FnMut() -> Option<Box<dyn Priecinok>>,
     kandidati: &[Kandidat],
@@ -418,74 +551,11 @@ pub fn dopln_jedno(
     Some(Ok(if zmazane > 0 { format!("{r}; zmazané staršie {zmazane}") } else { r }))
 }
 
-/// **H225:** služba originálov pozadí – jedno vlákno s nízkou prioritou, spí na kanáli; Domov jej v pokoji
-/// (najviac raz za minútu) pošle žiadosť a ona stiahne **jeden** originál. Všetko hotové → 30 min nič, chyba siete →
-/// 10 min nič (žiadne opakovanie v slučke).
-pub struct SluzbaOriginalov {
-    tx: mpsc::Sender<()>,
-}
-
-impl SluzbaOriginalov {
-    pub fn spusti(katalog: fn() -> Vec<Kandidat>) -> Option<SluzbaOriginalov> {
-        let (tx, rx) = mpsc::channel::<()>();
-        std::thread::Builder::new()
-            .name("pozadia".into())
-            .spawn(move || {
-                let _ = crate::sys::nizka_priorita();
-                let mut st = crate::plagaty::StahovacSiete::default();
-                let mut pokoj_do: Option<std::time::Instant> = None;
-                let mut preskocit = std::collections::HashSet::new();
-                let mut chyb_za_sebou = 0u32;
-                while rx.recv().is_ok() {
-                    if pokoj_do.is_some_and(|t| std::time::Instant::now() < t) {
-                        continue;
-                    }
-                    let Some(karta) = crate::pocasie_domova::karta() else { continue };
-                    let mut otvor = || {
-                        karta
-                            .0
-                            .otvor_na_datovom(PRIECINOK_POZADI)
-                            .ok()
-                            .map(|o| Box::new(o) as Box<dyn Priecinok>)
-                    };
-                    let k = katalog();
-                    let mut stiahni = |a: &str| {
-                        use crate::plagaty::Stahovac;
-                        st.stiahni(a, NAJVIAC_BAJTOV_ORIGINALU + 1, None).map_err(str::to_string)
-                    };
-                    let r = dopln_jedno(&mut otvor, &k, &mut stiahni, &mut preskocit);
-                    chyb_za_sebou = if matches!(r, Some(Err(_))) { chyb_za_sebou + 1 } else { 0 };
-                    pokoj_do = match &r {
-                        // všetko hotové – o 30 min (katalóg S3 mohol pribudnúť), chybné adresy znova
-                        None => {
-                            preskocit.clear();
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(1800))
-                        }
-                        // server nejde (3 chyby za sebou) – 10 min nič
-                        Some(Err(_)) if chyb_za_sebou >= 3 => {
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(600))
-                        }
-                        Some(_) => None,
-                    };
-                    if let Some(Ok(r) | Err(r)) = r {
-                        println!("{r}");
-                    }
-                }
-            })
-            .ok()?;
-        Some(SluzbaOriginalov { tx })
-    }
-
-    /// Žiadosť o jeden originál (vlákno ju vybaví, keď môže).
-    pub fn dopln(&self) {
-        let _ = self.tx.send(());
-    }
-}
-
 /// Služba šetriča Filmy na krabičke: katalóg z pamäte S3 procesu (`katalog`), obrázky zo služby plagátov (karta);
 /// obrázky idú do kanála slučky Domova ako správy albumu. Bez služby plagátov `None` (Nočná orchidea).
 pub fn spusti_so_zdrojom<V: Send + 'static>(
     katalog: Box<dyn Fn() -> Vec<Kandidat> + Send>,
+    nahradny: Box<dyn Fn() -> Vec<crate::setric_pozadia_tmdb::Titul> + Send>,
     odosli: mpsc::Sender<V>,
     sprava: fn(crate::setric_album::SpravaAlbumu) -> V,
 ) -> Option<crate::setric_album::SluzbaAlbumu> {
@@ -499,7 +569,9 @@ pub fn spusti_so_zdrojom<V: Send + 'static>(
         Box::new(move |z| pl.z_karty(z)),
         Box::new(|r| println!("{r}")),
     )
-    .s_originalmi(Originaly::na_karte());
+    .s_originalmi(Originaly::na_karte())
+    // H483: pozadia z TMDB (celý katalóg) a vrecko na karte
+    .s_tmdb(crate::setric_pozadia_tmdb::PozadiaPreSetric::na_karte(nahradny));
     match crate::setric_album::SluzbaAlbumu::spusti(
         Box::new(zdroj),
         crate::plagaty::Teplo::krabicky(),
