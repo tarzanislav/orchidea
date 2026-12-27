@@ -6841,11 +6841,19 @@ fn pokoj_pre_originaly(
         && teplota.is_some_and(|t| t < ciel + crate::setric_album::STROP_NAD_CIELOM)
 }
 
+/// Sťahovanie originálov pozadí z Kinovne v pokoji (H225) – vypnuté (vlastník 27. 12.).
+const ORIGINALY_Z_KINOVNE: bool = false;
+
 /// **H225:** koľko bez klávesu pred stiahnutím originálu pozadia.
 const POKOJ_ORIGINALOV: Duration = Duration::from_secs(120);
 
 /// **H225:** minúta v Domove (obraz svieti, šetrič nie) – v pokoji jedna žiadosť o originál pozadia.
 fn originaly_v_pokoji(sluzba: &mut Option<crate::setric_filmy::SluzbaOriginalov>) {
+    // Vlastník 27. 12. 17:53: šetrič nesmie zaťažovať server Kinovne – originály pozadí sa v pokoji nesťahujú
+    // (obrázky pre šetrič budú len pribalené na kľúči a zo zberača v domácej sieti – aktualizácia I).
+    if !ORIGINALY_Z_KINOVNE {
+        return;
+    }
     let t = crate::plagaty::Teplo::krabicky();
     if !pokoj_pre_originaly(&nt::setric(), crate::plagaty::pokoj(), hra_film(), (t.citaj)(), t.ciel) {
         return;
