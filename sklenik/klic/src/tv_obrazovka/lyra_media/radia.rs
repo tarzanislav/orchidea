@@ -345,7 +345,7 @@ impl ZaznamStanice {
         let dovod = self.dovod.unwrap_or(if hrala { "-" } else { "koniec_prudu" });
         format!(
             "RADIO_STANICA id={} kodek={} stav_http={} nazov_icy={} hrala={} prvy_zvuk_ms={} dovod={}",
-            if self.id.is_empty() { "-" } else { &self.id },
+            odtlacok_id(&self.id),
             pomlcka(self.kodek.clone()),
             pomlcka(http),
             if self.nazov_icy { "ano" } else { "nie" },
@@ -354,6 +354,16 @@ impl ZaznamStanice {
             dovod,
         )
     }
+}
+
+/// Pravidlo vlastníka (27. 12.): čierna skrinka nikdy nenesie meno stanice – identifikátor katalógu ho obsahuje,
+/// preto sa zapíše len 32-bitový odtlačok FNV-1a (rovnaká stanica = rovnaké číslo, meno sa z neho nezistí).
+fn odtlacok_id(id: &str) -> String {
+    if id.is_empty() {
+        return "-".into();
+    }
+    let h = id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("{h:08x}")
 }
 
 /// Príčina z textu chyby prehrávača stanice (bez adresy) a kód HTTP, ak ho chyba nesie.
@@ -891,7 +901,10 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
         );
         let r = z.riadok(false);
         assert!(
-            r.starts_with("RADIO_STANICA id=sk-lipka-1 kodek=- stav_http=- nazov_icy=nie hrala=nie"),
+            r.starts_with(&format!(
+                "RADIO_STANICA id={} kodek=- stav_http=- nazov_icy=nie hrala=nie",
+                odtlacok_id("sk-lipka-1")
+            )) && !r.contains("lipka"),
             "{r}"
         );
         assert!(r.ends_with("dovod=format") && !r.contains("://"), "{r}");
@@ -905,7 +918,11 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
         assert!(r.ends_with("dovod=-"), "{r}");
         let mut z = ZaznamStanice::novy("x://zla adresa");
         z.riadok_prehravaca("FILM_CHYBA prúd: sieť: server odpovedal 404");
-        assert!(z.riadok(false).contains("id=xzlaadresa kodek=- stav_http=404"), "{}", z.riadok(false));
+        assert!(
+            z.riadok(false).contains(&format!("id={} kodek=- stav_http=404", odtlacok_id("xzlaadresa"))),
+            "{}",
+            z.riadok(false)
+        );
         assert_eq!(dovod_chyby(" prúd: sieť: spojenie odmietnuté").0, "siet");
         assert_eq!(dovod_chyby(" prúd: otvorenie trvá dlhšie ako 30 s").0, "cas_otvorenia");
         assert_eq!(ZaznamStanice::novy("a").riadok(false).rsplit(' ').next(), Some("dovod=koniec_prudu"));
