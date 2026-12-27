@@ -1,7 +1,8 @@
 //! **Nastavenia** – `nastavenia.txt` v priečinku aplikácie, riadky `kľúč=hodnota`:
 //! `priecinok=` (kam sa sťahuje), `predstih_min=`, `presah_min=` (archív: o koľko skôr začať a dlhšie nahrávať –
 //! program EPG nie je presný), `jazyky=` (preferované jazyky zvuku, napr. `slk,ces,eng`) a pre pokročilých
-//! `posun_servera_min=` (ručný posun času servera, keď ho služba neuvádza). Neznáme riadky sa ignorujú.
+//! `posun_servera_min=` (ručný posun času servera, keď ho služba neuvádza). H469: `sluzba_sledovania=` (adresa služby
+//! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
 use std::fs;
@@ -20,6 +21,8 @@ pub struct Nastavenia {
     /// kódy ISO 639 v poradí
     pub jazyky: Vec<String>,
     pub posun_servera_min: Option<i32>,
+    /// H469: adresa služby sledovania pozretého (`https://…`)
+    pub sluzba_sledovania: Option<String>,
 }
 
 impl Default for Nastavenia {
@@ -30,6 +33,7 @@ impl Default for Nastavenia {
             presah_min: 10,
             jazyky: vec!["slk".into(), "ces".into()],
             posun_servera_min: None,
+            sluzba_sledovania: None,
         }
     }
 }
@@ -56,6 +60,9 @@ impl Nastavenia {
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
         }
+        if let Some(a) = &self.sluzba_sledovania {
+            t.push_str(&format!("sluzba_sledovania={a}\n"));
+        }
         t
     }
 
@@ -70,6 +77,7 @@ impl Nastavenia {
                 "predstih_min" => n.predstih_min = v.parse().unwrap_or(n.predstih_min).min(120),
                 "presah_min" => n.presah_min = v.parse().unwrap_or(n.presah_min).min(240),
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
+                "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -103,6 +111,7 @@ mod skusky {
             presah_min: 20,
             jazyky: vec!["slk".into(), "eng".into()],
             posun_servera_min: Some(60),
+            sluzba_sledovania: Some("https://sledovanie.example".into()),
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);

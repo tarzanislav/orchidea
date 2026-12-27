@@ -24,8 +24,13 @@ pub fn priecinok_aplikacie() -> Option<PathBuf> {
     }
 }
 
-/// Predvolený priečinok sťahovania: Windows `%USERPROFILE%\Videos\ORCHIDEA`, inak `~/Videos/ORCHIDEA`.
+/// Predvolený priečinok sťahovania: Windows známy priečinok Videá (`SHGetKnownFolderPath(FOLDERID_Videos)` – aj keď
+/// je presunutý alebo má slovenské meno) + `ORCHIDEA`; inak `~/Videos/ORCHIDEA`.
 pub fn predvoleny_priecinok_stahovania() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(v) = win::priecinok_videi() {
+        return v.join("ORCHIDEA");
+    }
     let domov = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
@@ -90,6 +95,68 @@ mod win {
         pub fn SetConsoleCtrlHandler(obsluha: Option<ObsluhaCtrl>, pridat: i32) -> i32;
         pub fn GetLocalTime(cas: *mut SystemTime);
         pub fn GetSystemTime(cas: *mut SystemTime);
+        pub fn AllocConsole() -> i32;
+    }
+
+    /// GUID (guiddef.h).
+    #[repr(C)]
+    pub struct Guid {
+        pub data1: u32,
+        pub data2: u16,
+        pub data3: u16,
+        pub data4: [u8; 8],
+    }
+
+    /// FOLDERID_Videos {18989B1D-99B5-455B-841C-AB7C74E4DDFC} (KnownFolders.h).
+    pub const FOLDERID_VIDEOS: Guid = Guid {
+        data1: 0x1898_9B1D,
+        data2: 0x99B5,
+        data3: 0x455B,
+        data4: [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        pub fn SHGetKnownFolderPath(
+            id: *const Guid,
+            priznaky: u32,
+            token: isize,
+            cesta: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        pub fn CoTaskMemFree(p: *mut c_void);
+    }
+
+    /// Priečinok Videá používateľa.
+    pub fn priecinok_videi() -> Option<std::path::PathBuf> {
+        let mut p: *mut u16 = std::ptr::null_mut();
+        // SAFETY: SHGetKnownFolderPath zapíše ukazovateľ na reťazec UTF-16 zakončený nulou, ktorý sa uvoľní cez
+        // CoTaskMemFree (aj pri chybe, keď nie je nulový)
+        unsafe {
+            let hr = SHGetKnownFolderPath(&FOLDERID_VIDEOS, 0, 0, &mut p);
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0usize;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            CoTaskMemFree(p as *mut c_void);
+            (hr >= 0 && !t.is_empty()).then(|| std::path::PathBuf::from(t))
+        }
+    }
+}
+
+/// Konzola pre skrytú voľbu `--konzola` (Windows: aplikácia s oknom konzolu nemá – vytvorí sa nová).
+pub fn otvor_konzolu() {
+    #[cfg(windows)]
+    // SAFETY: AllocConsole len vytvorí konzolu procesu (už existujúca = chyba, ktorá nevadí)
+    unsafe {
+        win::AllocConsole();
     }
 }
 

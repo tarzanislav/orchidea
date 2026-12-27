@@ -3440,6 +3440,11 @@ impl RelaciaIptv {
                         v.prikazy.push(PrikazIptv::VodPokracuj(diel))
                     }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
+                    // H469: Stiahnuť je len v aplikácii pre Windows (`DetailVod::so_stiahnutim`)
+                    Some(
+                        orchidea_tv::iptv::PrikazDetailuVod::Stiahni(_)
+                        | orchidea_tv::iptv::PrikazDetailuVod::StiahniSeriu(_),
+                    ) => {}
                     // H202: ☰ v detaile – titul do Obľúbených filmov a seriálov (Živá TV pod detailom aj karta)
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Oblubeny(ano)) => {
                         if let Some((druh, id)) = self.detail_vod {
@@ -3594,7 +3599,13 @@ impl RelaciaIptv {
                     }
                     // C 52af06a: príkazy ľavého menu Živej TV
                     // História otvára obrazovka sama (C b5dc64f) – príkaz už nechodí
-                    Some(PrikazStanic::Historia) => {}
+                    // H469: Návrh, Sťahovanie a Nastavenia sú len v aplikácii pre Windows (`ZivaTv::so_stahovanim`)
+                    Some(
+                        PrikazStanic::Historia
+                        | PrikazStanic::Navrh
+                        | PrikazStanic::Stahovanie
+                        | PrikazStanic::Nastavenia,
+                    ) => {}
                     Some(PrikazStanic::Zdroje) => {
                         let o = self.otvor_spravu_zdrojov();
                         v.zaznam.extend(o.zaznam);

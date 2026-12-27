@@ -9,6 +9,11 @@
 //! ([`DetailVod::nastav_stav`] – vlastná pamäť IPTV, nie Pokračovať servera médií). Rozpozeraný titul má pod
 //! tlačidlom alebo v riadku dielu pásik priebehu, dopozeraný ✓. OK na rozpozeranom otvorí **okno s voľbou**
 //! „Pokračovať od 42:10“ (zamerané) / „Od začiatku“; Späť okno zavrie.
+//!
+//! **H469 – Stiahnuť** (aplikácia ORCHIDEA IPTV pre Windows; na krabičke vypnuté, kým hostiteľ nezavolá
+//! [`DetailVod::so_stiahnutim`]): film má vedľa Prehrať tlačidlo **Stiahnuť** (◀ ▶), seriál za záložkami sezón
+//! **Stiahnuť sezónu** (▶ za poslednou sezónou) a v zameranom riadku dielu **Stiahnuť** (▶). Bez prehrávania
+//! (`bez_prehratia`) je Stiahnuť jediné tlačidlo filmu a OK na dieli diel rovno stiahne.
 
 use crate::domov::MIERKA_RIADKOV;
 use crate::kreslenie::Vzhlad;
@@ -74,6 +79,10 @@ pub enum PrikazDetailuVod {
     Oblubeny(bool),
     /// **H441:** pokračovať od zapamätanej polohy – film (`None`) alebo diel (id); polohu vie hostiteľ
     Pokracuj(Option<String>),
+    /// **H469:** stiahnuť film (`None`) alebo diel (id) – len pri [`DetailVod::so_stiahnutim`]
+    Stiahni(Option<String>),
+    /// **H469:** stiahnuť všetky diely sezóny (číslo sezóny)
+    StiahniSeriu(u32),
     Zavriet,
 }
 
@@ -114,6 +123,18 @@ struct OknoPokracovania {
     dlzka_ms: Option<u64>,
     /// zamerané „Pokračovať“ (inak „Od začiatku“)
     pokracovat: bool,
+}
+
+/// H469: čo urobí kláves s tlačidlami Stiahnuť.
+#[derive(Debug, Clone, PartialEq)]
+enum KrokStiahnutia {
+    Prikaz(PrikazDetailuVod),
+    /// zameranie na tlačidlo Stiahnuť (`true`) alebo späť
+    Zameraj(bool),
+    /// zo Stiahnuť sezónu do dielov
+    DoDielov,
+    /// kláves sa spotrebuje bez zmeny
+    Nic,
 }
 
 /// Odozva obrazovky.
@@ -197,6 +218,10 @@ pub struct DetailVod {
     stav_filmu: Option<StavPozeraniaVod>,
     stav_dielov: Vec<(String, StavPozeraniaVod)>,
     okno: Option<OknoPokracovania>,
+    /// **H469:** tlačidlá Stiahnuť (`Some(bez_prehratia)`); `None` = ako doteraz (krabička)
+    stiahnutie: Option<bool>,
+    /// H469: zameranie je na tlačidle Stiahnuť (film), Stiahnuť sezónu (sezóny) alebo Stiahnuť v riadku dielu
+    na_stiahnuti: bool,
 }
 
 impl DetailVod {
@@ -226,7 +251,26 @@ impl DetailVod {
             stav_filmu: None,
             stav_dielov: Vec::new(),
             okno: None,
+            stiahnutie: None,
+            na_stiahnuti: false,
         }
+    }
+
+    /// **H469:** zapne tlačidlá Stiahnuť; `bez_prehratia` = hostiteľ neprehráva (Windows, verzia 1) – film má len
+    /// Stiahnuť a OK na dieli ho stiahne.
+    pub fn so_stiahnutim(mut self, bez_prehratia: bool) -> DetailVod {
+        self.stiahnutie = Some(bez_prehratia);
+        self.na_stiahnuti = bez_prehratia && !self.je_serial();
+        self
+    }
+
+    /// H469: je zameranie na tlačidle Stiahnuť (filmu, sezóny alebo dielu)?
+    pub fn na_stiahnuti(&self) -> bool {
+        self.na_stiahnuti
+    }
+
+    fn bez_prehratia(&self) -> bool {
+        self.stiahnutie == Some(true)
     }
 
     /// **H441:** stav pozerania filmu a dielov z pamäte polohy IPTV (hostiteľ; prázdne = nič zapamätané alebo
@@ -369,6 +413,10 @@ impl DetailVod {
             }
             UdalostDetailuVod::Kluc(k) if self.okno.is_some() => self.kluc_okna(k),
             UdalostDetailuVod::Kluc(k) => match (self.zona, k) {
+                // H469: tlačidlá Stiahnuť (len keď ich hostiteľ zapol); `stiahnutie_kluc` = kláves ich mení
+                (_, k) if self.stiahnutie.is_some() && self.krok_stiahnutia(k).is_some() => {
+                    self.kluc_stiahnutia(k)
+                }
                 (_, Kluc::Spat) => {
                     OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Zavriet), prekresli: None }
                 }
@@ -394,6 +442,7 @@ impl DetailVod {
                 }
                 (ZonaDetailuVod::Diely, Kluc::Hore) if self.diel_i == 0 => {
                     self.zona = ZonaDetailuVod::Sezony;
+                    self.na_stiahnuti = false;
                     OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
                 }
                 (ZonaDetailuVod::Diely, Kluc::Hore) => {
@@ -428,6 +477,59 @@ impl DetailVod {
                 },
                 _ => nic,
             },
+        }
+    }
+
+    /// **H469:** čo kláves urobí s tlačidlami Stiahnuť (len pri [`Self::so_stiahnutim`]); `None` = kláves ide ďalej
+    /// (Prehrať, sezóny a diely ako doteraz). Len rozhodne – vykoná [`Self::kluc_stiahnutia`].
+    fn krok_stiahnutia(&self, k: Kluc) -> Option<KrokStiahnutia> {
+        let bez = self.bez_prehratia();
+        let posledna = self.sezona_i + 1 >= self.u.sezony.len();
+        let diel = || self.diely().get(self.diel_i).map(|d| d.id.clone());
+        Some(match (self.zona, k, self.na_stiahnuti) {
+            // film: ◀ ▶ medzi Prehrať a Stiahnuť (bez prehrávania je Stiahnuť jediné)
+            (ZonaDetailuVod::Prehrat, Kluc::Vpravo, false) => KrokStiahnutia::Zameraj(true),
+            (ZonaDetailuVod::Prehrat, Kluc::Vlavo, true) if !bez => KrokStiahnutia::Zameraj(false),
+            (ZonaDetailuVod::Prehrat, Kluc::Ok, n) if n || bez => {
+                KrokStiahnutia::Prikaz(PrikazDetailuVod::Stiahni(None))
+            }
+            // sezóny: ▶ za poslednou sezónou = Stiahnuť sezónu, ▼ z neho do dielov
+            (ZonaDetailuVod::Sezony, Kluc::Vpravo, false) if posledna => KrokStiahnutia::Zameraj(true),
+            (ZonaDetailuVod::Sezony, Kluc::Vlavo, true) => KrokStiahnutia::Zameraj(false),
+            (ZonaDetailuVod::Sezony, Kluc::Vpravo, true) => KrokStiahnutia::Nic,
+            (ZonaDetailuVod::Sezony, Kluc::Ok, true) => {
+                KrokStiahnutia::Prikaz(PrikazDetailuVod::StiahniSeriu(*self.u.sezony.get(self.sezona_i)?))
+            }
+            (ZonaDetailuVod::Sezony, Kluc::Dole, true) if !self.diely().is_empty() => {
+                KrokStiahnutia::DoDielov
+            }
+            // diely: ▶ = Stiahnuť v riadku, OK tam (alebo bez prehrávania OK kdekoľvek) stiahne diel
+            (ZonaDetailuVod::Diely, Kluc::Vpravo, false) if !self.diely().is_empty() => {
+                KrokStiahnutia::Zameraj(true)
+            }
+            (ZonaDetailuVod::Diely, Kluc::Vlavo, true) => KrokStiahnutia::Zameraj(false),
+            (ZonaDetailuVod::Diely, Kluc::Ok, n) if n || bez => {
+                KrokStiahnutia::Prikaz(PrikazDetailuVod::Stiahni(Some(diel()?)))
+            }
+            _ => return None,
+        })
+    }
+
+    /// H469: vykoná [`Self::krok_stiahnutia`].
+    fn kluc_stiahnutia(&mut self, k: Kluc) -> OdozvaDetailuVod {
+        let cela = Some(Obdlznik::novy(0.0, 0.0, W, H));
+        match self.krok_stiahnutia(k) {
+            Some(KrokStiahnutia::Prikaz(p)) => OdozvaDetailuVod { prikaz: Some(p), prekresli: None },
+            Some(KrokStiahnutia::Zameraj(ano)) => {
+                self.na_stiahnuti = ano;
+                OdozvaDetailuVod { prikaz: None, prekresli: cela }
+            }
+            Some(KrokStiahnutia::DoDielov) => {
+                self.na_stiahnuti = false;
+                self.zona = ZonaDetailuVod::Diely;
+                OdozvaDetailuVod { prikaz: None, prekresli: cela }
+            }
+            Some(KrokStiahnutia::Nic) | None => OdozvaDetailuVod::default(),
         }
     }
 
@@ -617,20 +719,44 @@ impl DetailVod {
                 self.kresli_okno(&mut k, v, o);
             }
         } else {
-            // tlačidlo Prehrať
-            let popis = texty::text(j, "s3.detail.prehrat");
-            let w = k.sirka(popis, st.text) + 2.0 * r(40.0);
+            // tlačidlo Prehrať (H469: bez prehrávania nie je; zamerané, keď nie je zamerané Stiahnuť)
             let (by, bh) = (ro.dole_y, st.text.velkost + r(40.0));
-            k.obdlznik(x, by, w, bh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
-            k.text_v_strede(popis, x, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
-            prvky_tv::zameranie(&mut k, t, x, by, w, bh, r(12.0));
+            let bez = self.bez_prehratia();
+            let mut bx = x;
+            let mut podiel = None;
+            if !bez {
+                let popis = texty::text(j, "s3.detail.prehrat");
+                let w = k.sirka(popis, st.text) + 2.0 * r(40.0);
+                let zam = !self.na_stiahnuti;
+                let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+                k.obdlznik(x, by, w, bh, r(12.0), fill);
+                k.text_v_strede(popis, x, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
+                if zam {
+                    prvky_tv::zameranie(&mut k, t, x, by, w, bh, r(12.0));
+                }
+                podiel = self.stav_filmu.and_then(StavPozeraniaVod::podiel).map(|p| (p, w));
+                bx = x + w + r(24.0);
+            }
             // H441: rozpozeraný film – pásik priebehu na spodku tlačidla; dopozeraný – ✓ vedľa tlačidla
-            let mut nx = x + w + r(32.0);
-            if let Some(p) = self.stav_filmu.and_then(StavPozeraniaVod::podiel) {
+            let mut nx = bx + r(8.0);
+            // H469: tlačidlo Stiahnuť vedľa Prehrať
+            if self.stiahnutie.is_some() {
+                let popis = texty::text(j, "iptv.detail.stiahnut");
+                let w = k.sirka(popis, st.text) + 2.0 * r(40.0);
+                let zam = self.na_stiahnuti || bez;
+                let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+                k.obdlznik(bx, by, w, bh, r(12.0), fill);
+                k.text_v_strede(popis, bx, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
+                if zam {
+                    prvky_tv::zameranie(&mut k, t, bx, by, w, bh, r(12.0));
+                }
+                nx = bx + w + r(32.0);
+            }
+            if let Some((p, w)) = podiel {
                 let (px, pw, ph) = (x + r(16.0), w - r(32.0), r(4.0));
                 k.obdlznik(px, by + bh - r(8.0), pw, ph, ph / 2.0, zmiesaj(t.plocha, t.text, 60));
                 k.obdlznik(px, by + bh - r(8.0), (pw * p).max(ph), ph, ph / 2.0, t.text);
-            } else if self.stav_filmu == Some(StavPozeraniaVod::Dopozerane) {
+            } else if self.stav_filmu == Some(StavPozeraniaVod::Dopozerane) && !bez {
                 let si = st.text.velkost.round();
                 k.ikona(Ikona::Fajka, nx, zakladna_v_strede(by, bh, st.text) - si * 0.85, si, t.akcent);
                 nx += si + r(24.0);
@@ -713,6 +839,23 @@ impl DetailVod {
         let ro = &self.roz;
         // sezóny ako záložky (posúvajú sa, aby zameraná bola vidno)
         let so = self.sezony_obdlznik();
+        // H469: Stiahnuť sezónu vpravo za záložkami sezón (záložky majú o to menej miesta)
+        let mut limit = so.x + so.w;
+        if self.stiahnutie.is_some()
+            && let Some(&s) = self.u.sezony.get(self.sezona_i)
+        {
+            let txt = texty::text_s(j, "iptv.detail.stiahnut_seriu", &[("n", &s.to_string())]);
+            let bw = k.sirka(&txt, st.text) + 2.0 * r(24.0);
+            let bx = so.x + so.w - bw;
+            let zam = self.zona == ZonaDetailuVod::Sezony && self.na_stiahnuti;
+            let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(bx, so.y, bw, so.h, r(12.0), fill);
+            k.text_v_strede(&txt, bx, bw, zakladna_v_strede(so.y, so.h, st.text), st.text, t.text);
+            if zam {
+                prvky_tv::zameranie(k, t, bx, so.y, bw, so.h, r(12.0));
+            }
+            limit = bx - r(12.0);
+        }
         let mut x = so.x;
         let mut od = 0;
         // zameraná sezóna musí byť celá v šírke: posun od začiatku
@@ -721,7 +864,7 @@ impl DetailVod {
             let mut vidno = false;
             for i in od..self.u.sezony.len() {
                 let w = k.sirka(&self.text_sezony(j, self.u.sezony[i]), st.text) + 2.0 * r(24.0);
-                if sx + w > so.x + so.w {
+                if sx + w > limit {
                     break;
                 }
                 if i == self.sezona_i {
@@ -737,10 +880,10 @@ impl DetailVod {
         for i in od..self.u.sezony.len() {
             let txt = self.text_sezony(j, self.u.sezony[i]);
             let w = k.sirka(&txt, st.text) + 2.0 * r(24.0);
-            if x + w > so.x + so.w {
+            if x + w > limit {
                 break;
             }
-            let zamerana = self.zona == ZonaDetailuVod::Sezony && i == self.sezona_i;
+            let zamerana = self.zona == ZonaDetailuVod::Sezony && i == self.sezona_i && !self.na_stiahnuti;
             if zamerana {
                 k.obdlznik(x, so.y, w, so.h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
             }
@@ -789,7 +932,23 @@ impl DetailVod {
             let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
             k.obdlznik(so.x, y, sw, h, r(12.0), fill);
             let z = zakladna_v_strede(y, h, st.text);
-            let vpravo = so.x + sw - r(24.0);
+            let mut vpravo = so.x + sw - r(24.0);
+            // H469: v zameranom riadku tlačidlo Stiahnuť vpravo (▶; bez prehrávania stiahne aj OK na riadku)
+            let mut ram_dielu = zamerany;
+            if zamerany && self.stiahnutie.is_some() {
+                let txt = texty::text(j, "iptv.detail.stiahnut");
+                let bw = k.sirka(txt, st.popis) + 2.0 * r(20.0);
+                let (bx, bh) = (so.x + sw - bw - r(8.0), h - r(12.0));
+                let zam = self.na_stiahnuti;
+                let fill = if zam { zmiesaj(t.plocha_vyssia, t.akcent, 110) } else { t.plocha };
+                k.obdlznik(bx, y + r(6.0), bw, bh, r(10.0), fill);
+                k.text_v_strede(txt, bx, bw, zakladna_v_strede(y + r(6.0), bh, st.popis), st.popis, t.text);
+                if zam {
+                    prvky_tv::zameranie(k, t, bx, y + r(6.0), bw, bh, r(10.0));
+                    ram_dielu = false;
+                }
+                vpravo = bx - r(24.0);
+            }
             let mut koniec = vpravo;
             if let Some(m) = d.trvanie_min.filter(|&m| m > 0) {
                 let dl = Self::dlzka(j, m);
@@ -816,7 +975,7 @@ impl DetailVod {
             let cislo = d.cislo.map_or(String::new(), |c| format!("{c}. "));
             let txt = skrat(k, &format!("{cislo}{}", d.meno), koniec - so.x - r(24.0), st.text);
             k.text(&txt, so.x + r(24.0), z, st.text, t.text);
-            if zamerany {
+            if ram_dielu {
                 prvky_tv::zameranie(k, t, so.x, y, sw, h, r(12.0));
             }
         }

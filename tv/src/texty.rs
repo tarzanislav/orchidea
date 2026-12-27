@@ -587,6 +587,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
     ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
+    // H469: Stiahnuť v detaile filmu a seriálu (aplikácia ORCHIDEA IPTV pre Windows)
+    ("iptv.detail.stiahnut", "Stáhnout", "Stiahnuť", "Download"),
+    ("iptv.detail.stiahnut_seriu", "Stáhnout sezónu {n}", "Stiahnuť sezónu {n}", "Download season {n}"),
     // H441: pamäť polohy IPTV – okno pokračovania v detaile filmu a dielu
     ("iptv.detail.pokracovat_od", "Pokračovat od {cas}", "Pokračovať od {cas}", "Resume from {cas}"),
     ("iptv.detail.od_zaciatku", "Od začátku", "Od začiatku", "From the beginning"),
@@ -2056,6 +2059,8 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         .chain(crate::predpoved::KATALOG)
         .chain(crate::casovac::KATALOG)
         .chain(crate::novinky::KATALOG)
+        // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
+        .chain(crate::iptv::stahovanie::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {
