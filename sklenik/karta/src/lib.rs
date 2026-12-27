@@ -1285,8 +1285,10 @@ impl NastavenieZariadenia {
         self.vytah_verejnych = Some(false);
         self.hyfa_odomykanie = Some(false);
         self.hyfa_oprava = Some(false);
-        // H462: robot na meranie nikdy na krabičke používateľa
-        self.robot_meranie = Some(false);
+        // H462: robot na meranie nikdy na krabičke používateľa – H474: okrem skúšobného kanála (kľúč vlastníka 02)
+        if self.kanal_pouzivatel_skuska != Some(true) {
+            self.robot_meranie = Some(false);
+        }
         self.film_bez_zvuku = Some(false);
         self.domov.get_or_insert(true);
         self.jazyk.get_or_insert_with(|| POUZIVATEL_JAZYK.into());
