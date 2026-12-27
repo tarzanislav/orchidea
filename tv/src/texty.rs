@@ -414,6 +414,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Remove from watchlist",
     ),
     ("s3.detail.do_zoznamu", "Přidat do seznamu", "Pridať do zoznamu", "Add to list"),
+    // Kinovňa – epizódy (vlastník 25. 12. 23:46–23:49): v náhľade dielu
+    ("s3.detail.na_serial", "Přejít na seriál", "Prejsť na seriál", "Go to series"),
+    ("s3.detail.predosla_epizoda", "Předchozí epizoda", "Predchádzajúca epizóda", "Previous episode"),
     // H207: okno Pridať do zoznamu v detaile
     ("s3.detail.zoznamy_navod", "OK přidá nebo odebere.", "OK pridá alebo odoberie.", "OK adds or removes."),
     ("s3.detail.zoznamy_znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
@@ -2063,6 +2066,9 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         .chain(crate::predpoved::KATALOG)
         .chain(crate::casovac::KATALOG)
         .chain(crate::novinky::KATALOG)
+        .chain(crate::sprievodca::KATALOG)
+        .chain(crate::pomocnik::KATALOG)
+        .chain(crate::program_vecer::KATALOG)
         // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
         .chain(crate::iptv::stahovanie::KATALOG)
         .chain(crate::tvprogram::KATALOG)

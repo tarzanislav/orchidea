@@ -395,6 +395,7 @@ pub(super) fn relacia_stavu(
                         println!("TV stav krabičky: Nainštalovať teraz – potvrdené (H470)");
                         o.prenes(&s.kresli(v, o.mierka));
                     }
+                    // Novinky (C), H470: zameranie, otázka, okno noviniek – prekresliť
                     Some(OdozvaStavu::Prekreslit) => o.prenes(&s.kresli(v, o.mierka)),
                     _ => {}
                 }

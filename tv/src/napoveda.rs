@@ -23,6 +23,7 @@ const H: f32 = 1080.0;
 /// Texty riadku nápovedy – krátke slovesá malým písmenom („OK otvoriť“), ako doterajšie nápovedy IPTV.
 pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("napoveda.otvorit", "otevřít", "otvoriť", "open"),
+    ("napoveda.zbalit", "sbalit", "zbaliť", "collapse"),
     ("napoveda.vybrat", "vybrat", "vybrať", "select"),
     ("napoveda.zrusit", "zrušit", "zrušiť", "cancel"),
     ("napoveda.zavriet", "zavřít", "zavrieť", "close"),
@@ -41,6 +42,12 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("napoveda.zmenit_obec", "změnit obec", "zmeniť obec", "change place"),
     ("napoveda.predlzit", "ještě 15 minut", "ešte 15 minút", "15 more minutes"),
     ("napoveda.posun", "posun", "posun", "scroll"),
+    ("napoveda.zmenit", "změnit", "zmeniť", "change"),
+    ("napoveda.dalej", "další", "ďalej", "next"),
+    ("napoveda.posunut", "posunout", "posunúť", "move"),
+    ("napoveda.hotovo", "hotovo", "hotovo", "done"),
+    ("napoveda.pripomenut", "připomenout", "pripomenúť", "remind me"),
+    ("napoveda.prepnut", "přepnout", "prepnúť", "switch"),
 ];
 
 /// Výška pásu nápovedy dole na obrazovke (obrazovka o ňu zmenší svoj obsah).
@@ -100,6 +107,12 @@ pub fn kresli_pri_nadpise(
     let z = vn::zakladna_pri_nadpise(st, zakladna, rez_nadpisu);
     let (x, y, w, h) = vn::kresli(k, v.tema, st, x0, x1, z, &p, Zarovnanie::Vpravo);
     Obdlznik::novy(x, y, w, h)
+}
+
+/// Šírka celého riadku nápovedy (všetky položky) – koľko miesta nechať nadpisu.
+pub fn sirka_riadku_pri_nadpise(k: &Kreslic, j: Jazyk, st: &StupnicaTv, polozky: &[(Tlacidlo, &str)]) -> f32 {
+    let p: Vec<Polozka> = polozky.iter().map(|(t, kl)| Polozka::nova(*t, texty::text(j, kl))).collect();
+    vn::sirka_riadku(k, st, &p)
 }
 
 /// Oblasť riadku nápovedy v riadku nadpisu (na prekreslenie): od `x0` po `x1`, výška riadku nadpisu.
