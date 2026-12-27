@@ -1,0 +1,588 @@
+//! **Okno PC – klasická aplikácia Windows bez okna** (H486): riadenie s vrstvou PC proti skúšobnému serveru na
+//! 127.0.0.1 (vymyslené tituly). Myš v obrazových bodoch ako z okna Windows (mierka monitora 1,0 aj 1,5):
+//! prihlásenie formulárom, rozloženie pri troch veľkostiach a dvoch mierkach (nič sa neprekrýva, nič mimo okna),
+//! prejdenie myšou len zvýrazní, klik vyberie, dvojklik otvorí detail, pravé tlačidlo ponuku, koliesko roluje
+//! plynule a nezájde za koniec, ťahanie posuvníka, pole Hľadať (výber, Ctrl+A/C, Backspace), Tab, seriál po
+//! dieloch, návrh → sťahovanie (tabuľka s priebehom, Otvoriť priečinok), archív stanice, nastavenia formulárom,
+//! TV program. Heslo nikde na obrazovke ani v schránke.
+
+#![cfg(not(target_family = "wasm"))]
+
+mod skusobny;
+
+use orchidea_stahovac::rad::{StavUlohy, stahovac_siete};
+use orchidea_stahovac::riadenie::pc::{Akcia, Fokus, MysPc, Obd, Pohlad, Rol, SekciaPc, vk};
+use orchidea_stahovac::riadenie::{Prostredie, Riadenie, ZiadostOkna};
+use orchidea_stahovac::tajne::UloziskoTajnych;
+use orchidea_stahovac::ucet::Ucet;
+use skusobny::{HESLO, MENO, Odpoved, Server, T, sluzba};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn hodiny() -> i64 {
+    T
+}
+
+fn priecinky(meno: &str) -> (PathBuf, PathBuf) {
+    let d = std::env::temp_dir().join(format!("orchidea-pc-{meno}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (app, videa) = (d.join("app"), d.join("videa"));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("nastavenia.txt"), format!("priecinok={}\n", videa.display())).unwrap();
+    (app, videa)
+}
+
+fn uloz_znacku(_u: &Ucet, p: &Path) -> std::io::Result<()> {
+    std::fs::write(p.join("ucet-ulozeny"), b"ok")
+}
+fn uloz_t(_: &Path, _: &str, _: &str) -> std::io::Result<()> {
+    Ok(())
+}
+fn nacitaj_t(_: &Path, _: &str) -> Option<String> {
+    None
+}
+fn zmaz_t(_: &Path, _: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn volne(_: &Path) -> Option<u64> {
+    Some(123 << 30)
+}
+
+fn server() -> Server {
+    let obsah: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+    Server::spusti(move |p, n| {
+        if p.cesta == format!("/movie/{MENO}/{HESLO}/502.avi") {
+            return Odpoved { stav: 200, telo: obsah.clone(), ..Odpoved::default() };
+        }
+        sluzba(p, n)
+    })
+}
+
+fn riadenie(app: &Path, s: &Server, s_uctom: bool) -> Riadenie {
+    let ucet = s_uctom.then(|| Ucet::novy(&s.adresa(), MENO, HESLO).unwrap());
+    let p = Prostredie {
+        priecinok: app.to_path_buf(),
+        ucet,
+        hodiny,
+        pasmo_min: 60,
+        uloz_ucet: uloz_znacku,
+        stahovac: stahovac_siete(),
+        vyber_priecinka: false,
+        tajne: UloziskoTajnych { uloz: uloz_t, nacitaj: nacitaj_t, zmaz: zmaz_t },
+        ucty: skusobny::ulozisko_uctov(),
+    };
+    let mut r = Riadenie::nova(p, Arc::new(|| {}));
+    r.zapni_pc(Some(volne));
+    r
+}
+
+/// Okno v skúške: 1280 × 720 bodov v mierke `M` (obrazové body = body × M).
+struct Okno {
+    r: Riadenie,
+    w: f32,
+    h: f32,
+    m: f32,
+}
+
+impl Okno {
+    fn kresli(&mut self) {
+        let k = self.r.pc_kresli(self.w, self.h, self.m);
+        assert_eq!(k.p.sirka, (self.w * self.m).round() as usize);
+    }
+
+    fn ciel(&self, a: &Akcia) -> Option<Obd> {
+        self.r.pc().unwrap().snimka().najdi(a).map(|c| c.obd)
+    }
+
+    /// Stred cieľa v obrazových bodoch okna.
+    fn bod(&mut self, a: &Akcia) -> (f32, f32) {
+        self.kresli();
+        let o = self.ciel(a).unwrap_or_else(|| panic!("cieľ {a:?} nie je na obrazovke"));
+        ((o.x + o.w / 2.0) * self.m, (o.y + o.h / 2.0) * self.m)
+    }
+
+    fn klik(&mut self, a: &Akcia) {
+        let (x, y) = self.bod(a);
+        self.r.pc_mys(MysPc::Pohyb { x, y });
+        self.r.pc_mys(MysPc::Stlacenie { x, y, shift: false });
+        self.r.pc_mys(MysPc::Pustenie { x, y });
+        self.kresli();
+    }
+
+    fn dvojklik(&mut self, a: &Akcia) {
+        let (x, y) = self.bod(a);
+        self.r.pc_mys(MysPc::Stlacenie { x, y, shift: false });
+        self.r.pc_mys(MysPc::Pustenie { x, y });
+        self.r.pc_mys(MysPc::Dvojklik { x, y });
+        self.r.pc_mys(MysPc::Pustenie { x, y });
+        self.kresli();
+    }
+
+    fn pis(&mut self, t: &str) {
+        for c in t.chars() {
+            self.r.pc_znak(c);
+        }
+    }
+
+    fn klaves(&mut self, kod: u32, shift: bool, ctrl: bool) {
+        self.r.pc_klaves(kod, shift, ctrl);
+        self.kresli();
+    }
+
+    fn cakaj(&mut self, co: &str, f: impl Fn(&Okno) -> bool) {
+        let od = Instant::now();
+        loop {
+            self.r.spracuj();
+            self.kresli();
+            if f(self) {
+                return;
+            }
+            assert!(
+                od.elapsed() < Duration::from_secs(20),
+                "čakanie: {co} (obrazovka {})",
+                self.r.meno_obrazovky()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn pc(&self) -> &orchidea_stahovac::riadenie::pc::Pc {
+        self.r.pc().unwrap()
+    }
+
+    fn ma(&self, a: &Akcia) -> bool {
+        self.ciel(a).is_some()
+    }
+
+    /// Snímka do PNG pre pozretie (len s premennou ORCHIDEA_PC_SNIMKY = priečinok).
+    fn snimka(&mut self, meno: &str) {
+        if let Some(d) = std::env::var_os("ORCHIDEA_PC_SNIMKY") {
+            let k = self.r.pc_kresli(self.w, self.h, self.m);
+            k.uloz_png(&PathBuf::from(d).join(format!("{meno}.png"))).unwrap();
+        }
+    }
+}
+
+fn okno(meno: &str, s: &Server, s_uctom: bool, m: f32) -> (Okno, PathBuf, PathBuf) {
+    let (app, videa) = priecinky(meno);
+    let r = riadenie(&app, s, s_uctom);
+    let mut o = Okno { r, w: 1280.0, h: 720.0, m };
+    o.kresli();
+    (o, app, videa)
+}
+
+fn so_stanicami(o: &mut Okno) {
+    o.cakaj("stanice", |o| o.ma(&Akcia::Polozka(1)));
+}
+
+#[test]
+fn prihlasenie_formularom_a_heslo_nikde() {
+    let s = server();
+    let (mut o, app, _) = okno("prihlasenie", &s, false, 1.5);
+    assert_eq!(o.r.meno_obrazovky(), "pridanie");
+    // prvé spustenie: len formulár (bez sekcií), pole Server má fokus
+    assert!(!o.ma(&Akcia::Sekcia(SekciaPc::Filmy)));
+    assert_eq!(o.pc().fokus(), Fokus::Formular(0));
+    o.snimka("01-prihlasenie");
+    o.klik(&Akcia::Pole(0));
+    o.r.pc_vloz(&s.adresa());
+    o.klaves(vk::TAB, false, false);
+    assert_eq!(o.pc().fokus(), Fokus::Formular(1));
+    o.pis(MENO);
+    o.klik(&Akcia::Pole(2));
+    o.pis(HESLO);
+    // heslo sa nedá skopírovať (Ctrl+A, Ctrl+C) a na obrazovke sú bodky
+    o.klaves(u32::from(b'A'), false, true);
+    o.klaves(u32::from(b'C'), false, true);
+    assert_eq!(o.r.vezmi_ziadost(), None, "heslo nejde do schránky");
+    assert_eq!(o.pc().polia_formulara(), vec![s.adresa(), MENO.to_string(), HESLO.to_string()]);
+    o.klik(&Akcia::Tlacidlo(0));
+    o.cakaj("stanice po prihlásení", |o| o.ma(&Akcia::Polozka(1)));
+    assert!(app.join("ucet-ulozeny").exists());
+    assert_eq!(o.pc().sekcia(), SekciaPc::ZivaTv);
+    assert!(o.ma(&Akcia::Sekcia(SekciaPc::Nastavenia)), "panel sekcií");
+    o.snimka("02-ziva-tv");
+    assert!(!format!("{:?}", o.pc().snimka()).contains(HESLO));
+    assert!(!format!("{:?}", o.pc()).contains(HESLO));
+}
+
+/// Žiadne dva ciele rovnakého druhu sa neprekrývajú a všetky sú v okne.
+fn skontroluj_rozlozenie(o: &Okno, popis: &str) {
+    let sn = o.pc().snimka();
+    let okno = Obd::new(0.0, 0.0, o.w, o.h);
+    for c in &sn.ciele {
+        assert!(c.obd.vnutri(&okno), "{popis}: {:?} mimo okna {:?}", c.akcia, c.obd);
+    }
+    let druhy: [fn(&Akcia) -> bool; 4] = [
+        |a| matches!(a, Akcia::Sekcia(_)),
+        |a| matches!(a, Akcia::Polozka(_)),
+        |a| matches!(a, Akcia::Kategoria(_)),
+        |a| matches!(a, Akcia::Hladat | Akcia::Obnovit | Akcia::Ucet),
+    ];
+    for d in druhy {
+        let v: Vec<_> = sn.ciele.iter().filter(|c| d(&c.akcia)).collect();
+        for (i, a) in v.iter().enumerate() {
+            for b in &v[i + 1..] {
+                assert!(
+                    !a.obd.prekryva(&b.obd),
+                    "{popis}: {:?} {:?} × {:?} {:?}",
+                    a.akcia,
+                    a.obd,
+                    b.akcia,
+                    b.obd
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rozlozenie_pri_troch_velkostiach_a_dvoch_mierkach() {
+    let s = server();
+    let (mut o, _app, _) = okno("rozlozenie", &s, true, 1.0);
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+    o.cakaj("filmy", |o| o.ma(&Akcia::Polozka(1)));
+    let mut stlpce = Vec::new();
+    for m in [1.0, 1.5] {
+        for (w, h) in [(860.0, 540.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            o.w = w;
+            o.h = h;
+            o.m = m;
+            for sekcia in [SekciaPc::Filmy, SekciaPc::ZivaTv, SekciaPc::Nastavenia, SekciaPc::Stahovanie] {
+                o.klik(&Akcia::Sekcia(sekcia));
+                skontroluj_rozlozenie(&o, &format!("{sekcia:?} {w}×{h} @{m}"));
+            }
+            o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+            o.snimka(&format!("03-filmy-{w}x{h}-{m}"));
+            let r = o.pc().snimka().rozmiestnenie.unwrap();
+            if m == 1.0 {
+                stlpce.push(r.stlpcov);
+            }
+            // dve karty v jednom riadku vedľa seba (pri šírke aspoň 2 stĺpce)
+            if r.stlpcov >= 2 {
+                let (a, b) = (o.ciel(&Akcia::Polozka(0)).unwrap(), o.ciel(&Akcia::Polozka(1)).unwrap());
+                assert_eq!(a.y, b.y);
+                assert!(b.x > a.vpravo());
+            }
+        }
+    }
+    assert!(stlpce[0] < stlpce[1] && stlpce[1] < stlpce[2], "mriežka sa prispôsobí šírke: {stlpce:?}");
+}
+
+#[test]
+fn mys_prejdenie_klik_dvojklik_ponuka_a_stiahnut() {
+    let s = server();
+    let (mut o, _app, _) = okno("mys", &s, true, 1.5);
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+    assert_eq!(o.pc().sekcia(), SekciaPc::Filmy);
+    o.cakaj("filmy", |o| o.ma(&Akcia::Polozka(1)));
+    // prejdenie myšou len zvýrazní – výber sa nemení
+    let (x, y) = o.bod(&Akcia::Polozka(1));
+    o.r.pc_mys(MysPc::Pohyb { x, y });
+    o.kresli();
+    assert_eq!(o.pc().pod_mysou(), Some(&Akcia::Polozka(1)));
+    assert_eq!(o.pc().vybrana(), None, "prejdenie nevyberá");
+    // klik vyberie
+    o.klik(&Akcia::Polozka(0));
+    assert_eq!(o.pc().vybrana(), Some(0));
+    assert_eq!(o.pc().pohlad(), Pohlad::Zoznam, "jeden klik detail neotvorí");
+    // dvojklik otvorí detail; Stiahnuť → návrh
+    o.dvojklik(&Akcia::Polozka(1));
+    assert!(matches!(o.pc().pohlad(), Pohlad::Detail(_, 502)), "{:?}", o.pc().pohlad());
+    o.cakaj("detail", |o| o.ma(&Akcia::StiahnutTitul));
+    let prehrat = o.pc().snimka().najdi(&Akcia::Prehrat).unwrap();
+    assert!(prehrat.vypnuty && prehrat.bublina.is_some(), "Prehrať je vypnuté s bublinou");
+    o.snimka("04-detail-filmu");
+    o.klik(&Akcia::StiahnutTitul);
+    assert_eq!(o.r.navrh().len(), 1);
+    assert!(o.r.hlasenie().is_some_and(|h| h.contains("návrhu")));
+    // Esc = späť na mriežku
+    o.klaves(vk::ESC, false, false);
+    assert_eq!(o.pc().pohlad(), Pohlad::Zoznam);
+    // pravé tlačidlo = kontextová ponuka; Stiahnuť film 501
+    let (x, y) = o.bod(&Akcia::Polozka(0));
+    o.r.pc_mys(MysPc::Prave { x, y });
+    o.kresli();
+    let ponuka = o.pc().ponuka().cloned().expect("ponuka");
+    let j = ponuka.polozky.iter().position(|p| p.0 == "Stiahnuť").unwrap();
+    assert!(ponuka.polozky.iter().any(|p| p.0 == "Kopírovať názov"));
+    o.snimka("05-ponuka");
+    o.klik(&Akcia::Ponuka(j));
+    assert!(o.pc().ponuka().is_none());
+    assert_eq!(o.r.navrh().len(), 2);
+    // Kopírovať názov
+    let (x, y) = o.bod(&Akcia::Polozka(0));
+    o.r.pc_mys(MysPc::Prave { x, y });
+    o.kresli();
+    let j = o.pc().ponuka().unwrap().polozky.iter().position(|p| p.0 == "Kopírovať názov").unwrap();
+    o.klik(&Akcia::Ponuka(j));
+    assert_eq!(o.r.vezmi_ziadost(), Some(ZiadostOkna::Kopiruj("Prvý film".into())));
+    // klik mimo ponuky ju zavrie bez akcie
+    let (x, y) = o.bod(&Akcia::Polozka(1));
+    o.r.pc_mys(MysPc::Prave { x, y });
+    o.r.pc_mys(MysPc::Stlacenie { x: 5.0, y: 700.0, shift: false });
+    o.r.pc_mys(MysPc::Pustenie { x: 5.0, y: 700.0 });
+    assert!(o.pc().ponuka().is_none());
+    // kurzor ruka nad kartou
+    let (x, y) = o.bod(&Akcia::Polozka(0));
+    o.r.pc_mys(MysPc::Pohyb { x, y });
+    assert_eq!(o.r.pc_kurzor(), orchidea_stahovac::riadenie::pc::KurzorPc::Ruka);
+}
+
+#[test]
+fn koliesko_roluje_plynule_a_posuvnik_sa_taha() {
+    let s = server();
+    let (mut o, _app, _) = okno("koliesko", &s, true, 1.0);
+    o.w = 860.0;
+    o.h = 540.0;
+    o.klik(&Akcia::Sekcia(SekciaPc::Nastavenia));
+    let oblast = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::Obsah).unwrap();
+    assert!(oblast.obsah > oblast.obd.h, "nastavenia sa nezmestia – rolujú");
+    let (x, y) = ((oblast.obd.x + 100.0) * o.m, (oblast.obd.y + 50.0) * o.m);
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 0.25, vodorovne: false });
+    o.kresli();
+    let p1 = o.pc().posun(Rol::Obsah);
+    assert!(p1 > 0.0 && p1 < 48.0, "štvrť zárezu (dotyková plocha) = posun po bodoch, nie po riadku: {p1}");
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 1.0, vodorovne: false });
+    o.kresli();
+    assert!(o.pc().posun(Rol::Obsah) > p1);
+    for _ in 0..100 {
+        o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 1.0, vodorovne: false });
+    }
+    o.kresli();
+    let najviac = oblast.obsah - oblast.obd.h;
+    assert!((o.pc().posun(Rol::Obsah) - najviac).abs() < 0.5, "koliesko nezájde za koniec");
+    for _ in 0..100 {
+        o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -1.0, vodorovne: false });
+    }
+    o.kresli();
+    assert_eq!(o.pc().posun(Rol::Obsah), 0.0);
+    // ťahanie úchopu posuvníka
+    let (x, y) = o.bod(&Akcia::Posuvnik(Rol::Obsah));
+    o.r.pc_mys(MysPc::Stlacenie { x, y, shift: false });
+    o.r.pc_mys(MysPc::Pohyb { x, y: y + 60.0 });
+    o.r.pc_mys(MysPc::Pustenie { x, y: y + 60.0 });
+    o.kresli();
+    let p = o.pc().posun(Rol::Obsah);
+    assert!(p > 60.0, "posuvník sa ťahá (obsah sa posunie viac ako myš): {p}");
+    // klik do stopy pod úchopom = strana nadol
+    let stopa = o.ciel(&Akcia::StopaPosuvnika(Rol::Obsah)).unwrap();
+    let (x, y) = ((stopa.x + 2.0) * o.m, (stopa.dole() - 3.0) * o.m);
+    o.r.pc_mys(MysPc::Stlacenie { x, y, shift: false });
+    o.r.pc_mys(MysPc::Pustenie { x, y });
+    o.kresli();
+    assert!(o.pc().posun(Rol::Obsah) > p);
+}
+
+#[test]
+fn hladanie_pole_schranka_a_tab() {
+    let s = server();
+    let (mut o, _app, _) = okno("hladanie", &s, true, 1.0);
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+    o.cakaj("filmy", |o| o.ma(&Akcia::Polozka(1)));
+    // Ctrl+F → pole Hľadať; písanie filtruje hneď
+    o.klaves(u32::from(b'F'), false, true);
+    assert_eq!(o.pc().fokus(), Fokus::Hladat);
+    assert!(o.r.pc_pise());
+    o.pis("druh");
+    o.kresli();
+    assert!(o.ma(&Akcia::Polozka(0)) && !o.ma(&Akcia::Polozka(1)), "len „Druhý film“");
+    o.snimka("06-hladanie");
+    // Shift+← vyberie, Ctrl+C skopíruje, Ctrl+A a Backspace zmaže
+    o.klaves(vk::VLAVO, true, false);
+    o.klaves(vk::VLAVO, true, false);
+    o.klaves(u32::from(b'C'), false, true);
+    assert_eq!(o.r.vezmi_ziadost(), Some(ZiadostOkna::Kopiruj("uh".into())));
+    o.klaves(u32::from(b'A'), false, true);
+    o.klaves(vk::BACK, false, false);
+    assert!(o.pc().hladat().je_prazdne());
+    o.cakaj("všetky filmy", |o| o.ma(&Akcia::Polozka(1)));
+    // vloženie zo schránky (Ctrl+V – okno dá text) a Esc vymaže
+    o.r.pc_vloz("prvý");
+    o.kresli();
+    assert!(!o.ma(&Akcia::Polozka(1)));
+    o.klaves(vk::ESC, false, false);
+    assert!(o.pc().hladat().je_prazdne());
+    // Enter v poli: hľadanie na serveri → kategória výsledkov
+    o.klik(&Akcia::Hladat);
+    o.pis("film");
+    o.klaves(vk::ENTER, false, false);
+    assert_eq!(o.pc().kategoria(), "?vysledky");
+    o.cakaj("výsledky", |o| o.ma(&Akcia::Polozka(0)));
+    // Tab: od kliknutého prvku ďalej (panel sekcií, potom lišta); Shift+Tab späť
+    o.klik(&Akcia::Sekcia(SekciaPc::Nastavenia));
+    o.klaves(vk::TAB, false, false);
+    assert_eq!(o.pc().zamerane(), Some(&Akcia::Hladat));
+    assert_eq!(o.pc().fokus(), Fokus::Hladat, "Tab do poľa = písanie");
+    o.klaves(vk::TAB, true, false);
+    assert_eq!(o.pc().zamerane(), Some(&Akcia::Sekcia(SekciaPc::Nastavenia)));
+    assert_eq!(o.pc().fokus(), Fokus::Nic);
+    // Enter na zameranej sekcii ju otvorí
+    o.klaves(vk::TAB, true, false);
+    o.klaves(vk::ENTER, false, false);
+    assert_eq!(o.pc().sekcia(), SekciaPc::Stahovanie);
+}
+
+#[test]
+fn serial_diely_navrh_a_stahovanie_s_priebehom() {
+    let s = server();
+    let (mut o, _app, videa) = okno("serial", &s, true, 1.5);
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::Serialy));
+    o.cakaj("seriály", |o| o.ma(&Akcia::Polozka(0)));
+    o.dvojklik(&Akcia::Polozka(0));
+    o.cakaj("diely", |o| o.ma(&Akcia::Diel(1)));
+    assert!(o.ma(&Akcia::Sezona(2)));
+    assert!(o.pc().snimka().najdi(&Akcia::StiahnutVybrane).unwrap().vypnuty, "nič nevybrané");
+    o.klik(&Akcia::Diel(0));
+    o.klik(&Akcia::Diel(1));
+    assert_eq!(o.pc().vybrane_diely(), 2);
+    o.snimka("07-serial");
+    o.klik(&Akcia::Sezona(2));
+    assert!(o.ma(&Akcia::Diel(0)) && !o.ma(&Akcia::Diel(1)), "sezóna 2 má jeden diel");
+    o.klik(&Akcia::StiahnutDiel(0));
+    assert_eq!(o.r.navrh().len(), 1);
+    o.klik(&Akcia::StiahnutVybrane);
+    assert_eq!(o.r.navrh().len(), 3);
+    assert_eq!(o.pc().vybrane_diely(), 0);
+    // film 502 (súbor na serveri) do návrhu, potom len on do sťahovania
+    o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+    o.cakaj("filmy", |o| o.ma(&Akcia::Polozka(1)));
+    let (x, y) = o.bod(&Akcia::Polozka(1));
+    o.r.pc_mys(MysPc::Prave { x, y });
+    o.kresli();
+    let j = o.pc().ponuka().unwrap().polozky.iter().position(|p| p.0 == "Stiahnuť").unwrap();
+    o.klik(&Akcia::Ponuka(j));
+    o.klik(&Akcia::Sekcia(SekciaPc::Navrh));
+    assert!(o.ma(&Akcia::NavrhStiahnut(3)));
+    o.snimka("08-navrh");
+    o.klik(&Akcia::NavrhOdobrat(0));
+    assert_eq!(o.r.navrh().len(), 3);
+    o.klik(&Akcia::NavrhStiahnut(2));
+    assert_eq!(o.r.navrh().len(), 2);
+    o.klik(&Akcia::Sekcia(SekciaPc::Stahovanie));
+    o.cakaj("hotové sťahovanie", |o| o.r.rad().snimka().iter().any(|u| u.stav == StavUlohy::Hotova));
+    o.klik(&Akcia::Polozka(0));
+    o.snimka("09-stahovanie");
+    let otvor =
+        o.pc().snimka().najdi(&Akcia::Uloha(orchidea_tv::iptv::AkciaStahovania::OtvoritPriecinok)).unwrap();
+    assert!(!otvor.vypnuty, "hotové – Otvoriť priečinok");
+    assert!(
+        o.pc().snimka().najdi(&Akcia::Uloha(orchidea_tv::iptv::AkciaStahovania::Pozastavit)).unwrap().vypnuty
+    );
+    o.klik(&Akcia::Uloha(orchidea_tv::iptv::AkciaStahovania::OtvoritPriecinok));
+    match o.r.vezmi_ziadost() {
+        Some(ZiadostOkna::UkazSubor(p)) => assert!(p.starts_with(&videa), "{}", p.display()),
+        z => panic!("žiadosť {z:?}"),
+    }
+}
+
+#[test]
+fn archiv_stanice_oblubene_a_historia() {
+    let s = Server::spusti(sluzba);
+    let (mut o, _app, _) = okno("archiv", &s, true, 1.0);
+    so_stanicami(&mut o);
+    // hviezdička stanice → Obľúbené
+    o.klik(&Akcia::OblubenaStanica(1));
+    o.klik(&Akcia::Kategoria(1));
+    assert_eq!(o.pc().kategoria(), orchidea_stahovac::riadenie::pc::KAT_OBLUBENE);
+    assert!(o.ma(&Akcia::Polozka(0)) && !o.ma(&Akcia::Polozka(1)));
+    o.klik(&Akcia::Kategoria(0));
+    // dvojklik na stanicu s archívom → dni a relácie → Stiahnuť
+    o.dvojklik(&Akcia::Polozka(0));
+    assert_eq!(o.pc().pohlad(), Pohlad::Archiv(0));
+    o.cakaj("program archívu", |o| o.ma(&Akcia::Den(3)));
+    o.cakaj("relácie", |o| o.ma(&Akcia::StiahnutRelaciu(0)));
+    o.snimka("10-archiv");
+    o.klik(&Akcia::StiahnutRelaciu(0));
+    assert_eq!(o.r.navrh().len(), 1);
+    assert!(o.r.navrh()[0].zaznam.kluc().starts_with("archiv:42:"));
+    assert!(!o.ma(&Akcia::StiahnutRelaciu(0)), "relácia je už v návrhu");
+    o.klik(&Akcia::Den(1));
+    assert!(o.ma(&Akcia::Polozka(1)), "včera dve relácie");
+    o.klik(&Akcia::Spat);
+    assert_eq!(o.pc().pohlad(), Pohlad::Zoznam);
+    // Naposledy pozreté
+    o.klik(&Akcia::Kategoria(2));
+    assert!(o.ma(&Akcia::Polozka(0)));
+    // stanica bez archívu: dvojklik len ohlási (prehrávanie príde neskôr)
+    o.klik(&Akcia::Kategoria(0));
+    o.dvojklik(&Akcia::Polozka(1));
+    assert_eq!(o.pc().pohlad(), Pohlad::Zoznam);
+    assert!(o.r.hlasenie().is_some_and(|h| h.contains("prehrávač")));
+}
+
+#[test]
+fn nastavenia_formularom_a_tv_program() {
+    let s = Server::spusti(sluzba);
+    let (mut o, app, _) = okno("nastavenia", &s, true, 1.5);
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::Nastavenia));
+    o.snimka("11-nastavenia");
+    // Archív – začať skôr o (voľba 7): formulár s poľom, chybná hodnota ostane, správna sa uloží
+    let i = orchidea_stahovac::riadenie::udaje::VOLBY
+        .iter()
+        .position(|v| *v == orchidea_stahovac::riadenie::udaje::Volba::Predstih)
+        .unwrap();
+    o.klik(&Akcia::Nastavenie(i));
+    assert_eq!(o.r.meno_obrazovky(), "zadanie");
+    assert_eq!(o.pc().fokus(), Fokus::Formular(0));
+    o.snimka("12-formular");
+    o.pis("999");
+    o.klik(&Akcia::Tlacidlo(0));
+    assert_eq!(o.r.meno_obrazovky(), "zadanie", "999 min sa neuloží");
+    o.klik(&Akcia::Pole(0));
+    o.klaves(u32::from(b'A'), false, true);
+    o.pis("15");
+    o.klaves(vk::ENTER, false, false);
+    assert_eq!(o.r.meno_obrazovky(), "uvod");
+    assert!(std::fs::read_to_string(app.join("nastavenia.txt")).unwrap().contains("15"));
+    // Účty na sťahovanie: zoznam volieb → Zavrieť
+    let i = orchidea_stahovac::riadenie::udaje::VOLBY
+        .iter()
+        .position(|v| *v == orchidea_stahovac::riadenie::udaje::Volba::UctyStahovania)
+        .unwrap();
+    // riadok je nižšie – koliesko
+    let (x, y) = o.bod(&Akcia::Nastavenie(0));
+    for _ in 0..20 {
+        o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 1.0, vodorovne: false });
+    }
+    o.klik(&Akcia::Nastavenie(i));
+    assert_eq!(o.r.meno_obrazovky(), "ucty");
+    assert!(o.ma(&Akcia::Riadok(0)));
+    o.klik(&Akcia::Riadok(0));
+    assert_eq!(o.r.meno_obrazovky(), "pridanie_stahovania");
+    assert!(o.ma(&Akcia::Pole(2)));
+    o.klik(&Akcia::Tlacidlo(1));
+    assert_eq!(o.r.meno_obrazovky(), "ucty");
+    o.klaves(vk::ESC, false, false);
+    assert_eq!(o.r.meno_obrazovky(), "uvod");
+    // TV program: stanica s archívom, relácie dňa so začiarknutím
+    o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
+    assert!(o.ma(&Akcia::TvStanica(1)));
+    let od = Instant::now();
+    let mut den = None;
+    while den.is_none() {
+        assert!(od.elapsed() < Duration::from_secs(20), "program TV");
+        o.r.spracuj();
+        for d in [0, -1] {
+            o.klik(&Akcia::TvDen(d));
+            if o.ma(&Akcia::TvRelacia(0)) {
+                den = Some(d);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    o.snimka("13-tv-program");
+    o.klik(&Akcia::TvRelacia(0));
+    assert_eq!(o.r.oznacene().relacie().len(), 1, "deň {den:?}");
+    o.snimka("14-tv-program-oznacene");
+    o.klik(&Akcia::TvRelacia(0));
+    assert!(o.r.oznacene().relacie().is_empty());
+}

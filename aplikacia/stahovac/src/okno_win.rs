@@ -1,19 +1,24 @@
-//! **Okno ORCHIDEA pre Windows** (H469) – vlastné väzby na user32, gdi32, shell32, kernel32 a ole32
+//! **Okno ORCHIDEA pre Windows** (H469, H486) – vlastné väzby na user32, gdi32, shell32, kernel32 a ole32
 //! (`extern "system"`, žiadne cudzie knižnice), podľa vzoru okna Pohľadu (`pohlad/src/okno_win.rs`).
 //!
-//! Okno samo nič nepočíta: klávesy a myš podáva [`Riadenie`] a ukazuje jeho obraz (`SetDIBitsToDevice`).
+//! **H486: klasická aplikácia Windows** – okno len prekladá správy myši a klávesnice (obrazové body, kódy
+//! virtual-key) pre vrstvu PC riadenia ([`Riadenie::pc_mys`], [`Riadenie::pc_klaves`], [`Riadenie::pc_znak`]) a
+//! ukazuje jej obraz v mierke monitora (`SetDIBitsToDevice`, HiDPI podľa `GetDpiForWindow`). Rozloženie, ciele
+//! myši, rolovanie a polia na písanie sú v `riadenie::pc` so skúškami na Linuxe.
+//!
 //! **Chladné:** slučka `GetMessageW` spí, kým nepríde správa; kreslí sa len pri `WM_PAINT` po zmene. Vlákna na
 //! pozadí (katalóg, sťahovanie) zobudia okno správou `WM_HOTOVE` (`PostMessageW`) – pokrok sťahovania najviac
-//! 2× za sekundu. Jediný časovač je jednorazový pokoj ľavého menu (menu bez OK).
+//! 2× za sekundu. Jediný časovač je jednorazový (bublina nad prvkom).
 //!
-//! Ovládanie: šípky, Enter = OK, Esc / Backspace = Späť, Home = Domov IPTV, Page Up / Down, Tab = ☰, písmená
-//! do polí (Ctrl+V vloží text zo schránky – adresa servera, heslo), F11 = celá obrazovka; myš: pohyb a klik
-//! v Živej TV, koliesko posúva.
+//! Myš: prejdenie zvýrazní, klik vyberie / stlačí (`SetCapture` počas držania), dvojklik (`CS_DBLCLKS`) otvorí,
+//! pravé tlačidlo = ponuka, koliesko a Shift+koliesko (aj vodorovné koliesko) rolujú, kurzor ruka / textový
+//! (`WM_SETCURSOR`), odchod myši z okna (`TrackMouseEvent`). Klávesnica: Tab, šípky, Enter, Esc, Ctrl+F, F5,
+//! v poliach Ctrl+A/C/V/X (schránka `CF_UNICODETEXT`), F11 = celá obrazovka.
 
 #![allow(unsafe_code)]
 
-use crate::klavesy;
-use crate::riadenie::{MysOkna, Prostredie, Riadenie, ZiadostOkna};
+use crate::riadenie::pc::{KurzorPc, MysPc, geometria, vk};
+use crate::riadenie::{Prostredie, Riadenie, ZiadostOkna};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -94,6 +99,25 @@ struct MonitorInfo {
     priznaky: u32,
 }
 
+/// MINMAXINFO (najmenšia veľkosť okna).
+#[repr(C)]
+struct MinMaxInfo {
+    rezerva: [i32; 2],
+    najvacsie: [i32; 2],
+    poloha_najvacsieho: [i32; 2],
+    najmensie_tahanim: [i32; 2],
+    najvacsie_tahanim: [i32; 2],
+}
+
+/// TRACKMOUSEEVENT (odchod myši z okna).
+#[repr(C)]
+struct SledovanieMysi {
+    velkost: u32,
+    priznaky: u32,
+    hwnd: Hwnd,
+    cas: u32,
+}
+
 /// Výber priečinka (shell32, BROWSEINFOW).
 #[repr(C)]
 struct VyberPriecinkaW {
@@ -152,6 +176,12 @@ unsafe extern "system" {
     fn MonitorFromWindow(h: Hwnd, priznaky: u32) -> isize;
     fn GetMonitorInfoW(m: isize, info: *mut MonitorInfo) -> i32;
     fn SetTimer(h: Hwnd, id: usize, ms: u32, f: *const c_void) -> usize;
+    fn SetCursor(kurzor: isize) -> isize;
+    fn SetCapture(h: Hwnd) -> Hwnd;
+    fn ReleaseCapture() -> i32;
+    fn TrackMouseEvent(t: *mut SledovanieMysi) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, h: isize) -> isize;
     fn KillTimer(h: Hwnd, id: usize) -> i32;
     fn OpenClipboard(h: Hwnd) -> i32;
     fn GetClipboardData(format: u32) -> isize;
@@ -195,6 +225,14 @@ unsafe extern "system" {
     fn GetModuleHandleW(meno: *const u16) -> isize;
     fn GlobalLock(h: isize) -> *mut c_void;
     fn GlobalUnlock(h: isize) -> i32;
+    fn GlobalAlloc(priznaky: u32, bajtov: usize) -> isize;
+    fn GlobalFree(h: isize) -> isize;
+    fn GetDiskFreeSpaceExW(
+        cesta: *const u16,
+        volne: *mut u64,
+        celkom: *mut u64,
+        volne_celkom: *mut u64,
+    ) -> i32;
 }
 
 #[link(name = "ole32")]
@@ -213,9 +251,25 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_CHAR: u32 = 0x0102;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_TIMER: u32 = 0x0113;
+const WM_SETCURSOR: u32 = 0x0020;
+const WM_GETMINMAXINFO: u32 = 0x0024;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONUP: u32 = 0x0205;
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const HTCLIENT: isize = 1;
+const MK_SHIFT: usize = 0x0004;
+const TME_LEAVE: u32 = 0x0002;
+const CS_DBLCLKS: u32 = 0x0008;
+const GMEM_MOVEABLE: u32 = 0x0002;
+const IDC_IBEAM: usize = 32513;
+const IDC_HAND: usize = 32649;
+const VK_SHIFT: i32 = 0x10;
+const VK_MENU: i32 = 0x12;
 const WM_DPICHANGED: u32 = 0x02E0;
 /// vlákno na pozadí dokončilo prácu (odpoveď katalógu, pokrok sťahovania)
 const WM_HOTOVE: u32 = 0x8001;
@@ -257,6 +311,8 @@ struct Stav {
     /// celá obrazovka: pôvodný štýl a poloha okna
     cela_obrazovka: Option<(isize, Rect)>,
     pokoj: Option<u32>,
+    /// odchod myši z okna sa sleduje (TrackMouseEvent – jednorazovo, obnoví sa pri ďalšom pohybe)
+    sledujem: bool,
 }
 
 thread_local! {
@@ -348,6 +404,60 @@ fn schranka(hwnd: Hwnd) -> Option<String> {
     }
 }
 
+/// Text do schránky (Ctrl+C, Kopírovať názov).
+fn nastav_schranku(hwnd: Hwnd, text: &str) {
+    let t: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: schránka sa otvorí a vždy zavrie; pamäť GlobalAlloc má presne dĺžku reťazca UTF-16 s nulou,
+    // po úspešnom SetClipboardData patrí schránke (inak sa uvoľní)
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let h = GlobalAlloc(GMEM_MOVEABLE, t.len() * 2);
+        if h != 0 {
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                GlobalFree(h);
+            } else {
+                std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
+                GlobalUnlock(h);
+                if SetClipboardData(CF_UNICODETEXT, h) == 0 {
+                    GlobalFree(h);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+/// Voľné miesto na disku priečinka (stavový riadok).
+fn volne_miesto(cesta: &Path) -> Option<u64> {
+    let c = w(&cesta.display().to_string());
+    let (mut volne, mut celkom, mut volne_celkom) = (0u64, 0u64, 0u64);
+    // SAFETY: cesta je UTF-16 zakončená nulou; výstupy sú platné ukazovatele na u64
+    let ok = unsafe { GetDiskFreeSpaceExW(c.as_ptr(), &mut volne, &mut celkom, &mut volne_celkom) };
+    (ok != 0).then_some(volne)
+}
+
+/// Systémový kurzor pre tvar z riadenia.
+fn kurzor_systemu(k: KurzorPc) -> isize {
+    let id = match k {
+        KurzorPc::Sipka => IDC_ARROW,
+        KurzorPc::Ruka => IDC_HAND,
+        KurzorPc::Text => IDC_IBEAM,
+    };
+    // SAFETY: systémový kurzor (inštancia 0, číslo IDC_*)
+    unsafe { LoadCursorW(0, id as *const u16) }
+}
+
+/// Mierka monitora okna (DPI / 96).
+fn mierka_okna(hwnd: Hwnd) -> f32 {
+    // SAFETY: platné okno tohto vlákna
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
 /// Prieskumník s označeným súborom (alebo priečinok, keď súbor už nie je).
 fn ukaz_subor(hwnd: Hwnd, subor: &Path) {
     let otvor = w("open");
@@ -405,6 +515,7 @@ fn vybav_ziadosti(hwnd: Hwnd) {
     while let Some(z) = s_stavom(|s| s.riadenie.vezmi_ziadost()).flatten() {
         match z {
             ZiadostOkna::UkazSubor(p) => ukaz_subor(hwnd, &p),
+            ZiadostOkna::Kopiruj(t) => nastav_schranku(hwnd, &t),
             ZiadostOkna::VyberPriecinok(p) => {
                 if let Some(novy) = vyber_priecinok(hwnd, &p) {
                     s_stavom(|s| {
@@ -426,8 +537,9 @@ fn kreslenie(hwnd: Hwnd) {
         let mut r = Rect::default();
         GetClientRect(hwnd, &mut r);
         let (sirka, vyska) = ((r.r - r.l).max(1) as usize, (r.b - r.t).max(1) as usize);
+        let mierka = mierka_okna(hwnd);
         s_stavom(|s| {
-            let obraz = s.riadenie.obraz(sirka, vyska);
+            let obraz = s.riadenie.pc_obraz(sirka, vyska, mierka);
             let bmi = BitmapInfo {
                 velkost: 40,
                 sirka: sirka as i32,
@@ -503,10 +615,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
             0
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let vk = wp as u32;
-            // SAFETY: stav klávesu Ctrl tohto vlákna
-            let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
-            if vk == klavesy::VK_F11 {
+            let kod = wp as u32;
+            if kod == vk::F11 {
                 s_stavom(prepni_celu_obrazovku);
                 return 0;
             }
@@ -515,51 +625,140 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
                 // SAFETY: rovnaké parametre ako od systému
                 return unsafe { DefWindowProcW(hwnd, m, wp, lp) };
             }
-            let pise = s_stavom(|s| s.riadenie.pise()).unwrap_or(false);
-            let klucy = if ctrl && vk == u32::from(b'V') && pise {
-                schranka(hwnd).map(|t| klavesy::znaky_zo_schranky(&t)).unwrap_or_default()
-            } else {
-                klavesy::z_klavesu(vk, pise, ctrl)
+            // SAFETY: stav klávesov tohto vlákna; AltGr (Ctrl+Alt) nie je skratka Ctrl
+            let (ctrl, shift) = unsafe {
+                (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0, GetKeyState(VK_SHIFT) < 0)
             };
+            let pise = s_stavom(|s| s.riadenie.pc_pise()).unwrap_or(false);
+            let vloz = if ctrl && kod == u32::from(b'V') && pise { schranka(hwnd) } else { None };
             s_stavom(|s| {
-                for k in klucy {
-                    s.riadenie.kluc(k);
-                }
+                match &vloz {
+                    Some(t) => s.riadenie.pc_vloz(t),
+                    None => s.riadenie.pc_klaves(kod, shift, ctrl),
+                };
                 po_zmene(s);
             });
             0
         }
         WM_CHAR => {
-            // SAFETY: stav klávesu Ctrl tohto vlákna
-            let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
-            if let Some(k) = char::from_u32(wp as u32).and_then(klavesy::kluc_zo_znaku).filter(|_| !ctrl) {
+            // písmená do poľa (aj AltGr – @, €); riadiace znaky (Ctrl+písmeno, Backspace) rieši WM_KEYDOWN
+            if let Some(c) = char::from_u32(wp as u32).filter(|c| !c.is_control()) {
                 s_stavom(|s| {
-                    s.riadenie.kluc(k);
+                    s.riadenie.pc_znak(c);
                     po_zmene(s);
                 });
             }
             0
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN => {
+        WM_MOUSEMOVE => {
             let (x, y) = xy(lp);
-            let (x, y) = (x as f32, y as f32);
-            let mys = if m == WM_MOUSEMOVE { MysOkna::Pohyb { x, y } } else { MysOkna::Klik { x, y } };
             s_stavom(|s| {
-                s.riadenie.mys(mys);
+                if !s.sledujem {
+                    let mut t = SledovanieMysi {
+                        velkost: std::mem::size_of::<SledovanieMysi>() as u32,
+                        priznaky: TME_LEAVE,
+                        hwnd: s.hwnd,
+                        cas: 0,
+                    };
+                    // SAFETY: štruktúra TRACKMOUSEEVENT so správnou veľkosťou, okno tohto vlákna
+                    s.sledujem = unsafe { TrackMouseEvent(&mut t) } != 0;
+                }
+                s.riadenie.pc_mys(MysPc::Pohyb { x: x as f32, y: y as f32 });
+                // WM_SETCURSOR prišlo pred týmto pohybom – tvar podľa novej polohy hneď
+                // SAFETY: systémový kurzor
+                unsafe { SetCursor(kurzor_systemu(s.riadenie.pc_kurzor())) };
                 po_zmene(s);
             });
             0
         }
-        WM_MOUSEWHEEL => {
-            let zarezy = ((wp >> 16) as u16 as i16) as i32 / 120;
+        WM_MOUSELEAVE => {
+            s_stavom(|s| {
+                s.sledujem = false;
+                s.riadenie.pc_mys(MysPc::Opustenie);
+                po_zmene(s);
+            });
+            0
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let (x, y) = xy(lp);
+            let (x, y) = (x as f32, y as f32);
+            // SAFETY: okno tohto vlákna – ťahanie (posuvník, výber textu) aj mimo okna
+            unsafe { SetCapture(hwnd) };
+            let mys = if m == WM_LBUTTONDOWN {
+                MysPc::Stlacenie { x, y, shift: wp & MK_SHIFT != 0 }
+            } else {
+                MysPc::Dvojklik { x, y }
+            };
+            s_stavom(|s| {
+                s.riadenie.pc_mys(mys);
+                po_zmene(s);
+            });
+            0
+        }
+        WM_LBUTTONUP => {
+            // SAFETY: uvoľnenie zachytenia myši tohto vlákna
+            unsafe { ReleaseCapture() };
+            let (x, y) = xy(lp);
+            s_stavom(|s| {
+                s.riadenie.pc_mys(MysPc::Pustenie { x: x as f32, y: y as f32 });
+                po_zmene(s);
+            });
+            0
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = xy(lp);
+            s_stavom(|s| {
+                s.riadenie.pc_mys(MysPc::Prave { x: x as f32, y: y as f32 });
+                po_zmene(s);
+            });
+            0
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            let delta = ((wp >> 16) as u16 as i16) as f32 / 120.0;
             let mut bod = [xy(lp).0, xy(lp).1];
             // SAFETY: bod je pole dvoch i32 (POINT)
             unsafe { ScreenToClient(hwnd, &mut bod) };
-            if zarezy != 0 {
+            // zvislé koliesko: kladné = od seba = hore; vodorovné: kladné = doprava
+            let (zarezy, vodorovne) =
+                if m == WM_MOUSEWHEEL { (-delta, wp & MK_SHIFT != 0) } else { (delta, true) };
+            if zarezy != 0.0 {
                 s_stavom(|s| {
-                    s.riadenie.mys(MysOkna::Koliesko(-zarezy));
+                    s.riadenie.pc_mys(MysPc::Koliesko {
+                        x: bod[0] as f32,
+                        y: bod[1] as f32,
+                        zarezy,
+                        vodorovne,
+                    });
                     po_zmene(s);
                 });
+            }
+            0
+        }
+        WM_SETCURSOR if (lp & 0xFFFF) == HTCLIENT => {
+            // v ploche okna tvar podľa prvku pod myšou (inak by Windows vrátil kurzor triedy – šípku)
+            match s_stavom(|s| s.riadenie.pc_kurzor()) {
+                Some(k) => {
+                    // SAFETY: systémový kurzor
+                    unsafe { SetCursor(kurzor_systemu(k)) };
+                    1
+                }
+                // SAFETY: rovnaké parametre ako od systému
+                None => unsafe { DefWindowProcW(hwnd, m, wp, lp) },
+            }
+        }
+        WM_GETMINMAXINFO => {
+            let mierka = mierka_okna(hwnd);
+            let mut r = Rect {
+                l: 0,
+                t: 0,
+                r: (geometria::NAJMENSIE.0 * mierka) as i32,
+                b: (geometria::NAJMENSIE.1 * mierka) as i32,
+            };
+            // SAFETY: lParam WM_GETMINMAXINFO je ukazovateľ na MINMAXINFO platný počas správy
+            unsafe {
+                AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 0, 0);
+                let mm = &mut *(lp as *mut MinMaxInfo);
+                mm.najmensie_tahanim = [r.r - r.l, r.b - r.t];
             }
             0
         }
@@ -601,7 +800,7 @@ pub fn spusti(mut p: Prostredie) -> i32 {
         let trieda = w("Orchidea");
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
-            styl: 0,
+            styl: CS_DBLCLKS,
             proc_: Some(wnd_proc),
             cls_extra: 0,
             wnd_extra: 0,
@@ -644,10 +843,18 @@ pub fn spusti(mut p: Prostredie) -> i32 {
             PostMessageW(ciel, WM_HOTOVE, 0, 0);
         });
         p.vyber_priecinka = true;
-        let riadenie = Riadenie::nova(p, zobud);
+        let mut riadenie = Riadenie::nova(p, zobud);
+        // H486: klasická aplikácia Windows (myš, panel sekcií, polia) – nie obrazovky TV
+        riadenie.zapni_pc(Some(volne_miesto));
         STAV.with(|s| {
-            *s.borrow_mut() =
-                Some(Stav { hwnd, riadenie, titulok: String::new(), cela_obrazovka: None, pokoj: None })
+            *s.borrow_mut() = Some(Stav {
+                hwnd,
+                riadenie,
+                titulok: String::new(),
+                cela_obrazovka: None,
+                pokoj: None,
+                sledujem: false,
+            })
         });
         s_stavom(po_zmene);
         ShowWindow(hwnd, 5);

@@ -23,8 +23,9 @@ use std::path::Path;
 
 const POMOC: &str = "ORCHIDEA pre Windows – IPTV (Xtream Codes), sťahovanie
 
-Spusti bez volieb (dvojklik) – otvorí sa okno. Ovládanie ako diaľkovým ovládačom:
-šípky, Enter = OK, Esc = Späť, Home = Živá TV, Tab = ☰, F11 = celá obrazovka.
+Spusti bez volieb (dvojklik) – otvorí sa okno (klasická aplikácia Windows, H486).
+Myš: klik vyberie, dvojklik otvorí, pravé tlačidlo = ponuka, koliesko roluje.
+Klávesnica: Tab, šípky, Enter, Esc = späť, Ctrl+F = hľadať, F5 = obnoviť, F11 = celá obrazovka.
   --verzia            vypíše verziu
   --pomoc             tento text
   --snimka <s.png>    prvá obrazovka do súboru PNG (skúška)
@@ -100,14 +101,15 @@ fn okno() -> i32 {
     }
 }
 
-/// Prvá obrazovka (bez okna) do PNG v mierke 720p – skúška v CI.
+/// Prvá obrazovka okna PC (bez okna) do PNG 1280 × 720 – skúška v CI (to isté kreslenie ako okno vo Windows).
 fn snimka(cesta: &Path) -> i32 {
     let Some(p) = prostredie() else {
         eprintln!("Nepoznám priečinok aplikácie.");
         return 1;
     };
     let mut r = Riadenie::nova(p, std::sync::Arc::new(|| {}));
-    match r.uloz_snimku(cesta, 2.0 / 3.0) {
+    r.zapni_pc(None);
+    match r.pc_uloz_snimku(cesta, 1280.0, 720.0) {
         Ok(()) => {
             println!("snímka: {} ({})", cesta.display(), r.meno_obrazovky());
             0

@@ -67,7 +67,7 @@ fn stream_id(kluc: &str) -> Option<u64> {
 
 impl Riadenie {
     /// Stanice TV programu zo zoznamu služby (poradie služby).
-    fn stanice_tv(&self) -> Vec<StanicaTv> {
+    pub(super) fn stanice_tv(&self) -> Vec<StanicaTv> {
         self.stanice
             .iter()
             .map(|s| StanicaTv { kluc: format!("x{}", s.id), meno: s.meno.clone(), archiv_dni: s.archiv_dni })
@@ -170,26 +170,32 @@ impl Riadenie {
             PrikazTvProgramu::Oznacene => {
                 let Some(o) = self.tv_mut().map(|t| t.oznacene().clone()) else { return };
                 let pred = std::mem::replace(&mut self.oznacene, o);
-                // odznačené: preč aj z návrhu (len položky, ktoré vznikli z označenia)
-                for r in pred.relacie() {
-                    if !self.oznacene.je_oznacena(&r.stanica, r.od)
-                        && let Some(id) = stream_id(&r.stanica)
-                    {
-                        let kluc = format!("archiv:{id}:{}", r.od);
-                        if self.z_tv_programu.remove(&kluc) {
-                            self.navrh.retain(|x| x.zaznam.kluc() != kluc);
-                            self.uloz_navrh();
-                        }
-                    }
-                }
-                let trvale = self.trvale.clone();
-                self.oznacene.dopln_id_stanic(|st| trvale.iter().find(|(k, _)| k == st).map(|x| x.1.clone()));
-                self.synchronizuj_navrh();
-                self.uloz_oznacene();
+                self.po_zmene_oznacenych(&pred);
             }
             PrikazTvProgramu::Navrh => self.otvor_stahovanie(orchidea_tv::iptv::ZalozkaStahovania::Navrh),
             PrikazTvProgramu::Zavriet => self.spat_obrazovka(),
         }
+    }
+
+    /// Označené relácie sa zmenili (TV program na TV aj v okne PC – H486): odznačené preč z návrhu, skončené do
+    /// návrhu, uloženie.
+    pub(super) fn po_zmene_oznacenych(&mut self, pred: &Oznacene) {
+        // odznačené: preč aj z návrhu (len položky, ktoré vznikli z označenia)
+        for r in pred.relacie() {
+            if !self.oznacene.je_oznacena(&r.stanica, r.od)
+                && let Some(id) = stream_id(&r.stanica)
+            {
+                let kluc = format!("archiv:{id}:{}", r.od);
+                if self.z_tv_programu.remove(&kluc) {
+                    self.navrh.retain(|x| x.zaznam.kluc() != kluc);
+                    self.uloz_navrh();
+                }
+            }
+        }
+        let trvale = self.trvale.clone();
+        self.oznacene.dopln_id_stanic(|st| trvale.iter().find(|(k, _)| k == st).map(|x| x.1.clone()));
+        self.synchronizuj_navrh();
+        self.uloz_oznacene();
     }
 
     /// Označené relácie, ktoré už skončili a sú v archíve, sa stanú položkami návrhu (archív stanice).
@@ -287,7 +293,7 @@ impl Riadenie {
 
     // ------------------------------------------------------------------------------------ výber stôp
 
-    fn udaje_stop(&self, i: usize) -> Option<UdajeStop> {
+    pub(super) fn udaje_stop(&self, i: usize) -> Option<UdajeStop> {
         let p = self.navrh.get(i)?;
         let kluc = p.zaznam.kluc();
         let kapitoly = match (&p.zaznam.zdroj, self.nastavenia.kapitoly) {
@@ -324,7 +330,15 @@ impl Riadenie {
 
     /// OK na položke návrhu: výber stôp (sonda, ak ešte nebola a nič sa nesťahuje).
     pub(super) fn otvor_stopy(&mut self, i: usize) {
-        let Some(u) = self.udaje_stop(i) else { return };
+        let Some(u) = self.spusti_sondu(i) else { return };
+        let kluc = self.navrh[i].zaznam.kluc();
+        let u = self.udaje_stop(i).unwrap_or(u);
+        self.otvor(Obrazovka::Stopy(Box::new(ObrazovkaStop::nova(self.st, u)), kluc));
+    }
+
+    /// H486: sonda stôp položky návrhu `i`, ak ešte nebola (spoločné pre TV aj okno PC); vráti údaje pred sondou.
+    pub(super) fn spusti_sondu(&mut self, i: usize) -> Option<UdajeStop> {
+        let u = self.udaje_stop(i)?;
         let kluc = self.navrh[i].zaznam.kluc();
         if u.stav == StavSondy::Caka {
             match self.ucet.as_ref().map(|x| self.navrh[i].zaznam.plan(&x.prihlasenie())) {
@@ -340,8 +354,7 @@ impl Riadenie {
                 None => {}
             }
         }
-        let u = self.udaje_stop(i).unwrap_or(u);
-        self.otvor(Obrazovka::Stopy(Box::new(ObrazovkaStop::nova(self.st, u)), kluc));
+        Some(u)
     }
 
     /// Výsledok sondy: výber stôp položky (všetky zapísateľné zaškrtnuté, predošlý výber ostane).
