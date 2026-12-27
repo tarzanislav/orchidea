@@ -27,6 +27,7 @@ name = "lyra-ladenie"
 version = "0.1.0"
 dependencies = [
  "orchidea-jadro",
+ "orchidea-media",
 ]
 
 [[package]]

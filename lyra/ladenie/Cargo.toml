@@ -15,6 +15,7 @@ vrstva = 2
 
 [dependencies]
 orchidea-jadro.workspace = true
+orchidea-media.workspace = true
 
 [lints]
 workspace = true

@@ -486,6 +486,8 @@ pub struct Prehravanie {
     /// **H349:** dekodér zvuku sa vymenil, posun ešte nebol – pakety zvuku z kontajnera sa zahadzujú (môžu byť ešte
     /// zo starej stopy, nový dekodér by ich nepoznal); najbližší [`Prehravanie::posun`] príznak zruší
     zvuk_do_posunu: bool,
+    /// H433: úprava zvuku pred prevodom na HDMI (432 Hz v LÝRE); predvolene žiadna – filmy sa nemenia
+    uprava_zvuku: Option<Box<dyn crate::zvuk::UpravaZvuku>>,
 }
 
 /// H81: nanosekundy od `od` (pre súčty v [`PracaJadra`]).
@@ -664,6 +666,7 @@ impl Prehravanie {
             volby_zvuku: volby.zvuk,
             vonkajsi_dekoder_zvuku: volby.vonkajsi_dekoder_zvuku.clone(),
             zvuk_do_posunu: false,
+            uprava_zvuku: None,
         })
     }
 
@@ -931,6 +934,17 @@ impl Prehravanie {
         PrijatieSnimky::Caka
     }
 
+    /// **H433:** úprava zvuku pred prevodom na HDMI (preladenie LÝRY na 432 Hz – `lyra-ladenie`); `None` = žiadna.
+    /// Platí pre zvuk PCM (pri priechode nespracovaného prúdu do TV sa nepoužije); blok ostane rovnako dlhý.
+    pub fn nastav_upravu_zvuku(&mut self, u: Option<Box<dyn crate::zvuk::UpravaZvuku>>) {
+        self.uprava_zvuku = u;
+    }
+
+    /// Je zapnutá úprava zvuku ([`Self::nastav_upravu_zvuku`])?
+    pub fn ma_upravu_zvuku(&self) -> bool {
+        self.uprava_zvuku.is_some()
+    }
+
     /// **H351:** neskorú snímku pri obnove ≥ 2× snímkovej frekvencie (23,976 na 60 Hz) radšej o jedno obnovenie
     /// oneskoriť ako vynechať ([`crate::hodiny::Synchronizacia::nastav_odklad`]).
     pub fn nastav_odklad(&mut self, zapnuty: bool) {
@@ -1119,6 +1133,11 @@ impl Prehravanie {
                     }
                     if z.blok.ramcov == 0 {
                         continue;
+                    }
+                    // H433: úprava zvuku (432 Hz v LÝRE) – blok ostane rovnako dlhý, čas prvej vzorky sa nemení
+                    if let Some(u) = self.uprava_zvuku.as_mut() {
+                        crate::zvuk::na_plavajuce(&mut z.blok);
+                        u.uprav(&mut z.blok);
                     }
                     // H81: buffer vrátený prehrávačom ([`Prehravanie::vrat_zvuk`]) – bez alokácie v slučke
                     let od = std::time::Instant::now();
@@ -1392,6 +1411,9 @@ impl Prehravanie {
             if let Some(d) = z.dekoder.as_mut() {
                 d.reset();
             }
+        }
+        if let Some(u) = self.uprava_zvuku.as_mut() {
+            u.prerusenie();
         }
         Ok(Posunute { cas_ns: cas, uvolni })
     }
