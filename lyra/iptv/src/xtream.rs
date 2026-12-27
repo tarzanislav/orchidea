@@ -756,9 +756,9 @@ mod skusky {
         let r = rozober_kratke_epg(
             r#"{"epg_listings":[
             {"id":"1","epg_id":"5","title":"VsOhIHRleHQ=","lang":"","start":"2026-12-04 20:00:00","end":"2026-12-04 20:30:00",
-             "description":"VmXEjWVybsOpIHNwcsOhdnkgbyAxOTowMA==","channel_id":"jednotka.sk","start_timestamp":"1796410800",
+             "description":"VmXEjWVybsOpIHNwcsOhdnkgbyAxOTowMA==","channel_id":"lipka.sk","start_timestamp":"1796410800",
              "stop_timestamp":"1796412600","has_archive":1},
-            {"id":"0","title":"U3By\nw6F2eQ","start":"2026-12-04 18:00:00","end":"2026-12-04 19:00:00","channel_id":"jednotka.sk"},
+            {"id":"0","title":"U3By\nw6F2eQ","start":"2026-12-04 18:00:00","end":"2026-12-04 19:00:00","channel_id":"lipka.sk"},
             {"title":"Obyčajný text!","start_timestamp":"1796412600"},
             {"title":"bez času"}]}"#.as_bytes(),
         )
@@ -774,7 +774,7 @@ mod skusky {
             "časová pečiatka má prednosť"
         );
         assert_eq!(r[1].popis.as_deref(), Some("Večerné správy o 19:00"));
-        assert_eq!(r[1].kanal, "jednotka.sk");
+        assert_eq!(r[1].kanal, "lipka.sk");
         assert!(r[1].archiv && !r[0].archiv);
         assert_eq!(r[2].nazov, "Obyčajný text!", "obyčajný text ostane");
         assert_eq!(text_programu("News"), "News", "krátky text, ktorý je náhodou Base64");

@@ -1084,17 +1084,17 @@ mod skusky {
     #[test]
     fn prediktivne_podla_slovnika() {
         let s =
-            Slovnik::novy(["Markíza", "Jednotka", "Pán prsteňov", "Mrázik", "Matrix", "Mama Mia!", "Nová"]);
+            Slovnik::novy(["Marhuľa", "Lipka", "Pán prstov", "Mrázny deň", "Matica", "Mama Lia!", "Nová"]);
         let mut p = Predikcia::default();
-        // 6 → „m“ (Mama / Markíza / Matrix / Mrázik); 2 → „ma“; 7 → „mar“ (Markíza)
+        // 6 → „m“ (Mama / Marhuľa / Matica / Mrázny); 2 → „ma“; 7 → „mar“ (Marhuľa)
         let u = p.cislica(6, &s, None).unwrap();
         assert_eq!(u.zmaz, 0);
         let u = p.cislica(2, &s, None).unwrap();
         assert_eq!((u.zmaz, u.vloz.as_str()), (1, "ma"));
         let u = p.cislica(7, &s, None).unwrap();
         assert_eq!(u.vloz, "mar");
-        assert_eq!(p.navrh(&s), Some("markíza"));
-        // 6-2-8 = „mat“ (Matrix)
+        assert_eq!(p.navrh(&s), Some("marhuľa"));
+        // 6-2-8 = „mat“ (Matica)
         let mut p = Predikcia::default();
         let mut posledna = None;
         for d in [6, 2, 8] {
@@ -1125,27 +1125,27 @@ mod skusky {
         assert_eq!(cislica_znaku('1'), None);
     }
 
-    /// **Meranie H437** (správa vlákna A): najmenej stlačení pre „markiza“, „jednotka“, „pan prstenov“, „Mrázik“ –
+    /// **Meranie H437** (správa vlákna A): najmenej stlačení pre „marhula“, „lipka“, „pan prstov“, „Mrázny deň“ –
     /// QWERTZ bez a s pohybom dookola, abecedná, viacnásobné stlačenie číslic a prediktívne. Vypíše tabuľku
     /// (`cargo test -p orchidea-tv meranie_h437 -- --nocapture`) a overí, že dookola nie je horšie a T9 je
     /// najkratšie.
     #[test]
     fn meranie_h437() {
-        let slova = ["markiza", "jednotka", "pan prstenov", "Mrázik"];
+        let slova = ["marhula", "lipka", "pan prstov", "Mrázny deň"];
         let s = Slovnik::novy([
-            "Markíza",
-            "Jednotka",
-            "Dvojka",
-            "Pán prsteňov",
-            "Mrázik",
-            "Matrix",
-            "Mama Mia!",
-            "Joj",
-            "Prima",
-            "Nova",
-            "Panelák",
-            "Panic Room",
-            "Mrazivá pomsta",
+            "Marhuľa",
+            "Lipka",
+            "Čajka",
+            "Pán prstov",
+            "Mrázny deň",
+            "Matica",
+            "Mama Lia!",
+            "Juh",
+            "Prameň",
+            "Novina",
+            "Panoráma",
+            "Panická izba",
+            "Mrazivé ráno",
         ]);
         let start_h = Zameranie::na(0, 0);
         let start_t = Zameranie::na(1, 0);
@@ -1170,9 +1170,9 @@ mod skusky {
             let d = najmenej_stlaceni(Druh::Text, Usporiadanie::Qwertz, Okraje::VSETKY, start_t, w).unwrap();
             let (e, ce) = stlacenia_t9(w, Druh::Text, Rozlozenie::Sk).unwrap();
             let slovnikove = match w {
-                "markiza" => "markíza",
-                "pan prstenov" => "pán prsteňov",
-                "Mrázik" => "mrázik",
+                "marhula" => "marhuľa",
+                "pan prstov" => "pán prstov",
+                "Mrázny deň" => "mrázny deň",
                 x => x,
             };
             let f = stlacenia_prediktivne(slovnikove, &s).unwrap();
