@@ -902,6 +902,8 @@ pub fn z_rozpoctu(t: &str, k: &str) -> Option<f64> {
 
 mod automat;
 pub mod vypis;
+// vo WASI (skúšky) sa časti automatu nepoužívajú – bez varovania
+#[cfg_attr(target_family = "wasm", allow(unused_imports))]
 pub use automat::*;
 
 /// Veľkosť v GB (10⁹, ako na obale karty) s jedným desatinným miestom.
