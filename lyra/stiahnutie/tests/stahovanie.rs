@@ -488,25 +488,26 @@ fn archiv_ziadny_kandidat() {
     let _ = std::fs::remove_dir_all(&kam);
 }
 
+/// Súbor, ktorý sa neprebaľuje (H471: MKV a MP4 sa už prebalia – skúška `stopy.rs`), sa uloží bez zmeny.
 #[test]
-fn subor_mp4_bez_zmeny() {
+fn subor_bez_zmeny_s_pokracovanim() {
     let telo: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let t = Arc::new(telo.clone());
     let s = Server::spusti(move |p, i| {
-        let mut o = Odpoved::s_rozsahom(&t, p.range.as_deref()).s("Content-Type", "video/mp4");
+        let mut o = Odpoved::s_rozsahom(&t, p.range.as_deref()).s("Content-Type", "video/x-msvideo");
         if i == 0 {
             o.odrezat_po = Some(100_000);
         }
         o
     });
-    let kam = priecinok("mp4");
+    let kam = priecinok("avi");
     let plan =
-        plan_vod(TajnaAdresa::nova(format!("{}/movie/u/p/3.mp4", s.zaklad())), "vod:film:3", "Film", None);
+        plan_vod(TajnaAdresa::nova(format!("{}/movie/u/p/3.avi", s.zaklad())), "vod:film:3", "Film", None);
     let mut k = Klient::novy();
-    let h = spusti(&mut k, &plan, &kam, &volby(), None, &bez_pauzy()).vysledok.expect("mp4");
-    assert_eq!(h.subor, kam.join("Film.mp4"));
+    let h = spusti(&mut k, &plan, &kam, &volby(), None, &bez_pauzy()).vysledok.expect("avi");
+    assert_eq!(h.subor, kam.join("Film.avi"));
     assert_eq!(std::fs::read(&h.subor).unwrap(), telo);
-    assert_eq!(subory(&kam), ["Film.mp4"]);
+    assert_eq!(subory(&kam), ["Film.avi"]);
     assert!(h.zhrnutie.riadok().contains("forma=subor stav=hotovo"));
     let _ = std::fs::remove_dir_all(&kam);
 }

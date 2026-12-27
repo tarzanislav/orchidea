@@ -73,6 +73,10 @@ Okno sa dá zväčšiť ťahaním za okraj – obrazovky sa zväčšia s ním.
    **Stiahnuť sezónu N** → **Enter** (všetky diely pôjdu do návrhu). Sťahujú sa potom **po jednom** (nikdy naraz –
    služba dovolí len jedno spojenie).
 
+**Formát súborov:** relácie a filmy sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami – aj tie,
+ktoré server dáva ako MPEG-TS, MKV alebo MP4 (prebalia sa bez prekódovania). Stopy dostanú zrozumiteľné mená (napr.
+„Slovenčina – AC-3 5.1“) a dlhšie záznamy kapitoly každých 5 minút. Iné formáty (napr. AVI) sa uložia **bez zmeny**.
+
 ## 7. Ako stiahnuť reláciu z archívu TV
 
 1. V **Živej TV** vyber stanicu s ikonou archívu (pri mene stanice) → **Enter**.

@@ -12,12 +12,14 @@
 //! 4. **Orezanie a nula:** záznam začína kľúčovou snímkou prvej stopy videa – pri voľbe `zaciatok_s` najbližšou
 //!    predchádzajúcou kľúčovou snímkou pred cieľom; časy všetkých stôp sa počítajú od jej PTS (začiatok od 0).
 //!    `koniec_s` zahodí pakety s PTS za koncom a ohlási [`Prebalovac::hotovo`] (sťahovanie môže skončiť).
-//! 5. **Predvolená stopa zvuku:** prvá stopa podľa zoznamu preferovaných jazykov (poradie zoznamu, „slo“ =
-//!    „slk“), inak prvá stopa zvuku; komentár pre nevidiacich sa predvolí len, ak iná stopa nie je.
+//! 5. **Výber, poradie, príznaky a mená stôp** (H471): odznačené stopy ([`VyberStop`]) sa vynechajú, ostatné
+//!    upravia pravidlá prevzaté z UNIVERSUM a Komety ([`crate::pravidla`]) – rovnako ako pri MKV a MP4.
+//! 6. **Kapitoly** (H471): pri dokončení automatické kapitoly ([`crate::kapitoly`]), zarovnané na kľúčové snímky.
 
-use crate::jazyky;
+use crate::kapitoly::{self, VolbyKapitol};
 use crate::kodeky::{self, SadyParametrov};
 use crate::mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv, zrno_z_hodin};
+use crate::pravidla::{self, StopaNaZapis};
 use crate::psi::Sonda;
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_media::stopa::ParametreVidea;
@@ -37,13 +39,47 @@ const NAJDLHSIE_CAKANIE: i64 = 10 * TIKOV_ZA_S;
 /// Prvý pokus o otvorenie demultiplexera (bajty v okne); pri neúspechu sa prah zdvojnásobí.
 const PRVY_PRAH: usize = 1 << 20;
 
+/// H471: ktoré stopy zdroja sa zapíšu – kľúč je PID (MPEG-TS), `TrackNumber` (MKV) alebo `track_ID` (MP4), ako
+/// ho dá [`crate::sonda_stop`] v [`crate::sonda::StopaZdroja::id`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VyberStop {
+    /// všetky stopy (predvolené – v návrhu k stiahnutiu sú označené všetky)
+    #[default]
+    Vsetky,
+    /// len tieto stopy
+    Len(Vec<u64>),
+    /// všetky okrem týchto (odznačené v návrhu; stopa, ktorá v sonde nebola, sa zapíše)
+    Okrem(Vec<u64>),
+}
+
+impl VyberStop {
+    pub fn berie(&self, id: u64) -> bool {
+        match self {
+            VyberStop::Vsetky => true,
+            VyberStop::Len(v) => v.contains(&id),
+            VyberStop::Okrem(v) => !v.contains(&id),
+        }
+    }
+}
+
 /// Voľby prebalenia.
 #[derive(Debug, Clone)]
 pub struct VolbyPrebalenia {
-    /// Preferované jazyky zvuku (a titulkov) v poradí – ľubovoľný tvar ISO 639 („slk“, „slo“, „sk“).
+    /// Preferované jazyky v poradí (jazyky dabingu – UNIVERSUM: najprv čeština, potom slovenčina; aplikácia dá
+    /// jazyky používateľa) – ľubovoľný tvar ISO 639 („slk“, „slo“, „sk“). Určujú poradie stôp, predvolený zvuk
+    /// a aktívne vynútené titulky.
     pub preferovane_jazyky: Vec<String>,
-    /// Titulky podľa preferovaných jazykov dostanú FlagDefault (inak žiadne titulky nie sú predvolené).
+    /// Pri cudzom zvuku (žiadny zvuk v preferovanom jazyku) sa predvolia úplné titulky v najlepšom preferovanom
+    /// jazyku (UNIVERSUM); `false` = predvolené titulky len vynútené.
     pub predvolene_titulky: bool,
+    /// H471: výber stôp z návrhu k stiahnutiu.
+    pub vyber: VyberStop,
+    /// H471: len zvuk (Matroska audio, MKA) – obraz a titulky sa vynechajú.
+    pub len_zvuk: bool,
+    /// H471: meno stopy zo zdroja (MKV, MP4) ostane; inak meno podľa pravidiel („Slovenčina – AC-3 5.1“).
+    pub ponechat_mena: bool,
+    /// H471: kapitoly (automatické, pevné značky archívu).
+    pub kapitoly: VolbyKapitol,
     /// Orezanie: začiatok a koniec v sekundách od začiatku záznamu.
     pub zaciatok_s: Option<f64>,
     pub koniec_s: Option<f64>,
@@ -60,7 +96,11 @@ impl Default for VolbyPrebalenia {
     fn default() -> Self {
         VolbyPrebalenia {
             preferovane_jazyky: Vec::new(),
-            predvolene_titulky: false,
+            predvolene_titulky: true,
+            vyber: VyberStop::Vsetky,
+            len_zvuk: false,
+            ponechat_mena: false,
+            kapitoly: VolbyKapitol::default(),
             zaciatok_s: None,
             koniec_s: None,
             nazov: None,
@@ -100,6 +140,8 @@ pub struct Suhrn {
     pub zaciatok_pts: Option<i64>,
     /// Pakety zahodené pred začiatkom, za koncom alebo pre chybu obsahu.
     pub zahodenych: u64,
+    /// H471: počet zapísaných kapitol.
+    pub kapitol: usize,
 }
 
 /// Prevod rámca podľa kodeku.
@@ -153,6 +195,9 @@ struct Vystupna {
     video: bool,
 }
 
+/// Kandidát na zápis: index stopy demultiplexera, prevod rámcov a stopa pred pravidlami.
+type Kandidat = (usize, Prevod, StopaNaZapis);
+
 /// Prebaľovač MPEG-TS → Matroska nad výstupom `Write + Seek`.
 #[derive(Debug)]
 pub struct Prebalovac<W: Write + Seek> {
@@ -177,6 +222,8 @@ pub struct Prebalovac<W: Write + Seek> {
     predbeh: Vec<Paket>,
     hotovo: bool,
     zahodenych: u64,
+    /// H471: len sonda stôp – pakety slúžia len na prípravu parametrov, nič sa nezapisuje.
+    len_sonda: bool,
 }
 
 impl<W: Write + Seek> Prebalovac<W> {
@@ -202,6 +249,7 @@ impl<W: Write + Seek> Prebalovac<W> {
             predbeh: Vec::new(),
             hotovo: false,
             zahodenych: 0,
+            len_sonda: false,
         }
     }
 
@@ -313,6 +361,10 @@ impl<W: Write + Seek> Prebalovac<W> {
 
     /// Zoradený paket: čakanie na hlavičku alebo orezanie a zápis.
     fn zoradeny(&mut self, p: Paket) -> Vysledok<()> {
+        if self.len_sonda {
+            self.priprav(&p);
+            return Ok(());
+        }
         if self.zapisovac.is_some() {
             return self.orez(p);
         }
@@ -394,9 +446,6 @@ impl<W: Write + Seek> Prebalovac<W> {
                         d.jazyk = Some(t.jazyk.clone());
                     }
                 }
-                d.meno = Some(
-                    if d.pre_nepocujucich { "DVB titulky – pre nepočujúcich" } else { "DVB titulky" }.into(),
-                );
             }
         }
         match druh {
@@ -418,30 +467,40 @@ impl<W: Write + Seek> Prebalovac<W> {
                     d.frekvencia = Some(z.frekvencia as f64);
                     d.kanalov = Some(z.kanalov);
                 }
+                // audio_type deskriptora 0x0A (ISO/IEC 13818-1 §2.6.19): 2 pre nepočujúcich, 3 opis pre nevidiacich
                 let typ = sonda.and_then(|t| t.typ_zvuku).unwrap_or(0);
                 d.pre_nevidiacich = typ == 3;
                 d.pre_nepocujucich = typ == 2;
-                let mut meno = s.kodek.meno();
-                if let Some(k) = d.kanalov {
-                    meno.push_str(&format!(
-                        ", {k} {}",
-                        match k {
-                            1 => "kanál",
-                            2..=4 => "kanály",
-                            _ => "kanálov",
-                        }
-                    ));
-                }
-                if d.pre_nevidiacich {
-                    meno.push_str(" – komentár pre nevidiacich");
-                } else if d.pre_nepocujucich {
-                    meno.push_str(" – pre nepočujúcich");
-                }
-                d.meno = Some(meno);
             }
             DruhMkv::Titulky => {}
         }
         Ok((pv, d))
+    }
+
+    /// Stopy demultiplexera ako kandidáti na zápis (index stopy, prevod, stopa) a dôvody preskočenia.
+    fn kandidati(&self) -> (Vec<Kandidat>, Vec<Option<String>>) {
+        let Some(ts) = self.ts.as_ref() else { return (Vec::new(), Vec::new()) };
+        let mut kandidati = Vec::new();
+        let mut dovody = Vec::new();
+        for (i, s) in ts.stopy().iter().enumerate() {
+            let pr = self.priprava.get(i).cloned().unwrap_or_default();
+            match self.popis(s, &pr) {
+                Ok((pv, d)) => {
+                    let kodek = pravidla::kodek_z_codec_id(&d.kodek);
+                    let mut z = StopaNaZapis::nova(s.cislo, i, d, &kodek);
+                    z.textove = false;
+                    z.basy = s
+                        .zvuk
+                        .as_ref()
+                        .filter(|z| z.rozlozenie.0 != 0)
+                        .map(|z| z.rozlozenie.0 & orchidea_media::zvuk::RozlozenieKanalov::BASY != 0);
+                    kandidati.push((i, pv, z));
+                    dovody.push(None);
+                }
+                Err(dovod) => dovody.push(Some(dovod)),
+            }
+        }
+        (kandidati, dovody)
     }
 
     /// Zapíše hlavičku Matrosky a pustí čakajúce pakety do orezania.
@@ -451,45 +510,45 @@ impl<W: Write + Seek> Prebalovac<W> {
         };
         let stopy = ts.stopy().to_vec();
         self.t0 = self.cakajuce.iter().filter_map(|p| p.pts).min();
-        let mut kandidati: Vec<(usize, Prevod, PopisStopy)> = Vec::new();
+        let (kandidati, dovody) = self.kandidati();
+        let mut prevody = vec![None; stopy.len()];
+        let mut na_zapis = Vec::new();
+        for (i, pv, z) in kandidati {
+            prevody[i] = Some(pv);
+            na_zapis.push(z);
+        }
+        let (na_zapis, vynechane) = vyber_a_uprav(na_zapis, &self.volby, None);
         self.zaznam.clear();
         for (i, s) in stopy.iter().enumerate() {
-            let pr = self.priprava.get(i).cloned().unwrap_or_default();
-            let stav = match self.popis(s, &pr) {
-                Ok((pv, d)) => {
-                    kandidati.push((i, pv, d));
-                    StavStopy::Zapisana { cislo: 0 }
-                }
-                Err(dovod) => StavStopy::Preskocena(dovod),
-            };
+            let dovod = dovody.get(i).cloned().flatten().or_else(|| {
+                vynechane.iter().find(|v| v.0 == s.cislo && prevody[i].is_some()).map(|v| v.1.clone())
+            });
             self.zaznam.push(ZaznamStopy {
                 pid: s.cislo as u16,
                 druh: s.druh,
                 kodek: s.kodek.meno(),
                 jazyk: s.jazyk.clone(),
-                stav,
+                stav: match dovod {
+                    Some(d) => StavStopy::Preskocena(d),
+                    None => StavStopy::Zapisana { cislo: 0 },
+                },
             });
         }
-        // poradie v MKV: video, zvuk, titulky (v rámci druhu poradie PMT)
-        kandidati.sort_by_key(|k| match k.2.druh {
-            DruhMkv::Video => 0,
-            DruhMkv::Zvuk => 1,
-            DruhMkv::Titulky => 2,
-        });
-        if kandidati.is_empty() {
+        if na_zapis.is_empty() {
             return Err(Chyba::Chybajuce(
-                "prebalenie: v prúde nie je žiadna stopa, ktorú vie MKV zapísať".into(),
+                "prebalenie: v prúde nie je žiadna vybraná stopa, ktorú vie MKV zapísať".into(),
             ));
         }
-        let mut popisy: Vec<PopisStopy> = kandidati.iter().map(|k| k.2.clone()).collect();
-        vyber_predvolene(&mut popisy, &self.volby);
-        for (cislo, (i, pv, d)) in kandidati.iter().enumerate() {
-            self.mapa[*i] = Some(Vystupna { prevod: *pv, mkv: cislo, video: d.druh == DruhMkv::Video });
-            if let Some(z) = self.zaznam.get_mut(*i) {
-                z.stav = StavStopy::Zapisana { cislo: cislo as u64 + 1 };
-            }
+        for (cislo, z) in na_zapis.iter().enumerate() {
+            let (Some(pv), Some(zaznam)) = (prevody[z.poradie], self.zaznam.get_mut(z.poradie)) else {
+                continue;
+            };
+            self.mapa[z.poradie] =
+                Some(Vystupna { prevod: pv, mkv: cislo, video: z.popis.druh == DruhMkv::Video });
+            zaznam.stav = StavStopy::Zapisana { cislo: cislo as u64 + 1 };
         }
-        self.hlavne_video = kandidati.iter().find(|k| k.2.druh == DruhMkv::Video).map(|k| k.0);
+        self.hlavne_video = na_zapis.iter().find(|z| z.popis.druh == DruhMkv::Video).map(|z| z.poradie);
+        let popisy: Vec<PopisStopy> = na_zapis.into_iter().map(|z| z.popis).collect();
         let volby = VolbyMkv {
             nazov: self.volby.nazov.clone(),
             datum_unix_s: self.volby.datum_unix_s,
@@ -634,14 +693,16 @@ impl<W: Write + Seek> Prebalovac<W> {
                 self.zapis(q)?;
             }
         }
-        let zap =
+        let mut zap =
             self.zapisovac.take().ok_or_else(|| Chyba::Chybajuce("prebalenie: nič sa nezapísalo".into()))?;
+        let kap = nastav_kapitoly(&mut zap, &self.volby.kapitoly, Vec::new());
         let suhrn = Suhrn {
             stopy: self.zaznam.clone(),
             blokov: zap.blokov(),
             trvanie_ms: zap.trvanie_ms(),
             zaciatok_pts: self.zaciatok,
             zahodenych: self.zahodenych,
+            kapitol: kap,
         };
         Ok((zap.dokonci()?, suhrn))
     }
@@ -655,46 +716,82 @@ fn je_video(mapa: &[Option<Vystupna>], p: &Paket) -> bool {
     mapa.get(p.stopa).copied().flatten().is_some_and(|v| v.video)
 }
 
-/// FlagDefault: prvé video; zvuk podľa preferovaných jazykov (inak prvý, komentár pre nevidiacich až
-/// nakoniec); titulky len pri voľbe `predvolene_titulky` a zhode jazyka (titulky pre nepočujúcich až po iných).
-fn vyber_predvolene(popisy: &mut [PopisStopy], volby: &VolbyPrebalenia) {
-    for p in popisy.iter_mut() {
-        p.predvolena = false;
-    }
-    if let Some(v) = popisy.iter_mut().find(|p| p.druh == DruhMkv::Video) {
-        v.predvolena = true;
-    }
-    let zhoda = |p: &PopisStopy, jazyk: &str| p.jazyk.as_deref().is_some_and(|j| jazyky::rovnaky(j, jazyk));
-    let mut zvuk = None;
-    'jazyky: for j in &volby.preferovane_jazyky {
-        for nevidiaci in [false, true] {
-            if let Some(i) = popisy
-                .iter()
-                .position(|p| p.druh == DruhMkv::Zvuk && p.pre_nevidiacich == nevidiaci && zhoda(p, j))
-            {
-                zvuk = Some(i);
-                break 'jazyky;
-            }
+/// Výber stôp a pravidlá (spoločné pre MPEG-TS, MKV a MP4): odznačené stopy a pri `len_zvuk` obraz a titulky
+/// sa vynechajú (vráti ich ako (id, dôvod)), ostatné sa zoradia, dostanú príznaky a mená.
+pub(crate) fn vyber_a_uprav(
+    stopy: Vec<StopaNaZapis>,
+    volby: &VolbyPrebalenia,
+    trvanie_ms: Option<i64>,
+) -> (Vec<StopaNaZapis>, Vec<(u64, String)>) {
+    let mut vynechane = Vec::new();
+    let mut ostavaju = Vec::new();
+    for s in stopy {
+        if !volby.vyber.berie(s.id) {
+            vynechane.push((s.id, "odznačená v návrhu k stiahnutiu".to_string()));
+        } else if volby.len_zvuk && s.popis.druh != DruhMkv::Zvuk {
+            vynechane.push((s.id, "len zvuk (MKA) – obraz a titulky sa vynechajú".to_string()));
+        } else {
+            ostavaju.push(s);
         }
     }
-    let zvuk = zvuk
-        .or_else(|| popisy.iter().position(|p| p.druh == DruhMkv::Zvuk && !p.pre_nevidiacich))
-        .or_else(|| popisy.iter().position(|p| p.druh == DruhMkv::Zvuk));
-    if let Some(i) = zvuk {
-        popisy[i].predvolena = true;
+    pravidla::uprav(
+        &mut ostavaju,
+        &volby.preferovane_jazyky,
+        volby.predvolene_titulky,
+        volby.ponechat_mena,
+        trvanie_ms,
+    );
+    (ostavaju, vynechane)
+}
+
+/// Kapitoly záznamu do zapisovača pred dokončením (zdrojové, automatické alebo značky); vráti ich počet.
+pub(crate) fn nastav_kapitoly<W: Write + Seek>(
+    zap: &mut ZapisovacMkv<W>,
+    volby: &VolbyKapitol,
+    zdrojove: Vec<kapitoly::Kapitola>,
+) -> usize {
+    let trvanie = zap.trvanie_ms();
+    let k = kapitoly::pre_zaznam(volby, zdrojove, trvanie, &zap.klucove_casy_ms());
+    let n = kapitoly::uprav(k.clone(), trvanie).len();
+    zap.nastav_kapitoly(k, &volby.jazyk);
+    n
+}
+
+/// H471: sonda MPEG-TS – z prvých bajtov prúdu (VOD, archív) zistí stopy s parametrami ako pri prebalení
+/// (pravidlá ešte nepoužité) a stopy, ktoré sa zapísať nedajú (s dôvodom v `stav`).
+pub(crate) fn sonda_ts(
+    zaciatok: &[u8],
+    volby: &VolbyPrebalenia,
+) -> Vysledok<(Vec<StopaNaZapis>, Vec<ZaznamStopy>)> {
+    let mut v = volby.clone();
+    v.okno_bajtov = v.okno_bajtov.max(zaciatok.len() + (1 << 20));
+    let mut p = Prebalovac::novy(std::io::Cursor::new(Vec::new()), v);
+    p.len_sonda = true;
+    p.pridaj(zaciatok)?;
+    p.zdroj.ukonci();
+    p.spracuj(true)?;
+    while let Some(q) = p.poradie.pop_front() {
+        p.priprav(&q);
     }
-    if volby.predvolene_titulky {
-        'titulky: for j in &volby.preferovane_jazyky {
-            for nepocujuci in [false, true] {
-                if let Some(i) = popisy.iter().position(|p| {
-                    p.druh == DruhMkv::Titulky && p.pre_nepocujucich == nepocujuci && zhoda(p, j)
-                }) {
-                    popisy[i].predvolena = true;
-                    break 'titulky;
-                }
-            }
-        }
+    if p.ts.is_none() {
+        return Err(Chyba::Chybajuce("sonda: v údajoch nie sú tabuľky PAT a PMT".into()));
     }
+    let (kandidati, dovody) = p.kandidati();
+    let stopy = p.ts.as_ref().map(|t| t.stopy().to_vec()).unwrap_or_default();
+    let nezapisatelne = stopy
+        .iter()
+        .zip(dovody)
+        .filter_map(|(s, d)| {
+            Some(ZaznamStopy {
+                pid: s.cislo as u16,
+                druh: s.druh,
+                kodek: s.kodek.meno(),
+                jazyk: s.jazyk.clone(),
+                stav: StavStopy::Preskocena(d?),
+            })
+        })
+        .collect();
+    Ok((kandidati.into_iter().map(|k| k.2).collect(), nezapisatelne))
 }
 
 /// Prebalí celý prúd MPEG-TS v pamäti (po kúskoch 64 KiB ako pri sťahovaní).
