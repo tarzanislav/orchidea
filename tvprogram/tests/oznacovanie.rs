@@ -1,5 +1,5 @@
 //! Skúšky označovania na stiahnutie (`vyber-relacii.json` → plán archívu), nastavení, pravidla verzií, prevodu
-//! programu EPG a spojenia zdrojov. Len vymyslené stanice (Javor, Vltava, Kinosál) a adresa 127.0.0.1.
+//! programu EPG a spojenia zdrojov. Len vymyslené stanice (Javor, Dolina, Kinosál) a adresa 127.0.0.1.
 
 use lyra_iptv::xmltv::{FiltrProgramu, LimityProgramu};
 use lyra_iptv::{
@@ -32,7 +32,7 @@ fn stanica(kluc: KlucStanice, meno: &str, epg: &str, archiv_dni: Option<u32>) ->
 fn stanice() -> Vec<StanicaIptv> {
     vec![
         stanica(KlucStanice::xtream("z", 42), "Javor", "javor.sk", Some(3)),
-        stanica(KlucStanice::xtream("z", 43), "Vltava", "vltava.cz", None),
+        stanica(KlucStanice::xtream("z", 43), "Dolina", "dolina.cz", None),
         stanica(KlucStanice::m3u("z", "Kinosál"), "Kinosál", "kinosal.cz", Some(7)),
     ]
 }
@@ -52,7 +52,7 @@ fn oznacovanie_mnozina_a_poradie() {
     b.podnazov = Some("Návrat".into());
     assert!(o.oznac_relaciu(&a, Some("Javor")));
     assert!(!o.oznac_relaciu(&a, Some("Javor")), "dvakrát sa neoznačí");
-    assert!(o.prepni(&b, Some("Vltava")));
+    assert!(o.prepni(&b, Some("Dolina")));
     assert_eq!(o.len(), 2);
     assert_eq!(o.relacie()[0].nazov, "Doktor Hrach", "zoradené podľa začiatku");
     assert_eq!(
@@ -82,10 +82,10 @@ fn vyber_relacii_zapis_a_citanie() {
     b.povodny = Some("Doctor Pea".into());
     b.rok = Some(2005);
     b.tmdb = Some("tv/900004".into());
-    o.oznac_relaciu(&b, Some("Vltava"));
+    o.oznac_relaciu(&b, Some("Dolina"));
     o.oznac_relaciu(&relacia("x42", T0 + 3600, 90, "Oceľové nebo"), None);
     let text = o.zapis();
-    assert!(text.starts_with(r#"{"format":"vyber-relacii","verzia":1,"relacie":[{"stanica":"x43","nazovStanice":"Vltava","od":1798315200,"do":1798318800,"nazov":"Doktor Hrach","epizoda":{"seria":2,"cast":5},"povodny":"Doctor Pea","rok":2005,"druh":"serial","tmdb":"tv/900004""#), "{text}");
+    assert!(text.starts_with(r#"{"format":"vyber-relacii","verzia":1,"relacie":[{"stanica":"x43","nazovStanice":"Dolina","od":1798315200,"do":1798318800,"nazov":"Doktor Hrach","epizoda":{"seria":2,"cast":5},"povodny":"Doctor Pea","rok":2005,"druh":"serial","tmdb":"tv/900004""#), "{text}");
     let (znova, chybne) = Oznacene::citaj(&text).unwrap();
     assert_eq!(chybne, 0);
     assert_eq!(znova, o);
@@ -152,7 +152,7 @@ fn nastavenia_predvolene_zapis_citanie() {
     m.upravy.push(orchidea_tvprogram::nastavenia::UpravaStanice {
         id: "x43".into(),
         vypnuta: Some(true),
-        nazov: Some("Vltava HD".into()),
+        nazov: Some("Dolina HD".into()),
         posun_h: -1,
         miesto: Some(3),
     });
@@ -198,8 +198,8 @@ fn neutralny_json_a_verzie() {
 const XMLTV: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <tv>
  <channel id="javor.sk"><display-name lang="sk">Javor</display-name></channel>
- <channel id="vltava.cz"><display-name>Vltava</display-name></channel>
- <programme start="20261226190000 +0000" stop="20261226195000 +0000" channel="vltava.cz">
+ <channel id="dolina.cz"><display-name>Dolina</display-name></channel>
+ <programme start="20261226190000 +0000" stop="20261226195000 +0000" channel="dolina.cz">
   <title lang="cs">Doktor Hrach</title><sub-title>Návrat</sub-title><category>seriál</category><category>krimi</category>
   <episode-num system="xmltv_ns">1.4.</episode-num>
  </programme>
@@ -213,11 +213,11 @@ fn program_z_xmltv_a_xtream() {
     let filter = FiltrProgramu { od: T0 - 86_400, po: T0 + 86_400, ..FiltrProgramu::okolo(T0) };
     let epg = rozober_program(&mut XMLTV.as_bytes(), filter, LimityProgramu::default()).unwrap();
     let p = z_xmltv(&epg);
-    assert_eq!(p.stanice.iter().map(|s| s.nazov.as_str()).collect::<Vec<_>>(), ["Javor", "Vltava"]);
+    assert_eq!(p.stanice.iter().map(|s| s.nazov.as_str()).collect::<Vec<_>>(), ["Javor", "Dolina"]);
     let film = &p.relacie_stanice("javor.sk")[0];
     assert_eq!((film.druh, film.od, film.rok), (Druh::Film, T0 - 2700, Some(1976)));
     assert_eq!(film.krajiny.as_deref(), Some(&["CS".to_string()][..]));
-    let serial = &p.relacie_stanice("vltava.cz")[0];
+    let serial = &p.relacie_stanice("dolina.cz")[0];
     assert_eq!((serial.druh, serial.seria, serial.cast), (Druh::Serial, Some(2), Some(5)));
     assert_eq!(serial.zanre, ["krimi"]);
     assert_eq!(temy_relacie(serial, false), [Tema::Krimi]);
@@ -265,7 +265,7 @@ fn spojenie_zdrojov_a_archiv() {
     a2.hodnotenie = Some(8.4);
     a2.zanre = vec!["scifi".into()];
     let druhy = Program {
-        stanice: vec![s("javor-hd", "Javor HD"), s("b", "Vltava")],
+        stanice: vec![s("javor-hd", "Javor HD"), s("b", "Dolina")],
         relacie: vec![
             a2,
             relacia("javor-hd", T0 + 5400, 30, "Počasie"),

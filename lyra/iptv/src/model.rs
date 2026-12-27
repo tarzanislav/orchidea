@@ -121,7 +121,7 @@ pub struct ZoznamIptv {
     pub bez_close_notify: bool,
 }
 
-/// Malé písmená bez diakritiky – hľadanie „jednotka“ nájde „Jednotka HD“, „cesko“ nájde „Česko“.
+/// Malé písmená bez diakritiky – hľadanie „lipka“ nájde „Lipka HD“, „cesko“ nájde „Česko“.
 pub fn bez_diakritiky(t: &str) -> String {
     let mut v = String::with_capacity(t.len());
     for c in t.chars().flat_map(char::to_lowercase) {
@@ -270,7 +270,7 @@ mod skusky {
     #[test]
     fn m3u_na_obrazovku() {
         let t = "#EXTM3U url-tvg=\"http://epg.iptv.example/a.xml\"\n\
-#EXTINF:-1 tvg-id=\"jednotka.sk\" tvg-logo=\"http://iptv.example/j.png\" group-title=\"Správy\" tvg-chno=\"1\" catchup=\"default\" catchup-days=\"3\",Jednotka HD\n\
+#EXTINF:-1 tvg-id=\"lipka.sk\" tvg-logo=\"http://iptv.example/j.png\" group-title=\"Správy\" tvg-chno=\"1\" catchup=\"default\" catchup-days=\"3\",Lipka HD\n\
 http://iptv.example/live/jan/Tajne1/101.ts\n\
 #EXTINF:-1 group-title=\"Šport\",Šport 2\n\
 http://iptv.example/s2.m3u8?token=xyz\n\
@@ -294,7 +294,7 @@ http://iptv.example/c.ts\n";
         let j = &v.stanice[0];
         assert_eq!(
             (j.cislo, j.kluc.stanica.as_str(), j.epg_id.as_deref()),
-            (1, "n:Jednotka HD", Some("jednotka.sk"))
+            (1, "n:Lipka HD", Some("lipka.sk"))
         );
         assert_eq!(j.archiv.as_ref().and_then(|a| a.dni), Some(3));
         assert_eq!((v.stanice[1].cislo, v.stanice[2].cislo), (2, 3), "bez tvg-chno → poradie");
@@ -308,10 +308,10 @@ http://iptv.example/c.ts\n";
         assert_eq!(v.podla_cisla(3).unwrap().meno, "Česká stanica");
         let mut stav = StavIptv::default();
         stav.prepni_oblubenu(&KlucStanice::m3u("z1", "Česká stanica")).unwrap();
-        stav.prepni_oblubenu(&KlucStanice::m3u("z9", "Jednotka HD")).unwrap();
-        stav.prepni_oblubenu(&KlucStanice::m3u("z1", "Jednotka HD")).unwrap();
+        stav.prepni_oblubenu(&KlucStanice::m3u("z9", "Lipka HD")).unwrap();
+        stav.prepni_oblubenu(&KlucStanice::m3u("z1", "Lipka HD")).unwrap();
         let o: Vec<&str> = v.oblubene(&stav).iter().map(|s| s.meno.as_str()).collect();
-        assert_eq!(o, ["Česká stanica", "Jednotka HD"]);
+        assert_eq!(o, ["Česká stanica", "Lipka HD"]);
         assert_eq!(v.epg_idy().len(), 1);
         assert_eq!(KlucStanice::m3u("z1", &"ž".repeat(200)).stanica.len(), NAJDLHSI_KLUC);
     }

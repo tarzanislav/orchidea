@@ -5202,7 +5202,7 @@ mod testy {
         assert!(!r.prepni_oblubenu_prehravanej().unwrap().1);
     }
 
-    /// **H237** (vlastník 12. 12.: „logo stanice zobraz pri každej stanici – dnes ho má napr. ČT1“): panel po
+    /// **H237** (vlastník 12. 12.: „logo stanice zobraz pri každej stanici – dnes ho má napr. stanica A“): panel po
     /// prepnutí na stanicu, ktorej logo zoznam ešte nemá (mimo viditeľnej časti) – žiadosť o logo len tejto stanice
     /// v rozmere log zoznamu; po príchode loga ho panel má a ďalšia žiadosť nie je; stanica bez loga nič.
     #[test]
@@ -5297,7 +5297,7 @@ mod testy {
     #[test]
     fn jazyky_zvuku_stanic() {
         let k = |z: &str, s: &str| KlucStanice { zdroj: z.into(), stanica: s.into() };
-        let j = vec![(k("z1", "hbo"), "en".to_string()), (k("z1", "cinemax"), "en".to_string())];
+        let j = vec![(k("z1", "kinosal"), "en".to_string()), (k("z1", "klen"), "en".to_string())];
         assert_eq!(jazyky_z_textu(&jazyky_na_text(&j)), j);
         assert_eq!(jazyky_z_textu("v1\nz\ts\tces\nzle\nz\t\tcs\nz\tt\t"), [(k("z", "s"), "cs".to_string())]);
         assert!(jazyky_z_textu("v2\nz\ts\tcs").is_empty());
@@ -5339,7 +5339,7 @@ mod testy {
             (11, 2, false), // 110–119
             (35, 2, false), // 350–356
             (36, 2, true),  // 360+ nie je
-            (64, 2, true),  // „HBO“ – 640+ nie je
+            (64, 2, true),  // 640+ nie je
             (99, 2, true),
             (120, 3, true),
             (356, 3, true),

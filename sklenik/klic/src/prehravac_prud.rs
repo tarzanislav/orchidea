@@ -1006,7 +1006,7 @@ mod skusky {
                 assert!((z.2 as usize) * (z.3 as usize) < w * h / 4, "{co} (mierka {m}): výrez {z:?}");
                 porovnaj(osd, &r, co);
             };
-            krok(&mut osd, Some(Some(cislo(7, 1, Some("Jednotka")))), None, t0, "číslo");
+            krok(&mut osd, Some(Some(cislo(7, 1, Some("Lipka")))), None, t0, "číslo");
             krok(&mut osd, None, Some("Zvuk: Čeština (2/3)"), t0, "správa o zvuku");
             krok(&mut osd, Some(Some(cislo(123, 3, None))), None, t0, "iné číslo");
             krok(&mut osd, None, Some("Zvuk: Slovenčina, pôvodné vydanie (3/3)"), t0, "dlhšia správa");
@@ -1016,7 +1016,7 @@ mod skusky {
             krok(&mut osd, None, None, t0 + ZVUK_OSD, "koniec správy");
             assert!(osd.oblast_panelov().is_none());
             // nová rovina (ako v kole s obrazovkou): kreslí sa len oblasť toho, čo práve je
-            assert!(osd.zmeny(Some(Some(cislo(42, 2, Some("Dvojka")))), t0).is_some());
+            assert!(osd.zmeny(Some(Some(cislo(42, 2, Some("Čajka")))), t0).is_some());
             osd.zvuk("Zvuk: English (1/2)".into());
             assert!(osd.zmeny(None, t0 + ZVUK_OSD).is_some());
             let mut nova = RovinaArgb::nova(m);

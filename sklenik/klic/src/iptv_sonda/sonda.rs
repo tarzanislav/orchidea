@@ -4,8 +4,11 @@
 //! neskôr – presnosť začiatku), vzorky vlastníka (`IPTV_VZORKY.TXT`, každá aj s posunutým `utc` a kratším
 //! `duration` – dá sa orezávať na serveri?). Medzi prúdmi pauza (účet má 1 spojenie). Zrušenie (pozeranie) sa
 //! overuje pred každou požiadavkou a počas čítania.
+//!
+//! **H475:** stanice A a B nie sú v kóde – sú to prvé dve rôzne stanice zo súboru vzoriek vlastníka (poradie
+//! blokov). Bez mien v súbore je A stanica s najdlhším archívom. Do denníka ide len písmeno a `stream_id`.
 
-use super::rozbor::{self, Obsah, RozborHls};
+use super::rozbor::{self, Obsah, RozborHls, VzorkaSuboru};
 use lyra_iptv::xtream::adresy_archivu;
 use orchidea_media::json::{self, Json};
 use orchidea_media::xtream::PrihlasenieXtream;
@@ -250,26 +253,56 @@ fn posun_servera(s: &Json) -> Option<i64> {
     Some(((miestny - utc) as f64 / 900.0).round() as i64 * 900)
 }
 
-/// Stanica A (ČT 1) alebo B (Jednotka) podľa mena bez diakritiky a veľkosti písmen.
-pub fn je_stanica(meno: &str, ktora: char) -> bool {
-    let n = lyra_iptv::bez_diakritiky(meno).to_uppercase();
-    let slova: Vec<String> =
-        n.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).map(String::from).collect();
-    match ktora {
-        'A' => slova
-            .iter()
-            .enumerate()
-            .any(|(i, s)| s == "CT1" || (s == "CT" && slova.get(i + 1).is_some_and(|x| x == "1"))),
-        _ => slova.iter().any(|s| s == "JEDNOTKA"),
+/// Slová mena bez diakritiky a veľkosti písmen; číslo je samostatné slovo („X1“ = „X 1“).
+fn slova_mena(t: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut predosly: Option<bool> = None;
+    for c in lyra_iptv::bez_diakritiky(t).chars() {
+        if !c.is_alphanumeric() {
+            predosly = None;
+            continue;
+        }
+        let cislica = c.is_ascii_digit();
+        match v.last_mut() {
+            Some(s) if predosly == Some(cislica) => s.push(c),
+            _ => v.push(c.to_string()),
+        }
+        predosly = Some(cislica);
     }
+    v
 }
 
-/// Spustí sondu. `prihlasenie` = zdroj Xtream (bez neho len vzorky), `vzorky` = odkazy zo súboru vlastníka,
-/// `teraz` = čas Unix. Riadky idú do `vypis` hneď (zrušená sonda nechá v denníku, čo stihla).
+/// Meno stanice poskytovateľa `meno` zodpovedá hľadanému menu zo súboru vzoriek: všetky slová hľadaného mena idú
+/// za sebou (bez diakritiky a veľkosti písmen, „X 1“ = „X1“); číslo sedí celé („AB 1“ nie je „AB 10“ ani „AB 2“).
+pub fn je_stanica(meno: &str, hladane: &str) -> bool {
+    let h = slova_mena(hladane);
+    !h.is_empty() && slova_mena(meno).windows(h.len()).any(|w| w == h.as_slice())
+}
+
+/// Hľadané stanice A a B: prvé dve rôzne mená zo súboru vzoriek (poradie blokov).
+pub fn hladane_stanice(vzorky: &[VzorkaSuboru]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for s in vzorky.iter().map(|x| &x.stanica) {
+        if v.len() < 2 && !slova_mena(s).is_empty() && !v.iter().any(|x| slova_mena(x) == slova_mena(s)) {
+            v.push(s.clone());
+        }
+    }
+    v
+}
+
+/// Písmeno stanice vzorky (A, B) alebo `-`.
+fn pismeno(hladane: &[String], stanica: &str) -> char {
+    let s = slova_mena(stanica);
+    hladane.iter().position(|h| !s.is_empty() && slova_mena(h) == s).map_or('-', |k| ['A', 'B'][k])
+}
+
+/// Spustí sondu. `prihlasenie` = zdroj Xtream (bez neho len vzorky), `vzorky` = vzorky zo súboru vlastníka
+/// (aj mená staníc A a B), `teraz` = čas Unix. Riadky idú do `vypis` hneď (zrušená sonda nechá v denníku, čo
+/// stihla).
 pub fn spusti<S: SietSondy>(
     siet: &mut S,
     prihlasenie: Option<&PrihlasenieXtream>,
-    vzorky: &[String],
+    vzorky: &[VzorkaSuboru],
     teraz: i64,
     zrusit: &dyn Fn() -> bool,
     vypis: &mut dyn FnMut(String),
@@ -280,16 +313,17 @@ pub fn spusti<S: SietSondy>(
         ano(prihlasenie.is_some()),
         vzorky.len().min(NAJVIAC_VZORIEK)
     ));
+    let hladane = hladane_stanice(vzorky);
     let vysledok = (|| -> Krok<()> {
         let obsadeny = match prihlasenie {
-            Some(p) => xtream(&mut b, p, teraz)?,
+            Some(p) => xtream(&mut b, p, &hladane, teraz)?,
             None => false,
         };
         if obsadeny {
             b.pis("IPTV_SONDA vzorky preskocene dovod=ucet_obsadeny".into());
         } else {
             for (i, v) in vzorky.iter().take(NAJVIAC_VZORIEK).enumerate() {
-                vzorka(&mut b, i + 1, v, teraz)?;
+                vzorka(&mut b, i + 1, v, pismeno(&hladane, &v.stanica), teraz)?;
             }
         }
         Ok(())
@@ -311,8 +345,14 @@ pub fn spusti<S: SietSondy>(
     }
 }
 
-/// Kroky Xtream; vráti `true`, keď je účet obsadený (prúdy sa neskúšajú).
-fn xtream<S: SietSondy>(b: &mut Beh<'_, S>, p: &PrihlasenieXtream, teraz: i64) -> Krok<bool> {
+/// Kroky Xtream; `hladane` = mená staníc A a B zo súboru vzoriek (prázdne = A s najdlhším archívom). Vráti
+/// `true`, keď je účet obsadený (prúdy sa neskúšajú).
+fn xtream<S: SietSondy>(
+    b: &mut Beh<'_, S>,
+    p: &PrihlasenieXtream,
+    hladane: &[String],
+    teraz: i64,
+) -> Krok<bool> {
     // 1. účet a server
     let mut posun = None;
     let mut obsadeny = false;
@@ -360,10 +400,15 @@ fn xtream<S: SietSondy>(b: &mut Beh<'_, S>, p: &PrihlasenieXtream, teraz: i64) -
                 *dni.entry(d).or_default() += 1;
             }
             let meno = s.kluc("name").and_then(Json::text).unwrap_or_default();
-            for (k, c) in ['A', 'B'].into_iter().enumerate() {
-                if je_stanica(&meno, c) {
+            let st = Stanica { id, dni: if archiv { d } else { 0 } };
+            for k in 0..2 {
+                // bez mien zo súboru: A = stanica s najdlhším archívom
+                let zodpoveda = match hladane.get(k) {
+                    Some(h) => je_stanica(&meno, h),
+                    None => k == 0 && hladane.is_empty() && archiv,
+                };
+                if zodpoveda {
                     kandidatov[k] += 1;
-                    let st = Stanica { id, dni: if archiv { d } else { 0 } };
                     if vybrane[k].is_none_or(|x| st.dni > x.dni) {
                         vybrane[k] = Some(st);
                     }
@@ -375,13 +420,14 @@ fn xtream<S: SietSondy>(b: &mut Beh<'_, S>, p: &PrihlasenieXtream, teraz: i64) -
             "IPTV_SONDA stanice pocet={pocet} s_archivom={s_archivom} dni={}",
             zoznam(&rozlozenie)
         ));
-        for (k, c) in ['A', 'B'].into_iter().enumerate() {
+        let podla = if hladane.is_empty() { "archiv" } else { "meno" };
+        for (k, c) in ['A', 'B'].into_iter().enumerate().take(hladane.len().max(1)) {
             let r = match vybrane[k] {
                 Some(s) => format!(
-                    "IPTV_SONDA vybrana st={c} stream_id={} archiv_dni={} kandidatov={}",
+                    "IPTV_SONDA vybrana st={c} stream_id={} archiv_dni={} kandidatov={} podla={podla}",
                     s.id, s.dni, kandidatov[k]
                 ),
-                None => format!("IPTV_SONDA vybrana st={c} nenajdena"),
+                None => format!("IPTV_SONDA vybrana st={c} nenajdena podla={podla}"),
             };
             b.pis(r);
         }
@@ -658,7 +704,7 @@ struct Vzorka {
 impl Vzorka {
     fn z(t: &str) -> Option<Vzorka> {
         let t = t.trim();
-        if !(t.starts_with("http://") || t.starts_with("https://")) || t.contains(char::is_whitespace) {
+        if !rozbor::je_odkaz(t) {
             return None;
         }
         let (zaklad, otazka) = t.split_once('?').unwrap_or((t, ""));
@@ -691,14 +737,11 @@ impl Vzorka {
     }
 }
 
-/// Riadky zo súboru vzoriek: odkazy `http(s)://…` (ostatné riadky sa preskočia).
-pub fn odkazy_vzoriek(t: &str) -> Vec<String> {
-    t.lines().map(str::trim).filter(|r| Vzorka::z(r).is_some()).map(String::from).collect()
-}
-
-/// Vzorka vlastníka: ako je, potom s `utc` + 30 min a `duration` − 60 min (podpísané parametre?).
-fn vzorka<S: SietSondy>(b: &mut Beh<'_, S>, i: usize, odkaz: &str, teraz: i64) -> Krok<()> {
-    let Some(v) = Vzorka::z(odkaz) else {
+/// Vzorka vlastníka: ako je, potom s `utc` + 30 min a `duration` − 60 min (podpísané parametre?). `st` = písmeno
+/// stanice vzorky. Zo súboru navyše dĺžka relácie a rozdiel jej miestneho začiatku od `utc` odkazu (pásmo + rezerva
+/// downloadera) – len čísla.
+fn vzorka<S: SietSondy>(b: &mut Beh<'_, S>, i: usize, vs: &VzorkaSuboru, st: char, teraz: i64) -> Krok<()> {
+    let Some(v) = Vzorka::z(&vs.odkaz) else {
         b.pis(format!("IPTV_SONDA vzorka i={i} neplatna"));
         return Ok(());
     };
@@ -707,10 +750,13 @@ fn vzorka<S: SietSondy>(b: &mut Beh<'_, S>, i: usize, odkaz: &str, teraz: i64) -
     let cesta = Url::rozober(&v.zaklad).map(|u| druh_cesty(&u.cesta)).unwrap_or_else(|_| "-".into());
     let (utc, dlzka) = (v.cislo("utc"), v.cislo("duration"));
     b.pis(format!(
-        "IPTV_SONDA vzorka i={i} kam={cesta} parametre={} dlzka_min={} pred_h={}",
+        "IPTV_SONDA vzorka i={i} st={st} kam={cesta} parametre={} dlzka_min={} pred_h={} relacia_min={} \
+         posun_zac_min={}",
         zoznam(&mena),
         dlzka.map_or("-".into(), |d| (d / 60).to_string()),
-        utc.map_or("-".into(), |u| ((teraz - u) / 3600).to_string())
+        utc.map_or("-".into(), |u| ((teraz - u) / 3600).to_string()),
+        vs.relacia.map_or("-".into(), |(z, k)| ((k - z) / 60).to_string()),
+        vs.relacia.zip(utc).map_or("-".into(), |((z, _), u)| ((z - u) / 60).to_string())
     ));
     let forma = format!("vzorka{i}");
     let z0 = skusaj(b, &forma, &v.adresa(&[]), 0, 0)?;

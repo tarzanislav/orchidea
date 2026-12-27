@@ -54,10 +54,10 @@ fn odpoved(stav: u16, polia: &[(&str, &str)], telo: Vec<u8>) -> Odpoved {
 }
 
 const ZOZNAM: &str = "#EXTM3U url-tvg=\"http://epg.iptv.example/epg.xml.gz\"\n\
-#EXTINF:-1 tvg-id=\"jednotka.sk\" tvg-logo=\"logo/j.png\" group-title=\"Správy\" tvg-chno=\"1\",Jednotka\n\
-live/jednotka.m3u8\n\
-#EXTINF:-1 tvg-id=\"dvojka.sk\" group-title=\"Správy\" catchup=\"shift\" catchup-days=\"2\",Dvojka\n\
-/abs/dvojka.ts\n\
+#EXTINF:-1 tvg-id=\"lipka.sk\" tvg-logo=\"logo/j.png\" group-title=\"Správy\" tvg-chno=\"1\",Lipka\n\
+live/lipka.m3u8\n\
+#EXTINF:-1 tvg-id=\"cajka.sk\" group-title=\"Správy\" catchup=\"shift\" catchup-days=\"2\",Čajka\n\
+/abs/cajka.ts\n\
 #EXTINF:-1 group-title=\"Hudba\",Rádio\n\
 http://radio.iptv.example/r.mp3\n";
 
@@ -65,14 +65,14 @@ fn xmltv() -> String {
     // 4. 12. 2026 19:00 UTC = 1 796 410 800; v súbore čas s pásmom +0100
     let mut x = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE tv SYSTEM \"xmltv.dtd\">\n<tv generator-info-name=\"skúška\">\n\
-<channel id=\"jednotka.sk\"><display-name lang=\"en\">One</display-name><display-name lang=\"sk\">Jednotka</display-name><icon src=\"http://iptv.example/j.png\"/></channel>\n\
+<channel id=\"lipka.sk\"><display-name lang=\"en\">One</display-name><display-name lang=\"sk\">Lipka</display-name><icon src=\"http://iptv.example/j.png\"/></channel>\n\
 <channel id=\"cudzi\"><display-name>Cudzí</display-name></channel>\n",
     );
     for (i, (zac, kon)) in
         [("190000", "200000"), ("200000", "203000"), ("203000", "220000")].iter().enumerate()
     {
         x.push_str(&format!(
-            "<programme start=\"20261204{zac} +0100\" stop=\"20261204{kon} +0100\" channel=\"jednotka.sk\">\
+            "<programme start=\"20261204{zac} +0100\" stop=\"20261204{kon} +0100\" channel=\"lipka.sk\">\
 <title lang=\"en\">Show {i}</title><title lang=\"sk\">Relácia {i} &amp; spol.</title>\
 <desc lang=\"sk\"><![CDATA[Popis <b>{i}</b>]]></desc><category lang=\"sk\">Správy</category>\
 <episode-num system=\"xmltv_ns\">0.{i}.</episode-num></programme>\n"
@@ -102,8 +102,8 @@ impl SkusobnyPrenos {
                 r#"[{"category_id":"1","category_name":"Správy","parent_id":0},{"category_id":"2","category_name":"Šport","parent_id":0},{"category_id":"3","category_name":"Prázdna","parent_id":0}]"#
             }
             "&action=get_live_streams" => {
-                r#"[{"num":1,"name":"Jednotka","stream_type":"live","stream_id":101,"stream_icon":"http://iptv.example/j.png",
-                "epg_channel_id":"jednotka.sk","category_id":"1","tv_archive":1,"tv_archive_duration":"3"},
+                r#"[{"num":1,"name":"Lipka","stream_type":"live","stream_id":101,"stream_icon":"http://iptv.example/j.png",
+                "epg_channel_id":"lipka.sk","category_id":"1","tv_archive":1,"tv_archive_duration":"3"},
                 {"num":"7","name":"Šport HD","stream_id":"107","stream_icon":"","epg_channel_id":null,"category_id":"2","tv_archive":0},
                 {"num":8,"name":"Bez kategórie","stream_id":108,"category_id":"99"}]"#
             }
@@ -129,8 +129,8 @@ impl SkusobnyPrenos {
                 {"id":"9001","episode_num":1,"title":"Diel 1","container_extension":"mp4","season":1}]}}"#
             }
             "&action=get_short_epg&stream_id=101&limit=2" => {
-                r#"{"epg_listings":[{"title":"UmVsw6FjaWEgMA==","description":"","start_timestamp":"1796410800","stop_timestamp":"1796414400","channel_id":"jednotka.sk"},
-                {"title":"UmVsw6FjaWEgMQ==","start_timestamp":"1796414400","stop_timestamp":"1796416200","channel_id":"jednotka.sk"}]}"#
+                r#"{"epg_listings":[{"title":"UmVsw6FjaWEgMA==","description":"","start_timestamp":"1796410800","stop_timestamp":"1796414400","channel_id":"lipka.sk"},
+                {"title":"UmVsw6FjaWEgMQ==","start_timestamp":"1796414400","stop_timestamp":"1796416200","channel_id":"lipka.sk"}]}"#
             }
             _ => return None,
         };
@@ -196,8 +196,8 @@ fn m3u_za_presmerovanim_a_program_zo_zoznamu() {
     let v = k.stanice(&z).unwrap();
     assert_eq!(v.stanice.len(), 3);
     // relatívne adresy voči adrese po presmerovaní
-    assert_eq!(v.stanice[0].adresa.odkaz(), "http://cdn.iptv.example/z/live/jednotka.m3u8");
-    assert_eq!(v.stanice[1].adresa.odkaz(), "http://cdn.iptv.example/abs/dvojka.ts");
+    assert_eq!(v.stanice[0].adresa.odkaz(), "http://cdn.iptv.example/z/live/lipka.m3u8");
+    assert_eq!(v.stanice[1].adresa.odkaz(), "http://cdn.iptv.example/abs/cajka.ts");
     assert_eq!(v.stanice[0].logo.as_deref(), Some("http://cdn.iptv.example/z/logo/j.png"));
     assert_eq!(v.stanice[1].archiv.as_ref().and_then(|a| a.sposob.as_deref()), Some("shift"));
     assert_eq!(
@@ -205,16 +205,12 @@ fn m3u_za_presmerovanim_a_program_zo_zoznamu() {
         [("Správy", 2), ("Hudba", 1)]
     );
     assert_eq!(v.program[0].odkaz(), "http://epg.iptv.example/epg.xml.gz");
-    // program zo zoznamu: len stanice zoznamu (jednotka.sk, dvojka.sk), okno okolo 4. 12. 2026 19:15 UTC
+    // program zo zoznamu: len stanice zoznamu (lipka.sk, cajka.sk), okno okolo 4. 12. 2026 19:15 UTC
     let teraz = 1_796_411_700;
     let p = k.program_zdroja(&v, &FiltrProgramu::okolo(teraz)).unwrap();
-    assert_eq!(
-        p.kanaly.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-        ["jednotka.sk"],
-        "cudzí kanál nie"
-    );
-    assert_eq!(p.kanaly[0].meno.as_deref(), Some("Jednotka"), "slovenčina pred angličtinou");
-    let (t, d) = p.teraz_a_dalej("jednotka.sk", teraz);
+    assert_eq!(p.kanaly.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["lipka.sk"], "cudzí kanál nie");
+    assert_eq!(p.kanaly[0].meno.as_deref(), Some("Lipka"), "slovenčina pred angličtinou");
+    let (t, d) = p.teraz_a_dalej("lipka.sk", teraz);
     let t = t.unwrap();
     assert_eq!(
         (t.nazov.as_str(), t.zaciatok, t.koniec),
@@ -268,7 +264,7 @@ fn xtream_zive_filmy_serialy_program() {
     let j = &v.stanice[0];
     assert_eq!(
         (j.kluc.clone(), j.cislo, j.epg_id.as_deref()),
-        (KlucStanice::xtream("z1", 101), 1, Some("jednotka.sk"))
+        (KlucStanice::xtream("z1", 101), 1, Some("lipka.sk"))
     );
     assert_eq!(j.archiv.as_ref().and_then(|a| a.dni), Some(3));
     assert_eq!(j.adresa, adresa_zivej(&p, 101, "ts"));
@@ -298,7 +294,7 @@ fn xtream_zive_filmy_serialy_program() {
     // krátky program a XMLTV služby
     let e = k.xtream_kratke_epg(&p, 101, Some(2)).unwrap();
     assert_eq!(e.iter().map(|r| r.nazov.as_str()).collect::<Vec<_>>(), ["Relácia 0", "Relácia 1"]);
-    let filter = FiltrProgramu::okolo(1_796_412_600).len_kanaly(["jednotka.sk".to_string()]);
+    let filter = FiltrProgramu::okolo(1_796_412_600).len_kanaly(["lipka.sk".to_string()]);
     let program = k.program_zdroja(&v, &filter).unwrap();
     assert_eq!((program.pocet_relacii(), program.nenacitanych), (3, 0));
 
@@ -340,7 +336,7 @@ fn zdroje_a_oblubene_cez_ulozenie() {
     let v2 = k.stanice(zdroje.zdroj("z1").unwrap()).unwrap();
     let stav2 = StavIptv::nacitaj(&mut karta).unwrap();
     assert_eq!(v2.oblubene(&stav2).iter().map(|s| s.meno.as_str()).collect::<Vec<_>>(), ["Šport HD"]);
-    assert_eq!(v2.podla_kluca(stav2.posledna.as_ref().unwrap()).unwrap().meno, "Jednotka");
+    assert_eq!(v2.podla_kluca(stav2.posledna.as_ref().unwrap()).unwrap().meno, "Lipka");
     let mut ids: HashSet<String> = HashSet::new();
     for z in &zdroje.zdroje {
         assert!(ids.insert(z.id.clone()));

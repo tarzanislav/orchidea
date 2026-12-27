@@ -206,13 +206,13 @@ const TERAZ: i64 = 1_796_416_200;
 
 /// Mená staníc: bežné (do 14 znakov), dlhšie (dva riadky) a veľmi dlhé (skrátené „…“).
 const MENA_STANIC: [&str; 8] = [
-    "ČT1 HD",
-    "Nova Cinema HD",
-    "Markíza Krimi",
-    "Discovery Channel HD",
-    "National Geographic Wild HD",
-    "JOJ Family",
-    "Eurosport 2 HD",
+    "Javor HD",
+    "Dolina Kino HD",
+    "Čajka Krimi",
+    "Objaviteľský Kanál HD",
+    "Príroda a Divočina Svet HD",
+    "Juh Rodina",
+    "Breza Šport HD",
     "Stanica s veľmi dlhým menom, ktoré sa nezmestí ani do dvoch riadkov karty",
 ];
 
@@ -568,19 +568,19 @@ fn iptv_stlpce_mena_a_kategorie() {
             assert!((StlpecKategorii::odporucana_sirka(&st) - st.rozmer(268.0).min(365.0)).abs() < 0.5);
         }
     }
-    // 43″ Bežné: meno do 14 znakov celé v jednom riadku karty, „Discovery Channel HD“ v dvoch riadkoch celé
+    // 43″ Bežné: meno do 14 znakov celé v jednom riadku karty, „Objaviteľský Kanál HD“ v dvoch riadkoch celé
     let st = stupnica(95, 54, VelkostPisma::Bezne);
     let o = ziva(st, true, false);
     merat_kontrast(true);
     let mut kr = o.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
     merat_kontrast(false);
     let t: Vec<String> = kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
-    for meno in ["Nova Cinema HD", "Eurosport 2 HD", "Markíza Krimi"] {
+    for meno in ["Dolina Kino HD", "Breza Šport HD", "Čajka Krimi"] {
         assert!(t.iter().any(|c| c == meno), "43″: „{meno}“ nie je celé v riadku: {t:?}");
     }
-    let cele = t.iter().any(|c| c == "Discovery Channel HD")
-        || (t.iter().any(|c| c == "Discovery") && t.iter().any(|c| c == "Channel HD"));
-    assert!(cele, "43″: „Discovery Channel HD“ nie je celé v dvoch riadkoch: {t:?}");
+    let cele = t.iter().any(|c| c == "Objaviteľský Kanál HD")
+        || (t.iter().any(|c| c == "Objaviteľský") && t.iter().any(|c| c == "Kanál HD"));
+    assert!(cele, "43″: „Objaviteľský Kanál HD“ nie je celé v dvoch riadkoch: {t:?}");
     // menu s názvami: najdlhší názov celý (bez „…“) vo všetkých jazykoch
     for j in Jazyk::VSETKY {
         let mut m = orchidea_tv::iptv::menu_iptv(st, orchidea_tv::iptv::CastIptv::ZivaTv, true);

@@ -1653,7 +1653,7 @@ mod skusky {
         assert_eq!(cisti("S3 nazov=Leto, chyba=404"), "S3 nazov=‹skryté› chyba=404");
         // prázdna hodnota a text za ňou
         assert_eq!(
-            cisti("IPTV stanica= Dvojka HD rozlisenie=1920x1080"),
+            cisti("IPTV stanica= Čajka HD rozlisenie=1920x1080"),
             "IPTV stanica=‹skryté› rozlisenie=1920x1080"
         );
         // hodnota do konca riadku
