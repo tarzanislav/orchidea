@@ -220,4 +220,17 @@ fn kinovna(var: &Path, st: StupnicaTv, pripona: &str, v: &Vzhlad) {
     }
     s_obrazkami(&mut s);
     uloz(&s.kresli(v, 1.0).p, var, &format!("kinovna_filmy_{pripona}.png"));
+    // Kinovňa – epizódy (C): náhľad dielu S2 · D3 (ako z Pokračovať v sledovaní) s tlačidlami Prejsť na seriál
+    // a Predchádzajúca epizóda; zameraná Predchádzajúca epizóda
+    use orchidea_tv::s3::{DetailS3, UdalostDetailuS3};
+    let diel = ukazka::diely_s3("s1x2").into_iter().find(|d| d.id == "e1").expect("diel");
+    let mut d = DetailS3::novy(lyra_s3::typy::DetailPolozky::zo_suhrnu(diel), st);
+    for z in d.potrebne_obrazky() {
+        let w = z.sirka as usize;
+        d.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(5, w, w * 9 / 16)));
+    }
+    for _ in 0..3 {
+        d.udalost(UdalostDetailuS3::Kluc(Kluc::Vpravo));
+    }
+    uloz(&d.kresli(v, 1.0).p, var, &format!("kinovna_nahlad_dielu_{pripona}.png"));
 }
