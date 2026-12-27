@@ -69,6 +69,11 @@ pub fn v_pohotovosti() -> bool {
     POHOTOVOST.load(Ordering::Relaxed) != 0
 }
 
+/// Je tento štart tichý (nová verzia nabehla rovno do pohotovosti)? – posudok zdravia potom Domov nevyžaduje.
+pub fn tichy() -> bool {
+    TICHY.load(Ordering::Relaxed)
+}
+
 /// **Pred reštartom do novej verzie:** bude štart tichý? `Some(tv_ukazoval)` = áno (obraz je vypnutý), `None` = nie.
 pub fn pred_restartom() -> Option<bool> {
     tichy_z(POHOTOVOST.load(Ordering::Relaxed), OBRAZ_VYPNUTY.load(Ordering::Relaxed))

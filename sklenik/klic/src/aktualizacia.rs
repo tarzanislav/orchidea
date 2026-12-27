@@ -874,7 +874,9 @@ pub fn domov_stabilny(bezi: bool) {
 /// **H328:** Domov pred aktualizáciou na skúšanú verziu preukázateľne bežal – len vtedy ho posudok zdravia vyžaduje.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn domov_bezal_pred() -> bool {
-    DOMOV_PRED.load(Ordering::Relaxed) == 1
+    // H470: tichý štart (krabička bola pred reštartom v pohotovosti a nabehla do nej) – obraz nikto nevidí, Domov sa
+    // pri posudku zdravia nevyžaduje (inak by sa dobrá verzia v pohotovosti mohla vrátiť); rozhodne beh hlavnej slučky
+    DOMOV_PRED.load(Ordering::Relaxed) == 1 && !crate::tichy_start::tichy()
 }
 
 fn text_pred(verzia: &str, domov: bool) -> String {
