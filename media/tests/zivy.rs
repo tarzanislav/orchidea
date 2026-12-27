@@ -445,7 +445,7 @@ fn zivo_naraz(d: &[u8]) -> Vec<Paket> {
     std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect()
 }
 
-/// Oprava 26. 12. (stanice STVR „nehrá“): rádio Icecast posiela prúd od ľubovoľného bajtu – začiatok uprostred
+/// Oprava 26. 12. (stanice Icecast s MP3 „nehrá“): rádio Icecast posiela prúd od ľubovoľného bajtu – začiatok uprostred
 /// rámca MP3 aj ADTS sa musí nájsť (overený tromi rámcami za sebou) a pakety sú tie isté ako od najbližšieho
 /// celého rámca; začiatok rozpozná aj `zivy_zvuk_pripraveny` (skoršie otvorenie rádia).
 #[test]

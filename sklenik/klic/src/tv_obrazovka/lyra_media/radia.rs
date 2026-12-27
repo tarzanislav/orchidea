@@ -885,17 +885,17 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
 
     #[test]
     fn oprava_26_12_riadok_ciernej_skrinky() {
-        let mut z = ZaznamStanice::novy("sk-stvr-slovensko");
+        let mut z = ZaznamStanice::novy("sk-lipka-1");
         z.riadok_prehravaca(
             "FILM_CHYBA prúd: poškodené dáta: živý prúd: neznámy formát (nie MPEG-TS, MPEG audio)",
         );
         let r = z.riadok(false);
         assert!(
-            r.starts_with("RADIO_STANICA id=sk-stvr-slovensko kodek=- stav_http=- nazov_icy=nie hrala=nie"),
+            r.starts_with("RADIO_STANICA id=sk-lipka-1 kodek=- stav_http=- nazov_icy=nie hrala=nie"),
             "{r}"
         );
         assert!(r.ends_with("dovod=format") && !r.contains("://"), "{r}");
-        let mut z = ZaznamStanice::novy("cz-cro-radiozurnal");
+        let mut z = ZaznamStanice::novy("cz-breza-7");
         z.riadok_prehravaca(
             "FILM verzia=1 subor=prud kontajner=adts tok=- video=- zvuk=AAC zvuk_kodek=aac kanaly=2",
         );

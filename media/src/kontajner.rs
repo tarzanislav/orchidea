@@ -280,7 +280,7 @@ pub const OVERENIE_ZIVEHO: usize = 3;
 
 /// Začiatok surového zvuku v `d`: prvá poloha, odkiaľ ide [`OVERENIE_ZIVEHO`] zhodných rámcov za sebou
 /// (MPEG audio, AAC v ADTS, AC-3 / E-AC-3). Internetové rádio (Icecast) posiela prúd od ľubovoľného bajtu –
-/// začiatok býva uprostred rámca (oprava 26. 12.: stanice STVR nehrali, lebo prvý bajt nebol začiatok rámca).
+/// začiatok býva uprostred rámca (oprava 26. 12.: stanice Icecast s MP3 nehrali, lebo prvý bajt nebol začiatok rámca).
 pub fn zaciatok_zvuku(d: &[u8]) -> Option<(usize, FormatKontajnera)> {
     let n = OVERENIE_ZIVEHO;
     (0..d.len().saturating_sub(4)).find_map(|i| {

@@ -79,7 +79,7 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("lyra.bez_zdroja.znova", "Hledat znovu", "Hľadať znova", "Look again"),
     // oprava 26. 12.: bez zariadenia ukázať cestu k Rádiám (zariadenie nepotrebujú)
-    ("lyra.napoveda.bez_zariadenia", "vlevo – Rádia · Zpět", "vľavo – Rádiá · Späť", "left – Radios · Back"),
+    ("lyra.napoveda.bez_zariadenia", "Rádia · Zpět", "Rádiá · Späť", "Radios · Back"),
     // nápoveda (jeden riadok dole)
     (
         "lyra.napoveda.zoznam",

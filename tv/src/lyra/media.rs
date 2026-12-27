@@ -1884,13 +1884,22 @@ impl MojeMedia {
     fn kresli_bez_zariadenia(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (nadpis, text, tlacidlo) = Self::texty_bez_zariadenia(v.jazyk);
         let mut oblast = self.oblast_obsahu();
-        // oprava 26. 12. (žiadosť A): Rádiá zariadenie nepotrebujú – nápoveda dole „vľavo – Rádiá“
+        // oprava 26. 12. (žiadosť A): Rádiá zariadenie nepotrebujú – nápoveda dole „◀ Rádiá · Späť“; písmo znak ◀
+        // nemá, preto je to nakreslený trojuholník pred textom (smer záložky Rádiá vľavo)
         if self.zalozky.contains(&Zalozka::Radia) {
             let st = &self.stupnica;
-            let z = oblast.y + oblast.h + DOLE * st.popis.velkost;
-            let n = skrat(k, texty::text(v.jazyk, "lyra.napoveda.bez_zariadenia"), oblast.w, st.popis);
-            k.text_v_strede(&n, oblast.x, oblast.w, z, st.popis, v.tema.text_druhy);
-            oblast.h -= rozstup_riadkov(st.popis) + st.rozmer(16.0);
+            let rez = st.popis;
+            let z = oblast.y + oblast.h + DOLE * rez.velkost;
+            let (a, medzera) = (rez.velkost * 0.6, rez.velkost * 0.4);
+            let n =
+                skrat(k, texty::text(v.jazyk, "lyra.napoveda.bez_zariadenia"), oblast.w - a - medzera, rez);
+            let w = a + medzera + k.sirka(&n, rez);
+            let x0 = oblast.x + (oblast.w - w).max(0.0) / 2.0;
+            let yc = z - rez.velkost * 0.42;
+            let f = v.tema.text_druhy;
+            k.mnohouholnik(&[(x0, yc), (x0 + a, yc - a * 0.58), (x0 + a, yc + a * 0.58)], f);
+            k.text(&n, x0 + a + medzera, z, rez, f);
+            oblast.h -= rozstup_riadkov(rez) + st.rozmer(16.0);
         }
         let okno = self.rozloz_okno(k, oblast, nadpis, text, tlacidlo);
         self.kresli_okno(k, v, &okno, false, self.zona == Zona::Obsah && self.hlasenie.is_none());
