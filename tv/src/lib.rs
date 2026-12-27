@@ -28,6 +28,8 @@ pub mod kreslenie;
 pub mod lave_menu;
 /// H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky).
 pub mod lyra;
+/// H477: obrazovka Nahlásiť problém (kategória, text ovládačom, klávesnicou alebo v mobile, fotka z mobilu).
+pub mod nahlasit_problem;
 pub mod napoveda;
 pub mod nastavenia;
 pub mod navigacia;

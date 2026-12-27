@@ -246,6 +246,10 @@ pub enum Druh {
     Suhrn,
     /// kritická udalosť (posiela sa hneď)
     Kriticke,
+    /// **H477:** hlásenie problému od človeka (Nastavenia → Systém → Nahlásiť problém)
+    Problem,
+    /// **H477:** časť fotky k hláseniu problému (base64)
+    ProblemFotka,
 }
 
 impl Druh {
@@ -253,6 +257,8 @@ impl Druh {
         match self {
             Druh::Suhrn => "suhrn",
             Druh::Kriticke => "kriticke",
+            Druh::Problem => crate::problem::DRUH_TEXT,
+            Druh::ProblemFotka => crate::problem::DRUH_FOTKA,
         }
     }
 }
@@ -916,11 +922,26 @@ pub fn desifruj_priecinok(koren: &Path, tajny: &[u8; 32]) -> io::Result<Vysledok
                                 v.kriticke += 1;
                             }
                             let cas = cas_utc(p.cas);
-                            citatelne.push_str(&format!(
-                                "=== prijaté relé {cas} UTC · id {} ===\n{}\n",
-                                p.id,
-                                s.text.trim_end()
-                            ));
+                            // H477: časť fotky k hláseniu problému – zloží sa vedľa (FOTKA_<id>.jpg), do textu len riadok
+                            let text = if s
+                                .text
+                                .lines()
+                                .any(|l| l.strip_prefix("druh=") == Some(crate::problem::DRUH_FOTKA))
+                            {
+                                let hotova = crate::problem::zloz_fotku(&d, &s.text)?;
+                                let cast = s.text.lines().find(|l| l.starts_with("cast=")).unwrap_or("");
+                                format!(
+                                    "fotka k hláseniu problému ({cast}){}",
+                                    hotova.map_or(String::new(), |f| format!(
+                                        " – hotová: {}",
+                                        f.file_name().unwrap_or_default().to_string_lossy()
+                                    ))
+                                )
+                            } else {
+                                s.text.trim_end().to_string()
+                            };
+                            citatelne
+                                .push_str(&format!("=== prijaté relé {cas} UTC · id {} ===\n{text}\n", p.id));
                         }
                         Err(_) => v.smeti += 1,
                     }

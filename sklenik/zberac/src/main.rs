@@ -53,6 +53,7 @@ mod grafy;
 mod hlasenia;
 // H306: merač internetu domácnosti, HYFA.TXT a koordinácia Hýfy (SIET_INTERNET_*)
 mod internet;
+// H477: hlásenia problému z krabičiek v domácej sieti (text a fotka do `_problemy`)
 #[cfg(any(windows, test))]
 mod namaha;
 mod nasadenie;
@@ -61,6 +62,7 @@ mod okno;
 mod pocasie;
 mod podpis;
 mod prehlad;
+mod problemy;
 mod siet;
 mod sklad;
 // H17: služba sledovania pozretého – nastavenie z okna (PC), odovzdanie serveru a krabičkám, overenie tokenu

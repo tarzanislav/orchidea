@@ -398,6 +398,7 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
             }
             Some("ponuka") => (zber::odpoved(&kluc, &nonce, &format!("ok{}", ponuka(z, &sprava))), None),
+            Some(sklenik_korene::problem::ZIADOST) => crate::problemy::obsluz(z, &kluc, &nonce, &sprava),
             // H17: krabička si pýta nastavenie služby sledovania pozretého (celé len pri vyššej verzii); do okna len
             // verzia a stav, raz na krabičku a verziu – nikdy adresa ani token
             Some(sklenik_korene::sledovanie::ZIADOST) => {
