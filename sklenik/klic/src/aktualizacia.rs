@@ -744,6 +744,12 @@ static POTVRDENE: AtomicBool = AtomicBool::new(false);
 /// A18: potvrdenie skúšanej verzie je zapísané na karte (až potom smie krabička sťahovať médiá).
 static POTVRDENE_NA_KARTE: AtomicBool = AtomicBool::new(false);
 
+/// **27. 12. (krabička 02):** skúšaná verzia je už potvrdená na karte – `rezim()` ostáva „na skúške“ až do reštartu,
+/// Stav krabičky preto ukazuje potvrdenie podľa tohto príznaku.
+pub fn potvrdena_na_karte() -> bool {
+    POTVRDENE_NA_KARTE.load(Ordering::Relaxed)
+}
+
 /// Nová verzia na skúške: lehota na potvrdenie (overená odpoveď zberača).
 pub fn zacni_skusku() {
     let Rezim::NaSkuske { verzia, pokus } = rezim() else { return };

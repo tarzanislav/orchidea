@@ -192,6 +192,12 @@ impl Pevne {
         let aktualizacia = match crate::aktualizacia::rezim() {
             crate::aktualizacia::Rezim::ZKarty => Aktualizacia::ZKarty,
             crate::aktualizacia::Rezim::Potvrdena(v) => Aktualizacia::Potvrdena(v),
+            // 27. 12.: po potvrdení na karte už „potvrdená“ (nie „na skúške“ až do reštartu)
+            crate::aktualizacia::Rezim::NaSkuske { verzia, .. }
+                if crate::aktualizacia::potvrdena_na_karte() =>
+            {
+                Aktualizacia::Potvrdena(verzia)
+            }
             crate::aktualizacia::Rezim::NaSkuske { verzia, .. } => Aktualizacia::NaSkuske(verzia),
         };
         Pevne { krabicka, doska, obraz, zvuk, aktualizacia, uloziska: Vec::new() }
