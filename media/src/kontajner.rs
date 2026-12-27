@@ -248,19 +248,7 @@ pub fn otvor_zivy(
     zdroj: std::sync::Arc<crate::zivy::ZivyZdroj>,
     limity: Limity,
 ) -> Vysledok<Box<dyn Kontajner>> {
-    let od = zdroj.dlzka().saturating_sub(zdroj.v_okne() as u64);
-    let citaj = |p: u64| -> Vysledok<Vec<u8>> {
-        let mut d = vec![0u8; 1024];
-        let n = zdroj.citaj_na(p, &mut d)?;
-        d.truncate(n);
-        Ok(d)
-    };
-    let mut zaciatok = citaj(od)?;
-    if zaciatok.len() >= 10 && zaciatok.starts_with(b"ID3") {
-        let v = zaciatok[6..10].iter().fold(0u64, |x, &b| (x << 7) | (b & 0x7F) as u64);
-        zaciatok = citaj(od + 10 + v + if zaciatok[5] & 0x10 != 0 { 10 } else { 0 })?;
-    }
-    match rozpoznaj(&zaciatok) {
+    match format_ziveho(&zdroj)? {
         Some(FormatKontajnera::MpegTs { .. }) => Ok(Box::new(crate::ts::Ts::otvor_zivy(zdroj, limity)?)),
         Some(FormatKontajnera::MpegAudio) => {
             Ok(Box::new(crate::mpa_subor::SuborMpa::otvor_zivy(zdroj, limity)?))
@@ -283,6 +271,72 @@ pub fn otvor_zivy(
             "živý prúd: neznámy formát (nie MPEG-TS, MPEG audio, AAC, AC-3, MP4 ani Ogg)".into(),
         )),
     }
+}
+
+/// Najviac bajtov od začiatku okna, v ktorých sa hľadá začiatok surového zvuku živého prúdu.
+pub const HLADANIE_ZIVEHO: usize = 64 << 10;
+/// Zhodných rámcov za sebou, ktoré overia začiatok surového zvuku živého prúdu (MPEG audio, ADTS, AC-3).
+pub const OVERENIE_ZIVEHO: usize = 3;
+
+/// Začiatok surového zvuku v `d`: prvá poloha, odkiaľ ide [`OVERENIE_ZIVEHO`] zhodných rámcov za sebou
+/// (MPEG audio, AAC v ADTS, AC-3 / E-AC-3). Internetové rádio (Icecast) posiela prúd od ľubovoľného bajtu –
+/// začiatok býva uprostred rámca (oprava 26. 12.: stanice STVR nehrali, lebo prvý bajt nebol začiatok rámca).
+pub fn zaciatok_zvuku(d: &[u8]) -> Option<(usize, FormatKontajnera)> {
+    let n = OVERENIE_ZIVEHO;
+    (0..d.len().saturating_sub(4)).find_map(|i| {
+        let z = &d[i..];
+        match z[0] {
+            0xFF if crate::adts_subor::ramcov_za_sebou(z, n) >= n => Some((i, FormatKontajnera::Adts)),
+            0xFF if crate::mpa_subor::ramcov_za_sebou(z, n) >= n => Some((i, FormatKontajnera::MpegAudio)),
+            0x0B if z[1] == 0x77 => match crate::ac3_subor::ramcov_za_sebou(z, n) {
+                (k, eac3) if k >= n => Some((i, FormatKontajnera::Ac3 { eac3 })),
+                _ => None,
+            },
+            _ => None,
+        }
+    })
+}
+
+/// Formát živého prúdu z okna zdroja: kontajnery (MPEG-TS, MP4, Ogg) od začiatku okna, surový zvuk od prvého
+/// overeného rámca kdekoľvek v prvých [`HLADANIE_ZIVEHO`] bajtoch; bez toho rozpoznanie len od začiatku.
+fn format_ziveho(zdroj: &crate::zivy::ZivyZdroj) -> Vysledok<Option<FormatKontajnera>> {
+    let od = zdroj.dlzka().saturating_sub(zdroj.v_okne() as u64);
+    let citaj = |p: u64, n: usize| -> Vysledok<Vec<u8>> {
+        let mut d = vec![0u8; n];
+        let n = zdroj.citaj_na(p, &mut d)?;
+        d.truncate(n);
+        Ok(d)
+    };
+    let mut za_id3 = od;
+    let mut zaciatok = citaj(od, 1024)?;
+    if zaciatok.len() >= 10 && zaciatok.starts_with(b"ID3") {
+        let v = zaciatok[6..10].iter().fold(0u64, |x, &b| (x << 7) | (b & 0x7F) as u64);
+        za_id3 = od + 10 + v + if zaciatok[5] & 0x10 != 0 { 10 } else { 0 };
+        zaciatok = citaj(za_id3, 1024)?;
+    }
+    let f = rozpoznaj(&zaciatok);
+    if matches!(
+        f,
+        Some(
+            FormatKontajnera::MpegTs { .. }
+                | FormatKontajnera::Mp4
+                | FormatKontajnera::QuickTime
+                | FormatKontajnera::Ogg
+        )
+    ) {
+        return Ok(f);
+    }
+    let okno = citaj(za_id3, HLADANIE_ZIVEHO)?;
+    Ok(zaciatok_zvuku(&okno).map(|(_, f)| f).or(f))
+}
+
+/// Je v okne živého prúdu už overený začiatok surového zvuku (rádio)? Živý prúd sa potom môže otvoriť skôr ako
+/// po plnom predstihu pre MPEG-TS (oprava 26. 12.: rádio AAC začínalo až po ~10 s).
+pub fn zivy_zvuk_pripraveny(zdroj: &crate::zivy::ZivyZdroj) -> bool {
+    matches!(
+        format_ziveho(zdroj),
+        Ok(Some(FormatKontajnera::MpegAudio | FormatKontajnera::Adts | FormatKontajnera::Ac3 { .. }))
+    )
 }
 
 /// Otvorí kontajner podľa obsahu zdroja.

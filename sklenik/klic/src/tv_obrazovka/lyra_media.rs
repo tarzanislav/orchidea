@@ -392,6 +392,10 @@ impl Lyra {
             l.praca.pridaj(Uloha::PrehladKrabicky { miesto: id });
         }
         l.skontroluj_zariadenia(true);
+        // oprava 26. 12. (žiadosť A): bez zariadenia sa LÝRA otvorí na Rádiách (hrajú aj bez USB kľúča)
+        if l.s.bez_zariadenia_na_radia() {
+            println!("TV {MENO}: bez zariadenia – otvorené Rádiá");
+        }
         Ok(l)
     }
 

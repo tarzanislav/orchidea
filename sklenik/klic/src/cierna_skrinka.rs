@@ -774,6 +774,8 @@ fn je_ipv6_alebo_mac(w: &str) -> bool {
 /// Značky dôležitých riadkov denníka (chyby, poistka, pády, reštarty, aktualizácie, sieť). **H396:** zoznam bez
 /// pevnej dĺžky (pri zlúčení vetiev sa dĺžka poľa rozchádzala).
 const DOLEZITE: &[&str] = &[
+    // oprava 26. 12. (D, žiadosť A): jeden riadok za stanicu rádia – kodek, HTTP, ICY, hrala, prvý zvuk, dôvod
+    "RADIO_STANICA",
     // H373: fázy štartu od jadra po Domov a pomalé úseky slučky; prvý štart kľúča
     "START_FAZA",
     "START_PRVY",
