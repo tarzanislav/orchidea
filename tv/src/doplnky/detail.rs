@@ -176,7 +176,10 @@ impl DetailDoplnku {
                 PrikazDetailuVod::Zavriet => Some(PrikazDetailuDoplnku::Zavriet),
                 // H202: detail doplnku obľúbené IPTV nevedie (`nastav_oblubeny` sa nevolá)
                 // H441: pamäť polohy je len IPTV – detail doplnku stav pozerania nedostane
-                PrikazDetailuVod::Oblubeny(_) | PrikazDetailuVod::Pokracuj(_) => None,
+                PrikazDetailuVod::Oblubeny(_)
+                | PrikazDetailuVod::Pokracuj(_)
+                | PrikazDetailuVod::Stiahni(_)
+                | PrikazDetailuVod::StiahniSeriu(_) => None,
             }),
             prekresli: o.prekresli,
         }

@@ -45,6 +45,35 @@ pub struct Serial {
     pub meno: String,
     /// rok alebo dátum vydania, ako ho služba poslala
     pub rok: Option<String>,
+    /// adresa obalu (H469 – plagát v mriežke; len adresa bez prihlasovacích údajov)
+    pub obal: Option<String>,
+}
+
+/// **H469:** živá stanica (všetky, aj bez archívu) – Živá TV v okne.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StanicaKatalogu {
+    pub id: u64,
+    /// poradové číslo služby (`num`)
+    pub cislo: Option<u32>,
+    pub meno: String,
+    /// `category_id` (prvé je hlavné)
+    pub kategorie: Vec<String>,
+    /// adresa loga (len bez prihlasovacích údajov)
+    pub logo: Option<String>,
+    /// dni archívu (0 = bez archívu)
+    pub archiv_dni: u32,
+}
+
+/// **H469:** údaje seriálu pre detail (z `get_series_info`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InfoSerialu {
+    pub popis: Option<String>,
+    pub zaner: Option<String>,
+    pub herci: Option<String>,
+    pub reziser: Option<String>,
+    pub datum: Option<String>,
+    pub hodnotenie: Option<f64>,
+    pub obal: Option<String>,
 }
 
 /// Stanica s archívom.
@@ -65,6 +94,12 @@ pub struct Film {
     pub zaner: Option<String>,
     /// jazyky zvuku z `info.audio` (ak ich služba dáva) **\[H\]**
     pub jazyky: Vec<String>,
+    /// H469: popis, réžia, herci, hodnotenie a veľký plagát (detail v okne)
+    pub popis: Option<String>,
+    pub reziser: Option<String>,
+    pub herci: Option<String>,
+    pub hodnotenie: Option<f64>,
+    pub plagat: Option<String>,
 }
 
 /// Diely seriálu.
@@ -72,6 +107,8 @@ pub struct Film {
 pub struct Diely {
     pub serial: String,
     pub diely: Vec<DielXtream>,
+    /// H469: údaje seriálu pre detail
+    pub info: InfoSerialu,
 }
 
 impl Diely {
@@ -132,11 +169,40 @@ fn film_r(r: &Riadok) -> Option<FilmXtream> {
 }
 
 fn r_serial(s: &Serial) -> Riadok {
-    vec![s.id.to_string(), s.meno.clone(), t(s.rok.clone())]
+    vec![s.id.to_string(), s.meno.clone(), t(s.rok.clone()), t(s.obal.clone())]
 }
 
 fn serial_r(r: &Riadok) -> Option<Serial> {
-    Some(Serial { id: cislo(r, 0)?, meno: r.get(1)?.clone(), rok: text(r, 2) })
+    Some(Serial { id: cislo(r, 0)?, meno: r.get(1)?.clone(), rok: text(r, 2), obal: text(r, 3) })
+}
+
+fn r_stanica_katalogu(s: &StanicaKatalogu) -> Riadok {
+    vec![
+        s.id.to_string(),
+        t(s.cislo),
+        s.meno.clone(),
+        s.kategorie.join(","),
+        t(s.logo.clone()),
+        s.archiv_dni.to_string(),
+    ]
+}
+
+fn stanica_katalogu_r(r: &Riadok) -> Option<StanicaKatalogu> {
+    Some(StanicaKatalogu {
+        id: cislo(r, 0)?,
+        cislo: cislo(r, 1),
+        meno: r.get(2)?.clone(),
+        kategorie: text(r, 3).map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        logo: text(r, 4),
+        archiv_dni: cislo(r, 5).unwrap_or(0),
+    })
+}
+
+/// H469: adresa obrázka bez prihlasovacích údajov účtu (meno ani heslo v nej nie sú) – inak sa nikam neuloží.
+fn bez_tajomstiev(adresa: Option<String>, p: &PrihlasenieXtream) -> Option<String> {
+    let a = adresa?;
+    let obsahuje = |x: &str| !x.is_empty() && a.contains(x);
+    (!obsahuje(&p.heslo) && !(p.meno.len() >= 3 && obsahuje(&p.meno))).then_some(a)
 }
 
 fn r_stanica(s: &StanicaArchivu) -> Riadok {
@@ -331,7 +397,27 @@ impl Katalog {
     pub fn filmy(&mut self, kategoria: Option<&str>) -> Result<Vec<FilmXtream>, Chyba> {
         let meno = format!("filmy-{}", kategoria.unwrap_or("vsetky"));
         let par: Vec<(&str, &str)> = kategoria.map(|k| ("category_id", k)).into_iter().collect();
-        self.zoznam(&meno, |k| rozober_filmy(&k.api(Some("get_vod_streams"), &par)?), r_film, film_r)
+        self.zoznam(
+            &meno,
+            |k| {
+                let p = k.p.clone();
+                let mut v = rozober_filmy(&k.api(Some("get_vod_streams"), &par)?)?;
+                for f in &mut v {
+                    f.plagat = bez_tajomstiev(f.plagat.take(), &p);
+                }
+                Ok(v)
+            },
+            |f| {
+                let mut r = r_film(f);
+                r.push(t(f.plagat.clone()));
+                r
+            },
+            |r| {
+                let mut f = film_r(r)?;
+                f.plagat = text(r, 4);
+                Some(f)
+            },
+        )
     }
 
     /// Seriály kategórie (`None` = všetky).
@@ -341,8 +427,16 @@ impl Katalog {
         self.zoznam(
             &meno,
             |k| {
+                let p = k.p.clone();
                 let v = rozober_serialy(&k.api(Some("get_series"), &par)?)?;
-                Ok(v.into_iter().map(|s| Serial { id: s.id, meno: s.meno, rok: s.datum }).collect())
+                Ok(v.into_iter()
+                    .map(|s| Serial {
+                        id: s.id,
+                        meno: s.meno,
+                        rok: s.datum,
+                        obal: bez_tajomstiev(s.obal, &p),
+                    })
+                    .collect())
             },
             r_serial,
             serial_r,
@@ -382,17 +476,31 @@ impl Katalog {
                 if film.meno.starts_with("Film ") && !zaklad.meno.is_empty() {
                     film.meno = zaklad.meno.clone();
                 }
+                let plagat = bez_tajomstiev(d.plagat_velky.or(film.plagat.clone()), &k.p);
                 Ok(vec![Film {
-                    film,
                     trvanie_s: d.trvanie_s,
                     datum: d.datum,
                     zaner: d.zaner,
                     jazyky: jazyky_zvuku(&b),
+                    popis: d.popis,
+                    reziser: d.reziser,
+                    herci: d.herci,
+                    hodnotenie: film.hodnotenie,
+                    plagat,
+                    film,
                 }])
             },
             |f| {
                 let mut r = r_film(&f.film);
                 r.extend([t(f.trvanie_s), t(f.datum.clone()), t(f.zaner.clone()), f.jazyky.join(",")]);
+                // H469: ďalšie polia na koniec (staršie riadky pamäte ich nemajú)
+                r.extend([
+                    t(f.popis.clone()),
+                    t(f.reziser.clone()),
+                    t(f.herci.clone()),
+                    t(f.hodnotenie),
+                    t(f.plagat.clone()),
+                ]);
                 r
             },
             |r| {
@@ -404,17 +512,22 @@ impl Katalog {
                     jazyky: text(r, 7)
                         .map(|j| j.split(',').map(str::to_string).collect())
                         .unwrap_or_default(),
+                    popis: text(r, 8),
+                    reziser: text(r, 9),
+                    herci: text(r, 10),
+                    hodnotenie: cislo(r, 11),
+                    plagat: text(r, 12),
                 })
             },
         )?;
         v.into_iter().next().ok_or_else(|| Chyba::Odpoved("get_vod_info: prázdne".into()))
     }
 
-    /// Diely seriálu.
+    /// Diely seriálu (a údaje seriálu pre detail).
     pub fn diely(&mut self, s: &Serial) -> Result<Diely, Chyba> {
         let id = s.id;
         let meno = s.meno.clone();
-        // prvý riadok nesie meno seriálu (prázdne id), ďalšie diely
+        // prvý riadok nesie meno a údaje seriálu (prázdne id), ďalšie diely
         let v = self.zoznam(
             &format!("serial-{id}"),
             |k| {
@@ -422,32 +535,104 @@ impl Katalog {
                     &k.api(Some("get_series_info"), &[("series_id", &id.to_string())])?,
                     id,
                 )?;
-                let mut v =
-                    vec![Err(if d.serial.meno.starts_with("Seriál ") { meno } else { d.serial.meno })];
+                let x = d.serial;
+                let info = InfoSerialu {
+                    popis: x.popis,
+                    zaner: x.zaner,
+                    herci: x.herci,
+                    reziser: x.reziser,
+                    datum: x.datum,
+                    hodnotenie: x.hodnotenie,
+                    obal: bez_tajomstiev(x.obal, &k.p),
+                };
+                let meno = if x.meno.starts_with("Seriál ") { meno } else { x.meno };
+                let mut v = vec![Err((meno, info))];
                 v.extend(d.diely.into_iter().map(Ok));
                 Ok(v)
             },
-            |x: &Result<DielXtream, String>| match x {
+            |x: &Result<DielXtream, (String, InfoSerialu)>| match x {
                 Ok(d) => r_diel(d),
-                Err(m) => vec![String::new(), m.clone()],
+                Err((m, i)) => vec![
+                    String::new(),
+                    m.clone(),
+                    t(i.popis.clone()),
+                    t(i.zaner.clone()),
+                    t(i.herci.clone()),
+                    t(i.reziser.clone()),
+                    t(i.datum.clone()),
+                    t(i.hodnotenie),
+                    t(i.obal.clone()),
+                ],
             },
             |r| {
                 if r.first().is_some_and(String::is_empty) {
-                    Some(Err(r.get(1)?.clone()))
+                    let info = InfoSerialu {
+                        popis: text(r, 2),
+                        zaner: text(r, 3),
+                        herci: text(r, 4),
+                        reziser: text(r, 5),
+                        datum: text(r, 6),
+                        hodnotenie: cislo(r, 7),
+                        obal: text(r, 8),
+                    };
+                    Some(Err((r.get(1)?.clone(), info)))
                 } else {
                     diel_r(r).map(Ok)
                 }
             },
         )?;
         let mut serial = s.meno.clone();
+        let mut info = InfoSerialu::default();
         let mut diely = Vec::new();
         for x in v {
             match x {
                 Ok(d) => diely.push(d),
-                Err(m) => serial = m,
+                Err((m, i)) => {
+                    serial = m;
+                    info = i;
+                }
             }
         }
-        Ok(Diely { serial, diely })
+        Ok(Diely { serial, diely, info })
+    }
+
+    /// **H469:** všetky živé stanice (Živá TV v okne) – z pamäte, inak `get_live_streams`.
+    pub fn stanice(&mut self) -> Result<Vec<StanicaKatalogu>, Chyba> {
+        self.zoznam(
+            "stanice-vsetky",
+            |k| {
+                let p = k.p.clone();
+                let v = orchidea_media::xtream::rozober_stanice(&k.api(Some("get_live_streams"), &[])?)?;
+                Ok(v.into_iter()
+                    .map(|s| StanicaKatalogu {
+                        id: s.id,
+                        cislo: s.cislo,
+                        meno: s.meno,
+                        kategorie: s.kategorie,
+                        logo: bez_tajomstiev(s.logo, &p),
+                        archiv_dni: s.archiv_dni.unwrap_or(0),
+                    })
+                    .collect())
+            },
+            r_stanica_katalogu,
+            stanica_katalogu_r,
+        )
+    }
+
+    /// **H469:** krátky program stanice (teraz a ďalej, `get_short_epg`) – vždy zo servera, pamätá si ho volajúci.
+    pub fn kratky_program(&mut self, stream_id: u64) -> Result<Vec<Relacia>, Chyba> {
+        let b = self.api(Some("get_short_epg"), &[("stream_id", &stream_id.to_string()), ("limit", "4")])?;
+        let mut v = rozober_kratke_epg(&b)?;
+        v.sort_by_key(|r| r.zaciatok);
+        Ok(v)
+    }
+
+    /// **H469:** obrázok (plagát, logo) z adresy, najviac `najviac` bajtov – adresu dáva katalóg (bez hesla).
+    pub fn obrazok(&mut self, adresa: &str, najviac: usize) -> Result<Vec<u8>, Chyba> {
+        match self.klient.otvor(adresa) {
+            Ok(mut o) => o.cele(najviac),
+            Err(e) => Err(e),
+        }
     }
 
     /// Program stanice: `get_simple_data_table` (celý program aj s dňami archívu), keď je prázdny,

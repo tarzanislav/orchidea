@@ -130,6 +130,11 @@ pub enum PrikazStanic {
     Historia,
     /// Živá TV – ľavé menu: zdroje IPTV (správa zdrojov)
     Zdroje,
+    /// **H469:** Živá TV – ľavé menu: Návrh k stiahnutiu, Sťahovanie, Nastavenia (len
+    /// [`super::ZivaTv::so_stahovanim`])
+    Navrh,
+    Stahovanie,
+    Nastavenia,
     /// Živá TV – prepínač ľavého menu: `true` = ikony s názvami; hostiteľ voľbu uloží
     MenuRozbalene(bool),
     Zavriet,
