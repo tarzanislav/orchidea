@@ -341,6 +341,7 @@ mod skusky {
     use super::*;
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
     fn h477_subor_hlasenia_tam_a_spat() {
         let t = text_suboru("zvuk", "Riadok 1\n\nRiadok 3", "2026-12-27 10:11:12");
         assert_eq!(
@@ -364,6 +365,7 @@ mod skusky {
 
     /// **H482:** neodoslaných hlásení na kľúči najviac 20 – najstaršie (aj fotky) preč, iné súbory ostanú.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
     fn h482_najviac_hlaseni_na_kluci() {
         let koren =
             (if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() })

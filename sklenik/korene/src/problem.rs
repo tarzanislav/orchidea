@@ -254,6 +254,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
     fn h477_ulozenie_v_zberaci_nic_neprepise() {
         let d = priecinok("zberac");
         let a = uloz_v_zberaci(&d, "2026-12", "02 X96 (fe80::1)", "2026-12-27_10-00-00", "a", Some(b"jpg"))
@@ -268,6 +269,7 @@ mod skusky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
     fn h477_fotka_po_castiach_cez_rele() {
         let d = priecinok("pc");
         let jpeg: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
