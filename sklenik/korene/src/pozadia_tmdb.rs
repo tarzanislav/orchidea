@@ -29,11 +29,11 @@ use crate::krajiny::Druh;
 pub const ZIADOST: &str = "pozadia-tmdb";
 /// Priečinok v koreni meraní zberača (`MERANIA\_setric-pozadia\`).
 pub const PRIECINOK_ZBERACA: &str = "_setric-pozadia";
-/// **Priečinok pribalených pozadí na 2. oddiele kľúča** (súkromný obraz Zapisovača – „Pribaliť údaje z tohto PC“):
-/// obrázky s menom zberača a ZOZNAM.TXT (len pribalené riadky). Podpriečinok priečinka pozadí šetriča H483
-/// (`ORCHIDEA/PAMAT/POZADIA-TMDB/`) – údržba H483 maže v ňom `.jpg` bez záznamu vo svojom priebehu, podpriečinok
-/// nechá; šetrič ich číta podľa ZOZNAM.TXT a po [`OBNOVIT_PO_DNOCH`] dňoch od stiahnutia ich zmaže ([`zastarane`]).
-pub const PRIECINOK_KARTY: &str = "ORCHIDEA/PAMAT/POZADIA-TMDB/PRIBALENE";
+/// **Priečinok pozadí šetriča Filmy na 2. oddiele kľúča** (H483 – šetrič ho číta): pribalené Zapisovačom
+/// (súkromný obraz – „Pribaliť údaje z PC“) aj skopírované zo zberača – obrázky s menom zberača a ZOZNAM.TXT.
+/// Šetrič pribalené nikdy nemaže a staršie ako [`OBNOVIT_PO_DNOCH`] dní neukáže; zmaže ich KLÍČ ([`zastarane`]).
+/// V tom istom priečinku má H483 aj vlastný zber (`stav.txt`) – kto maže, maže len riadky ZOZNAM.TXT.
+pub const PRIECINOK_KARTY: &str = "ORCHIDEA/PAMAT/POZADIA-TMDB";
 /// Zoznam obrázkov priečinka (prepisuje sa – synchronizácia ho prenáša celý, len server → PC).
 pub const ZOZNAM: &str = "ZOZNAM.TXT";
 /// **Podmienky TMDB (najviac 6 mesiacov):** obrázok starší ako toľko dní od stiahnutia sa zmaže.

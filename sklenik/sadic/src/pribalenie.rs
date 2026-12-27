@@ -9,7 +9,7 @@
 //! | [`SUBOR_KRAJIN`] (koreň 1. oddielu) | `_krajiny\KRAJINY.TXT` | riadky pamäte krajín len pre tituly z vybraných označení a **len zdroja `wikidata`** – riadky zdroja `tmdb` nie (podmienky TMDB) ([`text_krajin`]) |
 //! | [`SUBOR_JAZYKOV`] (koreň 1. oddielu) | `_krajiny\JAZYKY.TXT` | **H428:** jazyk originálu a anglický názov – tie isté tituly a tiež **len zdroj `wikidata`** ([`text_jazykov`]) |
 //! | `ORCHIDEA/PAMAT/SETRICE/<balík>/` (2. oddiel) | `_setrice\<balík>\` | výber pre krabičku tento mesiac ako od zberača (`setrice::vyber`, stratégia z `ROZVRH.TXT`), len celé obrázky (veľkosť a odtlačok), `ZOZNAM.TXT` len s nimi ([`setrice`]) |
-//! | `ORCHIDEA/PAMAT/POZADIA-TMDB/PRIBALENE/` (2. oddiel) | `_setric-pozadia\` | **H484:** pozadia šetriča Filmy zo servera zberača – **najnovšie tituly najprv**, všetky, ktoré sa zmestia do [`NAJVIAC_POZADI_B`] a [`NAJVIAC_POZADI`], len celé (veľkosť, začiatok JPEG) a čerstvé (podmienky TMDB – nie tie, ktorým o týždeň vyprší 120 dní); `ZOZNAM.TXT` len s nimi ([`pozadia`]) |
+//! | `ORCHIDEA/PAMAT/POZADIA-TMDB/` (2. oddiel – číta ho šetrič Filmy H483) | `_setric-pozadia\` | **H484:** pozadia šetriča Filmy zo servera zberača – **najnovšie tituly najprv**, všetky, ktoré sa zmestia do [`NAJVIAC_POZADI_B`] a [`NAJVIAC_POZADI`], len celé (veľkosť, začiatok JPEG) a čerstvé (podmienky TMDB – nie tie, ktorým o týždeň vyprší 120 dní); `ZOZNAM.TXT` len s nimi ([`pozadia`]) |
 //!
 //! KLÍČ súbory z 1. oddielu pri prvom štarte prevezme do pamäte párovania a krajín (overí `server=` proti svojej
 //! adrese S3) a zmaže ich (`klic/src/s3/prevzatie_obrazu.rs`); šetriče na 2. oddiele už sú tam, kde ich krabička má.

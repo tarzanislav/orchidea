@@ -437,6 +437,9 @@ mod domov_zberaca;
 // H460: uložená knižnica S3 cez zberač – proces 1 (relé) aj súbory výmeny pre vlákno S3
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod kniznica_zberaca;
+// H484: pozadia šetriča Filmy pribalené na kľúči a zo zberača v domácej sieti (120 dní TMDB) – zapojí H483/A
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod pozadia_zo_zberaca;
 // H430 (D): týždenný zoznam rádií LÝRY zo zberača – otázka procesu 1, prijatý zoznam v /run (krok R6)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod radia_zberaca;
