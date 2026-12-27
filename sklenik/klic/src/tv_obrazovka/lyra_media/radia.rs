@@ -39,10 +39,10 @@ use super::{
 };
 use crate::s3::MiestoS3;
 
-/// Záložky LÝRY, ktoré hostiteľ ponúka: Rádiá a vlastné médiá (Hry pridá úloha Hier – H436).
-pub(super) const ZALOZKY: [orchidea_tv::lyra::Zalozka; 5] = {
+/// Záložky LÝRY, ktoré hostiteľ ponúka: Rádiá, vlastné médiá a Hry (H436 – `hry.rs`).
+pub(super) const ZALOZKY: [orchidea_tv::lyra::Zalozka; 6] = {
     use orchidea_tv::lyra::Zalozka as Z;
-    [Z::Radia, Z::Hudba, Z::Videa, Z::Fotky, Z::Priecinky]
+    [Z::Radia, Z::Hudba, Z::Videa, Z::Fotky, Z::Hry, Z::Priecinky]
 };
 
 /// Slot pamäte rádií v priečinku nastavení LÝRY.
@@ -159,6 +159,11 @@ impl Radia {
                 self.pamat.je_oblubena(&s.id),
             )),
         }
+    }
+
+    /// Jazyk obrazovky (H436: aj pre obsah záložky Hry).
+    pub(super) fn jazyk(&self) -> Jazyk {
+        self.jazyk
     }
 
     /// Obsah záložky Rádiá pre žiadosť obrazovky a položka, na ktorú sa zamerať (naposledy počúvaná stanica).
