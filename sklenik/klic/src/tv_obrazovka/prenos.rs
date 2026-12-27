@@ -78,6 +78,29 @@ fn minut(koniec: Instant) -> u32 {
     koniec.saturating_duration_since(Instant::now()).as_secs().div_ceil(60) as u32
 }
 
+/// **H477:** čo sa z telefónu robí – prenos súborov (H429) alebo Nahlásiť problém (`nahlasit.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ZTelefonu {
+    Fotky,
+    Problem,
+}
+
+/// **H477:** relácia podľa druhu (jedno miesto volania v `beh`). Vráti `true`, keď správca systému zavrel vstup.
+pub(super) fn relacia(
+    druh: ZTelefonu,
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    v: &Vzhlad,
+    ine: &mut Vec<Vstup>,
+) -> bool {
+    match druh {
+        ZTelefonu::Fotky => relacia_prenosu(o, st, vstup, odosli, v, ine),
+        ZTelefonu::Problem => super::nahlasit::relacia_problemu(o, st, vstup, odosli, v, ine),
+    }
+}
+
 /// **Relácia prenosu.** Vráti `true`, keď správca systému zavrel vstup.
 pub(super) fn relacia_prenosu(
     o: &mut Obrazovka,

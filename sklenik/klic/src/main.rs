@@ -464,6 +464,11 @@ mod album_sukromne;
 mod albumy;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prenos_z_telefonu;
+// H477: Nahlásiť problém – stránka pre mobil v domácej sieti, fotka, uloženie na kľúč a doručenie zberaču vlastníka
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod nahlasenie_z_telefonu;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod problem_hlasenie;
 // H216 (A, 11. 12. 2026): šetrič „Filmy zo servera médií“ – pozadia filmov S3 z pamäte plagátov na karte (bez siete)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod setric_filmy;

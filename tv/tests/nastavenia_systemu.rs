@@ -1499,6 +1499,10 @@ fn h327_kopia_systemu_len_na_ziadost() {
     na(&mut n, R::KopiaSystemu);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::KopiaSystemu));
     assert_eq!(n.zameranie(), Some(R::KopiaSystemu), "Nastavenia ostali, ako boli");
+    // H477: Nahlásiť problém hneď za ním – OK vráti príkaz (obrazovku otvorí hostiteľ)
+    assert_eq!(r.get(i + 1), Some(&R::NahlasitProblem));
+    na(&mut n, R::NahlasitProblem);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::NahlasitProblem));
     // na 02 sa nič neposúva
     let mut zle = Vec::new();
     for vp in [VelkostPisma::Mensie, VelkostPisma::Bezne] {
@@ -1924,6 +1928,8 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
             R::HlaseniaVon,
             R::Teplota,
             R::KopiaSystemu,
+            // H477: Nahlásiť problém za Vyrobiť nový kľúč ORCHIDEA
+            R::NahlasitProblem,
         ]
     );
     // všetky riadky obrazovky (aj podľa druhu šetriča) – každý práve na jednej stránke
@@ -1958,6 +1964,7 @@ fn h422_zaradenie_zakladne_a_rozsirene() {
         R::SetricBaliky,
         R::AlbumSukromne,
         R::KopiaSystemu,
+        R::NahlasitProblem,
         R::S3PoStarte,
         R::DniPocasia,
         R::HlaseniaVon,

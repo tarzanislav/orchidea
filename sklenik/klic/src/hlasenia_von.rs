@@ -1283,6 +1283,32 @@ fn vlakno() {
     }
 }
 
+/// **H477 – hlásenie problému cez kanál hlásení:** len zapnuté hlásenia (režim používateľa), súhlas na krabičke
+/// (H364) a bez pozastavenia na diaľku. Text hlásenia (najviac 2 časti) a menšia fotka `fotka_rele` po častiach
+/// (base64, `sklenik_korene::problem`) sa zašifrujú a zaradia pred súhrn; PC fotku zloží. `false` = neodošle sa
+/// (hlásenie ostane na kľúči).
+pub fn zarad_problem(h: &sklenik_korene::problem::Hlasenie, fotka_rele: Option<Vec<u8>>) -> bool {
+    if !AKTIVNE.load(Ordering::Relaxed)
+        || !suhlas()
+        || s_globalnym(|g| g.planovac.pravidla.pozastavene).unwrap_or(true)
+    {
+        return false;
+    }
+    let Some(skrinka) = cs::snimka() else { return false };
+    if !hl::je_pseudonym(&skrinka.pseudonym) {
+        return false;
+    }
+    let (id, cas) = (nove_id(), cs::datum_a_cas(unix()).1);
+    let hlavicka = |d: Druh| hl::hlavicka(d, &id, &skrinka.pseudonym, &cas);
+    let mut texty = hl::rozdel(&hlavicka(Druh::Problem), &h.riadky(), hl::NAJVIAC_TEXT_B, 2);
+    if let Some(f) = fotka_rele {
+        let riadky = sklenik_korene::problem::riadky_fotky(&f);
+        texty.extend(hl::rozdel(&hlavicka(Druh::ProblemFotka), &riadky, hl::NAJVIAC_TEXT_B, 40));
+    }
+    let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
+    spravy.len() == texty.len() && s_globalnym(|g| g.planovac.zarad(Druh::Problem, spravy)).is_some()
+}
+
 /// Náhodné id hlásenia (8 šestnástkových číslic).
 fn nove_id() -> String {
     nahoda::<4>().unwrap_or([0; 4]).iter().map(|b| format!("{b:02x}")).collect()

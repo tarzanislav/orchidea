@@ -646,6 +646,8 @@ pub enum PrikazSystemu {
     /// **H327:** „Kópia systému“ – hostiteľ zavrie Nastavenia a požiada správcu systému o ponuku kópie na disk USB
     /// (otázky, overenie disku a dve potvrdenia sú jeho – H318); nič sa tým ešte nezapisuje
     KopiaSystemu,
+    /// **H477:** „Nahlásiť problém“ – hostiteľ zavrie Nastavenia a otvorí obrazovku `crate::nahlasit_problem`
+    NahlasitProblem,
     /// **H376, H382:** „Vypnúť krabičku“ – hostiteľ zavrie Nastavenia a požiada správcu systému o vypnutie; ponuka
     /// (Vypnúť = pohotovosť · Reštartovať · Vypnúť obraz · Späť) a pohotovosť sú jeho
     VypnutKrabicku,
@@ -718,6 +720,8 @@ pub enum RiadokSystemu {
     AlbumSukromne,
     /// **H327:** „Kópia systému“ – úkon (kópia karty na disk USB, len keď to hostiteľ vie)
     KopiaSystemu,
+    /// **H477:** „Nahlásiť problém“ – úkon (obrazovka hlásenia; len keď to hostiteľ vie – ako kópia systému)
+    NahlasitProblem,
     /// **H340:** „Spustiť *meno S3* hneď po štarte“ (Vypnuté / Zapnuté) – H422: Základné, skupina Filmy a televízia
     S3PoStarte,
     /// **H383:** „Počasie na Domove“ (3 dni / 5 dní / 7 dní) – v skupine Obraz pod vzhľadom obdobia
@@ -792,6 +796,7 @@ impl RiadokSystemu {
             RiadokSystemu::SetricBaliky => "nastavenia.setric.baliky",
             RiadokSystemu::AlbumSukromne => "nastavenia.album.sukromne",
             RiadokSystemu::KopiaSystemu => "nastavenia.kopia_systemu",
+            RiadokSystemu::NahlasitProblem => "nastavenia.nahlasit_problem",
             RiadokSystemu::S3PoStarte => "nastavenia.s3_po_starte",
             RiadokSystemu::DniPocasia => "nastavenia.dni_pocasia",
             RiadokSystemu::HlaseniaVon => "nastavenia.hlasenia_von",
@@ -1212,9 +1217,10 @@ impl NastaveniaSystemu {
         if u.teplota_c.is_some() {
             p.push(Prvok::Riadok(R::Teplota));
         }
-        // H327: kópia systému na disk USB len na žiadosť odtiaľto (sama sa ponúkne iba pri úplne prázdnom disku)
+        // H327, H477: „Vyrobiť nový kľúč ORCHIDEA“ len na žiadosť odtiaľto (nikdy sa neponúka sám)
         if u.kopia_systemu {
             p.push(Prvok::Riadok(R::KopiaSystemu));
+            p.push(Prvok::Riadok(R::NahlasitProblem));
         }
         // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
         p.push(Prvok::Poznamka("nastavenia.tmdb"));
@@ -2198,6 +2204,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::KopiaSystemu => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::KopiaSystemu), prekresli: None }
                     }
+                    RiadokSystemu::NahlasitProblem => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::NahlasitProblem), prekresli: None }
+                    }
                     RiadokSystemu::VypnutKrabicku => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::VypnutKrabicku), prekresli: None }
                     }
@@ -2391,6 +2400,7 @@ impl NastaveniaSystemu {
                         | RiadokSystemu::ZdrojeIptv
                         | RiadokSystemu::ServerMedii
                         | RiadokSystemu::KopiaSystemu
+                        | RiadokSystemu::NahlasitProblem
                         | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         RiadokSystemu::SetricUkazka => {
                             Some(texty::text(j, "nastavenia.setric.spustit").to_string())
