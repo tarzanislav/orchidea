@@ -43,6 +43,8 @@ pub mod pocasie;
 mod pole;
 /// H337: miesto domácnosti (`_poloha.txt`) pre počasie Domova – samostatná cesta zberač → krabička, odtlačok BLAKE3.
 pub mod poloha;
+/// H484: pozadia šetriča Filmy z TMDB – priečinok `_setric-pozadia` zberača, ZOZNAM.TXT, index pre krabičky (LAN).
+pub mod pozadia_tmdb;
 /// H477: „Nahlásiť problém“ z krabičky – zostavenie, uloženie v zberači (domáca sieť), zloženie fotky na PC (relé).
 pub mod problem;
 /// H430: týždenný zoznam rádií LÝRY zo zberača (len domáca sieť).

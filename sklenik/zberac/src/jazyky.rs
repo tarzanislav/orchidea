@@ -541,7 +541,11 @@ mod skusky {
     }
 
     fn s_tokenom() -> Nastavenie {
-        Nastavenie { wikidata: true, tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb }
+        Nastavenie {
+            wikidata: true,
+            tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb,
+            pozadia_gb: None,
+        }
     }
 
     #[test]

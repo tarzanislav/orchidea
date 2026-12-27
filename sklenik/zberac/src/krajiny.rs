@@ -70,11 +70,13 @@ pub struct Nastavenie {
     pub wikidata: bool,
     /// `tmdb_token=` – API Read Access Token (v4, ide v poli `Authorization: Bearer`)
     pub tmdb: Option<Tajne>,
+    /// **H484:** `pozadia_gb=` – limit priečinka pozadí šetriča `_setric-pozadia` (GB; nič = 10)
+    pub pozadia_gb: Option<u32>,
 }
 
 impl Default for Nastavenie {
     fn default() -> Self {
-        Nastavenie { wikidata: true, tmdb: None }
+        Nastavenie { wikidata: true, tmdb: None, pozadia_gb: None }
     }
 }
 
@@ -96,6 +98,10 @@ impl Nastavenie {
                 ("krajiny_wikidata", "ano" | "áno") => n.wikidata = true,
                 ("krajiny_wikidata", "nie") => n.wikidata = false,
                 ("krajiny_wikidata", _) => upozornenia.push("krajiny_wikidata má byť ano alebo nie"),
+                ("pozadia_gb", v) => match v.parse::<u32>() {
+                    Ok(g) if (1..=2000).contains(&g) => n.pozadia_gb = Some(g),
+                    _ => upozornenia.push("pozadia_gb má byť celé číslo 1 až 2000 (GB)"),
+                },
                 ("tmdb_token", "") => n.tmdb = None,
                 ("tmdb_token", v) => match token(v) {
                     Some(x) => n.tmdb = Some(x),
@@ -111,12 +117,17 @@ impl Nastavenie {
 
     /// Text na prenos a uloženie (rovnaké nastavenie = rovnaký text).
     pub fn do_textu(&self) -> String {
-        format!(
+        let mut t = format!(
             "# ORCHIDEA – krajina pôvodu titulov (H217): nastavenie servera zberača\n\
              krajiny_wikidata={}\ntmdb_token={}\n",
             if self.wikidata { "ano" } else { "nie" },
             self.tmdb.as_ref().map_or("", |t| t.odhal())
-        )
+        );
+        // H484: len keď je – staršie nastavenie má ten istý text a odtlačok ako pred H484
+        if let Some(g) = self.pozadia_gb {
+            t += &format!("pozadia_gb={g}\n");
+        }
+        t
     }
 
     /// Odtlačok textu (BLAKE3, šestnástkovo) – PC a server porovnávajú len odtlačky.
@@ -858,7 +869,7 @@ struct Spolocne {
 static STAV: Mutex<Spolocne> = Mutex::new(Spolocne {
     krajiny: None,
     jazyky: None,
-    nastavenie: Nastavenie { wikidata: true, tmdb: None },
+    nastavenie: Nastavenie { wikidata: true, tmdb: None, pozadia_gb: None },
     od_pc: None,
 });
 static BUDIK: Condvar = Condvar::new();
@@ -953,6 +964,21 @@ fn s_tokenom_z_okna(mut n: Nastavenie, sledovanie: Option<&Path>) -> Nastavenie 
         n.tmdb = s.kluc_tmdb().and_then(token);
     }
     n
+}
+
+/// **H484 – pre zberač pozadí šetriča:** kľúč TMDB (`tmdb_token` z nastavenia, inak pole **Kľúč TMDB** okna – aj
+/// kľúč API v3) a limit priečinka `pozadia_gb`. Kľúč len do otázky na TMDB, nikdy do denníka.
+pub(crate) fn pre_pozadia(sledovanie: Option<&Path>) -> (Option<Tajne>, Option<u64>) {
+    let n = STAV.lock().unwrap_or_else(|e| e.into_inner()).nastavenie.clone();
+    let gb = n.pozadia_gb.map(u64::from);
+    if n.tmdb.is_some() {
+        return (n.tmdb, gb);
+    }
+    let okno = match sledovanie.map(crate::sledovanie::nacitaj) {
+        Some(Ok(Some(s))) => s.kluc_tmdb().and_then(|k| sklenik_korene::sledovanie::over_kluc_tmdb(k).ok()),
+        _ => None,
+    };
+    (okno, gb)
 }
 
 /// **PC → server** pri synchronizácii: súbor v priečinku nastavenia PC; serveru len pri inom odtlačku. `Ok(Some)` =
@@ -1210,8 +1236,11 @@ mod skusky {
         assert_eq!(p, Pocty { titulov: 62, s_kodmi: 0, nenajdenych: 0, nezistenych: 62, jazyky: None });
         assert!(o.iter().all(|(_, r)| *r == Vysledok::Nezistene));
         assert_eq!(k.vo_fronte(), 62);
-        let n =
-            Nastavenie { wikidata: true, tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb };
+        let n = Nastavenie {
+            wikidata: true,
+            tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb,
+            pozadia_gb: None,
+        };
         let mut h = Hladanie::default();
         let mut s = Skusobna::default();
         let t0 = Instant::now();
@@ -1290,8 +1319,11 @@ mod skusky {
         let mut k = Krajiny::novy(&k0);
         let a = t(Druh::Film, Some("tt0099785"), Some(771));
         k.odpovedz(std::slice::from_ref(&a), d, true);
-        let n =
-            Nastavenie { wikidata: true, tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb };
+        let n = Nastavenie {
+            wikidata: true,
+            tmdb: Nastavenie::z_textu(&format!("tmdb_token={TOKEN}")).0.tmdb,
+            pozadia_gb: None,
+        };
         let mut h = Hladanie::default();
         let mut s = Skusobna::default();
         let t0 = Instant::now();
