@@ -111,6 +111,81 @@ pub fn rovnaky(a: &str, b: &str) -> bool {
     !a.trim().is_empty() && jednotny(a) == jednotny(b)
 }
 
+/// Slovenské meno jazyka (H471 – meno stopy „Slovenčina – AC-3 5.1“) podľa terminologického kódu ISO 639-2; kód
+/// sa najprv zjednotí ([`jednotny`]), takže platí „slo“, „slk“ aj „sk“. Neznámy jazyk = `None`.
+pub fn nazov_sk(kod: &str) -> Option<&'static str> {
+    Some(match jednotny(kod).as_str() {
+        "sqi" => "Albánčina",
+        "hye" => "Arménčina",
+        "eus" => "Baskičtina",
+        "mya" => "Barmčina",
+        "zho" => "Čínština",
+        "ces" => "Čeština",
+        "nld" => "Holandčina",
+        "fra" => "Francúzština",
+        "kat" => "Gruzínčina",
+        "deu" => "Nemčina",
+        "ell" => "Gréčtina",
+        "isl" => "Islandčina",
+        "mkd" => "Macedónčina",
+        "mri" => "Maorijčina",
+        "msa" => "Malajčina",
+        "fas" => "Perzština",
+        "ron" => "Rumunčina",
+        "slk" => "Slovenčina",
+        "bod" => "Tibetčina",
+        "cym" => "Waleština",
+        "ara" => "Arabčina",
+        "bel" => "Bieloruština",
+        "bos" => "Bosniačtina",
+        "bul" => "Bulharčina",
+        "cat" => "Katalánčina",
+        "dan" => "Dánčina",
+        "eng" => "Angličtina",
+        "epo" => "Esperanto",
+        "est" => "Estónčina",
+        "fin" => "Fínčina",
+        "gla" => "Škótska gaelčina",
+        "gle" => "Írčina",
+        "glg" => "Galícijčina",
+        "heb" => "Hebrejčina",
+        "hin" => "Hindčina",
+        "hrv" => "Chorvátčina",
+        "hun" => "Maďarčina",
+        "ind" => "Indonézština",
+        "ita" => "Taliančina",
+        "jpn" => "Japončina",
+        "kor" => "Kórejčina",
+        "lat" => "Latinčina",
+        "lav" => "Lotyština",
+        "lit" => "Litovčina",
+        "ltz" => "Luxemburčina",
+        "mlt" => "Maltčina",
+        "nor" => "Nórčina",
+        "pol" => "Poľština",
+        "por" => "Portugalčina",
+        "rus" => "Ruština",
+        "slv" => "Slovinčina",
+        "spa" => "Španielčina",
+        "srp" => "Srbčina",
+        "swe" => "Švédčina",
+        "tha" => "Thajčina",
+        "tur" => "Turečtina",
+        "ukr" => "Ukrajinčina",
+        "vie" => "Vietnamčina",
+        "yid" => "Jidiš",
+        "rom" => "Rómčina",
+        "mul" => "Viac jazykov",
+        "zxx" => "Bez reči",
+        _ => return None,
+    })
+}
+
+/// Jazyk je neurčený (žiadny kód, „und“, „mis“ alebo neplatný tvar).
+pub fn neurceny(kod: Option<&str>) -> bool {
+    kody_matrosky(kod).0 == "und" || kod.is_some_and(|k| jednotny(k) == "mis")
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -133,5 +208,16 @@ mod skusky {
         assert!(rovnaky("cs", "cze"));
         assert!(!rovnaky("slk", "ces"));
         assert!(!rovnaky("", ""));
+    }
+
+    #[test]
+    fn slovenske_mena() {
+        assert_eq!(nazov_sk("slo"), Some("Slovenčina"));
+        assert_eq!(nazov_sk("sk"), Some("Slovenčina"));
+        assert_eq!(nazov_sk("CZE"), Some("Čeština"));
+        assert_eq!(nazov_sk("ger"), Some("Nemčina"));
+        assert_eq!(nazov_sk("qaa"), None);
+        assert!(neurceny(None) && neurceny(Some("und")) && neurceny(Some("x1")));
+        assert!(!neurceny(Some("eng")));
     }
 }

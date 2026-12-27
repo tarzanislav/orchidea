@@ -60,8 +60,9 @@ dieli (nikdy naraz, služba dovolí len jedno spojenie).
 ## 6. Kde sú súbory
 
 - Filmy a relácie: **`Videá\ORCHIDEA`** (presne `%USERPROFILE%\Videos\ORCHIDEA`). Zmeniť: **6 Nastavenia → 1**.
-- Relácie a filmy vo formáte MPEG-TS sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami; súbory, ktoré
-  server dáva ako MKV alebo MP4, sa uložia **bez zmeny**.
+- Relácie a filmy sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami – aj tie, ktoré server dáva ako
+  MPEG-TS, MKV alebo MP4 (prebalia sa bez prekódovania). Stopy dostanú zrozumiteľné mená (napr. „Slovenčina –
+  AC-3 5.1“) a dlhšie záznamy kapitoly každých 5 minút. Iné formáty (napr. AVI) sa uložia **bez zmeny**.
 - Nastavenia programu, denník a zoznamy: `%APPDATA%\ORCHIDEA\STAHOVAC` (do Prieskumníka napíš
   `%APPDATA%\ORCHIDEA\STAHOVAC` a Enter). Súbor `ucet.bin` je zašifrovaný účet.
 

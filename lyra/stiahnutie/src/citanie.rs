@@ -27,6 +27,14 @@ pub struct StopaMkv {
     pub vynutena: bool,
     pub pre_nepocujucich: bool,
     pub pre_nevidiacich: bool,
+    /// H471: `FlagCommentary`, `FlagOriginal` (`None` = nie je), `FlagEnabled` (predvolene 1).
+    pub komentar: bool,
+    pub povodna: Option<bool>,
+    pub zapnuta: bool,
+    pub oneskorenie_kodeku_ns: Option<u64>,
+    pub predbeh_posunu_ns: Option<u64>,
+    /// Stopa má `ContentEncodings` (kompresia, šifrovanie).
+    pub kodovanie: bool,
     pub lacing: bool,
     pub predvolene_trvanie_ns: Option<u64>,
     pub sirka: Option<u64>,
@@ -34,6 +42,26 @@ pub struct StopaMkv {
     pub prekladane: Option<u64>,
     pub frekvencia: Option<f64>,
     pub kanalov: Option<u64>,
+    pub zobrazena_sirka: Option<u64>,
+    pub zobrazena_vyska: Option<u64>,
+    /// H471: prvky, ktoré táto čítačka nerozoberá – celé (ID + dĺžka + údaje) na prenesenie do nového súboru:
+    /// z `TrackEntry` (`BlockAdditionMapping`, `MaxBlockAdditionID`), z `Video` (`Colour`, `StereoMode` …) a z `Audio`.
+    pub navyse_stopa: Vec<u8>,
+    pub navyse_video: Vec<u8>,
+    pub navyse_zvuk: Vec<u8>,
+}
+
+/// H471: kapitola z `Chapters` (prvé vydanie, prvý `ChapterDisplay`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KapitolaMkv {
+    pub uid: u64,
+    pub od_ns: u64,
+    pub do_ns: Option<u64>,
+    pub meno: Option<String>,
+    pub jazyk: Option<String>,
+    pub jazyk_bcp47: Option<String>,
+    pub skryta: bool,
+    pub zapnuta: bool,
 }
 
 /// Blok (SimpleBlock alebo Block v BlockGroup).
@@ -75,6 +103,9 @@ pub struct RozborMkv {
     pub stopy: Vec<StopaMkv>,
     pub bloky: Vec<BlokMkv>,
     pub cues: Vec<BodCue>,
+    /// H471: kapitoly prvého vydania a jeho `EditionFlagDefault`.
+    pub kapitoly: Vec<KapitolaMkv>,
+    pub vydanie_predvolene: bool,
     /// SeekHead: (ID, poloha od začiatku údajov segmentu).
     pub seek: Vec<(u32, u64)>,
     /// Polohy klastrov od začiatku údajov segmentu.
@@ -110,6 +141,20 @@ fn text(d: &[u8]) -> String {
 
 /// Rozoberie súbor Matroska v pamäti.
 pub fn rozober(d: &[u8]) -> Vysledok<RozborMkv> {
+    rozober_s(d, false)
+}
+
+/// H471: rozoberie len hlavičku – po prvý klaster (`Info`, `Tracks`, prípadne `Chapters` pred klastrami) zo
+/// začiatku súboru (sonda stôp z prvých MB). Ak `Tracks` nie sú v údajoch, vráti chybu `Chybajuce`.
+pub fn hlavicka(d: &[u8]) -> Vysledok<RozborMkv> {
+    let r = rozober_s(d, true)?;
+    if r.stopy.is_empty() {
+        return Err(Chyba::Chybajuce("MKV: v prvých údajoch súboru nie je zoznam stôp (Tracks)".into()));
+    }
+    Ok(r)
+}
+
+fn rozober_s(d: &[u8], len_hlavicka: bool) -> Vysledok<RozborMkv> {
     let chyba = |s: &str| Chyba::PoskodeneData(format!("MKV: {s}"));
     let h =
         ebml::citaj_hlavicku(d, 0).filter(|h| h.id == EBML).ok_or_else(|| chyba("chýba hlavička EBML"))?;
@@ -149,6 +194,9 @@ pub fn rozober(d: &[u8]) -> Vysledok<RozborMkv> {
     };
     let mut p = seg_od;
     while p < seg_po {
+        if len_hlavicka && ebml::citaj_id(&d[p..seg_po]).is_some_and(|x| x.0 == CLUSTER) {
+            break;
+        }
         let Some(c) = ebml::citaj_hlavicku(&d[p..seg_po], p as u64) else {
             r.uplny = false;
             break;
@@ -238,14 +286,63 @@ fn prvok_segmentu(r: &mut RozborMkv, d: &[u8], c: &Hlavicka, od: usize, po: usiz
                 r.cues.push(bod);
             }
         }
+        CHAPTERS => kapitoly(r, v, od as u64),
         CLUSTER => return klaster(r, d, c, od, po, znama),
         _ => {}
     }
     po
 }
 
+/// Prvok znova celý (ID + dĺžka + údaje).
+fn cely(id: u32, v: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(v.len() + 8);
+    ebml::prvok(&mut b, id, v);
+    b
+}
+
+/// Kapitoly prvého vydania (`EditionEntry`); vnorené kapitoly sa berú ako ploché.
+fn kapitoly(r: &mut RozborMkv, v: &[u8], od: u64) {
+    let Some((e, ev)) = ebml::deti(v, od).into_iter().find(|x| x.0.id == EDITION_ENTRY) else { return };
+    r.vydanie_predvolene = false;
+    fn atomy(r: &mut RozborMkv, v: &[u8], od: u64) {
+        for (a, av) in ebml::deti(v, od) {
+            match a.id {
+                EDITION_FLAG_DEFAULT => r.vydanie_predvolene = ebml::uint_z(av) != 0,
+                CHAPTER_ATOM => {
+                    let mut k = KapitolaMkv { zapnuta: true, ..KapitolaMkv::default() };
+                    for (x, xv) in ebml::deti(av, a.udaje_od()) {
+                        match x.id {
+                            CHAPTER_UID => k.uid = ebml::uint_z(xv),
+                            CHAPTER_TIME_START => k.od_ns = ebml::uint_z(xv),
+                            CHAPTER_TIME_END => k.do_ns = Some(ebml::uint_z(xv)),
+                            CHAPTER_FLAG_HIDDEN => k.skryta = ebml::uint_z(xv) != 0,
+                            CHAPTER_FLAG_ENABLED => k.zapnuta = ebml::uint_z(xv) != 0,
+                            CHAPTER_DISPLAY if k.meno.is_none() => {
+                                for (y, yv) in ebml::deti(xv, x.udaje_od()) {
+                                    match y.id {
+                                        CHAP_STRING => k.meno = Some(text(yv)),
+                                        CHAP_LANGUAGE => k.jazyk = Some(text(yv)),
+                                        CHAP_LANGUAGE_BCP47 => k.jazyk_bcp47 = Some(text(yv)),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    r.kapitoly.push(k);
+                    atomy(r, av, a.udaje_od());
+                }
+                _ => {}
+            }
+        }
+    }
+    atomy(r, ev, e.udaje_od());
+    r.kapitoly.sort_by_key(|k| k.od_ns);
+}
+
 fn stopa(v: &[u8], od: u64) -> StopaMkv {
-    let mut s = StopaMkv { predvolena: true, lacing: true, ..StopaMkv::default() };
+    let mut s = StopaMkv { predvolena: true, lacing: true, zapnuta: true, ..StopaMkv::default() };
     for (x, xv) in ebml::deti(v, od) {
         let u = || ebml::uint_z(xv);
         match x.id {
@@ -261,15 +358,25 @@ fn stopa(v: &[u8], od: u64) -> StopaMkv {
             FLAG_FORCED => s.vynutena = u() != 0,
             FLAG_HEARING_IMPAIRED => s.pre_nepocujucich = u() != 0,
             FLAG_VISUAL_IMPAIRED => s.pre_nevidiacich = u() != 0,
+            FLAG_COMMENTARY => s.komentar = u() != 0,
+            FLAG_ORIGINAL => s.povodna = Some(u() != 0),
+            FLAG_ENABLED => s.zapnuta = u() != 0,
+            CODEC_DELAY => s.oneskorenie_kodeku_ns = Some(u()),
+            SEEK_PRE_ROLL => s.predbeh_posunu_ns = Some(u()),
+            CONTENT_ENCODINGS => s.kodovanie = true,
             FLAG_LACING => s.lacing = u() != 0,
             DEFAULT_DURATION => s.predvolene_trvanie_ns = Some(u()),
+            BLOCK_ADDITION_MAPPING | MAX_BLOCK_ADDITION_ID => s.navyse_stopa.extend(cely(x.id, xv)),
             VIDEO => {
                 for (y, yv) in ebml::deti(xv, x.udaje_od()) {
                     match y.id {
                         PIXEL_WIDTH => s.sirka = Some(ebml::uint_z(yv)),
                         PIXEL_HEIGHT => s.vyska = Some(ebml::uint_z(yv)),
                         FLAG_INTERLACED => s.prekladane = Some(ebml::uint_z(yv)),
-                        _ => {}
+                        DISPLAY_WIDTH => s.zobrazena_sirka = Some(ebml::uint_z(yv)),
+                        DISPLAY_HEIGHT => s.zobrazena_vyska = Some(ebml::uint_z(yv)),
+                        VOID | CRC32 => {}
+                        id => s.navyse_video.extend(cely(id, yv)),
                     }
                 }
             }
@@ -278,7 +385,8 @@ fn stopa(v: &[u8], od: u64) -> StopaMkv {
                     match y.id {
                         SAMPLING_FREQUENCY => s.frekvencia = Some(ebml::float_z(yv)),
                         CHANNELS => s.kanalov = Some(ebml::uint_z(yv)),
-                        _ => {}
+                        VOID | CRC32 => {}
+                        id => s.navyse_zvuk.extend(cely(id, yv)),
                     }
                 }
             }

@@ -149,10 +149,15 @@ fn vod_podla_pripony() {
     assert!(p.orezanie.is_none());
     f.pripona = Some("mp4".into());
     let p = plan_filmu(&pr, &f);
-    assert_eq!((p.kandidati[0].forma, p.spracovanie), (Forma::Subor, Spracovanie::PrebalenieNeskor));
-    assert_eq!(p.meno_suboru, "Film Návrat (1999).mp4", "súbor bez zmeny si nechá príponu");
+    // H471: MP4 a MKV sa prebalia do MKV
+    assert_eq!((p.kandidati[0].forma, p.spracovanie), (Forma::Subor, Spracovanie::Prebalenie));
+    assert_eq!(p.meno_suboru, "Film Návrat (1999).mkv");
     f.pripona = Some("mkv".into());
-    assert_eq!(plan_filmu(&pr, &f).spracovanie, Spracovanie::PrebalenieNeskor);
+    assert_eq!(plan_filmu(&pr, &f).spracovanie, Spracovanie::Prebalenie);
+    f.pripona = Some("avi".into());
+    let p = plan_filmu(&pr, &f);
+    assert_eq!(p.spracovanie, Spracovanie::PrebalenieNeskor);
+    assert_eq!(p.meno_suboru, "Film Návrat (1999).avi", "súbor bez zmeny si nechá príponu");
     f.pripona = Some("m3u8".into());
     assert_eq!(plan_filmu(&pr, &f).kandidati[0].forma, Forma::M3u8);
     let d = DielXtream {

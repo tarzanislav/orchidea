@@ -1,6 +1,6 @@
 [package]
 name = "lyra-stiahnutie"
-description = "Sťahovač IPTV pre LÝRU (H465) – jadro pre krabičku aj Windows: vlastný zapisovač Matroska (MKV, RFC 8794 a RFC 9559) a prebalenie MPEG-TS → MKV so všetkými zvukovými stopami a titulkami DVB; plán sťahovania (VOD, archív podľa EPG) a sťahovanie s pokračovaním (H467); vlastný kód podľa noriem, bez cudzích knižníc"
+description = "Sťahovač IPTV pre LÝRU (H465) – jadro pre krabičku aj Windows: vlastný zapisovač Matroska (MKV, RFC 8794 a RFC 9559) a prebalenie MPEG-TS → MKV so všetkými zvukovými stopami a titulkami DVB; plán sťahovania (VOD, archív podľa EPG) a sťahovanie s pokračovaním (H467); sonda a výber stôp, prebalenie MKV a MP4, mená a príznaky stôp a automatické kapitoly (H471); vlastný kód podľa noriem, bez cudzích knižníc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
