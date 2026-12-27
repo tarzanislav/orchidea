@@ -448,6 +448,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.preskocit_uvod", "Přeskočit úvod", "Preskočiť úvod", "Skip intro"),
     ("s3.osd.preskocit_zhrnutie", "Přeskočit shrnutí", "Preskočiť zhrnutie", "Skip recap"),
     ("s3.osd.dalsi_diel", "Další díl", "Ďalší diel", "Next episode"),
+    ("s3.osd.predosly_diel", "Předchozí díl", "Predchádzajúci diel", "Previous episode"),
     // H215: odpočet ďalšieho dielu (Seriály: Inteligentne) – pevne 10 s
     ("s3.osd.dalsi_diel_o", "Další díl za {s} s", "Ďalší diel o {s} s", "Next episode in {s} s"),
     // H222: po 5 dieloch za sebou bez klávesu namiesto odpočtu otázka (Seriály: Inteligentne)

@@ -35,7 +35,7 @@
 //!   nesťahuje); stopu bez dekodéra (VobSub, DVB) prehrávač vypýta súborom servera (`titulky_zdroj=server`). HLS
 //!   (server prekladá, súbor prehrávač nemá) ako doteraz. Externé titulky súborom od hostiteľa – kým neprídu,
 //!   nič (14. 12.: hlásenie „Titulky sa pripravujú…“ zrušené na pokyn vlastníka; voľba ostáva). Po zmene zvuku automatika ([`titulky_k_zvuku`]):
-//!   cudzí zvuk → plné CZ → SK → EN → jazyk zvuku, zvuk CZ/SK → len vynútené; ručná voľba platí do ďalšej zmeny
+//!   cudzí zvuk → plné v jazykoch krabičky → EN → jazyk zvuku, domáci zvuk → len jeho vynútené (H478); ručná voľba platí do ďalšej zmeny
 //!   zvuku. Denník: `FILM_TITULKY_VOLBA udalost=start|volba|auto zdroj=subor|server …` a `udalost=prvy_titulok
 //!   po_ms=…` (čas do prvého titulku na obrazovke).
 //! - **H223 – titulky zo súboru aj pri HLS** (vlastník 11. 12. na 02: „Titulky sa musia prehrávať priamo zo súboru
@@ -109,8 +109,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use lyra_prud::s3::{
-    HlasenieS3, RIADOK_DALSI, UlohaS3, otvor_ulohu_so_zvukom, riadok_novej_adresy, riadok_priebehu,
-    riadok_zmeny_v,
+    HlasenieS3, RIADOK_DALSI, RIADOK_PREDOSLY, UlohaS3, otvor_ulohu_so_zvukom, riadok_novej_adresy,
+    riadok_priebehu, riadok_zmeny_v,
 };
 use lyra_prud::{
     CitanieTitulkov, FrontaZvuku, NEDOVOLUJE_PRETACANIE, OtvaracHttp, Ovladanie, SpravaTitulkov,
@@ -132,6 +132,10 @@ use orchidea_vzhlad::kreslic::Kreslic;
 use crate::kms::Kms;
 use crate::ovladac::{KROK_POSUNU_NS, Prikaz, Tlacidlo};
 use crate::pretacanie::{CasovaOs, Pretacanie, StrazPosunu};
+
+// H478: jedno pravidlo automatiky titulkov (zmena zvuku aj štart filmu IPTV) – vlastný modul
+mod titulky_auto;
+use titulky_auto::{jazyk_krabicky, predvolene_titulky_hls, titulky_k_zvuku};
 
 /// Najneskôr takto dlho po štarte musí byť kontajner otvorený (prvá požiadavka, hlavička).
 const OTVORENIE: Duration = Duration::from_secs(60);
@@ -333,40 +337,6 @@ fn titulky_hls_do_osd(vydania: &[TitulkoveVydanie]) -> Vec<orchidea_tv::s3::Stop
         .collect()
 }
 
-/// **H450 – predvolené titulky HLS pri štarte filmu** (úloha H450): predvolene vypnuté; **vynútené v jazyku zvuku**
-/// áno. Plné titulky len keď to určuje nastavenie (`inteligentne` – Inteligentný výber titulkov) a zvuk je cudzí:
-/// jazyk podľa jazyka krabičky (sk → sk, potom cs; cs → cs, potom sk; en → en), radšej bez SDH. Zvuk v jednom z tých
-/// jazykov alebo neznámy jazyk zvuku = len vynútené. `None` = vypnuté.
-fn predvolene_titulky_hls(
-    stopy: &[orchidea_tv::s3::StopaTitulkovOsd],
-    jazyk_zvuku: Option<&str>,
-    inteligentne: bool,
-    jazyk_krabicky: &str,
-) -> Option<usize> {
-    let zvuk = jazyk_stopy(jazyk_zvuku)?;
-    let jazyk = |t: &orchidea_tv::s3::StopaTitulkovOsd| jazyk_stopy(t.jazyk.as_deref());
-    if let Some(i) = stopy.iter().position(|t| t.vynutene && jazyk(t).as_deref() == Some(zvuk.as_str())) {
-        return Some(i);
-    }
-    if !inteligentne {
-        return None;
-    }
-    let poradie: &[&str] = match jazyk_krabicky {
-        "sk" => &["sk", "cs"],
-        "cs" => &["cs", "sk"],
-        "en" => &["en"],
-        _ => &[],
-    };
-    if poradie.contains(&zvuk.as_str()) {
-        return None;
-    }
-    poradie.iter().find_map(|j| {
-        [false, true].into_iter().find_map(|sdh| {
-            stopy.iter().position(|t| !t.vynutene && t.sdh == sdh && jazyk(t).as_deref() == Some(*j))
-        })
-    })
-}
-
 /// Pakety bloku PGS (Matroska `S_HDMV/PGS`, MPEG-TS 0x90 – segmenty bez značky „PG“) → segmenty do zoradeného
 /// zoznamu (čas zobrazenia z času paketu v ms osi média).
 fn pridaj_pakety_pgs(
@@ -492,43 +462,6 @@ fn stopy_kontajnera_navyse(
                 || meno.contains("vynucen"),
         });
     }
-}
-
-/// **H193 (vlastník 10. 12. 17:57–18:03):** titulky po zmene zvuku – „pri zmene jazyka na iný ako CZ/SK sa hneď
-/// zapnú plné titulky CZ alebo SK (v tomto poradí)“, „keď sa znovu prepne do CZ – vypnú sa CZ titulky a zapnú sa
-/// iba CZ vynútené (alebo SK, ak CZ nie sú)“:
-/// - zvuk nie je CZ ani SK → plné (nie vynútené, radšej bez SDH) **CZ → SK → EN → jazyk zvuku**, potom stopa bez
-///   jazyka (\[H\] H168), inak vynútené v jazyku zvuku, inak vypnuté;
-/// - zvuk CZ alebo SK → len vynútené v jazyku zvuku → CZ → SK, potom vynútené bez jazyka, inak vypnuté.
-///
-/// `Some(nové)` (`None` vnútri = vypnúť); `None` = jazyk zvuku nevedno – titulky ostávajú.
-fn titulky_k_zvuku(
-    jazyk_zvuku: Option<&str>,
-    stopy: &[orchidea_tv::s3::StopaTitulkovOsd],
-) -> Option<Option<String>> {
-    let zvuk = jazyk_stopy(jazyk_zvuku)?;
-    let najdi = |j: &str, vynutene: bool| {
-        [false, true].into_iter().find_map(|sdh| {
-            stopy.iter().find(|t| {
-                t.vynutene == vynutene
-                    && t.sdh == sdh
-                    && jazyk_stopy(t.jazyk.as_deref()).as_deref() == Some(j)
-            })
-        })
-    };
-    let bez_jazyka = |vynutene: bool| {
-        stopy.iter().find(|t| t.vynutene == vynutene && jazyk_stopy(t.jazyk.as_deref()).is_none())
-    };
-    let t = if zvuk == "cs" || zvuk == "sk" {
-        [zvuk.as_str(), "cs", "sk"].into_iter().find_map(|j| najdi(j, true)).or_else(|| bez_jazyka(true))
-    } else {
-        ["cs", "sk", "en", zvuk.as_str()]
-            .into_iter()
-            .find_map(|j| najdi(j, false))
-            .or_else(|| bez_jazyka(false))
-            .or_else(|| najdi(&zvuk, true))
-    };
-    Some(t.map(|t| t.id.clone()))
 }
 
 /// **H193:** udalosti textovej stopy kontajnera, ktoré skončili skôr ako toľko pred polohou, sa zahodia.
@@ -2128,8 +2061,9 @@ impl FilmS3 {
                         riadok_zmeny_titulkov(poloha_ms, s.zvuk, s.titulky.as_deref(), false, zdroj)
                     );
                 }
-                Some(PrikazOsd::DalsiDiel) => {
-                    println!("{RIADOK_DALSI}");
+                // H478: aj predchádzajúci diel – hostiteľ ho pozná z pamäte detailu seriálu
+                Some(d @ (PrikazOsd::DalsiDiel | PrikazOsd::PredoslyDiel)) => {
+                    println!("{}", if d == PrikazOsd::DalsiDiel { RIADOK_DALSI } else { RIADOK_PREDOSLY });
                     self.prikazy.borrow_mut().push_back(Prikaz::Stop);
                 }
                 Some(PrikazOsd::Koniec) => self.prikazy.borrow_mut().push_back(Prikaz::Stop),
@@ -2618,11 +2552,7 @@ impl FilmS3 {
         stopy: &[orchidea_tv::s3::StopaTitulkovOsd],
         jazyk_zvuku: Option<&str>,
     ) -> Option<usize> {
-        let krabica = match crate::tv_obrazovka::jazyk_karty() {
-            orchidea_tv::texty::Jazyk::Sk => "sk",
-            orchidea_tv::texty::Jazyk::En => "en",
-            _ => "cs",
-        };
+        let krabica = jazyk_krabicky();
         let i = predvolene_titulky_hls(stopy, jazyk_zvuku, self.uloha.inteligentne_titulky, krabica);
         println!(
             "FILM_TITULKY_VOLBA udalost=predvolene_hls zvuk={} krabica={krabica} inteligentne={} vybrate={}",
@@ -2696,7 +2626,10 @@ impl FilmS3 {
     /// **H193:** automatika titulkov po zmene zvuku ([`titulky_k_zvuku`]) – zvolí ich hneď a označí v zozname OSD.
     fn titulky_po_zmene_zvuku(&self, p: &mut Prehravanie, s: &mut StavOsd) {
         let jazyk = s.zvuk.and_then(|z| self.jazyk_zvuku(z));
-        let Some(nove) = titulky_k_zvuku(jazyk.as_deref(), s.osd.stopy_titulkov()) else { return };
+        let Some(nove) = titulky_k_zvuku(jazyk.as_deref(), s.osd.stopy_titulkov(), true, jazyk_krabicky())
+        else {
+            return;
+        };
         if nove == s.titulky {
             return;
         }
@@ -2953,6 +2886,7 @@ pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
         dalsi_automaticky: u.dalsi_automaticky,
         // H222: otázka „Pozeráš ešte?“ namiesto odpočtu (5. diel za sebou bez klávesu)
         pozeras_este: u.pozeras_este,
+        predosly_diel: u.predosly_diel,
         zvuk,
         zvuk_vybrany: p.zvuk.iter().position(|s| s.vybrana),
         titulky,
@@ -4921,48 +4855,6 @@ mod skusky {
         assert!(titulky_v(&film, &mut p, &mut s, 0, 2600).is_empty(), "po trvaní vzorky nič");
     }
 
-    fn stopa_tit(
-        id: &str,
-        jazyk: Option<&str>,
-        sdh: bool,
-        vynutene: bool,
-    ) -> orchidea_tv::s3::StopaTitulkovOsd {
-        orchidea_tv::s3::StopaTitulkovOsd {
-            id: id.into(),
-            nazov: None,
-            jazyk: jazyk.map(Into::into),
-            sdh,
-            vynutene,
-        }
-    }
-
-    /// **H193 (vlastník 10. 12. 17:57–18:03):** zvuk nie CZ/SK → plné CZ, inak SK, inak EN → jazyk zvuku (radšej
-    /// bez SDH); zvuk CZ/SK → len vynútené CZ, inak SK, inak nič; jazyk zvuku nevedno → nič sa nemení.
-    #[test]
-    fn h193_automatika_titulkov_k_zvuku() {
-        let stopy = [
-            stopa_tit("cz_sdh", Some("cze"), true, false),
-            stopa_tit("cz", Some("ces"), false, false),
-            stopa_tit("cz_n", Some("cze"), false, true),
-            stopa_tit("sk", Some("slk"), false, false),
-            stopa_tit("sk_n", Some("slo"), false, true),
-            stopa_tit("en", Some("eng"), false, false),
-            stopa_tit("fr", Some("fre"), false, false),
-        ];
-        let id = |j: Option<&str>, st: &[orchidea_tv::s3::StopaTitulkovOsd]| titulky_k_zvuku(j, st);
-        assert_eq!(id(Some("eng"), &stopy), Some(Some("cz".into())), "cudzí zvuk → plné CZ bez SDH");
-        assert_eq!(id(Some("fre"), &stopy[3..]), Some(Some("sk".into())), "bez CZ → SK");
-        assert_eq!(id(Some("fre"), &stopy[5..]), Some(Some("en".into())), "bez CZ/SK → EN");
-        assert_eq!(id(Some("fre"), &stopy[6..]), Some(Some("fr".into())), "potom jazyk zvuku");
-        assert_eq!(id(Some("cze"), &stopy), Some(Some("cz_n".into())), "CZ zvuk → len vynútené CZ");
-        assert_eq!(id(Some("slk"), &stopy), Some(Some("sk_n".into())), "SK zvuk → vynútené SK");
-        assert_eq!(id(Some("cs"), &stopy[3..]), Some(Some("sk_n".into())), "CZ zvuk bez vynútených CZ → SK");
-        assert_eq!(id(Some("cs"), &stopy[..2]), Some(None), "bez vynútených → vypnuté");
-        assert_eq!(id(Some("ger"), &stopy[..1]), Some(Some("cz_sdh".into())), "SDH, keď iné CZ nie sú");
-        assert_eq!(id(None, &stopy), None, "jazyk zvuku nevedno");
-        assert_eq!(id(Some("und"), &stopy), None);
-    }
-
     /// **H193:** zmena zvuku počas filmu: anglický → hneď plné CZ (zo súboru) a značka v OSD; český → len vynútené
     /// CZ (externé – súbor od hostiteľa: „Titulky sa pripravujú…“, voľba ostáva, kým súbor nepríde); ručná voľba
     /// platí do ďalšej zmeny zvuku.
@@ -5560,50 +5452,6 @@ mod skusky {
         assert_eq!(meno_kodeku_zvuku(&Kodek::H264), None);
     }
 
-    /// **H450:** predvolené titulky HLS – vypnuté; vynútené v jazyku zvuku; plné v jazyku krabičky len pri cudzom
-    /// zvuku a zapnutom Inteligentnom výbere titulkov; neznámy jazyk zvuku = nič.
-    #[test]
-    fn h450_predvolene_titulky_hls() {
-        let t = |jazyk: &str, vynutene: bool, sdh: bool| orchidea_tv::s3::StopaTitulkovOsd {
-            id: String::new(),
-            nazov: None,
-            jazyk: Some(jazyk.into()),
-            sdh,
-            vynutene,
-        };
-        let stopy = [
-            t("cze", false, false),
-            t("cze", true, false),
-            t("slk", false, true),
-            t("slk", false, false),
-            t("en", false, false),
-        ];
-        // český zvuk: vynútené české
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("cs"), true, "sk"), Some(1));
-        assert_eq!(
-            predvolene_titulky_hls(&stopy, Some("ces"), false, "sk"),
-            Some(1),
-            "vynútené aj bez nastavenia"
-        );
-        // slovenský zvuk: vynútené slovenské nie sú → vypnuté (domáci jazyk)
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("sk"), true, "sk"), None);
-        // anglický zvuk, krabica sk: plné SK bez SDH → potom CS
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("en"), true, "sk"), Some(3));
-        assert_eq!(predvolene_titulky_hls(&stopy[..2], Some("en"), true, "sk"), Some(0), "sk nie sú → cs");
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("en"), true, "cs"), Some(0));
-        // nastavenie nevyberá → vypnuté
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("en"), false, "sk"), None);
-        // nemecký zvuk, krabica en: anglické
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("de"), true, "en"), Some(4));
-        // neznámy jazyk zvuku
-        assert_eq!(predvolene_titulky_hls(&stopy, None, true, "sk"), None);
-        assert_eq!(predvolene_titulky_hls(&stopy, Some("und"), true, "sk"), None);
-        // hostiteľ titulky HLS nedostane (sťahuje ich prehrávač)
-        assert_eq!(titulky_pre_hostitela(Some("hls_titulky:2")), None);
-        assert_eq!(index_hls_titulkov(Some("hls_titulky:2")), Some(2));
-        assert_eq!(index_hls_titulkov(Some("kontajner:2")), None);
-    }
-
     /// **H450 (skúška 25. 12., 02 X96: titulky v 7 filmoch IPTV nikde, hoci server ich ponúka):** film IPTV bez
     /// servera cez HLS s vydaniami titulkov – čeština v segmentoch WebVTT s `X-TIMESTAMP-MAP` s posunom (LOCAL 5 s ↔
     /// MPEG-2 15 s), vynútená čeština, angličtina jedným súborom. OSD ich ponúka, pri českom zvuku sa predvolene
@@ -5707,5 +5555,93 @@ mod skusky {
         let r = t.statistika().riadok();
         assert!(r.starts_with("FILM_TITULKY_HLS ponuknutych=3 vybrate=1 jazyk=cs segmenty=3 chyby=0"), "{r}");
         assert!(crate::cierna_skrinka::je_dolezity(&format!("TV {r}")), "riadok ide do čiernej skrinky");
+        // hostiteľ titulky HLS nedostane (sťahuje ich prehrávač)
+        assert_eq!(titulky_pre_hostitela(Some("hls_titulky:2")), None);
+        assert_eq!(index_hls_titulkov(Some("hls_titulky:2")), Some(2));
+        assert_eq!(index_hls_titulkov(Some("kontajner:2")), None);
+    }
+
+    /// **H478 (vlastník 25. 12.: „pri prepnutí zvuku na jazyk krabičky (cs/sk) sa samé zapnú titulky „… – vynútené“
+    /// toho jazyka, ak sú; inak titulky vypnúť“ – Kinovňa aj IPTV; v IPTV to nevidel):** film IPTV bez servera cez HLS
+    /// s titulkami HLS (čeština, čeština vynútená `FORCED=YES`, slovenčina vynútená len podľa mena, angličtina).
+    /// Zvuk raz ako vydania HLS (en hrá, cs), raz ako dve stopy v segmentoch MPEG-TS. Celá cesta prehrávača: OSD ako
+    /// v `kolo_osd`, tlačidlo zvuku ovládača (`UdalostOsd::DalsiZvuk` → `PrikazOsd::Zvuk` → `zmena_zvuku`) aj voľba
+    /// v zozname – titulky zvolené v OSD aj vo vlákne titulkov HLS podľa jazyka krabičky.
+    #[test]
+    fn h478_iptv_vynutene_titulky_po_prepnuti_zvuku() {
+        let koren = "/movie/m/h/";
+        let titulky = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",LANGUAGE=\"cze\",NAME=\"Čeština\",URI=\"tit/a.vtt\"\n\
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",LANGUAGE=\"cze\",NAME=\"Čeština\",FORCED=YES,URI=\"tit/b.vtt\"\n\
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",LANGUAGE=\"slk\",NAME=\"Slovenčina (Forced)\",URI=\"tit/c.vtt\"\n\
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",LANGUAGE=\"en\",NAME=\"English\",URI=\"tit/d.vtt\"\n";
+        let krabica = jazyk_krabicky();
+        for v_segmentoch in [false, true] {
+            let mut subory = vec![(format!("{koren}obraz/index.m3u8"), h408_medialny("o"))];
+            let hlavny = if v_segmentoch {
+                format!(
+                    "#EXTM3U\n#EXT-X-VERSION:4\n{titulky}#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,\
+                     CODECS=\"avc1.64001f,mp4a.40.2\",SUBTITLES=\"t\"\nobraz/index.m3u8\n"
+                )
+            } else {
+                format!(
+                    "#EXTM3U\n#EXT-X-VERSION:4\n\
+                     #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"en\",NAME=\"English\",DEFAULT=YES,URI=\"en/i.m3u8\"\n\
+                     #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"cs\",NAME=\"Cesky\",URI=\"cs/i.m3u8\"\n{titulky}\
+                     #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\",\
+                     AUDIO=\"a\",SUBTITLES=\"t\"\nobraz/index.m3u8\n"
+                )
+            };
+            subory.push((format!("{koren}7.m3u8"), hlavny.into_bytes()));
+            for (j, z) in [("en", "e"), ("cs", "c")] {
+                subory.push((format!("{koren}{j}/i.m3u8"), h408_medialny(z)));
+            }
+            for x in ["a", "b", "c", "d"] {
+                subory.push((
+                    format!("{koren}tit/{x}.vtt"),
+                    b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nText\n".to_vec(),
+                ));
+            }
+            for k in 0..4 {
+                let zvuky: &[(u16, &str, u8)] =
+                    if v_segmentoch { &[(0x101, "cze", 0xC5), (0x102, "eng", 0xE7)] } else { &[] };
+                subory.push((format!("{koren}obraz/o{k}.ts"), h408_segment(k, true, zvuky)));
+                subory.push((format!("{koren}en/e{k}.ts"), h408_segment(k, false, &[(0x101, "eng", 0xE7)])));
+                subory.push((format!("{koren}cs/c{k}.ts"), h408_segment(k, false, &[(0x101, "cze", 0xC5)])));
+            }
+            let film = h408_film(server_suborov(subory), "en,povodny");
+            let k = film.otvor().unwrap();
+            let volby = orchidea_media::prehravanie::VolbyPrehravania::default();
+            let mut p = Prehravanie::otvor(k, &h408_tv_stereo(), &volby).unwrap();
+            let t = film.titulky_hls.clone().expect("titulky HLS");
+            // OSD ako v `kolo_osd`
+            let mut s = h408_stav_osd(&film, &p);
+            let mut udaje = udaje_osd(&film.uloha);
+            let (zvuk, vybrany) = film.zvuk_bez_planu(&p).expect("zvuk v OSD");
+            (udaje.zvuk, udaje.zvuk_vybrany) = (zvuk, vybrany);
+            film.titulky_hls_do_udajov(&p, &mut udaje);
+            let vynutene: Vec<_> = udaje.titulky.iter().map(|x| x.vynutene).collect();
+            assert_eq!(vynutene, [false, true, true, false], "vynútené aj podľa mena");
+            let prud =
+                |j: &str| udaje.zvuk.iter().find(|z| z.jazyk.as_deref() == Some(j)).and_then(|z| z.prud);
+            let (en, cs) = (prud("en"), prud("cs"));
+            assert!(en.is_some() && cs.is_some(), "{v_segmentoch}: {:?}", udaje.zvuk);
+            assert_eq!(s.zvuk, en, "hrá angličtina (jazyky krabičky en)");
+            s.titulky = udaje.titulky_vybrane.map(|i| udaje.titulky[i].id.clone());
+            s.osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
+            let h = HlasenieS3::z_ulohy(&film.uloha);
+            let id = |i: usize| Some(format!("{HLS_TITULKY}{i}"));
+            // tlačidlo zvuku ovládača → čeština: zvuk krabičky (sk, cs) → vynútené české; krabica en → plné anglické
+            let mut zmena = None;
+            film.odozva_osd(&mut p, &mut s, UdalostOsd::DalsiZvuk, &h, 1000, &mut zmena);
+            assert_eq!(s.zvuk, cs, "{v_segmentoch}: zvuk prepnutý");
+            let ocakavane = if krabica == "en" { id(3) } else { id(1) };
+            assert_eq!(s.titulky, ocakavane, "{v_segmentoch}: krabica {krabica}");
+            assert_eq!(t.vybrate(), ocakavane.as_deref().and_then(|x| index_hls_titulkov(Some(x))));
+            // späť na angličtinu (voľba v zozname): cudzí zvuk → plné v jazyku krabičky (sk → sk, potom cs)
+            film.zmena_zvuku(&mut p, &mut s, en, &h, 1200).expect("zmena zvuku");
+            let ocakavane = if krabica == "en" { None } else { id(0) };
+            assert_eq!(s.titulky, ocakavane, "{v_segmentoch}: krabica {krabica}");
+            assert_eq!(t.vybrate(), ocakavane.as_deref().and_then(|x| index_hls_titulkov(Some(x))));
+        }
     }
 }

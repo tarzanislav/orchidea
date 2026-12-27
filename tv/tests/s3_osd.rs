@@ -841,6 +841,7 @@ fn udaje_bez_planu() -> UdajeOsd {
         dalsi_diel: true,
         dalsi_automaticky: false,
         pozeras_este: false,
+        predosly_diel: false,
         zvuk: vec![
             StopaZvukuOsd { nazov: Some(String::new()), ..stopa(1, "eac3", 6, "eng") },
             stopa(2, "ac3", 2, "ces"),
@@ -1342,4 +1343,46 @@ fn h450_titulky_doplnene_po_vzniku_osd() {
     assert!(o.dopln_titulky(vec![t("hls_titulky:2", "en", false)]));
     assert_eq!(o.stopy_titulkov().len(), 3);
     assert!(!o.dopln_titulky(Vec::new()));
+}
+
+/// **H478:** pri dieli seriálu s predchádzajúcim dielom, ktorý hostiteľ pozná, pribudne „Predchádzajúci diel“
+/// vľavo pred „Ďalší diel“ (aj v hornom rade pri veľkom písme); OK → `PrikazOsd::PredoslyDiel`. Bez neho sa rad
+/// tlačidiel nemení; text v troch jazykoch sa zmestí do panelu bez prekrytia.
+#[test]
+fn h478_predchadzajuci_diel() {
+    let mut u = udaje_bez_planu();
+    u.predosly_diel = true;
+    let mut o = OsdS3::z_udajov(StupnicaTv::REFERENCNA, u);
+    stav(&mut o, 30_000, false);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(&o.tlacidla()[..3], [TlacidloOsd::PredoslyDiel, TlacidloOsd::DalsiDiel, TlacidloOsd::Spat10]);
+    for _ in 0..10 {
+        k(&mut o, Kluc::Vlavo);
+    }
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PredoslyDiel));
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PredoslyDiel));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::DalsiDiel));
+    // bez predchádzajúceho dielu: ako doteraz
+    let mut bez = OsdS3::z_udajov(StupnicaTv::REFERENCNA, udaje_bez_planu());
+    stav(&mut bez, 30_000, false);
+    assert!(!bez.tlacidla().contains(&TlacidloOsd::PredoslyDiel));
+    assert_eq!(bez.tlacidla()[0], TlacidloOsd::DalsiDiel);
+    // veľké písmo: Predchádzajúci aj Ďalší diel v hornom rade
+    let mut u = udaje_bez_planu();
+    u.predosly_diel = true;
+    let mut o = OsdS3::z_udajov(stupnica(VelkostPisma::Najvacsie), u);
+    assert!(o.dva_rady());
+    stav(&mut o, 30_000, false);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PredoslyDiel));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+    // obraz sa nakreslí v každom jazyku (text tlačidla je v katalógu)
+    for j in Jazyk::VSETKY {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        assert!(o.kresli(&v, 1.0, 0).p.body.iter().any(|&b| b != 0));
+        assert_ne!(orchidea_tv::texty::text(j, "s3.osd.predosly_diel"), "s3.osd.predosly_diel");
+    }
 }

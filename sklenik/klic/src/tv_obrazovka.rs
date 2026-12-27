@@ -4740,7 +4740,8 @@ fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
         || r.starts_with("S3_SIET ")
         || r.starts_with("S3_NOVA_ADRESA ")
         || r.starts_with("S3_ZMENA ")
-        || r.trim() == "S3_DALSI"
+        // H478: aj predchádzajúci diel
+        || matches!(r.trim(), "S3_DALSI" | "S3_PREDOSLY")
         // H322: verzia H.264 mimo rozsahu dekodéra – vlákno ukáže okno s ponukou inej verzie
         || r.starts_with(crate::rozsah_h264::RIADOK_S3)
 }
@@ -4955,7 +4956,9 @@ fn prehraj_s3(
                 if riadok_prehravaca_pre_vlakno(&r)
                     && let Some(t) = vlakno
                 {
-                    cakam_dalsi |= r.trim() == "S3_DALSI";
+                    // H478: predchádzajúci diel Kinovne tiež (IPTV ho spustí vlákno IPTV po filme – nečaká sa)
+                    cakam_dalsi |=
+                        r.trim() == "S3_DALSI" || (r.trim() == "S3_PREDOSLY" && !uloha.bez_servera);
                     let _ = t.send(crate::s3::PrikazS3::Prehravac(r));
                 }
             }
@@ -10652,6 +10655,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: true,
             vyber: lyra_prud::VyberBezServera::default(),
@@ -10694,6 +10698,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: true,
             vyber: lyra_prud::VyberBezServera::default(),
@@ -10939,6 +10944,7 @@ mod skusky {
         // R439
         assert!(riadok_prehravaca_do_zaznamu("S3_ZMENA poloha_ms=1 zvuk=2 titulky=-"));
         assert!(riadok_prehravaca_pre_vlakno("S3_DALSI") && !riadok_prehravaca_pre_vlakno("S3_ADRESA x"));
+        assert!(riadok_prehravaca_pre_vlakno("S3_PREDOSLY"), "H478");
         assert!(!riadok_prehravaca_pre_vlakno("FILM subor=s3"));
         // S3-6 (d): meranie siete len vláknu
         assert!(riadok_prehravaca_pre_vlakno("S3_SIET cas_ms=2000 bajtov=1048576 volne=1"));

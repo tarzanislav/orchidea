@@ -159,6 +159,8 @@ use crate::sys;
 /// **H394, H440:** plagát Kinovne na Domove TV – detail titulu a hneď prehrávanie (`RelaciaS3::prehraj_z_domova_tv`).
 mod domov_tv;
 mod kniznica_vlakna;
+/// **H478:** Predchádzajúci diel v prehrávači – z pamäte detailu seriálu, bez požiadavky na server.
+mod predosly_diel;
 /// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
 mod prevzatie_obrazu;
 /// **H462:** stav obrazovky Kinovne pre robota na meranie (`/run`, len počas jeho klávesov).
@@ -10472,8 +10474,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 u.velkost_titulkov = self.velkost_titulkov_ulohy();
                 u.inteligentne_titulky = self.inteligentny_vyber().1;
-                // H215 (bod 3): ďalší diel sám po odpočte 10 s (Seriály: Inteligentne)
+                // H215 (bod 3): ďalší diel sám po odpočte 10 s (Seriály: Inteligentne); H478: predchádzajúci z pamäte
                 u.dalsi_automaticky = volby_s3.serialy().zapnute();
+                u.predosly_diel = predosly_diel::predosly_z_pamate(&polozka).is_some();
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -10662,12 +10665,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .partition(|d| d.druh == D::Sezona);
         sezony.sort_by_key(poradie_sezony);
         zorad_diely(&mut diely);
+        predosly_diel::do_pamate(sezony.iter().chain(&diely)); // H478: aj pre Predchádzajúci diel
         let diely_sezony =
             |k: &mut lyra_s3::Klient, s: &lyra_s3::SuhrnPolozky, preskocene: &mut Vec<String>| {
                 match k.deti(&s.id) {
                     Ok(mut d) => {
                         d.retain(|d| d.druh == D::Diel);
                         zorad_diely(&mut d);
+                        predosly_diel::do_pamate(&d);
                         Some(d)
                     }
                     // H175 d2: chybná sezóna nezruší Prehrať – preskočí sa
@@ -10803,20 +10808,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let subor = film.volby.subor.clone();
             self.film = Some(film);
             self.mimo_rozsahu_h264(&polozka, subor, &dovod);
-        } else if r.trim() == "S3_DALSI" {
-            // R439: ďalší diel – stará relácia HLS preč, plán ďalšej položky od začiatku → nová úloha
-            let Some(dalsia) = film.plan.dalsia_polozka.clone() else {
-                (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – server žiadny neponúka".into()));
-                self.film = Some(film);
-                return;
-            };
-            if let Some(rel) = film.plan.relacia.as_deref()
-                && let Some(k) = self.klient()
-            {
-                let _ = k.hls_koniec(rel);
-            }
-            (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – žiadam plán".into()));
-            self.plan(dalsia, true, VolbyFilmu::default());
+        } else if let Some(predosly) = predosly_diel::smer_dielu(r) {
+            // R439: ďalší diel (plán servera), H478: predchádzajúci (pamäť detailu seriálu)
+            self.iny_diel(film, predosly);
         } else {
             self.film = Some(film);
         }
@@ -11002,6 +10996,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         u.inteligentne_titulky = self.inteligentny_vyber().1;
         // H215: ďalší diel sám aj v novom prehrávači toho istého dielu (zmena stopy, nová relácia HLS)
         u.dalsi_automaticky = volby_s3_procesu().serialy().zapnute();
+        u.predosly_diel = predosly_diel::predosly_z_pamate(&f.polozka).is_some(); // H478
         if !f.plan.je_hls() {
             uplatni_zvuk(&mut u.popis.zvuk, f.zvuk_prehravaca);
         }
@@ -18173,6 +18168,7 @@ mod skusky {
             inteligentne_titulky: true,
             dalsi_automaticky: true,
             pozeras_este: false,
+            predosly_diel: false,
             adresa_suboru: None,
             bez_servera: false,
             vyber: lyra_prud::VyberBezServera::default(),
@@ -18316,6 +18312,8 @@ mod skusky {
         // priamy film bez ďalšieho dielu
         tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("žiadny neponúka")));
+        tx.send(PrikazS3::Prehravac("S3_PREDOSLY".into())).unwrap(); // H478: diel v pamäti nie je
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: predchádzajúci diel – v pamäti nie je"));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // HLS od začiatku; po filme koniec relácie na serveri
