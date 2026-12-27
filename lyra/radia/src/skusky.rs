@@ -157,3 +157,15 @@ fn riadok_tam_a_spat() {
     let text: String = zab.stanice().iter().map(|s| s.riadok() + "\n").collect();
     assert_eq!(Zoznam::citaj(&text).stanice(), zab.stanice());
 }
+
+#[test]
+fn h433_pamat_ladenia_432() {
+    assert!(!Pamat::default().ladenie_432(), "predvolene 440 Hz");
+    assert!(!Pamat::default().zapis().contains("ladenie"));
+    let mut p = Pamat::citaj("posledna=a\nladenie=432\n");
+    assert!(p.ladenie_432());
+    assert!(Pamat::citaj(&p.zapis()).ladenie_432());
+    p.nastav_ladenie_432(false);
+    assert!(!Pamat::citaj(&p.zapis()).ladenie_432());
+    assert!(!Pamat::citaj("ladenie=440\n").ladenie_432());
+}

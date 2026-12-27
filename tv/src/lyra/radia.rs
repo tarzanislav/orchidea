@@ -47,6 +47,16 @@ pub fn popis_stanice(j: Jazyk, format: &str, kvalita: u8, naposledy: bool, oblub
     casti.join(" · ")
 }
 
+/// H433: riadok prepínača ladenia v koreni Rádií (platí pre hudbu aj rádiá LÝRY).
+pub fn nazov_ladenia(j: Jazyk, zapnute: bool) -> String {
+    texty::text(j, if zapnute { "lyra.radia.ladenie_zap" } else { "lyra.radia.ladenie_vyp" }).to_string()
+}
+
+/// H433: druhý údaj riadku prepínača ladenia.
+pub fn popis_ladenia(j: Jazyk) -> String {
+    texty::text(j, "lyra.radia.ladenie_popis").to_string()
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

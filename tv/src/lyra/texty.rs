@@ -158,6 +158,15 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // rádiá (H430): skupiny staníc ako priečinky, druhý údaj riadku stanice, obrazovka prehrávania
     ("lyra.radia.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
+    // H433 – prepínač ladenia (hudba aj rádiá LÝRY; predvolene 440 Hz)
+    ("lyra.radia.ladenie_vyp", "Ladění 432 Hz: vypnuto", "Ladenie 432 Hz: vypnuté", "432 Hz tuning: off"),
+    ("lyra.radia.ladenie_zap", "Ladění 432 Hz: zapnuto", "Ladenie 432 Hz: zapnuté", "432 Hz tuning: on"),
+    (
+        "lyra.radia.ladenie_popis",
+        "hudba i rádia · OK – změnit",
+        "hudba aj rádiá · OK – zmeniť",
+        "music and radio · OK – change",
+    ),
     ("lyra.radia.temy", "Témata", "Témy", "Topics"),
     ("lyra.radia.skupina.sk", "Slovensko", "Slovensko", "Slovakia"),
     ("lyra.radia.skupina.cz", "Česko", "Česko", "Czechia"),

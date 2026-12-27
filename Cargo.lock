@@ -321,6 +321,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-doplnky",
  "lyra-iptv",
+ "lyra-ladenie",
  "lyra-pozrete",
  "lyra-prud",
  "lyra-radia",

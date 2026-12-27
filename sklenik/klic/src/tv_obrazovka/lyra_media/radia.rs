@@ -55,6 +55,8 @@ const NAJVIAC_ZAMIETNUTYCH_PERCENT: usize = 10;
 const BIT_SKUPINY: u32 = 1 << 30;
 const ID_OBLUBENE: u32 = BIT_SKUPINY | 0x100;
 const ID_TEMY: u32 = BIT_SKUPINY | 0x200;
+/// H433: riadok prepínača ladenia 432 Hz na konci koreňa Rádií (OK ho prepne, nič nespúšťa)
+pub(super) const ID_LADENIE: u32 = BIT_SKUPINY | 0x300;
 
 /// Zoznam staníc a pamäť rádií relácie LÝRY.
 pub(super) struct Radia {
@@ -161,6 +163,18 @@ impl Radia {
         }
     }
 
+    /// H433: hrá LÝRA preladená na 432 Hz (hudba aj rádiá)?
+    pub(super) fn ladenie_432(&self) -> bool {
+        self.pamat.ladenie_432()
+    }
+
+    /// H433: prepne ladenie 432 Hz; vráti nový stav (uloží sa s pamäťou rádií pri odchode z LÝRY).
+    pub(super) fn prepni_ladenie(&mut self) -> bool {
+        let z = !self.pamat.ladenie_432();
+        self.pamat.nastav_ladenie_432(z);
+        z
+    }
+
     /// Obsah záložky Rádiá pre žiadosť obrazovky a položka, na ktorú sa zamerať (naposledy počúvaná stanica).
     pub(super) fn obsah(&self, z: &Ziadost) -> (Vec<Polozka>, Option<u32>) {
         let posledna = self.pamat.posledna().and_then(|id| self.zoznam.najdi(id));
@@ -184,6 +198,16 @@ impl Radia {
                 if temy > 0 {
                     v.push(self.priecinok(ID_TEMY, TEMY, temy));
                 }
+                v.push(Polozka {
+                    id: ID_LADENIE,
+                    druh: DruhPolozky::Nastavenie,
+                    nazov: texty_radii::nazov_ladenia(self.jazyk, self.pamat.ladenie_432()),
+                    pocet: None,
+                    velkost: None,
+                    datum: None,
+                    priebeh: None,
+                    popis: Some(texty_radii::popis_ladenia(self.jazyk)),
+                });
             }
             Some(ID_TEMY) => {
                 for t in self.zoznam.neprazdne_temy() {
@@ -300,11 +324,16 @@ fn uloha_stanice(s: &Stanica) -> lyra_prud::UlohaPrudu {
 
 impl Prehravac {
     /// Prehrávač živého prúdu `klic --prehraj --prud` bez obrazovky (obrazovku drží relácia – ako rádio IPTV).
-    fn spusti_prud(uloha: &lyra_prud::UlohaPrudu, odosli: &mpsc::Sender<Vstup>) -> Option<Prehravac> {
+    fn spusti_prud(
+        uloha: &lyra_prud::UlohaPrudu,
+        odosli: &mpsc::Sender<Vstup>,
+        ladenie_432: bool,
+    ) -> Option<Prehravac> {
         use std::process::{Command, Stdio};
         let mut dieta = Command::new("/proc/self/exe")
             .args(["--prehraj", "--prud"])
             .envs(prostredie_prehravaca())
+            .envs(super::prostredie_upravy(ladenie_432))
             .env(crate::prehravac_prud::PREMENNA_OBRAZOVKY, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -459,7 +488,7 @@ impl Lyra {
                             }
                         }
                         None => {
-                            p = Prehravac::spusti_prud(&uloha, odosli);
+                            p = Prehravac::spusti_prud(&uloha, odosli, self.radia.ladenie_432());
                             if p.is_none() {
                                 hlasenie = Some(Hlasenie::StanicaNehra);
                                 break 'radio;
@@ -780,12 +809,35 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
     }
 
     #[test]
+    fn h433_prepinac_ladenia_v_koreni_a_prostredie_prehravaca() {
+        let mut r = radia("");
+        let (v, _) = r.obsah(&ziadost(None));
+        let p = v.last().expect("riadok ladenia");
+        assert_eq!((p.id, p.druh), (ID_LADENIE, DruhPolozky::Nastavenie));
+        assert_eq!(p.nazov, "Ladenie 432 Hz: vypnuté", "predvolene 440 Hz");
+        assert_eq!(p.popis.as_deref(), Some("hudba aj rádiá · OK – zmeniť"));
+        assert!(!r.ladenie_432());
+        assert!(super::super::prostredie_upravy(false).is_empty(), "vypnuté – prehrávač bez úpravy");
+        assert!(r.prepni_ladenie());
+        assert_eq!(r.obsah(&ziadost(None)).0.last().unwrap().nazov, "Ladenie 432 Hz: zapnuté");
+        assert_eq!(super::super::prostredie_upravy(true), [(lyra_ladenie::uprava::PREMENNA_UPRAVY, "432")]);
+        assert!(lyra_ladenie::uprava::volby_z_textu(Some("432")).is_some_and(|v| v.preladit_432));
+        // uloží sa s pamäťou rádií a po otvorení LÝRY platí ďalej
+        assert!(r.pamat.zapis().contains("ladenie=432"));
+        assert!(Pamat::citaj(&r.pamat.zapis()).ladenie_432());
+        // riadok ladenia nie je stanica – nič sa nespustí
+        assert!(r.zoznam_prehravania(&ziadost(None), ID_LADENIE).0.is_empty());
+        assert!(!r.prepni_ladenie());
+    }
+
+    #[test]
     fn h430_koren_bez_pamati() {
         let r = radia("");
         let (v, zamerat) = r.obsah(&ziadost(None));
-        assert_eq!(mena(&v), ["Slovensko", "Česko", "Témy"]);
-        assert!(v.iter().all(|p| p.druh == DruhPolozky::Priecinok));
-        assert_eq!(v.iter().map(|p| p.pocet).collect::<Vec<_>>(), [Some(2), Some(1), Some(3)]);
+        // H433: na konci koreňa prepínač ladenia 432 Hz
+        assert_eq!(mena(&v), ["Slovensko", "Česko", "Témy", "Ladenie 432 Hz: vypnuté"]);
+        assert!(v[..3].iter().all(|p| p.druh == DruhPolozky::Priecinok));
+        assert_eq!(v.iter().map(|p| p.pocet).collect::<Vec<_>>(), [Some(2), Some(1), Some(3), None]);
         assert_eq!(zamerat, None);
         let (temy, _) = r.obsah(&ziadost(Some(ID_TEMY)));
         assert_eq!(mena(&temy), ["Vážna hudba", "Jazz", "Správy a hovorené slovo"]);
@@ -795,7 +847,7 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
     fn h430_koren_s_poslednou_a_oblubenymi() {
         let r = radia("posledna=c-a\noblubena=t-j\noblubena=s-b\n");
         let (v, zamerat) = r.obsah(&ziadost(None));
-        assert_eq!(mena(&v), ["ČRo A", "Obľúbené", "Slovensko", "Česko", "Témy"]);
+        assert_eq!(mena(&v), ["ČRo A", "Obľúbené", "Slovensko", "Česko", "Témy", "Ladenie 432 Hz: vypnuté"]);
         assert_eq!(v[0].druh, DruhPolozky::Stanica);
         assert_eq!(v[0].popis.as_deref(), Some("naposledy · AAC 192 kb/s · kvalita 5 z 5"));
         assert_eq!(zamerat, Some(v[0].id));
@@ -886,7 +938,7 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
     fn h430_zabudovany_zoznam_v_relacii() {
         let r = Radia::nove(Zoznam::zabudovany(), Pamat::default(), Jazyk::Sk);
         let (v, _) = r.obsah(&ziadost(None));
-        assert_eq!(mena(&v), ["Slovensko", "Česko", "Témy"]);
+        assert_eq!(mena(&v), ["Slovensko", "Česko", "Témy", "Ladenie 432 Hz: vypnuté"]);
         let u = uloha_stanice(r.stanica(1).unwrap());
         assert!(u.nazov.is_some() && !u.adresa.is_empty());
     }
