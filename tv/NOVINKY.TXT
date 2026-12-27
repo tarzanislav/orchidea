@@ -19,12 +19,12 @@
 ikona: nastavenia
 sk: Krabička sa aktualizuje sama, aj v noci bez zapnutia televízora. Hneď sa dá nainštalovať v Stave krabičky › Nainštalovať teraz.
 cs: Krabička se aktualizuje sama, i v noci bez zapnutí televize. Hned lze instalovat ve Stavu krabičky › Nainstalovat teď.
-en: The box updates itself, even at night without turning on the TV. Install right away in Box status › Install now.
+en: The box updates itself, even at night with the TV off. Box status › Install now.
 
 ikona: info
 sk: Nahlásiť problém – krátky popis, aj s fotkou z mobilu. Vyrobiť nový kľúč – kópia systému na ďalší USB kľúč.
 cs: Nahlásit problém – krátký popis, i s fotkou z mobilu. Vyrobit nový klíč – kopie systému na další USB klíč.
-en: Report a problem – a short description, even with a photo from your phone. Make a new key – a copy of the system on another USB key.
+en: Report a problem, also with a phone photo. Make a new key – a copy on another USB key.
 
 ikona: serial
 sk: Pri seriáloch sú tlačidlá Predchádzajúci diel a Prejsť na seriál.
@@ -34,7 +34,7 @@ en: Series have Previous episode and Go to series buttons.
 ikona: film
 sk: Pretáčanie filmov z Kinovne a IPTV je rýchlejšie a obraz sa už nezastaví.
 cs: Přetáčení filmů z Kinovny a IPTV je rychlejší a obraz se už nezastaví.
-en: Skipping in Kinovňa and IPTV films is faster and the picture no longer freezes.
+en: Skipping in Kinovňa and IPTV films is faster, no frozen picture.
 
 ikona: titulky
 sk: Keď zmeníte jazyk zvuku, titulky sa zapnú samy.
@@ -44,7 +44,7 @@ en: When you change the audio language, subtitles turn on by themselves.
 ikona: hudba
 sk: Rádiá: Rádio Slovensko, Devín a FM už hrajú, české stanice sa spustia rýchlejšie.
 cs: Rádia: Rádio Slovensko, Devín a FM už hrají, české stanice se spustí rychleji.
-en: Radio: Rádio Slovensko, Devín and FM play again, Czech stations start faster.
+en: Radio: Slovak public stations play again, Czech ones start faster.
 
 [2026-12-27 21:59]
 ikona: napoveda
