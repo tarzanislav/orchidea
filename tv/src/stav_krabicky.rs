@@ -892,8 +892,22 @@ impl StavKrabicky {
         }
         for (o, kl, tl) in &tlacidla {
             let zamerane = self.zamerane == *tl;
-            let farba = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
-            k.obdlznik(o.x, o.y, o.w, o.h, o.h / 2.0, farba);
+            // vlastník 27. 12.: tlačidlo musí byť vidieť aj z 3 m – aj nezamerané má svetlý lem a výraznú výplň
+            let farba = if zamerane {
+                zmiesaj(t.plocha_vyssia, t.akcent, 70)
+            } else {
+                zmiesaj(t.plocha_vyssia, t.akcent, 35)
+            };
+            let lem = r(3.0).max(2.0);
+            k.obdlznik_a(o.x, o.y, o.w, o.h, o.h / 2.0, t.text, 0.75);
+            k.obdlznik(
+                o.x + lem,
+                o.y + lem,
+                o.w - 2.0 * lem,
+                o.h - 2.0 * lem,
+                (o.h - 2.0 * lem) / 2.0,
+                farba,
+            );
             let popis = skrat(&k, texty::text(j, kl), o.w - r(24.0), st.text);
             k.text_v_strede(&popis, o.x, o.w, z_riadku(o.y), st.text, t.text);
             if zamerane {
