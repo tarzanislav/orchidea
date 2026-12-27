@@ -14,14 +14,20 @@
 //!   Keď ten účet už nie je, ponúkne sa začať znova ([`TEXT_INY_UCET`]).
 //! - **Chladné:** vlákno spí na `Condvar`, kým nemá úlohu; pokrok zobudí okno najviac 2× za sekundu.
 //! - Riadok denníka po každom behu je len štruktúra (`dennik` – bez názvu a adresy).
+//! - **H480 – knižnica:** pred sťahovaním sa titul doplní z rozpracovaného záznamu (Večernica) a s tokenom TMDB
+//!   o pôvodný a anglický názov ([`crate::tmdb`] – jedno volanie na titul, výsledok v pamäti aplikácie); hotový
+//!   súbor sa potom presunie do `MOVIES`, `TVSHOWS` alebo `TV archív` pod priečinkom sťahovania a dostane meno
+//!   podľa názvoslovia z Nastavení ([`lyra_stiahnutie::uloz_do_kniznice`]). Rozpracované `.cast` a stav
+//!   pokračovania ostávajú pod dočasným menom plánu (rovnaký kontrolný súčet).
 
 use crate::prevod::{self, Neuspech};
 use crate::rozpracovane::{self, OznacenieUctu, Rozpracovane, Zdroj};
 use crate::siet::SietOrchidea;
 use crate::ucet::Ucet;
+use lyra_stiahnutie::kniznica::bez_znaciek_poskytovatela;
 use lyra_stiahnutie::{
-    ChybaStiahnutia, DruhChyby, Hotove, PlanStiahnutia, SondaStop, StavStopy, Udalost, VolbyKapitol,
-    VolbyPrebalenia, VolbyStahovania, VyberStop,
+    ChybaStiahnutia, DruhChyby, Hotove, Nazvoslovie, PlanStiahnutia, SondaStop, StavStopy, Udalost,
+    VolbyKapitol, VolbyKniznice, VolbyPrebalenia, VolbyStahovania, VyberStop, uloz_do_kniznice,
 };
 use orchidea_media::DruhStopy;
 use std::path::{Path, PathBuf};
@@ -208,6 +214,9 @@ struct Spolocne {
     strop: u32,
     sondy: Vec<SondaRadu>,
     hotove_sondy: Vec<(String, Result<SondaStop, String>)>,
+    /// H480: názvoslovie mena v knižnici a token TMDB (pôvodný a anglický názov)
+    nazvoslovie: Nazvoslovie,
+    token_tmdb: Option<String>,
 }
 
 impl Spolocne {
@@ -391,6 +400,61 @@ fn plan_pre_ucet(
     )
 }
 
+/// **H480:** titul pred sťahovaním – údaje zo záznamu (Večernica: druh, pôvodný názov, rok, TMDB), s tokenom názvy
+/// z TMDB; mená do MKV (`Title`, značky) bez predpôn poskytovateľa a s pôvodným názvom (`ORIGINAL/TITLE`).
+fn priprav_titul(pamat: &Path, plan: &mut PlanStiahnutia, zaznam: &Rozpracovane, token: Option<&str>) {
+    if let Some(t) = &zaznam.titul {
+        plan.kniznica.prevezmi(t);
+    }
+    if let Some(token) = token
+        && let Some(n) = crate::tmdb::zisti(&plan.kniznica, token, pamat, &mut crate::tmdb::prenos_siete)
+    {
+        crate::tmdb::dopln(&mut plan.kniznica, &n);
+    }
+    plan.nazov = bez_znaciek_poskytovatela(&plan.nazov);
+    for n in [&mut plan.znacky.nazov, &mut plan.znacky.serial].into_iter().flatten() {
+        *n = bez_znaciek_poskytovatela(n);
+    }
+    if plan.znacky.povodny_nazov.is_none() {
+        plan.znacky.povodny_nazov.clone_from(&plan.kniznica.povodny);
+    }
+    // archív rozpoznaný ako diel seriálu: značky seriálu (úroveň 70 a 60) ako pri VOD
+    if let lyra_stiahnutie::DruhTitulu::Diel { seria, diel } = plan.kniznica.druh
+        && plan.znacky.serial.is_none()
+    {
+        plan.znacky.serial = Some(bez_znaciek_poskytovatela(&plan.kniznica.nazov));
+        (plan.znacky.seria, plan.znacky.diel) = (Some(seria), diel);
+    }
+    if plan.znacky.tmdb.is_none() {
+        let druh = if plan.kniznica.serial() { "tv" } else { "movie" };
+        plan.znacky.tmdb = plan.kniznica.tmdb.map(|t| format!("{druh}/{t}"));
+    }
+}
+
+/// **H480:** hotový súbor do knižnice pod priečinkom sťahovania; chyba = súbor ostane, kde je (upozornenie).
+fn do_kniznice(
+    h: &mut Hotove,
+    plan: &PlanStiahnutia,
+    koren: &Path,
+    volby: &VolbyStahovania,
+    nazvoslovie: Nazvoslovie,
+) -> Option<String> {
+    let v = VolbyKniznice {
+        nazvoslovie,
+        preferovane: volby.prebalenie.preferovane_jazyky.clone(),
+        ..VolbyKniznice::default()
+    };
+    match uloz_do_kniznice(&h.subor, koren, &plan.kniznica, &v) {
+        Ok(c) => {
+            h.subor = c;
+            None
+        }
+        Err(e) => {
+            Some(format!("Súbor sa nepodarilo presunúť do knižnice ({e}) – ostal v priečinku sťahovania."))
+        }
+    }
+}
+
 /// Výsledok behu úlohy.
 enum Beh {
     Nenaslo(Neuspech),
@@ -402,7 +466,8 @@ enum Beh {
 /// Vlákno jedného sťahovania účtom `ucet`.
 fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
     let zrus = Arc::new(AtomicBool::new(false));
-    let (uloha, volby, prvy) = {
+    let mut upozornenie: Option<String> = None;
+    let (uloha, volby, prvy, nazvoslovie, token) = {
         let mut q = zamkni(s);
         let Some(u) = q.ulohy.iter().find(|u| u.id == id).cloned() else {
             q.obsadene.retain(|&x| x != ucet.id);
@@ -420,13 +485,14 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
         }
         q.bezia.push(Bezi { id, zrus: zrus.clone(), po: None });
         let prvy = q.prvy.clone();
-        (u, v, prvy)
+        (u, v, prvy, q.nazvoslovie, q.token_tmdb.clone())
     };
     (k.zobud)();
     let beh = match plan_pre_ucet(k, prvy.as_ref(), &uloha.zaznam, &uloha.plan, &ucet) {
         Err(n) => Beh::Nenaslo(n),
         Ok(_) if zrus.load(Ordering::SeqCst) => Beh::Zastavene,
-        Ok(plan) => {
+        Ok(mut plan) => {
+            priprav_titul(&k.pamat, &mut plan, &uloha.zaznam, token.as_deref());
             // účet sa zapamätá medzi rozpracovanými (pokračovanie tým istým účtom)
             {
                 let mut q = zamkni(s);
@@ -442,7 +508,7 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                 }
                 Ok(()) => {
                     let mut posledne = Instant::now() - ODSTUP_POKROKU;
-                    let r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut |u| {
+                    let mut r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut |u| {
                         let Udalost::Pokrok { bajtov, celkom, segment, segmentov, rychlost_bps } = *u else {
                             return;
                         };
@@ -460,6 +526,9 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                         Err(e) => &e.zhrnutie,
                     };
                     let _ = crate::dennik::zapis(&k.app, zhrnutie, (k.hodiny)(), k.pasmo_min);
+                    if let Ok(h) = &mut r {
+                        upozornenie = do_kniznice(h, &plan, &priecinok, &volby, nazvoslovie);
+                    }
                     Beh::Stiahnutie(r)
                 }
             }
@@ -499,6 +568,9 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                 let _ = rozpracovane::odober(app, &kluc);
                 q.ulohy[i].stav = StavUlohy::Hotova;
                 q.ulohy[i].hotovy = Some(hotovy_subor(&h));
+                if upozornenie.is_some() {
+                    q.ulohy[i].dovod = upozornenie;
+                }
             }
             Beh::Stiahnutie(Err(e)) if e.druh == DruhChyby::Zrusene => zastavena(&mut q, po),
             Beh::Stiahnutie(Err(e)) if e.druh == DruhChyby::Existuje => {
@@ -723,6 +795,13 @@ impl Rad {
         };
     }
 
+    /// **H480:** názvoslovie mena v knižnici a token TMDB (pôvodný a anglický názov) pre ďalšie úlohy.
+    pub fn nastav_kniznicu(&self, nazvoslovie: Nazvoslovie, token_tmdb: Option<String>) {
+        let mut q = self.zamok();
+        q.nazvoslovie = nazvoslovie;
+        q.token_tmdb = token_tmdb.filter(|t| !t.trim().is_empty());
+    }
+
     /// Skúšky: voľby sťahovania celé (napr. kratšie pauzy).
     pub fn nastav_volby(&self, v: VolbyStahovania) {
         self.zamok().volby = v;
@@ -754,6 +833,11 @@ impl Rad {
         pozastavena: bool,
         volby: VolbyUlohy,
     ) -> Option<u64> {
+        let mut zaznam = zaznam;
+        // H480: titul do knižnice sa zapamätá medzi rozpracovanými (druh, rok, TMDB aj po novom spustení)
+        if zaznam.titul.is_none() {
+            zaznam.titul = Some(plan.kniznica.clone());
+        }
         let mut q = self.zamok();
         if let Some(i) = q.ulohy.iter().position(|u| u.plan.kluc == plan.kluc) {
             // chybnú úlohu nahradí nová (znova), inak nič
@@ -905,5 +989,45 @@ mod skusky {
         let p = Pokrok { segment: 3, segmentov: Some(4), ..Pokrok::default() };
         assert_eq!(p.podiel(), Some(0.75));
         assert_eq!(Pokrok::default().podiel(), None);
+    }
+
+    #[test]
+    fn titul_pred_stahovanim_bez_tokenu() {
+        use lyra_iptv::{PrihlasenieXtream, Relacia};
+        use lyra_stiahnutie::{DruhTitulu, TitulKniznice, VolbyArchivu, plan_archivu};
+        let p = PrihlasenieXtream::nove("http://iptv.example", "skusobny", "TajneHeslo9");
+        let r = Relacia {
+            kanal: String::new(),
+            zaciatok: 1_798_329_600,
+            koniec: Some(1_798_333_200),
+            nazov: "SK | Lipka a Javor".into(),
+            podnazov: None,
+            popis: None,
+            kategorie: Vec::new(),
+            epizoda: None,
+            ikona: None,
+            archiv: true,
+        };
+        let mut plan = plan_archivu(&p, 42, 3, &r, 1_798_340_000, &VolbyArchivu::default()).unwrap();
+        let sucet = plan.kontrolny_sucet();
+        assert_eq!(plan.kniznica.druh, DruhTitulu::Relacia);
+        let mut z = Rozpracovane::novy(
+            crate::rozpracovane::Zdroj::Film { id: 1, meno: String::new(), rok: None, pripona: None },
+            PathBuf::from("/tmp/x"),
+        );
+        z.titul = Some(TitulKniznice {
+            druh: DruhTitulu::Diel { seria: 2, diel: Some(5) },
+            tmdb: Some(77),
+            povodny: Some("Linden and Maple".into()),
+            ..TitulKniznice::default()
+        });
+        priprav_titul(Path::new("/nikde"), &mut plan, &z, None);
+        assert_eq!(plan.kniznica.druh, DruhTitulu::Diel { seria: 2, diel: Some(5) });
+        assert_eq!(plan.nazov, "Lipka a Javor", "bez predpony poskytovateľa");
+        assert_eq!(plan.znacky.serial.as_deref(), Some("Lipka a Javor"));
+        assert_eq!((plan.znacky.seria, plan.znacky.diel), (Some(2), Some(5)));
+        assert_eq!(plan.znacky.tmdb.as_deref(), Some("tv/77"));
+        assert_eq!(plan.znacky.povodny_nazov.as_deref(), Some("Linden and Maple"));
+        assert_eq!(plan.kontrolny_sucet(), sucet, "rozpracované pokračuje – hlavička plánu sa nemení");
     }
 }

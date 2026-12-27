@@ -247,6 +247,10 @@ Seriál podľa zoznamu značiek Matroska: `TargetTypeValue` **70** (COLLECTION �
 **50** (EPISODE/MOVIE – diel alebo film). Úroveň 30 je v norme kapitola alebo časť (PART), preto sa na seriál
 nepoužíva.
 
+**H480:** pribudla vnorená značka **`ORIGINAL` → `TITLE`** (pôvodný názov z TMDB alebo Večernice), keď sa líši od
+`TITLE` – pri seriáli na úrovni 70, inak na úrovni 50. `TITLE` a `Info – Title` sú bez predpôn poskytovateľa
+(„SK |“, „[CZ]“ …). Kam sa hotový súbor uloží a ako sa volá: **`docs/stiahnutie-nazvoslovie.md`**.
+
 ---
 
 ## 11. Zvuk – MKA a MP3

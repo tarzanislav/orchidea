@@ -9,7 +9,10 @@
 use crate::katalog::{diel, relacia};
 use crate::pamat::{riadok_textom, riadok_z_textu};
 use lyra_iptv::{FilmXtream, PrihlasenieXtream};
-use lyra_stiahnutie::{ChybaPlanu, PlanStiahnutia, VolbyArchivu, plan_archivu, plan_dielu, plan_filmu};
+use lyra_stiahnutie::kniznica::DruhTitulu;
+use lyra_stiahnutie::{
+    ChybaPlanu, PlanStiahnutia, TitulKniznice, VolbyArchivu, plan_archivu, plan_dielu, plan_filmu,
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -85,6 +88,39 @@ pub struct Rozpracovane {
     pub ucet: Option<OznacenieUctu>,
     /// H476: podklad na prevod na iný server (archív)
     pub podklad: Podklad,
+    /// H480: titul do knižnice (druh, séria a diel, rok, TMDB, pôvodný názov – z Večernice alebo plánu)
+    pub titul: Option<TitulKniznice>,
+}
+
+/// H480: titul v riadku – druh (`film`, `diel`, `relacia`), séria, diel, rok, TMDB, pôvodný názov.
+fn titul_do_textu(t: &Option<TitulKniznice>) -> Vec<String> {
+    let Some(t) = t else { return Vec::new() };
+    let (druh, seria, diel) = match t.druh {
+        DruhTitulu::Film => ("film", None, None),
+        DruhTitulu::Diel { seria, diel } => ("diel", Some(seria), diel),
+        DruhTitulu::Relacia => ("relacia", None, None),
+    };
+    vec![druh.into(), opt(&seria), opt(&diel), opt(&t.rok), opt(&t.tmdb), opt(&t.povodny)]
+}
+
+fn titul_z_textu(r: &[String], i: usize) -> Option<TitulKniznice> {
+    let cislo = |k: usize| r.get(i + k).and_then(|t| t.parse::<u64>().ok());
+    let druh = match r.get(i)?.as_str() {
+        "film" => DruhTitulu::Film,
+        "diel" => DruhTitulu::Diel {
+            seria: cislo(1).and_then(|n| u32::try_from(n).ok())?,
+            diel: cislo(2).and_then(|n| u32::try_from(n).ok()),
+        },
+        "relacia" => DruhTitulu::Relacia,
+        _ => return None,
+    };
+    Some(TitulKniznice {
+        druh,
+        rok: cislo(3).and_then(|n| u32::try_from(n).ok()),
+        tmdb: cislo(4),
+        povodny: r.get(i + 5).filter(|t| !t.is_empty()).cloned(),
+        ..TitulKniznice::default()
+    })
 }
 
 fn opt<T: ToString>(o: &Option<T>) -> String {
@@ -103,7 +139,7 @@ fn volitelne<T: std::str::FromStr>(r: &[String], i: usize) -> Option<Option<T>> 
 impl Rozpracovane {
     /// Nový záznam (bez účtu a podkladu).
     pub fn novy(zdroj: Zdroj, priecinok: PathBuf) -> Rozpracovane {
-        Rozpracovane { zdroj, priecinok, ucet: None, podklad: Podklad::default() }
+        Rozpracovane { zdroj, priecinok, ucet: None, podklad: Podklad::default(), titul: None }
     }
 
     /// Plán sťahovania z aktuálneho účtu.
@@ -209,6 +245,8 @@ impl Rozpracovane {
         r.push(self.ucet.map(OznacenieUctu::do_textu).unwrap_or_default());
         r.push(opt(&self.podklad.stanica));
         r.push(opt(&self.podklad.epg));
+        // H480: titul za podkladom (staršie riadky ho nemajú)
+        r.extend(titul_do_textu(&self.titul));
         riadok_textom(&r)
     }
 
@@ -255,6 +293,7 @@ impl Rozpracovane {
             priecinok,
             ucet: r.get(n).and_then(|t| OznacenieUctu::z_textu(t)),
             podklad: Podklad { stanica: text(n + 1), epg: text(n + 2) },
+            titul: titul_z_textu(&r, n + 3),
         })
     }
 }
@@ -377,6 +416,13 @@ mod skusky {
                     pasmo_mena_min: 60,
                 },
                 priecinok: PathBuf::from("/tmp/c"),
+                titul: Some(TitulKniznice {
+                    druh: DruhTitulu::Diel { seria: 2, diel: Some(7) },
+                    rok: Some(2019),
+                    tmdb: Some(77),
+                    povodny: Some("Lipka a Javor".into()),
+                    ..TitulKniznice::default()
+                }),
             },
         ];
         uloz(&d, &v).unwrap();
@@ -391,7 +437,7 @@ mod skusky {
         }
         // H476: starší riadok (bez účtu a podkladu) sa prečíta
         let stary = Rozpracovane::z_riadka("film\t/tmp/a\t7\tStarý\t\tts").unwrap();
-        assert_eq!((stary.ucet, stary.podklad), (None, Podklad::default()));
+        assert_eq!((stary.ucet, stary.podklad, stary.titul), (None, Podklad::default(), None));
         odober(&d, "vod:diel:9001").unwrap();
         assert_eq!(nacitaj(&d).len(), 2);
         pridaj(&d, &v[0]).unwrap();

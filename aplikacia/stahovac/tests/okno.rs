@@ -205,7 +205,8 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert!(r.navrh().is_empty());
     cakaj(&mut r, "hotové sťahovanie", |r| r.rad().snimka().iter().any(|u| u.stav == StavUlohy::Hotova));
     let u = &r.rad().snimka()[0];
-    assert_eq!(u.subor(), videa.join("Druhý film.avi"));
+    // H480: hotový súbor v knižnici – MOVIES\Názov\meno podľa názvoslovia č. 2 (AVI bez stôp MKV)
+    assert_eq!(u.subor(), videa.join("MOVIES").join("Druhý film").join("Druhy.Film.avi"));
     assert_eq!(std::fs::read(u.subor()).unwrap(), obsah);
 
     // záložka Sťahovanie: hotové, OK = Prieskumník
@@ -215,7 +216,8 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert_eq!(st.zalozka(), ZalozkaStahovania::Stahovanie);
     assert_eq!(st.udaje().polozky[0].stav, StavStahovania::Hotove);
     r.kluc(Kluc::Ok);
-    assert_eq!(r.vezmi_ziadost(), Some(ZiadostOkna::UkazSubor(videa.join("Druhý film.avi"))));
+    let v_kniznici = videa.join("MOVIES").join("Druhý film").join("Druhy.Film.avi");
+    assert_eq!(r.vezmi_ziadost(), Some(ZiadostOkna::UkazSubor(v_kniznici)));
     // Domov (Home) → Živá TV
     r.kluc(Kluc::Domov);
     assert_eq!(r.meno_obrazovky(), "ziva");
@@ -314,7 +316,7 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     menu(&mut r, 9);
     assert_eq!(r.meno_obrazovky(), "stahovanie");
     assert_eq!(r.sekcia(), Sekcia::Nastavenia);
-    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 15);
+    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 16);
     for _ in 0..7 {
         r.kluc(Kluc::Dole);
     }

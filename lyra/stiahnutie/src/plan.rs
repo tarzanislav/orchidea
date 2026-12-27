@@ -9,11 +9,13 @@
 //!   skončila a je ešte v archíve stanice (`tv_archive_duration` dní), kandidátske adresy Xtream v poradí
 //!   `ts` → `timeshift.php` → `m3u8` ([`lyra_iptv::xtream::adresy_archivu`]); čas `start` je miestny čas servera
 //!   (posun servera v minútach je parameter). Plán nesie aj orezanie pre prebaľovač.
-//! - **Meno súboru** bezpečné pre Windows aj Linux ([`bezpecne_meno`]).
+//! - **Meno súboru** bezpečné pre Windows aj Linux ([`bezpecne_meno`]) – dočasné meno počas sťahovania; po
+//!   dokončení sa súbor presunie do knižnice podľa [`PlanStiahnutia::kniznica`] (H480, [`crate::kniznica`]).
 //!
 //! Plán drží adresy len ako [`TajnaAdresa`] – `Debug` plánu meno ani heslo neukáže; do súboru stavu ide len
 //! [`PlanStiahnutia::hlavicka`] (bez adries).
 
+use crate::kniznica::{DruhTitulu, TitulKniznice};
 use crate::znacky::ZnackyTitulu;
 use lyra_iptv::xtream::{adresy_archivu, cas_archivu};
 use lyra_iptv::{
@@ -139,6 +141,8 @@ pub struct PlanStiahnutia {
     pub datum_unix_s: Option<i64>,
     /// H479: vlastné značky titulu do MKV (`Tags` – názov, rok, TMDB, seriál, archív TV); nie sú v hlavičke plánu.
     pub znacky: ZnackyTitulu,
+    /// H480: údaje na uloženie do knižnice (priečinok a meno podľa názvoslovia); nie sú v hlavičke plánu.
+    pub kniznica: TitulKniznice,
 }
 
 impl PlanStiahnutia {
@@ -226,6 +230,7 @@ pub fn podla_pripony(pripona: &str) -> (Forma, Spracovanie, String) {
 /// Plán VOD z ľubovoľnej adresy súboru: `kluc` bez hesla, `nazov` titulu; meno súboru z názvu a doplnku (rok).
 pub fn plan_vod(adresa: TajnaAdresa, kluc: &str, nazov: &str, doplnok: Option<&str>) -> PlanStiahnutia {
     let (forma, spracovanie, pripona) = podla_pripony(&pripona_adresy(adresa.odkaz()));
+    let rok = doplnok.and_then(|d| d.trim().parse::<u32>().ok()).filter(|r| (1870..=2100).contains(r));
     let zaklad = match doplnok {
         Some(d) if !d.trim().is_empty() => format!("{} ({})", nazov.trim(), d.trim()),
         _ => nazov.trim().to_string(),
@@ -241,6 +246,13 @@ pub fn plan_vod(adresa: TajnaAdresa, kluc: &str, nazov: &str, doplnok: Option<&s
         okno: None,
         datum_unix_s: None,
         znacky: ZnackyTitulu { nazov: Some(nazov.trim().to_string()), ..ZnackyTitulu::default() },
+        kniznica: TitulKniznice {
+            druh: DruhTitulu::Film,
+            nazov: nazov.trim().to_string(),
+            rok,
+            meno_zdroja: nazov.trim().to_string(),
+            ..TitulKniznice::default()
+        },
     }
 }
 
@@ -250,6 +262,8 @@ pub fn plan_filmu(p: &PrihlasenieXtream, f: &FilmXtream) -> PlanStiahnutia {
     let mut plan = plan_vod(adresa_filmu(p, f), &format!("vod:film:{}", f.id), &f.meno, rok.as_deref());
     plan.znacky.rok = f.rok;
     plan.znacky.tmdb = f.tmdb.clone().filter(|t| !t.trim().is_empty() && t.trim() != "0");
+    plan.kniznica.rok = f.rok;
+    plan.kniznica.tmdb = f.tmdb.as_deref().and_then(|t| t.trim().parse().ok()).filter(|&t| t > 0);
     plan
 }
 
@@ -270,6 +284,12 @@ pub fn plan_dielu(p: &PrihlasenieXtream, serial: &str, d: &DielXtream) -> PlanSt
         seria: Some(d.sezona),
         diel: d.cislo,
         ..ZnackyTitulu::default()
+    };
+    plan.kniznica = TitulKniznice {
+        druh: DruhTitulu::Diel { seria: d.sezona, diel: d.cislo },
+        nazov: serial.trim().to_string(),
+        meno_zdroja: d.meno.trim().to_string(),
+        ..TitulKniznice::default()
     };
     plan
 }
@@ -348,7 +368,8 @@ pub fn plan_archivu(
         })
         .collect();
     let zaciatok_s = (r.zaciatok - zaciatok) as f64;
-    let zaklad = format!("{} {}", r.nazov.trim(), datum_mena(r.zaciatok + i64::from(v.pasmo_mena_min) * 60));
+    let miestny = r.zaciatok + i64::from(v.pasmo_mena_min) * 60;
+    let zaklad = format!("{} {}", r.nazov.trim(), datum_mena(miestny));
     Ok(PlanStiahnutia {
         druh: DruhStiahnutia::Archiv,
         kluc: format!("archiv:{stream_id}:{}", r.zaciatok),
@@ -364,7 +385,48 @@ pub fn plan_archivu(
             nahrate_unix_s: Some(r.zaciatok),
             ..ZnackyTitulu::default()
         },
+        kniznica: titul_archivu(r, miestny),
     })
+}
+
+/// H480: relácia z archívu ako titul knižnice – diel seriálu podľa epizódy EPG (`S01E05`), film podľa kategórie
+/// (`film`, `movie`), inak relácia (`TV archív`); dátum vysielania v miestnom čase.
+pub fn titul_archivu(r: &Relacia, miestny: i64) -> TitulKniznice {
+    let (rr, m, d) = datum_z_dni(miestny.div_euclid(86_400));
+    let film = r.kategorie.iter().any(|k| {
+        let k = k.to_lowercase();
+        k.contains("film") || k.contains("movie")
+    });
+    let druh = match r.epizoda.as_deref().and_then(seria_a_diel) {
+        Some((seria, diel)) => DruhTitulu::Diel { seria, diel },
+        None if film => DruhTitulu::Film,
+        None => DruhTitulu::Relacia,
+    };
+    TitulKniznice {
+        druh,
+        nazov: r.nazov.trim().to_string(),
+        vysielane: Some((rr as i32, m, d)),
+        z_archivu: true,
+        meno_zdroja: r.nazov.trim().to_string(),
+        ..TitulKniznice::default()
+    }
+}
+
+/// Séria a diel z epizódy EPG: `S01E05`, `S1 E5`, `s01e05` → (1, Some(5)); `E05` → (1, Some(5)); inak `None`.
+pub fn seria_a_diel(t: &str) -> Option<(u32, Option<u32>)> {
+    let t: String = t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    let cislo = |s: &str| -> (Option<u32>, usize) {
+        let n = s.bytes().take_while(u8::is_ascii_digit).count();
+        (s[..n].parse().ok(), n)
+    };
+    if let Some(r) = t.strip_prefix('S') {
+        let (seria, n) = cislo(r);
+        let seria = seria?;
+        let diel = r[n..].strip_prefix('E').and_then(|e| cislo(e).0);
+        return Some((seria, diel));
+    }
+    let r = t.strip_prefix('E')?;
+    Some((1, Some(cislo(r).0?)))
 }
 
 // ------------------------------------------------------------------------------------------ meno súboru
@@ -372,7 +434,7 @@ pub fn plan_archivu(
 /// Mená rezervované vo Windows (aj s príponou: `CON.mkv`).
 const REZERVOVANE: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
-fn rezervovane(kmen: &str) -> bool {
+pub(crate) fn rezervovane(kmen: &str) -> bool {
     let k = kmen.split('.').next().unwrap_or("").trim_end_matches([' ', '.']).to_ascii_uppercase();
     if REZERVOVANE.contains(&k.as_str()) {
         return true;
@@ -440,5 +502,33 @@ mod skusky {
         assert_eq!(podla_pripony("mp4"), (Forma::Subor, Spracovanie::Prebalenie, "mkv".into()));
         assert_eq!(podla_pripony("avi"), (Forma::Subor, Spracovanie::PrebalenieNeskor, "avi".into()));
         assert_eq!(podla_pripony("../x").2, "bin");
+    }
+
+    #[test]
+    fn epizoda_archivu() {
+        assert_eq!(seria_a_diel("S01E05"), Some((1, Some(5))));
+        assert_eq!(seria_a_diel("s2 e10"), Some((2, Some(10))));
+        assert_eq!(seria_a_diel("S03"), Some((3, None)));
+        assert_eq!(seria_a_diel("E07"), Some((1, Some(7))));
+        assert_eq!(seria_a_diel("Sobota"), None);
+        let mut r = Relacia {
+            kanal: String::new(),
+            zaciatok: 1_798_329_600,
+            koniec: Some(1_798_333_200),
+            nazov: "Lipka a Javor".into(),
+            podnazov: None,
+            popis: None,
+            kategorie: vec!["Seriál".into()],
+            epizoda: Some("S01E04".into()),
+            ikona: None,
+            archiv: true,
+        };
+        let t = titul_archivu(&r, r.zaciatok);
+        assert_eq!(t.druh, DruhTitulu::Diel { seria: 1, diel: Some(4) });
+        assert!(t.z_archivu && t.vysielane.is_some());
+        r.epizoda = None;
+        assert_eq!(titul_archivu(&r, r.zaciatok).druh, DruhTitulu::Relacia);
+        r.kategorie = vec!["Film".into()];
+        assert_eq!(titul_archivu(&r, r.zaciatok).druh, DruhTitulu::Film);
     }
 }

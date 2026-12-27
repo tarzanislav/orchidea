@@ -337,6 +337,8 @@ pub enum Volba {
     /// H473: automatické kapitoly zapnuté / vypnuté (OK prepne) a každých N minút
     Kapitoly,
     KapitolyMin,
+    /// H480: názvoslovie súborov č. 2 (bodky) / č. 1 (OK prepne)
+    Nazvoslovie,
     /// H476: účty na sťahovanie (zoznam) a meno účtu (zadanie – nie je riadok nastavení)
     UctyStahovania,
     MenoUctu,
@@ -346,7 +348,7 @@ pub enum Volba {
 }
 
 /// Poradie volieb.
-pub const VOLBY: [Volba; 15] = [
+pub const VOLBY: [Volba; 16] = [
     Volba::Priecinok,
     Volba::Ucet,
     Volba::InePrihlasenie,
@@ -359,6 +361,7 @@ pub const VOLBY: [Volba; 15] = [
     Volba::Jazyky,
     Volba::Kapitoly,
     Volba::KapitolyMin,
+    Volba::Nazvoslovie,
     Volba::UctyStahovania,
     Volba::NaStiahnutie,
     Volba::Obnovit,
@@ -410,6 +413,14 @@ pub fn riadky_nastaveni(n: &Nastavenia, s: &StavNastaveni) -> Vec<VolbaNastaveni
                 if n.kapitoly { "zapnuté (diely seriálov bez kapitol)" } else { "vypnuté" }.into(),
             ),
             Volba::KapitolyMin => v("Sťahovanie – kapitola každých", format!("{} min", n.kapitoly_min)),
+            Volba::Nazvoslovie => v(
+                "Názvoslovie súborov (priečinky ostávajú „Názov (rok)“)",
+                match n.nazvoslovie {
+                    lyra_stiahnutie::Nazvoslovie::Bodky => "č. 2 – Nazov.Rok.1080p.H264.DD5.1.CZ.EN.mkv",
+                    lyra_stiahnutie::Nazvoslovie::Klasicke => "č. 1 – Názov (rok) - CZ EN FHD H264 BIG.mkv",
+                }
+                .into(),
+            ),
             Volba::UctyStahovania => v("Sťahovanie – účty na sťahovanie", s.ucty.clone()),
             Volba::MenoUctu => v("Názov účtu", String::new()),
             Volba::NaStiahnutie => v("Priečinok výberov z Večernice", n.na_stiahnutie.display().to_string()),
