@@ -2644,6 +2644,8 @@ fn slucka(
                 }
                 Err(e) => return Err(format!("posun: {e}")),
             };
+            // B 26. 12.: pretáčanie filmu zo siete – od kľúča, ktorý našiel kontajner
+            let prah_siete = prah_siete_po_posune(p, siet, presne, od, ciel_ns, r.cas_ns);
             v.posunov += 1;
             pret.posunute(ciel_ns);
             // H109: posun počas pauzy bez zvuku – po Pokračovať od cieľa, nie späť na miesto pauzy
@@ -2693,20 +2695,8 @@ fn slucka(
             if let Some(o) = obchadzka.as_mut() {
                 o.novy_dekoder();
             }
-            println!(
-                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={} {}",
-                ciel_ns / 1_000_000,
-                od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
-                kopia.map_or("-".into(), |t| t.as_millis().to_string()),
-                pole_sposobu(sposob, ciel_ns, r.cas_ns),
-            );
-            v.suhrn_posunov.posun(
-                zaciatok_posunu,
-                od.map(|o| ciel_ns >= o),
-                matches!(sposob, Posun::KlucBlizko | Posun::KlucovyPred),
-                stlaceni > 0,
-                crate::pretacanie::POKOJ,
-            );
+            let posun = (ciel_ns, od, r.cas_ns, sposob, prah_siete);
+            zapis_posun(v, zaciatok_posunu, posun, (stlaceni, zaradenych), kopia);
             v_dekoderi.clear();
             cas_paketu.clear();
             cakajuci = None;
@@ -2821,6 +2811,8 @@ fn slucka(
                         }
                         if !otvorena || pv.prerusenie {
                             println!("{}", straz.otvorena(brana, Instant::now(), pv.pts_ns));
+                            // B 26. 12.: prvý kľúč po posune – súhrn, prah zo siete najskôr od kľúča
+                            kluc_po_posune(p, &mut v.suhrn_posunov, pv.pts_ns);
                         }
                         // H331: SM1 – pred prvý IDR po spustení dekodéra rozbehová snímka vo vlastnom buffri toku
                         // (značka ROZBEH_ID, čas pred všetkými paketmi – jej snímka príde prvá a zahodí sa); paket
@@ -3365,6 +3357,93 @@ fn sposob_posunu(zdroj: &str, presne: bool, od: Option<i64>, ciel_ns: i64) -> Po
     }
 }
 
+/// **B 26. 12. 2026 – pretáčanie filmu zo siete** (vlastník: v Kinovni aj IPTV „ťažkopádne“, posun trval a obraz
+/// stál; [F] čierna skrinka 02 25. 12.: presný posun IPTV 10,5 s): najmenší skok, od ktorého sa pretáča od kľúča.
+const SKOK_ZO_SIETE_NS: i64 = 5_000_000_000;
+/// B 26. 12.: najviac o toľko skôr ako cieľ sa po pretáčaní zo siete smie začať (segment HLS býva 2–10 s).
+const TOLERANCIA_ZO_SIETE_NS: i64 = 10_000_000_000;
+/// B 26. 12.: posun dopredu zo siete nezačne skôr ako o toľko za doterajšou polohou.
+const VPRED_NAJMENEJ_NS: i64 = 1_000_000_000;
+
+/// **B 26. 12. 2026:** prah posunu (od akého času sa zobrazujú snímky a hrá zvuk) pri **pretáčaní filmu zo siete**
+/// (`siet` – S3 a prúd; skok aspoň [`SKOK_ZO_SIETE_NS`], nie počas pauzy a po spánku dekodéra = `presne`). Dnes HLS
+/// a súbor zo siete s neznámym časom kľúča (H196 D5 – vlákno siete posun do 50 ms nestihne) idú **presne**: snímky
+/// od kľúča po cieľ sa musia stiahnuť a dekódovať a nezobrazia sa – pri HLS až celý segment. Teraz sa zobrazí už
+/// kľúč, ktorý našiel kontajner (HLS začiatok segmentu s cieľom, súbor kľúč z indexu), ak nie je viac ako
+/// [`TOLERANCIA_ZO_SIETE_NS`] pred cieľom a pri posune dopredu aspoň [`VPRED_NAJMENEJ_NS`] za polohou `od` (nikdy
+/// späť pri ▶). Známy čas kľúča (`kluc_ns`) prah zdvihne naň; neznámy sa zdvihne pri prvom kľúčovom pakete
+/// (vedúce snímky otvorenej skupiny pred kľúčom sa nezobrazia – H196 D4). `None` = posun ako doteraz.
+fn prah_zo_siete(
+    siet: bool,
+    presne: bool,
+    od: Option<i64>,
+    ciel_ns: i64,
+    kluc_ns: Option<i64>,
+) -> Option<i64> {
+    let od = od.filter(|o| siet && !presne && o.abs_diff(ciel_ns) >= SKOK_ZO_SIETE_NS.unsigned_abs())?;
+    let mut prah = ciel_ns.saturating_sub(TOLERANCIA_ZO_SIETE_NS);
+    if ciel_ns > od {
+        prah = prah.max(od.saturating_add(VPRED_NAJMENEJ_NS));
+    }
+    Some(kluc_ns.map_or(prah, |k| prah.max(k)))
+}
+
+/// **B 26. 12.:** po [`Prehravanie::posun`] – prah pretáčania zo siete ([`prah_zo_siete`]; H196 D5: čas kľúča je
+/// známy, len keď vlákno siete posun stihlo, t. j. vrátený čas ≠ cieľ) hneď do jadra (pred ďalší paket a zvuk).
+fn prah_siete_po_posune(
+    p: &mut Prehravanie,
+    siet: bool,
+    presne: bool,
+    od: Option<i64>,
+    ciel_ns: i64,
+    cas_ns: i64,
+) -> Option<i64> {
+    let prah = prah_zo_siete(siet, presne, od, ciel_ns, (cas_ns != ciel_ns).then_some(cas_ns));
+    if prah.is_some() {
+        p.nastav_prah_posunu(prah);
+    }
+    prah
+}
+
+/// **B 26. 12.:** prvý kľúčový paket obrazu po posune ide do dekodéra – čas do súhrnu posunov; pri pretáčaní zo
+/// siete sa prah zdvihne na čas kľúča (vedúce snímky otvorenej skupiny pred kľúčom sa nezobrazia – H196 D4).
+fn kluc_po_posune(p: &mut Prehravanie, suhrn: &mut crate::suhrn_posunov::SuhrnPosunov, pts_ns: Option<i64>) {
+    if suhrn.kluc(Instant::now()) == Some(true)
+        && let (Some(k), Some(prah)) = (pts_ns, p.prah_posunu())
+        && k > prah
+    {
+        p.nastav_prah_posunu(Some(k));
+    }
+}
+
+/// Posun pre riadok `FILM_POSUN` a súhrn: (cieľ, poloha pred posunom, čas z kontajnera, spôsob, prah zo siete).
+type ZaznamPosunu = (i64, Option<i64>, i64, Posun, Option<i64>);
+
+/// **B 26. 12.:** riadok `FILM_POSUN` (H195 spôsob, B prah zo siete `prah_siete_ms`) a posun do súhrnu za film –
+/// mimo slučky (strážca veľkosti funkcie `slucka`).
+fn zapis_posun(
+    v: &mut Vysledok,
+    zaciatok: Instant,
+    (ciel_ns, od, cas_ns, sposob, prah_siete): ZaznamPosunu,
+    (stlaceni, zaradenych): (u32, usize),
+    kopia: Option<Duration>,
+) {
+    println!(
+        "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych} kopia_ms={} {}{}",
+        ciel_ns / 1_000_000,
+        od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
+        kopia.map_or("-".into(), |t| t.as_millis().to_string()),
+        pole_sposobu(sposob, ciel_ns, cas_ns),
+        prah_siete.map_or(String::new(), |t| format!(" prah_siete_ms={}", t / 1_000_000)),
+    );
+    let klucova = matches!(sposob, Posun::KlucBlizko | Posun::KlucovyPred);
+    let vpred = od.map(|o| ciel_ns >= o);
+    v.suhrn_posunov.posun(zaciatok, vpred, klucova, stlaceni > 0, crate::pretacanie::POKOJ);
+    if prah_siete.is_some() {
+        v.suhrn_posunov.zo_siete();
+    }
+}
+
 /// **H195:** pole riadku `FILM_POSUN`: `sposob=presny` alebo `sposob=kluc kluc_ms=<čas kľúča> blizko=ano|nie`
 /// (`nie` = kľúč ďalej ako 1 s – zobrazí sa od 1 s pred cieľom). **H196 D5:** vlákno siete (S3), ktoré posun do
 /// 50 ms nedokončí, vráti cieľ – čas kľúča nie je známy: `kluc_ms=- blizko=-` (nie cieľ vydávaný za kľúč).
@@ -3859,6 +3938,32 @@ mod skusky {
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1280, 720, 50.0, false), &ciel), "iné rozmery");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 25.0, true), &ciel), "prekladaný");
         assert!(!rezim_pre_neznamu_frekvenciu(&r(1920, 1080, 120.0, false), &ciel), "nie video režim");
+    }
+
+    /// **B 26. 12.:** pretáčanie filmu zo siete – od kľúča najviac 10 s pred cieľom, dopredu nikdy pred polohu + 1 s;
+    /// známy kľúč prah zdvihne; pauza, spánok, malý skok, miestny súbor a neznáma poloha ako doteraz (`None`).
+    #[test]
+    fn b_prah_pretacania_zo_siete() {
+        let s = 1_000_000_000i64;
+        // ▶ o 10 s: od polohy + 1 s (segment HLS s cieľom začína za ňou → zobrazí sa hneď jeho kľúč)
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 110 * s, None), Some(101 * s));
+        // ▶ o 5 min: najviac 10 s pred cieľom
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 400 * s, None), Some(390 * s));
+        // ◀ o 10 s a o 1 min: 10 s pred cieľom (nie pred začiatok osi pod nulu)
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 90 * s, None), Some(80 * s));
+        assert_eq!(prah_zo_siete(true, false, Some(30 * s), 5 * s, None), Some(-5 * s));
+        // známy kľúč (vlákno posun stihlo): prah naň, aj za cieľom (H195 – kľúč do 1 s za cieľom)
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 400 * s, Some(396 * s)), Some(396 * s));
+        assert_eq!(
+            prah_zo_siete(true, false, Some(100 * s), 400 * s, Some(400 * s + s / 2)),
+            Some(400 * s + s / 2)
+        );
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 400 * s, Some(380 * s)), Some(390 * s));
+        // ako doteraz: miestny súbor, pauza alebo spánok, skok pod 5 s, neznáma poloha
+        assert_eq!(prah_zo_siete(false, false, Some(100 * s), 400 * s, None), None);
+        assert_eq!(prah_zo_siete(true, true, Some(100 * s), 400 * s, None), None);
+        assert_eq!(prah_zo_siete(true, false, Some(100 * s), 104 * s, None), None);
+        assert_eq!(prah_zo_siete(true, false, None, 400 * s, None), None);
     }
 
     /// **H195:** pretáčanie (skok ≥ 2 s) v súbore s indexom ide na blízky kľúč; po pauze, malý skok (zmena zvuku na

@@ -27,7 +27,12 @@ use orchidea_media::prehravanie::InfoPrehravania;
 use std::time::{Duration, Instant};
 
 /// Pokoj bez stlačenia, po ktorom sa zozbieraný posun vykoná.
-pub const POKOJ: Duration = Duration::from_millis(800);
+///
+/// **B 26. 12. 2026 (návrh P1, `claude/b-pretacanie-rozbor.md`):** 800 → 600 ms – každý posun zo stlačení sa
+/// vykoná o 0,2 s skôr. Podržanie: kláves jadra opakuje KLÍČ najviac raz za 200 ms
+/// ([`crate::ovladac::MEDZERA_OPAKOVANIA_FILMU`]), televízor opakuje `<User Control Pressed>` CEC (stlačenie a
+/// držanie) [H] po 200–500 ms – 600 ms sériu podržania nerozdelí. Rytmus stláčania pomalší ako ~1,7/s dá dva posuny.
+pub const POKOJ: Duration = Duration::from_millis(600);
 /// Kroky série (ms): stupeň = min(stlačení / 3, sekúnd série).
 pub const KROKY_MS: [i64; 5] = [10_000, 30_000, 60_000, 120_000, 300_000];
 
@@ -481,8 +486,8 @@ mod skusky {
         }
         assert_eq!(ciele, [110, 120, 130, 140, 170]);
         assert_eq!(p.ciel(), Some(170 * S));
-        assert_eq!(p.hotovy(t(1200 + 799)), None);
-        assert_eq!(p.hotovy(t(1200 + 800)), Some((170 * S, 5)));
+        assert_eq!(p.hotovy(t(1200) + POKOJ - Duration::from_millis(1)), None);
+        assert_eq!(p.hotovy(t(1200) + POKOJ), Some((170 * S, 5)));
         assert_eq!(p.hotovy(t(5000)), None, "posun len raz");
         assert_eq!(p.ciel(), None);
     }
