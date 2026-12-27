@@ -872,11 +872,12 @@ pub fn domov_stabilny(bezi: bool) {
 }
 
 /// **H328:** Domov pred aktualizáciou na skúšanú verziu preukázateľne bežal – len vtedy ho posudok zdravia vyžaduje.
+/// **H482 (audit Fable):** aj pri tichom štarte – proces Domova beží aj v pohotovosti (H470 ho tu vynechával, takže
+/// sa každá verzia po tichom reštarte potvrdila a návrat na predošlú verziu nemohol prísť); pri tichom štarte sa
+/// namiesto HDMI vyžaduje len beh procesu (`zdravie_verzie::Vstup::tichy`).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn domov_bezal_pred() -> bool {
-    // H470: tichý štart (krabička bola pred reštartom v pohotovosti a nabehla do nej) – obraz nikto nevidí, Domov sa
-    // pri posudku zdravia nevyžaduje (inak by sa dobrá verzia v pohotovosti mohla vrátiť); rozhodne beh hlavnej slučky
-    DOMOV_PRED.load(Ordering::Relaxed) == 1 && !crate::tichy_start::tichy()
+    DOMOV_PRED.load(Ordering::Relaxed) == 1
 }
 
 fn text_pred(verzia: &str, domov: bool) -> String {
@@ -900,7 +901,7 @@ fn z_textu_pred(t: &str, verzia: &str) -> Option<bool> {
 /// **H328:** pred reštartom do verzie `v` zapíše stav „pred“ na spúšťací disk (keď sa nepodarí, posudok Domov
 /// nevyžaduje – nič sa nevracia naslepo). **H470:** pri vypnutom obraze aj značku tichého štartu
 /// ([`crate::tichy_start`] – nová verzia nabehne v pohotovosti bez zapnutia televízora); vráti ju.
-fn zapis_stav_pred(v: &str) -> Option<bool> {
+fn zapis_stav_pred(v: &str) -> Option<crate::tichy_start::Znacka> {
     let tichy = crate::tichy_start::pred_restartom();
     let _z = KARTA_ZAMOK.lock();
     let Ok(koren) = pripoj_nosic() else { return None };
@@ -914,35 +915,62 @@ fn zapis_stav_pred(v: &str) -> Option<bool> {
     r.ok().and(tichy)
 }
 
+/// Pole `verzia=` súboru „pred“ (pre ktorú verziu bol zapísaný).
+fn verzia_pred(t: &str) -> Option<&str> {
+    t.lines().find_map(|r| r.trim().strip_prefix("verzia")?.strip_prefix('=')).filter(|v| !v.is_empty())
+}
+
+/// **H482:** súbor „pred“ bez značky tichého štartu (len keď v ňom je – inak sa nič nepíše).
+fn zmaz_znacku(koren: &Path, t: &str) {
+    if crate::tichy_start::znacka_z_textu(t).is_none() {
+        return;
+    }
+    let _ = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
+        f.write_all(crate::tichy_start::bez_znacky(t).as_bytes())?;
+        f.sync_all()
+    });
+}
+
 /// **H328:** skúšaná verzia prečíta stav „pred“ zo spúšťacieho disku (vo vlastnom vlákne – karta nezdrží štart).
-/// **H470:** v tom istom čítaní značka tichého štartu – prečíta sa, hneď zmaže (súbor sa prepíše bez nej) a odovzdá
-/// [`crate::tichy_start::rozhodnute`] (aj keď súbor nie je – televízor potom nečaká).
+/// **H470:** v tom istom čítaní značka tichého štartu – odovzdá ju [`crate::tichy_start::rozhodnute`] (aj keď súbor
+/// nie je – televízor potom nečaká). **H482 (audit Fable):** skúšaná verzia značku nemaže (každý jej štart do
+/// potvrdenia je tichý – zmaže ju [`potvrd`]); štart potvrdenej verzie alebo KLÍČA z karty značku prečíta tiež – keď
+/// súbor patrí inej verzii (návrat na predošlú verziu po neúspešnej skúške), štart je tichý – a zmaže ju
+/// ([`crate::tichy_start::po_starte`]).
 fn nacitaj_stav_pred() {
-    let Rezim::NaSkuske { verzia, .. } = rezim() else {
+    let (skusana, bezi) = match rezim() {
+        Rezim::NaSkuske { verzia, .. } => (Some(verzia), None),
+        Rezim::Potvrdena(v) => (None, Some(v)),
+        Rezim::ZKarty => (None, None),
+    };
+    if spustaci_disk().is_none() {
         let _ = crate::tichy_start::rozhodnute(None);
         return;
-    };
-    let _ = std::thread::Builder::new().name("zdravie-pred".into()).spawn(move || {
+    }
+    let vlakno = std::thread::Builder::new().name("zdravie-pred".into()).spawn(move || {
         let _z = KARTA_ZAMOK.lock();
         let Ok(koren) = pripoj_nosic() else {
             let _ = crate::tichy_start::rozhodnute(None);
             return;
         };
         let t = fs::read_to_string(koren.join(SUBOR_PRED)).ok();
-        let tichy = t
-            .as_deref()
-            .filter(|t| z_textu_pred(t, &verzia).is_some())
-            .and_then(crate::tichy_start::znacka_z_textu);
-        if let (Some(_), Some(t)) = (tichy, &t) {
-            let _ = fs::File::create(koren.join(SUBOR_PRED)).and_then(|mut f| {
-                f.write_all(crate::tichy_start::bez_znacky(t).as_bytes())?;
-                f.sync_all()
-            });
+        let (tichy, zmazat) = crate::tichy_start::po_starte(
+            skusana.as_deref(),
+            bezi.as_deref(),
+            t.as_deref().and_then(verzia_pred),
+            t.as_deref().and_then(crate::tichy_start::znacka_z_textu),
+        );
+        if let (true, Some(t)) = (zmazat, &t) {
+            zmaz_znacku(&koren, t);
         }
         odpoj();
         if let Some(r) = crate::tichy_start::rozhodnute(tichy) {
             hlas(&r);
+            if skusana.is_none() {
+                hlas("aktualizácia (H482): štart po návrate na predošlú verziu je tichý – televízor sa nezapína");
+            }
         }
+        let Some(verzia) = skusana else { return };
         let stav = t.and_then(|t| z_textu_pred(&t, &verzia));
         DOMOV_PRED.store(stav.map_or(0, |d| if d { 1 } else { 2 }), Ordering::Relaxed);
         hlas(&format!(
@@ -955,6 +983,9 @@ fn nacitaj_stav_pred() {
             if stav == Some(true) { "vyžaduje" } else { "nevyžaduje" }
         ));
     });
+    if vlakno.is_err() {
+        let _ = crate::tichy_start::rozhodnute(None);
+    }
 }
 
 /// **H328:** hlavná slučka má posudzovať zdravie skúšanej verzie (na skúške, ešte nerozhodnuté).
@@ -1132,7 +1163,12 @@ fn potvrd(v: &str) -> Result<(), String> {
             let _ = fs::remove_dir_all(koren.join(&stara));
         }
         s.koniec_skusky();
-        zapis_stav(&koren, &s).map_err(|e| e.to_string())
+        zapis_stav(&koren, &s).map_err(|e| e.to_string())?;
+        // H482: značka tichého štartu platí do potvrdenia – ďalší štart potvrdenej verzie je bežný
+        if let Ok(t) = fs::read_to_string(koren.join(SUBOR_PRED)) {
+            zmaz_znacku(&koren, &t);
+        }
+        Ok(())
     })();
     odpoj();
     r
@@ -1590,10 +1626,35 @@ pub fn stiahni_do_pamate(
     }
 }
 
+/// **H482:** prečo sa verzia z pamäte nezapísala na kľúč ([`zapis_z_pamate`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChybaZapisu {
+    /// beží hybrid alebo klon karty – verzia ostala v pamäti, nič sa neskúšalo (nie je to chyba zápisu)
+    Zaneprazdnena,
+    /// verzia sa nezmestí na kľúč – zahodená (znova až po reštarte)
+    Nezmesti(String),
+    /// chyba karty pri zápise – verzia ostala v pamäti
+    Karta(String),
+}
+
+impl std::fmt::Display for ChybaZapisu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChybaZapisu::Zaneprazdnena => f.write_str("beží hybrid alebo klon karty – skúsi sa neskôr"),
+            ChybaZapisu::Nezmesti(e) | ChybaZapisu::Karta(e) => f.write_str(e),
+        }
+    }
+}
+
 /// **H470:** zapíše verziu z pamäte na kľúč ako skúšanú (ten istý zápis ako [`priprav_z_kanala`]) a reštart príde,
 /// keď sa nepozerá. `Ok(None)` – v pamäti nič nie je; `Ok(Some(v))` – zapísaná. Pri chybe karty verzia ostane
-/// v pamäti (skúsi sa pri ďalšej bezpečnej chvíli), keď sa nezmestí, zahodí sa (ako pri zberači – až po reštarte).
-pub fn zapis_z_pamate() -> Result<Option<String>, String> {
+/// v pamäti (o ďalšom pokuse rozhoduje odstup `hned::OdstupZapisu` – H482), keď sa nezmestí, zahodí sa (ako pri
+/// zberači – až po reštarte). **H482 (audit Fable):** počas hybridu alebo klonu karty sa nezapisuje (ako
+/// [`priprav_z_kanala`] a [`stiahni_do_pamate`]) – verzia ostane v pamäti.
+pub fn zapis_z_pamate() -> Result<Option<String>, ChybaZapisu> {
+    if zaneprazdnena() {
+        return Err(ChybaZapisu::Zaneprazdnena);
+    }
     let Some(st) = crate::posledna_sanca::zamkni(&V_PAMATI).take() else { return Ok(None) };
     let v = st.balik.verzia.clone();
     let t = Instant::now();
@@ -1609,16 +1670,32 @@ pub fn zapis_z_pamate() -> Result<Option<String>, String> {
         }
         Err(e @ Chyba::Miesto { .. }) => {
             crate::posledna_sanca::zamkni(&NEZMESTI_SA).push(v.clone());
-            Err(text_chyby_kanala(&v, &e))
+            Err(ChybaZapisu::Nezmesti(text_chyby_kanala(&v, &e)))
         }
         Err(e) => {
             let mut p = crate::posledna_sanca::zamkni(&V_PAMATI);
             if p.is_none() {
                 *p = Some(st);
             }
-            Err(text_chyby_kanala(&v, &e))
+            Err(ChybaZapisu::Karta(text_chyby_kanala(&v, &e)))
         }
     }
+}
+
+/// **H482:** smie sa práve zapisovať z pamäte (nebeží hybrid ani klon karty)? – `hned::krok` sa bez toho ani nepokúsi
+/// (žiadny riadok každú minútu počas klonu).
+pub fn zapis_z_pamate_smie() -> bool {
+    !zaneprazdnena()
+}
+
+/// **H482:** zahodí verziu `v` z pamäte (po opakovaných chybách zápisu) – kanál ju neskôr stiahne znova bežnou cestou.
+pub fn zahod_z_pamate(v: &str) -> bool {
+    let mut p = crate::posledna_sanca::zamkni(&V_PAMATI);
+    if p.as_ref().is_some_and(|s| s.balik.verzia == v) {
+        *p = None;
+        return true;
+    }
+    false
 }
 
 /// **Skúšky celej cesty kanála (H470):** stiahnutie do pamäte ([`stiahni_overene_na`] nad priečinkom `koren`) –
@@ -1885,10 +1962,11 @@ pub fn restartuj_ak_mozno() {
         crate::media::pred_restartom();
         // H328: stav „pred“ (bežal Domov?) na kartu – nová verzia podľa neho posúdi svoje zdravie; H470: pri vypnutom
         // obraze aj značka tichého štartu (nová verzia nabehne v pohotovosti bez zapnutia televízora)
-        if let Some(tv) = zapis_stav_pred(&v) {
+        if let Some(z) = zapis_stav_pred(&v) {
             hlas(&format!(
-                "aktualizácia (H470): reštart je tichý – {v} nabehne v pohotovosti bez zapnutia televízora (tv={})",
-                u8::from(tv)
+                "aktualizácia (H470): reštart je tichý – {v} nabehne bez zapnutia televízora (tv={} druh={})",
+                u8::from(z.tv),
+                z.druh.slovo()
             ));
         }
         // H51: hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)

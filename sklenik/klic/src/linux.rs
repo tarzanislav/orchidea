@@ -1980,6 +1980,33 @@ fn vystupy_hdmi() -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// **H328, H482:** vstup posudku zdravia skúšanej verzie z kroku hlavnej slučky – `(tv, domov, smie_tv)`, beh
+/// a pády Domova; pri tichom štarte (`tichy_start::tichy_pre_posudok`) Domov bez podmienky HDMI.
+fn vstup_zdravia(
+    dt_s: f64,
+    (tv, domov, smie): (bool, bool, bool),
+    bezi: bool,
+    pady: u32,
+) -> crate::zdravie_verzie::Vstup {
+    let tichy = crate::tichy_start::tichy_pre_posudok();
+    let bezal = crate::aktualizacia::domov_bezal_pred();
+    crate::zdravie_verzie::Vstup {
+        dt_s,
+        domov_ocakavany: crate::zdravie_verzie::ocakavany_domov(
+            tv,
+            domov,
+            bezal,
+            tichy || hdmi_zapojene(),
+            tichy,
+        ),
+        domov_smie: smie,
+        domov_bezi: bezi,
+        pady_domova: pady,
+        paniky: crate::posledna_sanca::pocet(),
+        tichy,
+    }
+}
+
 fn hdmi_zapojene() -> bool {
     vystupy_hdmi().iter().any(|p| citaj(p.join("status")).is_some_and(|s| s == "connected"))
 }
@@ -6692,9 +6719,11 @@ pub fn spusti() {
                     }
                 }
                 // H453: Stav krabičky → Skontrolovať teraz – tá istá cesta ako automatická kontrola (H350)
-                if let Some(r) =
-                    crate::aktualizacia_pouzivatel::rucna::krok(tv_domov.vezmi_kontrolu_aktualizacie())
-                {
+                // H482: Nainštalovať teraz len od človeka (brána H318 – ako klon a časovač vypnutia)
+                if let Some(r) = crate::aktualizacia_pouzivatel::rucna::krok(
+                    tv_domov.vezmi_kontrolu_aktualizacie(),
+                    klon.brana.od_cloveka(Instant::now()),
+                ) {
                     tv_domov.vysledok_aktualizacie(&r);
                 }
                 // H327: žiadosť z Nastavení – jediná cesta ku kópii na disk, na ktorom sú údaje (sama sa ponúkne len
@@ -7084,17 +7113,10 @@ pub fn spusti() {
                     }),
                 );
                 if crate::aktualizacia::zdravie_sa_posudzuje() {
-                    let v = crate::zdravie_verzie::Vstup {
-                        dt_s: zdravie_verzie_krok.elapsed().as_secs_f64(),
-                        domov_ocakavany: tv
-                            && domov
-                            && crate::aktualizacia::domov_bezal_pred()
-                            && hdmi_zapojene(),
-                        domov_smie: smie_tv,
-                        domov_bezi: tv_domov.domov_pre_robota(),
-                        pady_domova: tv_domov.pady_domova(),
-                        paniky: crate::posledna_sanca::pocet(),
-                    };
+                    // H482: pri tichom štarte Domov bez podmienky HDMI (beží aj v pohotovosti)
+                    let (bezi, pady) = (tv_domov.domov_pre_robota(), tv_domov.pady_domova());
+                    let dt = zdravie_verzie_krok.elapsed().as_secs_f64();
+                    let v = vstup_zdravia(dt, (tv, domov, smie_tv), bezi, pady);
                     if let Some(p) = zdravie_verzie.krok(&v) {
                         crate::aktualizacia::zdravie_posudok(p);
                     }

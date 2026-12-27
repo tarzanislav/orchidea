@@ -15,8 +15,38 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
-# A: pri vydaní prepíš dátum, čas (a verziu) a doplň novinky ostatných vlákien, ktoré v aktualizácii naozaj sú.
-[2026-12-26 10:00]
+[2026-12-27 22:00]
+ikona: nastavenia
+sk: Krabička sa aktualizuje sama, aj v noci bez zapnutia televízora. Hneď sa dá nainštalovať v Stave krabičky › Nainštalovať teraz.
+cs: Krabička se aktualizuje sama, i v noci bez zapnutí televize. Hned lze instalovat ve Stavu krabičky › Nainstalovat teď.
+en: The box updates itself, even at night without turning on the TV. Install right away in Box status › Install now.
+
+ikona: info
+sk: Nahlásiť problém – krátky popis, aj s fotkou z mobilu. Vyrobiť nový kľúč – kópia systému na ďalší USB kľúč.
+cs: Nahlásit problém – krátký popis, i s fotkou z mobilu. Vyrobit nový klíč – kopie systému na další USB klíč.
+en: Report a problem – a short description, even with a photo from your phone. Make a new key – a copy of the system on another USB key.
+
+ikona: serial
+sk: Pri seriáloch sú tlačidlá Predchádzajúci diel a Prejsť na seriál.
+cs: U seriálů jsou tlačítka Předchozí díl a Přejít na seriál.
+en: Series have Previous episode and Go to series buttons.
+
+ikona: film
+sk: Pretáčanie filmov z Kinovne a IPTV je rýchlejšie a obraz sa už nezastaví.
+cs: Přetáčení filmů z Kinovny a IPTV je rychlejší a obraz se už nezastaví.
+en: Skipping in Kinovňa and IPTV films is faster and the picture no longer freezes.
+
+ikona: titulky
+sk: Keď zmeníte jazyk zvuku, titulky sa zapnú samy.
+cs: Když změníte jazyk zvuku, titulky se zapnou samy.
+en: When you change the audio language, subtitles turn on by themselves.
+
+ikona: hudba
+sk: Rádiá: Rádio Slovensko, Devín a FM už hrajú, české stanice sa spustia rýchlejšie.
+cs: Rádia: Rádio Slovensko, Devín a FM už hrají, české stanice se spustí rychleji.
+en: Radio: Rádio Slovensko, Devín and FM play again, Czech stations start faster.
+
+[2026-12-27 21:59]
 ikona: napoveda
 sk: Na obrazovkách je riadok nápovedy – čo práve robia tlačidlá ovládača (OK, Späť, Ponuka, číslice).
 cs: Na obrazovkách je řádek nápovědy – co právě dělají tlačítka ovladače (OK, Zpět, Nabídka, číslice).

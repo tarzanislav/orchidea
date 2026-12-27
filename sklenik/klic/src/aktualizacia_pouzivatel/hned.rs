@@ -48,6 +48,14 @@ use std::time::{Duration, Instant};
 pub const RIADOK_INSTALUJ: &str = "AKTUALIZACIA_NAINSTALUJ";
 /// Slovo výsledku pre obrazovku: inštalácia začala – krabička sa reštartuje.
 pub const INSTALUJE: &str = "instaluje";
+/// **H482:** slovo výsledku pre obrazovku: reštart do novej verzie nezačal – práve prebieha iný reštart alebo
+/// vypnutie (verzia ostáva stiahnutá a nainštaluje sa pri ďalšej príležitosti).
+pub const CAKA_NA_RESTART: &str = "caka_na_restart";
+/// **H482 (audit Fable):** odstup ďalšieho pokusu o zápis verzie z pamäte na kľúč po 1. a 2. chybe zápisu (predtým
+/// každých 60 s – každé zobudenie vlákna kanála, so zápisom na 1. oddiel a riadkom čiernej skrinky zakaždým).
+pub const ODSTUP_PO_CHYBE_ZAPISU: [Duration; 2] = [Duration::from_secs(10 * 60), Duration::from_secs(3600)];
+/// **H482:** po toľkých chybách zápisu sa verzia z pamäte zahodí – kanál ju neskôr stiahne znova bežnou cestou.
+pub const NAJVIAC_CHYB_ZAPISU: u32 = 3;
 /// Stav aktualizácie pre obrazovku Stav krabičky (Domov ho číta pri obnove údajov; `/run` je v pamäti).
 pub const SUBOR_STAVU: &str = "/run/sklenik/aktualizacia";
 /// Pri štarte: ako často sa pozrieť, či už je čas zo siete (len kým nie je, najviac [`PRVA_KONTROLA_PO`]).
@@ -167,6 +175,71 @@ pub fn riadok_instalacia(d: Dovod, v: &str) -> String {
     format!("AKTUALIZACIA_INSTALACIA dovod={} verzia={v} (H470)", d.slovo())
 }
 
+/// **H482:** čo po chybe zápisu verzie z pamäte na kľúč.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoChybeZapisu {
+    /// ďalší pokus najskôr o toľko
+    Caka(Duration),
+    /// verziu z pamäte zahodiť (stiahne sa znova bežnou cestou)
+    Zahodit,
+}
+
+/// **H482 (audit Fable) – odstup pokusov o zápis z pamäte na kľúč** (čistá logika): po 1. chybe 10 min, po 2. 1 h, po
+/// [`NAJVIAC_CHYB_ZAPISU`]. zahodiť. Počíta sa pre jednu verziu – iná verzia začína od nuly.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OdstupZapisu {
+    verzia: Option<String>,
+    chyby: u32,
+    dalsi: Option<Instant>,
+}
+
+impl OdstupZapisu {
+    /// Smie sa verzia `v` v čase `teraz` skúsiť zapísať?
+    pub fn smie(&self, v: &str, teraz: Instant) -> bool {
+        self.verzia.as_deref() != Some(v) || self.dalsi.is_none_or(|t| teraz >= t)
+    }
+
+    /// Zápis verzie `v` zlyhal v čase `teraz`.
+    pub fn chyba(&mut self, v: &str, teraz: Instant) -> PoChybeZapisu {
+        if self.verzia.as_deref() != Some(v) {
+            *self = OdstupZapisu { verzia: Some(v.to_string()), ..OdstupZapisu::default() };
+        }
+        self.chyby += 1;
+        match ODSTUP_PO_CHYBE_ZAPISU.get(self.chyby as usize - 1) {
+            Some(&d) if self.chyby < NAJVIAC_CHYB_ZAPISU => {
+                self.dalsi = Some(teraz + d);
+                PoChybeZapisu::Caka(d)
+            }
+            _ => {
+                *self = OdstupZapisu::default();
+                PoChybeZapisu::Zahodit
+            }
+        }
+    }
+
+    /// Zápis sa podaril (alebo verzia už nie je v pamäti) – od nuly.
+    pub fn vynuluj(&mut self) {
+        *self = OdstupZapisu::default();
+    }
+
+    /// Počet chýb zápisu verzie, ktorá sa práve skúša.
+    pub fn chyby(&self) -> u32 {
+        self.chyby
+    }
+}
+
+/// Riadok `AKTUALIZACIA_ZAPIS_CHYBA` (len pri zmene stavu – pri každej chybe, nie každú minútu).
+pub fn riadok_chyby_zapisu(v: &str, chyba: u32, po: PoChybeZapisu) -> String {
+    match po {
+        PoChybeZapisu::Caka(d) => {
+            format!("AKTUALIZACIA_ZAPIS_CHYBA verzia={v} chyba={chyba} dalsi_pokus_s={} (H482)", d.as_secs())
+        }
+        PoChybeZapisu::Zahodit => {
+            format!("AKTUALIZACIA_ZAPIS_CHYBA verzia={v} chyba={chyba} zahodena_z_pamate=ano (H482)")
+        }
+    }
+}
+
 // ---------------------------------------------------------------- stav vlákna kanála
 
 /// Novšia verzia, o ktorej kanál vie (posudok ju pustil), aj keď sa ešte nestiahla.
@@ -175,6 +248,11 @@ static NOVA: Mutex<Option<String>> = Mutex::new(None);
 static INSTALOVAT: AtomicBool = AtomicBool::new(false);
 /// Posledný text [`SUBOR_STAVU`] (zapisuje sa len pri zmene).
 static ZVEREJNENE: Mutex<Option<String>> = Mutex::new(None);
+/// **H482:** odstup pokusov o zápis z pamäte po chybe.
+static ODSTUP: Mutex<OdstupZapisu> = Mutex::new(OdstupZapisu { verzia: None, chyby: 0, dalsi: None });
+/// **H482:** výsledok poslednej žiadosti Nainštalovať teraz z kola kanála (`Some(true)` – reštart začal) pre
+/// [`slovo_pre_obrazovku`]; berie sa raz.
+static INSTALACIA_ZACALA: Mutex<Option<bool>> = Mutex::new(None);
 
 /// Domov: človek potvrdil Nainštalovať teraz (`rucna::krok` – zobudí vlákno ako ručná kontrola).
 pub fn ziadost_instalacie() {
@@ -251,44 +329,60 @@ pub fn po_kole(v: Vysledok) -> Vysledok {
     }
     if INSTALOVAT.swap(false, Ordering::SeqCst) {
         match &v {
-            Vysledok::Pripravena(_) | Vysledok::Stiahnuta(_) => instaluj(),
+            Vysledok::Pripravena(_) | Vysledok::Stiahnuta(_) => {
+                *crate::posledna_sanca::zamkni(&INSTALACIA_ZACALA) = Some(instaluj());
+            }
             _ => hlas("aktualizácie (H470): Nainštalovať teraz – nová verzia nie je, nič sa nereštartuje"),
         }
     }
     v
 }
 
-/// Slovo pre obrazovku (ručná kontrola a Nainštalovať teraz): pri inštalácii [`INSTALUJE`], inak slovo výsledku.
+/// Slovo pre obrazovku (ručná kontrola a Nainštalovať teraz). **H482 (audit Fable):** [`INSTALUJE`] len keď reštart
+/// z tohto kola naozaj začal; keď nezačal (prebieha iný reštart), [`CAKA_NA_RESTART`]; inak slovo výsledku.
 pub fn slovo_pre_obrazovku(v: &Vysledok) -> &'static str {
-    let restart =
-        crate::aktualizacia::zapisuje_alebo_restartuje() && crate::aktualizacia::pripravena().is_some();
-    match v {
-        Vysledok::Pripravena(_) | Vysledok::Stiahnuta(_) if restart => INSTALUJE,
-        v => super::slovo_vysledku(v),
+    let zacala = crate::posledna_sanca::zamkni(&INSTALACIA_ZACALA).take();
+    slovo_z(v, zacala)
+}
+
+/// [`slovo_pre_obrazovku`] zo stavu (čistá logika): `zacala` – výsledok žiadosti Nainštalovať teraz v tomto kole.
+pub fn slovo_z(v: &Vysledok, zacala: Option<bool>) -> &'static str {
+    match (v, zacala) {
+        (Vysledok::Pripravena(_) | Vysledok::Stiahnuta(_), Some(true)) => INSTALUJE,
+        (Vysledok::Pripravena(_) | Vysledok::Stiahnuta(_), Some(false)) => CAKA_NA_RESTART,
+        (v, _) => super::slovo_vysledku(v),
     }
 }
 
-/// Inštalácia hneď: bezpečný reštart – verziu z pamäte najprv zapíše ([`zapis_pred_restartom`]).
-fn instaluj() {
+/// Inštalácia hneď: bezpečný reštart – verziu z pamäte najprv zapíše ([`zapis_pred_restartom`]). **H482:** `true` –
+/// reštart naozaj začal; `false` – prebieha iný reštart alebo vypnutie (nič sa nezačalo).
+fn instaluj() -> bool {
     hlas("aktualizácie (H470): Nainštalovať teraz – zápis na kľúč a reštart do novej verzie");
     INSTALOVAT.store(true, Ordering::SeqCst);
-    if !crate::aktualizacia::restart_pouzivatelom() {
-        INSTALOVAT.store(false, Ordering::SeqCst);
+    if crate::aktualizacia::restart_pouzivatelom() {
+        return true;
     }
+    INSTALOVAT.store(false, Ordering::SeqCst);
+    hlas("aktualizácie (H482): Nainštalovať teraz – reštart nezačal (prebieha iný reštart), verzia čaká");
+    false
 }
 
 /// **Krok vlákna kanála** (každé zobudenie – 60 s alebo ručná žiadosť; žiadny časovač navyše): Nainštalovať teraz,
 /// keď je verzia stiahnutá alebo na kľúči (bez siete); inak zápis verzie z pamäte v bezpečnej chvíli (len pod prahom
-/// tepla – `smie`); stav pre obrazovku.
+/// tepla – `smie`; **H482:** nie počas hybridu a klonu karty a po chybe zápisu až po odstupe [`OdstupZapisu`]); stav
+/// pre obrazovku.
 pub fn krok(s: Option<Stav>, obraz_vypnuty: Duration, okno_dni: u32, smie: bool) {
     let mame = crate::aktualizacia::v_pamati().is_some() || crate::aktualizacia::pripravena().is_some();
+    let v_pamati = crate::aktualizacia::v_pamati();
     if INSTALOVAT.load(Ordering::SeqCst) && mame && s.is_some_and(|s| !s.film) {
         INSTALOVAT.store(false, Ordering::SeqCst);
         rucna::zacni();
-        instaluj();
-        rucna::skonci(INSTALUJE);
+        let slovo = if instaluj() { INSTALUJE } else { CAKA_NA_RESTART };
+        rucna::skonci(slovo);
     } else if smie
-        && crate::aktualizacia::v_pamati().is_some()
+        && crate::aktualizacia::zapis_z_pamate_smie()
+        && let Some(v) = v_pamati
+        && crate::posledna_sanca::zamkni(&ODSTUP).smie(&v, Instant::now())
         && let Some(d) =
             s.and_then(|s| dovod_zapisu(&s, obraz_vypnuty, okno_dni, crate::tichy_start::v_pohotovosti()))
     {
@@ -299,11 +393,29 @@ pub fn krok(s: Option<Stav>, obraz_vypnuty: Duration, okno_dni: u32, smie: bool)
 }
 
 /// Zápis verzie z pamäte na kľúč s dôvodom `d` (reštart potom príde sám, keď sa nepozerá – pri vypnutom obraze tichý).
+/// **H482:** po chybe karty odstup [`OdstupZapisu`] (10 min, 1 h, potom sa verzia z pamäte zahodí).
 fn zapis(d: Dovod, tichy: bool) {
     let Some(v) = crate::aktualizacia::v_pamati() else { return };
     hlas(&format!("{} tichy_restart={}", riadok_instalacia(d, &v), if tichy { "ano" } else { "nie" }));
-    if let Err(e) = crate::aktualizacia::zapis_z_pamate() {
-        hlas(&format!("aktualizácie (H470): verzia {v} sa na kľúč nezapísala ({e})"));
+    match crate::aktualizacia::zapis_z_pamate() {
+        Ok(_) => crate::posledna_sanca::zamkni(&ODSTUP).vynuluj(),
+        Err(crate::aktualizacia::ChybaZapisu::Karta(e)) => {
+            let mut o = crate::posledna_sanca::zamkni(&ODSTUP);
+            let po = o.chyba(&v, Instant::now());
+            let chyba = if po == PoChybeZapisu::Zahodit { NAJVIAC_CHYB_ZAPISU } else { o.chyby() };
+            drop(o);
+            if po == PoChybeZapisu::Zahodit {
+                crate::aktualizacia::zahod_z_pamate(&v);
+            }
+            hlas(&format!("{} – {e}", riadok_chyby_zapisu(&v, chyba, po)));
+        }
+        Err(e) => {
+            // nezmestí sa – zahodená (odstup od nuly); hybrid alebo klon – ostala v pamäti, odstup sa nemení
+            if matches!(e, crate::aktualizacia::ChybaZapisu::Nezmesti(_)) {
+                crate::posledna_sanca::zamkni(&ODSTUP).vynuluj();
+            }
+            hlas(&format!("aktualizácie (H470): verzia {v} sa na kľúč nezapísala ({e})"));
+        }
     }
 }
 
@@ -406,7 +518,11 @@ mod skusky {
     fn h470_kedy_tichy_restart() {
         let p = pokoj();
         assert!(tichy_restart(&p, min(10), 0));
-        assert_eq!(crate::tichy_start::tichy_z(2, p.obraz_vypnuty), Some(true), "značka do súboru pred");
+        assert_eq!(
+            crate::tichy_start::tichy_z(2, p.obraz_vypnuty).map(|z| z.tv),
+            Some(true),
+            "značka do súboru pred"
+        );
         assert!(!tichy_restart(&p, min(5), 0), "len 5 min pohotovosti");
         assert!(!tichy_restart(&Stav { film: true, ..p }, min(30), 0), "film");
         assert!(!tichy_restart(&Stav { necinnost: min(5), ..p }, min(30), 0), "kláves pred 5 min");
@@ -430,6 +546,75 @@ mod skusky {
         }
         assert_eq!(tlacidlo_z_textu("tlacidlo=nieco\nverzia=a\n"), None);
         assert_eq!(tlacidlo_z_textu("tlacidlo=nainstalovat\n"), None, "bez verzie nič");
+    }
+
+    /// **H482 (audit Fable):** zlyhaný zápis z pamäte sa neopakuje každých 60 s – po 1. chybe 10 min, po 2. 1 h, po 3.
+    /// sa verzia z pamäte zahodí (stiahne sa znova bežnou cestou); iná verzia začína od nuly; úspech vynuluje.
+    #[test]
+    fn h482_odstup_po_chybe_zapisu() {
+        let t0 = Instant::now();
+        let mut o = OdstupZapisu::default();
+        assert!(o.smie("a1", t0), "bez chyby hneď");
+        assert_eq!(o.chyba("a1", t0), PoChybeZapisu::Caka(min(10)));
+        for m in [1, 5, 9] {
+            assert!(!o.smie("a1", t0 + min(m)), "{m} min po 1. chybe ešte nie (predtým každú minútu)");
+        }
+        assert!(o.smie("a1", t0 + min(10)));
+        assert!(o.smie("b2", t0 + min(1)), "iná verzia nečaká");
+        assert_eq!(o.chyba("a1", t0 + min(10)), PoChybeZapisu::Caka(min(60)));
+        assert!(!o.smie("a1", t0 + min(69)));
+        assert!(o.smie("a1", t0 + min(70)));
+        assert_eq!(o.chyba("a1", t0 + min(70)), PoChybeZapisu::Zahodit, "3. chyba – zahodiť");
+        assert!(o.smie("a1", t0 + min(70)), "po zahodení od nuly (nová kópia sa smie skúsiť)");
+        // za 24 h najviac 3 pokusy (predtým 1440)
+        let mut o = OdstupZapisu::default();
+        let mut pokusov = 0;
+        for m in 0..24 * 60 {
+            let t = t0 + min(m);
+            if o.smie("c3", t) && o.chyby() < NAJVIAC_CHYB_ZAPISU && pokusov < NAJVIAC_CHYB_ZAPISU {
+                pokusov += 1;
+                let _ = o.chyba("c3", t);
+            }
+        }
+        assert_eq!(pokusov, 3);
+        // iná verzia a úspech – od nuly
+        let mut o = OdstupZapisu::default();
+        let _ = o.chyba("a1", t0);
+        assert_eq!(o.chyba("b2", t0), PoChybeZapisu::Caka(min(10)), "iná verzia – 1. chyba");
+        o.vynuluj();
+        assert!(o.smie("b2", t0));
+        let r = riadok_chyby_zapisu("abc1234", 1, PoChybeZapisu::Caka(min(10)));
+        assert_eq!(r, "AKTUALIZACIA_ZAPIS_CHYBA verzia=abc1234 chyba=1 dalsi_pokus_s=600 (H482)");
+        assert!(crate::cierna_skrinka::je_dolezity(&r), "{r}");
+        let r = riadok_chyby_zapisu("abc1234", 3, PoChybeZapisu::Zahodit);
+        assert!(r.contains("zahodena_z_pamate=ano"), "{r}");
+    }
+
+    /// **H482 (audit Fable):** „inštaluje“ len keď reštart naozaj začal; keď nie (iný reštart prebieha), „čaká na
+    /// dokončenie iného reštartu“; bez žiadosti slovo výsledku.
+    #[test]
+    fn h482_instaluje_len_ked_restart_zacal() {
+        let p = Vysledok::Stiahnuta("a1".into());
+        assert_eq!(slovo_z(&p, Some(true)), INSTALUJE);
+        assert_eq!(slovo_z(&p, Some(false)), CAKA_NA_RESTART);
+        assert_eq!(slovo_z(&p, None), "stiahnuta");
+        assert_eq!(slovo_z(&Vysledok::Pripravena("a1".into()), Some(false)), CAKA_NA_RESTART);
+        assert_eq!(slovo_z(&Vysledok::NieJe, Some(true)), "nie_je");
+        assert!(orchidea_tv::stav_krabicky::SLOVA_KONTROLY.contains(&CAKA_NA_RESTART), "Domov má vetu");
+        assert!(orchidea_tv::stav_krabicky::SLOVA_KONTROLY.contains(&INSTALUJE));
+    }
+
+    /// **H482:** zápis z pamäte počas klonu karty nič neskúša a verzia ostane v pamäti.
+    #[test]
+    fn h482_zapis_z_pamate_pocas_klonu() {
+        crate::aktualizacia::klon_bezi(true);
+        assert!(!crate::aktualizacia::zapis_z_pamate_smie());
+        assert_eq!(
+            crate::aktualizacia::zapis_z_pamate(),
+            Err(crate::aktualizacia::ChybaZapisu::Zaneprazdnena)
+        );
+        crate::aktualizacia::klon_bezi(false);
+        assert!(crate::aktualizacia::zapis_z_pamate_smie());
     }
 
     /// Riadky denníka a čiernej skrinky – štruktúra (čierna skrinka ich berie ako dôležité).

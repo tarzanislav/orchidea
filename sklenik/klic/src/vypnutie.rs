@@ -46,7 +46,9 @@
 //!   v pohotovosti reštartovala do novej verzie – po štarte je rovno v pohotovosti ako po „Vypnúť“ (obraz aj HDMI
 //!   vypnuté, televízor sa nezapína; riadok `START_V_POHOTOVOSTI dovod=aktualizacia`); prebudenie je bežné. Keď
 //!   človek stlačil kláves skôr, ako sa značka prečítala, pohotovosť sa nezačne. Krok automatu hlási pohotovosť
-//!   (`tichy_start::hlas_pohotovost`) – reštart pri nej je tichý.
+//!   (`tichy_start::hlas_pohotovost`) – reštart pri nej je tichý. **H482 (audit Fable):** po reštarte z obrazu
+//!   vypnutého nečinnosťou alebo spiacim televízorom ([`Vypnutie::tichy_start_obraz`]) len vypnutý obraz (výstup
+//!   [`Vystup::VypniObraz`] – ako Domov → Vypnúť), nie pohotovosť: Hýfa a jej automaty pokračujú ako pred reštartom.
 //!
 //! Skutočné vypnutie cez PSCI (`sys::vypni(false)`) ostáva len pre poistky správcu (tvrdá brzda teploty H357,
 //! `aktualizacia::riadene_vypnutie`) – pre rodinu nie.
@@ -240,6 +242,8 @@ pub struct Vypnutie {
     prebudene: Option<Instant>,
     /// **H470:** od štartu prišlo stlačenie alebo správa televízora ([`Self::prebud`]) – tichý štart sa nezačne
     bol_clovek: bool,
+    /// **H482 (audit Fable):** časovač vypršal pri otvorenej ponuke vypnutia – pohotovosť po jej zatvorení
+    casovac_caka: bool,
 }
 
 impl Default for Vypnutie {
@@ -250,6 +254,7 @@ impl Default for Vypnutie {
             tv_ukazuje: false,
             casovac: crate::casovac_vypnutia::CasovacVypnutia::novy(Instant::now()),
             prebudene: None,
+            casovac_caka: false,
             bol_clovek: false,
         }
     }
@@ -364,6 +369,16 @@ impl Vypnutie {
         self.casovac.film(prehrava, teraz);
         c.extend(if self.v_pohotovosti() { self.casovac.zrus() } else { self.casovac.krok(teraz) });
         let mut v = Vec::new();
+        // H482: časovač vypršal pri otvorenej ponuke – po jej zatvorení (Späť, bez odpovede) pohotovosť; po „Vypnúť“
+        // už je, po „Reštartovať“ sa reštartuje
+        match self.stav {
+            Stav::Nic if self.casovac_caka => {
+                self.casovac_caka = false;
+                v.extend(self.zacni_pohotovost(teraz, "casovac_po_ponuke"));
+            }
+            Stav::Pohotovost { .. } | Stav::Restartuje { .. } => self.casovac_caka = false,
+            _ => {}
+        }
         for x in c {
             match x {
                 C::Domovu(r) => v.push(Vystup::Domovu(r)),
@@ -374,10 +389,17 @@ impl Vypnutie {
         v
     }
 
-    /// Časovač vypršal → pohotovosť ako po „Vypnúť“. Pri otvorenej ponuke, reštarte alebo v pohotovosti nič.
+    /// Časovač vypršal → pohotovosť ako po „Vypnúť“. Pri reštarte alebo v pohotovosti nič; **H482:** pri otvorenej
+    /// ponuke až po jej zatvorení.
     fn vypni_casovacom(&mut self, teraz: Instant) -> Vec<Vystup> {
         match self.stav {
             Stav::Nic => self.zacni_pohotovost(teraz, "casovac"),
+            Stav::Ponuka { .. } => {
+                self.casovac_caka = true;
+                vec![Vystup::Dennik(
+                    "VYPNUTIE časovač vypršal – pohotovosť po zatvorení ponuky (H482)".into(),
+                )]
+            }
             _ => vec![Vystup::Dennik(
                 "VYPNUTIE časovač – krabička nie je v pokoji (ponuka, reštart, pohotovosť), nič".into(),
             )],
@@ -545,6 +567,38 @@ impl Vypnutie {
         ))]
     }
 
+    /// **H482 (audit Fable) – tichý štart z obrazu vypnutého nečinnosťou alebo spiacim televízorom:** len vypnutý
+    /// obraz ([`Vystup::VypniObraz`] – do prvého stlačenia, ako pred reštartom), nie pohotovosť – Hýfa a jej automaty
+    /// pokračujú. CEC nič: obraz zhasne skôr, ako krabička televízor prebrala. Keď človek stlačil kláves skôr, nič.
+    pub fn tichy_start_obraz(&mut self) -> Vec<Vystup> {
+        if self.stav != Stav::Nic || self.bol_clovek {
+            return vec![Vystup::Dennik(
+                "START_V_POHOTOVOSTI zrušený – človek je pri krabičke (stlačenie od štartu) (H470, H482)"
+                    .into(),
+            )];
+        }
+        vec![
+            Vystup::Dennik(
+                "START_V_POHOTOVOSTI dovod=aktualizacia ako=obraz – len vypnutý obraz ako pred reštartom (H482)"
+                    .into(),
+            ),
+            Vystup::VypniObraz,
+        ]
+    }
+
+    /// Tichý štart podľa značky (pohotovosť alebo len obraz); **H482:** zrušený človekom → posudok zdravia ako pri
+    /// bežnom štarte (`tichy_start::zrus`).
+    fn tichy_start_zo_znacky(&mut self, z: crate::tichy_start::Znacka, teraz: Instant) -> Vec<Vystup> {
+        let v = match z.druh {
+            crate::tichy_start::Druh::Pohotovost => self.tichy_start(z.tv, teraz),
+            crate::tichy_start::Druh::Obraz => self.tichy_start_obraz(),
+        };
+        if v.iter().any(|x| matches!(x, Vystup::Dennik(r) if r.contains("zrušený"))) {
+            crate::tichy_start::zrus();
+        }
+        v
+    }
+
     /// Krok hlavnej slučky: lehota ponuky a panel podľa fázy vlákna reštartu. **H470:** hlási pohotovosť pre tichý
     /// reštart a vezme tichý štart po aktualizácii.
     pub fn krok(&mut self, faza: Faza, teraz: Instant) -> Vec<Vystup> {
@@ -552,8 +606,8 @@ impl Vypnutie {
             Stav::Pohotovost { tv_ukazoval, .. } => Some(tv_ukazoval),
             _ => None,
         });
-        if let Some(tv) = crate::tichy_start::vezmi_start() {
-            return self.tichy_start(tv, teraz);
+        if let Some(z) = crate::tichy_start::vezmi_start() {
+            return self.tichy_start_zo_znacky(z, teraz);
         }
         // H462: robot na meranie budí krabičku z pohotovosti na začiatku bloku (vlastná cesta, bez televízora)
         if robot_budi()
@@ -681,6 +735,35 @@ mod skusky {
         f.tlacidlo_napajania(true, true, false, t0);
         f.tichy_start(false, s(1));
         assert!(f.pyta_sa() && !f.v_pohotovosti());
+    }
+
+    /// **H482 (audit Fable):** tichý štart z obrazu vypnutého nečinnosťou – len vypnutý obraz (ako Domov → Vypnúť),
+    /// nie pohotovosť (Hýfa pokračuje); po „Vypnúť“ (aj starý súbor bez druhu) pohotovosť ako doteraz; zrušenie
+    /// človekom.
+    #[test]
+    fn h482_tichy_start_len_obraz() {
+        use crate::tichy_start::{Druh, Znacka, znacka_z_textu};
+        let t0 = Instant::now();
+        let mut a = Vypnutie::default();
+        let v = a.tichy_start_obraz();
+        assert!(!a.v_pohotovosti(), "nie pohotovosť – Hýfa a automaty pokračujú");
+        assert!(v.contains(&Vystup::VypniObraz), "{v:?}");
+        assert!(!v.iter().any(|x| matches!(x, Vystup::Pohotovost | Vystup::Domovu(_) | Vystup::KlavesDomov)));
+        assert!(dennik(&v).iter().any(|r| r.contains("ako=obraz")));
+        // po Vypnúť – pohotovosť (aj súbor zapísaný verziou H470 bez druhu)
+        let stary = znacka_z_textu("verzia=a\ndomov=1\ntichy=1\ntv=0\n").unwrap();
+        assert_eq!(stary, Znacka { tv: false, druh: Druh::Pohotovost });
+        let mut b = Vypnutie::default();
+        let v = b.tichy_start_zo_znacky(stary, t0);
+        assert!(b.v_pohotovosti() && !v.contains(&Vystup::VypniObraz));
+        let mut c = Vypnutie::default();
+        let _ = c.tichy_start_zo_znacky(Znacka { tv: false, druh: Druh::Obraz }, t0);
+        assert!(!c.v_pohotovosti());
+        // človek stlačil kláves skôr – nič sa nevypne
+        let mut e = Vypnutie::default();
+        assert!(e.prebud(Prebudenie::Ovladac, t0).is_none());
+        let v = e.tichy_start_obraz();
+        assert!(!v.contains(&Vystup::VypniObraz) && dennik(&v).iter().any(|r| r.contains("zrušený")));
     }
 
     /// **H382:** tlačidlo napájania – pri vypnutom obraze len prebudí, bez Domova nič, inak jedna ponuka (počas filmu
@@ -1044,6 +1127,37 @@ mod skusky {
         let mut c = Vypnutie::default();
         c.z_nastaveni(true, t0);
         assert!(c.pyta_sa());
-        assert!(!c.vypni_casovacom(t0).contains(&Vystup::Pohotovost), "pri ponuke nič");
+        assert!(!c.vypni_casovacom(t0).contains(&Vystup::Pohotovost), "pri ponuke ešte nie");
+    }
+
+    /// **H482 (audit Fable):** časovač vypršal pri otvorenej ponuke vypnutia – po jej zatvorení (Späť) pohotovosť;
+    /// po „Vypnúť“ len jedna pohotovosť; bez ponuky ako doteraz.
+    #[test]
+    fn h482_casovac_po_zatvoreni_ponuky() {
+        use orchidea_tv::casovac::{PrikazCasovaca as P, VolbaCasovaca as V};
+        let t0 = Instant::now();
+        let min = Duration::from_secs(60);
+        let novy = || Vypnutie {
+            casovac: crate::casovac_vypnutia::CasovacVypnutia::novy(t0),
+            ..Vypnutie::default()
+        };
+        for (volba, pohotovosti) in [(crate::otazka::SPAT, 1), (VOLBA_VYPNUT, 0)] {
+            let mut a = novy();
+            a.casovac_krok((vec![P::Nastav(Some(V::Minuty(15)))], false, true), t0);
+            let v = a.z_nastaveni(true, t0 + 14 * min);
+            let id = id_ponuky(&v, DRUH_PONUKY);
+            let v = a.casovac_krok((Vec::new(), false, false), t0 + 15 * min);
+            assert!(!v.contains(&Vystup::Pohotovost) && a.pyta_sa(), "ponuka otvorená – čaká {v:?}");
+            assert!(dennik(&v).iter().any(|r| r.contains("po zatvorení ponuky")), "{v:?}");
+            let o = a.odpovede(&odpoved(id, volba), true, t0 + 15 * min + Duration::from_secs(5));
+            let v = a.casovac_krok((Vec::new(), false, false), t0 + 15 * min + Duration::from_secs(6));
+            assert!(a.v_pohotovosti(), "{volba}: {o:?} {v:?}");
+            assert_eq!(v.iter().filter(|x| **x == Vystup::Pohotovost).count(), pohotovosti, "{volba}");
+            if pohotovosti == 1 {
+                assert!(dennik(&v).iter().any(|r| r.contains("ako=casovac_po_ponuke")), "{v:?}");
+            }
+            let v = a.casovac_krok((Vec::new(), false, false), t0 + 20 * min);
+            assert!(!v.contains(&Vystup::Pohotovost), "len raz");
+        }
     }
 }

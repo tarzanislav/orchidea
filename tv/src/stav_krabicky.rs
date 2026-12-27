@@ -203,7 +203,7 @@ pub enum KontrolaAktualizacie {
 }
 
 /// **H453:** slová výsledku, ktoré majú vlastnú vetu (`stav.kontrola.<slovo>`); iné – všeobecná veta.
-pub const SLOVA_KONTROLY: [&str; 12] = [
+pub const SLOVA_KONTROLY: [&str; 13] = [
     "nic",
     "nie_je",
     "pripravena",
@@ -217,9 +217,11 @@ pub const SLOVA_KONTROLY: [&str; 12] = [
     // H470
     "stiahnuta",
     "instaluje",
+    // H482: Nainštalovať teraz – reštart nezačal, prebieha iný reštart
+    "caka_na_restart",
 ];
 /// **H453:** kľúče viet k [`SLOVA_KONTROLY`] (v tom istom poradí).
-const KLUCE_KONTROLY: [&str; 12] = [
+const KLUCE_KONTROLY: [&str; 13] = [
     "stav.kontrola.nic",
     "stav.kontrola.nie_je",
     "stav.kontrola.pripravena",
@@ -232,6 +234,7 @@ const KLUCE_KONTROLY: [&str; 12] = [
     "stav.kontrola.vypnute",
     "stav.kontrola.stiahnuta",
     "stav.kontrola.instaluje",
+    "stav.kontrola.caka_na_restart",
 ];
 
 /// Rozloženie (body 1920 × 1080).

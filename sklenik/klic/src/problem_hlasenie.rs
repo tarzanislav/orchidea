@@ -28,6 +28,12 @@ pub const STRANA_FOTKY: usize = 1280;
 pub const STRANA_NAHLADU: usize = 480;
 /// Najviac hlásení v jednom kole doručenia.
 const NAJVIAC_V_KOLE: usize = 16;
+/// **H482 (audit Fable):** najviac neodoslaných hlásení na kľúči – pri novom sa najstaršie nad počet zmažú (len
+/// v priečinku hlásení `ORCHIDEA/HLASENIA/PROBLEMY`, nikdy inde – napr. `ZBER_MERANI`).
+pub const NAJVIAC_NA_KLUCI: usize = 20;
+/// **H482 (audit Fable):** PNG z mobilu najviac toľko bodov (PNG sa nedá zmenšiť pri dekódovaní ako JPEG v DCT –
+/// 64 Mpx by bolo stovky MB v pamäti krabičky).
+pub const NAJVIAC_PNG_BODOV: usize = 16 << 20;
 
 /// Zmenšená fotka z mobilu: JPEG do hlásenia a náhľad pre TV.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +91,11 @@ pub fn spracuj_fotku(data: &[u8]) -> Result<Fotka, &'static str> {
             let mierka = [8usize, 4, 2, 1].into_iter().find(|m| dlhsia / m >= STRANA_FOTKY).unwrap_or(1);
             f::jpeg::citaj_zmensene(data, &limity(), mierka).map_err(|_| "poškodená")?
         }
-        Some(Format::Png) => f::png::citaj(data, &limity()).map_err(|_| "poškodená")?,
+        // H482: PNG najviac 16 Mpx
+        Some(Format::Png) => {
+            let l = f::Limity { pixelov: NAJVIAC_PNG_BODOV as u64, ..limity() };
+            f::png::citaj(data, &l).map_err(|_| "priveľká alebo poškodená")?
+        }
         _ => return Err("formát"),
     };
     let o = f::nahlad::na_zobrazenie(o).map_err(|_| "poškodená")?;
@@ -160,7 +170,22 @@ pub fn uloz_do(
     s.write_all(text_suboru(kategoria, text, cas).as_bytes())?;
     s.sync_all()?;
     std::fs::rename(&docasny, d.join(format!("{meno}.TXT")))?;
+    // H482: najviac NAJVIAC_NA_KLUCI neodoslaných – najstaršie preč (len tento priečinok)
+    uprac_najstarsie(&d, NAJVIAC_NA_KLUCI);
     Ok(meno)
+}
+
+/// **H482:** v priečinku hlásení `d` nechá najviac `najviac` hlásení – najstaršie (aj ich fotky) zmaže. Maže len
+/// súbory `P….TXT` a `P….JPG` v tomto priečinku.
+pub fn uprac_najstarsie(d: &Path, najviac: usize) -> usize {
+    let v = cakajuce(d);
+    let navyse = v.len().saturating_sub(najviac);
+    for m in &v[..navyse] {
+        for p in ["JPG", "TXT"] {
+            let _ = std::fs::remove_file(d.join(format!("{m}.{p}")));
+        }
+    }
+    navyse
 }
 
 /// Čakajúce hlásenia v priečinku (mená bez prípony, najstaršie prvé).
@@ -333,6 +358,59 @@ mod skusky {
         assert_eq!(cakajuce(&p), [a.clone(), b]);
         assert_eq!(std::fs::read(p.join(format!("{a}.JPG"))).unwrap(), b"jpg");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H482:** neodoslaných hlásení na kľúči najviac 20 – najstaršie (aj fotky) preč, iné súbory ostanú.
+    #[test]
+    fn h482_najviac_hlaseni_na_kluci() {
+        let koren = std::env::temp_dir().join(format!("h482-hlasenia-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&koren);
+        for i in 0..23u32 {
+            let cas = format!("2026-12-27 10:{:02}:{:02}", i / 60, i % 60);
+            uloz_do(&koren, "obraz", "text", (i % 2 == 0).then_some(&b"JPEG"[..]), &cas).unwrap();
+        }
+        let d = koren.join(pr::PRIECINOK_KLUCA);
+        std::fs::write(d.join("INE.TXT"), "x").unwrap();
+        let v = cakajuce(&d);
+        assert_eq!(v.len(), NAJVIAC_NA_KLUCI);
+        assert_eq!(v[0], meno_suboru("2026-12-27 10:00:03"), "tri najstaršie preč");
+        assert!(!d.join(format!("{}.JPG", meno_suboru("2026-12-27 10:00:02"))).exists(), "aj fotka");
+        assert!(d.join("INE.TXT").exists(), "iné súbory ostanú");
+        assert_eq!(uprac_najstarsie(&d, NAJVIAC_NA_KLUCI), 0);
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    /// **H482:** PNG z mobilu najviac 16 Mpx – väčšie sa odmietne podľa hlavičky (nič sa nedekóduje).
+    #[test]
+    fn h482_png_najviac_16_mpx() {
+        fn crc(d: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in d {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let maly =
+            f::Obraz::novy(8, 8, f::obraz::Model::Rgb, false, f::obraz::Vzorky::U8(vec![90; 8 * 8 * 3]))
+                .unwrap();
+        let mut png = f::png::zapis(&maly, &f::png::NastaveniePng::default()).unwrap();
+        assert!(spracuj_fotku(&png).is_ok(), "malé PNG prejde");
+        // IHDR: 5000 × 4000 = 20 Mpx (údaje IHDR od bajtu 16, CRC za nimi)
+        png[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&4000u32.to_be_bytes());
+        let c = crc(&png[12..29]);
+        png[29..33].copy_from_slice(&c.to_be_bytes());
+        assert_eq!(f::png::citaj_hlavicku(&png).unwrap().sirka, 5000);
+        assert!(spracuj_fotku(&png).is_err(), "20 Mpx PNG sa odmietne");
+        // odmietne ho limit podľa hlavičky (pri 64 Mpx by sa dekódovalo – tu len poškodené údaje)
+        let l16 = f::Limity { pixelov: NAJVIAC_PNG_BODOV as u64, ..limity() };
+        let e16 = format!("{:?}", f::png::citaj(&png, &l16).unwrap_err());
+        let e64 = format!("{:?}", f::png::citaj(&png, &limity()).unwrap_err());
+        assert!(e16.starts_with("Limit"), "{e16}");
+        assert!(!e64.starts_with("Limit"), "{e64}");
     }
 
     #[test]
