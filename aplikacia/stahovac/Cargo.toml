@@ -1,0 +1,33 @@
+[package]
+name = "orchidea-stahovac"
+description = "Sťahovač IPTV pre Windows (H468) – konzolová aplikácia: účet Xtream Codes (zašifrovaný cez Windows DPAPI), filmy, seriály a archív TV podľa programu EPG do súborov MKV; jedno spojenie naraz, zoznamy vo vyrovnávacej pamäti; vlastný kód, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# H468: aplikácia (profil) ako správca systému KLÍČ – skladá schopnosti (vrstva 2): katalóg Xtream (lyra-iptv),
+# jadro sťahovania (lyra-stiahnutie) a vlastné HTTP/TLS (orchidea-siet); neskôr z nej vyrastie aplikácia ORCHIDEA
+# pre Windows (Kinovňa a IPTV)
+vrstva = 4
+
+[lib]
+name = "orchidea_stahovac"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orchidea-stahovac"
+path = "src/main.rs"
+
+[dependencies]
+orchidea-pomocky.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+lyra-iptv.workspace = true
+lyra-stiahnutie.workspace = true
+
+[lints]
+workspace = true
