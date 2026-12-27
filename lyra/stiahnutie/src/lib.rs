@@ -31,6 +31,11 @@
 //! - [`zlucenie`] – video, zvuky a titulky zo samostatných súborov do jedného MKV (časová os `tfdt`, orezanie),
 //! - [`znacky`] – vlastné značky titulu (`Tags`); zo zdroja sa nepreberá nič.
 //!
+//! Piata časť (H480) – knižnica ako UNIVERSUM (`docs/stiahnutie-nazvoslovie.md`):
+//! - [`kniznica`] – priečinky `MOVIES`, `TVSHOWS\…\Season 01`, `TV archív`, pôvodný názov alebo anglický
+//!   s `[tmdbid-…]`, očistenie mena od predpôn poskytovateľa, presun hotového súboru,
+//! - [`nazvoslovie`] – meno súboru podľa názvoslovia č. 2 (bodky) alebo č. 1 zo stôp výsledku.
+//!
 //! Vlastný kód podľa noriem (RFC 8794, RFC 9559, ISO/IEC 13818-1, ISO/IEC 14496-15, ISO/IEC 14496-3,
 //! ETSI EN 300 743, ETSI EN 300 468), bez cudzích knižníc; demultiplexer MPEG-TS je z balíka orchidea-media.
 //! Balík nepoužíva nič viazané na Linux (len `std::io`), aby sa dal preložiť aj pre Windows.
@@ -42,9 +47,11 @@ pub mod http;
 pub mod id;
 pub mod jazyky;
 pub mod kapitoly;
+pub mod kniznica;
 pub mod kodeky;
 pub mod mkv;
 pub mod mp4_udaje;
+pub mod nazvoslovie;
 pub mod plan;
 pub mod pravidla;
 pub mod prebalenie;
@@ -58,6 +65,7 @@ pub mod zlucenie;
 pub mod znacky;
 
 pub use kapitoly::{Kapitola, VolbyKapitol};
+pub use kniznica::{DruhTitulu, Nazvoslovie, TitulKniznice, VolbyKniznice, uloz_do_kniznice};
 pub use mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
 pub use plan::{
     ChybaPlanu, DruhStiahnutia, Forma, Kandidat, Orezanie, PlanStiahnutia, Spracovanie, VolbyArchivu,

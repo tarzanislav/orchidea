@@ -127,6 +127,25 @@ impl SietOrchidea {
     }
 }
 
+impl SietOrchidea {
+    /// **H480:** krátka požiadavka GET (API TMDB): stav a telo ako text (najviac `najviac` bajtov). Chyba je len
+    /// krátke slovo bez adresy (adresa môže niesť kľúč API).
+    pub fn ziskaj_text(
+        &mut self,
+        adresa: &str,
+        polia: &[(&str, &str)],
+        najviac: usize,
+    ) -> Result<(u16, String), String> {
+        use std::io::Read;
+        let url = Url::rozober(adresa).map_err(|_| "neplatná adresa".to_string())?;
+        let o = self.ziadaj(&url, polia).map_err(|e| slovo_chyby(&e).to_string())?;
+        let stav = o.hlavicka.stav;
+        let mut d = Vec::new();
+        o.telo.take(najviac as u64).read_to_end(&mut d).map_err(|_| "spojenie prerušené".to_string())?;
+        Ok((stav, String::from_utf8_lossy(&d).into_owned()))
+    }
+}
+
 impl Prenos for SietOrchidea {
     fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
         self.posli_s(url, polia, false)
