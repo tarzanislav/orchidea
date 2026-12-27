@@ -634,6 +634,10 @@ impl Riadenie {
             self.sonda_prisla(k, r);
         }
         self.obnov_stahovanie();
+        if self.pc.is_some() {
+            // H486: okno PC – priebeh sťahovania (tabuľka, stavový riadok) len pri zmene
+            self.pc_zmena_radu();
+        }
         self.cas();
         self.zmena
     }

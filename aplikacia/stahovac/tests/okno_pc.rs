@@ -296,6 +296,19 @@ fn mys_prejdenie_klik_dvojklik_ponuka_a_stiahnut() {
     o.cakaj("detail", |o| o.ma(&Akcia::StiahnutTitul));
     let prehrat = o.pc().snimka().najdi(&Akcia::Prehrat).unwrap();
     assert!(prehrat.vypnuty && prehrat.bublina.is_some(), "Prehrať je vypnuté s bublinou");
+    // bublina: okno nastaví jednorazový časovač, po ňom sa ukáže; pohyb ju skryje
+    let (x, y) = o.bod(&Akcia::Prehrat);
+    o.r.pc_mys(MysPc::Pohyb { x, y });
+    assert_eq!(o.r.pokoj_ms(), Some(600));
+    assert!(!o.pc().bublina());
+    o.r.pokoj();
+    assert!(o.pc().bublina());
+    o.snimka("04b-bublina");
+    o.r.pc_mys(MysPc::Pohyb { x: 1.0, y: 1.0 });
+    assert!(!o.pc().bublina());
+    // klik na vypnuté Prehrať nič neurobí
+    o.klik(&Akcia::Prehrat);
+    assert!(matches!(o.pc().pohlad(), Pohlad::Detail(..)));
     o.snimka("04-detail-filmu");
     o.klik(&Akcia::StiahnutTitul);
     assert_eq!(o.r.navrh().len(), 1);
@@ -504,7 +517,7 @@ fn archiv_stanice_oblubene_a_historia() {
     assert!(o.r.navrh()[0].zaznam.kluc().starts_with("archiv:42:"));
     assert!(!o.ma(&Akcia::StiahnutRelaciu(0)), "relácia je už v návrhu");
     o.klik(&Akcia::Den(1));
-    assert!(o.ma(&Akcia::Polozka(1)), "včera dve relácie");
+    assert!(o.ma(&Akcia::Relacia(1)), "včera dve relácie");
     o.klik(&Akcia::Spat);
     assert_eq!(o.pc().pohlad(), Pohlad::Zoznam);
     // Naposledy pozreté
@@ -533,6 +546,11 @@ fn nastavenia_formularom_a_tv_program() {
     assert_eq!(o.r.meno_obrazovky(), "zadanie");
     assert_eq!(o.pc().fokus(), Fokus::Formular(0));
     o.snimka("12-formular");
+    // clona: klik mimo formulára (na sekciu v paneli) sa nikam nedostane
+    o.klik(&Akcia::Sekcia(SekciaPc::Filmy));
+    assert_eq!(o.pc().sekcia(), SekciaPc::Nastavenia);
+    assert_eq!(o.r.meno_obrazovky(), "zadanie");
+    o.klik(&Akcia::Pole(0));
     o.pis("999");
     o.klik(&Akcia::Tlacidlo(0));
     assert_eq!(o.r.meno_obrazovky(), "zadanie", "999 min sa neuloží");

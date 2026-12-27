@@ -197,6 +197,10 @@ pub enum Akcia {
     Tlacidlo(usize),
     Riadok(usize),
     ZavrietHlasenie,
+    /// clona pod formulárom – kliky mimo formulára sa nikam nedostanú
+    Clona,
+    /// relácia archívu stanice (výber; dvojklik = Stiahnuť)
+    Relacia(usize),
     /// TV program: stanica, deň (posun od dnes), relácia (začiarknutie na stiahnutie)
     TvStanica(usize),
     TvDen(i64),
@@ -216,6 +220,8 @@ impl Akcia {
                 | Akcia::TvStanica(_)
                 | Akcia::TvDen(_)
                 | Akcia::Riadok(_)
+                | Akcia::Relacia(_)
+                | Akcia::Clona
         )
     }
 
@@ -223,7 +229,12 @@ impl Akcia {
     fn tabulatorom(&self) -> bool {
         !matches!(
             self,
-            Akcia::Posuvnik(_) | Akcia::StopaPosuvnika(_) | Akcia::ZavrietHlasenie | Akcia::Ponuka(_)
+            Akcia::Posuvnik(_)
+                | Akcia::StopaPosuvnika(_)
+                | Akcia::ZavrietHlasenie
+                | Akcia::Ponuka(_)
+                | Akcia::Clona
+                | Akcia::Relacia(_)
         )
     }
 }
@@ -407,6 +418,9 @@ pub struct Pc {
     sezona: Option<u32>,
     diely: HashSet<String>,
     archiv_den: usize,
+    archiv_vyber: Option<usize>,
+    /// podpis radu sťahovaní (stavy a bajty) – prekresliť len pri zmene
+    podpis_radu: u64,
     stopy_otvorene: Option<String>,
     uloha: Option<u64>,
     formular: Formular,
@@ -455,6 +469,8 @@ impl Pc {
             sezona: None,
             diely: HashSet::new(),
             archiv_den: 0,
+            archiv_vyber: None,
+            podpis_radu: 0,
             stopy_otvorene: None,
             uloha: None,
             formular: Formular::default(),
@@ -514,6 +530,11 @@ impl Pc {
 
     pub fn pod_mysou(&self) -> Option<&Akcia> {
         self.pod_mysou.as_ref()
+    }
+
+    /// Bublina nad prvkom je viditeľná.
+    pub fn bublina(&self) -> bool {
+        self.bublina
     }
 
     pub fn zamerane(&self) -> Option<&Akcia> {
@@ -864,6 +885,26 @@ impl Riadenie {
         self.zmena = true;
     }
 
+    /// Rad sťahovaní sa zmenil (stav, priebeh)? Potom prekresliť – inak nič (chladné).
+    pub(super) fn pc_zmena_radu(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for u in self.rad.snimka() {
+            u.id.hash(&mut h);
+            std::mem::discriminant(&u.stav).hash(&mut h);
+            u.pokrok.bajtov.hash(&mut h);
+            u.pokrok.segment.hash(&mut h);
+            u.pokrok.rychlost_bps.hash(&mut h);
+        }
+        self.navrh.len().hash(&mut h);
+        let podpis = h.finish();
+        let p = self.p();
+        if p.podpis_radu != podpis {
+            p.podpis_radu = podpis;
+            self.zmena = true;
+        }
+    }
+
     /// Uplynul čas bubliny – ukáže sa.
     pub(super) fn pc_pokoj(&mut self) -> bool {
         let p = self.p();
@@ -1041,6 +1082,7 @@ impl Riadenie {
                 self.zmena = true;
                 self.pc_otvor(i);
             }
+            Akcia::Relacia(j) => self.pc_aktivuj(Akcia::StiahnutRelaciu(j)),
             Akcia::Hladat | Akcia::Pole(_) => {
                 let f = if let Akcia::Pole(i) = c.akcia { Fokus::Formular(i) } else { Fokus::Hladat };
                 if let Some(i) = p.znak_v_poli(f, x)
@@ -1105,10 +1147,11 @@ impl Riadenie {
                     Some(Akcia::Polozka(i)) => self.pc_otvor(i),
                     Some(a) => self.pc_aktivuj(a),
                     None if kod == vk::ENTER => {
-                        if let Some(i) = p.vyber.get(&p.sekcia).copied() {
-                            self.pc_otvor(i);
-                        } else if self.pc_formular_otvoreny() {
+                        let vyber = p.vyber.get(&p.sekcia).copied().filter(|_| p.pohlad == Pohlad::Zoznam);
+                        if self.pc_formular_otvoreny() {
                             self.pc_aktivuj(Akcia::Tlacidlo(0));
+                        } else if let Some(i) = vyber {
+                            self.pc_otvor(i);
                         }
                     }
                     None => {}
@@ -1199,7 +1242,9 @@ impl Riadenie {
         let p = self.p();
         let ciele: Vec<Akcia> = {
             let mut v: Vec<Akcia> = Vec::new();
-            for c in p.snimka.ciele.iter().filter(|c| !c.vypnuty && c.akcia.tabulatorom()) {
+            // otvorený formulár: len jeho prvky (za clonou)
+            let od = p.snimka.ciele.iter().rposition(|c| c.akcia == Akcia::Clona).map_or(0, |i| i + 1);
+            for c in p.snimka.ciele[od..].iter().filter(|c| !c.vypnuty && c.akcia.tabulatorom()) {
                 // zo zoznamov len vybraná (alebo prvá viditeľná) položka a kategória
                 let jedna = matches!(c.akcia, Akcia::Polozka(_) | Akcia::Kategoria(_));
                 if jedna && v.iter().any(|x| std::mem::discriminant(x) == std::mem::discriminant(&c.akcia)) {
@@ -1242,12 +1287,11 @@ impl Riadenie {
     }
 
     fn pc_esc(&mut self) {
-        let p = self.p();
-        if p.pohlad != Pohlad::Zoznam {
-            return self.pc_aktivuj(Akcia::Spat);
-        }
         if self.pc_formular_otvoreny() {
             return self.pc_aktivuj(Akcia::Tlacidlo(1));
+        }
+        if self.pr().pohlad != Pohlad::Zoznam {
+            return self.pc_aktivuj(Akcia::Spat);
         }
         let p = self.p();
         if !p.hladat.je_prazdne() {

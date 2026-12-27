@@ -278,6 +278,13 @@ impl Riadenie {
                 if self.overovany {
                     return;
                 }
+                // dlhá adresa zoznamu (…/get.php?username=…&password=…) – server, meno a heslo sa vezmú z nej
+                if pole(0).contains("username=") && pole(0).contains("password=") {
+                    return self.uloz_zdroj(ZadanyZdroj::M3u {
+                        adresa: pole(0).trim().to_string(),
+                        nazov: String::new(),
+                    });
+                }
                 let z = ZadanyZdroj::Xtream {
                     server: pole(0).trim().to_string(),
                     meno: pole(1).trim().to_string(),
@@ -468,6 +475,7 @@ impl Riadenie {
             Akcia::Den(d) => {
                 let p = self.p();
                 p.archiv_den = d;
+                p.archiv_vyber = None;
                 p.rol.insert(Rol::Detail, 0.0);
             }
             Akcia::StiahnutRelaciu(r) => {
@@ -524,6 +532,8 @@ impl Riadenie {
             Akcia::Tlacidlo(i) => self.pc_tlacidlo_formulara(i),
             Akcia::Riadok(i) => self.pc_riadok_formulara(i),
             Akcia::ZavrietHlasenie => self.hlasenie = None,
+            Akcia::Clona => {}
+            Akcia::Relacia(j) => self.p().archiv_vyber = Some(j),
             Akcia::TvStanica(i) => {
                 let p = self.p();
                 p.tv_stanica = i;
@@ -674,6 +684,7 @@ impl Riadenie {
         let p = self.p();
         p.pohlad = Pohlad::Archiv(i);
         p.archiv_den = 0;
+        p.archiv_vyber = None;
         p.rol.insert(Rol::Detail, 0.0);
         p.ponuka = None;
         p.pridaj_historiu(Historia::Stanica(id));

@@ -1184,7 +1184,7 @@ impl Riadenie {
         for (j, r) in relacie.iter().enumerate() {
             let ro = Obd::new(x0, y, sirka, 48.0);
             if ro.dole() >= oblast.y && ro.y <= oblast.dole() {
-                kr.riadok(ro, Akcia::Polozka(j), false);
+                kr.riadok(ro, Akcia::Relacia(j), kr.pc.archiv_vyber == Some(j));
                 let cas = match r.koniec {
                     Some(k) => format!(
                         "{}–{}",
@@ -1719,6 +1719,7 @@ impl Riadenie {
         if clona {
             kr.k.obdlznik_a(0.0, 0.0, w, h, 0.0, 0x000000, 140.0);
         }
+        kr.ciel(Obd::new(0.0, 0.0, w, h), Akcia::Clona, KurzorPc::Sipka, None, false);
         let fw = (w - 48.0).min(560.0);
         let x = (w - fw) / 2.0;
         let k = &*kr.k;
