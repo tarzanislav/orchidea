@@ -77,7 +77,7 @@ fn prostredie(app: &Path, ucet: Option<Ucet>, stahovac: Stahovac) -> Prostredie 
 /// Server: služba Xtream a súbor filmu 502 (MP4 – uloží sa bez prevodu).
 fn server(obsah: Vec<u8>) -> Server {
     Server::spusti(move |p, n| {
-        if p.cesta == format!("/movie/{MENO}/{HESLO}/502.mp4") {
+        if p.cesta == format!("/movie/{MENO}/{HESLO}/502.avi") {
             return Odpoved { stav: 200, telo: obsah.clone(), ..Odpoved::default() };
         }
         sluzba(p, n)
@@ -204,7 +204,7 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert!(r.navrh().is_empty());
     cakaj(&mut r, "hotové sťahovanie", |r| r.rad().snimka().iter().any(|u| u.stav == StavUlohy::Hotova));
     let u = &r.rad().snimka()[0];
-    assert_eq!(u.subor(), videa.join("Druhý film.mp4"));
+    assert_eq!(u.subor(), videa.join("Druhý film.avi"));
     assert_eq!(std::fs::read(u.subor()).unwrap(), obsah);
 
     // záložka Sťahovanie: hotové, OK = Prieskumník
@@ -214,7 +214,7 @@ fn prve_spustenie_film_navrh_stiahnutie_a_heslo_nikde() {
     assert_eq!(st.zalozka(), ZalozkaStahovania::Stahovanie);
     assert_eq!(st.udaje().polozky[0].stav, StavStahovania::Hotove);
     r.kluc(Kluc::Ok);
-    assert_eq!(r.vezmi_ziadost(), Some(ZiadostOkna::UkazSubor(videa.join("Druhý film.mp4"))));
+    assert_eq!(r.vezmi_ziadost(), Some(ZiadostOkna::UkazSubor(videa.join("Druhý film.avi"))));
     // Domov (Home) → Živá TV
     r.kluc(Kluc::Domov);
     assert_eq!(r.meno_obrazovky(), "ziva");

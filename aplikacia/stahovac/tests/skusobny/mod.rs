@@ -193,10 +193,10 @@ pub fn sluzba(p: &Poziadavka, _poradie: usize) -> Odpoved {
         ),
         Some("get_vod_streams") => Odpoved::json(&format!(
             r#"[{{"stream_id":501,"name":"Prvý film","year":"2001","container_extension":"ts","category_id":"10","direct_source":"http://127.0.0.1/movie/{MENO}/{HESLO}/501.ts"}},
-               {{"stream_id":502,"name":"Druhý film","container_extension":"mp4","category_id":"10"}}]"#
+               {{"stream_id":502,"name":"Druhý film","container_extension":"avi","category_id":"10"}}]"#
         )),
         Some("get_vod_info") if p.otazka.get("vod_id").map(String::as_str) == Some("502") => Odpoved::json(
-            r#"{"info":[],"movie_data":{"stream_id":502,"name":"Druhý film","container_extension":"mp4"}}"#,
+            r#"{"info":[],"movie_data":{"stream_id":502,"name":"Druhý film","container_extension":"avi"}}"#,
         ),
         Some("get_vod_info") => Odpoved::json(
             r#"{"info":{"duration_secs":5400,"genre":"Skúška","audio":{"tags":{"language":"slo"}}},"movie_data":{"stream_id":501,"name":"Prvý film","year":"2001","container_extension":"ts"}}"#,
