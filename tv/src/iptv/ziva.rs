@@ -72,6 +72,8 @@ pub enum CastIptv {
     Navrh,
     Stahovanie,
     Nastavenia,
+    /// **H473:** TV program (Večernica) – len v aplikácii ORCHIDEA pre Windows (pod Živou TV)
+    TvProgram,
 }
 
 /// Položky ľavého menu IPTV. **H170** (vlastník 9. 12. na 02): blok Živá TV · Filmy · Seriály hore, pod ním
@@ -86,14 +88,18 @@ pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu
 /// (aplikácia ORCHIDEA pre Windows).
 fn menu_iptv_s(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool, stahovanie: bool) -> LaveMenu<CastIptv> {
     let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
-    let mut polozky = vec![
-        p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 0, false),
+    let mut polozky = vec![p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 0, false)];
+    // H473: TV program pod Živou TV (len aplikácia pre Windows – krabička bez zmeny, kým ho KLÍČ nezapne)
+    if stahovanie {
+        polozky.push(p(CastIptv::TvProgram, Ikona::Zoznam, "menu.tv_program", 0, false));
+    }
+    polozky.extend([
         p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 0, false),
         p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 0, false),
         p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 1, false),
         p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 1, false),
         p(CastIptv::Historia, Ikona::Historia, "menu.historia", 1, false),
-    ];
+    ]);
     if stahovanie {
         polozky.push(p(CastIptv::Navrh, Ikona::Zoznam, "menu.navrh", 2, true));
         polozky.push(p(CastIptv::Stahovanie, Ikona::Ulozit, "menu.stahovanie", 2, true));
@@ -974,7 +980,11 @@ impl ZivaTv {
                 }
                 if !matches!(
                     c,
-                    CastIptv::Zdroje | CastIptv::Navrh | CastIptv::Stahovanie | CastIptv::Nastavenia
+                    CastIptv::Zdroje
+                        | CastIptv::Navrh
+                        | CastIptv::Stahovanie
+                        | CastIptv::Nastavenia
+                        | CastIptv::TvProgram
                 ) {
                     self.zrus_oblubene_spolu();
                 }
@@ -1004,6 +1014,7 @@ impl ZivaTv {
                     CastIptv::Navrh => PrikazStanic::Navrh,
                     CastIptv::Stahovanie => PrikazStanic::Stahovanie,
                     CastIptv::Nastavenia => PrikazStanic::Nastavenia,
+                    CastIptv::TvProgram => PrikazStanic::TvProgram,
                 };
                 self.menu.nastav_aktivnu(self.cast_obsahu());
                 OdozvaStanic { prikaz: Some(prikaz), prekresli: self.cela() }
@@ -1034,7 +1045,8 @@ impl ZivaTv {
                 | CastIptv::Zdroje
                 | CastIptv::Navrh
                 | CastIptv::Stahovanie
-                | CastIptv::Nastavenia => {
+                | CastIptv::Nastavenia
+                | CastIptv::TvProgram => {
                     self.menu.nastav_aktivnu(self.cast_obsahu());
                     OdozvaStanic { prikaz: None, prekresli }
                 }

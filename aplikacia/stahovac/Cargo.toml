@@ -35,6 +35,8 @@ orchidea-vzhlad.workspace = true
 orchidea-pismo.workspace = true
 # H469: služba sledovania pozretého – overenie osobného tokenu v Nastaveniach (zoznamy a pozreté neskôr)
 lyra-pozrete.workspace = true
+# H473: TV program (Večernica) – model, označovanie, katalóg trvalých označení staníc
+orchidea-tvprogram.workspace = true
 
 [lints]
 workspace = true

@@ -42,6 +42,9 @@ pub struct Epizoda {
 pub struct OznacenaRelacia {
     /// identifikátor stanice (v ORCHIDEI kľúč stanice IPTV: `x<stream_id>`)
     pub stanica: String,
+    /// trvalé označenie stanice z katalógu Večernice (pole `idStanice`, [`crate::stanice`]) – podľa neho sa
+    /// stanica nájde aj po zmene zoznamu poskytovateľa
+    pub id_stanice: Option<String>,
     pub nazov_stanice: Option<String>,
     pub od: i64,
     pub do_: i64,
@@ -64,6 +67,7 @@ impl OznacenaRelacia {
                 .then(|| Epizoda { seria: r.seria, cast: r.cast, nazov: r.podnazov.clone() });
         OznacenaRelacia {
             stanica: r.stanica.clone(),
+            id_stanice: None,
             nazov_stanice: nazov_stanice.map(str::to_string),
             od: r.od,
             do_: r.do_,
@@ -115,6 +119,7 @@ impl OznacenaRelacia {
         });
         Some(OznacenaRelacia {
             stanica,
+            id_stanice: text(x, "idStanice"),
             nazov_stanice: text(x, "nazovStanice"),
             od,
             do_,
@@ -136,6 +141,7 @@ impl OznacenaRelacia {
                 o.push((k.into(), Json::from(v.as_str())));
             }
         };
+        t(&mut o, "idStanice", &self.id_stanice);
         t(&mut o, "nazovStanice", &self.nazov_stanice);
         o.push(("od".into(), Json::from(self.od)));
         o.push(("do".into(), Json::from(self.do_)));
@@ -254,19 +260,80 @@ impl Oznacene {
         self.relacie.is_empty()
     }
 
+    /// Stanice podľa trvalého označenia (H473): označená relácia, ktorej kľúč stanice v novom zozname
+    /// poskytovateľa už nie je, dostane kľúč stanice s rovnakým `idStanice` (`nove` = kľúč → trvalé označenie).
+    /// Vráti počet presunutých.
+    pub fn presun_stanice(&mut self, nove: &[(String, String)]) -> usize {
+        let mut n = 0;
+        for r in &mut self.relacie {
+            if nove.iter().any(|(k, _)| *k == r.stanica) {
+                continue;
+            }
+            if let Some(id) = &r.id_stanice
+                && let Some((k, _)) = nove.iter().find(|(_, t)| t == id)
+            {
+                r.stanica.clone_from(k);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.relacie.sort_by(|a, b| a.od.cmp(&b.od).then_with(|| a.stanica.cmp(&b.stanica)));
+            self.relacie.dedup_by(|a, b| a.od == b.od && a.stanica == b.stanica);
+        }
+        n
+    }
+
     /// Zruší všetky označenia.
     pub fn vycisti(&mut self) {
         self.relacie.clear();
     }
 
-    /// Zápis `vyber-relacii.json`.
+    /// Zápis `vyber-relacii.json` (s poľom `epg` ORCHIDEE).
     pub fn zapis(&self) -> String {
+        self.do_json(true).zapis()
+    }
+
+    /// **H473:** výber v tvare na odovzdanie inému programu (bez poľa `epg` – presne ako vzor `vyber.json`).
+    pub fn do_json(&self, s_epg: bool) -> Json {
+        let relacie = self
+            .relacie
+            .iter()
+            .map(|r| {
+                let mut j = r.do_json();
+                if !s_epg && let Json::Objekt(o) = &mut j {
+                    o.retain(|(k, _)| k != "epg");
+                }
+                j
+            })
+            .collect();
         Json::Objekt(vec![
             ("format".into(), Json::from(FORMAT_VYBERU)),
             ("verzia".into(), Json::from(VERZIA_VYBERU)),
-            ("relacie".into(), Json::Pole(self.relacie.iter().map(OznacenaRelacia::do_json).collect())),
+            ("relacie".into(), Json::Pole(relacie)),
         ])
-        .zapis()
+    }
+
+    /// **H473:** koľko označených relácií ide najviac naraz (prekrývajú sa) – pole `najviacNaraz` Večernice.
+    pub fn najviac_naraz(&self) -> usize {
+        let mut udalosti: Vec<(i64, i32)> =
+            self.relacie.iter().flat_map(|r| [(r.od, 1), (r.do_, -1)]).collect();
+        // koniec pred začiatkom v tom istom čase (relácie za sebou sa neprekrývajú)
+        udalosti.sort();
+        let (mut teraz, mut najviac) = (0i32, 0i32);
+        for (_, d) in udalosti {
+            teraz += d;
+            najviac = najviac.max(teraz);
+        }
+        najviac as usize
+    }
+
+    /// **H473:** doplní trvalé označenie staníc (`idStanice`) tam, kde chýba.
+    pub fn dopln_id_stanic(&mut self, id: impl Fn(&str) -> Option<String>) {
+        for r in &mut self.relacie {
+            if r.id_stanice.is_none() {
+                r.id_stanice = id(&r.stanica);
+            }
+        }
     }
 
     /// Čítanie `vyber-relacii.json`: chybné záznamy sa vynechajú (vráti ich počet), neznáme polia preskočia,

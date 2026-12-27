@@ -1,0 +1,64 @@
+{
+ "poznamka": "Čo večer stojí za pozornosť, z velky-program.json: poradové čísla relácií. Začiatok je 19:30, váha 3 pre filmy a seriály.",
+ "vysledky": [
+  {
+   "zaciatok": 1806172200,
+   "najviac": 3,
+   "vyber": [
+    506,
+    438,
+    186
+   ]
+  },
+  {
+   "zaciatok": 1806172200,
+   "najviac": 5,
+   "vyber": [
+    506,
+    438,
+    186
+   ]
+  },
+  {
+   "zaciatok": 1806172200,
+   "najviac": 8,
+   "vyber": [
+    506,
+    438,
+    186
+   ]
+  },
+  {
+   "zaciatok": 1806258600,
+   "najviac": 3,
+   "vyber": [
+    65,
+    396,
+    534
+   ]
+  },
+  {
+   "zaciatok": 1806258600,
+   "najviac": 5,
+   "vyber": [
+    65,
+    140,
+    270,
+    396,
+    534
+   ]
+  },
+  {
+   "zaciatok": 1806258600,
+   "najviac": 8,
+   "vyber": [
+    204,
+    65,
+    140,
+    270,
+    396,
+    534
+   ]
+  }
+ ]
+}

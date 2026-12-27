@@ -1,0 +1,59 @@
+{
+ "poznamka": "Váha relácie v prehľade: 3 výrazná, 2 bežná, 1 tichá, 0 drobná. Počíta sa po dňoch stanice. Relácie sú z program.json, chcené a videné z jeho kontextu, hlavný čas je 20:30.",
+ "filmy": {
+  "a": [
+   0,
+   3
+  ],
+  "b": [
+   1,
+   3
+  ],
+  "c": [
+   3,
+   3
+  ]
+ },
+ "spravy": {
+  "a": [
+   3,
+   3
+  ],
+  "b": [
+   0,
+   2
+  ],
+  "c": [
+   3,
+   2
+  ]
+ },
+ "sport": {
+  "a": [
+   0,
+   3
+  ],
+  "b": [
+   1,
+   2
+  ],
+  "c": [
+   3,
+   2
+  ]
+ },
+ "vsetko": {
+  "a": [
+   3,
+   3
+  ],
+  "b": [
+   3,
+   3
+  ],
+  "c": [
+   3,
+   3
+  ]
+ }
+}

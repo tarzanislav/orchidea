@@ -63,13 +63,23 @@ impl Riadenie {
             }
             match x.zaznam.plan(&p) {
                 Ok(plan) => {
-                    pridane += usize::from(self.rad.pridaj(&x.nazov, plan, x.zaznam, false).is_some());
+                    // H473: výber stôp z návrhu; diely seriálov bez automatických kapitol (pravidlo Universum)
+                    let volby = crate::rad::VolbyUlohy {
+                        vyber: x.vyber(),
+                        kapitoly: matches!(x.zaznam.zdroj, Zdroj::Diel { .. }).then_some(false),
+                    };
+                    let kluc = x.zaznam.kluc();
+                    if self.rad.pridaj_s(&x.nazov, plan, x.zaznam, false, volby).is_some() {
+                        pridane += 1;
+                        self.odznac_kluc(&kluc);
+                    }
                 }
                 Err(e) => self.hlas(format!("{}: nedá sa stiahnuť ({e}).", x.nazov)),
             }
         }
         self.navrh = zostava;
         self.uloz_navrh();
+        self.uloz_stopy();
         if pridane > 0 {
             self.hlas(format!(
                 "Do sťahovania pridaných {pridane} – priebeh v časti Sťahovanie (sťahujú sa po jednom)."
@@ -153,18 +163,24 @@ impl Riadenie {
         program.iter().find(|x| x.zaciatok == r.od && x.nazov == r.nazov).cloned()
     }
 
-    /// Akcia v záložke Na stiahnutie: riadok 0 = Stiahnuť všetko, riadok i ≥ 1 = položka i − 1.
+    /// Akcia v záložke Na stiahnutie: riadok 0 = Stiahnuť všetko, riadok i ≥ 1 = položka i − 1, za položkami
+    /// čakajúce relácie z TV programu (H473).
     pub(super) fn akcia_navrhu(&mut self, riadok: usize, a: AkciaStahovania) {
+        let n = self.navrh.len();
         match (a, riadok.checked_sub(1)) {
             (AkciaStahovania::StiahnutVsetko, _) => {
-                let vsetky: Vec<usize> = (0..self.navrh.len()).collect();
+                let vsetky: Vec<usize> = (0..n).collect();
                 self.stiahni_z_navrhu(&vsetky);
             }
-            (AkciaStahovania::Stiahnut, Some(i)) => self.stiahni_z_navrhu(&[i]),
-            (AkciaStahovania::Odobrat, Some(i)) if i < self.navrh.len() => {
-                self.navrh.remove(i);
+            (AkciaStahovania::Stopy, Some(i)) if i < n => return self.otvor_stopy(i),
+            (AkciaStahovania::Stiahnut, Some(i)) if i < n => self.stiahni_z_navrhu(&[i]),
+            (AkciaStahovania::Odobrat, Some(i)) if i < n => {
+                let k = self.navrh.remove(i).zaznam.kluc();
+                self.odznac_kluc(&k);
                 self.uloz_navrh();
+                self.uloz_stopy();
             }
+            (AkciaStahovania::Odobrat, Some(i)) => self.odober_cakajucu(i - n),
             _ => {}
         }
         self.obnov_stahovanie();
@@ -178,7 +194,7 @@ impl Riadenie {
             AkciaStahovania::Zrusit => self.rad.zrus(u.id),
             AkciaStahovania::Odobrat => self.rad.odober(u.id),
             AkciaStahovania::OtvoritPriecinok => self.ziadost = Some(ZiadostOkna::UkazSubor(u.subor())),
-            AkciaStahovania::Stiahnut | AkciaStahovania::StiahnutVsetko => {}
+            AkciaStahovania::Stiahnut | AkciaStahovania::StiahnutVsetko | AkciaStahovania::Stopy => {}
         }
         self.obnov_stahovanie();
     }
@@ -207,10 +223,14 @@ impl Riadenie {
                 self.hlas("Zoznam M3U a ďalšie spôsoby prihlásenia pribudnú čoskoro – teraz Xtream Codes.");
                 return;
             }
-            Volba::TvProgram => {
-                self.hlas("Nastavenia TV programu pribudnú spolu s TV programom.");
+            Volba::TvProgram => return self.otvor_volby_tv(),
+            Volba::Kapitoly => {
+                self.nastavenia.kapitoly = !self.nastavenia.kapitoly;
+                self.uloz_nastavenia();
+                self.obnov_stahovanie();
                 return;
             }
+            Volba::KapitolyMin => n.kapitoly_min.to_string(),
             Volba::SluzbaAdresa => n.sluzba_sledovania.clone().unwrap_or_default(),
             // token sa nikdy neukazuje – pole je prázdne (prázdne potvrdenie token zmaže)
             Volba::SluzbaToken | Volba::TmdbToken => String::new(),
@@ -246,7 +266,11 @@ impl Riadenie {
         if let Err(e) = self.nastavenia.uloz(&self.priecinok) {
             self.hlas(format!("Nastavenia sa nepodarilo uložiť ({e})."));
         }
-        self.rad.nastav_jazyky(&self.nastavenia.jazyky);
+        self.rad.nastav_prebalenie(
+            &self.nastavenia.jazyky,
+            self.nastavenia.kapitoly,
+            self.nastavenia.kapitoly_min,
+        );
     }
 
     pub(super) fn uloz_volbu(&mut self, v: Volba, t: &str) {
@@ -273,6 +297,13 @@ impl Riadenie {
                     _ => Some("stiahnutie.nastavenie.chyba_minut"),
                 }
             }
+            Volba::KapitolyMin => match t.parse::<u32>() {
+                Ok(m) if (1..=240).contains(&m) => {
+                    self.nastavenia.kapitoly_min = m;
+                    None
+                }
+                _ => Some("stiahnutie.nastavenie.chyba_kapitol"),
+            },
             Volba::SluzbaAdresa => {
                 if t.is_empty() {
                     self.nastavenia.sluzba_sledovania = None;
