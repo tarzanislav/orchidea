@@ -4,6 +4,7 @@
 //!
 //! - **MPEG-TS** (VOD `.ts`, archív): PAT, PMT a prvé rámce (sady parametrov, ADTS) ako pri prebalení.
 //! - **MKV:** zoznam stôp (`Tracks`) vlastnou čítačkou [`crate::citanie::hlavicka`] – býva v prvých kB.
+//! - **HLS** (H479): hlavný zoznam – video, všetky zvukové vydania a titulky ([`crate::hls_vydania::sonda_hls`]).
 //! - **MP4:** `moov` čítačkou orchidea-media. Keď je `moov` až za údajmi (`mdat`), sonda vráti
 //!   [`ChybaSondy::TrebaUdaje`] s polohou, odkiaľ treba stiahnuť (rozsah HTTP `Range`), a aplikácia zavolá
 //!   [`sonda_stop_casti`] so začiatkom aj touto časťou.
@@ -27,6 +28,8 @@ pub enum FormatZdroja {
     MpegTs,
     Matroska,
     Mp4,
+    /// H479: hlavný zoznam HLS (vydania videa, zvuku a titulkov – [`crate::hls_vydania`])
+    Hls,
 }
 
 /// Stopa zdroja pre Návrh k stiahnutiu.
@@ -136,6 +139,10 @@ pub fn sonda_stop_casti(
 ) -> Result<SondaStop, ChybaSondy> {
     let zaciatok = casti.iter().find(|c| c.0 == 0).map(|c| c.1.as_slice()).unwrap_or_default();
     let volby = VolbyPrebalenia::default();
+    // H479: archív IPTV presmeruje na hlavný zoznam HLS – stopy z neho bez sťahovania segmentov
+    if crate::hls_vydania::je_zoznam_hls(zaciatok) {
+        return crate::hls_vydania::sonda_hls(&String::from_utf8_lossy(zaciatok), None);
+    }
     match orchidea_media::rozpoznaj(&zaciatok[..zaciatok.len().min(1024)]) {
         Some(FormatKontajnera::MpegTs { .. }) => sonda_ts(zaciatok, &volby),
         Some(FormatKontajnera::Matroska | FormatKontajnera::WebM) => sonda_mkv(zaciatok, &volby),
@@ -146,7 +153,7 @@ pub fn sonda_stop_casti(
 }
 
 /// Stopa po pravidlách → položka návrhu.
-fn polozka(z: &StopaNaZapis) -> StopaZdroja {
+pub(crate) fn polozka(z: &StopaNaZapis) -> StopaZdroja {
     let p = &z.popis;
     let jazyk = crate::jazyky::kody_matrosky(p.jazyk.as_deref()).1;
     StopaZdroja {

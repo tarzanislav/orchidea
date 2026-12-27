@@ -14,6 +14,7 @@
 //! Plán drží adresy len ako [`TajnaAdresa`] – `Debug` plánu meno ani heslo neukáže; do súboru stavu ide len
 //! [`PlanStiahnutia::hlavicka`] (bez adries).
 
+use crate::znacky::ZnackyTitulu;
 use lyra_iptv::xtream::{adresy_archivu, cas_archivu};
 use lyra_iptv::{
     DielXtream, FilmXtream, PrihlasenieXtream, Relacia, TajnaAdresa, adresa_dielu, adresa_filmu,
@@ -136,6 +137,8 @@ pub struct PlanStiahnutia {
     pub okno: Option<OknoArchivu>,
     /// Dátum do súboru MKV (`DateUTC`).
     pub datum_unix_s: Option<i64>,
+    /// H479: vlastné značky titulu do MKV (`Tags` – názov, rok, TMDB, seriál, archív TV); nie sú v hlavičke plánu.
+    pub znacky: ZnackyTitulu,
 }
 
 impl PlanStiahnutia {
@@ -237,13 +240,17 @@ pub fn plan_vod(adresa: TajnaAdresa, kluc: &str, nazov: &str, doplnok: Option<&s
         orezanie: None,
         okno: None,
         datum_unix_s: None,
+        znacky: ZnackyTitulu { nazov: Some(nazov.trim().to_string()), ..ZnackyTitulu::default() },
     }
 }
 
 /// Plán filmu Xtream (`Názov (rok).mkv`).
 pub fn plan_filmu(p: &PrihlasenieXtream, f: &FilmXtream) -> PlanStiahnutia {
     let rok = f.rok.map(|r| r.to_string());
-    plan_vod(adresa_filmu(p, f), &format!("vod:film:{}", f.id), &f.meno, rok.as_deref())
+    let mut plan = plan_vod(adresa_filmu(p, f), &format!("vod:film:{}", f.id), &f.meno, rok.as_deref());
+    plan.znacky.rok = f.rok;
+    plan.znacky.tmdb = f.tmdb.clone().filter(|t| !t.trim().is_empty() && t.trim() != "0");
+    plan
 }
 
 /// Plán dielu seriálu Xtream (`Seriál S01E05 Názov dielu.mkv`).
@@ -256,7 +263,15 @@ pub fn plan_dielu(p: &PrihlasenieXtream, serial: &str, d: &DielXtream) -> PlanSt
     if !d.meno.trim().is_empty() && d.meno.trim() != serial.trim() {
         nazov = format!("{nazov} {}", d.meno.trim());
     }
-    plan_vod(adresa_dielu(p, d), &format!("vod:diel:{}", d.id), &nazov, None)
+    let mut plan = plan_vod(adresa_dielu(p, d), &format!("vod:diel:{}", d.id), &nazov, None);
+    plan.znacky = ZnackyTitulu {
+        nazov: Some(if d.meno.trim().is_empty() { nazov.clone() } else { d.meno.trim().to_string() }),
+        serial: Some(serial.trim().to_string()),
+        seria: Some(d.sezona),
+        diel: d.cislo,
+        ..ZnackyTitulu::default()
+    };
+    plan
 }
 
 // ---------------------------------------------------------------------------------------------- archív
@@ -344,6 +359,11 @@ pub fn plan_archivu(
         orezanie: Some(Orezanie { zaciatok_s, koniec_s: zaciatok_s + (koniec - r.zaciatok) as f64 }),
         okno: Some(okno),
         datum_unix_s: Some(r.zaciatok),
+        znacky: ZnackyTitulu {
+            nazov: Some(r.nazov.trim().to_string()),
+            nahrate_unix_s: Some(r.zaciatok),
+            ..ZnackyTitulu::default()
+        },
     })
 }
 

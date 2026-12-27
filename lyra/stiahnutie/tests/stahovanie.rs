@@ -44,6 +44,8 @@ fn ocakavane(ts: &[u8], plan: &PlanStiahnutia, v: &VolbyStahovania) -> Vec<u8> {
     let mut vp = v.prebalenie.clone();
     vp.nazov = Some(plan.nazov.clone());
     vp.datum_unix_s = plan.datum_unix_s;
+    // H479: sťahovač zapíše aj vlastné značky titulu z plánu
+    vp.znacky = Some(plan.znacky.clone()).filter(|z| !z.prazdne());
     if let (true, Some(o)) = (v.orezat, plan.orezanie) {
         vp.zaciatok_s = Some(o.zaciatok_s);
         vp.koniec_s = Some(o.koniec_s);

@@ -90,6 +90,8 @@ pub struct VolbyPrebalenia {
     pub zrno_uid: Option<u64>,
     /// Okno živého zdroja v bajtoch.
     pub okno_bajtov: usize,
+    /// H479: vlastné značky titulu (`Tags` – názov, rok, TMDB, IMDB, seriál, archív TV).
+    pub znacky: Option<crate::znacky::ZnackyTitulu>,
 }
 
 impl Default for VolbyPrebalenia {
@@ -107,6 +109,7 @@ impl Default for VolbyPrebalenia {
             datum_unix_s: None,
             zrno_uid: None,
             okno_bajtov: 32 << 20,
+            znacky: None,
         }
     }
 }
@@ -553,6 +556,7 @@ impl<W: Write + Seek> Prebalovac<W> {
             nazov: self.volby.nazov.clone(),
             datum_unix_s: self.volby.datum_unix_s,
             zrno_uid: self.volby.zrno_uid.unwrap_or_else(zrno_z_hodin),
+            znacky: self.volby.znacky.clone(),
             ..VolbyMkv::default()
         };
         let vystup =
@@ -730,6 +734,9 @@ pub(crate) fn vyber_a_uprav(
             vynechane.push((s.id, "odznačená v návrhu k stiahnutiu".to_string()));
         } else if volby.len_zvuk && s.popis.druh != DruhMkv::Zvuk {
             vynechane.push((s.id, "len zvuk (MKA) – obraz a titulky sa vynechajú".to_string()));
+        } else if s.popis.druh == DruhMkv::Titulky && s.titulkov == Some(0) {
+            // H479: prázdna titulková stopa sa odstráni (UNIVERSUM časť 4) – keď je počet známy vopred (MP4, HLS)
+            vynechane.push((s.id, "prázdna titulková stopa – odstránená".to_string()));
         } else {
             ostavaju.push(s);
         }

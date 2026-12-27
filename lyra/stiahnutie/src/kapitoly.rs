@@ -8,6 +8,8 @@
 //!   nuly – kratší úvod ako 1 s sa pripojí k nej, dlhší dostane vlastnú kapitolu „Úvod“; prázdne meno dostane
 //!   poradové číslo; jedno vydanie (`EditionFlagDefault` 1), kapitola od svojho začiatku po začiatok ďalšej (posledná
 //!   po koniec záznamu), `ChapterFlagHidden` 0, `ChapterFlagEnabled` 1; `Chapters` až za klastrami.
+//! - **H479:** záznam bez kapitol (0 alebo 1) ich dostane na každej ceste (MPEG-TS, MKV, MP4, HLS/fMP4 – archív aj
+//!   VOD) kvôli pretáčaniu; diely seriálov len od 20 minút ([`VolbyKapitol::od_dlzky_min`]).
 //! - **ORCHIDEA navyše:** začiatok automatickej kapitoly sa zarovná na najbližšiu kľúčovú snímku videa (pretáčanie
 //!   na kapitolu nezačne šedým obrazom), posledná kapitola kratšia ako `najkratsia_posledna_s` sa pripojí
 //!   k predošlej; pri archíve TV nahranom s predstihom a presahom pevné značky „Začiatok relácie“ a „Presah“.
@@ -47,6 +49,9 @@ pub struct VolbyKapitol {
     pub ponechat_zdrojove: bool,
     /// Pevné značky (napr. archív TV: začiatok relácie a presah) – majú prednosť pred automatickými.
     pub znacky: Vec<Kapitola>,
+    /// H479: automatické kapitoly len pre záznam aspoň takto dlhý (minúty; 0 = vždy). Diely seriálov: 20 min –
+    /// UNIVERSUM dielom kapitoly predvolene nedáva, vlastník ich chce kvôli pretáčaniu.
+    pub od_dlzky_min: u32,
 }
 
 impl Default for VolbyKapitol {
@@ -59,6 +64,7 @@ impl Default for VolbyKapitol {
             najkratsia_posledna_s: 60,
             ponechat_zdrojove: true,
             znacky: Vec::new(),
+            od_dlzky_min: 0,
         }
     }
 }
@@ -141,7 +147,7 @@ pub fn pre_zaznam(
     if v.ponechat_zdrojove && zdrojove.len() >= 2 {
         return zdrojove;
     }
-    if v.automaticke {
+    if v.automaticke && trvanie_ms >= i64::from(v.od_dlzky_min) * 60_000 {
         return automaticke(trvanie_ms, klucove_ms, v);
     }
     v.znacky.clone()
@@ -223,6 +229,16 @@ pub fn ebml(kapitoly: &[Kapitola], koniec_ms: i64, jazyk: &str, zrno: u64) -> Ve
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H479: diely seriálov dostanú automatické kapitoly od 20 min; jediná zdrojová kapitola = „nie sú“.
+    #[test]
+    fn automaticke_od_dlzky_a_jedina_zdrojova() {
+        let v = VolbyKapitol { od_dlzky_min: 20, ..VolbyKapitol::default() };
+        assert!(pre_zaznam(&v, Vec::new(), 15 * 60_000, &[]).is_empty());
+        assert!(pre_zaznam(&v, Vec::new(), 25 * 60_000, &[]).len() >= 2);
+        let jedina = vec![Kapitola::nova(0, "Celý film")];
+        assert!(pre_zaznam(&VolbyKapitol::default(), jedina, 25 * 60_000, &[]).len() >= 2);
+    }
 
     #[test]
     fn zarovnanie_na_klucove() {

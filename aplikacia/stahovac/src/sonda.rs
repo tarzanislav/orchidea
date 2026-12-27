@@ -89,14 +89,11 @@ fn absolutna(povodna: &str, ciel: &str) -> String {
     }
 }
 
-/// Sonda stôp plánu: skúša kandidátov v poradí (prvý, ktorý dá stopy). HLS sa preskočí (zoznam nie je súbor).
+/// Sonda stôp plánu: skúša kandidátov v poradí (prvý, ktorý dá stopy). **H479:** zoznam HLS (aj po presmerovaní
+/// archívu) rozozná `sonda_stop` z hlavného zoznamu – video, všetky zvukové vydania a titulky bez segmentov.
 pub fn sonda_planu(siet: &mut dyn SietStiahnutia, plan: &PlanStiahnutia) -> Result<SondaStop, String> {
     let mut posledna = "bez adresy".to_string();
     for k in &plan.kandidati {
-        if k.adresa.odkaz().contains(".m3u8") {
-            posledna = "zoznam HLS – stopy sa zistia pri sťahovaní".into();
-            continue;
-        }
         let (zaciatok, celkom) = match citaj(siet, &k.adresa, 0, SONDA_BAJTOV) {
             Ok(x) => x,
             Err(e) => {

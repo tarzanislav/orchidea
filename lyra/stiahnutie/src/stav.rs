@@ -33,6 +33,134 @@ pub struct StavPokracovania {
     pub nespojitosti: Vec<u64>,
     /// sťahovanie skončilo, chýba už len prebalenie / premenovanie
     pub stiahnute: bool,
+    /// H479: kandidát priameho súboru (archív `.ts`, `timeshift.php`) presmeroval na zoznam HLS
+    pub hls: bool,
+    /// H479: `EXT-X-PROGRAM-DATE-TIME` prvého segmentu videa (ms od 1970, UTC) – presné orezanie archívu
+    pub pdt_ms: Option<i64>,
+    /// H479: odtlačok vybraných stôp HLS (bez adries) – iný výber = začať odznova
+    pub odtlacok: u64,
+    /// H479: stopy HLS s vydaniami (každá vo vlastnom dočasnom súbore)
+    pub stopy: Vec<StavStopyHls>,
+}
+
+/// H479: stav jednej stopy HLS s vydaniami (video, zvukové vydanie, titulky) – bez adresy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StavStopyHls {
+    /// ID stopy ([`crate::hls_vydania::ID_VIDEA`] …)
+    pub id: u64,
+    /// `v` video, `a` zvuk, `t` titulky
+    pub druh: char,
+    /// `f` fMP4 (inicializácia + segmenty), `w` WebVTT (rámce segmentov), `x` nestiahnuté (nepodporené)
+    pub format: char,
+    /// posledný celý segment (Media Sequence Number)
+    pub segment: Option<u64>,
+    pub segmentov: u64,
+    /// bajtov dočasného súboru stopy po poslednom celom segmente (aj inicializácia)
+    pub bajtov: u64,
+    /// súčet trvaní stiahnutých segmentov (ms)
+    pub trvanie_ms: u64,
+    /// stopa skončila (koniec zoznamu alebo orezania)
+    pub hotova: bool,
+    /// údaje z hlavného zoznamu (jazyk, meno, príznaky)
+    pub popis: crate::hls_vydania::PopisHls,
+}
+
+/// Percentové kódovanie znakov `|`, `%`, `,`, `=` a riadiacich znakov (mená vydaní do riadku stavu).
+fn koduj(s: &str) -> String {
+    let mut v = String::new();
+    for c in s.chars() {
+        if matches!(c, '|' | '%' | ',' | '=') || c.is_control() {
+            for b in c.to_string().bytes() {
+                v.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            v.push(c);
+        }
+    }
+    v
+}
+
+fn dekoduj(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut v = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(x) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            v.push(x);
+            i += 3;
+            continue;
+        }
+        v.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&v).into_owned()
+}
+
+impl StavStopyHls {
+    /// Riadok `stopa=id|druh|format|segment|segmentov|bajtov|trvanie_ms|hotova|jazyk|meno|priznaky|kanalov`.
+    pub fn riadok(&self) -> String {
+        let p = &self.popis;
+        let priznaky: String = [
+            (p.povodna, 'o'),
+            (p.predvolena, 'd'),
+            (p.automaticka, 'a'),
+            (p.vynutena, 'f'),
+            (p.pre_nepocujucich, 'h'),
+            (p.pre_nevidiacich, 'v'),
+        ]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect();
+        let vol = |v: Option<u64>| v.map_or("-".to_string(), |v| v.to_string());
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.id,
+            self.druh,
+            self.format,
+            vol(self.segment),
+            self.segmentov,
+            self.bajtov,
+            self.trvanie_ms,
+            u8::from(self.hotova),
+            p.jazyk.as_deref().map_or("-".to_string(), koduj),
+            p.meno.as_deref().map_or("-".to_string(), |m| format!("+{}", koduj(m))),
+            if priznaky.is_empty() { "-".into() } else { priznaky },
+            vol(p.kanalov.map(u64::from)),
+        )
+    }
+
+    pub fn z_riadku(r: &str) -> Option<StavStopyHls> {
+        let c: Vec<&str> = r.split('|').collect();
+        if c.len() != 12 {
+            return None;
+        }
+        let vol = |v: &str| if v == "-" { Some(None) } else { v.parse::<u64>().ok().map(Some) };
+        let priz = c[10];
+        Some(StavStopyHls {
+            id: c[0].parse().ok()?,
+            druh: c[1].chars().next()?,
+            format: c[2].chars().next()?,
+            segment: vol(c[3])?,
+            segmentov: c[4].parse().ok()?,
+            bajtov: c[5].parse().ok()?,
+            trvanie_ms: c[6].parse().ok()?,
+            hotova: c[7] == "1",
+            popis: crate::hls_vydania::PopisHls {
+                jazyk: (c[8] != "-").then(|| dekoduj(c[8])),
+                meno: c[9].strip_prefix('+').map(dekoduj),
+                povodna: priz.contains('o'),
+                predvolena: priz.contains('d'),
+                automaticka: priz.contains('a'),
+                vynutena: priz.contains('f'),
+                pre_nepocujucich: priz.contains('h'),
+                pre_nevidiacich: priz.contains('v'),
+                kanalov: vol(c[11])?.and_then(|k| u8::try_from(k).ok()),
+            },
+        })
+    }
 }
 
 impl StavPokracovania {
@@ -46,7 +174,7 @@ impl StavPokracovania {
         let nesp: Vec<String> = self.nespojitosti.iter().map(u64::to_string).collect();
         format!(
             "{VERZIA}\nplan={:016x}\ndruh={druh}\nforma={forma}\nkandidat={}\nbajtov={}\ncelkom={}\nsegment={}\n\
-             segmentov={}\ntrvanie_ms={}\nnespojitosti={}\nstiahnute={}\n",
+             segmentov={}\ntrvanie_ms={}\nnespojitosti={}\nstiahnute={}\nhls={}\npdt_ms={}\nodtlacok={:016x}\n{}",
             self.plan,
             self.kandidat,
             self.bajtov,
@@ -55,7 +183,11 @@ impl StavPokracovania {
             self.segmentov,
             self.trvanie_ms,
             if nesp.is_empty() { "-".to_string() } else { nesp.join(",") },
-            u8::from(self.stiahnute)
+            u8::from(self.stiahnute),
+            u8::from(self.hls),
+            self.pdt_ms.map_or("-".to_string(), |v| v.to_string()),
+            self.odtlacok,
+            self.stopy.iter().map(|s| format!("stopa={}\n", s.riadok())).collect::<String>()
         )
     }
 
@@ -83,6 +215,10 @@ impl StavPokracovania {
                     s.nespojitosti = v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
                 }
                 "stiahnute" => s.stiahnute = v == "1",
+                "hls" => s.hls = v == "1",
+                "pdt_ms" if v != "-" => s.pdt_ms = Some(v.parse().ok()?),
+                "odtlacok" => s.odtlacok = u64::from_str_radix(v, 16).ok()?,
+                "stopa" => s.stopy.push(StavStopyHls::z_riadku(v)?),
                 _ => {}
             }
         }
@@ -125,6 +261,34 @@ mod skusky {
             trvanie_ms: 36_000,
             nespojitosti: vec![188, 376_000],
             stiahnute: true,
+            hls: true,
+            pdt_ms: Some(1_798_300_000_123),
+            odtlacok: 0xabc,
+            stopy: vec![
+                StavStopyHls {
+                    id: 1,
+                    druh: 'v',
+                    format: 'f',
+                    segment: Some(3),
+                    segmentov: 4,
+                    bajtov: 99,
+                    ..Default::default()
+                },
+                StavStopyHls {
+                    id: 102,
+                    druh: 'a',
+                    format: 'f',
+                    hotova: true,
+                    popis: crate::hls_vydania::PopisHls {
+                        jazyk: None,
+                        meno: Some("Pôvodný | zvuk, 100%".into()),
+                        povodna: true,
+                        kanalov: Some(2),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
         };
         let t = s.text("hls", "m3u8");
         assert!(t.starts_with(VERZIA));

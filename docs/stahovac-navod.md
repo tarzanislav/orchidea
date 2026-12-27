@@ -75,7 +75,14 @@ Okno sa dá zväčšiť ťahaním za okraj – obrazovky sa zväčšia s ním.
 
 **Formát súborov:** relácie a filmy sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami – aj tie,
 ktoré server dáva ako MPEG-TS, MKV alebo MP4 (prebalia sa bez prekódovania). Stopy dostanú zrozumiteľné mená (napr.
-„Slovenčina – AC-3 5.1“) a dlhšie záznamy kapitoly každých 5 minút. Iné formáty (napr. AVI) sa uložia **bez zmeny**.
+„Slovenčina – AC-3 5.1“, vynútené titulky „Forced“) a dlhšie záznamy kapitoly každých 5 minút (diely seriálov od
+20 minút) – kvôli pretáčaniu. Iné formáty (napr. AVI) sa uložia **bez zmeny**.
+
+**Archív a filmy v tvare HLS (H479):** keď server pošle zoznam HLS so samostatnými zvukovými stopami a titulkami
+(tak to robí archív tvojej IPTV), stiahne sa video v najvyššej kvalite, **všetky zvukové stopy** (aj pôvodný zvuk
+a zvukový opis pre nevidiacich) a **všetky titulky** – stále len jedným spojením, po kúskoch za sebou – a na konci sa
+zlúčia do **jedného MKV**. Stopy, ktoré v návrhu odznačíš, sa vôbec nesťahujú. Prerušené sťahovanie pokračuje od
+posledného celého kúska.
 
 ## 7. Ako stiahnuť reláciu z archívu TV
 
@@ -171,9 +178,9 @@ taký priečinok, Večernica ho ponúkne sama – stačí potvrdiť.
 
 ## 11. Kde sú súbory
 
-- Stiahnuté filmy a relácie: **Videá\ORCHIDEA** (dá sa zmeniť v Nastaveniach). Relácie a filmy vo formáte MPEG-TS
-  sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami; súbory, ktoré server dáva ako MKV alebo MP4, sa
-  uložia **bez zmeny**.
+- Stiahnuté filmy a relácie: **Videá\ORCHIDEA** (dá sa zmeniť v Nastaveniach). Relácie a filmy sa uložia ako **MKV**
+  so všetkými zvukovými stopami a titulkami (MPEG-TS, MKV, MP4 aj HLS so samostatnými stopami); bez zmeny len iné
+  formáty (AVI …).
 - Nastavenia programu, denník, obľúbené, zoznamy a obrázky: `%APPDATA%\ORCHIDEA\STAHOVAC` (do Prieskumníka napíš
   `%APPDATA%\ORCHIDEA\STAHOVAC` a Enter). Súbory `ucet.bin`, `ucty-stahovanie\*.bin` a `token-*.bin` sú zašifrované (účty, tokeny); `ucty-stahovanie.txt` má len
   poradie a mená účtov na sťahovanie; `navrh.txt` je návrh k stiahnutiu.

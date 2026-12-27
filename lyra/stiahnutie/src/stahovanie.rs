@@ -20,6 +20,11 @@
 //! postupne s pamäťou posledného segmentu, archív bez `ENDLIST` obnovuje zoznam najviac raz za cieľovú dĺžku
 //! segmentu. Po úspechu sa dočasné súbory zmažú.
 //!
+//! **HLS s vydaniami** (H479, [`vydania`]): archív a VOD v tvare HLS s fMP4 a samostatnými zvukovými vydaniami
+//! a titulkami – každá stopa sa sťahuje do vlastného dočasného súboru (striedavo po segmentoch, stále jedno
+//! spojenie) a na konci sa všetko zlúči do jedného MKV ([`crate::zlucenie`]). Priamy kandidát (`.ts`,
+//! `timeshift.php`), ktorý presmeruje na zoznam HLS, pokračuje rovno ako HLS (bez skúšania ďalších kandidátov).
+//!
 //! **Súkromie:** adresy sú len [`TajnaAdresa`]; do udalostí, chýb, stavu ani riadku čiernej skrinky nejde nič
 //! z adresy (ani adresa segmentu – môže niesť token).
 
@@ -37,6 +42,9 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+mod vydania;
+pub use vydania::{NAJVIAC_POSUN_PDT_S, cas_programu_ms, oprava_pdt};
 
 /// Veľkosť kúska čítania a prebaľovania.
 pub const KUS: usize = 64 << 10;
@@ -132,7 +140,7 @@ pub enum DruhChyby {
     Server,
     /// žiadny kandidát nedal obsah (404, 403, nie je to TS …)
     Nedostupne,
-    /// obsah sa nedá spracovať (šifrované HLS, fMP4 …)
+    /// obsah sa nedá spracovať (šifrované HLS, zmena `EXT-X-MAP` …)
     Obsah,
     /// zápis na disk
     Disk,
@@ -195,13 +203,19 @@ pub struct Zhrnutie {
     pub stop_titulkov: usize,
     /// stopy prúdu, ktoré sa do MKV nezapísali
     pub preskocenych: usize,
+    /// H479: posun orezania podľa `EXT-X-PROGRAM-DATE-TIME` (s) a či sa použil
+    pub posun_pdt: Option<(i64, bool)>,
 }
 
 impl Zhrnutie {
     /// `STIAHNUTIE druh=… forma=… stav=… bajtov= ms= stop_zvuku= stop_titulkov= preskocenych=`
     pub fn riadok(&self) -> String {
+        let pdt = match self.posun_pdt {
+            Some((s, p)) => format!(" posun_pdt_s={s} pouzity={}", u8::from(p)),
+            None => String::new(),
+        };
         format!(
-            "STIAHNUTIE druh={} forma={} stav={} bajtov={} ms={} stop_zvuku={} stop_titulkov={} preskocenych={}",
+            "STIAHNUTIE druh={} forma={} stav={} bajtov={} ms={} stop_zvuku={} stop_titulkov={} preskocenych={}{pdt}",
             self.druh.slovo(),
             self.forma.slovo(),
             self.stav,
@@ -264,6 +278,8 @@ pub struct VolbyStahovania {
     /// použiť orezanie z plánu (archív)
     pub orezat: bool,
     pub oprava_orezania: Option<OpravaOrezania>,
+    /// H479: strop toku variantu HLS (b/s) – najvyšší variant, ktorý ho neprekročí; `None` = najvyšší
+    pub strop_toku_bps: Option<u64>,
 }
 
 impl Default for VolbyStahovania {
@@ -280,6 +296,7 @@ impl Default for VolbyStahovania {
             prebalenie: VolbyPrebalenia::default(),
             orezat: true,
             oprava_orezania: None,
+            strop_toku_bps: None,
         }
     }
 }
@@ -343,6 +360,8 @@ fn neuspech<T>(h: &HlavickyOdpovede, teraz_s: i64) -> Pokus<T> {
 /// Cesty súborov plánu.
 #[derive(Debug, Clone)]
 struct Cesty {
+    /// H479: priečinok a kmeň mena (súbory stôp HLS `<kmen>.s<ID>.cast`)
+    kmen: PathBuf,
     vystup: PathBuf,
     stav: PathBuf,
     surovy: PathBuf,
@@ -365,7 +384,13 @@ fn cesty(plan: &PlanStiahnutia, priecinok: &Path) -> Cesty {
         Spracovanie::Prebalenie => priecinok.join(format!("{kmen}.ts.cast")),
         Spracovanie::PrebalenieNeskor => pridaj(&vystup, ".cast"),
     };
-    Cesty { stav: pridaj(&vystup, ".stav"), mkv_docasny: pridaj(&vystup, ".cast"), surovy, vystup }
+    Cesty {
+        kmen: priecinok.join(kmen),
+        stav: pridaj(&vystup, ".stav"),
+        mkv_docasny: pridaj(&vystup, ".cast"),
+        surovy,
+        vystup,
+    }
 }
 
 /// Stav behu okrem siete (sieť si požičiava telo odpovede, preto je zvlášť).
@@ -385,6 +410,12 @@ struct Kontext<'a> {
     ulozene_bajty: u64,
     segmentov_celkom: Option<u64>,
     teraz_s: i64,
+    /// H479: súbory stôp HLS s vydaniami (index = `stav.stopy`)
+    subory_stop: Vec<File>,
+    /// H479: priamy kandidát presmeroval na zoznam HLS (konečná adresa)
+    hls_adresa: Option<TajnaAdresa>,
+    /// H479: posun orezania podľa `EXT-X-PROGRAM-DATE-TIME`
+    posun_pdt: Option<(i64, bool)>,
 }
 
 struct Beh<'a, S: SietStiahnutia> {
@@ -423,11 +454,15 @@ pub fn stiahni<S: SietStiahnutia>(
             ulozene_bajty: 0,
             segmentov_celkom: None,
             teraz_s: 0,
+            subory_stop: Vec::new(),
+            hls_adresa: None,
+            posun_pdt: None,
         },
     };
     let vysledok = b.vykonaj();
     let k = &mut b.k;
     k.subor = None;
+    k.subory_stop.clear();
     let mut zhrnutie = Zhrnutie {
         druh: plan.druh,
         forma: k.forma,
@@ -437,6 +472,7 @@ pub fn stiahni<S: SietStiahnutia>(
         stop_zvuku: 0,
         stop_titulkov: 0,
         preskocenych: 0,
+        posun_pdt: k.posun_pdt,
     };
     match vysledok {
         Ok((subor, trvanie_ms, stopy)) => {
@@ -575,7 +611,23 @@ impl<S: SietStiahnutia> Beh<'_, S> {
             let kand = self.k.plan.kandidati[i].clone();
             self.k.forma = kand.forma;
             self.k.stav.kandidat = i;
-            let r = if kand.forma.priamo() { self.stiahni_priamo(&kand) } else { self.stiahni_hls(&kand) };
+            let r = if kand.forma.priamo() && !self.k.stav.hls {
+                match self.stiahni_priamo(&kand) {
+                    // H479: priamy kandidát presmeroval na zoznam HLS – pokračuje sa ako HLS
+                    Err(_) if self.k.hls_adresa.is_some() => {
+                        let a = self.k.hls_adresa.take().unwrap_or_else(|| kand.adresa.clone());
+                        self.k.stav.hls = true;
+                        self.k.skrat(0)?;
+                        self.k.uloz_stav()?;
+                        self.stiahni_hls_adresu(a)
+                    }
+                    r => r,
+                }
+            } else if kand.forma.priamo() {
+                self.stiahni_hls_adresu(kand.adresa.clone())
+            } else {
+                self.stiahni_hls(&kand)
+            };
             let nic = self.k.stav.bajtov == 0 && self.k.stav.segmentov == 0;
             match r {
                 Ok(()) => return Ok(()),
@@ -608,7 +660,13 @@ impl<S: SietStiahnutia> Beh<'_, S> {
         }
         let rozsah = (od > 0).then_some(Rozsah { od, po: None });
         let forma = kand.forma;
-        self.poziadavka(&kand.adresa, rozsah, |k, h, telo, _| k.prijmi_priamo(h, telo, od, forma))
+        self.poziadavka(&kand.adresa, rozsah, |k, h, telo, a| {
+            let p = k.prijmi_priamo(h, telo, od, forma);
+            if k.hls_adresa.is_some() {
+                k.hls_adresa = Some(a.clone());
+            }
+            p
+        })
     }
 
     // -------------------------------------------------------------------------------------------- HLS
@@ -629,11 +687,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
                     return Ok((z, t));
                 }
                 Ok(Hls::Hlavny(h)) => {
-                    let v = h
-                        .varianty
-                        .iter()
-                        .filter(|v| !v.len_kluce)
-                        .max_by_key(|v| v.sirka_pasma)
+                    let v = crate::hls_vydania::vyber_variant(&h, self.k.volby.strop_toku_bps)
                         .ok_or_else(|| zlyhanie(DruhChyby::Nedostupne, "hlavný zoznam bez variantu"))?;
                     *adresa = TajnaAdresa::nova(v.adresa.clone());
                 }
@@ -661,8 +715,17 @@ impl<S: SietStiahnutia> Beh<'_, S> {
     }
 
     fn stiahni_hls(&mut self, kand: &Kandidat) -> Result<(), Zlyhanie> {
-        let mut adresa = kand.adresa.clone();
-        let (mut z, mut nacitane_ms) = self.nacitaj_zoznam(&mut adresa)?;
+        self.stiahni_hls_adresu(kand.adresa.clone())
+    }
+
+    /// Pôvodná cesta H467: jeden mediálny zoznam so segmentmi MPEG-TS (zvuk vo variante).
+    fn stiahni_hls_jeden(
+        &mut self,
+        adresa: TajnaAdresa,
+        z: MedialnyZoznam,
+        nacitane_ms: u64,
+    ) -> Result<(), Zlyhanie> {
+        let (mut adresa, mut z, mut nacitane_ms) = (adresa, z, nacitane_ms);
         let potrebne_ms = self.k.plan.okno.map(|o| o.trvanie_s().max(0) as u64 * 1000);
         let mut nezmenenych = 0u32;
         loop {
@@ -670,7 +733,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
                 return Err(zlyhanie(DruhChyby::Obsah, "šifrované HLS zatiaľ nie"));
             }
             if z.segmenty.iter().any(|s| s.inicializacia.is_some()) {
-                return Err(zlyhanie(DruhChyby::Obsah, "HLS s fMP4 zatiaľ nie"));
+                return Err(zlyhanie(DruhChyby::Obsah, "zoznam HLS zmenil formát na fMP4"));
             }
             if !z.zivy() {
                 self.k.segmentov_celkom = Some(z.segmenty.len() as u64);
@@ -745,7 +808,7 @@ impl Kontext<'_> {
         if let Some(f) = self.subor.as_mut() {
             f.flush().map_err(|e| disk(&e))?;
         }
-        let druh = if self.forma.priamo() { "subor" } else { "hls" };
+        let druh = if self.forma.priamo() && !self.stav.hls { "subor" } else { "hls" };
         self.stav.uloz(&self.cesty.stav, druh, self.forma.slovo()).map_err(|e| disk(&e))?;
         self.ulozene_bajty = self.stav.bajtov;
         Ok(())
@@ -782,8 +845,26 @@ impl Kontext<'_> {
         let dlzka = fs::metadata(&self.cesty.surovy).ok().map(|m| m.len());
         let nacitany = StavPokracovania::nacitaj(&self.cesty.stav)
             .filter(|s| s.plan == sucet && s.kandidat < self.plan.kandidati.len());
-        if let (Some(mut s), Some(d)) = (nacitany, dlzka) {
-            let priamo = self.plan.kandidati[s.kandidat].forma.priamo();
+        // H479: HLS s vydaniami – platí, keď súbory stôp majú aspoň dĺžku zo stavu
+        if let Some(s) = nacitany.clone().filter(|s| !s.stopy.is_empty()) {
+            let ok = s.stopy.iter().all(|t| {
+                fs::metadata(pridaj(&self.cesty.kmen, &format!(".s{}.cast", t.id)))
+                    .is_ok_and(|m| m.len() >= t.bajtov)
+                    || t.bajtov == 0
+            });
+            if ok {
+                self.forma = self.plan.kandidati[s.kandidat].forma;
+                self.stav = s;
+                let bajtov = self.stav.bajtov;
+                self.otvor_surovy(0)?;
+                self.stav.bajtov = bajtov;
+                self.bajtov_na_zaciatku = bajtov;
+                self.ulozene_bajty = bajtov;
+                return Ok(());
+            }
+        }
+        if let (Some(mut s), Some(d)) = (nacitany.filter(|s| s.stopy.is_empty()), dlzka) {
+            let priamo = self.plan.kandidati[s.kandidat].forma.priamo() && !s.hls;
             // priamy súbor sa len pripája – platí skutočná dĺžka; HLS: koniec posledného celého segmentu
             let platny = if priamo && !s.stiahnute { true } else { d >= s.bajtov };
             if platny {
@@ -920,6 +1001,11 @@ impl Kontext<'_> {
                     };
                 }
             };
+            // H479: archív presmeroval na zoznam HLS (konečnú adresu doplní volajúci)
+            if self.stav.bajtov == 0 && prijate == 0 && crate::hls_vydania::je_zoznam_hls(&buf[..n]) {
+                self.hls_adresa = Some(TajnaAdresa::nova(String::new()));
+                return Pokus::Zlyhanie(zlyhanie(DruhChyby::Nedostupne, "zoznam HLS"));
+            }
             if forma.ts() && self.stav.bajtov == 0 && buf[0] != 0x47 {
                 return Pokus::Zlyhanie(zlyhanie(DruhChyby::Nedostupne, "obsah nie je MPEG-TS"));
             }
@@ -1021,6 +1107,7 @@ impl Kontext<'_> {
                 let (trvanie, stopy) = self.prebal()?;
                 fs::rename(&c.mkv_docasny, &c.vystup).map_err(|e| disk(&e))?;
                 let _ = fs::remove_file(&c.surovy);
+                self.zmaz_stopy();
                 (trvanie, stopy)
             }
         };
@@ -1035,6 +1122,20 @@ impl Kontext<'_> {
             volby.nazov = Some(self.plan.nazov.clone());
         }
         volby.datum_unix_s = volby.datum_unix_s.or(self.plan.datum_unix_s);
+        // H479: vlastné značky titulu (názov, rok, TMDB, seriál, archív TV)
+        if volby.znacky.is_none() && !self.plan.znacky.prazdne() {
+            volby.znacky = Some(self.plan.znacky.clone());
+        }
+        if !self.stav.stopy.is_empty() {
+            if !self.volby.orezat
+                && let Some(o) = self.plan.orezanie
+                && volby.kapitoly.znacky.is_empty()
+            {
+                volby.kapitoly.znacky =
+                    kapitoly::znacky_archivu(oprava_pdt(self.plan, o, self.stav.pdt_ms).0);
+            }
+            return self.zluc_stopy(volby);
+        }
         if self.volby.orezat
             && let Some(o) = self.plan.orezanie
         {
@@ -1195,6 +1296,7 @@ mod skusky {
             stop_zvuku: 2,
             stop_titulkov: 1,
             preskocenych: 1,
+            posun_pdt: None,
         };
         assert_eq!(
             z.riadok(),

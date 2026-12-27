@@ -25,12 +25,19 @@
 //! - [`kapitoly`] – automatické kapitoly (každých N minút, zarovnané na kľúčové snímky) a značky archívu,
 //! - [`subory`] – prebalenie MKV → MKV a MP4 → MKV s výberom stôp ([`VyberStop`]).
 //!
+//! Štvrtá časť (H479) – archív a VOD v tvare HLS s fMP4 a samostatnými zvukovými vydaniami a titulkami:
+//! - [`hls_vydania`] – výber variantu a vydaní z hlavného zoznamu, jazyky (`org`, `qad`), sonda bez segmentov,
+//! - [`webvtt`] – rozbor titulkov WebVTT (`X-TIMESTAMP-MAP`) a prevod na `S_TEXT/UTF8`,
+//! - [`zlucenie`] – video, zvuky a titulky zo samostatných súborov do jedného MKV (časová os `tfdt`, orezanie),
+//! - [`znacky`] – vlastné značky titulu (`Tags`); zo zdroja sa nepreberá nič.
+//!
 //! Vlastný kód podľa noriem (RFC 8794, RFC 9559, ISO/IEC 13818-1, ISO/IEC 14496-15, ISO/IEC 14496-3,
 //! ETSI EN 300 743, ETSI EN 300 468), bez cudzích knižníc; demultiplexer MPEG-TS je z balíka orchidea-media.
 //! Balík nepoužíva nič viazané na Linux (len `std::io`), aby sa dal preložiť aj pre Windows.
 
 pub mod citanie;
 pub mod ebml;
+pub mod hls_vydania;
 pub mod http;
 pub mod id;
 pub mod jazyky;
@@ -46,6 +53,9 @@ pub mod sonda;
 pub mod stahovanie;
 pub mod stav;
 pub mod subory;
+pub mod webvtt;
+pub mod zlucenie;
+pub mod znacky;
 
 pub use kapitoly::{Kapitola, VolbyKapitol};
 pub use mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
@@ -57,6 +67,7 @@ pub use prebalenie::{Prebalovac, StavStopy, Suhrn, VolbyPrebalenia, VyberStop, Z
 pub use sonda::{ChybaSondy, FormatZdroja, SondaStop, StopaZdroja, sonda_stop, sonda_stop_casti};
 pub use stahovanie::{
     ChybaStiahnutia, DruhChyby, HlavickyOdpovede, Hotove, OdpovedSiete, Rozsah, SietStiahnutia, Udalost,
-    VolbyStahovania, Zhrnutie, stiahni,
+    VolbyStahovania, Zhrnutie, cas_programu_ms, oprava_pdt, stiahni,
 };
 pub use subory::prebal_subor;
+pub use znacky::ZnackyTitulu;

@@ -255,6 +255,7 @@ fn zapisovac(plany: Arc<Mutex<Vec<PlanStiahnutia>>>) -> Stahovac {
                     stop_zvuku: 0,
                     stop_titulkov: 0,
                     preskocenych: 0,
+                    posun_pdt: None,
                 },
             })
         },
@@ -447,8 +448,9 @@ fn serial_cela_seria_do_navrhu_a_po_dieloch() {
     kluce(&mut r, &[Kluc::Dole, Kluc::Dole, Kluc::Ponuka, Kluc::Dole, Kluc::Ok]);
     assert_eq!(r.navrh().len(), 1);
     assert_eq!(r.rad().snimka()[0].kluc(), "vod:diel:9001");
-    // H473: diel seriálu bez automatických kapitol (pravidlo Universum), všetky stopy
-    assert_eq!(r.rad().snimka()[0].volby.kapitoly, Some(false));
+    // H479: diel seriálu s automatickými kapitolami od 20 min (pretáčanie), všetky stopy
+    assert_eq!(r.rad().snimka()[0].volby.kapitoly, None);
+    assert_eq!(r.rad().snimka()[0].volby.kapitoly_od_min, Some(20));
     assert_eq!(r.rad().snimka()[0].volby.vyber, lyra_stiahnutie::VyberStop::Vsetky);
     kluce(&mut r, &[Kluc::Zaciatok, Kluc::Ok]);
     assert!(r.navrh().is_empty());
