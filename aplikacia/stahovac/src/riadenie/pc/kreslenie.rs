@@ -1015,6 +1015,14 @@ impl Riadenie {
         type Tl<'a> = (Druh, Ikona, &'a str, Akcia, bool, Option<&'a str>);
         let mut tlacidla: Vec<Tl> = Vec::new();
         match detail {
+            Some(DetailTitulu::Film(f)) if self.pc_film_v_navrhu(&f.film) => tlacidla.push((
+                Druh::Druhe,
+                Ikona::Fajka,
+                "V návrhu",
+                Akcia::StiahnutTitul,
+                true,
+                Some("Už je v návrhu k stiahnutiu alebo v sťahovaní"),
+            )),
             Some(DetailTitulu::Film(_)) => tlacidla.push((
                 Druh::Hlavne,
                 Ikona::Ulozit,
@@ -1128,17 +1136,27 @@ impl Riadenie {
                 TEXT,
                 t.text,
             );
-            kr.tlacidlo(
-                r.vpravo() - bw - 10.0,
-                r.y + 10.0,
-                TLACIDLO_MALE,
-                Druh::Druhe,
-                Some(Ikona::Ulozit),
-                Some("Stiahnuť"),
-                Akcia::StiahnutDiel(i),
-                false,
-                None,
-            );
+            if self.pc_diel_v_navrhu(&s.serial, d) {
+                kr.k.text_vpravo(
+                    "v návrhu / sťahuje sa",
+                    r.vpravo() - 14.0,
+                    zakladna_v_strede(r.y, r.h, POPIS),
+                    POPIS,
+                    t.akcent_v_texte,
+                );
+            } else {
+                kr.tlacidlo(
+                    r.vpravo() - bw - 10.0,
+                    r.y + 10.0,
+                    TLACIDLO_MALE,
+                    Druh::Druhe,
+                    Some(Ikona::Ulozit),
+                    Some("Stiahnuť"),
+                    Akcia::StiahnutDiel(i),
+                    false,
+                    None,
+                );
+            }
             y += 50.0;
         }
         y

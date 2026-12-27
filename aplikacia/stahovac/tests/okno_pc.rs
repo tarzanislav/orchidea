@@ -313,6 +313,7 @@ fn mys_prejdenie_klik_dvojklik_ponuka_a_stiahnut() {
     o.klik(&Akcia::StiahnutTitul);
     assert_eq!(o.r.navrh().len(), 1);
     assert!(o.r.hlasenie().is_some_and(|h| h.contains("návrhu")));
+    assert!(o.pc().snimka().najdi(&Akcia::StiahnutTitul).unwrap().vypnuty, "tlačidlo „V návrhu“");
     // Esc = späť na mriežku
     o.klaves(vk::ESC, false, false);
     assert_eq!(o.pc().pohlad(), Pohlad::Zoznam);
@@ -460,6 +461,7 @@ fn serial_diely_navrh_a_stahovanie_s_priebehom() {
     assert!(o.ma(&Akcia::Diel(0)) && !o.ma(&Akcia::Diel(1)), "sezóna 2 má jeden diel");
     o.klik(&Akcia::StiahnutDiel(0));
     assert_eq!(o.r.navrh().len(), 1);
+    assert!(!o.ma(&Akcia::StiahnutDiel(0)), "diel v návrhu – bez tlačidla Stiahnuť");
     o.klik(&Akcia::StiahnutVybrane);
     assert_eq!(o.r.navrh().len(), 3);
     assert_eq!(o.pc().vybrane_diely(), 0);

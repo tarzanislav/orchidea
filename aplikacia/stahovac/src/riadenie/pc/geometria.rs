@@ -110,11 +110,11 @@ pub fn so_stlpcom(obsah: Obd) -> (Obd, Obd) {
     (Obd::new(obsah.x, obsah.y, s, obsah.h), Obd::new(obsah.x + s, obsah.y, obsah.w - s, obsah.h))
 }
 
-/// Mriežka plagátov v šírke `w` (bez okrajov): počet stĺpcov a šírka karty (karta 2 : 3 má šírku 148–196 bodov,
+/// Mriežka plagátov v šírke `w` (bez okrajov): počet stĺpcov a šírka karty (karta 2 : 3 má šírku 150–240 bodov,
 /// stĺpcov aspoň 1).
 pub fn mriezka(w: f32) -> (usize, f32) {
     let cista = (w - 2.0 * OKRAJ - POSUVNIK).max(100.0);
-    let n = ((cista + MEDZERA) / (172.0 + MEDZERA)).floor().max(1.0) as usize;
+    let n = ((cista + MEDZERA) / (150.0 + MEDZERA)).floor().max(1.0) as usize;
     let karta = (cista - (n as f32 - 1.0) * MEDZERA) / n as f32;
     (n, karta.min(240.0))
 }

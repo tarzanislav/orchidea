@@ -193,6 +193,18 @@ impl Riadenie {
         r
     }
 
+    /// Film je už v návrhu alebo v rade (detail – tlačidlo „V návrhu“).
+    pub(super) fn pc_film_v_navrhu(&self, f: &lyra_iptv::FilmXtream) -> bool {
+        let Some(u) = &self.ucet else { return false };
+        self.v_navrhu_alebo_rade(&lyra_stiahnutie::plan_filmu(&u.prihlasenie(), f).kluc)
+    }
+
+    /// Diel je už v návrhu alebo v rade.
+    pub(super) fn pc_diel_v_navrhu(&self, serial: &str, d: &lyra_iptv::DielXtream) -> bool {
+        let Some(u) = &self.ucet else { return false };
+        self.v_navrhu_alebo_rade(&lyra_stiahnutie::plan_dielu(&u.prihlasenie(), serial, d).kluc)
+    }
+
     /// Diely zobrazenej sezóny detailu seriálu.
     pub(super) fn pc_diely(&self) -> Vec<lyra_iptv::DielXtream> {
         let Some((_, _, DetailTitulu::Serial(s))) = &self.detail else { return Vec::new() };
