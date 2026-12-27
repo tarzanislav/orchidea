@@ -2,6 +2,8 @@
 //! a pokračovanie s Range, zrušenie a nový beh, pauza, server bez Range (200), 416, 503 s `Retry-After`, HLS VOD
 //! so 4 segmentmi (aj pokračovanie), archív – kandidáti po poradí a HLS bez `ENDLIST` so zväčšujúcim sa zoznamom.
 //! Vždy najviac jedno spojenie naraz. Prúd MPEG-TS je syntetický (`spolocne`).
+// WASI v CI nemá sieťové zásuvky (TcpListener) ani dočasný priečinok – sťahovač beží vo Windows a na krabičke
+#![cfg(not(target_family = "wasm"))]
 
 mod skusobny_server;
 mod spolocne;

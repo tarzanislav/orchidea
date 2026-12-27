@@ -4,7 +4,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// Žiadosť o zrušenie sťahovania (Ctrl+C) – číta ju vykonávač sťahovania.
 pub static ZRUSIT: AtomicBool = AtomicBool::new(false);
@@ -119,7 +119,7 @@ fn bez_ozveny<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(windows)]
 unsafe extern "system" fn obsluha_ctrl(druh: u32) -> i32 {
     if druh == win::CTRL_C_EVENT || druh == win::CTRL_BREAK_EVENT {
-        ZRUSIT.store(true, Ordering::SeqCst);
+        ZRUSIT.store(true, std::sync::atomic::Ordering::SeqCst);
         return 1;
     }
     0
@@ -147,7 +147,7 @@ mod unix {
 #[cfg(all(unix, not(windows)))]
 extern "C" fn obsluha_signalu(_cislo: i32) {
     // len atómový zápis – bezpečné v obsluhe signálu
-    ZRUSIT.store(true, Ordering::SeqCst);
+    ZRUSIT.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Ako vo Windows: počas sťahovania SIGINT (Ctrl+C) len nastaví [`ZRUSIT`].

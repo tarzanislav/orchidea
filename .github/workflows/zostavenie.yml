@@ -1986,7 +1986,8 @@ jobs:
       - name: Skúšky vo WebAssembly
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime run --dir=."
-        run: cargo test --locked --workspace --target wasm32-wasip1
+        # sťahovač IPTV (H468) je aplikácia pre Windows – jeho skúšky potrebujú sieť a dočasný priečinok, WASI ich nemá
+        run: cargo test --locked --workspace --target wasm32-wasip1 --exclude orchidea-stahovac
       - name: Zostavenie pre prehliadač
         run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
 
