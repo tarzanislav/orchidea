@@ -84,6 +84,7 @@ fn prostredie() -> Option<Prostredie> {
         stahovac: orchidea_stahovac::rad::stahovac_siete(),
         vyber_priecinka: false,
         tajne: orchidea_stahovac::tajne::DPAPI,
+        ucty: orchidea_stahovac::ucty_stahovania::DPAPI,
     })
 }
 

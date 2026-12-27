@@ -62,6 +62,8 @@ pub struct StanicaKatalogu {
     pub logo: Option<String>,
     /// dni archívu (0 = bez archívu)
     pub archiv_dni: u32,
+    /// H476: `epg_channel_id` (prevod relácie archívu na účet na sťahovanie na inom serveri)
+    pub epg_id: Option<String>,
 }
 
 /// **H469:** údaje seriálu pre detail (z `get_series_info`).
@@ -184,6 +186,7 @@ fn r_stanica_katalogu(s: &StanicaKatalogu) -> Riadok {
         s.kategorie.join(","),
         t(s.logo.clone()),
         s.archiv_dni.to_string(),
+        t(s.epg_id.clone()),
     ]
 }
 
@@ -195,6 +198,7 @@ fn stanica_katalogu_r(r: &Riadok) -> Option<StanicaKatalogu> {
         kategorie: text(r, 3).map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default(),
         logo: text(r, 4),
         archiv_dni: cislo(r, 5).unwrap_or(0),
+        epg_id: text(r, 6),
     })
 }
 
@@ -626,6 +630,7 @@ impl Katalog {
                         kategorie: s.kategorie,
                         logo: bez_tajomstiev(s.logo, &p),
                         archiv_dni: s.archiv_dni.unwrap_or(0),
+                        epg_id: s.epg_id,
                     })
                     .collect())
             },

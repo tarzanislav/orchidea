@@ -304,7 +304,7 @@ impl Riadenie {
                 (StavSondy::Hotovo, v)
             }
             (None, Some((k, e))) if *k == kluc => (StavSondy::Chyba(e.clone()), Vec::new()),
-            _ if self.rad.pracuje() => (
+            _ if !self.rad.ma_ucty() && self.rad.pracuje() => (
                 StavSondy::Odlozena(
                     "Práve sa sťahuje – stopy zistím, až sťahovanie skončí (jedno spojenie na účet). Stiahnuť môžeš \
                      aj teraz – stiahnu sa všetky stopy."
@@ -323,6 +323,11 @@ impl Riadenie {
         let kluc = self.navrh[i].zaznam.kluc();
         if u.stav == StavSondy::Caka {
             match self.ucet.as_ref().map(|x| self.navrh[i].zaznam.plan(&x.prihlasenie())) {
+                // H476: s účtami na sťahovanie sondu robí rad (voľný účet, prevod položky)
+                Some(Ok(plan)) if self.rad.ma_ucty() => {
+                    let z = self.s_podkladom(self.navrh[i].zaznam.clone());
+                    self.rad.sonda(kluc.clone(), z, plan)
+                }
                 Some(Ok(plan)) => {
                     self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::Sonda(kluc.clone(), Box::new(plan)))
                 }

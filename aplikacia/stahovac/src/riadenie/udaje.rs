@@ -310,6 +310,11 @@ pub fn polozka_stahovania(u: &Uloha) -> PolozkaStahovania {
             vec![AkciaStahovania::Pokracovat, AkciaStahovania::Odobrat],
         ),
     };
+    // H476: ktorým účtom na sťahovanie (len meno od vlastníka)
+    let riadok = match (&u.ucet, &u.stav) {
+        (Some(m), StavUlohy::Bezi | StavUlohy::Pozastavena | StavUlohy::Hotova) => format!("{m} · {riadok}"),
+        _ => riadok,
+    };
     PolozkaStahovania { nazov: u.nazov.clone(), stav, riadok, podiel, akcie }
 }
 
@@ -332,11 +337,16 @@ pub enum Volba {
     /// H473: automatické kapitoly zapnuté / vypnuté (OK prepne) a každých N minút
     Kapitoly,
     KapitolyMin,
+    /// H476: účty na sťahovanie (zoznam) a meno účtu (zadanie – nie je riadok nastavení)
+    UctyStahovania,
+    MenoUctu,
+    /// H476b: priečinok výberov z Večernice
+    NaStiahnutie,
     Obnovit,
 }
 
 /// Poradie volieb.
-pub const VOLBY: [Volba; 13] = [
+pub const VOLBY: [Volba; 15] = [
     Volba::Priecinok,
     Volba::Ucet,
     Volba::InePrihlasenie,
@@ -349,6 +359,8 @@ pub const VOLBY: [Volba; 13] = [
     Volba::Jazyky,
     Volba::Kapitoly,
     Volba::KapitolyMin,
+    Volba::UctyStahovania,
+    Volba::NaStiahnutie,
     Volba::Obnovit,
 ];
 
@@ -361,6 +373,8 @@ pub struct StavNastaveni {
     /// výsledok posledného overenia tokenu služby sledovania
     pub sluzba_overena: Option<Result<(), String>>,
     pub token_tmdb: bool,
+    /// H476: súhrn účtov na sťahovanie (len mená od vlastníka)
+    pub ucty: String,
 }
 
 /// Riadky nastavení.
@@ -396,6 +410,9 @@ pub fn riadky_nastaveni(n: &Nastavenia, s: &StavNastaveni) -> Vec<VolbaNastaveni
                 if n.kapitoly { "zapnuté (diely seriálov bez kapitol)" } else { "vypnuté" }.into(),
             ),
             Volba::KapitolyMin => v("Sťahovanie – kapitola každých", format!("{} min", n.kapitoly_min)),
+            Volba::UctyStahovania => v("Sťahovanie – účty na sťahovanie", s.ucty.clone()),
+            Volba::MenoUctu => v("Názov účtu", String::new()),
+            Volba::NaStiahnutie => v("Priečinok výberov z Večernice", n.na_stiahnutie.display().to_string()),
             Volba::Obnovit => v("Obnoviť zoznamy zo servera", "stanice, filmy, seriály, program".into()),
         })
         .collect()
@@ -534,6 +551,7 @@ mod skusky {
             kategorie: vec![k.into()],
             logo: None,
             archiv_dni: dni,
+            epg_id: None,
         };
         let o = Oblubene { stanice: vec![12], tituly: vec![(DruhVod::Filmy, 5)] };
         let u = udaje_stanic("zdroj", &kat, &[st(11, "2", 0), st(12, "1", 3), st(13, "2", 0)], &o);

@@ -171,6 +171,26 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Zadaj aspoň jeden kód jazyka (2–3 písmená).",
         "Enter at least one language code (2–3 letters).",
     ),
+    // H476: účty na sťahovanie (meno účtu); H476b: priečinok výberov z Večernice
+    ("stiahnutie.nastavenie.meno_uctu", "Název účtu", "Názov účtu", "Account name"),
+    (
+        "stiahnutie.nastavenie.meno_uctu_navod",
+        "Např. Účet B – jen pro vás, ne název poskytovatele.",
+        "Napr. Účet B – len pre teba, nie názov poskytovateľa.",
+        "E.g. Account B – just for you, not the provider's name.",
+    ),
+    (
+        "stiahnutie.nastavenie.chyba_mena",
+        "Zadejte 1–40 znaků.",
+        "Zadaj 1–40 znakov.",
+        "Enter 1–40 characters.",
+    ),
+    (
+        "stiahnutie.nastavenie.na_stiahnutie",
+        "Složka výběrů z Večernice",
+        "Priečinok výberov z Večernice",
+        "Folder of selections from Večernica",
+    ),
     // archív stanice
     ("stiahnutie.archiv.podnadpis", "Archiv: {dni} dní", "Archív: {dni} dní", "Archive: {dni} days"),
     ("stiahnutie.archiv.dnes", "Dnes", "Dnes", "Today"),
