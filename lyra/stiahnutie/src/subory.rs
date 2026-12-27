@@ -409,6 +409,7 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
         nazov: volby.nazov.clone(),
         datum_unix_s: volby.datum_unix_s,
         zrno_uid: volby.zrno_uid.unwrap_or_else(zrno_z_hodin),
+        znacky: volby.znacky.clone(),
         ..VolbyMkv::default()
     };
     let popisy: Vec<PopisStopy> = na_zapis.into_iter().map(|z| z.popis).collect();

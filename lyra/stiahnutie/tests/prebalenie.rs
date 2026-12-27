@@ -175,7 +175,7 @@ fn preferovany_jazyk_urci_predvolenu_stopu() {
     assert_eq!(jazyky(&r), ["und", "eng", "slo", "cze"]);
     assert!(r.stopy[2].pre_nevidiacich && !r.stopy[2].predvolena);
     assert!(r.stopy[1].predvolena);
-    assert_eq!(r.stopy[2].meno.as_deref(), Some("Slovenčina – AAC 2.0 – pre nevidiacich"));
+    assert_eq!(r.stopy[2].meno.as_deref(), Some("Slovenčina – AAC 2.0 – zvukový opis"));
 }
 
 #[test]

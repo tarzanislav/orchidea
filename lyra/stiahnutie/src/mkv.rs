@@ -26,7 +26,8 @@ use orchidea_jadro::{Chyba, Vysledok};
 use std::io::{Seek, SeekFrom, Write};
 
 /// Veľkosť vyhradeného miesta pre SeekHead (štyri odkazy s 8-bajtovou polohou = 89 B) a výplň Void.
-const MIESTO_SEEK_HEAD: usize = 96;
+// H479: miesto aj pre piaty odkaz (Tags)
+const MIESTO_SEEK_HEAD: usize = 128;
 
 /// Druh stopy Matroska.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,11 +129,19 @@ pub struct VolbyMkv {
     pub zrno_uid: u64,
     /// Najdlhší klaster bez kľúčovej snímky videa (ms).
     pub dlzka_klastra_ms: i64,
+    /// H479: vlastné značky titulu (`Tags`) – zo zdroja sa žiadne nepreberajú.
+    pub znacky: Option<crate::znacky::ZnackyTitulu>,
 }
 
 impl Default for VolbyMkv {
     fn default() -> Self {
-        VolbyMkv { nazov: None, datum_unix_s: None, zrno_uid: zrno_z_hodin(), dlzka_klastra_ms: 5000 }
+        VolbyMkv {
+            nazov: None,
+            datum_unix_s: None,
+            zrno_uid: zrno_z_hodin(),
+            dlzka_klastra_ms: 5000,
+            znacky: None,
+        }
     }
 }
 
@@ -438,10 +447,22 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
     }
 
     fn prepis_seek_head(&mut self, kapitoly_na: Option<u64>, cues_na: Option<u64>) -> Vysledok<()> {
+        self.prepis_seek_head_znacky(kapitoly_na, None, cues_na)
+    }
+
+    fn prepis_seek_head_znacky(
+        &mut self,
+        kapitoly_na: Option<u64>,
+        znacky_na: Option<u64>,
+        cues_na: Option<u64>,
+    ) -> Vysledok<()> {
         let mut odkazy =
             vec![(INFO, self.info_na - self.segment_od), (TRACKS, self.tracks_na - self.segment_od)];
         if let Some(k) = kapitoly_na {
             odkazy.push((CHAPTERS, k - self.segment_od));
+        }
+        if let Some(z) = znacky_na {
+            odkazy.push((TAGS, z - self.segment_od));
         }
         if let Some(c) = cues_na {
             odkazy.push((CUES, c - self.segment_od));
@@ -463,8 +484,17 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
             self.pis(&b)?;
             Some(na)
         };
+        // H479: vlastné značky titulu (zo zdroja sa nepreberá nič)
+        let znacky = self.volby.znacky.as_ref().map(|z| z.ebml()).unwrap_or_default();
+        let znacky_na = if znacky.is_empty() {
+            None
+        } else {
+            let na = self.poloha;
+            self.pis(&znacky)?;
+            Some(na)
+        };
         let cues_na = (!self.cues.is_empty()).then_some(self.poloha);
-        self.prepis_seek_head(kapitoly_na, cues_na)?;
+        self.prepis_seek_head_znacky(kapitoly_na, znacky_na, cues_na)?;
         if cues_na.is_some() {
             let mut obsah = Vec::new();
             for c in &self.cues {
@@ -514,6 +544,8 @@ fn zapis_stopu(b: &mut Vec<u8>, cislo: u64, uid: u64, s: &PopisStopy) {
         ebml::uint(t, TRACK_NUMBER, cislo);
         ebml::uint(t, TRACK_UID, uid);
         ebml::uint(t, TRACK_TYPE, s.druh.typ());
+        // H479: FlagEnabled sa zapisuje vždy explicitne (UNIVERSUM časti 3–4: každá stopa Enabled = áno)
+        ebml::uint(t, FLAG_ENABLED, 1);
         // FlagDefault má v norme predvolenú hodnotu 1 – zapisuje sa vždy
         ebml::uint(t, FLAG_DEFAULT, s.predvolena as u64);
         ebml::uint(t, FLAG_FORCED, s.vynutena as u64);
@@ -585,6 +617,8 @@ mod skusky {
         assert_eq!(seek_head(&[(INFO, 96), (TRACKS, 200), (CUES, 1 << 40)]).len(), MIESTO_SEEK_HEAD);
         let styri = [(INFO, 96), (TRACKS, 200), (CHAPTERS, 1 << 40), (CUES, 1 << 41)];
         assert_eq!(seek_head(&styri).len(), MIESTO_SEEK_HEAD);
+        let pat = [(INFO, 96), (TRACKS, 200), (CHAPTERS, 1 << 40), (TAGS, 1 << 41), (CUES, 1 << 42)];
+        assert_eq!(seek_head(&pat).len(), MIESTO_SEEK_HEAD);
     }
 
     #[test]

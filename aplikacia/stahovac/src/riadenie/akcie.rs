@@ -63,10 +63,12 @@ impl Riadenie {
             }
             match x.zaznam.plan(&p) {
                 Ok(plan) => {
-                    // H473: výber stôp z návrhu; diely seriálov bez automatických kapitol (pravidlo Universum)
+                    // H473: výber stôp z návrhu; H479: diely seriálov s automatickými kapitolami od 20 min
+                    let diel = matches!(x.zaznam.zdroj, Zdroj::Diel { .. });
                     let volby = crate::rad::VolbyUlohy {
                         vyber: x.vyber(),
-                        kapitoly: matches!(x.zaznam.zdroj, Zdroj::Diel { .. }).then_some(false),
+                        kapitoly: None,
+                        kapitoly_od_min: diel.then_some(20),
                     };
                     let kluc = x.zaznam.kluc();
                     // H476: podklad na prevod na účet na sťahovanie (stanica archívu)

@@ -110,13 +110,15 @@ pub struct HotovySubor {
     pub preskocenych: usize,
 }
 
-/// **H473:** voľby jednej úlohy – výber stôp z návrhu k stiahnutiu a kapitoly (diely seriálov bez automatických
-/// kapitol – pravidlo Universum).
+/// **H473:** voľby jednej úlohy – výber stôp z návrhu k stiahnutiu a kapitoly. **H479:** diely seriálov dostanú
+/// automatické kapitoly od 20 minút (UNIVERSUM ich dielom predvolene nedáva, vlastník ich chce kvôli pretáčaniu).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VolbyUlohy {
     pub vyber: VyberStop,
     /// `Some(false)` = bez automatických kapitol, `None` = podľa nastavení
     pub kapitoly: Option<bool>,
+    /// H479: automatické kapitoly len pre záznam aspoň takto dlhý (minúty)
+    pub kapitoly_od_min: Option<u32>,
 }
 
 /// Úloha v rade.
@@ -412,6 +414,9 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
         v.prebalenie.vyber = u.volby.vyber.clone();
         if let Some(kap) = u.volby.kapitoly {
             v.prebalenie.kapitoly.automaticke &= kap;
+        }
+        if let Some(m) = u.volby.kapitoly_od_min {
+            v.prebalenie.kapitoly.od_dlzky_min = m;
         }
         q.bezia.push(Bezi { id, zrus: zrus.clone(), po: None });
         let prvy = q.prvy.clone();

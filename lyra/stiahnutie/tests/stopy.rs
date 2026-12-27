@@ -84,7 +84,7 @@ fn sonda_mkv_zo_zaciatku() {
             "H.264 320×240",
             "Čeština – AC-3 5.1",
             "Angličtina – AAC 2.0 – komentár",
-            "Slovenčina – vynútené (SRT)",
+            "Forced",
             "Angličtina (SRT)"
         ]
     );
@@ -110,12 +110,7 @@ fn mkv_na_mkv_vyber_mena_priznaky() {
     assert_eq!(kodeky, ["V_MPEG4/ISO/AVC", "A_AC3", "A_AAC", "S_TEXT/UTF8"]);
     assert_eq!(
         mena(&r),
-        [
-            "H.264 320×240",
-            "Čeština – AC-3 5.1",
-            "Angličtina – AAC 2.0 – komentár",
-            "Slovenčina – vynútené (SRT)"
-        ]
+        ["H.264 320×240", "Čeština – AC-3 5.1", "Angličtina – AAC 2.0 – komentár", "Forced"]
     );
     // príznaky: video, český dabing; slovenské vynútené sú aktívne (ces vynútené nie sú) → predvolené aj vynútené
     let p: Vec<(bool, bool)> = r.stopy.iter().map(|s| (s.predvolena, s.vynutena)).collect();
@@ -207,13 +202,7 @@ fn mp4_na_mkv() {
     assert_eq!(kodeky, ["V_MPEG4/ISO/AVC", "A_AAC", "A_AC3", "S_TEXT/UTF8", "S_TEXT/UTF8"]);
     assert_eq!(
         mena(&r),
-        [
-            "H.264 320×240",
-            "Slovenčina – AAC 2.0",
-            "Angličtina – AC-3 5.1",
-            "Slovenčina – vynútené (SRT)",
-            "Angličtina (SRT)"
-        ]
+        ["H.264 320×240", "Slovenčina – AAC 2.0", "Angličtina – AC-3 5.1", "Forced", "Angličtina (SRT)"]
     );
     let jazyky: Vec<&str> = r.stopy.iter().map(|s| s.jazyk.as_deref().unwrap()).collect();
     assert_eq!(jazyky, ["und", "slo", "eng", "slo", "eng"]);
@@ -270,10 +259,60 @@ fn sonda_mp4_a_moov_na_konci() {
     assert_eq!(s.trvanie_ms, Some(30_000));
     let ids: Vec<u64> = s.stopy.iter().map(|x| x.id).collect();
     assert_eq!(ids, [1, 2, 3, 5, 4], "bez preferencií poradie zdroja, vynútené pred úplnými");
-    assert!(s.stopy[3].meno.contains("vynútené") && s.stopy[4].meno.contains("Angličtina"));
+    assert!(s.stopy[3].meno == "Forced" && s.stopy[4].meno.contains("Angličtina"));
     assert_eq!(s.stopy[2].meno_zdroja.as_deref(), Some("Original"));
     // aj moov na začiatku a prebalenie súboru s moov na konci
     assert!(sonda_stop(&subor_mp4(&stopy, false)[..], None).is_ok());
     let (_, r, _) = prebal_d(&d, &volby());
     assert_eq!(r.bloky_stopy(1).count(), 750);
+}
+
+/// H479: cudzie značky (`Tags` – ENCODER, BPS, štatistiky), prílohy (obrázok) a staré mená stôp zo zdroja sa do
+/// výsledku nedostanú; zapíšu sa len vlastné značky titulu.
+#[test]
+fn cudzie_znacky_a_prilohy_sa_nepreberaju() {
+    use lyra_stiahnutie::ebml;
+    use lyra_stiahnutie::znacky::{SIMPLE_TAG, TAG, TAG_NAME, TAG_STRING, TARGETS};
+    let mut d = zdroj_mkv(4, Vec::new());
+    let mut tags = Vec::new();
+    ebml::hlavny(&mut tags, 0x1254_C367, |t| {
+        ebml::hlavny(t, TAG, |g| {
+            ebml::hlavny(g, TARGETS, |_| {});
+            for (k, v) in
+                [("ENCODER", "cudzí kóder"), ("BPS", "123456"), ("_STATISTICS_WRITING_APP", "nástroj")]
+            {
+                ebml::hlavny(g, SIMPLE_TAG, |s| {
+                    ebml::utf8(s, TAG_NAME, k);
+                    ebml::utf8(s, TAG_STRING, v);
+                });
+            }
+        });
+    });
+    ebml::hlavny(&mut tags, 0x1941_A469, |a| {
+        ebml::hlavny(a, 0x61A7, |f| {
+            ebml::utf8(f, 0x466E, "obal.jpg");
+            ebml::retazec(f, 0x4660, "image/jpeg");
+            ebml::binarne(f, 0x465C, &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+            ebml::uint(f, 0x46AE, 7);
+        });
+    });
+    // pripojiť na koniec segmentu a prepísať jeho dĺžku (8 bajtov za ID segmentu)
+    let i = d.windows(4).position(|w| w == [0x18, 0x53, 0x80, 0x67]).unwrap() + 4;
+    let dlzka = u64::from_be_bytes(d[i..i + 8].try_into().unwrap()) & 0x00FF_FFFF_FFFF_FFFF;
+    d.extend_from_slice(&tags);
+    let nova = (dlzka + tags.len() as u64) | 0x0100_0000_0000_0000;
+    d[i..i + 8].copy_from_slice(&nova.to_be_bytes());
+    let znacky = lyra_stiahnutie::ZnackyTitulu {
+        nazov: Some("Vlastný názov".into()),
+        rok: Some(2026),
+        ..Default::default()
+    };
+    let v = VolbyPrebalenia { znacky: Some(znacky), ..volby() };
+    let (vystup, r, _) = prebal_d(&d, &v);
+    let ma = |vzor: &[u8]| vystup.windows(vzor.len()).any(|w| w == vzor);
+    assert!(!ma(b"ENCODER") && !ma(b"BPS") && !ma(b"_STATISTICS"), "cudzie značky sa nepreberajú");
+    assert!(!ma(b"obal.jpg") && !ma(&[0x19, 0x41, 0xA4, 0x69]), "prílohy sa nepreberajú");
+    assert!(ma(b"DATE_RELEASED") && ma("Vlastný názov".as_bytes()), "vlastné značky titulu");
+    assert!(r.stopy.iter().all(|s| s.zapnuta), "FlagEnabled");
+    assert!(!mena(&r).iter().any(|m| m == "Commentary"), "staré mená sa nahradia");
 }
