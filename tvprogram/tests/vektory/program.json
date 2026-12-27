@@ -1,0 +1,149 @@
+{
+ "poznamka": "Časy sú sekundy od 1970 UTC, pásmo Európa/Bratislava.",
+ "teraz": 1798304400,
+ "polnoc": 1798239600,
+ "kontext": {
+  "videne": [
+   "doktor hrach|2005"
+  ],
+  "chcem": [
+   "nocna hliadka|1987"
+  ],
+  "oblubeneStanice": [
+   "b"
+  ]
+ },
+ "stanice": [
+  {
+   "id": "a",
+   "nazov": "Javor",
+   "krajina": "SK",
+   "poradie": 1
+  },
+  {
+   "id": "b",
+   "nazov": "Vltava",
+   "krajina": "CZ",
+   "poradie": 1
+  },
+  {
+   "id": "c",
+   "nazov": "Kinosál",
+   "krajina": "CZ",
+   "poradie": 1
+  }
+ ],
+ "relacie": [
+  {
+   "id": "1",
+   "stanica": "a",
+   "od": 1798308000,
+   "do": 1798309800,
+   "nazov": "Správy",
+   "druh": "spravy",
+   "zanre": [],
+   "nazivo": true,
+   "titulky": true
+  },
+  {
+   "id": "2",
+   "stanica": "a",
+   "od": 1798312500,
+   "do": 1798322700,
+   "nazov": "Oceľové nebo",
+   "druh": "film",
+   "zanre": [
+    "akcny",
+    "scifi"
+   ],
+   "rok": 1999,
+   "hodnotenie": 8.4,
+   "dlzkaFilmu": 136,
+   "ludia": [
+    "Ján Vymyslený"
+   ]
+  },
+  {
+   "id": "3",
+   "stanica": "b",
+   "od": 1798311600,
+   "do": 1798315200,
+   "nazov": "Doktor Hrach",
+   "druh": "serial",
+   "zanre": [
+    "drama"
+   ],
+   "rok": 2005,
+   "krajiny": [
+    "GB"
+   ],
+   "hodnotenie": 7.9,
+   "seria": 2,
+   "cast": 5
+  },
+  {
+   "id": "4",
+   "stanica": "b",
+   "od": 1798315200,
+   "do": 1798320900,
+   "nazov": "Smiech do tmy",
+   "druh": "film",
+   "zanre": [
+    "komedia"
+   ],
+   "rok": 2021,
+   "krajiny": [
+    "CZ",
+    "SK"
+   ],
+   "hodnotenie": 6.2,
+   "premiera": true
+  },
+  {
+   "id": "5",
+   "stanica": "c",
+   "od": 1798312500,
+   "do": 1798319700,
+   "nazov": "Nočná hliadka",
+   "druh": "film",
+   "zanre": [
+    "krimi",
+    "horor"
+   ],
+   "rok": 1987,
+   "krajiny": [
+    "CS"
+   ],
+   "hodnotenie": 7.1
+  },
+  {
+   "id": "6",
+   "stanica": "c",
+   "od": 1798320000,
+   "do": 1798326600,
+   "nazov": "Dom na konci",
+   "druh": "film",
+   "zanre": [
+    "horor"
+   ],
+   "rok": 1991,
+   "krajiny": [
+    "SK"
+   ],
+   "hodnotenie": 5.8
+  },
+  {
+   "id": "7",
+   "stanica": "a",
+   "od": 1798398900,
+   "do": 1798404900,
+   "nazov": "Zimná cesta",
+   "druh": "film",
+   "zanre": [
+    "dobrodruzny"
+   ],
+   "rok": 2016,
+   "hodnotenie": 7.7
+  }
+ ]
+}

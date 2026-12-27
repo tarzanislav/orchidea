@@ -467,6 +467,16 @@
       "odtlacky": "kryptografia/tests/wycheproof/zdroj.json"
     },
     {
+      "meno": "skúšobné vzory TV programu Večernica (tarzanislav/vecernica, 03-data/vektory) – H472",
+      "trieda": "B",
+      "licencia": "Apache-2.0 (projekt Večernica vlastníka ORCHIDEE)",
+      "kde": "len skúšky – 9 súborov JSON v tvprogram/tests/vektory/ (veľké vzory velky-*.json nie sú v repozitári – mená vymyslených staníc sa zhodujú so skutočnými; skúška ich číta z VECERNICA_VEKTORY, nezmenené originály z commitu 6865a1ba7ee0828d6b78e8fbc7e5f37234c8d017, SHA-256 každého v zdroj.json – overuje tento nástroj); zahrnuté do skúšok cez include_str!, nie sú v programe",
+      "ucel": "TV program v ORCHIDEI (H472) spôsobom „vlastný kód podľa vzorov“ (03-data/ROZHRANIE.md Večernice): vzory sú vstupy a presné výsledky jadra Večernice s vymyslenými stanicami – časová os, témy, krajina a rok z textov, párovanie, reklamy, filter s letným časom, večer a jedálniček; len dáta, kód TypeScript sa neprekladá ani nekopíruje",
+      "posudenie_charty": "vlastníkov projekt bez vojenského účelu; vymyslené stanice a relácie, žiadne skutočné mená ani súkromné údaje; použité len ako rozhodca správnosti",
+      "verzia": "commit 6865a1ba7ee0828d6b78e8fbc7e5f37234c8d017 (26. 12. 2026)",
+      "odtlacky": "tvprogram/tests/vektory/zdroj.json"
+    },
+    {
       "meno": "popis verejného protokolu doplnkov médií (manifest.json) – len dokumentácia Markdown verejného repozitára SDK protokolu",
       "trieda": "B",
       "licencia": "MIT – text dokumentácie (nič sa neprevzalo)",

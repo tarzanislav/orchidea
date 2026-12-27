@@ -1,0 +1,25 @@
+[package]
+name = "orchidea-tvprogram"
+description = "TV program (H472) – jadro podľa skúšobných vzorov Večernice: model staníc a relácií, neutrálny JSON a XMLTV, spojenie zdrojov, televízne dni, časová os, témy a forma, krajina a rok z textov, párovanie titulov, odhad reklám, filter (sito), skladanie večera a jedálniček; označovanie relácií na stiahnutie z archívu a nastavenia TV programu; vlastný kód, prenosný (krabička aj Windows), bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako lyra-iptv a lyra-stiahnutie, z ktorých berie program EPG a plán archívu – nad ňou
+# obrazovky TV programu a sekcia „Návrh k stiahnutiu“ (krabička aj program pre Windows); bez siete a bez kódu
+# len pre Linux
+vrstva = 2
+
+[dependencies]
+orchidea-pomocky.workspace = true
+orchidea-lokalizacia.workspace = true
+orchidea-media.workspace = true
+lyra-iptv.workspace = true
+lyra-stiahnutie.workspace = true
+
+[lints]
+workspace = true

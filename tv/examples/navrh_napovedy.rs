@@ -179,6 +179,15 @@ fn main() {
             uloz(&s.kresli(&v, 1.0).p, &var, &format!("stav_novinky_tlacidlo_{pripona}.png"));
             s.kluc(orchidea_tv::Kluc::Ok);
             uloz(&s.kresli(&v, 1.0).p, &var, &format!("stav_novinky_okno_{pripona}.png"));
+            // H470 + Novinky: tri tlačidlá (Stiahnuť a nainštalovať je najdlhší popis), zamerané tlačidlo inštalácie
+            for (i, meno) in [
+                (orchidea_tv::stav_krabicky::InstalaciaStavu::Nainstalovat, "nainstalovat"),
+                (orchidea_tv::stav_krabicky::InstalaciaStavu::Stiahnut, "stiahnut"),
+            ] {
+                let u = orchidea_tv::stav_krabicky::UdajeStavu { instalacia: Some(i), ..Default::default() };
+                let s = orchidea_tv::stav_krabicky::StavKrabicky::nova(st, u);
+                uloz(&s.kresli(&v, 1.0).p, &var, &format!("stav_tri_tlacidla_{meno}_{pripona}.png"));
+            }
         }
         for t in [&orchidea_vzhlad::tema::LAN, &orchidea_vzhlad::tema::POLNOC] {
             let vt = Vzhlad { tema: t, ..v };

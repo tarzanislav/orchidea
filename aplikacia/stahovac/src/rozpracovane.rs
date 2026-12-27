@@ -226,20 +226,30 @@ pub fn film(id: u64, meno: &str, rok: Option<u32>, pripona: Option<String>) -> F
 
 /// Zoznam rozpracovaných.
 pub fn nacitaj(priecinok_aplikacie: &Path) -> Vec<Rozpracovane> {
-    fs::read_to_string(priecinok_aplikacie.join(SUBOR))
+    nacitaj_zo(priecinok_aplikacie, SUBOR)
+}
+
+/// **H469:** zoznam v rovnakom tvare z iného súboru (návrh k stiahnutiu `navrh.txt`).
+pub fn nacitaj_zo(priecinok_aplikacie: &Path, subor: &str) -> Vec<Rozpracovane> {
+    fs::read_to_string(priecinok_aplikacie.join(subor))
         .map(|t| t.lines().filter_map(Rozpracovane::z_riadka).collect())
         .unwrap_or_default()
 }
 
 /// Uloží zoznam (dočasný súbor a premenovanie).
 pub fn uloz(priecinok_aplikacie: &Path, v: &[Rozpracovane]) -> io::Result<()> {
+    uloz_do(priecinok_aplikacie, SUBOR, v)
+}
+
+/// **H469:** uloží zoznam do iného súboru (návrh k stiahnutiu) – bez adries a hesiel ako rozpracované.
+pub fn uloz_do(priecinok_aplikacie: &Path, subor: &str, v: &[Rozpracovane]) -> io::Result<()> {
     fs::create_dir_all(priecinok_aplikacie)?;
     let mut t = String::new();
     for r in v {
         t.push_str(&r.riadok());
         t.push('\n');
     }
-    let c = priecinok_aplikacie.join(SUBOR);
+    let c = priecinok_aplikacie.join(subor);
     let d = c.with_extension("txt.novy");
     fs::write(&d, t)?;
     fs::rename(&d, &c)

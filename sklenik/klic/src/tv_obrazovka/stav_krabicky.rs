@@ -10,6 +10,10 @@
 //!   história teploty a vyťaženia (`/run/sklenik/stav-historia` – plní ju krok strážcu v procese 1,
 //!   [`crate::historia_stavu`]). Obrazovka sa prekreslí, len keď sa zobrazené hodnoty zmenili.
 //!
+//! **H470:** tlačidlo Nainštalovať teraz – stav aktualizácie z `/run/sklenik/aktualizacia` (zapisuje ho vlákno kanála
+//! v procese 1 – `aktualizacia_pouzivatel::hned::SUBOR_STAVU`) pri každej obnove údajov; po potvrdení otázky na
+//! obrazovke riadok `hned::RIADOK_INSTALUJ` správcovi systému.
+//!
 //! Po zatvorení nič nebeží (žiadne vlákno ani časovač). Do denníka len „otvorené / zatvorené“ – lokálna adresa IP je
 //! len na obrazovke.
 
@@ -19,8 +23,8 @@ use super::{
 };
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::stav_krabicky::{
-    Aktualizacia, CestaZvuku, DruhUloziska, ObrazStavu, OdozvaStavu, SietStavu, StavKrabicky, UdajeStavu,
-    Ulozisko,
+    Aktualizacia, CestaZvuku, DruhUloziska, InstalaciaStavu, ObrazStavu, OdozvaStavu, SietStavu,
+    StavKrabicky, UdajeStavu, Ulozisko,
 };
 use orchidea_vzhlad::miery::StupnicaTv;
 use std::path::Path;
@@ -215,6 +219,16 @@ pub(super) fn ram(meminfo: &str) -> Option<(u64, u64)> {
     Some((zaokruhli(celkom - dostupna), celkom * 1024))
 }
 
+/// **H470:** tlačidlo inštalácie zo stavu vlákna kanála (`/run` – v pamäti; bez súboru žiadne).
+fn instalacia() -> Option<InstalaciaStavu> {
+    use crate::aktualizacia_pouzivatel::hned::{self, Tlacidlo};
+    let t = std::fs::read_to_string(hned::SUBOR_STAVU).ok()?;
+    hned::tlacidlo_z_textu(&t).map(|t| match t {
+        Tlacidlo::Nainstalovat(_) => InstalaciaStavu::Nainstalovat,
+        Tlacidlo::Stiahnut(_) => InstalaciaStavu::Stiahnut,
+    })
+}
+
 /// Živé údaje (každých [`OBNOVA`]) spolu s pevnými.
 fn udaje(p: &Pevne, volby: &VolbyTv) -> UdajeStavu {
     let rozpocet = std::fs::read_to_string("/run/sklenik/teplo").unwrap_or_default();
@@ -262,6 +276,7 @@ fn udaje(p: &Pevne, volby: &VolbyTv) -> UdajeStavu {
         obraz: p.obraz,
         zvuk: p.zvuk,
         aktualizacia: p.aktualizacia.clone(),
+        instalacia: instalacia(),
         teploty,
         vytazenia,
     }
@@ -373,8 +388,15 @@ pub(super) fn relacia_stavu(
                         println!("TV stav krabičky: Skontrolovať teraz (H453)");
                         o.prenes(&s.kresli(v, o.mierka));
                     }
-                    // Novinky (C): tlačidlo „Čo je nové“ a okno noviniek v Stave krabičky
-                    Some(OdozvaStavu::Prekresli) => o.prenes(&s.kresli(v, o.mierka)),
+                    // H470: Áno v otázke Nainštalovať teraz – žiadosť správcovi systému (vlákno kanála zapíše verziu,
+                    // prípadne ju najprv stiahne, a krabička sa reštartuje); na obrazovke „Pripravujem inštaláciu…“
+                    Some(OdozvaStavu::Nainstalovat) => {
+                        println!("{}", crate::aktualizacia_pouzivatel::hned::RIADOK_INSTALUJ);
+                        println!("TV stav krabičky: Nainštalovať teraz – potvrdené (H470)");
+                        o.prenes(&s.kresli(v, o.mierka));
+                    }
+                    // Novinky (C), H470: zameranie, otázka, okno noviniek – prekresliť
+                    Some(OdozvaStavu::Prekreslit) => o.prenes(&s.kresli(v, o.mierka)),
                     _ => {}
                 }
             }

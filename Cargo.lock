@@ -252,10 +252,14 @@ name = "orchidea-stahovac"
 version = "0.1.0"
 dependencies = [
  "lyra-iptv",
+ "lyra-pozrete",
  "lyra-stiahnutie",
  "orchidea-media",
+ "orchidea-pismo",
  "orchidea-pomocky",
  "orchidea-siet",
+ "orchidea-tv",
+ "orchidea-vzhlad",
 ]
 
 [[package]]
@@ -272,6 +276,17 @@ dependencies = [
  "orchidea-media",
  "orchidea-pismo",
  "orchidea-vzhlad",
+]
+
+[[package]]
+name = "orchidea-tvprogram"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "lyra-stiahnutie",
+ "orchidea-lokalizacia",
+ "orchidea-media",
+ "orchidea-pomocky",
 ]
 
 [[package]]

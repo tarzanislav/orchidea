@@ -8,6 +8,7 @@
 //!   Info              TimestampScale 1 000 000 (1 ms), Duration (8 bajtov, na konci prepísané), MuxingApp …
 //!   Tracks            TrackEntry pre každú stopu
 //!   Cluster …         dĺžka najprv neznáma, pri uzavretí klastra prepísaná; SimpleBlock / BlockGroup
+//!   Chapters          kapitoly (H471) – až za klastrami, lebo koniec poslednej je koniec záznamu
 //!   Cues              body posunu na kľúčových snímkach videa (bez videa na začiatkoch klastrov)
 //! ```
 //! **Živý zápis:** kým sťahovanie beží, Segment aj otvorený Cluster majú neznámu dĺžku (RFC 8794 §6.2) –
@@ -20,10 +21,11 @@
 use crate::ebml;
 use crate::id::*;
 use crate::jazyky;
+use crate::kapitoly::{self, Kapitola};
 use orchidea_jadro::{Chyba, Vysledok};
 use std::io::{Seek, SeekFrom, Write};
 
-/// Veľkosť vyhradeného miesta pre SeekHead (tri odkazy s 8-bajtovou polohou = 68 B) a výplň Void.
+/// Veľkosť vyhradeného miesta pre SeekHead (štyri odkazy s 8-bajtovou polohou = 89 B) a výplň Void.
 const MIESTO_SEEK_HEAD: usize = 96;
 
 /// Druh stopy Matroska.
@@ -59,6 +61,10 @@ pub struct PopisStopy {
     pub vynutena: bool,
     pub pre_nepocujucich: bool,
     pub pre_nevidiacich: bool,
+    /// H471: komentár (`FlagCommentary`, RFC 9559 §5.1.4.1.12) – nikdy predvolená stopa.
+    pub komentar: bool,
+    /// H471: stopa v pôvodnom jazyku diela (`FlagOriginal`) `Some(true)`, dabing `Some(false)`; `None` = nezapíše sa.
+    pub povodna: Option<bool>,
     pub sirka: Option<u32>,
     pub vyska: Option<u32>,
     pub zobrazena_sirka: Option<u32>,
@@ -69,6 +75,15 @@ pub struct PopisStopy {
     pub kanalov: Option<u8>,
     /// `DefaultDuration` v ns (video: trvanie snímky).
     pub predvolene_trvanie_ns: Option<u64>,
+    /// H471: `CodecDelay` a `SeekPreRoll` v ns (Opus – RFC 9559 §5.1.4.1.27 a §5.1.4.1.28).
+    pub oneskorenie_kodeku_ns: Option<u64>,
+    pub predbeh_posunu_ns: Option<u64>,
+    /// H471: ďalšie prvky EBML zo zdrojového MKV, ktoré sa prenesú bez zmeny – do `TrackEntry`
+    /// (`BlockAdditionMapping` …), do `Video` (`Colour` s údajmi HDR, `StereoMode` …) a do `Audio`
+    /// (`OutputSamplingFrequency` pre HE-AAC, `BitDepth` …).
+    pub navyse_stopa: Vec<u8>,
+    pub navyse_video: Vec<u8>,
+    pub navyse_zvuk: Vec<u8>,
 }
 
 impl PopisStopy {
@@ -83,6 +98,8 @@ impl PopisStopy {
             vynutena: false,
             pre_nepocujucich: false,
             pre_nevidiacich: false,
+            komentar: false,
+            povodna: None,
             sirka: None,
             vyska: None,
             zobrazena_sirka: None,
@@ -91,6 +108,11 @@ impl PopisStopy {
             frekvencia: None,
             kanalov: None,
             predvolene_trvanie_ns: None,
+            oneskorenie_kodeku_ns: None,
+            predbeh_posunu_ns: None,
+            navyse_stopa: Vec::new(),
+            navyse_video: Vec::new(),
+            navyse_zvuk: Vec::new(),
         }
     }
 }
@@ -176,6 +198,9 @@ pub struct ZapisovacMkv<W: Write + Seek> {
     koniec_ms: i64,
     blokov: u64,
     volby: VolbyMkv,
+    /// H471: kapitoly a jazyk ich mien (BCP 47) – zapíšu sa pri dokončení.
+    kapitoly: Vec<Kapitola>,
+    jazyk_kapitol: String,
 }
 
 impl<W: Write + Seek> ZapisovacMkv<W> {
@@ -246,9 +271,11 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
             koniec_ms: 0,
             blokov: 0,
             volby,
+            kapitoly: Vec::new(),
+            jazyk_kapitol: "und".into(),
         };
-        // SeekHead hneď s odkazom aj na Tracks (Cues pribudnú na konci)
-        z.prepis_seek_head(false)?;
+        // SeekHead hneď s odkazom aj na Tracks (Chapters a Cues pribudnú na konci)
+        z.prepis_seek_head(None, None)?;
         Ok(z)
     }
 
@@ -269,6 +296,22 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
 
     pub fn blokov(&self) -> u64 {
         self.blokov
+    }
+
+    /// H471: časy kľúčových snímok prvej stopy videa (ms, vzostupne) – body posunu; súbor bez videa: začiatky
+    /// klastrov. Na zarovnanie automatických kapitol.
+    pub fn klucove_casy_ms(&self) -> Vec<i64> {
+        let mut v: Vec<i64> = self.cues.iter().map(|c| c.cas_ms as i64).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// H471: kapitoly, ktoré sa zapíšu pri [`ZapisovacMkv::dokonci`] (prázdne = žiadne); `jazyk` = jazyk ich mien
+    /// v ľubovoľnom tvare ISO 639 („sk“, „slo“). Upravia sa podľa [`kapitoly::uprav`].
+    pub fn nastav_kapitoly(&mut self, kapitoly: Vec<Kapitola>, jazyk: &str) {
+        self.kapitoly = kapitoly;
+        self.jazyk_kapitol = jazyk.into();
     }
 
     fn pis(&mut self, d: &[u8]) -> Vysledok<()> {
@@ -394,22 +437,34 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
         Ok(())
     }
 
-    fn prepis_seek_head(&mut self, cues: bool) -> Vysledok<Option<u64>> {
+    fn prepis_seek_head(&mut self, kapitoly_na: Option<u64>, cues_na: Option<u64>) -> Vysledok<()> {
         let mut odkazy =
             vec![(INFO, self.info_na - self.segment_od), (TRACKS, self.tracks_na - self.segment_od)];
-        let cues_na = (cues && !self.cues.is_empty()).then_some(self.poloha);
+        if let Some(k) = kapitoly_na {
+            odkazy.push((CHAPTERS, k - self.segment_od));
+        }
         if let Some(c) = cues_na {
             odkazy.push((CUES, c - self.segment_od));
         }
         let b = seek_head(&odkazy);
-        self.prepis(self.seek_head_na, &b)?;
-        Ok(cues_na)
+        self.prepis(self.seek_head_na, &b)
     }
 
-    /// Uzavrie posledný klaster, zapíše Cues, prepíše dĺžku segmentu, SeekHead a Duration; vráti výstup.
+    /// Uzavrie posledný klaster, zapíše Chapters a Cues, prepíše dĺžku segmentu, SeekHead a Duration; vráti
+    /// výstup.
     pub fn dokonci(mut self) -> Vysledok<W> {
         self.zatvor_klaster()?;
-        let cues_na = self.prepis_seek_head(true)?;
+        let kap = kapitoly::uprav(std::mem::take(&mut self.kapitoly), self.koniec_ms);
+        let kapitoly_na = if kap.is_empty() {
+            None
+        } else {
+            let na = self.poloha;
+            let b = kapitoly::ebml(&kap, self.koniec_ms, &self.jazyk_kapitol, self.volby.zrno_uid);
+            self.pis(&b)?;
+            Some(na)
+        };
+        let cues_na = (!self.cues.is_empty()).then_some(self.poloha);
+        self.prepis_seek_head(kapitoly_na, cues_na)?;
         if cues_na.is_some() {
             let mut obsah = Vec::new();
             for c in &self.cues {
@@ -468,6 +523,12 @@ fn zapis_stopu(b: &mut Vec<u8>, cislo: u64, uid: u64, s: &PopisStopy) {
         if s.pre_nevidiacich {
             ebml::uint(t, FLAG_VISUAL_IMPAIRED, 1);
         }
+        if let Some(p) = s.povodna {
+            ebml::uint(t, FLAG_ORIGINAL, p as u64);
+        }
+        if s.komentar {
+            ebml::uint(t, FLAG_COMMENTARY, 1);
+        }
         ebml::uint(t, FLAG_LACING, 0);
         if let Some(ns) = s.predvolene_trvanie_ns.filter(|&n| n > 0) {
             ebml::uint(t, DEFAULT_DURATION, ns);
@@ -482,6 +543,13 @@ fn zapis_stopu(b: &mut Vec<u8>, cislo: u64, uid: u64, s: &PopisStopy) {
         if !s.privatne.is_empty() {
             ebml::binarne(t, CODEC_PRIVATE, &s.privatne);
         }
+        if let Some(ns) = s.oneskorenie_kodeku_ns.filter(|&n| n > 0) {
+            ebml::uint(t, CODEC_DELAY, ns);
+        }
+        if let Some(ns) = s.predbeh_posunu_ns.filter(|&n| n > 0) {
+            ebml::uint(t, SEEK_PRE_ROLL, ns);
+        }
+        t.extend_from_slice(&s.navyse_stopa);
         match s.druh {
             DruhMkv::Video => ebml::hlavny(t, VIDEO, |v| {
                 if let Some(p) = s.prekladane {
@@ -493,10 +561,12 @@ fn zapis_stopu(b: &mut Vec<u8>, cislo: u64, uid: u64, s: &PopisStopy) {
                     ebml::uint(v, DISPLAY_WIDTH, w as u64);
                     ebml::uint(v, DISPLAY_HEIGHT, h as u64);
                 }
+                v.extend_from_slice(&s.navyse_video);
             }),
             DruhMkv::Zvuk => ebml::hlavny(t, AUDIO, |a| {
                 ebml::float(a, SAMPLING_FREQUENCY, s.frekvencia.unwrap_or(8000.0));
                 ebml::uint(a, CHANNELS, s.kanalov.unwrap_or(1).max(1) as u64);
+                a.extend_from_slice(&s.navyse_zvuk);
             }),
             DruhMkv::Titulky => {}
         }
@@ -513,6 +583,8 @@ mod skusky {
     fn seek_head_ma_pevnu_dlzku() {
         assert_eq!(seek_head(&[(INFO, 96)]).len(), MIESTO_SEEK_HEAD);
         assert_eq!(seek_head(&[(INFO, 96), (TRACKS, 200), (CUES, 1 << 40)]).len(), MIESTO_SEEK_HEAD);
+        let styri = [(INFO, 96), (TRACKS, 200), (CHAPTERS, 1 << 40), (CUES, 1 << 41)];
+        assert_eq!(seek_head(&styri).len(), MIESTO_SEEK_HEAD);
     }
 
     #[test]

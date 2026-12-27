@@ -509,16 +509,16 @@ fn c6_novinky_v_stave_krabicky() {
     assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Skontrolovat, "OK ako doteraz");
     let mut s = StavKrabicky::nova(st, UdajeStavu::default());
     assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Nic);
-    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Prekresli);
+    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Prekreslit);
     assert_eq!(s.zamerane(), TlacidloStavu::Novinky);
     assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Nic);
-    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekresli);
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekreslit);
     assert!(s.novinky().is_some(), "okno noviniek");
     assert!(!s.nastav_udaje(UdajeStavu { krabicka: "iná".into(), ..UdajeStavu::default() }), "pod oknom nič");
-    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekresli, "OK zbalí najnovšie vydanie");
-    assert_eq!(s.kluc(Kluc::Spat), OdozvaStavu::Prekresli);
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Prekreslit, "OK zbalí najnovšie vydanie");
+    assert_eq!(s.kluc(Kluc::Spat), OdozvaStavu::Prekreslit);
     assert!(s.novinky().is_none(), "Späť zavrie okno, Stav ostane");
-    assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Prekresli);
+    assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Prekreslit);
     assert_eq!(s.kluc(Kluc::Spat), OdozvaStavu::Zavriet);
     let mut chyby = Vec::new();
     for vp in VelkostPisma::VSETKY {
@@ -558,6 +558,84 @@ fn c6_novinky_v_stave_krabicky() {
                     chyby.push(format!("{meno}: okno noviniek bez nadpisu"));
                 }
                 skontroluj_texty(&meno, &m, OknoNoviniek::oblast(&st, 1920.0), &st, &NOC, &mut chyby);
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(
+        chyby.is_empty(),
+        "{} chýb:\n{}",
+        chyby.len(),
+        chyby.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// **Novinky + H470 v Stave krabičky (C, 27. 12.):** s tlačidlom inštalácie sú v paneli Aktualizácie tri tlačidlá
+/// zľava „Čo je nové“, „Nainštalovať teraz“ (alebo „Stiahnuť a nainštalovať“), „Skontrolovať teraz“; zamerané je
+/// tlačidlo inštalácie, ◀ ▶ idú po jednom (na kraji nič). Obraz: všetky tri v paneli, neprekrývajú sa, každý popis
+/// sa zmestí celý a nadpis panela nesiaha na „Čo je nové“ – pri každom písme, televízore a jazyku.
+#[test]
+fn c6_novinky_a_instalacia_v_stave_krabicky() {
+    use orchidea_tv::stav_krabicky::{InstalaciaStavu, OdozvaStavu, StavKrabicky, TlacidloStavu, UdajeStavu};
+    let s_instalaciou = |i| UdajeStavu { instalacia: Some(i), ..UdajeStavu::default() };
+    let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+    let mut s = StavKrabicky::nova(st, s_instalaciou(InstalaciaStavu::Nainstalovat));
+    assert_eq!(s.zamerane(), TlacidloStavu::Instalacia);
+    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Prekreslit);
+    assert_eq!(s.zamerane(), TlacidloStavu::Novinky);
+    assert_eq!(s.kluc(Kluc::Vlavo), OdozvaStavu::Nic, "na ľavom kraji nič");
+    assert_eq!(
+        (s.kluc(Kluc::Vpravo), s.kluc(Kluc::Vpravo)),
+        (OdozvaStavu::Prekreslit, OdozvaStavu::Prekreslit)
+    );
+    assert_eq!(s.zamerane(), TlacidloStavu::Kontrola);
+    assert_eq!(s.kluc(Kluc::Vpravo), OdozvaStavu::Nic, "na pravom kraji nič");
+    // inštalácia zmizla, kým bola zameraná – zameranie na Skontrolovať teraz
+    s.kluc(Kluc::Vlavo);
+    s.nastav_udaje(UdajeStavu::default());
+    assert_eq!(s.zamerane(), TlacidloStavu::Kontrola);
+    assert_eq!(s.kluc(Kluc::Ok), OdozvaStavu::Skontrolovat);
+    let mut chyby = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (111, 62), (70, 39)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            for (i, kl) in [
+                (InstalaciaStavu::Nainstalovat, "stav.instalacia.tlacidlo"),
+                (InstalaciaStavu::Stiahnut, "stav.instalacia.stiahnut"),
+            ] {
+                for j in Jazyk::VSETKY {
+                    let meno = format!("{vp:?} {sw}×{sh} {i:?} {j:?}");
+                    let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    let s = StavKrabicky::nova(st, s_instalaciou(i));
+                    let (bn, b) = (s.tlacidlo_noviniek(j), s.tlacidlo_kontroly(j));
+                    let bi = s.tlacidlo_instalacie(j).expect("tlačidlo inštalácie");
+                    let p = s.panely(j)[0];
+                    if bn.x < p.x
+                        || bn.x + bn.w + 8.0 > bi.x
+                        || bi.x + bi.w + 8.0 > b.x
+                        || bn.y != b.y
+                        || bi.y != b.y
+                    {
+                        chyby.push(format!(
+                            "{meno}: tlačidlá {bn:?} {bi:?} {b:?} mimo panela {p:?} alebo cez seba"
+                        ));
+                    }
+                    merat_kontrast(true);
+                    let mut k = s.kresli(&vz, 1.0);
+                    merat_kontrast(false);
+                    let m = k.merania.take().unwrap_or_default();
+                    for kl in ["novinky.nadpis", kl, "stav.kontrola.tlacidlo"] {
+                        if !m.iter().any(|x| x.co == texty::text(j, kl)) {
+                            chyby.push(format!("{meno}: popis „{}“ sa nezmestil celý", texty::text(j, kl)));
+                        }
+                    }
+                    let nadpis = m.iter().find(|x| !x.ikona && x.y >= p.y && x.y < bn.y + bn.h && x.x < bn.x);
+                    if let Some(n) = nadpis
+                        && n.x + n.w > bn.x - 0.5
+                    {
+                        chyby.push(format!("{meno}: nadpis „{}“ siaha na „Čo je nové“", n.co));
+                    }
+                }
             }
         }
     }

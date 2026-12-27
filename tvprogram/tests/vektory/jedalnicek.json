@@ -1,0 +1,79 @@
+[
+ [
+  {
+   "chod": "ranajky",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "dopoludnie",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "obed",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "popoludnie",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "vecera",
+   "relacia": "1",
+   "ine": []
+  },
+  {
+   "chod": "hlavny",
+   "relacia": "2",
+   "ine": [
+    "5",
+    "4"
+   ]
+  },
+  {
+   "chod": "dezert",
+   "relacia": null,
+   "ine": []
+  }
+ ],
+ [
+  {
+   "chod": "ranajky",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "dopoludnie",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "obed",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "popoludnie",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "vecera",
+   "relacia": null,
+   "ine": []
+  },
+  {
+   "chod": "hlavny",
+   "relacia": "7",
+   "ine": []
+  },
+  {
+   "chod": "dezert",
+   "relacia": null,
+   "ine": []
+  }
+ ]
+]

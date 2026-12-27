@@ -1,0 +1,989 @@
+[
+ {
+  "veta": "film",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "2",
+   "4",
+   "5",
+   "6",
+   "7"
+  ]
+ },
+ {
+  "veta": "film nad 7",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "hodnotenie od 7",
+    "od": 5,
+    "do": 10
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "hodnotenieOd": 7
+  },
+  "vyhovuju": [
+   "2",
+   "5",
+   "7"
+  ]
+ },
+ {
+  "veta": "film po 20:00 nad 8",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "od 20:00",
+    "od": 5,
+    "do": 13
+   },
+   {
+    "popis": "hodnotenie od 8",
+    "od": 14,
+    "do": 19
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "hodnotenieOd": 8,
+   "zacatOd": 1200
+  },
+  "vyhovuju": [
+   "2"
+  ]
+ },
+ {
+  "veta": "film o 20:15",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "okolo 20:15",
+    "od": 5,
+    "do": 12
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "zacatOd": 1185,
+   "zacatDo": 1260
+  },
+  "vyhovuju": [
+   "2",
+   "5"
+  ]
+ },
+ {
+  "veta": "čo ide o 20:30",
+  "stitky": [
+   {
+    "popis": "beží o 20:30",
+    "od": 3,
+    "do": 14
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "beziV": 1230
+  },
+  "vyhovuju": [
+   "2",
+   "3",
+   "5"
+  ]
+ },
+ {
+  "veta": "bez hororu a krimi",
+  "stitky": [
+   {
+    "popis": "bez: Horor",
+    "od": 4,
+    "do": 13
+   },
+   {
+    "popis": "bez: Krimi",
+    "od": 10,
+    "do": 18
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [
+    "horor",
+    "krimi"
+   ],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "7"
+  ]
+ },
+ {
+  "veta": "film bez hororu",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "bez: Horor",
+    "od": 5,
+    "do": 15
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [
+    "horor"
+   ],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "2",
+   "4",
+   "7"
+  ]
+ },
+ {
+  "veta": "krimi alebo komédia",
+  "stitky": [
+   {
+    "popis": "Krimi",
+    "od": 0,
+    "do": 5
+   },
+   {
+    "popis": "Komédia",
+    "od": 12,
+    "do": 19
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [
+    "krimi",
+    "komedia"
+   ],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "4",
+   "5"
+  ]
+ },
+ {
+  "veta": "na Vltave",
+  "stitky": [
+   {
+    "popis": "Vltava",
+    "od": 0,
+    "do": 9
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [
+    "b"
+   ],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "3",
+   "4"
+  ]
+ },
+ {
+  "veta": "film okrem Javora",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "bez: Javor",
+    "od": 5,
+    "do": 17
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [
+    "a"
+   ],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "4",
+   "5",
+   "6"
+  ]
+ },
+ {
+  "veta": "nevidené",
+  "stitky": [
+   {
+    "popis": "Nevidené",
+    "od": 0,
+    "do": 8
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [
+    "nevidene"
+   ],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "1",
+   "2",
+   "4",
+   "5",
+   "6",
+   "7"
+  ]
+ },
+ {
+  "veta": "chcem vidieť",
+  "stitky": [
+   {
+    "popis": "Chcem vidieť",
+    "od": 0,
+    "do": 12
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [
+    "chcem"
+   ],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "5"
+  ]
+ },
+ {
+  "veta": "moje stanice",
+  "stitky": [
+   {
+    "popis": "Obľúbené stanice",
+    "od": 0,
+    "do": 12
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [
+    "oblubene"
+   ],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "3",
+   "4"
+  ]
+ },
+ {
+  "veta": "premiéra",
+  "stitky": [
+   {
+    "popis": "Premiéra",
+    "od": 0,
+    "do": 8
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [
+    "premiera"
+   ],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "4"
+  ]
+ },
+ {
+  "veta": "bez titulkov",
+  "stitky": [
+   {
+    "popis": "bez: S titulkami",
+    "od": 0,
+    "do": 12
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [
+    "titulky"
+   ],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ]
+ },
+ {
+  "veta": "film do 22:30",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "skončí do 22:30",
+    "od": 5,
+    "do": 13
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "skoncitDo": 1350
+  },
+  "vyhovuju": [
+   "4",
+   "5"
+  ]
+ },
+ {
+  "veta": "film do 100 minút",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "najviac 100 min",
+    "od": 5,
+    "do": 17
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "dlzkaDo": 100
+  },
+  "vyhovuju": [
+   "4",
+   "7"
+  ]
+ },
+ {
+  "veta": "film dlhší ako 2 hodiny",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "aspoň 120 min",
+    "od": 5,
+    "do": 23
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "dlzkaOd": 120
+  },
+  "vyhovuju": [
+   "2",
+   "5"
+  ]
+ },
+ {
+  "veta": "90. roky",
+  "stitky": [
+   {
+    "popis": "roky 1990–1999",
+    "od": 0,
+    "do": 8
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "rokOd": 1990,
+   "rokDo": 1999
+  },
+  "vyhovuju": [
+   "2",
+   "6"
+  ]
+ },
+ {
+  "veta": "film starší ako 1990",
+  "stitky": [
+   {
+    "popis": "Film",
+    "od": 0,
+    "do": 4
+   },
+   {
+    "popis": "pred rokom 1990",
+    "od": 5,
+    "do": 20
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "rokDo": 1989
+  },
+  "vyhovuju": [
+   "5"
+  ]
+ },
+ {
+  "veta": "zajtra film",
+  "stitky": [
+   {
+    "popis": "Zajtra",
+    "od": 0,
+    "do": 6,
+    "den": true
+   },
+   {
+    "popis": "Film",
+    "od": 7,
+    "do": 11
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "dni": [
+    1
+   ]
+  },
+  "vyhovuju": [
+   "7"
+  ]
+ },
+ {
+  "veta": "v nedeľu film",
+  "stitky": [
+   {
+    "popis": "Nedeľa",
+    "od": 0,
+    "do": 8,
+    "den": true
+   },
+   {
+    "popis": "Film",
+    "od": 9,
+    "do": 13
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "dniTyzdna": [
+    0
+   ]
+  },
+  "vyhovuju": [
+   "7"
+  ]
+ },
+ {
+  "veta": "večer sci-fi",
+  "stitky": [
+   {
+    "popis": "Večer",
+    "od": 0,
+    "do": 5
+   },
+   {
+    "popis": "Sci-fi",
+    "od": 6,
+    "do": 12
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [
+    "scifi"
+   ],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "zacatOd": 1080,
+   "zacatDo": 1440
+  },
+  "vyhovuju": [
+   "2"
+  ]
+ },
+ {
+  "veta": "Vymysleným",
+  "stitky": [
+   {
+    "popis": "„Vymysleným“",
+    "od": 0,
+    "do": 10
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [
+    [
+     "vymyslen"
+    ]
+   ],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "2"
+  ]
+ },
+ {
+  "veta": "naživo",
+  "stitky": [
+   {
+    "popis": "Naživo",
+    "od": 0,
+    "do": 6
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [
+    "nazivo"
+   ],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "1"
+  ]
+ },
+ {
+  "veta": "slovenský film",
+  "stitky": [
+   {
+    "popis": "Slovenská výroba",
+    "od": 0,
+    "do": 9
+   },
+   {
+    "popis": "Film",
+    "od": 10,
+    "do": 14
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [
+    "SK"
+   ]
+  },
+  "vyhovuju": [
+   "6"
+  ]
+ },
+ {
+  "veta": "československá produkcia",
+  "stitky": [
+   {
+    "popis": "Československá výroba",
+    "od": 0,
+    "do": 24
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [
+    "CS"
+   ]
+  },
+  "vyhovuju": [
+   "5",
+   "6"
+  ]
+ },
+ {
+  "veta": "iba seriály",
+  "stitky": [
+   {
+    "popis": "Iba seriály",
+    "od": 0,
+    "do": 11
+   }
+  ],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "forma": "serial"
+  },
+  "vyhovuju": [
+   "3"
+  ]
+ },
+ {
+  "veta": "včera film",
+  "stitky": [
+   {
+    "popis": "Včera",
+    "od": 0,
+    "do": 5,
+    "den": true
+   },
+   {
+    "popis": "Film",
+    "od": 6,
+    "do": 10
+   }
+  ],
+  "filter": {
+   "druhy": [
+    "film"
+   ],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": [],
+   "dni": [
+    -1
+   ]
+  },
+  "vyhovuju": []
+ },
+ {
+  "veta": "",
+  "stitky": [],
+  "filter": {
+   "druhy": [],
+   "bezDruhov": [],
+   "zanre": [],
+   "bezZanrov": [],
+   "text": [],
+   "bezTextu": [],
+   "stanice": [],
+   "bezStanic": [],
+   "priznaky": [],
+   "bezPriznakov": [],
+   "krajiny": []
+  },
+  "vyhovuju": [
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ]
+ }
+]

@@ -2,8 +2,9 @@
 //!
 //! - **VOD** (film, diel seriálu): adresa súboru z `lyra_iptv::xtream::adresa_filmu` / `adresa_dielu`; spôsob podľa
 //!   prípony – `.ts` → prebalenie MPEG-TS → MKV ([`crate::Prebalovac`]), `.m3u8` → segmenty HLS (RFC 8216) a potom
-//!   prebalenie, `.mkv`/`.mp4` a iné → uloženie bez zmeny ([`Spracovanie::PrebalenieNeskor`] – prebalenie MP4/MKV
-//!   príde neskôr).
+//!   prebalenie, `.mkv`/`.webm`/`.mp4`/`.m4v`/`.mov` → stiahnutie súboru a prebalenie do MKV (H471,
+//!   [`crate::prebal_subor`] – výber stôp, mená, príznaky, kapitoly), iné → uloženie bez zmeny
+//!   ([`Spracovanie::PrebalenieNeskor`]).
 //! - **Archív živej TV** podľa relácie EPG: okno = začiatok − predstih až koniec + presah, kontrola, či relácia už
 //!   skončila a je ešte v archíve stanice (`tv_archive_duration` dní), kandidátske adresy Xtream v poradí
 //!   `ts` → `timeshift.php` → `m3u8` ([`lyra_iptv::xtream::adresy_archivu`]); čas `start` je miestny čas servera
@@ -52,7 +53,7 @@ pub enum Forma {
     Php,
     /// zoznam HLS so segmentmi MPEG-TS
     M3u8,
-    /// iný súbor (MKV, MP4 …) – ukladá sa bez zmeny
+    /// súbor (MKV, MP4 – prebalí sa do MKV; iný sa uloží bez zmeny)
     Subor,
 }
 
@@ -80,9 +81,9 @@ impl Forma {
 /// Čo sa so stiahnutými bajtmi stane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spracovanie {
-    /// MPEG-TS → Matroska (všetky zvukové stopy a titulky DVB)
+    /// MPEG-TS, MKV alebo MP4 → Matroska (všetky zvukové stopy a titulky; formát podľa obsahu)
     Prebalenie,
-    /// uložiť bez zmeny – prebalenie MP4/MKV príde neskôr
+    /// uložiť bez zmeny (formát, ktorý sa neprebaľuje – AVI …)
     PrebalenieNeskor,
 }
 
@@ -207,6 +208,10 @@ pub fn podla_pripony(pripona: &str) -> (Forma, Spracovanie, String) {
     match p.as_str() {
         "ts" | "mts" | "m2ts" => (Forma::Ts, Spracovanie::Prebalenie, "mkv".into()),
         "m3u8" | "m3u" => (Forma::M3u8, Spracovanie::Prebalenie, "mkv".into()),
+        // H471: MKV a MP4 sa prebalia (formát sa overí podľa obsahu)
+        "mkv" | "mk3d" | "webm" | "mp4" | "m4v" | "mov" => {
+            (Forma::Subor, Spracovanie::Prebalenie, "mkv".into())
+        }
         _ => {
             // súbor bez zmeny si nechá svoju príponu (len písmená a číslice, inak „bin“)
             let ok = !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -412,7 +417,8 @@ mod skusky {
         assert_eq!(pripona_adresy("http://127.0.0.1/movie/a/b/5.MKV?x=1.ts"), "mkv");
         assert_eq!(podla_pripony("ts").0, Forma::Ts);
         assert_eq!(podla_pripony("m3u8").0, Forma::M3u8);
-        assert_eq!(podla_pripony("mp4"), (Forma::Subor, Spracovanie::PrebalenieNeskor, "mp4".into()));
+        assert_eq!(podla_pripony("mp4"), (Forma::Subor, Spracovanie::Prebalenie, "mkv".into()));
+        assert_eq!(podla_pripony("avi"), (Forma::Subor, Spracovanie::PrebalenieNeskor, "avi".into()));
         assert_eq!(podla_pripony("../x").2, "bin");
     }
 }

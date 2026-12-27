@@ -8,8 +8,8 @@ use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::oznam::{DruhOznamu, Oznam};
 use orchidea_tv::stav_krabicky::{
-    Aktualizacia, CestaZvuku, DruhUloziska, NAJKRATSI_USEK_MIN, NAJVIAC_VZORIEK, ObrazStavu, OdozvaStavu,
-    SietStavu, StavKrabicky, UdajeStavu, Ulozisko, bajty, body_grafu, rozsah_teploty, trvanie,
+    Aktualizacia, CestaZvuku, DruhUloziska, InstalaciaStavu, NAJKRATSI_USEK_MIN, NAJVIAC_VZORIEK, ObrazStavu,
+    OdozvaStavu, SietStavu, StavKrabicky, UdajeStavu, Ulozisko, bajty, body_grafu, rozsah_teploty, trvanie,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -56,6 +56,7 @@ fn udaje_plne() -> UdajeStavu {
         obraz: Some(ObrazStavu { sirka: 3840, vyska: 2160, mhz: 59_940, palcov: Some(55) }),
         zvuk: Some(CestaZvuku::Automaticky),
         aktualizacia: Aktualizacia::NaSkuske("abcdef1".into()),
+        instalacia: None,
         teploty,
         vytazenia,
     }
@@ -111,7 +112,10 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
         assert_eq!(s.kluc(k), OdozvaStavu::Nic);
     }
     // Novinky (C): ◀ na „Čo je nové“ a ▶ späť na „Skontrolovať teraz“ (napoveda_c1 – c6_novinky_v_stave_krabicky)
-    assert_eq!((s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)), (OdozvaStavu::Prekresli, OdozvaStavu::Prekresli));
+    assert_eq!(
+        (s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)),
+        (OdozvaStavu::Prekreslit, OdozvaStavu::Prekreslit)
+    );
     assert_eq!(trvanie(59), "0\u{a0}min");
     assert_eq!(trvanie(3 * 3600 + 12 * 60), "3\u{a0}h 12\u{a0}min");
     assert_eq!(bajty(512_000_000, Jazyk::En), "512\u{a0}MB");
@@ -222,13 +226,20 @@ fn kreslenie_pri_kazdej_velkosti_pisma_a_rezime() {
         for vp in VelkostPisma::VSETKY {
             let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
             // H453: aj s výsledkom ručnej kontroly aktualizácie (najdlhšia veta) pod tlačidlom Skontrolovať teraz
-            for (druh, u) in
-                [("plné", udaje_plne()), ("prázdne", UdajeStavu::default()), ("kontrola", udaje_plne())]
-            {
+            // H470: aj s tlačidlom Nainštalovať teraz (Stiahnuť a nainštalovať je dlhší popis) a otázkou pred inštaláciou
+            let s_instalaciou = |i| UdajeStavu { instalacia: Some(i), ..udaje_plne() };
+            for (druh, u) in [
+                ("plné", udaje_plne()),
+                ("prázdne", UdajeStavu::default()),
+                ("kontrola", udaje_plne()),
+                ("inštalácia", s_instalaciou(InstalaciaStavu::Nainstalovat)),
+                ("stiahnuť", s_instalaciou(InstalaciaStavu::Stiahnut)),
+            ] {
                 let mut s = StavKrabicky::nova(st, u);
-                if druh == "kontrola" {
+                if druh == "kontrola" || druh == "stiahnuť" {
+                    s.kluc(Kluc::Vpravo);
                     s.kluc(Kluc::Ok);
-                    s.nastav_vysledok_kontroly("pripravena");
+                    s.nastav_vysledok_kontroly("stiahnuta");
                 }
                 let popis = s.stupnica().popis.velkost;
                 for (rezim, m) in &rezimy {

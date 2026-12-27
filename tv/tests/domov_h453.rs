@@ -233,7 +233,10 @@ fn h453_skontrolovat_teraz() {
         assert_eq!(s.kluc(k), OdozvaStavu::Nic);
     }
     // Novinky (C): ◀ na „Čo je nové“, ▶ späť – OK potom znova Skontrolovať teraz
-    assert_eq!((s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)), (OdozvaStavu::Prekresli, OdozvaStavu::Prekresli));
+    assert_eq!(
+        (s.kluc(Kluc::Vlavo), s.kluc(Kluc::Vpravo)),
+        (OdozvaStavu::Prekreslit, OdozvaStavu::Prekreslit)
+    );
     // každé slovo má vlastnú vetu (nie všeobecnú), neznáme všeobecnú; vety vo všetkých jazykoch, jedna veta
     for slovo in SLOVA_KONTROLY {
         s.nastav_vysledok_kontroly(slovo);

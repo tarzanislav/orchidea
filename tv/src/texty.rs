@@ -587,6 +587,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
     ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
+    // H469: Stiahnuť v detaile filmu a seriálu (aplikácia ORCHIDEA IPTV pre Windows)
+    ("iptv.detail.stiahnut", "Stáhnout", "Stiahnuť", "Download"),
+    ("iptv.detail.stiahnut_seriu", "Stáhnout sezónu {n}", "Stiahnuť sezónu {n}", "Download season {n}"),
     // H441: pamäť polohy IPTV – okno pokračovania v detaile filmu a dielu
     ("iptv.detail.pokracovat_od", "Pokračovat od {cas}", "Pokračovať od {cas}", "Resume from {cas}"),
     ("iptv.detail.od_zaciatku", "Od začátku", "Od začiatku", "From the beginning"),
@@ -1958,6 +1961,46 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "The check finished. Try again later.",
     ),
     ("stav.aktualizacia.skuska", "{v} (na zkoušku)", "{v} (na skúške)", "{v} (on trial)"),
+    // H470 (vlastník 27. 12. 9:33: „treba tam doplniť tlačidlo nainštalovať, a nie čakať ako čakateľ na dôchodok“)
+    ("stav.instalacia.tlacidlo", "Nainstalovat teď", "Nainštalovať teraz", "Install now"),
+    (
+        "stav.instalacia.stiahnut",
+        "Stáhnout a nainstalovat",
+        "Stiahnuť a nainštalovať",
+        "Download and install",
+    ),
+    (
+        "stav.instalacia.nadpis",
+        "Nainstalovat novou verzi?",
+        "Nainštalovať novú verziu?",
+        "Install the new version?",
+    ),
+    (
+        "stav.instalacia.text",
+        "Krabička se restartuje a naběhne v nové verzi (asi 1 min). Pokračovat?",
+        "Krabička sa reštartuje a nabehne v novej verzii (asi 1 min). Pokračovať?",
+        "The box restarts and comes back in the new version (about 1 min). Continue?",
+    ),
+    ("stav.instalacia.ano", "Ano", "Áno", "Yes"),
+    ("stav.instalacia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
+    (
+        "stav.instalacia.bezi",
+        "Připravuji instalaci…",
+        "Pripravujem inštaláciu…",
+        "Preparing the installation…",
+    ),
+    (
+        "stav.kontrola.stiahnuta",
+        "Nová verze je stažená – nainstaluje se při nejbližší příležitosti nebo hned tlačítkem Nainstalovat teď.",
+        "Nová verzia je stiahnutá – nainštaluje sa pri najbližšej príležitosti alebo hneď tlačidlom Nainštalovať teraz.",
+        "A new version is downloaded – it installs at the next opportunity or right away with Install now.",
+    ),
+    (
+        "stav.kontrola.instaluje",
+        "Instaluji – krabička se za chvíli restartuje a naběhne v nové verzi.",
+        "Inštalujem – krabička sa o chvíľu reštartuje a nabehne v novej verzii.",
+        "Installing – the box restarts in a moment and comes back in the new version.",
+    ),
     ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     ("stav.graf.vytazenie", "Vytížení procesoru", "Vyťaženie procesora", "Processor load"),
     ("stav.graf.teraz", "teď", "teraz", "now"),
@@ -2019,6 +2062,8 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         .chain(crate::sprievodca::KATALOG)
         .chain(crate::pomocnik::KATALOG)
         .chain(crate::program_vecer::KATALOG)
+        // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
+        .chain(crate::iptv::stahovanie::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {

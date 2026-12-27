@@ -118,7 +118,8 @@ fn stiahnutie_s_pokracovanim_cez_siet_aplikacie() {
     let d = priecinok("stiahnutie");
     std::fs::create_dir_all(&d).unwrap();
     let u = Ucet::novy(&s.adresa(), MENO, HESLO).unwrap();
-    let f = orchidea_stahovac::rozpracovane::film(502, "Druhý film", None, Some("mp4".into()));
+    // H471: MKV a MP4 sa po stiahnutí prebaľujú – surové skúšobné bajty len ako formát, ktorý ostáva bez zmeny (AVI)
+    let f = orchidea_stahovac::rozpracovane::film(502, "Druhý film", None, Some("avi".into()));
     let plan = lyra_stiahnutie::plan_filmu(&u.prihlasenie(), &f);
     let volby = lyra_stiahnutie::VolbyStahovania { pauza_po_preruseni_ms: 10, ..Default::default() };
     let (zrus, pauza) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -128,7 +129,7 @@ fn stiahnutie_s_pokracovanim_cez_siet_aplikacie() {
     })
     .unwrap();
     assert_eq!(std::fs::read(&h.subor).unwrap(), obsah);
-    assert_eq!(h.subor.file_name().unwrap(), "Druhý film.mp4");
+    assert_eq!(h.subor.file_name().unwrap(), "Druhý film.avi");
     let p = s.poziadavky();
     assert_eq!(p.len(), 2);
     assert_eq!(p[1].range.as_deref(), Some("bytes=120000-"), "pokračovanie od prerušenia");
