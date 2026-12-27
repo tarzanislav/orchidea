@@ -880,7 +880,10 @@ impl Riadenie {
                 let pod_mysou = matches!(st, Stav::PodMysou | Stav::Stlaceny);
                 let dvih = if pod_mysou { 3.0 } else { 0.0 };
                 let pl = Obd::new(x, y - dvih, karta, karta * 1.5);
-                kr.k.tien(pl.x, pl.y, pl.w, pl.h, R, if pod_mysou { 14.0 } else { 8.0 }, t.tien);
+                // tieň len pod kartou pod myšou (zdvihnutá) – plná mriežka bez tieňov sa kreslí rýchlejšie
+                if pod_mysou || vybrana == Some(i) {
+                    kr.k.tien(pl.x, pl.y, pl.w, pl.h, R, 14.0, t.tien);
+                }
                 let plagat = kr.pc.plagaty.get(&(druh, id));
                 kr.plagat(plagat, pl, titul.meno(), ikona);
                 if plagat.is_none()
@@ -1888,11 +1891,11 @@ impl Riadenie {
             _ => &[""],
         };
         let vyska_zoznamu = (riadky_zoznamu.len() as f32 * 58.0).min(h * 0.55);
-        let chyba = match &self.obrazovka {
+        let (chyba, farba_chyby) = match &self.obrazovka {
             Obrazovka::Zadanie(z, _) if z.ukazuje_chybu() => {
-                Some("Hodnota sa nedá uložiť – skontroluj ju.".to_string())
+                (Some("Hodnota sa nedá uložiť – skontroluj ju.".to_string()), t.chyba)
             }
-            _ => self.hlasenie.clone(),
+            _ => (self.hlasenie.clone(), t.akcent_v_texte),
         };
         let chyba_r = chyba.map(|c| zalom(&c, fw - 56.0, 3, |s| k.sirka(s, TEXT))).unwrap_or_default();
         let fh = 28.0
@@ -1948,7 +1951,7 @@ impl Riadenie {
             cy += vyska_zoznamu;
         }
         for r in &chyba_r {
-            kr.k.text(r, x0, cy + TEXT.velkost, TEXT, t.chyba);
+            kr.k.text(r, x0, cy + TEXT.velkost, TEXT, farba_chyby);
             cy += 20.0;
         }
         // tlačidlá vpravo dole

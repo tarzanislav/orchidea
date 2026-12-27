@@ -474,7 +474,9 @@ fn serial_diely_navrh_a_stahovanie_s_priebehom() {
     o.klik(&Akcia::Sekcia(SekciaPc::Navrh));
     assert!(o.ma(&Akcia::NavrhStiahnut(3)));
     o.snimka("08-navrh");
-    o.klik(&Akcia::NavrhOdobrat(0));
+    // Delete na vybranej položke = Odobrať
+    o.klik(&Akcia::Polozka(0));
+    o.klaves(vk::DELETE, false, false);
     assert_eq!(o.r.navrh().len(), 3);
     o.klik(&Akcia::NavrhStiahnut(2));
     assert_eq!(o.r.navrh().len(), 2);

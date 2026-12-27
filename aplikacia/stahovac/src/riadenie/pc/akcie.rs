@@ -45,12 +45,15 @@ impl Riadenie {
                 if !archiv {
                     v.push(("Naposledy pozreté".into(), KAT_HISTORIA.into()));
                 }
+                // kategórie, ktoré majú aspoň jednu stanicu (jeden prechod staníc – zoznamy majú tisíce položiek)
+                let pouzite: std::collections::HashSet<&str> = self
+                    .stanice
+                    .iter()
+                    .filter(|st| !archiv || st.archiv_dni > 0)
+                    .filter_map(|st| st.kategorie.first().map(String::as_str))
+                    .collect();
                 for k in &self.pr().kategorie_stanic {
-                    let ma = self
-                        .stanice
-                        .iter()
-                        .any(|st| st.kategorie.first() == Some(&k.id) && (!archiv || st.archiv_dni > 0));
-                    if ma {
+                    if pouzite.contains(k.id.as_str()) {
                         v.push((k.meno.clone(), k.id.clone()));
                     }
                 }
@@ -400,6 +403,8 @@ impl Riadenie {
                 }
                 let p = self.p();
                 p.kat.insert(s, k);
+                // kategória platí pre celý zoznam – hľadanie sa vymaže
+                p.hladat = PoleTextu::default().s_najviac(80);
                 p.vyber.remove(&s);
                 p.rol.insert(Rol::Obsah, 0.0);
                 p.pohlad = Pohlad::Zoznam;
@@ -480,6 +485,9 @@ impl Riadenie {
             }
             Akcia::StiahnutRelaciu(r) => {
                 let Pohlad::Archiv(i) = self.pr().pohlad else { return };
+                if i >= self.stanice.len() {
+                    return;
+                }
                 let (u, den) = self.pc_archiv_dna(i);
                 let Some(ra) = u.dni.get(den).and_then(|d| d.relacie.get(r)) else { return };
                 if ra.stav != StavRelacieArchivu::Dostupna {

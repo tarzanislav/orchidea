@@ -565,6 +565,12 @@ impl Pc {
     pub(super) fn stanice_prisli(&mut self, kat: Vec<KategoriaXtream>) {
         self.kategorie_stanic = kat;
         self.nacitane = true;
+        // nový zoznam staníc – indexy archívu a výberu by mohli ukazovať inam
+        if matches!(self.pohlad, Pohlad::Archiv(_)) {
+            self.pohlad = Pohlad::Zoznam;
+        }
+        self.vyber.remove(&SekciaPc::ZivaTv);
+        self.vyber.remove(&SekciaPc::Archiv);
         self.loga.clear();
         self.program.clear();
         self.program_vyziadany.clear();
@@ -1182,6 +1188,19 @@ impl Riadenie {
                 _,
             ) => self.pc_sipka(kod),
             (vk::BACK, _) => self.pc_esc(),
+            (vk::DELETE, _) => {
+                // Delete na vybranej položke návrhu = Odobrať
+                if let (SekciaPc::Navrh, Some(i)) = (p.sekcia, p.vyber.get(&SekciaPc::Navrh).copied()) {
+                    self.pc_aktivuj(Akcia::NavrhOdobrat(i));
+                    let n = self.navrh.len();
+                    let p = self.p();
+                    if n == 0 {
+                        p.vyber.remove(&SekciaPc::Navrh);
+                    } else {
+                        p.vyber.insert(SekciaPc::Navrh, i.min(n - 1));
+                    }
+                }
+            }
             _ => self.zmena = false,
         }
         self.zmena
