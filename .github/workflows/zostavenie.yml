@@ -566,7 +566,8 @@ jobs:
         run: |
           # R264: čas commitu – zberač sa nikdy neaktualizuje na starší
           export ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)"
-          cargo build --locked --release -p sklenik-sadic -p sklenik-zberac
+          # H468: aj sťahovač IPTV pre Windows (konzolová aplikácia)
+          cargo build --locked --release -p sklenik-sadic -p sklenik-zberac -p orchidea-stahovac
       - name: R264 – balík samoaktualizácie zberača (zberac-windows-x86_64)
         shell: bash
         run: |
@@ -578,6 +579,16 @@ jobs:
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
           cmp "$t/balik-popis.txt" "$b/popis.txt" || { echo "::error::--balik: výstup sa nezhoduje s popis.txt (podsystém GUI)"; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
+      # H468: sťahovač IPTV ide do vydania rovnako ako zberač – priečinok baliky/stahovac-windows-x86_64 (exe a návod)
+      - name: H468 – balík sťahovača IPTV (stahovac-windows-x86_64)
+        shell: bash
+        run: |
+          b=baliky/stahovac-windows-x86_64
+          mkdir -p "$b" && cp target/release/orchidea-stahovac.exe "$b/" && cp docs/stahovac-navod.md "$b/NAVOD.md"
+          v="$(target/release/orchidea-stahovac.exe --verzia)"
+          case "$v" in "orchidea-stahovac "*) ;; *) echo "::error::sťahovač IPTV: --verzia nevypísal verziu"; exit 1;; esac
+          printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
+          echo "### Sťahovač IPTV pre Windows (H468): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
@@ -1503,6 +1514,11 @@ jobs:
         with:
           name: aktualizacia-zberac-windows
           path: aktualizacia
+      # H468: sťahovač IPTV pre Windows (exe, návod, verzia)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stahovac-windows-x64
+          path: baliky
 
   # R264: predbežné vydanie „aktualizacia-zberac“ – zberač z behu, ktorý prešiel skúškami vo Windows
   vydanie-zberaca:
@@ -1517,12 +1533,18 @@ jobs:
         with:
           name: aktualizacia-zberac-windows
           path: aktualizacia
+      - uses: actions/download-artifact@v4
+        with:
+          name: stahovac-windows-x64
+          path: baliky
       - name: Predbežné vydanie (nahradí predošlé)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           tar -czf aktualizacia-zberac-windows.tar.gz -C aktualizacia zberac-windows-x86_64
+          # H468: sťahovač IPTV ako ďalší súbor toho istého vydania (zberač si berie len svoj súbor podľa mena)
+          (cd baliky && zip -q -r ../orchidea-stahovac-windows.zip stahovac-windows-x86_64)
           # Príčina HTTP 403 pri tvorbe (28. 11. 2026, behy d82cc2b a ae1f1ed): GITHUB_TOKEN nesmie vytvoriť značku na
           # commite, ktorého pracovné postupy CI (.github/workflows) sa líšia od main – stalo sa vždy, keď medzitým
           # prišiel push so zmenou CI. Vtedy sa staré vydanie NEZMAŽE a vydá ho novší beh (ten už má rovnaké CI ako main).
@@ -1537,7 +1559,7 @@ jobs:
           # Pre istotu (napr. push so zmenou CI práve teraz) sa tvorba skúsi až 4× s pauzou 20, 40, 60 s.
           for pokus in 1 2 3 4; do
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-zberac"; sleep $(( (pokus - 1) * 20 )); }
-            gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz --prerelease --target "$GITHUB_SHA" \
+            gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz orchidea-stahovac-windows.zip --prerelease --target "$GITHUB_SHA" \
               --title "Zberač meraní ORCHIDEA ${GITHUB_SHA::7}" \
               --notes "R264 – zberač meraní pre Windows: priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia; vo Windows zberač len ohlási novú verziu, výmenu urobí človek (R269 – antivírus)." && break
             [ "$pokus" -eq 4 ] && exit 1

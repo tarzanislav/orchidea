@@ -248,6 +248,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-stahovac"
+version = "0.1.0"
+dependencies = [
+ "lyra-iptv",
+ "lyra-stiahnutie",
+ "orchidea-media",
+ "orchidea-pomocky",
+ "orchidea-siet",
+]
+
+[[package]]
 name = "orchidea-teplo"
 version = "0.1.0"
 
