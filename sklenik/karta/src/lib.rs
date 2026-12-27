@@ -749,6 +749,10 @@ pub struct NastavenieZariadenia {
     /// (monotónne hodiny namiesto hodín zvuku) – porovnanie, či vynechávanie súvisí s hodinami zvuku. Chýba aj `nie`
     /// = so zvukom; pri obraze u používateľa vždy `nie`. Do šablóny sa nepíše (4 KB).
     pub film_bez_zvuku: Option<bool>,
+    /// **H483** – krabička si pozadia šetriča Filmy sťahuje sama z TMDB (`setric_pozadia_sama=ano`, len s kľúčom TMDB,
+    /// pomaly – 1 titul za 90 s, najviac 100 za deň). Chýba aj `nie` = nič sama (vlastník 27. 12.: pozadia pribalí na
+    /// kľúč a dá zberač v domácej sieti; zo servera Kinovne pre šetrič nikdy nič). Do šablóny sa nepíše (4 KB).
+    pub setric_pozadia_sama: Option<bool>,
 }
 
 /// **H351:** voľba `obnova_filmu=` v SKLENIK.TXT – podľa čoho sa volí obnova televízora pri filme.
@@ -1103,6 +1107,11 @@ impl NastavenieZariadenia {
                     None => {
                         upozornenia.push(format!("riadok {}: film_bez_zvuku má byť ano alebo nie", i + 1))
                     }
+                },
+                "setric_pozadia_sama" => match ano_nie(v) {
+                    Some(m) => n.setric_pozadia_sama = Some(m),
+                    None => upozornenia
+                        .push(format!("riadok {}: setric_pozadia_sama má byť ano alebo nie", i + 1)),
                 },
                 "vystup_4k" => match ano_nie(v) {
                     Some(m) => n.vystup_4k = Some(m),
@@ -1954,6 +1963,17 @@ mod skusky {
         assert!(!blok_prepinacov().contains("obnova_filmu"));
         // skúška C: film bez zvuku – len výslovne, u používateľa nikdy
         assert_eq!(NastavenieZariadenia::z_textu("").0.film_bez_zvuku, None);
+        // H483: pozadia šetriča z TMDB sama – predvolene nie
+        assert_eq!(NastavenieZariadenia::z_textu("").0.setric_pozadia_sama, None);
+        assert_eq!(
+            NastavenieZariadenia::z_textu("setric_pozadia_sama=ano\n").0.setric_pozadia_sama,
+            Some(true)
+        );
+        assert_eq!(
+            NastavenieZariadenia::z_textu("setric_pozadia_sama=nie\n").0.setric_pozadia_sama,
+            Some(false)
+        );
+        assert_eq!(NastavenieZariadenia::z_textu("setric_pozadia_sama=x\n").1.len(), 1);
         assert_eq!(NastavenieZariadenia::z_textu("film_bez_zvuku=ano\n").0.film_bez_zvuku, Some(true));
         let (z, u) = NastavenieZariadenia::z_textu("film_bez_zvuku=ano\nrezim=pouzivatel\n");
         assert_eq!((z.film_bez_zvuku, u.len()), (Some(false), 0));

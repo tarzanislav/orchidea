@@ -165,6 +165,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// **Krok obnovy uloženej knižnice** (najviac jedna požiadavka); `true` = požiadavka bola. Nič počas filmu,
     /// bez siete pre prácu na pozadí (pohotovosť) a pred spárovaním; prvé načítanie až v pokoji a v chlade.
     pub(super) fn kniznica_na_pozadi(&mut self) -> bool {
+        // H483: celý katalóg pre pozadia z TMDB a šetrič Filmy (len pri novej verzii – bez siete)
+        if self.kniznica.pripravena() {
+            crate::setric_pozadia_tmdb::zverejni_katalog(self.kniznica.verzia(), self.kniznica.polozky());
+        }
         let teraz = Instant::now();
         let pokoj = (self.pokoj_klaves)();
         let dlhy_pokoj = pokoj.is_none_or(|p| p >= POKOJ_KONTROLY);
