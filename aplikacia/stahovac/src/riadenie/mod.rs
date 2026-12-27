@@ -326,6 +326,7 @@ impl Riadenie {
             .collect();
         let token_sluzby = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_SLUZBY);
         let token_tmdb = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_TMDB);
+        rad.nastav_kniznicu(nastavenia.nazvoslovie, token_tmdb.clone());
         let obrazovka = match &p.ucet {
             Some(u) => {
                 pracovnik.poziadaj(Poziadavka::Over(u.clone()));

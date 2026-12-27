@@ -24,6 +24,7 @@
 //!
 //! **Súkromie:** do denníka len počty a časy – nikdy mená súborov, priečinkov ani zariadení.
 
+mod hry;
 mod obrazky;
 mod praca;
 mod radia;
@@ -404,6 +405,10 @@ impl Lyra {
             l.praca.pridaj(Uloha::PrehladKrabicky { miesto: id });
         }
         l.skontroluj_zariadenia(true);
+        // oprava 26. 12. (žiadosť A): bez zariadenia sa LÝRA otvorí na Rádiách (hrajú aj bez USB kľúča)
+        if l.s.bez_zariadenia_na_radia() {
+            println!("TV {MENO}: bez zariadenia – otvorené Rádiá");
+        }
         Ok(l)
     }
 
@@ -563,6 +568,14 @@ impl Lyra {
 
     /// Odpovie obrazovke na žiadosť o obsah – z prehľadu miesta; ak ešte nie je, prehľad sa spustí a žiadosť počká.
     fn odpovedz(&mut self, z: Ziadost) {
+        // H436: Hry nepotrebujú zariadenie – katalóg je v systéme
+        if z.zalozka == Zalozka::Hry {
+            let polozky = hry::obsah(&z, self.radia.jazyk());
+            let o =
+                self.s.udalost(Udalost::Obsah { ziadost: z, obsah: Obsah::Polozky(polozky), zamerat: None });
+            self.zluc(o.prekresli);
+            return;
+        }
         // H430: Rádiá nepotrebujú zariadenie – zoznam staníc je v systéme
         if z.zalozka == Zalozka::Radia {
             let (polozky, zamerat) = self.radia.obsah(&z);
@@ -1728,6 +1741,13 @@ impl Lyra {
             println!("TV {MENO}: LYRA_LADENIE 432={}", if z { "ano" } else { "nie" });
             self.odpovedz(ziadost);
             return Ok((o, None));
+        }
+        // H436: hra (kategóriu otvorí obrazovka sama ako priečinok)
+        if ziadost.zalozka == Zalozka::Hry {
+            let koniec = self.hra(&mut o, vstup, v, ine, id);
+            self.posledny_klaves = Instant::now();
+            self.zluc(Prekreslenie::Vsetko);
+            return Ok((o, koniec));
         }
         // H430: stanica rádia (priečinok skupiny otvorí obrazovka sama; tlačidlo Prehrať na skupine = jej prvá stanica)
         if ziadost.zalozka == Zalozka::Radia {

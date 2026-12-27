@@ -1,0 +1,20 @@
+[package]
+name = "lyra-klaviatura"
+description = "Hudobná hra Klaviatúra v LÝRE (H435): hudobný stroj – syntéza klavíra (aditívna, tuhá struna), polyfónia, zápis skladieb ABC 2.1 (podmnožina), USB klávesnica ako klavír; vlastný kód podľa publikácií, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) – čisté výpočty (zvuk, zápis, mapovanie kláves), bez súborov a zariadení; nad ňou obrazovky
+# hry v orchidea-tv a správca systému KLÍČ (spoločný herný rámec H436)
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+
+[lints]
+workspace = true

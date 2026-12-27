@@ -3,13 +3,20 @@
 //! skrinku, a tá riadky `FILM_POSUN*` nezapisuje (A, 25. 12. [F] na kľúči 02). Preto jeden riadok za film:
 //!
 //! ```text
-//! FILM_POSUN_SUHRN posunov=<n> obraz_med_ms=<n|-> obraz_p90_ms=<n|-> obraz_max_ms=<n|-> vpred=<n>
-//!   vpred_med_ms=<n|-> vzad=<n> vzad_med_ms=<n|-> klucova=<n> presny=<n> zbierane=<n> pokoj_ms=<n> prerusenych=<n>
+//! FILM_POSUN_SUHRN posunov=<n> obraz_ms=<medián>/<p90>/<najdlhší> kluc_ms=<medián>/<najdlhší> vpred=<n>/<medián>
+//!   vzad=<n>/<medián> klucova=<n> presny=<n> zo_siete=<n> zbierane=<n> pokoj_ms=<n> prerusenych=<n>
 //! ```
+//!
+//! Časy v ms, `-` = žiadny. **B 26. 12.:** krátky tvar (medián/p90/najdlhší lomkou) – s poľami `kluc_ms` a
+//! `zo_siete` by dlhý tvar z 25. 12. (`obraz_med_ms=…`) prekročil 240 znakov riadku čiernej skrinky.
 //!
 //! - `obraz_*` – od vykonania posunu (po pokoji zbierania stlačení) po prvú novú snímku dekodéra na obrazovke:
 //!   reštart dekodéra, čakanie na údaje (HLS segment zo siete), dekódovanie od kľúčovej snímky po cieľ. Medián,
 //!   90. percentil (najbližšia hodnosť) a najdlhší.
+//! - `kluc_*` (B 26. 12.) – od vykonania posunu po prvý kľúčový paket obrazu do dekodéra (brána otvorená): čakanie
+//!   na sieť a kontajner. `obraz` − `kluc` = reštart dekodéra a dekódovanie snímok pred prahom.
+//! - `zo_siete` (B 26. 12.) – pretáčanie filmu zo siete od kľúča (prah najviac 10 s pred cieľom, `prah_zo_siete`
+//!   v prehrávači).
 //! - `vpred` / `vzad` – smer podľa polohy pred posunom (posun bez známej polohy len v `posunov`).
 //! - `klucova` – posun na kľúčovú snímku pri cieli (súbor s indexom, H195), `presny` – dekódovanie od kľúčovej snímky
 //!   s vynechaním snímok pred cieľom (HLS, pauza).
@@ -35,6 +42,10 @@ pub struct SuhrnPosunov {
     cakajuci: Option<Cakajuci>,
     posunov: u32,
     obraz_ms: Vec<u32>,
+    /// B 26. 12.: posun, ktorý čaká na prvý kľúčový paket (začiatok posunu, pretáčanie zo siete)
+    cakajuci_kluc: Option<(Instant, bool)>,
+    kluc_ms: Vec<u32>,
+    zo_siete: u32,
     vpred_ms: Vec<u32>,
     vzad_ms: Vec<u32>,
     vpred: u32,
@@ -80,6 +91,25 @@ impl SuhrnPosunov {
             self.pokoj_ms = ms(pokoj);
         }
         self.cakajuci = Some(Cakajuci { od: teraz, vpred });
+        self.cakajuci_kluc = Some((teraz, false));
+    }
+
+    /// **B 26. 12.:** prvý kľúčový paket obrazu po posune išiel do dekodéra (brána otvorená) – zapíše čas a vráti,
+    /// či bol posun pretáčaním zo siete (`None` = žiadny posun nečakal na kľúč).
+    pub fn kluc(&mut self, teraz: Instant) -> Option<bool> {
+        let (od, zo_siete) = self.cakajuci_kluc.take()?;
+        if self.kluc_ms.len() < NAJVIAC_CASOV {
+            self.kluc_ms.push(ms(teraz.saturating_duration_since(od)));
+        }
+        Some(zo_siete)
+    }
+
+    /// **B 26. 12.:** posledný posun bol pretáčaním zo siete od kľúča (prah najviac 10 s pred cieľom).
+    pub fn zo_siete(&mut self) {
+        self.zo_siete += 1;
+        if let Some((_, z)) = self.cakajuci_kluc.as_mut() {
+            *z = true;
+        }
     }
 
     /// Nová snímka dekodéra je na obrazovke – ak čaká posun, zapíše sa jeho čas.
@@ -104,19 +134,24 @@ impl SuhrnPosunov {
         let prerusenych = self.prerusenych + u32::from(self.cakajuci.is_some());
         let mut o = self.obraz_ms.clone();
         o.sort_unstable();
+        let mut k = self.kluc_ms.clone();
+        k.sort_unstable();
         Some(format!(
-            "FILM_POSUN_SUHRN posunov={} obraz_med_ms={} obraz_p90_ms={} obraz_max_ms={} vpred={} vpred_med_ms={} \
-             vzad={} vzad_med_ms={} klucova={} presny={} zbierane={} pokoj_ms={} prerusenych={prerusenych}",
+            "FILM_POSUN_SUHRN posunov={} obraz_ms={}/{}/{} kluc_ms={}/{} vpred={}/{} vzad={}/{} klucova={} presny={} \
+             zo_siete={} zbierane={} pokoj_ms={} prerusenych={prerusenych}",
             self.posunov,
             cislo(percentil(&o, 50)),
             cislo(percentil(&o, 90)),
             cislo(o.last().copied()),
+            cislo(percentil(&k, 50)),
+            cislo(k.last().copied()),
             self.vpred,
             cislo(median(&self.vpred_ms)),
             self.vzad,
             cislo(median(&self.vzad_ms)),
             self.kluc,
             self.presny,
+            self.zo_siete,
             self.zbierane,
             self.pokoj_ms,
         ))
@@ -169,30 +204,52 @@ mod skusky {
         let mut s = SuhrnPosunov::default();
         // vpred, presný (HLS), zbierané: 2 400 ms do snímky
         s.posun(ms(0), Some(true), false, true, POKOJ);
+        s.zo_siete();
+        assert_eq!(s.kluc(ms(1900)), Some(true), "pretáčanie zo siete");
+        assert_eq!(s.kluc(ms(2000)), None, "druhý kľúč (strážca, nespojitosť) nič");
         s.snimka(ms(2400));
         s.snimka(ms(2500)); // ďalšia snímka nič
         // vzad, presný: prerušený ďalším posunom
         s.posun(ms(10_000), Some(false), false, true, POKOJ);
         // vzad, presný z OSD (nie zbierané): 900 ms
         s.posun(ms(10_300), Some(false), false, false, POKOJ);
+        assert_eq!(s.kluc(ms(10_500)), Some(false));
         s.snimka(ms(11_200));
         // vpred, kľúčová snímka (súbor s indexom): 300 ms
         s.posun(ms(20_000), Some(true), true, true, POKOJ);
         s.snimka(ms(20_300));
         // poloha neznáma: 8 000 ms
         s.posun(ms(30_000), None, false, false, POKOJ);
+        assert_eq!(s.kluc(ms(37_000)), Some(false));
         s.snimka(ms(38_000));
         // koniec filmu skôr ako snímka
         s.posun(ms(40_000), Some(true), false, true, POKOJ);
         let r = s.riadok().unwrap();
         assert_eq!(
             r,
-            "FILM_POSUN_SUHRN posunov=6 obraz_med_ms=900 obraz_p90_ms=8000 obraz_max_ms=8000 vpred=3 \
-             vpred_med_ms=300 vzad=2 vzad_med_ms=900 klucova=1 presny=5 zbierane=4 pokoj_ms=800 prerusenych=2"
+            "FILM_POSUN_SUHRN posunov=6 obraz_ms=900/8000/8000 kluc_ms=1900/7000 vpred=3/300 vzad=2/900 klucova=1 \
+             presny=5 zo_siete=1 zbierane=4 pokoj_ms=800 prerusenych=2"
         );
         assert!(r.chars().count() <= 240);
         // čierna skrinka: dôležitý riadok, filter súkromia ho nemení
         assert!(crate::cierna_skrinka::je_dolezity(&r));
+        assert_eq!(crate::cierna_skrinka::cisti(&r), r);
+    }
+
+    /// **B 26. 12.:** najdlhší možný riadok (999 posunov, časy 5 číslic) sa zmestí do 240 znakov čiernej skrinky.
+    #[test]
+    fn najdlhsi_riadok() {
+        let t0 = Instant::now();
+        let mut s = SuhrnPosunov::default();
+        for i in 0..999u64 {
+            let t = t0 + Duration::from_secs(i * 100);
+            s.posun(t, Some(i % 2 == 0), i % 3 == 0, true, POKOJ);
+            s.zo_siete();
+            s.kluc(t + Duration::from_millis(99_999));
+            s.snimka(t + Duration::from_millis(99_999));
+        }
+        let r = s.riadok().unwrap();
+        assert!(r.chars().count() <= 240, "{} znakov: {r}", r.chars().count());
         assert_eq!(crate::cierna_skrinka::cisti(&r), r);
     }
 

@@ -414,6 +414,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Remove from watchlist",
     ),
     ("s3.detail.do_zoznamu", "Přidat do seznamu", "Pridať do zoznamu", "Add to list"),
+    // Kinovňa – epizódy (vlastník 25. 12. 23:46–23:49): v náhľade dielu
+    ("s3.detail.na_serial", "Přejít na seriál", "Prejsť na seriál", "Go to series"),
+    ("s3.detail.predosla_epizoda", "Předchozí epizoda", "Predchádzajúca epizóda", "Previous episode"),
     // H207: okno Pridať do zoznamu v detaile
     ("s3.detail.zoznamy_navod", "OK přidá nebo odebere.", "OK pridá alebo odoberie.", "OK adds or removes."),
     ("s3.detail.zoznamy_znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
@@ -2005,6 +2008,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Inštalujem – krabička sa o chvíľu reštartuje a nabehne v novej verzii.",
         "Installing – the box restarts in a moment and comes back in the new version.",
     ),
+    (
+        "stav.kontrola.caka_na_restart",
+        "Krabička teď dokončuje jiný restart – novou verzi nainstaluje hned potom.",
+        "Krabička teraz dokončuje iný reštart – novú verziu nainštaluje hneď potom.",
+        "The box is finishing another restart – it installs the new version right after.",
+    ),
     ("stav.graf.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     ("stav.graf.vytazenie", "Vytížení procesoru", "Vyťaženie procesora", "Processor load"),
     ("stav.graf.teraz", "teď", "teraz", "now"),
@@ -2063,9 +2072,14 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         .chain(crate::predpoved::KATALOG)
         .chain(crate::casovac::KATALOG)
         .chain(crate::novinky::KATALOG)
+        .chain(crate::sprievodca::KATALOG)
+        .chain(crate::pomocnik::KATALOG)
+        .chain(crate::program_vecer::KATALOG)
         // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
         .chain(crate::iptv::stahovanie::KATALOG)
         .chain(crate::tvprogram::KATALOG)
+        // H436: texty hier sú vo vlastnom súbore (`hry/texty.rs`)
+        .chain(crate::hry::texty::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {

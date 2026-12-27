@@ -214,7 +214,9 @@ fn rovnaky_server_cisla_priamo_bez_uctov_prvy_ucet() {
     let u = &r.snimka()[0];
     assert_eq!(u.stav, StavUlohy::Hotova, "{:?}", u.stav);
     assert_eq!(u.ucet.as_deref(), Some("Účet B"));
-    assert_eq!(std::fs::read(videa.join("Druhý film.avi")).unwrap(), obsah(502));
+    // H480: hotový súbor v knižnici (MOVIES\Názov\meno podľa názvoslovia č. 2)
+    assert_eq!(u.subor(), videa.join("MOVIES").join("Druhý film").join("Druhy.Film.avi"));
+    assert_eq!(std::fs::read(u.subor()).unwrap(), obsah(502));
     // rovnaký server: žiadny prevod (bez volaní API), súbor len s menom druhého účtu
     let poz = s.poziadavky();
     assert_eq!(poz.len(), 1, "{poz:?}");
@@ -223,14 +225,16 @@ fn rovnaky_server_cisla_priamo_bez_uctov_prvy_ucet() {
 
     // odstránenie účtov na sťahovanie → sťahuje sa účtom na pozeranie
     r.odober(u.id);
-    std::fs::remove_file(videa.join("Druhý film.avi")).unwrap();
+    let v_kniznici = u.subor();
+    std::fs::remove_file(&v_kniznici).unwrap();
     r.nastav_ucty(Some(prvy.clone()), Vec::new(), 2);
     pridaj_film(&r, &prvy, &videa, 502, "Druhý film", None);
     cakaj("hotové prvým účtom", || hotove(&r));
     let u = &r.snimka()[0];
     assert_eq!(u.stav, StavUlohy::Hotova, "{:?}", u.stav);
     assert_eq!(u.ucet, None);
-    assert_eq!(std::fs::read(videa.join("Druhý film.avi")).unwrap(), obsah(9));
+    assert_eq!(u.subor(), v_kniznici);
+    assert_eq!(std::fs::read(&v_kniznici).unwrap(), obsah(9));
     assert_eq!(s.poziadavky().last().unwrap().cesta, format!("/movie/{MENO}/{HESLO}/502.avi"));
     assert_eq!(s.naraz_najviac.load(Ordering::SeqCst), 1);
     drop(r);
@@ -358,8 +362,10 @@ fn dva_ucty_polozka_len_na_druhom_subezne_a_chyba_prveho_dalsi() {
     let ucet = |k: &str| snimka.iter().find(|u| u.kluc() == k).unwrap().ucet.clone();
     assert_eq!(ucet("vod:film:601").as_deref(), Some("Účet B"), "len na druhom účte");
     assert_eq!(ucet("vod:film:604").as_deref(), Some("Účet B"), "chyba prvého → druhý");
-    assert_eq!(std::fs::read(videa.join("Len na druhom.avi")).unwrap(), obsah(21));
-    assert_eq!(std::fs::read(videa.join("Chybný film.avi")).unwrap(), obsah(24));
+    let subor = |k: &str| snimka.iter().find(|u| u.kluc() == k).unwrap().subor();
+    assert_eq!(subor("vod:film:601"), videa.join("MOVIES").join("Len na druhom").join("Len.Na.Druhom.avi"));
+    assert_eq!(std::fs::read(subor("vod:film:601")).unwrap(), obsah(21));
+    assert_eq!(std::fs::read(subor("vod:film:604")).unwrap(), obsah(24));
     assert!(s1.poziadavky().iter().any(|p| p.cesta.ends_with("/14.avi")), "prvý účet skúsil a dostal 404");
     // súbežne dva súbory (dva účty), každý účet najviac jedno spojenie
     assert_eq!(nm.load(Ordering::SeqCst), 2, "súbežne dve sťahovania");
@@ -494,8 +500,8 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     let mut r = riadenie(&app, &s, zapisovac(plany));
     assert!(vst.is_dir(), "priečinok Na stiahnutie vytvorený");
 
-    // Nastavenia → Účty na sťahovanie (riadok 12) → Pridať → Xtream Codes → server, meno, heslo
-    nastavenie(&mut r, 12);
+    // Nastavenia → Účty na sťahovanie (riadok 13) → Pridať → Xtream Codes → server, meno, heslo
+    nastavenie(&mut r, 13);
     assert_eq!(r.meno_obrazovky(), "ucty");
     r.kluc(Kluc::Ok);
     assert_eq!(r.meno_obrazovky(), "pridanie_stahovania");

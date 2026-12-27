@@ -8,7 +8,9 @@
 //!   `tv/1399`), `IMDB` (`tt…`), pri dieli `PART_NUMBER` (číslo dielu), pri archíve TV `DATE_RECORDED` (začiatok
 //!   relácie v UTC), `CONTENT_TYPE` „TV“ a `DISTRIBUTED_BY` (stanica – súkromný súbor vlastníka; meno
 //!   poskytovateľa nikdy),
-//! - seriál: úroveň 70 (`COLLECTION`) `TITLE` = názov seriálu, úroveň 60 (`SEASON`) `PART_NUMBER` = číslo série.
+//! - seriál: úroveň 70 (`COLLECTION`) `TITLE` = názov seriálu, úroveň 60 (`SEASON`) `PART_NUMBER` = číslo série,
+//! - H480: pôvodný názov ako vnorená značka `ORIGINAL` → `TITLE` (zoznam značiek Matroska: `ORIGINAL` nesie
+//!   vnorené značky o pôvodnom diele), keď sa líši od `TITLE` – pri seriáli na úrovni 70, inak na úrovni 50.
 //!
 //! Žiadne štatistiky (`BPS`, `DURATION`, `NUMBER_OF_*`) ani `ENCODER` – stačí `WritingApp` v `Info`.
 
@@ -49,7 +51,12 @@ pub struct ZnackyTitulu {
     pub nahrate_unix_s: Option<i64>,
     /// archív TV: meno stanice (`DISTRIBUTED_BY`)
     pub stanica: Option<String>,
+    /// H480: pôvodný názov filmu alebo seriálu (`ORIGINAL/TITLE`, len keď sa líši od `TITLE`)
+    pub povodny_nazov: Option<String>,
 }
+
+/// Meno vnorenej značky pôvodného názvu (`ORIGINAL` s vnorenou `TITLE`).
+pub const POVODNY_NAZOV: &str = "ORIGINAL/TITLE";
 
 impl ZnackyTitulu {
     /// Nič na zápis.
@@ -62,8 +69,15 @@ impl ZnackyTitulu {
         let ciste =
             |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let mut v = Vec::new();
+        let povodny = ciste(&self.povodny_nazov);
+        let iny =
+            |nazov: &Option<String>| povodny.clone().filter(|p| ciste(nazov).as_deref() != Some(p.as_str()));
         if let Some(s) = ciste(&self.serial) {
-            v.push((70, "COLLECTION", vec![("TITLE", s)]));
+            let mut z = vec![("TITLE", s)];
+            if let Some(p) = iny(&self.serial) {
+                z.push((POVODNY_NAZOV, p));
+            }
+            v.push((70, "COLLECTION", z));
         }
         if self.serial.is_some()
             && let Some(n) = self.seria
@@ -73,6 +87,11 @@ impl ZnackyTitulu {
         let mut p: Vec<(&'static str, String)> = Vec::new();
         if let Some(n) = ciste(&self.nazov) {
             p.push(("TITLE", n));
+        }
+        if self.serial.is_none()
+            && let Some(o) = iny(&self.nazov)
+        {
+            p.push((POVODNY_NAZOV, o));
         }
         if let Some(n) = self.diel {
             p.push(("PART_NUMBER", n.to_string()));
@@ -120,11 +139,15 @@ impl ZnackyTitulu {
                     ebml::retazec(c, TARGET_TYPE, druh);
                 });
                 for (meno, hodnota) in polozky {
-                    ebml::hlavny(t, SIMPLE_TAG, |s| {
-                        ebml::utf8(s, TAG_NAME, meno);
-                        ebml::retazec(s, TAG_LANGUAGE, "und");
-                        ebml::uint(s, TAG_DEFAULT, 1);
-                        ebml::utf8(s, TAG_STRING, &hodnota);
+                    ebml::hlavny(t, SIMPLE_TAG, |s| match meno.split_once('/') {
+                        // vnorená značka (RFC 9559 §5.1.8.1.2.1: SimpleTag môže obsahovať SimpleTag)
+                        Some((vonkajsia, vnutorna)) => {
+                            ebml::utf8(s, TAG_NAME, vonkajsia);
+                            ebml::retazec(s, TAG_LANGUAGE, "und");
+                            ebml::uint(s, TAG_DEFAULT, 1);
+                            ebml::hlavny(s, SIMPLE_TAG, |x| jednoducha(x, vnutorna, &hodnota));
+                        }
+                        None => jednoducha(s, meno, &hodnota),
                     });
                 }
             });
@@ -133,6 +156,14 @@ impl ZnackyTitulu {
         ebml::prvok(&mut b, crate::id::TAGS, &obsah);
         b
     }
+}
+
+/// Obsah jednej `SimpleTag`: meno, jazyk `und`, predvolená, hodnota.
+fn jednoducha(s: &mut Vec<u8>, meno: &str, hodnota: &str) {
+    ebml::utf8(s, TAG_NAME, meno);
+    ebml::retazec(s, TAG_LANGUAGE, "und");
+    ebml::uint(s, TAG_DEFAULT, 1);
+    ebml::utf8(s, TAG_STRING, hodnota);
 }
 
 /// Dátum a čas UTC v tvare značiek Matroska `YYYY-MM-DD hh:mm:ss`.
@@ -171,6 +202,17 @@ mod skusky {
         let a = ZnackyTitulu { nahrate_unix_s: Some(86_400 + 3661), ..Default::default() };
         assert!(a.vsetky()[0].2.contains(&("DATE_RECORDED", "1970-01-02 01:01:01".into())));
         assert!(ZnackyTitulu::default().prazdne());
+        // H480: pôvodný názov len keď sa líši od TITLE, vnorený pod ORIGINAL
+        let o = ZnackyTitulu {
+            nazov: Some("Vymyslený film".into()),
+            povodny_nazov: Some("Invented Film".into()),
+            ..Default::default()
+        };
+        assert!(o.vsetky()[0].2.contains(&(POVODNY_NAZOV, "Invented Film".into())));
+        let b = o.ebml();
+        assert!(b.windows(8).any(|w| w == b"ORIGINAL") && b.windows(13).any(|w| w == b"Invented Film"));
+        let rovnaky = ZnackyTitulu { povodny_nazov: Some("Vymyslený film".into()), ..o };
+        assert!(!rovnaky.vsetky()[0].2.iter().any(|x| x.0 == POVODNY_NAZOV));
         assert!(ZnackyTitulu::default().ebml().is_empty());
     }
 }

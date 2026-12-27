@@ -223,6 +223,11 @@ impl Riadenie {
                     };
                     let nazov = udaje::nazov_archivu(&s.meno, &r, self.pasmo_min);
                     if self.zarad_ticho(&nazov, plan, zdroj) {
+                        // H480: film alebo diel seriálu podľa Večernice (pôvodný názov, rok, TMDB) do knižnice
+                        if let Some(x) = self.navrh.last_mut() {
+                            x.zaznam.titul = titul_vecernice(&o);
+                        }
+                        self.uloz_navrh();
                         self.z_tv_programu.insert(kluc);
                         zmena = true;
                     }
@@ -463,5 +468,67 @@ impl Riadenie {
             }
             PrikazVolieb::Zavriet => self.spat_obrazovka(),
         }
+    }
+}
+
+/// **H480:** titul knižnice z označenej relácie Večernice: diel seriálu (séria a časť), film, inak relácia;
+/// pôvodný názov, rok a TMDB ID (`movie/603`, `tv/1396` – len keď sedí s druhom).
+pub fn titul_vecernice(
+    o: &orchidea_tvprogram::oznacene::OznacenaRelacia,
+) -> Option<lyra_stiahnutie::TitulKniznice> {
+    use lyra_stiahnutie::kniznica::DruhTitulu;
+    use orchidea_tvprogram::model::Druh;
+    let diel = o.epizoda.as_ref().filter(|e| e.cast.is_some() || e.seria.is_some());
+    let druh = match (diel, o.druh) {
+        (Some(e), _) => DruhTitulu::Diel { seria: e.seria.unwrap_or(1), diel: e.cast },
+        (None, Some(Druh::Film)) => DruhTitulu::Film,
+        _ => DruhTitulu::Relacia,
+    };
+    let predpona = if matches!(druh, DruhTitulu::Diel { .. }) { "tv/" } else { "movie/" };
+    let tmdb = o.tmdb.as_deref().and_then(|t| t.trim().strip_prefix(predpona)).and_then(|t| t.parse().ok());
+    Some(lyra_stiahnutie::TitulKniznice {
+        druh,
+        rok: o.rok.and_then(|r| u32::try_from(r).ok()).filter(|r| (1870..=2200).contains(r)),
+        tmdb: tmdb.filter(|_| druh != DruhTitulu::Relacia),
+        povodny: o.povodny.clone().filter(|p| !p.trim().is_empty()),
+        ..lyra_stiahnutie::TitulKniznice::default()
+    })
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use lyra_stiahnutie::kniznica::DruhTitulu;
+    use orchidea_tvprogram::model::Druh;
+    use orchidea_tvprogram::oznacene::{Epizoda, OznacenaRelacia};
+
+    fn relacia() -> OznacenaRelacia {
+        OznacenaRelacia {
+            stanica: "x42".into(),
+            id_stanice: None,
+            nazov_stanice: None,
+            od: 1_798_329_600,
+            do_: 1_798_333_200,
+            nazov: "Lipka a Javor".into(),
+            epizoda: Some(Epizoda { seria: Some(2), cast: Some(5), nazov: None }),
+            povodny: Some("Linden and Maple".into()),
+            rok: Some(2019),
+            druh: Some(Druh::Serial),
+            tmdb: Some("tv/77".into()),
+            imdb: None,
+            epg: None,
+        }
+    }
+
+    #[test]
+    fn titul_z_vecernice() {
+        let t = titul_vecernice(&relacia()).unwrap();
+        assert_eq!(t.druh, DruhTitulu::Diel { seria: 2, diel: Some(5) });
+        assert_eq!((t.rok, t.tmdb, t.povodny.as_deref()), (Some(2019), Some(77), Some("Linden and Maple")));
+        let film = OznacenaRelacia { epizoda: None, druh: Some(Druh::Film), ..relacia() };
+        let t = titul_vecernice(&film).unwrap();
+        assert_eq!((t.druh, t.tmdb), (DruhTitulu::Film, None), "TMDB tv/… nesedí s filmom");
+        let rel = OznacenaRelacia { epizoda: None, druh: Some(Druh::Zabava), ..relacia() };
+        assert_eq!(titul_vecernice(&rel).unwrap().druh, DruhTitulu::Relacia);
     }
 }

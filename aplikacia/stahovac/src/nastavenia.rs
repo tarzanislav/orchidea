@@ -5,9 +5,12 @@
 //! sledovania pozretého – nie je tajná; osobný token je zašifrovaný v [`crate::tajne`]). H473: `kapitoly=` (1/0 –
 //! automatické kapitoly) a `kapitoly_min=` (kapitola každých N minút). H476: `subezne_stahovania=` (strop súbežných
 //! sťahovaní pri viacerých účtoch na sťahovanie, 1 – 5, predvolene 2); H476b: `na_stiahnutie=` (priečinok výberov
-//! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). Neznáme riadky sa ignorujú.
+//! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). H480: `nazvoslovie=` (meno stiahnutého súboru:
+//! `2` = názvoslovie č. 2 s bodkami – predvolené, `1` = č. 1 Jellyfin; priečinky ostávajú „Názov (rok)“).
+//! Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
+use lyra_stiahnutie::Nazvoslovie;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,6 +37,8 @@ pub struct Nastavenia {
     pub subezne: u32,
     /// H476b: priečinok výberov z Večernice
     pub na_stiahnutie: PathBuf,
+    /// H480: názvoslovie mena stiahnutého súboru (č. 2 bodky – predvolené, č. 1 Jellyfin)
+    pub nazvoslovie: Nazvoslovie,
 }
 
 impl Default for Nastavenia {
@@ -49,7 +54,16 @@ impl Default for Nastavenia {
             kapitoly_min: 5,
             subezne: 2,
             na_stiahnutie: crate::na_stiahnutie::predvoleny_priecinok(),
+            nazvoslovie: Nazvoslovie::Bodky,
         }
+    }
+}
+
+/// Číslo názvoslovia v súbore a na obrazovke (1 = Jellyfin, 2 = bodky).
+pub fn cislo_nazvoslovia(n: Nazvoslovie) -> u8 {
+    match n {
+        Nazvoslovie::Klasicke => 1,
+        Nazvoslovie::Bodky => 2,
     }
 }
 
@@ -84,6 +98,7 @@ impl Nastavenia {
             self.subezne,
             self.na_stiahnutie.display()
         ));
+        t.push_str(&format!("nazvoslovie={}\n", cislo_nazvoslovia(self.nazvoslovie)));
         t
     }
 
@@ -106,6 +121,9 @@ impl Nastavenia {
                         v.parse().unwrap_or(n.subezne).clamp(1, crate::ucty_stahovania::NAJVIAC_SUBEZNE)
                 }
                 "na_stiahnutie" if !v.is_empty() => n.na_stiahnutie = PathBuf::from(v),
+                "nazvoslovie" => {
+                    n.nazvoslovie = if v == "1" { Nazvoslovie::Klasicke } else { Nazvoslovie::Bodky }
+                }
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -144,11 +162,13 @@ mod skusky {
             kapitoly_min: 12,
             subezne: 3,
             na_stiahnutie: PathBuf::from("D:\\Na stiahnutie"),
+            nazvoslovie: Nazvoslovie::Klasicke,
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);
         let z = Nastavenia::z_textu("predstih_min=9999\nnezname=1\n");
         assert_eq!(z.predstih_min, 120);
         assert_eq!(z.presah_min, 10);
+        assert_eq!(z.nazvoslovie, Nazvoslovie::Bodky, "predvolené názvoslovie č. 2");
     }
 }

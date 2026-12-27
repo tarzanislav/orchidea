@@ -242,6 +242,16 @@ impl Riadenie {
                 return;
             }
             Volba::KapitolyMin => n.kapitoly_min.to_string(),
+            // H480: OK prepne názvoslovie č. 2 ↔ č. 1
+            Volba::Nazvoslovie => {
+                self.nastavenia.nazvoslovie = match self.nastavenia.nazvoslovie {
+                    lyra_stiahnutie::Nazvoslovie::Bodky => lyra_stiahnutie::Nazvoslovie::Klasicke,
+                    lyra_stiahnutie::Nazvoslovie::Klasicke => lyra_stiahnutie::Nazvoslovie::Bodky,
+                };
+                self.uloz_nastavenia();
+                self.obnov_stahovanie();
+                return;
+            }
             Volba::SluzbaAdresa => n.sluzba_sledovania.clone().unwrap_or_default(),
             // token sa nikdy neukazuje – pole je prázdne (prázdne potvrdenie token zmaže)
             Volba::SluzbaToken | Volba::TmdbToken => String::new(),
@@ -282,6 +292,7 @@ impl Riadenie {
             self.nastavenia.kapitoly,
             self.nastavenia.kapitoly_min,
         );
+        self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, self.token_tmdb.clone());
     }
 
     pub(super) fn uloz_volbu(&mut self, v: Volba, t: &str) {
@@ -360,7 +371,8 @@ impl Riadenie {
                     self.token_sluzby = hodnota;
                     self.sluzba_overena = None;
                 } else {
-                    self.token_tmdb = hodnota;
+                    self.token_tmdb = hodnota.clone();
+                    self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, hodnota);
                 }
                 None
             }

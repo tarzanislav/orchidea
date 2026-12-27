@@ -140,11 +140,10 @@ pub struct UlozeneNastavenia {
     pub novinky: Option<String>,
 }
 
-/// **Fronta C bod 6:** id vydania „Čo je nové“ – `RRRR-MM-DD` (číslice a pomlčky na svojich miestach).
+/// **Fronta C bod 6:** id vydania „Čo je nové“ – `RRRR-MM-DD HH:MM` (novinky po aktualizácii, 26. 12.) alebo starší
+/// `RRRR-MM-DD` ([`orchidea_tv::novinky::platne_id`]).
 fn platne_id_vydania(h: &str) -> bool {
-    let b = h.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+    orchidea_tv::novinky::platne_id(h)
 }
 
 /// **H364:** platná voľba hlásení chýb – **len voľba urobená na krabičke** (otázka pri prvom štarte alebo Nastavenia
@@ -1250,7 +1249,10 @@ mod skusky {
     #[test]
     fn c6_novinky_na_karte() {
         assert_eq!(UlozeneNastavenia::z_textu("novinky=2026-12-25\n").novinky.as_deref(), Some("2026-12-25"));
-        for zle in ["2026-1-25", "2026/12/25", "x", "", "2026-12-25x", "20261225--"] {
+        let n = UlozeneNastavenia { novinky: Some("2026-12-26 07:57".into()), ..Default::default() };
+        assert!(n.text().contains("novinky=2026-12-26 07:57\n"), "dátum a čas vydania");
+        assert_eq!(UlozeneNastavenia::z_textu(&n.text()).novinky.as_deref(), Some("2026-12-26 07:57"));
+        for zle in ["2026-1-25", "2026/12/25", "x", "", "2026-12-25x", "20261225--", "2026-12-26 24:00"] {
             let n = UlozeneNastavenia::z_textu(&format!("novinky={zle}\ndni_pocasia=5\n"));
             assert_eq!((n.novinky, n.dni_pocasia), (None, Some(5)), "{zle}");
         }

@@ -39,10 +39,10 @@ use super::{
 };
 use crate::s3::MiestoS3;
 
-/// Záložky LÝRY, ktoré hostiteľ ponúka: Rádiá a vlastné médiá (Hry pridá úloha Hier – H436).
-pub(super) const ZALOZKY: [orchidea_tv::lyra::Zalozka; 5] = {
+/// Záložky LÝRY, ktoré hostiteľ ponúka: Rádiá, vlastné médiá a Hry (H436 – `hry.rs`).
+pub(super) const ZALOZKY: [orchidea_tv::lyra::Zalozka; 6] = {
     use orchidea_tv::lyra::Zalozka as Z;
-    [Z::Radia, Z::Hudba, Z::Videa, Z::Fotky, Z::Priecinky]
+    [Z::Radia, Z::Hudba, Z::Videa, Z::Fotky, Z::Hry, Z::Priecinky]
 };
 
 /// Slot pamäte rádií v priečinku nastavení LÝRY.
@@ -173,6 +173,11 @@ impl Radia {
         let z = !self.pamat.ladenie_432();
         self.pamat.nastav_ladenie_432(z);
         z
+    }
+
+    /// Jazyk obrazovky (H436: aj pre obsah záložky Hry).
+    pub(super) fn jazyk(&self) -> Jazyk {
+        self.jazyk
     }
 
     /// Obsah záložky Rádiá pre žiadosť obrazovky a položka, na ktorú sa zamerať (naposledy počúvaná stanica).
@@ -315,6 +320,102 @@ fn nacitaj(k: &KartaLyry) -> std::io::Result<Pamat> {
 }
 
 /// Úloha prehrávača živého prúdu pre stanicu.
+/// **Oprava 26. 12. (žiadosť A, skúška na 02):** jeden riadok do čiernej skrinky za každú stanicu – **bez adresy**:
+/// `RADIO_STANICA id=<id> kodek=<kodek|-> stav_http=<kód|-> nazov_icy=ano|nie hrala=ano|nie prvy_zvuk_ms=<ms|->
+/// dovod=<-|format|http|siet|prazdny_prud|cas_otvorenia|obraz|koniec_prudu|ine>`. Kód HTTP pri chybe z textu
+/// chyby prehrávača (`sieť: server odpovedal 404`), pri hraní 2xx; `nazov_icy=ano` = prišiel názov skladby (ICY).
+#[derive(Debug)]
+struct ZaznamStanice {
+    id: String,
+    od: Instant,
+    prvy_zvuk_ms: Option<u128>,
+    kodek: Option<String>,
+    nazov_icy: bool,
+    stav_http: Option<u16>,
+    dovod: Option<&'static str>,
+}
+
+impl ZaznamStanice {
+    fn novy(id: &str) -> ZaznamStanice {
+        ZaznamStanice {
+            id: id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(48)
+                .collect(),
+            od: Instant::now(),
+            prvy_zvuk_ms: None,
+            kodek: None,
+            nazov_icy: false,
+            stav_http: None,
+            dovod: None,
+        }
+    }
+
+    /// Riadok prehrávača stanice (`FILM verzia=…`, `FILM_CHYBA …`).
+    fn riadok_prehravaca(&mut self, r: &str) {
+        if r.starts_with("FILM verzia=") {
+            self.prvy_zvuk_ms.get_or_insert(self.od.elapsed().as_millis());
+            let pole = |k: &str| r.split_whitespace().find_map(|w| w.strip_prefix(k)).filter(|v| *v != "-");
+            self.kodek =
+                pole("zvuk_kodek=").or_else(|| pole("kontajner=")).map(|v| v.chars().take(16).collect());
+        } else if let Some(t) = r.strip_prefix("FILM_CHYBA") {
+            let (dovod, http) = dovod_chyby(t);
+            self.dovod.get_or_insert(dovod);
+            if http.is_some() {
+                self.stav_http = http;
+            }
+        }
+    }
+
+    fn riadok(&self, hrala: bool) -> String {
+        let pomlcka = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+        let http = self.stav_http.map(|k| k.to_string()).or_else(|| hrala.then(|| "2xx".to_string()));
+        let dovod = self.dovod.unwrap_or(if hrala { "-" } else { "koniec_prudu" });
+        format!(
+            "RADIO_STANICA id={} kodek={} stav_http={} nazov_icy={} hrala={} prvy_zvuk_ms={} dovod={}",
+            odtlacok_id(&self.id),
+            pomlcka(self.kodek.clone()),
+            pomlcka(http),
+            if self.nazov_icy { "ano" } else { "nie" },
+            if hrala { "ano" } else { "nie" },
+            pomlcka(self.prvy_zvuk_ms.map(|m| m.to_string())),
+            dovod,
+        )
+    }
+}
+
+/// Pravidlo vlastníka (27. 12.): čierna skrinka nikdy nenesie meno stanice – identifikátor katalógu ho obsahuje,
+/// preto sa zapíše len 32-bitový odtlačok FNV-1a (rovnaká stanica = rovnaké číslo, meno sa z neho nezistí).
+fn odtlacok_id(id: &str) -> String {
+    if id.is_empty() {
+        return "-".into();
+    }
+    let h = id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("{h:08x}")
+}
+
+/// Príčina z textu chyby prehrávača stanice (bez adresy) a kód HTTP, ak ho chyba nesie.
+fn dovod_chyby(t: &str) -> (&'static str, Option<u16>) {
+    let kod = t
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|k| k.parse::<u16>().ok())
+        .find(|k| (100..600).contains(k));
+    if t.contains("neznámy formát") || t.contains("nie je podporovaný") {
+        ("format", None)
+    } else if t.contains("server odpovedal") || t.contains("adresu odmietol") {
+        ("http", kod)
+    } else if t.contains("otvorenie trvá dlhšie") {
+        ("cas_otvorenia", None)
+    } else if t.contains("neposlal nič") {
+        ("prazdny_prud", None)
+    } else if t.contains("sieť") {
+        ("siet", None)
+    } else {
+        ("ine", None)
+    }
+}
+
 fn uloha_stanice(s: &Stanica) -> lyra_prud::UlohaPrudu {
     let mut u = lyra_prud::UlohaPrudu::nova(&s.adresa, Vec::new());
     u.hls = s.hls();
@@ -455,6 +556,7 @@ impl Lyra {
         let mut zhasla_relacia = false;
         let mut pauza_od: Option<Instant> = None;
         let (mut stanic, zaciatok) = (0u32, Instant::now());
+        let mut zaznam: Option<ZaznamStanice> = None;
         self.praca.zrus_nahlady();
         self.novy_pohlad = true;
         o.prenes(&h.kresli(v, o.mierka));
@@ -468,6 +570,10 @@ impl Lyra {
                     self.radia.stanica(aktualna).map(|s| (s.id.clone(), uloha_stanice(s)))
                 {
                     self.radia.pamat.nastav_poslednu(&sid);
+                    if let Some(z) = zaznam.take() {
+                        println!("{}", z.riadok(hrala));
+                    }
+                    zaznam = Some(ZaznamStanice::novy(&sid));
                     (hrala, chyba, skladba) = (false, false, None);
                     stanic += 1;
                     if !hlasi {
@@ -576,6 +682,13 @@ impl Lyra {
                 }
                 Ok(Vstup::Obraz(_) | Vstup::Setric) => continue,
                 Ok(Vstup::Prehravac(r)) => {
+                    if let Some(z) = zaznam.as_mut() {
+                        z.riadok_prehravaca(&r);
+                        z.nazov_icy |= r.starts_with("PRUD_SKLADBA");
+                        if r.trim() == crate::prehravac_prud::RIADOK_ZIADOST_OBRAZOVKY {
+                            z.dovod.get_or_insert("obraz");
+                        }
+                    }
                     if let Some(t) = lyra_radia::nazov_skladby(&r) {
                         if skladba.as_deref() != Some(t.as_str()) {
                             if h.nastav_album(&t) && o.obraz() == StavObrazu::Zapnuty {
@@ -629,6 +742,9 @@ impl Lyra {
                         // prehrávač skončil sám: stanica nevysiela (živý prúd inak neskončí – H75)
                         None if spustit => {}
                         None => {
+                            if let Some(z) = zaznam.take() {
+                                println!("{}", z.riadok(hrala));
+                            }
                             println!(
                                 "TV {MENO}: rádio – stanica skončila ({})",
                                 if hrala {
@@ -764,6 +880,9 @@ impl Lyra {
             };
             x.pozbieraj(opusteny);
         }
+        if let Some(z) = zaznam.take() {
+            println!("{}", z.riadok(hrala));
+        }
         if hlasi {
             println!("PREHRAVANIE 0");
         }
@@ -828,6 +947,41 @@ t-j|Jazz T|FR|jazz||aac|192|0|https://example.fr/j.aac
         // riadok ladenia nie je stanica – nič sa nespustí
         assert!(r.zoznam_prehravania(&ziadost(None), ID_LADENIE).0.is_empty());
         assert!(!r.prepni_ladenie());
+    }
+
+    #[test]
+    fn oprava_26_12_riadok_ciernej_skrinky() {
+        let mut z = ZaznamStanice::novy("sk-lipka-1");
+        z.riadok_prehravaca(
+            "FILM_CHYBA prúd: poškodené dáta: živý prúd: neznámy formát (nie MPEG-TS, MPEG audio)",
+        );
+        let r = z.riadok(false);
+        assert!(
+            r.starts_with(&format!(
+                "RADIO_STANICA id={} kodek=- stav_http=- nazov_icy=nie hrala=nie",
+                odtlacok_id("sk-lipka-1")
+            )) && !r.contains("lipka"),
+            "{r}"
+        );
+        assert!(r.ends_with("dovod=format") && !r.contains("://"), "{r}");
+        let mut z = ZaznamStanice::novy("cz-breza-7");
+        z.riadok_prehravaca(
+            "FILM verzia=1 subor=prud kontajner=adts tok=- video=- zvuk=AAC zvuk_kodek=aac kanaly=2",
+        );
+        z.nazov_icy = true;
+        let r = z.riadok(true);
+        assert!(r.contains("kodek=aac stav_http=2xx nazov_icy=ano hrala=ano prvy_zvuk_ms="), "{r}");
+        assert!(r.ends_with("dovod=-"), "{r}");
+        let mut z = ZaznamStanice::novy("x://zla adresa");
+        z.riadok_prehravaca("FILM_CHYBA prúd: sieť: server odpovedal 404");
+        assert!(
+            z.riadok(false).contains(&format!("id={} kodek=- stav_http=404", odtlacok_id("xzlaadresa"))),
+            "{}",
+            z.riadok(false)
+        );
+        assert_eq!(dovod_chyby(" prúd: sieť: spojenie odmietnuté").0, "siet");
+        assert_eq!(dovod_chyby(" prúd: otvorenie trvá dlhšie ako 30 s").0, "cas_otvorenia");
+        assert_eq!(ZaznamStanice::novy("a").riadok(false).rsplit(' ').next(), Some("dovod=koniec_prudu"));
     }
 
     #[test]

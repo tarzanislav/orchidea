@@ -204,6 +204,40 @@ enum DruhTlacidla {
     Oblubene,
     ChcemVidiet,
     DoZoznamu,
+    /// **Kinovňa – epizódy (vlastník 25. 12. 23:46–23:49, C):** v náhľade dielu „Prejsť na seriál“ – detail seriálu
+    /// so sériami a dielmi (o úroveň vyššie)
+    Serial,
+    /// **Kinovňa – epizódy (C):** v náhľade dielu „Predchádzajúca epizóda“ – náhľad predošlého dielu (aj z
+    /// predošlej série); detail si ho nájde v deťoch seriálu ([`DetailS3::potrebne_deti`])
+    Predosly,
+}
+
+/// **Kinovňa – „Predchádzajúca epizóda“ (C):** deti seriálu, ktoré náhľad dielu načítal na hľadanie predošlého dielu
+/// (sezóny, potom diely aktuálnej a prípadne predošlej sezóny) – len po stlačení tlačidla (minimum požiadaviek na
+/// server), každé raz.
+#[derive(Debug, Clone, Default)]
+struct HladaniePredosleho {
+    /// tlačidlo stlačené, predošlý diel sa ešte neotvoril
+    hladam: bool,
+    sezony: Option<Vec<SuhrnPolozky>>,
+    diely: BTreeMap<String, Vec<SuhrnPolozky>>,
+}
+
+/// Výsledok hľadania predošlého dielu.
+#[derive(Debug, PartialEq, Eq)]
+enum Predosly {
+    /// predošlý diel (identifikátor)
+    Diel(String),
+    /// predošlý diel nie je (prvý diel prvej série, špeciály …)
+    Ziadny,
+    /// treba deti tejto položky (seriál alebo sezóna)
+    Treba(String),
+}
+
+/// **Kinovňa – Predchádzajúca epizóda (C):** z dielov pred aktuálnym (zoradených) najbližší dostupný, inak
+/// najbližší (diel bez súboru sa dá aspoň pozrieť v náhľade).
+fn najblizsi(pred: &[&SuhrnPolozky]) -> Option<String> {
+    pred.iter().rev().find(|d| d.dostupne).or(pred.last()).map(|d| d.id.clone())
 }
 
 impl DruhTlacidla {
@@ -350,6 +384,9 @@ pub struct DetailS3 {
     /// **H253:** prišiel prázdny obrázok dielu – hostiteľ si má vypýtať obrázky znova (záloha seriálu)
     znova_ziadosti: bool,
     ziadane_deti: BTreeSet<String>,
+    /// **Kinovňa – Predchádzajúca epizóda (C):** hľadanie predošlého dielu (po prvom stlačení) a či vyšlo naprázdno
+    predosly: Option<HladaniePredosleho>,
+    bez_predosleho: bool,
     zlozene: RefCell<Option<(KlucPozadia, Vec<u32>)>>,
     /// **H207:** zoznamy okna Pridať do zoznamu (`None` = ešte neprišli) a či server neodpovedal
     zoznamy_okna: Option<Vec<ZoznamOkna>>,
@@ -887,6 +924,8 @@ impl DetailS3 {
             prazdne_diely: BTreeSet::new(),
             znova_ziadosti: false,
             ziadane_deti: BTreeSet::new(),
+            predosly: None,
+            bez_predosleho: false,
             zlozene: RefCell::new(None),
             zoznamy_okna: None,
             zoznamy_chyba: false,
@@ -1032,6 +1071,84 @@ impl DetailS3 {
         self.diely.values().flatten().find(|d| d.id == id)
     }
 
+    /// **Kinovňa – Predchádzajúca epizóda (C):** tlačidlo má zmysel – nie pri prvom dieli prvej série ani prvom
+    /// špeciáli (bez čísel rozhodne až hľadanie) a nie po hľadaní, ktoré predošlý diel nenašlo.
+    fn ma_predosly(&self) -> bool {
+        let s = &self.detail.suhrn;
+        !self.bez_predosleho
+            && !(s.cislo_dielu.is_some_and(|d| d <= 1) && s.cislo_sezony.is_none_or(|z| z <= 1))
+    }
+
+    /// **Kinovňa – Predchádzajúca epizóda (C):** predošlý diel z načítaných detí seriálu – v aktuálnej sezóne diel
+    /// pred týmto (najbližší dostupný, inak najbližší), inak posledný diel predošlej sezóny (špeciály – sezóna 0 –
+    /// sa s riadnymi sériami nemiešajú); čo ešte chýba, vráti ako [`Predosly::Treba`].
+    fn najdi_predosly(&self) -> Predosly {
+        let s = &self.detail.suhrn;
+        let (Some(serial), Some(h)) = (s.serial_id.clone(), self.predosly.as_ref()) else {
+            return Predosly::Ziadny;
+        };
+        let Some(sezony) = &h.sezony else { return Predosly::Treba(serial) };
+        let sezona = match s.cislo_sezony {
+            Some(c) => sezony.iter().find(|z| z.cislo_sezony == Some(c)),
+            None if sezony.len() == 1 => sezony.first(),
+            None => None,
+        };
+        let Some(sezona) = sezona else { return Predosly::Ziadny };
+        let Some(diely) = h.diely.get(&sezona.id) else { return Predosly::Treba(sezona.id.clone()) };
+        let mut zoradene: Vec<&SuhrnPolozky> = diely.iter().collect();
+        zoradene.sort_by_key(|d| (d.cislo_dielu.unwrap_or(u32::MAX), d.nazov.clone()));
+        let pred: Vec<&SuhrnPolozky> = match zoradene.iter().position(|d| d.id == s.id) {
+            Some(i) => zoradene[..i].to_vec(),
+            None => match s.cislo_dielu {
+                Some(c) => {
+                    zoradene.iter().copied().filter(|d| d.cislo_dielu.is_some_and(|x| x < c)).collect()
+                }
+                None => Vec::new(),
+            },
+        };
+        if let Some(d) = najblizsi(&pred) {
+            return Predosly::Diel(d);
+        }
+        let n = sezona.cislo_sezony.unwrap_or(0);
+        let predosla = sezony
+            .iter()
+            .filter(|z| z.cislo_sezony.is_some_and(|c| c > 0 && c < n))
+            .max_by_key(|z| z.cislo_sezony);
+        let Some(predosla) = predosla else { return Predosly::Ziadny };
+        let Some(diely) = h.diely.get(&predosla.id) else { return Predosly::Treba(predosla.id.clone()) };
+        let mut zoradene: Vec<&SuhrnPolozky> = diely.iter().collect();
+        zoradene.sort_by_key(|d| (d.cislo_dielu.unwrap_or(u32::MAX), d.nazov.clone()));
+        najblizsi(&zoradene).map_or(Predosly::Ziadny, Predosly::Diel)
+    }
+
+    /// **Kinovňa – Predchádzajúca epizóda (C):** po stlačení alebo po deťoch – predošlý diel otvoriť (nový náhľad
+    /// nad týmto), keď nie je, tlačidlo skryť (zameranie ostane na susednom), inak čakať na deti.
+    fn po_detoch_predosleho(&mut self) -> AkciaS3 {
+        if !self.predosly.as_ref().is_some_and(|h| h.hladam) {
+            return AkciaS3::Nic;
+        }
+        match self.najdi_predosly() {
+            Predosly::Diel(id) => {
+                if let Some(h) = self.predosly.as_mut() {
+                    h.hladam = false;
+                }
+                AkciaS3::Otvor(id)
+            }
+            Predosly::Ziadny => {
+                self.predosly = None;
+                self.bez_predosleho = true;
+                let zamerany = self.druhy.get(self.tlacidlo).copied();
+                self.rozloz();
+                self.tlacidlo = zamerany
+                    .and_then(|z| self.druhy.iter().position(|d| *d == z))
+                    .unwrap_or(self.tlacidlo)
+                    .min(self.druhy.len().saturating_sub(1));
+                Self::cela()
+            }
+            Predosly::Treba(_) => AkciaS3::Nic,
+        }
+    }
+
     /// Tlačidlá hlavnej časti (poradie zodpovedá `roz.tlacidla`).
     fn zostav_druhy(&self) -> Vec<DruhTlacidla> {
         let s = &self.detail.suhrn;
@@ -1045,6 +1162,13 @@ impl DetailS3 {
             }
             if self.detail.verzie.len() > 1 {
                 v.push(DruhTlacidla::Verzia);
+            }
+        }
+        // Kinovňa – epizódy (C): v náhľade dielu cesta k seriálu a k predošlému dielu
+        if s.druh == DruhPolozky::Diel && s.serial_id.is_some() {
+            v.push(DruhTlacidla::Serial);
+            if self.ma_predosly() {
+                v.push(DruhTlacidla::Predosly);
             }
         }
         v.extend([
@@ -1097,6 +1221,8 @@ impl DetailS3 {
             )
             .to_string(),
             DruhTlacidla::DoZoznamu => texty::text(j, "s3.detail.do_zoznamu").to_string(),
+            DruhTlacidla::Serial => texty::text(j, "s3.detail.na_serial").to_string(),
+            DruhTlacidla::Predosly => texty::text(j, "s3.detail.predosla_epizoda").to_string(),
         }
     }
 
@@ -1145,6 +1271,8 @@ impl DetailS3 {
                 }
             }
             DruhTlacidla::DoZoznamu => Ikona::Plus,
+            DruhTlacidla::Serial => Ikona::Serial,
+            DruhTlacidla::Predosly => Ikona::Predosla,
         }
     }
 
@@ -2120,6 +2248,19 @@ impl DetailS3 {
     }
 
     fn deti(&mut self, rodic: String, deti: &mut Vec<SuhrnPolozky>) -> AkciaS3 {
+        // Kinovňa – Predchádzajúca epizóda (C): náhľad dielu dostáva len deti, ktoré si vypýtal pri hľadaní
+        if !self.je_serial() {
+            let serial = self.detail.suhrn.serial_id.clone();
+            let Some(h) = self.predosly.as_mut() else { return AkciaS3::Nic };
+            if serial.as_deref() == Some(rodic.as_str()) {
+                h.sezony = Some(std::mem::take(deti));
+            } else if h.sezony.as_ref().is_some_and(|z| z.iter().any(|x| x.id == rodic)) {
+                h.diely.insert(rodic, std::mem::take(deti));
+            } else {
+                return AkciaS3::Nic;
+            }
+            return self.po_detoch_predosleho();
+        }
         if rodic == self.detail.suhrn.id {
             if !self.je_serial() {
                 return AkciaS3::Nic;
@@ -2362,6 +2503,19 @@ impl DetailS3 {
                     return AkciaS3::Oznac { id: s.id, co, zapnut };
                 }
                 AkciaS3::Oznac { id: s.id, co, zapnut }
+            }
+            // Kinovňa – epizódy (C): seriál o úroveň vyššie (nový detail nad týmto – Späť sa vráti na diel)
+            DruhTlacidla::Serial => s.serial_id.map_or(AkciaS3::Nic, AkciaS3::Otvor),
+            // Kinovňa – epizódy (C): predošlý diel z detí seriálu; čo chýba, vypýta hostiteľ (potrebne_deti) a
+            // náhľad predošlého dielu sa otvorí, keď prídu ([`Self::po_detoch_predosleho`]); opakované stlačenie po
+            // chybe siete vypýta chýbajúce deti znova
+            DruhTlacidla::Predosly => {
+                let h = self.predosly.get_or_insert_with(HladaniePredosleho::default);
+                h.hladam = true;
+                if let Predosly::Treba(id) = self.najdi_predosly() {
+                    self.ziadane_deti.remove(&id);
+                }
+                self.po_detoch_predosleho()
             }
             // H207: okno so zoznamami používateľa – zoznamy (aj obnovu) dá hostiteľ; doterajšie ostanú do odpovede
             DruhTlacidla::DoZoznamu => {
@@ -2894,7 +3048,11 @@ impl DetailS3 {
     pub fn potrebne_deti(&mut self) -> Vec<String> {
         self.verzia = crate::domov::nova_verzia();
         if !self.je_serial() {
-            return Vec::new();
+            // Kinovňa – Predchádzajúca epizóda (C): len po stlačení tlačidla
+            return match self.predosly.as_ref().filter(|h| h.hladam).map(|_| self.najdi_predosly()) {
+                Some(Predosly::Treba(id)) if self.ziadane_deti.insert(id.clone()) => vec![id],
+                _ => Vec::new(),
+            };
         }
         let id = match &self.sezony {
             None => self.detail.suhrn.id.clone(),
