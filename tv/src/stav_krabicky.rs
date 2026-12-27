@@ -688,7 +688,9 @@ impl StavKrabicky {
 
     /// „Čo je nové“ je najľavejšie – vľavo od tlačidla inštalácie (keď je), inak od „Skontrolovať teraz“.
     fn tlacidlo_noviniek_v(&self, k: &Kreslic, ro: &Rozlozenie) -> Obdlznik {
-        let vpravo = self.tlacidlo_instalacie_v(k, ro).unwrap_or_else(|| self.tlacidlo_v(k, ro));
+        // vlastník 27. 12.: tlačidlo inštalácie je vždy (bez novej verzie šedé) – „Čo je nové“ je vždy vľavo od neho
+        let popis = self.popis_instalacie().unwrap_or("stav.instalacia.tlacidlo");
+        let vpravo = self.obdlznik_instalacie(k, ro, popis);
         let w = self.sirka_noviniek(k, ro);
         Obdlznik::novy(vpravo.x - self.medzera_tlacidiel() - w, vpravo.y, w, vpravo.h)
     }
@@ -721,7 +723,8 @@ impl StavKrabicky {
             + 2.0 * st.rozmer(24.0);
         // Novinky (C), H470: vedľa je „Čo je nové“ (a tlačidlo inštalácie) – najviac tretina panela, s inštaláciou
         // štvrtina (všetky tri sa zmestia, inštalácia dostane zvyšok)
-        let podiel = if self.udaje.instalacia.is_some() { 4.0 } else { 3.0 };
+        // vlastník 27. 12.: tlačidlo inštalácie je vidieť vždy (bez novej verzie šedé) – miesto je vždy pre tri
+        let podiel = 4.0;
         let w = w.min((a.w - 2.0 * ro.p) / podiel);
         Obdlznik::novy(a.x + a.w - ro.p - RAMIK_TLACIDLA - w, a.y + ro.p + RAMIK_TLACIDLA, w, h)
     }
@@ -744,6 +747,11 @@ impl StavKrabicky {
 
     fn tlacidlo_instalacie_v(&self, k: &Kreslic, ro: &Rozlozenie) -> Option<Obdlznik> {
         let popis = self.popis_instalacie()?;
+        Some(self.obdlznik_instalacie(k, ro, popis))
+    }
+
+    /// Miesto tlačidla inštalácie pre popis `popis` – aj keď nie je čo inštalovať (šedé, vlastník 27. 12.).
+    fn obdlznik_instalacie(&self, k: &Kreslic, ro: &Rozlozenie, popis: &str) -> Obdlznik {
         let st = &self.stupnica;
         let b = self.tlacidlo_v(k, ro);
         let a = ro.aktualizacie;
@@ -753,7 +761,7 @@ impl StavKrabicky {
         // najviac po „Čo je nové“ pri ľavom okraji panela (nadpis panela sa skráti – tlačidlo je dôležitejšie)
         let lavy = a.x + ro.p + RAMIK_TLACIDLA + self.sirka_noviniek(k, ro) + medzera;
         let w = w.min(b.x - medzera - lavy).max(0.0);
-        Some(Obdlznik::novy(b.x - medzera - w, b.y, w, b.h))
+        Obdlznik::novy(b.x - medzera - w, b.y, w, b.h)
     }
 
     /// Rozloženie: štatistiky vľavo a grafy vpravo; pri úzkej ploche grafy pod štatistikami alebo vôbec.
@@ -889,6 +897,23 @@ impl StavKrabicky {
         ];
         if let (Some(bi), Some(p)) = (self.tlacidlo_instalacie_v(&k, &ro), self.popis_instalacie()) {
             tlacidla.push((bi, p, TlacidloStavu::Instalacia));
+        } else {
+            // vlastník 27. 12.: bez novej verzie šedé „Nainštalovať teraz“ – nedá sa naň prejsť ani stlačiť
+            let o = self.obdlznik_instalacie(&k, &ro, "stav.instalacia.tlacidlo");
+            if o.w > 0.0 {
+                let lem = r(3.0).max(2.0);
+                k.obdlznik_a(o.x, o.y, o.w, o.h, o.h / 2.0, t.text_vypnuty, 0.5);
+                k.obdlznik(
+                    o.x + lem,
+                    o.y + lem,
+                    o.w - 2.0 * lem,
+                    o.h - 2.0 * lem,
+                    (o.h - 2.0 * lem) / 2.0,
+                    t.plocha_vyssia,
+                );
+                let popis = skrat(&k, texty::text(j, "stav.instalacia.tlacidlo"), o.w - r(24.0), st.text);
+                k.text_v_strede(&popis, o.x, o.w, z_riadku(o.y), st.text, t.text_vypnuty);
+            }
         }
         for (o, kl, tl) in &tlacidla {
             let zamerane = self.zamerane == *tl;
