@@ -1861,9 +1861,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "orchidea-aac-dekoder"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "orchidea-jadro"
+version = "0.1.0"
+
+[[package]]
+name = "orchidea-media"
+version = "0.1.0"
+dependencies = [
+ "orchidea-aac-dekoder",
+ "orchidea-jadro",
+ "orchidea-pomocky",
+ "orchidea-zariadenie",
+]
+
+[[package]]
+name = "orchidea-pomocky"
+version = "0.1.0"
+
+[[package]]
 name = "orchidea-prehravanie"
 version = "0.1.0"
 dependencies = [
+ "orchidea-media",
  "windows",
  "windows-numerics",
 ]
@@ -1872,11 +1898,16 @@ dependencies = [
 name = "orchidea-skuska-obrazu"
 version = "0.1.0"
 dependencies = [
+ "orchidea-media",
  "orchidea-prehravanie",
  "tauri",
  "tauri-build",
  "windows",
 ]
+
+[[package]]
+name = "orchidea-zariadenie"
+version = "0.1.0"
 
 [[package]]
 name = "pango"

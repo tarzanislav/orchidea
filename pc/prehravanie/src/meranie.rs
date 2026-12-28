@@ -124,7 +124,8 @@ pub struct Rytmus {
     /// trvanie jednej snímky v sekundách
     perioda: f64,
     predosly: Option<f64>,
-    /// zlomok periódy, o ktorý sa budenie líši od rytmu; pomaly sa zabúda, aby nepresná perióda nenarástla do straty
+    /// zlomok periódy, o ktorý sa budenie líši od rytmu; pomaly sa zabúda, aby perióda nepresná do 0,5 %
+    /// nenarástla do straty
     zvysok: f64,
     poradie: u32,
     periody: u32,
@@ -148,7 +149,7 @@ impl Rytmus {
         if let Some(p) = self.predosly {
             let e = (cas - p) / self.perioda + self.zvysok;
             let n = e.round().clamp(0.0, 1e6);
-            self.zvysok = (e - n).clamp(-0.5, 0.5) * 0.95;
+            self.zvysok = (e - n).clamp(-0.5, 0.5) * 0.99;
             self.periody = self.periody.wrapping_add(n as u32);
         }
         self.predosly = Some(cas);
@@ -184,6 +185,36 @@ impl Rozdelenie {
         // najbližšie poradie: aspoň daný podiel hodnôt je menší alebo rovný
         let poradie = |p: f64| h[((h.len() as f64 * p).ceil() as usize).clamp(1, h.len()) - 1];
         Some(Self { pocet: h.len(), median: poradie(0.5), p90: poradie(0.9), najviac })
+    }
+}
+
+/// Ako idú hodiny zvukovej karty oproti hodinám počítača.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChodHodin {
+    /// o koľko milióntin sú rýchlejšie (kladné) alebo pomalšie; bežná karta do ±100
+    pub ppm: f64,
+    /// najväčšia odchýlka jedného merania od rovnomerného chodu
+    pub odchylka_ms: f64,
+}
+
+impl ChodHodin {
+    /// Preloží meraniami (čas počítača, čas zvuku; v sekundách) priamku. Potrebuje aspoň tri merania v rôznom čase.
+    pub fn z(merania: &[(f64, f64)]) -> Option<Self> {
+        let n = merania.len() as f64;
+        if merania.len() < 3 {
+            return None;
+        }
+        let (sx, sy) = merania.iter().fold((0.0, 0.0), |a, m| (a.0 + m.0, a.1 + m.1));
+        let (sx, sy) = (sx / n, sy / n);
+        let (xy, xx) = merania
+            .iter()
+            .fold((0.0, 0.0), |a, m| (a.0 + (m.0 - sx) * (m.1 - sy), a.1 + (m.0 - sx) * (m.0 - sx)));
+        if xx <= 0.0 {
+            return None;
+        }
+        let sklon = xy / xx;
+        let odchylka = merania.iter().map(|m| (m.1 - sy - sklon * (m.0 - sx)).abs()).fold(0.0, f64::max);
+        Some(Self { ppm: (sklon - 1.0) * 1e6, odchylka_ms: odchylka * 1000.0 })
     }
 }
 
@@ -288,6 +319,20 @@ mod skusky {
         let r = Rozdelenie::z(&[5.0, 1.0, 2.0, 3.0, 4.0, 6.0, 7.0, 8.0, 9.0, 100.0]).unwrap_or_default();
         assert_eq!((r.pocet, r.median, r.p90, r.najviac), (10, 5.0, 9.0, 100.0));
         assert_eq!(Rozdelenie::z(&[f64::NAN, 2.0]).map(|r| r.median), Some(2.0));
+    }
+
+    #[test]
+    fn chod_hodin_zvuku() {
+        // karta ide o 50 milióntin rýchlejšie, jedno meranie je o 3 ms vedľa
+        let mut m: Vec<(f64, f64)> =
+            (0..400).map(|i| (1000.0 + f64::from(i) * 0.25, f64::from(i) * 0.25 * 1.000_05)).collect();
+        let c = ChodHodin::z(&m).unwrap_or(ChodHodin { ppm: 0.0, odchylka_ms: 9.0 });
+        assert!((c.ppm - 50.0).abs() < 0.01 && c.odchylka_ms < 1e-3, "{c:?}");
+        m[200].1 += 0.003;
+        let c = ChodHodin::z(&m).unwrap_or(ChodHodin { ppm: 0.0, odchylka_ms: 9.0 });
+        assert!((c.ppm - 50.0).abs() < 1.0 && (c.odchylka_ms - 3.0).abs() < 0.05, "{c:?}");
+        assert_eq!(ChodHodin::z(&m[..2]), None);
+        assert_eq!(ChodHodin::z(&[(1.0, 1.0); 5]), None);
     }
 
     #[test]

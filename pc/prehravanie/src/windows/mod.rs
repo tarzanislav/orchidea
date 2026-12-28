@@ -9,6 +9,7 @@ pub mod plocha;
 pub mod premietac;
 pub mod vzor;
 pub mod zataz;
+pub mod zvuk;
 
 pub use ::windows::Win32::Foundation::HWND;
 pub use ::windows::core::Result;

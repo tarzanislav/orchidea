@@ -17,6 +17,7 @@ tauri-build = { version = "2.8.1", default-features = false }
 
 [dependencies]
 orchidea-prehravanie = { path = ".." }
+orchidea-media = { path = "../../../media" }
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "custom-protocol"] }

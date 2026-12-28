@@ -17,6 +17,8 @@ mod okno;
 mod oko;
 #[cfg(windows)]
 mod priebeh;
+#[cfg(windows)]
+mod ticho;
 
 #[cfg(windows)]
 fn main() {

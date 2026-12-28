@@ -367,9 +367,14 @@ impl Priebeh<'_> {
     fn film(&mut self, p: &Premietac, i: usize, sekund: u64) -> Krok<()> {
         p.hraj(true);
         self.stranka("film", &format!("{{cast:{},sekund:{sekund}}}", i + 1));
+        // pri druhom prehrávaní ide aj zvuk (ticho): zmerajú sa hodiny zvukovej karty
+        let zvuk = (i > 0).then(crate::ticho::Ticho::spusti);
         self.nechaj(Duration::from_secs(3))?;
         let _ = p.vezmi();
         let procesor = self.zmeraj(Duration::from_secs(sekund))?;
+        if let Some(z) = zvuk {
+            self.vysledok.hlavicka.push(z.skonci());
+        }
         self.vysledok.behy[i].film = Some(film(p.vezmi(), procesor));
         Ok(())
     }
