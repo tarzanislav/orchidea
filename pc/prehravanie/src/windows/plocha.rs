@@ -12,12 +12,13 @@
 //! prehrávača ([`super::platno`]) alebo skúšky ([`super::premietac`]); keď sa zmení rozmer videa, prepočíta si miesto
 //! sama.
 
-use crate::umiestnenie::Obdlznik;
+use super::cas;
+use crate::umiestnenie::{Obdlznik, Presun};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
-    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR, DCompositionCreateDevice, IDCompositionDevice,
-    IDCompositionTarget, IDCompositionVisual,
+    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR, DCompositionCreateDevice, IDCompositionAnimation,
+    IDCompositionDevice, IDCompositionTarget, IDCompositionTransform, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -61,6 +62,8 @@ struct Miesto {
     zobrazene: (u32, u32),
     /// kde v okne smie obraz byť; doň sa vpíše bez skreslenia
     oblast: Option<Obdlznik>,
+    /// kde obraz je alebo kam sa práve presúva
+    presun: Option<Presun>,
 }
 
 // SAFETY: DirectComposition aj DXGI sú voľne použiteľné z viacerých vlákien, okno sa z cudzieho vlákna mení len
@@ -116,7 +119,7 @@ impl Plocha {
         let retaz: IDXGISwapChain2 = retaz.cast()?;
         // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
         unsafe { retaz.SetMaximumFrameLatency(2)? };
-        let miesto = Mutex::new(Miesto { video, zobrazene: video, oblast: None });
+        let miesto = Mutex::new(Miesto { video, zobrazene: video, oblast: None, presun: None });
         Ok(Self { retaz, hostenie, miesto })
     }
 
@@ -128,10 +131,21 @@ impl Plocha {
         self.miesto().video
     }
 
-    /// Kde v okne smie obraz byť. Drží sa aj pri zmene videa; `None` = obraz sa neposúva sám.
+    /// Kde v okne smie obraz byť. Drží sa aj pri zmene videa; `None` = obraz sa neposúva sám. Keď sa obraz práve
+    /// presúva, zvyšok cesty dokončí k novému miestu (zmena veľkosti okna počas zmenšovania do rohu).
     pub fn nastav_oblast(&self, oblast: Option<Obdlznik>) -> Result<()> {
         self.miesto().oblast = oblast;
         self.prepocitaj()
+    }
+
+    /// To isté, ale obraz sa tam plynulo presunie za `za_ms` z miesta, kde práve je.
+    pub fn presun_do(&self, oblast: Obdlznik, za_ms: u32) -> Result<()> {
+        let kam = {
+            let mut m = self.miesto();
+            m.oblast = Some(oblast);
+            oblast.vpis(m.zobrazene)
+        };
+        kam.map_or(Ok(()), |kam| self.umiestni_za(kam, i64::from(za_ms.min(2_000)) * 1_000_000))
     }
 
     /// Snímky budú mať iný rozmer. Volať z vlákna, ktoré do plochy kreslí, keď už nedrží žiadnu jej snímku.
@@ -156,7 +170,9 @@ impl Plocha {
 
     fn prepocitaj(&self) -> Result<()> {
         let m = *self.miesto();
-        m.oblast.and_then(|o| o.vpis(m.zobrazene)).map_or(Ok(()), |kam| self.umiestni(kam))
+        let Some(kam) = m.oblast.and_then(|o| o.vpis(m.zobrazene)) else { return Ok(()) };
+        let zostava = m.presun.map_or(0, |p| p.zaciatok_ns.saturating_add(p.trvanie_ns) - cas::teraz_ns());
+        self.umiestni_za(kam, zostava.max(0))
     }
 
     /// Reťaz snímok pre vlákno premietania.
@@ -164,22 +180,37 @@ impl Plocha {
         self.retaz.clone()
     }
 
-    /// Posunie a zväčší obraz v okne.
+    /// Posunie a zväčší obraz v okne hneď.
     pub fn umiestni(&self, kam: Obdlznik) -> Result<()> {
-        let video = self.video();
+        self.umiestni_za(kam, 0)
+    }
+
+    fn umiestni_za(&self, kam: Obdlznik, trvanie_ns: i64) -> Result<()> {
+        let mut m = self.miesto();
+        let teraz = cas::teraz_ns();
+        let ciel = kam.cisla();
+        let od = m.presun.map_or(ciel, |p| p.poloha(teraz));
+        // celé body sa pohybom nedajú dosiahnuť presne, preto až po ňom; krátky zvyšok netreba hýbať
+        let trvanie_ns = if od == ciel || trvanie_ns < 10_000_000 { 0 } else { trvanie_ns };
+        let p = Presun { od, kam: ciel, zaciatok_ns: teraz, trvanie_ns };
+        let video = [m.video.0.max(1), m.video.1.max(1)].map(f64::from);
         // SAFETY: objekty sú platné; podradené okno sa mení odloženou správou, aby vlákna na seba nečakali
         unsafe {
             match &self.hostenie {
                 Hostenie::Kompozicia { zariadenie, vrstva, .. } => {
-                    vrstva.SetTransform2(&windows_numerics::Matrix3x2 {
-                        M11: kam.sirka as f32 / video.0.max(1) as f32,
-                        M12: 0.0,
-                        M21: 0.0,
-                        M22: kam.vyska as f32 / video.1.max(1) as f32,
-                        M31: kam.x as f32,
-                        M32: kam.y as f32,
-                    })?;
-                    zariadenie.Commit()
+                    if trvanie_ns == 0 {
+                        vrstva.SetTransform2(&windows_numerics::Matrix3x2 {
+                            M11: (ciel[2] / video[0]) as f32,
+                            M12: 0.0,
+                            M21: 0.0,
+                            M22: (ciel[3] / video[1]) as f32,
+                            M31: ciel[0] as f32,
+                            M32: ciel[1] as f32,
+                        })?;
+                    } else {
+                        vrstva.SetTransform(&pohyb(zariadenie, &p, video)?)?;
+                    }
+                    zariadenie.Commit()?;
                 }
                 Hostenie::Podokno(h) => SetWindowPos(
                     *h,
@@ -189,9 +220,11 @@ impl Plocha {
                     kam.sirka.cast_signed(),
                     kam.vyska.cast_signed(),
                     SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                ),
+                )?,
             }
         }
+        m.presun = Some(p);
+        Ok(())
     }
 
     pub fn ukaz(&self, ano: bool) -> Result<()> {
@@ -212,6 +245,33 @@ impl Plocha {
                 }
             }
         }
+    }
+}
+
+/// Presun, ktorý celý vykoná skladanie obrazovky; program pri ňom nič nerobí.
+fn pohyb(z: &IDCompositionDevice, p: &Presun, video: [f64; 2]) -> Result<IDCompositionTransform> {
+    let trvanie_s = p.trvanie_ns as f64 / 1e9;
+    let krivka = |a: f64, b: f64| -> Result<IDCompositionAnimation> {
+        let [c, l, q, k] = Presun::mnohoclen(a, b, trvanie_s);
+        // SAFETY: platné zariadenie; úsek začína nulou a končí pred svojím koncom
+        unsafe {
+            let v = z.CreateAnimation()?;
+            v.AddCubic(0.0, c, l, q, k)?;
+            v.End(trvanie_s, b as f32)?;
+            Ok(v)
+        }
+    };
+    let [x, y, s, v] = std::array::from_fn(|i| (p.od[i], p.kam[i]));
+    // SAFETY: všetky objekty sú z toho istého zariadenia
+    unsafe {
+        let mierka = z.CreateScaleTransform()?;
+        mierka.SetScaleX(&krivka(s.0 / video[0], s.1 / video[0])?)?;
+        mierka.SetScaleY(&krivka(v.0 / video[1], v.1 / video[1])?)?;
+        let miesto = z.CreateTranslateTransform()?;
+        miesto.SetOffsetX(&krivka(x.0, x.1)?)?;
+        miesto.SetOffsetY(&krivka(y.0, y.1)?)?;
+        // najprv zväčšiť, potom posunúť
+        z.CreateTransformGroup(&[Some(mierka.cast()?), Some(miesto.cast()?)])?.cast()
     }
 }
 

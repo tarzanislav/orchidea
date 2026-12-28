@@ -2,6 +2,7 @@
 //! Beh bez človeka (CI): pustí súbor, pozastaví, posunie, dohrá a zapíše, čo sa dialo.
 
 use crate::okno::{Program, pusti};
+use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
 use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
@@ -52,11 +53,20 @@ impl Beh {
         okno.run_on_main_thread(move || pusti(&o, cesta)).map_err(|e| e.to_string())?;
         cakaj(&p, 15, |s| s.faza == Faza::Hra)?;
         let _ = writeln!(zapis, "hrá po {} ms", od.elapsed().as_millis());
+        // prvé titulky, ak ich film má
+        let s = p.stav();
+        let titulky = s.stopy.iter().position(|x| x.druh == DruhStopy::Titulky);
+        p.prikaz(Prikaz::Titulky(titulky));
         p.zataz();
         sleep(Duration::from_millis(1_500));
+        let texty: Vec<String> = teraz(&p).texty.iter().map(|t| t.text()).collect();
+        let _ = writeln!(zapis, "titulky: {texty:?}");
+        if titulky.is_some() && texty.is_empty() {
+            return Err("titulky sa neukázali".into());
+        }
         // znamenie pre ci.ps1, že sa môže pozrieť na obrazovku
         let _ = std::fs::write(self.vysledok.with_extension("hra"), "");
-        sleep(Duration::from_millis(3_500));
+        sleep(Duration::from_millis(3_400));
         let s = teraz(&p);
         let _ = writeln!(
             zapis,
@@ -89,6 +99,10 @@ impl Beh {
         let _ = okno.set_fullscreen(true);
         sleep(Duration::from_secs(1));
         let _ = okno.set_fullscreen(false);
+        sleep(Duration::from_millis(300));
+        p.do_rohu(okno, true);
+        sleep(Duration::from_millis(700));
+        let _ = std::fs::write(self.vysledok.with_extension("roh"), "");
         cakaj(&p, 10, |s| s.faza == Faza::Skoncene)?;
         let s = teraz(&p);
         let _ = writeln!(

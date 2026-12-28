@@ -89,7 +89,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 1. Kde je obraz, tam musí byť stránka **celá priehľadná** (aj `html` a `body`). Mimo obrazu má vlastné pozadie.
 2. `plocha` je v bodoch obrazovky: `getBoundingClientRect()` × `devicePixelRatio`. Posiela sa pri zmene, nie pri každom
    prekreslení. Obraz cez celé okno stačí ohlásiť raz (`"kde":"okno"`), pri zmene veľkosti ho drží motor sám.
-3. Zmenšenie do rohu animuje motor: stránka pošle cieľ a `za_ms` (napríklad 220) a svoje ovládanie hýbe rovnako dlho.
+3. Zmenšenie do rohu animuje motor: stránka pošle cieľ a `za_ms` (napríklad 220) a svoje ovládanie hýbe rovnako dlho
+   krivkou `cubic-bezier(.333, 1, .667, 1)`, ktorá sa s motorom presne zhoduje.
    Keď sa počas pohybu zmení veľkosť okna (F11), motor pokračuje z miesta, kde obraz práve je, k cieľu prepočítanému na
    nové okno: `"okno"` si prepočíta sám, pri obdĺžniku mu stránka pošle nový cieľ a pohyb nezačína odznova.
 4. Nad obrazom smie byť čokoľvek polopriehľadné. **Rozmazanie pozadia (`backdrop-filter`) obraz nerozmaže**, lebo
@@ -141,7 +142,7 @@ p.prikaz(Prikaz::Pozastav(true));
 | Z tabuľky príkazov | Stav |
 |---|---|
 | `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
-| `plocha` | umiestnenie áno, animácia `za_ms` ešte nie |
+| `plocha` | motor vie: `Plocha::nastav_oblast` hneď, `presun_do(oblast, za_ms)` plynulo |
 | `pomer`, `nazivo` | ešte nie |
 | textové titulky (SRT, ASS, WebVTT, MP4) | motor vie; obrázkové (DVB, PGS) ešte nie |
 | obraz | H.264 procesorom, aj prekladaný (1080i, 576i); grafická karta je napísaná, čaká na overenie; HEVC ešte nie |

@@ -96,7 +96,10 @@ function zobud() {
 
 const prepni = () => posli(s.stav === 'hra' || s.stav === 'nacitava' ? 'pozastavit' : 'pokracovat')
 
-$('vyber').onclick = $('iny').onclick = () => posli('prehrat')
+$('vyber').onclick = $('iny').onclick = () => {
+  $('roh').setAttribute('aria-pressed', false)
+  posli('prehrat')
+}
 $('hraj').onclick = prepni
 $('cela').onclick = () => posli('cela_obrazovka')
 $('hlasitost').oninput = (e) => posli('hlasitost', Number(e.target.value))
@@ -106,6 +109,11 @@ $('os').oninput = () => { tahane = true; kresli() }
 $('os').onchange = (e) => {
   tahane = false
   posli('posun_na', Number(e.target.value))
+}
+$('roh').onclick = () => {
+  const roh = $('roh').getAttribute('aria-pressed') !== 'true'
+  $('roh').setAttribute('aria-pressed', roh)
+  posli('do_rohu', roh ? 1 : 0)
 }
 $('ukaz-udaje').onclick = () => {
   const ukaz = $('udaje').hidden

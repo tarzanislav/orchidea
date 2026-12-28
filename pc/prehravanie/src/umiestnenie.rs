@@ -48,6 +48,42 @@ impl Obdlznik {
     }
 }
 
+/// Plynulý presun obrazu na nové miesto: na začiatku rýchlo, ku koncu spomalí.
+///
+/// Stránka hýbe svojím ovládaním rovnako, keď použije `cubic-bezier(.333, 1, .667, 1)` – to je presne táto krivka.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Presun {
+    pub od: [f64; 4],
+    pub kam: [f64; 4],
+    pub zaciatok_ns: i64,
+    pub trvanie_ns: i64,
+}
+
+impl Obdlznik {
+    /// x, y, šírka, výška
+    pub fn cisla(self) -> [f64; 4] {
+        [f64::from(self.x), f64::from(self.y), f64::from(self.sirka), f64::from(self.vyska)]
+    }
+}
+
+impl Presun {
+    /// Kde je obraz v čase `t`.
+    pub fn poloha(&self, t: i64) -> [f64; 4] {
+        if t >= self.zaciatok_ns.saturating_add(self.trvanie_ns) || self.trvanie_ns <= 0 {
+            return self.kam;
+        }
+        let u = (t - self.zaciatok_ns).max(0) as f64 / self.trvanie_ns as f64;
+        let k = 1.0 - (1.0 - u).powi(3);
+        std::array::from_fn(|i| self.od[i] + (self.kam[i] - self.od[i]) * k)
+    }
+
+    /// Tá istá krivka z hodnoty `a` do `b` ako mnohočlen času v sekundách (konštanta, t, t², t³).
+    pub fn mnohoclen(a: f64, b: f64, trvanie_s: f64) -> [f32; 4] {
+        let (d, t) = (b - a, trvanie_s);
+        [a, 3.0 * d / t, -3.0 * d / (t * t), d / (t * t * t)].map(|v| v as f32)
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -74,6 +110,28 @@ mod skusky {
         assert_eq!(zobrazeny_rozmer((720, 576), None), (720, 576));
         let cast = Obdlznik { x: 100, y: 50, sirka: 1000, vyska: 1000 };
         assert_eq!(cast.vpis((1920, 1080)), o(100, 268, 1000, 563));
+    }
+
+    #[test]
+    fn presun_obrazu() {
+        let (a, b) = ([0.0, 0.0, 1920.0, 1080.0], [1400.0, 780.0, 480.0, 270.0]);
+        let p = Presun { od: a, kam: b, zaciatok_ns: 1_000, trvanie_ns: 220_000_000 };
+        assert_eq!((p.poloha(0), p.poloha(1_000)), (a, a));
+        assert_eq!((p.poloha(220_001_000), p.poloha(i64::MAX)), (b, b));
+        let mut pred = a;
+        for i in 1..=220 {
+            let u = p.poloha(1_000 + i * 1_000_000);
+            assert!(u[0] >= pred[0] && u[2] <= pred[2], "bez návratu");
+            assert!((u[2] / u[3] - 16.0 / 9.0).abs() < 1e-9, "tvar sa počas pohybu nemení");
+            // skladanie obrazovky počíta to isté mnohočlenom
+            let m = Presun::mnohoclen(a[0], b[0], 0.22).map(f64::from);
+            let s = i as f64 / 1000.0;
+            let x = m[0] + s * (m[1] + s * (m[2] + s * m[3]));
+            assert!((x - u[0]).abs() < 0.1, "{i} ms: {x} a {}", u[0]);
+            pred = u;
+        }
+        // za polovicu času prejde sedem osmín cesty
+        assert!((p.poloha(110_001_000)[0] - 1400.0 * 0.875).abs() < 1e-6);
     }
 
     #[test]

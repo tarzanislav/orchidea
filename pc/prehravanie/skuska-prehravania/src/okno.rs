@@ -28,6 +28,8 @@ use tauri::webview::{Color, NewWindowResponse};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const OKNO: &str = "hlavne";
+/// Ako dlho sa obraz zmenšuje do rohu.
+const PRESUN_MS: u32 = 220;
 
 /// Hrajúci film. Poradie je dôležité: prehrávač musí skončiť skôr, ako zanikne plocha.
 struct Film {
@@ -44,14 +46,25 @@ pub struct Program {
     zataz: Mutex<Option<(Spotreba, Instant)>>,
     /// stránka je načítaná a počúva
     pub pripravena: AtomicBool,
+    /// obraz je zmenšený v rohu okna
+    v_rohu: AtomicBool,
 }
 
 fn zamok<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn cele_okno((sirka, vyska): (u32, u32)) -> Option<Obdlznik> {
-    (sirka > 0 && vyska > 0).then_some(Obdlznik { x: 0, y: 0, sirka, vyska })
+/// Celé okno, alebo jeho pravý dolný roh (tretina šírky).
+fn oblast((sirka, vyska): (u32, u32), v_rohu: bool) -> Option<Obdlznik> {
+    if sirka == 0 || vyska == 0 {
+        return None;
+    }
+    if !v_rohu {
+        return Some(Obdlznik { x: 0, y: 0, sirka, vyska });
+    }
+    let (s, v) = ((sirka / 3).max(1), (sirka / 3 * 9 / 16).max(1));
+    let od_kraja = |cele: u32, cast: u32| (cele.saturating_sub(cast + 32)).cast_signed();
+    Some(Obdlznik { x: od_kraja(sirka, s), y: od_kraja(vyska, v), sirka: s, vyska: v })
 }
 
 impl Program {
@@ -84,7 +97,8 @@ impl Program {
         let hwnd = HWND(okno.hwnd()?.0);
         let plocha = Arc::new(Plocha::nova(&g, hwnd, Sposob::Kompozicia, (1280, 720))?);
         let v = okno.inner_size()?;
-        plocha.nastav_oblast(cele_okno((v.width, v.height)))?;
+        self.v_rohu.store(false, Ordering::Relaxed);
+        plocha.nastav_oblast(oblast((v.width, v.height), false))?;
         plocha.ukaz(true)?;
         let n = Nastavenie {
             zdroj: Box::new(move || {
@@ -111,9 +125,20 @@ impl Program {
 
     fn zmena_okna(&self, rozmer: (u32, u32)) {
         if let Some(f) = zamok(&self.film).as_ref()
-            && let Some(o) = cele_okno(rozmer)
+            && let Some(o) = oblast(rozmer, self.v_rohu.load(Ordering::Relaxed))
         {
             let _ = f.plocha.nastav_oblast(Some(o));
+        }
+    }
+
+    /// Plynulo zmenší obraz do rohu alebo ho vráti na celé okno.
+    pub fn do_rohu(&self, okno: &WebviewWindow, ano: bool) {
+        self.v_rohu.store(ano, Ordering::Relaxed);
+        if let Some(f) = zamok(&self.film).as_ref()
+            && let Ok(v) = okno.inner_size()
+            && let Some(o) = oblast((v.width, v.height), ano)
+        {
+            let _ = f.plocha.presun_do(o, PRESUN_MS);
         }
     }
 }
@@ -190,6 +215,7 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
             program.pripravena.store(true, Ordering::Relaxed);
             program.prikaz(Prikaz::Stav);
         }
+        "do_rohu" => program.do_rohu(&okno, h > 0.0),
         "cela_obrazovka" => {
             let _ = okno.set_fullscreen(!okno.is_fullscreen().unwrap_or(false));
         }
@@ -232,6 +258,7 @@ pub fn spusti() {
             skupina,
             zataz: Mutex::new(None),
             pripravena: AtomicBool::new(false),
+            v_rohu: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![prehravac, zataz])
         .setup(move |app| {
