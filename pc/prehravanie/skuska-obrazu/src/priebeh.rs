@@ -284,7 +284,10 @@ impl Priebeh<'_> {
         let koniec = Instant::now() + Duration::from_secs(if self.n.sam { 40 } else { 180 });
         while b.klik_motor_ms.len() < KLIKOV && Instant::now() < koniec {
             #[cfg(feature = "oko")]
-            self.oko.klikni();
+            {
+                self.nechaj(Duration::from_millis(300))?;
+                self.oko.klikni();
+            }
             if let Some(Sprava::Klik { kedy_s, prisiel_s, system_ms }) = self.cakaj(Duration::from_secs(1))? {
                 p.klik(kedy_s);
                 b.klik_motor_ms.push((prisiel_s - kedy_s) * 1000.0);
@@ -404,5 +407,12 @@ fn nazov(s: Sposob) -> &'static str {
 }
 
 fn film(m: Meranie, procesor: Option<f64>) -> Film {
-    Film { trvanie_s: m.trvanie_s, straty: m.straty, cesty: m.cesty, odhad: m.odhad, procesor }
+    Film {
+        trvanie_s: m.trvanie_s,
+        straty: m.straty,
+        rytmus: m.rytmus,
+        cesty: m.cesty,
+        odhad: m.odhad,
+        procesor,
+    }
 }

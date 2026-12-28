@@ -116,6 +116,57 @@ impl Straty {
     }
 }
 
+/// **Druhé, nezávislé počítanie strát podľa hodín:** systém pýta ďalšiu snímku v rytme obrazovky, takže čas medzi
+/// dvoma žiadosťami je násobok trvania snímky. Overuje údaje systému, ktoré napríklad vo virtuálnom počítači
+/// nezodpovedajú skutočnosti.
+#[derive(Debug, Clone)]
+pub struct Rytmus {
+    /// trvanie jednej snímky v sekundách
+    perioda: f64,
+    predosly: Option<f64>,
+    /// zlomok periódy, o ktorý sa budenie líši od rytmu; pomaly sa zabúda, aby nepresná perióda nenarástla do straty
+    zvysok: f64,
+    poradie: u32,
+    periody: u32,
+    straty: Straty,
+}
+
+impl Rytmus {
+    pub fn novy(perioda: f64) -> Self {
+        Self {
+            perioda: if perioda.is_finite() && perioda > 0.001 { perioda } else { 1.0 / 60.0 },
+            predosly: None,
+            zvysok: 0.0,
+            poradie: 0,
+            periody: 0,
+            straty: Straty::nove(1),
+        }
+    }
+
+    /// Systém si vypýtal ďalšiu snímku v čase `cas` (sekundy); `sekunda` = čas od začiatku merania.
+    pub fn ziadost(&mut self, cas: f64, sekunda: f64) {
+        if let Some(p) = self.predosly {
+            let e = (cas - p) / self.perioda + self.zvysok;
+            let n = e.round().clamp(0.0, 1e6);
+            self.zvysok = (e - n).clamp(-0.5, 0.5) * 0.95;
+            self.periody = self.periody.wrapping_add(n as u32);
+        }
+        self.predosly = Some(cas);
+        self.straty.vzorka(Vzorka { snimka: self.poradie, obnova: self.periody }, sekunda);
+        self.poradie = self.poradie.wrapping_add(1);
+    }
+
+    pub fn pauza(&mut self) {
+        self.predosly = None;
+        self.zvysok = 0.0;
+        self.straty.pauza();
+    }
+
+    pub fn straty(&self) -> &Straty {
+        &self.straty
+    }
+}
+
 /// Medián, 90. percentil a najväčšia hodnota.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rozdelenie {
@@ -205,6 +256,30 @@ mod skusky {
         s.pauza();
         prejdi(&mut s, &[(502, 20_000), (503, 20_001)]);
         assert_eq!((s.zobrazenych(), s.stratenych(), s.prerusenia()), (3, 0, 1));
+    }
+
+    #[test]
+    fn rytmus_podla_hodin() {
+        let t = 1.0 / 59.94;
+        // budenie kolíše o tretinu snímky a zadaná perióda je o 0,1 % vedľa: nič sa nestratilo
+        let mut r = Rytmus::novy(1.0 / 60.0);
+        for i in 0..36_000 {
+            let cas = f64::from(i) * t + f64::from(i * 7919 % 100) / 300.0 * t;
+            r.ziadost(cas, cas);
+        }
+        assert!(r.straty().stratenych() <= 1, "{}", r.straty().stratenych());
+        assert_eq!(r.straty().zobrazenych(), 35_999);
+        // každá stá snímka ostane o dve obnovy dlhšie
+        let mut r = Rytmus::novy(t);
+        let mut cas = 0.0;
+        for i in 1..=1000 {
+            r.ziadost(cas, cas);
+            cas += if i % 100 == 0 { 3.0 * t } else { t };
+        }
+        assert_eq!(r.straty().stratenych(), 18, "deväť zaseknutí po dve snímky, desiate je za koncom");
+        r.pauza();
+        r.ziadost(cas + 100.0, 0.0);
+        assert_eq!(r.straty().stratenych(), 18);
     }
 
     #[test]

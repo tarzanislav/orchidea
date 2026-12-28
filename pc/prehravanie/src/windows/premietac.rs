@@ -5,7 +5,7 @@
 
 use super::cas;
 use super::grafika::Grafika;
-use crate::meranie::{Straty, Vzorka, interval_pre};
+use crate::meranie::{Rytmus, Straty, Vzorka, interval_pre};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -29,10 +29,13 @@ pub trait Kreslic: Send {
 /// Namerané od posledného [`Premietac::vezmi`].
 #[derive(Debug, Clone)]
 pub struct Meranie {
+    /// podľa toho, čo hlási systém; pri `odhad` prázdne
     pub straty: Straty,
+    /// podľa hodín, nezávisle od systému
+    pub rytmus: Rytmus,
     /// koľko snímok obrazovka zobrazila skladaním, priamo z grafickej karty (prekrytie), inak, neúspešne
     pub cesty: [u64; 4],
-    /// systém o zobrazených snímkach nič nehlási; straty sú len odhad podľa budenia vlákna
+    /// systém o zobrazených snímkach nič nehlási; platí len počítanie podľa hodín
     pub odhad: bool,
     /// oneskorenie od kliku po jeho ukázanie na obrazovke, v milisekundách
     pub kliky_ms: Vec<f64>,
@@ -43,6 +46,7 @@ impl Meranie {
     fn nove(interval: u32) -> Self {
         Self {
             straty: Straty::nove(interval),
+            rytmus: Rytmus::novy(f64::from(interval) * obnova_s()),
             cesty: [0; 4],
             odhad: false,
             kliky_ms: Vec::new(),
@@ -84,6 +88,11 @@ pub fn obnov_za_sekundu() -> Option<f64> {
     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut i).ok()? };
     let r = i.rateRefresh;
     (r.uiDenominator > 0 && r.uiNumerator > 0).then(|| f64::from(r.uiNumerator) / f64::from(r.uiDenominator))
+}
+
+/// Trvanie jednej obnovy obrazovky v sekundách.
+fn obnova_s() -> f64 {
+    1.0 / obnov_za_sekundu().unwrap_or(60.0)
 }
 
 impl Premietac {
@@ -194,7 +203,7 @@ fn premietaj(
     interval: u32,
 ) -> Result<()> {
     let media = retaz.cast::<IDXGISwapChainMedia>().ok();
-    let obnova_s = 1.0 / obnov_za_sekundu().unwrap_or(60.0);
+    let obnova_s = obnova_s();
     // SAFETY: rozhrania sú platné; nultá snímka je v D3D11 vždy tá, do ktorej sa práve kreslí; čakací objekt patrí
     // nám a na konci sa zatvorí
     let (ciel, cakanie, uloha) = unsafe {
@@ -212,15 +221,12 @@ fn premietaj(
     // klik nakreslený v snímke s týmto poradím ešte nevidno na obrazovke
     let mut caka: Option<(u32, f64)> = None;
     let mut zaciatok = cas::teraz();
-    let mut predosla: Option<f64> = None;
-    // náhradné počítadlo obnov, keď ho systém nedá
-    let mut obnov = 0u32;
     let vysledok = loop {
         {
             let mut s = z.stav();
             while !s.hra && !s.koniec {
                 s.meranie.straty.pauza();
-                predosla = None;
+                s.meranie.rytmus.pauza();
                 s = z.zmena.wait(s).unwrap_or_else(PoisonError::into_inner);
                 zaciatok = cas::teraz();
             }
@@ -253,6 +259,7 @@ fn premietaj(
         m.trvanie_s += teraz - zaciatok;
         let sekunda = m.trvanie_s;
         zaciatok = teraz;
+        m.rytmus.ziadost(teraz, sekunda);
         match h {
             Hlasenie::Vzorka { v, sync_obnova, sync_cas, cesta } => {
                 m.straty.vzorka(v, sekunda);
@@ -266,21 +273,16 @@ fn premietaj(
                     // hlásenie smie byť o pár snímok novšie než snímka so značkou
                     let naspat = f64::from(sync_obnova.wrapping_sub(v.obnova))
                         + f64::from(v.snimka.wrapping_sub(p)) * f64::from(interval);
-                    m.kliky_ms.push((sync_cas - naspat * obnova_s - kedy) * 1000.0);
+                    // keď systém čas obnovy nedá (virtuálny počítač), platí chvíľa, keď snímku ohlásil
+                    let vidno = sync_cas - naspat * obnova_s;
+                    let vidno = if (teraz - vidno).abs() < 1.0 { vidno } else { teraz };
+                    m.kliky_ms.push((vidno - kedy) * 1000.0);
                     caka = None;
                 }
             }
             Hlasenie::Prerusene => m.straty.prerusenie(),
-            Hlasenie::Nic => {
-                // náhradný odhad: medzera medzi snímkami v celých obnovách
-                m.odhad = true;
-                if let Some(p) = predosla {
-                    obnov = obnov.wrapping_add(((teraz - p) / obnova_s).round().max(1.0) as u32);
-                    m.straty.vzorka(Vzorka { snimka: n as u32, obnova: obnov }, sekunda);
-                }
-            }
+            Hlasenie::Nic => m.odhad = true,
         }
-        predosla = Some(teraz);
     };
     // SAFETY: vlastné platné objekty, každý sa zatvára raz
     unsafe {

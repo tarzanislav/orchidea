@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Vyhodnotenie skúšky: podmienky z konceptu, text pre človeka a súbor s podrobnosťami.
 
-use orchidea_prehravanie::meranie::{Rozdelenie, Straty};
+use orchidea_prehravanie::meranie::{Rozdelenie, Rytmus, Straty};
 
 /// Podmienky (koncept produktu 2, časť 7).
 pub const NAJVIAC_STRATENYCH: f64 = 0.1;
@@ -28,7 +28,10 @@ pub struct Beh {
 #[derive(Debug, Clone)]
 pub struct Film {
     pub trvanie_s: f64,
+    /// podľa systému
     pub straty: Straty,
+    /// podľa hodín
+    pub rytmus: Rytmus,
     pub cesty: [u64; 4],
     pub odhad: bool,
     pub procesor: Option<f64>,
@@ -69,22 +72,19 @@ impl Beh {
             }];
         }
         let klik = Rozdelenie::z(&self.klik_motor_ms);
+        let straty = self.film.as_ref().map(Film::horsie);
         vec![
             Riadok {
                 nazov: "Stratené snímky".into(),
-                hodnota: self.film.as_ref().map_or("nezmerané".into(), |f| {
+                hodnota: straty.map_or("nezmerané".into(), |s| {
                     format!(
                         "{} z {} ({} %)",
-                        f.straty.stratenych(),
-                        f.straty.zobrazenych() + f.straty.stratenych(),
-                        cislo(f.straty.percent(), 3)
+                        s.stratenych(),
+                        s.zobrazenych() + s.stratenych(),
+                        cislo(s.percent(), 3)
                     )
                 }),
-                presiel: self
-                    .film
-                    .as_ref()
-                    .filter(|f| f.straty.zobrazenych() > 0)
-                    .map(|f| f.straty.percent() <= NAJVIAC_STRATENYCH),
+                presiel: straty.filter(|s| s.zobrazenych() > 0).map(|s| s.percent() <= NAJVIAC_STRATENYCH),
             },
             Riadok {
                 nazov: "Zmena veľkosti a celá obrazovka".into(),
@@ -112,16 +112,27 @@ impl Beh {
 }
 
 impl Film {
+    /// Z dvoch nezávislých počítaní platí to horšie.
+    pub fn horsie(&self) -> &Straty {
+        let r = self.rytmus.straty();
+        if self.straty.zobrazenych() == 0 || r.percent() > self.straty.percent() { r } else { &self.straty }
+    }
+
     fn text(&self) -> String {
-        let s = &self.straty;
+        let (s, r) = (&self.straty, self.rytmus.straty());
         let mut t = format!(
-            "{} s, zobrazených {}, stratených {} ({} %), prerušení počítania {}{}",
-            cislo(self.trvanie_s, 0),
+            "{} s, {} snímok za sekundu\r\n    podľa systému: zobrazených {}, stratených {} ({} %), prerušení {}{}\r\n    \
+             podľa hodín: snímok {}, stratených {} ({} %)",
+            cislo(self.trvanie_s, 1),
+            cislo(r.zobrazenych() as f64 / self.trvanie_s.max(0.1), 3),
             s.zobrazenych(),
             s.stratenych(),
             cislo(s.percent(), 3),
             s.prerusenia(),
-            if self.odhad { ", LEN ODHAD" } else { "" }
+            if self.odhad { " (systém ich nehlási)" } else { "" },
+            r.zobrazenych(),
+            r.stratenych(),
+            cislo(r.percent(), 3),
         );
         let [skladane, prekrytie, ine, zlyhali] = self.cesty;
         t.push_str(&format!(
@@ -130,9 +141,13 @@ impl Film {
         if let Some(p) = self.procesor {
             t.push_str(&format!("\r\n    procesor pri prehrávaní: {} %", cislo(p, 2)));
         }
-        if !s.zoznam().is_empty() {
-            let z: Vec<String> =
-                s.zoznam().iter().map(|x| format!("{} s: {}", cislo(x.sekunda, 1), x.obnov)).collect();
+        if !self.horsie().zoznam().is_empty() {
+            let z: Vec<String> = self
+                .horsie()
+                .zoznam()
+                .iter()
+                .map(|x| format!("{} s: {}", cislo(x.sekunda, 1), x.obnov))
+                .collect();
             t.push_str(&format!("\r\n    kedy a o koľko obnov: {}", z.join(" · ")));
         }
         t
@@ -234,7 +249,26 @@ mod skusky {
         let mut s = Straty::nove(1);
         s.vzorka(Vzorka { snimka: 1, obnova: 1 }, 0.0);
         s.vzorka(Vzorka { snimka: 1 + snimok, obnova: 1 + snimok + navyse }, 600.0);
-        Film { trvanie_s: 600.0, straty: s, cesty: [1, 2, 0, 0], odhad: false, procesor: Some(2.5) }
+        Film {
+            trvanie_s: 600.0,
+            straty: s,
+            rytmus: Rytmus::novy(1.0 / 60.0),
+            cesty: [1, 2, 0, 0],
+            odhad: false,
+            procesor: Some(2.5),
+        }
+    }
+
+    #[test]
+    fn plati_horsie_pocitanie() {
+        let mut f = film(1000, 1);
+        for i in 0..100 {
+            // každá desiata medzera je dvojnásobná
+            let t = f64::from(i + i / 10) / 60.0;
+            f.rytmus.ziadost(t, t);
+        }
+        assert_eq!(f.horsie().stratenych(), 9);
+        assert!(!Beh { film: Some(f), ..beh(0) }.presiel());
     }
 
     fn beh(navyse: u32) -> Beh {
