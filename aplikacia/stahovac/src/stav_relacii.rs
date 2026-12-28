@@ -18,6 +18,8 @@ use std::path::Path;
 pub const MENO_SUBORU: &str = "stav-relacii.json";
 /// Vlastná pamäť aplikácie (prevzaté relácie a posledný stav).
 const SUBOR_PAMATE: &str = "stav-relacii.txt";
+/// Najdlhší dôvod, aký Večernica prečíta (znaky).
+pub const NAJVIAC_DOVOD: usize = 200;
 /// Ako dlho po skončení relácie záznam ostáva.
 pub const UCHOVA_S: i64 = 30 * 86_400;
 
@@ -93,7 +95,9 @@ impl Prevzata {
             StavRelacie::Stahuje(p) => {
                 o.push(("podiel".into(), Json::Cislo(format!("{:.2}", f64::from((*p).min(100)) / 100.0))));
             }
-            StavRelacie::Nejde(d) => o.push(("dovod".into(), d.as_str().into())),
+            StavRelacie::Nejde(d) => {
+                o.push(("dovod".into(), d.chars().take(NAJVIAC_DOVOD).collect::<String>().into()));
+            }
             _ => {}
         }
         Json::Objekt(o)
@@ -176,6 +180,19 @@ impl StavRelacii {
                     && (x.stanica == r.stanica || (x.id_stanice.is_some() && x.id_stanice == r.id_stanice))
             })
             .map(|x| &x.stav)
+    }
+
+    /// Známa relácia prišla znova, ale pod iným kľúčom stanice (Večernica zmenila zdroj programu) – stav musí byť
+    /// v súbore aj pod ním, lebo Večernica páruje podľa stanice a začiatku.
+    pub fn pridaj_pod_inym_klucom(&mut self, r: &OznacenaRelacia) {
+        if let Some(stav) = self.stav(r).cloned()
+            && !self.relacie.iter().any(|x| x.stanica == r.stanica && x.od == r.od)
+        {
+            self.pridaj(r);
+            if let Some(x) = self.relacie.iter_mut().find(|x| x.stanica == r.stanica && x.od == r.od) {
+                x.stav = stav;
+            }
+        }
     }
 
     /// Nové stavy (v poradí [`Self::relacie`]); vráti relácie, ktoré sa **práve teraz** ukázali ako nedostupné.
@@ -323,6 +340,18 @@ mod skusky {
         assert_eq!(s.nastav(nejde()).len(), 1);
         assert!(s.nastav(nejde()).is_empty(), "druhý raz sa nehlási");
         assert!(s.skry("a|1000") && s.relacie()[0].skryta);
+        // tá istá stanica pod iným kľúčom má rovnaký stav, cudzia relácia záznam nedostane
+        let mut t = StavRelacii::default();
+        t.pridaj(&relacia("101", Some("sk.javor"), 1000, "Prvá"));
+        t.nastav(vec![StavRelacie::Hotove]);
+        t.pridaj_pod_inym_klucom(&relacia("x7", Some("sk.javor"), 1000, "Prvá"));
+        t.pridaj_pod_inym_klucom(&relacia("x7", Some("sk.javor"), 1000, "Prvá"));
+        t.pridaj_pod_inym_klucom(&relacia("x8", Some("cz.dolina"), 1000, "Iná"));
+        assert_eq!(t.relacie().len(), 2);
+        assert!(t.relacie().iter().all(|x| x.stav == StavRelacie::Hotove));
+        // dôvod je najviac 200 znakov
+        t.nastav(vec![StavRelacie::Nejde("ž".repeat(300)), StavRelacie::Hotove]);
+        assert_eq!(t.zapis(1).matches('ž').count(), NAJVIAC_DOVOD);
         // poslaná znova začína odznova
         s.pridaj(&relacia("a", None, 1000, "Prvá"));
         assert_eq!((s.relacie().len(), &s.relacie()[0].stav), (1, &StavRelacie::Caka));

@@ -415,6 +415,9 @@ impl Riadenie {
         }
         let mut pridane = 0;
         let mut bez_trvaleho = false;
+        for r in &v.znova {
+            self.stav_vecernice.pridaj_pod_inym_klucom(r);
+        }
         // znova poslaná relácia, ktorá sa nedala stiahnuť (alebo ju človek odobral), sa skúsi ešte raz
         let znova = v
             .znova
