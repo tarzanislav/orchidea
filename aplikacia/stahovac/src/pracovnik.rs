@@ -171,6 +171,8 @@ pub enum Odpoved {
 struct Fronta {
     prace: VecDeque<Poziadavka>,
     obrazky: VecDeque<ZiadostObrazka>,
+    /// stanice, ktorých program okno práve ukazuje
+    program_tv: VecDeque<(String, u64)>,
     /// stanice, ktorých história programu sa doplní, keď nie je iná práca
     historia: VecDeque<u64>,
     koniec: bool,
@@ -480,7 +482,11 @@ impl Pracovnik {
                     let (praca, obrazok, historia) = {
                         let (m, cv) = &*f;
                         let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
-                        while !q.koniec && q.prace.is_empty() && q.obrazky.is_empty() {
+                        while !q.koniec
+                            && q.prace.is_empty()
+                            && q.program_tv.is_empty()
+                            && q.obrazky.is_empty()
+                        {
                             if q.historia.is_empty() {
                                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                                 continue;
@@ -497,6 +503,8 @@ impl Pracovnik {
                         }
                         if let Some(p) = q.prace.pop_front() {
                             (Some(p), None, None)
+                        } else if let Some(s) = q.program_tv.pop_front() {
+                            (Some(Poziadavka::ProgramTv(vec![s])), None, None)
                         } else if let Some(o) = q.obrazky.pop_front() {
                             (None, Some(o), None)
                         } else {
@@ -558,6 +566,13 @@ impl Pracovnik {
         cv.notify_one();
     }
 
+    /// Nahradí zoznam staníc, ktorých program treba (čo už na obrazovke nie je, sa servera nepýta).
+    pub fn nastav_program_tv(&self, v: Vec<(String, u64)>) {
+        let (m, cv) = &*self.fronta;
+        m.lock().unwrap_or_else(|e| e.into_inner()).program_tv = v.into();
+        cv.notify_one();
+    }
+
     /// Stanice (`stream_id`), ktorých história programu sa má doplniť na pozadí (nahradí predošlý zoznam).
     pub fn nastav_historiu(&self, v: Vec<u64>) {
         let (m, cv) = &*self.fronta;
@@ -568,7 +583,7 @@ impl Pracovnik {
     /// Je pracovník bez práce (skúšky)?
     pub fn necinny(&self) -> bool {
         let q = self.fronta.0.lock().unwrap_or_else(|e| e.into_inner());
-        q.prace.is_empty() && q.obrazky.is_empty()
+        q.prace.is_empty() && q.program_tv.is_empty() && q.obrazky.is_empty()
     }
 }
 

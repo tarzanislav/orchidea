@@ -204,7 +204,8 @@ mod skusky {
 
     #[test]
     fn spojenie_novy_ma_prednost() {
-        let stary = [r(-48, -47, "predvčerom"), r(-3, -2, "starý názov"), r(5, 6, "zrušená"), r(30, 31, "ďaleká")];
+        let stary =
+            [r(-48, -47, "predvčerom"), r(-3, -2, "starý názov"), r(5, 6, "zrušená"), r(30, 31, "ďaleká")];
         let novy = [r(-3, -2, "nový názov"), r(1, 2, "dnes"), r(8, 9, "večer")];
         let v = spoj(&novy, &stary, T);
         // odvysielaná mimo nového programu ostane; rovnaký čas = nový; budúca zrušená preč; za rozsahom ostane
@@ -230,7 +231,9 @@ mod skusky {
             let t = T - (39 - den) * DEN;
             let novy: Vec<Relacia> = [-1, 0]
                 .iter()
-                .map(|x| relacia(t + x * DEN + 3600, Some(t + x * DEN + 7200), &format!("deň {}", den + x), true))
+                .map(|x| {
+                    relacia(t + x * DEN + 3600, Some(t + x * DEN + 7200), &format!("deň {}", den + x), true)
+                })
                 .collect();
             h.dopln(st, &novy, t);
         }
@@ -241,7 +244,8 @@ mod skusky {
         assert_eq!(h.nacitaj(st, 0).len(), 41, "na disku ostalo všetko, aj staršie ako 31 dní");
         // iné meno = iná stanica; účet ani číslo stanice nehrajú úlohu
         assert!(h.nacitaj("SK | Vymyslená +1", 0).is_empty());
-        let subory: Vec<_> = std::fs::read_dir(d.join(PRIECINOK).join("s-sk-vymyslena-hd")).unwrap().collect();
+        let subory: Vec<_> =
+            std::fs::read_dir(d.join(PRIECINOK).join("s-sk-vymyslena-hd")).unwrap().collect();
         assert_eq!(subory.len(), 2, "november a december");
         let _ = std::fs::remove_dir_all(&d);
     }

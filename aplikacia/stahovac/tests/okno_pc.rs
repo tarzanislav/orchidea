@@ -584,72 +584,222 @@ fn nastavenia_formularom_a_tv_program() {
     assert_eq!(o.r.meno_obrazovky(), "ucty");
     o.klaves(vk::ESC, false, false);
     assert_eq!(o.r.meno_obrazovky(), "uvod");
-    // TV program – mriežka (stanice × čas): Shift+koliesko vodorovne, klik na reláciu = začiarknuť
+    // TV program – stĺpce staníc: predvčerom a včera z archívu, klik na odvysielanú reláciu ju hneď sťahuje
     o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
-    let bunka = |o: &Okno| {
-        o.pc()
-            .snimka()
+    assert!(o.ma(&Akcia::TvPas(4)) && o.ma(&Akcia::TvDen(-1)) && o.ma(&Akcia::OtvoritArchiv(0)));
+    let bunky = |o: &Okno, st: usize| -> Vec<Akcia> {
+        let v = &o.pc().snimka().ciele;
+        v.iter()
+            .filter(|c| matches!(c.akcia, Akcia::TvBunka(s, _) if s == st) && !c.vypnuty)
+            .map(|c| c.akcia.clone())
+            .collect()
+    };
+    o.klik(&Akcia::TvDen(-1));
+    let od = Instant::now();
+    let druha = |o: &Okno| o.pc().snimka().ciele.iter().any(|c| matches!(c.akcia, Akcia::TvBunka(1, _)));
+    while bunky(&o, 0).len() < 2 || !druha(&o) {
+        assert!(od.elapsed() < Duration::from_secs(20), "program v stĺpcoch");
+        o.r.spracuj();
+        o.kresli();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    o.snimka("13-tv-program-stlpce");
+    // druhá stanica nemá archív – jej relácie sú vidieť, stiahnuť sa nedajú (dôvod v bubline)
+    assert!(bunky(&o, 1).is_empty());
+    let c = o.pc().snimka().ciele.iter().find(|c| matches!(c.akcia, Akcia::TvBunka(1, _))).unwrap().clone();
+    assert!(c.vypnuty && c.bublina.as_deref().is_some_and(|b| b.contains("nemá archív")), "{c:?}");
+    let v = bunky(&o, 0);
+    let pred = o.r.rad().snimka().len();
+    o.klik(&v[0]);
+    assert_eq!(o.r.rad().snimka().len(), pred + 1, "jeden klik = v rade sťahovaní");
+    assert!(o.r.oznacene().relacie().is_empty(), "označenie po zaradení nezostane");
+    let Akcia::TvBunka(_, zac) = v[0] else { unreachable!() };
+    assert!(o.r.rad().obsahuje(&format!("archiv:42:{zac}")));
+    o.klik(&v[0]);
+    assert_eq!(o.r.rad().snimka().len(), pred + 1, "druhý klik reláciu nezdvojí");
+    // pravé tlačidlo: ponuka druhej relácie, výber stôp ju dá do Na stiahnutie
+    let (x, y) = o.bod(&v[1]);
+    o.r.pc_mys(MysPc::Prave { x, y });
+    o.kresli();
+    let p: Vec<String> = o.pc().ponuka().unwrap().polozky.iter().map(|x| x.0.clone()).collect();
+    assert_eq!(p, ["Stiahnuť", "Vybrať stopy a stiahnuť …", "Otvoriť archív stanice", "Kopírovať názov"]);
+    o.klik(&Akcia::Ponuka(1));
+    assert_eq!(o.pc().sekcia(), SekciaPc::Navrh);
+    // koliesko roluje program, posun prežije zmenu dňa späť na dnes (skok na časť dňa)
+    o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
+    let ob = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::TvProgram).unwrap();
+    assert!(!ob.vodorovne && ob.obsah > 0.0);
+    assert!(o.pc().posun(Rol::TvProgram) <= (ob.obsah - ob.obd.h).max(0.0) + 0.01);
+    // deň mimo programu: žiadne relácie, nič nespadne; najstarší deň je 30 dní dozadu
+    o.klik(&Akcia::TvDen(-3));
+    assert!(bunky(&o, 0).is_empty());
+    for _ in 0..40 {
+        let naj = o.pc().snimka().ciele.iter().filter_map(|c| match c.akcia {
+            Akcia::TvDen(d) => Some(d),
+            _ => None,
+        });
+        let naj = naj.min().unwrap();
+        o.klik(&Akcia::TvDen(naj));
+    }
+    assert!(o.ma(&Akcia::TvDen(-30)) && !o.ma(&Akcia::TvDen(-31)) && o.ma(&Akcia::TvDen(0)));
+    // história programu je na disku podľa mena stanice, bez adresy a účtu
+    let h = std::fs::read_dir(app.join("historia-programu/s-stanica-s-archivom")).unwrap();
+    let t = std::fs::read_to_string(h.flatten().next().unwrap().path()).unwrap();
+    assert!(t.contains("Neskorá relácia") && !t.contains(HESLO) && !t.contains(MENO));
+}
+
+/// Program vymyslenej stanice `id` na dni `od` až `po` (posun od dnes): každá stanica má iné dĺžky relácií.
+fn program_stanice(id: u64, od: i64, po: i64) -> String {
+    const NAZVY: [&str; 9] = [
+        "Ranné noviny",
+        "Lipka a Javor",
+        "Vymyslený film o veľmi dlhej ceste cez tri pohoria a jednu rieku",
+        "Kvetinárstvo",
+        "Počasie",
+        "Výprava za orchideami",
+        "Večer s Brezou",
+        "Skúšobný zápas",
+        "Nočná linka",
+    ];
+    let dnes = skusobny::den(2026, 12, 26) - 3600;
+    let mut v = Vec::new();
+    let (mut t, mut i) = (dnes + od * 86_400, id as usize);
+    while t < dnes + (po + 1) * 86_400 {
+        let min = [25, 50, 110, 45, 10, 60, 75, 120, 90][(i * 7 + id as usize) % 9] as i64;
+        v.push(format!(
+            r#"{{"title":"{}","start_timestamp":"{t}","stop_timestamp":"{}","has_archive":1}}"#,
+            NAZVY[i % 9],
+            t + min * 60
+        ));
+        t += min * 60;
+        i += 1;
+    }
+    format!(r#"{{"epg_listings":[{}]}}"#, v.join(","))
+}
+
+fn velka_sluzba(dni_dozadu: i64) -> Server {
+    Server::spusti(move |p, n| match p.akcia() {
+        Some("get_live_streams") => {
+            let v: Vec<String> = (0..60)
+                .map(|i| {
+                    let dni = [7, 5, 30, 0][i % 4];
+                    format!(
+                        r#"{{"stream_id":{},"name":"Stanica {}","tv_archive":{},"tv_archive_duration":{dni}}}"#,
+                        100 + i,
+                        i + 1,
+                        u8::from(dni > 0)
+                    )
+                })
+                .collect();
+            Odpoved::json(&format!("[{}]", v.join(",")))
+        }
+        Some("get_simple_data_table") => {
+            let id = p.otazka["stream_id"].parse().unwrap();
+            Odpoved::json(&program_stanice(id, -dni_dozadu, 1))
+        }
+        _ => sluzba(p, n),
+    })
+}
+
+/// Čaká, kým program majú všetky viditeľné stanice.
+fn dockaj_program(o: &mut Okno) {
+    let od = Instant::now();
+    loop {
+        o.r.spracuj();
+        o.kresli();
+        let v = o.pc().snimka();
+        let stanic = v.tv_program.len();
+        let s_programom: std::collections::HashSet<usize> = v
             .ciele
             .iter()
-            .find(|c| matches!(c.akcia, Akcia::TvBunka(0, _)))
-            .map(|c| c.akcia.clone())
+            .filter_map(|c| if let Akcia::TvBunka(s, _) = c.akcia { Some(s) } else { None })
+            .collect();
+        if stanic > 0 && s_programom.len() >= stanic {
+            return;
+        }
+        assert!(od.elapsed() < Duration::from_secs(20), "program {} z {stanic} staníc", s_programom.len());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn tv_program_v_stlpcoch_historia_a_setrnost() {
+    let s = velka_sluzba(6);
+    let (mut o, app, _) = okno("stlpce", &s, true, 1.0);
+    o.w = 1600.0;
+    o.h = 900.0;
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
+    dockaj_program(&mut o);
+    o.snimka("14-tv-program-dnes");
+    let stlpcov = o.pc().snimka().tv_program.len();
+    assert!((4..=6).contains(&stlpcov), "{stlpcov} staníc vedľa seba");
+    // dnes sa otvorí na „práve beží“ a každý pás začína na všetkých staniciach rovnako vysoko
+    let pasy = o.pc().snimka().tv_pasy.clone();
+    let teraz = pasy.iter().find(|p| p.pas == 4).unwrap();
+    assert!((o.pc().posun(Rol::TvProgram) - teraz.od).abs() < 0.5);
+    let bunky = |o: &Okno| -> Vec<(usize, i64, Obd)> {
+        let v = &o.pc().snimka().ciele;
+        v.iter()
+            .filter_map(|c| if let Akcia::TvBunka(s, od) = c.akcia { Some((s, od, c.obd)) } else { None })
+            .collect()
     };
-    let od = Instant::now();
-    while bunka(&o).is_none() {
-        assert!(od.elapsed() < Duration::from_secs(20), "mriežka TV programu");
-        o.r.spracuj();
-        for d in [0, -1] {
-            o.klik(&Akcia::TvDen(d));
-            // Shift+koliesko: na začiatok dňa, potom na 9:00 (relácia je o 10:00)
-            let ob = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::TvProgram).unwrap();
-            let (x, y) = ((ob.obd.x + 50.0) * o.m, (ob.obd.y + 20.0) * o.m);
-            for _ in 0..60 {
-                o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -1.0, vodorovne: true });
-            }
-            o.kresli();
-            assert_eq!(o.pc().posun(Rol::TvProgram), 0.0, "Shift+koliesko nezájde pred začiatok dňa");
-            o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 15.0, vodorovne: true });
-            o.kresli();
-            if bunka(&o).is_some() {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let bezi: Vec<f32> = (0..stlpcov)
+        .map(|st| bunky(&o).iter().filter(|b| b.0 == st).map(|b| b.2.y).fold(f32::MAX, f32::min))
+        .collect();
+    assert!(bezi.iter().all(|y| (y - bezi[0]).abs() < 0.5), "{bezi:?}");
+    // bunky jednej stanice sa neprekrývajú a sú v poradí času
+    for st in 0..stlpcov {
+        let v: Vec<_> = bunky(&o).into_iter().filter(|b| b.0 == st).collect();
+        assert!(v.windows(2).all(|w| w[0].1 < w[1].1 && !w[0].2.prekryva(&w[1].2)), "stanica {st}");
     }
+    // servera sa pýta len na stanice, ktoré je vidieť, na každú raz
+    let otazky =
+        |s: &Server| s.poziadavky().iter().filter(|p| p.akcia() == Some("get_simple_data_table")).count();
+    assert_eq!(otazky(&s), stlpcov);
+    // posun nadol a potom na iné stanice: ostane pri tom istom páse
     let ob = *o.pc().snimka().oblasti.iter().find(|x| x.rol == Rol::TvProgram).unwrap();
-    assert!(ob.vodorovne && ob.obsah > ob.obd.w);
-    let (x, y) = ((ob.obd.x + 50.0) * o.m, (ob.obd.y + 20.0) * o.m);
-    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 2.0, vodorovne: true });
+    let (x, y) = (ob.obd.x + 80.0, ob.obd.y + 200.0);
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 4.0, vodorovne: false });
     o.kresli();
-    assert!(o.pc().posun(Rol::TvProgram) > 0.0);
-    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -2.0, vodorovne: true });
-    o.kresli();
-    let b = bunka(&o).unwrap();
-    o.klik(&b);
-    assert_eq!(o.r.oznacene().relacie().len(), 1);
-    o.snimka("13-tv-mriezka");
-    o.klik(&b);
-    assert!(o.r.oznacene().relacie().is_empty());
-    // jedna stanica: zoznam relácií dňa so začiarknutím
-    o.klik(&Akcia::TvRezim(false));
-    assert!(o.ma(&Akcia::TvStanica(1)));
-    let od = Instant::now();
-    let mut den = None;
-    while den.is_none() {
-        assert!(od.elapsed() < Duration::from_secs(20), "program TV");
-        o.r.spracuj();
-        for d in [0, -1] {
-            o.klik(&Akcia::TvDen(d));
-            if o.ma(&Akcia::TvRelacia(0)) {
-                den = Some(d);
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let pas = |o: &Okno| {
+        let p = o.pc().posun(Rol::TvProgram);
+        o.pc().snimka().tv_pasy.iter().rev().find(|x| x.od <= p).unwrap().pas
+    };
+    let pred = pas(&o);
+    assert!(pred > 4, "po posune nadol");
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: 6.0, vodorovne: true });
+    dockaj_program(&mut o);
+    assert!(o.pc().posun(Rol::TvStanice) > 0.0);
+    assert_eq!(pas(&o), pred, "posun na iné stanice nemení časť dňa");
+    o.snimka("15-tv-program-ine-stanice");
+    // pred piatimi dňami: stanica s 5-dňovým archívom starú reláciu už nedá, s 30-dňovým áno
+    o.r.pc_mys(MysPc::Koliesko { x, y, zarezy: -60.0, vodorovne: true });
+    for d in [-3, -6] {
+        o.kresli();
+        o.klik(&Akcia::TvDen(d));
     }
-    o.klik(&Akcia::TvRelacia(0));
-    assert_eq!(o.r.oznacene().relacie().len(), 1, "deň {den:?}");
-    o.snimka("14-tv-program-oznacene");
-    o.klik(&Akcia::TvRelacia(0));
-    assert!(o.r.oznacene().relacie().is_empty());
+    dockaj_program(&mut o);
+    o.snimka("16-tv-program-pred-siestimi-dnami");
+    let vypnute = |o: &Okno, st: usize| {
+        let v = &o.pc().snimka().ciele;
+        v.iter().filter(|c| matches!(c.akcia, Akcia::TvBunka(s, _) if s == st)).all(|c| c.vypnuty)
+    };
+    assert!(vypnute(&o, 1) && !vypnute(&o, 2) && vypnute(&o, 3));
+    // hľadanie zúži stĺpce staníc a ostane v TV programe
+    o.klik(&Akcia::Hladat);
+    o.pis("stanica 17");
+    o.kresli();
+    assert_eq!((o.pc().sekcia(), o.pc().snimka().tv_program.len()), (SekciaPc::TvProgram, 1));
+    drop(o);
+    // o dva dni server pošle už len včerajšok – starší program je z disku
+    let s2 = velka_sluzba(1);
+    let _ = std::fs::remove_dir_all(app.join("pamat"));
+    let mut o = Okno { r: riadenie(&app, &s2, true), w: 1600.0, h: 900.0, m: 1.0 };
+    so_stanicami(&mut o);
+    o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
+    dockaj_program(&mut o);
+    o.klik(&Akcia::TvDen(-3));
+    o.klik(&Akcia::TvDen(-6));
+    assert!(bunky(&o).iter().any(|b| b.0 == 2), "deň, ktorý server už nedáva");
 }

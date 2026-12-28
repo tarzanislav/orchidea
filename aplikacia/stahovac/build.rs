@@ -14,7 +14,7 @@ fn text(t: &str) -> Vec<u8> {
 
 /// Zarovnanie na 4 bajty.
 fn zarovnaj(v: &mut Vec<u8>) {
-    while v.len() % 4 != 0 {
+    while !v.len().is_multiple_of(4) {
         v.push(0);
     }
 }
@@ -41,15 +41,12 @@ fn verzia(cisla: [u16; 4], texty: &[(&str, &str)]) -> Vec<u8> {
     let hore = (u32::from(cisla[0]) << 16) | u32::from(cisla[1]);
     let dole = (u32::from(cisla[2]) << 16) | u32::from(cisla[3]);
     // podpis, verzia štruktúry, verzia súboru a výrobku, maska a príznaky, systém (NT, Windows), druh (program), …
-    let pevne: Vec<u8> =
-        [0xFEEF_04BD, 0x0001_0000, hore, dole, hore, dole, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0]
-            .iter()
-            .flat_map(|x: &u32| x.to_le_bytes())
-            .collect();
-    let retazce: Vec<Vec<u8>> = texty
+    let pevne: Vec<u8> = [0xFEEF_04BD, 0x0001_0000, hore, dole, hore, dole, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0]
         .iter()
-        .map(|(k, h)| blok(k, h.encode_utf16().count() + 1, true, &text(h), &[]))
+        .flat_map(|x: &u32| x.to_le_bytes())
         .collect();
+    let retazce: Vec<Vec<u8>> =
+        texty.iter().map(|(k, h)| blok(k, h.encode_utf16().count() + 1, true, &text(h), &[])).collect();
     // slovenčina 0x041B, Unicode 1200 (0x04B0)
     let tabulka = blok("041B04B0", 0, true, &[], &retazce);
     let sfi = blok("StringFileInfo", 0, true, &[], &[tabulka]);
