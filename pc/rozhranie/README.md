@@ -6,6 +6,13 @@ Rozhranie multimediálneho balíka ORCHIDEA pre silnejšie zostavy – najprv Wi
 **Stav: klikací návrh na schválenie.** Údaje v `src/lib/udaje.ts` sú vymyslené (filmy, stanice, hudba aj rádiá),
 obrázky kreslí `src/lib/scena.ts`. Prehrávanie, účty ani sťahovanie ešte nie sú pripojené k motoru.
 
+**Obrazovky na schválenie** sú v `src/lib/obrazovky.ts` (číslo, názov, na čo sa pozrieť). Žltá lišta nad oknom
+(`src/komponenty/Sprievodca.svelte`) medzi nimi prechádza a adresa `#obrazovka-5` otvorí priamo piatu. Ani jedno
+z toho nepatrí do skutočného programu v `src/program/`.
+
+**Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
+`http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.
+
 ## Pravidlá
 
 - Rozhranie je len klient motora: žiadne heslá, tokeny, adresy zdrojov ani dáta videa a zvuku v JavaScripte.
@@ -15,6 +22,13 @@ obrázky kreslí `src/lib/scena.ts`. Prehrávanie, účty ani sťahovanie ešte 
   v `src/lib/moduly.ts`. Druhé slovo pre ten istý úkon zachytí `npm run slova`. Názvy sú tradičné, nie tvorivé.
 - Navrchu je najviac päť modulov; ďalšie patria dovnútra Tvorby alebo existujúceho modulu.
 - Žiadna závislosť od obrazoviek televíznych krabičiek (`tv`, `sklenik`) ani od pojmov diaľkového ovládača.
+- Automatický výber je rovnaký ako na krabičkách: zvuk čeština, slovenčina, angličtina, pôvodný; titulky len k cudziemu
+  zvuku; filtre Kinovne sú žáner, krajina pôvodu, jazyk zvuku, titulkov a originálu.
+- **Môj program** je jediný vlastný zoznam staníc; hviezdička v Živej TV mení ten istý zoznam.
+- Označovanie relácií je spoločné pre Stĺpce, Témy aj Zoznam (`src/lib/oznacovanie.svelte.ts`). Témy, Zoznam
+  a označovanie sú vlastný kód podľa spôsobu ovládania vlastníkovho projektu Večernica.
+- Vypínače sú na jednom mieste (`src/stranky/CoZobrazit.svelte`); čo je vypnuté, nesmie pracovať ani na pozadí.
+- Obraz videa nesmie byť v časti, ktorá sa roluje, a nad ním sa nepoužíva `backdrop-filter` (kreslí ho motor pod stránkou).
 - Všetky farby sú v `src/styly/tokeny.css`: vzhľad je päť čísel, deň aj noc sa z nich počítajú.
 - Priebeh sťahovania je kvet, ktorý sa otvára (`src/komponenty/Kvet.svelte`) – jediná ozdoba programu.
 

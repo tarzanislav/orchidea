@@ -1,138 +1,90 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
-  import { S, trvanie } from '../lib/slovnik'
-  import { app, chod, hraj, otvor, oznam, stiahni } from '../lib/stav.svelte'
-  import { TERAZ, cas, skupiny, stanice, tituly, vZdroji, type Druh, type Relacia, type Stanica } from '../lib/udaje'
-  const dni = ['Včera', 'Dnes', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota']
-  const druhy: [Druh, string, string][] = [['film', 'Filmy', 'film'], ['serial', 'Seriály', 'seriál'], ['dokument', 'Dokumenty', 'dokument'], ['sport', 'Šport', 'šport'], ['deti', 'Pre deti', 'pre deti'], ['sprava', 'Spravodajstvo', 'spravodajstvo'], ['zabava', 'Zábava', 'zábava']]
-  const slovo = Object.fromEntries(druhy.map(([d, , s]) => [d, s])) as Record<Druh, string>
+  import Prazdne from '../komponenty/Prazdne.svelte'
+  import Vyber from '../komponenty/Vyber.svelte'
+  import { S, dniArchivu, trvanie } from '../lib/slovnik'
+  import { app, chod, hrajStanicu, otvor, oznam, prepniPozriet, staniceSkupiny } from '../lib/stav.svelte'
+  import { UCELY, karta, oz, potvrd, relacii, spolu, stiahniRelaciu, vPozriet, zrus, type Ucel } from '../lib/oznacovanie.svelte'
+  import { TERAZ, cas, reklamy, skupiny, tituly, vZdroji, type Druh, type Relacia } from '../lib/udaje'
+  import Stlpce from './program/Stlpce.svelte'
+  import Temy from './program/Temy.svelte'
+  import Zoznam from './program/Zoznam.svelte'
+  const DNI = ['Včera', 'Dnes', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota']
+  const DRUHY: [Druh, string, string][] = [['film', 'Filmy', 'film'], ['serial', 'Seriály', 'seriál'], ['dokument', 'Dokumenty', 'dokument'], ['sport', 'Šport', 'šport'], ['deti', 'Pre deti', 'pre deti'], ['sprava', 'Spravodajstvo', 'spravodajstvo'], ['zabava', 'Zábava', 'zábava']]
+  const slovo = Object.fromEntries(DRUHY.map(([d, , s]) => [d, s])) as Record<Druh, string>
+  const ZOBRAZENIA = [['stlpce', 'Stĺpce', Stlpce], ['temy', 'Témy', Temy], ['zoznam', 'Zoznam', Zoznam]] as const
+  const ponuka = $derived(ZOBRAZENIA.filter(([id]) => id === 'stlpce' || app.ano[id]))
+  const [zobrazenie, , Telo] = $derived(ponuka.find(([id]) => id === app.zobrazenie) ?? ponuka[0]!)
   let den = $state('Dnes')
   let druh = $state<Druh | null>(null)
-  let podrobne = $state(true)
-  let vyb = $state<{ s: Stanica; r: Relacia } | null>(null)
-  let oznacene = $state<string[]>(['orbis-1160'])
-  let platno: HTMLElement | undefined = $state()
-  const kluc = (s: Stanica, r: Relacia) => `${s.id}-${r.od}`
-  /** Ten istý titul v Kinovni – netreba čakať na vysielanie. */
-  const vKinovni = (r: Relacia) => tituly.find((t) => t.nazov === r.nazov && vZdroji(t, 'Kinovna'))
-  const stlpce = $derived(stanice.filter((s) => app.skupina === 'Všetky' || (app.skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === app.skupina)))
-
-  /* Deň je rozdelený na pásy, aby sa dala porovnať rovnaká časť dňa na všetkých staniciach. */
-  const pasy: { id: string; nazov: string; patri: (r: Relacia) => boolean }[] = [
-    { id: 'skor', nazov: 'Skôr dnes', patri: (r) => r.do <= TERAZ },
-    { id: 'teraz', nazov: 'Práve beží', patri: (r) => r.od <= TERAZ && r.do > TERAZ },
-    { id: 'vecer', nazov: 'Večer', patri: (r) => r.od > TERAZ && r.od < 22 * 60 },
-    { id: 'neskoro', nazov: 'Neskoro večer', patri: (r) => r.od >= 22 * 60 && r.od < 24 * 60 },
-    { id: 'noc', nazov: 'V noci', patri: (r) => r.od >= 24 * 60 },
-  ]
-  function skoc(id: string, plynule = true) {
-    const c = platno?.querySelector<HTMLElement>(`[data-pas="${id}"]`)
-    platno?.scrollTo({ top: c ? c.offsetTop - 52 : 0, behavior: plynule && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' })
-  }
-  $effect(() => { if (platno) skoc('teraz', false) })
-  function stiahniOznacene() {
-    for (const s of stanice) for (const r of s.program) if (oznacene.includes(kluc(s, r))) stiahni({ nazov: r.nazov, pod: `Z archívu stanice ${s.nazov} · dnes ${cas(r.od)}`, scena: s.scena, paleta: s.paleta, gb: 2.4 })
-    oznacene = []
-    chod('stahovanie')
-  }
-  function oznac(s: Stanica, r: Relacia) {
-    const k = kluc(s, r), i = oznacene.indexOf(k)
-    if (i < 0) oznacene.push(k)
-    else oznacene.splice(i, 1)
-    oznam(i < 0 ? `${r.nazov}: pridané na stiahnutie` : `${r.nazov}: odobraté zo sťahovania`)
+  const stlpce = $derived(staniceSkupiny(app.skupinaProgramu))
+  const vKinovni = (r: Relacia) => (app.ano.kinovna ? tituly.find((t) => t.nazov === r.nazov && vZdroji(t, 'Kinovna')) : undefined)
+  function prepni(u: Ucel) { oz.rezim = oz.rezim === u ? null : u; karta.r = null }
+  function klaves(e: KeyboardEvent) { if (e.key === 'Escape' && !app.velky && !app.hladanie && (oz.rezim || karta.r)) { oz.rezim = null; karta.r = null; e.stopImmediatePropagation() } }
+  $effect(() => () => { oz.rezim = null; karta.r = null })
+  /** Karta relácie sa otvorí vedľa nej: vpravo, a keď tam nie je miesto, vľavo. Vždy je celá v okne. */
+  function umiestni(n: HTMLElement, pri: DOMRect) {
+    const daj = (p: DOMRect) => {
+      const o = (n.closest('.ramec') ?? document.documentElement).getBoundingClientRect(), v = n.getBoundingClientRect()
+      const vpravo = p.right + 8 + v.width < o.right - 8
+      n.style.left = `${Math.max(8, vpravo ? p.right + 8 - o.left : p.left - v.width - 8 - o.left)}px`
+      n.style.top = `${Math.max(8, Math.min(p.top - o.top, o.height - v.height - 12))}px`
+    }
+    daj(pri)
+    return { update: (p: DOMRect) => daj(p) }
   }
 </script>
 
-<div class="stranka">
-  <div class="hlava">
-    <h1>TV program</h1>
-    <div class="pilulky">{#each dni as d (d)}<button class="pilulka" aria-pressed={den === d} onclick={() => (den = d)}>{d}</button>{/each}</div>
-    <span class="volno"></span>
-    <button class="tl hlavne" disabled={!oznacene.length} onclick={stiahniOznacene}><Ikona meno="stiahnut" v={18} />Stiahnuť označené ({oznacene.length})</button>
-  </div>
-  {#if app.uzke}<div class="pilulky filtre">{#each skupiny as s (s)}<button class="pilulka" aria-pressed={app.skupina === s} onclick={() => (app.skupina = s)}>{s}</button>{/each}</div>{/if}
-  <div class="filtre rad2">
-    <div class="pilulky">{#each pasy as p (p.id)}<button class="pilulka skok" onclick={() => skoc(p.id)}>{p.nazov}</button>{/each}</div>
-    <span class="volno"></span>
-    <label class="vyber"><span class="skryte">Druh</span><select id="druh" bind:value={druh}><option value={null}>Všetky druhy</option>{#each druhy as [d, t] (d)}<option value={d}>{t}</option>{/each}</select><Ikona meno="dole" v={15} /></label>
-    <button class="tl" aria-pressed={podrobne} onclick={() => (podrobne = !podrobne)}>Podrobne</button>
-  </div>
+<svelte:window onkeydowncapture={klaves} onresize={() => (karta.r = null)} onpointerdown={(e) => { if (karta.r && !(e.target as HTMLElement).closest('.karta, [aria-pressed]:not(.pilulka), [data-druh]')) karta.r = null }} />
 
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex – oblasť sa posúva aj šípkami -->
-  <div class="stlpce posuv" bind:this={platno} style:--n={stlpce.length} role="region" aria-label="Program po staniciach" tabindex="0">
-    <div class="roh"></div>
-    {#each stlpce as s (s.id)}<button class="st" onclick={() => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true)} title={`${S.prehrat} ${s.nazov}`}><span class="logo" style:background={s.farba}>{s.skratka}</span><b class="jeden">{s.nazov}</b></button>{/each}
-    {#each pasy as p (p.id)}
-      <div class="pas" data-pas={p.id}><span>{p.nazov}</span></div>
-      {#each stlpce as s (s.id)}
-        <div class="bunka {p.id}">
-          {#each s.program.filter(p.patri) as r (r.od)}
-            <button class="rel {r.druh}" class:mimo={druh && r.druh !== druh} class:vyb={vyb?.r === r} onclick={() => (vyb = { s, r })}>
-              <time class="cisla">{cas(r.od)}</time>
-              <span><b>{r.nazov}</b>
-                {#if p.id === 'teraz'}<span class="priebeh"><i style:width={`${((TERAZ - r.od) / (r.do - r.od)) * 100}%`}></i></span>{/if}
-                {#if podrobne}<small>{slovo[r.druh]} · {trvanie(r.do - r.od)}</small>{/if}
-                {#if podrobne && p.id !== 'skor'}<span class="opis">{r.popis}</span>{/if}
-                {#if vKinovni(r)}<em class="mas"><Ikona meno="film" v={14} />máš v Kinovni</em>{/if}
-                {#if oznacene.includes(kluc(s, r))}<em><Ikona meno="stiahnut" v={14} />na stiahnutie</em>{/if}
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/each}
-    {/each}
+{#snippet dni()}<div class="pilulky dni">{#each DNI as d (d)}<button class="pilulka" aria-pressed={den === d} onclick={() => (den = d)}>{d}</button>{/each}</div><div class="denV"><Vyber nazov="Deň" popis={false} moznosti={DNI} vybrane={[den]} zmen={(v) => (den = v[0]!)} /></div>{/snippet}
+{#snippet druhy()}<Vyber nazov="Druh" popis={false} vpravo moznosti={[{ id: '', text: 'Všetky druhy' }, ...DRUHY.map(([id, text]) => ({ id, text }))]} vybrane={[druh ?? '']} zmen={(v) => (druh = (v[0] || null) as Druh | null)} />{/snippet}
+
+<!-- Hore sú len dva riadky ovládania, aby programu ostalo čo najviac miesta. Označené sa potvrdzuje tiež hore, nič nepláva cez program. -->
+<div class="stranka">
+  <h1 class="skryte">TV program</h1>
+  <div class="hlava">
+    {#if ponuka.length > 1}<div class="segment" role="group" aria-label="Zobrazenie">{#each ponuka as [id, n] (id)}<button aria-pressed={zobrazenie === id} onclick={() => (app.zobrazenie = id)}>{n}</button>{/each}</div>{/if}
+    <div class="stanice">
+      <Vyber nazov="Stanice" moznosti={skupiny} vybrane={[app.skupinaProgramu]} zmen={(v) => (app.skupinaProgramu = v[0]!)} />
+    {#if app.skupinaProgramu === 'Môj program'}<button class="tl tiche" onclick={() => chod('mojprogram')}><Ikona meno="nastavenia" v={18} />Zostaviť</button>{/if}
+    </div>
+    <span class="volno"></span>
+    {#if spolu()}<button class="tl tiche ikona" onclick={zrus} aria-label="Zrušiť označenie" title="Zrušiť označenie"><Ikona meno="x" v={18} /></button><button class="tl hlavne" onclick={potvrd}><Ikona meno="fajka" v={18} />Potvrdiť {spolu()}<span class="dlhe">{relacii(spolu()).replace(/^\S+\s/, '')}</span></button>{/if}
+    <div class="ucely" role="group" aria-label="Označovať relácie">{#each UCELY as u (u.id)}<button class="prep" role="switch" aria-checked={oz.rezim === u.id} onclick={() => prepni(u.id)} title={oz.rezim === u.id ? 'Vypnúť označovanie' : u.id === 'stiahnut' ? 'Zapni a poklikaj relácie. Čo sa ešte neodvysielalo, stiahne sa po skončení.' : 'Zapni a poklikaj relácie. Čo už bolo, prehrá sa z archívu, na zvyšok ťa upozorním.'}><i></i>{u.nazov}{#if oz[u.id].length}<em class="cisla">{oz[u.id].length}</em>{/if}</button>{/each}</div>
   </div>
+  {#if !stlpce.length}<Prazdne ikona="program" kresba="vyber-si-stanice" nadpis="Môj program je zatiaľ prázdny" text="Vyber si stanice, ktoré naozaj sleduješ, a zoraď ich podľa seba."><button class="tl hlavne" onclick={() => chod('mojprogram')}>Zostaviť Môj program</button><button class="tl" onclick={() => (app.skupinaProgramu = 'Všetky')}>{S.vsetko}</button></Prazdne>
+  {:else}{#key app.skupinaProgramu}<Telo {stlpce} {druh} {slovo} {dni} {druhy} />{/key}{/if}
 </div>
 
-{#if vyb}
-  {@const { s, r } = vyb}
-  <div class="karta" role="dialog" aria-label={r.nazov}>
-    <span class="logo" style:background={s.farba}>{s.skratka}</span>
-    <div class="info"><h2>{r.nazov}</h2><p class="tlmene cisla">{s.nazov}, {den.toLowerCase()} {cas(r.od)} – {cas(r.do)} ({trvanie(r.do - r.od)})</p><p>{r.popis}</p></div>
+{#if karta.r}
+  {@const { s, r, pri } = karta.r}
+  {@const rek = app.ano.reklamy ? reklamy(s, r) : 0}
+  <div class="karta" role="dialog" aria-label={r.nazov} use:umiestni={pri}>
+    <div class="nad"><span class="logo" style:background={s.farba}>{s.skratka}</span><div><h2>{r.nazov}</h2><p class="cisla">{s.nazov}, {den.toLowerCase()} {cas(r.od)} – {cas(r.do)}</p></div><button class="tl tiche ikona" onclick={() => (karta.r = null)} aria-label="Zavrieť" title="Zavrieť"><Ikona meno="x" v={18} /></button></div>
+    <p>{r.popis}</p><p class="tlmene male">{trvanie(r.do - r.od)}{rek ? `, z toho asi ${trvanie(rek)} reklám` : ''} · {s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}</p>
     <div class="tl-rad">
-      {#if r.od <= TERAZ}<button class="tl hlavne" onclick={() => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true)}><Ikona meno="hrat" v={18} />{S.prehrat}</button>
-      {#if r.do > TERAZ && TERAZ - r.od > 4}<button class="tl" onclick={() => { hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true); oznam('Prehráva sa od začiatku relácie') }}><Ikona meno="archiv" v={18} />{S.odZaciatku}</button>{/if}
-      {:else}<button class="tl hlavne" onclick={() => oznam(`Pripomeniem ti ${r.nazov} päť minút vopred`)}><Ikona meno="zvonec" v={18} />{S.pripomenut}</button>{/if}
+      {#if r.od <= TERAZ && (s.archiv || r.do > TERAZ)}<button class="tl hlavne" onclick={() => hrajStanicu(s)}><Ikona meno="hrat" v={18} />{S.prehrat}</button>
+      {#if r.do > TERAZ && TERAZ - r.od > 4 && s.archiv}<button class="tl" onclick={() => { hrajStanicu(s); oznam('Prehráva sa od začiatku relácie') }}><Ikona meno="archiv" v={18} />{S.odZaciatku}</button>{/if}
+      {:else if r.od > TERAZ && app.ano.pripomenutia}<button class="tl hlavne" onclick={() => oznam(`Pripomeniem ti ${r.nazov} päť minút vopred`)}><Ikona meno="zvonec" v={18} />{S.pripomenut}</button>{/if}
+      <button class="tl" disabled={!s.archiv} onclick={() => stiahniRelaciu(s, r)}><Ikona meno="stiahnut" v={18} />{S.stiahnut}</button>
+      <button class="tl" aria-pressed={vPozriet(s, r)} onclick={() => { prepniPozriet(s.id, r.od); oznam(vPozriet(s, r) ? `${r.nazov}: na zhliadnutie` : `${r.nazov}: odobraté`) }}><Ikona meno={vPozriet(s, r) ? 'fajka' : 'oko'} v={18} />Na zhliadnutie</button>
       {#if vKinovni(r)}<button class="tl" onclick={() => otvor(vKinovni(r)!, true)}><Ikona meno="film" v={18} />Otvoriť v Kinovni</button>{/if}
-      <button class="tl" aria-pressed={oznacene.includes(kluc(s, r))} onclick={() => oznac(s, r)}><Ikona meno={oznacene.includes(kluc(s, r)) ? 'fajka' : 'stiahnut'} v={18} />{oznacene.includes(kluc(s, r)) ? 'Označené' : S.stiahnut}</button>
-      <button class="tl tiche ikona" onclick={() => (vyb = null)} aria-label="Zavrieť"><Ikona meno="x" v={18} /></button>
     </div>
   </div>
 {/if}
 
 <style>
   .stranka { display: flex; flex-direction: column; height: 100%; padding-bottom: 18px !important; }
-  .hlava { margin-bottom: 12px; } .filtre { margin-bottom: 14px; }
-  .rad2 { display: flex; align-items: center; gap: 8px; } .rad2 .volno { flex: 1; }
-  .skok { background: none; box-shadow: inset 0 0 0 1px var(--ciara); }
-  .vyber { position: relative; flex: none; display: flex; align-items: center; } .vyber :global(svg) { position: absolute; right: 13px; pointer-events: none; }
-  .film { --f: oklch(68% 0.16 358); } .serial { --f: oklch(68% 0.14 300); } .dokument { --f: oklch(72% 0.11 200); } .sport { --f: oklch(74% 0.14 145); } .deti { --f: oklch(80% 0.14 85); } .sprava { --f: oklch(70% 0.09 256); } .zabava { --f: oklch(74% 0.14 48); }
-  .tl:disabled { opacity: 0.45; }
-  .stlpce { position: relative; flex: 1; min-height: 320px; display: grid; grid-template-columns: 34px repeat(var(--n), minmax(196px, 1fr)); grid-template-rows: 52px; grid-auto-rows: max-content; border-radius: 14px; background: var(--panel); }
-  .stlpce:focus-visible { outline-offset: -2px; border-radius: 14px; }
-  .roh { position: sticky; top: 0; left: 0; z-index: 4; background: var(--panel); }
-  .st { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 12px; background: var(--panel); box-shadow: inset 0 -1px 0 var(--ciara-2); }
-  .st:hover b { color: var(--akcent-text); } .st b { font: 750 15px var(--pismo-titul); }
-  .logo { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: #fff; font: 850 13px var(--pismo-titul); }
-  .pas { position: sticky; left: 0; z-index: 2; display: flex; justify-content: center; background: var(--plocha); border-top: 1px solid var(--ciara); }
-  .pas span { position: sticky; top: 60px; height: fit-content; padding: 12px 0; writing-mode: vertical-rl; transform: rotate(180deg); font-weight: 650; font-size: 13px; color: var(--text-2); white-space: nowrap; }
-  .bunka { display: flex; flex-direction: column; gap: 5px; padding: 8px 6px 12px; min-height: 112px; border-top: 1px solid var(--ciara); border-left: 1px solid var(--ciara); }
-  .bunka.teraz, .pas[data-pas='teraz'] { background: color-mix(in oklab, var(--panel), var(--text) 5%); }
-  .rel { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 8px; padding: 9px 10px 10px 9px; border-radius: 10px; box-shadow: inset 3px 0 0 var(--f); transition: background-color 0.15s, opacity 0.15s; }
-  .rel.film { box-shadow: none; background: color-mix(in oklab, var(--panel), var(--f) 24%); }
-  .rel:hover { background: color-mix(in oklab, var(--panel), var(--f) 20%); } .rel.film:hover { background: color-mix(in oklab, var(--panel), var(--f) 34%); }
-  .rel.vyb { box-shadow: inset 0 0 0 2px var(--f); } .rel.mimo { opacity: 0.25; }
-  time { font-weight: 600; font-size: 14px; color: var(--text-2); }
-  .rel b { display: block; font-weight: 680; font-size: 15px; line-height: 1.3; } .film b { font-weight: 780; }
-  small, .opis { display: block; font-size: 13px; line-height: 1.38; color: var(--text-2); } small { margin-top: 2px; }
-  .opis { margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .priebeh { display: block; height: 4px; margin: 5px 0 4px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--plocha-2), var(--text) 16%); } .priebeh i { display: block; height: 100%; background: var(--akcent-nad); }
-  em { display: flex; align-items: center; gap: 5px; margin-top: 5px; font-style: normal; font-weight: 650; font-size: 13px; color: var(--akcent-text); }
-  .mas { color: var(--zlata); }
-  .karta { position: sticky; bottom: 14px; z-index: 6; display: flex; align-items: center; gap: 18px; margin: 0 calc(32px + var(--okienko, 0px)) 14px 32px; padding: 16px 18px; border-radius: 16px; background: var(--plocha-2); box-shadow: var(--tien); animation: hore 0.2s var(--plynule); }
-  @keyframes hore { from { transform: translateY(12px); opacity: 0; } }
-  .karta .logo { width: 52px; height: 52px; font-size: 18px; } .info { flex: 1; } .tl-rad { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-  .karta .tl:not(.hlavne) { background: var(--plocha); }
-  @media (max-width: 900px) { .karta { flex-wrap: wrap; margin-inline: 16px; } .info p:last-child { display: none; } .hlava .volno { display: none; } }
-  @media (max-width: 640px) { .stlpce { grid-template-columns: 30px repeat(var(--n), 172px); } .rad2 .volno, .rad2 .tl { display: none; } .rad2 { overflow: clip; } }
+  .stranka { padding-top: 16px; } .hlava { gap: 8px 10px; margin-bottom: 10px; } .volno { flex: 1; } .dni { flex: none; gap: 4px; } .dni .pilulka { padding: 0 11px; } .stanice { display: flex; gap: 8px; } .denV { display: none; } /* V užšom okne sa skupina vyberá v ľavom paneli, kde je tiež. */
+  @media (min-width: 641px) and (max-width: 1430px) { .stanice { display: none; } }
+  @media (max-width: 1060px) { .dlhe { display: none; } }
+  @media (max-width: 1390px) { .dni { display: none; } .denV { display: block; } }
+  .ucely { display: flex; gap: 8px; flex-wrap: wrap; } .prep { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px 0 8px; border-radius: 12px; background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); font-weight: 650; font-size: 14.5px; } .prep:hover { background: var(--plocha-2); }
+  .prep i { width: 40px; height: 24px; padding: 3px; border-radius: 12px; background: var(--ciara-2); transition: background-color 0.18s; } .prep i::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.18s var(--plynule); } .prep[aria-checked='true'] { background: var(--akcent-jemny); color: var(--akcent-text); box-shadow: inset 0 0 0 2px var(--akcent); } .prep[aria-checked='true'] i { background: var(--akcent); } .prep[aria-checked='true'] i::before { transform: translateX(16px); }
+  .prep em { position: absolute; top: -7px; right: -5px; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--akcent); color: var(--na-akcente); font: 700 12px/20px var(--pismo); text-align: center; }
+  .tl:disabled { opacity: 0.45; cursor: default; }
+  .karta { position: fixed; z-index: 25; width: 392px; max-width: calc(100% - 16px); padding: 16px; border-radius: 18px; background: var(--plocha); box-shadow: var(--tien), 0 0 0 1px var(--ciara-2); animation: dnu 0.14s var(--plynule); } @keyframes dnu { from { opacity: 0; transform: scale(0.98); } }
+  .nad { display: flex; align-items: flex-start; gap: 13px; margin-bottom: 10px; } .nad > div { flex: 1; } .nad p { color: var(--text-2); font-size: 14px; } .karta > .male { margin-top: 6px; }
+  .logo { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 11px; color: #fff; font: 850 16px var(--pismo-titul); } .tl-rad { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 </style>

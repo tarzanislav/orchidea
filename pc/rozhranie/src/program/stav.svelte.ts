@@ -1,8 +1,8 @@
 import { trvanie } from '../lib/slovnik'
-import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni, type Zostava } from './most'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni, type VodTitul, type Zostava } from './most'
 import { spracuj } from './stranky'
 
-export type Stranka = 'program' | 'stahovanie' | 'nastavenia'
+export type Stranka = 'program' | 'filmy' | 'serialy' | 'stahovanie' | 'nastavenia'
 export type Rezim = 'auto' | 'den' | 'noc'
 const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
@@ -21,6 +21,8 @@ export const app = $state({
   viditelne: [] as string[],
   skupina: null as string | null,
   sprava: '',
+  /** otvorený film alebo seriál */
+  titul: null as VodTitul | null,
   /** divák bez IPTV si otvoril prihlásenie */
   prihlasenie: false,
   rezim: (pamat.citaj('rezim') ?? 'den') as Rezim,

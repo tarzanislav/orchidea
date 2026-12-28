@@ -3,7 +3,9 @@
 interface Tauri { core: { invoke<T>(prikaz: string, v?: Record<string, unknown>): Promise<T> } }
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 
-export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean }
+export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean
+  /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
+  vod?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Kategoria { id: string; meno: string }
 export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna' | 'program'; popis: string | null; podiel: number | null; kinovna: VKinovni
@@ -31,6 +33,17 @@ export interface Nastavenia { priecinok: string; predstih_min: number; presah_mi
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
 export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
 export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
+
+/* ---- Filmy a seriály z IPTV (vod_*). Kľúč je nepriehľadný text; adresy, mená ani heslá v ňom nie sú. ---- */
+export type DruhVod = 'film' | 'serial'
+/** `front` = čaká v Na stiahnutie, `uloha` = už sa sťahuje; `popis` je text k úlohe ako pri relácii */
+export type StavVod = 'nic' | 'front' | 'uloha'
+export interface VodKategorie { nacitava: boolean; vsetky: number; kategorie: { id: string; meno: string; pocet: number | null }[]; oblubene: number; chcem: number; rozpozerane: number }
+export interface VodTitul { kluc: string; druh: DruhVod; nazov: string; rok: number | null; zaner: string | null; hodnotenie: number | null; plagat: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; oblubene: boolean; chcem: boolean; rozpozerane: number | null; kinovna: VKinovni }
+export interface VodZoznam { nacitava: boolean; celkom: number; polozky: VodTitul[] }
+export interface VodDiel { kluc: string; cislo: number; nazov: string | null; dlzka_s: number | null; opis: string | null; obrazok: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; rozpozerane: number | null }
+/** `serie` má len seriál; `kluc` série slúži na stiahnutie celej naraz */
+export interface VodPodrobne extends VodTitul { povodny: string | null; opis: string | null; dlzka_s: number | null; krajina: string | null; rezia: string | null; herci: string[]; pozadie: boolean; serie: { kluc: string; cislo: number; diely: VodDiel[] }[] }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
   if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)

@@ -1,16 +1,37 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
+  import KartaZoznamu from '../komponenty/KartaZoznamu.svelte'
+  import Kresba from '../komponenty/Kresba.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
+  import Usporiadat from '../komponenty/Usporiadat.svelte'
   import { S } from '../lib/slovnik'
-  import { chod, hraj, hrajAlbum, hrajTitul, otvor } from '../lib/stav.svelte'
-  import { TERAZ, albumy, cas, stanice, teraz, titul, tituly } from '../lib/udaje'
+  import { app, chod, hrajAlbum, hrajStanicu, hrajTitul, otvor, oznam, platneZoznamy } from '../lib/stav.svelte'
+  import { albumy, cas, cast, stanice, teraz, titul, tituly } from '../lib/udaje'
   const hlavny = titul('majak')
   const dalsie = tituly.filter((t) => t.priebeh && t !== hlavny)
   const vecer = ['fatra', 'luna', 'orbis', 'arena', 'dunaj', 'retro'].map((id) => stanice.find((s) => s.id === id)!)
+  const tematicke = $derived(platneZoznamy())
+  const pripojene = $derived(app.ucty.iptv || app.ucty.kinovna || app.ucty.hudba)
+  const PRVE = [
+    { modul: 'tv', kresba: 'vyber-si-stanice', ikona: 'ziva', nazov: 'Televízia', text: 'Stanice, TV program, archív, filmy a seriály od poskytovateľa IPTV.', tlacidlo: 'Pripojiť IPTV', ako: () => chod('ucet') },
+    { modul: 'kinovna', kresba: 'film', ikona: 'film', nazov: 'Kinovna', text: 'Filmy a seriály, rozpozerané a zoznamy, rovnaké ako na krabičke.', tlacidlo: 'Pripojiť Kinovnu', ako: () => chod('prehlad') },
+    { modul: 'lyra', kresba: 'hudba-a-divadlo', ikona: 'hudba', nazov: 'Hudba', text: 'Vyber priečinok s hudbou. Rádiá hrajú hneď, netreba nič pripájať.', tlacidlo: 'Vybrať priečinok', ako: () => { app.ucty.hudba = true; chod('hudba') } },
+  ] as const
 </script>
 
+{#if !pripojene}
+<div class="stranka prve">
+  <img src="./orchidea.png" alt="" width="84" height="84" />
+  <h1>Čo chceš mať v ORCHIDEI?</h1>
+  <p class="uvod">Začni čímkoľvek z toho. Ostatné pridáš kedykoľvek neskôr v Nastaveniach.</p>
+  <div class="tri">{#each PRVE.filter((p) => app.ano[p.modul]) as p (p.nazov)}<article>{#if app.ano.kresby}<Kresba meno={p.kresba} v={150} />{:else}<span><Ikona meno={p.ikona} v={54} /></span>{/if}<h2>{p.nazov}</h2><p>{p.text}</p><button class="tl hlavne velke" onclick={p.ako}>{p.tlacidlo}</button></article>{/each}</div>
+</div>
+{:else}
 <div class="stranka">
+  <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
+  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'pokracovat' ? app.ucty.iptv || app.ucty.kinovna : r.id === 'tv' ? app.ano.tv && app.ucty.iptv : r.id === 'nove' ? app.ano.kinovna && app.ucty.kinovna : r.id === 'tematicke' ? app.ano.kinovna && app.ucty.kinovna && tematicke.length : r.id === 'hudba' ? app.ano.lyra && app.ucty.hudba : true)) as riadok (riadok.id)}
+  {#if riadok.id === 'pokracovat'}
   <section class="hrdina">
     <div class="hlavny">
       <div class="kresba"><Obraz scena={hlavny.scena} paleta={hlavny.paleta} /></div>
@@ -36,25 +57,30 @@
       {/each}
     </div>
   </section>
-
+  {:else if riadok.id === 'tv'}
   <section>
-    <div class="nadpis"><h2>Práve v televízii</h2><button class="tl tiche" onclick={() => chod('program')} aria-label="TV program, zobraziť všetko">{S.vsetko}</button></div>
+    <div class="nadpis"><h2>Práve v televízii</h2><button class="tl tiche" onclick={() => chod('ziva')} aria-label="Živá TV, zobraziť všetko">{S.vsetko}</button></div>
     <div class="tv">
       {#each vecer as s (s.id)}
         {@const r = teraz(s)}
-        <button onclick={() => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true)}>
+        <button onclick={() => hrajStanicu(s)}>
           <span class="logo" style:background={s.farba}>{s.skratka}</span>
-          <span class="co"><b class="jeden">{r.nazov}</b><small class="jeden">{s.nazov} · do {cas(r.do)}</small><span class="cas"><i style:width={`${((TERAZ - r.od) / (r.do - r.od)) * 100}%`}></i></span></span>
+          <span class="co"><b class="jeden">{r?.nazov}</b><small class="jeden">{s.nazov} · do {cas(r?.do ?? 0)}</small><span class="cas"><i style:width={`${cast(r) * 100}%`}></i></span></span>
         </button>
       {/each}
     </div>
   </section>
-
+  {:else if riadok.id === 'tematicke'}
+  <section>
+    <div class="nadpis"><h2>{riadok.nazov}</h2></div>
+    <div class="temy">{#each tematicke as z (z.id)}<KartaZoznamu {z} />{/each}</div>
+  </section>
+  {:else if riadok.id === 'nove'}
   <section>
     <div class="nadpis"><h2>Novinky</h2><button class="tl tiche" onclick={() => chod('prehlad')} aria-label="Kinovna, zobraziť všetko">{S.vsetko}</button></div>
     <div class="rad">{#each tituly.filter((t) => t.nove) as t (t.id)}<Plagat {t} sirka={168} />{/each}</div>
   </section>
-
+  {:else}
   <section>
     <div class="nadpis"><h2>Na počúvanie</h2><button class="tl tiche" onclick={() => chod('hudba')} aria-label="Hudba, zobraziť všetko">{S.vsetko}</button></div>
     <div class="rad">
@@ -63,10 +89,15 @@
       {/each}
     </div>
   </section>
-  <p class="male tlmene pozn">Klikací návrh. Filmy, stanice, programy aj hudba sú vymyslené, čas je zastavený na {cas(TERAZ)}.</p>
+  {/if}
+  {/each}
 </div>
+{/if}
 
 <style>
+  .uzka { margin-bottom: 10px; }
+  .prve { display: grid; justify-items: center; align-content: center; min-height: 100%; text-align: center; } .prve img { border-radius: 22px; margin-bottom: 20px; } .prve h1 { font-size: clamp(30px, 4vw, 46px); font-weight: 870; } .uvod { margin: 10px 0 34px; font-size: 17px; color: var(--text-2); }
+  .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; width: min(1000px, 100%); } article { display: grid; justify-items: center; align-content: start; grid-template-rows: auto auto 1fr auto; gap: 8px; padding: 32px 26px 26px; border-radius: 22px; background: var(--plocha); } article > span:not([aria-hidden]) { display: grid; place-items: center; width: 132px; height: 132px; margin-bottom: 6px; border-radius: 50%; background: var(--akcent-jemny); color: var(--akcent-text); } article p { margin-bottom: 16px; color: var(--text-2); }
   section + section { margin-top: 34px; }
   .hrdina { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr); gap: 14px; }
   .hlavny { position: relative; min-height: clamp(330px, 46vh, 470px); border-radius: var(--r-velky); overflow: hidden; color: #fff; display: flex; align-items: flex-end; }
@@ -96,7 +127,6 @@
   .album { width: 168px; } .album b, .album small { display: block; }
   .obal { position: relative; display: block; aspect-ratio: 1; border-radius: var(--r-stred); overflow: hidden; margin-bottom: 9px; }
   .obal .hr { top: auto; bottom: 12px; right: 12px; }
-  .pozn { margin-top: 34px; }
   @media (max-width: 1080px) { .tv { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 560px) { .tv { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 900px) {

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { app, chod, hraj, hrajAlbum, otvor } from '../lib/stav.svelte'
-  import { TERAZ, albumy, cas, radia, stanice, teraz, tituly } from '../lib/udaje'
+  import { app, chod, hraj, hrajAlbum, hrajRadio, otvor } from '../lib/stav.svelte'
+  import { otvorAlbum } from '../lib/lyra'
+  import { TERAZ, albumy, cas, radia, skladby, stanice, teraz, tituly } from '../lib/udaje'
   import Ikona, { type MenoIkony } from './Ikona.svelte'
   import Obraz from './Obraz.svelte'
   import type { Paleta, Scena } from '../lib/scena'
@@ -9,18 +10,22 @@
   const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   interface V { skup: string; nazov: string; pod: string; ikona: MenoIkony; scena?: Scena; paleta?: Paleta; akcia: () => void }
   const vsetko: V[] = [
-    ...tituly.map((t) => ({ skup: 'Filmy a seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.aj ? 'Kinovna aj IPTV' : t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t, true) })),
-    ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: `Teraz: ${teraz(s).nazov}`, ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
+    ...tituly.map((t) => ({ skup: t.druh === 'film' ? 'Filmy' : 'Seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.aj ? 'Kinovna aj IPTV' : t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t, true) })),
+    ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: teraz(s) ? `Teraz: ${teraz(s)!.nazov}` : 'Bez programu', ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
     ...stanice.flatMap((s) => s.program.filter((r) => r.od > TERAZ).map((r) => ({ skup: 'V programe', nazov: r.nazov, pod: `Dnes o ${cas(r.od)} · ${s.nazov}`, ikona: 'program' as const, akcia: () => chod('program') }))),
-    ...albumy.map((a) => ({ skup: 'Hudba', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => hrajAlbum(a) })),
-    ...radia.map((r) => ({ skup: 'Rádiá', nazov: r[0], pod: r[1], ikona: 'radio' as const, akcia: () => hraj({ druh: 'radio', nazov: r[0], pod: r[2] }) })),
+    ...albumy.map((a) => ({ skup: 'Albumy', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => otvorAlbum(a) })),
+    ...skladby.map((x) => ({ skup: 'Skladby', nazov: x.nazov, pod: `${x.album.autor} · ${x.album.nazov}`, ikona: 'hudba' as const, scena: x.album.scena, paleta: x.album.paleta, akcia: () => hrajAlbum(x.album, x.i) })),
+    ...radia.map((r) => ({ skup: 'Rádiá', nazov: r.nazov, pod: `${r.krajina}, ${r.temy.join(', ').toLowerCase()}`, ikona: 'radio' as const, akcia: () => hrajRadio(r) })),
   ]
+  /* Rovnaké poradie skupín ako vo výsledkoch z ľavej ponuky. */
+  const SKUPINY = ['Stanice', 'Filmy', 'Seriály', 'V programe', 'Albumy', 'Skladby', 'Rádiá']
   const najdene = $derived.by(() => {
     const h = cisty(q.trim())
     if (!h) return vsetko.filter((v) => ['Posledný maják', 'Severná linka', 'Luna Film', 'Polnočné pobrežie', 'Nočný vlak'].includes(v.nazov) && v.skup !== 'V programe')
-    const n: Record<string, number> = {}
-    return vsetko.filter((v) => cisty(`${v.nazov} ${v.pod}`).includes(h) && (n[v.skup] = (n[v.skup] ?? 0) + 1) <= 4)
+    const v = vsetko.filter((v) => cisty(`${v.nazov} ${v.pod}`).includes(h)), n: Record<string, number> = {}
+    return SKUPINY.flatMap((s) => v.filter((x) => x.skup === s)).filter((x) => (n[x.skup] = (n[x.skup] ?? 0) + 1) <= 4)
   })
+  const pocet = (s: string) => vsetko.filter((v) => v.skup === s && cisty(`${v.nazov} ${v.pod}`).includes(cisty(q.trim()))).length
   function klaves(e: KeyboardEvent) {
     if (e.key === 'ArrowDown') vyb = Math.min(vyb + 1, najdene.length - 1)
     else if (e.key === 'ArrowUp') vyb = Math.max(vyb - 1, 0)
@@ -38,7 +43,7 @@
     <label><Ikona meno="hladat" v={22} /><input id="hladaj" use:zameraj bind:value={q} oninput={() => (vyb = 0)} onkeydown={klaves} placeholder="Čo si pustíš?" autocomplete="off" aria-label="Hľadať vo všetkom" /></label>
     <div class="posuv vysledky">
       {#each najdene as v, i (v.skup + v.nazov + v.pod)}
-        {#if q && v.skup !== najdene[i - 1]?.skup}<h3>{v.skup}</h3>{/if}
+        {#if q && v.skup !== najdene[i - 1]?.skup}<h3>{v.skup} <span class="cisla">{pocet(v.skup)}</span></h3>{/if}
         <button class:vyb={i === vyb} onclick={() => { v.akcia(); app.hladanie = false }} onmouseenter={() => (vyb = i)}>
           <span class="maly">{#if v.scena && v.paleta}<Obraz scena={v.scena} paleta={v.paleta} />{:else}<Ikona meno={v.ikona} />{/if}</span>
           <span><b class="jeden">{v.nazov}</b><small class="jeden">{v.pod}</small></span><Ikona meno={v.ikona} v={18} />
@@ -53,7 +58,7 @@
 
 <style>
   .clona { position: fixed; inset: 0; z-index: 50; display: grid; justify-items: center; align-items: start; padding: 9vh 16px 16px; }
-  .mimo { position: absolute; inset: 0; background: oklch(10% 0.03 256 / 0.6); backdrop-filter: blur(5px); }
+  .mimo { position: absolute; inset: 0; background: oklch(10% 0.03 256 / 0.6); }
   .okno { position: relative; width: min(660px, 100%); max-height: 76vh; display: flex; flex-direction: column; border-radius: var(--r-velky); background: var(--panel); box-shadow: var(--tien), inset 0 0 0 1px var(--ciara); overflow: hidden; animation: dnu 0.18s var(--plynule); }
   @keyframes dnu { from { opacity: 0; transform: scale(0.98) translateY(-6px); } }
   label { display: flex; align-items: center; gap: 14px; padding: 0 20px; color: var(--text-3); border-bottom: 1px solid var(--ciara); }

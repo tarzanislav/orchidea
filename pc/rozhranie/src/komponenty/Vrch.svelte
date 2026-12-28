@@ -2,6 +2,7 @@
   import { app, chod, rad } from '../lib/stav.svelte'
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
+  import Okna from './Okna.svelte'
   const noc = $derived(app.rezim !== 'den')
   const karty = $derived(!app.uzke)
   const vrade = $derived(rad.ulohy.filter((u) => u.stav !== 'hotove').length)
@@ -18,7 +19,7 @@
     {#if karty}<button class="tl tiche ikona" aria-current={app.stranka === 'stahovanie' ? 'page' : undefined} onclick={() => chod('stahovanie')} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${vrade}`}><Ikona meno="stiahnut" v={20} />{#if vrade}<em class="cisla">{vrade}</em>{/if}</button>{/if}
     <button class="tl tiche ikona" aria-current={app.stranka === 'nastavenia' ? 'page' : undefined} onclick={() => chod('nastavenia')} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>
     <button class="tl tiche ikona" onclick={() => (app.rezim = noc ? 'den' : 'noc')} title={noc ? 'Denný vzhľad' : 'Nočný vzhľad'} aria-label={noc ? 'Denný vzhľad' : 'Nočný vzhľad'}><Ikona meno={noc ? 'slnko' : 'mesiac'} v={18} /></button>
-    <span class="okna" aria-hidden="true"><i class="min"></i><i class="max"></i><i class="zav"><Ikona meno="x" v={15} /></i></span>
+    <Okna />
   </div>
 </header>
 
@@ -36,17 +37,10 @@
   .vpravo { display: flex; justify-content: flex-end; align-items: center; height: 100%; }
   .vpravo .tl { position: relative; } .vpravo [aria-current] { background: var(--akcent-jemny); color: var(--akcent-text); }
   em { position: absolute; top: 0; right: 0; min-width: 18px; padding: 0 5px; border-radius: 10px; background: var(--akcent); color: var(--na-akcente); font: 700 12px/18px var(--pismo); text-align: center; }
-  .okna { display: flex; height: 100%; margin-left: 8px; color: var(--text-2); }
-  .okna i { display: grid; place-items: center; width: 44px; height: 100%; }
-  .okna i:hover { background: var(--plocha-2); }
-  .okna .zav:hover { background: #c42b1c; color: #fff; }
-  .min::before { content: ''; width: 11px; height: 1.5px; background: currentColor; }
-  .max::before { content: ''; width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2px; }
   @media (max-width: 1240px) { .karty .znacka b { display: none; } header.karty { gap: 12px; } }
   @media (max-width: 1080px) { .karty .hladat { width: 38px; padding: 0; justify-content: center; } .karty .hladat span, .karty kbd { display: none; } }
   @media (max-width: 760px) {
     header { grid-template-columns: auto minmax(0, 1fr) auto; padding-left: 12px; }
     .znacka b, kbd { display: none; }
-    .okna { display: none; }
   }
 </style>

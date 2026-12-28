@@ -87,3 +87,20 @@ select option { background: var(--plocha); color: var(--text); }
   .pilulky { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding-inline: 16px; }
   .pilulka { flex: none; }
 }
+
+/* pole hľadania na stránke a prepínač zobrazenia – rovnaké vo všetkých moduloch */
+.pole { display: flex; align-items: center; gap: 9px; width: 270px; max-width: 100%; height: 38px; padding: 0 12px; border-radius: 10px; background: var(--plocha); color: var(--text-3); box-shadow: inset 0 0 0 1px var(--ciara); }
+.pole:focus-within { box-shadow: inset 0 0 0 2px var(--akcent); }
+.pole input { flex: 1; width: 100%; border: 0; background: none; color: var(--text); }
+.pole input:focus-visible { outline: none; }
+.pole input::placeholder { color: var(--text-3); opacity: 1; }
+.segment { display: flex; flex: none; padding: 3px; border-radius: 11px; background: var(--plocha-2); }
+.segment button { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 38px; height: 32px; padding: 0 10px; border-radius: 8px; font-weight: 600; font-size: 14px; color: var(--text-2); white-space: nowrap; }
+.segment [aria-pressed='true'] { background: var(--plocha); color: var(--text); box-shadow: 0 1px 4px rgb(0 0 0 / 0.18); }
+[data-rezim='noc'] .segment [aria-pressed='true'] { background: color-mix(in oklab, var(--plocha-2), var(--text) 18%); }
+/* farba podľa druhu relácie – rovnaká v Stĺpcoch, Témach aj v Zozname */
+[data-druh='film'] { --f: oklch(68% 0.16 358); } [data-druh='serial'] { --f: oklch(68% 0.14 300); } [data-druh='dokument'] { --f: oklch(72% 0.11 200); } [data-druh='sport'] { --f: oklch(74% 0.14 145); } [data-druh='deti'] { --f: oklch(80% 0.14 85); } [data-druh='sprava'] { --f: oklch(70% 0.09 256); } [data-druh='zabava'] { --f: oklch(74% 0.14 48); }
+[data-pohyb='nie'] *, [data-pohyb='nie'] *::before, [data-pohyb='nie'] *::after { animation: none !important; transition: none !important; }
+/* karty tematických zoznamov na Domove aj v Kinovni */
+.temy { display: grid; grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); gap: 14px; }
+.radia { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }

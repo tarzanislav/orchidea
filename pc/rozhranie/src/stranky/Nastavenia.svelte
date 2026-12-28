@@ -1,10 +1,13 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import { app, oznam, type Rezim } from '../lib/stav.svelte'
+  import CoZobrazit from './CoZobrazit.svelte'
+  import { albumy, skladby, stanice, tituly, vZdroji } from '../lib/udaje'
+  const kolko = (d: 'film' | 'serial', z: 'IPTV' | 'Kinovna') => tituly.filter((t) => t.druh === d && vZdroji(t, z)).length
   const vzhlady = [['phalaenopsis', 'Phalaenopsis', 'Nočná modrá a purpur'], ['vanda', 'Vanda', 'Orchideová fialová'], ['dendrobium', 'Dendrobium', 'Morská modrá'], ['cymbidium', 'Cymbidium', 'Zelená ako list'], ['oncidium', 'Oncidium', 'Teplá zlatá'], ['grafit', 'Grafit', 'Neutrálna, pre prácu s farbou']]
   const rezimy: [Rezim, string][] = [['auto', 'Podľa Windows'], ['den', 'Deň'], ['noc', 'Noc']]
-  const casti: [string, string, MenoIkony][] = [['vzhlad', 'Vzhľad', 'paleta'], ['prehravanie', 'Prehrávanie', 'hrat'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba'], ['program', 'TV program', 'program']]
-  let jazyky = $state(['Slovenčina', 'Čeština', 'Pôvodný zvuk', 'Angličtina'])
+  const casti: [string, string, MenoIkony][] = [['vzhlad', 'Vzhľad', 'paleta'], ['zobrazit', 'Čo zobraziť', 'oko'], ['prehravanie', 'Prehrávanie', 'hrat'], ['hudba', 'Hudba', 'hudba'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba'], ['program', 'TV program', 'program']]
+  let jazyky = $state(['Čeština', 'Slovenčina', 'Angličtina', 'Pôvodný zvuk'])
   let titulky = $state('auto')
   let velkost = $state(100)
   let naraz = $state(2)
@@ -12,7 +15,8 @@
   let skor = $state(5)
   let dlhsie = $state(10)
   let menovanie = $state('bodky')
-  let p = $state({ nadviazat: true, gpu: true, obal: true, kapitoly: true, archiv: true })
+  let priecinky = $state(['Hudba'])
+  let p = $state({ presne: false, nadviazat: true, gpu: true, obal: true, kapitoly: true, archiv: true })
   let aktivna = $state('vzhlad')
   function posun(i: number, o: number) { const j = i + o; if (j < 0 || j >= jazyky.length) return; [jazyky[i], jazyky[j]] = [jazyky[j]!, jazyky[i]!] }
   function skoc(id: string) { aktivna = id; document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
@@ -28,7 +32,7 @@
 <div class="stranka">
   <h1>Nastavenia</h1>
   <div class="dva">
-    <nav aria-label="Časti nastavení">{#each casti as [id, t, i] (id)}<button aria-current={aktivna === id ? 'true' : undefined} onclick={() => skoc(id)}><Ikona meno={i} />{t}</button>{/each}</nav>
+    <nav aria-label="Časti nastavení">{#each casti as [id, t, i] (id)}<button data-cast={id} aria-current={aktivna === id ? 'true' : undefined} onclick={() => skoc(id)}><Ikona meno={i} />{t}</button>{/each}</nav>
     <div class="casti">
       <section id="vzhlad"><h2>Vzhľad</h2>
         <div class="riadok"><span><b>Deň a noc</b><small>Každý vzhľad má oba režimy</small></span><div class="segment">{#each rezimy as [r, t] (r)}<button aria-pressed={app.rezim === r} onclick={() => (app.rezim = r)}>{t}</button>{/each}</div></div>
@@ -38,12 +42,20 @@
             <span class="meno">{n}{#if app.tema === id}<Ikona meno="fajka" v={17} />{/if}</span><small>{o}</small>
           </button>{/each}</div>
       </section>
+      <section id="zobrazit"><h2>Čo zobraziť</h2><CoZobrazit /></section>
       <section id="prehravanie"><h2>Prehrávanie</h2>
         <div class="riadok hore"><span><b>Jazyk zvuku</b><small>Prvý, ktorý film má, sa pustí sám. Poradie zmeníš šípkami.</small></span><ol>{#each jazyky as j, i (j)}<li><span class="cisla">{i + 1}</span>{j}<button onclick={() => posun(i, -1)} disabled={!i} aria-label={`${j} vyššie`}><Ikona meno="dole" v={16} /></button><button class="nad" onclick={() => posun(i, 1)} disabled={i === jazyky.length - 1} aria-label={`${j} nižšie`}><Ikona meno="dole" v={16} /></button></li>{/each}</ol></div>
-        <div class="riadok"><span><b>Titulky</b><small>Pri cudzom zvuku slovenské, inak české</small></span><div class="segment">{#each [['auto', 'Keď treba'], ['vzdy', 'Vždy'], ['nikdy', 'Nikdy']] as [h, t] (h)}<button aria-pressed={titulky === h} onclick={() => (titulky = h!)}>{t}</button>{/each}</div></div>
+        <div class="riadok"><span><b>Titulky</b><small>Pri cudzom zvuku české, inak slovenské</small></span><div class="segment">{#each [['auto', 'Keď treba'], ['vzdy', 'Vždy'], ['nikdy', 'Nikdy']] as [h, t] (h)}<button aria-pressed={titulky === h} onclick={() => (titulky = h!)}>{t}</button>{/each}</div></div>
         <div class="riadok"><span><b>Veľkosť titulkov</b><small class="vzorka" style:font-size={`${(velkost / 100) * 16}px`}>Takto budú vyzerať.</small></span><div class="pos"><input id="velkost-titulkov" type="range" class="vzdy" min="70" max="160" step="5" bind:value={velkost} style:--p={`${((velkost - 70) / 90) * 100}%`} aria-label="Veľkosť titulkov" /><output class="cisla">{velkost} %</output></div></div>
         {@render prepinac('nadviazat', 'Ďalší diel pustiť sám', 'Po titulkoch na konci, s možnosťou zrušiť')}
         {@render prepinac('gpu', 'Video cez grafickú kartu', 'Tichší počítač a dlhšia výdrž batérie')}
+      </section>
+      <section id="hudba"><h2>Hudba</h2>
+        {#each priecinky as x (x)}<div class="riadok"><span><b>{x}</b><small>{x === priecinky[0] ? `${albumy.length} albumov, ${skladby.length} skladieb` : 'Číta sa …'}</small></span><button class="tl tiche" onclick={() => (priecinky = priecinky.filter((y) => y !== x))}>Odobrať</button></div>{/each}
+        <div class="riadok"><span><b>Priečinky s hudbou</b><small>Súbory ostávajú na mieste. Čo do priečinka pribudne, ukáže sa samo.</small></span><button class="tl" onclick={() => { if (!priecinky.includes('Zálohy › CD')) priecinky = [...priecinky, 'Zálohy › CD'] }}><Ikona meno="plus" v={18} />Pridať priečinok</button></div>
+        <label class="riadok"><span><b>Vyrovnať hlasitosť</b><small>Skladby aj rádiá znejú rovnako nahlas</small></span><input type="checkbox" role="switch" id="n-hlasitost" bind:checked={app.ano.hlasitostVyrovnat} /></label>
+        <label class="riadok"><span><b>Ladenie 432 Hz</b><small>Všetko znie o kúsok nižšie, tempo ostane rovnaké</small></span><input type="checkbox" role="switch" id="n-ladenie" bind:checked={app.ano.ladenie} /></label>
+        {@render prepinac('presne', 'Presný výstup', 'Zvuk ide do karty bez úprav; iné programy vtedy mlčia')}
       </section>
       <section id="stahovanie"><h2>Sťahovanie</h2>
         <div class="riadok"><span><b>Priečinok</b><small>Videá › ORCHIDEA</small></span><button class="tl" onclick={() => oznam('Tu sa otvorí výber priečinka')}><Ikona meno="priecinok" v={18} />Zmeniť</button></div>
@@ -53,7 +65,7 @@
         {@render prepinac('kapitoly', 'Doplniť kapitoly', 'Keď ich video nemá, po desiatich minútach')}
       </section>
       <section id="ucty"><h2>Účty</h2>
-        {#each [['Kinovna', 'Prihlásené, 1 248 filmov a 312 seriálov', true], ['IPTV', 'Prihlásené, 186 staníc, jedno spojenie naraz', true], ['Histra', 'Zapíše, čo si videl, a prinesie tvoje zoznamy. Nepovinné.', false]] as [n, o, ok] (n)}
+        {#each [['Kinovna', `Prihlásené · ${kolko('film', 'Kinovna')} filmov · ${kolko('serial', 'Kinovna')} seriálov`, true], ['IPTV', `Prihlásené · ${stanice.length} staníc, z toho ${stanice.filter((s) => s.archiv).length} s archívom · ${kolko('film', 'IPTV')} filmov · ${kolko('serial', 'IPTV')} seriálov · jedno spojenie naraz`, true], ['Histra', 'Zapíše, čo si videl, a prinesie tvoje zoznamy. Nepovinné.', false]] as [n, o, ok] (n)}
           <div class="riadok"><span><b><i class="svetlo" class:ok></i>{n}</b><small>{o}</small></span><button class="tl" onclick={() => oznam(ok ? `Tu sa otvorí účet ${n}` : `Tu sa pripojí ${n}`)}>{ok ? 'Spravovať' : 'Pripojiť'}</button></div>
         {/each}
       </section>
