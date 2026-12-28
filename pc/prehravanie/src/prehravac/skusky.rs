@@ -13,6 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+mod zive;
+
 const S: i64 = 1_000_000_000;
 const HZ: i64 = 48_000;
 const RAMCOV: i64 = 1024;
@@ -33,6 +35,7 @@ struct Subor {
     nemy: bool,
     /// ďalší titulok, ak ich súbor má: každé 2 s jeden, trvá 1 s
     titulok: Option<i64>,
+    trvanie: i64,
 }
 
 const KLUC: i64 = 48;
@@ -60,7 +63,14 @@ impl Subor {
             });
             stopy.push(z);
         }
-        Self { stopy, snimka: video.then_some(0), zvuk: (zvuk && !nemy).then_some(0), nemy, titulok: None }
+        Self {
+            stopy,
+            snimka: video.then_some(0),
+            zvuk: (zvuk && !nemy).then_some(0),
+            nemy,
+            titulok: None,
+            trvanie: TRVANIE,
+        }
     }
 }
 
@@ -81,8 +91,8 @@ impl Kontajner for Subor {
             let (stopa, pts, trvanie) = (self.stopy.len() - 1, Some(n * 2 * S), Some(S));
             return Ok(Some(Paket { stopa, data, pts, trvanie, klucovy: true, ..Paket::default() }));
         }
-        let v = self.snimka.map(cas_snimky).filter(|&t| t < TRVANIE);
-        let z = self.zvuk.map(|n| n * RAMCOV * S / HZ).filter(|&t| t < TRVANIE);
+        let v = self.snimka.map(cas_snimky).filter(|&t| t < self.trvanie);
+        let z = self.zvuk.map(|n| n * RAMCOV * S / HZ).filter(|&t| t < self.trvanie);
         let paket = |stopa, data, pts| Paket { stopa, data, pts: Some(pts), ..Paket::default() };
         Ok(match (v, z) {
             (Some(v), z) if z.is_none_or(|z| v <= z) => {
@@ -397,6 +407,7 @@ impl Pokus {
             let o =
                 (Some(cakaj) == na_obnovu).then(|| Obnova { monotonny_ns: t + OBNOVA, perioda_ns: OBNOVA });
             self.s.platno.1 = o.map_or(t, |o| o.monotonny_ns);
+            zive::TERAZ.set(t);
             c = self.s.krok(t, o);
             self.krokov += 1;
         }
@@ -709,4 +720,27 @@ fn karta_sa_nevrati_alebo_mizne_stale() {
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra);
     x.bez(S);
     assert!(matches!(x.s.stav(x.teraz.get()).faza, Faza::Chyba(_)));
+}
+
+#[test]
+fn obraz_ktory_nevieme_necha_hrat_zvuk() {
+    let teraz = Rc::new(Cell::new(100 * S));
+    let karta = Rc::new(RefCell::new(Karta { teraz: teraz.clone(), ..Karta::default() }));
+    let vystup = Some(karta.clone());
+    let mut s: Slucka<Hned, Zapis> = Slucka::nova(
+        Box::new(|| Ok(Box::new(film()) as Box<dyn Kontajner>)),
+        Box::new(Vystupy { karty: VecDeque::from([vystup.clone(), vystup]), teraz: None }),
+        Box::new(|_, _| Err("tento obraz nevieme".into())),
+        Zapis::default(),
+        VolbyPrehravania::default(),
+    );
+    s.zacni(0, teraz.get());
+    let mut x = Pokus { s, teraz, karta, ponahla: Rc::default(), krokov: 0 };
+    x.bez(5 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.video), (Faza::Hra, None));
+    assert_eq!(stav.upozornenie.as_deref(), Some("tento obraz nevieme"));
+    assert!((stav.poloha_ns - 5 * S).abs() < 40 * MS, "{}", stav.poloha_ns);
+    x.bez(6 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
 }

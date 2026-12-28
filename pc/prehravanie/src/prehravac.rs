@@ -17,9 +17,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use strata::Straty;
 use titulky::StopaTitulkov;
+use zive::Zive;
 
 mod strata;
 pub mod titulky;
+mod zive;
 
 const MS: i64 = 1_000_000;
 /// Ako často sa pýtať zvukovej karty na čas, keď už hodiny bežia.
@@ -77,6 +79,10 @@ pub struct Stav {
     pub texty: Vec<Titulok>,
     /// Hrá sa, ale niečo chýba (obraz, zvuk).
     pub upozornenie: Option<String>,
+    /// koľký raz sa slučka pokúša stanicu otvoriť; 1 = prvýkrát alebo bez prerušenia
+    pub pokus: u32,
+    /// živá stanica: o koľko je obraz kvôli pozastaveniu za vysielaním; `None` = nie je to živá stanica
+    pub pozadu_ns: Option<i64>,
     pub pocty: Pocty,
 }
 
@@ -157,6 +163,9 @@ pub struct Slucka<D: Dekoder, P> {
     ubrat_do: i64,
     kreslenie_ns: u64,
     straty: Straty,
+    zive: Zive,
+    /// prečo sa hrá bez obrazu, hoci ho dielo má
+    bez_obrazu: Option<String>,
     kontrola_vystupu_o: i64,
     /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
     znova_ns: Option<i64>,
@@ -208,6 +217,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             ubrat_do: 0,
             kreslenie_ns: 0,
             straty: Straty::default(),
+            zive: Zive::default(),
+            bez_obrazu: None,
             kontrola_vystupu_o: 0,
             znova_ns: None,
         }
@@ -226,16 +237,19 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
     }
 
-    fn zlyhaj(&mut self, e: String) {
+    fn zlyhaj(&mut self, e: Porucha) {
         self.beh = None;
-        self.faza = Faza::Chyba(e);
+        self.faza = match e {
+            Porucha::Zdroj(_) if self.zive.skusi_znova() => Faza::Nacitava,
+            Porucha::Zdroj(e) | Porucha::Trvala(e) => Faza::Chyba(e),
+        };
     }
 
-    fn postav(&mut self, od_ns: i64, so_zvukom: bool) -> Result<(), String> {
+    fn postav(&mut self, od_ns: i64, so_zvukom: bool) -> Result<(), Porucha> {
         // najprv zavrieť doterajšie: zdroj smie mať len jedno spojenie
         self.beh = None;
         self.platno.obrazove_titulky(ObrazoveTitulky::default());
-        let k = (self.zdroj)()?;
+        let k = (self.zdroj)().map_err(Porucha::Zdroj)?;
         let ma_video = k.stopy().iter().any(|s| s.druh == DruhStopy::Video);
         let mut upozornenie = None;
         let schopnosti = if so_zvukom {
@@ -245,20 +259,30 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                     upozornenie = Some(e.to_string());
                     bez_zvuku()
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(Porucha::Trvala(e.to_string())),
             }
         } else {
             bez_zvuku()
         };
-        let mut p = Prehravanie::otvor(k, &schopnosti, &self.volby).map_err(|e| e.to_string())?;
+        let mut volby = self.volby.clone();
+        if let Some(e) = &self.bez_obrazu {
+            // stopa, ktorá neexistuje: jadro potom hrá len zvuk a na obraz nečaká
+            volby.stopa_videa = Some(usize::MAX);
+            upozornenie = Some(e.clone());
+        }
+        let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| Porucha::Zdroj(e.to_string()))?;
         let mut dekoder = None;
         if let Some(v) = &p.info().video {
             match (self.vyroba)(v.tok, self.zlyhalo) {
                 Ok(d) => dekoder = Some(d),
-                Err(e) if p.info().zvuk.is_some() => upozornenie = Some(e),
-                Err(e) => return Err(e),
+                Err(e) if p.info().zvuk.is_some() => {
+                    drop(p);
+                    self.bez_obrazu = Some(e);
+                    return self.postav(od_ns, so_zvukom);
+                }
+                Err(e) => return Err(Porucha::Trvala(e)),
             }
-        } else if ma_video {
+        } else if ma_video && self.bez_obrazu.is_none() {
             upozornenie = p.info().chyba_videa.clone();
         }
         let mut frekvencia = 48_000;
@@ -275,7 +299,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                     }
                     return Ok(());
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(Porucha::Trvala(e.to_string())),
             }
         } else if let Some(e) = &p.info().chyba_zvuku
             && upozornenie.is_none()
@@ -312,11 +336,13 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         b.vyber_titulky(self.titulky);
         if let Some(s) = &mut b.prud {
             let nastav = s.hlasitost(self.hlasitost).and_then(|()| s.pauza(self.pauza));
-            nastav.map_err(|e| e.to_string())?;
+            nastav.map_err(|e| Porucha::Trvala(e.to_string()))?;
         }
-        if od_ns > 0 {
-            b.posun(zaciatok.saturating_add(od_ns)).map_err(|e| e.to_string())?;
+        // v živom vysielaní sa posunúť nedá, nové spojenie začne tým, čo ide teraz
+        if od_ns > 0 && !self.zive.zivo {
+            b.posun(zaciatok.saturating_add(od_ns)).map_err(Porucha::Zdroj)?;
         }
+        self.zive.otvorene();
         self.beh = Some(b);
         Ok(())
     }
@@ -324,7 +350,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     /// Urobí, čo je na rade. `obnova` = najbližšia obnova obrazovky, ktorú ešte možno stihnúť; `None`, keď vlákno
     /// zobudilo niečo iné.
     pub fn krok(&mut self, t: i64, obnova: Option<Obnova>) -> Cakanie {
-        if self.beh.is_none() || self.faza == Faza::Skoncene {
+        if self.beh.is_none() {
+            return self.krok_bez_diela(t);
+        }
+        if self.faza == Faza::Skoncene {
             return Cakanie::default();
         }
         if t >= self.kontrola_vystupu_o && !self.pauza {
@@ -338,17 +367,23 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             if let Some(b) = &self.beh
                 && b.dekoder.as_ref().is_some_and(|d| d.zlyhal().is_some())
             {
+                let so_zvukom = b.prud.is_some();
                 self.zlyhalo += 1;
-                self.znova(t, b.prud.is_some());
+                if self.zive.zivo {
+                    // spojenie so stanicou netreba otvárať znova
+                    self.novy_dekoder(t);
+                } else {
+                    self.znova(t, so_zvukom);
+                }
             }
             if let Err(e) = self.krok_videa(t, obnova)
                 && !self.platno.zmizla(t)
             {
-                self.zlyhaj(e);
+                self.zlyhaj(Porucha::Zdroj(e));
             }
         }
         if self.beh.is_none() {
-            return Cakanie::default();
+            return self.krok_bez_diela(t);
         }
         match self.krok_zvuku(t) {
             Ok(()) => {}
@@ -358,12 +393,12 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.znova_ns = Some(t);
                 let ma_obraz = self.beh.as_ref().is_some_and(|b| b.dekoder.is_some());
                 if nedavno && !ma_obraz {
-                    self.zlyhaj(e.to_string());
+                    self.zlyhaj(Porucha::Trvala(e.to_string()));
                 } else {
                     self.znova(t, !nedavno);
                 }
             }
-            Err(PoruchaZvuku::Subor(e)) => self.zlyhaj(e),
+            Err(PoruchaZvuku::Subor(e)) => self.zlyhaj(Porucha::Zdroj(e)),
             Err(PoruchaZvuku::Prazdna) => self.znova(t, false),
         }
         let poloha = self.poloha_ns(t);
@@ -371,6 +406,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             b.krok_titulkov(poloha);
         }
         self.uzavri();
+        self.over_spojenie(t);
+        if self.beh.is_none() {
+            return self.krok_bez_diela(t);
+        }
         self.cakanie(t)
     }
 
@@ -637,6 +676,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             return;
         }
         self.pauza = ano;
+        self.zive.pauza(ano, t);
         let Some(b) = &mut self.beh else { return };
         if ano {
             b.p.pauza(t);
@@ -653,7 +693,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     /// Posun na miesto od začiatku diela.
     pub fn posun(&mut self, na_ns: i64, t: i64) {
-        let Some(b) = &mut self.beh else { return };
+        let Some(b) = self.beh.as_mut().filter(|_| !self.zive.zivo) else { return };
         let info = b.p.info();
         let na = na_ns.clamp(0, info.trvanie_ns.unwrap_or(i64::MAX).max(0));
         let ciel = info.zaciatok_ns.unwrap_or(0).saturating_add(na);
@@ -666,7 +706,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.faza = Faza::Nacitava;
                 self.krok(t, None);
             }
-            Err(e) => self.zlyhaj(e),
+            Err(e) => self.zlyhaj(Porucha::Zdroj(e)),
         }
     }
 
@@ -706,6 +746,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     pub fn stav(&self, t: i64) -> Stav {
         let mut s = Stav { faza: self.faza.clone(), pocty: self.pocty, ..Stav::default() };
+        s.pokus = self.zive.zlyhani + 1;
+        s.pozadu_ns = self.zive.zivo.then(|| self.zive.pozadu(t));
         if let Some(b) = &self.beh {
             let info = b.p.info();
             s.poloha_ns = self.poloha_ns(t);
@@ -726,6 +768,14 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         s
     }
+}
+
+/// Prečo sa nedá pokračovať.
+enum Porucha {
+    /// Dielo sa nedá otvoriť alebo čítať; pri živej stanici sa to skúsi znova.
+    Zdroj(String),
+    /// Nový pokus by nepomohol.
+    Trvala(String),
 }
 
 enum PoruchaZvuku {

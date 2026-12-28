@@ -39,6 +39,8 @@ pub enum Prikaz {
     Posun(i64),
     /// dopredu alebo dozadu
     PosunO(i64),
+    /// po pozastavení späť na živé vysielanie
+    Nazivo,
     /// zosilnenie 0,0 – 1,0
     Hlasitost(f32),
     /// index stopy zvuku
@@ -56,6 +58,8 @@ pub enum Prikaz {
 pub struct Nastavenie {
     pub zdroj: Zdroj,
     pub od_ns: i64,
+    /// živá stanica: bez posunu, po výpadku sa otvorí znova
+    pub zivo: bool,
     pub hlasitost: f32,
     pub rezim: Rezim,
     pub volby: VolbyPrehravania,
@@ -193,6 +197,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
+    s.nastav_zivo(n.zivo);
     Ok(s)
 }
 
@@ -215,7 +220,7 @@ fn ine(a: &Stav, b: &Stav) -> bool {
     a.faza != b.faza
         || (a.zvuk, a.video, a.trvanie_ns, a.stopy.len()) != (b.zvuk, b.video, b.trvanie_ns, b.stopy.len())
         || a.titulky != b.titulky
-        || a.upozornenie != b.upozornenie
+        || (&a.upozornenie, a.pokus) != (&b.upozornenie, b.pokus)
         // skončený titulok zo zoznamu len zmizne; nové treba poslať stránke
         || b.texty.iter().any(|t| !a.texty.contains(t))
 }
@@ -272,6 +277,7 @@ fn hraj(
                 Prikaz::PosunO(o) => {
                     posun = Some(posun.unwrap_or_else(|| s.poloha_ns(t)).saturating_add(o));
                 }
+                Prikaz::Nazivo => s.nazivo(t),
                 Prikaz::Hlasitost(h) => s.nastav_hlasitost(h),
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),
                 Prikaz::Titulky(i) => s.vyber_titulky(i),

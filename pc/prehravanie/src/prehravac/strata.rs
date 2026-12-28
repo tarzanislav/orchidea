@@ -3,7 +3,7 @@
 //! doku s kartou a niekedy po uspaní. Všetko, čo na karte bolo, vtedy zanikne. Zvuk ide ďalej, obraz sa vytvorí znova
 //! a pokračuje tam, kde je práve zvuk.
 
-use super::{MS, Slucka};
+use super::{MS, Porucha, Slucka};
 use crate::vystup::{Dekoder, Platno};
 
 /// Kým sa ovládač vymieňa, karta chýba aj niekoľko sekúnd.
@@ -41,7 +41,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             let kolko = predtym + 1;
             self.straty = Straty { skusit_o: Some(t), posledna: Some((t, kolko)) };
             if kolko > NAJVIAC_STRAT {
-                self.zlyhaj("grafická karta opakovane prestáva pracovať".into());
+                self.zlyhaj(Porucha::Trvala("grafická karta opakovane prestáva pracovať".into()));
                 return false;
             }
             let zlyhal = |d: &D| d.zlyhal().is_some();
@@ -61,7 +61,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             }
             Err(e) => {
                 if self.straty.posledna.is_some_and(|p| t - p.0 > NAJDLHSIE_NS) {
-                    self.zlyhaj(e);
+                    self.zlyhaj(Porucha::Trvala(e));
                 } else {
                     self.straty.skusit_o = Some(t + SKUSAT_NS);
                 }
@@ -70,8 +70,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
     }
 
-    /// Snímky aj dekodér zanikli s kartou: nový dekodér a obraz od miesta, kde sa práve hrá.
-    fn novy_dekoder(&mut self, t: i64) {
+    /// Nový dekodér namiesto toho, ktorý zanikol s kartou alebo zlyhal; obraz pokračuje od miesta, kde sa práve hrá.
+    pub(super) fn novy_dekoder(&mut self, t: i64) {
         let poloha = self.poloha_ns(t);
         let Some(b) = &mut self.beh else { return };
         let Some(tok) = b.dekoder.as_ref().and(b.p.info().video.as_ref()).map(|v| v.tok) else { return };
@@ -79,8 +79,17 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         b.dekoder = None;
         match (self.vyroba)(tok, self.zlyhalo) {
             Ok(d) => b.dekoder = Some(d),
-            Err(e) => return self.zlyhaj(e),
+            Err(e) if b.prud.is_some() => {
+                self.bez_obrazu = Some(e);
+                return self.znova(t, true);
+            }
+            Err(e) => return self.zlyhaj(Porucha::Trvala(e)),
         }
-        self.posun(poloha, t);
+        if self.zive.zivo {
+            // späť sa ísť nedá, obraz začne najbližšou kľúčovou snímkou
+            (b.po_kluc, b.koniec_videa, b.druhe_pole_ns) = (true, false, None);
+        } else {
+            self.posun(poloha, t);
+        }
     }
 }

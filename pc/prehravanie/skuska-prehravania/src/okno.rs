@@ -107,6 +107,7 @@ impl Program {
                 kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())
             }),
             od_ns: 0,
+            zivo: false,
             hlasitost: *zamok(&self.hlasitost),
             rezim: Rezim::Zdielany,
             volby: VolbyPrehravania::default(),
