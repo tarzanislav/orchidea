@@ -122,6 +122,8 @@ pub struct HotovySubor {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VolbyUlohy {
     pub vyber: VyberStop,
+    /// stopy sa pred pridaním nezistili: zistia sa na začiatku sťahovania a vyberú podľa pravidiel
+    pub predvyber: Option<crate::vynechane::Predvyber>,
     /// `Some(false)` = bez automatických kapitol, `None` = podľa nastavení
     pub kapitoly: Option<bool>,
     /// H479: automatické kapitoly len pre záznam aspoň takto dlhý (minúty)
@@ -577,6 +579,12 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                     };
                     let mut volby = volby;
                     volby.over_cas_servera = matches!(uloha.zaznam.zdroj, Zdroj::Archiv { .. });
+                    // neúspešná sonda sťahovanie nezastaví, vtedy sa stiahne všetko
+                    if let Some(p) = &uloha.volby.predvyber
+                        && let Ok(s) = (k.sondovac)(&plan)
+                    {
+                        volby.prebalenie.vyber = p.vyber(&s);
+                    }
                     let mut r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut pokrok);
                     if let Err(e) = &r
                         && e.druh == DruhChyby::CasServera

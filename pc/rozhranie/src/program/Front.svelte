@@ -29,7 +29,9 @@
         {#if p.stav === 'hotovo'}
           {#each skupiny(p) as [n, v] (n)}
             <div class="stopy"><span>{n}</span><div>
-              {#each v as s (s.id)}<button aria-pressed={s.oznacena} disabled={!s.zapisatelna} title={s.dovod ?? s.podrobnosti} onclick={() => urob('navrh', { urob: 'stopa', kluc: p.kluc, id: s.id, ano: !s.oznacena })}><Ikona meno={s.oznacena ? 'fajka' : 'x'} v={15} />{s.meno || s.podrobnosti}</button>{:else}<i>žiadne</i>{/each}</div>
+              {#each v as s (s.id)}<button aria-pressed={s.oznacena} disabled={!s.zapisatelna} title={s.dovod ?? (s.vynechat === 'opis' ? 'Zvukový opis sa sám neoznačuje, zmeníš to v Nastaveniach' : s.podrobnosti)} onclick={() => urob('navrh', { urob: 'stopa', kluc: p.kluc, id: s.id, ano: !s.oznacena })}><Ikona meno={s.oznacena ? 'fajka' : 'x'} v={15} />{s.meno || s.podrobnosti}</button>
+                {#if !s.oznacena && s.vynechat === 'da'}<button class="vzdy" onclick={() => urob('navrh', { urob: 'vynechat', kluc: p.kluc, id: s.id, ano: true })}>Vynechávať vždy</button>
+                {:else if !s.oznacena && s.vynechat === 'vzdy'}<small>vynecháva sa vždy</small><button class="vzdy" onclick={() => urob('navrh', { urob: 'vynechat', kluc: p.kluc, id: s.id, ano: false })}>Zrušiť</button>{/if}{:else}<i>žiadne</i>{/each}</div>
             </div>
           {/each}
           {#if obraz(p)}<p class="obraz">Obraz {obraz(p)!.podrobnosti.split(' · ').slice(0, 2).join(' · ')}</p>{/if}
@@ -73,6 +75,7 @@
   .stopy { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 6px; } .stopy div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .stopy > span { padding-top: 5px; font-size: 13.5px; font-weight: 650; color: var(--text-2); } .stopy i { font-style: normal; font-size: 14px; color: var(--text-3); }
   .stopy button { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 11px 3px 8px; border-radius: 15px; font-size: 13.5px; font-weight: 600; color: var(--text-3); text-decoration: line-through; box-shadow: inset 0 0 0 1.5px var(--ciara-2); }
   .stopy [aria-pressed='true'] { background: var(--akcent-jemny); color: var(--akcent-text); text-decoration: none; box-shadow: none; } .stopy button:disabled { opacity: 0.6; cursor: default; }
+  .stopy .vzdy { min-height: 26px; padding: 2px 4px; color: var(--akcent-text); text-decoration: underline; box-shadow: none; } .stopy small { font-size: 13.5px; color: var(--text-2); }
   .obraz, .sprava { font-size: 13.5px; color: var(--text-2); } .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .odkaz { color: var(--akcent-text); font-weight: 650; text-decoration: underline; }
   li > .tl { align-self: flex-start; }

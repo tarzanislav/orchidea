@@ -33,7 +33,7 @@ fn desatinne(v: f32) -> Json {
     Json::Cislo(format!("{:.4}", if v.is_finite() { v } else { 0.0 }))
 }
 
-fn stopy_json(v: &[RiadokStopy]) -> Json {
+fn stopy_json(v: &[RiadokStopy], vynechavanie: impl Fn(u64) -> Option<&'static str>) -> Json {
     let v = v.iter().map(|x| {
         let druh = match x.druh {
             DruhStopyNavrhu::Obraz => "obraz",
@@ -49,6 +49,7 @@ fn stopy_json(v: &[RiadokStopy]) -> Json {
             ("zapisatelna", x.zapisatelna.into()),
             ("dovod", volitelny(x.dovod.as_deref())),
             ("oznacena", x.oznacena.into()),
+            ("vynechat", volitelny(vynechavanie(x.id))),
         ])
     });
     Json::Pole(v.collect())
@@ -224,6 +225,12 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "nastavenia" => Ok(self.most_nastavenia()),
+            "vynechana_zrus" => {
+                let i = j.kluc("i").and_then(Json::cele).and_then(|i| usize::try_from(i).ok());
+                let x =
+                    i.and_then(|i| self.vynechane.vsetky().get(i)).cloned().ok_or("v zozname už nie je")?;
+                self.zmen_vynechanu(x, false).map(|()| self.most_nastavenia())
+            }
             "nastav" => self.most_nastav(&text("kluc"), &text("hodnota")).map(|()| self.most_nastavenia()),
             "obnov" => {
                 self.pracovnik.poziadaj(Poziadavka::ObnovVsetko);
@@ -509,6 +516,12 @@ impl Riadenie {
                 let ano = j.kluc("ano").and_then(Json::logicka).unwrap_or(true);
                 self.prikaz_stop(PrikazStop::Prepni(id, ano), kluc);
             }
+            // stopa sa na tejto stanici už nikdy neoznačí sama (alebo opäť áno)
+            ("vynechat", Some(_)) => {
+                let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo stopy")?;
+                let ano = j.kluc("ano").and_then(Json::logicka).unwrap_or(true);
+                self.vynechaj_vzdy(kluc, id, ano)?;
+            }
             ("znova", Some(_)) => {
                 self.chyby_sond.remove(kluc);
                 self.dopln_sondy();
@@ -557,6 +570,7 @@ impl Riadenie {
             .collect();
         let v = self.navrh.iter().enumerate().map(|(i, p)| {
             let kluc = p.zaznam.kluc();
+            let k = kluc.clone();
             let ms = self.sondy.get(&kluc).and_then(|s| s.trvanie_ms);
             let u = self.udaje_stop(i);
             let (stav, sprava) = match u.as_ref().map(|u| &u.stav) {
@@ -570,7 +584,12 @@ impl Riadenie {
                 ("polozka", self.most_polozka(&p.zaznam.zdroj, &p.nazov, ms.map(|x| x / 1000))),
                 ("stav", stav.into()),
                 ("sprava", volitelny(sprava)),
-                ("stopy", u.as_ref().map_or(Json::Pole(Vec::new()), |u| stopy_json(&u.stopy))),
+                (
+                    "stopy",
+                    u.as_ref().map_or(Json::Pole(Vec::new()), |u| {
+                        stopy_json(&u.stopy, |id| self.vynechavanie(&k, id))
+                    }),
+                ),
                 ("kinovna", volitelny(v_kinovni[i])),
             ])
         });
@@ -604,7 +623,7 @@ impl Riadenie {
                     ("trvanie_s", h.map_or(Json::Null, |x| x.trvanie_s.into())),
                     ("zvuk", h.map_or(Json::Null, |x| texty(&x.zvuk))),
                     ("titulky", h.map_or(Json::Null, |x| texty(&x.titulky))),
-                    ("stopy", stopy_json(&u.stopy)),
+                    ("stopy", stopy_json(&u.stopy, |_| None)),
                 ])
             })
             .collect();
@@ -672,6 +691,22 @@ impl Riadenie {
             ("jazyky", n.jazyky.join(", ").into()),
             ("len_moje_zvuk", n.len_moje_zvuk.into()),
             ("len_moje_titulky", n.len_moje_titulky.into()),
+            ("zvukovy_opis", n.zvukovy_opis.into()),
+            (
+                "vynechane",
+                Json::Pole(
+                    self.vynechane
+                        .vsetky()
+                        .iter()
+                        .map(|x| {
+                            obj(vec![
+                                ("stanica", x.nazov_stanice.as_str().into()),
+                                ("stopa", x.meno.as_str().into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("tempo", n.tempo.into()),
             ("kapitoly", n.kapitoly.into()),
             ("nazvoslovie", u32::from(cislo_nazvoslovia(n.nazvoslovie)).into()),
@@ -739,6 +774,10 @@ impl Riadenie {
             }
             "len_moje_titulky" => {
                 self.nastavenia.len_moje_titulky = h == "true";
+                self.predvyber_stop();
+            }
+            "zvukovy_opis" => {
+                self.nastavenia.zvukovy_opis = h == "true";
                 self.predvyber_stop();
             }
             "kinovna_filmy" | "kinovna_serialy" => {

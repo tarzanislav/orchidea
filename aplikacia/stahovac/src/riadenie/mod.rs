@@ -217,6 +217,8 @@ pub struct Riadenie {
     ucet_v_uprave: Option<usize>,
     /// H476b: spracované výbery z Večernice a odmietnuté súbory, ktoré už boli ohlásené
     vecernica: crate::na_stiahnutie::Spracovane,
+    /// stopy, ktoré sa na stanici vynechávajú vždy
+    vynechane: crate::vynechane::Vynechane,
     vecernica_hlasene: std::collections::HashSet<String>,
     /// čo sa stalo s reláciami z Večernice (súbor `stav-relacii.json`) a kedy sa naposledy pozrel priečinok a stav
     stav_vecernice: crate::stav_relacii::StavRelacii,
@@ -417,6 +419,7 @@ impl Riadenie {
             overovany_stahovania: None,
             ucet_v_uprave: None,
             vecernica: crate::na_stiahnutie::Spracovane::nacitaj(&pamat),
+            vynechane: crate::vynechane::Vynechane::nacitaj(&pamat),
             vecernica_hlasene: std::collections::HashSet::new(),
             stav_vecernice: crate::stav_relacii::StavRelacii::nacitaj(&pamat),
             vecernica_kedy: None,

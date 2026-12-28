@@ -30,8 +30,32 @@ pub const SLOVA_PRE_NEPOCUJUCICH: &[&str] =
 /// Slová komentára (UNIVERSUM `CommentaryKeywords`).
 pub const SLOVA_KOMENTAR: &[&str] = &["commentary", "comments", "komentar", "komentare"];
 /// Slová zvuku s opisom obrazu pre nevidiacich (ORCHIDEA – UNIVERSUM ich nemá).
-pub const SLOVA_PRE_NEVIDIACICH: &[&str] =
-    &["pre nevidiacich", "pro nevidome", "audiokomentar", "audio description", "described video"];
+pub const SLOVA_PRE_NEVIDIACICH: &[&str] = &[
+    "pre nevidiacich",
+    "pro nevidome",
+    "nevidiaci",
+    "nevidomi",
+    "pre zrakovo postihnutych",
+    "pro zrakove postizene",
+    "zvukovy opis",
+    "zvukovy popis",
+    "audiopopis",
+    "audio popis",
+    "audioopis",
+    "audiodeskripcia",
+    "audiodeskripce",
+    "audiokomentar",
+    "ad",
+    "audio description",
+    "audiodescription",
+    "described video",
+    "descriptive audio",
+    "visually impaired",
+    "audiodeskription",
+    "horfilm",
+    "audiodeskrypcja",
+    "audionarracio",
+];
 
 /// Jazyky titulkov za preferovanými (UNIVERSUM časť 4: CZ, SK, EN, PL, HU, RU, potom jazyky zvuku).
 pub const JAZYKY_TITULKOV: &[&str] = &["ces", "slk", "eng", "pol", "hun", "rus"];
@@ -214,10 +238,11 @@ pub fn rozpoznaj_ulohy(stopy: &mut [StopaNaZapis], trvanie_ms: Option<i64>) {
         let komentar = p.komentar || obsahuje(meno, SLOVA_KOMENTAR);
         s.uloha = match p.druh {
             DruhMkv::Video => Uloha::Hlavna,
-            _ if komentar => Uloha::Komentar,
+            // pred komentárom: „komentár pre nevidiacich“ je zvukový opis
             DruhMkv::Zvuk if p.pre_nevidiacich || obsahuje(meno, SLOVA_PRE_NEVIDIACICH) => {
                 Uloha::PreNevidiacich
             }
+            _ if komentar => Uloha::Komentar,
             DruhMkv::Zvuk if p.pre_nepocujucich => Uloha::PreNepocujucich,
             DruhMkv::Zvuk => Uloha::Hlavna,
             DruhMkv::Titulky => {

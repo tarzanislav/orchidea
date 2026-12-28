@@ -131,6 +131,7 @@ fn archiv(cesta: &str) -> Odpoved {
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Slovensky\",LANGUAGE=\"sk\",DEFAULT=YES,AUTOSELECT=YES,URI=\"/z/a_sk.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Cesky\",LANGUAGE=\"cs\",URI=\"/z/a_cs.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Original\",LANGUAGE=\"en\",URI=\"/z/a_en.m3u8\"\n\
+             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Opis\",LANGUAGE=\"qad\",URI=\"/z/a_qad.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Titulky\",LANGUAGE=\"sk\",FORCED=NO,URI=\"/z/t_sk.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Vynutene\",LANGUAGE=\"sk\",FORCED=YES,URI=\"/z/t_skf.m3u8\"\n\
              #EXT-X-STREAM-INF:BANDWIDTH=7653000,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"a\",SUBTITLES=\"t\"\n\

@@ -9,9 +9,9 @@
 
 use super::udaje::{self, CakajucaRelacia, VyberStopy};
 use super::{Obrazovka, Riadenie};
-use crate::nastavenia::Nastavenia;
 use crate::rozpracovane::Zdroj;
-use lyra_stiahnutie::{DruhMkv, SondaStop, StopaZdroja, jazyky, plan_archivu};
+use crate::vynechane::Predvyber;
+use lyra_stiahnutie::{SondaStop, plan_archivu};
 use orchidea_tv::tvprogram::{
     ObrazovkaStop, ObrazovkaTvProgramu, ObrazovkaVolieb, PrikazStop, PrikazTvProgramu, PrikazVolieb,
     StanicaTv, StavSondy, UdajeStop, VolbyZobrazenia,
@@ -450,8 +450,10 @@ impl Riadenie {
         self.sonda_zadana.take_if(|k| *k == kluc);
         match r {
             Ok(s) => {
-                let predvolba = predvybrane(&s, &self.nastavenia);
-                if let Some(p) = self.navrh.iter_mut().find(|p| p.zaznam.kluc() == kluc) {
+                let i = self.navrh.iter().position(|p| p.zaznam.kluc() == kluc);
+                if let Some(i) = i {
+                    let predvolba = self.predvyber(&self.navrh[i].zaznam.zdroj).oznacene(&s);
+                    let p = &mut self.navrh[i];
                     let stare = p.stopy.take().unwrap_or_default();
                     p.stopy = Some(
                         s.stopy
@@ -491,11 +493,101 @@ impl Riadenie {
         self.zmena = true;
     }
 
+    /// Stanica archívu: kľúč (`x42`) a trvalé označenie; film a seriál stanicu nemajú.
+    fn stanica_zdroja(&self, z: &Zdroj) -> Option<(String, Option<String>)> {
+        let Zdroj::Archiv { stream_id, .. } = z else { return None };
+        let k = format!("x{stream_id}");
+        let trvale = self.trvale.iter().find(|(x, _)| *x == k).map(|x| x.1.clone());
+        Some((k, trvale))
+    }
+
+    /// Čo sa pri položke označí samo: Nastavenia a stopy, ktoré sa na jej stanici vynechávajú vždy.
+    pub(super) fn predvyber(&self, z: &Zdroj) -> Predvyber {
+        let n = &self.nastavenia;
+        let st = self.stanica_zdroja(z);
+        Predvyber {
+            jazyky: n.jazyky.clone(),
+            len_moje_zvuk: n.len_moje_zvuk,
+            len_moje_titulky: n.len_moje_titulky,
+            zvukovy_opis: n.zvukovy_opis,
+            vynechane: st.map(|(k, t)| self.vynechane.stanice(&k, t.as_deref())).unwrap_or_default(),
+        }
+    }
+
+    /// Stopu `id` položky na jej stanici vynechávať vždy (alebo ju opäť označovať). Platí hneď aj pre ostatné relácie
+    /// tej stanice vo fronte, ich iné stopy sa nemenia.
+    pub(super) fn vynechaj_vzdy(&mut self, kluc: &str, id: u64, ano: bool) -> Result<(), String> {
+        let chyba = || "stopa vo fronte už nie je".to_string();
+        let p = self.navrh.iter().find(|p| p.zaznam.kluc() == kluc).ok_or_else(chyba)?;
+        let (stanica, trvale) = self.stanica_zdroja(&p.zaznam.zdroj).ok_or("Film stanicu nemá.")?;
+        let s = self.sondy.get(kluc).ok_or_else(chyba)?;
+        let znak = crate::vynechane::znak(s, id).ok_or_else(chyba)?;
+        let meno = s.stopy.iter().find(|x| x.id == id).map(|x| x.meno.clone()).unwrap_or_default();
+        let x = crate::vynechane::Vynechana {
+            nazov_stanice: self
+                .stanice
+                .iter()
+                .find(|s| stanica == format!("x{}", s.id))
+                .map(|s| s.meno.clone())
+                .unwrap_or_default(),
+            stanica,
+            trvale,
+            znak,
+            meno,
+        };
+        self.zmen_vynechanu(x, ano)
+    }
+
+    pub(super) fn zmen_vynechanu(&mut self, x: crate::vynechane::Vynechana, ano: bool) -> Result<(), String> {
+        let pamat = self.priecinok.join("pamat");
+        let (st, trvale, znak) = (x.stanica.clone(), x.trvale.clone(), x.znak.clone());
+        let r = if ano {
+            self.vynechane.pridaj(&pamat, x)
+        } else {
+            self.vynechane.odober(&pamat, &st, trvale.as_deref(), &znak)
+        };
+        for i in 0..self.navrh.len() {
+            let Some((k, t)) = self.stanica_zdroja(&self.navrh[i].zaznam.zdroj) else { continue };
+            if k != st && (t.is_none() || t != trvale) {
+                continue;
+            }
+            let p = &mut self.navrh[i];
+            let Some(s) = self.sondy.get(&p.zaznam.kluc()) else { continue };
+            for y in p.stopy.iter_mut().flatten() {
+                if crate::vynechane::znak(s, y.id).as_ref() == Some(&znak) {
+                    y.oznacena = !ano;
+                }
+            }
+        }
+        self.uloz_stopy();
+        self.zmena = true;
+        r.map_err(|e| format!("Nastavenie sa nepodarilo uložiť ({e})."))
+    }
+
+    /// Prečo stopa nie je označená sama a či sa to dá nastaviť natrvalo: „vzdy“ = vynecháva sa na tejto stanici,
+    /// „opis“ = zvukový opis podľa Nastavení, „da“ = dá sa nastaviť, inak nič.
+    pub(super) fn vynechavanie(&self, kluc: &str, id: u64) -> Option<&'static str> {
+        let p = self.navrh.iter().find(|p| p.zaznam.kluc() == kluc)?;
+        let s = self.sondy.get(kluc)?;
+        let x = s.stopy.iter().find(|x| x.id == id && x.zapisatelna)?;
+        let znak = crate::vynechane::znak(s, id)?;
+        let pravidla = self.predvyber(&p.zaznam.zdroj);
+        if pravidla.vynechane.contains(&znak) {
+            Some("vzdy")
+        } else if x.pre_nevidiacich && !pravidla.zvukovy_opis {
+            Some("opis")
+        } else {
+            self.stanica_zdroja(&p.zaznam.zdroj).map(|_| "da")
+        }
+    }
+
     /// Zmenilo sa, čo sa má predvybrať – prejaví sa aj na položkách, ktoré už vo fronte sú.
     pub(super) fn predvyber_stop(&mut self) {
-        for p in &mut self.navrh {
+        for i in 0..self.navrh.len() {
+            let pravidla = self.predvyber(&self.navrh[i].zaznam.zdroj);
+            let p = &mut self.navrh[i];
             if let (Some(s), Some(v)) = (self.sondy.get(&p.zaznam.kluc()), p.stopy.as_mut()) {
-                let predvolba = predvybrane(s, &self.nastavenia);
+                let predvolba = pravidla.oznacene(s);
                 for x in v {
                     x.oznacena = predvolba.contains(&x.id)
                         || s.stopy.iter().find(|y| y.id == x.id).is_some_and(|y| !y.zapisatelna);
@@ -621,26 +713,6 @@ pub fn titul_vecernice(
     })
 }
 
-/// Stopy, ktoré sa vo fronte predvyberú: všetky, alebo len zvuk a titulky v jazykoch z Nastavení. Stopa bez
-/// určeného jazyka ostáva a zvuk sa nevypne celý – radšej stopa navyše ako film bez zvuku.
-fn predvybrane(s: &SondaStop, n: &Nastavenia) -> Vec<u64> {
-    let moja = |x: &StopaZdroja| {
-        let j = x.jazyk.as_deref().map(|j| j.split('-').next().unwrap_or(j));
-        jazyky::neurceny(j) || j.is_some_and(|j| n.jazyky.iter().any(|m| jazyky::rovnaky(m, j)))
-    };
-    let zvuk = |x: &&StopaZdroja| x.druh == Some(DruhMkv::Zvuk) && x.zapisatelna;
-    let mam_zvuk = s.stopy.iter().filter(zvuk).any(moja);
-    s.stopy
-        .iter()
-        .filter(|x| match x.druh {
-            Some(DruhMkv::Zvuk) => !n.len_moje_zvuk || !mam_zvuk || moja(x),
-            Some(DruhMkv::Titulky) => !n.len_moje_titulky || moja(x),
-            _ => true,
-        })
-        .map(|x| x.id)
-        .collect()
-}
-
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -676,56 +748,5 @@ mod skusky {
         assert_eq!((t.druh, t.tmdb), (DruhTitulu::Film, None), "TMDB tv/… nesedí s filmom");
         let rel = OznacenaRelacia { epizoda: None, druh: Some(Druh::Zabava), ..relacia() };
         assert_eq!(titul_vecernice(&rel).unwrap().druh, DruhTitulu::Relacia);
-    }
-
-    #[test]
-    fn predvyber_zvuku_a_titulkov_podla_nastaveni() {
-        use lyra_stiahnutie::{DruhMkv, FormatZdroja, SondaStop, StopaZdroja};
-        let stopa = |id, druh, jazyk: &str| StopaZdroja {
-            id,
-            druh: Some(druh),
-            kodek: String::new(),
-            jazyk: Some(jazyk.to_string()).filter(|j| !j.is_empty()),
-            meno_jazyka: String::new(),
-            meno: String::new(),
-            meno_zdroja: None,
-            kanalov: None,
-            frekvencia: None,
-            sirka: None,
-            vyska: None,
-            predvolena: false,
-            vynutena: false,
-            pre_nepocujucich: false,
-            pre_nevidiacich: false,
-            komentar: false,
-            zapisatelna: true,
-            dovod: None,
-            oznacena: true,
-        };
-        let sonda = |zvuk: [&str; 3]| SondaStop {
-            format: FormatZdroja::MpegTs,
-            stopy: vec![
-                stopa(1, DruhMkv::Video, ""),
-                stopa(2, DruhMkv::Zvuk, zvuk[0]),
-                stopa(3, DruhMkv::Zvuk, zvuk[1]),
-                stopa(4, DruhMkv::Zvuk, zvuk[2]),
-                stopa(5, DruhMkv::Titulky, "cs"),
-                stopa(6, DruhMkv::Titulky, "en"),
-            ],
-            trvanie_ms: None,
-            kapitol_zdroja: 0,
-        };
-        let n = |zvuk, titulky| Nastavenia {
-            jazyky: vec!["slk".into(), "ces".into()],
-            len_moje_zvuk: zvuk,
-            len_moje_titulky: titulky,
-            ..Nastavenia::default()
-        };
-        let s = sonda(["sk", "en", ""]);
-        assert_eq!(predvybrane(&s, &n(false, false)), [1, 2, 3, 4, 5, 6], "predvolene všetko");
-        assert_eq!(predvybrane(&s, &n(true, false)), [1, 2, 4, 5, 6], "neurčený jazyk ostáva");
-        assert_eq!(predvybrane(&s, &n(true, true)), [1, 2, 4, 5]);
-        // film len po anglicky a maďarsky: bez zvuku neostane
-        assert_eq!(predvybrane(&sonda(["en", "hu", "de"]), &n(true, true)), [1, 2, 3, 4, 5]);
     }
 }

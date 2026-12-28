@@ -17,6 +17,7 @@
     try { n = await prikaz<Nastavenia>('nastav', { kluc, hodnota: String(hodnota) }) } catch (e) { oznam((e as Error).message); await nacitaj() }
   }
   async function kluc(meno: 'tmdb' | 'histra', h: string) { await nastav(meno, h); if (meno === 'tmdb') tmdb = ''; else histra = ''; await obnov() }
+  async function zrusVynechanu(i: number) { try { n = await prikaz<Nastavenia>('vynechana_zrus', { i }) } catch (e) { oznam((e as Error).message); await nacitaj() } }
   const odober = (i: number) => nastav('jazyky', jazyky.filter((_, x) => x !== i).join(','))
   const pridat = $derived(Object.entries(JAZYKY).filter(([k, m]) => k.length === 3 && !jazyky.some((j) => (JAZYKY[j] ?? j) === m)))
   const presun = (i: number) => { const v = [...jazyky]; [v[i - 1], v[i]] = [v[i]!, v[i - 1]!]; void nastav('jazyky', v.join(',')) }
@@ -59,6 +60,8 @@
         {#if pridat.length && jazyky.length < 8}<li><select aria-label="Pridať jazyk" onchange={(e) => { void nastav('jazyky', [...jazyky, e.currentTarget.value].join(',')); e.currentTarget.value = '' }}><option value="">Pridať jazyk</option>{#each pridat as [k, m] (k)}<option value={k}>{m}</option>{/each}</select></li>{/if}</ol></div>
       {@render stopy('len_moje_zvuk', 'Zvuk', 'Na stiahnutie budú označené všetky jazyky zvuku', 'Označené budú len jazyky z poradia vyššie. Keď ich relácia nemá, označí sa všetko.')}
       {@render stopy('len_moje_titulky', 'Titulky', 'Na stiahnutie budú označené všetky titulky', 'Označené budú len titulky v jazykoch z poradia vyššie')}
+      <label class="riadok"><span><b>Zvukový opis</b><small>Zvuk s komentárom obrazu pre nevidiacich</small></span><input type="checkbox" role="switch" checked={n.zvukovy_opis} onchange={(e) => nastav('zvukovy_opis', e.currentTarget.checked)} /></label>
+      {#if n.vynechane.length}<div class="riadok hore"><span><b>Stále vynechávané</b><small>Tieto stopy sa na stanici samy neoznačia</small></span><ol>{#each n.vynechane as v, i (`${v.stanica} ${v.stopa} ${i}`)}<li>{v.stanica}: {v.stopa}<button onclick={() => zrusVynechanu(i)} aria-label={`Znova označovať ${v.stopa} na stanici ${v.stanica}`} title="Znova označovať"><Ikona meno="x" v={16} /></button></li>{/each}</ol></div>{/if}
       <p class="riadok pozn">Pred stiahnutím to pri každej relácii zmeníš klikom na jazyk v zozname Na stiahnutie.</p>
       <label class="riadok"><span><b>Kapitoly</b><small>Pravidelné značky na rýchle preskakovanie</small></span><input type="checkbox" role="switch" checked={n.kapitoly} onchange={(e) => nastav('kapitoly', e.currentTarget.checked)} /></label>
       <div class="riadok"><span><b>Názvy súborov</b><small>{n.nazvoslovie === 1 ? 'Názov filmu (2021).mkv' : 'Nazov.filmu.2021.1080p.mkv'}</small></span><div class="segment">{#each [[2, 'S bodkami'], [1, 'S medzerami']] as [h, t] (h)}<button aria-pressed={n.nazvoslovie === h} onclick={() => nastav('nazvoslovie', h!)}>{t}</button>{/each}</div></div>

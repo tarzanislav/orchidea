@@ -67,6 +67,7 @@ impl Riadenie {
                     let diel = matches!(x.zaznam.zdroj, Zdroj::Diel { .. });
                     let volby = crate::rad::VolbyUlohy {
                         vyber: x.vyber(),
+                        predvyber: x.stopy.is_none().then(|| self.predvyber(&x.zaznam.zdroj)),
                         kapitoly: None,
                         kapitoly_od_min: diel.then_some(20),
                     };

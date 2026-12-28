@@ -42,6 +42,8 @@ pub struct Nastavenia {
     /// vo fronte predvybrať len zvuk (titulky) v jazykoch z [`Self::jazyky`]; inak všetky (vlastník 28. 12. 2026)
     pub len_moje_zvuk: bool,
     pub len_moje_titulky: bool,
+    /// vo fronte predvybrať aj zvukový opis pre nevidiacich (vlastník 28. 12. 2026: predvolene nie)
+    pub zvukovy_opis: bool,
     /// v TV programe ukázať, čo je na serveri Kinovna; vypnuté oboje = server sa nepýta (vlastník 28. 12. 2026)
     pub kinovna_filmy: bool,
     pub kinovna_serialy: bool,
@@ -73,6 +75,7 @@ impl Default for Nastavenia {
             jazyky: vec!["slk".into(), "ces".into()],
             len_moje_zvuk: false,
             len_moje_titulky: false,
+            zvukovy_opis: false,
             kinovna_filmy: true,
             kinovna_serialy: true,
             posun_servera_min: None,
@@ -121,9 +124,10 @@ impl Nastavenia {
             self.jazyky.join(",")
         );
         t.push_str(&format!(
-            "len_moje_zvuk={}\nlen_moje_titulky={}\nkinovna_filmy={}\nkinovna_serialy={}\n",
+            "len_moje_zvuk={}\nlen_moje_titulky={}\nzvukovy_opis={}\nkinovna_filmy={}\nkinovna_serialy={}\n",
             u8::from(self.len_moje_zvuk),
             u8::from(self.len_moje_titulky),
+            u8::from(self.zvukovy_opis),
             u8::from(self.kinovna_filmy),
             u8::from(self.kinovna_serialy)
         ));
@@ -158,6 +162,7 @@ impl Nastavenia {
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
                 "len_moje_zvuk" => n.len_moje_zvuk = v == "1",
                 "len_moje_titulky" => n.len_moje_titulky = v == "1",
+                "zvukovy_opis" => n.zvukovy_opis = v == "1",
                 "kinovna_filmy" => n.kinovna_filmy = v != "0",
                 "kinovna_serialy" => n.kinovna_serialy = v != "0",
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
@@ -206,6 +211,7 @@ mod skusky {
             presah_min: 20,
             jazyky: vec!["slk".into(), "eng".into()],
             len_moje_zvuk: true,
+            zvukovy_opis: true,
             len_moje_titulky: true,
             kinovna_filmy: false,
             kinovna_serialy: true,
