@@ -2,7 +2,7 @@
 //! **Živé vysielanie:** nedá sa v ňom posúvať, nemá koniec a spojenie sa môže prerušiť. Slučka ho potom otvorí znova,
 //! zakaždým po dlhšej chvíli a len niekoľkokrát, aby server nezaťažovala.
 
-use super::{Cakanie, Faza, MS, Porucha, Slucka, za};
+use super::{Cakanie, Faza, MS, Porucha, Povod, Slucka, za};
 use crate::vystup::{Dekoder, Platno};
 
 /// Odstupy medzi pokusmi; po poslednom sa prehrávanie skončí chybou.
@@ -55,9 +55,10 @@ impl Zive {
 }
 
 impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
-    /// Dielo je živá stanica (nie relácia z archívu). Volať pred [`Slucka::zacni`].
-    pub fn nastav_zivo(&mut self, ano: bool) {
-        self.zive = Zive { zivo: ano, ..Zive::default() };
+    /// Odkiaľ dielo je (relácia z archívu nie je živá stanica). Volať pred [`Slucka::zacni`].
+    pub fn nastav_povod(&mut self, povod: Povod) {
+        self.povod = povod;
+        self.zive = Zive { zivo: povod == Povod::Zive, ..Zive::default() };
     }
 
     /// Po pozastavení späť na to, čo sa vysiela práve teraz.

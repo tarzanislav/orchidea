@@ -14,7 +14,7 @@ use super::plocha::Plocha;
 use super::zvuk::{Com, Rezim, ZvukovkaWindows};
 use crate::dekodovanie::{Dekodovac, VlaknoDekodera};
 use crate::obnova::Obnovy;
-use crate::prehravac::{Faza, Slucka, Stav, Zdroj};
+use crate::prehravac::{Faza, Povod, Slucka, Stav, Zdroj};
 use crate::softver::SoftverH264;
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
@@ -47,6 +47,9 @@ pub enum Prikaz {
     Zvuk(usize),
     /// index stopy titulkov alebo žiadne
     Titulky(Option<usize>),
+    /// zvuk o toľko neskôr (kladné) alebo skôr
+    PosunZvuku(i64),
+    PosunTitulkov(i64),
     /// ohlásiť stav aj bez zmeny
     Stav,
     /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
@@ -58,8 +61,8 @@ pub enum Prikaz {
 pub struct Nastavenie {
     pub zdroj: Zdroj,
     pub od_ns: i64,
-    /// živá stanica: bez posunu, po výpadku sa otvorí znova
-    pub zivo: bool,
+    /// súbor na disku, film zo siete alebo živá stanica
+    pub povod: Povod,
     pub hlasitost: f32,
     pub rezim: Rezim,
     pub volby: VolbyPrehravania,
@@ -197,7 +200,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
-    s.nastav_zivo(n.zivo);
+    s.nastav_povod(n.povod);
     Ok(s)
 }
 
@@ -280,7 +283,9 @@ fn hraj(
                 Prikaz::Nazivo => s.nazivo(t),
                 Prikaz::Hlasitost(h) => s.nastav_hlasitost(h),
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),
-                Prikaz::Titulky(i) => s.vyber_titulky(i),
+                Prikaz::Titulky(i) => s.vyber_titulky(i, t),
+                Prikaz::PosunZvuku(o) => s.posun_zvuku(o, t),
+                Prikaz::PosunTitulkov(o) => s.posun_titulkov(o, t),
                 Prikaz::Stav => {}
                 Prikaz::ObnovObraz => s.platno().vynut_obnovu(),
             }

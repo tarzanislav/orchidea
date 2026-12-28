@@ -1342,6 +1342,11 @@ impl Prehravanie {
         }
     }
 
+    /// Zmení [`VolbyPrehravania::oneskorenie_obrazu_ns`] počas prehrávania – posun zvuku, ktorý si zvolí človek.
+    pub fn nastav_oneskorenie_obrazu(&mut self, ns: i64) {
+        self.sync.oneskorenie_obrazu_ns = ns;
+    }
+
     /// Posun na `ciel_ns` (časová os média). Systém potom vyprázdni dekodér videa (prvý ďalší paket má
     /// `prerusenie`) a zariadenie zvuku (zahodí nezahraté rámce; ďalšie merania rátajú rámce od nuly).
     pub fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<Posunute> {

@@ -126,19 +126,21 @@ Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volan
 let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
 plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
 plocha.ukaz(true)?;
-let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, zivo, hlasitost, rezim, volby, grafika, plocha, karta }, |stav| …)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, volby, grafika, plocha, karta }, |stav| …)?;
 p.prikaz(Prikaz::Pozastav(true));
 ```
 
 - **`zdroj`** je funkcia, ktorá zakaždým otvorí dielo od začiatku a vráti `Box<dyn Kontajner>`. Volá sa aj pri zmene
   zvukového výstupu alebo stopy; predošlý kontajner je vtedy už zavretý, takže spojenie je stále len jedno. Čítanie zo
   siete nesmie čakať: kontajner nad `lyra/prud` vráti „zatiaľ nič“ a slučka to skúsi o 50 ms.
-- **`zivo: true`** len pre živú stanicu (relácia z archívu je obyčajné dielo). Posun sa vtedy neurobí. Keď sa spojenie
+- **`povod`**: `Subor` (na disku, smie sa otvoriť aj druhýkrát), `Siet` (film, relácia z archívu; vždy len jedno
+  spojenie) alebo `Zive` (stanica). Pri `Zive` sa posun neurobí. Keď sa spojenie
   preruší alebo 10 sekúnd nič neposiela, slučka zavolá `zdroj` znova po 1, 2, 4, 8 a 15 sekundách, potom skončí chybou;
   `Stav.pokus` je číslo pokusu. `Stav.pozadu_ns` hovorí, o koľko je obraz po pozastavení za vysielaním, a `Nazivo` otvorí
   stanicu nanovo (ak je pozadu aspoň o sekundu).
 - **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100),
-  `Zvuk` a `Titulky` (index stopy), `Stav` (ohlásiť aj bez zmeny), `Koniec`.
+  `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny),
+  `Koniec`.
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok.
 - **Plocha** musí zaniknúť až po prehrávači a na vlákne okna.
@@ -151,6 +153,7 @@ p.prikaz(Prikaz::Pozastav(true));
 | `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
 | `plocha` | motor vie: `Plocha::nastav_oblast` hneď, `presun_do(oblast, za_ms)` plynulo |
 | `pomer` | motor vie: `Plocha::nastav_tvar`; pri `vyplnit` presah zakryje okraj okna alebo nepriehľadná časť stránky |
+| `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
 | `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
 | titulky | motor vie: textové (SRT, ASS, WebVTT, MP4) posiela stránke, obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí sám; VobSub z DVD a teletext ešte nie |
 | obraz | H.264 procesorom, aj prekladaný (1080i, 576i); grafická karta je napísaná, čaká na overenie; HEVC ešte nie |

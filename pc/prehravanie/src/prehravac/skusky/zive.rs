@@ -79,7 +79,7 @@ fn stanica(vypadok: Option<Vypadok>) -> Pokus {
         s.trvanie = i64::MAX;
         Ok(Box::new(Stanica { s, otvorene: TERAZ.get(), dalsi: None, caka: false }))
     });
-    x.s.nastav_zivo(true);
+    x.s.nastav_povod(Povod::Zive);
     x.s.zacni(0, x.teraz.get());
     x
 }

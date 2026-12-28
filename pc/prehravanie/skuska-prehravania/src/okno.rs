@@ -9,7 +9,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou};
-use orchidea_prehravanie::prehravac::{Faza, Stav, zisk};
+use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
 use orchidea_prehravanie::windows::grafika::Grafika;
@@ -107,7 +107,7 @@ impl Program {
                 kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())
             }),
             od_ns: 0,
-            zivo: false,
+            povod: Povod::Subor,
             hlasitost: *zamok(&self.hlasitost),
             rezim: Rezim::Zdielany,
             volby: VolbyPrehravania::default(),

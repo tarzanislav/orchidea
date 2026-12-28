@@ -4,7 +4,7 @@
 
 use super::*;
 use orchidea_jadro::{Vysledok, Zlomok};
-use orchidea_media::kontajner::FormatKontajnera;
+use orchidea_media::kontajner::{FormatKontajnera, PolohaPaketu};
 use orchidea_media::paket::Paket;
 use orchidea_media::r5::{FormatVzoriekHdmi, MeranieZvuku, NastavenieHdmi, PaketVidea};
 use orchidea_media::stopa::{CisloPcm, Kodek, ParametreZvuku, PopisPcm, PoradieBajtov};
@@ -36,6 +36,8 @@ struct Subor {
     /// ďalší titulok, ak ich súbor má: každé 2 s jeden, trvá 1 s
     titulok: Option<i64>,
     trvanie: i64,
+    /// súbor má zoznam miest titulkov
+    zoznam: bool,
 }
 
 const KLUC: i64 = 48;
@@ -70,11 +72,27 @@ impl Subor {
             nemy,
             titulok: None,
             trvanie: TRVANIE,
+            zoznam: false,
         }
     }
 }
 
+impl Subor {
+    fn veta(&self, n: i64) -> Paket {
+        let data = format!("<i>veta</i> {n}").into_bytes();
+        let (stopa, pts, trvanie) = (self.stopy.len() - 1, Some(n * 2 * S), Some(S));
+        Paket { stopa, data, pts, trvanie, klucovy: true, ..Paket::default() }
+    }
+}
+
 impl Kontajner for Subor {
+    fn polohy_stopy(&self, _: usize) -> Option<Vec<PolohaPaketu>> {
+        let poloha = |n: i64| PolohaPaketu { cas_ns: n * 2 * S, pozicia: n as u64, vnutri: 0, velkost: None };
+        self.zoznam.then(|| (0..TRVANIE / (2 * S)).map(poloha).collect())
+    }
+    fn paket_na(&mut self, _: usize, p: &PolohaPaketu) -> Vysledok<Option<Paket>> {
+        Ok(Some(self.veta(p.pozicia as i64)))
+    }
     fn format(&self) -> FormatKontajnera {
         FormatKontajnera::Matroska
     }
@@ -87,9 +105,7 @@ impl Kontajner for Subor {
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         if let Some(n) = self.titulok.filter(|n| n * 2 * S <= cas_snimky(self.snimka.unwrap_or(0)) + S / 2) {
             self.titulok = Some(n + 1);
-            let data = format!("<i>veta</i> {n}").into_bytes();
-            let (stopa, pts, trvanie) = (self.stopy.len() - 1, Some(n * 2 * S), Some(S));
-            return Ok(Some(Paket { stopa, data, pts, trvanie, klucovy: true, ..Paket::default() }));
+            return Ok(Some(self.veta(n)));
         }
         let v = self.snimka.map(cas_snimky).filter(|&t| t < self.trvanie);
         let z = self.zvuk.map(|n| n * RAMCOV * S / HZ).filter(|&t| t < self.trvanie);
@@ -619,19 +635,20 @@ fn prekladany_obraz_ukaze_obe_polia() {
     assert_eq!(x.s.platno.2, Some(Vec::new()));
 }
 
+fn s_titulkami() -> Subor {
+    let mut s = film();
+    s.stopy.push(Stopa::nova(3, Kodek::TextUtf8, Zlomok::novy(1, S as u64).unwrap()));
+    s.titulok = Some(0);
+    s
+}
+
 #[test]
 fn textove_titulky() {
-    let s_titulkami = || {
-        let mut s = film();
-        s.stopy.push(Stopa::nova(3, Kodek::TextUtf8, Zlomok::novy(1, S as u64).unwrap()));
-        s.titulok = Some(0);
-        s
-    };
     let mut x = Pokus::novy(s_titulkami, vec![true], None);
     x.bez(4 * S + 500 * MS);
     assert!(x.s.stav(x.teraz.get()).texty.is_empty(), "bez voľby žiadne");
     // titulok, ktorý práve beží, sa ukáže hneď po zapnutí
-    x.s.vyber_titulky(Some(2));
+    x.s.vyber_titulky(Some(2), x.teraz.get());
     x.bez(100 * MS);
     let stav = x.s.stav(x.teraz.get());
     assert_eq!(stav.titulky, Some(2));
@@ -648,7 +665,7 @@ fn textove_titulky() {
     let stav = x.s.stav(x.teraz.get());
     assert_eq!(stav.texty.iter().map(Titulok::text).collect::<Vec<_>>(), ["veta 4"]);
     // zvuk nie sú titulky
-    x.s.vyber_titulky(Some(1));
+    x.s.vyber_titulky(Some(1), x.teraz.get());
     assert_eq!(x.s.stav(x.teraz.get()).titulky, None);
 }
 
@@ -756,4 +773,84 @@ fn obraz_ktory_nevieme_necha_hrat_zvuk() {
     assert!((stav.poloha_ns - 5 * S).abs() < 40 * MS, "{}", stav.poloha_ns);
     x.bez(6 * S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+}
+
+#[test]
+fn posun_zvuku_pocas_filmu() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(2 * S);
+    for (posun, ma) in [(300, 300), (-400, -400), (-9_000, -2_000), (0, 0)] {
+        x.s.posun_zvuku(posun * MS, x.teraz.get());
+        x.bez(200 * MS);
+        x.snimky();
+        x.bez(S + 100 * MS + (ma - posun).abs() / 4 * MS);
+        assert_eq!(x.s.stav(x.teraz.get()).posun_zvuku_ns, ma * MS);
+        // zvuk neskôr = obraz je pred ním
+        let pred = -x.meskanie_ms();
+        assert!((pred - ma).abs() < 45, "posun {posun}: obraz je {pred} ms pred zvukom");
+    }
+    let p = x.s.stav(x.teraz.get()).pocty;
+    assert_eq!((p.podteceni, p.skokov_hodin), (0, 0), "zvuk to nepreruší");
+    x.s.posun_zvuku(-500 * MS, x.teraz.get());
+    x.bez(12 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!(stav.faza, Faza::Skoncene);
+    let s = x.snimky();
+    assert_eq!(s.last().unwrap().1, 239, "obraz sa dohrá aj po konci zvuku");
+    assert!(s[s.len() - 40..].windows(2).all(|w| w[1].1 == w[0].1 + 1), "plynulo");
+}
+
+#[test]
+fn posun_titulkov() {
+    let vety = |x: &Pokus| {
+        let stav = x.s.stav(x.teraz.get());
+        let t = stav.poloha_ns;
+        stav.texty.iter().filter(|u| u.od_ns <= t && t < u.do_ns).map(Titulok::text).collect::<Vec<_>>()
+    };
+    let so_zoznamom = || Subor { zoznam: true, ..s_titulkami() };
+    for (subor, vie_dopredu) in [(so_zoznamom as fn() -> Subor, true), (s_titulkami as fn() -> Subor, false)]
+    {
+        let mut x = Pokus::novy(subor, vec![true], None);
+        x.s.vyber_titulky(Some(2), x.teraz.get());
+        x.bez(4 * S + 500 * MS);
+        assert_eq!(vety(&x), ["veta 2"]);
+        // o sekundu neskôr: v čase 4,5 s ešte nič, v 5,5 s veta 2
+        x.s.posun_titulkov(S, x.teraz.get());
+        x.bez(100 * MS);
+        assert!(vety(&x).is_empty());
+        x.bez(900 * MS);
+        assert_eq!(vety(&x), ["veta 2"]);
+        assert_eq!(x.s.stav(x.teraz.get()).posun_titulkov_ns, S);
+        // o tri sekundy skôr: v čase 5,6 s je to miesto 8,6 s, teda veta 4
+        x.s.posun_titulkov(-3 * S, x.teraz.get());
+        x.bez(100 * MS);
+        assert_eq!(vety(&x), if vie_dopredu { vec!["veta 4"] } else { vec![] });
+        // po posune vo filme platí ďalej
+        x.s.posun(2_500 * MS, x.teraz.get());
+        x.bez(S);
+        if vie_dopredu {
+            assert_eq!(vety(&x), ["veta 3"]);
+        }
+        x.s.posun_titulkov(0, x.teraz.get());
+        x.bez(700 * MS);
+        assert_eq!(vety(&x), ["veta 2"]);
+    }
+}
+
+#[test]
+fn film_zo_siete_sa_neotvara_dvakrat() {
+    let otvoreni = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut x = Pokus::novy(s_titulkami, vec![true], None);
+    let o = otvoreni.clone();
+    x.s.zdroj = Box::new(move || {
+        o.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Box::new(Subor { zoznam: true, ..s_titulkami() }))
+    });
+    for (povod, kolko) in [(Povod::Siet, 0), (Povod::Subor, 1)] {
+        x.s.nastav_povod(povod);
+        x.s.vyber_titulky(Some(2), x.teraz.get());
+        x.s.posun_titulkov(-S, x.teraz.get());
+        x.s.posun_titulkov(-2 * S, x.teraz.get());
+        assert_eq!(otvoreni.load(std::sync::atomic::Ordering::Relaxed), kolko, "{povod:?}");
+    }
 }
