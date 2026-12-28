@@ -284,12 +284,22 @@ impl Dekoder for Hned {
     }
 }
 
+/// Grafická karta, ktorá v daných časoch zmizne a po danom čase sa vráti.
+#[derive(Default)]
+struct Mizne {
+    kedy: VecDeque<i64>,
+    vrati_sa_o: i64,
+    zmizla_ns: Option<i64>,
+    teraz: i64,
+}
+
 /// Zapisuje, ktorá snímka sa kedy ukázala; pri prekladanom obraze aj druhé polia.
 #[derive(Default)]
-struct Zapis(Vec<(i64, i64)>, i64, Option<Vec<i64>>);
+struct Zapis(Vec<(i64, i64)>, i64, Option<Vec<i64>>, Mizne);
 
 impl Platno<(i64, Rc<()>)> for Zapis {
     fn ukaz(&mut self, s: &(i64, Rc<()>)) -> Result<Ukazane, String> {
+        assert!(self.3.zmizla_ns.is_none(), "bez karty sa nekreslí");
         self.0.push((self.1, s.0));
         Ok(if self.2.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
@@ -298,6 +308,22 @@ impl Platno<(i64, Rc<()>)> for Zapis {
             d.push(self.1);
         }
         Ok(true)
+    }
+    fn zmizla(&mut self, t: i64) -> bool {
+        let m = &mut self.3;
+        m.teraz = t;
+        m.zmizla_ns = m.zmizla_ns.or(m.kedy.pop_front_if(|k| *k <= t).map(|_| t));
+        m.zmizla_ns.is_some()
+    }
+    fn obnov(&mut self) -> Result<(), String> {
+        let m = &mut self.3;
+        // slučka sa pri čakaní na kartu nepýta, či zmizla
+        m.teraz = m.teraz.max(self.1);
+        if m.zmizla_ns.is_some_and(|z| m.teraz - z < m.vrati_sa_o) {
+            return Err("karta chýba".into());
+        }
+        m.zmizla_ns = None;
+        Ok(())
     }
 }
 
@@ -627,4 +653,60 @@ fn pomaly_procesor_sa_drzi_zvuku() {
     assert!(s.iter().filter(|s| s.1 % KLUC == 0).count() >= 2, "{s:?}");
     x.bez(5 * S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+}
+
+/// Film, pri ktorom karta zmizne v časoch `kedy` (od začiatku) a vráti sa po `za`.
+fn mizne(kedy: &[i64], za: i64) -> Pokus {
+    let mut x = Pokus::novy(film, vec![true], None);
+    let t = x.teraz.get();
+    x.s.platno.3 = Mizne { kedy: kedy.iter().map(|k| t + k).collect(), vrati_sa_o: za, ..Mizne::default() };
+    x
+}
+
+#[test]
+fn karta_zmizne_a_obraz_pokracuje_so_zvukom() {
+    let mut x = mizne(&[3 * S], 2_200 * MS);
+    x.bez(2_900 * MS);
+    x.snimky();
+    x.bez(4 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.pocty.obnov_obrazu), (Faza::Hra, 1));
+    // zvuk celý čas hral, obraz chýbal len kým nebola karta
+    let s = x.snimky();
+    let medzera = s.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap() / MS;
+    assert!((2_200..3_000).contains(&medzera), "bez obrazu {medzera} ms");
+    assert!(x.meskanie_ms().abs() < 60, "obraz oproti zvuku {} ms", x.meskanie_ms());
+    x.bez(5 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+}
+
+#[test]
+fn karta_zmizne_pri_pauze_a_obraz_sa_vrati() {
+    let mut x = mizne(&[4 * S], 0);
+    x.bez(3 * S);
+    x.s.pozastav(true, x.teraz.get());
+    x.bez(5 * S);
+    let (poloha, videl) = (x.poloha_ms(), x.snimky().last().copied().unwrap().1);
+    // stratu ohlási systém zazvonením
+    x.s.krok(x.teraz.get(), None);
+    x.bez(S);
+    let s = x.snimky();
+    assert_eq!((s.len(), x.s.stav(x.teraz.get()).faza), (1, Faza::Pozastavene), "{s:?}");
+    assert!((s[0].1 - videl).abs() <= 1, "tá istá snímka {videl} → {}", s[0].1);
+    assert!((x.poloha_ms() - poloha).abs() < 45, "{poloha} → {}", x.poloha_ms());
+    x.krokov = 0;
+    x.bez(20 * S);
+    assert!(x.krokov <= 1, "potom zase spí");
+}
+
+#[test]
+fn karta_sa_nevrati_alebo_mizne_stale() {
+    let mut x = mizne(&[2 * S], i64::MAX);
+    x.bez(9 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra, "zvuk hrá, kým sa na kartu čaká");
+    let mut x = mizne(&[S, 2 * S, 3 * S, 4 * S, 5 * S, 6 * S, 7 * S], 0);
+    x.bez(6_500 * MS);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra);
+    x.bez(S);
+    assert!(matches!(x.s.stav(x.teraz.get()).faza, Faza::Chyba(_)));
 }

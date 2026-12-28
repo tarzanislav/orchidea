@@ -184,7 +184,7 @@ impl Priebeh<'_> {
                 let hwnd: HWND = o.hwnd().map_err(|e| e.to_string())?;
                 let p = Plocha::nova(&g, hwnd, sposob, VIDEO).map_err(|e| e.to_string())?;
                 p.ukaz(true).map_err(|e| e.to_string())?;
-                let retaz = p.retaz();
+                let retaz = p.retaz().map_err(|e| e.to_string())?;
                 let program = o.state::<Program>();
                 program.nastav_plochu(Some(p));
                 if let Ok(v) = o.inner_size() {

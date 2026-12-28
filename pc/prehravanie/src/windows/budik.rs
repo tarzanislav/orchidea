@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Čakanie vlákna prehrávača: zobudí ho príkaz, dekodér alebo presný čas.
 
+use super::grafika::Grafika;
 use std::sync::Arc;
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device4;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE, SetEvent,
     SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
 };
-use windows::core::Result;
+use windows::core::{Interface, Result};
 
 struct Drzadlo(HANDLE);
 
@@ -37,6 +39,31 @@ impl Zvonec {
     pub fn zazvon(&self) {
         // SAFETY: platná udalosť
         let _ = unsafe { SetEvent(self.0.0) };
+    }
+}
+
+/// Kým žije, systém pri strate grafickej karty zazvoní.
+pub struct HlasenieStraty {
+    zariadenie: ID3D11Device4,
+    cislo: u32,
+    /// udalosť musí prežiť prihlásenie
+    _zvonec: Zvonec,
+}
+
+impl Zvonec {
+    /// Zazvoní aj vtedy, keď karta zmizne (reštart ovládača, odpojenie).
+    pub fn pri_strate(&self, g: &Grafika) -> Result<HlasenieStraty> {
+        let zariadenie: ID3D11Device4 = g.zariadenie.cast()?;
+        // SAFETY: platná udalosť; odhlási sa v Drop
+        let cislo = unsafe { zariadenie.RegisterDeviceRemovedEvent(self.0.0)? };
+        Ok(HlasenieStraty { zariadenie, cislo, _zvonec: self.clone() })
+    }
+}
+
+impl Drop for HlasenieStraty {
+    fn drop(&mut self) {
+        // SAFETY: číslo z úspešného prihlásenia, odhlasuje sa raz
+        unsafe { self.zariadenie.UnregisterDeviceRemoved(self.cislo) };
     }
 }
 

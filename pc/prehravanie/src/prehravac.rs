@@ -15,8 +15,10 @@ use orchidea_media::stopa::{DruhStopy, Stopa};
 use orchidea_media::titulky::Titulok;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use strata::Straty;
 use titulky::StopaTitulkov;
 
+mod strata;
 pub mod titulky;
 
 const MS: i64 = 1_000_000;
@@ -92,6 +94,8 @@ pub struct Pocty {
     pub kreslenie_us: u64,
     /// koľkokrát obrazovka ešte nemohla prevziať snímku, lebo nedokreslila predošlé
     pub neprijatych: u32,
+    /// koľkokrát sa obraz vytvoril znova, lebo grafická karta zmizla
+    pub obnov_obrazu: u32,
 }
 
 /// Dokedy môže vlákno spať.
@@ -152,6 +156,7 @@ pub struct Slucka<D: Dekoder, P> {
     /// dokedy sa dekóduje menej snímok
     ubrat_do: i64,
     kreslenie_ns: u64,
+    straty: Straty,
     kontrola_vystupu_o: i64,
     /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
     znova_ns: Option<i64>,
@@ -202,6 +207,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             zlyhalo: 0,
             ubrat_do: 0,
             kreslenie_ns: 0,
+            straty: Straty::default(),
             kontrola_vystupu_o: 0,
             znova_ns: None,
         }
@@ -327,14 +333,21 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.znova(t, true);
             }
         }
-        if let Some(b) = &self.beh
-            && b.dekoder.as_ref().is_some_and(|d| d.zlyhal().is_some())
-        {
-            self.zlyhalo += 1;
-            self.znova(t, b.prud.is_some());
+        // strata karty pokazí aj dekodér, ten za to nemôže
+        if self.over_kartu(t) {
+            if let Some(b) = &self.beh
+                && b.dekoder.as_ref().is_some_and(|d| d.zlyhal().is_some())
+            {
+                self.zlyhalo += 1;
+                self.znova(t, b.prud.is_some());
+            }
+            if let Err(e) = self.krok_videa(t, obnova)
+                && !self.platno.zmizla(t)
+            {
+                self.zlyhaj(e);
+            }
         }
-        if let Err(e) = self.krok_videa(t, obnova) {
-            self.zlyhaj(e);
+        if self.beh.is_none() {
             return Cakanie::default();
         }
         match self.krok_zvuku(t) {
@@ -574,6 +587,15 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     }
 
     fn cakanie(&self, t: i64) -> Cakanie {
+        let c = self.cakanie_filmu(t);
+        match self.straty.cakanie(t) {
+            // bez karty sa nekreslí, len sa skúša, či už je späť
+            Some(o) => Cakanie { najviac: Some(c.najviac.map_or(za(o), |n| n.min(za(o)))), obnovy: false },
+            None => c,
+        }
+    }
+
+    fn cakanie_filmu(&self, t: i64) -> Cakanie {
         let Some(b) = self.beh.as_ref().filter(|_| self.faza != Faza::Skoncene) else {
             return Cakanie::default();
         };

@@ -10,7 +10,7 @@
 //!
 //! Plochu vytvára a ruší hlavné vlákno (vlákno okna) a hovorí jej, kde v okne smie byť. Snímky do nej posiela vlákno
 //! prehrávača ([`super::platno`]) alebo skúšky ([`super::premietac`]); keď sa zmení rozmer videa, prepočíta si miesto
-//! sama.
+//! sama. Po strate grafickej karty si vlákno prehrávača vyžiada nové vnútro ([`Plocha::obnov`]); miesto v okne ostáva.
 
 use super::cas;
 use crate::umiestnenie::{Obdlznik, Presun, Tvar};
@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_BOTTOM, RegisterClassExW, SW_HIDE, SW_SHOWNA,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WS_CHILD,
 };
-use windows::core::{Interface, Result, w};
+use windows::core::{Error, Interface, Result, w};
 
 use super::grafika::Grafika;
 
@@ -48,9 +48,24 @@ enum Hostenie {
     Podokno(HWND),
 }
 
-pub struct Plocha {
+/// Čo zanikne s grafickou kartou.
+struct Vnutro {
     retaz: IDXGISwapChain2,
     hostenie: Hostenie,
+}
+
+/// Okná, ktoré stratu karty prežijú.
+#[derive(Clone, Copy)]
+enum Okna {
+    /// okno programu, do ktorého patrí vrstva
+    Program(HWND),
+    Podokno(HWND),
+}
+
+pub struct Plocha {
+    okna: Okna,
+    /// `None` = karta zmizla a obraz sa ešte nevytvoril znova; zámok sa berie vždy až po `miesto`
+    vnutro: Mutex<Option<Vnutro>>,
     miesto: Mutex<Miesto>,
 }
 
@@ -65,6 +80,7 @@ struct Miesto {
     tvar: Tvar,
     /// kde obraz je alebo kam sa práve presúva
     presun: Option<Presun>,
+    vidno: bool,
 }
 
 // SAFETY: DirectComposition aj DXGI sú voľne použiteľné z viacerých vlákien, okno sa z cudzieho vlákna mení len
@@ -76,53 +92,49 @@ unsafe impl Sync for Plocha {}
 impl Plocha {
     /// Vytvorí skrytú plochu v okne programu. Volať z vlákna okna.
     pub fn nova(g: &Grafika, okno: HWND, sposob: Sposob, video: (u32, u32)) -> Result<Self> {
-        let opis = DXGI_SWAP_CHAIN_DESC1 {
-            Width: video.0,
-            Height: video.1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 3,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
-            ..Default::default()
+        let okna = match sposob {
+            Sposob::Kompozicia => Okna::Program(okno),
+            Sposob::Podokno => Okna::Podokno(podokno(okno)?),
         };
-        let tovaren = g.tovaren()?;
-        // SAFETY: všetky objekty sú platné, okno patrí tomuto programu a volanie ide z jeho vlákna
-        let (retaz, hostenie) = unsafe {
-            match sposob {
-                Sposob::Kompozicia => {
-                    let retaz =
-                        tovaren.CreateSwapChainForComposition(&g.zariadenie, &opis, None::<&IDXGIOutput>)?;
-                    let zariadenie: IDCompositionDevice =
-                        DCompositionCreateDevice(&g.zariadenie.cast::<IDXGIDevice>()?)?;
-                    let ciel = zariadenie.CreateTargetForHwnd(okno, false)?;
-                    let vrstva = zariadenie.CreateVisual()?;
-                    vrstva.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
-                    vrstva.SetContent(&retaz)?;
-                    (retaz, Hostenie::Kompozicia { zariadenie, ciel, vrstva })
-                }
-                Sposob::Podokno => {
-                    let podokno = podokno(okno)?;
-                    let retaz = tovaren
-                        .CreateSwapChainForHwnd(&g.zariadenie, podokno, &opis, None, None::<&IDXGIOutput>)
-                        .inspect_err(|_| {
-                            let _ = DestroyWindow(podokno);
-                        })?;
-                    let _ = tovaren
-                        .MakeWindowAssociation(podokno, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-                    (retaz, Hostenie::Podokno(podokno))
-                }
-            }
+        // pri chybe zruší podokno Drop
+        let plocha = Self {
+            okna,
+            vnutro: Mutex::new(None),
+            miesto: Mutex::new(Miesto {
+                video,
+                zobrazene: video,
+                oblast: None,
+                tvar: Tvar::Povodny,
+                presun: None,
+                vidno: false,
+            }),
         };
-        let retaz: IDXGISwapChain2 = retaz.cast()?;
-        // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
-        unsafe { retaz.SetMaximumFrameLatency(2)? };
-        let miesto =
-            Mutex::new(Miesto { video, zobrazene: video, oblast: None, tvar: Tvar::Povodny, presun: None });
-        Ok(Self { retaz, hostenie, miesto })
+        *plocha.vnutro() = Some(Vnutro::nove(g, okna, video)?);
+        Ok(plocha)
+    }
+
+    /// Karta zmizla: vnútro sa zahodí. Kto drží reťaz snímok, musí ju pustiť, kým sa vytvorí nová.
+    pub fn zahod(&self) {
+        *self.vnutro() = None;
+    }
+
+    /// Vytvorí vnútro znova na inej karte a dá obraz na rovnaké miesto. Volať z vlákna, ktoré do plochy kreslí.
+    pub fn obnov(&self, g: &Grafika) -> Result<()> {
+        self.zahod();
+        let (video, vidno) = {
+            let mut m = self.miesto();
+            // nová vrstva sa z ničoho nepresúva
+            m.presun = None;
+            (m.video, m.vidno)
+        };
+        let nove = Vnutro::nove(g, self.okna, video)?;
+        *self.vnutro() = Some(nove);
+        self.prepocitaj()?;
+        self.ukaz(vidno)
+    }
+
+    fn vnutro(&self) -> MutexGuard<'_, Option<Vnutro>> {
+        self.vnutro.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn miesto(&self) -> MutexGuard<'_, Miesto> {
@@ -170,8 +182,10 @@ impl Plocha {
         };
         if zmena {
             let priznaky = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-            // SAFETY: rovnaké príznaky ako pri vytvorení; nikto nedrží snímku reťaze (vyžaduje opis)
-            unsafe { self.retaz.ResizeBuffers(0, video.0, video.1, DXGI_FORMAT_UNKNOWN, priznaky)? };
+            if let Some(v) = &*self.vnutro() {
+                // SAFETY: rovnaké príznaky ako pri vytvorení; nikto nedrží snímku reťaze (vyžaduje opis)
+                unsafe { v.retaz.ResizeBuffers(0, video.0, video.1, DXGI_FORMAT_UNKNOWN, priznaky)? };
+            }
         }
         self.prepocitaj()
     }
@@ -184,8 +198,8 @@ impl Plocha {
     }
 
     /// Reťaz snímok pre vlákno premietania.
-    pub fn retaz(&self) -> IDXGISwapChain2 {
-        self.retaz.clone()
+    pub fn retaz(&self) -> Result<IDXGISwapChain2> {
+        self.vnutro().as_ref().map(|v| v.retaz.clone()).ok_or_else(Error::empty)
     }
 
     /// Posunie a zväčší obraz v okne hneď.
@@ -202,9 +216,12 @@ impl Plocha {
         let trvanie_ns = if od == ciel || trvanie_ns < 10_000_000 { 0 } else { trvanie_ns };
         let p = Presun { od, kam: ciel, zaciatok_ns: teraz, trvanie_ns };
         let video = [m.video.0.max(1), m.video.1.max(1)].map(f64::from);
+        // bez karty sa miesto len zapamätá
+        let vnutro = self.vnutro();
+        let Some(v) = &*vnutro else { return Ok(()) };
         // SAFETY: objekty sú platné; podradené okno sa mení odloženou správou, aby vlákna na seba nečakali
         unsafe {
-            match &self.hostenie {
+            match &v.hostenie {
                 Hostenie::Kompozicia { zariadenie, vrstva, .. } => {
                     if trvanie_ns == 0 {
                         vrstva.SetTransform2(&windows_numerics::Matrix3x2 {
@@ -236,9 +253,13 @@ impl Plocha {
     }
 
     pub fn ukaz(&self, ano: bool) -> Result<()> {
+        let mut m = self.miesto();
+        m.vidno = ano;
+        let vnutro = self.vnutro();
+        let Some(v) = &*vnutro else { return Ok(()) };
         // SAFETY: ako vyššie
         unsafe {
-            match &self.hostenie {
+            match &v.hostenie {
                 Hostenie::Kompozicia { zariadenie, ciel, vrstva } => {
                     if ano {
                         ciel.SetRoot(vrstva)?;
@@ -252,6 +273,68 @@ impl Plocha {
                     Ok(())
                 }
             }
+        }
+    }
+}
+
+impl Vnutro {
+    fn nove(g: &Grafika, okna: Okna, video: (u32, u32)) -> Result<Self> {
+        let opis = DXGI_SWAP_CHAIN_DESC1 {
+            Width: video.0,
+            Height: video.1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 3,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+            ..Default::default()
+        };
+        let tovaren = g.tovaren()?;
+        // SAFETY: všetky objekty sú platné a okno patrí tomuto programu; okná sa tu nevytvárajú, preto to smie robiť
+        // aj vlákno prehrávača
+        let (retaz, hostenie) = unsafe {
+            match okna {
+                Okna::Program(okno) => {
+                    let retaz =
+                        tovaren.CreateSwapChainForComposition(&g.zariadenie, &opis, None::<&IDXGIOutput>)?;
+                    let zariadenie: IDCompositionDevice =
+                        DCompositionCreateDevice(&g.zariadenie.cast::<IDXGIDevice>()?)?;
+                    let ciel = zariadenie.CreateTargetForHwnd(okno, false)?;
+                    let vrstva = zariadenie.CreateVisual()?;
+                    vrstva.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+                    vrstva.SetContent(&retaz)?;
+                    (retaz, Hostenie::Kompozicia { zariadenie, ciel, vrstva })
+                }
+                Okna::Podokno(podokno) => {
+                    let retaz = tovaren.CreateSwapChainForHwnd(
+                        &g.zariadenie,
+                        podokno,
+                        &opis,
+                        None,
+                        None::<&IDXGIOutput>,
+                    )?;
+                    let _ = tovaren
+                        .MakeWindowAssociation(podokno, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+                    (retaz, Hostenie::Podokno(podokno))
+                }
+            }
+        };
+        let retaz: IDXGISwapChain2 = retaz.cast()?;
+        // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
+        unsafe { retaz.SetMaximumFrameLatency(2)? };
+        Ok(Self { retaz, hostenie })
+    }
+}
+
+impl Drop for Vnutro {
+    fn drop(&mut self) {
+        if let Hostenie::Kompozicia { zariadenie, ciel, .. } = &self.hostenie {
+            // okno smie mať len jednu vrstvu; systém ju pustí až po odovzdaní zmeny
+            // SAFETY: platné objekty; na stratenej karte sa volania len nepodaria
+            let _ = unsafe { ciel.SetRoot(None::<&IDCompositionVisual>).and_then(|()| zariadenie.Commit()) };
         }
     }
 }
@@ -286,7 +369,8 @@ fn pohyb(z: &IDCompositionDevice, p: &Presun, video: [f64; 2]) -> Result<IDCompo
 impl Drop for Plocha {
     fn drop(&mut self) {
         let _ = self.ukaz(false);
-        if let Hostenie::Podokno(h) = self.hostenie {
+        self.zahod();
+        if let Okna::Podokno(h) = self.okna {
             // SAFETY: okno sme vytvorili my na tomto vlákne
             let _ = unsafe { DestroyWindow(h) };
         }

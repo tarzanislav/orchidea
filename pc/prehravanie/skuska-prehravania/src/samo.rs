@@ -4,6 +4,7 @@
 use crate::okno::{Program, pusti};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
+use orchidea_prehravanie::windows::budik::Zvonec;
 use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
@@ -50,8 +51,11 @@ impl Beh {
             sleep(Duration::from_millis(50));
         }
         let _ = writeln!(zapis, "stránka po {} ms", od.elapsed().as_millis());
-        let kresli = Grafika::nova().map(|g| if g.softverova { "procesor" } else { "grafická karta" });
-        let _ = writeln!(zapis, "kreslí: {}", kresli.unwrap_or("?"));
+        if let Ok(g) = Grafika::nova() {
+            let kresli = if g.softverova { "procesor" } else { "grafická karta" };
+            let hlasi = Zvonec::novy().and_then(|z| z.pri_strate(&g)).is_ok();
+            let _ = writeln!(zapis, "kreslí: {kresli}, stratu karty systém ohlási: {hlasi}");
+        }
         let (o, cesta, od) = (okno.clone(), self.subor.clone(), Instant::now());
         okno.run_on_main_thread(move || pusti(&o, cesta)).map_err(|e| e.to_string())?;
         cakaj(&p, 15, |s| s.faza == Faza::Hra)?;
@@ -102,7 +106,17 @@ impl Beh {
         p.prikaz(Prikaz::Posun(ciel));
         cakaj(&p, 5, |s| s.faza == Faza::Pozastavene && s.pocty.zobrazenych == videl + 1)?;
         let _ = writeln!(zapis, "posun v pauze ukázal snímku po {} ms", od.elapsed().as_millis());
-        p.prikaz(Prikaz::Pozastav(false));
+        // obraz sa musí vrátiť, aj keď ho treba vytvoriť znova (reštart ovládača karty) – v pauze aj počas filmu
+        for pauza in [true, false] {
+            p.prikaz(Prikaz::Pozastav(pauza));
+            let (od, pred) = (Instant::now(), teraz(&p).pocty);
+            p.prikaz(Prikaz::ObnovObraz);
+            cakaj(&p, 5, |s| {
+                s.pocty.obnov_obrazu > pred.obnov_obrazu && s.pocty.zobrazenych > pred.zobrazenych
+            })?;
+            let _ =
+                writeln!(zapis, "obraz vytvorený znova za {} ms (pauza: {pauza})", od.elapsed().as_millis());
+        }
         let _ = okno.set_fullscreen(true);
         sleep(Duration::from_secs(1));
         let _ = okno.set_fullscreen(false);

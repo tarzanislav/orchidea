@@ -89,6 +89,14 @@ pub trait Platno<S> {
     }
     /// Obrázky titulkov, ktoré od ďalšej snímky patria do obrazu (prázdne = žiadne).
     fn obrazove_titulky(&mut self, _t: ObrazoveTitulky) {}
+    /// Prišlo sa o grafickú kartu a treba [`Platno::obnov`]? Volá sa pri každom kroku, `t` je jeho čas.
+    fn zmizla(&mut self, _t: i64) -> bool {
+        false
+    }
+    /// Vytvorí všetko na kreslenie znova; chyba = skúsiť o chvíľu.
+    fn obnov(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Dekodér videa na vlastnom vlákne; nikdy nezdržiava.

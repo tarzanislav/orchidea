@@ -9,7 +9,7 @@ use super::grafika::Grafika;
 use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
 use super::karta::SnimkaKarty;
-use super::platno::{PlatnoPlochy, Snimka};
+use super::platno::{PlatnoPlochy, Snimka, SpolocnaGrafika};
 use super::plocha::Plocha;
 use super::zvuk::{Com, Rezim, ZvukovkaWindows};
 use crate::dekodovanie::{Dekodovac, VlaknoDekodera};
@@ -47,6 +47,8 @@ pub enum Prikaz {
     Titulky(Option<usize>),
     /// ohlásiť stav aj bez zmeny
     Stav,
+    /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
+    ObnovObraz,
     Koniec,
 }
 
@@ -166,9 +168,11 @@ impl Dekodovac for Dekoduje {
 type SluckaWindows = Slucka<VlaknoDekodera<Snimka>, PlatnoPlochy>;
 
 fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
-    let (g, z, karta) = (n.grafika.clone(), zvonec.clone(), n.karta && !n.grafika.softverova);
+    let grafika = SpolocnaGrafika::nova(n.grafika);
+    let (spolocna, z) = (grafika.clone(), zvonec.clone());
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
-        let (g, z) = (g.clone(), z.clone());
+        let (g, z) = (spolocna.teraz(), z.clone());
+        let karta = n.karta && !g.softverova;
         // najprv karta, potom procesor; ten vie len H.264
         let kartou = karta && zlyhalo == 0;
         let vyrob = match tok {
@@ -185,7 +189,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
         };
         Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()))
     };
-    let platno = PlatnoPlochy::nove(&n.grafika, n.plocha)?;
+    let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone())?;
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
@@ -272,6 +276,7 @@ fn hraj(
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),
                 Prikaz::Titulky(i) => s.vyber_titulky(i),
                 Prikaz::Stav => {}
+                Prikaz::ObnovObraz => s.platno().vynut_obnovu(),
             }
         }
         if let Some(na) = posun {
