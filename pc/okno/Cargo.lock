@@ -2027,6 +2027,7 @@ dependencies = [
  "orchidea-siet",
  "orchidea-tv",
  "orchidea-tvprogram",
+ "orchidea-vymena",
  "orchidea-vzhlad",
 ]
 
@@ -2050,6 +2051,15 @@ dependencies = [
  "lyra-iptv",
  "lyra-stiahnutie",
  "orchidea-lokalizacia",
+ "orchidea-media",
+ "orchidea-pomocky",
+]
+
+[[package]]
+name = "orchidea-vymena"
+version = "0.1.0"
+dependencies = [
+ "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-pomocky",
 ]
