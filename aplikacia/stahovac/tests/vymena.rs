@@ -15,7 +15,9 @@ use orchidea_stahovac::poverenie::Spolocna;
 use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
 use orchidea_stahovac::tajne::UloziskoTajnych;
 use orchidea_stahovac::ucet::Ucet;
-use orchidea_vymena::{Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie};
+use orchidea_vymena::{
+    Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie, Zrusenie,
+};
 use skusobny::{HESLO, MENO, T, den};
 use sluzba::nahoda;
 use std::collections::{BTreeMap, HashMap};
@@ -307,13 +309,13 @@ fn tri_pocitace_sa_zosuladia() {
     assert_eq!(SPOLOCNA.lock().unwrap().as_deref(), Some(text.as_str()));
     let c = Pocitac::novy("c", "dddd4444", "");
     let mut rc = c.spusti();
-    assert!(!ra.vymena().ponuka(), "zapnutá sa nepýta");
-    assert!(rc.vymena().ponuka());
+    assert_eq!(ra.vymena().ponuka(), None, "zapnutá sa nepýta");
+    assert_eq!(rc.vymena().ponuka().as_deref(), Some(ADRESA));
     assert!(rc.most(r#"{"prikaz":"vymena","urob":"nechcem"}"#).contains("ok"));
-    assert!(!rc.vymena().ponuka());
+    assert_eq!(rc.vymena().ponuka(), None);
     let ina = format!("{ADRESA} {}", Tajomstvo::nove([7; 16]).kod());
     *SPOLOCNA.lock().unwrap() = Some(ina.clone());
-    assert!(rc.vymena().ponuka(), "iná pozvánka je nová otázka");
+    assert!(rc.vymena().ponuka().is_some(), "iná pozvánka je nová otázka");
     *SPOLOCNA.lock().unwrap() = Some(text.clone());
     assert!(rc.most(r#"{"prikaz":"vymena","urob":"prijmi"}"#).contains("ok"));
     cakaj(&mut rc, NASTAVENIA, r#""stav":"hotova""#);
@@ -481,7 +483,7 @@ fn nahodne_vypadky_so_skutocnou_sluzbou() {
         let mut s =
             Skutocna { web: web(), kluce: kluce(), strat_odpoved: false, bez_siete: false, dalej: None };
         nahoda::beh(beh, 150, &kluce, &mut s);
-        assert!(spravca.zrus_domacnost(web().as_mut()));
+        assert_eq!(spravca.zrus_domacnost(web().as_mut()), Zrusenie::Hotovo);
         assert_eq!(s.get("/zmeny?od=0&vsetko=1".into()).stav, 410);
     }
 }
@@ -529,7 +531,7 @@ fn velka_domacnost_so_skutocnou_sluzbou() {
     assert!(ma == prislo && b.cudzie().count() == davky.len() + 100, "{} dávok", davky.len());
     let bajtov: usize = ma.iter().map(|t| t.len()).sum();
     println!("dávok {}, spolu {} KiB", davky.len(), bajtov / 1024);
-    assert!(a.zrus_domacnost(web.as_mut()));
+    assert_eq!(a.zrus_domacnost(web.as_mut()), Zrusenie::Hotovo);
 }
 
 /// Obnova databázy zo zálohy po fázach; medzi nimi skript službu zastaví a vymení jej databázu. Po fáze 1 sa databáza
@@ -606,7 +608,7 @@ fn obnova_databazy_skutocnej_sluzby() {
             b.kolo(web.as_mut(), &mut ob, false);
             assert_eq!(cudzie(&b), [obsah("a", 3), obsah("a", 4)]);
             assert_eq!(a.cudzie().count(), 9);
-            assert!(a.zrus_domacnost(web.as_mut()));
+            assert_eq!(a.zrus_domacnost(web.as_mut()), Zrusenie::Hotovo);
         }
         f => panic!("neznáma fáza {f}"),
     }

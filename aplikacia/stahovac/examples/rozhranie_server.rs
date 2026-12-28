@@ -211,7 +211,13 @@ fn obsluz(mut s: TcpStream, koren: &Path, h: &Hostitel, udalosti: &Udalosti) -> 
         "/most" => {
             let mut telo = vec![0; dlzka];
             r.read_exact(&mut telo).ok()?;
-            let o = h.prikaz(String::from_utf8_lossy(&telo).into_owned());
+            let t = String::from_utf8_lossy(&telo).into_owned();
+            // server počúva bez overenia, príkaz by poslala hocijaká stránka v prehliadači
+            if t.contains("vymena") && !t.contains("nastavenia") {
+                odpovedz(&mut s, "403 Forbidden", "text/plain", b"");
+                return None;
+            }
+            let o = h.prikaz(t);
             odpovedz(&mut s, "200 OK", "application/json", o.as_bytes());
         }
         "/udalost" => {

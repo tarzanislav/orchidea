@@ -7,7 +7,7 @@ use sluzba::{Domacnost, Server, odpoved};
 use std::collections::BTreeMap;
 
 use orchidea_vymena::{
-    Klient, Kluce, Kolo, Metoda, Odpoved, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene,
+    Klient, Kluce, Kolo, Metoda, Odpoved, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene, Zrusenie,
 };
 
 fn kluce() -> Kluce {
@@ -216,7 +216,7 @@ fn chyby_sluzby() {
     assert_eq!(a.kolo(&mut s, &mut oa, false), Kolo::Hotovo);
     let (mut b, mut ob) = program(2);
     b.kolo(&mut s, &mut ob, false);
-    assert!(a.zrus_domacnost(&mut s) && a.zastavene() == Some(Zastavene::Zrusena));
+    assert_eq!((a.zrus_domacnost(&mut s), a.zastavene()), (Zrusenie::Hotovo, Some(Zastavene::Zrusena)));
     assert_eq!(b.kolo(&mut s, &mut ob, false), Kolo::Zastavene(Zastavene::Zrusena));
     assert_eq!(cudzie(&b), [obsah("a", 3)]);
 }

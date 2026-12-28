@@ -541,6 +541,8 @@ impl Riadenie {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
         self.kinovna.ukonci(std::time::Duration::from_millis(500));
         let teraz = self.teraz();
+        // čo sa pošle na server, musí byť skôr na disku
+        self.obnov_tituly();
         self.vymena.zatvor(teraz, std::time::Duration::from_secs(3));
     }
 

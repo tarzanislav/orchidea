@@ -26,11 +26,13 @@ impl Riadenie {
         }
     }
 
-    /// Dokončené sťahovania do stavu titulov a zápis zmien. Neúspešný zápis sa zopakuje pri ďalšom kole.
-    pub(super) fn obnov_tituly(&mut self) {
+    /// Dokončené sťahovania do stavu titulov a zápis zmien; `true` = všetko je na disku. Neúspešný zápis sa zopakuje
+    /// pri ďalšom kole.
+    pub(super) fn obnov_tituly(&mut self) -> bool {
         let teraz = self.teraz();
         self.zmena |= self.tituly_stav.dokoncene(&self.rad.snimka(), teraz);
-        let _ = self.tituly_stav.uloz(&self.priecinok.join("pamat"), &self.nastavenia.na_stiahnutie, teraz);
+        let priecinok = &self.nastavenia.na_stiahnutie;
+        self.tituly_stav.uloz(&self.priecinok.join("pamat"), priecinok, teraz).is_ok()
     }
 
     /// Odporúčania, ktoré ešte neskončili: `{"zostavy": [{"id", "relacie": [{"kluc", "stanica", "den", "preco",

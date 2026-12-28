@@ -16,6 +16,7 @@ use orchidea_kryptografia::{Odtlacok, sha2::Sha256};
 use orchidea_siet::http::{self, Url};
 use orchidea_vymena::{
     Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene,
+    Zrusenie,
 };
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
@@ -23,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// Meno tajného údaja: adresa služby a kód domácnosti.
 pub const TAJNE: &str = "vymena";
+/// Adresa a kód domácnosti, pri ktorej zakladaní neprišla odpoveď: na serveri už môže byť.
+const ZAKLADA: &str = "vymena-zaklada";
 const SUBOR_STAVU: &str = "vymena.json";
 /// Odtlačok pozvánky, na ktorú človek povedal nie.
 const SUBOR_NIE: &str = "vymena-nie.txt";
@@ -131,7 +134,7 @@ enum Uloha {
 enum Vysledok {
     Zalozenie(Zalozenie),
     Kolo(Kolo),
-    ZmazVsetko(bool),
+    ZmazVsetko(Zrusenie),
 }
 
 struct Prostredie {
@@ -163,6 +166,8 @@ pub enum StavVymeny {
     Pripaja,
     /// naposledy prebehla v tomto čase
     Hotova(i64),
+    /// prebehla, ale časť údajov server neprijal
+    Odmietnuta(i64),
     /// služba neodpovedá; naposledy prebehla v tomto čase
     Caka(Option<i64>),
     Plna,
@@ -185,6 +190,7 @@ pub struct Vymena {
     nove: bool,
     posledne: Option<Instant>,
     kolo: Option<Kolo>,
+    odmietnute: bool,
     uspech: Option<i64>,
 }
 
@@ -209,6 +215,7 @@ impl Vymena {
             nove: false,
             posledne: None,
             kolo: None,
+            odmietnute: false,
             uspech: None,
         };
         if let Some(p) = (tajne.nacitaj)(priecinok, TAJNE).and_then(|t| Pripojenie::citaj(&t).ok()) {
@@ -219,8 +226,10 @@ impl Vymena {
     }
 
     fn zapni(&mut self, p: Pripojenie, stav: Stav) {
-        self.klient = Some(Klient::novy(Kluce::z_tajomstva(&p.tajomstvo), &self.zariadenie, stav));
-        (self.pripojenie, self.posledne, self.kolo, self.uspech) = (Some(p), None, None, None);
+        let klient = Klient::novy(Kluce::z_tajomstva(&p.tajomstvo), &self.zariadenie, stav);
+        // zastavenú znova spustí len človek
+        self.kolo = klient.zastavene().map(Kolo::Zastavene);
+        (self.klient, self.pripojenie, self.posledne, self.uspech) = (Some(klient), Some(p), None, None);
     }
 
     pub fn zapnuta(&self) -> bool {
@@ -233,6 +242,7 @@ impl Vymena {
         }
         match self.kolo {
             None => StavVymeny::Pripaja,
+            Some(Kolo::Hotovo) if self.odmietnute => StavVymeny::Odmietnuta(self.uspech.unwrap_or(0)),
             Some(Kolo::Hotovo) => StavVymeny::Hotova(self.uspech.unwrap_or(0)),
             Some(Kolo::Cakaj(_)) => StavVymeny::Caka(self.uspech),
             Some(Kolo::Plna) => StavVymeny::Plna,
@@ -253,9 +263,17 @@ impl Vymena {
         if zakladaci_kod.trim().is_empty() {
             return Err("Zadaj zakladací kód.".into());
         }
-        let nahodne = http::nahoda_jadra(16).ok().and_then(|b| b.try_into().ok());
-        let tajomstvo = Tajomstvo::nove(nahodne.ok_or("Windows nedal náhodné číslo, skús to znova.")?);
-        self.zapni(Pripojenie { adresa, tajomstvo }, Stav::default());
+        // minule neprišla odpoveď: domácnosť s tým istým tajomstvom už môže byť založená
+        let zacate = (self.tajne.nacitaj)(&self.priecinok, ZAKLADA).and_then(|t| Pripojenie::citaj(&t).ok());
+        let p = match zacate.filter(|p| p.adresa == adresa) {
+            Some(p) => p,
+            None => {
+                let nahodne = http::nahoda_jadra(16).ok().and_then(|b| b.try_into().ok());
+                let nahodne = nahodne.ok_or("Windows nedal náhodné číslo, skús to znova.")?;
+                Pripojenie { adresa, tajomstvo: Tajomstvo::nove(nahodne) }
+            }
+        };
+        self.zapni(p, Stav::default());
         self.nove = true;
         self.spusti(Uloha::Zaloz(zakladaci_kod.into()), teraz);
         Ok(())
@@ -280,11 +298,11 @@ impl Vymena {
     }
 
     /// Iný program na tomto počítači už synchronizuje a človek sa ešte nerozhodol, či sa má pripojiť aj ORCHIDEA.
-    pub fn ponuka(&self) -> bool {
-        let p = if self.zapnuta() { None } else { self.spolocna_pozvanka() };
-        p.is_some_and(|p| {
-            std::fs::read_to_string(self.pamat.join(SUBOR_NIE)).ok().as_deref() != Some(&p.odtlacok())
-        })
+    /// Vráti adresu služby.
+    pub fn ponuka(&self) -> Option<String> {
+        let p = if self.zapnuta() { None } else { self.spolocna_pozvanka() }?;
+        let nie = std::fs::read_to_string(self.pamat.join(SUBOR_NIE)).ok();
+        (nie.as_deref() != Some(&p.odtlacok())).then_some(p.adresa)
     }
 
     pub fn prijmi_ponuku(&mut self) -> Result<(), String> {
@@ -375,7 +393,7 @@ impl Vymena {
     /// Spustí kolo, keď je čas. `okno` = človek sa práve vrátil do okna, `pokoj` = dlho v ňom nič nerobil.
     pub fn ak_treba(&mut self, teraz: i64, okno: bool, pokoj: bool) {
         let Some(k) = &self.klient else { return };
-        if k.zastavene().is_some() {
+        if k.stoji(teraz) {
             return;
         }
         let po = if okno || k.treba_zapisat(teraz) {
@@ -410,6 +428,9 @@ impl Vymena {
                 (false, self.potvrdene())
             }
             Vysledok::Zalozenie(z) => {
+                if let (Zalozenie::Neskor, Some(p)) = (z, &self.pripojenie) {
+                    let _ = (self.tajne.uloz)(&self.priecinok, ZAKLADA, &p.text());
+                }
                 let _ = self.odpoj();
                 let t = match z {
                     Zalozenie::ZlyKod => "Zakladací kód alebo adresa nesedí.",
@@ -418,12 +439,18 @@ impl Vymena {
                 };
                 (false, Some(t.into()))
             }
-            Vysledok::ZmazVsetko(true) => {
+            Vysledok::ZmazVsetko(Zrusenie::Hotovo) => {
                 let _ = self.odpoj();
                 let t = "Na serveri je všetko zmazané a synchronizácia je vypnutá. Zašifrované údaje môžu v zálohe servera ostať ešte 7 dní.";
                 (false, Some(t.into()))
             }
-            Vysledok::ZmazVsetko(false) => {
+            Vysledok::ZmazVsetko(Zrusenie::Neznama) => {
+                self.kolo = Some(Kolo::Zastavene(Zastavene::Neznama));
+                let t =
+                    "Server túto synchronizáciu nepozná, preto na ňom nič nezmazal. Údaje v počítači ostali.";
+                (false, Some(t.into()))
+            }
+            Vysledok::ZmazVsetko(Zrusenie::Neskor) => {
                 (false, Some("Služba teraz neodpovedá, na serveri sa nič nezmazalo. Skús to neskôr.".into()))
             }
             Vysledok::Kolo(k) => self.po_kole(k, teraz),
@@ -432,6 +459,7 @@ impl Vymena {
 
     fn po_kole(&mut self, k: Kolo, teraz: i64) -> (bool, Option<String>) {
         let predtym = self.kolo.replace(k);
+        self.odmietnute = self.klient.as_ref().is_some_and(Klient::odmietnute);
         match k {
             Kolo::Hotovo | Kolo::Plna => {
                 self.uspech = Some(teraz);
@@ -463,7 +491,10 @@ impl Vymena {
         // bez položky sa druhý program pripojí pozvánkou
         let _ = (self.spolocna.uloz)(&t);
         Some(match (self.tajne.uloz)(&self.priecinok, TAJNE, &t) {
-            Ok(()) => "Synchronizácia je zapnutá.".into(),
+            Ok(()) => {
+                let _ = (self.tajne.zmaz)(&self.priecinok, ZAKLADA);
+                "Synchronizácia je zapnutá.".into()
+            }
             Err(e) => {
                 format!("Synchronizácia beží, ale po zatvorení programu sa vypne: kód sa neuložil ({e}).")
             }

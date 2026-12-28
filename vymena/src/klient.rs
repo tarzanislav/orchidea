@@ -35,6 +35,7 @@ const UPLNE_POSUN_S: i64 = 5 * 3600;
 /// Keď v našich záznamoch píše niekto iný aj po tom, čo sme sa raz zosúladili, je to skopírovaný počítač. Raz sa
 /// to stane aj po obnove zo zálohy, dvakrát do tejto doby nie.
 const KOPIA_S: i64 = 30 * 86_400;
+const DEN_S: i64 = 86_400;
 /// Koľko vlastných zmazaných mien sa pamätá.
 const NAJVIAC_ZMAZANYCH: usize = 4000;
 /// Predlžovanie odstupu po poruche: 1, 2, 4 … najviac 30 minút.
@@ -57,13 +58,20 @@ pub enum Metoda {
 }
 
 /// Jedno volanie služby; adresu servera a hlavičku `Authorization` ([`Volanie::pristup`]) doplní program.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Volanie<'a> {
     pub metoda: Metoda,
     pub cesta: String,
     pub pristup: String,
     pub hlavicka: Option<(&'static str, String)>,
     pub telo: Option<&'a str>,
+}
+
+/// Prístup ani zakladací kód sa nikdy nevypíšu.
+impl std::fmt::Debug for Volanie<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Volanie({:?} {})", self.metoda, self.cesta)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,6 +128,15 @@ pub enum Zalozenie {
     Neskor,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zrusenie {
+    Hotovo,
+    /// server túto domácnosť nepozná, nič nezmazal
+    Neznama,
+    /// skúsiť neskôr
+    Neskor,
+}
+
 /// Obal pripravený na odoslanie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Caka {
@@ -143,8 +160,10 @@ struct Nas {
     odstup_s: i64,
     /// na serveri je pod naším menom niečo novšie, čo treba najprv spojiť
     novsi: Option<String>,
-    /// tento obsah server odmietol (priveľký, zlý tvar); skúsi sa až iný
-    odmietnuty: Option<String>,
+    /// odtlačok obsahu, ktorý server odmietol (priveľký, zlý tvar), a kedy; ten istý sa skúsi znova až o deň
+    odmietnuty: Option<(String, i64)>,
+    /// server pod naším menom drží niečo, čo sme nezašifrovali: záznam dostane nové meno
+    pokazene: bool,
 }
 
 /// Záznam iného programu.
@@ -183,6 +202,7 @@ pub struct Stav {
     cele: Option<BTreeSet<String>>,
     cele_od: i64,
     zastavene: Option<Zastavene>,
+    zastavene_od: i64,
     cakaj_do: i64,
     plna_do: i64,
     neuspechov: u32,
@@ -191,6 +211,8 @@ pub struct Stav {
     /// odvtedy už bolo všetko zosúladené
     usadene: bool,
     kopia: bool,
+    /// obsah záznamov, ktoré tento program písal pod predošlým označením; program ho ešte neprevzal
+    prevziat: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -220,12 +242,16 @@ impl Klient {
     pub fn novy(kluce: Kluce, zariadenie: &str, stav: Stav) -> Klient {
         let mut k = Klient { kluce, zariadenie: zariadenie.into(), stav };
         let ine = !k.stav.zariadenie.is_empty() && k.stav.zariadenie != zariadenie;
-        if ine && k.stav.kopia {
-            k.nova_totoznost(zariadenie);
-        } else if ine {
-            // program prišiel o svoje označenie: pod starými menami by ostatní nový obsah odmietli
+        if ine {
+            // program prišiel o svoje označenie, možno aj o údaje: obsah sa mu vráti a pod starými menami by
+            // ostatní nový obsah odmietli
             let stare = std::mem::take(&mut k.stav.nase);
-            k.stav.zmazat.extend(stare.values().map(|n| (n.meno.text(), n.poradie)));
+            k.stav.prevziat.extend(stare.iter().map(|(nazov, n)| (nazov.clone(), n.obsah.clone())));
+            if k.stav.kopia {
+                k.nova_totoznost(zariadenie);
+            } else {
+                k.stav.zmazat.extend(stare.values().map(|n| (n.meno.text(), n.poradie)));
+            }
         }
         k.stav.zariadenie = zariadenie.into();
         k
@@ -271,6 +297,7 @@ impl Klient {
             odstup_s,
             novsi: None,
             odmietnuty: None,
+            pokazene: false,
         };
         self.stav.nase.insert(nazov.into(), nas);
         Ok(())
@@ -290,12 +317,12 @@ impl Klient {
 
     /// Má server všetko, čo mu chceme poslať?
     pub fn odoslane(&self) -> bool {
-        self.stav.zmazat.is_empty()
-            && self
-                .stav
-                .nase
-                .values()
-                .all(|n| n.novsi.is_none() && n.potvrdeny.as_ref().is_some_and(|p| p.0 == odtlacok(&n.obsah)))
+        self.stav.zmazat.is_empty() && self.stav.nase.values().all(|n| n.novsi.is_none() && n.potvrdeny())
+    }
+
+    /// Časť údajov server neprijal.
+    pub fn odmietnute(&self) -> bool {
+        self.stav.nase.values().any(Nas::odmietnute)
     }
 
     /// Je teraz čo zapísať (novší obsah, ktorému už uplynul odstup, alebo mazanie)?
@@ -331,9 +358,12 @@ impl Klient {
         }
     }
 
-    /// Pod naším menom je na serveri novší obsah (počítač obnovený zo zálohy). Kým si ho program nevezme a nespojí so
-    /// svojím, záznam sa nezapisuje.
+    /// Náš obsah, ktorý program nemusí mať: novší pod naším menom na serveri (počítač obnovený zo zálohy; kým sa
+    /// nespojí, záznam sa nezapisuje) alebo spod predošlého označenia. Program ho spojí so svojím a hneď uloží.
     pub fn zober_novsi(&mut self) -> Option<(String, String)> {
+        if let Some(x) = self.stav.prevziat.pop() {
+            return Some(x);
+        }
         self.stav.nase.iter_mut().find_map(|(k, n)| Some((k.clone(), n.novsi.take()?)))
     }
 
@@ -369,6 +399,16 @@ impl Klient {
         self.stav.zastavene
     }
 
+    /// Nič sa nevolá, kým človek nechce. Neznámu domácnosť program raz za deň overí sám: 404 môže byť aj prechodná
+    /// chyba služby.
+    pub fn stoji(&self, teraz: i64) -> bool {
+        match self.stav.zastavene {
+            None => false,
+            Some(Zastavene::Zrusena) => true,
+            Some(Zastavene::Neznama) => (0..DEN_S).contains(&(teraz - self.stav.zastavene_od)),
+        }
+    }
+
     /// Človek chce skúsiť znova po [`Zastavene::Neznama`] alebo nečakať na odstup po poruche.
     pub fn skus_znova(&mut self) {
         (self.stav.zastavene, self.stav.neuspechov) = (None, 0);
@@ -400,21 +440,29 @@ impl Klient {
     }
 
     /// Zmaže všetko zo servera a natrvalo zruší domácnosť. Údaje v počítači ostávajú.
-    pub fn zrus_domacnost(&mut self, s: &mut dyn Sluzba) -> bool {
+    pub fn zrus_domacnost(&mut self, s: &mut dyn Sluzba) -> Zrusenie {
         let v = self.volanie(Metoda::Delete, "/domacnost".into(), None);
-        let hotovo = matches!(s.volaj(&v).map(|o| o.stav), Some(200 | 204 | 404 | 410));
-        if hotovo {
-            self.stav.zastavene = Some(Zastavene::Zrusena);
+        match s.volaj(&v).map(|o| o.stav) {
+            Some(200 | 204 | 410) => {
+                self.stav.zastavene = Some(Zastavene::Zrusena);
+                Zrusenie::Hotovo
+            }
+            // server tento prístup nepozná: nič nezmazal, údaje môžu byť na inej adrese
+            Some(404) => {
+                self.stav.zastavene = Some(Zastavene::Neznama);
+                Zrusenie::Neznama
+            }
+            _ => Zrusenie::Neskor,
         }
-        hotovo
     }
 
     /// Prečíta zmeny a zapíše, čo treba. `hned` = nečakať na odstup medzi zápismi (program sa zatvára).
     pub fn kolo(&mut self, s: &mut dyn Sluzba, o: &mut dyn Okolie, hned: bool) -> Kolo {
-        if let Some(z) = self.stav.zastavene {
+        let teraz = o.teraz();
+        if let Some(z) = self.stav.zastavene.filter(|_| self.stoji(teraz)) {
             return Kolo::Zastavene(z);
         }
-        let teraz = o.teraz();
+        self.stav.zastavene = None;
         // hodiny posunuté dozadu nesmú synchronizáciu zastaviť na dlho
         if teraz < self.stav.cakaj_do && self.stav.cakaj_do - teraz <= 2 * 86_400 {
             return Kolo::Cakaj(self.stav.cakaj_do);
@@ -428,7 +476,9 @@ impl Klient {
             Ok(k) => {
                 (self.stav.neuspechov, self.stav.cakaj_do) = (0, 0);
                 let osirele = self.stav.cudzie.values().any(|c| c.zmizol == Zmizol::Nie && self.osirely(c));
-                self.stav.usadene |= self.odoslane() && !osirele;
+                let zapisane = |n: &Nas| n.novsi.is_none() && (n.potvrdeny() || n.odmietnute());
+                self.stav.usadene |=
+                    self.stav.zmazat.is_empty() && self.stav.nase.values().all(zapisane) && !osirele;
                 k
             }
             Err(k) => k,
@@ -445,7 +495,7 @@ impl Klient {
             _ => None,
         };
         if let Some(z) = zastav {
-            self.stav.zastavene = Some(z);
+            (self.stav.zastavene, self.stav.zastavene_od) = (Some(z), teraz);
             return Kolo::Zastavene(z);
         }
         let pockaj = odp.and_then(|o| o.pockaj_s).map(|p| p.clamp(1, 86_400));
@@ -455,7 +505,7 @@ impl Klient {
             _ => {
                 let po = (ODSTUP_S << self.stav.neuspechov.min(5)).min(NAJVIAC_ODSTUP_S);
                 self.stav.neuspechov += 1;
-                po.max(pockaj.unwrap_or(0))
+                po.max(pockaj.unwrap_or(0).min(NAJVIAC_ODSTUP_S))
             }
         };
         self.stav.cakaj_do = teraz + po;
@@ -521,18 +571,18 @@ impl Klient {
             self.vratil_sa(meno, poradie, obal, p, teraz);
             return;
         }
-        if let Some(c) = &mut self.stav.cele {
-            c.insert(m.clone());
-        }
         if let Some(n) = self.stav.nase.values_mut().find(|n| n.meno == meno) {
+            if let Some(c) = &mut self.stav.cele {
+                c.insert(m);
+            }
             if poradie.cislo() < n.poradie {
                 // server sa vrátil k staršiemu stavu (alebo náš zápis ešte nedošiel): zapíše sa znova
                 n.potvrdeny = None;
                 return;
             }
             let Ok(obsah) = self.kluce.otvor(&meno, poradie, obal) else {
-                n.poradie = poradie.cislo();
-                (n.potvrdeny, n.caka) = (None, None);
+                // neoverenému poradiu sa neverí, mohlo by zápis zablokovať navždy
+                (n.potvrdeny, n.pokazene) = (None, true);
                 return;
             };
             let h = odtlacok(&obsah);
@@ -562,7 +612,7 @@ impl Klient {
             Ok(Prijem::Novy(obsah, posledny)) => {
                 let c = Cudzi { posledny, obsah, zmizol: Zmizol::Nie };
                 let osirely = self.osirely(&c);
-                self.stav.cudzie.insert(m, c);
+                self.stav.cudzie.insert(m.clone(), c);
                 if osirely {
                     self.pise_iny(teraz);
                 }
@@ -575,6 +625,10 @@ impl Klient {
                 }
             }
             Ok(Prijem::Starsi) | Err(_) => {}
+        }
+        // len mená, ktoré poznáme: vymyslenými by server vedel zoznam nafúknuť bez konca
+        if let Some(c) = self.stav.cele.as_mut().filter(|_| self.stav.cudzie.contains_key(&m)) {
+            c.insert(m);
         }
     }
 
@@ -629,11 +683,20 @@ impl Klient {
             self.zmaz_na_serveri(s, o, teraz)?;
             return Ok(Kolo::Plna);
         }
-        for nazov in self.stav.nase.keys().cloned().collect::<Vec<_>>() {
-            if !self.priprav(&nazov, o, teraz, hned) {
-                continue;
+        for n in self.stav.nase.values_mut().filter(|n| n.pokazene) {
+            let mut b = [0; 16];
+            if o.nahoda(&mut b) {
+                self.stav.zmazat.insert(n.meno.text(), n.poradie);
+                (n.meno, n.caka, n.potvrdeny, n.pokazene) = (Meno::nove(b), None, None, false);
             }
+        }
+        let mut nazvy: Vec<String> = self.stav.nase.keys().cloned().collect();
+        nazvy.retain(|nazov| self.priprav(nazov, o, teraz, hned));
+        if !nazvy.is_empty() {
+            // raz pre všetky: stav veľkej domácnosti má megabajty
             o.uloz(&self.stav);
+        }
+        for nazov in nazvy {
             let Some(n) = self.stav.nase.get(&nazov) else { continue };
             let Some(c) = n.caka.clone() else { continue };
             let mut v = self.volanie(Metoda::Put, format!("/zaznam/{}", n.meno.text()), Some(&c.obal));
@@ -642,7 +705,7 @@ impl Klient {
             let Some(n) = self.stav.nase.get_mut(&nazov) else { continue };
             match odp.as_ref().map(|o| o.stav) {
                 Some(200 | 201) => {
-                    (n.potvrdeny, n.caka) = (Some((c.obsah, teraz)), None);
+                    (n.potvrdeny, n.caka, n.odmietnuty) = (Some((c.obsah, teraz)), None, None);
                 }
                 Some(409) => {
                     // server má pod naším menom niečo iné: ďalšie kolo prečíta všetko a až potom sa píše
@@ -652,7 +715,7 @@ impl Klient {
                 }
                 Some(400 | 413) => {
                     n.caka = None;
-                    n.odmietnuty = Some(c.obsah);
+                    n.odmietnuty = Some((c.obsah, teraz));
                 }
                 Some(507) => {
                     self.stav.plna_do = teraz + PLNA_S;
@@ -677,6 +740,9 @@ impl Klient {
 
     /// Mazanie ide až po zápisoch: keď sa záznam rozdelí na dva, údaje na serveri ani na chvíľu nechýbajú.
     fn zmaz_na_serveri(&mut self, s: &mut dyn Sluzba, o: &mut dyn Okolie, teraz: i64) -> Result<(), Kolo> {
+        if !self.stav.prevziat.is_empty() {
+            return Ok(());
+        }
         for m in self.stav.zmazat.keys().cloned().collect::<Vec<_>>() {
             let odp = posli(s, o, &self.volanie(Metoda::Delete, format!("/zaznam/{m}"), None));
             match odp.as_ref().map(|o| o.stav) {
@@ -745,7 +811,8 @@ impl Stav {
                 ("kedy", x.potvrdeny.as_ref().map_or(Json::Null, |p| n(p.1))),
                 ("odstup", n(x.odstup_s)),
                 ("novsi", volitelny(&x.novsi)),
-                ("odmietnuty", volitelny(&x.odmietnuty)),
+                ("odmietnuty", x.odmietnuty.as_ref().map_or(Json::Null, |p| t(&p.0))),
+                ("odmietnuty_kedy", x.odmietnuty.as_ref().map_or(Json::Null, |p| n(p.1))),
             ])
         });
         let cudzie = self.cudzie.iter().map(|(meno, c)| {
@@ -767,6 +834,7 @@ impl Stav {
             ("od", u(self.od)),
             ("cele", self.cele.is_some().into()),
             ("zastavene", self.zastavene.map_or(Json::Null, |z| u(z as u64))),
+            ("zastavene_od", n(self.zastavene_od)),
             ("cakaj_do", n(self.cakaj_do)),
             ("plna_do", n(self.plna_do)),
             ("neuspechov", u(self.neuspechov.into())),
@@ -776,6 +844,15 @@ impl Stav {
             ("kopia", self.kopia.into()),
             ("zmazat", mena(&self.zmazat)),
             ("zmazane", mena(&self.zmazane)),
+            (
+                "prevziat",
+                Json::Pole(
+                    self.prevziat
+                        .iter()
+                        .map(|(nazov, obsah)| objekt([("nazov", t(nazov)), ("obsah", t(obsah))]))
+                        .collect(),
+                ),
+            ),
             ("nase", Json::Pole(nase.collect())),
             ("cudzie", Json::Pole(cudzie.collect())),
         ])
@@ -808,11 +885,18 @@ impl Stav {
             cudzi_zapis: cas(&j, "cudzi_zapis").unwrap_or(0),
             usadene: ano("usadene"),
             kopia: ano("kopia"),
+            prevziat: j
+                .kluc("prevziat")
+                .map(|p| {
+                    p.prvky().into_iter().filter_map(|x| text(x, "nazov").zip(text(x, "obsah"))).collect()
+                })
+                .unwrap_or_default(),
             zastavene: match cislo(&j, "zastavene") {
                 Some(0) => Some(Zastavene::Neznama),
                 Some(_) => Some(Zastavene::Zrusena),
                 None => None,
             },
+            zastavene_od: cas(&j, "zastavene_od").unwrap_or(0),
             cakaj_do: cas(&j, "cakaj_do")?,
             plna_do: cas(&j, "plna_do")?,
             neuspechov: u32::try_from(cislo(&j, "neuspechov")?).ok()?,
@@ -835,7 +919,8 @@ impl Stav {
                 potvrdeny: text(x, "potvrdeny").zip(cas(x, "kedy")),
                 odstup_s: cas(x, "odstup")?,
                 novsi: text(x, "novsi"),
-                odmietnuty: text(x, "odmietnuty"),
+                odmietnuty: text(x, "odmietnuty").zip(cas(x, "odmietnuty_kedy")),
+                pokazene: false,
             };
             s.nase.insert(text(x, "nazov")?, nas);
         }
@@ -889,10 +974,22 @@ impl Nas {
         let h = odtlacok(&self.obsah);
         let treba = match &self.potvrdeny {
             None => true,
-            Some((p, kedy)) if *p == h => teraz - kedy > OBNOV_PO_S,
+            // potvrdenie z budúcnosti: hodiny boli zle, obnovenie by sa odložilo aj o mesiace
+            Some((p, kedy)) if *p == h => teraz - kedy > OBNOV_PO_S || *kedy - teraz > DEN_S,
             Some((_, kedy)) => hned || teraz - kedy >= self.odstup_s || *kedy > teraz,
         };
-        treba && self.odmietnuty.as_ref() != Some(&h)
+        let nedavno = |o: &(String, i64)| o.0 == h && (0..DEN_S).contains(&(teraz - o.1));
+        treba && !self.odmietnuty.as_ref().is_some_and(nedavno)
+    }
+
+    /// Server má presne tento obsah.
+    fn potvrdeny(&self) -> bool {
+        self.potvrdeny.as_ref().is_some_and(|p| p.0 == odtlacok(&self.obsah))
+    }
+
+    /// Server presne tento obsah odmietol.
+    fn odmietnute(&self) -> bool {
+        self.odmietnuty.as_ref().is_some_and(|p| p.0 == odtlacok(&self.obsah))
     }
 }
 

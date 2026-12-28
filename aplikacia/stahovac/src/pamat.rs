@@ -8,7 +8,7 @@
 //! iného účtu. Zápis cez dočasný súbor a premenovanie.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Platnosť zoznamu v sekundách (12 h).
@@ -74,11 +74,14 @@ pub fn riadok_z_textu(t: &str) -> Riadok {
 }
 
 /// Vymení súbor naraz: nový text pod menom s príponou `.nove`, potom premenovanie. Kto súbor práve číta, dostane
-/// celý starý alebo celý nový.
+/// celý starý alebo celý nový. Obsah je na disku skôr než nové meno, inak by po výpadku prúdu ostal prázdny súbor.
 pub fn vymen(c: &Path, t: &str) -> io::Result<()> {
     let mut nove = c.as_os_str().to_owned();
     nove.push(".nove");
-    fs::write(&nove, t)?;
+    let mut f = fs::File::create(&nove)?;
+    f.write_all(t.as_bytes())?;
+    f.sync_data()?;
+    drop(f);
     fs::rename(&nove, c)
 }
 

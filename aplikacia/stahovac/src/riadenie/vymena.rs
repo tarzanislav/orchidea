@@ -99,10 +99,15 @@ impl Riadenie {
         let novsie: Vec<String> = std::iter::from_fn(|| k.zober_novsi()).map(|x| x.1).collect();
         let zaniknute: Vec<(String, String)> = k.zmiznute().map(|z| (z.0.into(), z.1.into())).collect();
         let platne: Vec<String> = k.cudzie().map(String::from).collect();
-        for t in novsie.iter().chain(zaniknute.iter().map(|z| &z.1)) {
+        let vsetky = novsie.iter().map(|t| (t, true)).chain(zaniknute.iter().map(|z| (&z.1, false)));
+        for (t, nas) in vsetky {
             if let Ok(s) = Subor::citaj(t, teraz) {
-                self.tituly_stav.prevezmi_z_webu(&s);
+                self.tituly_stav.prevezmi_z_webu(&s, nas);
             }
+        }
+        if !novsie.is_empty() {
+            // klient si ich už nepamätá a na server pôjde spojený stav: na disku musí byť skôr
+            self.obnov_tituly();
         }
         // zoznam staníc: najnovší, pri rovnakom čase od menšieho označenia zariadenia
         let mut stanice: Option<(Zoznam, String)> = None;
@@ -134,8 +139,8 @@ impl Riadenie {
         self.web_nacitany = true;
         if !zaniknute.is_empty() {
             // najprv uložiť, až potom potvrdiť
-            self.obnov_tituly();
-            if let Some(k) = self.vymena.klient() {
+            let ulozene = self.obnov_tituly();
+            if let Some(k) = self.vymena.klient().filter(|_| ulozene) {
                 zaniknute.iter().for_each(|z| k.prevzate(&z.0));
             }
         }
@@ -158,6 +163,7 @@ impl Riadenie {
             StavVymeny::Vypnuta => ("vypnuta", None),
             StavVymeny::Pripaja => ("pripaja", None),
             StavVymeny::Hotova(k) => ("hotova", Some(k)),
+            StavVymeny::Odmietnuta(k) => ("odmietnuta", Some(k)),
             StavVymeny::Caka(k) => ("caka", k),
             StavVymeny::Plna => ("plna", None),
             StavVymeny::Neznama => ("neznama", None),
@@ -166,7 +172,7 @@ impl Riadenie {
         obj(vec![
             ("stav", stav.into()),
             ("kedy", kedy.map_or(Json::Null, Json::from)),
-            ("ponuka", self.vymena.ponuka().into()),
+            ("ponuka", volitelny(self.vymena.ponuka().as_deref())),
         ])
     }
 

@@ -162,16 +162,18 @@ impl Tituly {
         zmena
     }
 
-    /// Prevezme stavy záznamu, ktorý už nikto nepíše. Stiahnuté len vtedy, keď je náš.
-    pub fn prevezmi_z_webu(&mut self, s: &Subor) {
-        if s.zariadenie == self.nase.zariadenie {
+    /// Prevezme stavy záznamu, ktorý už nikto nepíše. Stiahnuté len vtedy, keď ho písal tento program (`nas`, aj
+    /// pod predošlým označením).
+    pub fn prevezmi_z_webu(&mut self, s: &Subor, nas: bool) {
+        let nas = nas || s.zariadenie == self.nase.zariadenie;
+        if nas {
             for t in s.tituly.iter().filter(|t| t.stiahnute.is_some_and(|z| z.ano)) {
                 self.nase.stiahnute(t, t.stiahnute.map_or(0, |z| z.zmenene));
             }
         }
         let predtym = self.nase.clone();
         self.nase.prevezmi(s);
-        if self.nase != predtym || s.zariadenie == self.nase.zariadenie {
+        if self.nase != predtym || nas {
             self.zmenene();
         }
     }

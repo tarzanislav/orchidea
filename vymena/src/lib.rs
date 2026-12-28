@@ -16,6 +16,8 @@ pub mod klient;
 pub mod kod;
 pub mod obal;
 
-pub use klient::{Klient, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Volanie, Zalozenie, Zastavene};
+pub use klient::{
+    Klient, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Volanie, Zalozenie, Zastavene, Zrusenie,
+};
 pub use kod::{ChybaKodu, Tajomstvo};
 pub use obal::{Chyba, Kluce, Meno, Poradie, Posledny, Prijem};
