@@ -8,6 +8,7 @@ use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
 use orchidea_prehravanie::meranie::zatazenie;
+use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou};
 use orchidea_prehravanie::prehravac::{Faza, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::Obdlznik;
 use orchidea_prehravanie::windows::HWND;
@@ -126,14 +127,25 @@ fn pre_stranku(s: &Stav) -> Value {
         Faza::Skoncene => "skoncene",
         Faza::Chyba(_) => "chyba",
     };
-    let zvuky = s.stopy.iter().enumerate().filter(|(_, x)| x.druh == DruhStopy::Zvuk).map(|(i, x)| {
-        let kanalov = x.zvuk.map_or(0, |z| z.kanalov);
+    let stopy = |druh, oznacena: Option<usize>| {
+        let v = s.stopy.iter().enumerate().filter(move |(_, x)| x.druh == druh).map(move |(i, x)| {
+            let kanalov = x.zvuk.map(|z| format!(", {} kan.", z.kanalov)).unwrap_or_default();
+            json!({
+                "id": i,
+                "meno": x.meno.as_ref().or(x.jazyk.as_ref()),
+                "podrobnosti": format!("{}{kanalov}", x.kodek.meno()),
+                "oznacena": oznacena == Some(i),
+            })
+        });
+        v.collect::<Vec<_>>()
+    };
+    let texty = s.texty.iter().map(|t| {
         json!({
-            "id": i,
-            "jazyk": x.jazyk,
-            "meno": x.meno,
-            "podrobnosti": format!("{}, {} kan.", x.kodek.meno(), kanalov),
-            "oznacena": s.zvuk == Some(i),
+            "od_ms": t.od_ns / 1_000_000,
+            "do_ms": t.do_ns / 1_000_000,
+            "text": t.text(),
+            "kurziva": je_kurzivou(t),
+            "hore": je_hore(t),
         })
     });
     json!({
@@ -141,7 +153,9 @@ fn pre_stranku(s: &Stav) -> Value {
         "chyba": if let Faza::Chyba(e) = &s.faza { Some(e) } else { None },
         "poloha_ms": s.poloha_ns / 1_000_000,
         "trvanie_ms": s.trvanie_ns.map(|t| t / 1_000_000),
-        "zvuky": zvuky.collect::<Vec<_>>(),
+        "zvuky": stopy(DruhStopy::Zvuk, s.zvuk),
+        "titulky": stopy(DruhStopy::Titulky, s.titulky),
+        "texty": texty.collect::<Vec<_>>(),
         "obraz": s.video.and_then(|v| s.stopy.get(v)?.video).map(|v| format!("{} × {}", v.sirka, v.vyska)),
         "upozornenie": s.upozornenie,
         "zobrazenych": s.pocty.zobrazenych,
@@ -170,7 +184,8 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
             *zamok(&program.hlasitost) = z;
             program.prikaz(Prikaz::Hlasitost(z));
         }
-        "stopa" => program.prikaz(Prikaz::Zvuk(h as usize)),
+        "stopa_zvuku" => program.prikaz(Prikaz::Zvuk(h as usize)),
+        "stopa_titulkov" => program.prikaz(Prikaz::Titulky(hodnota.map(|h| h as usize))),
         "stav" => {
             program.pripravena.store(true, Ordering::Relaxed);
             program.prikaz(Prikaz::Stav);

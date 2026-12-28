@@ -12,8 +12,12 @@ use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
 use orchidea_media::stopa::{DruhStopy, Stopa};
+use orchidea_media::titulky::Titulok;
 use std::collections::HashMap;
 use std::time::Duration;
+use titulky::StopaTitulkov;
+
+pub mod titulky;
 
 const MS: i64 = 1_000_000;
 /// Ako často sa pýtať zvukovej karty na čas, keď už hodiny bežia.
@@ -26,6 +30,14 @@ const CAKANIE_NA_UDAJE: Duration = Duration::from_millis(50);
 const NAJVIAC_CHYB: u32 = 500;
 /// Dlhší odstup dvoch snímok nie je ich trvanie, ale medzera v obraze.
 const NAJDLHSIA_SNIMKA_NS: i64 = 100 * MS;
+/// Obraz mešká za zvukom o toľko: dekodér nestíha. Na [`UBRAT_NS`] sa prestanú dekódovať snímky, na ktoré sa nič
+/// neodkazuje – obraz je menej plynulý, ale drží sa zvuku.
+const MESKA_NS: i64 = 150 * MS;
+const UBRAT_NS: i64 = 30_000 * MS;
+/// Ani to nestačí: obraz ostane stáť a dekódovanie pokračuje od najbližšej kľúčovej snímky, ktorá sa ešte stihne.
+const MESKA_VELMI_NS: i64 = 1_000 * MS;
+/// Najviac toľko paketov sa zahodí v jednom kroku, aby zvuk nečakal na čítanie súboru.
+const ZAHODIT_NARAZ: u32 = 200;
 /// Trvanie obnovy, keď sa prvá snímka ukazuje mimo rytmu obrazovky.
 const OBNOVA_NS: i64 = 16_666_667;
 
@@ -57,6 +69,10 @@ pub struct Stav {
     /// index hrajúcej stopy zvuku
     pub zvuk: Option<usize>,
     pub video: Option<usize>,
+    /// index zvolenej stopy titulkov
+    pub titulky: Option<usize>,
+    /// najbližšie textové titulky, časy od začiatku diela
+    pub texty: Vec<Titulok>,
     /// Hrá sa, ale niečo chýba (obraz, zvuk).
     pub upozornenie: Option<String>,
     pub pocty: Pocty,
@@ -93,6 +109,8 @@ struct Beh<D: Dekoder> {
     trvanie_snimky: Option<i64>,
     /// kedy (na časovej osi média) sa má ukázať druhé pole prekladaného obrazu
     druhe_pole_ns: Option<i64>,
+    /// pakety videa sa zahadzujú po najbližšiu kľúčovú snímku, ktorá sa ešte stihne
+    po_kluc: bool,
     /// dekodér už vie, že ďalší paket nepríde
     koniec_videa: bool,
     /// po začiatku alebo posune ešte nebolo vidno snímku
@@ -106,6 +124,7 @@ struct Beh<D: Dekoder> {
     merat_o: i64,
     /// kde sa hrá, kým hodiny nebežia (časová os média)
     ciel_ns: i64,
+    titulky: Option<StopaTitulkov>,
     chyb: u32,
     upozornenie: Option<String>,
 }
@@ -119,10 +138,14 @@ pub struct Slucka<D: Dekoder, P> {
     beh: Option<Beh<D>>,
     pauza: bool,
     hlasitost: f32,
+    /// zvolená stopa titulkov; platí aj po novom otvorení zdroja
+    titulky: Option<usize>,
     faza: Faza,
     pocty: Pocty,
     /// koľko dekodérov videa zlyhalo
     zlyhalo: u32,
+    /// dokedy sa dekóduje menej snímok
+    ubrat_do: i64,
     kontrola_vystupu_o: i64,
     /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
     znova_ns: Option<i64>,
@@ -167,9 +190,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             beh: None,
             pauza: false,
             hlasitost: 1.0,
+            titulky: None,
             faza: Faza::Nacitava,
             pocty: Pocty::default(),
             zlyhalo: 0,
+            ubrat_do: 0,
             kontrola_vystupu_o: 0,
             znova_ns: None,
         }
@@ -257,6 +282,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             ukazana_ns: None,
             trvanie_snimky: None,
             druhe_pole_ns: None,
+            po_kluc: false,
             koniec_videa: false,
             prud,
             frekvencia,
@@ -265,9 +291,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             dopln_o: 0,
             merat_o: 0,
             ciel_ns: zaciatok,
+            titulky: None,
             chyb: 0,
             upozornenie,
         };
+        b.vyber_titulky(self.titulky);
         if let Some(s) = &mut b.prud {
             let nastav = s.hlasitost(self.hlasitost).and_then(|()| s.pauza(self.pauza));
             nastav.map_err(|e| e.to_string())?;
@@ -317,6 +345,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             Err(PoruchaZvuku::Subor(e)) => self.zlyhaj(e),
             Err(PoruchaZvuku::Prazdna) => self.znova(t, false),
         }
+        let poloha = self.poloha_ns(t);
+        if let Some(b) = &mut self.beh {
+            b.krok_titulkov(poloha);
+        }
         self.uzavri();
         self.cakanie(t)
     }
@@ -331,15 +363,31 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     fn krok_videa(&mut self, t: i64, obnova: Option<Obnova>) -> Result<(), String> {
         let Some(b) = &mut self.beh else { return Ok(()) };
         let Some(d) = &mut b.dekoder else { return Ok(()) };
+        let ubrat = t < self.ubrat_do;
+        let mut zahodenych = 0;
         while !b.koniec_videa && d.volno() {
             match b.p.dalsi_paket_videa() {
-                Ok(Some(p)) => {
+                Ok(Some(mut p)) => {
                     b.chyb = 0;
+                    if b.po_kluc {
+                        let cas = b.p.stav(t).cas_ns.unwrap_or(i64::MIN);
+                        if !p.klucovy || p.pts_ns.is_some_and(|pts| pts < cas) {
+                            zahodenych += 1;
+                            self.pocty.vynechanych += 1;
+                            if zahodenych >= ZAHODIT_NARAZ {
+                                break;
+                            }
+                            continue;
+                        }
+                        b.po_kluc = false;
+                        // predlohy pred kľúčovou snímkou sa stratili
+                        p.prerusenie = true;
+                    }
                     let len_prechod = b.p.prah_posunu().zip(p.pts_ns).is_some_and(|(prah, pts)| pts < prah);
                     if let Some(pts) = p.pts_ns {
                         b.casy.insert(p.id, pts);
                     }
-                    d.posli(p, len_prechod);
+                    d.posli(p, len_prechod || ubrat);
                 }
                 Ok(None) => {
                     if b.p.stav(t).koniec_videa {
@@ -409,6 +457,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             d.ponahla(false);
         }
         let pts = b.casy.remove(&id);
+        let meska = b.p.stav(o.monotonny_ns).cas_ns.zip(pts).map_or(0, |(c, p)| c - p);
+        if meska > MESKA_NS {
+            b.po_kluc |= ubrat && meska > MESKA_VELMI_NS;
+            self.ubrat_do = t + UBRAT_NS;
+        }
         if let Some((a, z)) = b.ukazana_ns.zip(pts)
             && (1..=NAJDLHSIA_SNIMKA_NS).contains(&(z - a))
             && v.vynechane.is_empty()
@@ -589,6 +642,14 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         self.znova(t, true);
     }
 
+    /// Iné titulky alebo žiadne.
+    pub fn vyber_titulky(&mut self, stopa: Option<usize>) {
+        self.titulky = stopa;
+        if let Some(b) = &mut self.beh {
+            b.vyber_titulky(stopa);
+        }
+    }
+
     pub fn poloha_ns(&self, t: i64) -> i64 {
         let Some(b) = &self.beh else { return 0 };
         let info = b.p.info();
@@ -609,6 +670,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             s.stopy = b.p.stopy().to_vec();
             s.zvuk = info.zvuk.as_ref().map(|z| z.stopa);
             s.video = b.dekoder.as_ref().and(info.video.as_ref()).map(|v| v.stopa);
+            if let Some(x) = &b.titulky {
+                s.titulky = Some(x.index);
+                s.texty = x.najblizsie(s.poloha_ns);
+            }
             s.upozornenie = b.upozornenie.clone();
             s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
             s.pocty.podteceni = b.prud.as_ref().map_or(0, |p| p.podteceni());
@@ -631,6 +696,21 @@ impl From<ChybaZvuku> for PoruchaZvuku {
 }
 
 impl<D: Dekoder> Beh<D> {
+    fn vyber_titulky(&mut self, stopa: Option<usize>) {
+        self.titulky = stopa.and_then(|i| StopaTitulkov::nova(i, self.p.stopy().get(i)?));
+        self.p.vyber_titulky(self.titulky.as_ref().map(|t| t.index));
+    }
+
+    fn krok_titulkov(&mut self, poloha_ns: i64) {
+        let zaciatok = self.p.info().zaciatok_ns.unwrap_or(0);
+        if let Some(t) = &mut self.titulky {
+            let pakety = self.p.pakety_titulkov();
+            if !pakety.is_empty() && t.pridaj(pakety, zaciatok) {
+                t.uprac(poloha_ns);
+            }
+        }
+    }
+
     /// Posun na čas `ciel` časovej osi média.
     fn posun(&mut self, ciel: i64) -> Result<(), String> {
         self.p.posun(ciel, Posun::Presny).map_err(|e| e.to_string())?;
@@ -638,6 +718,7 @@ impl<D: Dekoder> Beh<D> {
         self.casy.clear();
         self.ukazana_ns = None;
         self.druhe_pole_ns = None;
+        self.po_kluc = false;
         self.koniec_videa = false;
         self.blok = None;
         self.zvuk_dohral = false;
@@ -645,6 +726,9 @@ impl<D: Dekoder> Beh<D> {
         self.merat_o = 0;
         self.ciel_ns = ciel;
         self.chyb = 0;
+        if let Some(t) = &mut self.titulky {
+            t.posun();
+        }
         if let Some(d) = &mut self.dekoder {
             d.posun();
             d.ponahla(true);

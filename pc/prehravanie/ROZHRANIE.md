@@ -1,7 +1,8 @@
 # Rozhranie prehrávania vo Windows – návrh
 
 *Vlákno B, 28. 12. 2026. Časti 2 až 4 odsúhlasili A a C (28. 12. 12:01, ich doplnky sú zapracované); na časť 5 odpovie D.
-Stĺpec „Kedy“: **1** = prvá verzia prehrávača, **2** = hneď po nej, **3** = neskôr.*
+Stĺpec „Kedy“: **1** = prvá verzia prehrávača, **2** = hneď po nej, **3** = neskôr. Čo z toho už motor vie a ako sa
+pripojí k programu, je v časti 6.*
 
 ## 1. Kto čo robí
 
@@ -115,3 +116,34 @@ a priechod Dolby Digital do zosilňovača; ostatné programy vtedy mlčia). Výh
 Keď sa zmení predvolený výstup (slúchadlá), prúd vráti chybu `ZmenaVystupu` a volajúci ho otvorí znova z rovnakého miesta.
 
 Mimo Windows je balík prázdny, motor LÝRY sa preto na Linuxe skúša s náhradným výstupom, ktorý len počíta rámce.
+
+## 6. Prehrávač v kóde – ako ho pripojiť (A)
+
+Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volania nečakajú):
+
+```rust
+let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
+plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
+plocha.ukaz(true)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, hlasitost, rezim, volby, grafika, plocha, karta }, |stav| …)?;
+p.prikaz(Prikaz::Pozastav(true));
+```
+
+- **`zdroj`** je funkcia, ktorá zakaždým otvorí dielo od začiatku a vráti `Box<dyn Kontajner>`. Volá sa aj pri zmene
+  zvukového výstupu alebo stopy; predošlý kontajner je vtedy už zavretý, takže spojenie je stále len jedno. Čítanie zo
+  siete nesmie čakať: kontajner nad `lyra/prud` vráti „zatiaľ nič“ a slučka to skúsi o 50 ms.
+- **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Hlasitost` (`prehravac::zisk` prevedie 0–100),
+  `Zvuk` a `Titulky` (index stopy), `Stav` (ohlásiť aj bez zmeny), `Koniec`.
+- **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
+  zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok.
+- **Plocha** musí zaniknúť až po prehrávači a na vlákne okna.
+
+| Z tabuľky príkazov | Stav |
+|---|---|
+| `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
+| `plocha` | umiestnenie áno, animácia `za_ms` ešte nie |
+| `pomer`, `nazivo` | ešte nie |
+| textové titulky (SRT, ASS, WebVTT, MP4) | motor vie; obrázkové (DVB, PGS) ešte nie |
+| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); grafická karta je napísaná, čaká na overenie; HEVC ešte nie |
+
+Vzor celého zapojenia je `skuska-prehravania/src/okno.rs`.

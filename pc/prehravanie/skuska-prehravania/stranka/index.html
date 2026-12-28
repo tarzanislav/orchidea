@@ -23,6 +23,8 @@
 </section>
 
 <p id="oznam" hidden role="status"></p>
+<div id="text-hore" class="titulok"></div>
+<div id="text-dole" class="titulok"></div>
 
 <footer id="lista">
   <button id="hraj" class="kruh" aria-label="Pozastaviť">
@@ -31,8 +33,10 @@
   <span id="cas">0:00</span>
   <input id="os" type="range" min="0" max="1000" value="0" aria-label="Miesto vo filme">
   <span id="trvanie">0:00</span>
+  <i id="zalom"></i>
+  <label id="hlas">Hlasitosť <input id="hlasitost" type="range" min="0" max="100" value="100"></label>
   <label id="zvuky" hidden>Zvuk <select id="zvuk"></select></label>
-  <input id="hlasitost" type="range" min="0" max="100" value="100" aria-label="Hlasitosť">
+  <label id="titulky" hidden>Titulky <select id="titulok"></select></label>
   <button id="ukaz-udaje" class="tiche" aria-pressed="false">Údaje</button>
   <button id="cela" class="tiche">Celá obrazovka</button>
   <button id="iny" class="tiche">Iný film</button>

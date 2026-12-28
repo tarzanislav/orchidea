@@ -8,10 +8,11 @@ const posli = (urob, hodnota) => window.__TAURI__.core.invoke('prehravac', { uro
 const HRAJ = 'M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z'
 const STOJ = 'M7 4h3.5a.5.5 0 0 1 .5.5v15a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5v-15A.5.5 0 0 1 7 4zm6.5 0H17a.5.5 0 0 1 .5.5v15a.5.5 0 0 1-.5.5h-3.5a.5.5 0 0 1-.5-.5v-15a.5.5 0 0 1 .5-.5z'
 
-let s = { stav: 'nic', poloha_ms: 0, trvanie_ms: null, zvuky: [] }
+let s = { stav: 'nic', poloha_ms: 0, trvanie_ms: null, zvuky: [], titulky: [], texty: [] }
 let prijate = 0
 let tahane = false
 let skryt = 0
+let dalsi = 0
 
 function cas(ms) {
   const c = Math.max(0, Math.floor(ms / 1000))
@@ -22,6 +23,16 @@ function cas(ms) {
 function poloha() {
   const p = s.poloha_ms + (s.stav === 'hra' ? performance.now() - prijate : 0)
   return Math.min(p, s.trvanie_ms ?? p)
+}
+
+/** Naplní výber stôp; pri menšom počte než `aspon` ho skryje. */
+function ponuka(obal, vyber, stopy, aspon) {
+  $(obal).hidden = stopy.length < aspon
+  $(vyber).replaceChildren(...stopy.map((z) => {
+    const o = new Option([z.meno, z.podrobnosti].filter(Boolean).join(' · '), z.id)
+    o.selected = z.oznacena
+    return o
+  }))
 }
 
 /** Volá motor pri každej zmene. */
@@ -39,12 +50,8 @@ function stav(novy) {
   $('os').max = s.trvanie_ms ?? 0
   $('os').disabled = !s.trvanie_ms
 
-  $('zvuky').hidden = s.zvuky.length < 2
-  $('zvuk').replaceChildren(...s.zvuky.map((z) => {
-    const o = new Option([z.meno || z.jazyk, z.podrobnosti].filter(Boolean).join(' · '), z.id)
-    o.selected = z.oznacena
-    return o
-  }))
+  ponuka('zvuky', 'zvuk', s.zvuky, 2)
+  ponuka('titulky', 'titulok', s.titulky.length ? [{ id: '', meno: 'bez titulkov' }, ...s.titulky] : [], 1)
 
   $('oznam').hidden = !s.upozornenie
   $('oznam').textContent = s.upozornenie ?? ''
@@ -53,7 +60,25 @@ function stav(novy) {
   $('u-vynechane').textContent = s.vynechanych
   $('u-zvuk').textContent = s.podteceni
   kresli()
-  zobud()
+  titulky()
+  if (s.stav !== posledny) zobud()
+  posledny = s.stav
+}
+let posledny = ''
+
+/** Ukáže, čo má byť práve vidno, a zobudí sa až pri najbližšej zmene. */
+function titulky() {
+  clearTimeout(dalsi)
+  const p = poloha()
+  const teraz = s.texty.filter((t) => t.od_ms <= p && p < t.do_ms)
+  for (const [kde, hore] of [['text-hore', true], ['text-dole', false]]) {
+    const riadky = teraz.filter((t) => t.hore === hore)
+    $(kde).textContent = riadky.map((t) => t.text).join('\n')
+    $(kde).style.fontStyle = riadky.length && riadky.every((t) => t.kurziva) ? 'italic' : ''
+  }
+  if (s.stav !== 'hra') return
+  const casy = s.texty.flatMap((t) => [t.od_ms, t.do_ms]).filter((c) => c > p)
+  if (casy.length) dalsi = setTimeout(titulky, Math.min(...casy) - p + 1)
 }
 
 function kresli() {
@@ -75,7 +100,8 @@ $('vyber').onclick = $('iny').onclick = () => posli('prehrat')
 $('hraj').onclick = prepni
 $('cela').onclick = () => posli('cela_obrazovka')
 $('hlasitost').oninput = (e) => posli('hlasitost', Number(e.target.value))
-$('zvuk').onchange = (e) => posli('stopa', Number(e.target.value))
+$('zvuk').onchange = (e) => posli('stopa_zvuku', Number(e.target.value))
+$('titulok').onchange = (e) => posli('stopa_titulkov', e.target.value === '' ? null : Number(e.target.value))
 $('os').oninput = () => { tahane = true; kresli() }
 $('os').onchange = (e) => {
   tahane = false

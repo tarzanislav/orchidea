@@ -41,6 +41,8 @@ pub enum Prikaz {
     Hlasitost(f32),
     /// index stopy zvuku
     Zvuk(usize),
+    /// index stopy titulkov alebo žiadne
+    Titulky(Option<usize>),
     /// ohlásiť stav aj bez zmeny
     Stav,
     Koniec,
@@ -203,7 +205,10 @@ fn over_rytmus(o: &mut Obnovy, teraz: i64) {
 fn ine(a: &Stav, b: &Stav) -> bool {
     a.faza != b.faza
         || (a.zvuk, a.video, a.trvanie_ns, a.stopy.len()) != (b.zvuk, b.video, b.trvanie_ns, b.stopy.len())
+        || a.titulky != b.titulky
         || a.upozornenie != b.upozornenie
+        // skončený titulok zo zoznamu len zmizne; nové treba poslať stránke
+        || b.texty.iter().any(|t| !a.texty.contains(t))
 }
 
 fn hraj(
@@ -256,6 +261,7 @@ fn hraj(
                 }
                 Prikaz::Hlasitost(h) => s.nastav_hlasitost(h),
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),
+                Prikaz::Titulky(i) => s.vyber_titulky(i),
                 Prikaz::Stav => {}
             }
         }
@@ -271,7 +277,7 @@ fn hraj(
         });
         let c = s.krok(t, obnova);
         let stav = s.stav(t);
-        if oznam || ine(&stav, &naposledy) {
+        if oznam || ine(&naposledy, &stav) {
             hlas(stav.clone());
             let obraz = stav.faza == Faza::Hra && stav.video.is_some();
             if obraz != svieti {
