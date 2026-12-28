@@ -769,3 +769,106 @@ fn posun_casu_archivu_sa_opravi_a_zapamata() {
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());
 }
+
+/// Stiahnutý film z Večernice: ORCHIDEA zapíše `stav-titulov-orchidea.json`, prečíta stav a odporúčania Večernice a
+/// oboje ukáže v TV programe, aj po novom spustení. Odporúčanie samo nič nesťahuje.
+#[test]
+fn stav_titulov_a_odporucania_s_vecernicou() {
+    let s = Server::spusti(sluzba);
+    let (app, videa) = priecinky("tituly");
+    let vst = app.parent().unwrap().join("Na stiahnutie");
+    let hotovo = || -> Stahovac {
+        Box::new(
+            move |plan: &PlanStiahnutia,
+                  p: &Path,
+                  _: &VolbyStahovania,
+                  _: &AtomicBool,
+                  _: &mut dyn FnMut(&Udalost)| {
+                let subor = p.join(&plan.meno_suboru);
+                std::fs::write(&subor, "x").unwrap();
+                Ok(Hotove {
+                    subor,
+                    trvanie_ms: 3_600_000,
+                    stopy: Vec::new(),
+                    zhrnutie: Zhrnutie {
+                        druh: plan.druh,
+                        forma: plan.kandidati[0].forma,
+                        stav: "hotovo",
+                        bajtov: 1,
+                        ms: 1,
+                        stop_zvuku: 0,
+                        stop_titulkov: 0,
+                        preskocenych: 0,
+                        posun_pdt: None,
+                        vystup_mb: 1,
+                        trvanie_s: 3600,
+                    },
+                })
+            },
+        )
+    };
+    let mut r = riadenie(&app, &s, hotovo());
+    r.zapni_pc(None);
+    let vcera = den(2026, 12, 25) + 20 * 3600;
+    let film = |od: i64, dalsie: &str| {
+        format!(
+            r#"{{"stanica":"v7","nazovStanice":"Stanica s archívom","od":{od},"do":{},"nazov":"Neskorá relácia","rok":2012,"druh":"film","tmdb":"movie/990000001"{dalsie}}}"#,
+            od + 5400
+        )
+    };
+
+    // odporúčania: budúca relácia sa ukáže, skončená nie, do frontu ani do sťahovania nejde nič
+    let odporucania = format!(
+        r#"{{"format":"odporucania","verzia":1,"vytvorene":{T},"zostava":"plagaty","relacie":[{},{},
+            {{"stanica":"q","nazovStanice":"Neznáma","od":{T},"do":{},"nazov":"Iná","poradie":1}}]}}"#,
+        film(vcera, ""),
+        film(T + 3600, r#","poradie":2,"preco":"hodnotenie""#),
+        T + 60
+    );
+    std::fs::write(vst.join("odporucania-plagaty-vecernica.json"), odporucania).unwrap();
+    r.aktivovane();
+    let o = r.most(r#"{"prikaz":"odporucania"}"#);
+    assert_eq!(o.matches(r#""relacia":"#).count(), 2, "{o}");
+    assert!(o.contains(r#"{"kluc":null,"stanica":"Neznáma","den":0,"preco":null"#), "{o}");
+    assert!(o.contains(r#""kluc":"x42","stanica":"Stanica s archívom","den":0,"preco":"hodnotenie""#), "{o}");
+    assert!(o.contains(r#""stav":"buduca""#) && r.navrh().is_empty() && r.rad().snimka().is_empty());
+    r.most(r#"{"prikaz":"nastav","kluc":"odporucania","hodnota":"false"}"#);
+    assert_eq!(r.most(r#"{"prikaz":"odporucania"}"#), r#"{"ok":{"zostavy":[]}}"#);
+
+    // film sa stiahne a zapíše do nášho súboru; v programe je pri relácii vidieť
+    let vyber = format!(r#"{{"format":"vyber-relacii","verzia":1,"relacie":[{}]}}"#, film(vcera, ""));
+    std::fs::write(vst.join("vyber-relacii-20261227T113000Z.json"), vyber).unwrap();
+    r.aktivovane();
+    r.most(r#"{"prikaz":"navrh","urob":"vsetko"}"#);
+    cakaj_most(&mut r, r#"{"prikaz":"stahovanie"}"#, r#""stav":"hotova""#);
+    r.aktivovane();
+    let nas = std::fs::read_to_string(vst.join("stav-titulov-orchidea.json")).unwrap();
+    assert!(
+        nas.contains(&format!(
+            r#"{{"druh":"film","tmdb":"movie/990000001","klucTitulu":"neskora relacia|2012","nazov":"Neskorá relácia","rok":2012,"stiahnute":{{"ano":true,"zmenene":{T}}}}}"#
+        )),
+        "{nas}"
+    );
+    nikde(&vst, &[HESLO, MENO, "127.0.0.1", "http", &videa.display().to_string()]);
+
+    // pozreté z Večernice; po novom spustení je v programe oboje, úloha v zozname sťahovania už nie je
+    let jej = format!(
+        r#"{{"format":"stav-titulov","verzia":1,"program":"vecernica","zariadenie":"v1v1v1v1","tituly":[
+            {{"druh":"film","tmdb":"movie/990000001","klucTitulu":"neskora relacia|2012","pozrete":{{"ano":true,"zmenene":{T}}}}}]}}"#
+    );
+    std::fs::write(vst.join("stav-titulov-vecernica.json"), jej).unwrap();
+    let rel = format!(
+        r#"{{"format":"program-stanic","verzia":1,"stanice":[{{"id":"a","nazov":"Stanica s archívom"}}],"relacie":[{}]}}"#,
+        film(vcera, "").replace("v7", "a")
+    );
+    std::fs::write(vst.join("program-vecernica.json"), rel).unwrap();
+    drop(r);
+    let mut r = riadenie(&app, &s, hotovo());
+    r.zapni_pc(None);
+    let program = r#"{"prikaz":"program","stanice":["x42"],"den":-1}"#;
+    cakaj_most(&mut r, program, r#""stiahnute":true,"pozrete":true"#);
+    let o = r.most(program);
+    assert!(o.contains(r#""stav":"stiahnut","popis":null"#), "dá sa stiahnuť znova: {o}");
+    drop(r);
+    let _ = std::fs::remove_dir_all(app.parent().unwrap());
+}

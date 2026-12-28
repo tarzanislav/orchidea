@@ -45,6 +45,9 @@ pub struct Nastavenia {
     /// vo fronte predvybrať aj zvukový opis pre nevidiacich (vlastník 28. 12. 2026: predvolene nie)
     pub zvukovy_opis: bool,
     /// v TV programe ukázať, čo je na serveri Kinovna; vypnuté oboje = server sa nepýta (vlastník 28. 12. 2026)
+    /// ukazovať odporúčania z Večernice a v TV programe stlmiť, čo už človek videl
+    pub odporucania: bool,
+    pub stlmit_pozrete: bool,
     pub kinovna_filmy: bool,
     pub kinovna_serialy: bool,
     pub posun_servera_min: Option<i32>,
@@ -76,6 +79,8 @@ impl Default for Nastavenia {
             len_moje_zvuk: false,
             len_moje_titulky: false,
             zvukovy_opis: false,
+            odporucania: true,
+            stlmit_pozrete: true,
             kinovna_filmy: true,
             kinovna_serialy: true,
             posun_servera_min: None,
@@ -131,6 +136,11 @@ impl Nastavenia {
             u8::from(self.kinovna_filmy),
             u8::from(self.kinovna_serialy)
         ));
+        t.push_str(&format!(
+            "odporucania={}\nstlmit_pozrete={}\n",
+            u8::from(self.odporucania),
+            u8::from(self.stlmit_pozrete)
+        ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
         }
@@ -165,6 +175,8 @@ impl Nastavenia {
                 "zvukovy_opis" => n.zvukovy_opis = v == "1",
                 "kinovna_filmy" => n.kinovna_filmy = v != "0",
                 "kinovna_serialy" => n.kinovna_serialy = v != "0",
+                "odporucania" => n.odporucania = v != "0",
+                "stlmit_pozrete" => n.stlmit_pozrete = v != "0",
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
@@ -213,6 +225,8 @@ mod skusky {
             len_moje_zvuk: true,
             zvukovy_opis: true,
             len_moje_titulky: true,
+            odporucania: false,
+            stlmit_pozrete: false,
             kinovna_filmy: false,
             kinovna_serialy: true,
             posun_servera_min: Some(60),

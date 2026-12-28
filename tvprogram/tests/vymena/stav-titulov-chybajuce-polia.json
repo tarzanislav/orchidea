@@ -1,0 +1,7 @@
+{"format": "stav-titulov", "verzia": 1, "zariadenie": "p3v8c1tz", "tituly": [
+  {"klucTitulu": "lipovy med|2012", "pozrete": {"ano": true, "zmenene": 1798477200}},
+  {"druh": "film", "nazov": "Film bez kľúča", "pozrete": {"ano": true, "zmenene": 1798477200}},
+  {"druh": "opera", "tmdb": "movie/990000001", "stiahnute": {"ano": true}, "rozpozerane": {"podiel": 1.7, "zmenene": 1798480800}, "pozrete": {"ano": true, "zmenene": 1798480740}, "nieco": "nové pole"},
+  {"druh": "film", "klucTitulu": "tichy pristav|", "nazov": "Tichý prístav", "rozpozerane": {"podiel": 0.5, "zmenene": 1798479900}},
+  {"druh": "film", "klucTitulu": "modra zahrada|2005", "nazov": "Modrá záhrada", "rok": 2005, "pozrete": {"ano": true, "zmenene": 1798471800}}
+]}

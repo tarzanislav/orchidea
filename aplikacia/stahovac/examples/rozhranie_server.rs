@@ -249,7 +249,10 @@ fn main() -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(&priecinok);
     std::fs::create_dir_all(&priecinok)?;
     let videa = priecinok.join("videa");
-    std::fs::write(priecinok.join("nastavenia.txt"), format!("priecinok={}\n", videa.display()))?;
+    // spoločný priečinok s Večernicou; vymyslené súbory doň dá ten, kto skúša
+    let vymena = priecinok.join("vymena");
+    let nastavenia = format!("priecinok={}\nna_stiahnutie={}\n", videa.display(), vymena.display());
+    std::fs::write(priecinok.join("nastavenia.txt"), nastavenia)?;
     let p = Prostredie {
         priecinok,
         ucet: None,

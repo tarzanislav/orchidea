@@ -21,15 +21,15 @@ use orchidea_tv::tvprogram::{DruhStopyNavrhu, PrikazStop, RiadokStopy, StavSondy
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-fn obj(v: Vec<(&str, Json)>) -> Json {
+pub(super) fn obj(v: Vec<(&str, Json)>) -> Json {
     Json::Objekt(v.into_iter().map(|(k, h)| (k.to_string(), h)).collect())
 }
 
-fn volitelny(t: Option<&str>) -> Json {
+pub(super) fn volitelny(t: Option<&str>) -> Json {
     t.map_or(Json::Null, Json::from)
 }
 
-fn desatinne(v: f32) -> Json {
+pub(super) fn desatinne(v: f32) -> Json {
     Json::Cislo(format!("{:.4}", if v.is_finite() { v } else { 0.0 }))
 }
 
@@ -55,7 +55,7 @@ fn stopy_json(v: &[RiadokStopy], vynechavanie: impl Fn(u64) -> Option<&'static s
     Json::Pole(v.collect())
 }
 
-fn slovo_kinovny(d: orchidea_tvprogram::DruhTitulu) -> &'static str {
+pub(super) fn slovo_kinovny(d: orchidea_tvprogram::DruhTitulu) -> &'static str {
     match d {
         orchidea_tvprogram::DruhTitulu::Film => "film",
         orchidea_tvprogram::DruhTitulu::Serial => "serial",
@@ -135,6 +135,7 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "loga" => Ok(self.most_loga(j)),
+            "odporucania" => Ok(self.most_odporucania()),
             // čitatelia verejných stránok bežia v rozhraní: povedia, čo vedia, a dostanú, čo je stiahnuté
             "stranky" => {
                 let rozsah = |x: &&Json| {
@@ -245,7 +246,7 @@ impl Riadenie {
     }
 
     /// Stanica z kľúča `x<číslo>`.
-    fn most_stanica(&self, kluc: &str) -> Result<usize, String> {
+    pub(super) fn most_stanica(&self, kluc: &str) -> Result<usize, String> {
         kluc.strip_prefix('x')
             .and_then(|x| x.parse::<u64>().ok())
             .and_then(|id| self.stanice.iter().position(|s| s.id == id))
@@ -271,6 +272,7 @@ impl Riadenie {
             // verejné stránky staníc, ktoré čakajú na čitateľa; „nejdu“ = zatiaľ sa nenačítala ani jedna
             ("stranky", (self.verejne_stranky.cakaju().len() as u64).into()),
             ("stranky_nejdu", self.verejne_stranky.nejde().into()),
+            ("stlmit_pozrete", self.nastavenia.stlmit_pozrete.into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",
@@ -285,7 +287,7 @@ impl Riadenie {
     }
 
     /// Program staníc pre diváka bez IPTV: čo má Večernica, inak z verejných stránok.
-    fn program_bez_iptv(&self) -> Option<&crate::program_vecernice::Obsah> {
+    pub(super) fn program_bez_iptv(&self) -> Option<&crate::program_vecernice::Obsah> {
         let zdroje = [&self.program_vecernice, &self.program_verejny];
         let cerstvy = zdroje.iter().find(|p| p.cerstvy() && p.obsah().is_some());
         let p = cerstvy.or_else(|| zdroje.iter().rev().find(|p| p.obsah().is_some()))?;
@@ -380,26 +382,8 @@ impl Riadenie {
                 let st = self.most_stanica(k).ok()?;
                 let relacie = self.program_tv.get(k).map(|v| {
                     let v = v.iter().filter(|r| televizny_den(r.od, self.pasmo_min) == den).map(|r| {
-                        let (stav, popis, podiel) = match self.stav_bunky(st, r, teraz, &ulohy, &oznacene) {
-                            StavBunky::Stiahnut => ("stiahnut", None, None),
-                            StavBunky::Uloha(t, p) => ("uloha", Some(t), p),
-                            StavBunky::Oznacena => ("oznacena", None, None),
-                            StavBunky::Neodvysielana => ("buduca", None, None),
-                            StavBunky::Nedostupna(d) => ("nedostupna", Some(d), None),
-                        };
-                        obj(vec![
-                            ("od", r.od.into()),
-                            ("do", r.do_.into()),
-                            ("nazov", r.nazov.as_str().into()),
-                            ("podnazov", volitelny(r.podnazov.as_deref())),
-                            ("opis", volitelny(r.opis.as_deref())),
-                            ("rok", r.rok.map_or(Json::Null, |x| i64::from(x).into())),
-                            ("druh", volitelny(super::pc::kreslenie::program::slovo_druhu(r))),
-                            ("stav", stav.into()),
-                            ("popis", volitelny(popis.as_deref())),
-                            ("podiel", podiel.map_or(Json::Null, desatinne)),
-                            ("kinovna", volitelny(v_kinovni.get(&(k.as_str(), r.od)).copied())),
-                        ])
+                        let stav = Some((st, self.stav_bunky(st, r, teraz, &ulohy, &oznacene)));
+                        self.relacia_json(r, stav, v_kinovni.get(&(k.as_str(), r.od)).copied())
                     });
                     Json::Pole(v.collect())
                 });
@@ -428,21 +412,7 @@ impl Riadenie {
             .map(|k| {
                 let r = self.program_bez_iptv().and_then(|o| o.relacie(k.strip_prefix('v')?));
                 let v = r.unwrap_or_default().iter().filter(|r| televizny_den(r.od, self.pasmo_min) == den);
-                let v = v.map(|r| {
-                    obj(vec![
-                        ("od", r.od.into()),
-                        ("do", r.do_.into()),
-                        ("nazov", r.nazov.as_str().into()),
-                        ("podnazov", volitelny(r.podnazov.as_deref())),
-                        ("opis", volitelny(r.opis.as_deref())),
-                        ("rok", r.rok.map_or(Json::Null, |x| i64::from(x).into())),
-                        ("druh", volitelny(super::pc::kreslenie::program::slovo_druhu(r))),
-                        ("stav", "program".into()),
-                        ("popis", Json::Null),
-                        ("podiel", Json::Null),
-                        ("kinovna", volitelny(hladac.najdi(r, zapnute).map(slovo_kinovny))),
-                    ])
-                });
+                let v = v.map(|r| self.relacia_json(r, None, hladac.najdi(r, zapnute).map(slovo_kinovny)));
                 obj(vec![
                     ("kluc", k.as_str().into()),
                     ("chyba", false.into()),
@@ -456,6 +426,45 @@ impl Riadenie {
             ("den", den.into()),
             ("teraz", teraz.into()),
             ("stanice", Json::Pole(stanice)),
+        ])
+    }
+
+    /// Relácia pre rozhranie. `stav` = stanica zo zoznamu IPTV a čo sa s reláciou dá robiť; bez neho sa dá len
+    /// pozrieť v programe.
+    pub(super) fn relacia_json(
+        &self,
+        r: &orchidea_tvprogram::Relacia,
+        stav: Option<(usize, StavBunky)>,
+        kinovna: Option<&str>,
+    ) -> Json {
+        let znama = stav.as_ref().is_some_and(|(st, _)| {
+            self.tituly_stav.stiahnuta(&format!("archiv:{}:{}", self.stanice[*st].id, r.od))
+        });
+        let (stav, popis, podiel) = match stav.map(|x| x.1) {
+            Some(StavBunky::Stiahnut) => ("stiahnut", None, None),
+            Some(StavBunky::Uloha(t, p)) => ("uloha", Some(t), p),
+            Some(StavBunky::Oznacena) => ("oznacena", None, None),
+            Some(StavBunky::Neodvysielana) => ("buduca", None, None),
+            Some(StavBunky::Nedostupna(d)) => ("nedostupna", Some(d), None),
+            None => ("program", None, None),
+        };
+        let t = self.tituly_stav.stav(r);
+        obj(vec![
+            ("od", r.od.into()),
+            ("do", r.do_.into()),
+            ("nazov", r.nazov.as_str().into()),
+            ("podnazov", volitelny(r.podnazov.as_deref())),
+            ("opis", volitelny(r.opis.as_deref())),
+            ("rok", r.rok.map_or(Json::Null, |x| i64::from(x).into())),
+            ("druh", volitelny(super::pc::kreslenie::program::slovo_druhu(r))),
+            ("stav", stav.into()),
+            ("popis", volitelny(popis.as_deref())),
+            ("podiel", podiel.map_or(Json::Null, desatinne)),
+            ("kinovna", volitelny(kinovna)),
+            ("stiahnute", (znama || t.stiahnute).into()),
+            ("pozrete", t.pozrete.into()),
+            ("chcem", t.chcem.into()),
+            ("rozpozerane", t.rozpozerane.map_or(Json::Null, |p| desatinne(p as f32))),
         ])
     }
 
@@ -716,6 +725,8 @@ impl Riadenie {
             ("kinovna", self.most_kinovna()),
             ("kinovna_filmy", n.kinovna_filmy.into()),
             ("kinovna_serialy", n.kinovna_serialy.into()),
+            ("odporucania", n.odporucania.into()),
+            ("stlmit_pozrete", n.stlmit_pozrete.into()),
         ])
     }
 
@@ -789,6 +800,8 @@ impl Riadenie {
                 }
                 self.kinovna.nastav(self.nastavenia.kinovna());
             }
+            "odporucania" => self.nastavenia.odporucania = h == "true",
+            "stlmit_pozrete" => self.nastavenia.stlmit_pozrete = h == "true",
             "tempo" => {
                 self.nastavenia.tempo = h.parse().ok().filter(|t| *t <= 16).ok_or("Také tempo nie je.")?
             }

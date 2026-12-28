@@ -73,6 +73,15 @@ pub fn riadok_z_textu(t: &str) -> Riadok {
     t.split('\t').map(bez_uniku).collect()
 }
 
+/// Vymení súbor naraz: nový text pod menom s príponou `.nove`, potom premenovanie. Kto súbor práve číta, dostane
+/// celý starý alebo celý nový.
+pub fn vymen(c: &Path, t: &str) -> io::Result<()> {
+    let mut nove = c.as_os_str().to_owned();
+    nove.push(".nove");
+    fs::write(&nove, t)?;
+    fs::rename(&nove, c)
+}
+
 /// Meno súboru: len písmená, číslice, `-` a `_` (identifikátory kategórií prichádzajú zo servera).
 pub fn meno_suboru(meno: &str) -> String {
     let m: String = meno

@@ -60,12 +60,17 @@ impl Obsah {
         self.relacie.get(stanica).map(Vec::as_slice)
     }
 
+    /// Stanica súboru podľa trvalého označenia, inak názvu.
+    pub fn najdi(&self, trvale: Option<&str>, meno: Option<&str>) -> Option<&Stanica> {
+        trvale
+            .and_then(|t| self.trvale.get(t).copied())
+            .or_else(|| self.mena.get(&normalizuj(meno?).0).copied().flatten())
+            .map(|i| &self.stanice[i])
+    }
+
     /// Relácie stanice poskytovateľa podľa trvalého označenia, inak názvu.
     fn stanica(&self, trvale: Option<&str>, meno: &str) -> Option<&[Relacia]> {
-        let i = trvale
-            .and_then(|t| self.trvale.get(t).copied())
-            .or_else(|| self.mena.get(&normalizuj(meno).0).copied().flatten())?;
-        self.relacie.get(&self.stanice[i].id).map(Vec::as_slice)
+        self.relacie(&self.najdi(trvale, Some(meno))?.id)
     }
 
     /// K programu poskytovateľa doplní chýbajúce relácie a údaje; čo má poskytovateľ, platí.

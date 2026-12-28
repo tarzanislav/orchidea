@@ -16,7 +16,7 @@
 //!
 //! V súbore nikdy nie sú adresy, účty ani mená poskytovateľov.
 
-use crate::pamat::{riadok_textom, riadok_z_textu};
+use crate::pamat::{riadok_textom, riadok_z_textu, vymen};
 use orchidea_media::json::Json;
 use orchidea_tvprogram::json::{ChybaSuboru, cislo, otvor, text};
 use std::path::Path;
@@ -285,11 +285,7 @@ impl MojeStanice {
         }
         let ok = std::fs::create_dir_all(pamat).is_ok()
             && std::fs::write(pamat.join(SUBOR_PAMATE), &t).is_ok()
-            && (!priecinok.is_dir() || {
-                let nove = priecinok.join(format!("{NAS_SUBOR}.nove"));
-                std::fs::write(&nove, self.zoznam.zapis()).is_ok()
-                    && std::fs::rename(&nove, priecinok.join(NAS_SUBOR)).is_ok()
-            });
+            && (!priecinok.is_dir() || vymen(&priecinok.join(NAS_SUBOR), &self.zoznam.zapis()).is_ok());
         if ok {
             self.zapisane = Some(t);
         }

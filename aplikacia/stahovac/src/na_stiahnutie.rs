@@ -9,7 +9,8 @@
 //!   (`pamat/na-stiahnutie.txt`: meno, veľkosť a čas zmeny súboru; a kľúče relácií, ktoré už prevzala),
 //! - tá istá relácia môže byť vo viacerých súboroch – prevezme sa **raz** (kľúč: `idStanice`, inak stanica,
 //!   a začiatok a koniec); opakovaná v novom súbore je v [`NoveVybery::znova`],
-//! - `stav-relacii.json` ([`crate::stav_relacii`]), `moje-stanice-*.json` ([`crate::moje_stanice`]) a
+//! - `stav-relacii.json` ([`crate::stav_relacii`]), `moje-stanice-*.json` ([`crate::moje_stanice`]),
+//!   `stav-titulov-*.json` ([`crate::tituly`]), `odporucania-*.json` ([`crate::odporucane`]) a
 //!   `program-vecernica.json` ([`crate::program_vecernice`]) v tom istom priečinku výbery nie sú.
 
 use crate::pamat::{riadok_textom, riadok_z_textu};
@@ -121,6 +122,8 @@ impl Spracovane {
                 m != crate::stav_relacii::MENO_SUBORU
                     && m != crate::program_vecernice::SUBOR
                     && !m.starts_with("moje-stanice-")
+                    && !m.starts_with("stav-titulov-")
+                    && !m.starts_with(crate::odporucane::PREDPONA)
             })
             .collect();
         cesty.sort();
@@ -184,6 +187,13 @@ mod skusky {
             r#"{"format":"program-stanic","verzia":1}"#,
         )
         .unwrap();
+        for (meno, format) in [
+            ("odporucania-plagaty-vecernica.json", "odporucania"),
+            ("stav-titulov-vecernica.json", "stav-titulov"),
+        ] {
+            let t = a.replace("vyber-relacii", format).replace("Javorová", "Odporúčaná");
+            std::fs::write(vst.join(meno), t).unwrap();
+        }
         let mut s = Spracovane::nacitaj(&pamat);
         let v = s.skontroluj(&vst);
         assert_eq!(v.suborov, 2);
@@ -197,7 +207,7 @@ mod skusky {
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T113000Z.json")).unwrap(), a);
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T114500Z.json")).unwrap(), b);
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T120000Z.json")).unwrap(), c);
-        assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 5);
+        assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 7);
         // nový súbor s už prevzatou reláciou a jednou novou
         let e = vyber(1, &[("v2", None, 300, 400, "Lipová"), ("v4", None, 900, 1000, "Nová")]);
         std::fs::write(vst.join("vyber-relacii-20261227T130000Z.json"), &e).unwrap();

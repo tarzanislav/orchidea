@@ -9,7 +9,7 @@
 //!
 //! V súbore **nikdy nie sú** cesty, adresy, účty ani mená poskytovateľov.
 
-use crate::pamat::{riadok_textom, riadok_z_textu};
+use crate::pamat::{riadok_textom, riadok_z_textu, vymen};
 use orchidea_media::json::Json;
 use orchidea_tvprogram::oznacene::OznacenaRelacia;
 use std::path::Path;
@@ -263,13 +263,6 @@ impl StavRelacii {
 }
 
 /// Zápis cez súbor `.nove` a premenovanie – čitateľ nikdy neuvidí polovicu.
-fn vymen(c: &Path, t: &str) -> std::io::Result<()> {
-    let mut nove = c.as_os_str().to_owned();
-    nove.push(".nove");
-    std::fs::write(&nove, t)?;
-    std::fs::rename(&nove, c)
-}
-
 #[cfg(test)]
 mod skusky {
     use super::*;

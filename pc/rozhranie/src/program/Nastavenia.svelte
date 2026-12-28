@@ -73,11 +73,13 @@
       {@render sluzba('histra', 'Histra', 'Čo si už videl', n.histra, n.histra_stav, histra, (h) => (histra = h))}
       {@render kinovna(n.kinovna)}
     </section>
-    {#if n.kinovna.sparovana}<section><h2>TV program</h2>
-      <p class="riadok pozn"><span>Ukázať pri reláciách, čo už máš v Kinovni. Zoznam titulov sa stiahne raz a potom sa raz denne doplní. Keď vypneš oboje, server Kinovny sa nepýta na nič.</span></p>
+    <section><h2>TV program</h2>
+      <label class="riadok"><span><b>Odporúčania</b><small>Čo odporúča Večernica, ukázať nad programom</small></span><input type="checkbox" role="switch" checked={n.odporucania} onchange={(e) => nastav('odporucania', e.currentTarget.checked)} /></label>
+      <label class="riadok"><span><b>Stlmiť videné</b><small>Filmy a seriály, ktoré si už videl, budú v programe menej výrazné</small></span><input type="checkbox" role="switch" checked={n.stlmit_pozrete} onchange={(e) => nastav('stlmit_pozrete', e.currentTarget.checked)} /></label>
+      {#if n.kinovna.sparovana}<p class="riadok pozn"><span>Ukázať pri reláciách, čo už máš v Kinovni. Zoznam titulov sa stiahne raz a potom sa raz denne doplní. Keď vypneš oboje, server Kinovny sa nepýta na nič.</span></p>
       <label class="riadok"><span><b>Filmy</b>{#if n.kinovna.filmov}<small class="cisla">v Kinovni {n.kinovna.filmov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_filmy} onchange={(e) => nastav('kinovna_filmy', e.currentTarget.checked)} /></label>
-      <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>
-    </section>{/if}
+      <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>{/if}
+    </section>
     <p class="male tlmene">ORCHIDEA {app.stav?.verzia}</p>
   {/if}
 </div>

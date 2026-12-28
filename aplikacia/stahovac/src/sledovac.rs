@@ -22,7 +22,7 @@ pub struct Sledovac(Arc<Stav>);
 
 /// Odtlačok súborov JSON v priečinku bez tých, ktoré píše ORCHIDEA.
 fn odtlacok(c: &Path) -> u64 {
-    let nase = [crate::stav_relacii::MENO_SUBORU, crate::moje_stanice::NAS_SUBOR];
+    let nase = [crate::stav_relacii::MENO_SUBORU, crate::moje_stanice::NAS_SUBOR, crate::tituly::NAS_SUBOR];
     let subory = std::fs::read_dir(c).into_iter().flatten().flatten();
     subory
         .filter(|e| e.file_name().to_str().is_some_and(|m| m.ends_with(".json") && !nase.contains(&m)))

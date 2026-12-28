@@ -19,7 +19,8 @@
 //!   z účtu na pozeranie na účet na sťahovanie (rovnaký server – čísla priamo, iný – podľa názvu, roka, stanice).
 //! - H476b: [`na_stiahnutie`] – výbery relácií z Večernice v priečinku `Videá\ORCHIDEA\Na stiahnutie` (len čítanie);
 //!   [`stav_relacii`] – čo sa s nimi stalo, späť pre Večernicu (`stav-relacii.json` v tom istom priečinku);
-//!   [`moje_stanice`] – spoločný zoznam mojich TV staníc.
+//!   [`moje_stanice`] – spoločný zoznam mojich TV staníc, [`tituly`] – stiahnuté, pozreté a „chcem vidieť“,
+//!   [`odporucane`] – odporúčania z Večernice.
 //!
 //! Moduly sťahovača (H468):
 //! - [`ucet`] – prihlasovacie údaje Xtream: vo Windows zašifrované cez DPAPI (len pre tohto používateľa),
@@ -51,6 +52,7 @@ pub mod klavesy;
 pub mod moje_stanice;
 pub mod na_stiahnutie;
 pub mod nastavenia;
+pub mod odporucane;
 #[cfg(windows)]
 pub mod okno_win;
 pub mod pamat;
@@ -67,6 +69,7 @@ pub mod sonda;
 pub mod stav_relacii;
 pub mod system;
 pub mod tajne;
+pub mod tituly;
 pub mod tmdb;
 pub mod ucet;
 pub mod ucty_stahovania;

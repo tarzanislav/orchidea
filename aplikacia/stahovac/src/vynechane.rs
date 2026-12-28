@@ -4,7 +4,7 @@
 //! Stopa sa pozná podľa druhu, mena jazyka, úlohy a mena v zdroji ([`znak`]), nie podľa čísla: to sa medzi reláciami
 //! mení. Kodek a kanály do znaku nepatria, stanica ich mení tiež.
 
-use crate::pamat::{riadok_textom, riadok_z_textu};
+use crate::pamat::{riadok_textom, riadok_z_textu, vymen};
 use lyra_stiahnutie::pravidla::normalizuj;
 use lyra_stiahnutie::sonda::{SondaStop, StopaZdroja};
 use lyra_stiahnutie::{DruhMkv, jazyky};
@@ -89,9 +89,7 @@ impl Vynechane {
             t.push('\n');
         }
         std::fs::create_dir_all(pamat)?;
-        let nove = pamat.join(format!("{SUBOR}.nove"));
-        std::fs::write(&nove, t)?;
-        std::fs::rename(&nove, pamat.join(SUBOR))
+        vymen(&pamat.join(SUBOR), &t)
     }
 
     pub fn pridaj(&mut self, pamat: &Path, x: Vynechana) -> std::io::Result<()> {

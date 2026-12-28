@@ -19,6 +19,7 @@
 mod akcie;
 mod most;
 pub mod pc;
+mod tituly;
 mod tvprogram;
 mod ucty;
 pub mod udaje;
@@ -226,6 +227,9 @@ pub struct Riadenie {
     /// moje TV stanice spoločné s Večernicou
     moje_stanice: crate::moje_stanice::MojeStanice,
     sledovac: crate::sledovac::Sledovac,
+    /// stiahnuté, pozreté a „chcem vidieť“ spoločné s Večernicou a jej odporúčania
+    tituly_stav: crate::tituly::Tituly,
+    odporucane: crate::odporucane::Odporucane,
     /// tituly servera Kinovna a porovnanie s TV programom
     kinovna: crate::kinovna::Kinovna,
     v_kinovni: crate::kinovna::Hladac,
@@ -425,6 +429,8 @@ impl Riadenie {
             vecernica_kedy: None,
             moje_stanice: crate::moje_stanice::MojeStanice::nacitaj(&pamat),
             sledovac,
+            tituly_stav: crate::tituly::Tituly::nacitaj(&pamat, (p.hodiny)()),
+            odporucane: crate::odporucane::Odporucane::default(),
             kinovna,
             v_kinovni: crate::kinovna::Hladac::default(),
             stav_vecernice_kedy: None,

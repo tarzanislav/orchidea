@@ -176,9 +176,13 @@ pub fn kluc_titulu(r: &Relacia) -> String {
     if let Some(k) = r.tmdb.as_ref().or(r.imdb.as_ref()) {
         return k.clone();
     }
-    let n = hladkaj(r.povodny.as_deref().unwrap_or(&r.nazov));
-    let n = useky_na_medzery(&n, je_pismeno_cislo);
-    format!("{}|{}", n.trim(), r.rok.map(|x| x.to_string()).unwrap_or_default())
+    kluc_nazvu_a_roka(r.povodny.as_deref().unwrap_or(&r.nazov), r.rok)
+}
+
+/// Názov bez diakritiky a rok – `oceľové nebo|1999` (bez roka `oceľové nebo|`).
+pub fn kluc_nazvu_a_roka(nazov: &str, rok: Option<i32>) -> String {
+    let n = useky_na_medzery(&hladkaj(nazov), je_pismeno_cislo);
+    format!("{}|{}", n.trim(), rok.map(|x| x.to_string()).unwrap_or_default())
 }
 
 /// Kľúč jednej časti seriálu (`kľúč#séria x časť`); vidieť jednu časť neznamená vidieť celý seriál.

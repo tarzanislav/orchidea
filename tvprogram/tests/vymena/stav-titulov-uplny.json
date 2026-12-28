@@ -1,0 +1,6 @@
+{"format": "stav-titulov", "verzia": 1, "kedy": 1798480800, "program": "orchidea", "zariadenie": "k7m2q9xd", "tituly": [
+  {"druh": "film", "tmdb": "movie/990000001", "imdb": "tt99000001", "klucTitulu": "lipovy med|2012", "nazov": "Lipový med", "rok": 2012, "stiahnute": {"ano": true, "zmenene": 1798390800}, "pozrete": {"ano": true, "zmenene": 1798477200}},
+  {"druh": "film", "klucTitulu": "strazca majaka|1987", "nazov": "Strážca majáka", "rok": 1987, "rozpozerane": {"podiel": 0.42, "dlzka": 5400, "zmenene": 1798479000}, "chcem": {"ano": true, "zmenene": 1798400800}},
+  {"druh": "serial", "tmdb": "tv/990000002", "klucTitulu": "dolina vetrov|2019", "klucCasti": "dolina vetrov|2019#1x2", "nazov": "Dolina vetrov", "rok": 2019, "seria": 1, "cast": 2, "stiahnute": {"ano": true, "zmenene": 1798473600}, "rozpozerane": {"podiel": 0.1, "dlzka": 3120, "zmenene": 1798480200}},
+  {"druh": "film", "tmdb": "movie/990000003", "klucTitulu": "the blue garden|2005", "nazov": "Modrá záhrada", "povodny": "The Blue Garden", "rok": 2005, "stiahnute": {"ano": false, "zmenene": 1798480300}, "pozrete": {"ano": false, "zmenene": 1798480400}}
+]}

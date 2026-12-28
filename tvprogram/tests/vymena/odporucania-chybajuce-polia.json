@@ -1,0 +1,7 @@
+{"format": "odporucania", "verzia": 1, "vytvorene": 1798434600, "zostava": "jedalnicek", "relacie": [
+  {"poradie": 1, "chod": "hlavny", "stanica": "a", "od": 1798485300, "do": 1798488900, "nazov": "Iba povinné polia"},
+  {"poradie": 2, "preco": "dovod-z-buducnosti", "chod": "dezert", "stanica": "k", "nazovStanice": "Lesná", "od": 1798491300, "do": 1798494600, "nazov": "Neznámy kód dôvodu", "druh": "dokument", "novePole": true},
+  {"preco": "hodnotenie", "stanica": "b", "idStanice": "sk.lipa", "od": 1798477200, "do": 1798479000, "nazov": "Bez poradia"},
+  {"poradie": 4, "preco": "hodnotenie", "stanica": "b", "od": 1798479000, "nazov": "Bez konca"},
+  {"poradie": 5, "preco": "hodnotenie", "stanica": "b", "od": 1798480800, "do": 1798482600}
+]}

@@ -399,6 +399,8 @@ impl Riadenie {
         self.skontroluj_vecernicu();
         self.obnov_stav_vecernice();
         self.zosulad_moje_stanice();
+        self.skontroluj_tituly();
+        self.obnov_tituly();
         self.zmena
     }
 
@@ -458,7 +460,7 @@ impl Riadenie {
     }
 
     /// Kľúč stanice služby pre reláciu z Večernice: trvalé označenie, kľúč služby (`x42`), meno stanice.
-    fn kluc_stanice_vecernice(
+    pub(super) fn kluc_stanice_vecernice(
         &self,
         stanica: &str,
         trvale: Option<&str>,
@@ -490,6 +492,7 @@ impl Riadenie {
             self.vecernica_kedy = Some(Instant::now());
             self.skontroluj_vecernicu();
             self.zosulad_moje_stanice();
+            self.skontroluj_tituly();
             let subor = self.nastavenia.na_stiahnutie.join(crate::program_vecernice::SUBOR);
             self.program_vecernice.skontroluj(&subor, &self.zobud);
             // čo už Večernica stiahla, sa druhý raz nesťahuje; s IPTV má program poskytovateľ
@@ -497,6 +500,7 @@ impl Riadenie {
             self.verejne_stranky.zapni(self.ucet.is_none() && !self.program_vecernice.cerstvy());
         }
         if hned || uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
+            self.obnov_tituly();
             self.obnov_stav_vecernice();
         }
     }
