@@ -97,11 +97,10 @@ impl Zoznam {
         self.stanice.iter().filter_map(|s| s.id).collect()
     }
 
-    fn do_pamate(&self, spojene: bool) -> String {
+    fn do_pamate(&self, spojene: Spojene) -> String {
         let mut t = format!(
             "# ORCHIDEA: moje TV stanice spoločné s Večernicou\nzmenene\t{}\nspojene\t{}\n",
-            self.zmenene,
-            u8::from(spojene)
+            self.zmenene, spojene as u8
         );
         for s in &self.stanice {
             t.push_str(&riadok_textom(&[
@@ -116,14 +115,20 @@ impl Zoznam {
         t
     }
 
-    fn z_pamate(t: &str) -> (Zoznam, bool) {
+    fn z_pamate(t: &str) -> (Zoznam, Spojene) {
         let mut z = Zoznam::default();
-        let mut spojene = false;
+        let mut spojene = Spojene::Nie;
         for r in t.lines() {
             let p = riadok_z_textu(r);
             match (p.first().map(String::as_str), p.get(1)) {
                 (Some("zmenene"), Some(x)) => z.zmenene = x.parse().unwrap_or(0),
-                (Some("spojene"), Some(x)) => spojene = x == "1",
+                (Some("spojene"), Some(x)) => {
+                    spojene = match x.as_str() {
+                        "1" => Spojene::Priecinok,
+                        "2" => Spojene::Web,
+                        _ => Spojene::Nie,
+                    }
+                }
                 (Some("stanica"), Some(id)) if p.len() >= 5 => z.stanice.push(Moja {
                     id: id.parse().ok(),
                     stanica: p[2].clone(),
@@ -184,14 +189,19 @@ impl Zoznam {
     }
 
     /// Zosúladenie so zoznamom z iného počítača. Platí väčšie `zmenene`. Zoznamy zostavené pred prvým spojením sa
-    /// spoja; pri rovnakom čase rozhodne menšie označenie zariadenia, aby oba počítače došli k rovnakému výsledku.
+    /// spoja a výsledok má `zmenene` aspoň 1, inak by sa spájali znova a zrušená stanica by sa vrátila. Pri rovnakom
+    /// čase rozhodne menšie označenie zariadenia, aby oba počítače došli k rovnakému výsledku.
     pub fn zosulad_s_webom(&self, web: &Zoznam, web_je_mensi: bool) -> Option<Zoznam> {
         let trvale = |z: &Zoznam| z.stanice.iter().filter_map(|s| s.id_stanice.clone()).collect::<Vec<_>>();
         let (nase, jeho) = (trvale(self), trvale(web));
-        if self.zmenene == 0 && !nase.is_empty() && !jeho.is_empty() {
+        if web.zmenene == 0 && jeho.is_empty() {
+            // nikto ho nezostavil, náš zoznam zmazať nesmie
+            return None;
+        }
+        if self.zmenene == 0 && !jeho.is_empty() {
             let (mut prve, druhe) = if web.zmenene > 0 || web_je_mensi { (jeho, nase) } else { (nase, jeho) };
             let navyse: Vec<String> = druhe.into_iter().filter(|t| !prve.contains(t)).collect();
-            let zmenene = web.zmenene + i64::from(!navyse.is_empty());
+            let zmenene = (web.zmenene + i64::from(!navyse.is_empty())).max(1);
             prve.extend(navyse);
             let z = |t: &String| {
                 web.stanice.iter().chain(&self.stanice).find(|s| s.id_stanice.as_ref() == Some(t))
@@ -243,12 +253,22 @@ impl Zoznam {
     }
 }
 
+/// Spojil sa už zoznam s iným programom? Dovtedy je každý zostavený zvlášť a `zmenene` ostáva 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Spojene {
+    #[default]
+    Nie,
+    /// s Večernicou v spoločnom priečinku
+    Priecinok,
+    /// aj s iným počítačom cez web
+    Web,
+}
+
 /// Spoločný zoznam: náš stav, čo je zapísané a čo sa už z Večernice prečítalo.
 #[derive(Debug, Default)]
 pub struct MojeStanice {
     zoznam: Zoznam,
-    /// zoznamy sa už raz spojili – dovtedy je každý zostavený zvlášť a `zmenene` ostáva 0
-    spojene: bool,
+    spojene: Spojene,
     zapisane: Option<String>,
     precitane: Option<(u64, std::time::SystemTime)>,
     /// zoznam z iného počítača, ktorý čaká na prevzatie, a či má menšie označenie zariadenia než my
@@ -275,6 +295,12 @@ impl MojeStanice {
         &self.zoznam
     }
 
+    /// Smie sa na web poslať prázdny zoznam? Keď sa žiadna z našich staníc poslať nedá a s iným počítačom sme sa
+    /// ešte nespojili, vyzeralo by to tam, že sme všetky zrušili.
+    pub fn aj_prazdny(&self) -> bool {
+        self.zoznam.stanice.is_empty() || self.spojene == Spojene::Web
+    }
+
     /// Zoznam z iného počítača; zosúladí sa pri najbližšej kontrole.
     pub fn nastav_web(&mut self, web: Zoznam, je_mensi: bool) {
         self.web = Some((web, je_mensi));
@@ -293,13 +319,13 @@ impl MojeStanice {
     ) -> Option<Zmena> {
         if self.zoznam.cisla() != oblubene {
             // čas novej zmeny je vždy väčší, aj keď hodiny niektorého počítača meškajú
-            let kedy = if self.spojene { teraz.max(self.zoznam.zmenene + 1) } else { 0 };
+            let kedy = if self.spojene > Spojene::Nie { teraz.max(self.zoznam.zmenene + 1) } else { 0 };
             self.zoznam = self.zoznam.podla(oblubene, popis, kedy);
         }
         let z_webu = |m: &mut Self| {
             let (web, mensi) = m.web.take()?;
             let z = m.zoznam.zosulad_s_webom(&web, mensi)?;
-            m.spojene = true;
+            m.spojene = Spojene::Web;
             Some(z)
         };
         let nove = self.z_vecernice(priecinok, najdi).or_else(|| z_webu(self));
@@ -345,10 +371,9 @@ impl MojeStanice {
         let z = Zoznam::citaj(&std::fs::read_to_string(&c).ok()?);
         self.precitane = Some(znak);
         let z = z.ok()?;
-        if !std::mem::replace(&mut self.spojene, true)
-            && !z.stanice.is_empty()
-            && !self.zoznam.stanice.is_empty()
-        {
+        let predtym = self.spojene;
+        self.spojene = predtym.max(Spojene::Priecinok);
+        if predtym == Spojene::Nie && !z.stanice.is_empty() && !self.zoznam.stanice.is_empty() {
             return self.spoj(z, najdi);
         }
         let prazdny = self.zoznam.stanice.is_empty() && z.zmenene == self.zoznam.zmenene;
@@ -463,6 +488,90 @@ mod skusky {
         let (mut a, mut b) = (zoznam(9, "javor"), zoznam(9, "dolina"));
         krok(&mut a, &mut b);
         assert_eq!((mena(&a), mena(&b)), ("javor".into(), "javor".into()));
+    }
+
+    /// Náhodné poradie zmien, zápisov a čítaní na dvoch počítačoch (nálezy Večernice 29. 12. 2026): vždy sa zhodnú,
+    /// prázdny zoznam nezmaže plný a stanica zrušená po spojení sa nevráti.
+    #[test]
+    fn nahodne_zmeny_na_dvoch_pocitacoch() {
+        struct P {
+            z: Zoznam,
+            spojene: bool,
+            na_webe: Option<Zoznam>,
+        }
+        fn zapis(p: &mut P) {
+            // „?“ je stanica mimo verejného katalógu; pravidlo zápisu je [`MojeStanice::aj_prazdny`]
+            let w = p.z.pre_web(&|t| (!t.starts_with('?')).then(|| t.into()));
+            let je_co = p.z.zmenene > 0 || !p.z.stanice.is_empty();
+            if je_co && (!w.stanice.is_empty() || p.z.stanice.is_empty() || p.spojene) {
+                p.na_webe = Some(w);
+            }
+        }
+        fn citaj(p: &mut [P; 2], i: usize) {
+            let Some(w) = p[1 - i].na_webe.clone() else { return };
+            if let Some(z) = p[i].z.zosulad_s_webom(&w, i == 1) {
+                (p[i].z, p[i].spojene) = (z, true);
+            }
+        }
+        let web = |z: &Zoznam| mena(&z.pre_web(&|t| (!t.starts_with('?')).then(|| t.into())));
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut nahoda = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) % n
+        };
+        for beh in 0..20_000 {
+            let mut p = [0, 1].map(|_| P { z: Zoznam::default(), spojene: false, na_webe: None });
+            let mut cas = 100;
+            let zmen = |p: &mut P, cas: &mut i64, meno: &str| {
+                *cas += 10;
+                let kde = p.z.stanice.iter().position(|s| s.nazov == meno);
+                match kde {
+                    Some(i) => drop(p.z.stanice.remove(i)),
+                    None => p.z.stanice.extend(zoznam(0, meno).stanice),
+                }
+                p.z.zmenene = if p.spojene { (*cas).max(p.z.zmenene + 1) } else { 0 };
+            };
+            for _ in 0..nahoda(14) {
+                let i = nahoda(2) as usize;
+                match nahoda(4) {
+                    0 => zapis(&mut p[i]),
+                    1 => citaj(&mut p, i),
+                    _ => {
+                        let meno = ["javor", "dolina", "breza", "?mimo", "=dom"][nahoda(5) as usize];
+                        zmen(&mut p[i], &mut cas, meno);
+                    }
+                }
+            }
+            let ustal = |p: &mut [P; 2]| {
+                for _ in 0..4 {
+                    for i in 0..2 {
+                        zapis(&mut p[i]);
+                        citaj(p, 1 - i);
+                    }
+                }
+            };
+            let pred: Vec<String> = p.iter().map(|p| web(&p.z)).collect();
+            let nespojene = p.iter().all(|p| p.z.zmenene == 0);
+            ustal(&mut p);
+            let spolu = web(&p[0].z);
+            assert_eq!(spolu, web(&p[1].z), "beh {beh}");
+            if nespojene {
+                let chyba = pred.iter().flat_map(|t| t.split(' ')).find(|s| !spolu.contains(s));
+                assert_eq!(
+                    chyba, None,
+                    "beh {beh}: pri prvom spojení sa stanica stratila ({pred:?} → {spolu})"
+                );
+            }
+            // človek na jednom počítači stanicu zruší
+            if let Some(meno) = spolu.split(' ').next().filter(|m| !m.is_empty()) {
+                let i = nahoda(2) as usize;
+                zmen(&mut p[i], &mut cas, meno);
+                ustal(&mut p);
+                assert!(p.iter().all(|p| !web(&p.z).contains(meno)), "beh {beh}: {meno} sa vrátila");
+            }
+        }
     }
 
     /// Zoznam IPTV: stanice 1 až 9 podľa mena, 7 aj podľa trvalého označenia.

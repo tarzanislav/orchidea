@@ -56,9 +56,10 @@ impl Riadenie {
         self.vymena.ak_treba(teraz, okno, self.okno_kedy.elapsed() > POKOJ);
     }
 
-    /// Synchronizácia je vypnutá: stavy z iných počítačov sa prestanú ukazovať.
+    /// Synchronizácia je vypnutá: čo je stiahnuté inde a odporúčania odtiaľ sa prestanú ukazovať.
     fn zabudni_web(&mut self) {
-        self.zmena |= self.tituly_stav.nastav_web(Vec::new());
+        self.zmena |= self.tituly_stav.zabudni_web();
+        self.obnov_tituly();
         self.zmena |= self.odporucane.nastav_web(Vec::new());
         (self.web_nacitany, self.na_webe) = (false, None);
     }
@@ -83,7 +84,8 @@ impl Riadenie {
         for d in doterajsie.iter().filter(|d| davky.iter().all(|x| x.0 != **d)) {
             k.zmaz(d);
         }
-        if let Some(z) = &znak.1 {
+        let aj_prazdny = self.moje_stanice.aj_prazdny();
+        if let Some(z) = znak.1.as_ref().filter(|w| !w.stanice.is_empty() || aj_prazdny) {
             let t = z.zapis_pre_web(self.tituly_stav.zariadenie());
             ok &= k.nastav(STANICE, &t, ODSTUP_STANIC_S, &mut o).is_ok();
         }

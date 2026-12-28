@@ -395,7 +395,8 @@ fn tri_pocitace_sa_zosuladia() {
     cakaj(&mut rb, NASTAVENIA, r#""stav":"zrusena""#);
     assert!(rb.most(den_programu).contains(r#""stiahnute_inde":true,"pozrete":true"#));
     assert!(rb.most(r#"{"prikaz":"vymena","urob":"odpoj"}"#).contains("ok"));
-    cakaj(&mut rb, den_programu, r#""stiahnute_inde":false,"pozrete":false"#);
+    // videné z iných počítačov ostane, stiahnuté inde už nie
+    cakaj(&mut rb, den_programu, r#""stiahnute_inde":false,"pozrete":true"#);
     assert!(TAJNE.lock().unwrap().is_empty());
     assert_eq!(*SPOLOCNA.lock().unwrap(), None, "zrušená domácnosť sa už neponúka");
     for p in [&a, &b, &c, &kopia] {

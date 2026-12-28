@@ -162,6 +162,18 @@ impl Tituly {
         zmena
     }
 
+    /// Synchronizácia sa vypla: pozreté, rozpozerané a chcem z iných počítačov ostanú, stiahnuté nie.
+    pub fn zabudni_web(&mut self) -> bool {
+        let web = std::mem::take(&mut self.web);
+        for s in &web {
+            self.nase.prevezmi(s);
+        }
+        if !web.is_empty() {
+            self.zmenene();
+        }
+        !web.is_empty()
+    }
+
     /// Prevezme stavy záznamu, ktorý už nikto nepíše. Stiahnuté len vtedy, keď ho písal tento program (`nas`, aj
     /// pod predošlým označením).
     pub fn prevezmi_z_webu(&mut self, s: &Subor, nas: bool) {
