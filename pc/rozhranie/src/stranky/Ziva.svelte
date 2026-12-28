@@ -1,14 +1,14 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
+  import { S, trvanie } from '../lib/slovnik'
   import { app, hraj, oznam, stiahni } from '../lib/stav.svelte'
-  import { TERAZ, cas, stanice, teraz, type Stanica } from '../lib/udaje'
-  let skupina = $state('Všetky')
+  import { TERAZ, cas, skupiny, stanice, teraz, type Stanica } from '../lib/udaje'
   let q = $state('')
   let vyb = $state<Stanica>(app.hra?.stanica ?? stanice[4]!)
-  const skupiny = ['Všetky', 'Obľúbené', ...new Set(stanice.map((s) => s.skupina))]
+  const vPanele = $derived(app.rozlozenie !== 3 && !app.uzke)
   const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-  const zoznam = $derived(stanice.filter((s) => (skupina === 'Všetky' || (skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === skupina)) && cisty(`${s.nazov} ${teraz(s).nazov}`).includes(cisty(q))))
+  const zoznam = $derived(stanice.filter((s) => (app.skupina === 'Všetky' || (app.skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === app.skupina)) && cisty(`${s.nazov} ${teraz(s).nazov}`).includes(cisty(q))))
   const r = $derived(teraz(vyb))
   const pusti = (s: Stanica) => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true)
   function hviezda(id: string) {
@@ -20,10 +20,10 @@
 
 <div class="stranka">
   <div class="hlava">
-    <h1>Živá TV</h1><span class="volno"></span>
+    <h1>Stanice</h1>{#if vPanele && app.skupina !== 'Všetky'}<span class="tlmene">{app.skupina}</span>{/if}<span class="volno"></span>
     <label class="filter"><Ikona meno="hladat" v={17} /><input id="filter-stanic" bind:value={q} placeholder="Stanica alebo relácia" aria-label="Hľadať v staniciach" /></label>
   </div>
-  <div class="pilulky">{#each skupiny as s (s)}<button class="pilulka" aria-pressed={skupina === s} onclick={() => (skupina = s)}>{s}</button>{/each}</div>
+  {#if !vPanele}<div class="pilulky">{#each skupiny as s (s)}<button class="pilulka" aria-pressed={app.skupina === s} onclick={() => (app.skupina = s)}>{s}</button>{/each}</div>{/if}
   <div class="dva">
     <ul>
       {#each zoznam as s (s.id)}
@@ -36,15 +36,15 @@
           </button>
           <button class="tl tiche ikona hv" aria-pressed={app.oblubene.has(s.id)} onclick={() => hviezda(s.id)} aria-label={`Obľúbená ${s.nazov}`} title={app.oblubene.has(s.id) ? 'Odobrať z obľúbených' : 'Pridať k obľúbeným'}><Ikona meno={app.oblubene.has(s.id) ? 'plna' : 'hviezda'} /></button>
         </li>
-      {:else}<li class="nic">Tomuto hľadaniu nezodpovedá žiadna stanica. <button class="tl" onclick={() => { q = ''; skupina = 'Všetky' }}>Ukázať všetky</button></li>{/each}
+      {:else}<li class="nic">Tomuto hľadaniu nezodpovedá žiadna stanica. <button class="tl" onclick={() => { q = ''; app.skupina = 'Všetky' }}>{S.vsetko}</button></li>{/each}
     </ul>
     <aside>
-      <button class="nahlad" onclick={() => pusti(vyb)} aria-label={`Pustiť ${vyb.nazov}`}><Obraz scena={vyb.scena} paleta={vyb.paleta} /><span class="hr"><Ikona meno="hrat" v={28} /></span></button>
+      <button class="nahlad" onclick={() => pusti(vyb)} aria-label={`${S.prehrat} ${vyb.nazov}`}><Obraz scena={vyb.scena} paleta={vyb.paleta} /><span class="hr"><Ikona meno="hrat" v={28} /></span></button>
       <p class="kde"><span class="logo maly" style:background={vyb.farba}>{vyb.skratka}</span>{vyb.nazov}</p>
       <h2>{r.nazov}</h2>
-      <p class="tlmene cisla">{cas(r.od)} – {cas(r.do)}, zostáva {r.do - TERAZ} min</p>
+      <p class="tlmene cisla">{cas(r.od)} – {cas(r.do)}, zostáva {trvanie(r.do - TERAZ)}</p>
       <p class="opis">{r.popis}</p>
-      <div class="tl-rad"><button class="tl hlavne" onclick={() => pusti(vyb)}><Ikona meno="hrat" v={18} />Pozerať</button><button class="tl" onclick={() => { pusti(vyb); oznam('Prehráva sa od začiatku relácie') }}><Ikona meno="archiv" v={18} />Od začiatku</button><button class="tl ikona" onclick={() => stiahni({ nazov: r.nazov, pod: `Z archívu stanice ${vyb.nazov} · dnes ${cas(r.od)}`, scena: vyb.scena, paleta: vyb.paleta, gb: 2.4 })} aria-label="Stiahnuť" title="Stiahnuť, keď sa relácia skončí"><Ikona meno="stiahnut" v={18} /></button></div>
+      <div class="tl-rad"><button class="tl hlavne" onclick={() => pusti(vyb)}><Ikona meno="hrat" v={18} />{S.prehrat}</button><button class="tl" onclick={() => { pusti(vyb); oznam('Prehráva sa od začiatku relácie') }}><Ikona meno="archiv" v={18} />{S.odZaciatku}</button><button class="tl ikona" onclick={() => stiahni({ nazov: r.nazov, pod: `Z archívu stanice ${vyb.nazov} · dnes ${cas(r.od)}`, scena: vyb.scena, paleta: vyb.paleta, gb: 2.4 })} aria-label={S.stiahnut} title="Stiahnuť, keď sa relácia skončí"><Ikona meno="stiahnut" v={18} /></button></div>
       <h3>Potom</h3>
       <ol>{#each vyb.program.filter((x) => x.od >= r.do) as x (x.od)}<li><span class="cisla tlmene">{cas(x.od)}</span><span>{x.nazov}</span></li>{/each}</ol>
       <p class="male tlmene">Archív {vyb.archiv} dní dozadu</p>

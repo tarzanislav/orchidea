@@ -2,6 +2,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Kvet from '../komponenty/Kvet.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
+  import { tok, trvanie, velkost } from '../lib/slovnik'
   import { chod, oznam, rad, rychlost } from '../lib/stav.svelte'
   import type { Uloha } from '../lib/udaje'
   let otvorena = $state<number | null>(1)
@@ -9,11 +10,11 @@
   const hotove = $derived(rad.ulohy.filter((u) => u.stav === 'hotove'))
   const n = (x: number) => x.toLocaleString('sk', { maximumFractionDigits: 1 })
   const min = (u: Uloha) => Math.max(1, Math.round((u.gb * (1 - u.p) * 1000) / u.rychlost / 60))
-  const stav = (u: Uloha) => u.stav === 'stahuje' ? (rad.bezi ? `${n(u.p * u.gb)} z ${n(u.gb)} GB, zostáva ${min(u)} min` : 'Pozastavené') : u.stav === 'pauza' ? 'Pozastavené' : `Čaká v poradí, ${n(u.gb)} GB`
+  const stav = (u: Uloha) => u.stav === 'stahuje' ? (rad.bezi ? `${n(u.p * u.gb)} z ${velkost(u.gb)}, zostáva ${trvanie(min(u))}` : 'Pozastavené') : u.stav === 'pauza' ? 'Pozastavené' : `Čaká v poradí, ${velkost(u.gb)}`
 </script>
 
 <div class="stranka">
-  <div class="hlava"><h1>Sťahovanie</h1><span class="tlmene cisla">{n(rychlost())} MB/s</span><span class="volno"></span>
+  <div class="hlava"><h1>Sťahovanie</h1><span class="tlmene cisla">{tok(rychlost())}</span><span class="volno"></span>
     <button class="tl" onclick={() => oznam('Otvára sa priečinok Videá › ORCHIDEA')}><Ikona meno="priecinok" v={18} />Otvoriť priečinok</button>
     <button class="tl" onclick={() => (rad.bezi = !rad.bezi)}><Ikona meno={rad.bezi ? 'pauza' : 'hrat'} v={18} />{rad.bezi ? 'Pozastaviť všetko' : 'Pokračovať'}</button></div>
   <ul>
@@ -37,7 +38,7 @@
   </ul>
   {#if hotove.length}
     <h2 class="medzi">Hotové</h2>
-    <div class="hotove">{#each hotove as u (u.id)}<div class="karta"><span class="obr"><Obraz scena={u.scena} paleta={u.paleta} /></span><div><b class="jeden">{u.nazov}</b><small class="jeden">{u.pod}</small><small class="cisla">{n(u.gb)} GB</small></div><Kvet p={1} v={40} /></div>{/each}</div>
+    <div class="hotove">{#each hotove as u (u.id)}<div class="karta"><span class="obr"><Obraz scena={u.scena} paleta={u.paleta} /></span><div><b class="jeden">{u.nazov}</b><small class="jeden">{u.pod}</small><small class="cisla">{velkost(u.gb)}</small></div><Kvet p={1} v={40} /></div>{/each}</div>
   {/if}
 </div>
 

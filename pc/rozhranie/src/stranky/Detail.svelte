@@ -2,10 +2,14 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
-  import { app, hraj, hrajTitul, prepniChcem, stiahni, stiahniTitul } from '../lib/stav.svelte'
-  import { diely, tituly, type Titul } from '../lib/udaje'
+  import { S } from '../lib/slovnik'
+  import { app, hraj, hrajTitul, oznam, prepniChcem, spat, stiahni, stiahniTitul } from '../lib/stav.svelte'
+  import { TERAZ, cas, diely, stanice, tituly, type Titul } from '../lib/udaje'
   let { t }: { t: Titul } = $props()
   let seria = $state(2)
+  let zdroj = $state(0)
+  const zdroje = $derived([{ zdroj: t.zdroj, kvalita: t.kvalita, zvuk: t.zvuk[0]! }, ...(t.aj ? [t.aj] : [])])
+  const vTv = $derived(stanice.flatMap((s) => s.program.filter((r) => r.nazov === t.nazov && r.do > TERAZ).map((r) => ({ s, r })))[0])
   const chcem = $derived(app.chcem.includes(t.id))
   const blizke = (x: Titul) => x.zaner.filter((z) => t.zaner.includes(z)).length + (x.druh === t.druh ? 0.5 : 0)
   const podobne = $derived(tituly.filter((x) => x.id !== t.id).sort((a, b) => blizke(b) - blizke(a)).slice(0, 7))
@@ -13,18 +17,22 @@
 </script>
 
 <article>
-  <div class="pozadie"><Obraz scena={t.scena} paleta={t.paleta} /></div>
-  <button class="tl spat" onclick={() => (app.detail = null)}><Ikona meno="vlavo" v={18} />Späť</button>
+  <div class="pozadie" style:view-transition-name={app.prelet ? null : 'plagat'}><Obraz scena={t.scena} paleta={t.paleta} /></div>
+  <button class="tl spat" onclick={spat}><Ikona meno="vlavo" v={18} />{S.spat}</button>
   <div class="hlavna">
     <h1>{t.nazov}</h1>
     <p class="udaje"><span class="hv"><Ikona meno="plna" v={17} />{t.hodnotenie.toLocaleString('sk')}</span><span>{t.rok}</span><span>{t.dlzka}</span><span>{t.zaner.join(', ')}</span><span>{t.kvalita}</span></p>
     <p class="popis">{t.popis}</p>
     <div class="tl-rad">
-      <button class="tl hlavne velke" onclick={() => hrajTitul(t)}><Ikona meno="hrat" />{t.priebeh ? (t.diel ? `Pokračovať, ${t.diel}` : `Pokračovať, zostáva ${t.zostava}`) : 'Prehrať'}</button>
-      <button class="tl velke" onclick={() => stiahniTitul(t)}><Ikona meno="stiahnut" />Stiahnuť</button>
+      <button class="tl hlavne velke" onclick={() => hrajTitul(t)}><Ikona meno="hrat" />{t.priebeh ? (t.diel ? `Pokračovať, ${t.diel}` : `Pokračovať, zostáva ${t.zostava}`) : S.prehrat}</button>
+      <button class="tl velke" onclick={() => stiahniTitul(t)}><Ikona meno="stiahnut" />{S.stiahnut}</button>
       <button class="tl ikona velke" aria-pressed={chcem} onclick={() => prepniChcem(t.id)} aria-label="Chcem vidieť" title={chcem ? 'Odobrať z Chcem vidieť' : 'Pridať do Chcem vidieť'}><Ikona meno={chcem ? 'zalozkaplna' : 'zalozka'} /></button>
     </div>
-    <dl><div><dt>Zvuk</dt><dd>{t.zvuk.map(velke).join(', ')}</dd></div><div><dt>Titulky</dt><dd>{t.titulky.map(velke).join(', ')}</dd></div><div><dt>Zdroj</dt><dd>{t.zdroj}</dd></div></dl>
+    <dl><div><dt>Zvuk</dt><dd>{t.zvuk.map(velke).join(', ')}</dd></div><div><dt>Titulky</dt><dd>{t.titulky.map(velke).join(', ')}</dd></div>{#if zdroje.length < 2 && !vTv}<div><dt>Zdroj</dt><dd>{t.zdroj}</dd></div>{/if}</dl>
+    {#if zdroje.length > 1 || vTv}<div class="odkial" role="group" aria-label="Odkiaľ prehrať">
+      {#each zdroje as z, i (z.zdroj)}<button aria-pressed={zdroj === i} onclick={() => (zdroj = i)}><Ikona meno={zdroj === i ? 'fajka' : z.zdroj === 'IPTV' ? 'ziva' : 'film'} v={18} /><span><b>{z.zdroj}</b><small>{z.kvalita}, {z.zvuk}</small></span></button>{/each}
+      {#if vTv}<button onclick={() => vTv.r.od <= TERAZ ? hraj({ druh: 'tv', nazov: vTv.s.nazov, pod: '', stanica: vTv.s }, true) : oznam(`Pripomeniem ti ${t.nazov} päť minút vopred`)}><Ikona meno={vTv.r.od <= TERAZ ? 'ziva' : 'zvonec'} v={18} /><span><b>{vTv.s.nazov}</b><small>{vTv.r.od <= TERAZ ? `práve beží, do ${cas(vTv.r.do)}` : `dnes o ${cas(vTv.r.od)}`}</small></span></button>{/if}
+    </div>{/if}
   </div>
 </article>
 
@@ -57,6 +65,7 @@
   .popis { max-width: 58ch; font-size: 16px; line-height: 1.55; }
   .tl-rad { display: flex; gap: 10px; margin: 22px 0 20px; flex-wrap: wrap; }
   dl { display: grid; gap: 5px; font-size: 14px; } dl div { display: grid; grid-template-columns: 74px minmax(0, 1fr); } dt { color: var(--text-2); } dd { font-weight: 550; }
+  .odkial { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; } .odkial button { display: flex; align-items: center; gap: 11px; padding: 9px 16px 9px 13px; border-radius: 12px; background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); } .odkial button:hover { background: var(--plocha-2); } .odkial [aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--akcent-nad); } .odkial [aria-pressed='true'] :global(svg) { color: var(--akcent-text); } .odkial small { color: var(--text-2); }
   section + section { margin-top: 34px; } section > h2 { margin-bottom: 12px; } .hlava { margin-bottom: 14px; }
   ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px 16px; }
   ol button { width: 100%; } .ukazka { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: var(--r-stred); overflow: hidden; margin-bottom: 9px; }

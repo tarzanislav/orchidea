@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { app, dalsia, dlzka as trvanie, hms as cislo, oznam } from '../lib/stav.svelte'
+  import { app, dalsia, dlzka as trvanie, druha, hms as cislo, oznam, prehod, zvacsi } from '../lib/stav.svelte'
   import { TERAZ, cas, dalej, stanice, teraz } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
+  import Karty from './Karty.svelte'
   import Obraz from './Obraz.svelte'
   const h = $derived(app.hra!)
   const o = $derived(h.titul ?? h.album ?? h.stanica ?? stanice[0]!)
@@ -9,6 +10,7 @@
   const p = $derived(r ? (TERAZ - r.od) / (r.do - r.od) : app.pozicia)
   const dlzka = $derived(trvanie(h))
   const hms = (s: number) => cislo(s, dlzka >= 3600)
+  const spat = $derived(druha())
   let ponuka = $state(false)
   let zvuk = $state(0)
   let tit = $state(1)
@@ -26,8 +28,9 @@
   <button class="plocha" onclick={() => { app.hra_bezi = !app.hra_bezi; ponuka = false }} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}></button>
   {#if tit && h.druh === 'video'}<p class="titulok">Signál je dnes silnejší. Akoby niekto<br />svietil naspäť.</p>{/if}
   <div class="hore ov">
-    <button class="tl tiche ikona velke" onclick={() => (app.velky = false)} aria-label="Späť do programu" title="Späť do programu (Esc)"><Ikona meno="dole" v={24} /></button>
+    <button class="tl tiche ikona velke" onclick={() => zvacsi(false, true)} aria-label="Späť do programu" title="Späť do programu (Esc)"><Ikona meno="dole" v={24} /></button>
     <div><h1>{r ? r.nazov : h.nazov}</h1><p>{r ? `${h.nazov} · naživo` : h.pod}</p></div>
+    <span class="medzera"></span><Karty druh="obraz" />
   </div>
   <div class="dole ov">
     <div class="cas cisla"><span>{r ? cas(TERAZ) : hms(p * dlzka)}</span><input type="range" class="vzdy" min="0" max="1" step="0.0005" value={p} style:--p={`${p * 100}%`} oninput={(e) => (app.pozicia = +e.currentTarget.value)} disabled={!!r} aria-label="Pozícia" /><span>{r ? cas(r.do) : `−${hms((1 - p) * dlzka)}`}</span></div>
@@ -44,8 +47,9 @@
         <button class="tl tiche ikona velke" onclick={() => dalsia(1)} aria-label={r ? 'Ďalšia stanica' : 'Ďalšia'}><Ikona meno="dopredu" v={22} /></button>
       </div>
       <div class="vpravo">
+        {#if spat}<button class="tl spat" onclick={prehod} title={`Späť na ${spat.hra.nazov} (Alt B)`}><Ikona meno={spat.hra.druh === 'tv' ? 'ziva' : 'film'} v={20} /><span class="jeden">Späť na: {spat.hra.nazov}</span></button>{/if}
         {#if h.druh === 'video' || h.druh === 'tv'}<button class="tl tiche velke" aria-expanded={ponuka} onclick={() => (ponuka = !ponuka)}><Ikona meno="titulky" v={22} /><span class="text">Zvuk a titulky</span></button>{/if}
-        <button class="tl tiche ikona velke" onclick={() => { app.velky = false; oznam('Prehráva sa ďalej v lište dole') }} aria-label="Zmenšiť do lišty" title="Zmenšiť do lišty"><Ikona meno="mensie" v={22} /></button>
+        <button class="tl tiche ikona velke" onclick={() => { zvacsi(false, true); if (h.druh === 'hudba' || h.druh === 'radio') oznam('Prehráva sa ďalej v lište dole') }} aria-label="Zmenšiť do rohu" title="Zmenšiť do rohu"><Ikona meno="mensie" v={22} /></button>
       </div>
     </div>
   </div>
@@ -58,8 +62,7 @@
 </div>
 
 <style>
-  .film { position: fixed; inset: 0; z-index: 40; background: #05070d; color: #fff; --text: #fff; --text-2: rgb(255 255 255 / 0.86); --plocha-2: rgb(255 255 255 / 0.16); --pozadie: #0a0f1d; animation: nabeh 0.25s; }
-  @keyframes nabeh { from { opacity: 0; } }
+  .film { position: fixed; inset: 0; z-index: 40; background: #05070d; color: #fff; --text: #fff; --text-2: rgb(255 255 255 / 0.86); --plocha-2: rgb(255 255 255 / 0.16); --pozadie: #0a0f1d; view-transition-name: obraz; }
   .platno { position: absolute; inset: 0; animation: plav 40s ease-in-out infinite alternate; }
   .stoji { animation-play-state: paused; }
   @keyframes plav { to { transform: scale(1.07); } }
@@ -69,7 +72,8 @@
   .ov { transition: opacity 0.35s; }
   .kluda .ov { opacity: 0; } .kluda { cursor: none; } .kluda .plocha { cursor: none; }
   .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 18px 22px 70px; background: linear-gradient(rgb(5 8 18 / 0.75), transparent); pointer-events: none; }
-  .hore > * { pointer-events: auto; }
+  .hore > :global(*) { pointer-events: auto; }
+  .medzera { flex: 1; } .spat { max-width: 250px; height: 46px; background: rgb(255 255 255 / 0.16); } .spat:hover { background: rgb(255 255 255 / 0.26); }
   .hore h1 { font-size: 22px; } .hore p { color: var(--text-2); }
   .dole { position: absolute; inset: auto 0 0; padding: 90px 28px 22px; background: linear-gradient(transparent, rgb(5 8 18 / 0.88) 58%); pointer-events: none; }
   .dole > * { pointer-events: auto; }
@@ -89,7 +93,7 @@
   .ponuka button:hover { background: var(--plocha-2); }
   .ponuka button span { opacity: 0; } .ponuka [aria-pressed='true'] span { opacity: 1; } .ponuka [aria-pressed='true'] { font-weight: 700; }
   @media (max-width: 860px) {
-    .dole { padding: 80px 14px 16px; } .potom, .text, .tlacidla > div:first-child { display: none; }
+    .dole { padding: 80px 14px 16px; } .potom, .text, .spat span, .tlacidla > div:first-child { display: none; }
     .tlacidla { grid-template-columns: auto auto; justify-content: space-between; } .stred { gap: 2px; }
     .ponuka { right: 12px; left: 12px; }
   }

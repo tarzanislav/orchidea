@@ -1,3 +1,5 @@
+@property --svetlo { syntax: '<color>'; inherits: true; initial-value: #3b5f9e; }
+
 /* ORCHIDEA – farby a miery.
  *
  * Základ je oficiálne logo: hlboká nočná modrá, perleťové lístky, purpurový pysk a zlatý stred.
@@ -15,6 +17,7 @@
 :root,
 [data-rezim='noc'] {
   color-scheme: dark;
+  --sila: 30%;
   --pozadie: oklch(18% calc(var(--c) * 1.75) var(--h));
   --panel: oklch(22.5% calc(var(--c) * 1.8) var(--h));
   --plocha: oklch(26.5% calc(var(--c) * 1.75) var(--h));
@@ -37,6 +40,7 @@
 }
 [data-rezim='den'] {
   color-scheme: light;
+  --sila: 22%;
   --pozadie: oklch(94.8% calc(var(--c) * 0.42) var(--h));
   --panel: oklch(97.4% calc(var(--c) * 0.26) var(--h));
   --plocha: oklch(99.2% calc(var(--c) * 0.12) var(--h));

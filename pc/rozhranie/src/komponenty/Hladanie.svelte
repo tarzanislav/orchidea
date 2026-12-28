@@ -9,7 +9,7 @@
   const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   interface V { skup: string; nazov: string; pod: string; ikona: MenoIkony; scena?: Scena; paleta?: Paleta; akcia: () => void }
   const vsetko: V[] = [
-    ...tituly.map((t) => ({ skup: 'Filmy a seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t) })),
+    ...tituly.map((t) => ({ skup: 'Filmy a seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.aj ? 'Kinovna aj IPTV' : t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t, true) })),
     ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: `Teraz: ${teraz(s).nazov}`, ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
     ...stanice.flatMap((s) => s.program.filter((r) => r.od > TERAZ).map((r) => ({ skup: 'V programe', nazov: r.nazov, pod: `Dnes o ${cas(r.od)} · ${s.nazov}`, ikona: 'program' as const, akcia: () => chod('program') }))),
     ...albumy.map((a) => ({ skup: 'Hudba', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => hrajAlbum(a) })),

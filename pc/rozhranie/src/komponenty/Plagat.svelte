@@ -4,10 +4,11 @@
   import Ikona from './Ikona.svelte'
   import Obraz from './Obraz.svelte'
   let { t, sirka }: { t: Titul; sirka?: number } = $props()
+  const uid = $props.id()
 </script>
 
-<button class="karta" style:width={sirka ? `${sirka}px` : null} onclick={() => otvor(t)}>
-  <span class="plagat">
+<button class="karta" style:width={sirka ? `${sirka}px` : null} onclick={() => { app.prelet = uid; otvor(t) }}>
+  <span class="plagat" style:view-transition-name={app.prelet === uid ? 'plagat' : null}>
     <Obraz scena={t.scena} paleta={t.paleta} />
     <span class="meno">{t.nazov}</span>
     {#if t.nove}<span class="znacka">Nové</span>{/if}

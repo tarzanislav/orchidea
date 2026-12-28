@@ -1,6 +1,7 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
+  import { S } from '../lib/slovnik'
   import { app, hrajAlbum } from '../lib/stav.svelte'
   import { albumy } from '../lib/udaje'
   const a = $derived(app.album)
@@ -13,7 +14,7 @@
       <div class="obal velky"><Obraz scena={a.scena} paleta={a.paleta} /></div>
       <div>
         <h1>{a.nazov}</h1><p class="autor">{a.autor}, {a.rok}</p>
-        <button class="tl hlavne velke" onclick={() => hrajAlbum(a)}><Ikona meno="hrat" />Prehrať album</button>
+        <button class="tl hlavne velke" onclick={() => hrajAlbum(a)}><Ikona meno="hrat" />{S.prehrat}</button>
         <ol>
           {#each a.skladby as [n, d], i (n)}
             {@const hra = app.hra?.album === a && app.hra.skladba === i}
@@ -25,7 +26,7 @@
   </div>
 {:else}
   <div class="stranka">
-    <div class="hlava"><h1>Hudba</h1><span class="tlmene cisla">{albumy.length} albumov</span><span class="volno"></span><button class="tl" onclick={() => hrajAlbum(albumy[Math.floor(Math.random() * albumy.length)]!)}>Pusti niečo</button></div>
+    <div class="hlava"><h1>Hudba</h1><span class="tlmene cisla">{albumy.length} albumov</span><span class="volno"></span><button class="tl" onclick={() => hrajAlbum(albumy[Math.floor(Math.random() * albumy.length)]!)}>{S.nahodne}</button></div>
     <div class="mriezka">
       {#each albumy as x (x.id)}
         <div class="karta"><button class="obal" onclick={() => (app.album = x)} aria-label={`Otvoriť ${x.nazov}`}><Obraz scena={x.scena} paleta={x.paleta} /></button><button class="hr" onclick={() => hrajAlbum(x)} aria-label={`Prehrať ${x.nazov}`}><Ikona meno="hrat" v={22} /></button><b class="jeden">{x.nazov}</b><small class="jeden">{x.autor}</small></div>

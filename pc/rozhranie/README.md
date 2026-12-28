@@ -9,7 +9,11 @@ obrázky kreslí `src/lib/scena.ts`. Prehrávanie, účty ani sťahovanie ešte 
 ## Pravidlá
 
 - Rozhranie je len klient motora: žiadne heslá, tokeny, adresy zdrojov ani dáta videa a zvuku v JavaScripte.
-- Cudzie knižnice sú povolené len tu (výnimka vlastníka z 28. 12. 2026); motor a krabičky ostávajú z vlastného kódu.
+- Väčšina kódu je vlastná. Cudzí prvok (Tauri, Svelte…) smie pribudnúť, keď je zmysluplný, bezplatný a má otvorenú
+  licenciu (vlastník 28. 12. 2026); zapíše sa sem aj s dôvodom. Krabičky ostávajú len z vlastného kódu.
+- **Jeden jazyk vo všetkých moduloch:** slová a zápis veličín sú len v `src/lib/slovnik.ts`, moduly a ich ponuky len
+  v `src/lib/moduly.ts`. Druhé slovo pre ten istý úkon zachytí `npm run slova`. Názvy sú tradičné, nie tvorivé.
+- Navrchu je najviac päť modulov; ďalšie patria dovnútra Tvorby alebo existujúceho modulu.
 - Žiadna závislosť od obrazoviek televíznych krabičiek (`tv`, `sklenik`) ani od pojmov diaľkového ovládača.
 - Všetky farby sú v `src/styly/tokeny.css`: vzhľad je päť čísel, deň aj noc sa z nich počítajú.
 - Priebeh sťahovania je kvet, ktorý sa otvára (`src/komponenty/Kvet.svelte`) – jediná ozdoba programu.
@@ -20,6 +24,7 @@ obrázky kreslí `src/lib/scena.ts`. Prehrávanie, účty ani sťahovanie ešte 
 npm ci --ignore-scripts
 npm run dev      # vývoj v prehliadači
 npm run check    # kontrola typov
+npm run slova    # rovnaké slová a jednotky vo všetkých moduloch
 npm run build    # výsledok v dist/
 ```
 

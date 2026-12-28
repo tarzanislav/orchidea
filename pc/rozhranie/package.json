@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "slova": "node kontrola-slov.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/red-hat-display": "^6.0.0",

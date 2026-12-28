@@ -61,6 +61,12 @@ svg { display: block; flex: none; }
   .rad > * { scroll-margin-left: 16px; }
   h1 { font-size: 25px; }
 }
+/* Prechody medzi obrazovkami (prechod() v stav.svelte.ts) */
+::view-transition-group(*) { animation-duration: 0.36s; animation-timing-function: var(--plynule); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.22s; }
+::view-transition-old(obraz), ::view-transition-new(obraz), ::view-transition-old(plagat), ::view-transition-new(plagat) { width: 100%; height: 100%; object-fit: cover; overflow: clip; border-radius: 14px; }
+::view-transition-group(obraz) { z-index: 5; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

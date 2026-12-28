@@ -5,6 +5,8 @@ export interface Titul {
   id: string; nazov: string; druh: 'film' | 'serial'; rok: number; dlzka: string; zaner: string[]; hodnotenie: number
   popis: string; scena: Scena; paleta: Paleta; kvalita: string; zvuk: string[]; titulky: string[]; zdroj: 'Kinovna' | 'IPTV'
   priebeh?: number; zostava?: string; diel?: string; nove?: boolean; videl?: boolean; chcem?: boolean; sezony?: number
+  /** Ten istý titul aj v druhom zdroji – v zoznamoch je len raz. */
+  aj?: { zdroj: 'Kinovna' | 'IPTV'; kvalita: string; zvuk: string }; zoznam?: 'rozpravky' | 'fond'
 }
 const P: Record<string, Paleta> = {
   noc: ['#0b1733', '#2a4a78', '#ffe2a3', '#1d3a5f', '#142b4b', '#081325'],
@@ -26,21 +28,23 @@ const t = (id: string, nazov: string, druh: Titul['druh'], rok: number, dlzka: s
   id, nazov, druh, rok, dlzka, zaner, hodnotenie, scena, paleta: P[paleta]!, popis, kvalita: '1080p', zvuk: ['slovenský 5.1', 'pôvodný 5.1'], titulky: ['slovenské', 'české'], zdroj: 'Kinovna', ...x,
 })
 export const tituly: Titul[] = [
-  t('majak', 'Posledný maják', 'film', 2026, '1 h 54 min', ['Dráma', 'Záhada'], 8.1, 'majak', 'noc', 'Strážca opusteného majáka zachytí volanie lode, ktorá sa podľa záznamov potopila pred štyridsiatimi rokmi. Každú noc je signál o míľu bližšie.', { kvalita: '4K HDR10', zvuk: ['slovenský 5.1', 'český 5.1', 'pôvodný 7.1'], priebeh: 0.62, zostava: '43 min' }),
+  t('majak', 'Posledný maják', 'film', 2026, '1 h 54 min', ['Dráma', 'Záhada'], 8.1, 'majak', 'noc', 'Strážca opusteného majáka zachytí volanie lode, ktorá sa podľa záznamov potopila pred štyridsiatimi rokmi. Každú noc je signál o míľu bližšie.', { kvalita: '4K HDR10', zvuk: ['slovenský 5.1', 'český 5.1', 'pôvodný 7.1'], priebeh: 0.62, zostava: '43 min', aj: { zdroj: 'IPTV', kvalita: '1080p', zvuk: 'slovenský 2.0' } }),
   t('linka', 'Severná linka', 'serial', 2025, '3 sezóny', ['Krimi', 'Dráma'], 8.6, 'vlak', 'zora', 'Nočný expres vozí cez hory poštu, turistov a jedno nevyriešené zmiznutie. Rušňovodička Ema Hronská prestane veriť cestovnému poriadku.', { priebeh: 0.31, zostava: '35 min', diel: '2. séria, 4. diel', sezony: 3 }),
-  t('mesto', 'Mesto po polnoci', 'film', 2024, '2 h 08 min', ['Triler'], 7.4, 'mesto', 'mesto', 'Taxikár má jednu noc na to, aby našiel majiteľa kufríka, ktorý mu ostal na zadnom sedadle.', { kvalita: '4K Dolby Vision', nove: true }),
+  t('mesto', 'Mesto po polnoci', 'film', 2024, '2 h 08 min', ['Triler'], 7.4, 'mesto', 'mesto', 'Taxikár má jednu noc na to, aby našiel majiteľa kufríka, ktorý mu ostal na zadnom sedadle.', { kvalita: '4K Dolby Vision', nove: true, aj: { zdroj: 'IPTV', kvalita: '1080p', zvuk: 'český 2.0' } }),
   t('orchidarium', 'Orchidárium', 'serial', 2026, '1 sezóna', ['Dokument', 'Príroda'], 8.9, 'kvet', 'orchidea', 'Šesť dielov o rastline, ktorá sa naučila klamať hmyz, čas aj ľudí.', { kvalita: '4K HDR10', nove: true, sezony: 1, chcem: true }),
   t('orbita', 'Hlas z orbity', 'film', 2025, '1 h 47 min', ['Sci-fi'], 7.8, 'orbita', 'hviezdy', 'Posádka stanice počuje v rádiu vlastné rozhovory – o tri dni skôr, ako sa odohrajú.', { kvalita: '4K HDR10', priebeh: 0.12, zostava: '1 h 34 min' }),
-  t('pole', 'Dom na konci poľa', 'film', 2023, '1 h 39 min', ['Rodinný', 'Dráma'], 7.9, 'pole', 'zlato', 'Dvaja súrodenci zdedia dom, v ktorom sa každé ráno objaví nová izba.', { videl: true }),
+  t('pole', 'Dom na konci poľa', 'film', 2023, '1 h 39 min', ['Rodinný', 'Dráma'], 7.9, 'pole', 'zlato', 'Dvaja súrodenci zdedia dom, v ktorom sa každé ráno objaví nová izba.', { videl: true, zoznam: 'rozpravky' }),
   t('tichy', 'Tichý les', 'serial', 2024, '2 sezóny', ['Mysteriózny'], 8.2, 'les', 'les', 'Lesníčka mapuje stromy, ktoré na žiadnej mape nie sú.', { sezony: 2, zdroj: 'IPTV' }),
   t('lad', 'Kde spí ľad', 'film', 2026, '1 h 28 min', ['Dokument'], 8.3, 'lad', 'lad', 'Rok s výskumníkmi, ktorí počúvajú, ako sa láme ľadovec.', { kvalita: '4K HDR10', nove: true }),
   t('duny', 'Soľná cesta', 'film', 2022, '2 h 21 min', ['Dobrodružný', 'Historický'], 7.6, 'duny', 'piesok', 'Karavána stratí vodcu a mapu nosí v pamäti len dvanásťročné dievča.', { zdroj: 'IPTV', videl: true }),
-  t('most', 'Most cez hmlu', 'film', 2025, '1 h 52 min', ['Romantický', 'Dráma'], 7.1, 'most', 'hmla', 'Dvaja mostní inžinieri stavajú z opačných brehov a stretnú sa skôr, ako čakali.', { nove: true }),
-  t('dazd', 'Dáždnikár', 'film', 2021, '1 h 33 min', ['Komédia'], 7.7, 'dazd', 'dazd', 'V meste, kde prší tristo dní v roku, prestane pršať. Majster dáždnikár hľadá vinníka.'),
-  t('hory', 'Hodina medu', 'film', 2026, '1 h 44 min', ['Rodinný', 'Príroda'], 8.0, 'hory', 'ruza', 'Včelár z horskej dediny naučí mestské dieťa čítať počasie z úľov.', { chcem: true, nove: true }),
+  t('most', 'Most cez hmlu', 'film', 2025, '1 h 52 min', ['Romantický', 'Dráma'], 7.1, 'most', 'hmla', 'Dvaja mostní inžinieri stavajú z opačných brehov a stretnú sa skôr, ako čakali.', { nove: true, zoznam: 'fond' }),
+  t('dazd', 'Dáždnikár', 'film', 2021, '1 h 33 min', ['Komédia'], 7.7, 'dazd', 'dazd', 'V meste, kde prší tristo dní v roku, prestane pršať. Majster dáždnikár hľadá vinníka.', { zoznam: 'fond', aj: { zdroj: 'IPTV', kvalita: '720p', zvuk: 'slovenský 2.0' } }),
+  t('hory', 'Hodina medu', 'film', 2026, '1 h 44 min', ['Rodinný', 'Príroda'], 8.0, 'hory', 'ruza', 'Včelár z horskej dediny naučí mestské dieťa čítať počasie z úľov.', { chcem: true, nove: true, zoznam: 'rozpravky' }),
   t('vlny', 'Prístav Rosalka', 'serial', 2023, '4 sezóny', ['Komédia', 'Rodinný'], 7.3, 'majak', 'more', 'Malý prístav, veľa rodín a jedna loď, ktorá vždy mešká.', { sezony: 4, zdroj: 'IPTV' }),
   t('strechy', 'Strechy', 'serial', 2026, '1 sezóna', ['Krimi'], 7.9, 'mesto', 'dazd', 'Kominár vidí z komína niečo, čo nemal.', { sezony: 1, nove: true }),
 ]
+/** Je titul v danom zdroji (hlavnom alebo druhom)? */
+export const vZdroji = (t: Titul, z: Titul['zdroj']) => t.zdroj === z || t.aj?.zdroj === z
 export const titul = (id: string) => tituly.find((x) => x.id === id)!
 
 export const diely = [
@@ -64,7 +68,7 @@ const program = (zaciatok: number, ...r: [string, Druh, number][]): Relacia[] =>
 }
 const s = (id: string, cislo: number, nazov: string, skratka: string, farba: string, skupina: string, archiv: number, scena: Scena, paleta: keyof typeof P, pr: Relacia[], oblubena = false): Stanica => ({ id, cislo, nazov, skratka, farba, skupina, archiv, scena, paleta: P[paleta]!, program: pr, oblubena })
 export const stanice: Stanica[] = [
-  s('fatra', 1, 'Fatra', 'F', '#c2405f', 'Slovenské', 30, 'majak', 'noc', program(1050, ['Regióny', 'sprava', 30], ['Kvíz Tri kľúče', 'zabava', 60], ['Správy Fatra', 'sprava', 45], ['Šport a počasie', 'sprava', 15], ['Posledný maják', 'film', 120], ['Nočné správy', 'sprava', 25], ['Hudba po polnoci', 'zabava', 95]), true),
+  s('fatra', 1, 'Fatra', 'F', '#c2405f', 'Slovenské', 30, 'most', 'zora', program(1050, ['Regióny', 'sprava', 30], ['Kvíz Tri kľúče', 'zabava', 60], ['Správy Fatra', 'sprava', 45], ['Šport a počasie', 'sprava', 15], ['Strieborný potok', 'film', 120], ['Nočné správy', 'sprava', 25], ['Hudba po polnoci', 'zabava', 95]), true),
   s('fatra2', 2, 'Fatra 2', 'F2', '#3a6ea8', 'Slovenské', 30, 'lad', 'lad', program(1035, ['Rozprávkovo', 'deti', 60], ['Svet zblízka', 'dokument', 55], ['Večerníček', 'deti', 15], ['Kde spí ľad', 'dokument', 90], ['Klub hudby', 'zabava', 80], ['Umenie dnes', 'dokument', 70]), true),
   s('dunaj', 3, 'Dunajka', 'D', '#2f8f83', 'Slovenské', 7, 'vlak', 'zora', program(1040, ['Doma o piatej', 'zabava', 65], ['Hlavné noviny', 'sprava', 55], ['Zlaté ruky', 'zabava', 50], ['Severná linka (2/4)', 'serial', 65], ['Severná linka (2/5)', 'serial', 65], ['Strechy (1)', 'serial', 60])),
   s('vltava', 4, 'Vltava 24', 'V24', '#4458b8', 'Spravodajské', 7, 'mesto', 'mesto', program(1020, ['Události dne', 'sprava', 60], ['Studio 24', 'sprava', 90], ['Hyde Park', 'sprava', 60], ['Zprávy ve 20', 'sprava', 30], ['Interview', 'sprava', 45], ['Horizont', 'sprava', 45], ['Noční přehled', 'sprava', 120]), true),
@@ -77,6 +81,7 @@ export const stanice: Stanica[] = [
   s('retro', 11, 'Kolotoč', 'K', '#b0486f', 'Zábava', 7, 'duny', 'ruza', program(1015, ['Pesničky na želanie', 'zabava', 85], ['Prístav Rosalka (12)', 'serial', 50], ['Prístav Rosalka (13)', 'serial', 50], ['Silvestrovská estráda', 'zabava', 100], ['Humor zo skrinky', 'zabava', 95])),
   s('meteor', 12, 'Meteor', 'M', '#54607c', 'Dokumenty', 14, 'les', 'les', program(1040, ['Veda v kocke', 'dokument', 50], ['Tichý les (1)', 'serial', 55], ['Tichý les (2)', 'serial', 55], ['Zvuky vesmíru', 'dokument', 60], ['Stroje', 'dokument', 90])),
 ]
+export const skupiny = ['Všetky', 'Obľúbené', ...new Set(stanice.map((s) => s.skupina))]
 export const teraz = (x: Stanica) => x.program.find((r) => r.od <= TERAZ && r.do > TERAZ) ?? x.program[0]!
 export const dalej = (x: Stanica) => x.program[x.program.indexOf(teraz(x)) + 1]
 

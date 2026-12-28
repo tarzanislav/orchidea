@@ -2,6 +2,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
+  import { S } from '../lib/slovnik'
   import { chod, hraj, hrajAlbum, hrajTitul, otvor } from '../lib/stav.svelte'
   import { TERAZ, albumy, cas, stanice, teraz, titul, tituly } from '../lib/udaje'
   const hlavny = titul('majak')
@@ -37,7 +38,7 @@
   </section>
 
   <section>
-    <div class="nadpis"><h2>Práve v televízii</h2><button class="tl tiche" onclick={() => chod('program')}>Celý program</button></div>
+    <div class="nadpis"><h2>Práve v televízii</h2><button class="tl tiche" onclick={() => chod('program')} aria-label="TV program, zobraziť všetko">{S.vsetko}</button></div>
     <div class="tv">
       {#each vecer as s (s.id)}
         {@const r = teraz(s)}
@@ -50,12 +51,12 @@
   </section>
 
   <section>
-    <div class="nadpis"><h2>Novinky</h2><button class="tl tiche" onclick={() => chod('filmy')}>Všetky filmy</button></div>
+    <div class="nadpis"><h2>Novinky</h2><button class="tl tiche" onclick={() => chod('prehlad')} aria-label="Kinovna, zobraziť všetko">{S.vsetko}</button></div>
     <div class="rad">{#each tituly.filter((t) => t.nove) as t (t.id)}<Plagat {t} sirka={168} />{/each}</div>
   </section>
 
   <section>
-    <div class="nadpis"><h2>Na počúvanie</h2><button class="tl tiche" onclick={() => chod('hudba')}>Celá hudba</button></div>
+    <div class="nadpis"><h2>Na počúvanie</h2><button class="tl tiche" onclick={() => chod('hudba')} aria-label="Hudba, zobraziť všetko">{S.vsetko}</button></div>
     <div class="rad">
       {#each albumy as a (a.id)}
         <button class="album" onclick={() => hrajAlbum(a)}><span class="obal"><Obraz scena={a.scena} paleta={a.paleta} /><span class="hr"><Ikona meno="hrat" v={20} /></span></span><b class="jeden">{a.nazov}</b><small class="jeden">{a.autor}</small></button>
