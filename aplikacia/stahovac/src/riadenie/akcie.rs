@@ -340,7 +340,38 @@ impl Riadenie {
             self.nastavenia.kapitoly,
             self.nastavenia.kapitoly_min,
         );
+        self.rad.nastav_tempo(self.nastavenia.tempo);
         self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, self.token_tmdb.clone());
+    }
+
+    /// Uloží (prázdny zmaže) kľúč Histry alebo TMDB – zašifrovaný, na obrazovku sa už nevráti.
+    pub(super) fn uloz_token(&mut self, v: Volba, t: &str) {
+        let (meno, nazov) = if v == Volba::SluzbaToken {
+            (crate::tajne::TOKEN_SLUZBY, "Kľúč Histry")
+        } else {
+            (crate::tajne::TOKEN_TMDB, "Kľúč TMDB")
+        };
+        let hodnota = (!t.is_empty()).then(|| t.to_string());
+        let r = match &hodnota {
+            Some(h) => (self.tajne.uloz)(&self.priecinok, meno, h),
+            None => (self.tajne.zmaz)(&self.priecinok, meno),
+        };
+        match r {
+            Ok(()) if hodnota.is_some() => {
+                self.hlas(format!("{nazov} je uložený (zašifrovaný len pre teba)."))
+            }
+            Ok(()) => self.hlas(format!("{nazov} je zmazaný.")),
+            Err(e) => {
+                self.hlas(format!("{nazov} sa nepodarilo uložiť ({e}) – platí len do zatvorenia okna."))
+            }
+        }
+        if v == Volba::SluzbaToken {
+            self.token_sluzby = hodnota;
+            self.sluzba_overena = None;
+        } else {
+            self.token_tmdb = hodnota.clone();
+            self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, hodnota);
+        }
     }
 
     pub(super) fn uloz_volbu(&mut self, v: Volba, t: &str) {
@@ -397,31 +428,7 @@ impl Riadenie {
                 None => return self.po_mene_uctu(),
             },
             Volba::SluzbaToken | Volba::TmdbToken => {
-                let (meno, nazov) = if v == Volba::SluzbaToken {
-                    (crate::tajne::TOKEN_SLUZBY, "Token služby sledovania")
-                } else {
-                    (crate::tajne::TOKEN_TMDB, "Token TMDB")
-                };
-                let hodnota = (!t.is_empty()).then(|| t.to_string());
-                let r = match &hodnota {
-                    Some(h) => (self.tajne.uloz)(&self.priecinok, meno, h),
-                    None => (self.tajne.zmaz)(&self.priecinok, meno),
-                };
-                match r {
-                    Ok(()) if hodnota.is_some() => {
-                        self.hlas(format!("{nazov} je uložený (zašifrovaný len pre teba)."))
-                    }
-                    Ok(()) => self.hlas(format!("{nazov} je zmazaný.")),
-                    Err(e) => self
-                        .hlas(format!("{nazov} sa nepodarilo uložiť ({e}) – platí len do zatvorenia okna.")),
-                }
-                if v == Volba::SluzbaToken {
-                    self.token_sluzby = hodnota;
-                    self.sluzba_overena = None;
-                } else {
-                    self.token_tmdb = hodnota.clone();
-                    self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, hodnota);
-                }
+                self.uloz_token(v, t);
                 None
             }
             _ => {

@@ -120,11 +120,9 @@ impl Vykonavac for VykonavacSiete {
 /// Text chyby katalógu pre človeka (bez adries – `Chyba` ich nenesie).
 pub fn text_chyby(e: &Chyba) -> String {
     match e {
-        Chyba::Prihlasenie(_) => {
-            "Server odmietol prihlásenie. Skontroluj adresu servera, meno a heslo (6 Nastavenia → Zmeniť účet), \
+        Chyba::Prihlasenie(_) => "Server odmietol prihlásenie. Skontroluj adresu servera, meno a heslo, \
              prípadne či predplatné ešte platí."
-                .into()
-        }
+            .into(),
         Chyba::Siet(_) | Chyba::Adresa(_) => {
             format!("Spojenie so serverom zlyhalo ({e}). Skontroluj internet a skús to znova.")
         }

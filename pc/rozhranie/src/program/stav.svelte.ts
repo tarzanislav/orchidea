@@ -1,0 +1,108 @@
+import { trvanie } from '../lib/slovnik'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav } from './most'
+
+export type Stranka = 'program' | 'stahovanie' | 'nastavenia'
+export type Rezim = 'auto' | 'den' | 'noc'
+const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
+
+export const app = $state({
+  stranka: 'program' as Stranka,
+  stav: null as Stav | null,
+  stanice: [] as Stanica[],
+  kategorie: [] as Kategoria[],
+  loga: {} as Record<string, string>,
+  stahovanie: null as Stahovanie | null,
+  program: null as Program | null,
+  /** deň programu voči dnešku a stanice, ktoré sú práve vidieť */
+  den: 0,
+  viditelne: [] as string[],
+  skupina: null as string | null,
+  sprava: '',
+  rezim: (pamat.citaj('rezim') ?? 'den') as Rezim,
+  tema: pamat.citaj('tema') ?? 'phalaenopsis',
+})
+export function vzhlad(z: Partial<{ rezim: Rezim; tema: string }>) {
+  Object.assign(app, z)
+  for (const [k, h] of Object.entries(z)) pamat.pis(k, h)
+}
+
+let casovac: ReturnType<typeof setTimeout>
+export function oznam(t: string) {
+  app.sprava = t
+  clearTimeout(casovac)
+  casovac = setTimeout(() => (app.sprava = ''), Math.max(3500, t.length * 70))
+}
+naOznam(oznam)
+/** Príkaz, ktorého chybu treba len ukázať. */
+export async function urob(meno: string, v: Record<string, unknown> = {}) {
+  try {
+    await prikaz(meno, v)
+  } catch (e) {
+    oznam((e as Error).message)
+  }
+  await obnov()
+}
+
+export async function obnovStanice() {
+  const s = await prikaz<{ kategorie: Kategoria[]; stanice: Stanica[] }>('stanice')
+  app.stanice = s.stanice
+  app.kategorie = s.kategorie
+}
+async function obnovProgram() {
+  const stanice = app.viditelne, den = app.den
+  if (!stanice.length) return
+  const p = await prikaz<Program>('program', { stanice, den })
+  // medzitým sa vybral iný deň alebo iné stanice – starú odpoveď zahodiť
+  if (den === app.den && stanice === app.viditelne) app.program = p
+  const chybaju = app.stanice.filter((s) => s.logo && !app.loga[s.kluc] && stanice.includes(s.kluc)).map((s) => s.kluc)
+  if (chybaju.length) Object.assign(app.loga, await prikaz<Record<string, string>>('loga', { stanice: chybaju }))
+}
+let bezi: Promise<void> | null = null, znova = false
+/** Načíta, čo je na obrazovke. Súbežné volania sa zlejú do jedného ďalšieho. */
+export function obnov(): Promise<void> {
+  if (bezi) {
+    znova = true
+    return bezi
+  }
+  bezi = (async () => {
+    do {
+      znova = false
+      try {
+        app.stav = await prikaz<Stav>('stav')
+        if (app.stav.stanice && (!app.stanice.length || server !== app.stav.server)) {
+          server = app.stav.server
+          await obnovStanice()
+        }
+        app.stahovanie = await prikaz<Stahovanie>('stahovanie')
+        if (app.stranka === 'program') await obnovProgram()
+      } catch (e) {
+        oznam((e as Error).message)
+      }
+    } while (znova)
+    bezi = null
+  })()
+  return bezi
+}
+let server = ''
+export const spusti = () => { void obnov(); void pocuvaj(() => void obnov()) }
+
+/* Čas a texty. Miestny čas počíta program (pasmo_min), nie prehliadač – rovnaký je potom všade. */
+const posun = (t: number) => new Date((t + (app.stav?.pasmo_min ?? 0) * 60) * 1000)
+export const hodiny = (t: number) => { const d = posun(t); return `${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, '0')}` }
+const DNI = ['ne', 'po', 'ut', 'st', 'št', 'pi', 'so']
+/** Deň voči dnešku: „Dnes“, „Včera“, „so 26. 12.“ */
+export function menoDna(rozdiel: number): string {
+  if (rozdiel === 0) return 'Dnes'
+  if (rozdiel === -1) return 'Včera'
+  if (rozdiel === 1) return 'Zajtra'
+  const d = posun((app.stav?.teraz ?? 0) - 5 * 3600 + rozdiel * 86400)
+  return `${DNI[d.getUTCDay()]} ${d.getUTCDate()}. ${d.getUTCMonth() + 1}.`
+}
+export function kedy(t: number): string {
+  const den = (x: number) => Math.floor((x + (app.stav?.pasmo_min ?? 0) * 60 - 5 * 3600) / 86400)
+  const r = den(t) - den(app.stav?.teraz ?? t)
+  return `${menoDna(r).replace(/^(Dnes|Včera|Zajtra)$/, (x) => x.toLowerCase())} ${hodiny(t)}`
+}
+/** „Stanica · včera 20:00 · 1 h 30 min“ */
+export const riadok = (c: Co) => [c.stanica, c.od ? kedy(c.od) : null, c.dlzka_s ? trvanie(Math.max(1, Math.round(c.dlzka_s / 60))) : null].filter(Boolean).join(' · ')
+export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()

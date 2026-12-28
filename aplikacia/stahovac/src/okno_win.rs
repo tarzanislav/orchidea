@@ -511,7 +511,7 @@ fn nastav_schranku(hwnd: Hwnd, text: &str) {
 }
 
 /// Voľné miesto na disku priečinka (stavový riadok).
-fn volne_miesto(cesta: &Path) -> Option<u64> {
+pub fn volne_miesto(cesta: &Path) -> Option<u64> {
     let c = w(&cesta.display().to_string());
     let (mut volne, mut celkom, mut volne_celkom) = (0u64, 0u64, 0u64);
     // SAFETY: cesta je UTF-16 zakončená nulou; výstupy sú platné ukazovatele na u64
@@ -537,12 +537,15 @@ fn mierka_okna(hwnd: Hwnd) -> f32 {
     if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
-/// Prieskumník s označeným súborom (alebo priečinok, keď súbor už nie je).
-fn ukaz_subor(hwnd: Hwnd, subor: &Path) {
+/// Prieskumník s označeným súborom; priečinok (alebo priečinok súboru, ktorý už nie je) sa len otvorí.
+pub fn ukaz_subor(hwnd: Hwnd, subor: &Path) {
     let otvor = w("open");
     // SAFETY: všetky reťazce sú UTF-16 zakončené nulou a žijú počas volania
     unsafe {
-        if subor.exists() {
+        if subor.is_dir() {
+            let p = w(&subor.display().to_string());
+            ShellExecuteW(hwnd, otvor.as_ptr(), p.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+        } else if subor.exists() {
             let prieskumnik = w("explorer.exe");
             let par = w(&format!("/select,\"{}\"", subor.display()));
             ShellExecuteW(hwnd, otvor.as_ptr(), prieskumnik.as_ptr(), par.as_ptr(), std::ptr::null(), 1);
@@ -562,7 +565,7 @@ unsafe extern "system" fn vyber_priecinka_init(hwnd: Hwnd, m: u32, _lp: isize, d
 }
 
 /// Výber priečinka sťahovania (dialóg Windows).
-fn vyber_priecinok(hwnd: Hwnd, zaciatok: &Path) -> Option<PathBuf> {
+pub fn vyber_priecinok(hwnd: Hwnd, zaciatok: &Path) -> Option<PathBuf> {
     let titulok = w("Vyber priečinok, kam sa budú sťahovať filmy, seriály a relácie");
     let z = w(&zaciatok.display().to_string());
     let mut meno = vec![0u16; 260];

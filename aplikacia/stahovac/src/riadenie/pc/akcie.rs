@@ -32,7 +32,7 @@ impl Riadenie {
     // ------------------------------------------------------------------------- zoznamy sekcií
 
     /// Kategórie sekcie: (popis, kľúč).
-    pub(super) fn pc_kategorie(&self, s: SekciaPc) -> Vec<(String, String)> {
+    pub(in crate::riadenie) fn pc_kategorie(&self, s: SekciaPc) -> Vec<(String, String)> {
         let mut v = Vec::new();
         match s {
             SekciaPc::ZivaTv | SekciaPc::Archiv | SekciaPc::TvProgram => {
@@ -560,7 +560,11 @@ impl Riadenie {
     }
 
     /// Relácia TV programu na stanici `st` so začiatkom `od`.
-    fn pc_relacia_tv(&self, st: usize, od: i64) -> Option<orchidea_tvprogram::Relacia> {
+    pub(in crate::riadenie) fn pc_relacia_tv(
+        &self,
+        st: usize,
+        od: i64,
+    ) -> Option<orchidea_tvprogram::Relacia> {
         let s = self.stanice.get(st)?;
         self.program_tv.get(&format!("x{}", s.id))?.iter().find(|r| r.od == od).cloned()
     }
@@ -580,11 +584,21 @@ impl Riadenie {
             .then(|| format!("Už nie je v archíve stanice (uchováva {} dní)", s.archiv_dni))
     }
 
-    /// Klik na reláciu: odvysielaná sa hneď sťahuje, budúca alebo bežiaca sa označí (druhý klik označenie zruší).
-    fn pc_klik_relacie(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+    /// Klik na reláciu: odvysielaná ide do frontu „Na stiahnutie“ (sťahuje sa, až keď to používateľ povie), budúca
+    /// alebo bežiaca sa označí; druhý klik ju odoberie.
+    pub(in crate::riadenie) fn pc_klik_relacie(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
         let teraz = self.teraz();
         if r.do_ <= teraz {
-            return self.pc_stiahni_relaciu_tv(st, r);
+            let kluc = self.stanice.get(st).map(|s| format!("archiv:{}:{}", s.id, r.od));
+            if let Some(i) = self.navrh.iter().position(|p| Some(p.zaznam.kluc()) == kluc) {
+                self.akcia_navrhu(i + 1, AkciaStahovania::Odobrat);
+                self.hlas(format!("{} – odobraté z Na stiahnutie.", r.nazov));
+            } else if self.pc_relacia_do_navrhu(st, r).is_some() {
+                self.obnov_stahovanie();
+                self.dopln_sondy();
+                self.hlas(format!("{} – pridané do Na stiahnutie.", r.nazov));
+            }
+            return;
         }
         let Some(s) = self.stanice.get(st) else { return };
         if s.archiv_dni == 0 {
@@ -628,7 +642,7 @@ impl Riadenie {
     }
 
     /// Stiahne odvysielanú reláciu hneď (všetky stopy).
-    fn pc_stiahni_relaciu_tv(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+    pub(in crate::riadenie) fn pc_stiahni_relaciu_tv(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
         let Some(i) = self.pc_relacia_do_navrhu(st, r) else { return };
         self.stiahni_z_navrhu(&[i]);
         self.obnov_stahovanie();

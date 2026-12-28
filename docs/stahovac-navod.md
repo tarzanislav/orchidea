@@ -110,9 +110,10 @@ posledného celého kúska.
 
 1. Klikni na **TV program**. Vľavo vyber kategóriu staníc (**Obľúbené** sa otvoria samy, ak nejaké máš), hore **deň**
    a časť dňa (Dopoludnia, Popoludní, Večer, V noci).
-2. **Klikni na reláciu**, ktorá sa už vysielala – hneď sa začne sťahovať so všetkými zvukmi a titulkami. Pri relácii
-   je potom vidieť priebeh („sťahuje sa 43 %“, „stiahnuté“).
-3. **Pravé tlačidlo** na relácii ponúkne aj **Vybrať stopy a stiahnuť …** a **Otvoriť archív stanice**.
+2. **Klikni na reláciu**, ktorá sa už vysielala – pridá sa do časti **Na stiahnutie** (ešte sa nesťahuje; ďalší klik ju
+   odoberie). Môžeš ich pridať, koľko chceš.
+3. V časti **Na stiahnutie** vidíš dĺžku a všetky zvuky a titulky. Nepotrebné odškrtni a daj **Stiahnuť** alebo
+   **Stiahnuť všetko**. Priebeh je potom vidieť aj pri relácii v programe („sťahuje sa 43 %“, „stiahnuté“).
 4. Klik na **budúcu** alebo bežiacu reláciu ju len označí; po odvysielaní ju nájdeš v časti **Na stiahnutie**.
 
 - Stiahnuť sa dajú relácie s ikonou šípky. **Sivé** sa stiahnuť nedajú: stanica nemá archív alebo relácia už z neho

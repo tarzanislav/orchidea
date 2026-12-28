@@ -7,6 +7,7 @@
 //! sťahovaní pri viacerých účtoch na sťahovanie, 1 – 5, predvolene 2); H476b: `na_stiahnutie=` (priečinok výberov
 //! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). H480: `nazvoslovie=` (meno stiahnutého súboru:
 //! `2` = názvoslovie č. 2 s bodkami – predvolené, `1` = č. 1 Jellyfin; priečinky ostávajú „Názov (rok)“).
+//! `tempo=` (najviac toľkonásobok rýchlosti pozerania pri archíve, predvolene 4; 0 = naplno).
 //! `vzhlad=` (vzhľad okna PC – [`VZHLADY`], predvolene svetlý). Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
@@ -51,6 +52,8 @@ pub struct Nastavenia {
     pub na_stiahnutie: PathBuf,
     /// H480: názvoslovie mena stiahnutého súboru (č. 2 bodky – predvolené, č. 1 Jellyfin)
     pub nazvoslovie: Nazvoslovie,
+    /// šetrné tempo archívu: najviac toľkonásobok rýchlosti pozerania (0 = naplno)
+    pub tempo: u32,
     /// vzhľad okna PC – poradie vo [`VZHLADY`]
     pub vzhlad: usize,
 }
@@ -69,6 +72,7 @@ impl Default for Nastavenia {
             subezne: 2,
             na_stiahnutie: crate::na_stiahnutie::predvoleny_priecinok(),
             nazvoslovie: Nazvoslovie::Bodky,
+            tempo: 4,
             vzhlad: 0,
         }
     }
@@ -114,6 +118,7 @@ impl Nastavenia {
             self.na_stiahnutie.display()
         ));
         t.push_str(&format!("nazvoslovie={}\n", cislo_nazvoslovia(self.nazvoslovie)));
+        t.push_str(&format!("tempo={}\n", self.tempo));
         t.push_str(&format!("vzhlad={}\n", VZHLADY[self.vzhlad % VZHLADY.len()].0));
         t
     }
@@ -140,6 +145,7 @@ impl Nastavenia {
                 "nazvoslovie" => {
                     n.nazvoslovie = if v == "1" { Nazvoslovie::Klasicke } else { Nazvoslovie::Bodky }
                 }
+                "tempo" => n.tempo = v.parse().unwrap_or(n.tempo).min(16),
                 "vzhlad" => n.vzhlad = VZHLADY.iter().position(|x| x.0 == v).unwrap_or(0),
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
@@ -180,6 +186,7 @@ mod skusky {
             subezne: 3,
             na_stiahnutie: PathBuf::from("D:\\Na stiahnutie"),
             nazvoslovie: Nazvoslovie::Klasicke,
+            tempo: 0,
             vzhlad: 3,
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
@@ -187,6 +194,7 @@ mod skusky {
         let z = Nastavenia::z_textu("predstih_min=9999\nnezname=1\n");
         assert_eq!(z.predstih_min, 120);
         assert_eq!(z.presah_min, 10);
+        assert_eq!(z.tempo, 4, "predvolene nie naplno");
         assert_eq!(z.nazvoslovie, Nazvoslovie::Bodky, "predvolené názvoslovie č. 2");
     }
 }

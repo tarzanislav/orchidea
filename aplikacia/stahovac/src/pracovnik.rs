@@ -214,7 +214,7 @@ fn over_sluzbu(adresa: &str, token: &str, teraz: i64) -> Result<(), String> {
 }
 
 /// Odtlačok adresy obrázka – meno súboru v pamäti obrázkov.
-fn subor_obrazka(priecinok: &Path, adresa: &str) -> PathBuf {
+pub(crate) fn subor_obrazka(priecinok: &Path, adresa: &str) -> PathBuf {
     priecinok.join(format!("{:016x}.obr", lyra_stiahnutie::plan::fnv1a(adresa.as_bytes())))
 }
 

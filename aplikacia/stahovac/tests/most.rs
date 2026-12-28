@@ -1,0 +1,162 @@
+//! **Most nového rozhrania** proti skúšobnému serveru na 127.0.0.1: prihlásenie (zlé aj dobré heslo), stanice,
+//! program, klik = položka frontu „Na stiahnutie“ (nie sťahovanie), nastavenia, kľúče. Heslo, meno účtu ani kľúč sa
+//! nikdy nevrátia v odpovedi ani v udalosti.
+
+#![cfg(not(target_family = "wasm"))]
+
+mod skusobny;
+
+use orchidea_media::json::{self, Json};
+use orchidea_stahovac::hostitel::Hostitel;
+use orchidea_stahovac::rad::stahovac_siete;
+use orchidea_stahovac::riadenie::{Prostredie, ZiadostOkna};
+use orchidea_stahovac::tajne::UloziskoTajnych;
+use skusobny::{HESLO, MENO, Server, T, sluzba};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const KLUC: &str = "TajnyKlucTmdb";
+
+struct Skuska {
+    h: Hostitel,
+    vypis: Arc<Mutex<String>>,
+    ziadosti: Arc<Mutex<Vec<ZiadostOkna>>>,
+}
+
+impl Skuska {
+    /// Príkaz; odpoveď musí byť bez hesla, mena a kľúča.
+    fn prikaz(&self, t: &str) -> Json {
+        let o = self.h.prikaz(t.into());
+        for x in [HESLO, MENO, KLUC] {
+            assert!(!o.contains(x), "tajný údaj v odpovedi na {t}: {o}");
+        }
+        json::rozober(o.as_bytes()).unwrap()
+    }
+
+    fn ok(&self, t: &str) -> Json {
+        let o = self.prikaz(t);
+        assert!(o.kluc("chyba").is_none(), "{t}: {}", o.zapis());
+        o.kluc("ok").cloned().unwrap()
+    }
+
+    fn cakaj(&self, t: &str, f: impl Fn(&Json) -> bool) -> Json {
+        let od = Instant::now();
+        loop {
+            let o = self.ok(t);
+            if f(&o) {
+                return o;
+            }
+            assert!(od.elapsed() < Duration::from_secs(20), "{t}: {}", o.zapis());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn ano(j: &Json, k: &str) -> bool {
+    j.kluc(k).and_then(Json::logicka).unwrap_or(false)
+}
+
+fn spusti() -> (Skuska, Server) {
+    let d = std::env::temp_dir().join(format!("orchidea-most-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("nastavenia.txt"), format!("priecinok={}\n", d.join("videa").display())).unwrap();
+    let p = Prostredie {
+        priecinok: d,
+        ucet: None,
+        hodiny: || T,
+        pasmo_min: 60,
+        uloz_ucet: |_, _| Ok(()),
+        stahovac: stahovac_siete(),
+        vyber_priecinka: false,
+        tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
+        ucty: skusobny::ulozisko_uctov(),
+    };
+    let (vypis, ziadosti) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(Vec::new())));
+    let (v, z) = (vypis.clone(), ziadosti.clone());
+    let h = Hostitel::spusti(
+        p,
+        None,
+        move |t| v.lock().unwrap().push_str(&t),
+        move |x| z.lock().unwrap().push(x),
+    )
+    .unwrap();
+    (Skuska { h, vypis, ziadosti }, Server::spusti(sluzba))
+}
+
+#[test]
+fn cele_rozhranie() {
+    let (s, server) = spusti();
+    let prihlas = |heslo: &str| {
+        format!(r#"{{"prikaz":"prihlas","server":"{}","meno":"{MENO}","heslo":"{heslo}"}}"#, server.adresa())
+    };
+    assert!(ano(&s.ok(r#"{"prikaz":"stav"}"#), "prihlasit"));
+    assert!(s.prikaz(r#"{"prikaz":"prihlas","server":"","meno":"","heslo":""}"#).kluc("chyba").is_some());
+    s.ok(&prihlas("zle"));
+    s.cakaj(r#"{"prikaz":"stav"}"#, |o| !ano(o, "overuje"));
+    assert!(ano(&s.ok(r#"{"prikaz":"stav"}"#), "prihlasit"), "zlé heslo neprejde");
+    // celá adresa zoznamu v poli servera: meno a heslo sa z nej vezmú
+    let zoznam = format!(
+        r#"{{"prikaz":"prihlas","server":"{}/get.php?username={MENO}&password={HESLO}&type=m3u_plus","meno":"","heslo":""}}"#,
+        server.adresa()
+    );
+    s.ok(&zoznam);
+    s.cakaj(r#"{"prikaz":"stav"}"#, |o| ano(o, "stanice") && !ano(o, "prihlasit"));
+
+    let st = s.ok(r#"{"prikaz":"stanice"}"#);
+    let mena: Vec<String> =
+        st.kluc("stanice").unwrap().prvky().iter().filter_map(|x| x.kluc("meno")?.text()).collect();
+    assert_eq!(mena, ["Stanica s archívom", "Bez archívu"]);
+
+    // program včerajšieho dňa sa doplní na pozadí
+    let program = r#"{"prikaz":"program","stanice":["x42","x43"],"den":-1}"#;
+    let relacie = |o: &Json| -> Vec<Json> {
+        o.kluc("stanice").unwrap().prvky()[0]
+            .kluc("relacie")
+            .map(|r| r.prvky().into_iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    let o = s.cakaj(program, |o| relacie(o).len() == 2);
+    let r = relacie(&o)[0].clone();
+    assert_eq!(r.kluc("stav").and_then(Json::text).as_deref(), Some("stiahnut"));
+    let od = r.kluc("od").and_then(Json::cele).unwrap();
+    let klik = format!(r#"{{"prikaz":"relacia","stanica":"x42","od":{od},"urob":"klik"}}"#);
+
+    // klik nesťahuje, len pridá do frontu; druhý klik odoberie
+    let stahovanie = r#"{"prikaz":"stahovanie"}"#;
+    let dlzky = |o: &Json| (o.kluc("navrh").unwrap().prvky().len(), o.kluc("ulohy").unwrap().prvky().len());
+    s.ok(&klik);
+    let o = s.ok(stahovanie);
+    assert_eq!(dlzky(&o), (1, 0));
+    let p = o.kluc("navrh").unwrap().prvky()[0].kluc("polozka").unwrap().clone();
+    assert_eq!(p.kluc("stanica").and_then(Json::text).as_deref(), Some("Stanica s archívom"));
+    assert_eq!(p.kluc("dlzka_s").and_then(Json::cele), Some(3600));
+    // skúšobný server prúd nedá – stopy sa nezistia, ale nič sa nezasekne a dá sa skúsiť znova
+    let stav = |o: &Json| o.kluc("navrh").unwrap().prvky()[0].kluc("stav").and_then(Json::text).unwrap();
+    s.cakaj(stahovanie, |o| stav(o) == "chyba");
+    let kluc = o.kluc("navrh").unwrap().prvky()[0].kluc("kluc").and_then(Json::text).unwrap();
+    s.ok(&format!(r#"{{"prikaz":"navrh","urob":"znova","kluc":"{kluc}"}}"#));
+    s.cakaj(stahovanie, |o| stav(o) == "chyba");
+    s.ok(&klik);
+    assert_eq!(dlzky(&s.ok(stahovanie)), (0, 0));
+    // z frontu do sťahovania až na príkaz
+    s.ok(&klik);
+    s.ok(r#"{"prikaz":"navrh","urob":"vsetko"}"#);
+    assert_eq!(dlzky(&s.ok(stahovanie)), (0, 1));
+
+    // nastavenia a kľúče
+    let n = s.ok(&format!(r#"{{"prikaz":"nastav","kluc":"tmdb","hodnota":"{KLUC}"}}"#));
+    assert!(ano(&n, "tmdb") && !ano(&n, "histra"));
+    let n = s.ok(r#"{"prikaz":"nastav","kluc":"jazyky","hodnota":"slk,ces,eng"}"#);
+    assert_eq!(n.kluc("jazyky").and_then(Json::text).as_deref(), Some("slk, ces, eng"));
+    assert!(s.prikaz(r#"{"prikaz":"nastav","kluc":"predstih_min","hodnota":"999"}"#).kluc("chyba").is_some());
+    s.ok(r#"{"prikaz":"otvor_priecinok"}"#);
+    s.cakaj(stahovanie, |_| !s.ziadosti.lock().unwrap().is_empty());
+    assert!(
+        s.prikaz("nie je json").kluc("chyba").is_some()
+            && s.prikaz(r#"{"prikaz":"x"}"#).kluc("chyba").is_some()
+    );
+    s.h.ukonci();
+    let v = s.vypis.lock().unwrap();
+    assert!(!v.is_empty() && !v.contains(HESLO) && !v.contains(MENO) && !v.contains(KLUC));
+}

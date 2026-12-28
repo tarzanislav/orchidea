@@ -4,7 +4,7 @@
 //! vypnutý) a typografia pre monitor (`vzhlad::miery` – TEXT, NADPIS …, nie TV). Každý klikateľný prvok sa tu aj
 //! zaregistruje ako cieľ myši ([`Ciel`]) – geometria kreslenia a myši je tá istá.
 
-pub(super) mod program;
+pub(in crate::riadenie) mod program;
 
 use super::akcie::{DruhFormulara, nazov_akcie};
 use super::geometria::{

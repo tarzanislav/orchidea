@@ -17,6 +17,7 @@
 //! Heslo je len v [`Ucet`] (v pamäti) – nikdy na obrazovke ani v denníku.
 
 mod akcie;
+mod most;
 pub mod pc;
 mod tvprogram;
 mod ucty;
@@ -189,7 +190,9 @@ pub struct Riadenie {
     z_tv_programu: std::collections::HashSet<String>,
     /// H473: výsledky sondy stôp (kľúč položky) a posledná chyba sondy
     sondy: std::collections::HashMap<String, lyra_stiahnutie::SondaStop>,
-    sonda_chyba: Option<(String, String)>,
+    chyby_sond: std::collections::HashMap<String, String>,
+    /// položka, ktorej stopy sa práve zisťujú (naraz najviac jedna)
+    sonda_zadana: Option<String>,
     tajne: crate::tajne::UloziskoTajnych,
     token_sluzby: Option<String>,
     token_tmdb: Option<String>,
@@ -308,6 +311,7 @@ impl Riadenie {
         let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud);
         let nastavenia = Nastavenia::nacitaj(&p.priecinok);
         rad.nastav_prebalenie(&nastavenia.jazyky, nastavenia.kapitoly, nastavenia.kapitoly_min);
+        rad.nastav_tempo(nastavenia.tempo);
         // prvé spustenie: priečinok sťahovania (Videá\ORCHIDEA) a nastavenia si ORCHIDEA vytvorí sama
         if !p.priecinok.join(crate::nastavenia::SUBOR).exists() {
             let _ = nastavenia.uloz(&p.priecinok);
@@ -364,7 +368,8 @@ impl Riadenie {
             trvale: Vec::new(),
             z_tv_programu: std::collections::HashSet::new(),
             sondy: std::collections::HashMap::new(),
-            sonda_chyba: None,
+            chyby_sond: std::collections::HashMap::new(),
+            sonda_zadana: None,
             tajne: p.tajne,
             token_sluzby,
             token_tmdb,
@@ -646,6 +651,7 @@ impl Riadenie {
             self.pc_zmena_radu();
         }
         self.cas();
+        self.dopln_sondy();
         self.zmena
     }
 

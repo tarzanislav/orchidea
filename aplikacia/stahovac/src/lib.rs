@@ -39,6 +39,9 @@ pub mod cas;
 pub mod cas_servera;
 pub mod dennik;
 pub mod historia_programu;
+pub mod hostitel;
+#[cfg(windows)]
+pub mod jediny_win;
 pub mod katalog;
 pub mod katalog_stanic;
 pub mod klavesy;

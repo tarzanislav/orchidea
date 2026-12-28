@@ -4,3 +4,6 @@
 .DS_Store
 Thumbs.db
 __pycache__/
+pc/okno/stranka/
+pc/okno/target/
+pc/okno/gen/

@@ -14,14 +14,14 @@ use orchidea_tvprogram::model::{Druh as DruhRelacie, Relacia};
 use std::collections::{HashMap, HashSet};
 
 /// Koľko dní dozadu a dopredu sa dá vybrať.
-pub(in crate::riadenie::pc) const DNI_DOZADU: i64 = 30;
+pub(in crate::riadenie) const DNI_DOZADU: i64 = 30;
 const DNI_DOPREDU: i64 = 7;
 /// Televízny deň začína o piatej.
 const RANO_S: i64 = 5 * 3600;
 /// Pás „práve beží“ (pásy 0 – 3 sú odvysielané časti dňa, 5 – 8 tie, čo ešte len prídu).
-pub(in crate::riadenie::pc) const PAS_TERAZ: u8 = 4;
+pub(in crate::riadenie) const PAS_TERAZ: u8 = 4;
 /// Pás „večer“ – otvorí sa pri inom dni než dnes.
-pub(in crate::riadenie::pc) const PAS_VECER: u8 = 2;
+pub(in crate::riadenie) const PAS_VECER: u8 = 2;
 const PASY: [&str; 5] = ["Dopoludnia", "Popoludní", "Večer", "V noci", "Práve beží"];
 
 /// Najmenšia šírka stĺpca stanice, hlavička stanice, hlavička pásu, medzera medzi reláciami.
@@ -39,7 +39,7 @@ fn meno_pasu(pas: u8) -> &'static str {
 }
 
 /// Televízny deň (číslo miestneho dňa, ktorý sa začal o piatej ráno).
-pub(in crate::riadenie::pc) fn televizny_den(t: i64, pasmo_min: i32) -> i64 {
+pub(in crate::riadenie) fn televizny_den(t: i64, pasmo_min: i32) -> i64 {
     crate::cas::den_miestne(t - RANO_S, pasmo_min)
 }
 
@@ -74,11 +74,11 @@ fn stitok_dna(den: i64, dnes: i64) -> String {
 
 /// Čo sa s reláciou dá urobiť alebo čo sa s ňou deje.
 #[derive(Debug, Clone, PartialEq)]
-enum StavBunky {
+pub(in crate::riadenie) enum StavBunky {
     /// odvysielaná a v archíve stanice – klik ju stiahne
     Stiahnut,
-    /// v návrhu, v rade, sťahuje sa, stiahnutá … (text)
-    Uloha(String),
+    /// v návrhu, v rade, sťahuje sa, stiahnutá … (text, podiel stiahnutého)
+    Uloha(String, Option<f32>),
     /// označená, stiahne sa po odvysielaní
     Oznacena,
     /// ešte len príde alebo práve beží
@@ -97,7 +97,7 @@ struct Bunka<'a> {
 }
 
 /// Slovo druhu relácie; druh „zábava“ bez žánru znamená, že ho stanica neuviedla.
-fn slovo_druhu(r: &Relacia) -> Option<&'static str> {
+pub(in crate::riadenie) fn slovo_druhu(r: &Relacia) -> Option<&'static str> {
     Some(match r.druh {
         DruhRelacie::Film => "film",
         DruhRelacie::Serial => "seriál",
@@ -113,9 +113,12 @@ fn slovo_druhu(r: &Relacia) -> Option<&'static str> {
 
 impl Riadenie {
     /// Stav sťahovaní podľa kľúča položky – jeden prechod radu na snímku.
-    fn stavy_stahovania(&self) -> HashMap<String, String> {
-        let mut v: HashMap<String, String> =
-            self.navrh.iter().map(|p| (p.zaznam.kluc(), "v časti Na stiahnutie".to_string())).collect();
+    pub(in crate::riadenie) fn stavy_stahovania(&self) -> HashMap<String, (String, Option<f32>)> {
+        let mut v: HashMap<String, (String, Option<f32>)> = self
+            .navrh
+            .iter()
+            .map(|p| (p.zaznam.kluc(), ("v časti Na stiahnutie".to_string(), None)))
+            .collect();
         for u in self.rad.snimka() {
             let t = match &u.stav {
                 StavUlohy::Caka => "čaká na stiahnutie".into(),
@@ -127,22 +130,23 @@ impl Riadenie {
                 StavUlohy::Hotova => "stiahnuté".into(),
                 StavUlohy::Chyba(_) => "sťahovanie zlyhalo".into(),
             };
-            v.insert(u.kluc().to_string(), t);
+            let podiel = matches!(u.stav, StavUlohy::Bezi).then(|| u.pokrok.podiel()).flatten();
+            v.insert(u.kluc().to_string(), (t, podiel));
         }
         v
     }
 
-    fn stav_bunky(
+    pub(in crate::riadenie) fn stav_bunky(
         &self,
         st: usize,
         r: &Relacia,
         teraz: i64,
-        ulohy: &HashMap<String, String>,
+        ulohy: &HashMap<String, (String, Option<f32>)>,
         oznacene: &HashSet<(&str, i64)>,
     ) -> StavBunky {
         let s = &self.stanice[st];
-        if let Some(t) = ulohy.get(&format!("archiv:{}:{}", s.id, r.od)) {
-            return StavBunky::Uloha(t.clone());
+        if let Some((t, p)) = ulohy.get(&format!("archiv:{}:{}", s.id, r.od)) {
+            return StavBunky::Uloha(t.clone(), *p);
         }
         if oznacene.contains(&(r.stanica.as_str(), r.od)) {
             return StavBunky::Oznacena;
@@ -263,7 +267,7 @@ impl Riadenie {
                 let riadky = zalom(&r.nazov, w - CAS - 32.0, 3, |x| k.sirka(x, TEXT_SILNY));
                 let stav = self.stav_bunky(st, r, teraz, &ulohy, &oznacene);
                 let pod = match &stav {
-                    StavBunky::Uloha(t) => t.clone(),
+                    StavBunky::Uloha(t, _) => t.clone(),
                     StavBunky::Oznacena => "stiahne sa po odvysielaní".into(),
                     _ => {
                         let d = crate::cas::dlzka((r.do_ - r.od).max(0) as u64);
@@ -377,7 +381,7 @@ impl Riadenie {
         let nejde = matches!(b.stav, StavBunky::Nedostupna(_));
         let stm = kr.stav(&a, nejde);
         let pod_mysou = matches!(stm, Stav::PodMysou | Stav::Stlaceny);
-        let zvyraznena = matches!(b.stav, StavBunky::Uloha(_) | StavBunky::Oznacena);
+        let zvyraznena = matches!(b.stav, StavBunky::Uloha(..) | StavBunky::Oznacena);
         let vypln = match (zvyraznena, pod_mysou) {
             (true, true) => Some(zmiesaj(t.plocha, t.akcent, 120)),
             (true, false) => Some(zmiesaj(t.plocha, t.akcent, 80)),
@@ -416,10 +420,10 @@ impl Riadenie {
             prvky::zameranie(kr.k, t, o.x, o.y, o.w, o.h, R_MALE);
         }
         let bublina = match &b.stav {
-            StavBunky::Stiahnut => Some("Stiahnuť do počítača"),
+            StavBunky::Stiahnut => Some("Pridať do Na stiahnutie"),
             StavBunky::Nedostupna(d) => Some(d.as_str()),
             StavBunky::Oznacena => Some("Klikom označenie zrušíš"),
-            StavBunky::Neodvysielana | StavBunky::Uloha(_) => None,
+            StavBunky::Neodvysielana | StavBunky::Uloha(..) => None,
         };
         kr.ciel(o, a, if nejde { KurzorPc::Sipka } else { KurzorPc::Ruka }, bublina, nejde);
     }

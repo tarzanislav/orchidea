@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - "a-stahovanie-**"
+      - "pc-rozhranie"
     paths:
       - "aplikacia/stahovac/**"
       - "lyra/stiahnutie/**"
@@ -13,6 +14,7 @@ on:
       - "tvprogram/**"
       - "tv/**"
       - "siet/**"
+      - "pc/**"
       - ".github/workflows/orchidea-windows.yml"
   workflow_dispatch:
 
@@ -65,3 +67,55 @@ jobs:
         with:
           name: stahovac-windows-x64
           path: baliky
+
+  okno:
+    name: ORCHIDEA s novým rozhraním – inštalátor a ZIP
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Rozhranie
+        working-directory: pc/rozhranie
+        shell: bash
+        run: npm ci --no-audit --no-fund && npm run check && npm run slova && npm run program
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            pc/okno/target
+          key: okno-${{ hashFiles('pc/okno/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Program a inštalátor
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.1
+          cd pc/okno && "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci --bundles nsis -- --locked
+      - name: Samotest okna a snímka
+        shell: pwsh
+        run: ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest"
+      - name: Skúška inštalácie a odinštalovania
+        shell: pwsh
+        run: ./nastroje/skuska_instalacie.ps1 (Get-ChildItem pc/okno/target/release/bundle/nsis/*-setup.exe).FullName "$env:RUNNER_TEMP/instalacia"
+      - name: Balík
+        shell: bash
+        run: |
+          b=hotove && mkdir -p $b
+          cp pc/okno/target/release/bundle/nsis/*-setup.exe $b/ORCHIDEA-instalator.exe
+          mkdir -p z/ORCHIDEA && cp pc/okno/target/release/ORCHIDEA.exe LICENSE z/ORCHIDEA/
+          (cd z && 7z a -tzip ../$b/ORCHIDEA-bez-instalacie.zip ORCHIDEA >/dev/null)
+          printf 'commit %s\r\n' "${GITHUB_SHA::7}" > $b/verzia.txt
+          (cd $b && sha256sum *) | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orchidea-windows
+          path: hotove
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snimka-okna
+          path: ${{ runner.temp }}/samotest/*.png
+          if-no-files-found: ignore

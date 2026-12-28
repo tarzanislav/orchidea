@@ -1,0 +1,44 @@
+/** Spojenie s programom: príkazy a udalosti vo formáte JSON. V okne cez Tauri, pri vývoji cez miestny server
+ *  (`rozhranie_server`). Heslá a kľúče idú len smerom do programu, späť nikdy. */
+interface Tauri { core: { invoke<T>(prikaz: string, v?: Record<string, unknown>): Promise<T> } }
+const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
+
+export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string }
+export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean }
+export interface Kategoria { id: string; meno: string }
+export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna'; popis: string | null; podiel: number | null }
+export interface ProgramStanice { kluc: string; chyba: boolean; relacie: Relacia[] | null }
+export interface Program { dnes: number; den: number; teraz: number; stanice: ProgramStanice[] }
+export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine'; meno: string; podrobnosti: string; zapisatelna: boolean; dovod: string | null; oznacena: boolean }
+export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
+export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[] }
+export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
+export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; priecinok: string }
+export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string }
+
+async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
+  if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)
+  return (await fetch(`/${cesta}`, { method: 'POST', body: text })).text()
+}
+let oznam: (t: string) => void = () => {}
+export const naOznam = (f: (t: string) => void) => (oznam = f)
+
+/** Príkaz programu; chyba je text pre človeka. */
+export async function prikaz<T = null>(meno: string, v: Record<string, unknown> = {}): Promise<T> {
+  const o = JSON.parse(await posli('most', JSON.stringify({ prikaz: meno, ...v }))) as { ok?: T; chyba?: string; oznam?: string }
+  if (o.oznam) oznam(o.oznam)
+  if (o.chyba !== undefined) throw new Error(o.chyba)
+  return o.ok as T
+}
+/** Čaká na udalosti; po každej zavolá `zmena`. */
+export async function pocuvaj(zmena: () => void) {
+  for (;;) {
+    try {
+      const v = JSON.parse(await posli('udalost', '')) as { oznam: string | null }[]
+      for (const u of v) if (u.oznam) oznam(u.oznam)
+      if (v.length) zmena()
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+  }
+}

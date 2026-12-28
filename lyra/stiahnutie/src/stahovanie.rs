@@ -32,6 +32,7 @@ use crate::http::{self, RozsahObsahu};
 use crate::kapitoly;
 use crate::plan::{DruhStiahnutia, Forma, Kandidat, Orezanie, PlanStiahnutia, Spracovanie};
 use crate::prebalenie::{Prebalovac, StavStopy, VolbyPrebalenia, ZaznamStopy};
+use crate::sonda::{StopaZdroja, sonda_stop};
 use crate::stav::StavPokracovania;
 use lyra_iptv::TajnaAdresa;
 use orchidea_media::DruhStopy;
@@ -56,6 +57,10 @@ const KROK_CAKANIA_MS: u64 = 250;
 const NAJDLHSI_RETRY_AFTER_MS: u64 = 3_600_000;
 /// Udalosť pokroku najviac raz za toľko ms.
 const POKROK_KAZDYCH_MS: u128 = 500;
+/// O koľko smie sťahovanie zaostať za šetrným tempom, kým sa meranie začne odznova.
+const ZDRZANIE_TEMPA_MS: u64 = 30_000;
+/// Z koľkých prijatých bajtov sa zistia stopy pre obrazovku (prvý a druhý pokus).
+const STOPY_Z_BAJTOV: [u64; 2] = [3 << 20, 8 << 20];
 /// Koľko bajtov začiatku surového súboru sa prezrie pri hľadaní prvého PTS.
 const HLADANIE_PTS: usize = 4 << 20;
 
@@ -183,6 +188,8 @@ pub enum Udalost {
         segmentov: Option<u64>,
         rychlost_bps: u64,
     },
+    /// Stopy, ktoré sa práve sťahujú – raz za beh, z už prijatých údajov (bez ďalšej požiadavky na server).
+    Stopy(Vec<StopaZdroja>),
     Hotovo {
         subor: PathBuf,
         trvanie_ms: i64,
@@ -287,6 +294,9 @@ pub struct VolbyStahovania {
     /// archív: keď sa čas prvého segmentu líši od žiadaného začiatku o viac ako [`NAJVIAC_POSUN_PDT_S`], skončiť pred
     /// sťahovaním chybou [`DruhChyby::CasServera`] (hostiteľ opraví posun času servera)
     pub over_cas_servera: bool,
+    /// šetrné tempo prúdu HLS: najviac toľkonásobok rýchlosti pozerania, medzi segmentmi sa čaká (server má pokoj);
+    /// `None` = naplno
+    pub tempo: Option<u32>,
 }
 
 impl Default for VolbyStahovania {
@@ -305,6 +315,7 @@ impl Default for VolbyStahovania {
             oprava_orezania: None,
             strop_toku_bps: None,
             over_cas_servera: false,
+            tempo: None,
         }
     }
 }
@@ -424,6 +435,10 @@ struct Kontext<'a> {
     hls_adresa: Option<TajnaAdresa>,
     /// H479: posun orezania podľa `EXT-X-PROGRAM-DATE-TIME`
     posun_pdt: Option<(i64, bool)>,
+    /// koľko pokusov zistiť stopy už bolo (po úspechu ďalší nie je)
+    pokusov_stop: usize,
+    /// odkedy sa meria tempo: čas a stiahnutý obsah (ms)
+    tempo_od: Option<(u64, u64)>,
 }
 
 struct Beh<'a, S: SietStiahnutia> {
@@ -465,6 +480,8 @@ pub fn stiahni<S: SietStiahnutia>(
             subory_stop: Vec::new(),
             hls_adresa: None,
             posun_pdt: None,
+            pokusov_stop: 0,
+            tempo_od: None,
         },
     };
     let vysledok = b.vykonaj();
@@ -766,6 +783,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
                 self.k.stav.trvanie_ms += s.trvanie_ns / 1_000_000;
                 self.k.uloz_stav()?;
                 self.k.pokrok(true);
+                self.drz_tempo()?;
                 if potrebne_ms.is_some_and(|p| self.k.stav.trvanie_ms >= p) {
                     return Ok(());
                 }
@@ -787,6 +805,22 @@ impl<S: SietStiahnutia> Beh<'_, S> {
             }
             (z, nacitane_ms) = self.nacitaj_zoznam(&mut adresa)?;
         }
+    }
+
+    /// Šetrné tempo: keď je stiahnutého obsahu viac, než dovolí [`VolbyStahovania::tempo`], počká (bez spojenia).
+    fn drz_tempo(&mut self) -> Result<(), Zlyhanie> {
+        let Some(tempo) = self.k.volby.tempo.filter(|t| *t > 0) else { return Ok(()) };
+        let (teraz, obsah) = (self.siet.teraz_ms(), u64::try_from(self.k.stav.trvanie_ms).unwrap_or(0));
+        let (t0, o0) = *self.k.tempo_od.get_or_insert((teraz, obsah));
+        let ma_trvat = obsah.saturating_sub(o0) / u64::from(tempo);
+        let trva = teraz.saturating_sub(t0);
+        if trva > ma_trvat + ZDRZANIE_TEMPA_MS {
+            // po pauze alebo výpadku sa zameškané nedobieha
+            self.k.tempo_od = Some((teraz, obsah));
+        } else if ma_trvat > trva {
+            self.cakaj(ma_trvat - trva)?;
+        }
+        Ok(())
     }
 
     fn pokus_segment(&mut self, s: &Segment, prvy: bool) -> Pokus<()> {
@@ -915,6 +949,34 @@ impl Kontext<'_> {
             rychlost_bps,
         };
         (self.udalost)(&u);
+        self.ohlas_stopy_suboru();
+    }
+
+    /// Oznámi stopy, ktoré sa sťahujú (podľa výberu používateľa).
+    fn ohlas_stopy(&mut self, stopy: Vec<StopaZdroja>) {
+        let pv = &self.volby.prebalenie;
+        let v = stopy
+            .into_iter()
+            .filter(|s| pv.vyber.berie(s.id) && (!pv.len_zvuk || s.druh == Some(crate::mkv::DruhMkv::Zvuk)))
+            .collect();
+        self.pokusov_stop = STOPY_Z_BAJTOV.len();
+        (self.udalost)(&Udalost::Stopy(v));
+    }
+
+    /// Stopy z už stiahnutého začiatku jedného súboru alebo prúdu.
+    fn ohlas_stopy_suboru(&mut self) {
+        let Some(&treba) = STOPY_Z_BAJTOV.get(self.pokusov_stop) else { return };
+        if !self.stav.stopy.is_empty() || self.stav.bajtov < treba {
+            return;
+        }
+        self.pokusov_stop += 1;
+        let mut z = Vec::new();
+        let precitane = File::open(&self.cesty.surovy).and_then(|f| f.take(treba).read_to_end(&mut z));
+        if precitane.is_ok()
+            && let Ok(s) = sonda_stop(&z, self.stav.celkom)
+        {
+            self.ohlas_stopy(s.stopy);
+        }
     }
 
     /// Zápis prijatých bajtov do surového súboru.

@@ -9,7 +9,7 @@
 
 use lyra_iptv::TajnaAdresa;
 use lyra_stiahnutie::{
-    ChybaSondy, PlanStiahnutia, Rozsah, SietStiahnutia, SondaStop, sonda_stop, sonda_stop_casti,
+    ChybaSondy, PlanStiahnutia, Rozsah, SietStiahnutia, SondaStop, StopaZdroja, sonda_stop, sonda_stop_casti,
 };
 use orchidea_tv::tvprogram::{DruhStopyNavrhu, RiadokStopy};
 use std::io::Read;
@@ -121,46 +121,52 @@ pub fn sonda_planu(siet: &mut dyn SietStiahnutia, plan: &PlanStiahnutia) -> Resu
 
 /// Riadky obrazovky výberu stôp zo sondy (všetky zapísateľné označené).
 pub fn riadky_stop(s: &SondaStop) -> Vec<RiadokStopy> {
+    s.stopy.iter().map(riadok_stopy).collect()
+}
+
+/// Jedna stopa pre obrazovku.
+pub fn riadok_stopy(x: &StopaZdroja) -> RiadokStopy {
     use lyra_stiahnutie::DruhMkv;
-    s.stopy
-        .iter()
-        .map(|x| {
-            let druh = match x.druh {
-                Some(DruhMkv::Video) => DruhStopyNavrhu::Obraz,
-                Some(DruhMkv::Zvuk) => DruhStopyNavrhu::Zvuk,
-                Some(DruhMkv::Titulky) => DruhStopyNavrhu::Titulky,
-                _ => DruhStopyNavrhu::Ine,
-            };
-            let mut p = vec![x.kodek.clone()];
-            if let (Some(w), Some(h)) = (x.sirka, x.vyska) {
-                p.push(format!("{w} × {h}"));
-            }
-            if let Some(k) = x.kanalov {
-                p.push(format!("{k} kanály"));
-            }
-            for (ano, t) in [
-                (x.predvolena, "predvolená"),
-                (x.vynutena, "vynútené"),
-                (x.pre_nepocujucich, "pre nepočujúcich"),
-                (x.pre_nevidiacich, "pre nevidiacich"),
-                (x.komentar, "komentár"),
-            ] {
-                if ano {
-                    p.push(t.into());
-                }
-            }
-            if let Some(z) = &x.meno_zdroja {
-                p.push(format!("v zdroji „{z}“"));
-            }
-            RiadokStopy {
-                id: x.id,
-                druh,
-                meno: x.meno.clone(),
-                podrobnosti: p.join(" · "),
-                zapisatelna: x.zapisatelna,
-                dovod: x.dovod.clone(),
-                oznacena: x.oznacena && x.zapisatelna,
-            }
-        })
-        .collect()
+    let druh = match x.druh {
+        Some(DruhMkv::Video) => DruhStopyNavrhu::Obraz,
+        Some(DruhMkv::Zvuk) => DruhStopyNavrhu::Zvuk,
+        Some(DruhMkv::Titulky) => DruhStopyNavrhu::Titulky,
+        _ => DruhStopyNavrhu::Ine,
+    };
+    let mut p = vec![x.kodek.clone()];
+    if let (Some(w), Some(h)) = (x.sirka, x.vyska) {
+        p.push(format!("{w} × {h}"));
+    }
+    if let Some(k) = x.kanalov {
+        p.push(format!("{k} kanály"));
+    }
+    for (ano, t) in [
+        (x.predvolena, "predvolená"),
+        (x.vynutena, "vynútené"),
+        (x.pre_nepocujucich, "pre nepočujúcich"),
+        (x.pre_nevidiacich, "pre nevidiacich"),
+        (x.komentar, "komentár"),
+    ] {
+        if ano {
+            p.push(t.into());
+        }
+    }
+    if let Some(z) = &x.meno_zdroja {
+        p.push(format!("v zdroji „{z}“"));
+    }
+    p.retain(|t| !t.is_empty());
+    RiadokStopy {
+        id: x.id,
+        druh,
+        // v súbore sa vynútené titulky volajú vždy len „Forced“, človek potrebuje vidieť aj jazyk
+        meno: if x.meno == lyra_stiahnutie::pravidla::MENO_VYNUTENYCH {
+            format!("{} – {}", x.meno_jazyka, x.meno)
+        } else {
+            x.meno.clone()
+        },
+        podrobnosti: p.join(" · "),
+        zapisatelna: x.zapisatelna,
+        dovod: x.dovod.clone(),
+        oznacena: x.oznacena && x.zapisatelna,
+    }
 }

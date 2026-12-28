@@ -255,6 +255,16 @@ pub fn sonda_hls(text: &str, strop_toku_bps: Option<u64>) -> Result<SondaStop, C
     Ok(SondaStop { format: FormatZdroja::Hls, stopy, trvanie_ms: None, kapitol_zdroja: 0 })
 }
 
+/// Stopy vydaní pre obrazovku sťahovania (mená podľa pravidiel, kodek a rozlíšenie pri nich zoznam neudáva).
+pub(crate) fn stopy_zdroja(stopy: &[StopaHls]) -> Vec<StopaZdroja> {
+    let kandidati = stopy
+        .iter()
+        .enumerate()
+        .map(|(i, s)| stopa_na_zapis(s.id, i, s.druh, &codec_id(&[], s.druh), &s.popis));
+    let (v, _) = prebalenie::vyber_a_uprav(kandidati.collect(), &VolbyPrebalenia::default(), None);
+    v.iter().map(crate::sonda::polozka).collect()
+}
+
 /// Text je zoznam HLS (`#EXTM3U` na začiatku, aj s BOM a medzerami).
 pub fn je_zoznam_hls(d: &[u8]) -> bool {
     let d = d.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(d);

@@ -15,7 +15,7 @@
 
 mod akcie;
 pub mod geometria;
-mod kreslenie;
+pub(super) mod kreslenie;
 pub mod pole;
 
 pub use geometria::Obd;
@@ -515,6 +515,11 @@ impl Pc {
     }
 
     // ------------------------------------------------------------------------- čítanie (aj skúšky)
+
+    /// Zoznam staníc už prišiel?
+    pub fn ma_stanice(&self) -> bool {
+        self.nacitane
+    }
 
     pub fn sekcia(&self) -> SekciaPc {
         self.sekcia

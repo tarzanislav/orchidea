@@ -407,6 +407,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
             .and_then(|i| bezne[i].zoznam.as_ref())
             .and_then(|z| z.segmenty.first()?.cas_programu.as_deref().and_then(cas_programu_ms));
         self.over_cas_archivu(pdt_ms)?;
+        self.k.ohlas_stopy(crate::hls_vydania::stopy_zdroja(&stopy));
         // hranica sťahovania: koniec relácie (orezanie, posunuté podľa PDT) alebo dĺžka okna
         let hranica_ms: Option<u64> = match (self.k.volby.orezat, self.k.plan.orezanie) {
             (true, Some(o)) => {
@@ -560,7 +561,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
         }
         self.k.uloz_stav()?;
         self.k.pokrok(true);
-        Ok(())
+        self.drz_tempo()
     }
 }
 

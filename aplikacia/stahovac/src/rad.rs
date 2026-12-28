@@ -30,6 +30,7 @@ use lyra_stiahnutie::{
     VolbyKapitol, VolbyKniznice, VolbyPrebalenia, VolbyStahovania, VyberStop, uloz_do_kniznice,
 };
 use orchidea_media::DruhStopy;
+use orchidea_tv::tvprogram::RiadokStopy;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -144,6 +145,8 @@ pub struct Uloha {
     /// H476: čísla účtov, na ktorých sa položka v tomto behu nenašla alebo zlyhala, a posledný dôvod
     pub skusane: Vec<u32>,
     pub dovod: Option<String>,
+    /// stopy, ktoré sa sťahujú (z prijatých údajov, bez ďalšieho spojenia); prázdne = ešte sa nevie
+    pub stopy: Vec<RiadokStopy>,
 }
 
 impl Uloha {
@@ -544,6 +547,13 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                 Ok(()) => {
                     let mut posledne = Instant::now() - ODSTUP_POKROKU;
                     let mut pokrok = |u: &Udalost| {
+                        if let Udalost::Stopy(v) = u {
+                            if let Some(x) = zamkni(s).ulohy.iter_mut().find(|x| x.id == id) {
+                                x.stopy = v.iter().map(crate::sonda::riadok_stopy).collect();
+                            }
+                            (k.zobud)();
+                            return;
+                        }
                         let Udalost::Pokrok { bajtov, celkom, segment, segmentov, rychlost_bps } = *u else {
                             return;
                         };
@@ -835,7 +845,9 @@ impl Rad {
 
     /// **H473:** preferované jazyky dabingu a automatické kapitoly (každých `kazdych_min` minút).
     pub fn nastav_prebalenie(&self, jazyky: &[String], kapitoly: bool, kazdych_min: u32) {
-        self.zamok().volby = VolbyStahovania {
+        let mut q = self.zamok();
+        q.volby = VolbyStahovania {
+            tempo: q.volby.tempo,
             prebalenie: VolbyPrebalenia {
                 preferovane_jazyky: jazyky.to_vec(),
                 kapitoly: VolbyKapitol {
@@ -847,6 +859,11 @@ impl Rad {
             },
             ..VolbyStahovania::default()
         };
+    }
+
+    /// Šetrné tempo ďalších úloh (násobok rýchlosti pozerania, 0 = naplno).
+    pub fn nastav_tempo(&self, tempo: u32) {
+        self.zamok().volby.tempo = (tempo > 0).then_some(tempo);
     }
 
     /// **H480:** názvoslovie mena v knižnici a token TMDB (pôvodný a anglický názov) pre ďalšie úlohy.
@@ -917,6 +934,7 @@ impl Rad {
             ucet: None,
             skusane: Vec::new(),
             dovod: None,
+            stopy: Vec::new(),
         });
         // H476: rozpracované s účtom, ktorý už nie je → ponuka začať znova
         q.over_oznacenia();

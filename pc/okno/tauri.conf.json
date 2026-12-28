@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ORCHIDEA",
+  "mainBinaryName": "ORCHIDEA",
+  "identifier": "io.github.tarzanislav.orchidea",
+  "build": { "frontendDist": "stranka" },
+  "app": {
+    "withGlobalTauri": true,
+    "security": { "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "tarzanislav",
+    "homepage": "https://github.com/tarzanislav/orchidea",
+    "copyright": "Copyright 2026 tarzanislav, licencia Apache-2.0",
+    "shortDescription": "TV program a sťahovanie z IPTV",
+    "category": "Entertainment",
+    "icon": ["ikony/32x32.png", "ikony/128x128.png", "ikony/ORCHIDEA.ico"],
+    "resources": { "../../LICENSE": "licencie/LICENSE.txt" },
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "ikony/ORCHIDEA.ico",
+        "compression": "none",
+        "languages": ["Slovak"],
+        "customLanguageFiles": { "Slovak": "instalator/Slovak.nsh" }
+      }
+    }
+  }
+}

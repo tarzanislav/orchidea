@@ -328,7 +328,7 @@ impl Riadenie {
             (_, false) => "bez automatických kapitol".to_string(),
         };
         let riadok = format!("do {} · {kapitoly}", p.zaznam.priecinok.display());
-        let (stav, stopy) = match (self.sondy.get(&kluc), &self.sonda_chyba) {
+        let (stav, stopy) = match (self.sondy.get(&kluc), self.chyby_sond.get(&kluc)) {
             (Some(s), _) => {
                 let mut v = crate::sonda::riadky_stop(s);
                 if let Some(vyber) = &p.stopy {
@@ -340,7 +340,7 @@ impl Riadenie {
                 }
                 (StavSondy::Hotovo, v)
             }
-            (None, Some((k, e))) if *k == kluc => (StavSondy::Chyba(e.clone()), Vec::new()),
+            (None, Some(e)) => (StavSondy::Chyba(e.clone()), Vec::new()),
             _ if !self.rad.ma_ucty() && self.rad.pracuje() => (
                 StavSondy::Odlozena(
                     "Práve sa sťahuje – stopy zistím, až sťahovanie skončí (jedno spojenie na účet). Stiahnuť môžeš \
@@ -362,6 +362,24 @@ impl Riadenie {
         self.otvor(Obrazovka::Stopy(Box::new(ObrazovkaStop::nova(self.st, u)), kluc));
     }
 
+    /// Okno počítača: položkám frontu „Na stiahnutie“ sa stopy zistia samy – po jednej a len keď sa nič nesťahuje
+    /// (jedno spojenie na účet). Neúspešná sa sama neopakuje.
+    pub(super) fn dopln_sondy(&mut self) {
+        if self.pc.is_none() || self.sonda_zadana.is_some() || self.ucet.is_none() {
+            return;
+        }
+        let bez_stop = |r: &Riadenie, i: usize| {
+            let k = r.navrh[i].zaznam.kluc();
+            !r.sondy.contains_key(&k) && !r.chyby_sond.contains_key(&k)
+        };
+        let Some(i) = (0..self.navrh.len()).find(|&i| bez_stop(self, i)) else { return };
+        if self.udaje_stop(i).is_some_and(|u| u.stav == StavSondy::Caka) {
+            self.sonda_zadana = Some(self.navrh[i].zaznam.kluc());
+            self.spusti_sondu(i);
+            self.zmena = true;
+        }
+    }
+
     /// H486: sonda stôp položky návrhu `i`, ak ešte nebola (spoločné pre TV aj okno PC); vráti údaje pred sondou.
     pub(super) fn spusti_sondu(&mut self, i: usize) -> Option<UdajeStop> {
         let u = self.udaje_stop(i)?;
@@ -376,7 +394,9 @@ impl Riadenie {
                 Some(Ok(plan)) => {
                     self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::Sonda(kluc.clone(), Box::new(plan)))
                 }
-                Some(Err(e)) => self.sonda_chyba = Some((kluc.clone(), e.to_string())),
+                Some(Err(e)) => {
+                    self.chyby_sond.insert(kluc.clone(), e.to_string());
+                }
                 None => {}
             }
         }
@@ -385,6 +405,7 @@ impl Riadenie {
 
     /// Výsledok sondy: výber stôp položky (všetky zapísateľné zaškrtnuté, predošlý výber ostane).
     pub(super) fn sonda_prisla(&mut self, kluc: String, r: Result<SondaStop, String>) {
+        self.sonda_zadana.take_if(|k| *k == kluc);
         match r {
             Ok(s) => {
                 if let Some(p) = self.navrh.iter_mut().find(|p| p.zaznam.kluc() == kluc) {
@@ -406,7 +427,9 @@ impl Riadenie {
                 self.sondy.insert(kluc.clone(), s);
                 self.uloz_stopy();
             }
-            Err(e) => self.sonda_chyba = Some((kluc.clone(), e)),
+            Err(e) => {
+                self.chyby_sond.insert(kluc.clone(), e);
+            }
         }
         let i = self.navrh.iter().position(|p| p.zaznam.kluc() == kluc);
         if let (Obrazovka::Stopy(o, k), Some(i)) = (&self.obrazovka, i)

@@ -11,9 +11,10 @@
 #![windows_subsystem = "windows"]
 
 use orchidea_stahovac::StavUctu;
+use orchidea_stahovac::hostitel::prostredie;
 use orchidea_stahovac::katalog::Katalog;
 use orchidea_stahovac::nastavenia::Nastavenia;
-use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
+use orchidea_stahovac::riadenie::Riadenie;
 use orchidea_stahovac::rozhranie::{
     Aplikacia, Koniec, Konzola, KonzolaSystemu, VykonavacSiete, text_aktivny, text_chyby, zadaj_ucet,
 };
@@ -74,27 +75,6 @@ fn main() {
         let _ = system::citaj_riadok();
     }
     std::process::exit(kod);
-}
-
-/// Prostredie okna: priečinok aplikácie, uložený účet, hodiny, sťahovanie cez sieť.
-fn prostredie() -> Option<Prostredie> {
-    let priecinok = system::priecinok_aplikacie()?;
-    let ucet = if cfg!(windows) {
-        Ucet::nacitaj(&priecinok.join(ucet::SUBOR_UCTU)).ok().flatten()
-    } else {
-        Ucet::z_prostredia()
-    };
-    Some(Prostredie {
-        priecinok,
-        ucet,
-        hodiny: system::teraz,
-        pasmo_min: system::posun_miestneho_casu_min(),
-        uloz_ucet: |u, p| u.uloz(&p.join(ucet::SUBOR_UCTU)),
-        stahovac: orchidea_stahovac::rad::stahovac_siete(),
-        vyber_priecinka: false,
-        tajne: orchidea_stahovac::tajne::DPAPI,
-        ucty: orchidea_stahovac::ucty_stahovania::DPAPI,
-    })
 }
 
 /// Okno (Windows).

@@ -584,7 +584,7 @@ fn nastavenia_formularom_a_tv_program() {
     assert_eq!(o.r.meno_obrazovky(), "ucty");
     o.klaves(vk::ESC, false, false);
     assert_eq!(o.r.meno_obrazovky(), "uvod");
-    // TV program – stĺpce staníc: predvčerom a včera z archívu, klik na odvysielanú reláciu ju hneď sťahuje
+    // TV program – stĺpce staníc: predvčerom a včera z archívu, klik na odvysielanú reláciu ju dá do frontu
     o.klik(&Akcia::Sekcia(SekciaPc::TvProgram));
     assert!(o.ma(&Akcia::TvPas(4)) && o.ma(&Akcia::TvDen(-1)) && o.ma(&Akcia::OtvoritArchiv(0)));
     let bunky = |o: &Okno, st: usize| -> Vec<Akcia> {
@@ -609,14 +609,13 @@ fn nastavenia_formularom_a_tv_program() {
     let c = o.pc().snimka().ciele.iter().find(|c| matches!(c.akcia, Akcia::TvBunka(1, _))).unwrap().clone();
     assert!(c.vypnuty && c.bublina.as_deref().is_some_and(|b| b.contains("nemá archív")), "{c:?}");
     let v = bunky(&o, 0);
-    let pred = o.r.rad().snimka().len();
+    let (pred, vo_fronte) = (o.r.rad().snimka().len(), o.r.navrh().len());
     o.klik(&v[0]);
-    assert_eq!(o.r.rad().snimka().len(), pred + 1, "jeden klik = v rade sťahovaní");
-    assert!(o.r.oznacene().relacie().is_empty(), "označenie po zaradení nezostane");
-    let Akcia::TvBunka(_, zac) = v[0] else { unreachable!() };
-    assert!(o.r.rad().obsahuje(&format!("archiv:42:{zac}")));
+    assert_eq!(o.r.rad().snimka().len(), pred, "klik ešte nesťahuje");
+    assert_eq!(o.r.navrh().len(), vo_fronte + 1, "jeden klik = vo fronte Na stiahnutie");
     o.klik(&v[0]);
-    assert_eq!(o.r.rad().snimka().len(), pred + 1, "druhý klik reláciu nezdvojí");
+    assert_eq!(o.r.navrh().len(), vo_fronte, "druhý klik ju odoberie");
+    assert!(o.r.oznacene().relacie().is_empty(), "označenie po odobratí nezostane");
     // pravé tlačidlo: ponuka druhej relácie, výber stôp ju dá do Na stiahnutie
     let (x, y) = o.bod(&v[1]);
     o.r.pc_mys(MysPc::Prave { x, y });

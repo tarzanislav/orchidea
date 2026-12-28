@@ -284,6 +284,37 @@ fn archiv_hls_fmp4_vsetky_vydania_do_jedneho_mkv() {
     let _ = std::fs::remove_dir_all(&kam);
 }
 
+/// Stopy sa ohlásia hneď na začiatku (bez ďalšej požiadavky) a šetrné tempo medzi segmentmi čaká.
+#[test]
+fn stopy_na_zaciatku_a_setrne_tempo() {
+    let s = server(OKNO);
+    let beh = |tempo: Option<u32>, vyber: VyberStop, meno: &str| {
+        let kam = priecinok(meno);
+        let mut k = Klient::novy();
+        let mut stopy = Vec::new();
+        let v = VolbyStahovania { tempo, ..volby(vyber) };
+        let nie = AtomicBool::new(false);
+        stiahni(&mut k, &plan(&s), &kam, &v, &nie, &nie, &mut |u| {
+            if let Udalost::Stopy(x) = u {
+                stopy.push(x.iter().map(|t| t.meno.clone()).collect::<Vec<_>>());
+            }
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&kam);
+        (k.cakane_ms, k.casy.len(), stopy)
+    };
+    let (cakane, poziadaviek, stopy) = beh(None, VyberStop::Vsetky, "naplno");
+    assert_eq!(cakane, 0);
+    assert_eq!(stopy.len(), 1, "raz za beh");
+    assert_eq!(stopy[0].len(), 5, "obraz, 3 zvuky, titulky: {stopy:?}");
+    // 4 segmenty po 10 s: od prvého pribudne 30 s obsahu, pri dvojnásobku pozerania aspoň 15 s
+    let (cakane, rovnako, _) = beh(Some(2), VyberStop::Vsetky, "tempo");
+    assert_eq!((cakane, rovnako), (15_000, poziadaviek));
+    // odznačená stopa sa neohlási
+    let (_, _, stopy) = beh(None, VyberStop::Okrem(vec![102]), "vyber");
+    assert_eq!(stopy[0].len(), 4);
+}
+
 /// Server začne archív o hodinu skôr: s overením času sa nič nestiahne a hostiteľ sa dozvie rozdiel; zvyšky pokusu
 /// z iného času sa pri správnom zozname zahodia.
 #[test]
