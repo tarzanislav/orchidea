@@ -213,6 +213,9 @@ pub fn text_chyby_stiahnutia(e: &ChybaStiahnutia) -> String {
         DruhChyby::Prebalenie => format!("Prevod na MKV zlyhal ({}).", e.dovod),
         DruhChyby::Existuje => "Súbor s týmto menom už existuje.".into(),
         DruhChyby::Zrusene => "Sťahovanie je prerušené.".into(),
+        DruhChyby::CasServera => {
+            "Server dáva archív z iného času a program ho nevie opraviť – nič sa nestiahlo.".into()
+        }
     }
 }
 

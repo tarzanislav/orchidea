@@ -201,6 +201,8 @@ pub enum Akcia {
     Tlacidlo(usize),
     Riadok(usize),
     ZavrietHlasenie,
+    /// ďalší vzhľad okna (svetlý, tmavý …)
+    Vzhlad,
     /// clona pod formulárom – kliky mimo formulára sa nikam nedostanú
     Clona,
     /// relácia archívu stanice (výber; dvojklik = Stiahnuť)
@@ -771,10 +773,11 @@ impl Riadenie {
         let mierka = if mierka.is_finite() && mierka > 0.25 { mierka } else { 1.0 };
         let p = self.pr();
         if self.zmena || p.rozmer != (w, h) || (p.mierka - mierka).abs() > 1e-3 {
+            let okolie = self.tema_pc().okolie;
             let k = self.pc_kresli(w as f32 / mierka, h as f32 / mierka, mierka);
             let mut obraz = std::mem::take(&mut self.p().obraz);
             obraz.clear();
-            obraz.resize(w * h, orchidea_vzhlad::tema::TEMY[0].okolie);
+            obraz.resize(w * h, okolie);
             let (kw, kh) = (k.p.sirka.min(w), k.p.vyska.min(h));
             for y in 0..kh {
                 obraz[y * w..y * w + kw].copy_from_slice(&k.p.body[y * k.p.sirka..y * k.p.sirka + kw]);
@@ -793,7 +796,7 @@ impl Riadenie {
         self.pc_volne_miesto();
         let k = {
             let p = self.pr();
-            let mut k = Kreslic::novy(w, h, mierka, orchidea_vzhlad::tema::TEMY[0].okolie);
+            let mut k = Kreslic::novy(w, h, mierka, self.tema_pc().okolie);
             self.kresli_pc(p, &mut k, &mut s);
             k
         };

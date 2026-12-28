@@ -36,6 +36,7 @@
 //! denníka ani chyby.
 
 pub mod cas;
+pub mod cas_servera;
 pub mod dennik;
 pub mod historia_programu;
 pub mod katalog;

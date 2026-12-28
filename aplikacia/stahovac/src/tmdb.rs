@@ -3,11 +3,13 @@
 //!
 //! - **len s tokenom TMDB z Nastavení** (kľúč API v3 ide parametrom `api_key`, token na čítanie v4 poľom
 //!   `Authorization: Bearer …`) – bez tokenu sa TMDB nevolá a meno sa vezme od poskytovateľa očistené od predpôn,
-//! - **jedno krátke volanie na titul**: s TMDB ID detail (`/movie/{id}`, `/tv/{id}`), inak hľadanie podľa názvu
-//!   a roka (`/search/movie`, `/search/tv`); výsledok (aj „nenašlo sa“) sa pamätá v pamäti aplikácie
+//! - **jedno krátke volanie na titul** (pri pôvodnom názve mimo latinky dve): s TMDB ID detail (`/movie/{id}`,
+//!   `/tv/{id}`), inak hľadanie podľa názvu a roka (`/search/movie`, `/search/tv`) s českými názvami – program staníc
+//!   uvádza titul po slovensky alebo česky; výsledok (aj „nenašlo sa“) sa pamätá v pamäti aplikácie
 //!   (`pamat/tmdb-nazvy.txt`), takže ďalší diel toho istého seriálu už na server nejde,
-//! - hľadanie bez roka prijme len jednoznačný výsledok (jediný, alebo s rovnakým názvom) – radšej meno od
-//!   poskytovateľa ako cudzí titul,
+//! - film s rokom: rovnaký názov (rok sa môže líšiť o 1 – výroba a premiéra), inak prvý titul s tým rokom; bez roka
+//!   a pri seriáli (rok v programe je rok série, nie prvého dielu) len jediný výsledok alebo rovnaký názov – radšej
+//!   meno od poskytovateľa ako cudzí titul,
 //! - token ani adresa s ním nejdú do denníka, chýb ani pamäte (kľúč pamäte je len druh, názov a rok).
 
 use crate::pamat::{riadok_textom, riadok_z_textu};
@@ -60,9 +62,9 @@ pub fn cesta(serial: bool, id: Option<u64>, nazov: &str, rok: Option<u32>) -> St
     match id {
         Some(id) => format!("/{druh}/{id}?language=en-US"),
         None => {
-            let mut c = format!("/search/{druh}?query={}&include_adult=false&language=en-US", zakoduj(nazov));
-            if let Some(r) = rok {
-                c.push_str(&format!("&{}={r}", if serial { "first_air_date_year" } else { "year" }));
+            let mut c = format!("/search/{druh}?query={}&include_adult=false&language=cs-CZ", zakoduj(nazov));
+            if let Some(r) = rok.filter(|_| !serial) {
+                c.push_str(&format!("&year={r}"));
             }
             c
         }
@@ -107,19 +109,27 @@ fn rovnaky_nazov(a: &str, b: &str) -> bool {
     !n(a).is_empty() && n(a) == n(b)
 }
 
-/// Výsledok hľadania: s rokom prvý titul s týmto rokom, bez roka len jediný výsledok alebo titul s rovnakým
-/// názvom (pôvodným alebo anglickým).
+/// Výsledok hľadania (pravidlá v hlavičke modulu); `anglicky` je tu názov v jazyku hľadania.
 pub fn rozober_hladanie(telo: &str, serial: bool, nazov: &str, rok: Option<u32>) -> Option<NazvyTmdb> {
     let j = json::rozober(telo.as_bytes()).ok()?;
     let v: Vec<NazvyTmdb> =
         j.kluc("results")?.prvky().into_iter().filter_map(|o| z_objektu(o, serial)).collect();
-    match rok {
-        Some(r) => v.into_iter().find(|t| t.rok == Some(r)),
-        None if v.len() == 1 => v.into_iter().next(),
-        None => v.into_iter().find(|t| {
-            rovnaky_nazov(&t.povodny, nazov) || t.anglicky.as_deref().is_some_and(|a| rovnaky_nazov(a, nazov))
-        }),
-    }
+    let rovnaky = |t: &&NazvyTmdb| {
+        rovnaky_nazov(&t.povodny, nazov) || t.anglicky.as_deref().is_some_and(|a| rovnaky_nazov(a, nazov))
+    };
+    let najdeny = match rok.filter(|_| !serial) {
+        Some(r) => v
+            .iter()
+            .find(|t| rovnaky(t) && t.rok == Some(r))
+            .or_else(|| v.iter().find(|t| rovnaky(t) && t.rok.is_some_and(|x| x.abs_diff(r) == 1)))
+            .or_else(|| v.iter().find(|t| t.rok == Some(r))),
+        // séria nemôže byť staršia ako prvý diel seriálu
+        None => v
+            .iter()
+            .find(|t| rovnaky(t) && rok.is_none_or(|r| t.rok.is_none_or(|x| x <= r)))
+            .or_else(|| (v.len() == 1).then(|| &v[0])),
+    };
+    najdeny.cloned()
 }
 
 fn kluc_pamate(t: &TitulKniznice) -> String {
@@ -128,6 +138,7 @@ fn kluc_pamate(t: &TitulKniznice) -> String {
         Some(id) => format!("{druh}:{id}"),
         None => {
             let (nazov, rok) = t.nazov_na_hladanie();
+            let rok = rok.filter(|_| !t.serial());
             let n = lyra_iptv::bez_diakritiky(&nazov).split_whitespace().collect::<Vec<_>>().join(" ");
             format!("hladaj:{druh}:{n}:{}", rok.map_or(String::new(), |r| r.to_string()))
         }
@@ -187,7 +198,16 @@ pub fn zisti(t: &TitulKniznice, token: &str, pamat: &Path, prenos: PrenosTmdb<'_
     let telo = prenos(&adresa, &polia).ok()?;
     let n = match t.tmdb {
         Some(_) => rozober_detail(&telo, t.serial()),
-        None => rozober_hladanie(&telo, t.serial(), &nazov, rok),
+        None => rozober_hladanie(&telo, t.serial(), &nazov, rok).map(|mut n| {
+            // názov z hľadania je český; anglický treba len na priečinok titulu mimo latinky
+            n.anglicky = None;
+            if !lyra_stiahnutie::kniznica::je_latinka(&n.povodny) {
+                let (adresa, _) = ziadost(token, &cesta(t.serial(), Some(n.id), "", None));
+                let detail = prenos(&adresa, &polia).ok().and_then(|d| rozober_detail(&d, t.serial()));
+                n.anglicky = detail.and_then(|d| d.anglicky);
+            }
+            n
+        }),
     };
     do_pamate(pamat, &kluc, n.as_ref());
     n
@@ -231,7 +251,7 @@ mod skusky {
             ziadost("0123456789abcdef0123456789abcdef", &cesta(false, None, "Lipka & Javor", Some(2020)));
         assert_eq!(
             a,
-            "https://api.themoviedb.org/3/search/movie?query=Lipka%20%26%20Javor&include_adult=false&language=en-US\
+            "https://api.themoviedb.org/3/search/movie?query=Lipka%20%26%20Javor&include_adult=false&language=cs-CZ\
              &year=2020&api_key=0123456789abcdef0123456789abcdef"
         );
         assert_eq!(p, None);
@@ -251,6 +271,20 @@ mod skusky {
         assert_eq!((n.id, n.anglicky.as_deref(), n.rok), (2, Some("Invented Film"), Some(2020)));
         assert_eq!(rozober_hladanie(telo, false, "Vymyslený film", None), None, "bez roka nejednoznačné");
         assert_eq!(rozober_hladanie(telo, false, "Other Film", None).map(|n| n.id), Some(1));
+        // premiéra o rok neskôr ako výroba len pri rovnakom názve
+        assert_eq!(rozober_hladanie(telo, false, "Other Film", Some(2018)).map(|n| n.id), Some(1));
+        assert_eq!(rozober_hladanie(telo, false, "Vymyslený film", Some(2021)), None);
+        // český názov z hľadania a presný rok majú prednosť pred poradím
+        let telo = r#"{"results":[
+            {"id":3,"title":"Lipka","original_title":"Linden Tree","release_date":"1999-05-01"},
+            {"id":4,"title":"Lipka","original_title":"Linden","release_date":"2015-05-01"}]}"#;
+        assert_eq!(rozober_hladanie(telo, false, "Lipka", Some(2015)).map(|n| n.id), Some(4));
+        // seriál: rok v programe je rok série – titul, ktorý vznikol až po nej, to nie je
+        let tv = r#"{"results":[
+            {"id":6,"name":"Lipka a Javor","original_name":"Lipka","first_air_date":"2020-01-01"},
+            {"id":7,"name":"Lipka a Javor","original_name":"Linden and Maple","first_air_date":"1997-01-01"}]}"#;
+        assert_eq!(rozober_hladanie(tv, true, "Lipka a Javor", Some(2004)).map(|n| n.id), Some(7));
+        assert!(!cesta(true, None, "Lipka", Some(2004)).contains("2004"));
         let tv = r#"{"id":5,"name":"Linden and Maple","original_name":"Lipka a Javor","first_air_date":"2018-09-09"}"#;
         let n = rozober_detail(tv, true).unwrap();
         assert_eq!((n.povodny.as_str(), n.rok), ("Lipka a Javor", Some(2018)));
@@ -272,11 +306,28 @@ mod skusky {
         };
         let n = zisti(&t, "kluc", &d, &mut prenos).unwrap();
         assert_eq!(n.id, 5);
+        assert_eq!(n.anglicky, None, "pôvodný názov je latinkou");
         let n2 = zisti(&t, "kluc", &d, &mut prenos).unwrap();
         assert_eq!(n2, n);
         assert_eq!(volani, 1, "druhý diel z pamäte");
         let pamat_text = std::fs::read_to_string(d.join(SUBOR_PAMATE)).unwrap();
         assert!(!pamat_text.contains("kluc"), "token nie je v pamäti");
+        // pôvodný názov mimo latinky: druhé volanie (detail) dá anglický názov
+        let film = TitulKniznice {
+            druh: DruhTitulu::Film,
+            nazov: "Vymyslený film".into(),
+            rok: Some(2020),
+            ..TitulKniznice::default()
+        };
+        let mut prenos = |a: &str, _: &[(&str, &str)]| -> Result<String, String> {
+            Ok(if a.contains("/movie/2?") {
+                r#"{"id":2,"title":"Invented Film","original_title":"Выдуманный фильм","release_date":"2020-01-02"}"#
+            } else {
+                r#"{"results":[{"id":2,"title":"Vymyšlený film","original_title":"Выдуманный фильм","release_date":"2020-01-02"}]}"#
+            }
+            .into())
+        };
+        assert_eq!(zisti(&film, "kluc", &d, &mut prenos).unwrap().anglicky.as_deref(), Some("Invented Film"));
         // bez tokenu a pri relácii sa nevolá
         let mut nikdy = |_: &str, _: &[(&str, &str)]| -> Result<String, String> { panic!("nemá volať") };
         assert_eq!(zisti(&t, "", &d, &mut nikdy), None);

@@ -518,9 +518,12 @@ pub fn titul_vecernice(
     use lyra_stiahnutie::kniznica::DruhTitulu;
     use orchidea_tvprogram::model::Druh;
     let diel = o.epizoda.as_ref().filter(|e| e.cast.is_some() || e.seria.is_some());
+    // celovečerná rozprávka alebo dokument je v knižnici aj v TMDB film
+    let celovecerny = o.do_ - o.od >= 70 * 60;
     let druh = match (diel, o.druh) {
         (Some(e), _) => DruhTitulu::Diel { seria: e.seria.unwrap_or(1), diel: e.cast },
         (None, Some(Druh::Film)) => DruhTitulu::Film,
+        (None, Some(Druh::Deti | Druh::Dokument)) if celovecerny => DruhTitulu::Film,
         _ => DruhTitulu::Relacia,
     };
     let predpona = if matches!(druh, DruhTitulu::Diel { .. }) { "tv/" } else { "movie/" };

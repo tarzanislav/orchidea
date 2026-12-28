@@ -72,7 +72,8 @@ pub fn cas_programu_ms(s: &str) -> Option<i64> {
 }
 
 /// Orezanie podľa `EXT-X-PROGRAM-DATE-TIME`: posun = začiatok okna plánu − čas prvého segmentu. Použije sa, keď
-/// je do [`NAJVIAC_POSUN_PDT_S`] (inak je čas servera zrejme v inom pásme – ostane plán). Vráti orezanie
+/// je do [`NAJVIAC_POSUN_PDT_S`] (väčší = server chápe `start` v inom pásme, obsah je z iného času – pozri
+/// [`VolbyStahovania::over_cas_servera`]). Vráti orezanie
 /// a (posun v s, použitý).
 pub fn oprava_pdt(
     plan: &PlanStiahnutia,
@@ -303,6 +304,41 @@ impl<S: SietStiahnutia> Beh<'_, S> {
         }
     }
 
+    /// Čas prvého segmentu: segmenty stiahnuté z iného času (predošlý pokus so zlým posunom) sa zahodia; keď zoznam
+    /// začína inde, než žiadal plán, a hostiteľ to chce vedieť, skončí sa pred sťahovaním.
+    fn over_cas_archivu(&mut self, pdt_ms: Option<i64>) -> Result<(), Zlyhanie> {
+        if let (Some(stary), Some(novy)) = (self.k.stav.pdt_ms, pdt_ms)
+            && stary.abs_diff(novy) > 2000
+        {
+            for i in 0..self.k.stav.stopy.len() {
+                self.k.skrat_stopu(i, 0)?;
+                let s = &mut self.k.stav.stopy[i];
+                (s.segment, s.segmentov, s.trvanie_ms) = (None, 0, 0);
+                s.hotova = s.format == 'x';
+            }
+            self.k.stav.segmentov = 0;
+            self.k.stav.segment = None;
+            self.k.stav.trvanie_ms = 0;
+            self.k.stav.pdt_ms = None;
+        }
+        if self.k.stav.pdt_ms.is_none() {
+            self.k.stav.pdt_ms = pdt_ms;
+        }
+        if !self.k.volby.over_cas_servera {
+            return Ok(());
+        }
+        let Some(o) = self.k.plan.orezanie else { return Ok(()) };
+        if let (_, Some((posun_s, false))) = oprava_pdt(self.k.plan, o, pdt_ms) {
+            self.k.posun_pdt = Some((posun_s, false));
+            self.k.zmaz_stopy();
+            self.k.subor = None;
+            let _ = fs::remove_file(&self.k.cesty.surovy);
+            let _ = fs::remove_file(&self.k.cesty.stav);
+            return Err(zlyhanie(DruhChyby::CasServera, format!("archív začína o {posun_s} s inde")));
+        }
+        Ok(())
+    }
+
     /// Stopy HLS s vydaniami: zoznamy, striedavé sťahovanie po segmentoch, stav pokračovania.
     fn stiahni_vydania(
         &mut self,
@@ -362,13 +398,15 @@ impl<S: SietStiahnutia> Beh<'_, S> {
             let Some(z) = b.zoznam.as_ref() else { continue };
             self.over_zoznam(i, z)?;
         }
-        if self.k.stav.pdt_ms.is_none()
-            && let Some(i) = self.k.stav.stopy.iter().position(|s| s.druh == 'v')
-            && let Some(z) = bezne[i].zoznam.as_ref()
-        {
-            self.k.stav.pdt_ms =
-                z.segmenty.first().and_then(|s| s.cas_programu.as_deref()).and_then(cas_programu_ms);
-        }
+        let pdt_ms = self
+            .k
+            .stav
+            .stopy
+            .iter()
+            .position(|s| s.druh == 'v')
+            .and_then(|i| bezne[i].zoznam.as_ref())
+            .and_then(|z| z.segmenty.first()?.cas_programu.as_deref().and_then(cas_programu_ms));
+        self.over_cas_archivu(pdt_ms)?;
         // hranica sťahovania: koniec relácie (orezanie, posunuté podľa PDT) alebo dĺžka okna
         let hranica_ms: Option<u64> = match (self.k.volby.orezat, self.k.plan.orezanie) {
             (true, Some(o)) => {

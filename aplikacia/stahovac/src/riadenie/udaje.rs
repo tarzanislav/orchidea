@@ -322,6 +322,8 @@ pub fn polozka_stahovania(u: &Uloha) -> PolozkaStahovania {
 /// sledovania, TMDB, TV program; potom archív, jazyky a obnova zoznamov).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Volba {
+    /// vzhľad okna PC (OK prepne na ďalší)
+    Vzhlad,
     Priecinok,
     Ucet,
     /// ďalšie spôsoby prihlásenia do IPTV (M3U …) – pripravené, „čoskoro“
@@ -348,7 +350,7 @@ pub enum Volba {
 }
 
 /// Poradie volieb.
-pub const VOLBY: [Volba; 16] = [
+pub const VOLBY: [Volba; 17] = [
     Volba::Priecinok,
     Volba::Ucet,
     Volba::InePrihlasenie,
@@ -365,6 +367,7 @@ pub const VOLBY: [Volba; 16] = [
     Volba::UctyStahovania,
     Volba::NaStiahnutie,
     Volba::Obnovit,
+    Volba::Vzhlad,
 ];
 
 /// Čo nastavenia ukazujú okrem [`Nastavenia`] (tokeny len ako „uložený“).
@@ -388,12 +391,15 @@ pub fn riadky_nastaveni(n: &Nastavenia, s: &StavNastaveni) -> Vec<VolbaNastaveni
         .iter()
         .map(|o| match o {
             Volba::Priecinok => v("Priečinok sťahovania", n.priecinok.display().to_string()),
+            Volba::Vzhlad => {
+                let x = crate::nastavenia::VZHLADY;
+                v("Vzhľad okna", x[n.vzhlad % x.len()].1.into())
+            }
             Volba::Ucet => v("Účet IPTV – Xtream Codes", s.zdroj.clone()),
             Volba::InePrihlasenie => v("Ďalšie spôsoby prihlásenia", "zoznam M3U a ďalšie – čoskoro".into()),
-            Volba::SluzbaAdresa => v(
-                "Služba sledovania – adresa",
-                n.sluzba_sledovania.clone().unwrap_or_else(|| "nezadaná".into()),
-            ),
+            Volba::SluzbaAdresa => {
+                v("Histra – adresa služby", n.sluzba_sledovania.clone().unwrap_or_else(|| "nezadaná".into()))
+            }
             Volba::SluzbaToken => {
                 let mut t = token(s.token_sluzby);
                 match &s.sluzba_overena {
@@ -401,9 +407,9 @@ pub fn riadky_nastaveni(n: &Nastavenia, s: &StavNastaveni) -> Vec<VolbaNastaveni
                     Some(Err(e)) => t.push_str(&format!(" · {e}")),
                     None => {}
                 }
-                v("Služba sledovania – osobný token", t)
+                v("Histra – API kľúč (token)", t)
             }
-            Volba::TmdbToken => v("Token TMDB", token(s.token_tmdb)),
+            Volba::TmdbToken => v("TMDB – API kľúč alebo token", token(s.token_tmdb)),
             Volba::TvProgram => v("TV program", "zobrazenie, režim, farby, plagáty, … (OK – zmeniť)".into()),
             Volba::Predstih => v("Archív – začať skôr o", format!("{} min", n.predstih_min)),
             Volba::Presah => v("Archív – nahrávať dlhšie o", format!("{} min", n.presah_min)),

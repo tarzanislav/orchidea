@@ -406,7 +406,7 @@ pub(super) fn velkost(b: u64) -> String {
 impl Riadenie {
     /// Nakreslí celé okno PC.
     pub(super) fn kresli_pc(&self, p: &Pc, k: &mut Kreslic, s: &mut Snimka) {
-        let t = orchidea_vzhlad::tema::TEMY[0];
+        let t = self.tema_pc();
         let (w, h) = (s.w, s.h);
         let mut kr = Kr { k, t, pc: p, s, orez: None };
         kr.k.obdlznik_s_prechodom(0.0, 0.0, w, h, 0.0, t.okolie, zmiesaj(t.okolie, t.akcent, 26));
@@ -565,6 +565,18 @@ impl Riadenie {
             Akcia::Obnovit,
             self.ucet.is_none(),
             Some("Obnoviť zoznamy zo servera (F5)"),
+        );
+        let w = kr.sirka_tlacidla(None, Some("Vzhľad"), TLACIDLO);
+        kr.tlacidlo(
+            x - 8.0 - w,
+            y,
+            TLACIDLO,
+            Druh::Druhe,
+            None,
+            Some("Vzhľad"),
+            Akcia::Vzhlad,
+            false,
+            Some("Svetlý, tmavý alebo vysoký kontrast"),
         );
     }
 
@@ -1568,7 +1580,7 @@ impl Riadenie {
                 Volba::Priecinok | Volba::NaStiahnutie => ("Zmeniť …", false),
                 Volba::Ucet => ("Zmeniť účet …", false),
                 Volba::Obnovit => ("Obnoviť", self.ucet.is_none()),
-                Volba::Kapitoly | Volba::Nazvoslovie => ("Prepnúť", false),
+                Volba::Kapitoly | Volba::Nazvoslovie | Volba::Vzhlad => ("Prepnúť", false),
                 Volba::UctyStahovania => ("Spravovať …", false),
                 Volba::TvProgram => ("Nastaviť …", false),
                 Volba::InePrihlasenie => ("Čoskoro", true),

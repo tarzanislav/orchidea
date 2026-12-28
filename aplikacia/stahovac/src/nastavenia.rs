@@ -7,7 +7,7 @@
 //! sťahovaní pri viacerých účtoch na sťahovanie, 1 – 5, predvolene 2); H476b: `na_stiahnutie=` (priečinok výberov
 //! z Večernice, predvolene `Videá\ORCHIDEA\Na stiahnutie`). H480: `nazvoslovie=` (meno stiahnutého súboru:
 //! `2` = názvoslovie č. 2 s bodkami – predvolené, `1` = č. 1 Jellyfin; priečinky ostávajú „Názov (rok)“).
-//! Neznáme riadky sa ignorujú.
+//! `vzhlad=` (vzhľad okna PC – [`VZHLADY`], predvolene svetlý). Neznáme riadky sa ignorujú.
 
 use crate::system::predvoleny_priecinok_stahovania;
 use lyra_stiahnutie::Nazvoslovie;
@@ -15,8 +15,20 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Histra – predvolená služba sledovania (vlastník 28. 12.: adresa sa nemá zadávať); človek zadá len API kľúč.
+pub const ADRESA_HISTRY: &str = "https://histra.net";
 /// Meno súboru nastavení.
 pub const SUBOR: &str = "nastavenia.txt";
+
+/// Vzhľady okna PC: kľúč v súbore, názov, poradie témy v `orchidea_vzhlad::tema::TEMY`. Prvý je predvolený –
+/// vlastník 28. 12.: „je to tmavé, malý kontrast, oči to ničí“.
+pub const VZHLADY: [(&str, &str, usize); 5] = [
+    ("svetly", "svetlý", 2),
+    ("teply", "svetlý teplý", 1),
+    ("polotmavy", "polotmavý", 3),
+    ("tmavy", "tmavý", 0),
+    ("kontrast", "vysoký kontrast", 4),
+];
 
 /// Nastavenia aplikácie.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +51,8 @@ pub struct Nastavenia {
     pub na_stiahnutie: PathBuf,
     /// H480: názvoslovie mena stiahnutého súboru (č. 2 bodky – predvolené, č. 1 Jellyfin)
     pub nazvoslovie: Nazvoslovie,
+    /// vzhľad okna PC – poradie vo [`VZHLADY`]
+    pub vzhlad: usize,
 }
 
 impl Default for Nastavenia {
@@ -49,12 +63,13 @@ impl Default for Nastavenia {
             presah_min: 10,
             jazyky: vec!["slk".into(), "ces".into()],
             posun_servera_min: None,
-            sluzba_sledovania: None,
+            sluzba_sledovania: Some(ADRESA_HISTRY.into()),
             kapitoly: true,
             kapitoly_min: 5,
             subezne: 2,
             na_stiahnutie: crate::na_stiahnutie::predvoleny_priecinok(),
             nazvoslovie: Nazvoslovie::Bodky,
+            vzhlad: 0,
         }
     }
 }
@@ -99,6 +114,7 @@ impl Nastavenia {
             self.na_stiahnutie.display()
         ));
         t.push_str(&format!("nazvoslovie={}\n", cislo_nazvoslovia(self.nazvoslovie)));
+        t.push_str(&format!("vzhlad={}\n", VZHLADY[self.vzhlad % VZHLADY.len()].0));
         t
     }
 
@@ -124,6 +140,7 @@ impl Nastavenia {
                 "nazvoslovie" => {
                     n.nazvoslovie = if v == "1" { Nazvoslovie::Klasicke } else { Nazvoslovie::Bodky }
                 }
+                "vzhlad" => n.vzhlad = VZHLADY.iter().position(|x| x.0 == v).unwrap_or(0),
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -163,6 +180,7 @@ mod skusky {
             subezne: 3,
             na_stiahnutie: PathBuf::from("D:\\Na stiahnutie"),
             nazvoslovie: Nazvoslovie::Klasicke,
+            vzhlad: 3,
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);

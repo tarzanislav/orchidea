@@ -150,6 +150,9 @@ pub enum DruhChyby {
     Existuje,
     /// zrušené človekom
     Zrusene,
+    /// archív začína v inom čase, než sa žiadalo (`posun_pdt` v zhrnutí) – nič sa nestiahlo, treba opraviť posun
+    /// času servera ([`VolbyStahovania::over_cas_servera`])
+    CasServera,
 }
 
 impl DruhChyby {
@@ -163,6 +166,7 @@ impl DruhChyby {
             DruhChyby::Prebalenie => "prebalenie",
             DruhChyby::Existuje => "existuje",
             DruhChyby::Zrusene => "zrusene",
+            DruhChyby::CasServera => "cas_servera",
         }
     }
 }
@@ -280,6 +284,9 @@ pub struct VolbyStahovania {
     pub oprava_orezania: Option<OpravaOrezania>,
     /// H479: strop toku variantu HLS (b/s) – najvyšší variant, ktorý ho neprekročí; `None` = najvyšší
     pub strop_toku_bps: Option<u64>,
+    /// archív: keď sa čas prvého segmentu líši od žiadaného začiatku o viac ako [`NAJVIAC_POSUN_PDT_S`], skončiť pred
+    /// sťahovaním chybou [`DruhChyby::CasServera`] (hostiteľ opraví posun času servera)
+    pub over_cas_servera: bool,
 }
 
 impl Default for VolbyStahovania {
@@ -297,6 +304,7 @@ impl Default for VolbyStahovania {
             orezat: true,
             oprava_orezania: None,
             strop_toku_bps: None,
+            over_cas_servera: false,
         }
     }
 }

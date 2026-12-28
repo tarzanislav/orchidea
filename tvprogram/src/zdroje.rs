@@ -6,6 +6,7 @@
 //! - **stanica** = kľúč stanice zo zoznamu IPTV ([`lyra_iptv::KlucStanice::stanica`] – Xtream `x<stream_id>`,
 //!   M3U `n:<meno>`), aby sa z označenej relácie dal urobiť plán archívu; párovanie podľa `tvg-id` / `epg_channel_id`,
 //! - **druh a žánre** z kategórií ([`crate::slovnik`]), **séria a časť** z epizódy (`S01E05`, `S1 E5`, `E5`),
+//!   Keď služba kategórie ani epizódu neposiela (Xtream), z názvu a opisu ([`crate::rozpoznanie`]),
 //! - **krajina, rok, biografia, umenie, rozprávka** zo začiatku opisu ([`crate::temy::dopln_z_textu`]),
 //! - relácia bez konca sa vynechá (model potrebuje koniec; čítač XMLTV ho doplní začiatkom ďalšej relácie).
 
@@ -42,6 +43,10 @@ pub fn z_relacie_epg(r: &RelaciaEpg, stanica: &str) -> Option<Relacia> {
     v.zanre = najdi_zanre(&r.kategorie);
     v.seria = seria;
     v.cast = cast;
+    if r.kategorie.is_empty() && r.epizoda.is_none() {
+        // Xtream: kategórie ani epizódu neposiela, sú v texte
+        crate::rozpoznanie::dopln_z_nazvu_a_opisu(&mut v);
+    }
     dopln_z_textu(&mut v);
     Some(v)
 }

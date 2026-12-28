@@ -28,6 +28,7 @@ pub mod oznacene;
 pub mod parovanie;
 pub mod pohyb;
 pub mod reklamy;
+pub mod rozpoznanie;
 pub mod slovnik;
 pub mod spojenie;
 pub mod stanice;

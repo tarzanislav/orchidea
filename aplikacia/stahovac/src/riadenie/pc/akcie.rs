@@ -393,6 +393,7 @@ impl Riadenie {
                 self.hlas("Zoznamy sa stiahnu zo servera znova.");
             }
             Akcia::Ucet => self.pc_sekcia(SekciaPc::Nastavenia),
+            Akcia::Vzhlad => self.dalsi_vzhlad(),
             Akcia::Kategoria(i) => {
                 let s = self.pr().sekcia;
                 let Some((_, k)) = self.pc_kategorie(s).into_iter().nth(i) else { return };

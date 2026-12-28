@@ -124,9 +124,9 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "stiahnutie.nastavenie.sluzba_adresa",
-        "Služba sledování – adresa",
-        "Služba sledovania – adresa",
-        "Tracking service – address",
+        "Histra – adresa služby",
+        "Histra – adresa služby",
+        "Histra – service address",
     ),
     (
         "stiahnutie.nastavenie.sluzba_adresa_navod",
@@ -136,16 +136,21 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "stiahnutie.nastavenie.sluzba_token",
-        "Služba sledování – osobní token",
-        "Služba sledovania – osobný token",
-        "Tracking service – personal token",
+        "Histra – API klíč (token)",
+        "Histra – API kľúč (token)",
+        "Histra – API key (token)",
     ),
-    ("stiahnutie.nastavenie.tmdb_token", "Token TMDB", "Token TMDB", "TMDB token"),
+    (
+        "stiahnutie.nastavenie.tmdb_token",
+        "TMDB – API klíč nebo token",
+        "TMDB – API kľúč alebo token",
+        "TMDB – API key or token",
+    ),
     (
         "stiahnutie.nastavenie.token_navod",
-        "Vložte token (Ctrl+V). Uloží se zašifrovaně jen pro vás; prázdné pole token smaže.",
-        "Vlož token (Ctrl+V). Uloží sa zašifrovane len pre teba; prázdne pole token zmaže.",
-        "Paste the token (Ctrl+V). It is stored encrypted for you only; an empty field deletes it.",
+        "Vložte klíč nebo token (Ctrl+V). Uloží se zašifrovaně jen pro vás; prázdné pole ho smaže.",
+        "Vlož kľúč alebo token (Ctrl+V). Uloží sa zašifrovane len pre teba; prázdne pole ho zmaže.",
+        "Paste the key or token (Ctrl+V). It is stored encrypted for you only; an empty field deletes it.",
     ),
     (
         "stiahnutie.nastavenie.chyba_adresy",

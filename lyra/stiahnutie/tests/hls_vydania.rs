@@ -284,6 +284,37 @@ fn archiv_hls_fmp4_vsetky_vydania_do_jedneho_mkv() {
     let _ = std::fs::remove_dir_all(&kam);
 }
 
+/// Server začne archív o hodinu skôr: s overením času sa nič nestiahne a hostiteľ sa dozvie rozdiel; zvyšky pokusu
+/// z iného času sa pri správnom zozname zahodia.
+#[test]
+fn iny_cas_archivu_sa_zisti_pred_stahovanim() {
+    let zly = server(OKNO - 3600);
+    let kam = priecinok("cas");
+    let mut v = volby(VyberStop::Vsetky);
+    let mut k = Klient::novy();
+    // bez overenia (starší pokus) ostanú po prerušení segmenty zo zlého času
+    let e = spusti(&mut k, &plan(&zly), &kam, &v, Some(9)).expect_err("zrušené");
+    assert_eq!(e.druh, lyra_stiahnutie::DruhChyby::Zrusene);
+    zly.pockaj_ticho();
+    let segmentov = |s: &Server| s.poziadavky().iter().filter(|p| p.cesta.ends_with(".m4s")).count();
+    let pred = segmentov(&zly);
+    v.over_cas_servera = true;
+    let e = spusti(&mut k, &plan(&zly), &kam, &v, None).expect_err("iný čas");
+    assert_eq!(e.druh, lyra_stiahnutie::DruhChyby::CasServera);
+    assert_eq!(e.zhrnutie.posun_pdt, Some((3600, false)));
+    assert_eq!(segmentov(&zly), pred, "žiadny segment sa nestiahol");
+    assert!(subory(&kam).is_empty(), "nič nezostalo: {:?}", subory(&kam));
+    // správny čas (po oprave posunu)
+    let dobry = server(OKNO - 5);
+    let e = spusti(&mut k, &plan(&zly), &kam, &volby(VyberStop::Vsetky), Some(9)).expect_err("zrušené");
+    assert_eq!(e.druh, lyra_stiahnutie::DruhChyby::Zrusene);
+    let h = spusti(&mut k, &plan(&dobry), &kam, &v, None).expect("správny čas");
+    assert_eq!(h.zhrnutie.posun_pdt, Some((5, true)));
+    let prvych = dobry.poziadavky().iter().filter(|p| p.cesta.starts_with("/cdn/v2_0.")).count();
+    assert_eq!(prvych, 1, "segmenty zo zlého času sa nepoužijú");
+    let _ = std::fs::remove_dir_all(&kam);
+}
+
 #[test]
 fn odznaceny_zvuk_chyba_a_nestahuje_sa() {
     let s = server(OKNO);

@@ -590,3 +590,70 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());
 }
+
+/// Server, ktorý začína archív v miestnom čase (+60 min), hoci to neuvádza: prvý pokus nič nestiahne, druhý sa pýta
+/// o hodinu neskôr a posun sa zapamätá – ďalšia relácia ide správne na prvý raz.
+#[test]
+fn posun_casu_archivu_sa_opravi_a_zapamata() {
+    let starty: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let zapis = starty.clone();
+    let zacina: Stahovac = Box::new(
+        move |plan: &PlanStiahnutia,
+              _: &Path,
+              v: &VolbyStahovania,
+              _: &AtomicBool,
+              _: &mut dyn FnMut(&Udalost)| {
+            let o = plan.okno.unwrap();
+            zapis.lock().unwrap().push(o.start - o.zaciatok);
+            assert!(v.over_cas_servera, "archív sa overuje");
+            // čas prvého segmentu = start − 60 min; −7 s zarovnanie segmentu
+            let rozdiel = o.zaciatok - (o.start - 3600 - 7);
+            let sedi = rozdiel.abs() <= 900;
+            Err::<Hotove, _>(ChybaStiahnutia {
+                druh: if sedi { DruhChyby::Zrusene } else { DruhChyby::CasServera },
+                dovod: "skúška".into(),
+                zhrnutie: Zhrnutie {
+                    druh: plan.druh,
+                    forma: plan.kandidati[0].forma,
+                    stav: "skuska",
+                    bajtov: 0,
+                    ms: 0,
+                    stop_zvuku: 0,
+                    stop_titulkov: 0,
+                    preskocenych: 0,
+                    posun_pdt: Some((rozdiel, sedi)),
+                },
+            })
+        },
+    );
+    let (app, videa) = priecinky("cas");
+    let prvy = Ucet::novy("http://127.0.0.1:9", MENO, HESLO).unwrap();
+    let r = rad(&app, zacina);
+    r.nastav_ucty(Some(prvy.clone()), Vec::new(), 1);
+    for (i, h) in [10, 5].into_iter().enumerate() {
+        let z = Rozpracovane::novy(
+            Zdroj::Archiv {
+                stream_id: 42,
+                archiv_dni: 3,
+                zaciatok: T - h * 3600,
+                koniec: T - h * 3600 + 1800,
+                nazov: "Vymyslená relácia".into(),
+                teraz: T,
+                predstih_s: 300,
+                presah_s: 600,
+                posun_servera_min: 0,
+                pasmo_mena_min: 60,
+            },
+            videa.clone(),
+        );
+        let plan = z.plan(&prvy.prihlasenie()).unwrap();
+        r.pridaj("archív", plan, z, false).unwrap();
+        cakaj("koniec", || r.snimka().len() == i + 1 && hotove(&r));
+    }
+    assert_eq!(*starty.lock().unwrap(), [0, 3600, 3600]);
+    let t = std::fs::read_to_string(app.join("cas-servera.txt")).unwrap();
+    assert!(t.trim_end().ends_with(" 60"), "{t}");
+    nikde(&app, &[HESLO]);
+    drop(r);
+    let _ = std::fs::remove_dir_all(app.parent().unwrap());
+}
