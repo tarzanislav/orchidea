@@ -1,7 +1,7 @@
 # Prehrávanie programu ORCHIDEA pre Windows (vlákno B): obraz a zvuk pod rozhraním. Vlastný pracovný priestor –
 # cudzie knižnice sa odtiaľto nedostanú do ORCHIDEA OS ani do jeho Cargo.lock.
 [workspace]
-members = ["skuska-obrazu"]
+members = ["skuska-obrazu", "skuska-prehravania"]
 
 [package]
 name = "orchidea-prehravanie"

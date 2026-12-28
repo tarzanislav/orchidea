@@ -1934,6 +1934,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-skuska-prehravania"
+version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+ "orchidea-prehravanie",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "windows",
+]
+
+[[package]]
 name = "orchidea-zariadenie"
 version = "0.1.0"
 

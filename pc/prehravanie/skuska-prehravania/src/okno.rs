@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Okno skúšky: priehľadná stránka s ovládaním navrchu, film pod ňou.
+
+use crate::{dialog, samo};
+use orchidea_media::kontajner;
+use orchidea_media::limity::Limity;
+use orchidea_media::prehravanie::VolbyPrehravania;
+use orchidea_media::stopa::DruhStopy;
+use orchidea_media::zdroj::SuborovyZdroj;
+use orchidea_prehravanie::meranie::zatazenie;
+use orchidea_prehravanie::prehravac::{Faza, Stav, zisk};
+use orchidea_prehravanie::umiestnenie::Obdlznik;
+use orchidea_prehravanie::windows::HWND;
+use orchidea_prehravanie::windows::grafika::Grafika;
+use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
+use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac, Prikaz};
+use orchidea_prehravanie::windows::zataz::{Skupina, Spotreba};
+use orchidea_prehravanie::windows::zvuk::Rezim;
+use serde_json::{Value, json};
+use std::error::Error;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Instant;
+use tauri::webview::{Color, NewWindowResponse};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+const OKNO: &str = "hlavne";
+
+/// Hrajúci film. Poradie je dôležité: prehrávač musí skončiť skôr, ako zanikne plocha.
+struct Film {
+    prehravac: Prehravac,
+    plocha: Arc<Plocha>,
+}
+
+pub struct Program {
+    film: Mutex<Option<Film>>,
+    hlasitost: Mutex<f32>,
+    /// posledný ohlásený stav
+    stav: Arc<Mutex<Stav>>,
+    skupina: Option<Skupina>,
+    zataz: Mutex<Option<(Spotreba, Instant)>>,
+}
+
+fn zamok<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn cele_okno((sirka, vyska): (u32, u32)) -> Option<Obdlznik> {
+    (sirka > 0 && vyska > 0).then_some(Obdlznik { x: 0, y: 0, sirka, vyska })
+}
+
+impl Program {
+    pub fn prikaz(&self, p: Prikaz) {
+        if let Some(f) = zamok(&self.film).as_ref() {
+            f.prehravac.prikaz(p);
+        }
+    }
+
+    pub fn stav(&self) -> Stav {
+        zamok(&self.stav).clone()
+    }
+
+    /// Priemerná záťaž celého počítača týmto programom (aj so stránkou) od predošlého volania, v percentách.
+    pub fn zataz(&self) -> Option<f64> {
+        let teraz = (self.skupina.as_ref()?.spotreba().ok()?, Instant::now());
+        let vlakien = thread::available_parallelism().map_or(1, |x| x.get() as u32);
+        let predtym = zamok(&self.zataz).replace(teraz)?;
+        Some(zatazenie(
+            teraz.0.procesor_s - predtym.0.procesor_s,
+            (teraz.1 - predtym.1).as_secs_f64(),
+            vlakien,
+        ))
+    }
+
+    /// Pustí súbor; predošlý film skončí. Volať z vlákna okna.
+    pub fn pusti(&self, okno: &WebviewWindow, cesta: PathBuf) -> Result<(), Box<dyn Error>> {
+        *zamok(&self.film) = None;
+        let g = Grafika::nova()?;
+        let hwnd = HWND(okno.hwnd()?.0);
+        let plocha = Arc::new(Plocha::nova(&g, hwnd, Sposob::Kompozicia, (1280, 720))?);
+        let v = okno.inner_size()?;
+        plocha.nastav_oblast(cele_okno((v.width, v.height)))?;
+        plocha.ukaz(true)?;
+        let n = Nastavenie {
+            zdroj: Box::new(move || {
+                let z = SuborovyZdroj::otvor(&cesta).map_err(|e| e.to_string())?;
+                kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())
+            }),
+            od_ns: 0,
+            hlasitost: *zamok(&self.hlasitost),
+            rezim: Rezim::Zdielany,
+            volby: VolbyPrehravania::default(),
+            grafika: g,
+            plocha: plocha.clone(),
+            // kým nie je dekódovanie grafickou kartou overené, dekóduje procesor
+            karta: false,
+        };
+        let (o, stav) = (okno.clone(), self.stav.clone());
+        let prehravac = Prehravac::spusti(n, move |s| {
+            let _ = o.eval(format!("stav({})", pre_stranku(&s)));
+            *zamok(&stav) = s;
+        })?;
+        *zamok(&self.film) = Some(Film { prehravac, plocha });
+        Ok(())
+    }
+
+    fn zmena_okna(&self, rozmer: (u32, u32)) {
+        if let Some(f) = zamok(&self.film).as_ref()
+            && let Some(o) = cele_okno(rozmer)
+        {
+            let _ = f.plocha.nastav_oblast(Some(o));
+        }
+    }
+}
+
+fn pre_stranku(s: &Stav) -> Value {
+    let faza = match &s.faza {
+        Faza::Nic => "nic",
+        Faza::Nacitava => "nacitava",
+        Faza::Hra => "hra",
+        Faza::Pozastavene => "pozastavene",
+        Faza::Skoncene => "skoncene",
+        Faza::Chyba(_) => "chyba",
+    };
+    let zvuky = s.stopy.iter().enumerate().filter(|(_, x)| x.druh == DruhStopy::Zvuk).map(|(i, x)| {
+        let kanalov = x.zvuk.map_or(0, |z| z.kanalov);
+        json!({
+            "id": i,
+            "jazyk": x.jazyk,
+            "meno": x.meno,
+            "podrobnosti": format!("{}, {} kan.", x.kodek.meno(), kanalov),
+            "oznacena": s.zvuk == Some(i),
+        })
+    });
+    json!({
+        "stav": faza,
+        "chyba": if let Faza::Chyba(e) = &s.faza { Some(e) } else { None },
+        "poloha_ms": s.poloha_ns / 1_000_000,
+        "trvanie_ms": s.trvanie_ns.map(|t| t / 1_000_000),
+        "zvuky": zvuky.collect::<Vec<_>>(),
+        "obraz": s.video.and_then(|v| s.stopy.get(v)?.video).map(|v| format!("{} × {}", v.sirka, v.vyska)),
+        "upozornenie": s.upozornenie,
+        "zobrazenych": s.pocty.zobrazenych,
+        "vynechanych": s.pocty.vynechanych,
+        "podteceni": s.pocty.podteceni,
+        "skokov": s.pocty.skokov_hodin,
+    })
+}
+
+/// Príkazy stránky; mená podľa `ROZHRANIE.md`.
+#[tauri::command]
+fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno: WebviewWindow) {
+    let h = hodnota.unwrap_or(0.0);
+    let ns = (h * 1e6) as i64;
+    match urob {
+        "prehrat" => {
+            let o = okno.clone();
+            let _ = okno.run_on_main_thread(move || vyber(&o));
+        }
+        "pozastavit" => program.prikaz(Prikaz::Pozastav(true)),
+        "pokracovat" => program.prikaz(Prikaz::Pozastav(false)),
+        "posun_na" => program.prikaz(Prikaz::Posun(ns)),
+        "posun_o" => program.prikaz(Prikaz::PosunO(ns)),
+        "hlasitost" => {
+            let z = zisk(h);
+            *zamok(&program.hlasitost) = z;
+            program.prikaz(Prikaz::Hlasitost(z));
+        }
+        "stopa" => program.prikaz(Prikaz::Zvuk(h as usize)),
+        "stav" => program.prikaz(Prikaz::Stav),
+        "cela_obrazovka" => {
+            let _ = okno.set_fullscreen(!okno.is_fullscreen().unwrap_or(false));
+        }
+        _ => {}
+    }
+}
+
+/// Záťaž procesora od predošlého pýtania.
+#[tauri::command]
+fn zataz(program: State<'_, Program>) -> Option<f64> {
+    program.zataz()
+}
+
+fn vyber(okno: &WebviewWindow) {
+    let Ok(h) = okno.hwnd() else { return };
+    if let Some(cesta) = dialog::vyber_film(HWND(h.0)) {
+        pusti(okno, cesta);
+    }
+}
+
+/// Pustí film a prípadnú chybu ukáže na stránke. Volať z vlákna okna.
+pub fn pusti(okno: &WebviewWindow, cesta: PathBuf) {
+    let program = okno.state::<Program>();
+    if let Err(e) = program.pusti(okno, cesta) {
+        let s = Stav { faza: Faza::Chyba(e.to_string()), ..Stav::default() };
+        let _ = okno.eval(format!("stav({})", pre_stranku(&s)));
+        *zamok(&program.stav) = s;
+    }
+}
+
+pub fn spusti() {
+    // skupina musí vzniknúť skôr, ako program spustí procesy stránky
+    let skupina = Skupina::nova().ok();
+    let bez_cloveka = samo::Beh::z_prikazu(std::env::args_os().skip(1));
+    let v = tauri::Builder::default()
+        .manage(Program {
+            film: Mutex::new(None),
+            hlasitost: Mutex::new(1.0),
+            stav: Arc::default(),
+            skupina,
+            zataz: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![prehravac, zataz])
+        .setup(move |app| {
+            let okno = otvor(app.handle())?;
+            if let Some(b) = bez_cloveka {
+                thread::spawn(move || {
+                    let kod = b.spusti(&okno);
+                    okno.app_handle().exit(kod);
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+    if v.is_err() {
+        std::process::exit(1);
+    }
+}
+
+fn otvor(app: &AppHandle) -> Result<WebviewWindow, Box<dyn Error>> {
+    let okno = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::App("index.html".into()))
+        .title("ORCHIDEA – skúška prehrávania")
+        .inner_size(1280.0, 760.0)
+        .min_inner_size(640.0, 420.0)
+        .center()
+        // okno je čierne a nepriehľadné, stránka priehľadná: vidno cez ňu film, nikdy nie plochu počítača
+        .background_color(Color(0, 0, 0, 0))
+        .data_directory(std::env::temp_dir().join("orchidea-skuska-prehravania"))
+        .on_navigation(|u| matches!(u.scheme(), "tauri" | "about") || u.host_str() == Some("tauri.localhost"))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()?;
+    let a = app.clone();
+    okno.on_window_event(move |u| match u {
+        WindowEvent::Resized(v) => a.state::<Program>().zmena_okna((v.width, v.height)),
+        // film treba ukončiť, kým okno ešte žije
+        WindowEvent::CloseRequested { .. } => *zamok(&a.state::<Program>().film) = None,
+        _ => {}
+    });
+    Ok(okno)
+}

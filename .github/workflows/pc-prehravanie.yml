@@ -1,7 +1,8 @@
 name: ORCHIDEA pre Windows – prehrávanie
 
-# Knižnica obrazu a zvuku (pc/prehravanie, vlákno B) a skúška „video pod rozhraním“. Skúšobný stroj nemá grafickú
-# kartu: overí, že je obraz pod stránkou naozaj vidno a že nebliká; plynulosť zmeria až počítač človeka.
+# Knižnica obrazu a zvuku (pc/prehravanie, vlákno B) a jej skúšobné programy. Skúšobný stroj nemá grafickú ani zvukovú
+# kartu: overí, že je film pod stránkou naozaj vidno a že prehrávač robí, čo má; plynulosť a zvuk overí až počítač
+# človeka.
 on:
   push:
     branches:
@@ -27,8 +28,26 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  skuska:
-    name: skúška obrazu – zostavenie a beh
+  ukazka:
+    name: umelý film
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Farebný obrazec s hodinami a tónom (FFmpeg len ako výrobca skúšobných údajov)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=25:d=14 -f lavfi -i sine=f=440:r=48000:d=14 \
+            -c:v libx264 -preset medium -profile:v high -g 250 -bf 3 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 128k film.mkv
+          ls -l film.mkv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umely-film
+          path: film.mkv
+          retention-days: 3
+
+  prehravac:
+    name: prehrávač – skúšky a beh
+    needs: ukazka
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -44,7 +63,50 @@ jobs:
           path: |
             ~/.cargo/registry
             pc/prehravanie/target
-          key: prehravanie-${{ hashFiles('pc/prehravanie/Cargo.lock', 'rust-toolchain.toml') }}
+          key: prehravanie-${{ github.job }}-${{ hashFiles('pc/prehravanie/Cargo.lock', 'rust-toolchain.toml') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: umely-film
+          path: ${{ runner.temp }}/film
+      - name: Program
+        run: |
+          cargo build --locked --release -p orchidea-skuska-prehravania
+          mkdir -p "$RUNNER_TEMP/hotove"
+          cp target/release/orchidea-skuska-prehravania.exe "$RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe"
+          printf 'commit %s\r\n' "${GITHUB_SHA::7}" > "$RUNNER_TEMP/hotove/verzia.txt"
+          (cd "$RUNNER_TEMP/hotove" && sha256sum *.exe) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Beh s umelým filmom
+        shell: pwsh
+        run: ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/film.mkv" "$env:RUNNER_TEMP/vysledok"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ORCHIDEA-skuska-prehravania
+          path: ${{ runner.temp }}/hotove
+      - name: Skúšky a clippy
+        run: |
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko -- -D warnings
+
+  # Skúška „video pod rozhraním“ je hotová; znova sa spúšťa len ručne.
+  skuska:
+    name: skúška obrazu – zostavenie a beh
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: pc/prehravanie
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            pc/prehravanie/target
+          key: prehravanie-${{ github.job }}-${{ hashFiles('pc/prehravanie/Cargo.lock', 'rust-toolchain.toml') }}
       - name: Program s okom pre CI
         run: |
           cargo build --locked --release -p orchidea-skuska-obrazu --features oko
@@ -66,7 +128,3 @@ jobs:
         with:
           name: ORCHIDEA-skuska-obrazu
           path: ${{ runner.temp }}/hotove
-      - name: Skúšky a clippy
-        run: |
-          cargo test --locked --workspace
-          cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko -- -D warnings

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="sk">
+<meta charset="utf-8">
+<title>ORCHIDEA – skúška prehrávania</title>
+<link rel="stylesheet" href="prehravanie.css">
+<script src="prehravanie.js" defer></script>
+<body class="prazdna">
+<main id="uvod">
+  <h1 id="nadpis">Pustite si vlastný film</h1>
+  <p id="text">Skúšame nový prehrávač. Zatiaľ vie filmy s obrazom H.264, teda väčšinu bežných súborov.</p>
+  <button id="vyber">Vybrať film</button>
+  <p class="tichy">Program nič neposiela a názov filmu nikam nezapisuje.</p>
+</main>
+
+<section id="udaje" hidden aria-label="Údaje o prehrávaní">
+  <dl>
+    <dt>Obraz</dt><dd id="u-obraz"></dd>
+    <dt>Zobrazené snímky</dt><dd id="u-zobrazene"></dd>
+    <dt>Vynechané snímky</dt><dd id="u-vynechane"></dd>
+    <dt>Prerušenia zvuku</dt><dd id="u-zvuk"></dd>
+    <dt>Procesor</dt><dd id="u-procesor"></dd>
+  </dl>
+</section>
+
+<p id="oznam" hidden role="status"></p>
+
+<footer id="lista">
+  <button id="hraj" class="kruh" aria-label="Pozastaviť">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path id="ikona" d=""/></svg>
+  </button>
+  <span id="cas">0:00</span>
+  <input id="os" type="range" min="0" max="1000" value="0" aria-label="Miesto vo filme">
+  <span id="trvanie">0:00</span>
+  <label id="zvuky" hidden>Zvuk <select id="zvuk"></select></label>
+  <input id="hlasitost" type="range" min="0" max="100" value="100" aria-label="Hlasitosť">
+  <button id="ukaz-udaje" class="tiche" aria-pressed="false">Údaje</button>
+  <button id="cela" class="tiche">Celá obrazovka</button>
+  <button id="iny" class="tiche">Iný film</button>
+</footer>
+</body>
+</html>

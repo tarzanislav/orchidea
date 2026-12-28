@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --text: #f7f3fd;
+  --tichy: #c9bfdc;
+  --hlavna: #b98cf0;
+  --sklo: #1c1429d9;
+  color-scheme: dark;
+  font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; user-select: none; }
+body { display: grid; place-items: center; }
+body.prazdna { background: #1c1429; }
+body.ticho { cursor: none; }
+[hidden] { display: none !important; }
+
+main { max-width: 560px; padding: 32px; text-align: center; }
+body:not(.prazdna) main { display: none; }
+h1 { margin: 0 0 10px; font-size: 30px; line-height: 1.2; }
+p { margin: 0 0 18px; }
+.tichy { margin: 18px 0 0; color: var(--tichy); font-size: 14px; }
+
+button {
+  font: inherit; font-weight: 600; padding: 12px 26px; border: 0; border-radius: 12px;
+  background: var(--hlavna); color: #1c1429; cursor: pointer;
+}
+button.tiche { padding: 8px 14px; white-space: nowrap; background: transparent; color: var(--text); font-weight: 500; }
+button.tiche:hover, button.tiche[aria-pressed="true"] { background: #ffffff24; }
+button.kruh { width: 48px; height: 48px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
+svg { width: 24px; height: 24px; fill: currentColor; }
+:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+#lista {
+  position: fixed; left: 20px; right: 20px; bottom: 20px; padding: 10px 16px; border-radius: 18px;
+  display: flex; gap: 12px; align-items: center; background: var(--sklo); transition: opacity .2s;
+}
+body.prazdna #lista { display: none; }
+body.ticho #lista, body.ticho #udaje { opacity: 0; pointer-events: none; }
+#cas, #trvanie { font-variant-numeric: tabular-nums; min-width: 6ch; text-align: center; }
+#os { flex: 1; min-width: 120px; }
+#hlasitost { width: 110px; }
+input[type="range"] { accent-color: var(--hlavna); cursor: pointer; height: 28px; }
+select { font: inherit; max-width: 220px; padding: 6px 8px; border-radius: 10px; border: 0; background: #33264a; color: var(--text); }
+
+#udaje {
+  position: fixed; left: 20px; top: 20px; padding: 14px 18px; border-radius: 14px; background: var(--sklo);
+  transition: opacity .2s;
+}
+dl { display: grid; grid-template-columns: auto auto; gap: 4px 18px; margin: 0; }
+dt { color: var(--tichy); }
+dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+#oznam {
+  position: fixed; top: 20px; right: 20px; max-width: 420px; margin: 0; padding: 12px 18px; border-radius: 14px;
+  background: var(--sklo);
+}
+@media (max-width: 1000px) { #zvuky { display: none; } }
+@media (max-width: 800px) { #hlasitost, #ukaz-udaje { display: none; } button.tiche { padding: 8px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

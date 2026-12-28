@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stránka len posiela príkazy a kreslí stav; polohu si medzi hláseniami dopočíta sama.
+'use strict'
+
+const $ = (id) => document.getElementById(id)
+const posli = (urob, hodnota) => window.__TAURI__.core.invoke('prehravac', { urob, hodnota })
+
+const HRAJ = 'M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z'
+const STOJ = 'M7 4h3.5a.5.5 0 0 1 .5.5v15a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5v-15A.5.5 0 0 1 7 4zm6.5 0H17a.5.5 0 0 1 .5.5v15a.5.5 0 0 1-.5.5h-3.5a.5.5 0 0 1-.5-.5v-15a.5.5 0 0 1 .5-.5z'
+
+let s = { stav: 'nic', poloha_ms: 0, trvanie_ms: null, zvuky: [] }
+let prijate = 0
+let tahane = false
+let skryt = 0
+
+function cas(ms) {
+  const c = Math.max(0, Math.floor(ms / 1000))
+  const [h, m, sek] = [Math.floor(c / 3600), Math.floor(c / 60) % 60, String(c % 60).padStart(2, '0')]
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sek}` : `${m}:${sek}`
+}
+
+function poloha() {
+  const p = s.poloha_ms + (s.stav === 'hra' ? performance.now() - prijate : 0)
+  return Math.min(p, s.trvanie_ms ?? p)
+}
+
+/** Volá motor pri každej zmene. */
+function stav(novy) {
+  s = novy
+  prijate = performance.now()
+  const chyba = s.stav === 'chyba'
+  document.body.classList.toggle('prazdna', chyba || s.stav === 'nic')
+  $('nadpis').textContent = chyba ? 'Tento súbor sa nepodarilo prehrať' : 'Pustite si vlastný film'
+  if (chyba) $('text').textContent = s.chyba
+  const hra = s.stav === 'hra' || s.stav === 'nacitava'
+  $('ikona').setAttribute('d', hra ? STOJ : HRAJ)
+  $('hraj').setAttribute('aria-label', hra ? 'Pozastaviť' : 'Prehrať')
+  $('trvanie').textContent = s.trvanie_ms ? cas(s.trvanie_ms) : ''
+  $('os').max = s.trvanie_ms ?? 0
+  $('os').disabled = !s.trvanie_ms
+
+  $('zvuky').hidden = s.zvuky.length < 2
+  $('zvuk').replaceChildren(...s.zvuky.map((z) => {
+    const o = new Option([z.meno || z.jazyk, z.podrobnosti].filter(Boolean).join(' · '), z.id)
+    o.selected = z.oznacena
+    return o
+  }))
+
+  $('oznam').hidden = !s.upozornenie
+  $('oznam').textContent = s.upozornenie ?? ''
+  $('u-obraz').textContent = s.obraz ?? 'bez obrazu'
+  $('u-zobrazene').textContent = s.zobrazenych
+  $('u-vynechane').textContent = s.vynechanych
+  $('u-zvuk').textContent = s.podteceni
+  kresli()
+  zobud()
+}
+
+function kresli() {
+  const p = tahane ? Number($('os').value) : poloha()
+  $('cas').textContent = cas(p)
+  if (!tahane) $('os').value = p
+}
+
+/** Ovládanie sa pri prehrávaní po troch sekundách bez pohybu skryje. */
+function zobud() {
+  document.body.classList.remove('ticho')
+  clearTimeout(skryt)
+  if (s.stav === 'hra') skryt = setTimeout(() => document.body.classList.add('ticho'), 3000)
+}
+
+const prepni = () => posli(s.stav === 'hra' || s.stav === 'nacitava' ? 'pozastavit' : 'pokracovat')
+
+$('vyber').onclick = $('iny').onclick = () => posli('prehrat')
+$('hraj').onclick = prepni
+$('cela').onclick = () => posli('cela_obrazovka')
+$('hlasitost').oninput = (e) => posli('hlasitost', Number(e.target.value))
+$('zvuk').onchange = (e) => posli('stopa', Number(e.target.value))
+$('os').oninput = () => { tahane = true; kresli() }
+$('os').onchange = (e) => {
+  tahane = false
+  posli('posun_na', Number(e.target.value))
+}
+$('ukaz-udaje').onclick = () => {
+  const ukaz = $('udaje').hidden
+  $('udaje').hidden = !ukaz
+  $('ukaz-udaje').setAttribute('aria-pressed', ukaz)
+}
+
+addEventListener('mousemove', zobud)
+addEventListener('contextmenu', (e) => e.preventDefault())
+document.body.addEventListener('dblclick', (e) => { if (e.target === document.body) posli('cela_obrazovka') })
+document.body.addEventListener('click', (e) => { if (e.target === document.body && s.stav !== 'nic') prepni() })
+addEventListener('keydown', (e) => {
+  const klaves = {
+    ' ': prepni,
+    ArrowLeft: () => posli('posun_o', -10000),
+    ArrowRight: () => posli('posun_o', 10000),
+    f: () => posli('cela_obrazovka'),
+    F11: () => posli('cela_obrazovka'),
+  }[e.key]
+  if (!klaves || document.body.classList.contains('prazdna')) return
+  e.preventDefault()
+  zobud()
+  klaves()
+})
+
+// kým je stránka v pokoji, netreba nič prekresľovať
+setInterval(() => { if (s.stav === 'hra' && !document.body.classList.contains('ticho')) kresli() }, 250)
+setInterval(async () => {
+  if ($('udaje').hidden || document.body.classList.contains('prazdna')) return
+  const z = await window.__TAURI__.core.invoke('zataz')
+  if (z !== null) $('u-procesor').textContent = `${z.toFixed(1).replace('.', ',')} %`
+  if (s.stav === 'hra') posli('stav')
+}, 1000)

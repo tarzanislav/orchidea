@@ -130,6 +130,13 @@ fn bez_zvuku() -> SchopnostiHdmi {
     }
 }
 
+/// Zosilnenie pre posuvník hlasitosti 0–100: tretia mocnina, aby bola zmena po celej dĺžke posuvníka počuteľná
+/// podobne (rovnako ako v LÝRE).
+pub fn zisk(hlasitost: f64) -> f32 {
+    let h = (hlasitost / 100.0).clamp(0.0, 1.0);
+    (h * h * h) as f32
+}
+
 fn za(ns: i64) -> Duration {
     Duration::from_nanos(ns.max(0).unsigned_abs())
 }

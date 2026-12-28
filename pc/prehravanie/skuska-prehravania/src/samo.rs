@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Beh bez človeka (CI): pustí súbor, pozastaví, posunie, dohrá a zapíše, čo sa dialo.
+
+use crate::okno::{Program, pusti};
+use orchidea_prehravanie::prehravac::{Faza, Stav};
+use orchidea_prehravanie::windows::prehravac::Prikaz;
+use std::ffi::OsString;
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use tauri::{Manager, WebviewWindow};
+
+const MS: i64 = 1_000_000;
+
+pub struct Beh {
+    subor: PathBuf,
+    vysledok: PathBuf,
+}
+
+impl Beh {
+    /// `--sam <súbor> <výsledok>`
+    pub fn z_prikazu(mut a: impl Iterator<Item = OsString>) -> Option<Self> {
+        (a.next()? == "--sam").then_some(())?;
+        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into() })
+    }
+
+    /// Vráti návratový kód programu: 0 = všetko podľa očakávania.
+    pub fn spusti(&self, okno: &WebviewWindow) -> i32 {
+        let mut zapis = String::new();
+        let v = self.prejdi(okno, &mut zapis);
+        let _ = match &v {
+            Ok(()) => writeln!(zapis, "VÝSLEDOK: v poriadku"),
+            Err(e) => writeln!(zapis, "VÝSLEDOK: {e}"),
+        };
+        let _ = std::fs::write(&self.vysledok, zapis);
+        i32::from(v.is_err())
+    }
+
+    fn prejdi(&self, okno: &WebviewWindow, zapis: &mut String) -> Result<(), String> {
+        let p = okno.state::<Program>();
+        // stránka sa medzitým načíta
+        sleep(Duration::from_secs(3));
+        let (o, cesta, od) = (okno.clone(), self.subor.clone(), Instant::now());
+        okno.run_on_main_thread(move || pusti(&o, cesta)).map_err(|e| e.to_string())?;
+        cakaj(&p, 15, |s| s.faza == Faza::Hra)?;
+        let _ = writeln!(zapis, "hrá po {} ms", od.elapsed().as_millis());
+        p.zataz();
+        sleep(Duration::from_secs(5));
+        let s = teraz(&p);
+        let _ = writeln!(
+            zapis,
+            "po 5 s: {} ms, {:?}, procesor {:.1} %",
+            s.poloha_ns / MS,
+            s.pocty,
+            p.zataz().unwrap_or(-1.0)
+        );
+        if (s.poloha_ns - 5_000 * MS).abs() > 400 * MS {
+            return Err(format!("po 5 s je film na {} ms", s.poloha_ns / MS));
+        }
+
+        p.prikaz(Prikaz::Pozastav(true));
+        cakaj(&p, 2, |s| s.faza == Faza::Pozastavene)?;
+        let stoji = teraz(&p);
+        p.zataz();
+        sleep(Duration::from_secs(4));
+        let po = teraz(&p);
+        let _ = writeln!(zapis, "pozastavené: procesor {:.2} %", p.zataz().unwrap_or(-1.0));
+        if (stoji.poloha_ns, stoji.pocty.zobrazenych) != (po.poloha_ns, po.pocty.zobrazenych) {
+            return Err("pozastavený film sa hýbe".into());
+        }
+
+        let ciel = s.trvanie_ns.unwrap_or(0) - 4_000 * MS;
+        let (od, videl) = (Instant::now(), po.pocty.zobrazenych);
+        p.prikaz(Prikaz::Posun(ciel));
+        cakaj(&p, 5, |s| s.faza == Faza::Pozastavene && s.pocty.zobrazenych == videl + 1)?;
+        let _ = writeln!(zapis, "posun v pauze ukázal snímku po {} ms", od.elapsed().as_millis());
+        p.prikaz(Prikaz::Pozastav(false));
+        let _ = okno.set_fullscreen(true);
+        sleep(Duration::from_secs(1));
+        let _ = okno.set_fullscreen(false);
+        cakaj(&p, 10, |s| s.faza == Faza::Skoncene)?;
+        let s = teraz(&p);
+        let _ = writeln!(
+            zapis,
+            "koniec: {} ms, {:?}, upozornenie {:?}",
+            s.poloha_ns / MS,
+            s.pocty,
+            s.upozornenie
+        );
+        Ok(())
+    }
+}
+
+/// Čerstvý stav (prehrávač ho ohlási na požiadanie).
+fn teraz(p: &Program) -> Stav {
+    p.prikaz(Prikaz::Stav);
+    sleep(Duration::from_millis(100));
+    p.stav()
+}
+
+fn cakaj(p: &Program, najviac_s: u64, dost: impl Fn(&Stav) -> bool) -> Result<(), String> {
+    let od = Instant::now();
+    loop {
+        let s = p.stav();
+        if dost(&s) {
+            return Ok(());
+        }
+        if let Faza::Chyba(e) = s.faza {
+            return Err(e);
+        }
+        if od.elapsed() > Duration::from_secs(najviac_s) {
+            return Err(format!("po {najviac_s} s je stav {:?}, {:?}", s.faza, s.pocty));
+        }
+        p.prikaz(Prikaz::Stav);
+        sleep(Duration::from_millis(20));
+    }
+}
