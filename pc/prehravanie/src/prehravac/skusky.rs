@@ -273,6 +273,9 @@ impl Dekoder for Hned {
         self.dekoduju_sa.clear();
         self.koniec = false;
     }
+    fn praca(&self) -> (u64, u64) {
+        (0, 0)
+    }
     fn ponahla(&mut self, ano: bool) {
         self.ponahla.set(ano);
     }

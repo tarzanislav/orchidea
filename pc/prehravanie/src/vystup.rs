@@ -96,6 +96,8 @@ pub trait Dekoder {
     fn posun(&mut self);
     /// Slučka čaká na prvú snímku: nech ju dekodér zobudí po každom pakete, nie až pri ďalšej obnove obrazovky.
     fn ponahla(&mut self, ano: bool);
+    /// Koľko nanosekúnd trvalo dekódovanie a koľko paketov.
+    fn praca(&self) -> (u64, u64);
     /// Prečo dekódovanie skončilo, ak sa už nedá pokračovať.
     fn zlyhal(&self) -> Option<String>;
 }

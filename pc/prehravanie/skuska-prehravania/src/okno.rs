@@ -194,6 +194,8 @@ fn pre_stranku(s: &Stav) -> Value {
         "vynechanych": s.pocty.vynechanych,
         "podteceni": s.pocty.podteceni,
         "skokov": s.pocty.skokov_hodin,
+        "dekodovanie_ms": s.pocty.dekodovanie_us as f64 / 1000.0,
+        "kreslenie_ms": s.pocty.kreslenie_us as f64 / 1000.0,
     })
 }
 

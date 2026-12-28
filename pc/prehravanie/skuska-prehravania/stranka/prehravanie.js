@@ -59,6 +59,9 @@ function stav(novy) {
   $('u-zobrazene').textContent = s.zobrazenych
   $('u-vynechane').textContent = s.vynechanych
   $('u-zvuk').textContent = s.podteceni
+  const ms = (x) => `${(x ?? 0).toFixed(1).replace('.', ',')} ms`
+  $('u-dekodovanie').textContent = ms(s.dekodovanie_ms)
+  $('u-kreslenie').textContent = ms(s.kreslenie_ms)
   kresli()
   titulky()
   // titulky musia byť nad ovládaním, nech má koľkokoľvek riadkov

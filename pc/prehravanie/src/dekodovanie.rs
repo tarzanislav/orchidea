@@ -9,6 +9,7 @@ use orchidea_media::r5::PaketVidea;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 /// Najviac paketov, ktoré čakajú na dekódovanie; ostatné počkajú v súbore.
 const PAKETOV_V_RADE: usize = 6;
@@ -39,6 +40,8 @@ struct Front<S> {
     dokoncil: bool,
     ponahla: bool,
     zrusit: bool,
+    /// trvanie práce dekodéra v nanosekundách a počet paketov
+    praca: (u64, u64),
     chyba: Option<String>,
 }
 
@@ -96,6 +99,7 @@ impl<S: Send + 'static> VlaknoDekodera<S> {
                 dokoncil: false,
                 ponahla: true,
                 zrusit: false,
+                praca: (0, 0),
                 chyba: None,
             }),
             zmena: Condvar::new(),
@@ -144,6 +148,7 @@ fn dekoduj<D: Dekodovac>(z: &Zdielane<D::Snimka>, mut d: D) -> Result<(), String
             }
         };
         let koniec = matches!(praca, Praca::Koniec);
+        let od = Instant::now();
         match praca {
             Praca::Posun => {
                 d.posun();
@@ -157,7 +162,9 @@ fn dekoduj<D: Dekodovac>(z: &Zdielane<D::Snimka>, mut d: D) -> Result<(), String
                 d.paket(&p.data, p.id, len_prechod, &mut von)?;
             }
         }
+        let trvalo = od.elapsed().as_nanos() as u64;
         let mut f = z.front();
+        f.praca = (f.praca.0 + trvalo, f.praca.1 + 1);
         if f.generacia == generacia {
             f.snimky.extend(von.drain(..));
             f.dokoncil |= koniec;
@@ -216,6 +223,10 @@ impl<S: Send + 'static> Dekoder for VlaknoDekodera<S> {
         self.z.front().ponahla = ano;
     }
 
+    fn praca(&self) -> (u64, u64) {
+        self.z.front().praca
+    }
+
     fn zlyhal(&self) -> Option<String> {
         self.z.front().chyba.clone()
     }
@@ -237,7 +248,7 @@ mod skusky {
     use super::*;
     use orchidea_media::r5::TokVidea;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// Snímka = číslo; naraz smú žiť tri.
     struct Umely(Arc<AtomicUsize>);

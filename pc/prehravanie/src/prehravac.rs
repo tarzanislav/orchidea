@@ -15,7 +15,7 @@ use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
 use orchidea_media::stopa::{DruhStopy, Stopa};
 use orchidea_media::titulky::Titulok;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use titulky::StopaTitulkov;
 
 pub mod titulky;
@@ -90,6 +90,9 @@ pub struct Pocty {
     pub skokov_hodin: u64,
     /// koľkokrát zvuk nestihol prísť načas
     pub podteceni: u32,
+    /// priemerné trvanie dekódovania jedného paketu a kreslenia jednej snímky v mikrosekundách
+    pub dekodovanie_us: u64,
+    pub kreslenie_us: u64,
 }
 
 /// Dokedy môže vlákno spať.
@@ -149,6 +152,7 @@ pub struct Slucka<D: Dekoder, P> {
     zlyhalo: u32,
     /// dokedy sa dekóduje menej snímok
     ubrat_do: i64,
+    kreslenie_ns: u64,
     kontrola_vystupu_o: i64,
     /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
     znova_ns: Option<i64>,
@@ -198,6 +202,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             pocty: Pocty::default(),
             zlyhalo: 0,
             ubrat_do: 0,
+            kreslenie_ns: 0,
             kontrola_vystupu_o: 0,
             znova_ns: None,
         }
@@ -453,10 +458,12 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         {
             self.platno.obrazove_titulky(z);
         }
+        let od = Instant::now();
         let ukazane = match b.snimky.get(&id) {
             Some(s) => self.platno.ukaz(s)?,
             None => Ukazane::Cela,
         };
+        self.kreslenie_ns += od.elapsed().as_nanos() as u64;
         if ukazane == Ukazane::Nie {
             b.p.vyber_neprijaty(&v);
             return Ok(());
@@ -689,6 +696,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             }
             s.upozornenie = b.upozornenie.clone();
             s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
+            let (ns, paketov) = b.dekoder.as_ref().map_or((0, 0), Dekoder::praca);
+            s.pocty.dekodovanie_us = ns / 1_000 / paketov.max(1);
+            s.pocty.kreslenie_us = self.kreslenie_ns / 1_000 / self.pocty.zobrazenych.max(1);
             s.pocty.podteceni = b.prud.as_ref().map_or(0, |p| p.podteceni());
         }
         s
