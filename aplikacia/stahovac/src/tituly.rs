@@ -63,7 +63,9 @@ fn nove_zariadenie() -> String {
 fn zaznam(t: &TitulKniznice) -> Option<StavTitulu> {
     let (druh, seria, cast) = match t.druh {
         DruhKniznice::Film => (DruhTitulu::Film, None, None),
-        DruhKniznice::Diel { seria, diel } => (DruhTitulu::Serial, Some(seria), Some(diel?)),
+        DruhKniznice::Diel { seria, diel } => {
+            (DruhTitulu::Serial, (!t.seria_odhad).then_some(seria), Some(diel?))
+        }
         DruhKniznice::Relacia => return None,
     };
     let nazov = bez_znaciek_poskytovatela(&t.nazov);
@@ -271,6 +273,8 @@ mod skusky {
         };
         let z = zaznam(&diel(Some(5))).unwrap();
         assert_eq!((z.seria, z.cast, z.tmdb.as_deref()), (Some(2), Some(5), Some("tv/7")));
+        let z = zaznam(&TitulKniznice { seria_odhad: true, ..diel(Some(5)) }).unwrap();
+        assert_eq!((z.seria, z.cast), (None, Some(5)), "neznáma séria sa nehlási ako prvá");
         assert!(zaznam(&diel(None)).is_none(), "bez čísla časti by bol stiahnutý celý seriál");
         assert!(zaznam(&TitulKniznice { druh: DruhKniznice::Relacia, ..film("Správy", None) }).is_none());
     }

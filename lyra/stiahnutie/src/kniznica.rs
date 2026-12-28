@@ -44,6 +44,8 @@ pub enum DruhTitulu {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TitulKniznice {
     pub druh: DruhTitulu,
+    /// sériu zdroj neuviedol; priečinok knižnice ju berie ako prvú, iným programom sa ako známa nehlási
+    pub seria_odhad: bool,
     /// názov filmu, seriálu alebo relácie od poskytovateľa alebo z programu EPG (pri pomenovaní sa očistí)
     pub nazov: String,
     /// rok premiéry (film, prvý diel seriálu)
@@ -67,6 +69,7 @@ impl TitulKniznice {
     pub fn prevezmi(&mut self, z: &TitulKniznice) {
         if z.druh != DruhTitulu::Relacia {
             self.druh = z.druh;
+            self.seria_odhad = z.seria_odhad;
         }
         self.rok = z.rok.or(self.rok);
         self.tmdb = z.tmdb.or(self.tmdb);

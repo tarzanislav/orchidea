@@ -92,7 +92,8 @@ pub struct Rozpracovane {
     pub titul: Option<TitulKniznice>,
 }
 
-/// H480: titul v riadku – druh (`film`, `diel`, `relacia`), séria, diel, rok, TMDB, pôvodný názov.
+/// H480: titul v riadku – druh (`film`, `diel`, `relacia`), séria, diel, rok, TMDB, pôvodný názov a `1`, keď sériu
+/// zdroj neuviedol.
 fn titul_do_textu(t: &Option<TitulKniznice>) -> Vec<String> {
     let Some(t) = t else { return Vec::new() };
     let (druh, seria, diel) = match t.druh {
@@ -100,7 +101,8 @@ fn titul_do_textu(t: &Option<TitulKniznice>) -> Vec<String> {
         DruhTitulu::Diel { seria, diel } => ("diel", Some(seria), diel),
         DruhTitulu::Relacia => ("relacia", None, None),
     };
-    vec![druh.into(), opt(&seria), opt(&diel), opt(&t.rok), opt(&t.tmdb), opt(&t.povodny)]
+    let odhad = if t.seria_odhad { "1" } else { "" };
+    vec![druh.into(), opt(&seria), opt(&diel), opt(&t.rok), opt(&t.tmdb), opt(&t.povodny), odhad.into()]
 }
 
 fn titul_z_textu(r: &[String], i: usize) -> Option<TitulKniznice> {
@@ -116,6 +118,7 @@ fn titul_z_textu(r: &[String], i: usize) -> Option<TitulKniznice> {
     };
     Some(TitulKniznice {
         druh,
+        seria_odhad: r.get(i + 6).is_some_and(|t| t == "1"),
         rok: cislo(3).and_then(|n| u32::try_from(n).ok()),
         tmdb: cislo(4),
         povodny: r.get(i + 5).filter(|t| !t.is_empty()).cloned(),

@@ -706,6 +706,7 @@ pub fn titul_vecernice(
     let tmdb = o.tmdb.as_deref().and_then(|t| t.trim().strip_prefix(predpona)).and_then(|t| t.parse().ok());
     Some(lyra_stiahnutie::TitulKniznice {
         druh,
+        seria_odhad: diel.is_some_and(|e| e.seria.is_none()),
         rok: o.rok.and_then(|r| u32::try_from(r).ok()).filter(|r| (1870..=2200).contains(r)),
         tmdb: tmdb.filter(|_| druh != DruhTitulu::Relacia),
         povodny: o.povodny.clone().filter(|p| !p.trim().is_empty()),
@@ -743,6 +744,10 @@ mod skusky {
         let t = titul_vecernice(&relacia()).unwrap();
         assert_eq!(t.druh, DruhTitulu::Diel { seria: 2, diel: Some(5) });
         assert_eq!((t.rok, t.tmdb, t.povodny.as_deref()), (Some(2019), Some(77), Some("Linden and Maple")));
+        assert!(!t.seria_odhad);
+        let bez_serie = Epizoda { seria: None, cast: Some(5), nazov: None };
+        let t = titul_vecernice(&OznacenaRelacia { epizoda: Some(bez_serie), ..relacia() }).unwrap();
+        assert_eq!((t.druh, t.seria_odhad), (DruhTitulu::Diel { seria: 1, diel: Some(5) }, true));
         let film = OznacenaRelacia { epizoda: None, druh: Some(Druh::Film), ..relacia() };
         let t = titul_vecernice(&film).unwrap();
         assert_eq!((t.druh, t.tmdb), (DruhTitulu::Film, None), "TMDB tv/… nesedí s filmom");
