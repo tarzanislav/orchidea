@@ -12,6 +12,18 @@ pub fn zobrazeny_rozmer((sirka, vyska): (u32, u32), pomer_bodu: Option<(u16, u16
     }
 }
 
+/// Tvar obrazu v jeho ploche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tvar {
+    /// celý obraz bez skreslenia, zvyšok plochy ostane voľný
+    #[default]
+    Povodny,
+    /// bez skreslenia cez celú plochu; čo presahuje, zakryje okraj okna alebo stránka
+    Vyplnit,
+    /// vynútený pomer strán, keď ho vysielanie uvádza zle
+    Pomer(u32, u32),
+}
+
 /// Obdĺžnik v obrazových bodoch okna.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Obdlznik {
@@ -45,6 +57,25 @@ impl Obdlznik {
     pub fn vpis(self, obraz: (u32, u32)) -> Option<Self> {
         let v = Self::vpisany(obraz, (self.sirka, self.vyska))?;
         Some(Self { x: v.x + self.x, y: v.y + self.y, ..v })
+    }
+
+    /// Kam v tomto obdĺžniku patrí obraz s daným tvarom.
+    pub fn uloz(self, obraz: (u32, u32), tvar: Tvar) -> Option<Self> {
+        match tvar {
+            Tvar::Povodny => self.vpis(obraz),
+            Tvar::Pomer(a, b) => self.vpis((a, b)),
+            Tvar::Vyplnit => {
+                let v = self.vpis(obraz)?;
+                // zväčší vpísaný obraz tak, aby aj druhý rozmer dosiahol po okraj
+                let k = (f64::from(self.sirka) / f64::from(v.sirka))
+                    .max(f64::from(self.vyska) / f64::from(v.vyska));
+                let (s, o) = ((f64::from(v.sirka) * k).round(), (f64::from(v.vyska) * k).round());
+                let stred =
+                    |od: i32, cele: u32, nove: f64| od + ((f64::from(cele) - nove) / 2.0).round() as i32;
+                let (x, y) = (stred(self.x, self.sirka, s), stred(self.y, self.vyska, o));
+                Some(Self { x, y, sirka: s as u32, vyska: o as u32 })
+            }
+        }
     }
 }
 
@@ -126,6 +157,20 @@ mod skusky {
         assert_eq!(zobrazeny_rozmer((720, 576), None), (720, 576));
         let cast = Obdlznik { x: 100, y: 50, sirka: 1000, vyska: 1000 };
         assert_eq!(cast.vpis((1920, 1080)), o(100, 268, 1000, 563));
+    }
+
+    #[test]
+    fn tvar_obrazu() {
+        let okno = Obdlznik { x: 0, y: 0, sirka: 1920, vyska: 1080 };
+        let stary = (1440, 1080);
+        assert_eq!(okno.uloz(stary, Tvar::Povodny), o(240, 0, 1440, 1080));
+        assert_eq!(okno.uloz(stary, Tvar::Vyplnit), o(0, -180, 1920, 1440), "hore a dole presahuje");
+        assert_eq!(okno.uloz(stary, Tvar::Pomer(16, 9)), o(0, 0, 1920, 1080));
+        assert_eq!(okno.uloz((1920, 800), Tvar::Vyplnit), o(-336, 0, 2592, 1080), "po stranách presahuje");
+        assert_eq!(okno.uloz((1920, 1080), Tvar::Vyplnit), o(0, 0, 1920, 1080));
+        let roh = Obdlznik { x: 100, y: 50, sirka: 320, vyska: 180 };
+        assert_eq!(roh.uloz(stary, Tvar::Vyplnit), o(100, 20, 320, 240));
+        assert_eq!(okno.uloz((0, 0), Tvar::Vyplnit), None);
     }
 
     #[test]

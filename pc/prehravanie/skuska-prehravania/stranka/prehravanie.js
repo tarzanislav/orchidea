@@ -98,6 +98,7 @@ const prepni = () => posli(s.stav === 'hra' || s.stav === 'nacitava' ? 'pozastav
 
 $('vyber').onclick = $('iny').onclick = () => {
   $('roh').setAttribute('aria-pressed', false)
+  $('tvar').value = '0'
   posli('prehrat')
 }
 $('hraj').onclick = prepni
@@ -110,6 +111,7 @@ $('os').onchange = (e) => {
   tahane = false
   posli('posun_na', Number(e.target.value))
 }
+$('tvar').onchange = (e) => posli('pomer', Number(e.target.value))
 $('roh').onclick = () => {
   const roh = $('roh').getAttribute('aria-pressed') !== 'true'
   $('roh').setAttribute('aria-pressed', roh)

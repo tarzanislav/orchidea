@@ -70,5 +70,5 @@ body:not(.ticho) #text-dole { bottom: calc(7vh + 116px); }
 body.prazdna .titulok { display: none; }
 
 @media (max-width: 1080px) { #zvuky { display: none; } }
-@media (max-width: 800px) { #hlas, #ukaz-udaje, #titulky, #roh { display: none; } button.tiche { padding: 8px; } }
+@media (max-width: 800px) { #hlas, #ukaz-udaje, #titulky, #roh, #tvar { display: none; } button.tiche { padding: 8px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

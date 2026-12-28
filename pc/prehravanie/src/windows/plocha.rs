@@ -13,7 +13,7 @@
 //! sama.
 
 use super::cas;
-use crate::umiestnenie::{Obdlznik, Presun};
+use crate::umiestnenie::{Obdlznik, Presun, Tvar};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
@@ -60,8 +60,9 @@ struct Miesto {
     video: (u32, u32),
     /// v akom tvare sa majú ukázať
     zobrazene: (u32, u32),
-    /// kde v okne smie obraz byť; doň sa vpíše bez skreslenia
+    /// kde v okne smie obraz byť a ako sa doň uloží
     oblast: Option<Obdlznik>,
+    tvar: Tvar,
     /// kde obraz je alebo kam sa práve presúva
     presun: Option<Presun>,
 }
@@ -119,7 +120,8 @@ impl Plocha {
         let retaz: IDXGISwapChain2 = retaz.cast()?;
         // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
         unsafe { retaz.SetMaximumFrameLatency(2)? };
-        let miesto = Mutex::new(Miesto { video, zobrazene: video, oblast: None, presun: None });
+        let miesto =
+            Mutex::new(Miesto { video, zobrazene: video, oblast: None, tvar: Tvar::Povodny, presun: None });
         Ok(Self { retaz, hostenie, miesto })
     }
 
@@ -138,12 +140,18 @@ impl Plocha {
         self.prepocitaj()
     }
 
-    /// To isté, ale obraz sa tam plynulo presunie za `za_ms` z miesta, kde práve je.
+    /// Pôvodný tvar, vyplnenie plochy alebo vynútený pomer strán.
+    pub fn nastav_tvar(&self, tvar: Tvar) -> Result<()> {
+        self.miesto().tvar = tvar;
+        self.prepocitaj()
+    }
+
+    /// To isté čo [`Self::nastav_oblast`], ale obraz sa tam plynulo presunie za `za_ms` z miesta, kde práve je.
     pub fn presun_do(&self, oblast: Obdlznik, za_ms: u32) -> Result<()> {
         let kam = {
             let mut m = self.miesto();
             m.oblast = Some(oblast);
-            oblast.vpis(m.zobrazene)
+            oblast.uloz(m.zobrazene, m.tvar)
         };
         kam.map_or(Ok(()), |kam| self.umiestni_za(kam, i64::from(za_ms.min(2_000)) * 1_000_000))
     }
@@ -170,7 +178,7 @@ impl Plocha {
 
     fn prepocitaj(&self) -> Result<()> {
         let m = *self.miesto();
-        let Some(kam) = m.oblast.and_then(|o| o.vpis(m.zobrazene)) else { return Ok(()) };
+        let Some(kam) = m.oblast.and_then(|o| o.uloz(m.zobrazene, m.tvar)) else { return Ok(()) };
         let zostava = m.presun.map_or(0, |p| p.zaciatok_ns.saturating_add(p.trvanie_ns) - cas::teraz_ns());
         self.umiestni_za(kam, zostava.max(0))
     }

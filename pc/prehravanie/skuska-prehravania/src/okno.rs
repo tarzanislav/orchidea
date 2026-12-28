@@ -10,7 +10,7 @@ use orchidea_media::zdroj::SuborovyZdroj;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou};
 use orchidea_prehravanie::prehravac::{Faza, Stav, zisk};
-use orchidea_prehravanie::umiestnenie::Obdlznik;
+use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
 use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
@@ -131,6 +131,12 @@ impl Program {
         }
     }
 
+    fn tvar(&self, tvar: Tvar) {
+        if let Some(f) = zamok(&self.film).as_ref() {
+            let _ = f.plocha.nastav_tvar(tvar);
+        }
+    }
+
     /// Plynulo zmenší obraz do rohu alebo ho vráti na celé okno.
     pub fn do_rohu(&self, okno: &WebviewWindow, ano: bool) {
         self.v_rohu.store(ano, Ordering::Relaxed);
@@ -215,6 +221,12 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
             program.pripravena.store(true, Ordering::Relaxed);
             program.prikaz(Prikaz::Stav);
         }
+        "pomer" => program.tvar(match h as u32 {
+            1 => Tvar::Vyplnit,
+            2 => Tvar::Pomer(16, 9),
+            3 => Tvar::Pomer(4, 3),
+            _ => Tvar::Povodny,
+        }),
         "do_rohu" => program.do_rohu(&okno, h > 0.0),
         "cela_obrazovka" => {
             let _ = okno.set_fullscreen(!okno.is_fullscreen().unwrap_or(false));
