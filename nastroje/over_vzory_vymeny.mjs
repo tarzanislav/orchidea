@@ -110,7 +110,7 @@ for (const x of v.obaly_prijate) {
   const ob = await zasifruj(k, meno, x.poradie, zHex(x.nonce), obsah);
   over(bajtyTextu(obsah).length === x.obsah_bajtov, `${x.id}: dĺžka obsahu`);
   over(hex(aad(k.domacnost, meno, x.poradie)) === x.aad, `${x.id}: aad`);
-  over(url(ob).length === x.obal_znakov, `${x.id}: dĺžka obalu`);
+  over(url(ob).length === x.obal_znakov && ob.length === x.obal_bajtov, `${x.id}: dĺžka obalu`);
   over(x.obal === null || x.obal === url(ob), `${x.id}: obal`);
   over(hex(await sha(ob)) === x.obal_sha256, `${x.id}: SHA-256`);
   over(hex(ob.slice(-16)) === x.znacka, `${x.id}: značka`);
@@ -139,12 +139,32 @@ for (const x of v.obaly_odmietnute) {
 }
 const meno = (t) => t.length === 22 && zUrl(t) !== null;
 const poradie = (t) => /^[1-9][0-9]{0,15}$/.test(t) && Number(t) <= Number.MAX_SAFE_INTEGER;
+const pristup = (h) => {
+  const t = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(h)?.[1];
+  return t && zUrl(t);
+};
+for (const x of v.odvodenie) over(pristup(x.hlavicka), `hlavička prijať ${x.kod}`);
+for (const h of v.sluzba.hlavicka_odmietnut) over(!pristup(h), `hlavička odmietnuť ${JSON.stringify(h)}`);
 for (const t of v.sluzba.meno_prijat) over(meno(t), `meno prijať ${t}`);
 for (const t of v.sluzba.meno_odmietnut) over(!meno(t), `meno odmietnuť ${JSON.stringify(t)}`);
 for (const t of v.sluzba.poradie_prijat) over(poradie(t), `poradie prijať ${t}`);
 for (const t of v.sluzba.poradie_odmietnut) over(!poradie(t), `poradie odmietnuť ${JSON.stringify(t)}`);
 for (const n of v.sluzba.obal_znakov_prijat) over(n <= v.sluzba.obal_najviac_znakov, `veľkosť prijať ${n}`);
 for (const n of v.sluzba.obal_znakov_odmietnut) over(n > v.sluzba.obal_najviac_znakov, `veľkosť odmietnuť ${n}`);
+
+{
+  // najjednoduchšia služba: domácnosť podľa odtlačku prístupu, pri každom mene len posledný obal
+  const uloz = new Map();
+  for (const x of v.zapisy) {
+    const kluc = `${hex(await sha(pristup(x.hlavicka)))} ${x.meno}`;
+    const mam = uloz.get(kluc);
+    const prijat = !mam || x.poradie > mam.poradie || (x.poradie === mam.poradie && x.obal === mam.obal);
+    if (prijat) uloz.set(kluc, { poradie: x.poradie, obal: x.obal });
+    over(prijat === (x.vysledok === 'prijat'), `zápis „${x.popis}“`);
+    over(uloz.get(kluc).poradie === x.ulozene_poradie, `uložené poradie „${x.popis}“`);
+    over(x.obal.length <= v.sluzba.obal_najviac_znakov && zUrl(x.obal) !== null, `tvar obalu „${x.popis}“`);
+  }
+}
 
 for (const c of chyby) console.error('CHYBA', c);
 console.log(`${kontrol - chyby.length} z ${kontrol} kontrol v poriadku`);

@@ -150,6 +150,24 @@ fn tvar_pre_sluzbu_a_stropy() {
     assert_eq!(k.otvor(&m, p, &"A".repeat(obal::NAJVIAC_ZNAKOV + 1)), Err(Chyba::Velky));
 }
 
+/// Obaly v poradí zápisov na server sú skutočné: každý sa dá otvoriť v domácnosti, ktorej hlavičku má.
+#[test]
+fn zapisy_na_server() {
+    let v = vzory();
+    let domacnosti: Vec<Kluce> =
+        v.kluc("odvodenie").unwrap().prvky().into_iter().map(|x| Kluce::z_tajomstva(&tajomstvo(x))).collect();
+    let p = v.kluc("zapisy").unwrap().prvky();
+    assert_eq!(p.len(), 11);
+    for x in p {
+        let hlavicka = txt(x, "hlavicka");
+        let k = domacnosti.iter().find(|k| format!("Bearer {}", k.pristup()) == hlavicka).unwrap();
+        let (meno, poradie) =
+            (Meno::z_textu(&txt(x, "meno")).unwrap(), Poradie::nove(cislo(x, "poradie")).unwrap());
+        assert!(k.otvor(&meno, poradie, &txt(x, "obal")).is_ok(), "{}", txt(x, "popis"));
+        assert!(cislo(x, "ulozene_poradie") >= poradie.cislo(), "{}", txt(x, "popis"));
+    }
+}
+
 /// Každý zmenený bit obalu, mena, poradia aj domácnosti sa odmietne.
 #[test]
 fn ziadny_zmeneny_bit_neprejde() {

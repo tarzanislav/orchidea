@@ -269,7 +269,42 @@ fn postupnost(k: &Kluce, m2: &Meno) -> Json {
     Json::Pole(vsetky)
 }
 
-fn sluzba(m1: &Meno, m2: &Meno) -> Json {
+/// Zápisy v poradí, v akom prídu na server: čo má služba prijať a aké poradie má potom uložené.
+fn zapisy(tajomstva: &[Tajomstvo; 3], m1: &Meno, m2: &Meno) -> Json {
+    let kroky = [
+        ("prvý zápis záznamu", 0, m1, 7, 0xa0, "prijat", 7),
+        ("ten istý obal s tým istým poradím znova (stratená odpoveď)", 0, m1, 7, 0xa0, "prijat", 7),
+        ("to isté poradie, iný obal", 0, m1, 7, 0xa1, "odmietnut", 7),
+        ("nižšie poradie", 0, m1, 6, 0xa2, "odmietnut", 7),
+        ("vyššie poradie, smie preskočiť", 0, m1, 9, 0xa3, "prijat", 9),
+        ("poradie sa porovnáva ako číslo, nie ako text: 10 je viac než 9", 0, m1, 10, 0xa4, "prijat", 10),
+        ("starý obal, ktorý bol kedysi prijatý", 0, m1, 7, 0xa0, "odmietnut", 10),
+        ("iné meno v tej istej domácnosti má vlastné poradie", 0, m2, 1, 0xa5, "prijat", 1),
+        ("to isté meno v inej domácnosti je iný záznam", 2, m1, 1, 0xa6, "prijat", 1),
+        ("najväčšie poradie", 0, m2, Poradie::NAJVIAC, 0xa7, "prijat", Poradie::NAJVIAC),
+        ("po najväčšom už nič nižšie", 0, m2, Poradie::NAJVIAC - 1, 0xa8, "odmietnut", Poradie::NAJVIAC),
+    ];
+    Json::Pole(
+        kroky
+            .into_iter()
+            .map(|(popis, x, meno, por, non, vysledok, ulozene)| {
+                let k = Kluce::z_tajomstva(&tajomstva[x]);
+                let obsah = format!(r#"{{"format":"skuska","verzia":1,"nonce":{non}}}"#);
+                o([
+                    ("popis", t(popis)),
+                    ("hlavicka", t(format!("Bearer {}", k.pristup()))),
+                    ("meno", t(meno.text())),
+                    ("poradie", n(por)),
+                    ("obal", t(k.zasifruj(meno, Poradie::nove(por).unwrap(), nonce(non), &obsah).unwrap())),
+                    ("vysledok", t(vysledok)),
+                    ("ulozene_poradie", n(ulozene)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn sluzba(pristup: &str, m1: &Meno, m2: &Meno) -> Json {
     let texty = |v: &[&str]| Json::Pole(v.iter().map(|x| t(*x)).collect());
     let m = m1.text();
     o([
@@ -278,6 +313,23 @@ fn sluzba(m1: &Meno, m2: &Meno) -> Json {
             t(
                 "Tvar hlavičiek a adresy, ktorý má skontrolovať aj služba. Dĺžka obalu sa ráta zo znakov textu.",
             ),
+        ),
+        (
+            "hlavicka_odmietnut",
+            texty(&[
+                "",
+                "Bearer",
+                "Bearer ",
+                pristup,
+                &format!("Basic {pristup}"),
+                &format!("Bearer {}", &pristup[..42]),
+                &format!("Bearer {pristup}A"),
+                &format!("Bearer {pristup}="),
+                // tie isté bajty, iný zápis posledného znaku
+                &format!("Bearer {}9", &pristup[..42]),
+                &format!("Bearer {}", pristup.replace('-', "+").replace('_', "/")),
+                &format!("Bearer {} {}", &pristup[..20], &pristup[20..]),
+            ]),
         ),
         ("meno_prijat", texty(&[&m, &m2.text()])),
         (
@@ -451,6 +503,7 @@ fn main() {
                 ("obsah_bajtov", n(obsah.len())),
                 ("obal", if velky { Json::Null } else { t(ob.clone()) }),
                 ("obal_znakov", n(ob.len())),
+                ("obal_bajtov", n(b.len())),
                 ("obal_sha256", t(hex(&Sha256::z(&b)))),
                 ("znacka", t(hex(&b[b.len() - 16..]))),
             ])
@@ -463,6 +516,7 @@ fn main() {
     let vsetko = o([
         ("format", t("vymena-vzory-sifrovania")),
         ("verzia", n(1)),
+        ("vydanie", t("28. 12. 2026 21:15")),
         (
             "poznamka",
             t(
@@ -496,7 +550,8 @@ fn main() {
                 ("kroky", postupnost(&k, &m2)),
             ]),
         ),
-        ("sluzba", sluzba(&m1, &m2)),
+        ("sluzba", sluzba(&k.pristup(), &m1, &m2)),
+        ("zapisy", zapisy(&tajomstva, &m1, &m2)),
     ]);
     // jeden vzor na riadok: dá sa čítať aj porovnávať
     let Json::Objekt(casti) = &vsetko else { unreachable!() };
