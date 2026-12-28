@@ -38,11 +38,12 @@ pub fn meno_dna(den: i64, dnes: i64) -> String {
     }
 }
 
-/// Dĺžka: `1 h 35 min`, `48 min`, `20 s`.
+/// Dĺžka: `1 h 35 min`, `2 h`, `48 min`, `20 s`.
 pub fn dlzka(s: u64) -> String {
     match s {
         0..60 => format!("{s} s"),
         60..3600 => format!("{} min", s / 60),
+        _ if (s / 60).is_multiple_of(60) => format!("{} h", s / 3600),
         _ => format!("{} h {} min", s / 3600, s / 60 % 60),
     }
 }
@@ -77,6 +78,7 @@ mod skusky {
         assert_eq!(zaciatok_dna(dnes, 60), t - 1800 - 3600);
         assert_eq!(dlzka(95 * 60), "1 h 35 min");
         assert_eq!(dlzka(48 * 60), "48 min");
+        assert_eq!(dlzka(2 * 3600), "2 h");
         assert_eq!(mb(1_294_336_000), "1234,4 MB");
         assert_eq!(rychlost(5_452_595 * 8), "5,2 MB/s");
     }

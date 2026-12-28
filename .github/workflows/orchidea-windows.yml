@@ -1,0 +1,67 @@
+name: ORCHIDEA pre Windows – rýchle zostavenie
+
+# Program pre vlastníka do pár minút (celé „Zostavenie a skúšky“ trvá vyše hodiny). Púšťa sa len na pracovných vetvách
+# aplikácie; vydanie ide ďalej z úplného zostavenia.
+on:
+  push:
+    branches:
+      - "a-stahovanie-**"
+    paths:
+      - "aplikacia/stahovac/**"
+      - "lyra/stiahnutie/**"
+      - "lyra/iptv/**"
+      - "tvprogram/**"
+      - "tv/**"
+      - "siet/**"
+      - ".github/workflows/orchidea-windows.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: orchidea-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  program:
+    name: orchidea.exe – zostavenie, snímka a samotest okna
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Zostavenie
+        run: cargo build --locked --release -p orchidea-stahovac
+      - name: Balík a skúška programu
+        shell: bash
+        run: |
+          b=baliky/stahovac-windows-x86_64
+          mkdir -p "$b" && cp target/release/orchidea.exe "$b/" && cp docs/stahovac-navod.md "$b/NAVOD.md"
+          t="$(cygpath -u "$RUNNER_TEMP")"
+          target/release/orchidea.exe --verzia > "$t/verzia.txt"
+          v="$(tr -d '\r' < "$t/verzia.txt")"
+          case "$v" in "orchidea "*) ;; *) echo "::error::--verzia nevypísal verziu"; exit 1;; esac
+          export ORCHIDEA_STAHOVAC_PRIECINOK="$RUNNER_TEMP\\snimka"
+          target/release/orchidea.exe --snimka "$RUNNER_TEMP\\snimka.png" > "$t/snimka.txt"
+          grep -q "pridanie" "$t/snimka.txt" || { echo "::error::--snimka nenakreslila prihlásenie"; exit 1; }
+          timeout 120 target/release/orchidea.exe --samotest "$RUNNER_TEMP\\samotest.png" > "$t/samotest.txt" || true
+          grep -q "samotest: ok" "$t/samotest.txt" || { echo "::error::samotest okna zlyhal"; exit 1; }
+          printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
+      - name: Údaje o programe (Vlastnosti › Podrobnosti)
+        shell: pwsh
+        run: |
+          $i = (Get-Item target\release\orchidea.exe).VersionInfo
+          if ($i.ProductName -ne 'ORCHIDEA' -or $i.OriginalFilename -ne 'orchidea.exe' -or -not $i.FileVersion) { throw "údaje o programe chýbajú: $i" }
+          $h = (Get-FileHash target\release\orchidea.exe -Algorithm SHA256).Hash
+          "### $($i.FileDescription) $($i.FileVersion)`nSHA-256: ``$h``" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Write-Output "SHA256 $h"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stahovac-windows-x64
+          path: baliky

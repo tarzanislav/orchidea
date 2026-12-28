@@ -400,11 +400,40 @@ fn plan_pre_ucet(
     )
 }
 
+/// Záznam a plán archívu s iným posunom času servera (`None` = nie je to archív alebo sa nič nemení).
+fn s_posunom(u: &Uloha, prvy: &Ucet, minut: i32) -> Option<(Rozpracovane, PlanStiahnutia)> {
+    let mut z = u.zaznam.clone();
+    match &mut z.zdroj {
+        Zdroj::Archiv { posun_servera_min, .. } if *posun_servera_min != minut => *posun_servera_min = minut,
+        _ => return None,
+    }
+    let plan = z.plan(&prvy.prihlasenie()).ok()?;
+    Some((z, plan))
+}
+
+/// Plán po zistení, že server začal archív o `rozdiel_s` inde, a opravený posun (minúty).
+fn opraveny_plan(
+    k: &Kontext,
+    u: &Uloha,
+    prvy: Option<&Ucet>,
+    ucet: &UcetRadu,
+    rozdiel_s: i64,
+) -> Option<(PlanStiahnutia, i32)> {
+    let Zdroj::Archiv { posun_servera_min, .. } = u.zaznam.zdroj else { return None };
+    let minut = crate::cas_servera::opraveny(posun_servera_min, rozdiel_s)?;
+    let (z, p) = s_posunom(u, prvy.unwrap_or(&ucet.ucet), minut)?;
+    Some((plan_pre_ucet(k, prvy, &z, &p, ucet).ok()?, minut))
+}
+
 /// **H480:** titul pred sťahovaním – údaje zo záznamu (Večernica: druh, pôvodný názov, rok, TMDB), s tokenom názvy
 /// z TMDB; mená do MKV (`Title`, značky) bez predpôn poskytovateľa a s pôvodným názvom (`ORIGINAL/TITLE`).
 fn priprav_titul(pamat: &Path, plan: &mut PlanStiahnutia, zaznam: &Rozpracovane, token: Option<&str>) {
     if let Some(t) = &zaznam.titul {
         plan.kniznica.prevezmi(t);
+    }
+    // relácia z programu „Lipka a Javor IV (12)“ – priečinok a hľadanie len podľa mena seriálu
+    if plan.kniznica.z_archivu && plan.kniznica.serial() {
+        plan.kniznica.nazov = orchidea_tvprogram::rozpoznanie::rozdel_nazov(&plan.kniznica.nazov).0;
     }
     if let Some(token) = token
         && let Some(n) = crate::tmdb::zisti(&plan.kniznica, token, pamat, &mut crate::tmdb::prenos_siete)
@@ -488,6 +517,12 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
         (u, v, prvy, q.nazvoslovie, q.token_tmdb.clone())
     };
     (k.zobud)();
+    // archív: známy posun času servera tohto účtu (zistený pri predošlom sťahovaní)
+    let mut uloha = uloha;
+    let znamy = crate::cas_servera::nacitaj(&k.app, ucet.ucet.odtlacok());
+    if let Some((z, p)) = znamy.and_then(|m| s_posunom(&uloha, prvy.as_ref().unwrap_or(&ucet.ucet), m)) {
+        (uloha.zaznam, uloha.plan) = (z, p);
+    }
     let beh = match plan_pre_ucet(k, prvy.as_ref(), &uloha.zaznam, &uloha.plan, &ucet) {
         Err(n) => Beh::Nenaslo(n),
         Ok(_) if zrus.load(Ordering::SeqCst) => Beh::Zastavene,
@@ -508,7 +543,7 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                 }
                 Ok(()) => {
                     let mut posledne = Instant::now() - ODSTUP_POKROKU;
-                    let mut r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut |u| {
+                    let mut pokrok = |u: &Udalost| {
                         let Udalost::Pokrok { bajtov, celkom, segment, segmentov, rychlost_bps } = *u else {
                             return;
                         };
@@ -520,7 +555,26 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                             posledne = Instant::now();
                             (k.zobud)();
                         }
-                    });
+                    };
+                    let mut volby = volby;
+                    volby.over_cas_servera = matches!(uloha.zaznam.zdroj, Zdroj::Archiv { .. });
+                    let mut r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut pokrok);
+                    if let Err(e) = &r
+                        && e.druh == DruhChyby::CasServera
+                    {
+                        let _ = crate::dennik::zapis(&k.app, &e.zhrnutie, (k.hodiny)(), k.pasmo_min);
+                        let rozdiel_s = e.zhrnutie.posun_pdt.map_or(0, |p| p.0);
+                        let oprava = opraveny_plan(k, &uloha, prvy.as_ref(), &ucet, rozdiel_s);
+                        if let Some((mut novy, minut)) = oprava {
+                            priprav_titul(&k.pamat, &mut novy, &uloha.zaznam, token.as_deref());
+                            r = (k.stahovac)(&novy, &priecinok, &volby, &zrus, &mut pokrok);
+                            // značka servera po oprave sedí → posun platí pre celý účet
+                            if !matches!(&r, Err(e) if e.druh == DruhChyby::CasServera) {
+                                let _ = crate::cas_servera::uloz(&k.app, ucet.ucet.odtlacok(), minut);
+                                plan = novy;
+                            }
+                        }
+                    }
                     let zhrnutie = match &r {
                         Ok(h) => &h.zhrnutie,
                         Err(e) => &e.zhrnutie,

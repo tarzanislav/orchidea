@@ -108,7 +108,10 @@ impl SekciaPc {
 
     /// Sekcia so stĺpcom kategórií.
     pub fn ma_kategorie(self) -> bool {
-        matches!(self, SekciaPc::ZivaTv | SekciaPc::Filmy | SekciaPc::Serialy | SekciaPc::Archiv)
+        matches!(
+            self,
+            SekciaPc::ZivaTv | SekciaPc::Filmy | SekciaPc::Serialy | SekciaPc::Archiv | SekciaPc::TvProgram
+        )
     }
 }
 
@@ -198,18 +201,17 @@ pub enum Akcia {
     Tlacidlo(usize),
     Riadok(usize),
     ZavrietHlasenie,
+    /// ďalší vzhľad okna (svetlý, tmavý …)
+    Vzhlad,
     /// clona pod formulárom – kliky mimo formulára sa nikam nedostanú
     Clona,
     /// relácia archívu stanice (výber; dvojklik = Stiahnuť)
     Relacia(usize),
-    /// TV program: stanica, deň (posun od dnes), relácia (začiarknutie na stiahnutie)
-    TvStanica(usize),
+    /// TV program: televízny deň (posun od dnes), časť dňa (číslo pásu)
     TvDen(i64),
-    TvRelacia(usize),
-    /// mriežka TV programu: relácia (index stanice, začiatok) – začiarknutie na stiahnutie
+    TvPas(u8),
+    /// TV program: relácia (index stanice, začiatok) – odvysielanú stiahne, budúcu označí na stiahnutie
     TvBunka(usize, i64),
-    /// TV program: mriežka (stanice × čas) alebo zoznam jednej stanice
-    TvRezim(bool),
 }
 
 impl Akcia {
@@ -222,9 +224,8 @@ impl Akcia {
                 | Akcia::Polozka(_)
                 | Akcia::Sezona(_)
                 | Akcia::Den(_)
-                | Akcia::TvStanica(_)
                 | Akcia::TvDen(_)
-                | Akcia::TvRezim(_)
+                | Akcia::TvPas(_)
                 | Akcia::Riadok(_)
                 | Akcia::Relacia(_)
                 | Akcia::Clona
@@ -280,6 +281,14 @@ pub struct Rozmiestnenie {
     pub okno: f32,
 }
 
+/// Pás TV programu (časť dňa) v snímke: číslo, začiatok a výška v obsahu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PasProgramu {
+    pub pas: u8,
+    pub od: f32,
+    pub h: f32,
+}
+
 /// Výstup kreslenia: ciele myši, oblasti rolovania, polia, čo treba stiahnuť.
 #[derive(Debug, Clone, Default)]
 pub struct Snimka {
@@ -289,8 +298,11 @@ pub struct Snimka {
     pub plagaty: Vec<ZiadostObrazka>,
     pub program: Vec<(usize, u64)>,
     pub rozmiestnenie: Option<Rozmiestnenie>,
-    /// stanice v mriežke TV programu (kľúč, stream_id) – program sa vyžiada po kreslení
+    /// stanice, ktoré TV program práve ukazuje (kľúč, stream_id) – program sa vyžiada po kreslení
     pub tv_program: Vec<(String, u64)>,
+    /// pásy TV programu a jeho posun v tejto snímke (posun ďalšej snímky sa počíta z nich)
+    pub tv_pasy: Vec<PasProgramu>,
+    pub tv_posun: Option<f32>,
     pub w: f32,
     pub h: f32,
 }
@@ -359,6 +371,9 @@ pub enum PrikazPonuky {
     Kopirovat(String),
     Oblubene(usize),
     Archiv(usize),
+    /// TV program: stiahnuť hneď, vybrať stopy pred stiahnutím (stanica, začiatok relácie)
+    TvStiahnut(usize, i64),
+    TvStopy(usize, i64),
     Uloha(usize, AkciaStahovania),
     NavrhStiahnut(usize),
     NavrhOdobrat(usize),
@@ -435,10 +450,11 @@ pub struct Pc {
     formular: Formular,
     historia: Vec<Historia>,
     poslane_obrazky: Vec<ZiadostObrazka>,
-    tv_stanica: usize,
+    /// televízny deň (posun od dnes) a pás, na ktorý sa má TV program posunúť, kým ho človek neposunie sám
     tv_den: i64,
-    tv_mriezka: bool,
-    tv_vyziadane: HashSet<String>,
+    tv_skok: Option<u8>,
+    /// stanice, na ktorých program pracovník práve čaká
+    tv_poslane: Vec<(String, u64)>,
     volne_miesto: Option<fn(&Path) -> Option<u64>>,
     volne: Option<(i64, Option<u64>)>,
     priecinok: PathBuf,
@@ -487,10 +503,9 @@ impl Pc {
             formular: Formular::default(),
             historia: nacitaj_historiu(priecinok),
             poslane_obrazky: Vec::new(),
-            tv_stanica: 0,
             tv_den: 0,
-            tv_mriezka: true,
-            tv_vyziadane: HashSet::new(),
+            tv_skok: Some(kreslenie::program::PAS_TERAZ),
+            tv_poslane: Vec::new(),
             volne_miesto,
             volne: None,
             priecinok: priecinok.to_path_buf(),
@@ -758,10 +773,11 @@ impl Riadenie {
         let mierka = if mierka.is_finite() && mierka > 0.25 { mierka } else { 1.0 };
         let p = self.pr();
         if self.zmena || p.rozmer != (w, h) || (p.mierka - mierka).abs() > 1e-3 {
+            let okolie = self.tema_pc().okolie;
             let k = self.pc_kresli(w as f32 / mierka, h as f32 / mierka, mierka);
             let mut obraz = std::mem::take(&mut self.p().obraz);
             obraz.clear();
-            obraz.resize(w * h, orchidea_vzhlad::tema::TEMY[0].okolie);
+            obraz.resize(w * h, okolie);
             let (kw, kh) = (k.p.sirka.min(w), k.p.vyska.min(h));
             for y in 0..kh {
                 obraz[y * w..y * w + kw].copy_from_slice(&k.p.body[y * k.p.sirka..y * k.p.sirka + kw]);
@@ -780,13 +796,16 @@ impl Riadenie {
         self.pc_volne_miesto();
         let k = {
             let p = self.pr();
-            let mut k = Kreslic::novy(w, h, mierka, orchidea_vzhlad::tema::TEMY[0].okolie);
+            let mut k = Kreslic::novy(w, h, mierka, self.tema_pc().okolie);
             self.kresli_pc(p, &mut k, &mut s);
             k
         };
         {
             let p = self.p();
             p.mierka = mierka;
+            if let Some(y) = s.tv_posun {
+                p.rol.insert(Rol::TvProgram, y);
+            }
             p.snimka = s;
             for r in [Rol::Kategorie, Rol::Obsah, Rol::Detail, Rol::TvStanice, Rol::TvProgram, Rol::Formular]
             {
@@ -864,27 +883,21 @@ impl Riadenie {
         if let Some(o) = nove_obrazky {
             self.pracovnik.nastav_obrazky(o);
         }
-        // TV program: mriežka – viditeľné stanice bez programu (po dávkach), zoznam – vybraná stanica
-        if sekcia == SekciaPc::TvProgram && self.pr().tv_mriezka {
-            let v: Vec<(String, u64)> = self.pr().snimka.tv_program.clone();
-            let mut chybaju: Vec<(String, u64)> = Vec::new();
-            for (k, id) in v {
-                if !self.program_tv.contains_key(&k) && self.p().tv_vyziadane.insert(k.clone()) {
-                    chybaju.push((k, id));
-                }
+        // TV program: len stanice, ktoré sú práve vidieť a program nemajú (pri rýchlom posune sa preskočené stanice
+        // servera nepýtajú); po chybe servera znova až po pokoji
+        let mut chybaju: Vec<(String, u64)> = Vec::new();
+        for (k, id) in self.pr().snimka.tv_program.clone() {
+            let ma = match self.program_tv_znova.get(&k) {
+                Some(kedy) => *kedy > teraz,
+                None => self.program_tv.contains_key(&k),
+            };
+            if !ma {
+                chybaju.push((k, id));
             }
-            for d in chybaju.chunks(8) {
-                self.pracovnik.poziadaj(Poziadavka::ProgramTv(d.to_vec()));
-            }
-        } else if sekcia == SekciaPc::TvProgram {
-            let i = self.pr().tv_stanica;
-            if let Some(s) = self.stanice.get(i) {
-                let kluc = format!("x{}", s.id);
-                let id = s.id;
-                if !self.program_tv.contains_key(&kluc) && self.p().tv_vyziadane.insert(kluc.clone()) {
-                    self.pracovnik.poziadaj(Poziadavka::ProgramTv(vec![(kluc, id)]));
-                }
-            }
+        }
+        if chybaju != self.pr().tv_poslane {
+            self.p().tv_poslane.clone_from(&chybaju);
+            self.pracovnik.nastav_program_tv(chybaju);
         }
     }
 
@@ -997,6 +1010,9 @@ impl Riadenie {
                 p.ponuka = None;
                 let o = p.snimka.oblast_v(x, y, vodorovne).or_else(|| p.snimka.oblast_v(x, y, !vodorovne));
                 if let Some(o) = o {
+                    if o.rol == Rol::TvProgram {
+                        p.tv_skok = None;
+                    }
                     let pred = p.posun(o.rol);
                     p.rotuj(o.rol, zarezy * ZAREZ);
                     if (p.posun(o.rol) - pred).abs() > 0.01 {
@@ -1022,6 +1038,9 @@ impl Riadenie {
                 if let Some(o) = p.snimka.oblast(rol) {
                     let (bod, dlzka) = if o.vodorovne { (x, o.obd.w) } else { (y, o.obd.h) };
                     let n = geometria::posun_tahanim(od_posunu, bod - od_bodu, dlzka, o.obsah);
+                    if rol == Rol::TvProgram {
+                        p.tv_skok = None;
+                    }
                     p.rol.insert(rol, n);
                     self.zmena = true;
                 }
@@ -1138,10 +1157,15 @@ impl Riadenie {
         let p = self.p();
         p.ponuka = None;
         p.bublina = false;
-        let Some(Akcia::Polozka(i)) = p.snimka.ciel_v(x, y).map(|c| c.akcia.clone()) else { return };
-        let s = p.sekcia;
-        p.vyber.insert(s, i);
-        let polozky = self.pc_ponuka_pre(i);
+        let polozky = match p.snimka.ciel_v(x, y).map(|c| c.akcia.clone()) {
+            Some(Akcia::Polozka(i)) => {
+                let s = p.sekcia;
+                p.vyber.insert(s, i);
+                self.pc_ponuka_pre(i)
+            }
+            Some(Akcia::TvBunka(st, od)) => self.pc_ponuka_relacie(st, od),
+            _ => return,
+        };
         if !polozky.is_empty() {
             self.p().ponuka = Some(Ponuka { x, y, polozky });
         }

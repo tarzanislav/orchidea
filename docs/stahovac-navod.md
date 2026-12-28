@@ -71,7 +71,7 @@ filmov pribudnú stĺpce). Veľkosť písma sa riadi mierkou Windows (100 %, 125
   (obľúbená).
 - **Filmy**, **Seriály** – plagáty v mriežke; vľavo kategórie, **Obľúbené**, **Naposledy otvorené**.
 - **Archív** – len stanice s archívom.
-- **TV program** – program stanice po dňoch; začiarknuté relácie sa po odvysielaní samy pridajú do **Na stiahnutie**.
+- **TV program** – stanice vedľa seba v **stĺpcoch**, relácie pod sebou; 30 dní dozadu a 7 dopredu (pozri bod 7).
 - **Hľadať** (hore): písaním sa zoznam hneď zúži (stanice, filmy, seriály). Vo Filmoch a Seriáloch **Enter** hľadá aj
   na serveri – výsledky sú vľavo ako kategória **Hľadanie: „…“**.
 - Vpravo hore **Obnoviť** (zoznamy zo servera) a **Účet IPTV** (otvorí Nastavenia).
@@ -104,7 +104,26 @@ a zvukový opis pre nevidiacich) a **všetky titulky** – stále len jedným sp
 zlúčia do **jedného MKV**. Stopy, ktoré v návrhu odznačíš, sa vôbec nesťahujú. Prerušené sťahovanie pokračuje od
 posledného celého kúska.
 
-## 7. Ako stiahnuť reláciu z archívu TV
+## 7. Ako stiahnuť reláciu, ktorá sa už vysielala
+
+**Najrýchlejšie z TV programu:**
+
+1. Klikni na **TV program**. Vľavo vyber kategóriu staníc (**Obľúbené** sa otvoria samy, ak nejaké máš), hore **deň**
+   a časť dňa (Dopoludnia, Popoludní, Večer, V noci).
+2. **Klikni na reláciu**, ktorá sa už vysielala – hneď sa začne sťahovať so všetkými zvukmi a titulkami. Pri relácii
+   je potom vidieť priebeh („sťahuje sa 43 %“, „stiahnuté“).
+3. **Pravé tlačidlo** na relácii ponúkne aj **Vybrať stopy a stiahnuť …** a **Otvoriť archív stanice**.
+4. Klik na **budúcu** alebo bežiacu reláciu ju len označí; po odvysielaní ju nájdeš v časti **Na stiahnutie**.
+
+- Stiahnuť sa dajú relácie s ikonou šípky. **Sivé** sa stiahnuť nedajú: stanica nemá archív alebo relácia už z neho
+  vypadla (dôvod ukáže bublina nad reláciou).
+- Koliesko posúva program, **Shift + koliesko** stanice.
+- **História programu:** čo si raz videl, ostáva uložené natrvalo v počítači (`%APPDATA%\ORCHIDEA\STAHOVAC\historia-programu`),
+  nič sa nemaže. Program obľúbených a už otvorených staníc s archívom sa dopĺňa sám, kým je ORCHIDEA zapnutá.
+- **Ohľaduplnosť k serveru:** program sa pýta len na stanice, ktoré sú práve na obrazovke, na každú najviac raz za
+  12 hodín. Keď server odpovie, že je zaneprázdnený, ORCHIDEA ho nechá 2 minúty až hodinu na pokoji.
+
+**Z archívu stanice:**
 
 1. V **Živej TV** alebo v **Archíve** dvojklik na stanicu so štítkom **Archív N d** (alebo klik na štítok).
 2. Otvorí sa **archív stanice**: hore **dni** (dnes, včera, …), pod nimi **relácie dňa** s časom.

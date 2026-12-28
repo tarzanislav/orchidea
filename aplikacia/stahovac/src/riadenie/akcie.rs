@@ -126,7 +126,11 @@ impl Riadenie {
         VolbyArchivu {
             predstih_s: i64::from(self.nastavenia.predstih_min) * 60,
             presah_s: i64::from(self.nastavenia.presah_min) * 60,
-            posun_servera_min: self.nastavenia.posun_servera_min.unwrap_or(self.posun_servera_min),
+            posun_servera_min: self
+                .nastavenia
+                .posun_servera_min
+                .or_else(|| crate::cas_servera::nacitaj(&self.priecinok, self.ucet.as_ref()?.odtlacok()))
+                .unwrap_or(self.posun_servera_min),
             pasmo_mena_min: self.pasmo_min,
         }
     }
@@ -161,7 +165,17 @@ impl Riadenie {
                     pasmo_mena_min: v.pasmo_mena_min,
                 };
                 let nazov = udaje::nazov_archivu(&s.meno, r, self.pasmo_min);
-                self.zarad(&nazov, plan, zdroj)
+                let pridana = self.zarad(&nazov, plan, zdroj);
+                if pridana
+                    && let Some(m) = orchidea_tvprogram::zdroje::z_relacie_epg(r, &format!("x{}", s.id))
+                    && let Some(x) = self.navrh.last_mut()
+                {
+                    // film a diel seriálu do knižnice rovnako ako z TV programu
+                    let o = orchidea_tvprogram::oznacene::OznacenaRelacia::z_relacie(&m, None);
+                    x.zaznam.titul = super::tvprogram::titul_vecernice(&o);
+                    self.uloz_navrh();
+                }
+                pridana
             }
             Err(ChybaPlanu::Bezi { do_konca_s }) => {
                 self.hlas(format!(
@@ -221,6 +235,23 @@ impl Riadenie {
         self.obnov_stahovanie();
     }
 
+    /// Prepne vzhľad okna PC na ďalší a uloží ho.
+    pub(super) fn dalsi_vzhlad(&mut self) {
+        let x = crate::nastavenia::VZHLADY;
+        self.nastavenia.vzhlad = (self.nastavenia.vzhlad + 1) % x.len();
+        self.hlas(format!("Vzhľad: {}", x[self.nastavenia.vzhlad].1));
+        if let Err(e) = self.nastavenia.uloz(&self.priecinok) {
+            self.hlas(format!("Nastavenia sa nepodarilo uložiť ({e})."));
+        }
+        self.zmena = true;
+    }
+
+    /// Téma okna PC podľa nastavení.
+    pub(super) fn tema_pc(&self) -> &'static orchidea_vzhlad::tema::Tema {
+        let x = crate::nastavenia::VZHLADY;
+        orchidea_vzhlad::tema::TEMY[x[self.nastavenia.vzhlad % x.len()].2]
+    }
+
     pub(super) fn nastavenie(&mut self, i: usize) {
         let Some(&v) = udaje::VOLBY.get(i) else { return };
         let n = &self.nastavenia;
@@ -256,6 +287,10 @@ impl Riadenie {
             }
             Volba::KapitolyMin => n.kapitoly_min.to_string(),
             // H480: OK prepne názvoslovie č. 2 ↔ č. 1
+            Volba::Vzhlad => {
+                self.dalsi_vzhlad();
+                return;
+            }
             Volba::Nazvoslovie => {
                 self.nastavenia.nazvoslovie = match self.nastavenia.nazvoslovie {
                     lyra_stiahnutie::Nazvoslovie::Bodky => lyra_stiahnutie::Nazvoslovie::Klasicke,

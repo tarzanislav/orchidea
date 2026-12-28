@@ -35,14 +35,14 @@ impl Riadenie {
     pub(super) fn pc_kategorie(&self, s: SekciaPc) -> Vec<(String, String)> {
         let mut v = Vec::new();
         match s {
-            SekciaPc::ZivaTv | SekciaPc::Archiv => {
+            SekciaPc::ZivaTv | SekciaPc::Archiv | SekciaPc::TvProgram => {
                 let archiv = s == SekciaPc::Archiv;
                 v.push((
                     if archiv { "Všetky s archívom" } else { "Všetky stanice" }.into(),
                     KAT_VSETKO.into(),
                 ));
                 v.push(("Obľúbené".into(), KAT_OBLUBENE.into()));
-                if !archiv {
+                if s == SekciaPc::ZivaTv {
                     v.push(("Naposledy pozreté".into(), KAT_HISTORIA.into()));
                 }
                 // kategórie, ktoré majú aspoň jednu stanicu (jeden prechod staníc – zoznamy majú tisíce položiek)
@@ -179,18 +179,6 @@ impl Riadenie {
         let u = super::super::udaje::udaje_archivu(s, program, self.teraz(), self.pasmo_min, &v_rade);
         let den = self.pr().archiv_den.min(u.dni.len().saturating_sub(1));
         (u, den)
-    }
-
-    /// Relácie TV programu vybranej stanice a dňa.
-    pub(super) fn pc_relacie_tv(&self) -> Vec<orchidea_tvprogram::Relacia> {
-        let p = self.pr();
-        let Some(s) = self.stanice.get(p.tv_stanica) else { return Vec::new() };
-        let Some(v) = self.program_tv.get(&format!("x{}", s.id)) else { return Vec::new() };
-        let den = crate::cas::den_miestne(self.teraz(), self.pasmo_min) + p.tv_den;
-        let mut r: Vec<_> =
-            v.iter().filter(|r| crate::cas::den_miestne(r.od, self.pasmo_min) == den).cloned().collect();
-        r.sort_by_key(|r| r.od);
-        r
     }
 
     /// Film je už v návrhu alebo v rade (detail – tlačidlo „V návrhu“).
@@ -399,11 +387,13 @@ impl Riadenie {
                 p.vyziadane.clear();
                 p.program.clear();
                 p.program_vyziadany.clear();
-                p.tv_vyziadane.clear();
+                p.tv_poslane.clear();
                 self.program_tv.clear();
+                self.program_tv_znova.clear();
                 self.hlas("Zoznamy sa stiahnu zo servera znova.");
             }
             Akcia::Ucet => self.pc_sekcia(SekciaPc::Nastavenia),
+            Akcia::Vzhlad => self.dalsi_vzhlad(),
             Akcia::Kategoria(i) => {
                 let s = self.pr().sekcia;
                 let Some((_, k)) = self.pc_kategorie(s).into_iter().nth(i) else { return };
@@ -419,6 +409,7 @@ impl Riadenie {
                 p.hladat = PoleTextu::default().s_najviac(80);
                 p.vyber.remove(&s);
                 p.rol.insert(Rol::Obsah, 0.0);
+                p.rol.insert(Rol::TvStanice, 0.0);
                 p.pohlad = Pohlad::Zoznam;
             }
             Akcia::Polozka(i) => {
@@ -554,60 +545,123 @@ impl Riadenie {
             Akcia::ZavrietHlasenie => self.hlasenie = None,
             Akcia::Clona => {}
             Akcia::Relacia(j) => self.p().archiv_vyber = Some(j),
-            Akcia::TvStanica(i) => {
-                let p = self.p();
-                p.tv_stanica = i;
-                p.rol.insert(Rol::TvProgram, 0.0);
-            }
             Akcia::TvDen(d) => {
                 self.p().tv_den = d;
-                self.pc_tv_cas_na_zaciatok();
+                self.pc_tv_na_zaciatok();
             }
-            Akcia::TvRelacia(j) => {
-                let Some(r) = self.pc_relacie_tv().into_iter().nth(j) else { return };
-                let st = self.pr().tv_stanica;
-                self.pc_prepni_relaciu(st, &r);
-            }
+            Akcia::TvPas(p) => self.p().tv_skok = Some(p),
             Akcia::TvBunka(st, od) => {
-                let Some(s) = self.stanice.get(st) else { return };
-                let r = self
-                    .program_tv
-                    .get(&format!("x{}", s.id))
-                    .and_then(|v| v.iter().find(|r| r.od == od))
-                    .cloned();
-                if let Some(r) = r {
-                    self.pc_prepni_relaciu(st, &r);
+                if let Some(r) = self.pc_relacia_tv(st, od) {
+                    self.pc_klik_relacie(st, &r);
                 }
-            }
-            Akcia::TvRezim(m) => {
-                self.p().tv_mriezka = m;
-                self.pc_tv_cas_na_zaciatok();
             }
             Akcia::Posuvnik(_) | Akcia::StopaPosuvnika(_) => {}
         }
     }
 
-    /// Relácia TV programu: začiarknuť / odčiarknuť na stiahnutie po odvysielaní (stanica s archívom).
-    fn pc_prepni_relaciu(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+    /// Relácia TV programu na stanici `st` so začiatkom `od`.
+    fn pc_relacia_tv(&self, st: usize, od: i64) -> Option<orchidea_tvprogram::Relacia> {
+        let s = self.stanice.get(st)?;
+        self.program_tv.get(&format!("x{}", s.id))?.iter().find(|r| r.od == od).cloned()
+    }
+
+    /// Prečo sa odvysielaná relácia stiahnuť nedá (`None` = dá sa).
+    pub(super) fn pc_dovod_nedostupnosti(
+        &self,
+        st: usize,
+        r: &orchidea_tvprogram::Relacia,
+        teraz: i64,
+    ) -> Option<String> {
+        let s = self.stanice.get(st)?;
+        if s.archiv_dni == 0 {
+            return Some("Stanica nemá archív, relácia sa stiahnuť nedá".into());
+        }
+        (r.od < teraz - i64::from(s.archiv_dni) * 86_400)
+            .then(|| format!("Už nie je v archíve stanice (uchováva {} dní)", s.archiv_dni))
+    }
+
+    /// Klik na reláciu: odvysielaná sa hneď sťahuje, budúca alebo bežiaca sa označí (druhý klik označenie zruší).
+    fn pc_klik_relacie(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+        let teraz = self.teraz();
+        if r.do_ <= teraz {
+            return self.pc_stiahni_relaciu_tv(st, r);
+        }
         let Some(s) = self.stanice.get(st) else { return };
         if s.archiv_dni == 0 {
-            return self.hlas(format!("{} nemá archív – reláciu sa nedá stiahnuť.", s.meno));
+            return self.hlas(format!("{} nemá archív, reláciu sa nedá stiahnuť.", s.meno));
         }
         let meno = s.meno.clone();
         let pred = self.oznacene.clone();
-        self.oznacene.prepni(r, Some(&meno));
+        if self.oznacene.prepni(r, Some(&meno)) {
+            self.hlas(format!("{} – označené. Po odvysielaní ju nájdeš v časti Na stiahnutie.", r.nazov));
+        }
         self.po_zmene_oznacenych(&pred);
     }
 
-    /// TV program: zoznam na začiatok, mriežka na teraz − 1 h (dnes) alebo na 17:00 (iný deň).
-    pub(super) fn pc_tv_cas_na_zaciatok(&mut self) {
-        let minuta = (self.teraz() + i64::from(self.pasmo_min) * 60).rem_euclid(86_400) / 60;
+    /// Odvysielaná relácia do návrhu (s názvom, sériou a TMDB z programu); vráti jej poradie v návrhu.
+    fn pc_relacia_do_navrhu(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) -> Option<usize> {
+        let teraz = self.teraz();
+        if let Some(d) = self.pc_dovod_nedostupnosti(st, r, teraz) {
+            self.hlas(format!("{}: {d}.", r.nazov));
+            return None;
+        }
+        let s = self.stanice.get(st)?;
+        let (kluc, meno) = (format!("archiv:{}:{}", s.id, r.od), s.meno.clone());
+        if self.rad.obsahuje(&kluc) {
+            self.hlas(format!("{} už je v časti Sťahovanie.", r.nazov));
+            return None;
+        }
+        let kde = |x: &Riadenie| x.navrh.iter().position(|p| p.zaznam.kluc() == kluc);
+        if kde(self).is_none() {
+            let pred = self.oznacene.clone();
+            if !self.oznacene.je_oznacena(&r.stanica, r.od) {
+                self.oznacene.prepni(r, Some(&meno));
+            }
+            self.po_zmene_oznacenych(&pred);
+        }
+        let i = kde(self);
+        if i.is_none() {
+            // plán sa nepodaril (dôvod už je v hlásení) – označenie by inak ostalo visieť
+            self.odznac_kluc(&kluc);
+        }
+        i
+    }
+
+    /// Stiahne odvysielanú reláciu hneď (všetky stopy).
+    fn pc_stiahni_relaciu_tv(&mut self, st: usize, r: &orchidea_tvprogram::Relacia) {
+        let Some(i) = self.pc_relacia_do_navrhu(st, r) else { return };
+        self.stiahni_z_navrhu(&[i]);
+        self.obnov_stahovanie();
+        let s = &self.stanice[st];
+        if self.rad.obsahuje(&format!("archiv:{}:{}", s.id, r.od)) {
+            self.hlas(format!("Sťahujem: {} – priebeh je v časti Sťahovanie.", r.nazov));
+        }
+    }
+
+    /// Kontextová ponuka relácie TV programu.
+    pub(super) fn pc_ponuka_relacie(&self, st: usize, od: i64) -> Vec<(String, PrikazPonuky)> {
+        let (Some(r), Some(s)) = (self.pc_relacia_tv(st, od), self.stanice.get(st)) else {
+            return Vec::new();
+        };
+        let mut v = Vec::new();
+        let teraz = self.teraz();
+        let v_rade = self.rad.obsahuje(&format!("archiv:{}:{od}", s.id));
+        if r.do_ <= teraz && !v_rade && self.pc_dovod_nedostupnosti(st, &r, teraz).is_none() {
+            v.push(("Stiahnuť".into(), PrikazPonuky::TvStiahnut(st, od)));
+            v.push(("Vybrať stopy a stiahnuť …".into(), PrikazPonuky::TvStopy(st, od)));
+        }
+        if s.archiv_dni > 0 {
+            v.push(("Otvoriť archív stanice".into(), PrikazPonuky::Archiv(st)));
+        }
+        v.push(("Kopírovať názov".into(), PrikazPonuky::Kopirovat(r.nazov)));
+        v
+    }
+
+    /// TV program: dnes na „práve beží“, iný deň na večer.
+    pub(super) fn pc_tv_na_zaciatok(&mut self) {
+        use super::kreslenie::program::{PAS_TERAZ, PAS_VECER};
         let p = self.p();
-        let od = if p.tv_den == 0 { (minuta - 60).max(0) } else { 17 * 60 };
-        p.rol.insert(
-            Rol::TvProgram,
-            if p.tv_mriezka { od as f32 * super::kreslenie::BODY_NA_MINUTU } else { 0.0 },
-        );
+        p.tv_skok = Some(if p.tv_den == 0 { PAS_TERAZ } else { PAS_VECER });
     }
 
     fn pc_sekcia(&mut self, s: SekciaPc) {
@@ -630,7 +684,11 @@ impl Riadenie {
             self.skontroluj_vecernicu();
         }
         if s == SekciaPc::TvProgram && !ista {
-            self.pc_tv_cas_na_zaciatok();
+            if !self.oblubene.stanice.is_empty() {
+                // tisíce staníc služby človek nepozerá – TV program sa otvorí na obľúbených
+                self.p().kat.entry(s).or_insert_with(|| KAT_OBLUBENE.to_string());
+            }
+            self.pc_tv_na_zaciatok();
         }
     }
 
@@ -641,7 +699,8 @@ impl Riadenie {
         p.vyber.remove(&s);
         p.rol.insert(Rol::Obsah, 0.0);
         p.pohlad = Pohlad::Zoznam;
-        if s == SekciaPc::TvProgram || !s.ma_kategorie() {
+        p.rol.insert(Rol::TvStanice, 0.0);
+        if !s.ma_kategorie() {
             // hľadanie mimo zoznamov (Sťahovanie, Nastavenia) – prejde do Živej TV
             if !p.hladat.je_prazdne() {
                 p.sekcia = SekciaPc::ZivaTv;
@@ -859,6 +918,20 @@ impl Riadenie {
                 None => self.pc_aktivuj(Akcia::OblubenaStanica(i)),
             },
             PrikazPonuky::Archiv(i) => self.pc_otvor_archiv(i),
+            PrikazPonuky::TvStiahnut(st, od) => {
+                if let Some(r) = self.pc_relacia_tv(st, od) {
+                    self.pc_stiahni_relaciu_tv(st, &r);
+                }
+            }
+            PrikazPonuky::TvStopy(st, od) => {
+                if let Some(r) = self.pc_relacia_tv(st, od)
+                    && let Some(i) = self.pc_relacia_do_navrhu(st, &r)
+                {
+                    self.obnov_stahovanie();
+                    self.pc_sekcia(SekciaPc::Navrh);
+                    self.pc_aktivuj(Akcia::NavrhStopy(i));
+                }
+            }
             PrikazPonuky::Uloha(i, a) => self.akcia_stahovania(i, a),
             PrikazPonuky::NavrhStiahnut(i) => self.pc_aktivuj(Akcia::NavrhStiahnut(i)),
             PrikazPonuky::NavrhOdobrat(i) => self.pc_aktivuj(Akcia::NavrhOdobrat(i)),

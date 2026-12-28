@@ -316,7 +316,7 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     menu(&mut r, 9);
     assert_eq!(r.meno_obrazovky(), "stahovanie");
     assert_eq!(r.sekcia(), Sekcia::Nastavenia);
-    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 16);
+    assert_eq!(r.stahovanie().unwrap().udaje().nastavenia.len(), 17);
     for _ in 0..7 {
         r.kluc(Kluc::Dole);
     }

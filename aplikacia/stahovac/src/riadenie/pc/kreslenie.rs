@@ -4,6 +4,8 @@
 //! vypnutý) a typografia pre monitor (`vzhlad::miery` – TEXT, NADPIS …, nie TV). Každý klikateľný prvok sa tu aj
 //! zaregistruje ako cieľ myši ([`Ciel`]) – geometria kreslenia a myši je tá istá.
 
+pub(super) mod program;
+
 use super::akcie::{DruhFormulara, nazov_akcie};
 use super::geometria::{
     self, MEDZERA, OKRAJ, POSUVNIK, RIADOK_PANELU, mriezka, obmedz, skrat, so_stlpcom, uchop, vyska_karty,
@@ -27,11 +29,6 @@ use orchidea_vzhlad::miery::{
 };
 use orchidea_vzhlad::prvky::{self, Druh, Stav};
 use orchidea_vzhlad::tema::Tema;
-
-/// Mriežka TV programu: šírka minúty, riadok stanice, stĺpec mien.
-pub(super) const BODY_NA_MINUTU: f32 = 4.0;
-const RIADOK_TV: f32 = 52.0;
-const STLPEC_TV: f32 = 200.0;
 
 /// Riadok stanice v Živej TV.
 const RIADOK_STANICE: f32 = 60.0;
@@ -409,7 +406,7 @@ pub(super) fn velkost(b: u64) -> String {
 impl Riadenie {
     /// Nakreslí celé okno PC.
     pub(super) fn kresli_pc(&self, p: &Pc, k: &mut Kreslic, s: &mut Snimka) {
-        let t = orchidea_vzhlad::tema::TEMY[0];
+        let t = self.tema_pc();
         let (w, h) = (s.w, s.h);
         let mut kr = Kr { k, t, pc: p, s, orez: None };
         kr.k.obdlznik_s_prechodom(0.0, 0.0, w, h, 0.0, t.okolie, zmiesaj(t.okolie, t.akcent, 26));
@@ -568,6 +565,18 @@ impl Riadenie {
             Akcia::Obnovit,
             self.ucet.is_none(),
             Some("Obnoviť zoznamy zo servera (F5)"),
+        );
+        let w = kr.sirka_tlacidla(None, Some("Vzhľad"), TLACIDLO);
+        kr.tlacidlo(
+            x - 8.0 - w,
+            y,
+            TLACIDLO,
+            Druh::Druhe,
+            None,
+            Some("Vzhľad"),
+            Akcia::Vzhlad,
+            false,
+            Some("Svetlý, tmavý alebo vysoký kontrast"),
         );
     }
 
@@ -1571,7 +1580,7 @@ impl Riadenie {
                 Volba::Priecinok | Volba::NaStiahnutie => ("Zmeniť …", false),
                 Volba::Ucet => ("Zmeniť účet …", false),
                 Volba::Obnovit => ("Obnoviť", self.ucet.is_none()),
-                Volba::Kapitoly | Volba::Nazvoslovie => ("Prepnúť", false),
+                Volba::Kapitoly | Volba::Nazvoslovie | Volba::Vzhlad => ("Prepnúť", false),
                 Volba::UctyStahovania => ("Spravovať …", false),
                 Volba::TvProgram => ("Nastaviť …", false),
                 Volba::InePrihlasenie => ("Čoskoro", true),
@@ -1603,229 +1612,6 @@ impl Riadenie {
         }
         kr.nastav_orez(pred);
         kr.posuvnik(Rol::Obsah, oblast, y + posun - oblast.y + OKRAJ, false);
-    }
-
-    /// TV program: mriežka (stanice × čas) alebo zoznam jednej stanice; dni a prepínač zobrazenia.
-    fn kresli_tv_program(&self, kr: &mut Kr, o: Obd) {
-        if kr.pc.tv_mriezka {
-            return self.kresli_tv_mriezku(kr, o);
-        }
-        self.kresli_tv_zoznam(kr, o);
-    }
-
-    /// Dni a prepínač Mriežka / Stanica; vráti výšku riadka štítkov.
-    fn tv_stitky(&self, kr: &mut Kr, x: f32, y: f32, w: f32) -> f32 {
-        let mut st: Vec<(String, Akcia, bool)> = [(-1, "Včera"), (0, "Dnes"), (1, "Zajtra"), (2, "Pozajtra")]
-            .into_iter()
-            .map(|(d, n)| (n.to_string(), Akcia::TvDen(d), kr.pc.tv_den == d))
-            .collect();
-        st.push(("Mriežka".into(), Akcia::TvRezim(true), kr.pc.tv_mriezka));
-        st.push(("Jedna stanica".into(), Akcia::TvRezim(false), !kr.pc.tv_mriezka));
-        kr.stitky(x, y, w, &st)
-    }
-
-    /// Mriežka TV programu: riadky staníc, vodorovne čas dňa (Shift+koliesko), relácie so začiarknutím.
-    fn kresli_tv_mriezku(&self, kr: &mut Kr, o: Obd) {
-        let t = kr.t;
-        kr.nadpis(o, "TV program", "· klik na reláciu = stiahnuť po odvysielaní (stanice s archívom)");
-        let hs = self.tv_stitky(kr, o.x + OKRAJ, o.y + HLAVICKA, o.w - 2.0 * OKRAJ);
-        let mr =
-            Obd::new(o.x + OKRAJ, o.y + HLAVICKA + hs + 14.0, o.w - 2.0 * OKRAJ, o.h - HLAVICKA - hs - 14.0);
-        let hlavicka_casu = 30.0;
-        let casy = Obd::new(
-            mr.x + STLPEC_TV,
-            mr.y + hlavicka_casu,
-            mr.w - STLPEC_TV - POSUVNIK,
-            mr.h - hlavicka_casu - POSUVNIK,
-        );
-        let riadky = Obd::new(mr.x, casy.y, mr.w, casy.h);
-        let n = self.stanice.len();
-        let obsah_y = n as f32 * RIADOK_TV + 8.0;
-        let obsah_x = 24.0 * 60.0 * BODY_NA_MINUTU;
-        let py = obmedz(kr.pc.posun(Rol::TvStanice), obsah_y, riadky.h);
-        let px = obmedz(kr.pc.posun(Rol::TvProgram), obsah_x, casy.w);
-        let teraz = self.teraz();
-        let dnes = crate::cas::den_miestne(teraz, self.pasmo_min);
-        let zaciatok = crate::cas::zaciatok_dna(dnes + kr.pc.tv_den, self.pasmo_min);
-        let x_casu = |cas: i64| casy.x + (cas - zaciatok) as f32 / 60.0 * BODY_NA_MINUTU - px;
-        // hodiny v hlavičke
-        let pred = kr.orez_dnu(Obd::new(casy.x, mr.y, casy.w, mr.h));
-        for hod in 0..=24 {
-            let x = x_casu(zaciatok + hod * 3600);
-            if x < casy.x - 60.0 || x > casy.vpravo() {
-                continue;
-            }
-            kr.k.obdlznik(x, mr.y + 20.0, 1.0, mr.h - 20.0 - POSUVNIK, 0.0, zmiesaj(t.okolie, t.okraj, 160));
-            kr.k.cisla(&format!("{hod:02}:00"), x + 6.0, mr.y + 18.0, POPIS, t.text_druhy);
-        }
-        kr.nastav_orez(pred);
-        let prvy = (py / RIADOK_TV).floor() as usize;
-        let posledny = (((py + riadky.h) / RIADOK_TV).ceil() as usize + 1).min(n);
-        let pred = kr.orez_dnu(riadky);
-        for i in prvy..posledny {
-            let s = &self.stanice[i];
-            let y = riadky.y + i as f32 * RIADOK_TV - py;
-            let kluc = format!("x{}", s.id);
-            kr.s.tv_program.push((kluc.clone(), s.id));
-            kr.k.obdlznik(mr.x, y + RIADOK_TV - 1.0, mr.w - POSUVNIK, 1.0, 0.0, t.okraj);
-            // relácie
-            let pred_b = kr.orez_dnu(Obd::new(casy.x, riadky.y, casy.w, riadky.h));
-            match self.program_tv.get(&kluc) {
-                Some(v) => {
-                    for r in v.iter().filter(|r| r.do_ > zaciatok && r.od < zaciatok + 86_400) {
-                        let (x0, x1) = (x_casu(r.od).max(casy.x - 2.0), x_casu(r.do_));
-                        if x1 < casy.x || x0 > casy.vpravo() || x1 - x0 < 2.0 {
-                            continue;
-                        }
-                        let b = Obd::new(x0 + 1.0, y + 4.0, x1 - x0 - 2.0, RIADOK_TV - 9.0);
-                        let a = Akcia::TvBunka(i, r.od);
-                        let ozn = self.oznacene.je_oznacena(&kluc, r.od);
-                        let bezi = r.od <= teraz && teraz < r.do_;
-                        let st = kr.stav(&a, false);
-                        let vypln = match (ozn, st) {
-                            (true, Stav::PodMysou | Stav::Stlaceny) => t.akcent_pod_mysou,
-                            (true, _) => t.akcent,
-                            (false, Stav::PodMysou | Stav::Stlaceny) => t.prvok_stlaceny,
-                            (false, _) if bezi => t.prvok_pod_mysou,
-                            _ => t.prvok,
-                        };
-                        kr.k.obdlznik(b.x, b.y, b.w, b.h, R_MALE, vypln);
-                        let f = if ozn { t.akcent_text } else { t.text };
-                        let f2 = if ozn { t.akcent_text } else { t.text_druhy };
-                        let tx = b.x.max(casy.x) + 8.0;
-                        let tw = b.vpravo() - tx - 6.0;
-                        let cas = crate::cas::hodiny(r.od, self.pasmo_min);
-                        kr.text_skrateny(&r.nazov, tx, b.y + 18.0, tw, TEXT_SILNY, f);
-                        kr.text_skrateny(&cas, tx, b.y + 36.0, tw, POPIS, f2);
-                        if st == Stav::Zamerany {
-                            prvky::zameranie(kr.k, t, b.x, b.y, b.w, b.h, R_MALE);
-                        }
-                        let bub = if s.archiv_dni == 0 {
-                            Some("Stanica nemá archív – nedá sa stiahnuť")
-                        } else {
-                            None
-                        };
-                        kr.ciel(b, a, KurzorPc::Ruka, bub, false);
-                    }
-                }
-                None => {
-                    kr.k.text("načítavam …", casy.x + 12.0, y + RIADOK_TV / 2.0 + 5.0, POPIS, t.text_vypnuty);
-                }
-            }
-            kr.nastav_orez(pred_b);
-            // meno stanice (navrchu)
-            kr.k.obdlznik(mr.x, y, STLPEC_TV - 8.0, RIADOK_TV - 1.0, 0.0, t.plocha);
-            let f = if s.archiv_dni > 0 { t.text } else { t.text_druhy };
-            kr.text_skrateny(&s.meno, mr.x + 10.0, y + 22.0, STLPEC_TV - 24.0, TEXT_SILNY, f);
-            if s.archiv_dni > 0 {
-                kr.k.text(&format!("archív {} d", s.archiv_dni), mr.x + 10.0, y + 40.0, POPIS, t.text_druhy);
-            }
-        }
-        kr.nastav_orez(pred);
-        // čiara „teraz“
-        let xt = x_casu(teraz);
-        if xt >= casy.x && xt <= casy.vpravo() {
-            kr.k.obdlznik(xt - 1.0, mr.y + 20.0, 2.0, mr.h - 20.0 - POSUVNIK, 1.0, t.chyba);
-        }
-        kr.posuvnik(Rol::TvStanice, Obd::new(riadky.x, riadky.y, riadky.w, riadky.h), obsah_y, false);
-        kr.posuvnik(Rol::TvProgram, Obd::new(casy.x, casy.y, casy.w, casy.h + POSUVNIK), obsah_x, true);
-    }
-
-    /// TV program – jedna stanica: stanice vľavo, relácie dňa so začiarknutím.
-    fn kresli_tv_zoznam(&self, kr: &mut Kr, o: Obd) {
-        let t = kr.t;
-        let (lavy, pravy) = so_stlpcom(o);
-        // stanice
-        kr.k.obdlznik_a(lavy.x, lavy.y, lavy.w, lavy.h, 0.0, t.plocha, 110.0);
-        kr.k.text("Stanice", lavy.x + 20.0, lavy.y + 30.0, NADPIS, t.text_druhy);
-        let ob = Obd::new(lavy.x, lavy.y + 44.0, lavy.w, lavy.h - 44.0);
-        let rh = 36.0;
-        let obsah = self.stanice.len() as f32 * rh + 12.0;
-        let posun = obmedz(kr.pc.posun(Rol::TvStanice), obsah, ob.h);
-        let pred = kr.orez_dnu(ob);
-        for (i, s) in self.stanice.iter().enumerate() {
-            let y = ob.y + i as f32 * rh - posun;
-            if y + rh < ob.y || y > ob.dole() {
-                continue;
-            }
-            let r = Obd::new(lavy.x + 10.0, y + 2.0, lavy.w - 20.0 - POSUVNIK, rh - 4.0);
-            let vyb = kr.pc.tv_stanica == i;
-            kr.riadok(r, Akcia::TvStanica(i), vyb);
-            kr.text_skrateny(
-                &s.meno,
-                r.x + 12.0,
-                zakladna_v_strede(r.y, r.h, TEXT),
-                r.w - 20.0,
-                TEXT,
-                if vyb { t.akcent_v_texte } else { t.text },
-            );
-        }
-        kr.nastav_orez(pred);
-        kr.posuvnik(Rol::TvStanice, ob, obsah, false);
-        // program
-        let meno = self.stanice.get(kr.pc.tv_stanica).map(|s| s.meno.clone()).unwrap_or_default();
-        kr.nadpis(pravy, &meno, "· začiarknuté relácie sa po odvysielaní pridajú do Na stiahnutie");
-        let x0 = pravy.x + OKRAJ;
-        let hs = self.tv_stitky(kr, x0, pravy.y + HLAVICKA, pravy.w - 2.0 * OKRAJ);
-        let oblast =
-            Obd::new(pravy.x, pravy.y + HLAVICKA + hs + 12.0, pravy.w, pravy.h - HLAVICKA - hs - 12.0);
-        let Some(s) = self.stanice.get(kr.pc.tv_stanica) else { return };
-        let kluc = format!("x{}", s.id);
-        if !self.program_tv.contains_key(&kluc) {
-            return kr.sprava_v_strede(oblast, "Načítavam program …", "");
-        }
-        let relacie = self.pc_relacie_tv();
-        if relacie.is_empty() {
-            return kr.sprava_v_strede(oblast, "Na tento deň program nie je", "");
-        }
-        let rh = 48.0;
-        let obsah = relacie.len() as f32 * rh + 8.0;
-        let posun = obmedz(kr.pc.posun(Rol::TvProgram), obsah, oblast.h);
-        let teraz = self.teraz();
-        let pred = kr.orez_dnu(oblast);
-        let sirka = oblast.w - 2.0 * OKRAJ - POSUVNIK;
-        for (j, r) in relacie.iter().enumerate() {
-            let y = oblast.y + j as f32 * rh - posun;
-            if y + rh < oblast.y || y > oblast.dole() {
-                continue;
-            }
-            let ro = Obd::new(x0, y + 2.0, sirka, rh - 4.0);
-            let a = Akcia::TvRelacia(j);
-            kr.riadok(ro, a.clone(), false);
-            let ozn = self.oznacene.je_oznacena(&kluc, r.od);
-            let mozno = s.archiv_dni > 0;
-            kr.zaskrt(ro.x + 12.0, ro.y + (ro.h - 20.0) / 2.0, ozn, a, !mozno);
-            let cas = format!(
-                "{}–{}",
-                crate::cas::hodiny(r.od, self.pasmo_min),
-                crate::cas::hodiny(r.do_, self.pasmo_min)
-            );
-            kr.k.cisla(&cas, ro.x + 44.0, zakladna_v_strede(ro.y, ro.h, TEXT), TEXT, t.text_druhy);
-            let bezi = r.od <= teraz && teraz < r.do_;
-            let mut nazov = r.nazov.clone();
-            if let Some(p) = &r.podnazov {
-                nazov.push_str(&format!(" – {p}"));
-            }
-            kr.text_skrateny(
-                &nazov,
-                ro.x + 160.0,
-                zakladna_v_strede(ro.y, ro.h, TEXT),
-                ro.w - 260.0,
-                if bezi { TEXT_SILNY } else { TEXT },
-                t.text,
-            );
-            if bezi {
-                kr.k.text_vpravo(
-                    "práve beží",
-                    ro.vpravo() - 14.0,
-                    zakladna_v_strede(ro.y, ro.h, POPIS),
-                    POPIS,
-                    t.uspech,
-                );
-            }
-        }
-        kr.nastav_orez(pred);
-        kr.posuvnik(Rol::TvProgram, oblast, obsah, false);
     }
 
     /// Hlásenie dole nad stavovým riadkom (zavrie ho × alebo ďalší klik).
