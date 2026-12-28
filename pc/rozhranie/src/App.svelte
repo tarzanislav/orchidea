@@ -2,7 +2,6 @@
   import Bok from './komponenty/Bok.svelte'
   import Karty from './komponenty/Karty.svelte'
   import Okienko from './komponenty/Okienko.svelte'
-  import Skuska from './komponenty/Skuska.svelte'
   import Hladanie from './komponenty/Hladanie.svelte'
   import Lista from './komponenty/Lista.svelte'
   import Prehravac from './komponenty/Prehravac.svelte'
@@ -24,8 +23,7 @@
   const telefon = matchMedia('(max-width: 640px)')
   app.uzke = telefon.matches
   telefon.addEventListener('change', (e) => (app.uzke = e.matches))
-  const rozlozenie = $derived(app.uzke ? 1 : app.rozlozenie)
-  const ponuka = $derived(rozlozenie === 3 || maPonuku(modul()))
+  const ponuka = $derived(maPonuku(modul()))
   /* Svetlo obrazu: okno sa jemne sfarbí podľa otvoreného titulu alebo toho, čo hrá. */
   const TON: Record<Modul, string> = { domov: '#3b5f9e', tv: '#2f7fa8', kinovna: '#8a4f9e', lyra: '#c42a74', tvorba: '#b9643b', stahovanie: '#3b5f9e', nastavenia: '#3b5f9e' }
   const zdroj = $derived(app.detail ?? app.hra?.titul ?? app.hra?.stanica ?? app.hra?.album ?? null)
@@ -85,10 +83,8 @@
 
 <svelte:window onkeydown={klaves} />
 
-<Skuska />
-<div class="okno" class:s-panelom={ponuka} class:s-pasom={rozlozenie === 2} class:s-okienkom={okienko} data-rozlozenie={rozlozenie} style:--svetlo={svetlo}>
+<div class="okno" class:s-panelom={ponuka} class:s-okienkom={okienko} style:--svetlo={svetlo}>
   <Vrch />
-  {#if rozlozenie === 2}<Karty druh="pas" />{/if}
   {#if ponuka}<Bok />{/if}
   <main class="posuv" aria-label={def(modul()).text} bind:this={plocha.el}>
     {#if app.detail}
@@ -113,21 +109,20 @@
 <div class="oznam" role="status">{#if app.sprava}<span>{app.sprava}</span>{/if}</div>
 
 <style>
-  .okno { display: grid; height: calc(100% - 38px); grid-template: 48px minmax(0, 1fr) auto / auto auto minmax(0, 1fr); grid-template-areas: 'vrch vrch vrch' 'pas bok obsah' 'lista lista lista'; }
+  .okno { display: grid; height: 100%; grid-template: 56px minmax(0, 1fr) auto / auto minmax(0, 1fr); grid-template-areas: 'vrch vrch' 'bok obsah' 'lista lista'; }
   .okno { background: radial-gradient(90% 62% at 62% 0%, color-mix(in oklab, var(--svetlo) var(--sila), transparent), transparent 78%), var(--panel); transition: --svetlo 0.9s; }
-  .okno :global(header), .okno :global(nav.bok), .okno :global(nav.pas) { background: none; }
-  .okno[data-rozlozenie='1'] { grid-template-rows: 56px minmax(0, 1fr) auto; }
-  .okno :global(nav.pas) { width: 84px; } .okno :global(nav.bok) { width: var(--bok); }
+  .okno :global(header), .okno :global(nav.bok) { background: none; }
+  .okno :global(nav.bok) { width: var(--bok); }
   .s-okienkom { --okienko: clamp(240px, 24vw, 372px); }
   .s-okienkom main :global(.stranka) { padding-bottom: calc(var(--okienko) * 0.5625 + 44px); }
   main { grid-area: obsah; background: radial-gradient(80% 460px at 58% -40px, color-mix(in oklab, var(--svetlo) var(--sila), transparent), transparent), var(--pozadie); box-shadow: inset 0 1px 0 var(--ciara); }
-  .s-panelom main, .s-pasom main { border-top-left-radius: 14px; box-shadow: inset 1px 1px 0 var(--ciara); }
+  .s-panelom main { border-top-left-radius: 14px; box-shadow: inset 1px 1px 0 var(--ciara); }
   .oznam { position: fixed; inset: auto 0 104px; display: grid; place-items: center; pointer-events: none; z-index: 60; }
   .oznam span { padding: 11px 18px; border-radius: 12px; background: var(--text); color: var(--pozadie); font-weight: 600; font-size: 14px; box-shadow: var(--tien); animation: hore 0.25s var(--plynule); }
   @keyframes hore { from { opacity: 0; transform: translateY(8px); } }
-  @media (max-width: 1020px) { .okno { --bok: 196px; } .okno[data-rozlozenie='3'] { --bok: 68px; } }
+  @media (max-width: 1020px) { .okno { --bok: 196px; } }
   @media (max-width: 640px) {
-    .okno, .okno[data-rozlozenie='1'] { height: 100%; grid-template: 48px auto minmax(0, 1fr) auto 58px / minmax(0, 1fr); grid-template-areas: 'vrch' 'bok' 'obsah' 'lista' 'spodok'; }
+    .okno { grid-template: 48px auto minmax(0, 1fr) auto 58px / minmax(0, 1fr); grid-template-areas: 'vrch' 'bok' 'obsah' 'lista' 'spodok'; }
     .okno :global(nav.bok) { width: auto; }
     main, .s-panelom main { border-radius: 0; box-shadow: none; }
     .oznam { inset: auto 0 140px; }

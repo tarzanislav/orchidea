@@ -4,13 +4,10 @@ import type { Paleta, Scena } from './scena'
 import { albumy, stanice, titul, ulohy, type Album, type Stanica, type Titul, type Uloha } from './udaje'
 
 export type { Modul, Stranka }
-/** 1 = karty navrchu, 2 = pás modulov vľavo, 3 = jeden panel so všetkým. Len na porovnanie v návrhu. */
-export type Rozlozenie = 1 | 2 | 3
 export type Rezim = 'auto' | 'den' | 'noc'
 export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; skladba?: number }
 
 export const app = $state({
-  rozlozenie: 1 as Rozlozenie,
   uzke: false,
   stranka: 'domov' as Stranka,
   skupina: 'Všetky',

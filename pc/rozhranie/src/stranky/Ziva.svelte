@@ -6,7 +6,6 @@
   import { TERAZ, cas, skupiny, stanice, teraz, type Stanica } from '../lib/udaje'
   let q = $state('')
   let vyb = $state<Stanica>(app.hra?.stanica ?? stanice[4]!)
-  const vPanele = $derived(app.rozlozenie !== 3 && !app.uzke)
   const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   const zoznam = $derived(stanice.filter((s) => (app.skupina === 'Všetky' || (app.skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === app.skupina)) && cisty(`${s.nazov} ${teraz(s).nazov}`).includes(cisty(q))))
   const r = $derived(teraz(vyb))
@@ -20,10 +19,10 @@
 
 <div class="stranka">
   <div class="hlava">
-    <h1>Stanice</h1>{#if vPanele && app.skupina !== 'Všetky'}<span class="tlmene">{app.skupina}</span>{/if}<span class="volno"></span>
+    <h1>Stanice</h1>{#if !app.uzke && app.skupina !== 'Všetky'}<span class="tlmene">{app.skupina}</span>{/if}<span class="volno"></span>
     <label class="filter"><Ikona meno="hladat" v={17} /><input id="filter-stanic" bind:value={q} placeholder="Stanica alebo relácia" aria-label="Hľadať v staniciach" /></label>
   </div>
-  {#if !vPanele}<div class="pilulky">{#each skupiny as s (s)}<button class="pilulka" aria-pressed={app.skupina === s} onclick={() => (app.skupina = s)}>{s}</button>{/each}</div>{/if}
+  {#if app.uzke}<div class="pilulky">{#each skupiny as s (s)}<button class="pilulka" aria-pressed={app.skupina === s} onclick={() => (app.skupina = s)}>{s}</button>{/each}</div>{/if}
   <div class="dva">
     <ul>
       {#each zoznam as s (s.id)}

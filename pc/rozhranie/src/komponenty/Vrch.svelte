@@ -3,7 +3,7 @@
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   const noc = $derived(app.rezim !== 'den')
-  const karty = $derived(app.rozlozenie === 1 && !app.uzke)
+  const karty = $derived(!app.uzke)
   const vrade = $derived(rad.ulohy.filter((u) => u.stav !== 'hotove').length)
 </script>
 
@@ -15,10 +15,8 @@
     <Ikona meno="hladat" v={18} /><span class="jeden">{karty ? 'Hľadať vo všetkom' : 'Hľadať film, stanicu alebo skladbu'}</span><kbd>Ctrl K</kbd>
   </button>
   <div class="vpravo">
-    {#if karty || app.uzke}
-      {#if karty}<button class="tl tiche ikona" aria-current={app.stranka === 'stahovanie' ? 'page' : undefined} onclick={() => chod('stahovanie')} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${vrade}`}><Ikona meno="stiahnut" v={20} />{#if vrade}<em class="cisla">{vrade}</em>{/if}</button>{/if}
-      <button class="tl tiche ikona" aria-current={app.stranka === 'nastavenia' ? 'page' : undefined} onclick={() => chod('nastavenia')} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>
-    {/if}
+    {#if karty}<button class="tl tiche ikona" aria-current={app.stranka === 'stahovanie' ? 'page' : undefined} onclick={() => chod('stahovanie')} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${vrade}`}><Ikona meno="stiahnut" v={20} />{#if vrade}<em class="cisla">{vrade}</em>{/if}</button>{/if}
+    <button class="tl tiche ikona" aria-current={app.stranka === 'nastavenia' ? 'page' : undefined} onclick={() => chod('nastavenia')} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>
     <button class="tl tiche ikona" onclick={() => (app.rezim = noc ? 'den' : 'noc')} title={noc ? 'Denný vzhľad' : 'Nočný vzhľad'} aria-label={noc ? 'Denný vzhľad' : 'Nočný vzhľad'}><Ikona meno={noc ? 'slnko' : 'mesiac'} v={18} /></button>
     <span class="okna" aria-hidden="true"><i class="min"></i><i class="max"></i><i class="zav"><Ikona meno="x" v={15} /></i></span>
   </div>
