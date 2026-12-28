@@ -19,6 +19,7 @@
 use crate::pamat::{riadok_textom, riadok_z_textu, vymen};
 use orchidea_media::json::Json;
 use orchidea_tvprogram::json::{ChybaSuboru, cislo, otvor, text};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub const NAS_SUBOR: &str = "moje-stanice-orchidea.json";
@@ -154,6 +155,58 @@ impl Zoznam {
             za_nou += 1;
         }
         Zoznam { zmenene: teraz, stanice }
+    }
+}
+
+impl Zoznam {
+    /// Zoznam pre iný počítač: len stanice s trvalým označením, každá raz, s názvom z verejného katalógu. Názvy ani
+    /// čísla od poskytovateľa v ňom nie sú.
+    pub fn pre_web(&self, verejny_nazov: &dyn Fn(&str) -> Option<String>) -> Zoznam {
+        let mut mame = HashSet::new();
+        let stanice = self.stanice.iter().filter_map(|s| {
+            let trvale = s.id_stanice.as_deref()?;
+            let nazov = verejny_nazov(trvale)?;
+            mame.insert(trvale).then(|| Moja {
+                id: None,
+                stanica: trvale.into(),
+                id_stanice: Some(trvale.into()),
+                nazov,
+            })
+        });
+        Zoznam { zmenene: self.zmenene, stanice: stanice.collect() }
+    }
+
+    /// Zoznam z iného počítača doplnený o naše stanice, ktoré sa cez web poslať nedajú: bez trvalého označenia a druhá
+    /// verzia stanice (HD a SD), ktorá v ňom je. Ostanú za stanicou, za ktorou boli; keď tá zmizla, za najbližšou
+    /// predošlou, inak na začiatku. `None` = nie je novší než náš.
+    pub fn z_webu(&self, web: &Zoznam) -> Option<Zoznam> {
+        if web.zmenene <= self.zmenene {
+            return None;
+        }
+        let nasa = |t: &str| self.stanice.iter().find(|s| s.id_stanice.as_deref() == Some(t));
+        let mut mame = HashSet::new();
+        let mut stanice: Vec<Moja> = web
+            .stanice
+            .iter()
+            .filter(|s| s.id_stanice.as_ref().is_some_and(|t| mame.insert(t.as_str())))
+            .map(|s| s.id_stanice.as_deref().and_then(nasa).unwrap_or(s).clone())
+            .collect();
+        let mut za = 0;
+        let mut prve = HashSet::new();
+        for s in &self.stanice {
+            let trvale = s.id_stanice.as_deref();
+            if let Some(t) = trvale
+                && prve.insert(t)
+            {
+                if let Some(i) = stanice.iter().position(|x| x.id_stanice.as_deref() == Some(t)) {
+                    za = i + 1;
+                }
+            } else if trvale.is_none_or(|t| mame.contains(t)) {
+                stanice.insert(za, s.clone());
+                za += 1;
+            }
+        }
+        Some(Zoznam { zmenene: web.zmenene, stanice })
     }
 }
 
@@ -300,6 +353,40 @@ mod skusky {
     fn moja(i: u64) -> Moja {
         Moja { id: Some(i), stanica: format!("x{i}"), id_stanice: None, nazov: format!("Stanica {i}") }
     }
+    /// `javor`, `javor+2` (druhá verzia), `=miestna` (bez trvalého označenia).
+    fn zoznam(zmenene: i64, t: &str) -> Zoznam {
+        let stanice = t.split_whitespace().map(|s| Moja {
+            id: None,
+            stanica: format!("p{s}"),
+            id_stanice: (!s.starts_with('=')).then(|| s.trim_end_matches("+2").to_string()),
+            nazov: s.into(),
+        });
+        Zoznam { zmenene, stanice: stanice.collect() }
+    }
+    fn mena(z: &Zoznam) -> String {
+        z.stanice.iter().map(|s| s.nazov.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn stanice_cez_web() {
+        let nas = zoznam(5, "=dom javor javor+2 =klub breza dolina dolina+2 =obec");
+        let web = nas.pre_web(&|t| (t != "breza").then(|| format!("{t} TV")));
+        assert_eq!(mena(&web), "javor TV dolina TV", "stanica mimo verejného katalógu sa neposiela");
+        assert!(web.stanice.iter().all(|s| s.id_stanice.as_ref() == Some(&s.stanica)));
+        assert!(!web.zapis().contains("pjavor"), "kľúče od poskytovateľa nie");
+        assert_eq!(nas.z_webu(&zoznam(5, "dolina")), None, "rovnaký čas nič nemení");
+        // iné poradie: miestne stanice idú so svojou
+        let z = nas.z_webu(&zoznam(6, "dolina lipka javor")).unwrap();
+        assert_eq!(mena(&z), "=dom dolina dolina+2 =obec lipka javor javor+2 =klub");
+        assert_eq!((z.zmenene, z.stanice[1].stanica.as_str()), (6, "pdolina"));
+        // zrušená stanica odíde aj s druhou verziou, miestne za ňou ostanú za predošlou
+        assert_eq!(mena(&nas.z_webu(&zoznam(7, "javor")).unwrap()), "=dom javor javor+2 =klub =obec");
+        assert_eq!(mena(&nas.z_webu(&zoznam(7, "")).unwrap()), "=dom =klub =obec");
+        // tam a späť sa nič nestratí
+        let spat = Zoznam { zmenene: 8, ..nas.pre_web(&|t| Some(t.into())) };
+        assert_eq!(mena(&nas.z_webu(&spat).unwrap()), mena(&nas));
+    }
+
     /// Zoznam IPTV: stanice 1 až 9 podľa mena, 7 aj podľa trvalého označenia.
     fn najdi(s: &Moja) -> Option<u64> {
         if s.id_stanice.as_deref() == Some("sk.javor") {

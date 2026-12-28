@@ -27,6 +27,11 @@ pub const VERZIA: u64 = 1;
 /// Najviac titulov v jednom súbore.
 pub const NAJVIAC_TITULOV: usize = 5000;
 const DEN: i64 = 86_400;
+/// Začiatok názvu dávky titulov na výmenu cez web.
+pub const DAVKA: &str = "tituly-";
+/// Strop dávky (dohoda s Večernicou a Prometeom): zašifrovaná sa zmestí do 128 KiB textu.
+pub const DAVKA_TITULOV: usize = 250;
+pub const DAVKA_BAJTOV: usize = 92 * 1024;
 
 /// Áno alebo zrušené a kedy sa to zmenilo (1 = čas nepoznáme).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +205,17 @@ impl StavTitulu {
             )
     }
 
+    /// Miesto titulu medzi dávkami (FNV-1a z kľúča a časti, premiešané) – len rozdelenie, nie ochrana.
+    fn miesto(&self) -> u64 {
+        let kluc = [&self.kluc, &self.tmdb, &self.imdb].into_iter().flatten().next();
+        let cast = format!("#{:?}", self.cast());
+        let bajty = kluc.map_or("", String::as_str).bytes().chain(cast.bytes());
+        let h =
+            bajty.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^ (h >> 33)
+    }
+
     fn posledna_zmena(&self) -> i64 {
         let z = [self.stiahnute, self.pozrete, self.chcem].into_iter().flatten().map(|z| z.zmenene);
         z.chain(self.rozpozerane.map(|r| r.zmenene)).max().unwrap_or(0)
@@ -248,6 +264,51 @@ impl Subor {
         o.push(("zariadenie".into(), self.zariadenie.as_str().into()));
         o.push(("tituly".into(), Json::Pole(self.tituly.iter().map(StavTitulu::do_json).collect())));
         Json::Objekt(o).zapis()
+    }
+
+    /// Rozdelí tituly do dávok na výmenu cez web: názov dávky a jej obsah, najviac [`DAVKA_TITULOV`] titulov
+    /// a [`DAVKA_BAJTOV`]. Titul patrí do dávky podľa odtlačku svojho kľúča, preto zmena titulu zmení len jednu
+    /// dávku a preplnená sa rozdelí na dve. `doterajsie` sú názvy dávok, ktoré už existujú; naspäť sa nespájajú, aby
+    /// sa pri strope nedelili a nespájali dookola. Bez zmeny titulov je obsah do bajtu rovnaký.
+    pub fn davky(&self, doterajsie: &[&str]) -> Vec<(String, String)> {
+        let mut hotove = Vec::new();
+        let vsetky: Vec<(u64, &StavTitulu)> = self.tituly.iter().map(|t| (t.miesto(), t)).collect();
+        self.rozdel(vsetky, String::new(), doterajsie, &mut hotove);
+        hotove
+    }
+
+    fn rozdel(
+        &self,
+        tituly: Vec<(u64, &StavTitulu)>,
+        cesta: String,
+        doterajsie: &[&str],
+        von: &mut Vec<(String, String)>,
+    ) {
+        if tituly.is_empty() {
+            return;
+        }
+        let nazov = format!("{DAVKA}{cesta}");
+        let hlbsie = doterajsie.iter().any(|d| d.len() > nazov.len() && d.starts_with(&nazov));
+        if !hlbsie && tituly.len() <= DAVKA_TITULOV || cesta.len() == 63 {
+            let davka = Subor {
+                zariadenie: self.zariadenie.clone(),
+                program: self.program.clone(),
+                tituly: tituly.iter().map(|t| t.1.clone()).collect(),
+            };
+            let kedy = davka.tituly.iter().map(StavTitulu::posledna_zmena).max().unwrap_or(0);
+            let obsah = davka.zapis(kedy);
+            if obsah.len() <= DAVKA_BAJTOV {
+                von.push((nazov, obsah));
+                return;
+            }
+        }
+        if cesta.len() == 63 {
+            return;
+        }
+        let bit = 1u64 << (63 - cesta.len());
+        let (nuly, jednotky): (Vec<_>, Vec<_>) = tituly.into_iter().partition(|t| t.0 & bit == 0);
+        self.rozdel(nuly, format!("{cesta}0"), doterajsie, von);
+        self.rozdel(jednotky, format!("{cesta}1"), doterajsie, von);
     }
 
     /// Záznam titulu v tomto súbore; keď chýba, vznikne. Doplní údaje, ktoré doteraz neboli známe.
@@ -576,6 +637,61 @@ fn spoj(v: &[Zaznam]) -> Titul {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Dávky na web: držia stropy, spolu dajú všetky tituly a zmena jedného titulu sa dotkne len jednej.
+    #[test]
+    fn davky_na_web() {
+        let mut s =
+            Subor { zariadenie: "abcd1234".into(), program: Some("orchidea".into()), ..Subor::default() };
+        let titul = |i: usize| StavTitulu {
+            druh: Some(DruhTitulu::Film),
+            nazov: Some(format!("Vymyslený film s dlhším názvom číslo {i}")),
+            rok: Some(1950 + (i % 70) as i32),
+            ..StavTitulu::default()
+        };
+        assert!(s.davky(&[]).is_empty());
+        for i in 0..249 {
+            s.stiahnute(&titul(i), 1000 + i as i64);
+        }
+        let jedna = s.davky(&[]);
+        assert_eq!((jedna.len(), jedna[0].0.as_str()), (1, DAVKA));
+        assert_eq!(s.davky(&[DAVKA]), jedna, "bez zmeny do bajtu rovnaké");
+        for i in 249..3000 {
+            s.stiahnute(&titul(i), 1000 + i as i64);
+        }
+        let v = s.davky(&[DAVKA]);
+        let mena: Vec<&str> = v.iter().map(|d| d.0.as_str()).collect();
+        let precitane: Vec<Subor> = v.iter().map(|d| Subor::citaj(&d.1, 9000).unwrap()).collect();
+        assert!(precitane.iter().all(|d| d.tituly.len() <= DAVKA_TITULOV && d.zariadenie == s.zariadenie));
+        assert!(v.iter().all(|d| d.1.len() <= DAVKA_BAJTOV));
+        assert_eq!(precitane.iter().map(|d| d.tituly.len()).sum::<usize>(), 3000);
+
+        // zmena jedného titulu
+        let z = Subor {
+            tituly: vec![StavTitulu {
+                pozrete: Some(Znacka { ano: true, zmenene: 8000 }),
+                ..titul(7).s_klucom()
+            }],
+            ..s.clone()
+        };
+        let mut po = s.clone();
+        po.prevezmi(&z);
+        let w = po.davky(&mena);
+        assert_eq!(w.len(), v.len());
+        assert_eq!(w.iter().zip(&v).filter(|(a, b)| a != b).count(), 1);
+        // po ubudnutí titulov sa dávky nespoja naspäť
+        po.tituly.truncate(100);
+        assert!(po.davky(&mena).iter().all(|d| mena.contains(&d.0.as_str())));
+        assert_eq!(po.davky(&[]).len(), 1);
+        // všetky stavy a dlhé názvy: rozhoduje veľkosť, nie počet
+        let mut velky = s.clone();
+        velky.tituly.truncate(249);
+        for t in &mut velky.tituly {
+            t.povodny = Some("Ž".repeat(200));
+        }
+        let v = velky.davky(&[]);
+        assert!(v.len() > 1 && v.iter().all(|d| d.1.len() <= DAVKA_BAJTOV));
+    }
 
     const TERAZ: i64 = 1_798_480_800;
 

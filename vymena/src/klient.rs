@@ -181,10 +181,12 @@ pub struct Klient {
     stav: Stav,
 }
 
+/// Číslo zmeny, meno a poradie s obalom; bez nich je záznam zmazaný.
+type ZmenaZaznamu = (u64, Meno, Option<(Poradie, String)>);
+
 /// Jedna strana zmien.
 struct Strana {
-    /// číslo zmeny, meno a poradie s obalom; bez nich je záznam zmazaný
-    zmeny: Vec<(u64, Meno, Option<(Poradie, String)>)>,
+    zmeny: Vec<ZmenaZaznamu>,
     cislo: u64,
     dalsie: bool,
     nacitaj_vsetko: bool,
@@ -515,19 +517,8 @@ impl Klient {
         teraz: i64,
         hned: bool,
     ) -> Result<Kolo, Kolo> {
-        for m in self.stav.zmazat.clone() {
-            let odp = s.volaj(&self.volanie(Metoda::Delete, format!("/zaznam/{m}"), None));
-            match odp.as_ref().map(|o| o.stav) {
-                Some(200 | 204) => {
-                    self.stav.zmazat.remove(&m);
-                    if self.stav.zmazane.len() < NAJVIAC_ZMAZANYCH {
-                        self.stav.zmazane.insert(m);
-                    }
-                }
-                _ => return Err(self.chyba(odp.as_ref(), teraz)),
-            }
-        }
         if teraz < self.stav.plna_do && self.stav.plna_do - teraz <= PLNA_S && !hned {
+            self.zmaz_na_serveri(s, teraz)?;
             return Ok(Kolo::Plna);
         }
         for nazov in self.stav.nase.keys().cloned().collect::<Vec<_>>() {
@@ -557,13 +548,33 @@ impl Klient {
                 }
                 Some(507) => {
                     self.stav.plna_do = teraz + PLNA_S;
+                    // zmazaním sa miesto môže uvoľniť
+                    self.zmaz_na_serveri(s, teraz)?;
                     return Ok(Kolo::Plna);
                 }
                 _ => return Err(self.chyba(odp.as_ref(), teraz)),
             }
         }
         self.stav.plna_do = 0;
+        self.zmaz_na_serveri(s, teraz)?;
         Ok(Kolo::Hotovo)
+    }
+
+    /// Mazanie ide až po zápisoch: keď sa záznam rozdelí na dva, údaje na serveri ani na chvíľu nechýbajú.
+    fn zmaz_na_serveri(&mut self, s: &mut dyn Sluzba, teraz: i64) -> Result<(), Kolo> {
+        for m in self.stav.zmazat.clone() {
+            let odp = s.volaj(&self.volanie(Metoda::Delete, format!("/zaznam/{m}"), None));
+            match odp.as_ref().map(|o| o.stav) {
+                Some(200 | 204) => {
+                    self.stav.zmazat.remove(&m);
+                    if self.stav.zmazane.len() < NAJVIAC_ZMAZANYCH {
+                        self.stav.zmazane.insert(m);
+                    }
+                }
+                _ => return Err(self.chyba(odp.as_ref(), teraz)),
+            }
+        }
+        Ok(())
     }
 
     /// Je čo odoslať? Ak treba, zašifruje nový obal.
