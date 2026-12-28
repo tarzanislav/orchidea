@@ -29,6 +29,7 @@ pub mod kandidati;
 pub mod klient;
 pub mod obrazky;
 pub mod schopnosti;
+pub mod tituly;
 pub mod tokeny;
 pub mod typy;
 pub mod udalosti;
@@ -44,6 +45,7 @@ pub use klient::{
 };
 pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
+pub use tituly::{Krok as KrokTitulov, TitulServera, Zapnute as ZapnuteTituly, ZoznamTitulov};
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov, ZamokTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,

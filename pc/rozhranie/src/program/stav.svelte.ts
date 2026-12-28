@@ -1,5 +1,5 @@
 import { trvanie } from '../lib/slovnik'
-import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav } from './most'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni } from './most'
 
 export type Stranka = 'program' | 'stahovanie' | 'nastavenia'
 export type Rezim = 'auto' | 'den' | 'noc'
@@ -69,8 +69,9 @@ export function obnov(): Promise<void> {
       znova = false
       try {
         app.stav = await prikaz<Stav>('stav')
-        if (app.stav.stanice && (!app.stanice.length || server !== app.stav.server)) {
-          server = app.stav.server
+        const zdroj = `${app.stav.server} ${app.stav.moje_stanice}`
+        if (app.stav.stanice && (!app.stanice.length || nacitane !== zdroj)) {
+          nacitane = zdroj
           await obnovStanice()
         }
         app.stahovanie = await prikaz<Stahovanie>('stahovanie')
@@ -83,7 +84,8 @@ export function obnov(): Promise<void> {
   })()
   return bezi
 }
-let server = ''
+/** účet a moje stanice, pre ktoré je načítaný zoznam staníc */
+let nacitane = ''
 export const spusti = () => { void obnov(); void pocuvaj(() => void obnov()) }
 
 /* Čas a texty. Miestny čas počíta program (pasmo_min), nie prehliadač – rovnaký je potom všade. */
@@ -105,4 +107,5 @@ export function kedy(t: number): string {
 }
 /** „Stanica · včera 20:00 · 1 h 30 min“ */
 export const riadok = (c: Co) => [c.stanica, c.od ? kedy(c.od) : null, c.dlzka_s ? trvanie(Math.max(1, Math.round(c.dlzka_s / 60))) : null].filter(Boolean).join(' · ')
+export const vKinovni = (k: VKinovni) => (k === 'serial' ? 'Seriál je v Kinovni' : 'Máš v Kinovni')
 export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()

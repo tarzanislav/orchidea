@@ -9,7 +9,7 @@
   import { trvanie } from '../lib/slovnik'
   import Front from './Front.svelte'
   import type { Relacia, Stanica } from './most'
-  import { app, cisty, hodiny, kedy, menoDna, obnov, obnovStanice, urob } from './stav.svelte'
+  import { app, cisty, hodiny, kedy, menoDna, obnov, obnovStanice, urob, vKinovni } from './stav.svelte'
 
   const S_ARCHIVOM = '~archiv', OBLUBENE = '~oblubene', VSETKY = '~vsetky'
   const SIRKA = 206, LAVY = 36
@@ -21,7 +21,9 @@
   let platno: HTMLElement | undefined = $state()
 
   const skupina = $derived(app.skupina ?? (app.stanice.some((s) => s.oblubena) ? OBLUBENE : S_ARCHIVOM))
-  const vybrane = $derived(app.stanice.filter((s) => (hladat ? cisty(s.meno).includes(cisty(hladat)) : skupina === VSETKY || (skupina === S_ARCHIVOM ? s.archiv > 0 : skupina === OBLUBENE ? s.oblubena : s.kategoria === skupina))))
+  /* Obľúbené majú vlastné poradie, rovnaké ako vo Večernici. */
+  const oblubene = $derived(app.stanice.filter((s) => s.oblubena).sort((a, b) => a.poradie! - b.poradie!))
+  const vybrane = $derived(hladat ? app.stanice.filter((s) => cisty(s.meno).includes(cisty(hladat))) : skupina === OBLUBENE ? oblubene : app.stanice.filter((s) => skupina === VSETKY || (skupina === S_ARCHIVOM ? s.archiv > 0 : s.kategoria === skupina)))
   const naraz = $derived(Math.max(1, Math.floor((sirka - LAVY) / SIRKA)))
   const od = $derived(Math.min(prva, Math.max(0, vybrane.length - naraz)))
   const stlpce = $derived(vybrane.slice(od, od + naraz))
@@ -140,6 +142,7 @@
                         {#if p.id === 'teraz'}<span class="priebeh"><i style:width={`${((teraz - r.od) / (r.do - r.od)) * 100}%`}></i></span>{/if}
                         <small>{veta(r)}</small>
                         {#if r.podnazov}<small class="jeden">{r.podnazov}</small>{:else if r.opis && p.id !== 'noc'}<span class="opis">{r.opis}</span>{/if}
+                        {#if r.kinovna}<em class="mam"><Ikona meno="film" v={15} />{vKinovni(r.kinovna)}</em>{/if}
                         {#if r.stav === 'uloha'}<em><Ikona meno={vofronte(r) ? 'fajka' : 'stiahnut'} v={15} />{vofronte(r) ? 'Na stiahnutie' : r.popis}</em>{#if r.podiel}<span class="priebeh"><i style:width={`${r.podiel * 100}%`}></i></span>{/if}
                         {:else if r.stav === 'oznacena'}<em><Ikona meno="zvonec" v={15} />Pridá sa po odvysielaní</em>{/if}
                       </span>
@@ -159,7 +162,7 @@
     {#if vyb}
       {@const { s, r } = vyb}
       <div class="karta" role="dialog" aria-label={r.nazov}>
-        <div class="info2"><h2>{r.nazov}</h2><p class="cisla">{s.meno} · {kedy(r.od)} – {hodiny(r.do)} · {veta(r)}</p>{#if r.podnazov}<p>{r.podnazov}</p>{/if}<p class="popis posuv">{r.opis ?? 'Stanica k relácii neposlala opis.'}</p>{#if r.stav === 'nedostupna'}<p class="nie">{r.popis}.</p>{/if}</div>
+        <div class="info2"><h2>{r.nazov}</h2><p class="cisla">{s.meno} · {kedy(r.od)} – {hodiny(r.do)} · {veta(r)}</p>{#if r.podnazov}<p>{r.podnazov}</p>{/if}{#if r.kinovna}<p class="mam"><Ikona meno="film" v={16} />{vKinovni(r.kinovna)}</p>{/if}<p class="popis posuv">{r.opis ?? 'Stanica k relácii neposlala opis.'}</p>{#if r.stav === 'nedostupna'}<p class="nie">{r.popis}.</p>{/if}</div>
         <div class="tl-rad">
           {#if r.stav === 'stiahnut' || vofronte(r)}<button class="tl hlavne" onclick={() => klik(s, r)}><Ikona meno={vofronte(r) ? 'x' : 'stiahnut'} v={18} />{vofronte(r) ? 'Odobrať' : 'Pridať na stiahnutie'}</button>
           {:else if r.stav === 'buduca' || r.stav === 'oznacena'}<button class="tl hlavne" onclick={() => klik(s, r)}><Ikona meno="zvonec" v={18} />{r.stav === 'oznacena' ? 'Zrušiť označenie' : 'Pridať po odvysielaní'}</button>{/if}
@@ -203,6 +206,7 @@
   .opis { display: -webkit-box; margin-top: 2px; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; line-height: 1.38; color: var(--text-2); }
   .priebeh { display: block; height: 4px; margin: 5px 0 3px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--plocha-2), var(--text) 16%); } .priebeh i { display: block; height: 100%; background: var(--akcent); }
   em { display: flex; align-items: center; gap: 5px; margin-top: 4px; font-style: normal; font-weight: 700; font-size: 13px; color: var(--akcent-text); }
+  em.mam, .info2 .mam { color: var(--dobre); } .info2 .mam { display: flex; align-items: center; gap: 6px; font-weight: 700; }
   .prazdno { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; font-size: 17px; color: var(--text-2); } .nad { pointer-events: none; }
   .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .karta { position: absolute; inset: auto 22px 24px 26px; z-index: 6; display: flex; align-items: flex-start; gap: 20px; padding: 18px 20px; border-radius: 16px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara-2), var(--tien); animation: hore 0.2s var(--plynule); } @keyframes hore { from { transform: translateY(12px); opacity: 0; } }

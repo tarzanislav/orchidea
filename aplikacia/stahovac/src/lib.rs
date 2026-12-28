@@ -46,6 +46,7 @@ pub mod hostitel;
 pub mod jediny_win;
 pub mod katalog;
 pub mod katalog_stanic;
+pub mod kinovna;
 pub mod klavesy;
 pub mod moje_stanice;
 pub mod na_stiahnutie;

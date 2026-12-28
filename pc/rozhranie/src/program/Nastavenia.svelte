@@ -1,13 +1,13 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import { onMount } from 'svelte'
-  import { prikaz, type Nastavenia } from './most'
+  import { prikaz, type Kinovna, type Nastavenia } from './most'
   import { app, obnov, oznam, urob, vzhlad, type Rezim } from './stav.svelte'
   const vzhlady = [['phalaenopsis', 'Purpurová'], ['vanda', 'Fialová'], ['dendrobium', 'Modrá'], ['cymbidium', 'Zelená'], ['oncidium', 'Zlatá'], ['grafit', 'Sivá']] as const
   const rezimy: [Rezim, string][] = [['den', 'Denný'], ['noc', 'Nočný'], ['auto', 'Podľa Windows']]
   const JAZYKY: Record<string, string> = { slk: 'Slovenčina', ces: 'Čeština', eng: 'Angličtina', deu: 'Nemčina', hun: 'Maďarčina', pol: 'Poľština', fra: 'Francúzština', spa: 'Španielčina', ita: 'Taliančina', sk: 'Slovenčina', cs: 'Čeština', en: 'Angličtina', de: 'Nemčina', hu: 'Maďarčina', pl: 'Poľština' }
   let n = $state<Nastavenia | null>(null)
-  let tmdb = $state(''), histra = $state('')
+  let tmdb = $state(''), histra = $state(''), adresa = $state('')
   const jazyky = $derived(n ? n.jazyky.split(/[ ,]+/).filter(Boolean) : [])
   async function nacitaj() { n = await prikaz<Nastavenia>('nastavenia') }
   onMount(() => void nacitaj())
@@ -27,6 +27,16 @@
 {/snippet}
 {#snippet stopy(id: 'len_moje_zvuk' | 'len_moje_titulky', nazov: string, vsetky: string, moje: string)}
   <div class="riadok"><span><b>{nazov}</b><small>{n![id] ? moje : vsetky}</small></span><div class="segment" role="group" aria-label={nazov}>{#each [[false, 'Všetky jazyky'], [true, 'Len moje jazyky']] as const as [h, t] (t)}<button aria-pressed={n![id] === h} onclick={() => nastav(id, h)}>{t}</button>{/each}</div></div>
+{/snippet}
+{#snippet kinovna(k: Kinovna)}
+  <form class="riadok" onsubmit={(e) => { e.preventDefault(); void urob('kinovna_sparuj', { adresa }) }}><span><b>Kinovna</b>
+      {#if k.kod}<small>V Kinovni na webe alebo v telefóne potvrď nové zariadenie týmto kódom</small>
+      {:else if k.sparovana}<small class="ma"><Ikona meno="fajka" v={15} />Spárovaná, {k.server}</small>{#if k.nacitava}<small class="cisla">Načítavam zoznam titulov, zatiaľ {(k.filmov + k.serialov).toLocaleString('sk')}</small>{/if}
+      {:else}<small>V TV programe uvidíš, ktoré filmy a seriály už máš</small>{/if}
+      {#if k.sprava}<small class="chyba" role="alert">{k.sprava}</small>{/if}</span>
+    <div class="kluc">{#if k.kod}<output class="kod">{k.kod}</output><button type="button" class="tl" onclick={() => urob('kinovna_zrus')}>Zrušiť</button>
+      {:else if k.sparovana}<button type="button" class="tl" onclick={() => urob('kinovna_odhlas')}>Odhlásiť</button>
+      {:else}<input id="kinovna" bind:value={adresa} placeholder="Adresa servera" aria-label="Adresa servera Kinovny" autocomplete="off" spellcheck="false" /><button class="tl hlavne" disabled={!adresa.trim()}>Spárovať</button>{/if}</div></form>
 {/snippet}
 {#snippet sluzba(meno: 'tmdb' | 'histra', nazov: string, opis: string, ma: boolean, stav: string, hodnota: string, zmen: (h: string) => void)}
   <form class="riadok" onsubmit={(e) => { e.preventDefault(); void kluc(meno, hodnota) }}><span><b>{nazov}</b><small>{opis}</small>{#if ma}<small class="ma"><Ikona meno="fajka" v={15} />Kľúč je uložený{stav ? `, ${stav}` : ''}</small>{/if}</span>
@@ -58,7 +68,13 @@
       <div class="riadok"><span><b>IPTV</b><small>{app.stav?.server}</small></span><button class="tl" onclick={() => urob('zmen_ucet')}><Ikona meno="osoba" v={18} />Zmeniť účet</button></div>
       {@render sluzba('tmdb', 'TMDB', 'Pôvodné názvy filmov a seriálov pre priečinky', n.tmdb, '', tmdb, (h) => (tmdb = h))}
       {@render sluzba('histra', 'Histra', 'Čo si už videl', n.histra, n.histra_stav, histra, (h) => (histra = h))}
+      {@render kinovna(n.kinovna)}
     </section>
+    {#if n.kinovna.sparovana}<section><h2>TV program</h2>
+      <p class="riadok pozn"><span>Ukázať pri reláciách, čo už máš v Kinovni. Zoznam titulov sa stiahne raz a potom sa raz denne doplní. Keď vypneš oboje, server Kinovny sa nepýta na nič.</span></p>
+      <label class="riadok"><span><b>Filmy</b>{#if n.kinovna.filmov}<small class="cisla">v Kinovni {n.kinovna.filmov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_filmy} onchange={(e) => nastav('kinovna_filmy', e.currentTarget.checked)} /></label>
+      <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>
+    </section>{/if}
     <p class="male tlmene">ORCHIDEA {app.stav?.verzia}</p>
   {/if}
 </div>
@@ -69,6 +85,7 @@
   .riadok > span { flex: 1; } .riadok b { display: block; font-weight: 680; } small { display: block; font-size: 14px; color: var(--text-2); } .cesta { user-select: text; overflow-wrap: anywhere; } .hore { align-items: flex-start; }
   .pozn { min-height: 0; font-size: 14px; color: var(--text-2); }
   .ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; }
+  .kod { font: 800 24px var(--pismo-titul); letter-spacing: 0.08em; user-select: text; } .chyba { color: var(--zle); font-weight: 650; }
   .segment { display: flex; padding: 3px; border-radius: 11px; background: var(--plocha-2); } .segment button { height: 34px; padding: 0 15px; border-radius: 9px; font-weight: 650; font-size: 14px; color: var(--text-2); } .segment [aria-pressed='true'] { background: var(--akcent); color: var(--na-akcente); }
   .farby { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; } .farby button { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px 0 9px; border-radius: 19px; font-weight: 650; font-size: 14px; } .farby i { width: 22px; height: 22px; border-radius: 50%; background: var(--akcent); } .farby [aria-pressed='true'] { box-shadow: inset 0 0 0 2.5px var(--akcent); }
   .krok { display: flex; align-items: center; border-radius: 11px; background: var(--plocha-2); } .krok button { width: 40px; height: 38px; text-align: center; font-size: 19px; font-weight: 700; } .krok output { min-width: 62px; text-align: center; font-weight: 700; }

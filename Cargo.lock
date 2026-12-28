@@ -253,6 +253,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-iptv",
  "lyra-pozrete",
+ "lyra-s3",
  "lyra-stiahnutie",
  "orchidea-media",
  "orchidea-pismo",

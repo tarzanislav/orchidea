@@ -18,7 +18,7 @@ use lyra_stiahnutie::Nazvoslovie;
 use orchidea_media::json::{self, Json};
 use orchidea_tv::iptv::AkciaStahovania;
 use orchidea_tv::tvprogram::{DruhStopyNavrhu, PrikazStop, RiadokStopy, StavSondy};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 fn obj(v: Vec<(&str, Json)>) -> Json {
@@ -52,6 +52,13 @@ fn stopy_json(v: &[RiadokStopy]) -> Json {
         ])
     });
     Json::Pole(v.collect())
+}
+
+fn slovo_kinovny(d: orchidea_tvprogram::DruhTitulu) -> &'static str {
+    match d {
+        orchidea_tvprogram::DruhTitulu::Film => "film",
+        orchidea_tvprogram::DruhTitulu::Serial => "serial",
+    }
 }
 
 /// Chyba príkazu – text pre človeka.
@@ -167,6 +174,25 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::OpravSubory(self.nastavenia.priecinok.clone()));
                 Ok(Json::Null)
             }
+            "moje_stanice" => {
+                use crate::moje_stanice::Vyber;
+                self.rozhodni_moje_stanice(match text("vyber").as_str() {
+                    "orchidea" => Vyber::Orchidea,
+                    "vecernica" => Vyber::Vecernica,
+                    "spolu" => Vyber::Spolu,
+                    _ => return Err("neznámy výber".into()),
+                });
+                Ok(Json::Null)
+            }
+            "kinovna_sparuj" => self.kinovna.sparuj(&text("adresa")).map(|()| Json::Null),
+            "kinovna_zrus" => {
+                self.kinovna.zrus_parovanie();
+                Ok(Json::Null)
+            }
+            "kinovna_odhlas" => {
+                self.kinovna.odhlas();
+                Ok(Json::Null)
+            }
             "nastavenia" => Ok(self.most_nastavenia()),
             "nastav" => self.most_nastav(&text("kluc"), &text("hodnota")).map(|()| self.most_nastavenia()),
             "obnov" => {
@@ -203,10 +229,22 @@ impl Riadenie {
             ("v_rade", (self.rad.snimka().iter().filter(|u| caka(u)).count() as u64).into()),
             ("navrh", (self.navrh.len() as u64).into()),
             ("verzia", env!("CARGO_PKG_VERSION").into()),
+            // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
+            (
+                "moje_stanice",
+                self.oblubene.stanice.iter().map(u64::to_string).collect::<Vec<_>>().join(",").into(),
+            ),
+            (
+                "otazka_stanice",
+                self.moje_stanice.otazka().map_or(Json::Null, |(o, v)| {
+                    obj(vec![("orchidea", (o as u64).into()), ("vecernica", (v as u64).into())])
+                }),
+            ),
         ])
     }
 
     fn most_stanice(&self) -> Json {
+        let poradie = |id: u64| self.oblubene.stanice.iter().position(|x| *x == id);
         let kategorie = self
             .pc_kategorie(super::pc::SekciaPc::TvProgram)
             .into_iter()
@@ -225,7 +263,8 @@ impl Riadenie {
                     ("archiv", s.archiv_dni.into()),
                     ("kategoria", volitelny(s.kategorie.first().map(String::as_str))),
                     ("logo", s.logo.is_some().into()),
-                    ("oblubena", self.oblubene.stanice.contains(&s.id).into()),
+                    ("oblubena", poradie(s.id).is_some().into()),
+                    ("poradie", poradie(s.id).map_or(Json::Null, |i| (i as u64).into())),
                 ])
             })
             .collect();
@@ -248,6 +287,15 @@ impl Riadenie {
             }
         }
         self.pracovnik.nastav_program_tv(chybaju);
+        let zapnute = self.nastavenia.kinovna();
+        self.v_kinovni.obnov(&self.kinovna.stav());
+        let v_kinovni: HashMap<(&str, i64), &str> = kluce
+            .iter()
+            .filter_map(|k| Some((k, self.program_tv.get(k)?)))
+            .flat_map(|(k, v)| v.iter().map(move |r| (k.as_str(), r)))
+            .filter(|(_, r)| televizny_den(r.od, self.pasmo_min) == den)
+            .filter_map(|(k, r)| Some(((k, r.od), slovo_kinovny(self.v_kinovni.najdi(r, zapnute)?))))
+            .collect();
         let ulohy = self.stavy_stahovania();
         let oznacene: HashSet<(&str, i64)> =
             self.oznacene.relacie().iter().map(|r| (r.stanica.as_str(), r.od)).collect();
@@ -275,6 +323,7 @@ impl Riadenie {
                             ("stav", stav.into()),
                             ("popis", volitelny(popis.as_deref())),
                             ("podiel", podiel.map_or(Json::Null, desatinne)),
+                            ("kinovna", volitelny(v_kinovni.get(&(k.as_str(), r.od)).copied())),
                         ])
                     });
                     Json::Pole(v.collect())
@@ -375,7 +424,22 @@ impl Riadenie {
     }
 
     /// Položky frontu s dĺžkou a stopami.
-    fn most_front(&self) -> Json {
+    fn most_front(&mut self) -> Json {
+        let zapnute = self.nastavenia.kinovna();
+        self.v_kinovni.obnov(&self.kinovna.stav());
+        let v_kinovni: Vec<Option<&str>> = self
+            .navrh
+            .iter()
+            .map(|p| match &p.zaznam.zdroj {
+                Zdroj::Archiv { stream_id, zaciatok, .. } => self
+                    .program_tv
+                    .get(&format!("x{stream_id}"))
+                    .and_then(|v| v.iter().find(|r| r.od == *zaciatok))
+                    .and_then(|r| self.v_kinovni.najdi(r, zapnute))
+                    .map(slovo_kinovny),
+                _ => None,
+            })
+            .collect();
         let v = self.navrh.iter().enumerate().map(|(i, p)| {
             let kluc = p.zaznam.kluc();
             let ms = self.sondy.get(&kluc).and_then(|s| s.trvanie_ms);
@@ -392,12 +456,13 @@ impl Riadenie {
                 ("stav", stav.into()),
                 ("sprava", volitelny(sprava)),
                 ("stopy", u.as_ref().map_or(Json::Pole(Vec::new()), |u| stopy_json(&u.stopy))),
+                ("kinovna", volitelny(v_kinovni[i])),
             ])
         });
         Json::Pole(v.collect())
     }
 
-    fn most_stahovanie(&self) -> Json {
+    fn most_stahovanie(&mut self) -> Json {
         let ulohy = self
             .rad
             .snimka()
@@ -492,6 +557,22 @@ impl Riadenie {
             ("tmdb", self.token_tmdb.is_some().into()),
             ("histra", self.token_sluzby.is_some().into()),
             ("histra_stav", histra.into()),
+            ("kinovna", self.most_kinovna()),
+            ("kinovna_filmy", n.kinovna_filmy.into()),
+            ("kinovna_serialy", n.kinovna_serialy.into()),
+        ])
+    }
+
+    fn most_kinovna(&self) -> Json {
+        let k = self.kinovna.stav();
+        obj(vec![
+            ("server", volitelny(k.server.as_deref())),
+            ("sparovana", k.sparovana.into()),
+            ("kod", volitelny(k.kod.as_deref())),
+            ("sprava", volitelny(k.sprava.as_deref())),
+            ("nacitava", k.nacitava.into()),
+            ("filmov", (k.filmov as u64).into()),
+            ("serialov", (k.serialov as u64).into()),
         ])
     }
 
@@ -538,6 +619,15 @@ impl Riadenie {
             "len_moje_titulky" => {
                 self.nastavenia.len_moje_titulky = h == "true";
                 self.predvyber_stop();
+            }
+            "kinovna_filmy" | "kinovna_serialy" => {
+                let ano = h == "true";
+                if kluc == "kinovna_filmy" {
+                    self.nastavenia.kinovna_filmy = ano;
+                } else {
+                    self.nastavenia.kinovna_serialy = ano;
+                }
+                self.kinovna.nastav(self.nastavenia.kinovna());
             }
             "tempo" => {
                 self.nastavenia.tempo = h.parse().ok().filter(|t| *t <= 16).ok_or("Také tempo nie je.")?

@@ -3,20 +3,23 @@
 interface Tauri { core: { invoke<T>(prikaz: string, v?: Record<string, unknown>): Promise<T> } }
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 
-export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string }
-export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean }
+export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; otazka_stanice: { orchidea: number; vecernica: number } | null }
+export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Kategoria { id: string; meno: string }
-export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna'; popis: string | null; podiel: number | null }
+export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna'; popis: string | null; podiel: number | null; kinovna: VKinovni }
+/** Film alebo seriál, ktorý už je v Kinovni. O jednotlivom diele zoznam titulov nevie. */
+export type VKinovni = 'film' | 'serial' | null
 export interface ProgramStanice { kluc: string; chyba: boolean; relacie: Relacia[] | null }
 export interface Program { dnes: number; den: number; teraz: number; stanice: ProgramStanice[] }
 export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine'; meno: string; podrobnosti: string; zapisatelna: boolean; dovod: string | null; oznacena: boolean }
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
-export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[] }
+export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
 export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; nedostupne: Nedostupna[]; priecinok: string }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
-export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string }
+export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean }
+export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
   if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)

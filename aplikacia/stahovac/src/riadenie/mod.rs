@@ -213,6 +213,9 @@ pub struct Riadenie {
     /// moje TV stanice spoločné s Večernicou
     moje_stanice: crate::moje_stanice::MojeStanice,
     sledovac: crate::sledovac::Sledovac,
+    /// tituly servera Kinovna a porovnanie s TV programom
+    kinovna: crate::kinovna::Kinovna,
+    v_kinovni: crate::kinovna::Hladac,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
@@ -328,7 +331,8 @@ impl Riadenie {
         let _ = std::fs::create_dir_all(&nastavenia.priecinok);
         // H476b: priečinok výberov z Večernice (Videá\ORCHIDEA\Na stiahnutie) – ORCHIDEA z neho len číta
         let _ = std::fs::create_dir_all(&nastavenia.na_stiahnutie);
-        let sledovac = crate::sledovac::Sledovac::spusti(&nastavenia.na_stiahnutie, zobud);
+        let sledovac = crate::sledovac::Sledovac::spusti(&nastavenia.na_stiahnutie, zobud.clone());
+        let kinovna = crate::kinovna::Kinovna::spusti(&p.priecinok, p.tajne, nastavenia.kinovna(), zobud);
         let (ucty, chybnych_uctov) = crate::ucty_stahovania::UctyStahovania::nacitaj(&p.priecinok, &p.ucty);
         let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
@@ -395,6 +399,8 @@ impl Riadenie {
             vecernica_kedy: None,
             moje_stanice: crate::moje_stanice::MojeStanice::nacitaj(&pamat),
             sledovac,
+            kinovna,
+            v_kinovni: crate::kinovna::Hladac::default(),
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,
@@ -485,6 +491,7 @@ impl Riadenie {
     /// Zatvorenie okna – sťahovanie sa zastaví (stav ostane na pokračovanie).
     pub fn pri_zatvoreni(&mut self) {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
+        self.kinovna.ukonci(std::time::Duration::from_millis(500));
     }
 
     /// Rad sťahovaní (skúšky).
@@ -669,6 +676,7 @@ impl Riadenie {
         self.cas();
         self.dopln_sondy();
         self.sleduj_vecernicu();
+        self.zmena |= self.kinovna.vezmi_zmenu();
         self.zmena
     }
 

@@ -4,7 +4,7 @@
   import Kresba from '../komponenty/Kresba.svelte'
   import Kvet from '../komponenty/Kvet.svelte'
   import { trvanie } from '../lib/slovnik'
-  import { app, riadok, urob } from './stav.svelte'
+  import { app, riadok, urob, vKinovni } from './stav.svelte'
   import type { Polozka, Stopa } from './most'
   let { siroky = false }: { siroky?: boolean } = $props()
   const polozky = $derived(app.stahovanie?.navrh ?? [])
@@ -23,7 +23,7 @@
   <ul class="posuv">
     {#each polozky as p (p.kluc)}
       <li>
-        <div class="hlavicka"><div><h3>{p.polozka.nazov}</h3><p class="cisla">{riadok(p.polozka)}</p></div>
+        <div class="hlavicka"><div><h3>{p.polozka.nazov}</h3><p class="cisla">{riadok(p.polozka)}</p>{#if p.kinovna}<p class="mam"><Ikona meno="film" v={15} />{vKinovni(p.kinovna)}</p>{/if}</div>
           <button class="tl tiche ikona" onclick={() => urob('navrh', { urob: 'odobrat', kluc: p.kluc })} title="Odobrať" aria-label={`Odobrať ${p.polozka.nazov}`}><Ikona meno="x" v={18} /></button></div>
         {#if p.stav === 'hotovo'}
           {#each skupiny(p) as [n, v] (n)}
@@ -60,6 +60,7 @@
   .siroky ul { overflow: visible; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
   li { display: flex; flex-direction: column; gap: 9px; padding: 14px; border-radius: 14px; background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); }
   .hlavicka { display: flex; align-items: flex-start; gap: 8px; } .hlavicka div { flex: 1; } h3 { font-size: 16px; } .hlavicka p { margin-top: 2px; font-size: 14px; color: var(--text-2); }
+  .hlavicka .mam { display: flex; align-items: center; gap: 6px; font-weight: 700; color: var(--dobre); }
   .hlavicka .tl { margin: -6px -8px 0 0; }
   .stopy { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 6px; } .stopy div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .stopy > span { padding-top: 5px; font-size: 13.5px; font-weight: 650; color: var(--text-2); } .stopy i { font-style: normal; font-size: 14px; color: var(--text-3); }
   .stopy button { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 11px 3px 8px; border-radius: 15px; font-size: 13.5px; font-weight: 600; color: var(--text-3); text-decoration: line-through; box-shadow: inset 0 0 0 1.5px var(--ciara-2); }

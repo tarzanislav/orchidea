@@ -42,6 +42,9 @@ pub struct Nastavenia {
     /// vo fronte predvybrať len zvuk (titulky) v jazykoch z [`Self::jazyky`]; inak všetky (vlastník 28. 12. 2026)
     pub len_moje_zvuk: bool,
     pub len_moje_titulky: bool,
+    /// v TV programe ukázať, čo je na serveri Kinovna; vypnuté oboje = server sa nepýta (vlastník 28. 12. 2026)
+    pub kinovna_filmy: bool,
+    pub kinovna_serialy: bool,
     pub posun_servera_min: Option<i32>,
     /// H469: adresa služby sledovania pozretého (`https://…`)
     pub sluzba_sledovania: Option<String>,
@@ -70,6 +73,8 @@ impl Default for Nastavenia {
             jazyky: vec!["slk".into(), "ces".into()],
             len_moje_zvuk: false,
             len_moje_titulky: false,
+            kinovna_filmy: true,
+            kinovna_serialy: true,
             posun_servera_min: None,
             sluzba_sledovania: Some(ADRESA_HISTRY.into()),
             kapitoly: true,
@@ -101,6 +106,11 @@ pub fn jazyky_z_textu(t: &str) -> Vec<String> {
 }
 
 impl Nastavenia {
+    /// Ktoré tituly Kinovny sa v TV programe označia.
+    pub fn kinovna(&self) -> lyra_s3::ZapnuteTituly {
+        lyra_s3::ZapnuteTituly { filmy: self.kinovna_filmy, serialy: self.kinovna_serialy }
+    }
+
     /// Text súboru.
     pub fn text(&self) -> String {
         let mut t = format!(
@@ -111,9 +121,11 @@ impl Nastavenia {
             self.jazyky.join(",")
         );
         t.push_str(&format!(
-            "len_moje_zvuk={}\nlen_moje_titulky={}\n",
+            "len_moje_zvuk={}\nlen_moje_titulky={}\nkinovna_filmy={}\nkinovna_serialy={}\n",
             u8::from(self.len_moje_zvuk),
-            u8::from(self.len_moje_titulky)
+            u8::from(self.len_moje_titulky),
+            u8::from(self.kinovna_filmy),
+            u8::from(self.kinovna_serialy)
         ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
@@ -146,6 +158,8 @@ impl Nastavenia {
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
                 "len_moje_zvuk" => n.len_moje_zvuk = v == "1",
                 "len_moje_titulky" => n.len_moje_titulky = v == "1",
+                "kinovna_filmy" => n.kinovna_filmy = v != "0",
+                "kinovna_serialy" => n.kinovna_serialy = v != "0",
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
@@ -193,6 +207,8 @@ mod skusky {
             jazyky: vec!["slk".into(), "eng".into()],
             len_moje_zvuk: true,
             len_moje_titulky: true,
+            kinovna_filmy: false,
+            kinovna_serialy: true,
             posun_servera_min: Some(60),
             sluzba_sledovania: Some("https://sledovanie.example".into()),
             kapitoly: false,

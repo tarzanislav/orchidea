@@ -493,6 +493,21 @@ impl Riadenie {
         }
     }
 
+    /// Číslo stanice služby zo spoločného zoznamu (pole `stanica` platí len v programe, ktorý ho zapísal).
+    fn cislo_mojej_stanice(&self, s: &crate::moje_stanice::Moja) -> Option<u64> {
+        let k = self.kluc_stanice_vecernice("", s.id_stanice.as_deref(), Some(&s.nazov))?;
+        k.strip_prefix('x')?.parse().ok()
+    }
+
+    /// Odpoveď, ktorý zoznam Moje TV stanice platí, keď sa pri prvom spojení s Večernicou líšia.
+    pub(super) fn rozhodni_moje_stanice(&mut self, v: crate::moje_stanice::Vyber) {
+        let teraz = self.teraz();
+        let mut m = std::mem::take(&mut self.moje_stanice);
+        m.rozhodni(v, teraz, &|s| self.cislo_mojej_stanice(s));
+        self.moje_stanice = m;
+        self.zosulad_moje_stanice();
+    }
+
     /// Moje TV stanice: obľúbené v ORCHIDEI a Môj program vo Večernici sú jeden zoznam, platí posledná zmena.
     pub(super) fn zosulad_moje_stanice(&mut self) {
         use crate::moje_stanice::{Moja, Zmena};
@@ -500,10 +515,7 @@ impl Riadenie {
             return;
         }
         let mut m = std::mem::take(&mut self.moje_stanice);
-        let najdi = |s: &Moja| {
-            let k = self.kluc_stanice_vecernice(&s.stanica, s.id_stanice.as_deref(), Some(&s.nazov))?;
-            k.strip_prefix('x')?.parse().ok()
-        };
+        let najdi = |s: &Moja| self.cislo_mojej_stanice(s);
         let popis = |id: u64| {
             let stanica = format!("x{id}");
             Moja {
@@ -527,6 +539,7 @@ impl Riadenie {
         );
         // stanice, ktoré sa podľa mena nenašli, môže nájsť katalóg trvalých označení
         let treba_katalog = m.zoznam().stanice.iter().any(|s| s.id.is_none() && s.id_stanice.is_some());
+        self.zmena |= m.otazka().is_some();
         self.moje_stanice = m;
         if treba_katalog && !self.katalog_vyziadany {
             self.katalog_vyziadany = true;
@@ -541,7 +554,7 @@ impl Riadenie {
             } else {
                 String::new()
             };
-            self.hlas(format!("Moje TV stanice sú rovnaké ako vo Večernici, spolu {n}.{caka}"));
+            self.hlas(format!("Moje TV stanice sú spoločné s Večernicou, spolu {n}.{caka}"));
         }
     }
 

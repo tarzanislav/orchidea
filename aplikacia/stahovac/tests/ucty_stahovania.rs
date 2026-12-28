@@ -659,6 +659,16 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     r.aktivovane();
     let t = nas(&vst);
     assert!(t.contains(&format!(r#""zmenene":{T}"#)) && !t.contains("Stanica s archívom"), "{t}");
+    // poradie z Večernice je v rozhraní, zmena zoznamu mení aj stav
+    moje(T + 60, &["Bez archívu", "Stanica s archívom"]);
+    r.aktivovane();
+    let o = r.most(r#"{"prikaz":"stanice"}"#);
+    assert!(
+        o.contains(r#""oblubena":true,"poradie":1"#) && o.contains(r#""oblubena":true,"poradie":0"#),
+        "{o}"
+    );
+    let o = r.most(r#"{"prikaz":"stav"}"#);
+    assert!(o.contains(r#""moje_stanice":"43,42","otazka_stanice":null"#), "{o}");
     nikde(&vst, &[HESLO, HESLO2, MENO, MENO2, "127.0.0.1", "http"]);
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());
