@@ -1,6 +1,7 @@
 <script lang="ts">
   /* Front „Na stiahnutie“: nič sa nesťahuje, kým to človek nepovie. Rovnaký vedľa TV programu aj na stránke Sťahovanie. */
   import Ikona from '../komponenty/Ikona.svelte'
+  import Kresba from '../komponenty/Kresba.svelte'
   import Kvet from '../komponenty/Kvet.svelte'
   import { trvanie } from '../lib/slovnik'
   import { app, riadok, urob } from './stav.svelte'
@@ -9,6 +10,7 @@
   const polozky = $derived(app.stahovanie?.navrh ?? [])
   const nedostupne = $derived(app.stahovanie?.nedostupne ?? [])
   const bezi = $derived((app.stahovanie?.ulohy ?? []).filter((u) => u.stav === 'bezi' || u.stav === 'caka'))
+  const hotovo = $derived(!bezi.length && !!app.stahovanie?.ulohy.some((u) => u.stav === 'hotova'))
   const spolu = $derived(polozky.reduce((a, p) => a + (p.polozka.dlzka_s ?? 0), 0))
   const minuty = (s: number) => trvanie(Math.max(1, Math.round(s / 60)))
   const skupiny = (p: Polozka): [string, Stopa[]][] => ([['Zvuk', 'zvuk'], ['Titulky', 'titulky']] as const).map(([n, d]) => [n, p.stopy.filter((s) => s.druh === d)])
@@ -36,7 +38,7 @@
         <button class="tl" onclick={() => urob('navrh', { urob: 'stiahnut', kluc: p.kluc })}><Ikona meno="stiahnut" v={17} />Stiahnuť</button>
       </li>
     {:else}
-      {#if !nedostupne.length}<li class="nic"><Ikona meno="stiahnut" v={34} /><p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
+      {#if !nedostupne.length}<li class="nic"><Kresba meno={hotovo ? 'vsetko-stiahnute' : 'front-prazdny'} v={siroky ? 190 : 150} />{#if hotovo}<p><b>Všetko je stiahnuté.</b></p>{/if}<p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
     {/each}
     {#each nedostupne as n (n.kluc)}
       <li class="nejde">
