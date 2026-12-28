@@ -4,11 +4,16 @@
 //! Rozhranie (stránka vo WebView2) je priehľadné a obraz pod ním kreslí motor cez Direct3D 11. Stránka o obraze nič
 //! nevie: pošle príkaz (prehrať, posun, hlasitosť) a dostane stav.
 //!
-//! * [`meranie`], [`umiestnenie`] a [`rozlozenie`] sú čisté výpočty bez systému; skúšajú sa všade.
+//! * [`meranie`], [`umiestnenie`], [`rozlozenie`], [`miesta`],
+//!   [`farby`] a [`dxva`] sú čisté výpočty bez systému; skúšajú sa
+//!   všade.
 //! * `windows` sú volania systému (len vo Windows): grafická karta, plocha obrazu, premietanie snímok,
 //!   zvuk, záťaž.
 
+pub mod dxva;
+pub mod farby;
 pub mod meranie;
+pub mod miesta;
 pub mod rozlozenie;
 pub mod umiestnenie;
 

@@ -3,10 +3,14 @@
 
 pub mod bdenie;
 pub mod cas;
+pub mod dekoder;
 pub mod grafika;
+pub mod h264;
 pub mod moznosti;
+pub mod obraz;
 pub mod plocha;
 pub mod premietac;
+pub mod shader;
 pub mod vzor;
 pub mod zataz;
 pub mod zvuk;

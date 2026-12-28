@@ -9,6 +9,9 @@ on:
       - "pc-rozhranie"
     paths:
       - "pc/prehravanie/**"
+      - "h264/**"
+      - "hevc/**"
+      - "media/**"
       - ".github/workflows/pc-prehravanie.yml"
   workflow_dispatch:
 

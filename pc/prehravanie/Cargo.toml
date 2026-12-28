@@ -15,6 +15,8 @@ publish = false
 [dependencies]
 # jadro prehrávania ORCHIDEY, to isté ako na krabičkách (bez cudzích knižníc)
 orchidea-media = { path = "../../media" }
+orchidea-h264 = { path = "../../h264" }
+orchidea-hevc = { path = "../../hevc" }
 
 # Rozhrania systému Windows od Microsoftu (MIT alebo Apache-2.0). Rovnakú verziu už do programu prináša Tauri, takže
 # nepribúda nový cudzí kód; vlastný prepis tisícok volaní Direct3D a WASAPI by bol len zdroj chýb.

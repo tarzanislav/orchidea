@@ -4,21 +4,16 @@
 
 use super::grafika::Grafika;
 use super::premietac::Kreslic;
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob, ID3DInclude};
+use super::shader;
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer,
-    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11VertexShader,
+    D3D11_VIEWPORT, ID3D11Buffer, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
+    ID3D11VertexShader,
 };
-use windows::core::{Error, PCSTR, Result, s};
+use windows::core::Result;
 
 const PROGRAM: &str = r"
 cbuffer Stav : register(b0) { float2 rozmer; float posun; float znacka; float cas; float3 nic; };
-
-float4 vrchol(uint i : SV_VertexID) : SV_Position {
-    float2 p = float2((i << 1) & 2, i & 2);
-    return float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1);
-}
 
 float3 roh(float2 p, float3 f) {
     float2 q = min(p, rozmer - p);
@@ -59,51 +54,10 @@ pub struct Vzor {
     video: (u32, u32),
 }
 
-fn preloz(vstup: PCSTR, druh: PCSTR) -> Result<Vec<u8>> {
-    let mut kod: Option<ID3DBlob> = None;
-    // SAFETY: zdroj je platný text s uvedenou dĺžkou; výsledok sa skopíruje, kým blok žije
-    unsafe {
-        D3DCompile(
-            PROGRAM.as_ptr().cast(),
-            PROGRAM.len(),
-            None,
-            None,
-            None::<&ID3DInclude>,
-            vstup,
-            druh,
-            0,
-            0,
-            &mut kod,
-            None,
-        )?;
-        let kod = kod.ok_or_else(Error::empty)?;
-        Ok(std::slice::from_raw_parts(kod.GetBufferPointer().cast::<u8>(), kod.GetBufferSize()).to_vec())
-    }
-}
-
 impl Vzor {
     pub fn novy(g: &Grafika, video: (u32, u32)) -> Result<Self> {
-        let (mut vrchol, mut bod, mut hodnoty) = (None, None, None);
-        let opis = D3D11_BUFFER_DESC {
-            ByteWidth: size_of::<Hodnoty>() as u32,
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            ..Default::default()
-        };
-        // SAFETY: preložený kód pochádza z prekladača systému, výstupy sú platné premenné
-        unsafe {
-            let k = preloz(s!("vrchol"), s!("vs_4_0"))?;
-            g.zariadenie.CreateVertexShader(&k, None, Some(&mut vrchol))?;
-            let k = preloz(s!("bod"), s!("ps_4_0"))?;
-            g.zariadenie.CreatePixelShader(&k, None, Some(&mut bod))?;
-            g.zariadenie.CreateBuffer(&opis, None, Some(&mut hodnoty))?;
-        }
-        Ok(Self {
-            vrchol: vrchol.ok_or_else(Error::empty)?,
-            bod: bod.ok_or_else(Error::empty)?,
-            hodnoty: hodnoty.ok_or_else(Error::empty)?,
-            video,
-        })
+        let (vrchol, bod) = shader::program(g, PROGRAM)?;
+        Ok(Self { vrchol, bod, hodnoty: shader::hodnoty::<Hodnoty>(g)?, video })
     }
 }
 

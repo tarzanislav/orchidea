@@ -1868,6 +1868,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-h264"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "orchidea-hevc"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
 name = "orchidea-jadro"
 version = "0.1.0"
 
@@ -1889,6 +1904,8 @@ version = "0.1.0"
 name = "orchidea-prehravanie"
 version = "0.1.0"
 dependencies = [
+ "orchidea-h264",
+ "orchidea-hevc",
  "orchidea-media",
  "windows",
  "windows-numerics",
