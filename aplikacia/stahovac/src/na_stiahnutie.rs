@@ -9,8 +9,8 @@
 //!   (`pamat/na-stiahnutie.txt`: meno, veľkosť a čas zmeny súboru; a kľúče relácií, ktoré už prevzala),
 //! - tá istá relácia môže byť vo viacerých súboroch – prevezme sa **raz** (kľúč: `idStanice`, inak stanica,
 //!   a začiatok a koniec); opakovaná v novom súbore je v [`NoveVybery::znova`],
-//! - `stav-relacii.json` ([`crate::stav_relacii`]) a `moje-stanice-*.json` ([`crate::moje_stanice`]) v tom istom
-//!   priečinku výbery nie sú.
+//! - `stav-relacii.json` ([`crate::stav_relacii`]), `moje-stanice-*.json` ([`crate::moje_stanice`]) a
+//!   `program-vecernica.json` ([`crate::program_vecernice`]) v tom istom priečinku výbery nie sú.
 
 use crate::pamat::{riadok_textom, riadok_z_textu};
 use orchidea_tvprogram::Oznacene;
@@ -118,7 +118,9 @@ impl Spracovane {
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
             .filter(|p| {
                 let m = p.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
-                m != crate::stav_relacii::MENO_SUBORU && !m.starts_with("moje-stanice-")
+                m != crate::stav_relacii::MENO_SUBORU
+                    && m != crate::program_vecernice::SUBOR
+                    && !m.starts_with("moje-stanice-")
             })
             .collect();
         cesty.sort();
@@ -176,6 +178,12 @@ mod skusky {
         std::fs::write(vst.join("vyber-relacii-20261227T114500Z.json"), &b).unwrap();
         std::fs::write(vst.join("vyber-relacii-20261227T120000Z.json"), &c).unwrap();
         std::fs::write(vst.join("poznamka.txt"), "nie json").unwrap();
+        // program staníc od Večernice je v tom istom priečinku a výber to nie je
+        std::fs::write(
+            vst.join(crate::program_vecernice::SUBOR),
+            r#"{"format":"program-stanic","verzia":1}"#,
+        )
+        .unwrap();
         let mut s = Spracovane::nacitaj(&pamat);
         let v = s.skontroluj(&vst);
         assert_eq!(v.suborov, 2);
@@ -189,7 +197,7 @@ mod skusky {
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T113000Z.json")).unwrap(), a);
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T114500Z.json")).unwrap(), b);
         assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T120000Z.json")).unwrap(), c);
-        assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 4);
+        assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 5);
         // nový súbor s už prevzatou reláciou a jednou novou
         let e = vyber(1, &[("v2", None, 300, 400, "Lipová"), ("v4", None, 900, 1000, "Nová")]);
         std::fs::write(vst.join("vyber-relacii-20261227T130000Z.json"), &e).unwrap();
