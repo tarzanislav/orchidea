@@ -5,7 +5,7 @@
   import Prazdne from '../komponenty/Prazdne.svelte'
   import { S } from '../lib/slovnik'
   import { app, oznam } from '../lib/stav.svelte'
-  import { prepniZoznam, zapnuty, zmazZoznam, zrusZoznam } from '../lib/ponukaZoznamu.svelte'
+  import { prepniZoznam, zapnuty, zmazZoznam, zrusZoznam } from '../lib/ponuka.svelte'
   import { obdobieText } from '../lib/tematicke'
   import { poctom as pocet, titul } from '../lib/udaje'
   import UrobitTematicky from './UrobitTematicky.svelte'

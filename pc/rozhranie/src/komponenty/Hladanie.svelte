@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { app, chod, hraj, hrajAlbum, otvor } from '../lib/stav.svelte'
-  import { TERAZ, albumy, cas, radia, stanice, teraz, tituly } from '../lib/udaje'
+  import { app, chod, hraj, hrajAlbum, hrajRadio, otvor } from '../lib/stav.svelte'
+  import { otvorAlbum } from '../lib/lyra'
+  import { TERAZ, albumy, cas, radia, skladby, stanice, teraz, tituly } from '../lib/udaje'
   import Ikona, { type MenoIkony } from './Ikona.svelte'
   import Obraz from './Obraz.svelte'
   import type { Paleta, Scena } from '../lib/scena'
@@ -12,11 +13,12 @@
     ...tituly.map((t) => ({ skup: t.druh === 'film' ? 'Filmy' : 'Seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.aj ? 'Kinovna aj IPTV' : t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t, true) })),
     ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: teraz(s) ? `Teraz: ${teraz(s)!.nazov}` : 'Bez programu', ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
     ...stanice.flatMap((s) => s.program.filter((r) => r.od > TERAZ).map((r) => ({ skup: 'V programe', nazov: r.nazov, pod: `Dnes o ${cas(r.od)} · ${s.nazov}`, ikona: 'program' as const, akcia: () => chod('program') }))),
-    ...albumy.map((a) => ({ skup: 'Hudba', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => hrajAlbum(a) })),
-    ...radia.map((r) => ({ skup: 'Rádiá', nazov: r[0], pod: r[1], ikona: 'radio' as const, akcia: () => hraj({ druh: 'radio', nazov: r[0], pod: r[2] }) })),
+    ...albumy.map((a) => ({ skup: 'Albumy', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => otvorAlbum(a) })),
+    ...skladby.map((x) => ({ skup: 'Skladby', nazov: x.nazov, pod: `${x.album.autor} · ${x.album.nazov}`, ikona: 'hudba' as const, scena: x.album.scena, paleta: x.album.paleta, akcia: () => hrajAlbum(x.album, x.i) })),
+    ...radia.map((r) => ({ skup: 'Rádiá', nazov: r.nazov, pod: `${r.krajina}, ${r.temy.join(', ').toLowerCase()}`, ikona: 'radio' as const, akcia: () => hrajRadio(r) })),
   ]
   /* Rovnaké poradie skupín ako vo výsledkoch z ľavej ponuky. */
-  const SKUPINY = ['Stanice', 'Filmy', 'Seriály', 'V programe', 'Hudba', 'Rádiá']
+  const SKUPINY = ['Stanice', 'Filmy', 'Seriály', 'V programe', 'Albumy', 'Skladby', 'Rádiá']
   const najdene = $derived.by(() => {
     const h = cisty(q.trim())
     if (!h) return vsetko.filter((v) => ['Posledný maják', 'Severná linka', 'Luna Film', 'Polnočné pobrežie', 'Nočný vlak'].includes(v.nazov) && v.skup !== 'V programe')

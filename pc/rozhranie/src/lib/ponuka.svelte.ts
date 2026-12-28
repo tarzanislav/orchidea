@@ -1,14 +1,20 @@
+import type { MenoIkony } from '../komponenty/Ikona.svelte'
 import { app, chod, oznam } from './stav.svelte'
 import type { Tematicky } from './tematicke'
-/** Úkony s tematickým zoznamom na jednom mieste: pravé tlačidlo, tri bodky aj Čo zobraziť robia to isté. */
-class Ponuka { otvorena = $state.raw<{ z: Tematicky; x: number; y: number } | null>(null); otazka = $state.raw<{ nadpis: string; text: string; ano: string; urob: () => void } | null>(null) }
+/** Jedna ponuka úkonov pre celý program: pravé tlačidlo aj tri bodky otvoria to isté. */
+export interface Ukon { ikona: MenoIkony; text: string; pod?: string; zle?: boolean; urob: () => void }
+class Ponuka { otvorena = $state.raw<{ kluc: string; nazov: string; ukony: Ukon[]; x: number; y: number } | null>(null); otazka = $state.raw<{ nadpis: string; text: string; ano: string; urob: () => void } | null>(null) }
 export const ponuka = new Ponuka()
-export function otvorPonuku(e: MouseEvent, z: Tematicky) {
+export function otvorUkony(e: MouseEvent, kluc: string, nazov: string, ukony: Ukon[]) {
   e.preventDefault()
   e.stopPropagation()
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect(), mys = e.type === 'contextmenu' && (e.clientX || e.clientY)
-  ponuka.otvorena = ponuka.otvorena?.z.id === z.id && !mys ? null : { z, x: mys ? e.clientX : r.left, y: mys ? e.clientY : r.bottom + 4 }
+  ponuka.otvorena = ponuka.otvorena?.kluc === kluc && !mys ? null : { kluc, nazov, ukony, x: mys ? e.clientX : r.left, y: mys ? e.clientY : r.bottom + 4 }
 }
+export const otvorPonuku = (e: MouseEvent, z: Tematicky) => otvorUkony(e, z.id, z.nazov, [
+  zapnuty(z) ? { ikona: 'oko', text: 'Vypnúť', pod: 'Skryje sa len tebe', urob: () => prepniZoznam(z) } : { ikona: 'oko', text: 'Zapnúť', pod: 'Vráti sa do ponuky', urob: () => prepniZoznam(z) },
+  ...(z.z ? [{ ikona: 'nastavenia', text: 'Upraviť', pod: 'Nadpis, obdobie a pre koho', urob: () => upravZoznam(z) }, { ikona: 'x', text: 'Zrušiť zoznam', pod: z.pre === 'vsetci' ? 'Zmizne všetkým' : 'Pôvodný v Mojich zoznamoch ostane', zle: true, urob: () => zrusZoznam(z) }] satisfies Ukon[] : []),
+])
 export const zapnuty = (z: Tematicky) => !app.vypnuteZoznamy.includes(z.id)
 export function prepniZoznam(z: Tematicky, povedz = true) {
   const bol = zapnuty(z)

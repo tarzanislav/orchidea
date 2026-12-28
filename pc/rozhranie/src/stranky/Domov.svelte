@@ -12,11 +12,11 @@
   const dalsie = tituly.filter((t) => t.priebeh && t !== hlavny)
   const vecer = ['fatra', 'luna', 'orbis', 'arena', 'dunaj', 'retro'].map((id) => stanice.find((s) => s.id === id)!)
   const tematicke = $derived(platneZoznamy())
-  const pripojene = $derived(app.ucty.iptv || app.ucty.kinovna)
+  const pripojene = $derived(app.ucty.iptv || app.ucty.kinovna || app.ucty.hudba)
   const PRVE = [
     { modul: 'tv', kresba: 'vyber-si-stanice', ikona: 'ziva', nazov: 'Televízia', text: 'Stanice, TV program, archív, filmy a seriály od poskytovateľa IPTV.', tlacidlo: 'Pripojiť IPTV', ako: () => chod('ucet') },
     { modul: 'kinovna', kresba: 'film', ikona: 'film', nazov: 'Kinovna', text: 'Filmy a seriály, rozpozerané a zoznamy, rovnaké ako na krabičke.', tlacidlo: 'Pripojiť Kinovnu', ako: () => chod('prehlad') },
-    { modul: 'lyra', kresba: 'hudba-a-divadlo', ikona: 'hudba', nazov: 'Hudba', text: 'Vyber priečinok s hudbou. Rádiá hrajú hneď, netreba nič pripájať.', tlacidlo: 'Vybrať priečinok', ako: () => oznam('Tu sa otvorí výber priečinka') },
+    { modul: 'lyra', kresba: 'hudba-a-divadlo', ikona: 'hudba', nazov: 'Hudba', text: 'Vyber priečinok s hudbou. Rádiá hrajú hneď, netreba nič pripájať.', tlacidlo: 'Vybrať priečinok', ako: () => { app.ucty.hudba = true; chod('hudba') } },
   ] as const
 </script>
 
@@ -30,7 +30,7 @@
 {:else}
 <div class="stranka">
   <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
-  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'tv' ? app.ano.tv : r.id === 'nove' ? app.ano.kinovna : r.id === 'tematicke' ? app.ano.kinovna && app.ucty.kinovna && tematicke.length : r.id === 'hudba' ? app.ano.lyra : true)) as riadok (riadok.id)}
+  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'pokracovat' ? app.ucty.iptv || app.ucty.kinovna : r.id === 'tv' ? app.ano.tv && app.ucty.iptv : r.id === 'nove' ? app.ano.kinovna && app.ucty.kinovna : r.id === 'tematicke' ? app.ano.kinovna && app.ucty.kinovna && tematicke.length : r.id === 'hudba' ? app.ano.lyra && app.ucty.hudba : true)) as riadok (riadok.id)}
   {#if riadok.id === 'pokracovat'}
   <section class="hrdina">
     <div class="hlavny">

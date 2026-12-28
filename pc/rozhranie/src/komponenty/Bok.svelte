@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { app, chod, hladaj, modul, platneZoznamy, rad, rychlost, titulyTematickeho } from '../lib/stav.svelte'
+  import { app, chod, hladaj, modul, platneZoznamy, rad, rychlost, titulyTematickeho, type Volba } from '../lib/stav.svelte'
   import { def, type Stranka } from '../lib/moduly'
   import { tok } from '../lib/slovnik'
-  import { KATEGORIE, POVODNE, stanice, tituly, vZdroji } from '../lib/udaje'
-  import { otvorPonuku, ponuka } from '../lib/ponukaZoznamu.svelte'
+  import { KATEGORIE, POVODNE, albumy, interpreti, radia, skladby, stanice, tituly, vZdroji } from '../lib/udaje'
+  import { otvorPonuku, ponuka } from '../lib/ponuka.svelte'
   import Ikona from './Ikona.svelte'
   import Kvet from './Kvet.svelte'
   const tematicke = $derived(platneZoznamy())
@@ -26,9 +26,10 @@
   /** Koľko čoho je – priamo pri položke ponuky. */
   const pocty = $derived<Partial<Record<Stranka, number>>>({
     ziva: stanice.length, tvfilmy: tituly.filter((t) => t.druh === 'film' && vZdroji(t, 'IPTV')).length, tvserialy: tituly.filter((t) => t.druh === 'serial' && vZdroji(t, 'IPTV')).length, tvpozriet: app.pozriet.length,
+    ...(app.ucty.hudba ? { hudba: albumy.length, interpreti: interpreti.length, skladby: skladby.length } : {}), radia: radia.length + app.vlastneRadia.length,
     filmy: tituly.filter((t) => t.druh === 'film' && vZdroji(t, 'Kinovna')).length, serialy: tituly.filter((t) => t.druh === 'serial' && vZdroji(t, 'Kinovna')).length,
   })
-  const hladaSa = $derived(modul() === 'tv' ? 'Hľadať v televízii' : modul() === 'kinovna' ? 'Hľadať v Kinovni' : '')
+  const hladaSa = $derived(modul() === 'tv' ? 'Hľadať v televízii' : modul() === 'kinovna' ? 'Hľadať v Kinovni' : modul() === 'lyra' ? 'Hľadať v LÝRE' : '')
   function vyber(m: string) { if (druh) app.kategoria[druh] = m; else if (app.stranka === 'program') app.skupinaProgramu = m; else app.skupina = m }
   function pripni(m: string) { app.pripnute = app.pripnute.includes(m) ? app.pripnute.filter((x) => x !== m) : [...app.pripnute, m] }
 </script>
@@ -39,14 +40,14 @@
     {#each casti as { nadpis, polozky } (polozky[0]!.id)}
       {#if nadpis}<h2>{nadpis}</h2>{/if}
       <ul>
-        {#each polozky as { id, text, ikona } (id)}
+        {#each polozky.filter((x) => app.ano[x.id as Volba] !== false) as { id, text, ikona } (id)}
           <li><button aria-current={app.stranka === id ? 'page' : undefined} onclick={() => chod(id)} title={text}><Ikona meno={ikona} v={21} /><span>{text}</span>{#if pocty[id]}<small class="cisla">{pocty[id]!.toLocaleString('sk')}</small>{/if}</button></li>
         {/each}
       </ul>
     {/each}
     {#if modul() === 'kinovna' && tematicke.length}
       <h2>Tematické zoznamy</h2>
-      <ul>{#each tematicke as z (z.id)}<li class="tem" class:otv={ponuka.otvorena?.z.id === z.id}><button oncontextmenu={(e) => otvorPonuku(e, z)} aria-current={app.stranka === 'tematicky' && app.tematicky === z.id ? 'page' : undefined} onclick={() => chod('tematicky', { tematicky: z.id })} title={z.nazov}><Ikona meno={z.ikona ?? 'iskra'} v={21} /><span>{z.nazov}</span><small class="cisla">{titulyTematickeho(z).length}</small></button><button class="bodky" data-ponuka onclick={(e) => otvorPonuku(e, z)} aria-haspopup="menu" aria-label={`Možnosti zoznamu ${z.nazov}`} title="Možnosti"><Ikona meno="viac" v={18} /></button></li>{/each}</ul>
+      <ul>{#each tematicke as z (z.id)}<li class="tem" class:otv={ponuka.otvorena?.kluc === z.id}><button oncontextmenu={(e) => otvorPonuku(e, z)} aria-current={app.stranka === 'tematicky' && app.tematicky === z.id ? 'page' : undefined} onclick={() => chod('tematicky', { tematicky: z.id })} title={z.nazov}><Ikona meno={z.ikona ?? 'iskra'} v={21} /><span>{z.nazov}</span><small class="cisla">{titulyTematickeho(z).length}</small></button><button class="bodky" data-ponuka onclick={(e) => otvorPonuku(e, z)} aria-haspopup="menu" aria-label={`Možnosti zoznamu ${z.nazov}`} title="Možnosti"><Ikona meno="viac" v={18} /></button></li>{/each}</ul>
     {/if}
     {#if druh || stanicove}
       <div class="kat sirsie">

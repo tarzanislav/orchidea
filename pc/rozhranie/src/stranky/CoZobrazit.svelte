@@ -2,13 +2,14 @@
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import { app, chod, titulyTematickeho, type Volba } from '../lib/stav.svelte'
   import { obdobieText, plati } from '../lib/tematicke'
-  import { prepniZoznam, upravZoznam, zapnuty, zrusZoznam } from '../lib/ponukaZoznamu.svelte'
+  import { prepniZoznam, upravZoznam, zapnuty, zrusZoznam } from '../lib/ponuka.svelte'
   import { poctom } from '../lib/udaje'
   /** Jedno miesto na vypínanie. Riadky Domova a Kinovne sú tie isté ako v tlačidle Usporiadať. */
   interface Skupina { id: string; nazov: string; ikona: MenoIkony; volby: [Volba, string, string][] }
   const SKUPINY: Skupina[] = [
     { id: 'moduly', nazov: 'Časti programu', ikona: 'mriezka', volby: [['tv', 'Televízia', 'Stanice, TV program, filmy z IPTV'], ['kinovna', 'Kinovna', 'Filmy a seriály z vlastného servera'], ['lyra', 'LÝRA', 'Hudba a rádiá'], ['tvorba', 'Tvorba', 'Úprava fotografií, zvuku a videa']] },
     { id: 'program', nazov: 'TV program', ikona: 'program', volby: [['temy', 'Zobrazenie Témy', 'Filmy, krimi, dokumenty pohromade'], ['zoznam', 'Zobrazenie Zoznam', 'Všetko natesno podľa času'], ['farby', 'Farby podľa druhu', 'Film, šport či správy na prvý pohľad'], ['hodnotenie', 'Hodnotenie', 'Známka pri filmoch a seriáloch'], ['reklamy', 'Odhad reklám', 'Koľko minút asi zaberú'], ['skoncene', 'Skončené relácie', 'Čo už dnes odvysielali'], ['videne', 'Pozreté tichšie', 'Čo si videl, nebude vyčnievať'], ['pripomenutia', 'Pripomenutia', 'Upozornenie päť minút vopred']] },
+    { id: 'hudba', nazov: 'LÝRA', ikona: 'hudba', volby: [['interpreti', 'Interpreti', 'Hudba podľa toho, kto hrá'], ['skladby', 'Skladby', 'Jedna veľká tabuľka'], ['radia', 'Rádiá', 'Zoznam staníc sa obnoví raz za týždeň'], ['vizualizer', 'Vizualizér', 'Pohyb v rytme v prehrávači']] },
     { id: 'vzhlad', nazov: 'Vzhľad', ikona: 'paleta', volby: [['kresby', 'Kresby', 'V prázdnych zoznamoch a pri poruchách'], ['uvitanie', 'Uvítací obraz', 'Pri spustení programu'], ['pohyb', 'Pohyb a prechody', 'Plynulé otváranie a presúvanie'], ['plagaty', 'Plagáty', 'Bez nich sa ukážu len názvy'], ['svetlo', 'Svetlo obrazu', 'Okno sa jemne sfarbí podľa filmu']] },
     { id: 'sluzby', nazov: 'Histra', ikona: 'von', volby: [['histra', 'Zápis do Histry', 'Čo si videl a zoznam Na zhliadnutie']] },
   ]

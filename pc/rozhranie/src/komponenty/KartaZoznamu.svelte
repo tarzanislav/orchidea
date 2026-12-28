@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { otvorPonuku } from '../lib/ponukaZoznamu.svelte'
+  import { otvorPonuku } from '../lib/ponuka.svelte'
   import { app, chod, titulyTematickeho } from '../lib/stav.svelte'
   import type { Tematicky } from '../lib/tematicke'
   import { poctom } from '../lib/udaje'

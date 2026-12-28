@@ -2,14 +2,14 @@ import { tick } from 'svelte'
 import { modulStranky, type Modul, type Stranka } from './moduly'
 import type { Paleta, Scena } from './scena'
 import { VEREJNE, plati, type Tematicky } from './tematicke'
-import { albumy, stanice, diely, titul, tituly, ulohy, type Album, type Stanica, type Titul, type Uloha } from './udaje'
+import { radia, skladba as skladbaId, stanice, diely, titul, tituly, ulohy, type Album, type Radio, type Stanica, type Titul, type Uloha } from './udaje'
 
 export type { Modul, Stranka }
 export type Rezim = 'auto' | 'den' | 'noc'
 export interface Riadok { id: string; nazov: string; vidno: boolean }
 export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 const riadky = (...r: [string, string][]): Riadok[] => r.map(([id, nazov]) => ({ id, nazov, vidno: true }))
-export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; skladba?: number; diel?: [number, number] }
+export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; radio?: Radio; skladba?: number; diel?: [number, number] }
 
 /* Drobné voľby jedného počítača; bez pamäte platia do zatvorenia. */
 const pamat = { citaj(k: string) { try { return localStorage.getItem(`navrh-${k}`) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(`navrh-${k}`, h) } catch { /* nič */ } } }
@@ -43,7 +43,7 @@ export const app = $state({
   /** Relácie na zhliadnutie: stanica a začiatok. */
   pozriet: [] as { stanica: string; od: number }[],
   /** Pripojené zdroje: bez nich Domov a moduly ponúkajú pripojenie. */
-  ucty: { iptv: true, kinovna: true },
+  ucty: { iptv: true, kinovna: true, hudba: true },
   oblubeneTituly: ['linka', 'dazd', 'd13'] as string[],
   pozrete: tituly.filter((t) => t.videl).map((t) => t.id) as string[],
   zoznamy: [{ nazov: 'Na chalupu', tituly: ['hory', 'pole', 'd2', 'd15'] }, { nazov: 'S deťmi', tituly: ['pole', 'd6', 'd13', 'd23', 'hory'] }, { nazov: 'Severské', tituly: ['lad', 'd1', 'd7'] }],
@@ -71,9 +71,19 @@ export const app = $state({
   skupinaProgramu: 'Môj program',
   zobrazenie: 'stlpce' as 'stlpce' | 'temy' | 'zoznam',
   /** Čo sa má ukazovať a robiť (Nastavenia, Čo zobraziť). Vypnuté sa ani nepočíta. */
-  ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, tematicke: true, histra: false },
+  ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, tematicke: true, interpreti: true, skladby: true, radia: true, ladenie: false, vizualizer: false, hlasitostVyrovnat: true, histra: false },
   chcem: ['orchidarium', 'hory'] as string[],
   sprava: '',
+  /* ---- LÝRA ---- */
+  interpret: null as string | null,
+  zoznamS: null as string | null,
+  oblubeneSkladby: ['polnoc-2', 'neon-0', 'a0-3', 'a4-1', 'zrno-4'] as string[],
+  oblubeneAlbumy: ['polnoc', 'a6'] as string[],
+  oblubeneRadia: ['r0', 'r6', 'r10'] as string[],
+  naposledy: ['a9-2', 'polnoc-0', 'polnoc-1', 'ladove-3', 'a0-1', 'kvety-4', 'a4-0'] as string[],
+  zoznamySkladieb: [{ nazov: 'Do auta', skladby: ['neon-0', 'neon-3', 'a5-1', 'a5-4', 'a1-0', 'a11-2'] }, { nazov: 'K opravovaniu písomiek', skladby: ['ladove-0', 'a8-2', 'a6-1', 'vysina-3'] }, { nazov: 'Nedeľné ráno', skladby: ['zrno-0', 'a2-2', 'polnoc-4', 'a9-0', 'dazdnik-1'] }],
+  vlastneRadia: [] as Radio[],
+  radVidno: false,
 })
 
 export const modul = () => modulStranky(app.stranka)
@@ -102,17 +112,17 @@ function ukaz(stranka: Stranka, detail: Titul | null, album: Album | null, y: nu
 const odkialHladam: Partial<Record<Modul, Stranka>> = {}
 /** Hľadanie z ľavej ponuky: výsledky sa ukážu hneď pri písaní, zmazanie vráti pôvodnú stránku. */
 export function hladaj(text: string) {
-  const m = modul(), vysledky: Stranka = m === 'kinovna' ? 'knhladat' : 'tvhladat'
+  const m = modul(), vysledky: Stranka = m === 'kinovna' ? 'knhladat' : m === 'lyra' ? 'lyhladat' : 'tvhladat'
   app.hladane = text
-  if (text.trim() && app.stranka !== vysledky) { odkialHladam[m] = app.stranka; Object.assign(app, { stranka: vysledky, detail: null }) }
-  else if (text.trim()) app.detail = null
-  else if (app.stranka === vysledky) app.stranka = odkialHladam[m] ?? (m === 'kinovna' ? 'prehlad' : 'ziva')
+  if (text.trim() && app.stranka !== vysledky) { odkialHladam[m] = app.stranka; Object.assign(app, { stranka: vysledky, detail: null, album: null }) }
+  else if (text.trim()) Object.assign(app, { detail: null, album: null })
+  else if (app.stranka === vysledky) app.stranka = odkialHladam[m] ?? (m === 'kinovna' ? 'prehlad' : m === 'lyra' ? 'hudba' : 'ziva')
 }
 /** `navyse` sa nastaví až s novou stránkou, aby stará počas prechodu ostala, aká bola. */
 export function chod(s: Stranka, navyse?: Partial<typeof app>) {
-  if (s !== 'tvhladat' && s !== 'knhladat') app.hladane = ''
+  if (s !== 'tvhladat' && s !== 'knhladat' && s !== 'lyhladat') app.hladane = ''
   zapamataj()
-  ukaz(s, null, null, 0, navyse)
+  ukaz(s, null, null, 0, { interpret: null, zoznamS: null, ...navyse })
 }
 /** Tituly tematického zoznamu, ktoré v knižnici naozaj sú. */
 export function titulyTematickeho(z: Tematicky): Titul[] {
@@ -141,7 +151,7 @@ export function otvor(t: Titul | string, vModule = false) {
   if (!app.detail) odkial = vModule ? 0 : (plocha.el?.scrollTop ?? 0)
   ukaz(vModule ? domaca(x) : app.stranka, x, app.album, 0)
 }
-export function hraj(h: Hra, velky = h.druh === 'video', pozicia = h.druh === 'video' ? (h.titul?.priebeh ?? 0.004) : h.druh === 'hudba' ? 0.18 : 1) {
+export function hraj(h: Hra, velky = h.druh === 'video', pozicia = h.druh === 'video' ? (h.titul?.priebeh ?? 0.004) : h.druh === 'hudba' ? 0 : 1) {
   const zmen = () => {
     odloz()
     Object.assign(app, { hra: h, hra_bezi: true, velky, hladanie: false, pozicia, video: 'hra', bocne: '', rychlost: 1, titulky: null })
@@ -162,10 +172,52 @@ export function prehod() {
 }
 export const hrajTitul = (t: Titul, odZaciatku = false) =>
   t.druh === 'serial' ? hrajDiel(t, t.diel ? 2 : 1, t.diel ? 3 : 0, odZaciatku ? 0 : (t.priebeh ?? 0)) : hraj({ druh: 'video', nazov: t.nazov, pod: `${t.rok} · ${t.dlzka}`, titul: t }, true, odZaciatku ? 0.004 : (t.priebeh ?? 0.004))
-export const hrajAlbum = (a: Album, i = 0) => hraj({ druh: 'hudba', nazov: a.skladby[i]![0], pod: `${a.autor} · ${a.nazov}`, album: a, skladba: i })
+/** Rad skladieb: čo hrá a čo príde potom. `k` je pôvodné poradie, podľa neho sa vráti po vypnutí náhodného poradia. */
+export const fronta = $state({ z: [] as { k: number; id: string }[], i: 0, nahodne: false, opakovat: '' as '' | 'vsetko' | 'jednu' })
+let kluc = 0
+const doFronty = (ids: string[]) => ids.map((id) => ({ k: ++kluc, id }))
+export function pustZFronty(i: number) {
+  const s = skladbaId(fronta.z[i]!.id)
+  fronta.i = i
+  app.naposledy = [s.id, ...app.naposledy.filter((x) => x !== s.id)].slice(0, 40)
+  hraj({ druh: 'hudba', nazov: s.nazov, pod: `${s.album.autor} · ${s.album.nazov}`, album: s.album, skladba: s.i }, app.velky && app.hra?.druh === 'hudba', 0)
+}
+function zamiesaj() {
+  const z = fronta.z.splice(fronta.i + 1)
+  for (let i = z.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [z[i], z[j]] = [z[j]!, z[i]!] }
+  fronta.z.push(...z)
+}
+export function hrajSkladby(ids: string[], i = 0) {
+  fronta.z = doFronty(ids)
+  if (fronta.nahodne) { fronta.z.unshift(...fronta.z.splice(i, 1)); fronta.i = 0; zamiesaj(); i = 0 }
+  pustZFronty(i)
+}
+export function prepniNahodne() {
+  fronta.nahodne = !fronta.nahodne
+  if (fronta.nahodne) return zamiesaj()
+  const hra = fronta.z[fronta.i]?.k
+  fronta.z.sort((a, b) => a.k - b.k)
+  fronta.i = Math.max(0, fronta.z.findIndex((x) => x.k === hra))
+}
+export function prepniOpakovat() { fronta.opakovat = fronta.opakovat === '' ? 'vsetko' : fronta.opakovat === 'vsetko' ? 'jednu' : '' }
+/** Zaradí skladby hneď za práve hranú, alebo na koniec. Keď nič nehrá, začnú sa prehrávať. */
+export function zarad(ids: string[], hned = false) {
+  if (app.hra?.druh !== 'hudba' || !fronta.z.length) return hrajSkladby(ids)
+  fronta.z.splice(hned ? fronta.i + 1 : fronta.z.length, 0, ...doFronty(ids))
+  oznam(ids.length === 1 ? `${skladbaId(ids[0]!).nazov}: ${hned ? 'pôjde ako ďalšia' : 'na konci radu'}` : hned ? 'Pôjdu ako ďalšie' : 'Zaradené na koniec')
+}
+export const hrajAlbum = (a: Album, i = 0) => hrajSkladby(a.skladby.map((_, n) => `${a.id}-${n}`), i)
+export const hrajRadio = (r: Radio) => hraj({ druh: 'radio', nazov: r.nazov, pod: r.hra, radio: r }, app.velky && app.hra?.druh === 'radio')
 export function dalsia(o: number) {
   const h = app.hra
-  if (h?.album && h.skladba !== undefined) hrajAlbum(h.album, (h.skladba + o + h.album.skladby.length) % h.album.skladby.length)
+  if (h?.druh === 'hudba') {
+    const i = fronta.i + o
+    if (o < 0 && app.pozicia * dlzka(h) > 4) app.pozicia = 0
+    else if (fronta.z[i]) pustZFronty(i)
+    else if (o > 0 && fronta.opakovat === 'vsetko') pustZFronty(0)
+    else if (o > 0) { app.hra_bezi = false; app.pozicia = 0 }
+    else app.pozicia = 0
+  } else if (h?.radio) hrajRadio(radia[(radia.findIndex((x) => x.id === h.radio!.id) + o + radia.length) % radia.length]!)
   else if (h?.titul && h.diel) hrajDiel(h.titul, h.diel[0], Math.max(0, Math.min(DIELOV - 1, h.diel[1] + o)))
   else if (h?.stanica) {
     const i = (stanice.findIndex((s) => s.id === h.stanica!.id) + o + stanice.length) % stanice.length
@@ -195,6 +247,7 @@ function prepniV(z: string[], id: string, ano: string, nie: string) {
   else z.splice(i, 1)
   oznam(i < 0 ? ano : nie)
 }
+export const prepniOblubenu = (co: 'oblubeneSkladby' | 'oblubeneAlbumy' | 'oblubeneRadia', id: string) => prepniV(app[co], id, 'Pridané k obľúbeným', 'Odobraté z obľúbených')
 export const prepniOblubene = (id: string) => prepniV(app.oblubeneTituly, id, 'Pridané k obľúbeným', 'Odobraté z obľúbených')
 export const prepniPozrete = (id: string) => prepniV(app.pozrete, id, 'Označené ako pozreté', 'Označené ako nepozreté')
 export function oblubenaStanica(id: string) {
@@ -210,7 +263,6 @@ const jePozriet = (s: string, od: number) => app.pozriet.some((x) => x.stanica =
 export function prepniPozriet(stanica: string, od: number) {
   app.pozriet = jePozriet(stanica, od) ? app.pozriet.filter((x) => x.stanica !== stanica || x.od !== od) : [...app.pozriet, { stanica, od }]
 }
-export const vsetkyAlbumy = albumy
 
 /** Rad sťahovania – jeden pre celý program (bočný panel, stránka Sťahovanie, tlačidlá Stiahnuť). */
 export const rad = $state({ ulohy: structuredClone(ulohy) as Uloha[], bezi: true })
@@ -222,7 +274,7 @@ export const rychlost = () => (rad.bezi ? rad.ulohy.filter((u) => u.stav === 'st
 export function stiahni(z: { nazov: string; pod: string; scena: Scena; paleta: Paleta; gb?: number; stopy?: string[] }) {
   if (rad.ulohy.some((u) => u.nazov === z.nazov && u.pod === z.pod)) return oznam(`${z.nazov} už v sťahovaní je`)
   const stopy = z.stopy ?? ['Slovenský zvuk', 'Pôvodný zvuk', 'Slovenské titulky']
-  rad.ulohy.push({ id: Date.now(), nazov: z.nazov, pod: z.pod, stav: 'caka', p: 0, gb: z.gb ?? 4.2, rychlost: 0, scena: z.scena, paleta: z.paleta, stopy: stopy.map((s) => [s, true]) })
+  rad.ulohy.push({ id: 1 + Math.max(0, ...rad.ulohy.map((u) => u.id)), nazov: z.nazov, pod: z.pod, stav: 'caka', p: 0, gb: z.gb ?? 4.2, rychlost: 0, scena: z.scena, paleta: z.paleta, stopy: stopy.map((s) => [s, true]) })
   oznam(`${z.nazov}: pridané do sťahovania`)
 }
 export const stiahniTitul = (t: Titul) => stiahni({ nazov: t.nazov, pod: `${t.druh === 'film' ? 'Film' : 'Seriál'}, ${t.rok} · ${t.kvalita}`, scena: t.scena, paleta: t.paleta, gb: t.kvalita.startsWith('4K') ? 13.6 : 5.4, stopy: [...t.zvuk.map((z) => `${z[0]!.toUpperCase()}${z.slice(1)}`), ...t.titulky.map((z) => `${z[0]!.toUpperCase()}${z.slice(1)} titulky`)] })

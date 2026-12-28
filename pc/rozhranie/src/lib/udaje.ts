@@ -187,8 +187,8 @@ export function programDna(x: Stanica, pred: number): Relacia[] {
 }
 
 /* ---- LÝRA ---- */
-export interface Album { id: string; nazov: string; autor: string; rok: number; scena: Scena; paleta: Paleta; skladby: [string, string][] }
-const a = (id: string, nazov: string, autor: string, rok: number, scena: Scena, paleta: keyof typeof P, ...skladby: [string, string][]): Album => ({ id, nazov, autor, rok, scena, paleta: P[paleta]!, skladby })
+export interface Album { id: string; nazov: string; autor: string; rok: number; scena: Scena; paleta: Paleta; skladby: [string, string][]; zaner: string; kvalita: string }
+const a = (id: string, nazov: string, autor: string, rok: number, scena: Scena, paleta: keyof typeof P, ...skladby: [string, string][]): Album => ({ id, nazov, autor, rok, scena, paleta: P[paleta]!, skladby, zaner: ['Jazz', 'Elektronická', 'Vážna', 'Rock', 'Folk', 'Ambient'][znak(id) % 6]!, kvalita: 'FLAC 16/44' })
 const bezne: [string, string][] = [['Prvé svetlo', '3:42'], ['Okná', '4:10'], ['Dlhá cesta', '5:03'], ['Medzi stanicami', '3:27'], ['Tichá voda', '4:51'], ['Domov', '6:12']]
 export const albumy: Album[] = [
   a('polnoc', 'Polnočné pobrežie', 'Trio Lampáš', 2026, 'majak', 'more', ['Maják', '4:18'], ['Soľ na perách', '3:55'], ['Príliv', '5:21'], ['Rádio z lode', '3:09'], ['Hmla', '4:44'], ['Posledná vlna', '6:02']),
@@ -200,10 +200,55 @@ export const albumy: Album[] = [
   a('ladove', 'Ľadové ticho', 'Severák', 2022, 'lad', 'lad', ...bezne),
   a('dazdnik', 'Dáždniky', 'Kaviareň 8', 2024, 'dazd', 'dazd', ...bezne),
 ]
-export const radia = [
-  ['Rádio Lipa', 'Hity a správy', 'Jarné ráno – Skupina Vietor', '#34793a'], ['Nočný vlak', 'Jazz a pokoj', 'Medzi stanicami – Trio Lampáš', '#4458b8'], ['Rádio Sonáta', 'Vážna hudba', 'Kvarteto č. 3 – Jaseň', '#9a6a3a'],
-  ['Praha Vlny', 'Slovo a kultúra', 'Čtení na pokračování', '#c2405f'], ['Rádio Iskra', 'Rock', 'Drôty – Mesto Dva', '#b0486f'], ['Elektráreň', 'Elektronická hudba', 'Kvety pre strojovňu – Elektra Malina', '#7d4bb0'],
-] as [string, string, string, string][]
+/* názov | interpret | rok | žáner | scéna | paleta | kvalita */
+const DALSIE_ALBUMY = `Most cez rieku|Trio Lampáš|2023|Jazz|most|hmla|FLAC 24/96
+Kominárske blues|Ľudo Komín|2019|Blues|mesto|noc|FLAC 16/44
+Zimná pošta|Hana Brezová|2025|Folk|lad|den|FLAC 24/48
+Piesne z kopcov|Ženský zbor Podhorie|2018|Ľudová|hory|zlato|MP3 320
+Štvrtá planéta|Kapitán Kozmos|2022|Elektronická|orbita|piesok|FLAC 24/96
+Nočné autobusy|Mesto Dva|2023|Rock|mesto|hviezdy|FLAC 16/44
+Kvartetá pre štyri ročné obdobia|Sláčikové kvarteto Jaseň|2021|Vážna|les|les|FLAC 24/192
+Skleník|Elektra Malina|2023|Elektronická|kvet|ruza|FLAC 24/48
+Ďaleko od brehu|Severák|2024|Ambient|majak|hmla|FLAC 24/96
+Vlak do mora|Kaviareň 8|2022|Jazz|vlak|zora|MP3 320
+Pesničky pod perinu|Teta Nota|2020|Detská|pole|den|MP3 256
+Púštne rádio|Karavána|2025|Svetová|duny|piesok|FLAC 16/44`.split('\n')
+const SLOVA = ['Ráno na stanici', 'Modrá tehla', 'Kľúč pod rohožkou', 'Štyri okná', 'Vietor z juhu', 'Papierové lode', 'Dlhá zima', 'Prvý vlak', 'Lampy', 'Tieň jablone', 'Posledný autobus', 'Zrnko soli', 'Tichý výťah', 'Sedem schodov', 'Hodinár', 'Kamenná ulica', 'Dvere do záhrady', 'Mapa bez mien', 'Druhý breh', 'Poštový holub', 'Sneh na streche', 'Krátka noc', 'Žltý dáždnik', 'Návrat']
+DALSIE_ALBUMY.forEach((x, n) => {
+  const [nazov, autor, rok, zaner, scena, paleta, kvalita] = x.split('|') as [string, string, string, string, Scena, keyof typeof P, string]
+  albumy.push({ ...a(`a${n}`, nazov, autor, +rok, scena, paleta, ...Array.from({ length: 6 + (n * 5) % 6 }, (_, i): [string, string] => [SLOVA[(n * 7 + i * 5) % SLOVA.length]!, `${2 + (n + i * 3) % 5}:${String((n * 13 + i * 17) % 60).padStart(2, '0')}`])), zaner, kvalita })
+})
+/** Skladba ako samostatná vec: v tabuľke, v rade aj v zozname. */
+export interface Skladba { id: string; nazov: string; cas: string; s: number; album: Album; i: number }
+export const skladby: Skladba[] = albumy.flatMap((x) => x.skladby.map(([nazov, cas], i) => { const [m, s] = cas.split(':'); return { id: `${x.id}-${i}`, nazov, cas, s: +m! * 60 + +s!, album: x, i } }))
+export const skladba = (id: string) => skladby.find((x) => x.id === id)!
+export const pocetSkladieb = (n: number) => `${n} ${n === 1 ? 'skladba' : n > 1 && n < 5 ? 'skladby' : 'skladieb'}`
+export const pocetAlbumov = (n: number) => `${n} ${n === 1 ? 'album' : n > 1 && n < 5 ? 'albumy' : 'albumov'}`
+export const minut = (z: Skladba[]) => Math.max(1, Math.round(z.reduce((n, x) => n + x.s, 0) / 60))
+export const interpreti = [...new Set(albumy.map((x) => x.autor))].sort((x, y) => x.localeCompare(y, 'sk')).map((nazov) => ({ nazov, albumy: albumy.filter((x) => x.autor === nazov).sort((x, y) => y.rok - x.rok) }))
+
+export interface Radio { id: string; nazov: string; krajina: 'Slovensko' | 'Česko' | 'Svet'; temy: string[]; hra: string; farba: string; kvalita: string; znaky: string }
+/* názov | krajina | témy | čo hrá | farba | kvalita | znaky */
+export const radia: Radio[] = `Rádio Lipka|Slovensko|Hity,Správy|Jarné ráno – Skupina Vietor|#34793a|AAC 192|
+Rádio Čajka|Slovensko|Hity|Papierové lode – Hana Brezová|#1f7a8c|MP3 192|
+Rádio Sonáta|Slovensko|Vážna hudba|Kvarteto č. 3 – Jaseň|#9a6a3a|AAC 160|verejnoprávne, bez reklám
+Rádio Dolina|Slovensko|Ľudová|Piesne z kopcov – Podhorie|#7c6a1c|MP3 128|
+Rádio Breza|Slovensko|Správy,Slovo|Popoludnie s hosťom|#4a6b3c|AAC 128|verejnoprávne
+Rádio Bublinka|Slovensko|Pre deti|Pesničky pod perinu – Teta Nota|#ae5320|MP3 128|bez reklám
+Nočný vlak|Slovensko|Jazz,Na pokoj|Medzi stanicami – Trio Lampáš|#4458b8|AAC 256|bez reklám
+Rádio Iskra|Slovensko|Rock|Drôty – Mesto Dva|#b0486f|MP3 192|
+Praha Vlny|Česko|Slovo|Čtení na pokračování|#c2405f|AAC 160|verejnoprávne, bez reklám
+Rádio Javor|Česko|Hity|Krátka noc – Severák|#a3421f|AAC 192|
+Rádio Moldau|Česko|Vážna hudba|Vltava – živý záznam|#2f5f9e|FLAC|verejnoprávne, bez reklám
+Klub Jazz|Česko|Jazz|Vlak do mora – Kaviareň 8|#6a4a9c|AAC 256|bez reklám
+Rádio Zpráva|Česko|Správy|Publicistika|#5a6472|AAC 128|verejnoprávne
+Elektráreň|Česko|Elektronická|Kvety pre strojovňu – Elektra Malina|#7d4bb0|MP3 320|
+Rádio Pohádka|Česko|Pre deti|Medvědí pohádky|#b3541e|AAC 128|bez reklám
+Fjord FM|Svet|Na pokoj|Ľadové ticho – Severák|#2b7480|AAC 256|bez reklám, podporujú poslucháči
+Radio Orbit|Svet|Na pokoj,Elektronická|Štvrtá planéta – Kapitán Kozmos|#3d4f8f|AAC 256|bez reklám, podporujú poslucháči
+Radio Karawane|Svet|Svetová|Púštne rádio – Karavána|#9c5a24|MP3 192|
+Classic Harbour|Svet|Vážna hudba|Nokturno|#7a4e2f|FLAC|bez reklám
+Blue Cellar|Svet|Jazz,Blues|Kominárske blues – Ľudo Komín|#2f5596|MP3 256|`.split('\n').map((x, i) => { const [nazov, krajina, temy, hra, farba, kvalita, znaky] = x.split('|') as string[]; return { id: `r${i}`, nazov: nazov!, krajina: krajina as Radio['krajina'], temy: temy!.split(','), hra: hra!, farba: farba!, kvalita: kvalita!, znaky: znaky! } })
 
 /* ---- sťahovanie ---- */
 export interface Uloha { id: number; nazov: string; pod: string; stav: 'stahuje' | 'caka' | 'hotove' | 'pauza'; p: number; gb: number; rychlost: number; scena: Scena; paleta: Paleta; stopy: [string, boolean][] }

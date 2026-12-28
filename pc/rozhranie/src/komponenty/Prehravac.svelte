@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { DIELOV, app, dalsia, dlzka as trvanieS, druha, hms as cislo, hrajDiel, hrajStanicu, oznam, prehod, staniceSkupiny, zvacsi } from '../lib/stav.svelte'
+  import { DIELOV, app, dalsia, dlzka as trvanieS, druha, hms as cislo, hrajDiel, hrajStanicu, fronta, oznam, prehod, prepniNahodne, prepniOblubenu, prepniOpakovat, staniceSkupiny, zvacsi } from '../lib/stav.svelte'
   import { S, trvanie } from '../lib/slovnik'
   import { TERAZ, cas, cast, dalej, diely, podrobnosti, stanice, teraz } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Obraz from './Obraz.svelte'
+  import RadSkladieb from './RadSkladieb.svelte'
   import Kresba from './Kresba.svelte'
   import Okna from './Okna.svelte'
   const h = $derived(app.hra!)
   const o = $derived(h.titul ?? h.album ?? h.stanica ?? stanice[0]!)
   const obraz = $derived(h.druh === 'video' || h.druh === 'tv')
+  const hudba = $derived(h.druh === 'hudba')
+  const idSkladby = $derived(hudba ? `${h.album!.id}-${h.skladba}` : '')
+  const oblubena = $derived(hudba ? app.oblubeneSkladby.includes(idSkladby) : !!h.radio && app.oblubeneRadia.includes(h.radio.id))
   const archiv = $derived(h.druh === 'tv' && h.pod.startsWith('Z archívu'))
   const r = $derived(h.stanica ? teraz(h.stanica) : undefined)
   const nazivo = $derived(h.druh === 'tv' && !archiv)
@@ -64,6 +68,7 @@
   }
   const KLAVESY: [string, string][] = [['Medzerník', 'Prehrať alebo pozastaviť'], ['← →', 'O 10 sekúnd späť, dopredu'], ['↑ ↓', 'Hlasitosť'], ['M', 'Stíšiť'], ['F', 'Celá obrazovka'], ['T', 'Zvuk a titulky'], ['Z', 'Stanice alebo diely'], ['N, P', 'Ďalšia, predchádzajúca'], ['Alt B', 'Späť na posledný film alebo stanicu'], ['Esc', 'Zmenšiť do programu']]
   const NADPIS = { stopy: 'Zvuk a titulky', zoznam: '', nastavenia: 'Nastavenia prehrávania', klavesy: 'Klávesové skratky', '': '' }
+  const nadpisPanela = $derived(app.bocne === 'zoznam' ? (hudba ? 'Rad skladieb' : h.diel ? `Diely, ${h.diel[0]}. séria` : 'Stanice') : app.bocne === 'nastavenia' && !obraz ? 'Zvuk' : NADPIS[app.bocne])
   const dieloV = $derived(h.diel ? diely : [])
   const zameraj = (n: HTMLElement) => n.scrollIntoView({ block: 'center' })
 </script>
@@ -74,8 +79,9 @@
 {#snippet krok(nazov: string, text: string, zmen: (o: number) => void)}<div class="krok"><span>{nazov}</span><span class="kr"><button onclick={() => zmen(-1)} aria-label={`${nazov}: menej`}>−</button><output class="cisla">{text}</output><button onclick={() => zmen(1)} aria-label={`${nazov}: viac`}>+</button></span></div>{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="film" class:kluda class:hudba={!obraz} class:s-panelom={!!app.bocne} onmousemove={pohyb} onwheel={(e) => { if (!(e.target as HTMLElement).closest('.panel')) hlas(e.deltaY < 0 ? 5 : -5) }}>
-  <div class="platno" class:stoji={!app.hra_bezi || app.video !== 'hra'} class:tma={app.video !== 'hra'}><Obraz scena={o.scena} paleta={o.paleta} /></div>
+<div class="film" class:kluda class:hudba={!obraz} style:--ton={h.radio?.farba ?? h.album?.paleta[1]} class:s-panelom={!!app.bocne} onmousemove={pohyb} onwheel={(e) => { if (!(e.target as HTMLElement).closest('.panel')) hlas(e.deltaY < 0 ? 5 : -5) }}>
+  {#if !obraz && app.ano.vizualizer}<div class="viz" class:stojiV={!app.hra_bezi} aria-hidden="true">{#each Array.from({ length: 56 }, (_, i) => i) as i (i)}<i style:--v={0.25 + ((i * 37) % 70) / 100} style:animation-delay={`${-((i * 53) % 90) / 60}s`}></i>{/each}</div>{/if}
+  <div class="platno" class:stoji={!app.hra_bezi || app.video !== 'hra'} class:tma={app.video !== 'hra'}>{#if h.radio}<span class="rlogo" style:background={h.radio.farba}><Ikona meno="radio" v={120} /></span>{:else}<Obraz scena={o.scena} paleta={o.paleta} />{/if}</div>
   <button class="plocha" onclick={() => { if (app.bocne) app.bocne = ''; else app.hra_bezi = !app.hra_bezi }} ondblclick={cela} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}></button>
   {#if tit && h.druh === 'video' && app.video === 'hra' && !(koniec && !ostat)}<p class="titulok" style:--v={velkostT / 100}>Signál je dnes silnejší. Akoby niekto<br />svietil naspäť.</p>{/if}
   {#if app.video === 'nacitava'}<div class="stav" role="status"><span class="kolo"></span><p>{h.druh === 'tv' ? `Pripájam sa na stanicu ${h.nazov} …` : 'Pripravujem prehrávanie …'}</p></div>
@@ -108,17 +114,23 @@
         <button class="tl tiche ikona velke" onclick={stis} aria-label={app.hlasitost ? 'Stíšiť' : 'Zapnúť zvuk'} title={app.hlasitost ? 'Stíšiť (M)' : 'Zapnúť zvuk (M)'}><Ikona meno={app.hlasitost ? 'zvuk' : 'ticho'} v={22} /></button><input type="range" min="0" max="100" bind:value={app.hlasitost} style:--p={`${app.hlasitost}%`} aria-label="Hlasitosť" />
         {#if nazivo}<button class="nazivo" class:je={!pozadu} onclick={() => (app.pozicia = 1)} title="Vrátiť sa na živé vysielanie"><i></i>{pozadu ? `Pozadu ${trvanie(pozadu)}` : 'Naživo'}</button>
           {#if h.stanica && dalej(h.stanica)}<span class="potom jeden">Potom {cas(dalej(h.stanica)!.od)} {dalej(h.stanica)!.nazov}</span>{/if}{/if}
+        {#if h.druh === 'radio'}<span class="nazivo je"><i></i>Naživo</span>{/if}
         {#if app.rychlost !== 1}<span class="potom">{app.rychlost.toLocaleString('sk')}×</span>{/if}
       </div>
       <div class="stred">
+        {#if hudba}<button class="tl tiche ikona velke" aria-pressed={fronta.nahodne} onclick={prepniNahodne} aria-label="Náhodné poradie" title="Náhodné poradie"><Ikona meno="nahodne" v={21} /></button>{/if}
         {#if h.druh !== 'video' || h.diel}<button class="tl tiche ikona velke" onclick={() => dalsia(-1)} aria-label={h.diel ? 'Predchádzajúci diel' : r ? 'Predchádzajúca stanica' : 'Predchádzajúca'} title={h.diel ? 'Predchádzajúci diel (P)' : 'Predchádzajúca (P)'}><Ikona meno="dozadu" v={22} /></button>{/if}
         {#if obraz && (!nazivo || h.stanica?.archiv)}<button class="tl tiche ikona velke" onclick={() => posun(-10)} aria-label="O 10 sekúnd späť" title="O 10 sekúnd späť (←)"><Ikona meno="minus10" v={27} /></button>{/if}
         <button class="hraj" onclick={() => (app.hra_bezi = !app.hra_bezi)} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}><Ikona meno={app.hra_bezi ? 'pauza' : 'hrat'} v={30} /></button>
         {#if obraz && (!nazivo || h.stanica?.archiv)}<button class="tl tiche ikona velke" onclick={() => posun(10)} disabled={nazivo && !pozadu} aria-label="O 10 sekúnd dopredu" title="O 10 sekúnd dopredu (→)"><Ikona meno="plus10" v={27} /></button>{/if}
         {#if h.druh !== 'video' || h.diel}<button class="tl tiche ikona velke" onclick={() => dalsia(1)} aria-label={h.diel ? 'Ďalší diel' : r ? 'Ďalšia stanica' : 'Ďalšia'} title={h.diel ? 'Ďalší diel (N)' : 'Ďalšia (N)'}><Ikona meno="dopredu" v={22} /></button>{/if}
+        {#if hudba}<button class="tl tiche ikona velke" aria-pressed={!!fronta.opakovat} onclick={prepniOpakovat} aria-label={fronta.opakovat === 'jednu' ? 'Opakuje sa skladba' : fronta.opakovat ? 'Opakuje sa všetko' : 'Opakovať'} title={fronta.opakovat === 'jednu' ? 'Opakuje sa skladba' : fronta.opakovat ? 'Opakuje sa všetko' : 'Opakovať'}><Ikona meno="opakovat" v={21} />{#if fronta.opakovat === 'jednu'}<sup>1</sup>{/if}</button>{/if}
       </div>
       <div class="vpravo">
         {#if spat}<button class="tl spat" onclick={prehod} title={`Späť na ${spat.hra.nazov} (Alt B)`}><Ikona meno={spat.hra.druh === 'tv' ? 'ziva' : 'film'} v={20} /><span class="jeden">Späť na: {spat.hra.nazov}</span></button>{/if}
+        {#if !obraz}<button class="tl tiche ikona velke" aria-pressed={oblubena} onclick={() => (hudba ? prepniOblubenu('oblubeneSkladby', idSkladby) : h.radio && prepniOblubenu('oblubeneRadia', h.radio.id))} aria-label="Obľúbené" title={oblubena ? 'Odobrať z obľúbených' : 'Pridať k obľúbeným'}><Ikona meno={oblubena ? 'plna' : 'hviezda'} v={23} /></button>
+          {#if hudba}<button class="tl tiche ikona velke" aria-expanded={app.bocne === 'zoznam'} onclick={() => panel('zoznam')} aria-label="Rad skladieb" title="Rad skladieb (Z)"><Ikona meno="zoznam" v={23} /></button>{/if}
+          <button class="tl tiche ikona velke" aria-expanded={app.bocne === 'nastavenia'} onclick={() => panel('nastavenia')} aria-label="Zvuk" title="Zvuk"><Ikona meno="nastavenia" v={23} /></button>{/if}
         {#if obraz}
           {#if h.druh === 'tv' || h.diel}<button class="tl tiche ikona velke" aria-expanded={app.bocne === 'zoznam'} onclick={() => panel('zoznam')} aria-label={h.diel ? 'Diely' : 'Stanice'} title={h.diel ? 'Diely (Z)' : 'Stanice (Z)'}><Ikona meno="zoznam" v={23} /></button>{/if}
           <button class="tl tiche ikona velke" aria-expanded={app.bocne === 'stopy'} onclick={() => panel('stopy')} aria-label="Zvuk a titulky" title="Zvuk a titulky (T)"><Ikona meno="titulky" v={23} /></button>
@@ -132,13 +144,19 @@
   </div>
 
   {#if app.bocne}
-    <aside class="panel posuv" aria-label={NADPIS[app.bocne] || (h.diel ? 'Diely' : 'Stanice')}>
-      <div class="zahl"><h2>{NADPIS[app.bocne] || (h.diel ? `Diely, ${h.diel[0]}. séria` : 'Stanice')}</h2><button class="tl tiche ikona" onclick={() => (app.bocne = '')} aria-label="Zavrieť" title="Zavrieť"><Ikona meno="x" v={18} /></button></div>
+    <aside class="panel posuv" aria-label={nadpisPanela} class:sRadom={hudba && app.bocne === 'zoznam'}>
+      <div class="zahl"><h2>{nadpisPanela}</h2><button class="tl tiche ikona" onclick={() => (app.bocne = '')} aria-label="Zavrieť" title="Zavrieť"><Ikona meno="x" v={18} /></button></div>
       {#if app.bocne === 'stopy'}
         <section><h3>Zvuk</h3>{#each zvuky as z, i (z)}<button class="stopa" aria-pressed={zvuk === i} onclick={() => (vybZvuk = i)}><span><Ikona meno="fajka" v={17} /></span>{z}</button>{/each}</section>
         <section><h3>Titulky</h3>{#each titulky as t, i (t)}<button class="stopa" aria-pressed={tit === i} onclick={() => (app.titulky = i)}><span><Ikona meno="fajka" v={17} /></span>{t}</button>{/each}</section>
         <section class="ciara">{@render krok('Veľkosť titulkov', `${velkostT} %`, (o) => (velkostT = Math.max(60, Math.min(200, velkostT + o * 10))))}{@render krok('Titulky neskôr', `${posunT.toLocaleString('sk')} s`, (o) => (posunT = Math.round((posunT + o * 0.1) * 10) / 10))}{@render krok('Zvuk neskôr', `${posunZ} ms`, (o) => (posunZ += o * 50))}</section>
         <p class="male pozn">Program si voľbu zapamätá pre celý seriál.</p>
+      {:else if app.bocne === 'zoznam' && hudba}<RadSkladieb />
+      {:else if app.bocne === 'nastavenia' && !obraz}
+        {#snippet zap(k: 'ladenie' | 'vizualizer' | 'hlasitostVyrovnat', n: string, t: string)}<label class="zap"><span>{n}<small>{t}</small></span><input type="checkbox" role="switch" id={`zvuk-${k}`} bind:checked={app.ano[k]} /></label>{/snippet}
+        <section>{@render zap('hlasitostVyrovnat', 'Vyrovnať hlasitosť', 'Všetko znie rovnako nahlas')}{@render zap('ladenie', 'Ladenie 432 Hz', 'Všetko znie o kúsok nižšie')}{@render zap('vizualizer', 'Vizualizér', 'Pohyb v rytme, po 10 minútach zhasne')}</section>
+        <section class="ciara"><div class="krok"><span>Nameraný tón A</span><span class="cisla">{app.ano.ladenie ? '432,1' : '440,3'} Hz</span></div>{#if hudba}<div class="krok"><span>Kvalita</span><span>{h.album!.kvalita}</span></div>{:else if h.radio?.kvalita}<div class="krok"><span>Kvalita</span><span>{h.radio.kvalita}</span></div>{/if}</section>
+        {@render volba('Vypnúť prehrávanie', ['Nevypínať', '30\u00a0min', '1\u00a0h', '2\u00a0h'], casovac, (x) => { casovac = x; if (x !== 'Nevypínať') oznam(`Prehrávanie sa vypne: ${x.toLowerCase()}`) })}
       {:else if app.bocne === 'zoznam' && h.diel}
         {#each dieloV as [n, d], i (n)}<button class="polozka" class:je={i === h.diel[1]} onclick={() => { hrajDiel(h.titul!, h.diel![0], i); app.bocne = 'zoznam' }}><span class="ukazka"><Obraz scena={o.scena} paleta={o.paleta} semienko={i + 5} /></span><span><b class="jeden">{i + 1}. {n}</b><small>{i === h.diel[1] ? 'prehráva sa' : d}</small></span></button>{/each}
       {:else if app.bocne === 'zoznam'}
@@ -160,7 +178,12 @@
   .platno { position: absolute; inset: 0; animation: plav 40s ease-in-out infinite alternate; transition: opacity 0.4s; } .stoji { animation-play-state: paused; } .tma { opacity: 0.22; }
   @keyframes plav { to { transform: scale(1.07); } }
   .hudba .platno { inset: 14vh auto auto 50%; width: min(48vh, 78vw); height: min(48vh, 78vw); margin-left: calc(min(48vh, 78vw) / -2); border-radius: 22px; box-shadow: 0 30px 90px rgb(0 0 0 / 0.6); animation: none; }
-  .hudba { background: oklch(24% 0.05 358); }
+  .hudba { background: radial-gradient(90% 80% at 50% 30%, color-mix(in oklab, var(--ton) 48%, #0a0f1d), #0a0f1d 78%); } .rlogo { display: grid; place-items: center; height: 100%; color: #fff; }
+  .hudba .platno { overflow: hidden; transition: margin-left 0.25s var(--plynule); } .hudba.s-panelom .platno { margin-left: calc(min(48vh, 78vw) / -2 - 192px); } .hudba.s-panelom .dole { display: block; right: 384px; } .hudba .stred [aria-pressed='true'], .hudba .vpravo [aria-pressed='true'] { color: #ffb3cd; } sup { position: absolute; margin: -14px 0 0 24px; font-size: 11px; font-weight: 800; }
+  .viz { position: absolute; inset: auto 0 150px; display: flex; align-items: flex-end; justify-content: center; gap: 7px; height: 34vh; padding: 0 5vw; } .s-panelom .viz { right: 384px; } .viz i { flex: 1; max-width: 16px; height: 100%; border-radius: 6px 6px 0 0; background: linear-gradient(color-mix(in oklab, var(--ton), #fff 45%), transparent); opacity: 0.5; transform-origin: bottom; transform: scaleY(0.06); animation: skac 0.62s ease-in-out infinite alternate; } .stojiV i { animation-play-state: paused; } @keyframes skac { to { transform: scaleY(var(--v)); } }
+  :global([data-pohyb='nie']) .viz i { animation: none; transform: scaleY(calc(var(--v) * 0.5)); }
+  .sRadom { display: flex; flex-direction: column; } .zap { display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 6px 10px; border-radius: 10px; font-weight: 600; cursor: pointer; } .zap:hover { background: var(--plocha-2); } .zap > span { flex: 1; } .zap small { display: block; font-size: 13.5px; font-weight: 500; color: var(--text-2); }
+  .zap input { appearance: none; flex: none; width: 42px; height: 25px; margin: 0; border-radius: 13px; background: rgb(255 255 255 / 0.34); cursor: pointer; } .zap input::before { content: ''; display: block; width: 19px; height: 19px; margin: 3px; border-radius: 50%; background: #fff; transition: transform 0.18s var(--plynule); } .zap input:checked { background: var(--akcent-nad); } .zap input:checked::before { transform: translateX(17px); }
   .plocha { position: absolute; inset: 0; width: 100%; cursor: default; }
   .ov { transition: opacity 0.35s; } .kluda .ov { opacity: 0; pointer-events: none; } .kluda, .kluda .plocha { cursor: none; }
   .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 14px 0 70px 18px; background: linear-gradient(rgb(5 8 18 / 0.78), transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }

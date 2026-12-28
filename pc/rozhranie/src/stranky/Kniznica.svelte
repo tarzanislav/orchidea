@@ -7,7 +7,7 @@
   import Vyber from '../komponenty/Vyber.svelte'
   import { S } from '../lib/slovnik'
   import { app, cisty, hrajTitul, otvor, oznam, titulyTematickeho, type Stranka } from '../lib/stav.svelte'
-  import { otvorPonuku, prepniZoznam, zapnuty } from '../lib/ponukaZoznamu.svelte'
+  import { otvorPonuku, prepniZoznam, zapnuty } from '../lib/ponuka.svelte'
   import { obdobieText } from '../lib/tematicke'
   import { KATEGORIE, podrobnosti, tituly, vZdroji, type Titul } from '../lib/udaje'
   let { co }: { co: Stranka } = $props()
