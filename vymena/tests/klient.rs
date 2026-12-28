@@ -420,10 +420,9 @@ fn obe_kopie_dostanu_nove_oznacenie() {
     zapis(&mut a, &mut oa, "p", 2, 2);
     a.kolo(&mut s, &mut oa, true);
     for (k, o) in [(&mut b, &mut ob), (&mut a, &mut oa)] {
-        for _ in 0..2 {
-            zapis(k, o, "p", 3, 3);
-            k.kolo(&mut s, o, true);
-        }
+        k.kolo(&mut s, o, true);
+        zapis(k, o, "p", 3, 3);
+        k.kolo(&mut s, o, true);
         assert!(k.odoslane() && !k.skopirovany());
     }
     // potom zapíšu v tej istej chvíli, každý iný záznam
