@@ -82,6 +82,10 @@ impl Beh {
             return Err(format!("po 5 s je film na {} ms", s.poloha_ns / MS));
         }
 
+        if s.pocty.vynechanych * 10 > s.pocty.zobrazenych {
+            return Err("film vynecháva priveľa snímok".into());
+        }
+
         p.prikaz(Prikaz::Pozastav(true));
         cakaj(&p, 2, |s| s.faza == Faza::Pozastavene)?;
         let stoji = teraz(&p);
