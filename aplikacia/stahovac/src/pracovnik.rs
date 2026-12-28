@@ -131,6 +131,8 @@ pub enum Poziadavka {
     ProgramTv(Vec<(String, u64)>),
     /// **H473:** katalóg trvalých označení staníc (pamäť 7 dní, inak verejná adresa)
     KatalogStanic,
+    /// Doplní trvanie snímky súborom ORCHIDEY v priečinku sťahovania (rýchle prepnutie zvuku vo VLC)
+    OpravSubory(PathBuf),
     /// **H473:** sonda stôp položky návrhu (kľúč položky, plán) – krátka požiadavka na začiatok súboru
     Sonda(String, Box<lyra_stiahnutie::PlanStiahnutia>),
     /// **H476:** overiť účet na sťahovanie pred uložením (jedno krátke volanie `player_api.php` tým účtom)
@@ -161,6 +163,8 @@ pub enum Odpoved {
     ProgramTv(String, Vec<Relacia>, bool),
     /// H473: katalóg staníc (`None` = nie je ani v pamäti, ani zo siete)
     KatalogStanic(Option<Box<orchidea_tvprogram::KatalogStanic>>),
+    /// koľko súborov sa opravilo
+    OpraveneSubory(usize),
     /// H473: výsledok sondy stôp (kľúč položky; chyba bez adresy)
     Sonda(String, Result<lyra_stiahnutie::SondaStop, String>),
     /// H476: výsledok overenia účtu na sťahovanie
@@ -377,6 +381,7 @@ impl Stav {
                 });
                 vec![Odpoved::KatalogStanic(k.map(Box::new))]
             }
+            Poziadavka::OpravSubory(p) => vec![Odpoved::OpraveneSubory(oprav_subory(&p, 0))],
             Poziadavka::Sonda(kluc, plan) => {
                 let siet = self.siet.get_or_insert_with(crate::siet::SietOrchidea::nova);
                 vec![Odpoved::Sonda(kluc, crate::sonda::sonda_planu(siet, &plan))]
@@ -597,6 +602,22 @@ impl Drop for Pracovnik {
         // vlákno môže práve čakať na sieť – nečaká sa naň (skončí po odpovedi)
         drop(self.vlakno.take());
     }
+}
+
+/// Opraví súbory MKV v priečinku a podpriečinkoch; vráti počet opravených. Cudzie a novšie súbory sa nemenia.
+fn oprav_subory(p: &Path, hlbka: u32) -> usize {
+    use lyra_stiahnutie::oprava::{VysledokOpravy, oprav_trvanie_snimky};
+    let Ok(v) = std::fs::read_dir(p) else { return 0 };
+    v.flatten()
+        .map(|e| {
+            let c = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                return if hlbka < 6 { oprav_subory(&c, hlbka + 1) } else { 0 };
+            }
+            let mkv = c.extension().is_some_and(|x| x.eq_ignore_ascii_case("mkv"));
+            usize::from(mkv && oprav_trvanie_snimky(&c) == Ok(VysledokOpravy::Opravene))
+        })
+        .sum()
 }
 
 #[cfg(test)]

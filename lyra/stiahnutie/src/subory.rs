@@ -313,6 +313,44 @@ struct VystupSuboru {
     posun_ns: i64,
 }
 
+/// Trvania snímok a rámcov (ns) zmerané zo začiatku súboru ([`crate::os_casu::zmeraj_trvanie`]); kontajner sa pri
+/// tom čita od začiatku – patrí sem vlastné otvorenie súboru.
+pub(crate) fn zmerane_trvania(kont: &mut dyn Kontajner) -> Vec<Option<u64>> {
+    const PAKETOV: usize = 150;
+    let stopy = kont.stopy().to_vec();
+    let mut casy: Vec<Vec<i64>> = vec![Vec::new(); stopy.len()];
+    let meria = |s: &Stopa| matches!(s.druh, DruhStopy::Video | DruhStopy::Zvuk);
+    for _ in 0..PAKETOV * 20 {
+        let Ok(Some(p)) = kont.dalsi_paket() else { break };
+        if let (Some(c), Some(t)) = (casy.get_mut(p.stopa), p.dts.or(p.pts))
+            && let Some(ns) = orchidea_media::cas::na_ns(t, stopy[p.stopa].zakladna)
+        {
+            c.push(ns);
+        }
+        if stopy.iter().zip(&casy).all(|(s, c)| !meria(s) || c.len() >= PAKETOV) {
+            break;
+        }
+    }
+    stopy
+        .iter()
+        .zip(casy)
+        .map(|(s, mut c)| {
+            // súbor bez časov dekódovania (MKV): poradie zobrazenia
+            c.sort_unstable();
+            meria(s).then(|| crate::os_casu::zmeraj_trvanie(&c)).flatten()
+        })
+        .collect()
+}
+
+/// Doplní trvanie snímky (obraz: zmerané má prednosť pred údajom kodeku) alebo rámca zvuku.
+pub(crate) fn dopln_trvanie(p: &mut PopisStopy, zmerane: Option<u64>) {
+    p.predvolene_trvanie_ns = match p.druh {
+        DruhMkv::Video => zmerane.or(p.predvolene_trvanie_ns),
+        DruhMkv::Zvuk => p.predvolene_trvanie_ns.or(zmerane),
+        DruhMkv::Titulky => p.predvolene_trvanie_ns,
+    };
+}
+
 /// Prebalí súbor MKV alebo MP4 (zdroj ľubovoľný – súbor, pamäť) do Matrosky; `zrusit` sa kontroluje priebežne.
 pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
     zdroj: Z,
@@ -340,6 +378,7 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
         None => mp4_udaje::najdi_moov(zdroj.as_ref()).map(|m| mp4_udaje::udaje_stop(&m)).unwrap_or_default(),
         Some(_) => Vec::new(),
     };
+    let trvania = zmerane_trvania(orchidea_media::otvor(zdroj.clone(), Limity::default())?.as_mut());
     let mut kont = orchidea_media::otvor(zdroj, Limity::default())?;
     let stopy = kont.stopy().to_vec();
     let trvanie_ms = kont.trvanie_ns().map(|n| n / 1_000_000);
@@ -364,7 +403,8 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
             }),
         };
         match opis {
-            Ok((pv, z)) => {
+            Ok((pv, mut z)) => {
+                dopln_trvanie(&mut z.popis, trvania.get(i).copied().flatten());
                 prevody[i] = Some(pv);
                 na_zapis.push(z);
             }
@@ -418,7 +458,7 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
     let mut prepl = Preplietac::novy(stopy.len());
     let mut t0: Option<i64> = None;
     let zaciatok_osi = kont.zaciatok_ns().unwrap_or(0);
-    let mut zahodenych = 0u64;
+    let (mut zahodenych, mut prijatych_b) = (0u64, 0u64);
     let mut koniec = false;
     let mut pocet = 0u64;
     while !koniec {
@@ -429,6 +469,7 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
         match kont.dalsi_paket()? {
             Some(p) => {
                 let Some(v) = mapa.get(p.stopa).copied().flatten() else { continue };
+                prijatych_b += p.data.len() as u64;
                 let Some(pts) = p.pts.and_then(|t| orchidea_media::cas::na_ns(t, zakladne[p.stopa])) else {
                     zahodenych += 1;
                     continue;
@@ -490,6 +531,8 @@ pub fn prebal_subor<Z: ZdrojBajtov + 'static, W: Write + Seek>(
         zaciatok_pts: None,
         zahodenych,
         kapitol,
+        prijatych_b,
+        zapisanych_b: zap.bajtov_blokov(),
     };
     Ok((zap.dokonci()?, suhrn))
 }

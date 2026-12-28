@@ -46,6 +46,7 @@
         {#if pridat.length && jazyky.length < 8}<li><select aria-label="Pridať jazyk" onchange={(e) => { void nastav('jazyky', [...jazyky, e.currentTarget.value].join(',')); e.currentTarget.value = '' }}><option value="">Pridať jazyk</option>{#each pridat as [k, m] (k)}<option value={k}>{m}</option>{/each}</select></li>{/if}</ol></div>
       <label class="riadok"><span><b>Kapitoly</b><small>Pravidelné značky na rýchle preskakovanie</small></span><input type="checkbox" role="switch" checked={n.kapitoly} onchange={(e) => nastav('kapitoly', e.currentTarget.checked)} /></label>
       <div class="riadok"><span><b>Názvy súborov</b><small>{n.nazvoslovie === 1 ? 'Názov filmu (2021).mkv' : 'Nazov.filmu.2021.1080p.mkv'}</small></span><div class="segment">{#each [[2, 'S bodkami'], [1, 'S medzerami']] as [h, t] (h)}<button aria-pressed={n.nazvoslovie === h} onclick={() => nastav('nazvoslovie', h!)}>{t}</button>{/each}</div></div>
+      <div class="riadok"><span><b>Staršie stiahnuté súbory</b><small>Súborom stiahnutým do 28. 12. 2026 chýba údaj, pre ktorý VLC pri prepnutí zvuku na pár sekúnd stíchne</small></span><button class="tl" onclick={() => urob('oprav_subory')}>Opraviť</button></div>
     </section>
     <section><h2>Účty</h2>
       <div class="riadok"><span><b>IPTV</b><small>{app.stav?.server}</small></span><button class="tl" onclick={() => urob('zmen_ucet')}><Ikona meno="osoba" v={18} />Zmeniť účet</button></div>

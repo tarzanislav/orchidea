@@ -19,8 +19,11 @@
 use crate::kapitoly::{self, VolbyKapitol};
 use crate::kodeky::{self, SadyParametrov};
 use crate::mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv, zrno_z_hodin};
+use crate::os_casu::{OsCasu, Prahy, zmeraj_trvanie};
 use crate::pravidla::{self, StopaNaZapis};
 use crate::psi::Sonda;
+use crate::subory::dopln_trvanie;
+use crate::ts_prepis::PrepisTs;
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_media::stopa::ParametreVidea;
 use orchidea_media::ts::Ts;
@@ -36,6 +39,10 @@ pub const TIKOV_ZA_S: i64 = 90_000;
 const OKNO_PORADIA: i64 = TIKOV_ZA_S;
 /// Najdlhšie čakanie na parametre stôp pred zápisom hlavičky (dĺžka prúdu).
 const NAJDLHSIE_CAKANIE: i64 = 10 * TIKOV_ZA_S;
+/// Ako dlho za začiatkom orezania sa čaká na kľúčovú snímku.
+const CAKANIE_NA_KLUC: i64 = 20 * TIKOV_ZA_S;
+/// Koľko snímok stačí na zmeranie trvania snímky.
+const SNIMOK_NA_MERANIE: u32 = 30;
 /// Prvý pokus o otvorenie demultiplexera (bajty v okne); pri neúspechu sa prah zdvojnásobí.
 const PRVY_PRAH: usize = 1 << 20;
 
@@ -145,6 +152,10 @@ pub struct Suhrn {
     pub zahodenych: u64,
     /// H471: počet zapísaných kapitol.
     pub kapitol: usize,
+    /// Užitočné bajty vybraných stôp, ktoré prišli zo zdroja (aj pred začiatkom a za koncom orezania), a tie, ktoré sa
+    /// zapísali – podľa nich sa pozná, že sa obsah stratil.
+    pub prijatych_b: u64,
+    pub zapisanych_b: u64,
 }
 
 /// Prevod rámca podľa kodeku.
@@ -188,6 +199,8 @@ struct Priprava {
     stranka: Option<u16>,
     video: Option<ParametreVidea>,
     videne: bool,
+    /// pakety doteraz (meranie trvania snímky)
+    paketov: u32,
 }
 
 /// Zapisovaná stopa.
@@ -227,6 +240,10 @@ pub struct Prebalovac<W: Write + Seek> {
     zahodenych: u64,
     /// H471: len sonda stôp – pakety slúžia len na prípravu parametrov, nič sa nezapisuje.
     len_sonda: bool,
+    /// súvislá časová os cez neohlásené skoky značiek
+    os: OsCasu,
+    /// zjednotenie PID, keď sa tabuľka programu zmení uprostred
+    prepis: PrepisTs,
 }
 
 impl<W: Write + Seek> Prebalovac<W> {
@@ -253,6 +270,8 @@ impl<W: Write + Seek> Prebalovac<W> {
             hotovo: false,
             zahodenych: 0,
             len_sonda: false,
+            os: OsCasu::nova(Prahy::za_sekundu(TIKOV_ZA_S)),
+            prepis: PrepisTs::default(),
         }
     }
 
@@ -273,8 +292,11 @@ impl<W: Write + Seek> Prebalovac<W> {
 
     /// Ďalšie bajty začínajú nespojitosťou (segment HLS s `EXT-X-DISCONTINUITY`, stratené údaje) –
     /// demultiplexer nadviaže časovú os.
-    pub fn nespojitost(&mut self) {
+    pub fn nespojitost(&mut self) -> Vysledok<()> {
+        let z = self.prepis.zvysok();
+        self.prijmi_bajty(&z)?;
         self.zdroj.nespojitost();
+        Ok(())
     }
 
     /// Spracuje ďalší kúsok prúdu MPEG-TS.
@@ -282,6 +304,11 @@ impl<W: Write + Seek> Prebalovac<W> {
         if self.hotovo {
             return Ok(());
         }
+        let bajty = self.prepis.pridaj(bajty);
+        self.prijmi_bajty(&bajty)
+    }
+
+    fn prijmi_bajty(&mut self, bajty: &[u8]) -> Vysledok<()> {
         self.sonda.pridaj(bajty);
         let mut zvysok = bajty;
         loop {
@@ -339,7 +366,7 @@ impl<W: Write + Seek> Prebalovac<W> {
     }
 
     /// Paket z demultiplexera → okno zoradenia.
-    fn prijmi(&mut self, p: Paket) -> Vysledok<()> {
+    fn prijmi(&mut self, mut p: Paket) -> Vysledok<()> {
         let Some(s) = self.kodek(p.stopa) else { return Ok(()) };
         if prevod(&s.kodek).is_err() || p.pts.is_none() {
             // pakety nepodporených stôp sa ani nezoraďujú; paket bez času sa nedá umiestniť
@@ -348,6 +375,11 @@ impl<W: Write + Seek> Prebalovac<W> {
             }
             return Ok(());
         }
+        // skok značiek (záznam z viacerých kusov) sa preklenie, aby sa zvyšok nestratil pri orezaní
+        let riedka = s.druh == DruhStopy::Titulky;
+        let posun = self.os.posun(p.stopa, dts(&p), p.trvanie.unwrap_or(0), riedka);
+        p.pts = p.pts.map(|t| t + posun);
+        p.dts = p.dts.map(|t| t + posun);
         let t = dts(&p);
         self.najvac_dts = self.najvac_dts.max(t);
         let i = self.poradie.iter().rposition(|q| dts(q) <= t).map_or(0, |i| i + 1);
@@ -386,6 +418,7 @@ impl<W: Write + Seek> Prebalovac<W> {
         let Some(k) = self.kodek(p.stopa).map(|s| s.kodek.clone()) else { return };
         let Some(pr) = self.priprava.get_mut(p.stopa) else { return };
         pr.videne = true;
+        pr.paketov += 1;
         match prevod(&k).map(|x| x.0) {
             Ok(Prevod::H264) => pr.sady.pridaj(false, &p.data),
             Ok(Prevod::Hevc) => pr.sady.pridaj(true, &p.data),
@@ -402,13 +435,25 @@ impl<W: Write + Seek> Prebalovac<W> {
     /// Všetky podporené stopy obrazu a zvuku majú parametre.
     fn pripravene(&self) -> bool {
         let Some(ts) = self.ts.as_ref() else { return false };
-        ts.stopy().iter().zip(&self.priprava).all(|(s, pr)| match prevod(&s.kodek).map(|x| x.0) {
-            Ok(Prevod::H264) => pr.sady.uplne(false),
-            Ok(Prevod::Hevc) => pr.sady.uplne(true),
-            Ok(Prevod::Mpeg2) => pr.mpeg2.is_some(),
-            Ok(Prevod::Aac) => pr.asc.is_some(),
-            Ok(Prevod::Bez) => pr.videne,
-            Ok(Prevod::Dvb) | Err(_) => true,
+        // bez snímkovej frekvencie v parametroch treba toľko snímok, aby sa dalo trvanie zmerať
+        let zmerane = |s: &Stopa, pr: &Priprava| {
+            let znama =
+                |v: &Option<ParametreVidea>| v.as_ref().is_some_and(|v| v.snimkova_frekvencia.is_some());
+            s.druh != DruhStopy::Video
+                || pr.paketov >= SNIMOK_NA_MERANIE
+                || znama(&s.video)
+                || znama(&pr.video)
+        };
+        ts.stopy().iter().zip(&self.priprava).all(|(s, pr)| {
+            zmerane(s, pr)
+                && match prevod(&s.kodek).map(|x| x.0) {
+                    Ok(Prevod::H264) => pr.sady.uplne(false),
+                    Ok(Prevod::Hevc) => pr.sady.uplne(true),
+                    Ok(Prevod::Mpeg2) => pr.mpeg2.is_some(),
+                    Ok(Prevod::Aac) => pr.asc.is_some(),
+                    Ok(Prevod::Bez) => pr.videne,
+                    Ok(Prevod::Dvb) | Err(_) => true,
+                }
         })
     }
 
@@ -513,7 +558,12 @@ impl<W: Write + Seek> Prebalovac<W> {
         };
         let stopy = ts.stopy().to_vec();
         self.t0 = self.cakajuce.iter().filter_map(|p| p.pts).min();
-        let (kandidati, dovody) = self.kandidati();
+        let (mut kandidati, dovody) = self.kandidati();
+        for (i, _, z) in &mut kandidati {
+            let casy: Vec<i64> = self.cakajuce.iter().filter(|p| p.stopa == *i).map(dts).collect();
+            let ns = |t: &i64| (*t as i128 * 1_000_000_000 / TIKOV_ZA_S as i128) as i64;
+            dopln_trvanie(&mut z.popis, zmeraj_trvanie(&casy.iter().map(ns).collect::<Vec<_>>()));
+        }
         let mut prevody = vec![None; stopy.len()];
         let mut na_zapis = Vec::new();
         for (i, pv, z) in kandidati {
@@ -602,7 +652,8 @@ impl<W: Write + Seek> Prebalovac<W> {
                 }
                 if pts > ciel {
                     if self.kandidat.is_none() {
-                        if !p.klucovy {
+                        // prúd bez rozpoznanej kľúčovej snímky: radšej chvíľu poškodený obraz než žiadny
+                        if !p.klucovy && pts <= ciel + CAKANIE_NA_KLUC {
                             self.zahodenych += 1;
                             return Ok(());
                         }
@@ -681,6 +732,8 @@ impl<W: Write + Seek> Prebalovac<W> {
     /// Prúd skončil: dočíta zvyšok, zapíše čakajúce pakety, Cues a dĺžky; vráti výstup a súhrn.
     pub fn dokonci(mut self) -> Vysledok<(W, Suhrn)> {
         if !self.hotovo {
+            let z = self.prepis.zvysok();
+            self.prijmi_bajty(&z)?;
             self.zdroj.ukonci();
             self.spracuj(true)?;
         }
@@ -700,6 +753,12 @@ impl<W: Write + Seek> Prebalovac<W> {
         let mut zap =
             self.zapisovac.take().ok_or_else(|| Chyba::Chybajuce("prebalenie: nič sa nezapísalo".into()))?;
         let kap = nastav_kapitoly(&mut zap, &self.volby.kapitoly, Vec::new());
+        let vynechane: Vec<u16> = self
+            .zaznam
+            .iter()
+            .filter(|z| matches!(z.stav, StavStopy::Preskocena(_)))
+            .map(|z| z.pid)
+            .collect();
         let suhrn = Suhrn {
             stopy: self.zaznam.clone(),
             blokov: zap.blokov(),
@@ -707,6 +766,8 @@ impl<W: Write + Seek> Prebalovac<W> {
             zaciatok_pts: self.zaciatok,
             zahodenych: self.zahodenych,
             kapitol: kap,
+            prijatych_b: self.prepis.uzitocnych(&vynechane),
+            zapisanych_b: zap.bajtov_blokov(),
         };
         Ok((zap.dokonci()?, suhrn))
     }

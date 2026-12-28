@@ -183,6 +183,7 @@ fn zapisovac(plany: Arc<Mutex<Vec<PlanStiahnutia>>>) -> Stahovac {
                     stop_titulkov: 0,
                     preskocenych: 0,
                     posun_pdt: None,
+                    vysledok: None,
                 },
             })
         },
@@ -622,6 +623,7 @@ fn posun_casu_archivu_sa_opravi_a_zapamata() {
                     stop_titulkov: 0,
                     preskocenych: 0,
                     posun_pdt: Some((rozdiel, sedi)),
+                    vysledok: None,
                 },
             })
         },

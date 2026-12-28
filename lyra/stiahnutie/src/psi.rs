@@ -22,6 +22,8 @@ pub struct TitulkyDvb {
 pub struct TokSondy {
     pub pid: u16,
     pub typ_toku: u8,
+    /// jazyk z deskriptora 0x0A
+    pub jazyk: Option<String>,
     pub typ_zvuku: Option<u8>,
     pub titulky: Option<TitulkyDvb>,
     pub teletext: bool,
@@ -42,7 +44,7 @@ pub struct Sonda {
 }
 
 /// CRC-32 sekcií PSI (ISO/IEC 13818-1 príloha A: polynóm 0x04C11DB7, začiatok 0xFFFFFFFF, bez zrkadlenia).
-fn crc32_mpeg(d: &[u8]) -> u32 {
+pub(crate) fn crc32_mpeg(d: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for &b in d {
         c ^= (b as u32) << 24;
@@ -141,6 +143,11 @@ impl Sonda {
     }
 }
 
+/// Toky z celej overenej sekcie PMT (table_id 2).
+pub(crate) fn sekcia_pmt(s: &[u8]) -> Option<Vec<TokSondy>> {
+    (s.first() == Some(&0x02) && s.len() >= 12).then(|| rozober_pmt(&s[8..s.len() - 4]))
+}
+
 /// Toky z tela PMT (za hlavičkou sekcie, bez CRC).
 fn rozober_pmt(telo: &[u8]) -> Vec<TokSondy> {
     let mut toky = Vec::new();
@@ -160,7 +167,10 @@ fn rozober_pmt(telo: &[u8]) -> Vec<TokSondy> {
             let (tag, m) = (d[k], d[k + 1] as usize);
             let Some(o) = d.get(k + 2..k + 2 + m) else { break };
             match tag {
-                0x0A if m >= 4 => tok.typ_zvuku = Some(o[3]),
+                0x0A if m >= 4 => {
+                    tok.typ_zvuku = Some(o[3]);
+                    tok.jazyk = Some(String::from_utf8_lossy(&o[..3]).to_ascii_lowercase());
+                }
                 0x59 if m >= 8 && tok.titulky.is_none() => {
                     tok.titulky = Some(TitulkyDvb {
                         jazyk: String::from_utf8_lossy(&o[..3]).to_ascii_lowercase(),

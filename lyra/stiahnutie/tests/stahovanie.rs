@@ -114,9 +114,11 @@ fn priame_stiahnutie_ts_do_mkv() {
     assert_eq!(
         h.zhrnutie.riadok(),
         format!(
-            "STIAHNUTIE druh=vod forma=ts stav=hotovo bajtov={} ms={} stop_zvuku=2 stop_titulkov=1 preskocenych=1",
+            "STIAHNUTIE druh=vod forma=ts stav=hotovo bajtov={} ms={} stop_zvuku=2 stop_titulkov=1 preskocenych=1 vystup={} trvanie_s={}",
             ts.len(),
-            h.zhrnutie.ms
+            h.zhrnutie.ms,
+            std::fs::metadata(&h.subor).unwrap().len(),
+            h.trvanie_ms / 1000
         )
     );
     assert!(matches!(b.udalosti.last(), Some(Udalost::Hotovo { stopy, .. }) if stopy.len() == 5));

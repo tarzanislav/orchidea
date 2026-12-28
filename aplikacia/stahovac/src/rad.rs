@@ -487,6 +487,15 @@ fn do_kniznice(
     }
 }
 
+/// Archív dal citeľne menej, než má relácia (server viac neposlal) – upozornenie s minútami.
+fn kratsi_zaznam(trvanie_ms: i64, plan: &PlanStiahnutia) -> Option<String> {
+    let o = plan.orezanie?;
+    let (mam, cakane) = (trvanie_ms as f64 / 60_000.0, (o.koniec_s - o.zaciatok_s) / 60.0);
+    (mam < 0.9 * cakane).then(|| {
+        format!("Záznam má {} z {} minút – viac server z archívu neposlal.", mam.round(), cakane.round())
+    })
+}
+
 /// Výsledok behu úlohy.
 enum Beh {
     Nenaslo(Neuspech),
@@ -591,7 +600,8 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                     };
                     let _ = crate::dennik::zapis(&k.app, zhrnutie, (k.hodiny)(), k.pasmo_min);
                     if let Ok(h) = &mut r {
-                        upozornenie = do_kniznice(h, &plan, &priecinok, &volby, nazvoslovie);
+                        upozornenie = do_kniznice(h, &plan, &priecinok, &volby, nazvoslovie)
+                            .or_else(|| kratsi_zaznam(h.trvanie_ms, &plan));
                     }
                     Beh::Stiahnutie(r)
                 }

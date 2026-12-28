@@ -158,7 +158,7 @@ fn automaticke_kapitoly_na_klucovych_snimkach() {
         [
             (0, Some(60_480), "Kapitola 01"),
             (60_480, Some(119_280), "Kapitola 02"),
-            (119_280, Some(150_000), "Kapitola 03")
+            (119_280, Some(150_080), "Kapitola 03")
         ]
     );
     assert_eq!(suhrn.kapitol, 3);
@@ -315,4 +315,52 @@ fn cudzie_znacky_a_prilohy_sa_nepreberaju() {
     assert!(ma(b"DATE_RELEASED") && ma("Vlastný názov".as_bytes()), "vlastné značky titulu");
     assert!(r.stopy.iter().all(|s| s.zapnuta), "FlagEnabled");
     assert!(!mena(&r).iter().any(|m| m == "Commentary"), "staré mená sa nahradia");
+}
+
+/// Starší súbor bez trvania snímky (VLC pri prepnutí zvuku čaká na ďalšiu kľúčovú snímku) sa opraví na mieste.
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn oprava_starsieho_suboru_na_mieste() {
+    use lyra_stiahnutie::oprava::{VysledokOpravy, oprav_trvanie_snimky};
+    let p = std::env::temp_dir().join(format!("orchidea-oprava-{}.mkv", std::process::id()));
+    let mut v = popis(lyra_stiahnutie::mkv::DruhMkv::Video, "V_MPEG4/ISO/AVC", "und");
+    v.privatne = avcc(&spolocne::sps_h264(), &spolocne::pps_h264());
+    (v.sirka, v.vyska) = (Some(320), Some(240));
+    let mut a = popis(lyra_stiahnutie::mkv::DruhMkv::Zvuk, "A_AAC", "slk");
+    (a.privatne, a.frekvencia, a.kanalov) = (vec![0x11, 0x90], Some(48000.0), Some(2));
+    let bloky: Vec<Blok> = (0..500)
+        .flat_map(|i| {
+            let kluc = i % 250 == 0;
+            [
+                (0, i * 40, None, kluc, ramec_avc(kluc, i as usize)),
+                (1, i * 40, None, true, vec![0x21, i as u8, 5]),
+            ]
+        })
+        .collect();
+    let stary = subor_mkv(vec![v, a], &bloky, Vec::new());
+    std::fs::write(&p, &stary).unwrap();
+    let pred = citanie::rozober(&stary).unwrap();
+    assert!(pred.stopy.iter().all(|s| s.predvolene_trvanie_ns.is_none()));
+    assert_eq!(oprav_trvanie_snimky(&p), Ok(VysledokOpravy::Opravene));
+    let novy = std::fs::read(&p).unwrap();
+    assert_eq!(novy.len(), stary.len());
+    let po = citanie::rozober(&novy).unwrap();
+    let video = po.stopy.iter().find(|s| s.typ == lyra_stiahnutie::id::TYP_VIDEO).unwrap();
+    assert_eq!(video.predvolene_trvanie_ns, Some(40_000_000));
+    let bloky =
+        |r: &citanie::RozborMkv| r.bloky.iter().map(|b| (b.stopa, b.cas_ms, b.od, b.po)).collect::<Vec<_>>();
+    assert_eq!(bloky(&po), bloky(&pred), "obsah sa nepohol");
+    assert_eq!(oprav_trvanie_snimky(&p), Ok(VysledokOpravy::Netreba));
+    // cudzí súbor sa nezmení
+    let cudzi: Vec<u8> = {
+        let mut d = stary.clone();
+        while let Some(i) = d.windows(8).position(|w| w == b"ORCHIDEA") {
+            d[i..i + 8].copy_from_slice(b"iny-prog");
+        }
+        d
+    };
+    std::fs::write(&p, &cudzi).unwrap();
+    assert!(oprav_trvanie_snimky(&p).is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), cudzi);
+    let _ = std::fs::remove_file(&p);
 }

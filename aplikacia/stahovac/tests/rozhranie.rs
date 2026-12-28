@@ -63,6 +63,7 @@ fn zhrnutie(plan: &PlanStiahnutia, stav: &'static str) -> Zhrnutie {
         stop_titulkov: 1,
         preskocenych: 1,
         posun_pdt: None,
+        vysledok: None,
     }
 }
 

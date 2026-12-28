@@ -31,7 +31,7 @@
 use crate::http::{self, RozsahObsahu};
 use crate::kapitoly;
 use crate::plan::{DruhStiahnutia, Forma, Kandidat, Orezanie, PlanStiahnutia, Spracovanie};
-use crate::prebalenie::{Prebalovac, StavStopy, VolbyPrebalenia, ZaznamStopy};
+use crate::prebalenie::{Prebalovac, StavStopy, Suhrn, VolbyPrebalenia, ZaznamStopy};
 use crate::sonda::{StopaZdroja, sonda_stop};
 use crate::stav::StavPokracovania;
 use lyra_iptv::TajnaAdresa;
@@ -59,6 +59,8 @@ const NAJDLHSI_RETRY_AFTER_MS: u64 = 3_600_000;
 const POKROK_KAZDYCH_MS: u128 = 500;
 /// O koľko smie sťahovanie zaostať za šetrným tempom, kým sa meranie začne odznova.
 const ZDRZANIE_TEMPA_MS: u64 = 30_000;
+/// Najmenší podiel zapísaných údajov, pri ktorom výsledok ešte zodpovedá stiahnutým ([`Kontext::zodpoveda`]).
+const NAJMENEJ_ZAPISANE: f64 = 0.5;
 /// Z koľkých prijatých bajtov sa zistia stopy pre obrazovku (prvý a druhý pokus).
 const STOPY_Z_BAJTOV: [u64; 2] = [3 << 20, 8 << 20];
 /// Koľko bajtov začiatku surového súboru sa prezrie pri hľadaní prvého PTS.
@@ -216,6 +218,8 @@ pub struct Zhrnutie {
     pub preskocenych: usize,
     /// H479: posun orezania podľa `EXT-X-PROGRAM-DATE-TIME` (s) a či sa použil
     pub posun_pdt: Option<(i64, bool)>,
+    /// výsledný súbor: bajty a dĺžka záznamu v sekundách (pri úspechu)
+    pub vysledok: Option<(u64, i64)>,
 }
 
 impl Zhrnutie {
@@ -225,8 +229,12 @@ impl Zhrnutie {
             Some((s, p)) => format!(" posun_pdt_s={s} pouzity={}", u8::from(p)),
             None => String::new(),
         };
+        let vysledok = match self.vysledok {
+            Some((b, s)) => format!(" vystup={b} trvanie_s={s}"),
+            None => String::new(),
+        };
         format!(
-            "STIAHNUTIE druh={} forma={} stav={} bajtov={} ms={} stop_zvuku={} stop_titulkov={} preskocenych={}{pdt}",
+            "STIAHNUTIE druh={} forma={} stav={} bajtov={} ms={} stop_zvuku={} stop_titulkov={} preskocenych={}{vysledok}{pdt}",
             self.druh.slovo(),
             self.forma.slovo(),
             self.stav,
@@ -449,6 +457,7 @@ struct Beh<'a, S: SietStiahnutia> {
 /// Stiahne plán do priečinka `priecinok`: výstup `plan.meno_suboru`, vedľa neho dočasné súbory a stav. Prerušené
 /// sťahovanie (chyba, zrušenie, pád) pokračuje pri ďalšom volaní s rovnakým plánom. `zrusit` ukončí beh
 /// (stav ostane), `pauza` zavrie spojenie a čaká. Udalosti idú do `udalost`.
+#[allow(clippy::result_large_err, reason = "jedno volanie za celé sťahovanie, chyba nesie súhrn do denníka")]
 pub fn stiahni<S: SietStiahnutia>(
     siet: &mut S,
     plan: &PlanStiahnutia,
@@ -498,9 +507,11 @@ pub fn stiahni<S: SietStiahnutia>(
         stop_titulkov: 0,
         preskocenych: 0,
         posun_pdt: k.posun_pdt,
+        vysledok: None,
     };
     match vysledok {
         Ok((subor, trvanie_ms, stopy)) => {
+            zhrnutie.vysledok = fs::metadata(&subor).ok().map(|m| (m.len(), trvanie_ms / 1000));
             for s in &stopy {
                 match (&s.stav, s.druh) {
                     (StavStopy::Preskocena(_), _) => zhrnutie.preskocenych += 1,
@@ -1174,7 +1185,7 @@ impl Kontext<'_> {
                 (0, Vec::new())
             }
             Spracovanie::Prebalenie => {
-                let (trvanie, stopy) = self.prebal()?;
+                let (trvanie, stopy) = self.prebal_s_kontrolou()?;
                 fs::rename(&c.mkv_docasny, &c.vystup).map_err(|e| disk(&e))?;
                 let _ = fs::remove_file(&c.surovy);
                 self.zmaz_stopy();
@@ -1185,8 +1196,43 @@ impl Kontext<'_> {
         Ok((c.vystup, vysledok.0, vysledok.1))
     }
 
+    /// Prebalenie s kontrolou, že sa stiahnutý obsah nestratil: zapísané údaje majú zodpovedať prijatým. Keď
+    /// nezodpovedajú, skúsi sa ešte bez orezania; keď ani tak, beh skončí chybou a **stiahnuté údaje ostanú** –
+    /// ďalší pokus ich len znova poskladá, zo servera nič nesťahuje.
+    fn prebal_s_kontrolou(&mut self) -> Result<(i64, Vec<ZaznamStopy>), Zlyhanie> {
+        let orezat = self.volby.orezat && self.plan.orezanie.is_some();
+        let s = self.prebal(orezat)?;
+        if self.zodpoveda(&s, orezat) {
+            return Ok((s.trvanie_ms, s.stopy));
+        }
+        if orezat {
+            let s = self.prebal(false)?;
+            if self.zodpoveda(&s, false) {
+                return Ok((s.trvanie_ms, s.stopy));
+            }
+        }
+        let _ = fs::remove_file(&self.cesty.mkv_docasny);
+        Err(zlyhanie(
+            DruhChyby::Prebalenie,
+            "zo stiahnutých údajov vyšiel oveľa kratší záznam – údaje ostali uložené, nič sa nestratilo",
+        ))
+    }
+
+    /// Zapísala sa aspoň [`NAJMENEJ_ZAPISANE`] časť prijatých údajov vybraných stôp (pri orezaní úmerne jeho dĺžke)?
+    /// Meria sa obsah, nie časové značky ani veľkosť súboru – značky pri skoku klamú, veľkosť skresľuje výplň prúdu.
+    fn zodpoveda(&self, s: &Suhrn, orezane: bool) -> bool {
+        let podiel = match (self.plan.okno, self.plan.orezanie) {
+            (Some(okno), Some(o)) if orezane => {
+                let okno_s = okno.trvanie_s().max(1) as f64;
+                ((o.koniec_s.min(okno_s) - o.zaciatok_s.max(0.0)) / okno_s).clamp(0.0, 1.0)
+            }
+            _ => 1.0,
+        };
+        s.blokov > 0 && s.zapisanych_b as f64 >= NAJMENEJ_ZAPISANE * podiel * s.prijatych_b as f64
+    }
+
     /// Surový TS → MKV (s nespojitosťami HLS a orezaním archívu).
-    fn prebal(&mut self) -> Result<(i64, Vec<ZaznamStopy>), Zlyhanie> {
+    fn prebal(&mut self, orezat: bool) -> Result<Suhrn, Zlyhanie> {
         let mut volby = self.volby.prebalenie.clone();
         if volby.nazov.is_none() && !self.plan.nazov.is_empty() {
             volby.nazov = Some(self.plan.nazov.clone());
@@ -1197,18 +1243,16 @@ impl Kontext<'_> {
             volby.znacky = Some(self.plan.znacky.clone());
         }
         if !self.stav.stopy.is_empty() {
-            if !self.volby.orezat
+            if !orezat
                 && let Some(o) = self.plan.orezanie
                 && volby.kapitoly.znacky.is_empty()
             {
                 volby.kapitoly.znacky =
                     kapitoly::znacky_archivu(oprava_pdt(self.plan, o, self.stav.pdt_ms).0);
             }
-            return self.zluc_stopy(volby);
+            return self.zluc_stopy(volby, orezat);
         }
-        if self.volby.orezat
-            && let Some(o) = self.plan.orezanie
-        {
+        if orezat && let Some(o) = self.plan.orezanie {
             let o = match self.volby.oprava_orezania {
                 Some(f) => f(self.plan, o, prvy_pts_suboru(&self.cesty.surovy)),
                 None => o,
@@ -1217,7 +1261,7 @@ impl Kontext<'_> {
             volby.koniec_s = Some(o.koniec_s);
         }
         // H471: archív nahraný s predstihom a presahom (bez orezania) – kapitoly na začiatku relácie a pri presahu
-        if !self.volby.orezat
+        if !orezat
             && let Some(o) = self.plan.orezanie
             && volby.kapitoly.znacky.is_empty()
         {
@@ -1258,7 +1302,7 @@ impl Kontext<'_> {
                 }
                 let k = (h - pos) as usize;
                 p.pridaj(&kus[..k]).map_err(chyba_p)?;
-                p.nespojitost();
+                p.nespojitost().map_err(chyba_p)?;
                 kus = &kus[k..];
                 pos = h;
                 nesp.next();
@@ -1269,16 +1313,21 @@ impl Kontext<'_> {
                 break;
             }
         }
-        let (w, suhrn) = p.dokonci().map_err(chyba_p)?;
+        let skoncil_skor = p.hotovo();
+        let (w, mut suhrn) = p.dokonci().map_err(chyba_p)?;
+        if skoncil_skor {
+            // za koncom relácie sa nečíta – nedočítaný zvyšok patrí do kontroly objemu
+            suhrn.prijatych_b += self.stav.bajtov.saturating_sub(pos);
+        }
         let f = w.into_inner().map_err(|e| disk(e.error()))?;
         f.sync_all().map_err(|e| disk(&e))?;
-        Ok((suhrn.trvanie_ms, suhrn.stopy))
+        Ok(suhrn)
     }
 }
 
 impl Kontext<'_> {
     /// H471: stiahnutý súbor MKV alebo MP4 → MKV (výber stôp, mená, príznaky, kapitoly).
-    fn prebal_subor(&mut self, volby: VolbyPrebalenia) -> Result<(i64, Vec<ZaznamStopy>), Zlyhanie> {
+    fn prebal_subor(&mut self, volby: VolbyPrebalenia) -> Result<Suhrn, Zlyhanie> {
         let chyba_p = |e: orchidea_jadro::Chyba| zlyhanie(DruhChyby::Prebalenie, format!("prebalenie: {e}"));
         let zdroj = orchidea_media::zdroj::SuborovyZdroj::otvor(&self.cesty.surovy).map_err(chyba_p)?;
         let vystup = File::create(&self.cesty.mkv_docasny).map_err(|e| disk(&e))?;
@@ -1290,7 +1339,7 @@ impl Kontext<'_> {
         let (w, suhrn) = vysledok.map_err(chyba_p)?;
         let f = w.into_inner().map_err(|e| disk(e.error()))?;
         f.sync_all().map_err(|e| disk(&e))?;
-        Ok((suhrn.trvanie_ms, suhrn.stopy))
+        Ok(suhrn)
     }
 }
 
@@ -1367,6 +1416,7 @@ mod skusky {
             stop_titulkov: 1,
             preskocenych: 1,
             posun_pdt: None,
+            vysledok: None,
         };
         assert_eq!(
             z.riadok(),

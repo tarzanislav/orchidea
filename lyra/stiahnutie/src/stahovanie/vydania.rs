@@ -603,13 +603,8 @@ impl Kontext<'_> {
     }
 
     /// H479: stopy HLS → jeden MKV (orezanie podľa plánu a `EXT-X-PROGRAM-DATE-TIME`).
-    pub(super) fn zluc_stopy(
-        &mut self,
-        mut volby: VolbyPrebalenia,
-    ) -> Result<(i64, Vec<ZaznamStopy>), Zlyhanie> {
-        if self.volby.orezat
-            && let Some(o) = self.plan.orezanie
-        {
+    pub(super) fn zluc_stopy(&mut self, mut volby: VolbyPrebalenia, orezat: bool) -> Result<Suhrn, Zlyhanie> {
+        if orezat && let Some(o) = self.plan.orezanie {
             let (o, posun) = oprava_pdt(self.plan, o, self.stav.pdt_ms);
             self.posun_pdt = posun;
             let o = match self.volby.oprava_orezania {
@@ -631,7 +626,7 @@ impl Kontext<'_> {
         let (w, suhrn) = vysledok.map_err(chyba_p)?;
         let f = w.into_inner().map_err(|e| disk(e.error()))?;
         f.sync_all().map_err(|e| disk(&e))?;
-        Ok((suhrn.trvanie_ms, suhrn.stopy))
+        Ok(suhrn)
     }
 
     /// Zmaže dočasné súbory stôp.

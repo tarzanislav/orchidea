@@ -21,6 +21,7 @@ use crate::hls_vydania::{self, PopisHls};
 use crate::jazyky;
 use crate::mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv, zrno_z_hodin};
 use crate::mp4_udaje;
+use crate::os_casu::{OsCasu, Prahy};
 use crate::pravidla::StopaNaZapis;
 use crate::prebalenie::{self, StavStopy, Suhrn, VolbyPrebalenia, ZaznamStopy};
 use crate::subory::{self, PrevodSuboru};
@@ -39,6 +40,8 @@ pub const RAMEC_VTT: &[u8; 4] = b"OVTT";
 pub const NAJVIAC_VTT: usize = 4 << 20;
 /// Odchýlka času tágy od segmentu, nad ktorou sa mapa `X-TIMESTAMP-MAP` považuje za nepoužiteľnú.
 const ODCHYLKA_VTT_NS: i64 = 120_000_000_000;
+/// Ako dlho za začiatkom orezania sa čaká na kľúčovú snímku.
+const CAKANIE_NA_KLUC_NS: i64 = 20_000_000_000;
 /// 2^33 tikov 90 kHz – pretečenie časových značiek MPEG.
 const PRETECENIE_90K: i64 = 1 << 33;
 
@@ -98,6 +101,8 @@ struct TagaOs {
     od_ns: i64,
     do_ns: i64,
     text: String,
+    /// čas nesedí s polohou segmentu v zozname (za skokom časovej osi): poloha segmentu, podľa ktorej sa zaradí
+    odhad_ns: Option<i64>,
 }
 
 /// Tágy WebVTT všetkých segmentov v osi médií; `t0_ns` = začiatok osi videa (nula zoznamu).
@@ -117,12 +122,14 @@ fn tagy_v_osi(ramce: &[(u64, String)], t0_ns: i64) -> Vec<TagaOs> {
         let mapa_sedi = (podla_mapy(prvy) - segment_ns).abs() <= ODCHYLKA_VTT_NS;
         let zoznam_sedi = (od_zoznamu(prvy) - segment_ns).abs() <= ODCHYLKA_VTT_NS;
         let prevod: &dyn Fn(i64) -> i64 = if mapa_sedi || !zoznam_sedi { &podla_mapy } else { &od_zoznamu };
+        let odhad_ns = (!mapa_sedi && !zoznam_sedi).then_some(segment_ns);
         for t in s.tagy {
-            v.push(TagaOs { od_ns: prevod(t.od_ms), do_ns: prevod(t.do_ms), text: t.text });
+            v.push(TagaOs { od_ns: prevod(t.od_ms), do_ns: prevod(t.do_ms), text: t.text, odhad_ns });
         }
     }
-    v.sort();
-    v.dedup();
+    v.sort_by(|a, b| (a.odhad_ns.unwrap_or(a.od_ns), a).cmp(&(b.odhad_ns.unwrap_or(b.od_ns), b)));
+    // rovnaká tága zo susedných segmentov raz (za skokom sa líši len odhadom)
+    v.dedup_by(|b, a| (a.od_ns, a.do_ns, &a.text) == (b.od_ns, b.do_ns, &b.text));
     v
 }
 
@@ -136,6 +143,8 @@ struct Polozka {
     trvanie_ns: Option<i64>,
     klucovy: bool,
     data: Vec<u8>,
+    /// titulky za skokom osi: `pts_ns` je ešte v pôvodných značkách, `kluc_ns` je odhad podľa zoznamu
+    odhad: bool,
 }
 
 /// Čítač jedného zdroja.
@@ -147,6 +156,7 @@ enum Citac {
         zakladne: Vec<Zlomok>,
         posuny: Vec<i64>,
         prevody: Vec<PrevodSuboru>,
+        riedke: Vec<bool>,
     },
     Vtt {
         stopa: usize,
@@ -155,9 +165,9 @@ enum Citac {
 }
 
 impl Citac {
-    fn dalsi(&mut self) -> Vysledok<Option<Polozka>> {
+    fn dalsi(&mut self, os: &mut OsCasu) -> Vysledok<Option<Polozka>> {
         match self {
-            Citac::Mp4 { kont, mapa, zakladne, posuny, prevody } => loop {
+            Citac::Mp4 { kont, mapa, zakladne, posuny, prevody, riedke } => loop {
                 let Some(p) = kont.dalsi_paket()? else { return Ok(None) };
                 let Some(stopa) = mapa.get(p.stopa).copied().flatten() else { continue };
                 let z = zakladne[p.stopa];
@@ -171,19 +181,24 @@ impl Citac {
                         None => continue,
                     },
                 };
+                let trvanie_ns = p.trvanie.and_then(|t| orchidea_media::cas::na_ns(t, z));
+                // neohlásený skok časových značiek (záznam z viacerých kusov) – os ostane súvislá
+                let posun = posun + os.posun(stopa, kluc, trvanie_ns.unwrap_or(0), riedke[p.stopa]);
                 return Ok(Some(Polozka {
                     stopa,
                     kluc_ns: kluc + posun,
                     pts_ns: pts + posun,
-                    trvanie_ns: p.trvanie.and_then(|t| orchidea_media::cas::na_ns(t, z)),
+                    trvanie_ns,
                     klucovy: p.klucovy,
                     data,
+                    odhad: false,
                 }));
             },
             Citac::Vtt { stopa, tagy } => Ok(tagy.next().map(|t| Polozka {
                 stopa: *stopa,
-                kluc_ns: t.od_ns,
+                kluc_ns: t.odhad_ns.unwrap_or(t.od_ns),
                 pts_ns: t.od_ns,
+                odhad: t.odhad_ns.is_some(),
                 trvanie_ns: Some(t.do_ns - t.od_ns),
                 klucovy: true,
                 data: t.text.into_bytes(),
@@ -252,6 +267,9 @@ pub fn zluc<W: Write + Seek>(
             }),
             ObsahZdroja::Mp4(cesta) => {
                 let subor = Arc::new(SuborovyZdroj::otvor(cesta)?);
+                let trvania = subory::zmerane_trvania(
+                    orchidea_media::otvor(subor.clone(), Limity::default())?.as_mut(),
+                );
                 let udaje = mp4_udaje::najdi_moov(subor.as_ref())
                     .map(|m| mp4_udaje::udaje_stop(&m))
                     .unwrap_or_default();
@@ -260,11 +278,13 @@ pub fn zluc<W: Write + Seek>(
                 let (mut mapa, mut posuny, mut prevody) =
                     (vec![None; n], vec![0; n], vec![PrevodSuboru::Bez; n]);
                 let zakladne: Vec<Zlomok> = kont.stopy().iter().map(|s| s.zakladna).collect();
+                let riedke = kont.stopy().iter().map(|s| s.druh == DruhStopy::Titulky).collect();
                 let mut prva = true;
                 for (i, s) in kont.stopy().iter().enumerate() {
                     let poradie = stopy.len() + nezapisane.len();
                     match subory::stopa_z_mp4(s, poradie, udaje.iter().find(|u| u.id == s.cislo)) {
                         Ok((pv, mut z)) => {
+                            subory::dopln_trvanie(&mut z.popis, trvania.get(i).copied().flatten());
                             let hlavna = prva && z.popis.druh == zdroj.druh;
                             z.id = if hlavna { zdroj.id } else { zdroj.id * 100 + i as u64 + 1 };
                             if hlavna {
@@ -291,7 +311,7 @@ pub fn zluc<W: Write + Seek>(
                 } else {
                     t0_ine = Some(t0_ine.map_or(t0, |v| v.min(t0)));
                 }
-                citace.push(Citac::Mp4 { kont, mapa, zakladne, posuny, prevody });
+                citace.push(Citac::Mp4 { kont, mapa, zakladne, posuny, prevody, riedke });
             }
             ObsahZdroja::Vtt(cesta) => {
                 let ramce = citaj_ramce_vtt(cesta)?;
@@ -367,6 +387,16 @@ pub fn zluc<W: Write + Seek>(
     let video: Vec<bool> = stopy.iter().map(|s| s.z.popis.druh == DruhMkv::Video).collect();
     let zac_ns = t0 + volby.zaciatok_s.map_or(0, |s| (s.max(0.0) * 1e9) as i64);
     let kon_ns = volby.koniec_s.map(|s| t0 + (s * 1e9) as i64);
+    // objem zdrojov, z ktorých sa niečo zapisuje (obálka fMP4 je pár percent)
+    let prijatych_b: u64 = zdroje
+        .iter()
+        .filter(|z| stopy.iter().enumerate().any(|(i, s)| s.z.id == z.id && mkv[i].is_some()))
+        .filter_map(|z| match &z.obsah {
+            ObsahZdroja::Mp4(c) => std::fs::metadata(c).ok().map(|m| m.len()),
+            _ => None,
+        })
+        .sum();
+    let mut os = OsCasu::nova(Prahy::za_sekundu(1_000_000_000));
     let mut cakajuce: Vec<Option<Polozka>> = (0..citace.len()).map(|_| None).collect();
     let mut hotove = vec![false; citace.len()];
     let mut nula: Option<i64> = None;
@@ -381,7 +411,7 @@ pub fn zluc<W: Write + Seek>(
         }
         for (i, c) in citace.iter_mut().enumerate() {
             if cakajuce[i].is_none() && !hotove[i] {
-                match c.dalsi()? {
+                match c.dalsi(&mut os)? {
                     Some(p) => cakajuce[i] = Some(p),
                     None => hotove[i] = true,
                 }
@@ -393,7 +423,10 @@ pub fn zluc<W: Write + Seek>(
         else {
             break;
         };
-        let Some(p) = cakajuce[i].take() else { break };
+        let Some(mut p) = cakajuce[i].take() else { break };
+        if p.odhad {
+            p.pts_ns = os.blizko(p.pts_ns, p.kluc_ns, ODCHYLKA_VTT_NS).unwrap_or(p.kluc_ns);
+        }
         if mkv[p.stopa].is_none() {
             continue;
         }
@@ -420,7 +453,7 @@ pub fn zluc<W: Write + Seek>(
                     }
                     if p.pts_ns > zac_ns {
                         if kandidat.is_none() {
-                            if !p.klucovy {
+                            if !p.klucovy && p.pts_ns <= zac_ns + CAKANIE_NA_KLUC_NS {
                                 zahodenych += 1;
                                 continue;
                             }
@@ -475,6 +508,8 @@ pub fn zluc<W: Write + Seek>(
         zaciatok_pts: None,
         zahodenych,
         kapitol,
+        prijatych_b,
+        zapisanych_b: zap.bajtov_blokov(),
     };
     Ok((zap.dokonci()?, suhrn))
 }

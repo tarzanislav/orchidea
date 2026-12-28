@@ -808,6 +808,10 @@ impl Riadenie {
                 self.ziadaj_program_tv();
             }
             Odpoved::KatalogStanic(k) => self.katalog_stanic_prisiel(k.map(|k| *k)),
+            Odpoved::OpraveneSubory(0) => self.hlas("Všetky súbory sú v poriadku, netreba nič meniť."),
+            Odpoved::OpraveneSubory(n) => {
+                self.hlas(format!("Opravené súbory: {n}. Zvuk sa v nich už prepína hneď."))
+            }
             Odpoved::Sonda(k, r) => self.sonda_prisla(k, r),
             Odpoved::OverenieStahovania(u, r) => self.overenie_stahovania(u, r),
             Odpoved::Obrazok(k, p) => match k {

@@ -144,6 +144,7 @@ fn zapisovac(plany: Arc<Mutex<Vec<PlanStiahnutia>>>) -> Stahovac {
                     stop_titulkov: 0,
                     preskocenych: 0,
                     posun_pdt: None,
+                    vysledok: None,
                 },
             })
         },

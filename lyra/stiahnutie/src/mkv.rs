@@ -206,6 +206,7 @@ pub struct ZapisovacMkv<W: Write + Seek> {
     cues: Vec<BodCue>,
     koniec_ms: i64,
     blokov: u64,
+    bajtov_blokov: u64,
     volby: VolbyMkv,
     /// H471: kapitoly a jazyk ich mien (BCP 47) – zapíšu sa pri dokončení.
     kapitoly: Vec<Kapitola>,
@@ -279,6 +280,7 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
             cues: Vec::new(),
             koniec_ms: 0,
             blokov: 0,
+            bajtov_blokov: 0,
             volby,
             kapitoly: Vec::new(),
             jazyk_kapitol: "und".into(),
@@ -291,6 +293,11 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
     /// Stopy, ako sú zapísané (index = číslo stopy − 1).
     pub fn stopy(&self) -> &[PopisStopy] {
         &self.stopy
+    }
+
+    /// Údaje zapísaných blokov (bez hlavičiek).
+    pub fn bajtov_blokov(&self) -> u64 {
+        self.bajtov_blokov
     }
 
     /// Doteraz zapísané bajty od začiatku súboru.
@@ -408,6 +415,7 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
             k.blokov += 1;
         }
         self.blokov += 1;
+        self.bajtov_blokov += data.len() as u64;
         // trvanie titulkov (page_time_out DVB) je najdlhší čas zobrazenia, nie koniec záznamu – do Duration
         // sa počíta len ich začiatok
         let koniec = match druh {

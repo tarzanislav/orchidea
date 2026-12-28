@@ -162,6 +162,10 @@ impl Riadenie {
                 self.ziadost = Some(ZiadostOkna::VyberPriecinok(self.nastavenia.priecinok.clone()));
                 Ok(Json::Null)
             }
+            "oprav_subory" => {
+                self.pracovnik.poziadaj(Poziadavka::OpravSubory(self.nastavenia.priecinok.clone()));
+                Ok(Json::Null)
+            }
             "nastavenia" => Ok(self.most_nastavenia()),
             "nastav" => self.most_nastav(&text("kluc"), &text("hodnota")).map(|()| self.most_nastavenia()),
             "obnov" => {

@@ -47,6 +47,9 @@ fn main() {
         println!("{POMOC}");
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--oprav") {
+        std::process::exit(oprav(&args[i + 1..]));
+    }
     if let Some(i) = args.iter().position(|a| a == "--snimka") {
         let Some(cesta) = args.get(i + 1) else {
             eprintln!("--snimka: chýba meno súboru PNG");
@@ -75,6 +78,23 @@ fn main() {
         let _ = system::citaj_riadok();
     }
     std::process::exit(kod);
+}
+
+/// `--oprav <súbor.mkv> …`: doplní starším súborom trvanie snímky (rýchle prepnutie zvuku vo VLC).
+fn oprav(subory: &[String]) -> i32 {
+    use lyra_stiahnutie::oprava::{VysledokOpravy, oprav_trvanie_snimky};
+    let mut kod = i32::from(subory.is_empty());
+    for s in subory {
+        match oprav_trvanie_snimky(Path::new(s)) {
+            Ok(VysledokOpravy::Opravene) => println!("Opravené."),
+            Ok(VysledokOpravy::Netreba) => println!("Súbor je v poriadku, netreba nič meniť."),
+            Err(e) => {
+                println!("Nezmenené: {e}.");
+                kod = 1;
+            }
+        }
+    }
+    kod
 }
 
 /// Okno (Windows).
