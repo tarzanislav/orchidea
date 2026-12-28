@@ -233,19 +233,21 @@ fn pauza_zavrie_spojenie_a_pokracuje() {
 
 #[test]
 fn server_bez_range_zacne_odznova() {
-    let ts = Arc::new(prud(6));
+    let ts = Arc::new(prud(120));
     let t = ts.clone();
     let s = Server::spusti(move |_, i| {
         let mut o = Odpoved::ok(t.to_vec());
         if i == 0 {
-            o.odrezat_po = Some(t.len() / 3);
+            o.odrezat_po = Some(t.len() * 2 / 3);
         }
         o
     });
     let kam = priecinok("bez-range");
     let plan = plan_ts(&s, "/movie/u/p/1.ts");
     let mut k = Klient::novy();
-    let h = spusti(&mut k, &plan, &kam, &volby(), None, &bez_pauzy()).vysledok.expect("sťahovanie");
+    // stav sa ukladá často – po začatí odznova je uložených viac bajtov, než je v súbore
+    let v = VolbyStahovania { stav_kazdych_bajtov: 1, ..volby() };
+    let h = spusti(&mut k, &plan, &kam, &v, None, &bez_pauzy()).vysledok.expect("sťahovanie");
     assert_eq!(std::fs::read(&h.subor).unwrap(), ocakavane(&ts, &plan, &volby()));
     let p = s.poziadavky();
     assert_eq!(p.len(), 2);

@@ -876,6 +876,8 @@ impl Kontext<'_> {
         f.set_len(n).map_err(|e| disk(&e))?;
         f.seek(SeekFrom::Start(n)).map_err(|e| disk(&e))?;
         self.stav.bajtov = n;
+        // server bez Range začína odznova – od posledného uloženia sa ráta najviac z toho, čo v súbore ostalo
+        self.ulozene_bajty = self.ulozene_bajty.min(n);
         if n == 0 {
             self.stav.celkom = None;
         }
