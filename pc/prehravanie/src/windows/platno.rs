@@ -5,10 +5,12 @@ use super::grafika::Grafika;
 use super::h264::SnimkaKarty;
 use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
+use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
 use crate::vystup::{Platno, Ukazane};
+use orchidea_formaty::pgs::Zobrazenie;
 use orchidea_hevc::PopisObrazu;
 use std::sync::Arc;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -61,6 +63,7 @@ pub struct PlatnoPlochy {
     /// voľné miesto je už zabraté, ale snímka sa doň ešte nedala
     zabrate: bool,
     kreslenie: Kreslenie,
+    titulky: KresleneTitulky,
     video: Option<KresleneVideo>,
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
     /// čo sa má nakresliť ako druhé pole poslednej snímky
@@ -82,6 +85,7 @@ impl PlatnoPlochy {
             volno,
             zabrate: false,
             kreslenie,
+            titulky: KresleneTitulky::nove(g)?,
             video: None,
             ciel: None,
             druhe: None,
@@ -143,6 +147,7 @@ impl PlatnoPlochy {
         self.priprav_ciel((okno[2], okno[3]), popis)?;
         if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
             v.kresli(c, okno, popis, pole);
+            self.titulky.kresli(c, (okno[2], okno[3]));
         }
         // SAFETY: platná reťaz
         unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };
@@ -184,6 +189,11 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         self.druhe = None;
         self.odovzdaj(okno, &popis, Some(pole)).map_err(chyba)?;
         Ok(true)
+    }
+
+    fn obrazove_titulky(&mut self, z: Zobrazenie) {
+        // bez titulkov sa film dá pozerať ďalej
+        let _ = self.titulky.nastav(&z);
     }
 }
 

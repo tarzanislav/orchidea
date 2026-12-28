@@ -144,7 +144,7 @@ p.prikaz(Prikaz::Pozastav(true));
 | `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
 | `plocha` | motor vie: `Plocha::nastav_oblast` hneď, `presun_do(oblast, za_ms)` plynulo |
 | `pomer`, `nazivo` | ešte nie |
-| textové titulky (SRT, ASS, WebVTT, MP4) | motor vie; obrázkové (DVB, PGS) ešte nie |
+| titulky | motor vie: textové (SRT, ASS, WebVTT, MP4) posiela stránke, obrázkové PGS z Blu-ray kreslí sám; DVB a VobSub ešte nie |
 | obraz | H.264 procesorom, aj prekladaný (1080i, 576i); grafická karta je napísaná, čaká na overenie; HEVC ešte nie |
 
 Vzor celého zapojenia je `skuska-prehravania/src/okno.rs`.

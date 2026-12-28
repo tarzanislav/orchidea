@@ -14,6 +14,7 @@ pub mod plocha;
 pub mod prehravac;
 pub mod premietac;
 pub mod shader;
+pub mod titulky;
 pub mod vzor;
 pub mod zataz;
 pub mod zvuk;

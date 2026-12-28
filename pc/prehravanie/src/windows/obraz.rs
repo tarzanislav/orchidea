@@ -376,6 +376,34 @@ mod skusky {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
+    /// Obrázkový titulok sa zmieša so snímkou na správnom mieste a ďalšie kreslenie už nemieša.
+    #[test]
+    fn titulky_v_snimke() {
+        use crate::windows::titulky::KresleneTitulky;
+        use orchidea_formaty::pgs::{ObrazokPgs, Zobrazenie};
+        let g = Grafika::nova().unwrap();
+        let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), 64, 48).unwrap();
+        let (jas, farba) = (vec![200; 64 * 48], vec![128; 64 * 24]);
+        k.nahraj_z_pamate(Roviny { jas: &jas, krok_jasu: 64, farba: &farba, krok_farby: 64 }, false).unwrap();
+        let p = PopisObrazu::nove(None, true, None);
+        let mut t = KresleneTitulky::nove(&g).unwrap();
+        // plátno je dvakrát väčšie než obraz; ľavá polovica obrázka kryje, pravá je napoly priehľadná
+        let argb = (0..32 * 16).map(|i| if i % 32 < 16 { 0xffff_0000 } else { 0x8000_0000 }).collect();
+        let obrazky = vec![ObrazokPgs { x: 16, y: 32, sirka: 32, vyska: 16, argb }];
+        t.nastav(&Zobrazenie { pts_ms: 0, video: (128, 96), obrazky }).unwrap();
+        let b = body(&g, (64, 48), |c| {
+            t.kresli(c, (64, 48));
+            k.kresli(c, [0, 0, 64, 48], &p, None);
+            t.kresli(c, (64, 48));
+        });
+        let bod = |x: usize, y: usize| b[y * 64 + x];
+        assert_eq!(bod(10, 20), [255, 0, 0]);
+        assert!(bod(21, 20).iter().all(|v| v.abs_diff(100) <= 1), "{:?}", bod(21, 20));
+        for (x, y) in [(7, 20), (24, 20), (10, 15), (10, 24), (60, 40)] {
+            assert_eq!(bod(x, y), [200; 3], "{x},{y}");
+        }
+    }
+
     /// Vykreslí snímku mimo obrazovky a vráti body RGB.
     fn vykresli(
         jas: &[u8],
@@ -401,7 +429,11 @@ mod skusky {
             let r = Roviny { jas, krok_jasu: s as usize, farba, krok_farby: s as usize };
             k.nahraj_z_pamate(r, pole.is_some()).unwrap();
         }
-        let (cs, cv) = (okno[2], okno[3]);
+        body(&g, (okno[2], okno[3]), |c| k.kresli(c, okno, p, pole))
+    }
+
+    /// Čo `kresli` nakreslí do cieľa mimo obrazovky, ako body RGB.
+    fn body(g: &Grafika, (cs, cv): (u32, u32), kresli: impl FnOnce(&ID3D11RenderTargetView)) -> Vec<[u8; 3]> {
         let mut t = D3D11_TEXTURE2D_DESC {
             Width: cs,
             Height: cv,
@@ -419,7 +451,7 @@ mod skusky {
             g.zariadenie.CreateTexture2D(&t, None, Some(&mut ciel)).unwrap();
             let ciel: ID3D11Texture2D = ciel.unwrap();
             g.zariadenie.CreateRenderTargetView(&ciel, None, Some(&mut pohlad)).unwrap();
-            k.kresli(&pohlad.unwrap(), okno, p, pole);
+            kresli(&pohlad.unwrap());
             (t.Usage, t.BindFlags, t.CPUAccessFlags) =
                 (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
             g.zariadenie.CreateTexture2D(&t, None, Some(&mut kopia)).unwrap();

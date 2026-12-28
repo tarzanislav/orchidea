@@ -48,6 +48,22 @@ impl Obdlznik {
     }
 }
 
+/// Kam v obraze patrí obrázok titulkov (vľavo, hore, šírka, výška), ktorého súradnice platia v plátne `platno`.
+///
+/// Film býva orezaný o čierne pásy, plátno titulkov nie: plátno je preto v strede obrazu. Čo by padlo do pásu, posunie
+/// sa dovnútra, lebo mimo obrazu sa nekreslí.
+pub fn miesto_titulkov(platno: (u32, u32), obraz: (u32, u32), [x, y, s, v]: [u32; 4]) -> [f32; 4] {
+    let (os, ov) = (obraz.0 as f32, obraz.1 as f32);
+    let m = os / platno.0.max(1) as f32;
+    let (s, v) = (s as f32 * m, v as f32 * m);
+    // obrázok väčší než obraz sa zmenší celý
+    let z = (os / s.max(1.0)).min(ov / v.max(1.0)).min(1.0);
+    let (s, v) = (s * z, v * z);
+    let x = (x as f32 * m).min(os - s).max(0.0);
+    let y = (y as f32 * m + (ov - platno.1 as f32 * m) / 2.0).min(ov - v).max(0.0);
+    [x.round(), y.round(), s, v]
+}
+
 /// Plynulý presun obrazu na nové miesto: na začiatku rýchlo, ku koncu spomalí.
 ///
 /// Stránka hýbe svojím ovládaním rovnako, keď použije `cubic-bezier(.333, 1, .667, 1)` – to je presne táto krivka.
@@ -110,6 +126,19 @@ mod skusky {
         assert_eq!(zobrazeny_rozmer((720, 576), None), (720, 576));
         let cast = Obdlznik { x: 100, y: 50, sirka: 1000, vyska: 1000 };
         assert_eq!(cast.vpis((1920, 1080)), o(100, 268, 1000, 563));
+    }
+
+    #[test]
+    fn titulky_v_orezanom_filme() {
+        let hd = (1920, 1080);
+        assert_eq!(miesto_titulkov(hd, hd, [600, 950, 720, 90]), [600.0, 950.0, 720.0, 90.0]);
+        // film 2,40 : 1 bez pásov: titulok z dolného pásu ide na spodok obrazu
+        assert_eq!(miesto_titulkov(hd, (1920, 800), [600, 950, 720, 90]), [600.0, 710.0, 720.0, 90.0]);
+        assert_eq!(miesto_titulkov(hd, (1920, 800), [600, 500, 720, 90]), [600.0, 360.0, 720.0, 90.0]);
+        // zmenšený film
+        assert_eq!(miesto_titulkov(hd, (1280, 720), [600, 900, 720, 90]), [400.0, 600.0, 480.0, 60.0]);
+        // nezmyselné rozmery nespôsobia pád
+        assert!((miesto_titulkov((0, 0), (100, 50), [9, 9, 4000, 10])[2] - 100.0).abs() < 0.01);
     }
 
     #[test]

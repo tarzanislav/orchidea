@@ -2,6 +2,7 @@
 //! Čo potrebuje slučka prehrávača od systému: kam ide zvuk, kam obraz a kto dekóduje. Vo Windows je za tým WASAPI
 //! a Direct3D, v skúškach náhrady s vlastným časom.
 
+use orchidea_formaty::pgs::Zobrazenie;
 use orchidea_media::r5::{MeranieZvuku, NastavenieHdmi, PaketVidea, SchopnostiHdmi, ZvukHdmi};
 use std::fmt;
 use std::time::Duration;
@@ -75,6 +76,8 @@ pub trait Platno<S> {
     fn ukaz_druhe_pole(&mut self) -> Result<bool, String> {
         Ok(true)
     }
+    /// Obrázky titulkov, ktoré od ďalšej snímky patria do obrazu (prázdne = žiadne).
+    fn obrazove_titulky(&mut self, _z: Zobrazenie) {}
 }
 
 /// Dekodér videa na vlastnom vlákne; nikdy nezdržiava.
