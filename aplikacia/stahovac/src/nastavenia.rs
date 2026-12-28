@@ -39,6 +39,9 @@ pub struct Nastavenia {
     pub presah_min: u32,
     /// kódy ISO 639 v poradí
     pub jazyky: Vec<String>,
+    /// vo fronte predvybrať len zvuk (titulky) v jazykoch z [`Self::jazyky`]; inak všetky (vlastník 28. 12. 2026)
+    pub len_moje_zvuk: bool,
+    pub len_moje_titulky: bool,
     pub posun_servera_min: Option<i32>,
     /// H469: adresa služby sledovania pozretého (`https://…`)
     pub sluzba_sledovania: Option<String>,
@@ -65,6 +68,8 @@ impl Default for Nastavenia {
             predstih_min: 5,
             presah_min: 10,
             jazyky: vec!["slk".into(), "ces".into()],
+            len_moje_zvuk: false,
+            len_moje_titulky: false,
             posun_servera_min: None,
             sluzba_sledovania: Some(ADRESA_HISTRY.into()),
             kapitoly: true,
@@ -105,6 +110,11 @@ impl Nastavenia {
             self.presah_min,
             self.jazyky.join(",")
         );
+        t.push_str(&format!(
+            "len_moje_zvuk={}\nlen_moje_titulky={}\n",
+            u8::from(self.len_moje_zvuk),
+            u8::from(self.len_moje_titulky)
+        ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
         }
@@ -134,6 +144,8 @@ impl Nastavenia {
                 "predstih_min" => n.predstih_min = v.parse().unwrap_or(n.predstih_min).min(120),
                 "presah_min" => n.presah_min = v.parse().unwrap_or(n.presah_min).min(240),
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
+                "len_moje_zvuk" => n.len_moje_zvuk = v == "1",
+                "len_moje_titulky" => n.len_moje_titulky = v == "1",
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
@@ -179,6 +191,8 @@ mod skusky {
             predstih_min: 3,
             presah_min: 20,
             jazyky: vec!["slk".into(), "eng".into()],
+            len_moje_zvuk: true,
+            len_moje_titulky: true,
             posun_servera_min: Some(60),
             sluzba_sledovania: Some("https://sledovanie.example".into()),
             kapitoly: false,

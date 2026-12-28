@@ -484,6 +484,8 @@ impl Riadenie {
             ("predstih_min", n.predstih_min.into()),
             ("presah_min", n.presah_min.into()),
             ("jazyky", n.jazyky.join(", ").into()),
+            ("len_moje_zvuk", n.len_moje_zvuk.into()),
+            ("len_moje_titulky", n.len_moje_titulky.into()),
             ("tempo", n.tempo.into()),
             ("kapitoly", n.kapitoly.into()),
             ("nazvoslovie", u32::from(cislo_nazvoslovia(n.nazvoslovie)).into()),
@@ -525,6 +527,17 @@ impl Riadenie {
                     return Err("Zadaj aspoň jeden jazyk, napríklad slk, ces.".into());
                 }
                 self.nastavenia.jazyky = v;
+                if self.nastavenia.len_moje_zvuk || self.nastavenia.len_moje_titulky {
+                    self.predvyber_stop();
+                }
+            }
+            "len_moje_zvuk" => {
+                self.nastavenia.len_moje_zvuk = h == "true";
+                self.predvyber_stop();
+            }
+            "len_moje_titulky" => {
+                self.nastavenia.len_moje_titulky = h == "true";
+                self.predvyber_stop();
             }
             "tempo" => {
                 self.nastavenia.tempo = h.parse().ok().filter(|t| *t <= 16).ok_or("Také tempo nie je.")?

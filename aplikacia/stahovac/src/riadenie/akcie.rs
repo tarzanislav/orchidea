@@ -419,6 +419,7 @@ impl Riadenie {
             Volba::NaStiahnutie => match std::fs::create_dir_all(t) {
                 Ok(()) if !t.is_empty() => {
                     self.nastavenia.na_stiahnutie = PathBuf::from(t);
+                    self.sledovac.nastav(&self.nastavenia.na_stiahnutie);
                     None
                 }
                 _ => Some("stiahnutie.nastavenie.chyba_priecinka"),

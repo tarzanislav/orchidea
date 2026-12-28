@@ -16,7 +16,7 @@ export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozas
 export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; nedostupne: Nedostupna[]; priecinok: string }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
-export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string }
+export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
   if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)

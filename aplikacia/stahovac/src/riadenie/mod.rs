@@ -210,6 +210,9 @@ pub struct Riadenie {
     /// čo sa stalo s reláciami z Večernice (súbor `stav-relacii.json`) a kedy sa naposledy pozrel priečinok a stav
     stav_vecernice: crate::stav_relacii::StavRelacii,
     vecernica_kedy: Option<std::time::Instant>,
+    /// moje TV stanice spoločné s Večernicou
+    moje_stanice: crate::moje_stanice::MojeStanice,
+    sledovac: crate::sledovac::Sledovac,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
@@ -314,7 +317,7 @@ impl Riadenie {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(0, 0, VelkostPisma::Bezne));
         let pamat = p.priecinok.join("pamat");
         let pracovnik = Pracovnik::spusti(p.ucet.as_ref(), &pamat, p.hodiny, zobud.clone());
-        let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud);
+        let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud.clone());
         let nastavenia = Nastavenia::nacitaj(&p.priecinok);
         rad.nastav_prebalenie(&nastavenia.jazyky, nastavenia.kapitoly, nastavenia.kapitoly_min);
         rad.nastav_tempo(nastavenia.tempo);
@@ -325,6 +328,7 @@ impl Riadenie {
         let _ = std::fs::create_dir_all(&nastavenia.priecinok);
         // H476b: priečinok výberov z Večernice (Videá\ORCHIDEA\Na stiahnutie) – ORCHIDEA z neho len číta
         let _ = std::fs::create_dir_all(&nastavenia.na_stiahnutie);
+        let sledovac = crate::sledovac::Sledovac::spusti(&nastavenia.na_stiahnutie, zobud);
         let (ucty, chybnych_uctov) = crate::ucty_stahovania::UctyStahovania::nacitaj(&p.priecinok, &p.ucty);
         let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
@@ -389,6 +393,8 @@ impl Riadenie {
             vecernica_hlasene: std::collections::HashSet::new(),
             stav_vecernice: crate::stav_relacii::StavRelacii::nacitaj(&pamat),
             vecernica_kedy: None,
+            moje_stanice: crate::moje_stanice::MojeStanice::nacitaj(&pamat),
+            sledovac,
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,

@@ -588,7 +588,11 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     assert_eq!(r.navrh().len(), 1, "druhá kontrola nič nepridá");
     assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T113000Z.json")).unwrap(), a1);
     assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T114500Z.json")).unwrap(), a2);
-    assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 4, "súbory Večernice sa nemažú, pribudol len stav");
+    assert_eq!(
+        std::fs::read_dir(&vst).unwrap().count(),
+        5,
+        "súbory Večernice sa nemažú, pribudol stav a stanice"
+    );
 
     // stav späť pre Večernicu: presne to, čo prišlo, a čo sa s tým deje
     let stav = |vst: &Path| std::fs::read_to_string(vst.join("stav-relacii.json")).unwrap();
@@ -632,6 +636,29 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     r.aktivovane();
     assert_eq!(r.navrh().len(), 1, "znova poslaná odobratá relácia sa vráti do frontu");
     assert!(stav(&vst).contains(&zaznam(vcera + 19 * 3600, "Večerná relácia", "pripravene")));
+
+    // moje TV stanice: zoznam z Večernice sa premietne do obľúbených, zmena v ORCHIDEI ide späť
+    let moje = |zmenene: i64, nazvy: &[&str]| {
+        let s: Vec<String> =
+            nazvy.iter().map(|n| format!(r#"{{"stanica":"v-{n}","nazovStanice":"{n}"}}"#)).collect();
+        let t = format!(
+            r#"{{"format":"moje-stanice","verzia":1,"zmenene":{zmenene},"stanice":[{}]}}"#,
+            s.join(",")
+        );
+        std::fs::write(vst.join("moje-stanice-vecernica.json"), t).unwrap();
+    };
+    moje(T - 60, &["Stanica s archívom", "Dolina"]);
+    r.aktivovane();
+    assert!(r.hlasenie().unwrap_or_default().contains("Moje TV stanice"), "{:?}", r.hlasenie());
+    r.zapni_pc(None);
+    let o = r.most(r#"{"prikaz":"stanice"}"#);
+    assert_eq!(o.matches(r#""oblubena":true"#).count(), 1, "{o}");
+    let nas = |vst: &Path| std::fs::read_to_string(vst.join("moje-stanice-orchidea.json")).unwrap();
+    assert!(nas(&vst).contains("Dolina"), "neznáma stanica sa nezahodí");
+    r.most(r#"{"prikaz":"oblubena","stanica":"x42"}"#);
+    r.aktivovane();
+    let t = nas(&vst);
+    assert!(t.contains(&format!(r#""zmenene":{T}"#)) && !t.contains("Stanica s archívom"), "{t}");
     nikde(&vst, &[HESLO, HESLO2, MENO, MENO2, "127.0.0.1", "http"]);
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());

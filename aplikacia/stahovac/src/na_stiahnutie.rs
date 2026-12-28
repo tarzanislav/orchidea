@@ -9,7 +9,8 @@
 //!   (`pamat/na-stiahnutie.txt`: meno, veľkosť a čas zmeny súboru; a kľúče relácií, ktoré už prevzala),
 //! - tá istá relácia môže byť vo viacerých súboroch – prevezme sa **raz** (kľúč: `idStanice`, inak stanica,
 //!   a začiatok a koniec); opakovaná v novom súbore je v [`NoveVybery::znova`],
-//! - `stav-relacii.json` v tom istom priečinku píše ORCHIDEA ([`crate::stav_relacii`]), výber to nie je.
+//! - `stav-relacii.json` ([`crate::stav_relacii`]) a `moje-stanice-*.json` ([`crate::moje_stanice`]) v tom istom
+//!   priečinku výbery nie sú.
 
 use crate::pamat::{riadok_textom, riadok_z_textu};
 use orchidea_tvprogram::Oznacene;
@@ -115,7 +116,10 @@ impl Spracovane {
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
-            .filter(|p| p.file_name().is_none_or(|m| m != crate::stav_relacii::MENO_SUBORU))
+            .filter(|p| {
+                let m = p.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+                m != crate::stav_relacii::MENO_SUBORU && !m.starts_with("moje-stanice-")
+            })
             .collect();
         cesty.sort();
         for c in cesty {
