@@ -11,6 +11,7 @@ use crate::farby::Hlbka;
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
 use crate::vystup::{Platno, Ukazane};
+use orchidea_farba::prekladanie::{self, Rovina};
 use orchidea_formaty::pgs::Zobrazenie;
 use orchidea_hevc::PopisObrazu;
 use std::sync::Arc;
@@ -114,8 +115,25 @@ impl PlatnoPlochy {
             Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
             Snimka::Pamat(s) => {
                 let krok = s.krok();
-                let r = Roviny { jas: s.jas(), krok_jasu: krok, farba: s.farba(), krok_farby: krok };
-                v.nahraj_z_pamate(r, prekladana)
+                match s.polia.filter(|_| !prekladana) {
+                    None => {
+                        let r = Roviny { jas: s.jas(), krok_jasu: krok, farba: s.farba(), krok_farby: krok };
+                        v.nahraj_z_pamate(r, prekladana)
+                    }
+                    // bez grafickej karty: jedno pole rozloží procesor, je to oveľa lacnejšie než program karty
+                    Some(horne_skor) => {
+                        let pole = prekladanie::poradie(horne_skor)[0];
+                        let rozloz = |vzorky, vyska| {
+                            prekladanie::bob(&Rovina { vzorky, sirka: krok, vyska, krok }, pole)
+                        };
+                        let vyska = s.vyska as usize;
+                        let (jas, farba) = (rozloz(s.jas(), vyska), rozloz(s.farba(), vyska.div_ceil(2)));
+                        v.nahraj_z_pamate(
+                            Roviny { jas: &jas, krok_jasu: krok, farba: &farba, krok_farby: krok },
+                            false,
+                        )
+                    }
+                }
             }
         }
     }
@@ -176,11 +194,12 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         if !self.volno() {
             return Ok(Ukazane::Nie);
         }
-        let (okno, popis, pole) = (s.okno(), s.popis(), s.prve_pole());
+        // polia rozkladá program karty; keď karta nie je, dvojnásobok snímok by procesor nestihol
+        let pole = s.prve_pole().filter(|_| !self.g.softverova);
+        let (okno, popis) = (s.okno(), s.popis());
         self.nahraj(s, pole.is_some()).map_err(chyba)?;
         self.odovzdaj(okno, &popis, pole).map_err(chyba)?;
-        // bez grafickej karty by dvojnásobok snímok zaťažil procesor naplno: stačí jedno pole, zuby na hranách nie sú
-        self.druhe = pole.filter(|_| !self.g.softverova).map(|p| (p.druhe(), okno, popis));
+        self.druhe = pole.map(|p| (p.druhe(), okno, popis));
         Ok(if self.druhe.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
 
