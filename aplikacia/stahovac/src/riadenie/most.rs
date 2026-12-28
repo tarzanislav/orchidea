@@ -64,6 +64,16 @@ fn slovo_kinovny(d: orchidea_tvprogram::DruhTitulu) -> &'static str {
 /// Chyba príkazu – text pre človeka.
 type Vysledok = Result<Json, String>;
 
+/// Skupiny staníc podľa krajiny, keď divák nemá IPTV.
+const KRAJINY: [(&str, &str); 6] = [
+    ("SK", "Slovenské stanice"),
+    ("CZ", "České stanice"),
+    ("PL", "Poľské stanice"),
+    ("HU", "Maďarské stanice"),
+    ("AT", "Rakúske stanice"),
+    ("DE", "Nemecké stanice"),
+];
+
 impl Riadenie {
     /// Vybaví príkaz rozhrania; odpoveď `{"ok": …}` alebo `{"chyba": "…"}`, vždy s poľom `oznam`, keď má program čo
     /// povedať.
@@ -124,6 +134,36 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "loga" => Ok(self.most_loga(j)),
+            // čitatelia verejných stránok bežia v rozhraní: povedia, čo vedia, a dostanú, čo je stiahnuté
+            "stranky" => {
+                let rozsah = |x: &&Json| {
+                    Some(crate::verejny_program::Rozsah {
+                        id: x.kluc("id")?.text()?,
+                        vpred: x.kluc("vpred")?.cele_so_znamienkom()?.clamp(0, 14),
+                        vcera: x.kluc("vcera")?.logicka()?,
+                    })
+                };
+                if let Some(z) = j.kluc("zdroje") {
+                    self.verejne_stranky.nastav_rozsahy(z.prvky().iter().filter_map(rozsah).collect());
+                }
+                let v = self.verejne_stranky.cakaju().into_iter();
+                Ok(Json::Pole(v.map(|(id, d)| obj(vec![("id", id.into()), ("den", d.into())])).collect()))
+            }
+            "stranka" => Ok(volitelny(self.verejne_stranky.stranka(&text("id"), &text("den")).as_deref())),
+            "stranka_precitana" => {
+                let dni = j.kluc("dni").unwrap_or(&Json::Null);
+                self.verejne_stranky.precitane(&text("id"), &text("den"), dni).map(|()| Json::Null)
+            }
+            "stranky_riadky" => {
+                Ok(self.verejne_stranky.riadky(televizny_den(self.teraz() + 5 * 3600, self.pasmo_min)))
+            }
+            "stranky_program" => {
+                let p = j.kluc("program").ok_or("chýba program")?;
+                let c = self.priecinok.join("pamat").join(super::ucty::SUBOR_VEREJNEHO);
+                std::fs::write(&c, p.zapis()).map_err(|e| format!("Program sa nepodarilo uložiť ({e})."))?;
+                self.program_verejny.skontroluj(&c, &self.zobud);
+                Ok(Json::Null)
+            }
             "stahovanie" => Ok(self.most_stahovanie()),
             "uloha" => {
                 let id = cislo("id").and_then(|x| u64::try_from(x).ok()).ok_or("chýba číslo úlohy")?;
@@ -208,7 +248,8 @@ impl Riadenie {
     fn most_stav(&self) -> Json {
         let teraz = self.teraz();
         let caka = |u: &Uloha| !matches!(u.stav, StavUlohy::Hotova);
-        let nacitane = self.pc().is_some_and(super::pc::Pc::ma_stanice);
+        let bez_iptv = self.program_bez_iptv();
+        let nacitane = bez_iptv.is_some() || self.pc().is_some_and(super::pc::Pc::ma_stanice);
         obj(vec![
             ("teraz", teraz.into()),
             ("pasmo_min", i64::from(self.pasmo_min).into()),
@@ -220,15 +261,54 @@ impl Riadenie {
             ("v_rade", (self.rad.snimka().iter().filter(|u| caka(u)).count() as u64).into()),
             ("navrh", (self.navrh.len() as u64).into()),
             ("verzia", env!("CARGO_PKG_VERSION").into()),
+            // verejné stránky staníc, ktoré čakajú na čitateľa; „nejdu“ = zatiaľ sa nenačítala ani jedna
+            ("stranky", (self.verejne_stranky.cakaju().len() as u64).into()),
+            ("stranky_nejdu", self.verejne_stranky.nejde().into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",
-                self.oblubene.stanice.iter().map(u64::to_string).collect::<Vec<_>>().join(",").into(),
+                match bez_iptv {
+                    Some(o) => o.stanice().map(|s| s.id.as_str()).collect::<Vec<_>>().join(",").into(),
+                    None => {
+                        self.oblubene.stanice.iter().map(u64::to_string).collect::<Vec<_>>().join(",").into()
+                    }
+                },
             ),
         ])
     }
 
+    /// Program staníc pre diváka bez IPTV: čo má Večernica, inak z verejných stránok.
+    fn program_bez_iptv(&self) -> Option<&crate::program_vecernice::Obsah> {
+        let zdroje = [&self.program_vecernice, &self.program_verejny];
+        let cerstvy = zdroje.iter().find(|p| p.cerstvy() && p.obsah().is_some());
+        let p = cerstvy.or_else(|| zdroje.iter().rev().find(|p| p.obsah().is_some()))?;
+        p.obsah().filter(|o| self.ucet.is_none() && o.stanic() > 0)
+    }
+
     fn most_stanice(&self) -> Json {
+        if let Some(o) = self.program_bez_iptv() {
+            let v = o.stanice().enumerate().map(|(i, s)| {
+                obj(vec![
+                    ("kluc", format!("v{}", s.id).into()),
+                    ("meno", s.nazov.as_str().into()),
+                    ("cislo", (i as u64 + 1).into()),
+                    ("archiv", 0u64.into()),
+                    ("kategoria", volitelny(s.krajina.as_deref())),
+                    ("logo", false.into()),
+                    ("oblubena", false.into()),
+                    ("poradie", Json::Null),
+                ])
+            });
+            let je = |k: &str| o.stanice().any(|s| s.krajina.as_deref() == Some(k));
+            let krajiny = KRAJINY
+                .iter()
+                .filter(|(k, _)| je(k))
+                .map(|(k, m)| obj(vec![("id", (*k).into()), ("meno", (*m).into())]));
+            return obj(vec![
+                ("kategorie", Json::Pole(krajiny.collect())),
+                ("stanice", Json::Pole(v.collect())),
+            ]);
+        }
         let poradie = |id: u64| self.oblubene.stanice.iter().position(|x| *x == id);
         let kategorie = self
             .pc_kategorie(super::pc::SekciaPc::TvProgram)
@@ -270,6 +350,9 @@ impl Riadenie {
             if !ma && let Ok(i) = self.most_stanica(k) {
                 chybaju.push((k.clone(), self.stanice[i].id));
             }
+        }
+        if self.ucet.is_none() {
+            return self.most_program_bez_iptv(kluce, dnes, den, teraz);
         }
         self.pracovnik.nastav_program_tv(chybaju);
         let zapnute = self.nastavenia.kinovna();
@@ -320,6 +403,47 @@ impl Riadenie {
                 ]))
             })
             .collect();
+        obj(vec![
+            ("dnes", dnes.into()),
+            ("den", den.into()),
+            ("teraz", teraz.into()),
+            ("stanice", Json::Pole(stanice)),
+        ])
+    }
+
+    /// Program bez IPTV: relácie sa dajú len pozrieť v programe, nie stiahnuť.
+    fn most_program_bez_iptv(&mut self, kluce: &[String], dnes: i64, den: i64, teraz: i64) -> Json {
+        let mut hladac = std::mem::take(&mut self.v_kinovni);
+        hladac.obnov(&self.kinovna.stav());
+        let zapnute = self.nastavenia.kinovna();
+        let stanice = kluce
+            .iter()
+            .map(|k| {
+                let r = self.program_bez_iptv().and_then(|o| o.relacie(k.strip_prefix('v')?));
+                let v = r.unwrap_or_default().iter().filter(|r| televizny_den(r.od, self.pasmo_min) == den);
+                let v = v.map(|r| {
+                    obj(vec![
+                        ("od", r.od.into()),
+                        ("do", r.do_.into()),
+                        ("nazov", r.nazov.as_str().into()),
+                        ("podnazov", volitelny(r.podnazov.as_deref())),
+                        ("opis", volitelny(r.opis.as_deref())),
+                        ("rok", r.rok.map_or(Json::Null, |x| i64::from(x).into())),
+                        ("druh", volitelny(super::pc::kreslenie::program::slovo_druhu(r))),
+                        ("stav", "program".into()),
+                        ("popis", Json::Null),
+                        ("podiel", Json::Null),
+                        ("kinovna", volitelny(hladac.najdi(r, zapnute).map(slovo_kinovny))),
+                    ])
+                });
+                obj(vec![
+                    ("kluc", k.as_str().into()),
+                    ("chyba", false.into()),
+                    ("relacie", Json::Pole(v.collect())),
+                ])
+            })
+            .collect();
+        self.v_kinovni = hladac;
         obj(vec![
             ("dnes", dnes.into()),
             ("den", den.into()),

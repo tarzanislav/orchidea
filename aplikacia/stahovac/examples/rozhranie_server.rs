@@ -61,6 +61,49 @@ fn hodiny() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Verejná stránka stanice s vymysleným programom (tvar JOJ a hudobnej slučky), ostatné servery „neodpovedajú“.
+fn stranka_stanice(adresa: &str) -> Result<(u16, String), String> {
+    let den = adresa.rsplit('=').next().unwrap_or_default();
+    let mut c = den.split('-').filter_map(|x| x.parse::<i64>().ok());
+    let (Some(r), Some(m), Some(d)) = (c.next(), c.next(), c.next()) else { return Err("nejde".into()) };
+    let zaciatok = orchidea_pomocky::datum::dni_z_datumu(r, m as u32, d as u32) * 86_400 + 4 * 3600;
+    let cas = |t: i64| {
+        let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(t.div_euclid(86_400));
+        let s = t.rem_euclid(86_400);
+        format!("{r:04}-{m:02}-{d:02}T{:02}:{:02}:00Z", s / 3600, s / 60 % 60)
+    };
+    if adresa.contains("joj.sk") {
+        let stanica = |id: usize| {
+            let (mut v, mut t, mut i) = (Vec::new(), zaciatok, id * 5);
+            while t < zaciatok + 86_400 {
+                let (n, o, min) = RELACIE[i % RELACIE.len()];
+                v.push(format!(
+                    r#"{{"title":"{n}","description":"{o}","start_at":"{}","end_at":"{}"}}"#,
+                    cas(t),
+                    cas(t + min * 60)
+                ));
+                (t, i) = (t + min * 60, i + 1);
+            }
+            format!(r#""{id}":[{}]"#, v.join(","))
+        };
+        let v: Vec<_> = [1, 2, 3, 5, 6, 10, 11, 12, 15, 16].map(stanica).into();
+        return Ok((200, format!("{{{}}}", v.join(","))));
+    }
+    if adresa.contains("rebel") || adresa.contains("relax") {
+        let v: Vec<_> = (0..12)
+            .map(|h| format!(r#"<tr><td class="text-muted">{:02}:20</td><th><div><span class="mr-3 text-nowrap">Hudba {h}</span></div></th></tr>"#, h * 2))
+            .collect();
+        return Ok((
+            200,
+            format!(
+                r#"<div data-program><h2 class="mt-0">Den {d}. {m}. {r}</h2><table><tbody>{}</tbody></table></div>"#,
+                v.join("")
+            ),
+        ));
+    }
+    Err("nejde".into())
+}
+
 fn program(id: u64) -> Odpoved {
     let teraz = hodiny();
     let den = (teraz / 86_400) * 86_400 - 3600 + 5 * 3600;
@@ -216,6 +259,7 @@ fn main() -> std::io::Result<()> {
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
+        verejne: Box::new(stranka_stanice),
     };
     let udalosti: Udalosti = Arc::default();
     let u = udalosti.clone();

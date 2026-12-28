@@ -46,6 +46,7 @@ pub fn prostredie() -> Option<Prostredie> {
         vyber_priecinka: false,
         tajne: crate::tajne::DPAPI,
         ucty: crate::ucty_stahovania::DPAPI,
+        verejne: crate::verejny_program::zo_siete(),
     })
 }
 

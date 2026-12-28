@@ -18,6 +18,8 @@ export const app = $state({
   viditelne: [] as string[],
   skupina: null as string | null,
   sprava: '',
+  /** divák bez IPTV si otvoril prihlásenie */
+  prihlasenie: false,
   rezim: (pamat.citaj('rezim') ?? 'den') as Rezim,
   tema: pamat.citaj('tema') ?? 'phalaenopsis',
 })
@@ -73,7 +75,9 @@ export function obnov(): Promise<void> {
         if (app.stav.stanice && (!app.stanice.length || nacitane !== zdroj)) {
           nacitane = zdroj
           await obnovStanice()
-        }
+        } else if (!app.stav.stanice) app.stanice = []
+        if (app.stav.ucet) app.prihlasenie = false
+        else void import('./stranky').then((m) => m.spracuj(app.stav!.stranky)).catch((e: Error) => oznam(e.message))
         app.stahovanie = await prikaz<Stahovanie>('stahovanie')
         if (app.stranka === 'program') await obnovProgram()
       } catch (e) {

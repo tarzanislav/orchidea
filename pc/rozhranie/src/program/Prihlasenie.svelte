@@ -24,7 +24,7 @@
     <label>Meno<input id="meno" bind:value={meno} autocomplete="off" spellcheck="false" disabled={overuje} /></label>
     <label>Heslo<input id="heslo" type="password" bind:value={heslo} autocomplete="off" disabled={overuje} /></label>
     {#if chyba}<p class="chyba" role="alert">{chyba}</p>{/if}
-    <div class="tlacidla"><button class="tl hlavne velke" disabled={overuje}>{overuje ? 'Overujem …' : 'Prihlásiť'}</button>{#if app.stav?.ucet}<button type="button" class="tl velke" onclick={() => urob('zrus_prihlasenie')}>Späť</button>{/if}</div>
+    <div class="tlacidla"><button class="tl hlavne velke" disabled={overuje}>{overuje ? 'Overujem …' : 'Prihlásiť'}</button><button type="button" class="tl velke" onclick={() => { app.prihlasenie = false; void urob('zrus_prihlasenie') }}>Späť</button></div>
   </form>
 </div>
 

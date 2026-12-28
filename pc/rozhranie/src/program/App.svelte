@@ -18,7 +18,7 @@
 
 <svelte:window onkeydown={(e) => { const k = karty[+e.key - 1]; if (e.altKey && k) { e.preventDefault(); chod(k[0]) } }} oncontextmenu={(e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault() }} />
 
-{#if app.stav?.prihlasit}
+{#if app.stav?.prihlasit && (app.stav.ucet || app.prihlasenie)}
   <Prihlasenie />
 {:else if app.stav}
   <div class="okno">

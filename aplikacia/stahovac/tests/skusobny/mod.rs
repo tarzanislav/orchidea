@@ -196,6 +196,11 @@ pub fn ulozisko_uctov() -> orchidea_stahovac::ucty_stahovania::UloziskoUctov {
     }
 }
 
+/// Verejné stránky staníc sa v skúškach nikdy nesťahujú.
+pub fn bez_stranok() -> orchidea_stahovac::verejny_program::Stiahni {
+    Box::new(|_| Err("v skúške nie".into()))
+}
+
 /// Začiatok dňa (UTC) pre dátum.
 pub fn den(r: i64, m: u32, d: u32) -> i64 {
     orchidea_pomocky::datum::dni_z_datumu(r, m, d) * 86_400

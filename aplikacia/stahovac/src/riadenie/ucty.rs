@@ -55,6 +55,9 @@ pub fn text_stavu(s: &StavOverenia) -> String {
     }
 }
 
+/// Program zložený z verejných stránok staníc (`program-stanic`, zapíše ho rozhranie).
+pub(super) const SUBOR_VEREJNEHO: &str = "program-verejny.json";
+
 impl Riadenie {
     /// Účty na sťahovanie pre rad (v poradí) – a účet na pozeranie; strop z nastavení.
     pub(super) fn nastav_ucty_radu(&self) {
@@ -487,7 +490,11 @@ impl Riadenie {
             self.vecernica_kedy = Some(Instant::now());
             self.skontroluj_vecernicu();
             self.zosulad_moje_stanice();
-            self.program_vecernice.skontroluj(&self.nastavenia.na_stiahnutie, &self.zobud);
+            let subor = self.nastavenia.na_stiahnutie.join(crate::program_vecernice::SUBOR);
+            self.program_vecernice.skontroluj(&subor, &self.zobud);
+            // čo už Večernica stiahla, sa druhý raz nesťahuje; s IPTV má program poskytovateľ
+            self.program_verejny.skontroluj(&self.priecinok.join("pamat").join(SUBOR_VEREJNEHO), &self.zobud);
+            self.verejne_stranky.zapni(self.ucet.is_none() && !self.program_vecernice.cerstvy());
         }
         if hned || uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
             self.obnov_stav_vecernice();

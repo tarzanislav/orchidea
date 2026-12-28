@@ -56,8 +56,8 @@ fn ano(j: &Json, k: &str) -> bool {
     j.kluc(k).and_then(Json::logicka).unwrap_or(false)
 }
 
-fn spusti() -> (Skuska, Server) {
-    let d = std::env::temp_dir().join(format!("orchidea-most-{}", std::process::id()));
+fn spusti(meno: &str, verejne: orchidea_stahovac::verejny_program::Stiahni) -> (Skuska, Server) {
+    let d = std::env::temp_dir().join(format!("orchidea-most-{meno}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("nastavenia.txt"), format!("priecinok={}\n", d.join("videa").display())).unwrap();
@@ -71,6 +71,7 @@ fn spusti() -> (Skuska, Server) {
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
+        verejne,
     };
     let (vypis, ziadosti) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(Vec::new())));
     let (v, z) = (vypis.clone(), ziadosti.clone());
@@ -86,7 +87,7 @@ fn spusti() -> (Skuska, Server) {
 
 #[test]
 fn cele_rozhranie() {
-    let (s, server) = spusti();
+    let (s, server) = spusti("cele", skusobny::bez_stranok());
     let prihlas = |heslo: &str| {
         format!(r#"{{"prikaz":"prihlas","server":"{}","meno":"{MENO}","heslo":"{heslo}"}}"#, server.adresa())
     };
@@ -159,4 +160,46 @@ fn cele_rozhranie() {
     s.h.ukonci();
     let v = s.vypis.lock().unwrap();
     assert!(!v.is_empty() && !v.contains(HESLO) && !v.contains(MENO) && !v.contains(KLUC));
+}
+
+/// Bez IPTV: rozhranie povie, čo vie čítať, stránky sa stiahnu, prečítajú a program sa ukáže. Nič sa nedá stiahnuť.
+#[test]
+fn program_bez_iptv() {
+    let (s, _server) = spusti("bez", Box::new(|_| Ok((200, "<p>stránka</p>".into()))));
+    let stav = r#"{"prikaz":"stav"}"#;
+    let o = s.ok(stav);
+    assert!(ano(&o, "prihlasit") && !ano(&o, "ucet") && !ano(&o, "stanice"));
+    let zdroje = r#"{"prikaz":"stranky","zdroje":[{"id":"ta3","vpred":7,"vcera":true},{"id":"x","vpred":1,"vcera":true}]}"#;
+    s.ok(zdroje);
+    s.cakaj(stav, |o| o.kluc("stranky").and_then(Json::cele) == Some(1));
+    let caka = s.ok(r#"{"prikaz":"stranky"}"#);
+    let den = caka.prvky()[0].kluc("den").and_then(Json::text).unwrap();
+    let o = s.ok(&format!(r#"{{"prikaz":"stranka","id":"ta3","den":"{den}"}}"#));
+    assert_eq!(o.text().as_deref(), Some("<p>stránka</p>"));
+    s.ok(&format!(
+        r#"{{"prikaz":"stranka_precitana","id":"ta3","den":"{den}","dni":{{"{den}":[{{"nazov":"Ráno"}}]}}}}"#
+    ));
+    assert_eq!(s.ok(r#"{"prikaz":"stranky"}"#).prvky().len(), 0);
+    // skúšobné hodiny stoja na T, skutočný deň je iný: riadky sa preto porovnajú len počtom
+    assert!(s.ok(r#"{"prikaz":"stranky_riadky"}"#).prvky().len() <= 1);
+    s.ok(&format!(
+        r#"{{"prikaz":"stranky_program","program":{{"format":"program-stanic","verzia":1,
+        "stanice":[{{"id":"javor","nazov":"Javor","krajina":"SK"}},{{"id":"dolina","nazov":"Dolina"}}],
+        "relacie":[{{"stanica":"javor","od":{},"do":{},"nazov":"Lipový med","rok":2012,"druh":"film"}}]}}}}"#,
+        T - 600,
+        T + 600
+    ));
+    s.cakaj(stav, |o| ano(o, "stanice"));
+    let st = s.ok(r#"{"prikaz":"stanice"}"#);
+    let v = st.kluc("stanice").unwrap().prvky();
+    assert_eq!((v.len(), v[0].kluc("kluc").and_then(Json::text).as_deref()), (1, Some("vjavor")));
+    assert_eq!(st.kluc("kategorie").unwrap().zapis(), r#"[{"id":"SK","meno":"Slovenské stanice"}]"#);
+    let o = s.ok(r#"{"prikaz":"program","stanice":["vjavor"],"den":0}"#);
+    let r = o.kluc("stanice").unwrap().prvky()[0].kluc("relacie").unwrap().prvky()[0].clone();
+    let pole = |k: &str| r.kluc(k).and_then(Json::text);
+    assert_eq!((pole("nazov").as_deref(), pole("stav").as_deref()), (Some("Lipový med"), Some("program")));
+    let klik = format!(r#"{{"prikaz":"relacia","stanica":"vjavor","od":{},"urob":"klik"}}"#, T - 600);
+    s.prikaz(&klik);
+    assert_eq!(s.ok(r#"{"prikaz":"stahovanie"}"#).kluc("navrh").unwrap().prvky().len(), 0);
+    s.h.ukonci();
 }

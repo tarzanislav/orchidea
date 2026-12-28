@@ -89,6 +89,8 @@ pub struct Prostredie {
     pub tajne: crate::tajne::UloziskoTajnych,
     /// H476: účty na sťahovanie (Windows: DPAPI, [`crate::ucty_stahovania::DPAPI`])
     pub ucty: crate::ucty_stahovania::UloziskoUctov,
+    /// verejné stránky staníc ([`crate::verejny_program::zo_siete`])
+    pub verejne: crate::verejny_program::Stiahni,
 }
 
 impl std::fmt::Debug for Prostredie {
@@ -182,6 +184,11 @@ pub struct Riadenie {
     /// program od poskytovateľa tak, ako prišiel; `program_tv` je doplnený z Večernice
     program_sluzby: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
     program_vecernice: crate::program_vecernice::ProgramVecernice,
+    /// verejné stránky staníc, keď divák nemá IPTV: sťahovanie a zložený program
+    verejne_stranky: crate::verejny_program::VerejnyProgram,
+    program_verejny: crate::program_vecernice::ProgramVecernice,
+    /// koľko stránok čaká na čitateľa a či sa nedá načítať nič (rozhranie sa to dozvie ako zmenu)
+    stranky_cakaju: (usize, bool),
     zobud: Zobud,
     /// stanice, ktorým server program nedal – kedy sa ho smie okno spýtať znova
     program_tv_znova: std::collections::HashMap<String, i64>,
@@ -382,6 +389,14 @@ impl Riadenie {
             program_tv: std::collections::HashMap::new(),
             program_sluzby: std::collections::HashMap::new(),
             program_vecernice: crate::program_vecernice::ProgramVecernice::default(),
+            verejne_stranky: crate::verejny_program::VerejnyProgram::spusti(
+                &pamat,
+                p.pasmo_min,
+                p.verejne,
+                zobud.clone(),
+            ),
+            program_verejny: crate::program_vecernice::ProgramVecernice::default(),
+            stranky_cakaju: (0, false),
             zobud: zobud.clone(),
             program_tv_znova: std::collections::HashMap::new(),
             historia_zadana: 0,
@@ -686,6 +701,14 @@ impl Riadenie {
         self.sleduj_vecernicu();
         if self.program_vecernice.prevezmi() {
             self.dopln_program_tv();
+        }
+        if self.program_verejny.prevezmi() {
+            self.zmena = true;
+        }
+        let v = (self.verejne_stranky.cakaju().len(), self.verejne_stranky.nejde());
+        if v != self.stranky_cakaju {
+            self.stranky_cakaju = v;
+            self.zmena = true;
         }
         self.zmena |= self.kinovna.vezmi_zmenu();
         self.zmena

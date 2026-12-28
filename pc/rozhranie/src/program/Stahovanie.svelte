@@ -2,6 +2,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Kvet from '../komponenty/Kvet.svelte'
   import { tok, trvanie, velkost } from '../lib/slovnik'
+  import BezIptv from './BezIptv.svelte'
   import Front from './Front.svelte'
   import type { Uloha } from './most'
   import { app, riadok, urob } from './stav.svelte'
@@ -26,7 +27,7 @@
 <div class="stranka posuv">
   <div class="hlava"><h1>Sťahovanie</h1>{#if rychlost}<span class="tlmene cisla">{tok(rychlost / 1e6)}</span>{/if}<span class="volno"></span>
     <button class="tl" onclick={() => urob('otvor_priecinok')}><Ikona meno="priecinok" v={18} />Otvoriť priečinok</button></div>
-  <Front siroky />
+  {#if app.stav?.ucet || app.stahovanie?.navrh.length}<Front siroky />{:else}<BezIptv />{/if}
   {#if app.stahovanie?.cakajuce.length}<p class="cakaju tlmene">Po odvysielaní pribudnú: {app.stahovanie.cakajuce.map((c) => `${c.nazov} (${c.kedy})`).join(', ')}</p>{/if}
   {#if bezia.length}
     <h2 class="medzi">Sťahuje sa</h2>

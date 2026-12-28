@@ -1,0 +1,41 @@
+name: Verejné stránky staníc – skúška
+
+# Overí, že program ORCHIDEY stiahne a prečíta skutočné verejné stránky staníc. Každú stránku stiahne raz. Vypíšu sa
+# len počty, program staníc sa neukladá nikam. Púšťa sa iba pri zmene sťahovania alebo čitateľov.
+on:
+  push:
+    branches: ["pc-rozhranie", "main"]
+    paths:
+      - "aplikacia/stahovac/src/verejny_program.rs"
+      - "aplikacia/stahovac/examples/verejne_stranky.rs"
+      - "pc/rozhranie/src/vecernica/**"
+      - "pc/rozhranie/nastroje/skuska-stranok.mjs"
+      - ".github/workflows/verejne-stranky.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: verejne-stranky
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  skuska:
+    name: Stiahnuť a prečítať
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Čitatelia sú rovnakí ako vo Večernici
+        working-directory: pc/rozhranie
+        run: python3 -I nastroje/vecernica.py
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Stiahnuť
+        run: cargo run -p orchidea-stahovac --example verejne_stranky -- "$RUNNER_TEMP/s" $(node pc/rozhranie/nastroje/skuska-stranok.mjs)
+      - name: Prečítať
+        run: node pc/rozhranie/nastroje/skuska-stranok.mjs "$RUNNER_TEMP/s/stranky"

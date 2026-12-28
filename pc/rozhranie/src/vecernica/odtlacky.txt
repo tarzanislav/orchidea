@@ -1,0 +1,6 @@
+1e4de3dd0a0633631b6ffcb172f99cfeee2d46a713a9327f254722022c116dae  03-data/schema/program.ts
+d0a16bd9ce7283c28b24864bb53069a4709a1d4d803ac0bc8a09e6e061de46e3  04-jadro/src/hladanie/slovnik.ts
+66eed9fa68c9f3dc1bfab06094100fa5131e618689cc8d3a141271d005481b27  04-jadro/src/hladanie/text.ts
+b8620423f44f3cc9dd39c8df0198aa620f793e866cbd214566e1fdf3dc351fcc  04-jadro/src/program/krajiny.ts
+62a539341b6f9bfd94236cf2dedd23712cbad72a347a4bed00f7ddd53d6ee7eb  04-jadro/src/program/temy.ts
+a9a5fa9c747d974384f916445d618f30037abae07805c2895cf73eba3b6acd4d  04-jadro/src/zdroje/stranky.ts

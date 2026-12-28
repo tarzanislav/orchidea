@@ -70,6 +70,7 @@ pub mod tajne;
 pub mod tmdb;
 pub mod ucet;
 pub mod ucty_stahovania;
+pub mod verejny_program;
 
 pub use katalog::{Katalog, StavUctu};
 pub use rozhranie::{Aplikacia, Konzola, Vykonavac};

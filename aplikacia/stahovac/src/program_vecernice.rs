@@ -10,10 +10,11 @@ use orchidea_tvprogram::{Program, Relacia, Stanica, citaj_json_programu, spoj_pr
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub const SUBOR: &str = "program-vecernica.json";
 const NAJVIAC_BAJTOV: u64 = 64 << 20;
+const CERSTVY: Duration = Duration::from_secs(36 * 3600);
 
 type Znak = (u64, SystemTime);
 
@@ -48,6 +49,15 @@ impl Obsah {
 
     pub fn stanic(&self) -> usize {
         self.relacie.len()
+    }
+
+    /// Stanice s programom v poradí súboru.
+    pub fn stanice(&self) -> impl Iterator<Item = &Stanica> {
+        self.stanice.iter().filter(|s| self.relacie.contains_key(&s.id))
+    }
+
+    pub fn relacie(&self, stanica: &str) -> Option<&[Relacia]> {
+        self.relacie.get(stanica).map(Vec::as_slice)
     }
 
     /// Relácie stanice poskytovateľa podľa trvalého označenia, inak názvu.
@@ -91,9 +101,15 @@ impl ProgramVecernice {
         self.obsah.as_deref()
     }
 
+    /// Súbor je z posledného dňa a pol (Večernica ho obnovuje denne).
+    pub fn cerstvy(&self) -> bool {
+        let s = self.stav.lock().unwrap_or_else(PoisonError::into_inner);
+        s.znak.and_then(|(_, t)| t.elapsed().ok()).is_some_and(|v| v < CERSTVY)
+    }
+
     /// Zmenený súbor začne čítať na pozadí; po dočítaní zobudí riadenie.
-    pub fn skontroluj(&self, priecinok: &Path, zobud: &Arc<dyn Fn() + Send + Sync>) {
-        let c = priecinok.join(SUBOR);
+    pub fn skontroluj(&self, c: &Path, zobud: &Arc<dyn Fn() + Send + Sync>) {
+        let c = c.to_path_buf();
         let Some(m) = std::fs::metadata(&c).ok().filter(|m| m.len() <= NAJVIAC_BAJTOV) else { return };
         let Ok(cas) = m.modified() else { return };
         let znak = (m.len(), cas);
