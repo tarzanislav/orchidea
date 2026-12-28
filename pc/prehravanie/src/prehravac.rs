@@ -415,7 +415,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let hned = b.caka_prvu && b.p.cakajucich_snimok() > 0;
         let o = match obnova {
             Some(o) => o,
-            None if hned => Obnova { monotonny_ns: t, perioda_ns: OBNOVA_NS },
+            // ukáže sa asi o jeden a pol obnovy ako každá iná; hodiny bez zvuku začínajú práve týmto časom
+            None if hned => Obnova { monotonny_ns: t + OBNOVA_NS * 3 / 2, perioda_ns: OBNOVA_NS },
             None => return Ok(()),
         };
         if self.pauza && !hned {

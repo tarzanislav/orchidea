@@ -417,6 +417,14 @@ fn film_zahra_vsetko_a_obraz_sedi_so_zvukom() {
 }
 
 #[test]
+fn film_bez_zvuku_nevynecha_ani_prvu_snimku() {
+    let mut x = Pokus::novy(|| Subor::novy(true, false, false), vec![], None);
+    x.bez(11 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.pocty.vynechanych, stav.pocty.zobrazenych), (Faza::Skoncene, 0, 240));
+}
+
+#[test]
 fn pozastavene_nic_neberie() {
     let mut x = Pokus::novy(film, vec![true], None);
     x.bez(3 * S);

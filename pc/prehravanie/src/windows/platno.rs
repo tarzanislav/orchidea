@@ -3,7 +3,7 @@
 
 use super::grafika::Grafika;
 use super::h264::SnimkaKarty;
-use super::obraz::{KresleneVideo, Pole, Roviny};
+use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
 use crate::dekodovanie::Pozicana;
 use crate::softver::SnimkaPamate;
@@ -60,6 +60,7 @@ pub struct PlatnoPlochy {
     volno: HANDLE,
     /// voľné miesto je už zabraté, ale snímka sa doň ešte nedala
     zabrate: bool,
+    kreslenie: Kreslenie,
     video: Option<KresleneVideo>,
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
     /// čo sa má nakresliť ako druhé pole poslednej snímky
@@ -69,21 +70,23 @@ pub struct PlatnoPlochy {
 }
 
 impl PlatnoPlochy {
-    pub fn nove(g: &Grafika, plocha: Arc<Plocha>) -> Self {
+    pub fn nove(g: &Grafika, plocha: Arc<Plocha>) -> Result<Self> {
+        let kreslenie = Kreslenie::nove(g)?;
         let retaz = plocha.retaz();
         // SAFETY: reťaz má príznak čakania; objekt patrí nám a zatvorí sa v Drop
         let volno = unsafe { retaz.GetFrameLatencyWaitableObject() };
-        Self {
+        Ok(Self {
             g: g.clone(),
             plocha,
             retaz,
             volno,
             zabrate: false,
+            kreslenie,
             video: None,
             ciel: None,
             druhe: None,
             tvar: None,
-        }
+        })
     }
 
     pub fn nastav_tvar(&mut self, tvar: Option<(u32, u32)>) {
@@ -97,8 +100,8 @@ impl PlatnoPlochy {
         };
         let v = match self.video.take().filter(|v| v.je_z_karty() == kartou && v.rozmer() == rozmer) {
             Some(v) => v,
-            None if kartou => KresleneVideo::z_karty(&self.g, rozmer.0, rozmer.1)?,
-            None => KresleneVideo::z_pamate(&self.g, rozmer.0, rozmer.1)?,
+            None if kartou => KresleneVideo::z_karty(&self.kreslenie, rozmer.0, rozmer.1)?,
+            None => KresleneVideo::z_pamate(&self.kreslenie, rozmer.0, rozmer.1)?,
         };
         let v = self.video.insert(v);
         match s {
@@ -138,8 +141,8 @@ impl PlatnoPlochy {
     /// Nakreslí poslednú prevzatú snímku a odovzdá ju obrazovke.
     fn odovzdaj(&mut self, okno: [u32; 4], popis: &PopisObrazu, pole: Option<Pole>) -> Result<()> {
         self.priprav_ciel((okno[2], okno[3]), popis)?;
-        if let (Some(v), Some((c, _))) = (&mut self.video, &self.ciel) {
-            v.kresli(c, okno, popis, pole)?;
+        if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
+            v.kresli(c, okno, popis, pole);
         }
         // SAFETY: platná reťaz
         unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };

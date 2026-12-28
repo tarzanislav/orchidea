@@ -163,7 +163,7 @@ impl Dekodovac for Dekoduje {
 
 type SluckaWindows = Slucka<VlaknoDekodera<Snimka>, PlatnoPlochy>;
 
-fn slucka(n: Nastavenie, zvonec: &Zvonec) -> SluckaWindows {
+fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let (g, z, karta) = (n.grafika.clone(), zvonec.clone(), n.karta && !n.grafika.softverova);
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
         let (g, z) = (g.clone(), z.clone());
@@ -180,11 +180,11 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> SluckaWindows {
         };
         Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()))
     };
-    let platno = PlatnoPlochy::nove(&n.grafika, n.plocha);
+    let platno = PlatnoPlochy::nove(&n.grafika, n.plocha)?;
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
-    s
+    Ok(s)
 }
 
 /// Rytmus skladania obrazovky podľa systému.
@@ -218,15 +218,19 @@ fn hraj(
     zvonec: &Zvonec,
     hlas: &(dyn Fn(Stav) + Send),
 ) {
+    let zlyhanie = |e: String| hlas(Stav { faza: Faza::Chyba(e), ..Stav::default() });
     let _com = match Com::zapni() {
         Ok(c) => c,
-        Err(e) => return hlas(Stav { faza: Faza::Chyba(e.to_string()), ..Stav::default() }),
+        Err(e) => return zlyhanie(e.to_string()),
     };
     let mut poradie = 0u32;
     // SAFETY: platný názov úlohy; prehrávanie má v systéme prednosť pred bežnými vláknami
     let uloha = unsafe { AvSetMmThreadCharacteristicsW(w!("Playback"), &mut poradie) }.ok();
     let od = n.od_ns;
-    let mut s = slucka(n, zvonec);
+    let mut s = match slucka(n, zvonec) {
+        Ok(s) => s,
+        Err(e) => return zlyhanie(e.to_string()),
+    };
     hlas(s.stav(cas::teraz_ns()));
     s.zacni(od, cas::teraz_ns());
     let stav = s.stav(cas::teraz_ns());

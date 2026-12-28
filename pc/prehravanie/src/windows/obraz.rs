@@ -150,13 +150,42 @@ struct Snimka {
 
 type Program = (ID3D11VertexShader, ID3D11PixelShader);
 
-pub struct KresleneVideo {
+/// Čo sa pri kreslení nemení s rozmerom videa. Preklad programov trvá desiatky milisekúnd, preto sa robí vopred, nie
+/// pri prvej snímke.
+#[derive(Clone)]
+pub struct Kreslenie {
     g: Grafika,
     cela: Program,
-    /// program pre polia; vyrobí sa s prvým prekladaným obrazom
-    polia: Option<Program>,
+    polia: Program,
     hodnoty: ID3D11Buffer,
     vzorkovac: ID3D11SamplerState,
+}
+
+impl Kreslenie {
+    pub fn nove(g: &Grafika) -> Result<Self> {
+        let o = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            MaxLOD: f32::MAX,
+            ..Default::default()
+        };
+        let mut vzorkovac = None;
+        // SAFETY: platný opis a výstup
+        unsafe { g.zariadenie.CreateSamplerState(&o, Some(&mut vzorkovac))? };
+        Ok(Self {
+            g: g.clone(),
+            cela: shader::program(g, &format!("{HODNOTY}{CELA}"))?,
+            polia: shader::program(g, &format!("{HODNOTY}{POLIA}"))?,
+            hodnoty: shader::hodnoty::<Hodnoty>(g)?,
+            vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
+        })
+    }
+}
+
+pub struct KresleneVideo {
+    k: Kreslenie,
     teraz: Snimka,
     /// predošlá snímka prekladaného obrazu a či v nej už niečo je
     predtym: Option<(Snimka, bool)>,
@@ -213,38 +242,17 @@ fn z_pamate(g: &Grafika, (sirka, vyska): (u32, u32)) -> Result<Snimka> {
 
 impl KresleneVideo {
     /// Pre snímky z dekodéra karty.
-    pub fn z_karty(g: &Grafika, sirka: u32, vyska: u32) -> Result<Self> {
-        Self::nove(g, z_karty(g, (sirka, vyska))?, (sirka, vyska))
+    pub fn z_karty(k: &Kreslenie, sirka: u32, vyska: u32) -> Result<Self> {
+        Ok(Self::nove(k, z_karty(&k.g, (sirka, vyska))?, (sirka, vyska)))
     }
 
     /// Pre snímky z pamäte.
-    pub fn z_pamate(g: &Grafika, sirka: u32, vyska: u32) -> Result<Self> {
-        Self::nove(g, z_pamate(g, (sirka, vyska))?, (sirka, vyska))
+    pub fn z_pamate(k: &Kreslenie, sirka: u32, vyska: u32) -> Result<Self> {
+        Ok(Self::nove(k, z_pamate(&k.g, (sirka, vyska))?, (sirka, vyska)))
     }
 
-    fn nove(g: &Grafika, teraz: Snimka, rozmer: (u32, u32)) -> Result<Self> {
-        let o = D3D11_SAMPLER_DESC {
-            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
-            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-            MaxLOD: f32::MAX,
-            ..Default::default()
-        };
-        let mut vzorkovac = None;
-        // SAFETY: platný opis a výstup
-        unsafe { g.zariadenie.CreateSamplerState(&o, Some(&mut vzorkovac))? };
-        Ok(Self {
-            g: g.clone(),
-            cela: shader::program(g, &format!("{HODNOTY}{CELA}"))?,
-            polia: None,
-            hodnoty: shader::hodnoty::<Hodnoty>(g)?,
-            vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
-            teraz,
-            predtym: None,
-            nahrata: false,
-            rozmer,
-        })
+    fn nove(k: &Kreslenie, teraz: Snimka, rozmer: (u32, u32)) -> Self {
+        Self { k: k.clone(), teraz, predtym: None, nahrata: false, rozmer }
     }
 
     pub fn rozmer(&self) -> (u32, u32) {
@@ -262,8 +270,8 @@ impl KresleneVideo {
         } else {
             let mut nova = match self.predtym.take() {
                 Some((s, _)) => s,
-                None if self.je_z_karty() => z_karty(&self.g, self.rozmer)?,
-                None => z_pamate(&self.g, self.rozmer)?,
+                None if self.je_z_karty() => z_karty(&self.k.g, self.rozmer)?,
+                None => z_pamate(&self.k.g, self.rozmer)?,
             };
             std::mem::swap(&mut nova, &mut self.teraz);
             self.predtym = Some((nova, self.nahrata));
@@ -285,7 +293,7 @@ impl KresleneVideo {
         self.odloz(prekladana)?;
         if let Zdroj::Karta(t) = &self.teraz.zdroj {
             let cele = D3D11_BOX { right: z.sirka, bottom: z.vyska, back: 1, ..Default::default() };
-            let k = &self.g.kontext;
+            let k = &self.k.g.kontext;
             // SAFETY: rovnaký formát aj rozmer, miesto je v poli
             unsafe { k.CopySubresourceRegion(t, 0, 0, 0, 0, d.textury(), u32::from(miesto), Some(&cele)) };
         }
@@ -304,7 +312,7 @@ impl KresleneVideo {
         }
         self.odloz(prekladana)?;
         if let Zdroj::Pamat(jas, farba) = &self.teraz.zdroj {
-            let k = &self.g.kontext;
+            let k = &self.k.g.kontext;
             // SAFETY: dĺžky rovín sú overené vyššie
             unsafe {
                 k.UpdateSubresource(jas, 0, None, r.jas.as_ptr().cast(), r.krok_jasu as u32, 0);
@@ -317,19 +325,13 @@ impl KresleneVideo {
     /// Nakreslí poslednú prevzatú snímku (celú alebo jedno jej pole) do cieľa v rozmere viditeľnej časti `okno`
     /// (vľavo, hore, šírka, výška v dekódovanom obraze).
     pub fn kresli(
-        &mut self,
+        &self,
         ciel: &ID3D11RenderTargetView,
         okno: [u32; 4],
         popis: &PopisObrazu,
         pole: Option<Pole>,
-    ) -> Result<()> {
-        if pole.is_some() && self.polia.is_none() {
-            self.polia = Some(shader::program(&self.g, &format!("{HODNOTY}{POLIA}"))?);
-        }
-        let program = match (&self.polia, pole) {
-            (Some(p), Some(_)) => p,
-            _ => &self.cela,
-        };
+    ) {
+        let program = if pole.is_some() { &self.k.polia } else { &self.k.cela };
         let predtym = self.predtym.as_ref().filter(|p| p.1).map(|p| p.0.pohlady[0].clone());
         let (s, v) = (self.rozmer.0 as f32, self.rozmer.1 as f32);
         let [x, y, os, ov] = okno.map(|x| x as f32);
@@ -345,23 +347,22 @@ impl KresleneVideo {
         };
         let vyrez = D3D11_VIEWPORT { Width: os, Height: ov, MaxDepth: 1.0, ..Default::default() };
         let [jas, farba] = self.teraz.pohlady.clone();
-        let k = &self.g.kontext;
+        let k = &self.k.g.kontext;
         // SAFETY: všetky objekty patria tomu istému zariadeniu; hodnoty majú rozmer zásobníka
         unsafe {
-            k.UpdateSubresource(&self.hodnoty, 0, None, (&raw const h).cast(), 0, 0);
+            k.UpdateSubresource(&self.k.hodnoty, 0, None, (&raw const h).cast(), 0, 0);
             k.OMSetRenderTargets(Some(&[Some(ciel.clone())]), None);
             k.RSSetViewports(Some(&[vyrez]));
             k.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             k.VSSetShader(&program.0, None);
             k.PSSetShader(&program.1, None);
-            k.PSSetConstantBuffers(0, Some(&[Some(self.hodnoty.clone())]));
+            k.PSSetConstantBuffers(0, Some(&[Some(self.k.hodnoty.clone())]));
             k.PSSetShaderResources(0, Some(&[jas, farba, predtym.flatten()]));
-            k.PSSetSamplers(0, Some(&[Some(self.vzorkovac.clone())]));
+            k.PSSetSamplers(0, Some(&[Some(self.k.vzorkovac.clone())]));
             k.Draw(3, 0);
             // do textúry sa bude zapisovať ďalšia snímka, nesmie ostať pripojená na čítanie
             k.PSSetShaderResources(0, Some(&[None, None, None]));
         }
-        Ok(())
     }
 }
 
@@ -395,7 +396,7 @@ mod skusky {
         pole: Option<Pole>,
     ) -> Vec<[u8; 3]> {
         let g = Grafika::nova().unwrap();
-        let mut k = KresleneVideo::z_pamate(&g, s, v).unwrap();
+        let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), s, v).unwrap();
         for &(jas, farba) in snimky {
             let r = Roviny { jas, krok_jasu: s as usize, farba, krok_farby: s as usize };
             k.nahraj_z_pamate(r, pole.is_some()).unwrap();
@@ -418,7 +419,7 @@ mod skusky {
             g.zariadenie.CreateTexture2D(&t, None, Some(&mut ciel)).unwrap();
             let ciel: ID3D11Texture2D = ciel.unwrap();
             g.zariadenie.CreateRenderTargetView(&ciel, None, Some(&mut pohlad)).unwrap();
-            k.kresli(&pohlad.unwrap(), okno, p, pole).unwrap();
+            k.kresli(&pohlad.unwrap(), okno, p, pole);
             (t.Usage, t.BindFlags, t.CPUAccessFlags) =
                 (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
             g.zariadenie.CreateTexture2D(&t, None, Some(&mut kopia)).unwrap();
@@ -489,7 +490,7 @@ mod skusky {
     #[test]
     fn kratke_roviny_sa_odmietnu() {
         let g = Grafika::nova().unwrap();
-        let mut k = KresleneVideo::z_pamate(&g, 64, 32).unwrap();
+        let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), 64, 32).unwrap();
         let (jas, farba) = (vec![0; 64 * 32], vec![0; 64 * 16]);
         let r = Roviny { jas: &jas, krok_jasu: 64, farba: &farba, krok_farby: 64 };
         assert!(k.nahraj_z_pamate(r, false).is_ok());
