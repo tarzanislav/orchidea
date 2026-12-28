@@ -1,6 +1,6 @@
 [package]
 name = "orchidea-stahovac"
-description = "ORCHIDEA pre Windows (H468, H469) – okno s obrazovkami IPTV z krabičky ORCHIDEA (Živá TV, filmy a seriály, archív) a sťahovaním do MKV: účet Xtream Codes (zašifrovaný cez Windows DPAPI), jedno spojenie prúdu naraz, zoznamy vo vyrovnávacej pamäti; vlastný kód, bez cudzích knižníc"
+description = "ORCHIDEA pre Windows (H468, H469, H486) – klasická aplikácia Windows ovládaná myšou vo vzhľade krabičky ORCHIDEA (Živá TV, filmy a seriály, archív, TV program) a sťahovaním do MKV: účet Xtream Codes (zašifrovaný cez Windows DPAPI), jedno spojenie prúdu naraz, zoznamy vo vyrovnávacej pamäti; vlastný kód, bez cudzích knižníc"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

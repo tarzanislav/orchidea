@@ -148,18 +148,7 @@ impl Riadenie {
                 let v = o.kluc(k);
                 self.zmena = true;
                 match v {
-                    VolbaOtazky::Tlacidlo(0) => {
-                        let meno = self.ucty.ucty.get(i).map(|u| u.meno.clone()).unwrap_or_default();
-                        let r = self.ucty.odstran(&self.priecinok, &self.ulozisko_uctov, i);
-                        // potvrdenie a voľby účtu preč – späť na zoznam
-                        self.spat_obrazovka();
-                        self.spat_obrazovka();
-                        match r {
-                            Ok(()) => self.hlas(format!("{meno} je odstránený.")),
-                            Err(e) => self.hlas(format!("{meno}: súbor sa nepodarilo zmazať ({e}).")),
-                        }
-                        self.po_zmene_uctov();
-                    }
+                    VolbaOtazky::Tlacidlo(0) => self.odstran_ucet(i),
                     VolbaOtazky::Tlacidlo(_) | VolbaOtazky::Spat => self.spat_obrazovka(),
                     _ => {}
                 }
@@ -179,6 +168,20 @@ impl Riadenie {
         }
     }
 
+    /// Potvrdené odstránenie účtu na sťahovanie `i` (otázka na TV aj v okne PC – H486).
+    pub(super) fn odstran_ucet(&mut self, i: usize) {
+        let meno = self.ucty.ucty.get(i).map(|u| u.meno.clone()).unwrap_or_default();
+        let r = self.ucty.odstran(&self.priecinok, &self.ulozisko_uctov, i);
+        // potvrdenie a voľby účtu preč – späť na zoznam
+        self.spat_obrazovka();
+        self.spat_obrazovka();
+        match r {
+            Ok(()) => self.hlas(format!("{meno} je odstránený.")),
+            Err(e) => self.hlas(format!("{meno}: súbor sa nepodarilo zmazať ({e}).")),
+        }
+        self.po_zmene_uctov();
+    }
+
     /// Myš na zozname účtov.
     pub(super) fn mys_uctov(&mut self, m: Mys) -> bool {
         if let Obrazovka::Ucty(o, vyber) = &mut self.obrazovka {
@@ -192,7 +195,7 @@ impl Riadenie {
         self.zmena
     }
 
-    fn prikaz_uctov(&mut self, p: PrikazVolieb, vyber: Option<usize>) {
+    pub(super) fn prikaz_uctov(&mut self, p: PrikazVolieb, vyber: Option<usize>) {
         let i = match p {
             PrikazVolieb::Zavriet => return self.spat_obrazovka(),
             PrikazVolieb::Zmen(i) => i,
@@ -262,7 +265,7 @@ impl Riadenie {
         );
     }
 
-    fn uloz_zdroj_stahovania(&mut self, z: ZadanyZdroj, kam: Option<usize>) {
+    pub(super) fn uloz_zdroj_stahovania(&mut self, z: ZadanyZdroj, kam: Option<usize>) {
         let ucet = match &z {
             ZadanyZdroj::Xtream { server, meno, heslo, .. } => Ucet::novy(server, meno, heslo).ok(),
             ZadanyZdroj::M3u { adresa, .. } => lyra_iptv::Zdroj::xtream_z_adresy(adresa)

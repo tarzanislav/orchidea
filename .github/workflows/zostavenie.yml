@@ -595,6 +595,11 @@ jobs:
           target/release/orchidea.exe --snimka "$RUNNER_TEMP\\iptv-snimka.png" > "$t/iptv-snimka.txt"
           grep -q "pridanie" "$t/iptv-snimka.txt" || { echo "::error::ORCHIDEA: --snimka nenakreslila pridanie zdroja"; exit 1; }
           test -s "$t/iptv-snimka.png" || { echo "::error::ORCHIDEA: snímka PNG chýba"; exit 1; }
+          # H486: samotest skutočného okna – klik myšou do poľa (WM_LBUTTONDOWN), písanie (WM_CHAR), Tab, snímka PNG
+          timeout 120 target/release/orchidea.exe --samotest "$RUNNER_TEMP\\iptv-samotest.png" > "$t/iptv-samotest.txt" || true
+          tr -d '\r' < "$t/iptv-samotest.txt"
+          grep -q "samotest: ok" "$t/iptv-samotest.txt" || { echo "::error::ORCHIDEA: samotest okna (myš, písanie) zlyhal"; exit 1; }
+          test -s "$t/iptv-samotest.png" || { echo "::error::ORCHIDEA: snímka samotestu chýba"; exit 1; }
           printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
           echo "### ORCHIDEA pre Windows (H469): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)

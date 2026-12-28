@@ -1,12 +1,13 @@
 # ORCHIDEA pre Windows (návod)
 
-Program **ORCHIDEA** otvorí vo Windows **okno s tými istými obrazovkami IPTV ako na krabičke ORCHIDEA**
-(Živá TV, Filmy, Seriály) a pridá k nim **sťahovanie**: **filmy**, **diely seriálov** (aj celú sezónu) a **relácie
-z archívu TV** si vyberieš do **návrhu k stiahnutiu** a odtiaľ stiahneš do súborov vo svojom počítači. Neskôr do
-ORCHIDEE pribudne TV program, Kinovňa a LÝRA (celý prehrávač). Služba IPTV musí mať účet **Xtream Codes** (server, meno,
-heslo). **Príkazový riadok netreba** – všetko je v okne.
+Program **ORCHIDEA** je **klasická aplikácia Windows** (H486) vo vzhľade krabičky ORCHIDEA: vľavo panel sekcií
+(**Živá TV · Filmy · Seriály · Archív · TV program · Na stiahnutie · Sťahovanie · Nastavenia**), hore pole
+**Hľadať**, v strede obsah, dole stavový riadok. Ovláda sa **myšou** (klávesnica je doplnok). **Filmy**, **diely
+seriálov** a **relácie z archívu TV** si vyberieš do **návrhu k stiahnutiu** a odtiaľ stiahneš do súborov vo svojom
+počítači. Služba IPTV musí mať účet **Xtream Codes** (server, meno, heslo). **Príkazový riadok netreba.**
 
-> Prehrávanie v tejto verzii ešte nie je – príde v plnej aplikácii ORCHIDEA pre Windows. Teraz sa sťahuje.
+> Prehrávanie v tejto verzii ešte nie je (tlačidlo **Prehrať** je sivé) – príde s komplexným prehrávačom. Teraz sa
+> sťahuje.
 
 ## 1. Kde nájdeš program
 
@@ -22,56 +23,75 @@ heslo). **Príkazový riadok netreba** – všetko je v okne.
 
 1. Dvojklik na **`orchidea.exe`** – otvorí sa okno **ORCHIDEA** (žiadne čierne okno). Pri prvom spustení si
    ORCHIDEA sama vytvorí priečinok **Videá\ORCHIDEA**, kam bude sťahovať.
-2. Ukáže sa obrazovka **Pridať zdroj** – je zameraný **Xtream Codes**. Stlač **Enter**.
-3. Napíš **adresu servera** tak, ako ti ju dal poskytovateľ (napríklad `http://server:8080`) a stlač **Enter**.
-   Adresu môžeš aj **vložiť** – skopíruj ju (napríklad z e-mailu) a v okne stlač **Ctrl+V**.
-4. Napíš **meno** → **Enter**, potom **heslo** → **Enter** (heslo sa ukazuje ako bodky – je to tak správne).
-5. **Názov** môžeš nechať prázdny → **Enter**.
-6. Program overí účet. Keď je v poriadku, napíše **„Účet je overený a uložený“** a otvorí **Živú TV**.
-   Údaje sa uložia **zašifrované** (Windows ich vie rozšifrovať len pre teba, na tomto počítači). Nabudúce sa už
-   nepýta.
-7. Ak server účet odmietne, ostaneš na zadávaní – oprav meno alebo heslo a znova **Enter**.
+2. Ukáže sa okienko **Prihlásenie do IPTV** s tromi poliami: **Server**, **Meno**, **Heslo**.
+3. Klikni do poľa **Server** a napíš adresu tak, ako ti ju dal poskytovateľ (napríklad `http://server:8080`), alebo
+   ju **vlož** (skopíruj ju napríklad z e-mailu a v poli stlač **Ctrl+V**). Ak máš len dlhú adresu zoznamu
+   (`…/get.php?username=…&password=…`), vlož ju celú do poľa Server – meno a heslo si program vezme z nej.
+4. Klikni do poľa **Meno** (alebo **Tab**) a napíš meno, potom **Heslo** (ukazuje sa ako bodky – je to tak správne;
+   heslo sa nedá skopírovať).
+5. Klikni na **Prihlásiť** (alebo **Enter**). Program účet overí (na tlačidle je „Overujem …“). Keď je v poriadku,
+   napíše **„Účet je overený a uložený“** a otvorí **Živú TV**. Údaje sa uložia **zašifrované** (Windows ich vie
+   rozšifrovať len pre teba, na tomto počítači). Nabudúce sa už nepýta.
+6. Ak server účet odmietne, okienko ostane a dole je dôvod – oprav meno alebo heslo a znova **Prihlásiť**.
 
-*Tip:* ak máš od poskytovateľa len dlhú adresu zoznamu (`…/get.php?username=…&password=…`), vyber na začiatku
-**Zoznam M3U** a vlož ju – program si z nej server, meno a heslo vezme sám.
+## 3. Ovládanie
 
-## 3. Ovládanie – klávesnica ako diaľkový ovládač
+**Myš**
+
+| Čo urobíš | Čo sa stane |
+|---|---|
+| prejdeš myšou | prvok sa len zvýrazní (nič sa nevyberie); nad ikonou sa po chvíli ukáže bublina s popisom |
+| **klik** | vyberie sekciu, kategóriu, stanicu, film, riadok; stlačí tlačidlo |
+| **dvojklik** | otvorí – film alebo seriál → detail, stanica s archívom → archív, hotové sťahovanie → priečinok |
+| **pravé tlačidlo** | ponuka: Stiahnuť, Otvoriť detail / archív, Pridať do obľúbených, Kopírovať názov … |
+| **koliesko** | plynulé rolovanie (nad kategóriami roluje kategórie, nad obsahom obsah); **Shift + koliesko** vodorovne |
+| **posuvník** vpravo | ťahaním roluješ, klik vedľa úchopu = o stranu |
+| pole na písanie | klik = kurzor, ťahanie = výber, dvojklik = slovo |
+
+**Klávesnica**
 
 | Kláves | Čo robí |
 |---|---|
-| **šípky** | pohyb (ako šípky na ovládači) |
-| **Enter** | OK – vybrať, otvoriť, potvrdiť |
-| **Esc** alebo **Backspace** | Späť (pri písaní Backspace maže písmeno) |
-| **Home** | späť na Živú TV (z detailu, archívu, Sťahovania) |
-| **Page Up / Page Down** | o stranu vyššie / nižšie |
-| **Tab** | ☰ ponuka – pridať do Obľúbených, možnosti sťahovania |
-| **písmená** | v zozname skok na písmeno; v hľadaní a pri zadávaní písanie |
-| **Ctrl+V** | vložiť text (pri zadávaní) |
+| **Tab** / **Shift+Tab** | na ďalší / predošlý prvok (rámik zamerania) |
+| **šípky**, **Page Up / Down**, **Home / End** | pohyb vo vybranom zozname alebo mriežke |
+| **Enter** | otvorí vybranú položku, stlačí zamerané tlačidlo, potvrdí okienko |
+| **Esc** | späť (z detailu, archívu), zavrie okienko alebo ponuku, vymaže hľadanie |
+| **Ctrl+F** | do poľa Hľadať |
+| **F5** | obnoviť zoznamy zo servera |
 | **F11** | celá obrazovka zapnúť / vypnúť |
-| **myš** | v Živej TV a v ľavom menu: ukázať = zamerať, klik = OK; koliesko posúva |
+| v poli | **Ctrl+A** všetko, **Ctrl+C / X / V** kopírovať / vystrihnúť / vložiť, **Shift+šípky** výber, **Backspace / Delete** |
 
-Okno sa dá zväčšiť ťahaním za okraj – obrazovky sa zväčšia s ním.
+Okno sa dá zväčšiť a zmenšiť ťahaním za okraj alebo tlačidlom Maximalizovať – obsah sa prispôsobí (v mriežke
+filmov pribudnú stĺpce). Veľkosť písma sa riadi mierkou Windows (100 %, 125 %, 150 % …).
 
-## 4. Ľavé menu
+## 4. Panel sekcií a hľadanie
 
-**Živá TV · Filmy · Seriály** hore, pod nimi **Hľadať · Obľúbené · História**, dole **Na stiahnutie**
-(návrh k stiahnutiu), **Sťahovanie** a **Nastavenia**. Do menu sa dostaneš šípkou **◀** (aj viackrát).
+- **Živá TV** – stanice podľa kategórií (vľavo **Všetky stanice**, **Obľúbené**, **Naposledy pozreté** a kategórie
+  služby). Pri stanici je logo, **program teraz** (s pásikom) a **potom**, štítok **Archív N d** a hviezdička
+  (obľúbená).
+- **Filmy**, **Seriály** – plagáty v mriežke; vľavo kategórie, **Obľúbené**, **Naposledy otvorené**.
+- **Archív** – len stanice s archívom.
+- **TV program** – program stanice po dňoch; začiarknuté relácie sa po odvysielaní samy pridajú do **Na stiahnutie**.
+- **Hľadať** (hore): písaním sa zoznam hneď zúži (stanice, filmy, seriály). Vo Filmoch a Seriáloch **Enter** hľadá aj
+  na serveri – výsledky sú vľavo ako kategória **Hľadanie: „…“**.
+- Vpravo hore **Obnoviť** (zoznamy zo servera) a **Účet IPTV** (otvorí Nastavenia).
+- Dole stavový riadok: koľko sa sťahuje, čaká, je hotové a **voľné miesto** na disku priečinka sťahovania.
 
 ## 5. Ako stiahnuť film
 
-1. V menu **Filmy** → **Enter**. Vľavo sú kategórie, vpravo plagáty.
-2. Šípkou **▶** do plagátov, vyber film → **Enter** – otvorí sa **detail** (rok, dĺžka, žáner, popis).
-3. Zamerané je tlačidlo **Stiahnuť** → **Enter**.
+1. Klikni na **Filmy**. Vľavo sú kategórie, vpravo plagáty.
+2. **Dvojklik** na plagát – otvorí sa **detail** (rok, žáner, dĺžka, hodnotenie, popis, réžia, herci, zvuk).
+3. Klikni na **Stiahnuť**. Rýchlejšie: **pravé tlačidlo** na plagát → **Stiahnuť** (bez detailu).
 4. Dole sa ukáže **„Pridané do návrhu k stiahnutiu“**. Ešte sa nesťahuje – môžeš vyberať ďalšie filmy, diely
-   a relácie. Stiahneš ich naraz v časti **Na stiahnutie** (pozri bod 8).
+   a relácie. Stiahneš ich naraz v časti **Na stiahnutie** (pozri bod 8). Späť na plagáty: **Späť** alebo **Esc**.
 
 ## 6. Ako stiahnuť diel alebo celú sezónu
 
-1. V menu **Seriály** → seriál → **Enter** (detail so sezónami a dielmi).
-2. **Jeden diel:** vyber diel šípkami ▲ ▼ → **Enter** (diel pôjde do návrhu).
-3. **Celá sezóna:** šípkou ▲ hore na sezóny, ▶ na poslednú sezónu a ešte raz **▶** na tlačidlo
-   **Stiahnuť sezónu N** → **Enter** (všetky diely pôjdu do návrhu). Sťahujú sa potom **po jednom** (nikdy naraz –
-   služba dovolí len jedno spojenie).
+1. Klikni na **Seriály** → **dvojklik** na seriál (detail so sezónami a dielmi).
+2. Pod údajmi sú štítky **Sezóna 1, Sezóna 2 …** – klikni na sezónu.
+3. **Jeden diel:** tlačidlo **Stiahnuť** pri dieli.
+4. **Viac dielov:** začiarkni políčka pri dieloch (alebo **Vybrať celú sezónu**) a klikni na **Stiahnuť vybrané (N)**.
+   Všetky pôjdu do návrhu; sťahujú sa potom **po jednom** (služba dovolí len jedno spojenie).
 
 **Formát súborov:** relácie a filmy sa uložia ako **MKV** so všetkými zvukovými stopami a titulkami – aj tie,
 ktoré server dáva ako MPEG-TS, MKV alebo MP4 (prebalia sa bez prekódovania). Stopy dostanú zrozumiteľné mená (napr.
@@ -86,43 +106,44 @@ posledného celého kúska.
 
 ## 7. Ako stiahnuť reláciu z archívu TV
 
-1. V **Živej TV** vyber stanicu s ikonou archívu (pri mene stanice) → **Enter**.
-2. Otvorí sa **archív stanice**: hore **dni** (Dnes, Včera, …), pod nimi **relácie dňa** s časom.
-   Šípkami ◀ ▶ meníš deň, ▲ ▼ reláciu.
-3. Na relácii, ktorá už skončila, stlač **Enter** – pridá sa do návrhu (pri relácii sa ukáže **„v sťahovaní“**).
+1. V **Živej TV** alebo v **Archíve** dvojklik na stanicu so štítkom **Archív N d** (alebo klik na štítok).
+2. Otvorí sa **archív stanice**: hore **dni** (dnes, včera, …), pod nimi **relácie dňa** s časom.
+3. Pri relácii, ktorá už skončila, klikni na **Stiahnuť** (alebo dvojklik na reláciu) – pridá sa do návrhu (pri relácii
+   sa ukáže **„v návrhu / sťahuje sa“**).
 4. Nahráva sa o niekoľko minút **skôr** a **dlhšie** (program nie je presný) a výsledok sa **oreže** na čas relácie.
 5. Relácia, ktorá **práve beží**, sa dá stiahnuť až po jej konci; staršia ako archív stanice („mimo archívu“) už nie.
 
-Stanica bez archívu po **Enter** len napíše, že živé vysielanie prehrá až plná aplikácia.
+Stanica bez archívu po dvojkliku len napíše, že živé vysielanie prehrá až komplexný prehrávač.
 
 ## 8. Na stiahnutie (návrh k stiahnutiu)
 
-V menu **Na stiahnutie** → **Enter**. Je tu všetko, čo si vybral tlačidlom Stiahnuť – skontroluj výber.
+Klikni na **Na stiahnutie** (číslo pri sekcii = koľko položiek čaká). Je tu všetko, čo si vybral tlačidlom Stiahnuť.
 
-- Prvý riadok **Stiahnuť všetko** → **Enter**: všetko pôjde do sťahovania (sťahuje sa po jednom).
-- **Enter** na položke → **Stiahnuť teraz** (len táto) alebo **Odobrať zo zoznamu**.
-- Uložia sa **všetky zvukové stopy a titulky**. Výber stôp (odznačiť stopu, ktorú nechceš) pribudne v ďalšej verzii.
+- **Stiahnuť všetko** (vpravo hore): všetko pôjde do sťahovania (sťahuje sa po jednom).
+- Pri položke: **Stopy** (rozbalí zvukové stopy a titulky so začiarknutím – odznačené sa nestiahnu), **Stiahnuť**
+  (len táto) a kôš (**Odobrať**). Pravé tlačidlo na položke ponúkne to isté.
+- Dole sú relácie z TV programu, ktoré **čakajú na odvysielanie**.
 - Návrh sa pamätá aj po zatvorení okna.
 
-## 9. Obrazovka Sťahovanie
+## 9. Sťahovanie
 
-V menu **Sťahovanie** → **Enter**. Pri každej položke je názov, **percentá, MB, rýchlosť a koľko ešte zostáva**
-a pásik priebehu. V titulku okna vidno percentá, aj keď si inde.
+Klikni na **Sťahovanie**. Tabuľka: **Názov** (pod ním cesta alebo stav), **Veľkosť**, **Priebeh** (pásik a %),
+**Rýchlosť**, **Stav**. V titulku okna vidno percentá, aj keď si inde.
 
-- **Enter** na položke, ktorá sa sťahuje alebo čaká → možnosti **Pozastaviť** · **Zrušiť sťahovanie**.
-- **Enter** na pozastavenej → **Pokračovať** (nadviaže, kde prestalo) · **Zrušiť sťahovanie**.
-- **Enter** na **hotovej** → otvorí sa **priečinok v Prieskumníkovi** a súbor je označený. Pri hotovej je aj cesta
-  k súboru, dĺžka a **jazyky zvuku a titulkov**. **Tab** → **Odobrať zo zoznamu** (súbor ostane na disku).
+- Klikni na riadok a použi tlačidlá hore: **Pozastaviť** · **Pokračovať** (nadviaže, kde prestalo) · **Zrušiť** ·
+  **Odobrať** (zo zoznamu, súbor ostane) · **Otvoriť priečinok** (Prieskumník so súborom). Sivé tlačidlo pre
+  vybranú položku nejde. To isté ponúkne pravé tlačidlo na riadku; dvojklik na hotovú položku otvorí priečinok.
 - Keď okno zatvoríš počas sťahovania, sťahovanie sa zastaví a **pri ďalšom spustení** je v zozname ako
   **pozastavené** – stačí **Pokračovať**.
 
 ## 10. Nastavenia
 
-V menu **Nastavenia** → **Enter** (alebo v Sťahovaní šípkou ▲ na záložky a ▶ na Nastavenia):
+Klikni na **Nastavenia**. Pri každej voľbe je tlačidlo (**Zmeniť …**, **Prepnúť**, **Spravovať …**); hodnota sa
+mení v okienku s poľom – **Uložiť** alebo **Zrušiť** (Esc).
 
 | Voľba | Čo to je |
 |---|---|
-| Priečinok sťahovania | kam sa ukladá – predvolene **Videá\ORCHIDEA**; Enter otvorí výber priečinka |
+| Priečinok sťahovania | kam sa ukladá – predvolene **Videá\ORCHIDEA**; Zmeniť otvorí výber priečinka Windows |
 | Účet IPTV – Xtream Codes | zadať iný server, meno a heslo |
 | Ďalšie spôsoby prihlásenia | zoznam M3U a ďalšie – pribudnú čoskoro |
 | Služba sledovania – adresa | adresa tvojej služby sledovania pozretého (`https://…`) |
@@ -144,13 +165,13 @@ Služba IPTV väčšinou dovolí **len jedno spojenie naraz**. Keď sťahuješ t
 televízore alebo v krabičke), jedno z toho služba preruší. Preto si môžeš pridať **ďalší účet len na sťahovanie**
 (aj od iného poskytovateľa, aj viac účtov).
 
-1. **Nastavenia** → riadok **Sťahovanie – účty na sťahovanie** → **Enter**.
-2. **Pridať účet na sťahovanie** → **Enter** → **Xtream Codes** → adresa servera, meno, heslo (ako pri prvom
-   spustení). Program účet **overí** a uloží **zašifrovaný** (len pre teba, na tomto počítači). Na obrazovke uvidíš
+1. **Nastavenia** → riadok **Sťahovanie – účty na sťahovanie** → **Spravovať …**.
+2. Klikni na **Pridať účet na sťahovanie** → okienko s poľami Server, Meno, Heslo (ako pri prvom spustení) →
+   **Overiť a uložiť**. Program účet **overí** a uloží **zašifrovaný** (len pre teba, na tomto počítači). Na obrazovke uvidíš
    len meno účtu (**Účet A**, **Účet B** …) a **„aktívny do …“** – nikdy heslo.
-3. **Enter** na účte → **Zmeniť údaje** · **Premenovať** · **Posunúť vyššie / nižšie** (poradie) · **Odstrániť**
+3. Klik na účet → **Zmeniť údaje** · **Premenovať** · **Posunúť vyššie / nižšie** (poradie) · **Odstrániť**
    (program sa ešte opýta).
-4. **Súbežné sťahovania – najviac** (Enter mení 1 až 5, predvolene 2): pri viacerých účtoch sa sťahuje naraz toľko
+4. **Súbežné sťahovania – najviac** (klik mení 1 až 5, predvolene 2): pri viacerých účtoch sa sťahuje naraz toľko
    súborov, koľko je účtov (každý iným účtom, **každý účet vždy len jedno spojenie**).
 
 Ako to funguje:

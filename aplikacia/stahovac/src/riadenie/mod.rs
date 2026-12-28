@@ -17,6 +17,7 @@
 //! Heslo je len v [`Ucet`] (v pamäti) – nikdy na obrazovke ani v denníku.
 
 mod akcie;
+pub mod pc;
 mod tvprogram;
 mod ucty;
 pub mod udaje;
@@ -102,6 +103,8 @@ pub enum ZiadostOkna {
     UkazSubor(PathBuf),
     /// výber priečinka sťahovania (začať v tomto)
     VyberPriecinok(PathBuf),
+    /// H486: text do schránky (Ctrl+C v poli, Kopírovať názov) – nikdy heslo ani adresa prúdu
+    Kopiruj(String),
 }
 
 /// Udalosť myši z okna (body plochy sa prepočítajú v riadení).
@@ -210,6 +213,8 @@ pub struct Riadenie {
     /// posun plochy v okne a mierka (myš)
     plocha_v_okne: (f32, f32, f32),
     zmena: bool,
+    /// H486: okno PC (klasická aplikácia Windows ovládaná myšou) – `None` = obrazovky TV (skúšky, krabička)
+    pc: Option<Box<pc::Pc>>,
 }
 
 impl std::fmt::Debug for Riadenie {
@@ -390,6 +395,7 @@ impl Riadenie {
             rozmer: (0, 0),
             plocha_v_okne: (0.0, 0.0, 1.0),
             zmena: true,
+            pc: None,
         };
         r.nastav_ucty_radu();
         r.nacitaj_rozpracovane();
@@ -628,6 +634,10 @@ impl Riadenie {
             self.sonda_prisla(k, r);
         }
         self.obnov_stahovanie();
+        if self.pc.is_some() {
+            // H486: okno PC – priebeh sťahovania (tabuľka, stavový riadok) len pri zmene
+            self.pc_zmena_radu();
+        }
         self.cas();
         self.zmena
     }
@@ -658,6 +668,13 @@ impl Riadenie {
                 // H476: podklad na prevod rozpracovaných; H476b: výbery z Večernice (stanice sú známe)
                 self.dopln_podklady();
                 self.skontroluj_vecernicu();
+                if let Some(p) = self.pc.as_deref_mut() {
+                    // H486: okno PC má vlastné zoznamy (obrazovka TV sa nevytvára)
+                    p.stanice_prisli(kat);
+                    self.minuta = 0;
+                    self.cas();
+                    return;
+                }
                 match self.ziva_mut() {
                     Some(z) => z.vymen_udaje(u),
                     None => {
@@ -670,7 +687,7 @@ impl Riadenie {
                 self.ziadosti();
             }
             Odpoved::Stanice(Err(e)) => {
-                if self.ziva().is_none() {
+                if self.ziva().is_none() && (self.pc.is_none() || self.stanice.is_empty()) {
                     let druh = match e {
                         Chyba::Prihlasenie(_) => DruhChybyIptv::Prihlasenie,
                         Chyba::Siet(_) | Chyba::Adresa(_) | Chyba::Stav(_) => DruhChybyIptv::Siet,
@@ -693,6 +710,32 @@ impl Riadenie {
                         self.ziadosti();
                     }
                     Err(e) => self.hlas(crate::rozhranie::text_chyby(&e)),
+                }
+            }
+            Odpoved::Polozky { druh, kategoria, vysledok } if self.pc.is_some() => {
+                let v = vysledok.unwrap_or_else(|e| {
+                    self.hlas(crate::rozhranie::text_chyby(&e));
+                    Vec::new()
+                });
+                let ids = self.polozky(druh, v).iter().map(|p| p.id).collect();
+                if let Some(p) = self.pc.as_deref_mut() {
+                    p.polozky_prisli(druh, kategoria, ids);
+                }
+            }
+            Odpoved::Vysledky(druh, v) if self.pc.is_some() => {
+                let ids = self.polozky(druh, v).iter().map(|p| p.id).collect();
+                if let Some(p) = self.pc.as_deref_mut() {
+                    p.vysledky_prisli(druh, ids);
+                }
+            }
+            Odpoved::Program(i, td) if self.pc.is_some() => {
+                if let Some(p) = self.pc.as_deref_mut() {
+                    p.program_prisiel(i, *td);
+                }
+            }
+            Odpoved::Obrazok(k, o) if self.pc.is_some() => {
+                if let Some(p) = self.pc.as_deref_mut() {
+                    p.obrazok_prisiel(k, o);
                 }
             }
             Odpoved::Polozky { druh, kategoria, vysledok } => {
@@ -842,6 +885,9 @@ impl Riadenie {
             return;
         }
         self.cakajuci_detail = None;
+        if self.pc.is_some() {
+            return self.pc_detail_prisiel(druh, id, r);
+        }
         match r {
             Ok(d) => {
                 let mut det = DetailVod::novy(self.st, udaje::udaje_detailu(&d)).so_stiahnutim(true);
@@ -877,6 +923,10 @@ impl Riadenie {
 
     /// Program, logá, položky a plagáty, ktoré si Živá TV pýta (viditeľné; obrázky nahradia predošlý zoznam).
     fn ziadosti(&mut self) {
+        if self.pc.is_some() {
+            // H486: okno PC pýta obrázky a program po kreslení (viditeľné karty a riadky)
+            return;
+        }
         let mierka = self.mierka;
         let px = |b: f32| (b * mierka).ceil().max(1.0) as usize;
         let mut obrazky = Vec::new();
@@ -1089,6 +1139,9 @@ impl Riadenie {
     /// Uplynul pokoj ľavého menu (okno – jednorazový časovač).
     pub fn pokoj(&mut self) -> bool {
         self.pokoj = None;
+        if self.pc.is_some() {
+            return self.pc_pokoj();
+        }
         if let Obrazovka::Ziva(z) = &mut self.obrazovka {
             let o = z.udalost(UdalostStanic::Pokoj);
             self.zmena |= o.prekresli.is_some();
@@ -1337,16 +1390,7 @@ impl Riadenie {
             }
             PrikazDetailuVod::Stiahni(diel) => match (&d, diel) {
                 (DetailTitulu::Film(f), _) => {
-                    let Some(u) = &self.ucet else { return };
-                    let plan = plan_filmu(&u.prihlasenie(), &f.film);
-                    let zdroj = Zdroj::Film {
-                        id: f.film.id,
-                        meno: f.film.meno.clone(),
-                        rok: f.film.rok,
-                        pripona: f.film.pripona.clone(),
-                    };
-                    let nazov = udaje::nazov_filmu(&f.film.meno, f.film.rok);
-                    self.zarad(&nazov, plan, zdroj);
+                    self.zarad_film(&f.film);
                 }
                 (DetailTitulu::Serial(s), Some(id)) => {
                     if let Some(x) = s.diely.iter().find(|x| x.id == id).cloned() {
@@ -1371,6 +1415,15 @@ impl Riadenie {
             // prehrávanie príde s plnou aplikáciou (detail je bez Prehrať)
             PrikazDetailuVod::Prehraj | PrikazDetailuVod::PrehrajDiel(_) | PrikazDetailuVod::Pokracuj(_) => {}
         }
+    }
+
+    /// Film do návrhu k stiahnutiu (detail na TV aj okno PC – H486).
+    fn zarad_film(&mut self, f: &lyra_iptv::FilmXtream) -> bool {
+        let Some(u) = &self.ucet else { return false };
+        let plan = plan_filmu(&u.prihlasenie(), f);
+        let zdroj = Zdroj::Film { id: f.id, meno: f.meno.clone(), rok: f.rok, pripona: f.pripona.clone() };
+        let nazov = udaje::nazov_filmu(&f.meno, f.rok);
+        self.zarad(&nazov, plan, zdroj)
     }
 
     // ----------------------------------------------------------------------------------- kreslenie

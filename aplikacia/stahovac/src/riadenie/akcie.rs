@@ -132,11 +132,21 @@ impl Riadenie {
     }
 
     pub(super) fn stiahni_archiv(&mut self, i: usize, den: usize, rel: usize) {
-        let (Some(s), Some(u)) = (self.stanice.get(i).cloned(), self.ucet.as_ref()) else { return };
         let Some(r) = self.archiv_relacia(den, rel) else { return };
+        if self.stiahni_relaciu(i, &r)
+            && let Obrazovka::Archiv(a, _) = &mut self.obrazovka
+        {
+            a.nastav_stav(den, rel, StavRelacieArchivu::VRade);
+        }
+    }
+
+    /// H486: relácia archívu stanice `i` do návrhu k stiahnutiu (spoločné pre obrazovku TV aj okno PC);
+    /// `true` = pridaná.
+    pub(super) fn stiahni_relaciu(&mut self, i: usize, r: &Relacia) -> bool {
+        let (Some(s), Some(u)) = (self.stanice.get(i).cloned(), self.ucet.as_ref()) else { return false };
         let teraz = self.teraz();
         let v = self.volby_archivu();
-        match plan_archivu(&u.prihlasenie(), s.id, s.archiv_dni, &r, teraz, &v) {
+        match plan_archivu(&u.prihlasenie(), s.id, s.archiv_dni, r, teraz, &v) {
             Ok(plan) => {
                 let zdroj = Zdroj::Archiv {
                     stream_id: s.id,
@@ -150,17 +160,20 @@ impl Riadenie {
                     posun_servera_min: v.posun_servera_min,
                     pasmo_mena_min: v.pasmo_mena_min,
                 };
-                let nazov = udaje::nazov_archivu(&s.meno, &r, self.pasmo_min);
-                self.zarad(&nazov, plan, zdroj);
-                if let Obrazovka::Archiv(a, _) = &mut self.obrazovka {
-                    a.nastav_stav(den, rel, StavRelacieArchivu::VRade);
-                }
+                let nazov = udaje::nazov_archivu(&s.meno, r, self.pasmo_min);
+                self.zarad(&nazov, plan, zdroj)
             }
-            Err(ChybaPlanu::Bezi { do_konca_s }) => self.hlas(format!(
-                "Relácia ešte beží – stiahnuť sa dá až po jej konci (o {}).",
-                crate::cas::dlzka(do_konca_s.max(0) as u64)
-            )),
-            Err(e) => self.hlas(format!("Túto reláciu sa nedá stiahnuť: {e}.")),
+            Err(ChybaPlanu::Bezi { do_konca_s }) => {
+                self.hlas(format!(
+                    "Relácia ešte beží – stiahnuť sa dá až po jej konci (o {}).",
+                    crate::cas::dlzka(do_konca_s.max(0) as u64)
+                ));
+                false
+            }
+            Err(e) => {
+                self.hlas(format!("Túto reláciu sa nedá stiahnuť: {e}."));
+                false
+            }
         }
     }
 
