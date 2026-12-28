@@ -17,6 +17,7 @@
 //! Heslo je len v [`Ucet`] (v pamäti) – nikdy na obrazovke ani v denníku.
 
 mod akcie;
+mod filmy;
 mod most;
 pub mod pc;
 mod tituly;
@@ -172,6 +173,8 @@ pub struct Riadenie {
     tituly: BTreeMap<(DruhVod, u64), TitulVod>,
     vod_udaje: Option<orchidea_tv::iptv::UdajeVod>,
     vod_caka: bool,
+    /// filmy a seriály pre nové rozhranie
+    filmy: filmy::Filmy,
     cakajuci_detail: Option<(DruhVod, u64)>,
     detail: Option<(DruhVod, u64, DetailTitulu)>,
     archiv: Option<(usize, Vec<Relacia>)>,
@@ -462,6 +465,7 @@ impl Riadenie {
             tituly: BTreeMap::new(),
             vod_udaje: None,
             vod_caka: false,
+            filmy: filmy::Filmy::default(),
             cakajuci_detail: None,
             detail: None,
             archiv: None,
@@ -810,8 +814,16 @@ impl Riadenie {
                         }
                         self.ziadosti();
                     }
-                    Err(e) => self.hlas(crate::rozhranie::text_chyby(&e)),
+                    Err(e) => {
+                        let t = crate::rozhranie::text_chyby(&e);
+                        self.filmy.chyba_kategorii = Some(t.clone());
+                        self.hlas(t);
+                    }
                 }
+            }
+            Odpoved::Polozky { druh, kategoria, vysledok } if self.filmy.caka_zoznam(druh, &kategoria) => {
+                let r = vysledok.map(|v| self.polozky(druh, v).iter().map(|p| p.id).collect());
+                self.filmy.zoznam_prisiel(druh, kategoria, r);
             }
             Odpoved::Polozky { druh, kategoria, vysledok } if self.pc.is_some() => {
                 let v = vysledok.unwrap_or_else(|e| {
@@ -856,6 +868,9 @@ impl Riadenie {
                     z.vod_udalost(UdalostVod::Vysledky(druh, p));
                 }
                 self.ziadosti();
+            }
+            Odpoved::Detail(druh, id, r) if self.filmy.caka_detail(druh, id) => {
+                self.filmy.detail_prisiel(druh, id, r);
             }
             Odpoved::Detail(druh, id, r) => self.detail_prisiel(druh, id, r),
             Odpoved::Sluzba(r) => {
@@ -949,6 +964,7 @@ impl Riadenie {
                     // nový účet – zoznamy a obrazovky predošlého preč
                     self.spat.clear();
                     self.vod_udaje = None;
+                    self.filmy = filmy::Filmy::default();
                     self.tituly.clear();
                     self.obrazovka = Obrazovka::Uvod;
                 }

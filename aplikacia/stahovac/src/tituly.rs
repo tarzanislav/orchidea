@@ -12,7 +12,10 @@ use crate::pamat::{riadok_textom, riadok_z_textu, vymen};
 use crate::rad::{StavUlohy, Uloha};
 use lyra_stiahnutie::TitulKniznice;
 use lyra_stiahnutie::kniznica::{DruhTitulu as DruhKniznice, bez_znaciek_poskytovatela};
-use orchidea_tvprogram::stav_titulov::{Spojene, StavTitulu, StavVPrograme, Subor, platne_zariadenie};
+pub use orchidea_tvprogram::stav_titulov::Oznacenie;
+use orchidea_tvprogram::stav_titulov::{
+    Spojene, StavTitulu, StavVPrograme, Subor, Znacka, platne_zariadenie,
+};
 use orchidea_tvprogram::{ChybaSuboru, DruhTitulu, Relacia};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -221,6 +224,28 @@ impl Tituly {
     /// Stiahla sa už táto položka (kľúč plánu, napríklad `archiv:42:1798300000`)?
     pub fn stiahnuta(&self, kluc: &str) -> bool {
         self.polozky.contains_key(kluc)
+    }
+
+    /// Človek označil titul alebo označenie zrušil. Čas je väčší než pri doterajšom stave, aj z iného programu.
+    pub fn oznac(&mut self, r: &Relacia, co: Oznacenie, ano: bool, teraz: i64) {
+        let doteraz = self.spojene.zmenene(r, co).unwrap_or(0);
+        let z = Znacka { ano, zmenene: teraz.max(doteraz + 1) };
+        let t = StavTitulu {
+            druh: match r.druh {
+                orchidea_tvprogram::Druh::Film => Some(DruhTitulu::Film),
+                _ => Some(DruhTitulu::Serial),
+            },
+            tmdb: r.tmdb.clone(),
+            imdb: r.imdb.clone(),
+            nazov: Some(r.nazov.clone()),
+            povodny: r.povodny.clone(),
+            rok: r.rok,
+            seria: r.seria,
+            cast: r.cast,
+            ..StavTitulu::default()
+        };
+        self.nase.oznac(&t, co, z);
+        self.zmenene();
     }
 
     /// Čo vieme o relácii TV programu.

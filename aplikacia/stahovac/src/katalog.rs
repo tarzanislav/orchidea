@@ -45,7 +45,7 @@ pub struct StavUctu {
 }
 
 /// Seriál v zozname.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Serial {
     pub id: u64,
     pub meno: String,
@@ -53,6 +53,10 @@ pub struct Serial {
     pub rok: Option<String>,
     /// adresa obalu (H469 – plagát v mriežke; len adresa bez prihlasovacích údajov)
     pub obal: Option<String>,
+    pub hodnotenie: Option<f64>,
+    /// posledná zmena, zvyčajne nový diel (sekundy od 1970)
+    pub zmenene: Option<i64>,
+    pub tmdb: Option<String>,
 }
 
 /// **H469:** živá stanica (všetky, aj bez archívu) – Živá TV v okne.
@@ -82,6 +86,9 @@ pub struct InfoSerialu {
     pub datum: Option<String>,
     pub hodnotenie: Option<f64>,
     pub obal: Option<String>,
+    /// adresa obrázka na pozadie (len bez prihlasovacích údajov)
+    pub pozadie: Option<String>,
+    pub tmdb: Option<String>,
 }
 
 /// Stanica s archívom.
@@ -108,6 +115,9 @@ pub struct Film {
     pub herci: Option<String>,
     pub hodnotenie: Option<f64>,
     pub plagat: Option<String>,
+    pub krajina: Option<String>,
+    /// adresa obrázka na pozadie (len bez prihlasovacích údajov)
+    pub pozadie: Option<String>,
 }
 
 /// Diely seriálu.
@@ -212,11 +222,27 @@ fn film_r(r: &Riadok) -> Option<FilmXtream> {
 }
 
 fn r_serial(s: &Serial) -> Riadok {
-    vec![s.id.to_string(), s.meno.clone(), t(s.rok.clone()), t(s.obal.clone())]
+    vec![
+        s.id.to_string(),
+        s.meno.clone(),
+        t(s.rok.clone()),
+        t(s.obal.clone()),
+        t(s.hodnotenie),
+        t(s.zmenene),
+        t(s.tmdb.clone()),
+    ]
 }
 
 fn serial_r(r: &Riadok) -> Option<Serial> {
-    Some(Serial { id: cislo(r, 0)?, meno: r.get(1)?.clone(), rok: text(r, 2), obal: text(r, 3) })
+    Some(Serial {
+        id: cislo(r, 0)?,
+        meno: r.get(1)?.clone(),
+        rok: text(r, 2),
+        obal: text(r, 3),
+        hodnotenie: cislo(r, 4),
+        zmenene: cislo(r, 5),
+        tmdb: text(r, 6),
+    })
 }
 
 fn r_stanica_katalogu(s: &StanicaKatalogu) -> Riadok {
@@ -298,7 +324,16 @@ pub(crate) fn relacia_r(r: &Riadok) -> Option<Relacia> {
 }
 
 fn r_diel(d: &DielXtream) -> Riadok {
-    vec![d.id.clone(), d.sezona.to_string(), t(d.cislo), d.meno.clone(), t(d.pripona.clone()), t(d.trvanie_s)]
+    vec![
+        d.id.clone(),
+        d.sezona.to_string(),
+        t(d.cislo),
+        d.meno.clone(),
+        t(d.pripona.clone()),
+        t(d.trvanie_s),
+        t(d.popis.clone()),
+        t(d.datum.clone()),
+    ]
 }
 
 /// Diel z polí (z pamäte aj z rozpracovaných sťahovaní).
@@ -327,6 +362,8 @@ pub fn diel(
 fn diel_r(r: &Riadok) -> Option<DielXtream> {
     let mut d = diel(&text(r, 0)?, cislo(r, 1)?, cislo(r, 2), r.get(3)?, text(r, 4));
     d.trvanie_s = cislo(r, 5);
+    d.popis = text(r, 6);
+    d.datum = text(r, 7);
     Some(d)
 }
 
@@ -482,12 +519,15 @@ impl Katalog {
             },
             |f| {
                 let mut r = r_film(f);
-                r.push(t(f.plagat.clone()));
+                r.extend([t(f.plagat.clone()), t(f.hodnotenie), t(f.pridane), t(f.tmdb.clone())]);
                 r
             },
             |r| {
                 let mut f = film_r(r)?;
                 f.plagat = text(r, 4);
+                f.hodnotenie = cislo(r, 5);
+                f.pridane = cislo(r, 6);
+                f.tmdb = text(r, 7);
                 Some(f)
             },
         )
@@ -508,6 +548,9 @@ impl Katalog {
                         meno: s.meno,
                         rok: s.datum,
                         obal: bez_tajomstiev(s.obal, &p),
+                        hodnotenie: s.hodnotenie,
+                        zmenene: s.zmenene,
+                        tmdb: s.tmdb,
                     })
                     .collect())
             },
@@ -546,6 +589,7 @@ impl Katalog {
                 let mut film = d.film;
                 film.pripona = film.pripona.or(zaklad.pripona.clone());
                 film.rok = film.rok.or(zaklad.rok);
+                film.tmdb = film.tmdb.or(zaklad.tmdb.clone());
                 if film.meno.starts_with("Film ") && !zaklad.meno.is_empty() {
                     film.meno = zaklad.meno.clone();
                 }
@@ -558,8 +602,10 @@ impl Katalog {
                     popis: d.popis,
                     reziser: d.reziser,
                     herci: d.herci,
-                    hodnotenie: film.hodnotenie,
+                    hodnotenie: film.hodnotenie.or(zaklad.hodnotenie),
                     plagat,
+                    krajina: d.krajina,
+                    pozadie: bez_tajomstiev(d.pozadia.into_iter().next(), &k.p),
                     film,
                 }])
             },
@@ -573,12 +619,15 @@ impl Katalog {
                     t(f.herci.clone()),
                     t(f.hodnotenie),
                     t(f.plagat.clone()),
+                    t(f.film.tmdb.clone()),
+                    t(f.krajina.clone()),
+                    t(f.pozadie.clone()),
                 ]);
                 r
             },
             |r| {
                 Some(Film {
-                    film: film_r(r)?,
+                    film: FilmXtream { tmdb: text(r, 13), ..film_r(r)? },
                     trvanie_s: cislo(r, 4),
                     datum: text(r, 5),
                     zaner: text(r, 6),
@@ -590,6 +639,8 @@ impl Katalog {
                     herci: text(r, 10),
                     hodnotenie: cislo(r, 11),
                     plagat: text(r, 12),
+                    krajina: text(r, 14),
+                    pozadie: text(r, 15),
                 })
             },
         )?;
@@ -599,7 +650,7 @@ impl Katalog {
     /// Diely seriálu (a údaje seriálu pre detail).
     pub fn diely(&mut self, s: &Serial) -> Result<Diely, Chyba> {
         let id = s.id;
-        let meno = s.meno.clone();
+        let (meno, zo_zoznamu) = (s.meno.clone(), s.tmdb.clone());
         // prvý riadok nesie meno a údaje seriálu (prázdne id), ďalšie diely
         let v = self.zoznam(
             &format!("serial-{id}"),
@@ -609,6 +660,7 @@ impl Katalog {
                     id,
                 )?;
                 let x = d.serial;
+                let tmdb = x.tmdb.or(zo_zoznamu);
                 let info = InfoSerialu {
                     popis: x.popis,
                     zaner: x.zaner,
@@ -617,6 +669,8 @@ impl Katalog {
                     datum: x.datum,
                     hodnotenie: x.hodnotenie,
                     obal: bez_tajomstiev(x.obal, &k.p),
+                    pozadie: bez_tajomstiev(x.pozadia.into_iter().next(), &k.p),
+                    tmdb,
                 };
                 let meno = if x.meno.starts_with("Seriál ") { meno } else { x.meno };
                 let mut v = vec![Err((meno, info))];
@@ -635,6 +689,8 @@ impl Katalog {
                     t(i.datum.clone()),
                     t(i.hodnotenie),
                     t(i.obal.clone()),
+                    t(i.pozadie.clone()),
+                    t(i.tmdb.clone()),
                 ],
             },
             |r| {
@@ -647,6 +703,8 @@ impl Katalog {
                         datum: text(r, 6),
                         hodnotenie: cislo(r, 7),
                         obal: text(r, 8),
+                        pozadie: text(r, 9),
+                        tmdb: text(r, 10),
                     };
                     Some(Err((r.get(1)?.clone(), info)))
                 } else {

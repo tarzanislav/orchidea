@@ -158,7 +158,7 @@ pub fn udaje_detailu(d: &DetailTitulu) -> UdajeDetailuVod {
             diely: Vec::new(),
         },
         DetailTitulu::Serial(s) => {
-            let InfoSerialu { popis, zaner, herci, reziser, datum, hodnotenie, obal } = &s.info;
+            let InfoSerialu { popis, zaner, herci, reziser, datum, hodnotenie, obal, .. } = &s.info;
             UdajeDetailuVod {
                 nazov: s.serial.clone(),
                 rok: rok_z_datumu(datum.as_deref()),

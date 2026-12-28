@@ -347,6 +347,16 @@ impl Subor {
         true
     }
 
+    /// Označenie od človeka.
+    pub fn oznac(&mut self, t: &StavTitulu, co: Oznacenie, z: Znacka) {
+        let x = self.zaznam(t);
+        match co {
+            Oznacenie::Pozrete => x.pozrete = Some(z),
+            Oznacenie::Chcem => x.chcem = Some(z),
+        }
+        self.orez();
+    }
+
     /// Prevezme pozreté, rozpozerané a „chcem“ zo súboru, ktorý zmizol. Nie je to nová zmena, časy ostanú.
     pub fn prevezmi(&mut self, zaniknuty: &Subor) {
         for t in &zaniknuty.tituly {
@@ -375,6 +385,13 @@ impl Subor {
             self.tituly.remove(i.unwrap_or(0));
         }
     }
+}
+
+/// Čo človek označuje.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Oznacenie {
+    Pozrete,
+    Chcem,
 }
 
 /// Titul spojený zo všetkých súborov.
@@ -548,6 +565,16 @@ impl Spojene {
             })
             .collect();
         (kandidati.len() == 1).then(|| &self.tituly[*kandidati.first().expect("jeden kandidát")])
+    }
+
+    /// Kedy sa označenie tejto relácie (pri časti len tejto časti) naposledy zmenilo.
+    pub fn zmenene(&self, r: &Relacia, co: Oznacenie) -> Option<i64> {
+        let t = self.najdi(r, if r.cast.is_some() { (r.seria, r.cast) } else { (None, None) })?;
+        let z = match co {
+            Oznacenie::Pozrete => t.pozrete,
+            Oznacenie::Chcem => t.chcem,
+        };
+        z.map(|z| z.zmenene)
     }
 
     /// Čo o relácii vieme. Celý seriál platí aj pre jeho časti, stiahnuté a rozpozerané len pre tú istú časť.

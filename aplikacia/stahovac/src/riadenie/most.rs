@@ -135,6 +135,9 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "loga" => Ok(self.most_loga(j)),
+            p @ ("vod_kategorie" | "vod_zoznam" | "plagaty" | "vod_detail" | "vod_oznac" | "vod_stiahni") => {
+                self.prikaz_filmov(p, j)
+            }
             "odporucania" => Ok(self.most_odporucania()),
             // čitatelia verejných stránok bežia v rozhraní: povedia, čo vedia, a dostanú, čo je stiahnuté
             "stranky" => {
@@ -237,6 +240,8 @@ impl Riadenie {
             "obnov" => {
                 self.pracovnik.poziadaj(Poziadavka::ObnovVsetko);
                 self.pracovnik.poziadaj(Poziadavka::Stanice);
+                self.filmy = super::filmy::Filmy::default();
+                self.vod_udaje = None;
                 self.program_tv.clear();
                 self.program_sluzby.clear();
                 self.program_tv_znova.clear();
@@ -821,7 +826,7 @@ impl Riadenie {
 }
 
 /// Obrázok ako `data:` adresa podľa jeho začiatku (PNG, JPEG, WebP, GIF); iný obsah nie.
-fn adresa_obrazka(b: &[u8]) -> Option<String> {
+pub(super) fn adresa_obrazka(b: &[u8]) -> Option<String> {
     let typ = match b {
         [0x89, b'P', b'N', b'G', ..] => "png",
         [0xFF, 0xD8, 0xFF, ..] => "jpeg",
