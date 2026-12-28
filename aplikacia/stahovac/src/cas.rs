@@ -43,7 +43,7 @@ pub fn dlzka(s: u64) -> String {
     match s {
         0..60 => format!("{s} s"),
         60..3600 => format!("{} min", s / 60),
-        _ if s / 60 % 60 == 0 => format!("{} h", s / 3600),
+        _ if (s / 60).is_multiple_of(60) => format!("{} h", s / 3600),
         _ => format!("{} h {} min", s / 3600, s / 60 % 60),
     }
 }
