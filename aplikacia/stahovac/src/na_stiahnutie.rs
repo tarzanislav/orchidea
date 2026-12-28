@@ -8,7 +8,8 @@
 //! - súbory **nikdy nemení ani nemaže** (Večernica tiež nie) – spracované si pamätá v pamäti aplikácie
 //!   (`pamat/na-stiahnutie.txt`: meno, veľkosť a čas zmeny súboru; a kľúče relácií, ktoré už prevzala),
 //! - tá istá relácia môže byť vo viacerých súboroch – prevezme sa **raz** (kľúč: `idStanice`, inak stanica,
-//!   a začiatok a koniec).
+//!   a začiatok a koniec); opakovaná v novom súbore je v [`NoveVybery::znova`],
+//! - `stav-relacii.json` v tom istom priečinku píše ORCHIDEA ([`crate::stav_relacii`]), výber to nie je.
 
 use crate::pamat::{riadok_textom, riadok_z_textu};
 use orchidea_tvprogram::Oznacene;
@@ -48,6 +49,8 @@ fn odtlacok(cesta: &Path) -> Option<(String, u64, u64)> {
 pub struct NoveVybery {
     /// nové relácie (každá raz)
     pub relacie: Vec<OznacenaRelacia>,
+    /// už raz prevzaté, ktoré prišli znova v novom súbore (tá, čo sa nedala stiahnuť, sa skúsi ešte raz)
+    pub znova: Vec<OznacenaRelacia>,
     /// nových súborov prečítaných
     pub suborov: usize,
     /// odmietnuté súbory (meno, dôvod) – vyššia verzia alebo chybný JSON
@@ -112,6 +115,7 @@ impl Spracovane {
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+            .filter(|p| p.file_name().is_none_or(|m| m != crate::stav_relacii::MENO_SUBORU))
             .collect();
         cesty.sort();
         for c in cesty {
@@ -126,6 +130,8 @@ impl Spracovane {
                     for r in oz.relacie() {
                         if self.relacie.insert(kluc_relacie(r)) {
                             v.relacie.push(r.clone());
+                        } else {
+                            v.znova.push(r.clone());
                         }
                     }
                     self.subory.insert(o);
@@ -184,7 +190,8 @@ mod skusky {
         let e = vyber(1, &[("v2", None, 300, 400, "Lipová"), ("v4", None, 900, 1000, "Nová")]);
         std::fs::write(vst.join("vyber-relacii-20261227T130000Z.json"), &e).unwrap();
         let v = s2.skontroluj(&vst);
-        assert_eq!(v.relacie.len(), 1);
+        assert_eq!((v.relacie.len(), v.znova.len()), (1, 1));
+        assert_eq!(v.znova[0].nazov, "Lipová");
         assert_eq!(v.relacie[0].nazov, "Nová");
         let _ = std::fs::remove_dir_all(&d);
     }

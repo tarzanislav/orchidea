@@ -12,6 +12,7 @@ use crate::nastavenia::{cislo_nazvoslovia, jazyky_z_textu};
 use crate::pracovnik::{KlucObrazka, Poziadavka, ZiadostObrazka};
 use crate::rad::{StavUlohy, Uloha};
 use crate::rozpracovane::Zdroj;
+use crate::stav_relacii::StavRelacie;
 use crate::ucet::Ucet;
 use lyra_stiahnutie::Nazvoslovie;
 use orchidea_media::json::{self, Json};
@@ -320,6 +321,13 @@ impl Riadenie {
     fn most_navrh(&mut self, urob: &str, kluc: &str, j: &Json) -> Result<(), String> {
         let i = self.navrh.iter().position(|p| p.zaznam.kluc() == kluc);
         match (urob, i) {
+            // relácia z Večernice, ktorá sa nedá stiahnuť – človek dôvod videl
+            ("skryt", _) => {
+                return self
+                    .skry_nedostupnu(kluc)
+                    .then_some(())
+                    .ok_or_else(|| "relácia v zozname už nie je".into());
+            }
             ("vsetko", _) | ("stiahnut", Some(_)) => {
                 let (pred, v_rade) = (self.navrh.len(), self.rad.snimka().len());
                 match i {
@@ -426,10 +434,24 @@ impl Riadenie {
             .into_iter()
             .map(|c| obj(vec![("nazov", c.nazov.into()), ("kedy", c.kedy.into())]))
             .collect();
+        let nedostupne = self
+            .nedostupne_z_vecernice()
+            .map(|r| {
+                let dovod = if let StavRelacie::Nejde(d) = &r.stav { d.as_str() } else { "" };
+                obj(vec![
+                    ("kluc", r.kluc().into()),
+                    ("nazov", r.nazov.as_str().into()),
+                    ("stanica", volitelny(r.nazov_stanice.as_deref())),
+                    ("od", r.od.into()),
+                    ("dovod", dovod.into()),
+                ])
+            })
+            .collect();
         obj(vec![
             ("ulohy", Json::Pole(ulohy)),
             ("navrh", self.most_front()),
             ("cakajuce", Json::Pole(cakajuce)),
+            ("nedostupne", Json::Pole(nedostupne)),
             ("priecinok", self.nastavenia.priecinok.display().to_string().into()),
         ])
     }

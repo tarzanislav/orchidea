@@ -185,6 +185,8 @@ pub struct Riadenie {
     historia_zadana: i64,
     katalog_stanic: Option<orchidea_tvprogram::KatalogStanic>,
     katalog_vyziadany: bool,
+    /// katalóg už odpovedal (aj keď sa nepodarilo ho získať)
+    katalog_prisiel: bool,
     trvale: Vec<(String, String)>,
     /// kľúče položiek návrhu, ktoré vznikli z označenia v TV programe
     z_tv_programu: std::collections::HashSet<String>,
@@ -205,6 +207,10 @@ pub struct Riadenie {
     /// H476b: spracované výbery z Večernice a odmietnuté súbory, ktoré už boli ohlásené
     vecernica: crate::na_stiahnutie::Spracovane,
     vecernica_hlasene: std::collections::HashSet<String>,
+    /// čo sa stalo s reláciami z Večernice (súbor `stav-relacii.json`) a kedy sa naposledy pozrel priečinok a stav
+    stav_vecernice: crate::stav_relacii::StavRelacii,
+    vecernica_kedy: Option<std::time::Instant>,
+    stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
     /// hlásenie v paneli čísla Živej TV
@@ -365,6 +371,7 @@ impl Riadenie {
             historia_zadana: 0,
             katalog_stanic: None,
             katalog_vyziadany: false,
+            katalog_prisiel: false,
             trvale: Vec::new(),
             z_tv_programu: std::collections::HashSet::new(),
             sondy: std::collections::HashMap::new(),
@@ -380,6 +387,9 @@ impl Riadenie {
             ucet_v_uprave: None,
             vecernica: crate::na_stiahnutie::Spracovane::nacitaj(&pamat),
             vecernica_hlasene: std::collections::HashSet::new(),
+            stav_vecernice: crate::stav_relacii::StavRelacii::nacitaj(&pamat),
+            vecernica_kedy: None,
+            stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,
             hodiny: p.hodiny,
@@ -652,6 +662,7 @@ impl Riadenie {
         }
         self.cas();
         self.dopln_sondy();
+        self.sleduj_vecernicu();
         self.zmena
     }
 

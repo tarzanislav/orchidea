@@ -7,6 +7,7 @@
   import type { Polozka, Stopa } from './most'
   let { siroky = false }: { siroky?: boolean } = $props()
   const polozky = $derived(app.stahovanie?.navrh ?? [])
+  const nedostupne = $derived(app.stahovanie?.nedostupne ?? [])
   const bezi = $derived((app.stahovanie?.ulohy ?? []).filter((u) => u.stav === 'bezi' || u.stav === 'caka'))
   const spolu = $derived(polozky.reduce((a, p) => a + (p.polozka.dlzka_s ?? 0), 0))
   const minuty = (s: number) => trvanie(Math.max(1, Math.round(s / 60)))
@@ -35,7 +36,14 @@
         <button class="tl" onclick={() => urob('navrh', { urob: 'stiahnut', kluc: p.kluc })}><Ikona meno="stiahnut" v={17} />Stiahnuť</button>
       </li>
     {:else}
-      <li class="nic"><Ikona meno="stiahnut" v={34} /><p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>
+      {#if !nedostupne.length}<li class="nic"><Ikona meno="stiahnut" v={34} /><p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
+    {/each}
+    {#each nedostupne as n (n.kluc)}
+      <li class="nejde">
+        <div class="hlavicka"><div><h3>{n.nazov}</h3><p class="cisla">{riadok({ nazov: n.nazov, stanica: n.stanica, od: n.od, dlzka_s: null })}</p></div>
+          <button class="tl tiche ikona" onclick={() => urob('navrh', { urob: 'skryt', kluc: n.kluc })} title="Skryť" aria-label={`Skryť ${n.nazov}`}><Ikona meno="x" v={18} /></button></div>
+        <p class="sprava">Z Večernice sa nedá stiahnuť. {n.dovod}</p>
+      </li>
     {/each}
   </ul>
   {#if !siroky && bezi.length}<div class="pata teraz"><button onclick={() => (app.stranka = 'stahovanie')} title="Otvoriť Sťahovanie"><Kvet p={bezi[0]!.podiel ?? 0} v={40} stoji={bezi[0]!.stav !== 'bezi'} /><span><b class="jeden">{bezi[0]!.polozka.nazov}</b><small class="cisla">{bezi[0]!.podiel === null ? 'Pripájam sa …' : `Sťahuje sa, ${Math.floor(bezi[0]!.podiel * 100)} %`}{bezi.length > 1 ? ` · ďalšie v poradí: ${bezi.length - 1}` : ''}</small></span></button></div>{/if}
@@ -57,6 +65,7 @@
   .obraz, .sprava { font-size: 13.5px; color: var(--text-2); } .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .odkaz { color: var(--akcent-text); font-weight: 650; text-decoration: underline; }
   li > .tl { align-self: flex-start; }
+  .nejde { background: none; } .nejde .sprava { color: var(--zle); }
   .nic { align-items: center; padding: 34px 20px; text-align: center; background: none; box-shadow: inset 0 0 0 1.5px var(--ciara); color: var(--text-2); }
   .pata { padding: 12px; box-shadow: inset 0 1px 0 var(--ciara); } .pata .tl { width: 100%; } .teraz button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 4px 6px; border-radius: 10px; } .teraz button:hover { background: var(--plocha-2); } .teraz b, .teraz small { display: block; } .teraz small { font-size: 13.5px; color: var(--text-2); }
 </style>

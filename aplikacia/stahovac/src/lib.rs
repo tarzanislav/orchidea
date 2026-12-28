@@ -17,7 +17,8 @@
 //!   označení staníc Večernice (pamäť 7 dní); TV program je v [`riadenie`] (obrazovky v `orchidea-tv`).
 //! - H476: [`ucty_stahovania`] – zoznam účtov len na sťahovanie (každý zašifrovaný cez DPAPI), [`prevod`] – položka
 //!   z účtu na pozeranie na účet na sťahovanie (rovnaký server – čísla priamo, iný – podľa názvu, roka, stanice).
-//! - H476b: [`na_stiahnutie`] – výbery relácií z Večernice v priečinku `Videá\ORCHIDEA\Na stiahnutie` (len čítanie).
+//! - H476b: [`na_stiahnutie`] – výbery relácií z Večernice v priečinku `Videá\ORCHIDEA\Na stiahnutie` (len čítanie);
+//!   [`stav_relacii`] – čo sa s nimi stalo, späť pre Večernicu (`stav-relacii.json` v tom istom priečinku).
 //!
 //! Moduly sťahovača (H468):
 //! - [`ucet`] – prihlasovacie údaje Xtream: vo Windows zašifrované cez DPAPI (len pre tohto používateľa),
@@ -58,6 +59,7 @@ pub mod rozhranie;
 pub mod rozpracovane;
 pub mod siet;
 pub mod sonda;
+pub mod stav_relacii;
 pub mod system;
 pub mod tajne;
 pub mod tmdb;
