@@ -12,8 +12,8 @@
 
 <div class="stranka">
   <div class="hlava"><h1>Na zhliadnutie</h1><span class="tlmene cisla">{polozky.length || ''}</span><span class="volno"></span>{#if polozky.length}<button class="tl" onclick={() => chod('program')}><Ikona meno="program" v={18} />Pridať z TV programu</button>{/if}</div>
-  {#if !polozky.length}<Prazdne ikona="oko" nadpis="Zatiaľ tu nič nie je" text="V TV programe zapni hore Na zhliadnutie a poklikaj relácie, ktoré chceš vidieť."><button class="tl hlavne" onclick={() => chod('program')}>Otvoriť TV program</button></Prazdne>{/if}
-  {#if polozky.length}<p class="tlmene histra">{app.ano.histra ? 'Zoznam je uložený aj v Histre pod názvom Na zhliadnutie.' : 'Po pripojení Histry sa zoznam uloží aj tam.'}</p>{/if}
+  {#if !polozky.length}<Prazdne ikona="oko" kresba="po-skonceni-vysielania" nadpis="Zatiaľ tu nič nie je" text="V TV programe zapni hore Na zhliadnutie a poklikaj relácie, ktoré chceš vidieť."><button class="tl hlavne" onclick={() => chod('program')}>Otvoriť TV program</button></Prazdne>{/if}
+  {#if polozky.length}<p class="tlmene histra">{app.ano.histra ? 'Zoznam sa zapisuje aj do Histry, do zoznamu Z TV programu – chcem vidieť.' : 'Po pripojení Histry sa bude zapisovať aj tam.'}</p>{/if}
   {#each skupiny as [n, z] (n)}{#if z.length}
     <section><h2>{n}</h2><ul>
       {#each z as { s, r } (s.id + r.od)}

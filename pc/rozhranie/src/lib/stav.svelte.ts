@@ -196,6 +196,10 @@ export const vsetkyAlbumy = albumy
 
 /** Rad sťahovania – jeden pre celý program (bočný panel, stránka Sťahovanie, tlačidlá Stiahnuť). */
 export const rad = $state({ ulohy: structuredClone(ulohy) as Uloha[], bezi: true })
+/** Relácie, ktoré sa stiahnuť nedajú, aj s dôvodom. */
+export const nejde = $state({ z: [{ id: 1, nazov: 'Včerajší svet', pod: 'Luna Klasik · so 19. 12. 20:25', dovod: 'V archíve už nie je, stanica ho drží 7 dní.' }, { id: 2, nazov: 'Hity storočia', pod: 'Dunajka Plus · včera 20:55', dovod: 'Stanica nemá archív.' }] })
+/** Účet IPTV dovolí jedno spojenie: kým sa z neho pozerá, sťahovanie počká a potom pokračuje samo. */
+export const pozeraSa = () => app.hra_bezi && (app.hra?.druh === 'tv' || app.hra?.titul?.zdroj === 'IPTV')
 export const rychlost = () => (rad.bezi ? rad.ulohy.filter((u) => u.stav === 'stahuje').reduce((a, u) => a + u.rychlost, 0) : 0)
 export function stiahni(z: { nazov: string; pod: string; scena: Scena; paleta: Paleta; gb?: number; stopy?: string[] }) {
   if (rad.ulohy.some((u) => u.nazov === z.nazov && u.pod === z.pod)) return oznam(`${z.nazov} už v sťahovaní je`)

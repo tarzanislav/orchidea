@@ -101,7 +101,7 @@
 <style>
   article { position: relative; min-height: min(640px, 78vh); display: flex; align-items: flex-end; border-top-left-radius: 14px; }
   .pozadie { position: absolute; inset: 0; overflow: hidden; border-top-left-radius: 14px; mask-image: linear-gradient(#000 45%, transparent); } .pozadie > :global(.obraz) { transform: scale(1.34); transform-origin: 0 58%; }
-  article::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in oklab, var(--pozadie) 95%, transparent) 10%, color-mix(in oklab, var(--pozadie) 82%, transparent) 46%, transparent 76%), linear-gradient(transparent 56%, var(--pozadie)); }
+  article::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, var(--pozadie) 44%, color-mix(in oklab, var(--pozadie) 70%, transparent) 60%, transparent 82%), linear-gradient(transparent 56%, var(--pozadie)); }
   .spat { position: absolute; top: 20px; left: 32px; z-index: 2; background: var(--panel); }
   .hlavna { position: relative; z-index: 1; width: min(900px, 100%); padding: 84px 32px 18px; }
   h1 { font-size: clamp(32px, 4vw, 54px); font-weight: 880; letter-spacing: -0.03em; line-height: 1.02; }
@@ -121,7 +121,7 @@
   .osoba { width: 118px; text-align: center; font-size: 14px; } .osoba span { display: grid; place-items: center; width: 84px; height: 84px; margin: 0 auto 9px; border-radius: 50%; color: #fff; font: 780 26px var(--pismo-titul); } .osoba b { line-height: 1.25; }
   dl { display: flex; flex-wrap: wrap; gap: 8px 38px; margin-top: 14px; } dt { font-size: 13px; color: var(--text-3); } dd { font-weight: 600; }
   .verzie li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.5fr) minmax(0, 1fr) auto; gap: 22px; align-items: center; padding: 13px 14px 13px 18px; border-radius: 14px; background: var(--plocha); font-size: 14.5px; } .verzie li + li { margin-top: 6px; } .verzie b { font-size: 16px; } .akcie2 { display: flex; gap: 6px; }
-  @media (max-width: 1240px) { article::after { background: linear-gradient(90deg, color-mix(in oklab, var(--pozadie) 95%, transparent) 30%, color-mix(in oklab, var(--pozadie) 80%, transparent) 66%, transparent), linear-gradient(transparent 50%, var(--pozadie)); } }
+  @media (max-width: 1240px) { article::after { background: linear-gradient(90deg, var(--pozadie) 56%, color-mix(in oklab, var(--pozadie) 70%, transparent) 74%, transparent), linear-gradient(transparent 50%, var(--pozadie)); } }
   @media (max-width: 900px) { .verzie li { grid-template-columns: minmax(0, 1fr) auto; } .verzie li > span:nth-child(2), .verzie li > span:nth-child(3) { display: none; } }
   @media (max-width: 760px) { .hlavna { padding-inline: 16px; } .spat { left: 16px; } article::after { background: linear-gradient(transparent, var(--pozadie) 62%); } .diel { grid-template-columns: 112px minmax(0, 1fr); gap: 12px; } .deje { display: none; } }
 </style>

@@ -9,7 +9,7 @@
   const tv = $derived(modul() === 'tv')
   const q = $derived(cisty(app.hladane.trim()))
   let druh = $state('Všetko')
-  const st = $derived(tv ? stanice.filter((s) => cisty(`${s.cislo} ${s.nazov}`).includes(q)).concat(stanice.filter((s) => !cisty(`${s.cislo} ${s.nazov}`).includes(q) && cisty(teraz(s)?.nazov ?? '').includes(q))) : [])
+  const st = $derived(tv ? stanice.filter((s) => cisty(s.nazov).includes(q)).concat(stanice.filter((s) => !cisty(s.nazov).includes(q) && cisty(teraz(s)?.nazov ?? '').includes(q))) : [])
   const tt = $derived(tituly.filter((t) => vZdroji(t, tv ? 'IPTV' : 'Kinovna') && cisty(`${t.nazov} ${podrobnosti(t).original}`).includes(q)))
   const filmy = $derived(tt.filter((t) => t.druh === 'film')), serialy = $derived(tt.filter((t) => t.druh === 'serial'))
   const karty = $derived<[string, number][]>([['Všetko', st.length + tt.length], ...(tv ? [['Stanice', st.length] as [string, number]] : []), ['Filmy', filmy.length], ['Seriály', serialy.length]])

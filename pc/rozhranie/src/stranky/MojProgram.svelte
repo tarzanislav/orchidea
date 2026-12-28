@@ -9,7 +9,7 @@
   /** Môj program: vľavo všetky stanice, vpravo moje v poradí. Je to ten istý zoznam ako hviezdičky v Živej TV. */
   let q = $state('')
   let skupina = $state('Všetky')
-  const vsetky = $derived(staniceSkupiny(skupina).filter((s) => cisty(`${s.cislo} ${s.nazov}`).includes(cisty(q))))
+  const vsetky = $derived(staniceSkupiny(skupina).filter((s) => cisty(s.nazov).includes(cisty(q))))
   const moje = $derived(staniceSkupiny('Môj program'))
   const je = (s: Stanica) => app.mojProgram.includes(s.id)
   function prepni(s: Stanica) { app.mojProgram = je(s) ? app.mojProgram.filter((x) => x !== s.id) : [...app.mojProgram, s.id] }
@@ -53,7 +53,7 @@
     {#if naspat}<button class="tl" onclick={() => { app.mojProgram = naspat!; naspat = null }}>Vrátiť</button>{/if}<button class="tl hlavne" onclick={() => { app.skupinaProgramu = 'Môj program'; chod('program') }}><Ikona meno="fajka" v={18} />Hotovo</button></div>
   <div class="dva">
     <section><div class="zahl"><h2>Všetky stanice</h2></div>
-      <div class="hladanie"><label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-do-programu" bind:value={q} placeholder="Názov alebo číslo stanice" aria-label="Hľadať stanicu" autocomplete="off" />{#if q}<button onclick={() => (q = '')} aria-label="Zmazať"><Ikona meno="x" v={16} /></button>{/if}</label>
+      <div class="hladanie"><label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-do-programu" bind:value={q} placeholder="Názov stanice" aria-label="Hľadať stanicu" autocomplete="off" />{#if q}<button onclick={() => (q = '')} aria-label="Zmazať"><Ikona meno="x" v={16} /></button>{/if}</label>
         <Vyber nazov="Kategória" popis={false} vpravo moznosti={skupiny.filter((s) => s !== 'Môj program')} vybrane={[skupina]} zmen={(v) => (skupina = v[0]!)} /></div>
       <ul class="posuv">{#each vsetky as s (s.id)}<li><button class="riadok" class:je={je(s)} aria-pressed={je(s)} onclick={() => prepni(s)} title={je(s) ? 'Odobrať z Môjho programu' : 'Pridať na koniec'}><span class="logo" style:background={s.farba}>{s.skratka}</span><span class="t"><b class="jeden">{s.nazov}</b><small class="jeden">{s.skupina} · {s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}</small></span><span class="znak"><Ikona meno={je(s) ? 'fajka' : 'plus'} v={18} /></span></button></li>{:else}<li class="nic tlmene">Takú stanicu tu nemáš.</li>{/each}</ul>
       {#if (skupina !== 'Všetky' || q) && chybaju.length > 1}<button class="tl cely" onclick={pridajVsetky}><Ikona meno="plus" v={18} />Pridať všetkých {chybaju.length}</button>{/if}
@@ -69,7 +69,7 @@
             </li>
           {/each}
         </ol>
-      {:else}<Prazdne ikona="program" nadpis="Zatiaľ bez staníc" text="Klikni vľavo na stanicu a pridá sa sem. Môžeš miešať stanice z rôznych kategórií." />{/if}
+      {:else}<Prazdne ikona="program" kresba="vyber-si-stanice" nadpis="Zatiaľ bez staníc" text="Klikni vľavo na stanicu a pridá sa sem. Môžeš miešať stanice z rôznych kategórií." />{/if}
     </section>
   </div>
 </div>

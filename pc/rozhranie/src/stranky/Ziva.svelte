@@ -1,5 +1,6 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
+  import Kresba from '../komponenty/Kresba.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Prazdne from '../komponenty/Prazdne.svelte'
   import { S, dniArchivu, trvanie } from '../lib/slovnik'
@@ -45,14 +46,14 @@
   <div class="dva">
     <div class="stanice posuv" style:--z={z} style:--t={1 + (z - 1) * 0.5}>
     {#if !zoznam.length}
-      <Prazdne ikona="hviezda" nadpis="Môj program je zatiaľ prázdny" text="Klikni na hviezdičku pri stanici alebo si ho zostav naraz."><button class="tl hlavne" onclick={() => chod('mojprogram')}>Zostaviť Môj program</button><button class="tl" onclick={() => (app.skupina = 'Všetky')}>{S.vsetko}</button></Prazdne>
+      <Prazdne ikona="hviezda" kresba="vyber-si-stanice" nadpis="Môj program je zatiaľ prázdny" text="Klikni na hviezdičku pri stanici alebo si ho zostav naraz."><button class="tl hlavne" onclick={() => chod('mojprogram')}>Zostaviť Môj program</button><button class="tl" onclick={() => (app.skupina = 'Všetky')}>{S.vsetko}</button></Prazdne>
     {:else if app.pohlad === 'zoznam'}
       <ul class="riadky">
         {#each zoznam as s (s.id)}
           {@const n = teraz(s)}
           <li id={`st-${s.id}`} class:vyb={s === vyb}>
             <button class="stanica" onclick={() => vyberStanicu(s)} ondblclick={() => hrajStanicu(s)}>
-              <span class="cislo cisla">{s.cislo}</span>{@render logo(s, 46 * z)}
+              {@render logo(s, 46 * z)}
               <span class="meno"><b class="jeden">{s.nazov}{#if hra === s}<i class="hra" title="Prehráva sa"><u></u><u></u><u></u></i>{/if}</b><small class="jeden">{n ? n.nazov : 'Bez programu'}</small></span>
               <span class="cas">{#if n}<small class="cisla">{cas(n.od)} – {cas(n.do)}</small><span class="pas"><i style:width={`${cast(n) * 100}%`}></i></span>{/if}</span>
               <span class="arch" class:bez={!s.archiv} title={s.archiv ? `Archív ${dniArchivu(s.archiv)} dozadu` : 'Stanica nemá archív'}>{#if s.archiv}<Ikona meno="archiv" v={15} />{/if}{dniArchivu(s.archiv)}</span>
@@ -68,7 +69,7 @@
           {@const n = teraz(s)}
           <li id={`st-${s.id}`} class:vyb={s === vyb}>
             <button onclick={() => vyberStanicu(s)} ondblclick={() => hrajStanicu(s)}>
-              <span class="hore">{@render logo(s, 42 * z)}<span><b class="jeden">{s.nazov}</b><small class="cisla jeden">{s.cislo}{hra === s ? ' · prehráva sa' : ''}</small></span></span>
+              <span class="hore">{@render logo(s, 42 * z)}<span><b class="jeden">{s.nazov}</b><small class="jeden">{hra === s ? 'Prehráva sa' : s.skupina}</small></span></span>
               <span class="rel jeden">{n ? n.nazov : 'Bez programu'}</span>
               <span class="pas" class:prazdny={!n}><i style:width={`${cast(n) * 100}%`}></i></span>
               <span class="dolu"><small class="cisla">{n ? `do ${cas(n.do)}` : ''}</small><small class="arch" class:bez={!s.archiv} title={s.archiv ? `Archív ${dniArchivu(s.archiv)} dozadu` : 'Stanica nemá archív'}>{#if s.archiv}<Ikona meno="archiv" v={15} />{/if}{dniArchivu(s.archiv)}</small></span>
@@ -91,6 +92,7 @@
       <div class="pod posuv">
       <p class="kde">{@render logo(vyb, 30)}{vyb.nazov}<span class="tlmene">{vyb.archiv ? `archív ${dniArchivu(vyb.archiv)}` : dniArchivu(0)}</span></p>
       <h2>{r ? r.nazov : 'Stanica neposiela program'}</h2>
+      {#if !r && app.ano.kresby}<Kresba meno="stanica-nema-program" v={150} />{/if}
       {#if r}<p class="tlmene cisla">{cas(r.od)} – {cas(r.do)}, zostáva {trvanie(r.do - TERAZ)}</p><p class="opis">{r.popis}</p>{/if}
       <div class="tl-rad"><button class="tl hlavne" onclick={() => hrajStanicu(vyb, false)}><Ikona meno="hrat" v={18} />{S.prehrat}</button>{#if r && vyb.archiv}<button class="tl" onclick={() => { hrajStanicu(vyb); oznam('Prehráva sa od začiatku relácie') }}><Ikona meno="archiv" v={18} />{S.odZaciatku}</button><button class="tl ikona" onclick={() => stiahniRel(r)} aria-label={S.stiahnut} title="Stiahnuť, keď sa relácia skončí"><Ikona meno="stiahnut" v={18} /></button>{/if}</div>
       {#if vyb.program.length}
@@ -113,13 +115,14 @@
   /* Obraz vpravo sa neroluje: v programe ho kreslí motor pod stránkou. Zoznam a podrobnosti sa posúvajú každé samo. */
   .ziva { display: flex; flex-direction: column; height: 100%; padding-bottom: 0 !important; } .hlava { margin-bottom: 14px; }
   .dva { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 22px; }
-  .stanice { margin: 0 -8px; padding: 2px 8px 24px; } aside { display: flex; flex-direction: column; min-height: 0; } .pod { flex: 1; min-height: 0; margin-right: -14px; padding: 0 14px calc(20px + var(--okienko, 0px) * 0.6) 0; }
+  .stanice { margin: 0 -8px; padding: 2px 8px 24px; } aside { display: flex; flex-direction: column; min-height: 0; } .pod { flex: 1; min-height: 0; padding: 14px 14px calc(16px + var(--okienko, 0px) * 0.6) 16px; border-radius: 18px 18px 0 0; background: var(--plocha); } .pod .pilulka:not([aria-pressed='true']) { background: var(--plocha-2); }
   .mierka { display: flex; align-items: center; gap: 9px; color: var(--text-3); } .mierka input { width: 116px; } .mierka span { border: 2px solid currentColor; border-radius: 3px; } .maly { width: 10px; height: 8px; } .velky { width: 17px; height: 13px; }
   li { position: relative; }
+  .riadky { padding: 6px; border-radius: 18px; background: var(--plocha); }
   .riadky li { display: flex; align-items: center; border-radius: 14px; padding-right: 8px; }
-  .riadky li:hover { background: var(--plocha); } .riadky li.vyb, .riadky li.vyb:hover { background: var(--akcent-jemny); }
-  .stanica { flex: 1; display: grid; grid-template-columns: 26px auto minmax(0, 1.25fr) 116px 78px minmax(0, 1fr); gap: 14px; align-items: center; padding: calc(8px * var(--z)) 10px; border-radius: 14px; }
-  .cislo { text-align: right; color: var(--text-3); font-weight: 600; font-size: 14px; } .vyb .cislo, .vyb small, .vyb .arch { color: var(--text-2); }
+  .riadky li:hover { background: var(--plocha-2); } .riadky li.vyb, .riadky li.vyb:hover { background: var(--akcent-jemny); }
+  .stanica { flex: 1; display: grid; grid-template-columns: auto minmax(0, 1.25fr) 116px 78px minmax(0, 1fr); gap: 14px; align-items: center; padding: calc(8px * var(--z)) 10px; border-radius: 14px; }
+  .vyb small, .vyb .arch { color: var(--text-2); }
   .logo { flex: none; display: grid; place-items: center; border-radius: 24%; color: #fff; font-weight: 850; font-family: var(--pismo-titul); }
   b { display: block; font-weight: 680; font-size: calc(15px * var(--t, 1)); } small { display: block; font-size: max(13px, calc(13.5px * var(--t, 1))); color: var(--text-2); } .potom small { overflow: hidden; text-overflow: ellipsis; color: var(--text-3); } .vyb .potom small { color: var(--text-2); }
   .arch { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--text-2); white-space: nowrap; } .arch.bez { font-weight: 500; color: var(--text-3); }
@@ -141,9 +144,9 @@
   .tl-rad { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; } aside h3 { margin: 20px 0 6px; }
   .dni { display: flex; gap: 5px; margin: 20px 0 8px; overflow-x: auto; scrollbar-width: none; } .dni .pilulka { flex: none; height: 32px; padding: 0 12px; }
   ol { margin: 0 0 14px; padding: 0; list-style: none; } ol li { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 40px; padding: 4px 6px 4px 10px; border-radius: 10px; }
-  ol li:hover { background: var(--plocha); } ol .cisla { font-weight: 600; font-size: 14px; color: var(--text-2); } .bolo .nazov { color: var(--text-2); } .teraz { background: var(--akcent-jemny); font-weight: 680; }
+  ol li:hover { background: var(--plocha-2); } ol .cisla { font-weight: 600; font-size: 14px; color: var(--text-2); } .bolo .nazov { color: var(--text-2); } .teraz { background: var(--akcent-jemny); font-weight: 680; }
   .akcie { display: flex; opacity: 0; } li:hover .akcie, .akcie:focus-within { opacity: 1; } .akcie button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: var(--text-2); } .akcie button:hover { background: var(--plocha-2); color: var(--text); }
-  @media (max-width: 1420px) { .stanica { grid-template-columns: 26px auto minmax(0, 1fr) 116px 78px; } .potom { display: none; } }
-  @media (max-width: 1180px) { .dva { grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; } .stanica { grid-template-columns: 24px auto minmax(0, 1fr) 78px; } .cas { display: none; } }
+  @media (max-width: 1420px) { .stanica { grid-template-columns: auto minmax(0, 1fr) 116px 78px; } .potom { display: none; } }
+  @media (max-width: 1180px) { .dva { grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; } .stanica { grid-template-columns: auto minmax(0, 1fr) 78px; } .cas { display: none; } }
   @media (max-width: 820px) { .ziva { height: auto; } .dva { display: flex; flex-direction: column; } .stanice { overflow: visible; } aside { order: -1; } .opis, .dni, aside h3, ol, .mierka { display: none; } }
 </style>

@@ -5,6 +5,8 @@
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Obraz from './Obraz.svelte'
+  import Kresba from './Kresba.svelte'
+  import Okna from './Okna.svelte'
   const h = $derived(app.hra!)
   const o = $derived(h.titul ?? h.album ?? h.stanica ?? stanice[0]!)
   const obraz = $derived(h.druh === 'video' || h.druh === 'tv')
@@ -77,12 +79,12 @@
   <button class="plocha" onclick={() => { if (app.bocne) app.bocne = ''; else app.hra_bezi = !app.hra_bezi }} ondblclick={cela} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}></button>
   {#if tit && h.druh === 'video' && app.video === 'hra' && !(koniec && !ostat)}<p class="titulok" style:--v={velkostT / 100}>Signál je dnes silnejší. Akoby niekto<br />svietil naspäť.</p>{/if}
   {#if app.video === 'nacitava'}<div class="stav" role="status"><span class="kolo"></span><p>{h.druh === 'tv' ? `Pripájam sa na stanicu ${h.nazov} …` : 'Pripravujem prehrávanie …'}</p></div>
-  {:else if app.video === 'chyba'}<div class="stav" role="alert"><span class="kruh"><Ikona meno="pozor" v={32} /></span><h2>{h.druh === 'tv' ? `Stanica ${h.nazov} neodpovedá` : 'Film sa nepodarilo prehrať'}</h2><p>Skúsil som to trikrát. Ostatné stanice z tohto zdroja fungujú, takže chyba bude na strane stanice.</p><div><button class="tl biele" onclick={() => { app.video = 'nacitava'; setTimeout(() => (app.video = 'hra'), 1300) }}><Ikona meno="znova" v={18} />Skúsiť znova</button><button class="tl" onclick={() => dalsia(1)}>Ďalšia stanica</button></div></div>{/if}
+  {:else if app.video === 'chyba'}<div class="stav" role="alert">{#if app.ano.kresby}<span data-rezim="noc"><Kresba meno="bez-internetu" v={170} /></span>{:else}<span class="kruh"><Ikona meno="pozor" v={32} /></span>{/if}<h2>{h.druh === 'tv' ? `Stanica ${h.nazov} neodpovedá` : 'Film sa nepodarilo prehrať'}</h2><p>Skúsil som to trikrát. Ostatné stanice z tohto zdroja fungujú, takže chyba bude na strane stanice.</p><div><button class="tl biele" onclick={() => { app.video = 'nacitava'; setTimeout(() => (app.video = 'hra'), 1300) }}><Ikona meno="znova" v={18} />Skúsiť znova</button><button class="tl" onclick={() => dalsia(1)}>Ďalšia stanica</button></div></div>{/if}
 
   <div class="hore ov">
     <button class="tl tiche ikona velke" onclick={() => zvacsi(false, true)} aria-label="Späť do programu" title="Späť do programu (Esc)"><Ikona meno="dole" v={24} /></button>
     <div class="co"><h1 class="jeden">{nazivo ? (r?.nazov ?? h.nazov) : h.nazov}</h1><p class="jeden">{nazivo ? `${h.nazov}${r ? ` · ${cas(r.od)} – ${cas(r.do)}` : ''}` : h.pod}</p></div>
-    <span class="medzera"></span><Karty druh="obraz" />
+    <span class="medzera"></span><Karty druh="obraz" /><span class="okna"><Okna /></span>
   </div>
 
   {#if uvod}<button class="tl biele skok ov2" onclick={() => (app.pozicia = 0.05)}>Preskočiť úvod<Ikona meno="dopredu" v={18} /></button>{/if}
@@ -161,10 +163,11 @@
   .hudba { background: oklch(24% 0.05 358); }
   .plocha { position: absolute; inset: 0; width: 100%; cursor: default; }
   .ov { transition: opacity 0.35s; } .kluda .ov { opacity: 0; pointer-events: none; } .kluda, .kluda .plocha { cursor: none; }
-  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 18px 22px 70px; background: linear-gradient(rgb(5 8 18 / 0.78), transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }
+  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 14px 0 70px 18px; background: linear-gradient(rgb(5 8 18 / 0.78), transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }
+  .okna { align-self: flex-start; margin: -14px 0 0 6px; }
   .hore h1 { font-size: 22px; } .hore p { color: var(--text-2); } .co { max-width: 46%; } .medzera { flex: 1; }
   .dole { position: absolute; inset: auto 0 0; padding: 90px 24px 18px; background: linear-gradient(transparent, rgb(5 8 18 / 0.9) 55%); pointer-events: none; transition: opacity 0.35s, right 0.25s var(--plynule); } .dole > * { pointer-events: auto; }
-  .s-panelom .dole, .s-panelom .hore { right: 384px; } .s-panelom .hore :global(nav) { display: none; }
+  .s-panelom .dole, .s-panelom .hore :global(nav) { display: none; } .s-panelom .hore { z-index: 3; padding-bottom: 0; background: none; } .s-panelom .co { max-width: 40%; }
   .cas { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; font-weight: 600; font-size: 14px; }
   .os { position: relative; } .os input { display: block; } .kap, .hranica { position: absolute; top: 6px; z-index: 1; width: 3px; height: 8px; margin-left: -1.5px; background: #0a0f1d; pointer-events: none; } .hranica { background: #fff; border-radius: 2px; top: 3px; height: 14px; }
   .bublina { position: absolute; bottom: 26px; transform: translateX(-50%); width: 176px; text-align: center; pointer-events: none; text-shadow: 0 1px 4px #000; } .bublina .ukazka { display: block; aspect-ratio: 16 / 9; margin-bottom: 6px; border-radius: 10px; box-shadow: 0 0 0 2px rgb(255 255 255 / 0.9), 0 10px 30px rgb(0 0 0 / 0.6); } .bublina b, .bublina small { display: block; font-size: 14px; } .bublina small { font-size: 13px; }
@@ -181,8 +184,8 @@
   .stav { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 20px; text-align: center; pointer-events: none; } .stav > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; pointer-events: auto; } .stav p { max-width: 48ch; color: var(--text-2); font-size: 16px; } .stav h2 { font-size: 28px; font-weight: 820; }
   .kolo { width: 62px; height: 62px; margin-bottom: 8px; border-radius: 50%; border: 5px solid rgb(255 255 255 / 0.22); border-top-color: #fff; animation: toc 0.9s linear infinite; } @keyframes toc { to { transform: rotate(1turn); } } .kruh { display: grid; place-items: center; width: 74px; height: 74px; border-radius: 50%; background: var(--plocha-2); }
   .dalsi { position: absolute; right: 28px; bottom: 152px; display: flex; gap: 16px; align-items: center; padding: 14px; border-radius: 18px; background: rgb(17 22 40 / 0.96); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); animation: dnu 0.25s var(--plynule); } @keyframes dnu { from { opacity: 0; transform: translateY(12px); } } .dalsi .ukazka { width: 188px; aspect-ratio: 16 / 9; border-radius: 11px; } .dalsi small { color: var(--text-2); font-size: 14px; } .dalsi b { display: block; margin: 2px 0 12px; font: 750 19px/1.2 var(--pismo-titul); } .dalsi div div { display: flex; gap: 8px; }
-  .panel { position: absolute; inset: 0 0 0 auto; width: 384px; max-width: 100%; padding: 16px 16px 24px; background: rgb(14 18 34 / 0.97); animation: zboku 0.22s var(--plynule); scrollbar-color: rgb(255 255 255 / 0.3) transparent; } @keyframes zboku { from { transform: translateX(40px); opacity: 0; } }
-  .zahl { position: sticky; top: -16px; z-index: 2; display: flex; align-items: center; justify-content: space-between; margin: -16px -16px 6px; padding: 16px 16px 10px 26px; background: rgb(14 18 34); }
+  .panel { position: absolute; inset: 0 0 0 auto; width: 384px; max-width: 100%; padding: 56px 16px 24px; background: rgb(14 18 34 / 0.97); animation: zboku 0.22s var(--plynule); scrollbar-color: rgb(255 255 255 / 0.3) transparent; } @keyframes zboku { from { transform: translateX(40px); opacity: 0; } }
+  .zahl { position: sticky; top: -8px; z-index: 2; display: flex; align-items: center; justify-content: space-between; margin: 0 -16px 6px; padding: 8px 16px 10px 26px; background: rgb(14 18 34); }
   .panel h3 { margin: 14px 10px 8px; color: var(--text-2); }
   .stopa { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 0 12px 0 10px; border-radius: 10px; font-weight: 550; } .stopa:hover, .polozka:hover { background: var(--plocha-2); } .stopa span { opacity: 0; } .stopa[aria-pressed='true'] { font-weight: 720; } .stopa[aria-pressed='true'] span { opacity: 1; } .odkaz { margin-top: 16px; }
   .ciara { margin-top: 16px; padding-top: 10px; border-top: 1px solid rgb(255 255 255 / 0.16); } .krok { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding-left: 10px; font-weight: 550; } .kr { display: flex; align-items: center; border-radius: 10px; background: var(--plocha-2); } .kr button { width: 36px; height: 36px; text-align: center; font-size: 18px; border-radius: 10px; } .kr button:hover { background: var(--plocha-2); } output { min-width: 60px; text-align: center; font-weight: 650; font-size: 14px; } .pozn { padding: 12px 10px 0; color: var(--text-2); }

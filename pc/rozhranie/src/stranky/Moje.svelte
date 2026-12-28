@@ -15,7 +15,7 @@
 
 <div class="stranka">
   <div class="hlava"><h1>{obl ? 'Obľúbené' : 'História'}</h1><span class="volno"></span>{#if !obl && historia}<button class="tl" onclick={() => { historia = false; oznam('História je vymazaná') }}>Vymazať históriu</button>{/if}</div>
-  {#if !st.length && !tt.length}<Prazdne ikona={obl ? 'hviezda' : 'archiv'} nadpis={obl ? 'Obľúbené zatiaľ nemáš' : 'Zatiaľ si nič nesledoval'} text={obl ? 'Klikni na hviezdičku pri stanici, filme alebo seriáli.' : 'Stanice, filmy a seriály, ktoré prehráš, sa ukážu tu.'}><button class="tl" onclick={() => chod('ziva')}>Živá TV</button></Prazdne>{/if}
+  {#if !st.length && !tt.length}<Prazdne ikona={obl ? 'hviezda' : 'archiv'} kresba={obl ? 'prazdny-stol' : 'stary-den-sa-nenasiel'} nadpis={obl ? 'Obľúbené zatiaľ nemáš' : 'Zatiaľ si nič nesledoval'} text={obl ? 'Klikni na hviezdičku pri stanici, filme alebo seriáli.' : 'Stanice, filmy a seriály, ktoré prehráš, sa ukážu tu.'}><button class="tl" onclick={() => chod('ziva')}>Živá TV</button></Prazdne>{/if}
   {#if st.length}<section><div class="nad"><h2>{obl ? 'Môj program' : 'Stanice'}</h2>{#if obl}<button class="tl tiche" onclick={() => chod('mojprogram')}><Ikona meno="nastavenia" v={18} />Zostaviť</button>{/if}</div><div class="st">{#each st as s (s.id)}<button onclick={() => hrajStanicu(s)}><span class="logo" style:background={s.farba}>{s.skratka}</span><span><b class="jeden">{s.nazov}</b><small class="jeden">{teraz(s)?.nazov ?? 'Bez programu'}</small></span><Ikona meno="hrat" v={20} /></button>{/each}</div></section>{/if}
   {#each [['Filmy', filmy], ['Seriály', serialy]] as const as [n, z] (n)}{#if z.length}<section><h2>{n}</h2><div class="mriezka">{#each z as t (t.id)}<Plagat {t} />{/each}</div></section>{/if}{/each}
 </div>

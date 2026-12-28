@@ -8,7 +8,7 @@
   import Prehravac from './komponenty/Prehravac.svelte'
   import Vrch from './komponenty/Vrch.svelte'
   import { def, maPonuku, moduly, type Modul } from './lib/moduly'
-  import { app, hladaj, modul, oznam, plocha, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
+  import { app, hladaj, modul, oznam, plocha, pozeraSa, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
   import Tvorba from './stranky/Tvorba.svelte'
   import Detail from './stranky/Detail.svelte'
   import Domov from './stranky/Domov.svelte'
@@ -61,7 +61,7 @@
   $effect(() => {
     if (!rad.bezi) return
     const c = setInterval(() => {
-      for (const u of rad.ulohy) if (u.stav === 'stahuje' && (u.p = Math.min(1, u.p + u.rychlost / u.gb / 500)) >= 1) {
+      for (const u of rad.ulohy) if (u.stav === 'stahuje' && !(pozeraSa() && u.pod.startsWith('Z archívu')) && (u.p = Math.min(1, u.p + u.rychlost / u.gb / 500)) >= 1) {
         u.stav = 'hotove'
         oznam(`${u.nazov} je stiahnuté`)
         const caka = rad.ulohy.find((x) => x.stav === 'caka')

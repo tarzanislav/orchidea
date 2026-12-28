@@ -22,7 +22,7 @@
     <button class="tl spat" onclick={() => (app.zoznam = null)}><Ikona meno="vlavo" v={18} />{S.spat}</button>
     <div class="hlava"><h1>{otvoreny.nazov}</h1><span class="tlmene cisla">{otvoreny.tituly.length}</span><span class="volno"></span><button class="tl tiche" onclick={() => { app.zoznamy = app.zoznamy.filter((z) => z !== otvoreny); app.zoznam = null }}>Zmazať zoznam</button></div>
     {#if otvoreny.tituly.length}<div class="mriezka">{#each otvoreny.tituly as id (id)}<Plagat t={titul(id)} />{/each}</div>
-    {:else}<Prazdne ikona="zoznam" nadpis="Zoznam je zatiaľ prázdny" text="Pri filme alebo seriáli zvoľ Pridať do zoznamu." />{/if}
+    {:else}<Prazdne ikona="zoznam" kresba="prazdny-stol" nadpis="Zoznam je zatiaľ prázdny" text="Pri filme alebo seriáli zvoľ Pridať do zoznamu." />{/if}
   {:else}
     <div class="hlava"><h1>Moje zoznamy</h1><span class="volno"></span>
       {#if nove === null}<button class="tl hlavne" onclick={() => (nove = '')}><Ikona meno="plus" v={18} />Nový zoznam</button>

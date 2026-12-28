@@ -1,5 +1,6 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
+  import Kresba from '../komponenty/Kresba.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
   import Prazdne from '../komponenty/Prazdne.svelte'
@@ -23,6 +24,8 @@
   const slovo = (s: string) => s.split(' ')[0]!
   const VELKE = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
+  // svelte-ignore state_referenced_locally
+  const kresba = ({ silvester: 'silvester', rozpravky: 'rozpravka', fond: 'film' } as Partial<Record<Stranka, string>>)[co]
   let radenie = $state('pridane')
   let f = $state<Filtre>({ ...ZIADNE })
   let pocet = $state(10)
@@ -62,7 +65,7 @@
 
 <div class="stranka" class:s-pismenami={pismena.length > 1}>
   <div class="hlava">
-    <h1>{iptv && app.kategoria[druh] !== 'Všetky' ? app.kategoria[druh] : nadpis}</h1><span class="tlmene cisla">{nahodny ? '' : zoznam.length}</span><span class="volno"></span>
+    {#if kresba && app.ano.kresby}<Kresba meno={kresba} v={76} />{/if}<h1>{iptv && app.kategoria[druh] !== 'Všetky' ? app.kategoria[druh] : nadpis}</h1><span class="tlmene cisla">{nahodny ? '' : zoznam.length}</span><span class="volno"></span>
     {#if nahodny}
       <button class="tl hlavne" onclick={() => losov++}><Ikona meno="kocka" v={18} />Ďalšie návrhy</button>
     {:else}
@@ -90,7 +93,7 @@
   {/if}
   <div class="mriezka">{#each zoznam as t, i (t.id)}<div id={pismena.length && (!i || pismeno(zoznam[i - 1]!) !== pismeno(t)) ? `p-${pismeno(t)}` : undefined}><Plagat {t} /></div>{/each}</div>
   {#if !zoznam.length}
-    {#if !moje.length}<Prazdne ikona={co === 'chcem' ? 'zalozka' : 'hviezda'} nadpis="Tu zatiaľ nič nie je" text={co === 'chcem' ? 'Pri filme alebo seriáli klikni na záložku a nájdeš ho tu.' : 'Pri filme alebo seriáli klikni na hviezdičku a nájdeš ho tu.'} />
+    {#if !moje.length}<Prazdne ikona={co === 'chcem' ? 'zalozka' : 'hviezda'} kresba="prazdny-stol" nadpis="Tu zatiaľ nič nie je" text={co === 'chcem' ? 'Pri filme alebo seriáli klikni na záložku a nájdeš ho tu.' : 'Pri filme alebo seriáli klikni na hviezdičku a nájdeš ho tu.'} />
     {:else}<Prazdne ikona="filter" nadpis="Takému výberu nič nezodpovedá" text="Skús ubrať niektorý filter."><button class="tl" onclick={() => { f = { ...ZIADNE }; sablona = ''; if (iptv) app.kategoria[druh] = 'Všetky' }}>{S.vsetko}</button></Prazdne>{/if}
   {:else if nahodny}<p class="pata"><button class="tl" onclick={() => otvor(zoznam[(losov * 3) % zoznam.length]!)}>Vybrať náhodný titul</button></p>{/if}
   {#if pismena.length > 1}<nav class="pismena" aria-label="Skok na písmeno">{#each pismena as p (p)}<button onclick={() => document.getElementById(`p-${p}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{p}</button>{/each}</nav>{/if}
