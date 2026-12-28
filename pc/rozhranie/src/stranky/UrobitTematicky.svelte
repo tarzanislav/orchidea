@@ -71,7 +71,7 @@
         <div class="pre">{#each [['mna', 'osoba', 'Len pre mňa', 'Uvidíš ho len ty. Ide aj do zálohy nastavení.'], ['vsetci', 'svet', 'Pre všetkých', 'Vo Windows, v Androide aj v ORCHIDEI OS.']] as const as [k, i, t, o] (k)}<label class:je={pre === k}><input type="radio" name="tem-pre" value={k} checked={pre === k} onchange={() => (pre = k)} /><Ikona meno={i} v={22} /><span><b>{t}</b><small>{o}</small></span></label>{/each}</div>
         {#if pre === 'vsetci'}<div class="riadok preklady"><label><span>Nadpis po česky</span><span class="pole"><input id="tem-cs" bind:value={cs} maxlength="40" placeholder={n} /></span></label><label><span>Nadpis po anglicky</span><span class="pole"><input id="tem-en" bind:value={en} maxlength="40" placeholder={n} /></span></label></div>{/if}
       </fieldset>{/if}
-      <div class="spodok"><button class="tl hlavne velke" disabled={!!chyba || !z.tituly.length}>{pre === 'vsetci' ? 'Skontrolovať a uverejniť' : 'Uložiť'}</button><button type="button" class="tl velke" onclick={zavri}>Zrušiť</button></div>
+      <div class="spodok"><button class="tl hlavne velke" disabled={!!chyba || !z.tituly.length}>{pre === 'vsetci' ? 'Skontrolovať a uverejniť' : 'Uložiť'}</button><button type="button" class="tl velke" onclick={zavri}>Späť bez uloženia</button></div>
     </form>
     <aside aria-label="Ukážka ponuky"><h3>Takto to bude v ponuke</h3>
       <div class="ukazka" class:mimo={!plati(kedy)}><small>Tematické zoznamy</small>{#each susedia.slice(0, kde) as s (s)}<span>{s}</span>{/each}<span class="nas"><Ikona meno="zoznam" v={18} />{n || 'Nadpis'}<em class="cisla">{z.tituly.length}</em></span>{#each susedia.slice(kde) as s (s)}<span>{s}</span>{/each}</div>

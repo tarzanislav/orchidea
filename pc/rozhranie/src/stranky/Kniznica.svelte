@@ -6,7 +6,8 @@
   import Prazdne from '../komponenty/Prazdne.svelte'
   import Vyber from '../komponenty/Vyber.svelte'
   import { S } from '../lib/slovnik'
-  import { app, chod, cisty, hrajTitul, otvor, oznam, titulyTematickeho, type Stranka } from '../lib/stav.svelte'
+  import { app, cisty, hrajTitul, otvor, oznam, titulyTematickeho, type Stranka } from '../lib/stav.svelte'
+  import { otvorPonuku, prepniZoznam, zapnuty } from '../lib/ponukaZoznamu.svelte'
   import { obdobieText } from '../lib/tematicke'
   import { KATEGORIE, podrobnosti, tituly, vZdroji, type Titul } from '../lib/udaje'
   let { co }: { co: Stranka } = $props()
@@ -69,7 +70,7 @@
 <div class="stranka" class:s-pismenami={pismena.length > 1}>
   <div class="hlava">
     {#if kresba && app.ano.kresby}<Kresba meno={kresba} v={76} />{/if}<h1>{iptv && app.kategoria[druh] !== 'Všetky' ? app.kategoria[druh] : nadpis}</h1><span class="tlmene cisla">{nahodny ? '' : zoznam.length}</span>{#if tem}<span class="tlmene">{tem.kedy.druh === 'stale' ? 'po celý rok' : `ukazuje sa ${obdobieText(tem.kedy)}`}</span>{/if}<span class="volno"></span>
-    {#if tem?.z}<button class="tl tiche" onclick={() => { chod('zoznamy', { zoznam: tem.z!, robim: 'udaje' }) }}><Ikona meno="nastavenia" v={18} />Upraviť</button>{/if}
+    {#if tem}{#if !zapnuty(tem)}<button class="tl" onclick={() => prepniZoznam(tem)}>Vypnutý, zapnúť</button>{/if}<button class="tl tiche ikona" data-ponuka onclick={(e) => otvorPonuku(e, tem)} aria-haspopup="menu" aria-label="Možnosti zoznamu" title="Možnosti"><Ikona meno="viac" v={20} /></button>{/if}
     {#if nahodny}
       <button class="tl hlavne" onclick={() => losov++}><Ikona meno="kocka" v={18} />Ďalšie návrhy</button>
     {:else}

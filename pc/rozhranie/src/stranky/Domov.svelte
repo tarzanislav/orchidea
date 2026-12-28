@@ -1,15 +1,17 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
+  import KartaZoznamu from '../komponenty/KartaZoznamu.svelte'
   import Kresba from '../komponenty/Kresba.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
   import Usporiadat from '../komponenty/Usporiadat.svelte'
   import { S } from '../lib/slovnik'
-  import { app, chod, hrajAlbum, hrajStanicu, hrajTitul, otvor, oznam } from '../lib/stav.svelte'
+  import { app, chod, hrajAlbum, hrajStanicu, hrajTitul, otvor, oznam, platneZoznamy } from '../lib/stav.svelte'
   import { albumy, cas, cast, stanice, teraz, titul, tituly } from '../lib/udaje'
   const hlavny = titul('majak')
   const dalsie = tituly.filter((t) => t.priebeh && t !== hlavny)
   const vecer = ['fatra', 'luna', 'orbis', 'arena', 'dunaj', 'retro'].map((id) => stanice.find((s) => s.id === id)!)
+  const tematicke = $derived(platneZoznamy())
   const pripojene = $derived(app.ucty.iptv || app.ucty.kinovna)
   const PRVE = [
     { modul: 'tv', kresba: 'vyber-si-stanice', ikona: 'ziva', nazov: 'Televízia', text: 'Stanice, TV program, archív, filmy a seriály od poskytovateľa IPTV.', tlacidlo: 'Pripojiť IPTV', ako: () => chod('ucet') },
@@ -28,7 +30,7 @@
 {:else}
 <div class="stranka">
   <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
-  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'tv' ? app.ano.tv : r.id === 'nove' ? app.ano.kinovna : r.id === 'hudba' ? app.ano.lyra : true)) as riadok (riadok.id)}
+  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'tv' ? app.ano.tv : r.id === 'nove' ? app.ano.kinovna : r.id === 'tematicke' ? app.ano.kinovna && app.ucty.kinovna && tematicke.length : r.id === 'hudba' ? app.ano.lyra : true)) as riadok (riadok.id)}
   {#if riadok.id === 'pokracovat'}
   <section class="hrdina">
     <div class="hlavny">
@@ -67,6 +69,11 @@
         </button>
       {/each}
     </div>
+  </section>
+  {:else if riadok.id === 'tematicke'}
+  <section>
+    <div class="nadpis"><h2>{riadok.nazov}</h2></div>
+    <div class="temy">{#each tematicke as z (z.id)}<KartaZoznamu {z} />{/each}</div>
   </section>
   {:else if riadok.id === 'nove'}
   <section>

@@ -5,6 +5,7 @@
   import Prazdne from '../komponenty/Prazdne.svelte'
   import { S } from '../lib/slovnik'
   import { app, oznam } from '../lib/stav.svelte'
+  import { prepniZoznam, zapnuty, zmazZoznam, zrusZoznam } from '../lib/ponukaZoznamu.svelte'
   import { obdobieText } from '../lib/tematicke'
   import { poctom as pocet, titul } from '../lib/udaje'
   import UrobitTematicky from './UrobitTematicky.svelte'
@@ -21,7 +22,6 @@
   const jeho = $derived(otvoreny && tem(otvoreny.nazov))
   const zmeneny = $derived(jeho?.uverejnene && otvoreny && jeho.uverejnene.join() !== otvoreny.tituly.join())
   const popisTem = (t: NonNullable<typeof jeho>) => `${t.pre === 'vsetci' ? 'Tematický zoznam pre všetkých' : 'Tematický zoznam, len pre mňa'}, ${obdobieText(t.kedy)}`
-  function zrusTem() { oznam(`${jeho!.nazov}: ${jeho!.pre === 'vsetci' ? 'prestane sa ukazovať všetkým' : 'už nie je tematický zoznam'}`); app.tematicke = app.tematicke.filter((t) => t !== jeho) }
   function uverejniZmeny() { const id = jeho!.id; app.tematicke = app.tematicke.map((t) => (t.id === id ? { ...t, uverejnene: [...otvoreny!.tituly] } : t)); oznam('Zmeny sú uverejnené') }
 </script>
 
@@ -29,8 +29,8 @@
   {#if otvoreny && app.robim}{#key otvoreny.nazov}<UrobitTematicky z={otvoreny} je={jeho} zavri={() => (app.robim = '')} />{/key}
   {:else if otvoreny}
     <button class="tl spat" onclick={() => (app.zoznam = null)}><Ikona meno="vlavo" v={18} />{S.spat}</button>
-    <div class="hlava"><h1>{otvoreny.nazov}</h1><span class="tlmene cisla">{otvoreny.tituly.length}</span><span class="volno"></span><button class="tl tiche" onclick={() => { app.tematicke = app.tematicke.filter((t) => t !== jeho); app.zoznamy = app.zoznamy.filter((z) => z !== otvoreny); app.zoznam = null }}>Zmazať zoznam</button>{#if !jeho}<button class="tl" disabled={!otvoreny.tituly.length} title={otvoreny.tituly.length ? undefined : 'Najprv doň pridaj aspoň jeden titul'} onclick={() => (app.robim = 'udaje')}><Ikona meno="iskra" v={18} />Urobiť tematický zoznam</button>{/if}</div>
-    {#if jeho}<div class="jetem"><Ikona meno={jeho.pre === 'vsetci' ? 'svet' : 'iskra'} v={22} /><span><b>{jeho.nazov}</b><small>{popisTem(jeho)}{zmeneny ? '. Odvtedy sa zmenil, ostatní vidia ešte starý.' : ''}</small></span>{#if zmeneny}<button class="tl hlavne" onclick={uverejniZmeny}>Uverejniť zmeny</button>{/if}<button class="tl" onclick={() => (app.robim = 'udaje')}>Upraviť</button><button class="tl tiche" onclick={zrusTem}>{jeho.pre === 'vsetci' ? 'Prestať uverejňovať' : 'Zrušiť tematický'}</button></div>{/if}
+    <div class="hlava"><h1>{otvoreny.nazov}</h1><span class="tlmene cisla">{otvoreny.tituly.length}</span><span class="volno"></span><button class="tl tiche" onclick={() => zmazZoznam(otvoreny.nazov)}>Zmazať zoznam</button>{#if !jeho}<button class="tl" disabled={!otvoreny.tituly.length} title={otvoreny.tituly.length ? undefined : 'Najprv doň pridaj aspoň jeden titul'} onclick={() => (app.robim = 'udaje')}><Ikona meno="iskra" v={18} />Urobiť tematický zoznam</button>{/if}</div>
+    {#if jeho}<div class="jetem"><Ikona meno={jeho.pre === 'vsetci' ? 'svet' : 'iskra'} v={22} /><span><b>{jeho.nazov}</b><small>{popisTem(jeho)}{zapnuty(jeho) ? '' : ', tebe sa neukazuje'}{zmeneny ? '. Odvtedy sa zmenil, ostatní vidia ešte starý.' : ''}</small></span>{#if zmeneny}<button class="tl hlavne" onclick={uverejniZmeny}>Uverejniť zmeny</button>{/if}<button class="tl" onclick={() => (app.robim = 'udaje')}>Upraviť</button><button class="tl tiche" onclick={() => prepniZoznam(jeho)}>{zapnuty(jeho) ? 'Vypnúť' : 'Zapnúť'}</button><button class="tl tiche" onclick={() => zrusZoznam(jeho)}>Zrušiť zoznam</button></div>{/if}
     {#if otvoreny.tituly.length}<div class="mriezka">{#each otvoreny.tituly as id (id)}<Plagat t={titul(id)} />{/each}</div>
     {:else}<Prazdne ikona="zoznam" kresba="prazdny-stol" nadpis="Zoznam je zatiaľ prázdny" text="Pri filme alebo seriáli zvoľ Pridať do zoznamu." />{/if}
   {:else}

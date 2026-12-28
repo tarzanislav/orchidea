@@ -101,3 +101,5 @@ select option { background: var(--plocha); color: var(--text); }
 /* farba podľa druhu relácie – rovnaká v Stĺpcoch, Témach aj v Zozname */
 [data-druh='film'] { --f: oklch(68% 0.16 358); } [data-druh='serial'] { --f: oklch(68% 0.14 300); } [data-druh='dokument'] { --f: oklch(72% 0.11 200); } [data-druh='sport'] { --f: oklch(74% 0.14 145); } [data-druh='deti'] { --f: oklch(80% 0.14 85); } [data-druh='sprava'] { --f: oklch(70% 0.09 256); } [data-druh='zabava'] { --f: oklch(74% 0.14 48); }
 [data-pohyb='nie'] *, [data-pohyb='nie'] *::before, [data-pohyb='nie'] *::after { animation: none !important; transition: none !important; }
+/* karty tematických zoznamov na Domove aj v Kinovni */
+.temy { display: grid; grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); gap: 14px; }

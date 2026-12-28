@@ -1,7 +1,8 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import { app, chod, titulyTematickeho, type Volba } from '../lib/stav.svelte'
-  import { obdobieText, plati, type Tematicky } from '../lib/tematicke'
+  import { obdobieText, plati } from '../lib/tematicke'
+  import { prepniZoznam, upravZoznam, zapnuty, zrusZoznam } from '../lib/ponukaZoznamu.svelte'
   import { poctom } from '../lib/udaje'
   /** Jedno miesto na vypínanie. Riadky Domova a Kinovne sú tie isté ako v tlačidle Usporiadať. */
   interface Skupina { id: string; nazov: string; ikona: MenoIkony; volby: [Volba, string, string][] }
@@ -12,8 +13,6 @@
     { id: 'sluzby', nazov: 'Histra', ikona: 'von', volby: [['histra', 'Zápis do Histry', 'Čo si videl a zoznam Na zhliadnutie']] },
   ]
   const maTituly = $derived(app.tematicke.filter((z) => titulyTematickeho(z).length)), bezTitulov = $derived(app.tematicke.filter((z) => !titulyTematickeho(z).length))
-  const zapnuty = (z: Tematicky) => !app.vypnuteZoznamy.includes(z.id)
-  const prepniZoznam = (z: Tematicky) => { app.vypnuteZoznamy = zapnuty(z) ? [...app.vypnuteZoznamy, z.id] : app.vypnuteZoznamy.filter((x) => x !== z.id) }
   const zapnute = (s: Skupina) => s.volby.filter(([k]) => app.ano[k]).length
   const posledny = (k: Volba) => ['tv', 'kinovna', 'lyra'].includes(k) && app.ano[k] && ['tv', 'kinovna', 'lyra'].filter((x) => app.ano[x as Volba]).length === 1
 </script>
@@ -31,9 +30,9 @@
     </section>
   {/each}
   {#if app.ano.kinovna}<section class="domov"><h3><Ikona meno="iskra" v={19} />Tematické zoznamy<span class="cisla">{app.ano.tematicke ? app.tematicke.filter(zapnuty).length : 0} z {app.tematicke.length}</span></h3>
-    <div class="volby">{@render prepinac('tematicke', 'Ukazovať v Kinovni', 'Sezónne sa objavia a zmiznú podľa dátumu', app.ano.tematicke, () => (app.ano.tematicke = !app.ano.tematicke))}
-      {#if app.ano.tematicke}{#each maTituly as z (z.id)}{@render prepinac(`t-${z.id}`, z.nazov, `${poctom(titulyTematickeho(z).length)}, ${plati(z.kedy) ? obdobieText(z.kedy) : `ukáže sa ${obdobieText(z.kedy)}`}`, zapnuty(z), () => prepniZoznam(z))}{/each}{/if}</div>
-    {#if app.ano.tematicke && bezTitulov.length}<details><summary>Zatiaľ bez titulov ({bezTitulov.length})</summary><div class="volby">{#each bezTitulov as z (z.id)}{@render prepinac(`t-${z.id}`, z.nazov, obdobieText(z.kedy), zapnuty(z), () => prepniZoznam(z))}{/each}</div></details>{/if}</section>{/if}
+    <div class="volby">{@render prepinac('tematicke', 'V Kinovni aj na Domove', 'Sezónne sa objavia a zmiznú podľa dátumu', app.ano.tematicke, () => (app.ano.tematicke = !app.ano.tematicke))}
+      {#if app.ano.tematicke}{#each maTituly as z (z.id)}{@render prepinac(`t-${z.id}`, z.nazov, `${poctom(titulyTematickeho(z).length)}, ${plati(z.kedy) ? obdobieText(z.kedy) : `ukáže sa ${obdobieText(z.kedy)}`}`, zapnuty(z), () => prepniZoznam(z, false))}{#if z.z}<p class="moje"><button class="odkaz" onclick={() => upravZoznam(z)}>Upraviť</button><button class="odkaz" onclick={() => zrusZoznam(z)}>Zrušiť zoznam</button><span class="tlmene male">{z.pre === 'vsetci' ? 'tvoj, pre všetkých' : 'tvoj, len pre teba'}</span></p>{/if}{/each}{/if}</div>
+    {#if app.ano.tematicke && bezTitulov.length}<details><summary>Zatiaľ bez titulov ({bezTitulov.length})</summary><div class="volby">{#each bezTitulov as z (z.id)}{@render prepinac(`t-${z.id}`, z.nazov, obdobieText(z.kedy), zapnuty(z), () => prepniZoznam(z, false))}{/each}</div></details>{/if}</section>{/if}
   <section class="domov"><h3><Ikona meno="domov" v={19} />Riadky Domova<span class="cisla">{app.riadkyDomova.filter((r) => r.vidno).length} z {app.riadkyDomova.length}</span></h3>
     <div class="volby">{#each app.riadkyDomova as r (r.id)}{@render prepinac(`d-${r.id}`, r.nazov, '', r.vidno, () => (r.vidno = !r.vidno))}{/each}</div><button class="odkaz" onclick={() => chod('domov')}>Poradie zmeníš na Domove</button></section>
   {#if app.ano.kinovna}<section class="domov"><h3><Ikona meno="film" v={19} />Riadky Kinovne<span class="cisla">{app.riadkyKinovne.filter((r) => r.vidno).length} z {app.riadkyKinovne.length}</span></h3>
@@ -44,6 +43,7 @@
   .uvod { max-width: 62ch; margin-bottom: 18px; color: var(--text-2); } .karty { columns: 2; column-gap: 14px; } section { break-inside: avoid; margin-bottom: 14px; padding: 16px 18px 14px; border-radius: 18px; background: var(--plocha); }
   h3 { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font: 750 17px var(--pismo-titul); } h3 span { margin-left: auto; font: 550 13px var(--pismo); color: var(--text-3); }
   label { display: flex; align-items: center; gap: 16px; min-height: 46px; padding: 5px 0; cursor: pointer; } label + label { border-top: 1px solid var(--ciara); } label > span { flex: 1; } b, small { display: block; } b { font-weight: 620; } small { font-size: 13px; color: var(--text-2); } .vyp b { color: var(--text-2); }
+  .moje { display: flex; align-items: center; gap: 16px; padding-bottom: 9px; } .moje .odkaz { margin: 0; } .moje .male { margin: 0 0 0 auto; } .moje + :global(label) { border-top: 1px solid var(--ciara); }
   summary { padding: 12px 0 6px; border-top: 1px solid var(--ciara); font-weight: 650; font-size: 14px; color: var(--akcent-text); cursor: pointer; }
   .domov label { min-height: 40px; } .male { margin-top: 8px; } .odkaz { margin-top: 10px; color: var(--akcent-text); font-weight: 650; font-size: 14px; } .odkaz:hover { text-decoration: underline; }
   input { appearance: none; flex: none; width: 42px; height: 25px; margin: 0; border-radius: 13px; background: var(--ciara-2); cursor: pointer; transition: background-color 0.18s; } input::before { content: ''; display: block; width: 19px; height: 19px; margin: 3px; border-radius: 50%; background: #fff; transition: transform 0.18s var(--plynule); } input:checked { background: var(--akcent); } input:checked::before { transform: translateX(17px); } input:disabled { opacity: 0.5; cursor: default; }

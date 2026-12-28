@@ -13,6 +13,7 @@
   import Detail from './stranky/Detail.svelte'
   import Domov from './stranky/Domov.svelte'
   import Hudba from './stranky/Hudba.svelte'
+  import PonukaZoznamu from './komponenty/PonukaZoznamu.svelte'
   import Kniznica from './stranky/Kniznica.svelte'
   import MojProgram from './stranky/MojProgram.svelte'
   import Moje from './stranky/Moje.svelte'
@@ -125,6 +126,7 @@
     {:else}{#key app.stranka + app.tematicky}<Kniznica co={app.stranka} />{/key}{/if}
   </main>
   {#if app.hra && !app.velky}<Lista />{/if}
+  <PonukaZoznamu />
   {#if app.uzke}<Karty druh="spodok" />{/if}
 </div>
 {#if okienko}<Okienko />{/if}

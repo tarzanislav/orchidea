@@ -3,6 +3,7 @@
   import { def, type Stranka } from '../lib/moduly'
   import { tok } from '../lib/slovnik'
   import { KATEGORIE, POVODNE, stanice, tituly, vZdroji } from '../lib/udaje'
+  import { otvorPonuku, ponuka } from '../lib/ponukaZoznamu.svelte'
   import Ikona from './Ikona.svelte'
   import Kvet from './Kvet.svelte'
   const tematicke = $derived(platneZoznamy())
@@ -45,7 +46,7 @@
     {/each}
     {#if modul() === 'kinovna' && tematicke.length}
       <h2>Tematické zoznamy</h2>
-      <ul>{#each tematicke as z (z.id)}<li><button aria-current={app.stranka === 'tematicky' && app.tematicky === z.id ? 'page' : undefined} onclick={() => chod('tematicky', { tematicky: z.id })} title={z.nazov}><Ikona meno={z.ikona ?? 'iskra'} v={21} /><span>{z.nazov}</span><small class="cisla">{titulyTematickeho(z).length}</small></button></li>{/each}</ul>
+      <ul>{#each tematicke as z (z.id)}<li class="tem" class:otv={ponuka.otvorena?.z.id === z.id}><button oncontextmenu={(e) => otvorPonuku(e, z)} aria-current={app.stranka === 'tematicky' && app.tematicky === z.id ? 'page' : undefined} onclick={() => chod('tematicky', { tematicky: z.id })} title={z.nazov}><Ikona meno={z.ikona ?? 'iskra'} v={21} /><span>{z.nazov}</span><small class="cisla">{titulyTematickeho(z).length}</small></button><button class="bodky" data-ponuka onclick={(e) => otvorPonuku(e, z)} aria-haspopup="menu" aria-label={`Možnosti zoznamu ${z.nazov}`} title="Možnosti"><Ikona meno="viac" v={18} /></button></li>{/each}</ul>
     {/if}
     {#if druh || stanicove}
       <div class="kat sirsie">
@@ -77,6 +78,7 @@
   li button:hover { background: var(--plocha); color: var(--text); }
   li button[aria-current] { background: var(--akcent-jemny); color: var(--akcent-text); }
   li span { flex: 1; }
+  .tem { position: relative; } .tem .bodky { position: absolute; right: 4px; top: 4px; width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 9px; opacity: 0; background: var(--plocha); color: var(--text-2); } .tem .bodky:hover { background: var(--plocha-2); } .tem:hover .bodky, .tem .bodky:focus-visible, .otv .bodky { opacity: 1; }
   .kat li { position: relative; display: flex; border-radius: 10px; } .kat li:hover { background: var(--plocha); } .kat li.vyb { background: var(--plocha-2); }
   .kat li button { height: auto; min-height: 34px; padding: 6px 12px; border-radius: 10px; line-height: 1.28; font-size: 14.5px; background: none; } .kat .vyb button { color: var(--text); }
   li small { font-size: 13px; font-weight: 550; color: var(--text-3); } [aria-current] small { color: inherit; }

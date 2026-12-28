@@ -56,7 +56,7 @@ export const app = $state({
   robim: '' as '' | 'udaje' | 'kontrola',
   /** Uverejniť zoznam pre všetkých smie len vlastník; ostatní túto voľbu nevidia. */
   vlastnik: true,
-  riadkyDomova: riadky(['pokracovat', 'Pokračovať'], ['tv', 'Práve v televízii'], ['nove', 'Novinky'], ['hudba', 'Na počúvanie']),
+  riadkyDomova: riadky(['pokracovat', 'Pokračovať'], ['tv', 'Práve v televízii'], ['nove', 'Novinky'], ['tematicke', 'Tematické zoznamy'], ['hudba', 'Na počúvanie']),
   riadkyKinovne: riadky(['pokracovat', 'Pokračovať'], ['dalsie', 'Ďalšie diely'], ['filmy', 'Novo pridané filmy'], ['serialy', 'Novo pridané seriály'], ['chcem', 'Chcem vidieť'], ['tematicke', 'Tematické zoznamy']),
   /** Stav prehrávača v ukážke: obraz hrá, načítava sa, alebo zdroj neodpovedá. */
   video: 'hra' as 'hra' | 'nacitava' | 'chyba',
