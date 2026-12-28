@@ -382,6 +382,86 @@ fn skopirovany_pocitac_dostane_nove_oznacenie() {
     println!("priebehov {behov}, nových označení {zmien}");
 }
 
+/// Počas prvého zápisu jedného programu prebehne celé kolo druhého.
+struct Medzitym<'a> {
+    s: &'a mut Server,
+    druhy: Option<(&'a mut Klient, &'a mut Pocitac)>,
+}
+impl Sluzba for Medzitym<'_> {
+    fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+        if v.metoda == Metoda::Put
+            && let Some((k, o)) = self.druhy.take()
+        {
+            k.kolo(self.s, o, true);
+        }
+        self.s.volaj(v)
+    }
+}
+
+/// Obe kópie sa môžu spoznať naraz a obe si dajú nové označenie. Staré záznamy potom nepíše nikto: na serveri ostanú
+/// najviac v počte jedného počítača, nič neprepíšu a server ich po 90 dňoch zmaže.
+#[test]
+fn obe_kopie_dostanu_nove_oznacenie() {
+    const DEN: i64 = 86_400;
+    let mut s = Server::nova(&kluce());
+    let novy = |kto: &str, t: &str| Klient::novy(kluce(), kto, Stav::citaj(t).unwrap_or_default());
+    let pocitac = |n: u64| Pocitac { teraz: 1_766_950_000, nahoda: 0x9e37_79b9 + n, ulozeny: String::new() };
+    let (mut a, mut oa, mut ob) = (novy("p", ""), pocitac(1), pocitac(2));
+    let zapis = |k: &mut Klient, o: &mut Pocitac, kto: &str, x: u64, y: u64| {
+        while k.zober_novsi().is_some() {}
+        o.teraz += 600;
+        k.nastav("x", &obsah(kto, x), 0, o).unwrap();
+        k.nastav("y", &obsah(kto, y), 0, o).unwrap();
+    };
+    zapis(&mut a, &mut oa, "p", 1, 1);
+    a.kolo(&mut s, &mut oa, true);
+    let mut b = novy("p", &oa.ulozeny);
+    // prvé stretnutie: každý raz nájde cudzí zápis a zosúladí sa
+    zapis(&mut a, &mut oa, "p", 2, 2);
+    a.kolo(&mut s, &mut oa, true);
+    for (k, o) in [(&mut b, &mut ob), (&mut a, &mut oa)] {
+        for _ in 0..2 {
+            zapis(k, o, "p", 3, 3);
+            k.kolo(&mut s, o, true);
+        }
+        assert!(k.odoslane() && !k.skopirovany());
+    }
+    // potom zapíšu v tej istej chvíli, každý iný záznam
+    zapis(&mut a, &mut oa, "p", 5, 3);
+    zapis(&mut b, &mut ob, "p", 3, 6);
+    a.kolo(&mut Medzitym { s: &mut s, druhy: Some((&mut b, &mut ob)) }, &mut oa, true);
+    a.kolo(&mut s, &mut oa, true);
+    b.kolo(&mut s, &mut ob, true);
+    assert!(a.skopirovany() && b.skopirovany());
+    let stare = s.d.as_ref().unwrap().zaznamy.len();
+    a.nova_totoznost("q");
+    b.nova_totoznost("r");
+    let (mut c, mut oc) = (novy("s", ""), pocitac(3));
+    for den in 0..95 {
+        for (k, o, kto) in [(&mut a, &mut oa, "q"), (&mut b, &mut ob, "r")] {
+            zapis(k, o, kto, 10 + den / 40, 20);
+            o.teraz = 1_766_960_000 + den as i64 * DEN;
+            k.kolo(&mut s, o, true);
+        }
+        oc.teraz = 1_766_960_000 + den as i64 * DEN;
+        c.kolo(&mut s, &mut oc, true);
+        let d = s.d.as_mut().unwrap();
+        // záznam, ktorý 90 dní nikto neobnovil, server zmaže (poradie je čas zápisu)
+        let hranica = (oc.teraz - 90 * DEN) as u64;
+        for m in d.zaznamy.iter().filter(|z| z.1.0 < hranica).map(|z| z.0.clone()).collect::<Vec<_>>() {
+            d.zaznamy.remove(&m);
+            d.cislo += 1;
+            d.zmazane.insert(m, d.cislo);
+        }
+        let caka = if den < 90 { stare } else { 0 };
+        assert!(d.zaznamy.len() <= 4 + caka, "deň {den}: {}", d.zaznamy.len());
+        let vidi = |kto: &str| cudzie(&c).iter().filter(|t| t.contains(&format!("\"{kto}\""))).count();
+        assert_eq!((vidi("q"), vidi("r")), (2, 2), "deň {den}");
+    }
+    assert_eq!(s.d.unwrap().zaznamy.len(), 4);
+    assert!(!a.skopirovany() && !b.skopirovany());
+}
+
 /// Skúšobná služba v pamäti s poruchami podľa želania.
 struct VPamati {
     s: Server,
