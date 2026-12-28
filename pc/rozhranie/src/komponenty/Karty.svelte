@@ -4,7 +4,8 @@
   import Ikona from './Ikona.svelte'
   /** navrchu = karty v hlavičke, spodok = telefón, obraz = nad prehrávaným obrazom */
   let { druh }: { druh: 'navrchu' | 'spodok' | 'obraz' } = $props()
-  const polozky: ModulDef[] = $derived(druh === 'spodok' ? [...moduly.filter((m) => m.id !== 'tvorba'), spolocne[0]!] : moduly)
+  const zapnute = $derived(moduly.filter((m) => m.id === 'domov' || app.ano[m.id as 'tv']))
+  const polozky: ModulDef[] = $derived(druh === 'spodok' ? [...zapnute.filter((m) => m.id !== 'tvorba'), spolocne[0]!] : zapnute)
 </script>
 
 <nav class={druh} aria-label="Moduly">

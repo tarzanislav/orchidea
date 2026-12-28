@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DIELOV, app, dalsia, dlzka as trvanieS, druha, hms as cislo, hrajDiel, hrajStanicu, oznam, prehod, zvacsi } from '../lib/stav.svelte'
+  import { DIELOV, app, dalsia, dlzka as trvanieS, druha, hms as cislo, hrajDiel, hrajStanicu, oznam, prehod, staniceSkupiny, zvacsi } from '../lib/stav.svelte'
   import { S, trvanie } from '../lib/slovnik'
   import { TERAZ, cas, cast, dalej, diely, podrobnosti, stanice, teraz } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
@@ -140,7 +140,7 @@
       {:else if app.bocne === 'zoznam' && h.diel}
         {#each dieloV as [n, d], i (n)}<button class="polozka" class:je={i === h.diel[1]} onclick={() => { hrajDiel(h.titul!, h.diel![0], i); app.bocne = 'zoznam' }}><span class="ukazka"><Obraz scena={o.scena} paleta={o.paleta} semienko={i + 5} /></span><span><b class="jeden">{i + 1}. {n}</b><small>{i === h.diel[1] ? 'prehráva sa' : d}</small></span></button>{/each}
       {:else if app.bocne === 'zoznam'}
-        {#each stanice.filter((s) => app.skupina === 'Všetky' || (app.skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === app.skupina)) as s (s.id)}{@const n = teraz(s)}
+        {#each staniceSkupiny(app.skupina) as s (s.id)}{@const n = teraz(s)}
           {#if s.id === h.stanica?.id}<span use:zameraj></span>{/if}<button class="polozka st" class:je={s.id === h.stanica?.id} onclick={() => { hrajStanicu(s); app.bocne = 'zoznam' }}><span class="logo" style:background={s.farba}>{s.skratka}</span><span><b class="jeden">{s.nazov}</b><small class="jeden">{n ? n.nazov : 'Bez programu'}</small>{#if n}<span class="pas"><i style:width={`${cast(n) * 100}%`}></i></span>{/if}</span></button>{/each}
       {:else if app.bocne === 'nastavenia'}
         {@render volba('Kvalita', verzie, verzia, (x) => (verzia = x))}

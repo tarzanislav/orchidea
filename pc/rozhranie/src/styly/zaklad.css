@@ -98,3 +98,6 @@ select option { background: var(--plocha); color: var(--text); }
 .segment button { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 38px; height: 32px; padding: 0 10px; border-radius: 8px; font-weight: 600; font-size: 14px; color: var(--text-2); white-space: nowrap; }
 .segment [aria-pressed='true'] { background: var(--plocha); color: var(--text); box-shadow: 0 1px 4px rgb(0 0 0 / 0.18); }
 [data-rezim='noc'] .segment [aria-pressed='true'] { background: color-mix(in oklab, var(--plocha-2), var(--text) 18%); }
+/* farba podľa druhu relácie – rovnaká v Stĺpcoch, Témach aj v Zozname */
+[data-druh='film'] { --f: oklch(68% 0.16 358); } [data-druh='serial'] { --f: oklch(68% 0.14 300); } [data-druh='dokument'] { --f: oklch(72% 0.11 200); } [data-druh='sport'] { --f: oklch(74% 0.14 145); } [data-druh='deti'] { --f: oklch(80% 0.14 85); } [data-druh='sprava'] { --f: oklch(70% 0.09 256); } [data-druh='zabava'] { --f: oklch(74% 0.14 48); }
+[data-pohyb='nie'] *, [data-pohyb='nie'] *::before, [data-pohyb='nie'] *::after { animation: none !important; transition: none !important; }

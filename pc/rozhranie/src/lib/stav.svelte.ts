@@ -10,6 +10,9 @@ export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').to
 const riadky = (...r: [string, string][]): Riadok[] => r.map(([id, nazov]) => ({ id, nazov, vidno: true }))
 export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; skladba?: number; diel?: [number, number] }
 
+/* Drobné voľby jedného počítača; bez pamäte platia do zatvorenia. */
+const pamat = { citaj(k: string) { try { return localStorage.getItem(`navrh-${k}`) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(`navrh-${k}`, h) } catch { /* nič */ } } }
+
 export const app = $state({
   uzke: false,
   stranka: 'domov' as Stranka,
@@ -31,7 +34,13 @@ export const app = $state({
   /** Kategória filmov a seriálov z IPTV. */
   kategoria: { film: 'Všetky', serial: 'Všetky' } as Record<'film' | 'serial', string>,
   pripnute: ['Slovenské', 'České'] as string[],
-  pohlad: 'zoznam' as 'zoznam' | 'mriezka',
+  pohlad: (pamat.citaj('pohlad') ?? 'mriezka') as 'zoznam' | 'mriezka',
+  /** Veľkosť staníc v percentách, spoločná pre mriežku aj zoznam. */
+  velkost: Math.min(170, Math.max(80, +(pamat.citaj('velkost') ?? 100) || 100)),
+  /** Text hľadania v ľavej ponuke; každý modul má svoj. */
+  hladane: '',
+  /** Relácie na zhliadnutie: stanica a začiatok. */
+  pozriet: [] as { stanica: string; od: number }[],
   /** Pripojené zdroje: bez nich Domov a moduly ponúkajú pripojenie. */
   ucty: { iptv: true, kinovna: true },
   oblubeneTituly: ['linka', 'dazd', 'd13'] as string[],
@@ -47,7 +56,13 @@ export const app = $state({
   rychlost: 1,
   /** Zvolené titulky; null = podľa pravidla (len k cudziemu zvuku). */
   titulky: null as number | null,
-  oblubene: new Set(stanice.filter((s) => s.oblubena).map((s) => s.id)) as Set<string>,
+  /** Môj program: vlastné stanice v poradí, v akom ich človek chce. Hviezdička pri stanici mení ten istý zoznam. */
+  mojProgram: ['fatra', 'luna', 'x17', 'orbis', 'vltava', 'dunaj', 'x23', 'arena'] as string[],
+  /** Skupina staníc v TV programe; otvára sa Mojím programom. */
+  skupinaProgramu: 'Môj program',
+  zobrazenie: 'stlpce' as 'stlpce' | 'temy' | 'zoznam',
+  /** Čo sa má ukazovať a robiť (Nastavenia, Čo zobraziť). Vypnuté sa ani nepočíta. */
+  ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, histra: false },
   chcem: ['orchidarium', 'hory'] as string[],
   sprava: '',
 })
@@ -55,9 +70,9 @@ export const app = $state({
 export const modul = () => modulStranky(app.stranka)
 /** Zvislý posun obsahu; pri návrate do modulu sa obnoví. */
 export const plocha: { el?: HTMLElement } = {}
-const pamat = new Map<Modul, { stranka: Stranka; detail: Titul | null; album: Album | null; y: number }>()
+const pamatModulov = new Map<Modul, { hladane: string; stranka: Stranka; detail: Titul | null; album: Album | null; y: number }>()
 function zapamataj() {
-  pamat.set(modul(), { stranka: app.stranka, detail: app.detail, album: app.album, y: plocha.el?.scrollTop ?? 0 })
+  pamatModulov.set(modul(), { hladane: app.hladane, stranka: app.stranka, detail: app.detail, album: app.album, y: plocha.el?.scrollTop ?? 0 })
 }
 /** Zmena obrazovky ako jeden plynulý pohyb: čo má v oboch stavoch rovnaké meno (obraz, plagat), preletí na nové miesto. */
 export const pohyb = { zapnuty: true }
@@ -67,21 +82,33 @@ export function prechod(zmen: () => void, y?: number) {
     await tick()
     if (y !== undefined) plocha.el?.scrollTo(0, y)
   }
-  if (!pohyb.zapnuty || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void hotovo()
+  if (!pohyb.zapnuty || !app.ano.pohyb || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void hotovo()
   document.startViewTransition(hotovo).ready.catch(() => {})
 }
+export function zobraz(z: Partial<Pick<typeof app, 'pohlad' | 'velkost'>>) { Object.assign(app, z); for (const [k, h] of Object.entries(z)) pamat.pis(k, String(h)) }
 export const zvacsi = (velky: boolean, okienko = app.okienko) => prechod(() => Object.assign(app, { velky, okienko }))
 function ukaz(stranka: Stranka, detail: Titul | null, album: Album | null, y: number) {
   prechod(() => Object.assign(app, { stranka, detail, album, hladanie: false, velky: false, prelet: '' }), y)
 }
+const odkialHladam: Partial<Record<Modul, Stranka>> = {}
+/** Hľadanie z ľavej ponuky: výsledky sa ukážu hneď pri písaní, zmazanie vráti pôvodnú stránku. */
+export function hladaj(text: string) {
+  const m = modul(), vysledky: Stranka = m === 'kinovna' ? 'knhladat' : 'tvhladat'
+  app.hladane = text
+  if (text.trim() && app.stranka !== vysledky) { odkialHladam[m] = app.stranka; Object.assign(app, { stranka: vysledky, detail: null }) }
+  else if (text.trim()) app.detail = null
+  else if (app.stranka === vysledky) app.stranka = odkialHladam[m] ?? (m === 'kinovna' ? 'prehlad' : 'ziva')
+}
 export function chod(s: Stranka) {
+  if (s !== 'tvhladat' && s !== 'knhladat') app.hladane = ''
   zapamataj()
   ukaz(s, null, null, 0)
 }
 /** Prepne modul a vráti ho presne tam, kde ostal. Druhé kliknutie na otvorený modul ide na jeho začiatok. */
 export function prepni(m: Modul, prva: Stranka) {
-  const bol = modul(), p = pamat.get(m)
+  const bol = modul(), p = pamatModulov.get(m)
   zapamataj()
+  app.hladane = m === bol ? (app.velky ? app.hladane : '') : (p?.hladane ?? '')
   if (m === bol && !app.velky) ukaz(prva, null, null, 0)
   else if (m === bol) ukaz(app.stranka, app.detail, app.album, plocha.el?.scrollTop ?? 0)
   else ukaz(p?.stranka ?? prva, p?.detail ?? null, p?.album ?? null, p?.y ?? 0)
@@ -92,7 +119,7 @@ export const spat = () => ukaz(app.stranka, null, null, odkial)
 export const domaca = (t: Titul): Stranka => (t.zdroj === 'IPTV' ? (t.druh === 'film' ? 'tvfilmy' : 'tvserialy') : t.druh === 'film' ? 'filmy' : 'serialy')
 export function otvor(t: Titul | string, vModule = false) {
   const x = typeof t === 'string' ? titul(t) : t
-  if (vModule) zapamataj()
+  if (vModule) { zapamataj(); app.hladane = '' }
   if (!app.detail) odkial = vModule ? 0 : (plocha.el?.scrollTop ?? 0)
   ukaz(vModule ? domaca(x) : app.stranka, x, app.album, 0)
 }
@@ -153,9 +180,17 @@ function prepniV(z: string[], id: string, ano: string, nie: string) {
 export const prepniOblubene = (id: string) => prepniV(app.oblubeneTituly, id, 'Pridané k obľúbeným', 'Odobraté z obľúbených')
 export const prepniPozrete = (id: string) => prepniV(app.pozrete, id, 'Označené ako pozreté', 'Označené ako nepozreté')
 export function oblubenaStanica(id: string) {
-  const n = new Set(app.oblubene)
-  if (!n.delete(id)) n.add(id)
-  app.oblubene = n
+  const je = app.mojProgram.includes(id)
+  app.mojProgram = je ? app.mojProgram.filter((x) => x !== id) : [...app.mojProgram, id]
+  oznam(je ? 'Odobraté z Môjho programu' : 'Pridané na koniec Môjho programu')
+}
+export type Volba = keyof typeof app.ano
+/** Stanice skupiny; Môj program ide v poradí, ktoré si človek zvolil. */
+export const staniceSkupiny = (g: string): Stanica[] => (g === 'Môj program' ? app.mojProgram.flatMap((id) => stanice.find((s) => s.id === id) ?? []) : g === 'Všetky' ? stanice : stanice.filter((s) => s.skupina === g))
+const jePozriet = (s: string, od: number) => app.pozriet.some((x) => x.stanica === s && x.od === od)
+/** Zoznam Na zhliadnutie: čo ešte len príde, sa pripomenie; čo už bolo, sa prehrá z archívu. */
+export function prepniPozriet(stanica: string, od: number) {
+  app.pozriet = jePozriet(stanica, od) ? app.pozriet.filter((x) => x.stanica !== stanica || x.od !== od) : [...app.pozriet, { stanica, od }]
 }
 export const vsetkyAlbumy = albumy
 

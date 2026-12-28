@@ -162,7 +162,7 @@ const SC: Record<Druh, [Scena, keyof typeof P][]> = { film: [['most', 'zora'], [
 const VIAC: [string, Druh[], string][] = [
   ['Slovenské', ['zabava', 'serial', 'sprava'], 'Dunajka Plus,Javorina,Tatranka,Váh Regionálna televízia'], ['České', ['serial', 'film', 'sprava'], 'Otava,Otava 2,Sázavka,Morávka,Šumavanka,Ještědka'], ['Spravodajské', ['sprava'], 'Horizont 24,Ozvena'], ['Filmové', ['film'], 'Luna Akcia,Luna Komédia,Kinoskop,Projektor'],
   ['Dokumenty', ['dokument'], 'Lupa,Kompas Svet,Zelená planéta'], ['Športové', ['sport'], 'Arena 3,Arena Extra,Štadión'], ['Detské', ['deti'], 'Vláčik,Bambuľka'], ['Zábava', ['zabava', 'serial'], 'Pohoda,Kaleidoskop'], ['Hudobné', ['zabava'], 'Nota,Nota Klasik,Refrén'],
-  ['Zahraničné – nemecké a rakúske', ['film', 'sprava'], 'Rheinblick,Donauwelle,Alpenruf'], ['Zahraničné – maďarské a poľské', ['zabava', 'sprava'], 'Tiszavirág,Wisełka'], ['Rôzne', ['zabava'], 'Kamera Lomnické sedlo,Infokanál'],
+  ['Nemčina', ['film', 'sprava'], 'Rheinblick,Donauwelle,Alpenruf'], ['Maďarčina', ['zabava', 'sprava'], 'Tiszavirág,Dunahíd'], ['Poľština', ['sprava', 'film'], 'Wisełka'], ['Rôzne', ['zabava'], 'Kamera Lomnické sedlo,Infokanál'],
 ]
 let dalsieCislo = 13
 for (const [skupina, druhy, mena] of VIAC) for (const meno of mena.split(',')) {
@@ -171,7 +171,9 @@ for (const [skupina, druhy, mena] of VIAC) for (const meno of mena.split(',')) {
   const [sc, pa] = SC[druhy[0]!][c % SC[druhy[0]!].length]!
   stanice.push(s(`x${c}`, c, meno, meno.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(), FARBY[c % FARBY.length]!, skupina, bez ? 0 : [7, 7, 3, 0, 14][c % 5]!, sc, pa, program(1010 + (c % 5) * 5, ...r)))
 }
-export const skupiny = ['Všetky', 'Obľúbené', ...new Set(stanice.map((s) => s.skupina))]
+/** Zahraničné skupiny majú krátky názov podľa jazyka; ako ich volá dodávateľ, ukáže bublina. */
+export const POVODNE: Record<string, string> = { Nemčina: 'Zahraničné – nemecké a rakúske stanice', Maďarčina: 'Zahraničné – maďarské stanice', Poľština: 'Zahraničné – poľské stanice' }
+export const skupiny = ['Môj program', 'Všetky', ...new Set(stanice.map((s) => s.skupina))]
 export const teraz = (x: Stanica): Relacia | undefined => x.program.find((r) => r.od <= TERAZ && r.do > TERAZ)
 export const dalej = (x: Stanica): Relacia | undefined => x.program[x.program.indexOf(teraz(x)!) + 1]
 /** Koľko z relácie už prešlo (0 až 1). */
@@ -211,3 +213,18 @@ export const ulohy: Uloha[] = [
   { id: 4, nazov: 'Kde spí ľad', pod: 'Dokument, 2026 · 4K HDR10', stav: 'hotove', p: 1, gb: 9.8, rychlost: 0, scena: 'lad', paleta: P.lad!, stopy: [['Slovenský komentár', true], ['Pôvodný zvuk', true], ['Slovenské titulky', true]] },
   { id: 5, nazov: 'Klub hudby', pod: 'Z archívu stanice Fatra 2 · 25. 12. 21:30', stav: 'hotove', p: 1, gb: 1.9, rychlost: 0, scena: 'dazd', paleta: P.ruza!, stopy: [['Slovenský zvuk', true]] },
 ]
+
+/* ---- témy, hodnotenie a reklamy relácií (v návrhu odhadnuté z názvu; v programe ich dá motor) ---- */
+const PODLA_ZANRU: [RegExp, string][] = [[/Komédia/, 'Komédie'], [/Krimi|Triler|Myst/, 'Krimi a detektívky'], [/Rozprávka/, 'Rozprávky'], [/Dokument/, 'Dokumenty'], [/Historický/, 'Umelecké a klubové']]
+export const TEMY = ['Celovečerné filmy', 'Komédie', 'Krimi a detektívky', 'Umelecké a klubové', 'Rozprávky', 'Pre deti', 'Dokumenty', 'Ostatné seriály', 'Šport', 'Správy', 'Zábava']
+const cistyNazov = (r: Relacia) => r.nazov.replace(/ \(.*\)$/, '')
+export function temyRelacie(r: Relacia): string[] {
+  const t = tituly.find((x) => x.nazov === cistyNazov(r)), z = t ? PODLA_ZANRU.filter(([v]) => v.test(t.zaner.join())).map((x) => x[1]) : r.druh === 'film' ? [['Komédie'], ['Krimi a detektívky'], [], ['Umelecké a klubové']][znak(r.nazov) % 4]! : r.druh === 'serial' && /Detektív/.test(r.nazov) ? ['Krimi a detektívky'] : []
+  const zaklad: Record<Druh, string> = { film: 'Celovečerné filmy', serial: z.length ? '' : 'Ostatné seriály', dokument: 'Dokumenty', sport: 'Šport', deti: /ozpráv/.test(r.nazov) ? 'Rozprávky' : 'Pre deti', sprava: 'Správy', zabava: 'Zábava' }
+  return [...new Set([zaklad[r.druh], ...z])].filter(Boolean)
+}
+export const hodnotenieRelacie = (r: Relacia) => tituly.find((x) => x.nazov === cistyNazov(r))?.hodnotenie ?? (['film', 'serial', 'dokument'].includes(r.druh) ? 5.8 + (znak(r.nazov) % 30) / 10 : undefined)
+export const krajinaRelacie = (r: Relacia) => { const t = tituly.find((x) => x.nazov === cistyNazov(r)); return t ? podrobnosti(t).krajina : KRAJINY[znak(r.nazov) % KRAJINY.length]! }
+export const titulRelacie = cistyNazov
+/** Odhad reklám v minútach; verejnoprávne a detské programy ich nemajú. */
+export const reklamy = (s: Stanica, r: Relacia) => (/^Fatra|^Vltava/.test(s.nazov) || r.druh === 'deti' || r.do - r.od < 45 ? 0 : Math.round((r.do - r.od) * 0.16))

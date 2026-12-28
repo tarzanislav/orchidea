@@ -38,6 +38,7 @@
     obraz: '<rect x="3" y="4.500" width="18" height="12.500" rx="2"/><path d="M8.500 20.500h7"/>',
     paleta: '<path d="M12 3.500a8.500 8.500 0 1 0 0 17c1.600 0 1.900-1.200 1.300-2.200-.8-1.500.2-2.800 1.700-2.800h2.200a3.300 3.300 0 0 0 3.300-3.300C20.500 7.300 16.700 3.500 12 3.500z"/><circle cx="8" cy="11" r=".9" fill="currentColor"/><circle cx="12" cy="7.800" r=".9" fill="currentColor"/><circle cx="16" cy="10.500" r=".9" fill="currentColor"/>',
     mriezka: '<rect x="4" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.500"/>',
+    uchop: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="2.600"/>',
     kocka: '<rect x="4" y="4" width="16" height="16" rx="3.500"/><circle cx="8.700" cy="8.700" r="1.200" fill="currentColor"/><circle cx="15.300" cy="15.300" r="1.200" fill="currentColor"/><circle cx="12" cy="12" r="1.200" fill="currentColor"/>',
     zoznam: '<path d="M9 6.500h11M9 12h11M9 17.500h11M4.500 6.500h.01M4.500 12h.01M4.500 17.500h.01"/>',
     doZoznamu: '<path d="M4 6.500h12M4 12h8M4 17.500h7M17.500 12.500v8M13.500 16.500h8"/>',

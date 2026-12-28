@@ -1,53 +1,58 @@
 <script lang="ts">
-  import { app, chod, modul, rad, rychlost } from '../lib/stav.svelte'
-  import { def } from '../lib/moduly'
+  import { app, chod, hladaj, modul, rad, rychlost } from '../lib/stav.svelte'
+  import { def, type Stranka } from '../lib/moduly'
   import { tok } from '../lib/slovnik'
-  import { KATEGORIE, stanice, tituly, vZdroji } from '../lib/udaje'
+  import { KATEGORIE, POVODNE, stanice, tituly, vZdroji } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
   import Kvet from './Kvet.svelte'
   const casti = $derived(def(modul()).menu)
   const bezi = $derived(rad.bezi ? rad.ulohy.filter((u) => u.stav === 'stahuje') : [])
   const vrade = $derived(rad.ulohy.filter((u) => u.stav !== 'hotove').length)
   const celkom = $derived(bezi.length ? bezi.reduce((a, u) => a + u.p * u.gb, 0) / bezi.reduce((a, u) => a + u.gb, 0) : vrade ? 0 : 1)
-  /* Kategórie tak, ako ich pomenoval dodávateľ. Býva ich veľa, preto sa dajú hľadať a pripnúť hore. */
+  /* Kategórií býva veľa, preto sa dajú pripnúť hore. */
   const druh = $derived(app.stranka === 'tvfilmy' ? 'film' : app.stranka === 'tvserialy' ? 'serial' : null)
   const stanicove = $derived(app.stranka === 'ziva' || app.stranka === 'program')
-  let hladat = $state('')
-  const pevna = (m: string) => m === 'Všetky' || m === 'Obľúbené'
-  const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const pevna = (m: string) => m === 'Všetky' || m === 'Môj program'
   const kategorie = $derived.by((): [string, number][] => {
     if (druh) return [['Všetky', tituly.filter((t) => t.druh === druh && vZdroji(t, 'IPTV')).length], ...KATEGORIE[druh].map(([n, p]) => [n, tituly.filter((t) => t.druh === druh && vZdroji(t, 'IPTV') && p(t)).length] as [string, number])]
     const mena = [...new Set(stanice.map((s) => s.skupina))]
     mena.sort((a, b) => +app.pripnute.includes(b) - +app.pripnute.includes(a))
-    return [['Všetky', stanice.length], ['Obľúbené', app.oblubene.size], ...mena.map((m) => [m, stanice.filter((s) => s.skupina === m).length] as [string, number])]
+    return [['Môj program', app.mojProgram.length], ['Všetky', stanice.length], ...mena.map((m) => [m, stanice.filter((s) => s.skupina === m).length] as [string, number])]
   })
-  const vybrana = $derived(druh ? app.kategoria[druh] : app.skupina)
-  const vidno = $derived(kategorie.filter(([m, n]) => (n || pevna(m)) && cisty(m).includes(cisty(hladat))))
-  function vyber(m: string) { if (druh) app.kategoria[druh] = m; else app.skupina = m }
+  const vybrana = $derived(druh ? app.kategoria[druh] : app.stranka === 'program' ? app.skupinaProgramu : app.skupina)
+  const vidno = $derived(kategorie.filter(([m, n]) => (n || pevna(m))))
+  /** Koľko čoho je – priamo pri položke ponuky. */
+  const pocty = $derived<Partial<Record<Stranka, number>>>({
+    ziva: stanice.length, tvfilmy: tituly.filter((t) => t.druh === 'film' && vZdroji(t, 'IPTV')).length, tvserialy: tituly.filter((t) => t.druh === 'serial' && vZdroji(t, 'IPTV')).length, tvpozriet: app.pozriet.length,
+    filmy: tituly.filter((t) => t.druh === 'film' && vZdroji(t, 'Kinovna')).length, serialy: tituly.filter((t) => t.druh === 'serial' && vZdroji(t, 'Kinovna')).length,
+  })
+  const hladaSa = $derived(modul() === 'tv' ? 'Hľadať v televízii' : modul() === 'kinovna' ? 'Hľadať v Kinovni' : '')
+  function vyber(m: string) { if (druh) app.kategoria[druh] = m; else if (app.stranka === 'program') app.skupinaProgramu = m; else app.skupina = m }
   function pripni(m: string) { app.pripnute = app.pripnute.includes(m) ? app.pripnute.filter((x) => x !== m) : [...app.pripnute, m] }
 </script>
 
 <nav class="bok" aria-label={`Ponuka ${def(modul()).text}`}>
+  {#if hladaSa}<label class="hladat sirsie"><Ikona meno="hladat" v={17} /><input id="hladat-v-module" value={app.hladane} oninput={(e) => hladaj(e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Escape' && app.hladane) { e.stopPropagation(); hladaj('') } }} placeholder={hladaSa} aria-label={hladaSa} autocomplete="off" />{#if app.hladane}<button onclick={() => hladaj('')} aria-label="Zmazať hľadanie" title="Zmazať"><Ikona meno="x" v={15} /></button>{/if}</label>{/if}
   <div class="posun posuv">
     {#each casti as { nadpis, polozky } (polozky[0]!.id)}
       {#if nadpis}<h2>{nadpis}</h2>{/if}
       <ul>
         {#each polozky as { id, text, ikona } (id)}
-          <li><button aria-current={app.stranka === id ? 'page' : undefined} onclick={() => chod(id)} title={text}><Ikona meno={ikona} v={21} /><span>{text}</span></button></li>
+          <li><button aria-current={app.stranka === id ? 'page' : undefined} onclick={() => chod(id)} title={text}><Ikona meno={ikona} v={21} /><span>{text}</span>{#if pocty[id]}<small class="cisla">{pocty[id]!.toLocaleString('sk')}</small>{/if}</button></li>
         {/each}
       </ul>
     {/each}
     {#if druh || stanicove}
       <div class="kat sirsie">
         <h2>Kategórie</h2>
-        {#if kategorie.length > 9}<label class="hladat"><Ikona meno="hladat" v={15} /><input id="hladat-kategoriu" bind:value={hladat} placeholder="Nájsť kategóriu" aria-label="Nájsť kategóriu" /></label>{/if}
         <ul>
           {#each vidno as [m, n] (m)}
             <li class:vyb={vybrana === m}>
-              <button aria-pressed={vybrana === m} onclick={() => vyber(m)}><span>{m}</span><small class="cisla">{n}</small></button>
+              <button aria-pressed={vybrana === m} onclick={() => vyber(m)} title={POVODNE[m]}><span>{m}</span><small class="cisla">{n}</small></button>
+              {#if m === 'Môj program'}<button class="pripni je" onclick={() => chod('mojprogram')} aria-label="Zostaviť Môj program" title="Zostaviť Môj program"><Ikona meno="nastavenia" v={16} /></button>{/if}
               {#if !druh && !pevna(m)}<button class="pripni" class:je={app.pripnute.includes(m)} onclick={() => pripni(m)} aria-label={`${app.pripnute.includes(m) ? 'Odopnúť' : 'Pripnúť hore'} ${m}`} title={app.pripnute.includes(m) ? 'Odopnúť' : 'Pripnúť hore'}><Ikona meno="spendlik" v={16} /></button>{/if}
             </li>
-          {:else}<li class="ziadna male">Takú kategóriu tu nemáš.</li>{/each}
+          {/each}
         </ul>
       </div>
     {/if}
@@ -69,10 +74,10 @@
   li span { flex: 1; }
   .kat li { position: relative; display: flex; border-radius: 10px; } .kat li:hover { background: var(--plocha); } .kat li.vyb { background: var(--plocha-2); }
   .kat li button { height: auto; min-height: 34px; padding: 6px 12px; border-radius: 10px; line-height: 1.28; font-size: 14.5px; background: none; } .kat .vyb button { color: var(--text); }
+  li small { font-size: 13px; font-weight: 550; color: var(--text-3); } [aria-current] small { color: inherit; }
   .kat small { font-size: 13px; font-weight: 550; color: var(--text-3); }
   .kat .pripni { flex: none; width: 32px; padding: 0; justify-content: center; opacity: 0; } .kat li:hover .pripni, .kat .pripni.je, .kat .pripni:focus-visible { opacity: 1; } .kat .pripni.je { color: var(--akcent-text); }
-  .hladat { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 0 6px; padding: 0 11px; border-radius: 10px; background: var(--plocha); color: var(--text-3); box-shadow: inset 0 0 0 1px var(--ciara); } .hladat input { width: 100%; border: 0; background: none; color: var(--text); font-size: 14px; } .hladat input::placeholder { color: var(--text-3); } .hladat input:focus-visible { outline: none; } .hladat:focus-within { box-shadow: inset 0 0 0 2px var(--akcent); }
-  .ziadna { padding: 6px 12px; color: var(--text-2); }
+  .hladat { display: flex; align-items: center; gap: 8px; height: 40px; flex: none; margin: 0 12px; padding: 0 11px; border-radius: 10px; background: var(--plocha); color: var(--text-3); box-shadow: inset 0 0 0 1px var(--ciara); } .hladat input { flex: 1; width: 100%; border: 0; background: none; color: var(--text); font-size: 14px; } .hladat input::placeholder { color: var(--text-3); } .hladat input:focus-visible { outline: none; } .hladat:focus-within { box-shadow: inset 0 0 0 2px var(--akcent); }
   .prave { display: flex; align-items: center; gap: 12px; margin: 0 12px; padding: 10px 12px; border-radius: 14px; background: var(--plocha); }
   .prave:hover { background: var(--plocha-2); }
   .prave b { display: block; font: 750 17px/1.2 var(--pismo-titul); }

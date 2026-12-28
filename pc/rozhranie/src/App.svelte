@@ -8,14 +8,17 @@
   import Prehravac from './komponenty/Prehravac.svelte'
   import Vrch from './komponenty/Vrch.svelte'
   import { def, maPonuku, moduly, type Modul } from './lib/moduly'
-  import { app, modul, oznam, plocha, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
+  import { app, hladaj, modul, oznam, plocha, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
   import Tvorba from './stranky/Tvorba.svelte'
   import Detail from './stranky/Detail.svelte'
   import Domov from './stranky/Domov.svelte'
   import Hudba from './stranky/Hudba.svelte'
   import Kniznica from './stranky/Kniznica.svelte'
+  import MojProgram from './stranky/MojProgram.svelte'
   import Moje from './stranky/Moje.svelte'
   import Nastavenia from './stranky/Nastavenia.svelte'
+  import Pozriet from './stranky/Pozriet.svelte'
+  import Vysledky from './stranky/Vysledky.svelte'
   import Parovanie from './stranky/Parovanie.svelte'
   import Ucet from './stranky/Ucet.svelte'
   import Zoznamy from './stranky/Zoznamy.svelte'
@@ -25,6 +28,7 @@
   import Stahovanie from './stranky/Stahovanie.svelte'
   import Ziva from './stranky/Ziva.svelte'
 
+  const zapnute = $derived(moduly.filter((m) => m.id === 'domov' || app.ano[m.id as 'tv']))
   const telefon = matchMedia('(max-width: 640px)')
   app.uzke = telefon.matches
   telefon.addEventListener('change', (e) => (app.uzke = e.matches))
@@ -36,7 +40,7 @@
   /* Svetlo obrazu: okno sa jemne sfarbí podľa otvoreného titulu alebo toho, čo hrá. */
   const TON: Record<Modul, string> = { domov: '#3b5f9e', tv: '#2f7fa8', kinovna: '#8a4f9e', lyra: '#c42a74', tvorba: '#b9643b', stahovanie: '#3b5f9e', nastavenia: '#3b5f9e' }
   const zdroj = $derived(app.detail ?? app.hra?.titul ?? app.hra?.stanica ?? app.hra?.album ?? null)
-  const svetlo = $derived(zdroj ? zdroj.paleta[1] : TON[modul()])
+  const svetlo = $derived(!app.ano.svetlo ? '#8fa0b8' : zdroj ? zdroj.paleta[1] : TON[modul()])
   const okienko = $derived(!!app.hra && (app.hra.druh === 'tv' || app.hra.druh === 'video') && !app.velky && app.okienko && !vPaneli)
   const system = matchMedia('(prefers-color-scheme: light)')
   let svetly = $state(system.matches)
@@ -44,6 +48,7 @@
 
   $effect(() => {
     document.documentElement.dataset.tema = app.tema
+    document.documentElement.dataset.pohyb = app.ano.pohyb ? 'ano' : 'nie'
     document.documentElement.dataset.rezim = app.rezim === 'auto' ? (svetly ? 'den' : 'noc') : app.rezim
   })
   // ukážkové plynutie času – v programe ho pošle prehrávač
@@ -71,9 +76,9 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault()
       app.hladanie = !app.hladanie
-    } else if (e.altKey && moduly[+e.key - 1]) {
+    } else if (e.altKey && zapnute[+e.key - 1]) {
       e.preventDefault()
-      const m = moduly[+e.key - 1]!
+      const m = zapnute[+e.key - 1]!
       prepni(m.id, m.menu[0]!.polozky[0]!.id)
     } else if (e.altKey && e.key.toLowerCase() === 'b') {
       e.preventDefault()
@@ -83,6 +88,7 @@
       else if (app.velky && app.bocne) app.bocne = ''
       else if (app.velky) zvacsi(false)
       else if (app.detail) spat()
+      else if (app.hladane) hladaj('')
       else if (app.album) app.album = null
     } else if (e.key === ' ' && app.hra && !pise && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault()
@@ -106,6 +112,9 @@
     {:else if app.stranka === 'ziva'}<Ziva />
     {:else if app.stranka === 'program'}<Program />
     {:else if app.stranka === 'prehlad'}<Prehlad />
+    {:else if app.stranka === 'tvhladat' || app.stranka === 'knhladat'}<Vysledky />
+    {:else if app.stranka === 'mojprogram'}<MojProgram />
+    {:else if app.stranka === 'tvpozriet'}<Pozriet />
     {:else if app.stranka === 'zoznamy'}<Zoznamy />
     {:else if app.stranka === 'tvoblubene' || app.stranka === 'tvhistoria'}{#key app.stranka}<Moje co={app.stranka} />{/key}
     {:else if app.stranka === 'hudba'}<Hudba />

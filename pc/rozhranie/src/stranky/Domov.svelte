@@ -11,9 +11,9 @@
   const vecer = ['fatra', 'luna', 'orbis', 'arena', 'dunaj', 'retro'].map((id) => stanice.find((s) => s.id === id)!)
   const pripojene = $derived(app.ucty.iptv || app.ucty.kinovna)
   const PRVE = [
-    { ikona: 'ziva', nazov: 'Televízia', text: 'Stanice, TV program, archív, filmy a seriály od poskytovateľa IPTV.', tlacidlo: 'Pripojiť IPTV', ako: () => chod('ucet') },
-    { ikona: 'film', nazov: 'Kinovna', text: 'Filmy a seriály, rozpozerané a zoznamy, rovnaké ako na krabičke.', tlacidlo: 'Pripojiť Kinovnu', ako: () => chod('prehlad') },
-    { ikona: 'hudba', nazov: 'Hudba', text: 'Vyber priečinok s hudbou. Rádiá hrajú hneď, netreba nič pripájať.', tlacidlo: 'Vybrať priečinok', ako: () => oznam('Tu sa otvorí výber priečinka') },
+    { modul: 'tv', ikona: 'ziva', nazov: 'Televízia', text: 'Stanice, TV program, archív, filmy a seriály od poskytovateľa IPTV.', tlacidlo: 'Pripojiť IPTV', ako: () => chod('ucet') },
+    { modul: 'kinovna', ikona: 'film', nazov: 'Kinovna', text: 'Filmy a seriály, rozpozerané a zoznamy, rovnaké ako na krabičke.', tlacidlo: 'Pripojiť Kinovnu', ako: () => chod('prehlad') },
+    { modul: 'lyra', ikona: 'hudba', nazov: 'Hudba', text: 'Vyber priečinok s hudbou. Rádiá hrajú hneď, netreba nič pripájať.', tlacidlo: 'Vybrať priečinok', ako: () => oznam('Tu sa otvorí výber priečinka') },
   ] as const
 </script>
 
@@ -22,12 +22,12 @@
   <img src="./orchidea.png" alt="" width="84" height="84" />
   <h1>Čo chceš mať v ORCHIDEI?</h1>
   <p class="uvod">Začni čímkoľvek z toho. Ostatné pridáš kedykoľvek neskôr v Nastaveniach.</p>
-  <div class="tri">{#each PRVE as p (p.nazov)}<article><span><Ikona meno={p.ikona} v={32} /></span><h2>{p.nazov}</h2><p>{p.text}</p><button class="tl hlavne velke" onclick={p.ako}>{p.tlacidlo}</button></article>{/each}</div>
+  <div class="tri">{#each PRVE.filter((p) => app.ano[p.modul]) as p (p.nazov)}<article><span><Ikona meno={p.ikona} v={54} /></span><h2>{p.nazov}</h2><p>{p.text}</p><button class="tl hlavne velke" onclick={p.ako}>{p.tlacidlo}</button></article>{/each}</div>
 </div>
 {:else}
 <div class="stranka">
   <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
-  {#each app.riadkyDomova.filter((r) => r.vidno) as riadok (riadok.id)}
+  {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'tv' ? app.ano.tv : r.id === 'nove' ? app.ano.kinovna : r.id === 'hudba' ? app.ano.lyra : true)) as riadok (riadok.id)}
   {#if riadok.id === 'pokracovat'}
   <section class="hrdina">
     <div class="hlavny">
@@ -89,7 +89,7 @@
 <style>
   .uzka { margin-bottom: 10px; }
   .prve { display: grid; justify-items: center; align-content: center; min-height: 100%; text-align: center; } .prve img { border-radius: 22px; margin-bottom: 20px; } .prve h1 { font-size: clamp(30px, 4vw, 46px); font-weight: 870; } .uvod { margin: 10px 0 34px; font-size: 17px; color: var(--text-2); }
-  .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; width: min(1000px, 100%); } article { display: grid; justify-items: center; align-content: start; grid-template-rows: auto auto 1fr auto; gap: 8px; padding: 32px 26px 26px; border-radius: 22px; background: var(--plocha); } article span { display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: 8px; border-radius: 50%; background: var(--akcent-jemny); color: var(--akcent-text); } article p { margin-bottom: 16px; color: var(--text-2); }
+  .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; width: min(1000px, 100%); } article { display: grid; justify-items: center; align-content: start; grid-template-rows: auto auto 1fr auto; gap: 8px; padding: 32px 26px 26px; border-radius: 22px; background: var(--plocha); } article span { display: grid; place-items: center; width: 132px; height: 132px; margin-bottom: 6px; border-radius: 50%; background: var(--akcent-jemny); color: var(--akcent-text); } article p { margin-bottom: 16px; color: var(--text-2); }
   section + section { margin-top: 34px; }
   .hrdina { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr); gap: 14px; }
   .hlavny { position: relative; min-height: clamp(330px, 46vh, 470px); border-radius: var(--r-velky); overflow: hidden; color: #fff; display: flex; align-items: flex-end; }

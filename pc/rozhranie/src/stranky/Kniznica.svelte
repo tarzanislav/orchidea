@@ -5,7 +5,7 @@
   import Prazdne from '../komponenty/Prazdne.svelte'
   import Vyber from '../komponenty/Vyber.svelte'
   import { S } from '../lib/slovnik'
-  import { app, hrajTitul, otvor, oznam, type Stranka } from '../lib/stav.svelte'
+  import { app, cisty, hrajTitul, otvor, oznam, type Stranka } from '../lib/stav.svelte'
   import { KATEGORIE, podrobnosti, tituly, vZdroji, type Titul } from '../lib/udaje'
   let { co }: { co: Stranka } = $props()
   type Filtre = { druh: string[]; zaner: string[]; krajina: string[]; zvuk: string[]; titulky: string[]; jazyk: string[] }
@@ -20,11 +20,9 @@
   } as Partial<Record<Stranka, [string, (t: Titul) => boolean]>>)[co]!
   // svelte-ignore state_referenced_locally
   const iptv = co === 'tvfilmy' || co === 'tvserialy', nahodny = co === 'nahodny', druh = co === 'tvserialy' ? 'serial' : 'film'
-  const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   const slovo = (s: string) => s.split(' ')[0]!
   const VELKE = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
-  let q = $state('')
   let radenie = $state('pridane')
   let f = $state<Filtre>({ ...ZIADNE })
   let pocet = $state(10)
@@ -46,13 +44,13 @@
   }
   const RADENIE = [{ id: 'pridane', text: 'Pridané, od najnovších' }, { id: 'pridane-', text: 'Pridané, od najstarších' }, { id: 'rok', text: 'Rok, od najnovších' }, { id: 'rok-', text: 'Rok, od najstarších' }, { id: 'nazov', text: 'Názov, A – Ž' }, { id: 'nazov-', text: 'Názov, Ž – A' }, { id: 'hodnotenie', text: 'Hodnotenie, od najlepších' }, { id: 'hodnotenie-', text: 'Hodnotenie, od najslabších' }]
   const zoznam = $derived.by(() => {
-    const z = rozsah.filter((t) => cisty(`${t.nazov} ${podrobnosti(t).original}`).includes(cisty(q)) && sedi(t))
+    const z = rozsah.filter(sedi)
     if (nahodny) return z.map((t, i) => [((i + 3) * 7919 * losov) % 101, t] as const).sort((a, b) => a[0] - b[0]).slice(0, pocet).map((x) => x[1])
     const [k, naopak] = [radenie.replace('-', ''), radenie.endsWith('-')]
     if (k === 'rok') z.sort((a, b) => b.rok - a.rok); else if (k === 'nazov') z.sort((a, b) => a.nazov.localeCompare(b.nazov, 'sk')); else if (k === 'hodnotenie') z.sort((a, b) => b.hodnotenie - a.hodnotenie)
     return naopak ? z.reverse() : z
   })
-  const rozpozerane = $derived(iptv && !q && app.kategoria[druh] === 'Všetky' ? moje.filter((t) => t.priebeh) : [])
+  const rozpozerane = $derived(iptv && app.kategoria[druh] === 'Všetky' ? moje.filter((t) => t.priebeh) : [])
   /* Pri zoradení podľa názvu sa dá skočiť na písmeno. */
   const pismeno = (t: Titul) => cisty(t.nazov)[0]!.toUpperCase()
   const pismena = $derived(radenie.startsWith('nazov') && !nahodny ? [...new Set(zoznam.map(pismeno))] : [])
@@ -68,7 +66,6 @@
     {#if nahodny}
       <button class="tl hlavne" onclick={() => losov++}><Ikona meno="kocka" v={18} />Ďalšie návrhy</button>
     {:else}
-      <label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-titul" bind:value={q} placeholder="Hľadať v zozname" aria-label="Hľadať v zozname" />{#if q}<button onclick={() => (q = '')} aria-label="Zmazať"><Ikona meno="x" v={16} /></button>{/if}</label>
       <Vyber nazov="Zoradiť" popis={false} vpravo moznosti={RADENIE} vybrane={[radenie]} zmen={(v) => (radenie = v[0]!)} />
     {/if}
   </div>
@@ -94,7 +91,7 @@
   <div class="mriezka">{#each zoznam as t, i (t.id)}<div id={pismena.length && (!i || pismeno(zoznam[i - 1]!) !== pismeno(t)) ? `p-${pismeno(t)}` : undefined}><Plagat {t} /></div>{/each}</div>
   {#if !zoznam.length}
     {#if !moje.length}<Prazdne ikona={co === 'chcem' ? 'zalozka' : 'hviezda'} nadpis="Tu zatiaľ nič nie je" text={co === 'chcem' ? 'Pri filme alebo seriáli klikni na záložku a nájdeš ho tu.' : 'Pri filme alebo seriáli klikni na hviezdičku a nájdeš ho tu.'} />
-    {:else}<Prazdne ikona="filter" nadpis="Takému výberu nič nezodpovedá" text="Skús ubrať niektorý filter alebo hľadať kratšie slovo."><button class="tl" onclick={() => { f = { ...ZIADNE }; q = ''; sablona = ''; if (iptv) app.kategoria[druh] = 'Všetky' }}>{S.vsetko}</button></Prazdne>{/if}
+    {:else}<Prazdne ikona="filter" nadpis="Takému výberu nič nezodpovedá" text="Skús ubrať niektorý filter."><button class="tl" onclick={() => { f = { ...ZIADNE }; sablona = ''; if (iptv) app.kategoria[druh] = 'Všetky' }}>{S.vsetko}</button></Prazdne>{/if}
   {:else if nahodny}<p class="pata"><button class="tl" onclick={() => otvor(zoznam[(losov * 3) % zoznam.length]!)}>Vybrať náhodný titul</button></p>{/if}
   {#if pismena.length > 1}<nav class="pismena" aria-label="Skok na písmeno">{#each pismena as p (p)}<button onclick={() => document.getElementById(`p-${p}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{p}</button>{/each}</nav>{/if}
 </div>

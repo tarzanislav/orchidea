@@ -21,6 +21,11 @@ z toho nepatrí do skutočného programu v `src/program/`.
 - Žiadna závislosť od obrazoviek televíznych krabičiek (`tv`, `sklenik`) ani od pojmov diaľkového ovládača.
 - Automatický výber je rovnaký ako na krabičkách: zvuk čeština, slovenčina, angličtina, pôvodný; titulky len k cudziemu
   zvuku; filtre Kinovne sú žáner, krajina pôvodu, jazyk zvuku, titulkov a originálu.
+- **Môj program** je jediný vlastný zoznam staníc; hviezdička v Živej TV mení ten istý zoznam.
+- Označovanie relácií je spoločné pre Stĺpce, Témy aj Zoznam (`src/lib/oznacovanie.svelte.ts`). Témy, Zoznam
+  a označovanie sú vlastný kód podľa spôsobu ovládania vlastníkovho projektu Večernica.
+- Vypínače sú na jednom mieste (`src/stranky/CoZobrazit.svelte`); čo je vypnuté, nesmie pracovať ani na pozadí.
+- Obraz videa nesmie byť v časti, ktorá sa roluje, a nad ním sa nepoužíva `backdrop-filter` (kreslí ho motor pod stránkou).
 - Všetky farby sú v `src/styly/tokeny.css`: vzhľad je päť čísel, deň aj noc sa z nich počítajú.
 - Priebeh sťahovania je kvet, ktorý sa otvára (`src/komponenty/Kvet.svelte`) – jediná ozdoba programu.
 
