@@ -1,5 +1,6 @@
 import { trvanie } from '../lib/slovnik'
-import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav } from './most'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni, type Zostava } from './most'
+import { spracuj } from './stranky'
 
 export type Stranka = 'program' | 'stahovanie' | 'nastavenia'
 export type Rezim = 'auto' | 'den' | 'noc'
@@ -13,17 +14,26 @@ export const app = $state({
   loga: {} as Record<string, string>,
   stahovanie: null as Stahovanie | null,
   program: null as Program | null,
+  odporucania: [] as Zostava[],
+  odporucane: pamat.citaj('odporucane') !== 'skryte',
   /** deň programu voči dnešku a stanice, ktoré sú práve vidieť */
   den: 0,
   viditelne: [] as string[],
   skupina: null as string | null,
   sprava: '',
+  /** divák bez IPTV si otvoril prihlásenie */
+  prihlasenie: false,
   rezim: (pamat.citaj('rezim') ?? 'den') as Rezim,
   tema: pamat.citaj('tema') ?? 'phalaenopsis',
 })
 export function vzhlad(z: Partial<{ rezim: Rezim; tema: string }>) {
   Object.assign(app, z)
   for (const [k, h] of Object.entries(z)) pamat.pis(k, h)
+}
+
+export function ukazOdporucane(ano: boolean) {
+  app.odporucane = ano
+  pamat.pis('odporucane', ano ? '' : 'skryte')
 }
 
 let casovac: ReturnType<typeof setTimeout>
@@ -69,12 +79,18 @@ export function obnov(): Promise<void> {
       znova = false
       try {
         app.stav = await prikaz<Stav>('stav')
-        if (app.stav.stanice && (!app.stanice.length || server !== app.stav.server)) {
-          server = app.stav.server
+        const zdroj = `${app.stav.server} ${app.stav.moje_stanice}`
+        if (app.stav.stanice && (!app.stanice.length || nacitane !== zdroj)) {
+          nacitane = zdroj
           await obnovStanice()
-        }
+        } else if (!app.stav.stanice) app.stanice = []
+        if (app.stav.ucet) app.prihlasenie = false
+        else void spracuj(app.stav.stranky).catch((e: Error) => oznam(e.message))
         app.stahovanie = await prikaz<Stahovanie>('stahovanie')
-        if (app.stranka === 'program') await obnovProgram()
+        if (app.stranka === 'program') {
+          app.odporucania = (await prikaz<{ zostavy: Zostava[] }>('odporucania')).zostavy
+          await obnovProgram()
+        }
       } catch (e) {
         oznam((e as Error).message)
       }
@@ -83,7 +99,8 @@ export function obnov(): Promise<void> {
   })()
   return bezi
 }
-let server = ''
+/** účet a moje stanice, pre ktoré je načítaný zoznam staníc */
+let nacitane = ''
 export const spusti = () => { void obnov(); void pocuvaj(() => void obnov()) }
 
 /* Čas a texty. Miestny čas počíta program (pasmo_min), nie prehliadač – rovnaký je potom všade. */
@@ -98,11 +115,14 @@ export function menoDna(rozdiel: number): string {
   const d = posun((app.stav?.teraz ?? 0) - 5 * 3600 + rozdiel * 86400)
   return `${DNI[d.getUTCDay()]} ${d.getUTCDate()}. ${d.getUTCMonth() + 1}.`
 }
+/** Po polnoci patrí relácia ešte k predošlému dňu programu. */
+export const vNoci = (t: number) => (posun(t).getUTCHours() < 5 ? 'v noci ' : '')
 export function kedy(t: number): string {
   const den = (x: number) => Math.floor((x + (app.stav?.pasmo_min ?? 0) * 60 - 5 * 3600) / 86400)
   const r = den(t) - den(app.stav?.teraz ?? t)
-  return `${menoDna(r).replace(/^(Dnes|Včera|Zajtra)$/, (x) => x.toLowerCase())} ${hodiny(t)}`
+  return `${menoDna(r).replace(/^(Dnes|Včera|Zajtra)$/, (x) => x.toLowerCase())} ${vNoci(t)}${hodiny(t)}`
 }
 /** „Stanica · včera 20:00 · 1 h 30 min“ */
 export const riadok = (c: Co) => [c.stanica, c.od ? kedy(c.od) : null, c.dlzka_s ? trvanie(Math.max(1, Math.round(c.dlzka_s / 60))) : null].filter(Boolean).join(' · ')
+export const vKinovni = (k: VKinovni) => (k === 'serial' ? 'Seriál je v Kinovni' : 'Máš v Kinovni')
 export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()

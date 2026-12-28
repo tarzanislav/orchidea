@@ -10,13 +10,14 @@
 use super::udaje::{self, CakajucaRelacia, VyberStopy};
 use super::{Obrazovka, Riadenie};
 use crate::rozpracovane::Zdroj;
+use crate::vynechane::Predvyber;
 use lyra_stiahnutie::{SondaStop, plan_archivu};
 use orchidea_tv::tvprogram::{
     ObrazovkaStop, ObrazovkaTvProgramu, ObrazovkaVolieb, PrikazStop, PrikazTvProgramu, PrikazVolieb,
     StanicaTv, StavSondy, UdajeStop, VolbyZobrazenia,
 };
 use orchidea_tvprogram::nastavenia::VOLBY_TV;
-use orchidea_tvprogram::oznacene::MENO_SUBORU;
+use orchidea_tvprogram::oznacene::{MENO_SUBORU, OznacenaRelacia};
 use orchidea_tvprogram::{NastaveniaTvProgramu, Oznacene, StanicaPoskytovatela};
 use std::path::Path;
 
@@ -151,7 +152,41 @@ impl Riadenie {
         if let Some(t) = self.tv_mut() {
             t.pridaj_program(&kluc, rel.clone());
         }
-        self.program_tv.insert(kluc, rel);
+        let doplneny = self.program_stanice(&kluc, rel.clone());
+        self.program_sluzby.insert(kluc.clone(), rel);
+        self.program_tv.insert(kluc, doplneny);
+        self.zmena = true;
+    }
+
+    /// Program stanice doplnený z Večernice.
+    fn program_stanice(
+        &self,
+        kluc: &str,
+        v: Vec<orchidea_tvprogram::Relacia>,
+    ) -> Vec<orchidea_tvprogram::Relacia> {
+        let Some(o) = self.program_vecernice.obsah() else { return v };
+        let Some(s) = stream_id(kluc).and_then(|id| self.stanice.iter().find(|s| s.id == id)) else {
+            return v;
+        };
+        let trvale = self.trvale.iter().find(|(k, _)| k == kluc).map(|x| x.1.as_str());
+        o.dopln(kluc, trvale, &s.meno, v)
+    }
+
+    /// Večernica dala nový program alebo prišiel katalóg staníc: doplniť všetko, čo už máme.
+    pub(super) fn dopln_program_tv(&mut self) {
+        if self.program_vecernice.obsah().is_none() {
+            return;
+        }
+        if !self.katalog_vyziadany {
+            self.katalog_vyziadany = true;
+            self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::KatalogStanic);
+        }
+        let v: Vec<_> = self
+            .program_sluzby
+            .iter()
+            .map(|(k, v)| (k.clone(), self.program_stanice(k, v.clone())))
+            .collect();
+        self.program_tv.extend(v);
         self.zmena = true;
     }
 
@@ -178,6 +213,7 @@ impl Riadenie {
         }
         self.katalog_stanic = Some(k);
         self.uloz_oznacene();
+        self.dopln_program_tv();
     }
 
     pub(super) fn uloz_oznacene(&mut self) {
@@ -276,17 +312,21 @@ impl Riadenie {
         }
     }
 
-    /// Označené relácie, ktoré ešte čakajú na odvysielanie (riadky návrhu za položkami) – (stanica, začiatok).
-    pub(super) fn cakajuce(&self) -> (Vec<CakajucaRelacia>, Vec<(String, i64)>) {
+    /// Označené relácie, ktoré ešte čakajú na odvysielanie, s kľúčom budúcej položky frontu.
+    pub(super) fn cakaju_na_odvysielanie(&self) -> impl Iterator<Item = (String, &OznacenaRelacia)> {
         let teraz = self.teraz();
+        self.oznacene.relacie().iter().filter_map(move |o| {
+            // stanica z Večernice, ktorá v zozname nie je, čakať nemôže (dôvod je medzi nedostupnými)
+            let kluc = format!("archiv:{}:{}", stream_id(&o.stanica)?, o.od);
+            (o.do_ > teraz && !self.v_navrhu_alebo_rade(&kluc)).then_some((kluc, o))
+        })
+    }
+
+    /// Riadky návrhu za položkami – (stanica, začiatok).
+    pub(super) fn cakajuce(&self) -> (Vec<CakajucaRelacia>, Vec<(String, i64)>) {
         let mut v = Vec::new();
         let mut k = Vec::new();
-        for o in self.oznacene.relacie() {
-            // stanica z Večernice, ktorá v zozname nie je, čakať nemôže (dôvod je medzi nedostupnými)
-            let Some(id) = stream_id(&o.stanica) else { continue };
-            if o.do_ <= teraz || self.v_navrhu_alebo_rade(&format!("archiv:{id}:{}", o.od)) {
-                continue;
-            }
+        for (_, o) in self.cakaju_na_odvysielanie() {
             let stanica = o.nazov_stanice.clone().unwrap_or_default();
             let r = crate::katalog::relacia(o.od, Some(o.do_), &o.nazov, false);
             v.push(CakajucaRelacia {
@@ -410,7 +450,10 @@ impl Riadenie {
         self.sonda_zadana.take_if(|k| *k == kluc);
         match r {
             Ok(s) => {
-                if let Some(p) = self.navrh.iter_mut().find(|p| p.zaznam.kluc() == kluc) {
+                let i = self.navrh.iter().position(|p| p.zaznam.kluc() == kluc);
+                if let Some(i) = i {
+                    let predvolba = self.predvyber(&self.navrh[i].zaznam.zdroj).oznacene(&s);
+                    let p = &mut self.navrh[i];
                     let stare = p.stopy.take().unwrap_or_default();
                     p.stopy = Some(
                         s.stopy
@@ -421,7 +464,10 @@ impl Riadenie {
                                 jazyk: x.jazyk.clone(),
                                 // nezapísateľná stopa (teletext …) sa vynechá sama – vo výbere neodznačená
                                 oznacena: !x.zapisatelna
-                                    || stare.iter().find(|o| o.id == x.id).is_none_or(|o| o.oznacena),
+                                    || stare
+                                        .iter()
+                                        .find(|o| o.id == x.id)
+                                        .map_or_else(|| predvolba.contains(&x.id), |o| o.oznacena),
                             })
                             .collect(),
                     );
@@ -444,6 +490,111 @@ impl Riadenie {
                 o.vymen_udaje(u);
             }
         }
+        self.zmena = true;
+    }
+
+    /// Stanica archívu: kľúč (`x42`) a trvalé označenie; film a seriál stanicu nemajú.
+    fn stanica_zdroja(&self, z: &Zdroj) -> Option<(String, Option<String>)> {
+        let Zdroj::Archiv { stream_id, .. } = z else { return None };
+        let k = format!("x{stream_id}");
+        let trvale = self.trvale.iter().find(|(x, _)| *x == k).map(|x| x.1.clone());
+        Some((k, trvale))
+    }
+
+    /// Čo sa pri položke označí samo: Nastavenia a stopy, ktoré sa na jej stanici vynechávajú vždy.
+    pub(super) fn predvyber(&self, z: &Zdroj) -> Predvyber {
+        let n = &self.nastavenia;
+        let st = self.stanica_zdroja(z);
+        Predvyber {
+            jazyky: n.jazyky.clone(),
+            len_moje_zvuk: n.len_moje_zvuk,
+            len_moje_titulky: n.len_moje_titulky,
+            zvukovy_opis: n.zvukovy_opis,
+            vynechane: st.map(|(k, t)| self.vynechane.stanice(&k, t.as_deref())).unwrap_or_default(),
+        }
+    }
+
+    /// Stopu `id` položky na jej stanici vynechávať vždy (alebo ju opäť označovať). Platí hneď aj pre ostatné relácie
+    /// tej stanice vo fronte, ich iné stopy sa nemenia.
+    pub(super) fn vynechaj_vzdy(&mut self, kluc: &str, id: u64, ano: bool) -> Result<(), String> {
+        let chyba = || "stopa vo fronte už nie je".to_string();
+        let p = self.navrh.iter().find(|p| p.zaznam.kluc() == kluc).ok_or_else(chyba)?;
+        let (stanica, trvale) = self.stanica_zdroja(&p.zaznam.zdroj).ok_or("Film stanicu nemá.")?;
+        let s = self.sondy.get(kluc).ok_or_else(chyba)?;
+        let znak = crate::vynechane::znak(s, id).ok_or_else(chyba)?;
+        let meno = s.stopy.iter().find(|x| x.id == id).map(|x| x.meno.clone()).unwrap_or_default();
+        let x = crate::vynechane::Vynechana {
+            nazov_stanice: self
+                .stanice
+                .iter()
+                .find(|s| stanica == format!("x{}", s.id))
+                .map(|s| s.meno.clone())
+                .unwrap_or_default(),
+            stanica,
+            trvale,
+            znak,
+            meno,
+        };
+        self.zmen_vynechanu(x, ano)
+    }
+
+    pub(super) fn zmen_vynechanu(&mut self, x: crate::vynechane::Vynechana, ano: bool) -> Result<(), String> {
+        let pamat = self.priecinok.join("pamat");
+        let (st, trvale, znak) = (x.stanica.clone(), x.trvale.clone(), x.znak.clone());
+        let r = if ano {
+            self.vynechane.pridaj(&pamat, x)
+        } else {
+            self.vynechane.odober(&pamat, &st, trvale.as_deref(), &znak)
+        };
+        for i in 0..self.navrh.len() {
+            let Some((k, t)) = self.stanica_zdroja(&self.navrh[i].zaznam.zdroj) else { continue };
+            if k != st && (t.is_none() || t != trvale) {
+                continue;
+            }
+            let p = &mut self.navrh[i];
+            let Some(s) = self.sondy.get(&p.zaznam.kluc()) else { continue };
+            for y in p.stopy.iter_mut().flatten() {
+                if crate::vynechane::znak(s, y.id).as_ref() == Some(&znak) {
+                    y.oznacena = !ano;
+                }
+            }
+        }
+        self.uloz_stopy();
+        self.zmena = true;
+        r.map_err(|e| format!("Nastavenie sa nepodarilo uložiť ({e})."))
+    }
+
+    /// Prečo stopa nie je označená sama a či sa to dá nastaviť natrvalo: „vzdy“ = vynecháva sa na tejto stanici,
+    /// „opis“ = zvukový opis podľa Nastavení, „da“ = dá sa nastaviť, inak nič.
+    pub(super) fn vynechavanie(&self, kluc: &str, id: u64) -> Option<&'static str> {
+        let p = self.navrh.iter().find(|p| p.zaznam.kluc() == kluc)?;
+        let s = self.sondy.get(kluc)?;
+        let x = s.stopy.iter().find(|x| x.id == id && x.zapisatelna)?;
+        let znak = crate::vynechane::znak(s, id)?;
+        let pravidla = self.predvyber(&p.zaznam.zdroj);
+        if pravidla.vynechane.contains(&znak) {
+            Some("vzdy")
+        } else if x.pre_nevidiacich && !pravidla.zvukovy_opis {
+            Some("opis")
+        } else {
+            self.stanica_zdroja(&p.zaznam.zdroj).map(|_| "da")
+        }
+    }
+
+    /// Zmenilo sa, čo sa má predvybrať – prejaví sa aj na položkách, ktoré už vo fronte sú.
+    pub(super) fn predvyber_stop(&mut self) {
+        for i in 0..self.navrh.len() {
+            let pravidla = self.predvyber(&self.navrh[i].zaznam.zdroj);
+            let p = &mut self.navrh[i];
+            if let (Some(s), Some(v)) = (self.sondy.get(&p.zaznam.kluc()), p.stopy.as_mut()) {
+                let predvolba = pravidla.oznacene(s);
+                for x in v {
+                    x.oznacena = predvolba.contains(&x.id)
+                        || s.stopy.iter().find(|y| y.id == x.id).is_some_and(|y| !y.zapisatelna);
+                }
+            }
+        }
+        self.uloz_stopy();
         self.zmena = true;
     }
 
@@ -555,6 +706,7 @@ pub fn titul_vecernice(
     let tmdb = o.tmdb.as_deref().and_then(|t| t.trim().strip_prefix(predpona)).and_then(|t| t.parse().ok());
     Some(lyra_stiahnutie::TitulKniznice {
         druh,
+        seria_odhad: diel.is_some_and(|e| e.seria.is_none()),
         rok: o.rok.and_then(|r| u32::try_from(r).ok()).filter(|r| (1870..=2200).contains(r)),
         tmdb: tmdb.filter(|_| druh != DruhTitulu::Relacia),
         povodny: o.povodny.clone().filter(|p| !p.trim().is_empty()),
@@ -592,6 +744,10 @@ mod skusky {
         let t = titul_vecernice(&relacia()).unwrap();
         assert_eq!(t.druh, DruhTitulu::Diel { seria: 2, diel: Some(5) });
         assert_eq!((t.rok, t.tmdb, t.povodny.as_deref()), (Some(2019), Some(77), Some("Linden and Maple")));
+        assert!(!t.seria_odhad);
+        let bez_serie = Epizoda { seria: None, cast: Some(5), nazov: None };
+        let t = titul_vecernice(&OznacenaRelacia { epizoda: Some(bez_serie), ..relacia() }).unwrap();
+        assert_eq!((t.druh, t.seria_odhad), (DruhTitulu::Diel { seria: 1, diel: Some(5) }, true));
         let film = OznacenaRelacia { epizoda: None, druh: Some(Druh::Film), ..relacia() };
         let t = titul_vecernice(&film).unwrap();
         assert_eq!((t.druh, t.tmdb), (DruhTitulu::Film, None), "TMDB tv/… nesedí s filmom");

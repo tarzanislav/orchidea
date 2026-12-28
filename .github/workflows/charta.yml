@@ -27,6 +27,9 @@ jobs:
       - name: Veľkosť súborov a funkcií (strážca veľkosti – nesmú rásť)
         run: python3 -I nastroje/kontrola_velkosti.py
 
+      - name: Vzory šifrovania výmeny (nezávislý rozhodca Web Crypto)
+        run: node nastroje/over_vzory_vymeny.mjs
+
       - name: Podpis príspevkov (DCO)
         if: github.event_name == 'pull_request'
         env:

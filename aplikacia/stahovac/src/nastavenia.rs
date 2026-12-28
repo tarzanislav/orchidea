@@ -39,6 +39,17 @@ pub struct Nastavenia {
     pub presah_min: u32,
     /// kódy ISO 639 v poradí
     pub jazyky: Vec<String>,
+    /// vo fronte predvybrať len zvuk (titulky) v jazykoch z [`Self::jazyky`]; inak všetky (vlastník 28. 12. 2026)
+    pub len_moje_zvuk: bool,
+    pub len_moje_titulky: bool,
+    /// vo fronte predvybrať aj zvukový opis pre nevidiacich (vlastník 28. 12. 2026: predvolene nie)
+    pub zvukovy_opis: bool,
+    /// v TV programe ukázať, čo je na serveri Kinovna; vypnuté oboje = server sa nepýta (vlastník 28. 12. 2026)
+    /// ukazovať odporúčania z Večernice a v TV programe stlmiť, čo už človek videl
+    pub odporucania: bool,
+    pub stlmit_pozrete: bool,
+    pub kinovna_filmy: bool,
+    pub kinovna_serialy: bool,
     pub posun_servera_min: Option<i32>,
     /// H469: adresa služby sledovania pozretého (`https://…`)
     pub sluzba_sledovania: Option<String>,
@@ -65,6 +76,13 @@ impl Default for Nastavenia {
             predstih_min: 5,
             presah_min: 10,
             jazyky: vec!["slk".into(), "ces".into()],
+            len_moje_zvuk: false,
+            len_moje_titulky: false,
+            zvukovy_opis: false,
+            odporucania: true,
+            stlmit_pozrete: true,
+            kinovna_filmy: true,
+            kinovna_serialy: true,
             posun_servera_min: None,
             sluzba_sledovania: Some(ADRESA_HISTRY.into()),
             kapitoly: true,
@@ -96,6 +114,11 @@ pub fn jazyky_z_textu(t: &str) -> Vec<String> {
 }
 
 impl Nastavenia {
+    /// Ktoré tituly Kinovny sa v TV programe označia.
+    pub fn kinovna(&self) -> lyra_s3::ZapnuteTituly {
+        lyra_s3::ZapnuteTituly { filmy: self.kinovna_filmy, serialy: self.kinovna_serialy }
+    }
+
     /// Text súboru.
     pub fn text(&self) -> String {
         let mut t = format!(
@@ -105,6 +128,19 @@ impl Nastavenia {
             self.presah_min,
             self.jazyky.join(",")
         );
+        t.push_str(&format!(
+            "len_moje_zvuk={}\nlen_moje_titulky={}\nzvukovy_opis={}\nkinovna_filmy={}\nkinovna_serialy={}\n",
+            u8::from(self.len_moje_zvuk),
+            u8::from(self.len_moje_titulky),
+            u8::from(self.zvukovy_opis),
+            u8::from(self.kinovna_filmy),
+            u8::from(self.kinovna_serialy)
+        ));
+        t.push_str(&format!(
+            "odporucania={}\nstlmit_pozrete={}\n",
+            u8::from(self.odporucania),
+            u8::from(self.stlmit_pozrete)
+        ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
         }
@@ -134,6 +170,13 @@ impl Nastavenia {
                 "predstih_min" => n.predstih_min = v.parse().unwrap_or(n.predstih_min).min(120),
                 "presah_min" => n.presah_min = v.parse().unwrap_or(n.presah_min).min(240),
                 "jazyky" => n.jazyky = jazyky_z_textu(v),
+                "len_moje_zvuk" => n.len_moje_zvuk = v == "1",
+                "len_moje_titulky" => n.len_moje_titulky = v == "1",
+                "zvukovy_opis" => n.zvukovy_opis = v == "1",
+                "kinovna_filmy" => n.kinovna_filmy = v != "0",
+                "kinovna_serialy" => n.kinovna_serialy = v != "0",
+                "odporucania" => n.odporucania = v != "0",
+                "stlmit_pozrete" => n.stlmit_pozrete = v != "0",
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
@@ -179,6 +222,13 @@ mod skusky {
             predstih_min: 3,
             presah_min: 20,
             jazyky: vec!["slk".into(), "eng".into()],
+            len_moje_zvuk: true,
+            zvukovy_opis: true,
+            len_moje_titulky: true,
+            odporucania: false,
+            stlmit_pozrete: false,
+            kinovna_filmy: false,
+            kinovna_serialy: true,
             posun_servera_min: Some(60),
             sluzba_sledovania: Some("https://sledovanie.example".into()),
             kapitoly: false,

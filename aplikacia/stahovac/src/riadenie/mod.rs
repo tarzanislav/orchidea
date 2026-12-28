@@ -19,9 +19,11 @@
 mod akcie;
 mod most;
 pub mod pc;
+mod tituly;
 mod tvprogram;
 mod ucty;
 pub mod udaje;
+mod vymena;
 
 use crate::katalog::StanicaKatalogu;
 use crate::nastavenia::Nastavenia;
@@ -89,6 +91,8 @@ pub struct Prostredie {
     pub tajne: crate::tajne::UloziskoTajnych,
     /// H476: účty na sťahovanie (Windows: DPAPI, [`crate::ucty_stahovania::DPAPI`])
     pub ucty: crate::ucty_stahovania::UloziskoUctov,
+    /// verejné stránky staníc ([`crate::verejny_program::zo_siete`])
+    pub verejne: crate::verejny_program::Stiahni,
 }
 
 impl std::fmt::Debug for Prostredie {
@@ -179,6 +183,15 @@ pub struct Riadenie {
     oznacene: orchidea_tvprogram::Oznacene,
     nastavenia_tv: orchidea_tvprogram::NastaveniaTvProgramu,
     program_tv: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    /// program od poskytovateľa tak, ako prišiel; `program_tv` je doplnený z Večernice
+    program_sluzby: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    program_vecernice: crate::program_vecernice::ProgramVecernice,
+    /// verejné stránky staníc, keď divák nemá IPTV: sťahovanie a zložený program
+    verejne_stranky: crate::verejny_program::VerejnyProgram,
+    program_verejny: crate::program_vecernice::ProgramVecernice,
+    /// koľko stránok čaká na čitateľa a či sa nedá načítať nič (rozhranie sa to dozvie ako zmenu)
+    stranky_cakaju: (usize, bool),
+    zobud: Zobud,
     /// stanice, ktorým server program nedal – kedy sa ho smie okno spýtať znova
     program_tv_znova: std::collections::HashMap<String, i64>,
     /// kedy sa naposledy zadalo dopĺňanie histórie programu na pozadí
@@ -206,10 +219,26 @@ pub struct Riadenie {
     ucet_v_uprave: Option<usize>,
     /// H476b: spracované výbery z Večernice a odmietnuté súbory, ktoré už boli ohlásené
     vecernica: crate::na_stiahnutie::Spracovane,
+    /// stopy, ktoré sa na stanici vynechávajú vždy
+    vynechane: crate::vynechane::Vynechane,
     vecernica_hlasene: std::collections::HashSet<String>,
     /// čo sa stalo s reláciami z Večernice (súbor `stav-relacii.json`) a kedy sa naposledy pozrel priečinok a stav
     stav_vecernice: crate::stav_relacii::StavRelacii,
     vecernica_kedy: Option<std::time::Instant>,
+    /// moje TV stanice spoločné s Večernicou
+    moje_stanice: crate::moje_stanice::MojeStanice,
+    sledovac: crate::sledovac::Sledovac,
+    /// stiahnuté, pozreté a „chcem vidieť“ spoločné s Večernicou a jej odporúčania
+    tituly_stav: crate::tituly::Tituly,
+    odporucane: crate::odporucane::Odporucane,
+    /// synchronizácia s inými počítačmi; čo je na webe z našich záznamov a kedy sa človek naposledy vrátil do okna
+    vymena: crate::vymena::Vymena,
+    web_nacitany: bool,
+    na_webe: Option<(u64, Option<crate::moje_stanice::Zoznam>)>,
+    okno_kedy: std::time::Instant,
+    /// tituly servera Kinovna a porovnanie s TV programom
+    kinovna: crate::kinovna::Kinovna,
+    v_kinovni: crate::kinovna::Hladac,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
@@ -314,7 +343,7 @@ impl Riadenie {
         let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(0, 0, VelkostPisma::Bezne));
         let pamat = p.priecinok.join("pamat");
         let pracovnik = Pracovnik::spusti(p.ucet.as_ref(), &pamat, p.hodiny, zobud.clone());
-        let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud);
+        let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud.clone());
         let nastavenia = Nastavenia::nacitaj(&p.priecinok);
         rad.nastav_prebalenie(&nastavenia.jazyky, nastavenia.kapitoly, nastavenia.kapitoly_min);
         rad.nastav_tempo(nastavenia.tempo);
@@ -325,6 +354,9 @@ impl Riadenie {
         let _ = std::fs::create_dir_all(&nastavenia.priecinok);
         // H476b: priečinok výberov z Večernice (Videá\ORCHIDEA\Na stiahnutie) – ORCHIDEA z neho len číta
         let _ = std::fs::create_dir_all(&nastavenia.na_stiahnutie);
+        let sledovac = crate::sledovac::Sledovac::spusti(&nastavenia.na_stiahnutie, zobud.clone());
+        let kinovna =
+            crate::kinovna::Kinovna::spusti(&p.priecinok, p.tajne, nastavenia.kinovna(), zobud.clone());
         let (ucty, chybnych_uctov) = crate::ucty_stahovania::UctyStahovania::nacitaj(&p.priecinok, &p.ucty);
         let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
@@ -343,6 +375,7 @@ impl Riadenie {
                 udaje::PolozkaNavrhu { nazov: z.nazov(), zaznam: z, stopy: s }
             })
             .collect();
+        let tituly_stav = crate::tituly::Tituly::nacitaj(&pamat, (p.hodiny)());
         let token_sluzby = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_SLUZBY);
         let token_tmdb = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_TMDB);
         rad.nastav_kniznicu(nastavenia.nazvoslovie, token_tmdb.clone());
@@ -367,6 +400,17 @@ impl Riadenie {
             oznacene: tvprogram::nacitaj_oznacene(&p.priecinok),
             nastavenia_tv: tvprogram::nacitaj_nastavenia_tv(&p.priecinok),
             program_tv: std::collections::HashMap::new(),
+            program_sluzby: std::collections::HashMap::new(),
+            program_vecernice: crate::program_vecernice::ProgramVecernice::default(),
+            verejne_stranky: crate::verejny_program::VerejnyProgram::spusti(
+                &pamat,
+                p.pasmo_min,
+                p.verejne,
+                zobud.clone(),
+            ),
+            program_verejny: crate::program_vecernice::ProgramVecernice::default(),
+            stranky_cakaju: (0, false),
+            zobud: zobud.clone(),
             program_tv_znova: std::collections::HashMap::new(),
             historia_zadana: 0,
             katalog_stanic: None,
@@ -386,9 +430,25 @@ impl Riadenie {
             overovany_stahovania: None,
             ucet_v_uprave: None,
             vecernica: crate::na_stiahnutie::Spracovane::nacitaj(&pamat),
+            vynechane: crate::vynechane::Vynechane::nacitaj(&pamat),
             vecernica_hlasene: std::collections::HashSet::new(),
             stav_vecernice: crate::stav_relacii::StavRelacii::nacitaj(&pamat),
             vecernica_kedy: None,
+            moje_stanice: crate::moje_stanice::MojeStanice::nacitaj(&pamat),
+            sledovac,
+            vymena: crate::vymena::Vymena::nacitaj(
+                &p.priecinok,
+                p.tajne,
+                tituly_stav.zariadenie(),
+                crate::vymena::web,
+            ),
+            web_nacitany: false,
+            na_webe: None,
+            okno_kedy: std::time::Instant::now(),
+            tituly_stav,
+            odporucane: crate::odporucane::Odporucane::default(),
+            kinovna,
+            v_kinovni: crate::kinovna::Hladac::default(),
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,
@@ -479,6 +539,11 @@ impl Riadenie {
     /// Zatvorenie okna – sťahovanie sa zastaví (stav ostane na pokračovanie).
     pub fn pri_zatvoreni(&mut self) {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
+        self.kinovna.ukonci(std::time::Duration::from_millis(500));
+        let teraz = self.teraz();
+        // čo sa pošle na server, musí byť skôr na disku
+        self.obnov_tituly();
+        self.vymena.zatvor(teraz, std::time::Duration::from_secs(3));
     }
 
     /// Rad sťahovaní (skúšky).
@@ -663,6 +728,18 @@ impl Riadenie {
         self.cas();
         self.dopln_sondy();
         self.sleduj_vecernicu();
+        if self.program_vecernice.prevezmi() {
+            self.dopln_program_tv();
+        }
+        if self.program_verejny.prevezmi() {
+            self.zmena = true;
+        }
+        let v = (self.verejne_stranky.cakaju().len(), self.verejne_stranky.nejde());
+        if v != self.stranky_cakaju {
+            self.stranky_cakaju = v;
+            self.zmena = true;
+        }
+        self.zmena |= self.kinovna.vezmi_zmenu();
         self.zmena
     }
 

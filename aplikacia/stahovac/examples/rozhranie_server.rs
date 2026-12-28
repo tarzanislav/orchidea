@@ -61,6 +61,49 @@ fn hodiny() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Verejná stránka stanice s vymysleným programom (tvar JOJ a hudobnej slučky), ostatné servery „neodpovedajú“.
+fn stranka_stanice(adresa: &str) -> Result<(u16, String), String> {
+    let den = adresa.rsplit('=').next().unwrap_or_default();
+    let mut c = den.split('-').filter_map(|x| x.parse::<i64>().ok());
+    let (Some(r), Some(m), Some(d)) = (c.next(), c.next(), c.next()) else { return Err("nejde".into()) };
+    let zaciatok = orchidea_pomocky::datum::dni_z_datumu(r, m as u32, d as u32) * 86_400 + 4 * 3600;
+    let cas = |t: i64| {
+        let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(t.div_euclid(86_400));
+        let s = t.rem_euclid(86_400);
+        format!("{r:04}-{m:02}-{d:02}T{:02}:{:02}:00Z", s / 3600, s / 60 % 60)
+    };
+    if adresa.contains("joj.sk") {
+        let stanica = |id: usize| {
+            let (mut v, mut t, mut i) = (Vec::new(), zaciatok, id * 5);
+            while t < zaciatok + 86_400 {
+                let (n, o, min) = RELACIE[i % RELACIE.len()];
+                v.push(format!(
+                    r#"{{"title":"{n}","description":"{o}","start_at":"{}","end_at":"{}"}}"#,
+                    cas(t),
+                    cas(t + min * 60)
+                ));
+                (t, i) = (t + min * 60, i + 1);
+            }
+            format!(r#""{id}":[{}]"#, v.join(","))
+        };
+        let v: Vec<_> = [1, 2, 3, 5, 6, 10, 11, 12, 15, 16].map(stanica).into();
+        return Ok((200, format!("{{{}}}", v.join(","))));
+    }
+    if adresa.contains("rebel") || adresa.contains("relax") {
+        let v: Vec<_> = (0..12)
+            .map(|h| format!(r#"<tr><td class="text-muted">{:02}:20</td><th><div><span class="mr-3 text-nowrap">Hudba {h}</span></div></th></tr>"#, h * 2))
+            .collect();
+        return Ok((
+            200,
+            format!(
+                r#"<div data-program><h2 class="mt-0">Den {d}. {m}. {r}</h2><table><tbody>{}</tbody></table></div>"#,
+                v.join("")
+            ),
+        ));
+    }
+    Err("nejde".into())
+}
+
 fn program(id: u64) -> Odpoved {
     let teraz = hodiny();
     let den = (teraz / 86_400) * 86_400 - 3600 + 5 * 3600;
@@ -88,6 +131,7 @@ fn archiv(cesta: &str) -> Odpoved {
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Slovensky\",LANGUAGE=\"sk\",DEFAULT=YES,AUTOSELECT=YES,URI=\"/z/a_sk.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Cesky\",LANGUAGE=\"cs\",URI=\"/z/a_cs.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Original\",LANGUAGE=\"en\",URI=\"/z/a_en.m3u8\"\n\
+             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Opis\",LANGUAGE=\"qad\",URI=\"/z/a_qad.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Titulky\",LANGUAGE=\"sk\",FORCED=NO,URI=\"/z/t_sk.m3u8\"\n\
              #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",NAME=\"Vynutene\",LANGUAGE=\"sk\",FORCED=YES,URI=\"/z/t_skf.m3u8\"\n\
              #EXT-X-STREAM-INF:BANDWIDTH=7653000,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"a\",SUBTITLES=\"t\"\n\
@@ -167,7 +211,13 @@ fn obsluz(mut s: TcpStream, koren: &Path, h: &Hostitel, udalosti: &Udalosti) -> 
         "/most" => {
             let mut telo = vec![0; dlzka];
             r.read_exact(&mut telo).ok()?;
-            let o = h.prikaz(String::from_utf8_lossy(&telo).into_owned());
+            let t = String::from_utf8_lossy(&telo).into_owned();
+            // server počúva bez overenia, príkaz by poslala hocijaká stránka v prehliadači
+            if t.contains("vymena") && !t.contains("nastavenia") {
+                odpovedz(&mut s, "403 Forbidden", "text/plain", b"");
+                return None;
+            }
+            let o = h.prikaz(t);
             odpovedz(&mut s, "200 OK", "application/json", o.as_bytes());
         }
         "/udalost" => {
@@ -205,7 +255,10 @@ fn main() -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(&priecinok);
     std::fs::create_dir_all(&priecinok)?;
     let videa = priecinok.join("videa");
-    std::fs::write(priecinok.join("nastavenia.txt"), format!("priecinok={}\n", videa.display()))?;
+    // spoločný priečinok s Večernicou; vymyslené súbory doň dá ten, kto skúša
+    let vymena = priecinok.join("vymena");
+    let nastavenia = format!("priecinok={}\nna_stiahnutie={}\n", videa.display(), vymena.display());
+    std::fs::write(priecinok.join("nastavenia.txt"), nastavenia)?;
     let p = Prostredie {
         priecinok,
         ucet: None,
@@ -216,6 +269,7 @@ fn main() -> std::io::Result<()> {
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
+        verejne: Box::new(stranka_stanice),
     };
     let udalosti: Udalosti = Arc::default();
     let u = udalosti.clone();

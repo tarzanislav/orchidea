@@ -849,6 +849,17 @@ impl<S: SietStiahnutia> Beh<'_, S> {
     }
 }
 
+/// Súbor s rovnakým menom mohol pribudnúť počas sťahovania: premenovanie by ho vo Windows aj Linuxe prepísalo.
+fn volne_meno(cesta: &Path) -> PathBuf {
+    if !cesta.exists() {
+        return cesta.into();
+    }
+    let cast = |c: Option<&std::ffi::OsStr>| c.unwrap_or_default().to_string_lossy().into_owned();
+    let (kmen, pripona) = (cast(cesta.file_stem()), cast(cesta.extension()));
+    let ine = |i: u32| cesta.with_file_name(format!("{kmen} ({i}).{pripona}"));
+    (2..).map(ine).find(|p| !p.exists()).unwrap_or_else(|| cesta.into())
+}
+
 // ---------------------------------------------------------------------------------- kontext: súbory
 
 impl Kontext<'_> {
@@ -876,6 +887,8 @@ impl Kontext<'_> {
         f.set_len(n).map_err(|e| disk(&e))?;
         f.seek(SeekFrom::Start(n)).map_err(|e| disk(&e))?;
         self.stav.bajtov = n;
+        // server bez Range začína odznova – od posledného uloženia sa ráta najviac z toho, čo v súbore ostalo
+        self.ulozene_bajty = self.ulozene_bajty.min(n);
         if n == 0 {
             self.stav.celkom = None;
         }
@@ -1180,14 +1193,16 @@ impl Kontext<'_> {
 
     /// Prebalenie alebo premenovanie, zmazanie dočasných súborov.
     fn dokonci(&mut self) -> Result<(PathBuf, i64, Vec<ZaznamStopy>), Zlyhanie> {
-        let c = self.cesty.clone();
+        let mut c = self.cesty.clone();
         let vysledok = match self.plan.spracovanie {
             Spracovanie::PrebalenieNeskor => {
+                c.vystup = volne_meno(&c.vystup);
                 fs::rename(&c.surovy, &c.vystup).map_err(|e| disk(&e))?;
                 (0, Vec::new())
             }
             Spracovanie::Prebalenie => {
                 let (trvanie, stopy) = self.prebal_s_kontrolou()?;
+                c.vystup = volne_meno(&c.vystup);
                 fs::rename(&c.mkv_docasny, &c.vystup).map_err(|e| disk(&e))?;
                 let _ = fs::remove_file(&c.surovy);
                 self.zmaz_stopy();

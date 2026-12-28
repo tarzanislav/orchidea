@@ -146,6 +146,25 @@ impl SietOrchidea {
     }
 }
 
+impl SietOrchidea {
+    /// Verejná stránka: stav, cieľ presmerovania a text (najviac `najviac` bajtov).
+    pub fn ziskaj_stranku(
+        &mut self,
+        url: &Url,
+        polia: &[(&str, &str)],
+        najviac: usize,
+    ) -> Result<(u16, Option<String>, String), String> {
+        use std::io::Read;
+        let mut o = self.ziadaj(url, polia).map_err(|e| slovo_chyby(&e).to_string())?;
+        o.telo.koniec_bez_close_notify(KoniecBezCloseNotify::Prijat(nic));
+        let ciel = o.hlavicka.pole("location").map(|v| v.trim().to_string());
+        let stav = o.hlavicka.stav;
+        let mut d = Vec::new();
+        o.telo.take(najviac as u64).read_to_end(&mut d).map_err(|_| "spojenie prerušené".to_string())?;
+        Ok((stav, ciel, String::from_utf8_lossy(&d).into_owned()))
+    }
+}
+
 impl Prenos for SietOrchidea {
     fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
         self.posli_s(url, polia, false)

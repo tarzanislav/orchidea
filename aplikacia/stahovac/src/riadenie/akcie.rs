@@ -67,6 +67,7 @@ impl Riadenie {
                     let diel = matches!(x.zaznam.zdroj, Zdroj::Diel { .. });
                     let volby = crate::rad::VolbyUlohy {
                         vyber: x.vyber(),
+                        predvyber: x.stopy.is_none().then(|| self.predvyber(&x.zaznam.zdroj)),
                         kapitoly: None,
                         kapitoly_od_min: diel.then_some(20),
                     };
@@ -419,6 +420,7 @@ impl Riadenie {
             Volba::NaStiahnutie => match std::fs::create_dir_all(t) {
                 Ok(()) if !t.is_empty() => {
                     self.nastavenia.na_stiahnutie = PathBuf::from(t);
+                    self.sledovac.nastav(&self.nastavenia.na_stiahnutie);
                     None
                 }
                 _ => Some("stiahnutie.nastavenie.chyba_priecinka"),

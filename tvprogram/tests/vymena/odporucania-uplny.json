@@ -1,0 +1,6 @@
+{"format": "odporucania", "verzia": 1, "vytvorene": 1798434600, "platiDo": 1798496100, "zostava": "plagaty", "relacie": [
+  {"poradie": 1, "preco": "chcem", "stanica": "c", "idStanice": "cz.dolina", "nazovStanice": "Dolina", "od": 1798488000, "do": 1798493700, "nazov": "Smiech do tmy", "povodny": "Laughter in the Dark Valley", "rok": 2021, "druh": "film", "tmdb": "movie/900005", "imdb": "tt9000005"},
+  {"poradie": 2, "preco": "hodnotenie", "stanica": "a", "idStanice": "sk.javor", "nazovStanice": "Javor", "od": 1798485300, "do": 1798488900, "nazov": "Doktor Hrach", "epizoda": {"seria": 2, "cast": 5, "nazov": "Nový začiatok"}, "rok": 2019, "druh": "serial", "tmdb": "tv/900001"},
+  {"poradie": 3, "preco": "nazivo", "stanica": "k", "nazovStanice": "Lesná", "od": 1798482600, "do": 1798489800, "nazov": "Hokej: Horná Lúka – Dolná Lúka", "druh": "sport"},
+  {"poradie": 4, "preco": "premiera", "stanica": "b", "idStanice": "sk.lipa", "nazovStanice": "Lipa", "od": 1798490400, "do": 1798496100, "nazov": "Tajomstvo starej veže", "rok": 2026, "druh": "film"}
+]}

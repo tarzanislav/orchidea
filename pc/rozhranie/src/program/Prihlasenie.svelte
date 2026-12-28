@@ -24,12 +24,14 @@
     <label>Meno<input id="meno" bind:value={meno} autocomplete="off" spellcheck="false" disabled={overuje} /></label>
     <label>Heslo<input id="heslo" type="password" bind:value={heslo} autocomplete="off" disabled={overuje} /></label>
     {#if chyba}<p class="chyba" role="alert">{chyba}</p>{/if}
-    <div class="tlacidla"><button class="tl hlavne velke" disabled={overuje}>{overuje ? 'Overujem …' : 'Prihlásiť'}</button>{#if app.stav?.ucet}<button type="button" class="tl velke" onclick={() => urob('zrus_prihlasenie')}>Späť</button>{/if}</div>
+    <div class="tlacidla"><button class="tl hlavne velke" disabled={overuje}>{overuje ? 'Overujem …' : 'Prihlásiť'}</button><button type="button" class="tl velke" onclick={() => { app.prihlasenie = false; void urob('zrus_prihlasenie') }}>Späť</button></div>
   </form>
 </div>
 
 <style>
-  .cele { display: grid; place-items: center; height: 100%; overflow: auto; background: radial-gradient(70% 60% at 50% 0%, color-mix(in oklab, #2f7fa8 var(--sila), transparent), transparent), var(--pozadie); }
+  .cele { display: grid; align-items: center; justify-items: start; height: 100%; padding: 24px clamp(24px, 9vw, 180px); overflow: auto; background: #eef2f8 url('../obrazky/uvitanie-den.webp') right center / cover no-repeat; }
+  :global([data-rezim='noc']) .cele { background-color: #0b162f; background-image: url('../obrazky/uvitanie-noc.webp'); }
+  @media (max-width: 1000px) { .cele, :global([data-rezim='noc']) .cele { justify-items: center; background-image: none; } }
   form { display: grid; gap: 14px; width: min(520px, 92vw); padding: 32px; border-radius: 22px; background: var(--plocha); box-shadow: var(--tien); }
   .hore { display: flex; gap: 20px; align-items: center; margin-bottom: 8px; } .hore p { margin-top: 6px; color: var(--text-2); }
   label { display: grid; gap: 6px; font-weight: 650; }

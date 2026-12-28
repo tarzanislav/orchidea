@@ -23,6 +23,8 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "ikony/ORCHIDEA.ico",
+        "sidebarImage": "instalator/bok.bmp",
+        "headerImage": "instalator/hlava.bmp",
         "compression": "none",
         "languages": ["Slovak"],
         "customLanguageFiles": { "Slovak": "instalator/Slovak.nsh" }

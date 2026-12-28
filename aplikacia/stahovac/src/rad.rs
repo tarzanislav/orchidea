@@ -26,8 +26,8 @@ use crate::siet::SietOrchidea;
 use crate::ucet::Ucet;
 use lyra_stiahnutie::kniznica::bez_znaciek_poskytovatela;
 use lyra_stiahnutie::{
-    ChybaStiahnutia, DruhChyby, Hotove, Nazvoslovie, PlanStiahnutia, SondaStop, StavStopy, Udalost,
-    VolbyKapitol, VolbyKniznice, VolbyPrebalenia, VolbyStahovania, VyberStop, uloz_do_kniznice,
+    ChybaStiahnutia, DruhChyby, Hotove, Nazvoslovie, PlanStiahnutia, SondaStop, StavStopy, TitulKniznice,
+    Udalost, VolbyKapitol, VolbyKniznice, VolbyPrebalenia, VolbyStahovania, VyberStop, uloz_do_kniznice,
 };
 use orchidea_media::DruhStopy;
 use orchidea_tv::tvprogram::RiadokStopy;
@@ -115,6 +115,8 @@ pub struct HotovySubor {
     pub titulky: Vec<String>,
     /// stopy, ktoré sa nedali zapísať (počet)
     pub preskocenych: usize,
+    /// titul, ako sa uložil do knižnice (aj s číslom a názvom z TMDB)
+    pub titul: TitulKniznice,
 }
 
 /// **H473:** voľby jednej úlohy – výber stôp z návrhu k stiahnutiu a kapitoly. **H479:** diely seriálov dostanú
@@ -122,6 +124,8 @@ pub struct HotovySubor {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VolbyUlohy {
     pub vyber: VyberStop,
+    /// stopy sa pred pridaním nezistili: zistia sa na začiatku sťahovania a vyberú podľa pravidiel
+    pub predvyber: Option<crate::vynechane::Predvyber>,
     /// `Some(false)` = bez automatických kapitol, `None` = podľa nastavení
     pub kapitoly: Option<bool>,
     /// H479: automatické kapitoly len pre záznam aspoň takto dlhý (minúty)
@@ -360,7 +364,7 @@ impl std::fmt::Debug for Rad {
     }
 }
 
-fn hotovy_subor(h: &Hotove) -> HotovySubor {
+fn hotovy_subor(h: &Hotove, titul: TitulKniznice) -> HotovySubor {
     let jazyky = |d: DruhStopy| -> Vec<String> {
         h.stopy
             .iter()
@@ -374,6 +378,7 @@ fn hotovy_subor(h: &Hotove) -> HotovySubor {
         zvuk: jazyky(DruhStopy::Zvuk),
         titulky: jazyky(DruhStopy::Titulky),
         preskocenych: h.stopy.iter().filter(|s| matches!(s.stav, StavStopy::Preskocena(_))).count(),
+        titul,
     }
 }
 
@@ -535,6 +540,7 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
     if let Some((z, p)) = znamy.and_then(|m| s_posunom(&uloha, prvy.as_ref().unwrap_or(&ucet.ucet), m)) {
         (uloha.zaznam, uloha.plan) = (z, p);
     }
+    let mut titul = TitulKniznice::default();
     let beh = match plan_pre_ucet(k, prvy.as_ref(), &uloha.zaznam, &uloha.plan, &ucet) {
         Err(n) => Beh::Nenaslo(n),
         Ok(_) if zrus.load(Ordering::SeqCst) => Beh::Zastavene,
@@ -577,6 +583,12 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                     };
                     let mut volby = volby;
                     volby.over_cas_servera = matches!(uloha.zaznam.zdroj, Zdroj::Archiv { .. });
+                    // neúspešná sonda sťahovanie nezastaví, vtedy sa stiahne všetko
+                    if let Some(p) = &uloha.volby.predvyber
+                        && let Ok(s) = (k.sondovac)(&plan)
+                    {
+                        volby.prebalenie.vyber = p.vyber(&s);
+                    }
                     let mut r = (k.stahovac)(&plan, &priecinok, &volby, &zrus, &mut pokrok);
                     if let Err(e) = &r
                         && e.druh == DruhChyby::CasServera
@@ -602,6 +614,7 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
                     if let Ok(h) = &mut r {
                         upozornenie = do_kniznice(h, &plan, &priecinok, &volby, nazvoslovie)
                             .or_else(|| kratsi_zaznam(h.trvanie_ms, &plan));
+                        titul.clone_from(&plan.kniznica);
                     }
                     Beh::Stiahnutie(r)
                 }
@@ -641,7 +654,7 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
             Beh::Stiahnutie(Ok(h)) => {
                 let _ = rozpracovane::odober(app, &kluc);
                 q.ulohy[i].stav = StavUlohy::Hotova;
-                q.ulohy[i].hotovy = Some(hotovy_subor(&h));
+                q.ulohy[i].hotovy = Some(hotovy_subor(&h, titul));
                 if upozornenie.is_some() {
                     q.ulohy[i].dovod = upozornenie;
                 }

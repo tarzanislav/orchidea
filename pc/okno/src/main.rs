@@ -106,7 +106,10 @@ fn zlyhanie(e: &dyn Error) -> ! {
 }
 
 fn priprav(app: &AppHandle, samotest: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
-    let p = prostredie().ok_or("Nepoznám priečinok pre nastavenia (chýba premenná APPDATA).")?;
+    let mut p = prostredie().ok_or("Nepoznám priečinok pre nastavenia (chýba premenná APPDATA).")?;
+    if samotest.is_some() {
+        p.verejne = Box::new(vymyslena_stranka);
+    }
     let pamat = p.priecinok.join("okno.txt");
     let udalosti = Arc::new(Udalosti::default());
     // žiadosti motora na okno (dialóg, Prieskumník) vybaví hlavné vlákno
@@ -177,21 +180,39 @@ fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Samotest v CI (`--samotest <súbor>`): stránka sa v skutočnom okne načíta a spýta motora; výsledok do súboru,
-/// okno ostane chvíľu otvorené na snímku.
+/// Samotest nikdy nesťahuje skutočný program staníc: jedna stránka s vymyslenými reláciami, ostatné mlčia.
+fn vymyslena_stranka(adresa: &str) -> Result<(u16, String), String> {
+    let den =
+        adresa.split_once("joj.sk").and_then(|(_, a)| a.split_once("date=")).ok_or("v samoteste nie")?.1;
+    let v: Vec<_> = (0..23)
+        .map(|h| {
+            format!(
+                r#"{{"title":"Vymyslená relácia {h}","description":"Skúšobný opis.","start_at":"{den}T{h:02}:00:00Z","end_at":"{den}T{:02}:00:00Z"}}"#,
+                h + 1
+            )
+        })
+        .collect();
+    Ok((200, format!(r#"{{"1":[{0}],"2":[{0}],"3":[{0}]}}"#, v.join(","))))
+}
+
+/// Samotest v CI (`--samotest <súbor>`): stránka sa v skutočnom okne načíta, spýta sa motora a bez IPTV ukáže program
+/// zo stránok staníc (vymyslených); výsledok do súboru, okno ostane chvíľu otvorené na snímku.
 fn spusti_samotest(app: AppHandle, subor: PathBuf) {
     thread::spawn(move || {
-        let mut n = 0;
-        for _ in 0..120 {
+        let (mut n, mut program) = (0, false);
+        for _ in 0..160 {
             thread::sleep(Duration::from_millis(250));
-            n = app.state::<Program>().prikazov.load(Ordering::Relaxed);
-            if n >= 2 {
+            let p = app.state::<Program>();
+            n = p.prikazov.load(Ordering::Relaxed);
+            program = p.hostitel.prikaz(r#"{"prikaz":"stav"}"#.into()).contains(r#""stanice":true"#);
+            if n >= 2 && program {
                 break;
             }
         }
-        let ok = n >= 2;
+        let ok = n >= 2 && program;
+        let slovo = if ok { "ok" } else { "chyba" };
         let _ =
-            std::fs::write(&subor, format!("samotest: {} (príkazov {n})\n", if ok { "ok" } else { "chyba" }));
+            std::fs::write(&subor, format!("samotest: {slovo} (príkazov {n}, program bez IPTV {program})\n"));
         thread::sleep(Duration::from_secs(8));
         app.exit(i32::from(!ok));
     });

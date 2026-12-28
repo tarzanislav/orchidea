@@ -55,6 +55,9 @@ pub fn text_stavu(s: &StavOverenia) -> String {
     }
 }
 
+/// Program zložený z verejných stránok staníc (`program-stanic`, zapíše ho rozhranie).
+pub(super) const SUBOR_VEREJNEHO: &str = "program-verejny.json";
+
 impl Riadenie {
     /// Účty na sťahovanie pre rad (v poradí) – a účet na pozeranie; strop z nastavení.
     pub(super) fn nastav_ucty_radu(&self) {
@@ -395,6 +398,10 @@ impl Riadenie {
     pub fn aktivovane(&mut self) -> bool {
         self.skontroluj_vecernicu();
         self.obnov_stav_vecernice();
+        self.zosulad_moje_stanice();
+        self.skontroluj_tituly();
+        self.obnov_tituly();
+        self.krok_vymeny(true);
         self.zmena
     }
 
@@ -415,6 +422,9 @@ impl Riadenie {
         }
         let mut pridane = 0;
         let mut bez_trvaleho = false;
+        for r in &v.znova {
+            self.stav_vecernice.pridaj_pod_inym_klucom(r);
+        }
         // znova poslaná relácia, ktorá sa nedala stiahnuť (alebo ju človek odobral), sa skúsi ešte raz
         let znova = v
             .znova
@@ -451,7 +461,7 @@ impl Riadenie {
     }
 
     /// Kľúč stanice služby pre reláciu z Večernice: trvalé označenie, kľúč služby (`x42`), meno stanice.
-    fn kluc_stanice_vecernice(
+    pub(super) fn kluc_stanice_vecernice(
         &self,
         stanica: &str,
         trvale: Option<&str>,
@@ -477,12 +487,78 @@ impl Riadenie {
     /// [`ODSTUP_PRIECINKA`], stav relácií najviac raz za [`ODSTUP_STAVU`].
     pub(super) fn sleduj_vecernicu(&mut self) {
         let uz = |k: Option<Instant>, o: Duration| k.is_none_or(|k| k.elapsed() >= o);
-        if uz(self.vecernica_kedy, ODSTUP_PRIECINKA) {
+        // zmena v priečinku hneď, inak pravidelne (poistka)
+        let hned = self.sledovac.vezmi_zmenu() && !self.stanice.is_empty();
+        if hned || uz(self.vecernica_kedy, ODSTUP_PRIECINKA) {
             self.vecernica_kedy = Some(Instant::now());
             self.skontroluj_vecernicu();
+            self.zosulad_moje_stanice();
+            self.skontroluj_tituly();
+            let subor = self.nastavenia.na_stiahnutie.join(crate::program_vecernice::SUBOR);
+            self.program_vecernice.skontroluj(&subor, &self.zobud);
+            // čo už Večernica stiahla, sa druhý raz nesťahuje; s IPTV má program poskytovateľ
+            self.program_verejny.skontroluj(&self.priecinok.join("pamat").join(SUBOR_VEREJNEHO), &self.zobud);
+            self.verejne_stranky.zapni(self.ucet.is_none() && !self.program_vecernice.cerstvy());
         }
-        if uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
+        if hned || uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
+            self.obnov_tituly();
             self.obnov_stav_vecernice();
+            self.krok_vymeny(false);
+        }
+    }
+
+    /// Číslo stanice služby zo spoločného zoznamu (pole `stanica` platí len v programe, ktorý ho zapísal).
+    fn cislo_mojej_stanice(&self, s: &crate::moje_stanice::Moja) -> Option<u64> {
+        let k = self.kluc_stanice_vecernice("", s.id_stanice.as_deref(), Some(&s.nazov))?;
+        k.strip_prefix('x')?.parse().ok()
+    }
+
+    /// Moje TV stanice: obľúbené v ORCHIDEI a Môj program vo Večernici sú jeden zoznam, platí posledná zmena.
+    pub(super) fn zosulad_moje_stanice(&mut self) {
+        use crate::moje_stanice::{Moja, Zmena};
+        if self.stanice.is_empty() {
+            return;
+        }
+        let mut m = std::mem::take(&mut self.moje_stanice);
+        let najdi = |s: &Moja| self.cislo_mojej_stanice(s);
+        let popis = |id: u64| {
+            let stanica = format!("x{id}");
+            Moja {
+                id: Some(id),
+                id_stanice: self.trvale.iter().find(|(k, _)| *k == stanica).map(|x| x.1.clone()),
+                nazov: self
+                    .stanice
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or_else(|| stanica.clone(), |s| s.meno.clone()),
+                stanica,
+            }
+        };
+        let zmena = m.skontroluj(
+            &self.nastavenia.na_stiahnutie,
+            &self.priecinok.join("pamat"),
+            &self.oblubene.stanice,
+            self.teraz(),
+            &najdi,
+            &popis,
+        );
+        // stanice, ktoré sa podľa mena nenašli, môže nájsť katalóg trvalých označení
+        let treba_katalog = m.zoznam().stanice.iter().any(|s| s.id.is_none() && s.id_stanice.is_some());
+        self.moje_stanice = m;
+        if treba_katalog && !self.katalog_vyziadany {
+            self.katalog_vyziadany = true;
+            self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::KatalogStanic);
+        }
+        if let Some(Zmena::Prevzate { cisla, nenajdene }) = zmena {
+            let n = cisla.len();
+            self.oblubene.stanice = cisla;
+            let _ = self.oblubene.uloz(&self.priecinok);
+            let caka = if nenajdene > 0 {
+                format!(" V zozname IPTV sa nenašli: {nenajdene}.")
+            } else {
+                String::new()
+            };
+            self.hlas(format!("Moje TV stanice sú spoločné s Večernicou, spolu {n}.{caka}"));
         }
     }
 

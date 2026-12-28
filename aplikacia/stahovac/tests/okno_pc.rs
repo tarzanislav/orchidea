@@ -72,6 +72,7 @@ fn riadenie(app: &Path, s: &Server, s_uctom: bool) -> Riadenie {
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: uloz_t, nacitaj: nacitaj_t, zmaz: zmaz_t },
         ucty: skusobny::ulozisko_uctov(),
+        verejne: skusobny::bez_stranok(),
     };
     let mut r = Riadenie::nova(p, Arc::new(|| {}));
     r.zapni_pc(Some(volne));

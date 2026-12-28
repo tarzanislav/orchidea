@@ -26,8 +26,11 @@ path = "src/main.rs"
 [dependencies]
 orchidea-pomocky.workspace = true
 orchidea-media.workspace = true
+orchidea-kryptografia.workspace = true
 orchidea-siet.workspace = true
 lyra-iptv.workspace = true
+# Kinovna v TV programe: ktoré relácie už divák na svojom serveri má
+lyra-s3.workspace = true
 lyra-stiahnutie.workspace = true
 # H469: obrazovky IPTV z krabičky (vlákno C) a ich kreslenie
 orchidea-tv.workspace = true
@@ -37,6 +40,8 @@ orchidea-pismo.workspace = true
 lyra-pozrete.workspace = true
 # H473: TV program (Večernica) – model, označovanie, katalóg trvalých označení staníc
 orchidea-tvprogram.workspace = true
+# synchronizácia s inými počítačmi (služba „výmena“): šifrovanie a zosúladenie záznamov
+orchidea-vymena.workspace = true
 
 [lints]
 workspace = true

@@ -315,9 +315,9 @@ fn h122_zmena_jazyka_zivy_packed_audio() {
     assert_eq!(zmeny.len(), 3);
     for z in &zmeny {
         assert_eq!(z.odchylka_ms, 0, "čas zvuku mimo osi obrazu: {z:?}\n{riadky:?}");
-        // zoznam a segment (2 × 150 ms) + vlákna; na vyťaženom stroji rezerva
+        // zoznam a segment (2 × 150 ms) + vlákna; hranica je 2 s, na vyťaženom stroji macOS bolo namerané 1,56 s
         let ms = z.naskocil_ms.unwrap_or(u128::MAX);
-        assert!(ms <= 1500, "zvuk naskočil po {ms} ms: {z:?}\n{riadky:?}");
+        assert!(ms <= 2000, "zvuk naskočil po {ms} ms: {z:?}\n{riadky:?}");
     }
     let hlad: Vec<_> =
         riadky.iter().filter(|(t, r)| *t > posledna + 1500 && r.starts_with("HLS: zvuk nejde")).collect();

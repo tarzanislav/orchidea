@@ -21,6 +21,8 @@ struct Skuska {
     h: Hostitel,
     vypis: Arc<Mutex<String>>,
     ziadosti: Arc<Mutex<Vec<ZiadostOkna>>>,
+    /// spoločný priečinok s Večernicou
+    vymena: std::path::PathBuf,
 }
 
 impl Skuska {
@@ -56,11 +58,13 @@ fn ano(j: &Json, k: &str) -> bool {
     j.kluc(k).and_then(Json::logicka).unwrap_or(false)
 }
 
-fn spusti() -> (Skuska, Server) {
-    let d = std::env::temp_dir().join(format!("orchidea-most-{}", std::process::id()));
+fn spusti(meno: &str, verejne: orchidea_stahovac::verejny_program::Stiahni) -> (Skuska, Server) {
+    let d = std::env::temp_dir().join(format!("orchidea-most-{meno}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join("nastavenia.txt"), format!("priecinok={}\n", d.join("videa").display())).unwrap();
+    let vymena = d.join("vymena");
+    let nastavenia = format!("priecinok={}\nna_stiahnutie={}\n", d.join("videa").display(), vymena.display());
+    std::fs::write(d.join("nastavenia.txt"), nastavenia).unwrap();
     let p = Prostredie {
         priecinok: d,
         ucet: None,
@@ -71,6 +75,7 @@ fn spusti() -> (Skuska, Server) {
         vyber_priecinka: false,
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
+        verejne,
     };
     let (vypis, ziadosti) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(Vec::new())));
     let (v, z) = (vypis.clone(), ziadosti.clone());
@@ -81,12 +86,12 @@ fn spusti() -> (Skuska, Server) {
         move |x| z.lock().unwrap().push(x),
     )
     .unwrap();
-    (Skuska { h, vypis, ziadosti }, Server::spusti(sluzba))
+    (Skuska { h, vypis, ziadosti, vymena }, Server::spusti(sluzba))
 }
 
 #[test]
 fn cele_rozhranie() {
-    let (s, server) = spusti();
+    let (s, server) = spusti("cele", skusobny::bez_stranok());
     let prihlas = |heslo: &str| {
         format!(r#"{{"prikaz":"prihlas","server":"{}","meno":"{MENO}","heslo":"{heslo}"}}"#, server.adresa())
     };
@@ -144,6 +149,29 @@ fn cele_rozhranie() {
     s.ok(r#"{"prikaz":"navrh","urob":"vsetko"}"#);
     assert_eq!(dlzky(&s.ok(stahovanie)), (0, 1));
 
+    // relácia z Večernice, ktorá sa ešte nevysielala: vo fronte je vidieť ako čakajúca a dá sa odobrať
+    std::fs::create_dir_all(&s.vymena).unwrap();
+    let vyber = format!(
+        r#"{{"format":"vyber-relacii","verzia":1,"relacie":[{{"stanica":"x42","nazovStanice":"Stanica s archívom","od":{},"do":{},"nazov":"Lipový med"}}]}}"#,
+        T + 3600,
+        T + 7200
+    );
+    std::fs::write(s.vymena.join("vyber-relacii-20261228T100000Z.json"), vyber).unwrap();
+    let caka = |o: &Json| o.kluc("cakajuce").unwrap().prvky().len();
+    let o = s.cakaj(stahovanie, |o| caka(o) == 1);
+    assert_eq!(dlzky(&o), (0, 1), "do frontu príde až po odvysielaní");
+    let c = o.kluc("cakajuce").unwrap().prvky()[0].clone();
+    assert_eq!(c.kluc("dlzka_s").and_then(Json::cele), Some(3600));
+    let kluc = c.kluc("kluc").and_then(Json::text).unwrap();
+    s.ok(&format!(r#"{{"prikaz":"navrh","urob":"odobrat","kluc":"{kluc}"}}"#));
+    assert_eq!(caka(&s.ok(stahovanie)), 0);
+    let stav_relacii = s.vymena.join("stav-relacii.json");
+    let od = Instant::now();
+    while !std::fs::read_to_string(&stav_relacii).is_ok_and(|t| t.contains(r#""stav":"nejde""#)) {
+        assert!(od.elapsed() < Duration::from_secs(20), "Večernica sa dozvie, že je odobratá");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     // nastavenia a kľúče
     let n = s.ok(&format!(r#"{{"prikaz":"nastav","kluc":"tmdb","hodnota":"{KLUC}"}}"#));
     assert!(ano(&n, "tmdb") && !ano(&n, "histra"));
@@ -159,4 +187,48 @@ fn cele_rozhranie() {
     s.h.ukonci();
     let v = s.vypis.lock().unwrap();
     assert!(!v.is_empty() && !v.contains(HESLO) && !v.contains(MENO) && !v.contains(KLUC));
+}
+
+/// Bez IPTV: rozhranie povie, čo vie čítať, stránky sa stiahnu, prečítajú a program sa ukáže. Nič sa nedá stiahnuť.
+#[test]
+fn program_bez_iptv() {
+    let (s, _server) = spusti("bez", Box::new(|_| Ok((200, "<p>stránka</p>".into()))));
+    let stav = r#"{"prikaz":"stav"}"#;
+    let o = s.ok(stav);
+    assert!(ano(&o, "prihlasit") && !ano(&o, "ucet") && !ano(&o, "stanice"));
+    let zdroje = r#"{"prikaz":"stranky","zdroje":[{"id":"ta3","vpred":7,"vcera":true},{"id":"x","vpred":1,"vcera":true}]}"#;
+    s.ok(zdroje);
+    s.cakaj(stav, |o| o.kluc("stranky").and_then(Json::cele) == Some(1));
+    let caka = s.ok(r#"{"prikaz":"stranky"}"#);
+    let den = caka.prvky()[0].kluc("den").and_then(Json::text).unwrap();
+    let o = s.ok(&format!(r#"{{"prikaz":"stranka","id":"ta3","den":"{den}"}}"#));
+    assert_eq!(o.text().as_deref(), Some("<p>stránka</p>"));
+    s.ok(&format!(
+        r#"{{"prikaz":"stranka_precitana","id":"ta3","den":"{den}","dni":{{"{den}":[{{"nazov":"Ráno"}}]}}}}"#
+    ));
+    assert_eq!(s.ok(r#"{"prikaz":"stranky"}"#).prvky().len(), 0);
+    // skúšobné hodiny stoja na T, skutočný deň je iný: starší deň sa zmaže, novší ostane
+    let riadky = s.ok(r#"{"prikaz":"stranky_riadky"}"#).text().unwrap();
+    assert!(riadky == "[]" || riadky == r#"[{"nazov":"Ráno"}]"#, "{riadky}");
+    let program = format!(
+        r#"{{"format":"program-stanic","verzia":1,
+        "stanice":[{{"id":"javor","nazov":"Javor","krajina":"SK"}},{{"id":"dolina","nazov":"Dolina"}}],
+        "relacie":[{{"stanica":"javor","od":{},"do":{},"nazov":"Lipový med","rok":2012,"druh":"film"}}]}}"#,
+        T - 600,
+        T + 600
+    );
+    s.ok(&format!(r#"{{"prikaz":"stranky_program","program":{}}}"#, Json::Text(program).zapis()));
+    s.cakaj(stav, |o| ano(o, "stanice"));
+    let st = s.ok(r#"{"prikaz":"stanice"}"#);
+    let v = st.kluc("stanice").unwrap().prvky();
+    assert_eq!((v.len(), v[0].kluc("kluc").and_then(Json::text).as_deref()), (1, Some("vjavor")));
+    assert_eq!(st.kluc("kategorie").unwrap().zapis(), r#"[{"id":"SK","meno":"Slovenské stanice"}]"#);
+    let o = s.ok(r#"{"prikaz":"program","stanice":["vjavor"],"den":0}"#);
+    let r = o.kluc("stanice").unwrap().prvky()[0].kluc("relacie").unwrap().prvky()[0].clone();
+    let pole = |k: &str| r.kluc(k).and_then(Json::text);
+    assert_eq!((pole("nazov").as_deref(), pole("stav").as_deref()), (Some("Lipový med"), Some("program")));
+    let klik = format!(r#"{{"prikaz":"relacia","stanica":"vjavor","od":{},"urob":"klik"}}"#, T - 600);
+    s.prikaz(&klik);
+    assert_eq!(s.ok(r#"{"prikaz":"stahovanie"}"#).kluc("navrh").unwrap().prvky().len(), 0);
+    s.h.ukonci();
 }

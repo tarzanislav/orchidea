@@ -1,0 +1,4 @@
+{"format": "stav-titulov", "verzia": 1, "zariadenie": "c3c3c3c3", "tituly": [
+  {"druh": "film", "klucTitulu": "the blue garden|2005", "nazov": "The Blue Garden", "rok": 2005, "pozrete": {"ano": false, "zmenene": 1798479800}},
+  {"druh": "serial", "klucTitulu": "modra zahrada|2005", "klucCasti": "modra zahrada|2005#1x1", "nazov": "Modrá záhrada", "rok": 2005, "seria": 1, "cast": 1, "pozrete": {"ano": true, "zmenene": 1798478800}}
+]}

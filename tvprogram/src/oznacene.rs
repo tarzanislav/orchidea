@@ -105,7 +105,7 @@ impl OznacenaRelacia {
         r
     }
 
-    fn z_json(x: &Json) -> Option<OznacenaRelacia> {
+    pub(crate) fn z_json(x: &Json) -> Option<OznacenaRelacia> {
         let stanica = text(x, "stanica")?;
         let nazov = text(x, "nazov")?;
         let (od, do_) = (cislo(x, "od")?.round() as i64, cislo(x, "do")?.round() as i64);

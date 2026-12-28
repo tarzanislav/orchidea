@@ -404,6 +404,9 @@ pub fn titul_archivu(r: &Relacia, miestny: i64) -> TitulKniznice {
     };
     TitulKniznice {
         druh,
+        // epizóda „E05“ sériu neuvádza
+        seria_odhad: matches!(druh, DruhTitulu::Diel { .. })
+            && r.epizoda.as_deref().is_some_and(|e| !e.trim_start().starts_with(['s', 'S'])),
         nazov: r.nazov.trim().to_string(),
         vysielane: Some((rr as i32, m, d)),
         z_archivu: true,

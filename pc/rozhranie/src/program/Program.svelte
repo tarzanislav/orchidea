@@ -6,10 +6,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import Ikona from '../komponenty/Ikona.svelte'
+  import Kresba from '../komponenty/Kresba.svelte'
   import { trvanie } from '../lib/slovnik'
+  import BezIptv from './BezIptv.svelte'
   import Front from './Front.svelte'
-  import type { Relacia, Stanica } from './most'
-  import { app, cisty, hodiny, kedy, menoDna, obnov, obnovStanice, urob } from './stav.svelte'
+  import Odporucane from './Odporucane.svelte'
+  import type { Odporucana, Relacia, Stanica } from './most'
+  import { app, cisty, hodiny, kedy, menoDna, obnov, obnovStanice, ukazOdporucane, urob, vKinovni } from './stav.svelte'
 
   const S_ARCHIVOM = '~archiv', OBLUBENE = '~oblubene', VSETKY = '~vsetky'
   const SIRKA = 206, LAVY = 36
@@ -20,8 +23,12 @@
   let detail = $state<{ s: Stanica; r: Relacia } | null>(null)
   let platno: HTMLElement | undefined = $state()
 
-  const skupina = $derived(app.skupina ?? (app.stanice.some((s) => s.oblubena) ? OBLUBENE : S_ARCHIVOM))
-  const vybrane = $derived(app.stanice.filter((s) => (hladat ? cisty(s.meno).includes(cisty(hladat)) : skupina === VSETKY || (skupina === S_ARCHIVOM ? s.archiv > 0 : skupina === OBLUBENE ? s.oblubena : s.kategoria === skupina))))
+  /* Bez IPTV je program z verejných stránok staníc: bez archívu a obľúbených. */
+  const bez = $derived(!app.stav?.ucet)
+  const skupina = $derived(bez ? (app.kategorie.some((k) => k.id === app.skupina) ? app.skupina! : VSETKY) : app.skupina ?? (app.stanice.some((s) => s.oblubena) ? OBLUBENE : S_ARCHIVOM))
+  /* Obľúbené majú vlastné poradie, rovnaké ako vo Večernici. */
+  const oblubene = $derived(app.stanice.filter((s) => s.oblubena).sort((a, b) => a.poradie! - b.poradie!))
+  const vybrane = $derived(hladat ? app.stanice.filter((s) => cisty(s.meno).includes(cisty(hladat))) : skupina === OBLUBENE ? oblubene : app.stanice.filter((s) => skupina === VSETKY || (skupina === S_ARCHIVOM ? s.archiv > 0 : s.kategoria === skupina)))
   const naraz = $derived(Math.max(1, Math.floor((sirka - LAVY) / SIRKA)))
   const od = $derived(Math.min(prva, Math.max(0, vybrane.length - naraz)))
   const stlpce = $derived(vybrane.slice(od, od + naraz))
@@ -68,6 +75,12 @@
   }
   $effect(() => { void riadky; if (ciel) { const c = ciel; void tick().then(() => skoc(c)) } })
   function den(d: number) { app.den = d; ciel = d === 0 ? 'teraz' : 'vecer'; detail = null; void obnov() }
+  /** Odporúčaná relácia: jej deň v programe a podrobnosti. */
+  function odporucana(o: Odporucana) {
+    if (o.den !== app.den && o.den >= -30 && o.den <= 7) den(o.den)
+    const s = app.stanice.find((s) => s.kluc === o.kluc)
+    detail = { s: s ?? { kluc: '', meno: o.stanica ?? 'Stanica nie je v zozname', cislo: 0, archiv: 0, kategoria: null, logo: false, oblubena: false, poradie: null }, r: o.relacia }
+  }
   function listuj(o: number) {
     if (!ciel) ciel = casti().filter((x) => x.offsetTop - 60 <= (platno?.scrollTop ?? 0)).pop()?.dataset.pas ?? null
     prva = Math.max(0, Math.min(vybrane.length - naraz, od + o))
@@ -94,6 +107,14 @@
 
 <svelte:window onkeydown={klaves} />
 
+{#snippet znacky(r: Relacia)}
+  {#if r.stiahnute && r.stav !== 'uloha'}<em class="mam"><Ikona meno="stiahnut" v={15} />Stiahnuté</em>
+  {:else if r.stiahnute_inde}<em><Ikona meno="stiahnut" v={15} />Stiahnuté na inom počítači</em>{/if}
+  {#if r.rozpozerane}<em><Ikona meno="hrat" v={15} />Rozpozerané</em><span class="priebeh"><i style:width={`${r.rozpozerane * 100}%`}></i></span>
+  {:else if r.pozrete}<em class="mam"><Ikona meno="fajka" v={15} />Videné</em>
+  {:else if r.chcem}<em><Ikona meno="zalozkaplna" v={15} />Chcem vidieť</em>{/if}
+{/snippet}
+
 <div class="dve" class:front>
   <div class="lava">
     <div class="rad1">
@@ -107,25 +128,28 @@
     <div class="rad1">
       <div class="casti">{#each app.den === 0 ? pasy : pasy.slice(1) as [id, n] (id)}<button class="pilulka cast" onclick={() => { ciel = null; skoc(id, true) }}>{n}</button>{/each}</div>
       <span class="volno"></span>
+      {#if app.odporucania.length && !app.odporucane}<button class="pilulka cast" onclick={() => ukazOdporucane(true)}>Odporúčané</button>{/if}
       <label class="vyber"><span class="skryte">Skupina staníc</span><select id="skupina" value={skupina} onchange={(e) => { app.skupina = e.currentTarget.value; prva = 0 }}>
-        <option value={OBLUBENE}>Obľúbené stanice</option><option value={S_ARCHIVOM}>Stanice s archívom</option><option value={VSETKY}>Všetky stanice</option>
+        {#if !bez}<option value={OBLUBENE}>Obľúbené stanice</option><option value={S_ARCHIVOM}>Stanice s archívom</option>{/if}<option value={VSETKY}>Všetky stanice</option>
         {#each app.kategorie as k (k.id)}<option value={k.id}>{k.meno}</option>{/each}</select><Ikona meno="dole" v={15} /></label>
       <div class="listovanie"><button class="tl ikona" disabled={od === 0} onclick={() => listuj(-naraz)} aria-label="Predošlé stanice" title="Predošlé stanice"><Ikona meno="vlavo" v={18} /></button>
         <span class="cisla">{vybrane.length ? `${od + 1} – ${od + stlpce.length} z ${vybrane.length}` : '0'}</span>
         <button class="tl ikona" disabled={od + naraz >= vybrane.length} onclick={() => listuj(naraz)} aria-label="Ďalšie stanice" title="Ďalšie stanice (Shift a koliesko)"><Ikona meno="vpravo" v={18} /></button></div>
     </div>
 
+    {#if app.odporucane}<Odporucane otvor={odporucana} skry={() => ukazOdporucane(false)} />{/if}
+
     <!-- svelte-ignore a11y_no_noninteractive_tabindex – oblasť sa posúva aj šípkami -->
     <div class="ram" bind:clientWidth={sirka}>
-      {#if !app.stanice.length}<div class="prazdno"><p class="bezi">{app.stav?.stanice ? 'V účte nie sú žiadne stanice.' : 'Načítavam stanice …'}</p></div>
-      {:else if !vybrane.length}<div class="prazdno"><p>{hladat ? 'Takú stanicu tu nemáš.' : skupina === OBLUBENE ? 'Obľúbené zatiaľ nemáš. Pridáš ich hviezdičkou pri mene stanice.' : 'V tejto skupine nie je žiadna stanica.'}</p><button class="tl" onclick={() => { hladat = ''; app.skupina = S_ARCHIVOM }}>Stanice s archívom</button></div>
+      {#if !app.stanice.length}<div class="prazdno">{#if bez && app.stav?.stranky_nejdu}<Kresba meno="bez-internetu" /><p>Program staníc sa nepodarilo načítať.<br />Skontroluj internet, o chvíľu to skúsim znova.</p>{:else if app.stav?.stanice && !bez}<p>V účte nie sú žiadne stanice.</p>{:else}<Kresba meno="nacitavam-program" /><p class="bezi">{bez ? 'Načítavam program staníc …' : 'Načítavam stanice …'}</p>{/if}</div>
+      {:else if !vybrane.length}<div class="prazdno"><p>{hladat ? 'Takú stanicu tu nemáš.' : skupina === OBLUBENE ? 'Obľúbené zatiaľ nemáš. Pridáš ich hviezdičkou pri mene stanice.' : 'V tejto skupine nie je žiadna stanica.'}</p>{#if bez}<button class="tl" onclick={() => (hladat = '')}>Zobraziť všetko</button>{:else}<button class="tl" onclick={() => { hladat = ''; app.skupina = S_ARCHIVOM }}>Stanice s archívom</button>{/if}</div>
       {:else}
         <div class="stlpce posuv" bind:this={platno} onwheel={koliesko} onscroll={() => (posun = platno?.scrollTop ?? 0)} style:--n={stlpce.length} role="region" aria-label="Program po staniciach" tabindex="0">
           <div class="roh"></div>
           {#each stlpce as s (s.kluc)}
             <div class="st">{#if app.loga[s.kluc]}<img src={app.loga[s.kluc]} alt="" />{:else}<span class="logo" style:background={farba(s.meno)}>{s.meno.replace(/[^\p{L}\p{N} ]/gu, '').split(' ').filter(Boolean).map((x) => x[0]).join('').slice(0, 2).toUpperCase()}</span>{/if}
-              <div><b class="jeden" title={s.meno}>{s.meno}</b><small>{s.archiv ? `archív ${s.archiv} ${s.archiv === 1 ? 'deň' : s.archiv < 5 ? 'dni' : 'dní'}` : 'bez archívu'}</small></div>
-              <button aria-pressed={s.oblubena} onclick={() => hviezda(s)} title={s.oblubena ? 'Odobrať z obľúbených' : 'Pridať k obľúbeným'} aria-label={`Obľúbená ${s.meno}`}><Ikona meno={s.oblubena ? 'plna' : 'hviezda'} v={18} /></button></div>
+              <div><b class="jeden" title={s.meno}>{s.meno}</b>{#if !bez}<small>{s.archiv ? `archív ${s.archiv} ${s.archiv === 1 ? 'deň' : s.archiv < 5 ? 'dni' : 'dní'}` : 'bez archívu'}</small>{/if}</div>
+              {#if !bez}<button aria-pressed={s.oblubena} onclick={() => hviezda(s)} title={s.oblubena ? 'Odobrať z obľúbených' : 'Pridať k obľúbeným'} aria-label={`Obľúbená ${s.meno}`}><Ikona meno={s.oblubena ? 'plna' : 'hviezda'} v={18} /></button>{/if}</div>
           {/each}
           {#each riadky as p (p.id)}
             <div class="pas" class:teraz={p.id === 'teraz'} data-pas={p.id}><span>{p.nazov}</span></div>
@@ -133,13 +157,15 @@
               <div class="bunka" class:teraz={p.id === 'teraz'}>
                 {#each p.bunky[i] ?? [] as r (r.od)}
                   <div class="obal">
-                    <button class="rel {r.stav}" class:front={vofronte(r)} aria-disabled={r.stav === 'nedostupna'} title={r.stav === 'nedostupna' ? r.popis : undefined}
-                      onclick={() => (r.stav === 'nedostupna' ? (detail = { s, r }) : klik(s, r))} oncontextmenu={() => (detail = { s, r })}>
+                    <button class="rel {r.stav}" class:front={vofronte(r)} class:videne={r.pozrete && app.stav?.stlmit_pozrete} aria-disabled={r.stav === 'nedostupna'} title={r.stav === 'nedostupna' ? r.popis : undefined}
+                      onclick={() => (r.stav === 'nedostupna' || bez ? (detail = { s, r }) : klik(s, r))} oncontextmenu={() => (detail = { s, r })}>
                       <time class="cisla">{hodiny(r.od)}</time>
                       <span class="telo"><b>{r.nazov}</b>
                         {#if p.id === 'teraz'}<span class="priebeh"><i style:width={`${((teraz - r.od) / (r.do - r.od)) * 100}%`}></i></span>{/if}
                         <small>{veta(r)}</small>
                         {#if r.podnazov}<small class="jeden">{r.podnazov}</small>{:else if r.opis && p.id !== 'noc'}<span class="opis">{r.opis}</span>{/if}
+                        {#if r.kinovna}<em class="mam"><Ikona meno="film" v={15} />{vKinovni(r.kinovna)}</em>{/if}
+                        {@render znacky(r)}
                         {#if r.stav === 'uloha'}<em><Ikona meno={vofronte(r) ? 'fajka' : 'stiahnut'} v={15} />{vofronte(r) ? 'Na stiahnutie' : r.popis}</em>{#if r.podiel}<span class="priebeh"><i style:width={`${r.podiel * 100}%`}></i></span>{/if}
                         {:else if r.stav === 'oznacena'}<em><Ikona meno="zvonec" v={15} />Pridá sa po odvysielaní</em>{/if}
                       </span>
@@ -159,7 +185,7 @@
     {#if vyb}
       {@const { s, r } = vyb}
       <div class="karta" role="dialog" aria-label={r.nazov}>
-        <div class="info2"><h2>{r.nazov}</h2><p class="cisla">{s.meno} · {kedy(r.od)} – {hodiny(r.do)} · {veta(r)}</p>{#if r.podnazov}<p>{r.podnazov}</p>{/if}<p class="popis posuv">{r.opis ?? 'Stanica k relácii neposlala opis.'}</p>{#if r.stav === 'nedostupna'}<p class="nie">{r.popis}.</p>{/if}</div>
+        <div class="info2"><h2>{r.nazov}</h2><p class="cisla">{s.meno} · {kedy(r.od)} – {hodiny(r.do)} · {veta(r)}</p>{#if r.podnazov}<p>{r.podnazov}</p>{/if}{#if r.kinovna}<p class="mam"><Ikona meno="film" v={16} />{vKinovni(r.kinovna)}</p>{/if}<div class="znacky">{@render znacky(r)}</div><p class="popis posuv">{r.opis ?? 'Stanica k relácii neposlala opis.'}</p>{#if r.stav === 'nedostupna'}<p class="nie">{r.popis}.</p>{/if}</div>
         <div class="tl-rad">
           {#if r.stav === 'stiahnut' || vofronte(r)}<button class="tl hlavne" onclick={() => klik(s, r)}><Ikona meno={vofronte(r) ? 'x' : 'stiahnut'} v={18} />{vofronte(r) ? 'Odobrať' : 'Pridať na stiahnutie'}</button>
           {:else if r.stav === 'buduca' || r.stav === 'oznacena'}<button class="tl hlavne" onclick={() => klik(s, r)}><Ikona meno="zvonec" v={18} />{r.stav === 'oznacena' ? 'Zrušiť označenie' : 'Pridať po odvysielaní'}</button>{/if}
@@ -168,7 +194,7 @@
       </div>
     {/if}
   </div>
-  <aside><Front /></aside>
+  <aside>{#if bez && !front}<BezIptv />{:else}<Front />{/if}</aside>
 </div>
 
 <style>
@@ -194,15 +220,17 @@
   .bunka { display: flex; flex-direction: column; gap: 5px; padding: 7px 6px 11px; min-height: 104px; border-top: 1px solid var(--ciara-2); border-left: 1px solid var(--ciara); } .bunka.teraz { background: color-mix(in oklab, var(--panel), var(--akcent) 7%); }
   .obal { position: relative; } .info { position: absolute; top: 5px; right: 4px; padding: 3px; border-radius: 7px; background: var(--plocha-2); color: var(--text-2); opacity: 0; } .obal:hover .info, .info:focus-visible { opacity: 1; }
   .rel { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 6px; width: 100%; padding: 8px 9px 9px; border-radius: 10px; transition: background-color 0.12s; }
-  .rel.stiahnut, .rel.uloha { background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); }
+  .rel.stiahnut, .rel.uloha, .rel.program { background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); }
   .rel:not(.nedostupna):hover { background: color-mix(in oklab, var(--plocha), var(--akcent) 14%); }
   .rel.front, .rel.oznacena { background: var(--akcent-jemny); box-shadow: inset 0 0 0 2px var(--akcent); }
+  .videne { opacity: 0.55; } .videne:hover, .videne:focus-visible { opacity: 1; } .znacky { display: flex; flex-wrap: wrap; gap: 0 16px; } .znacky:empty { display: none; } .znacky .priebeh { width: 90px; align-self: center; }
   .nedostupna, .buduca { color: var(--text-2); } .nedostupna { cursor: default; }
   time { font-weight: 700; font-size: 14px; line-height: 1.4; color: var(--text-2); } .rel b { display: block; font-weight: 700; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; } .nedostupna b { font-weight: 600; }
   .rel small { display: block; margin-top: 1px; font-size: 13px; color: var(--text-2); }
   .opis { display: -webkit-box; margin-top: 2px; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; line-height: 1.38; color: var(--text-2); }
   .priebeh { display: block; height: 4px; margin: 5px 0 3px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--plocha-2), var(--text) 16%); } .priebeh i { display: block; height: 100%; background: var(--akcent); }
   em { display: flex; align-items: center; gap: 5px; margin-top: 4px; font-style: normal; font-weight: 700; font-size: 13px; color: var(--akcent-text); }
+  em.mam, .info2 .mam { color: var(--dobre); } .info2 .mam { display: flex; align-items: center; gap: 6px; font-weight: 700; }
   .prazdno { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; font-size: 17px; color: var(--text-2); } .nad { pointer-events: none; }
   .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .karta { position: absolute; inset: auto 22px 24px 26px; z-index: 6; display: flex; align-items: flex-start; gap: 20px; padding: 18px 20px; border-radius: 16px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara-2), var(--tien); animation: hore 0.2s var(--plynule); } @keyframes hore { from { transform: translateY(12px); opacity: 0; } }
