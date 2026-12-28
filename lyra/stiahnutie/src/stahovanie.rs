@@ -810,7 +810,7 @@ impl<S: SietStiahnutia> Beh<'_, S> {
     /// Šetrné tempo: keď je stiahnutého obsahu viac, než dovolí [`VolbyStahovania::tempo`], počká (bez spojenia).
     fn drz_tempo(&mut self) -> Result<(), Zlyhanie> {
         let Some(tempo) = self.k.volby.tempo.filter(|t| *t > 0) else { return Ok(()) };
-        let (teraz, obsah) = (self.siet.teraz_ms(), u64::try_from(self.k.stav.trvanie_ms).unwrap_or(0));
+        let (teraz, obsah) = (self.siet.teraz_ms(), self.k.stav.trvanie_ms);
         let (t0, o0) = *self.k.tempo_od.get_or_insert((teraz, obsah));
         let ma_trvat = obsah.saturating_sub(o0) / u64::from(tempo);
         let trva = teraz.saturating_sub(t0);

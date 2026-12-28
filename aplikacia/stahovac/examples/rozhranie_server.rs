@@ -5,7 +5,6 @@
 //! programom. Žiadny skutočný účet, žiadna cudzia sieť.
 
 #[path = "../tests/skusobny/mod.rs"]
-#[allow(dead_code)]
 mod skusobny;
 
 use orchidea_stahovac::hostitel::Hostitel;
