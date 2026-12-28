@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Výpočty merania prehrávania: stratené snímky, oneskorenie, záťaž procesora. Bez volaní systému.
+
+/// Čo systém hlási o skutočnom zobrazení (`DXGI_FRAME_STATISTICS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Vzorka {
+    /// poradie poslednej zobrazenej snímky
+    pub snimka: u32,
+    /// obnova obrazovky, pri ktorej sa táto snímka ukázala
+    pub obnova: u32,
+}
+
+/// Jedna strata: kedy a o koľko obnov obrazovky ostala predošlá snímka dlhšie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strata {
+    pub sekunda: f64,
+    pub obnov: u32,
+}
+
+/// Najviac zapamätaných strát (súhrnné počty sú úplné).
+const NAJVIAC_STRAT: usize = 40;
+
+/// **Stratené snímky** podľa toho, čo obrazovka naozaj ukázala.
+///
+/// Pri plynulom obraze pribudne na každú snímku presne `interval` obnov obrazovky. Čo pribudne navyše, to je čas, keď
+/// ostala stáť stará snímka. Systém občas ohlási obnovu o jednu skôr alebo neskôr a hneď to vyrovná, preto sa počíta
+/// len nové maximum meškania, nie každé zakolísanie.
+#[derive(Debug, Clone)]
+pub struct Straty {
+    interval: u32,
+    zaciatok: Option<Vzorka>,
+    posledna: Vzorka,
+    /// najväčšie doterajšie meškanie od začiatku úseku, v obnovách
+    meskanie: i64,
+    zobrazenych: u64,
+    stratenych_obnov: u64,
+    prerusenia: u32,
+    zoznam: Vec<Strata>,
+}
+
+impl Straty {
+    /// `interval` = koľko obnov obrazovky má trvať jedna snímka.
+    pub fn nove(interval: u32) -> Self {
+        Self {
+            interval: interval.max(1),
+            zaciatok: None,
+            posledna: Vzorka::default(),
+            meskanie: 0,
+            zobrazenych: 0,
+            stratenych_obnov: 0,
+            prerusenia: 0,
+            zoznam: Vec::new(),
+        }
+    }
+
+    pub fn vzorka(&mut self, v: Vzorka, sekunda: f64) {
+        let Some(z) = self.zaciatok else {
+            self.zaciatok = Some(v);
+            self.posledna = v;
+            return;
+        };
+        let nove = v.snimka.wrapping_sub(self.posledna.snimka);
+        // rovnaká vzorka, alebo počítadlo skočilo dozadu
+        if nove == 0 || nove > u32::MAX / 2 {
+            return;
+        }
+        self.zobrazenych += u64::from(nove);
+        self.posledna = v;
+        let obnov = i64::from(v.obnova.wrapping_sub(z.obnova));
+        let snimok = i64::from(v.snimka.wrapping_sub(z.snimka));
+        let meska = obnov - snimok * i64::from(self.interval);
+        if meska > self.meskanie {
+            let o = u32::try_from(meska - self.meskanie).unwrap_or(u32::MAX);
+            self.meskanie = meska;
+            self.stratenych_obnov += u64::from(o);
+            if self.zoznam.len() < NAJVIAC_STRAT {
+                self.zoznam.push(Strata { sekunda, obnov: o });
+            }
+        }
+    }
+
+    /// Systém stratil počítanie (zmena režimu obrazovky, uspatie): úsek začne odznova, súčty ostanú.
+    pub fn prerusenie(&mut self) {
+        if self.zaciatok.take().is_some() {
+            self.prerusenia += 1;
+            self.meskanie = 0;
+        }
+    }
+
+    /// Pozastavený obraz nie je strata.
+    pub fn pauza(&mut self) {
+        self.zaciatok = None;
+        self.meskanie = 0;
+    }
+
+    pub fn zobrazenych(&self) -> u64 {
+        self.zobrazenych
+    }
+
+    /// Koľko snímok sa malo ukázať a neukázalo.
+    pub fn stratenych(&self) -> u64 {
+        self.stratenych_obnov.div_ceil(u64::from(self.interval))
+    }
+
+    pub fn percent(&self) -> f64 {
+        let spolu = self.zobrazenych + self.stratenych();
+        if spolu == 0 { 0.0 } else { self.stratenych() as f64 * 100.0 / spolu as f64 }
+    }
+
+    pub fn prerusenia(&self) -> u32 {
+        self.prerusenia
+    }
+
+    pub fn zoznam(&self) -> &[Strata] {
+        &self.zoznam
+    }
+}
+
+/// Medián, 90. percentil a najväčšia hodnota.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rozdelenie {
+    pub pocet: usize,
+    pub median: f64,
+    pub p90: f64,
+    pub najviac: f64,
+}
+
+impl Rozdelenie {
+    pub fn z(hodnoty: &[f64]) -> Option<Self> {
+        let mut h: Vec<f64> = hodnoty.iter().copied().filter(|x| x.is_finite()).collect();
+        h.sort_by(f64::total_cmp);
+        let najviac = *h.last()?;
+        // najbližšie poradie: aspoň daný podiel hodnôt je menší alebo rovný
+        let poradie = |p: f64| h[((h.len() as f64 * p).ceil() as usize).clamp(1, h.len()) - 1];
+        Some(Self { pocet: h.len(), median: poradie(0.5), p90: poradie(0.9), najviac })
+    }
+}
+
+/// Záťaž procesora medzi dvoma meraniami v percentách **celého** procesora (všetkých vlákien), ako v Správcovi úloh.
+pub fn zatazenie(procesor_s: f64, uplynulo_s: f64, vlakien: u32) -> f64 {
+    if uplynulo_s <= 0.0 || vlakien == 0 {
+        return 0.0;
+    }
+    (procesor_s * 100.0 / (uplynulo_s * f64::from(vlakien))).max(0.0)
+}
+
+/// Koľko obnov obrazovky má trvať jedna snímka, aby ich bolo okolo 60 za sekundu (aj na 120 Hz a 144 Hz).
+pub fn interval_pre(obnov_za_sekundu: f64) -> u32 {
+    if obnov_za_sekundu.is_finite() { (obnov_za_sekundu / 60.0).round().clamp(1.0, 4.0) as u32 } else { 1 }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn prejdi(s: &mut Straty, vzorky: &[(u32, u32)]) {
+        for (i, &(snimka, obnova)) in vzorky.iter().enumerate() {
+            s.vzorka(Vzorka { snimka, obnova }, i as f64);
+        }
+    }
+
+    #[test]
+    fn plynuly_obraz_nema_straty() {
+        let mut s = Straty::nove(1);
+        for i in 0..36_000u32 {
+            s.vzorka(Vzorka { snimka: 10 + i, obnova: 500 + i }, f64::from(i) / 60.0);
+        }
+        assert_eq!((s.zobrazenych(), s.stratenych()), (35_999, 0));
+        assert_eq!(s.percent(), 0.0);
+    }
+
+    #[test]
+    fn zaseknutie_sa_pocita_v_snimkach() {
+        let mut s = Straty::nove(1);
+        prejdi(&mut s, &[(1, 100), (2, 101), (3, 105), (4, 106)]);
+        assert_eq!(s.stratenych(), 3, "snímka 2 ostala o tri obnovy dlhšie");
+        assert_eq!(s.zoznam(), &[Strata { sekunda: 2.0, obnov: 3 }]);
+        // 120 Hz: snímka trvá dve obnovy, strata troch obnov sú dve snímky
+        let mut s = Straty::nove(2);
+        prejdi(&mut s, &[(1, 100), (2, 102), (3, 107), (4, 109)]);
+        assert_eq!(s.stratenych(), 2);
+    }
+
+    #[test]
+    fn zakolisanie_pocitadla_nie_je_opakovana_strata() {
+        let mut s = Straty::nove(1);
+        prejdi(&mut s, &[(1, 100), (2, 102), (3, 102), (4, 104), (5, 104), (6, 106)]);
+        assert_eq!(s.stratenych(), 1, "meškanie nikdy nebolo viac ako jedna obnova");
+    }
+
+    #[test]
+    fn vynechane_vzorky_a_pretecenie() {
+        let mut s = Straty::nove(1);
+        prejdi(&mut s, &[(u32::MAX - 1, u32::MAX), (3, 4), (3, 4), (2, 3)]);
+        assert_eq!((s.zobrazenych(), s.stratenych()), (5, 0));
+    }
+
+    #[test]
+    fn prerusenie_a_pauza_neprida_straty() {
+        let mut s = Straty::nove(1);
+        prejdi(&mut s, &[(1, 1), (2, 2)]);
+        s.prerusenie();
+        s.prerusenie();
+        prejdi(&mut s, &[(500, 9000), (501, 9001)]);
+        s.pauza();
+        prejdi(&mut s, &[(502, 20_000), (503, 20_001)]);
+        assert_eq!((s.zobrazenych(), s.stratenych(), s.prerusenia()), (3, 0, 1));
+    }
+
+    #[test]
+    fn rozdelenie_hodnot() {
+        assert_eq!(Rozdelenie::z(&[]), None);
+        let r = Rozdelenie::z(&[5.0, 1.0, 2.0, 3.0, 4.0, 6.0, 7.0, 8.0, 9.0, 100.0]).unwrap_or_default();
+        assert_eq!((r.pocet, r.median, r.p90, r.najviac), (10, 5.0, 9.0, 100.0));
+        assert_eq!(Rozdelenie::z(&[f64::NAN, 2.0]).map(|r| r.median), Some(2.0));
+    }
+
+    #[test]
+    fn zataz_a_interval() {
+        assert_eq!(zatazenie(6.0, 60.0, 10), 1.0);
+        assert_eq!(zatazenie(1.0, 0.0, 8), 0.0);
+        assert_eq!(
+            [59.94, 50.0, 75.0, 120.0, 144.0, 240.0, f64::NAN].map(interval_pre),
+            [1, 1, 1, 2, 2, 4, 1]
+        );
+    }
+}

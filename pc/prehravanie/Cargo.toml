@@ -1,0 +1,61 @@
+# Prehrávanie programu ORCHIDEA pre Windows (vlákno B): obraz a zvuk pod rozhraním. Vlastný pracovný priestor –
+# cudzie knižnice sa odtiaľto nedostanú do ORCHIDEA OS ani do jeho Cargo.lock.
+[workspace]
+members = ["skuska-obrazu"]
+
+[package]
+name = "orchidea-prehravanie"
+description = "ORCHIDEA – obraz a zvuk vo Windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+publish = false
+
+# Rozhrania systému Windows od Microsoftu (MIT alebo Apache-2.0). Rovnakú verziu už do programu prináša Tauri, takže
+# nepribúda nový cudzí kód; vlastný prepis tisícok volaní Direct3D a WASAPI by bol len zdroj chýb.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[target.'cfg(windows)'.dependencies]
+windows-numerics = "0.3.1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+codegen-units = 4
+lto = "thin"
+strip = true
+overflow-checks = true

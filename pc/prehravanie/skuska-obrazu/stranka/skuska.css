@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --text: #221a33;
+  --tichy: #5b5170;
+  --hlavna: #6a2fb5;
+  --zelena: #17693a;
+  --cervena: #b3261e;
+  color-scheme: light;
+  font: 17px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; user-select: none; }
+body { display: grid; place-items: center; }
+body.plna { background: #f6f3fb; }
+main { max-width: 640px; padding: 32px 36px; border-radius: 18px; background: #fff; box-shadow: 0 10px 40px #2a144a2e; }
+main:empty { display: none; }
+main.mala { position: fixed; left: 24px; top: 24px; padding: 14px 20px; max-width: 460px; background: #fffffff0; }
+main.siroka { max-width: 780px; max-height: 94vh; overflow: auto; }
+h1 { margin: 0 0 10px; font-size: 26px; line-height: 1.25; }
+main.mala h1 { font-size: 19px; margin-bottom: 4px; }
+p, ol { margin: 0 0 14px; }
+main.mala p { margin: 0; }
+ol { padding-left: 24px; }
+.tichy { color: var(--tichy); font-size: 15px; }
+button {
+  font: inherit; font-weight: 600; padding: 11px 22px; margin: 6px 10px 0 0; border: 0; border-radius: 12px;
+  background: var(--hlavna); color: #fff; cursor: pointer;
+}
+button.druhe { background: #ece5f7; color: var(--text); }
+button:focus-visible { outline: 3px solid #b98cf0; outline-offset: 2px; }
+#kruzok {
+  position: fixed; width: 84px; height: 84px; margin: 0; padding: 0; border-radius: 50%; font-size: 26px;
+  background: #fff; color: var(--hlavna); box-shadow: 0 0 0 6px #6a2fb5cc, 0 6px 24px #0008;
+}
+table { width: 100%; border-collapse: collapse; margin: 0 0 14px; }
+td { padding: 7px 8px 7px 0; border-top: 1px solid #e6def2; vertical-align: top; }
+td:last-child { font-weight: 600; white-space: nowrap; }
+.ano { color: var(--zelena); }
+.nie { color: var(--cervena); }
+h2 { font-size: 18px; margin: 14px 0 4px; }
+/* ovládanie ako v prehrávači: polopriehľadné cez obraz */
+#lista {
+  position: fixed; left: 24px; right: 24px; bottom: 24px; padding: 14px 20px; border-radius: 14px;
+  display: flex; gap: 18px; align-items: center; background: #ffffffd9;
+}
+#lista[hidden] { display: none; }
+#os { flex: 1; height: 8px; border-radius: 4px; background: #d9cdee; overflow: hidden; }
+#priebeh { display: block; height: 100%; width: 100%; background: var(--hlavna); transform-origin: left; transform: scaleX(0); }
+#cas { font-variant-numeric: tabular-nums; min-width: 9ch; text-align: right; }

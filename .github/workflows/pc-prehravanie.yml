@@ -1,0 +1,69 @@
+name: ORCHIDEA pre Windows – prehrávanie
+
+# Knižnica obrazu a zvuku (pc/prehravanie, vlákno B) a skúška „video pod rozhraním“. Skúšobný stroj nemá grafickú
+# kartu: overí, že je obraz pod stránkou naozaj vidno a že nebliká; plynulosť zmeria až počítač človeka.
+on:
+  push:
+    branches:
+      - "b-windows-**"
+      - "pc-rozhranie"
+    paths:
+      - "pc/prehravanie/**"
+      - ".github/workflows/pc-prehravanie.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pc-prehravanie-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  skuska:
+    name: skúška obrazu – zostavenie a beh
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: pc/prehravanie
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            pc/prehravanie/target
+          key: prehravanie-${{ hashFiles('pc/prehravanie/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Program s okom pre CI
+        run: |
+          cargo build --locked --release -p orchidea-skuska-obrazu --features oko
+          mkdir -p "$RUNNER_TEMP/oko" && cp target/release/orchidea-skuska-obrazu.exe "$RUNNER_TEMP/oko/"
+      - name: Beh s okom
+        shell: pwsh
+        run: ./skuska-obrazu/ci.ps1 "$env:RUNNER_TEMP/oko/orchidea-skuska-obrazu.exe" "$env:RUNNER_TEMP/vysledok-oko"
+      - name: Program pre človeka
+        run: |
+          cargo build --locked --release -p orchidea-skuska-obrazu
+          mkdir -p "$RUNNER_TEMP/hotove"
+          cp target/release/orchidea-skuska-obrazu.exe "$RUNNER_TEMP/hotove/ORCHIDEA-skuska-obrazu.exe"
+          printf 'commit %s\r\n' "${GITHUB_SHA::7}" > "$RUNNER_TEMP/hotove/verzia.txt"
+          (cd "$RUNNER_TEMP/hotove" && sha256sum *.exe) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Beh programu pre človeka
+        shell: pwsh
+        run: ./skuska-obrazu/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-obrazu.exe" "$env:RUNNER_TEMP/vysledok"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ORCHIDEA-skuska-obrazu
+          path: ${{ runner.temp }}/hotove
+      - name: Skúšky a clippy
+        run: |
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko -- -D warnings

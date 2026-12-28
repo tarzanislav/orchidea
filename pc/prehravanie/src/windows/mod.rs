@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Volania systému Windows. Nebezpečný kód je len tu; navonok sú bezpečné typy.
+
+pub mod bdenie;
+pub mod cas;
+pub mod grafika;
+pub mod moznosti;
+pub mod plocha;
+pub mod premietac;
+pub mod vzor;
+pub mod zataz;
+
+pub use ::windows::Win32::Foundation::HWND;
+pub use ::windows::core::Result;
