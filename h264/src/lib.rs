@@ -8,6 +8,7 @@
 //! **Rozsah (H322, „plot“):** jadro normy ITU-T H.264 (03/2005) – profily Baseline, Main a High, 8 bitov, 4:2:0;
 //! SEI sa nečítajú, VUI len s hodnotami vydania 2005, SVC, MVC a 3D nie ([`rozsah`], `h264-dekoder/ROZSAH.md`).
 
+pub mod hw;
 pub mod nal;
 pub mod obrazy;
 pub mod parametre;
@@ -16,7 +17,7 @@ pub mod rozsah;
 pub mod vynechanie;
 
 pub use nal::HlavickaNal;
-pub use obrazy::{Odkaz, SpravaObrazov, Udalost};
+pub use obrazy::{Odkaz, SpravaObrazov, StavReferencie, Udalost};
 pub use parametre::{Pps, Sps};
 pub use rez::{HlavickaRezu, Sady, TypRezu};
 

@@ -407,6 +407,19 @@ jobs:
           echo "| tok | výstup | len kľúčové |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           sort kluce.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| podmnožina (celé) |" || true
+      - name: Príprava pre hardvérový dekodér – poradie a referencie na všetkých tokoch
+        shell: bash
+        run: |
+          # zoznamy referencií poskladané len z údajov pre kartu musia byť tie isté, s ktorými dekóduje softvér
+          cargo build --locked --release -p orchidea-h264-dekoder --example h264_priprava
+          mapfile -t t < <(find toky -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
+            -o -iname '*.26l' -o -iname '*.jvt' -o -iname '*.bit' \) | sort)
+          target/release/examples/h264_priprava "${t[@]}" > priprava.txt 2> priprava-rozdiely.txt || zle=1
+          echo "PRÍPRAVA: $(grep -c '^ZHODA' priprava.txt) zhodných z ${#t[@]} tokov, s poľami $(grep '^ZHODA' priprava.txt | grep -vc '(polí 0)')" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -v '^ZHODA' priprava.txt || true
+          head -c 20000 priprava-rozdiely.txt
+          exit ${zle:-0}
       - name: Rýchlosť dekódovania (informatívne)
         shell: bash
         run: |

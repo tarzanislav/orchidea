@@ -1,7 +1,7 @@
 # Rozhranie prehrávania vo Windows – návrh
 
-*Vlákno B, 28. 12. 2026. Návrh na pripomienky: A (most a zdroje), C (stránka), D (zvuk a rad skladieb). Programovať sa
-začne po ich odpovedi; do repozitára patrí preto, aby bol jeden platný text.*
+*Vlákno B, 28. 12. 2026. Časti 2 až 4 odsúhlasili A a C (28. 12. 12:01, ich doplnky sú zapracované); na časť 5 odpovie D.
+Stĺpec „Kedy“: **1** = prvá verzia prehrávača, **2** = hneď po nej, **3** = neskôr.*
 
 ## 1. Kto čo robí
 
@@ -17,27 +17,39 @@ začne po ich odpovedi; do repozitára patrí preto, aby bol jeden platný text.
 Rovnaký tvar ako dnešný most: príkaz `{"prikaz":"prehravac","urob":"…"}`, odpoveď `{"ok":…}` alebo `{"chyba":"…"}`.
 Bez poľa `urob` vráti stav (časť 3).
 
-| `urob` | Ďalšie polia | Čo sa stane |
-|---|---|---|
-| `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku |
-| `pozastavit`, `pokracovat` | – | pri živej stanici s archívom pokračuje z miesta zastavenia |
-| `zastavit` | – | koniec, obraz zmizne, miesto sa uloží |
-| `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu |
-| `nazivo` | – | späť na živé vysielanie |
-| `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov |
-| `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce |
-| `stlmit` | `ano` | hlasitosť ostáva zapamätaná |
-| `dalsi`, `predosly` | – | podľa radu; keď rad nie je, chyba |
-| `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) |
-| `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť |
+| `urob` | Ďalšie polia | Čo sa stane | Kedy |
+|---|---|---|---|
+| `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku | 1 |
+| `pozastavit`, `pokracovat` | – | pri živej stanici s archívom pokračuje z miesta zastavenia | 1 |
+| `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
+| `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu | 1 |
+| `nazivo` | – | späť na živé vysielanie | 1 |
+| `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
+| `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
+| `stlmit` | `ano` | hlasitosť ostáva zapamätaná | 1 |
+| `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) | 1 |
+| `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť | 1 |
+| `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche | 1 |
+| `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
+| `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
+| `dalsi`, `predosly` | – | podľa radu; keď rad nie je, chyba | 2 |
+| `vypnut_o` | `min`, alebo `po_dieli: true`, alebo `min: null` (zrušiť) | časovač v motore, funguje aj pri skrytej stránke | 2 |
+| `rychlost` | `hodnota` 0,5–2 | zvuk bez zmeny výšky | 3 |
+| `vlastne_okno` | `ano` | samostatné malé okno, ktoré ostáva navrchu | 3 |
 
 `co` je odkaz, ktorý stránka dostala od motora. Nikdy neobsahuje adresu:
 
 ```
-{"druh":"stanica","kluc":"…"}          {"druh":"relacia","stanica":"…","od":1798450800}
+{"druh":"stanica","kluc":"…"}          {"druh":"relacia","stanica":"…","od":1798450800,"do":1798456200}
 {"druh":"film","kluc":"…"}             {"druh":"stiahnute","id":12}
 {"druh":"radio","kluc":"…"}            {"druh":"skladba","kluc":"…"}
 ```
+
+- `relacia`: `od` a nepovinné `do` v sekundách UTC, ako v archíve staníc. S `do` pozná motor koniec aj bez TV programu.
+- `stiahnute.id` = číslo položky vo fronte Na stiahnutie. Keď bol súbor presunutý alebo zmazaný, príde `chyba` a
+  `znova` je `false`.
+- **Jedno spojenie na účet IPTV:** pred stanicou, reláciou alebo filmom z IPTV pozastaví motor sťahovanie z toho istého
+  účtu a po `zastavit` ho obnoví. Robí to front (A); prehrávač si vypýta zdroj a počká na odpoveď.
 
 ## 3. Stav
 
@@ -45,20 +57,27 @@ Po každej zmene príde udalosť s poľom `prehravac` a rovnakým obsahom. **Str
 udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`). Preto program v pokoji nič neberie.
 
 ```
-{"stav":"nic|nacitava|hra|pozastavene|skoncene|chyba",
+{"stav":"nic|nacitava|hra|pozastavene|skoncene|chyba", "pokus":1,
  "co":{…}, "nazov":"…", "podnazov":"…",
  "zivo":true, "poloha_ms":734000, "trvanie_ms":3120000,
  "posun_od_ms":0, "posun_do_ms":734000,
- "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true}],
- "hlasitost":80, "stlmene":false,
+ "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
+ "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1,
  "obraz":{"sirka":1920,"vyska":1080,"hdr":false},
- "titulky":[{"od_ms":735200,"do_ms":737900,"text":"…","poloha":"dole"}],
+ "titulky":[{"od_ms":735200,"do_ms":737900,"text":"…","kurziva":false,"poloha":"dole"}],
+ "kapitoly":[{"od_ms":0,"nazov":"…"}], "uvod":{"od_ms":61000,"do_ms":95000}, "zaver":null,
+ "verzie":[{"id":3,"meno":"Full HD","oznacena":true}],
+ "predosly":null, "dalsi":{"nazov":"…"},
+ "vypnut_o":{"zostava_min":25,"po_dieli":false}, "vlastne_okno":false,
  "farby":["#2a1b57","#1a6b75"],
  "chyba":{"text":"Stanica teraz nevysiela.","znova":true}}
 ```
 
 - `trvanie_ms` je `null`, keď sa nedá zistiť. `posun_od_ms` a `posun_do_ms` ohraničujú, kam sa dá posunúť (archív).
-- `stopy` majú rovnaké polia ako vo fronte Na stiahnutie.
+- `pokus` = koľký raz sa motor pokúša načítať; od 2 môže stránka napísať, že to skúša znova.
+- `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).
+- `uvod` a `zaver` sú `null`, keď ich zdroj nepozná. `predosly` a `dalsi` = `null` znamená tlačidlo neukázať.
+- Polia, ktoré motor ešte nevie, v stave chýbajú; stránka vtedy príslušné ovládanie neukáže.
 - `titulky` = textové titulky najbližších sekúnd; stránka ich ukáže podľa polohy. Obrázkové titulky (DVB, PGS) kreslí
   motor priamo do obrazu, v stave nie sú.
 - `farby` = dve prevládajúce farby obrazu, najviac raz za sekundu, pre jemné zafarbenie okna.
@@ -70,6 +89,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 2. `plocha` je v bodoch obrazovky: `getBoundingClientRect()` × `devicePixelRatio`. Posiela sa pri zmene, nie pri každom
    prekreslení. Obraz cez celé okno stačí ohlásiť raz (`"kde":"okno"`), pri zmene veľkosti ho drží motor sám.
 3. Zmenšenie do rohu animuje motor: stránka pošle cieľ a `za_ms` (napríklad 220) a svoje ovládanie hýbe rovnako dlho.
+   Keď sa počas pohybu zmení veľkosť okna (F11), motor pokračuje z miesta, kde obraz práve je, k cieľu prepočítanému na
+   nové okno: `"okno"` si prepočíta sám, pri obdĺžniku mu stránka pošle nový cieľ a pohyb nezačína odznova.
 4. Nad obrazom smie byť čokoľvek polopriehľadné. **Rozmazanie pozadia (`backdrop-filter`) obraz nerozmaže**, lebo
    stránka jeho body nepozná; namiesto neho použiť polopriehľadnú farbu.
 5. Obraz nesmie byť v časti, ktorá sa roluje: mešká za ňou o snímku.
