@@ -15,6 +15,22 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
+[2026-12-28 11:22]
+ikona: nastavenia
+sk: Po aktualizácii krabičku hneď normálne používajte – novú verziu si overí sama na pozadí.
+cs: Po aktualizaci krabičku hned normálně používejte – novou verzi si ověří sama na pozadí.
+en: After an update just use the box – it checks the new version by itself.
+
+ikona: hudba
+sk: LÝRA má novú záložku Hry – kvízy, počítanie, mapa obcí, robot a klaviatúra.
+cs: LÝRA má novou záložku Hry – kvízy, počítání, mapa obcí, robot a klaviatura.
+en: LÝRA has a new Games tab – quizzes, sums, a map, a robot and a keyboard.
+
+ikona: hlasitost
+sk: Hudba a rádiá sa dajú preladiť na 432 Hz – prepínač je dole v Rádiách.
+cs: Hudbu a rádia lze přeladit na 432 Hz – přepínač je dole v Rádiích.
+en: Music and radio can be retuned to 432 Hz – the switch is at the bottom of Radio.
+
 [2026-12-28 08:00]
 ikona: film
 sk: Šetrič Filmy ukazuje stále nové obrázky filmov – žiadny sa nezopakuje, kým neprídu na rad všetky.
