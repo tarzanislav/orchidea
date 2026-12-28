@@ -93,6 +93,8 @@ pub struct Pocty {
     /// priemerné trvanie dekódovania jedného paketu a kreslenia jednej snímky v mikrosekundách
     pub dekodovanie_us: u64,
     pub kreslenie_us: u64,
+    /// koľkokrát obrazovka ešte nemohla prevziať snímku, lebo nedokreslila predošlé
+    pub neprijatych: u32,
 }
 
 /// Dokedy môže vlákno spať.
@@ -463,8 +465,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             Some(s) => self.platno.ukaz(s)?,
             None => Ukazane::Cela,
         };
-        self.kreslenie_ns += od.elapsed().as_nanos() as u64;
-        if ukazane == Ukazane::Nie {
+        if ukazane != Ukazane::Nie {
+            self.kreslenie_ns += od.elapsed().as_nanos() as u64;
+        } else {
+            self.pocty.neprijatych += 1;
             b.p.vyber_neprijaty(&v);
             return Ok(());
         }

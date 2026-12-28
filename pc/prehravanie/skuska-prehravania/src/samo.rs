@@ -4,6 +4,7 @@
 use crate::okno::{Program, pusti};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
+use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -49,6 +50,8 @@ impl Beh {
             sleep(Duration::from_millis(50));
         }
         let _ = writeln!(zapis, "stránka po {} ms", od.elapsed().as_millis());
+        let kresli = Grafika::nova().map(|g| if g.softverova { "procesor" } else { "grafická karta" });
+        let _ = writeln!(zapis, "kreslí: {}", kresli.unwrap_or("?"));
         let (o, cesta, od) = (okno.clone(), self.subor.clone(), Instant::now());
         okno.run_on_main_thread(move || pusti(&o, cesta)).map_err(|e| e.to_string())?;
         cakaj(&p, 15, |s| s.faza == Faza::Hra)?;

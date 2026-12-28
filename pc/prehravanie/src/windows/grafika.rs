@@ -10,7 +10,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
     D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIAdapter1, IDXGIDevice1, IDXGIFactory2};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice1, IDXGIFactory2,
+};
 use windows::core::{Interface, Result};
 
 /// Zariadenie grafickej karty. Kópia ukazuje na to isté zariadenie.
@@ -20,6 +22,11 @@ pub struct Grafika {
     pub kontext: ID3D11DeviceContext,
     /// kreslí procesor, lebo grafická karta alebo jej ovládač chýba
     pub softverova: bool,
+}
+
+/// Je to náhradné kreslenie Windows (Microsoft Basic Render Driver), teda nie skutočná grafická karta?
+fn kresli_procesor(d: &DXGI_ADAPTER_DESC1) -> bool {
+    d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (d.VendorId, d.DeviceId) == (0x1414, 0x8c)
 }
 
 impl Grafika {
@@ -56,7 +63,13 @@ impl Grafika {
             // SAFETY: jednoduché nastavenie zariadenia
             let _ = unsafe { m.SetMultithreadProtected(true) };
         }
-        Ok(Self { zariadenie, kontext, softverova })
+        let mut g = Self { zariadenie, kontext, softverova };
+        // bez grafickej karty Windows vydá za „hardvérové“ aj zariadenie, kde všetko počíta procesor
+        if !softverova {
+            // SAFETY: rozhranie patrí práve vytvorenému zariadeniu
+            g.softverova = kresli_procesor(&unsafe { g.karta()?.GetDesc1()? });
+        }
+        Ok(g)
     }
 
     pub fn karta(&self) -> Result<IDXGIAdapter1> {
@@ -67,5 +80,24 @@ impl Grafika {
     pub fn tovaren(&self) -> Result<IDXGIFactory2> {
         // SAFETY: ako vyššie
         unsafe { self.karta()?.GetParent() }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn nahradne_kreslenie_nie_je_karta() {
+        let d = |vyrobca, zariadenie, priznaky| DXGI_ADAPTER_DESC1 {
+            VendorId: vyrobca,
+            DeviceId: zariadenie,
+            Flags: priznaky,
+            ..Default::default()
+        };
+        assert!(kresli_procesor(&d(0x1414, 0x8c, 0)));
+        assert!(kresli_procesor(&d(0x1414, 0x8c, DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)));
+        assert!(!kresli_procesor(&d(0x8086, 0x8c, 0)));
+        assert!(!kresli_procesor(&d(0x10de, 0x1234, 0)));
     }
 }
