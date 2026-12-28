@@ -56,6 +56,7 @@ pub mod okno_win;
 pub mod pamat;
 pub mod pracovnik;
 pub mod prevod;
+pub mod program_vecernice;
 pub mod rad;
 pub mod riadenie;
 pub mod rozhranie;

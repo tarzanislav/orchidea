@@ -150,16 +150,22 @@ pub struct NacitanyProgram {
     pub program: Program,
     /// vynechané chybné stanice a relácie
     pub vynechane: usize,
+    /// stanice s trvalým označením: `id` v súbore a `idStanice`
+    pub trvale: Vec<(String, String)>,
 }
 
 /// Prečíta neutrálny JSON programu.
-pub fn citaj_json_programu(text: &str) -> Result<NacitanyProgram, ChybaSuboru> {
-    let o = otvor(text, FORMAT, VERZIA)?;
+pub fn citaj_json_programu(subor: &str) -> Result<NacitanyProgram, ChybaSuboru> {
+    let o = otvor(subor, FORMAT, VERZIA)?;
     let mut vynechane = 0;
     let mut stanice = Vec::new();
+    let mut trvale = Vec::new();
     for x in o.kluc("stanice").map(Json::prvky).unwrap_or_default() {
         match stanica_z_json(x) {
-            Some(s) => stanice.push(s),
+            Some(s) => {
+                trvale.extend(text(x, "idStanice").map(|t| (s.id.clone(), t)));
+                stanice.push(s);
+            }
             None => vynechane += 1,
         }
     }
@@ -170,7 +176,7 @@ pub fn citaj_json_programu(text: &str) -> Result<NacitanyProgram, ChybaSuboru> {
             None => vynechane += 1,
         }
     }
-    Ok(NacitanyProgram { program: Program { stanice, relacie }, vynechane })
+    Ok(NacitanyProgram { program: Program { stanice, relacie }, vynechane, trvale })
 }
 
 /// Stanica do JSON.

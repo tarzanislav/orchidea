@@ -7,7 +7,8 @@
 //!
 //! - platí zoznam s väčším `zmenene`; preberá sa celý aj s časom, preto sa programy neprepisujú dookola,
 //! - prázdny zoznam prevezme neprázdny len pri rovnakom `zmenene` (zámerne vyprázdnený sa nenaplní starším),
-//! - zoznam zostavený pred prvým spojením má `zmenene` 0; keď sa líšia, človek raz povie, ktorý platí ([`Vyber`]),
+//! - zoznamy zostavené pred prvým spojením sa spoja samy (vlastník 28. 12.: nič sa nepýtať): stanice z Večernice
+//!   v jej poradí, za nimi tie, ktoré boli len v ORCHIDEI; oba programy tak dôjdu k rovnakému výsledku,
 //! - pole `stanica` platí len v programe, ktorý súbor zapísal – hľadá sa podľa `idStanice`, potom podľa názvu,
 //! - poškodený súbor nie je prázdny zoznam, preskočí sa,
 //! - stanica, ktorú zoznam IPTV nepozná, sa nezahodí – čaká na svojom mieste a v našom súbore sa vráti bez zmeny,
@@ -156,24 +157,12 @@ impl Zoznam {
     }
 }
 
-/// Odpoveď človeka, keď sa zoznamy pri prvom spojení líšia.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Vyber {
-    Orchidea,
-    Vecernica,
-    /// stanice z Večernice a za nimi tie, ktoré boli len v ORCHIDEI
-    Spolu,
-}
-
 /// Spoločný zoznam: náš stav, čo je zapísané a čo sa už z Večernice prečítalo.
 #[derive(Debug, Default)]
 pub struct MojeStanice {
     zoznam: Zoznam,
     /// zoznamy sa už raz spojili – dovtedy je každý zostavený zvlášť a `zmenene` ostáva 0
     spojene: bool,
-    /// zoznam z Večernice, ktorý čaká na odpoveď človeka
-    otazka: Option<Zoznam>,
-    rozhodnute: Option<Zoznam>,
     zapisane: Option<String>,
     precitane: Option<(u64, std::time::SystemTime)>,
 }
@@ -194,33 +183,6 @@ impl MojeStanice {
         MojeStanice { zoznam, spojene, ..MojeStanice::default() }
     }
 
-    /// Čaká sa na odpoveď, ktorý zoznam platí? Počet staníc v ORCHIDEI a vo Večernici.
-    pub fn otazka(&self) -> Option<(usize, usize)> {
-        self.otazka.as_ref().map(|v| (self.zoznam.stanice.len(), v.stanice.len()))
-    }
-
-    /// Odpoveď na [`Self::otazka`]; prejaví sa pri najbližšej kontrole.
-    pub fn rozhodni(&mut self, v: Vyber, teraz: i64, najdi: &dyn Fn(&Moja) -> Option<u64>) {
-        let Some(ich) = self.otazka.take() else { return };
-        let zmenene = teraz.max(ich.zmenene.max(self.zoznam.zmenene) + 1);
-        let stanice = match v {
-            Vyber::Orchidea => self.zoznam.stanice.clone(),
-            Vyber::Vecernica => ich.stanice,
-            Vyber::Spolu => {
-                let mut s = ich.stanice;
-                let cisla: Vec<_> = s.iter().filter_map(najdi).collect();
-                let nove = |m: &&Moja| match m.id {
-                    Some(i) => !cisla.contains(&i),
-                    None => !s.iter().any(|x| x.nazov == m.nazov),
-                };
-                let nove: Vec<Moja> = self.zoznam.stanice.iter().filter(nove).cloned().collect();
-                s.extend(nove);
-                s
-            }
-        };
-        self.rozhodnute = Some(Zoznam { zmenene, stanice });
-    }
-
     pub fn zoznam(&self) -> &Zoznam {
         &self.zoznam
     }
@@ -236,17 +198,12 @@ impl MojeStanice {
         najdi: &dyn Fn(&Moja) -> Option<u64>,
         popis: &dyn Fn(u64) -> Moja,
     ) -> Option<Zmena> {
-        let nove = if let Some(z) = self.rozhodnute.take() {
-            self.spojene = true;
-            Some(z)
-        } else {
-            if self.zoznam.cisla() != oblubene {
-                // čas novej zmeny je vždy väčší, aj keď hodiny niektorého počítača meškajú
-                let kedy = if self.spojene { teraz.max(self.zoznam.zmenene + 1) } else { 0 };
-                self.zoznam = self.zoznam.podla(oblubene, popis, kedy);
-            }
-            self.z_vecernice(priecinok, najdi)
-        };
+        if self.zoznam.cisla() != oblubene {
+            // čas novej zmeny je vždy väčší, aj keď hodiny niektorého počítača meškajú
+            let kedy = if self.spojene { teraz.max(self.zoznam.zmenene + 1) } else { 0 };
+            self.zoznam = self.zoznam.podla(oblubene, popis, kedy);
+        }
+        let nove = self.z_vecernice(priecinok, najdi);
         let prevzate = nove.is_some();
         if let Some(z) = nove {
             let _ = std::fs::create_dir_all(pamat);
@@ -289,21 +246,36 @@ impl MojeStanice {
         let z = Zoznam::citaj(&std::fs::read_to_string(&c).ok()?);
         self.precitane = Some(znak);
         let z = z.ok()?;
-        self.otazka = None;
-        let rovnake = || {
-            z.stanice.len() == self.zoznam.stanice.len()
-                && z.stanice
-                    .iter()
-                    .zip(&self.zoznam.stanice)
-                    .all(|(a, b)| a.nazov == b.nazov || (b.id.is_some() && najdi(a) == b.id))
-        };
-        if !self.spojene && !self.zoznam.stanice.is_empty() && z != Zoznam::default() && !rovnake() {
-            self.otazka = Some(z);
-            return None;
+        if !std::mem::replace(&mut self.spojene, true)
+            && !z.stanice.is_empty()
+            && !self.zoznam.stanice.is_empty()
+        {
+            return self.spoj(z, najdi);
         }
-        self.spojene = true;
         let prazdny = self.zoznam.stanice.is_empty() && z.zmenene == self.zoznam.zmenene;
         (z.zmenene > self.zoznam.zmenene || (prazdny && !z.stanice.is_empty())).then_some(z)
+    }
+
+    /// Prvé spojenie dvoch zoznamov: stanice z Večernice a za nimi tie, ktoré boli len tu. Rovnaké → platí väčší čas.
+    fn spoj(&self, mut z: Zoznam, najdi: &dyn Fn(&Moja) -> Option<u64>) -> Option<Zoznam> {
+        let cisla: Vec<u64> = z.stanice.iter().filter_map(najdi).collect();
+        let nove: Vec<Moja> = self
+            .zoznam
+            .stanice
+            .iter()
+            .filter(|m| match m.id {
+                Some(i) => !cisla.contains(&i),
+                None => !z.stanice.iter().any(|x| x.nazov == m.nazov),
+            })
+            .cloned()
+            .collect();
+        if nove.is_empty() {
+            z.zmenene = z.zmenene.max(self.zoznam.zmenene);
+        } else {
+            z.zmenene = z.zmenene.max(self.zoznam.zmenene) + 1;
+            z.stanice.extend(nove);
+        }
+        Some(z)
     }
 
     fn uloz(&mut self, priecinok: &Path, pamat: &Path) {
@@ -405,40 +377,30 @@ mod skusky {
     }
 
     #[test]
-    fn pri_prvom_spojeni_rozhodne_clovek() {
-        for (vyber, cisla) in
-            [(Vyber::Orchidea, vec![3, 1]), (Vyber::Vecernica, vec![2, 1]), (Vyber::Spolu, vec![2, 1, 3])]
-        {
-            let mut d = Dom::novy(&format!("otazka-{vyber:?}"), &[3]);
-            assert_eq!(d.krok(100), None);
-            d.ob = vec![3, 1];
-            assert_eq!(d.krok(110), None);
-            assert_eq!(d.nas().zmenene, 0, "zostavené pred spojením");
-            d.vecernica(500, &[("Stanica 2", None), ("Neznáma", None), ("Stanica 1", None)]);
-            assert_eq!(d.krok(120), None);
-            // kým človek neodpovie, nič sa neprepíše, ani po novom spustení
-            d.m = MojeStanice::nacitaj(&d.d.join("pamat"));
-            assert_eq!(d.krok(130), None);
-            assert_eq!((d.m.otazka(), d.ob.clone()), (Some((2, 3)), vec![3, 1]));
-            d.m.rozhodni(vyber, 140, &najdi);
-            assert_eq!(d.m.otazka(), None);
-            assert!(matches!(d.krok(140), Some(Zmena::Prevzate { .. })));
-            assert_eq!((d.ob.clone(), d.nas().zmenene), (cisla, 501), "{vyber:?}: novšie než obe");
-            assert_eq!(d.krok(150), None);
-            // ďalej už platí posledná zmena, bez otázky
-            d.vecernica(600, &[("Stanica 5", None)]);
-            assert!(d.krok(610).is_some());
-            assert_eq!((d.ob.clone(), d.m.otazka()), (vec![5], None));
-        }
+    fn prve_spojenie_spoji_oba_zoznamy_samo() {
+        let mut d = Dom::novy("spojenie", &[3]);
+        assert_eq!(d.krok(100), None);
+        d.ob = vec![3, 1];
+        assert_eq!(d.krok(110), None);
+        assert_eq!(d.nas().zmenene, 0, "zostavené pred spojením");
+        d.vecernica(500, &[("Stanica 2", None), ("Neznáma", None), ("Stanica 1", None)]);
+        assert_eq!(d.krok(120), Some(Zmena::Prevzate { cisla: vec![2, 1, 3], nenajdene: 1 }));
+        assert_eq!((d.nas().zmenene, d.nas().stanice.len()), (501, 4), "novšie než oba");
+        assert_eq!(d.krok(130), None);
+        // ďalej už platí posledná zmena, aj po novom spustení
+        d.m = MojeStanice::nacitaj(&d.d.join("pamat"));
+        d.vecernica(600, &[("Stanica 5", None)]);
+        assert!(d.krok(610).is_some());
+        assert_eq!(d.ob, [5]);
     }
 
     #[test]
-    fn rovnake_zoznamy_sa_spoja_bez_otazky() {
+    fn rovnake_zoznamy_a_vyprazdneny() {
         let mut d = Dom::novy("rovnake", &[7, 1]);
         d.krok(100);
         d.vecernica(50, &[("Javor", Some("sk.javor")), ("Stanica 1", None)]);
         d.krok(110);
-        assert_eq!((d.m.otazka(), d.ob.clone(), d.nas().zmenene), (None, vec![7, 1], 50));
+        assert_eq!((d.ob.clone(), d.nas().zmenene), (vec![7, 1], 50));
         // zámerne vyprázdnený zoznam sa nenaplní starším
         d.ob = Vec::new();
         d.krok(20);

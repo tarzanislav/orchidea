@@ -152,7 +152,41 @@ impl Riadenie {
         if let Some(t) = self.tv_mut() {
             t.pridaj_program(&kluc, rel.clone());
         }
-        self.program_tv.insert(kluc, rel);
+        let doplneny = self.program_stanice(&kluc, rel.clone());
+        self.program_sluzby.insert(kluc.clone(), rel);
+        self.program_tv.insert(kluc, doplneny);
+        self.zmena = true;
+    }
+
+    /// Program stanice doplnený z Večernice.
+    fn program_stanice(
+        &self,
+        kluc: &str,
+        v: Vec<orchidea_tvprogram::Relacia>,
+    ) -> Vec<orchidea_tvprogram::Relacia> {
+        let Some(o) = self.program_vecernice.obsah() else { return v };
+        let Some(s) = stream_id(kluc).and_then(|id| self.stanice.iter().find(|s| s.id == id)) else {
+            return v;
+        };
+        let trvale = self.trvale.iter().find(|(k, _)| k == kluc).map(|x| x.1.as_str());
+        o.dopln(kluc, trvale, &s.meno, v)
+    }
+
+    /// Večernica dala nový program alebo prišiel katalóg staníc: doplniť všetko, čo už máme.
+    pub(super) fn dopln_program_tv(&mut self) {
+        if self.program_vecernice.obsah().is_none() {
+            return;
+        }
+        if !self.katalog_vyziadany {
+            self.katalog_vyziadany = true;
+            self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::KatalogStanic);
+        }
+        let v: Vec<_> = self
+            .program_sluzby
+            .iter()
+            .map(|(k, v)| (k.clone(), self.program_stanice(k, v.clone())))
+            .collect();
+        self.program_tv.extend(v);
         self.zmena = true;
     }
 
@@ -179,6 +213,7 @@ impl Riadenie {
         }
         self.katalog_stanic = Some(k);
         self.uloz_oznacene();
+        self.dopln_program_tv();
     }
 
     pub(super) fn uloz_oznacene(&mut self) {

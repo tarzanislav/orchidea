@@ -179,6 +179,10 @@ pub struct Riadenie {
     oznacene: orchidea_tvprogram::Oznacene,
     nastavenia_tv: orchidea_tvprogram::NastaveniaTvProgramu,
     program_tv: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    /// program od poskytovateľa tak, ako prišiel; `program_tv` je doplnený z Večernice
+    program_sluzby: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    program_vecernice: crate::program_vecernice::ProgramVecernice,
+    zobud: Zobud,
     /// stanice, ktorým server program nedal – kedy sa ho smie okno spýtať znova
     program_tv_znova: std::collections::HashMap<String, i64>,
     /// kedy sa naposledy zadalo dopĺňanie histórie programu na pozadí
@@ -332,7 +336,8 @@ impl Riadenie {
         // H476b: priečinok výberov z Večernice (Videá\ORCHIDEA\Na stiahnutie) – ORCHIDEA z neho len číta
         let _ = std::fs::create_dir_all(&nastavenia.na_stiahnutie);
         let sledovac = crate::sledovac::Sledovac::spusti(&nastavenia.na_stiahnutie, zobud.clone());
-        let kinovna = crate::kinovna::Kinovna::spusti(&p.priecinok, p.tajne, nastavenia.kinovna(), zobud);
+        let kinovna =
+            crate::kinovna::Kinovna::spusti(&p.priecinok, p.tajne, nastavenia.kinovna(), zobud.clone());
         let (ucty, chybnych_uctov) = crate::ucty_stahovania::UctyStahovania::nacitaj(&p.priecinok, &p.ucty);
         let stopy = tvprogram::nacitaj_stopy(&p.priecinok);
         let navrh = rozpracovane::nacitaj_zo(&p.priecinok, SUBOR_NAVRHU)
@@ -375,6 +380,9 @@ impl Riadenie {
             oznacene: tvprogram::nacitaj_oznacene(&p.priecinok),
             nastavenia_tv: tvprogram::nacitaj_nastavenia_tv(&p.priecinok),
             program_tv: std::collections::HashMap::new(),
+            program_sluzby: std::collections::HashMap::new(),
+            program_vecernice: crate::program_vecernice::ProgramVecernice::default(),
+            zobud: zobud.clone(),
             program_tv_znova: std::collections::HashMap::new(),
             historia_zadana: 0,
             katalog_stanic: None,
@@ -676,6 +684,9 @@ impl Riadenie {
         self.cas();
         self.dopln_sondy();
         self.sleduj_vecernicu();
+        if self.program_vecernice.prevezmi() {
+            self.dopln_program_tv();
+        }
         self.zmena |= self.kinovna.vezmi_zmenu();
         self.zmena
     }

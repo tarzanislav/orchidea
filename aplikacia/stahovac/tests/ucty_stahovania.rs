@@ -127,6 +127,21 @@ fn pridaj_film(r: &Rad, prvy: &Ucet, videa: &Path, id: u64, meno: &str, rok: Opt
     r.pridaj(meno, plan_filmu(&prvy.prihlasenie(), &f), z, false).unwrap();
 }
 
+/// Čaká, kým odpoveď na príkaz obsahuje text.
+fn cakaj_most(r: &mut Riadenie, prikaz: &str, text: &str) {
+    let od = Instant::now();
+    loop {
+        r.aktivovane();
+        r.spracuj();
+        let o = r.most(prikaz);
+        if o.contains(text) {
+            return;
+        }
+        assert!(od.elapsed() < Duration::from_secs(20), "čakanie na {text}: {o}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn cakaj(co: &str, f: impl Fn() -> bool) {
     let od = Instant::now();
     while !f() {
@@ -668,7 +683,18 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
         "{o}"
     );
     let o = r.most(r#"{"prikaz":"stav"}"#);
-    assert!(o.contains(r#""moje_stanice":"43,42","otazka_stanice":null"#), "{o}");
+    assert!(o.contains(r#""moje_stanice":"43,42""#), "{o}");
+    // program stanice, ktorej ho poskytovateľ nedal, sa doplní z Večernice sám
+    let program = r#"{"prikaz":"program","stanice":["x43"],"den":0}"#;
+    assert!(!r.most(program).contains("Z Večernice"));
+    let rel = format!(
+        r#"{{"format":"program-stanic","verzia":1,"stanice":[{{"id":"b","nazov":"Bez archívu"}}],
+            "relacie":[{{"stanica":"b","od":{},"do":{},"nazov":"Z Večernice"}}]}}"#,
+        T - 600,
+        T + 600
+    );
+    std::fs::write(vst.join("program-vecernica.json"), rel).unwrap();
+    cakaj_most(&mut r, program, "Z Večernice");
     nikde(&vst, &[HESLO, HESLO2, MENO, MENO2, "127.0.0.1", "http"]);
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());

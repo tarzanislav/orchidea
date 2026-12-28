@@ -1,6 +1,6 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
-  import { app, obnov, spusti, urob, vzhlad, type Stranka } from './stav.svelte'
+  import { app, obnov, spusti, vzhlad, type Stranka } from './stav.svelte'
   import Nastavenia from './Nastavenia.svelte'
   import Prihlasenie from './Prihlasenie.svelte'
   import Program from './Program.svelte'
@@ -36,16 +36,6 @@
     </main>
   </div>
 {/if}
-{#if app.stav?.otazka_stanice && !app.stav.prihlasit}
-  {@const o = app.stav.otazka_stanice}
-  <div class="zavoj"><div class="otazka" role="alertdialog" aria-labelledby="otazka-n">
-    <h2 id="otazka-n">Ktoré Moje TV stanice platia?</h2>
-    <p>ORCHIDEA a Večernica majú odteraz jeden spoločný zoznam. Teraz sa líšia, preto raz vyber, čím začať.</p>
-    <button class="tl hlavne velke" onclick={() => urob('moje_stanice', { vyber: 'vecernica' })}>Z Večernice ({o.vecernica})</button>
-    <button class="tl velke" onclick={() => urob('moje_stanice', { vyber: 'orchidea' })}>Z ORCHIDEY ({o.orchidea})</button>
-    <button class="tl velke" onclick={() => urob('moje_stanice', { vyber: 'spolu' })}>Spojiť oba zoznamy</button>
-  </div></div>
-{/if}
 <div class="oznam" role="status">{#if app.sprava}<span>{app.sprava}</span>{/if}</div>
 
 <style>
@@ -58,8 +48,6 @@
   nav [aria-current] { background: var(--akcent-jemny) !important; color: var(--akcent-text) !important; }
   em { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--akcent); color: var(--na-akcente); font: 700 12px/20px var(--pismo); text-align: center; }
   main { min-height: 0; overflow: hidden; background: var(--pozadie); box-shadow: inset 0 1px 0 var(--ciara); }
-  .zavoj { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: color-mix(in oklab, var(--pozadie), transparent 25%); }
-  .otazka { display: grid; gap: 10px; width: min(460px, 92vw); padding: 28px; border-radius: 20px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara-2), var(--tien); } .otazka p { margin-bottom: 8px; color: var(--text-2); }
   .oznam { position: fixed; inset: auto 0 26px; display: grid; place-items: center; pointer-events: none; z-index: 60; }
   .oznam span { max-width: min(760px, 90vw); padding: 12px 20px; border-radius: 12px; background: var(--text); color: var(--pozadie); font-weight: 600; font-size: 15px; box-shadow: var(--tien); animation: hore 0.25s var(--plynule); }
   @keyframes hore { from { opacity: 0; transform: translateY(8px); } }

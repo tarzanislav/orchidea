@@ -389,6 +389,7 @@ impl Riadenie {
                 p.program_vyziadany.clear();
                 p.tv_poslane.clear();
                 self.program_tv.clear();
+                self.program_sluzby.clear();
                 self.program_tv_znova.clear();
                 self.hlas("Zoznamy sa stiahnu zo servera znova.");
             }

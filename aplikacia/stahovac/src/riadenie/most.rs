@@ -174,16 +174,6 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::OpravSubory(self.nastavenia.priecinok.clone()));
                 Ok(Json::Null)
             }
-            "moje_stanice" => {
-                use crate::moje_stanice::Vyber;
-                self.rozhodni_moje_stanice(match text("vyber").as_str() {
-                    "orchidea" => Vyber::Orchidea,
-                    "vecernica" => Vyber::Vecernica,
-                    "spolu" => Vyber::Spolu,
-                    _ => return Err("neznámy výber".into()),
-                });
-                Ok(Json::Null)
-            }
             "kinovna_sparuj" => self.kinovna.sparuj(&text("adresa")).map(|()| Json::Null),
             "kinovna_zrus" => {
                 self.kinovna.zrus_parovanie();
@@ -199,6 +189,7 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::ObnovVsetko);
                 self.pracovnik.poziadaj(Poziadavka::Stanice);
                 self.program_tv.clear();
+                self.program_sluzby.clear();
                 self.program_tv_znova.clear();
                 Ok(Json::Null)
             }
@@ -233,12 +224,6 @@ impl Riadenie {
             (
                 "moje_stanice",
                 self.oblubene.stanice.iter().map(u64::to_string).collect::<Vec<_>>().join(",").into(),
-            ),
-            (
-                "otazka_stanice",
-                self.moje_stanice.otazka().map_or(Json::Null, |(o, v)| {
-                    obj(vec![("orchidea", (o as u64).into()), ("vecernica", (v as u64).into())])
-                }),
             ),
         ])
     }
