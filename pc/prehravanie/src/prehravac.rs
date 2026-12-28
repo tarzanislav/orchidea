@@ -7,8 +7,7 @@
 //!
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
-use crate::vystup::{ChybaZvuku, Dekoder, Platno, Prud, Ukazane, Zvukovka};
-use orchidea_formaty::pgs::Zobrazenie;
+use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazane, Zvukovka};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -41,8 +40,6 @@ const MESKA_VELMI_NS: i64 = 1_000 * MS;
 const ZAHODIT_NARAZ: u32 = 200;
 /// Trvanie obnovy, keď sa prvá snímka ukazuje mimo rytmu obrazovky.
 const OBNOVA_NS: i64 = 16_666_667;
-
-const BEZ_OBRAZKOV: Zobrazenie = Zobrazenie { pts_ms: 0, video: (0, 0), obrazky: Vec::new() };
 
 /// Otvorí zdroj od začiatku; volá sa aj pri zmene zvukového výstupu alebo stopy.
 pub type Zdroj = Box<dyn Fn() -> Result<Box<dyn Kontajner>, String> + Send>;
@@ -231,7 +228,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     fn postav(&mut self, od_ns: i64, so_zvukom: bool) -> Result<(), String> {
         // najprv zavrieť doterajšie: zdroj smie mať len jedno spojenie
         self.beh = None;
-        self.platno.obrazove_titulky(BEZ_OBRAZKOV);
+        self.platno.obrazove_titulky(ObrazoveTitulky::default());
         let k = (self.zdroj)()?;
         let ma_video = k.stopy().iter().any(|s| s.druh == DruhStopy::Video);
         let mut upozornenie = None;
@@ -638,7 +635,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let info = b.p.info();
         let na = na_ns.clamp(0, info.trvanie_ns.unwrap_or(i64::MAX).max(0));
         let ciel = info.zaciatok_ns.unwrap_or(0).saturating_add(na);
-        self.platno.obrazove_titulky(BEZ_OBRAZKOV);
+        self.platno.obrazove_titulky(ObrazoveTitulky::default());
         match b.posun(ciel) {
             Ok(()) => {
                 if let Some(p) = &mut b.prud {
@@ -668,7 +665,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     /// Iné titulky alebo žiadne.
     pub fn vyber_titulky(&mut self, stopa: Option<usize>) {
         self.titulky = stopa;
-        self.platno.obrazove_titulky(BEZ_OBRAZKOV);
+        self.platno.obrazove_titulky(ObrazoveTitulky::default());
         if let Some(b) = &mut self.beh {
             b.vyber_titulky(stopa);
         }

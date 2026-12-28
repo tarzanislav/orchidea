@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod deflate;
+pub mod dvb_titulky;
 pub mod exif;
 pub mod exr;
 pub mod huffman;

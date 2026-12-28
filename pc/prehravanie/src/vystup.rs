@@ -2,7 +2,7 @@
 //! Čo potrebuje slučka prehrávača od systému: kam ide zvuk, kam obraz a kto dekóduje. Vo Windows je za tým WASAPI
 //! a Direct3D, v skúškach náhrady s vlastným časom.
 
-use orchidea_formaty::pgs::Zobrazenie;
+use orchidea_formaty::pgs::ObrazokPgs;
 use orchidea_media::r5::{MeranieZvuku, NastavenieHdmi, PaketVidea, SchopnostiHdmi, ZvukHdmi};
 use std::fmt;
 use std::time::Duration;
@@ -68,6 +68,17 @@ pub enum Ukazane {
     PrvePole,
 }
 
+/// Obrázkové titulky, ktoré majú byť práve v obraze; bez obrázkov sa titulky zmažú.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObrazoveTitulky {
+    pub obrazky: Vec<ObrazokPgs>,
+    /// rozmer plátna, v ktorom platia súradnice obrázkov
+    pub platno: (u32, u32),
+    /// Plátno pokrýva presne celý obraz (vysielanie). Inak sedí len šírka: film z Blu-ray býva orezaný o čierne pásy,
+    /// plátno titulkov nie.
+    pub cez_obraz: bool,
+}
+
 /// Kam sa kreslí obraz.
 pub trait Platno<S> {
     /// Nakreslí snímku a odovzdá ju obrazovke.
@@ -77,7 +88,7 @@ pub trait Platno<S> {
         Ok(true)
     }
     /// Obrázky titulkov, ktoré od ďalšej snímky patria do obrazu (prázdne = žiadne).
-    fn obrazove_titulky(&mut self, _z: Zobrazenie) {}
+    fn obrazove_titulky(&mut self, _t: ObrazoveTitulky) {}
 }
 
 /// Dekodér videa na vlastnom vlákne; nikdy nezdržiava.

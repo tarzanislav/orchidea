@@ -3,8 +3,8 @@
 
 use super::grafika::Grafika;
 use super::shader;
-use crate::umiestnenie::miesto_titulkov;
-use orchidea_formaty::pgs::Zobrazenie;
+use crate::umiestnenie::{miesto_titulkov, miesto_vysielania};
+use crate::vystup::ObrazoveTitulky;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
@@ -41,6 +41,7 @@ pub struct KresleneTitulky {
     vzorkovac: ID3D11SamplerState,
     miesanie: ID3D11BlendState,
     platno: (u32, u32),
+    cez_obraz: bool,
     obrazky: Vec<Obrazok>,
 }
 
@@ -87,14 +88,15 @@ impl KresleneTitulky {
             vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
             miesanie: miesanie.ok_or_else(Error::empty)?,
             platno: (0, 0),
+            cez_obraz: false,
             obrazky: Vec::new(),
         })
     }
 
-    /// Vymení obrázky za nové; prázdne zobrazenie titulky zmaže.
-    pub fn nastav(&mut self, z: &Zobrazenie) -> Result<()> {
+    /// Vymení obrázky za nové; bez obrázkov titulky zmaže.
+    pub fn nastav(&mut self, z: &ObrazoveTitulky) -> Result<()> {
         self.obrazky.clear();
-        self.platno = (u32::from(z.video.0), u32::from(z.video.1));
+        (self.platno, self.cez_obraz) = (z.platno, z.cez_obraz);
         for o in &z.obrazky {
             let (s, v) = (u32::from(o.sirka), u32::from(o.vyska));
             if s == 0 || v == 0 || o.argb.len() != s as usize * v as usize {
@@ -133,8 +135,9 @@ impl KresleneTitulky {
     /// Nakreslí obrázky do hotovej snímky s rozmerom `obraz`.
     pub fn kresli(&self, ciel: &ID3D11RenderTargetView, obraz: (u32, u32)) {
         let k = &self.g.kontext;
+        let miesto = if self.cez_obraz { miesto_vysielania } else { miesto_titulkov };
         for o in &self.obrazky {
-            let m = miesto_titulkov(self.platno, obraz, o.miesto);
+            let m = miesto(self.platno, obraz, o.miesto);
             let vyrez = D3D11_VIEWPORT {
                 TopLeftX: m[0],
                 TopLeftY: m[1],

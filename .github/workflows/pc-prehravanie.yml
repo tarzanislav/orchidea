@@ -13,6 +13,7 @@ on:
       - "h264/**"
       - "hevc/**"
       - "media/**"
+      - "formaty/**"
       - ".github/workflows/pc-prehravanie.yml"
   workflow_dispatch:
     inputs:
@@ -56,6 +57,22 @@ jobs:
           name: umele-filmy
           path: film
           retention-days: 3
+
+  rozhodca:
+    name: titulky DVB proti FFmpeg
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: pc/prehravanie
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač a FFmpeg (len ako nezávislý rozhodca)
+        run: |
+          rustup toolchain install
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - run: cargo build --locked --release --example dvb_vzorka
+      - run: python3 -I nastroje/dvb_rozhodca.py target/release/examples/dvb_vzorka "$RUNNER_TEMP/dvb"
 
   prehravac:
     name: prehrávač – skúšky a beh

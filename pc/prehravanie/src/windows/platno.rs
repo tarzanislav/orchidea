@@ -10,9 +10,8 @@ use crate::dekodovanie::Pozicana;
 use crate::farby::{Hlbka, je_hdr10};
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
-use crate::vystup::{Platno, Ukazane};
+use crate::vystup::{ObrazoveTitulky, Platno, Ukazane};
 use orchidea_farba::prekladanie::{self, Rovina};
-use orchidea_formaty::pgs::Zobrazenie;
 use orchidea_hevc::PopisObrazu;
 use std::sync::Arc;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -208,9 +207,9 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         Ok(true)
     }
 
-    fn obrazove_titulky(&mut self, z: Zobrazenie) {
+    fn obrazove_titulky(&mut self, t: ObrazoveTitulky) {
         // bez titulkov sa film dá pozerať ďalej
-        let _ = self.titulky.nastav(&z);
+        let _ = self.titulky.nastav(&t);
     }
 }
 

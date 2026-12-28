@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Titulky zo súboru: pakety stopy na udalosti s časom. Textové kreslí stránka, slučka jej dá vždy najbližšie.
-//! Obrázkové (PGS z Blu-ray) kreslí prehrávač priamo do snímky, ku ktorej patria.
+//! Obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí prehrávač priamo do snímky, ku ktorej patria.
 
+use crate::vystup::ObrazoveTitulky;
+use orchidea_formaty::dvb_titulky::DekoderDvb;
 use orchidea_formaty::pgs::{DekoderPgs, Zobrazenie, segmenty_bloku};
 use orchidea_media::prehravanie::PaketTitulkov;
 use orchidea_media::stopa::{Kodek, Stopa};
@@ -38,9 +40,46 @@ pub fn je_hore(t: &Titulok) -> bool {
 }
 
 #[derive(Debug)]
+enum Dekoder {
+    Pgs(Box<DekoderPgs>),
+    Dvb(DekoderDvb),
+}
+
+/// Zmena obrázkov v obraze.
+#[derive(Debug)]
+struct Zmena {
+    od_ns: i64,
+    titulky: ObrazoveTitulky,
+    /// dokedy najneskôr platí, keď dovtedy nepríde ďalšia
+    do_ns: Option<i64>,
+}
+
+impl Dekoder {
+    /// Zmeny z jedného paketu. Poškodené dáta sa vynechajú, ďalšia skupina začne odznova.
+    fn paket(&mut self, d: &[u8], od_ns: i64) -> Vec<Zmena> {
+        let zmena = |z: Zobrazenie, cez_obraz, do_ns| {
+            let platno = (u32::from(z.video.0), u32::from(z.video.1));
+            Zmena { od_ns, titulky: ObrazoveTitulky { obrazky: z.obrazky, platno, cez_obraz }, do_ns }
+        };
+        match self {
+            Self::Pgs(p) => {
+                let segmenty = segmenty_bloku(d).unwrap_or_default().into_iter();
+                let skupiny = segmenty.filter_map(|(druh, d)| p.segment(druh, d, 0).ok().flatten());
+                skupiny.map(|z| zmena(z, false, None)).collect()
+            }
+            Self::Dvb(p) => {
+                let strany = p.paket(d).into_iter();
+                let dokedy = |s: u8| Some(od_ns + i64::from(s.max(1)) * 1_000_000_000);
+                strany.map(|s| zmena(s.zobrazenie, true, dokedy(s.trva_s))).collect()
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 enum Druh {
     Text { ass: Option<HlavickaAss>, udalosti: Box<Titulky> },
-    Obraz { dekoder: Box<DekoderPgs>, fronta: VecDeque<(i64, Zobrazenie)> },
+    Obraz { dekoder: Dekoder, fronta: VecDeque<Zmena>, zmaz_ns: Option<i64> },
 }
 
 #[derive(Debug)]
@@ -50,19 +89,21 @@ pub struct StopaTitulkov {
 }
 
 impl StopaTitulkov {
-    /// `None` = tieto titulky prehrávač zatiaľ nevie (DVB, VobSub) alebo to nie sú titulky.
+    /// `None` = tieto titulky prehrávač zatiaľ nevie (VobSub) alebo to nie sú titulky.
     pub fn nova(index: usize, s: &Stopa) -> Option<Self> {
         let text = |ass: Option<HlavickaAss>, f| Druh::Text {
             udalosti: Box::new(Titulky::prazdne(f, ass.clone())),
             ass,
         };
+        let obraz = |dekoder| Druh::Obraz { dekoder, fronta: VecDeque::new(), zmaz_ns: None };
         let druh = match s.kodek {
             Kodek::TextUtf8 => text(None, FormatTitulkov::Srt),
             Kodek::Ass => {
                 let h = rozober_hlavicku(&String::from_utf8_lossy(&s.konfiguracia));
                 text(Some(h), FormatTitulkov::Ass)
             }
-            Kodek::Pgs => Druh::Obraz { dekoder: Box::default(), fronta: VecDeque::new() },
+            Kodek::Pgs => obraz(Dekoder::Pgs(Box::default())),
+            Kodek::DvbTitulky => obraz(Dekoder::Dvb(DekoderDvb::novy(&s.konfiguracia))),
             _ => return None,
         };
         Some(Self { index, druh })
@@ -80,16 +121,10 @@ impl StopaTitulkov {
                         pribudlo |= udalosti.vloz(t);
                     }
                 }
-                Druh::Obraz { dekoder, fronta } => {
-                    // poškodený paket sa vynechá, ďalšia skupina začne odznova
-                    for (druh, d) in segmenty_bloku(&p.data).unwrap_or_default() {
-                        if let Ok(Some(z)) = dekoder.segment(druh, d, 0) {
-                            if fronta.len() >= NAJVIAC_OBRAZOV {
-                                fronta.pop_front();
-                            }
-                            fronta.push_back((od, z));
-                        }
-                    }
+                Druh::Obraz { dekoder, fronta, .. } => {
+                    fronta.extend(dekoder.paket(&p.data, od));
+                    let navyse = fronta.len().saturating_sub(NAJVIAC_OBRAZOV);
+                    fronta.drain(..navyse);
                 }
             }
         }
@@ -107,13 +142,17 @@ impl StopaTitulkov {
     }
 
     /// Obrázky, ktoré majú byť v snímke s časom `t_ns`; `None` = nič sa nezmenilo.
-    pub fn zmena_obrazu(&mut self, t_ns: i64) -> Option<Zobrazenie> {
-        let Druh::Obraz { fronta, .. } = &mut self.druh else { return None };
-        let mut z = None;
-        while let Some((_, nove)) = fronta.pop_front_if(|(od, _)| *od <= t_ns) {
-            z = Some(nove);
+    pub fn zmena_obrazu(&mut self, t_ns: i64) -> Option<ObrazoveTitulky> {
+        let Druh::Obraz { fronta, zmaz_ns, .. } = &mut self.druh else { return None };
+        let mut t = None;
+        while let Some(z) = fronta.pop_front_if(|z| z.od_ns <= t_ns) {
+            *zmaz_ns = z.do_ns;
+            t = Some(z.titulky);
         }
-        z
+        if zmaz_ns.take_if(|d| *d <= t_ns).is_some() {
+            t = Some(ObrazoveTitulky::default());
+        }
+        t
     }
 
     pub fn uprac(&mut self, t_ns: i64) {
@@ -125,9 +164,13 @@ impl StopaTitulkov {
     pub fn posun(&mut self) {
         match &mut self.druh {
             Druh::Text { udalosti, .. } => udalosti.udalosti.clear(),
-            Druh::Obraz { dekoder, fronta } => {
-                **dekoder = DekoderPgs::novy();
+            Druh::Obraz { dekoder, fronta, zmaz_ns } => {
+                match dekoder {
+                    Dekoder::Pgs(p) => **p = DekoderPgs::novy(),
+                    Dekoder::Dvb(p) => p.zabudni(),
+                }
                 fronta.clear();
+                *zmaz_ns = None;
             }
         }
     }
@@ -158,13 +201,36 @@ mod skusky {
         let zly = PaketTitulkov { pts_ns: Some(150), trvanie_ns: None, data: vec![0x16, 9, 9, 1] };
         assert!(!t.pridaj(vec![paket(200, 10), zly, paket(300, 20), paket(400, 30)], 100));
         assert_eq!(t.zmena_obrazu(99), None);
-        assert_eq!(t.zmena_obrazu(100).map(|z| z.video.0), Some(10));
+        assert_eq!(t.zmena_obrazu(100).map(|z| z.platno.0), Some(10));
         assert_eq!(t.zmena_obrazu(150), None, "každá zmena len raz");
-        assert_eq!(t.zmena_obrazu(1_000).map(|z| z.video.0), Some(30), "po preskočení platí posledná");
+        assert_eq!(t.zmena_obrazu(1_000).map(|z| z.platno.0), Some(30), "po preskočení platí posledná");
         assert!(t.najblizsie(0).is_empty());
         t.pridaj(vec![paket(500, 40)], 100);
         t.posun();
         assert_eq!(t.zmena_obrazu(9_000), None);
-        assert!(StopaTitulkov::nova(0, &Stopa::nova(1, Kodek::DvbTitulky, s.zakladna)).is_none());
+        assert!(StopaTitulkov::nova(0, &Stopa::nova(1, Kodek::VobSub, s.zakladna)).is_none());
+    }
+
+    #[test]
+    fn titulky_vysielania_vyprsia() {
+        // strana na 2 sekundy s jednou oblasťou 8 × 2 vyplnenou farbou 4
+        let strana = [
+            &[0x20, 0, 0x0F, 0x10, 0, 1, 0, 8, 2, 8, 1, 0, 0, 10, 0, 20][..],
+            &[0x0F, 0x11, 0, 1, 0, 10, 1, 8, 0, 8, 0, 2, 8, 0, 0, 0x40, 0xFF],
+        ]
+        .concat();
+        let s = Stopa::nova(3, Kodek::DvbTitulky, Zlomok::novy(1, 90_000).unwrap());
+        let mut t = StopaTitulkov::nova(0, &s).unwrap();
+        let paket = |s: i64| PaketTitulkov {
+            pts_ns: Some(s * 1_000_000_000),
+            trvanie_ns: None,
+            data: strana.clone(),
+        };
+        t.pridaj(vec![paket(1), paket(2), paket(9)], 0);
+        let mut ukaz = |s: f64| t.zmena_obrazu((s * 1e9) as i64).map(|z| (z.obrazky.len(), z.cez_obraz));
+        assert_eq!([ukaz(0.9), ukaz(1.0), ukaz(1.5)], [None, Some((1, true)), None]);
+        assert_eq!([ukaz(2.0), ukaz(3.5)], [Some((1, true)), None], "ďalšia strana čas predĺži");
+        assert_eq!([ukaz(4.0), ukaz(8.0)], [Some((0, false)), None], "potom titulky raz zmiznú");
+        assert_eq!(ukaz(20.0), Some((0, false)), "preskočená strana sa už neukáže");
     }
 }

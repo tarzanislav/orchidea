@@ -95,6 +95,13 @@ pub fn miesto_titulkov(platno: (u32, u32), obraz: (u32, u32), [x, y, s, v]: [u32
     [x.round(), y.round(), s, v]
 }
 
+/// Ako [`miesto_titulkov`] pre vysielanie: plátno titulkov sa natiahne na celý obraz.
+pub fn miesto_vysielania(platno: (u32, u32), obraz: (u32, u32), [x, y, s, v]: [u32; 4]) -> [f32; 4] {
+    let vodorovne = |a: u32| (a as f32 * obraz.0 as f32 / platno.0.max(1) as f32).round();
+    let zvislo = |a: u32| (a as f32 * obraz.1 as f32 / platno.1.max(1) as f32).round();
+    [vodorovne(x), zvislo(y), vodorovne(s).max(1.0), zvislo(v).max(1.0)]
+}
+
 /// Plynulý presun obrazu na nové miesto: na začiatku rýchlo, ku koncu spomalí.
 ///
 /// Stránka hýbe svojím ovládaním rovnako, keď použije `cubic-bezier(.333, 1, .667, 1)` – to je presne táto krivka.
@@ -184,6 +191,15 @@ mod skusky {
         assert_eq!(miesto_titulkov(hd, (1280, 720), [600, 900, 720, 90]), [400.0, 600.0, 480.0, 60.0]);
         // nezmyselné rozmery nespôsobia pád
         assert!((miesto_titulkov((0, 0), (100, 50), [9, 9, 4000, 10])[2] - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn titulky_vysielania() {
+        // titulky v pôvodnom rozlíšení nad obrazom 1080i a 1440 × 1080
+        let t = [180, 450, 360, 60];
+        assert_eq!(miesto_vysielania((720, 576), (1920, 1080), t), [480.0, 844.0, 960.0, 113.0]);
+        assert_eq!(miesto_vysielania((1920, 1080), (1440, 1080), t), [135.0, 450.0, 270.0, 60.0]);
+        assert_eq!(miesto_vysielania((0, 0), (100, 100), [0, 0, 0, 0])[2..], [1.0, 1.0]);
     }
 
     #[test]

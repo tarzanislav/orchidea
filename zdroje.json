@@ -504,6 +504,15 @@
       "verzia": "článok z 15. 7. 2017, prečítaný 5. 12. 2026"
     },
     {
+      "meno": "ETSI EN 300 743 V1.5.1 (2014-01) – Digital Video Broadcasting (DVB); Subtitling systems",
+      "trieda": "B",
+      "licencia": "norma ETSI, voľne na čítanie na etsi.org – nič sa neprevzalo (len znalosť syntaxe a hodnôt)",
+      "kde": "nie je v repozitári ani v programe – podľa normy je vlastnými slovami napísaný modul formaty/src/dvb_titulky.rs (B, prehrávanie vo Windows); cudzí kód (FFmpeg, libzvbi ani iné knižnice) sa nečítal",
+      "ucel": "obrázkové titulky televízneho vysielania: segmenty, strany, oblasti, palety, kódy bodov, predvolené palety a mapy farieb; čo norma neurčuje, je v module označené ako predpoklad a overuje ho FFmpeg ako nezávislý rozhodca (pc/prehravanie/nastroje/dvb_rozhodca.py)",
+      "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; slúži na prístupnosť vysielania (titulky)",
+      "verzia": "V1.5.1 (2014-01), prečítaná 28. 12. 2026"
+    },
+    {
       "meno": "J. Meeus, Astronomical Algorithms (2. vyd., Willmann-Bell 1998), kap. 8 a 27; F. Espenak a J. Meeus, Polynomial Expressions for Delta T (NASA 2006)",
       "trieda": "B",
       "licencia": "publikované vzorce a koeficienty (vedecká publikácia, fakty) – kód je vlastný, nič sa neprevzalo",
