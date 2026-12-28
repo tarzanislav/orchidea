@@ -12,6 +12,10 @@ rust-version = "1.97"
 license = "Apache-2.0"
 publish = false
 
+[features]
+# umelé toky na skúšku dekódovania grafickou kartou; do bežného programu nepatria
+ukazky = []
+
 [dependencies]
 # jadro prehrávania ORCHIDEY, to isté ako na krabičkách (bez cudzích knižníc)
 orchidea-jadro = { path = "../../jadro" }

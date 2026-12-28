@@ -16,6 +16,8 @@ pub mod plocha;
 pub mod prehravac;
 pub mod premietac;
 pub mod shader;
+#[cfg(any(test, feature = "ukazky"))]
+pub mod skuska_karty;
 pub mod titulky;
 pub mod vzor;
 pub mod zataz;

@@ -128,6 +128,47 @@ $('ukaz-udaje').onclick = () => {
   $('ukaz-udaje').setAttribute('aria-pressed', ukaz)
 }
 
+// skúška grafickej karty je len v programe, ktorý ju má
+let ukazky = []
+$('karta').hidden = !window.KARTA
+$('k-spusti').onclick = () => {
+  ukazky = []
+  $('k-zoznam').replaceChildren()
+  $('k-zoznam').hidden = false
+  $('k-kopiruj').hidden = $('k-spat').hidden = true
+  document.body.classList.add('skusa')
+  $('k-sprava').textContent = 'Skúšam, trvá to najviac minútu…'
+  window.__TAURI__.core.invoke('skuska_karty')
+}
+/** Volá motor po každej ukážke; `null` = koniec. */
+function ukazka(u) {
+  if (u) {
+    ukazky.push(u)
+    const [riadok, meno, vysledok] = ['li', 'span', 'b'].map((x) => document.createElement(x))
+    meno.textContent = u.meno
+    vysledok.textContent = u.vysledok
+    riadok.classList.toggle('zle', !u.dobre)
+    riadok.append(meno, vysledok)
+    $('k-zoznam').append(riadok)
+    riadok.scrollIntoView({ block: 'nearest' })
+    return
+  }
+  const dobrych = ukazky.filter((x) => x.dobre).length
+  $('k-sprava').textContent = `Hotovo: v poriadku ${dobrych} z ${ukazky.length}.`
+  $('k-kopiruj').hidden = $('k-spat').hidden = false
+  $('k-kopiruj').focus()
+}
+$('k-spat').onclick = () => document.body.classList.remove('skusa')
+$('k-kopiruj').onclick = async () => {
+  const riadky = ukazky.map((u) => `${u.meno}: ${u.vysledok}, ${u.ms.toFixed(1)} ms na snímku`)
+  try {
+    await navigator.clipboard.writeText(['ORCHIDEA – skúška grafickej karty', ...riadky].join('\n'))
+    $('k-sprava').textContent = 'Výsledok je skopírovaný, stačí ho vložiť do chatu.'
+  } catch {
+    $('k-sprava').textContent = 'Kopírovanie sa nepodarilo, prosím prepíšte riadky, ktoré nie sú v poriadku.'
+  }
+}
+
 addEventListener('mousemove', zobud)
 addEventListener('contextmenu', (e) => e.preventDefault())
 document.body.addEventListener('dblclick', (e) => { if (e.target === document.body) posli('cela_obrazovka') })

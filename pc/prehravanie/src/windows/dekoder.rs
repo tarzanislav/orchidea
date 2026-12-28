@@ -15,7 +15,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_DECODER_DESC, D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC, D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC_0,
     ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDecoder, ID3D11VideoDecoderOutputView, ID3D11VideoDevice,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_SAMPLE_DESC,
+};
 use windows::core::{Error, GUID, HRESULT, Interface, Result};
 
 /// Údaje toku idú do karty nezašifrované (`DXVA_NoEncrypt`).
@@ -195,53 +197,44 @@ impl Dekoder {
         }
     }
 
-    /// Prečíta snímku NV12 späť do pamäte (jas, potom farba) – na porovnanie so softvérovým dekodérom, nie na
-    /// prehrávanie. Počká, kým karta dokončí prácu.
-    pub fn precitaj_nv12(&self, miesto: u8) -> Result<Vec<u8>> {
-        let (s, v) = (self.zadanie.sirka as usize, self.zadanie.vyska as usize);
-        if self.zadanie.format != DXGI_FORMAT_NV12 || usize::from(miesto) >= self.pohlady.len() {
+    /// Prečíta snímku späť do pamäte (jas a za ním farba, tvar NV12 alebo P010) – na porovnanie s tým, čo má vyjsť,
+    /// nie na prehrávanie. Počká, kým karta dokončí prácu. Riadky idú tesne za sebou.
+    pub fn precitaj(&self, miesto: u8) -> Result<Vec<u8>> {
+        let z = &self.zadanie;
+        let b = if z.format == DXGI_FORMAT_P010 { 2 } else { 1 };
+        let (s, v) = (z.sirka as usize * b, z.vyska as usize);
+        if ![DXGI_FORMAT_NV12, DXGI_FORMAT_P010].contains(&z.format)
+            || usize::from(miesto) >= self.pohlady.len()
+        {
             return Err(Error::from(E_INVALIDARG));
         }
         let t = D3D11_TEXTURE2D_DESC {
-            Width: self.zadanie.sirka,
-            Height: self.zadanie.vyska,
+            Width: z.sirka,
+            Height: z.vyska,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
+            Format: z.format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_STAGING,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             ..Default::default()
         };
-        let cele = D3D11_BOX {
-            right: self.zadanie.sirka,
-            bottom: self.zadanie.vyska,
-            back: 1,
-            ..Default::default()
-        };
-        // SAFETY: obe textúry majú rovnaký formát a rozmer; z mapovania sa číta v rozsahu rovín NV12
+        let cele = D3D11_BOX { right: z.sirka, bottom: z.vyska, back: 1, ..Default::default() };
+        let k = &self.g.kontext;
+        // SAFETY: obe textúry majú rovnaký formát a rozmer; z mapovania sa číta v rozsahu oboch rovín
         unsafe {
             let mut kopia = None;
             self.g.zariadenie.CreateTexture2D(&t, None, Some(&mut kopia))?;
             let kopia: ID3D11Texture2D = kopia.ok_or_else(Error::empty)?;
-            self.g.kontext.CopySubresourceRegion(
-                &kopia,
-                0,
-                0,
-                0,
-                0,
-                &self.textury,
-                u32::from(miesto),
-                Some(&cele),
-            );
+            k.CopySubresourceRegion(&kopia, 0, 0, 0, 0, &self.textury, u32::from(miesto), Some(&cele));
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.g.kontext.Map(&kopia, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            k.Map(&kopia, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             let krok = m.RowPitch as usize;
             let mut von = Vec::with_capacity(s * v * 3 / 2);
             for y in 0..v + v / 2 {
                 von.extend_from_slice(std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * krok), s));
             }
-            self.g.kontext.Unmap(&kopia, 0);
+            k.Unmap(&kopia, 0);
             Ok(von)
         }
     }

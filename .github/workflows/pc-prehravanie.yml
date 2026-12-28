@@ -21,6 +21,10 @@ on:
         description: "Spustiť aj hotovú skúšku „video pod rozhraním“"
         type: boolean
         default: false
+      skuska_karty:
+        description: "Zostaviť aj program na skúšku dekódovania grafickou kartou (ľuďom až po overení)"
+        type: boolean
+        default: false
 
 concurrency:
   group: pc-prehravanie-${{ github.ref }}
@@ -118,7 +122,20 @@ jobs:
       - name: Skúšky a clippy
         run: |
           cargo test --locked --workspace
-          cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko -- -D warnings
+          cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko,orchidea-skuska-prehravania/karta -- -D warnings
+      - name: Program na skúšku grafickej karty
+        if: inputs.skuska_karty
+        run: |
+          cargo build --locked --release -p orchidea-skuska-prehravania --features karta
+          mkdir -p "$RUNNER_TEMP/karta"
+          cp target/release/orchidea-skuska-prehravania.exe "$RUNNER_TEMP/karta/ORCHIDEA-skuska-karty.exe"
+          printf 'commit %s\r\n' "${GITHUB_SHA::7}" > "$RUNNER_TEMP/karta/verzia.txt"
+          (cd "$RUNNER_TEMP/karta" && sha256sum *.exe) | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: inputs.skuska_karty
+        with:
+          name: ORCHIDEA-skuska-karty
+          path: ${{ runner.temp }}/karta
 
   # Skúška „video pod rozhraním“ je hotová; znova sa spúšťa len ručne a výslovne.
   skuska:

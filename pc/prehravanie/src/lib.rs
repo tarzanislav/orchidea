@@ -8,6 +8,7 @@
 //!   a [`dxva_hevc`] sú čisté výpočty;
 //! * [`dekodovanie`], [`softver`] a [`prehravac`] sú vlákno dekodéra, dekódovanie procesorom a slučka prehrávača;
 //!   od systému poznajú len [`vystup`], preto sa skúšajú všade;
+//! * `ukazky` (len s vlastnosťou `ukazky`) sú umelé toky na skúšku dekódovania kartou;
 //! * `windows` sú volania systému (len vo Windows): grafická karta, plocha obrazu, premietanie snímok,
 //!   zvuk, záťaž.
 
@@ -21,6 +22,8 @@ pub mod obnova;
 pub mod prehravac;
 pub mod rozlozenie;
 pub mod softver;
+#[cfg(any(test, feature = "ukazky"))]
+pub mod ukazky;
 pub mod umiestnenie;
 pub mod vystup;
 

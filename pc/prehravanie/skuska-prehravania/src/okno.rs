@@ -113,8 +113,8 @@ impl Program {
             volby: VolbyPrehravania::default(),
             grafika: g,
             plocha: plocha.clone(),
-            // kým nie je dekódovanie grafickou kartou overené, dekóduje procesor
-            karta: false,
+            // kým nie je dekódovanie grafickou kartou overené, dekóduje v bežnom programe procesor
+            karta: cfg!(feature = "karta"),
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {
@@ -245,6 +245,22 @@ fn zataz(program: State<'_, Program>) -> Option<f64> {
     program.zataz()
 }
 
+/// Vyskúša na umelých ukážkach dekódovanie grafickou kartou; stránka dostane výsledky po jednom, na konci `null`.
+#[tauri::command]
+fn skuska_karty(okno: WebviewWindow) {
+    #[cfg(feature = "karta")]
+    thread::spawn(move || {
+        orchidea_prehravanie::windows::skuska_karty::vsetky(|_, u, v, ms| {
+            let dobre = matches!(v, orchidea_prehravanie::ukazky::Vysledok::Zhodne { .. });
+            let j = json!({ "meno": u.meno, "vysledok": v.to_string(), "dobre": dobre, "ms": ms });
+            let _ = okno.eval(format!("ukazka({j})"));
+        });
+        let _ = okno.eval("ukazka(null)");
+    });
+    #[cfg(not(feature = "karta"))]
+    drop(okno);
+}
+
 fn vyber(okno: &WebviewWindow) {
     let Ok(h) = okno.hwnd() else { return };
     if let Some(cesta) = dialog::vyber_film(HWND(h.0)) {
@@ -276,7 +292,7 @@ pub fn spusti() {
             pripravena: AtomicBool::new(false),
             v_rohu: AtomicBool::new(false),
         })
-        .invoke_handler(tauri::generate_handler![prehravac, zataz])
+        .invoke_handler(tauri::generate_handler![prehravac, zataz, skuska_karty])
         .setup(move |app| {
             let okno = otvor(app.handle())?;
             if let Some(b) = bez_cloveka {
@@ -301,6 +317,7 @@ fn otvor(app: &AppHandle) -> Result<WebviewWindow, Box<dyn Error>> {
         .center()
         // okno je čierne a nepriehľadné, stránka priehľadná: vidno cez ňu film, nikdy nie plochu počítača
         .background_color(Color(0, 0, 0, 0))
+        .initialization_script(if cfg!(feature = "karta") { "window.KARTA = true" } else { "" })
         .data_directory(std::env::temp_dir().join("orchidea-skuska-prehravania"))
         .on_navigation(|u| matches!(u.scheme(), "tauri" | "about") || u.host_str() == Some("tauri.localhost"))
         .on_new_window(|_, _| NewWindowResponse::Deny)
