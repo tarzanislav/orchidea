@@ -178,6 +178,10 @@ pub struct Riadenie {
     oznacene: orchidea_tvprogram::Oznacene,
     nastavenia_tv: orchidea_tvprogram::NastaveniaTvProgramu,
     program_tv: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
+    /// stanice, ktorým server program nedal – kedy sa ho smie okno spýtať znova
+    program_tv_znova: std::collections::HashMap<String, i64>,
+    /// kedy sa naposledy zadalo dopĺňanie histórie programu na pozadí
+    historia_zadana: i64,
     katalog_stanic: Option<orchidea_tvprogram::KatalogStanic>,
     katalog_vyziadany: bool,
     trvale: Vec<(String, String)>,
@@ -353,6 +357,8 @@ impl Riadenie {
             oznacene: tvprogram::nacitaj_oznacene(&p.priecinok),
             nastavenia_tv: tvprogram::nacitaj_nastavenia_tv(&p.priecinok),
             program_tv: std::collections::HashMap::new(),
+            program_tv_znova: std::collections::HashMap::new(),
+            historia_zadana: 0,
             katalog_stanic: None,
             katalog_vyziadany: false,
             trvale: Vec::new(),
@@ -619,6 +625,7 @@ impl Riadenie {
             self.zmena = true;
         }
         self.synchronizuj_navrh();
+        self.dopln_historiu(teraz);
     }
 
     // -------------------------------------------------------------------------------- odpovede
@@ -784,7 +791,13 @@ impl Riadenie {
                 self.archiv = Some((i, program));
                 self.obnov_archiv();
             }
-            Odpoved::ProgramTv(k, v) => {
+            Odpoved::ProgramTv(k, v, zo_servera) => {
+                if zo_servera {
+                    self.program_tv_znova.remove(&k);
+                } else {
+                    let kedy = self.teraz() + tvprogram::ZNOVA_PO_CHYBE_S;
+                    self.program_tv_znova.insert(k.clone(), kedy);
+                }
                 self.program_tv_prisiel(k, v);
                 self.ziadaj_program_tv();
             }

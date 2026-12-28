@@ -7,7 +7,12 @@
 //! obrázky majú nižšiu prioritu a okno ich zoznam nahrádza ([`Pracovnik::nastav_obrazky`]) – čo už na obrazovke nie
 //! je, sa nesťahuje. Obrázky sa ukladajú na disk (`pamat/obrazky`, meno = odtlačok adresy), takže druhé otvorenie
 //! je bez siete. Keď nie je čo robiť, vlákno spí na `Condvar` (žiadne dopytovanie).
+//!
+//! **História TV programu** ([`HistoriaProgramu`]): každý program stanice sa spojí s uloženým a ostane na disku
+//! natrvalo. Program obľúbených a už otvorených staníc si pracovník dopĺňa sám ([`Pracovnik::nastav_historiu`]) – len
+//! keď nemá inú prácu, po jednej stanici s rozostupom [`ROZOSTUP_HISTORIE`] a najviac raz za 12 h (pamäť katalógu).
 
+use crate::historia_programu::HistoriaProgramu;
 use crate::katalog::{Diely, Film, InfoSerialu, Katalog, Serial, StanicaKatalogu, StavUctu};
 use crate::ucet::Ucet;
 use lyra_iptv::xtream::DruhObsahu;
@@ -21,6 +26,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 /// Najväčší obrázok (bajty).
 const NAJVIAC_OBRAZKA: usize = 4 << 20;
+/// Rozostup medzi stanicami pri dopĺňaní histórie programu na pozadí.
+pub const ROZOSTUP_HISTORIE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Najviac výsledkov hľadania VOD.
 const NAJVIAC_VYSLEDKOV: usize = 200;
 
@@ -149,8 +156,9 @@ pub enum Odpoved {
     Obrazok(KlucObrazka, Plagat),
     /// výsledok overenia služby sledovania (`Err` = text bez adresy a tokenu)
     Sluzba(Result<(), String>),
-    /// H473: program stanice pre TV program (kľúč stanice)
-    ProgramTv(String, Vec<Relacia>),
+    /// H473: program stanice pre TV program (kľúč stanice; s históriou z disku); `false` = server program nedal
+    /// a relácie sú len z histórie
+    ProgramTv(String, Vec<Relacia>, bool),
     /// H473: katalóg staníc (`None` = nie je ani v pamäti, ani zo siete)
     KatalogStanic(Option<Box<orchidea_tvprogram::KatalogStanic>>),
     /// H473: výsledok sondy stôp (kľúč položky; chyba bez adresy)
@@ -163,6 +171,8 @@ pub enum Odpoved {
 struct Fronta {
     prace: VecDeque<Poziadavka>,
     obrazky: VecDeque<ZiadostObrazka>,
+    /// stanice, ktorých história programu sa doplní, keď nie je iná práca
+    historia: VecDeque<u64>,
     koniec: bool,
 }
 
@@ -213,6 +223,9 @@ struct Stav {
     /// tituly zo zoznamov (detail potrebuje príponu a meno)
     filmy: HashMap<u64, FilmXtream>,
     serialy: HashMap<u64, Serial>,
+    /// história programu na disku a mená staníc (podľa mena je uložená)
+    historia: HistoriaProgramu,
+    mena: HashMap<u64, String>,
     /// krátky program v RAM: stream_id → (kedy, relácie)
     program: HashMap<u64, (i64, Vec<Relacia>)>,
     /// H473: sieť pre sondu stôp a verejný katalóg staníc (mimo účtu)
@@ -220,6 +233,27 @@ struct Stav {
 }
 
 impl Stav {
+    /// Program stanice zo servera (alebo z pamäte) spojený s históriou na disku; pri chybe len história a chyba.
+    fn program_s_historiou(&mut self, id: u64) -> (Vec<Relacia>, Option<Chyba>) {
+        let teraz = (self.hodiny)();
+        let r = self.katalog.as_mut().ok_or(Chyba::Prihlasenie(None)).and_then(|k| k.program(id));
+        if !self.mena.contains_key(&id)
+            && let Some(k) = self.katalog.as_mut()
+        {
+            // zoznam staníc je v pamäti katalógu (12 h)
+            self.mena = k.stanice().unwrap_or_default().into_iter().map(|s| (s.id, s.meno)).collect();
+        }
+        let (novy, chyba) = match r {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let v = match self.mena.get(&id) {
+            Some(m) => self.historia.dopln(m, &novy, teraz),
+            None => novy,
+        };
+        (v, chyba)
+    }
+
     fn tituly(&mut self, druh: DruhVod, kategoria: Option<&str>) -> Result<Vec<TitulVod>, Chyba> {
         let k = self.katalog.as_mut().ok_or(Chyba::Prihlasenie(None))?;
         Ok(match druh {
@@ -262,6 +296,9 @@ impl Stav {
                     let kat = k.kategorie(DruhObsahu::Zive).unwrap_or_default();
                     Ok((kat, k.stanice()?))
                 });
+                if let Ok((_, s)) = &r {
+                    self.mena = s.iter().map(|s| (s.id, s.meno.clone())).collect();
+                }
                 vec![Odpoved::Stanice(r)]
             }
             Poziadavka::KategorieVod => {
@@ -313,8 +350,8 @@ impl Stav {
                 v
             }
             Poziadavka::CelyProgram(i, id) => {
-                let r = self.katalog.as_mut().ok_or(Chyba::Prihlasenie(None)).and_then(|k| k.program(id));
-                vec![Odpoved::CelyProgram(i, r)]
+                let (v, chyba) = self.program_s_historiou(id);
+                vec![Odpoved::CelyProgram(i, chyba.filter(|_| v.is_empty()).map_or(Ok(v), Err))]
             }
             Poziadavka::OverSluzbu { adresa, token } => {
                 vec![Odpoved::Sluzba(over_sluzbu(&adresa, &token, teraz))]
@@ -322,9 +359,12 @@ impl Stav {
             Poziadavka::ProgramTv(stanice) => {
                 let mut v = Vec::new();
                 for (kluc, id) in stanice {
-                    let Some(k) = self.katalog.as_mut() else { break };
+                    if self.katalog.is_none() {
+                        break;
+                    }
                     // pamäť na disku 12 h (Katalog::program); jedna stanica bez programu nezastaví ostatné
-                    v.push(Odpoved::ProgramTv(kluc, k.program(id).unwrap_or_default()));
+                    let (r, chyba) = self.program_s_historiou(id);
+                    v.push(Odpoved::ProgramTv(kluc, r, chyba.is_none()));
                 }
                 v
             }
@@ -427,27 +467,48 @@ impl Pracovnik {
             filmy: HashMap::new(),
             serialy: HashMap::new(),
             program: HashMap::new(),
+            historia: HistoriaProgramu::vedla_pamate(pamat),
+            mena: HashMap::new(),
             siet: None,
         };
         let f = fronta.clone();
+        let mut historia_od = std::time::Instant::now();
         let vlakno = std::thread::Builder::new()
             .name("katalog".into())
             .spawn(move || {
                 loop {
-                    let (praca, obrazok) = {
+                    let (praca, obrazok, historia) = {
                         let (m, cv) = &*f;
                         let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
                         while !q.koniec && q.prace.is_empty() && q.obrazky.is_empty() {
-                            q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                            if q.historia.is_empty() {
+                                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                                continue;
+                            }
+                            // história programu len bez inej práce a s rozostupom
+                            let cakat = ROZOSTUP_HISTORIE.saturating_sub(historia_od.elapsed());
+                            if cakat.is_zero() {
+                                break;
+                            }
+                            q = cv.wait_timeout(q, cakat).unwrap_or_else(|e| e.into_inner()).0;
                         }
                         if q.koniec {
                             return;
                         }
-                        match q.prace.pop_front() {
-                            Some(p) => (Some(p), None),
-                            None => (None, q.obrazky.pop_front()),
+                        if let Some(p) = q.prace.pop_front() {
+                            (Some(p), None, None)
+                        } else if let Some(o) = q.obrazky.pop_front() {
+                            (None, Some(o), None)
+                        } else {
+                            (None, None, q.historia.pop_front())
                         }
                     };
+                    if let Some(id) = historia {
+                        // len zápis na disk – okno program dostane, keď si ho vypýta
+                        let _ = stav.program_s_historiou(id);
+                        historia_od = std::time::Instant::now();
+                        continue;
+                    }
                     let mut odpovede = Vec::new();
                     if let Some(p) = praca {
                         odpovede = stav.vybav(p);
@@ -494,6 +555,13 @@ impl Pracovnik {
                 q.obrazky.push_front(z);
             }
         }
+        cv.notify_one();
+    }
+
+    /// Stanice (`stream_id`), ktorých história programu sa má doplniť na pozadí (nahradí predošlý zoznam).
+    pub fn nastav_historiu(&self, v: Vec<u64>) {
+        let (m, cv) = &*self.fronta;
+        m.lock().unwrap_or_else(|e| e.into_inner()).historia = v.into();
         cv.notify_one();
     }
 

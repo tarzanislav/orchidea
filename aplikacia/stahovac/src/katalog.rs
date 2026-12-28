@@ -9,7 +9,8 @@
 //!
 //! **Šetrnosť:** požiadavky idú po jednej (jedno spojenie); zoznamy a program sa berú z pamäte, kým nie sú
 //! staršie ako 12 h alebo kým vlastník nedá „Obnoviť zoznamy“ ([`Katalog::obnov_vsetko`]). Účet sa overuje
-//! vždy zo servera a nikdy sa neukladá.
+//! vždy zo servera a nikdy sa neukladá. Medzi požiadavkami je rozostup [`ROZOSTUP`]; keď server povie „pomaly“
+//! (429, 503), katalóg sa ho [`PRVY_POKOJ_S`] (pri opakovaní dvojnásobok až do hodiny) na nič nepýta.
 
 use crate::pamat::{Pamat, Riadok};
 use crate::siet::SietOrchidea;
@@ -24,6 +25,11 @@ use std::path::Path;
 
 /// Najväčšia odpoveď JSON (zoznam všetkých filmov veľkej služby má desiatky MB).
 pub const NAJVIAC_JSON: usize = 48 << 20;
+/// Najmenší rozostup medzi požiadavkami na server.
+pub const ROZOSTUP: std::time::Duration = std::time::Duration::from_millis(250);
+/// Prvý pokoj po odpovedi 429 alebo 503 a najdlhší pokoj (sekundy).
+pub const PRVY_POKOJ_S: i64 = 120;
+pub const NAJDLHSI_POKOJ_S: i64 = 3600;
 /// Koľko relácií žiadať v krátkom programe, keď služba nemá `get_simple_data_table`.
 const KRATKY_PROGRAM: &str = "1000";
 
@@ -132,6 +138,41 @@ pub struct Katalog {
     pub hodiny: fn() -> i64,
     /// počet požiadaviek na server od spustenia
     pub poziadaviek: u64,
+    pokoj: Pokoj,
+}
+
+/// Šetrnosť k serveru: kedy išla posledná požiadavka a dokedy sa ho katalóg na nič nepýta.
+#[derive(Debug, Default, Clone, Copy)]
+struct Pokoj {
+    posledna: Option<std::time::Instant>,
+    do_: i64,
+    odmietnuti: u32,
+}
+
+impl Pokoj {
+    /// Server chce pokoj ešte teraz?
+    fn plati(&self, teraz: i64) -> bool {
+        teraz < self.do_
+    }
+
+    /// Koľko čakať pred ďalšou požiadavkou.
+    fn cakaj(&self) -> std::time::Duration {
+        self.posledna.map_or(std::time::Duration::ZERO, |t| ROZOSTUP.saturating_sub(t.elapsed()))
+    }
+
+    /// Výsledok požiadavky: 429 a 503 predĺžia pokoj na dvojnásobok, úspech ho zruší.
+    fn vysledok(&mut self, stav: Option<u16>, teraz: i64) {
+        self.posledna = Some(std::time::Instant::now());
+        match stav {
+            Some(429 | 503) => {
+                let s = PRVY_POKOJ_S.saturating_mul(1 << self.odmietnuti.min(8)).min(NAJDLHSI_POKOJ_S);
+                self.odmietnuti += 1;
+                self.do_ = teraz + s;
+            }
+            None => *self = Pokoj { posledna: self.posledna, ..Pokoj::default() },
+            Some(_) => {}
+        }
+    }
 }
 
 impl std::fmt::Debug for Katalog {
@@ -218,7 +259,7 @@ fn stanica_r(r: &Riadok) -> Option<StanicaArchivu> {
 }
 
 /// H473: riadok relácie – aj opis, podnázov, kategórie a epizóda (TV program); staršie riadky majú len 4 polia.
-fn r_relacia(x: &Relacia) -> Riadok {
+pub(crate) fn r_relacia(x: &Relacia) -> Riadok {
     vec![
         x.zaciatok.to_string(),
         t(x.koniec),
@@ -247,7 +288,7 @@ pub fn relacia(zaciatok: i64, koniec: Option<i64>, nazov: &str, archiv: bool) ->
     }
 }
 
-fn relacia_r(r: &Riadok) -> Option<Relacia> {
+pub(crate) fn relacia_r(r: &Riadok) -> Option<Relacia> {
     let mut x = relacia(cislo(r, 0)?, cislo(r, 1), r.get(2)?, r.get(3).is_some_and(|v| v == "1"));
     x.popis = text(r, 4);
     x.podnazov = text(r, 5);
@@ -342,6 +383,7 @@ impl Katalog {
             pamat: Pamat::nova(pamat, ucet.odtlacok()),
             hodiny: crate::system::teraz,
             poziadaviek: 0,
+            pokoj: Pokoj::default(),
         }
     }
 
@@ -355,9 +397,21 @@ impl Katalog {
     }
 
     fn api(&mut self, akcia: Option<&str>, parametre: &[(&str, &str)]) -> Result<Vec<u8>, Chyba> {
+        // overenie účtu je výslovný príkaz vlastníka – ide aj v čase pokoja
+        if akcia.is_some() && self.pokoj.plati((self.hodiny)()) {
+            return Err(Chyba::Stav(429));
+        }
+        std::thread::sleep(self.pokoj.cakaj());
         self.poziadaviek += 1;
         let a = self.p.adresa_api(akcia, parametre);
-        match self.klient.otvor_zoznam(&a) {
+        let r = self.klient.otvor_zoznam(&a);
+        let stav = match &r {
+            Err(Chyba::Stav(s)) => Some(*s),
+            Err(_) => Some(0),
+            Ok(_) => None,
+        };
+        self.pokoj.vysledok(stav, (self.hodiny)());
+        match r {
             Ok(mut o) => o.cele(NAJVIAC_JSON),
             Err(Chyba::Stav(401 | 403)) => Err(Chyba::Prihlasenie(None)),
             Err(e) => Err(e),
@@ -639,8 +693,16 @@ impl Katalog {
         )
     }
 
-    /// **H469:** krátky program stanice (teraz a ďalej, `get_short_epg`) – vždy zo servera, pamätá si ho volajúci.
+    /// **H469:** krátky program stanice (teraz a ďalej): z celého programu v pamäti, keď je (server sa nepýta),
+    /// inak `get_short_epg` – pamätá si ho volajúci.
     pub fn kratky_program(&mut self, stream_id: u64) -> Result<Vec<Relacia>, Chyba> {
+        let teraz = (self.hodiny)();
+        if let Some(r) = self.pamat.nacitaj(&format!("epg-{stream_id}"), teraz) {
+            let v: Vec<Relacia> = r.iter().filter_map(relacia_r).collect();
+            if v.iter().any(|r| r.koniec.is_some_and(|k| k > teraz)) {
+                return Ok(v);
+            }
+        }
         let b = self.api(Some("get_short_epg"), &[("stream_id", &stream_id.to_string()), ("limit", "4")])?;
         let mut v = rozober_kratke_epg(&b)?;
         v.sort_by_key(|r| r.zaciatok);
@@ -681,6 +743,27 @@ impl Katalog {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn pokoj_po_odmietnuti() {
+        let mut p = Pokoj::default();
+        assert!(!p.plati(1000) && p.cakaj().is_zero());
+        p.vysledok(Some(429), 1000);
+        assert!(p.plati(1000 + PRVY_POKOJ_S - 1) && !p.plati(1000 + PRVY_POKOJ_S));
+        assert!(!p.cakaj().is_zero() && p.cakaj() <= ROZOSTUP);
+        // znova odmietnuté – dvojnásobok, najviac hodina
+        p.vysledok(Some(503), 2000);
+        assert!(p.plati(2000 + 2 * PRVY_POKOJ_S - 1));
+        for _ in 0..40 {
+            p.vysledok(Some(429), 3000);
+        }
+        assert!(p.plati(3000 + NAJDLHSI_POKOJ_S - 1) && !p.plati(3000 + NAJDLHSI_POKOJ_S));
+        // iná chyba pokoj nemení, úspech ho zruší
+        p.vysledok(Some(404), 3000);
+        assert!(p.plati(3001));
+        p.vysledok(None, 3000);
+        assert!(!p.plati(3001) && p.odmietnuti == 0);
+    }
 
     #[test]
     fn posun_a_jazyky() {

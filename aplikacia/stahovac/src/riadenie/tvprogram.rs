@@ -26,6 +26,12 @@ pub const SUBOR_STOP: &str = "navrh-stopy.txt";
 /// Najviac staníc v jednej požiadavke programu (pracovník ich vybaví po jednej).
 const DAVKA_PROGRAMU: usize = 12;
 
+/// Po koľkých sekundách sa okno znova spýta na program stanice, ktorý server nedal.
+pub const ZNOVA_PO_CHYBE_S: i64 = 300;
+/// Ako často sa zadáva dopĺňanie histórie programu na pozadí a najviac staníc naraz (šetrnosť k serveru).
+const HISTORIA_KAZDYCH_S: i64 = 12 * 3600;
+const HISTORIA_STANIC: usize = 200;
+
 /// Označené relácie z disku (chybný alebo novší súbor = prázdny výber).
 pub fn nacitaj_oznacene(priecinok: &Path) -> Oznacene {
     std::fs::read_to_string(priecinok.join(MENO_SUBORU))
@@ -66,6 +72,26 @@ fn stream_id(kluc: &str) -> Option<u64> {
 }
 
 impl Riadenie {
+    /// Dva razy denne: história programu staníc s archívom, ktoré vlastník má v obľúbených alebo ich už otvoril, sa
+    /// doplní na pozadí – aby v nej neboli diery, ani keď si ich pár dní nepozrie. Ostatných staníc sa netýka.
+    pub(super) fn dopln_historiu(&mut self, teraz: i64) {
+        if self.stanice.is_empty() || (teraz - self.historia_zadana).abs() < HISTORIA_KAZDYCH_S {
+            return;
+        }
+        self.historia_zadana = teraz;
+        let h = crate::historia_programu::HistoriaProgramu::vedla_pamate(&self.priecinok.join("pamat"));
+        let v: Vec<u64> = self
+            .stanice
+            .iter()
+            .filter(|s| s.archiv_dni > 0 && (self.oblubene.stanice.contains(&s.id) || h.ma(&s.meno)))
+            .map(|s| s.id)
+            .take(HISTORIA_STANIC)
+            .collect();
+        if !v.is_empty() {
+            self.pracovnik.nastav_historiu(v);
+        }
+    }
+
     /// Stanice TV programu zo zoznamu služby (poradie služby).
     pub(super) fn stanice_tv(&self) -> Vec<StanicaTv> {
         self.stanice
