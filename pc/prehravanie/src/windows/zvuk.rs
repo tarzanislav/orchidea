@@ -12,10 +12,11 @@
 //! Prúd sa vytvára aj používa na jednom vlákne, ktoré drží [`Com`].
 
 use crate::rozlozenie::Rozlozenie;
+pub use crate::vystup::ChybaZvuku;
+use crate::vystup::{Prud, Zvukovka};
 use orchidea_media::r5::{
     DruhPriechodu, FormatVzoriekHdmi, MeranieZvuku, NastavenieHdmi, SchopnostiHdmi, ZvukHdmi,
 };
-use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 use windows::Win32::Media::Audio::{
@@ -48,32 +49,6 @@ pub enum Rezim {
     Zdielany,
     Vyhradny,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChybaZvuku {
-    /// Výstup zmizol alebo sa zmenil (odpojené slúchadlá): otvoriť znova z rovnakého miesta.
-    ZmenaVystupu,
-    /// Výstup drží iný program vo výhradnom režime alebo výhradný režim zakázal používateľ.
-    Obsadeny,
-    /// Zariadenie tento formát neprijme.
-    Format,
-    ZiadnyVystup,
-    Ina(String),
-}
-
-impl fmt::Display for ChybaZvuku {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ZmenaVystupu => f.write_str("zmenil sa zvukový výstup"),
-            Self::Obsadeny => f.write_str("zvukový výstup používa iný program"),
-            Self::Format => f.write_str("zvukový výstup tento formát neprijme"),
-            Self::ZiadnyVystup => f.write_str("počítač nemá zapnutý zvukový výstup"),
-            Self::Ina(t) => write!(f, "zvukový výstup zlyhal: {t}"),
-        }
-    }
-}
-
-impl std::error::Error for ChybaZvuku {}
 
 /// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`: niet predvoleného zariadenia.
 const NENAJDENE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
@@ -420,6 +395,58 @@ impl PrudZvuku {
             unsafe { v.SetAllVolumes(&vec![self.hlasitost; self.rozlozenie.kanalov()])? };
         }
         Ok(())
+    }
+}
+
+impl Prud for PrudZvuku {
+    fn zapis_hdmi(&mut self, z: &ZvukHdmi, od_ramca: usize) -> Vysledok<usize> {
+        Self::zapis_hdmi(self, z, od_ramca)
+    }
+    fn cakanie(&self) -> Vysledok<Duration> {
+        Self::cakanie(self)
+    }
+    fn meranie(&self) -> Vysledok<MeranieZvuku> {
+        Self::meranie(self)
+    }
+    fn pauza(&mut self, zapni: bool) -> Vysledok<()> {
+        Self::pauza(self, zapni)
+    }
+    fn zahod(&mut self) -> Vysledok<()> {
+        Self::zahod(self)
+    }
+    fn hlasitost(&mut self, h: f32) -> Vysledok<()> {
+        Self::hlasitost(self, h)
+    }
+}
+
+/// Predvolený zvukový výstup systému v zvolenom režime.
+pub struct ZvukovkaWindows {
+    rezim: Rezim,
+    vystup: Option<VystupZvuku>,
+}
+
+impl ZvukovkaWindows {
+    pub fn nova(rezim: Rezim) -> Self {
+        Self { rezim, vystup: None }
+    }
+}
+
+impl Zvukovka for ZvukovkaWindows {
+    fn najdi(&mut self) -> Vysledok<SchopnostiHdmi> {
+        self.vystup = None;
+        let v = najdi_vystup(self.rezim)?;
+        let s = v.schopnosti.clone();
+        self.vystup = Some(v);
+        Ok(s)
+    }
+
+    fn otvor(&mut self, n: &NastavenieHdmi) -> Vysledok<Box<dyn Prud>> {
+        let v = self.vystup.as_ref().ok_or(ChybaZvuku::ZiadnyVystup)?;
+        Ok(Box::new(PrudZvuku::otvor(v, n)?))
+    }
+
+    fn zmenila_sa(&self) -> bool {
+        self.vystup.as_ref().is_some_and(VystupZvuku::zmenil_sa)
     }
 }
 

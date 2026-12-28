@@ -16,6 +16,7 @@ publish = false
 # jadro prehrávania ORCHIDEY, to isté ako na krabičkách (bez cudzích knižníc)
 orchidea-media = { path = "../../media" }
 orchidea-h264 = { path = "../../h264" }
+orchidea-h264-dekoder = { path = "../../h264-dekoder" }
 orchidea-hevc = { path = "../../hevc" }
 
 # Rozhrania systému Windows od Microsoftu (MIT alebo Apache-2.0). Rovnakú verziu už do programu prináša Tauri, takže
@@ -50,6 +51,9 @@ features = [
 
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3.1"
+
+[dev-dependencies]
+orchidea-jadro = { path = "../../jadro" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

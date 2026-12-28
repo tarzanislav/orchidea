@@ -3,12 +3,16 @@
 //! 1. Poradie zobrazenia musí byť rovnaké ako zo softvérového dekodéra (ten je bitovo overený na tokoch normy).
 //! 2. Zoznamy referencií každého rezu sa poskladajú odznova **len z údajov, ktoré dostane karta** (8.2.4 podľa normy,
 //!    napísané nezávisle od `SpravaObrazov`), a porovnajú sa so zoznamami, s ktorými dekóduje softvér.
+//!
+//! Výsledok toku: `ZHODA`; `MIMO` = mimo rozsahu aj pre softvér (4:2:2, 10 bitov, profil SP); `SOFTVÉR` = grafická
+//! karta ho nevie (skupiny rezov, FMO) a príprava ho správne odmietla, prehrá ho softvér; `NEZHODA` = chyba.
 
 use orchidea_h264::hw::{ObrazHw, PripravaHw, RezHw, UdalostHw};
 use orchidea_h264::rez::UpravaZoznamu;
 use orchidea_h264::{StavReferencie, TypRezu};
 use orchidea_h264_dekoder::Dekoder;
 use orchidea_hevc::nal::jednotky_annex_b;
+use orchidea_jadro::Chyba;
 use std::collections::HashMap;
 
 /// Položka zoznamu: snímka, pole, číslo obrazu (PicNum alebo LongTermPicNum), dlhodobá.
@@ -160,10 +164,15 @@ fn main() {
         let mut hw = PripravaHw::nova();
         let (mut p, mut u, mut pakety, mut poradie) =
             (Pocty::default(), Vec::new(), HashMap::new(), Vec::new());
-        let mut mimo = 0;
+        let (mut mimo, mut odmietnute) = (0, 0);
         for i in 0..=nal.len() {
             if let Some(n) = nal.get(i) {
-                mimo += usize::from(hw.nal(n, i as u64, &mut u).is_err());
+                let e = hw.nal(n, i as u64, &mut u);
+                mimo += usize::from(e.is_err());
+                // rez (typy 1 až 5) alebo sekvenčná sada, ktorú príprava odmietla vedome
+                let typ = n.first().map_or(0, |b| b & 31);
+                odmietnute +=
+                    usize::from(matches!(typ, 1..=5 | 7) && matches!(e, Err(Chyba::MimoRozsahu(_))));
             } else {
                 hw.koniec(&mut u);
             }
@@ -185,10 +194,16 @@ fn main() {
         }
         let rovnake = poradie == poradie_sw;
         let ok = rovnake && p.zle == 0 && !poradie.is_empty() && pakety.is_empty();
-        chyb += usize::from(!ok);
+        let vysledok = match (ok, odmietnute > 0, poradie_sw.is_empty()) {
+            (true, false, _) => "ZHODA",
+            (_, true, true) if poradie.is_empty() => "MIMO",
+            (_, true, false) if p.zle == 0 => "SOFTVÉR",
+            _ => "NEZHODA",
+        };
+        chyb += usize::from(vysledok == "NEZHODA");
         println!(
             "{} {} · obrazov {} (polí {}) · rezov {} · zoznamov {} (iných {}) · poradie {} ({} snímok, softvér {}) · chýb {mimo}",
-            if ok { "ZHODA" } else { "NEZHODA" },
+            vysledok,
             subor.rsplit('/').next().unwrap_or_default(),
             p.obrazov,
             p.poli,

@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **Slučka prehrávača:** spája jadro prehrávania ORCHIDEY (`media::prehravanie` – kontajner, dekódovanie zvuku,
+//! hodiny zo zvukovej karty, výber snímky) so zvukom, dekodérom videa a obrazom.
+//!
+//! Slučka sama nečaká a nepozná systém: [`Slucka::krok`] urobí, čo je práve na rade, a povie, dokedy sa môže spať
+//! ([`Cakanie`]). Pri pozastavení sa nespí na čas, ale až do udalosti, takže program vtedy nič neberie.
+//!
+//! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
+
+use crate::vystup::{ChybaZvuku, Dekoder, Platno, Prud, Zvukovka};
+use orchidea_media::kontajner::{Kontajner, Posun};
+use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
+use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
+use orchidea_media::stopa::{DruhStopy, Stopa};
+use std::collections::HashMap;
+use std::time::Duration;
+
+const MS: i64 = 1_000_000;
+/// Ako často sa pýtať zvukovej karty na čas, keď už hodiny bežia.
+const MERANIE_NS: i64 = 100 * MS;
+/// Ako často zistiť, či používateľ nezmenil zvukový výstup.
+const KONTROLA_VYSTUPU_NS: i64 = 2_000 * MS;
+/// Živý prúd nemá nové údaje: skúsiť znova.
+const CAKANIE_NA_UDAJE: Duration = Duration::from_millis(50);
+/// Toľko chýb čítania za sebou už nie je poškodené miesto, ale nečitateľný súbor.
+const NAJVIAC_CHYB: u32 = 500;
+/// Trvanie obnovy, keď sa prvá snímka ukazuje mimo rytmu obrazovky.
+const OBNOVA_NS: i64 = 16_666_667;
+
+/// Otvorí zdroj od začiatku; volá sa aj pri zmene zvukového výstupu alebo stopy.
+pub type Zdroj = Box<dyn Fn() -> Result<Box<dyn Kontajner>, String> + Send>;
+/// Vyrobí dekodér videa pre daný tok.
+pub type VyrobaDekodera<D> = Box<dyn FnMut(TokVidea) -> Result<D, String>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Faza {
+    #[default]
+    Nic,
+    Nacitava,
+    Hra,
+    Pozastavene,
+    Skoncene,
+    Chyba(String),
+}
+
+/// Čo o prehrávaní vie povedať slučka.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stav {
+    pub faza: Faza,
+    /// od začiatku diela
+    pub poloha_ns: i64,
+    pub trvanie_ns: Option<i64>,
+    pub stopy: Vec<Stopa>,
+    /// index hrajúcej stopy zvuku
+    pub zvuk: Option<usize>,
+    pub video: Option<usize>,
+    /// Hrá sa, ale niečo chýba (obraz, zvuk).
+    pub upozornenie: Option<String>,
+    pub pocty: Pocty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pocty {
+    pub zobrazenych: u64,
+    /// snímky, ktoré neprišli načas
+    pub vynechanych: u64,
+    /// koľkokrát sa hodiny museli nastaviť skokom
+    pub skokov_hodin: u64,
+}
+
+/// Dokedy môže vlákno spať.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cakanie {
+    /// najneskorší ďalší krok; `None` = až keď niečo príde
+    pub najviac: Option<Duration>,
+    /// zobudiť pri každej obnove obrazovky a dať kroku jej čas
+    pub obnovy: bool,
+}
+
+struct Beh<D: Dekoder> {
+    p: Prehravanie,
+    dekoder: Option<D>,
+    snimky: HashMap<u64, D::Snimka>,
+    /// dekodér už vie, že ďalší paket nepríde
+    koniec_videa: bool,
+    /// po začiatku alebo posune ešte nebolo vidno snímku
+    caka_prvu: bool,
+    prud: Option<Box<dyn Prud>>,
+    frekvencia: u32,
+    /// zvuk z jadra a koľko rámcov z neho už zariadenie má
+    blok: Option<(ZvukHdmi, usize)>,
+    zvuk_dohral: bool,
+    dopln_o: i64,
+    merat_o: i64,
+    /// kde sa hrá, kým hodiny nebežia (časová os média)
+    ciel_ns: i64,
+    chyb: u32,
+    upozornenie: Option<String>,
+}
+
+pub struct Slucka<D: Dekoder, P> {
+    zdroj: Zdroj,
+    zvukovka: Box<dyn Zvukovka>,
+    vyroba: VyrobaDekodera<D>,
+    platno: P,
+    volby: VolbyPrehravania,
+    beh: Option<Beh<D>>,
+    pauza: bool,
+    hlasitost: f32,
+    faza: Faza,
+    pocty: Pocty,
+    kontrola_vystupu_o: i64,
+    /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
+    znova_ns: Option<i64>,
+}
+
+/// Výstup, ktorý neprijme nič: jadro potom hrá obraz podľa hodín počítača.
+fn bez_zvuku() -> SchopnostiHdmi {
+    SchopnostiHdmi {
+        formaty: Vec::new(),
+        max_kanalov: 0,
+        frekvencie: Vec::new(),
+        max_bitov: 0,
+        ..SchopnostiHdmi::default()
+    }
+}
+
+fn za(ns: i64) -> Duration {
+    Duration::from_nanos(ns.max(0).unsigned_abs())
+}
+
+impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
+    pub fn nova(
+        zdroj: Zdroj,
+        zvukovka: Box<dyn Zvukovka>,
+        vyroba: VyrobaDekodera<D>,
+        platno: P,
+        volby: VolbyPrehravania,
+    ) -> Self {
+        Self {
+            zdroj,
+            zvukovka,
+            vyroba,
+            platno,
+            volby,
+            beh: None,
+            pauza: false,
+            hlasitost: 1.0,
+            faza: Faza::Nacitava,
+            pocty: Pocty::default(),
+            kontrola_vystupu_o: 0,
+            znova_ns: None,
+        }
+    }
+
+    pub fn platno(&mut self) -> &mut P {
+        &mut self.platno
+    }
+
+    /// Otvorí zdroj a začne hrať od `od_ns` (od začiatku diela).
+    pub fn zacni(&mut self, od_ns: i64, t: i64) {
+        self.faza = Faza::Nacitava;
+        self.kontrola_vystupu_o = t + KONTROLA_VYSTUPU_NS;
+        if let Err(e) = self.postav(od_ns, true) {
+            self.zlyhaj(e);
+        }
+    }
+
+    fn zlyhaj(&mut self, e: String) {
+        self.beh = None;
+        self.faza = Faza::Chyba(e);
+    }
+
+    fn postav(&mut self, od_ns: i64, so_zvukom: bool) -> Result<(), String> {
+        // najprv zavrieť doterajšie: zdroj smie mať len jedno spojenie
+        self.beh = None;
+        let k = (self.zdroj)()?;
+        let ma_video = k.stopy().iter().any(|s| s.druh == DruhStopy::Video);
+        let mut upozornenie = None;
+        let schopnosti = if so_zvukom {
+            match self.zvukovka.najdi() {
+                Ok(s) => s,
+                Err(e) if ma_video => {
+                    upozornenie = Some(e.to_string());
+                    bez_zvuku()
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            bez_zvuku()
+        };
+        let mut p = Prehravanie::otvor(k, &schopnosti, &self.volby).map_err(|e| e.to_string())?;
+        let mut dekoder = None;
+        if let Some(v) = &p.info().video {
+            match (self.vyroba)(v.tok) {
+                Ok(d) => dekoder = Some(d),
+                Err(e) if p.info().zvuk.is_some() => upozornenie = Some(e),
+                Err(e) => return Err(e),
+            }
+        } else if ma_video {
+            upozornenie = p.info().chyba_videa.clone();
+        }
+        let mut frekvencia = 48_000;
+        let mut prud = None;
+        if let Some(z) = &p.info().zvuk {
+            frekvencia = z.nastavenie.frekvencia.max(1);
+            match self.zvukovka.otvor(&z.nastavenie) {
+                Ok(o) => prud = Some(o),
+                Err(e) if dekoder.is_some() => {
+                    drop(p);
+                    self.postav(od_ns, false)?;
+                    if let Some(b) = &mut self.beh {
+                        b.upozornenie = Some(e.to_string());
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        } else if let Some(e) = &p.info().chyba_zvuku
+            && upozornenie.is_none()
+            && so_zvukom
+        {
+            upozornenie = Some(e.clone());
+        }
+        let zaciatok = p.info().zaciatok_ns.unwrap_or(0);
+        if self.pauza {
+            p.pauza(0);
+        }
+        let mut b = Beh {
+            p,
+            caka_prvu: dekoder.is_some(),
+            dekoder,
+            snimky: HashMap::new(),
+            koniec_videa: false,
+            prud,
+            frekvencia,
+            blok: None,
+            zvuk_dohral: false,
+            dopln_o: 0,
+            merat_o: 0,
+            ciel_ns: zaciatok,
+            chyb: 0,
+            upozornenie,
+        };
+        if let Some(s) = &mut b.prud {
+            let nastav = s.hlasitost(self.hlasitost).and_then(|()| s.pauza(self.pauza));
+            nastav.map_err(|e| e.to_string())?;
+        }
+        if od_ns > 0 {
+            b.posun(zaciatok.saturating_add(od_ns)).map_err(|e| e.to_string())?;
+        }
+        self.beh = Some(b);
+        Ok(())
+    }
+
+    /// Urobí, čo je na rade. `obnova` = najbližšia obnova obrazovky, ktorú ešte možno stihnúť; `None`, keď vlákno
+    /// zobudilo niečo iné.
+    pub fn krok(&mut self, t: i64, obnova: Option<Obnova>) -> Cakanie {
+        if self.beh.is_none() || self.faza == Faza::Skoncene {
+            return Cakanie::default();
+        }
+        if t >= self.kontrola_vystupu_o && !self.pauza {
+            self.kontrola_vystupu_o = t + KONTROLA_VYSTUPU_NS;
+            if self.zvukovka.zmenila_sa() {
+                self.znova(t, true);
+            }
+        }
+        if let Err(e) = self.krok_videa(t, obnova) {
+            self.zlyhaj(e);
+            return Cakanie::default();
+        }
+        match self.krok_zvuku(t) {
+            Ok(()) => {}
+            Err(PoruchaZvuku::Vystup(e)) => {
+                // výstup zmizol: otvoriť, čo je teraz predvolené; keď ani to nejde, obraz pokračuje bez zvuku
+                let nedavno = self.znova_ns.is_some_and(|z| t - z < 1_000 * MS);
+                self.znova_ns = Some(t);
+                let ma_obraz = self.beh.as_ref().is_some_and(|b| b.dekoder.is_some());
+                if nedavno && !ma_obraz {
+                    self.zlyhaj(e.to_string());
+                } else {
+                    self.znova(t, !nedavno);
+                }
+            }
+            Err(PoruchaZvuku::Subor(e)) => self.zlyhaj(e),
+            Err(PoruchaZvuku::Prazdna) => self.znova(t, false),
+        }
+        self.uzavri();
+        self.cakanie(t)
+    }
+
+    fn znova(&mut self, t: i64, so_zvukom: bool) {
+        let poloha = self.poloha_ns(t);
+        if let Err(e) = self.postav(poloha, so_zvukom) {
+            self.zlyhaj(e);
+        }
+    }
+
+    fn krok_videa(&mut self, t: i64, obnova: Option<Obnova>) -> Result<(), String> {
+        let Some(b) = &mut self.beh else { return Ok(()) };
+        let Some(d) = &mut b.dekoder else { return Ok(()) };
+        if let Some(e) = d.zlyhal() {
+            return Err(e);
+        }
+        while !b.koniec_videa && d.volno() {
+            match b.p.dalsi_paket_videa() {
+                Ok(Some(p)) => {
+                    b.chyb = 0;
+                    let len_prechod = b.p.prah_posunu().zip(p.pts_ns).is_some_and(|(prah, pts)| pts < prah);
+                    d.posli(p, len_prechod);
+                }
+                Ok(None) => {
+                    if b.p.stav(t).koniec_videa {
+                        d.koniec();
+                        b.koniec_videa = true;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    b.chyb += 1;
+                    if b.chyb >= NAJVIAC_CHYB {
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+        while let Some((id, s)) = d.vezmi() {
+            if b.p.snimka(id) == PrijatieSnimky::Caka {
+                b.snimky.insert(id, s);
+            }
+        }
+        // prvá snímka po začiatku alebo posune sa ukáže hneď, aj keď je pozastavené
+        let hned = b.caka_prvu && b.p.cakajucich_snimok() > 0;
+        let o = match obnova {
+            Some(o) => o,
+            None if hned => Obnova { monotonny_ns: t, perioda_ns: OBNOVA_NS },
+            None => return Ok(()),
+        };
+        if self.pauza && !hned {
+            return Ok(());
+        }
+        if self.pauza {
+            b.p.pokracuj(t);
+        }
+        let v = b.p.obnova(o);
+        if self.pauza {
+            b.p.pauza(t);
+        }
+        for id in &v.vynechane {
+            b.snimky.remove(id);
+            self.pocty.vynechanych += 1;
+        }
+        let Some(id) = v.zobraz else { return Ok(()) };
+        let ukazana = match b.snimky.get(&id) {
+            Some(s) => self.platno.ukaz(s)?,
+            None => true,
+        };
+        if ukazana {
+            // obraz si snímku skopíroval, dekodér môže miesto použiť znova
+            b.snimky.remove(&id);
+            self.pocty.zobrazenych += 1;
+            if std::mem::take(&mut b.caka_prvu) {
+                d.ponahla(false);
+            }
+        } else {
+            b.p.vyber_neprijaty(&v);
+        }
+        Ok(())
+    }
+
+    fn krok_zvuku(&mut self, t: i64) -> Result<(), PoruchaZvuku> {
+        let pauza = self.pauza;
+        let Some(b) = self.beh.as_mut().filter(|b| !pauza && !b.zvuk_dohral) else { return Ok(()) };
+        let Some(prud) = &mut b.prud else { return Ok(()) };
+        if t >= b.dopln_o {
+            loop {
+                let (z, od) = match &mut b.blok {
+                    Some(z) => z,
+                    prazdny => match b.p.dalsi_zvuk() {
+                        Ok(Some(z)) => {
+                            b.chyb = 0;
+                            prazdny.insert((z, 0))
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            b.chyb += 1;
+                            if b.chyb >= NAJVIAC_CHYB {
+                                return Err(PoruchaZvuku::Subor(e.to_string()));
+                            }
+                            continue;
+                        }
+                    },
+                };
+                let n = prud.zapis_hdmi(z, *od)?;
+                if n == 0 {
+                    // zásobník je plný; ďalej, až keď sa minie jeho polovica
+                    b.dopln_o = t + prud.cakanie()?.as_nanos().min(1_000_000_000) as i64;
+                    break;
+                }
+                *od += n;
+                if *od >= z.ramcov
+                    && let Some((z, _)) = b.blok.take()
+                {
+                    b.p.vrat_zvuk(z.data);
+                }
+            }
+        }
+        let stav = b.p.stav(t);
+        let koniec = stav.koniec_zvuku && b.blok.is_none();
+        if t < b.merat_o && stav.cas_ns.is_some() && !koniec {
+            return Ok(());
+        }
+        b.merat_o = t + MERANIE_NS;
+        let m = prud.meranie()?;
+        // kým zariadenie nehrá, jeho čas nič nehovorí
+        if (1..m.odovzdanych_ramcov).contains(&m.oneskorenie_ramcov) {
+            b.p.meranie_zvuku(m);
+        }
+        if koniec && m.oneskorenie_ramcov == 0 {
+            b.zvuk_dohral = true;
+            // stopa bez jediného zvuku by obraz nikdy nerozbehla
+            if m.odovzdanych_ramcov == 0 && b.dekoder.is_some() && stav.cas_ns.is_none() {
+                return Err(PoruchaZvuku::Prazdna);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fáza po kroku.
+    fn uzavri(&mut self) {
+        let Some(b) = &mut self.beh else { return };
+        let video_hotove =
+            b.dekoder.as_ref().is_none_or(|d| b.koniec_videa && d.dokoncil() && b.snimky.is_empty());
+        if video_hotove {
+            b.caka_prvu = false;
+        }
+        if video_hotove && (b.prud.is_none() || b.zvuk_dohral) {
+            self.faza = Faza::Skoncene;
+            if let Some(p) = &mut b.prud {
+                let _ = p.pauza(true);
+            }
+        } else if b.caka_prvu {
+            self.faza = Faza::Nacitava;
+        } else {
+            self.faza = if self.pauza { Faza::Pozastavene } else { Faza::Hra };
+        }
+    }
+
+    fn cakanie(&self, t: i64) -> Cakanie {
+        let Some(b) = self.beh.as_ref().filter(|_| self.faza != Faza::Skoncene) else {
+            return Cakanie::default();
+        };
+        let stav = b.p.stav(t);
+        if b.caka_prvu {
+            // zobudí dekodér, alebo sieť
+            return Cakanie {
+                najviac: Some(if stav.caka_na_udaje { CAKANIE_NA_UDAJE } else { Duration::from_millis(250) }),
+                obnovy: false,
+            };
+        }
+        if self.pauza {
+            return Cakanie::default();
+        }
+        let zvuk = b.prud.as_ref().filter(|_| !b.zvuk_dohral).map(|p| {
+            if stav.koniec_zvuku && b.blok.is_none() {
+                // zariadenie dohráva posledné rámce
+                let zostava = p.meranie().map_or(0, |m| m.oneskorenie_ramcov);
+                za((i128::from(zostava) * 1_000_000_000 / i128::from(b.frekvencia)) as i64 + 5 * MS)
+            } else if stav.cas_ns.is_none() {
+                Duration::from_millis(5)
+            } else {
+                za(b.dopln_o - t).max(Duration::from_millis(5))
+            }
+        });
+        let udaje = stav.caka_na_udaje.then_some(CAKANIE_NA_UDAJE);
+        Cakanie { najviac: [zvuk, udaje].into_iter().flatten().min(), obnovy: b.dekoder.is_some() }
+    }
+
+    pub fn pozastav(&mut self, ano: bool, t: i64) {
+        if self.faza == Faza::Skoncene {
+            // po konci sa pozastaviť nedá a pustiť znamená od začiatku
+            if !ano {
+                self.posun(0, t);
+            }
+            return;
+        }
+        if ano == self.pauza {
+            return;
+        }
+        self.pauza = ano;
+        let Some(b) = &mut self.beh else { return };
+        if ano {
+            b.p.pauza(t);
+        } else {
+            b.p.pokracuj(t);
+            b.merat_o = 0;
+        }
+        // porucha sa ohlási pri najbližšom zápise
+        if let Some(p) = &mut b.prud {
+            let _ = p.pauza(ano);
+        }
+        self.uzavri();
+    }
+
+    /// Posun na miesto od začiatku diela.
+    pub fn posun(&mut self, na_ns: i64, t: i64) {
+        let Some(b) = &mut self.beh else { return };
+        let info = b.p.info();
+        let na = na_ns.clamp(0, info.trvanie_ns.unwrap_or(i64::MAX).max(0));
+        let ciel = info.zaciatok_ns.unwrap_or(0).saturating_add(na);
+        match b.posun(ciel) {
+            Ok(()) => {
+                if let Some(p) = &mut b.prud {
+                    let _ = p.pauza(self.pauza);
+                }
+                self.faza = Faza::Nacitava;
+                self.krok(t, None);
+            }
+            Err(e) => self.zlyhaj(e),
+        }
+    }
+
+    /// 0,0 – 1,0
+    pub fn nastav_hlasitost(&mut self, h: f32) {
+        self.hlasitost = h;
+        if let Some(p) = self.beh.as_mut().and_then(|b| b.prud.as_mut()) {
+            let _ = p.hlasitost(h);
+        }
+    }
+
+    /// Iná stopa zvuku z rovnakého miesta.
+    pub fn vyber_zvuk(&mut self, stopa: usize, t: i64) {
+        self.volby.stopa_zvuku = Some(stopa);
+        self.znova(t, true);
+    }
+
+    pub fn poloha_ns(&self, t: i64) -> i64 {
+        let Some(b) = &self.beh else { return 0 };
+        let info = b.p.info();
+        let trvanie = info.trvanie_ns.unwrap_or(i64::MAX).max(0);
+        if self.faza == Faza::Skoncene && info.trvanie_ns.is_some() {
+            return trvanie;
+        }
+        let cas = b.p.stav(t).cas_ns.unwrap_or(b.ciel_ns);
+        cas.saturating_sub(info.zaciatok_ns.unwrap_or(0)).clamp(0, trvanie)
+    }
+
+    pub fn stav(&self, t: i64) -> Stav {
+        let mut s = Stav { faza: self.faza.clone(), pocty: self.pocty, ..Stav::default() };
+        if let Some(b) = &self.beh {
+            let info = b.p.info();
+            s.poloha_ns = self.poloha_ns(t);
+            s.trvanie_ns = info.trvanie_ns;
+            s.stopy = b.p.stopy().to_vec();
+            s.zvuk = info.zvuk.as_ref().map(|z| z.stopa);
+            s.video = b.dekoder.as_ref().and(info.video.as_ref()).map(|v| v.stopa);
+            s.upozornenie = b.upozornenie.clone();
+            s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
+        }
+        s
+    }
+}
+
+enum PoruchaZvuku {
+    Vystup(ChybaZvuku),
+    Subor(String),
+    /// stopa zvuku nič neobsahuje
+    Prazdna,
+}
+
+impl From<ChybaZvuku> for PoruchaZvuku {
+    fn from(e: ChybaZvuku) -> Self {
+        Self::Vystup(e)
+    }
+}
+
+impl<D: Dekoder> Beh<D> {
+    /// Posun na čas `ciel` časovej osi média.
+    fn posun(&mut self, ciel: i64) -> Result<(), String> {
+        self.p.posun(ciel, Posun::Presny).map_err(|e| e.to_string())?;
+        self.snimky.clear();
+        self.koniec_videa = false;
+        self.blok = None;
+        self.zvuk_dohral = false;
+        self.dopln_o = 0;
+        self.merat_o = 0;
+        self.ciel_ns = ciel;
+        self.chyb = 0;
+        if let Some(d) = &mut self.dekoder {
+            d.posun();
+            d.ponahla(true);
+            self.caka_prvu = true;
+        }
+        if let Some(p) = &mut self.prud {
+            p.zahod().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod skusky;

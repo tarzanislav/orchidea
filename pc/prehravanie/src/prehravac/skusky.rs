@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Slučka prehrávača s vlastným časom: umelý súbor, zvuková karta s vlastným kryštálom a obrazovka 60 Hz.
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use orchidea_jadro::{Vysledok, Zlomok};
+use orchidea_media::kontajner::FormatKontajnera;
+use orchidea_media::paket::Paket;
+use orchidea_media::r5::{FormatVzoriekHdmi, MeranieZvuku, NastavenieHdmi, PaketVidea};
+use orchidea_media::stopa::{CisloPcm, Kodek, ParametreZvuku, PopisPcm, PoradieBajtov};
+use orchidea_media::zvuk::RozlozenieKanalov;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+const S: i64 = 1_000_000_000;
+const HZ: i64 = 48_000;
+const RAMCOV: i64 = 1024;
+const OBNOVA: i64 = 16_666_667;
+const TRVANIE: i64 = 10 * S;
+
+fn cas_snimky(n: i64) -> i64 {
+    n * 1_001 * S / 24_000
+}
+
+/// Film 23,976 snímok za sekundu, kľúčová snímka každé 2 s, a zvuk PCM.
+#[derive(Debug)]
+struct Subor {
+    stopy: Vec<Stopa>,
+    snimka: Option<i64>,
+    zvuk: Option<i64>,
+    /// stopa zvuku je, ale prázdna
+    nemy: bool,
+}
+
+const KLUC: i64 = 48;
+
+impl Subor {
+    fn novy(video: bool, zvuk: bool, nemy: bool) -> Self {
+        let ns = Zlomok::novy(1, S as u64).unwrap();
+        let mut stopy = Vec::new();
+        if video {
+            stopy.push(Stopa::nova(1, Kodek::H264, ns));
+        }
+        if zvuk {
+            let pcm = PopisPcm {
+                bitov: 16,
+                bajtov: 2,
+                poradie: PoradieBajtov::MaloKoncove,
+                cislo: CisloPcm::SoZnamienkom,
+            };
+            let mut z = Stopa::nova(2, Kodek::Pcm(pcm), ns);
+            z.zvuk = Some(ParametreZvuku {
+                frekvencia: HZ as u32,
+                kanalov: 2,
+                rozlozenie: RozlozenieKanalov::STEREO,
+                bitov: Some(16),
+            });
+            stopy.push(z);
+        }
+        Self { stopy, snimka: video.then_some(0), zvuk: (zvuk && !nemy).then_some(0), nemy }
+    }
+}
+
+impl Kontajner for Subor {
+    fn format(&self) -> FormatKontajnera {
+        FormatKontajnera::Matroska
+    }
+    fn stopy(&self) -> &[Stopa] {
+        &self.stopy
+    }
+    fn trvanie_ns(&self) -> Option<i64> {
+        Some(TRVANIE)
+    }
+    fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        let v = self.snimka.map(cas_snimky).filter(|&t| t < TRVANIE);
+        let z = self.zvuk.map(|n| n * RAMCOV * S / HZ).filter(|&t| t < TRVANIE);
+        let paket = |stopa, data, pts| Paket { stopa, data, pts: Some(pts), ..Paket::default() };
+        Ok(match (v, z) {
+            (Some(v), z) if z.is_none_or(|z| v <= z) => {
+                let n = self.snimka.unwrap();
+                self.snimka = Some(n + 1);
+                let mut p = paket(0, vec![0, 0, 0, 1, 0x65], v);
+                p.data.extend(n.to_le_bytes());
+                p.klucovy = n % KLUC == 0;
+                Some(p)
+            }
+            (_, Some(z)) => {
+                self.zvuk = self.zvuk.map(|n| n + 1);
+                let mut p = paket(self.stopy.len() - 1, vec![0; RAMCOV as usize * 4], z);
+                p.klucovy = true;
+                Some(p)
+            }
+            _ => None,
+        })
+    }
+    fn posun(&mut self, ciel: i64, _: Posun) -> Vysledok<i64> {
+        let mut n = 0;
+        while cas_snimky(n + KLUC) <= ciel {
+            n += KLUC;
+        }
+        let t = cas_snimky(n);
+        self.snimka = self.snimka.map(|_| n);
+        self.zvuk = (self.zvuk.is_some() && !self.nemy).then_some(t * HZ / S / RAMCOV);
+        Ok(t)
+    }
+}
+
+/// Zvuková karta: beží o 80 milióntin rýchlejšie než hodiny počítača a zvuk pustí 12 ms po spustení.
+#[derive(Default)]
+struct Karta {
+    teraz: Rc<Cell<i64>>,
+    zapisanych: i64,
+    zahranych: f64,
+    naposledy: i64,
+    bezi: bool,
+    /// kedy sa má výstup odpojiť
+    odpoji_sa: Option<i64>,
+    /// (čas, rámec) pre každé spustenie – kde v čase zaznel ktorý rámec
+    prvy_pts: Rc<Cell<Option<i64>>>,
+}
+
+impl Karta {
+    fn obnov(&mut self) {
+        let t = self.teraz.get();
+        if self.bezi && t > self.naposledy {
+            let pribudlo = (t - self.naposledy) as f64 * HZ as f64 / S as f64 * 1.000_08;
+            self.zahranych = (self.zahranych + pribudlo).min(self.zapisanych as f64);
+        }
+        self.naposledy = self.naposledy.max(t);
+    }
+    fn zije(&self) -> Result<(), ChybaZvuku> {
+        let mrtva = self.odpoji_sa.is_some_and(|o| self.teraz.get() >= o);
+        if mrtva { Err(ChybaZvuku::ZmenaVystupu) } else { Ok(()) }
+    }
+}
+
+struct Zariadenie(Rc<RefCell<Karta>>);
+
+impl Prud for Zariadenie {
+    fn zapis_hdmi(&mut self, z: &ZvukHdmi, od: usize) -> Result<usize, ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
+        k.zije()?;
+        k.obnov();
+        if k.zapisanych == 0 {
+            k.prvy_pts.set(z.pts_ns);
+        }
+        let volne = HZ / 2 - (k.zapisanych - k.zahranych as i64);
+        let n = ((z.ramcov - od) as i64).min(volne).max(0);
+        k.zapisanych += n;
+        if !k.bezi {
+            k.bezi = true;
+            k.naposledy = k.teraz.get() + 12 * MS;
+        }
+        Ok(n as usize)
+    }
+    fn cakanie(&self) -> Result<Duration, ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
+        k.obnov();
+        let navyse = k.zapisanych - k.zahranych as i64 - HZ / 4;
+        Ok(za(navyse * S / HZ))
+    }
+    fn meranie(&self) -> Result<MeranieZvuku, ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
+        k.zije()?;
+        k.obnov();
+        Ok(MeranieZvuku {
+            odovzdanych_ramcov: k.zapisanych as u64,
+            oneskorenie_ramcov: (k.zapisanych - k.zahranych as i64) as u64,
+            monotonny_ns: k.teraz.get(),
+        })
+    }
+    fn pauza(&mut self, ano: bool) -> Result<(), ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
+        k.obnov();
+        k.bezi = !ano && k.zapisanych > 0;
+        Ok(())
+    }
+    fn zahod(&mut self) -> Result<(), ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
+        (k.zapisanych, k.zahranych, k.bezi) = (0, 0.0, false);
+        Ok(())
+    }
+    fn hlasitost(&mut self, _: f32) -> Result<(), ChybaZvuku> {
+        Ok(())
+    }
+}
+
+/// Výstupy, ktoré má počítač postupne k dispozícii; `None` = žiadny.
+struct Vystupy {
+    karty: VecDeque<Option<Rc<RefCell<Karta>>>>,
+    teraz: Option<Rc<RefCell<Karta>>>,
+}
+
+impl Zvukovka for Vystupy {
+    fn najdi(&mut self) -> Result<SchopnostiHdmi, ChybaZvuku> {
+        self.teraz = self.karty.pop_front().flatten();
+        self.teraz.as_ref().ok_or(ChybaZvuku::ZiadnyVystup)?;
+        Ok(SchopnostiHdmi {
+            formaty: vec![FormatVzoriekHdmi::S16Le],
+            max_kanalov: 2,
+            frekvencie: vec![HZ as u32],
+            max_bitov: 16,
+            ..SchopnostiHdmi::default()
+        })
+    }
+    fn otvor(&mut self, _: &NastavenieHdmi) -> Result<Box<dyn Prud>, ChybaZvuku> {
+        Ok(Box::new(Zariadenie(self.teraz.clone().ok_or(ChybaZvuku::ZiadnyVystup)?)))
+    }
+    fn zmenila_sa(&self) -> bool {
+        false
+    }
+}
+
+/// Dekodér, ktorý má snímky hneď; naraz ich drží najviac osem.
+#[derive(Default)]
+struct Hned {
+    ponahla: Rc<Cell<bool>>,
+    hotove: VecDeque<(u64, (i64, Rc<()>))>,
+    zive: Rc<()>,
+    koniec: bool,
+}
+
+impl Dekoder for Hned {
+    type Snimka = (i64, Rc<()>);
+    fn volno(&self) -> bool {
+        Rc::strong_count(&self.zive) < 9
+    }
+    fn posli(&mut self, p: PaketVidea, _: bool) {
+        let n = i64::from_le_bytes(p.data[p.data.len() - 8..].try_into().unwrap());
+        self.hotove.push_back((p.id, (n, self.zive.clone())));
+    }
+    fn vezmi(&mut self) -> Option<(u64, Self::Snimka)> {
+        self.hotove.pop_front()
+    }
+    fn koniec(&mut self) {
+        self.koniec = true;
+    }
+    fn dokoncil(&self) -> bool {
+        self.koniec && self.hotove.is_empty()
+    }
+    fn posun(&mut self) {
+        self.hotove.clear();
+        self.koniec = false;
+    }
+    fn ponahla(&mut self, ano: bool) {
+        self.ponahla.set(ano);
+    }
+    fn zlyhal(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Zapisuje, ktorá snímka sa kedy ukázala.
+#[derive(Default)]
+struct Zapis(Vec<(i64, i64)>, i64);
+
+impl Platno<(i64, Rc<()>)> for Zapis {
+    fn ukaz(&mut self, s: &(i64, Rc<()>)) -> Result<bool, String> {
+        self.0.push((self.1, s.0));
+        Ok(true)
+    }
+}
+
+struct Pokus {
+    s: Slucka<Hned, Zapis>,
+    teraz: Rc<Cell<i64>>,
+    karta: Rc<RefCell<Karta>>,
+    /// dekodér zobudí slučku po každom pakete
+    ponahla: Rc<Cell<bool>>,
+    krokov: u32,
+}
+
+impl Pokus {
+    fn novy(subor: fn() -> Subor, karty: Vec<bool>, odpoji_sa: Option<i64>) -> Self {
+        let teraz = Rc::new(Cell::new(100 * S));
+        let mut zoznam = VecDeque::new();
+        for (i, je) in karty.iter().enumerate() {
+            let k =
+                Karta { teraz: teraz.clone(), odpoji_sa: odpoji_sa.filter(|_| i == 0), ..Karta::default() };
+            zoznam.push_back(je.then(|| Rc::new(RefCell::new(k))));
+        }
+        let karta = zoznam.iter().flatten().next_back().cloned().unwrap_or_default();
+        let ponahla = Rc::new(Cell::new(false));
+        let pd = ponahla.clone();
+        let mut s = Slucka::nova(
+            Box::new(move || Ok(Box::new(subor()) as Box<dyn Kontajner>)),
+            Box::new(Vystupy { karty: zoznam, teraz: None }),
+            Box::new(move |_| {
+                pd.set(true);
+                Ok(Hned { ponahla: pd.clone(), ..Hned::default() })
+            }),
+            Zapis::default(),
+            VolbyPrehravania::default(),
+        );
+        s.zacni(0, teraz.get());
+        Self { s, teraz, karta, ponahla, krokov: 0 }
+    }
+
+    /// Beží, kým neprejde `ns` alebo slučka nezaspí až do udalosti.
+    fn bez(&mut self, ns: i64) -> Cakanie {
+        let koniec = self.teraz.get() + ns;
+        let mut c = Cakanie { najviac: Some(Duration::ZERO), obnovy: false };
+        loop {
+            let t = self.teraz.get();
+            let vidno = (t / OBNOVA + 1) * OBNOVA;
+            let na_obnovu = c.obnovy.then(|| vidno - t);
+            let paket = self.ponahla.get().then_some(2 * MS);
+            let spanok = [c.najviac.map(|d| d.as_nanos() as i64), paket].into_iter().flatten().min();
+            let Some(cakaj) = [na_obnovu, spanok].into_iter().flatten().min() else {
+                self.teraz.set(koniec);
+                return c;
+            };
+            if t + cakaj > koniec {
+                self.teraz.set(koniec);
+                return c;
+            }
+            // zobudí sa tesne po obnove a stihne ďalšiu
+            let t = t + cakaj;
+            self.teraz.set(t);
+            let o =
+                (Some(cakaj) == na_obnovu).then(|| Obnova { monotonny_ns: t + OBNOVA, perioda_ns: OBNOVA });
+            self.s.platno.1 = o.map_or(t, |o| o.monotonny_ns);
+            c = self.s.krok(t, o);
+            self.krokov += 1;
+        }
+    }
+
+    fn poloha_ms(&self) -> i64 {
+        self.s.poloha_ns(self.teraz.get()) / MS
+    }
+
+    fn snimky(&mut self) -> Vec<(i64, i64)> {
+        std::mem::take(&mut self.s.platno.0)
+    }
+}
+
+fn film() -> Subor {
+    Subor::novy(true, true, false)
+}
+
+#[test]
+fn film_zahra_vsetko_a_obraz_sedi_so_zvukom() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(5 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra);
+    // čo práve znie podľa karty a čo je vidno
+    let znie = {
+        let mut k = x.karta.borrow_mut();
+        k.obnov();
+        k.zahranych * 1e9 / HZ as f64
+    };
+    let (kedy, n) = *x.s.platno.0.last().unwrap();
+    let zvuk_pri_snimke = znie - (x.teraz.get() - kedy) as f64;
+    let rozdiel = cas_snimky(n) as f64 - zvuk_pri_snimke;
+    assert!(rozdiel.abs() < 0.625 * OBNOVA as f64 + 2e6, "obraz oproti zvuku {rozdiel} ns");
+    x.bez(6 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!(stav.faza, Faza::Skoncene);
+    assert_eq!((stav.poloha_ns, stav.pocty.vynechanych, stav.pocty.skokov_hodin), (TRVANIE, 0, 0));
+    let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
+    assert_eq!(videne, (0..240).collect::<Vec<_>>());
+}
+
+#[test]
+fn pozastavene_nic_neberie() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(3 * S);
+    x.s.pozastav(true, x.teraz.get());
+    let (poloha, videl) = (x.poloha_ms(), x.snimky().len());
+    assert!(videl > 60);
+    x.krokov = 0;
+    let c = x.bez(20 * S);
+    assert_eq!((c, x.krokov), (Cakanie::default(), 1), "po jednom kroku spí až do príkazu");
+    assert_eq!((x.poloha_ms(), x.snimky().len()), (poloha, 0));
+    x.s.pozastav(false, x.teraz.get());
+    x.bez(S);
+    assert!((x.poloha_ms() - poloha - 1000).abs() < 40, "{} → {}", poloha, x.poloha_ms());
+    let s = x.snimky();
+    assert!((23..=25).contains(&s.len()) && s.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+}
+
+#[test]
+fn posun_na_presne_miesto() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(S);
+    x.snimky();
+    x.s.posun(7 * S + 300 * MS, x.teraz.get());
+    x.bez(S);
+    let s = x.snimky();
+    let prva = cas_snimky(s[0].1);
+    assert!((7_300 * MS..7_342 * MS).contains(&prva), "prvá snímka {prva}");
+    assert_eq!(x.karta.borrow().prvy_pts.get(), Some(7_300 * MS), "zvuk od tej istej chvíle");
+    assert!((x.poloha_ms() - 8_290).abs() < 40, "{}", x.poloha_ms());
+    // za koniec sa posunúť nedá
+    x.s.posun(99 * S, x.teraz.get());
+    x.bez(S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+    // pustiť po konci = od začiatku
+    x.snimky();
+    x.s.pozastav(false, x.teraz.get());
+    x.bez(S);
+    let s = x.snimky();
+    assert!(s[0].1 == 0 && s.len() > 20, "{} snímok", s.len());
+}
+
+#[test]
+fn posun_v_pauze_ukaze_snimku_a_mlci() {
+    for zvuk in [true, false] {
+        let subor = if zvuk { film } else { || Subor::novy(true, false, false) };
+        let mut x = Pokus::novy(subor, vec![true], None);
+        x.bez(S);
+        x.s.pozastav(true, x.teraz.get());
+        x.snimky();
+        x.s.posun(4 * S, x.teraz.get());
+        x.bez(S);
+        assert_eq!(x.s.krok(x.teraz.get(), None), Cakanie::default(), "zvuk {zvuk}: ďalej spí");
+        let s = x.snimky();
+        assert_eq!(s.len(), 1, "zvuk {zvuk}");
+        assert_eq!(cas_snimky(s[0].1) / S, 4);
+        let stav = x.s.stav(x.teraz.get());
+        assert_eq!(stav.faza, Faza::Pozastavene);
+        assert!((stav.poloha_ns - 4 * S).abs() < 42 * MS, "zvuk {zvuk}: {}", stav.poloha_ns);
+        assert_eq!(x.karta.borrow().zapisanych, 0);
+        x.s.pozastav(false, x.teraz.get());
+        x.bez(S);
+        assert!((x.poloha_ms() - 5_000).abs() < 50, "zvuk {zvuk}: {}", x.poloha_ms());
+    }
+}
+
+#[test]
+fn odpojene_sluchadla() {
+    // výstup zmizne po 3 s, ďalší je pripravený
+    let mut x = Pokus::novy(film, vec![true, true], Some(103 * S));
+    x.bez(6 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra);
+    assert!((x.poloha_ms() - 5_980).abs() < 150, "{}", x.poloha_ms());
+    assert!(x.karta.borrow().zapisanych > 2 * HZ);
+    // žiadny ďalší nie je: film ide bez zvuku a povie to
+    let mut x = Pokus::novy(film, vec![true, false], Some(103 * S));
+    x.bez(6 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.upozornenie), (Faza::Hra, Some(ChybaZvuku::ZiadnyVystup.to_string())));
+    assert!((x.poloha_ms() - 5_980).abs() < 150, "{}", x.poloha_ms());
+    x.bez(6 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+}
+
+#[test]
+fn samotny_zvuk_budi_malokedy() {
+    let mut x = Pokus::novy(|| Subor::novy(false, true, false), vec![true], None);
+    x.bez(S);
+    x.krokov = 0;
+    let c = x.bez(4 * S);
+    assert!(!c.obnovy && x.krokov <= 20, "{} budení za 4 s", x.krokov);
+    x.bez(6 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+    // bez výstupu sa zvuk prehrať nedá
+    let x = Pokus::novy(|| Subor::novy(false, true, false), vec![], None);
+    assert_eq!(x.s.stav(0).faza, Faza::Chyba(ChybaZvuku::ZiadnyVystup.to_string()));
+}
+
+#[test]
+fn prazdna_stopa_zvuku_obraz_nezastavi() {
+    let mut x = Pokus::novy(|| Subor::novy(true, true, true), vec![true], None);
+    x.bez(12 * S);
+    assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+    assert!(x.snimky().len() >= 240);
+}

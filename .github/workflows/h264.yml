@@ -415,7 +415,9 @@ jobs:
           mapfile -t t < <(find toky -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
             -o -iname '*.26l' -o -iname '*.jvt' -o -iname '*.bit' \) | sort)
           target/release/examples/h264_priprava "${t[@]}" > priprava.txt 2> priprava-rozdiely.txt || zle=1
-          echo "PRÍPRAVA: $(grep -c '^ZHODA' priprava.txt) zhodných z ${#t[@]} tokov, s poľami $(grep '^ZHODA' priprava.txt | grep -vc '(polí 0)')" \
+          pocet() { grep -c "^$1" priprava.txt || true; }
+          echo "PRÍPRAVA: $(pocet ZHODA) zhodných z ${#t[@]} tokov, s poľami $(grep '^ZHODA' priprava.txt | grep -vc '(polí 0)' || true)," \
+            "len softvérom $(pocet SOFTVÉR), mimo rozsahu $(pocet MIMO), nezhodných $(pocet NEZHODA)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           grep -v '^ZHODA' priprava.txt || true
           head -c 20000 priprava-rozdiely.txt
