@@ -28,9 +28,10 @@ const FORMAT: &str = "vymena-stav";
 /// Záznam sa na serveri obnoví aj bez zmeny (server maže po 90 dňoch, dohoda je aspoň raz za 30).
 const OBNOV_PO_S: i64 = 20 * 86_400;
 /// Ako často sa prečíta všetko; každý program k tomu pridá vlastný posun do [`UPLNE_POSUN_S`], aby sa počítače
-/// nepýtali naraz.
+/// nepýtali naraz. Služba to žiada najneskôr 30 hodín po poslednom dokončenom; hodina navyše je na odstup
+/// medzi kolami a na samotné čítanie.
 const UPLNE_PO_S: i64 = 86_400;
-const UPLNE_POSUN_S: i64 = 6 * 3600;
+const UPLNE_POSUN_S: i64 = 5 * 3600;
 /// Koľko vlastných zmazaných mien sa pamätá.
 const NAJVIAC_ZMAZANYCH: usize = 4000;
 /// Predlžovanie odstupu po poruche: 1, 2, 4 … najviac 30 minút.
