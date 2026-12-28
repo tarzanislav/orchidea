@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Titulky zo súboru: pakety stopy na udalosti s časom. Textové kreslí stránka, slučka jej dá vždy najbližšie.
+//! Titulky zo súboru: pakety stopy na udalosti s časom. Textové (aj teletext) kreslí stránka, slučka jej dá vždy najbližšie.
 //! Obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí prehrávač priamo do snímky, ku ktorej patria.
 
+use super::teletext::Teletext;
 use crate::vystup::ObrazoveTitulky;
 use orchidea_formaty::dvb_titulky::DekoderDvb;
 use orchidea_formaty::pgs::{DekoderPgs, Zobrazenie, segmenty_bloku};
+use orchidea_formaty::teletext::strana_titulkov;
 use orchidea_media::prehravanie::PaketTitulkov;
 use orchidea_media::stopa::{Kodek, Stopa};
 use orchidea_media::titulky::ass::{HlavickaAss, rozober_hlavicku};
@@ -37,6 +39,16 @@ pub fn je_hore(t: &Titulok) -> bool {
             None => false,
         },
     }
+}
+
+/// Čo o stope titulkov napísať človeku: druh a jazyk. `None` = také titulky prehrávač nevie.
+pub fn popis(s: &Stopa) -> Option<(String, Option<String>)> {
+    StopaTitulkov::nova(0, s)?;
+    Some(match strana_titulkov(&s.konfiguracia).filter(|_| s.je_teletext()) {
+        Some((cislo, jazyk)) => (format!("teletext {cislo}"), Some(jazyk)),
+        None if s.je_teletext() => ("teletext".into(), s.jazyk.clone()),
+        None => (s.kodek.meno(), s.jazyk.clone()),
+    })
 }
 
 #[derive(Debug)]
@@ -79,6 +91,7 @@ impl Dekoder {
 #[derive(Debug)]
 enum Druh {
     Text { ass: Option<HlavickaAss>, udalosti: Box<Titulky> },
+    Teletext(Box<Teletext>),
     Obraz { dekoder: Dekoder, fronta: VecDeque<Zmena>, zmaz_ns: Option<i64> },
 }
 
@@ -104,6 +117,12 @@ impl StopaTitulkov {
             }
             Kodek::Pgs => obraz(Dekoder::Pgs(Box::default())),
             Kodek::DvbTitulky => obraz(Dekoder::Dvb(DekoderDvb::novy(&s.konfiguracia))),
+            // teletext bez strany s titulkami (len správy a program); bez zoznamu strán sa to ukáže, až keď príde
+            _ if s.je_teletext()
+                && (s.konfiguracia.is_empty() || strana_titulkov(&s.konfiguracia).is_some()) =>
+            {
+                Druh::Teletext(Box::new(Teletext::novy(&s.konfiguracia)))
+            }
             _ => return None,
         };
         Some(Self { index, druh })
@@ -121,6 +140,7 @@ impl StopaTitulkov {
                         pribudlo |= udalosti.vloz(t);
                     }
                 }
+                Druh::Teletext(x) => pribudlo |= x.paket(&p.data, od),
                 Druh::Obraz { dekoder, fronta, .. } => {
                     fronta.extend(dekoder.paket(&p.data, od));
                     let navyse = fronta.len().saturating_sub(NAJVIAC_OBRAZOV);
@@ -136,6 +156,9 @@ impl StopaTitulkov {
         match &self.druh {
             Druh::Text { udalosti, .. } => {
                 udalosti.udalosti.iter().filter(|u| u.do_ns > t_ns).take(NAJVIAC).cloned().collect()
+            }
+            Druh::Teletext(x) => {
+                x.udalosti.iter().filter(|u| u.do_ns > t_ns).take(NAJVIAC).cloned().collect()
             }
             Druh::Obraz { .. } => Vec::new(),
         }
@@ -156,14 +179,19 @@ impl StopaTitulkov {
     }
 
     pub fn uprac(&mut self, t_ns: i64) {
-        if let Druh::Text { udalosti, .. } = &mut self.druh {
-            udalosti.zahod_skoncene(t_ns - NECHAT_NS);
+        match &mut self.druh {
+            Druh::Text { udalosti, .. } => {
+                udalosti.zahod_skoncene(t_ns - NECHAT_NS);
+            }
+            Druh::Teletext(x) => x.udalosti.retain(|u| u.do_ns >= t_ns - NECHAT_NS),
+            Druh::Obraz { .. } => {}
         }
     }
 
     pub fn posun(&mut self) {
         match &mut self.druh {
             Druh::Text { udalosti, .. } => udalosti.udalosti.clear(),
+            Druh::Teletext(x) => x.posun(),
             Druh::Obraz { dekoder, fronta, zmaz_ns } => {
                 match dekoder {
                     Dekoder::Pgs(p) => **p = DekoderPgs::novy(),

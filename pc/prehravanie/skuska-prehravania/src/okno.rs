@@ -8,7 +8,7 @@ use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
 use orchidea_prehravanie::meranie::zatazenie;
-use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou};
+use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
@@ -172,6 +172,12 @@ fn pre_stranku(s: &Stav) -> Value {
         });
         v.collect::<Vec<_>>()
     };
+    // titulky, ktoré prehrávač nevie, sa neponúkajú
+    let titulky = s.stopy.iter().enumerate().filter_map(|(i, x)| {
+        let (podrobnosti, jazyk) = popis(x)?;
+        let meno = x.meno.clone().or(jazyk);
+        Some(json!({ "id": i, "meno": meno, "podrobnosti": podrobnosti, "oznacena": s.titulky == Some(i) }))
+    });
     let texty = s.texty.iter().map(|t| {
         json!({
             "od_ms": t.od_ns / 1_000_000,
@@ -187,7 +193,7 @@ fn pre_stranku(s: &Stav) -> Value {
         "poloha_ms": s.poloha_ns / 1_000_000,
         "trvanie_ms": s.trvanie_ns.map(|t| t / 1_000_000),
         "zvuky": stopy(DruhStopy::Zvuk, s.zvuk),
-        "titulky": stopy(DruhStopy::Titulky, s.titulky),
+        "titulky": titulky.collect::<Vec<_>>(),
         "texty": texty.collect::<Vec<_>>(),
         "obraz": s.video.and_then(|v| s.stopy.get(v)?.video).map(|v| format!("{} × {}", v.sirka, v.vyska)),
         "upozornenie": s.upozornenie,

@@ -513,6 +513,15 @@
       "verzia": "V1.5.1 (2014-01), prečítaná 28. 12. 2026"
     },
     {
+      "meno": "ETSI EN 300 706 V1.2.1 (2003-04) – Enhanced Teletext specification a ETSI EN 300 472 V1.4.1 (2017-04) – teletext v bitových tokoch DVB",
+      "trieda": "B",
+      "licencia": "normy ETSI, voľne na čítanie na etsi.org – nič sa neprevzalo (len znalosť kódovania a hodnôt)",
+      "kde": "nie sú v repozitári ani v programe – podľa noriem je vlastnými slovami napísaný modul formaty/src/teletext.rs (B, prehrávanie vo Windows); cudzí kód (libzvbi, FFmpeg ani iné knižnice) sa nečítal",
+      "ucel": "teletextové titulky televízneho vysielania: ochranné kódy, hlavička strany, riadiace znaky, národné sady znakov a doplnky X/26; sady znakov, ktoré sú v norme len ako obrázky, overuje libzvbi cez FFmpeg ako nezávislý rozhodca (pc/prehravanie/nastroje/teletext_rozhodca.py)",
+      "posudenie_charty": "verejné telekomunikačné normy bez vojenského účelu; slúžia na prístupnosť vysielania (titulky aj pre nepočujúcich)",
+      "verzia": "V1.2.1 (2003-04) a V1.4.1 (2017-04), prečítané 28. 12. 2026"
+    },
+    {
       "meno": "J. Meeus, Astronomical Algorithms (2. vyd., Willmann-Bell 1998), kap. 8 a 27; F. Espenak a J. Meeus, Polynomial Expressions for Delta T (NASA 2006)",
       "trieda": "B",
       "licencia": "publikované vzorce a koeficienty (vedecká publikácia, fakty) – kód je vlastný, nič sa neprevzalo",

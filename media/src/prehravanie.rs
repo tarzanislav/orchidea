@@ -848,7 +848,7 @@ impl Prehravanie {
             }
         }
         let Some(i) = index else { return true };
-        let Some(s) = self.k.stopy().get(i).filter(|s| s.druh == DruhStopy::Titulky) else { return false };
+        let Some(s) = self.k.stopy().get(i).filter(|s| s.su_titulky()) else { return false };
         let mut fronta = VecDeque::new();
         let mut zvysok = VecDeque::new();
         for (j, p) in self.zasoba_titulkov.drain(..) {

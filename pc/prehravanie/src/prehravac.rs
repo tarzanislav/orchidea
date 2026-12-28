@@ -21,6 +21,7 @@ use vopred::Vopred;
 use zive::Zive;
 
 mod strata;
+mod teletext;
 pub mod titulky;
 mod vopred;
 mod zive;
