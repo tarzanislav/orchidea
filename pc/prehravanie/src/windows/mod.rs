@@ -2,13 +2,16 @@
 //! Volania systému Windows. Nebezpečný kód je len tu; navonok sú bezpečné typy.
 
 pub mod bdenie;
+pub mod budik;
 pub mod cas;
 pub mod dekoder;
 pub mod grafika;
 pub mod h264;
 pub mod moznosti;
 pub mod obraz;
+pub mod platno;
 pub mod plocha;
+pub mod prehravac;
 pub mod premietac;
 pub mod shader;
 pub mod vzor;

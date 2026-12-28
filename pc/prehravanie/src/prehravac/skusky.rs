@@ -114,6 +114,7 @@ struct Karta {
     zahranych: f64,
     naposledy: i64,
     bezi: bool,
+    podteceni: u32,
     /// kedy sa má výstup odpojiť
     odpoji_sa: Option<i64>,
     /// (čas, rámec) pre každé spustenie – kde v čase zaznel ktorý rámec
@@ -147,6 +148,7 @@ impl Prud for Zariadenie {
         }
         let volne = HZ / 2 - (k.zapisanych - k.zahranych as i64);
         let n = ((z.ramcov - od) as i64).min(volne).max(0);
+        k.podteceni += u32::from(k.bezi && k.zapisanych == k.zahranych as i64);
         k.zapisanych += n;
         if !k.bezi {
             k.bezi = true;
@@ -180,6 +182,9 @@ impl Prud for Zariadenie {
         let mut k = self.0.borrow_mut();
         (k.zapisanych, k.zahranych, k.bezi) = (0, 0.0, false);
         Ok(())
+    }
+    fn podteceni(&self) -> u32 {
+        self.0.borrow().podteceni
     }
     fn hlasitost(&mut self, _: f32) -> Result<(), ChybaZvuku> {
         Ok(())
@@ -219,6 +224,9 @@ struct Hned {
     hotove: VecDeque<(u64, (i64, Rc<()>))>,
     zive: Rc<()>,
     koniec: bool,
+    /// po stej snímke už nepôjde
+    pokazi_sa: bool,
+    pokazeny: bool,
 }
 
 impl Dekoder for Hned {
@@ -228,7 +236,10 @@ impl Dekoder for Hned {
     }
     fn posli(&mut self, p: PaketVidea, _: bool) {
         let n = i64::from_le_bytes(p.data[p.data.len() - 8..].try_into().unwrap());
-        self.hotove.push_back((p.id, (n, self.zive.clone())));
+        self.pokazeny |= self.pokazi_sa && n == 100;
+        if !self.pokazeny {
+            self.hotove.push_back((p.id, (n, self.zive.clone())));
+        }
     }
     fn vezmi(&mut self) -> Option<(u64, Self::Snimka)> {
         self.hotove.pop_front()
@@ -247,7 +258,7 @@ impl Dekoder for Hned {
         self.ponahla.set(ano);
     }
     fn zlyhal(&self) -> Option<String> {
-        None
+        self.pokazeny.then(|| "karta prestala odpovedať".into())
     }
 }
 
@@ -273,6 +284,10 @@ struct Pokus {
 
 impl Pokus {
     fn novy(subor: fn() -> Subor, karty: Vec<bool>, odpoji_sa: Option<i64>) -> Self {
+        Self::s_dekoderom(subor, karty, odpoji_sa, false)
+    }
+
+    fn s_dekoderom(subor: fn() -> Subor, karty: Vec<bool>, odpoji_sa: Option<i64>, pokazi_sa: bool) -> Self {
         let teraz = Rc::new(Cell::new(100 * S));
         let mut zoznam = VecDeque::new();
         for (i, je) in karty.iter().enumerate() {
@@ -286,9 +301,9 @@ impl Pokus {
         let mut s = Slucka::nova(
             Box::new(move || Ok(Box::new(subor()) as Box<dyn Kontajner>)),
             Box::new(Vystupy { karty: zoznam, teraz: None }),
-            Box::new(move |_| {
+            Box::new(move |_, zlyhalo| {
                 pd.set(true);
-                Ok(Hned { ponahla: pd.clone(), ..Hned::default() })
+                Ok(Hned { ponahla: pd.clone(), pokazi_sa: pokazi_sa && zlyhalo == 0, ..Hned::default() })
             }),
             Zapis::default(),
             VolbyPrehravania::default(),
@@ -357,7 +372,8 @@ fn film_zahra_vsetko_a_obraz_sedi_so_zvukom() {
     x.bez(6 * S);
     let stav = x.s.stav(x.teraz.get());
     assert_eq!(stav.faza, Faza::Skoncene);
-    assert_eq!((stav.poloha_ns, stav.pocty.vynechanych, stav.pocty.skokov_hodin), (TRVANIE, 0, 0));
+    let p = stav.pocty;
+    assert_eq!((stav.poloha_ns, p.vynechanych, p.skokov_hodin, p.podteceni), (TRVANIE, 0, 0, 0));
     let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
     assert_eq!(videne, (0..240).collect::<Vec<_>>());
 }
@@ -466,4 +482,15 @@ fn prazdna_stopa_zvuku_obraz_nezastavi() {
     x.bez(12 * S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
     assert!(x.snimky().len() >= 240);
+}
+
+#[test]
+fn karta_zlyha_a_film_pokracuje_procesorom() {
+    let mut x = Pokus::s_dekoderom(film, vec![true, true], None, true);
+    x.bez(12 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.upozornenie), (Faza::Skoncene, None));
+    let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
+    assert!(videne.windows(2).all(|w| (0..=1).contains(&(w[1] - w[0]))), "nič nechýba: {videne:?}");
+    assert_eq!(videne.last(), Some(&239));
 }

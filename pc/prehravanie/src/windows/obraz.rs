@@ -159,6 +159,10 @@ impl KresleneVideo {
         self.rozmer
     }
 
+    pub fn je_z_karty(&self) -> bool {
+        matches!(self.zdroj, Zdroj::Karta(_))
+    }
+
     /// Prevezme snímku dekodéra karty (kópia v karte); potom sa jej miesto môže pustiť.
     pub fn nahraj_z_karty(&self, k: &ID3D11DeviceContext, d: &Dekoder, miesto: u8) {
         let Zdroj::Karta(t) = &self.zdroj else { return };

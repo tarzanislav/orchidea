@@ -414,6 +414,9 @@ impl Prud for PrudZvuku {
     fn zahod(&mut self) -> Vysledok<()> {
         Self::zahod(self)
     }
+    fn podteceni(&self) -> u32 {
+        Self::podteceni(self)
+    }
     fn hlasitost(&mut self, h: f32) -> Vysledok<()> {
         Self::hlasitost(self, h)
     }

@@ -8,17 +8,19 @@
 //! * [`Sposob::Kompozicia`] – vrstva DirectComposition priamo v okne programu, za jeho podradenými oknami;
 //! * [`Sposob::Podokno`] – samostatné podradené okno úplne naspodku.
 //!
-//! Plochu vytvára, posúva a ruší len hlavné vlákno (vlákno okna); snímky do nej posiela [`super::premietac`].
+//! Plochu vytvára a ruší hlavné vlákno (vlákno okna) a hovorí jej, kde v okne smie byť. Snímky do nej posiela vlákno
+//! prehrávača ([`super::platno`]) alebo skúšky ([`super::premietac`]); keď sa zmení rozmer videa, prepočíta si miesto
+//! sama.
 
 use crate::umiestnenie::Obdlznik;
-use std::sync::Once;
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR, DCompositionCreateDevice, IDCompositionDevice,
     IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
@@ -28,7 +30,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_BOTTOM, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-    SWP_NOACTIVATE, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WS_CHILD,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSEXW, WS_CHILD,
 };
 use windows::core::{Interface, Result, w};
 
@@ -48,13 +50,23 @@ enum Hostenie {
 pub struct Plocha {
     retaz: IDXGISwapChain2,
     hostenie: Hostenie,
-    video: (u32, u32),
+    miesto: Mutex<Miesto>,
 }
 
-// SAFETY: Plochu smie používať len vlákno okna (pozri opis modulu); presun medzi vláknami potrebuje len jej majiteľ,
-// ktorý ju drží v zdieľanom stave okna. DirectComposition aj DXGI sú navyše voľne použiteľné z viacerých vlákien.
+#[derive(Debug, Clone, Copy)]
+struct Miesto {
+    /// rozmer snímok
+    video: (u32, u32),
+    /// v akom tvare sa majú ukázať
+    zobrazene: (u32, u32),
+    /// kde v okne smie obraz byť; doň sa vpíše bez skreslenia
+    oblast: Option<Obdlznik>,
+}
+
+// SAFETY: DirectComposition aj DXGI sú voľne použiteľné z viacerých vlákien, okno sa z cudzieho vlákna mení len
+// odloženou správou a premenlivý stav stráži zámok. Vytvoriť a zrušiť plochu smie len vlákno okna (opis modulu).
 unsafe impl Send for Plocha {}
-// SAFETY: ako vyššie; metódy nemenia vnútro štruktúry, len volajú systém.
+// SAFETY: ako vyššie
 unsafe impl Sync for Plocha {}
 
 impl Plocha {
@@ -104,11 +116,47 @@ impl Plocha {
         let retaz: IDXGISwapChain2 = retaz.cast()?;
         // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
         unsafe { retaz.SetMaximumFrameLatency(2)? };
-        Ok(Self { retaz, hostenie, video })
+        let miesto = Mutex::new(Miesto { video, zobrazene: video, oblast: None });
+        Ok(Self { retaz, hostenie, miesto })
+    }
+
+    fn miesto(&self) -> MutexGuard<'_, Miesto> {
+        self.miesto.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn video(&self) -> (u32, u32) {
-        self.video
+        self.miesto().video
+    }
+
+    /// Kde v okne smie obraz byť. Drží sa aj pri zmene videa; `None` = obraz sa neposúva sám.
+    pub fn nastav_oblast(&self, oblast: Option<Obdlznik>) -> Result<()> {
+        self.miesto().oblast = oblast;
+        self.prepocitaj()
+    }
+
+    /// Snímky budú mať iný rozmer. Volať z vlákna, ktoré do plochy kreslí, keď už nedrží žiadnu jej snímku.
+    pub fn zmen_video(&self, video: (u32, u32), zobrazene: (u32, u32)) -> Result<()> {
+        let zmena = {
+            let mut m = self.miesto();
+            let zmena = m.video != video;
+            if !zmena && m.zobrazene == zobrazene {
+                return Ok(());
+            }
+            m.video = video;
+            m.zobrazene = zobrazene;
+            zmena
+        };
+        if zmena {
+            let priznaky = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            // SAFETY: rovnaké príznaky ako pri vytvorení; nikto nedrží snímku reťaze (vyžaduje opis)
+            unsafe { self.retaz.ResizeBuffers(0, video.0, video.1, DXGI_FORMAT_UNKNOWN, priznaky)? };
+        }
+        self.prepocitaj()
+    }
+
+    fn prepocitaj(&self) -> Result<()> {
+        let m = *self.miesto();
+        m.oblast.and_then(|o| o.vpis(m.zobrazene)).map_or(Ok(()), |kam| self.umiestni(kam))
     }
 
     /// Reťaz snímok pre vlákno premietania.
@@ -118,15 +166,16 @@ impl Plocha {
 
     /// Posunie a zväčší obraz v okne.
     pub fn umiestni(&self, kam: Obdlznik) -> Result<()> {
-        // SAFETY: objekty sú platné, volá vlákno okna
+        let video = self.video();
+        // SAFETY: objekty sú platné; podradené okno sa mení odloženou správou, aby vlákna na seba nečakali
         unsafe {
             match &self.hostenie {
                 Hostenie::Kompozicia { zariadenie, vrstva, .. } => {
                     vrstva.SetTransform2(&windows_numerics::Matrix3x2 {
-                        M11: kam.sirka as f32 / self.video.0.max(1) as f32,
+                        M11: kam.sirka as f32 / video.0.max(1) as f32,
                         M12: 0.0,
                         M21: 0.0,
-                        M22: kam.vyska as f32 / self.video.1.max(1) as f32,
+                        M22: kam.vyska as f32 / video.1.max(1) as f32,
                         M31: kam.x as f32,
                         M32: kam.y as f32,
                     })?;
@@ -139,7 +188,7 @@ impl Plocha {
                     kam.y,
                     kam.sirka.cast_signed(),
                     kam.vyska.cast_signed(),
-                    SWP_NOACTIVATE,
+                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                 ),
             }
         }

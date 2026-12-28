@@ -42,6 +42,8 @@ pub trait Prud {
     fn pauza(&mut self, zapni: bool) -> Result<(), ChybaZvuku>;
     /// Posun: zahodí nezahraný zvuk, rámce sa rátajú od nuly.
     fn zahod(&mut self) -> Result<(), ChybaZvuku>;
+    /// Koľkokrát zariadenie dohralo skôr, ako prišiel ďalší zvuk.
+    fn podteceni(&self) -> u32;
     /// 0,0 – 1,0
     fn hlasitost(&mut self, h: f32) -> Result<(), ChybaZvuku>;
 }

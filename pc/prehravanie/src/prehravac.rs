@@ -29,8 +29,9 @@ const OBNOVA_NS: i64 = 16_666_667;
 
 /// Otvorí zdroj od začiatku; volá sa aj pri zmene zvukového výstupu alebo stopy.
 pub type Zdroj = Box<dyn Fn() -> Result<Box<dyn Kontajner>, String> + Send>;
-/// Vyrobí dekodér videa pre daný tok.
-pub type VyrobaDekodera<D> = Box<dyn FnMut(TokVidea) -> Result<D, String>>;
+/// Vyrobí dekodér videa pre daný tok. Druhé číslo = koľko dekodérov už pri tomto diele zlyhalo (najprv grafická
+/// karta, potom procesor); chyba = ďalší nie je.
+pub type VyrobaDekodera<D> = Box<dyn FnMut(TokVidea, u32) -> Result<D, String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Faza {
@@ -66,6 +67,8 @@ pub struct Pocty {
     pub vynechanych: u64,
     /// koľkokrát sa hodiny museli nastaviť skokom
     pub skokov_hodin: u64,
+    /// koľkokrát zvuk nestihol prísť načas
+    pub podteceni: u32,
 }
 
 /// Dokedy môže vlákno spať.
@@ -109,6 +112,8 @@ pub struct Slucka<D: Dekoder, P> {
     hlasitost: f32,
     faza: Faza,
     pocty: Pocty,
+    /// koľko dekodérov videa zlyhalo
+    zlyhalo: u32,
     kontrola_vystupu_o: i64,
     /// kedy sa zvuk naposledy otváral znova – dve poruchy tesne po sebe znamenajú pokračovať bez neho
     znova_ns: Option<i64>,
@@ -148,6 +153,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             hlasitost: 1.0,
             faza: Faza::Nacitava,
             pocty: Pocty::default(),
+            zlyhalo: 0,
             kontrola_vystupu_o: 0,
             znova_ns: None,
         }
@@ -192,7 +198,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let mut p = Prehravanie::otvor(k, &schopnosti, &self.volby).map_err(|e| e.to_string())?;
         let mut dekoder = None;
         if let Some(v) = &p.info().video {
-            match (self.vyroba)(v.tok) {
+            match (self.vyroba)(v.tok, self.zlyhalo) {
                 Ok(d) => dekoder = Some(d),
                 Err(e) if p.info().zvuk.is_some() => upozornenie = Some(e),
                 Err(e) => return Err(e),
@@ -265,6 +271,12 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.znova(t, true);
             }
         }
+        if let Some(b) = &self.beh
+            && b.dekoder.as_ref().is_some_and(|d| d.zlyhal().is_some())
+        {
+            self.zlyhalo += 1;
+            self.znova(t, b.prud.is_some());
+        }
         if let Err(e) = self.krok_videa(t, obnova) {
             self.zlyhaj(e);
             return Cakanie::default();
@@ -299,9 +311,6 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     fn krok_videa(&mut self, t: i64, obnova: Option<Obnova>) -> Result<(), String> {
         let Some(b) = &mut self.beh else { return Ok(()) };
         let Some(d) = &mut b.dekoder else { return Ok(()) };
-        if let Some(e) = d.zlyhal() {
-            return Err(e);
-        }
         while !b.koniec_videa && d.volno() {
             match b.p.dalsi_paket_videa() {
                 Ok(Some(p)) => {
@@ -556,6 +565,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             s.video = b.dekoder.as_ref().and(info.video.as_ref()).map(|v| v.stopa);
             s.upozornenie = b.upozornenie.clone();
             s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
+            s.pocty.podteceni = b.prud.as_ref().map_or(0, |p| p.podteceni());
         }
         s
     }

@@ -29,6 +29,19 @@ pub fn teraz() -> f64 {
     z_pocitadla(t)
 }
 
+/// Čas počítadla v nanosekundách, bez zaokrúhľovacej chyby.
+pub fn ns_z_pocitadla(qpc: i64) -> i64 {
+    (i128::from(qpc) * 1_000_000_000 / za_sekundu() as i128) as i64
+}
+
+/// Teraz v nanosekundách; rovnaké hodiny používa zvuková karta aj skladanie obrazovky.
+pub fn teraz_ns() -> i64 {
+    let mut t = 0i64;
+    // SAFETY: zapíše jedno číslo do platnej premennej
+    let _ = unsafe { QueryPerformanceCounter(&mut t) };
+    ns_z_pocitadla(t)
+}
+
 /// Koľko milisekúnd prešlo od posledného pohybu myši alebo stlačenia (presnosť asi 16 ms). Povie len čas, nie čo to
 /// bolo.
 pub fn od_vstupu_ms() -> Option<u32> {

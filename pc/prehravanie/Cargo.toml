@@ -14,6 +14,7 @@ publish = false
 
 [dependencies]
 # jadro prehrávania ORCHIDEY, to isté ako na krabičkách (bez cudzích knižníc)
+orchidea-jadro = { path = "../../jadro" }
 orchidea-media = { path = "../../media" }
 orchidea-h264 = { path = "../../h264" }
 orchidea-h264-dekoder = { path = "../../h264-dekoder" }
@@ -51,9 +52,6 @@ features = [
 
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3.1"
-
-[dev-dependencies]
-orchidea-jadro = { path = "../../jadro" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
