@@ -108,7 +108,8 @@
 <svelte:window onkeydown={klaves} />
 
 {#snippet znacky(r: Relacia)}
-  {#if r.stiahnute && r.stav !== 'uloha'}<em class="mam"><Ikona meno="stiahnut" v={15} />Stiahnuté</em>{/if}
+  {#if r.stiahnute && r.stav !== 'uloha'}<em class="mam"><Ikona meno="stiahnut" v={15} />Stiahnuté</em>
+  {:else if r.stiahnute_inde}<em><Ikona meno="stiahnut" v={15} />Stiahnuté na inom počítači</em>{/if}
   {#if r.rozpozerane}<em><Ikona meno="hrat" v={15} />Rozpozerané</em><span class="priebeh"><i style:width={`${r.rozpozerane * 100}%`}></i></span>
   {:else if r.pozrete}<em class="mam"><Ikona meno="fajka" v={15} />Videné</em>
   {:else if r.chcem}<em><Ikona meno="zalozkaplna" v={15} />Chcem vidieť</em>{/if}

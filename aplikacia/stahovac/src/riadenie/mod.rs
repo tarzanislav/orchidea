@@ -23,6 +23,7 @@ mod tituly;
 mod tvprogram;
 mod ucty;
 pub mod udaje;
+mod vymena;
 
 use crate::katalog::StanicaKatalogu;
 use crate::nastavenia::Nastavenia;
@@ -230,6 +231,11 @@ pub struct Riadenie {
     /// stiahnuté, pozreté a „chcem vidieť“ spoločné s Večernicou a jej odporúčania
     tituly_stav: crate::tituly::Tituly,
     odporucane: crate::odporucane::Odporucane,
+    /// synchronizácia s inými počítačmi; čo je na webe z našich záznamov a kedy sa človek naposledy vrátil do okna
+    vymena: crate::vymena::Vymena,
+    web_nacitany: bool,
+    na_webe: Option<(u64, Option<crate::moje_stanice::Zoznam>)>,
+    okno_kedy: std::time::Instant,
     /// tituly servera Kinovna a porovnanie s TV programom
     kinovna: crate::kinovna::Kinovna,
     v_kinovni: crate::kinovna::Hladac,
@@ -369,6 +375,7 @@ impl Riadenie {
                 udaje::PolozkaNavrhu { nazov: z.nazov(), zaznam: z, stopy: s }
             })
             .collect();
+        let tituly_stav = crate::tituly::Tituly::nacitaj(&pamat, (p.hodiny)());
         let token_sluzby = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_SLUZBY);
         let token_tmdb = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_TMDB);
         rad.nastav_kniznicu(nastavenia.nazvoslovie, token_tmdb.clone());
@@ -429,7 +436,16 @@ impl Riadenie {
             vecernica_kedy: None,
             moje_stanice: crate::moje_stanice::MojeStanice::nacitaj(&pamat),
             sledovac,
-            tituly_stav: crate::tituly::Tituly::nacitaj(&pamat, (p.hodiny)()),
+            vymena: crate::vymena::Vymena::nacitaj(
+                &p.priecinok,
+                p.tajne,
+                tituly_stav.zariadenie(),
+                crate::vymena::web,
+            ),
+            web_nacitany: false,
+            na_webe: None,
+            okno_kedy: std::time::Instant::now(),
+            tituly_stav,
             odporucane: crate::odporucane::Odporucane::default(),
             kinovna,
             v_kinovni: crate::kinovna::Hladac::default(),
@@ -524,6 +540,8 @@ impl Riadenie {
     pub fn pri_zatvoreni(&mut self) {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
         self.kinovna.ukonci(std::time::Duration::from_millis(500));
+        let teraz = self.teraz();
+        self.vymena.zatvor(teraz, std::time::Duration::from_secs(3));
     }
 
     /// Rad sťahovaní (skúšky).

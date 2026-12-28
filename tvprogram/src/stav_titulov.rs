@@ -393,7 +393,10 @@ pub struct Titul {
 /// Stav relácie v TV programe.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StavVPrograme {
+    /// na tomto počítači (ORCHIDEA alebo Večernica)
     pub stiahnute: bool,
+    /// len na inom počítači (prišlo cez web)
+    pub stiahnute_inde: bool,
     pub pozrete: bool,
     pub chcem: bool,
     pub rozpozerane: Option<f64>,
@@ -445,9 +448,19 @@ pub struct Spojene {
     tmdb: HashMap<(String, Cast), usize>,
     imdb: HashMap<(String, Cast), Vec<usize>>,
     nazvy: HashMap<(String, Cast), Vec<usize>>,
+    /// zariadenia na iných počítačoch
+    inde: BTreeSet<String>,
 }
 
 impl Spojene {
+    /// Súbory z tohto počítača a stavy, ktoré prišli cez web.
+    pub fn s_webom(subory: &[&Subor], web: &[Subor]) -> Spojene {
+        let vsetky: Vec<&Subor> = subory.iter().copied().chain(web).collect();
+        let tu = |z: &str| subory.iter().any(|s| s.zariadenie == z);
+        let inde = web.iter().filter(|s| !tu(&s.zariadenie)).map(|s| s.zariadenie.clone()).collect();
+        Spojene { inde, ..Spojene::zo_suborov(&vsetky) }
+    }
+
     pub fn zo_suborov(subory: &[&Subor]) -> Spojene {
         let z: Vec<Zaznam> =
             subory.iter().flat_map(|s| s.tituly.iter().map(|t| (t, s.zariadenie.as_str()))).collect();
@@ -551,8 +564,11 @@ impl Spojene {
         let rozpozerane = presne
             .and_then(|t| t.rozpozerane)
             .filter(|r| r.podiel > 0.0 && pozrete.is_none_or(|p| r.zmenene > p.zmenene));
+        let kde = presne.map(|t| t.stiahnute.as_slice()).unwrap_or_default();
+        let stiahnute = kde.iter().any(|z| !self.inde.contains(z));
         StavVPrograme {
-            stiahnute: presne.is_some_and(|t| !t.stiahnute.is_empty()),
+            stiahnute,
+            stiahnute_inde: !stiahnute && !kde.is_empty(),
             pozrete: pozrete.is_some(),
             chcem: ano(|t| t.chcem).is_some(),
             rozpozerane: rozpozerane.map(|r| r.podiel),

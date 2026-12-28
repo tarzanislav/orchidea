@@ -401,6 +401,7 @@ impl Riadenie {
         self.zosulad_moje_stanice();
         self.skontroluj_tituly();
         self.obnov_tituly();
+        self.krok_vymeny(true);
         self.zmena
     }
 
@@ -502,6 +503,7 @@ impl Riadenie {
         if hned || uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
             self.obnov_tituly();
             self.obnov_stav_vecernice();
+            self.krok_vymeny(false);
         }
     }
 

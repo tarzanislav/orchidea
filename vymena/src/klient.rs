@@ -269,6 +269,11 @@ impl Klient {
                 .all(|n| n.novsi.is_none() && n.potvrdeny.as_ref().is_some_and(|p| p.0 == odtlacok(&n.obsah)))
     }
 
+    /// Je teraz čo zapísať (novší obsah, ktorému už uplynul odstup, alebo mazanie)?
+    pub fn treba_zapisat(&self, teraz: i64) -> bool {
+        !self.stav.zmazat.is_empty() || self.stav.nase.values().any(|n| n.treba(teraz, false))
+    }
+
     /// Obsahy platných cudzích záznamov.
     pub fn cudzie(&self) -> impl Iterator<Item = &str> {
         let platne = self.stav.cudzie.values().filter(|c| c.zmizol == Zmizol::Nie && !self.osirely(c));
@@ -586,13 +591,7 @@ impl Klient {
         if n.caka.is_some() {
             return true;
         }
-        let h = odtlacok(&n.obsah);
-        let treba = match &n.potvrdeny {
-            None => true,
-            Some((p, kedy)) if *p == h => teraz - kedy > OBNOV_PO_S,
-            Some((_, kedy)) => hned || teraz - kedy >= n.odstup_s || *kedy > teraz,
-        };
-        if !treba || n.odmietnuty.as_ref() == Some(&h) {
+        if !n.treba(teraz, hned) {
             return false;
         }
         let mut nonce = [0; 12];
@@ -603,7 +602,7 @@ impl Klient {
         };
         let Ok(obal) = self.kluce.zasifruj(&n.meno, poradie, nonce, &n.obsah) else { return false };
         n.poradie = poradie.cislo();
-        n.caka = Some(Caka { poradie, obal, obsah: h });
+        n.caka = Some(Caka { poradie, obal, obsah: odtlacok(&n.obsah) });
         true
     }
 }
@@ -746,6 +745,22 @@ impl Stav {
 
 fn objekt<const N: usize>(p: [(&str, Json); N]) -> Json {
     Json::Objekt(p.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+impl Nas {
+    /// Má sa zapísať? Pripravený obal vždy, inak nový obsah po odstupe a občas aj ten istý.
+    fn treba(&self, teraz: i64, hned: bool) -> bool {
+        if self.novsi.is_some() || self.caka.is_some() {
+            return self.novsi.is_none();
+        }
+        let h = odtlacok(&self.obsah);
+        let treba = match &self.potvrdeny {
+            None => true,
+            Some((p, kedy)) if *p == h => teraz - kedy > OBNOV_PO_S,
+            Some((_, kedy)) => hned || teraz - kedy >= self.odstup_s || *kedy > teraz,
+        };
+        treba && self.odmietnuty.as_ref() != Some(&h)
+    }
 }
 
 impl Strana {

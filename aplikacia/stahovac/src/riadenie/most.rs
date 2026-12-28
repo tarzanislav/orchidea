@@ -225,6 +225,7 @@ impl Riadenie {
                 self.kinovna.odhlas();
                 Ok(Json::Null)
             }
+            "vymena" => self.prikaz_vymeny(&text("urob"), &text("a"), &text("b")),
             "nastavenia" => Ok(self.most_nastavenia()),
             "vynechana_zrus" => {
                 let i = j.kluc("i").and_then(Json::cele).and_then(|i| usize::try_from(i).ok());
@@ -462,6 +463,7 @@ impl Riadenie {
             ("podiel", podiel.map_or(Json::Null, desatinne)),
             ("kinovna", volitelny(kinovna)),
             ("stiahnute", (znama || t.stiahnute).into()),
+            ("stiahnute_inde", (!znama && t.stiahnute_inde).into()),
             ("pozrete", t.pozrete.into()),
             ("chcem", t.chcem.into()),
             ("rozpozerane", t.rozpozerane.map_or(Json::Null, |p| desatinne(p as f32))),
@@ -727,6 +729,7 @@ impl Riadenie {
             ("kinovna_serialy", n.kinovna_serialy.into()),
             ("odporucania", n.odporucania.into()),
             ("stlmit_pozrete", n.stlmit_pozrete.into()),
+            ("vymena", self.most_vymena()),
         ])
     }
 

@@ -26,6 +26,8 @@ struct Jeden {
 #[derive(Debug, Default)]
 pub struct Odporucane {
     subory: BTreeMap<String, Jeden>,
+    /// z iného počítača (výmena cez web)
+    web: Vec<Odporucania>,
 }
 
 impl Odporucane {
@@ -65,10 +67,16 @@ impl Odporucane {
         (zmena, sprava)
     }
 
+    pub fn nastav_web(&mut self, web: Vec<Odporucania>) -> bool {
+        let zmena = web != self.web;
+        self.web = web;
+        zmena
+    }
+
     /// Platné odporúčania podľa zostavy, pri každej najnovšie.
     pub fn platne(&self, teraz: i64) -> Vec<&Odporucania> {
         let mut v: BTreeMap<Zostava, &Odporucania> = BTreeMap::new();
-        for o in self.subory.values().filter_map(|j| j.odporucania.as_ref()) {
+        for o in self.subory.values().filter_map(|j| j.odporucania.as_ref()).chain(&self.web) {
             let Some(z) = o.zostava else { continue };
             if v.get(&z).is_none_or(|x| x.vytvorene < o.vytvorene) {
                 v.insert(z, o);

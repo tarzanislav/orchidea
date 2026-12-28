@@ -1,6 +1,7 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import { onMount } from 'svelte'
+  import InePocitace from './InePocitace.svelte'
   import { prikaz, type Kinovna, type Nastavenia } from './most'
   import { app, obnov, oznam, urob, vzhlad, type Rezim } from './stav.svelte'
   const vzhlady = [['phalaenopsis', 'Purpurová'], ['vanda', 'Fialová'], ['dendrobium', 'Modrá'], ['cymbidium', 'Zelená'], ['oncidium', 'Zlatá'], ['grafit', 'Sivá']] as const
@@ -80,6 +81,7 @@
       <label class="riadok"><span><b>Filmy</b>{#if n.kinovna.filmov}<small class="cisla">v Kinovni {n.kinovna.filmov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_filmy} onchange={(e) => nastav('kinovna_filmy', e.currentTarget.checked)} /></label>
       <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>{/if}
     </section>
+    {#if n.vymena}<div class="ine"><InePocitace v={n.vymena} zmena={nacitaj} /></div>{/if}
     <p class="male tlmene">ORCHIDEA {app.stav?.verzia}</p>
   {/if}
 </div>

@@ -42,6 +42,8 @@ pub(crate) fn odtlacok(c: &Path) -> Option<Odtlacok> {
 pub struct Tituly {
     nase: Subor,
     cudzie: Option<Subor>,
+    /// stavy z iných počítačov (výmena cez web); pamätá si ich výmena
+    web: Vec<Subor>,
     precitany: Option<Odtlacok>,
     chyba_od: Option<Instant>,
     /// kľúč stiahnutej položky a kedy sa stiahla
@@ -50,6 +52,8 @@ pub struct Tituly {
     /// zmena, ktorá ešte nie je v pamäti programu alebo v spoločnom priečinku
     neulozene: bool,
     nezapisane: bool,
+    /// zvýši sa pri každej zmene našich stavov
+    verzia: u64,
 }
 
 /// Náhodné označenie tohto programu na tomto počítači.
@@ -101,12 +105,14 @@ impl Tituly {
                 tituly: Vec::new(),
             }),
             cudzie: subor(SUBOR_CUDZI),
+            web: Vec::new(),
             precitany: None,
             chyba_od: None,
             polozky,
             spojene: Spojene::default(),
             neulozene: false,
             nezapisane: true,
+            verzia: 0,
         };
         t.spoj();
         t
@@ -119,12 +125,55 @@ impl Tituly {
 
     fn spoj(&mut self) {
         let v: Vec<&Subor> = std::iter::once(&self.nase).chain(&self.cudzie).collect();
-        self.spojene = Spojene::zo_suborov(&v);
+        self.spojene = Spojene::s_webom(&v, &self.web);
+    }
+
+    pub fn verzia(&self) -> u64 {
+        self.verzia
+    }
+
+    /// Uloží označenie programu aj vtedy, keď ešte nie je čo povedať.
+    pub fn zachovaj(&mut self) {
+        self.neulozene = true;
+    }
+
+    /// Naše tituly rozdelené na záznamy pre web.
+    pub fn davky(&self, doterajsie: &[&str]) -> Vec<(String, String)> {
+        self.nase.davky(doterajsie)
+    }
+
+    /// Stavy z iných počítačov. Čo je z tohto počítača (aj Večernica cez spoločný priečinok), sa z webu neberie.
+    pub fn nastav_web(&mut self, mut web: Vec<Subor>) -> bool {
+        web.retain(|s| {
+            s.zariadenie != self.nase.zariadenie
+                && self.cudzie.as_ref().is_none_or(|c| c.zariadenie != s.zariadenie)
+        });
+        let zmena = web != self.web;
+        if zmena {
+            self.web = web;
+            self.spoj();
+        }
+        zmena
+    }
+
+    /// Prevezme stavy záznamu, ktorý už nikto nepíše. Stiahnuté len vtedy, keď je náš.
+    pub fn prevezmi_z_webu(&mut self, s: &Subor) {
+        if s.zariadenie == self.nase.zariadenie {
+            for t in s.tituly.iter().filter(|t| t.stiahnute.is_some_and(|z| z.ano)) {
+                self.nase.stiahnute(t, t.stiahnute.map_or(0, |z| z.zmenene));
+            }
+        }
+        let predtym = self.nase.clone();
+        self.nase.prevezmi(s);
+        if self.nase != predtym || s.zariadenie == self.nase.zariadenie {
+            self.zmenene();
+        }
     }
 
     /// Zmenilo sa niečo v stavoch: spojiť znova a uložiť.
     fn zmenene(&mut self) {
         (self.neulozene, self.nezapisane) = (true, true);
+        self.verzia += 1;
         self.spoj();
     }
 

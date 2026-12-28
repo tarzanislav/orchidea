@@ -261,6 +261,7 @@ dependencies = [
  "orchidea-siet",
  "orchidea-tv",
  "orchidea-tvprogram",
+ "orchidea-vymena",
  "orchidea-vzhlad",
 ]
 

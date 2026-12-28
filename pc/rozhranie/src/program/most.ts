@@ -7,8 +7,8 @@ export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server:
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Kategoria { id: string; meno: string }
 export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna' | 'program'; popis: string | null; podiel: number | null; kinovna: VKinovni
-  /** z tohto počítača a z Večernice; `rozpozerane` je podiel 0 až 1 */
-  stiahnute: boolean; pozrete: boolean; chcem: boolean; rozpozerane: number | null }
+  /** z tohto počítača, z Večernice a z iných počítačov (`stiahnute_inde` = len na inom); `rozpozerane` je podiel 0 až 1 */
+  stiahnute: boolean; stiahnute_inde: boolean; pozrete: boolean; chcem: boolean; rozpozerane: number | null }
 /** Odporúčaná relácia; bez `kluc` stanicu v programe nemáme. `den` je voči dnešku. */
 export interface Odporucana { kluc: string | null; stanica: string | null; den: number; preco: string | null; chod: string | null; relacia: Relacia }
 export interface Zostava { id: 'plagaty' | 'jedalnicek' | 'tyzden'; relacie: Odporucana[] }
@@ -27,7 +27,9 @@ export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakaju
 export interface Cakajuca { kluc: string; nazov: string; stanica: string | null; od: number; dlzka_s: number }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
-export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean }
+export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; vymena: Vymena | null }
+/** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
+export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null }
 export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {

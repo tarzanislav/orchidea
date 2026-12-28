@@ -176,6 +176,39 @@ impl Zoznam {
         Zoznam { zmenene: self.zmenene, stanice: stanice.collect() }
     }
 
+    /// Záznam pre web; `zariadenie` je tento program na tomto počítači.
+    pub fn zapis_pre_web(&self, zariadenie: &str) -> String {
+        let t = self.zapis();
+        let hlava = format!(r#"{{"program":"orchidea","zariadenie":"{zariadenie}","#);
+        t.strip_prefix('{').map_or_else(String::new, |t| hlava + t)
+    }
+
+    /// Zosúladenie so zoznamom z iného počítača. Platí väčšie `zmenene`. Zoznamy zostavené pred prvým spojením sa
+    /// spoja; pri rovnakom čase rozhodne menšie označenie zariadenia, aby oba počítače došli k rovnakému výsledku.
+    pub fn zosulad_s_webom(&self, web: &Zoznam, web_je_mensi: bool) -> Option<Zoznam> {
+        let trvale = |z: &Zoznam| z.stanice.iter().filter_map(|s| s.id_stanice.clone()).collect::<Vec<_>>();
+        let (nase, jeho) = (trvale(self), trvale(web));
+        if self.zmenene == 0 && !nase.is_empty() && !jeho.is_empty() {
+            let (mut prve, druhe) = if web.zmenene > 0 || web_je_mensi { (jeho, nase) } else { (nase, jeho) };
+            let navyse: Vec<String> = druhe.into_iter().filter(|t| !prve.contains(t)).collect();
+            let zmenene = web.zmenene + i64::from(!navyse.is_empty());
+            prve.extend(navyse);
+            let z = |t: &String| {
+                web.stanice.iter().chain(&self.stanice).find(|s| s.id_stanice.as_ref() == Some(t))
+            };
+            let spolu = Zoznam { zmenene, stanice: prve.iter().filter_map(|t| z(t).cloned()).collect() };
+            return Zoznam { zmenene: -1, ..self.clone() }.z_webu(&spolu).filter(|z| *z != *self);
+        }
+        if web.zmenene == self.zmenene && web_je_mensi {
+            let mut mame = HashSet::new();
+            let nase: Vec<String> = nase.into_iter().filter(|t| mame.insert(t.clone())).collect();
+            if nase != jeho {
+                return Zoznam { zmenene: self.zmenene - 1, ..self.clone() }.z_webu(web);
+            }
+        }
+        self.z_webu(web)
+    }
+
     /// Zoznam z iného počítača doplnený o naše stanice, ktoré sa cez web poslať nedajú: bez trvalého označenia a druhá
     /// verzia stanice (HD a SD), ktorá v ňom je. Ostanú za stanicou, za ktorou boli; keď tá zmizla, za najbližšou
     /// predošlou, inak na začiatku. `None` = nie je novší než náš.
@@ -218,6 +251,8 @@ pub struct MojeStanice {
     spojene: bool,
     zapisane: Option<String>,
     precitane: Option<(u64, std::time::SystemTime)>,
+    /// zoznam z iného počítača, ktorý čaká na prevzatie, a či má menšie označenie zariadenia než my
+    web: Option<(Zoznam, bool)>,
 }
 
 /// Čo kontrola zistila.
@@ -240,6 +275,11 @@ impl MojeStanice {
         &self.zoznam
     }
 
+    /// Zoznam z iného počítača; zosúladí sa pri najbližšej kontrole.
+    pub fn nastav_web(&mut self, web: Zoznam, je_mensi: bool) {
+        self.web = Some((web, je_mensi));
+    }
+
     /// Jedna kontrola: zmena človeka v ORCHIDEI, novší zoznam z Večernice, zápis nášho súboru. `najdi` nájde
     /// stanicu služby (trvalé označenie, meno), `popis` opíše stanicu s číslom služby.
     pub fn skontroluj(
@@ -256,7 +296,13 @@ impl MojeStanice {
             let kedy = if self.spojene { teraz.max(self.zoznam.zmenene + 1) } else { 0 };
             self.zoznam = self.zoznam.podla(oblubene, popis, kedy);
         }
-        let nove = self.z_vecernice(priecinok, najdi);
+        let z_webu = |m: &mut Self| {
+            let (web, mensi) = m.web.take()?;
+            let z = m.zoznam.zosulad_s_webom(&web, mensi)?;
+            m.spojene = true;
+            Some(z)
+        };
+        let nove = self.z_vecernice(priecinok, najdi).or_else(|| z_webu(self));
         let prevzate = nove.is_some();
         if let Some(z) = nove {
             let _ = std::fs::create_dir_all(pamat);
@@ -385,6 +431,38 @@ mod skusky {
         // tam a späť sa nič nestratí
         let spat = Zoznam { zmenene: 8, ..nas.pre_web(&|t| Some(t.into())) };
         assert_eq!(mena(&nas.z_webu(&spat).unwrap()), mena(&nas));
+    }
+
+    /// Dva počítače, ktoré si zoznamy zostavili pred spojením, dôjdu k rovnakému; potom platí novšia zmena.
+    #[test]
+    fn dva_pocitace_cez_web() {
+        let mut a = zoznam(0, "javor =dom dolina breza");
+        let mut b = zoznam(0, "dolina lipka =klub");
+        let web = |z: &Zoznam| z.pre_web(&|t| Some(t.into()));
+        let krok = |a: &mut Zoznam, b: &mut Zoznam| {
+            // a má menšie označenie zariadenia
+            let (wa, wb) = (web(a), web(b));
+            *a = a.zosulad_s_webom(&wb, false).unwrap_or(a.clone());
+            *b = b.zosulad_s_webom(&wa, true).unwrap_or(b.clone());
+        };
+        krok(&mut a, &mut b);
+        assert_eq!((mena(&web(&a)), a.zmenene), ("javor dolina breza lipka".into(), 1));
+        assert_eq!((web(&a), mena(&a)), (web(&b), "javor =dom dolina breza lipka".into()));
+        assert_eq!(mena(&b), "javor dolina breza lipka =klub");
+        let (a1, b1) = (a.clone(), b.clone());
+        krok(&mut a, &mut b);
+        assert_eq!((&a, &b), (&a1, &b1), "ustálené");
+        b = Zoznam { zmenene: 9, stanice: b.stanice.into_iter().filter(|s| s.nazov != "breza").collect() };
+        krok(&mut a, &mut b);
+        assert_eq!((mena(&a), a.zmenene), ("javor =dom dolina lipka".into(), 9));
+        // jeden prázdny pred spojením dostane všetko
+        let mut c = zoznam(0, "");
+        krok(&mut a, &mut c);
+        assert_eq!((mena(&c), mena(&a)), ("javor dolina lipka".into(), "javor =dom dolina lipka".into()));
+        // rovnaký čas, iný obsah: rozhodne označenie zariadenia
+        let (mut a, mut b) = (zoznam(9, "javor"), zoznam(9, "dolina"));
+        krok(&mut a, &mut b);
+        assert_eq!((mena(&a), mena(&b)), ("javor".into(), "javor".into()));
     }
 
     /// Zoznam IPTV: stanice 1 až 9 podľa mena, 7 aj podľa trvalého označenia.

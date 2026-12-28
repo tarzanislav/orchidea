@@ -866,7 +866,7 @@ fn stav_titulov_a_odporucania_s_vecernicou() {
     let mut r = riadenie(&app, &s, hotovo());
     r.zapni_pc(None);
     let program = r#"{"prikaz":"program","stanice":["x42"],"den":-1}"#;
-    cakaj_most(&mut r, program, r#""stiahnute":true,"pozrete":true"#);
+    cakaj_most(&mut r, program, r#""stiahnute":true,"stiahnute_inde":false,"pozrete":true"#);
     let o = r.most(program);
     assert!(o.contains(r#""stav":"stiahnut","popis":null"#), "dá sa stiahnuť znova: {o}");
     drop(r);

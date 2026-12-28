@@ -39,6 +39,8 @@ orchidea-pismo.workspace = true
 lyra-pozrete.workspace = true
 # H473: TV program (Večernica) – model, označovanie, katalóg trvalých označení staníc
 orchidea-tvprogram.workspace = true
+# synchronizácia s inými počítačmi (služba „výmena“): šifrovanie a zosúladenie záznamov
+orchidea-vymena.workspace = true
 
 [lints]
 workspace = true

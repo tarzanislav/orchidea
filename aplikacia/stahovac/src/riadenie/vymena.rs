@@ -1,0 +1,185 @@
+//! **Synchronizácia s inými počítačmi v riadení**: čo ORCHIDEA posiela (stav titulov po dávkach, moje stanice) a čo
+//! z iných počítačov preberá (stav titulov, moje stanice, odporúčania). Beh a spojenie: [`crate::vymena`].
+//!
+//! Z webu sa nikdy nič samo nesťahuje ani neoznačuje na stiahnutie.
+
+use super::Riadenie;
+use super::most::{obj, volitelny};
+use crate::moje_stanice::Zoznam;
+use crate::vymena::StavVymeny;
+use orchidea_media::json::{self, Json};
+use orchidea_tvprogram::odporucania::Odporucania;
+use orchidea_tvprogram::stav_titulov::{DAVKA, Subor};
+use std::time::{Duration, Instant};
+
+/// Kým službu nepreverí nezávislá kontrola, Nastavenia ju ponúknu len na skúšku s touto premennou prostredia.
+const SKUSKA: &str = "ORCHIDEA_VYMENA";
+
+const STANICE: &str = "moje-stanice";
+/// Najkratší odstup zápisov (sekundy): dohodnutých 5 minút pri tituloch, stanice mení len človek.
+const ODSTUP_TITULOV_S: i64 = 300;
+const ODSTUP_STANIC_S: i64 = 10;
+/// Po tejto dobe bez návratu do okna sa služba pýta zriedka.
+const POKOJ: Duration = Duration::from_secs(30 * 60);
+
+fn text(j: &Json, k: &str) -> Option<String> {
+    j.kluc(k).and_then(Json::neprazdny_text)
+}
+
+impl Riadenie {
+    /// Synchronizácia (skúšky).
+    pub fn vymena(&mut self) -> &mut crate::vymena::Vymena {
+        &mut self.vymena
+    }
+
+    /// Jeden krok: výsledok posledného volania, naše zmeny, ďalšie volanie. `okno` = človek sa vrátil do okna.
+    pub(super) fn krok_vymeny(&mut self, okno: bool) {
+        if !self.vymena.zapnuta() {
+            return;
+        }
+        if okno {
+            self.okno_kedy = Instant::now();
+        }
+        let teraz = self.teraz();
+        let (nove, sprava) = self.vymena.dokoncene(teraz);
+        if let Some(t) = sprava {
+            self.hlas(t);
+        }
+        if !self.vymena.zapnuta() {
+            self.zabudni_web();
+            return;
+        }
+        if nove || !self.web_nacitany {
+            self.prevezmi_z_webu(teraz);
+        }
+        self.daj_na_web(teraz);
+        self.vymena.ak_treba(teraz, okno, self.okno_kedy.elapsed() > POKOJ);
+    }
+
+    /// Synchronizácia je vypnutá: stavy z iných počítačov sa prestanú ukazovať.
+    fn zabudni_web(&mut self) {
+        self.zmena |= self.tituly_stav.nastav_web(Vec::new());
+        self.zmena |= self.odporucane.nastav_web(Vec::new());
+        (self.web_nacitany, self.na_webe) = (false, None);
+    }
+
+    fn daj_na_web(&mut self, teraz: i64) {
+        // názvy staníc na web dáva len verejný katalóg, nikdy nie zoznam poskytovateľa
+        let z = self.moje_stanice.zoznam();
+        let stanice = self.katalog_stanic.as_ref().filter(|_| z.zmenene > 0 || !z.stanice.is_empty());
+        let stanice = stanice.map(|k| z.pre_web(&|t| k.podla_id(t).map(|s| s.nazov.clone())));
+        let znak = (self.tituly_stav.verzia(), stanice);
+        if self.na_webe.as_ref() == Some(&znak) {
+            return;
+        }
+        let mut o = self.vymena.okolie(teraz);
+        let Some(k) = self.vymena.klient() else { return };
+        let doterajsie: Vec<String> = k.nase().filter(|n| n.starts_with(DAVKA)).map(String::from).collect();
+        let davky = self.tituly_stav.davky(&doterajsie.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut ok = true;
+        for (nazov, obsah) in &davky {
+            ok &= k.nastav(nazov, obsah, ODSTUP_TITULOV_S, &mut o).is_ok();
+        }
+        for d in doterajsie.iter().filter(|d| davky.iter().all(|x| x.0 != **d)) {
+            k.zmaz(d);
+        }
+        if let Some(z) = &znak.1 {
+            let t = z.zapis_pre_web(self.tituly_stav.zariadenie());
+            ok &= k.nastav(STANICE, &t, ODSTUP_STANIC_S, &mut o).is_ok();
+        }
+        if ok {
+            self.na_webe = Some(znak);
+        }
+    }
+
+    fn prevezmi_z_webu(&mut self, teraz: i64) {
+        let nase = self.tituly_stav.zariadenie().to_string();
+        let Some(k) = self.vymena.klient() else { return };
+        // naše novšie záznamy (počítač obnovený zo zálohy) a tie, ktoré už nikto nepíše
+        let novsie: Vec<String> = std::iter::from_fn(|| k.zober_novsi()).map(|x| x.1).collect();
+        let zaniknute: Vec<(String, String)> = k.zmiznute().map(|z| (z.0.into(), z.1.into())).collect();
+        let platne: Vec<String> = k.cudzie().map(String::from).collect();
+        for t in novsie.iter().chain(zaniknute.iter().map(|z| &z.1)) {
+            if let Ok(s) = Subor::citaj(t, teraz) {
+                self.tituly_stav.prevezmi_z_webu(&s);
+            }
+        }
+        // zoznam staníc: najnovší, pri rovnakom čase od menšieho označenia zariadenia
+        let mut stanice: Option<(Zoznam, String)> = None;
+        let mut ponuka = |t: &str, kto: String| {
+            let Ok(z) = Zoznam::citaj(t) else { return };
+            if stanice.as_ref().is_none_or(|(s, k)| (z.zmenene, k) > (s.zmenene, &kto)) {
+                stanice = Some((z, kto));
+            }
+        };
+        for t in &novsie {
+            ponuka(t, nase.clone());
+        }
+        let (mut tituly, mut odporucania) = (Vec::new(), Vec::new());
+        for t in &platne {
+            let Ok(j) = json::rozober(t.as_bytes()) else { continue };
+            match text(&j, "format").as_deref() {
+                Some("stav-titulov") => tituly.extend(Subor::citaj(t, teraz)),
+                Some("odporucania") => odporucania.extend(Odporucania::citaj(t, teraz)),
+                Some(STANICE) => ponuka(t, text(&j, "zariadenie").unwrap_or_default()),
+                _ => {}
+            }
+        }
+        self.zmena |= self.tituly_stav.nastav_web(tituly);
+        self.zmena |= self.odporucane.nastav_web(odporucania);
+        if let Some((z, kto)) = stanice {
+            self.moje_stanice.nastav_web(z, kto < nase);
+            self.zosulad_moje_stanice();
+        }
+        self.web_nacitany = true;
+        if !zaniknute.is_empty() {
+            // najprv uložiť, až potom potvrdiť
+            self.obnov_tituly();
+            if let Some(k) = self.vymena.klient() {
+                zaniknute.iter().for_each(|z| k.prevzate(&z.0));
+            }
+        }
+    }
+
+    /// `null`, kým sa synchronizácia neponúka.
+    pub(super) fn most_vymena(&self) -> Json {
+        if !self.vymena.zapnuta() && std::env::var_os(SKUSKA).is_none() {
+            return Json::Null;
+        }
+        let (stav, kedy) = match self.vymena.stav() {
+            StavVymeny::Vypnuta => ("vypnuta", None),
+            StavVymeny::Pripaja => ("pripaja", None),
+            StavVymeny::Hotova(k) => ("hotova", Some(k)),
+            StavVymeny::Caka(k) => ("caka", k),
+            StavVymeny::Plna => ("plna", None),
+            StavVymeny::Neznama => ("neznama", None),
+            StavVymeny::Zrusena => ("zrusena", None),
+        };
+        obj(vec![("stav", stav.into()), ("kedy", kedy.map_or(Json::Null, Json::from))])
+    }
+
+    pub(super) fn prikaz_vymeny(&mut self, co: &str, a: &str, b: &str) -> Result<Json, String> {
+        let teraz = self.teraz();
+        match co {
+            "zaloz" | "pripoj" => {
+                // označenie tohto programu musí ostať rovnaké aj po novom spustení
+                self.tituly_stav.zachovaj();
+                self.obnov_tituly();
+                if co == "zaloz" { self.vymena.zaloz(a, b, teraz) } else { self.vymena.pripoj(a) }?;
+                self.krok_vymeny(true);
+            }
+            "odpoj" => {
+                self.vymena.odpoj()?;
+                self.zabudni_web();
+            }
+            "zmaz" => self.vymena.zmaz_vsetko(teraz)?,
+            "teraz" => {
+                self.vymena.teraz();
+                self.krok_vymeny(true);
+            }
+            "pozvanka" => return Ok(volitelny(self.vymena.pozvanka().as_deref())),
+            _ => return Err("neznámy príkaz".into()),
+        }
+        Ok(Json::Null)
+    }
+}
