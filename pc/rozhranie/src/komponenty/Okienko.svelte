@@ -9,7 +9,7 @@
 
 <!-- Bežiaci obraz ostáva na tom istom mieste vo všetkých moduloch. -->
 <div class="okienko">
-  <button class="cele" onclick={() => zvacsi(true)} aria-label={`Zväčšiť ${h.nazov}`} title="Zväčšiť"><Obraz scena={o.scena} paleta={o.paleta} /><b class="jeden">{h.stanica ? `${h.nazov}: ${teraz(h.stanica).nazov}` : h.nazov}</b></button>
+  <button class="cele" onclick={() => zvacsi(true)} aria-label={`Zväčšiť ${h.nazov}`} title="Zväčšiť"><Obraz scena={o.scena} paleta={o.paleta} /><b class="jeden">{h.stanica ? `${h.nazov}${teraz(h.stanica) ? `: ${teraz(h.stanica)!.nazov}` : ''}` : h.nazov}</b></button>
   <button class="skry" onclick={() => zvacsi(false, false)} aria-label="Schovať obraz do lišty" title="Schovať obraz do lišty"><Ikona meno="dole" v={18} /></button>
 </div>
 

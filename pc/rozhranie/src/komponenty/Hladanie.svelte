@@ -10,7 +10,7 @@
   interface V { skup: string; nazov: string; pod: string; ikona: MenoIkony; scena?: Scena; paleta?: Paleta; akcia: () => void }
   const vsetko: V[] = [
     ...tituly.map((t) => ({ skup: 'Filmy a seriály', nazov: t.nazov, pod: `${t.rok} · ${t.zaner.join(', ')} · ${t.aj ? 'Kinovna aj IPTV' : t.zdroj}`, ikona: 'film' as const, scena: t.scena, paleta: t.paleta, akcia: () => otvor(t, true) })),
-    ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: `Teraz: ${teraz(s).nazov}`, ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
+    ...stanice.map((s) => ({ skup: 'Stanice', nazov: s.nazov, pod: teraz(s) ? `Teraz: ${teraz(s)!.nazov}` : 'Bez programu', ikona: 'ziva' as const, scena: s.scena, paleta: s.paleta, akcia: () => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, true) })),
     ...stanice.flatMap((s) => s.program.filter((r) => r.od > TERAZ).map((r) => ({ skup: 'V programe', nazov: r.nazov, pod: `Dnes o ${cas(r.od)} · ${s.nazov}`, ikona: 'program' as const, akcia: () => chod('program') }))),
     ...albumy.map((a) => ({ skup: 'Hudba', nazov: a.nazov, pod: a.autor, ikona: 'hudba' as const, scena: a.scena, paleta: a.paleta, akcia: () => hrajAlbum(a) })),
     ...radia.map((r) => ({ skup: 'Rádiá', nazov: r[0], pod: r[1], ikona: 'radio' as const, akcia: () => hraj({ druh: 'radio', nazov: r[0], pod: r[2] }) })),

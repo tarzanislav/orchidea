@@ -33,6 +33,7 @@
   --akcent-jemny: color-mix(in oklab, var(--panel), var(--akcent) 25%);
   --na-akcente: #fff;
   --zlata: oklch(84% 0.14 var(--hz));
+  --zlata-text: var(--zlata);
   --dobre: oklch(78% 0.14 155);
   --zle: oklch(73% 0.15 28);
   --listok: oklch(93% 0.02 var(--ha));
@@ -56,6 +57,7 @@
   --akcent-jemny: oklch(92.5% calc(var(--ca) * 0.28) var(--ha));
   --na-akcente: #fff;
   --zlata: oklch(62% 0.13 var(--hz));
+  --zlata-text: oklch(42% 0.1 var(--hz));
   --dobre: oklch(48% 0.12 155);
   --zle: oklch(51% 0.18 28);
   --listok: oklch(99% 0.01 var(--ha));

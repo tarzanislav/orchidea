@@ -1,6 +1,7 @@
 <script lang="ts">
   import Bok from './komponenty/Bok.svelte'
   import Karty from './komponenty/Karty.svelte'
+  import Sprievodca from './komponenty/Sprievodca.svelte'
   import Okienko from './komponenty/Okienko.svelte'
   import Hladanie from './komponenty/Hladanie.svelte'
   import Lista from './komponenty/Lista.svelte'
@@ -13,7 +14,11 @@
   import Domov from './stranky/Domov.svelte'
   import Hudba from './stranky/Hudba.svelte'
   import Kniznica from './stranky/Kniznica.svelte'
+  import Moje from './stranky/Moje.svelte'
   import Nastavenia from './stranky/Nastavenia.svelte'
+  import Parovanie from './stranky/Parovanie.svelte'
+  import Ucet from './stranky/Ucet.svelte'
+  import Zoznamy from './stranky/Zoznamy.svelte'
   import Prehlad from './stranky/Prehlad.svelte'
   import Program from './stranky/Program.svelte'
   import Radia from './stranky/Radia.svelte'
@@ -23,12 +28,16 @@
   const telefon = matchMedia('(max-width: 640px)')
   app.uzke = telefon.matches
   telefon.addEventListener('change', (e) => (app.uzke = e.matches))
-  const ponuka = $derived(maPonuku(modul()))
+  const nepripojene = $derived((modul() === 'kinovna' && !app.ucty.kinovna) || (modul() === 'tv' && !app.ucty.iptv) || app.stranka === 'ucet')
+  const ponuka = $derived(maPonuku(modul()) && !nepripojene)
+  /* V Živej TV hrá stanica v paneli vpravo, malý obraz v rohu by bol navyše. */
+  const siroke = matchMedia('(min-width: 821px)')
+  const vPaneli = $derived(app.stranka === 'ziva' && !app.detail && app.hra?.druh === 'tv' && siroke.matches)
   /* Svetlo obrazu: okno sa jemne sfarbí podľa otvoreného titulu alebo toho, čo hrá. */
   const TON: Record<Modul, string> = { domov: '#3b5f9e', tv: '#2f7fa8', kinovna: '#8a4f9e', lyra: '#c42a74', tvorba: '#b9643b', stahovanie: '#3b5f9e', nastavenia: '#3b5f9e' }
   const zdroj = $derived(app.detail ?? app.hra?.titul ?? app.hra?.stanica ?? app.hra?.album ?? null)
   const svetlo = $derived(zdroj ? zdroj.paleta[1] : TON[modul()])
-  const okienko = $derived(!!app.hra && (app.hra.druh === 'tv' || app.hra.druh === 'video') && !app.velky && app.okienko)
+  const okienko = $derived(!!app.hra && (app.hra.druh === 'tv' || app.hra.druh === 'video') && !app.velky && app.okienko && !vPaneli)
   const system = matchMedia('(prefers-color-scheme: light)')
   let svetly = $state(system.matches)
   system.addEventListener('change', (e) => (svetly = e.matches))
@@ -71,6 +80,7 @@
       prehod()
     } else if (e.key === 'Escape') {
       if (app.hladanie) app.hladanie = false
+      else if (app.velky && app.bocne) app.bocne = ''
       else if (app.velky) zvacsi(false)
       else if (app.detail) spat()
       else if (app.album) app.album = null
@@ -83,16 +93,21 @@
 
 <svelte:window onkeydown={klaves} />
 
+<Sprievodca />
+<div class="ramec">
 <div class="okno" class:s-panelom={ponuka} class:s-okienkom={okienko} style:--svetlo={svetlo}>
   <Vrch />
   {#if ponuka}<Bok />{/if}
   <main class="posuv" aria-label={def(modul()).text} bind:this={plocha.el}>
     {#if app.detail}
       {#key app.detail.id}<Detail t={app.detail} />{/key}
+    {:else if nepripojene}{#if modul() === 'kinovna'}<Parovanie />{:else}<Ucet />{/if}
     {:else if app.stranka === 'domov'}<Domov />
     {:else if app.stranka === 'ziva'}<Ziva />
     {:else if app.stranka === 'program'}<Program />
     {:else if app.stranka === 'prehlad'}<Prehlad />
+    {:else if app.stranka === 'zoznamy'}<Zoznamy />
+    {:else if app.stranka === 'tvoblubene' || app.stranka === 'tvhistoria'}{#key app.stranka}<Moje co={app.stranka} />{/key}
     {:else if app.stranka === 'hudba'}<Hudba />
     {:else if app.stranka === 'radia'}<Radia />
     {:else if app.stranka === 'tvorba'}<Tvorba />
@@ -107,8 +122,11 @@
 {#if app.velky && app.hra}<Prehravac />{/if}
 {#if app.hladanie}<Hladanie />{/if}
 <div class="oznam" role="status">{#if app.sprava}<span>{app.sprava}</span>{/if}</div>
+</div>
 
 <style>
+  /* rámec okna: pevné prvky (prehrávač, malý obraz) ostanú v ňom, nie pod lištou návrhu */
+  .ramec { position: relative; height: calc(100% - 44px); transform: translate(0); }
   .okno { display: grid; height: 100%; grid-template: 56px minmax(0, 1fr) auto / auto minmax(0, 1fr); grid-template-areas: 'vrch vrch' 'bok obsah' 'lista lista'; }
   .okno { background: radial-gradient(90% 62% at 62% 0%, color-mix(in oklab, var(--svetlo) var(--sila), transparent), transparent 78%), var(--panel); transition: --svetlo 0.9s; }
   .okno :global(header), .okno :global(nav.bok) { background: none; }

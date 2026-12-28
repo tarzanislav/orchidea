@@ -9,7 +9,7 @@
   let den = $state('Dnes')
   let druh = $state<Druh | null>(null)
   let podrobne = $state(true)
-  let vyb = $state<{ s: Stanica; r: Relacia } | null>(null)
+  let vyb = $state.raw<{ s: Stanica; r: Relacia } | null>(null)
   let oznacene = $state<string[]>(['orbis-1160'])
   let platno: HTMLElement | undefined = $state()
   const kluc = (s: Stanica, r: Relacia) => `${s.id}-${r.od}`
@@ -128,7 +128,7 @@
   .opis { margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .priebeh { display: block; height: 4px; margin: 5px 0 4px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--plocha-2), var(--text) 16%); } .priebeh i { display: block; height: 100%; background: var(--akcent-nad); }
   em { display: flex; align-items: center; gap: 5px; margin-top: 5px; font-style: normal; font-weight: 650; font-size: 13px; color: var(--akcent-text); }
-  .mas { color: var(--zlata); }
+  .mas { color: var(--zlata-text); }
   .karta { position: sticky; bottom: 14px; z-index: 6; display: flex; align-items: center; gap: 18px; margin: 0 calc(32px + var(--okienko, 0px)) 14px 32px; padding: 16px 18px; border-radius: 16px; background: var(--plocha-2); box-shadow: var(--tien); animation: hore 0.2s var(--plynule); }
   @keyframes hore { from { transform: translateY(12px); opacity: 0; } }
   .karta .logo { width: 52px; height: 52px; font-size: 18px; } .info { flex: 1; } .tl-rad { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }

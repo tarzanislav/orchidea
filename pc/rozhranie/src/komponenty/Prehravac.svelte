@@ -1,100 +1,200 @@
 <script lang="ts">
-  import { app, dalsia, dlzka as trvanie, druha, hms as cislo, oznam, prehod, zvacsi } from '../lib/stav.svelte'
-  import { TERAZ, cas, dalej, stanice, teraz } from '../lib/udaje'
+  import { DIELOV, app, dalsia, dlzka as trvanieS, druha, hms as cislo, hrajDiel, hrajStanicu, oznam, prehod, zvacsi } from '../lib/stav.svelte'
+  import { S, trvanie } from '../lib/slovnik'
+  import { TERAZ, cas, cast, dalej, diely, podrobnosti, stanice, teraz } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Obraz from './Obraz.svelte'
   const h = $derived(app.hra!)
   const o = $derived(h.titul ?? h.album ?? h.stanica ?? stanice[0]!)
-  const r = $derived(h.stanica ? teraz(h.stanica) : null)
-  const p = $derived(r ? (TERAZ - r.od) / (r.do - r.od) : app.pozicia)
-  const dlzka = $derived(trvanie(h))
+  const obraz = $derived(h.druh === 'video' || h.druh === 'tv')
+  const archiv = $derived(h.druh === 'tv' && h.pod.startsWith('Z archívu'))
+  const r = $derived(h.stanica ? teraz(h.stanica) : undefined)
+  const nazivo = $derived(h.druh === 'tv' && !archiv)
+  const zivy = $derived(cast(r))
+  /* Živé vysielanie sa dá posunúť späť po začiatok relácie, ak má stanica archív. */
+  const p = $derived(nazivo ? Math.min(app.pozicia, zivy) : app.pozicia)
+  const dlzka = $derived(nazivo && r ? (r.do - r.od) * 60 : trvanieS(h))
+  const pozadu = $derived(nazivo && r ? Math.round((zivy - p) * (r.do - r.od)) : 0)
   const hms = (s: number) => cislo(s, dlzka >= 3600)
+  const naCase = (x: number) => (nazivo && r ? cas(Math.round(r.od + x * (r.do - r.od))) : hms(x * dlzka))
   const spat = $derived(druha())
-  let ponuka = $state(false)
-  let zvuk = $state(0)
-  let tit = $state(1)
-  const zvuky = $derived(h.titul?.zvuk ?? ['slovenský 2.0', 'pôvodný 5.1'])
-  const titulky = $derived(['vypnuté', ...(h.titul?.titulky ?? ['slovenské'])])
-  let kluda = $state(false)
-  let c: ReturnType<typeof setTimeout>
-  function pohyb() { kluda = false; clearTimeout(c); c = setTimeout(() => (kluda = !ponuka && app.hra_bezi), 3500) }
+
+  let vybZvuk = $state<number | null>(null), velkostT = $state(100), posunT = $state(0), posunZ = $state(0), pomer = $state('Pôvodný'), casovac = $state('Nevypínať'), verzia = $state('Automaticky'), ticho = $state(0)
   const velke = (s: string) => s[0]!.toUpperCase() + s.slice(1)
+  const jazyk = (s: string) => velke(s).replace(/^Český/, 'Čeština').replace(/^Slovenský/, 'Slovenčina').replace(/^Pôvodný/, 'Pôvodný zvuk')
+  const zvuky = $derived((h.titul?.zvuk ?? ['slovenský 2.0', 'pôvodný 5.1']).map(jazyk))
+  const titulky = $derived(['Vypnuté', ...(h.titul?.titulky ?? ['slovenské']).map(velke), ...(h.titul ? ['České, len cudzie vety'] : [])])
+  /* Pravidlo ako na krabičke: zvuk čeština, slovenčina, pôvodný; titulky len k cudziemu zvuku. */
+  const autoZvuk = $derived(Math.max(0, ['Čeština', 'Slovenčina'].map((j) => zvuky.findIndex((z) => z.startsWith(j))).find((i) => i >= 0) ?? 0))
+  const zvuk = $derived(vybZvuk ?? autoZvuk)
+  const tit = $derived(app.titulky ?? (/^(Čeština|Slovenčina)/.test(zvuky[zvuk]!) ? 0 : Math.max(1, titulky.indexOf('České'))))
+  const verzie = $derived(['Automaticky', ...(h.titul ? podrobnosti(h.titul).verzie.map((v) => v.nazov) : ['1080p', '720p'])])
+  const kapitoly = $derived(h.druh === 'video' ? [[0, 'Úvod'], [0.17, 'Volanie z hmly'], [0.41, 'Príliv'], [0.66, 'Druhý breh'], [0.88, 'Ráno']] as [number, string][] : [])
+  const uvod = $derived(!!h.diel && p > 0.008 && p < 0.05)
+  const koniec = $derived(!!h.diel && h.diel[1] < DIELOV - 1 && p > 0.965)
+  let ostat = $state(false), odpocet = $state(10)
+  $effect(() => {
+    if (!koniec || ostat) return void (odpocet = 10)
+    const c = setInterval(() => { if (app.hra_bezi && --odpocet <= 0) { clearInterval(c); odpocet = 10; dalsia(1) } }, 1000)
+    return () => clearInterval(c)
+  })
+
+  let kluda = $state(false), nad = $state<number | null>(null)
+  let c: ReturnType<typeof setTimeout>
+  function pohyb() { kluda = false; clearTimeout(c); c = setTimeout(() => (kluda = !app.bocne && app.hra_bezi && app.video === 'hra'), 3500) }
+  const panel = (x: typeof app.bocne) => { app.bocne = app.bocne === x ? '' : x; pohyb() }
+  const posun = (s: number) => (app.pozicia = Math.max(0, Math.min(nazivo ? zivy : 1, p + s / dlzka)))
+  const hlas = (x: number) => { app.hlasitost = Math.max(0, Math.min(100, app.hlasitost + x)); pohyb() }
+  function stis() { if (app.hlasitost) { ticho = app.hlasitost; app.hlasitost = 0 } else app.hlasitost = ticho || 70 }
+  function cela() {
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else document.documentElement.requestFullscreen?.().catch(() => oznam('Prehliadač celú obrazovku nedovolil, v programe pôjde'))
+  }
+  function klaves(e: KeyboardEvent) {
+    if (app.hladanie || e.ctrlKey || e.altKey || (e.target instanceof HTMLInputElement && e.target.type !== 'range') || e.target instanceof HTMLSelectElement) return
+    const k = e.key.toLowerCase()
+    const co: Record<string, () => void> = { arrowleft: () => posun(-10), arrowright: () => posun(10), arrowup: () => hlas(5), arrowdown: () => hlas(-5), f: cela, m: stis, t: () => panel('stopy'), z: () => panel('zoznam'), n: () => dalsia(1), p: () => dalsia(-1), '?': () => panel('klavesy') }
+    if (!co[k]) return
+    e.preventDefault()
+    co[k]()
+    pohyb()
+  }
+  const KLAVESY: [string, string][] = [['Medzerník', 'Prehrať alebo pozastaviť'], ['← →', 'O 10 sekúnd späť, dopredu'], ['↑ ↓', 'Hlasitosť'], ['M', 'Stíšiť'], ['F', 'Celá obrazovka'], ['T', 'Zvuk a titulky'], ['Z', 'Stanice alebo diely'], ['N, P', 'Ďalšia, predchádzajúca'], ['Alt B', 'Späť na posledný film alebo stanicu'], ['Esc', 'Zmenšiť do programu']]
+  const NADPIS = { stopy: 'Zvuk a titulky', zoznam: '', nastavenia: 'Nastavenia prehrávania', klavesy: 'Klávesové skratky', '': '' }
+  const dieloV = $derived(h.diel ? diely : [])
+  const zameraj = (n: HTMLElement) => n.scrollIntoView({ block: 'center' })
 </script>
 
+<svelte:window onkeydown={klaves} />
+
+{#snippet volba(nazov: string, moznosti: string[], h: string, zmen: (x: string) => void)}<section><h3>{nazov}</h3><div class="cipy">{#each moznosti as x (x)}<button aria-pressed={h === x} onclick={() => zmen(x)}>{x}</button>{/each}</div></section>{/snippet}
+{#snippet krok(nazov: string, text: string, zmen: (o: number) => void)}<div class="krok"><span>{nazov}</span><span class="kr"><button onclick={() => zmen(-1)} aria-label={`${nazov}: menej`}>−</button><output class="cisla">{text}</output><button onclick={() => zmen(1)} aria-label={`${nazov}: viac`}>+</button></span></div>{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="film" class:kluda class:hudba={h.druh === 'hudba' || h.druh === 'radio'} onmousemove={pohyb}>
-  <div class="platno" class:stoji={!app.hra_bezi}><Obraz scena={o.scena} paleta={o.paleta} /></div>
-  <button class="plocha" onclick={() => { app.hra_bezi = !app.hra_bezi; ponuka = false }} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}></button>
-  {#if tit && h.druh === 'video'}<p class="titulok">Signál je dnes silnejší. Akoby niekto<br />svietil naspäť.</p>{/if}
+<div class="film" class:kluda class:hudba={!obraz} class:s-panelom={!!app.bocne} onmousemove={pohyb} onwheel={(e) => { if (!(e.target as HTMLElement).closest('.panel')) hlas(e.deltaY < 0 ? 5 : -5) }}>
+  <div class="platno" class:stoji={!app.hra_bezi || app.video !== 'hra'} class:tma={app.video !== 'hra'}><Obraz scena={o.scena} paleta={o.paleta} /></div>
+  <button class="plocha" onclick={() => { if (app.bocne) app.bocne = ''; else app.hra_bezi = !app.hra_bezi }} ondblclick={cela} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}></button>
+  {#if tit && h.druh === 'video' && app.video === 'hra' && !(koniec && !ostat)}<p class="titulok" style:--v={velkostT / 100}>Signál je dnes silnejší. Akoby niekto<br />svietil naspäť.</p>{/if}
+  {#if app.video === 'nacitava'}<div class="stav" role="status"><span class="kolo"></span><p>{h.druh === 'tv' ? `Pripájam sa na stanicu ${h.nazov} …` : 'Pripravujem prehrávanie …'}</p></div>
+  {:else if app.video === 'chyba'}<div class="stav" role="alert"><span class="kruh"><Ikona meno="pozor" v={32} /></span><h2>{h.druh === 'tv' ? `Stanica ${h.nazov} neodpovedá` : 'Film sa nepodarilo prehrať'}</h2><p>Skúsil som to trikrát. Ostatné stanice z tohto zdroja fungujú, takže chyba bude na strane stanice.</p><div><button class="tl biele" onclick={() => { app.video = 'nacitava'; setTimeout(() => (app.video = 'hra'), 1300) }}><Ikona meno="znova" v={18} />Skúsiť znova</button><button class="tl" onclick={() => dalsia(1)}>Ďalšia stanica</button></div></div>{/if}
+
   <div class="hore ov">
     <button class="tl tiche ikona velke" onclick={() => zvacsi(false, true)} aria-label="Späť do programu" title="Späť do programu (Esc)"><Ikona meno="dole" v={24} /></button>
-    <div><h1>{r ? r.nazov : h.nazov}</h1><p>{r ? `${h.nazov} · naživo` : h.pod}</p></div>
+    <div class="co"><h1 class="jeden">{nazivo ? (r?.nazov ?? h.nazov) : h.nazov}</h1><p class="jeden">{nazivo ? `${h.nazov}${r ? ` · ${cas(r.od)} – ${cas(r.do)}` : ''}` : h.pod}</p></div>
     <span class="medzera"></span><Karty druh="obraz" />
   </div>
+
+  {#if uvod}<button class="tl biele skok ov2" onclick={() => (app.pozicia = 0.05)}>Preskočiť úvod<Ikona meno="dopredu" v={18} /></button>{/if}
+  {#if koniec && !ostat}
+    <div class="dalsi" role="dialog" aria-label="Ďalší diel"><span class="ukazka"><Obraz scena={o.scena} paleta={o.paleta} semienko={h.diel![1] + 6} /></span><div><small>Ďalší diel o {odpocet} s</small><b>{h.diel![1] + 2}. {diely[h.diel![1] + 1]![0]}</b><div><button class="tl biele" onclick={() => dalsia(1)}><Ikona meno="hrat" v={18} />{S.prehrat}</button><button class="tl" onclick={() => (ostat = true)}>Dopozerať titulky</button></div></div></div>
+  {/if}
+
   <div class="dole ov">
-    <div class="cas cisla"><span>{r ? cas(TERAZ) : hms(p * dlzka)}</span><input type="range" class="vzdy" min="0" max="1" step="0.0005" value={p} style:--p={`${p * 100}%`} oninput={(e) => (app.pozicia = +e.currentTarget.value)} disabled={!!r} aria-label="Pozícia" /><span>{r ? cas(r.do) : `−${hms((1 - p) * dlzka)}`}</span></div>
+    {#if obraz || h.druh === 'hudba'}
+      <div class="cas cisla"><span>{naCase(p)}</span>
+        <div class="os" onmousemove={(e) => { const b = e.currentTarget.getBoundingClientRect(); nad = Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) }} onmouseleave={() => (nad = null)}>
+          {#each kapitoly.slice(1) as [k] (k)}<i class="kap" style:left={`${k * 100}%`}></i>{/each}
+          {#if nazivo}<i class="hranica" style:left={`${zivy * 100}%`}></i>{/if}
+          <input type="range" class="vzdy" min="0" max="1" step="0.0005" value={p} style:--p={`${p * 100}%`} oninput={(e) => (app.pozicia = nazivo ? Math.min(zivy, +e.currentTarget.value) : +e.currentTarget.value)} disabled={nazivo && !h.stanica?.archiv} aria-label="Pozícia" />
+          {#if nad !== null && obraz}<span class="bublina" style:left={`clamp(92px, ${nad * 100}%, calc(100% - 92px))`}><span class="ukazka"><Obraz scena={o.scena} paleta={o.paleta} semienko={Math.round(nad * 12)} /></span><b>{naCase(nad)}</b>{#if kapitoly.length}<small>{kapitoly.filter(([k]) => k <= nad!).pop()?.[1]}</small>{/if}</span>{/if}
+        </div>
+        <span>{nazivo ? (r ? cas(r.do) : '') : `−${hms((1 - p) * dlzka)}`}</span></div>
+    {/if}
     <div class="tlacidla">
       <div>
-        <Ikona meno="zvuk" v={22} /><input type="range" min="0" max="100" bind:value={app.hlasitost} style:--p={`${app.hlasitost}%`} aria-label="Hlasitosť" />
-        {#if r && h.stanica && dalej(h.stanica)}<span class="potom jeden">Potom {cas(dalej(h.stanica)!.od)} {dalej(h.stanica)!.nazov}</span>{/if}
+        <button class="tl tiche ikona velke" onclick={stis} aria-label={app.hlasitost ? 'Stíšiť' : 'Zapnúť zvuk'} title={app.hlasitost ? 'Stíšiť (M)' : 'Zapnúť zvuk (M)'}><Ikona meno={app.hlasitost ? 'zvuk' : 'ticho'} v={22} /></button><input type="range" min="0" max="100" bind:value={app.hlasitost} style:--p={`${app.hlasitost}%`} aria-label="Hlasitosť" />
+        {#if nazivo}<button class="nazivo" class:je={!pozadu} onclick={() => (app.pozicia = 1)} title="Vrátiť sa na živé vysielanie"><i></i>{pozadu ? `Pozadu ${trvanie(pozadu)}` : 'Naživo'}</button>
+          {#if h.stanica && dalej(h.stanica)}<span class="potom jeden">Potom {cas(dalej(h.stanica)!.od)} {dalej(h.stanica)!.nazov}</span>{/if}{/if}
+        {#if app.rychlost !== 1}<span class="potom">{app.rychlost.toLocaleString('sk')}×</span>{/if}
       </div>
       <div class="stred">
-        <button class="tl tiche ikona velke" onclick={() => dalsia(-1)} aria-label={r ? 'Predchádzajúca stanica' : 'Predchádzajúca'}><Ikona meno="dozadu" v={22} /></button>
-        {#if !r}<button class="tl tiche ikona velke" onclick={() => (app.pozicia = Math.max(0, app.pozicia - 10 / dlzka))} aria-label="O 10 sekúnd späť" title="O 10 sekúnd späť"><Ikona meno="minus10" v={24} /></button>{/if}
+        {#if h.druh !== 'video' || h.diel}<button class="tl tiche ikona velke" onclick={() => dalsia(-1)} aria-label={h.diel ? 'Predchádzajúci diel' : r ? 'Predchádzajúca stanica' : 'Predchádzajúca'} title={h.diel ? 'Predchádzajúci diel (P)' : 'Predchádzajúca (P)'}><Ikona meno="dozadu" v={22} /></button>{/if}
+        {#if obraz && (!nazivo || h.stanica?.archiv)}<button class="tl tiche ikona velke" onclick={() => posun(-10)} aria-label="O 10 sekúnd späť" title="O 10 sekúnd späť (←)"><Ikona meno="minus10" v={27} /></button>{/if}
         <button class="hraj" onclick={() => (app.hra_bezi = !app.hra_bezi)} aria-label={app.hra_bezi ? 'Pozastaviť' : 'Prehrať'}><Ikona meno={app.hra_bezi ? 'pauza' : 'hrat'} v={30} /></button>
-        {#if !r}<button class="tl tiche ikona velke" onclick={() => (app.pozicia = Math.min(1, app.pozicia + 10 / dlzka))} aria-label="O 10 sekúnd dopredu" title="O 10 sekúnd dopredu"><Ikona meno="plus10" v={24} /></button>{/if}
-        <button class="tl tiche ikona velke" onclick={() => dalsia(1)} aria-label={r ? 'Ďalšia stanica' : 'Ďalšia'}><Ikona meno="dopredu" v={22} /></button>
+        {#if obraz && (!nazivo || h.stanica?.archiv)}<button class="tl tiche ikona velke" onclick={() => posun(10)} disabled={nazivo && !pozadu} aria-label="O 10 sekúnd dopredu" title="O 10 sekúnd dopredu (→)"><Ikona meno="plus10" v={27} /></button>{/if}
+        {#if h.druh !== 'video' || h.diel}<button class="tl tiche ikona velke" onclick={() => dalsia(1)} aria-label={h.diel ? 'Ďalší diel' : r ? 'Ďalšia stanica' : 'Ďalšia'} title={h.diel ? 'Ďalší diel (N)' : 'Ďalšia (N)'}><Ikona meno="dopredu" v={22} /></button>{/if}
       </div>
       <div class="vpravo">
         {#if spat}<button class="tl spat" onclick={prehod} title={`Späť na ${spat.hra.nazov} (Alt B)`}><Ikona meno={spat.hra.druh === 'tv' ? 'ziva' : 'film'} v={20} /><span class="jeden">Späť na: {spat.hra.nazov}</span></button>{/if}
-        {#if h.druh === 'video' || h.druh === 'tv'}<button class="tl tiche velke" aria-expanded={ponuka} onclick={() => (ponuka = !ponuka)}><Ikona meno="titulky" v={22} /><span class="text">Zvuk a titulky</span></button>{/if}
-        <button class="tl tiche ikona velke" onclick={() => { zvacsi(false, true); if (h.druh === 'hudba' || h.druh === 'radio') oznam('Prehráva sa ďalej v lište dole') }} aria-label="Zmenšiť do rohu" title="Zmenšiť do rohu"><Ikona meno="mensie" v={22} /></button>
+        {#if obraz}
+          {#if h.druh === 'tv' || h.diel}<button class="tl tiche ikona velke" aria-expanded={app.bocne === 'zoznam'} onclick={() => panel('zoznam')} aria-label={h.diel ? 'Diely' : 'Stanice'} title={h.diel ? 'Diely (Z)' : 'Stanice (Z)'}><Ikona meno="zoznam" v={23} /></button>{/if}
+          <button class="tl tiche ikona velke" aria-expanded={app.bocne === 'stopy'} onclick={() => panel('stopy')} aria-label="Zvuk a titulky" title="Zvuk a titulky (T)"><Ikona meno="titulky" v={23} /></button>
+          <button class="tl tiche ikona velke" aria-expanded={app.bocne === 'nastavenia'} onclick={() => panel('nastavenia')} aria-label="Nastavenia prehrávania" title="Nastavenia prehrávania"><Ikona meno="nastavenia" v={23} /></button>
+          <button class="tl tiche ikona velke navyse" onclick={() => { zvacsi(false, true); oznam('V programe sa obraz otvorí vo vlastnom okne, ktoré ostáva navrchu') }} aria-label="Vlastné okno" title="Vlastné okno, ostáva navrchu"><Ikona meno="okno" v={23} /></button>
+        {/if}
+        <button class="tl tiche ikona velke" onclick={() => { zvacsi(false, true); if (!obraz) oznam('Prehráva sa ďalej v lište dole') }} aria-label="Zmenšiť do rohu" title="Zmenšiť do rohu (Esc)"><Ikona meno="mensie" v={23} /></button>
+        {#if obraz}<button class="tl tiche ikona velke" onclick={cela} aria-label="Celá obrazovka" title="Celá obrazovka (F)"><Ikona meno="cela" v={23} /></button>{/if}
       </div>
     </div>
   </div>
-  {#if ponuka}
-    <div class="ponuka" role="dialog" aria-label="Zvuk a titulky">
-      <section><h3>Zvuk</h3>{#each zvuky as z, i (z)}<button aria-pressed={zvuk === i} onclick={() => (zvuk = i)}><span><Ikona meno="fajka" v={17} /></span>{velke(z)}</button>{/each}</section>
-      <section><h3>Titulky</h3>{#each titulky as t, i (t)}<button aria-pressed={tit === i} onclick={() => (tit = i)}><span><Ikona meno="fajka" v={17} /></span>{velke(t)}</button>{/each}</section>
-    </div>
+
+  {#if app.bocne}
+    <aside class="panel posuv" aria-label={NADPIS[app.bocne] || (h.diel ? 'Diely' : 'Stanice')}>
+      <div class="zahl"><h2>{NADPIS[app.bocne] || (h.diel ? `Diely, ${h.diel[0]}. séria` : 'Stanice')}</h2><button class="tl tiche ikona" onclick={() => (app.bocne = '')} aria-label="Zavrieť" title="Zavrieť"><Ikona meno="x" v={18} /></button></div>
+      {#if app.bocne === 'stopy'}
+        <section><h3>Zvuk</h3>{#each zvuky as z, i (z)}<button class="stopa" aria-pressed={zvuk === i} onclick={() => (vybZvuk = i)}><span><Ikona meno="fajka" v={17} /></span>{z}</button>{/each}</section>
+        <section><h3>Titulky</h3>{#each titulky as t, i (t)}<button class="stopa" aria-pressed={tit === i} onclick={() => (app.titulky = i)}><span><Ikona meno="fajka" v={17} /></span>{t}</button>{/each}</section>
+        <section class="ciara">{@render krok('Veľkosť titulkov', `${velkostT} %`, (o) => (velkostT = Math.max(60, Math.min(200, velkostT + o * 10))))}{@render krok('Titulky neskôr', `${posunT.toLocaleString('sk')} s`, (o) => (posunT = Math.round((posunT + o * 0.1) * 10) / 10))}{@render krok('Zvuk neskôr', `${posunZ} ms`, (o) => (posunZ += o * 50))}</section>
+        <p class="male pozn">Program si voľbu zapamätá pre celý seriál.</p>
+      {:else if app.bocne === 'zoznam' && h.diel}
+        {#each dieloV as [n, d], i (n)}<button class="polozka" class:je={i === h.diel[1]} onclick={() => { hrajDiel(h.titul!, h.diel![0], i); app.bocne = 'zoznam' }}><span class="ukazka"><Obraz scena={o.scena} paleta={o.paleta} semienko={i + 5} /></span><span><b class="jeden">{i + 1}. {n}</b><small>{i === h.diel[1] ? 'prehráva sa' : d}</small></span></button>{/each}
+      {:else if app.bocne === 'zoznam'}
+        {#each stanice.filter((s) => app.skupina === 'Všetky' || (app.skupina === 'Obľúbené' ? app.oblubene.has(s.id) : s.skupina === app.skupina)) as s (s.id)}{@const n = teraz(s)}
+          {#if s.id === h.stanica?.id}<span use:zameraj></span>{/if}<button class="polozka st" class:je={s.id === h.stanica?.id} onclick={() => { hrajStanicu(s); app.bocne = 'zoznam' }}><span class="logo" style:background={s.farba}>{s.skratka}</span><span><b class="jeden">{s.nazov}</b><small class="jeden">{n ? n.nazov : 'Bez programu'}</small>{#if n}<span class="pas"><i style:width={`${cast(n) * 100}%`}></i></span>{/if}</span></button>{/each}
+      {:else if app.bocne === 'nastavenia'}
+        {@render volba('Kvalita', verzie, verzia, (x) => (verzia = x))}
+        {#if !nazivo}{@render volba('Rýchlosť', ['0,75×', '1×', '1,25×', '1,5×', '2×'], `${app.rychlost.toLocaleString('sk')}×`, (x) => (app.rychlost = +x.replace('×', '').replace(',', '.')))}{/if}
+        {@render volba('Obraz', ['Pôvodný', 'Vyplniť okno', '16 : 9', '4 : 3'], pomer, (x) => (pomer = x))}
+        {@render volba('Vypnúť prehrávanie', ['Nevypínať', 'Po tomto diele', '30\u00a0min', '1\u00a0h', '2\u00a0h'].filter((x) => h.diel || x !== 'Po tomto diele'), casovac, (x) => { casovac = x; if (x !== 'Nevypínať') oznam(`Prehrávanie sa vypne: ${x.toLowerCase()}`) })}
+        <button class="stopa odkaz" onclick={() => (app.bocne = 'klavesy')}>Klávesové skratky</button>
+      {:else}<dl>{#each KLAVESY as [k, t] (k)}<div><dt><kbd>{k}</kbd></dt><dd>{t}</dd></div>{/each}</dl>{/if}
+    </aside>
   {/if}
 </div>
 
 <style>
-  .film { position: fixed; inset: 0; z-index: 40; background: #05070d; color: #fff; --text: #fff; --text-2: rgb(255 255 255 / 0.86); --plocha-2: rgb(255 255 255 / 0.16); --pozadie: #0a0f1d; view-transition-name: obraz; }
-  .platno { position: absolute; inset: 0; animation: plav 40s ease-in-out infinite alternate; }
-  .stoji { animation-play-state: paused; }
+  .film { position: fixed; inset: 0; z-index: 40; overflow: hidden; background: #05070d; color: #fff; --text: #fff; --text-2: rgb(255 255 255 / 0.86); --text-3: rgb(255 255 255 / 0.74); --plocha-2: rgb(255 255 255 / 0.16); --pozadie: #0a0f1d; --akcent-nad: oklch(66% 0.19 358); --akcent-text: #ffc2d6; view-transition-name: obraz; }
+  .platno { position: absolute; inset: 0; animation: plav 40s ease-in-out infinite alternate; transition: opacity 0.4s; } .stoji { animation-play-state: paused; } .tma { opacity: 0.22; }
   @keyframes plav { to { transform: scale(1.07); } }
   .hudba .platno { inset: 14vh auto auto 50%; width: min(48vh, 78vw); height: min(48vh, 78vw); margin-left: calc(min(48vh, 78vw) / -2); border-radius: 22px; box-shadow: 0 30px 90px rgb(0 0 0 / 0.6); animation: none; }
-  .hudba { background: var(--akcent-jemny); }
-  .plocha { position: absolute; inset: 0; cursor: default; }
-  .ov { transition: opacity 0.35s; }
-  .kluda .ov { opacity: 0; } .kluda { cursor: none; } .kluda .plocha { cursor: none; }
-  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 18px 22px 70px; background: linear-gradient(rgb(5 8 18 / 0.75), transparent); pointer-events: none; }
-  .hore > :global(*) { pointer-events: auto; }
-  .medzera { flex: 1; } .spat { max-width: 250px; height: 46px; background: rgb(255 255 255 / 0.16); } .spat:hover { background: rgb(255 255 255 / 0.26); }
-  .hore h1 { font-size: 22px; } .hore p { color: var(--text-2); }
-  .dole { position: absolute; inset: auto 0 0; padding: 90px 28px 22px; background: linear-gradient(transparent, rgb(5 8 18 / 0.88) 58%); pointer-events: none; }
-  .dole > * { pointer-events: auto; }
+  .hudba { background: oklch(24% 0.05 358); }
+  .plocha { position: absolute; inset: 0; width: 100%; cursor: default; }
+  .ov { transition: opacity 0.35s; } .kluda .ov { opacity: 0; pointer-events: none; } .kluda, .kluda .plocha { cursor: none; }
+  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 18px 22px 70px; background: linear-gradient(rgb(5 8 18 / 0.78), transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }
+  .hore h1 { font-size: 22px; } .hore p { color: var(--text-2); } .co { max-width: 46%; } .medzera { flex: 1; }
+  .dole { position: absolute; inset: auto 0 0; padding: 90px 24px 18px; background: linear-gradient(transparent, rgb(5 8 18 / 0.9) 55%); pointer-events: none; transition: opacity 0.35s, right 0.25s var(--plynule); } .dole > * { pointer-events: auto; }
+  .s-panelom .dole, .s-panelom .hore { right: 384px; } .s-panelom .hore :global(nav) { display: none; }
   .cas { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; font-weight: 600; font-size: 14px; }
-  .tlacidla { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; margin-top: 10px; }
-  .tlacidla > div { display: flex; align-items: center; gap: 10px; }
-  .tlacidla input { width: 112px; }
-  .potom { margin-left: 14px; font-size: 14px; color: var(--text-2); }
-  .vpravo { justify-content: flex-end; }
-  .hraj { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 6px; border-radius: 50%; background: #fff; color: #11162a; transition: transform 0.12s; }
-  .hraj:hover { transform: scale(1.05); }
-  .titulok { position: absolute; inset: auto 0 158px; text-align: center; font: 650 clamp(18px, 2.3vw, 30px)/1.35 var(--pismo); text-shadow: 0 0 4px #000, 0 2px 10px #000; pointer-events: none; transition: transform 0.35s; }
-  .kluda .titulok { transform: translateY(96px); }
-  .ponuka { position: absolute; right: 28px; bottom: 122px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px; border-radius: 16px; background: rgb(17 22 40 / 0.96); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); }
-  .ponuka h3 { margin: 4px 12px 8px; color: var(--text-2); }
-  .ponuka button { display: flex; align-items: center; gap: 9px; width: 100%; height: 40px; padding: 0 18px 0 10px; border-radius: 10px; font-size: 15px; white-space: nowrap; }
-  .ponuka button:hover { background: var(--plocha-2); }
-  .ponuka button span { opacity: 0; } .ponuka [aria-pressed='true'] span { opacity: 1; } .ponuka [aria-pressed='true'] { font-weight: 700; }
+  .os { position: relative; } .os input { display: block; } .kap, .hranica { position: absolute; top: 6px; z-index: 1; width: 3px; height: 8px; margin-left: -1.5px; background: #0a0f1d; pointer-events: none; } .hranica { background: #fff; border-radius: 2px; top: 3px; height: 14px; }
+  .bublina { position: absolute; bottom: 26px; transform: translateX(-50%); width: 176px; text-align: center; pointer-events: none; text-shadow: 0 1px 4px #000; } .bublina .ukazka { display: block; aspect-ratio: 16 / 9; margin-bottom: 6px; border-radius: 10px; box-shadow: 0 0 0 2px rgb(255 255 255 / 0.9), 0 10px 30px rgb(0 0 0 / 0.6); } .bublina b, .bublina small { display: block; font-size: 14px; } .bublina small { font-size: 13px; }
+  .ukazka { position: relative; overflow: hidden; }
+  .tlacidla { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.15fr); align-items: center; gap: 12px; margin-top: 8px; } .tlacidla > div { display: flex; align-items: center; gap: 4px; } .tlacidla input { width: 104px; margin: 0 10px 0 2px; flex: none; }
+  .tl:disabled { opacity: 0.4; } .tl[aria-expanded='true'], .tl[aria-expanded='true']:hover { background: #fff; color: #11162a; }
+  .potom { margin-left: 12px; font-size: 14px; color: var(--text-2); }
+  .nazivo { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 9px; background: var(--plocha-2); font-weight: 650; font-size: 14px; white-space: nowrap; } .nazivo:hover { background: rgb(255 255 255 / 0.28); } .nazivo i { width: 9px; height: 9px; border-radius: 50%; background: rgb(255 255 255 / 0.5); } .je i { background: #ff5a6e; }
+  .vpravo { justify-content: flex-end; } .spat { max-width: 210px; height: 42px; margin-right: 6px; background: rgb(255 255 255 / 0.16); } .spat:hover { background: rgb(255 255 255 / 0.26); }
+  .hraj { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 8px; border-radius: 50%; background: #fff; color: #11162a; transition: transform 0.12s; } .hraj:hover { transform: scale(1.05); }
+  .titulok { position: absolute; inset: auto 0 168px; z-index: 1; text-align: center; font: 650 calc(clamp(18px, 2.3vw, 30px) * var(--v))/1.35 var(--pismo); text-shadow: 0 0 4px #000, 0 2px 10px #000; pointer-events: none; transition: transform 0.35s, right 0.25s; } .kluda .titulok { transform: translateY(96px); } .s-panelom .titulok { right: 384px; }
+  .biele { background: #fff; color: #11162a; } .biele:hover { background: rgb(255 255 255 / 0.88); }
+  .skok { position: absolute; right: 28px; bottom: 156px; height: 46px; padding: 0 20px; box-shadow: 0 10px 34px rgb(0 0 0 / 0.45); } .s-panelom .skok { right: 408px; }
+  .stav { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 20px; text-align: center; pointer-events: none; } .stav > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; pointer-events: auto; } .stav p { max-width: 48ch; color: var(--text-2); font-size: 16px; } .stav h2 { font-size: 28px; font-weight: 820; }
+  .kolo { width: 62px; height: 62px; margin-bottom: 8px; border-radius: 50%; border: 5px solid rgb(255 255 255 / 0.22); border-top-color: #fff; animation: toc 0.9s linear infinite; } @keyframes toc { to { transform: rotate(1turn); } } .kruh { display: grid; place-items: center; width: 74px; height: 74px; border-radius: 50%; background: var(--plocha-2); }
+  .dalsi { position: absolute; right: 28px; bottom: 152px; display: flex; gap: 16px; align-items: center; padding: 14px; border-radius: 18px; background: rgb(17 22 40 / 0.96); box-shadow: 0 20px 60px rgb(0 0 0 / 0.5); animation: dnu 0.25s var(--plynule); } @keyframes dnu { from { opacity: 0; transform: translateY(12px); } } .dalsi .ukazka { width: 188px; aspect-ratio: 16 / 9; border-radius: 11px; } .dalsi small { color: var(--text-2); font-size: 14px; } .dalsi b { display: block; margin: 2px 0 12px; font: 750 19px/1.2 var(--pismo-titul); } .dalsi div div { display: flex; gap: 8px; }
+  .panel { position: absolute; inset: 0 0 0 auto; width: 384px; max-width: 100%; padding: 16px 16px 24px; background: rgb(14 18 34 / 0.97); animation: zboku 0.22s var(--plynule); scrollbar-color: rgb(255 255 255 / 0.3) transparent; } @keyframes zboku { from { transform: translateX(40px); opacity: 0; } }
+  .zahl { position: sticky; top: -16px; z-index: 2; display: flex; align-items: center; justify-content: space-between; margin: -16px -16px 6px; padding: 16px 16px 10px 26px; background: rgb(14 18 34); }
+  .panel h3 { margin: 14px 10px 8px; color: var(--text-2); }
+  .stopa { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 0 12px 0 10px; border-radius: 10px; font-weight: 550; } .stopa:hover, .polozka:hover { background: var(--plocha-2); } .stopa span { opacity: 0; } .stopa[aria-pressed='true'] { font-weight: 720; } .stopa[aria-pressed='true'] span { opacity: 1; } .odkaz { margin-top: 16px; }
+  .ciara { margin-top: 16px; padding-top: 10px; border-top: 1px solid rgb(255 255 255 / 0.16); } .krok { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding-left: 10px; font-weight: 550; } .kr { display: flex; align-items: center; border-radius: 10px; background: var(--plocha-2); } .kr button { width: 36px; height: 36px; text-align: center; font-size: 18px; border-radius: 10px; } .kr button:hover { background: var(--plocha-2); } output { min-width: 60px; text-align: center; font-weight: 650; font-size: 14px; } .pozn { padding: 12px 10px 0; color: var(--text-2); }
+  .cipy { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px; } .cipy button { height: 36px; padding: 0 14px; border-radius: 10px; background: var(--plocha-2); font-weight: 600; font-size: 14px; } .cipy button:hover { background: rgb(255 255 255 / 0.26); } .cipy [aria-pressed='true'] { background: #fff !important; color: #11162a; }
+  .polozka { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; align-items: center; width: 100%; padding: 8px; border-radius: 13px; } .polozka.st { grid-template-columns: 44px minmax(0, 1fr); padding: 8px 12px; } .polozka.je { background: rgb(255 255 255 / 0.2); } .polozka .ukazka { aspect-ratio: 16 / 9; border-radius: 9px; } .polozka b, .polozka small { display: block; } .polozka b { font-weight: 680; } .polozka small { font-size: 13.5px; color: var(--text-2); }
+  .logo { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 11px; font: 850 15px var(--pismo-titul); } .pas { display: block; height: 3px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: rgb(255 255 255 / 0.22); } .pas i { display: block; height: 100%; background: var(--akcent-nad); }
+  dl { display: grid; gap: 12px; padding: 8px 10px; } dl div { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; } kbd { padding: 4px 9px; border-radius: 7px; background: var(--plocha-2); font: 650 13px var(--pismo); }
+  @media (max-width: 1320px) { .spat { width: 42px; padding: 0; } .spat span { display: none; } }
+  @media (max-width: 1320px) { .s-panelom .potom, .s-panelom .navyse { display: none; } }
+  @media (max-width: 1240px) { .s-panelom .tlacidla input, .s-panelom .stred .velke:first-child:not(:only-child) { display: none; } .s-panelom .tlacidla { gap: 4px; } }
   @media (max-width: 860px) {
-    .dole { padding: 80px 14px 16px; } .potom, .text, .spat span, .tlacidla > div:first-child { display: none; }
-    .tlacidla { grid-template-columns: auto auto; justify-content: space-between; } .stred { gap: 2px; }
-    .ponuka { right: 12px; left: 12px; }
+    .dole { padding: 80px 14px 14px; } .s-panelom .dole, .s-panelom .hore { right: 0; } .potom, .navyse, .tlacidla input, .nazivo { display: none; } .hraj { width: 54px; height: 54px; }
+    .tlacidla { grid-template-columns: minmax(0, 1fr); justify-items: center; } .tlacidla > div:first-child { display: none; } .co { max-width: 70%; } .dalsi { left: 14px; right: 14px; } .dalsi .ukazka { width: 110px; } .panel { width: 100%; }
   }
 </style>

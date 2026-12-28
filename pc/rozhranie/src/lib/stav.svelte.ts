@@ -1,11 +1,14 @@
 import { tick } from 'svelte'
 import { modulStranky, type Modul, type Stranka } from './moduly'
 import type { Paleta, Scena } from './scena'
-import { albumy, stanice, titul, ulohy, type Album, type Stanica, type Titul, type Uloha } from './udaje'
+import { albumy, stanice, diely, titul, tituly, ulohy, type Album, type Stanica, type Titul, type Uloha } from './udaje'
 
 export type { Modul, Stranka }
 export type Rezim = 'auto' | 'den' | 'noc'
-export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; skladba?: number }
+export interface Riadok { id: string; nazov: string; vidno: boolean }
+export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+const riadky = (...r: [string, string][]): Riadok[] => r.map(([id, nazov]) => ({ id, nazov, vidno: true }))
+export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; skladba?: number; diel?: [number, number] }
 
 export const app = $state({
   uzke: false,
@@ -24,7 +27,26 @@ export const app = $state({
   pozicia: 0.18,
   hlasitost: 72,
   tema: 'phalaenopsis',
-  rezim: 'noc' as Rezim,
+  rezim: 'den' as Rezim,
+  /** Kategória filmov a seriálov z IPTV. */
+  kategoria: { film: 'Všetky', serial: 'Všetky' } as Record<'film' | 'serial', string>,
+  pripnute: ['Slovenské', 'České'] as string[],
+  pohlad: 'zoznam' as 'zoznam' | 'mriezka',
+  /** Pripojené zdroje: bez nich Domov a moduly ponúkajú pripojenie. */
+  ucty: { iptv: true, kinovna: true },
+  oblubeneTituly: ['linka', 'dazd', 'd13'] as string[],
+  pozrete: tituly.filter((t) => t.videl).map((t) => t.id) as string[],
+  zoznamy: [{ nazov: 'Na chalupu', tituly: ['hory', 'pole', 'd2', 'd15'] }, { nazov: 'S deťmi', tituly: ['pole', 'd6', 'd13', 'd23', 'hory'] }, { nazov: 'Severské', tituly: ['lad', 'd1', 'd7'] }],
+  zoznam: null as string | null,
+  riadkyDomova: riadky(['pokracovat', 'Pokračovať'], ['tv', 'Práve v televízii'], ['nove', 'Novinky'], ['hudba', 'Na počúvanie']),
+  riadkyKinovne: riadky(['pokracovat', 'Pokračovať'], ['dalsie', 'Ďalšie diely'], ['filmy', 'Novo pridané filmy'], ['serialy', 'Novo pridané seriály'], ['silvester', 'Silvester'], ['chcem', 'Chcem vidieť'], ['fond', 'Zlatý fond CZ/SK'], ['rozpravky', 'Rozprávky']),
+  /** Stav prehrávača v ukážke: obraz hrá, načítava sa, alebo zdroj neodpovedá. */
+  video: 'hra' as 'hra' | 'nacitava' | 'chyba',
+  /** Čo je v prehrávači otvorené vpravo. */
+  bocne: '' as '' | 'stopy' | 'zoznam' | 'nastavenia' | 'klavesy',
+  rychlost: 1,
+  /** Zvolené titulky; null = podľa pravidla (len k cudziemu zvuku). */
+  titulky: null as number | null,
   oblubene: new Set(stanice.filter((s) => s.oblubena).map((s) => s.id)) as Set<string>,
   chcem: ['orchidarium', 'hory'] as string[],
   sprava: '',
@@ -38,13 +60,14 @@ function zapamataj() {
   pamat.set(modul(), { stranka: app.stranka, detail: app.detail, album: app.album, y: plocha.el?.scrollTop ?? 0 })
 }
 /** Zmena obrazovky ako jeden plynulý pohyb: čo má v oboch stavoch rovnaké meno (obraz, plagat), preletí na nové miesto. */
+export const pohyb = { zapnuty: true }
 export function prechod(zmen: () => void, y?: number) {
   const hotovo = async () => {
     zmen()
     await tick()
     if (y !== undefined) plocha.el?.scrollTo(0, y)
   }
-  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void hotovo()
+  if (!pohyb.zapnuty || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void hotovo()
   document.startViewTransition(hotovo).ready.catch(() => {})
 }
 export const zvacsi = (velky: boolean, okienko = app.okienko) => prechod(() => Object.assign(app, { velky, okienko }))
@@ -66,7 +89,7 @@ export function prepni(m: Modul, prva: Stranka) {
 let odkial = 0
 /** Späť z detailu presne na miesto, z ktorého sa otvoril. */
 export const spat = () => ukaz(app.stranka, null, null, odkial)
-export const domaca = (t: Titul): Stranka => (t.zdroj === 'IPTV' ? 'vod' : t.druh === 'film' ? 'filmy' : 'serialy')
+export const domaca = (t: Titul): Stranka => (t.zdroj === 'IPTV' ? (t.druh === 'film' ? 'tvfilmy' : 'tvserialy') : t.druh === 'film' ? 'filmy' : 'serialy')
 export function otvor(t: Titul | string, vModule = false) {
   const x = typeof t === 'string' ? titul(t) : t
   if (vModule) zapamataj()
@@ -76,7 +99,7 @@ export function otvor(t: Titul | string, vModule = false) {
 export function hraj(h: Hra, velky = h.druh === 'video', pozicia = h.druh === 'video' ? (h.titul?.priebeh ?? 0.004) : h.druh === 'hudba' ? 0.18 : 1) {
   const zmen = () => {
     odloz()
-    Object.assign(app, { hra: h, hra_bezi: true, velky, hladanie: false, pozicia })
+    Object.assign(app, { hra: h, hra_bezi: true, velky, hladanie: false, pozicia, video: 'hra', bocne: '', rychlost: 1, titulky: null })
   }
   if (h.druh === 'tv' || h.druh === 'video') prechod(zmen)
   else zmen()
@@ -92,17 +115,23 @@ export function prehod() {
   if (!d) return
   hraj(d.hra, app.velky, d.pozicia)
 }
-export const hrajTitul = (t: Titul) =>
-  hraj({ druh: 'video', nazov: t.nazov, pod: t.diel ?? (t.druh === 'serial' ? '1. séria, 1. diel' : `${t.rok} · ${t.dlzka}`), titul: t })
+export const hrajTitul = (t: Titul, odZaciatku = false) =>
+  t.druh === 'serial' ? hrajDiel(t, t.diel ? 2 : 1, t.diel ? 3 : 0, odZaciatku ? 0 : (t.priebeh ?? 0)) : hraj({ druh: 'video', nazov: t.nazov, pod: `${t.rok} · ${t.dlzka}`, titul: t }, true, odZaciatku ? 0.004 : (t.priebeh ?? 0.004))
 export const hrajAlbum = (a: Album, i = 0) => hraj({ druh: 'hudba', nazov: a.skladby[i]![0], pod: `${a.autor} · ${a.nazov}`, album: a, skladba: i })
 export function dalsia(o: number) {
   const h = app.hra
   if (h?.album && h.skladba !== undefined) hrajAlbum(h.album, (h.skladba + o + h.album.skladby.length) % h.album.skladby.length)
+  else if (h?.titul && h.diel) hrajDiel(h.titul, h.diel[0], Math.max(0, Math.min(DIELOV - 1, h.diel[1] + o)))
   else if (h?.stanica) {
-    const i = (stanice.indexOf(h.stanica) + o + stanice.length) % stanice.length
+    const i = (stanice.findIndex((s) => s.id === h.stanica!.id) + o + stanice.length) % stanice.length
     hraj({ druh: 'tv', nazov: stanice[i]!.nazov, pod: '', stanica: stanice[i]! }, app.velky)
   }
 }
+export const hrajStanicu = (s: Stanica, velky = true) => hraj({ druh: 'tv', nazov: s.nazov, pod: '', stanica: s }, velky)
+export const DIELOV = 8
+/** Prehrá diel seriálu; `p` je podiel, od ktorého sa pokračuje. */
+export const hrajDiel = (t: Titul, seria: number, i: number, p = 0) =>
+  hraj({ druh: 'video', nazov: t.nazov, pod: `${seria}. séria, ${i + 1}. diel: ${diely[i]![0]}`, titul: { ...t, priebeh: p }, diel: [seria, i] }, true, p || 0.004)
 let casovac: ReturnType<typeof setTimeout>
 export function oznam(t: string) {
   app.sprava = t
@@ -114,6 +143,19 @@ export function prepniChcem(id: string) {
   if (i < 0) app.chcem.push(id)
   else app.chcem.splice(i, 1)
   oznam(i < 0 ? 'Pridané do Chcem vidieť' : 'Odobraté z Chcem vidieť')
+}
+function prepniV(z: string[], id: string, ano: string, nie: string) {
+  const i = z.indexOf(id)
+  if (i < 0) z.push(id)
+  else z.splice(i, 1)
+  oznam(i < 0 ? ano : nie)
+}
+export const prepniOblubene = (id: string) => prepniV(app.oblubeneTituly, id, 'Pridané k obľúbeným', 'Odobraté z obľúbených')
+export const prepniPozrete = (id: string) => prepniV(app.pozrete, id, 'Označené ako pozreté', 'Označené ako nepozreté')
+export function oblubenaStanica(id: string) {
+  const n = new Set(app.oblubene)
+  if (!n.delete(id)) n.add(id)
+  app.oblubene = n
 }
 export const vsetkyAlbumy = albumy
 

@@ -5,7 +5,7 @@
   import Obraz from './Obraz.svelte'
   const h = $derived(app.hra!)
   const o = $derived(h.titul ?? h.album ?? h.stanica)
-  const r = $derived(h.stanica ? teraz(h.stanica) : null)
+  const r = $derived(h.stanica ? teraz(h.stanica) : undefined)
   const p = $derived(r ? (TERAZ - r.od) / (r.do - r.od) : app.pozicia)
   const sekund = $derived(dlzka(h))
   const spat = $derived(druha())

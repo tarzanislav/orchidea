@@ -13,7 +13,7 @@
     <span class="meno">{t.nazov}</span>
     {#if t.nove}<span class="znacka">Nové</span>{/if}
     {#if app.chcem.includes(t.id)}<span class="roh"><Ikona meno="zalozkaplna" v={16} /></span>{/if}
-    {#if t.videl}<span class="roh videl"><Ikona meno="fajka" v={15} /></span>{/if}
+    {#if app.pozrete.includes(t.id)}<span class="roh videl" title="Pozreté"><Ikona meno="fajka" v={15} /></span>{/if}
     {#if t.priebeh}<span class="priebeh"><i style:width={`${t.priebeh * 100}%`}></i></span>{/if}
   </span>
   <span class="nazov jeden">{t.nazov}</span>

@@ -4,7 +4,7 @@
   const vzhlady = [['phalaenopsis', 'Phalaenopsis', 'Nočná modrá a purpur'], ['vanda', 'Vanda', 'Orchideová fialová'], ['dendrobium', 'Dendrobium', 'Morská modrá'], ['cymbidium', 'Cymbidium', 'Zelená ako list'], ['oncidium', 'Oncidium', 'Teplá zlatá'], ['grafit', 'Grafit', 'Neutrálna, pre prácu s farbou']]
   const rezimy: [Rezim, string][] = [['auto', 'Podľa Windows'], ['den', 'Deň'], ['noc', 'Noc']]
   const casti: [string, string, MenoIkony][] = [['vzhlad', 'Vzhľad', 'paleta'], ['prehravanie', 'Prehrávanie', 'hrat'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba'], ['program', 'TV program', 'program']]
-  let jazyky = $state(['Slovenčina', 'Čeština', 'Pôvodný zvuk', 'Angličtina'])
+  let jazyky = $state(['Čeština', 'Slovenčina', 'Angličtina', 'Pôvodný zvuk'])
   let titulky = $state('auto')
   let velkost = $state(100)
   let naraz = $state(2)
@@ -40,7 +40,7 @@
       </section>
       <section id="prehravanie"><h2>Prehrávanie</h2>
         <div class="riadok hore"><span><b>Jazyk zvuku</b><small>Prvý, ktorý film má, sa pustí sám. Poradie zmeníš šípkami.</small></span><ol>{#each jazyky as j, i (j)}<li><span class="cisla">{i + 1}</span>{j}<button onclick={() => posun(i, -1)} disabled={!i} aria-label={`${j} vyššie`}><Ikona meno="dole" v={16} /></button><button class="nad" onclick={() => posun(i, 1)} disabled={i === jazyky.length - 1} aria-label={`${j} nižšie`}><Ikona meno="dole" v={16} /></button></li>{/each}</ol></div>
-        <div class="riadok"><span><b>Titulky</b><small>Pri cudzom zvuku slovenské, inak české</small></span><div class="segment">{#each [['auto', 'Keď treba'], ['vzdy', 'Vždy'], ['nikdy', 'Nikdy']] as [h, t] (h)}<button aria-pressed={titulky === h} onclick={() => (titulky = h!)}>{t}</button>{/each}</div></div>
+        <div class="riadok"><span><b>Titulky</b><small>Pri cudzom zvuku české, inak slovenské</small></span><div class="segment">{#each [['auto', 'Keď treba'], ['vzdy', 'Vždy'], ['nikdy', 'Nikdy']] as [h, t] (h)}<button aria-pressed={titulky === h} onclick={() => (titulky = h!)}>{t}</button>{/each}</div></div>
         <div class="riadok"><span><b>Veľkosť titulkov</b><small class="vzorka" style:font-size={`${(velkost / 100) * 16}px`}>Takto budú vyzerať.</small></span><div class="pos"><input id="velkost-titulkov" type="range" class="vzdy" min="70" max="160" step="5" bind:value={velkost} style:--p={`${((velkost - 70) / 90) * 100}%`} aria-label="Veľkosť titulkov" /><output class="cisla">{velkost} %</output></div></div>
         {@render prepinac('nadviazat', 'Ďalší diel pustiť sám', 'Po titulkoch na konci, s možnosťou zrušiť')}
         {@render prepinac('gpu', 'Video cez grafickú kartu', 'Tichší počítač a dlhšia výdrž batérie')}
