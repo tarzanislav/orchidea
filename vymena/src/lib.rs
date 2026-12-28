@@ -5,14 +5,17 @@
 //! |---|---|
 //! | [`kod`] | tajomstvo domácnosti a kód na opísanie |
 //! | [`obal`] | odvodené kľúče, šifrovaný obal `OV1`, pravidlá prijatia záznamu |
+//! | [`klient`] | zosúladenie záznamov programu so službou vrátane výpadkov a obnovy |
 //!
 //! Tu nie je sieť, úschova tajomstva ani zdroj náhody – dodá ich program. Zmluvou pre ostatné programy sú vzory
 //! v `tests/vzory/sifrovanie.json`; nezávisle ich overuje `nastroje/over_vzory_vymeny.mjs`.
 
 #![forbid(unsafe_code)]
 
+pub mod klient;
 pub mod kod;
 pub mod obal;
 
+pub use klient::{Klient, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Volanie, Zalozenie, Zastavene};
 pub use kod::{ChybaKodu, Tajomstvo};
 pub use obal::{Chyba, Kluce, Meno, Poradie, Posledny, Prijem};

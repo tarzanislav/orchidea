@@ -37,6 +37,8 @@ pub enum Chyba {
     InyOdosielatel,
     /// to isté poradie, ale iný obal
     InyObal,
+    /// systém nedal náhodné bajty
+    Nahoda,
 }
 
 /// Meno záznamu: 16 náhodných bajtov, v adrese 22 znakov base64url.
