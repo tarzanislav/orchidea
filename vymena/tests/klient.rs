@@ -35,7 +35,9 @@ impl Okolie for Pocitac {
     }
     fn uloz(&mut self, s: &Stav) {
         self.ulozeny = s.zapis();
-        assert_eq!(Stav::citaj(&self.ulozeny).as_ref(), Some(s), "stav sa prečíta presne taký");
+        let spat = Stav::citaj(&self.ulozeny).unwrap();
+        // prerušené čítanie všetkého sa po novom spustení začne odznova
+        assert!(self.ulozeny.contains(r#""cele":true"#) || spat == *s, "stav sa prečíta presne taký");
     }
 }
 
@@ -201,6 +203,10 @@ fn chyby_sluzby() {
     s.dalej = Some(Odpoved { stav: 429, pockaj_s: Some(7200), telo: String::new() });
     assert_eq!(a.kolo(&mut s, &mut oa, false), Kolo::Cakaj(oa.teraz + 7200));
     oa.teraz += 7200;
+    // 429 bez údaja je denný limit celej služby: čaká sa ako pri poruche
+    s.dalej = Some(odpoved(429, "error code: 1027"));
+    assert_eq!(a.kolo(&mut s, &mut oa, false), Kolo::Cakaj(oa.teraz + 1800));
+    oa.teraz += 1800;
     // pokazená odpoveď je porucha, nič sa z nej nepoužije
     for zle in [
         "",
@@ -231,10 +237,17 @@ fn chyby_sluzby() {
     a.kolo(&mut s, &mut oa, false);
     assert_eq!((s.volani, a.odoslane()), (volani + 1, false), "len čítanie");
     a.nastav("x", &obsah("a", 3), 0, &mut oa).unwrap();
-    // plná domácnosť: hodinu sa len číta
+    // plná domácnosť: len sa číta, kým sa na serveri niečo nezmaže
     assert_eq!(a.kolo(&mut Pri(&mut s, 507), &mut oa, false), Kolo::Plna);
-    assert_eq!(a.kolo(&mut s, &mut oa, false), Kolo::Plna);
+    let volani = s.volani;
     oa.teraz += 3600;
+    assert_eq!(a.kolo(&mut s, &mut oa, true), Kolo::Plna, "ani pri zatváraní");
+    assert_eq!(s.volani, volani + 1);
+    let (mut c, mut oc) = program(3);
+    c.nastav("y", &obsah("c", 1), 0, &mut oc).unwrap();
+    c.kolo(&mut s, &mut oc, false);
+    c.zmaz("y");
+    c.kolo(&mut s, &mut oc, false);
     assert_eq!(a.kolo(&mut s, &mut oa, false), Kolo::Hotovo);
     assert!(a.odoslane());
 
@@ -251,6 +264,85 @@ fn chyby_sluzby() {
     assert!(a.zrus_domacnost(&mut s) && a.zastavene() == Some(Zastavene::Zrusena));
     assert_eq!(b.kolo(&mut s, &mut ob, false), Kolo::Zastavene(Zastavene::Zrusena));
     assert_eq!(cudzie(&b), [obsah("a", 3)]);
+}
+
+/// Súbeh na serveri (503 na sekundu) sa zopakuje hneď tým istým obalom, dlhšia porucha nie.
+#[test]
+fn kratky_subeh_sa_zopakuje() {
+    struct Subeh<'a>(&'a mut Server, usize, Vec<String>);
+    impl Sluzba for Subeh<'_> {
+        fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+            if v.metoda == Metoda::Put {
+                self.2.push(v.telo.unwrap().into());
+                if self.1 > 0 {
+                    self.1 -= 1;
+                    return Some(Odpoved { stav: 503, pockaj_s: Some(1), telo: String::new() });
+                }
+            }
+            self.0.volaj(v)
+        }
+    }
+    let mut s = Server::nova(&kluce());
+    let (mut a, mut oa) = program(1);
+    a.nastav("x", &obsah("a", 1), 0, &mut oa).unwrap();
+    let mut z = Subeh(&mut s, 2, Vec::new());
+    assert_eq!(a.kolo(&mut z, &mut oa, false), Kolo::Hotovo);
+    assert!(z.2.len() == 3 && z.2.iter().all(|o| *o == z.2[0]));
+    a.nastav("x", &obsah("a", 2), 0, &mut oa).unwrap();
+    let mut z = Subeh(&mut s, 99, Vec::new());
+    assert_eq!(a.kolo(&mut z, &mut oa, false), Kolo::Cakaj(oa.teraz + 60));
+    assert_eq!(z.2.len(), 4);
+}
+
+/// Čítanie všetkého prerušené výpadkom pokračuje, po novom spustení a po dni začne odznova; záznam zmazaný tak dávno,
+/// že si ho server nepamätá, z programu zmizne.
+#[test]
+fn prerusene_citanie_vsetkeho() {
+    /// Pustí len toľko volaní a zapíše si adresy.
+    struct Len<'a>(&'a mut Server, usize, Vec<String>);
+    impl Sluzba for Len<'_> {
+        fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+            self.2.push(v.cesta.clone());
+            self.1 = self.1.checked_sub(1)?;
+            self.0.volaj(v)
+        }
+    }
+    let mut s = Server::nova(&kluce());
+    let ((mut a, mut oa), (mut b, mut ob)) = (program(1), program(2));
+    for n in 0..8 {
+        a.nastav(&format!("x{n}"), &obsah("a", n), 0, &mut oa).unwrap();
+    }
+    a.kolo(&mut s, &mut oa, false);
+    let mut z = Len(&mut s, 1, Vec::new());
+    assert!(matches!(b.kolo(&mut z, &mut ob, false), Kolo::Cakaj(_)));
+    assert_eq!(z.2, ["/zmeny?od=0&vsetko=1", "/zmeny?od=3&vsetko=1"]);
+    let ulozeny = ob.ulozeny.clone();
+    ob.teraz += 60;
+    let mut z = Len(&mut s, 9, Vec::new());
+    assert_eq!(b.kolo(&mut z, &mut ob, false), Kolo::Hotovo);
+    assert_eq!(z.2, ["/zmeny?od=3&vsetko=1", "/zmeny?od=6&vsetko=1"], "pokračuje");
+    let mut z = Len(&mut s, 9, Vec::new());
+    b.kolo(&mut z, &mut ob, false);
+    assert_eq!(z.2, ["/zmeny?od=8"], "potom už bez vsetko=1");
+    // nové spustenie počas čítania
+    let mut c = Klient::novy(kluce(), "", Stav::citaj(&ulozeny).unwrap());
+    let mut z = Len(&mut s, 1, Vec::new());
+    c.kolo(&mut z, &mut ob, false);
+    assert_eq!(z.2, ["/zmeny?od=0&vsetko=1", "/zmeny?od=3&vsetko=1"]);
+    ob.teraz += 86_400;
+    let mut z = Len(&mut s, 9, Vec::new());
+    c.kolo(&mut z, &mut ob, false);
+    assert_eq!(z.2[0], "/zmeny?od=0&vsetko=1", "po dni odznova");
+    assert_eq!(c.cudzie().count(), 8);
+    // dávno zmazaný záznam
+    a.zmaz("x1");
+    a.nastav("x2", &obsah("a", 50), 0, &mut oa).unwrap();
+    a.kolo(&mut s, &mut oa, false);
+    let d = s.d.as_mut().unwrap();
+    (d.zabudnute, d.zmazane) = (d.cislo, BTreeMap::new());
+    ob.teraz += 300;
+    b.kolo(&mut s, &mut ob, false);
+    assert_eq!((b.cudzie().count(), b.zmiznute().count()), (7, 1));
 }
 
 /// Podvrhnuté a vrátené staré záznamy neprejdú ani od samotného servera.
@@ -366,6 +458,11 @@ fn nahodne_vypadky_sa_vzdy_zosuladia() {
                 79 => *k = novy(i, &zalohy[i]),
                 80..=81 => zaloha_servera = s.d.clone(),
                 82 => s.d = zaloha_servera.clone(),
+                83..=84 => {
+                    // po 90 dňoch si server zmazané mená nepamätá
+                    let d = s.d.as_mut().unwrap();
+                    (d.zabudnute, d.zmazane) = (d.cislo, BTreeMap::new());
+                }
                 v => {
                     s.strat_odpoved = v % 10 == 1;
                     s.bez_siete = v % 10 == 2;

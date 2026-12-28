@@ -8,6 +8,8 @@
 //! - hotový obal sa pamätá, kým server neodpovie, a po výpadku sa pošle ten istý,
 //! - pri odmietnutom poradí sa najprv prečíta, čo server má, a až potom sa zapíše s vyšším poradím,
 //! - chýbajúci cudzí záznam sa posudzuje, až keď prišli všetky strany zmien,
+//! - čítanie všetkého má pri každej strane `vsetko=1`; číslo zmeny sa natrvalo použije až po jeho konci a po novom
+//!   spustení sa začína odznova,
 //! - raz za deň sa prečíta všetko od začiatku. Len tak sa zistí, že sa databáza vrátila zo zálohy a medzitým do nej
 //!   zapísal niekto iný: naše stratené záznamy sa zapíšu znova a zmazané, ktoré sa vrátili, sa zmažú,
 //! - záznam, ktorý má naše označenie, ale nepoznáme ho (počítač obnovený zo staršej zálohy), program prevezme
@@ -32,10 +34,11 @@ const NAJVIAC_ZMAZANYCH: usize = 4000;
 /// Predlžovanie odstupu po poruche: 1, 2, 4 … najviac 30 minút.
 const ODSTUP_S: i64 = 60;
 const NAJVIAC_ODSTUP_S: i64 = 30 * 60;
-/// Keď služba nepovie, dokedy čakať.
-const CAKAJ_BEZ_UDAJA_S: i64 = 5 * 60;
-/// Plná domácnosť: ďalší pokus o zápis.
-const PLNA_S: i64 = 3600;
+/// Súbeh na serveri (503 s krátkym `Retry-After`) sa zopakuje hneď, najviac toľkokrát.
+const HNED_ZNOVA: usize = 3;
+const HNED_ZNOVA_S: i64 = 5;
+/// Plná domácnosť: zapisuje sa až po zmazaní niečoho na serveri, najneskôr o deň.
+const PLNA_S: i64 = 86_400;
 /// Poistka proti službe, ktorá by strany posielala donekonečna (25 MB po najviac 50 záznamoch je hlboko pod tým).
 const NAJVIAC_STRAN: usize = 1000;
 
@@ -77,6 +80,8 @@ pub trait Okolie {
     fn nahoda(&mut self, b: &mut [u8]) -> bool;
     /// Uloží stav; volá sa pred každým zápisom na server.
     fn uloz(&mut self, s: &Stav);
+    /// Krátke počkanie pred zopakovaním volania.
+    fn pockaj(&mut self, _s: i64) {}
 }
 
 /// Prečo sa synchronizácia zastavila; znova ju spustí len človek.
@@ -166,8 +171,9 @@ pub struct Stav {
     uplne: i64,
     /// posledná prečítaná zmena
     od: u64,
-    /// číta sa všetko od začiatku: mená, ktoré už prišli
+    /// číta sa všetko od začiatku: mená, ktoré už prišli, a kedy sa začalo
     cele: Option<BTreeSet<String>>,
+    cele_od: i64,
     zastavene: Option<Zastavene>,
     cakaj_do: i64,
     plna_do: i64,
@@ -329,7 +335,7 @@ impl Klient {
             return Zalozenie::ZlyKod;
         }
         let mut v = self.volanie(Metoda::Post, "/domacnost".into(), None);
-        v.hlavicka = Some(("Zakladaci-Kod", kod.into()));
+        v.hlavicka = Some(("Zakladaci-Secret", kod.into()));
         match s.volaj(&v).map(|o| o.stav) {
             // 409: domácnosť už vznikla, len sa stratila odpoveď
             Some(200 | 201 | 409) => {
@@ -388,12 +394,14 @@ impl Klient {
             self.stav.zastavene = Some(z);
             return Kolo::Zastavene(z);
         }
-        let po = match odp {
-            Some(o) if o.stav == 429 => o.pockaj_s.unwrap_or(CAKAJ_BEZ_UDAJA_S).clamp(1, 86_400),
+        let pockaj = odp.and_then(|o| o.pockaj_s).map(|p| p.clamp(1, 86_400));
+        let po = match (odp.map(|o| o.stav), pockaj) {
+            (Some(429), Some(p)) => p,
+            // aj 429 bez údaja: denný limit celej služby, odpovedá za ňu poskytovateľ
             _ => {
                 let po = (ODSTUP_S << self.stav.neuspechov.min(5)).min(NAJVIAC_ODSTUP_S);
                 self.stav.neuspechov += 1;
-                po
+                po.max(pockaj.unwrap_or(0))
             }
         };
         self.stav.cakaj_do = teraz + po;
@@ -401,18 +409,20 @@ impl Klient {
     }
 
     fn citaj(&mut self, s: &mut dyn Sluzba, teraz: i64) -> Result<(), Kolo> {
-        let davno = !(0..UPLNE_PO_S).contains(&(teraz - self.stav.uplne));
-        if self.stav.cele.is_none() && (self.stav.od == 0 || davno) {
-            (self.stav.od, self.stav.cele) = (0, Some(BTreeSet::new()));
+        // čítanie všetkého, ktoré sa ťahá viac ako deň, sa začne znova
+        let od_kedy = if self.stav.cele.is_some() { self.stav.cele_od } else { self.stav.uplne };
+        if !(0..UPLNE_PO_S).contains(&(teraz - od_kedy)) || self.stav.cele.is_none() && self.stav.od == 0 {
+            self.odznova(teraz);
         }
         for _ in 0..NAJVIAC_STRAN {
-            let v = self.volanie(Metoda::Get, format!("/zmeny?od={}", self.stav.od), None);
+            let vsetko = if self.stav.cele.is_some() { "&vsetko=1" } else { "" };
+            let v = self.volanie(Metoda::Get, format!("/zmeny?od={}{vsetko}", self.stav.od), None);
             let odp = s.volaj(&v);
             let strana = odp.as_ref().filter(|o| o.stav == 200).and_then(|o| Strana::citaj(&o.telo));
             let Some(strana) = strana else { return Err(self.chyba(odp.as_ref(), teraz)) };
             // server sa mohol vrátiť zo zálohy: potom má nižšie číslo než my
             if (strana.nacitaj_vsetko || strana.cislo < self.stav.od) && self.stav.od > 0 {
-                (self.stav.od, self.stav.cele) = (0, Some(BTreeSet::new()));
+                self.odznova(teraz);
                 continue;
             }
             // číslo, ktoré sa neposúva, by sa pýtalo donekonečna
@@ -432,6 +442,11 @@ impl Klient {
             }
         }
         Err(self.chyba(None, teraz))
+    }
+
+    /// Začne sa čítať všetko; zoznam prečítaných mien je nový.
+    fn odznova(&mut self, teraz: i64) {
+        (self.stav.od, self.stav.cele, self.stav.cele_od) = (0, Some(BTreeSet::new()), teraz);
     }
 
     fn prisiel(&mut self, meno: Meno, poradie: Poradie, obal: &str, teraz: i64) {
@@ -487,6 +502,8 @@ impl Klient {
 
     fn zmizol(&mut self, meno: Meno) {
         let m = meno.text();
+        // na serveri sa uvoľnilo miesto
+        self.stav.plna_do = 0;
         if self.stav.zmazat.remove(&m) && self.stav.zmazane.len() < NAJVIAC_ZMAZANYCH {
             self.stav.zmazane.insert(m.clone());
         }
@@ -504,7 +521,7 @@ impl Klient {
     /// Po úplnom čítaní: čo neprišlo, na serveri nie je.
     fn vsetko_prislo(&mut self, teraz: i64) {
         let Some(cele) = self.stav.cele.take() else { return };
-        self.stav.uplne = teraz;
+        (self.stav.uplne, self.stav.cele_od) = (teraz, 0);
         for (m, c) in &mut self.stav.cudzie {
             if c.zmizol == Zmizol::Nie && !cele.contains(m) {
                 c.zmizol = Zmizol::Ano;
@@ -522,8 +539,8 @@ impl Klient {
         teraz: i64,
         hned: bool,
     ) -> Result<Kolo, Kolo> {
-        if teraz < self.stav.plna_do && self.stav.plna_do - teraz <= PLNA_S && !hned {
-            self.zmaz_na_serveri(s, teraz)?;
+        if teraz < self.stav.plna_do && self.stav.plna_do - teraz <= PLNA_S {
+            self.zmaz_na_serveri(s, o, teraz)?;
             return Ok(Kolo::Plna);
         }
         for nazov in self.stav.nase.keys().cloned().collect::<Vec<_>>() {
@@ -535,7 +552,7 @@ impl Klient {
             let Some(c) = n.caka.clone() else { continue };
             let mut v = self.volanie(Metoda::Put, format!("/zaznam/{}", n.meno.text()), Some(&c.obal));
             v.hlavicka = Some(("Poradie", c.poradie.cislo().to_string()));
-            let odp = s.volaj(&v);
+            let odp = posli(s, o, &v);
             let Some(n) = self.stav.nase.get_mut(&nazov) else { continue };
             match odp.as_ref().map(|o| o.stav) {
                 Some(200 | 201) => {
@@ -553,24 +570,24 @@ impl Klient {
                 }
                 Some(507) => {
                     self.stav.plna_do = teraz + PLNA_S;
-                    // zmazaním sa miesto môže uvoľniť
-                    self.zmaz_na_serveri(s, teraz)?;
+                    self.zmaz_na_serveri(s, o, teraz)?;
                     return Ok(Kolo::Plna);
                 }
                 _ => return Err(self.chyba(odp.as_ref(), teraz)),
             }
         }
         self.stav.plna_do = 0;
-        self.zmaz_na_serveri(s, teraz)?;
+        self.zmaz_na_serveri(s, o, teraz)?;
         Ok(Kolo::Hotovo)
     }
 
     /// Mazanie ide až po zápisoch: keď sa záznam rozdelí na dva, údaje na serveri ani na chvíľu nechýbajú.
-    fn zmaz_na_serveri(&mut self, s: &mut dyn Sluzba, teraz: i64) -> Result<(), Kolo> {
+    fn zmaz_na_serveri(&mut self, s: &mut dyn Sluzba, o: &mut dyn Okolie, teraz: i64) -> Result<(), Kolo> {
         for m in self.stav.zmazat.clone() {
-            let odp = s.volaj(&self.volanie(Metoda::Delete, format!("/zaznam/{m}"), None));
+            let odp = posli(s, o, &self.volanie(Metoda::Delete, format!("/zaznam/{m}"), None));
             match odp.as_ref().map(|o| o.stav) {
                 Some(200 | 204) => {
+                    self.stav.plna_do = 0;
                     self.stav.zmazat.remove(&m);
                     if self.stav.zmazane.len() < NAJVIAC_ZMAZANYCH {
                         self.stav.zmazane.insert(m);
@@ -654,7 +671,7 @@ impl Stav {
             ("format", t(FORMAT)),
             ("verzia", u(1)),
             ("od", u(self.od)),
-            ("cele", self.cele.as_ref().map_or(Json::Null, mena)),
+            ("cele", self.cele.is_some().into()),
             ("zastavene", self.zastavene.map_or(Json::Null, |z| u(z as u64))),
             ("cakaj_do", n(self.cakaj_do)),
             ("plna_do", n(self.plna_do)),
@@ -682,9 +699,10 @@ impl Stav {
         if text(&j, "format")? != FORMAT || cislo(&j, "verzia")? != 1 {
             return None;
         }
+        // prerušené čítanie všetkého sa po novom spustení začne odznova
+        let cele = j.kluc("cele").and_then(Json::logicka).unwrap_or(false);
         let mut s = Stav {
-            od: cislo(&j, "od")?,
-            cele: mena("cele"),
+            od: if cele { 0 } else { cislo(&j, "od")? },
             zmazat: mena("zmazat").unwrap_or_default(),
             zmazane: mena("zmazane").unwrap_or_default(),
             uplne: cas(&j, "uplne")?,
@@ -745,6 +763,19 @@ impl Stav {
 
 fn objekt<const N: usize>(p: [(&str, Json); N]) -> Json {
     Json::Objekt(p.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+/// Zápis alebo zmazanie; krátky súbeh na serveri sa zopakuje tým istým volaním.
+fn posli(s: &mut dyn Sluzba, o: &mut dyn Okolie, v: &Volanie<'_>) -> Option<Odpoved> {
+    let mut odp = s.volaj(v);
+    for _ in 0..HNED_ZNOVA {
+        let kratko =
+            |x: &&Odpoved| x.stav == 503 && x.pockaj_s.is_some_and(|p| (0..=HNED_ZNOVA_S).contains(&p));
+        let Some(p) = odp.as_ref().filter(kratko).and_then(|x| x.pockaj_s) else { break };
+        o.pockaj(p);
+        odp = s.volaj(v);
+    }
+    odp
 }
 
 impl Nas {

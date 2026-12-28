@@ -14,6 +14,8 @@ pub struct Domacnost {
     pub cislo: u64,
     pub zaznamy: BTreeMap<String, (u64, String, u64)>,
     pub zmazane: BTreeMap<String, u64>,
+    /// po toto číslo zmeny si server zmazané mená už nepamätá
+    pub zabudnute: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +45,7 @@ impl Server {
         let hlavicka = |k: &str| v.hlavicka.as_ref().filter(|h| h.0 == k).map(|h| h.1.as_str());
         if v.metoda == Metoda::Post {
             assert_eq!(v.cesta, "/domacnost");
-            return match (hlavicka("Zakladaci-Kod"), &self.d) {
+            return match (hlavicka("Zakladaci-Secret"), &self.d) {
                 (Some("spravny"), None) => {
                     (self.pristup, self.d) = (v.pristup.clone(), Some(Domacnost::default()));
                     odpoved(201, "")
@@ -87,12 +89,12 @@ impl Server {
                 odpoved(200, "")
             }
             (Metoda::Get, None) => {
-                let od: u64 = v.cesta.strip_prefix("/zmeny?od=").unwrap().parse().unwrap();
-                if od > d.cislo {
-                    let t = format!(
-                        r#"{{"zaznamy":[],"zmazane":[],"cislo":{},"dalsie":false,"nacitaj_vsetko":true}}"#,
-                        d.cislo
-                    );
+                let od = v.cesta.strip_prefix("/zmeny?od=").unwrap();
+                let (od, vsetko) = od.strip_suffix("&vsetko=1").map_or((od, false), |o| (o, true));
+                let od: u64 = od.parse().unwrap();
+                assert!(vsetko || od > 0, "čítanie od začiatku má vsetko=1");
+                if od > d.cislo || !vsetko && od < d.zabudnute {
+                    let t = r#"{"zaznamy":[],"zmazane":[],"cislo":0,"dalsie":true,"nacitaj_vsetko":true}"#;
                     return odpoved(200, t);
                 }
                 let mut zmeny: Vec<(u64, bool, String)> = Vec::new();

@@ -140,6 +140,9 @@ impl Okolie for Prostredie {
         // bez uloženia sa po páde len zopakuje práca, poradie rastie podľa času
         let _ = crate::pamat::vymen(&self.subor, &s.zapis());
     }
+    fn pockaj(&mut self, s: i64) {
+        std::thread::sleep(Duration::from_secs(s.clamp(0, 5) as u64));
+    }
 }
 
 /// Čo ukázať v Nastaveniach.
