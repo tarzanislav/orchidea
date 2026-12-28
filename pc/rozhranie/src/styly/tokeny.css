@@ -1,0 +1,74 @@
+/* ORCHIDEA – farby a miery.
+ *
+ * Základ je oficiálne logo: hlboká nočná modrá, perleťové lístky, purpurový pysk a zlatý stred.
+ * Vzhľad je päť čísel v priestore OKLCH, všetko ostatné sa z nich počíta – deň aj noc majú preto
+ * v každom vzhľade rovnaký jas a kontrast. Vzhľady sa volajú podľa rodov orchideí.
+ */
+:root,
+[data-tema='phalaenopsis'] { --h: 256; --c: 0.024; --ha: 358; --ca: 0.185; --hz: 78; }
+[data-tema='vanda']        { --h: 284; --c: 0.022; --ha: 292; --ca: 0.17;  --hz: 330; }
+[data-tema='cymbidium']    { --h: 158; --c: 0.014; --ha: 150; --ca: 0.13;  --hz: 95; }
+[data-tema='oncidium']     { --h: 70;  --c: 0.012; --ha: 62;  --ca: 0.14;  --hz: 30; }
+[data-tema='dendrobium']   { --h: 228; --c: 0.022; --ha: 226; --ca: 0.13;  --hz: 190; }
+[data-tema='grafit']       { --h: 260; --c: 0.003; --ha: 260; --ca: 0.02;  --hz: 260; }
+
+:root,
+[data-rezim='noc'] {
+  color-scheme: dark;
+  --pozadie: oklch(18% calc(var(--c) * 1.75) var(--h));
+  --panel: oklch(22.5% calc(var(--c) * 1.8) var(--h));
+  --plocha: oklch(26.5% calc(var(--c) * 1.75) var(--h));
+  --plocha-2: oklch(31.5% calc(var(--c) * 1.7) var(--h));
+  --ciara: oklch(33% calc(var(--c) * 1.3) var(--h));
+  --ciara-2: oklch(46% calc(var(--c) * 1.3) var(--h));
+  --text: oklch(95.5% calc(var(--c) * 0.3) var(--h));
+  --text-2: oklch(80% calc(var(--c) * 0.8) var(--h));
+  --text-3: oklch(72% calc(var(--c) * 1) var(--h));
+  --akcent: oklch(57% var(--ca) var(--ha));
+  --akcent-nad: oklch(63% var(--ca) var(--ha));
+  --akcent-text: oklch(79% calc(var(--ca) * 0.72) var(--ha));
+  --akcent-jemny: color-mix(in oklab, var(--panel), var(--akcent) 25%);
+  --na-akcente: #fff;
+  --zlata: oklch(84% 0.14 var(--hz));
+  --dobre: oklch(78% 0.14 155);
+  --zle: oklch(73% 0.15 28);
+  --listok: oklch(93% 0.02 var(--ha));
+  --tien: 0 18px 50px -16px oklch(6% 0.03 var(--h) / 0.85);
+}
+[data-rezim='den'] {
+  color-scheme: light;
+  --pozadie: oklch(94.8% calc(var(--c) * 0.42) var(--h));
+  --panel: oklch(97.4% calc(var(--c) * 0.26) var(--h));
+  --plocha: oklch(99.2% calc(var(--c) * 0.12) var(--h));
+  --plocha-2: oklch(92% calc(var(--c) * 0.6) var(--h));
+  --ciara: oklch(88.5% calc(var(--c) * 0.7) var(--h));
+  --ciara-2: oklch(66% calc(var(--c) * 1.1) var(--h));
+  --text: oklch(24% calc(var(--c) * 1.6) var(--h));
+  --text-2: oklch(40% calc(var(--c) * 1.5) var(--h));
+  --text-3: oklch(49% calc(var(--c) * 1.3) var(--h));
+  --akcent: oklch(53% var(--ca) var(--ha));
+  --akcent-nad: oklch(48% var(--ca) var(--ha));
+  --akcent-text: oklch(47% var(--ca) var(--ha));
+  --akcent-jemny: oklch(92.5% calc(var(--ca) * 0.28) var(--ha));
+  --na-akcente: #fff;
+  --zlata: oklch(62% 0.13 var(--hz));
+  --dobre: oklch(48% 0.12 155);
+  --zle: oklch(51% 0.18 28);
+  --listok: oklch(99% 0.01 var(--ha));
+  --tien: 0 18px 44px -18px oklch(30% 0.05 var(--h) / 0.4);
+}
+[data-tema='dendrobium'][data-rezim='noc'] { --akcent: oklch(53% 0.12 232); --akcent-nad: oklch(60% 0.125 230); }
+[data-tema='cymbidium'][data-rezim='noc'] { --akcent: oklch(52% 0.12 150); --akcent-nad: oklch(60% 0.13 150); }
+[data-tema='oncidium'][data-rezim='noc'] { --na-akcente: oklch(18% 0.03 60); --akcent: oklch(76% 0.14 70); --akcent-nad: oklch(81% 0.14 70); }
+[data-tema='grafit'][data-rezim='noc'] { --akcent: oklch(88% 0.01 260); --akcent-nad: oklch(95% 0.01 260); --na-akcente: oklch(20% 0.01 260); }
+[data-tema='grafit'][data-rezim='den'] { --akcent: oklch(32% 0.02 260); --akcent-nad: oklch(24% 0.02 260); }
+
+:root {
+  --pismo: 'Orchidea Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --pismo-titul: 'Orchidea Titul', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --r-velky: 18px;
+  --r-stred: 12px;
+  --r-maly: 8px;
+  --bok: 232px;
+  --plynule: cubic-bezier(0.2, 0.75, 0.25, 1);
+}
