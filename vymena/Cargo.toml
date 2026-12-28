@@ -1,0 +1,21 @@
+[package]
+name = "orchidea-vymena"
+description = "Výmena medzi počítačmi jedného človeka – spoločné tajomstvo a jeho kód na opísanie, odvodené kľúče a šifrovaný obal záznamu (OV1); dohodnuté s Večernicou a Prometeom, bez siete a bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť: šifrovanie a pravidlá prijatia; sieť, úschovu tajomstva a náhodné bajty dodá program
+vrstva = 2
+
+[dependencies]
+orchidea-pomocky.workspace = true
+orchidea-media.workspace = true
+orchidea-kryptografia.workspace = true
+
+[lints]
+workspace = true

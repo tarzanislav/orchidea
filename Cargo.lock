@@ -293,6 +293,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-vymena"
+version = "0.1.0"
+dependencies = [
+ "orchidea-kryptografia",
+ "orchidea-media",
+ "orchidea-pomocky",
+]
+
+[[package]]
 name = "orchidea-vzhlad"
 version = "0.1.0"
 dependencies = [
