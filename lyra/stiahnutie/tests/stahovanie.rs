@@ -114,10 +114,9 @@ fn priame_stiahnutie_ts_do_mkv() {
     assert_eq!(
         h.zhrnutie.riadok(),
         format!(
-            "STIAHNUTIE druh=vod forma=ts stav=hotovo bajtov={} ms={} stop_zvuku=2 stop_titulkov=1 preskocenych=1 vystup={} trvanie_s={}",
+            "STIAHNUTIE druh=vod forma=ts stav=hotovo bajtov={} ms={} stop_zvuku=2 stop_titulkov=1 preskocenych=1 vystup_mb=0 trvanie_s={}",
             ts.len(),
             h.zhrnutie.ms,
-            std::fs::metadata(&h.subor).unwrap().len(),
             h.trvanie_ms / 1000
         )
     );

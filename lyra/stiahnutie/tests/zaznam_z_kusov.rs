@@ -162,7 +162,7 @@ fn archiv_so_skokom_ma_celu_relaciu() {
     let h = stiahni(&mut Klient::novy(), &plan(&s), &kam, &volby(), &nie, &nie, &mut |_| {}).unwrap();
     assert!((59_000..=61_500).contains(&h.trvanie_ms), "{} ms", h.trvanie_ms);
     let riadok = h.zhrnutie.riadok();
-    assert!(riadok.contains(" vystup=") && riadok.contains(" trvanie_s=6"), "{riadok}");
+    assert!(riadok.contains(" vystup_mb=") && riadok.contains(" trvanie_s=6"), "{riadok}");
     assert_eq!(subory(&kam).len(), 1, "po úspechu len výsledok");
     let _ = std::fs::remove_dir_all(&kam);
 }

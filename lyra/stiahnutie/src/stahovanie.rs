@@ -218,8 +218,9 @@ pub struct Zhrnutie {
     pub preskocenych: usize,
     /// H479: posun orezania podľa `EXT-X-PROGRAM-DATE-TIME` (s) a či sa použil
     pub posun_pdt: Option<(i64, bool)>,
-    /// výsledný súbor: bajty a dĺžka záznamu v sekundách (pri úspechu)
-    pub vysledok: Option<(u64, i64)>,
+    /// výsledný súbor: MB a dĺžka záznamu v sekundách (0 = žiadny)
+    pub vystup_mb: u32,
+    pub trvanie_s: u32,
 }
 
 impl Zhrnutie {
@@ -229,9 +230,9 @@ impl Zhrnutie {
             Some((s, p)) => format!(" posun_pdt_s={s} pouzity={}", u8::from(p)),
             None => String::new(),
         };
-        let vysledok = match self.vysledok {
-            Some((b, s)) => format!(" vystup={b} trvanie_s={s}"),
-            None => String::new(),
+        let vysledok = match self.trvanie_s {
+            0 => String::new(),
+            s => format!(" vystup_mb={} trvanie_s={s}", self.vystup_mb),
         };
         format!(
             "STIAHNUTIE druh={} forma={} stav={} bajtov={} ms={} stop_zvuku={} stop_titulkov={} preskocenych={}{vysledok}{pdt}",
@@ -457,7 +458,6 @@ struct Beh<'a, S: SietStiahnutia> {
 /// Stiahne plán do priečinka `priecinok`: výstup `plan.meno_suboru`, vedľa neho dočasné súbory a stav. Prerušené
 /// sťahovanie (chyba, zrušenie, pád) pokračuje pri ďalšom volaní s rovnakým plánom. `zrusit` ukončí beh
 /// (stav ostane), `pauza` zavrie spojenie a čaká. Udalosti idú do `udalost`.
-#[allow(clippy::result_large_err, reason = "jedno volanie za celé sťahovanie, chyba nesie súhrn do denníka")]
 pub fn stiahni<S: SietStiahnutia>(
     siet: &mut S,
     plan: &PlanStiahnutia,
@@ -507,11 +507,13 @@ pub fn stiahni<S: SietStiahnutia>(
         stop_titulkov: 0,
         preskocenych: 0,
         posun_pdt: k.posun_pdt,
-        vysledok: None,
+        vystup_mb: 0,
+        trvanie_s: 0,
     };
     match vysledok {
         Ok((subor, trvanie_ms, stopy)) => {
-            zhrnutie.vysledok = fs::metadata(&subor).ok().map(|m| (m.len(), trvanie_ms / 1000));
+            zhrnutie.vystup_mb = fs::metadata(&subor).map_or(0, |m| (m.len() / 1_000_000) as u32);
+            zhrnutie.trvanie_s = (trvanie_ms / 1000).max(0) as u32;
             for s in &stopy {
                 match (&s.stav, s.druh) {
                     (StavStopy::Preskocena(_), _) => zhrnutie.preskocenych += 1,
@@ -1416,7 +1418,8 @@ mod skusky {
             stop_titulkov: 1,
             preskocenych: 1,
             posun_pdt: None,
-            vysledok: None,
+            vystup_mb: 0,
+            trvanie_s: 0,
         };
         assert_eq!(
             z.riadok(),
