@@ -158,6 +158,7 @@ impl Riadenie {
     /// Katalóg trvalých označení prišiel: stanice služby dostanú trvalé označenie (len jednoznačné); označené
     /// relácie sa podľa neho presunú na nový kľúč stanice (zmena zoznamu poskytovateľa) a doplnia si ho.
     pub(super) fn katalog_stanic_prisiel(&mut self, k: Option<orchidea_tvprogram::KatalogStanic>) {
+        self.katalog_prisiel = true;
         let Some(k) = k else { return };
         self.trvale = self
             .stanice
@@ -281,8 +282,9 @@ impl Riadenie {
         let mut v = Vec::new();
         let mut k = Vec::new();
         for o in self.oznacene.relacie() {
-            let kluc = stream_id(&o.stanica).map(|id| format!("archiv:{id}:{}", o.od));
-            if o.do_ <= teraz || kluc.is_some_and(|x| self.v_navrhu_alebo_rade(&x)) {
+            // stanica z Večernice, ktorá v zozname nie je, čakať nemôže (dôvod je medzi nedostupnými)
+            let Some(id) = stream_id(&o.stanica) else { continue };
+            if o.do_ <= teraz || self.v_navrhu_alebo_rade(&format!("archiv:{id}:{}", o.od)) {
                 continue;
             }
             let stanica = o.nazov_stanice.clone().unwrap_or_default();

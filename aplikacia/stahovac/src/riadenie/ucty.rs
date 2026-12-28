@@ -5,14 +5,16 @@
 //! Na obrazovke je len meno od vlastníka a stav („aktívny do …“) – nikdy server, meno ani heslo.
 //!
 //! **H476b:** výbery relácií z Večernice ([`crate::na_stiahnutie`]) – kontrola priečinka pri štarte (po načítaní
-//! staníc), pri aktivovaní okna a pri otvorení sekcie Na stiahnutie; nové relácie sa pridajú k označeným (z TV
+//! staníc), pri aktivovaní okna, pri otvorení sekcie Na stiahnutie a priebežne; nové relácie sa pridajú k označeným (z TV
 //! programu) a prejdú tou istou cestou (plán archívu, sonda a výber stôp; budúce čakajú do odvysielania).
+//! Čo sa s nimi deje, sa zapisuje späť pre Večernicu ([`crate::stav_relacii`]); čo sa nedá stiahnuť, sa povie.
 
 use super::udaje::Volba;
 use super::{Obrazovka, Riadenie, pole_volby, pridanie};
 use crate::katalog::StavUctu;
 use crate::rad::UcetRadu;
 use crate::rozpracovane::{Podklad, Rozpracovane, Zdroj};
+use crate::stav_relacii::{Prevzata, StavRelacie};
 use crate::ucet::Ucet;
 use crate::ucty_stahovania::{NAJVIAC_SUBEZNE, NAJVIAC_UCTOV, StavOverenia};
 use lyra_iptv::Chyba;
@@ -22,9 +24,16 @@ use orchidea_tv::otazka::{Otazka, Volba as VolbaOtazky};
 use orchidea_tv::tvprogram::{ObrazovkaVolieb, PrikazVolieb};
 use orchidea_tv::udalosti::Mys;
 use orchidea_tv::zadanie::ZadanieTextu;
+use std::time::{Duration, Instant};
 
 /// Nadpis zoznamu účtov.
 const NADPIS: &str = "Účty na sťahovanie";
+/// Najčastejšie prezretie priečinka výberov z Večernice a obnova stavu jej relácií.
+const ODSTUP_PRIECINKA: Duration = Duration::from_secs(15);
+const ODSTUP_STAVU: Duration = Duration::from_secs(2);
+/// Dôvody, ktoré človek pozná (odobral ju sám; chyba je pri úlohe v Sťahovaní) – zvlášť sa nehlásia.
+const ODOBRATA: &str = "Odobratá v ORCHIDEI.";
+const NEPODARILO_SA: &str = "Stiahnutie sa nepodarilo. Viac je v ORCHIDEI.";
 /// Riadky zoznamu pred účtami (pridať, strop súbežných).
 const PRED_UCTAMI: usize = 2;
 /// Voľby jedného účtu.
@@ -385,6 +394,7 @@ impl Riadenie {
     /// **H476b:** okno sa aktivovalo – skontroluje priečinok výberov z Večernice; `true` = prekresliť.
     pub fn aktivovane(&mut self) -> bool {
         self.skontroluj_vecernicu();
+        self.obnov_stav_vecernice();
         self.zmena
     }
 
@@ -405,13 +415,22 @@ impl Riadenie {
         }
         let mut pridane = 0;
         let mut bez_trvaleho = false;
-        for mut r in v.relacie {
-            let st = self.kluc_stanice_vecernice(&r);
+        // znova poslaná relácia, ktorá sa nedala stiahnuť (alebo ju človek odobral), sa skúsi ešte raz
+        let znova = v
+            .znova
+            .into_iter()
+            .filter(|r| matches!(self.stav_vecernice.stav(r), Some(StavRelacie::Nejde(_))));
+        let relacie: Vec<_> = v.relacie.into_iter().chain(znova.collect::<Vec<_>>()).collect();
+        for mut r in relacie {
+            self.stav_vecernice.pridaj(&r);
+            let st =
+                self.kluc_stanice_vecernice(&r.stanica, r.id_stanice.as_deref(), r.nazov_stanice.as_deref());
             bez_trvaleho |= st.is_none() && r.id_stanice.is_some();
+            let znama = st.is_some();
             if let Some(k) = st {
                 r.stanica = k;
             }
-            pridane += usize::from(self.oznacene.oznac(r));
+            pridane += usize::from(self.oznacene.oznac(r) && znama);
         }
         if bez_trvaleho && !self.katalog_vyziadany {
             // trvalé označenia staníc (katalóg Večernice) presunú relácie na stanice služby, keď prídu
@@ -432,20 +451,146 @@ impl Riadenie {
     }
 
     /// Kľúč stanice služby pre reláciu z Večernice: trvalé označenie, kľúč služby (`x42`), meno stanice.
-    fn kluc_stanice_vecernice(&self, r: &orchidea_tvprogram::oznacene::OznacenaRelacia) -> Option<String> {
-        if let Some(t) = &r.id_stanice
+    fn kluc_stanice_vecernice(
+        &self,
+        stanica: &str,
+        trvale: Option<&str>,
+        meno: Option<&str>,
+    ) -> Option<String> {
+        if let Some(t) = trvale
             && let Some((k, _)) = self.trvale.iter().find(|(_, x)| x == t)
         {
             return Some(k.clone());
         }
-        if let Some(id) = r.stanica.strip_prefix('x').and_then(|x| x.parse::<u64>().ok())
+        if let Some(id) = stanica.strip_prefix('x').and_then(|x| x.parse::<u64>().ok())
             && self.stanice.iter().any(|s| s.id == id)
         {
-            return Some(r.stanica.clone());
+            return Some(stanica.to_string());
         }
-        let meno = crate::prevod::normalizuj(r.nazov_stanice.as_deref()?).0;
+        let meno = crate::prevod::normalizuj(meno?).0;
         let v: Vec<_> =
             self.stanice.iter().filter(|s| crate::prevod::normalizuj(&s.meno).0 == meno).collect();
         (v.len() == 1).then(|| format!("x{}", v[0].id))
     }
+
+    /// Priebežné sledovanie (volá sa pri každom spracovaní): priečinok Večernice najviac raz za
+    /// [`ODSTUP_PRIECINKA`], stav relácií najviac raz za [`ODSTUP_STAVU`].
+    pub(super) fn sleduj_vecernicu(&mut self) {
+        let uz = |k: Option<Instant>, o: Duration| k.is_none_or(|k| k.elapsed() >= o);
+        if uz(self.vecernica_kedy, ODSTUP_PRIECINKA) {
+            self.vecernica_kedy = Some(Instant::now());
+            self.skontroluj_vecernicu();
+        }
+        if uz(self.stav_vecernice_kedy, ODSTUP_STAVU) {
+            self.obnov_stav_vecernice();
+        }
+    }
+
+    /// Stav relácií z Večernice podľa označených, frontu a sťahovania → súbor `stav-relacii.json`. Čo sa nedá
+    /// stiahnuť, sa povie (raz) a ostane vypísané vo fronte.
+    pub(super) fn obnov_stav_vecernice(&mut self) {
+        self.stav_vecernice_kedy = Some(Instant::now());
+        // kým stanice neprišli, nevie sa nič nové
+        if self.stanice.is_empty() || self.stav_vecernice.je_prazdny() {
+            return;
+        }
+        let teraz = self.teraz();
+        self.stav_vecernice.vycisti(teraz);
+        if !self.katalog_vyziadany
+            && self.stav_vecernice.relacie().iter().any(|r| {
+                r.id_stanice.is_some()
+                    && r.stav != StavRelacie::Hotove
+                    && self
+                        .kluc_stanice_vecernice(
+                            &r.stanica,
+                            r.id_stanice.as_deref(),
+                            r.nazov_stanice.as_deref(),
+                        )
+                        .is_none()
+            })
+        {
+            self.katalog_vyziadany = true;
+            self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::KatalogStanic);
+        }
+        let ulohy = self.rad.snimka();
+        let stavy =
+            self.stav_vecernice.relacie().iter().map(|r| self.stav_prevzatej(r, teraz, &ulohy)).collect();
+        let nejde: Vec<_> = self.stav_vecernice.nastav(stavy).into_iter().filter(vidna_nedostupna).collect();
+        if let Some(r) = nejde.first()
+            && let StavRelacie::Nejde(d) = &r.stav
+        {
+            let dalsie = if nejde.len() > 1 { format!(" Spolu {}.", nejde.len()) } else { String::new() };
+            self.hlas(format!("Z Večernice sa nedá stiahnuť: {}. {d}{dalsie}", r.nazov));
+        }
+        // neúspešný zápis (napríklad súbor práve číta iný program) sa zopakuje pri ďalšom kole
+        let _ =
+            self.stav_vecernice.uloz(&self.priecinok.join("pamat"), &self.nastavenia.na_stiahnutie, teraz);
+    }
+
+    fn stav_prevzatej(&self, r: &Prevzata, teraz: i64, ulohy: &[crate::rad::Uloha]) -> StavRelacie {
+        use crate::rad::StavUlohy;
+        let hotova = r.stav == StavRelacie::Hotove;
+        let k = self.kluc_stanice_vecernice(&r.stanica, r.id_stanice.as_deref(), r.nazov_stanice.as_deref());
+        let Some((k, s)) = k.and_then(|k| {
+            let id = k.strip_prefix('x')?.parse::<u64>().ok()?;
+            Some((k, self.stanice.iter().find(|s| s.id == id)?))
+        }) else {
+            if hotova {
+                return StavRelacie::Hotove;
+            }
+            // trvalé označenia staníc ešte len prídu (katalóg) – zatiaľ sa nič nemení
+            if r.id_stanice.is_some() && !self.katalog_prisiel {
+                return r.stav.clone();
+            }
+            let m = r.nazov_stanice.as_deref().unwrap_or(&r.stanica);
+            return StavRelacie::Nejde(format!("Stanica {m} sa v zozname IPTV nenašla."));
+        };
+        let kluc = format!("archiv:{}:{}", s.id, r.od);
+        if let Some(u) = ulohy.iter().find(|u| u.kluc() == kluc) {
+            let podiel = u.pokrok.podiel().map_or(0, |p| (p * 100.0) as u8);
+            return match &u.stav {
+                StavUlohy::Hotova => StavRelacie::Hotove,
+                // po piatich percentách, aby sa súbor neprepisoval každú chvíľu
+                StavUlohy::Bezi | StavUlohy::Caka => StavRelacie::Stahuje(podiel / 5 * 5),
+                StavUlohy::Pozastavena => StavRelacie::Pripravene,
+                StavUlohy::Chyba(_) => StavRelacie::Nejde(NEPODARILO_SA.into()),
+            };
+        }
+        if self.navrh.iter().any(|p| p.zaznam.kluc() == kluc) {
+            return StavRelacie::Pripravene;
+        }
+        if hotova {
+            return StavRelacie::Hotove;
+        }
+        if s.archiv_dni == 0 {
+            return StavRelacie::Nejde(format!("Stanica {} nemá archív.", s.meno));
+        }
+        if r.od < teraz - i64::from(s.archiv_dni) * 86_400 {
+            return StavRelacie::Nejde(format!(
+                "V archíve stanice už nie je, uchováva {} dní.",
+                s.archiv_dni
+            ));
+        }
+        if !self.oznacene.je_oznacena(&k, r.od) {
+            return StavRelacie::Nejde(ODOBRATA.into());
+        }
+        StavRelacie::Caka
+    }
+
+    /// Relácie z Večernice, ktoré sa nedajú stiahnuť (do frontu, kým ich človek neskryje).
+    pub(super) fn nedostupne_z_vecernice(&self) -> impl Iterator<Item = &Prevzata> {
+        self.stav_vecernice.relacie().iter().filter(|r| !r.skryta && vidna_nedostupna(r))
+    }
+
+    pub(super) fn skry_nedostupnu(&mut self, kluc: &str) -> bool {
+        self.zmena = true;
+        let ano = self.stav_vecernice.skry(kluc);
+        self.obnov_stav_vecernice();
+        ano
+    }
+}
+
+/// O tom, čo človek odobral sám, a o chybe sťahovania (tá je pri úlohe) sa zvlášť nehlási.
+fn vidna_nedostupna(r: &Prevzata) -> bool {
+    matches!(&r.stav, StavRelacie::Nejde(d) if d != ODOBRATA && d != NEPODARILO_SA)
 }

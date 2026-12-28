@@ -13,7 +13,9 @@ export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine';
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
 export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[] }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
-export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; priecinok: string }
+export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; nedostupne: Nedostupna[]; priecinok: string }
+/** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
+export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
 export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {

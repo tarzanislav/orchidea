@@ -588,7 +588,51 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     assert_eq!(r.navrh().len(), 1, "druhá kontrola nič nepridá");
     assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T113000Z.json")).unwrap(), a1);
     assert_eq!(std::fs::read_to_string(vst.join("vyber-relacii-20261227T114500Z.json")).unwrap(), a2);
-    assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 3, "súbory Večernice sa nemažú");
+    assert_eq!(std::fs::read_dir(&vst).unwrap().count(), 4, "súbory Večernice sa nemažú, pribudol len stav");
+
+    // stav späť pre Večernicu: presne to, čo prišlo, a čo sa s tým deje
+    let stav = |vst: &Path| std::fs::read_to_string(vst.join("stav-relacii.json")).unwrap();
+    let t = stav(&vst);
+    let zaznam = |od: i64, n: &str, s: &str| {
+        format!(
+            r#"{{"stanica":"x42","idStanice":"sk.javor","od":{od},"do":{},"nazov":"{n}","stav":"{s}"}}"#,
+            od + 3600
+        )
+    };
+    assert!(t.starts_with(r#"{"format":"stav-relacii","verzia":1,"kedy":"#), "{t}");
+    assert!(t.contains(&zaznam(vcera + 19 * 3600, "Večerná relácia", "pripravene")), "{t}");
+    assert!(t.contains(&zaznam(T + 86_400, "Budúca relácia", "caka")), "{t}");
+
+    // stanica, ktorú zoznam nepozná: povie sa to, relácia ostane vypísaná s dôvodom, kým ju človek neskryje
+    let neznama = format!(
+        r#"{{"format":"vyber-relacii","verzia":1,"relacie":[{{"stanica":"777","nazovStanice":"Dolina","od":{},"do":{},"nazov":"Stratená relácia"}}]}}"#,
+        T - 7200,
+        T - 3600
+    );
+    std::fs::write(vst.join("vyber-relacii-20261227T123000Z.json"), neznama).unwrap();
+    r.aktivovane();
+    let h = r.hlasenie().unwrap_or_default().to_string();
+    assert!(h.contains("Stratená relácia") && h.contains("Dolina sa v zozname IPTV nenašla"), "{h}");
+    assert!(stav(&vst).contains(r#""stav":"nejde","dovod":"Stanica Dolina sa v zozname IPTV nenašla.""#));
+    assert_eq!((r.navrh().len(), r.oznacene().relacie().len()), (1, 3));
+    let o = r.most(r#"{"prikaz":"stahovanie"}"#);
+    assert!(o.contains(r#""nedostupne":[{"kluc":"777|"#) && o.contains("Budúca relácia"), "{o}");
+    let kluc = format!("777|{}", T - 7200);
+    r.most(&format!(r#"{{"prikaz":"navrh","urob":"skryt","kluc":"{kluc}"}}"#));
+    assert!(r.most(r#"{"prikaz":"stahovanie"}"#).contains(r#""nedostupne":[]"#));
+    assert!(stav(&vst).contains("Stratená"), "pre Večernicu dôvod ostáva");
+
+    // odobratá v ORCHIDEI; poslaná z Večernice znova sa skúsi ešte raz
+    let kluc = r.navrh()[0].zaznam.kluc();
+    r.most(&format!(r#"{{"prikaz":"navrh","urob":"odobrat","kluc":"{kluc}"}}"#));
+    r.aktivovane();
+    assert!(r.navrh().is_empty());
+    assert!(stav(&vst).contains(r#""stav":"nejde","dovod":"Odobratá v ORCHIDEI.""#), "{}", stav(&vst));
+    std::fs::write(vst.join("vyber-relacii-20261227T124500Z.json"), &a1).unwrap();
+    r.aktivovane();
+    assert_eq!(r.navrh().len(), 1, "znova poslaná odobratá relácia sa vráti do frontu");
+    assert!(stav(&vst).contains(&zaznam(vcera + 19 * 3600, "Večerná relácia", "pripravene")));
+    nikde(&vst, &[HESLO, HESLO2, MENO, MENO2, "127.0.0.1", "http"]);
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());
 }
