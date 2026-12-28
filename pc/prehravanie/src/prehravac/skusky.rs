@@ -262,13 +262,19 @@ impl Dekoder for Hned {
     }
 }
 
-/// Zapisuje, ktorá snímka sa kedy ukázala.
+/// Zapisuje, ktorá snímka sa kedy ukázala; pri prekladanom obraze aj druhé polia.
 #[derive(Default)]
-struct Zapis(Vec<(i64, i64)>, i64);
+struct Zapis(Vec<(i64, i64)>, i64, Option<Vec<i64>>);
 
 impl Platno<(i64, Rc<()>)> for Zapis {
-    fn ukaz(&mut self, s: &(i64, Rc<()>)) -> Result<bool, String> {
+    fn ukaz(&mut self, s: &(i64, Rc<()>)) -> Result<Ukazane, String> {
         self.0.push((self.1, s.0));
+        Ok(if self.2.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
+    }
+    fn ukaz_druhe_pole(&mut self) -> Result<bool, String> {
+        if let Some(d) = &mut self.2 {
+            d.push(self.1);
+        }
         Ok(true)
     }
 }
@@ -493,4 +499,29 @@ fn karta_zlyha_a_film_pokracuje_procesorom() {
     let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
     assert!(videne.windows(2).all(|w| (0..=1).contains(&(w[1] - w[0]))), "nič nechýba: {videne:?}");
     assert_eq!(videne.last(), Some(&239));
+}
+
+#[test]
+fn prekladany_obraz_ukaze_obe_polia() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.s.platno.2 = Some(Vec::new());
+    x.bez(4 * S);
+    let prve = x.snimky();
+    let druhe = x.s.platno.2.replace(Vec::new()).unwrap();
+    assert!(prve.len() > 90 && prve.len() - druhe.len() <= 2, "{} a {}", prve.len(), druhe.len());
+    // každé druhé pole je medzi svojou a ďalšou snímkou; v priemere v strede (20,9 ms) s chybou do štvrtiny obnovy,
+    // lebo pri 60 Hz sa opakujú len dve fázy
+    let mut odstupy = Vec::new();
+    for d in &druhe {
+        let pred = prve.iter().rev().find(|p| p.0 < *d).unwrap().0;
+        odstupy.push(d - pred);
+    }
+    assert!(odstupy.iter().all(|o| (OBNOVA..=2 * OBNOVA).contains(o)));
+    let priemer = odstupy.iter().sum::<i64>() / odstupy.len() as i64;
+    assert!((priemer - cas_snimky(1) / 2).abs() < OBNOVA / 4 + MS, "{priemer}");
+    // pozastavené: druhé pole sa neukáže
+    x.s.pozastav(true, x.teraz.get());
+    x.s.platno.2 = Some(Vec::new());
+    x.bez(S);
+    assert_eq!(x.s.platno.2, Some(Vec::new()));
 }

@@ -1868,6 +1868,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-farba"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
 name = "orchidea-h264"
 version = "0.1.0"
 dependencies = [
@@ -1913,6 +1920,7 @@ version = "0.1.0"
 name = "orchidea-prehravanie"
 version = "0.1.0"
 dependencies = [
+ "orchidea-farba",
  "orchidea-h264",
  "orchidea-h264-dekoder",
  "orchidea-hevc",

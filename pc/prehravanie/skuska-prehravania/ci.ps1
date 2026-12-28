@@ -15,7 +15,8 @@ function Pohlad {
 }
 
 $p = Start-Process -FilePath (Resolve-Path $Program) -ArgumentList '--sam', "`"$(Resolve-Path $Film)`"", "`"$subor`"" -PassThru
-Start-Sleep -Milliseconds 6500
+$znamenie = Join-Path $Kam 'vysledok.hra'
+for ($i = 0; $i -lt 600 -and -not (Test-Path $znamenie) -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
 $a = Pohlad
 Start-Sleep -Milliseconds 700
 $b = Pohlad

@@ -7,6 +7,7 @@ use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewWindow};
@@ -39,14 +40,23 @@ impl Beh {
 
     fn prejdi(&self, okno: &WebviewWindow, zapis: &mut String) -> Result<(), String> {
         let p = okno.state::<Program>();
-        // stránka sa medzitým načíta
-        sleep(Duration::from_secs(3));
+        let od = Instant::now();
+        while !p.pripravena.load(Ordering::Relaxed) {
+            if od.elapsed() > Duration::from_secs(30) {
+                return Err("stránka sa nenačítala".into());
+            }
+            sleep(Duration::from_millis(50));
+        }
+        let _ = writeln!(zapis, "stránka po {} ms", od.elapsed().as_millis());
         let (o, cesta, od) = (okno.clone(), self.subor.clone(), Instant::now());
         okno.run_on_main_thread(move || pusti(&o, cesta)).map_err(|e| e.to_string())?;
         cakaj(&p, 15, |s| s.faza == Faza::Hra)?;
         let _ = writeln!(zapis, "hrá po {} ms", od.elapsed().as_millis());
         p.zataz();
-        sleep(Duration::from_secs(5));
+        sleep(Duration::from_millis(1_500));
+        // znamenie pre ci.ps1, že sa môže pozrieť na obrazovku
+        let _ = std::fs::write(self.vysledok.with_extension("hra"), "");
+        sleep(Duration::from_millis(3_500));
         let s = teraz(&p);
         let _ = writeln!(
             zapis,

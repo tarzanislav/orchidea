@@ -58,11 +58,23 @@ pub trait Zvukovka {
     fn zmenila_sa(&self) -> bool;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ukazane {
+    /// obrazovka ešte neprevzala predošlú snímku, skúsiť pri ďalšej obnove
+    Nie,
+    Cela,
+    /// prekladaný obraz: o polovicu trvania snímky treba ukázať druhé pole
+    PrvePole,
+}
+
 /// Kam sa kreslí obraz.
 pub trait Platno<S> {
-    /// Nakreslí snímku a odovzdá ju obrazovke. `Ok(false)` = obrazovka ešte neprevzala predošlú, skúsiť pri ďalšej
-    /// obnove.
-    fn ukaz(&mut self, s: &S) -> Result<bool, String>;
+    /// Nakreslí snímku a odovzdá ju obrazovke.
+    fn ukaz(&mut self, s: &S) -> Result<Ukazane, String>;
+    /// Druhé pole naposledy ukázanej snímky; `Ok(false)` = skúsiť pri ďalšej obnove.
+    fn ukaz_druhe_pole(&mut self) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// Dekodér videa na vlastnom vlákne; nikdy nezdržiava.

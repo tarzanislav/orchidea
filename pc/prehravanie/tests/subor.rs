@@ -3,7 +3,7 @@
 //! ručne so súborom v `ORCHIDEA_SUBOR`:
 //! `cargo test --test subor -- --ignored --nocapture`.
 #![cfg(windows)]
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use orchidea_media::limity::Limity;
 use orchidea_media::prehravanie::VolbyPrehravania;
@@ -11,7 +11,7 @@ use orchidea_media::r5::Obnova;
 use orchidea_prehravanie::dekodovanie::{Pozicana, VlaknoDekodera};
 use orchidea_prehravanie::prehravac::{Faza, Slucka};
 use orchidea_prehravanie::softver::{SnimkaPamate, SoftverH264};
-use orchidea_prehravanie::vystup::Platno;
+use orchidea_prehravanie::vystup::{Platno, Ukazane};
 use orchidea_prehravanie::windows::cas;
 use orchidea_prehravanie::windows::zvuk::{Com, Rezim, ZvukovkaWindows};
 use std::time::Duration;
@@ -23,10 +23,10 @@ const OBNOVA: i64 = 16_666_667;
 struct Pocita(u64);
 
 impl Platno<Pozicana<SnimkaPamate>> for Pocita {
-    fn ukaz(&mut self, s: &Pozicana<SnimkaPamate>) -> Result<bool, String> {
+    fn ukaz(&mut self, s: &Pozicana<SnimkaPamate>) -> Result<Ukazane, String> {
         assert!(s.snimka().is_some_and(|s| s.sirka > 0 && !s.jas().is_empty()));
         self.0 += 1;
-        Ok(true)
+        Ok(Ukazane::Cela)
     }
 }
 
@@ -55,8 +55,7 @@ fn prehra_subor() {
         let t = cas::teraz_ns();
         let c = s.krok(
             t,
-            Some(Obnova { monotonny_ns: (t / OBNOVA + 2) * OBNOVA, perioda_ns: OBNOVA })
-                .filter(|_| od.is_some()),
+            od.is_some().then_some(Obnova { monotonny_ns: (t / OBNOVA + 2) * OBNOVA, perioda_ns: OBNOVA }),
         );
         krokov += 1;
         let stav = s.stav(t);

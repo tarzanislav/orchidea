@@ -7,7 +7,7 @@
 //!
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
-use crate::vystup::{ChybaZvuku, Dekoder, Platno, Prud, Zvukovka};
+use crate::vystup::{ChybaZvuku, Dekoder, Platno, Prud, Ukazane, Zvukovka};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -24,6 +24,8 @@ const KONTROLA_VYSTUPU_NS: i64 = 2_000 * MS;
 const CAKANIE_NA_UDAJE: Duration = Duration::from_millis(50);
 /// Toľko chýb čítania za sebou už nie je poškodené miesto, ale nečitateľný súbor.
 const NAJVIAC_CHYB: u32 = 500;
+/// Dlhší odstup dvoch snímok nie je ich trvanie, ale medzera v obraze.
+const NAJDLHSIA_SNIMKA_NS: i64 = 100 * MS;
 /// Trvanie obnovy, keď sa prvá snímka ukazuje mimo rytmu obrazovky.
 const OBNOVA_NS: i64 = 16_666_667;
 
@@ -84,6 +86,13 @@ struct Beh<D: Dekoder> {
     p: Prehravanie,
     dekoder: Option<D>,
     snimky: HashMap<u64, D::Snimka>,
+    /// čas zobrazenia snímok, ktoré sú v dekodéri alebo čakajú
+    casy: HashMap<u64, i64>,
+    /// čas poslednej ukázanej snímky a trvanie jednej snímky, keď je už známe
+    ukazana_ns: Option<i64>,
+    trvanie_snimky: Option<i64>,
+    /// kedy (na časovej osi média) sa má ukázať druhé pole prekladaného obrazu
+    druhe_pole_ns: Option<i64>,
     /// dekodér už vie, že ďalší paket nepríde
     koniec_videa: bool,
     /// po začiatku alebo posune ešte nebolo vidno snímku
@@ -244,6 +253,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             caka_prvu: dekoder.is_some(),
             dekoder,
             snimky: HashMap::new(),
+            casy: HashMap::new(),
+            ukazana_ns: None,
+            trvanie_snimky: None,
+            druhe_pole_ns: None,
             koniec_videa: false,
             prud,
             frekvencia,
@@ -323,6 +336,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 Ok(Some(p)) => {
                     b.chyb = 0;
                     let len_prechod = b.p.prah_posunu().zip(p.pts_ns).is_some_and(|(prah, pts)| pts < prah);
+                    if let Some(pts) = p.pts_ns {
+                        b.casy.insert(p.id, pts);
+                    }
                     d.posli(p, len_prechod);
                 }
                 Ok(None) => {
@@ -343,6 +359,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         while let Some((id, s)) = d.vezmi() {
             if b.p.snimka(id) == PrijatieSnimky::Caka {
                 b.snimky.insert(id, s);
+            } else {
+                b.casy.remove(&id);
             }
         }
         // prvá snímka po začiatku alebo posune sa ukáže hneď, aj keď je pozastavené
@@ -364,23 +382,44 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         for id in &v.vynechane {
             b.snimky.remove(id);
+            b.casy.remove(id);
             self.pocty.vynechanych += 1;
         }
-        let Some(id) = v.zobraz else { return Ok(()) };
-        let ukazana = match b.snimky.get(&id) {
-            Some(s) => self.platno.ukaz(s)?,
-            None => true,
-        };
-        if ukazana {
-            // obraz si snímku skopíroval, dekodér môže miesto použiť znova
-            b.snimky.remove(&id);
-            self.pocty.zobrazenych += 1;
-            if std::mem::take(&mut b.caka_prvu) {
-                d.ponahla(false);
+        let Some(id) = v.zobraz else {
+            // medzi dvoma snímkami je na rade druhé pole
+            let c = b.p.stav(o.monotonny_ns).cas_ns.map(|c| c + self.volby.oneskorenie_obrazu_ns);
+            let nastal = b.druhe_pole_ns.zip(c).is_some_and(|(d, c)| c + o.perioda_ns / 2 >= d);
+            if nastal && !self.pauza && self.platno.ukaz_druhe_pole()? {
+                b.druhe_pole_ns = None;
             }
-        } else {
+            return Ok(());
+        };
+        let ukazane = match b.snimky.get(&id) {
+            Some(s) => self.platno.ukaz(s)?,
+            None => Ukazane::Cela,
+        };
+        if ukazane == Ukazane::Nie {
             b.p.vyber_neprijaty(&v);
+            return Ok(());
         }
+        // obraz si snímku skopíroval, dekodér môže miesto použiť znova
+        b.snimky.remove(&id);
+        self.pocty.zobrazenych += 1;
+        if std::mem::take(&mut b.caka_prvu) {
+            d.ponahla(false);
+        }
+        let pts = b.casy.remove(&id);
+        if let Some((a, z)) = b.ukazana_ns.zip(pts)
+            && (1..=NAJDLHSIA_SNIMKA_NS).contains(&(z - a))
+            && v.vynechane.is_empty()
+        {
+            b.trvanie_snimky = Some(z - a);
+        }
+        b.ukazana_ns = pts;
+        b.druhe_pole_ns = match (ukazane, pts, b.trvanie_snimky) {
+            (Ukazane::PrvePole, Some(p), Some(t)) => Some(p + t / 2),
+            _ => None,
+        };
         Ok(())
     }
 
@@ -596,6 +635,9 @@ impl<D: Dekoder> Beh<D> {
     fn posun(&mut self, ciel: i64) -> Result<(), String> {
         self.p.posun(ciel, Posun::Presny).map_err(|e| e.to_string())?;
         self.snimky.clear();
+        self.casy.clear();
+        self.ukazana_ns = None;
+        self.druhe_pole_ns = None;
         self.koniec_videa = false;
         self.blok = None;
         self.zvuk_dohral = false;

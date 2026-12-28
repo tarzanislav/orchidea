@@ -113,3 +113,6 @@ setInterval(async () => {
   if (z !== null) $('u-procesor').textContent = `${z.toFixed(1).replace('.', ',')} %`
   if (s.stav === 'hra') posli('stav')
 }, 1000)
+
+// kým sa stránka načítala, film už mohol začať
+posli('stav')

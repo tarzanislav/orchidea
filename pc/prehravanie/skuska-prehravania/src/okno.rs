@@ -19,6 +19,7 @@ use orchidea_prehravanie::windows::zvuk::Rezim;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
@@ -40,6 +41,8 @@ pub struct Program {
     stav: Arc<Mutex<Stav>>,
     skupina: Option<Skupina>,
     zataz: Mutex<Option<(Spotreba, Instant)>>,
+    /// stránka je načítaná a počúva
+    pub pripravena: AtomicBool,
 }
 
 fn zamok<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -168,7 +171,10 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
             program.prikaz(Prikaz::Hlasitost(z));
         }
         "stopa" => program.prikaz(Prikaz::Zvuk(h as usize)),
-        "stav" => program.prikaz(Prikaz::Stav),
+        "stav" => {
+            program.pripravena.store(true, Ordering::Relaxed);
+            program.prikaz(Prikaz::Stav);
+        }
         "cela_obrazovka" => {
             let _ = okno.set_fullscreen(!okno.is_fullscreen().unwrap_or(false));
         }
@@ -210,6 +216,7 @@ pub fn spusti() {
             stav: Arc::default(),
             skupina,
             zataz: Mutex::new(None),
+            pripravena: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![prehravac, zataz])
         .setup(move |app| {

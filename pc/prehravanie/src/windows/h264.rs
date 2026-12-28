@@ -40,6 +40,11 @@ impl SnimkaKarty {
         [l, h, self.sps.sirka() - l - p, self.sps.vyska() - h - d]
     }
 
+    /// Prekladaný obraz: je horné pole skôr? `None` = progresívny.
+    pub fn horne_skor(&self) -> Option<bool> {
+        (!self.sps.len_snimky).then_some(self.poc[0] <= self.poc[1])
+    }
+
     pub fn popis(&self) -> PopisObrazu {
         let v = self.sps.vui.as_ref();
         v.map_or_else(PopisObrazu::default, |v| PopisObrazu::nove(v.farby, v.plny_rozsah, v.pomer_stran))

@@ -3,12 +3,12 @@
 
 use super::grafika::Grafika;
 use super::h264::SnimkaKarty;
-use super::obraz::{KresleneVideo, Roviny};
+use super::obraz::{KresleneVideo, Pole, Roviny};
 use super::plocha::Plocha;
 use crate::dekodovanie::Pozicana;
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
-use crate::vystup::Platno;
+use crate::vystup::{Platno, Ukazane};
 use orchidea_hevc::PopisObrazu;
 use std::sync::Arc;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -41,6 +41,15 @@ impl Snimka {
             Self::Pamat(s) => s.popis,
         }
     }
+
+    /// Ktoré pole sa ukáže prvé; `None` = obraz nie je prekladaný.
+    fn prve_pole(&self) -> Option<Pole> {
+        let horne = match self {
+            Self::Karta(s) => s.horne_skor(),
+            Self::Pamat(s) => s.polia,
+        };
+        horne.map(|h| if h { Pole::Horne } else { Pole::Dolne })
+    }
 }
 
 pub struct PlatnoPlochy {
@@ -53,6 +62,8 @@ pub struct PlatnoPlochy {
     zabrate: bool,
     video: Option<KresleneVideo>,
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
+    /// čo sa má nakresliť ako druhé pole poslednej snímky
+    druhe: Option<(Pole, [u32; 4], PopisObrazu)>,
     /// tvar obrazu z kontajnera, keď ho má; inak platí tvar bodu z videa
     tvar: Option<(u32, u32)>,
 }
@@ -62,36 +73,42 @@ impl PlatnoPlochy {
         let retaz = plocha.retaz();
         // SAFETY: reťaz má príznak čakania; objekt patrí nám a zatvorí sa v Drop
         let volno = unsafe { retaz.GetFrameLatencyWaitableObject() };
-        Self { g: g.clone(), plocha, retaz, volno, zabrate: false, video: None, ciel: None, tvar: None }
+        Self {
+            g: g.clone(),
+            plocha,
+            retaz,
+            volno,
+            zabrate: false,
+            video: None,
+            ciel: None,
+            druhe: None,
+            tvar: None,
+        }
     }
 
     pub fn nastav_tvar(&mut self, tvar: Option<(u32, u32)>) {
         self.tvar = tvar.filter(|t| t.0 > 0 && t.1 > 0);
     }
 
-    fn nahraj(&mut self, s: &Snimka) -> Result<()> {
-        let k = &self.g.kontext;
+    fn nahraj(&mut self, s: &Snimka, prekladana: bool) -> Result<()> {
+        let (kartou, rozmer) = match s {
+            Snimka::Karta(s) => (true, (s.karta.zadanie().sirka, s.karta.zadanie().vyska)),
+            Snimka::Pamat(s) => (false, (s.sirka, s.vyska)),
+        };
+        let v = match self.video.take().filter(|v| v.je_z_karty() == kartou && v.rozmer() == rozmer) {
+            Some(v) => v,
+            None if kartou => KresleneVideo::z_karty(&self.g, rozmer.0, rozmer.1)?,
+            None => KresleneVideo::z_pamate(&self.g, rozmer.0, rozmer.1)?,
+        };
+        let v = self.video.insert(v);
         match s {
-            Snimka::Karta(s) => {
-                let z = s.karta.zadanie();
-                if !self.video.as_ref().is_some_and(|v| v.je_z_karty() && v.rozmer() == (z.sirka, z.vyska)) {
-                    self.video = Some(KresleneVideo::z_karty(&self.g, z.sirka, z.vyska)?);
-                }
-                if let Some(v) = &self.video {
-                    v.nahraj_z_karty(k, &s.karta, s.miesto);
-                }
-            }
+            Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
             Snimka::Pamat(s) => {
-                if !self.video.as_ref().is_some_and(|v| !v.je_z_karty() && v.rozmer() == (s.sirka, s.vyska)) {
-                    self.video = Some(KresleneVideo::z_pamate(&self.g, s.sirka, s.vyska)?);
-                }
-                if let Some(v) = &self.video {
-                    let (krok_jasu, krok_farby) = (s.krok(), s.krok());
-                    v.nahraj_z_pamate(k, Roviny { jas: s.jas(), krok_jasu, farba: s.farba(), krok_farby });
-                }
+                let krok = s.krok();
+                let r = Roviny { jas: s.jas(), krok_jasu: krok, farba: s.farba(), krok_farby: krok };
+                v.nahraj_z_pamate(r, prekladana)
             }
         }
-        Ok(())
     }
 
     fn priprav_ciel(&mut self, rozmer: (u32, u32), popis: &PopisObrazu) -> Result<()> {
@@ -118,29 +135,51 @@ impl PlatnoPlochy {
         Ok(())
     }
 
-    fn vykresli(&mut self, s: &Snimka) -> Result<()> {
-        let (okno, popis) = (s.okno(), s.popis());
-        let rozmer = (okno[2], okno[3]);
-        self.nahraj(s)?;
-        self.priprav_ciel(rozmer, &popis)?;
-        if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
-            v.kresli(&self.g.kontext, c, rozmer, okno, &popis);
+    /// Nakreslí poslednú prevzatú snímku a odovzdá ju obrazovke.
+    fn odovzdaj(&mut self, okno: [u32; 4], popis: &PopisObrazu, pole: Option<Pole>) -> Result<()> {
+        self.priprav_ciel((okno[2], okno[3]), popis)?;
+        if let (Some(v), Some((c, _))) = (&mut self.video, &self.ciel) {
+            v.kresli(c, okno, popis, pole)?;
         }
         // SAFETY: platná reťaz
-        unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok() }
+        unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };
+        self.zabrate = false;
+        Ok(())
+    }
+
+    /// Môže obrazovka prevziať ďalšiu snímku?
+    fn volno(&mut self) -> bool {
+        // SAFETY: vlastný platný objekt, krátke čakanie
+        self.zabrate =
+            self.zabrate || unsafe { WaitForSingleObject(self.volno, CAKANIE_MS) } == WAIT_OBJECT_0;
+        self.zabrate
     }
 }
 
+fn chyba(e: Error) -> String {
+    format!("obraz sa nedá nakresliť: {e}")
+}
+
 impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
-    fn ukaz(&mut self, s: &Pozicana<Snimka>) -> std::result::Result<bool, String> {
-        let Some(s) = s.snimka() else { return Ok(true) };
-        // SAFETY: vlastný platný objekt, krátke čakanie
-        if !self.zabrate && unsafe { WaitForSingleObject(self.volno, CAKANIE_MS) } != WAIT_OBJECT_0 {
+    fn ukaz(&mut self, s: &Pozicana<Snimka>) -> std::result::Result<Ukazane, String> {
+        let Some(s) = s.snimka() else { return Ok(Ukazane::Cela) };
+        if !self.volno() {
+            return Ok(Ukazane::Nie);
+        }
+        let (okno, popis, pole) = (s.okno(), s.popis(), s.prve_pole());
+        self.nahraj(s, pole.is_some()).map_err(chyba)?;
+        self.odovzdaj(okno, &popis, pole).map_err(chyba)?;
+        self.druhe = pole.map(|p| (p.druhe(), okno, popis));
+        Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
+    }
+
+    fn ukaz_druhe_pole(&mut self) -> std::result::Result<bool, String> {
+        let Some((pole, okno, popis)) = self.druhe else { return Ok(true) };
+        if !self.volno() {
             return Ok(false);
         }
-        self.zabrate = true;
-        self.vykresli(s).map_err(|e| format!("obraz sa nedá nakresliť: {e}"))?;
-        self.zabrate = false;
+        self.druhe = None;
+        self.odovzdaj(okno, &popis, Some(pole)).map_err(chyba)?;
         Ok(true)
     }
 }
