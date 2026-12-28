@@ -2084,6 +2084,8 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
         .chain(crate::iptv::stahovanie::KATALOG)
         .chain(crate::tvprogram::KATALOG)
+        // H436: texty hier sú vo vlastnom súbore (`hry/texty.rs`)
+        .chain(crate::hry::texty::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {

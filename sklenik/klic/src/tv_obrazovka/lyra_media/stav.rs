@@ -73,6 +73,8 @@ pub struct StavLyry {
     pub zalozka: Zalozka,
     pub zoradenie: Zoradenie,
     pub menu_rozbalene: bool,
+    /// H436: profil hráča pre všetky hry záložky Hry (predvolene Základ)
+    pub profil_hier: orchidea_tv::hry::profil::Profil,
     /// odtlačok totožnosti posledného zariadenia
     pub miesto: Option<u64>,
     /// posledný otvorený priečinok záložky (odtlačok cesty)
@@ -89,6 +91,7 @@ impl Default for StavLyry {
             zalozka: Zalozka::Fotky,
             zoradenie: Zoradenie::Nazov,
             menu_rozbalene: true,
+            profil_hier: orchidea_tv::hry::profil::Profil::Zaklad,
             miesto: None,
             priecinky: BTreeMap::new(),
             polozky: BTreeMap::new(),
@@ -106,6 +109,9 @@ impl StavLyry {
             self.zoradenie.kod(),
             u8::from(self.menu_rozbalene)
         );
+        if self.profil_hier != orchidea_tv::hry::profil::Profil::Zaklad {
+            t.push_str(&format!("profil_hier={}\n", self.profil_hier.kod()));
+        }
         if let Some(m) = self.miesto {
             t.push_str(&format!("miesto={m:016x}\n"));
         }
@@ -135,6 +141,10 @@ impl StavLyry {
                 "zalozka" => s.zalozka = Zalozka::z_kodu(h.trim()).unwrap_or(s.zalozka),
                 "zoradenie" => s.zoradenie = Zoradenie::z_kodu(h.trim()).unwrap_or(s.zoradenie),
                 "menu" => s.menu_rozbalene = h.trim() != "0",
+                "profil_hier" => {
+                    s.profil_hier =
+                        orchidea_tv::hry::profil::Profil::z_kodu(h.trim()).unwrap_or(s.profil_hier)
+                }
                 "miesto" => s.miesto = hex(h),
                 "poloha" => {
                     let mut c = h.split_whitespace();

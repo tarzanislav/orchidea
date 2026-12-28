@@ -230,6 +230,8 @@ pub enum DruhPolozky {
     Stanica,
     /// hra (záložka Hry – samostatná úloha)
     Hra,
+    /// prepínač nastavenia (H433: ladenie 432 Hz v Rádiách) – OK ho prepne, text dá hostiteľ
+    Nastavenie,
 }
 
 impl DruhPolozky {
@@ -241,6 +243,7 @@ impl DruhPolozky {
             DruhPolozky::Hudba => Ikona::Hudba,
             DruhPolozky::Stanica => Ikona::ZivaTv,
             DruhPolozky::Hra => Ikona::Hviezda,
+            DruhPolozky::Nastavenie => Ikona::Nastavenia,
         }
     }
 }
