@@ -232,7 +232,8 @@ impl Zvukovka for Vystupy {
         Ok(Box::new(Zariadenie(self.teraz.clone().ok_or(ChybaZvuku::ZiadnyVystup)?)))
     }
     fn zmenila_sa(&self) -> bool {
-        false
+        // počítač bez výstupu, ku ktorému sa medzitým nejaký pripojil
+        self.teraz.is_none() && self.karty.front().is_some_and(Option::is_some)
     }
 }
 
@@ -546,6 +547,18 @@ fn odpojene_sluchadla() {
     assert!((x.poloha_ms() - 5_980).abs() < 150, "{}", x.poloha_ms());
     x.bez(6 * S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
+}
+
+#[test]
+fn sluchadla_pripojene_az_pocas_filmu() {
+    let mut x = Pokus::novy(film, vec![false, true], None);
+    x.bez(S);
+    assert!(x.s.stav(x.teraz.get()).upozornenie.is_some());
+    x.bez(5 * S);
+    let stav = x.s.stav(x.teraz.get());
+    assert_eq!((stav.faza, stav.upozornenie), (Faza::Hra, None));
+    assert!((x.poloha_ms() - 5_950).abs() < 150, "{}", x.poloha_ms());
+    assert!(x.karta.borrow().zapisanych > 3 * HZ);
 }
 
 #[test]

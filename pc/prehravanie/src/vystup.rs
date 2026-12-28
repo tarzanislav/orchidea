@@ -55,7 +55,7 @@ pub trait Zvukovka {
     fn najdi(&mut self) -> Result<SchopnostiHdmi, ChybaZvuku>;
     /// Otvorí naposledy nájdený výstup.
     fn otvor(&mut self, n: &NastavenieHdmi) -> Result<Box<dyn Prud>, ChybaZvuku>;
-    /// Používateľ medzitým zvolil iný výstup.
+    /// Používateľ medzitým zvolil iný výstup alebo prvý pripojil.
     fn zmenila_sa(&self) -> bool;
 }
 

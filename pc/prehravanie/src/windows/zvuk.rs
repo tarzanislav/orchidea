@@ -426,18 +426,22 @@ impl Prud for PrudZvuku {
 pub struct ZvukovkaWindows {
     rezim: Rezim,
     vystup: Option<VystupZvuku>,
+    /// naposledy počítač nemal žiadny výstup
+    ziadny: bool,
 }
 
 impl ZvukovkaWindows {
     pub fn nova(rezim: Rezim) -> Self {
-        Self { rezim, vystup: None }
+        Self { rezim, vystup: None, ziadny: false }
     }
 }
 
 impl Zvukovka for ZvukovkaWindows {
     fn najdi(&mut self) -> Vysledok<SchopnostiHdmi> {
         self.vystup = None;
-        let v = najdi_vystup(self.rezim)?;
+        let v = najdi_vystup(self.rezim);
+        self.ziadny = matches!(v, Err(ChybaZvuku::ZiadnyVystup));
+        let v = v?;
         let s = v.schopnosti.clone();
         self.vystup = Some(v);
         Ok(s)
@@ -449,7 +453,11 @@ impl Zvukovka for ZvukovkaWindows {
     }
 
     fn zmenila_sa(&self) -> bool {
-        self.vystup.as_ref().is_some_and(VystupZvuku::zmenil_sa)
+        match &self.vystup {
+            Some(v) => v.zmenil_sa(),
+            // slúchadlá pripojené až počas filmu
+            None => self.ziadny && predvolene().is_ok(),
+        }
     }
 }
 
