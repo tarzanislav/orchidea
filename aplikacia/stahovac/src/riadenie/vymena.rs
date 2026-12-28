@@ -139,6 +139,14 @@ impl Riadenie {
                 zaniknute.iter().for_each(|z| k.prevzate(&z.0));
             }
         }
+        if self.vymena.klient().is_some_and(|k| k.skopirovany()) {
+            // skopírovaný disk: oba počítače by si prepisovali tie isté záznamy
+            self.tituly_stav.nove_oznacenie();
+            self.obnov_tituly();
+            let nove = self.tituly_stav.zariadenie().to_string();
+            self.vymena.nove_oznacenie(&nove);
+            self.na_webe = None;
+        }
     }
 
     /// `null`, kým sa synchronizácia neponúka.
@@ -155,23 +163,32 @@ impl Riadenie {
             StavVymeny::Neznama => ("neznama", None),
             StavVymeny::Zrusena => ("zrusena", None),
         };
-        obj(vec![("stav", stav.into()), ("kedy", kedy.map_or(Json::Null, Json::from))])
+        obj(vec![
+            ("stav", stav.into()),
+            ("kedy", kedy.map_or(Json::Null, Json::from)),
+            ("ponuka", self.vymena.ponuka().into()),
+        ])
     }
 
     pub(super) fn prikaz_vymeny(&mut self, co: &str, a: &str, b: &str) -> Result<Json, String> {
         let teraz = self.teraz();
         match co {
-            "zaloz" | "pripoj" => {
+            "zaloz" | "pripoj" | "prijmi" => {
                 // označenie tohto programu musí ostať rovnaké aj po novom spustení
                 self.tituly_stav.zachovaj();
                 self.obnov_tituly();
-                if co == "zaloz" { self.vymena.zaloz(a, b, teraz) } else { self.vymena.pripoj(a) }?;
+                match co {
+                    "zaloz" => self.vymena.zaloz(a, b, teraz),
+                    "pripoj" => self.vymena.pripoj(a),
+                    _ => self.vymena.prijmi_ponuku(),
+                }?;
                 self.krok_vymeny(true);
             }
             "odpoj" => {
                 self.vymena.odpoj()?;
                 self.zabudni_web();
             }
+            "nechcem" => self.vymena.odmietni_ponuku()?,
             "zmaz" => self.vymena.zmaz_vsetko(teraz)?,
             "teraz" => {
                 self.vymena.teraz();

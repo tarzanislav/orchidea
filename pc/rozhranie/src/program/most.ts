@@ -29,7 +29,7 @@ export interface Cakajuca { kluc: string; nazov: string; stanica: string | null;
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
 export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; vymena: Vymena | null }
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
-export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null }
+export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: boolean }
 export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
 
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {

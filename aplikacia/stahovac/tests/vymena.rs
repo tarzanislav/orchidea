@@ -1,5 +1,6 @@
 //! Synchronizácia dvoch počítačov s ORCHIDEOU a jedného s Večernicou cez skúšobnú službu: založenie, pozvánka, stav
-//! titulov, moje stanice, odporúčania, nové spustenie, výpadok a zmazanie všetkého. Všetky mená sú vymyslené.
+//! titulov, moje stanice, odporúčania, nové spustenie, výpadok, pozvánka od iného programu na tom istom počítači,
+//! skopírovaný disk a zmazanie všetkého. Všetky mená sú vymyslené.
 //!
 //! **Proti skutočnej službe** (repozitár tarzanislav/vymena spustený na tomto počítači):
 //! `VYMENA_SLUZBA=http://127.0.0.1:8787 VYMENA_KOD=<zakladací kód> cargo test -p orchidea-stahovac --test vymena --
@@ -10,6 +11,7 @@ mod skusobny;
 mod sluzba;
 
 use orchidea_media::json::{self, Json};
+use orchidea_stahovac::poverenie::Spolocna;
 use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
 use orchidea_stahovac::tajne::UloziskoTajnych;
 use orchidea_stahovac::ucet::Ucet;
@@ -18,6 +20,7 @@ use skusobny::{HESLO, MENO, T, den};
 use sluzba::nahoda;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +32,8 @@ static SERVER: LazyLock<Mutex<Stred>> = LazyLock::new(|| {
     Mutex::new(Stred { sluzba, volani: 0, bez_siete: false, pristup: String::new(), obaly: BTreeMap::new() })
 });
 static TAJNE: LazyLock<Mutex<HashMap<(PathBuf, String), String>>> = LazyLock::new(Default::default);
+static SPOLOCNA: Mutex<Option<String>> = Mutex::new(None);
+static CAS: AtomicI64 = AtomicI64::new(T);
 const ADRESA: &str = "https://vymena.priklad.test";
 
 /// Adresa a zakladací kód skutočnej služby na tomto počítači.
@@ -85,6 +90,18 @@ fn zmaz_t(p: &Path, m: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+const SPOLOCNE: Spolocna = Spolocna {
+    uloz: |t| {
+        *SPOLOCNA.lock().unwrap() = Some(t.into());
+        Ok(())
+    },
+    nacitaj: || SPOLOCNA.lock().unwrap().clone(),
+    zmaz: || {
+        *SPOLOCNA.lock().unwrap() = None;
+        Ok(())
+    },
+};
+
 /// Počítač s ORCHIDEOU; `tituly` je jeho doterajší stav titulov.
 struct Pocitac {
     app: PathBuf,
@@ -114,7 +131,7 @@ impl Pocitac {
         let p = Prostredie {
             priecinok: self.app.clone(),
             ucet: Some(Ucet::novy(&self.iptv.adresa(), MENO, HESLO).unwrap()),
-            hodiny: || T,
+            hodiny: || CAS.load(Ordering::Relaxed),
             pasmo_min: 60,
             uloz_ucet: |_, _| Ok(()),
             stahovac: Box::new(|_, _, _, _, _| panic!("z webu sa nikdy nič nesťahuje")),
@@ -124,7 +141,7 @@ impl Pocitac {
             verejne: skusobny::bez_stranok(),
         };
         let mut r = Riadenie::nova(p, Arc::new(|| {}));
-        r.vymena().nastav_siet(siet);
+        r.vymena().nastav_siet(siet, SPOLOCNE);
         r.zapni_pc(None);
         cakaj(&mut r, r#"{"prikaz":"stanice"}"#, "Stanica s arch");
         r
@@ -198,6 +215,7 @@ fn tri_pocitace_sa_zosuladia() {
     assert!(zaloz(&mut ra, ADRESA, "zly").contains("ok"));
     assert_eq!(ra.most(pozvanka), r#"{"ok":null}"#);
     cakaj(&mut ra, NASTAVENIA, r#""vymena":null"#);
+    assert_eq!(*SPOLOCNA.lock().unwrap(), None, "nepotvrdená pozvánka sa neponúka");
     assert!(TAJNE.lock().unwrap().is_empty(), "nepotvrdené tajomstvo sa neukladá");
     assert!(zaloz(&mut ra, &format!("{ADRESA}/"), &spravny).contains("ok"));
     cakaj(&mut ra, NASTAVENIA, r#""stav":"hotova""#);
@@ -285,6 +303,88 @@ fn tri_pocitace_sa_zosuladia() {
     assert_eq!(obaly.len(), 4);
     assert!(obaly.values().all(|z| z.starts_with("T1Yx") && z.len() == 5503));
 
+    // iný program na tom istom počítači: pozvánku nájde, pripojí sa až po áno a na odmietnutú sa už nepýta
+    assert_eq!(SPOLOCNA.lock().unwrap().as_deref(), Some(text.as_str()));
+    let c = Pocitac::novy("c", "dddd4444", "");
+    let mut rc = c.spusti();
+    assert!(!ra.vymena().ponuka(), "zapnutá sa nepýta");
+    assert!(rc.vymena().ponuka());
+    assert!(rc.most(r#"{"prikaz":"vymena","urob":"nechcem"}"#).contains("ok"));
+    assert!(!rc.vymena().ponuka());
+    let ina = format!("{ADRESA} {}", Tajomstvo::nove([7; 16]).kod());
+    *SPOLOCNA.lock().unwrap() = Some(ina.clone());
+    assert!(rc.vymena().ponuka(), "iná pozvánka je nová otázka");
+    *SPOLOCNA.lock().unwrap() = Some(text.clone());
+    assert!(rc.most(r#"{"prikaz":"vymena","urob":"prijmi"}"#).contains("ok"));
+    cakaj(&mut rc, NASTAVENIA, r#""stav":"hotova""#);
+    *SPOLOCNA.lock().unwrap() = Some(ina.clone());
+    let odpoj = |r: &mut Riadenie| {
+        let od = Instant::now();
+        while !r.most(r#"{"prikaz":"vymena","urob":"odpoj"}"#).contains("ok") {
+            assert!(od.elapsed() < Duration::from_secs(20));
+            r.aktivovane();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    odpoj(&mut rc);
+    assert_eq!(*SPOLOCNA.lock().unwrap(), Some(ina), "cudzia pozvánka ostane");
+    *SPOLOCNA.lock().unwrap() = Some(text.clone());
+    drop(rc);
+
+    // skopírovaný disk druhého počítača: na každom sa stiahne niečo iné a do pár kôl má každý svoje označenie
+    rb.pri_zatvoreni();
+    drop(rb);
+    let kopia = Pocitac::novy("kopia", "bbbb2222", "");
+    for s in subory(&b.app.join("pamat")) {
+        std::fs::copy(&s, kopia.app.join("pamat").join(s.file_name().unwrap())).unwrap();
+    }
+    uloz_t(&kopia.app, "vymena", &text).unwrap();
+    let oznacenie = |p: &Pocitac| {
+        let t = std::fs::read_to_string(p.app.join("pamat/stav-titulov.json")).unwrap();
+        json::rozober(t.as_bytes()).unwrap().kluc("zariadenie").and_then(Json::text).unwrap()
+    };
+    assert_eq!(oznacenie(&b), oznacenie(&kopia));
+    let mut kol = 0;
+    while oznacenie(&b) == oznacenie(&kopia) {
+        for (i, p) in [&b, &kopia].into_iter().enumerate() {
+            CAS.fetch_add(400, Ordering::Relaxed);
+            let c = p.app.join("pamat/stav-titulov.json");
+            let nazov = format!("Vymyslený film {kol}{i}");
+            let film = format!(
+                r#""tituly":[{{"druh":"film","nazov":"{nazov}","klucTitulu":"{}|2020","rok":2020,"stiahnute":{{"ano":true,"zmenene":{}}}}},"#,
+                nazov.to_lowercase().replace('ý', "y"),
+                CAS.load(Ordering::Relaxed)
+            );
+            let t = std::fs::read_to_string(&c).unwrap();
+            assert!(t.contains(r#""tituly":["#));
+            let t = t.replacen(r#""tituly":["#, &film, 1).replace("},]", "}]").replace("}},\n]", "}}\n]");
+            json::rozober(t.as_bytes()).unwrap();
+            std::fs::write(&c, t).unwrap();
+            let mut r = p.spusti();
+            kolo(&mut r);
+            kolo(&mut r);
+            r.pri_zatvoreni();
+        }
+        kol += 1;
+        assert!(kol < 6, "kópia sa nenašla");
+    }
+    program(&kopia);
+    let (mut rb, mut rk) = (b.spusti(), kopia.spusti());
+    println!("skopírovaný počítač dostal nové označenie po {kol} zmenách");
+    for _ in 0..3 {
+        for r in [&mut rb, &mut rk] {
+            CAS.fetch_add(400, Ordering::Relaxed);
+            kolo(r);
+        }
+    }
+    let o = (oznacenie(&b), oznacenie(&kopia));
+    assert!(o.0 != o.1 && rb.vymena().klient().unwrap().odoslane());
+    assert!(rk.vymena().klient().unwrap().odoslane());
+    cakaj(&mut rb, den_programu, r#""stiahnute_inde":true,"pozrete":true"#);
+    cakaj(&mut rk, den_programu, r#""stiahnute_inde":true,"pozrete":true"#);
+    odpoj(&mut rk);
+    *SPOLOCNA.lock().unwrap() = Some(text.clone());
+
     // zmazanie všetkého: prvý sa vypne, druhý sa to dozvie a údaje mu ostanú
     kolo(&mut ra);
     assert!(ra.most(r#"{"prikaz":"vymena","urob":"zmaz"}"#).contains("ok"));
@@ -295,7 +395,8 @@ fn tri_pocitace_sa_zosuladia() {
     assert!(rb.most(r#"{"prikaz":"vymena","urob":"odpoj"}"#).contains("ok"));
     cakaj(&mut rb, den_programu, r#""stiahnute_inde":false,"pozrete":false"#);
     assert!(TAJNE.lock().unwrap().is_empty());
-    for p in [&a, &b] {
+    assert_eq!(*SPOLOCNA.lock().unwrap(), None, "zrušená domácnosť sa už neponúka");
+    for p in [&a, &b, &c, &kopia] {
         let _ = std::fs::remove_dir_all(p.app.parent().unwrap());
     }
 }

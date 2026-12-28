@@ -4,11 +4,15 @@
 //! - predvolene vypnutá; adresu služby zadá človek, v kóde nie je,
 //! - adresa a tajomstvo sú spolu zašifrované cez Windows (DPAPI, [`TAJNE`]), nikdy nie v spoločnom priečinku ani
 //!   v denníku; zakladací kód sa neukladá vôbec,
+//! - Večernica na tom istom počítači a ORCHIDEA si pozvánku odovzdajú cez [`crate::poverenie`]; pripojenie potvrdí
+//!   človek,
 //! - naraz beží najviac jedno volanie, okno naň nečaká,
 //! - služba sa pýta pri spustení, pri návrate do okna a raz za [`KOLO`]; keď sa s oknom dlho nič nerobí, raz za
 //!   [`KOLO_POKOJ`]. Čakanie po chybe určuje [`Klient`].
 
+use crate::poverenie::{self, Spolocna};
 use crate::tajne::UloziskoTajnych;
+use orchidea_kryptografia::{Odtlacok, sha2::Sha256};
 use orchidea_siet::http::{self, Url};
 use orchidea_vymena::{
     Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene,
@@ -20,6 +24,8 @@ use std::time::{Duration, Instant};
 /// Meno tajného údaja: adresa služby a kód domácnosti.
 pub const TAJNE: &str = "vymena";
 const SUBOR_STAVU: &str = "vymena.json";
+/// Odtlačok pozvánky, na ktorú človek povedal nie.
+const SUBOR_NIE: &str = "vymena-nie.txt";
 const NAJVIAC_ODPOVED: usize = 4 << 20;
 const KOLO: Duration = Duration::from_secs(5 * 60);
 const KOLO_POKOJ: Duration = Duration::from_secs(30 * 60);
@@ -109,6 +115,10 @@ impl Pripojenie {
     fn text(&self) -> String {
         format!("{} {}", self.adresa, self.tajomstvo.kod())
     }
+
+    fn odtlacok(&self) -> String {
+        Sha256::z(self.text().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 #[derive(Debug)]
@@ -166,6 +176,7 @@ pub struct Vymena {
     tajne: UloziskoTajnych,
     zariadenie: String,
     siet: Siet,
+    spolocna: Spolocna,
     pripojenie: Option<Pripojenie>,
     /// `None` aj vtedy, keď práve beží volanie
     klient: Option<Klient>,
@@ -191,6 +202,7 @@ impl Vymena {
             tajne,
             zariadenie: zariadenie.into(),
             siet,
+            spolocna: poverenie::WINDOWS,
             pripojenie: None,
             klient: None,
             bezi: None,
@@ -258,9 +270,42 @@ impl Vymena {
         Ok(())
     }
 
-    /// Iné spojenie so službou (skúšky).
-    pub fn nastav_siet(&mut self, siet: Siet) {
-        self.siet = siet;
+    /// Iné spojenie so službou a iná spoločná pozvánka (skúšky).
+    pub fn nastav_siet(&mut self, siet: Siet, spolocna: Spolocna) {
+        (self.siet, self.spolocna) = (siet, spolocna);
+    }
+
+    fn spolocna_pozvanka(&self) -> Option<Pripojenie> {
+        (self.spolocna.nacitaj)().and_then(|t| Pripojenie::citaj(&t).ok())
+    }
+
+    /// Iný program na tomto počítači už synchronizuje a človek sa ešte nerozhodol, či sa má pripojiť aj ORCHIDEA.
+    pub fn ponuka(&self) -> bool {
+        let p = if self.zapnuta() { None } else { self.spolocna_pozvanka() };
+        p.is_some_and(|p| {
+            std::fs::read_to_string(self.pamat.join(SUBOR_NIE)).ok().as_deref() != Some(&p.odtlacok())
+        })
+    }
+
+    pub fn prijmi_ponuku(&mut self) -> Result<(), String> {
+        let p = self.spolocna_pozvanka().ok_or("Pozvánka už na tomto počítači nie je.")?;
+        self.pripoj(&p.text())
+    }
+
+    /// Na túto pozvánku sa už nepýtať.
+    pub fn odmietni_ponuku(&self) -> Result<(), String> {
+        let Some(p) = self.spolocna_pozvanka() else { return Ok(()) };
+        std::fs::create_dir_all(&self.pamat)
+            .and_then(|()| crate::pamat::vymen(&self.pamat.join(SUBOR_NIE), &p.odtlacok()))
+            .map_err(|e| format!("Nepodarilo sa zapamätať ({e})."))
+    }
+
+    /// Program dostal nové označenie, lebo to isté používa skopírovaný počítač.
+    pub fn nove_oznacenie(&mut self, zariadenie: &str) {
+        self.zariadenie = zariadenie.into();
+        if let Some(k) = &mut self.klient {
+            k.nova_totoznost(zariadenie);
+        }
     }
 
     /// Človek chce zosúladiť hneď: nečaká sa na odstup ani po chybe.
@@ -283,6 +328,10 @@ impl Vymena {
         }
         (self.tajne.zmaz)(&self.priecinok, TAJNE).map_err(|e| format!("Nepodarilo sa vypnúť ({e})."))?;
         let _ = std::fs::remove_file(self.pamat.join(SUBOR_STAVU));
+        // kto sa už pripojil, má vlastnú kópiu; inú domácnosť v položke nechá
+        if !self.nove && self.pripojenie.is_some() && self.spolocna_pozvanka() == self.pripojenie {
+            let _ = (self.spolocna.zmaz)();
+        }
         (self.pripojenie, self.klient, self.nove, self.kolo) = (None, None, false, None);
         Ok(())
     }
@@ -411,6 +460,8 @@ impl Vymena {
             return None;
         }
         let t = self.pripojenie.as_ref().map(Pripojenie::text)?;
+        // bez položky sa druhý program pripojí pozvánkou
+        let _ = (self.spolocna.uloz)(&t);
         Some(match (self.tajne.uloz)(&self.priecinok, TAJNE, &t) {
             Ok(()) => "Synchronizácia je zapnutá.".into(),
             Err(e) => {

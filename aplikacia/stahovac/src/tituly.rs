@@ -123,6 +123,12 @@ impl Tituly {
         &self.nase.zariadenie
     }
 
+    /// To isté označenie používa aj iný počítač (skopírovaný disk).
+    pub fn nove_oznacenie(&mut self) {
+        self.nase.zariadenie = nove_zariadenie();
+        self.zmenene();
+    }
+
     fn spoj(&mut self) {
         let v: Vec<&Subor> = std::iter::once(&self.nase).chain(&self.cudzie).collect();
         self.spojene = Spojene::s_webom(&v, &self.web);

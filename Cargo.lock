@@ -255,6 +255,7 @@ dependencies = [
  "lyra-pozrete",
  "lyra-s3",
  "lyra-stiahnutie",
+ "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-pismo",
  "orchidea-pomocky",

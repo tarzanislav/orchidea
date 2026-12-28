@@ -364,9 +364,22 @@ fn nezbadana_obnova_servera() {
 #[test]
 fn nahodne_vypadky_sa_vzdy_zosuladia() {
     let behov = std::env::var("ORCHIDEA_BEHOV").ok().and_then(|b| b.parse().ok()).unwrap_or(40);
+    let mut zmien = 0;
     for beh in 0..behov {
-        nahoda::beh(beh, 400, &kluce, &mut VPamati::nova(Server::nova(&kluce())));
+        zmien += nahoda::beh(beh, 400, &kluce, &mut VPamati::nova(Server::nova(&kluce())));
     }
+    println!("priebehov {behov}, zbytočne nových označení {zmien}");
+}
+
+/// Skopírovaný disk: dva počítače s tým istým označením aj menami záznamov si do pár kôl prestanú prepisovať údaje.
+#[test]
+fn skopirovany_pocitac_dostane_nove_oznacenie() {
+    let behov = std::env::var("ORCHIDEA_BEHOV").ok().and_then(|b| b.parse().ok()).unwrap_or(40);
+    let mut zmien = 0;
+    for beh in 0..behov {
+        zmien += nahoda::kopia(beh, &kluce, &mut VPamati::nova(Server::nova(&kluce())));
+    }
+    println!("priebehov {behov}, nových označení {zmien}");
 }
 
 /// Skúšobná služba v pamäti s poruchami podľa želania.

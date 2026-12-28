@@ -57,6 +57,7 @@ pub mod odporucane;
 #[cfg(windows)]
 pub mod okno_win;
 pub mod pamat;
+pub mod poverenie;
 pub mod pracovnik;
 pub mod prevod;
 pub mod program_vecernice;

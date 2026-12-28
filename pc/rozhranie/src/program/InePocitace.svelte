@@ -27,6 +27,10 @@
 <section><h2>Iné počítače</h2>
   {#if !zapnuta}
     <p class="riadok pozn"><span>Synchronizácia je vypnutá, kým ju nezapneš. Program potom posiela zoznam tvojich TV staníc a to, čo si videl alebo stiahol, a ukáže ti to isté z iných počítačov. Údaje zašifruje v tomto počítači, server ich prečítať nevie. Vidí iba čas, veľkosť a adresu tvojho pripojenia.</span></p>
+    {#if v.ponuka}
+      <div class="riadok"><span><b>Na tomto počítači už synchronizuje Večernica</b><small>Pripojí sa aj ORCHIDEA? Kód netreba opisovať.</small></span>
+        <div class="polia"><button class="tl" onclick={() => urob('nechcem')}>Nie</button><button class="tl hlavne" onclick={() => urob('prijmi')}>Pripojiť</button></div></div>
+    {/if}
     <form class="riadok" onsubmit={(e) => { e.preventDefault(); void pripoj() }}><span><b>Mám pozvánku</b><small>Synchronizácia už beží na inom počítači. Pozvánka je tam v Nastaveniach.</small></span>
       <div class="polia"><input id="pozvanka" bind:value={pozvanka} placeholder="Pozvánka" aria-label="Pozvánka z iného počítača" autocomplete="off" spellcheck="false" /><button class="tl hlavne" disabled={!pozvanka.trim()}>Pripojiť</button></div></form>
     <form class="riadok" onsubmit={(e) => { e.preventDefault(); void zaloz() }}><span><b>Zapnúť prvýkrát</b><small>Zakladací kód má správca služby</small></span>
