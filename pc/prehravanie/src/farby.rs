@@ -5,6 +5,20 @@
 
 use orchidea_hevc::PopisObrazu;
 
+/// Koľko bitov má vzorka videa a ako je uložená v textúre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hlbka {
+    /// bajt na vzorku (NV12)
+    Osem,
+    /// horných 10 zo 16 bitov (P010)
+    Desat,
+}
+
+/// Prenosová charakteristika PQ (SMPTE ST 2084, kód 16): obraz je HDR10.
+pub fn je_hdr10(p: &PopisObrazu) -> bool {
+    p.farby.is_some_and(|f| f.1 == 16)
+}
+
 /// Váhy červenej a modrej v jase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Matica {
@@ -33,16 +47,31 @@ impl Matica {
         }
     }
 
-    /// Riadky R, G, B: násobky (Y, Cb, Cr) a posun; vstup aj výstup 0–1 (8-bitová textúra).
-    pub fn cisla(self, plny_rozsah: bool) -> [[f32; 4]; 3] {
+    /// Riadky R, G, B: násobky (Y, Cb, Cr) a posun. Vstup sú hodnoty textúry 0–1, výstup R′G′B′ 0–1.
+    pub fn cisla(self, plny_rozsah: bool, hlbka: Hlbka) -> [[f32; 4]; 3] {
         let (kr, kb) = self.vahy();
         let kg = 1.0 - kr - kb;
-        // jas 16–235 a farba 16–240, alebo celý rozsah
-        let (my, ys, mc) =
-            if plny_rozsah { (1.0, 0.0, 1.0) } else { (255.0 / 219.0, 16.0 / 255.0, 255.0 / 224.0) };
-        let stred = 128.0 / 255.0;
-        let riadok =
-            |cb: f64, cr: f64| [my, cb * mc, cr * mc, -my * ys - (cb + cr) * mc * stred].map(|x| x as f32);
+        let bitov = match hlbka {
+            Hlbka::Osem => 8,
+            Hlbka::Desat => 10,
+        };
+        let (najviac, dielik) = (f64::from((1u32 << bitov) - 1), f64::from(1u32 << (bitov - 8)));
+        // jas 16–235 a farba 16–240 (pri 10 bitoch štvornásobky), alebo celý rozsah
+        let (my, ys, mc) = if plny_rozsah {
+            (1.0, 0.0, 1.0)
+        } else {
+            (najviac / (219.0 * dielik), 16.0 * dielik / najviac, najviac / (224.0 * dielik))
+        };
+        let stred = 128.0 * dielik / najviac;
+        // desať bitov leží v hornej časti šestnástich
+        let z_textury = match hlbka {
+            Hlbka::Osem => 1.0,
+            Hlbka::Desat => 65_535.0 / 64.0 / najviac,
+        };
+        let riadok = |cb: f64, cr: f64| {
+            [my * z_textury, cb * mc * z_textury, cr * mc * z_textury, -my * ys - (cb + cr) * mc * stred]
+                .map(|x| x as f32)
+        };
         [
             riadok(0.0, 2.0 * (1.0 - kr)),
             riadok(-2.0 * (1.0 - kb) * kb / kg, -2.0 * (1.0 - kr) * kr / kg),
@@ -53,7 +82,7 @@ impl Matica {
     /// Farba jedného bodu na procesore – vzor pre skúšku karty.
     pub fn rgb(self, plny_rozsah: bool, yuv: [u8; 3]) -> [u8; 3] {
         let v = yuv.map(|x| f32::from(x) / 255.0);
-        self.cisla(plny_rozsah).map(|r| {
+        self.cisla(plny_rozsah, Hlbka::Osem).map(|r| {
             let x = r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3];
             (x.clamp(0.0, 1.0) * 255.0).round() as u8
         })
@@ -92,5 +121,25 @@ mod skusky {
         assert!(blizko(Matica::Bt601.rgb(false, [41, 240, 110]), [0, 0, 255]));
         assert!(blizko(Matica::Bt709.rgb(false, [63, 102, 240]), [255, 0, 0]));
         assert!(blizko(Matica::Bt709.rgb(false, [173, 42, 26]), [0, 255, 0]));
+    }
+
+    #[test]
+    fn desat_bitov_ako_osem() {
+        for plny in [false, true] {
+            for m in [Matica::Bt601, Matica::Bt709, Matica::Bt2020] {
+                for yuv in [[16u16, 128, 128], [235, 128, 128], [120, 90, 200], [60, 240, 16]] {
+                    let spocitaj = |hlbka, v: [f64; 3]| {
+                        m.cisla(plny, hlbka)
+                            .map(|r| (0..3).map(|i| f64::from(r[i]) * v[i]).sum::<f64>() + f64::from(r[3]))
+                    };
+                    let osem = spocitaj(Hlbka::Osem, yuv.map(|v| f64::from(v) / 255.0));
+                    let desat = spocitaj(Hlbka::Desat, yuv.map(|v| f64::from(v * 4 * 64) / 65_535.0));
+                    for (a, b) in osem.iter().zip(desat) {
+                        // plný rozsah má iný pomer 255 : 1023, obmedzený sedí presne
+                        assert!((a - b).abs() < if plny { 0.008 } else { 1e-5 }, "{m:?} {yuv:?}: {a} {b}");
+                    }
+                }
+            }
+        }
     }
 }

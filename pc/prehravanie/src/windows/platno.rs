@@ -7,6 +7,7 @@ use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
+use crate::farby::Hlbka;
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
 use crate::vystup::{Platno, Ukazane};
@@ -102,10 +103,11 @@ impl PlatnoPlochy {
             Snimka::Karta(s) => (true, (s.karta.zadanie().sirka, s.karta.zadanie().vyska)),
             Snimka::Pamat(s) => (false, (s.sirka, s.vyska)),
         };
-        let v = match self.video.take().filter(|v| v.je_z_karty() == kartou && v.rozmer() == rozmer) {
+        let hlbka = Hlbka::Osem;
+        let v = match self.video.take().filter(|v| v.sedi(kartou, rozmer, hlbka)) {
             Some(v) => v,
-            None if kartou => KresleneVideo::z_karty(&self.kreslenie, rozmer.0, rozmer.1)?,
-            None => KresleneVideo::z_pamate(&self.kreslenie, rozmer.0, rozmer.1)?,
+            None if kartou => KresleneVideo::z_karty(&self.kreslenie, rozmer, hlbka)?,
+            None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
         };
         let v = self.video.insert(v);
         match s {

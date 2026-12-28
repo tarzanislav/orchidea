@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Programy grafickej karty na kreslenie videa.
+
+use crate::windows::grafika::Grafika;
+use crate::windows::shader;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, ID3D11Buffer,
+    ID3D11PixelShader, ID3D11SamplerState, ID3D11VertexShader,
+};
+use windows::core::{Error, Result};
+
+const HODNOTY: &str = r"
+cbuffer Hodnoty : register(b0) {
+    float4 cervena, zelena, modra;
+    float2 zaciatok, mierka;   // vyrez v textúre (0-1) a prevod bodov ciela na neho
+    float2 posun_farby;
+    float pole;                // parita kresleneho pola
+    float porovnat;            // 1 = predosla snimka je k dispozicii
+    float4 rozmer;             // dekodovany rozmer a zaciatok vyrezu v bodoch
+    float4 gamut_r, gamut_g, gamut_b;
+};
+Texture2D<float> jas : register(t0);
+Texture2D<float2> farba : register(t1);
+Texture2D<float> predtym : register(t2);
+SamplerState linearne : register(s0);
+
+float4 rgb(float y, float2 c) {
+    float4 v = float4(y, c, 1);
+    return float4(dot(cervena, v), dot(zelena, v), dot(modra, v), 1);
+}
+";
+
+const CELA: &str = r"
+float4 bod(float4 poloha : SV_Position) : SV_Target {
+    float2 u = zaciatok + poloha.xy * mierka;
+    return rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby));
+}
+";
+
+/// Rozdiel jasu, do ktorého je to ešte šum (5/255), a od ktorého je to určite pohyb (15/255).
+const POLIA: &str = r"
+static const float SUM = 5.0 / 255, POHYB = 15.0 / 255;
+
+// susedne riadky toho isteho pola; na okraji jediny, ktory je
+int2 susedia(int y, int vyska) {
+    return int2(y > 0 ? y - 1 : y + 1, y + 1 < vyska ? y + 1 : y - 1);
+}
+
+float2 riadok_farby(float x, int y, float vyska) {
+    return farba.SampleLevel(linearne, float2(x, (y + 0.5) / vyska), 0);
+}
+
+// riadok farby po odstraneni prekladania; hybe = 0 az 1
+float2 farba_pola(float x, int y, float vyska, float hybe) {
+    y = clamp(y, 0, (int)vyska - 1);
+    float2 vlastny = riadok_farby(x, y, vyska);
+    if ((y & 1) == (int)pole) return vlastny;
+    int2 s = susedia(y, (int)vyska);
+    return lerp(vlastny, (riadok_farby(x, s.x, vyska) + riadok_farby(x, s.y, vyska)) / 2, hybe);
+}
+
+float4 bod(float4 poloha : SV_Position) : SV_Target {
+    int2 p = int2(poloha.xy) + int2(rozmer.zw);
+    int2 s = susedia(p.y, (int)rozmer.y);
+    float y = jas.Load(int3(p, 0));
+    float nad = jas.Load(int3(p.x, s.x, 0)), pod = jas.Load(int3(p.x, s.y, 0));
+    float zmena = max(abs(y - predtym.Load(int3(p, 0))),
+        max(abs(nad - predtym.Load(int3(p.x, s.x, 0))), abs(pod - predtym.Load(int3(p.x, s.y, 0)))));
+    float hybe = porovnat > 0 ? saturate((zmena - SUM) / (POHYB - SUM)) : 1;
+    if ((p.y & 1) != (int)pole) y = lerp(y, (nad + pod) / 2, hybe);
+
+    float vyska = ceil(rozmer.y / 2);
+    float c = (p.y + 0.5) / 2 - 0.5;
+    float x = (p.x + 0.5) / rozmer.x + posun_farby.x;
+    float2 f = lerp(farba_pola(x, (int)floor(c), vyska, hybe), farba_pola(x, (int)floor(c) + 1, vyska, hybe), frac(c));
+    return rgb(y, f);
+}
+";
+
+/// HDR10 na bežnú obrazovku; výpočet a tabuľky sú z `farba::hdr`, tu je len ich použitie.
+const HDR: &str = r"
+Texture1D<float> svetlo : register(t3);  // PQ na cd/m2
+Texture1D<float> faktor : register(t4);  // PQ najvacsej zlozky na nasobok jasu
+
+float z_tabulky(Texture1D<float> t, float e) {
+    float x = saturate(e) * 4096;
+    int i = min((int)x, 4095);
+    return lerp(t.Load(int2(i, 0)), t.Load(int2(i + 1, 0)), x - i);
+}
+
+float4 bod(float4 poloha : SV_Position) : SV_Target {
+    float2 u = zaciatok + poloha.xy * mierka;
+    float3 e = saturate(rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby)).rgb);
+    float3 l = float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b))
+        * z_tabulky(faktor, max(e.r, max(e.g, e.b)));
+    float3 c = float3(dot(gamut_r.rgb, l), dot(gamut_g.rgb, l), dot(gamut_b.rgb, l));
+    // farby mimo BT.709: prilis svetla sa stmavi, zaporna sa odsyti k jasu
+    c /= max(1, max(c.r, max(c.g, c.b)));
+    float y = max(0, dot(c, float3(0.2126, 0.7152, 0.0722)));
+    float najmensia = min(c.r, min(c.g, c.b));
+    float t = najmensia < 0 && y > najmensia ? y / (y - najmensia) : 1;
+    return float4(pow(saturate(y + t * (c - y)), 1 / 2.4), 1);
+}
+";
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Hodnoty {
+    pub farby: [[f32; 4]; 3],
+    pub zaciatok: [f32; 2],
+    pub mierka: [f32; 2],
+    pub posun_farby: [f32; 2],
+    pub pole: f32,
+    pub porovnat: f32,
+    pub rozmer: [f32; 4],
+    /// BT.2020 → BT.709 v lineárnom svetle (len pri HDR)
+    pub gamut: [[f32; 4]; 3],
+}
+
+pub type Program = (ID3D11VertexShader, ID3D11PixelShader);
+
+/// Čo sa pri kreslení nemení s rozmerom videa. Preklad programov trvá desiatky milisekúnd, preto sa robí vopred, nie
+/// pri prvej snímke.
+#[derive(Clone)]
+pub struct Kreslenie {
+    pub(super) g: Grafika,
+    pub(super) cela: Program,
+    pub(super) polia: Program,
+    pub(super) hdr: Program,
+    pub(super) hodnoty: ID3D11Buffer,
+    pub(super) vzorkovac: ID3D11SamplerState,
+}
+
+impl Kreslenie {
+    pub fn nove(g: &Grafika) -> Result<Self> {
+        let o = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            MaxLOD: f32::MAX,
+            ..Default::default()
+        };
+        let mut vzorkovac = None;
+        // SAFETY: platný opis a výstup
+        unsafe { g.zariadenie.CreateSamplerState(&o, Some(&mut vzorkovac))? };
+        Ok(Self {
+            g: g.clone(),
+            cela: shader::program(g, &format!("{HODNOTY}{CELA}"))?,
+            polia: shader::program(g, &format!("{HODNOTY}{POLIA}"))?,
+            hdr: shader::program(g, &format!("{HODNOTY}{HDR}"))?,
+            hodnoty: shader::hodnoty::<Hodnoty>(g)?,
+            vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
+        })
+    }
+}
