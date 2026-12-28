@@ -2,7 +2,7 @@
 //! Priebeh skúšky: kliky, zmeny okna, pokoj, dlhé prehrávanie. Beží na vlastnom vlákne, oknu len posiela pokyny.
 
 use crate::okno::Program;
-use crate::vysledok::{Beh, Film, Riadok, Vysledok, json};
+use crate::vysledok::{Beh, Film, Vysledok, json};
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::premietac::{Meranie, Premietac};
@@ -380,26 +380,7 @@ impl Priebeh<'_> {
     }
 
     fn ukaz_vysledok(&self, subor: Option<&Path>) {
-        let riadok = |r: &Riadok| {
-            let p = r.presiel.map_or("null".into(), |p| p.to_string());
-            format!("{{nazov:{},hodnota:{},presiel:{p}}}", json(&r.nazov), json(&r.hodnota))
-        };
-        let behy: Vec<String> = self
-            .vysledok
-            .behy
-            .iter()
-            .map(|b| {
-                let r: Vec<String> = b.riadky().iter().map(riadok).collect();
-                format!("{{nazov:{},riadky:[{}]}}", json(b.sposob), r.join(","))
-            })
-            .collect();
-        let udaje = format!(
-            "{{pokoj:{},behy:[{}],text:{},subor:{}}}",
-            riadok(&self.vysledok.riadok_pokoja()),
-            behy.join(","),
-            json(&self.vysledok.text()),
-            subor.map_or("null".into(), |s| json(&s.display().to_string()))
-        );
+        let udaje = self.vysledok.pre_stranku(subor.map(|s| s.display().to_string()).as_deref());
         self.stranka("koniec", &udaje);
     }
 }

@@ -177,6 +177,29 @@ impl Vysledok {
         }
     }
 
+    /// Údaje záverečnej obrazovky ako výraz JavaScriptu.
+    pub fn pre_stranku(&self, subor: Option<&str>) -> String {
+        let riadok = |r: &Riadok| {
+            let p = r.presiel.map_or("null".into(), |p| p.to_string());
+            format!("{{nazov:{},hodnota:{},presiel:{p}}}", json(&r.nazov), json(&r.hodnota))
+        };
+        let behy: Vec<String> = self
+            .behy
+            .iter()
+            .map(|b| {
+                let r: Vec<String> = b.riadky().iter().map(riadok).collect();
+                format!("{{nazov:{},riadky:[{}]}}", json(b.sposob), r.join(","))
+            })
+            .collect();
+        format!(
+            "{{pokoj:{},behy:[{}],text:{},subor:{}}}",
+            riadok(&self.riadok_pokoja()),
+            behy.join(","),
+            json(&self.text()),
+            subor.map_or("null".into(), json)
+        )
+    }
+
     pub fn text(&self) -> String {
         let mut t = String::from("ORCHIDEA – skúška obrazu pod rozhraním\r\n");
         for h in &self.hlavicka {
@@ -295,6 +318,22 @@ mod skusky {
         assert!(!Beh { chyba: Some("x".into()), ..beh(0) }.presiel());
         assert!(!Beh { klik_motor_ms: vec![10.0, 60.0], ..beh(0) }.presiel());
         assert!(!Beh { klik_motor_ms: vec![], ..beh(0) }.presiel());
+    }
+
+    /// S premennou `ORCHIDEA_UKAZ` vypíše údaje záverečnej obrazovky, aby sa dala pozrieť v prehliadači.
+    #[test]
+    fn udaje_pre_stranku() {
+        let v = Vysledok {
+            behy: vec![beh(5), Beh { chyba: Some("\"zle\"\n</script>".into()), ..beh(0) }],
+            pokoj: Some(0.25),
+            ..Vysledok::default()
+        };
+        let t = v.pre_stranku(Some(r"C:\Skúška\vysledok.txt"));
+        assert!(t.contains(r#"subor:"C:\\Skúška\\vysledok.txt""#), "{t}");
+        assert!(!t.contains("</") && !t.contains('\n'));
+        if std::env::var_os("ORCHIDEA_UKAZ").is_some() {
+            println!("UDAJE {t}");
+        }
     }
 
     #[test]
