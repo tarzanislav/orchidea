@@ -10,6 +10,9 @@ obrázky kreslí `src/lib/scena.ts`. Prehrávanie, účty ani sťahovanie ešte 
 (`src/komponenty/Sprievodca.svelte`) medzi nimi prechádza a adresa `#obrazovka-5` otvorí priamo piatu. Ani jedno
 z toho nepatrí do skutočného programu v `src/program/`.
 
+**Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
+`http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.
+
 ## Pravidlá
 
 - Rozhranie je len klient motora: žiadne heslá, tokeny, adresy zdrojov ani dáta videa a zvuku v JavaScripte.

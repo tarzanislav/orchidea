@@ -1,0 +1,65 @@
+import { prikaz, type DruhVod, type VodKategorie, type VodTitul, type VodZoznam } from './most'
+import { oznam } from './stav.svelte'
+
+/* Filmy a seriály z IPTV. Môžu ich byť desaťtisíce, preto sa pýta len na to, čo je práve vidieť. */
+const STRANA = 60
+const PLAGATOV = 600
+export type Moje = 'oblubene' | 'chcem' | 'rozpozerane'
+export const RADENIE = [['pridane', 'Pridané, od najnovších'], ['nazov', 'Názov, A – Ž'], ['rok', 'Rok, od najnovších'], ['hodnotenie', 'Hodnotenie, od najlepších']] as const
+const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, hladat: '', radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, posun: 0 })
+export const vod = $state({ film: nova(), serial: nova(), plagaty: {} as Record<string, string> })
+
+/** Každý nový výber má svoje číslo; odpoveď na starší sa zahodí. */
+const vyber = { film: 0, serial: 0 }
+const bezi = new Set<string>()
+async function strana(d: DruhVod, n: number) {
+  const k = vod[d], v = vyber[d], id = `${d} ${v} ${n}`
+  if (bezi.has(id)) return
+  bezi.add(id)
+  try {
+    const o = await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: k.kategoria, moje: k.moje, hladat: k.hladat.trim(), radenie: k.radenie, od: n * STRANA, pocet: STRANA })
+    if (v !== vyber[d]) return
+    Object.assign(k, { celkom: o.celkom, nacitava: o.nacitava, chyba: '' })
+    k.strany[n] = o.polozky
+  } catch (e) {
+    if (v === vyber[d]) k.chyba = (e as Error).message
+  } finally {
+    bezi.delete(id)
+  }
+}
+const strany = (od: number, po: number) => { const z = []; for (let n = Math.floor(od / STRANA); n * STRANA < po; n++) z.push(n); return z }
+/** Donačíta tituly od – po, ktoré ešte nemá. */
+export function ukaz(d: DruhVod, od: number, po: number) {
+  for (const n of strany(od, Math.max(po, 1))) if (!vod[d].strany[n]) void strana(d, n)
+}
+export const titulNa = (d: DruhVod, i: number): VodTitul | undefined => vod[d].strany[Math.floor(i / STRANA)]?.[i % STRANA]
+
+export async function nacitajKategorie(d: DruhVod) {
+  try { vod[d].kategorie = await prikaz<VodKategorie>('vod_kategorie', { druh: d }) } catch (e) { oznam((e as Error).message) }
+}
+/** Iná kategória, hľadanie alebo radenie: zoznam sa začne odznova. */
+export function vyberZ(d: DruhVod, z: Partial<Pick<ReturnType<typeof nova>, 'kategoria' | 'moje' | 'hladat' | 'radenie'>>) {
+  vyber[d]++
+  Object.assign(vod[d], z, { strany: {}, celkom: null, chyba: '', posun: 0 })
+  void strana(d, 0)
+}
+/** Po zmene v programe obnoví, čo je vidieť; ostatné strany zahodí, aby neukazovali starý stav. */
+export async function obnovVidene(d: DruhVod, od: number, po: number) {
+  const z = strany(od, Math.max(po, 1))
+  await Promise.all([nacitajKategorie(d), ...z.map((n) => strana(d, n))])
+  for (const n of Object.keys(vod[d].strany)) if (!z.includes(+n)) delete vod[d].strany[+n]
+}
+
+const pytane = new Set<string>()
+/** Plagáty viditeľných titulov. Čo program ešte nemá, vypýta sa znova až po ďalšej udalosti. */
+export async function plagaty(kluce: string[]) {
+  const z = kluce.filter((k) => !vod.plagaty[k] && !pytane.has(k))
+  if (!z.length) return
+  for (const k of z) pytane.add(k)
+  try {
+    Object.assign(vod.plagaty, await prikaz<Record<string, string>>('plagaty', { kluce: z }))
+  } catch { /* bez plagátu ostane farebná karta s názvom */ }
+  const vsetky = Object.keys(vod.plagaty)
+  for (const k of vsetky.slice(0, Math.max(0, vsetky.length - PLAGATOV))) if (!kluce.includes(k)) { delete vod.plagaty[k]; pytane.delete(k) }
+}
+export const znovaPlagaty = () => { for (const k of pytane) if (!vod.plagaty[k]) pytane.delete(k) }

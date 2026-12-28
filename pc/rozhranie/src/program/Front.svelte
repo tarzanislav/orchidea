@@ -41,7 +41,7 @@
         <button class="tl" onclick={() => urob('navrh', { urob: 'stiahnut', kluc: p.kluc })}><Ikona meno="stiahnut" v={17} />Stiahnuť</button>
       </li>
     {:else}
-      {#if !nedostupne.length && !cakajuce.length}<li class="nic"><Kresba meno={hotovo ? 'vsetko-stiahnute' : 'front-prazdny'} v={siroky ? 190 : 150} />{#if hotovo}<p><b>Všetko je stiahnuté.</b></p>{/if}<p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
+      {#if !nedostupne.length && !cakajuce.length}<li class="nic"><Kresba meno={hotovo ? 'vsetko-stiahnute' : 'front-prazdny'} v={siroky ? 190 : 150} />{#if hotovo}<p><b>Všetko je stiahnuté.</b></p>{/if}<p>{siroky ? app.stav?.vod ? 'Relácie vyberieš v TV programe, filmy a seriály na ich kartách.' : 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
     {/each}
     {#each cakajuce as c (c.kluc)}
       <li class="caka">

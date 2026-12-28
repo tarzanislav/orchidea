@@ -1,18 +1,19 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import { app, obnov, spusti, vzhlad, type Stranka } from './stav.svelte'
+  import Kniznica from './Kniznica.svelte'
   import Nastavenia from './Nastavenia.svelte'
   import Prihlasenie from './Prihlasenie.svelte'
   import Program from './Program.svelte'
   import Stahovanie from './Stahovanie.svelte'
-  const karty: [Stranka, string, MenoIkony][] = [['program', 'TV program', 'program'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['nastavenia', 'Nastavenia', 'nastavenia']]
+  const karty = $derived<[Stranka, string, MenoIkony][]>([['program', 'TV program', 'program'], ...(app.stav?.vod ? [['filmy', 'Filmy', 'film'], ['serialy', 'Seriály', 'serial']] as [Stranka, string, MenoIkony][] : []), ['stahovanie', 'Sťahovanie', 'stiahnut'], ['nastavenia', 'Nastavenia', 'nastavenia']])
   const system = matchMedia('(prefers-color-scheme: light)')
   let svetly = $state(system.matches)
   system.addEventListener('change', (e) => (svetly = e.matches))
   const rezim = $derived(app.rezim === 'auto' ? (svetly ? 'den' : 'noc') : app.rezim)
   const vrade = $derived((app.stav?.v_rade ?? 0) + (app.stav?.navrh ?? 0))
   $effect(() => { document.documentElement.dataset.tema = app.tema; document.documentElement.dataset.rezim = rezim })
-  function chod(s: Stranka) { app.stranka = s; void obnov() }
+  function chod(s: Stranka) { app.stranka = s; app.titul = null; void obnov() }
   spusti()
 </script>
 
@@ -32,7 +33,7 @@
       <button class="tl tiche" onclick={() => vzhlad({ rezim: rezim === 'den' ? 'noc' : 'den' })}><Ikona meno={rezim === 'den' ? 'mesiac' : 'slnko'} v={18} />{rezim === 'den' ? 'Nočný vzhľad' : 'Denný vzhľad'}</button>
     </header>
     <main>
-      {#if app.stranka === 'program'}<Program />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
+      {#if app.stranka === 'program'}<Program />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
     </main>
   </div>
 {/if}
@@ -51,5 +52,6 @@
   .oznam { position: fixed; inset: auto 0 26px; display: grid; place-items: center; pointer-events: none; z-index: 60; }
   .oznam span { max-width: min(760px, 90vw); padding: 12px 20px; border-radius: 12px; background: var(--text); color: var(--pozadie); font-weight: 600; font-size: 15px; box-shadow: var(--tien); animation: hore 0.25s var(--plynule); }
   @keyframes hore { from { opacity: 0; transform: translateY(8px); } }
+  nav button { flex: none; } @media (max-width: 1080px) { nav button { padding: 0 11px; } .znacka b { display: none; } }
   @media (max-width: 860px) { .znacka b, header > .tl { display: none; } }
 </style>
