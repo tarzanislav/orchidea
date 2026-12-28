@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod nahoda;
+
 use std::collections::BTreeMap;
 
 use orchidea_vymena::{Kluce, Metoda, Odpoved, Poradie, Sluzba, Volanie};

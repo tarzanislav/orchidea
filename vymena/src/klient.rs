@@ -27,8 +27,10 @@ use crate::obal::{Chyba, Kluce, Meno, NAJVIAC_OBSAH, Poradie, Posledny, Prijem};
 const FORMAT: &str = "vymena-stav";
 /// Záznam sa na serveri obnoví aj bez zmeny (server maže po 90 dňoch, dohoda je aspoň raz za 30).
 const OBNOV_PO_S: i64 = 20 * 86_400;
-/// Ako často sa prečíta všetko.
+/// Ako často sa prečíta všetko; každý program k tomu pridá vlastný posun do [`UPLNE_POSUN_S`], aby sa počítače
+/// nepýtali naraz.
 const UPLNE_PO_S: i64 = 86_400;
+const UPLNE_POSUN_S: i64 = 6 * 3600;
 /// Koľko vlastných zmazaných mien sa pamätá.
 const NAJVIAC_ZMAZANYCH: usize = 4000;
 /// Predlžovanie odstupu po poruche: 1, 2, 4 … najviac 30 minút.
@@ -411,7 +413,8 @@ impl Klient {
     fn citaj(&mut self, s: &mut dyn Sluzba, teraz: i64) -> Result<(), Kolo> {
         // čítanie všetkého, ktoré sa ťahá viac ako deň, sa začne znova
         let od_kedy = if self.stav.cele.is_some() { self.stav.cele_od } else { self.stav.uplne };
-        if !(0..UPLNE_PO_S).contains(&(teraz - od_kedy)) || self.stav.cele.is_none() && self.stav.od == 0 {
+        let po = if self.stav.cele.is_some() { UPLNE_PO_S } else { UPLNE_PO_S + self.posun_uplneho() };
+        if !(0..po).contains(&(teraz - od_kedy)) || self.stav.cele.is_none() && self.stav.od == 0 {
             self.odznova(teraz);
         }
         for _ in 0..NAJVIAC_STRAN {
@@ -442,6 +445,16 @@ impl Klient {
             }
         }
         Err(self.chyba(None, teraz))
+    }
+
+    /// Stály posun úplného čítania podľa označenia programu.
+    fn posun_uplneho(&self) -> i64 {
+        let h = Sha256::z(self.zariadenie.as_bytes());
+        if self.zariadenie.is_empty() {
+            0
+        } else {
+            i64::from(u16::from_be_bytes([h[0], h[1]])) * UPLNE_POSUN_S / 65_536
+        }
     }
 
     /// Začne sa čítať všetko; zoznam prečítaných mien je nový.

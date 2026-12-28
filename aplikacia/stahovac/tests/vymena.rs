@@ -1,23 +1,66 @@
 //! Synchronizácia dvoch počítačov s ORCHIDEOU a jedného s Večernicou cez skúšobnú službu: založenie, pozvánka, stav
 //! titulov, moje stanice, odporúčania, nové spustenie, výpadok a zmazanie všetkého. Všetky mená sú vymyslené.
+//!
+//! **Proti skutočnej službe** (repozitár tarzanislav/vymena spustený na tomto počítači):
+//! `VYMENA_SLUZBA=http://127.0.0.1:8787 VYMENA_KOD=<zakladací kód> cargo test -p orchidea-stahovac --test vymena --
+//! --include-ignored --test-threads 1`. Bez premenných beží služba v pamäti.
 
 mod skusobny;
 #[path = "../../../vymena/tests/sluzba/mod.rs"]
 mod sluzba;
 
+use orchidea_media::json::{self, Json};
 use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
 use orchidea_stahovac::tajne::UloziskoTajnych;
 use orchidea_stahovac::ucet::Ucet;
-use orchidea_vymena::{Klient, Kluce, Kolo, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie};
+use orchidea_vymena::{Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie};
 use skusobny::{HESLO, MENO, T, den};
-use std::collections::HashMap;
+use sluzba::nahoda;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-static SERVER: LazyLock<Mutex<sluzba::Server>> = LazyLock::new(Default::default);
+static SERVER: LazyLock<Mutex<Stred>> = LazyLock::new(|| {
+    let sluzba: Box<dyn Sluzba + Send> = match skutocna() {
+        Some((adresa, _)) => orchidea_stahovac::vymena::web(&adresa),
+        None => Box::<sluzba::Server>::default(),
+    };
+    Mutex::new(Stred { sluzba, volani: 0, bez_siete: false, pristup: String::new(), obaly: BTreeMap::new() })
+});
 static TAJNE: LazyLock<Mutex<HashMap<(PathBuf, String), String>>> = LazyLock::new(Default::default);
 const ADRESA: &str = "https://vymena.priklad.test";
+
+/// Adresa a zakladací kód skutočnej služby na tomto počítači.
+fn skutocna() -> Option<(String, String)> {
+    Some((std::env::var("VYMENA_SLUZBA").ok()?, std::env::var("VYMENA_KOD").ok()?))
+}
+
+/// Medzi programami a službou: počíta volania, vie sa odpojiť a pamätá si, čo je na serveri.
+struct Stred {
+    sluzba: Box<dyn Sluzba + Send>,
+    volani: usize,
+    bez_siete: bool,
+    pristup: String,
+    obaly: BTreeMap<String, String>,
+}
+
+impl Sluzba for Stred {
+    fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+        self.volani += 1;
+        if self.bez_siete {
+            return None;
+        }
+        self.pristup.clone_from(&v.pristup);
+        let o = self.sluzba.volaj(v)?;
+        match (v.metoda, v.telo) {
+            (Metoda::Put, Some(t)) if o.stav == 200 => drop(self.obaly.insert(v.cesta.clone(), t.into())),
+            (Metoda::Delete, _) if o.stav == 200 => drop(self.obaly.remove(&v.cesta)),
+            _ => {}
+        }
+        Some(o)
+    }
+}
 
 struct Spojenie;
 impl Sluzba for Spojenie {
@@ -120,16 +163,13 @@ fn kolo(r: &mut Riadenie) {
     }
 }
 
-struct Vecernica(u8);
+struct Vecernica;
 impl Okolie for Vecernica {
     fn teraz(&self) -> i64 {
         T
     }
     fn nahoda(&mut self, b: &mut [u8]) -> bool {
-        b.iter_mut().for_each(|b| {
-            self.0 = self.0.wrapping_mul(5).wrapping_add(7);
-            *b = self.0;
-        });
+        b.copy_from_slice(&orchidea_siet::http::nahoda_jadra(b.len()).unwrap());
         true
     }
     fn uloz(&mut self, _: &Stav) {}
@@ -148,19 +188,20 @@ fn tri_pocitace_sa_zosuladia() {
     let mut rb = b.spusti();
     assert!(ra.most(NASTAVENIA).contains(r#""vymena":null"#), "kým nie je preverená, neponúka sa");
 
+    let spravny = skutocna().map_or("spravny".to_string(), |s| s.1);
     // založenie: zlá adresa, zlý kód, potom správny; pozvánka sa ukáže až keď platí
     let zaloz = |r: &mut Riadenie, adresa: &str, kod: &str| {
         r.most(&format!(r#"{{"prikaz":"vymena","urob":"zaloz","a":"{adresa}","b":"{kod}"}}"#))
     };
     let pozvanka = r#"{"prikaz":"vymena","urob":"pozvanka"}"#;
-    assert!(zaloz(&mut ra, "http://vymena.priklad.test", "spravny").contains("https://"));
+    assert!(zaloz(&mut ra, "http://vymena.priklad.test", &spravny).contains("https://"));
     assert!(zaloz(&mut ra, ADRESA, "zly").contains("ok"));
     assert_eq!(ra.most(pozvanka), r#"{"ok":null}"#);
     cakaj(&mut ra, NASTAVENIA, r#""vymena":null"#);
     assert!(TAJNE.lock().unwrap().is_empty(), "nepotvrdené tajomstvo sa neukladá");
-    assert!(zaloz(&mut ra, &format!("{ADRESA}/"), "spravny").contains("ok"));
+    assert!(zaloz(&mut ra, &format!("{ADRESA}/"), &spravny).contains("ok"));
     cakaj(&mut ra, NASTAVENIA, r#""stav":"hotova""#);
-    assert!(zaloz(&mut ra, ADRESA, "spravny").contains("už zapnutá"));
+    assert!(zaloz(&mut ra, ADRESA, &spravny).contains("už zapnutá"));
     let text = ra.most(pozvanka);
     let text = text.strip_prefix(r#"{"ok":""#).unwrap().strip_suffix(r#""}"#).unwrap().to_string();
     assert!(text.starts_with(&format!("{ADRESA} ")), "{text}");
@@ -193,7 +234,7 @@ fn tri_pocitace_sa_zosuladia() {
     let kod = text.split(' ').nth(1).unwrap();
     let mut v =
         Klient::novy(Kluce::z_tajomstva(&Tajomstvo::z_kodu(kod).unwrap()), "cccc3333", Stav::default());
-    let mut o = Vecernica(3);
+    let mut o = Vecernica;
     let hlava = r#""verzia":1,"program":"vecernica","zariadenie":"cccc3333""#;
     let pozrete = film(r#""pozrete":{"ano":true,"zmenene":70}"#);
     v.nastav("t", &format!(r#"{{"format":"stav-titulov",{hlava},"tituly":[{pozrete}]}}"#), 0, &mut o)
@@ -240,9 +281,9 @@ fn tri_pocitace_sa_zosuladia() {
             assert!(!t.contains(kod) && !t.contains(&pristup) && !t.contains(ADRESA), "{}", s.display());
         }
     }
-    let d = SERVER.lock().unwrap().d.clone().unwrap();
-    assert_eq!(d.zaznamy.len(), 4);
-    assert!(d.zaznamy.values().all(|z| z.1.starts_with("T1Yx") && z.1.len() == 5503));
+    let obaly = SERVER.lock().unwrap().obaly.clone();
+    assert_eq!(obaly.len(), 4);
+    assert!(obaly.values().all(|z| z.starts_with("T1Yx") && z.len() == 5503));
 
     // zmazanie všetkého: prvý sa vypne, druhý sa to dozvie a údaje mu ostanú
     kolo(&mut ra);
@@ -262,4 +303,210 @@ fn tri_pocitace_sa_zosuladia() {
 fn subory(d: &Path) -> Vec<PathBuf> {
     let v = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
     v.flat_map(|p| if p.is_dir() { subory(&p) } else { vec![p] }).collect()
+}
+
+/// Skutočná služba s poruchami podľa želania.
+struct Skutocna {
+    web: Box<dyn Sluzba + Send>,
+    kluce: Kluce,
+    strat_odpoved: bool,
+    bez_siete: bool,
+    dalej: Option<Odpoved>,
+}
+
+impl Sluzba for Skutocna {
+    fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+        if self.bez_siete {
+            return None;
+        }
+        if let Some(o) = self.dalej.take() {
+            return Some(o);
+        }
+        let o = self.web.volaj(v);
+        if std::mem::take(&mut self.strat_odpoved) { None } else { o }
+    }
+}
+
+impl Skutocna {
+    fn get(&mut self, cesta: String) -> Odpoved {
+        let v =
+            Volanie { metoda: Metoda::Get, cesta, pristup: self.kluce.pristup(), hlavicka: None, telo: None };
+        self.web.volaj(&v).expect("služba beží")
+    }
+}
+
+impl nahoda::Skuska for Skutocna {
+    fn poruchy(&mut self, strat_odpoved: bool, bez_siete: bool, dalej: Option<Odpoved>) {
+        (self.strat_odpoved, self.bez_siete, self.dalej) = (strat_odpoved, bez_siete, dalej);
+    }
+    // obnova databázy sa skúša zvlášť, chce nové spustenie služby
+    fn zalohuj(&mut self) {}
+    fn obnov(&mut self) {}
+    /// Plánovač o 91 dní zmaže všetky neobnovené záznamy, o ďalších 92 na ich mená zabudne.
+    fn zabudni(&mut self) {
+        let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        for dni in [91, 183] {
+            let cas = teraz + dni * 86_400_000;
+            assert_eq!(self.get(format!("/cdn-cgi/handler/scheduled?time={cas}")).stav, 200);
+        }
+    }
+    fn zaznamov(&mut self) -> usize {
+        let (mut od, mut spolu) = (0, 0);
+        loop {
+            let o = self.get(format!("/zmeny?od={od}&vsetko=1"));
+            let j = json::rozober(o.telo.as_bytes()).unwrap();
+            spolu += j.kluc("zaznamy").unwrap().prvky().len();
+            od = j.kluc("cislo").and_then(Json::cele).unwrap();
+            if j.kluc("dalsie").and_then(Json::logicka) != Some(true) {
+                return spolu;
+            }
+        }
+    }
+}
+
+/// Náhodné priebehy proti skutočnej službe, každý vo vlastnej domácnosti, ktorá sa potom zruší.
+#[test]
+#[ignore = "chce spustenú službu (VYMENA_SLUZBA, VYMENA_KOD)"]
+fn nahodne_vypadky_so_skutocnou_sluzbou() {
+    let (adresa, kod) = skutocna().expect("VYMENA_SLUZBA a VYMENA_KOD");
+    let behov = std::env::var("ORCHIDEA_BEHOV").ok().and_then(|b| b.parse().ok()).unwrap_or(20);
+    for beh in 0..behov {
+        let t: [u8; 16] = orchidea_siet::http::nahoda_jadra(16).unwrap().try_into().unwrap();
+        let kluce = || Kluce::z_tajomstva(&Tajomstvo::nove(t));
+        let web = || orchidea_stahovac::vymena::web(&adresa);
+        let mut spravca = Klient::novy(kluce(), "", Stav::default());
+        assert_eq!(spravca.zaloz(web().as_mut(), &kod), orchidea_vymena::Zalozenie::Hotovo);
+        assert_eq!(spravca.zaloz(web().as_mut(), &kod), orchidea_vymena::Zalozenie::Hotovo, "opakované");
+        let mut s =
+            Skutocna { web: web(), kluce: kluce(), strat_odpoved: false, bez_siete: false, dalej: None };
+        nahoda::beh(beh, 150, &kluce, &mut s);
+        assert!(spravca.zrus_domacnost(web().as_mut()));
+        assert_eq!(s.get("/zmeny?od=0&vsetko=1".into()).stav, 410);
+    }
+}
+
+/// Veľká domácnosť: 5 000 titulov v dávkach a sto malých záznamov, viac strán naraz.
+#[test]
+#[ignore = "chce spustenú službu (VYMENA_SLUZBA, VYMENA_KOD)"]
+fn velka_domacnost_so_skutocnou_sluzbou() {
+    use orchidea_tvprogram::stav_titulov::{Subor, Znacka};
+    let (adresa, kod) = skutocna().expect("VYMENA_SLUZBA a VYMENA_KOD");
+    let t: [u8; 16] = orchidea_siet::http::nahoda_jadra(16).unwrap().try_into().unwrap();
+    let klient = |z: &str| Klient::novy(Kluce::z_tajomstva(&Tajomstvo::nove(t)), z, Stav::default());
+    let mut web = orchidea_stahovac::vymena::web(&adresa);
+    let (mut a, mut b, mut o) = (klient("aaaa1111"), klient("bbbb2222"), Vecernica);
+    assert_eq!(a.zaloz(web.as_mut(), &kod), orchidea_vymena::Zalozenie::Hotovo);
+    let znacka = Some(Znacka { ano: true, zmenene: 1_798_390_800 });
+    let tituly = (0..5000).map(|i| orchidea_tvprogram::stav_titulov::StavTitulu {
+        nazov: Some(format!("Vymyslený film s poriadne dlhým názvom číslo {i}")),
+        povodny: Some(format!("An Invented Film With A Rather Long Title Number {i}")),
+        rok: Some(1950 + i % 70),
+        pozrete: znacka,
+        chcem: znacka,
+        stiahnute: znacka,
+        ..Default::default()
+    });
+    let nas = Subor {
+        zariadenie: "aaaa1111".into(),
+        program: Some("orchidea".into()),
+        tituly: tituly.map(|t| t.s_klucom()).collect(),
+    };
+    let davky = nas.davky(&[]);
+    for (nazov, obsah) in &davky {
+        a.nastav(nazov, obsah, 300, &mut o).unwrap();
+    }
+    for i in 0..100 {
+        a.nastav(&format!("maly-{i}"), &format!(r#"{{"format":"skuska","n":{i}}}"#), 0, &mut o).unwrap();
+    }
+    assert_eq!(a.kolo(web.as_mut(), &mut o, false), Kolo::Hotovo);
+    assert!(a.odoslane());
+    assert_eq!(b.kolo(web.as_mut(), &mut o, false), Kolo::Hotovo);
+    let mut ma: Vec<&str> = davky.iter().map(|d| d.1.as_str()).collect();
+    let mut prislo: Vec<&str> = b.cudzie().filter(|t| t.contains("stav-titulov")).collect();
+    ma.sort_unstable();
+    prislo.sort_unstable();
+    assert!(ma == prislo && b.cudzie().count() == davky.len() + 100, "{} dávok", davky.len());
+    let bajtov: usize = ma.iter().map(|t| t.len()).sum();
+    println!("dávok {}, spolu {} KiB", davky.len(), bajtov / 1024);
+    assert!(a.zrus_domacnost(web.as_mut()));
+}
+
+/// Obnova databázy zo zálohy po fázach; medzi nimi skript službu zastaví a vymení jej databázu. Po fáze 1 sa databáza
+/// odloží, po fáze 2 sa vráti.
+#[test]
+#[ignore = "chce spustenú službu a premenné VYMENA_FAZA, VYMENA_PRIECINOK"]
+fn obnova_databazy_skutocnej_sluzby() {
+    let (Ok(faza), Ok(d)) = (std::env::var("VYMENA_FAZA"), std::env::var("VYMENA_PRIECINOK")) else { return };
+    let d = Path::new(&d);
+    let (adresa, kod) = skutocna().expect("VYMENA_SLUZBA a VYMENA_KOD");
+    let mut web = orchidea_stahovac::vymena::web(&adresa);
+    struct Pocitac<'a>(&'a Path, &'static str, i64);
+    impl Okolie for Pocitac<'_> {
+        fn teraz(&self) -> i64 {
+            self.2
+        }
+        fn nahoda(&mut self, b: &mut [u8]) -> bool {
+            b.copy_from_slice(&orchidea_siet::http::nahoda_jadra(b.len()).unwrap());
+            true
+        }
+        fn uloz(&mut self, s: &Stav) {
+            std::fs::write(self.0.join(self.1), s.zapis()).unwrap();
+        }
+    }
+    let tajomstvo = d.join("tajomstvo");
+    if faza == "1" {
+        let t = Tajomstvo::nove(orchidea_siet::http::nahoda_jadra(16).unwrap().try_into().unwrap());
+        std::fs::write(&tajomstvo, t.kod()).unwrap();
+    }
+    let t = Tajomstvo::z_kodu(&std::fs::read_to_string(&tajomstvo).unwrap()).unwrap();
+    let klient = |z: &'static str| {
+        let stav = std::fs::read_to_string(d.join(z)).ok().and_then(|t| Stav::citaj(&t)).unwrap_or_default();
+        Klient::novy(Kluce::z_tajomstva(&t), "", stav)
+    };
+    let (mut a, mut b) = (klient("a"), klient("b"));
+    let cas = T + 3600 * faza.parse::<i64>().unwrap();
+    let (mut oa, mut ob) = (Pocitac(d, "a", cas), Pocitac(d, "b", cas));
+    let obsah = |kto: &str, n: u32| format!(r#"{{"format":"skuska","kto":"{kto}","n":{n}}}"#);
+    let cudzie = |k: &Klient| {
+        let mut v: Vec<String> = k.cudzie().map(String::from).collect();
+        v.sort();
+        v
+    };
+    match faza.as_str() {
+        "1" => {
+            assert_eq!(a.zaloz(web.as_mut(), &kod), orchidea_vymena::Zalozenie::Hotovo);
+            a.nastav("x", &obsah("a", 1), 0, &mut oa).unwrap();
+            a.nastav("stary", &obsah("a", 2), 0, &mut oa).unwrap();
+            a.kolo(web.as_mut(), &mut oa, false);
+            b.kolo(web.as_mut(), &mut ob, false);
+        }
+        "2" => {
+            a.nastav("x", &obsah("a", 3), 0, &mut oa).unwrap();
+            a.nastav("y", &obsah("a", 4), 0, &mut oa).unwrap();
+            a.zmaz("stary");
+            a.kolo(web.as_mut(), &mut oa, false);
+            a.kolo(web.as_mut(), &mut oa, false);
+            b.kolo(web.as_mut(), &mut ob, false);
+            assert_eq!(cudzie(&b), [obsah("a", 3), obsah("a", 4)]);
+        }
+        "3" => {
+            // b má vyššie číslo, než server pozná: načíta všetko, staršie neprijme a zmazaný sa zatiaľ vráti (odstráni
+            // ho a, keď sa o obnove dozvie); potom b čísla dobehne
+            b.kolo(web.as_mut(), &mut ob, false);
+            assert_eq!(cudzie(&b), [obsah("a", 2), obsah("a", 3)]);
+            for n in 0..9 {
+                b.nastav(&format!("b{n}"), &obsah("b", n), 0, &mut ob).unwrap();
+            }
+            b.kolo(web.as_mut(), &mut ob, false);
+            a.kolo(web.as_mut(), &mut oa, false);
+            assert!(a.odoslane(), "a ešte o obnove nevie");
+            oa.2 += 86_400;
+            a.kolo(web.as_mut(), &mut oa, false);
+            b.kolo(web.as_mut(), &mut ob, false);
+            assert_eq!(cudzie(&b), [obsah("a", 3), obsah("a", 4)]);
+            assert_eq!(a.cudzie().count(), 9);
+            assert!(a.zrus_domacnost(web.as_mut()));
+        }
+        f => panic!("neznáma fáza {f}"),
+    }
 }

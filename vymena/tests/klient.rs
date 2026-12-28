@@ -2,44 +2,13 @@
 
 mod sluzba;
 
-use sluzba::{Server, odpoved};
+use sluzba::nahoda::{self, Pocitac, cudzie};
+use sluzba::{Domacnost, Server, odpoved};
 use std::collections::BTreeMap;
 
-use orchidea_media::json::{self, Json};
 use orchidea_vymena::{
-    Klient, Kluce, Kolo, Metoda, Odpoved, Okolie, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene,
+    Klient, Kluce, Kolo, Metoda, Odpoved, Sluzba, Stav, Tajomstvo, Volanie, Zalozenie, Zastavene,
 };
-
-#[derive(Debug)]
-struct Pocitac {
-    teraz: i64,
-    nahoda: u64,
-    ulozeny: String,
-}
-
-/// Jednoduchá postupnosť na skúšky (xorshift), nikdy nie na skutočné kľúče.
-fn dalsie(x: &mut u64) -> u64 {
-    *x ^= *x << 13;
-    *x ^= *x >> 7;
-    *x ^= *x << 17;
-    *x
-}
-
-impl Okolie for Pocitac {
-    fn teraz(&self) -> i64 {
-        self.teraz
-    }
-    fn nahoda(&mut self, b: &mut [u8]) -> bool {
-        b.iter_mut().for_each(|b| *b = (dalsie(&mut self.nahoda) >> 24) as u8);
-        true
-    }
-    fn uloz(&mut self, s: &Stav) {
-        self.ulozeny = s.zapis();
-        let spat = Stav::citaj(&self.ulozeny).unwrap();
-        // prerušené čítanie všetkého sa po novom spustení začne odznova
-        assert!(self.ulozeny.contains(r#""cele":true"#) || spat == *s, "stav sa prečíta presne taký");
-    }
-}
 
 fn kluce() -> Kluce {
     Kluce::z_tajomstva(&Tajomstvo::nove([5; 16]))
@@ -52,20 +21,6 @@ fn program(i: u64) -> (Klient, Pocitac) {
 }
 fn obsah(kto: &str, n: u64) -> String {
     format!(r#"{{"format":"skuska","verzia":1,"zariadenie":"{kto}","n":{n}}}"#)
-}
-fn nazov_z(t: &str) -> String {
-    json::rozober(t.as_bytes()).unwrap().kluc("z").and_then(Json::text).unwrap()
-}
-fn obsah_z(kto: usize, nazov: &str, n: u64) -> String {
-    format!(r#"{{"format":"skuska","verzia":1,"zariadenie":"p{kto}","z":"{nazov}","n":{n}}}"#)
-}
-fn cislo(t: &str) -> u64 {
-    json::rozober(t.as_bytes()).unwrap().kluc("n").and_then(Json::cele).unwrap()
-}
-fn cudzie(k: &Klient) -> Vec<String> {
-    let mut v: Vec<String> = k.cudzie().map(String::from).collect();
-    v.sort();
-    v
 }
 
 #[test]
@@ -408,92 +363,45 @@ fn nezbadana_obnova_servera() {
 /// presne to, čo majú ostatní.
 #[test]
 fn nahodne_vypadky_sa_vzdy_zosuladia() {
-    /// Program po každom kole: prevezme svoje osirelé záznamy, spojí novšie a povie, čo v záznamoch má byť.
-    fn dorovnaj(i: usize, k: &mut Klient, o: &mut Pocitac, ma: &mut BTreeMap<String, u64>) {
-        let mut nove: Vec<String> = std::iter::from_fn(|| k.zober_novsi()).map(|x| x.1).collect();
-        for (m, t) in k.zmiznute().map(|z| (z.0.to_string(), z.1.to_string())).collect::<Vec<_>>() {
-            k.prevzate(&m);
-            if t.contains(&format!("\"p{i}\"")) {
-                nove.push(t);
-            }
-        }
-        for t in nove {
-            let m = ma.entry(nazov_z(&t)).or_default();
-            *m = cislo(&t).max(*m);
-        }
-        for nazov in k.nase().filter(|n| !ma.contains_key(*n)).map(String::from).collect::<Vec<_>>() {
-            k.zmaz(&nazov);
-        }
-        for (nazov, c) in ma {
-            k.nastav(nazov, &obsah_z(i, nazov, *c), 60, o).unwrap();
-        }
-    }
-    let novy =
-        |i: usize, t: &str| Klient::novy(kluce(), &format!("p{i}"), Stav::citaj(t).unwrap_or_default());
-
-    let behov = std::env::var("ORCHIDEA_BEHOV").ok().and_then(|b| b.parse().ok()).unwrap_or(40u64);
+    let behov = std::env::var("ORCHIDEA_BEHOV").ok().and_then(|b| b.parse().ok()).unwrap_or(40);
     for beh in 0..behov {
-        let mut x = 0x1234_5678_9abc_def1 ^ (beh.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let mut s = Server::nova(&kluce());
-        let mut p: Vec<(Klient, Pocitac)> =
-            (0..3).map(|i| (novy(i, ""), program(beh * 10 + i as u64).1)).collect();
-        // čo má kto v záznamoch: názov → číslo, ktoré len rastie
-        let mut ma: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); 3];
-        let mut zalohy: Vec<String> = vec![String::new(); 3];
-        let mut zaloha_servera = s.d.clone();
-        let mut n = 0;
-        for _ in 0..400 {
-            let i = (dalsie(&mut x) % 3) as usize;
-            let nazov = format!("z{}", dalsie(&mut x) % 5);
-            let (k, o) = &mut p[i];
-            o.teraz += (dalsie(&mut x) % 400) as i64;
-            match dalsie(&mut x) % 200 {
-                0..=59 => {
-                    n += 1;
-                    ma[i].insert(nazov, n);
-                }
-                60..=69 => drop(ma[i].remove(&nazov)),
-                70..=77 => *k = novy(i, &o.ulozeny),
-                78 => zalohy[i] = o.ulozeny.clone(),
-                79 => *k = novy(i, &zalohy[i]),
-                80..=81 => zaloha_servera = s.d.clone(),
-                82 => s.d = zaloha_servera.clone(),
-                83..=84 => {
-                    // po 90 dňoch si server zmazané mená nepamätá
-                    let d = s.d.as_mut().unwrap();
-                    (d.zabudnute, d.zmazane) = (d.cislo, BTreeMap::new());
-                }
-                v => {
-                    s.strat_odpoved = v % 10 == 1;
-                    s.bez_siete = v % 10 == 2;
-                    s.dalej = (v % 10 == 3).then(|| odpoved(503, ""));
-                    k.kolo(&mut s, o, v % 10 == 4);
-                    (s.bez_siete, s.strat_odpoved, s.dalej) = (false, false, None);
-                }
-            }
-            dorovnaj(i, k, o, &mut ma[i]);
-        }
-        // pokoj: tri dni bez porúch
-        for _ in 0..6 {
-            for (i, (k, o)) in p.iter_mut().enumerate() {
-                o.teraz += 43_200;
-                k.kolo(&mut s, o, true);
-                dorovnaj(i, k, o, &mut ma[i]);
-            }
-        }
-        for (i, (k, _)) in p.iter().enumerate() {
-            assert!(k.odoslane(), "beh {beh}, program {i}");
-            let ostatni = (0..3).filter(|j| *j != i);
-            let mut caka: Vec<String> =
-                ostatni.flat_map(|j| ma[j].iter().map(move |(z, c)| obsah_z(j, z, *c))).collect();
-            caka.sort();
-            assert_eq!(cudzie(k), caka, "beh {beh}, program {i}");
-        }
-        let na_serveri = s.d.as_ref().unwrap().zaznamy.len();
-        assert_eq!(
-            na_serveri,
-            ma.iter().map(BTreeMap::len).sum::<usize>(),
-            "beh {beh}: na serveri nič navyše"
-        );
+        nahoda::beh(beh, 400, &kluce, &mut VPamati::nova(Server::nova(&kluce())));
+    }
+}
+
+/// Skúšobná služba v pamäti s poruchami podľa želania.
+struct VPamati {
+    s: Server,
+    zaloha: Option<Domacnost>,
+}
+
+impl VPamati {
+    fn nova(s: Server) -> VPamati {
+        VPamati { zaloha: s.d.clone(), s }
+    }
+}
+
+impl Sluzba for VPamati {
+    fn volaj(&mut self, v: &Volanie<'_>) -> Option<Odpoved> {
+        self.s.volaj(v)
+    }
+}
+
+impl nahoda::Skuska for VPamati {
+    fn poruchy(&mut self, strat_odpoved: bool, bez_siete: bool, dalej: Option<Odpoved>) {
+        (self.s.strat_odpoved, self.s.bez_siete, self.s.dalej) = (strat_odpoved, bez_siete, dalej);
+    }
+    fn zalohuj(&mut self) {
+        self.zaloha = self.s.d.clone();
+    }
+    fn obnov(&mut self) {
+        self.s.d = self.zaloha.clone();
+    }
+    fn zabudni(&mut self) {
+        let d = self.s.d.as_mut().unwrap();
+        (d.zabudnute, d.zmazane) = (d.cislo, BTreeMap::new());
+    }
+    fn zaznamov(&mut self) -> usize {
+        self.s.d.as_ref().unwrap().zaznamy.len()
     }
 }
