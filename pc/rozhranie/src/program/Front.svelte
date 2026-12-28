@@ -8,6 +8,7 @@
   import type { Polozka, Stopa } from './most'
   let { siroky = false }: { siroky?: boolean } = $props()
   const polozky = $derived(app.stahovanie?.navrh ?? [])
+  const cakajuce = $derived(app.stahovanie?.cakajuce ?? [])
   const nedostupne = $derived(app.stahovanie?.nedostupne ?? [])
   const bezi = $derived((app.stahovanie?.ulohy ?? []).filter((u) => u.stav === 'bezi' || u.stav === 'caka'))
   const hotovo = $derived(!bezi.length && !!app.stahovanie?.ulohy.some((u) => u.stav === 'hotova'))
@@ -38,7 +39,14 @@
         <button class="tl" onclick={() => urob('navrh', { urob: 'stiahnut', kluc: p.kluc })}><Ikona meno="stiahnut" v={17} />Stiahnuť</button>
       </li>
     {:else}
-      {#if !nedostupne.length}<li class="nic"><Kresba meno={hotovo ? 'vsetko-stiahnute' : 'front-prazdny'} v={siroky ? 190 : 150} />{#if hotovo}<p><b>Všetko je stiahnuté.</b></p>{/if}<p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
+      {#if !nedostupne.length && !cakajuce.length}<li class="nic"><Kresba meno={hotovo ? 'vsetko-stiahnute' : 'front-prazdny'} v={siroky ? 190 : 150} />{#if hotovo}<p><b>Všetko je stiahnuté.</b></p>{/if}<p>{siroky ? 'Relácie vyberieš v TV programe.' : 'Klikni na reláciu, ktorá sa už vysielala. Pridá sa sem.'}</p><p class="male">Sťahovať sa začne, až keď dáš Stiahnuť.</p></li>{/if}
+    {/each}
+    {#each cakajuce as c (c.kluc)}
+      <li class="caka">
+        <div class="hlavicka"><div><h3>{c.nazov}</h3><p class="cisla">{riadok(c)}</p></div>
+          <button class="tl tiche ikona" onclick={() => urob('navrh', { urob: 'odobrat', kluc: c.kluc })} title="Odobrať" aria-label={`Odobrať ${c.nazov}`}><Ikona meno="x" v={18} /></button></div>
+        <p class="sprava">Ešte sa nevysielala. Stiahnuť sa bude dať po skončení.</p>
+      </li>
     {/each}
     {#each nedostupne as n (n.kluc)}
       <li class="nejde">
@@ -68,7 +76,7 @@
   .obraz, .sprava { font-size: 13.5px; color: var(--text-2); } .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .odkaz { color: var(--akcent-text); font-weight: 650; text-decoration: underline; }
   li > .tl { align-self: flex-start; }
-  .nejde { background: none; } .nejde .sprava { color: var(--zle); }
+  .nejde, .caka { background: none; } .nejde .sprava { color: var(--zle); }
   .nic { align-items: center; padding: 34px 20px; text-align: center; background: none; box-shadow: inset 0 0 0 1.5px var(--ciara); color: var(--text-2); }
   .pata { padding: 12px; box-shadow: inset 0 1px 0 var(--ciara); } .pata .tl { width: 100%; } .teraz button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 4px 6px; border-radius: 10px; } .teraz button:hover { background: var(--plocha-2); } .teraz b, .teraz small { display: block; } .teraz small { font-size: 13.5px; color: var(--text-2); }
 </style>

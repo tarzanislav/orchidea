@@ -15,7 +15,9 @@ export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine';
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
 export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
-export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: { nazov: string; kedy: string }[]; nedostupne: Nedostupna[]; priecinok: string }
+export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakajuca[]; nedostupne: Nedostupna[]; priecinok: string }
+/** Označená relácia, ktorá sa ešte nevysielala; po odvysielaní príde do frontu sama. */
+export interface Cakajuca { kluc: string; nazov: string; stanica: string | null; od: number; dlzka_s: number }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
 export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean }

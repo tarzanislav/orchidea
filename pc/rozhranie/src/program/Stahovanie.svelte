@@ -28,7 +28,6 @@
   <div class="hlava"><h1>Sťahovanie</h1>{#if rychlost}<span class="tlmene cisla">{tok(rychlost / 1e6)}</span>{/if}<span class="volno"></span>
     <button class="tl" onclick={() => urob('otvor_priecinok')}><Ikona meno="priecinok" v={18} />Otvoriť priečinok</button></div>
   {#if app.stav?.ucet || app.stahovanie?.navrh.length}<Front siroky />{:else}<BezIptv />{/if}
-  {#if app.stahovanie?.cakajuce.length}<p class="cakaju tlmene">Po odvysielaní pribudnú: {app.stahovanie.cakajuce.map((c) => `${c.nazov} (${c.kedy})`).join(', ')}</p>{/if}
   {#if bezia.length}
     <h2 class="medzi">Sťahuje sa</h2>
     <ul>
@@ -59,7 +58,7 @@
 </div>
 
 <style>
-  .stranka { height: 100%; } .medzi { margin: 30px 0 10px; } .cakaju { margin-top: 12px; }
+  .stranka { height: 100%; } .medzi { margin: 30px 0 10px; }
   ul { display: grid; gap: 8px; } li { display: flex; align-items: center; gap: 18px; padding: 14px 16px; border-radius: 16px; background: var(--plocha); box-shadow: inset 0 0 0 1px var(--ciara); }
   .co { flex: 1; } h3 { font-size: 17px; } .co p { font-size: 14px; color: var(--text-2); margin-top: 2px; user-select: text; } .stopy b { font-weight: 650; color: var(--text); } .stav { color: var(--text) !important; font-weight: 600; } .zle .stav { color: var(--zle) !important; }
   .perc { font: 820 26px var(--pismo-titul); min-width: 78px; text-align: right; }

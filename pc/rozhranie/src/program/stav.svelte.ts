@@ -108,7 +108,7 @@ export function menoDna(rozdiel: number): string {
 export function kedy(t: number): string {
   const den = (x: number) => Math.floor((x + (app.stav?.pasmo_min ?? 0) * 60 - 5 * 3600) / 86400)
   const r = den(t) - den(app.stav?.teraz ?? t)
-  return `${menoDna(r).replace(/^(Dnes|Včera|Zajtra)$/, (x) => x.toLowerCase())} ${hodiny(t)}`
+  return `${menoDna(r).replace(/^(Dnes|Včera|Zajtra)$/, (x) => x.toLowerCase())} ${posun(t).getUTCHours() < 5 ? 'v noci ' : ''}${hodiny(t)}`
 }
 /** „Stanica · včera 20:00 · 1 h 30 min“ */
 export const riadok = (c: Co) => [c.stanica, c.od ? kedy(c.od) : null, c.dlzka_s ? trvanie(Math.max(1, Math.round(c.dlzka_s / 60))) : null].filter(Boolean).join(' · ')

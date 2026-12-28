@@ -17,7 +17,7 @@ use orchidea_tv::tvprogram::{
     StanicaTv, StavSondy, UdajeStop, VolbyZobrazenia,
 };
 use orchidea_tvprogram::nastavenia::VOLBY_TV;
-use orchidea_tvprogram::oznacene::MENO_SUBORU;
+use orchidea_tvprogram::oznacene::{MENO_SUBORU, OznacenaRelacia};
 use orchidea_tvprogram::{NastaveniaTvProgramu, Oznacene, StanicaPoskytovatela};
 use std::path::Path;
 
@@ -312,17 +312,21 @@ impl Riadenie {
         }
     }
 
-    /// Označené relácie, ktoré ešte čakajú na odvysielanie (riadky návrhu za položkami) – (stanica, začiatok).
-    pub(super) fn cakajuce(&self) -> (Vec<CakajucaRelacia>, Vec<(String, i64)>) {
+    /// Označené relácie, ktoré ešte čakajú na odvysielanie, s kľúčom budúcej položky frontu.
+    pub(super) fn cakaju_na_odvysielanie(&self) -> impl Iterator<Item = (String, &OznacenaRelacia)> {
         let teraz = self.teraz();
+        self.oznacene.relacie().iter().filter_map(move |o| {
+            // stanica z Večernice, ktorá v zozname nie je, čakať nemôže (dôvod je medzi nedostupnými)
+            let kluc = format!("archiv:{}:{}", stream_id(&o.stanica)?, o.od);
+            (o.do_ > teraz && !self.v_navrhu_alebo_rade(&kluc)).then_some((kluc, o))
+        })
+    }
+
+    /// Riadky návrhu za položkami – (stanica, začiatok).
+    pub(super) fn cakajuce(&self) -> (Vec<CakajucaRelacia>, Vec<(String, i64)>) {
         let mut v = Vec::new();
         let mut k = Vec::new();
-        for o in self.oznacene.relacie() {
-            // stanica z Večernice, ktorá v zozname nie je, čakať nemôže (dôvod je medzi nedostupnými)
-            let Some(id) = stream_id(&o.stanica) else { continue };
-            if o.do_ <= teraz || self.v_navrhu_alebo_rade(&format!("archiv:{id}:{}", o.od)) {
-                continue;
-            }
+        for (_, o) in self.cakaju_na_odvysielanie() {
             let stanica = o.nazov_stanice.clone().unwrap_or_default();
             let r = crate::katalog::relacia(o.od, Some(o.do_), &o.nazov, false);
             v.push(CakajucaRelacia {

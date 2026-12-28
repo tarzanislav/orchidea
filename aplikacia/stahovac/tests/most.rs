@@ -21,6 +21,8 @@ struct Skuska {
     h: Hostitel,
     vypis: Arc<Mutex<String>>,
     ziadosti: Arc<Mutex<Vec<ZiadostOkna>>>,
+    /// spoločný priečinok s Večernicou
+    vymena: std::path::PathBuf,
 }
 
 impl Skuska {
@@ -60,7 +62,9 @@ fn spusti(meno: &str, verejne: orchidea_stahovac::verejny_program::Stiahni) -> (
     let d = std::env::temp_dir().join(format!("orchidea-most-{meno}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join("nastavenia.txt"), format!("priecinok={}\n", d.join("videa").display())).unwrap();
+    let vymena = d.join("vymena");
+    let nastavenia = format!("priecinok={}\nna_stiahnutie={}\n", d.join("videa").display(), vymena.display());
+    std::fs::write(d.join("nastavenia.txt"), nastavenia).unwrap();
     let p = Prostredie {
         priecinok: d,
         ucet: None,
@@ -82,7 +86,7 @@ fn spusti(meno: &str, verejne: orchidea_stahovac::verejny_program::Stiahni) -> (
         move |x| z.lock().unwrap().push(x),
     )
     .unwrap();
-    (Skuska { h, vypis, ziadosti }, Server::spusti(sluzba))
+    (Skuska { h, vypis, ziadosti, vymena }, Server::spusti(sluzba))
 }
 
 #[test]
@@ -144,6 +148,29 @@ fn cele_rozhranie() {
     s.ok(&klik);
     s.ok(r#"{"prikaz":"navrh","urob":"vsetko"}"#);
     assert_eq!(dlzky(&s.ok(stahovanie)), (0, 1));
+
+    // relácia z Večernice, ktorá sa ešte nevysielala: vo fronte je vidieť ako čakajúca a dá sa odobrať
+    std::fs::create_dir_all(&s.vymena).unwrap();
+    let vyber = format!(
+        r#"{{"format":"vyber-relacii","verzia":1,"relacie":[{{"stanica":"x42","nazovStanice":"Stanica s archívom","od":{},"do":{},"nazov":"Lipový med"}}]}}"#,
+        T + 3600,
+        T + 7200
+    );
+    std::fs::write(s.vymena.join("vyber-relacii-20261228T100000Z.json"), vyber).unwrap();
+    let caka = |o: &Json| o.kluc("cakajuce").unwrap().prvky().len();
+    let o = s.cakaj(stahovanie, |o| caka(o) == 1);
+    assert_eq!(dlzky(&o), (0, 1), "do frontu príde až po odvysielaní");
+    let c = o.kluc("cakajuce").unwrap().prvky()[0].clone();
+    assert_eq!(c.kluc("dlzka_s").and_then(Json::cele), Some(3600));
+    let kluc = c.kluc("kluc").and_then(Json::text).unwrap();
+    s.ok(&format!(r#"{{"prikaz":"navrh","urob":"odobrat","kluc":"{kluc}"}}"#));
+    assert_eq!(caka(&s.ok(stahovanie)), 0);
+    let stav_relacii = s.vymena.join("stav-relacii.json");
+    let od = Instant::now();
+    while !std::fs::read_to_string(&stav_relacii).is_ok_and(|t| t.contains(r#""stav":"nejde""#)) {
+        assert!(od.elapsed() < Duration::from_secs(20), "Večernica sa dozvie, že je odobratá");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     // nastavenia a kľúče
     let n = s.ok(&format!(r#"{{"prikaz":"nastav","kluc":"tmdb","hodnota":"{KLUC}"}}"#));

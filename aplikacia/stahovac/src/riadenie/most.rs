@@ -486,6 +486,12 @@ impl Riadenie {
                     .then_some(())
                     .ok_or_else(|| "relácia v zozname už nie je".into());
             }
+            // ešte sa nevysielala, vo fronte teda nie je – zruší sa jej označenie
+            ("odobrat", None) if self.cakaju_na_odvysielanie().any(|(k, _)| k == kluc) => {
+                self.odznac_kluc(kluc);
+                self.obnov_stav_vecernice();
+                self.zmena = true;
+            }
             ("vsetko", _) | ("stiahnut", Some(_)) => {
                 let (pred, v_rade) = (self.navrh.len(), self.rad.snimka().len());
                 match i {
@@ -603,10 +609,16 @@ impl Riadenie {
             })
             .collect();
         let cakajuce = self
-            .cakajuce()
-            .0
-            .into_iter()
-            .map(|c| obj(vec![("nazov", c.nazov.into()), ("kedy", c.kedy.into())]))
+            .cakaju_na_odvysielanie()
+            .map(|(kluc, o)| {
+                obj(vec![
+                    ("kluc", kluc.into()),
+                    ("nazov", o.nazov.as_str().into()),
+                    ("stanica", volitelny(o.nazov_stanice.as_deref())),
+                    ("od", o.od.into()),
+                    ("dlzka_s", (o.do_ - o.od).into()),
+                ])
+            })
             .collect();
         let nedostupne = self
             .nedostupne_z_vecernice()
