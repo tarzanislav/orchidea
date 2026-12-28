@@ -8,7 +8,7 @@
 //! server neozve, má [`BEZ_SPOJENIA_S`] pokoj, keď odmietne, [`PO_ODMIETNUTI_S`]. Počítadlá prežijú reštart.
 
 use crate::siet::SietOrchidea;
-use orchidea_media::json::{self, Json};
+use orchidea_media::json::Json;
 use orchidea_pomocky::datum;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -360,8 +360,8 @@ impl VerejnyProgram {
         Ok(())
     }
 
-    /// Všetky prečítané riadky (jedno pole JSON); staršie než týždeň sa zmažú.
-    pub fn riadky(&self, dnes: i64) -> Json {
+    /// Všetky prečítané riadky ako jedno pole JSON; staršie než týždeň sa zmažú.
+    pub fn riadky(&self, dnes: i64) -> String {
         let najstarsi = Den::z_cisla(dnes - DNI_ARCHIVU).zapis;
         let mut subory: Vec<_> =
             std::fs::read_dir(&self.0.priecinok).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -372,11 +372,15 @@ impl VerejnyProgram {
             let Some((_, den)) = meno.strip_suffix(".json").and_then(|m| m.split_once('_')) else { continue };
             if den < najstarsi.as_str() {
                 let _ = std::fs::remove_file(&c);
-            } else if let Some(Json::Pole(p)) = std::fs::read(&c).ok().and_then(|b| json::rozober(&b).ok()) {
-                v.extend(p);
+                continue;
+            }
+            // súbory zapisuje len `precitane`: neprázdne pole JSON
+            let t = std::fs::read_to_string(&c).unwrap_or_default();
+            if let Some(r) = t.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                v.push(r.to_string());
             }
         }
-        Json::Pole(v)
+        format!("[{}]", v.join(","))
     }
 }
 
@@ -564,13 +568,13 @@ mod skusky {
         );
         let (id, den) = v.cakaju().remove(0);
         assert_eq!((id.as_str(), v.stranka(&id, &den).unwrap().as_str()), ("ta3", "<html>ok</html>"));
-        let dni = json::rozober(
+        let dni = orchidea_media::json::rozober(
             format!(r#"{{"{den}":[{{"nazov":"Správy"}}],"2020-01-01":[1],"2027-01-01":[]}}"#).as_bytes(),
         );
         v.precitane(&id, &den, &dni.unwrap()).unwrap();
         assert!(v.cakaju().is_empty());
         let dnes = datum::dni_z_datumu(2026, 12, 28).max((crate::system::teraz() + 3600) / DEN_S);
-        assert_eq!(v.riadky(dnes).zapis(), r#"[{"nazov":"Správy"}]"#, "starý deň sa zmaže");
+        assert_eq!(v.riadky(dnes), r#"[{"nazov":"Správy"}]"#, "starý deň sa zmaže");
         assert!(v.stranka("../x", &den).is_none() && v.precitane("ct", "../../x.json", &Json::Null).is_err());
         drop(v);
         let _ = std::fs::remove_dir_all(&d);

@@ -180,15 +180,17 @@ fn program_bez_iptv() {
         r#"{{"prikaz":"stranka_precitana","id":"ta3","den":"{den}","dni":{{"{den}":[{{"nazov":"Ráno"}}]}}}}"#
     ));
     assert_eq!(s.ok(r#"{"prikaz":"stranky"}"#).prvky().len(), 0);
-    // skúšobné hodiny stoja na T, skutočný deň je iný: riadky sa preto porovnajú len počtom
-    assert!(s.ok(r#"{"prikaz":"stranky_riadky"}"#).prvky().len() <= 1);
-    s.ok(&format!(
-        r#"{{"prikaz":"stranky_program","program":{{"format":"program-stanic","verzia":1,
+    // skúšobné hodiny stoja na T, skutočný deň je iný: starší deň sa zmaže, novší ostane
+    let riadky = s.ok(r#"{"prikaz":"stranky_riadky"}"#).text().unwrap();
+    assert!(riadky == "[]" || riadky == r#"[{"nazov":"Ráno"}]"#, "{riadky}");
+    let program = format!(
+        r#"{{"format":"program-stanic","verzia":1,
         "stanice":[{{"id":"javor","nazov":"Javor","krajina":"SK"}},{{"id":"dolina","nazov":"Dolina"}}],
-        "relacie":[{{"stanica":"javor","od":{},"do":{},"nazov":"Lipový med","rok":2012,"druh":"film"}}]}}}}"#,
+        "relacie":[{{"stanica":"javor","od":{},"do":{},"nazov":"Lipový med","rok":2012,"druh":"film"}}]}}"#,
         T - 600,
         T + 600
-    ));
+    );
+    s.ok(&format!(r#"{{"prikaz":"stranky_program","program":{}}}"#, Json::Text(program).zapis()));
     s.cakaj(stav, |o| ano(o, "stanice"));
     let st = s.ok(r#"{"prikaz":"stanice"}"#);
     let v = st.kluc("stanice").unwrap().prvky();

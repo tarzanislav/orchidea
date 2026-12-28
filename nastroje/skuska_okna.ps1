@@ -13,7 +13,7 @@ $o = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $b = New-Object System.Drawing.Bitmap $o.Width, $o.Height
 [System.Drawing.Graphics]::FromImage($b).CopyFromScreen($o.Location, [System.Drawing.Point]::Empty, $o.Size)
 $b.Save((Join-Path $Kam 'okno.png'))
-# zmenšená snímka aj do výpisu (base64) – dá sa pozrieť bez sťahovania artefaktu; je na nej len prihlásenie
+# zmenšená snímka aj do výpisu (base64) – dá sa pozrieť bez sťahovania artefaktu; je na nej len vymyslený program
 $m = New-Object System.Drawing.Bitmap $b, ([int]($o.Width * 0.75)), ([int]($o.Height * 0.75))
 $prud = New-Object System.IO.MemoryStream
 $m.Save($prud, [System.Drawing.Imaging.ImageFormat]::Jpeg)

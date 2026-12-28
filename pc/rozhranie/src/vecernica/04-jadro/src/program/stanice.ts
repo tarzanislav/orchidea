@@ -5,7 +5,7 @@ import type { Poradie, Stanica } from '../../../03-data/schema/program.ts'
 /** Podľa id, ktoré vznikne z názvu. Medzinárodné stanice s českým dabingom krajinu nemajú. */
 const KRAJINY: [RegExp, string, Poradie][] = [
   [/^(?:jednotka|dvojka|stvr\w*|jojko|joj\w*|cs(?:film|history|mystery)|ta3|tvlux)$/, 'SK', 1],
-  [/^(?:ct\w*|\w+barrandov|rebel\w*|relax\w*|tvnoe)$/, 'CZ', 1],
+  [/^(?:ct\w*|\w+barrandov|rebel\w*|relax\w*|tvnoe(?:plus)?)$/, 'CZ', 1],
   [/^orf\w*$/, 'AT', 3],
 ]
 

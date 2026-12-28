@@ -155,12 +155,12 @@ impl Riadenie {
                 self.verejne_stranky.precitane(&text("id"), &text("den"), dni).map(|()| Json::Null)
             }
             "stranky_riadky" => {
-                Ok(self.verejne_stranky.riadky(televizny_den(self.teraz() + 5 * 3600, self.pasmo_min)))
+                Ok(self.verejne_stranky.riadky(televizny_den(self.teraz() + 5 * 3600, self.pasmo_min)).into())
             }
             "stranky_program" => {
-                let p = j.kluc("program").ok_or("chýba program")?;
+                let p = text("program");
                 let c = self.priecinok.join("pamat").join(super::ucty::SUBOR_VEREJNEHO);
-                std::fs::write(&c, p.zapis()).map_err(|e| format!("Program sa nepodarilo uložiť ({e})."))?;
+                std::fs::write(&c, p).map_err(|e| format!("Program sa nepodarilo uložiť ({e})."))?;
                 self.program_verejny.skontroluj(&c, &self.zobud);
                 Ok(Json::Null)
             }

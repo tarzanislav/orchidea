@@ -1,5 +1,6 @@
 import { trvanie } from '../lib/slovnik'
 import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni } from './most'
+import { spracuj } from './stranky'
 
 export type Stranka = 'program' | 'stahovanie' | 'nastavenia'
 export type Rezim = 'auto' | 'den' | 'noc'
@@ -77,7 +78,7 @@ export function obnov(): Promise<void> {
           await obnovStanice()
         } else if (!app.stav.stanice) app.stanice = []
         if (app.stav.ucet) app.prihlasenie = false
-        else void import('./stranky').then((m) => m.spracuj(app.stav!.stranky)).catch((e: Error) => oznam(e.message))
+        else void spracuj(app.stav.stranky).catch((e: Error) => oznam(e.message))
         app.stahovanie = await prikaz<Stahovanie>('stahovanie')
         if (app.stranka === 'program') await obnovProgram()
       } catch (e) {
