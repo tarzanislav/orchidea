@@ -19,8 +19,17 @@
 //!
 //! **H350 – obraz u používateľa** (`rezim=pouzivatel`, bez zberača): verziu neponúka zberač, ale podpísaný kanál
 //! GitHubu ([`crate::aktualizacia_pouzivatel`], [`priprav_z_kanala`]); zápis na kartu, štartér, skúška a návrat sú
-//! tie isté. Potvrdenie namiesto odpovede zberača: posudok zdravia + 15 min behu ([`potvrdenie_smie`]); reštart do
-//! pripravenej verzie len keď sa nepozerá ([`smie_restart_bez_zberaca`]).
+//! tie isté. Potvrdenie namiesto odpovede zberača: posudok zdravia ([`potvrdenie_smie`]); reštart do pripravenej
+//! verzie len keď sa nepozerá ([`smie_restart_bez_zberaca`]).
+//!
+//! **H487 (vlastník 28. 12. 11:08: „krabička má byť praktická a hneď používania vhodná, nie aby sme ju strážili ako
+//! v bavlnke“):** overenie novej verzie človek nevidí a na nič nečaká:
+//! - bez zberača sa verzia potvrdí **hneď po posudku zdravia** (5 min), nie až po 15 min;
+//! - **reštart alebo Nainštalovať teraz človekom** počas overenia ho dokončí ([`pred_restartom_cloveka`]): keď Domov
+//!   beží bez pádu aspoň 2 min, verzia sa potvrdí, inak sa taký reštart neráta ako pokus;
+//! - reštart nepotvrdenej verzie po 15 min **nikdy nepríde uprostred pozerania** ([`restart_skusky_pocka`]);
+//! - Domov je iný proces než tento – o potvrdení sa dozvie zo súboru [`SUBOR_OVERENIA`] (dovtedy Stav krabičky písal
+//!   „na skúške“ až do reštartu, hoci potvrdenie prebehlo – 02, 27. a 28. 12.).
 //!
 //! **H356:** verzia z kanála používateľa má [`NAJVIAC_POKUSOV_BEZ_ZBERACA`] (4) pokusy (`najviac=` v `stav.txt`)
 //! a štart po vypnutí prúdu sa jej neráta ([`odpust_studeny`] – záznamník pádov); krabičky so zberačom bez zmeny.
@@ -63,6 +72,12 @@ pub const NAJVIAC_POKUSOV_BEZ_ZBERACA: u32 = 4;
 pub const NAJVIAC_STUDENYCH: u32 = 6;
 /// Do kedy musí nová verzia dostať overenú odpoveď zberača.
 const LEHOTA_POTVRDENIA: Duration = Duration::from_secs(15 * 60);
+/// **H487:** ako často sa nepotvrdená verzia po lehote pozrie, či sa už nepozerá (obraz u používateľa).
+const ODKLAD_RESTARTU_SKUSKY: Duration = Duration::from_secs(60);
+/// **H487:** najdlhší odklad reštartu nepotvrdenej verzie, kým sa pozerá (potom rozhodne štartér).
+const NAJDLHSI_ODKLAD_SKUSKY: Duration = Duration::from_secs(24 * 3600);
+/// **H487:** verzia potvrdená v tomto behu – píše ju proces 1, číta Domov (iný proces; `/run` je v pamäti).
+pub const SUBOR_OVERENIA: &str = "/run/sklenik/aktualizacia-overena";
 /// **H350:** obraz u používateľa – krabička bez zberača (aktualizácie z podpísaného kanála GitHubu). Krabičky
 /// vlastníka ho nikdy nemajú: všetko, čo od neho závisí, sa pre ne nemení.
 static BEZ_ZBERACA: AtomicBool = AtomicBool::new(false);
@@ -143,9 +158,39 @@ fn restart_brana(bez_zberaca: bool, smie_bez_zberaca: bool) -> bool {
 }
 
 /// **H350:** smie sa skúšaná verzia potvrdiť (okrem posudkov zdravia a Hýfy)? So zberačom až po jeho overenej
-/// odpovedi (R264); bez zberača po [`LEHOTA_POTVRDENIA`] behu skúšky (`beh`).
-fn potvrdenie_smie(odpoved_zberaca: bool, bez_zberaca: bool, beh: Option<Duration>) -> bool {
-    odpoved_zberaca || (bez_zberaca && beh.is_some_and(|b| b >= LEHOTA_POTVRDENIA))
+/// odpovedi (R264); bez zberača hneď, ako ju posudok zdravia uzná (`zdrava`, **H487** – 5 min behu s bežiacim
+/// Domovom); kde sa zdravie neposudzuje (32-bitový systém), po [`LEHOTA_POTVRDENIA`] behu skúšky (`beh`).
+fn potvrdenie_smie(odpoved_zberaca: bool, bez_zberaca: bool, zdrava: bool, beh: Option<Duration>) -> bool {
+    odpoved_zberaca || (bez_zberaca && (zdrava || beh.is_some_and(|b| b >= LEHOTA_POTVRDENIA)))
+}
+
+/// **H487:** má reštart nepotvrdenej verzie po lehote ešte počkať? Len v obraze u používateľa, kým sa pozerá alebo
+/// krabičku niekto používa (`smie` – [`smie_restart_bez_zberaca`]), najviac [`NAJDLHSI_ODKLAD_SKUSKY`]. Zamrznutú
+/// krabičku reštartuje strážny časovač, nezdravú verziu [`vrat_verziu`] – tie nečakajú.
+fn restart_skusky_pocka(bez_zberaca: bool, smie: bool, od_zaciatku: Duration) -> bool {
+    bez_zberaca && !smie && od_zaciatku < NAJDLHSI_ODKLAD_SKUSKY
+}
+
+/// **H487:** čo s overením, keď krabičku reštartuje človek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PriRestarte {
+    /// Domov beží bez pádu dosť dlho a nikto verziu neodmietol – potvrdiť hneď
+    Potvrdit,
+    /// ešte sa nevie – reštart človekom nie je zlyhanie verzie, pokus sa neráta
+    Odpustit,
+    /// verziu niekto odmietol alebo Domov padal – bez zmeny (rozhodne štartér)
+    Nic,
+}
+
+/// [`PriRestarte`] zo stavu: `stabilny` – Domov beží súvisle aspoň 2 min; `pady` – pády Domova od štartu.
+fn pri_restarte(stabilny: bool, pady: u32, hyfa: u8, zdravie: u8) -> PriRestarte {
+    if hyfa == HYFA_NEZDRAVA || zdravie == ZDRAVIE_NEZDRAVA || pady > 0 {
+        PriRestarte::Nic
+    } else if stabilny && hyfa != HYFA_POSUDZUJE {
+        PriRestarte::Potvrdit
+    } else {
+        PriRestarte::Odpustit
+    }
 }
 
 /// Koľko zlyhaných verzií si stav pamätá.
@@ -266,6 +311,20 @@ impl Stav {
             0 => NAJVIAC_POKUSOV,
             n => n.min(NAJVIAC_POKUSOV_BEZ_ZBERACA),
         }
+    }
+
+    /// **H487:** krabičku uprostred overenia reštartuje človek – pokus sa vráti ako po vypnutí prúdu (rovnaká poistka
+    /// [`NAJVIAC_STUDENYCH`], len obraz u používateľa). Vráti `true`, keď sa stav zmenil.
+    fn odpust_cloveku(&mut self, v: &str) -> bool {
+        let smie = self.skusana.as_deref() == Some(v)
+            && self.pokusov > 0
+            && self.najviac > NAJVIAC_POKUSOV
+            && self.studenych < NAJVIAC_STUDENYCH;
+        if smie {
+            self.pokusov -= 1;
+            self.studenych += 1;
+        }
+        smie
     }
 
     /// **H356:** skúška skončila (potvrdená alebo zlyhala) – počty skúšky na nulu.
@@ -744,16 +803,37 @@ static POTVRDENE: AtomicBool = AtomicBool::new(false);
 /// A18: potvrdenie skúšanej verzie je zapísané na karte (až potom smie krabička sťahovať médiá).
 static POTVRDENE_NA_KARTE: AtomicBool = AtomicBool::new(false);
 
-/// **27. 12. (krabička 02):** skúšaná verzia je už potvrdená na karte – `rezim()` ostáva „na skúške“ až do reštartu,
-/// Stav krabičky preto ukazuje potvrdenie podľa tohto príznaku.
-pub fn potvrdena_na_karte() -> bool {
-    POTVRDENE_NA_KARTE.load(Ordering::Relaxed)
+/// Skúšaná verzia je potvrdená na karte: príznak pre tento proces a [`SUBOR_OVERENIA`] pre Domov.
+fn oznam_potvrdenie(verzia: &str) {
+    POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
+    let _ = fs::create_dir_all("/run/sklenik");
+    if let Err(e) = fs::write(SUBOR_OVERENIA, format!("{verzia}\n")) {
+        hlas(&format!("aktualizácia (H487): potvrdenie sa Domovu neoznámilo – {e}"));
+    }
+}
+
+/// **H487:** patrí text [`SUBOR_OVERENIA`] verzii `verzia`?
+fn overena_z_textu(t: &str, verzia: &str) -> bool {
+    !verzia.is_empty() && t.trim() == verzia
+}
+
+/// **H487:** režim pre obrazovku (Domov – iný proces): `rezim()` je zo štartu, potvrdenie z tohto behu pridá
+/// [`SUBOR_OVERENIA`]. Čítať pri každej obnove údajov, nie raz pri otvorení obrazovky.
+pub fn rezim_pre_obrazovku() -> Rezim {
+    match rezim() {
+        Rezim::NaSkuske { verzia, .. }
+            if fs::read_to_string(SUBOR_OVERENIA).is_ok_and(|t| overena_z_textu(&t, &verzia)) =>
+        {
+            Rezim::Potvrdena(verzia)
+        }
+        r => r,
+    }
 }
 
 /// Nová verzia na skúške: lehota na potvrdenie (overená odpoveď zberača).
 pub fn zacni_skusku() {
     let Rezim::NaSkuske { verzia, pokus } = rezim() else { return };
-    // H350: začiatok skúšky (obraz u používateľa ju potvrdí po 15 min behu a posudku zdravia)
+    // H350: začiatok skúšky (bez posudku zdravia ju obraz u používateľa potvrdí po 15 min behu)
     *crate::posledna_sanca::zamkni(&SKUSKA_OD) = Some(Instant::now());
     // H328: potvrdenie počká na posudok zdravia (hlavná slučka ho dá do 10 min; len 64-bitový Linux má Domov)
     if cfg!(target_pointer_width = "64") && crate::zdravie_verzie::ZAPNUTY {
@@ -764,10 +844,24 @@ pub fn zacni_skusku() {
          zberača a posudok zdravia (H328) do 15 min"
     ));
     let _ = std::thread::Builder::new().name("skuska-verzie".into()).spawn(move || {
+        let od = Instant::now();
         std::thread::sleep(LEHOTA_POTVRDENIA);
-        // H350: bez zberača potvrdí verziu 15 min behu a posudok zdravia – teraz (posudok je hotový do 10 min)
-        if BEZ_ZBERACA.load(Ordering::SeqCst) {
-            skus_potvrdit();
+        let mut ohlasene = false;
+        loop {
+            // H350: bez zberača potvrdí verziu posudok zdravia (hotový do 10 min), inak 15 min behu – teraz
+            let bez_zberaca = BEZ_ZBERACA.load(Ordering::SeqCst);
+            if bez_zberaca {
+                skus_potvrdit();
+            }
+            // H487: kým sa pozerá, reštart nepotvrdenej verzie počká
+            let smie = SMIE_RESTART_BEZ_ZBERACA.load(Ordering::SeqCst);
+            if POTVRDENE.load(Ordering::Relaxed) || !restart_skusky_pocka(bez_zberaca, smie, od.elapsed()) {
+                break;
+            }
+            if !std::mem::replace(&mut ohlasene, true) {
+                hlas("aktualizácia (H487): verzia ešte nie je potvrdená, krabička sa používa – reštart počká");
+            }
+            std::thread::sleep(ODKLAD_RESTARTU_SKUSKY);
         }
         if !POTVRDENE.load(Ordering::Relaxed) {
             hlas(&format!(
@@ -871,10 +965,15 @@ static DOMOV_STABILNY: AtomicBool = AtomicBool::new(false);
 /// nedala prečítať), 1 = bežal, 2 = nebežal.
 static DOMOV_PRED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// **H328:** hlavná slučka hlási, či Domov práve beží súvisle (stav „pred“ pre najbližšiu aktualizáciu).
+/// **H487:** pády Domova od štartu (hlási hlavná slučka) – reštart človekom počas overenia.
+static DOMOV_PADY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// **H328:** hlavná slučka hlási, či Domov práve beží súvisle (stav „pred“ pre najbližšiu aktualizáciu) a koľkokrát
+/// od štartu spadol (H487).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
-pub fn domov_stabilny(bezi: bool) {
+pub fn domov_stabilny(bezi: bool, pady: u32) {
     DOMOV_STABILNY.store(bezi, Ordering::Relaxed);
+    DOMOV_PADY.store(pady, Ordering::Relaxed);
 }
 
 /// **H328:** Domov pred aktualizáciou na skúšanú verziu preukázateľne bežal – len vtedy ho posudok zdravia vyžaduje.
@@ -1029,7 +1128,8 @@ fn skus_potvrdit() {
     let (hyfa, zdravie) = (HYFA_SKUSKA.load(Ordering::SeqCst), ZDRAVIE.load(Ordering::SeqCst));
     let bez_zberaca = BEZ_ZBERACA.load(Ordering::SeqCst);
     let beh = crate::posledna_sanca::zamkni(&SKUSKA_OD).map(|t| t.elapsed());
-    if !potvrdenie_smie(ODPOVED_ZBERACA.load(Ordering::SeqCst), bez_zberaca, beh)
+    let zdrava = zdravie == ZDRAVIE_ZDRAVA;
+    if !potvrdenie_smie(ODPOVED_ZBERACA.load(Ordering::SeqCst), bez_zberaca, zdrava, beh)
         || !smie_sa_potvrdit(hyfa, zdravie)
         || POTVRDENE.swap(true, Ordering::Relaxed)
     {
@@ -1037,10 +1137,10 @@ fn skus_potvrdit() {
     }
     let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
         Ok(()) => {
-            POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
+            oznam_potvrdenie(&verzia);
             let udaje = crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE).clone();
             let zdravie = if udaje.is_empty() { String::new() } else { format!("; zdravá: {udaje}") };
-            let preco = if bez_zberaca { "beží 15 min (H350, bez zberača)" } else { "zberač odpovedá" };
+            let preco = if bez_zberaca { "bez zberača (H350, H487)" } else { "zberač odpovedá" };
             hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – {preco}{zdravie}"));
             crate::zber::hlasenie(&format!(
                 "aktualizácia {verzia} potvrdená (beží, zberač odpovedá{zdravie})"
@@ -1048,6 +1148,52 @@ fn skus_potvrdit() {
         }
         Err(e) => hlas(&format!("aktualizácia (R264): potvrdenie verzie {verzia} sa nedá zapísať – {e}")),
     });
+}
+
+/// **H487:** krabičku reštartuje človek (Reštartovať alebo Nainštalovať teraz) a verzia sa ešte overuje – overenie sa
+/// dokončí teraz, aby človek nemusel čakať ani krabičku strážiť ([`pri_restarte`]). Volať pred zápisom novej verzie
+/// a pred zámkami karty. Krabičky so zberačom bez zmeny.
+fn pred_restartom_cloveka() {
+    let Rezim::NaSkuske { verzia, .. } = rezim() else { return };
+    if !BEZ_ZBERACA.load(Ordering::SeqCst) || POTVRDENE.load(Ordering::Relaxed) {
+        return;
+    }
+    let co = pri_restarte(
+        DOMOV_STABILNY.load(Ordering::Relaxed),
+        DOMOV_PADY.load(Ordering::Relaxed),
+        HYFA_SKUSKA.load(Ordering::SeqCst),
+        ZDRAVIE.load(Ordering::SeqCst),
+    );
+    let vysledok = match co {
+        PriRestarte::Nic => return,
+        PriRestarte::Potvrdit => {
+            if POTVRDENE.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            potvrd(&verzia).map(|()| {
+                oznam_potvrdenie(&verzia);
+                "potvrdená – Domov beží, krabičku reštartuje človek"
+            })
+        }
+        PriRestarte::Odpustit => {
+            odpust_restart(&verzia).map(|()| "sa ešte overuje – reštart človekom sa neráta ako pokus")
+        }
+    };
+    match vysledok {
+        Ok(t) => hlas(&format!("aktualizácia (H487): verzia {verzia} {t}")),
+        Err(e) => hlas(&format!("aktualizácia (H487): stav verzie {verzia} sa nedá zapísať – {e}")),
+    }
+}
+
+/// **H487:** [`Stav::odpust_cloveku`] na karte.
+fn odpust_restart(v: &str) -> Result<(), String> {
+    let _z = KARTA_ZAMOK.lock();
+    let koren = pripoj_nosic()?;
+    let r = citaj_stav(&koren).ok_or_else(|| "stav aktualizácie chýba".to_string()).and_then(|mut s| {
+        if s.odpust_cloveku(v) { zapis_stav(&koren, &s).map_err(|e| e.to_string()) } else { Ok(()) }
+    });
+    odpoj();
+    r
 }
 
 /// **H328:** smie sa verzia potvrdiť pri posudku Hýfy `hyfa` a posudku zdravia `zdravie`? Kým niektorý posudzuje
@@ -2220,6 +2366,8 @@ pub fn restart_pouzivatelom() -> bool {
     let vlakno = std::thread::Builder::new().name("restart-cloveka".into()).spawn(|| {
         hlas(&format!("{} – bezpečný reštart krabičky (H382)", vy::RIADOK_SKRINKY));
         crate::cierna_skrinka::zapis_hned();
+        // H487: overenie bežiacej verzie sa dokončí skôr, než sa zapíše ďalšia
+        pred_restartom_cloveka();
         // H470: stiahnutá verzia z pamäte na kľúč – po reštarte nabehne rovno v nej (na TV „Dokončujem aktualizáciu…“)
         crate::aktualizacia_pouzivatel::hned::zapis_pred_restartom();
         let zamok_aktualizacie = zamkni_pred_restartom(&KARTA_ZAMOK, "aktualizácia");
@@ -2751,18 +2899,19 @@ mod skusky {
         assert!(!domov_bezal_pred());
     }
 
-    /// **H350:** potvrdenie bez zberača – stačí 15 min behu skúšky (a posudky zdravia/Hýfy ako pri zberači); so
+    /// **H350, H487:** potvrdenie bez zberača – hneď po posudku „zdravá“; bez posudku po 15 min behu skúšky; so
     /// zberačom (krabičky vlastníka) sa nič nemení: bez jeho odpovede sa nepotvrdí nikdy.
     #[test]
     fn h350_potvrdenie_bez_zberaca() {
         let min = |m: u64| Some(Duration::from_secs(m * 60));
-        assert!(potvrdenie_smie(false, true, min(15)));
-        assert!(potvrdenie_smie(false, true, min(40)));
-        assert!(!potvrdenie_smie(false, true, min(14)), "pred 15 min behu nie");
-        assert!(!potvrdenie_smie(false, true, None), "skúška nezačala");
-        // krabička vlastníka (so zberačom): len odpoveď zberača, beh nestačí
-        assert!(!potvrdenie_smie(false, false, min(60)));
-        assert!(potvrdenie_smie(true, false, min(0)));
+        assert!(potvrdenie_smie(false, true, true, min(5)), "zdravá – hneď");
+        assert!(potvrdenie_smie(false, true, false, min(15)));
+        assert!(potvrdenie_smie(false, true, false, min(40)));
+        assert!(!potvrdenie_smie(false, true, false, min(14)), "bez posudku pred 15 min behu nie");
+        assert!(!potvrdenie_smie(false, true, false, None), "skúška nezačala");
+        // krabička vlastníka (so zberačom): len odpoveď zberača, beh ani zdravie nestačí
+        assert!(!potvrdenie_smie(false, false, true, min(60)));
+        assert!(potvrdenie_smie(true, false, false, min(0)));
         // posudok zdravia platí aj bez zberača: nezdravá alebo neposúdená verzia sa nepotvrdí
         assert!(!smie_sa_potvrdit(0, ZDRAVIE_POSUDZUJE) && !smie_sa_potvrdit(0, ZDRAVIE_NEZDRAVA));
         // brána reštartu: so zberačom vždy (rozhodujú podmienky R264), bez zberača len keď sa nepozerá
@@ -2771,6 +2920,62 @@ mod skusky {
         // v skúškach (krabička vlastníka) režim bez zberača nie je a kanál nič nepripraví
         assert!(!bez_zberaca());
         assert!(priprav_z_kanala("abc1234", &mut || panic!("nesťahuje sa")).is_err());
+    }
+
+    /// **H487:** reštart nepotvrdenej verzie nepríde, kým sa pozerá; krabičky so zberačom bez zmeny.
+    #[test]
+    fn h487_restart_skusky_pocka_kym_sa_pozera() {
+        let h = |h: u64| Duration::from_secs(h * 3600);
+        assert!(restart_skusky_pocka(true, false, h(1)), "pozerá sa – počká");
+        assert!(!restart_skusky_pocka(true, true, h(1)), "nepozerá sa – reštart");
+        assert!(!restart_skusky_pocka(true, false, h(24)), "najdlhšie deň");
+        assert!(!restart_skusky_pocka(false, false, h(1)), "so zberačom ako doteraz");
+    }
+
+    /// **H487:** reštart človekom počas overenia: bežiaci Domov verziu potvrdí, skorý reštart sa neráta ako pokus,
+    /// odmietnutá alebo padajúca verzia sa nepotvrdí ani neodpustí.
+    #[test]
+    fn h487_restart_clovekom_pocas_overenia() {
+        use PriRestarte::*;
+        assert_eq!(pri_restarte(true, 0, 0, ZDRAVIE_POSUDZUJE), Potvrdit);
+        assert_eq!(pri_restarte(true, 0, 2, ZDRAVIE_ZDRAVA), Potvrdit);
+        assert_eq!(pri_restarte(false, 0, 0, ZDRAVIE_POSUDZUJE), Odpustit, "prvé 2 min");
+        assert_eq!(pri_restarte(true, 0, HYFA_POSUDZUJE, ZDRAVIE_POSUDZUJE), Odpustit);
+        assert_eq!(pri_restarte(true, 1, 0, ZDRAVIE_POSUDZUJE), Nic, "Domov padol");
+        assert_eq!(pri_restarte(true, 0, HYFA_NEZDRAVA, ZDRAVIE_POSUDZUJE), Nic);
+        assert_eq!(pri_restarte(true, 0, 0, ZDRAVIE_NEZDRAVA), Nic);
+
+        // netrpezlivý človek: 6 skorých reštartov po sebe dobrú verziu nevyradí a poistka má koniec
+        let mut s = Stav {
+            dobra: Some("stara01".into()),
+            skusana: Some("nova002".into()),
+            najviac: NAJVIAC_POKUSOV_BEZ_ZBERACA,
+            ..Stav::default()
+        };
+        for _ in 0..NAJVIAC_STUDENYCH {
+            assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), 1));
+            assert!(s.odpust_cloveku("nova002"));
+        }
+        for p in 1..=NAJVIAC_POKUSOV_BEZ_ZBERACA {
+            assert_eq!(rozhodni(&mut s), Volba::NaSkuske("nova002".into(), p));
+            assert!(!s.odpust_cloveku("nova002"), "poistka je vyčerpaná");
+        }
+        assert_eq!(rozhodni(&mut s), Volba::Potvrdena("stara01".into()));
+        // iná verzia a krabička so zberačom (najviac = 0): bez zmeny
+        let mut s = Stav { skusana: Some("nova002".into()), pokusov: 1, ..Stav::default() };
+        assert!(!s.odpust_cloveku("nova002"));
+        s.najviac = NAJVIAC_POKUSOV_BEZ_ZBERACA;
+        assert!(!s.odpust_cloveku("ina0003"));
+        assert_eq!((s.pokusov, s.studenych), (1, 0));
+    }
+
+    /// **H487:** Domov spozná potvrdenie len pre svoju verziu; bez súboru ostáva režim zo štartu.
+    #[test]
+    fn h487_potvrdenie_pre_domov() {
+        assert!(overena_z_textu("abc1234\n", "abc1234"));
+        assert!(!overena_z_textu("abc1234\n", "def5678"));
+        assert!(!overena_z_textu("", "") && !overena_z_textu("\n", ""));
+        assert_eq!(rezim_pre_obrazovku(), Rezim::ZKarty, "v skúškach beží systém z karty");
     }
 
     /// **H350:** zápis verzie z kanála je ten istý ako od zberača – verzia, ktorá tu zlyhala, sa nestiahne.

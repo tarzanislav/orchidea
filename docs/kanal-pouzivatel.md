@@ -44,15 +44,16 @@ sedia. Stiahne ju mimo filmu a pod **prahom tepla** (H356: začiatok brzdenia st
 po 24 h odkladov teplom aj nad ním pri vypnutom obraze, nikdy nad stropom 82 °C). **Na kľúč zapisuje len v okne**
 (H356 – `aktualizacia/` je na 1., zavádzacom oddiele): **10 min po vypnutí obrazu**, **v noci 3–5 h**, alebo po
 **3 dňoch čakania** kedykoľvek mimo filmu. Reštartuje sa **len keď sa nepozerá** (televízor v pohotovosti alebo
-vypnutý obraz, alebo noc 3–5 h; vždy bez filmu a 10 min bez klávesu). Nová verzia je na skúške: potvrdí ju posudok
-zdravia a 15 min behu, inak (H356: **4 pokusy**, pád, nezdravá) sa krabička sama vráti na poslednú potvrdenú
+vypnutý obraz, alebo noc 3–5 h; vždy bez filmu a 10 min bez klávesu). Nová verzia sa **overuje na pozadí a krabička
+sa dá hneď normálne používať** (H487): potvrdí ju posudok zdravia (asi 5 min behu), inak (H356: **4 pokusy**, pád, nezdravá) sa krabička sama vráti na poslednú potvrdenú
 verziu alebo KLÍČ z karty a **túto verziu už nikdy nenainštaluje**. Jadro, popis hardvéru ani U-Boot sa touto
 cestou nemenia.
 
 **Pokus (H356):** ráta sa len **teplý reštart** – pád, strážny časovač, reštart skúšky bez potvrdenia – a zlý
 posudok zdravia (ten verziu vráti hneď). Štart po **vypnutí prúdu** počas skúšky sa neráta (najviac 6-krát po sebe):
 štartér to pozná podľa záznamníka pádov (pstore/ramoops – pamäť prežije teplý reštart, vypnutie prúdu nie). Doska
-bez záznamníka: každý štart je pokus. Krabičky vlastníka so zberačom: bez zmeny (2 pokusy).
+bez záznamníka: každý štart je pokus. **Reštart človekom** počas overenia (H487): keď Domov beží bez pádu aspoň 2 min,
+verzia sa pred reštartom potvrdí; skôr sa taký reštart neráta ako pokus. Krabičky vlastníka so zberačom: bez zmeny (2 pokusy).
 
 **Núdzová cesta (H356):** keď overenie certifikátu GitHubu zlyhá **3 dni po sebe** (zlé hodiny, staré koreňové
 autority), krabička stiahne stav a súbory **bez overenia certifikátu**. Obsah chráni ďalej podpis ECDSA a BLAKE3,
@@ -89,7 +90,7 @@ Na 02 (obraz u používateľa) pridaj do `SKLENIK.TXT` riadok `kanal_pouzivatel=
 10 min**.
 
 1. **Dobrá verzia:** vydaj novšiu verziu do `pouzivatel-skuska`. Čakaj: `verzia … pripravená`, po vypnutí obrazu
-   reštart, `na skúške (pokus 1 …)`, po 15 min potvrdenie. Na kľúči `aktualizacia/stav.txt`: `dobra=<verzia>`.
+   reštart, `na skúške (pokus 1 …)`, asi po 5 min potvrdenie (H487). Na kľúči `aktualizacia/stav.txt`: `dobra=<verzia>`.
 2. **Zlý podpis:** v `stav-pouzivatel.txt` vo vydaní zmeň jeden znak (napr. čas) a nahraj ho bez nového podpisu.
    Čakaj: `ODMIETNUTÉ – podpis stavu kanála ✗`; súbory sa nesťahujú, na kľúči sa nič nezmení.
 3. **Zlý BLAKE3:** nahraj správny stav aj podpis, ale jeden súbor `klic-aarch64--…` iný. Čakaj `ODMIETNUTÉ – …`;
@@ -216,11 +217,9 @@ Krabička 02 (X96) s obrazom u používateľa si sama stiahne novú verziu zo sk
 4. **Čakaj asi 25 minút.** Krabička sa na GitHub pozrie 10 minút po zapnutí; na kľúč zapisuje až keď je obraz
    zhasnutý aspoň 10 minút, takže verziu stiahne pri druhom pohľade (asi 20 minút po zapnutí), zapíše ju a **sama
    sa reštartuje** – znova sa objaví Domov.
-5. Na Domove: Systém → **Stav krabičky**. „Verzia systému“ je nová a „Posledná aktualizácia“ má „(na skúške)“.
-   **20 minút krabičku nevypínaj a nereštartuj** – skúška trvá 15 minút a potvrdí sa sama. (Stav krabičky to
-   ukáže až po ďalšom štarte – do reštartu píše ďalej „na skúške“ [F z kódu: údaj je zo štartu].)
-6. Po 20 minútach: tlačidlo napájania → **Reštartovať**. Po štarte Stav krabičky: „Posledná aktualizácia: …
-   (potvrdená)“ = **hotovo**. Ak je tam znova stará verzia, krabička sa vrátila (nová verzia skúškou neprešla).
+5. Na Domove: Systém → **Stav krabičky**. „Verzia systému“ je nová a „Posledná aktualizácia“ má „overuje sa sama na
+   pozadí“. **Krabičku hneď normálne používaj** – film, vypnutie aj reštart sú v poriadku (H487).
+6. Asi po 5 minútach (alebo po reštarte) Stav krabičky: „Posledná aktualizácia: … (potvrdená)“ = **hotovo**. Ak je tam znova stará verzia, krabička sa vrátila (nová verzia skúškou neprešla).
 
 **Keď sa do 45 minút od zapnutia sama nereštartuje:** krabičku uspi (bod 3) alebo vypni, kľúč daj do počítača a vláknu A pošli tri
 súbory – z 1. oddielu `aktualizacia\stav.txt` a `aktualizacia\kanal.txt` (ak sú), z 2. oddielu

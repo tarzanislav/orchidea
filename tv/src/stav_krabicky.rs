@@ -114,7 +114,7 @@ pub enum Aktualizacia {
     ZKarty,
     /// potvrdená aktualizácia (verzia)
     Potvrdena(String),
-    /// aktualizácia na skúške (verzia)
+    /// nová verzia sa ešte overuje na pozadí (H487 – človek ju normálne používa)
     NaSkuske(String),
 }
 

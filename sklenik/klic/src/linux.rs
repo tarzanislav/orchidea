@@ -7107,11 +7107,9 @@ pub fn spusti() {
                 } else {
                     domov_bezi_od = None;
                 }
-                crate::aktualizacia::domov_stabilny(
-                    domov_bezi_od.is_some_and(|t| {
-                        t.elapsed().as_secs_f64() >= crate::zdravie_verzie::DOMOV_STABILNE_S
-                    }),
-                );
+                let stabilne = Duration::from_secs_f64(crate::zdravie_verzie::DOMOV_STABILNE_S);
+                let stabilny = domov_bezi_od.is_some_and(|t| t.elapsed() >= stabilne);
+                crate::aktualizacia::domov_stabilny(stabilny, tv_domov.pady_domova());
                 if crate::aktualizacia::zdravie_sa_posudzuje() {
                     // H482: pri tichom štarte Domov bez podmienky HDMI (beží aj v pohotovosti)
                     let (bezi, pady) = (tv_domov.domov_pre_robota(), tv_domov.pady_domova());

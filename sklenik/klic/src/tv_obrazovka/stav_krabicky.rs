@@ -46,7 +46,6 @@ struct Pevne {
     doska: String,
     obraz: Option<ObrazStavu>,
     zvuk: Option<CestaZvuku>,
-    aktualizacia: Aktualizacia,
     uloziska: Vec<Ulozisko>,
 }
 
@@ -189,18 +188,7 @@ impl Pevne {
             sklenik_karta::ZvukVystup::Stereo => CestaZvuku::Stereo,
             sklenik_karta::ZvukVystup::PriechodVypnuty => CestaZvuku::BezPriechodu,
         });
-        let aktualizacia = match crate::aktualizacia::rezim() {
-            crate::aktualizacia::Rezim::ZKarty => Aktualizacia::ZKarty,
-            crate::aktualizacia::Rezim::Potvrdena(v) => Aktualizacia::Potvrdena(v),
-            // 27. 12.: po potvrdení na karte už „potvrdená“ (nie „na skúške“ až do reštartu)
-            crate::aktualizacia::Rezim::NaSkuske { verzia, .. }
-                if crate::aktualizacia::potvrdena_na_karte() =>
-            {
-                Aktualizacia::Potvrdena(verzia)
-            }
-            crate::aktualizacia::Rezim::NaSkuske { verzia, .. } => Aktualizacia::NaSkuske(verzia),
-        };
-        Pevne { krabicka, doska, obraz, zvuk, aktualizacia, uloziska: Vec::new() }
+        Pevne { krabicka, doska, obraz, zvuk, uloziska: Vec::new() }
     }
 }
 
@@ -233,6 +221,16 @@ fn instalacia() -> Option<InstalaciaStavu> {
         Tlacidlo::Nainstalovat(_) => InstalaciaStavu::Nainstalovat,
         Tlacidlo::Stiahnut(_) => InstalaciaStavu::Stiahnut,
     })
+}
+
+/// Posledná aktualizácia – pri každej obnove znova: verzia sa potvrdí na pozadí, kým je obrazovka otvorená (H487).
+fn aktualizacia() -> Aktualizacia {
+    use crate::aktualizacia::Rezim;
+    match crate::aktualizacia::rezim_pre_obrazovku() {
+        Rezim::ZKarty => Aktualizacia::ZKarty,
+        Rezim::Potvrdena(v) => Aktualizacia::Potvrdena(v),
+        Rezim::NaSkuske { verzia, .. } => Aktualizacia::NaSkuske(verzia),
+    }
 }
 
 /// Živé údaje (každých [`OBNOVA`]) spolu s pevnými.
@@ -281,7 +279,7 @@ fn udaje(p: &Pevne, volby: &VolbyTv) -> UdajeStavu {
         siet,
         obraz: p.obraz,
         zvuk: p.zvuk,
-        aktualizacia: p.aktualizacia.clone(),
+        aktualizacia: aktualizacia(),
         instalacia: instalacia(),
         teploty,
         vytazenia,

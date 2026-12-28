@@ -90,7 +90,13 @@ fn model_riadky_zatvorenie_a_zmena_udajov() {
     assert_eq!(hodnota("stav.verzia"), "");
     let a = s.riadky_aktualizacii(Jazyk::Sk);
     assert_eq!(a[0], ("stav.verzia", "12. 12. 2026 11:07 · abcdef1".to_string()));
-    assert_eq!(a[1], ("stav.aktualizacia", "abcdef1 (na skúške)".to_string()));
+    assert_eq!(
+        a[1],
+        (
+            "stav.aktualizacia",
+            "abcdef1 – overuje sa sama na pozadí, krabičku normálne používajte".to_string()
+        )
+    );
     // nepripojená sieť bez adresy; teplota mimo rozsahu snímača sa vynechá
     let mut u = udaje_plne();
     u.siet =
