@@ -63,8 +63,9 @@ fn oblast((sirka, vyska): (u32, u32), v_rohu: bool) -> Option<Obdlznik> {
         return Some(Obdlznik { x: 0, y: 0, sirka, vyska });
     }
     let (s, v) = ((sirka / 3).max(1), (sirka / 3 * 9 / 16).max(1));
-    let od_kraja = |cele: u32, cast: u32| (cele.saturating_sub(cast + 32)).cast_signed();
-    Some(Obdlznik { x: od_kraja(sirka, s), y: od_kraja(vyska, v), sirka: s, vyska: v })
+    let od_kraja = |cele: u32, cast: u32, okraj: u32| cele.saturating_sub(cast + okraj).cast_signed();
+    // dole ostane miesto na ovládanie
+    Some(Obdlznik { x: od_kraja(sirka, s, 32), y: od_kraja(vyska, v, 200), sirka: s, vyska: v })
 }
 
 impl Program {

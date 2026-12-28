@@ -177,8 +177,9 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         let (okno, popis, pole) = (s.okno(), s.popis(), s.prve_pole());
         self.nahraj(s, pole.is_some()).map_err(chyba)?;
         self.odovzdaj(okno, &popis, pole).map_err(chyba)?;
-        self.druhe = pole.map(|p| (p.druhe(), okno, popis));
-        Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
+        // bez grafickej karty by dvojnásobok snímok zaťažil procesor naplno: stačí jedno pole, zuby na hranách nie sú
+        self.druhe = pole.filter(|_| !self.g.softverova).map(|p| (p.druhe(), okno, popis));
+        Ok(if self.druhe.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
 
     fn ukaz_druhe_pole(&mut self) -> std::result::Result<bool, String> {
