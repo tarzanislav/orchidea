@@ -30,15 +30,15 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions – klávesy len dopĺňajú tlačidlá vo vnútri -->
 <div class="vyber" bind:this={koren} onkeydown={klaves}>
-  <button class="tl" class:plny={viac && vybrane.length} aria-expanded={otvorene} aria-haspopup="true" onclick={() => (otvorene = !otvorene)}>
+  <button type="button" class="tl" class:plny={viac && vybrane.length} aria-expanded={otvorene} aria-haspopup="true" onclick={() => (otvorene = !otvorene)}>
     {#if popis}<span class="menovka">{nazov}{zhrnutie ? ':' : ''}</span>{/if}{#if zhrnutie}<span class="jeden">{zhrnutie}</span>{:else if !popis}{nazov}{/if}<Ikona meno="dole" v={15} />
   </button>
   {#if otvorene}
     <div class="ponuka posuv" class:vpravo role="group" aria-label={nazov}>
       {#each m as x (x.id)}
-        <button aria-pressed={vybrane.includes(x.id)} onclick={() => klik(x.id)}><i class:viac><Ikona meno="fajka" v={16} /></i><span>{x.text}{#if x.pod}<small>{x.pod}</small>{/if}</span></button>
+        <button type="button" aria-pressed={vybrane.includes(x.id)} onclick={() => klik(x.id)}><i class:viac><Ikona meno="fajka" v={16} /></i><span>{x.text}{#if x.pod}<small>{x.pod}</small>{/if}</span></button>
       {/each}
-      {#if viac && vybrane.length}<button class="zrus" onclick={() => zmen([])}><i></i><span>Zrušiť výber</span></button>{/if}
+      {#if viac && vybrane.length}<button type="button" class="zrus" onclick={() => zmen([])}><i></i><span>Zrušiť výber</span></button>{/if}
     </div>
   {/if}
 </div>

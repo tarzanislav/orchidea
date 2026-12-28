@@ -116,6 +116,7 @@ export const KATEGORIE: Record<'film' | 'serial', [string, (t: Titul) => boolean
 }
 /** Je titul v danom zdroji (hlavnom alebo druhom)? */
 export const vZdroji = (t: Titul, z: Titul['zdroj']) => t.zdroj === z || t.aj?.zdroj === z
+export const poctom = (n: number) => `${n} ${n === 1 ? 'titul' : n > 1 && n < 5 ? 'tituly' : 'titulov'}`
 export const titul = (id: string) => tituly.find((x) => x.id === id)!
 
 export const diely = [

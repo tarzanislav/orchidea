@@ -122,7 +122,7 @@
     {:else if app.stranka === 'tvorba'}<Tvorba />
     {:else if app.stranka === 'stahovanie'}<Stahovanie />
     {:else if app.stranka === 'nastavenia'}<Nastavenia />
-    {:else}{#key app.stranka}<Kniznica co={app.stranka} />{/key}{/if}
+    {:else}{#key app.stranka + app.tematicky}<Kniznica co={app.stranka} />{/key}{/if}
   </main>
   {#if app.hra && !app.velky}<Lista />{/if}
   {#if app.uzke}<Karty druh="spodok" />{/if}

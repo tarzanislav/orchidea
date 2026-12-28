@@ -6,18 +6,21 @@
   import Prazdne from '../komponenty/Prazdne.svelte'
   import Vyber from '../komponenty/Vyber.svelte'
   import { S } from '../lib/slovnik'
-  import { app, cisty, hrajTitul, otvor, oznam, type Stranka } from '../lib/stav.svelte'
+  import { app, chod, cisty, hrajTitul, otvor, oznam, titulyTematickeho, type Stranka } from '../lib/stav.svelte'
+  import { obdobieText } from '../lib/tematicke'
   import { KATEGORIE, podrobnosti, tituly, vZdroji, type Titul } from '../lib/udaje'
   let { co }: { co: Stranka } = $props()
   type Filtre = { druh: string[]; zaner: string[]; krajina: string[]; zvuk: string[]; titulky: string[]; jazyk: string[] }
   const ZIADNE: Filtre = { druh: [], zaner: [], krajina: [], zvuk: [], titulky: [], jazyk: [] }
   const K = (t: Titul) => vZdroji(t, 'Kinovna')
   // svelte-ignore state_referenced_locally – stránka sa pri zmene výberu vytvorí nanovo
+  const tem = co === 'tematicky' ? app.tematicke.find((z) => z.id === app.tematicky) : undefined
+  // svelte-ignore state_referenced_locally
   const [nadpis, patri] = ({
     tvfilmy: ['Filmy', (t) => t.druh === 'film' && vZdroji(t, 'IPTV')], tvserialy: ['Seriály', (t) => t.druh === 'serial' && vZdroji(t, 'IPTV')],
     filmy: ['Filmy', (t) => t.druh === 'film' && K(t)], serialy: ['Seriály', (t) => t.druh === 'serial' && K(t)], nahodny: ['Náhodný výber', K],
     rozpozerane: ['Rozpozerané', (t) => !!t.priebeh && K(t)], oblubene: ['Obľúbené', (t) => app.oblubeneTituly.includes(t.id)], chcem: ['Chcem vidieť', (t) => app.chcem.includes(t.id)],
-    rozpravky: ['Rozprávky', (t) => t.zoznam === 'rozpravky'], fond: ['Zlatý fond CZ/SK', (t) => t.zoznam === 'fond'], silvester: ['Silvester', (t) => K(t) && /Komédia|Hudobný/.test(t.zaner.join())],
+    tematicky: [tem?.nazov ?? '', (t) => !!tem && titulyTematickeho(tem).includes(t)],
   } as Partial<Record<Stranka, [string, (t: Titul) => boolean]>>)[co]!
   // svelte-ignore state_referenced_locally
   const iptv = co === 'tvfilmy' || co === 'tvserialy', nahodny = co === 'nahodny', druh = co === 'tvserialy' ? 'serial' : 'film'
@@ -25,7 +28,7 @@
   const VELKE = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 
   // svelte-ignore state_referenced_locally
-  const kresba = ({ silvester: 'silvester', rozpravky: 'rozpravka', fond: 'film' } as Partial<Record<Stranka, string>>)[co]
+  const kresba = tem?.kresba
   let radenie = $state('pridane')
   let f = $state<Filtre>({ ...ZIADNE })
   let pocet = $state(10)
@@ -65,7 +68,8 @@
 
 <div class="stranka" class:s-pismenami={pismena.length > 1}>
   <div class="hlava">
-    {#if kresba && app.ano.kresby}<Kresba meno={kresba} v={76} />{/if}<h1>{iptv && app.kategoria[druh] !== 'Všetky' ? app.kategoria[druh] : nadpis}</h1><span class="tlmene cisla">{nahodny ? '' : zoznam.length}</span><span class="volno"></span>
+    {#if kresba && app.ano.kresby}<Kresba meno={kresba} v={76} />{/if}<h1>{iptv && app.kategoria[druh] !== 'Všetky' ? app.kategoria[druh] : nadpis}</h1><span class="tlmene cisla">{nahodny ? '' : zoznam.length}</span>{#if tem}<span class="tlmene">{tem.kedy.druh === 'stale' ? 'po celý rok' : `ukazuje sa ${obdobieText(tem.kedy)}`}</span>{/if}<span class="volno"></span>
+    {#if tem?.z}<button class="tl tiche" onclick={() => { chod('zoznamy', { zoznam: tem.z!, robim: 'udaje' }) }}><Ikona meno="nastavenia" v={18} />Upraviť</button>{/if}
     {#if nahodny}
       <button class="tl hlavne" onclick={() => losov++}><Ikona meno="kocka" v={18} />Ďalšie návrhy</button>
     {:else}

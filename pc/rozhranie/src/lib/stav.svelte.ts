@@ -1,6 +1,7 @@
 import { tick } from 'svelte'
 import { modulStranky, type Modul, type Stranka } from './moduly'
 import type { Paleta, Scena } from './scena'
+import { VEREJNE, plati, type Tematicky } from './tematicke'
 import { albumy, stanice, diely, titul, tituly, ulohy, type Album, type Stanica, type Titul, type Uloha } from './udaje'
 
 export type { Modul, Stranka }
@@ -47,8 +48,16 @@ export const app = $state({
   pozrete: tituly.filter((t) => t.videl).map((t) => t.id) as string[],
   zoznamy: [{ nazov: 'Na chalupu', tituly: ['hory', 'pole', 'd2', 'd15'] }, { nazov: 'S deťmi', tituly: ['pole', 'd6', 'd13', 'd23', 'hory'] }, { nazov: 'Severské', tituly: ['lad', 'd1', 'd7'] }],
   zoznam: null as string | null,
+  /** Tematické zoznamy: verejné aj vlastné. Vypnuté jednotlivo sú v `vypnuteZoznamy`, celý blok vypína `ano.tematicke`. */
+  tematicke: [...VEREJNE] as Tematicky[],
+  tematicky: '',
+  vypnuteZoznamy: [] as string[],
+  /** Otvorený krok úkonu Urobiť tematický zoznam. */
+  robim: '' as '' | 'udaje' | 'kontrola',
+  /** Uverejniť zoznam pre všetkých smie len vlastník; ostatní túto voľbu nevidia. */
+  vlastnik: true,
   riadkyDomova: riadky(['pokracovat', 'Pokračovať'], ['tv', 'Práve v televízii'], ['nove', 'Novinky'], ['hudba', 'Na počúvanie']),
-  riadkyKinovne: riadky(['pokracovat', 'Pokračovať'], ['dalsie', 'Ďalšie diely'], ['filmy', 'Novo pridané filmy'], ['serialy', 'Novo pridané seriály'], ['silvester', 'Silvester'], ['chcem', 'Chcem vidieť'], ['fond', 'Zlatý fond CZ/SK'], ['rozpravky', 'Rozprávky']),
+  riadkyKinovne: riadky(['pokracovat', 'Pokračovať'], ['dalsie', 'Ďalšie diely'], ['filmy', 'Novo pridané filmy'], ['serialy', 'Novo pridané seriály'], ['chcem', 'Chcem vidieť'], ['tematicke', 'Tematické zoznamy']),
   /** Stav prehrávača v ukážke: obraz hrá, načítava sa, alebo zdroj neodpovedá. */
   video: 'hra' as 'hra' | 'nacitava' | 'chyba',
   /** Čo je v prehrávači otvorené vpravo. */
@@ -62,7 +71,7 @@ export const app = $state({
   skupinaProgramu: 'Môj program',
   zobrazenie: 'stlpce' as 'stlpce' | 'temy' | 'zoznam',
   /** Čo sa má ukazovať a robiť (Nastavenia, Čo zobraziť). Vypnuté sa ani nepočíta. */
-  ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, histra: false },
+  ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, tematicke: true, histra: false },
   chcem: ['orchidarium', 'hory'] as string[],
   sprava: '',
 })
@@ -87,8 +96,8 @@ export function prechod(zmen: () => void, y?: number) {
 }
 export function zobraz(z: Partial<Pick<typeof app, 'pohlad' | 'velkost'>>) { Object.assign(app, z); for (const [k, h] of Object.entries(z)) pamat.pis(k, String(h)) }
 export const zvacsi = (velky: boolean, okienko = app.okienko) => prechod(() => Object.assign(app, { velky, okienko }))
-function ukaz(stranka: Stranka, detail: Titul | null, album: Album | null, y: number) {
-  prechod(() => Object.assign(app, { stranka, detail, album, hladanie: false, velky: false, prelet: '' }), y)
+function ukaz(stranka: Stranka, detail: Titul | null, album: Album | null, y: number, navyse: Partial<typeof app> = {}) {
+  prechod(() => Object.assign(app, { stranka, robim: '', detail, album, hladanie: false, velky: false, prelet: '', ...navyse }), y)
 }
 const odkialHladam: Partial<Record<Modul, Stranka>> = {}
 /** Hľadanie z ľavej ponuky: výsledky sa ukážu hneď pri písaní, zmazanie vráti pôvodnú stránku. */
@@ -99,11 +108,20 @@ export function hladaj(text: string) {
   else if (text.trim()) app.detail = null
   else if (app.stranka === vysledky) app.stranka = odkialHladam[m] ?? (m === 'kinovna' ? 'prehlad' : 'ziva')
 }
-export function chod(s: Stranka) {
+/** `navyse` sa nastaví až s novou stránkou, aby stará počas prechodu ostala, aká bola. */
+export function chod(s: Stranka, navyse?: Partial<typeof app>) {
   if (s !== 'tvhladat' && s !== 'knhladat') app.hladane = ''
   zapamataj()
-  ukaz(s, null, null, 0)
+  ukaz(s, null, null, 0, navyse)
 }
+/** Tituly tematického zoznamu, ktoré v knižnici naozaj sú. */
+export function titulyTematickeho(z: Tematicky): Titul[] {
+  const id = z.z ? app.zoznamy.find((x) => x.nazov === z.z)?.tituly : z.tituly
+  return tituly.filter((t) => (id ? id.includes(t.id) : t.zoznam === z.id))
+}
+/** Zoznamy v ponuke: dnes platia, nie sú vypnuté a majú aspoň jeden titul. Zlatý fond a Rozprávky sú vždy dole. */
+export const platneZoznamy = () => (app.ano.tematicke ? app.tematicke.filter((z) => !app.vypnuteZoznamy.includes(z.id) && plati(z.kedy) && titulyTematickeho(z).length).sort((a, b) => +!!dole(a) - +!!dole(b)) : [])
+const dole = (z: Tematicky) => !z.z && z.kedy.druh === 'stale'
 /** Prepne modul a vráti ho presne tam, kde ostal. Druhé kliknutie na otvorený modul ide na jeho začiatok. */
 export function prepni(m: Modul, prva: Stranka) {
   const bol = modul(), p = pamatModulov.get(m)

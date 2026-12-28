@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { app, chod, hladaj, modul, rad, rychlost } from '../lib/stav.svelte'
+  import { app, chod, hladaj, modul, platneZoznamy, rad, rychlost, titulyTematickeho } from '../lib/stav.svelte'
   import { def, type Stranka } from '../lib/moduly'
   import { tok } from '../lib/slovnik'
   import { KATEGORIE, POVODNE, stanice, tituly, vZdroji } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
   import Kvet from './Kvet.svelte'
+  const tematicke = $derived(platneZoznamy())
   const casti = $derived(def(modul()).menu)
   const bezi = $derived(rad.bezi ? rad.ulohy.filter((u) => u.stav === 'stahuje') : [])
   const vrade = $derived(rad.ulohy.filter((u) => u.stav !== 'hotove').length)
@@ -42,6 +43,10 @@
         {/each}
       </ul>
     {/each}
+    {#if modul() === 'kinovna' && tematicke.length}
+      <h2>Tematické zoznamy</h2>
+      <ul>{#each tematicke as z (z.id)}<li><button aria-current={app.stranka === 'tematicky' && app.tematicky === z.id ? 'page' : undefined} onclick={() => chod('tematicky', { tematicky: z.id })} title={z.nazov}><Ikona meno={z.ikona ?? 'iskra'} v={21} /><span>{z.nazov}</span><small class="cisla">{titulyTematickeho(z).length}</small></button></li>{/each}</ul>
+    {/if}
     {#if druh || stanicove}
       <div class="kat sirsie">
         <h2>Kategórie</h2>

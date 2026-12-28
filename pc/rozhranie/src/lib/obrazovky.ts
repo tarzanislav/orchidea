@@ -1,9 +1,10 @@
 import { app, chod, hladaj, hraj, hrajDiel, hrajStanicu, hrajTitul, otvor, pohyb, type Stranka } from './stav.svelte'
+import { VEREJNE } from './tematicke'
 import { stanice, titul } from './udaje'
 /** Obrazovky klikacieho návrhu v poradí, v akom sa schvaľujú. V skutočnom programe tento súbor nie je. */
 export interface Obrazovka { cast: string; nazov: string; co: string; ukaz: () => void }
 function cisto(s: Stranka, x: Partial<typeof app> = {}) {
-  Object.assign(app, { hra: null, velky: false, detail: null, album: null, hladanie: false, okienko: true, bocne: '', video: 'hra', hladane: '', zobrazenie: 'stlpce', skupinaProgramu: 'Môj program', zoznam: null, skupina: 'Všetky', kategoria: { film: 'Všetky', serial: 'Všetky' }, ucty: { iptv: true, kinovna: true }, ...x })
+  Object.assign(app, { hra: null, velky: false, detail: null, album: null, hladanie: false, okienko: true, bocne: '', video: 'hra', hladane: '', zobrazenie: 'stlpce', skupinaProgramu: 'Môj program', zoznam: null, robim: '', tematicke: [...VEREJNE], skupina: 'Všetky', kategoria: { film: 'Všetky', serial: 'Všetky' }, ucty: { iptv: true, kinovna: true }, ...x })
   app.posledne = {}
   chod(s)
 }
@@ -25,7 +26,7 @@ export const obrazovky: Obrazovka[] = [
   { cast: 'Domov', nazov: 'Domov', co: 'Pokračovanie, televízia, novinky a hudba. Usporiadať zmení poradie riadkov.', ukaz: () => cisto('domov') },
   { cast: 'Domov', nazov: 'Domov pri prvom spustení', co: 'Kým nie je nič pripojené, Domov ponúkne tri cesty.', ukaz: () => cisto('domov', { ucty: { iptv: false, kinovna: false } }) },
   { cast: 'Kinovna', nazov: 'Pripojenie Kinovny', co: 'Najprv kódom, druhá možnosť je meno a heslo. Je to len ukážka, nepíš sem skutočné údaje.', ukaz: () => cisto('prehlad', { ucty: { iptv: true, kinovna: false } }) },
-  { cast: 'Kinovna', nazov: 'Prehľad', co: 'Pokračovanie, ďalšie diely, novinky a sezónny zoznam. Usporiadať mení riadky.', ukaz: () => cisto('prehlad') },
+  { cast: 'Kinovna', nazov: 'Prehľad', co: 'Pokračovanie, ďalšie diely, novinky a tematické zoznamy. Usporiadať mení riadky.', ukaz: () => cisto('prehlad') },
   { cast: 'Kinovna', nazov: 'Filmy a filtre', co: 'V každom filtri sa dá vybrať viac hodnôt a celý výber uložiť do Moje filtre.', ukaz: () => cisto('filmy') },
   { cast: 'Kinovna', nazov: 'Náhodný výber', co: 'Rovnaké filtre, počet návrhov 1 až 20 a tlačidlo Ďalšie návrhy.', ukaz: () => cisto('nahodny') },
   { cast: 'Kinovna', nazov: 'Moje zoznamy', co: 'Vlastné zoznamy sú rovnaké na počítači aj na krabičke.', ukaz: () => cisto('zoznamy') },
@@ -36,4 +37,6 @@ export const obrazovky: Obrazovka[] = [
   { cast: 'Pribudlo', nazov: 'Zostaviť Môj program', co: 'Klikom pridáš, ťahaním zmeníš poradie. Hviezdička v Živej TV mení ten istý zoznam.', ukaz: () => cisto('mojprogram') },
   { cast: 'Pribudlo', nazov: 'Na zhliadnutie', co: 'Odvysielané relácie sa prehrajú z archívu, na budúce program upozorní.', ukaz: () => cisto('tvpozriet', { pozriet: [{ stanica: 'orbis', od: 1140 }, { stanica: 'luna', od: 1235 }, { stanica: 'dunaj', od: 1275 }] }) },
   { cast: 'Pribudlo', nazov: 'Nastavenia, Čo zobraziť', co: 'Vypínače na jednom mieste. Skús vypnúť LÝRU alebo Plagáty a pozri sa inam.', ukaz: () => { cisto('nastavenia'); setTimeout(() => document.querySelector<HTMLElement>('[data-cast=zobrazit]')?.click(), 80) } },
+  { cast: 'Pribudlo', nazov: 'Tematický zoznam', co: 'Sezónne zoznamy sa v ponuke objavia a zmiznú podľa dátumu, Zlatý fond a Rozprávky sú tam vždy.', ukaz: () => { cisto('prehlad'); chod('tematicky', { tematicky: 'vianoce-czsk' }) } },
+  { cast: 'Pribudlo', nazov: 'Urobiť tematický zoznam', co: 'Zo zoznamu v Mojich zoznamoch: nadpis, kedy sa ukazuje a pre koho. Voľbu Pre všetkých vidí len vlastník.', ukaz: () => { cisto('zoznamy'); Object.assign(app, { zoznam: 'S deťmi', robim: 'udaje' }) } },
 ]
