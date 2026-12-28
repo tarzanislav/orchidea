@@ -25,7 +25,7 @@ button {
   font: inherit; font-weight: 600; padding: 12px 26px; border: 0; border-radius: 12px;
   background: var(--hlavna); color: #1c1429; cursor: pointer;
 }
-button.tiche { padding: 8px 14px; white-space: nowrap; background: transparent; color: var(--text); font-weight: 500; }
+button.tiche { padding: 8px 10px; white-space: nowrap; background: transparent; color: var(--text); font-weight: 500; }
 button.tiche:hover, button.tiche[aria-pressed="true"] { background: #ffffff24; }
 button.kruh { width: 48px; height: 48px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
 svg { width: 24px; height: 24px; fill: currentColor; }
@@ -33,7 +33,7 @@ svg { width: 24px; height: 24px; fill: currentColor; }
 
 #lista {
   position: fixed; left: 20px; right: 20px; bottom: 20px; padding: 10px 16px; border-radius: 18px;
-  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; align-items: center;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; align-items: center;
   background: var(--sklo); transition: opacity .2s;
 }
 body.prazdna #lista { display: none; }
@@ -42,9 +42,9 @@ body.ticho #lista, body.ticho #udaje { opacity: 0; pointer-events: none; }
 #os { flex: 1; min-width: 120px; }
 #zalom { flex-basis: 100%; height: 0; }
 #hlas { display: flex; align-items: center; gap: 10px; margin-right: auto; }
-#hlasitost { width: 110px; }
+#hlasitost { width: 90px; }
 input[type="range"] { accent-color: var(--hlavna); cursor: pointer; height: 28px; }
-select { font: inherit; max-width: 190px; padding: 6px 8px; border-radius: 10px; border: 0; background: #33264a; color: var(--text); }
+select { font: inherit; max-width: 150px; padding: 6px 8px; border-radius: 10px; border: 0; background: #33264a; color: var(--text); }
 
 #udaje {
   position: fixed; left: 20px; top: 20px; padding: 14px 18px; border-radius: 14px; background: var(--sklo);
@@ -66,7 +66,7 @@ dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabul
 }
 #text-dole { bottom: 7vh; transition: bottom .2s; }
 #text-hore { top: 6vh; }
-body:not(.ticho) #text-dole { bottom: calc(7vh + 116px); }
+body:not(.ticho) #text-dole { bottom: max(7vh, calc(var(--lista, 116px) + 40px)); }
 body.prazdna .titulok { display: none; }
 
 @media (max-width: 1080px) { #zvuky { display: none; } }

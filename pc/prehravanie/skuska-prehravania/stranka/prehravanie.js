@@ -61,6 +61,8 @@ function stav(novy) {
   $('u-zvuk').textContent = s.podteceni
   kresli()
   titulky()
+  // titulky musia byť nad ovládaním, nech má koľkokoľvek riadkov
+  document.documentElement.style.setProperty('--lista', `${$('lista').offsetHeight}px`)
   if (s.stav !== posledny) zobud()
   posledny = s.stav
 }
