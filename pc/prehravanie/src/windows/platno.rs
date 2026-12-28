@@ -2,12 +2,12 @@
 //! **Plátno prehrávača**: snímku z dekodéra nakreslí do plochy pod stránkou a odovzdá obrazovke.
 
 use super::grafika::Grafika;
-use super::h264::SnimkaKarty;
+use super::karta::{SnimkaKarty, Vlastnosti};
 use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
-use crate::farby::Hlbka;
+use crate::farby::{Hlbka, je_hdr10};
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
 use crate::vystup::{Platno, Ukazane};
@@ -31,28 +31,17 @@ pub enum Snimka {
 }
 
 impl Snimka {
-    /// Viditeľná časť dekódovaného obrazu: vľavo, hore, šírka, výška.
-    fn okno(&self) -> [u32; 4] {
+    fn vlastnosti(&self) -> Vlastnosti {
         match self {
-            Self::Karta(s) => s.okno(),
-            Self::Pamat(s) => [0, 0, s.sirka, s.vyska],
+            Self::Karta(s) => s.vlastnosti,
+            Self::Pamat(s) => Vlastnosti {
+                okno: [0, 0, s.sirka, s.vyska],
+                popis: s.popis,
+                hlbka: Hlbka::Osem,
+                horne_skor: s.polia,
+                hdr: None,
+            },
         }
-    }
-
-    fn popis(&self) -> PopisObrazu {
-        match self {
-            Self::Karta(s) => s.popis(),
-            Self::Pamat(s) => s.popis,
-        }
-    }
-
-    /// Ktoré pole sa ukáže prvé; `None` = obraz nie je prekladaný.
-    fn prve_pole(&self) -> Option<Pole> {
-        let horne = match self {
-            Self::Karta(s) => s.horne_skor(),
-            Self::Pamat(s) => s.polia,
-        };
-        horne.map(|h| if h { Pole::Horne } else { Pole::Dolne })
     }
 }
 
@@ -104,13 +93,17 @@ impl PlatnoPlochy {
             Snimka::Karta(s) => (true, (s.karta.zadanie().sirka, s.karta.zadanie().vyska)),
             Snimka::Pamat(s) => (false, (s.sirka, s.vyska)),
         };
-        let hlbka = Hlbka::Osem;
+        let vlastnosti = s.vlastnosti();
+        let hlbka = vlastnosti.hlbka;
         let v = match self.video.take().filter(|v| v.sedi(kartou, rozmer, hlbka)) {
             Some(v) => v,
             None if kartou => KresleneVideo::z_karty(&self.kreslenie, rozmer, hlbka)?,
             None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
         };
         let v = self.video.insert(v);
+        if let Some(h) = vlastnosti.hdr.filter(|_| je_hdr10(&vlastnosti.popis)) {
+            v.nastav_hdr(h)?;
+        }
         match s {
             Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
             Snimka::Pamat(s) => {
@@ -195,8 +188,10 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
             return Ok(Ukazane::Nie);
         }
         // polia rozkladá program karty; keď karta nie je, dvojnásobok snímok by procesor nestihol
-        let pole = s.prve_pole().filter(|_| !self.g.softverova);
-        let (okno, popis) = (s.okno(), s.popis());
+        let Vlastnosti { okno, popis, horne_skor, .. } = s.vlastnosti();
+        let pole = horne_skor
+            .filter(|_| !self.g.softverova)
+            .map(|horne| if horne { Pole::Horne } else { Pole::Dolne });
         self.nahraj(s, pole.is_some()).map_err(chyba)?;
         self.odovzdaj(okno, &popis, pole).map_err(chyba)?;
         self.druhe = pole.map(|p| (p.druhe(), okno, popis));

@@ -7,6 +7,8 @@ pub mod cas;
 pub mod dekoder;
 pub mod grafika;
 pub mod h264;
+pub mod hevc;
+pub mod karta;
 pub mod moznosti;
 pub mod obraz;
 pub mod platno;

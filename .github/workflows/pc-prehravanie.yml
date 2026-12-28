@@ -15,6 +15,11 @@ on:
       - "media/**"
       - ".github/workflows/pc-prehravanie.yml"
   workflow_dispatch:
+    inputs:
+      skuska_obrazu:
+        description: "Spustiť aj hotovú skúšku „video pod rozhraním“"
+        type: boolean
+        default: false
 
 concurrency:
   group: pc-prehravanie-${{ github.ref }}
@@ -98,10 +103,10 @@ jobs:
           cargo test --locked --workspace
           cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko -- -D warnings
 
-  # Skúška „video pod rozhraním“ je hotová; znova sa spúšťa len ručne.
+  # Skúška „video pod rozhraním“ je hotová; znova sa spúšťa len ručne a výslovne.
   skuska:
     name: skúška obrazu – zostavenie a beh
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.skuska_obrazu
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:

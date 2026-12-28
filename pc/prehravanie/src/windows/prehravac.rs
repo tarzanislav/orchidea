@@ -7,6 +7,8 @@ use super::budik::{Budik, Prebudenie, Zvonec};
 use super::cas;
 use super::grafika::Grafika;
 use super::h264::DekoderH264;
+use super::hevc::DekoderHevc;
+use super::karta::SnimkaKarty;
 use super::platno::{PlatnoPlochy, Snimka};
 use super::plocha::Plocha;
 use super::zvuk::{Com, Rezim, ZvukovkaWindows};
@@ -97,7 +99,7 @@ impl Drop for Prehravac {
 
 /// Dekodér karty alebo procesora s rovnakým výstupom.
 enum Dekoduje {
-    Karta(Box<DekoderH264>),
+    Karta(Box<dyn Dekodovac<Snimka = SnimkaKarty>>),
     Procesor(Box<SoftverH264>),
 }
 
@@ -167,15 +169,18 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let (g, z, karta) = (n.grafika.clone(), zvonec.clone(), n.karta && !n.grafika.softverova);
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
         let (g, z) = (g.clone(), z.clone());
+        // najprv karta, potom procesor; ten vie len H.264
         let kartou = karta && zlyhalo == 0;
-        if tok != TokVidea::H264 || zlyhalo > u32::from(karta) {
-            return Err("tento druh obrazu program zatiaľ nevie prehrať".into());
-        }
-        let vyrob = move || {
-            Ok(if kartou {
-                Dekoduje::Karta(Box::new(DekoderH264::novy(&g)))
-            } else {
-                Dekoduje::Procesor(Box::default())
+        let vyrob = match tok {
+            TokVidea::H264 if zlyhalo <= u32::from(karta) => kartou,
+            TokVidea::Hevc if kartou => true,
+            _ => return Err("tento druh obrazu program na tomto počítači zatiaľ nevie prehrať".into()),
+        };
+        let vyrob = move || -> Result<Dekoduje, String> {
+            Ok(match (vyrob, tok) {
+                (true, TokVidea::Hevc) => Dekoduje::Karta(Box::new(DekoderHevc::novy(&g))),
+                (true, _) => Dekoduje::Karta(Box::new(DekoderH264::novy(&g))),
+                (false, _) => Dekoduje::Procesor(Box::default()),
             })
         };
         Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()))

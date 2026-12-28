@@ -107,7 +107,7 @@ macro_rules! bajty {
         }
     )*};
 }
-bajty!(ObrazH264, MaticeH264, RezKratky);
+bajty!(ObrazH264, MaticeH264, RezKratky, crate::dxva_hevc::ObrazHevc, crate::dxva_hevc::MaticeHevc);
 
 /// Parametre obrazu. `miesto` dá poradie snímky v poli textúr; `cislo` je nenulové poradové číslo obrazu.
 /// `None`, keď aktuálna snímka miesto nemá.
