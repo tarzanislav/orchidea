@@ -136,6 +136,29 @@ fn priame_stiahnutie_ts_do_mkv() {
 }
 
 #[test]
+fn subor_ktory_pribudol_pocas_stahovania_sa_neprepise() {
+    let ts = Arc::new(prud(6));
+    let t = ts.clone();
+    let s = Server::spusti(move |p, _| Odpoved::s_rozsahom(&t, p.range.as_deref()));
+    let kam = priecinok("neprepise");
+    let plan = plan_ts(&s, "/movie/u/p/1.ts");
+    let cudzi = kam.join("Skúšobný film (2026).mkv");
+    let pribudne = |u: &Udalost| {
+        if matches!(u, Udalost::Pokrok { .. }) {
+            std::fs::write(&cudzi, "môj súbor").unwrap();
+        }
+        false
+    };
+    let b = spusti(&mut Klient::novy(), &plan, &kam, &volby(), Some(&pribudne), &bez_pauzy());
+    let h = b.vysledok.expect("sťahovanie");
+    assert_eq!(std::fs::read_to_string(&cudzi).unwrap(), "môj súbor");
+    assert_eq!(h.subor, kam.join("Skúšobný film (2026) (2).mkv"));
+    assert_eq!(std::fs::read(&h.subor).unwrap(), ocakavane(&ts, &plan, &volby()));
+    assert_eq!(subory(&kam).len(), 2, "dočasné súbory zmazané");
+    let _ = std::fs::remove_dir_all(&kam);
+}
+
+#[test]
 fn prerusenie_v_polovici_a_pokracovanie_s_range() {
     let ts = Arc::new(prud(6));
     let t = ts.clone();
