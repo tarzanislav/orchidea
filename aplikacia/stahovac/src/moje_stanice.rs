@@ -319,6 +319,11 @@ impl MojeStanice {
         self.cudzie = z.iter().map(|z| (z.zmenene, z.trvale())).collect();
     }
 
+    /// Večernica na tomto počítači už svoj zoznam poslala.
+    pub fn s_vecernicou(&self) -> bool {
+        self.spojene > Spojene::Nie
+    }
+
     /// Náš zoznam je na webe už od iného zariadenia. Znova sa neposiela: náš katalóg nemusí poznať všetky jeho stanice
     /// a skrátený zoznam s tým istým časom by ich ostatným počítačom zmazal.
     pub fn je_cudzi(&self) -> bool {

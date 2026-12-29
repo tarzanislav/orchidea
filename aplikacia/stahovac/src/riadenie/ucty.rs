@@ -542,8 +542,8 @@ impl Riadenie {
             &najdi,
             &popis,
         );
-        // stanice, ktoré sa podľa mena nenašli, môže nájsť katalóg trvalých označení
-        let treba_katalog = m.zoznam().stanice.iter().any(|s| s.id.is_none() && s.id_stanice.is_some());
+        // Večernica dostane stanice s trvalým označením; to má len katalóg, ktorý nájde aj stanice s iným menom
+        let treba_katalog = self.testovaci || m.s_vecernicou();
         self.moje_stanice = m;
         if treba_katalog && !self.katalog_vyziadany {
             self.katalog_vyziadany = true;

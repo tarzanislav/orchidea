@@ -252,7 +252,18 @@ impl Riadenie {
             ("stav", stav.into()),
             ("kedy", kedy.map_or(Json::Null, Json::from)),
             ("ponuka", volitelny(self.vymena.ponuka().as_deref())),
+            ("vecernica", self.vecernica_v_teste().map_or(Json::Null, Json::from)),
         ])
+    }
+
+    /// Kedy Večernica v testovacom režime naposledy zapísala do spoločného priečinka (sekundy od roku 1970).
+    fn vecernica_v_teste(&self) -> Option<i64> {
+        [crate::tituly::JEJ_SUBOR, crate::moje_stanice::JEJ_SUBOR]
+            .iter()
+            .filter_map(|m| self.nastavenia.na_stiahnutie.join(m).metadata().ok()?.modified().ok())
+            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs().try_into().ok())
+            .max()
+            .filter(|_| self.testovaci)
     }
 
     pub(super) fn prikaz_vymeny(&mut self, co: &str, a: &str, b: &str) -> Result<Json, String> {

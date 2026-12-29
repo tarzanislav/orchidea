@@ -223,6 +223,8 @@ impl Riadenie {
                 self.oblubene
                     .uloz(&self.priecinok)
                     .map_err(|e| format!("Obľúbené sa nepodarilo uložiť ({e})."))?;
+                // Večernica sa to dozvie hneď, nie až pri ďalšej pravidelnej kontrole priečinka
+                self.vecernica_kedy = None;
                 Ok(ano.into())
             }
             // Môj program naraz a v poradí, v akom ho človek zostavil
@@ -239,6 +241,7 @@ impl Riadenie {
                 self.oblubene
                     .uloz(&self.priecinok)
                     .map_err(|e| format!("Môj program sa nepodarilo uložiť ({e})."))?;
+                self.vecernica_kedy = None;
                 Ok(Json::Null)
             }
             "prihlas" => self.most_prihlas(&text("server"), &text("meno"), &text("heslo")),

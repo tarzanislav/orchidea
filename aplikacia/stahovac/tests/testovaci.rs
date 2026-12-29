@@ -243,6 +243,54 @@ fn bez(r: &mut Riadenie, ms: u64) {
     }
 }
 
+/// Večernica na tom istom počítači: v testovacom režime sa programy prepoja samy cez priečinok na disku, bez servera
+/// a bez jediného zadaného údaja.
+#[test]
+fn vecernica_na_tom_istom_pocitaci() {
+    let s = Server::spusti(iptv);
+    let mut r = program("vecernica", &s, true);
+    let spolocny = std::env::temp_dir()
+        .join(format!("orchidea-testovaci-vecernica-{}", std::process::id()))
+        .join("test/na-stiahnutie");
+    assert!(spolocny.is_dir(), "priečinok, ktorý pozná aj Večernica");
+    assert!(r.most(NASTAVENIA).contains(r#""vecernica":null"#));
+
+    // čo označí Večernica, je o chvíľu tu
+    let zapis = |meno: &str, t: String| std::fs::write(spolocny.join(meno), t).unwrap();
+    let kedy = teraz();
+    zapis(
+        "stav-titulov-vecernica.json",
+        format!(
+            r#"{{"format":"stav-titulov","verzia":1,"program":"vecernica","zariadenie":"v1v1v1v1","tituly":[{{"druh":"film","klucTitulu":"papierova lod|1994","nazov":"Papierová loď","rok":1994,"pozrete":{{"ano":true,"zmenene":{kedy}}}}}]}}"#
+        ),
+    );
+    zapis(
+        "moje-stanice-vecernica.json",
+        format!(
+            r#"{{"format":"moje-stanice","verzia":1,"zmenene":{kedy},"stanice":[{{"stanica":"b","idStanice":"sk.dvojka","nazovStanice":"Druhá skúšobná"}}]}}"#
+        ),
+    );
+    let o = cakaj(&mut r, r#"{"prikaz":"vod_zoznam","druh":"film"}"#, r#""pozrete":true"#);
+    assert_eq!(o.matches(r#""pozrete":true"#).count(), 1);
+    cakaj(&mut r, r#"{"prikaz":"stav"}"#, r#""moje_stanice":"2""#);
+    assert!(!r.most(NASTAVENIA).contains(r#""vecernica":null"#));
+
+    // a naopak: bez servera, najneskôr o pár sekúnd
+    r.most(r#"{"prikaz":"vod_oznac","kluc":"f5","co":"pozrete","ano":true}"#);
+    r.most(r#"{"prikaz":"oblubena","stanica":"x1"}"#);
+    let od = Instant::now();
+    let nase = |m: &str| std::fs::read_to_string(spolocny.join(m)).unwrap_or_default();
+    while !(nase("stav-titulov-orchidea.json").contains("Kalná voda")
+        && nase("moje-stanice-orchidea.json").contains("sk.jednotka"))
+    {
+        assert!(od.elapsed() < Duration::from_secs(5), "ORCHIDEA svoje označenia nezapísala");
+        r.spracuj();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!r.vymena().zapnuta());
+    r.pri_zatvoreni();
+}
+
 #[test]
 fn dva_testovacie_programy() {
     const ADRESA: &str = "https://dva.priklad.test";

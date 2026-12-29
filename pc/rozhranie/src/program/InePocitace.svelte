@@ -4,7 +4,7 @@
   import { prikaz } from './most'
   import { app, kedy, oznam } from './stav.svelte'
   let { v, zmena }: { v: Vymena; zmena: () => Promise<void> } = $props()
-  let adresa = $state(''), kod = $state(''), pozvanka = $state(''), ukaz = $state(''), mazat = $state(false), vypnut = $state(false)
+  let adresa = $state(''), kod = $state(''), pozvanka = $state(''), ukaz = $state(''), mazat = $state(false), vypnut = $state(false), cezInternet = $state(false)
   const zapnuta = $derived(v.stav !== 'vypnuta')
   $effect(() => { if (!zapnuta) { ukaz = ''; mazat = false; vypnut = false } })
   const cas = $derived(v.kedy ? kedy(v.kedy) : '')
@@ -25,8 +25,15 @@
   async function kopiruj() { try { await navigator.clipboard.writeText(ukaz); oznam('Pozvánka je skopírovaná.') } catch { oznam('Označ text pozvánky a skopíruj ho cez Ctrl+C.') } }
 </script>
 
+{#if app.stav?.testovaci}
+<section><h2>Večernica</h2>
+  <div class="riadok"><span><b>Večernica na tomto počítači</b>{#if v.vecernica}<small class="ma"><Ikona meno="fajka" v={15} />Prepojená, naposledy sa ozvala {kedy(v.vecernica)}</small>{:else}<small>Zapni testovací režim aj vo Večernici. Programy sa prepoja samy, nič nezadávaš.</small>{/if}</span></div>
+</section>
+{/if}
 <section><h2>Iné počítače</h2>
-  {#if !zapnuta}
+  {#if !zapnuta && app.stav?.testovaci && !cezInternet}
+    <div class="riadok"><span><b>Skúška medzi dvoma počítačmi</b><small>Na jednom počítači ju netreba</small></span><button class="tl" onclick={() => (cezInternet = true)}>Ukázať</button></div>
+  {:else if !zapnuta}
     <p class="riadok pozn"><span>Synchronizácia je vypnutá, kým ju nezapneš. Program potom posiela zoznam tvojich TV staníc a to, čo si videl, stiahol alebo chceš vidieť, a ukáže ti to isté z iných počítačov. Údaje zašifruje v tomto počítači, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.{#if app.stav?.testovaci} <b>V testovacom režime sa posielajú len vymyslené údaje.</b>{/if}</span></p>
     {#if v.ponuka}
       <div class="riadok"><span><b>Na tomto počítači už synchronizuje iný program</b><small>Napríklad Večernica. Pripojí sa aj ORCHIDEA? Kód netreba opisovať. Služba: {v.ponuka}</small></span>
@@ -54,7 +61,7 @@
 
 <style>
   section { max-width: 940px; margin-bottom: 26px; } h2 { margin-bottom: 10px; }
-  .riadok { display: flex; align-items: center; gap: 24px; padding: 14px 18px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); min-height: 66px; } h2 + .riadok { border-radius: 14px 14px 0 0; } .riadok:last-child { border-radius: 0 0 14px 14px; }
+  .riadok { display: flex; align-items: center; gap: 24px; padding: 14px 18px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); min-height: 66px; } h2 + .riadok { border-radius: 14px 14px 0 0; } .riadok:last-child { border-radius: 0 0 14px 14px; } h2 + .riadok:last-child { border-radius: 14px; }
   .riadok > span { flex: 1; } .riadok b { display: block; font-weight: 680; } small { display: block; font-size: 14px; color: var(--text-2); } .pozn { min-height: 0; font-size: 14px; color: var(--text-2); }
   .ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; }
   .polia { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .polia input { width: 250px; height: 38px; padding: 0 13px; border: 1.5px solid var(--ciara-2); border-radius: 10px; background: var(--pozadie); } #vymena-kod { width: 170px; }
