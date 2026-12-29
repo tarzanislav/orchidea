@@ -33,6 +33,18 @@ pub enum Snimka {
     Pamat(SnimkaPamate),
 }
 
+impl From<SnimkaKarty> for Snimka {
+    fn from(s: SnimkaKarty) -> Self {
+        Self::Karta(s)
+    }
+}
+
+impl From<SnimkaPamate> for Snimka {
+    fn from(s: SnimkaPamate) -> Self {
+        Self::Pamat(s)
+    }
+}
+
 impl Snimka {
     fn vlastnosti(&self) -> Vlastnosti {
         match self {

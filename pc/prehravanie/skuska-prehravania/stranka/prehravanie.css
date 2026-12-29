@@ -44,6 +44,7 @@ body.skusa #karta h2 { display: block !important; margin: 0; font-size: 26px; }
 #k-zoznam li { display: grid; grid-template-columns: 11em 1fr; gap: 12px; padding: 5px 0; }
 #k-zoznam span { color: var(--tichy); }
 #k-zoznam li.zle b { color: #ffb4a8; }
+#k-zoznam li.ktora { display: block; padding-top: 14px; font-weight: 600; }
 
 #lista {
   position: fixed; left: 20px; right: 20px; bottom: 20px; padding: 10px 16px; border-radius: 18px;

@@ -13,7 +13,7 @@ license = "Apache-2.0"
 publish = false
 
 [features]
-# umelé toky na skúšku dekódovania grafickou kartou; do bežného programu nepatria
+# umelé toky (310 kB) na skúšku dekódovania grafickou kartou; bez nich dekóduje len procesor
 ukazky = []
 
 [dependencies]

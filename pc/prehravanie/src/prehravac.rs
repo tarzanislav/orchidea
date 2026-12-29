@@ -102,6 +102,8 @@ pub struct Stav {
     pub praca: Praca,
     /// obraz dekóduje grafická karta, nie procesor
     pub dekoduje_karta: bool,
+    /// prečo film z grafickej karty prevzal procesor; výsledok skúšky karty potom treba zabudnúť a zopakovať
+    pub karta_zlyhala: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -732,6 +734,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             let (ns, paketov) = b.dekoder.as_ref().map_or((0, 0), Dekoder::praca);
             s.pocty.dekodovanie_us = ns / 1_000 / paketov.max(1);
             s.dekoduje_karta = b.dekoder.as_ref().is_some_and(Dekoder::kartou);
+            s.karta_zlyhala = b.dekoder.as_ref().and_then(Dekoder::karta_zlyhala);
             s.pocty.podteceni = b.prud.as_ref().map_or(0, |p| p.podteceni());
         }
         s

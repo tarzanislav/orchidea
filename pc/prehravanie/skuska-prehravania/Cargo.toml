@@ -9,8 +9,7 @@ license = "Apache-2.0"
 publish = false
 
 [features]
-# Skúška dekódovania grafickou kartou: pribudne tlačidlo s ukážkami a karta dekóduje aj film. Kým nie je dekódovanie
-# kartou overené podľa špecifikácie, taký program sa ľuďom nedáva.
+# Skúška dekódovania grafickou kartou: pribudne tlačidlo s ukážkami a film dekóduje karta, ak v nich prešla.
 karta = ["orchidea-prehravanie/ukazky"]
 
 [build-dependencies]

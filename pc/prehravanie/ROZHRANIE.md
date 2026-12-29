@@ -144,7 +144,7 @@ p.prikaz(Prikaz::Pozastav(true));
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
   `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms),
-  `dekoduje_karta` a `praca` (čas po častiach, počet zobudení).
+  `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
 - **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:
@@ -158,6 +158,15 @@ p.prikaz(Prikaz::Pozastav(true));
 - **Plocha** musí zaniknúť až po prehrávači a na vlákne okna.
 - **Grafická karta môže počas filmu zmiznúť** (aktualizácia ovládača, odpojený dok). Prehrávač si obraz vytvorí znova
   sám, zvuk hrá ďalej; program nerobí nič, `Plocha` ostáva tá istá. `grafika` z `Nastavenia` potom už neplatí.
+- **`karta: KartaVie`** = čo smie dekódovať grafická karta. Program to nezisťuje podľa značky: na začiatku zavolá mimo
+  vlákna okna `windows::skuska_karty::zisti(&subor)` (balík s vlastnosťou `ukazky`). Karta pritom dekóduje desať krátkych
+  umelých ukážok a musí dať presne rovnaké snímky. Trvá to len prvýkrát a po výmene karty alebo ovládača, výsledok je
+  v súbore, ktorý určí program. Kým výsledok nie je, použiť `KartaVie::default()`, dekóduje procesor.
+- **Keď karta pri filme zlyhá,** procesor zopakuje dekódovanie od poslednej kľúčovej snímky a nadviaže na tom istom
+  mieste; zvuk sa nepreruší. Dôvod je v `Stav.karta_zlyhala`: program vtedy zmaže súbor s výsledkom, aby sa karta pri
+  ďalšom spustení vyskúšala znova. HEVC procesor zatiaľ nevie, hrá potom len zvuk a stav to povie.
+- **Skúška všetkých kariet** (`skuska_karty::vsetky`) dá pre každú kartu a ukážku `Vysledok`: `Zhodne` (v poriadku),
+  `Nevie`, `Nezhodne` (iný obraz) alebo `Chyba` (zlyhala). Na ne nadviaže kontrola počítača.
 - **Obraz, ktorý program nevie,** dielo nezastaví: hrá zvuk a dôvod je v `Stav.upozornenie`.
 
 | Z tabuľky príkazov | Stav |
@@ -168,6 +177,6 @@ p.prikaz(Prikaz::Pozastav(true));
 | `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
 | `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
 | titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí sám; VobSub z DVD ešte nie. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
-| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); grafická karta je napísaná, čaká na overenie; HEVC ešte nie |
+| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC grafickou kartou napísané podľa špecifikácie, čakajú na skúšku na skutočnej karte |
 
 Vzor celého zapojenia je `skuska-prehravania/src/okno.rs`.

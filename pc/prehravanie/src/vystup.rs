@@ -121,6 +121,10 @@ pub trait Dekoder {
     fn kartou(&self) -> bool {
         false
     }
+    /// Prečo film z grafickej karty prevzal procesor, ak sa to stalo.
+    fn karta_zlyhala(&self) -> Option<String> {
+        None
+    }
     /// Prečo dekódovanie skončilo, ak sa už nedá pokračovať.
     fn zlyhal(&self) -> Option<String>;
 }

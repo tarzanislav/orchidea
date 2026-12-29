@@ -2,16 +2,18 @@
 //! **Údaje pre dekodér grafickej karty** (DXVA) z obrazu pripraveného balíkom `h264`.
 //!
 //! Rozloženie štruktúr určuje rozhranie Windows; skúšky ho porovnávajú s číslami z prekladača jazyka C. Význam polí,
-//! ktoré majú meno prvku syntaxe, dáva norma ITU-T H.264.
-//!
-//! Miesta označené **\[H\]** treba potvrdiť podľa „DirectX Video Acceleration Specification for H.264/AVC Decoding“
-//! skôr, než program dostane človek.
+//! ktoré majú meno prvku syntaxe, dáva norma ITU-T H.264; ostatné „DirectX Video Acceleration Specification for
+//! H.264/AVC Decoding“ (Microsoft, 2010). Čísla častí pri poliach sú z tohto dokumentu.
 
 use orchidea_h264::hw::ObrazHw;
 use orchidea_h264::parametre::TypPoc;
 
 /// Neobsadená položka zoznamu referencií.
 const NIC: u8 = 0xff;
+/// Obsadená položka, ktorá nemá plochu (3.2): snímka chýba v toku, ale číslovanie referencií s ňou počíta.
+const BEZ_PLOCHY: u8 = 0x7f;
+/// `Reserved16Bits`: údaje zodpovedajú konečnej verzii špecifikácie (4.2).
+const KONECNA_VERZIA: u16 = 3;
 /// Bity v `polia`.
 mod bit {
     pub const POLE: u16 = 1;
@@ -133,14 +135,16 @@ pub fn obraz_h264(o: &ObrazHw, miesto: impl Fn(u32) -> Option<u8>, cislo: u32) -
     let mut cisla_referencii = [0; 16];
     let (mut pouzite_polia, mut neexistuju) = (0, 0);
     let mut i = 0;
-    for r in &o.referencie {
-        // chýbajúca snímka nemá obsah, ale číslovanie referencií ju potrebuje; ukazuje na miesto aktuálnej [H]
-        let Some(m) = miesto(r.id).or_else(|| r.neexistuje.then(|| miesto(o.id)).flatten()) else { continue };
+    // obsadená položka musí mať aspoň jedno pole „použité ako predloha“ (4.2, poznámky na konci)
+    for r in o.referencie.iter().filter(|r| r.polia != [false; 2]) {
+        let plocha = if r.neexistuje { Some(BEZ_PLOCHY) } else { miesto(r.id) };
+        let Some(m) = plocha else { continue };
         if i == 16 {
             break;
         }
         referencie[i] = (m & 0x7f) | u8::from(r.dlhodoba) << 7;
-        poc_referencii[i] = r.poc;
+        // poradie poľa, ktoré už nie je predlohou, musí byť 0
+        poc_referencii[i] = std::array::from_fn(|k| if r.polia[k] { r.poc[k] } else { 0 });
         cisla_referencii[i] = r.cislo as u16;
         pouzite_polia |= (u32::from(r.polia[0]) | u32::from(r.polia[1]) << 1) << (2 * i);
         neexistuju |= u16::from(r.neexistuje) << i;
@@ -160,7 +164,7 @@ pub fn obraz_h264(o: &ObrazHw, miesto: impl Fn(u32) -> Option<u8>, cislo: u32) -
         polia,
         hlbka_jasu_8: s.bity_jasu.saturating_sub(8) as u8,
         hlbka_farby_8: s.bity_farby.saturating_sub(8) as u8,
-        rezerva: 3, // [H] hodnota, ktorou sa hlási dodržiavanie konečnej verzie špecifikácie
+        rezerva: KONECNA_VERZIA,
         cislo,
         referencie,
         poc: match o.pole {
@@ -172,7 +176,8 @@ pub fn obraz_h264(o: &ObrazHw, miesto: impl Fn(u32) -> Option<u8>, cislo: u32) -
         qs_26: (p.qs - 26) as i8,
         posun_qp_cb: p.posun_qp_farby[0] as i8,
         posun_qp_cr: p.posun_qp_farby[1] as i8,
-        pokracovanie: 1, // [H] nasledujúce polia sú platné
+        // nasledujúce polia sú platné
+        pokracovanie: 1,
         qp_26: (p.qp - 26) as i8,
         referencii_l0_1: p.referencii[0].saturating_sub(1) as u8,
         referencii_l1_1: p.referencii[1].saturating_sub(1) as u8,
@@ -198,7 +203,7 @@ pub fn obraz_h264(o: &ObrazHw, miesto: impl Fn(u32) -> Option<u8>, cislo: u32) -
     })
 }
 
-/// Matice kvantovania v poradí, v akom sú v toku (cik-cak) \[H\]; ploché majú všade 16.
+/// Matice kvantovania v poradí, v akom sú v toku (cik-cak, 5.2); posielajú sa vždy, ploché majú všade 16.
 pub fn matice_h264(o: &ObrazHw) -> MaticeH264 {
     match o.matice() {
         Some(m) => MaticeH264 { m4: m.m4, m8: [m.m8[0], m.m8[1]] },
@@ -206,7 +211,7 @@ pub fn matice_h264(o: &ObrazHw) -> MaticeH264 {
     }
 }
 
-/// Zásobník toku sa zarovnáva na toľkoto bajtov \[H\].
+/// Zásobník toku má dĺžku v násobkoch toľkoto bajtov, doplnený nulami (6.0).
 const ZAROVNANIE: usize = 128;
 
 /// Rezy obrazu za sebou, každý so štartovacím kódom, a ich poloha.
@@ -296,6 +301,24 @@ mod skusky {
         assert_eq!(obraz_h264(o1, |_| None, 2).map(|p| p.aktualny), None);
         assert_eq!(p.bajty().len(), 1040);
         assert_eq!(p.bajty()[0], (o1.sps.sirka_mb - 1) as u8);
+    }
+
+    /// Predloha s jedným použitým poľom, chýbajúca snímka a snímka, ktorá už predlohou nie je.
+    #[test]
+    fn neuplne_predlohy() {
+        let o = obrazy(include_bytes!("../../../h264-dekoder/skusky/mini_h.264"));
+        let mut x = o[1].clone();
+        let r = x.referencie[0];
+        x.referencie = vec![r; 4];
+        x.referencie[0].polia = [false; 2];
+        (x.referencie[1].polia, x.referencie[1].poc) = ([false, true], [40, 41]);
+        (x.referencie[2].neexistuje, x.referencie[2].cislo) = (true, 9);
+        let p = obraz_h264(&x, |id| Some(id as u8 + 5), 2).unwrap();
+        let (r, poc, cisla) = (p.referencie, p.poc_referencii, p.cisla_referencii);
+        assert_eq!((r[0], poc[0]), (5, [0, 41]));
+        assert_eq!((r[1], cisla[1]), (BEZ_PLOCHY, 9));
+        assert_eq!((r[2], r[3], poc[3]), (5, NIC, [0, 0]));
+        assert_eq!(({ p.pouzite_polia }, { p.neexistuju }), (0b11_11_10, 0b010));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //! používajú krabičky s hardvérovým dekodérom.
 //!
 //! Rozloženie štruktúr určuje rozhranie Windows; skúšky ho porovnávajú s číslami z prekladača jazyka C. Polia majú
-//! význam prvkov syntaxe normy ITU-T H.265. Miesta označené **\[H\]** treba potvrdiť podľa „DirectX Video Acceleration
-//! Specification for HEVC“ skôr, než program dostane človek.
+//! význam prvkov syntaxe normy ITU-T H.265; ostatné opisuje „DirectX Video Acceleration Specification for HEVC“
+//! (Microsoft).
 
 use orchidea_hevc::v4l2::{
     self as v, DPB_ENTRY_LONG_TERM_REFERENCE, MaticaV4l2, ObrazV4l2, diagonalny_prechod,
@@ -176,12 +176,11 @@ pub fn obraz_hevc(o: &ObrazV4l2, miesto: impl Fn(u64) -> Option<u8>, cislo: u32)
         referencie[i] = (m & 0x7f) | u8::from(r.flags & DPB_ENTRY_LONG_TERM_REFERENCE != 0) << 7;
         poc_referencii[i] = r.pic_order_cnt_val;
     }
+    // sada smie ukazovať len na obsadené položky a medzi nimi nesmie byť medzera
     let sada = |z: &[u8], n: u8| -> [u8; 8] {
-        std::array::from_fn(|i| {
-            let r = z.get(i).filter(|_| i < usize::from(n)).copied().unwrap_or(NIC);
-            // snímka bez miesta nesmie byť v sade
-            if referencie.get(usize::from(r)).is_some_and(|&m| m != NIC) { r } else { NIC }
-        })
+        let obsadena = |r: &&u8| referencie.get(usize::from(**r)).is_some_and(|&m| m != NIC);
+        let mut platne = z.iter().take(usize::from(n)).filter(obsadena);
+        std::array::from_fn(|_| platne.next().copied().unwrap_or(NIC))
     };
     Some(ObrazHevc {
         sirka_min_cb: s.pic_width_in_luma_samples >> log2_min_cb,
@@ -228,7 +227,8 @@ pub fn obraz_hevc(o: &ObrazV4l2, miesto: impl Fn(u64) -> Option<u8>, cislo: u32)
     })
 }
 
-/// Matice kvantovania v poradí, v akom idú v toku (uhlopriečne) \[H\]; príprava ich dáva po riadkoch.
+/// Matice kvantovania v poradí, v akom idú v toku (uhlopriečne, `ScalingList` normy); príprava ich dáva po riadkoch.
+/// Posielajú sa, len keď ich tok používa.
 pub fn matice_hevc(m: &MaticaV4l2) -> MaticeHevc {
     let (d4, d8) = (diagonalny_prechod(4), diagonalny_prechod(8));
     let m4 = |z: &[u8; 16]| std::array::from_fn(|i| z[d4[i].1 * 4 + d4[i].0]);

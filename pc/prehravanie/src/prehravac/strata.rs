@@ -44,7 +44,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.zlyhaj(Porucha::Trvala("grafická karta opakovane prestáva pracovať".into()));
                 return false;
             }
-            let zlyhal = |d: &D| d.zlyhal().is_some();
+            let zlyhal = |d: &D| d.zlyhal().or_else(|| d.karta_zlyhala()).is_some();
             if kolko >= PODOZRIVE && self.beh.as_ref().and_then(|b| b.dekoder.as_ref()).is_some_and(zlyhal) {
                 self.zlyhalo += 1;
             }

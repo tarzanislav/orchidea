@@ -62,7 +62,8 @@ function stav(novy) {
   const ms = (x) => `${(x ?? 0).toFixed(1).replace('.', ',')} ms`
   $('u-dekodovanie').textContent = ms(s.dekodovanie_ms)
   $('u-kreslenie').textContent = ms(s.kreslenie_ms)
-  $('u-dekoduje').textContent = !s.obraz ? '–' : s.dekoduje_karta ? 'grafická karta' : 'procesor'
+  const zaloha = s.karta_zlyhala ? ` (karta zlyhala: ${s.karta_zlyhala})` : ''
+  $('u-dekoduje').textContent = !s.obraz ? '–' : s.dekoduje_karta ? 'grafická karta' : `procesor${zaloha}`
   const v = s.vynechania ?? []
   $('u-vynechania').hidden = !v.length
   $('u-vynechania').replaceChildren(...v.map((x) => {
@@ -145,6 +146,7 @@ $('ukaz-udaje').onclick = () => {
 // skúška grafickej karty je len v programe, ktorý ju má
 let ukazky = []
 $('karta').hidden = !window.KARTA
+if (window.KARTA) $('text').textContent = 'Vie filmy s obrazom H.264 a s vhodnou grafickou kartou aj HEVC.'
 $('k-spusti').onclick = () => {
   ukazky = []
   $('k-zoznam').replaceChildren()
@@ -154,9 +156,17 @@ $('k-spusti').onclick = () => {
   $('k-sprava').textContent = 'Skúšam, trvá to najviac minútu…'
   window.__TAURI__.core.invoke('skuska_karty')
 }
+const BEZ_KARTY = 'Počítač nemá grafickú kartu alebo jej ovládač.'
+const ktora = (u) => `${u.karta}. grafická karta${u.karta === 1 ? ' (kreslí obrazovku)' : ''}`
 /** Volá motor po každej ukážke; `null` = koniec. */
 function ukazka(u) {
   if (u) {
+    if (u.kariet > 1 && ukazky.at(-1)?.karta !== u.karta) {
+      const nadpis = document.createElement('li')
+      nadpis.className = 'ktora'
+      nadpis.textContent = ktora(u)
+      $('k-zoznam').append(nadpis)
+    }
     ukazky.push(u)
     const [riadok, meno, vysledok] = ['li', 'span', 'b'].map((x) => document.createElement(x))
     meno.textContent = u.meno
@@ -167,14 +177,20 @@ function ukazka(u) {
     riadok.scrollIntoView({ block: 'nearest' })
     return
   }
-  const dobrych = ukazky.filter((x) => x.dobre).length
-  $('k-sprava').textContent = `Hotovo: v poriadku ${dobrych} z ${ukazky.length}.`
+  const karty = Object.values(Object.groupBy(ukazky, (x) => x.karta))
+  const sucet = (k) => `v poriadku ${k.filter((x) => x.dobre).length} z ${k.length}`
+  $('k-sprava').textContent = !karty.length ? BEZ_KARTY
+    : `Hotovo: ${karty.map((k) => (karty.length > 1 ? `${k[0].karta}. karta ` : '') + sucet(k)).join(', ')}.`
   $('k-kopiruj').hidden = $('k-spat').hidden = false
   $('k-kopiruj').focus()
 }
 $('k-spat').onclick = () => document.body.classList.remove('skusa')
 $('k-kopiruj').onclick = async () => {
-  const riadky = ukazky.map((u) => `${u.meno}: ${u.vysledok}, ${u.ms.toFixed(1)} ms na snímku`)
+  const riadky = ukazky.flatMap((u, i) => [
+    ...(u.kariet > 1 && ukazky[i - 1]?.karta !== u.karta ? [ktora(u)] : []),
+    `${u.meno}: ${u.vysledok}, ${u.ms.toFixed(1)} ms na snímku`,
+  ])
+  if (!riadky.length) riadky.push(BEZ_KARTY)
   try {
     await navigator.clipboard.writeText(['ORCHIDEA – skúška grafickej karty', ...riadky].join('\n'))
     $('k-sprava').textContent = 'Výsledok je skopírovaný, stačí ho vložiť do chatu.'

@@ -8,6 +8,7 @@ use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
 use orchidea_prehravanie::citanie::Dopredu;
+use orchidea_prehravanie::karta_vie::KartaVie;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
@@ -48,6 +49,8 @@ pub struct Program {
     zataz: Mutex<Option<(Spotreba, Instant)>>,
     /// počítadlo vyťaženia karty; otvorí sa, až keď sa naň niekto spýta (`Some(None)` = systém ho nemá)
     zataz_karty: Mutex<Option<Option<ZatazKarty>>>,
+    /// v čom karta prešla skúškou; kým sa nezistí, dekóduje procesor
+    karta: Mutex<KartaVie>,
     /// stránka je načítaná a počúva
     pub pripravena: AtomicBool,
     /// obraz je zmenšený v rohu okna
@@ -116,11 +119,14 @@ impl Program {
             volby: VolbyPrehravania::default(),
             grafika: g,
             plocha: plocha.clone(),
-            // kým nie je dekódovanie grafickou kartou overené, dekóduje v bežnom programe procesor
-            karta: cfg!(feature = "karta"),
+            karta: *zamok(&self.karta),
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {
+            if s.karta_zlyhala.is_some() {
+                // pri ďalšom spustení programu sa karta vyskúša znova
+                let _ = std::fs::remove_file(udaje_programu().join(KARTA));
+            }
             let _ = o.eval(format!("stav({})", pre_stranku(&s)));
             *zamok(&stav) = s;
         })?;
@@ -207,6 +213,7 @@ fn pre_stranku(s: &Stav) -> Value {
         "dekodovanie_ms": s.pocty.dekodovanie_us as f64 / 1000.0,
         "kreslenie_ms": s.pocty.kreslenie_us as f64 / 1000.0,
         "dekoduje_karta": s.dekoduje_karta,
+        "karta_zlyhala": s.karta_zlyhala,
         "vynechania": s.vynechania.iter().rev().map(|v| json!({
             "poloha_ms": v.poloha_ns / 1_000_000,
             "snimok": v.snimok,
@@ -269,20 +276,46 @@ fn zataz(program: State<'_, Program>) -> Value {
     })
 }
 
-/// Vyskúša na umelých ukážkach dekódovanie grafickou kartou; stránka dostane výsledky po jednom, na konci `null`.
+/// Vyskúša na umelých ukážkach dekódovanie všetkými grafickými kartami; stránka dostane výsledky po jednom, na konci
+/// `null`.
 #[tauri::command]
 fn skuska_karty(okno: WebviewWindow) {
     #[cfg(feature = "karta")]
     thread::spawn(move || {
-        orchidea_prehravanie::windows::skuska_karty::vsetky(|_, u, v, ms| {
-            let dobre = matches!(v, orchidea_prehravanie::ukazky::Vysledok::Zhodne { .. });
-            let j = json!({ "meno": u.meno, "vysledok": v.to_string(), "dobre": dobre, "ms": ms });
+        let vie = orchidea_prehravanie::windows::skuska_karty::vsetky(&udaje_programu().join(KARTA), |r| {
+            let dobre = matches!(r.vysledok, orchidea_prehravanie::ukazky::Vysledok::Zhodne { .. });
+            let j = json!({
+                "karta": r.karta,
+                "kariet": r.kariet,
+                "meno": r.meno,
+                "vysledok": r.vysledok.to_string(),
+                "dobre": dobre,
+                "ms": r.ms,
+            });
             let _ = okno.eval(format!("ukazka({j})"));
         });
+        *zamok(&okno.state::<Program>().karta) = vie;
         let _ = okno.eval("ukazka(null)");
     });
     #[cfg(not(feature = "karta"))]
     drop(okno);
+}
+
+/// Priečinok s údajmi programu; nič osobné v ňom nie je.
+fn udaje_programu() -> PathBuf {
+    std::env::temp_dir().join("orchidea-skuska-prehravania")
+}
+/// Súbor, v ktorom je, čo karta vie.
+const KARTA: &str = "karta.txt";
+
+/// Pri štarte zistí, čo smie dekódovať grafická karta. Skúša ju len prvýkrát a po výmene karty alebo ovládača.
+#[cfg(feature = "karta")]
+fn zisti_kartu(app: AppHandle) {
+    thread::spawn(move || {
+        let _ = std::fs::create_dir_all(udaje_programu());
+        let vie = orchidea_prehravanie::windows::skuska_karty::zisti(&udaje_programu().join(KARTA));
+        *zamok(&app.state::<Program>().karta) = vie;
+    });
 }
 
 fn vyber(okno: &WebviewWindow) {
@@ -314,11 +347,14 @@ pub fn spusti() {
             skupina,
             zataz: Mutex::new(None),
             zataz_karty: Mutex::new(None),
+            karta: Mutex::default(),
             pripravena: AtomicBool::new(false),
             v_rohu: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![prehravac, zataz, skuska_karty])
         .setup(move |app| {
+            #[cfg(feature = "karta")]
+            zisti_kartu(app.handle().clone());
             let okno = otvor(app.handle())?;
             if let Some(b) = bez_cloveka {
                 thread::spawn(move || {
@@ -343,7 +379,7 @@ fn otvor(app: &AppHandle) -> Result<WebviewWindow, Box<dyn Error>> {
         // okno je čierne a nepriehľadné, stránka priehľadná: vidno cez ňu film, nikdy nie plochu počítača
         .background_color(Color(0, 0, 0, 0))
         .initialization_script(if cfg!(feature = "karta") { "window.KARTA = true" } else { "" })
-        .data_directory(std::env::temp_dir().join("orchidea-skuska-prehravania"))
+        .data_directory(udaje_programu())
         .on_navigation(|u| matches!(u.scheme(), "tauri" | "about") || u.host_str() == Some("tauri.localhost"))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;

@@ -4,11 +4,11 @@
 //! Rozhranie (stránka vo WebView2) je priehľadné a obraz pod ním kreslí motor cez Direct3D 11. Stránka o obraze nič
 //! nevie: pošle príkaz (prehrať, posun, hlasitosť) a dostane stav.
 //!
-//! * [`meranie`], [`umiestnenie`], [`rozlozenie`], [`miesta`], [`farby`], [`obnova`], [`dxva`]
+//! * [`meranie`], [`umiestnenie`], [`rozlozenie`], [`miesta`], [`farby`], [`obnova`], [`karta_vie`], [`dxva`]
 //!   a [`dxva_hevc`] sú čisté výpočty;
 //! * [`dekodovanie`], [`softver`] a [`prehravac`] sú vlákno dekodéra, dekódovanie procesorom a slučka prehrávača;
 //!   od systému poznajú len [`vystup`], preto sa skúšajú všade;
-//! * `ukazky` (len s vlastnosťou `ukazky`) sú umelé toky na skúšku dekódovania kartou;
+//! * `ukazky` (len s vlastnosťou `ukazky`) sú umelé toky, na ktorých sa overuje dekódovanie kartou;
 //! * `windows` sú volania systému (len vo Windows): grafická karta, plocha obrazu, premietanie snímok,
 //!   zvuk, záťaž.
 
@@ -17,6 +17,7 @@ pub mod dekodovanie;
 pub mod dxva;
 pub mod dxva_hevc;
 pub mod farby;
+pub mod karta_vie;
 pub mod meranie;
 pub mod miesta;
 pub mod obnova;

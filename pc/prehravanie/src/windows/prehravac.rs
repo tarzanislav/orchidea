@@ -8,12 +8,12 @@ use super::cas;
 use super::grafika::Grafika;
 use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
-use super::karta::SnimkaKarty;
 use super::platno::{PlatnoPlochy, Snimka, SpolocnaGrafika};
 use super::plocha::Plocha;
 use super::zataz::cas_vlakna_ns;
 use super::zvuk::{Com, Rezim, ZvukovkaWindows};
-use crate::dekodovanie::{Dekodovac, VlaknoDekodera};
+use crate::dekodovanie::{Dekodovac, Dvojica, Ktorykolvek, Snimky, VlaknoDekodera, Vyroba};
+use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
 use crate::prehravac::{Faza, Povod, Slucka, Stav, Zdroj};
 use crate::softver::SoftverH264;
@@ -69,8 +69,8 @@ pub struct Nastavenie {
     pub volby: VolbyPrehravania,
     pub grafika: Grafika,
     pub plocha: Arc<Plocha>,
-    /// dekódovať grafickou kartou, keď vie; inak procesorom
-    pub karta: bool,
+    /// čo má dekódovať grafická karta (výsledok jej skúšky), ostatné procesor
+    pub karta: KartaVie,
 }
 
 /// Bežiaci prehrávač. Keď zanikne, prehrávanie skončí.
@@ -107,24 +107,14 @@ impl Drop for Prehravac {
     }
 }
 
-/// Dekodér karty alebo procesora s rovnakým výstupom.
-enum Dekoduje {
-    Karta(Box<dyn Dekodovac<Snimka = SnimkaKarty>>),
-    Procesor(Box<SoftverH264>),
-}
+/// Dekodér karty alebo procesora so spoločným druhom snímky.
+struct Ako<D>(D);
 
-fn ako<S>(z: Vec<(u64, S)>, f: fn(S) -> Snimka, von: &mut Vec<(u64, Snimka)>) {
-    von.extend(z.into_iter().map(|(id, s)| (id, f(s))));
-}
-
-impl Dekodovac for Dekoduje {
+impl<D: Dekodovac<Snimka: Into<Snimka>>> Dekodovac for Ako<D> {
     type Snimka = Snimka;
 
     fn volno(&self) -> bool {
-        match self {
-            Self::Karta(d) => d.volno(),
-            Self::Procesor(d) => d.volno(),
-        }
+        self.0.volno()
     }
 
     fn paket(
@@ -132,44 +122,24 @@ impl Dekodovac for Dekoduje {
         data: &[u8],
         id: u64,
         len_prechod: bool,
-        von: &mut Vec<(u64, Snimka)>,
+        von: &mut Snimky<Snimka>,
     ) -> Result<(), String> {
-        match self {
-            Self::Karta(d) => {
-                let mut v = Vec::new();
-                d.paket(data, id, len_prechod, &mut v)?;
-                ako(v, Snimka::Karta, von);
-            }
-            Self::Procesor(d) => {
-                let mut v = Vec::new();
-                d.paket(data, id, len_prechod, &mut v)?;
-                ako(v, Snimka::Pamat, von);
-            }
-        }
-        Ok(())
+        let mut v = Vec::new();
+        // aj pri chybe platí, čo dekodér vydal pred ňou
+        let vysledok = self.0.paket(data, id, len_prechod, &mut v);
+        von.extend(v.into_iter().map(|(id, s)| (id, s.into())));
+        vysledok
     }
 
-    fn koniec(&mut self, von: &mut Vec<(u64, Snimka)>) -> Result<(), String> {
-        match self {
-            Self::Karta(d) => {
-                let mut v = Vec::new();
-                d.koniec(&mut v)?;
-                ako(v, Snimka::Karta, von);
-            }
-            Self::Procesor(d) => {
-                let mut v = Vec::new();
-                d.koniec(&mut v)?;
-                ako(v, Snimka::Pamat, von);
-            }
-        }
-        Ok(())
+    fn koniec(&mut self, von: &mut Snimky<Snimka>) -> Result<(), String> {
+        let mut v = Vec::new();
+        let vysledok = self.0.koniec(&mut v);
+        von.extend(v.into_iter().map(|(id, s)| (id, s.into())));
+        vysledok
     }
 
     fn posun(&mut self) {
-        match self {
-            Self::Karta(d) => d.posun(),
-            Self::Procesor(d) => d.posun(),
-        }
+        self.0.posun();
     }
 }
 
@@ -180,22 +150,23 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let (spolocna, z) = (grafika.clone(), zvonec.clone());
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
         let (g, z) = (spolocna.teraz(), z.clone());
-        let karta = n.karta && !g.softverova;
-        // najprv karta, potom procesor; ten vie len H.264
-        let kartou = karta && zlyhalo == 0;
-        let vyrob = match tok {
-            TokVidea::H264 if zlyhalo <= u32::from(karta) => kartou,
-            TokVidea::Hevc if kartou => true,
+        // procesor vie len H.264; `zlyhalo` = karta nemala náhradu alebo zlyhala aj tá
+        let vie = if g.softverova || zlyhalo > 0 { KartaVie::default() } else { n.karta };
+        let zobud = move || z.zazvon();
+        let procesor = || Ok(Box::new(Ako(SoftverH264::default())) as Ktorykolvek<Snimka>);
+        let (karta, procesor): (Vyroba<Snimka>, _) = match tok {
+            TokVidea::H264 if vie.h264 => {
+                (Box::new(move || Ok(Box::new(Ako(DekoderH264::novy(&g))))), Some(Box::new(procesor) as _))
+            }
+            TokVidea::H264 if zlyhalo <= u32::from(n.karta.h264) => {
+                return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverH264::default())), zobud));
+            }
+            TokVidea::Hevc if vie.hevc || vie.hevc_desat => {
+                (Box::new(move || Ok(Box::new(Ako(DekoderHevc::novy(&g, vie))))), None)
+            }
             _ => return Err("tento druh obrazu program na tomto počítači zatiaľ nevie prehrať".into()),
         };
-        let vyrob = move || -> Result<Dekoduje, String> {
-            Ok(match (vyrob, tok) {
-                (true, TokVidea::Hevc) => Dekoduje::Karta(Box::new(DekoderHevc::novy(&g))),
-                (true, _) => Dekoduje::Karta(Box::new(DekoderH264::novy(&g))),
-                (false, _) => Dekoduje::Procesor(Box::default()),
-            })
-        };
-        Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()).s_kartou(kartou))
+        Ok(VlaknoDekodera::kartou(Dvojica { karta, procesor }, zobud))
     };
     let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone())?;
     let mut s =

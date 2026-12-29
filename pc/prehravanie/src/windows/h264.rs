@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct3D11::D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::core::Result;
 
-/// Krátky opis rezu: hlavičku rezu si karta prečíta sama (\[H\] hodnota podľa špecifikácie DXVA pre H.264).
+/// `ConfigBitstreamRaw` pre krátky opis rezu: hlavičku rezu si karta prečíta sama.
 const KRATKE_REZY: u32 = 2;
 
 /// Čo treba vedieť o snímke, kým nie je na rade.
@@ -99,6 +99,7 @@ impl DekoderH264 {
             vyska: o.sps.vyska(),
             miest: PripravaHw::miest(&o.sps) as u32,
             rezy: KRATKE_REZY,
+            zarovnanie: 16,
         })?;
         if novy {
             self.snimky.clear();

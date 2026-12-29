@@ -6,20 +6,95 @@ use super::grafika::Grafika;
 use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
 use super::karta::SnimkaKarty;
-use crate::dekodovanie::Dekodovac;
-use crate::ukazky::{Odtlacok, Rovina, UKAZKY, Ukazka, Vysledok, porovnaj};
+use crate::dekodovanie::Ktorykolvek;
+use crate::karta_vie::{KartaVie, Zapis};
+use crate::ukazky::{Odtlacok, Rovina, UKAZKY, Ukazka, Vysledok, porovnaj, vie};
+use std::path::Path;
 use std::time::Instant;
-use windows::core::{Error, Result};
+use windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice;
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
+use windows::core::{Error, Interface, Result};
 
-/// Vyskúša jednu ukážku. Každá má vlastné zariadenie: keby ju karta nezvládla, ďalšie to neovplyvní. Vráti aj trvanie
-/// jednej snímky v milisekundách (spolu s čítaním späť, prehrávanie je rýchlejšie).
-pub fn vyskusaj(u: &Ukazka) -> (Vysledok, f64) {
-    let g = match Grafika::nova() {
-        Ok(g) if g.softverova => {
-            return (Vysledok::Nevie("počítač nemá grafickú kartu alebo jej ovládač".into()), 0.0);
+/// Výsledok jednej ukážky na jednej karte.
+#[derive(Debug, Clone)]
+pub struct Riadok {
+    /// poradie karty od 1; prvá je tá, na ktorej sa kreslí
+    pub karta: usize,
+    pub kariet: usize,
+    pub meno: &'static str,
+    pub vysledok: Vysledok,
+    /// trvanie jednej snímky spolu s čítaním späť; prehrávanie je rýchlejšie
+    pub ms: f64,
+}
+
+/// Po toľkých nedokončených skúškach sa karta považuje za nespoľahlivú a dekóduje procesor.
+const NEDOKONCENYCH: u32 = 2;
+
+/// Všetky ukážky na všetkých kartách počítača (notebook máva dve); `po` dostane riadok hneď po každej. Vráti, čo vie
+/// prvá karta, a zapamätá si to v súbore `zapis`. Bez grafickej karty nepríde nič.
+pub fn vsetky(zapis: &Path, mut po: impl FnMut(Riadok)) -> KartaVie {
+    let karty = Grafika::karty();
+    let mut prva = KartaVie::default();
+    for (i, k) in karty.iter().enumerate() {
+        let v = na_karte(k, |u, vysledok, ms| {
+            po(Riadok { karta: i + 1, kariet: karty.len(), meno: u.meno, vysledok: vysledok.clone(), ms });
+        });
+        if i == 0 {
+            uloz(zapis, k, Zapis::Vie(v));
+            prva = v;
+        }
+    }
+    prva
+}
+
+/// Zistí, čo má dekódovať karta, na ktorej sa kreslí. Skúša (asi sekundu) len prvýkrát a po výmene karty alebo
+/// ovládača; výsledok je v súbore `zapis`. Volať mimo vlákna okna.
+pub fn zisti(zapis: &Path) -> KartaVie {
+    let Some(k) = Grafika::karty().into_iter().next() else { return KartaVie::default() };
+    let stare = std::fs::read_to_string(zapis).unwrap_or_default();
+    let nedokoncenych = match Zapis::precitaj(&stare, &podpis(&k)) {
+        Zapis::Vie(v) => return v,
+        Zapis::Nedokoncena(n) => n,
+        Zapis::Ziadny => 0,
+    };
+    // keby ovládač pri skúške zhadzoval celý program, nesmie sa to opakovať donekonečna; bez zápisu sa preto neskúša
+    if nedokoncenych >= NEDOKONCENYCH || !uloz(zapis, &k, Zapis::Nedokoncena(nedokoncenych + 1)) {
+        return KartaVie::default();
+    }
+    let v = na_karte(&k, |_, _, _| ());
+    uloz(zapis, &k, Zapis::Vie(v));
+    v
+}
+
+fn podpis(k: &IDXGIAdapter1) -> String {
+    Grafika::podpis(k).unwrap_or_default()
+}
+
+fn uloz(zapis: &Path, k: &IDXGIAdapter1, z: Zapis) -> bool {
+    std::fs::write(zapis, z.text(&podpis(k))).is_ok()
+}
+
+fn na_karte(k: &IDXGIAdapter1, mut po: impl FnMut(&Ukazka, &Vysledok, f64)) -> KartaVie {
+    let v: Vec<Vysledok> = UKAZKY
+        .iter()
+        .map(|u| {
+            let (v, ms) = vyskusaj(k, u);
+            po(u, &v, ms);
+            v
+        })
+        .collect();
+    vie(&v)
+}
+
+/// Každá ukážka má vlastné zariadenie: keby ju karta nezvládla, ďalšie to neovplyvní.
+fn vyskusaj(k: &IDXGIAdapter1, u: &Ukazka) -> (Vysledok, f64) {
+    let g = match Grafika::na_karte(k) {
+        Ok(g) if g.zariadenie.cast::<ID3D11VideoDevice>().is_err() => {
+            return (Vysledok::Nevie("ovládač karty nevie dekódovať video".into()), 0.0);
         }
         Ok(g) => g,
-        Err(e) => return (Vysledok::Chyba(e.to_string()), 0.0),
+        // zariadenie s podporou videa ovládač nevytvorí
+        Err(e) => return (Vysledok::Nevie(format!("ovládač karty nepodporuje video, {}", e.code())), 0.0),
     };
     let od = Instant::now();
     let v = prejdi(&g, u);
@@ -31,17 +106,12 @@ pub fn vyskusaj(u: &Ukazka) -> (Vysledok, f64) {
     (v, od.elapsed().as_secs_f64() * 1000.0 / u.pakety().len() as f64)
 }
 
-/// Všetky ukážky za sebou; `po` dostane poradie a výsledok hneď po každej.
-pub fn vsetky(mut po: impl FnMut(usize, &Ukazka, &Vysledok, f64)) {
-    for (i, u) in UKAZKY.iter().enumerate() {
-        let (v, ms) = vyskusaj(u);
-        po(i, u, &v, ms);
-    }
-}
-
 fn prejdi(g: &Grafika, u: &Ukazka) -> Vysledok {
-    let mut d: Box<dyn Dekodovac<Snimka = SnimkaKarty>> =
-        if u.hevc { Box::new(DekoderHevc::novy(g)) } else { Box::new(DekoderH264::novy(g)) };
+    let mut d: Ktorykolvek<SnimkaKarty> = if u.hevc {
+        Box::new(DekoderHevc::novy(g, KartaVie::VSETKO))
+    } else {
+        Box::new(DekoderH264::novy(g))
+    };
     let mut prislo = Vec::new();
     let mut von = Vec::new();
     let pakety = u.pakety();
@@ -93,9 +163,19 @@ mod skusky {
     /// ju karta musí odmietnuť.
     #[test]
     fn karta_sedi_alebo_nevie() {
-        vsetky(|_, u, v, ms| {
-            println!("{}: {v} ({ms:.1} ms)", u.meno);
-            assert!(matches!(v, Vysledok::Zhodne { .. } | Vysledok::Nevie(_)), "{}: {v}", u.meno);
+        let zapis = std::env::temp_dir().join(format!("orchidea-karta-{}.txt", std::process::id()));
+        println!("skutočných kariet: {}", Grafika::karty().len());
+        // nezapamätaný výsledok, prečítaný výsledok a skúška na požiadanie musia hovoriť to isté
+        let vie = (zisti(&zapis), zisti(&zapis));
+        let v = vsetky(&zapis, |r| {
+            println!("karta {} z {}, {}: {} ({:.1} ms)", r.karta, r.kariet, r.meno, r.vysledok, r.ms);
+            assert!(matches!(r.vysledok, Vysledok::Zhodne { .. } | Vysledok::Nevie(_)), "{}", r.meno);
         });
+        assert_eq!(vie, (v, v));
+        if let Some(k) = Grafika::karty().first() {
+            uloz(&zapis, k, Zapis::Nedokoncena(NEDOKONCENYCH));
+            assert_eq!(zisti(&zapis), KartaVie::default(), "opakovane nedokončená skúška");
+        }
+        let _ = std::fs::remove_file(&zapis);
     }
 }

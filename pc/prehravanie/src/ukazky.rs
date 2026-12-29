@@ -4,6 +4,7 @@
 //! Dekódovanie H.264 a HEVC je dané normou na bit presne, správna karta teda musí dať rovnaké snímky. Odtlačky vyrobil
 //! nezávislý dekodér (`nastroje/ukazky_karty.sh`); s vlastným dekodérom H.264 ich porovnáva skúška nižšie.
 
+use crate::karta_vie::KartaVie;
 use orchidea_hevc::odtlacok::{hex, md5_roviny};
 use std::fmt;
 
@@ -130,6 +131,17 @@ pub enum Vysledok {
     Chyba(String),
 }
 
+/// Druh obrazu dekóduje karta, len keď sedia všetky jeho ukážky. `v` = výsledky v poradí [`UKAZKY`].
+pub fn vie(v: &[Vysledok]) -> KartaVie {
+    let sedia = |hevc: bool, desat: bool| {
+        let mut ma = UKAZKY.iter().zip(v).filter(|(u, _)| (u.hevc, u.desat) == (hevc, desat));
+        v.len() == UKAZKY.len() && ma.all(|(_, v)| matches!(v, Vysledok::Zhodne { .. }))
+    };
+    let hevc = sedia(true, false);
+    // zložitejšie toky sú len medzi ukážkami s 8 bitmi, platia aj pre 10
+    KartaVie { h264: sedia(false, false), hevc, hevc_desat: hevc && sedia(true, true) }
+}
+
 /// Porovná snímky v poradí zobrazenia s tým, čo má vyjsť.
 pub fn porovnaj(prislo: &[Odtlacok], ma: &[Odtlacok]) -> Vysledok {
     let zle: Vec<usize> = (0..prislo.len().max(ma.len())).filter(|&i| prislo.get(i) != ma.get(i)).collect();
@@ -184,6 +196,21 @@ mod skusky {
             assert!(o.windows(2).all(|d| d[0].jas != d[1].jas), "{}: obraz sa hýbe", u.meno);
         }
         assert!(UKAZKY.iter().any(|u| u.desat));
+    }
+
+    #[test]
+    fn staci_jedna_zla_ukazka() {
+        let dobre = vec![Vysledok::Zhodne { snimok: 30 }; UKAZKY.len()];
+        assert_eq!(vie(&dobre), KartaVie::VSETKO);
+        assert_eq!(vie(&[]), KartaVie::default());
+        let bez = |i: usize| {
+            let mut v = dobre.clone();
+            v[i] = Vysledok::Nevie("skúška".into());
+            vie(&v)
+        };
+        assert_eq!(bez(2), KartaVie { h264: false, ..KartaVie::VSETKO });
+        assert_eq!(bez(6), KartaVie { h264: true, ..KartaVie::default() });
+        assert_eq!(bez(9), KartaVie { hevc_desat: false, ..KartaVie::VSETKO });
     }
 
     /// Vlastný softvérový dekodér H.264 musí dať snímky, ktorých odtlačky spravil nezávislý dekodér.

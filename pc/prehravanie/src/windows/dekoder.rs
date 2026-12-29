@@ -39,6 +39,8 @@ pub struct Zadanie {
     pub miest: u32,
     /// spôsob odovzdania rezov (`ConfigBitstreamRaw`), ktorý vieme pripraviť
     pub rezy: u32,
+    /// rozmery plôch budú násobkom tohto čísla; obraz je v ľavom hornom rohu
+    pub zarovnanie: u32,
 }
 
 pub struct Dekoder {
@@ -70,6 +72,7 @@ fn najdi_nastavenie(
         SampleHeight: z.vyska,
         OutputFormat: z.format,
     };
+    let mut ponuka = Vec::new();
     // SAFETY: platné rozhranie, výstupy sú platné premenné
     unsafe {
         if !v.CheckVideoDecoderFormat(&z.profil, z.format)?.as_bool() {
@@ -81,9 +84,11 @@ fn najdi_nastavenie(
             if n.ConfigBitstreamRaw == z.rezy && n.guidConfigBitstreamEncryption == NESIFROVANE {
                 return Ok((opis, n));
             }
+            ponuka.push(n.ConfigBitstreamRaw);
         }
     }
-    Err(Error::new(E_NOTIMPL, "karta neponúka vhodné odovzdanie rezov"))
+    let t = format!("karta neponúka odovzdanie rezov {}, len {ponuka:?}", z.rezy);
+    Err(Error::new(E_NOTIMPL, t))
 }
 
 impl Dekoder {
@@ -91,8 +96,8 @@ impl Dekoder {
         let v: ID3D11VideoDevice = g.zariadenie.cast()?;
         let (opis, nastavenie) = najdi_nastavenie(&v, &z)?;
         let t = D3D11_TEXTURE2D_DESC {
-            Width: z.sirka,
-            Height: z.vyska,
+            Width: z.sirka.next_multiple_of(z.zarovnanie),
+            Height: z.vyska.next_multiple_of(z.zarovnanie),
             MipLevels: 1,
             ArraySize: z.miest,
             Format: z.format,

@@ -8,6 +8,7 @@ use crate::dekodovanie::Dekodovac;
 use crate::dxva::{Bajty, rezy};
 use crate::dxva_hevc::{matice_hevc, obraz_hevc};
 use crate::farby::Hlbka;
+use crate::karta_vie::KartaVie;
 use orchidea_farba::hdr;
 use orchidea_hevc::PopisObrazu;
 use orchidea_hevc::hdr::MetadataSei;
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
 use windows::core::Result;
 
-/// Krátky opis rezu; pri HEVC iný nie je (\[H\] hodnota podľa špecifikácie DXVA pre HEVC).
+/// `ConfigBitstreamRaw`: krátky opis rezu, pri HEVC iný nie je.
 const KRATKE_REZY: u32 = 1;
 
 pub struct DekoderHevc {
@@ -31,6 +32,7 @@ pub struct DekoderHevc {
     snimky: HashMap<u32, Vlastnosti>,
     hdr: MetadataSei,
     chyb: u64,
+    vie: KartaVie,
 }
 
 /// Číslo snímky pre [`Pamat`]: číslo paketu, náhrady chýbajúcich snímok sa od neho líšia najvyšším bitom.
@@ -58,13 +60,15 @@ fn vlastnosti(s: &Sps, m: &MetadataSei) -> Vlastnosti {
 }
 
 impl DekoderHevc {
-    pub fn novy(g: &Grafika) -> Self {
+    /// `vie` = v čom karta prešla skúškou; iné tento dekodér odmietne.
+    pub fn novy(g: &Grafika, vie: KartaVie) -> Self {
         Self {
             priprava: PripravaV4l2::nova(),
             pamat: Pamat::nova(g),
             snimky: HashMap::new(),
             hdr: MetadataSei::default(),
             chyb: 0,
+            vie,
         }
     }
 
@@ -113,6 +117,8 @@ impl DekoderHevc {
             vyska: u32::from(s.pic_height_in_luma_samples),
             miest: u32::from(s.sps_max_dec_pic_buffering_minus1) + 2,
             rezy: KRATKE_REZY,
+            // odporúčanie špecifikácie: najväčší blok HEVC
+            zarovnanie: 64,
         })?;
         let moje = self.snimky.get(&kluc(o.id)).copied();
         if novy {
@@ -158,6 +164,9 @@ impl Dekodovac for DekoderHevc {
         if let Some(s) = self.priprava.sps_obrazu() {
             if !matches!((s.bity_jasu, s.bity_farby), (8, 8) | (10, 10)) || s.chroma_format_idc != 1 {
                 return Err("tento druh HEVC karta nevie (len 4:2:0, 8 alebo 10 bitov)".into());
+            }
+            if !(if s.bity_jasu > 8 { self.vie.hevc_desat } else { self.vie.hevc }) {
+                return Err(format!("grafická karta nevie HEVC s {} bitmi", s.bity_jasu));
             }
             self.snimky.insert(kluc(id), vlastnosti(s, &self.hdr));
         }
