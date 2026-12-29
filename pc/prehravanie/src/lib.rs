@@ -12,6 +12,7 @@
 //! * `windows` sú volania systému (len vo Windows): grafická karta, plocha obrazu, premietanie snímok,
 //!   zvuk, záťaž.
 
+pub mod citanie;
 pub mod dekodovanie;
 pub mod dxva;
 pub mod dxva_hevc;

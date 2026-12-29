@@ -62,6 +62,14 @@ function stav(novy) {
   const ms = (x) => `${(x ?? 0).toFixed(1).replace('.', ',')} ms`
   $('u-dekodovanie').textContent = ms(s.dekodovanie_ms)
   $('u-kreslenie').textContent = ms(s.kreslenie_ms)
+  $('u-dekoduje').textContent = !s.obraz ? '–' : s.dekoduje_karta ? 'grafická karta' : 'procesor'
+  const v = s.vynechania ?? []
+  $('u-vynechania').hidden = !v.length
+  $('u-vynechania').replaceChildren(...v.map((x) => {
+    const li = document.createElement('li')
+    li.textContent = `${cas(x.poloha_ms)} · ${x.snimok}× · ${x.dovod} (${x.medzera_ms} ms)`
+    return li
+  }))
   kresli()
   titulky()
   // titulky musia byť nad ovládaním, nech má koľkokoľvek riadkov
@@ -96,7 +104,13 @@ function kresli() {
 function zobud() {
   document.body.classList.remove('ticho')
   clearTimeout(skryt)
-  if (s.stav === 'hra') skryt = setTimeout(() => document.body.classList.add('ticho'), 3000)
+  if (s.stav === 'hra') {
+    skryt = setTimeout(() => {
+      document.body.classList.add('ticho')
+      rytmus()
+    }, 3000)
+  }
+  rytmus()
 }
 
 const prepni = () => posli(s.stav === 'hra' || s.stav === 'nacitava' ? 'pozastavit' : 'pokracovat')
@@ -187,14 +201,28 @@ addEventListener('keydown', (e) => {
   klaves()
 })
 
-// kým je stránka v pokoji, netreba nič prekresľovať
-setInterval(() => { if (s.stav === 'hra' && !document.body.classList.contains('ticho')) kresli() }, 250)
-setInterval(async () => {
-  if ($('udaje').hidden || document.body.classList.contains('prazdna')) return
+/** Čísla v okne Údaje: záťaž odvtedy, čo sa ukazovali naposledy. */
+async function udaje() {
   const z = await window.__TAURI__.core.invoke('zataz')
-  if (z !== null) $('u-procesor').textContent = `${z.toFixed(1).replace('.', ',')} %`
-  if (s.stav === 'hra') posli('stav')
-}, 1000)
+  const p = (x) => `${x.toFixed(1).replace('.', ',')} %`
+  if (z.procesor !== null) $('u-procesor').textContent = `${p(z.procesor)}, z toho stránka ${p(z.stranka)}`
+  $('u-karta').textContent = z.kreslenie === null
+    ? 'nemeria sa' : `kreslenie ${p(z.kreslenie)}, dekódovanie ${p(z.dekodovanie)}`
+  posli('stav')
+}
+
+// Stránka tiká, len kým je ovládanie vidno a film hrá. Skrytá stránka nerobí nič, ani keď sú údaje zapnuté.
+let hodiny = 0
+let tikov = 0
+function rytmus() {
+  const treba = s.stav === 'hra' && !document.body.classList.contains('ticho')
+  if (treba === hodiny > 0) return
+  clearInterval(hodiny)
+  hodiny = !treba ? 0 : setInterval(() => {
+    kresli()
+    if (++tikov % 4 === 0 && !$('udaje').hidden) udaje()
+  }, 250)
+}
 
 // kým sa stránka načítala, film už mohol začať
 posli('stav')

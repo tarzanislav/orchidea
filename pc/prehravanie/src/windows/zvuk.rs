@@ -11,6 +11,7 @@
 //!
 //! Prúd sa vytvára aj používa na jednom vlákne, ktoré drží [`Com`].
 
+use super::strazca_zvuku::Strazca;
 use crate::rozlozenie::Rozlozenie;
 pub use crate::vystup::ChybaZvuku;
 use crate::vystup::{Prud, Zvukovka};
@@ -195,7 +196,7 @@ pub fn najdi_vystup(rezim: Rezim) -> Vysledok<VystupZvuku> {
 }
 
 impl VystupZvuku {
-    /// Používateľ medzitým zvolil iný predvolený výstup. Stačí sa pýtať raz za sekundu.
+    /// Používateľ medzitým zvolil iný predvolený výstup. Trvá aj niekoľko milisekúnd.
     pub fn zmenil_sa(&self) -> bool {
         predvolene().and_then(|z| oznacenie(&z)).map_or(true, |id| id != self.id)
     }
@@ -428,17 +429,24 @@ pub struct ZvukovkaWindows {
     vystup: Option<VystupZvuku>,
     /// naposledy počítač nemal žiadny výstup
     ziadny: bool,
+    /// hlásenia systému o zmene výstupu; bez nich sa treba pýtať
+    strazca: Option<Strazca>,
 }
 
 impl ZvukovkaWindows {
     pub fn nova(rezim: Rezim) -> Self {
-        Self { rezim, vystup: None, ziadny: false }
+        Self { rezim, vystup: None, ziadny: false, strazca: None }
     }
 }
 
 impl Zvukovka for ZvukovkaWindows {
     fn najdi(&mut self) -> Vysledok<SchopnostiHdmi> {
         self.vystup = None;
+        if self.strazca.is_none() {
+            self.strazca = Strazca::novy().ok();
+        }
+        // čo sa zmenilo doteraz, zohľadní už toto hľadanie
+        let _ = self.strazca.as_ref().map(Strazca::zmena);
         let v = najdi_vystup(self.rezim);
         self.ziadny = matches!(v, Err(ChybaZvuku::ZiadnyVystup));
         let v = v?;
@@ -453,6 +461,9 @@ impl Zvukovka for ZvukovkaWindows {
     }
 
     fn zmenila_sa(&self) -> bool {
+        if self.strazca.as_ref().is_some_and(|s| !s.zmena()) {
+            return false;
+        }
         match &self.vystup {
             Some(v) => v.zmenil_sa(),
             // slúchadlá pripojené až počas filmu

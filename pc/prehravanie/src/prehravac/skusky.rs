@@ -2,7 +2,9 @@
 //! Slučka prehrávača s vlastným časom: umelý súbor, zvuková karta s vlastným kryštálom a obrazovka 60 Hz.
 #![allow(clippy::unwrap_used)]
 
+use super::zdrzania::Dovod;
 use super::*;
+use crate::vystup::Ukazane;
 use orchidea_jadro::{Vysledok, Zlomok};
 use orchidea_media::kontajner::{FormatKontajnera, PolohaPaketu};
 use orchidea_media::paket::Paket;
@@ -267,6 +269,8 @@ struct Hned {
     trvanie: i64,
     teraz: Rc<Cell<i64>>,
     volny_o: i64,
+    /// jedna ťažká snímka: ktorá a o koľko dlhšie trvá
+    zasekne_sa: Option<(i64, i64)>,
     dekoduju_sa: VecDeque<(i64, u64, i64)>,
 }
 
@@ -279,7 +283,8 @@ impl Dekoder for Hned {
         let n = i64::from_le_bytes(p.data[p.data.len() - 8..].try_into().unwrap());
         self.pokazeny |= self.pokazi_sa && n == 100;
         if !self.pokazeny && !(len_prechod && n % 2 == 1) {
-            self.volny_o = self.volny_o.max(self.teraz.get()) + self.trvanie;
+            let navyse = self.zasekne_sa.filter(|z| z.0 == n).map_or(0, |z| z.1);
+            self.volny_o = self.volny_o.max(self.teraz.get()) + self.trvanie + navyse;
             self.dekoduju_sa.push_back((self.volny_o, p.id, n));
         }
     }
@@ -403,11 +408,11 @@ impl Pokus {
     /// Beží, kým neprejde `ns` alebo slučka nezaspí až do udalosti.
     fn bez(&mut self, ns: i64) -> Cakanie {
         let koniec = self.teraz.get() + ns;
-        let mut c = Cakanie { najviac: Some(Duration::ZERO), obnovy: false };
+        let mut c = Cakanie { najviac: Some(Duration::ZERO), obnovy: None };
         loop {
             let t = self.teraz.get();
-            let vidno = (t / OBNOVA + 1) * OBNOVA;
-            let na_obnovu = c.obnovy.then(|| vidno - t);
+            // po ktorej obnove sa má zobudiť, aby stihol tú ďalšiu
+            let na_obnovu = c.obnovy.map(|o| (t.max(o.saturating_sub(OBNOVA + 1)) / OBNOVA + 1) * OBNOVA - t);
             let paket = self.ponahla.get().then_some(2 * MS);
             let spanok = [c.najviac.map(|d| d.as_nanos() as i64), paket].into_iter().flatten().min();
             let Some(cakaj) = [na_obnovu, spanok].into_iter().flatten().min() else {
@@ -583,7 +588,7 @@ fn samotny_zvuk_budi_malokedy() {
     x.bez(S);
     x.krokov = 0;
     let c = x.bez(4 * S);
-    assert!(!c.obnovy && x.krokov <= 20, "{} budení za 4 s", x.krokov);
+    assert!(c.obnovy.is_none() && x.krokov <= 20, "{} budení za 4 s", x.krokov);
     x.bez(6 * S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Skoncene);
     // bez výstupu sa zvuk prehrať nedá
@@ -667,6 +672,61 @@ fn textove_titulky() {
     // zvuk nie sú titulky
     x.s.vyber_titulky(Some(1), x.teraz.get());
     assert_eq!(x.s.stav(x.teraz.get()).titulky, None);
+}
+
+#[test]
+fn medzi_snimkami_spi() {
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(2 * S);
+    x.krokov = 0;
+    x.bez(5 * S);
+    // 24 snímok a dve doplnenia zvuku za sekundu, nie 60 obnov obrazovky
+    assert!(x.krokov <= 5 * 35, "{} budení za 5 s", x.krokov);
+    assert_eq!(x.s.stav(x.teraz.get()).pocty.vynechanych, 0);
+}
+
+#[test]
+fn po_zavahani_pocitaca_nic_nechyba() {
+    for zavaha in [30, 45, 70, 120, 220] {
+        let mut x = Pokus::novy(film, vec![true], None);
+        for _ in 0..6 {
+            x.bez(S + 13 * MS);
+            // vlákno sa celý ten čas nedostane k slovu
+            x.teraz.set(x.teraz.get() + zavaha * MS);
+        }
+        x.bez(300 * MS);
+        assert!(x.meskanie_ms().abs() < 45, "{zavaha} ms: obraz mešká {} ms", x.meskanie_ms());
+        x.bez(5 * S);
+        let stav = x.s.stav(x.teraz.get());
+        assert_eq!((stav.faza, stav.pocty.vynechanych), (Faza::Skoncene, 0), "{zavaha} ms");
+        let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
+        assert_eq!(videne, (0..240).collect::<Vec<_>>(), "{zavaha} ms");
+    }
+    // dlhšie zaváhanie sa dobehnúť nedá: preskočí sa naraz a zapíše sa kde a prečo
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.bez(3 * S);
+    x.teraz.set(x.teraz.get() + 400 * MS);
+    x.bez(7 * S);
+    let stav = x.s.stav(x.teraz.get());
+    let v = stav.vynechania[0];
+    assert_eq!(
+        (stav.vynechania.len(), v.dovod, u64::from(v.snimok)),
+        (1, Dovod::Pocitac, stav.pocty.vynechanych)
+    );
+    assert!((7..=10).contains(&v.snimok) && (400..460).contains(&v.medzera_ms), "{v:?}");
+    assert!((v.poloha_ns - 3 * S).abs() < 60 * MS, "{v:?}");
+    assert_eq!(stav.pocty.zobrazenych + stav.pocty.vynechanych, 240);
+}
+
+#[test]
+fn pomala_snimka_nic_nevynecha() {
+    // stá snímka sa dekóduje asi o 0,2 s dlhšie, než vydrží zásoba hotových snímok
+    let mut x = Pokus::novy(film, vec![true], None);
+    x.s.beh.as_mut().unwrap().dekoder.as_mut().unwrap().zasekne_sa = Some((100, 500 * MS));
+    x.bez(11 * S);
+    let stav = x.s.stav(x.teraz.get());
+    let videne: Vec<i64> = x.snimky().iter().map(|s| s.1).collect();
+    assert_eq!((stav.pocty.vynechanych, videne), (0, (0..240).collect::<Vec<_>>()));
 }
 
 #[test]

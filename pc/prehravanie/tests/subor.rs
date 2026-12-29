@@ -84,7 +84,7 @@ fn prehra_subor() {
             Faza::Chyba(e) => panic!("{e}"),
             _ => {}
         }
-        let spat = if c.obnovy {
+        let spat = if c.obnovy.is_some() {
             Duration::from_nanos((OBNOVA - t % OBNOVA) as u64)
         } else {
             Duration::from_millis(2)

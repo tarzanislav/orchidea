@@ -7,23 +7,27 @@
 //!
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
-use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazane, Zvukovka};
+use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Zvukovka};
 use orchidea_media::kontajner::{Kontajner, Posun};
-use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
+use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
 use orchidea_media::stopa::{DruhStopy, Stopa};
 use orchidea_media::titulky::Titulok;
+use snimky::OBNOVA_NS;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use strata::Straty;
 use titulky::StopaTitulkov;
 use vopred::Vopred;
+use zdrzania::{Praca, Usek, Vynechanie, Zdrzania};
 use zive::Zive;
 
+mod snimky;
 mod strata;
 mod teletext;
 pub mod titulky;
 mod vopred;
+pub mod zdrzania;
 mod zive;
 
 const MS: i64 = 1_000_000;
@@ -35,21 +39,9 @@ const KONTROLA_VYSTUPU_NS: i64 = 2_000 * MS;
 const CAKANIE_NA_UDAJE: Duration = Duration::from_millis(50);
 /// Toľko chýb čítania za sebou už nie je poškodené miesto, ale nečitateľný súbor.
 const NAJVIAC_CHYB: u32 = 500;
-/// Dlhší odstup dvoch snímok nie je ich trvanie, ale medzera v obraze.
-const NAJDLHSIA_SNIMKA_NS: i64 = 100 * MS;
-/// Obraz mešká za zvukom o toľko: dekodér nestíha. Na [`UBRAT_NS`] sa prestanú dekódovať snímky, na ktoré sa nič
-/// neodkazuje – obraz je menej plynulý, ale drží sa zvuku.
-const MESKA_NS: i64 = 150 * MS;
-const UBRAT_NS: i64 = 30_000 * MS;
-/// Ani to nestačí: obraz ostane stáť a dekódovanie pokračuje od najbližšej kľúčovej snímky, ktorá sa ešte stihne.
-const MESKA_VELMI_NS: i64 = 1_000 * MS;
-/// Najviac toľko paketov sa zahodí v jednom kroku, aby zvuk nečakal na čítanie súboru.
-const ZAHODIT_NARAZ: u32 = 200;
 /// Najväčší posun zvuku a titulkov, ktorý si človek môže zvoliť.
 const NAJVIAC_POSUN_ZVUKU_NS: i64 = 2_000 * MS;
 const NAJVIAC_POSUN_TITULKOV_NS: i64 = 60_000 * MS;
-/// Trvanie obnovy, keď sa prvá snímka ukazuje mimo rytmu obrazovky.
-const OBNOVA_NS: i64 = 16_666_667;
 
 /// Otvorí zdroj od začiatku; volá sa aj pri zmene zvukového výstupu alebo stopy.
 pub type Zdroj = Box<dyn Fn() -> Result<Box<dyn Kontajner>, String> + Send>;
@@ -105,12 +97,17 @@ pub struct Stav {
     /// živá stanica: o koľko je obraz kvôli pozastaveniu za vysielaním; `None` = nie je to živá stanica
     pub pozadu_ns: Option<i64>,
     pub pocty: Pocty,
+    /// kde a prečo obraz naposledy niečo vynechal, najnovšie na konci
+    pub vynechania: Vec<Vynechanie>,
+    pub praca: Praca,
+    /// obraz dekóduje grafická karta, nie procesor
+    pub dekoduje_karta: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pocty {
     pub zobrazenych: u64,
-    /// snímky, ktoré neprišli načas
+    /// snímky filmu, ktoré sa neukázali
     pub vynechanych: u64,
     /// koľkokrát sa hodiny museli nastaviť skokom
     pub skokov_hodin: u64,
@@ -130,8 +127,9 @@ pub struct Pocty {
 pub struct Cakanie {
     /// najneskorší ďalší krok; `None` = až keď niečo príde
     pub najviac: Option<Duration>,
-    /// zobudiť pri každej obnove obrazovky a dať kroku jej čas
-    pub obnovy: bool,
+    /// Zobudiť tak, aby sa dala stihnúť prvá obnova obrazovky od tohto času, a dať kroku jej čas; `i64::MIN` = hneď
+    /// najbližšia, `None` = netreba.
+    pub obnovy: Option<i64>,
 }
 
 struct Beh<D: Dekoder> {
@@ -142,6 +140,12 @@ struct Beh<D: Dekoder> {
     casy: HashMap<u64, i64>,
     /// čas poslednej ukázanej snímky a trvanie jednej snímky, keď je už známe
     ukazana_ns: Option<i64>,
+    /// obnova obrazovky, pre ktorú sa naposledy vyberala snímka, a tá pred ňou
+    obnovene_ns: Option<i64>,
+    pred_vyberom_ns: Option<i64>,
+    perioda_ns: i64,
+    /// odkedy ukázané snímky meškajú za zvukom
+    meska_od: Option<i64>,
     trvanie_snimky: Option<i64>,
     /// kedy (na časovej osi média) sa má ukázať druhé pole prekladaného obrazu
     druhe_pole_ns: Option<i64>,
@@ -187,7 +191,7 @@ pub struct Slucka<D: Dekoder, P> {
     ubrat_do: i64,
     /// dovtedy obraz dobieha zmenený posun zvuku, nie je to pomalý dekodér
     dobieha_do: i64,
-    kreslenie_ns: u64,
+    zdrzania: Zdrzania,
     straty: Straty,
     zive: Zive,
     /// prečo sa hrá bez obrazu, hoci ho dielo má
@@ -244,7 +248,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             zlyhalo: 0,
             ubrat_do: 0,
             dobieha_do: 0,
-            kreslenie_ns: 0,
+            zdrzania: Zdrzania::default(),
             straty: Straty::default(),
             zive: Zive::default(),
             bez_obrazu: None,
@@ -261,6 +265,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     pub fn zacni(&mut self, od_ns: i64, t: i64) {
         self.faza = Faza::Nacitava;
         self.kontrola_vystupu_o = t + KONTROLA_VYSTUPU_NS;
+        self.zdrzania.rozbeh(t);
         if let Err(e) = self.postav(od_ns, true) {
             self.zlyhaj(e);
         }
@@ -347,6 +352,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             snimky: HashMap::new(),
             casy: HashMap::new(),
             ukazana_ns: None,
+            obnovene_ns: None,
+            pred_vyberom_ns: None,
+            perioda_ns: OBNOVA_NS,
+            meska_od: None,
             trvanie_snimky: None,
             druhe_pole_ns: None,
             po_kluc: false,
@@ -381,6 +390,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     /// Urobí, čo je na rade. `obnova` = najbližšia obnova obrazovky, ktorú ešte možno stihnúť; `None`, keď vlákno
     /// zobudilo niečo iné.
     pub fn krok(&mut self, t: i64, obnova: Option<Obnova>) -> Cakanie {
+        self.zdrzania.krokov += 1;
         if self.beh.is_none() {
             return self.krok_bez_diela(t);
         }
@@ -389,7 +399,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         if t >= self.kontrola_vystupu_o && !self.pauza {
             self.kontrola_vystupu_o = t + KONTROLA_VYSTUPU_NS;
-            if self.zvukovka.zmenila_sa() {
+            if self.zdrzania.meraj(Usek::Zvuk, || self.zvukovka.zmenila_sa()) {
                 self.znova(t, true);
             }
         }
@@ -446,141 +456,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     fn znova(&mut self, t: i64, so_zvukom: bool) {
         let poloha = self.poloha_ns(t);
+        self.zdrzania.rozbeh(t);
         if let Err(e) = self.postav(poloha, so_zvukom) {
             self.zlyhaj(e);
         }
-    }
-
-    fn krok_videa(&mut self, t: i64, obnova: Option<Obnova>) -> Result<(), String> {
-        let Some(b) = &mut self.beh else { return Ok(()) };
-        let Some(d) = &mut b.dekoder else { return Ok(()) };
-        let ubrat = t < self.ubrat_do;
-        let mut zahodenych = 0;
-        while !b.koniec_videa && d.volno() {
-            match b.p.dalsi_paket_videa() {
-                Ok(Some(mut p)) => {
-                    b.chyb = 0;
-                    if b.po_kluc {
-                        let cas =
-                            b.p.stav(t).cas_ns.map_or(i64::MIN, |c| c + self.volby.oneskorenie_obrazu_ns);
-                        if !p.klucovy || p.pts_ns.is_some_and(|pts| pts < cas) {
-                            zahodenych += 1;
-                            self.pocty.vynechanych += 1;
-                            if zahodenych >= ZAHODIT_NARAZ {
-                                break;
-                            }
-                            continue;
-                        }
-                        b.po_kluc = false;
-                        // predlohy pred kľúčovou snímkou sa stratili
-                        p.prerusenie = true;
-                    }
-                    let len_prechod = b.p.prah_posunu().zip(p.pts_ns).is_some_and(|(prah, pts)| pts < prah);
-                    if let Some(pts) = p.pts_ns {
-                        b.casy.insert(p.id, pts);
-                    }
-                    d.posli(p, len_prechod || ubrat);
-                }
-                Ok(None) => {
-                    if b.p.stav(t).koniec_videa {
-                        d.koniec();
-                        b.koniec_videa = true;
-                    }
-                    break;
-                }
-                Err(e) => {
-                    b.chyb += 1;
-                    if b.chyb >= NAJVIAC_CHYB {
-                        return Err(e.to_string());
-                    }
-                }
-            }
-        }
-        while let Some((id, s)) = d.vezmi() {
-            if b.p.snimka(id) == PrijatieSnimky::Caka {
-                b.snimky.insert(id, s);
-            } else {
-                b.casy.remove(&id);
-            }
-        }
-        // prvá snímka po začiatku alebo posune sa ukáže hneď, aj keď je pozastavené
-        let hned = b.caka_prvu && b.p.cakajucich_snimok() > 0;
-        let o = match obnova {
-            Some(o) => o,
-            // ukáže sa asi o jeden a pol obnovy ako každá iná; hodiny bez zvuku začínajú práve týmto časom
-            None if hned => Obnova { monotonny_ns: t + OBNOVA_NS * 3 / 2, perioda_ns: OBNOVA_NS },
-            None => return Ok(()),
-        };
-        if self.pauza && !hned {
-            return Ok(());
-        }
-        if self.pauza {
-            b.p.pokracuj(t);
-        }
-        let v = b.p.obnova(o);
-        if self.pauza {
-            b.p.pauza(t);
-        }
-        for id in &v.vynechane {
-            b.snimky.remove(id);
-            b.casy.remove(id);
-            self.pocty.vynechanych += 1;
-        }
-        let Some(id) = v.zobraz else {
-            // medzi dvoma snímkami je na rade druhé pole
-            let c = b.p.stav(o.monotonny_ns).cas_ns.map(|c| c + self.volby.oneskorenie_obrazu_ns);
-            let nastal = b.druhe_pole_ns.zip(c).is_some_and(|(d, c)| c + o.perioda_ns / 2 >= d);
-            if nastal && !self.pauza && self.platno.ukaz_druhe_pole()? {
-                b.druhe_pole_ns = None;
-            }
-            return Ok(());
-        };
-        let cas_diela = b.casy.get(&id).map(|t| t - b.p.info().zaciatok_ns.unwrap_or(0));
-        if let Some((x, t)) = b.titulky.as_mut().zip(cas_diela)
-            && let Some(z) = x.zmena_obrazu(t - self.posun_titulkov_ns)
-        {
-            self.platno.obrazove_titulky(z);
-        }
-        let od = Instant::now();
-        let ukazane = match b.snimky.get(&id) {
-            Some(s) => self.platno.ukaz(s)?,
-            None => Ukazane::Cela,
-        };
-        if ukazane != Ukazane::Nie {
-            self.kreslenie_ns += od.elapsed().as_nanos() as u64;
-        } else {
-            self.pocty.neprijatych += 1;
-            b.p.vyber_neprijaty(&v);
-            return Ok(());
-        }
-        // obraz si snímku skopíroval, dekodér môže miesto použiť znova
-        b.snimky.remove(&id);
-        self.pocty.zobrazenych += 1;
-        if std::mem::take(&mut b.caka_prvu) {
-            d.ponahla(false);
-        }
-        let pts = b.casy.remove(&id);
-        let meska =
-            b.p.stav(o.monotonny_ns)
-                .cas_ns
-                .zip(pts)
-                .map_or(0, |(c, p)| c - p + self.volby.oneskorenie_obrazu_ns);
-        if meska > MESKA_NS && t >= self.dobieha_do {
-            b.po_kluc |= ubrat && meska > MESKA_VELMI_NS;
-            self.ubrat_do = t + UBRAT_NS;
-        }
-        if let Some((a, z)) = b.ukazana_ns.zip(pts)
-            && (1..=NAJDLHSIA_SNIMKA_NS).contains(&(z - a))
-            && v.vynechane.is_empty()
-        {
-            b.trvanie_snimky = Some(z - a);
-        }
-        b.ukazana_ns = pts;
-        b.druhe_pole_ns = match (ukazane, pts, b.trvanie_snimky) {
-            (Ukazane::PrvePole, Some(p), Some(t)) => Some(p + t / 2),
-            _ => None,
-        };
-        Ok(())
     }
 
     fn krok_zvuku(&mut self, t: i64) -> Result<(), PoruchaZvuku> {
@@ -591,7 +470,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             loop {
                 let (z, od) = match &mut b.blok {
                     Some(z) => z,
-                    prazdny => match b.p.dalsi_zvuk() {
+                    prazdny => match self.zdrzania.meraj(Usek::Subor, || b.p.dalsi_zvuk()) {
                         Ok(Some(z)) => {
                             b.chyb = 0;
                             prazdny.insert((z, 0))
@@ -606,7 +485,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                         }
                     },
                 };
-                let n = prud.zapis_hdmi(z, *od)?;
+                let n = self.zdrzania.meraj(Usek::Zvuk, || prud.zapis_hdmi(z, *od))?;
                 if n == 0 {
                     // zásobník je plný; ďalej, až keď sa minie jeho polovica
                     b.dopln_o = t + prud.cakanie()?.as_nanos().min(1_000_000_000) as i64;
@@ -626,7 +505,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             return Ok(());
         }
         b.merat_o = t + MERANIE_NS;
-        let m = prud.meranie()?;
+        let m = self.zdrzania.meraj(Usek::Zvuk, || prud.meranie())?;
         // kým zariadenie nehrá, jeho čas nič nehovorí
         if (1..m.odovzdanych_ramcov).contains(&m.oneskorenie_ramcov) {
             b.p.meranie_zvuku(m);
@@ -665,7 +544,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let c = self.cakanie_filmu(t);
         match self.straty.cakanie(t) {
             // bez karty sa nekreslí, len sa skúša, či už je späť
-            Some(o) => Cakanie { najviac: Some(c.najviac.map_or(za(o), |n| n.min(za(o)))), obnovy: false },
+            Some(o) => Cakanie { najviac: Some(c.najviac.map_or(za(o), |n| n.min(za(o)))), obnovy: None },
             None => c,
         }
     }
@@ -679,7 +558,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             // zobudí dekodér, alebo sieť
             return Cakanie {
                 najviac: Some(if stav.caka_na_udaje { CAKANIE_NA_UDAJE } else { Duration::from_millis(250) }),
-                obnovy: false,
+                obnovy: None,
             };
         }
         if self.pauza {
@@ -697,7 +576,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             }
         });
         let udaje = stav.caka_na_udaje.then_some(CAKANIE_NA_UDAJE);
-        Cakanie { najviac: [zvuk, udaje].into_iter().flatten().min(), obnovy: b.dekoder.is_some() }
+        let obnovy = b.dekoder.is_some().then(|| b.dalsia_obnova(t, self.volby.oneskorenie_obrazu_ns));
+        Cakanie { najviac: [zvuk, udaje].into_iter().flatten().min(), obnovy }
     }
 
     pub fn pozastav(&mut self, ano: bool, t: i64) {
@@ -719,6 +599,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         } else {
             b.p.pokracuj(t);
             b.merat_o = 0;
+            b.obnovene_ns = None;
+            self.zdrzania.rozbeh(t);
         }
         // porucha sa ohlási pri najbližšom zápise
         if let Some(p) = &mut b.prud {
@@ -734,6 +616,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let na = na_ns.clamp(0, info.trvanie_ns.unwrap_or(i64::MAX).max(0));
         let ciel = info.zaciatok_ns.unwrap_or(0).saturating_add(na);
         self.platno.obrazove_titulky(ObrazoveTitulky::default());
+        self.zdrzania.rozbeh(t);
         match b.posun(ciel) {
             Ok(()) => {
                 if let Some(v) = &mut b.vopred {
@@ -823,6 +706,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     pub fn stav(&self, t: i64) -> Stav {
         let mut s = Stav { faza: self.faza.clone(), pocty: self.pocty, ..Stav::default() };
+        s.vynechania = self.zdrzania.zoznam().to_vec();
+        s.praca = self.zdrzania.praca();
+        s.pocty.kreslenie_us = s.praca.kreslenie_ns / 1_000 / self.pocty.zobrazenych.max(1);
         (s.posun_zvuku_ns, s.posun_titulkov_ns) = (self.volby.oneskorenie_obrazu_ns, self.posun_titulkov_ns);
         s.pokus = self.zive.zlyhani + 1;
         s.pozadu_ns = self.zive.zivo.then(|| self.zive.pozadu(t));
@@ -845,7 +731,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
             let (ns, paketov) = b.dekoder.as_ref().map_or((0, 0), Dekoder::praca);
             s.pocty.dekodovanie_us = ns / 1_000 / paketov.max(1);
-            s.pocty.kreslenie_us = self.kreslenie_ns / 1_000 / self.pocty.zobrazenych.max(1);
+            s.dekoduje_karta = b.dekoder.as_ref().is_some_and(Dekoder::kartou);
             s.pocty.podteceni = b.prud.as_ref().map_or(0, |p| p.podteceni());
         }
         s
@@ -899,6 +785,8 @@ impl<D: Dekoder> Beh<D> {
         self.snimky.clear();
         self.casy.clear();
         self.ukazana_ns = None;
+        self.obnovene_ns = None;
+        self.meska_od = None;
         self.druhe_pole_ns = None;
         self.po_kluc = false;
         self.koniec_videa = false;

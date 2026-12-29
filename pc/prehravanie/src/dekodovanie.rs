@@ -82,6 +82,7 @@ impl<S> Drop for Pozicana<S> {
 pub struct VlaknoDekodera<S> {
     z: Arc<Zdielane<S>>,
     vlakno: Option<JoinHandle<()>>,
+    kartou: bool,
 }
 
 impl<S: Send + 'static> VlaknoDekodera<S> {
@@ -112,7 +113,13 @@ impl<S: Send + 'static> VlaknoDekodera<S> {
                 (zv.zobud)();
             }
         });
-        Self { z, vlakno: Some(vlakno) }
+        Self { z, vlakno: Some(vlakno), kartou: false }
+    }
+
+    /// Poznačí, že na vlákne pracuje dekodér grafickej karty.
+    pub fn s_kartou(mut self, ano: bool) -> Self {
+        self.kartou = ano;
+        self
     }
 }
 
@@ -225,6 +232,10 @@ impl<S: Send + 'static> Dekoder for VlaknoDekodera<S> {
 
     fn praca(&self) -> (u64, u64) {
         self.z.front().praca
+    }
+
+    fn kartou(&self) -> bool {
+        self.kartou
     }
 
     fn zlyhal(&self) -> Option<String> {

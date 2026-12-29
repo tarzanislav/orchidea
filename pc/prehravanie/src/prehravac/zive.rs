@@ -90,9 +90,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let o = *self.zive.znova_o.get_or_insert(t + odstup);
         if t >= o {
             self.otvor_znova();
-            return Cakanie { najviac: Some(za(0)), obnovy: false };
+            return Cakanie { najviac: Some(za(0)), obnovy: None };
         }
-        Cakanie { najviac: Some(za(o - t)), obnovy: false }
+        Cakanie { najviac: Some(za(o - t)), obnovy: None }
     }
 
     /// Prerušené alebo stojace spojenie; volá sa po každom kroku.

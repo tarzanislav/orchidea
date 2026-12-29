@@ -75,13 +75,14 @@ impl Beh {
         let _ = std::fs::write(self.vysledok.with_extension("hra"), "");
         sleep(Duration::from_millis(3_400));
         let s = teraz(&p);
+        let (spolu, stranka) = p.zataz().unwrap_or((-1.0, -1.0));
         let _ = writeln!(
             zapis,
-            "po 5 s: {} ms, {:?}, procesor {:.1} %",
+            "po 5 s: {} ms, {:?}, procesor {spolu:.1} %, z toho stránka {stranka:.1} %",
             s.poloha_ns / MS,
             s.pocty,
-            p.zataz().unwrap_or(-1.0)
         );
+        let _ = writeln!(zapis, "práca prehrávača: {:?}", s.praca);
         if (s.poloha_ns - 5_000 * MS).abs() > 400 * MS {
             return Err(format!("po 5 s je film na {} ms", s.poloha_ns / MS));
         }
@@ -90,13 +91,27 @@ impl Beh {
             return Err("film vynecháva priveľa snímok".into());
         }
 
+        // ťahanie za okraj okna nesmie obraz zdržať
+        for i in 0..24_u32 {
+            let _ = okno.set_size(tauri::LogicalSize::new(900 + i % 12 * 30, 560 + i % 12 * 16));
+            sleep(Duration::from_millis(40));
+        }
+        let _ = okno.set_size(tauri::LogicalSize::new(1280, 760));
+        let v = teraz(&p).pocty;
+        let _ = writeln!(
+            zapis,
+            "zmena veľkosti okna: vynechaných {}, neprijatých {}",
+            v.vynechanych - s.pocty.vynechanych,
+            v.neprijatych - s.pocty.neprijatych
+        );
+
         p.prikaz(Prikaz::Pozastav(true));
         cakaj(&p, 2, |s| s.faza == Faza::Pozastavene)?;
         let stoji = teraz(&p);
         p.zataz();
         sleep(Duration::from_secs(4));
         let po = teraz(&p);
-        let _ = writeln!(zapis, "pozastavené: procesor {:.2} %", p.zataz().unwrap_or(-1.0));
+        let _ = writeln!(zapis, "pozastavené: procesor {:.2} %", p.zataz().map_or(-1.0, |z| z.0));
         if (stoji.poloha_ns, stoji.pocty.zobrazenych) != (po.poloha_ns, po.pocty.zobrazenych) {
             return Err("pozastavený film sa hýbe".into());
         }
@@ -133,6 +148,7 @@ impl Beh {
             s.pocty,
             s.upozornenie
         );
+        let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         Ok(())
     }
 }

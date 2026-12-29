@@ -93,6 +93,8 @@ struct Kresliar {
     titulky: KresleneTitulky,
     video: Option<KresleneVideo>,
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
+    /// rozmer a tvar, ktoré plocha už pozná; pýtať sa jej pri každej snímke by znamenalo čakať na vlákno okna
+    miesto: Option<[(u32, u32); 2]>,
     /// čo sa má nakresliť ako druhé pole poslednej snímky
     druhe: Option<(Pole, [u32; 4], PopisObrazu)>,
 }
@@ -149,6 +151,7 @@ impl Kresliar {
             titulky,
             video: None,
             ciel: None,
+            miesto: None,
             druhe: None,
         })
     }
@@ -212,7 +215,10 @@ impl Kresliar {
             }
         }
         let zobrazene = tvar.unwrap_or_else(|| zobrazeny_rozmer(rozmer, popis.pomer_stran));
-        self.plocha.zmen_video(rozmer, zobrazene)?;
+        if self.miesto != Some([rozmer, zobrazene]) {
+            self.plocha.zmen_video(rozmer, zobrazene)?;
+            self.miesto = Some([rozmer, zobrazene]);
+        }
         if self.ciel.is_none() {
             let mut c = None;
             // SAFETY: nultá snímka je v D3D11 vždy tá, do ktorej sa práve kreslí

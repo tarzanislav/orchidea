@@ -57,6 +57,8 @@ features = [
 ]
 
 [target.'cfg(windows)'.dependencies]
+# časť balíka windows, z ktorej berie makro na prijímanie hlásení systému
+windows-core = "0.62.2"
 windows-numerics = "0.3.1"
 
 [lints.rust]
@@ -73,3 +75,9 @@ codegen-units = 4
 lto = "thin"
 strip = true
 overflow-checks = true
+
+# Dekodér obrazu bez kontroly pretečenia, ako na krabičkách: 56 → 35 ms procesora na snímku 1080p (29. 12. 2026).
+# Hranice polí sa kontrolujú stále, chybný súbor teda nesiahne mimo pamäte.
+[profile.release.package.orchidea-h264-dekoder]
+codegen-units = 1
+overflow-checks = false

@@ -18,9 +18,11 @@ pub mod premietac;
 pub mod shader;
 #[cfg(any(test, feature = "ukazky"))]
 pub mod skuska_karty;
+pub mod strazca_zvuku;
 pub mod titulky;
 pub mod vzor;
 pub mod zataz;
+pub mod zataz_karty;
 pub mod zvuk;
 
 pub use ::windows::Win32::Foundation::HWND;

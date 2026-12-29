@@ -226,6 +226,30 @@ pub fn zatazenie(procesor_s: f64, uplynulo_s: f64, vlakien: u32) -> f64 {
     (procesor_s * 100.0 / (uplynulo_s * f64::from(vlakien))).max(0.0)
 }
 
+/// Vyťaženie častí grafickej karty v percentách.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MotorKarty {
+    pub kreslenie: f64,
+    pub dekodovanie: f64,
+}
+
+/// Sčíta počítadlá `GPU Engine` cez všetky programy. Meno má tvar
+/// `pid_1234_luid_0x00000000_0x0000C2F1_phys_0_eng_3_engtype_VideoDecode`; karta máva viac motorov jedného druhu
+/// a platí najvyťaženejší, ako v Správcovi úloh.
+pub fn vytazenie_karty(polozky: impl IntoIterator<Item = (String, f64)>) -> MotorKarty {
+    let mut motory = std::collections::HashMap::<String, f64>::new();
+    for (meno, percent) in polozky {
+        if let Some((_, motor)) = meno.split_once("_luid_") {
+            *motory.entry(motor.to_owned()).or_default() += percent;
+        }
+    }
+    let najviac = |druh: &str| {
+        let v = motory.iter().filter(|(m, _)| m.ends_with(druh)).map(|m| *m.1).fold(0.0, f64::max);
+        v.min(100.0)
+    };
+    MotorKarty { kreslenie: najviac("engtype_3D"), dekodovanie: najviac("engtype_VideoDecode") }
+}
+
 /// Koľko obnov obrazovky má trvať jedna snímka, aby ich bolo okolo 60 za sekundu (aj na 120 Hz a 144 Hz).
 pub fn interval_pre(obnov_za_sekundu: f64) -> u32 {
     if obnov_za_sekundu.is_finite() { (obnov_za_sekundu / 60.0).round().clamp(1.0, 4.0) as u32 } else { 1 }
@@ -343,5 +367,22 @@ mod skusky {
             [59.94, 50.0, 75.0, 120.0, 144.0, 240.0, f64::NAN].map(interval_pre),
             [1, 1, 1, 2, 2, 4, 1]
         );
+    }
+
+    #[test]
+    fn vytazenie_grafickej_karty() {
+        let p = |pid: u32, eng: u32, druh: &str, x: f64| {
+            (format!("pid_{pid}_luid_0x00000000_0x0000C2F1_phys_0_eng_{eng}_engtype_{druh}"), x)
+        };
+        let v = vytazenie_karty([
+            p(10, 0, "3D", 4.0),
+            p(22, 0, "3D", 3.5),
+            p(10, 1, "3D", 6.0),
+            p(10, 5, "VideoDecode", 12.0),
+            p(10, 6, "VideoProcessing", 50.0),
+            ("nezmysel".into(), 99.0),
+        ]);
+        assert_eq!(v, MotorKarty { kreslenie: 7.5, dekodovanie: 12.0 });
+        assert_eq!(vytazenie_karty([p(1, 0, "3D", 80.0), p(2, 0, "3D", 70.0)]).kreslenie, 100.0);
     }
 }

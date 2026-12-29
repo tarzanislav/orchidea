@@ -7,6 +7,7 @@ use orchidea_media::limity::Limity;
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
+use orchidea_prehravanie::citanie::Dopredu;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
@@ -16,6 +17,7 @@ use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac, Prikaz};
 use orchidea_prehravanie::windows::zataz::{Skupina, Spotreba};
+use orchidea_prehravanie::windows::zataz_karty::ZatazKarty;
 use orchidea_prehravanie::windows::zvuk::Rezim;
 use serde_json::{Value, json};
 use std::error::Error;
@@ -44,6 +46,8 @@ pub struct Program {
     stav: Arc<Mutex<Stav>>,
     skupina: Option<Skupina>,
     zataz: Mutex<Option<(Spotreba, Instant)>>,
+    /// počítadlo vyťaženia karty; otvorí sa, až keď sa naň niekto spýta (`Some(None)` = systém ho nemá)
+    zataz_karty: Mutex<Option<Option<ZatazKarty>>>,
     /// stránka je načítaná a počúva
     pub pripravena: AtomicBool,
     /// obraz je zmenšený v rohu okna
@@ -79,16 +83,15 @@ impl Program {
         zamok(&self.stav).clone()
     }
 
-    /// Priemerná záťaž celého počítača týmto programom (aj so stránkou) od predošlého volania, v percentách.
-    pub fn zataz(&self) -> Option<f64> {
+    /// Priemerná záťaž celého počítača týmto programom od predošlého volania, v percentách: spolu so stránkou a z toho
+    /// len stránka.
+    pub fn zataz(&self) -> Option<(f64, f64)> {
         let teraz = (self.skupina.as_ref()?.spotreba().ok()?, Instant::now());
         let vlakien = thread::available_parallelism().map_or(1, |x| x.get() as u32);
         let predtym = zamok(&self.zataz).replace(teraz)?;
-        Some(zatazenie(
-            teraz.0.procesor_s - predtym.0.procesor_s,
-            (teraz.1 - predtym.1).as_secs_f64(),
-            vlakien,
-        ))
+        let podiel = |s: f64| zatazenie(s, (teraz.1 - predtym.1).as_secs_f64(), vlakien);
+        let spolu = teraz.0.procesor_s - predtym.0.procesor_s;
+        Some((podiel(spolu), podiel(spolu - (teraz.0.program_s - predtym.0.program_s))))
     }
 
     /// Pustí súbor; predošlý film skončí. Volať z vlákna okna.
@@ -104,7 +107,7 @@ impl Program {
         let n = Nastavenie {
             zdroj: Box::new(move || {
                 let z = SuborovyZdroj::otvor(&cesta).map_err(|e| e.to_string())?;
-                kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())
+                kontajner::otvor(Dopredu::novy(z), Limity::default()).map_err(|e| e.to_string())
             }),
             od_ns: 0,
             povod: Povod::Subor,
@@ -203,6 +206,13 @@ fn pre_stranku(s: &Stav) -> Value {
         "skokov": s.pocty.skokov_hodin,
         "dekodovanie_ms": s.pocty.dekodovanie_us as f64 / 1000.0,
         "kreslenie_ms": s.pocty.kreslenie_us as f64 / 1000.0,
+        "dekoduje_karta": s.dekoduje_karta,
+        "vynechania": s.vynechania.iter().rev().map(|v| json!({
+            "poloha_ms": v.poloha_ns / 1_000_000,
+            "snimok": v.snimok,
+            "dovod": v.dovod.text(),
+            "medzera_ms": v.medzera_ms,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -245,10 +255,18 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
     }
 }
 
-/// Záťaž procesora od predošlého pýtania.
-#[tauri::command]
-fn zataz(program: State<'_, Program>) -> Option<f64> {
-    program.zataz()
+/// Záťaž procesora a grafickej karty od predošlého pýtania. Beží mimo vlákna okna: prvé otvorenie počítadla trvá.
+#[tauri::command(async)]
+fn zataz(program: State<'_, Program>) -> Value {
+    let karta =
+        zamok(&program.zataz_karty).get_or_insert_with(ZatazKarty::nova).as_mut().and_then(|k| k.zmeraj());
+    let p = program.zataz();
+    json!({
+        "procesor": p.map(|p| p.0),
+        "stranka": p.map(|p| p.1),
+        "kreslenie": karta.map(|k| k.kreslenie),
+        "dekodovanie": karta.map(|k| k.dekodovanie),
+    })
 }
 
 /// Vyskúša na umelých ukážkach dekódovanie grafickou kartou; stránka dostane výsledky po jednom, na konci `null`.
@@ -295,6 +313,7 @@ pub fn spusti() {
             stav: Arc::default(),
             skupina,
             zataz: Mutex::new(None),
+            zataz_karty: Mutex::new(None),
             pripravena: AtomicBool::new(false),
             v_rohu: AtomicBool::new(false),
         })

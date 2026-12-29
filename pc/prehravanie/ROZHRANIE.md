@@ -142,7 +142,19 @@ p.prikaz(Prikaz::Pozastav(true));
   `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny),
   `Koniec`.
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
-  zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok.
+  zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
+  `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms),
+  `dekoduje_karta` a `praca` (čas po častiach, počet zobudení).
+- **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
+  Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
+- **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:
+
+  ```toml
+  [profile.release.package.orchidea-h264-dekoder]
+  codegen-units = 1
+  overflow-checks = false
+  ```
+- **Stránka nech pri skrytom ovládaní nerobí nič:** žiadny opakovaný časovač ani otázky motoru.
 - **Plocha** musí zaniknúť až po prehrávači a na vlákne okna.
 - **Grafická karta môže počas filmu zmiznúť** (aktualizácia ovládača, odpojený dok). Prehrávač si obraz vytvorí znova
   sám, zvuk hrá ďalej; program nerobí nič, `Plocha` ostáva tá istá. `grafika` z `Nastavenia` potom už neplatí.

@@ -11,6 +11,7 @@ use super::hevc::DekoderHevc;
 use super::karta::SnimkaKarty;
 use super::platno::{PlatnoPlochy, Snimka, SpolocnaGrafika};
 use super::plocha::Plocha;
+use super::zataz::cas_vlakna_ns;
 use super::zvuk::{Com, Rezim, ZvukovkaWindows};
 use crate::dekodovanie::{Dekodovac, VlaknoDekodera};
 use crate::obnova::Obnovy;
@@ -194,7 +195,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
                 (false, _) => Dekoduje::Procesor(Box::default()),
             })
         };
-        Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()))
+        Ok(VlaknoDekodera::spusti(vyrob, move || z.zazvon()).s_kartou(kartou))
     };
     let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone())?;
     let mut s =
@@ -295,7 +296,6 @@ fn hraj(
         }
         let t = cas::teraz_ns();
         let obnova = tik.is_some_and(|k| t >= k).then(|| {
-            tik = None;
             // snímka odovzdaná teraz pôjde do najbližšieho skladania a ukáže sa o obnovu neskôr
             let perioda = obnovy.perioda_ns();
             Obnova { monotonny_ns: obnovy.dalsia(t) + perioda, perioda_ns: perioda }
@@ -303,7 +303,9 @@ fn hraj(
         let c = s.krok(t, obnova);
         let stav = s.stav(t);
         if oznam || ine(&naposledy, &stav) {
-            hlas(stav.clone());
+            let mut hlaseny = stav.clone();
+            hlaseny.praca.vlakno_ns = cas_vlakna_ns();
+            hlas(hlaseny);
             let obraz = stav.faza == Faza::Hra && stav.video.is_some();
             if obraz != svieti {
                 svieti = obraz;
@@ -313,16 +315,15 @@ fn hraj(
         naposledy = stav;
 
         let t = cas::teraz_ns();
-        if c.obnovy {
+        tik = None;
+        if let Some(od) = c.obnovy {
             if t >= overit_o {
                 overit_o = t + RYTMUS_NS;
                 over_rytmus(&mut obnovy, t);
             }
-            if tik.is_none() {
-                tik = Some(obnovy.dalsia(t - PO_OBNOVE_NS) + PO_OBNOVE_NS);
-            }
-        } else {
-            tik = None;
+            // snímka odovzdaná po obnove sa ukáže o dve neskôr
+            let pred = od.saturating_sub(2 * obnovy.perioda_ns() + 1);
+            tik = Some(obnovy.dalsia(pred.max(t - PO_OBNOVE_NS)) + PO_OBNOVE_NS);
         }
         let na_tik = tik.map(|k| Duration::from_nanos((k - t).max(0).unsigned_abs()));
         let spanok = [c.najviac, na_tik].into_iter().flatten().min();

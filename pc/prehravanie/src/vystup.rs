@@ -117,6 +117,10 @@ pub trait Dekoder {
     fn ponahla(&mut self, ano: bool);
     /// Koľko nanosekúnd trvalo dekódovanie a koľko paketov.
     fn praca(&self) -> (u64, u64);
+    /// Dekóduje grafická karta?
+    fn kartou(&self) -> bool {
+        false
+    }
     /// Prečo dekódovanie skončilo, ak sa už nedá pokračovať.
     fn zlyhal(&self) -> Option<String>;
 }
