@@ -135,6 +135,11 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "loga" => Ok(self.most_loga(j)),
+            "prave_bezi" => {
+                let k = j.kluc("stanice").map(Json::prvky).unwrap_or_default();
+                let k: Vec<String> = k.into_iter().filter_map(Json::text).take(200).collect();
+                Ok(self.most_prave_bezi(&k))
+            }
             p @ ("vod_kategorie" | "vod_zoznam" | "plagaty" | "vod_detail" | "vod_pozadie" | "vod_oznac"
             | "vod_stiahni") => self.prikaz_filmov(p, j),
             "odporucania" => Ok(self.most_odporucania()),
@@ -240,6 +245,7 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::ObnovVsetko);
                 self.pracovnik.poziadaj(Poziadavka::Stanice);
                 self.filmy = super::filmy::Filmy::default();
+                self.prave_bezi.zabudni();
                 self.vod_udaje = None;
                 self.program_tv.clear();
                 self.program_sluzby.clear();
@@ -279,6 +285,7 @@ impl Riadenie {
             ("stranky_nejdu", self.verejne_stranky.nejde().into()),
             ("stlmit_pozrete", self.nastavenia.stlmit_pozrete.into()),
             ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
+            ("skuska", crate::system::skuska().into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",

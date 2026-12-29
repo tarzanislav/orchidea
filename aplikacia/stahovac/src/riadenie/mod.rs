@@ -20,6 +20,7 @@ mod akcie;
 mod filmy;
 mod most;
 pub mod pc;
+mod prave_bezi;
 mod tituly;
 mod tvprogram;
 mod ucty;
@@ -175,6 +176,7 @@ pub struct Riadenie {
     vod_caka: bool,
     /// filmy a seriály pre nové rozhranie
     filmy: filmy::Filmy,
+    prave_bezi: prave_bezi::PraveBezi,
     cakajuci_detail: Option<(DruhVod, u64)>,
     detail: Option<(DruhVod, u64, DetailTitulu)>,
     archiv: Option<(usize, Vec<Relacia>)>,
@@ -466,6 +468,7 @@ impl Riadenie {
             vod_udaje: None,
             vod_caka: false,
             filmy: filmy::Filmy::default(),
+            prave_bezi: prave_bezi::PraveBezi::default(),
             cakajuci_detail: None,
             detail: None,
             archiv: None,
@@ -853,6 +856,10 @@ impl Riadenie {
                 }
             }
             Odpoved::ObrazokNaDisku => {}
+            Odpoved::PraveBezi(id, v) => {
+                let teraz = self.teraz();
+                self.prave_bezi.prisiel(id, &v, teraz);
+            }
             Odpoved::Obrazok(k, o) if self.pc.is_some() => {
                 if let Some(p) = self.pc.as_deref_mut() {
                     p.obrazok_prisiel(k, o);
@@ -972,6 +979,7 @@ impl Riadenie {
                     self.spat.clear();
                     self.vod_udaje = None;
                     self.filmy = filmy::Filmy::default();
+                    self.prave_bezi.zabudni();
                     self.tituly.clear();
                     self.obrazovka = Obrazovka::Uvod;
                 }

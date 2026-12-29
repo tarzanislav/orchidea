@@ -130,6 +130,8 @@ pub enum Poziadavka {
     Detail(DruhVod, u64),
     /// teraz a ďalej pre stanice (index, stream_id)
     Program(Vec<(usize, u64)>),
+    /// krátky program jednej stanice pre Živú TV
+    PraveBezi(u64),
     /// celý program stanice (archív)
     CelyProgram(usize, u64),
     /// zoznamy sa nabudúce vezmú zo servera
@@ -166,6 +168,8 @@ pub enum Odpoved {
     Detail(DruhVod, u64, Result<DetailTitulu, Chyba>),
     /// stanica (index), relácia teraz a ďalej
     Program(usize, Box<(Option<Relacia>, Option<Relacia>)>),
+    /// krátky program stanice (`stream_id`) pre Živú TV
+    PraveBezi(u64, Vec<Relacia>),
     CelyProgram(usize, Result<Vec<Relacia>, Chyba>),
     Obrazok(KlucObrazka, Plagat),
     /// obrázok je v pamäti na disku
@@ -191,6 +195,8 @@ struct Fronta {
     obrazky: VecDeque<ZiadostObrazka>,
     /// stanice, ktorých program okno práve ukazuje
     program_tv: VecDeque<(String, u64)>,
+    /// stanice v Živej TV, pri ktorých treba zistiť, čo práve beží
+    prave_bezi: VecDeque<u64>,
     /// stanice, ktorých história programu sa doplní, keď nie je iná práca
     historia: VecDeque<u64>,
     koniec: bool,
@@ -277,6 +283,8 @@ struct Stav {
     siet: Option<crate::siet::SietOrchidea>,
     /// obrázky, ktoré sa nepodarilo stiahnuť, a kedy
     nepodarene: HashMap<String, i64>,
+    /// kedy sa pre Živú TV bral krátky program stanice
+    prave_bezi: HashMap<u64, i64>,
 }
 
 impl Stav {
@@ -396,6 +404,16 @@ impl Stav {
                 }
                 v
             }
+            Poziadavka::PraveBezi(id) => {
+                let Some(k) = self.katalog.as_mut() else { return Vec::new() };
+                // okno sa mohlo spýtať znova, kým bola odpoveď na ceste
+                if self.prave_bezi.get(&id).is_some_and(|kedy| (0..60).contains(&(teraz - kedy))) {
+                    return Vec::new();
+                }
+                self.prave_bezi.insert(id, teraz);
+                // stanica bez programu je prázdny zoznam, znova sa na ňu okno spýta až po čase
+                vec![Odpoved::PraveBezi(id, k.kratky_program(id).unwrap_or_default())]
+            }
             Poziadavka::CelyProgram(i, id) => {
                 let (v, chyba) = self.program_s_historiou(id);
                 vec![Odpoved::CelyProgram(i, chyba.filter(|_| v.is_empty()).map_or(Ok(v), Err))]
@@ -440,6 +458,7 @@ impl Stav {
                     k.obnov_vsetko();
                 }
                 self.program.clear();
+                self.prave_bezi.clear();
                 Vec::new()
             }
         }
@@ -529,6 +548,7 @@ impl Pracovnik {
             historia: HistoriaProgramu::vedla_pamate(pamat),
             mena: HashMap::new(),
             nepodarene: HashMap::new(),
+            prave_bezi: HashMap::new(),
             siet: None,
         };
         let f = fronta.clone();
@@ -544,6 +564,7 @@ impl Pracovnik {
                         while !q.koniec
                             && q.prace.is_empty()
                             && q.program_tv.is_empty()
+                            && q.prave_bezi.is_empty()
                             && q.obrazky.is_empty()
                         {
                             if q.historia.is_empty() {
@@ -564,6 +585,8 @@ impl Pracovnik {
                             (Some(p), None, None)
                         } else if let Some(s) = q.program_tv.pop_front() {
                             (Some(Poziadavka::ProgramTv(vec![s])), None, None)
+                        } else if let Some(id) = q.prave_bezi.pop_front() {
+                            (Some(Poziadavka::PraveBezi(id)), None, None)
                         } else if let Some(o) = q.obrazky.pop_front() {
                             (None, Some(o), None)
                         } else {
@@ -627,6 +650,13 @@ impl Pracovnik {
     pub fn nastav_program_tv(&self, v: Vec<(String, u64)>) {
         let (m, cv) = &*self.fronta;
         m.lock().unwrap_or_else(|e| e.into_inner()).program_tv = v.into();
+        cv.notify_one();
+    }
+
+    /// Stanice (`stream_id`), pri ktorých okno potrebuje vedieť, čo práve beží (nahradí predošlý zoznam).
+    pub fn nastav_prave_bezi(&self, v: Vec<u64>) {
+        let (m, cv) = &*self.fronta;
+        m.lock().unwrap_or_else(|e| e.into_inner()).prave_bezi = v.into();
         cv.notify_one();
     }
 
