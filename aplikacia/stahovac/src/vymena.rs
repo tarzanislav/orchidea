@@ -189,6 +189,8 @@ pub struct Vymena {
     /// ešte nevieme, či služba tajomstvo pozná
     nove: bool,
     posledne: Option<Instant>,
+    /// človek chce poslať všetko hneď
+    hned: bool,
     kolo: Option<Kolo>,
     odmietnute: bool,
     uspech: Option<i64>,
@@ -220,6 +222,7 @@ impl Vymena {
             bezi: None,
             nove: false,
             posledne: None,
+            hned: false,
             kolo: None,
             odmietnute: false,
             uspech: None,
@@ -334,10 +337,15 @@ impl Vymena {
 
     /// Človek chce zosúladiť hneď: nečaká sa na odstup ani po chybe.
     pub fn teraz(&mut self) {
-        self.posledne = None;
+        (self.posledne, self.hned) = (None, true);
         if let Some(k) = &mut self.klient {
             k.skus_znova();
         }
+    }
+
+    /// Ďalšie kolo hneď za týmto; odstup medzi zápismi toho istého záznamu platí.
+    pub fn hned_dalsie(&mut self) {
+        self.posledne = None;
     }
 
     fn smie_zacat(&self) -> Result<(), String> {
@@ -410,7 +418,8 @@ impl Vymena {
             KOLO
         };
         if self.posledne.is_none_or(|p| p.elapsed() >= po) {
-            self.spusti(Uloha::Kolo { hned: false }, teraz);
+            let hned = std::mem::take(&mut self.hned);
+            self.spusti(Uloha::Kolo { hned }, teraz);
         }
     }
 

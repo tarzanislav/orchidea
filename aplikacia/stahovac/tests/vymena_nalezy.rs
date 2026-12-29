@@ -342,3 +342,26 @@ fn n9_zastavena_synchronizacia_po_novom_spusteni() {
     assert!(n.contains(r#""stav":"zrusena""#), "{n}");
     let _ = std::fs::remove_dir_all(a.app.parent().unwrap());
 }
+
+/// Nález spoločnej skúšky s Večernicou (29. 12. 2026): druhá zmena titulu hneď po prvej odišla až po piatich minútach,
+/// aj keď človek dal Zosúladiť teraz.
+#[test]
+fn zosuladit_teraz_necaka_na_odstup() {
+    const ADRESA: &str = "https://teraz.priklad.test";
+    let a = Pocitac::novy("teraz", "aaaa1111", "");
+    let mut r = a.spusti();
+    cakaj(&mut r, r#"{"prikaz":"vod_zoznam","druh":"film"}"#, "Prvý film");
+    let pozvanka = zaloz(&mut r, ADRESA);
+    for (ano, treba) in [(true, r#""pozrete":{"ano":true"#), (false, r#""pozrete":{"ano":false"#)] {
+        r.most(&format!(r#"{{"prikaz":"vod_oznac","kluc":"f501","co":"pozrete","ano":{ano}}}"#));
+        let od = Instant::now();
+        // čas programu stojí, odstup teda nikdy neuplynie
+        while !na_serveri(ADRESA, &pozvanka).contains(treba) {
+            assert!(od.elapsed() < Duration::from_secs(10), "zmena neodišla");
+            r.most(r#"{"prikaz":"vymena","urob":"teraz"}"#);
+            r.spracuj();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    r.pri_zatvoreni();
+}

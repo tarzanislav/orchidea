@@ -90,7 +90,7 @@ impl Riadenie {
                 let zapisat = self.vymena.klient().is_some_and(|k| k.treba_zapisat(teraz));
                 if nove && zapisat && self.kol_po_pripojeni < 3 {
                     self.kol_po_pripojeni += 1;
-                    self.vymena.teraz();
+                    self.vymena.hned_dalsie();
                 }
             }
         }
