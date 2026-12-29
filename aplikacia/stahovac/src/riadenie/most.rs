@@ -279,6 +279,7 @@ impl Riadenie {
             ("stranky_nejdu", self.verejne_stranky.nejde().into()),
             ("stlmit_pozrete", self.nastavenia.stlmit_pozrete.into()),
             ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
+            ("skuska", crate::system::skuska().into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",
