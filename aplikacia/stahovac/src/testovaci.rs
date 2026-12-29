@@ -207,6 +207,50 @@ mod skusky {
         }
     }
 
+    /// Kontrolné hodnoty Večernice (jej `testovaci-rezim.json`, vzory 2, doplnok 6): čas a filmy na staniciach.
+    #[test]
+    fn vzory_vecernice() {
+        let bezi = |s: usize, t: i64| {
+            let cas = |x: &Json, k: &str| x.kluc(k).unwrap().text().unwrap().parse::<i64>().unwrap();
+            let v = program(s, t);
+            let x = v
+                .iter()
+                .find(|x| (cas(x, "start_timestamp")..cas(x, "stop_timestamp")).contains(&t))
+                .unwrap();
+            (x.kluc("title").unwrap().text().unwrap(), cas(x, "start_timestamp"), cas(x, "stop_timestamp"))
+        };
+        for (t, filmy) in [
+            (
+                1_798_588_800,
+                [
+                    "Papierová loď",
+                    "Siedmy výťah",
+                    "Vlak do Nikam",
+                    "Zlatá lipa",
+                    "Modrá záhrada",
+                    "Kalná voda",
+                ],
+            ),
+            (
+                1_798_775_940,
+                [
+                    "Hodinár z Dolnej",
+                    "Dva dáždniky",
+                    "Strážca majáka",
+                    "Tichý prístav",
+                    "Lipový med",
+                    "Sneh na moste",
+                ],
+            ),
+        ] {
+            for (s, film) in filmy.iter().enumerate() {
+                assert_eq!(bezi(s, t).0, *film, "{t} na stanici {s}");
+            }
+        }
+        assert_eq!(bezi(0, 1_806_193_800), ("Vlak do Nikam".into(), 1_806_192_000, 1_806_195_600));
+        assert_eq!(bezi(0, 1_824_937_200), ("Dva dáždniky".into(), 1_824_937_200, 1_824_948_000));
+    }
+
     #[test]
     fn useky_podla_hodin() {
         let casy = |t: i64| -> Vec<(i64, i64)> {
