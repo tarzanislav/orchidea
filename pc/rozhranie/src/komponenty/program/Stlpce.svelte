@@ -23,6 +23,9 @@
   const vid = $derived(m.stanice.slice(od, po).map((s, i) => ({ s, i: od + i })))
   const pasy = $derived(PASY.filter((p) => (p.id !== 'skor' || m.ano.skoncene) && m.stanice.some((s) => m.relacie(s)?.some((r) => r.pas === p.id))))
   const bunky = $derived(pasy.map((p) => vid.map(({ s }) => m.relacie(s)?.filter((r) => r.pas === p.id) ?? [])))
+  /* Program je vždy celý; výber len posunie na časť dňa, Celý deň na jeho začiatok. */
+  let cast = $state(0)
+  const skoky = $derived(pasy.length > 1 ? [{ id: pasy[0]!.id, nazov: 'Celý deň' }, ...pasy.filter((p) => p.id !== 'skor')] : [])
   const caka = $derived(vid.some(({ s }) => !m.relacie(s)))
   const ZACIATOK = { pas: '', o: 52 }
   const pamat = untrack(() => (naposledy?.kluc === m.kluc && naposledy.den === m.den ? naposledy : null))
@@ -37,7 +40,7 @@
     const c = kotva.pas ? najdiPas(kotva.pas) : (najdiPas('teraz') ?? najdiPas('vecer'))
     if (c && platno) platno.scrollTop = c.offsetTop - kotva.o
   }
-  $effect(() => { void bunky; void podrobne; if (m.den !== den) { den = m.den; kotva = ZACIATOK } drz() })
+  $effect(() => { void bunky; void podrobne; if (m.den !== den) { den = m.den; kotva = ZACIATOK; cast = 0 } drz() })
   function posun() {
     if (!platno) return
     const bok = platno.scrollLeft !== x
@@ -47,8 +50,9 @@
     const p = [...platno.querySelectorAll<HTMLElement>('[data-pas]')].filter((c) => c.offsetTop <= platno!.scrollTop + 53).pop()
     kotva = p ? { pas: p.dataset.pas!, o: p.offsetTop - platno.scrollTop } : ZACIATOK
   }
-  function skoc(id: string) {
-    const c = najdiPas(id)
+  function skoc(i: number) {
+    const id = skoky[i]!.id, c = i ? najdiPas(id) : null
+    cast = i
     kotva = { pas: id, o: 52 }
     skok = performance.now() + 1500
     platno?.scrollTo({ top: c ? c.offsetTop - 52 : 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
@@ -74,16 +78,16 @@
 
 <svelte:window bind:innerWidth={okno} />
 
-<div class="rad2" class:vela={pasy.length > 5}>
+<div class="rad2" class:vela={skoky.length > 5}>
   {@render dni()}<span class="volno"></span>
-  <div class="skoky">{#each pasy as p (p.id)}<button class="tl tiche" onclick={() => skoc(p.id)}>{p.nazov}</button>{/each}</div>
-  <div class="skokyV"><Vyber nazov="Časť dňa" vpravo moznosti={pasy.map((p) => ({ id: p.id, text: p.nazov }))} vybrane={[]} zmen={(v) => skoc(v[0]!)} /></div>
+  <div class="skoky">{#each skoky as p, i (i)}<button class="tl tiche" aria-pressed={cast === i} onclick={() => skoc(i)}>{p.nazov}</button>{/each}</div>
+  <div class="skokyV"><Vyber nazov="Časť dňa" vpravo moznosti={skoky.map((p, i) => ({ id: String(i), text: p.nazov }))} vybrane={[String(cast)]} zmen={(v) => skoc(Number(v[0]))} /></div>
   {@render druhy()}
   <button class="tl ikona" aria-pressed={podrobne} onclick={() => (podrobne = !podrobne)} aria-label="Podrobne" title={podrobne ? 'Ukázať stručne' : 'Ukázať podrobne'}><Ikona meno="zoznam" v={19} /></button>
 </div>
 <div class="ram">
 <!-- svelte-ignore a11y_no_noninteractive_tabindex – oblasť sa posúva aj šípkami -->
-<div class="stlpce posuv" class:farby={m.ano.farby} class:znacim={m.rezim} use:pripoj onscroll={posun} onscrollend={() => (skok = 0)} onwheel={() => (skok = 0)} style:--n={m.stanice.length} role="region" aria-label="Program po staniciach" tabindex="0">
+<div class="stlpce posuv" class:farby={m.ano.farby} class:znacim={m.rezim} use:pripoj onscroll={posun} onscrollend={() => (skok = 0)} onwheel={() => { skok = 0; cast = 0 }} style:--n={m.stanice.length} role="region" aria-label="Program po staniciach" tabindex="0">
   <div class="roh" style:grid-area="1 / 1"></div>
   {#each vid as { s, i } (s.id)}<button class="st" class:hra={m.hrajStanicu} style:grid-area={`1 / ${i + 2}`} onclick={() => m.hrajStanicu?.(s)} title={m.hrajStanicu ? `${S.prehrat} ${s.nazov}` : s.nazov}><LogoStanice {s} /><b class="jeden">{s.nazov}</b></button>{/each}
   {#each pasy as p, j (p.id)}
@@ -113,7 +117,7 @@
 
 <style>
   .rad2 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .rad2 .volno { flex: 1; } .skoky { display: flex; flex: none; } .skoky .tl { padding: 0 10px; } .skokyV { display: none; }
-  .vela .skoky { display: none; } .vela .skokyV { display: block; }
+  @media (max-width: 1700px) { .vela .skoky { display: none; } .vela .skokyV { display: block; } }
   @media (max-width: 1390px) { .skoky { display: none; } .skokyV { display: block; } }
   .ram { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 320px; } .prazdno { position: absolute; inset: 52px 0 0; display: grid; place-content: center; pointer-events: none; }
   .stlpce { position: relative; flex: 1; min-height: 0; overflow-anchor: none; display: grid; grid-template-columns: 34px repeat(var(--n), minmax(196px, 1fr)); grid-template-rows: 52px; grid-auto-rows: max-content; border-radius: 14px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); }
