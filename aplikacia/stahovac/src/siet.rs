@@ -10,12 +10,15 @@
 //! - **chyby bez adries**: sieť sťahovania vracia len krátke slovo, klient IPTV chybu cez
 //!   [`lyra_iptv::Chyba::zo_siete`] (adresa bez mena a hesla).
 
+use crate::testovaci;
 use lyra_iptv::{Chyba, Odpoved, Prenos, TajnaAdresa};
 use lyra_stiahnutie::{HlavickyOdpovede, OdpovedSiete, Rozsah, SietStiahnutia};
 use orchidea_siet::http::{self, KoniecBezCloseNotify, Prud, Url};
 use orchidea_siet::x509::Overenie;
+use orchidea_tvprogram::stanice::{ADRESA_KATALOGU, KatalogStanic};
 use std::io::BufReader;
 use std::net::IpAddr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Po koľkých sekundách sa overenie servera vytvorí nanovo (čas platnosti certifikátov).
@@ -75,6 +78,10 @@ impl SietOrchidea {
         url: &Url,
         polia: &[(&str, &str)],
     ) -> Result<http::Odpoved<BufReader<Prud>>, http::Chyba> {
+        if testovaci::je_test(url) {
+            // vymyslená služba prúdy nemá a von sa kvôli nej nejde
+            return Err(http::Chyba::Spojenie(std::io::ErrorKind::NotFound.into()));
+        }
         self.poziadaviek += 1;
         let ua = self.user_agent.clone();
         let mut vsetky: Vec<(&str, &str)> = polia.to_vec();
@@ -116,8 +123,34 @@ pub fn slovo_chyby(e: &http::Chyba) -> &'static str {
     }
 }
 
+/// Verejný katalóg pre názvy testovacích staníc; stiahne sa raz za beh programu.
+static KATALOG: OnceLock<KatalogStanic> = OnceLock::new();
+
+/// Názvy testovacích staníc bez siete (skúšky).
+pub fn nastav_katalog(k: KatalogStanic) {
+    let _ = KATALOG.set(k);
+}
+
 impl SietOrchidea {
+    /// Testovací režim: odpovie program sám.
+    fn vymyslena(&mut self, url: &Url) -> Result<Odpoved, Chyba> {
+        let stanice = url.cesta.contains("action=get_live_streams");
+        if stanice && KATALOG.get().is_none() {
+            // bez názvov by sa stanice nespárovali s Večernicou; program to skúsi znova sám
+            let b = crate::katalog_stanic::stiahni_verejne(self, ADRESA_KATALOGU).unwrap_or_default();
+            let k = String::from_utf8(b).ok().and_then(|t| KatalogStanic::citaj(&t).ok());
+            nastav_katalog(k.ok_or(Chyba::Stav(503))?);
+        }
+        let mut nazov = |id: &str| Some(KATALOG.get()?.podla_id(id)?.nazov.clone());
+        let t = testovaci::odpoved(&url.cesta, crate::system::teraz(), &mut nazov).ok_or(Chyba::Stav(404))?;
+        let hlavicka = http::Hlavicka { stav: 200, dovod: "OK".into(), polia: Vec::new() };
+        Ok(Odpoved { hlavicka, telo: Box::new(std::io::Cursor::new(t)) })
+    }
+
     fn posli_s(&mut self, url: &Url, polia: &[(&str, &str)], zoznam: bool) -> Result<Odpoved, Chyba> {
+        if testovaci::je_test(url) {
+            return self.vymyslena(url);
+        }
         let mut o = self.ziadaj(url, polia).map_err(Chyba::zo_siete)?;
         if zoznam {
             // zoznamy JSON: skrátené telo odhalí rozbor JSON (ako v LÝRE na krabičke, H131)

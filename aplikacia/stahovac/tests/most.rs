@@ -76,11 +76,13 @@ fn spusti(meno: &str, verejne: orchidea_stahovac::verejny_program::Stiahni) -> (
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
         verejne,
+        testovaci: false,
     };
     let (vypis, ziadosti) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(Vec::new())));
     let (v, z) = (vypis.clone(), ziadosti.clone());
     let h = Hostitel::spusti(
         p,
+        skusobny::bez_prepnutia(),
         None,
         move |t| v.lock().unwrap().push_str(&t),
         move |x| z.lock().unwrap().push(x),

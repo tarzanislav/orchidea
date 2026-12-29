@@ -135,6 +135,7 @@ fn od_sparovania_po_znacky() {
             tajne: ulozisko(),
             ucty: skusobny::ulozisko_uctov(),
             verejne: skusobny::bez_stranok(),
+            testovaci: false,
         };
         let mut r = Riadenie::nova(p, Arc::new(|| {}));
         r.zapni_pc(None);

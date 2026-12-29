@@ -92,6 +92,9 @@ fn stiahnuti_susedia(ulohy: &[Uloha], u: &Uloha) -> [Option<Sused>; 2] {
 
 impl Riadenie {
     pub(crate) fn otvor_dielo(&mut self, co: &str, hlas: &Hlas) -> Vysledok {
+        if self.testovaci {
+            return Err("V testovacom režime sa neprehráva, stanice a filmy sú vymyslené.".into());
+        }
         let j = json::rozober(co.as_bytes()).map_err(|_| "neplatný odkaz")?;
         let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
         let cas = |k: &str| j.kluc(k).and_then(Json::cele_so_znamienkom);

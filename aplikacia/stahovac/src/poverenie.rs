@@ -8,12 +8,8 @@
 use std::io;
 
 pub const NAZOV: &str = "vymena/v1/domacnost";
-/// Pozvánka programov spustených so skúšobnými údajmi.
-pub const NAZOV_SKUSKY: &str = "vymena/v1/domacnost-skuska";
-
-fn nazov() -> &'static str {
-    if crate::system::skuska() { NAZOV_SKUSKY } else { NAZOV }
-}
+/// Pozvánka programov v testovacom režime.
+pub const NAZOV_TESTU: &str = "vymena/v1/domacnost-skuska";
 
 /// Kde pozvánka je (Windows: Správca poverení; skúšky: v pamäti).
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +20,9 @@ pub struct Spolocna {
 }
 
 pub const WINDOWS: Spolocna =
-    Spolocna { uloz: |t| uloz(nazov(), t), nacitaj: || nacitaj(nazov()), zmaz: || zmaz(nazov()) };
+    Spolocna { uloz: |t| uloz(NAZOV, t), nacitaj: || nacitaj(NAZOV), zmaz: || zmaz(NAZOV) };
+pub const TESTOVACIA: Spolocna =
+    Spolocna { uloz: |t| uloz(NAZOV_TESTU, t), nacitaj: || nacitaj(NAZOV_TESTU), zmaz: || zmaz(NAZOV_TESTU) };
 
 #[cfg(windows)]
 mod win {

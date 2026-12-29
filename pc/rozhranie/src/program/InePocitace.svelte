@@ -2,7 +2,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import type { Vymena } from './most'
   import { prikaz } from './most'
-  import { kedy, oznam } from './stav.svelte'
+  import { app, kedy, oznam } from './stav.svelte'
   let { v, zmena }: { v: Vymena; zmena: () => Promise<void> } = $props()
   let adresa = $state(''), kod = $state(''), pozvanka = $state(''), ukaz = $state(''), mazat = $state(false), vypnut = $state(false)
   const zapnuta = $derived(v.stav !== 'vypnuta')
@@ -27,7 +27,7 @@
 
 <section><h2>Iné počítače</h2>
   {#if !zapnuta}
-    <p class="riadok pozn"><span>Synchronizácia je vypnutá, kým ju nezapneš. Program potom posiela zoznam tvojich TV staníc a to, čo si videl, stiahol alebo chceš vidieť, a ukáže ti to isté z iných počítačov. Údaje zašifruje v tomto počítači, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.</span></p>
+    <p class="riadok pozn"><span>Synchronizácia je vypnutá, kým ju nezapneš. Program potom posiela zoznam tvojich TV staníc a to, čo si videl, stiahol alebo chceš vidieť, a ukáže ti to isté z iných počítačov. Údaje zašifruje v tomto počítači, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.{#if app.stav?.testovaci} <b>V testovacom režime sa posielajú len vymyslené údaje.</b>{/if}</span></p>
     {#if v.ponuka}
       <div class="riadok"><span><b>Na tomto počítači už synchronizuje iný program</b><small>Napríklad Večernica. Pripojí sa aj ORCHIDEA? Kód netreba opisovať. Služba: {v.ponuka}</small></span>
         <div class="polia"><button class="tl" onclick={() => urob('nechcem')}>Nie</button><button class="tl hlavne" onclick={() => urob('prijmi')}>Pripojiť</button></div></div>

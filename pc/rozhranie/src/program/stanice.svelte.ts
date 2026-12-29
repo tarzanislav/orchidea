@@ -7,7 +7,7 @@ class Vyber {
   pripnute = $state<string[]>(citaj())
   /** Bez IPTV je program z verejných stránok staníc: bez archívu a Môjho programu. */
   bez = $derived(!app.stav?.ucet)
-  skupina = $derived(this.bez ? (app.kategorie.some((k) => k.id === app.skupina) ? app.skupina! : VSETKY) : app.skupina ?? (app.stanice.some((s) => s.oblubena) ? MOJ : S_ARCHIVOM))
+  skupina = $derived(this.bez ? (app.kategorie.some((k) => k.id === app.skupina) ? app.skupina! : VSETKY) : app.skupina ?? (app.stanice.some((s) => s.oblubena) ? MOJ : app.stanice.some((s) => s.archiv > 0) ? S_ARCHIVOM : VSETKY))
   /** Vlastné poradie, rovnaké ako vo Večernici. */
   moje = $derived(app.stanice.filter((s) => s.oblubena).sort((a, b) => a.poradie! - b.poradie!))
   stanice = $derived(this.hladat ? app.stanice.filter((s) => cisty(s.meno).includes(cisty(this.hladat))) : this.skupina === MOJ ? this.moje : app.stanice.filter((s) => this.skupina === VSETKY || (this.skupina === S_ARCHIVOM ? s.archiv > 0 : s.kategoria === this.skupina)))
@@ -20,7 +20,7 @@ class Vyber {
   vyber(id: string) { app.skupina = id; this.hladat = '' }
   pripni(id: string) {
     this.pripnute = this.pripnute.includes(id) ? this.pripnute.filter((x) => x !== id) : [...this.pripnute, id]
-    try { localStorage.setItem(PAMAT, JSON.stringify(this.pripnute)) } catch { /* bez pamäte platí do zatvorenia */ }
+    if (!app.stav?.testovaci) try { localStorage.setItem(PAMAT, JSON.stringify(this.pripnute)) } catch { /* bez pamäte platí do zatvorenia */ }
   }
 }
 function citaj(): string[] {

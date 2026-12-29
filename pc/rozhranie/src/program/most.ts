@@ -9,7 +9,7 @@ export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server:
   /** Prehrávač: po konci dielu pustiť ďalší. */ dalsi_sam: boolean
   /** Prehrávač: veľkosť titulkov, 70 až 160 %. */ titulky_velkost: number
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
-  vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
+  vod?: boolean; /** testovací režim: všetko je vymyslené */ testovaci?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Usek { od: number; do: number; nazov: string }
 export interface PraveBezi { teraz: number; stanice: { kluc: string; nacitava: boolean; teraz: Usek | null; dalej: Usek | null }[] }

@@ -52,6 +52,13 @@ export function oznam(t: string) {
   casovac = setTimeout(() => (app.sprava = ''), Math.max(3500, t.length * 70))
 }
 naOznam(oznam)
+/** Motor prejde na vymyslené údaje alebo späť; stránka sa potom načíta celá odznova. */
+export async function testovaciRezim(ano: boolean) {
+  try {
+    await prikaz('testovaci_rezim', { ano })
+    location.reload()
+  } catch (e) { oznam((e as Error).message) }
+}
 /** Príkaz, ktorého chybu treba len ukázať. */
 export async function urob(meno: string, v: Record<string, unknown> = {}) {
   try {

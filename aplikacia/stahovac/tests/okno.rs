@@ -73,6 +73,7 @@ fn prostredie(app: &Path, ucet: Option<Ucet>, stahovac: Stahovac) -> Prostredie 
         tajne: UloziskoTajnych { uloz: uloz_tajne, nacitaj: nacitaj_tajne, zmaz: zmaz_tajne },
         ucty: skusobny::ulozisko_uctov(),
         verejne: skusobny::bez_stranok(),
+        testovaci: false,
     }
 }
 

@@ -2,7 +2,7 @@
   import Kostra from '../komponenty/Kostra.svelte'
   import { bok, karty, vrade } from './kostra.svelte'
   import { okno } from './okno.svelte'
-  import { CASTI, app, castStranky, chod, odtien, otvorCast, spusti, vzhlad } from './stav.svelte'
+  import { CASTI, app, castStranky, chod, odtien, otvorCast, spusti, testovaciRezim, vzhlad } from './stav.svelte'
   import Kniznica from './Kniznica.svelte'
   import Moje from './Moje.svelte'
   import MojProgram from './MojProgram.svelte'
@@ -26,7 +26,8 @@
 <svelte:window onkeydown={(e) => { const c = CASTI[+e.key - 1]; if (e.altKey && c) { e.preventDefault(); otvorCast(c) } }} oncontextmenu={(e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault() }} />
 
 <Kostra popis={castStranky(app.stranka)?.text ?? (app.stranka === 'stahovanie' ? 'Sťahovanie' : 'Nastavenia')} {svetlo} bok={app.stav && !prihlasenie ? bok() : undefined}
-  vrch={{ karty: app.stav && !prihlasenie ? karty() : [], okno, stitok: app.stav?.skuska ? 'skúšobné údaje' : undefined, noc: rezim === 'noc', prepniRezim: () => vzhlad({ rezim: rezim === 'den' ? 'noc' : 'den' }),
+  pas={app.stav?.testovaci ? { nadpis: 'Testovací režim', text: 'Vidíš len vymyslené údaje, tvoje ostali bez zmeny.', tlacidlo: 'Vypnúť', urob: () => void testovaciRezim(false) } : undefined}
+  vrch={{ karty: app.stav && !prihlasenie ? karty() : [], okno, noc: rezim === 'noc', prepniRezim: () => vzhlad({ rezim: rezim === 'den' ? 'noc' : 'den' }),
     ...(app.stav && !prihlasenie ? { stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') } } : {}) }}>
   {#if prihlasenie}<Prihlasenie />{:else if app.stav}
     {#if app.stranka === 'ziva'}<Ziva />{:else if app.stranka === 'program'}<Program />{:else if app.stranka === 'mojprogram'}<MojProgram />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'oblubene' || app.stranka === 'historia'}{#key app.stranka}<Moje co={app.stranka} />{/key}{:else if app.stranka === 'pozriet'}<Pozriet />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}

@@ -99,6 +99,8 @@ pub struct Prostredie {
     pub ucty: crate::ucty_stahovania::UloziskoUctov,
     /// verejné stránky staníc ([`crate::verejny_program::zo_siete`])
     pub verejne: crate::verejny_program::Stiahni,
+    /// len vymyslené údaje ([`crate::testovaci`])
+    pub testovaci: bool,
 }
 
 impl std::fmt::Debug for Prostredie {
@@ -158,6 +160,7 @@ enum Obrazovka {
 
 /// Riadenie aplikácie.
 pub struct Riadenie {
+    testovaci: bool,
     st: StupnicaTv,
     obrazovka: Obrazovka,
     spat: Vec<Obrazovka>,
@@ -252,6 +255,7 @@ pub struct Riadenie {
     /// synchronizácia s inými počítačmi; čo je na webe z našich záznamov a kedy sa človek naposledy vrátil do okna
     vymena: crate::vymena::Vymena,
     web_nacitany: bool,
+    kol_po_pripojeni: u8,
     na_webe: Option<(u64, Option<crate::moje_stanice::Zoznam>)>,
     okno_kedy: std::time::Instant,
     /// tituly servera Kinovna a porovnanie s TV programom
@@ -362,7 +366,12 @@ impl Riadenie {
         let pamat = p.priecinok.join("pamat");
         let pracovnik = Pracovnik::spusti(p.ucet.as_ref(), &pamat, p.hodiny, zobud.clone());
         let rad = Rad::spusti(&p.priecinok, p.stahovac, p.hodiny, p.pasmo_min, zobud.clone());
-        let nastavenia = Nastavenia::nacitaj(&p.priecinok);
+        let mut nastavenia = Nastavenia::nacitaj(&p.priecinok);
+        if p.testovaci {
+            // Videá ani priečinok spoločný s Večernicou sa nepoužijú
+            nastavenia.priecinok = p.priecinok.join("videa");
+            nastavenia.na_stiahnutie = p.priecinok.join("na-stiahnutie");
+        }
         rad.nastav_prebalenie(&nastavenia.jazyky, nastavenia.kapitoly, nastavenia.kapitoly_min);
         rad.nastav_tempo(nastavenia.tempo);
         // prvé spustenie: priečinok sťahovania (Videá\ORCHIDEA) a nastavenia si ORCHIDEA vytvorí sama
@@ -405,7 +414,9 @@ impl Riadenie {
             None => Obrazovka::Pridanie(Box::new(pridanie(st)), false),
         };
         let menovka = p.ucet.as_ref().map(|u| udaje::menovka(&u.server)).unwrap_or_default();
+        let spolocna = if p.testovaci { crate::poverenie::TESTOVACIA } else { crate::poverenie::WINDOWS };
         let mut r = Riadenie {
+            testovaci: p.testovaci,
             st,
             obrazovka,
             spat: Vec::new(),
@@ -461,8 +472,10 @@ impl Riadenie {
                 p.tajne,
                 tituly_stav.zariadenie(),
                 crate::vymena::web,
+                spolocna,
             ),
             web_nacitany: false,
+            kol_po_pripojeni: 0,
             na_webe: None,
             okno_kedy: std::time::Instant::now(),
             tituly_stav,
@@ -793,6 +806,10 @@ impl Riadenie {
             Odpoved::Stanice(Ok((kat, stanice))) => {
                 let u = udaje::udaje_stanic(&self.menovka, &kat, &stanice, &self.oblubene);
                 self.stanice = stanice;
+                if let Some(k) = self.katalog_stanic.take() {
+                    // nový zoznam, trvalé označenia treba nájsť znova
+                    self.katalog_stanic_prisiel(Some(k));
+                }
                 // H476: podklad na prevod rozpracovaných; H476b: výbery z Večernice (stanice sú známe)
                 self.dopln_podklady();
                 self.skontroluj_vecernicu();

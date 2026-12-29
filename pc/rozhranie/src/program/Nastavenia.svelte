@@ -3,11 +3,13 @@
   import { onMount } from 'svelte'
   import InePocitace from './InePocitace.svelte'
   import { prikaz, type Kinovna, type Nastavenia } from './most'
-  import { app, obnov, oznam, urob, vzhlad, type Rezim } from './stav.svelte'
+  import { app, obnov, oznam, testovaciRezim, urob, vzhlad, type Rezim } from './stav.svelte'
   const vzhlady = [['phalaenopsis', 'Purpurová'], ['vanda', 'Fialová'], ['dendrobium', 'Modrá'], ['cymbidium', 'Zelená'], ['oncidium', 'Zlatá'], ['grafit', 'Sivá']] as const
   const rezimy: [Rezim, string][] = [['den', 'Denný'], ['noc', 'Nočný'], ['auto', 'Podľa Windows']]
   const JAZYKY: Record<string, string> = { slk: 'Slovenčina', ces: 'Čeština', eng: 'Angličtina', deu: 'Nemčina', hun: 'Maďarčina', pol: 'Poľština', fra: 'Francúzština', spa: 'Španielčina', ita: 'Taliančina', sk: 'Slovenčina', cs: 'Čeština', en: 'Angličtina', de: 'Nemčina', hu: 'Maďarčina', pl: 'Poľština' }
   let n = $state<Nastavenia | null>(null)
+  let prepina = $state(false)
+  const test = $derived(!!app.stav?.testovaci)
   let tmdb = $state(''), histra = $state(''), adresa = $state('')
   const jazyky = $derived(n ? n.jazyky.split(/[ ,]+/).filter(Boolean) : [])
   async function nacitaj() { n = await prikaz<Nastavenia>('nastavenia') }
@@ -52,6 +54,7 @@
       <div class="riadok"><span><b>Jas</b></span><div class="segment">{#each rezimy as [r, t] (r)}<button aria-pressed={app.rezim === r} onclick={() => vzhlad({ rezim: r })}>{t}</button>{/each}</div></div>
       <div class="riadok"><span><b>Farba</b></span><div class="farby">{#each vzhlady as [id, t] (id)}<button data-tema={id} data-rezim={document.documentElement.dataset.rezim} aria-pressed={app.tema === id} onclick={() => vzhlad({ tema: id })}><i></i>{t}</button>{/each}</div></div>
     </section>
+    {#if !test}
     <section><h2>Sťahovanie</h2>
       <div class="riadok"><span><b>Priečinok</b><small class="cesta">{n.priecinok}</small></span><button class="tl" onclick={() => urob('vyber_priecinok')}><Ikona meno="priecinok" v={18} />Zmeniť</button></div>
       <div class="riadok"><span><b>Tempo</b><small>{n.tempo ? `Šetrí server: archív sa sťahuje najviac ${n.tempo}× rýchlejšie, než sa pozerá` : 'Archív sa sťahuje tak rýchlo, ako server dovolí'}</small></span><div class="segment">{#each [[2, 'Šetrné'], [4, 'Stredné'], [0, 'Naplno']] as [h, t] (h)}<button aria-pressed={n.tempo === h} onclick={() => nastav('tempo', h!)}>{t}</button>{/each}</div></div>
@@ -74,6 +77,7 @@
       {@render sluzba('histra', 'Histra', 'Čo si už videl', n.histra, n.histra_stav, histra, (h) => (histra = h))}
       {@render kinovna(n.kinovna)}
     </section>
+    {/if}
     <section><h2>TV program</h2>
       <label class="riadok"><span><b>Odporúčania</b><small>Čo odporúča Večernica, nájdeš v TV programe pod Tipy</small></span><input type="checkbox" role="switch" checked={n.odporucania} onchange={(e) => nastav('odporucania', e.currentTarget.checked)} /></label>
       <label class="riadok"><span><b>Stlmiť videné</b><small>Filmy a seriály, ktoré si už videl, budú v programe menej výrazné</small></span><input type="checkbox" role="switch" checked={n.stlmit_pozrete} onchange={(e) => nastav('stlmit_pozrete', e.currentTarget.checked)} /></label>
@@ -82,13 +86,16 @@
       <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>{/if}
     </section>
     {#if n.vymena}<div class="ine"><InePocitace v={n.vymena} zmena={nacitaj} /></div>{/if}
+    <section><h2>Testovací režim</h2>
+      <label class="riadok"><span><b>Vymyslené údaje namiesto tvojich</b><small>{test ? 'Zapnutý. Po vypnutí uvidíš svoje stanice a filmy presne tak, ako predtým.' : 'Na vyskúšanie programu. Tvoje IPTV, sťahovanie aj prenos medzi počítačmi sa odpoja, nič sa nezmaže. Rozrobené sťahovania sa pozastavia.'}</small></span><input type="checkbox" role="switch" checked={test} disabled={prepina} onchange={async (e) => { const ano = e.currentTarget.checked; prepina = true; await testovaciRezim(ano); prepina = false }} /></label>
+    </section>
     <p class="male tlmene">ORCHIDEA {app.stav?.verzia}</p>
   {/if}
 </div>
 
 <style>
   .stranka { height: 100%; } h1 { margin-bottom: 20px; } section { max-width: 940px; margin-bottom: 26px; } h2 { margin-bottom: 10px; }
-  .riadok { display: flex; align-items: center; gap: 24px; padding: 14px 18px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); min-height: 66px; } h2 + .riadok { border-radius: 14px 14px 0 0; } .riadok:last-child { border-radius: 0 0 14px 14px; }
+  .riadok { display: flex; align-items: center; gap: 24px; padding: 14px 18px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); min-height: 66px; } h2 + .riadok { border-radius: 14px 14px 0 0; } .riadok:last-child { border-radius: 0 0 14px 14px; } h2 + .riadok:last-child { border-radius: 14px; }
   .riadok > span { flex: 1; } .riadok b { display: block; font-weight: 680; } small { display: block; font-size: 14px; color: var(--text-2); } .cesta { user-select: text; overflow-wrap: anywhere; } .hore { align-items: flex-start; }
   .pozn { min-height: 0; font-size: 14px; color: var(--text-2); }
   .ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; }

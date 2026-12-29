@@ -467,6 +467,7 @@ fn riadenie(app: &Path, s: &Server, stahovac: Stahovac) -> Riadenie {
         tajne: UloziskoTajnych { uloz: uloz_t, nacitaj: nacitaj_t, zmaz: zmaz_t },
         ucty: skusobny::ulozisko_uctov(),
         verejne: skusobny::bez_stranok(),
+        testovaci: false,
     };
     let mut r = Riadenie::nova(p, Arc::new(|| {}));
     cakaj_r(&mut r, "Živá TV", |r| r.meno_obrazovky() == "ziva");

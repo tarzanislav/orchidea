@@ -84,7 +84,7 @@ impl Riadenie {
     pub fn most(&mut self, text: &str) -> String {
         let r = json::rozober(text.as_bytes())
             .map_err(|_| "neplatný príkaz".to_string())
-            .and_then(|j| self.most_prikaz(&j));
+            .and_then(|j| self.smie_prikaz(&j).and_then(|()| self.most_prikaz(&j)));
         let mut v = match r {
             Ok(j) => vec![("ok", j)],
             Err(e) => vec![("chyba", Json::from(e))],
@@ -104,6 +104,11 @@ impl Riadenie {
             let oznam = self.hlasenie.take();
             (obj(vec![("oznam", volitelny(oznam.as_deref()))]).zapis(), oznam.is_some())
         })
+    }
+
+    fn smie_prikaz(&self, j: &Json) -> Result<(), String> {
+        let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
+        if self.testovaci { crate::testovaci::smie(&text("prikaz"), &text("kluc")) } else { Ok(()) }
     }
 
     fn most_prikaz(&mut self, j: &Json) -> Vysledok {
@@ -326,7 +331,7 @@ impl Riadenie {
             ("dalsi_sam", self.nastavenia.dalsi_sam.into()),
             ("titulky_velkost", self.nastavenia.titulky_velkost.into()),
             ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
-            ("skuska", crate::system::skuska().into()),
+            ("testovaci", self.testovaci.into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",

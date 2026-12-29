@@ -315,6 +315,11 @@ impl Klient {
         self.stav.nase.keys().map(String::as_str)
     }
 
+    /// Už sa aspoň raz prečítalo všetko, čo na serveri je?
+    pub fn precitane(&self) -> bool {
+        self.stav.uplne > 0
+    }
+
     /// Má server všetko, čo mu chceme poslať?
     pub fn odoslane(&self) -> bool {
         self.stav.zmazat.is_empty() && self.stav.nase.values().all(|n| n.novsi.is_none() && n.potvrdeny())

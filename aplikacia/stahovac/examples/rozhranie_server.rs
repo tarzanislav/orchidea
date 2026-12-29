@@ -11,6 +11,7 @@ use orchidea_stahovac::hostitel::Hostitel;
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use orchidea_stahovac::tajne::UloziskoTajnych;
+use orchidea_stahovac::testovaci;
 use skusobny::{Odpoved, Server, sluzba};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -363,9 +364,9 @@ fn main() -> std::io::Result<()> {
     let vymena = priecinok.join("vymena");
     let nastavenia = format!("priecinok={}\nna_stiahnutie={}\n", videa.display(), vymena.display());
     std::fs::write(priecinok.join("nastavenia.txt"), nastavenia)?;
-    let p = Prostredie {
-        priecinok,
-        ucet: None,
+    let prostredie = move |testovaci: bool| Prostredie {
+        priecinok: if testovaci { priecinok.join(testovaci::PRIECINOK) } else { priecinok.clone() },
+        ucet: testovaci.then(testovaci::ucet).flatten(),
         hodiny,
         pasmo_min: 60,
         uloz_ucet: |_, _| Ok(()),
@@ -374,11 +375,22 @@ fn main() -> std::io::Result<()> {
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
         verejne: Box::new(stranka_stanice),
+        testovaci,
     };
+    // názvy staníc testovacieho režimu, aby sa kvôli nim nešlo na internet
+    let katalog = ["sk.jednotka", "sk.dvojka", "sk.joj", "sk.ta3", "cz.ct1", "cz.ct2"].iter().zip(STANICE);
+    let katalog =
+        katalog.map(|(id, s)| format!(r#"{{"id":"{id}","nazov":"{}","krajina":"SK","plati":["SK"]}}"#, s.0));
+    let katalog = katalog.collect::<Vec<_>>().join(",");
+    let katalog = format!(r#"{{"format":"katalog-stanic","verzia":1,"stanice":[{katalog}]}}"#);
+    if let Ok(k) = orchidea_tvprogram::stanice::KatalogStanic::citaj(&katalog) {
+        orchidea_stahovac::siet::nastav_katalog(k);
+    }
     let udalosti: Udalosti = Arc::default();
     let u = udalosti.clone();
     let h = Hostitel::spusti(
-        p,
+        prostredie(false),
+        Box::new(move |ano| Ok(prostredie(ano))),
         None,
         move |t| {
             if let Ok(mut q) = u.0.lock() {

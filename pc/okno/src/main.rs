@@ -16,7 +16,7 @@ mod system;
 use kontrola::Kontrola;
 use orchidea_media::json::{self, Json};
 use orchidea_stahovac::Ucet;
-use orchidea_stahovac::hostitel::{Hostitel, prostredie};
+use orchidea_stahovac::hostitel::{Hostitel, prepni_rezim, prostredie};
 use orchidea_stahovac::prehravanie::Dielo;
 use orchidea_stahovac::riadenie::ZiadostOkna;
 use prehravac::{Obraz, Riadic};
@@ -34,7 +34,6 @@ use tauri::{
 
 /// Názov okna (podľa neho sa pozná už spustený program).
 const NAZOV: &str = "ORCHIDEA";
-const NAZOV_SKUSKY: &str = "ORCHIDEA – skúšobné údaje";
 const OKNO: &str = "hlavne";
 /// Čakanie stránky na udalosť; potom sa spýta znova.
 const CAKANIE: Duration = Duration::from_secs(20);
@@ -107,6 +106,10 @@ async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
     app.state::<Program>().prikazov.fetch_add(1, Ordering::Relaxed);
     let v = tauri::async_runtime::spawn_blocking(move || {
         let program = app.state::<Program>();
+        if prikaz.contains("testovaci_rezim") {
+            // čo hrá, patrí režimu, ktorý sa končí
+            program.pre_okno(r#"{"prikaz":"prehravac","urob":"zastavit"}"#);
+        }
         program.pre_okno(&prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
     });
     v.await.map_err(|e| e.to_string())
@@ -140,17 +143,10 @@ fn okno(urob: &str, okno: WebviewWindow) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-fn nazov() -> &'static str {
-    if orchidea_stahovac::system::skuska() { NAZOV_SKUSKY } else { NAZOV }
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let volba = args.next();
-    if volba.as_deref() == Some("--skuska") {
-        orchidea_stahovac::system::zapni_skusku();
-    }
-    if !system::smie_bezat(nazov()) {
+    if !system::smie_bezat(NAZOV) {
         return;
     }
     let samotest = (volba.as_deref() == Some("--samotest")).then(|| Samotest::z_volieb(args)).flatten();
@@ -201,6 +197,7 @@ fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Er
     let (u, a, c) = (udalosti.clone(), app.clone(), ciel.clone());
     let hostitel = Hostitel::spusti(
         p,
+        Box::new(prepni_rezim),
         system::VOLNE_MIESTO,
         move |t| u.pridaj(t),
         move |z| {
@@ -261,7 +258,7 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
 
 fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error>> {
     let okno = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::App("program.html".into()))
-        .title(nazov())
+        .title(NAZOV)
         .inner_size(1480.0, 900.0)
         .min_inner_size(820.0, 560.0)
         .center()

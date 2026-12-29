@@ -4,7 +4,9 @@
 
 use crate::prehravanie::{ChybaZdroja, Dielo, Hlas, KdeSom};
 use crate::riadenie::{Prostredie, Riadenie, ZiadostOkna};
+use crate::testovaci;
 use crate::ucet::{self, Ucet};
+use orchidea_media::json::{self, Json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -19,10 +21,14 @@ enum Sprava {
     Prikaz(String, Sender<String>),
     Priecinok(PathBuf),
     Otvor(String, Sender<Result<Dielo, String>>),
-    Miesto(Box<KdeSom>),
+    /// koľké riadenie to je (po prepnutí režimu je nové) a kde sa v diele je
+    Miesto(u64, Box<KdeSom>),
     Zobud,
     Koniec(Sender<()>),
 }
+
+/// Zapne alebo vypne testovací režim a dá prostredie, v ktorom sa pokračuje.
+pub type Prepni = Box<dyn Fn(bool) -> Result<Prostredie, String> + Send>;
 
 /// Spustené riadenie. Pred zatvorením programu treba [`Hostitel::ukonci`].
 #[derive(Debug, Clone)]
@@ -31,10 +37,14 @@ pub struct Hostitel {
 }
 
 /// Prostredie programu: priečinok aplikácie, uložený účet, hodiny, sťahovanie cez sieť. Mimo Windows účet
-/// z premenných prostredia.
+/// z premenných prostredia. V testovacom režime ([`crate::testovaci`]) má vlastný priečinok a vymyslený účet.
 pub fn prostredie() -> Option<Prostredie> {
-    let priecinok = crate::system::priecinok_aplikacie()?;
-    let ucet = if cfg!(windows) {
+    let mut priecinok = crate::system::priecinok_aplikacie()?;
+    let testovaci = testovaci::je_zapnuty(&priecinok);
+    let ucet = if testovaci {
+        priecinok.push(testovaci::PRIECINOK);
+        testovaci::ucet()
+    } else if cfg!(windows) {
         Ucet::nacitaj(&priecinok.join(ucet::SUBOR_UCTU)).ok().flatten()
     } else {
         Ucet::z_prostredia()
@@ -50,33 +60,44 @@ pub fn prostredie() -> Option<Prostredie> {
         tajne: crate::tajne::DPAPI,
         ucty: crate::ucty_stahovania::DPAPI,
         verejne: crate::verejny_program::zo_siete(),
+        testovaci,
     })
+}
+
+/// Skutočné [`Prepni`].
+pub fn prepni_rezim(ano: bool) -> Result<Prostredie, String> {
+    let p = crate::system::priecinok_aplikacie().ok_or("Nepoznám priečinok pre nastavenia.")?;
+    testovaci::zapni(&p, ano).map_err(|e| format!("Režim sa nepodarilo prepnúť ({e})."))?;
+    prostredie().ok_or_else(|| "Nepoznám priečinok pre nastavenia.".into())
 }
 
 impl Hostitel {
     /// Spustí riadenie. `udalost` dostane text JSON po zmene, `ziadost` žiadosti na okno (otvoriť priečinok,
     /// schránka, výber priečinka) – obe sa volajú z vlákna riadenia a nesmú čakať.
+    ///
+    /// `prepni` vybaví príkaz `testovaci_rezim`: doterajšie riadenie sa ukončí a nové začne v tom istom okne.
     pub fn spusti(
         p: Prostredie,
+        prepni: Prepni,
         volne_miesto: Option<fn(&Path) -> Option<u64>>,
         udalost: impl Fn(String) + Send + 'static,
         ziadost: impl Fn(ZiadostOkna) + Send + 'static,
     ) -> std::io::Result<Hostitel> {
         let (posli, prijmi) = channel();
         let zobud = posli.clone();
-        let m = posli.clone();
-        let miesta: Hlas = Arc::new(move |k| {
-            let _ = m.send(Sprava::Miesto(Box::new(k)));
-        });
         std::thread::Builder::new().name("riadenie".into()).spawn(move || {
-            let mut r = Riadenie::nova(
-                p,
-                Arc::new(move || {
-                    let _ = zobud.send(Sprava::Zobud);
-                }),
-            );
-            r.zapni_pc(volne_miesto);
-            slucka(r, &prijmi, &miesta, &udalost, &ziadost);
+            let nove = |p| {
+                let zobud = zobud.clone();
+                let mut r = Riadenie::nova(
+                    p,
+                    Arc::new(move || {
+                        let _ = zobud.send(Sprava::Zobud);
+                    }),
+                );
+                r.zapni_pc(volne_miesto);
+                r
+            };
+            slucka(p, &nove, &prepni, &zobud, &prijmi, &udalost, &ziadost);
         })?;
         Ok(Hostitel { posli })
     }
@@ -115,13 +136,30 @@ impl Hostitel {
     }
 }
 
+/// `{"prikaz":"testovaci_rezim","ano":true}`
+fn prepinac(t: &str) -> Option<bool> {
+    let j = json::rozober(t.contains("testovaci_rezim").then_some(t)?.as_bytes()).ok()?;
+    let nas = j.kluc("prikaz").and_then(Json::text).as_deref() == Some("testovaci_rezim");
+    j.kluc("ano").and_then(Json::logicka).filter(|_| nas)
+}
+
 fn slucka(
-    mut r: Riadenie,
+    p: Prostredie,
+    nove: &dyn Fn(Prostredie) -> Riadenie,
+    prepni: &Prepni,
+    posli: &Sender<Sprava>,
     prijmi: &Receiver<Sprava>,
-    miesta: &Hlas,
     udalost: &dyn Fn(String),
     ziadost: &dyn Fn(ZiadostOkna),
 ) {
+    let miesta = |kolke: u64| -> Hlas {
+        let m = posli.clone();
+        Arc::new(move |k| {
+            let _ = m.send(Sprava::Miesto(kolke, Box::new(k)));
+        })
+    };
+    let (mut testovaci, mut kolke, mut hlas) = (p.testovaci, 0, miesta(0));
+    let mut r = nove(p);
     let mut posledna = Instant::now() - ODSTUP_UDALOSTI;
     let mut caka: Option<String> = None;
     loop {
@@ -132,15 +170,29 @@ fn slucka(
         };
         match prijmi.recv_timeout(dokedy) {
             Ok(Sprava::Prikaz(t, odpoved)) => {
-                let _ = odpoved.send(r.most(&t));
+                let v = match prepinac(&t).filter(|ano| *ano != testovaci).map(prepni) {
+                    None if prepinac(&t).is_some() => r#"{"ok":null}"#.into(),
+                    None => r.most(&t),
+                    Some(Err(e)) => Json::Objekt(vec![("chyba".into(), e.into())]).zapis(),
+                    Some(Ok(p)) => {
+                        r.pri_zatvoreni();
+                        (testovaci, kolke, caka) = (p.testovaci, kolke + 1, None);
+                        hlas = miesta(kolke);
+                        r = nove(p);
+                        r#"{"ok":null}"#.into()
+                    }
+                };
+                let _ = odpoved.send(v);
             }
             Ok(Sprava::Priecinok(p)) => {
                 r.vybrany_priecinok(p);
             }
             Ok(Sprava::Otvor(co, odpoved)) => {
-                let _ = odpoved.send(r.otvor_dielo(&co, miesta));
+                let _ = odpoved.send(r.otvor_dielo(&co, &hlas));
             }
-            Ok(Sprava::Miesto(k)) => r.zapis_miesto(&k),
+            // čo hralo pred prepnutím režimu, do nového nepatrí
+            Ok(Sprava::Miesto(n, k)) if n == kolke => r.zapis_miesto(&k),
+            Ok(Sprava::Miesto(..)) => {}
             Ok(Sprava::Zobud) | Err(RecvTimeoutError::Timeout) => {}
             Ok(Sprava::Koniec(hotovo)) => {
                 r.pri_zatvoreni();

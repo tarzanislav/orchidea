@@ -118,8 +118,9 @@ fn spusti(d: &Path, hodiny: fn() -> i64) -> Hostitel {
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
         verejne: skusobny::bez_stranok(),
+        testovaci: false,
     };
-    Hostitel::spusti(p, None, |_| {}, |_| {}).unwrap()
+    Hostitel::spusti(p, skusobny::bez_prepnutia(), None, |_| {}, |_| {}).unwrap()
 }
 
 impl Skuska {

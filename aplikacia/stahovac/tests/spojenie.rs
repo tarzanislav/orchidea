@@ -43,8 +43,10 @@ fn pripoji_sa_samo() {
         tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
         ucty: skusobny::ulozisko_uctov(),
         verejne: skusobny::bez_stranok(),
+        testovaci: false,
     };
-    let h = Hostitel::spusti(p, None, move |u| o.lock().unwrap().push(u), |_| {}).unwrap();
+    let h = Hostitel::spusti(p, skusobny::bez_prepnutia(), None, move |u| o.lock().unwrap().push(u), |_| {})
+        .unwrap();
     let ok = |t: &str| {
         let o = json::rozober(h.prikaz(t.into()).as_bytes()).unwrap();
         o.kluc("ok").cloned().unwrap_or(o)

@@ -6,13 +6,14 @@
 use super::Riadenie;
 use super::most::{obj, volitelny};
 use crate::moje_stanice::Zoznam;
+use crate::testovaci;
 use crate::vymena::StavVymeny;
 use orchidea_media::json::{self, Json};
 use orchidea_tvprogram::odporucania::Odporucania;
 use orchidea_tvprogram::stav_titulov::{DAVKA, Subor};
 use std::time::{Duration, Instant};
 
-/// Kým sa služba nevyskúša naživo, Nastavenia ju ponúknu len so skúšobnými údajmi alebo s touto premennou prostredia.
+/// Kým sa služba nevyskúša naživo, Nastavenia ju ponúknu len v testovacom režime alebo s touto premennou prostredia.
 const SKUSKA: &str = "ORCHIDEA_VYMENA";
 
 const STANICE: &str = "moje-stanice";
@@ -21,6 +22,17 @@ const ODSTUP_TITULOV_S: i64 = 300;
 const ODSTUP_STANIC_S: i64 = 10;
 /// Po tejto dobe bez návratu do okna sa služba pýta zriedka.
 const POKOJ: Duration = Duration::from_secs(30 * 60);
+
+/// Patrí domácnosť k tomuto režimu?
+enum Domacnost {
+    /// ešte nie je prečítaná celá: nič neposielať ani nepreberať
+    Neprecitana,
+    /// skutočná v testovacom režime alebo naopak
+    Cudzia,
+    /// naša, ale server ešte nemá označenie, že je testovacia
+    BezOznacenia,
+    Nasa,
+}
 
 fn text(j: &Json, k: &str) -> Option<String> {
     j.kluc(k).and_then(Json::neprazdny_text)
@@ -40,6 +52,11 @@ impl Riadenie {
         if okno {
             self.okno_kedy = Instant::now();
         }
+        if !self.katalog_vyziadany && !self.stanice.is_empty() {
+            // moje stanice idú na web len s trvalým označením a názvom z katalógu
+            self.katalog_vyziadany = true;
+            self.pracovnik.poziadaj(crate::pracovnik::Poziadavka::KatalogStanic);
+        }
         let teraz = self.teraz();
         let (nove, sprava) = self.vymena.dokoncene(teraz);
         if let Some(t) = sprava {
@@ -49,11 +66,65 @@ impl Riadenie {
             self.zabudni_web();
             return;
         }
-        if nove || !self.web_nacitany {
-            self.prevezmi_z_webu(teraz);
+        match self.domacnost(teraz) {
+            Domacnost::Neprecitana => {}
+            Domacnost::Cudzia => {
+                if self.vymena.odpoj().is_ok() {
+                    self.zabudni_web();
+                    self.hlas(if self.testovaci {
+                        "Táto synchronizácia má skutočné údaje, preto sa k nej testovací režim nepripojil."
+                    } else {
+                        "Toto je testovacia synchronizácia. ORCHIDEA sa odpojila, aby sa vymyslené údaje nezmiešali s tvojimi."
+                    });
+                }
+                return;
+            }
+            d => {
+                if nove || !self.web_nacitany {
+                    self.prevezmi_z_webu(teraz);
+                }
+                if matches!(d, Domacnost::Nasa) {
+                    self.daj_na_web(teraz);
+                }
+                // po pripojení ide čítanie, označenie a naše údaje hneď za sebou
+                let zapisat = self.vymena.klient().is_some_and(|k| k.treba_zapisat(teraz));
+                if nove && zapisat && self.kol_po_pripojeni < 3 {
+                    self.kol_po_pripojeni += 1;
+                    self.vymena.teraz();
+                }
+            }
         }
-        self.daj_na_web(teraz);
         self.vymena.ak_treba(teraz, okno, self.okno_kedy.elapsed() > POKOJ);
+    }
+
+    /// Testovacia domácnosť sa pozná podľa záznamu [`testovaci::FORMAT`]. Kontroluje sa po každom úplnom čítaní skôr,
+    /// než sa z neho čokoľvek použije, a testovací program ho zapíše ako prvý (dohoda s Večernicou 29. 12. 2026).
+    fn domacnost(&mut self, teraz: i64) -> Domacnost {
+        let mut o = self.vymena.okolie(teraz);
+        let Some(k) = self.vymena.klient().filter(|k| k.precitane()) else { return Domacnost::Neprecitana };
+        let testovacia = |t: &str| {
+            json::rozober(t.as_bytes())
+                .is_ok_and(|j| text(&j, "format").as_deref() == Some(testovaci::FORMAT))
+        };
+        let (cudzich, oznacena) = (k.cudzie().count(), k.cudzie().any(testovacia));
+        if !self.testovaci {
+            return if oznacena { Domacnost::Cudzia } else { Domacnost::Nasa };
+        }
+        if cudzich > 0 && !oznacena {
+            return Domacnost::Cudzia;
+        }
+        let obsah = obj(vec![
+            ("format", testovaci::FORMAT.into()),
+            ("verzia", 1u64.into()),
+            ("zariadenie", self.tituly_stav.zariadenie().into()),
+        ]);
+        let _ = k.nastav(testovaci::FORMAT, &obsah.zapis(), 0, &mut o);
+        // ostatné záznamy vznikli, až keď server označenie mal
+        if k.nase().any(|n| n != testovaci::FORMAT) || k.odoslane() {
+            Domacnost::Nasa
+        } else {
+            Domacnost::BezOznacenia
+        }
     }
 
     /// Synchronizácia je vypnutá: čo je stiahnuté inde a odporúčania odtiaľ sa prestanú ukazovať.
@@ -62,7 +133,7 @@ impl Riadenie {
         self.obnov_tituly();
         self.moje_stanice.nastav_cudzie(&[]);
         self.zmena |= self.odporucane.nastav_web(Vec::new());
-        (self.web_nacitany, self.na_webe) = (false, None);
+        (self.web_nacitany, self.na_webe, self.kol_po_pripojeni) = (false, None, 0);
     }
 
     fn daj_na_web(&mut self, teraz: i64) {
@@ -164,7 +235,7 @@ impl Riadenie {
 
     /// `null`, kým sa synchronizácia neponúka.
     pub(super) fn most_vymena(&self) -> Json {
-        if !self.vymena.zapnuta() && !crate::system::skuska() && std::env::var_os(SKUSKA).is_none() {
+        if !self.vymena.zapnuta() && !self.testovaci && std::env::var_os(SKUSKA).is_none() {
             return Json::Null;
         }
         let (stav, kedy) = match self.vymena.stav() {

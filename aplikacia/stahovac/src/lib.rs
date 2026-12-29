@@ -73,6 +73,7 @@ pub mod sonda;
 pub mod stav_relacii;
 pub mod system;
 pub mod tajne;
+pub mod testovaci;
 pub mod tituly;
 pub mod tmdb;
 pub mod ucet;

@@ -58,9 +58,10 @@ impl Skuska {
             tajne: UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) },
             ucty: skusobny::ulozisko_uctov(),
             verejne: skusobny::bez_stranok(),
+            testovaci: false,
         };
         let s = Skuska {
-            h: Hostitel::spusti(p, None, |_| {}, |_| {}).unwrap(),
+            h: Hostitel::spusti(p, skusobny::bez_prepnutia(), None, |_| {}, |_| {}).unwrap(),
             d,
             server: Server::spusti(obsluha),
         };

@@ -232,6 +232,12 @@ pub fn ulozisko_uctov() -> orchidea_stahovac::ucty_stahovania::UloziskoUctov {
     }
 }
 
+/// Program, ktorý sa do testovacieho režimu neprepína.
+#[allow(dead_code)]
+pub fn bez_prepnutia() -> orchidea_stahovac::hostitel::Prepni {
+    Box::new(|_| Err("v skúške nie".into()))
+}
+
 /// Verejné stránky staníc sa v skúškach nikdy nesťahujú.
 pub fn bez_stranok() -> orchidea_stahovac::verejny_program::Stiahni {
     Box::new(|_| Err("v skúške nie".into()))

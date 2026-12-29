@@ -146,6 +146,7 @@ impl Pocitac {
             tajne: UloziskoTajnych { uloz: uloz_t, nacitaj: nacitaj_t, zmaz: zmaz_t },
             ucty: skusobny::ulozisko_uctov(),
             verejne: skusobny::bez_stranok(),
+            testovaci: false,
         };
         let mut r = Riadenie::nova(p, Arc::new(|| {}));
         r.vymena().nastav_siet(siet, SPOLOCNE);
@@ -227,6 +228,8 @@ fn tri_pocitace_sa_zosuladia() {
     assert!(zaloz(&mut ra, &format!("{ADRESA}/"), &spravny).contains("ok"));
     cakaj(&mut ra, NASTAVENIA, r#""stav":"hotova""#);
     assert!(zaloz(&mut ra, ADRESA, &spravny).contains("už zapnutá"));
+    // najprv sa len číta (nesmie to byť testovacia domácnosť), svoje údaje pošle až ďalšie kolo
+    kolo(&mut ra);
     let text = ra.most(pozvanka);
     let text = text.strip_prefix(r#"{"ok":""#).unwrap().strip_suffix(r#""}"#).unwrap().to_string();
     assert!(text.starts_with(&format!("{ADRESA} ")), "{text}");

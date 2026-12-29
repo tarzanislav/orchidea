@@ -37,11 +37,11 @@ export function ukaz(d: DruhVod, od: number, po: number) {
 export const titulNa = (d: DruhVod, i: number): VodTitul | undefined => vod[d].strany[Math.floor(i / STRANA)]?.[i % STRANA]
 
 /** Počet v ponuke; kým sa zoznam neotvorí, je to posledný známy, server sa kvôli nemu nepýta. */
-export const pocetVod = (d: DruhVod) => { const k = vod[d].kategorie; return k && !k.nacitava ? k.vsetky : app.stav?.skuska ? null : +(pamat.citaj(`pocet-${d}`) ?? 0) || null }
+export const pocetVod = (d: DruhVod) => { const k = vod[d].kategorie; return k && !k.nacitava ? k.vsetky : app.stav?.testovaci ? null : +(pamat.citaj(`pocet-${d}`) ?? 0) || null }
 export async function nacitajKategorie(d: DruhVod, znova = false) {
   try {
     const o = vod[d].kategorie = await prikaz<VodKategorie>('vod_kategorie', { druh: d, znova })
-    if (!o.nacitava && !app.stav?.skuska) pamat.pis(`pocet-${d}`, String(o.vsetky))
+    if (!o.nacitava && !app.stav?.testovaci) pamat.pis(`pocet-${d}`, String(o.vsetky))
   } catch (e) { oznam((e as Error).message) }
 }
 const V_RADE = 8

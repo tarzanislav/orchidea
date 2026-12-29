@@ -10,7 +10,7 @@
 //! - služba sa pýta pri spustení, pri návrate do okna a raz za [`KOLO`]; keď sa s oknom dlho nič nerobí, raz za
 //!   [`KOLO_POKOJ`]. Čakanie po chybe určuje [`Klient`].
 
-use crate::poverenie::{self, Spolocna};
+use crate::poverenie::Spolocna;
 use crate::tajne::UloziskoTajnych;
 use orchidea_kryptografia::{Odtlacok, sha2::Sha256};
 use orchidea_siet::http::{self, Url};
@@ -201,14 +201,20 @@ impl std::fmt::Debug for Vymena {
 }
 
 impl Vymena {
-    pub fn nacitaj(priecinok: &Path, tajne: UloziskoTajnych, zariadenie: &str, siet: Siet) -> Vymena {
+    pub fn nacitaj(
+        priecinok: &Path,
+        tajne: UloziskoTajnych,
+        zariadenie: &str,
+        siet: Siet,
+        spolocna: Spolocna,
+    ) -> Vymena {
         let mut v = Vymena {
             priecinok: priecinok.into(),
             pamat: priecinok.join("pamat"),
             tajne,
             zariadenie: zariadenie.into(),
             siet,
-            spolocna: poverenie::WINDOWS,
+            spolocna,
             pripojenie: None,
             klient: None,
             bezi: None,
