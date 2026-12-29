@@ -131,6 +131,8 @@ pub struct VolbyMkv {
     pub dlzka_klastra_ms: i64,
     /// H479: vlastné značky titulu (`Tags`) – zo zdroja sa žiadne nepreberajú.
     pub znacky: Option<crate::znacky::ZnackyTitulu>,
+    /// Hotový prvok `Tags` z vlastného súboru (strih); použije sa, keď `znacky` nie sú.
+    pub znacky_ebml: Vec<u8>,
 }
 
 impl Default for VolbyMkv {
@@ -141,6 +143,7 @@ impl Default for VolbyMkv {
             zrno_uid: zrno_z_hodin(),
             dlzka_klastra_ms: 5000,
             znacky: None,
+            znacky_ebml: Vec::new(),
         }
     }
 }
@@ -493,7 +496,8 @@ impl<W: Write + Seek> ZapisovacMkv<W> {
             Some(na)
         };
         // H479: vlastné značky titulu (zo zdroja sa nepreberá nič)
-        let znacky = self.volby.znacky.as_ref().map(|z| z.ebml()).unwrap_or_default();
+        let prevzate = std::mem::take(&mut self.volby.znacky_ebml);
+        let znacky = self.volby.znacky.as_ref().map_or(prevzate, |z| z.ebml());
         let znacky_na = if znacky.is_empty() {
             None
         } else {

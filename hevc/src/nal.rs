@@ -10,6 +10,7 @@ pub mod typ {
     pub const RASL_N: u8 = 8;
     pub const RASL_R: u8 = 9;
     pub const BLA_W_LP: u8 = 16;
+    pub const BLA_N_LP: u8 = 18;
     pub const IDR_W_RADL: u8 = 19;
     pub const IDR_N_LP: u8 = 20;
     pub const CRA_NUT: u8 = 21;

@@ -16,6 +16,8 @@ vrstva = 2
 [dependencies]
 orchidea-jadro.workspace = true
 orchidea-media.workspace = true
+# strih na snímku presne: skrytie obrazov HEVC
+orchidea-hevc.workspace = true
 # H467: plán sťahovania (adresy Xtream ako TajnaAdresa, relácie EPG) a dátumy
 lyra-iptv.workspace = true
 orchidea-pomocky.workspace = true

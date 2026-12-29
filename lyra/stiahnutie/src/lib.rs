@@ -61,6 +61,7 @@ pub mod psi;
 pub mod sonda;
 pub mod stahovanie;
 pub mod stav;
+pub mod strih;
 pub mod subory;
 pub mod ts_prepis;
 pub mod webvtt;

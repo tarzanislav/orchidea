@@ -25,6 +25,7 @@ pub mod popis;
 pub mod rez;
 pub mod sady;
 pub mod sei;
+pub mod skrytie;
 pub mod v4l2;
 pub mod vynechanie;
 
