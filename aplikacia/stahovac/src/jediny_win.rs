@@ -48,6 +48,8 @@ pub fn smie_bezat(titulok: &str) -> bool {
             // 9 = obnoviť z lišty
             ShowWindow(okno, 9);
             SetForegroundWindow(okno);
+        } else if crate::system::skuska() {
+            sprava("ORCHIDEA je otvorená so skutočnými údajmi. Zavri ju a skúšku spusti znova.");
         }
         false
     }

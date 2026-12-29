@@ -4,7 +4,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Žiadosť o zrušenie sťahovania (Ctrl+C) – číta ju vykonávač sťahovania.
 pub static ZRUSIT: AtomicBool = AtomicBool::new(false);
@@ -12,8 +12,36 @@ pub static ZRUSIT: AtomicBool = AtomicBool::new(false);
 /// Premenná prostredia, ktorá nahradí priečinok aplikácie (skúšky).
 pub const PREMENNA_PRIECINKA: &str = "ORCHIDEA_STAHOVAC_PRIECINOK";
 
-/// Priečinok aplikácie: Windows `%APPDATA%\ORCHIDEA\STAHOVAC`, inak `~/.config/orchidea/stahovac`.
+/// Program beží so skúšobnými údajmi (`--skuska`).
+static SKUSKA: AtomicBool = AtomicBool::new(false);
+
+/// Program bude mať vlastný priečinok údajov, sťahovania aj pozvánky, takže sa skutočných nedotkne (dohoda s Večernicou
+/// 29. 12. 2026). Volá sa pred všetkým ostatným. Z ozajstných údajov sa pri prvom spustení vezme len zašifrovaný účet
+/// IPTV, aby bolo čo skúšať.
+pub fn zapni_skusku() {
+    let ucet = priecinok_aplikacie().map(|p| p.join(crate::ucet::SUBOR_UCTU));
+    SKUSKA.store(true, Ordering::SeqCst);
+    if let (Some(z), Some(d)) = (ucet, priecinok_aplikacie())
+        && !d.exists()
+        && std::fs::create_dir_all(&d).is_ok()
+        && z.is_file()
+    {
+        let _ = std::fs::copy(z, d.join(crate::ucet::SUBOR_UCTU));
+    }
+}
+
+pub fn skuska() -> bool {
+    SKUSKA.load(Ordering::SeqCst)
+}
+
+/// Priečinok aplikácie: Windows `%APPDATA%\ORCHIDEA\STAHOVAC` (skúšobné údaje `SKUSKA`), inak
+/// `~/.config/orchidea/stahovac`.
 pub fn priecinok_aplikacie() -> Option<PathBuf> {
+    let p = priecinok_ozajstny()?;
+    Some(if skuska() { p.with_file_name("SKUSKA") } else { p })
+}
+
+fn priecinok_ozajstny() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(PREMENNA_PRIECINKA) {
         return Some(PathBuf::from(p));
     }
@@ -27,6 +55,9 @@ pub fn priecinok_aplikacie() -> Option<PathBuf> {
 /// Predvolený priečinok sťahovania: Windows známy priečinok Videá (`SHGetKnownFolderPath(FOLDERID_Videos)` – aj keď
 /// je presunutý alebo má slovenské meno) + `ORCHIDEA`; inak `~/Videos/ORCHIDEA`.
 pub fn predvoleny_priecinok_stahovania() -> PathBuf {
+    if let Some(p) = priecinok_aplikacie().filter(|_| skuska()) {
+        return p.join("videa");
+    }
     #[cfg(windows)]
     if let Some(v) = win::priecinok_videi() {
         return v.join("ORCHIDEA");

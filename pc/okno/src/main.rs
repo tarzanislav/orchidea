@@ -23,6 +23,7 @@ use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilde
 
 /// Názov okna (podľa neho sa pozná už spustený program).
 const NAZOV: &str = "ORCHIDEA";
+const NAZOV_SKUSKY: &str = "ORCHIDEA – skúšobné údaje";
 const OKNO: &str = "hlavne";
 /// Čakanie stránky na udalosť; potom sa spýta znova.
 const CAKANIE: Duration = Duration::from_secs(20);
@@ -70,12 +71,20 @@ async fn udalost(program: State<'_, Program>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || u.vezmi()).await.map_err(|e| e.to_string())
 }
 
+fn nazov() -> &'static str {
+    if orchidea_stahovac::system::skuska() { NAZOV_SKUSKY } else { NAZOV }
+}
+
 fn main() {
-    if !system::smie_bezat(NAZOV) {
+    let mut args = std::env::args().skip(1);
+    let volba = args.next();
+    if volba.as_deref() == Some("--skuska") {
+        orchidea_stahovac::system::zapni_skusku();
+    }
+    if !system::smie_bezat(nazov()) {
         return;
     }
-    let mut args = std::env::args().skip(1);
-    let samotest = (args.next().as_deref() == Some("--samotest")).then(|| args.next()).flatten();
+    let samotest = (volba.as_deref() == Some("--samotest")).then(|| args.next()).flatten();
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![most, udalost])
         .setup(move |app| {
@@ -149,7 +158,7 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
 
 fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
     let okno = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::App("program.html".into()))
-        .title(NAZOV)
+        .title(nazov())
         .inner_size(1480.0, 900.0)
         .min_inner_size(820.0, 560.0)
         .center()

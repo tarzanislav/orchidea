@@ -12,7 +12,7 @@ use orchidea_tvprogram::odporucania::Odporucania;
 use orchidea_tvprogram::stav_titulov::{DAVKA, Subor};
 use std::time::{Duration, Instant};
 
-/// Kým službu nepreverí nezávislá kontrola, Nastavenia ju ponúknu len na skúšku s touto premennou prostredia.
+/// Kým sa služba nevyskúša naživo, Nastavenia ju ponúknu len so skúšobnými údajmi alebo s touto premennou prostredia.
 const SKUSKA: &str = "ORCHIDEA_VYMENA";
 
 const STANICE: &str = "moje-stanice";
@@ -158,7 +158,7 @@ impl Riadenie {
 
     /// `null`, kým sa synchronizácia neponúka.
     pub(super) fn most_vymena(&self) -> Json {
-        if !self.vymena.zapnuta() && std::env::var_os(SKUSKA).is_none() {
+        if !self.vymena.zapnuta() && !crate::system::skuska() && std::env::var_os(SKUSKA).is_none() {
             return Json::Null;
         }
         let (stav, kedy) = match self.vymena.stav() {
