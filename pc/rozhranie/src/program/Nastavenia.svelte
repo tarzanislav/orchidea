@@ -58,8 +58,8 @@
     <section><h2>Sťahovanie</h2>
       <div class="riadok"><span><b>Priečinok</b><small class="cesta">{n.priecinok}</small></span><button class="tl" onclick={() => urob('vyber_priecinok')}><Ikona meno="priecinok" v={18} />Zmeniť</button></div>
       <div class="riadok"><span><b>Tempo</b><small>{n.tempo ? `Šetrí server: archív sa sťahuje najviac ${n.tempo}× rýchlejšie, než sa pozerá` : 'Archív sa sťahuje tak rýchlo, ako server dovolí'}</small></span><div class="segment">{#each [[2, 'Šetrné'], [4, 'Stredné'], [0, 'Naplno']] as [h, t] (h)}<button aria-pressed={n.tempo === h} onclick={() => nastav('tempo', h!)}>{t}</button>{/each}</div></div>
-      {@render minuty('predstih_min', 'Začať skôr', 'Program nebýva presný, začiatok sa potom oreže')}
-      {@render minuty('presah_min', 'Skončiť neskôr', 'Rezerva na konci relácie')}
+      {@render minuty('predstih_min', 'Začať skôr', 'Program nebýva presný. Tieto minúty ostanú v súbore, relácia sa začne kapitolou')}
+      {@render minuty('presah_min', 'Skončiť neskôr', 'Aby nechýbal koniec, keď sa relácia predĺži')}
       <div class="riadok hore"><span><b>Poradie jazykov</b><small>Prvý jazyk, ktorý relácia má, bude v súbore predvolený.</small></span><ol>{#each jazyky as j, i (j)}<li><span class="cisla">{i + 1}.</span>{JAZYKY[j] ?? j}{#if i}<button onclick={() => presun(i)} aria-label={`${JAZYKY[j] ?? j} vyššie`} title="Vyššie" class="vyssie"><Ikona meno="dole" v={16} /></button>{/if}{#if jazyky.length > 1}<button onclick={() => odober(i)} aria-label={`Odobrať ${JAZYKY[j] ?? j}`} title="Odobrať"><Ikona meno="x" v={16} /></button>{/if}</li>{/each}
         {#if pridat.length && jazyky.length < 8}<li><select aria-label="Pridať jazyk" onchange={(e) => { void nastav('jazyky', [...jazyky, e.currentTarget.value].join(',')); e.currentTarget.value = '' }}><option value="">Pridať jazyk</option>{#each pridat as [k, m] (k)}<option value={k}>{m}</option>{/each}</select></li>{/if}</ol></div>
       {@render stopy('len_moje_zvuk', 'Zvuk', 'Na stiahnutie budú označené všetky jazyky zvuku', 'Označené budú len jazyky z poradia vyššie. Keď ich relácia nemá, označí sa všetko.')}

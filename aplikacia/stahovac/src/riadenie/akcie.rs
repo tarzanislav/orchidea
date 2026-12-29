@@ -56,10 +56,15 @@ impl Riadenie {
         let Some(p) = self.ucet.as_ref().map(Ucet::prihlasenie) else { return };
         let mut pridane = 0;
         let mut zostava = Vec::new();
-        for (i, x) in std::mem::take(&mut self.navrh).into_iter().enumerate() {
+        let (archiv, kedy) = (self.volby_archivu(), self.teraz());
+        for (i, mut x) in std::mem::take(&mut self.navrh).into_iter().enumerate() {
             if !indexy.contains(&i) {
                 zostava.push(x);
                 continue;
+            }
+            // minúty navyše platia tie, ktoré sú v Nastaveniach teraz, nie pri pridaní do zoznamu
+            if let Zdroj::Archiv { teraz, predstih_s, presah_s, .. } = &mut x.zaznam.zdroj {
+                (*teraz, *predstih_s, *presah_s) = (kedy, archiv.predstih_s, archiv.presah_s);
             }
             match x.zaznam.plan(&p) {
                 Ok(plan) => {

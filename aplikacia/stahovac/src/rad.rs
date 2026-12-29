@@ -551,6 +551,9 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
             return;
         };
         let mut v = q.volby.clone();
+        // Čas v programe staníc býva nepresný. Minúty navyše preto v súbore ostanú (na začiatku relácie a za jej koncom
+        // je kapitola); keby sa odrezali podľa programu, chýbal by koniec relácie, ktorá sa predĺžila.
+        v.orezat = false;
         // H473: výber stôp a kapitoly úlohy
         v.prebalenie.vyber = u.volby.vyber.clone();
         if let Some(kap) = u.volby.kapitoly {

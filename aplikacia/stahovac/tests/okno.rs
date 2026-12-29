@@ -243,9 +243,10 @@ fn zapisovac(plany: Arc<Mutex<Vec<PlanStiahnutia>>>) -> Stahovac {
     Box::new(
         move |plan: &PlanStiahnutia,
               _p: &Path,
-              _v: &VolbyStahovania,
+              v: &VolbyStahovania,
               _z: &AtomicBool,
               _u: &mut dyn FnMut(&Udalost)| {
+            assert!(!v.orezat, "minúty navyše ostanú v súbore, podľa programu staníc sa nereže");
             plany.lock().unwrap().push(plan.clone());
             Err::<Hotove, _>(ChybaStiahnutia {
                 druh: DruhChyby::Zrusene,
@@ -308,12 +309,19 @@ fn archiv_nastavenia_token_a_rozpracovane() {
     assert_eq!(r.navrh().len(), 1);
     assert!(std::fs::read_to_string(app.join("navrh.txt")).unwrap().contains("archiv"), "návrh na disku");
 
-    // Na stiahnutie → Stiahnuť všetko → plán archívu
+    // Na stiahnutie → Stiahnuť všetko → plán archívu; minúty navyše zmenené až po pridaní do zoznamu platia tiež
+    for (kluc, hodnota) in [("predstih_min", 15), ("presah_min", 20)] {
+        let o = r.most(&format!(r#"{{"prikaz":"nastav","kluc":"{kluc}","hodnota":"{hodnota}"}}"#));
+        assert!(o.contains(&format!(r#""{kluc}":{hodnota}"#)), "{o}");
+    }
     menu(&mut r, 7);
     r.kluc(Kluc::Ok);
     cakaj(&mut r, "plán archívu", |_| !plany.lock().unwrap().is_empty());
     let p = plany.lock().unwrap()[0].clone();
     assert!(p.kluc.starts_with("archiv:42:"), "{}", p.kluc);
+    let (okno, relacia) = (p.okno.unwrap(), p.orezanie.unwrap());
+    assert_eq!(relacia.zaciatok_s, 900.0, "15 minút pred začiatkom relácie");
+    assert_eq!(okno.dlzka_min * 60, relacia.koniec_s as i64 + 1200, "a 20 minút po jej konci");
     assert!(p.meno_suboru.contains("Ranná relácia"), "{}", p.meno_suboru);
 
     // menu → Nastavenia → archív skôr o 7 min (riadok 7)
