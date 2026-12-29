@@ -55,6 +55,15 @@ impl std::fmt::Debug for Zdroj {
     }
 }
 
+/// Diel seriálu hneď pred týmto alebo po ňom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sused {
+    /// séria, číslo a názov dielu
+    pub nazov: String,
+    /// odkaz pre [`crate::hostitel::Hostitel::otvor`]
+    pub co: String,
+}
+
 /// Čo prehrať.
 #[derive(Debug)]
 pub struct Dielo {
@@ -65,6 +74,8 @@ pub struct Dielo {
     pub zdroj: Zdroj,
     /// jazyky zvuku od najžiadanejšieho
     pub jazyky: Vec<String>,
+    pub predosly: Option<Sused>,
+    pub dalsi: Option<Sused>,
     pub pozeranie: Pozeranie,
 }
 
@@ -74,7 +85,16 @@ impl Dielo {
         let nazov = cesta.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let co = Polozka { kluc: String::new(), titul: None, cast_ms: None, historia: None, zive_od: None };
         let pozeranie = Pozeranie { co, hlas: Arc::new(|_| ()), zrus: Arc::default() };
-        Self { nazov, podnazov: None, od_ms: 0, zdroj: Zdroj::Subor(cesta), jazyky: Vec::new(), pozeranie }
+        Self {
+            nazov,
+            podnazov: None,
+            od_ms: 0,
+            zdroj: Zdroj::Subor(cesta),
+            jazyky: Vec::new(),
+            predosly: None,
+            dalsi: None,
+            pozeranie,
+        }
     }
 }
 

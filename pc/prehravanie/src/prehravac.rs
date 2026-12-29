@@ -8,6 +8,7 @@
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
 use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Zvukovka};
+use kapitoly::Kapitoly;
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -15,6 +16,7 @@ use orchidea_media::stopa::{DruhStopy, Stopa};
 use orchidea_media::titulky::Titulok;
 use snimky::OBNOVA_NS;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use strata::Straty;
 use titulky::StopaTitulkov;
@@ -22,6 +24,7 @@ use vopred::Vopred;
 use zdrzania::{Dovod, Praca, Usek, Vynechanie, Zdrzania};
 use zive::Zive;
 
+pub mod kapitoly;
 mod snimky;
 mod strata;
 mod teletext;
@@ -127,6 +130,7 @@ pub struct Stav {
     pub poloha_ns: i64,
     pub trvanie_ns: Option<i64>,
     pub stopy: Vec<Stopa>,
+    pub kapitoly: Arc<Kapitoly>,
     /// index hrajúcej stopy zvuku
     pub zvuk: Option<usize>,
     pub video: Option<usize>,
@@ -229,6 +233,7 @@ struct Beh<D: Dekoder> {
     vopred: Option<Vopred>,
     chyb: u32,
     upozornenie: Option<String>,
+    kapitoly: Arc<Kapitoly>,
 }
 
 pub struct Slucka<D: Dekoder, P> {
@@ -369,6 +374,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             volby.stopa_videa = Some(usize::MAX);
             upozornenie = Some(e.clone());
         }
+        let zo_suboru = k.kapitoly().to_vec();
         let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| Porucha::Zdroj(e.to_string()))?;
         let mut dekoder = None;
         if let Some(v) = &p.info().video {
@@ -407,6 +413,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             upozornenie = Some(e.clone());
         }
         let zaciatok = p.info().zaciatok_ns.unwrap_or(0);
+        let kapitoly = Kapitoly::nove(&zo_suboru, zaciatok, p.info().trvanie_ns);
         if self.pauza {
             p.pauza(0);
         }
@@ -441,6 +448,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             vopred: None,
             chyb: 0,
             upozornenie,
+            kapitoly: Arc::new(kapitoly),
         };
         b.vyber_titulky(self.titulky);
         if let Some(s) = &mut b.prud {
@@ -818,6 +826,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             s.poloha_ns = self.poloha_ns(t);
             s.trvanie_ns = info.trvanie_ns;
             s.stopy = b.p.stopy().to_vec();
+            s.kapitoly = b.kapitoly.clone();
             s.zvuk = info.zvuk.as_ref().map(|z| z.stopa);
             s.video = b.dekoder.as_ref().and(info.video.as_ref()).map(|v| v.stopa);
             if let Some(x) = &b.titulky {

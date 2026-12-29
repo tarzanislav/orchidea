@@ -7,8 +7,8 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::zdrzania::Vynechanie;
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav};
-use orchidea_stahovac::prehravanie::{meno_jazyka, meno_zvuku};
-use std::time::Instant;
+use orchidea_stahovac::prehravanie::{Sused, meno_jazyka, meno_zvuku};
+use std::time::{Duration, Instant};
 
 pub fn obj(v: Vec<(&str, Json)>) -> Json {
     Json::Objekt(v.into_iter().map(|(k, h)| (k.to_string(), h)).collect())
@@ -20,6 +20,31 @@ fn text(t: Option<&str>) -> Json {
 
 fn ms(ns: i64) -> Json {
     (ns / 1_000_000).into()
+}
+
+/// Nastavený časovač vypnutia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vypnut {
+    O(Instant),
+    PoDieli,
+}
+
+impl Vypnut {
+    /// Koľko začatých minút zostáva a o koľko sa to číslo zmení. `None` = po diele.
+    pub fn zostava(self, teraz: Instant) -> Option<(u64, Duration)> {
+        let Self::O(kedy) = self else { return None };
+        let z = kedy.saturating_duration_since(teraz);
+        let min = z.as_millis().div_ceil(60_000) as u64;
+        Some((min, z.saturating_sub(Duration::from_secs(60 * min.saturating_sub(1)))))
+    }
+}
+
+fn usek(u: Option<(i64, i64)>) -> Json {
+    u.map_or(Json::Null, |(od, po)| obj(vec![("od_ms", ms(od)), ("do_ms", ms(po))]))
+}
+
+fn sused(s: Option<&Sused>) -> Json {
+    s.map_or(Json::Null, |s| obj(vec![("nazov", s.nazov.as_str().into())]))
 }
 
 /// Čo človek vidí: hrajúce dielo, nastavenie a posledný stav slučky.
@@ -36,6 +61,9 @@ pub struct Ohlasene {
     pub stlmene: bool,
     pub pomer: Pomer,
     pub cela_obrazovka: bool,
+    pub predosly: Option<Sused>,
+    pub dalsi: Option<Sused>,
+    pub vypnut: Option<Vypnut>,
 }
 
 impl Default for Ohlasene {
@@ -51,6 +79,9 @@ impl Default for Ohlasene {
             stlmene: false,
             pomer: Pomer::Povodny,
             cela_obrazovka: false,
+            predosly: None,
+            dalsi: None,
+            vypnut: None,
         }
     }
 }
@@ -58,14 +89,28 @@ impl Default for Ohlasene {
 impl Ohlasene {
     /// Začína sa nové dielo. Hlasitosť ostáva, tvar obrazu patril predošlému.
     pub fn nove(&mut self, co: Json) {
+        // časovač „po tomto diele“ skončeným dielom splnil, čo mal; kým dielo hrá, platí pre to, na ktoré človek prešiel
+        if self.stav.faza == Faza::Skoncene {
+            self.zrus_po_dieli();
+        }
         self.nic();
         self.co = Some(co);
         self.stav.faza = Faza::Nacitava;
     }
 
     pub fn nic(&mut self) {
-        let Self { hlasitost, stlmene, cela_obrazovka, .. } = *self;
-        *self = Self { hlasitost, stlmene, cela_obrazovka, ..Self::default() };
+        let Self { hlasitost, stlmene, cela_obrazovka, vypnut, .. } = *self;
+        *self = Self { hlasitost, stlmene, cela_obrazovka, vypnut, ..Self::default() };
+    }
+
+    /// Človek prehrávanie zastavil. Časovač na minúty ide ďalej, môže si pustiť niečo iné.
+    pub fn zastavene(&mut self) {
+        self.zrus_po_dieli();
+        self.nic();
+    }
+
+    fn zrus_po_dieli(&mut self) {
+        self.vypnut = self.vypnut.filter(|v| *v != Vypnut::PoDieli);
     }
 
     /// Po konci a chybe slučka o diele už nič nevie; čo stránka ukazuje, ostane.
@@ -73,7 +118,8 @@ impl Ohlasene {
         if s.stopy.is_empty() && matches!(s.faza, Faza::Skoncene | Faza::Chyba(_)) {
             let poloha = self.poloha_ns();
             let predtym = std::mem::take(&mut self.stav);
-            (s.poloha_ns, s.trvanie_ns, s.stopy) = (poloha, predtym.trvanie_ns, predtym.stopy);
+            (s.poloha_ns, s.trvanie_ns) = (poloha, predtym.trvanie_ns);
+            (s.stopy, s.kapitoly) = (predtym.stopy, predtym.kapitoly);
         }
         (self.stav, self.kedy) = (s, Instant::now());
     }
@@ -119,6 +165,12 @@ impl Ohlasene {
             ("pomer", self.pomer.slovo().into()),
             ("cela_obrazovka", self.cela_obrazovka.into()),
             ("titulky", self.titulky()),
+            ("kapitoly", self.kapitoly()),
+            ("uvod", usek(s.kapitoly.uvod)),
+            ("zaver", usek(s.kapitoly.zaver)),
+            ("predosly", sused(self.predosly.as_ref())),
+            ("dalsi", sused(self.dalsi.as_ref())),
+            ("vypnut_o", self.vypnut_o()),
             ("upozornenie", text(s.upozornenie.as_deref())),
             ("pokus", i64::from(s.pokus.max(1)).into()),
         ];
@@ -169,6 +221,24 @@ impl Ohlasene {
                 obj(v)
             };
         Json::Pole(zvuky.chain(titulky).map(riadok).collect())
+    }
+
+    fn kapitoly(&self) -> Json {
+        let v = self.stav.kapitoly.zoznam.iter().enumerate().map(|(i, k)| {
+            let nazov = k.nazov.clone().unwrap_or_else(|| format!("Kapitola {}", i + 1));
+            obj(vec![("od_ms", ms(k.od_ns)), ("nazov", nazov.into())])
+        });
+        Json::Pole(v.collect())
+    }
+
+    fn vypnut_o(&self) -> Json {
+        self.vypnut.map_or(Json::Null, |v| {
+            let zostava = v.zostava(Instant::now());
+            obj(vec![
+                ("zostava_min", zostava.map_or(Json::Null, |z| z.0.into())),
+                ("po_dieli", zostava.is_none().into()),
+            ])
+        })
     }
 
     fn titulky(&self) -> Json {

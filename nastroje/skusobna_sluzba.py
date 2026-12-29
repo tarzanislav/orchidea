@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Vymyslená služba Xtream na 127.0.0.1 pre samotest prehrávača v CI: jeden film po častiach a stanice, ktoré posielajú
+"""Vymyslená služba Xtream na 127.0.0.1 pre samotest prehrávača v CI: film a dva diely po častiach a stanice, ktoré posielajú
 prúd tak rýchlo, ako hrá. Žiadny skutočný poskytovateľ, stanica ani film. Vypíše každú požiadavku a stráži, koľko
 prúdov si program pýta naraz (účet smie mať jeden).
 
@@ -44,6 +44,14 @@ def zoznam(akcia):
     if akcia == "get_vod_streams":
         return [{"stream_id": 1001, "name": "Lipová ulica", "year": "1999", "container_extension": "mkv",
                  "category_id": "10"}]
+    if akcia == "get_series_categories":
+        return [{"category_id": "20", "category_name": "Vymyslené seriály"}]
+    if akcia == "get_series":
+        return [{"series_id": 77, "name": "Linka", "releaseDate": "2001-01-01", "category_id": "20"}]
+    if akcia == "get_series_info":
+        diely = [{"id": str(9001 + i), "episode_num": i + 1, "title": m, "season": 1, "container_extension": "mkv",
+                  "info": {"duration_secs": 100}} for i, m in enumerate(["Prvá jazda", "Druhá jazda"])]
+        return {"info": {"name": "Linka", "category_id": "20"}, "seasons": [], "episodes": {"1": diely}}
     return []
 
 
@@ -74,7 +82,7 @@ class Sluzba(BaseHTTPRequestHandler):
             self.hlava(200, len(t), Content_Type="application/json")
             self.wfile.write(t)
             return
-        if meno not in ("1001.mkv", "42.ts", "43.ts"):
+        if meno not in ("1001.mkv", "9001.mkv", "9002.mkv", "42.ts", "43.ts"):
             zapis(f"404 {meno}")
             self.hlava(404, 0)
             return
@@ -89,7 +97,7 @@ class Sluzba(BaseHTTPRequestHandler):
         zapis(f"prúd {meno} {self.headers.get('Range', '')} naraz {teraz}, najviac {najviac}")
         poslane = 0
         try:
-            poslane = self.film() if meno == "1001.mkv" else self.stanica()
+            poslane = self.film() if meno.endswith(".mkv") else self.stanica()
         except OSError:
             pass
         finally:

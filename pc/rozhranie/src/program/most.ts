@@ -62,12 +62,17 @@ export interface VodPodrobne extends VodTitul { povodny: string | null; opis: st
 /** Čo prehrať; adresa v ňom nikdy nie je. `od` a `do` sú v sekundách UTC. */
 export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number }
 export interface StopaPrehravaca { id: number; druh: 'zvuk' | 'titulky'; meno: string; podrobnosti: string; oznacena: boolean; posun_ms: number; vynutene?: boolean }
+export interface UsekDiela { od_ms: number; do_ms: number }
 export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string; kurziva: boolean; poloha: 'dole' | 'hore' }
 /** Príde po každej zmene, nie pri plynutí času: kým `stav` je `hra`, polohu dopočíta stránka od prijatia. */
 export interface StavPrehravaca {
   stav: 'nic' | 'nacitava' | 'hra' | 'pozastavene' | 'skoncene' | 'chyba'; pokus: number; co: CoPrehrat | null; nazov: string; podnazov: string | null
   zivo: boolean; pozadu_ms?: number; poloha_ms: number; trvanie_ms: number | null; posun_od_ms: number | null; posun_do_ms: number | null
   stopy: StopaPrehravaca[]; titulky: TitulokPrehravaca[]; hlasitost: number; stlmene: boolean; pomer: 'povodny' | 'vyplnit' | '16:9' | '4:3'
+  /** aspoň dve, inak prázdne */ kapitoly: { od_ms: number; nazov: string }[]
+  /** úsek na preskočenie, keď ho kapitoly súboru pomenujú */ uvod: UsekDiela | null; zaver: UsekDiela | null
+  /** diel seriálu pred týmto a po ňom; stanice prepína stránka sama podľa svojho zoznamu */ predosly: { nazov: string } | null; dalsi: { nazov: string } | null
+  /** pri `po_dieli` ďalší diel sám nepúšťať ani neodpočítavať */ vypnut_o: { zostava_min: number | null; po_dieli: boolean } | null
   cela_obrazovka: boolean; obraz?: { sirka: number; vyska: number; hdr: boolean }; upozornenie: string | null; chyba?: { text: string; znova: boolean }
 }
 let prehravac: (s: StavPrehravaca) => void = () => {}

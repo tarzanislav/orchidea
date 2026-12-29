@@ -5,7 +5,10 @@
 use super::super::prikazy::{Kde, Pomer};
 use super::*;
 use orchidea_media::json::rozober;
+use orchidea_media::kontajner::Kapitola;
+use orchidea_prehravanie::prehravac::kapitoly::Kapitoly;
 use orchidea_prehravanie::umiestnenie::Obdlznik;
+use orchidea_stahovac::prehravanie::Sused;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
@@ -86,6 +89,15 @@ impl Skuska {
             }
             let mut d = Dielo::zo_suboru("Lipová ulica.mkv".into());
             d.od_ms = 5_000;
+            if let Some((_, n)) = co.split_once("d7.") {
+                let n: u32 = n.trim_end_matches("\"}").parse().unwrap();
+                let sused = |n| Sused {
+                    nazov: format!("{n}. diel"),
+                    co: format!(r#"{{"druh":"diel","kluc":"d7.{n}"}}"#),
+                };
+                (d.nazov, d.podnazov) = ("Linka".into(), Some(sused(n).nazov));
+                (d.predosly, d.dalsi) = ((n > 1).then(|| sused(n - 1)), (n < 3).then(|| sused(n + 1)));
+            }
             if co.contains("stanica") {
                 d.zdroj =
                     Zdroj::Zive(Box::new(|_| Err(ChybaZdroja { text: "skúška".into(), znova: true })));
@@ -247,4 +259,119 @@ fn hlasitost_prezije_zatvorenie_programu() {
     assert_eq!(dalsi.stav("stlmene"), "false");
     assert_eq!([nacitaj(""), nacitaj("140 0"), nacitaj("x")], [(100.0, false); 3]);
     assert_eq!(Pomer::default().slovo(), "povodny");
+}
+
+const DIEL: &str = r#"{"druh":"diel","kluc":"d7.1"}"#;
+
+impl Skuska {
+    fn dalsi_hlas(&self) -> Hlas {
+        self.hlasy.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    fn odmietne(&self, urob: &str) -> String {
+        self.r.prikaz(&rozober(format!("{{{urob}}}").as_bytes()).unwrap()).unwrap_err()
+    }
+}
+
+#[test]
+fn dalsi_a_predosly_diel() {
+    let s = Skuska::nova("diely");
+    assert_eq!(s.odmietne(r#""urob":"dalsi""#), "Ďalší diel nie je.");
+    drop(s.pusti(DIEL));
+    s.stalo_sa();
+    assert_eq!((s.stav("predosly"), s.stav("dalsi")), ("null".into(), r#"{"nazov":"2. diel"}"#.into()));
+    s.povedz(r#""urob":"dalsi""#);
+    drop(s.dalsi_hlas());
+    assert_eq!(s.stalo_sa(), ["koniec", "zhasni", "pusti Subor od 5000 zvuk 100"], "miesto pozná motor");
+    assert_eq!((s.stav("podnazov"), s.stav("co")), (r#""2. diel""#.into(), DIEL.replace("7.1", "7.2")));
+    s.povedz(r#""urob":"dalsi""#);
+    drop(s.dalsi_hlas());
+    s.stalo_sa();
+    assert_eq!((s.stav("dalsi"), s.stav("predosly")), ("null".into(), r#"{"nazov":"2. diel"}"#.into()));
+    // film po seriáli susedov nemá
+    drop(s.pusti(FILM));
+    s.stalo_sa();
+    assert_eq!((s.stav("dalsi"), s.stav("predosly")), ("null".into(), "null".into()));
+    assert_eq!(s.odmietne(r#""urob":"predosly""#), "Predošlý diel nie je.");
+}
+
+#[test]
+fn casovac_prehravanie_vypne() {
+    let s = Skuska::nova("casovac");
+    let hlas = s.pusti(DIEL);
+    hlas(hlasenie(Faza::Hra));
+    s.povedz(r#""urob":"vypnut_o","min":30"#);
+    s.stalo_sa();
+    assert_eq!(s.stav("vypnut_o"), r#"{"zostava_min":30,"po_dieli":false}"#);
+    // platí aj po prechode na iné dielo
+    s.povedz(r#""urob":"dalsi""#);
+    let hlas = s.dalsi_hlas();
+    hlas(hlasenie(Faza::Hra));
+    s.stalo_sa();
+    assert_eq!(s.stav("vypnut_o"), r#"{"zostava_min":30,"po_dieli":false}"#);
+    zamok(&s.r.spolocne.ohlasene).vypnut = Some(Vypnut::O(Instant::now() + Duration::from_millis(60)));
+    s.povedz(r#""urob":"stlmit","ano":false"#);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(s.stalo_sa()[1..], ["koniec", "zhasni"]);
+    assert_eq!((s.stav("stav"), s.stav("vypnut_o")), (r#""nic""#.into(), "null".into()));
+    // zrušený časovač nič nevypne
+    drop(s.pusti(DIEL));
+    s.povedz(r#""urob":"vypnut_o","min":1"#);
+    s.povedz(r#""urob":"vypnut_o","min":null"#);
+    s.stalo_sa();
+    assert_eq!((s.stav("stav"), s.stav("vypnut_o")), (r#""nacitava""#.into(), "null".into()));
+}
+
+#[test]
+fn vypnut_po_diele() {
+    let s = Skuska::nova("po-diele");
+    let po_diele = r#"{"zostava_min":null,"po_dieli":true}"#;
+    let hlas = s.pusti(DIEL);
+    s.povedz(r#""urob":"vypnut_o","po_dieli":true"#);
+    hlas(hlasenie(Faza::Hra));
+    hlas(hlasenie(Faza::Skoncene));
+    s.stalo_sa();
+    // stránka vidí, že ďalší diel sama pustiť nemá, a to dovtedy, kým si ho človek nepustí
+    assert_eq!((s.stav("stav"), s.stav("vypnut_o")), (r#""skoncene""#.into(), po_diele.into()));
+    s.povedz(r#""urob":"dalsi""#);
+    drop(s.dalsi_hlas());
+    assert_eq!(s.stav("vypnut_o"), "null");
+    // prechod uprostred dielu: platí pre ten, ktorý hrá; zastavenie ho zruší
+    s.povedz(r#""urob":"vypnut_o","po_dieli":true"#);
+    s.stalo_sa();
+    s.povedz(r#""urob":"dalsi""#);
+    drop(s.dalsi_hlas());
+    assert_eq!(s.stav("vypnut_o"), po_diele);
+    s.povedz(r#""urob":"zastavit""#);
+    s.stalo_sa();
+    assert_eq!(s.stav("vypnut_o"), "null");
+}
+
+#[test]
+fn zostavajuce_minuty() {
+    let t = Instant::now();
+    let z = |s: u64| Vypnut::O(t + Duration::from_secs(s)).zostava(t).unwrap();
+    let s = Duration::from_secs;
+    assert_eq!(
+        [z(0), z(1), z(60), z(61), z(1_800)],
+        [(0, s(0)), (1, s(1)), (1, s(60)), (2, s(1)), (30, s(60))]
+    );
+    assert_eq!(Vypnut::PoDieli.zostava(t), None);
+}
+
+#[test]
+fn kapitoly_v_stave() {
+    let s = Skuska::nova("kapitoly");
+    let hlas = s.pusti(FILM);
+    let k = [(0, Some("Intro")), (60, None), (3_000, Some("Credits"))];
+    let k = k.map(|(od, n)| Kapitola { od_ns: od * 1_000_000_000, nazov: n.map(String::from) });
+    let kapitoly = Arc::new(Kapitoly::nove(&k, 0, hlasenie(Faza::Hra).trvanie_ns));
+    hlas(Stav { kapitoly, ..hlasenie(Faza::Hra) });
+    let cakane = r#"[{"od_ms":0,"nazov":"Intro"},{"od_ms":60000,"nazov":"Kapitola 2"},{"od_ms":3000000,"nazov":"Credits"}]"#;
+    assert_eq!(s.stav("kapitoly"), cakane);
+    assert_eq!(s.stav("uvod"), r#"{"od_ms":0,"do_ms":60000}"#);
+    assert_eq!(s.stav("zaver"), r#"{"od_ms":3000000,"do_ms":3600000}"#);
+    // po konci časová os ostane
+    hlas(hlasenie(Faza::Skoncene));
+    assert_eq!(s.stav("kapitoly"), cakane);
 }

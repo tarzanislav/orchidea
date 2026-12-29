@@ -3,6 +3,7 @@
 
 use orchidea_media::json::Json;
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
+use std::time::Duration;
 
 /// Kde v okne je obraz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +21,14 @@ pub enum Druh {
     Titulky,
 }
 
+/// Kedy sa má prehrávanie samo vypnúť.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Casovac {
+    Za(Duration),
+    /// po tomto diele; ďalší sa sám nepustí
+    PoDieli,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prikaz {
     Stav,
@@ -31,6 +40,9 @@ pub enum Prikaz {
     },
     Pozastav(bool),
     Zastavit,
+    Dalsi,
+    Predosly,
+    VypnutO(Option<Casovac>),
     PosunNa(i64),
     PosunO(i64),
     Nazivo,
@@ -78,6 +90,9 @@ impl Pomer {
     }
 }
 
+/// Jeden deň.
+const NAJDLHSI_CASOVAC_MIN: f64 = 1_440.0;
+
 fn kde(j: &Json) -> Option<Kde> {
     match j {
         Json::Null => Some(Kde::Skryty),
@@ -118,6 +133,17 @@ impl Prikaz {
             "pozastavit" => Self::Pozastav(true),
             "pokracovat" => Self::Pozastav(false),
             "zastavit" => Self::Zastavit,
+            "dalsi" => Self::Dalsi,
+            "predosly" => Self::Predosly,
+            "vypnut_o" => match (j.kluc("po_dieli").and_then(Json::logicka), j.kluc("min")) {
+                (Some(true), _) => Self::VypnutO(Some(Casovac::PoDieli)),
+                (_, Some(Json::Null)) | (Some(false), None) => Self::VypnutO(None),
+                _ => {
+                    let min = cislo("min").filter(|m| (1.0..=NAJDLHSI_CASOVAC_MIN).contains(m));
+                    let min = min.ok_or("vypnut_o chce min od 1 do 1440, null alebo po_dieli")?;
+                    Self::VypnutO(Some(Casovac::Za(Duration::from_secs_f64(min * 60.0))))
+                }
+            },
             "posun" => match (ms("na_ms"), ms("o_ms")) {
                 (Some(na), _) => Self::PosunNa(na.max(0)),
                 (None, Some(o)) => Self::PosunO(o),
@@ -168,6 +194,11 @@ mod skusky {
         ma(r#""x":0"#, Prikaz::Stav);
         ma(r#""urob":"pokracovat""#, Prikaz::Pozastav(false));
         ma(r#""urob":"posun","na_ms":1500.4"#, Prikaz::PosunNa(1500));
+        let za = |s| Prikaz::VypnutO(Some(Casovac::Za(Duration::from_secs(s))));
+        ma(r#""urob":"vypnut_o","min":30"#, za(1_800));
+        ma(r#""urob":"vypnut_o","min":null"#, Prikaz::VypnutO(None));
+        ma(r#""urob":"vypnut_o","po_dieli":true"#, Prikaz::VypnutO(Some(Casovac::PoDieli)));
+        ma(r#""urob":"vypnut_o","po_dieli":false"#, Prikaz::VypnutO(None));
         ma(r#""urob":"posun","o_ms":-10000"#, Prikaz::PosunO(-10_000));
         ma(r#""urob":"stopa","druh":"titulky","id":null"#, Prikaz::Stopa(Druh::Titulky, None));
         ma(r#""urob":"stopa","druh":"zvuk","id":2"#, Prikaz::Stopa(Druh::Zvuk, Some(2)));
@@ -199,6 +230,9 @@ mod skusky {
             r#""urob":"stopa","druh":"obraz","id":1"#,
             r#""urob":"plocha","kde":{"x":1}"#,
             r#""urob":"pomer","hodnota":"21:9""#,
+            r#""urob":"vypnut_o""#,
+            r#""urob":"vypnut_o","min":0"#,
+            r#""urob":"vypnut_o","min":"veľa""#,
         ] {
             assert!(p(t).is_err_and(|e| !e.is_empty()), "{t}");
         }

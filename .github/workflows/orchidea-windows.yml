@@ -84,6 +84,11 @@ jobs:
           obraz() { echo "-f lavfi -i testsrc2=s=$1:r=25:d=$2 -f lavfi -i sine=f=440:r=48000:d=$2 -c:v libx264 -pix_fmt yuv420p -ac 2"; }
           # film zo súboru, dlhší film zo služby a vysielanie s kľúčovou snímkou každú sekundu
           ffmpeg -loglevel error $(obraz 1920x1080 14) -preset medium -g 250 -bf 3 -c:a aac film/film.mkv
+          # kapitoly: úvod, dej a záver
+          { echo ';FFMETADATA1'; for k in 'Intro 0 6000' 'Dej 6000 12000' 'Credits 12000 14000'; do set -- $k
+            printf '[CHAPTER]\nTIMEBASE=1/1000\nSTART=%s\nEND=%s\ntitle=%s\n' "$2" "$3" "$1"; done; } > kapitoly.txt
+          ffmpeg -loglevel error -i film/film.mkv -i kapitoly.txt -map 0 -map_chapters 1 -c copy film/s-kapitolami.mkv
+          mv film/s-kapitolami.mkv film/film.mkv
           ffmpeg -loglevel error $(obraz 1280x720 100) -preset fast -b:v 1500k -g 50 -c:a aac film/film-siet.mkv
           ffmpeg -loglevel error $(obraz 1280x720 60) -preset fast -b:v 1500k -g 25 -c:a ac3 film/vysielanie.ts
           ls -l film

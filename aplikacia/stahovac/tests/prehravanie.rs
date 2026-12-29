@@ -367,6 +367,11 @@ fn miesto_a_pozrete() {
         (d.nazov.as_str(), d.podnazov.as_deref()),
         ("Skúšobný seriál", Some("1. séria, 1. diel · Pilot"))
     );
+    // ďalší diel sa dá pustiť priamo jeho odkazom
+    assert_eq!(d.predosly, None);
+    let dalsi = d.dalsi.clone().unwrap();
+    assert_eq!(s.otvor(&dalsi.co).podnazov.as_ref(), Some(&dalsi.nazov));
+    assert_eq!(s.otvor(&dalsi.co).predosly.unwrap().co, co);
     assert_eq!(precitaj(&mut *zo_siete(&d).unwrap()).len(), DLZKA_S as usize * 25);
     d.pozeranie.miesto(80_000, dlzka, Chvila::Stoji);
     assert_eq!(s.otvor(co).od_ms, 80_000);

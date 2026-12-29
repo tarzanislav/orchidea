@@ -2,9 +2,9 @@
 //! Vlákno, ktoré prehrávač vlastní: púšťa a ukončuje diela, posiela príkazy a pamätá si miesto. Stránka ani okno naň
 //! nikdy nečakajú. V pokoji spí.
 
-use super::prikazy::{Druh, Kde, Pomer, Prikaz};
-use super::stav::{Ohlasene, obj};
-use orchidea_media::json::Json;
+use super::prikazy::{Casovac, Druh, Kde, Pomer, Prikaz};
+use super::stav::{Ohlasene, Vypnut, obj};
+use orchidea_media::json::{self, Json};
 use orchidea_media::limity::Limity;
 use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
 use orchidea_prehravanie::citanie::Dopredu;
@@ -154,11 +154,16 @@ impl Riadic {
         let u = match p {
             Prikaz::Stav => return Ok(zamok(&self.spolocne.ohlasene).json()),
             Prikaz::Udaje => return Ok(self.udaje()),
-            Prikaz::Prehrat { co, od_ms } => {
-                let poradie = self.spolocne.dalsie();
-                // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
-                self.spolocne.zmen(|o| o.nove(co.clone()));
-                Uloha::Prehrat { poradie, co, od_ms }
+            Prikaz::Prehrat { co, od_ms } => self.prehrat(co, od_ms),
+            Prikaz::Dalsi | Prikaz::Predosly => {
+                let o = zamok(&self.spolocne.ohlasene);
+                let (sused, chyba) = match p {
+                    Prikaz::Dalsi => (&o.dalsi, "Ďalší diel nie je."),
+                    _ => (&o.predosly, "Predošlý diel nie je."),
+                };
+                let co = sused.as_ref().and_then(|s| json::rozober(s.co.as_bytes()).ok()).ok_or(chyba)?;
+                drop(o);
+                self.prehrat(co, None)
             }
             Prikaz::Zastavit => {
                 self.spolocne.dalsie();
@@ -168,6 +173,13 @@ impl Riadic {
         };
         self.posli.send(u).map_err(|_| "program sa práve zatvára")?;
         Ok(Json::Null)
+    }
+
+    fn prehrat(&self, co: Json, od_ms: Option<u64>) -> Uloha {
+        let poradie = self.spolocne.dalsie();
+        // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
+        self.spolocne.zmen(|o| o.nove(co.clone()));
+        Uloha::Prehrat { poradie, co, od_ms }
     }
 
     /// Čerstvé počty: slučka sa ozýva len pri zmene, preto sa jej treba spýtať a chvíľu počkať.
@@ -234,8 +246,10 @@ impl Vlakno {
         loop {
             let u = match odlozena.take() {
                 Some(u) => Ok(u),
-                None if self.neulozene => prijmi.recv_timeout(USTALENIE),
-                None => prijmi.recv().map_err(RecvTimeoutError::from),
+                None => match self.cakanie() {
+                    Some(najviac) => prijmi.recv_timeout(najviac),
+                    None => prijmi.recv().map_err(RecvTimeoutError::from),
+                },
             };
             match u {
                 Ok(Uloha::Prehrat { poradie, co, od_ms }) => {
@@ -259,11 +273,14 @@ impl Vlakno {
                 }
                 Ok(Uloha::Zastav) => {
                     self.skonci();
-                    self.spolocne.zmen(Ohlasene::nic);
+                    self.spolocne.zmen(Ohlasene::zastavene);
                 }
                 Ok(Uloha::Prikaz(p)) => self.vykonaj(p),
                 Ok(Uloha::Faza(poradie, faza)) => self.zmena(poradie, faza),
-                Err(RecvTimeoutError::Timeout) => self.uloz(),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.uloz();
+                    self.casovac();
+                }
                 Ok(Uloha::Koniec(hotovo)) => {
                     self.skonci();
                     self.uloz();
@@ -273,6 +290,36 @@ impl Vlakno {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    /// Kedy má vlákno samo niečo urobiť; `None` = až po príkaze, dovtedy spí.
+    fn cakanie(&self) -> Option<Duration> {
+        let vypnut = zamok(&self.spolocne.ohlasene).vypnut;
+        let casovac = vypnut.and_then(|v| v.zostava(Instant::now())).map(|(_, o)| o);
+        casovac.into_iter().chain(self.neulozene.then_some(USTALENIE)).min()
+    }
+
+    /// Po každej minúte povie stránke, koľko zostáva; keď čas vyprší, prehrávanie skončí a miesto sa uloží.
+    fn casovac(&mut self) {
+        let vypnut = zamok(&self.spolocne.ohlasene).vypnut;
+        let Some((zostava, _)) = vypnut.and_then(|v| v.zostava(Instant::now())) else { return };
+        if zostava > 0 {
+            if self.film.is_some() {
+                self.spolocne.zmen(|_| ());
+            }
+            return;
+        }
+        // čo si človek pustil práve teraz, sa mu už nevypne
+        let hra = self.film.as_ref().is_some_and(|f| self.spolocne.plati(f.poradie));
+        if hra {
+            self.skonci();
+        }
+        self.spolocne.zmen(|o| {
+            o.vypnut = None;
+            if hra {
+                o.nic();
+            }
+        });
     }
 
     fn uloz(&mut self) {
@@ -296,7 +343,10 @@ impl Vlakno {
         let pozeranie = Arc::new(d.pozeranie);
         *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
         let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
-        self.spolocne.zmen(|o| (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod));
+        self.spolocne.zmen(|o| {
+            (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod);
+            (o.predosly, o.dalsi) = (d.predosly, d.dalsi);
+        });
         let (s, posli) = (self.spolocne.clone(), self.posli.clone());
         let hlas = move |stav: Stav| {
             if !s.plati(poradie) {
@@ -381,7 +431,14 @@ impl Vlakno {
         match p {
             Prikaz::Udaje => self.povel(Povel::Stav),
             // vybavené už pri príchode
-            Prikaz::Stav | Prikaz::Prehrat { .. } | Prikaz::Zastavit => {}
+            Prikaz::Stav | Prikaz::Prehrat { .. } | Prikaz::Zastavit | Prikaz::Dalsi | Prikaz::Predosly => {}
+            Prikaz::VypnutO(kedy) => {
+                let v = kedy.map(|k| match k {
+                    Casovac::Za(o) => Vypnut::O(Instant::now() + o),
+                    Casovac::PoDieli => Vypnut::PoDieli,
+                });
+                self.spolocne.zmen(|o| o.vypnut = v);
+            }
             Prikaz::Pozastav(ano) if self.film.is_some() => self.povel(Povel::Pozastav(ano)),
             Prikaz::Pozastav(ano) => {
                 if !ano {

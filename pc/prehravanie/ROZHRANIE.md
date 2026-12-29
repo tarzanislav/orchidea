@@ -34,8 +34,8 @@ Bez poľa `urob` vráti stav (časť 3).
 | `udaje` | – | odpoveď pre okno Údaje: kto dekóduje, počty snímok, kde a prečo obraz niečo vynechal alebo stíchol zvuk | 1 |
 | `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
 | `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
-| `dalsi`, `predosly` | – | podľa radu; keď rad nie je, chyba | 2 |
-| `vypnut_o` | `min`, alebo `po_dieli: true`, alebo `min: null` (zrušiť) | časovač v motore, funguje aj pri skrytej stránke | 2 |
+| `dalsi`, `predosly` | – | diel seriálu po tomto alebo pred ním, od zapamätaného miesta; keď nie je, chyba | 2, hotové |
+| `vypnut_o` | `min` (1 až 1440), alebo `po_dieli: true`, alebo `min: null` (zrušiť) | časovač v motore, funguje aj pri skrytej stránke | 2, hotové |
 | `rychlost` | `hodnota` 0,5–2 | zvuk bez zmeny výšky | 3 |
 | `vlastne_okno` | `ano` | samostatné malé okno, ktoré ostáva navrchu | 3 |
 
@@ -84,7 +84,16 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 - `trvanie_ms` je `null`, keď sa nedá zistiť. `posun_od_ms` a `posun_do_ms` ohraničujú, kam sa dá posunúť (archív).
 - `pokus` = koľký raz sa motor pokúša načítať; od 2 môže stránka napísať, že to skúša znova.
 - `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).
-- `uvod` a `zaver` sú `null`, keď ich zdroj nepozná. `predosly` a `dalsi` = `null` znamená tlačidlo neukázať.
+- `kapitoly` sú prázdne, keď ich súbor nemá alebo má len jednu. Na kapitolu sa prejde príkazom `posun` s jej `od_ms`.
+- `uvod` a `zaver` sú úseky na preskočenie: ukázať Preskočiť úvod, kým je poloha v úseku, a klik pošle `posun` na jeho
+  `do_ms`. Poznajú sa podľa názvu kapitoly (Intro, Opening, Credits…); bez neho sú `null`, program si nič nedomýšľa.
+- `predosly` a `dalsi` = `null` znamená tlačidlo neukázať. Majú ich len diely seriálov z IPTV; stanice prepína stránka
+  sama podľa zoznamu, ktorý má človek pred sebou.
+- **Ďalší diel sám:** kartu s odpočtom ukazuje stránka od `zaver.od_ms`, inak na konci dielu, a potom pošle `dalsi`.
+  Keď je `vypnut_o.po_dieli` pravda, nesmie ani odpočítavať, ani ďalší diel pustiť.
+- `vypnut_o` je `null`, keď časovač nebeží. `zostava_min` sú začaté minúty; po každej príde nový stav. Po uplynutí
+  prehrávanie skončí ako po `zastavit` a miesto sa uloží. Minúty platia aj po prechode na iné dielo, `po_dieli` zruší
+  `zastavit` alebo ďalšie dielo pustené po konci.
 - Polia, ktoré motor ešte nevie, v stave chýbajú; stránka vtedy príslušné ovládanie neukáže.
 - `titulky` = textové titulky najbližších sekúnd; stránka ich ukáže podľa polohy. Obrázkové titulky (DVB, PGS) kreslí
   motor priamo do obrazu, v stave nie sú.

@@ -5,15 +5,16 @@
 
 use super::Riadenie;
 use super::filmy::{Kluc, nazov_titulu, plan_dielu, plan_titulu, relacia_dielu};
+use super::most::obj;
 use crate::Ucet;
 use crate::miesta::Miesto;
 use crate::prehravanie::{
-    Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Zdroj, film, relacia, stanica,
+    Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Sused, Zdroj, film, relacia, stanica,
 };
 use crate::rad::StavUlohy;
 use crate::tituly::{Oznacenie, ako_relacia};
 use lyra_iptv::TajnaAdresa;
-use lyra_iptv::xtream::{adresa_dielu, adresa_filmu, adresa_zivej};
+use lyra_iptv::xtream::{DielXtream, adresa_dielu, adresa_filmu, adresa_zivej};
 use lyra_stiahnutie::DruhTitulu;
 use orchidea_media::json::{self, Json};
 use orchidea_tv::iptv::DruhVod;
@@ -44,6 +45,23 @@ fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> 
     let meno = Some(meno.trim().to_string()).filter(|m| !m.is_empty());
     let casti: Vec<String> = [cislo, meno].into_iter().flatten().collect();
     (!casti.is_empty()).then(|| casti.join(" · "))
+}
+
+/// Diel pred dielom `id` a po ňom v poradí sérií. Špeciály (séria 0) sú samostatný rad, zo seriálu sa do nich
+/// neprechádza. Ten istý diel uvedený dvakrát (iné znenie) sa preskočí; diel bez čísla sa zaradiť nedá.
+fn susedia(serial: u64, diely: &[DielXtream], id: &str) -> [Option<Sused>; 2] {
+    let poradie = |d: &DielXtream| Some((d.sezona, d.cislo?));
+    let Some(tento) = diely.iter().find(|d| d.id == id).and_then(poradie) else { return [None, None] };
+    let rad =
+        || diely.iter().filter_map(|d| Some((poradie(d)?, d))).filter(|(p, _)| (p.0 == 0) == (tento.0 == 0));
+    let sused = |(_, d): ((u32, u32), &DielXtream)| Sused {
+        nazov: podnazov_dielu(d.sezona, d.cislo, &d.meno).unwrap_or_default(),
+        co: obj(vec![("druh", "diel".into()), ("kluc", format!("d{serial}.{}", d.id).into())]).zapis(),
+    };
+    // pri rovnakom čísle prvý v zozname
+    let predosly = rad().filter(|(p, _)| *p < tento).rev().max_by_key(|(p, _)| *p);
+    let dalsi = rad().filter(|(p, _)| *p > tento).min_by_key(|(p, _)| *p);
+    [predosly.map(sused), dalsi.map(sused)]
 }
 
 impl Riadenie {
@@ -93,6 +111,7 @@ impl Riadenie {
 
     fn film_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Vysledok {
         let ucet = self.ucet_na_prehratie()?;
+        let mut vedla = [None, None];
         let (plan, popis, adresa) = match Kluc::citaj(kluc).ok_or("neznámy titul")? {
             Kluc::Titul(DruhVod::Filmy, id) => {
                 let f = self.film_vod(id)?;
@@ -109,6 +128,7 @@ impl Riadenie {
                 let (nazov, diely) = self.diely_vod(&k)?;
                 let d = diely.first().ok_or("diel v zozname už nie je")?;
                 let Kluc::Diel(serial, _) = k else { return Err("neznámy titul".into()) };
+                vedla = susedia(serial, &self.diely_vod(&Kluc::Titul(DruhVod::Serialy, serial))?.1, &d.id);
                 let titul = self.relacia_vod(DruhVod::Serialy, serial).and_then(|r| relacia_dielu(&r, d));
                 let plan = plan_dielu(d);
                 let p = Popis {
@@ -125,7 +145,8 @@ impl Riadenie {
             Some(c) => Zdroj::Subor(c),
             None => Zdroj::Siet(film(self.otvarac(&ucet, &zrus), adresa)),
         };
-        Ok(self.dielo(popis, zdroj, zrus, hlas))
+        let [predosly, dalsi] = vedla;
+        Ok(Dielo { predosly, dalsi, ..self.dielo(popis, zdroj, zrus, hlas) })
     }
 
     fn stanica_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Vysledok {
@@ -143,6 +164,8 @@ impl Riadenie {
             od_ms: 0,
             zdroj: Zdroj::Zive(stanica(self.otvarac(&ucet, &zrus), adresy, self.adresa_stanic.clone())),
             jazyky: self.nastavenia.jazyky.clone(),
+            predosly: None,
+            dalsi: None,
             pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus },
         })
     }
@@ -236,6 +259,8 @@ impl Riadenie {
             od_ms: self.odkial(&p.co),
             zdroj,
             jazyky: self.nastavenia.jazyky.clone(),
+            predosly: None,
+            dalsi: None,
             pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus },
         }
     }
@@ -312,5 +337,56 @@ impl Riadenie {
         } else if pozrel >= NAJMENEJ_MS {
             self.miesta.zmen(&k.co.kluc, Some(Miesto { poloha_ms: k.poloha_ms, kedy: teraz }));
         }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn diel(id: &str, sezona: u32, cislo: Option<u32>) -> DielXtream {
+        DielXtream {
+            id: id.into(),
+            sezona,
+            cislo,
+            meno: format!("Názov {id}"),
+            pripona: None,
+            popis: None,
+            obrazok: None,
+            datum: None,
+            trvanie_s: None,
+            hodnotenie: None,
+            pridane: None,
+        }
+    }
+
+    #[test]
+    fn susedny_diel_v_poradi_serii() {
+        // služba dáva série aj diely v ľubovoľnom poradí
+        let v = [
+            diel("s1", 0, Some(1)),
+            diel("b1", 2, Some(1)),
+            diel("a2", 1, Some(2)),
+            diel("a2x", 1, Some(2)),
+            diel("a1", 1, Some(1)),
+            diel("bez", 1, None),
+            diel("s2", 0, Some(2)),
+        ];
+        let id = |id: &str| {
+            susedia(7, &v, id)
+                .map(|s| s.and_then(|s| Some(s.co.split_once("d7.")?.1.trim_end_matches("\"}").to_string())))
+        };
+        let ma = |a: Option<&str>, b: Option<&str>| [a.map(String::from), b.map(String::from)];
+        assert_eq!(id("a1"), ma(None, Some("a2")));
+        assert_eq!(id("a2"), ma(Some("a1"), Some("b1")), "druhé znenie sa preskočí");
+        assert_eq!(id("b1"), ma(Some("a2"), None), "za poslednou sériou nejdú špeciály");
+        assert_eq!(id("s1"), ma(None, Some("s2")));
+        assert_eq!((id("bez"), id("nič")), (ma(None, None), ma(None, None)));
+        let [_, dalsi] = susedia(7, &v, "a2");
+        let ma = Sused {
+            nazov: "2. séria, 1. diel · Názov b1".into(),
+            co: r#"{"druh":"diel","kluc":"d7.b1"}"#.into(),
+        };
+        assert_eq!(dalsi, Some(ma));
     }
 }

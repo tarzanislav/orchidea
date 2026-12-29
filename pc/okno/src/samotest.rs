@@ -113,6 +113,11 @@ impl Samotest {
         c.povedz(&pusti)?;
         let _ = writeln!(t, "hrá po {} ms", c.cakaj("hra")?);
         self.znamenie("hra");
+        let (k, u) = (c.text_json("kapitoly")?, c.text_json("uvod")?);
+        let _ = writeln!(t, "kapitoly {k}, úvod {u}");
+        if u != r#"{"od_ms":0,"do_ms":6000}"# || c.text_json("zaver")? == "null" {
+            return Err("kapitoly, úvod alebo záver nesedia".into());
+        }
         c.povedz("urob: 'cela_obrazovka', ano: true")?;
         self.znamenie("cela");
         let (v, m) = (c.okno.inner_size(), c.okno.current_monitor());
@@ -196,7 +201,40 @@ impl Samotest {
         let _ = writeln!(t, "druhé pustenie filmu od {p} ms");
         c.povedz("urob: 'zastavit'")?;
         c.cakaj("nic")?;
-        if (71_000..76_000).contains(&p) { Ok(()) } else { Err("film nepokračuje, kde skončil".into()) }
+        if !(71_000..76_000).contains(&p) {
+            return Err("film nepokračuje, kde skončil".into());
+        }
+        serial(c, t)
+    }
+}
+
+/// Dva diely po sebe; po druhom sa má prehrávanie vypnúť.
+fn serial(c: &Clovek, t: &mut String) -> Result<(), String> {
+    let kluc = |j: &Json| j.kluc("kluc").and_then(Json::text);
+    let zoznam = c.dockaj(r#"{"prikaz":"vod_zoznam","druh":"serial"}"#, |j| {
+        j.kluc("polozky").is_some_and(|v| v.prvky().len() == 1)
+    })?;
+    let s = zoznam.kluc("polozky").and_then(|v| kluc(v.prvky().first()?)).ok_or("seriál nemá kľúč")?;
+    let detail = format!(r#"{{"prikaz":"vod_detail","kluc":"{s}"}}"#);
+    let d = c.dockaj(&detail, |j| j.kluc("nacitava").and_then(Json::logicka) == Some(false))?;
+    let prvy = d.kluc("serie").and_then(|v| kluc(v.prvky().first()?.kluc("diely")?.prvky().first()?));
+    let prvy = prvy.ok_or("seriál nemá diely")?;
+    c.povedz(&format!("urob: 'prehrat', co: {{ druh: 'diel', kluc: '{prvy}' }}"))?;
+    let _ = writeln!(t, "diel: hrá po {} ms, ďalší {}", c.cakaj("hra")?, c.text_json("dalsi")?);
+    c.povedz("urob: 'vypnut_o', po_dieli: true")?;
+    c.povedz("urob: 'dalsi'")?;
+    c.cakaj("nacitava")?;
+    let _ = writeln!(t, "ďalší diel: hrá po {} ms, {}", c.cakaj("hra")?, c.text("podnazov")?);
+    c.povedz("urob: 'posun', na_ms: 97000")?;
+    c.cakaj("skoncene")?;
+    let (dalsi, vypnut) = (c.text_json("dalsi")?, c.text_json("vypnut_o")?);
+    let _ = writeln!(t, "po poslednom dieli: ďalší {dalsi}, vypnúť {vypnut}");
+    c.povedz("urob: 'zastavit'")?;
+    c.cakaj("nic")?;
+    if dalsi == "null" && vypnut.contains(r#""po_dieli":true"#) {
+        Ok(())
+    } else {
+        Err("rad dielov alebo časovač nesedí".into())
     }
 }
 
@@ -247,6 +285,10 @@ impl Clovek<'_> {
 
     fn text(&self, kluc: &str) -> Result<String, String> {
         Ok(self.stav()?.kluc(kluc).and_then(Json::text).unwrap_or_default())
+    }
+
+    fn text_json(&self, kluc: &str) -> Result<String, String> {
+        Ok(self.stav()?.kluc(kluc).map(Json::zapis).unwrap_or_default())
     }
 
     fn poloha(&self) -> Result<u64, String> {
