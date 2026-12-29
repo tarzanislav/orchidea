@@ -5,6 +5,7 @@ const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 
 export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean
   /** koľko relácií je v Na zhliadnutie */ zhliadnutie: number
+  /** Server neodpovedá; program sa sám pripája znova. */ bez_spojenia: boolean
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
   vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }

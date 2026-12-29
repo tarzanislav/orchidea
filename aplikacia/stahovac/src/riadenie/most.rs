@@ -314,6 +314,7 @@ impl Riadenie {
             ("prihlasit", matches!(self.obrazovka, Obrazovka::Pridanie(..)).into()),
             ("overuje", self.overovany.into()),
             ("stanice", nacitane.into()),
+            ("bez_spojenia", self.spojenie.zle().into()),
             ("v_rade", (self.rad.snimka().iter().filter(|u| caka(u)).count() as u64).into()),
             ("navrh", (self.navrh.len() as u64).into()),
             ("zhliadnutie", (self.zhliadnutie.len() as u64).into()),

@@ -22,6 +22,7 @@ mod most;
 pub mod pc;
 mod prave_bezi;
 mod prehravanie;
+mod spojenie;
 mod tituly;
 mod tvprogram;
 mod ucty;
@@ -206,6 +207,7 @@ pub struct Riadenie {
     zobud: Zobud,
     /// stanice, ktorým server program nedal – kedy sa ho smie okno spýtať znova
     program_tv_znova: std::collections::HashMap<String, i64>,
+    spojenie: spojenie::Spojenie,
     /// kedy sa naposledy zadalo dopĺňanie histórie programu na pozadí
     historia_zadana: i64,
     katalog_stanic: Option<orchidea_tvprogram::KatalogStanic>,
@@ -429,6 +431,7 @@ impl Riadenie {
             stranky_cakaju: (0, false),
             zobud: zobud.clone(),
             program_tv_znova: std::collections::HashMap::new(),
+            spojenie: spojenie::Spojenie::default(),
             historia_zadana: 0,
             katalog_stanic: None,
             katalog_vyziadany: false,
@@ -735,6 +738,7 @@ impl Riadenie {
 
     /// Spracuje odpovede pracovníka a zmeny radu (po zobudení okna); `true` = prekresliť.
     pub fn spracuj(&mut self) -> bool {
+        self.skus_pripojit();
         while let Ok(o) = self.pracovnik.odpovede.try_recv() {
             self.odpoved(o);
         }
@@ -792,6 +796,7 @@ impl Riadenie {
                 // H476: podklad na prevod rozpracovaných; H476b: výbery z Večernice (stanice sú známe)
                 self.dopln_podklady();
                 self.skontroluj_vecernicu();
+                self.vyslo_spojenie();
                 if let Some(p) = self.pc.as_deref_mut() {
                     // H486: okno PC má vlastné zoznamy (obrazovka TV sa nevytvára)
                     p.stanice_prisli(kat);
@@ -821,7 +826,11 @@ impl Riadenie {
                     self.obrazovka =
                         Obrazovka::Chyba(Box::new(ChybaIptv::nova(self.st, druh, &self.menovka)));
                 }
-                self.hlas(crate::rozhranie::text_chyby(&e));
+                if matches!(e, Chyba::Prihlasenie(_)) {
+                    self.hlas(crate::rozhranie::text_chyby(&e));
+                } else {
+                    self.nevyslo_spojenie(&e);
+                }
             }
             Odpoved::KategorieVod(r) => {
                 self.vod_caka = false;
@@ -979,8 +988,9 @@ impl Riadenie {
 
     fn overenie(&mut self, u: Ucet, r: Result<crate::katalog::StavUctu, Chyba>) {
         let z_pridania = matches!(self.obrazovka, Obrazovka::Pridanie(..));
-        if z_pridania && !self.overovany {
-            // overenie zrušené (Späť počas overovania)
+        let sam = self.spojenie.overenie(r.is_ok());
+        if z_pridania && (sam || !self.overovany) {
+            // overenie zrušené (Späť počas overovania) alebo odpoveď pre účet, ktorý človek práve mení
             return;
         }
         self.overovany = false;
@@ -1033,8 +1043,10 @@ impl Riadenie {
                 self.menovka = udaje::menovka(&u.server);
                 self.ucet = Some(u);
                 self.nastav_ucty_radu();
-                self.hlas(crate::rozhranie::text_chyby(&e));
-                self.pracovnik.poziadaj(Poziadavka::Stanice);
+                self.nevyslo_spojenie(&e);
+                if !sam {
+                    self.pracovnik.poziadaj(Poziadavka::Stanice);
+                }
             }
         }
     }
