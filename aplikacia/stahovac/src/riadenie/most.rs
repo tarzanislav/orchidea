@@ -143,6 +143,14 @@ impl Riadenie {
                 self.most_zhliadnut(&text("stanica"), od, ano)
             }
             "na_zhliadnutie" => Ok(self.most_na_zhliadnutie()),
+            // stanice; filmy a seriály sú vo `vod_zoznam` s `moje: "historia"`
+            "historia" => {
+                if text("urob") == "vymazat" {
+                    self.vymaz_historiu();
+                }
+                let ma = |k: &String| self.most_stanica(k).is_ok();
+                Ok(Json::Pole(self.historia('x').into_iter().filter(ma).map(Json::from).collect()))
+            }
             "loga" => Ok(self.most_loga(j)),
             "prave_bezi" => {
                 let k = j.kluc("stanice").map(Json::prvky).unwrap_or_default();

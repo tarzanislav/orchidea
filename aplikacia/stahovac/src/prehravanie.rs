@@ -83,14 +83,17 @@ pub struct Polozka {
     pub titul: Option<Relacia>,
     /// relácia z archívu má pred sebou aj za sebou kus vysielania: odkiaľ pokiaľ naozaj je
     pub cast_ms: Option<(u64, u64)>,
+    /// kľúč filmu, seriálu alebo stanice pre Históriu
+    pub historia: Option<String>,
+    /// živá stanica miesto nemá, do Histórie ide podľa toho, kedy sa pustila
+    pub zive_od: Option<i64>,
 }
 
 pub(crate) type Hlas = Arc<dyn Fn(KdeSom) + Send + Sync>;
 
 /// Drží ho ten, kto dielo prehráva. Keď zanikne, sťahovanie z toho istého účtu môže pokračovať.
 pub struct Pozeranie {
-    /// živá stanica miesto nemá
-    pub(crate) co: Option<Polozka>,
+    pub(crate) co: Polozka,
     pub(crate) hlas: Hlas,
     pub(crate) zrus: Arc<AtomicBool>,
 }
@@ -102,11 +105,10 @@ impl std::fmt::Debug for Pozeranie {
 }
 
 impl Pozeranie {
-    /// Ohlási miesto; program si ho zapamätá, po 90 % je titul pozretý. Nečaká.
+    /// Ohlási miesto; program si ho zapamätá, po 90 % je titul pozretý. Pri živej stanici je poloha ľubovoľná, hlásenie
+    /// znamená len, že sa ešte pozerá. Nečaká.
     pub fn miesto(&self, poloha_ms: u64, trvanie_ms: Option<u64>, chvila: Chvila) {
-        if let Some(co) = self.co.clone() {
-            (self.hlas)(KdeSom { co, poloha_ms, trvanie_ms, chvila });
-        }
+        (self.hlas)(KdeSom { co: self.co.clone(), poloha_ms, trvanie_ms, chvila });
     }
 
     /// Preruší otváranie, ktoré práve čaká na server. Treba pred zastavením prehrávača, inak by naň čakal aj ten.

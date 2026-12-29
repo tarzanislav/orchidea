@@ -18,7 +18,7 @@ use orchidea_stahovac::tajne::UloziskoTajnych;
 use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, sluzba, vysielanie};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -103,11 +103,14 @@ struct Skuska {
     zdrzat: Arc<AtomicBool>,
 }
 
-fn spusti(d: &Path) -> Hostitel {
+/// O koľko sekúnd je v skúške Histórie viac ako [`T`].
+static NESKOR: AtomicI64 = AtomicI64::new(0);
+
+fn spusti(d: &Path, hodiny: fn() -> i64) -> Hostitel {
     let p = Prostredie {
         priecinok: d.into(),
         ucet: None,
-        hodiny: || T,
+        hodiny,
         pasmo_min: 60,
         uloz_ucet: |_, _| Ok(()),
         stahovac: stahovac_siete(),
@@ -121,6 +124,10 @@ fn spusti(d: &Path) -> Hostitel {
 
 impl Skuska {
     fn nova(meno: &str) -> Skuska {
+        Skuska::s_hodinami(meno, || T)
+    }
+
+    fn s_hodinami(meno: &str, hodiny: fn() -> i64) -> Skuska {
         let d = std::env::temp_dir().join(format!("orchidea-prehravanie-{meno}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -148,7 +155,7 @@ impl Skuska {
             _ if p.akcia() == Some("get_vod_streams") => Odpoved::json(&filmy()),
             _ => sluzba(p, n),
         });
-        let s = Skuska { h: spusti(&d), d, server, zdrzat };
+        let s = Skuska { h: spusti(&d, hodiny), d, server, zdrzat };
         s.prihlas();
         s
     }
@@ -323,7 +330,7 @@ fn miesto_a_pozrete() {
 
     // po novom spustení programu
     s.h.ukonci();
-    s.h = spusti(&s.d);
+    s.h = spusti(&s.d, || T);
     s.prihlas();
     assert_eq!(znova(&s), 72_250);
     // na inom počítači sa pozeralo ďalej: platí novší spoločný stav
@@ -364,6 +371,60 @@ fn miesto_a_pozrete() {
     d.pozeranie.miesto(80_000, dlzka, Chvila::Stoji);
     assert_eq!(s.otvor(co).od_ms, 80_000);
     assert_eq!(s.otvor(r#"{"druh":"diel","kluc":"d77.9002"}"#).od_ms, 0);
+    s.uprac();
+}
+
+#[test]
+fn historia_pozerania() {
+    let hodiny = || T + NESKOR.load(Ordering::SeqCst);
+    let mut s = Skuska::s_hodinami("historia", hodiny);
+    let po = |sekund: i64| NESKOR.fetch_add(sekund, Ordering::SeqCst);
+    let stanice = |s: &Skuska| s.ok(r#"{"prikaz":"historia"}"#).zapis();
+    let tituly = |s: &Skuska, druh: &str| {
+        let t = format!(r#"{{"prikaz":"vod_zoznam","druh":"{druh}","moje":"historia"}}"#);
+        let o = s.cakaj(&t, |o| !ano(o, "nacitava"));
+        o.kluc("polozky").unwrap().prvky().iter().map(|p| text(p, "kluc")).collect::<Vec<_>>()
+    };
+    assert_eq!((stanice(&s).as_str(), tituly(&s, "film").len()), ("[]", 0));
+
+    // prepínanie staníc sa nepamätá, stanica pozeraná aspoň minútu áno
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x43"}"#);
+    po(20);
+    d.pozeranie.miesto(0, None, Chvila::Stoji);
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x42"}"#);
+    d.pozeranie.miesto(0, None, Chvila::Hra);
+    assert_eq!(stanice(&s), "[]");
+    po(60);
+    d.pozeranie.miesto(0, None, Chvila::Hra);
+    assert_eq!(stanice(&s), r#"["x42"]"#);
+
+    let dlzka = Some(DLZKA_S as u64 * 1000);
+    let pozri = |s: &Skuska, co: &str| {
+        po(60);
+        s.otvor(co).pozeranie.miesto(70_000, dlzka, Chvila::Stoji);
+    };
+    pozri(&s, r#"{"druh":"film","kluc":"f1002"}"#);
+    pozri(&s, OTVOR_FILM);
+    s.cakaj(r#"{"prikaz":"vod_detail","kluc":"s77"}"#, |o| !ano(o, "nacitava"));
+    pozri(&s, r#"{"druh":"diel","kluc":"d77.9001"}"#);
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x43"}"#);
+    po(60);
+    d.pozeranie.miesto(0, None, Chvila::Stoji);
+    assert_eq!(tituly(&s, "film"), ["f1001", "f1002"], "najnovšie prvé");
+    assert_eq!(tituly(&s, "serial"), ["s77"]);
+    assert_eq!(stanice(&s), r#"["x43","x42"]"#);
+    drop(d);
+
+    // ostane po novom spustení; vymazanie nechá miesto, kde človek skončil
+    s.h.ukonci();
+    s.h = spusti(&s.d, hodiny);
+    s.prihlas();
+    assert_eq!((stanice(&s).as_str(), tituly(&s, "film").len()), (r#"["x43","x42"]"#, 2));
+    assert_eq!(s.ok(r#"{"prikaz":"historia","urob":"vymazat"}"#).zapis(), "[]");
+    assert_eq!((tituly(&s, "film").len(), tituly(&s, "serial").len()), (0, 0));
+    assert_eq!(s.otvor(OTVOR_FILM).od_ms, 70_000);
+    let t = std::fs::read_to_string(s.d.join("pamat").join("historia.txt")).unwrap();
+    assert_eq!(t, "");
     s.uprac();
 }
 

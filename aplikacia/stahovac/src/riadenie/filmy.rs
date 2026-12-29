@@ -51,6 +51,8 @@ enum Moje {
     Oblubene,
     Chcem,
     Rozpozerane,
+    /// od naposledy pozeraného
+    Historia,
 }
 
 /// Čo si človek v zozname vybral.
@@ -303,6 +305,7 @@ impl Riadenie {
                         "oblubene" => Some(Moje::Oblubene),
                         "chcem" => Some(Moje::Chcem),
                         "rozpozerane" => Some(Moje::Rozpozerane),
+                        "historia" => Some(Moje::Historia),
                         _ => return Err("neznámy výber".into()),
                     },
                     hladat: text("hladat").trim().to_string(),
@@ -449,9 +452,14 @@ impl Riadenie {
     /// výsledok pamätá, kým sa stavy nezmenia.
     fn oznacene_vod(&mut self, druh: DruhVod, co: Moje) -> Vec<u64> {
         let Some(z) = self.filmy.hotovy(druh, None) else { return Vec::new() };
-        if co == Moje::Oblubene {
-            let ma = |id: &u64| self.tituly.contains_key(&(druh, *id));
-            return self.oblubene.ids(druh).into_iter().filter(ma).collect();
+        let ma = |id: &u64| self.tituly.contains_key(&(druh, *id));
+        match co {
+            Moje::Oblubene => return self.oblubene.ids(druh).into_iter().filter(ma).collect(),
+            Moje::Historia => {
+                let v = self.historia(if druh == DruhVod::Filmy { 'f' } else { 's' });
+                return v.iter().filter_map(|k| k[1..].parse().ok()).filter(ma).collect();
+            }
+            Moje::Chcem | Moje::Rozpozerane => {}
         }
         let platne = self.tituly_stav.spojenie();
         let pamat = |f: &Filmy| match co {

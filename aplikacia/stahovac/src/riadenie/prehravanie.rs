@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const POZRETE: f64 = 0.9;
 /// Kratšie pozretie sa nepamätá, ani neprepíše predošlé miesto.
 const NAJMENEJ_MS: u64 = 60_000;
+/// História sa počas prehrávania prepisuje najviac tak často.
+const HISTORIA_KAZDYCH_S: i64 = 10 * 60;
 /// Počas prehrávania sa spoločný stav mení najviac tak často (dohoda o výmene cez web).
 const STAV_KAZDYCH_S: i64 = 15 * 60;
 
@@ -76,11 +78,17 @@ impl Riadenie {
     }
 
     /// Čísla titulov platia len v rámci jedného účtu.
-    fn polozka(&self, kluc: &str, titul: Option<Relacia>) -> Polozka {
-        let ucet = self.ucet.as_ref().map_or(0, Ucet::odtlacok);
+    fn predpona_uctu(&self) -> String {
+        format!("{:016x}:", self.ucet.as_ref().map_or(0, Ucet::odtlacok))
+    }
+
+    /// `historia` = film, seriál alebo stanica, ktorú treba ukázať v Histórii.
+    fn polozka(&self, kluc: &str, historia: Option<String>, titul: Option<Relacia>) -> Polozka {
+        let ucet = self.predpona_uctu();
         // bez roka aj čísla TMDB sa titul nedá spoľahlivo priradiť
         let titul = titul.filter(|r| r.rok.is_some() || r.tmdb.is_some());
-        Polozka { kluc: format!("{ucet:016x}:{kluc}"), titul, cast_ms: None }
+        let historia = historia.map(|h| ucet.clone() + &h);
+        Polozka { kluc: ucet + kluc, titul, cast_ms: None, historia, zive_od: None }
     }
 
     fn film_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Vysledok {
@@ -93,7 +101,7 @@ impl Riadenie {
                 let p = Popis {
                     nazov: nazov_titulu(&f.meno, f.rok).0,
                     podnazov: titul.as_ref().and_then(|t| t.rok).map(|r| r.to_string()),
-                    co: self.polozka(&plan, titul),
+                    co: self.polozka(&plan, Some(kluc.into()), titul),
                 };
                 (plan, p, adresa_filmu(&ucet.prihlasenie(), &f))
             }
@@ -106,7 +114,7 @@ impl Riadenie {
                 let p = Popis {
                     nazov: nazov_titulu(&nazov, None).0,
                     podnazov: podnazov_dielu(d.sezona, d.cislo, &d.meno),
-                    co: self.polozka(&plan, titul),
+                    co: self.polozka(&plan, Some(format!("s{serial}")), titul),
                 };
                 (plan, p, adresa_dielu(&ucet.prihlasenie(), d))
             }
@@ -128,13 +136,14 @@ impl Riadenie {
         let p = ucet.prihlasenie();
         let adresy: [TajnaAdresa; 2] = ["ts", "m3u8"].map(|x| adresa_zivej(&p, s.id, x));
         let zrus = Arc::default();
+        let co = Polozka { zive_od: Some(teraz), ..self.polozka("", Some(kluc.into()), None) };
         Ok(Dielo {
             nazov: s.meno.clone(),
             podnazov: bezi.map(|r| r.nazov.clone()),
             od_ms: 0,
             zdroj: Zdroj::Zive(stanica(self.otvarac(&ucet, &zrus), adresy, self.adresa_stanic.clone())),
             jazyky: self.nastavenia.jazyky.clone(),
-            pozeranie: Pozeranie { co: None, hlas: hlas.clone(), zrus },
+            pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus },
         })
     }
 
@@ -159,7 +168,11 @@ impl Riadenie {
         let mut popis = Popis {
             nazov: r.as_ref().map_or_else(|| s.meno.clone(), |r| r.nazov.clone()),
             podnazov: r.as_ref().map(|_| s.meno.clone()),
-            co: self.polozka(&plan, r.filter(|r| matches!(r.druh, Druh::Film | Druh::Serial))),
+            co: self.polozka(
+                &plan,
+                Some(kluc.into()),
+                r.filter(|r| matches!(r.druh, Druh::Film | Druh::Serial)),
+            ),
         };
         if let Some(c) = self.tituly_stav.subor(&plan) {
             // súbor má inú časovú os ako archív
@@ -199,7 +212,9 @@ impl Riadenie {
             return Err("Súbor sa nenašiel. Bol presunutý alebo zmazaný.".into());
         }
         let titul = u.hotovy.as_ref().map(|h| h.titul.clone()).unwrap_or_default();
-        let mut co = self.polozka(u.kluc(), ako_relacia(&titul));
+        // pri dieli úloha seriál nepozná
+        let film = u.kluc().strip_prefix("vod:film:").map(|id| format!("f{id}"));
+        let mut co = self.polozka(u.kluc(), film, ako_relacia(&titul));
         if u.kluc().starts_with("archiv:") {
             co.kluc += ":subor";
         }
@@ -221,7 +236,7 @@ impl Riadenie {
             od_ms: self.odkial(&p.co),
             zdroj,
             jazyky: self.nastavenia.jazyky.clone(),
-            pozeranie: Pozeranie { co: Some(p.co), hlas: hlas.clone(), zrus },
+            pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus },
         }
     }
 
@@ -238,10 +253,35 @@ impl Riadenie {
         }
     }
 
+    /// Kľúče z Histórie od naposledy pozeraného: `f…` filmy, `s…` seriály, `x…` stanice.
+    pub(super) fn historia(&self, druh: char) -> Vec<String> {
+        let v = self.historia.najnovsie(&self.predpona_uctu()).into_iter();
+        v.filter(|k| k.starts_with(druh)).map(String::from).collect()
+    }
+
+    /// Miesta ani označenie Pozreté sa tým nemenia.
+    pub(super) fn vymaz_historiu(&mut self) {
+        self.historia.zabudni(&self.predpona_uctu());
+    }
+
     pub(crate) fn zapis_miesto(&mut self, k: &KdeSom) {
         let mut teraz = self.teraz();
         let (od, po) = k.co.cast_ms.unwrap_or((0, k.trvanie_ms.unwrap_or(0)));
-        let (pozrel, dlzka) = (k.poloha_ms.saturating_sub(od), po.saturating_sub(od));
+        let pozrel = match k.co.zive_od {
+            Some(od) => u64::try_from((teraz - od) * 1000).unwrap_or(0),
+            None => k.poloha_ms.saturating_sub(od),
+        };
+        if let Some(h) = k.co.historia.as_ref().filter(|_| pozrel >= NAJMENEJ_MS) {
+            let nedavno = self.historia.miesto(h).is_some_and(|m| teraz - m.kedy < HISTORIA_KAZDYCH_S);
+            if k.chvila == Chvila::Stoji || !nedavno {
+                self.historia.zmen(h, Some(Miesto { poloha_ms: 0, kedy: teraz }));
+                self.zmena = true;
+            }
+        }
+        if k.co.zive_od.is_some() {
+            return;
+        }
+        let dlzka = po.saturating_sub(od);
         let podiel = (dlzka > 0).then(|| (pozrel as f64 / dlzka as f64).min(1.0));
         if let (Some(r), Some(podiel)) = (&k.co.titul, podiel) {
             let s = self.tituly_stav.stav(r);

@@ -30,6 +30,7 @@ mod vymena;
 mod zhliadnutie;
 
 use crate::katalog::StanicaKatalogu;
+use crate::miesta::Miesta;
 use crate::nastavenia::Nastavenia;
 use crate::pracovnik::{
     DetailTitulu, KlucObrazka, Odpoved, Poziadavka, Pracovnik, TitulVod, ZiadostObrazka, Zobud,
@@ -242,7 +243,8 @@ pub struct Riadenie {
     /// stiahnuté, pozreté a „chcem vidieť“ spoločné s Večernicou a jej odporúčania
     tituly_stav: crate::tituly::Tituly,
     /// kde človek prestal pozerať a kedy sa pri ktorej položke naposledy menil spoločný stav
-    miesta: crate::miesta::Miesta,
+    miesta: Miesta,
+    historia: Miesta,
     stav_miesta: Option<(String, i64)>,
     odporucane: crate::odporucane::Odporucane,
     /// synchronizácia s inými počítačmi; čo je na webe z našich záznamov a kedy sa človek naposledy vrátil do okna
@@ -461,7 +463,8 @@ impl Riadenie {
             na_webe: None,
             okno_kedy: std::time::Instant::now(),
             tituly_stav,
-            miesta: crate::miesta::Miesta::nacitaj(&pamat),
+            miesta: Miesta::nacitaj(&pamat, crate::miesta::MIESTA),
+            historia: Miesta::nacitaj(&pamat, crate::miesta::HISTORIA),
             stav_miesta: None,
             odporucane: crate::odporucane::Odporucane::default(),
             kinovna,
