@@ -4,6 +4,7 @@
   import { okno } from './okno.svelte'
   import { CASTI, app, castStranky, chod, odtien, otvorCast, spusti, vzhlad } from './stav.svelte'
   import Kniznica from './Kniznica.svelte'
+  import MojProgram from './MojProgram.svelte'
   import Nastavenia from './Nastavenia.svelte'
   import Prihlasenie from './Prihlasenie.svelte'
   import Program from './Program.svelte'
@@ -25,7 +26,7 @@
   vrch={{ karty: app.stav && !prihlasenie ? karty() : [], okno, stitok: app.stav?.skuska ? 'skúšobné údaje' : undefined, noc: rezim === 'noc', prepniRezim: () => vzhlad({ rezim: rezim === 'den' ? 'noc' : 'den' }),
     ...(app.stav && !prihlasenie ? { stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') } } : {}) }}>
   {#if prihlasenie}<Prihlasenie />{:else if app.stav}
-    {#if app.stranka === 'program'}<Program />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
+    {#if app.stranka === 'program'}<Program />{:else if app.stranka === 'mojprogram'}<MojProgram />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
   {/if}
 </Kostra>
 <div class="oznam" role="status">{#if app.sprava}<span>{app.sprava}</span>{/if}</div>

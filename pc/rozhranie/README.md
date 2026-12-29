@@ -14,7 +14,9 @@ z toho nepatrí do skutočného programu v `src/program/`.
 spoločná a nevie, odkiaľ údaje sú. Návrh jej dáva vymyslené (`src/navrh/kostra.svelte.ts`), program skutočné
 (`src/program/kostra.svelte.ts`). Vzhľad sa mení len v spoločných súboroch.
 Rovnako sú spoločné Filmy, Seriály a podrobnosti (`PlagatKarta`, `Mriezka`, `Pokracovat`, `Pismena`, `DetailTitulu`, `Diely`,
-`Tvorcovia`, `PrazdneMiesto`); ostatné stránky pribudnú. Na porovnanie vedľa seba spusti skúšobný most s `8099 navrh`.
+`Tvorcovia`, `PrazdneMiesto`); ostatné stránky pribudnú. TV program je v `src/komponenty/program`
+(stránka `ProgramTv`, zobrazenia Stĺpce, Témy, Zoznam a Tipy, karta relácie, Zostaviť); údaje mu dáva `src/navrh/program.svelte.ts`
+alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný most s `8099 navrh`. Ďalšie možnosti: `vela` (3000 staníc) a `bez` (bez IPTV).
 
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
 `http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.

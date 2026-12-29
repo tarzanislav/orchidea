@@ -22,7 +22,7 @@ function kategorie(druh: DruhVod | null): Kategoria[] {
   if (app.stranka !== 'program' || !app.stanice.length) return []
   const p = (id: string, text: string, pocet: number): Kategoria => ({ id, text, pocet, je: !vyber.hladat && vyber.skupina === id, vyber: () => vyber.vyber(id) })
   return [
-    ...(vyber.bez ? [] : [p(MOJ, 'Môj program', vyber.moje.length)]), p(VSETKY, 'Všetky', app.stanice.length),
+    ...(vyber.bez ? [] : [{ ...p(MOJ, 'Môj program', vyber.moje.length), uprav: { text: 'Zostaviť Môj program', urob: () => chod('mojprogram') } }]), p(VSETKY, 'Všetky', app.stanice.length),
     ...(vyber.bez ? [] : [p(S_ARCHIVOM, 'S archívom', app.stanice.filter((s) => s.archiv > 0).length)]),
     ...vyber.kategorie.map((k) => ({ ...p(k.id, k.meno, k.pocet), pripnuta: vyber.pripnute.includes(k.id), pripni: () => vyber.pripni(k.id) })),
   ]
@@ -36,7 +36,7 @@ export function bok(): ComponentProps<typeof Bok> | undefined {
   return {
     popis: `Ponuka ${c.text}`,
     hladanie: druh ? { popis: druh === 'film' ? 'Hľadať film' : 'Hľadať seriál', text: vod[druh].text, zmen: (t) => hladajTitul(druh, t), potvrd: () => hladajTitul(druh, vod[druh].text, true) } : { popis: 'Hľadať stanicu', text: vyber.hladat, zmen: (t) => (vyber.hladat = t) },
-    casti: [{ nadpis: '', polozky: c.stranky.filter(([id]) => id === 'program' || app.stav?.vod).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id, otvor: () => chod(id) })) }],
+    casti: [{ nadpis: '', polozky: c.stranky.filter(([id]) => id === 'program' || app.stav?.vod).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id || (id === 'program' && app.stranka === 'mojprogram'), otvor: () => chod(id) })) }],
     kategorie: kategorie(druh),
     stav: stavStahovania({ bezi: bezia.length, mbs: bezia.reduce((a, u) => a + u.bajtov_s, 0) / 1e6, podiel: bezia.length ? bezia.reduce((a, u) => a + (u.podiel ?? 0), 0) / bezia.length : 0, caka: ulohy.filter((u) => u.stav === 'caka' || u.stav === 'pozastavena').length, front: app.stahovanie?.navrh.length }),
     stahovanie: () => chod('stahovanie'),

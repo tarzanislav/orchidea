@@ -18,6 +18,9 @@ use lyra_stiahnutie::Nazvoslovie;
 use orchidea_media::json::{self, Json};
 use orchidea_tv::iptv::AkciaStahovania;
 use orchidea_tv::tvprogram::{DruhStopyNavrhu, PrikazStop, RiadokStopy, StavSondy};
+use orchidea_tvprogram::krajiny::nazov_krajiny;
+use orchidea_tvprogram::temy::je_umelecka_stanica;
+use orchidea_tvprogram::{Odhad, forma, odhad_reklam, temy_relacie};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -204,6 +207,22 @@ impl Riadenie {
                     .uloz(&self.priecinok)
                     .map_err(|e| format!("Obľúbené sa nepodarilo uložiť ({e})."))?;
                 Ok(ano.into())
+            }
+            // Môj program naraz a v poradí, v akom ho človek zostavil
+            "moj_program" => {
+                let kluce = j.kluc("stanice").map(Json::prvky).ok_or("chýbajú stanice")?;
+                let mut v: Vec<u64> = Vec::new();
+                for k in kluce.into_iter().filter_map(Json::text) {
+                    let id = self.stanice[self.most_stanica(&k)?].id;
+                    if !v.contains(&id) {
+                        v.push(id);
+                    }
+                }
+                self.oblubene.stanice = v;
+                self.oblubene
+                    .uloz(&self.priecinok)
+                    .map_err(|e| format!("Môj program sa nepodarilo uložiť ({e})."))?;
+                Ok(Json::Null)
             }
             "prihlas" => self.most_prihlas(&text("server"), &text("meno"), &text("heslo")),
             "zmen_ucet" => {
@@ -461,6 +480,12 @@ impl Riadenie {
         let znama = stav.as_ref().is_some_and(|(st, _)| {
             self.tituly_stav.stiahnuta(&format!("archiv:{}:{}", self.stanice[*st].id, r.od))
         });
+        let umelecka = stav.as_ref().is_some_and(|(st, _)| je_umelecka_stanica(&self.stanice[*st].meno));
+        let krajiny = r.krajiny.iter().flatten();
+        let reklamy = match odhad_reklam(r) {
+            Some(Odhad::Reklamy { minuty }) => minuty.into(),
+            _ => Json::Null,
+        };
         let (stav, popis, podiel) = match stav.map(|x| x.1) {
             Some(StavBunky::Stiahnut) => ("stiahnut", None, None),
             Some(StavBunky::Uloha(t, p)) => ("uloha", Some(t), p),
@@ -488,6 +513,11 @@ impl Riadenie {
             ("chcem", t.chcem.into()),
             ("zhliadnut", self.zhliadnutie.je_oznacena(kluc, r.od).into()),
             ("rozpozerane", t.rozpozerane.map_or(Json::Null, |p| desatinne(p as f32))),
+            ("temy", Json::Pole(temy_relacie(r, umelecka).into_iter().map(|t| t.nazov().into()).collect())),
+            ("forma", forma(r).id().into()),
+            ("krajiny", Json::Pole(krajiny.map(|k| nazov_krajiny(k).into()).collect())),
+            ("hodnotenie", r.hodnotenie.map_or(Json::Null, |h| desatinne(h as f32))),
+            ("reklamy", reklamy),
         ])
     }
 

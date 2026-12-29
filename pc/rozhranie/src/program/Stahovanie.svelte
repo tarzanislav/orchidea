@@ -27,7 +27,7 @@
 <div class="stranka posuv">
   <div class="hlava"><h1>Sťahovanie</h1>{#if rychlost}<span class="tlmene cisla">{tok(rychlost / 1e6)}</span>{/if}<span class="volno"></span>
     <button class="tl" onclick={() => urob('otvor_priecinok')}><Ikona meno="priecinok" v={18} />Otvoriť priečinok</button></div>
-  {#if app.stav?.ucet || app.stahovanie?.navrh.length}<Front siroky />{:else}<BezIptv />{/if}
+  {#if app.stav?.ucet || app.stahovanie?.navrh.length}<Front />{:else}<BezIptv />{/if}
   {#if bezia.length}
     <h2 class="medzi">Sťahuje sa</h2>
     <ul>

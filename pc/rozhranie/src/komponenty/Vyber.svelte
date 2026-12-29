@@ -3,9 +3,9 @@
 </script>
 
 <script lang="ts">
-  import Ikona from './Ikona.svelte'
+  import Ikona, { type MenoIkony } from './Ikona.svelte'
   /** Rozbaľovací výber: jeden (hneď sa zavrie) alebo viac hodnôt (`viac`). Rovnaký pre zoradenie, filtre aj stopy. */
-  let { nazov, moznosti, vybrane, zmen, viac = false, popis = true, vpravo = false }: { nazov: string; moznosti: (string | Moznost)[]; vybrane: string[]; zmen: (v: string[]) => void; viac?: boolean; popis?: boolean; vpravo?: boolean } = $props()
+  let { nazov, moznosti, vybrane, zmen, viac = false, popis = true, vpravo = false, ikona }: { nazov: string; moznosti: (string | Moznost)[]; vybrane: string[]; zmen: (v: string[]) => void; viac?: boolean; popis?: boolean; vpravo?: boolean; /** namiesto textu len ikona, názov je v bubline */ ikona?: MenoIkony } = $props()
   let otvorene = $state(false)
   let koren: HTMLElement | undefined = $state()
   const m = $derived(moznosti.map((x) => (typeof x === 'string' ? { id: x, text: x } : x) as Moznost))
@@ -30,9 +30,10 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions – klávesy len dopĺňajú tlačidlá vo vnútri -->
 <div class="vyber" bind:this={koren} onkeydown={klaves}>
-  <button type="button" class="tl" class:plny={viac && vybrane.length} aria-expanded={otvorene} aria-haspopup="true" onclick={() => (otvorene = !otvorene)}>
+  {#if ikona}<button type="button" class="tl tiche ikona" aria-label={nazov} title={nazov} aria-expanded={otvorene} aria-haspopup="true" onclick={() => (otvorene = !otvorene)}><Ikona meno={ikona} v={18} /></button>
+  {:else}<button type="button" class="tl" class:plny={viac && vybrane.length} aria-expanded={otvorene} aria-haspopup="true" onclick={() => (otvorene = !otvorene)}>
     {#if popis}<span class="menovka">{nazov}{zhrnutie ? ':' : ''}</span>{/if}{#if zhrnutie}<span class="jeden">{zhrnutie}</span>{:else if !popis}{nazov}{/if}<Ikona meno="dole" v={15} />
-  </button>
+  </button>{/if}
   {#if otvorene}
     <div class="ponuka posuv" class:vpravo role="group" aria-label={nazov}>
       {#each m as x (x.id)}
@@ -45,7 +46,7 @@
 
 <style>
   .vyber { position: relative; flex: none; max-width: 100%; }
-  .tl { max-width: 340px; padding-right: 12px; } .menovka { font-weight: 550; color: var(--text-2); }
+  .tl:not(.ikona) { max-width: 340px; padding-right: 12px; } .menovka { font-weight: 550; color: var(--text-2); }
   .plny { background: var(--akcent-jemny); color: var(--akcent-text); } .plny .menovka { color: inherit; }
   .ponuka { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: max(100%, 230px); width: max-content; max-width: 350px; max-height: 380px; padding: 6px; border-radius: 14px; background: var(--plocha); box-shadow: var(--tien), 0 0 0 1px var(--ciara); animation: dnu 0.14s var(--plynule); }
   .vpravo { left: auto; right: 0; }
