@@ -15,7 +15,7 @@ spoločná a nevie, odkiaľ údaje sú. Návrh jej dáva vymyslené (`src/navrh/
 (`src/program/kostra.svelte.ts`). Vzhľad sa mení len v spoločných súboroch.
 Rovnako sú spoločné Filmy, Seriály a podrobnosti (`PlagatKarta`, `Mriezka`, `Pokracovat`, `Pismena`, `DetailTitulu`, `Diely`,
 `Tvorcovia`, `PrazdneMiesto`); ostatné stránky pribudnú. TV program je v `src/komponenty/program`
-(stránka `ProgramTv`, zobrazenia Stĺpce, Témy, Zoznam a Tipy, karta relácie, Zostaviť); údaje mu dáva `src/navrh/program.svelte.ts`
+(stránka `ProgramTv`, zobrazenia Stĺpce, Témy, Zoznam a Tipy, karta relácie, Zostaviť; Živá TV je `ZivaTv`, Obľúbené a História `MojeTv`, Na zhliadnutie `PozrietTv`); údaje mu dáva `src/navrh/program.svelte.ts`
 alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný most s `8099 navrh`. Ďalšie možnosti: `vela` (3000 staníc) a `bez` (bez IPTV).
 
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
@@ -23,6 +23,8 @@ alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný m
 
 ## Pravidlá
 
+- Mená súborov sa nesmú líšiť len veľkosťou písmen (`Ziva.svelte` a `ziva.svelte.ts`): Windows ich nerozlíši. Stráži to
+  `npm run slova`.
 - Rozhranie je len klient motora: žiadne heslá, tokeny, adresy zdrojov ani dáta videa a zvuku v JavaScripte.
 - Väčšina kódu je vlastná. Cudzí prvok (Tauri, Svelte…) smie pribudnúť, keď je zmysluplný, bezplatný a má otvorenú
   licenciu (vlastník 28. 12. 2026); zapíše sa sem aj s dôvodom. Krabičky ostávajú len z vlastného kódu.

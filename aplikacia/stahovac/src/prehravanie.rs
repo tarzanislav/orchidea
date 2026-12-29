@@ -23,10 +23,18 @@ pub(crate) use siet::{Archiv, Otvarac, film, relacia, stanica};
 pub use stopy::{meno_jazyka, meno_zvuku};
 pub use zvuky::uprednostni;
 
+/// Prečo sa dielo nedá otvoriť, slovami pre človeka a bez adresy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChybaZdroja {
+    pub text: String,
+    /// o chvíľu to môže vyjsť; inak ďalší pokus len zaťaží server
+    pub znova: bool,
+}
+
 /// Otvorí dielo od začiatku. `Some` = index stopy zvuku, ktorú si človek vybral, v `stopy()` predošlého otvorenia.
 /// Volá sa aj opakovane (zmena stopy alebo zvukového výstupu), vždy až po zániku predošlého kontajnera. Čaká na server,
 /// preto len z vlákna prehrávača.
-pub type Otvor = Box<dyn Fn(Option<usize>) -> Result<Box<dyn Kontajner>, String> + Send>;
+pub type Otvor = Box<dyn Fn(Option<usize>) -> Result<Box<dyn Kontajner>, ChybaZdroja> + Send>;
 
 pub enum Zdroj {
     /// súbor na disku; prehrávač si ho otvorí sám a obalí cez [`uprednostni`]

@@ -137,6 +137,21 @@ fn bez_udajov_sa_nacitava() {
     assert_eq!((s.faza, s.pokus, otvoreni().len()), (Faza::Nacitava, 1, 1), "to isté spojenie");
 }
 
+/// Odmietnutý účet alebo stanica, ktorá nevysiela: ďalšie pokusy by len zaťažili server.
+#[test]
+fn odmietnute_sa_neskusa_znova() {
+    let mut x = stanica(None);
+    x.s.zdroj = Box::new(|_| {
+        OTVORENI.with_borrow_mut(|o| o.push(TERAZ.get()));
+        Err(NejdeOtvorit { text: "Stanica teraz nevysiela.".into(), znova: false })
+    });
+    x.s.zacni(0, x.teraz.get());
+    x.bez(60 * S);
+    let s = stav(&x);
+    let chyba = Faza::Chyba("Stanica teraz nevysiela.".into());
+    assert_eq!((s.faza, s.da_sa_znova, otvoreni().len()), (chyba, false, 2), "raz pri príprave, raz teraz");
+}
+
 #[test]
 fn stojace_spojenie_a_trvaly_vypadok() {
     let mut x = stanica(o(5 * S, 9 * S, true));

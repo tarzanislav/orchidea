@@ -7,14 +7,17 @@ import { pasHodiny, type ModelTv, type RelaciaTv, type StanicaTv, type ZnakTv } 
 export const DNI = ['Včera', 'Dnes', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota']
 export const INE_DNI = ['po 21. 12.', 'ut 22. 12.', 'st 23. 12.', 'št 24. 12.', 'pi 25. 12.', 'so 26. 12.', ...DNI]
 const zdrojS = new Map(stanice.map((s) => [s.id, s])), zdrojR = new Map<string, Relacia>()
-export const stanicaTv = (s: Stanica): StanicaTv => ({ id: s.id, nazov: s.nazov, skratka: s.skratka, farba: s.farba, pod: `${s.skupina} · ${s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}` })
+export const stanicaTv = (s: Stanica): StanicaTv => ({ id: s.id, nazov: s.nazov, skratka: s.skratka, farba: s.farba, pod: `${s.skupina} · ${s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}`, skupina: s.skupina, archiv: s.archiv })
 const STANICE = new Map(stanice.map((s) => [s.id, stanicaTv(s)]))
-const RELACIE = new Map(stanice.map((s) => [s.id, s.program.map((r): RelaciaTv => {
-  const id = kluc(s, r), bolo = r.do <= TERAZ, teraz = r.od <= TERAZ && !bolo
+/** `pred` = koľko dní dozadu; staršie dni sú v návrhu tie isté relácie v inom poradí. */
+export function relaciaTv(s: Stanica, r: Relacia, pred = 0): RelaciaTv {
+  const id = kluc(s, r) + (pred ? `~${pred}` : ''), bolo = r.do <= TERAZ, teraz = r.od <= TERAZ && !bolo
   zdrojR.set(id, r)
   return { id, s: STANICE.get(s.id)!, od: r.od, do: r.do, cas: cas(r.od), casDo: cas(r.do), pas: bolo ? 'skor' : teraz ? 'teraz' : pasHodiny(Math.floor(r.od / 60) % 24), teraz, bolo, cast: cast(r),
     kedy: teraz ? `beží do ${cas(r.do)}` : bolo ? `bolo ${cas(r.od)}` : `dnes ${cas(r.od)}`, nazov: r.nazov, titul: titulRelacie(r), druh: r.druh, trvanie: trvanie(r.do - r.od), popis: r.popis, hodnotenie: hodnotenieRelacie(r), temy: temyRelacie(r), forma: r.druh, krajiny: [krajinaRelacie(r)] }
-})]))
+}
+const RELACIE = new Map(stanice.map((s) => [s.id, s.program.map((r) => relaciaTv(s, r))]))
+export const stanicaNavrhu = (id: string) => STANICE.get(id)!
 export const zdroj = (r: RelaciaTv) => [zdrojS.get(r.s.id)!, zdrojR.get(r.id)!] as const
 const vKinovni = (r: RelaciaTv) => app.ano.kinovna && tituly.some((t) => t.nazov === r.nazov && vZdroji(t, 'Kinovna'))
 const odporuc = (id: string[], preco: string[]) => id.flatMap((s, i) => { const r = RELACIE.get(s)?.filter((x) => !x.bolo && ['film', 'serial', 'dokument'].includes(x.druh!))[i % 2]; return r ? [{ r, preco: preco[i % preco.length]! }] : [] })

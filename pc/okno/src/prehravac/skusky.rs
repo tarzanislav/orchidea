@@ -82,12 +82,13 @@ impl Skuska {
         let otvor = move |co: String| {
             zamok(&o).push(co.clone());
             if co.contains("chyba") {
-                return Err("Server tento titul už nemá.".into());
+                return Err(ChybaZdroja { text: "Server tento titul už nemá.".into(), znova: false });
             }
             let mut d = Dielo::zo_suboru("Lipová ulica.mkv".into());
             d.od_ms = 5_000;
             if co.contains("stanica") {
-                d.zdroj = Zdroj::Zive(Box::new(|_| Err("skúška".into())));
+                d.zdroj =
+                    Zdroj::Zive(Box::new(|_| Err(ChybaZdroja { text: "skúška".into(), znova: true })));
             }
             Ok(d)
         };
@@ -217,15 +218,15 @@ fn chyba_je_veta_a_da_sa_skusit_znova() {
     let s = Skuska::nova("chyba");
     s.povedz(r#""urob":"prehrat","co":{"druh":"film","kluc":"chyba"}"#);
     s.stalo_sa();
-    assert_eq!(s.stav("chyba"), r#"{"text":"Server tento titul už nemá.","znova":true}"#);
+    assert_eq!(s.stav("chyba"), r#"{"text":"Server tento titul už nemá.","znova":false}"#);
     // chyba uprostred filmu: miesto a dĺžka ostanú, spojenie aj karta sa uvoľnia
     let hlas = s.pusti(FILM);
     hlas(hlasenie(Faza::Hra));
-    hlas(Stav { faza: Faza::Chyba("spojenie sa prerušilo".into()), ..Stav::default() });
+    hlas(Stav { faza: Faza::Chyba("spojenie sa prerušilo".into()), da_sa_znova: true, ..Stav::default() });
     assert_eq!(s.stalo_sa()[1..], ["koniec", "zhasni"]);
     assert_eq!(
         (s.stav("chyba"), s.stav("stav")),
-        (r#"{"text":"spojenie sa prerušilo","znova":false}"#.into(), r#""chyba""#.into())
+        (r#"{"text":"spojenie sa prerušilo","znova":true}"#.into(), r#""chyba""#.into())
     );
     s.povedz(r#""urob":"pokracovat""#);
     drop(s.hlasy.recv_timeout(Duration::from_secs(5)).unwrap());

@@ -53,3 +53,11 @@ export const posli = (u: Ucel, r: Skutocna) => (u === 'stiahnut' ? prikaz('relac
 export const oz = new Oznacenie()
 export const archiv = (kluc: string) => app.stanice.find((s) => s.kluc === kluc)?.archiv ?? 0
 export const relacii = (n: number) => `${n} ${n === 1 ? 'relácia' : n < 5 ? 'relácie' : 'relácií'}`
+/** Jedna relácia z karty alebo zo zoznamu: pošle sa hneď a výsledok sa ohlási. */
+export async function klik(u: Ucel, r: Skutocna) {
+  const sprava = jeTeraz(u, r.x) ? 'odobraté' : u === 'pozriet' ? 'na zhliadnutie' : r.x.stav === 'buduca' ? 'stiahne sa po odvysielaní' : 'pridané do Na stiahnutie'
+  let chyba = ''
+  try { await posli(u, r) } catch (e) { chyba = (e as Error).message }
+  await obnov()
+  oznam(chyba || `${r.nazov}: ${sprava}`)
+}

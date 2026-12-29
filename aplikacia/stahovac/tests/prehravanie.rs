@@ -11,7 +11,7 @@ use orchidea_media::kontajner::{Kontajner, Posun, otvor};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::{Limity, PametovyZdroj, SuborovyZdroj};
 use orchidea_stahovac::hostitel::Hostitel;
-use orchidea_stahovac::prehravanie::{Chvila, Dielo, Zdroj, uprednostni};
+use orchidea_stahovac::prehravanie::{Chvila, ChybaZdroja, Dielo, Zdroj, uprednostni};
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use orchidea_stahovac::tajne::UloziskoTajnych;
@@ -223,7 +223,7 @@ fn text(j: &Json, k: &str) -> String {
     j.kluc(k).and_then(Json::text).unwrap_or_default()
 }
 
-fn zo_siete(d: &Dielo) -> Result<Box<dyn Kontajner>, String> {
+fn zo_siete(d: &Dielo) -> Result<Box<dyn Kontajner>, ChybaZdroja> {
     match &d.zdroj {
         Zdroj::Siet(f) | Zdroj::Zive(f) => f(None),
         z => panic!("má byť zo siete: {z:?}"),
@@ -302,7 +302,7 @@ fn film_ma_prednost_pred_stahovanim() {
     assert!(matches!(&d2.zdroj, Zdroj::Subor(x) if x == c));
     assert_eq!(s.poziadaviek("1002.mkv"), predtym);
     std::fs::remove_file(c).unwrap();
-    assert!(s.h.otvor(co).unwrap_err().contains("presunutý alebo zmazaný"));
+    assert!(s.h.otvor(co).unwrap_err().text.contains("presunutý alebo zmazaný"));
     assert!(
         matches!(s.otvor(r#"{"druh":"film","kluc":"f1002"}"#).zdroj, Zdroj::Siet(_)),
         "zmazaný znova zo siete"
@@ -360,7 +360,7 @@ fn miesto_a_pozrete() {
 
     // diel seriálu; bez roka by stav nebolo k čomu priradiť, miesto však platí
     let co = r#"{"druh":"diel","kluc":"d77.9001"}"#;
-    assert!(s.h.otvor(co.into()).unwrap_err().contains("otvor seriál"));
+    assert!(s.h.otvor(co.into()).unwrap_err().text.contains("otvor seriál"));
     s.cakaj(r#"{"prikaz":"vod_detail","kluc":"s77"}"#, |o| !ano(o, "nacitava"));
     let d = s.otvor(co);
     assert_eq!(
@@ -432,13 +432,17 @@ fn historia_pozerania() {
 fn chyby_a_prerusenie() {
     let s = Skuska::nova("chyby");
     let chyba = |id: u32| zo_siete(&s.otvor(&format!(r#"{{"druh":"film","kluc":"f{id}"}}"#))).unwrap_err();
-    assert_eq!(chyba(1003), "Server tento titul už nemá.");
-    assert!(chyba(1004).contains("na inom zariadení"));
-    assert!(chyba(1005).contains("Skús to o chvíľu znova") || chyba(1005).contains("už nemá"));
+    // znova skúšať má zmysel, len keď server titul má a účet neodmietol
+    let odmietol = "Server prehrávanie odmietol. Možno sa z tohto účtu práve pozerá na inom zariadení.";
+    for (id, text) in [(1003, "Server tento titul už nemá."), (1004, odmietol)] {
+        assert_eq!(chyba(id), ChybaZdroja { text: text.into(), znova: false });
+    }
+    let c = chyba(1005);
+    assert_eq!(c.znova, c.text.contains("Skús to o chvíľu znova"), "{c:?}");
     for co in ["", "{}", r#"{"druh":"film","kluc":"x"}"#, r#"{"druh":"film","kluc":"s77"}"#] {
         assert!(s.h.otvor(co.into()).is_err(), "{co}");
     }
-    assert!(s.h.otvor(r#"{"druh":"film","kluc":"f9"}"#.into()).unwrap_err().contains("už nie je"));
+    assert!(s.h.otvor(r#"{"druh":"film","kluc":"f9"}"#.into()).unwrap_err().text.contains("už nie je"));
 
     // server neodpovedá a človek prehrávanie zavrie
     s.zdrzat.store(true, Ordering::SeqCst);
@@ -450,7 +454,7 @@ fn chyby_a_prerusenie() {
         drop(pozeranie);
     });
     let Zdroj::Siet(f) = zdroj else { panic!() };
-    assert_eq!(f(None).unwrap_err(), "Prehrávanie je zrušené.");
+    assert_eq!(f(None).unwrap_err().text, "Prehrávanie je zrušené.");
     assert!(od.elapsed() < Duration::from_secs(2));
     drop(f);
     // ďalší film sa otvorí, až keď sa predošlé spojenie zavrie
@@ -575,7 +579,7 @@ fn relacia_z_archivu() {
     assert_eq!(s.otvor(&co).od_ms, 900_000);
     d.pozeranie.miesto(300_000 + 3_300_000, None, Chvila::Stoji);
     assert_eq!(s.otvor(&co).od_ms, 300_000, "po dopozeraní od začiatku");
-    let chyba = |co: &str| s.h.otvor(co.into()).unwrap_err();
+    let chyba = |co: &str| s.h.otvor(co.into()).unwrap_err().text;
     assert!(
         chyba(&format!(r#"{{"druh":"relacia","stanica":"x43","od":{od},"do":{}}}"#, od + 60))
             .contains("nemá archív")

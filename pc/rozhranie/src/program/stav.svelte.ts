@@ -5,8 +5,12 @@ import { spracuj } from './stranky'
 /** Časti programu: karta navrchu a jej stránky v ponuke vľavo. IPTV (Televízia) a Kinovna sú oddelené, každá má vlastné
     Filmy a Seriály a človek môže mať len jednu z nich. Nová časť (Domov, Kinovna, LÝRA, Tvorba) je tu jeden záznam;
     pribudne, až keď je hotová. */
+/* Stránka: označenie, názov, ikona a nadpis skupiny v ponuke. */
 export const CASTI = [
-  { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [['program', 'TV program', 'program'], ['filmy', 'Filmy', 'film'], ['serialy', 'Seriály', 'serial']] },
+  { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [
+    ['ziva', 'Živá TV', 'ziva', ''], ['program', 'TV program', 'program', ''], ['filmy', 'Filmy', 'film', ''], ['serialy', 'Seriály', 'serial', ''],
+    ['oblubene', 'Obľúbené', 'hviezda', 'Moje'], ['pozriet', 'Na zhliadnutie', 'oko', 'Moje'], ['historia', 'História', 'archiv', 'Moje'],
+  ] },
 ] as const
 type Cast = (typeof CASTI)[number]
 export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'stahovanie' | 'nastavenia'
@@ -95,9 +99,14 @@ async function obnovProgram() {
   const p = await prikaz<Program>('program', { stanice, den })
   // medzitým sa vybral iný deň alebo iné stanice – starú odpoveď zahodiť
   if (den === app.den && stanice === app.viditelne) plan.prijmi(den, p)
-  const chybaju = app.stanice.filter((s) => s.logo && !app.loga[s.kluc] && stanice.includes(s.kluc)).map((s) => s.kluc)
+  await nacitajLoga(stanice)
+}
+export async function nacitajLoga(kluce: string[]) {
+  const chybaju = app.stanice.filter((s) => s.logo && !app.loga[s.kluc] && kluce.includes(s.kluc)).map((s) => s.kluc)
   if (chybaju.length) Object.assign(app.loga, await prikaz<Record<string, string>>('loga', { stanice: chybaju }))
 }
+/** Čo má stránka navyše načítať pri každom obnovení, kým je otvorená. */
+export const obnovStranky: Partial<Record<Stranka, () => Promise<void>>> = {}
 let bezi: Promise<void> | null = null, znova = false
 /** Načíta, čo je na obrazovke. Súbežné volania sa zlejú do jedného ďalšieho. */
 export function obnov(): Promise<void> {
@@ -123,6 +132,7 @@ export function obnov(): Promise<void> {
           app.odporucania = (await prikaz<{ zostavy: Zostava[] }>('odporucania')).zostavy
           await obnovProgram()
         }
+        await obnovStranky[app.stranka]?.()
       } catch (e) {
         oznam((e as Error).message)
       }
@@ -134,9 +144,9 @@ export function obnov(): Promise<void> {
 /** Každá časť si pamätá stránku, na ktorej v nej človek skončil. */
 const naposledy: Partial<Record<Cast['id'], Stranka>> = {}
 export function chod(s: Stranka) {
+  const c = castStranky(app.stranka)
+  if (c) naposledy[c.id] = app.stranka
   Object.assign(app, { stranka: s, titul: null })
-  const c = castStranky(s)
-  if (c) naposledy[c.id] = s
   void obnov()
 }
 /** Karta navrchu; druhý klik na otvorenú kartu ide na jej začiatok. */

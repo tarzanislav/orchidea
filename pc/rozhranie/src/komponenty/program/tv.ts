@@ -9,7 +9,7 @@ export type Pas = (typeof PASY)[number]['id']
 /** Pás podľa miestnej hodiny začiatku. */
 export const pasHodiny = (h: number): Pas => (h < 5 ? 'noc' : h < 12 ? 'dopoludnia' : h < 17 ? 'popoludni' : h < 22 ? 'vecer' : 'neskoro')
 
-export interface StanicaTv { id: string; nazov: string; skratka: string; farba: string; logo?: string; pod: string }
+export interface StanicaTv { id: string; nazov: string; skratka: string; farba: string; logo?: string; pod: string; skupina: string; /** koľko dní dozadu; `null` = o archíve sa nehovorí (bez IPTV) */ archiv: number | null }
 export interface RelaciaTv {
   id: string; s: StanicaTv; od: number; do: number; cas: string; casDo: string; pas: Pas; teraz: boolean; bolo: boolean; /** koľko z nej už prešlo, 0 až 1 */ cast: number
   /** „beží do 21:00“, „bolo 18:30“, „dnes 22:10“ */ kedy: string
@@ -33,3 +33,9 @@ export interface ModelTv {
 }
 /** Čo dostane každé zobrazenie. */
 export interface VlastnostiTv { m: ModelTv; druh: DruhTv | null; dni: import('svelte').Snippet; druhy: import('svelte').Snippet; vyb: string; klik: (r: RelaciaTv, e: MouseEvent) => void; zavri: () => void }
+
+/** Čo na stanici beží a čo je potom; stačí na zoznam staníc. */
+export interface UsekTv { od: number; do: number; cas: string; casDo: string; nazov: string; cast: number }
+export interface PraveTv { teraz: UsekTv | null; dalej: UsekTv | null; nacitava?: boolean }
+/** Prehrávač v paneli Živej TV. Bez neho sa stanica len ukazuje. */
+export interface PrehravacTv { /** stanica, ktorá hrá v paneli */ hra: string | null; bezi: boolean; hraj: (s: StanicaTv, cele: boolean) => void; prepni: () => void; zvacsi: () => void }

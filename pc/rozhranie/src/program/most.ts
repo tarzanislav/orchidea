@@ -4,9 +4,14 @@ interface Tauri { core: { invoke<T>(prikaz: string, v?: Record<string, unknown>)
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 
 export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean
+  /** koľko relácií je v Na zhliadnutie */ zhliadnutie: number
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
   vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
+export interface Usek { od: number; do: number; nazov: string }
+export interface PraveBezi { teraz: number; stanice: { kluc: string; nacitava: boolean; teraz: Usek | null; dalej: Usek | null }[] }
+/** Relácia z Na zhliadnutie; `archiv` = stanica ju má alebo bude mať v archíve, `bolo` = už sa nedá získať */
+export interface PozrietRelacia { stanica: string; nazov_stanice: string | null; od: number; do: number; nazov: string; podnazov: string | null; rok: number | null; kedy: 'bude' | 'bezi' | 'archiv' | 'bolo'; archiv: boolean; kinovna: VKinovni }
 export interface Kategoria { id: string; meno: string }
 export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna' | 'program'; popis: string | null; podiel: number | null; kinovna: VKinovni
   /** z tohto počítača, z Večernice a z iných počítačov (`stiahnute_inde` = len na inom); `rozpozerane` je podiel 0 až 1 */
@@ -27,7 +32,7 @@ export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine';
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
 export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
-export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakajuca[]; nedostupne: Nedostupna[]; priecinok: string }
+export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakajuca[]; nedostupne: Nedostupna[]; priecinok: string; /** sťahovanie stojí, lebo sa z toho istého účtu pozerá */ caka_na_prehravac: boolean }
 /** Označená relácia, ktorá sa ešte nevysielala; po odvysielaní príde do frontu sama. */
 export interface Cakajuca { kluc: string; nazov: string; stanica: string | null; od: number; dlzka_s: number }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */

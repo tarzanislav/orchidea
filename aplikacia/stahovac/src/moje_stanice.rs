@@ -279,6 +279,8 @@ pub struct MojeStanice {
     precitane: Option<(u64, std::time::SystemTime)>,
     /// zoznam z iného počítača, ktorý čaká na prevzatie, a či má menšie označenie zariadenia než my
     web: Option<(Zoznam, bool)>,
+    /// čo je teraz na webe od iných: čas zmeny a trvalé označenia
+    cudzie: Vec<(i64, Vec<String>)>,
 }
 
 /// Čo kontrola zistila.
@@ -310,6 +312,18 @@ impl MojeStanice {
     /// Zoznam z iného počítača; zosúladí sa pri najbližšej kontrole.
     pub fn nastav_web(&mut self, web: Zoznam, je_mensi: bool) {
         self.web = Some((web, je_mensi));
+    }
+
+    /// Zoznamy, ktoré na webe majú iné zariadenia.
+    pub fn nastav_cudzie(&mut self, z: &[Zoznam]) {
+        self.cudzie = z.iter().map(|z| (z.zmenene, z.trvale())).collect();
+    }
+
+    /// Náš zoznam je na webe už od iného zariadenia. Znova sa neposiela: náš katalóg nemusí poznať všetky jeho stanice
+    /// a skrátený zoznam s tým istým časom by ich ostatným počítačom zmazal.
+    pub fn je_cudzi(&self) -> bool {
+        let trvale = self.zoznam.trvale();
+        self.cudzie.iter().any(|(kedy, t)| *kedy == self.zoznam.zmenene && *t == trvale)
     }
 
     /// Jedna kontrola: zmena človeka v ORCHIDEI, novší zoznam z Večernice, zápis nášho súboru. `najdi` nájde

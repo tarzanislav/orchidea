@@ -10,7 +10,7 @@ use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
 use orchidea_prehravanie::citanie::Dopredu;
 use orchidea_prehravanie::prehravac::{Faza, NejdeOtvorit, Povod, Prikaz as Povel, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::Tvar;
-use orchidea_stahovac::prehravanie::{Chvila, Dielo, Pozeranie, Zdroj, uprednostni};
+use orchidea_stahovac::prehravanie::{Chvila, ChybaZdroja, Dielo, Pozeranie, Zdroj, uprednostni};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -58,7 +58,7 @@ pub trait System: Send + Sync + 'static {
     fn cela_obrazovka(&self, ano: bool) -> bool;
 }
 
-type Otvor = Box<dyn Fn(String) -> Result<Dielo, String> + Send>;
+type Otvor = Box<dyn Fn(String) -> Result<Dielo, ChybaZdroja> + Send>;
 
 enum Uloha {
     Prehrat {
@@ -283,9 +283,9 @@ impl Vlakno {
     }
 
     fn pusti(&mut self, poradie: u64, co: &Json, od_ms: Option<u64>) {
-        let zlyhalo = |s: &Spolocne, e: String| {
+        let zlyhalo = |s: &Spolocne, e: ChybaZdroja| {
             if s.plati(poradie) {
-                let stav = Stav { faza: Faza::Chyba(e), da_sa_znova: true, ..Stav::default() };
+                let stav = Stav { faza: Faza::Chyba(e.text), da_sa_znova: e.znova, ..Stav::default() };
                 s.zmen(|o| o.prijmi(stav));
             }
         };
@@ -325,7 +325,7 @@ impl Vlakno {
             Err(e) => {
                 *zamok(&self.spolocne.pozeranie) = None;
                 self.system.zhasni();
-                zlyhalo(&self.spolocne, e);
+                zlyhalo(&self.spolocne, ChybaZdroja { text: e, znova: true });
             }
         }
     }
@@ -462,6 +462,10 @@ impl Film {
     }
 }
 
+fn chyba(e: ChybaZdroja) -> NejdeOtvorit {
+    NejdeOtvorit { text: e.text, znova: e.znova }
+}
+
 /// Zdroj programu pre slučku prehrávača.
 fn zdroj(z: Zdroj, jazyky: Vec<String>) -> (orchidea_prehravanie::prehravac::Zdroj, Povod) {
     match z {
@@ -478,8 +482,8 @@ fn zdroj(z: Zdroj, jazyky: Vec<String>) -> (orchidea_prehravanie::prehravac::Zdr
             };
             (Box::new(otvor), Povod::Subor)
         }
-        Zdroj::Siet(o) => (Box::new(move |i| o(i).map_err(NejdeOtvorit::from)), Povod::Siet),
-        Zdroj::Zive(o) => (Box::new(move |i| o(i).map_err(NejdeOtvorit::from)), Povod::Zive),
+        Zdroj::Siet(o) => (Box::new(move |i| o(i).map_err(chyba)), Povod::Siet),
+        Zdroj::Zive(o) => (Box::new(move |i| o(i).map_err(chyba)), Povod::Zive),
     }
 }
 

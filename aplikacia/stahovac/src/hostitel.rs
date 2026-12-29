@@ -2,7 +2,7 @@
 //! JSON ([`Riadenie::most`]) a dostáva udalosti, keď sa niečo zmenilo. Okno (Tauri) tak nikdy nečaká na server ani
 //! na disk a riadenie ostáva jednoduché, bez zámkov.
 
-use crate::prehravanie::{Dielo, Hlas, KdeSom};
+use crate::prehravanie::{ChybaZdroja, Dielo, Hlas, KdeSom};
 use crate::riadenie::{Prostredie, Riadenie, ZiadostOkna};
 use crate::ucet::{self, Ucet};
 use std::path::{Path, PathBuf};
@@ -91,11 +91,14 @@ impl Hostitel {
 
     /// Z odkazu `co` (JSON, `pc/prehravanie/ROZHRANIE.md` časť 2) urobí dielo pre prehrávač. Na server nečaká, to až
     /// jeho [`crate::prehravanie::Zdroj`]; volaj mimo vlákna okna.
-    pub fn otvor(&self, co: String) -> Result<Dielo, String> {
+    pub fn otvor(&self, co: String) -> Result<Dielo, ChybaZdroja> {
         let (tx, rx) = channel();
         let poslane = self.posli.send(Sprava::Otvor(co, tx)).is_ok();
         let dielo = if poslane { rx.recv().ok() } else { None };
-        dielo.unwrap_or_else(|| Err("program sa práve zatvára".into()))
+        // zlý odkaz alebo chýbajúci titul ďalší pokus nenapraví
+        dielo
+            .unwrap_or_else(|| Err("program sa práve zatvára".into()))
+            .map_err(|text| ChybaZdroja { text, znova: false })
     }
 
     /// Zastaví sťahovania (rozpracované ostanú uložené a dajú sa dokončiť) a počká na to najviac 3 sekundy.

@@ -40,6 +40,12 @@ impl Riadenie {
         Some((self.stanice[i].meno.clone(), r))
     }
 
+    /// Relácia zo zoznamu, aj keď program jej stanice teraz načítaný nie je.
+    pub(super) fn zhliadnuta_relacia(&self, stanica: &str, od: i64) -> Option<Relacia> {
+        let o = self.zhliadnutie.relacie().iter().find(|o| o.stanica == stanica && o.od == od)?;
+        Some(o.na_relaciu())
+    }
+
     pub(super) fn most_zhliadnut(&mut self, stanica: &str, od: i64, ano: bool) -> Result<Json, String> {
         let relacia = self.relacia_programu(stanica, od);
         if ano {

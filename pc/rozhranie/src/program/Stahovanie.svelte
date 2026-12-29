@@ -12,7 +12,7 @@
   const rychlost = $derived(ulohy.reduce((a, u) => a + (u.stav === 'bezi' ? u.bajtov_s : 0), 0))
   const gb = (b: number) => (b < 1e9 ? `${Math.round(b / 1e6)} MB` : velkost(b / 1e9))
   function stav(u: Uloha): string {
-    if (u.stav === 'caka') return 'Čaká v poradí'
+    if (u.stav === 'caka') return app.stahovanie?.caka_na_prehravac ? 'Pokračuje, keď dopozeráš' : 'Čaká v poradí'
     if (u.stav === 'pozastavena') return `Pozastavené${u.bajtov ? `, stiahnuté ${gb(u.bajtov)}` : ''}`
     if (u.stav === 'chyba') return u.chyba ?? 'Nepodarilo sa stiahnuť'
     if (!u.bajtov) return 'Pripájam sa …'
