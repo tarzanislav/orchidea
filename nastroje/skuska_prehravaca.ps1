@@ -14,6 +14,11 @@ $env:ORCHIDEA_STAHOVAC_HESLO = 'TajneHeslo9'
 $env:PYTHONUTF8 = '1'
 $sluzba = Start-Process python -PassThru -NoNewWindow -ArgumentList (Join-Path $PSScriptRoot 'skusobna_sluzba.py'), `
   "`"$Filmy/film-siet.mkv`"", "`"$Filmy/vysielanie.ts`"", $port, "`"$vypis`""
+# program si zoznamy pýta hneď po spustení; služba musí byť hotová skôr
+for ($i = 0; ; $i++) {
+  $c = New-Object System.Net.Sockets.TcpClient
+  try { $c.Connect('127.0.0.1', $port); break } catch { if ($i -ge 100) { throw 'skúšobná služba sa nespustila' }; Start-Sleep -Milliseconds 100 } finally { $c.Dispose() }
+}
 
 function Pohlad($meno) {
   $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
