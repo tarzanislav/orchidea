@@ -11,7 +11,8 @@ use crate::miesta::Miesto;
 use crate::prehravanie::{
     Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Sused, Zdroj, film, relacia, stanica,
 };
-use crate::rad::StavUlohy;
+use crate::rad::{StavUlohy, Uloha};
+use crate::rozpracovane;
 use crate::tituly::{Oznacenie, ako_relacia};
 use lyra_iptv::TajnaAdresa;
 use lyra_iptv::xtream::{DielXtream, adresa_dielu, adresa_filmu, adresa_zivej};
@@ -47,21 +48,46 @@ fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> 
     (!casti.is_empty()).then(|| casti.join(" · "))
 }
 
-/// Diel pred dielom `id` a po ňom v poradí sérií. Špeciály (séria 0) sú samostatný rad, zo seriálu sa do nich
-/// neprechádza. Ten istý diel uvedený dvakrát (iné znenie) sa preskočí; diel bez čísla sa zaradiť nedá.
-fn susedia(serial: u64, diely: &[DielXtream], id: &str) -> [Option<Sused>; 2] {
-    let poradie = |d: &DielXtream| Some((d.sezona, d.cislo?));
-    let Some(tento) = diely.iter().find(|d| d.id == id).and_then(poradie) else { return [None, None] };
-    let rad =
-        || diely.iter().filter_map(|d| Some((poradie(d)?, d))).filter(|(p, _)| (p.0 == 0) == (tento.0 == 0));
-    let sused = |(_, d): ((u32, u32), &DielXtream)| Sused {
-        nazov: podnazov_dielu(d.sezona, d.cislo, &d.meno).unwrap_or_default(),
-        co: obj(vec![("druh", "diel".into()), ("kluc", format!("d{serial}.{}", d.id).into())]).zapis(),
-    };
+/// Diel hneď pred `tento` a po ňom v poradí sérií; dvojica je séria a číslo. Špeciály (séria 0) sú samostatný rad, zo
+/// seriálu sa do nich neprechádza. Ten istý diel uvedený dvakrát (iné znenie) sa preskočí.
+fn vedla<T>(diely: &[((u32, u32), T)], tento: (u32, u32)) -> [Option<&T>; 2] {
+    let rad = || diely.iter().filter(|(p, _)| (p.0 == 0) == (tento.0 == 0));
     // pri rovnakom čísle prvý v zozname
     let predosly = rad().filter(|(p, _)| *p < tento).rev().max_by_key(|(p, _)| *p);
     let dalsi = rad().filter(|(p, _)| *p > tento).min_by_key(|(p, _)| *p);
-    [predosly.map(sused), dalsi.map(sused)]
+    [predosly.map(|(_, t)| t), dalsi.map(|(_, t)| t)]
+}
+
+/// Susedné diely dielu `id` z IPTV; diel bez čísla sa zaradiť nedá.
+fn susedia(serial: u64, diely: &[DielXtream], id: &str) -> [Option<Sused>; 2] {
+    let v: Vec<_> = diely.iter().filter_map(|d| Some(((d.sezona, d.cislo?), d))).collect();
+    let Some((tento, _)) = v.iter().find(|(_, d)| d.id == id) else { return [None, None] };
+    let sused = |d: &&DielXtream| Sused {
+        nazov: podnazov_dielu(d.sezona, d.cislo, &d.meno).unwrap_or_default(),
+        co: obj(vec![("druh", "diel".into()), ("kluc", format!("d{serial}.{}", d.id).into())]).zapis(),
+    };
+    vedla(&v, *tento).map(|d| d.map(sused))
+}
+
+/// Susedné diely stiahnutého dielu, len zo stiahnutých súborov: fungujú aj bez internetu.
+fn stiahnuti_susedia(ulohy: &[Uloha], u: &Uloha) -> [Option<Sused>; 2] {
+    let diel = |u: &Uloha| match &u.zaznam.zdroj {
+        rozpracovane::Zdroj::Diel { serial, sezona, cislo: Some(c), .. } => {
+            Some((serial.clone(), (*sezona, *c)))
+        }
+        _ => None,
+    };
+    let Some((serial, tento)) = diel(u) else { return [None, None] };
+    let hotove = ulohy.iter().filter(|x| x.stav == StavUlohy::Hotova);
+    let v: Vec<_> = hotove.filter_map(|x| diel(x).filter(|d| d.0 == serial).map(|d| (d.1, x))).collect();
+    let sused = |x: &&Uloha| {
+        let rozpracovane::Zdroj::Diel { sezona, cislo, meno, .. } = &x.zaznam.zdroj else { return None };
+        x.subor().is_file().then(|| Sused {
+            nazov: podnazov_dielu(*sezona, *cislo, meno).unwrap_or_default(),
+            co: obj(vec![("druh", "stiahnute".into()), ("id", x.id.into())]).zapis(),
+        })
+    };
+    vedla(&v, tento).map(|x| x.and_then(sused))
 }
 
 impl Riadenie {
@@ -249,7 +275,8 @@ impl Riadenie {
             },
             co,
         };
-        Ok(self.dielo(popis, Zdroj::Subor(subor), Arc::default(), hlas))
+        let [predosly, dalsi] = stiahnuti_susedia(&ulohy, u);
+        Ok(Dielo { predosly, dalsi, ..self.dielo(popis, Zdroj::Subor(subor), Arc::default(), hlas) })
     }
 
     fn dielo(&self, p: Popis, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {

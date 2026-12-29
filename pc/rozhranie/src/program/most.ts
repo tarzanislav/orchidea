@@ -6,6 +6,8 @@ const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean
   /** koľko relácií je v Na zhliadnutie */ zhliadnutie: number
   /** Server neodpovedá; program sa sám pripája znova. */ bez_spojenia: boolean
+  /** Prehrávač: po konci dielu pustiť ďalší. */ dalsi_sam: boolean
+  /** Prehrávač: veľkosť titulkov, 70 až 160 %. */ titulky_velkost: number
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
   vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
@@ -38,7 +40,7 @@ export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakaju
 export interface Cakajuca { kluc: string; nazov: string; stanica: string | null; od: number; dlzka_s: number }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
-export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; vymena: Vymena | null }
+export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; dalsi_sam: boolean; titulky_velkost: number; vymena: Vymena | null }
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
 export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
 export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }

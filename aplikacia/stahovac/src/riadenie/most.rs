@@ -323,6 +323,8 @@ impl Riadenie {
             ("stranky", (self.verejne_stranky.cakaju().len() as u64).into()),
             ("stranky_nejdu", self.verejne_stranky.nejde().into()),
             ("stlmit_pozrete", self.nastavenia.stlmit_pozrete.into()),
+            ("dalsi_sam", self.nastavenia.dalsi_sam.into()),
+            ("titulky_velkost", self.nastavenia.titulky_velkost.into()),
             ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
             ("skuska", crate::system::skuska().into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
@@ -794,6 +796,8 @@ impl Riadenie {
             ("kinovna_serialy", n.kinovna_serialy.into()),
             ("odporucania", n.odporucania.into()),
             ("stlmit_pozrete", n.stlmit_pozrete.into()),
+            ("dalsi_sam", n.dalsi_sam.into()),
+            ("titulky_velkost", n.titulky_velkost.into()),
             ("vymena", self.most_vymena()),
         ])
     }
@@ -870,6 +874,11 @@ impl Riadenie {
             }
             "odporucania" => self.nastavenia.odporucania = h == "true",
             "stlmit_pozrete" => self.nastavenia.stlmit_pozrete = h == "true",
+            "dalsi_sam" => self.nastavenia.dalsi_sam = h == "true",
+            "titulky_velkost" => {
+                let v = h.parse().ok().filter(|p| crate::nastavenia::VELKOST_TITULKOV.contains(p));
+                self.nastavenia.titulky_velkost = v.ok_or("Veľkosť titulkov je od 70 do 160 %.")?;
+            }
             "tempo" => {
                 self.nastavenia.tempo = h.parse().ok().filter(|t| *t <= 16).ok_or("Také tempo nie je.")?
             }

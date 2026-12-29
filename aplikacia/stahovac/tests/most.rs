@@ -204,6 +204,15 @@ fn cele_rozhranie() {
     // nastavenia a kľúče
     let n = s.ok(&format!(r#"{{"prikaz":"nastav","kluc":"tmdb","hodnota":"{KLUC}"}}"#));
     assert!(ano(&n, "tmdb") && !ano(&n, "histra"));
+    let stav = s.ok(r#"{"prikaz":"stav"}"#);
+    assert!(stav.zapis().contains(r#""dalsi_sam":true,"titulky_velkost":100"#));
+    s.ok(r#"{"prikaz":"nastav","kluc":"dalsi_sam","hodnota":"false"}"#);
+    s.ok(r#"{"prikaz":"nastav","kluc":"titulky_velkost","hodnota":"125"}"#);
+    assert!(
+        s.prikaz(r#"{"prikaz":"nastav","kluc":"titulky_velkost","hodnota":"20"}"#).kluc("chyba").is_some()
+    );
+    let stav = s.ok(r#"{"prikaz":"stav"}"#);
+    assert!(stav.zapis().contains(r#""dalsi_sam":false,"titulky_velkost":125"#));
     let n = s.ok(r#"{"prikaz":"nastav","kluc":"jazyky","hodnota":"slk,ces,eng"}"#);
     assert_eq!(n.kluc("jazyky").and_then(Json::text).as_deref(), Some("slk, ces, eng"));
     assert!(s.prikaz(r#"{"prikaz":"nastav","kluc":"predstih_min","hodnota":"999"}"#).kluc("chyba").is_some());
