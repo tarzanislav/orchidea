@@ -140,6 +140,8 @@
   .rel { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 8px; padding: 9px 10px 10px 9px; border-radius: 10px; box-shadow: inset 3px 0 0 var(--f, var(--ciara-2)); transition: background-color 0.15s, opacity 0.15s; }
   .rel.film { box-shadow: inset 4px 0 0 var(--f); }
   .rel:hover { background: var(--plocha-2); } 
+  /* Filmy majú jemný podklad vo svojej farbe, aby sa medzi reláciami našli na prvý pohľad. */
+  .stlpce .rel.film:not(.ozn) { --podklad: 9%; background: color-mix(in oklab, var(--plocha), var(--f, var(--akcent)) var(--podklad)); } .stlpce .rel.film:not(.ozn):hover { --podklad: 16%; }
   .rel.vyb, .stlpce:not(.farby) .rel.vyb { box-shadow: inset 0 0 0 2px var(--akcent); } .rel.mimo { opacity: 0.25; }
   .rel.drobna, .stlpce:not(.farby) .rel.drobna, .znacim .rel.drobna:not(.ozn) { box-shadow: none; background: none; } .rel.drobna { grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; padding: 3px 10px 3px 9px; font-size: 13px; color: var(--text-2); } .rel.drobna:hover { background: var(--plocha-2); } .drobna time { font-size: 13px; font-weight: 500; } .drobna em { margin: 0; }
   time { font-weight: 600; font-size: 14px; color: var(--text-2); }
