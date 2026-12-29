@@ -2,7 +2,15 @@ import { trvanie } from '../lib/slovnik'
 import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni, type VodTitul, type Zostava } from './most'
 import { spracuj } from './stranky'
 
-export type Stranka = 'program' | 'filmy' | 'serialy' | 'stahovanie' | 'nastavenia'
+/** Časti programu: karta navrchu a jej stránky v ponuke vľavo. IPTV (Televízia) a Kinovna sú oddelené, každá má vlastné
+    Filmy a Seriály a človek môže mať len jednu z nich. Nová časť (Domov, Kinovna, LÝRA, Tvorba) je tu jeden záznam;
+    pribudne, až keď je hotová. */
+export const CASTI = [
+  { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [['program', 'TV program', 'program'], ['filmy', 'Filmy', 'film'], ['serialy', 'Seriály', 'serial']] },
+] as const
+type Cast = (typeof CASTI)[number]
+export type Stranka = Cast['stranky'][number][0] | 'stahovanie' | 'nastavenia'
+export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s))
 export type Rezim = 'auto' | 'den' | 'noc'
 const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
@@ -100,6 +108,20 @@ export function obnov(): Promise<void> {
     bezi = null
   })()
   return bezi
+}
+/** Každá časť si pamätá stránku, na ktorej v nej človek skončil. */
+const naposledy: Partial<Record<Cast['id'], Stranka>> = {}
+export function chod(s: Stranka) {
+  Object.assign(app, { stranka: s, titul: null })
+  const c = castStranky(s)
+  if (c) naposledy[c.id] = s
+  void obnov()
+}
+/** Karta navrchu; druhý klik na otvorenú kartu ide na jej začiatok. */
+export function otvorCast(c: Cast) {
+  const zaciatok = c.stranky[0][0]
+  if (castStranky(app.stranka) === c) chod(zaciatok)
+  else { app.stranka = naposledy[c.id] ?? zaciatok; void obnov() }
 }
 /** účet a moje stanice, pre ktoré je načítaný zoznam staníc */
 let nacitane = ''

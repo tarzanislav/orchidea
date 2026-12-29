@@ -4,6 +4,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Kresba from '../komponenty/Kresba.svelte'
   import type { DruhVod } from './most'
+  import Bok from './Bok.svelte'
   import { app } from './stav.svelte'
   import Titul from './Titul.svelte'
   import TitulKarta from './TitulKarta.svelte'
@@ -77,14 +78,12 @@
 </script>
 
 <div class="dve">
-  <nav class="ponuka" aria-label={druh === 'film' ? 'Kategórie filmov' : 'Kategórie seriálov'}>
-    <label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-titul" bind:value={text} oninput={() => hladaj()} onkeydown={(e) => { if (e.key === 'Enter') hladaj(true); else if (e.key === 'Escape' && text) { e.stopPropagation(); text = ''; hladaj(true) } }} placeholder={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} aria-label={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} />{#if text}<button onclick={() => { text = ''; hladaj(true) }} aria-label="Zmazať hľadanie" title="Zmazať hľadanie"><Ikona meno="x" v={16} /></button>{/if}</label>
-    <div class="posuv">
-      <button aria-current={jeVyber(null) ? 'true' : undefined} onclick={() => vyber({})}><Ikona meno={druh} v={19} /><span class="jeden">{vsetky}</span>{#if k.kategorie}<small class="cisla">{cislo(k.kategorie.vsetky)}</small>{/if}</button>
-      {#if moje.length}<h2>Moje</h2>{#each moje as [id, n, i, p] (id)}<button aria-current={jeVyber(null, id) ? 'true' : undefined} onclick={() => vyber({ moje: id })}><Ikona meno={i} v={19} /><span class="jeden">{n}</span><small class="cisla">{cislo(p)}</small></button>{/each}{/if}
-      {#if k.kategorie?.kategorie.length}<h2>Kategórie</h2>{#each k.kategorie.kategorie as x (x.id)}<button class="kat" aria-current={jeVyber(x.id) ? 'true' : undefined} onclick={() => vyber({ kategoria: x.id })} title={x.meno}><span class="jeden">{x.meno}</span>{#if x.pocet !== null}<small class="cisla">{cislo(x.pocet)}</small>{/if}</button>{/each}{/if}
-    </div>
-  </nav>
+  <Bok>
+    {#snippet pole()}<label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-titul" bind:value={text} oninput={() => hladaj()} onkeydown={(e) => { if (e.key === 'Enter') hladaj(true); else if (e.key === 'Escape' && text) { e.stopPropagation(); text = ''; hladaj(true) } }} placeholder={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} aria-label={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} />{#if text}<button onclick={() => { text = ''; hladaj(true) }} aria-label="Zmazať hľadanie" title="Zmazať hľadanie"><Ikona meno="x" v={16} /></button>{/if}</label>{/snippet}
+    {#if moje.length}<h2>Moje</h2>{#each moje as [id, n, i, p] (id)}<button aria-pressed={jeVyber(null, id)} onclick={() => vyber({ moje: id })}><Ikona meno={i} v={19} /><span class="jeden">{n}</span><small class="cisla">{cislo(p)}</small></button>{/each}{/if}
+    <h2>Kategórie</h2><button class="kat" aria-pressed={jeVyber(null)} onclick={() => vyber({})}><span class="jeden">Všetky</span>{#if k.kategorie}<small class="cisla">{cislo(k.kategorie.vsetky)}</small>{/if}</button>
+    {#each k.kategorie?.kategorie ?? [] as x (x.id)}<button class="kat" aria-pressed={jeVyber(x.id)} onclick={() => vyber({ kategoria: x.id })} title={x.meno}><span class="jeden">{x.meno}</span>{#if x.pocet !== null}<small class="cisla">{cislo(x.pocet)}</small>{/if}</button>{/each}
+  </Bok>
 
   {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} spat={spat} />{/key}{/if}
     <!-- Zoznam pod podrobnosťami ostáva, aby bol po návrate na tom istom mieste. -->
@@ -109,16 +108,10 @@
 </div>
 
 <style>
-  .dve { display: grid; grid-template-columns: 252px minmax(0, 1fr); height: 100%; }
-  .ponuka { display: flex; flex-direction: column; min-height: 0; padding: 14px 0 0 12px; background: var(--panel); box-shadow: inset -1px 0 0 var(--ciara); }
-  .pole { width: auto; min-width: 0; height: 40px; margin: 0 12px 10px 0; padding: 0 10px 0 12px; } .pole input { flex: 1; min-width: 0; } .pole button { display: grid; padding: 4px; border-radius: 6px; }
-  .ponuka .posuv { flex: 1; min-height: 0; padding: 0 8px 16px 0; } h2 { margin: 16px 12px 6px; font: 650 13.5px var(--pismo); color: var(--text-2); }
-  .posuv > button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 0 12px; border-radius: 11px; font-weight: 600; font-size: 14.5px; color: var(--text-2); } .posuv > .kat { min-height: 36px; } .posuv > button:hover { background: var(--plocha); color: var(--text); } .posuv > button span { flex: 1; } .posuv > button small { font-size: 13px; font-weight: 550; color: inherit; }
-  .posuv > [aria-current] { background: var(--akcent-jemny) !important; color: var(--akcent-text) !important; }
+  .dve { display: grid; grid-template-columns: var(--bok) minmax(0, 1fr); height: 100%; }
   .dve > :global(.titul), section { grid-area: 1 / 2; } .pod { visibility: hidden; }
   section { display: flex; flex-direction: column; min-width: 0; min-height: 0; } .hlava { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px 24px 12px; } h1 { font-size: 26px; } .volno { flex: 1; }
   .vyber { position: relative; flex: none; display: flex; align-items: center; } .vyber :global(svg) { position: absolute; right: 13px; pointer-events: none; }
   .platno { flex: 1; min-height: 0; overflow-x: hidden; } .platno:focus-visible { outline: none; } .vsetko { position: relative; } .miesto { position: absolute; left: 0; top: 0; } .caka { display: block; aspect-ratio: 2 / 3; border-radius: var(--r-stred); background: var(--plocha-2); }
   .prazdno { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; font-size: 17px; color: var(--text-2); } .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
-  @media (max-width: 900px) { .dve { grid-template-columns: 190px minmax(0, 1fr); } }
 </style>
