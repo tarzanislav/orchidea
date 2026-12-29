@@ -12,7 +12,9 @@ z toho nepatrí do skutočného programu v `src/program/`.
 
 **Jeden vzhľad pre návrh aj program:** kostra okna (`src/komponenty/Kostra`, `Vrch`, `Bok`, `Karty`, `Okna`) je
 spoločná a nevie, odkiaľ údaje sú. Návrh jej dáva vymyslené (`src/navrh/kostra.svelte.ts`), program skutočné
-(`src/program/kostra.svelte.ts`). Vzhľad sa mení len v spoločných súboroch; rovnako budú postupne aj stránky.
+(`src/program/kostra.svelte.ts`). Vzhľad sa mení len v spoločných súboroch.
+Rovnako sú spoločné Filmy, Seriály a podrobnosti (`PlagatKarta`, `Mriezka`, `Pokracovat`, `Pismena`, `DetailTitulu`, `Diely`,
+`Tvorcovia`, `PrazdneMiesto`); ostatné stránky pribudnú. Na porovnanie vedľa seba spusti skúšobný most s `8099 navrh`.
 
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
 `http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.

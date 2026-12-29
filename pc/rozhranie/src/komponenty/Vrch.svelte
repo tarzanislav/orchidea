@@ -4,10 +4,10 @@
   import Okna from './Okna.svelte'
   import type { Karta, Okno } from './kostra'
   /** Horný okraj okna: v programe sa zaň okno chytí a presúva, dvojklik ho zväčší. */
-  let { karty, uzke = false, hladaj, stahovanie, nastavenia, noc, prepniRezim, okno }: {
+  let { karty, uzke = false, hladaj, stahovanie, nastavenia, noc, prepniRezim, okno, stitok }: {
     karty: Karta[]; uzke?: boolean; hladaj?: () => void
     stahovanie?: { pocet: number; je: boolean; otvor: () => void }; nastavenia?: { je: boolean; otvor: () => void }
-    noc: boolean; prepniRezim: () => void; okno?: Okno
+    noc: boolean; prepniRezim: () => void; okno?: Okno; /** poznámka vedľa názvu, napríklad skúšobné údaje */ stitok?: string
   } = $props()
   function chyt(e: MouseEvent) {
     if (!okno || e.button || (e.target as HTMLElement).closest('button, input, a')) return
@@ -17,7 +17,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions – presúvanie okna; to isté robia klávesy Windows a šípky -->
 <header class:karty={!uzke} onmousedown={chyt}>
-  <div class="znacka"><img src="./orchidea.png" alt="" width="28" height="28" draggable="false" /><b>ORCHIDEA</b></div>
+  <div class="znacka"><img src="./orchidea.png" alt="" width="28" height="28" draggable="false" /><b>ORCHIDEA</b>{#if stitok}<small>{stitok}</small>{/if}</div>
   {#if !uzke}<Karty druh="navrchu" {karty} />{/if}
   {#if hladaj}<button class="hladat" onclick={hladaj} title="Hľadať vo všetkom (Ctrl K)">
     <Ikona meno="hladat" v={18} /><span class="jeden">{uzke ? 'Hľadať film, stanicu alebo skladbu' : 'Hľadať vo všetkom'}</span><kbd>Ctrl K</kbd>
@@ -36,6 +36,7 @@
   .znacka { display: flex; align-items: center; gap: 11px; }
   .znacka img { border-radius: 8px; }
   .znacka b { font: 850 16px var(--pismo-titul); letter-spacing: 0.045em; }
+  .znacka small { padding: 2px 9px; border-radius: 8px; background: var(--akcent-jemny); color: var(--akcent-text); font-size: 13px; font-weight: 650; white-space: nowrap; }
   .hladat { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 8px 0 13px; border-radius: 10px; background: var(--plocha); color: var(--text-3); font-size: 14px; transition: background-color 0.15s; }
   .karty .hladat { justify-self: end; width: min(300px, 100%); }
   .hladat:hover { background: var(--plocha-2); color: var(--text-2); }

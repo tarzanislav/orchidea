@@ -12,7 +12,7 @@ type Cast = (typeof CASTI)[number]
 export type Stranka = Cast['stranky'][number][0] | 'stahovanie' | 'nastavenia'
 export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s))
 export type Rezim = 'auto' | 'den' | 'noc'
-const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
+export const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
 export const app = $state({
   stranka: 'program' as Stranka,

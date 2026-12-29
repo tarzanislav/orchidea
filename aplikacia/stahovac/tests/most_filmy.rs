@@ -193,6 +193,13 @@ fn filmy_po_stranach() {
     assert_eq!(prvy("hodnotenie"), "Lipová ulica 010");
     let najnovsi = (0..130).max_by_key(|i| (i * 7) % 130).unwrap();
     assert_eq!(prvy("pridane"), format!("Lipová ulica {najnovsi:03}"));
+    let najstarsi = (0..130).min_by_key(|i| (i * 7) % 130).unwrap();
+    assert_eq!(prvy("pridane-"), format!("Lipová ulica {najstarsi:03}"));
+    assert_eq!(prvy("nazov-"), "Lipová ulica 129");
+    assert_ne!(prvy("rok-"), prvy("rok"));
+    assert_ne!(prvy("hodnotenie-"), prvy("hodnotenie"));
+    let o = s.ok(&zoznam(r#","radenie":"nazov""#));
+    assert_eq!(o.kluc("pismena").map(Json::zapis).as_deref(), Some(r#"[["L",0]]"#));
 
     // adresa plagátu s menom a heslom sa zahodila
     assert!(!ano(pole(&s.ok(&zoznam("")), "polozky")[0], "plagat"));

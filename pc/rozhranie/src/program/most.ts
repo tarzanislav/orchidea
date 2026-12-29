@@ -5,7 +5,7 @@ const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__
 
 export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server: string; prihlasit: boolean; overuje: boolean; stanice: boolean; v_rade: number; navrh: number; verzia: string; moje_stanice: string; stranky: number; stranky_nejdu: boolean; stlmit_pozrete: boolean
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
-  vod?: boolean }
+  vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Kategoria { id: string; meno: string }
 export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna' | 'program'; popis: string | null; podiel: number | null; kinovna: VKinovni
@@ -40,7 +40,8 @@ export type DruhVod = 'film' | 'serial'
 export type StavVod = 'nic' | 'front' | 'uloha'
 export interface VodKategorie { nacitava: boolean; vsetky: number; kategorie: { id: string; meno: string; pocet: number | null }[]; oblubene: number; chcem: number; rozpozerane: number }
 export interface VodTitul { kluc: string; druh: DruhVod; nazov: string; rok: number | null; zaner: string | null; hodnotenie: number | null; plagat: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; oblubene: boolean; chcem: boolean; rozpozerane: number | null; kinovna: VKinovni }
-export interface VodZoznam { nacitava: boolean; celkom: number; polozky: VodTitul[] }
+/** `pismena`: začiatočné písmeno a miesto, kde začína; len pri zoradení podľa názvu a len s prvou stranou. */
+export interface VodZoznam { nacitava: boolean; celkom: number; polozky: VodTitul[]; pismena?: [string, number][] }
 export interface VodDiel { kluc: string; cislo: number; nazov: string | null; dlzka_s: number | null; opis: string | null; obrazok: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; rozpozerane: number | null }
 /** Kým podrobnosti nie sú, príde len `nacitava` a po načítaní udalosť. */
 export type VodDetail = { nacitava: true } | (VodPodrobne & { nacitava: false })
