@@ -1,25 +1,32 @@
 <script lang="ts">
-  import { app, chod, rad } from '../lib/stav.svelte'
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Okna from './Okna.svelte'
-  const noc = $derived(app.rezim !== 'den')
-  const karty = $derived(!app.uzke)
-  const vrade = $derived(rad.ulohy.filter((u) => u.stav !== 'hotove').length)
+  import type { Karta, Okno } from './kostra'
+  /** Horný okraj okna: v programe sa zaň okno chytí a presúva, dvojklik ho zväčší. */
+  let { karty, uzke = false, hladaj, stahovanie, nastavenia, noc, prepniRezim, okno }: {
+    karty: Karta[]; uzke?: boolean; hladaj?: () => void
+    stahovanie?: { pocet: number; je: boolean; otvor: () => void }; nastavenia?: { je: boolean; otvor: () => void }
+    noc: boolean; prepniRezim: () => void; okno?: Okno
+  } = $props()
+  function chyt(e: MouseEvent) {
+    if (!okno || e.button || (e.target as HTMLElement).closest('button, input, a')) return
+    if (e.detail === 2) okno.cele(); else okno.tahaj()
+  }
 </script>
 
-<!-- V programe je to horný okraj okna: dá sa zaň okno chytiť a presúvať. -->
-<header class:karty>
-  <div class="znacka"><img src="./orchidea.png" alt="" width="28" height="28" /><b>ORCHIDEA</b></div>
-  {#if karty}<Karty druh="navrchu" />{/if}
-  <button class="hladat" onclick={() => (app.hladanie = true)} title="Hľadať vo všetkom (Ctrl K)">
-    <Ikona meno="hladat" v={18} /><span class="jeden">{karty ? 'Hľadať vo všetkom' : 'Hľadať film, stanicu alebo skladbu'}</span><kbd>Ctrl K</kbd>
-  </button>
+<!-- svelte-ignore a11y_no_static_element_interactions – presúvanie okna; to isté robia klávesy Windows a šípky -->
+<header class:karty={!uzke} onmousedown={chyt}>
+  <div class="znacka"><img src="./orchidea.png" alt="" width="28" height="28" draggable="false" /><b>ORCHIDEA</b></div>
+  {#if !uzke}<Karty druh="navrchu" {karty} />{/if}
+  {#if hladaj}<button class="hladat" onclick={hladaj} title="Hľadať vo všetkom (Ctrl K)">
+    <Ikona meno="hladat" v={18} /><span class="jeden">{uzke ? 'Hľadať film, stanicu alebo skladbu' : 'Hľadať vo všetkom'}</span><kbd>Ctrl K</kbd>
+  </button>{:else}<span></span>{/if}
   <div class="vpravo">
-    {#if karty}<button class="tl tiche ikona" aria-current={app.stranka === 'stahovanie' ? 'page' : undefined} onclick={() => chod('stahovanie')} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${vrade}`}><Ikona meno="stiahnut" v={20} />{#if vrade}<em class="cisla">{vrade}</em>{/if}</button>{/if}
-    <button class="tl tiche ikona" aria-current={app.stranka === 'nastavenia' ? 'page' : undefined} onclick={() => chod('nastavenia')} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>
-    <button class="tl tiche ikona" onclick={() => (app.rezim = noc ? 'den' : 'noc')} title={noc ? 'Denný vzhľad' : 'Nočný vzhľad'} aria-label={noc ? 'Denný vzhľad' : 'Nočný vzhľad'}><Ikona meno={noc ? 'slnko' : 'mesiac'} v={18} /></button>
-    <Okna />
+    {#if stahovanie && !uzke}<button class="tl tiche ikona" aria-current={stahovanie.je ? 'page' : undefined} onclick={stahovanie.otvor} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${stahovanie.pocet}`}><Ikona meno="stiahnut" v={20} />{#if stahovanie.pocet}<em class="cisla">{stahovanie.pocet}</em>{/if}</button>{/if}
+    {#if nastavenia}<button class="tl tiche ikona" aria-current={nastavenia.je ? 'page' : undefined} onclick={nastavenia.otvor} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>{/if}
+    <button class="tl tiche ikona" onclick={prepniRezim} title={noc ? 'Denný vzhľad' : 'Nočný vzhľad'} aria-label={noc ? 'Denný vzhľad' : 'Nočný vzhľad'}><Ikona meno={noc ? 'slnko' : 'mesiac'} v={18} /></button>
+    <Okna {okno} />
   </div>
 </header>
 

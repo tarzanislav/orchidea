@@ -1,17 +1,14 @@
 <script lang="ts">
-  import { app, modul, prepni } from '../lib/stav.svelte'
-  import { moduly, spolocne, type ModulDef } from '../lib/moduly'
   import Ikona from './Ikona.svelte'
+  import type { Karta } from './kostra'
   /** navrchu = karty v hlavičke, spodok = telefón, obraz = nad prehrávaným obrazom */
-  let { druh }: { druh: 'navrchu' | 'spodok' | 'obraz' } = $props()
-  const zapnute = $derived(moduly.filter((m) => m.id === 'domov' || app.ano[m.id as 'tv']))
-  const polozky: ModulDef[] = $derived(druh === 'spodok' ? [...zapnute.filter((m) => m.id !== 'tvorba'), spolocne[0]!] : zapnute)
+  let { druh, karty }: { druh: 'navrchu' | 'spodok' | 'obraz'; karty: Karta[] } = $props()
 </script>
 
 <nav class={druh} aria-label="Moduly">
-  {#each polozky as m (m.id)}
-    <button aria-current={modul() === m.id ? 'page' : undefined} onclick={() => prepni(m.id, m.menu[0]!.polozky[0]!.id)} title={m.text}>
-      <Ikona meno={m.ikona} v={druh === 'navrchu' || druh === 'obraz' ? 19 : 23} /><span>{m.text}</span>
+  {#each karty as m (m.id)}
+    <button aria-current={m.je ? 'page' : undefined} onclick={m.otvor} title={m.text}>
+      <Ikona meno={m.ikona} v={druh === 'spodok' ? 23 : 19} /><span>{m.text}</span>
     </button>
   {/each}
 </nav>

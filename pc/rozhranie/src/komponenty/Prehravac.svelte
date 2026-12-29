@@ -3,6 +3,7 @@
   import { S, trvanie } from '../lib/slovnik'
   import { TERAZ, cas, cast, dalej, diely, podrobnosti, stanice, teraz } from '../lib/udaje'
   import Ikona from './Ikona.svelte'
+  import { kartyNavrhu } from '../navrh/kostra.svelte'
   import Karty from './Karty.svelte'
   import Obraz from './Obraz.svelte'
   import RadSkladieb from './RadSkladieb.svelte'
@@ -90,7 +91,7 @@
   <div class="hore ov">
     <button class="tl tiche ikona velke" onclick={() => zvacsi(false, true)} aria-label="Späť do programu" title="Späť do programu (Esc)"><Ikona meno="dole" v={24} /></button>
     <div class="co"><h1 class="jeden">{nazivo ? (r?.nazov ?? h.nazov) : h.nazov}</h1><p class="jeden">{nazivo ? `${h.nazov}${r ? ` · ${cas(r.od)} – ${cas(r.do)}` : ''}` : h.pod}</p></div>
-    <span class="medzera"></span><Karty druh="obraz" /><span class="okna"><Okna /></span>
+    <span class="medzera"></span><Karty druh="obraz" karty={kartyNavrhu()} /><span class="okna"><Okna /></span>
   </div>
 
   {#if uvod}<button class="tl biele skok ov2" onclick={() => (app.pozicia = 0.05)}>Preskočiť úvod<Ikona meno="dopredu" v={18} /></button>{/if}

@@ -1,14 +1,14 @@
 <script lang="ts">
-  import Bok from './komponenty/Bok.svelte'
+  import Kostra from './komponenty/Kostra.svelte'
   import Karty from './komponenty/Karty.svelte'
   import Sprievodca from './komponenty/Sprievodca.svelte'
   import Okienko from './komponenty/Okienko.svelte'
   import Hladanie from './komponenty/Hladanie.svelte'
   import Lista from './komponenty/Lista.svelte'
   import Prehravac from './komponenty/Prehravac.svelte'
-  import Vrch from './komponenty/Vrch.svelte'
+  import { bokNavrhu, kartyNavrhu, vrade } from './navrh/kostra.svelte'
   import { def, maPonuku, moduly, type Modul } from './lib/moduly'
-  import { app, dalsia, fronta, hladaj, modul, oznam, plocha, pozeraSa, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
+  import { app, chod, dalsia, fronta, hladaj, modul, oznam, plocha, pozeraSa, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
   import Tvorba from './stranky/Tvorba.svelte'
   import Detail from './stranky/Detail.svelte'
   import Domov from './stranky/Domov.svelte'
@@ -110,10 +110,8 @@
 
 <Sprievodca />
 <div class="ramec">
-<div class="okno" class:s-panelom={ponuka} class:s-okienkom={okienko} style:--svetlo={svetlo}>
-  <Vrch />
-  {#if ponuka}<Bok />{/if}
-  <main class="posuv" aria-label={def(modul()).text} bind:this={plocha.el}>
+<Kostra vrch={{ karty: kartyNavrhu(), uzke: app.uzke, hladaj: () => (app.hladanie = true), stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') }, noc: app.rezim !== 'den', prepniRezim: () => (app.rezim = app.rezim === 'den' ? 'noc' : 'den') }}
+  bok={ponuka ? bokNavrhu() : undefined} popis={def(modul()).text} {svetlo} {okienko} bind:plocha={plocha.el}>
     {#if app.detail}
       {#key app.detail.id}<Detail t={app.detail} />{/key}
     {:else if nepripojene}{#if modul() === 'kinovna'}<Parovanie />{:else}<Ucet />{/if}
@@ -134,11 +132,12 @@
     {:else if app.stranka === 'stahovanie'}<Stahovanie />
     {:else if app.stranka === 'nastavenia'}<Nastavenia />
     {:else}{#key app.stranka + app.tematicky}<Kniznica co={app.stranka} />{/key}{/if}
-  </main>
-  {#if app.hra && !app.velky}<Lista />{/if}
-  <PonukaUkonov />
-  {#if app.uzke}<Karty druh="spodok" />{/if}
-</div>
+  {#snippet pata()}
+    {#if app.hra && !app.velky}<Lista />{/if}
+    <PonukaUkonov />
+    {#if app.uzke}<Karty druh="spodok" karty={kartyNavrhu(true)} />{/if}
+  {/snippet}
+</Kostra>
 {#if okienko}<Okienko />{/if}
 {#if app.velky && app.hra}<Prehravac />{/if}
 {#if app.hladanie}<Hladanie />{/if}
@@ -148,22 +147,8 @@
 <style>
   /* rámec okna: pevné prvky (prehrávač, malý obraz) ostanú v ňom, nie pod lištou návrhu */
   .ramec { position: relative; height: calc(100% - 44px); transform: translate(0); }
-  .okno { display: grid; height: 100%; grid-template: 56px minmax(0, 1fr) auto / auto minmax(0, 1fr); grid-template-areas: 'vrch vrch' 'bok obsah' 'lista lista'; }
-  .okno { background: radial-gradient(90% 62% at 62% 0%, color-mix(in oklab, var(--svetlo) var(--sila), transparent), transparent 78%), var(--panel); transition: --svetlo 0.9s; }
-  .okno :global(header), .okno :global(nav.bok) { background: none; }
-  .okno :global(nav.bok) { width: var(--bok); }
-  .s-okienkom { --okienko: clamp(240px, 24vw, 372px); }
-  .s-okienkom main :global(.stranka) { padding-bottom: calc(var(--okienko) * 0.5625 + 44px); }
-  main { grid-area: obsah; background: radial-gradient(80% 460px at 58% -40px, color-mix(in oklab, var(--svetlo) var(--sila), transparent), transparent), var(--pozadie); box-shadow: inset 0 1px 0 var(--ciara); }
-  .s-panelom main { border-top-left-radius: 14px; box-shadow: inset 1px 1px 0 var(--ciara); }
   .oznam { position: fixed; inset: auto 0 104px; display: grid; place-items: center; pointer-events: none; z-index: 60; }
   .oznam span { padding: 11px 18px; border-radius: 12px; background: var(--text); color: var(--pozadie); font-weight: 600; font-size: 14px; box-shadow: var(--tien); animation: hore 0.25s var(--plynule); }
   @keyframes hore { from { opacity: 0; transform: translateY(8px); } }
-  @media (max-width: 1020px) { .okno { --bok: 196px; } }
-  @media (max-width: 640px) {
-    .okno { grid-template: 48px auto minmax(0, 1fr) auto 58px / minmax(0, 1fr); grid-template-areas: 'vrch' 'bok' 'obsah' 'lista' 'spodok'; }
-    .okno :global(nav.bok) { width: auto; }
-    main, .s-panelom main { border-radius: 0; box-shadow: none; }
-    .oznam { inset: auto 0 140px; }
-  }
+  @media (max-width: 640px) { .oznam { inset: auto 0 140px; } }
 </style>

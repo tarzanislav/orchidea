@@ -1,12 +1,12 @@
 import { prikaz, type DruhVod, type VodKategorie, type VodTitul, type VodZoznam } from './most'
-import { oznam } from './stav.svelte'
+import { app, oznam } from './stav.svelte'
 
 /* Filmy a seriály z IPTV. Môžu ich byť desaťtisíce, preto sa pýta len na to, čo je práve vidieť. */
 const STRANA = 60
 const PLAGATOV = 600
 export type Moje = 'oblubene' | 'chcem' | 'rozpozerane'
 export const RADENIE = [['pridane', 'Pridané, od najnovších'], ['nazov', 'Názov, A – Ž'], ['rok', 'Rok, od najnovších'], ['hodnotenie', 'Hodnotenie, od najlepších']] as const
-const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, hladat: '', radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, posun: 0 })
+const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, text: '', hladat: '', radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, posun: 0 })
 export const vod = $state({ film: nova(), serial: nova(), plagaty: {} as Record<string, string> })
 
 /** Každý nový výber má svoje číslo; odpoveď na starší sa zahodí. */
@@ -64,3 +64,19 @@ export async function plagaty(kluce: string[]) {
   for (const k of vsetky.slice(0, Math.max(0, vsetky.length - PLAGATOV))) if (!kluce.includes(k)) { delete vod.plagaty[k]; pytane.delete(k) }
 }
 export const znovaPlagaty = () => { for (const k of pytane) if (!vod.plagaty[k]) pytane.delete(k) }
+
+/* Ponuka vľavo: hľadanie a kategórie */
+export const mojeTituly = (d: DruhVod) => ([['oblubene', 'Obľúbené', vod[d].kategorie?.oblubene ?? 0], ['chcem', 'Chcem vidieť', vod[d].kategorie?.chcem ?? 0], ['rozpozerane', 'Rozpozerané', vod[d].kategorie?.rozpozerane ?? 0]] as [Moje, string, number][]).filter(([id, , n]) => n || id === vod[d].moje)
+let cakaj: ReturnType<typeof setTimeout>
+/** Hľadá, až keď človek prestane písať; Enter hneď. */
+export function hladajTitul(d: DruhVod, text: string, hned = false) {
+  vod[d].text = text
+  clearTimeout(cakaj)
+  cakaj = setTimeout(() => { if (text.trim() !== vod[d].hladat.trim()) { app.titul = null; vyberZ(d, { hladat: text, kategoria: null, moje: null }) } }, hned ? 0 : 400)
+}
+export function vyberKategoriu(d: DruhVod, z: { kategoria?: string | null; moje?: Moje | null }) {
+  clearTimeout(cakaj)
+  vod[d].text = ''
+  app.titul = null
+  vyberZ(d, { kategoria: null, moje: null, hladat: '', ...z })
+}

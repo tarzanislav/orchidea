@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// Názov okna (podľa neho sa pozná už spustený program).
 const NAZOV: &str = "ORCHIDEA";
@@ -71,6 +71,21 @@ async fn udalost(program: State<'_, Program>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || u.vezmi()).await.map_err(|e| e.to_string())
 }
 
+/// Okno nemá rám Windows, jeho úlohu má horný pás stránky. Stránka vie len tieto štyri úkony, nič viac z okna.
+#[tauri::command]
+fn okno(urob: &str, okno: WebviewWindow) -> Result<(), String> {
+    match urob {
+        "tahaj" => okno.start_dragging(),
+        "mensie" => okno.minimize(),
+        "cele" if okno.is_maximized().unwrap_or(false) => okno.unmaximize(),
+        "cele" => okno.maximize(),
+        // rovnaká cesta ako Alt+F4: najprv sa uložia rozmery okna
+        "zavri" => okno.close(),
+        _ => return Err(format!("Neznámy úkon okna: {urob}")),
+    }
+    .map_err(|e| e.to_string())
+}
+
 fn nazov() -> &'static str {
     if orchidea_stahovac::system::skuska() { NAZOV_SKUSKY } else { NAZOV }
 }
@@ -86,7 +101,7 @@ fn main() {
     }
     let samotest = (volba.as_deref() == Some("--samotest")).then(|| args.next()).flatten();
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![most, udalost])
+        .invoke_handler(tauri::generate_handler![most, udalost, okno])
         .setup(move |app| {
             // chybu odtiaľto by Tauri ohlásilo tam, kde ju pri programe s oknom nik neuvidí
             if let Err(e) = priprav(app.handle(), samotest.map(PathBuf::from)) {
@@ -162,6 +177,9 @@ fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
         .inner_size(1480.0, 900.0)
         .min_inner_size(820.0, 560.0)
         .center()
+        // rám je v stránke podľa návrhu; meniť veľkosť za okraj a prichytiť okno (Win + šípky) ide ďalej
+        .decorations(false)
+        .shadow(true)
         .visible(false)
         .disable_drag_drop_handler()
         // stránka nikam neodchádza – je len v programe

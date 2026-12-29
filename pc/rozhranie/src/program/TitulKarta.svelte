@@ -1,10 +1,10 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import type { VodTitul } from './most'
-  import { vKinovni } from './stav.svelte'
+  import { vKinovni, odtien } from './stav.svelte'
   import { vod } from './vod.svelte'
   let { t, otvor }: { t: VodTitul; otvor: () => void } = $props()
-  const farba = $derived.by(() => { let h = 0; for (const c of t.nazov) h = (h * 31 + c.codePointAt(0)!) % 360; return h })
+  const farba = $derived(odtien(t.nazov))
   const obrazok = $derived(vod.plagaty[t.kluc])
 </script>
 

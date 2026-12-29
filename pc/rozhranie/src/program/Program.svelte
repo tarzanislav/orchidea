@@ -9,34 +9,23 @@
   import Kresba from '../komponenty/Kresba.svelte'
   import { trvanie } from '../lib/slovnik'
   import BezIptv from './BezIptv.svelte'
-  import Bok from './Bok.svelte'
   import Front from './Front.svelte'
   import Odporucane from './Odporucane.svelte'
+  import { MOJ, S_ARCHIVOM, vyber } from './stanice.svelte'
   import type { Odporucana, Relacia, Stanica } from './most'
-  import { app, cisty, hodiny, kedy, menoDna, obnov, obnovStanice, ukazOdporucane, urob, vKinovni } from './stav.svelte'
+  import { app, hodiny, kedy, menoDna, obnov, obnovStanice, odtien, ukazOdporucane, urob, vKinovni } from './stav.svelte'
 
-  const S_ARCHIVOM = '~archiv', OBLUBENE = '~oblubene', VSETKY = '~vsetky'
   const SIRKA = 206, LAVY = 36
   const pasy: [string, string][] = [['teraz', 'Práve beží'], ['dopoludnia', 'Dopoludnia'], ['popoludni', 'Popoludní'], ['vecer', 'Večer'], ['noc', 'V noci']]
   let sirka = $state(0)
-  let hladat = $state('')
   let prva = $state(0)
   let detail = $state<{ s: Stanica; r: Relacia } | null>(null)
   let platno: HTMLElement | undefined = $state()
 
-  /* Bez IPTV je program z verejných stránok staníc: bez archívu a obľúbených. */
-  const bez = $derived(!app.stav?.ucet)
-  const skupina = $derived(bez ? (app.kategorie.some((k) => k.id === app.skupina) ? app.skupina! : VSETKY) : app.skupina ?? (app.stanice.some((s) => s.oblubena) ? OBLUBENE : S_ARCHIVOM))
-  /* Obľúbené majú vlastné poradie, rovnaké ako vo Večernici. */
-  const oblubene = $derived(app.stanice.filter((s) => s.oblubena).sort((a, b) => a.poradie! - b.poradie!))
-  const vybrane = $derived(hladat ? app.stanice.filter((s) => cisty(s.meno).includes(cisty(hladat))) : skupina === OBLUBENE ? oblubene : app.stanice.filter((s) => skupina === VSETKY || (skupina === S_ARCHIVOM ? s.archiv > 0 : s.kategoria === skupina)))
-  /* Skupiny v ponuke vľavo; prázdna skupina od poskytovateľa sa neukáže. */
-  const skupiny = $derived.by((): [string, string, number][] => {
-    const pocty = new Map<string | null, number>()
-    for (const s of app.stanice) pocty.set(s.kategoria, (pocty.get(s.kategoria) ?? 0) + 1)
-    const vlastne: [string, string, number][] = bez ? [] : [[OBLUBENE, 'Môj program', oblubene.length], [S_ARCHIVOM, 'S archívom', app.stanice.filter((s) => s.archiv > 0).length]]
-    return [...vlastne, [VSETKY, 'Všetky', app.stanice.length], ...app.kategorie.map((k): [string, string, number] => [k.id, k.meno, pocty.get(k.id) ?? 0]).filter(([, , n]) => n)]
-  })
+  const bez = $derived(vyber.bez), vybrane = $derived(vyber.stanice)
+  /* Iná kategória alebo hľadanie začína od prvej stanice. */
+  let posledny = ''
+  $effect(() => { const x = `${vyber.skupina} ${vyber.hladat}`; if (posledny && posledny !== x) prva = 0; posledny = x })
   const naraz = $derived(Math.max(1, Math.floor((sirka - LAVY) / SIRKA)))
   const od = $derived(Math.min(prva, Math.max(0, vybrane.length - naraz)))
   const stlpce = $derived(vybrane.slice(od, od + naraz))
@@ -106,8 +95,8 @@
   const klik = (s: Stanica, r: Relacia) => urob('relacia', { stanica: s.kluc, od: r.od, urob: 'klik' })
   const veta = (r: Relacia) => [r.druh, r.rok, trvanie(Math.max(1, Math.round((r.do - r.od) / 60)))].filter(Boolean).join(' · ')
   const vofronte = (r: Relacia) => r.stav === 'uloha' && !!r.popis?.includes('Na stiahnutie')
-  const farba = (m: string) => { let h = 0; for (const c of m) h = (h * 31 + c.codePointAt(0)!) % 360; return `oklch(48% 0.12 ${h})` }
-  async function hviezda(s: Stanica) { await urob('oblubena', { stanica: s.kluc }); if (skupina === OBLUBENE && !app.skupina) app.skupina = OBLUBENE; await obnovStanice() }
+  const farba = (m: string) => `oklch(48% 0.12 ${odtien(m)})`
+  async function hviezda(s: Stanica) { await urob('oblubena', { stanica: s.kluc }); if (vyber.skupina === MOJ && !app.skupina) app.skupina = MOJ; await obnovStanice() }
   const front = $derived((app.stahovanie?.navrh.length ?? 0) > 0)
   /* detail ukazuje živý stav relácie */
   const vyb = $derived(detail && { s: detail.s, r: relacie.get(detail.s.kluc)?.relacie?.find((r) => r.od === detail!.r.od) ?? detail.r })
@@ -124,11 +113,6 @@
 {/snippet}
 
 <div class="dve" class:front>
-  <Bok>
-    {#snippet pole()}<label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-stanicu" bind:value={hladat} oninput={() => (prva = 0)} placeholder="Hľadať stanicu" aria-label="Hľadať stanicu" />{#if hladat}<button onclick={() => (hladat = '')} aria-label="Zmazať hľadanie" title="Zmazať hľadanie"><Ikona meno="x" v={16} /></button>{/if}</label>{/snippet}
-    <h2>Stanice</h2>
-    {#each skupiny as [id, meno, pocet] (id)}<button class="kat" aria-pressed={!hladat && skupina === id} onclick={() => { app.skupina = id; hladat = ''; prva = 0 }} title={meno}><span class="jeden">{meno}</span><small class="cisla">{pocet}</small></button>{/each}
-  </Bok>
   <div class="lava">
     <div class="rad1">
       <button class="tl ikona" onclick={() => den(app.den - 1)} disabled={app.den <= -30} aria-label="O deň skôr" title="O deň skôr"><Ikona meno="vlavo" v={18} /></button>
@@ -150,7 +134,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex – oblasť sa posúva aj šípkami -->
     <div class="ram" bind:clientWidth={sirka}>
       {#if !app.stanice.length}<div class="prazdno">{#if bez && app.stav?.stranky_nejdu}<Kresba meno="bez-internetu" /><p>Program staníc sa nepodarilo načítať.<br />Skontroluj internet, o chvíľu to skúsim znova.</p>{:else if app.stav?.stanice && !bez}<p>V účte nie sú žiadne stanice.</p>{:else}<Kresba meno="nacitavam-program" /><p class="bezi">{bez ? 'Načítavam program staníc …' : 'Načítavam stanice …'}</p>{/if}</div>
-      {:else if !vybrane.length}<div class="prazdno"><p>{hladat ? 'Takú stanicu tu nemáš.' : skupina === OBLUBENE ? 'Môj program je zatiaľ prázdny. Stanicu doň pridáš hviezdičkou pri jej mene.' : 'V tejto skupine nie je žiadna stanica.'}</p>{#if bez}<button class="tl" onclick={() => (hladat = '')}>Zobraziť všetko</button>{:else}<button class="tl" onclick={() => { hladat = ''; app.skupina = S_ARCHIVOM }}>Stanice s archívom</button>{/if}</div>
+      {:else if !vybrane.length}<div class="prazdno"><p>{vyber.hladat ? 'Takú stanicu tu nemáš.' : vyber.skupina === MOJ ? 'Môj program je zatiaľ prázdny. Stanicu doň pridáš hviezdičkou pri jej mene.' : 'V tejto skupine nie je žiadna stanica.'}</p>{#if bez}<button class="tl" onclick={() => (vyber.hladat = '')}>Zobraziť všetko</button>{:else}<button class="tl" onclick={() => { vyber.hladat = ''; app.skupina = S_ARCHIVOM }}>Stanice s archívom</button>{/if}</div>
       {:else}
         <div class="stlpce posuv" bind:this={platno} onwheel={koliesko} onscroll={() => (posun = platno?.scrollTop ?? 0)} style:--n={stlpce.length} role="region" aria-label="Program po staniciach" tabindex="0">
           <div class="roh"></div>
@@ -206,7 +190,7 @@
 </div>
 
 <style>
-  .dve { display: grid; grid-template-columns: var(--bok) minmax(0, 1fr) 340px; height: 100%; }
+  .dve { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: 100%; }
   aside { display: grid; min-height: 0; background: var(--panel); box-shadow: inset 1px 0 0 var(--ciara); }
   .lava { position: relative; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 14px 14px 14px 18px; }
   .rad1 { display: flex; align-items: center; gap: 8px; } .volno { flex: 1; } .dni, .casti { display: flex; gap: 5px; min-width: 0; overflow: hidden; } .pilulka { flex: none; }
@@ -241,6 +225,6 @@
   .bezi { animation: dych 1.4s ease-in-out infinite alternate; } @keyframes dych { to { opacity: 0.45; } }
   .karta { position: absolute; inset: auto 22px 24px 26px; z-index: 6; display: flex; align-items: flex-start; gap: 20px; padding: 18px 20px; border-radius: 16px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara-2), var(--tien); animation: hore 0.2s var(--plynule); } @keyframes hore { from { transform: translateY(12px); opacity: 0; } }
   .info2 { flex: 1; user-select: text; } .info2 p { margin-top: 4px; color: var(--text-2); } .popis { max-height: 132px; } .nie { color: var(--zle) !important; font-weight: 650; } .tl-rad { display: flex; gap: 8px; }
-  @media (max-width: 1240px) { .dve { --bok: 196px; grid-template-columns: var(--bok) minmax(0, 1fr) 290px; } }
-  @media (max-width: 960px) { .dve { grid-template-columns: var(--bok) minmax(0, 1fr); } aside { display: none; } }
+  @media (max-width: 1240px) { .dve { grid-template-columns: minmax(0, 1fr) 290px; } }
+  @media (max-width: 960px) { .dve { grid-template-columns: minmax(0, 1fr); } aside { display: none; } }
 </style>
