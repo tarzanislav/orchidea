@@ -126,7 +126,10 @@ fn slucka(
     let mut caka: Option<String> = None;
     loop {
         // čakajúca udalosť sa pošle najneskôr po odstupe
-        let dokedy = if caka.is_some() { ODSTUP_UDALOSTI.saturating_sub(posledna.elapsed()) } else { TIK };
+        let dokedy = match caka {
+            Some(_) => ODSTUP_UDALOSTI.saturating_sub(posledna.elapsed()),
+            None => r.dalsi_pokus().map_or(TIK, |d| d.min(TIK)),
+        };
         match prijmi.recv_timeout(dokedy) {
             Ok(Sprava::Prikaz(t, odpoved)) => {
                 let _ = odpoved.send(r.most(&t));
