@@ -26,6 +26,8 @@ const PREPINA: Duration = Duration::from_millis(900);
 const USTALENIE: Duration = Duration::from_secs(1);
 /// Miesto sa počas hrania ohlási raz za minútu; slučka sa sama ozve o čosi skôr alebo neskôr.
 const MIESTO: Duration = Duration::from_secs(50);
+/// Najdlhšie čakanie na čerstvé počty pre okno Údaje.
+const UDAJE: Duration = Duration::from_millis(100);
 /// Pri zatvorení programu sa na koniec prehrávania čaká najviac takto dlho.
 const UKONCENIE: Duration = Duration::from_secs(2);
 
@@ -151,7 +153,7 @@ impl Riadic {
         let p = Prikaz::citaj(j)?;
         let u = match p {
             Prikaz::Stav => return Ok(zamok(&self.spolocne.ohlasene).json()),
-            Prikaz::Udaje => return Ok(zamok(&self.spolocne.ohlasene).udaje()),
+            Prikaz::Udaje => return Ok(self.udaje()),
             Prikaz::Prehrat { co, od_ms } => {
                 let poradie = self.spolocne.dalsie();
                 // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
@@ -166,6 +168,22 @@ impl Riadic {
         };
         self.posli.send(u).map_err(|_| "program sa práve zatvára")?;
         Ok(Json::Null)
+    }
+
+    /// Čerstvé počty: slučka sa ozýva len pri zmene, preto sa jej treba spýtať a chvíľu počkať.
+    fn udaje(&self) -> Json {
+        let predtym = zamok(&self.spolocne.ohlasene).kedy;
+        let _ = self.posli.send(Uloha::Prikaz(Prikaz::Udaje));
+        let od = Instant::now();
+        loop {
+            let o = zamok(&self.spolocne.ohlasene);
+            let hra = matches!(o.stav.faza, Faza::Hra | Faza::Pozastavene | Faza::Nacitava);
+            if !hra || o.kedy != predtym || od.elapsed() > UDAJE {
+                return o.udaje();
+            }
+            drop(o);
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Ukončí prehrávanie a uloží miesto; volať pri zatvorení okna.
@@ -361,8 +379,9 @@ impl Vlakno {
 
     fn vykonaj(&mut self, p: Prikaz) {
         match p {
+            Prikaz::Udaje => self.povel(Povel::Stav),
             // vybavené už pri príchode
-            Prikaz::Stav | Prikaz::Udaje | Prikaz::Prehrat { .. } | Prikaz::Zastavit => {}
+            Prikaz::Stav | Prikaz::Prehrat { .. } | Prikaz::Zastavit => {}
             Prikaz::Pozastav(ano) if self.film.is_some() => self.povel(Povel::Pozastav(ano)),
             Prikaz::Pozastav(ano) => {
                 if !ano {

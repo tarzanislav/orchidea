@@ -30,7 +30,8 @@ Bez poľa `urob` vráti stav (časť 3).
 | `stlmit` | `ano` | hlasitosť ostáva zapamätaná | 1 |
 | `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) | 1 |
 | `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť | 1 |
-| `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche | 1 |
+| `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche; nové dielo začne pôvodným | 1 |
+| `udaje` | – | odpoveď pre okno Údaje: kto dekóduje, počty snímok, kde a prečo obraz niečo vynechal alebo stíchol zvuk | 1 |
 | `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
 | `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
 | `dalsi`, `predosly` | – | podľa radu; keď rad nie je, chyba | 2 |
@@ -63,8 +64,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
  "zivo":true, "poloha_ms":734000, "trvanie_ms":3120000,
  "posun_od_ms":0, "posun_do_ms":734000,
  "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
- "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1,
- "obraz":{"sirka":1920,"vyska":1080,"hdr":false},
+ "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1, "cela_obrazovka":false,
+ "obraz":{"sirka":1920,"vyska":1080,"hdr":false}, "pozadu_ms":0, "upozornenie":null,
  "titulky":[{"od_ms":735200,"do_ms":737900,"text":"…","kurziva":false,"poloha":"dole"}],
  "kapitoly":[{"od_ms":0,"nazov":"…"}], "uvod":{"od_ms":61000,"do_ms":95000}, "zaver":null,
  "verzie":[{"id":3,"meno":"Full HD","oznacena":true}],
@@ -74,6 +75,12 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
  "chyba":{"text":"Stanica teraz nevysiela.","znova":true}}
 ```
 
+- `cela_obrazovka` hovorí stránke, čo má urobiť Esc: najprv zrušiť celú obrazovku, až potom zatvoriť prehrávač.
+- `pozadu_ms` má len živá stanica: o koľko je kvôli pozastaveniu za vysielaním. `upozornenie` = hrá sa, ale niečo chýba
+  (napríklad zvukový výstup).
+- `nacitava` príde aj uprostred hrania, keď zo siete nič nechodí a obraz stojí; potom je zase `hra`.
+- Po `skoncene` a `chyba` sú spojenie, zvuk aj karta uvoľnené, stav ostáva. `pokracovat` potom pustí dielo znova: po konci
+  od začiatku, po chybe od miesta, kde sa skončilo.
 - `trvanie_ms` je `null`, keď sa nedá zistiť. `posun_od_ms` a `posun_do_ms` ohraničujú, kam sa dá posunúť (archív).
 - `pokus` = koľký raz sa motor pokúša načítať; od 2 môže stránka napísať, že to skúša znova.
 - `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).
@@ -107,6 +114,7 @@ Rovnaké volania, aké má dnes `lyra-zvuk` na krabičkách, a rovnaké typy z `
 | `najdi_vystup(rezim) -> VystupZvuku` | čo výstup prijme: formáty, frekvencie, kanály, priechod |
 | `PrudZvuku::otvor(&NastavenieHdmi, rezim)` | otvorí predvolený výstup Windows |
 | `zapis_hdmi(&ZvukHdmi, od_ramca) -> ramcov` | neblokuje; 0 = zásobník je plný |
+| `rozbehni()` | začne hrať, čo je v zásobníku; zápis sám hranie nespustí, aby sa zvuk nerozbehol s malou zásobou |
 | `cakanie() -> Duration` | ako dlho môže vlákno spať, kým treba doplniť (zásobník 0,5 s, dopĺňa sa v polovici) |
 | `meranie() -> MeranieZvuku` | odovzdané rámce, oneskorenie a presný čas – z hodín zvukovej karty |
 | `pauza(ano)`, `zahod()` | pozastavenie; zahodenie pri posune |
@@ -130,7 +138,11 @@ let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, vo
 p.prikaz(Prikaz::Pozastav(true));
 ```
 
-- **`zdroj`** je funkcia, ktorá zakaždým otvorí dielo od začiatku a vráti `Box<dyn Kontajner>`. Volá sa aj pri zmene
+- **V programe je to zapojené** v `pc/okno/src/prehravac`: `prikazy.rs` (časť 2), `stav.rs` (časť 3), `riadic.rs` (vlákno,
+  ktoré diela púšťa, ukončuje a pamätá si miesto) a `obraz.rs` (plocha, karta, prehrávač).
+- **`zdroj`** je funkcia, ktorá zakaždým otvorí dielo od začiatku a vráti `Box<dyn Kontajner>`. Číslo, ktoré dostane, je
+  stopa zvuku vybraná človekom (stanice majú každý jazyk vo vlastnom prúde). Chyba `NejdeOtvorit` nesie vetu a príznak,
+  či má zmysel skúšať to znova. Volá sa aj pri zmene
   zvukového výstupu alebo stopy; predošlý kontajner je vtedy už zavretý, takže spojenie je stále len jedno. Čítanie zo
   siete nesmie čakať: kontajner nad `lyra/prud` vráti „zatiaľ nič“ a slučka to skúsi o 50 ms.
 - **`povod`**: `Subor` (na disku, smie sa otvoriť aj druhýkrát), `Siet` (film, relácia z archívu; vždy len jedno
@@ -143,7 +155,8 @@ p.prikaz(Prikaz::Pozastav(true));
   `Koniec`.
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
-  `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms),
+  `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms), `prerusenia`
+  (to isté pre zvuk),
   `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
@@ -177,6 +190,6 @@ p.prikaz(Prikaz::Pozastav(true));
 | `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
 | `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
 | titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí sám; VobSub z DVD ešte nie. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
-| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC grafickou kartou napísané podľa špecifikácie, čakajú na skúšku na skutočnej karte |
+| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC (8 aj 10 bitov) grafickou kartou overené na skutočnej karte 29. 12. 2026; iní výrobcovia a staršie karty ešte nie |
 
-Vzor celého zapojenia je `skuska-prehravania/src/okno.rs`.
+Najkratší vzor zapojenia je `skuska-prehravania/src/okno.rs`, program používa `pc/okno/src/prehravac`.

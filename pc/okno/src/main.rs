@@ -82,7 +82,7 @@ struct Program {
 }
 
 impl Program {
-    /// Príkaz `{"prikaz":"prehravac"}` nejde motoru, ale prehrávaču; ten ho len zaradí a nečaká. `None` = iný príkaz.
+    /// Príkaz `{"prikaz":"prehravac"}` nejde motoru, ale prehrávaču. `None` = iný príkaz.
     fn pre_prehravac(&self, prikaz: &str) -> Option<String> {
         if !prikaz.contains(r#""prehravac""#) {
             return None;
@@ -98,13 +98,20 @@ impl Program {
 }
 
 #[tauri::command]
-async fn most(prikaz: String, program: State<'_, Program>) -> Result<String, String> {
-    program.prikazov.fetch_add(1, Ordering::Relaxed);
-    if let Some(odpoved) = program.pre_prehravac(&prikaz) {
-        return Ok(odpoved);
-    }
-    let h = program.hostitel.clone();
-    tauri::async_runtime::spawn_blocking(move || h.prikaz(prikaz)).await.map_err(|e| e.to_string())
+async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
+    app.state::<Program>().prikazov.fetch_add(1, Ordering::Relaxed);
+    let v = tauri::async_runtime::spawn_blocking(move || {
+        let program = app.state::<Program>();
+        program.pre_prehravac(&prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
+    });
+    v.await.map_err(|e| e.to_string())
+}
+
+/// Príkazy prehrávača idú po jednom vo vlákne okna: posuvník hlasitosti alebo posunu ich pošle desiatky za sebou a
+/// posledný musí platiť. Prehrávač ich len zaradí, okno nečaká.
+#[tauri::command]
+fn prehravac(prikaz: &str, program: State<'_, Program>) -> String {
+    program.pre_prehravac(prikaz).unwrap_or_else(|| r#"{"chyba":"neplatný príkaz"}"#.into())
 }
 
 #[tauri::command]
@@ -143,7 +150,7 @@ fn main() {
     }
     let samotest = (volba.as_deref() == Some("--samotest")).then(|| Samotest::z_volieb(args)).flatten();
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![most, udalost, okno])
+        .invoke_handler(tauri::generate_handler![most, prehravac, udalost, okno])
         .setup(move |app| {
             // chybu odtiaľto by Tauri ohlásilo tam, kde ju pri programe s oknom nik neuvidí
             if let Err(e) = priprav(app.handle(), samotest) {
@@ -157,6 +164,10 @@ fn main() {
             if matches!(u, RunEvent::Exit)
                 && let Some(p) = app.try_state::<Program>()
             {
+                // najprv prehrávač: motor si od neho ešte vezme miesto
+                if let Some(r) = p.prehravac.get() {
+                    r.ukonci();
+                }
                 p.hostitel.ukonci();
             }
         }),

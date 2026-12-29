@@ -79,6 +79,14 @@ impl Samotest {
             let slovo = if ok { "ok" } else { "chyba" };
             let _ = std::fs::write(&self.vysledok, format!("samotest: {slovo} ({t})\n"));
             spi(8_000);
+            if let Some(okno) = app.get_webview_window(crate::OKNO).filter(|_| ok && self.film.is_some()) {
+                // človek zatvorí okno uprostred filmu; program musí skončiť celý
+                let c = Clovek { app: &app, okno: &okno };
+                let _ =
+                    c.povedz(&format!("urob: 'prehrat', co: {{ {DIELO} }}")).and_then(|()| c.cakaj("hra"));
+                let _ = okno.close();
+                return;
+            }
             app.exit(i32::from(!ok));
         });
     }
@@ -109,8 +117,10 @@ impl Samotest {
         let (v, m) = (c.okno.inner_size(), c.okno.current_monitor());
         let cela = v.ok().zip(m.ok().flatten()).is_some_and(|(v, m)| v == *m.size());
         let _ = writeln!(t, "celá obrazovka: {cela}, stav {}", c.text("cela_obrazovka")?);
-        c.povedz("urob: 'cela_obrazovka', ano: false")?;
+        c.js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")?;
         spi(1_000);
+        let esc = c.text("cela_obrazovka")? == "false" && !c.okno.is_fullscreen().unwrap_or(true);
+        let _ = writeln!(t, "Esc zrušil celú obrazovku: {esc}");
         c.povedz("urob: 'plocha', kde: { x: 60, y: 200, sirka: 640, vyska: 360 }, za_ms: 220")?;
         self.znamenie("miesto");
         c.povedz("urob: 'plocha', kde: 'okno'")?;
@@ -135,7 +145,7 @@ impl Samotest {
         c.cakaj("nic")?;
         // po zastavení nesmie ostať nič, čo by bralo procesor alebo obraz
         self.znamenie("koniec");
-        if cela && stoji { Ok(()) } else { Err("celá obrazovka alebo pauza nesedí".into()) }
+        if cela && esc && stoji { Ok(()) } else { Err("celá obrazovka, Esc alebo pauza nesedí".into()) }
     }
 
     /// Stanica a film z vymyslenej služby, tou istou cestou ako zo skutočnej.
@@ -200,9 +210,12 @@ struct Clovek<'a> {
 impl Clovek<'_> {
     /// Príkaz prehrávaču tou istou cestou, akou ho pošle stránka.
     fn povedz(&self, urob: &str) -> Result<(), String> {
-        let js = format!(
-            "window.__TAURI__.core.invoke('most', {{ prikaz: JSON.stringify({{ prikaz: 'prehravac', {urob} }}) }})"
-        );
+        self.js(&format!(
+            "window.__TAURI__.core.invoke('prehravac', {{ prikaz: JSON.stringify({{ prikaz: 'prehravac', {urob} }}) }})"
+        ))
+    }
+
+    fn js(&self, js: &str) -> Result<(), String> {
         self.okno.eval(js).map_err(|e| e.to_string())
     }
 

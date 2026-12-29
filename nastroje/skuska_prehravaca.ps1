@@ -43,7 +43,8 @@ try {
     Start-Sleep -Milliseconds 1200
     Pohlad $z
   }
-  if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host 'okno sa samo nezatvorilo' }
+  while (-not (Test-Path $vysledok) -and -not $p.HasExited) { Start-Sleep -Milliseconds 300 }
+  if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'program sa po zatvorení okna uprostred filmu neskončil' }
 } finally {
   Stop-Process $sluzba -ErrorAction SilentlyContinue
 }

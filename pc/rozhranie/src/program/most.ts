@@ -66,17 +66,27 @@ export interface StavPrehravaca {
 }
 let prehravac: (s: StavPrehravaca) => void = () => {}
 export const naPrehravac = (f: (s: StavPrehravaca) => void) => (prehravac = f)
+/* Esc vždy najprv zruší celú obrazovku, nech je na stránke čokoľvek; až ďalší patrí stránke. */
+let celaObrazovka = false
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !celaObrazovka) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  void prikaz('prehravac', { urob: 'cela_obrazovka', ano: false })
+}, true)
 
-async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
-  if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)
-  return (await fetch(`/${cesta}`, { method: 'POST', body: text })).text()
+async function posli(cesta: 'most' | 'prehravac' | 'udalost', text: string): Promise<string> {
+  if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'udalost' ? undefined : { prikaz: text })
+  return (await fetch(`/${cesta === 'udalost' ? cesta : 'most'}`, { method: 'POST', body: text })).text()
 }
 let oznam: (t: string) => void = () => {}
 export const naOznam = (f: (t: string) => void) => (oznam = f)
 
 /** Príkaz programu; chyba je text pre človeka. */
 export async function prikaz<T = null>(meno: string, v: Record<string, unknown> = {}): Promise<T> {
-  const o = JSON.parse(await posli('most', JSON.stringify({ prikaz: meno, ...v }))) as { ok?: T; chyba?: string; oznam?: string }
+  /* Príkazy prehrávača majú vlastnú cestu, na ktorej sa nepredbiehajú; na údaje sa čaká, preto idú spoločnou. */
+  const cesta = meno === 'prehravac' && v.urob !== 'udaje' ? 'prehravac' : 'most'
+  const o = JSON.parse(await posli(cesta, JSON.stringify({ prikaz: meno, ...v }))) as { ok?: T; chyba?: string; oznam?: string }
   if (o.oznam) oznam(o.oznam)
   if (o.chyba !== undefined) throw new Error(o.chyba)
   return o.ok as T
@@ -88,7 +98,10 @@ export async function pocuvaj(zmena: () => void) {
       const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca }[]
       for (const u of v) {
         if (u.oznam) oznam(u.oznam)
-        if (u.prehravac) prehravac(u.prehravac)
+        if (u.prehravac) {
+          celaObrazovka = u.prehravac.cela_obrazovka
+          prehravac(u.prehravac)
+        }
       }
       // stav prehrávača je celý v udalosti, ostatné údaje sa ním nemenia
       if (v.some((u) => !u.prehravac)) zmena()
