@@ -132,6 +132,10 @@ jobs:
           cp target/release/orchidea-skuska-prehravania.exe "$RUNNER_TEMP/karta/ORCHIDEA-skuska-karty.exe"
           printf 'commit %s\r\n' "${GITHUB_SHA::7}" > "$RUNNER_TEMP/karta/verzia.txt"
           (cd "$RUNNER_TEMP/karta" && sha256sum *.exe) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Beh programu na skúšku karty (počítač bez karty, dekóduje procesor)
+        if: inputs.skuska_karty
+        shell: pwsh
+        run: ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/karta/ORCHIDEA-skuska-karty.exe" "$env:RUNNER_TEMP/film/film.mkv" "$env:RUNNER_TEMP/vysledok-karta"
       - uses: actions/upload-artifact@v4
         if: inputs.skuska_karty
         with:

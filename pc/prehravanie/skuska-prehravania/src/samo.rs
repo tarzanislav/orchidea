@@ -149,6 +149,7 @@ impl Beh {
             s.upozornenie
         );
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
+        let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
         Ok(())
     }
 }
