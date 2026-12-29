@@ -10,8 +10,8 @@
 
 use super::dekoder::Dekoder;
 use super::grafika::Grafika;
-use crate::farby::{Hlbka, Matica, je_hdr10};
-use orchidea_farba::hdr::{Parametre, PrevodHdr};
+use crate::farby::{DruhHdr, Hlbka, Matica, hdr};
+use orchidea_farba::hdr::{Parametre, PrevodHdr, TabulkyHlg};
 use orchidea_hevc::PopisObrazu;
 use programy::Hodnoty;
 pub use programy::Kreslenie;
@@ -87,10 +87,10 @@ pub struct KresleneVideo {
     hdr: Option<Hdr>,
 }
 
-/// Prevod HDR10 na bežnú obrazovku pre jas, s akým bol film pripravený.
+/// Prevod HDR na bežnú obrazovku pre jas, s akým bol film pripravený.
 struct Hdr {
-    pre: Parametre,
-    /// PQ → svetlo, PQ najväčšej zložky → násobok
+    pre: (DruhHdr, Parametre),
+    /// signál → svetlo, najväčšia zložka → násobok
     tabulky: [Option<ID3D11ShaderResourceView>; 2],
     gamut: [[f32; 4]; 3],
 }
@@ -117,13 +117,16 @@ fn tabulka(g: &Grafika, hodnoty: &[f32]) -> Result<Option<ID3D11ShaderResourceVi
 }
 
 impl Hdr {
-    fn nove(g: &Grafika, pre: Parametre) -> Result<Self> {
-        let p = PrevodHdr::novy(&pre);
-        Ok(Self {
-            pre,
-            tabulky: [tabulka(g, p.tabulka_svetla())?, tabulka(g, p.tabulka_faktora())?],
-            gamut: p.matica().map(|[a, b, c]| [a, b, c, 0.0]),
-        })
+    fn nove(g: &Grafika, pre: (DruhHdr, Parametre)) -> Result<Self> {
+        let p = PrevodHdr::novy(&pre.1);
+        let tabulky = match pre.0 {
+            DruhHdr::Hdr10 => [tabulka(g, p.tabulka_svetla())?, tabulka(g, p.tabulka_faktora())?],
+            DruhHdr::Hlg => {
+                let t = TabulkyHlg::nove(&pre.1);
+                [tabulka(g, &t.scena)?, tabulka(g, &t.faktor)?]
+            }
+        };
+        Ok(Self { pre, tabulky, gamut: p.matica().map(|[a, b, c]| [a, b, c, 0.0]) })
     }
 }
 
@@ -202,10 +205,13 @@ impl KresleneVideo {
         (self.je_z_karty(), self.rozmer, self.hlbka) == (z_karty, rozmer, hlbka)
     }
 
-    /// Film HDR10 sa bude prevádzať na bežnú obrazovku z jasu, s akým bol pripravený.
-    pub fn nastav_hdr(&mut self, p: Parametre) -> Result<()> {
-        if self.hdr.as_ref().is_none_or(|h| h.pre != p) {
-            self.hdr = Some(Hdr::nove(&self.k.g, p)?);
+    /// Obraz v HDR sa bude prevádzať na bežnú obrazovku; `jas` = s akým bol film HDR10 pripravený, HLG ho má daný
+    /// normou.
+    pub fn priprav_hdr(&mut self, popis: &PopisObrazu, jas: Option<Parametre>) -> Result<()> {
+        let Some(druh) = hdr(popis) else { return Ok(()) };
+        let jas = jas.filter(|_| druh == DruhHdr::Hdr10).unwrap_or_default();
+        if self.hdr.as_ref().is_none_or(|h| h.pre != (druh, jas)) {
+            self.hdr = Some(Hdr::nove(&self.k.g, (druh, jas))?);
         }
         Ok(())
     }
@@ -284,10 +290,11 @@ impl KresleneVideo {
         popis: &PopisObrazu,
         pole: Option<Pole>,
     ) {
-        let hdr = self.hdr.as_ref().filter(|_| pole.is_none() && je_hdr10(popis));
-        let program = match (pole, hdr) {
+        let hdr = self.hdr.as_ref().filter(|h| pole.is_none() && hdr(popis) == Some(h.pre.0));
+        let program = match (pole, hdr.map(|h| h.pre.0)) {
             (Some(_), _) => &self.k.polia,
-            (None, Some(_)) => &self.k.hdr,
+            (None, Some(DruhHdr::Hdr10)) => &self.k.hdr10,
+            (None, Some(DruhHdr::Hlg)) => &self.k.hlg,
             (None, None) => &self.k.cela,
         };
         let predtym = self.predtym.as_ref().filter(|p| p.1).map(|p| p.0.pohlady[0].clone());

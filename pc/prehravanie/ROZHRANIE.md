@@ -176,8 +176,8 @@ p.prikaz(Prikaz::Pozastav(true));
   `obraz` (rozmer, bity, HDR), `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
 - **HDR10** sa prevádza na bežnú obrazovku podľa jasu, s akým bol film pripravený (z obrazu; bez údaja 1 000 cd/m²).
   Farby hovorí kontajner, a čo neuvádza, to obraz. V `udaje` je to pole
-  `obraz: {sirka, vyska, bitov, farby: "bezne|hdr10|hlg", jas}`; kým obraz nebol, `null`. HLG sa zatiaľ kreslí ako bežný
-  obraz.
+  `obraz: {sirka, vyska, bitov, farby: "bezne|hdr10|hlg", jas}`; kým obraz nebol, `null`. **HLG** (HDR z vysielania) sa prevádza
+  rovnako, jas mu dáva norma.
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
 - **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:

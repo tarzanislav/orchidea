@@ -8,7 +8,7 @@ use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
-use crate::farby::{HLG, Hlbka, je_hdr10, s_udajmi_suboru};
+use crate::farby::{DruhHdr, Hlbka, hdr, s_udajmi_suboru};
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
 use crate::vystup::{Farby, ObrazoveTitulky, Platno, Ukazane, Ukazovany};
@@ -197,9 +197,7 @@ impl Kresliar {
             None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
         };
         let v = self.video.insert(v);
-        if je_hdr10(&vlastnosti.popis) {
-            v.nastav_hdr(vlastnosti.hdr.unwrap_or_default())?;
-        }
+        v.priprav_hdr(&vlastnosti.popis, vlastnosti.hdr)?;
         match s {
             Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
             Snimka::Pamat(s) => {
@@ -288,10 +286,10 @@ impl Kresliar {
 }
 
 pub(super) fn ukazovany(v: &Vlastnosti) -> Ukazovany {
-    let farby = match v.popis.farby {
-        _ if je_hdr10(&v.popis) => Farby::Hdr10 { jas: v.hdr.unwrap_or_default().max_zdroja as u32 },
-        Some((_, HLG, _)) => Farby::Hlg,
-        _ => Farby::Bezne,
+    let farby = match hdr(&v.popis) {
+        Some(DruhHdr::Hdr10) => Farby::Hdr10 { jas: v.hdr.unwrap_or_default().max_zdroja as u32 },
+        Some(DruhHdr::Hlg) => Farby::Hlg,
+        None => Farby::Bezne,
     };
     let bitov = if v.hlbka == Hlbka::Desat { 10 } else { 8 };
     Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby }

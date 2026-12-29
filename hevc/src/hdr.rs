@@ -7,6 +7,9 @@
 //!   0,0001 cd/m²).
 //! - **ITU-T H.265** D.2.35 / D.3.35 – *content light level information* (typ SEI 144): `max_content_light_level`
 //!   a `max_pic_average_light_level` (u16, cd/m²).
+//! - **ITU-T H.265** (správa typ 147) – *alternative transfer characteristics*: `preferred_transfer_characteristics`
+//!   (u8). Vysielanie HLG (ETSI TS 101 154, HLG10) má vo VUI prenos 14, aby ho ukázali aj staré prijímače, a skutočný
+//!   prenos 18 je až tu.
 //! - **ITU-T H.265** D.2.6 + **ITU-T T.35** – *user data registered* (typ SEI 4): HDR10+ (SMPTE ST 2094-40) má
 //!   kód krajiny 0xB5, kód poskytovateľa 0x003C, `provider_oriented_code` 0x0001 a `application_identifier` 4.
 //! - **CTA-861-H** §6.9 – *Dynamic Range and Mastering InfoFrame* (typ 0x87, verzia 1, dĺžka 26): PB1 = EOTF
@@ -27,6 +30,9 @@ pub const SEI_T35: u32 = 4;
 pub const SEI_MASTERING: u32 = 137;
 /// Typ SEI: content light level information.
 pub const SEI_SVETLO_OBSAHU: u32 = 144;
+
+/// Typ SEI: alternative transfer characteristics.
+pub const SEI_PRENOS: u32 = 147;
 
 /// Statické metadáta HDR v jednotkách SEI (H.265).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,6 +55,8 @@ pub struct MetadataSei {
     pub svetlo: bool,
     /// Bola v toku správa HDR10+ (ST 2094-40).
     pub hdr10plus: bool,
+    /// `preferred_transfer_characteristics` – skutočný prenos, keď je vo VUI náhradný pre staré prijímače.
+    pub prenos: Option<u8>,
 }
 
 fn u16_be(b: &[u8], i: usize) -> u16 {
@@ -77,6 +85,7 @@ impl MetadataSei {
                 self.max_fall = u16_be(obsah, 2);
                 self.svetlo = true;
             }
+            SEI_PRENOS => self.prenos = obsah.first().copied().or(self.prenos),
             SEI_T35 if je_hdr10plus(obsah) => self.hdr10plus = true,
             _ => {}
         }
@@ -133,6 +142,16 @@ impl MetadataSei {
             }
         }
         m
+    }
+
+    /// Popis obrazu z VUI so skutočným prenosom.
+    pub fn popis(&self, vui: Option<&crate::parametre::Vui>) -> crate::PopisObrazu {
+        let mut p = crate::PopisObrazu::z_vui(vui);
+        if let Some(prenos) = self.prenos {
+            let (zakladne, _, matica) = p.farby.unwrap_or((2, 2, 2));
+            p.farby = Some((zakladne, prenos, matica));
+        }
+        p
     }
 
     /// Má tok aspoň jednu statickú správu (137 alebo 144)?
@@ -379,6 +398,19 @@ mod testy {
         ab.extend([0, 0, 1]);
         ab.extend(&sei);
         assert_eq!(MetadataSei::z_konfiguracie(&ab), m);
+    }
+
+    #[test]
+    fn skutocny_prenos_hlg() {
+        use crate::parametre::Vui;
+        let vui = Vui { farby: Some((9, 14, 9)), ..Vui::default() };
+        let mut m = MetadataSei::default();
+        assert_eq!(m.popis(Some(&vui)).farby, Some((9, 14, 9)));
+        assert!(m.pridaj_nal(&[39 << 1, 1, 147, 1, 18, 0x80]));
+        assert_eq!(m.popis(Some(&vui)).farby, Some((9, 18, 9)));
+        assert_eq!(m.popis(None).farby, Some((2, 18, 2)));
+        m.pridaj_spravu(SEI_PRENOS, &[]);
+        assert_eq!(m.prenos, Some(18), "prázdna správa nič nemení");
     }
 
     #[test]

@@ -98,7 +98,7 @@ pub enum Farby {
     Bezne,
     /// prevádza sa na bežnú obrazovku; `jas` = najväčší jas, s akým bol film pripravený, v cd/m²
     Hdr10 { jas: u32 },
-    /// HDR z vysielania, kreslí sa zatiaľ ako bežný obraz
+    /// HDR z vysielania; tiež sa prevádza na bežnú obrazovku
     Hlg,
 }
 

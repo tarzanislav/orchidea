@@ -17,6 +17,10 @@
 //! Vzorce BT.2390 sú napísané podľa verejného textu správy, ktorý v repozitári nemáme – zhodu s textom treba overiť
 //! (hypotéza); vlastnosti, ktoré správa sľubuje (identita pod kolenom, hladké koleno, koniec na maxime cieľa), sa
 //! skúšajú.
+//!
+//! **HLG → SDR** (HDR z vysielania, ITU-R BT.2100): signál → svetlo scény → svetlo obrazovky s menovitým jasom
+//! 1000 cd/m² (OOTF, gama 1,2) a odtiaľ rovnako ako HDR10, od kroku 2. Prechod cez takú obrazovku je spôsob, ktorým
+//! správa ITU-R BT.2408 prevádza HLG na PQ, ten istý program preto vyzerá v oboch rovnako.
 
 use crate::matica::{self, M3, V3};
 use crate::prenos::Prenos;
@@ -27,6 +31,10 @@ use orchidea_jadro::matematika::mocnina;
 pub const BIELA_SDR_CD_M2: f64 = 203.0;
 /// Jas masteringu, keď video metadáta nemá (bežná hodnota HDR10).
 pub const PREDVOLENY_JAS_ZDROJA: f64 = 1000.0;
+
+/// Menovitý najväčší jas obrazovky HLG v cd/m² a gama jej OOTF (ITU-R BT.2100).
+pub const JAS_HLG_CD_M2: f64 = 1000.0;
+const GAMA_HLG: f64 = 1.2;
 
 /// Parametre prevodu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,7 +147,27 @@ pub fn do_gamutu(c: V3) -> V3 {
 
 /// Presný prevod jedného bodu: R′G′B′ PQ (BT.2020, 0–1) → R′G′B′ BT.1886 (BT.709, 0–1).
 pub fn bod(rgb_pq: V3, e: &Eetf, p: &Parametre, m: &M3) -> V3 {
-    let lin = rgb_pq.map(z_pq);
+    svetlo_na_sdr(rgb_pq.map(z_pq), e, p, m)
+}
+
+/// Presný prevod jedného bodu HLG; `e` a `p` sú pre zdroj s jasom [`JAS_HLG_CD_M2`].
+pub fn bod_hlg(rgb_hlg: V3, e: &Eetf, p: &Parametre, m: &M3) -> V3 {
+    svetlo_na_sdr(hlg_na_svetlo(rgb_hlg), e, p, m)
+}
+
+/// R′G′B′ HLG (BT.2020, 0–1) → svetlo obrazovky v cd/m².
+pub fn hlg_na_svetlo(rgb: V3) -> V3 {
+    let scena = rgb.map(|v| Prenos::Hlg.do_linearneho(v.clamp(0.0, 1.0)));
+    let y = KR_2020 * scena[0] + (1.0 - KR_2020 - KB_2020) * scena[1] + KB_2020 * scena[2];
+    if y <= 0.0 {
+        return [0.0; 3];
+    }
+    let k = JAS_HLG_CD_M2 * mocnina(y, GAMA_HLG - 1.0);
+    scena.map(|x| x * k)
+}
+
+/// Svetlo v cd/m² (BT.2020) → R′G′B′ BT.1886 (BT.709, 0–1).
+fn svetlo_na_sdr(lin: V3, e: &Eetf, p: &Parametre, m: &M3) -> V3 {
     let najv = lin[0].max(lin[1]).max(lin[2]);
     if najv <= 0.0 {
         return [0.0; 3];
@@ -201,6 +229,32 @@ pub struct PrevodHdr {
 
 const KROKOV: usize = 4096;
 const GAMA: usize = 65536;
+
+/// Jednorozmerné tabuľky pre shader GPU, obe `KROKOV + 1` hodnôt rovnomerne 0–1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabulkyHlg {
+    /// signál HLG → svetlo scény 0–1
+    pub scena: Vec<f32>,
+    /// štvrtá odmocnina najväčšej zložky svetla obrazovky (0–1, 1 = [`JAS_HLG_CD_M2`]) → násobok na svetlo SDR 0–1.
+    /// Odmocnina dá viac krokov tmavým miestam, kde ich oko rozozná.
+    pub faktor: Vec<f32>,
+}
+
+impl TabulkyHlg {
+    pub fn nove(p: &Parametre) -> Self {
+        let e = Eetf::nova(p);
+        let krok = |i: usize| i as f64 / KROKOV as f64;
+        let faktor = |i: usize| {
+            // v nule platí to isté čo tesne nad ňou, inak by sa medzi krokmi stratili najtmavšie miesta
+            let l = JAS_HLG_CD_M2 * mocnina(krok(i.max(1)), 4.0);
+            (z_pq(e.aplikuj(pq(l))) / l / p.biela_sdr * JAS_HLG_CD_M2) as f32
+        };
+        Self {
+            scena: (0..=KROKOV).map(|i| Prenos::Hlg.do_linearneho(krok(i)) as f32).collect(),
+            faktor: (0..=KROKOV).map(faktor).collect(),
+        }
+    }
+}
 
 impl PrevodHdr {
     pub fn novy(p: &Parametre) -> PrevodHdr {
@@ -322,6 +376,53 @@ mod skusky {
         assert!((pq(203.0) - 0.5807).abs() < 1e-3, "{}", pq(203.0));
         assert!((pq(1000.0) - 0.7518).abs() < 1e-3, "{}", pq(1000.0));
         assert!((pq(10_000.0) - 1.0).abs() < 1e-9);
+    }
+
+    /// Menovité úrovne z ITU-R BT.2408 (tabuľka 1): signál HLG a jas na obrazovke s 1000 cd/m². Správa ich uvádza
+    /// v celých percentách, jas preto sedí len na pol percenta signálu.
+    #[test]
+    fn urovne_hlg() {
+        for (signal, jas) in [(0.38, 26.0), (0.71, 162.0), (0.73, 179.0), (0.75, 203.0), (1.0, 1000.0)] {
+            let l = |s: f64| hlg_na_svetlo([s; 3])[0];
+            assert!(
+                l(signal - 0.005) <= jas && jas <= l(signal + 0.005) + 0.5,
+                "{signal}: {} nie {jas}",
+                l(signal)
+            );
+        }
+        assert_eq!(hlg_na_svetlo([0.0; 3]), [0.0; 3]);
+        // sýta modrá je tmavšia než biela s rovnakým signálom
+        let modra = hlg_na_svetlo([0.0, 0.0, 1.0]);
+        assert!(modra[0] == 0.0 && (500.0..700.0).contains(&modra[2]), "{modra:?}");
+    }
+
+    /// Ten istý obraz v HLG a v PQ (cez obrazovku s 1000 cd/m²) dá rovnaký výsledok.
+    #[test]
+    fn hlg_ako_hdr10() {
+        let p = Parametre::default();
+        let (e, m, t) = (Eetf::nova(&p), matica_2020_709(), TabulkyHlg::nove(&p));
+        let z_tabulky = |t: &[f32], x: f64| {
+            let x = x * KROKOV as f64;
+            let i = (x as usize).min(KROKOV - 1);
+            let (a, b) = (f64::from(t[i]), f64::from(t[i + 1]));
+            a + (b - a) * (x - i as f64)
+        };
+        for i in 0..1000u32 {
+            let rgb = [i * 7 % 101, i * 37 % 101, i * 59 % 101].map(|v| f64::from(v) / 100.0);
+            let treba = bod_hlg(rgb, &e, &p, &m);
+            let l = hlg_na_svetlo(rgb);
+            let ako_pq = bod(l.map(pq), &e, &p, &m);
+            // výpočet, aký robí shader
+            let s = rgb.map(|v| z_tabulky(&t.scena, v));
+            let y = KR_2020 * s[0] + (1.0 - KR_2020 - KB_2020) * s[1] + KB_2020 * s[2];
+            let s = s.map(|x| x * mocnina(y, 0.2));
+            let f = z_tabulky(&t.faktor, mocnina(s[0].max(s[1]).max(s[2]), 0.25));
+            let z_tabuliek = do_gamutu(matica::aplikuj(&m, s.map(|x| x * f))).map(|c| mocnina(c, 1.0 / 2.4));
+            for c in 0..3 {
+                assert!((treba[c] - ako_pq[c]).abs() < 1e-6, "{rgb:?}: {treba:?} {ako_pq:?}");
+                assert!((treba[c] - z_tabuliek[c]).abs() < 0.3 / 255.0, "{rgb:?}: {treba:?} {z_tabuliek:?}");
+            }
+        }
     }
 
     #[test]

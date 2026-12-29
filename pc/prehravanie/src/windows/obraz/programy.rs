@@ -77,10 +77,11 @@ float4 bod(float4 poloha : SV_Position) : SV_Target {
 }
 ";
 
-/// HDR10 na bežnú obrazovku; výpočet a tabuľky sú z `farba::hdr`, tu je len ich použitie.
+/// HDR na bežnú obrazovku; výpočet a tabuľky sú z `farba::hdr`, tu je len ich použitie. Druhá časť je v [`HDR10`]
+/// alebo [`HLG`].
 const HDR: &str = r"
-Texture1D<float> svetlo : register(t3);  // PQ na cd/m2
-Texture1D<float> faktor : register(t4);  // PQ najvacsej zlozky na nasobok jasu
+Texture1D<float> svetlo : register(t3);  // signal na svetlo
+Texture1D<float> faktor : register(t4);  // najvacsia zlozka na nasobok jasu
 
 float z_tabulky(Texture1D<float> t, float e) {
     float x = saturate(e) * 4096;
@@ -88,11 +89,12 @@ float z_tabulky(Texture1D<float> t, float e) {
     return lerp(t.Load(int2(i, 0)), t.Load(int2(i + 1, 0)), x - i);
 }
 
+// svetlo pre beznu obrazovku (1 = biela) v BT.2020
+float3 na_sdr(float3 signal);
+
 float4 bod(float4 poloha : SV_Position) : SV_Target {
     float2 u = zaciatok + poloha.xy * mierka;
-    float3 e = saturate(rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby)).rgb);
-    float3 l = float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b))
-        * z_tabulky(faktor, max(e.r, max(e.g, e.b)));
+    float3 l = na_sdr(saturate(rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby)).rgb));
     float3 c = float3(dot(gamut_r.rgb, l), dot(gamut_g.rgb, l), dot(gamut_b.rgb, l));
     // farby mimo BT.709: prilis svetla sa stmavi, zaporna sa odsyti k jasu
     c /= max(1, max(c.r, max(c.g, c.b)));
@@ -100,6 +102,23 @@ float4 bod(float4 poloha : SV_Position) : SV_Target {
     float najmensia = min(c.r, min(c.g, c.b));
     float t = najmensia < 0 && y > najmensia ? y / (y - najmensia) : 1;
     return float4(pow(saturate(y + t * (c - y)), 1 / 2.4), 1);
+}
+";
+
+/// Signál PQ: svetlo v cd/m², násobok podľa signálu najväčšej zložky.
+const HDR10: &str = r"
+float3 na_sdr(float3 e) {
+    return float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b))
+        * z_tabulky(faktor, max(e.r, max(e.g, e.b)));
+}
+";
+
+/// Signál HLG: svetlo scény, z neho svetlo obrazovky (gama 1,2 podľa jasu), násobok podľa jeho štvrtej odmocniny.
+const HLG: &str = r"
+float3 na_sdr(float3 e) {
+    float3 s = float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b));
+    s *= pow(saturate(dot(s, float3(0.2627, 0.6780, 0.0593))), 0.2);
+    return s * z_tabulky(faktor, sqrt(sqrt(max(s.r, max(s.g, s.b)))));
 }
 ";
 
@@ -126,7 +145,8 @@ pub struct Kreslenie {
     pub(super) g: Grafika,
     pub(super) cela: Program,
     pub(super) polia: Program,
-    pub(super) hdr: Program,
+    pub(super) hdr10: Program,
+    pub(super) hlg: Program,
     pub(super) hodnoty: ID3D11Buffer,
     pub(super) vzorkovac: ID3D11SamplerState,
 }
@@ -148,7 +168,8 @@ impl Kreslenie {
             g: g.clone(),
             cela: shader::program(g, &format!("{HODNOTY}{CELA}"))?,
             polia: shader::program(g, &format!("{HODNOTY}{POLIA}"))?,
-            hdr: shader::program(g, &format!("{HODNOTY}{HDR}"))?,
+            hdr10: shader::program(g, &format!("{HODNOTY}{HDR}{HDR10}"))?,
+            hlg: shader::program(g, &format!("{HODNOTY}{HDR}{HLG}"))?,
             hodnoty: shader::hodnoty::<Hodnoty>(g)?,
             vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
         })
