@@ -71,7 +71,7 @@ impl Riadenie {
             let id = self.most_stanica(k).ok().map(|i| self.stanice[i].id);
             let (v, nacitava) = if self.ucet.is_none() {
                 let r = self.program_bez_iptv().and_then(|o| o.relacie(k.strip_prefix('v')?));
-                (r.map(|v| z_programu(&v)).unwrap_or_default(), false)
+                (r.map(z_programu).unwrap_or_default(), false)
             } else if let Some(v) = self.program_tv.get(k).map(|v| z_programu(v)).filter(|v| !v.is_empty()) {
                 (v, false)
             } else if let Some(id) = id {

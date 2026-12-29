@@ -283,6 +283,8 @@ struct Stav {
     siet: Option<crate::siet::SietOrchidea>,
     /// obrázky, ktoré sa nepodarilo stiahnuť, a kedy
     nepodarene: HashMap<String, i64>,
+    /// kedy sa pre Živú TV bral krátky program stanice
+    prave_bezi: HashMap<u64, i64>,
 }
 
 impl Stav {
@@ -404,6 +406,11 @@ impl Stav {
             }
             Poziadavka::PraveBezi(id) => {
                 let Some(k) = self.katalog.as_mut() else { return Vec::new() };
+                // okno sa mohlo spýtať znova, kým bola odpoveď na ceste
+                if self.prave_bezi.get(&id).is_some_and(|kedy| (0..60).contains(&(teraz - kedy))) {
+                    return Vec::new();
+                }
+                self.prave_bezi.insert(id, teraz);
                 // stanica bez programu je prázdny zoznam, znova sa na ňu okno spýta až po čase
                 vec![Odpoved::PraveBezi(id, k.kratky_program(id).unwrap_or_default())]
             }
@@ -451,6 +458,7 @@ impl Stav {
                     k.obnov_vsetko();
                 }
                 self.program.clear();
+                self.prave_bezi.clear();
                 Vec::new()
             }
         }
@@ -540,6 +548,7 @@ impl Pracovnik {
             historia: HistoriaProgramu::vedla_pamate(pamat),
             mena: HashMap::new(),
             nepodarene: HashMap::new(),
+            prave_bezi: HashMap::new(),
             siet: None,
         };
         let f = fronta.clone();
