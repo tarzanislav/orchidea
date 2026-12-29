@@ -3,8 +3,11 @@ name: Zostavenie a skúšky
 on:
   push:
     # zmena len v dokumentoch nespúšťa celé zostavenie (charta a zdroje majú vlastný postup)
+    # prehrávanie pre Windows (vlastný pracovný priestor) overuje pc-prehravanie.yml
     paths-ignore:
       - "**.md"
+      - "pc/prehravanie/**"
+      - ".github/workflows/pc-prehravanie.yml"
   pull_request:
   # A H286: 32-bit zmrazený (.github/orchidea-32bit.txt) – kanárik ARMv6/ARMv7 ručne alebo raz za týždeň
   workflow_dispatch:

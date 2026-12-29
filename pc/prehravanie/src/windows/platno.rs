@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **Plátno prehrávača**: snímku z dekodéra nakreslí do plochy pod stránkou a odovzdá obrazovke.
+
+use super::budik::{HlasenieStraty, Zvonec};
+use super::grafika::Grafika;
+use super::karta::{SnimkaKarty, Vlastnosti};
+use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
+use super::plocha::Plocha;
+use super::titulky::KresleneTitulky;
+use crate::dekodovanie::Pozicana;
+use crate::farby::{Hlbka, je_hdr10};
+use crate::softver::SnimkaPamate;
+use crate::umiestnenie::zobrazeny_rozmer;
+use crate::vystup::{ObrazoveTitulky, Platno, Ukazane};
+use orchidea_farba::prekladanie::{self, Rovina};
+use orchidea_hevc::PopisObrazu;
+use std::sync::{Arc, Mutex, PoisonError};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, IDXGIFactory2, IDXGISwapChain2};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::{Error, Result};
+
+/// Najviac toľko sa čaká, kým obrazovka prevezme predošlé snímky; potom sa skúsi pri ďalšej obnove.
+const CAKANIE_MS: u32 = 4;
+
+/// Ako často sa pri kreslení procesorom pozrieť, či nepribudla grafická karta.
+const OVERIT_KARTY_NS: i64 = 2_000_000_000;
+
+/// Snímka z jedného z dekodérov.
+pub enum Snimka {
+    Karta(SnimkaKarty),
+    Pamat(SnimkaPamate),
+}
+
+impl From<SnimkaKarty> for Snimka {
+    fn from(s: SnimkaKarty) -> Self {
+        Self::Karta(s)
+    }
+}
+
+impl From<SnimkaPamate> for Snimka {
+    fn from(s: SnimkaPamate) -> Self {
+        Self::Pamat(s)
+    }
+}
+
+impl Snimka {
+    fn vlastnosti(&self) -> Vlastnosti {
+        match self {
+            Self::Karta(s) => s.vlastnosti,
+            Self::Pamat(s) => Vlastnosti {
+                okno: [0, 0, s.sirka, s.vyska],
+                popis: s.popis,
+                hlbka: Hlbka::Osem,
+                horne_skor: s.polia,
+                hdr: None,
+            },
+        }
+    }
+}
+
+/// Karta, na ktorej sa práve kreslí; po strate starej ju plátno vymení a nový dekodér dostane už túto.
+#[derive(Clone)]
+pub struct SpolocnaGrafika(Arc<Mutex<Grafika>>);
+
+impl SpolocnaGrafika {
+    pub fn nova(g: Grafika) -> Self {
+        Self(Arc::new(Mutex::new(g)))
+    }
+
+    pub fn teraz(&self) -> Grafika {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+pub struct PlatnoPlochy {
+    grafika: SpolocnaGrafika,
+    plocha: Arc<Plocha>,
+    /// zazvoní, keď karta zmizne aj počas pauzy
+    zvonec: Zvonec,
+    /// `None` = karta zmizla a nová ešte nie je
+    kresli: Option<Kresliar>,
+    /// kedy sa naposledy zisťovalo, či nepribudla karta
+    overene_ns: i64,
+    /// vyžiadaná obnova bez skutočnej straty karty (skúška)
+    vynutene: bool,
+    /// tvar obrazu z kontajnera, keď ho má; inak platí tvar bodu z videa
+    tvar: Option<(u32, u32)>,
+}
+
+/// Všetko, čo žije na jednej karte.
+struct Kresliar {
+    g: Grafika,
+    /// zoznam kariet, z ktorého je táto; systém povie, keď sa zmenil
+    tovaren: IDXGIFactory2,
+    strata: Option<HlasenieStraty>,
+    plocha: Arc<Plocha>,
+    retaz: IDXGISwapChain2,
+    /// obrazovka môže prevziať ďalšiu snímku
+    volno: HANDLE,
+    /// voľné miesto je už zabraté, ale snímka sa doň ešte nedala
+    zabrate: bool,
+    kreslenie: Kreslenie,
+    titulky: KresleneTitulky,
+    video: Option<KresleneVideo>,
+    ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
+    /// rozmer a tvar, ktoré plocha už pozná; pýtať sa jej pri každej snímke by znamenalo čakať na vlákno okna
+    miesto: Option<[(u32, u32); 2]>,
+    /// čo sa má nakresliť ako druhé pole poslednej snímky
+    druhe: Option<(Pole, [u32; 4], PopisObrazu)>,
+}
+
+impl PlatnoPlochy {
+    pub fn nove(grafika: SpolocnaGrafika, plocha: Arc<Plocha>, zvonec: Zvonec) -> Result<Self> {
+        let kresli = Some(Kresliar::novy(&grafika.teraz(), plocha.clone(), &zvonec)?);
+        Ok(Self { grafika, plocha, zvonec, kresli, overene_ns: 0, vynutene: false, tvar: None })
+    }
+
+    pub fn nastav_tvar(&mut self, tvar: Option<(u32, u32)>) {
+        self.tvar = tvar.filter(|t| t.0 > 0 && t.1 > 0);
+    }
+
+    /// Pri najbližšom kroku vytvorí obraz znova, akoby karta zmizla.
+    pub fn vynut_obnovu(&mut self) {
+        self.vynutene = true;
+    }
+
+    fn vytvor_znova(&mut self) -> Result<()> {
+        // najprv pustiť staré: okno unesie len jednu vrstvu a jednu reťaz snímok
+        let stara = self.kresli.take().map(|k| k.g.clone());
+        self.plocha.zahod();
+        if let Some(g) = stara {
+            // karta uvoľňuje s oneskorením, toto ju popoženie
+            // SAFETY: platné zariadenie, hoci možno stratené
+            unsafe { g.kontext.Flush() };
+        }
+        let g = Grafika::nova()?;
+        self.plocha.obnov(&g)?;
+        self.kresli = Some(Kresliar::novy(&g, self.plocha.clone(), &self.zvonec)?);
+        *self.grafika.0.lock().unwrap_or_else(PoisonError::into_inner) = g;
+        self.vynutene = false;
+        Ok(())
+    }
+}
+
+impl Kresliar {
+    fn novy(g: &Grafika, plocha: Arc<Plocha>, zvonec: &Zvonec) -> Result<Self> {
+        let (kreslenie, titulky) = (Kreslenie::nove(g)?, KresleneTitulky::nove(g)?);
+        let (tovaren, retaz) = (g.tovaren()?, plocha.retaz()?);
+        // SAFETY: reťaz má príznak čakania; objekt patrí nám a zatvorí sa v Drop
+        let volno = unsafe { retaz.GetFrameLatencyWaitableObject() };
+        Ok(Self {
+            g: g.clone(),
+            tovaren,
+            // staršie Windows hlásenie nemajú; strata sa potom zistí pri ďalšej snímke
+            strata: zvonec.pri_strate(g).ok(),
+            plocha,
+            retaz,
+            volno,
+            zabrate: false,
+            kreslenie,
+            titulky,
+            video: None,
+            ciel: None,
+            miesto: None,
+            druhe: None,
+        })
+    }
+
+    fn nahraj(&mut self, s: &Snimka, prekladana: bool) -> Result<()> {
+        let (kartou, rozmer) = match s {
+            Snimka::Karta(s) => (true, (s.karta.zadanie().sirka, s.karta.zadanie().vyska)),
+            Snimka::Pamat(s) => (false, (s.sirka, s.vyska)),
+        };
+        let vlastnosti = s.vlastnosti();
+        let hlbka = vlastnosti.hlbka;
+        let v = match self.video.take().filter(|v| v.sedi(kartou, rozmer, hlbka)) {
+            Some(v) => v,
+            None if kartou => KresleneVideo::z_karty(&self.kreslenie, rozmer, hlbka)?,
+            None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
+        };
+        let v = self.video.insert(v);
+        if let Some(h) = vlastnosti.hdr.filter(|_| je_hdr10(&vlastnosti.popis)) {
+            v.nastav_hdr(h)?;
+        }
+        match s {
+            Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
+            Snimka::Pamat(s) => {
+                let krok = s.krok();
+                match s.polia.filter(|_| !prekladana) {
+                    None => {
+                        let r = Roviny { jas: s.jas(), krok_jasu: krok, farba: s.farba(), krok_farby: krok };
+                        v.nahraj_z_pamate(r, prekladana)
+                    }
+                    // bez grafickej karty: jedno pole rozloží procesor, je to oveľa lacnejšie než program karty
+                    Some(horne_skor) => {
+                        let pole = prekladanie::poradie(horne_skor)[0];
+                        let rozloz = |vzorky, vyska| {
+                            prekladanie::bob(&Rovina { vzorky, sirka: krok, vyska, krok }, pole)
+                        };
+                        let vyska = s.vyska as usize;
+                        let (jas, farba) = (rozloz(s.jas(), vyska), rozloz(s.farba(), vyska.div_ceil(2)));
+                        v.nahraj_z_pamate(
+                            Roviny { jas: &jas, krok_jasu: krok, farba: &farba, krok_farby: krok },
+                            false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fn priprav_ciel(
+        &mut self,
+        rozmer: (u32, u32),
+        popis: &PopisObrazu,
+        tvar: Option<(u32, u32)>,
+    ) -> Result<()> {
+        if self.ciel.as_ref().is_none_or(|c| c.1 != rozmer) {
+            // reťaz sa dá zväčšiť, až keď jej snímku nikto nedrží, ani v odložených príkazoch karty
+            self.ciel = None;
+            // SAFETY: odpojí ciele a dokončí príkazy vlastného zariadenia
+            unsafe {
+                self.g.kontext.OMSetRenderTargets(None, None);
+                self.g.kontext.Flush();
+            }
+        }
+        let zobrazene = tvar.unwrap_or_else(|| zobrazeny_rozmer(rozmer, popis.pomer_stran));
+        if self.miesto != Some([rozmer, zobrazene]) {
+            self.plocha.zmen_video(rozmer, zobrazene)?;
+            self.miesto = Some([rozmer, zobrazene]);
+        }
+        if self.ciel.is_none() {
+            let mut c = None;
+            // SAFETY: nultá snímka je v D3D11 vždy tá, do ktorej sa práve kreslí
+            unsafe {
+                let t: ID3D11Texture2D = self.retaz.GetBuffer(0)?;
+                self.g.zariadenie.CreateRenderTargetView(&t, None, Some(&mut c))?;
+            }
+            self.ciel = Some((c.ok_or_else(Error::empty)?, rozmer));
+        }
+        Ok(())
+    }
+
+    /// Nakreslí poslednú prevzatú snímku a odovzdá ju obrazovke.
+    fn odovzdaj(
+        &mut self,
+        okno: [u32; 4],
+        popis: &PopisObrazu,
+        pole: Option<Pole>,
+        tvar: Option<(u32, u32)>,
+    ) -> Result<()> {
+        self.priprav_ciel((okno[2], okno[3]), popis, tvar)?;
+        if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
+            v.kresli(c, okno, popis, pole);
+            self.titulky.kresli(c, (okno[2], okno[3]));
+        }
+        // SAFETY: platná reťaz
+        unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };
+        self.zabrate = false;
+        Ok(())
+    }
+
+    /// Môže obrazovka prevziať ďalšiu snímku?
+    fn volno(&mut self) -> bool {
+        // SAFETY: vlastný platný objekt, krátke čakanie
+        self.zabrate =
+            self.zabrate || unsafe { WaitForSingleObject(self.volno, CAKANIE_MS) } == WAIT_OBJECT_0;
+        self.zabrate
+    }
+}
+
+fn chyba(e: Error) -> String {
+    format!("obraz sa nedá nakresliť: {e}")
+}
+
+impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
+    fn ukaz(&mut self, s: &Pozicana<Snimka>) -> std::result::Result<Ukazane, String> {
+        let Some(s) = s.snimka() else { return Ok(Ukazane::Cela) };
+        let Some(k) = &mut self.kresli else { return Ok(Ukazane::Nie) };
+        if !k.volno() {
+            return Ok(Ukazane::Nie);
+        }
+        // polia rozkladá program karty; keď karta nie je, dvojnásobok snímok by procesor nestihol
+        let Vlastnosti { okno, popis, horne_skor, .. } = s.vlastnosti();
+        let pole =
+            horne_skor.filter(|_| !k.g.softverova).map(|horne| if horne { Pole::Horne } else { Pole::Dolne });
+        k.nahraj(s, pole.is_some()).map_err(chyba)?;
+        k.odovzdaj(okno, &popis, pole, self.tvar).map_err(chyba)?;
+        k.druhe = pole.map(|p| (p.druhe(), okno, popis));
+        Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
+    }
+
+    fn ukaz_druhe_pole(&mut self) -> std::result::Result<bool, String> {
+        let Some((k, (pole, okno, popis))) = self.kresli.as_mut().and_then(|k| k.druhe.map(|d| (k, d)))
+        else {
+            return Ok(true);
+        };
+        if !k.volno() {
+            return Ok(false);
+        }
+        k.druhe = None;
+        k.odovzdaj(okno, &popis, Some(pole), self.tvar).map_err(chyba)?;
+        Ok(true)
+    }
+
+    fn obrazove_titulky(&mut self, t: ObrazoveTitulky) {
+        // bez titulkov sa film dá pozerať ďalej
+        if let Some(k) = &mut self.kresli {
+            let _ = k.titulky.nastav(&t);
+        }
+    }
+
+    fn zmizla(&mut self, t: i64) -> bool {
+        let Some(k) = &self.kresli else { return true };
+        // SAFETY: platné zariadenie
+        if self.vynutene || unsafe { k.g.zariadenie.GetDeviceRemovedReason() }.is_err() {
+            return true;
+        }
+        // kreslí procesor (napríklad počas výmeny ovládača): keď pribudne karta, prejsť na ňu
+        if !k.g.softverova || (t - self.overene_ns).abs() < OVERIT_KARTY_NS {
+            return false;
+        }
+        self.overene_ns = t;
+        // SAFETY: platné rozhranie
+        !unsafe { k.tovaren.IsCurrent() }.as_bool()
+    }
+
+    fn obnov(&mut self) -> std::result::Result<(), String> {
+        self.vytvor_znova().map_err(chyba)
+    }
+}
+
+impl Drop for Kresliar {
+    fn drop(&mut self) {
+        // hlásenie straty sa ruší, kým zariadenie ešte je
+        self.strata = None;
+        self.ciel = None;
+        // SAFETY: vlastné objekty, zatvárajú sa raz; reťaz snímok zanikne až po dokončení odložených príkazov
+        unsafe {
+            self.g.kontext.ClearState();
+            self.g.kontext.Flush();
+            let _ = CloseHandle(self.volno);
+        }
+    }
+}

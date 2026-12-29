@@ -225,6 +225,7 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
     let mut jazyk = None;
     let mut kodek_deskriptora = None;
     let mut kanalov_opus = None;
+    let mut teletext = Vec::new();
     let mut i = 0;
     let d = &t.deskriptory;
     while i + 2 <= d.len() {
@@ -243,6 +244,7 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
             0x7C => kodek_deskriptora = Some(Kodek::Aac),
             0x56 => {
                 kodek_deskriptora = Some(Kodek::Neznamy("teletext".into()));
+                teletext = obsah.to_vec();
                 // H464: deskriptor teletextu (EN 300 468 6.2.43) začína kódom jazyka ISO 639 prvej stránky
                 if jazyk.is_none() && n >= 3 && obsah[..3].iter().all(|c| c.is_ascii_alphabetic()) {
                     jazyk = Some(String::from_utf8_lossy(&obsah[..3]).to_ascii_lowercase());
@@ -285,6 +287,10 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
     };
     let mut s = Stopa::nova(t.pid as u64, kodek, zakladna_90k());
     s.jazyk = jazyk;
+    if s.je_teletext() {
+        // zoznam strán (jazyk, druh, číslo): z neho sa vie, či a kde sú titulky
+        s.konfiguracia = teletext;
+    }
     if s.kodek == Kodek::Opus {
         let k = kanalov_opus.filter(|&k| (1..=8).contains(&k)).unwrap_or(2);
         s.konfiguracia = opus_hlavicka(k);

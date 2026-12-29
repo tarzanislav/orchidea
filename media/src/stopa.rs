@@ -221,6 +221,16 @@ pub struct Stopa {
 }
 
 impl Stopa {
+    /// Teletext z vysielania; `konfiguracia` je telo jeho deskriptora (jazyk, druh a číslo každej strany).
+    pub fn je_teletext(&self) -> bool {
+        matches!(&self.kodek, Kodek::Neznamy(n) if n == "teletext")
+    }
+
+    /// Dá sa zvoliť ako titulky? Teletext je popri stranách s textom aj ich nosič, preto má vlastný druh.
+    pub fn su_titulky(&self) -> bool {
+        self.druh == DruhStopy::Titulky || self.je_teletext()
+    }
+
     /// Nová stopa s predvolenými údajmi (druh podľa kodeku).
     pub fn nova(cislo: u64, kodek: Kodek, zakladna: Zlomok) -> Stopa {
         Stopa {

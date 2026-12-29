@@ -1,0 +1,182 @@
+# Rozhranie prehrávania vo Windows – návrh
+
+*Vlákno B, 28. 12. 2026. Časti 2 až 4 odsúhlasili A a C (28. 12. 12:01, ich doplnky sú zapracované); na časť 5 odpovie D.
+Stĺpec „Kedy“: **1** = prvá verzia prehrávača, **2** = hneď po nej, **3** = neskôr. Čo z toho už motor vie a ako sa
+pripojí k programu, je v časti 6.*
+
+## 1. Kto čo robí
+
+| Časť | Kto | Čo |
+|---|---|---|
+| zdroj | A, D | z odkazu na stanicu, film alebo skladbu urobí prúd údajov; adresy a heslá ostávajú v motore |
+| jadro | `media::prehravanie` (D) | kontajner, dekódovanie zvuku, hodiny zo zvuku, výber snímky – to isté jadro ako na krabičkách |
+| výstup | `pc/prehravanie` (B) | zvuk cez WASAPI, dekódovanie grafickou kartou, obraz pod stránkou |
+| ovládanie | stránka (C) | posiela príkazy, kreslí ovládanie a textové titulky nad obrazom |
+
+## 2. Príkazy mosta
+
+Rovnaký tvar ako dnešný most: príkaz `{"prikaz":"prehravac","urob":"…"}`, odpoveď `{"ok":…}` alebo `{"chyba":"…"}`.
+Bez poľa `urob` vráti stav (časť 3).
+
+| `urob` | Ďalšie polia | Čo sa stane | Kedy |
+|---|---|---|---|
+| `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku | 1 |
+| `pozastavit`, `pokracovat` | – | pri živej stanici s archívom pokračuje z miesta zastavenia | 1 |
+| `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
+| `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu | 1 |
+| `nazivo` | – | späť na živé vysielanie | 1 |
+| `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
+| `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
+| `stlmit` | `ano` | hlasitosť ostáva zapamätaná | 1 |
+| `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) | 1 |
+| `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť | 1 |
+| `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche | 1 |
+| `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
+| `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
+| `dalsi`, `predosly` | – | podľa radu; keď rad nie je, chyba | 2 |
+| `vypnut_o` | `min`, alebo `po_dieli: true`, alebo `min: null` (zrušiť) | časovač v motore, funguje aj pri skrytej stránke | 2 |
+| `rychlost` | `hodnota` 0,5–2 | zvuk bez zmeny výšky | 3 |
+| `vlastne_okno` | `ano` | samostatné malé okno, ktoré ostáva navrchu | 3 |
+
+`co` je odkaz, ktorý stránka dostala od motora. Nikdy neobsahuje adresu:
+
+```
+{"druh":"stanica","kluc":"…"}          {"druh":"relacia","stanica":"…","od":1798450800,"do":1798456200}
+{"druh":"film","kluc":"…"}             {"druh":"stiahnute","id":12}
+{"druh":"radio","kluc":"…"}            {"druh":"skladba","kluc":"…"}
+```
+
+- `relacia`: `od` a nepovinné `do` v sekundách UTC, ako v archíve staníc. S `do` pozná motor koniec aj bez TV programu.
+- `stiahnute.id` = číslo položky vo fronte Na stiahnutie. Keď bol súbor presunutý alebo zmazaný, príde `chyba` a
+  `znova` je `false`.
+- **Jedno spojenie na účet IPTV:** pred stanicou, reláciou alebo filmom z IPTV pozastaví motor sťahovanie z toho istého
+  účtu a po `zastavit` ho obnoví. Robí to front (A); prehrávač si vypýta zdroj a počká na odpoveď.
+
+## 3. Stav
+
+Po každej zmene príde udalosť s poľom `prehravac` a rovnakým obsahom. **Stránka sa nepýta dookola**: polohu si medzi
+udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`). Preto program v pokoji nič neberie.
+
+```
+{"stav":"nic|nacitava|hra|pozastavene|skoncene|chyba", "pokus":1,
+ "co":{…}, "nazov":"…", "podnazov":"…",
+ "zivo":true, "poloha_ms":734000, "trvanie_ms":3120000,
+ "posun_od_ms":0, "posun_do_ms":734000,
+ "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
+ "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1,
+ "obraz":{"sirka":1920,"vyska":1080,"hdr":false},
+ "titulky":[{"od_ms":735200,"do_ms":737900,"text":"…","kurziva":false,"poloha":"dole"}],
+ "kapitoly":[{"od_ms":0,"nazov":"…"}], "uvod":{"od_ms":61000,"do_ms":95000}, "zaver":null,
+ "verzie":[{"id":3,"meno":"Full HD","oznacena":true}],
+ "predosly":null, "dalsi":{"nazov":"…"},
+ "vypnut_o":{"zostava_min":25,"po_dieli":false}, "vlastne_okno":false,
+ "farby":["#2a1b57","#1a6b75"],
+ "chyba":{"text":"Stanica teraz nevysiela.","znova":true}}
+```
+
+- `trvanie_ms` je `null`, keď sa nedá zistiť. `posun_od_ms` a `posun_do_ms` ohraničujú, kam sa dá posunúť (archív).
+- `pokus` = koľký raz sa motor pokúša načítať; od 2 môže stránka napísať, že to skúša znova.
+- `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).
+- `uvod` a `zaver` sú `null`, keď ich zdroj nepozná. `predosly` a `dalsi` = `null` znamená tlačidlo neukázať.
+- Polia, ktoré motor ešte nevie, v stave chýbajú; stránka vtedy príslušné ovládanie neukáže.
+- `titulky` = textové titulky najbližších sekúnd; stránka ich ukáže podľa polohy. Obrázkové titulky (DVB, PGS) kreslí
+  motor priamo do obrazu, v stave nie sú.
+- `farby` = dve prevládajúce farby obrazu, najviac raz za sekundu, pre jemné zafarbenie okna.
+- `chyba.text` je veta pre človeka. `znova` = má zmysel ponúknuť Skúsiť znova.
+
+## 4. Obraz pod stránkou – čo musí stránka dodržať
+
+1. Kde je obraz, tam musí byť stránka **celá priehľadná** (aj `html` a `body`). Mimo obrazu má vlastné pozadie.
+2. `plocha` je v bodoch obrazovky: `getBoundingClientRect()` × `devicePixelRatio`. Posiela sa pri zmene, nie pri každom
+   prekreslení. Obraz cez celé okno stačí ohlásiť raz (`"kde":"okno"`), pri zmene veľkosti ho drží motor sám.
+3. Zmenšenie do rohu animuje motor: stránka pošle cieľ a `za_ms` (napríklad 220) a svoje ovládanie hýbe rovnako dlho
+   krivkou `cubic-bezier(.333, 1, .667, 1)`, ktorá sa s motorom presne zhoduje.
+   Keď sa počas pohybu zmení veľkosť okna (F11), motor pokračuje z miesta, kde obraz práve je, k cieľu prepočítanému na
+   nové okno: `"okno"` si prepočíta sám, pri obdĺžniku mu stránka pošle nový cieľ a pohyb nezačína odznova.
+4. Nad obrazom smie byť čokoľvek polopriehľadné. **Rozmazanie pozadia (`backdrop-filter`) obraz nerozmaže**, lebo
+   stránka jeho body nepozná; namiesto neho použiť polopriehľadnú farbu.
+5. Obraz nesmie byť v časti, ktorá sa roluje: mešká za ňou o snímku.
+6. Zaoblené rohy obrazu si stránka prekryje vlastnou farbou pozadia.
+
+## 5. Zvuk – rozhranie pre LÝRU (D)
+
+Rovnaké volania, aké má dnes `lyra-zvuk` na krabičkách, a rovnaké typy z `media::r5`. Jadro prehrávania sa nemení.
+
+| Volanie | Význam |
+|---|---|
+| `najdi_vystup(rezim) -> VystupZvuku` | čo výstup prijme: formáty, frekvencie, kanály, priechod |
+| `PrudZvuku::otvor(&NastavenieHdmi, rezim)` | otvorí predvolený výstup Windows |
+| `zapis_hdmi(&ZvukHdmi, od_ramca) -> ramcov` | neblokuje; 0 = zásobník je plný |
+| `cakanie() -> Duration` | ako dlho môže vlákno spať, kým treba doplniť (zásobník 0,5 s, dopĺňa sa v polovici) |
+| `meranie() -> MeranieZvuku` | odovzdané rámce, oneskorenie a presný čas – z hodín zvukovej karty |
+| `pauza(ano)`, `zahod()` | pozastavenie; zahodenie pri posune |
+| `hlasitost(0.0–1.0)` | plynulo, bez lupnutia |
+
+**Režimy:** `Zdielany` (predvolený; znejú aj ostatné programy, frekvenciu prevedie Windows) a `Vyhradny` (bitovo presne
+a priechod Dolby Digital do zosilňovača; ostatné programy vtedy mlčia). Výhradný sa zapína len v nastaveniach.
+Keď sa zmení predvolený výstup (slúchadlá), prúd vráti chybu `ZmenaVystupu` a volajúci ho otvorí znova z rovnakého miesta.
+
+Mimo Windows je balík prázdny, motor LÝRY sa preto na Linuxe skúša s náhradným výstupom, ktorý len počíta rámce.
+
+## 6. Prehrávač v kóde – ako ho pripojiť (A)
+
+Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volania nečakajú):
+
+```rust
+let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
+plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
+plocha.ukaz(true)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, volby, grafika, plocha, karta }, |stav| …)?;
+p.prikaz(Prikaz::Pozastav(true));
+```
+
+- **`zdroj`** je funkcia, ktorá zakaždým otvorí dielo od začiatku a vráti `Box<dyn Kontajner>`. Volá sa aj pri zmene
+  zvukového výstupu alebo stopy; predošlý kontajner je vtedy už zavretý, takže spojenie je stále len jedno. Čítanie zo
+  siete nesmie čakať: kontajner nad `lyra/prud` vráti „zatiaľ nič“ a slučka to skúsi o 50 ms.
+- **`povod`**: `Subor` (na disku, smie sa otvoriť aj druhýkrát), `Siet` (film, relácia z archívu; vždy len jedno
+  spojenie) alebo `Zive` (stanica). Pri `Zive` sa posun neurobí. Keď sa spojenie
+  preruší alebo 10 sekúnd nič neposiela, slučka zavolá `zdroj` znova po 1, 2, 4, 8 a 15 sekundách, potom skončí chybou;
+  `Stav.pokus` je číslo pokusu. `Stav.pozadu_ns` hovorí, o koľko je obraz po pozastavení za vysielaním, a `Nazivo` otvorí
+  stanicu nanovo (ak je pozadu aspoň o sekundu).
+- **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100),
+  `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny),
+  `Koniec`.
+- **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
+  zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
+  `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms),
+  `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
+- **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
+  Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
+- **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:
+
+  ```toml
+  [profile.release.package.orchidea-h264-dekoder]
+  codegen-units = 1
+  overflow-checks = false
+  ```
+- **Stránka nech pri skrytom ovládaní nerobí nič:** žiadny opakovaný časovač ani otázky motoru.
+- **Plocha** musí zaniknúť až po prehrávači a na vlákne okna.
+- **Grafická karta môže počas filmu zmiznúť** (aktualizácia ovládača, odpojený dok). Prehrávač si obraz vytvorí znova
+  sám, zvuk hrá ďalej; program nerobí nič, `Plocha` ostáva tá istá. `grafika` z `Nastavenia` potom už neplatí.
+- **`karta: KartaVie`** = čo smie dekódovať grafická karta. Program to nezisťuje podľa značky: na začiatku zavolá mimo
+  vlákna okna `windows::skuska_karty::zisti(&subor)` (balík s vlastnosťou `ukazky`). Karta pritom dekóduje desať krátkych
+  umelých ukážok a musí dať presne rovnaké snímky. Trvá to len prvýkrát a po výmene karty alebo ovládača, výsledok je
+  v súbore, ktorý určí program. Kým výsledok nie je, použiť `KartaVie::default()`, dekóduje procesor.
+- **Keď karta pri filme zlyhá,** procesor zopakuje dekódovanie od poslednej kľúčovej snímky a nadviaže na tom istom
+  mieste; zvuk sa nepreruší. Dôvod je v `Stav.karta_zlyhala`: program vtedy zmaže súbor s výsledkom, aby sa karta pri
+  ďalšom spustení vyskúšala znova. HEVC procesor zatiaľ nevie, hrá potom len zvuk a stav to povie.
+- **Skúška všetkých kariet** (`skuska_karty::vsetky`) dá pre každú kartu a ukážku `Vysledok`: `Zhodne` (v poriadku),
+  `Nevie`, `Nezhodne` (iný obraz) alebo `Chyba` (zlyhala). Na ne nadviaže kontrola počítača.
+- **Obraz, ktorý program nevie,** dielo nezastaví: hrá zvuk a dôvod je v `Stav.upozornenie`.
+
+| Z tabuľky príkazov | Stav |
+|---|---|
+| `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
+| `plocha` | motor vie: `Plocha::nastav_oblast` hneď, `presun_do(oblast, za_ms)` plynulo |
+| `pomer` | motor vie: `Plocha::nastav_tvar`; pri `vyplnit` presah zakryje okraj okna alebo nepriehľadná časť stránky |
+| `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
+| `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
+| titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí sám; VobSub z DVD ešte nie. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
+| obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC grafickou kartou napísané podľa špecifikácie, čakajú na skúšku na skutočnej karte |
+
+Vzor celého zapojenia je `skuska-prehravania/src/okno.rs`.

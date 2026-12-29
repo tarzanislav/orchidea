@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **HEVC grafickou kartou** (8 aj 10 bitov, HDR10): z paketov kontajnera snímky v pamäti karty, v poradí zobrazenia.
+
+use super::dekoder::Zadanie;
+use super::grafika::Grafika;
+use super::karta::{Pamat, SnimkaKarty, Vlastnosti};
+use crate::dekodovanie::Dekodovac;
+use crate::dxva::{Bajty, rezy};
+use crate::dxva_hevc::{matice_hevc, obraz_hevc};
+use crate::farby::Hlbka;
+use crate::karta_vie::KartaVie;
+use orchidea_farba::hdr;
+use orchidea_hevc::PopisObrazu;
+use orchidea_hevc::hdr::MetadataSei;
+use orchidea_hevc::nal::jednotky_annex_b;
+use orchidea_hevc::parametre::Sps;
+use orchidea_hevc::v4l2::{ObrazV4l2, PripravaV4l2, UdalostV4l2, VYTVORENY};
+use orchidea_jadro::Chyba;
+use std::collections::HashMap;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
+use windows::core::Result;
+
+/// `ConfigBitstreamRaw`: krátky opis rezu, pri HEVC iný nie je.
+const KRATKE_REZY: u32 = 1;
+
+pub struct DekoderHevc {
+    priprava: PripravaV4l2,
+    pamat: Pamat,
+    snimky: HashMap<u32, Vlastnosti>,
+    hdr: MetadataSei,
+    chyb: u64,
+    vie: KartaVie,
+}
+
+/// Číslo snímky pre [`Pamat`]: číslo paketu, náhrady chýbajúcich snímok sa od neho líšia najvyšším bitom.
+fn kluc(id: u64) -> u32 {
+    (id as u32 & 0x7fff_ffff) | u32::from(id & VYTVORENY != 0) << 31
+}
+
+fn vlastnosti(s: &Sps, m: &MetadataSei) -> Vlastnosti {
+    // orezanie je vo vzorkách farby, pri 4:2:0 je to dvojnásobok bodov
+    let [l, p, h, d] = s.okno.map(|x| x * 2);
+    // jas prípravy filmu, inak najjasnejší bod obsahu, inak bežná hodnota
+    let max_zdroja = match (m.mastering && m.max_jas > 0, m.max_cll) {
+        (true, _) => f64::from(m.max_jas) / 10_000.0,
+        (false, 1..) => f64::from(m.max_cll),
+        _ => hdr::PREDVOLENY_JAS_ZDROJA,
+    };
+    let min_zdroja = if m.mastering { f64::from(m.min_jas) / 10_000.0 } else { 0.0 };
+    Vlastnosti {
+        okno: [l, h, s.sirka - l - p, s.vyska - h - d],
+        popis: PopisObrazu::z_vui(s.vui.as_ref()),
+        hlbka: if s.bity_jasu > 8 { Hlbka::Desat } else { Hlbka::Osem },
+        horne_skor: None,
+        hdr: Some(hdr::Parametre { max_zdroja, min_zdroja, ..hdr::Parametre::default() }),
+    }
+}
+
+impl DekoderHevc {
+    /// `vie` = v čom karta prešla skúškou; iné tento dekodér odmietne.
+    pub fn novy(g: &Grafika, vie: KartaVie) -> Self {
+        Self {
+            priprava: PripravaV4l2::nova(),
+            pamat: Pamat::nova(g),
+            snimky: HashMap::new(),
+            hdr: MetadataSei::default(),
+            chyb: 0,
+            vie,
+        }
+    }
+
+    /// Koľko jednotiek toku bolo chybných.
+    pub fn chyb(&self) -> u64 {
+        self.chyb
+    }
+
+    fn vybav(&mut self, udalosti: Vec<UdalostV4l2>, von: &mut Vec<(u64, SnimkaKarty)>) -> Result<()> {
+        for u in udalosti {
+            match u {
+                UdalostV4l2::Dekoduj(o) => self.dekoduj(&o)?,
+                UdalostV4l2::Vystup(id) => {
+                    if let Some(v) = self.snimky.get(&kluc(id))
+                        && let Some(s) = self.pamat.snimka(kluc(id), *v)
+                    {
+                        von.push((id, s));
+                    }
+                }
+                // predloha, ktorá v toku chýba: karta potrebuje platné miesto, obsah je z predošlej snímky
+                UdalostV4l2::Vytvor { id, .. } => {
+                    if self.pamat.volno() {
+                        let _ = self.pamat.vyhrad(kluc(id));
+                    }
+                }
+                UdalostV4l2::Uvolni(id) => {
+                    self.snimky.remove(&kluc(id));
+                    self.pamat.uvolni(kluc(id));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn dekoduj(&mut self, o: &ObrazV4l2) -> Result<()> {
+        let s = &o.parametre.sps;
+        let desat = s.bit_depth_luma_minus8 > 0;
+        let novy = self.pamat.priprav(Zadanie {
+            profil: if desat {
+                D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10
+            } else {
+                D3D11_DECODER_PROFILE_HEVC_VLD_MAIN
+            },
+            format: if desat { DXGI_FORMAT_P010 } else { DXGI_FORMAT_NV12 },
+            sirka: u32::from(s.pic_width_in_luma_samples),
+            vyska: u32::from(s.pic_height_in_luma_samples),
+            miest: u32::from(s.sps_max_dec_pic_buffering_minus1) + 2,
+            rezy: KRATKE_REZY,
+            // odporúčanie špecifikácie: najväčší blok HEVC
+            zarovnanie: 64,
+        })?;
+        let moje = self.snimky.get(&kluc(o.id)).copied();
+        if novy {
+            self.snimky.clear();
+            self.snimky.extend(moje.map(|v| (kluc(o.id), v)));
+        }
+        let miesto = self.pamat.vyhrad(kluc(o.id))?;
+        let cislo = self.pamat.dalsie_cislo();
+        let Some(p) = obraz_hevc(o, |id| self.pamat.miesto(kluc(id)), cislo) else { return Ok(()) };
+        let m = o.parametre.matica.as_ref().map(matice_hevc);
+        let matice = m.as_ref().map_or(&[][..], |m| m.bajty());
+        self.pamat.dekoduj(miesto, p.bajty(), matice, rezy(o.rezy_nal.iter().map(Vec::as_slice)))
+    }
+}
+
+impl Dekodovac for DekoderHevc {
+    type Snimka = SnimkaKarty;
+
+    fn volno(&self) -> bool {
+        self.pamat.volno()
+    }
+
+    fn paket(
+        &mut self,
+        data: &[u8],
+        id: u64,
+        _len_prechod: bool,
+        von: &mut Vec<(u64, SnimkaKarty)>,
+    ) -> std::result::Result<(), String> {
+        let mut udalosti = Vec::new();
+        for n in jednotky_annex_b(data) {
+            if self.hdr.pridaj_nal(n) {
+                continue;
+            }
+            match self.priprava.nal_s_id(n, id) {
+                Ok(u) => udalosti.extend(u),
+                Err(e @ Chyba::MimoRozsahu(_)) => return Err(e.to_string()),
+                // chybná jednotka obraz poškodí, ale prehrávanie nezastaví
+                Err(_) => self.chyb += 1,
+            }
+        }
+        // parametre platia pre obraz tohto paketu, kým nepríde ďalší
+        if let Some(s) = self.priprava.sps_obrazu() {
+            if !matches!((s.bity_jasu, s.bity_farby), (8, 8) | (10, 10)) || s.chroma_format_idc != 1 {
+                return Err("tento druh HEVC karta nevie (len 4:2:0, 8 alebo 10 bitov)".into());
+            }
+            if !(if s.bity_jasu > 8 { self.vie.hevc_desat } else { self.vie.hevc }) {
+                return Err(format!("grafická karta nevie HEVC s {} bitmi", s.bity_jasu));
+            }
+            self.snimky.insert(kluc(id), vlastnosti(s, &self.hdr));
+        }
+        udalosti.extend(self.priprava.koniec_paketu());
+        self.vybav(udalosti, von).map_err(|e| e.to_string())
+    }
+
+    fn koniec(&mut self, von: &mut Vec<(u64, SnimkaKarty)>) -> std::result::Result<(), String> {
+        let u = self.priprava.koniec();
+        self.vybav(u, von).map_err(|e| e.to_string())
+    }
+
+    /// Dekodér karty ostáva, len sa zabudnú predlohy; sady parametrov platia ďalej.
+    fn posun(&mut self) {
+        let sady = std::mem::take(&mut self.priprava.sady);
+        self.priprava = PripravaV4l2::nova();
+        self.priprava.sady = sady;
+        self.snimky.clear();
+        self.pamat.posun();
+    }
+}

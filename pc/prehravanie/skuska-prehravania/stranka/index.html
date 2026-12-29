@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="sk">
+<meta charset="utf-8">
+<title>ORCHIDEA – skúška prehrávania</title>
+<link rel="stylesheet" href="prehravanie.css">
+<script src="prehravanie.js" defer></script>
+<body class="prazdna">
+<main id="uvod">
+  <h1 id="nadpis">Pustite si vlastný film</h1>
+  <p id="text">Skúšame nový prehrávač. Zatiaľ vie filmy s obrazom H.264, teda väčšinu bežných súborov.</p>
+  <button id="vyber">Vybrať film</button>
+  <p class="tichy">Program nič neposiela a názov filmu nikam nezapisuje.</p>
+  <section id="karta" hidden aria-label="Skúška grafickej karty">
+    <h2 hidden>Skúška grafickej karty</h2>
+    <button id="k-spusti" class="druhe">Vyskúšať grafickú kartu</button>
+    <ul id="k-zoznam" hidden></ul>
+    <p id="k-sprava" role="status"></p>
+    <button id="k-kopiruj" hidden>Kopírovať výsledok</button>
+    <button id="k-spat" class="tiche" hidden>Späť k filmu</button>
+  </section>
+</main>
+
+<section id="udaje" hidden aria-label="Údaje o prehrávaní">
+  <dl>
+    <dt>Obraz</dt><dd id="u-obraz"></dd>
+    <dt>Zobrazené snímky</dt><dd id="u-zobrazene"></dd>
+    <dt>Vynechané snímky</dt><dd id="u-vynechane"></dd>
+    <dt>Dekóduje</dt><dd id="u-dekoduje"></dd>
+    <dt>Prerušenia zvuku</dt><dd id="u-zvuk"></dd>
+    <dt>Dekódovanie snímky</dt><dd id="u-dekodovanie"></dd>
+    <dt>Kreslenie snímky</dt><dd id="u-kreslenie"></dd>
+    <dt>Procesor</dt><dd id="u-procesor"></dd>
+    <dt>Grafická karta</dt><dd id="u-karta"></dd>
+  </dl>
+  <ul id="u-vynechania" hidden aria-label="Kde a prečo sa snímky vynechali"></ul>
+</section>
+
+<p id="oznam" hidden role="status"></p>
+<div id="text-hore" class="titulok"></div>
+<div id="text-dole" class="titulok"></div>
+
+<footer id="lista">
+  <button id="hraj" class="kruh" aria-label="Pozastaviť">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path id="ikona" d=""/></svg>
+  </button>
+  <span id="cas">0:00</span>
+  <input id="os" type="range" min="0" max="1000" value="0" aria-label="Miesto vo filme">
+  <span id="trvanie">0:00</span>
+  <i id="zalom"></i>
+  <label id="hlas">Hlasitosť <input id="hlasitost" type="range" min="0" max="100" value="100"></label>
+  <label id="zvuky" hidden>Zvuk <select id="zvuk"></select></label>
+  <label id="titulky" hidden>Titulky <select id="titulok"></select></label>
+  <select id="tvar" aria-label="Tvar obrazu">
+    <option value="0">pôvodný tvar</option>
+    <option value="1">vyplniť</option>
+    <option value="2">16 : 9</option>
+    <option value="3">4 : 3</option>
+  </select>
+  <button id="roh" class="tiche" aria-pressed="false">Do rohu</button>
+  <button id="ukaz-udaje" class="tiche" aria-pressed="false">Údaje</button>
+  <button id="cela" class="tiche">Celá obrazovka</button>
+  <button id="iny" class="tiche">Iný film</button>
+</footer>
+</body>
+</html>

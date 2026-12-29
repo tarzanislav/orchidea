@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod deflate;
+pub mod dvb_titulky;
 pub mod exif;
 pub mod exr;
 pub mod huffman;
@@ -16,6 +17,7 @@ pub mod png;
 pub mod polovicna;
 pub mod priestor;
 pub mod qr;
+pub mod teletext;
 pub mod tiff;
 pub mod webp;
 pub mod xmp;

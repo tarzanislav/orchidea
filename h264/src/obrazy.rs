@@ -46,6 +46,23 @@ struct Snimka {
     vystup: bool,
     /// prvé pole čaká na druhé – snímka sa ešte nevydá
     caka_pole: bool,
+    /// náhrada za chýbajúce frame_num (8.2.5.2) – vzorky toku neobsahuje
+    neexistuje: bool,
+}
+
+/// Referenčná snímka v pamäti obrazov tak, ako ju potrebuje hardvérový dekodér ([`crate::hw`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StavReferencie {
+    pub id: u32,
+    pub dlhodoba: bool,
+    /// frame_num, pri dlhodobej LongTermFrameIdx
+    pub cislo: u32,
+    /// TopFieldOrderCnt, BottomFieldOrderCnt dekódovaných polí, aj keď už pole nie je referenciou (poradie B ho
+    /// potrebuje); pole, ktoré ešte neprišlo, má hodnotu druhého
+    pub poc: [i32; 2],
+    /// ktoré polia (horné, dolné) sú referenciou
+    pub polia: [bool; 2],
+    pub neexistuje: bool,
 }
 
 impl Snimka {
@@ -164,6 +181,36 @@ impl SpravaObrazov {
         let id = self.dalsie_id;
         self.dalsie_id = self.dalsie_id.wrapping_add(1);
         id
+    }
+
+    /// Referencie platné pre práve začatý obraz: krátkodobé od najnovšej, potom dlhodobé podľa LongTermFrameIdx. Pri
+    /// druhom poli je medzi nimi aj snímka s prvým poľom, ak je referenčné. Snímka, ktorej jedno pole je krátkodobé
+    /// a druhé dlhodobé (medzi MMCO dvoch polí), je uvedená dvakrát.
+    pub fn referencie(&self, sps: &Sps) -> Vec<StavReferencie> {
+        let aktualny = self.aktualny.as_ref().map_or(0, |a| a.frame_num);
+        let stav = |s: &Snimka, dlhodoba: bool, cislo: u32, r: Referencia| StavReferencie {
+            id: s.id,
+            dlhodoba,
+            cislo,
+            poc: s.poc,
+            polia: [s.referencia[0] == r, s.referencia[1] == r],
+            neexistuje: s.neexistuje,
+        };
+        let mut kratke: Vec<StavReferencie> = self
+            .dpb
+            .iter()
+            .filter(|s| s.ma_kratku())
+            .map(|s| stav(s, false, s.frame_num, Referencia::Kratka))
+            .collect();
+        kratke.sort_by_key(|s| std::cmp::Reverse(Self::wrap(s.cislo, aktualny, sps.max_frame_num())));
+        let mut dlhe: Vec<StavReferencie> = self
+            .dpb
+            .iter()
+            .filter_map(|s| s.dlhy_index().map(|i| stav(s, true, i, Referencia::Dlha(i))))
+            .collect();
+        dlhe.sort_by_key(|s| s.cislo);
+        kratke.append(&mut dlhe);
+        kratke
     }
 
     /// Bude obraz s touto hlavičkou rezu druhým poľom čakajúcej snímky? Bez zmeny stavu, podmienka ako
@@ -364,6 +411,7 @@ impl SpravaObrazov {
                 ma: [true, true],
                 vystup: false,
                 caka_pole: false,
+                neexistuje: true,
             });
             self.uvolni_miesto(udalosti);
             self.prev_ref_frame_num = f;
@@ -696,6 +744,7 @@ impl SpravaObrazov {
                     ma: [false; 2],
                     vystup: true,
                     caka_pole: true,
+                    neexistuje: false,
                 };
                 sn.ma[p] = true;
                 sn.referencia[p] = referencia;
@@ -712,6 +761,7 @@ impl SpravaObrazov {
                     ma: [true, true],
                     vystup: true,
                     caka_pole: false,
+                    neexistuje: false,
                 });
             }
         }
@@ -931,6 +981,7 @@ mod skusky {
             ma: [true, true],
             vystup: false,
             caka_pole: false,
+            neexistuje: false,
         }
     }
 

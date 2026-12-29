@@ -15,8 +15,8 @@ use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka, StavZverejnenia,
 use crate::obraz::{Rovina, ZdielanyObraz};
 use crate::odblokovanie::{self, ParametreRezu};
 use crate::transformacia::Kvantovanie;
+use orchidea_h264::hw::novy_obraz;
 use orchidea_h264::nal::typ;
-use orchidea_h264::parametre::TypPoc;
 use orchidea_h264::rozsah;
 use orchidea_h264::{HlavickaNal, HlavickaRezu, Pps, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
 use orchidea_hevc::PopisObrazu;
@@ -485,22 +485,6 @@ impl Drop for Dekoder {
             let _ = v.join();
         }
     }
-}
-
-/// Je `r` prvý rez nového obrazu oproti predošlému rezu `p`? (7.4.1.2.4)
-fn novy_obraz(p: &HlavickaRezu, r: &HlavickaRezu, sps: &Sps) -> bool {
-    p.frame_num != r.frame_num
-        || p.pps_id != r.pps_id
-        || p.pole != r.pole
-        || p.spodne_pole != r.spodne_pole
-        || (p.nal.ref_idc == 0) != (r.nal.ref_idc == 0)
-        || p.nal.je_idr() != r.nal.je_idr()
-        || (r.nal.je_idr() && p.idr_id != r.idr_id)
-        || match sps.poc {
-            TypPoc::Lsb { .. } => p.poc_lsb != r.poc_lsb || p.delta_poc_spodne != r.delta_poc_spodne,
-            TypPoc::Cyklus { .. } => p.delta_poc != r.delta_poc,
-            _ => false,
-        }
 }
 
 /// Popis obrazu z VUI SPS H.264.
