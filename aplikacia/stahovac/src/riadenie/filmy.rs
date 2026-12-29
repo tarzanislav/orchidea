@@ -421,8 +421,28 @@ impl Riadenie {
         let polozka = |id: &u64| self.polozka_vod_json(v.druh, *id, &prace, &mut hladac).map(obj);
         let polozky = strana.iter().filter_map(polozka).collect();
         self.v_kinovni = hladac;
+        let mut o =
+            vec![("nacitava", false.into()), ("celkom", celkom.into()), ("polozky", Json::Pole(polozky))];
+        if od == 0 && v.radenie.starts_with("nazov") {
+            o.push(("pismena", self.pismena_vod(v.druh, &ids)));
+        }
         self.filmy.vyber = Some((v, ids));
-        Ok(obj(vec![("nacitava", false.into()), ("celkom", celkom.into()), ("polozky", Json::Pole(polozky))]))
+        Ok(obj(o))
+    }
+
+    /// Začiatočné písmená zoznamu podľa názvu a miesto, kde ktoré začína; všetko okrem A – Z je pod #.
+    fn pismena_vod(&self, druh: DruhVod, ids: &[u64]) -> Json {
+        let (mut pismena, mut boli) = (Vec::new(), Vec::new());
+        for (i, id) in ids.iter().enumerate() {
+            let Some(t) = self.tituly.get(&(druh, *id)) else { continue };
+            let prve = bez_diakritiky(&nazov_titulu(t.meno(), None).0).chars().next();
+            let p = prve.filter(char::is_ascii_alphabetic).map_or('#', |c| c.to_ascii_uppercase());
+            if !boli.contains(&p) {
+                boli.push(p);
+                pismena.push(Json::Pole(vec![p.to_string().into(), (i as u64).into()]));
+            }
+        }
+        Json::Pole(pismena)
     }
 
     /// Čísla titulov, ktoré si človek označil. Chcem vidieť a rozpozerané sa hľadajú medzi všetkými titulmi, preto sa
@@ -474,15 +494,24 @@ impl Riadenie {
             });
         }
         let nazov = |id: &u64| titul(id).map(|t| bez_diakritiky(&nazov_titulu(t.meno(), None).0));
-        match v.radenie.as_str() {
+        // pomlčka na konci radenie obráti; tituly, pri ktorých údaj chýba, sú aj tak až na konci
+        let (radenie, naopak) =
+            v.radenie.strip_suffix('-').map_or((v.radenie.as_str(), false), |r| (r, true));
+        let cislo = |c: Option<u32>| (c.is_none(), c.map(|c| if naopak { c } else { u32::MAX - c }));
+        match radenie {
             "nazov" => ids.sort_by_cached_key(nazov),
             // bez času sú novšie tie s vyšším číslom
             "pridane" => ids.sort_by_key(|id| Reverse((titul(id).and_then(pridane), *id))),
-            "rok" => ids
-                .sort_by_cached_key(|id| Reverse(titul(id).and_then(|t| nazov_titulu(t.meno(), t.rok()).1))),
-            "hodnotenie" => ids
-                .sort_by_key(|id| Reverse(titul(id).and_then(hodnotenie).map_or(0, |h| (h * 100.0) as u32))),
+            "rok" => {
+                ids.sort_by_cached_key(|id| cislo(titul(id).and_then(|t| nazov_titulu(t.meno(), t.rok()).1)));
+            }
+            "hodnotenie" => {
+                ids.sort_by_key(|id| cislo(titul(id).and_then(hodnotenie).map(|h| (h * 100.0) as u32)))
+            }
             _ => {}
+        }
+        if naopak && matches!(radenie, "nazov" | "pridane") {
+            ids.reverse();
         }
         ids
     }

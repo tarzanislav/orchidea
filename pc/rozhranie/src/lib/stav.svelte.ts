@@ -1,3 +1,4 @@
+import { plynule } from './prechod'
 import { tick } from 'svelte'
 import { modulStranky, type Modul, type Stranka } from './moduly'
 import type { Paleta, Scena } from './scena'
@@ -93,7 +94,6 @@ const pamatModulov = new Map<Modul, { hladane: string; stranka: Stranka; detail:
 function zapamataj() {
   pamatModulov.set(modul(), { hladane: app.hladane, stranka: app.stranka, detail: app.detail, album: app.album, y: plocha.el?.scrollTop ?? 0 })
 }
-/** Zmena obrazovky ako jeden plynulý pohyb: čo má v oboch stavoch rovnaké meno (obraz, plagat), preletí na nové miesto. */
 export const pohyb = { zapnuty: true }
 export function prechod(zmen: () => void, y?: number) {
   const hotovo = async () => {
@@ -101,8 +101,7 @@ export function prechod(zmen: () => void, y?: number) {
     await tick()
     if (y !== undefined) plocha.el?.scrollTo(0, y)
   }
-  if (!pohyb.zapnuty || !app.ano.pohyb || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return void hotovo()
-  document.startViewTransition(hotovo).ready.catch(() => {})
+  plynule(hotovo, pohyb.zapnuty && app.ano.pohyb)
 }
 export function zobraz(z: Partial<Pick<typeof app, 'pohlad' | 'velkost'>>) { Object.assign(app, z); for (const [k, h] of Object.entries(z)) pamat.pis(k, String(h)) }
 export const zvacsi = (velky: boolean, okienko = app.okienko) => prechod(() => Object.assign(app, { velky, okienko }))

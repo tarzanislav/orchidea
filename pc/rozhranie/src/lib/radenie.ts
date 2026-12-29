@@ -1,0 +1,2 @@
+/** Zoradenie filmov a seriálov; pomlčka na konci je opačné poradie. */
+export const RADENIE = [{ id: 'pridane', text: 'Pridané, od najnovších' }, { id: 'pridane-', text: 'Pridané, od najstarších' }, { id: 'rok', text: 'Rok, od najnovších' }, { id: 'rok-', text: 'Rok, od najstarších' }, { id: 'nazov', text: 'Názov, A – Ž' }, { id: 'nazov-', text: 'Názov, Ž – A' }, { id: 'hodnotenie', text: 'Hodnotenie, od najlepších' }, { id: 'hodnotenie-', text: 'Hodnotenie, od najslabších' }]

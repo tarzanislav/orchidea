@@ -1,10 +1,14 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
   import Kresba from '../komponenty/Kresba.svelte'
+  import Mriezka from '../komponenty/Mriezka.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
+  import Pismena from '../komponenty/Pismena.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
+  import Pokracovat from '../komponenty/Pokracovat.svelte'
   import Prazdne from '../komponenty/Prazdne.svelte'
   import Vyber from '../komponenty/Vyber.svelte'
+  import { RADENIE } from '../lib/radenie'
   import { S } from '../lib/slovnik'
   import { app, cisty, hrajTitul, otvor, oznam, titulyTematickeho, type Stranka } from '../lib/stav.svelte'
   import { otvorPonuku, prepniZoznam, zapnuty } from '../lib/ponuka.svelte'
@@ -30,6 +34,7 @@
 
   // svelte-ignore state_referenced_locally
   const kresba = tem?.kresba
+  let mriezka: Mriezka | undefined = $state()
   let radenie = $state('pridane')
   let f = $state<Filtre>({ ...ZIADNE })
   let pocet = $state(10)
@@ -49,7 +54,6 @@
     const p = podrobnosti(t), je = (v: string[], h: string[]) => !v.length || h.some((x) => v.includes(x))
     return je(f.druh, [t.druh === 'film' ? 'Film' : 'Seriál']) && je(f.zaner, t.zaner) && je(f.krajina, [p.krajina]) && je(f.zvuk, t.zvuk.map(slovo)) && je(f.titulky, t.titulky.map(slovo)) && je(f.jazyk, [p.jazyk])
   }
-  const RADENIE = [{ id: 'pridane', text: 'Pridané, od najnovších' }, { id: 'pridane-', text: 'Pridané, od najstarších' }, { id: 'rok', text: 'Rok, od najnovších' }, { id: 'rok-', text: 'Rok, od najstarších' }, { id: 'nazov', text: 'Názov, A – Ž' }, { id: 'nazov-', text: 'Názov, Ž – A' }, { id: 'hodnotenie', text: 'Hodnotenie, od najlepších' }, { id: 'hodnotenie-', text: 'Hodnotenie, od najslabších' }]
   const zoznam = $derived.by(() => {
     const z = rozsah.filter(sedi)
     if (nahodny) return z.map((t, i) => [((i + 3) * 7919 * losov) % 101, t] as const).sort((a, b) => a[0] - b[0]).slice(0, pocet).map((x) => x[1])
@@ -92,27 +96,23 @@
   {/if}
 
   {#if rozpozerane.length}
-    <h2>Pokračovať</h2>
-    <div class="rozp">{#each rozpozerane as t (t.id)}<button onclick={() => hrajTitul(t)}><span class="ob"><Obraz scena={t.scena} paleta={t.paleta} /></span><span><b class="jeden">{t.nazov}</b><small class="jeden">{t.diel ? `${t.diel} · ` : ''}zostáva {t.zostava}</small><span class="pas"><i style:width={`${t.priebeh! * 100}%`}></i></span></span><Ikona meno="hrat" v={20} /></button>{/each}</div>
+    <Pokracovat hra tituly={rozpozerane.map((t) => ({ id: t.id, nazov: t.nazov, pod: `${t.diel ? `${t.diel} · ` : ''}zostáva ${t.zostava}`, podiel: t.priebeh! }))} otvor={(i) => hrajTitul(rozpozerane[i]!)}>{#snippet obraz(i: number)}<Obraz scena={rozpozerane[i]!.scena} paleta={rozpozerane[i]!.paleta} />{/snippet}</Pokracovat>
     <h2>Všetky {druh === 'film' ? 'filmy' : 'seriály'}</h2>
   {/if}
-  <div class="mriezka">{#each zoznam as t, i (t.id)}<div id={pismena.length && (!i || pismeno(zoznam[i - 1]!) !== pismeno(t)) ? `p-${pismeno(t)}` : undefined}><Plagat {t} /></div>{/each}</div>
+  <Mriezka pocet={zoznam.length} bind:this={mriezka}>{#snippet prvok(i: number)}<Plagat t={zoznam[i]!} />{/snippet}</Mriezka>
   {#if !zoznam.length}
     {#if !moje.length}<Prazdne ikona={co === 'chcem' ? 'zalozka' : 'hviezda'} kresba="prazdny-stol" nadpis="Tu zatiaľ nič nie je" text={co === 'chcem' ? 'Pri filme alebo seriáli klikni na záložku a nájdeš ho tu.' : 'Pri filme alebo seriáli klikni na hviezdičku a nájdeš ho tu.'} />
     {:else}<Prazdne ikona="filter" nadpis="Takému výberu nič nezodpovedá" text="Skús ubrať niektorý filter."><button class="tl" onclick={() => { f = { ...ZIADNE }; sablona = ''; if (iptv) app.kategoria[druh] = 'Všetky' }}>{S.vsetko}</button></Prazdne>{/if}
   {:else if nahodny}<p class="pata"><button class="tl" onclick={() => otvor(zoznam[(losov * 3) % zoznam.length]!)}>Vybrať náhodný titul</button></p>{/if}
-  {#if pismena.length > 1}<nav class="pismena" aria-label="Skok na písmeno">{#each pismena as p (p)}<button onclick={() => document.getElementById(`p-${p}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{p}</button>{/each}</nav>{/if}
+  {#if pismena.length > 1}<Pismena {pismena} skoc={(p) => mriezka?.skoc(zoznam.findIndex((t) => pismeno(t) === p))} />{/if}
 </div>
 
 <style>
   .hlava { margin-bottom: 14px; }
   .filtre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 22px; } .filtre .volno { flex: 1; } form { display: flex; gap: 8px; } form .pole { width: 230px; }
-  .mriezka { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 26px 18px; } .mriezka > div { display: grid; scroll-margin-top: 16px; }
-  .s-pismenami { padding-right: 56px; } .pismena { position: fixed; right: 12px; top: 50%; transform: translateY(-50%); display: grid; padding: 6px 4px; border-radius: 16px; background: var(--panel); box-shadow: 0 0 0 1px var(--ciara); } .pismena button { width: 28px; height: clamp(18px, 2.8vh, 24px); text-align: center; border-radius: 8px; font-size: 13px; font-weight: 700; color: var(--text-2); } .pismena button:hover { background: var(--akcent-jemny); color: var(--akcent-text); }
-  h2 { margin: 0 0 12px; } .rozp + h2 { margin-top: 28px; }
-  .rozp { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; } .rozp button { display: grid; grid-template-columns: 112px minmax(0, 1fr) 20px; align-items: center; gap: 14px; padding: 8px 16px 8px 8px; border-radius: 14px; background: var(--plocha); color: var(--text-2); } .rozp button:hover { background: var(--plocha-2); } .ob { position: relative; aspect-ratio: 16 / 9; border-radius: 9px; } .rozp b, .rozp small { display: block; } .rozp b { color: var(--text); font-weight: 680; } .rozp small { font-size: 13px; }
-  .pas { display: block; height: 4px; margin-top: 7px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--plocha-2), var(--text) 14%); } .pas i { display: block; height: 100%; background: var(--akcent-nad); }
+  .s-pismenami { padding-right: 56px; }
+  h2 { margin: 0 0 12px; }
   .krok { display: flex; align-items: center; border-radius: 11px; background: var(--plocha-2); } .krok button { width: 38px; height: 38px; font-size: 19px; font-weight: 600; text-align: center; border-radius: 11px; } .krok button:hover { background: color-mix(in oklab, var(--plocha-2), var(--text) 10%); } .krok output { min-width: 86px; text-align: center; font-weight: 600; font-size: 14px; }
   .pata { margin-top: 26px; }
-  @media (max-width: 640px) { .mriezka { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 12px; } .pismena { display: none; } .s-pismenami { padding-right: 16px; } }
+  @media (max-width: 640px) { .s-pismenami { padding-right: 16px; } }
 </style>

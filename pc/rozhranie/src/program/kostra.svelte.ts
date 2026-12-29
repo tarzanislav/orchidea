@@ -4,7 +4,7 @@ import { stavStahovania, type Karta, type Kategoria } from '../komponenty/kostra
 import type { DruhVod } from './most'
 import { MOJ, S_ARCHIVOM, VSETKY, vyber } from './stanice.svelte'
 import { CASTI, app, castStranky, chod, otvorCast, type Stranka } from './stav.svelte'
-import { hladajTitul, mojeTituly, vod, vyberKategoriu } from './vod.svelte'
+import { hladajTitul, mojeTituly, pocetVod, vod, vyberKategoriu } from './vod.svelte'
 /* Skutočné údaje pre spoločnú kostru okna (src/komponenty/Kostra.svelte). */
 export const karty = (): Karta[] => CASTI.map((c) => ({ id: c.id, text: c.text, ikona: c.ikona, je: castStranky(app.stranka) === c, otvor: () => otvorCast(c) }))
 export const vrade = () => (app.stav?.v_rade ?? 0) + (app.stav?.navrh ?? 0)
@@ -32,7 +32,7 @@ export function bok(): ComponentProps<typeof Bok> | undefined {
   const c = castStranky(app.stranka)
   if (!c) return undefined
   const druh = druhStranky(app.stranka), ulohy = app.stahovanie?.ulohy ?? [], bezia = ulohy.filter((u) => u.stav === 'bezi')
-  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? vod[d].kategorie?.vsetky : null }
+  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? pocetVod(d) : null }
   return {
     popis: `Ponuka ${c.text}`,
     hladanie: druh ? { popis: druh === 'film' ? 'Hľadať film' : 'Hľadať seriál', text: vod[druh].text, zmen: (t) => hladajTitul(druh, t), potvrd: () => hladajTitul(druh, vod[druh].text, true) } : { popis: 'Hľadať stanicu', text: vyber.hladat, zmen: (t) => (vyber.hladat = t) },
