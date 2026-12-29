@@ -23,7 +23,7 @@
         {@const ozn = m.rezim && m.ozn(r)}
         {@const neda = m.rezim ? m.neda(r) : ''}
         {@const h = m.ano.hodnotenie && r.hodnotenie}
-        <button data-druh={r.druh ?? ''} class:ozn class:mimo={neda} class:vyb={vyb === r.id} class:bolo={r.bolo} class:videna={m.videna(r)} aria-pressed={m.rezim ? ozn : undefined} title={neda || undefined} onclick={(e) => klik(r, e)}>
+        <button data-druh={r.druh ?? ''} class:ozn class:mimo={neda} class:vyb={vyb === r.id} class:bolo={r.bolo} class:videna={m.videna(r)} class:drobna={r.drobna} aria-pressed={m.rezim ? ozn : undefined} title={neda || undefined} onclick={(e) => klik(r, e)}>
           {#if m.rezim}{#if neda}<i class="nic"></i>{:else}<Stvorec {ozn} />{/if}{:else if m.ano.farby}<i class="bod"></i>{/if}
           <time class="cisla">{r.cas}</time><b class="jeden">{r.nazov}</b>
           {#each m.znaky(r).filter((z) => z.trieda !== 'mas') as z (z.text)}<em class={z.trieda} title={z.text}><Ikona meno={z.ikona} v={15} /></em>{/each}
@@ -39,6 +39,6 @@
   .mriezka { display: grid; grid-template-columns: repeat(auto-fill, minmax(345px, 1fr)); column-gap: 20px; }
   button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 8px; border-bottom: 1px solid var(--ciara); font-size: 14.5px; } button:hover { background: var(--plocha-2); } .vyb, .ozn { background: var(--akcent-jemny) !important; }
   time { flex: none; width: 41px; font-weight: 650; color: var(--text-2); } b { flex: 1; font-weight: 650; } .st { flex: none; max-width: 110px; font-size: 13px; color: var(--text-2); } .hod { flex: none; width: 24px; text-align: right; font-size: 13px; font-weight: 650; color: var(--text-2); }
-  .bod { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--f); } .nic { flex: none; width: 20px; } .bolo b, .videna b { font-weight: 450; color: var(--text-2); } .mimo { opacity: 0.4; cursor: not-allowed; }
+  .bod { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--f); } .nic { flex: none; width: 20px; } .bolo b, .videna b, .drobna b { font-weight: 450; color: var(--text-2); } .drobna .bod { background: var(--ciara-2); } .mimo { opacity: 0.4; cursor: not-allowed; }
   em { flex: none; color: var(--akcent-text); } .poz { color: var(--dobre); }
 </style>

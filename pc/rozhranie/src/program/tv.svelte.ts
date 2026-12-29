@@ -1,4 +1,5 @@
 import { dniArchivu, trvanie } from '../lib/slovnik'
+import { bezOpakovania, jeDrobna } from '../komponenty/program/drobne'
 import { pasHodiny, type DruhTv, type ModelTv, type StanicaTv, type ZnakTv, type ZostavaTv } from '../komponenty/program/tv'
 import type { Odporucana, Relacia, Stanica, Zostava } from './most'
 import { oz, vofronte, type Skutocna } from './oznacenie.svelte'
@@ -42,10 +43,11 @@ const znacky = (x: Relacia, oznacena: boolean, pozriet: boolean): ZnakTv[] => {
 }
 export function relaciaTv(s: StanicaTv, x: Relacia, d: number): Skutocna {
   const teraz = app.stav?.teraz ?? 0, bezi = x.od <= teraz && teraz < x.do, bolo = d === 0 && x.do <= teraz
+  const nazov = bezOpakovania(x.nazov), minut = Math.max(1, Math.round((x.do - x.od) / 60)), druh = x.druh ? (DRUH[x.druh] ?? null) : null, drobna = jeDrobna(nazov, minut, druh)
   return {
     x, id: `${s.id}|${x.od}`, s, od: x.od, do: x.do, cas: cas(x.od), casDo: cas(x.do), pas: bolo ? 'skor' : bezi ? 'teraz' : pasHodiny(miestny(x.od).getUTCHours()), teraz: bezi, bolo, cast: Math.max(0, Math.min(1, (teraz - x.od) / (x.do - x.od))),
-    kedy: bezi ? `beží do ${cas(x.do)}` : bolo ? `bolo ${cas(x.od)}` : `${d ? den(d).toLowerCase() : 'dnes'} ${cas(x.od)}`, nazov: x.nazov, titul: x.nazov.replace(/ \(.*\)$/, ''), druh: x.druh ? (DRUH[x.druh] ?? null) : null,
-    trvanie: trvanie(Math.max(1, Math.round((x.do - x.od) / 60))), popis: [x.podnazov, x.opis].filter(Boolean).join('. '), hodnotenie: x.hodnotenie ?? undefined, temy: x.temy, forma: x.forma, krajiny: x.krajiny,
+    kedy: bezi ? `beží do ${cas(x.do)}` : bolo ? `bolo ${cas(x.od)}` : `${d ? den(d).toLowerCase() : 'dnes'} ${cas(x.od)}`, nazov, titul: nazov.replace(/ \(.*\)$/, ''), druh, drobna,
+    trvanie: trvanie(minut), popis: [x.podnazov, x.opis].filter(Boolean).join('. '), hodnotenie: x.hodnotenie ?? undefined, temy: drobna ? [] : x.temy, forma: x.forma, krajiny: x.krajiny,
   }
 }
 const NAZVY: Record<Zostava['id'], string> = { plagaty: 'Dnes večer', jedalnicek: 'Jedálniček', tyzden: 'Tento týždeň' }

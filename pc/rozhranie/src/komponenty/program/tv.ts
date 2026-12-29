@@ -15,6 +15,7 @@ export interface RelaciaTv {
   /** „beží do 21:00“, „bolo 18:30“, „dnes 22:10“ */ kedy: string
   nazov: string; /** názov bez čísla dielu; podľa neho sa v Témach spájajú opakovania */ titul: string
   druh: DruhTv | null; trvanie: string; popis: string; hodnotenie?: number; temy: string[]; forma: string; krajiny: string[]
+  /** krátka výplň (žrebovanie, teleshopping): jeden tichý riadok, v Témach nie je */ drobna: boolean
 }
 export interface ZnakTv { ikona: MenoIkony; text: string; trieda?: 'poz' | 'mas' }
 export interface ZostavaTv { id: string; nazov: string; relacie: { r: RelaciaTv; preco: string }[] }

@@ -2,6 +2,7 @@ import { app, hrajStanicu, staniceSkupiny } from '../lib/stav.svelte'
 import { jeOznacena, neda, oz, oznac, videna, vPozriet, kluc } from '../lib/oznacovanie.svelte'
 import { dniArchivu, trvanie } from '../lib/slovnik'
 import { TEMY, TERAZ, cas, cast, hodnotenieRelacie, krajinaRelacie, stanice, temyRelacie, titulRelacie, tituly, vZdroji, type Relacia, type Stanica } from '../lib/udaje'
+import { jeDrobna } from '../komponenty/program/drobne'
 import { pasHodiny, type ModelTv, type RelaciaTv, type StanicaTv, type ZnakTv } from '../komponenty/program/tv'
 /* Vymyslené stanice a relácie v tvare spoločnej stránky TV program (src/komponenty/program). */
 export const DNI = ['Včera', 'Dnes', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota']
@@ -14,7 +15,7 @@ export function relaciaTv(s: Stanica, r: Relacia, pred = 0): RelaciaTv {
   const id = kluc(s, r) + (pred ? `~${pred}` : ''), bolo = r.do <= TERAZ, teraz = r.od <= TERAZ && !bolo
   zdrojR.set(id, r)
   return { id, s: STANICE.get(s.id)!, od: r.od, do: r.do, cas: cas(r.od), casDo: cas(r.do), pas: bolo ? 'skor' : teraz ? 'teraz' : pasHodiny(Math.floor(r.od / 60) % 24), teraz, bolo, cast: cast(r),
-    kedy: teraz ? `beží do ${cas(r.do)}` : bolo ? `bolo ${cas(r.od)}` : `dnes ${cas(r.od)}`, nazov: r.nazov, titul: titulRelacie(r), druh: r.druh, trvanie: trvanie(r.do - r.od), popis: r.popis, hodnotenie: hodnotenieRelacie(r), temy: temyRelacie(r), forma: r.druh, krajiny: [krajinaRelacie(r)] }
+    kedy: teraz ? `beží do ${cas(r.do)}` : bolo ? `bolo ${cas(r.od)}` : `dnes ${cas(r.od)}`, nazov: r.nazov, titul: titulRelacie(r), druh: r.druh, drobna: jeDrobna(r.nazov, r.do - r.od, r.druh), trvanie: trvanie(r.do - r.od), popis: r.popis, hodnotenie: hodnotenieRelacie(r), temy: temyRelacie(r), forma: r.druh, krajiny: [krajinaRelacie(r)] }
 }
 const RELACIE = new Map(stanice.map((s) => [s.id, s.program.map((r) => relaciaTv(s, r))]))
 export const stanicaNavrhu = (id: string) => STANICE.get(id)!

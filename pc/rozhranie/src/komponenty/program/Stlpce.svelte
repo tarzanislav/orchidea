@@ -100,6 +100,11 @@
           {@const ozn = m.rezim && m.ozn(r)}
           {@const neda = m.rezim ? m.neda(r) : ''}
           {@const h = m.ano.hodnotenie && r.hodnotenie}
+          {#if r.drobna}
+            <button class="rel drobna" class:mimo={(druh && r.druh !== druh) || neda} class:vyb={vyb === r.id} class:ozn aria-pressed={m.rezim ? ozn : undefined} title={neda || `${r.nazov}, ${r.trvanie}`} onclick={(e) => klik(r, e)}>
+              <time class="cisla">{r.cas}</time><span class="jeden">{r.nazov}</span>{#each m.znaky(r) as z (z.text)}<em class={z.trieda} title={z.text}><Ikona meno={z.ikona} v={14} /></em>{/each}
+            </button>
+          {:else}
           <button class="rel {r.druh}" data-druh={r.druh ?? ''} class:mimo={(druh && r.druh !== druh) || neda} class:vyb={vyb === r.id} class:ozn class:videna={m.videna(r)} aria-pressed={m.rezim ? ozn : undefined} title={neda || undefined} onclick={(e) => klik(r, e)}>
             <span class="kedy"><time class="cisla">{r.cas}</time>{#if m.rezim && !neda}<Stvorec {ozn} />{/if}</span>
             <span><b>{r.nazov}</b>
@@ -109,6 +114,7 @@
               {#each m.znaky(r) as z (z.text)}<em class={z.trieda}><Ikona meno={z.ikona} v={14} />{z.text}</em>{/each}
             </span>
           </button>
+          {/if}
         {/each}
       </div>
     {/each}
@@ -135,6 +141,7 @@
   .rel.film { box-shadow: inset 4px 0 0 var(--f); }
   .rel:hover { background: var(--plocha-2); } 
   .rel.vyb, .stlpce:not(.farby) .rel.vyb { box-shadow: inset 0 0 0 2px var(--akcent); } .rel.mimo { opacity: 0.25; }
+  .rel.drobna, .stlpce:not(.farby) .rel.drobna, .znacim .rel.drobna:not(.ozn) { box-shadow: none; background: none; } .rel.drobna { grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; padding: 3px 10px 3px 9px; font-size: 13px; color: var(--text-2); } .rel.drobna:hover { background: var(--plocha-2); } .drobna time { font-size: 13px; font-weight: 500; } .drobna em { margin: 0; }
   time { font-weight: 600; font-size: 14px; color: var(--text-2); }
   .rel b { display: block; font-weight: 680; font-size: 15px; line-height: 1.3; } .film b { font-weight: 780; }
   small, .opis { display: block; font-size: 13px; line-height: 1.38; color: var(--text-2); } small { margin-top: 2px; }
